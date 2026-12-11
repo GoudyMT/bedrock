@@ -103,8 +103,8 @@ const deadExport = { 'user/kit-tools/warm.mjs': (t) => `${t}\nexport function ${
 test('U5 NEW-11 coherence-audit.mjs passes 6 base + Weekly #6/#11/#14/#19 + Intake #2/#12/#15/#16 checks in <2s -> U5-S4', async () => {
 	const mod = await audit();
 	assert.deepEqual(mod.CHECK_IDS, IDS);
-	assert.ok(Object.isFrozen(mod.CHECK_IDS) && Object.isFrozen(mod.PRE_V21_LEGACY));
-	assert.deepEqual([...mod.PRE_V21_LEGACY].sort(), ['project/.claude/doc-words.cjs', 'project/.claude/mutate.cjs', 'scripts/kit.mjs#runsProjectGuard', 'user/kit-hooks/test-scope.cjs#nodeScriptAt']);
+	assert.ok(Object.isFrozen(mod.CHECK_IDS));
+	assert.equal(mod.PRE_V21_LEGACY, undefined, 'the pre-V2.1 legacy list is gone: Check 13 has no exemption');
 	const res = await mod.runAudit(fixture());
 	assert.deepEqual(res.faults, []);
 	assert.equal(res.ok, true);
@@ -193,10 +193,10 @@ test('U5 repeat: coherence-audit.mjs and mine-rules.mjs run twice emit determini
 });
 
 // why: guards rule:ci-gate
-test('coherence-audit exports frozen DEAD_SINCE_LEGACY and checks hook-output-channels per event entry', async () => {
+test('coherence-audit holds no DEAD_SINCE_LEGACY list and checks hook-output-channels per event entry', async () => {
 	const mod = await audit();
-	assert.ok(Array.isArray(mod.DEAD_SINCE_LEGACY) && Object.isFrozen(mod.DEAD_SINCE_LEGACY), 'DEAD_SINCE_LEGACY is a frozen list');
-	assert.deepEqual([...mod.DEAD_SINCE_LEGACY], ['user/kit-hooks/call-cap.cjs#leadTokensIn']);
+	assert.equal(mod.DEAD_SINCE_LEGACY, undefined, 'the dead-since-legacy list is gone: Check 13 has no exemption');
+	assert.deepEqual(Object.keys(mod).filter((k) => /LEGACY/.test(k)), [], 'no exemption list of either name is exported');
 
 	await caught('hook-output-channels', {
 		'project/.claude/kit-hook.cjs': (t) => `${t}\nif (MODE === 'prompt') process.stdout.write(JSON.stringify({ systemMessage: 'bare' }));\n`,
