@@ -81,7 +81,7 @@ function previousTag() {
 // The hook command install wrote for every tool call, run the way Claude Code runs it.
 function launcher(home, proj, transcript) {
 	const settings = JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8'));
-	const entry = (settings.hooks.PreToolUse || []).flatMap((h) => h.hooks || []).find((h) => /kit-launch\.cjs/.test(h.command)); // R7.2: the start script runs it, with a fallback after
+	const entry = (settings.hooks.PreToolUse || []).flatMap((h) => h.hooks || []).find((h) => /kit-launch\.cjs/.test(h.command)); // R7.2: kit-start.cjs runs it, with a fallback after
 	if (!entry) return null;
 	// at: the folder the call runs in (the project unless named); bare: no CLAUDE_PROJECT_DIR, as a hook may be called;
 	// project: the folder Claude Code was opened in; event and toolInput: a call that is not a plain shell command.
@@ -110,6 +110,10 @@ function main(argv) {
 	const home = path.join(root, 'home');
 	const proj = newRepo(path.join(root, 'proj'));
 	installBoth(KIT, home, proj, 'fresh', ['--unreleased']);
+	// Install parity (v2.0.0): the owner-tap tool lands in the Claude folder; the retired shell start script does not.
+	say(fs.existsSync(path.join(home, 'kit-tools', 'kit-approve.cjs')), 'install user landed kit-tools/kit-approve.cjs');
+	const oldStarts = fs.readdirSync(path.join(home, 'kit-tools')).filter((n) => /^kit-start\./.test(n) && n !== 'kit-start.cjs');
+	say(oldStarts.length === 0, `install user left no retired start script beside kit-start.cjs${oldStarts.length ? ` (${oldStarts.join(', ')})` : ''}`);
 
 	// D1: the previous release, then this build over it.
 	const prev = previousTag();

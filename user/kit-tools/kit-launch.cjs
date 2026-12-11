@@ -109,7 +109,7 @@ const ENV_KEYS = /^(NODE_OPTIONS|NODE_PATH|PATH|PATHEXT|LD_PRELOAD|LD_LIBRARY_PA
 const BLOCKING_HOOK_EVENTS = ['PreToolUse', 'PreSkillShellCommand', 'ConfigChange'];
 const NON_BLOCKING_SESSION_EVENTS = ['SessionStart', 'PreCompact', 'UserPromptSubmit'];
 const NO_ASYNC_HOOK_EVENTS = ['PreToolUse', 'PreSkillShellCommand', 'PermissionRequest', 'ConfigChange', 'UserPromptSubmit', 'UserPromptExpansion', 'Stop', 'SubagentStop'];
-const KIT_HOOK_ENTRY_RE = /(?:^|[^\w.-])(?:kit-launch\.cjs|kit-start\.(?:sh|cjs)|kit-hook\.cjs|plugin-launch\.cjs|kit-hooks[\\/][^"'\s]+\.cjs|kit-tools[\\/][^"'\s]+\.(?:cjs|mjs))(?![\w.-])/i;
+const KIT_HOOK_ENTRY_RE = /(?:^|[^\w.-])(?:kit-launch\.cjs|kit-start\.\w+|kit-hook\.cjs|plugin-launch\.cjs|kit-hooks[\\/][^"'\s]+\.cjs|kit-tools[\\/][^"'\s]+\.(?:cjs|mjs))(?![\w.-])/i;
 
 function isKitHookEntry(h) {
 	if (!h || typeof h !== 'object') return false;
@@ -393,6 +393,10 @@ function hooksPathNow(dir) {
 }
 
 /** Everything that differs from the record: guard files, the hook shims, the git hooks setting, settings that take hooks off. */
+// C (EVT-0265): a Windows checkout with core.autocrlf rewrites guard text to CRLF. Text under .claude counts as the recorded text
+// when its CRLF line ends read as LF; a lone CR, a binary file and .githooks (a CRLF hook breaks its shebang) stay byte for byte.
+const LF_TEXT = /^\.claude\/.+\.(?:cjs|mjs|js|json|md)$/;
+const lfOf = (bytes) => Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1');
 function verify(dir, rec, extraDirs = [], shimsAt = path.join(recordDir(dir), 'hooks')) {
 	const changed = [];
 	const files = new Map();
@@ -410,7 +414,7 @@ function verify(dir, rec, extraDirs = [], shimsAt = path.join(recordDir(dir), 'h
 		let bytes = null;
 		try { bytes = at && fs.readFileSync(at); } catch { /* missing */ }
 		// A host's own file passes at any version the owner accepted (B15); only the host's, never a kit file.
-		const ok = bytes && (sha(bytes) === want || ((rec.host || []).includes(key) && ((rec.accepted || {})[key] || []).includes(sha(bytes))));
+		const ok = bytes && (sha(bytes) === want || (LF_TEXT.test(key) && sha(lfOf(bytes)) === want) || ((rec.host || []).includes(key) && ((rec.accepted || {})[key] || []).includes(sha(bytes))));
 		if (!ok) changed.push(key);
 		else { files.set(WIN ? at.toLowerCase() : at, bytes.toString('utf8')); byKey.set(key, bytes); }
 	}
@@ -1658,7 +1662,8 @@ function sameUpstream(a, b) {
 			const cfg = fs.readFileSync(path.join(common, 'config'), 'utf8');
 			const section = /^\[remote "origin"\][^\n]*\n((?:(?!\[).*\n?)*)/m.exec(cfg);
 			const url = section && /^[ \t]*url[ \t]*=[ \t]*(.+?)\s*$/m.exec(section[1]);
-			return url ? url[1].replace(/\\\\/g, '/').replace(/\/+$/, '').replace(/\.git$/, '') : '';
+			// H3: the kit's two names (working-methodology, bedrock) under GoudyMT on one host are one upstream; the host, the spelling (https or ssh), the owner and the depth must still match.
+			return url ? url[1].replace(/\\\\/g, '/').replace(/\/+$/, '').replace(/\.git$/, '').replace(/^((?:[a-z][a-z0-9+.-]*:\/\/[^/]+\/)|(?:[^/@:]+@[^:/]+:))GoudyMT\/(?:working-methodology|bedrock)$/, '$1GoudyMT/kit') : '';
 		} catch { return ''; }
 	};
 	const url = origin(a);
@@ -1769,15 +1774,15 @@ function loadVerifiedProjectGuard(kitDir, installRec, fileName, cache = new Map(
 	return compileVerified(fileName);
 }
 
-function loadVerifiedUserHook(name, installed) {
+function loadVerifiedUserHook(name, installed, dir = 'kit-hooks') {
 	const cache = new Map();
 	const load = (hookName) => {
 		if (cache.has(hookName)) return cache.get(hookName);
-		const file = path.join(HOME, 'kit-hooks', hookName);
-		const want = installed[`kit-hooks/${hookName}`];
-		if (!want || !fs.existsSync(file)) throw new Error(`kit-hooks/${hookName} is missing or not recorded in kit-install.json`);
+		const file = path.join(HOME, dir, hookName);
+		const want = installed[`${dir}/${hookName}`];
+		if (!want || !fs.existsSync(file)) throw new Error(`${dir}/${hookName} is missing or not recorded in kit-install.json`);
 		const bytes = fs.readFileSync(file);
-		if (sha(bytes) !== want) throw new Error(`kit-hooks/${hookName} does not match kit-install.json`);
+		if (sha(bytes) !== want) throw new Error(`${dir}/${hookName} does not match kit-install.json`);
 		const m = new Module(file, null);
 		m.filename = file;
 		m.paths = Module._nodeModulePaths(path.dirname(file));
@@ -1795,6 +1800,17 @@ function loadVerifiedUserHook(name, installed) {
 	return load(name);
 }
 
+// M7: the owner's tap, taken only from the hash-checked kit-approve.cjs the install record holds, never for a subagent, and any fault is a no.
+function m7Approved(input, kind) {
+	try {
+		if (!input || typeof input !== 'object' || isSubagentInput(input)) return false;
+		const installRec = readInstallRecord();
+		const installed = (installRec && typeof installRec.files === 'object' && installRec.files) || {};
+		if (!installed['kit-tools/kit-approve.cjs']) return false;
+		return loadVerifiedUserHook('kit-approve.cjs', installed, 'kit-tools').ownerApproved(input, kind) === true;
+	} catch { return false; }
+}
+
 function runInstalledTestScope(input) {
 	const installRec = readInstallRecord();
 	const installed = (installRec && typeof installRec.files === 'object' && installRec.files) || {};
@@ -1807,7 +1823,7 @@ function runInstalledTestScope(input) {
 			const loaded = loadVerifiedProjectGuard(installRec.kitDir || null, installRec, 'owner-yes.cjs');
 			if (loaded.error) return deny(`project owner-yes helper verification failed (${loaded.error}).`);
 			const yesMod = loaded.mod;
-			if (!isSubagentInput(input) && yesMod && yesMod.ownerYes(input)) return null;
+			if (!isSubagentInput(input) && ((yesMod && yesMod.ownerYes(input)) || m7Approved(input, 'test-scope'))) return null;
 			return deny(yesMod ? yesMod.askText(res.kitWhat, input) : `Owner's yes needed: ${res.kitWhat}.`);
 		}
 		return res;
@@ -1831,7 +1847,7 @@ function editOnMain(input) {
 	}
 }
 
-const PROOF_RECORD = /\bkit-(?:red-runs|handback-reds|planted-runs|unit-close)\.jsonl\b/i;
+const PROOF_RECORD = /\bkit-(?:red-runs|handback-reds|planted-runs|unit-close)\.jsonl\b|\bkit-approve-(?:state|pubkey|rollback|config)\.json\b/i;
 const PLAIN_READ = /^(?:cat|head|tail|grep|rg|wc|ls|dir|type|get-content|gc|select-string|sls|get-childitem|gci)$/;
 
 // A shell line that only reads: no redirect, no substitution, and every part a reader or a read-only git call.
@@ -1987,7 +2003,7 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input), i
 	if (yesLoaded.error) return deny(`setup gate helper verification failed (${yesLoaded.error}).`);
 	const gr = grLoaded.mod;
 	const ownerMod = yesLoaded.mod;
-	const ownerApproved = Boolean(ownerMod && !isSubagentInput(input) && ownerMod.ownerYes(input));
+	const ownerApproved = Boolean(!isSubagentInput(input) && ((ownerMod && ownerMod.ownerYes(input)) || m7Approved(input, 'run-script')));
 	const homeDir = process.env.HOME || process.env.USERPROFILE || require('os').homedir() || '';
 	const expandHome = (p) => (/^~(?:[\\/]|$)/.test(p) && homeDir ? path.join(homeDir, p.slice(2)) : p);
 
@@ -2518,4 +2534,4 @@ if (require.main === module) {
 	else if (ackEligible) process.stdout.write(JSON.stringify({ kitAck: true }));
 }
 
-module.exports = { START_FALLBACK, CONFIG_FALLBACK, configChangeNodeCheck, UNFAMILIAR_NOTICE,configChangeAnswer, otherHomeTool, gone, kitFingerprint, runGuard, verify, settingsProblem, oldGuardEntries, runsKitGuard, recordName, legacyRecordName, recordDir, findProject, isFix, launchCommand, launcherWired, installedNode, shellDir, shq, hooksPathNow, validateHookOnFailure, userLayerLag, extractClaudeImports, detectAgentsMdShadow, skillShellDirectives, checkUnrecordedSetupGate, selfHostingKitRepo, runInstalledTestScope };
+module.exports = { START_FALLBACK, CONFIG_FALLBACK, configChangeNodeCheck, UNFAMILIAR_NOTICE,configChangeAnswer, otherHomeTool, gone, kitFingerprint, runGuard, verify, settingsProblem, oldGuardEntries, runsKitGuard, recordName, legacyRecordName, recordDir, findProject, isFix, launchCommand, launcherWired, installedNode, shellDir, shq, hooksPathNow, validateHookOnFailure, userLayerLag, extractClaudeImports, detectAgentsMdShadow, skillShellDirectives, checkUnrecordedSetupGate, selfHostingKitRepo, runInstalledTestScope, m7Approved, PROOF_RECORD };

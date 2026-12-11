@@ -1,9 +1,8 @@
 'use strict';
-// Starts the kit's guard launcher for every hook call without a shell (the shell-free successor of kit-start.sh).
+// Starts the kit's guard launcher for every hook call without a shell (one launcher, no shell).
 // Install user wires it as one env-clearing shell line, with no "args" list (launcherWired counts only an entry with
 // !h.args, so a node-with-args form that leaves NODE_OPTIONS set never counts as wired):
 //   { "type": "command", "command": "NODE_OPTIONS= '<node>' '<home>/kit-tools/kit-start.cjs' '<launcher>' [mode]", "onFailure": "block" }
-// The kit-start.sh entry (R7.2) stays installed beside it.
 // The hook input is read once from stdin. The launcher runs with process.execPath from node's own folder, so a program
 // planted in a project folder cannot answer for it, and with the module-loading variables removed (Windows folds the
 // case of an environment name, so every spelling goes). A host that sends toolName and toolInput gets tool_name and
@@ -76,7 +75,7 @@ function hookProblem() {
 }
 
 // The child's PATH: fixed system folders, node's own folder and Git for Windows' cmd folder when present, never the
-// session's PATH, so a planted program cannot answer for the launcher (as kit-start.sh pinned it).
+// session's PATH, so a planted program cannot answer for the launcher.
 function safePath() {
 	const dirs = [path.dirname(process.execPath)];
 	if (process.platform === 'win32') {
@@ -128,17 +127,10 @@ function launcherProblem() {
 		try { now = sha(fs.readFileSync(file)); } catch { /* gone */ }
 		if (now !== want) return `${what} no longer matches what install wrote (changed or tampered)`;
 	}
-	// R7.2: every other start script the record holds (kit-start.sh) stays as install wrote it; one gone or changed
-	// means the install was touched, so no call goes through until it is repaired.
-	for (const key of Object.keys(files).filter((k) => /^kit-tools\/kit-start\.[a-z]+$/.test(k) && k !== 'kit-tools/kit-start.cjs').sort()) {
-		let now = null;
-		try { now = sha(fs.readFileSync(path.join(HOME, key))); } catch { /* gone */ }
-		if (now !== files[key]) return `the kit guard start script could not run (${key.slice('kit-tools/'.length)} is ${now ? 'changed since install, tampered' : 'missing'})`;
-	}
 	return '';
 }
 
-// R7.2: the miss count kit-start.sh keeps beside the guard records, kept the same way here: a good start sets it to
+// R7.2: the miss count kept beside the guard records: a good start sets it to
 // 0, a launcher that failed twice adds one. A link is never written through.
 function countStart(ok) {
 	const dir = path.join(HOME, 'kit-guard');

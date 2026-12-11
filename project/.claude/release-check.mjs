@@ -36,7 +36,10 @@ const kitTemp = createRequire(import.meta.url)('./kit-temp.cjs');
 
 const GREEN = ['success'];
 // The kit's own repo, lower case: a slug is compared lower-cased, so a case change cannot step round the kit's rules.
-const KIT_REPO = 'goudymt/working-methodology';
+// H2: the kit's own repo answers to either slug (the rename keeps both until the old one is retired); compared in lower case.
+const KIT_REPOS = new Set(['goudymt/bedrock', 'goudymt/working-methodology']);
+// H5: the release carries one brand; its title and the heading of its notes name the same one.
+const BRANDS = ['Methodology Kit', 'Bedrock'];
 const BESIDE = path.dirname(process.execPath);
 // gh's replies can pass 1 MB (build 24's API reply is 1.08 MB): gh gets 64 MB, and a reply over that is ENOBUFS.
 const GH_BUFFER = 64 * 1024 * 1024;
@@ -251,12 +254,16 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 		// The release copy's script writes the notes whenever there is a copy: the project's may be a branch's (the build 20 sweep).
 		const scriptRoot = copy && fs.existsSync(path.join(copy, 'scripts', 'build-record.mjs')) ? copy : recRoot;
 		const want = (deps.notes || notesOf)(recRoot, ver, scriptRoot);
-		const title = `Methodology Kit v${ver}`;
+		const titles = BRANDS.map((b) => `${b} v${ver}`);
+		const brand = BRANDS.find((b) => rel && rel.name === `${b} v${ver}`);
+		// The heading line is judged by itself (same brand as the title); the rest of the notes must be the build record's, heading stripped from both sides.
+		const headOf = (t) => { const l = String(t || '').replace(/\r\n/g, '\n').split('\n'); const i = l.findIndex((x) => x.trim()); return i >= 0 && /^#\s/.test(l[i]) ? { head: l[i].trim(), rest: l.slice(i + 1).join('\n') } : { head: null, rest: l.join('\n') }; };
 		const norm = (t) => String(t || '').replace(/\r\n/g, '\n').split('\n').map((l) => l.trimEnd()).join('\n').trim();
 		step('release title and notes from the build record', uncommittedCloseout(g, recRoot, ver) || unboundVisual(recRoot, ver) || (!rel ? (big.has('release') ? TOO_BIG : 'no release to compare')
 			: want === null ? `the build record's notes could not be written (node scripts/build-record.mjs notes docs/builds/${ver}.json)`
-				: rel.name !== title ? `the release title is "${one(rel.name)}", not "${title}"`
-					: norm(rel.body) !== norm(want) ? `the live notes are not the ones the build record writes: publish what node scripts/build-record.mjs release docs/builds/${ver}.json writes` : null));
+				: !brand ? `the release title is "${one(rel.name)}", not "${titles[0]}" or "${titles[1]}"`
+					: headOf(rel.body).head !== null && headOf(rel.body).head !== `# ${brand} v${ver}` ? `the live notes heading is "${one(headOf(rel.body).head)}", not "# ${brand} v${ver}" (the title says ${brand})`
+					: norm(headOf(rel.body).rest) !== norm(headOf(want).rest) ? `the live notes are not the ones the build record writes: publish what node scripts/build-record.mjs release docs/builds/${ver}.json writes` : null));
 	}
 
 	const where = installed || project;
@@ -328,22 +335,26 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 	if (workbench) {
 		const flatTag = String(tag).replace(/\./g, '');
 		const rels = [...new Set([`results/${flatTag}-step6/RESULT.md`, `results/${tag}-step6/RESULT.md`])];
-		const tagRe = new RegExp(`(?:^|[^0-9A-Za-z._-])${String(tag).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![0-9A-Za-z._-])`);
+		const tagRe = new RegExp(`(?:^|[^0-9A-Za-z._-])${String(tag).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![0-9A-Za-z_-]|\\.[0-9A-Za-z_-])`);
+		let unnamed = null;
 		const found = rels.some((rel) => {
 			if (g(workbench, 'cat-file', '-t', `HEAD:./${rel}`).stdout.trim() !== 'blob') return false;
 			if (!(Number(g(workbench, 'cat-file', '-s', `HEAD:./${rel}`).stdout.trim()) > 0)) return false;
 			// The undotted folder is not one-to-one with a tag (v1.10.0 and v11.0.0 both flatten to v1100), so its body must name the exact tag.
-			return rel === `results/${tag}-step6/RESULT.md` || tagRe.test(g(workbench, 'cat-file', '-p', `HEAD:./${rel}`).stdout);
+			const ok = rel === `results/${tag}-step6/RESULT.md` || tagRe.test(g(workbench, 'cat-file', '-p', `HEAD:./${rel}`).stdout);
+			if (!ok && !unnamed) unnamed = rel;
+			return ok;
 		});
-		step(`workbench step 6 result for ${tag}`, found ? null : `${rels.join(' or ')} is not committed in ${workbench}`);
+		// K544: a committed result that does not name the tag is a different fault from one that is not committed.
+		step(`workbench step 6 result for ${tag}`, found ? null : unnamed ? `${unnamed} is committed in ${workbench} but does not name the tag ${tag}` : `${rels.join(' or ')} is not committed in ${workbench}`);
 	}
 	// K523: the row names which steps ran. The kit's own repo (any case of the slug) is full only when all 12 steps ran; any other repo is full.
 	const kitSteps = steps - (workbench ? 1 : 0);
-	const full = slug.toLowerCase() === KIT_REPO ? kitSteps === 12 : true;
+	const full = KIT_REPOS.has(slug.toLowerCase()) ? kitSteps === 12 : true;
 	if (!missing.length && full) {
 		log(`RELEASE COMPLETE: every step of ${tag} is done.`);
 	} else if (!missing.length) {
-		log(`PARTIAL RELEASE CHECK (${kitSteps}/12 steps): not complete; run all 12 steps for ${KIT_REPO}.`);
+		log(`PARTIAL RELEASE CHECK (${kitSteps}/12 steps): not complete; run all 12 steps for ${slug.toLowerCase()}.`);
 	} else {
 		log(`MISSING ${missing.length} step(s): the release is not done, and the closeout does not call it done.`);
 	}
@@ -375,7 +386,7 @@ if (isMain(import.meta.url, process.argv[1])) {
 	if (o.why) {
 		process.stdout.write(`${o.why}\nusage: node .claude/release-check.mjs <tag> --pr <n> [--repo <owner/name>] [--copy <release copy>] [--installed <project>] [--result <RESULT.md>] [--plugin <plugin build>] [--workbench <dir>]\n`);
 		process.exitCode = 2;
-	} else if (!o.workbench && String(o.repo || repoOf(git(process.cwd(), 'remote', 'get-url', 'origin').stdout)).toLowerCase() === KIT_REPO) {
+	} else if (!o.workbench && KIT_REPOS.has(String(o.repo || repoOf(git(process.cwd(), 'remote', 'get-url', 'origin').stdout)).toLowerCase())) {
 		const flatTag = one(o.tag).replace(/\./g, '');
 		const both = flatTag === one(o.tag) ? `results/${flatTag}-step6/RESULT.md` : `results/${flatTag}-step6/RESULT.md (or results/${one(o.tag)}-step6/RESULT.md)`;
 		process.stdout.write(`MISSING --workbench <dir>: a kit release is checked with the workbench that holds ${both}.\n`);

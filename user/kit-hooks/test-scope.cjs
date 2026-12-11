@@ -111,15 +111,6 @@ function preloadTargets(list) {
 	return out;
 }
 
-// The index of the script node runs: its first word that is not an option or one of an option's values. -1 when none.
-function nodeScriptAt(args) {
-	for (let k = 0; k < args.length; k++) {
-		if (NODE_VALUED.test(args[k])) { k++; continue; }
-		if (!args[k].startsWith('-')) return k;
-	}
-	return -1;
-}
-
 // The command text of a powershell -EncodedCommand: base64 of UTF-16LE. Null when it is not base64 or holds no readable text.
 function decodePwshEncoded(token) {
 	if (!/^[A-Za-z0-9+/=]+$/.test(token) || token.length < 4 || token.length % 4 !== 0) return null;

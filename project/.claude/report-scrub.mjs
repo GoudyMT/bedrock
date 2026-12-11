@@ -43,6 +43,8 @@ const FILE_END = new Set(['cjs', 'mjs', 'js', 'json', 'jsonl', 'md', 'sh', 'ps1'
 const hostIn = (v) => [...v.matchAll(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.([a-z][a-z0-9-]+)\b/gi)].some((m) => !FILE_END.has(m[1].toLowerCase()));
 // Words a project name is often made of that also name the kit's own parts; matched as names they refused plain
 // reports about the kit (a workbench named working-methodology-kit could never say "kit").
+// H4: the kit's own repo, exactly: github.com GoudyMT/bedrock or GoudyMT/working-methodology (https or ssh, an optional .git or trailing slash). The owner's case is exact.
+const KIT_REMOTE = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)GoudyMT\/(?:bedrock|working-methodology)(?:\.git)?\/?$/;
 const COMMON = new Set(['kit', 'the', 'and', 'app', 'web', 'api', 'src', 'main', 'master', 'test', 'tests', 'docs', 'project', 'repo', 'github', 'gitlab', 'com', 'org', 'net', 'www', 'https', 'http', 'git', 'users', 'desktop', 'coding', 'code', 'home', 'claude', 'working', 'methodology', 'local', 'appdata', 'temp', 'report', 'reports', 'guard', 'guards', 'rules', 'skills', 'tools', 'templates', 'hooks']);
 
 /**
@@ -57,6 +59,8 @@ const COMMON = new Set(['kit', 'the', 'and', 'app', 'web', 'api', 'src', 'main',
  */
 export function knownWords(projectDir, home) {
 	const out = [];
+	const ownWords = [];
+	let kitRepo = false;
 	// git reads the project with -C, from node's own folder: started in the project, a git.exe there would run (K213).
 	const git = (...a) => { const r = safeSpawn.gitRead(projectDir, a, { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : ''; };
 	out.push(path.basename(path.resolve(projectDir)));
@@ -64,6 +68,7 @@ export function knownWords(projectDir, home) {
 	if (top) out.push(path.basename(top));
 	// Every remote's host, owners, groups and repository name (the sweep: a trailing slash or a nested group lost them).
 	for (const url of git('remote', '-v').split('\n').map((l) => l.split(/\s+/)[1]).filter(Boolean)) {
+		if (KIT_REMOTE.test(url)) kitRepo = true;
 		for (const p of url.replace(/\/+$/, '').replace(/\.git$/, '').split(/[/:@]+/).filter(Boolean)) out.push(p);
 	}
 	out.push(git('config', 'user.name'), git('config', 'user.email'));
@@ -76,12 +81,15 @@ export function knownWords(projectDir, home) {
 	if (rel && !inTemp && !rel.startsWith('..') && !path.isAbsolute(rel)) out.push(...rel.split(/[\\/]+/).slice(0, -1));
 	try {
 		const own = JSON.parse(fs.readFileSync(path.join(home, 'kit-scrub-words.json'), 'utf8')).words;
-		if (Array.isArray(own)) out.push(...own.map(String));
+		if (Array.isArray(own)) ownWords.push(...own.map(String));
 	} catch { /* no list of the owner's own */ }
 	// A name is read by its parts too, and joined: a remote my-app-server is app, server, my-app-server and myappserver;
 	// an email address by its local part as well.
-	const words = out.flatMap((w) => [w, ...String(w).split(/[\s._@+-]+/), String(w).replace(/[\s._@+-]+/g, '')]).map((w) => String(w).toLowerCase().trim()).filter((w) => w.length >= 3 && !COMMON.has(w));
-	return [...new Set(words)];
+	const parts = (list) => list.flatMap((w) => [w, ...String(w).split(/[\s._@+-]+/), String(w).replace(/[\s._@+-]+/g, '')]).map((w) => String(w).toLowerCase().trim());
+	const words = [...out, ...ownWords].flatMap((w) => [w, ...String(w).split(/[\s._@+-]+/), String(w).replace(/[\s._@+-]+/g, '')]).map((w) => String(w).toLowerCase().trim()).filter((w) => w.length >= 3 && !COMMON.has(w));
+	// H4: the kit's own repo on GitHub says Bedrock in its reports; no other repo does, and a word the owner listed stays.
+	const ownLower = new Set(parts(ownWords));
+	return [...new Set(words)].filter((w) => !(kitRepo && w === 'bedrock') || ownLower.has(w));
 }
 
 /**

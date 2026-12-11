@@ -714,9 +714,6 @@ function writeGuardRecord(ctx, kitInfo, files, keys, prev, isHost, skipped) {
   return toPosix(hooks);
 }
 
-/** Whether a settings object still runs the project's guard.cjs itself, the way 1.25.0 wired it. */
-export const runsProjectGuard = (s) => JSON.stringify(((s && s.hooks) || {}).PreToolUse || '').includes('.claude/guard.cjs');
-
 /**
  * Take every old entry that runs a kit guard file itself out of .claude/settings.json and settings.local.json, keeping
  * a backup and every other line. A byte-order mark is read past (the second pass on 0772397: the parse failed and
@@ -777,7 +774,7 @@ function guardFaults(home, projectDir) {
   // K511 (v1.56.0): kit-start.cjs, which the launcher line now runs, is held the same way.
   let startFiles = null;
   try { startFiles = JSON.parse(fs.readFileSync(path.join(home, STAMP_USER), 'utf8')).files || {}; } catch { /* no record: install user is reported elsewhere */ }
-  for (const name of startFiles ? ['kit-start.sh', 'kit-start.cjs'] : []) {
+  for (const name of startFiles ? ['kit-start.cjs'] : []) {
     const want = startFiles[`kit-tools/${name}`] || null;
     if (!want) { faults.push(`kit-tools/${name} has no install record (run kit.mjs install user)`); continue; }
     let now = null;
@@ -1222,6 +1219,7 @@ export function install(ctx) {
       if (leftover.length) out.leftover = leftover;
     }
     fs.writeFileSync(stampPath, JSON.stringify(out, null, 2) + '\n');
+    if (ctx.target === 'user') writeKitSource(ctx.home, ctx.kit);
     if (ctx.target === 'user') {
       const { gate, shellOffByKit } = wireGate(ctx.home, ctx.dryRun, kitInfo.config.steps?.lead, { setModel: ctx.setModel === true, claudeVersion: (ctx.claudeVersion || installedClaudeVersion)(), shellOffByKit: stamp.disableSkillShellByKit === true });
       if (gate !== 'added' && gate !== 'present') skipped.push({ file: 'settings.json', reason: gate });
@@ -1290,6 +1288,48 @@ export function install(ctx) {
   return { created, updated, replaced, retired, skipped, merged, threeWayMerged, hostOwned: [...hostOwned].sort(), backupDir: kept || replaced.length || retired.length || threeWayMerged.length ? backupDir : null, version: kitInfo.version, ownerProfile: kitInfo.profile };
 }
 
+const LF_BEGIN = '# kit:lf:begin - keeps the kit guard files LF when git rewrites line ends (autocrlf); install rewrites this block';
+const LF_END = '# kit:lf:end';
+/**
+ * EVT-0265: a checkout with core.autocrlf turns the guard files to CRLF, which the guard hash then reads as a change.
+ * The kit's folders are marked LF in the repo's own info/attributes (kit stays local), or in the project's
+ * .gitattributes when the owner tracks the kit. A repo that already forces LF for them gets no block. The owner's own
+ * lines stay; a reinstall replaces the block and never repeats it.
+ */
+function keepGuardFilesLf(projectDir, gitCommonDir, prefix, tracked) {
+  const git = (...a) => spawnSync('git', ['-C', projectDir, ...NO_PROGRAMS, ...a], { encoding: 'utf8', cwd: SAFE_CWD });
+  const file = tracked ? path.join(projectDir, '.gitattributes') : path.join(gitCommonDir, 'info', 'attributes');
+  const old = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+  const own = (old || '').replace(/\n?# kit:lf:begin[\s\S]*?# kit:lf:end\n?/g, '\n').replace(/^\n+/, '').trimEnd();
+  const base = own ? own + '\n' : '';
+  if (old !== null && old !== base) fs.writeFileSync(file, base);
+  const lf = git('check-attr', 'eol', '--', '.claude/x.cjs', '.githooks/x').stdout.trim().split('\n').filter(Boolean);
+  if (lf.length === 2 && lf.every((l) => /: eol: lf$/.test(l))) return;
+  // info/attributes patterns are read from the repo root; a project .gitattributes from its own folder.
+  const root = tracked ? '' : prefix;
+  const block = [LF_BEGIN, `${root}.claude/** text eol=lf`, `${root}.githooks/** text eol=lf`, LF_END].join('\n') + '\n';
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, base + block);
+}
+
+/**
+ * Item 5: install user records where the kit checkout is (kit-tools/kit-source.json), for the board and the plugin.
+ * Only a folder that is itself a git checkout is recorded; a plain copy leaves no file. Written whole or not at all.
+ */
+function writeKitSource(home, kit) {
+  const git = (...a) => spawnSync('git', ['-C', kit, ...NO_PROGRAMS, ...a], { encoding: 'utf8', cwd: SAFE_CWD });
+  const top = git('rev-parse', '--show-toplevel');
+  const common = git('rev-parse', '--path-format=absolute', '--git-common-dir');
+  if (top.status !== 0 || common.status !== 0) return;
+  const same = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+  if (!same(top.stdout.trim(), kit)) return;
+  const file = path.join(home, 'kit-tools', 'kit-source.json');
+  const tmp = file + '.tmp-' + process.pid;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(tmp, JSON.stringify({ sourceRoot: toPosix(path.resolve(kit)), gitCommonDir: toPosix(path.resolve(common.stdout.trim())) }, null, 2) + '\n');
+  fs.renameSync(tmp, file);
+}
+
 /**
  * Keep the kit out of git (rule:kit-stays-local): a marked block in the repo's own exclude file lists every kit
  * path. The exclude file is never pushed, so even the list stays private. A reinstall replaces the block and keeps
@@ -1326,6 +1366,7 @@ function keepKitLocal(projectDir, keys, hostOwned = [], shims = null) {
     ...kitLines, ...neverLines, '# kit:end'].join('\n') + '\n' : '';
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, (own.trimEnd() ? own.trimEnd() + '\n' : '') + block);
+  keepGuardFilesLf(projectDir, common.stdout.trim(), prefix, cfg.kit === 'tracked');
   // The kit's git hooks hold the line for any tool (the commit check, the push guard, the first push gate). Another
   // hook manager already set stays; the setup says to add the kit's checks to it.
   // Absolute, so an agent worktree (which has no .githooks of its own: kit files stay untracked) runs the main
@@ -2822,7 +2863,7 @@ export function pluginHooks() {
 /** K179: the marketplace file that pins the plugin to its tag and the plugin repo's commit (a git-subdir source). */
 export function marketplaceJson({ version, tag, sha: commit }) {
   if (!/^v\d+\.\d+\.\d+$/.test(String(tag)) || !/^[0-9a-f]{40}$/.test(String(commit))) throw new Error('build plugin: the marketplace needs a release tag (vX.Y.Z) and the plugin repo commit (40 hex characters, --sha)');
-  return { name: 'methodology-kit', owner: { name: 'GoudyMT' }, plugins: [{ name: 'kit', description: `Methodology kit ${version}`, version,
+  return { name: 'methodology-kit', owner: { name: 'GoudyMT' }, plugins: [{ name: 'kit', description: `Bedrock ${version}`, version,
     source: { source: 'git-subdir', url: PLUGIN_REPO, path: 'plugins/kit', ref: tag, sha: commit } }] };
 }
 // The kit's tracked files (the release's own list), or a walk where the folder has no git.
