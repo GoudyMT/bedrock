@@ -717,11 +717,12 @@ test('a comment inside a word cannot hide a Requested by line from the PR or rel
     assert.deepEqual(attributionFaults('Text\n\nThe <!-- note --> fix was requested by the owner in the thread.\n'), [], 'prose about a request still passes');
   }
   const dir = makeTemp('k143-');
-  for (const b of bodies) {
+  // H5: the notes heading carries either release brand, and the hidden line is caught under both.
+  for (const brand of ['Methodology Kit', 'Bedrock']) for (const b of bodies) {
     const f = path.join(dir, 'notes.md');
-    fs.writeFileSync(f, `# Methodology Kit v1.2.0\n\n${b}`);
+    fs.writeFileSync(f, `# ${brand} v1.2.0\n\n${b}`);
     const r = spawnSync(process.execPath, [path.resolve('user/skills/release-notes/audit.mjs'), f, '1.2.0'], { encoding: 'utf8', cwd: dir });
-    assert.match(r.stdout + r.stderr, /attribution block/, JSON.stringify(b));
+    assert.match(r.stdout + r.stderr, /attribution block/, `${brand} ${JSON.stringify(b)}`);
   }
 });
 

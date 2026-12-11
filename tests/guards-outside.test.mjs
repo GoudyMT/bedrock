@@ -1969,93 +1969,140 @@ test('a folder list gone or changed since install holds every call until the own
 	assert.equal(after.stdout, '', 'recorded by a plain install');
 });
 
-// R7.2 (the owner's pick, 2026-11-21): a launcher that could not start (node missing) or started slowly left Claude
+// R7.2 (the owner's pick, 2026-11-21), U1 (v1.56.0): a launcher that could not start or started slowly left Claude Code
+// blocking every call with only "exit 127" or "timed out". The sh start script that held that logic is retired; kit-start.cjs
+// runs the launcher with a 4 second limit, retries a slow start or a crash once, lets only the launcher's own answer through
+// and names the cause. These tests run the real script from a stand-in Claude folder: the script, a fake launcher and an
+// install record that hashes both, as install user writes one, so a fake launcher can stand in for the real one.
+const sha256 = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+const PRE = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git status' } });
+const ACK = "process.stdout.write('{\"kitAck\":true}');";
+function startHome() {
+	const home = kitTemp.makeTemp('start-home-');
+	const tools = path.join(home, 'kit-tools');
+	fs.mkdirSync(tools);
+	const start = path.join(tools, 'kit-start.cjs');
+	// A copy in a temp folder: the script keeps its miss count beside itself, never in the kit source.
+	fs.copyFileSync(path.resolve('user/kit-tools/kit-start.cjs'), start);
+	const files = { 'kit-tools/kit-start.cjs': sha256(start) };
+	const record = () => fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files }));
+	record();
+	// Fake launchers: each turn appends to a log, so a test can tell the first try from the retry.
+	const launcher = (name, body, { recorded = true } = {}) => {
+		const f = path.join(tools, `${name}.cjs`);
+		fs.writeFileSync(f, `const fs=require('fs');const log=${JSON.stringify(path.join(home, name + '.log'))};const n=(fs.existsSync(log)?fs.readFileSync(log,'utf8').length:0);fs.appendFileSync(log,'x');${body}`);
+		if (recorded) { files[`kit-tools/${name}.cjs`] = sha256(f); record(); }
+		return f;
+	};
+	const tries = (name) => (fs.existsSync(path.join(home, `${name}.log`)) ? fs.readFileSync(path.join(home, `${name}.log`), 'utf8').length : 0);
+	const run = (file, { input = PRE, env = ENV, mode = [] } = {}) => {
+		const t = Date.now();
+		const r = spawnSync(process.execPath, [start, file, ...mode], { input, encoding: 'utf8', env, cwd: home, timeout: 30000 });
+		return { status: r.status, out: r.stdout, ms: Date.now() - t };
+	};
+	return { home, start, files, launcher, tries, run, count: path.join(home, 'kit-guard', 'start-fails') };
+}
+
+// The session's PATH, led by a folder it plants: the env key is Path on Windows, PATH elsewhere.
+const withPath = (first) => { const key = Object.keys(ENV).find((k) => /^path$/i.test(k)) || 'PATH'; return { ...ENV, [key]: `${first}${path.delimiter}${ENV[key] || ''}` }; };
+
 // The build 23a sweep (F5): the start script gave the launcher /usr/bin and /bin only, so on a Mac or Linux machine whose
 // git sits in /usr/local/bin or /opt/homebrew/bin (Homebrew, a source build) the guards could not ask git anything, the
-// K250 symptom off Windows. Those folders now follow the system ones; Git for Windows keeps its own /cmd first.
+// K250 symptom off Windows. Those folders now follow the system ones; Git for Windows keeps its own /cmd.
 // why: guards rule:outward-acts (the guards must reach git on a Mac or Linux machine, never a git on the session PATH)
 test('the guard start script gives the launcher the system folders, then the Mac and Linux git folders', () => {
-	const fakes = kitTemp.makeTemp('start-path-');
-	const show = path.join(fakes, 'show.cjs');
-	fs.writeFileSync(show, "process.stdout.write(process.env.PATH);");
-	// A copy in a temp folder: the script keeps its miss count beside itself, never in the kit source.
-	const start = path.join(kitTemp.makeTemp('start-copy-'), 'kit-tools', 'kit-start.sh');
-	fs.mkdirSync(path.dirname(start));
-	fs.copyFileSync(path.resolve('user/kit-tools/kit-start.sh'), start);
-	const r = spawnSync(BASH, ['-c', `sh '${posix(start)}' '${posix(process.execPath)}' '${posix(show)}'`], { input: '{}', encoding: 'utf8', env: ENV, timeout: 30000 });
-	assert.equal(r.status, 0, r.stderr);
+	const h = startHome();
+	const show = h.launcher('show', "process.stdout.write(JSON.stringify({kitAck:true,path:process.env.PATH||process.env.Path}));");
+	const planted = kitTemp.makeTemp('session-path-');
+	const r = h.run(show, { env: withPath(planted) });
+	assert.equal(r.status, 0, r.out);
+	const seen = JSON.parse(r.out).path;
+	const parts = seen.split(path.delimiter);
+	assert.equal(parts[0], path.dirname(process.execPath), 'the node that runs the launcher comes first');
+	assert.ok(!parts.some((p) => p.toLowerCase() === planted.toLowerCase()), `the session's planted folder never reaches the launcher: ${seen}`);
 	if (process.platform === 'win32') {
-		// Git for Windows hands node the folders in Windows form; its own cmd folder comes first.
-		assert.match(r.stdout.split(';')[0], /[\\/]cmd$/i, r.stdout);
+		// Fixed Windows folders, then Git for Windows' own cmd folder when it is there; nothing from the session.
+		const gitCmd = 'C:\\Program Files\\Git\\cmd';
+		assert.deepEqual(parts, [path.dirname(process.execPath), 'C:\\Windows\\System32', 'C:\\Windows', ...(fs.existsSync(path.join(gitCmd, 'git.exe')) ? [gitCmd] : [])], seen);
 		return;
 	}
-	assert.equal(r.stdout, '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'); // pin: 1 (the shell reads the PATH in order)
+	assert.equal(seen, `${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin`); // pin: 1 (the launcher reads the PATH in order)
 });
 
-// Code blocking every call with only "exit 127" or "timed out". kit-start.sh runs it with a 4 second limit, retries a
-// slow start or a crash once, lets only the launcher's own exit 0 through, and names the cause, counting misses so the
-// third tells the owner to stop retrying and repair.
+// Code blocking every call with only "exit 127" or "timed out". kit-start.cjs runs it with a 4 second limit, retries a
+// slow start or a crash once, lets only the launcher's own answer through, and names the cause, counting misses.
 // why: catches a guard that cannot start blocking every call with no cause named, and a retry that lets a push through
 test('the guard start script retries once, names why a start failed, and lets only the launcher answer (R7.2)', () => {
 	const { home, proj, session: s } = setup();
-	const start = path.join(home, 'kit-tools', 'kit-start.sh');
-	assert.ok(fs.existsSync(start), 'install user puts the start script beside the launcher');
-	const count = path.join(home, 'kit-guard', 'start-fails');
+	const installedStart = path.join(home, 'kit-tools', 'kit-start.cjs');
+	assert.ok(fs.existsSync(installedStart), 'install user puts the start script beside the launcher');
+	assert.ok(fs.existsSync(path.join(home, 'kit-tools', 'kit-approve.cjs')), 'and the approval script');
+	assert.ok(!fs.existsSync(path.join(home, 'kit-tools', 'kit-start.sh')), 'the sh start script is retired');
 	// The installed line, healthy: a read passes, a protected write is still refused.
 	assert.equal(bash(s, 'git status').decision, 'allow');
 	assert.equal(bash(s, 'echo x > .claude/guard.cjs').decision, 'deny');
-	assert.equal(fs.readFileSync(count, 'utf8'), '0');
-	// Fake launchers: each turn appends to a log, so a test can tell the first try from the retry.
-	const fakes = kitTemp.makeTemp('fake-launch-');
-	const fake = (name, body) => { const f = path.join(fakes, `${name}.cjs`); fs.writeFileSync(f, `const fs=require('fs');const log=${JSON.stringify(path.join(fakes, name + '.log'))};const n=(fs.existsSync(log)?fs.readFileSync(log,'utf8').length:0);fs.appendFileSync(log,'x');${body}`); return f; };
+	assert.equal(fs.readFileSync(path.join(home, 'kit-guard', 'start-fails'), 'utf8'), '0');
+	const h = startHome();
 	const DENY = '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"push held"}}';
-	const run = (launcher, node = process.execPath) => {
-		const t = Date.now();
-		const r = spawnSync(BASH, ['-c', `sh '${posix(start)}' '${posix(node)}' '${posix(launcher)}'`], { input: '{"tool_name":"Bash"}', encoding: 'utf8', env: ENV, timeout: 30000 });
-		return { status: r.status, out: r.stdout, ms: Date.now() - t };
-	};
 	const said = (r) => { try { return JSON.parse(r.out).hookSpecificOutput; } catch { return {}; } };
-	// Slow once: the retry answers, and its answer is used.
-	const slow = run(fake('slow-once', "if(n===0){setTimeout(()=>{},6000);}else{process.stdout.write('{}');}"));
+	const STOP = /Stop retrying and ask the owner[\s\S]*kit\.mjs status[\s\S]*install user/;
+	// Slow once: the retry answers, its ack is stripped, and the call goes through.
+	const slow = h.run(h.launcher('slow-once', `if(n===0){setTimeout(()=>{},6000);}else{${ACK}}`));
 	assert.equal(slow.status, 0);
-	assert.equal(slow.out, '{}');
+	assert.equal(slow.out, '');
+	assert.equal(h.tries('slow-once'), 2, 'one retry, no more');
 	// A crash once, then a deny: the push stays denied on the retry.
-	const crash = run(fake('crash-once', `if(n===0)process.exit(1);process.stdout.write(${JSON.stringify(DENY)});`));
+	const crash = h.run(h.launcher('crash-once', `if(n===0)process.exit(1);process.stdout.write(${JSON.stringify(DENY)});`));
 	assert.equal(said(crash).permissionDecisionReason, 'push held');
-	assert.equal(fs.readFileSync(count, 'utf8'), '0');
-	// A crash on both tries: the cause is named and the held session may try its call once more (it can).
-	assert.match(said(run(fake('crash-always', 'process.exit(1);'))).permissionDecisionReason, /exit 1, twice[\s\S]*Try once more \(1 of 3\)/);
-	// Node gone: no retry happens, so no "try once more"; the held session is sent to the owner, since running kit.mjs
-	// status itself is held by this same deny (the build 22 sweep).
-	const gone = path.join(fakes, 'no-node.exe');
-	const one = run(fake('ok', "process.stdout.write('{}');"), gone);
-	assert.equal(said(one).permissionDecision, 'deny');
-	assert.match(said(one).permissionDecisionReason, /node could not be started/);
-	assert.match(said(one).permissionDecisionReason, /ask the owner[\s\S]*kit\.mjs status/);
-	assert.doesNotMatch(said(one).permissionDecisionReason, /Try once more/);
-	assert.doesNotMatch(said(run(fake('ok2', "process.stdout.write('{}');"), gone)).permissionDecisionReason, /Try once more/);
-	const third = said(run(fake('ok3', "process.stdout.write('{}');"), gone)).permissionDecisionReason;
-	assert.match(third, /Stop retrying[\s\S]*ask the owner/);
-	assert.match(third, /kit\.mjs status[\s\S]*install user/);
+	assert.equal(fs.readFileSync(h.count, 'utf8'), '0');
+	// A crash on both tries: the cause is named, the owner is sent to the repair, and the miss is counted.
+	const always = said(h.run(h.launcher('crash-always', 'process.exit(1);')));
+	assert.equal(always.permissionDecision, 'deny');
+	assert.match(always.permissionDecisionReason, /exit 1, twice/);
+	assert.match(always.permissionDecisionReason, STOP);
+	assert.doesNotMatch(always.permissionDecisionReason, /Try once more/);
+	assert.equal(h.tries('crash-always'), 2, 'one retry, no more');
+	assert.equal(fs.readFileSync(h.count, 'utf8'), '1');
 	// Always slow: denied with the cause, inside Claude Code's 10 second hook limit.
-	const stuck = run(fake('stuck', 'setTimeout(()=>{},20000);'));
-	assert.match(said(stuck).permissionDecisionReason, /did not answer within 4 seconds/);
+	const stuck = h.run(h.launcher('stuck', 'setTimeout(()=>{},20000);'));
+	assert.equal(said(stuck).permissionDecision, 'deny');
+	assert.match(said(stuck).permissionDecisionReason, /did not answer within 4 seconds, twice/);
+	assert.match(said(stuck).permissionDecisionReason, STOP);
 	assert.ok(stuck.ms < 10000, `${stuck.ms} ms`);
-	// The commit security review: a timeout (or cat) found first on the session's PATH is not trusted; the script runs
-	// the system's own, so a planted one cannot answer for the launcher.
+	assert.equal(fs.readFileSync(h.count, 'utf8'), '2');
+	// Only the launcher's own acknowledged answer counts: silence, a blank line and {} are no answer on a call that can be stopped.
+	for (const [name, body] of [['silent', ''], ['blank', "process.stdout.write('  \\n');"], ['empty', "process.stdout.write('{}');"], ['bare-false', "process.stdout.write('{\"kitAck\":false}');"]]) {
+		const r = h.run(h.launcher(name, body));
+		assert.equal(said(r).permissionDecision, 'deny', name);
+		assert.match(said(r).permissionDecisionReason, /gave no answer it acknowledged/, name);
+		assert.match(said(r).permissionDecisionReason, STOP, name);
+	}
+	// A launcher that is gone, unrecorded, or changed since install is named and denied; none of them is run.
+	const gone = h.run(path.join(h.home, 'kit-tools', 'gone.cjs'));
+	assert.equal(said(gone).permissionDecision, 'deny');
+	assert.match(said(gone).permissionDecisionReason, /missing or not a file with bytes in it/);
+	assert.match(said(gone).permissionDecisionReason, STOP);
+	const loose = h.launcher('unrecorded', ACK, { recorded: false });
+	assert.match(said(h.run(loose)).permissionDecisionReason, /has no install record/);
+	assert.equal(h.tries('unrecorded'), 0, 'an unrecorded launcher never ran');
+	const edited = h.launcher('edited', ACK);
+	fs.appendFileSync(edited, '\n// changed after install\n');
+	assert.match(said(h.run(edited)).permissionDecisionReason, /no longer matches what install wrote/);
+	assert.equal(h.tries('edited'), 0, 'a changed launcher never ran');
+	// The commit security review: a timeout, cat or git found first on the session's PATH is not trusted, and the
+	// launcher's answer is still the one used.
 	const planted = kitTemp.makeTemp('planted-path-');
-	for (const n of ['timeout', 'cat']) fs.writeFileSync(path.join(planted, n), "#!/bin/sh\nprintf '{}'\n", { mode: 0o755 });
-	const pathed = spawnSync(BASH, ['-c', `PATH='${posix(planted).replace(/^([A-Za-z]):/, (m, d) => `/${d.toLowerCase()}`)}':"$PATH" sh '${posix(start)}' '${posix(process.execPath)}' '${posix(fake('deny', `process.stdout.write(${JSON.stringify(DENY)});`))}'`], { input: '{"tool_name":"Bash"}', encoding: 'utf8', env: ENV, timeout: 30000 });
-	assert.equal(said({ out: pathed.stdout }).permissionDecisionReason, 'push held', pathed.stdout);
-	// Node back: the next good start resets the count.
-	assert.equal(run(fake('back', "process.stdout.write('{}');")).out, '{}');
-	assert.equal(fs.readFileSync(count, 'utf8'), '0');
-	// The start script gone: the installed line still denies, naming the repair.
-	fs.rmSync(start);
-	const missing = bash(s, 'git status');
-	assert.equal(missing.decision, 'deny');
-	assert.match(missing.reason, /start script could not run[\s\S]*ask the owner/);
-	assert.match(missing.reason, /kit\.mjs status[\s\S]*install user/);
+	for (const n of ['timeout', 'cat', 'node']) fs.writeFileSync(path.join(planted, n), "#!/bin/sh\nprintf '{}'\n", { mode: 0o755 });
+	assert.equal(said(h.run(h.launcher('deny', `process.stdout.write(${JSON.stringify(DENY)});`), { env: withPath(planted) })).permissionDecisionReason, 'push held');
+	// The next good start resets the count.
+	assert.equal(h.run(h.launcher('back', ACK)).out, '');
+	assert.equal(fs.readFileSync(h.count, 'utf8'), '0');
+	// An event that cannot stop a call needs no ack: its answer, even {}, goes through as it is.
+	assert.equal(h.run(h.launcher('post', "process.stdout.write('{}');"), { input: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash' }) }).out, '{}');
+	// The start script gone: the installed line still denies, and status names the missing file.
+	fs.rmSync(installedStart);
+	assert.equal(bash(s, 'git status').decision, 'deny');
+	assert.match(status(home, proj).text, /kit-tools\/kit-start\.cjs changed outside install \(missing\)/);
 });
 
 // K250 (1.49.0): the start script trimmed PATH for the launcher too, so on Windows (Git for Windows keeps no git in
@@ -2063,37 +2110,38 @@ test('the guard start script retries once, names why a start failed, and lets on
 // now gets the system folders plus Git for Windows' own /cmd; never the session's PATH, where a planted git could answer.
 // why: guards rule:outward-acts (the guards must reach git on Windows, and never a git planted on the session PATH)
 test('the guard start script lets the launcher find git, never a git planted on the session PATH (K250)', { windows: true }, () => {
-	const { home } = setup();
-	const start = path.join(home, 'kit-tools', 'kit-start.sh');
+	const h = startHome();
 	const bin = kitTemp.makeTemp('session-path-');
 	// A planted git (both shapes, so either OS would pick it), timeout and cat on the session's PATH.
 	for (const n of ['git', 'git.cmd', 'timeout', 'cat']) fs.writeFileSync(path.join(bin, n), "#!/bin/sh"+String.fromCharCode(10)+"printf planted"+String.fromCharCode(10), { mode: 0o755 });
 	// Windows runs only an .exe by a bare name: node itself, copied as git.exe, answers with its own version.
 	if (process.platform === 'win32') fs.copyFileSync(process.execPath, path.join(bin, 'git.exe'));
-	const fake = path.join(bin, 'launch.cjs');
-	fs.writeFileSync(fake, "const r=require('child_process').spawnSync('git',['--version'],{encoding:'utf8'});let i='';process.stdin.on('data',(d)=>i+=d).on('end',()=>process.stdout.write(JSON.stringify({git:r.stdout||String(r.error&&r.error.code),input:i})));");
-	const shPath = posix(bin).replace(/^([A-Za-z]):/, (m, d) => `/${d.toLowerCase()}`);
-	const r = spawnSync(BASH, ['-c', `PATH='${shPath}':"$PATH" sh '${posix(start)}' '${posix(process.execPath)}' '${posix(fake)}'`], { input: '{"tool_name":"Bash"}', encoding: 'utf8', env: ENV, timeout: 30000 });
-	const out = JSON.parse(r.stdout);
+	const fake = h.launcher('probe', "const r=require('child_process').spawnSync('git',['--version'],{encoding:'utf8'});let i='';process.stdin.on('data',(d)=>i+=d).on('end',()=>process.stdout.write(JSON.stringify({kitAck:true,git:r.stdout||String(r.error&&r.error.code),input:i,nodeOptions:process.env.NODE_OPTIONS||null,nodePath:process.env.NODE_PATH||null})));");
+	// The session also sets the module-loading variables, which never reach the launcher.
+	const r = h.run(fake, { env: { ...withPath(bin), NODE_OPTIONS: '--no-warnings', NODE_PATH: bin } });
+	const out = JSON.parse(r.out);
 	assert.match(out.git, /^git version/, 'the launcher finds the real git');
-	assert.equal(out.input, '{"tool_name":"Bash"}', 'the input reached the launcher through the system cat, not the planted one');
+	assert.equal(JSON.parse(out.input).tool_name, 'Bash', 'the input reached the launcher');
+	assert.equal(out.nodeOptions, null, 'NODE_OPTIONS is cleared');
+	assert.equal(out.nodePath, null, 'NODE_PATH is cleared');
 });
 
 // R7.2: status holds the start script to its install record, as it holds the launcher line.
 // why: catches a start script changed so it lets every call through, while status says current
 test('status names a changed guard start script (R7.2)', () => {
 	const { home, proj } = setup();
-	assert.doesNotMatch(status(home, proj).text, /kit-start\.sh/);
-	fs.writeFileSync(path.join(home, 'kit-tools', 'kit-start.sh'), '#!/bin/sh\nexit 0\n');
+	assert.doesNotMatch(status(home, proj).text, /kit-start\./);
+	assert.ok(!fs.existsSync(path.join(home, 'kit-tools', 'kit-start.sh')), 'the sh start script is retired');
+	fs.writeFileSync(path.join(home, 'kit-tools', 'kit-start.cjs'), "'use strict';\nprocess.exit(0);\n");
 	const r = status(home, proj);
 	assert.equal(r.current, false, r.text);
-	assert.match(r.text, /kit-start\.sh changed outside install/);
+	assert.match(r.text, /kit-start\.cjs changed outside install/);
 	// The commit security review: a record with no entry for the script is a fault, not a pass.
 	const recFile = path.join(home, 'kit-install.json');
 	const rec = JSON.parse(fs.readFileSync(recFile, 'utf8'));
-	delete rec.files['kit-tools/kit-start.sh'];
+	delete rec.files['kit-tools/kit-start.cjs'];
 	fs.writeFileSync(recFile, JSON.stringify(rec));
-	assert.match(status(home, proj).text, /kit-start\.sh has no install record/);
+	assert.match(status(home, proj).text, /kit-start\.cjs has no install record/);
 });
 
 // CM6 (b), K170 (the S1 replay, reproduced on 1.47.0: status has no state line): the 1.34.0 plan and changelog said

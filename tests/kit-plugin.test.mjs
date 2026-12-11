@@ -175,7 +175,8 @@ test('build plugin writes the plugin layout, the same bytes on every run (K174)'
   const version = fs.readFileSync(path.resolve('VERSION'), 'utf8').trim();
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin/plugin.json'), 'utf8')), { name: 'kit', version, description: `Methodology kit ${version} as a Claude Code plugin (built by kit.mjs build plugin; never edited by hand)` });
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'kit-build.json'), 'utf8')), { name: 'kit', version, tag: 'v9.9.9', commit: 'a'.repeat(40) });
-  for (const f of ['launch.cjs', 'hooks/hooks.json', 'roles.json', 'guard-manifest.json', 'kit-install.json', 'kit-tools/kit-launch.cjs', 'kit-tools/kit-start.cjs', 'kit-tools/kit-start.sh', 'kit-hooks/canary.cjs', 'skills/pre-pr-sweep/approve.mjs', 'agents/builder.md', 'kit/scripts/kit.mjs', 'kit/project/.claude/kit-hook.cjs', 'kit/project/.claude/guard.cjs']) assert.ok(a[f], f);
+  for (const f of ['launch.cjs', 'hooks/hooks.json', 'roles.json', 'guard-manifest.json', 'kit-install.json', 'kit-tools/kit-launch.cjs', 'kit-tools/kit-start.cjs', 'kit-tools/kit-approve.cjs', 'kit-hooks/canary.cjs', 'skills/pre-pr-sweep/approve.mjs', 'agents/builder.md', 'kit/scripts/kit.mjs', 'kit/project/.claude/kit-hook.cjs', 'kit/project/.claude/guard.cjs']) assert.ok(a[f], f);
+  assert.equal(a['kit-tools/kit-start.sh'], undefined, 'the retired sh start script is not bundled');
   assert.ok(!Object.keys(a).some((f) => f.startsWith('kit/tests/') || f.startsWith('kit/.git/')), 'no tests and no git folder in the kit copy');
   assert.equal(fs.readFileSync(path.join(root, 'launch.cjs'), 'utf8'), fs.readFileSync(path.resolve('user/kit-tools/plugin-launch.cjs'), 'utf8'));
   // Plugin agents' own hooks are ignored, so they move into roles.json, and the role file keeps the table's lines.
@@ -187,7 +188,7 @@ test('build plugin writes the plugin layout, the same bytes on every run (K174)'
   assert.deepEqual(roles.checker.Stop, ['canary.cjs', 'clean-tree.cjs']);
   // The manifest names every file a hook runs or loads, by its hash.
   const man = JSON.parse(fs.readFileSync(path.join(root, 'guard-manifest.json'), 'utf8')).files;
-  for (const f of ['launch.cjs', 'hooks/hooks.json', 'roles.json', 'kit-install.json', 'kit-tools/kit-launch.cjs', 'kit-tools/kit-start.cjs', 'kit-tools/kit-start.sh', 'kit-hooks/call-cap.cjs', 'kit/project/.claude/guard.cjs', 'kit/project/.claude/kit-hook.cjs', 'kit/scripts/kit.mjs', 'skills/pre-pr-sweep/approve.mjs']) {
+  for (const f of ['launch.cjs', 'hooks/hooks.json', 'roles.json', 'kit-install.json', 'kit-tools/kit-launch.cjs', 'kit-tools/kit-start.cjs', 'kit-tools/kit-approve.cjs', 'kit-hooks/call-cap.cjs', 'kit/project/.claude/guard.cjs', 'kit/project/.claude/kit-hook.cjs', 'kit/scripts/kit.mjs', 'skills/pre-pr-sweep/approve.mjs']) {
     assert.equal(man[f], crypto.createHash('sha256').update(fs.readFileSync(path.join(root, f))).digest('hex'), f);
   }
   // The stamp the kit's guard reads its user-layer hooks against.
