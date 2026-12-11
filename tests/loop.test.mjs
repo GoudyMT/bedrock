@@ -826,8 +826,14 @@ test('an owner step is also cleared by a hash-verified passkey approval tool, an
 	const tools = path.join(r.cfg, 'kit-tools');
 	fs.mkdirSync(tools, { recursive: true });
 	const marker = path.join(r.cfg, 'm7-asked.txt');
+	// The copied owner-yes.cjs filled in as install project fills it: an unfilled copy never takes CLAUDE_CONFIG_DIR alone as
+	// the owner's folder for a passkey tap.
+	const filled = (x) => { const f = path.join(x.dir, '.claude', 'owner-yes.cjs'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('"{{CLAUDE_HOME}}"', JSON.stringify(x.cfg))); };
+	filled(r);
+	// The stub's tap time is read from the folder's m7-at.txt, so a test can place the tap before or after the run opened.
 	const install = (cfg, answer, record = true) => {
-		const codeText = `const fs = require('fs');\nexports.ownerApproved = (input, kind) => { fs.appendFileSync(${JSON.stringify(marker)}, JSON.stringify([input.tool_input.command, kind]) + '\\n'); return ${answer}; };\n`;
+		const at = JSON.stringify(path.join(cfg, 'm7-at.txt'));
+		const codeText = `const fs = require('fs');\nconst seen = (input, kind) => fs.appendFileSync(${JSON.stringify(marker)}, JSON.stringify([input.tool_input.command, kind]) + '\\n');\nexports.ownerApproved = (input, kind) => { seen(input, kind); return ${answer}; };\nexports.ownerApproval = (input, kind) => { seen(input, kind); return ${answer} ? { challenge: 'chal-loop-1', approvedAt: Number(fs.readFileSync(${at}, 'utf8')) } : null; };\n`;
 		const file = path.join(cfg, 'kit-tools', 'kit-approve.cjs');
 		fs.writeFileSync(file, codeText);
 		if (record) fs.writeFileSync(path.join(cfg, 'kit-install.json'), JSON.stringify({ files: { 'kit-tools/kit-approve.cjs': sha(Buffer.from(codeText)) } }));
@@ -842,14 +848,21 @@ test('an owner step is also cleared by a hash-verified passkey approval tool, an
 	ownerTaps(r, act);
 	assert.equal(loop(r, ['count', 'visual-check']).status, 0, 'the transcript Yes still clears it');
 	const q = repo();
+	filled(q);
 	fs.mkdirSync(path.join(q.cfg, 'kit-tools'), { recursive: true });
 	install(q.cfg, true, true);
 	loop(q, ['start', 'K1']);
+	fs.writeFileSync(path.join(q.cfg, 'm7-at.txt'), '1');
+	assert.equal(loop(q, ['count', 'visual-check']).status, 1, 'a tap from before the run opened is no Yes');
+	fs.writeFileSync(path.join(q.cfg, 'm7-at.txt'), '4102444800000');
 	assert.equal(loop(q, ['count', 'visual-check']).status, 0, 'a hash-verified passkey approval alone clears the step');
+	assert.ok(log(q).some((e) => e.tap === 'm7:chal-loop-1'), 'the tap is spent by its challenge id');
 	const realApprove = createRequire(import.meta.url)(path.resolve('user/kit-tools/kit-approve.cjs'));
 	const action = realApprove.testing.actionOf('run-script', ['node', '.claude/loop.mjs', 'visual-check', 'abcdef'], r.dir);
 	assert.ok(action, 'actionOf accepts node .claude/loop.mjs');
 	const h = realApprove.testing.closureSha256(r.dir, action.files);
 	assert.match(h, /^[0-9a-f]{64}$/, 'real kit-approve hashes .claude/loop.mjs');
+	fs.appendFileSync(path.join(r.dir, '.claude', 'owner-yes.cjs'), '// changed\n');
+	assert.notEqual(realApprove.testing.closureSha256(r.dir, action.files), h, 'owner-yes.cjs, loaded through createRequire, is in the hash');
 	assert.throws(() => realApprove.testing.closureSha256(r.dir, ['.claude/guard.cjs']), /folder no tap approves/, 'other .claude files stay blocked');
 });

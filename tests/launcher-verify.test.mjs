@@ -1325,23 +1325,28 @@ test('M7 the launcher accepts a live tap for the same command only through a rec
 		const L = require((() => { fs.copyFileSync(SRC, path.join(home, 'kit-tools', 'kit-launch.cjs')); return path.join(home, 'kit-tools', 'kit-launch.cjs'); })());
 		const approveFile = path.join(home, 'kit-tools', 'kit-approve.cjs');
 		fs.copyFileSync(path.resolve('user/kit-tools/kit-approve.cjs'), approveFile);
-		const A = require(approveFile);
-		const T = A.testing;
+		assert.equal(require(approveFile).testing, undefined, 'an installed copy hands out no test seam');
+		// The source copy's seam, over this Claude folder on the real clock: the yes is asked and tapped as the owner's would be.
+		const T = require(path.resolve('user/kit-tools/kit-approve.cjs')).testing;
 		const repoDir = kitTemp.makeTemp('m7-repo-');
 		git(repoDir, 'init', '-q', '-b', 'main');
 		fs.mkdirSync(path.join(repoDir, 'scripts'));
 		fs.writeFileSync(path.join(repoDir, 'scripts', 's.mjs'), 'console.log(1);\n');
 		git(repoDir, 'add', '.');
 		git(repoDir, 'commit', '-qm', 'init');
-		const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+		const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
 		const b64u = (b) => Buffer.from(b).toString('base64url');
-		fs.writeFileSync(path.join(home, 'kit-guard', 'kit-approve-pubkey.json'), JSON.stringify({ v: 1, credentialId: 'AAAA', spki: b64u(publicKey.export({ type: 'spki', format: 'der' })), rpId: 'localhost', origin: 'http://localhost:47831', counterRequired: false, be: 1, bs: 1, enrolledAt: 0 }));
-		const action = T.actionOf('run-script', ['node', 'scripts/s.mjs'], repoDir);
-		const live = T.liveGit(repoDir);
-		const t = Date.now();
-		const payload = { v: 'kit-approve/v1', kind: 'run-script', argsHash: T.argsHashOf(action.args), ...live, closureSha256: T.closureSha256(live.repoRoot, ['scripts/s.mjs']), worktreeDirtySha256: T.worktreeDirtySha256(live.repoRoot), issuedAt: t, expiresAt: t + 30 * 60 * 1000, nonce: 'n' };
-		const approvals = { [T.challengeOf(payload)]: { payload, approvedAt: t, expiresAt: payload.expiresAt } };
-		fs.writeFileSync(path.join(home, 'kit-guard', 'kit-approve-state.json'), JSON.stringify({ v: 1, counter: 0, pending: {}, approvals, spent: {}, enroll: null }));
+		const origin = 'http://localhost:47831';
+		fs.writeFileSync(path.join(home, 'kit-guard', 'kit-approve-pubkey.json'), JSON.stringify({ v: 1, credentialId: 'AAAA', spki: b64u(publicKey.export({ type: 'spki', format: 'der' })), rpId: 'localhost', origin, counterRequired: false, be: 1, bs: 1, enrolledAt: 0 }));
+		const ap = T.makeApprover({ home });
+		const asked = ap.request(T.actionOf('run-script', ['node', 'scripts/s.mjs'], repoDir));
+		assert.equal(asked.ok, true, asked.why);
+		// A synced passkey's answer: rp id hash, flags UP UV BE BS, counter 0, signed over authData and the client data hash.
+		const authData = Buffer.concat([crypto.createHash('sha256').update('localhost').digest(), Buffer.from([0x1d, 0, 0, 0, 0])]);
+		const client = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge: asked.challenge, origin }));
+		const signature = crypto.sign('sha256', Buffer.concat([authData, crypto.createHash('sha256').update(client).digest()]), privateKey);
+		const tapped = ap.submit({ id: 'AAAA', rawId: 'AAAA', response: { authenticatorData: b64u(authData), clientDataJSON: b64u(client), signature: b64u(signature) } });
+		assert.equal(tapped.ok, true, tapped.why);
 		if (record) fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { 'kit-tools/kit-approve.cjs': sha(fs.readFileSync(approveFile)) } }));
 		const input = (extra = {}) => ({ tool_name: 'Bash', tool_input: { command: 'node scripts/s.mjs' }, cwd: repoDir, ...extra });
 		return { home, L, input, approveFile };

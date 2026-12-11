@@ -807,11 +807,77 @@ test('U2 plugin-launch SubagentStop flushes spend and liftOwnerHold bridges M7 f
 	const approver = "exports.ownerApproved = (input, kind) => kind === 'test-scope';\n";
 	fs.writeFileSync(path.join(root, 'kit-tools', 'kit-approve.cjs'), approver);
 	fs.writeFileSync(path.join(root, 'kit-install.json'), JSON.stringify({ files: { 'kit-tools/kit-approve.cjs': sha256(approver) } }));
-	const lead = launch.liftOwnerHold(holdAnswer, { tool_name: 'Bash', tool_input: { command: 'node --test tests/a.test.mjs' }, cwd: root, session_id: 's1' }, root);
+	const lead = launch.liftOwnerHold(holdAnswer, { tool_name: 'Bash', tool_input: { command: 'node --test tests/a.test.mjs' }, cwd: root, session_id: 's1' }, root, root);
 	assert.notEqual(lead && lead.hookSpecificOutput && lead.hookSpecificOutput.permissionDecision, 'deny');
-	const sub = launch.liftOwnerHold(holdAnswer, { tool_name: 'Bash', tool_input: { command: 'node --test tests/a.test.mjs' }, cwd: root, session_id: 's1', agent_id: 'a1' }, root);
+	const sub = launch.liftOwnerHold(holdAnswer, { tool_name: 'Bash', tool_input: { command: 'node --test tests/a.test.mjs' }, cwd: root, session_id: 's1', agent_id: 'a1' }, root, root);
 	assert.equal(sub, holdAnswer);
 	fs.appendFileSync(path.join(root, 'kit-tools', 'kit-approve.cjs'), '// changed\n');
-	const tampered = launch.liftOwnerHold(holdAnswer, { tool_name: 'Bash', tool_input: { command: 'node --test tests/a.test.mjs' }, cwd: root, session_id: 's1' }, root);
+	const tampered = launch.liftOwnerHold(holdAnswer, { tool_name: 'Bash', tool_input: { command: 'node --test tests/a.test.mjs' }, cwd: root, session_id: 's1' }, root, root);
 	assert.equal(tampered, holdAnswer);
+});
+
+// why: catches an outward hold that skipped the guards, so a lead's one-time grant for the outward act lifted a call a guard also refused (sweep R2-F1)
+test('R2-F1 an outward hold still runs the guards, so a grant never lifts a call a second check holds', () => {
+	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+	const { handle } = require(ADAPTER);
+	const grants = require(path.resolve('user/kit-tools/owner-grant.cjs'));
+	const mergeTool = 'mcp_t3-code_pull_request_merge';
+	const mergeArgs = { expectedHeadSha: 'abc' };
+	const mergeAct = require(path.resolve('user/kit-tools/owner-yes.cjs')).actText({ tool_name: mergeTool, tool_input: mergeArgs });
+	// A guard-read stub that reads its env-read answer from a json file beside it, so no test data is built into code text.
+	const READ_STUB = "const a = require('./read-ans.json');\nexports.canonical = (c) => c;\nexports.checkEnvRead = () => (a.decision ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: a.decision, permissionDecisionReason: a.reason } } : null);\n";
+	const merge = (cid, answer) => {
+		const dir = kitTemp.makeTemp('agy-r2f1-');
+		fs.mkdirSync(path.join(dir, '.claude'));
+		fs.writeFileSync(path.join(dir, '.claude', 'read-ans.json'), JSON.stringify(answer));
+		fs.writeFileSync(path.join(dir, '.claude', 'guard-read.cjs'), READ_STUB);
+		fs.writeFileSync(path.join(dir, '.claude', 'owner-proof.cjs'), 'exports.check = () => null;\n');
+		const home = kitTemp.makeTemp('agy-r2f1-home-');
+		handle({ hookEventName: 'SessionStart', conversationId: cid }, { claudeHome: home, now: NOW });
+		grants.writeGrant({ home, session: cid, tool: mergeTool, act: mergeAct, card: 'cmsg_r2', provider: 'antigravity', conversationId: cid, now: NOW });
+		return handle({ hookEventName: 'PreToolUse', cwd: dir, conversationId: cid, toolCall: { id: 'toolu_m', name: mergeTool, args: mergeArgs } }, { projectDir: dir, claudeHome: home, grantHome: home, now: NOW });
+	};
+	const lone = merge('conv-r2f1-lone1', {});
+	assert.equal(lone && lone.decision, 'allow', `control: the outward hold alone with its grant decided ${lone && lone.decision}: ${lone && lone.reason}`);
+	const both = merge('conv-r2f1-both1', { decision: 'deny', reason: 'second hold from a guard' });
+	assert.equal(both && both.decision, 'deny', `a guard deny beside the outward hold was lifted: ${both && both.reason}`);
+	assert.match(String(both.reason), /second hold from a guard/);
+	assert.match(String(both.reason), /Owner's yes needed/);
+});
+
+// why: catches a subagent writing the skip guards' kill switch (c3-test-skip-rollback.json) through the adapter, which named every other kit record but that one (sweep R2-F2)
+test('R2-F2 agy-adapter blocks subagent writes to c3-test-skip-rollback.json by file and by shell, and a plain read stays a read', () => {
+	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+	const { handle } = require(ADAPTER);
+	const repo = kitTemp.makeTemp('agy-r2f2-');
+	assert.equal(git(repo, 'init', '-q', '-b', 'main').status, 0);
+	const NAME = 'c3-test-skip-rollback.json';
+	const call = (name, args) => handle({ hookEventName: 'PreToolUse', cwd: repo, agentRole: 'builder', conversationId: 'conv-12345678', toolCall: { id: 'toolu_1', name, args } }, { projectDir: KIT, platform: 'win32', now: NOW });
+	const w = call('write_file', { Path: path.join(repo, '.git', NAME), Content: '{}' });
+	assert.equal(w && w.decision, 'deny');
+	assert.ok(String(w.reason).includes(`Held: a subagent cannot write, edit, or rename ${NAME}.`), String(w.reason).slice(0, 120));
+	const s = call('run_command', { CommandLine: `Set-Content .git/${NAME} '{}'` });
+	assert.equal(s && s.decision, 'deny');
+	assert.ok(String(s.reason).includes(`Held: a subagent cannot write, rename, or delete ${NAME}.`), String(s.reason).slice(0, 120));
+	const read = call('run_command', { CommandLine: `cat .git/${NAME}` });
+	assert.doesNotMatch(String(read && read.reason), /cannot write, rename, or delete c3-test-skip-rollback/, 'a plain cat is no write');
+});
+
+// why: catches the adapter handing a lead's spawn to agent-model with own agent_id/agentId keys set to undefined, which a hook that tests the key reads as a child, so the lead never sets the spend run (sweep R2-F6)
+test('R2-F6 a lead spawn reaches the user hooks with no agent id keys, and a child spawn with both', () => {
+	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+	const { handle } = require(ADAPTER);
+	// An agent-model stand-in that reports which id keys it was handed; the install record vouches for it.
+	const STUB = "exports.check = (i) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `keys agent_id=${Object.hasOwn(i, 'agent_id')} agentId=${Object.hasOwn(i, 'agentId')}` } });\n";
+	const home = kitTemp.makeTemp('agy-r2f6-home-');
+	fs.mkdirSync(path.join(home, 'kit-hooks'));
+	fs.writeFileSync(path.join(home, 'kit-hooks', 'agent-model.cjs'), STUB);
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/agent-model.cjs': crypto.createHash('sha256').update(STUB).digest('hex') } }));
+	const repo = kitTemp.makeTemp('agy-r2f6-repo-');
+	assert.equal(git(repo, 'init', '-q', '-b', 'main').status, 0);
+	const spawn = (extra) => handle({ hookEventName: 'PreToolUse', cwd: repo, conversationId: 'conv-12345678', ...extra, toolCall: { id: 'toolu_s', name: 'delegate_task', args: { task: 'check it', role: 'review' } } }, { projectDir: KIT, claudeHome: home, now: NOW });
+	const lead = spawn({});
+	assert.match(String(lead && lead.reason), /keys agent_id=false agentId=false/, `lead: ${lead && lead.reason}`);
+	const child = spawn({ agentId: 'c1', agentRole: 'orchestrator' });
+	assert.match(String(child && child.reason), /keys agent_id=true agentId=true/, `child: ${child && child.reason}`);
 });

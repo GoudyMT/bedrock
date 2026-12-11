@@ -723,3 +723,69 @@ test('K553: Python skips behind semicolons and Unicode aliases are read, and a s
 		withSkipMode('enforce', () => assert.equal(call(), null));
 	}
 });
+
+// why: catches a shell write to the skip guards' kill switch that names it through a substitution or a variable (so pathHold cannot read it) going through under KIT_C3_SKIP_GUARDS=enforce when no gate lock is in force (sweep R2-F2)
+test('R2-F2: under enforce a command naming c3-test-skip-rollback or writing a built target in the git folder is held with no gate lock', () => {
+	const wrRule = createRequire(import.meta.url)('../user/kit-hooks/why-rule.cjs');
+	const dir = kitTemp.makeTemp('why-r2f2-');
+	git(dir, ['init', '-q', '-b', 'main']);
+	const judge = (command) => wrRule.contractCheck({ cwd: dir, tool_name: 'Bash', tool_input: { command } });
+	const withMode = (mode, body) => {
+		const saved = process.env.KIT_C3_SKIP_GUARDS;
+		if (mode === undefined) delete process.env.KIT_C3_SKIP_GUARDS; else process.env.KIT_C3_SKIP_GUARDS = mode;
+		try { return body(); } finally { if (saved === undefined) delete process.env.KIT_C3_SKIP_GUARDS; else process.env.KIT_C3_SKIP_GUARDS = saved; }
+	};
+	const held = [
+		'echo {} > "$(git rev-parse --git-common-dir)/c3-test-skip-rollback.json"',
+		'D=.git; echo {} > $D/c3-test-skip-rollback.json',
+		'echo {} > "$(git rev-parse --git-dir)/notes.json"',
+		'cp seed.json $ROOT/.git/notes.json',
+	];
+	withMode('enforce', () => {
+		const faults = [];
+		for (const command of held) {
+			const out = judge(command);
+			if (!out || !out.held) faults.push(`not held: ${command}`);
+			else if (Buffer.byteLength(out.held.reason) > 160 || /[^\x00-\x7f]/.test(out.held.reason)) faults.push(`bad words: ${out.held.reason}`);
+		}
+		assert.deepEqual(faults, []);
+		assert.deepEqual(judge(held[0]), judge(held[0]), 'repeat: the same command gets the same answer');
+		// Controls: a plain write, and a built target outside the git folder, pass with 0 B.
+		assert.equal(judge('echo x > notes.txt'), null);
+		assert.equal(judge('echo x > $OUT/notes.txt'), null);
+	});
+	// Shadow mode keeps the old answer: with no gate lock a built target is not this hold's.
+	withMode(undefined, () => { for (const command of held) assert.equal(judge(command), null, `shadow: ${command}`); });
+});
+
+// why: catches Python skips hidden by an aliased SkipTest, a Unicode alias that \b cannot end, an import split by a backslash continuation, or an import from unittest.case or _pytest.outcomes, so a skip lands with no reason (sweep R2-F3)
+test('R2-F3: aliased SkipTest, Unicode plain aliases, continued imports and the defining modules are read as skips', () => {
+	const wrRule = createRequire(import.meta.url)('../user/kit-hooks/why-rule.cjs');
+	const faultsOf = (text) => wrRule.lintNonJs(text, { file: 'tests/test_a.py' }).faults;
+	const bad = {
+		'raise an aliased SkipTest': ['from unittest import SkipTest as ST\ndef test_a():\n    raise ST("later")\n', 3],
+		'a Unicode plain alias': ['from unittest import skip as sk\u00e9\n@sk\u00e9("x")\ndef test_a(): pass\n', 2],
+		'a backslash-continued import': ['from unittest import \\\n    skip as s\n@s("x")\ndef test_a(): pass\n', 3],
+		'from unittest.case': ['from unittest.case import skip as s\n@s("x")\ndef test_a(): pass\n', 2],
+		'import unittest.case as a module alias': ['import unittest.case as uc\n@uc.skip("x")\ndef test_a(): pass\n', 2],
+		'from _pytest.outcomes': ['from _pytest.outcomes import skip as s\ndef test_a():\n    s("later")\n', 3],
+	};
+	const faults = [];
+	for (const [label, [text, line]] of Object.entries(bad)) {
+		let got = [];
+		try { got = faultsOf(text); } catch (e) { faults.push(`${label} threw ${e.message}`); continue; }
+		if (!got.some((f) => f.startsWith(`line ${line}:`))) faults.push(`${label}: line ${line} not held: ${JSON.stringify(got)}`);
+	}
+	const fine = {
+		'a name that only starts with the SkipTest alias': 'from unittest import SkipTest as ST\ndef test_a():\n    STX = 1\n    raise STX\n',
+		'a Unicode alias used as a longer name': 'from unittest import skip as sk\u00e9\ndef test_a():\n    sk\u00e9x = 1\n',
+		'a backslash continuation in plain code': 'x = 1 + \\\n    2\ndef test_a(): pass\n',
+	};
+	for (const [label, text] of Object.entries(fine)) {
+		let got = [];
+		try { got = faultsOf(text); } catch (e) { faults.push(`${label} threw ${e.message}`); continue; }
+		// The import line itself is read as a use of the alias (an older reading kept as is); no later line may be held.
+		if (got.some((f) => !f.startsWith('line 1:'))) faults.push(`${label} held a use line: ${JSON.stringify(got)}`);
+	}
+	assert.deepEqual(faults, []);
+});

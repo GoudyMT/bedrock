@@ -1520,3 +1520,83 @@ test('C5 Explore.md sets omitClaudeMd: true, carries no hooks: block, and keeps 
 	assert.match(front[1], /^name: Explore$/m);
 });
 
+
+// why: catches a create_threads call whose top-level model or effort the thread's own silently overwrites (so a decoy top slot hides the real one), a create_threads of n threads counted as one spawn, and a lead spawn handed in-process with agent id keys set to undefined read as a child that never sets the spend run (sweep R2-F6, R2-F8)
+test('R2-F6 and R2-F8 agent-model: a top-level vs per-thread conflict is refused, create_threads counts every thread, and undefined id keys are a lead', () => {
+	const AGENT_MODEL_HOOK = path.resolve('user/kit-hooks/agent-model.cjs');
+	// Each call runs in one child process; a call marked _undefIds gets own agent_id and agentId keys set to undefined, which JSON cannot carry.
+	const CHECK_ALL = "const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(a.hook); process.stdout.write(JSON.stringify(a.calls.map((c) => { if (c._undefIds) { delete c._undefIds; c.agent_id = undefined; c.agentId = undefined; } return m.check(c); })));";
+	const newRepo = (tag) => {
+		const dir = kitTemp.makeTemp(tag);
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', dir], { encoding: 'utf8' }).status, 0);
+		return fs.realpathSync.native(dir);
+	};
+	function checkAll(hook, cfg, calls) {
+		const r = spawnSync(process.execPath, ['-e', CHECK_ALL], { encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: cfg, CLAUDE_CONFIG_DIR: cfg, KIT_TEST_ARGS: JSON.stringify({ hook, calls }) } });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout);
+	}
+	const roleCfg = () => {
+		const cfg = kitTemp.makeTemp('amodel-r2-cfg-');
+		fs.mkdirSync(path.join(cfg, 'agents'));
+		for (const [name, model] of [['writer', HAIKU], ['reviewer', SONNET]]) fs.writeFileSync(path.join(cfg, 'agents', `${name}.md`), `---\nname: ${name}\nmodel: ${model}\n---\nrole\n`);
+		return cfg;
+	};
+	function enforcedHook() {
+		const root = kitTemp.makeTemp('amodel-r2-kit-');
+		const hookDir = path.join(root, 'kit-hooks');
+		fs.mkdirSync(hookDir);
+		fs.copyFileSync(AGENT_MODEL_HOOK, path.join(hookDir, 'agent-model.cjs'));
+		fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode() { return 'enforce'; } };\n");
+		fs.mkdirSync(path.join(root, 'kit-tools'));
+		fs.copyFileSync(path.resolve('user/kit-tools/model-table.mjs'), path.join(root, 'kit-tools', 'model-table.mjs'));
+		return path.join(hookDir, 'agent-model.cjs');
+	}
+	const CT = 'mcp__t3-code__create_threads';
+	const thread = (extra = {}) => ({ title: 't', role: 'writer', prompt: 'Role: writer\nUnit: U1\nBuild it.', ...extra });
+	{
+		const dir = newRepo('amodel-r2-conf-');
+		const CASES = [
+			['a top target.model under a thread target.model', { target: { model: SONNET }, threads: [thread({ target: { model: HAIKU } })] }, /thread 1.*conflicting model fields/],
+			['a top model under a thread model', { model: SONNET, threads: [thread({ model: HAIKU })] }, /thread 1.*conflicting model fields/],
+			['a top effort under a thread effort', { target: { model: HAIKU, options: { effort: 'high' } }, threads: [thread({ target: { model: HAIKU, options: { effort: 'low' } } })] }, /thread 1.*conflicting effort fields/],
+			['the second thread only', { effort: 'high', threads: [thread({ target: { model: HAIKU } }), thread({ effort: 'low', target: { model: HAIKU } })] }, /thread 2.*conflicting effort fields/],
+			['allowed: the same model at the top and in the thread', { target: { model: HAIKU }, threads: [thread({ target: { model: HAIKU } })] }, 'allow'],
+			['allowed: a top model and a thread with none', { target: { model: HAIKU }, threads: [thread()] }, 'allow'],
+			['allowed: the same effort at the top and in the thread', { effort: 'medium', threads: [thread({ effort: 'medium', target: { model: HAIKU } })] }, 'allow'],
+		];
+		const answers = checkAll(enforcedHook(), roleCfg(), CASES.map(([, input]) => ({ tool_name: CT, tool_input: input, cwd: dir })));
+		const faults = [];
+		CASES.forEach(([label, , expected], i) => {
+			const out = answers[i];
+			if (expected === 'allow') { if (out !== null) faults.push(`${label}: ${JSON.stringify(out)}`); return; }
+			const hso = out && out.hookSpecificOutput;
+			if (!hso || hso.permissionDecision !== 'deny' || !expected.test(hso.permissionDecisionReason)) faults.push(`${label}: ${JSON.stringify(out)}`);
+			else if (Buffer.byteLength(hso.permissionDecisionReason) > 128 || !/^[\x20-\x7e]+$/.test(hso.permissionDecisionReason)) faults.push(`${label}: words not ASCII or over 128 bytes`);
+		});
+		assert.deepEqual(faults, []);
+	}
+	{
+		const dir = newRepo('amodel-r2-count-');
+		const cfg = roleCfg();
+		const state = () => JSON.parse(fs.readFileSync(path.join(dir, '.git', 'kit-spend-state.json'), 'utf8'));
+		const [first] = checkAll(AGENT_MODEL_HOOK, cfg, [{ tool_name: CT, tool_input: { threads: [thread(), thread(), thread()] }, cwd: dir, session_id: 'lead-T' }]);
+		assert.equal(first, null, JSON.stringify(first));
+		assert.deepEqual([state().run, state().runSpawns], ['lead-T', 3], 'three threads are three spawns');
+		const [plain] = checkAll(AGENT_MODEL_HOOK, cfg, [{ tool_name: 'Agent', tool_input: { subagent_type: 'general-purpose', prompt: 'x' }, cwd: dir, session_id: 'lead-T' }]);
+		assert.equal(plain, null);
+		assert.equal(state().runSpawns, 4, 'control: an ordinary spawn counts one');
+	}
+	{
+		const dir = newRepo('amodel-r2-lead-');
+		const cfg = roleCfg();
+		const state = () => JSON.parse(fs.readFileSync(path.join(dir, '.git', 'kit-spend-state.json'), 'utf8'));
+		const spawn = (extra) => checkAll(AGENT_MODEL_HOOK, cfg, [{ tool_name: 'Agent', tool_input: { subagent_type: 'general-purpose', prompt: 'x' }, cwd: dir, ...extra }])[0];
+		assert.equal(spawn({ session_id: 'lead-A' }), null);
+		assert.equal(state().run, 'lead-A');
+		assert.equal(spawn({ session_id: 'lead-B', _undefIds: true }), null);
+		assert.equal(state().run, 'lead-B', 'own id keys set to undefined are a lead, which sets the run');
+		assert.equal(spawn({ session_id: 'child-C', agent_id: '' }), null);
+		assert.equal(state().run, 'lead-B', 'control: an empty agent_id is still a child');
+	}
+});

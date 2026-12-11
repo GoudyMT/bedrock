@@ -370,8 +370,9 @@ test('U4 owner-yes.cjs and approve.mjs take the passkey tap only from the hash-c
 	const { default: crypto } = await import('node:crypto');
 	const { createRequire } = await import('node:module');
 	// A Claude folder holding a stand-in kit-approve.cjs and the install record that names its hash.
+	// The folder is <home>/.claude, so an unfilled copy run with HOME (USERPROFILE) at <home> reads it as the account's own.
 	const passkeyHome = (stub, { hash, record = true } = {}) => {
-		const dir = kitTemp.makeTemp('u4-m7-');
+		const dir = path.join(kitTemp.makeTemp('u4-m7-'), '.claude');
 		fs.mkdirSync(path.join(dir, 'kit-tools'), { recursive: true });
 		const tool = path.join(dir, 'kit-tools', 'kit-approve.cjs');
 		fs.writeFileSync(tool, stub);
@@ -379,7 +380,16 @@ test('U4 owner-yes.cjs and approve.mjs take the passkey tap only from the hash-c
 		return dir;
 	};
 	const SAY_YES = "const fs = require('fs'); const path = require('path');\nexports.ownerApproved = (input, kind) => { fs.writeFileSync(path.join(__dirname, 'seen.json'), JSON.stringify({ input, kind })); return true; };\nexports.ownerApproval = (input, kind) => { fs.writeFileSync(path.join(__dirname, 'seen.json'), JSON.stringify({ input, kind })); return { challenge: 'chal-u4-1', approvedAt: Date.now() }; };\n";
-	const ownerYes = createRequire(import.meta.url)(path.join(KIT, 'user', 'kit-tools', 'owner-yes.cjs'));
+	const OY_SRC = fs.readFileSync(path.join(KIT, 'user', 'kit-tools', 'owner-yes.cjs'), 'utf8');
+	const source = createRequire(import.meta.url)(path.join(KIT, 'user', 'kit-tools', 'owner-yes.cjs'));
+	// An installed copy: install project fills INSTALLED_HOME, so CLAUDE_CONFIG_DIR plays no part in where it reads.
+	const installedAt = (dir) => {
+		assert.match(OY_SRC, /const INSTALLED_HOME = "\{\{CLAUDE_HOME\}\}";/);
+		const f = path.join(kitTemp.makeTemp('u4-oy-'), 'owner-yes.cjs');
+		fs.writeFileSync(f, OY_SRC.replace('"{{CLAUDE_HOME}}"', JSON.stringify(dir)));
+		return createRequire(import.meta.url)(f);
+	};
+	const ownerYes = source;
 	assert.equal(typeof ownerYes.passkeyApproved, 'function', 'owner-yes.cjs exports passkeyApproved');
 	assert.equal(typeof ownerYes.passkeyApproval, 'function', 'owner-yes.cjs exports passkeyApproval');
 	const input = { tool_name: 'Bash', tool_input: { command: 'node a.mjs --go' }, cwd: KIT };
@@ -389,10 +399,20 @@ test('U4 owner-yes.cjs and approve.mjs take the passkey tap only from the hash-c
 		try { return fn(); } finally { if (old === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = old; }
 	};
 	const good = passkeyHome(SAY_YES);
-	assert.equal(at(good, () => ownerYes.passkeyApproved(input, 'run-script')), true, 'a matching hash and a yes is a yes');
+	// R3-F1: an unfilled copy never takes a planted CLAUDE_CONFIG_DIR as the owner's folder.
+	assert.equal(at(good, () => source.passkeyApproved(input, 'run-script')), false, 'CLAUDE_CONFIG_DIR alone names no owner folder');
+	assert.equal(at(good, () => source.passkeyApproval(input, 'run-script')), null);
+	assert.equal(installedAt(good).passkeyApproved(input, 'run-script'), true, 'a matching hash and a yes is a yes');
+	const shape = installedAt(good).passkeyApproval(input, 'run-script');
+	assert.deepEqual(Object.keys(shape).sort(), ['approvedAt', 'challenge']);
+	assert.equal(shape.challenge, 'chal-u4-1');
+	assert.equal(Number.isFinite(shape.approvedAt), true);
+	for (const [label, ret] of [['no challenge', "{ approvedAt: 1 }"], ['an empty challenge', "{ challenge: '', approvedAt: 1 }"], ['a text time', "{ challenge: 'c', approvedAt: '1' }"], ['an endless time', "{ challenge: 'c', approvedAt: Infinity }"], ['true', 'true']]) {
+		assert.equal(installedAt(passkeyHome(`exports.ownerApproval = () => (${ret});\n`)).passkeyApproval(input, 'run-script'), null, label);
+	}
 	const seen = JSON.parse(fs.readFileSync(path.join(good, 'kit-tools', 'seen.json'), 'utf8'));
 	assert.deepEqual([seen.kind, seen.input.tool_input.command], ['run-script', 'node a.mjs --go'], 'the tool is asked the call as given');
-	const no = (label, dir) => assert.equal(at(dir, () => ownerYes.passkeyApproved(input, 'run-script')), false, label);
+	const no = (label, dir) => assert.equal(installedAt(dir).passkeyApproved(input, 'run-script'), false, label);
 	no('a wrong hash', passkeyHome(SAY_YES, { hash: 'f'.repeat(64) }));
 	no('no install record', passkeyHome(SAY_YES, { record: false }));
 	no('a tool that says no', passkeyHome('exports.ownerApproved = () => false;\n'));
@@ -402,7 +422,7 @@ test('U4 owner-yes.cjs and approve.mjs take the passkey tap only from the hash-c
 	no('a missing Claude folder', path.join(good, 'nowhere'));
 	// The JSONL fallback is untouched: the transcript readers are still exported and read nothing from a folder with no transcripts.
 	for (const name of ['sessionYes', 'sessionLatest', 'sessionAnswers', 'sessionGap', 'unquotedYes', 'pushGrant', 'recordOf']) assert.equal(typeof ownerYes[name], 'function', `${name} is still exported`);
-	assert.equal(at(good, () => ownerYes.sessionYes('sweep yes zz', { sessionId: '11111111-1111-1111-1111-111111111111', repo: KIT })), null);
+	assert.equal(at(good, () => installedAt(good).sessionYes('sweep yes zz', { sessionId: '11111111-1111-1111-1111-111111111111', repo: KIT })), null);
 
 	// approve.mjs reads the passkey tap for the exact command it was started with, else the transcript Yes.
 	const act = 'sweep yes abcd';
@@ -411,8 +431,17 @@ test('U4 owner-yes.cjs and approve.mjs take the passkey tap only from the hash-c
 		const env = cleanEnv();
 		delete env.CLAUDE_CODE_SESSION_ID;
 		env.CLAUDE_CONFIG_DIR = home;
+		env.HOME = path.dirname(home);
+		env.USERPROFILE = path.dirname(home);
 		return spawnSync(process.execPath, [script, '--tap', act], { cwd: KIT, env, encoding: 'utf8', timeout: 60000 });
 	};
+	// HOME left as the account's: the unfilled copy approve.mjs loads refuses CLAUDE_CONFIG_DIR alone.
+	const planted = cleanEnv();
+	delete planted.CLAUDE_CODE_SESSION_ID;
+	planted.CLAUDE_CONFIG_DIR = passkeyHome(SAY_YES);
+	const plantedRun = spawnSync(process.execPath, [script, '--tap', act], { cwd: KIT, env: planted, encoding: 'utf8', timeout: 60000 });
+	assert.equal(plantedRun.status, 1, `${plantedRun.stdout}${plantedRun.stderr}`.slice(0, 400));
+	assert.match(plantedRun.stdout, /No Yes from the owner/, 'a planted CLAUDE_CONFIG_DIR is no Yes');
 	const yes = passkeyHome(SAY_YES);
 	const got = run(yes);
 	assert.equal(got.status, 0, `${got.stdout}${got.stderr}`.slice(0, 600));
@@ -427,4 +456,33 @@ test('U4 owner-yes.cjs and approve.mjs take the passkey tap only from the hash-c
 		assert.equal(r.status, 1, `${label}: ${r.stdout}${r.stderr}`.slice(0, 400));
 		assert.match(r.stdout, /No Yes from the owner/, label);
 	}
+});
+
+// why: guards rule:security-standards - a passkey tap counts for an ask only when made after it, and one tap answers one ask
+test('U4 approve.mjs --owner-yes refuses a passkey tap from before the ask and spends each tap once', async () => {
+	const { default: crypto } = await import('node:crypto');
+	const { sweepRepo, approveRun, askContract, APPROVE } = await import('./kit-helpers.mjs');
+	const home = path.join(kitTemp.makeTemp('u4-since-'), '.claude');
+	fs.mkdirSync(path.join(home, 'kit-tools'), { recursive: true });
+	const stub = "const fs = require('fs'); const path = require('path');\nexports.ownerApproval = () => ({ challenge: 'chal-since-1', approvedAt: Number(fs.readFileSync(path.join(__dirname, 'at.txt'), 'utf8')) });\nexports.ownerApproved = () => true;\n";
+	fs.writeFileSync(path.join(home, 'kit-tools', 'kit-approve.cjs'), stub);
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { 'kit-tools/kit-approve.cjs': crypto.createHash('sha256').update(stub).digest('hex') } }));
+	const tappedAt = (ms) => fs.writeFileSync(path.join(home, 'kit-tools', 'at.txt'), String(ms));
+	const r = approveRun(askContract(), sweepRepo());
+	const code = /`sweep yes ([0-9a-f]{6})`/.exec(r.stdout);
+	assert.ok(code, r.stdout.slice(0, 600));
+	const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot || '', CLAUDE_CONFIG_DIR: home, HOME: path.dirname(home), USERPROFILE: path.dirname(home) };
+	const run = (...a) => spawnSync(process.execPath, [APPROVE, ...a], { cwd: r.dir, env, encoding: 'utf8', timeout: 60000 });
+	tappedAt(1);
+	const early = run(r.f, '--owner-yes');
+	assert.equal(early.status, 1, early.stdout.slice(0, 600));
+	assert.match(early.stdout, /holds no Yes from the owner to `sweep yes [0-9a-f]{6}` since the ask/, 'a tap from before the ask');
+	tappedAt(4102444800000); // 2100-01-01, after any ask this run makes
+	const late = run(r.f, '--owner-yes');
+	assert.equal(late.status, 0, late.stdout.slice(0, 600));
+	const log = fs.readFileSync(path.join(r.dir, '.git', 'kit-sweep-approvals.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	assert.equal(log.filter((e) => e.kind === 'owner-yes').pop().tap, 'm7:chal-since-1', 'the tap is the approval\'s challenge');
+	const again = run('--tap', `sweep yes ${code[1]}`);
+	assert.equal(again.status, 1, again.stdout.slice(0, 600));
+	assert.match(again.stdout, /already used: one answer is for one ask/, 'the same challenge cannot answer twice');
 });

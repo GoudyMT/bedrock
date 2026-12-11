@@ -474,3 +474,55 @@ test('C5 flushSpend skips Claude lead UUID transcript_path when subagent file is
 	const res = cap.flushSpend({ cwd: process.cwd(), session_id: '12345678-1234-1234-1234-123456789abc', agent_id: 'sub99', agent_type: 'writer', transcript_path: leadTx }, { flush: true });
 	assert.equal(res.skipped, 'no-transcript', JSON.stringify(res));
 });
+
+// why: catches an adapter child that names itself by agentId alone being metered against agent-undefined.jsonl (so its cap never stops it) and a crash on its call failing open as if it were the lead (sweep R2-F4)
+test('R2-F4 call-cap reads agentId like agent_id: the reviewer meter finds its own transcript, and a crash on its call is held, not let through', () => {
+	const dir = kitTemp.makeTemp('cap-agentid-');
+	const session = path.join(dir, 'session-1');
+	fs.mkdirSync(path.join(session, 'subagents'), { recursive: true });
+	const lines = [{ message: { role: 'user', content: brief('Dollar ceiling: $0.60') } }];
+	[...CHEAP, DEAR].forEach((output, i) => lines.push({ message: { role: 'assistant', id: `m${i}`, model: 'claude-sonnet-5-5', usage: { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: output } } }));
+	fs.writeFileSync(path.join(session, 'subagents', 'agent-r7.jsonl'), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+	const ask = (ids) => {
+		const r = runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', transcript_path: `${session}.jsonl`, ...ids, agent_type: 'reviewer', tool_name: 'Read', tool_input: { file_path: 'x', limit: 5 } });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : { permissionDecision: 'allow' };
+	};
+	const control = ask({ agent_id: 'r7' });
+	assert.equal(control.permissionDecision, 'deny', 'control: agent_id finds the transcript and the ceiling holds');
+	const byAgentId = ask({ agentId: 'r7' });
+	assert.equal(byAgentId.permissionDecision, 'deny', `agentId alone decided ${byAgentId.permissionDecision}: ${byAgentId.permissionDecisionReason}`);
+	assert.equal(byAgentId.permissionDecisionReason, control.permissionDecisionReason, 'the same words for either field');
+	// A crash inside check on an agentId caller answers by the hook's tier (a deny), never the lead's fail-open null.
+	const cap = createRequire(import.meta.url)('../user/kit-hooks/call-cap.cjs');
+	const repo = gitTree();
+	const boom = { hook_event_name: 'PreToolUse', cwd: repo, agentId: 'r8', agent_type: 'builder', tool_name: 'Read' };
+	Object.defineProperty(boom, 'tool_input', { get() { throw new Error('boom from tool_input'); } });
+	const out = cap.check(boom);
+	assert.ok(out && out.hookSpecificOutput, `an agentId crash answered ${JSON.stringify(out)}`);
+	assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
+	const lead = { hook_event_name: 'PreToolUse', cwd: repo, tool_name: 'Read' };
+	Object.defineProperty(lead, 'tool_input', { get() { throw new Error('boom from tool_input'); } });
+	assert.equal(cap.check(lead), null, 'control: the lead crash still passes');
+});
+
+// why: catches a Gemini planner transcript whose first row is longer than the old 512-byte sniff (a long system row) going unbooked, so a child's spend never reaches the run total (sweep R2-F5)
+test('R2-F5 flushSpend finds a PLANNER_RESPONSE row past a long first line, and still never reads a Claude lead UUID transcript', () => {
+	const cap = createRequire(import.meta.url)('../user/kit-hooks/call-cap.cjs');
+	const repo = gitTree();
+	const gem = path.join(kitTemp.makeTemp('cap-gem-long-'), 'planner.jsonl');
+	const first = JSON.stringify({ type: 'SYSTEM', text: 'x'.repeat(4000) });
+	const row = JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon', usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 10 } });
+	fs.writeFileSync(gem, `${first}\n${row}\n`);
+	const booked = cap.flushSpend({ cwd: repo, session_id: 'sess', agentId: 'g9', agent_type: 'writer', transcript_path: gem }, { flush: true });
+	assert.equal(booked.ok, true, JSON.stringify(booked));
+	// Control: the same long row on a Claude lead UUID file is still never read.
+	const lead = path.join(kitTemp.makeTemp('cap-gem-lead-'), '12345678-1234-1234-1234-123456789abc.jsonl');
+	fs.writeFileSync(lead, `${first}\n${row}\n`);
+	const skipped = cap.flushSpend({ cwd: repo, session_id: 'sess', agent_id: 'sub9', agent_type: 'writer', transcript_path: lead }, { flush: true });
+	assert.equal(skipped.skipped, 'no-transcript', JSON.stringify(skipped));
+	// Control: a planner row named only deep in the file (past the sniffed lines) is not hunted for.
+	const deep = path.join(kitTemp.makeTemp('cap-gem-deep-'), 'planner.jsonl');
+	fs.writeFileSync(deep, `${Array.from({ length: 20 }, () => JSON.stringify({ type: 'NOTE' })).join('\n')}\n${row}\n`);
+	assert.equal(cap.flushSpend({ cwd: repo, session_id: 'sess', agentId: 'g10', agent_type: 'writer', transcript_path: deep }, { flush: true }).skipped, 'no-transcript');
+});

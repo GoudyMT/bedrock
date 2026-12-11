@@ -207,6 +207,27 @@ test('U4 R1-F1 R1-F7 board.mjs enforces Trap 3 out-of-repo visual lock and rejec
 	write(kitHome, '.claude/kit-tools/kit-source.json', JSON.stringify({ sourceRoot: fakeKit, gitCommonDir: path.join(fakeKit, '.git') }));
 	assert.equal(mod.checkVisualLock(fakeKit, { homeDir: kitHome }).ok, false, 'wrong sourceRoot passed as kit repo');
 
+	// R7-F4 R3-F3: the copy in a worktree of the kit checkout (same common dir) and the installed copy each read their kit
+	// repo as the kit; the worktree copy of another repo, or a common dir the record does not name, does not.
+	const COPY = ['board.mjs', 'safe-spawn.cjs', 'ledger.mjs', 'plan-drift.mjs'];
+	git(fakeKit, 'add', '.');
+	git(fakeKit, 'commit', '-qm', 'kit');
+	const wt = path.join(kitTemp.makeTemp('board-wt-'), 'wt');
+	git(fakeKit, 'worktree', 'add', '-q', wt);
+	for (const f of COPY) write(wt, `user/kit-tools/${f}`, fs.readFileSync(path.join(SRC, 'user', 'kit-tools', f)));
+	const wtBoard = await load(path.join(wt, 'user', 'kit-tools', 'board.mjs'));
+	const wtHome = kitTemp.makeTemp('board-wthome-');
+	write(wtHome, '.claude/kit-tools/kit-source.json', JSON.stringify({ sourceRoot: fakeKit, gitCommonDir: path.join(fakeKit, '.git') }));
+	assert.equal(wtBoard.buildSummary(wt, { homeDir: wtHome }).view, 'developer', 'the worktree copy reads its worktree as the kit');
+	write(wtHome, '.claude/kit-tools/kit-source.json', JSON.stringify({ sourceRoot: fakeKit, gitCommonDir: path.join(consumer, '.git') }));
+	assert.equal(wtBoard.buildSummary(wt, { homeDir: wtHome }).view, 'simple', 'another common dir is no kit');
+	const instHome = kitTemp.makeTemp('board-insthome-');
+	for (const f of COPY) write(instHome, `.claude/kit-tools/${f}`, fs.readFileSync(path.join(SRC, 'user', 'kit-tools', f)));
+	write(instHome, '.claude/kit-tools/kit-source.json', JSON.stringify({ sourceRoot: SRC, gitCommonDir: path.join(fakeKit, '.git') }));
+	const instBoard = await load(path.join(instHome, '.claude', 'kit-tools', 'board.mjs'));
+	assert.equal(instBoard.buildSummary(fakeKit, { homeDir: instHome }).view, 'developer', 'the installed copy reads the recorded kit repo as the kit');
+	assert.equal(instBoard.buildSummary(consumer, { homeDir: instHome }).view, 'simple', 'the installed copy still reads a consumer as one');
+
 	for (const badPort of ['\\\\.\\pipe\\evil', 70000, 'abc']) {
 		write(consumer, 'kit.config.json', JSON.stringify({ board: { port: badPort } }));
 		const badCfg = cli(consumer, ['summary'], { HOME: homeDir, USERPROFILE: homeDir });
@@ -220,7 +241,7 @@ test('U4 R1-F1 R1-F7 board.mjs enforces Trap 3 out-of-repo visual lock and rejec
 });
 
 // why: catches EVT-0192 Opt V1 board.checkVisualLock ignoring optional visualSpecSha256 and R3-F5/R3-F7 unsafe-inline CSP and 500 error leak
-// planted: {"file":"user/kit-tools/board.mjs","was":"if (actual !== expectedSha.toLowerCase()) return { ok: false, reason: 'the visual lock spec sha256 mismatch' };","to":"if (false) return { ok: false, reason: 'the visual lock spec sha256 mismatch' };"}
+// planted: {"file":"user/kit-tools/board.mjs","was":"if (!hashes.includes(expectedSha.toLowerCase())) return { ok: false, reason: 'the visual lock spec sha256 mismatch' };","to":"if (false) return { ok: false, reason: 'the visual lock spec sha256 mismatch' };"}
 test('EVT-0192 Opt V1 visualSpecSha256 pin plus R3-F5 CSP sha256 script hash and R3-F7 static 500 body', async () => {
 	const mod = await load(BOARD);
 	const crypto = await import('node:crypto');
@@ -233,6 +254,13 @@ test('EVT-0192 Opt V1 visualSpecSha256 pin plus R3-F5 CSP sha256 script hash and
 	const badKit = mod.checkVisualLock(root, { isKitRepo: true });
 	assert.equal(badKit.ok, false, 'mismatched visualSpecSha256 accepted in kit mode');
 	assert.match(badKit.reason, /sha256|hash|mismatch/i);
+	// R7-F8: a spec checked out with CRLF endings still matches a pin taken over its LF text.
+	write(root, SPEC, specBytes.toString('utf8').replace(/\r?\n/g, '\r\n'));
+	const lfSha = crypto.createHash('sha256').update(specBytes.toString('utf8').replace(/\r\n/g, '\n')).digest('hex');
+	write(root, 'kit.config.json', config({ visualSpecSha256: lfSha }));
+	assert.equal(mod.checkVisualLock(root, { isKitRepo: true }).ok, true, 'a CRLF checkout of the pinned spec refused');
+	write(root, SPEC, `${specBytes.toString('utf8')}extra\n`);
+	assert.equal(mod.checkVisualLock(root, { isKitRepo: true }).ok, false, 'a changed spec still refuses');
 
 	const homeDir = kitTemp.makeTemp('board-v1-home-');
 	const consumer = kitTemp.makeTemp('board-v1-consumer-');

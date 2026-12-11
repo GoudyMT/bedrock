@@ -2086,3 +2086,37 @@ test('recall C1: the gate keeps its exports, its control cap and a comment on th
   assert.match(text, /\* 4 > behaveTop/, 'the behaviour control cap is untouched');
   assert.doesNotMatch(text, /[^\x00-\x7f]/, 'recall.mjs stays ASCII');
 });
+
+// why: catches the gate judging the scored tree after a re-added old gate line (a base record with no newline at its end shows its last gate line removed and added back) instead of the PR's own gate line, so the PR's scored-tree line is never read and a rule edit after the run passes (sweep R2-F7)
+test('R2-F7 recall gate: the scored tree is read after the active gate line, never after a re-added old one', async () => {
+	const SCORES_REL = 'docs/evals/results/recall-scores.md';
+	const treeOracle = async (dir, ref) => {
+	  const { BEHAVE_GRADED_TREE } = await recallTools();
+	  const out = spawnSync('git', ['-C', dir, 'ls-tree', '-r', '-z', '--full-tree', `${ref}^{tree}`], { encoding: 'utf8' });
+	  assert.equal(out.status, 0, out.stderr);
+	  const rows = out.stdout.split('\0').filter(Boolean).map((r) => { const [meta, rel] = r.split('\t'); const [mode, type, oid] = meta.split(' '); return { rel, text: `${mode} ${type} ${oid}\0${rel}\0` }; })
+	    .filter((r) => BEHAVE_GRADED_TREE.test(r.rel)).sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+	  return crypto.createHash('sha256').update(`graded-tree-v1\0${rows.map((r) => r.text).join('')}`).digest('hex');
+	};
+	const OLD = 'gate: a median 14 baseline 9 brief v1 keys v4 control 0';
+	const NEW = 'gate: b median 14 baseline 9 brief v1 keys v4 control 0';
+	// The base record ends in its gate line with no newline; the PR puts its own entry above it and ends the file with one.
+	const run = async (treeOf) => {
+	  const r = gateRepo({ scores: `# Scores\n\nscorers: 2\nworse: none\n${OLD}` });
+	  r.put('rules/core.md', 'a rule for R2-F7\n');
+	  r.git('add', '.'); r.git('commit', '-qm', 'rules');
+	  const rules = r.git('rev-parse', 'HEAD').trim();
+	  const tree = treeOf(await treeOracle(r.dir, rules));
+	  r.put(SCORES_REL, `# Scores\n\nscorers: 2\nworse: none\nscorers: 2\nworse: none\n${NEW}\nscored: ${rules}\nscored-tree: ${tree}\n${OLD}\n`);
+	  r.git('add', '.'); r.git('commit', '-qm', 'record');
+	  const diff = r.git('diff', '-U0', 'base...HEAD', '--', SCORES_REL);
+	  assert.match(diff, new RegExp(`^-${OLD}$`, 'm'), 'the fixture removes the old gate line');
+	  assert.match(diff, new RegExp(`^\\+${OLD}$`, 'm'), 'and adds it back after the PR entry');
+	  return spawnSync('node', [path.join(r.dir, 'scripts/recall.mjs'), 'gate', 'base', 'HEAD'], { encoding: 'utf8', cwd: r.dir });
+	};
+	const good = await run((t) => t);
+	assert.equal(good.status, 0, `control: the right tree passes: ${good.stdout}${good.stderr}`);
+	const wrong = await run(() => 'd'.repeat(64));
+	assert.equal(wrong.status, 1, `a wrong scored tree before a re-added gate line passed: ${wrong.stdout}`);
+	assert.match(wrong.stdout, /rule text changed after the scored tree/);
+});

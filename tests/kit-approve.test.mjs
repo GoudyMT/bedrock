@@ -71,7 +71,7 @@ function authenticator(o = {}) {
 function world({ enroll = true, auth = {}, deps = {} } = {}) {
 	const home = kitTemp.makeTemp('ka-home-');
 	const dir = repo();
-	const clock = { t: Date.parse('2026-12-10T12:00:00Z') };
+	const clock = { t: 1796904000000 }; // 2026-12-10T12:00:00Z, a fixed stamp
 	const ap = T.makeApprover({ home, now: () => clock.t, ...deps });
 	const me = authenticator(auth);
 	if (enroll) {
@@ -307,6 +307,17 @@ test('closureSha256 hashes the files a script reaches, and fails closed on bare,
 	}
 	put('esc.mjs', "import x from '../outside.mjs';\n");
 	assert.throws(() => T.closureSha256(dir, ['esc.mjs']), /outside the repo|does not resolve/);
+	for (const [name, body] of [['alias.mjs', "import { createRequire } from 'node:module';\nconst r = createRequire(import.meta.url);\nr('./c.cjs');\n"], ['held.cjs', 'const r = require;\nr("./c.cjs");\n'], ['lit.mjs', "import { createRequire } from 'node:module';\ncreateRequire(import.meta.url)('./c.cjs');\n"]]) {
+		put(name, body);
+		assert.throws(() => T.closureSha256(dir, [name]), /another name for require/, name);
+	}
+	// A file git ignores never shows in the worktree hash, so the closure refuses it.
+	const w = world({ enroll: false });
+	fs.writeFileSync(path.join(w.dir, '.gitignore'), 'scripts/ign.mjs\n');
+	fs.writeFileSync(path.join(w.dir, 'scripts', 'ign.mjs'), 'export const i = 1;\n');
+	fs.writeFileSync(path.join(w.dir, 'scripts', 'uses.mjs'), "import { i } from './ign.mjs';\n");
+	assert.throws(() => T.closureSha256(w.dir, ['scripts/uses.mjs']), /ignored by git/);
+	assert.match(T.closureSha256(w.dir, ['scripts/s.mjs']), /^[0-9a-f]{64}$/, 'a tracked closure still hashes');
 	put('.claude/g.mjs', 'export {};\n');
 	assert.throws(() => T.closureSha256(dir, ['.claude/g.mjs']), /no tap approves/, 'a guard folder');
 });
@@ -414,6 +425,72 @@ test('R3: the production hook call ignores a seam argument and the environment, 
 	const out = [];
 	for (const flag of ['--rp-id=x', '--pubkey', '--origin=http://x', '--now', '--home', '--funnel', '--resolver']) assert.equal(A.main(['status', flag], (s) => out.push(s)), 2, flag);
 	assert.equal(A.main(['status', '--port', '80'], (s) => out.push(s)), 2);
+});
+
+// why: guards rule:security-standards (R3: an installed copy has no test seam, and its hook call reads its own Claude folder only)
+test('R3: an installed copy exports no testing seam, and its hook call takes a real tap from its own folder whatever a caller passes', () => {
+	// Two Claude folders on the real clock, each with an installed copy and a real enrolled key; only the first holds a tap.
+	const mk = () => { const w = world({ deps: { now: undefined } }); fs.mkdirSync(path.join(w.home, 'kit-tools')); fs.copyFileSync(SRC, path.join(w.home, 'kit-tools', 'kit-approve.cjs')); return w; };
+	const tapped = mk();
+	assert.equal(approve(tapped, tapped.ask()).ok, true);
+	const bare = mk();
+	const input = { tool_name: 'Bash', tool_input: { command: 'node scripts/s.mjs a' }, cwd: tapped.dir };
+	const child = (w, seam) => {
+		const code = "const A = require(process.argv[1]); const input = JSON.parse(process.argv[2]); const seam = { home: process.argv[3], now: () => 0, gitResolver: () => ({}) };\nprocess.stdout.write(JSON.stringify({ testing: A.testing === undefined ? 'none' : typeof A.testing, yes: A.ownerApproved(input, 'run-script', seam), approval: A.ownerApproval(input, 'run-script', seam) }));";
+		const r = spawnSync(process.execPath, ['-e', code, path.join(w.home, 'kit-tools', 'kit-approve.cjs'), JSON.stringify(input), seam], { encoding: 'utf8', timeout: 60000, env: { ...process.env, CLAUDE_CONFIG_DIR: seam, KIT_CLAUDE_HOME: seam } });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout);
+	};
+	const own = child(tapped, bare.home);
+	assert.equal(own.testing, 'none', 'an installed copy hands out no seam');
+	assert.equal(own.yes, true, 'the real tap in its own folder is a yes');
+	assert.equal(typeof own.approval.challenge, 'string');
+	const moved = child(bare, tapped.home);
+	assert.deepEqual([moved.testing, moved.yes, moved.approval], ['none', false, null], 'a seam or environment naming the tapped folder moves nothing');
+	assert.equal(typeof T, 'object', 'the source copy keeps the seam for these tests');
+});
+
+// why: guards rule:security-standards (R1-F2: a yes on disk counts only with the owner's signature over its challenge)
+test('a forged approval in the state file, unsigned or carrying another challenge\'s signature, is no yes', () => {
+	const w = world();
+	const r = w.ask();
+	assert.equal(approve(w, r).ok, true);
+	const file = path.join(w.home, 'kit-guard', 'kit-approve-state.json');
+	const s = w.state();
+	assert.deepEqual(Object.keys(s.approvals[r.challenge].assertion).sort(), ['authenticatorData', 'clientDataJSON', 'signature'], 'the signed answer is kept');
+	const other = w.action('run-script', ['node', 'scripts/s.mjs', 'b']);
+	const p = w.ap.request(other);
+	const forged = w.state();
+	const { payload } = forged.pending[p.challenge];
+	forged.approvals[p.challenge] = { payload, approvedAt: w.clock.t, expiresAt: payload.expiresAt };
+	fs.writeFileSync(file, JSON.stringify(forged));
+	assert.equal(w.ap.approvalOf(other), null, 'no signature');
+	forged.approvals[p.challenge].assertion = s.approvals[r.challenge].assertion;
+	fs.writeFileSync(file, JSON.stringify(forged));
+	assert.equal(w.ap.approvalOf(other), null, 'a signature over another challenge');
+	forged.approvals[p.challenge].assertion = { ...w.me.sign({ challenge: p.challenge }).response };
+	forged.approvals[p.challenge].assertion.signature = s.approvals[r.challenge].assertion.signature;
+	fs.writeFileSync(file, JSON.stringify(forged));
+	assert.equal(w.ap.approvalOf(other), null, 'a borrowed signature');
+	assert.notEqual(w.ap.approvalOf(w.action()), null, 'the real tap still counts');
+});
+
+// why: guards rule:security-standards (R7-F1: the loop's own script is approvable through request, which hands absolute paths)
+test('request approves node .claude/loop.mjs with its named helpers hashed, and a change to a helper ends the yes', () => {
+	const w = world();
+	fs.mkdirSync(path.join(w.dir, '.claude'));
+	fs.writeFileSync(path.join(w.dir, '.claude', 'loop.mjs'), "import { createRequire } from 'node:module';\nconst y = createRequire(import.meta.url)('./owner-yes.cjs');\nconsole.log(y);\n");
+	fs.writeFileSync(path.join(w.dir, '.claude', 'owner-yes.cjs'), 'module.exports = 1;\nif (require.main === module) console.log(1);\n');
+	git(w.dir, 'add', '.');
+	git(w.dir, 'commit', '-qm', 'loop');
+	const act = w.action('run-script', ['node', '.claude/loop.mjs', 'visual-check', 'abcdef']);
+	const r = w.ap.request(act);
+	assert.equal(r.ok, true, r.why);
+	assert.equal(approve(w, r).ok, true);
+	assert.notEqual(w.ap.approvalOf(act), null);
+	fs.appendFileSync(path.join(w.dir, '.claude', 'owner-yes.cjs'), '// changed\n');
+	assert.equal(w.ap.approvalOf(act), null, 'owner-yes.cjs is in the hashed closure');
+	assert.equal(w.ap.request(w.action('run-script', ['node', '.claude/owner-yes.cjs'])).ok, false, 'another .claude file is still refused');
 });
 
 // why: guards rule:security-standards (the hook's yes needs a plain script run in the asked repo, from a shell tool)
@@ -609,6 +686,8 @@ test('approvalOf returns newest challenge and approvedAt for a live approval, an
 	fs.writeFileSync(rb, '{}');
 	assert.equal(w.ap.approvalOf(w.action()), null, 'rollback returns null');
 	fs.rmSync(rb);
+	w.clock.t += 31 * 60 * 1000;
+	assert.equal(w.ap.approvalOf(w.action()), null, 'past its 30 minutes returns null');
 	assert.equal(typeof A.ownerApproval, 'function');
 	assert.equal(A.ownerApproval.length <= 2, true);
 	assert.equal(A.ownerApproval({ tool_name: 'Bash', tool_input: { command: 'node scripts/s.mjs a' }, cwd: w.dir }, 'run-script'), null);
