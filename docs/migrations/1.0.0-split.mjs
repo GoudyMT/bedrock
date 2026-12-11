@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// One-time migration (plan rule-modules, Phase 1 unit 5): split the single standards file into rules/<module>.md,
+// One-time migration (the rule-modules plan, unit 5): split the single standards file into rules/<module>.md,
 // moving each ## section (with its ### subsections) word for word, in its original order, into the module the
 // approved map names. The preamble opens the core. Each module gains only its frontmatter and, outside the core,
 // a title line; the line-conservation test proves nothing else changed. Kept as the record of how the split ran.

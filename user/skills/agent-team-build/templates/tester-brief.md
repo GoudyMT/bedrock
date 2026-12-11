@@ -13,9 +13,10 @@ The lead can make this brief from the plan row: `node {{CLAUDE_HOME}}/kit-tools/
 ## Project rules (one source - read it, never a pasted copy)
 
 Before anything else, read the "Rules every brief carries" item of rule:swarm-contract in full, to its last
-line, with the Read tool: `<project folder>/standards/INDEX.md` names its file. A project still on one standards file keeps
-it in `<project folder>/_Working Standards.md`. Those rules bind you, and their last line
-says how every message you send opens (rule:agent-canary). If you cannot read it, stop and report that.
+line, with the Read tool: `<project folder>/standards/INDEX.md` names its file.
+A project still on one standards file keeps it in `<project folder>/_Working Standards.md`.
+Those rules bind you, and their last line says how every message you send opens (rule:agent-canary).
+If you cannot read it, stop and report that.
 
 ## Step 1 - lock your files first
 

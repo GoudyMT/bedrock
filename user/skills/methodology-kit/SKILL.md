@@ -3,9 +3,9 @@ name: methodology-kit
 description: Start a project from the owner's working methodology kit, orient an existing project against it, or fold a project's improved standards back into the kit. Use when the owner runs /methodology-kit, or says to start a new project with the kit, adopt the kit in a project, update a project to the latest standards, or fold back / sync the standards.
 ---
 
-# Methodology Kit
+# Bedrock
 
-The kit is the owner's working methodology as one versioned folder: global rules, agent roles, skills, project
+Bedrock (the kit) is the owner's working methodology as one versioned folder: global rules, agent roles, skills, project
 standards, tracking-file skeletons, templates, tools and working-style memory. Every project starts from its
 latest version, and every improvement a project makes can flow back into it.
 
@@ -46,7 +46,7 @@ Arguments: $ARGUMENTS
    is a general rule (it belongs in the kit) or a project detail (it stays). Present A/B/C and stop.
 3. For each item the owner keeps: write it into the kit's own file, GENERALIZED - "the owner" for the name, no
    project names, paths, session numbers or private details; the rule plus one line of why. Put the owner's name
-   back as `{{OWNER_NAME}}` where a rendered file had it. A rule goes into its module in `<kitDir>/rules/` (its one
+   back as the OWNER_NAME slot (that word inside double curly braces, as the kit's own files write it) where a rendered file had it. A rule goes into its module in `<kitDir>/rules/` (its one
    home; `node scripts/kit.mjs find <words>` picks the module), with an `{#id}` and tags; then run `node
    scripts/kit.mjs build`. The matching memory subject file gets a `rule:<id>` pointer line, never a copy.
 4. Run the kit's checks: `node scripts/kit.mjs scrub` here, and the tests you changed; CI runs `node scripts/test-run.mjs`

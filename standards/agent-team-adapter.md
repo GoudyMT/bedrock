@@ -5,7 +5,7 @@ is `rules/agent-teams.md`, which keeps its slots for installs to fill.
 
 8. **Rules every brief carries** (one home: every kit-role brief tells the agent to read this block here, to its last line, never a pasted copy):
    ```
-   Working Methodology Kit - RULES EVERY AGENT FOLLOWS
+   Bedrock - RULES EVERY AGENT FOLLOWS
    Privacy + security: no personal details in the kit's files (the scrub in scripts/kit.mjs and CI's Scrub step check it); no named standard; rules/security.md is the baseline; no secrets in client code or commits; never print
      values from .env files, .dev.vars, key and certificate files, credentials.json or secrets/.
    Domain boundaries: none beyond the general rules.

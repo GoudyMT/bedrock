@@ -441,6 +441,32 @@ function sessionYes(act, { since = 0, sessionId = process.env.CLAUDE_CODE_SESSIO
 	return best;
 }
 
+// M7 (additive): the owner's passkey tap, asked of the kit-approve.cjs in the Claude folder with no session transcript
+// in the loop, so a lane with no Claude transcript (Antigravity, Codex, Gemini) can still hold the owner's yes. The tool
+// counts only when kit-install.json records its hash and the bytes read now match it; it is compiled from those bytes
+// with builtin modules alone. Any fault (no record, a link, a wrong hash, a throw, anything but true) is a no, and the
+// transcript readers above stay the fallback until V2.1.
+function passkeyApproved(input, kind) {
+	try {
+		const base = home();
+		const plain = (file) => { const st = fs.lstatSync(file, { throwIfNoEntry: false }); return Boolean(st && st.isFile() && !st.isSymbolicLink()); };
+		const record = path.join(base, 'kit-install.json');
+		const tool = path.join(base, 'kit-tools', 'kit-approve.cjs');
+		if (!plain(record) || !plain(tool)) return false;
+		const want = ((JSON.parse(fs.readFileSync(record, 'utf8')).files) || {})['kit-tools/kit-approve.cjs'];
+		if (typeof want !== 'string' || !want) return false;
+		const bytes = fs.readFileSync(tool);
+		if (require('crypto').createHash('sha256').update(bytes).digest('hex') !== want) return false;
+		const Module = require('module');
+		const m = new Module(tool, null);
+		m.filename = tool;
+		m.paths = Module._nodeModulePaths(path.dirname(tool));
+		m.require = (id) => { if (Module.isBuiltin(id)) return require(id); throw new Error(`unverified require ${id}`); };
+		m._compile(bytes.toString('utf8'), tool);
+		return m.exports.ownerApproved(input, kind) === true;
+	} catch { return false; }
+}
+
 // Why no pop-up of this session can be read at all, or '' (New 2, build 12): a script run from the owner's terminal
 // needs the session's id, and finds its transcript only from the repo that session works in.
 function sessionGap({ sessionId = process.env.CLAUDE_CODE_SESSION_ID, repo = process.cwd() } = {}) {
@@ -793,4 +819,4 @@ if (require.main === module && process.argv[2] === '--push-spend') {
 	process.exitCode = shellSessions().some(({ sessionId, provider }) => pushSpend({ ids, sessionId, provider }).ok) ? 0 : 1;
 }
 
-module.exports = { YES_RECORD, yesCanary, home, ownerYes, actText, howToAsk, askText, yesText, neverText, heldText, pushGrant, grantsRef, sessionYes, sessionAnswers, sessionLatest, sessionCut, unquotedYes, sessionGap, tailLines, FRESH_MS, recordOf, parseAct, recordYes, logOpen, OUTWARD_TOOLS, MCP_PREFIX, GRANT_FILE, CONVERSATION_ID, SKEW_MS, throughLink, pushCheck, pushSpend };
+module.exports = { YES_RECORD, yesCanary, home, ownerYes, actText, howToAsk, askText, yesText, neverText, heldText, pushGrant, grantsRef, sessionYes, passkeyApproved, sessionAnswers, sessionLatest, sessionCut, unquotedYes, sessionGap, tailLines, FRESH_MS, recordOf, parseAct, recordYes, logOpen, OUTWARD_TOOLS, MCP_PREFIX, GRANT_FILE, CONVERSATION_ID, SKEW_MS, throughLink, pushCheck, pushSpend };
