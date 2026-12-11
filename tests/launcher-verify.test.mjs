@@ -1227,3 +1227,151 @@ test('U1 EVT-0192 K1: kit-gate.cjs emits dynamic hookEventName for UserPromptExp
 	const def = invoke(undefined, 's-def');
 	assert.equal(def?.hookSpecificOutput?.hookEventName, 'UserPromptSubmit');
 });
+
+
+// why: catches H3 (Bedrock cutover, phase 0): a clone whose origin still names the old slug and one that names the new slug are one kit
+test('H3 selfHostingKitRepo treats the old and new GoudyMT kit slugs as one upstream, and no other pair', () => {
+	const kit = path.resolve('.');
+	const root = kitTemp.makeTemp('h3-self-');
+	const home = path.join(root, 'home');
+	const files = {};
+	for (const sub of ['kit-tools', 'kit-hooks']) {
+		fs.mkdirSync(path.join(home, sub), { recursive: true });
+		for (const f of fs.readdirSync(path.join(kit, 'user', sub))) {
+			if (!/\.(cjs|json)$/.test(f)) continue;
+			fs.copyFileSync(path.join(kit, 'user', sub, f), path.join(home, sub, f));
+			files[`${sub}/${f}`] = sha(fs.readFileSync(path.join(home, sub, f)));
+		}
+	}
+	const L = require(path.join(home, 'kit-tools', 'kit-launch.cjs'));
+	const seed = path.join(root, 'seed');
+	for (const dir of ['scripts', 'rules']) fs.mkdirSync(path.join(seed, dir), { recursive: true });
+	for (const [rel, text] of [['scripts/kit.mjs', '// kit\n'], ['rules/core.md', '# core\n'], ['kit.config.json', '{}\n']]) fs.writeFileSync(path.join(seed, rel), text);
+	git(seed, 'init', '-q', '-b', 'main');
+	git(seed, 'add', '.');
+	git(seed, 'commit', '-qm', 'init');
+	const release = path.join(root, 'release');
+	git(root, 'clone', '-q', seed, release);
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ kitDir: release, node: process.execPath, version: '2.0.0', files }));
+	const clone = (name, url) => { const d = path.join(root, name); git(root, 'clone', '-q', seed, d); git(d, 'remote', 'set-url', 'origin', url); return d; };
+	const setUrl = (url) => git(release, 'remote', 'set-url', 'origin', url);
+	setUrl('https://github.com/GoudyMT/working-methodology.git');
+	assert.ok(L.selfHostingKitRepo(clone('same-old', 'https://github.com/GoudyMT/working-methodology.git')), 'control: the same old slug');
+	assert.ok(L.selfHostingKitRepo(clone('new', 'https://github.com/GoudyMT/bedrock.git')), 'a clone on the new slug beside a release copy on the old one');
+	assert.ok(L.selfHostingKitRepo(clone('new-ssh', 'git@github.com:GoudyMT/bedrock.git')) === null, 'another host spelling is another origin');
+	assert.equal(L.selfHostingKitRepo(clone('other-owner', 'https://github.com/Other/bedrock.git')), null, 'another owner');
+	assert.equal(L.selfHostingKitRepo(clone('fork', 'https://github.com/GoudyMT/bedrock-fork.git')), null, 'a repo that only starts with the kit name');
+	assert.equal(L.selfHostingKitRepo(clone('other-host', 'https://example.com/GoudyMT/bedrock.git')), null, 'the same path on another host');
+	assert.equal(L.selfHostingKitRepo(clone('nested', 'https://github.com/GoudyMT/bedrock/extra.git')), null, 'a path below the repo');
+	setUrl('https://github.com/GoudyMT/bedrock.git');
+	assert.ok(L.selfHostingKitRepo(clone('new-new', 'https://github.com/GoudyMT/bedrock.git')), 'both on the new slug');
+	assert.ok(L.selfHostingKitRepo(clone('new-old', 'https://github.com/GoudyMT/working-methodology.git')), 'a clone still on the old slug beside a release copy on the new one');
+	assert.equal(L.selfHostingKitRepo(clone('new-other', 'https://github.com/Other/working-methodology.git')), null, 'another owner on the old name');
+});
+
+// why: catches C (EVT-0265): a Windows checkout with core.autocrlf rewrites guard text to CRLF; the guard hash reads it as the same text
+test('C verify reads CRLF and LF guard text as one, keeps git hooks and lone-CR or edited text as changed', () => {
+	const { L } = launcher();
+	const { dir, shims, rec } = project();
+	const text = 'line one\nline two\n';
+	fs.writeFileSync(path.join(dir, '.claude', 'guard.cjs'), text);
+	fs.writeFileSync(path.join(dir, '.claude', 'data.json'), '{\n  "a": 1\n}\n');
+	fs.writeFileSync(path.join(dir, '.claude', 'tool.png'), Buffer.from([0x89, 0x50, 0x0d, 0x0a, 0x1a, 0x0a]));
+	const full = { ...rec, files: { ...rec.files, '.claude/guard.cjs': sha(text), '.claude/data.json': sha('{\n  "a": 1\n}\n'), '.claude/tool.png': sha(Buffer.from([0x89, 0x50, 0x0d, 0x0a, 0x1a, 0x0a])) } };
+	const changed = () => L.verify(dir, full, [], shims).changed;
+	assert.deepEqual(changed(), [], 'control: as installed');
+	fs.writeFileSync(path.join(dir, '.claude', 'guard.cjs'), text.replace(/\n/g, '\r\n'));
+	fs.writeFileSync(path.join(dir, '.claude', 'data.json'), '{\r\n  "a": 1\r\n}\r\n');
+	assert.deepEqual(changed(), [], 'CRLF guard text and JSON are the recorded text');
+	fs.writeFileSync(path.join(dir, '.claude', 'guard.cjs'), 'line one\r\nline two\r\nevil();\r\n');
+	assert.deepEqual(changed(), ['.claude/guard.cjs'], 'CRLF with a changed line is still a change');
+	fs.writeFileSync(path.join(dir, '.claude', 'guard.cjs'), 'line one\rline two\r');
+	assert.deepEqual(changed(), ['.claude/guard.cjs'], 'a lone CR is not a line ending of git');
+	fs.writeFileSync(path.join(dir, '.claude', 'guard.cjs'), 'line one\n\nline two\n');
+	assert.deepEqual(changed(), ['.claude/guard.cjs'], 'a blank line added');
+	fs.writeFileSync(path.join(dir, '.claude', 'guard.cjs'), text);
+	// A binary file is hashed as it is, and a git hook must stay LF on disk: a CRLF hook breaks its shebang, so it is a change.
+	fs.writeFileSync(path.join(dir, '.claude', 'tool.png'), Buffer.from([0x89, 0x50, 0x0a, 0x1a, 0x0a]));
+	assert.deepEqual(changed(), ['.claude/tool.png'], 'a binary file is compared byte for byte');
+	fs.writeFileSync(path.join(dir, '.claude', 'tool.png'), Buffer.from([0x89, 0x50, 0x0d, 0x0a, 0x1a, 0x0a]));
+	fs.writeFileSync(path.join(dir, '.githooks', 'pre-commit'), 'hook\r\n');
+	assert.deepEqual(changed(), ['.githooks/pre-commit'], 'a CRLF git hook is not the recorded hook');
+	fs.writeFileSync(path.join(dir, '.githooks', 'pre-commit'), 'hook\n');
+	assert.deepEqual(changed(), []);
+	// A host's own file accepted at a CRLF version still passes by its accepted hash.
+	fs.writeFileSync(path.join(dir, '.claude', 'guard.cjs'), 'host version\r\n');
+	assert.deepEqual(L.verify(dir, { ...full, host: ['.claude/guard.cjs'], accepted: { '.claude/guard.cjs': [sha('host version\r\n')] } }, [], shims).changed, []);
+});
+
+// why: catches H (kit-start.sh retirement, NG #100h): one launcher; the shell start script and every name for it are gone from the launch path
+test('H kit-start.sh is gone, and neither the launcher nor kit-start.cjs names it', () => {
+	assert.equal(fs.existsSync(path.resolve('user/kit-tools/kit-start.sh')), false, 'the shell start script is deleted');
+	for (const f of ['user/kit-tools/kit-launch.cjs', 'user/kit-tools/kit-start.cjs', 'scripts/kit.mjs', 'scripts/build-record.mjs']) {
+		assert.equal(/kit-start\.sh/.test(fs.readFileSync(path.resolve(f), 'utf8')), false, `${f} names kit-start.sh`);
+	}
+	// An old settings line that ran the shell script is still read as a kit entry, so install replaces it.
+	const { L } = launcher();
+	const old = { hooks: { PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: "NODE_OPTIONS= /bin/sh '/h/.claude/kit-tools/kit-start.sh' '/n/node' '/h/.claude/kit-tools/kit-launch.cjs'" }] }] } };
+	assert.equal(L.launcherWired(old, '/h/.claude/kit-tools/kit-launch.cjs', '/n/node'), false, 'an old line is not a wired launcher');
+});
+
+// why: guards rule:standing-grants (M7: the launcher takes the owner's tap only from the hash-checked kit-approve.cjs, and never for a subagent)
+test('M7 the launcher accepts a live tap for the same command only through a recorded kit-approve.cjs, and never for a subagent', () => {
+	// A Claude folder holding the launcher and kit-approve.cjs, the install record that hashes the second, a repo, and a yes seeded as the owner's tap leaves it.
+	function m7World({ record = true } = {}) {
+		const home = kitTemp.makeTemp('m7-home-');
+		fs.mkdirSync(path.join(home, 'kit-tools'));
+		fs.mkdirSync(path.join(home, 'kit-guard'));
+		const L = require((() => { fs.copyFileSync(SRC, path.join(home, 'kit-tools', 'kit-launch.cjs')); return path.join(home, 'kit-tools', 'kit-launch.cjs'); })());
+		const approveFile = path.join(home, 'kit-tools', 'kit-approve.cjs');
+		fs.copyFileSync(path.resolve('user/kit-tools/kit-approve.cjs'), approveFile);
+		const A = require(approveFile);
+		const T = A.testing;
+		const repoDir = kitTemp.makeTemp('m7-repo-');
+		git(repoDir, 'init', '-q', '-b', 'main');
+		fs.mkdirSync(path.join(repoDir, 'scripts'));
+		fs.writeFileSync(path.join(repoDir, 'scripts', 's.mjs'), 'console.log(1);\n');
+		git(repoDir, 'add', '.');
+		git(repoDir, 'commit', '-qm', 'init');
+		const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+		const b64u = (b) => Buffer.from(b).toString('base64url');
+		fs.writeFileSync(path.join(home, 'kit-guard', 'kit-approve-pubkey.json'), JSON.stringify({ v: 1, credentialId: 'AAAA', spki: b64u(publicKey.export({ type: 'spki', format: 'der' })), rpId: 'localhost', origin: 'http://localhost:47831', counterRequired: false, be: 1, bs: 1, enrolledAt: 0 }));
+		const action = T.actionOf('run-script', ['node', 'scripts/s.mjs'], repoDir);
+		const live = T.liveGit(repoDir);
+		const t = Date.now();
+		const payload = { v: 'kit-approve/v1', kind: 'run-script', argsHash: T.argsHashOf(action.args), ...live, closureSha256: T.closureSha256(live.repoRoot, ['scripts/s.mjs']), worktreeDirtySha256: T.worktreeDirtySha256(live.repoRoot), issuedAt: t, expiresAt: t + 30 * 60 * 1000, nonce: 'n' };
+		const approvals = { [T.challengeOf(payload)]: { payload, approvedAt: t, expiresAt: payload.expiresAt } };
+		fs.writeFileSync(path.join(home, 'kit-guard', 'kit-approve-state.json'), JSON.stringify({ v: 1, counter: 0, pending: {}, approvals, spent: {}, enroll: null }));
+		if (record) fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { 'kit-tools/kit-approve.cjs': sha(fs.readFileSync(approveFile)) } }));
+		const input = (extra = {}) => ({ tool_name: 'Bash', tool_input: { command: 'node scripts/s.mjs' }, cwd: repoDir, ...extra });
+		return { home, L, input, approveFile };
+	}
+	const w = m7World();
+	assert.equal(typeof w.L.m7Approved, 'function');
+	assert.equal(w.L.m7Approved(w.input(), 'run-script'), true, 'a live tap for this command');
+	assert.equal(w.L.m7Approved(w.input({ tool_input: { command: 'node scripts/s.mjs other' } }), 'run-script'), false, 'another argument');
+	assert.equal(w.L.m7Approved(w.input(), 'test-scope'), false, 'another kind');
+	assert.equal(w.L.m7Approved(w.input({ agent_id: 'sub-1' }), 'run-script'), false, 'a subagent');
+	assert.equal(w.L.m7Approved(w.input({ agent_type: 'builder' }), 'run-script'), false, 'a listed role');
+	fs.writeFileSync(path.join(w.home, 'kit-guard', 'kit-approve-rollback.json'), '{}');
+	assert.equal(w.L.m7Approved(w.input(), 'run-script'), false, 'the rollback file');
+	fs.rmSync(path.join(w.home, 'kit-guard', 'kit-approve-rollback.json'));
+	assert.equal(w.L.m7Approved(w.input(), 'run-script'), true);
+	fs.appendFileSync(w.approveFile, '\n// changed after install\n');
+	assert.equal(w.L.m7Approved(w.input(), 'run-script'), false, 'kit-approve.cjs no longer matches the install record');
+	const bare = m7World({ record: false });
+	assert.equal(bare.L.m7Approved(bare.input(), 'run-script'), false, 'kit-approve.cjs is not in an install record');
+	assert.equal(w.L.m7Approved(null, 'run-script'), false);
+});
+
+// why: guards rule:standing-grants (M7: the tap's state, key and rollback files are kit proof records a subagent may not touch)
+test('M7 a subagent may not write the tap state, key or rollback file, and the launcher exports the rule', () => {
+	const { L } = launcher();
+	assert.ok(L.PROOF_RECORD instanceof RegExp);
+	for (const f of ['kit-approve-state.json', 'kit-approve-pubkey.json', 'kit-approve-rollback.json', 'kit-approve-config.json']) {
+		assert.equal(L.PROOF_RECORD.test(`/h/.claude/kit-guard/${f}`), true, f);
+		assert.equal(L.PROOF_RECORD.test(`echo x > kit-guard/${f}`), true, f);
+	}
+	assert.equal(L.PROOF_RECORD.test('kit-red-runs.jsonl'), true, 'the older proof records still count');
+	assert.equal(L.PROOF_RECORD.test('kit-approve.cjs'), false, 'reading the tool itself is no proof record');
+});

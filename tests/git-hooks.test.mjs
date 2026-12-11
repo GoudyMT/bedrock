@@ -1430,6 +1430,62 @@ test('R2-Note2 project pre-push runsCopy ignores block scalars of other keys, st
 	held(`${head}    if: |\n      false\n    steps:\n      - run: node .claude/test-integrity.mjs "$BASE_SHA"\n`, 'a job with a multiline if: | false');
 });
 
+// why: catches H1 (Bedrock cutover, phase 0): the push hook accepts the kit-policy pin under either kit slug, only exact, only 40-hex
+test('H1 pre-push accepts the exact GoudyMT/bedrock kit-policy pin beside the old slug and holds every other slug and ref', async () => {
+	const { g, commitAll } = await import('./kit-helpers.mjs');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = g('.', '--exec-path').stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const PLAIN = new Set(['PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMFILES', 'PROGRAMDATA', 'COMSPEC', 'PATHEXT', 'USERNAME', 'LANG', 'TERM']);
+	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => PLAIN.has(k.toUpperCase()))), KIT_LOAD_GUARD_OFF: '1' };
+	const AT = String.fromCharCode(64);
+	const PIN = '0123456789abcdef0123456789abcdef01234567';
+	const wf = (usesLine) => 'name: CI\non:\n  pull_request:\njobs:\n  policy:\n' + usesLine + '\n';
+	const verdict = (workflow) => {
+		const cdir = kitTemp.makeTemp('h1-pin-');
+		const repo = path.join(cdir, 'repo');
+		const remote = path.join(cdir, 'origin.git');
+		g(cdir, 'init', '-q', '-b', 'main', '--bare', remote);
+		fs.mkdirSync(path.join(repo, 'tests'), { recursive: true });
+		fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
+		g(repo, 'init', '-q', '-b', 'main');
+		g(repo, 'config', 'commit.gpgsign', 'false');
+		fs.writeFileSync(path.join(repo, 'tests', 'a.test.mjs'), '// a test\n');
+		fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), workflow);
+		commitAll(repo, 'feat: start');
+		g(repo, 'push', '-q', remote, 'main');
+		g(repo, 'checkout', '-q', '-b', 'feat/x');
+		g(repo, 'push', '-q', remote, 'feat/x');
+		const before = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+		fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
+		fs.mkdirSync(path.join(repo, '.githooks'));
+		fs.copyFileSync(path.resolve('project/.githooks/pre-push'), path.join(repo, '.githooks', 'pre-push'));
+		fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '/.claude/\n/.githooks/\n');
+		fs.appendFileSync(path.join(repo, 'tests', 'a.test.mjs'), '// edited\n');
+		commitAll(repo, 'test: edit an existing test');
+		const after = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+		const r = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: 'refs/heads/feat/x ' + after + ' refs/heads/feat/x ' + before + '\n', timeout: 60000, env });
+		return r.status !== 0 && /holds a test change/.test(r.stderr) ? 'held' : r.status === 0 ? 'passed' : 'failed: ' + r.stderr;
+	};
+	const use = (slug, ref = PIN) => wf('    uses: ' + slug + '/.github/workflows/kit-policy.yml' + AT + ref);
+	assert.equal(verdict(use('GoudyMT/working-methodology')), 'passed', 'control: the old slug still relaxes the hold');
+	assert.equal(verdict(use('GoudyMT/bedrock')), 'passed', 'the new slug with a 40-hex pin relaxes the hold');
+	for (const [slug, ref, why] of [
+		['goudymt/bedrock', PIN, 'a lower-case owner is another account'],
+		['GoudyMT/Bedrock', PIN, 'another case of the repo name'],
+		['GoudyMT/bedrock-fork', PIN, 'a repo that only starts with the kit name'],
+		['GoudyMT/bedrock/extra', PIN, 'a path below the repo'],
+		['evil/bedrock', PIN, 'another owner'],
+		['GoudyMT/bedrock', 'main', 'a branch ref moves under the pin'],
+		['GoudyMT/bedrock', 'refs/heads/main', 'a full branch ref moves too'],
+		['GoudyMT/bedrock', '0'.repeat(40), 'an all-zero sha names no commit'],
+		['GoudyMT/bedrock', 'f'.repeat(40), 'an all-f sha names no commit'],
+		['GoudyMT/bedrock', PIN.slice(0, 39), 'a short sha'],
+	]) assert.equal(verdict(use(slug, ref)), 'held', why);
+});
+
 // why: catches R4-F4 the base copy of the check being dropped by an export-ignore rule or a native RUNNER_TEMP path (K521 fix round 1)
 test('R4-F4 ci-node and ci-python templates run the base ci-test-integrity.mjs when base .gitattributes export-ignores .claude and RUNNER_TEMP is native', async () => {
 	const { g, commitAll } = await import('./kit-helpers.mjs');

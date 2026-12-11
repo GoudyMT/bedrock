@@ -131,6 +131,18 @@ test('the guard start script is a guarded file, so a fix to it owes a test', () 
 	assert.equal(GUARDED.test('user/kit-tools/kit-start.sh.bak'), false, 'the name ends the match');
 });
 
+// U1 (v2.0.0 cutover): the shell start script is retired (one launcher, kit-start.cjs); the owner's approval tool (M7) is guarded in its place.
+// why: guards rule:finding-pipeline
+test('U1 the guard start script and the owner approval tool are guarded files, and the retired shell script is not a guarded name', () => {
+	assert.equal(GUARDED.test('user/kit-tools/kit-start.cjs'), true);
+	assert.equal(GUARDED.test('user/kit-tools/kit-approve.cjs'), true);
+	assert.equal(GUARDED.test('user/kit-tools/kit-launch.cjs'), true);
+	assert.equal(GUARDED.test('user/kit-tools/kit-start.sh'), false, 'the retired shell start script is no guarded name');
+	assert.equal(GUARDED.test('user/kit-tools/kit-start.cjs.bak'), false, 'the name ends the match');
+	assert.equal(GUARDED.test('user/kit-tools/kit-approve.cjs.bak'), false, 'the name ends the match');
+	assert.equal(GUARDED.test('user/kit-tools/kit-approve.mjs'), false);
+});
+
 // why: guard proof: it catches repeat: the launcher run twice on one project (U6 same)
 test('repeat: kit-start.cjs run twice on one project hands the launcher the same hook set both times', () => {
 	const { spawnSync } = require('node:child_process');

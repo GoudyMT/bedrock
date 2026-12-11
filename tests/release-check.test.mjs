@@ -889,3 +889,131 @@ test('release-check accepts committed undotted and dotted workbench step 6 folde
 	assert.match(`${cli.stdout}${cli.stderr}`, /results\/v110-step6\/RESULT\.md/, 'missing --workbench names undotted path');
 	assert.match(`${cli.stdout}${cli.stderr}`, /results\/v1\.1\.0-step6\/RESULT\.md/, 'missing --workbench names dotted path');
 });
+
+// why: catches H2 (Bedrock cutover, phase 0): a release check under the renamed slug never fails open to "full" on fewer steps
+test('H2 release-check holds GoudyMT/bedrock to the same 12 steps as the old slug, in any case, and a lookalike repo stays plain', () => {
+	const GOOD = 'a'.repeat(40);
+	const t = setup();
+	const gh = (args) => (String(args[1]).startsWith('repos/GoudyMT/kit-plugin/')
+		? { status: 0, stdout: JSON.stringify({ sha: GOOD, commit: { tree: { sha: 'c'.repeat(40) } } }) }
+		: t.deps.gh(args.map((a) => String(a).replace(/^repos\/(?!GoudyMT\/kit-plugin\/)[^/]+\/[^/]+\/commits\//, 'repos/o/r/commits/'))));
+	const notes = 'Methodology kit 1.1.0 adds one thing.';
+	t.facts.release = { tagName: 'v1.1.0', name: 'Methodology Kit v1.1.0', isDraft: false, body: notes };
+	fs.mkdirSync(path.join(t.project, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(t.project, 'docs', 'builds', '1.1.0.json'), '{"version":"1.1.0"}\n');
+	const result = path.join(kitTemp.makeTemp('rc-result-'), 'RESULT.md');
+	fs.writeFileSync(result, '# Verify\n- **Re-run:** rows: recorded 3, re-run 3\n');
+	const plugin = kitTemp.makeTemp('rc-plugin-h2-');
+	fs.writeFileSync(path.join(plugin, 'kit-build.json'), JSON.stringify({ name: 'kit', version: '1.1.0', tag: 'v1.1.0', commit: t.merged }));
+	fs.writeFileSync(path.join(plugin, 'guard-manifest.json'), JSON.stringify({ files: { 'launch.cjs': 'aa' } }));
+	const buildPlugin = (copy, out) => { fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, 'guard-manifest.json'), JSON.stringify({ files: { 'launch.cjs': 'aa' } })); return { status: 0 }; };
+	const deps = { ...t.deps, gh, buildPlugin, notes: () => notes };
+	fs.mkdirSync(path.join(t.project, '.kit'));
+	fs.writeFileSync(path.join(t.project, '.kit', 'kit-version.json'), JSON.stringify({ version: '1.1.0' }));
+	const every = { copy: t.copy, installed: t.project, result, plugin, sha: GOOD };
+	for (const slug of ['GoudyMT/bedrock', 'goudymt/bedrock', 'GOUDYMT/BEDROCK']) {
+		for (const omitted of ['sha', 'result', 'plugin']) {
+			const opts = { ...every };
+			delete opts[omitted];
+			const start = t.lines.length;
+			const r = releaseCheck({ ...t.opts, repo: slug, ...opts }, deps);
+			const run = t.lines.slice(start);
+			assert.equal(r.full, false, `${slug} without ${omitted} is not full: ${run.join('\n')}`);
+			assert.equal(r.ok, false, `${slug} without ${omitted}`);
+			assert.match(run.at(-1) || '', /^PARTIAL RELEASE CHECK \(\d+\/12 steps\):/, `${slug} without ${omitted}`);
+		}
+		const start = t.lines.length;
+		const whole = releaseCheck({ ...t.opts, repo: slug, ...every }, deps);
+		assert.equal(whole.ok, true, t.lines.slice(start).join('\n'));
+		assert.equal(whole.full, true);
+		assert.equal(t.lines.at(-1), 'RELEASE COMPLETE: every step of v1.1.0 is done.');
+	}
+	// A repo that only starts with the kit name is a plain project: its short check is full.
+	const fork = releaseCheck({ ...t.opts, repo: 'GoudyMT/bedrock-fork' }, deps);
+	assert.equal(fork.full, true, 'a lookalike slug is no kit repo');
+	// The command line asks a kit repo for its workbench under the new slug too.
+	const proj = kitTemp.makeTemp('rc-cli-h2-');
+	sh(proj, 'init', '-q', '-b', 'main');
+	const cli = spawnSync(process.execPath, [path.resolve('project/.claude/release-check.mjs'), 'v1.1.0', '--pr', '5', '--repo', 'GoudyMT/bedrock'], { cwd: proj, encoding: 'utf8', timeout: 60000 });
+	assert.notEqual(cli.status, 0, cli.stdout);
+	assert.match(`${cli.stdout}${cli.stderr}`, /MISSING --workbench/, 'the new slug is asked for its workbench');
+});
+
+// why: catches H5 (Bedrock cutover, phase 0): the live release title and notes heading are checked against either brand, never a mix
+test('H5 release-check accepts the title Methodology Kit v<ver> or Bedrock v<ver>, with the same brand as the notes heading, and no other', () => {
+	for (const writer of ['Methodology Kit', 'Bedrock']) {
+		const written = `# ${writer} v1.1.0\n\nOne thing.\n`;
+		const heading = (brand, rest = 'One thing.') => `# ${brand} v1.1.0\n\n${rest}\n`;
+		for (const [name, body, want] of [
+			['Methodology Kit v1.1.0', heading('Methodology Kit'), null],
+			['Bedrock v1.1.0', heading('Bedrock'), null],
+			['Bedrock v1.1.0', heading('Bedrock').replace(/\n/g, '\r\n'), null],
+			['Bedrock v1.1.0', heading('Methodology Kit'), /heading/],
+			['Methodology Kit v1.1.0', heading('Bedrock'), /heading/],
+			['Bedrock v1.1.0', heading('Bedrock', 'Another thing.'), /notes are not the ones the build record writes/],
+			['Bedrock v1.1.1', `# Bedrock v1.1.1\n\nOne thing.\n`, /title is "Bedrock v1\.1\.1"/],
+			['bedrock v1.1.0', heading('bedrock'), /title is "bedrock v1\.1\.0"/],
+			['Bedrock  v1.1.0', heading('Bedrock'), /title is/],
+			['Bedrock v1.1.0 beta', heading('Bedrock'), /title is/],
+			['v1.1.0', heading('Bedrock'), /title is "v1\.1\.0", not "Methodology Kit v1\.1\.0" or "Bedrock v1\.1\.0"/],
+		]) {
+			const t = setup();
+			fs.mkdirSync(path.join(t.project, 'docs', 'builds'), { recursive: true });
+			fs.writeFileSync(path.join(t.project, 'docs', 'builds', '1.1.0.json'), '{}');
+			t.facts.release = { tagName: 'v1.1.0', name, isDraft: false, body };
+			t.deps.notes = () => written;
+			const r = releaseCheck(t.opts, t.deps);
+			const label = `writer ${writer}, title "${name}"`;
+			if (want) { assert.equal(r.ok, false, label); assert.match(all(r), want, label); } else assert.equal(r.ok, true, `${label}: ${all(r)}`);
+		}
+	}
+});
+
+// why: catches K544: the step 6 result names the tag even at the end of a sentence, and the failure says which fault it is
+test('K544 a workbench result that ends a sentence with the tag counts, and a tag that is only a prefix of another does not', () => {
+	const wb = (name, body, dir = 'results/v110-step6') => {
+		const d = kitTemp.makeTemp('rc-wb-k544-');
+		sh(d, 'init', '-q', '-b', 'main');
+		fs.writeFileSync(path.join(d, 'README.md'), 'workbench\n');
+		if (body !== null) { fs.mkdirSync(path.join(d, dir), { recursive: true }); fs.writeFileSync(path.join(d, dir, 'RESULT.md'), body); }
+		sh(d, 'add', '.');
+		sh(d, 'commit', '-qm', name);
+		return d;
+	};
+	const step = (workbench, tag = 'v1.1.0') => {
+		const t = setup();
+		releaseCheck({ ...t.opts, tag, workbench }, t.deps);
+		return t.lines.find((l) => /workbench step 6 result/.test(l)) || '';
+	};
+	for (const body of ['Verified v1.1.0.\n', 'Verified v1.1.0.', 'Release v1.1.0. Next line.\n', 'Release v1.1.0.\r\n', '(v1.1.0).\n', '# v1.1.0 verify\n', 'v1.1.0, v1.1.1\n']) {
+		assert.match(step(wb('ok', body)), /PASS workbench step 6 result for v1\.1\.0/, JSON.stringify(body));
+	}
+	for (const body of ['v1.1.0.5\n', 'v1.1.0.x\n', 'v1.1.01\n', 'v1.1.0-rc1\n', 'v1.1.0_x\n', 'xv1.1.0\n', 'v11.1.0\n', 'nothing\n']) {
+		const line = step(wb('bad', body));
+		assert.match(line, /MISSING workbench step 6 result/, JSON.stringify(body));
+		assert.match(line, /committed in .* but does not name the tag v1\.1\.0/, `the cause is the missing name: ${line}`);
+	}
+	// Tags that are prefixes of a longer one stay apart.
+	assert.match(step(wb('p1', 'See v1.57.10.\n', 'results/v1571-step6'), 'v1.57.1'), /MISSING/);
+	assert.match(step(wb('p2', 'See v1.5.71.\n', 'results/v157-step6'), 'v1.5.7'), /MISSING/);
+	assert.match(step(wb('p3', 'See v1.57.1.\n', 'results/v1571-step6'), 'v1.57.1'), /PASS/);
+	// The other faults keep their own words and stay held: nothing committed, empty, or a folder.
+	const none = step(wb('none', null));
+	assert.match(none, /MISSING.*is not committed in/);
+	assert.doesNotMatch(none, /does not name the tag/);
+	const empty = step(wb('empty', ''));
+	assert.match(empty, /MISSING/);
+	assert.doesNotMatch(empty, /does not name the tag/);
+	const folder = kitTemp.makeTemp('rc-wb-k544-dir-');
+	sh(folder, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(folder, 'results', 'v110-step6', 'RESULT.md'), { recursive: true });
+	fs.writeFileSync(path.join(folder, 'results', 'v110-step6', 'RESULT.md', 'keep'), 'v1.1.0.\n');
+	sh(folder, 'add', '.');
+	sh(folder, 'commit', '-qm', 'dir');
+	assert.match(step(folder), /MISSING/);
+	// A result that is not committed stays missing even when the file is on disk.
+	const loose = wb('loose', null);
+	fs.mkdirSync(path.join(loose, 'results', 'v110-step6'), { recursive: true });
+	fs.writeFileSync(path.join(loose, 'results', 'v110-step6', 'RESULT.md'), 'v1.1.0.\n');
+	assert.match(step(loose), /MISSING.*is not committed in/);
+});

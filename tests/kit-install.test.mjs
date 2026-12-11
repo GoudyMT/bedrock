@@ -1761,3 +1761,90 @@ test('bypass: antigravity/claude-opus-5-5 paired with claude-opus-5-5 is rejecte
   const ok = staged(['AGENTS.md', 'scripts/verify.mjs'], LISTED);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
 });
+
+// why: U1 (v2.0.0 cutover) - the board and the plugin find the kit's checkout from kit-source.json, written by install user
+// only when the kit folder is a git checkout; a plain copy gets no file, so nothing points at a folder that is not one.
+test('U1 install user records the kit checkout in kit-tools/kit-source.json, only for a git checkout', () => {
+  const home = makeTemp('kit-source-home-');
+  install({ kit: path.resolve('.'), home, target: 'user' });
+  const file = path.join(home, 'kit-tools', 'kit-source.json');
+  assert.ok(fs.existsSync(file), 'install user writes kit-source.json for a git checkout');
+  const rec = JSON.parse(read(file));
+  assert.deepEqual(Object.keys(rec).sort(), ['gitCommonDir', 'sourceRoot']);
+  const same = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+  assert.ok(same(rec.sourceRoot, path.resolve('.')), rec.sourceRoot);
+  const common = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).stdout.trim();
+  assert.ok(same(rec.gitCommonDir, common), `${rec.gitCommonDir} vs ${common}`);
+  // The file is written after the install record, so the record names it (or the stamp exists beside it).
+  assert.ok(fs.existsSync(path.join(home, 'kit-install.json')));
+  // Control: a kit folder that is not a git checkout gets no file.
+  const plain = makeKit();
+  install({ kit: plain.kit, home: plain.home, target: 'user' });
+  assert.ok(!fs.existsSync(path.join(plain.home, 'kit-tools', 'kit-source.json')), 'a plain copy writes no kit-source.json');
+  // Control: a dry run writes nothing.
+  const dry = makeTemp('kit-source-dry-');
+  install({ kit: path.resolve('.'), home: dry, target: 'user', dryRun: true });
+  assert.ok(!fs.existsSync(path.join(dry, 'kit-tools', 'kit-source.json')), 'a dry run writes no kit-source.json');
+});
+
+// why: U1 (EVT-0265) - a Windows checkout with autocrlf turns the installed guard files to CRLF; install keeps them LF
+// through the repo's own attribute file (kit-local mode) or the project's .gitattributes (kit tracked), never twice.
+test('U1 install project keeps .claude and .githooks LF through git attributes, once, and keeps the owner lines', () => {
+  const eolOf = (dir, rel) => spawnSync('git', ['-C', dir, 'check-attr', 'eol', '--', rel], { encoding: 'utf8' }).stdout.trim();
+  const wire = (kitJson) => {
+    const { kit, home, proj } = makeKit();
+    spawnSync('git', ['init', '-q', '-b', 'main', proj]);
+    if (kitJson) {
+      fs.mkdirSync(path.join(proj, '.kit'), { recursive: true });
+      fs.writeFileSync(path.join(proj, '.kit', 'tracking.json'), JSON.stringify({ kit: 'tracked' }));
+    }
+    return { kit, home, proj };
+  };
+  // Local mode: the repo's own info/attributes holds the lines; no tracked file changes.
+  const a = wire(false);
+  const attrFile = path.join(a.proj, '.git', 'info', 'attributes');
+  fs.mkdirSync(path.dirname(attrFile), { recursive: true });
+  fs.writeFileSync(attrFile, '*.bin binary\n');
+  install({ kit: a.kit, home: a.home, target: 'project', projectDir: a.proj });
+  assert.match(eolOf(a.proj, '.claude/x.cjs'), /eol: lf$/);
+  assert.match(eolOf(a.proj, '.githooks/pre-push'), /eol: lf$/);
+  assert.equal(eolOf(a.proj, 'src/app.js'), 'src/app.js: eol: unspecified');
+  assert.ok(!fs.existsSync(path.join(a.proj, '.gitattributes')), 'kit-local mode leaves the tracked attributes alone');
+  const once = read(attrFile);
+  assert.match(once, /^\*\.bin binary$/m, 'the owner line stays');
+  install({ kit: a.kit, home: a.home, target: 'project', projectDir: a.proj });
+  assert.equal(read(attrFile), once, 'a reinstall does not duplicate the block');
+  assert.equal((once.match(/\.claude\/\*\* text eol=lf/g) || []).length, 1);
+  // Tracked mode: the project's own .gitattributes holds the lines.
+  const b = wire(true);
+  fs.writeFileSync(path.join(b.proj, '.gitattributes'), '*.png binary\n');
+  install({ kit: b.kit, home: b.home, target: 'project', projectDir: b.proj });
+  const tracked = read(path.join(b.proj, '.gitattributes'));
+  assert.match(tracked, /^\*\.png binary$/m, 'the owner line stays');
+  assert.match(tracked, /\.claude\/\*\* text eol=lf/);
+  assert.match(tracked, /\.githooks\/\*\* text eol=lf/);
+  assert.match(eolOf(b.proj, '.githooks/pre-push'), /eol: lf$/);
+  // A repo that already forces LF for everything gets no block (the kit repo's own * text=auto eol=lf).
+  const c = wire(false);
+  fs.writeFileSync(path.join(c.proj, '.gitattributes'), '* text=auto eol=lf\n');
+  install({ kit: c.kit, home: c.home, target: 'project', projectDir: c.proj });
+  const cInfo = path.join(c.proj, '.git', 'info', 'attributes');
+  assert.ok(!fs.existsSync(cInfo) || !/eol=lf/.test(read(cInfo)), 'no block where LF is already forced');
+});
+
+// why: U1 (H) - kit-approve.cjs rides the user-tools copy and the install record; kit-start.sh is retired, so no
+// install lands it and the dead helpers named by the cutover are gone from the source.
+test('U1 install user lands kit-approve.cjs, never kit-start.sh, and the dead helpers are gone', () => {
+  const home = makeTemp('kit-approve-home-');
+  install({ kit: path.resolve('.'), home, target: 'user' });
+  assert.ok(fs.existsSync(path.join(home, 'kit-tools', 'kit-approve.cjs')), 'kit-approve.cjs is installed');
+  assert.equal(read(path.join(home, 'kit-tools', 'kit-approve.cjs')), read(path.resolve('user/kit-tools/kit-approve.cjs')));
+  assert.ok(!fs.existsSync(path.join(home, 'kit-tools', 'kit-start.sh')), 'kit-start.sh is not installed');
+  assert.ok(!fs.existsSync(path.resolve('user/kit-tools/kit-start.sh')), 'kit-start.sh is gone from the kit');
+  const stamp = JSON.parse(read(path.join(home, 'kit-install.json')));
+  assert.ok(/^[0-9a-f]{64}$/.test(stamp.files['kit-tools/kit-approve.cjs'] || ''), 'the install record hashes kit-approve.cjs');
+  assert.ok(!('kit-tools/kit-start.sh' in stamp.files), 'the install record names no kit-start.sh');
+  assert.ok(!/runsProjectGuard/.test(read(path.resolve('scripts/kit.mjs'))), 'the dead runsProjectGuard export is gone');
+  assert.ok(!/nodeScriptAt/.test(read(path.resolve('user/kit-hooks/test-scope.cjs'))), 'the dead nodeScriptAt helper is gone');
+  assert.ok(!/kit-start\.sh/.test(read(path.resolve('scripts/kit.mjs'))), 'kit.mjs names no kit-start.sh');
+});
