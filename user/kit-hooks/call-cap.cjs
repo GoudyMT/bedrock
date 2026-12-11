@@ -770,13 +770,15 @@ function flushSpend(input, { flush = false } = {}) {
 		spent = [...readCalls(sub, { ...agent, tool_use_id: '' }).calls.values()].reduce((t, u) => t + dollars(u, priceModel(u.model)), 0);
 	} else {
 		const tp = String(input.transcript_path || '');
+		const isGeminiCaller = Boolean(input.agentId || input.agentRole || process.env.KIT_AGENT_ROLE);
+		const isClaudeLeadUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/i.test(path.basename(tp));
 		let gemini = null;
 		try {
-			if (tp && fs.statSync(tp).isFile()) {
+			if (tp && (!isClaudeLeadUuid || isGeminiCaller) && fs.statSync(tp).isFile()) {
 				const fd = fs.openSync(tp, 'r');
-				const head = Buffer.alloc(65536);
+				const head = Buffer.alloc(512);
 				try { head.fill(0, fs.readSync(fd, head, 0, head.length, 0)); } finally { fs.closeSync(fd); }
-				if (head.toString('utf8').includes('PLANNER_RESPONSE')) gemini = geminiRoleCalls(tp);
+				if (/^\s*\{[^\n]*"type"\s*:\s*"PLANNER_RESPONSE"/.test(head.toString('utf8'))) gemini = geminiRoleCalls(tp);
 			}
 		} catch { /* no readable transcript */ }
 		if (!gemini) return { skipped: 'no-transcript' };

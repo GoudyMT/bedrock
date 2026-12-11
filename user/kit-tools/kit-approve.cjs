@@ -121,17 +121,20 @@ const refuse = (why) => { throw new Refuse(why); };
 
 const inside = (root, p) => { const r = path.relative(root, p); return r !== '' && !r.startsWith('..') && !path.isAbsolute(r); };
 
+const LOOP_ALLOWED_FILES = new Set(['.claude/loop.mjs', '.claude/owner-yes.cjs', '.claude/kit-temp.cjs', '.claude/safe-spawn.cjs']);
+
 /** Every file a script reaches by a static import or require, hashed: fails closed on a bare, unresolved or computed one. */
 function closureSha256(repoRoot, files) {
 	const root = fs.realpathSync.native(repoRoot);
 	const seen = new Map();
+	const allowLoop = files.length === 1 && posix(files[0]).replace(/^\.\//, '') === '.claude/loop.mjs';
 	const queue = files.map((f) => path.resolve(root, f));
 	while (queue.length) {
 		const file = queue.pop();
 		const rel = posix(path.relative(root, file));
 		if (seen.has(rel)) continue;
 		if (!inside(root, file)) refuse(`${rel} is outside the repo`);
-		if (rel.split('/').some((seg) => NO_GO_DIRS.has(seg))) refuse(`${rel} is in a folder no tap approves`);
+		if (rel.split('/').some((seg) => NO_GO_DIRS.has(seg)) && !(allowLoop && LOOP_ALLOWED_FILES.has(rel))) refuse(`${rel} is in a folder no tap approves`);
 		const st = fs.lstatSync(file, { throwIfNoEntry: false });
 		if (!st || !st.isFile() || st.isSymbolicLink()) refuse(`${rel} is missing, a link or not a file`);
 		if (!sameText(fs.realpathSync.native(file), file)) refuse(`${rel} is reached through a link`);

@@ -48,7 +48,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
+import Module, { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import safeSpawn from './safe-spawn.cjs';
 
@@ -307,12 +307,52 @@ function read() {
 	return s;
 }
 
+// Build kickoff: start the Build Dashboard server once, when a run opens (never from a per-call hook). board.mjs holds
+// itself back under CI, a test run or a closed visual lock; a missing tool or a failed start never blocks the run.
+function startDashboard() {
+	try {
+		const tool = [path.join(yesReader.home(), 'kit-tools', 'board.mjs'), path.join(ROOT, '..', 'user', 'kit-tools', 'board.mjs')].find((x) => fs.existsSync(x));
+		if (tool) spawnSync(process.execPath, [tool, 'ensure', '--auto', '--root', ROOT], { stdio: ['ignore', 'inherit', 'inherit'], timeout: 15000, windowsHide: true });
+	} catch { /* the dashboard is optional */ }
+}
+
 // The session the kit's hooks recorded: the one whose owner's answers count.
 function session() {
 	try { const id = fs.readFileSync(path.join(GIT, 'kit-loop-session'), 'utf8').trim(); return /^[0-9a-f-]{36}$/i.test(id) ? id : null; } catch { return null; }
 }
+// M7 (additive): the owner's passkey tap, read through kit-approve.cjs when the Claude folder holds it. The act is asked
+// as the one script run it names; any trouble, a missing tool or a refusal answers no, and the transcript Yes below
+// stays the fallback.
+function passkeyYes(s, act) {
+	try {
+		const home = yesReader.home();
+		const recFile = path.join(home, 'kit-install.json');
+		const recSt = fs.lstatSync(recFile, { throwIfNoEntry: false });
+		if (!recSt || recSt.isSymbolicLink() || !recSt.isFile()) return null;
+		const rec = JSON.parse(fs.readFileSync(recFile, 'utf8'));
+		const want = rec && rec.files && rec.files['kit-tools/kit-approve.cjs'];
+		if (!want) return null;
+		const tool = path.join(home, 'kit-tools', 'kit-approve.cjs');
+		const toolSt = fs.lstatSync(tool, { throwIfNoEntry: false });
+		if (!toolSt || toolSt.isSymbolicLink() || !toolSt.isFile()) return null;
+		const bytes = fs.readFileSync(tool);
+		if (crypto.createHash('sha256').update(bytes).digest('hex') !== want) return null;
+		const tap = `m7:${act}`;
+		if (s.taps.has(tap)) return null;
+		const req = createRequire(tool);
+		const m = new Module(tool, null);
+		m.filename = tool;
+		m.paths = Module._nodeModulePaths(path.dirname(tool));
+		m.require = (id) => { if (Module.isBuiltin(id)) return req(id); throw new Error(`unverified require ${id}`); };
+		m._compile(bytes.toString('utf8'), tool);
+		const input = { tool_name: 'Bash', tool_input: { command: `node .claude/loop.mjs ${act.replace(/^loop /, '')}` }, cwd: ROOT };
+		return m.exports && typeof m.exports.ownerApproved === 'function' && m.exports.ownerApproved(input, 'run-script') === true ? { tap } : null;
+	} catch { return null; }
+}
 // The owner's unused Yes to an act since a time, in the recorded session, or the reason there is none.
 function ownerYes(s, act, since) {
+	const passkey = passkeyYes(s, act);
+	if (passkey) return passkey;
 	const sid = session();
 	if (!sid) return { why: 'no session is recorded (the kit\'s prompt hook records it at the owner\'s next message)' };
 	// The owner's latest answer decides, and a Yes counts only for a question quoting this one act, as the guards read
@@ -581,6 +621,7 @@ function main(argv) {
 		}
 		write({ kind: 'start', item: String(item), run: sha(`${item}:${Date.now()}:${crypto.randomBytes(8).toString('hex')}`), bounds: b.hash, ...(tap ? { tap } : {}) });
 		s = read();
+		startDashboard();
 	}
 	if (cmd === 'chain' && (!rest[0] || rest[0].startsWith('--'))) { out('usage: node .claude/loop.mjs chain <handoff.md> [--open]'); return 2; }
 	if (b.why) { out(`${cmd === 'chain' ? 'STOP: ' : 'loop: '}${b.why}.`); return 1; }
