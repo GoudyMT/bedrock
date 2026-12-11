@@ -1021,6 +1021,8 @@ test('K544 a workbench result that ends a sentence with the tag counts, and a ta
 // why: guards rule:release-standards (H5: live release notes missing a # heading fail when expected notes have one)
 test('H5 release-check rejects live release notes with no # heading when expected notes have one', () => {
 	const t = setup();
+	fs.mkdirSync(path.join(t.project, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(t.project, 'docs', 'builds', '1.1.0.json'), '{}');
 	const body = 'What changed in this release.\n';
 	t.deps.notes = () => `# Bedrock v1.1.0\n\n${body}`;
 	t.facts.release = { tagName: 'v1.1.0', name: 'Bedrock v1.1.0', isDraft: false, body };

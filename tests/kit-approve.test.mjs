@@ -512,7 +512,8 @@ test('the enrollment server serves its page once and stores the key a registrati
 	const w = world({ enroll: false });
 	const port = 47983;
 	let done = null;
-	const server = T.startServer(w.ap, { port, mode: 'enroll', onDone: (r) => { done = r; } });
+	const enrollCode = 'CAFEBABE';
+	const server = T.startServer(w.ap, { port, mode: 'enroll', enrollCode, onDone: (r) => { done = r; } });
 	await new Promise((res) => server.once('listening', res));
 	try {
 		const page = await call(port, { host: `localhost:${port}` });
@@ -521,7 +522,7 @@ test('the enrollment server serves its page once and stores the key a registrati
 		assert.match(page.body, /alg: -7/);
 		assert.equal(/alg: -8|EdDSA/.test(page.body), false);
 		const challenge = w.state().enroll.challenge;
-		const body = JSON.stringify(w.me.register({ challenge, origin: `http://localhost:${port}` }));
+		const body = JSON.stringify({ ...w.me.register({ challenge, origin: `http://localhost:${port}` }), enrollCode });
 		const r = await call(port, { method: 'POST', url: '/enroll', host: `localhost:${port}`, body, headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` } });
 		assert.equal(r.status, 200, r.body);
 		assert.equal(done && done.ok, true);
