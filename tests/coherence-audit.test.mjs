@@ -378,9 +378,10 @@ test('U4 owner-yes.cjs and approve.mjs take the passkey tap only from the hash-c
 		if (record) fs.writeFileSync(path.join(dir, 'kit-install.json'), JSON.stringify({ version: '2.0.0', files: { 'kit-tools/kit-approve.cjs': hash ?? crypto.createHash('sha256').update(fs.readFileSync(tool)).digest('hex') } }));
 		return dir;
 	};
-	const SAY_YES = "const fs = require('fs'); const path = require('path');\nexports.ownerApproved = (input, kind) => { fs.writeFileSync(path.join(__dirname, 'seen.json'), JSON.stringify({ input, kind })); return true; };\n";
+	const SAY_YES = "const fs = require('fs'); const path = require('path');\nexports.ownerApproved = (input, kind) => { fs.writeFileSync(path.join(__dirname, 'seen.json'), JSON.stringify({ input, kind })); return true; };\nexports.ownerApproval = (input, kind) => { fs.writeFileSync(path.join(__dirname, 'seen.json'), JSON.stringify({ input, kind })); return { challenge: 'chal-u4-1', approvedAt: Date.now() }; };\n";
 	const ownerYes = createRequire(import.meta.url)(path.join(KIT, 'user', 'kit-tools', 'owner-yes.cjs'));
 	assert.equal(typeof ownerYes.passkeyApproved, 'function', 'owner-yes.cjs exports passkeyApproved');
+	assert.equal(typeof ownerYes.passkeyApproval, 'function', 'owner-yes.cjs exports passkeyApproval');
 	const input = { tool_name: 'Bash', tool_input: { command: 'node a.mjs --go' }, cwd: KIT };
 	const at = (dir, fn) => {
 		const old = process.env.CLAUDE_CONFIG_DIR;

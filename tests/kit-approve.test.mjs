@@ -589,3 +589,27 @@ test('actionOf refuses valued, =form, and unknown node flags in run-script and t
 	assert.notEqual(T.actionOf('run-script', ['node', '--no-warnings', 'scripts/ok.mjs'], cwd), null);
 	assert.notEqual(T.actionOf('test-scope', ['node', '--test', 'tests/a.test.mjs'], cwd), null);
 });
+
+// why: guards rule:security-standards (M7 passkey single-use tap id and since-bound approvedAt for approve.mjs)
+test('approvalOf returns newest challenge and approvedAt for a live approval, and null when unapproved or rolled back', () => {
+	const w = world();
+	assert.equal(w.ap.approvalOf(w.action()), null, 'unapproved returns null');
+	const r1 = w.ask();
+	w.clock.t += 1000;
+	const t1 = w.clock.t;
+	assert.equal(approve(w, r1).ok, true);
+	assert.deepEqual(w.ap.approvalOf(w.action()), { challenge: r1.challenge, approvedAt: t1 });
+	w.clock.t += 5000;
+	const r2 = w.ask();
+	w.clock.t += 2000;
+	const t2 = w.clock.t;
+	assert.equal(approve(w, r2).ok, true);
+	assert.deepEqual(w.ap.approvalOf(w.action()), { challenge: r2.challenge, approvedAt: t2 }, 'newest live approval wins');
+	const rb = path.join(w.home, 'kit-guard', 'kit-approve-rollback.json');
+	fs.writeFileSync(rb, '{}');
+	assert.equal(w.ap.approvalOf(w.action()), null, 'rollback returns null');
+	fs.rmSync(rb);
+	assert.equal(typeof A.ownerApproval, 'function');
+	assert.equal(A.ownerApproval.length <= 2, true);
+	assert.equal(A.ownerApproval({ tool_name: 'Bash', tool_input: { command: 'node scripts/s.mjs a' }, cwd: w.dir }, 'run-script'), null);
+});
