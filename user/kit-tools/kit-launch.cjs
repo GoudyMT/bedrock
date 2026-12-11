@@ -1153,7 +1153,7 @@ function preToolUse(input) {
 	// Each other kit project the command names checks it too, with its own folder as the call's, and holds it as it would
 	// a call started there. The strictest answer wins: a refusal, then an ask, then the rest (as guard.cjs merges).
 	const mine = findProject(input);
-	const extraChecks = [here, otherHomeTool(input), grant.runsGrantTool(input), editOnMain(input)];
+	const extraChecks = [here, blocksApproveCeremony(input), otherHomeTool(input), grant.runsGrantTool(input), editOnMain(input)];
 	if (!here && !mine) {
 		const selfRepo = selfHostingKitRepo(input.cwd || process.env.CLAUDE_PROJECT_DIR);
 		if (selfRepo) {
@@ -1848,6 +1848,20 @@ function editOnMain(input) {
 }
 
 const PROOF_RECORD = /\bkit-(?:red-runs|handback-reds|planted-runs|unit-close)\.jsonl\b|\bkit-approve-(?:state|pubkey|rollback|config)\.json\b/i;
+const APPROVE_CEREMONY = /\bkit-approve(?:\.cjs)?(?:\s+[^\n]*?)?\s+(?:enroll|approve)\b/i;
+
+// M7: an agent shell command may never start a kit-approve enroll or approve ceremony (owner TTY only).
+function blocksApproveCeremony(input) {
+	if (!input || typeof input !== 'object') return null;
+	const t = input.tool_input || {};
+	const raw = String(t.command ?? t.CommandLine ?? '');
+	if (!raw) return null;
+	const clean = raw.replace(/["'`^]/g, '');
+	if (APPROVE_CEREMONY.test(raw) || APPROVE_CEREMONY.test(clean)) {
+		return deny('Held: only the owner\'s terminal can run kit-approve.cjs enroll or approve.');
+	}
+	return null;
+}
 const PLAIN_READ = /^(?:cat|head|tail|grep|rg|wc|ls|dir|type|get-content|gc|select-string|sls|get-childitem|gci)$/;
 
 // A shell line that only reads: no redirect, no substitution, and every part a reader or a read-only git call.
@@ -2534,4 +2548,4 @@ if (require.main === module) {
 	else if (ackEligible) process.stdout.write(JSON.stringify({ kitAck: true }));
 }
 
-module.exports = { START_FALLBACK, CONFIG_FALLBACK, configChangeNodeCheck, UNFAMILIAR_NOTICE,configChangeAnswer, otherHomeTool, gone, kitFingerprint, runGuard, verify, settingsProblem, oldGuardEntries, runsKitGuard, recordName, legacyRecordName, recordDir, findProject, isFix, launchCommand, launcherWired, installedNode, shellDir, shq, hooksPathNow, validateHookOnFailure, userLayerLag, extractClaudeImports, detectAgentsMdShadow, skillShellDirectives, checkUnrecordedSetupGate, selfHostingKitRepo, runInstalledTestScope, m7Approved, PROOF_RECORD };
+module.exports = { START_FALLBACK, CONFIG_FALLBACK, configChangeNodeCheck, UNFAMILIAR_NOTICE,configChangeAnswer, otherHomeTool, gone, kitFingerprint, runGuard, verify, settingsProblem, oldGuardEntries, runsKitGuard, recordName, legacyRecordName, recordDir, findProject, isFix, launchCommand, launcherWired, installedNode, shellDir, shq, hooksPathNow, validateHookOnFailure, userLayerLag, extractClaudeImports, detectAgentsMdShadow, skillShellDirectives, checkUnrecordedSetupGate, selfHostingKitRepo, runInstalledTestScope, m7Approved, blocksApproveCeremony, PROOF_RECORD };

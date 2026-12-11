@@ -262,7 +262,7 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 		step('release title and notes from the build record', uncommittedCloseout(g, recRoot, ver) || unboundVisual(recRoot, ver) || (!rel ? (big.has('release') ? TOO_BIG : 'no release to compare')
 			: want === null ? `the build record's notes could not be written (node scripts/build-record.mjs notes docs/builds/${ver}.json)`
 				: !brand ? `the release title is "${one(rel.name)}", not "${titles[0]}" or "${titles[1]}"`
-					: headOf(rel.body).head !== null && headOf(rel.body).head !== `# ${brand} v${ver}` ? `the live notes heading is "${one(headOf(rel.body).head)}", not "# ${brand} v${ver}" (the title says ${brand})`
+					: (headOf(want).head !== null || headOf(rel.body).head !== null) && headOf(rel.body).head !== `# ${brand} v${ver}` ? `the live notes heading is "${one(headOf(rel.body).head || '(none)')}", not "# ${brand} v${ver}" (the title says ${brand})`
 					: norm(headOf(rel.body).rest) !== norm(headOf(want).rest) ? `the live notes are not the ones the build record writes: publish what node scripts/build-record.mjs release docs/builds/${ver}.json writes` : null));
 	}
 

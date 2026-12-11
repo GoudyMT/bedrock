@@ -195,6 +195,8 @@ function worktreeDirtySha256(repoRoot) {
 	return sha256(rows.join(''));
 }
 
+const SAFE_NODE_FLAGS = new Set(['--no-warnings', '--enable-source-maps', '--trace-warnings', '--experimental-vm-modules']);
+
 /**
  * The action a command is: its kind, words, working folder and the script files it runs. Null when it is not one
  * plain script or test run (fail closed).
@@ -208,11 +210,13 @@ function actionOf(kind, args, cwd) {
 	let files = [];
 	if (kind === 'run-script') {
 		const at = rest.findIndex((a) => !a.startsWith('-'));
-		if (at < 0 || rest.slice(0, at).some((a) => !/^--?[\w-]+$/.test(a))) return null;
+		if (at < 0 || rest.slice(0, at).some((a) => !SAFE_NODE_FLAGS.has(a))) return null;
 		files = [rest[at]];
 	} else if (kind === 'test-scope') {
 		if (rest[0] !== '--test') return null;
-		files = rest.slice(1).filter((a) => !a.startsWith('-'));
+		const tail = rest.slice(1);
+		if (tail.some((a) => a.startsWith('-') && !SAFE_NODE_FLAGS.has(a))) return null;
+		files = tail.filter((a) => !a.startsWith('-'));
 		if (!files.length) return null;
 	} else return null;
 	if (!files.every((f) => SCRIPT_EXT.test(f) && !path.isAbsolute(f))) return null;
@@ -586,7 +590,8 @@ document.getElementById('go').addEventListener('click', async () => {
     if (d.mode === 'enroll') {
       const c = await navigator.credentials.create({ publicKey: { challenge: u8(d.challenge), rp: { id: d.rpId, name: 'Kit approve' }, user: { id: u8(d.userId), name: 'owner', displayName: 'Owner' },
         pubKeyCredParams: [{ type: 'public-key', alg: -7 }], authenticatorSelection: { userVerification: 'required', residentKey: 'preferred' }, attestation: 'none', timeout: 120000 } });
-      body = { id: c.id, rawId: b64u(c.rawId), response: { attestationObject: b64u(c.response.attestationObject), clientDataJSON: b64u(c.response.clientDataJSON) } };
+      const codeEl = document.getElementById('code');
+      body = { id: c.id, rawId: b64u(c.rawId), enrollCode: codeEl ? codeEl.value.trim() : '', response: { attestationObject: b64u(c.response.attestationObject), clientDataJSON: b64u(c.response.clientDataJSON) } };
     } else {
       const c = await navigator.credentials.get({ publicKey: { challenge: u8(d.challenge), rpId: d.rpId, allowCredentials: [{ type: 'public-key', id: u8(d.credentialId) }], userVerification: 'required', timeout: 120000 } });
       body = { id: c.id, rawId: b64u(c.rawId), response: { authenticatorData: b64u(c.response.authenticatorData), clientDataJSON: b64u(c.response.clientDataJSON), signature: b64u(c.response.signature) } };
@@ -600,7 +605,7 @@ document.getElementById('go').addEventListener('click', async () => {
 /** The ceremony page: action text is escaped, data rides in an inert JSON block, the one script is nonce-gated. */
 function pageHtml({ mode, challenge, rpId, credentialId, display, payload, nonce }) {
 	const data = { mode, challenge, rpId, credentialId: credentialId || null, userId: b64u(crypto.randomBytes(16)) };
-	const rows = mode === 'enroll' ? '<p>Enroll this device as the owner\'s approval key (one time).</p>' : [
+	const rows = mode === 'enroll' ? '<p>Enroll this device as the owner\'s approval key (one time).</p><p><label>Terminal code: <input id="code" type="text" autocomplete="off"></label></p>' : [
 		`<p class="k">${esc(display.kind)}</p>`, `<pre>${esc(display.command)}</pre>`,
 		`<p>Repo ${esc(payload.repoRoot)}<br>HEAD ${esc(payload.headSha.slice(0, 12))} on ${esc(payload.baseRef)}<br>Valid until ${esc(new Date(payload.expiresAt).toISOString())}</p>`].join('');
 	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kit approve</title>
@@ -610,10 +615,11 @@ function pageHtml({ mode, challenge, rpId, credentialId, display, payload, nonce
 }
 
 /** The loopback server for one ceremony. Binds 127.0.0.1 only; a tailnet name reaches it through tailscale serve. */
-function startServer(approver, { port = DEFAULT_PORT, mode = 'approve', onDone = () => {} } = {}) {
+function startServer(approver, { port = DEFAULT_PORT, mode = 'approve', enrollCode = '', onDone = () => {} } = {}) {
 	const cfg = approver.config();
 	const origins = approver.originsFor(port);
 	const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, ...(cfg.tailscaleHost ? [cfg.tailscaleHost] : [])]);
+	const wantCode = mode === 'enroll' ? String(enrollCode || crypto.randomBytes(4).toString('hex')).trim().toUpperCase() : '';
 	const headers = (nonce) => ({
 		'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
 		'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
@@ -648,6 +654,12 @@ function startServer(approver, { port = DEFAULT_PORT, mode = 'approve', onDone =
 			req.on('end', () => {
 				let body = null;
 				try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* below */ }
+				if (body && mode === 'enroll') {
+					const got = typeof body.enrollCode === 'string' ? body.enrollCode.trim().toUpperCase() : '';
+					if (got.length !== wantCode.length || !crypto.timingSafeEqual(Buffer.from(got), Buffer.from(wantCode))) {
+						return send(res, 403, 'application/json', '{"ok":false,"why":"wrong enrollment code"}');
+					}
+				}
 				const r = !body ? { ok: false, why: 'not JSON' } : mode === 'enroll' ? approver.finishEnroll(body, port) : approver.submit(body, port);
 				send(res, r.ok ? 200 : 400, 'application/json', JSON.stringify({ ok: r.ok, why: r.why }));
 				if (r.ok) onDone(r);
@@ -681,10 +693,12 @@ function main(argv, out = (s) => process.stdout.write(s)) {
 	if (cmd !== 'enroll' && cmd !== 'approve') { out(HELP); return cmd ? 2 : 0; }
 	let server;
 	if (cmd === 'enroll') {
+		if (!(process.stdin && process.stdin.isTTY && process.stdout && process.stdout.isTTY)) { out('refused: enroll must run from the owner\'s terminal (TTY)\n'); return 1; }
 		const s = approver.status();
 		if (!s.ok || s.enrolled || s.rolledBack) { out(`refused: ${s.why || (s.enrolled ? 'a key is already enrolled' : 'the rollback file is there')}\n`); return 1; }
-		server = startServer(approver, { port, mode: 'enroll', onDone: () => finish(0) });
-		out(`Open http://localhost:${port}/ on this PC, or your .ts.net page, and tap your passkey.\n`);
+		const enrollCode = crypto.randomBytes(4).toString('hex').toUpperCase();
+		server = startServer(approver, { port, mode: 'enroll', enrollCode, onDone: () => finish(0) });
+		out(`Open http://localhost:${port}/ on this PC, or your .ts.net page, enter code ${enrollCode}, and tap your passkey.\n`);
 	} else {
 		const dash = argv.indexOf('--');
 		const words = dash > -1 ? argv.slice(dash + 1) : [];
