@@ -1375,3 +1375,20 @@ test('M7 a subagent may not write the tap state, key or rollback file, and the l
 	assert.equal(L.PROOF_RECORD.test('kit-red-runs.jsonl'), true, 'the older proof records still count');
 	assert.equal(L.PROOF_RECORD.test('kit-approve.cjs'), false, 'reading the tool itself is no proof record');
 });
+
+// why: guards rule:standing-grants (an agent shell command may not start kit-approve enroll or approve ceremonies)
+test('M7 launcher denies agent shell commands that start kit-approve enroll or approve', () => {
+	const { L } = launcher();
+	assert.equal(typeof L.blocksApproveCeremony, 'function');
+	const isDeny = (r) => Boolean(r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny');
+	for (const command of [
+		'node ~/.claude/kit-tools/kit-approve.cjs enroll',
+		'node user/kit-tools/kit-approve.cjs approve --kind run-script -- node scripts/a.mjs',
+		'node "C:/h/kit-tools/kit-approve.cjs" enroll --port 47831',
+	]) {
+		assert.equal(isDeny(L.blocksApproveCeremony({ tool_name: 'Bash', tool_input: { command } })), true, command);
+		assert.equal(isDeny(L.blocksApproveCeremony({ tool_name: 'PowerShell', tool_input: { command } })), true, command);
+	}
+	assert.equal(isDeny(L.blocksApproveCeremony({ tool_name: 'Bash', tool_input: { command: 'node ~/.claude/kit-tools/kit-approve.cjs status' } })), false, 'status is read-only');
+	assert.equal(isDeny(L.blocksApproveCeremony({ tool_name: 'Bash', tool_input: { command: 'git status' } })), false);
+});

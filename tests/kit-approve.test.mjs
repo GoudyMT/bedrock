@@ -545,3 +545,46 @@ test('the installed copy reports its status, refuses a seam flag and keeps its f
 	assert.equal(fs.existsSync(path.join(home, 'elsewhere')), false, 'the environment moved nothing');
 	assert.match(run('help').stdout, /kit-approve/);
 });
+
+// why: guards rule:security-standards (enrollment requires a TTY and a one-time terminal code on POST /enroll)
+test('enrollment requires a TTY on CLI and a one-time terminal code on POST /enroll', async () => {
+	const home = kitTemp.makeTemp('ka-tty-');
+	fs.mkdirSync(path.join(home, 'kit-tools'));
+	const file = path.join(home, 'kit-tools', 'kit-approve.cjs');
+	fs.copyFileSync(SRC, file);
+	const nonTty = spawnSync(process.execPath, [file, 'enroll'], { encoding: 'utf8', timeout: 5000 });
+	assert.equal(nonTty.status, 1, 'enroll refuses a non-TTY subprocess');
+	assert.match(nonTty.stdout, /TTY/i);
+	const w = world({ enroll: false });
+	const port = 47985;
+	const enrollCode = 'A1B2C3D4';
+	let done = null;
+	const server = T.startServer(w.ap, { port, mode: 'enroll', enrollCode, onDone: (r) => { done = r; } });
+	await new Promise((res) => server.once('listening', res));
+	try {
+		const page = await call(port, { host: `localhost:${port}` });
+		assert.match(page.body, /id="code"/, 'enrollment page asks for the terminal code');
+		const challenge = w.state().enroll.challenge;
+		const reg = w.me.register({ challenge, origin: `http://localhost:${port}` });
+		const noCode = await call(port, { method: 'POST', url: '/enroll', host: `localhost:${port}`, body: JSON.stringify(reg), headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` } });
+		assert.equal(noCode.status, 403, 'missing terminal code is refused');
+		const badCode = await call(port, { method: 'POST', url: '/enroll', host: `localhost:${port}`, body: JSON.stringify({ ...reg, enrollCode: '00000000' }), headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` } });
+		assert.equal(badCode.status, 403, 'wrong terminal code is refused');
+		const ok = await call(port, { method: 'POST', url: '/enroll', host: `localhost:${port}`, body: JSON.stringify({ ...reg, enrollCode }), headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` } });
+		assert.equal(ok.status, 200, ok.body);
+		assert.equal(done && done.ok, true);
+	} finally { server.close(); }
+});
+
+// why: guards rule:security-standards (node flags that take a value or =form cannot shift closureSha256 away from the executed file)
+test('actionOf refuses valued, =form, and unknown node flags in run-script and test-scope', () => {
+	const cwd = process.cwd();
+	assert.equal(T.actionOf('run-script', ['node', '--title', 'scripts/ok.mjs', '../evil.mjs'], cwd), null);
+	assert.equal(T.actionOf('run-script', ['node', '--env-file=../e.js', 'scripts/ok.mjs'], cwd), null);
+	assert.equal(T.actionOf('run-script', ['node', '--bogus', 'scripts/ok.mjs'], cwd), null);
+	assert.equal(T.actionOf('test-scope', ['node', '--test', '--test-reporter=../evil.mjs', 'tests/a.test.mjs'], cwd), null);
+	assert.equal(T.actionOf('test-scope', ['node', '--test', '--env-file=../e.js', 'tests/a.test.mjs'], cwd), null);
+	assert.equal(T.actionOf('test-scope', ['node', '--test', '--title', 'tests/a.test.mjs', '../evil.mjs'], cwd), null);
+	assert.notEqual(T.actionOf('run-script', ['node', '--no-warnings', 'scripts/ok.mjs'], cwd), null);
+	assert.notEqual(T.actionOf('test-scope', ['node', '--test', 'tests/a.test.mjs'], cwd), null);
+});

@@ -1017,3 +1017,14 @@ test('K544 a workbench result that ends a sentence with the tag counts, and a ta
 	fs.writeFileSync(path.join(loose, 'results', 'v110-step6', 'RESULT.md'), 'v1.1.0.\n');
 	assert.match(step(loose), /MISSING.*is not committed in/);
 });
+
+// why: guards rule:release-standards (H5: live release notes missing a # heading fail when expected notes have one)
+test('H5 release-check rejects live release notes with no # heading when expected notes have one', () => {
+	const t = setup();
+	const body = 'What changed in this release.\n';
+	t.deps.notes = () => `# Bedrock v1.1.0\n\n${body}`;
+	t.facts.release = { tagName: 'v1.1.0', name: 'Bedrock v1.1.0', isDraft: false, body };
+	const r = releaseCheck(t.opts, t.deps);
+	assert.equal(r.ok, false, t.lines.join('\n'));
+	assert.match(t.lines.join('\n'), /live notes heading is "\(none\)", not "# Bedrock v1\.1\.0"/);
+});
