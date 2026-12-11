@@ -646,10 +646,11 @@ function fallbackEnvRead(n) {
 function m7Approved(claudeInput, kind, claudeHome) {
   try {
     if (!claudeHome || claudeInput.agent_id || claudeInput.agentId) return false;
-    const want = ((JSON.parse(fs.readFileSync(path.join(claudeHome, 'kit-install.json'), 'utf8')).files) || {})['kit-tools/kit-approve.cjs'];
-    if (!want) return false;
+    const record = path.join(claudeHome, 'kit-install.json');
     const file = path.join(claudeHome, 'kit-tools', 'kit-approve.cjs');
-    if (hasLink(file)) return false;
+    if (hasLink(record) || hasLink(file)) return false;
+    const want = ((JSON.parse(fs.readFileSync(record, 'utf8')).files) || {})['kit-tools/kit-approve.cjs'];
+    if (!want) return false;
     const bytes = fs.readFileSync(file);
     if (sha256(bytes) !== want) return false;
     const m = new Module(file, null);

@@ -692,3 +692,31 @@ test('approvalOf returns newest challenge and approvedAt for a live approval, an
 	assert.equal(A.ownerApproval.length <= 2, true);
 	assert.equal(A.ownerApproval({ tool_name: 'Bash', tool_input: { command: 'node scripts/s.mjs a' }, cwd: w.dir }, 'run-script'), null);
 });
+
+// why: guards rule:security-standards (M7 test-scope lift never wipes merged denies or lifts for subagents)
+test('plugin-launch liftOwnerHold lifts only a lone main-session test-scope hold, never merged denies or subagents', () => {
+	const PL = require(path.join(path.dirname(SRC), 'plugin-launch.cjs'));
+	const w = world({ deps: { now: undefined } });
+	fs.mkdirSync(path.join(w.home, 'kit-tools'), { recursive: true });
+	const installed = path.join(w.home, 'kit-tools', 'kit-approve.cjs');
+	fs.copyFileSync(SRC, installed);
+	const hash = crypto.createHash('sha256').update(fs.readFileSync(installed)).digest('hex');
+	fs.writeFileSync(path.join(w.home, 'kit-install.json'), JSON.stringify({ files: { 'kit-tools/kit-approve.cjs': hash } }));
+	fs.mkdirSync(path.join(w.dir, 'tests'), { recursive: true });
+	fs.writeFileSync(path.join(w.dir, 'tests', 'a.test.mjs'), 'export {};\n');
+	git(w.dir, 'add', '.');
+	git(w.dir, 'commit', '-qm', 'add test');
+	const act = w.action('test-scope', ['node', '--test', 'tests/a.test.mjs']);
+	assert.equal(approve(w, w.ask(act)).ok, true);
+	const mkDeny = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
+	const baseInput = { tool_name: 'Bash', tool_input: { command: 'node --test tests/a.test.mjs' }, cwd: w.dir };
+	const lone = mkDeny("Owner's yes needed: a local test run past the changed tests (tests/a.test.mjs).");
+	assert.equal(PL.liftOwnerHold(lone, baseInput, w.home, w.home), null, 'lone main-session test-scope hold is lifted');
+	const mergedRight = mkDeny("Owner's yes needed: a local test run past the changed tests (tests/a.test.mjs). | Held: secret");
+	assert.equal(PL.liftOwnerHold(mergedRight, baseInput, w.home, w.home), mergedRight, 'merged Held: deny is never wiped');
+	const mergedLeft = mkDeny("Never by a tool: edit | Owner's yes needed: a local test run past the changed tests (tests/a.test.mjs).");
+	assert.equal(PL.liftOwnerHold(mergedLeft, baseInput, w.home, w.home), mergedLeft, 'co-occurring Never by a tool: deny is never wiped');
+	for (const sub of [{ ...baseInput, agent_id: 'a1' }, { ...baseInput, agentId: 'a2' }, { ...baseInput, agent_type: 'checker' }]) {
+		assert.equal(PL.liftOwnerHold(lone, sub, w.home, w.home), lone, `subagent ${JSON.stringify(sub)} is never lifted`);
+	}
+});

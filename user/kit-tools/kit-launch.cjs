@@ -1194,6 +1194,15 @@ function preToolUse(input) {
 	// K176: a grant lifts a refusal only when it is the one refusal (the others are not merged into it).
 	// The build 23b sweep: an ask beside the one refusal is a hold too, so a grant lifts only a lone hold of either kind.
 	if (answers.filter((o) => rank(o) >= 2).length !== 1) return best;
+	// M7: the owner's tap lifts ONLY a lone test-scope hold for the main session (same single-hold + non-subagent guard as plugin-launch).
+	const bh = best && best.hookSpecificOutput;
+	const bReason = String((bh && bh.permissionDecisionReason) || '');
+	if (bh && ['deny', 'ask'].includes(bh.permissionDecision) && input && !isSubagentInput(input) && !input.agent_type
+		&& /^Owner's yes needed:\s*a local test run\b/.test(bReason) && !/ \| /.test(bReason)
+		&& !/\b(?:Held|Never by a tool):/.test(bReason) && m7Approved(input, 'test-scope')) {
+		runLifted(input);
+		return null;
+	}
 	const out = grant.lift(best, input, HOME);
 	if (out !== best && rank(best) >= 2 && rank(out) < 2) runLifted(input);
 	return out;

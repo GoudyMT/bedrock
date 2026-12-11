@@ -266,10 +266,11 @@ function m7Approved(input, kind, home = ownerClaudeHome()) {
  */
 function liftOwnerHold(answer, input, root = ROOT, claudeHome = ownerClaudeHome()) {
 	const h = answer && answer.hookSpecificOutput;
-	if (!h || !['deny', 'ask'].includes(h.permissionDecision) || !/Owner's yes needed/.test(String(h.permissionDecisionReason || ''))) return answer;
-	if (!input || input.agent_id) return answer;
-	// M7: the owner's tap lifts a test-scope hold for the main session, beside the card grant below.
-	if (/a local test run/.test(String(h.permissionDecisionReason || '')) && m7Approved(input, 'test-scope', claudeHome)) return null;
+	const reason = String((h && h.permissionDecisionReason) || '');
+	if (!h || !['deny', 'ask'].includes(h.permissionDecision) || !/Owner's yes needed/.test(reason)) return answer;
+	if (!input || input.agent_id || input.agentId || input.agent_type) return answer;
+	// M7: the owner's tap lifts ONLY a lone test-scope hold for the main session, never merged or co-occurring denies.
+	if (/^Owner's yes needed:\s*a local test run\b/.test(reason) && !/ \| /.test(reason) && !/\b(?:Held|Never by a tool):/.test(reason) && m7Approved(input, 'test-scope', claudeHome)) return null;
 	const grant = path.join(root, 'kit-tools', 'owner-grant.cjs');
 	if (!fs.existsSync(grant)) return answer;
 	try {
