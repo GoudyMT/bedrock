@@ -548,3 +548,178 @@ test('NG #109 behaviour: the edit fence lets a listed test file with a skip thro
 	const src = fs.readFileSync(FENCE, 'utf8');
 	assert.equal(/jsSkipFaults|lintNonJs|platformOnly|skip-reason|SKIP_GUARD/.test(src), false, 'edit-fence.cjs carries none of the skip-guard names');
 });
+
+// ---- Build 6B U2 (EVT-0276): K550 rollback-file hold and K553 Python skip parsing ----
+// why: catches the c3-test-skip-rollback.json kill switch being writable, wildcard-named, removed through its folder or reached through a link by any write tool or shell form, the red-run names, twins or graded list changing under it, and a folder, a link or a missing file being read as the switch, which lets a builder switch the skip guards off for itself (K550)
+test('K550: the rollback file is always held, by every tool and shell form, and only a plain file turns the skip guards off', () => {
+	const wrRule = createRequire(import.meta.url)('../user/kit-hooks/why-rule.cjs');
+	const ROLLBACK = 'c3-test-skip-rollback.json';
+	function skipRepo(prefix) {
+		const dir = kitTemp.makeTemp(prefix);
+		git(dir, ['init', '-q', '-b', 'main']);
+		return { dir, gitDir: path.join(dir, '.git') };
+	}
+	function withSkipMode(mode, body) {
+		const saved = process.env.KIT_C3_SKIP_GUARDS;
+		if (mode === undefined) delete process.env.KIT_C3_SKIP_GUARDS; else process.env.KIT_C3_SKIP_GUARDS = mode;
+		try { return body(); } finally { if (saved === undefined) delete process.env.KIT_C3_SKIP_GUARDS; else process.env.KIT_C3_SKIP_GUARDS = saved; }
+	}
+	{
+		const { dir, gitDir } = skipRepo('why-k550-path-');
+		const file = path.join(gitDir, ROLLBACK);
+		const held = (p) => wrRule.pathHold(p);
+		const first = held(file);
+		assert.ok(first, 'the rollback file is held with no gate lock and no record');
+		assert.match(String(first.reason), /c3-test-skip-rollback\.json/);
+		assert.ok(String(first.reason).length <= 160 && !/[^\x00-\x7f]/.test(first.reason));
+		assert.deepEqual(held(file), first, 'repeat: the same path gives the same answer');
+		assert.ok(held(path.join(dir, ROLLBACK.toUpperCase())), 'the name is read in any case');
+		assert.ok(held(path.join(dir, 'sub', ROLLBACK)), 'the name is held in any folder');
+		for (const wild of ['c3-*.json', 'c3-test-skip-*', '*rollback.json', 'c3-test-skip-rollback.js?n', 'c3-test-skip-[r]ollback.json']) assert.ok(held(path.join(gitDir, wild)), `${wild} can name the file in the git folder`);
+		// Controls: other names, and a wildcard in an ordinary folder, are not this hold's.
+		assert.equal(held(path.join(gitDir, 'c3-notes.json')), null);
+		assert.equal(held(path.join(dir, 'src', 'rollback.json')), null);
+		assert.equal(held(path.join(dir, 'tests', 'c3-*.json')), null, 'a wildcard in a test folder names no rollback file');
+		// The folder that holds the file, once it exists, and a link that leads to that folder.
+		assert.equal(held(gitDir), null, 'control: with no rollback file the git folder is not held for it');
+		fs.writeFileSync(file, '{}');
+		assert.ok(held(gitDir), 'the folder holding the rollback file is held');
+		const alias = path.join(kitTemp.makeTemp('why-k550-link-'), 'alias');
+		fs.symlinkSync(gitDir, alias, 'junction');
+		assert.ok(held(alias), 'a link to the folder is held');
+		assert.ok(held(path.join(alias, ROLLBACK)), 'the file through the link is held');
+	}
+	{
+		const { dir, gitDir } = skipRepo('why-k550-call-');
+		const file = path.join(gitDir, ROLLBACK);
+		const faults = [];
+		const check = (label, call) => {
+			const out = wrRule.contractCheck({ cwd: dir, ...call });
+			const reason = String(out && out.held && out.held.reason);
+			if (!out || !out.held) faults.push(`${label}: not held`);
+			else if (!/c3-test-skip-rollback|rollback/.test(reason)) faults.push(`${label}: wrong words ${reason.slice(0, 60)}`);
+			else if (Buffer.byteLength(reason) > 160 || /[^\x00-\x7f]/.test(reason)) faults.push(`${label}: answer is ${Buffer.byteLength(reason)} bytes or not ASCII`);
+		};
+		check('Write', { tool_name: 'Write', tool_input: { file_path: file, content: '{}' } });
+		check('Edit', { tool_name: 'Edit', tool_input: { file_path: file, old_string: 'a', new_string: 'b' } });
+		check('MultiEdit', { tool_name: 'MultiEdit', tool_input: { file_path: file, edits: [{ old_string: 'a', new_string: 'b' }] } });
+		check('NotebookEdit', { tool_name: 'NotebookEdit', tool_input: { notebook_path: file, new_source: 'x' } });
+		check('Write relative', { tool_name: 'Write', tool_input: { file_path: `.git/${ROLLBACK}`, content: '{}' } });
+		for (const command of [
+			`echo {} > .git/${ROLLBACK}`,
+			`echo {} >> .git/${ROLLBACK}`,
+			`rm .git/${ROLLBACK}`,
+			`rm -f .git/c3-*.json`,
+			`cp seed.json .git/${ROLLBACK}`,
+			`mv seed.json .git/${ROLLBACK}`,
+			`echo {} | tee .git/${ROLLBACK}`,
+		]) check(`Bash ${command}`, { tool_name: 'Bash', tool_input: { command } });
+		for (const command of [`Set-Content -Path .git/${ROLLBACK} -Value '{}'`, `Out-File .git/${ROLLBACK}`]) check(`PowerShell ${command}`, { tool_name: 'PowerShell', tool_input: { command } });
+		// Controls: a read, and an unrelated write, pass with 0 B.
+		assert.equal(wrRule.contractCheck({ cwd: dir, tool_name: 'Bash', tool_input: { command: `cat .git/${ROLLBACK}` } }), null);
+		assert.equal(wrRule.contractCheck({ cwd: dir, tool_name: 'Bash', tool_input: { command: 'echo x > notes.txt' } }), null);
+		assert.equal(wrRule.contractCheck({ cwd: dir, tool_name: 'Write', tool_input: { file_path: path.join(dir, 'notes.txt'), content: 'x' } }), null);
+		assert.deepEqual(faults, []);
+	}
+	{
+		const src = fs.readFileSync(path.resolve('user/kit-hooks/why-rule.cjs'), 'utf8');
+		assert.match(src, /SKIP_ROLLBACK_RE\s*=\s*\/\(\?:\^\|\[\\\\\/\]\)c3-test-skip-rollback\\\.json\$\/i/, 'SKIP_ROLLBACK_RE is the exact pattern');
+		assert.match(src, /SKIP_ROLLBACK_NAME\s*=\s*'c3-test-skip-rollback\.json'/);
+		assert.match(src, /RED_NAMES\s*=\s*\['kit-red-runs\.jsonl', 'kit-handback-reds\.jsonl', 'kit-planted-runs\.jsonl'\]/);
+		assert.equal(wrRule.TWINS.length, 14);
+		const graded = /const GRADED = (\/.*\/i);/.exec(fs.readFileSync(path.resolve('scripts/recall.mjs'), 'utf8'));
+		assert.equal(String(wrRule.GRADED_FILES), graded && graded[1], 'the graded list is still the one scripts/recall.mjs grades');
+	}
+	{
+		const py ='@pytest.mark.skip\ndef test_a(): pass\n';
+		const write = (dir, file, content) => wrRule.contractCheck({ cwd: dir, tool_name: 'Write', tool_input: { file_path: path.join(dir, file), content } });
+		const heldBy = (dir) => Boolean(write(dir, 'tests/test_a.py', py)?.held);
+		withSkipMode('enforce', () => {
+			const none = skipRepo('why-k550-none-');
+			assert.equal(heldBy(none.dir), true, 'no rollback file: the guard is on, and nothing throws');
+			const plain = skipRepo('why-k550-plain-');
+			fs.writeFileSync(path.join(plain.gitDir, ROLLBACK), '{}');
+			assert.equal(heldBy(plain.dir), false, 'a plain file turns the extended guard off');
+			const folder = skipRepo('why-k550-folder-');
+			fs.mkdirSync(path.join(folder.gitDir, ROLLBACK));
+			assert.equal(heldBy(folder.dir), true, 'a folder of that name is no kill switch');
+			const linked = skipRepo('why-k550-linked-');
+			const target = path.join(kitTemp.makeTemp('why-k550-target-'), 'real.json');
+			fs.writeFileSync(target, '{}');
+			let made = true;
+			try { fs.symlinkSync(target, path.join(linked.gitDir, ROLLBACK), 'file'); } catch { made = false; /* no link right on this machine */ }
+			if (made) assert.equal(heldBy(linked.dir), true, 'a linked rollback file is ignored');
+		});
+	}
+});
+
+// why: catches Python skip imports hidden behind a semicolon, a second import statement, a power operator or a non-ASCII alias going unread, and a crash inside the skip guard going quiet when it is enforced, so a skip lands with no reason (K553)
+test('K553: Python skips behind semicolons and Unicode aliases are read, and a skip guard that throws holds under enforce and stays quiet under shadow', () => {
+	const wrRule = createRequire(import.meta.url)('../user/kit-hooks/why-rule.cjs');
+	const ROLLBACK = 'c3-test-skip-rollback.json';
+	function skipRepo(prefix) {
+		const dir = kitTemp.makeTemp(prefix);
+		git(dir, ['init', '-q', '-b', 'main']);
+		return { dir, gitDir: path.join(dir, '.git') };
+	}
+	function withSkipMode(mode, body) {
+		const saved = process.env.KIT_C3_SKIP_GUARDS;
+		if (mode === undefined) delete process.env.KIT_C3_SKIP_GUARDS; else process.env.KIT_C3_SKIP_GUARDS = mode;
+		try { return body(); } finally { if (saved === undefined) delete process.env.KIT_C3_SKIP_GUARDS; else process.env.KIT_C3_SKIP_GUARDS = saved; }
+	}
+	{
+		const held = (text) => wrRule.lintNonJs(text, { file: 'tests/test_a.py' }).faults.length;
+		const bad = {
+			'alias then a statement': 'from pytest import skip as s; x = 1\ns("later")\n',
+			'two from-imports on a line': 'from pytest import mark as m; from pytest import skip as s\ns("later")\n',
+			'import after another import': 'import os; import pytest as pt\npt.skip("later")\n',
+			'alias beside a power operator': 'from pytest import skip as s; z = 2**3\ns("later")\n',
+			'unicode function alias': 'from pytest import skip as sk\u00e9\nsk\u00e9("later")\n',
+			'unicode module alias': 'import pytest as p\u00e9\np\u00e9.skip("later")\n',
+			'unicode alias on a marker': 'from pytest import mark as m\u00e9\n@m\u00e9.skip\ndef test_a(): pass\n',
+			'unittest alias after a semicolon': 'import os; import unittest as ut\nclass T(ut.TestCase):\n    @ut.skip("x")\n    def test_a(self): pass\n',
+		};
+		const faults = [];
+		for (const [label, text] of Object.entries(bad)) {
+			let n = -1;
+			try { n = held(text); } catch (e) { faults.push(`${label} threw ${e.message}`); continue; }
+			if (n !== 1) faults.push(`${label} held ${n} times, not once`);
+		}
+		const fine = {
+			'two plain statements': 'x = 1; y = 2\ndef test_a(): pass\n',
+			'a semicolon in a string': 'S = "a; from pytest import skip as s"\ndef test_a(): pass\n',
+			'an unrelated alias named like a skip': 'from os import sep as s; y = 2\ndef test_a():\n    s("later")\n',
+			'a reasoned skip after a semicolon': 'import os; import pytest\n# skip-reason: upstream bug\n@pytest.mark.skip\ndef test_a(): pass\n',
+		};
+		for (const [label, text] of Object.entries(fine)) {
+			let n = -1;
+			try { n = held(text); } catch (e) { faults.push(`${label} threw ${e.message}`); continue; }
+			if (n !== 0) faults.push(`${label} held ${n} times, not 0`);
+		}
+		assert.deepEqual(faults, []);
+	}
+	{
+		const { dir } = skipRepo('why-k553-throw-');
+		const boom = () => ({ file_path: path.join(dir, 'tests', 'test_a.py'), get content() { throw new Error('boom from the guard'); } });
+		const call = () => wrRule.contractCheck({ cwd: dir, tool_name: 'Write', tool_input: boom() });
+		const rows = () => {
+			const log = path.join(dir, '.git', 'kit-guard-open.log');
+			return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.kind === 'hook-error' && r.id === 'shadow-116-c3-test-skip-guards') : [];
+		};
+		withSkipMode('enforce', () => {
+			const out = call();
+			assert.ok(out && out.held, 'an enforced crash holds the write');
+			assert.equal(out.held.file, 'tests/test_a.py');
+			assert.equal(typeof out.held.reason, 'string');
+			assert.ok(Buffer.byteLength(out.held.reason) <= 128 && !/[^\x00-\x7f]/.test(out.held.reason), `reason is ${Buffer.byteLength(out.held.reason)} bytes: ${out.held.reason}`);
+			assert.equal(rows().filter((r) => r.tier === 'high').length, 1, 'the hook-error row is still written, tier high');
+		});
+		withSkipMode(undefined, () => {
+			assert.equal(call(), null, 'a shadow crash lets the write through with 0 B');
+			assert.equal(rows().filter((r) => r.tier === 'small').length, 1, 'the shadow crash is still logged, tier small');
+		});
+		// A rolled-back repo never reaches the guard, so it cannot crash there.
+		fs.writeFileSync(path.join(dir, '.git', ROLLBACK), '{}');
+		withSkipMode('enforce', () => assert.equal(call(), null));
+	}
+});

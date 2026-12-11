@@ -662,3 +662,156 @@ test('T-C4 K431 guard why-rule and agy-adapter block subagent writes to kit-plan
 	assert.deepEqual(faults, []);
 	assert.equal(ask('echo x > kit-planted-runs.jsonl'), ask('echo x > kit-planted-runs.jsonl'), 'repeat: the same write gets the same words');
 });
+
+// ---- Build 6B U2: subagent caps in the adapter, the Stop flush and the M7 bridge ----
+// why: guards rule:swarm-contract and rule:standing-grants (an orchestrator role with no agent id is a subagent caller; call-cap runs for every agent caller and holds a Gemini role at its ceiling; agent-model is skipped once an earlier guard denied the call; Stop books a subagent tail once from a hash-checked call-cap.cjs; and the M7 tap lifts the test-scope hold for the lead only)
+test('U2 adapter: orchestrator is an agent caller, call-cap runs for it, a denied spawn books nothing, Stop flushes the tail once, and M7 lifts the lead hold only', () => {
+	const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+	const txKeyFor = (file) => `tx:${sha256(file).slice(0, 24)}`;
+	// A Claude folder stand-in holding real copies of the named kit files and an install record that vouches for them.
+	function capHome(prefix, extra = {}) {
+		const home = kitTemp.makeTemp(prefix);
+		const files = {};
+		const put = (rel, text) => {
+			const abs = path.join(home, ...rel.split('/'));
+			fs.mkdirSync(path.dirname(abs), { recursive: true });
+			fs.writeFileSync(abs, text);
+			files[rel] = sha256(text);
+		};
+		const copy = (rel, src) => put(rel, fs.readFileSync(path.resolve(src), 'utf8'));
+		copy('kit-hooks/call-cap.cjs', 'user/kit-hooks/call-cap.cjs');
+		copy('kit-hooks/prices.cjs', 'user/kit-hooks/prices.cjs');
+		copy('kit-tools/event-log.mjs', 'user/kit-tools/event-log.mjs');
+		copy('kit-tools/contracts.mjs', 'user/kit-tools/contracts.mjs');
+		copy('kit-tools/model-table.mjs', 'user/kit-tools/model-table.mjs');
+		for (const [rel, text] of Object.entries(extra)) put(rel, text);
+		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files }));
+		return { home, files, put };
+	}
+	const geminiRows = (n, usage = { promptTokenCount: 10 }) => `${Array.from({ length: n }, () => JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon', usageMetadata: usage })).join('\n')}\n`;
+	const toolCall = (proj, extra, name, args) => ({ hookEventName: 'PreToolUse', cwd: proj, conversationId: 'conv-12345678', ...extra, toolCall: { id: 'toolu_cap', name, args } });
+	{
+		assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+		const { handle } = require(ADAPTER);
+		const proj = kitTemp.makeTemp('agy-orch-');
+		const home = kitTemp.makeTemp('agy-orch-home-');
+		const out = handle(toolCall(proj, { agentRole: 'orchestrator' }, 'pull_request_merge', { number: 42 }), { projectDir: KIT, claudeHome: home, now: NOW });
+		assert.equal(out.decision, 'deny');
+		assert.match(out.reason, /belong to the lead/);
+		assert.doesNotMatch(out.reason, /grant\.mjs/);
+	}
+	{
+		assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+		const { handle } = require(ADAPTER);
+		const { home } = capHome('agy-cap-home-');
+		const proj = kitTemp.makeTemp('agy-cap-proj-');
+		const run = (n, extra) => {
+			const tp = path.join(proj, `t${n}.jsonl`);
+			fs.writeFileSync(tp, geminiRows(n));
+			return handle(toolCall(proj, { transcriptPath: tp, ...extra }, 'read_file', { Path: path.join(KIT, 'README.md') }), { projectDir: KIT, claudeHome: home, now: NOW });
+		};
+		const faults = [];
+		for (const [label, extra] of [['agent id', { agentId: 'sub-1', agentRole: 'writer' }], ['role only', { agentRole: 'writer' }]]) {
+			const low = run(59, extra);
+			if (!low || low.decision !== 'allow') faults.push(`${label}: 59 calls decided ${low && low.decision}: ${low && low.reason}`);
+			const high = run(60, extra);
+			if (!high || high.decision !== 'deny' || !/Role call ceiling reached for writer \(60 of 60 calls\)/.test(String(high.reason))) faults.push(`${label}: 60 calls decided ${high && high.decision}: ${high && high.reason}`);
+		}
+		const lead = run(80, {});
+		if (!lead || lead.decision === 'deny') faults.push(`a lead with 80 rows decided ${lead && lead.decision}: ${lead && lead.reason}`);
+		assert.deepEqual(faults, []);
+	}
+	{
+		assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+		const { handle } = require(ADAPTER);
+		const deny = "exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'sweep deny' } });\n";
+		const { home } = capHome('agy-skip-home-', {
+			'kit-hooks/sweep-guard.cjs': deny,
+			'kit-hooks/agent-model.cjs': fs.readFileSync(path.resolve('user/kit-hooks/agent-model.cjs'), 'utf8'),
+			'kit-tools/model-table.mjs': fs.readFileSync(path.resolve('user/kit-tools/model-table.mjs'), 'utf8'),
+		});
+		const repo = kitTemp.makeTemp('agy-skip-repo-');
+		assert.equal(git(repo, 'init', '-q', '-b', 'main').status, 0);
+		const out = handle(toolCall(repo, {}, 'delegate_task', { task: 'check it', role: 'review' }), { projectDir: KIT, claudeHome: home, now: NOW });
+		assert.equal(out.decision, 'deny');
+		assert.equal(fs.existsSync(path.join(repo, '.git', 'kit-spend-state.json')), false, 'a denied spawn wrote a spend row');
+	}
+	{
+		assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+		const { handle } = require(ADAPTER);
+		const { home } = capHome('agy-stop-home-');
+		const repo = kitTemp.makeTemp('agy-stop-repo-');
+		assert.equal(git(repo, 'init', '-q', '-b', 'main').status, 0);
+		const tp = path.join(repo, 'agent.jsonl');
+		// One planner row of 100,000 uncached prompt tokens at $3 per million is $0.30, above the $0.05 flush line.
+		fs.writeFileSync(tp, geminiRows(1, { promptTokenCount: 100000 }));
+		const spend = path.join(repo, '.git', 'kit-spend-state.json');
+		const stop = (extra) => handle({ hookEventName: 'Stop', cwd: repo, conversationId: 'conv-12345678', transcriptPath: tp, ...extra }, { projectDir: KIT, claudeHome: home, now: NOW });
+		assert.deepEqual(stop({}), {});
+		assert.equal(fs.existsSync(spend), false, 'a lead Stop wrote a spend row');
+		assert.deepEqual(stop({ agentId: 'sub-1', agentRole: 'writer' }), {});
+		const state = JSON.parse(fs.readFileSync(spend, 'utf8'));
+		assert.deepEqual(Object.keys(state.agentUsd), [txKeyFor(tp)]);
+		assert.ok(Math.abs(state.usdRun - 0.3) < 0.01, `usdRun ${state.usdRun}`);
+		stop({ agentId: 'sub-1', agentRole: 'writer' });
+		assert.ok(Math.abs(JSON.parse(fs.readFileSync(spend, 'utf8')).usdRun - 0.3) < 0.01, 'a repeated Stop booked the same tail twice');
+		// A changed call-cap.cjs differs from the install record: the Stop answers {} and the file is never loaded.
+		const bad = capHome('agy-stop-bad-');
+		const marker = path.join(bad.home, 'loaded.txt');
+		fs.appendFileSync(path.join(bad.home, 'kit-hooks', 'call-cap.cjs'), `\nrequire('node:fs').writeFileSync(${JSON.stringify(marker)}, 'x');\n`);
+		const repo2 = kitTemp.makeTemp('agy-stop-repo2-');
+		assert.equal(git(repo2, 'init', '-q', '-b', 'main').status, 0);
+		const out = handle({ hookEventName: 'Stop', cwd: repo2, conversationId: 'conv-12345678', transcriptPath: tp, agentId: 'sub-2', agentRole: 'writer' }, { projectDir: KIT, claudeHome: bad.home, now: NOW });
+		assert.deepEqual(out, {});
+		assert.equal(fs.existsSync(marker), false, 'a tampered call-cap.cjs was loaded');
+		assert.equal(fs.existsSync(path.join(repo2, '.git', 'kit-spend-state.json')), false, 'a tampered call-cap.cjs booked spend');
+	}
+	{
+		assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+		const { handle } = require(ADAPTER);
+		const hold = "exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: \"Owner's yes needed: a local test run past the changed tests\" } });\n";
+		const yes = "exports.ownerApproved = (input, kind) => kind === 'test-scope';\n";
+		const no = "exports.ownerApproved = () => false;\n";
+		const proj = kitTemp.makeTemp('agy-m7-proj-');
+		const decide = (home, extra) => handle(toolCall(proj, extra, 'run_command', { CommandLine: 'node --test tests/a.test.mjs tests/b.test.mjs tests/c.test.mjs' }), { projectDir: KIT, claudeHome: home, platform: 'win32', now: NOW }).decision;
+		const faults = [];
+		const good = capHome('agy-m7-good-', { 'kit-hooks/test-scope.cjs': hold, 'kit-tools/kit-approve.cjs': yes });
+		if (decide(good.home, {}) === 'deny') faults.push('a recorded approver that says yes did not lift the lead hold');
+		if (decide(good.home, { agentId: 'sub-1', agentRole: 'writer' }) !== 'deny') faults.push('a subagent was lifted');
+		const declined = capHome('agy-m7-no-', { 'kit-hooks/test-scope.cjs': hold, 'kit-tools/kit-approve.cjs': no });
+		if (decide(declined.home, {}) !== 'deny') faults.push('an approver that says no lifted the hold');
+		const unrecorded = capHome('agy-m7-unrec-', { 'kit-hooks/test-scope.cjs': hold, 'kit-tools/kit-approve.cjs': yes });
+		const rec = JSON.parse(fs.readFileSync(path.join(unrecorded.home, 'kit-install.json'), 'utf8'));
+		delete rec.files['kit-tools/kit-approve.cjs'];
+		fs.writeFileSync(path.join(unrecorded.home, 'kit-install.json'), JSON.stringify(rec));
+		if (decide(unrecorded.home, {}) !== 'deny') faults.push('an approver the record does not name lifted the hold');
+		const changed = capHome('agy-m7-chg-', { 'kit-hooks/test-scope.cjs': hold, 'kit-tools/kit-approve.cjs': yes });
+		fs.appendFileSync(path.join(changed.home, 'kit-tools', 'kit-approve.cjs'), '// changed\n');
+		if (decide(changed.home, {}) !== 'deny') faults.push('a changed approver lifted the hold');
+		assert.deepEqual(faults, []);
+	}
+});
+
+// why: guards rule:swarm-contract (plugin-launch's SubagentStop books the subagent tail through the hash-checked call-cap.cjs, and its liftOwnerHold takes the M7 tap for the main session only)
+test('U2 plugin-launch SubagentStop flushes spend and liftOwnerHold bridges M7 for the lead only', () => {
+	const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+	const PLUGIN = path.resolve('user/kit-tools/plugin-launch.cjs');
+	assert.equal(fs.existsSync(PLUGIN), true, 'user/kit-tools/plugin-launch.cjs is missing');
+	const src = fs.readFileSync(PLUGIN, 'utf8');
+	assert.match(src, /flushSpend/, 'plugin-launch.cjs never flushes subagent spend');
+	assert.match(src, /kit-approve\.cjs/, 'plugin-launch.cjs has no M7 bridge');
+	const launch = require(PLUGIN);
+	const holdAnswer = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: "Owner's yes needed: a local test run past the changed tests" } };
+	const root = kitTemp.makeTemp('plugin-m7-');
+	fs.mkdirSync(path.join(root, 'kit-tools'), { recursive: true });
+	const approver = "exports.ownerApproved = (input, kind) => kind === 'test-scope';\n";
+	fs.writeFileSync(path.join(root, 'kit-tools', 'kit-approve.cjs'), approver);
+	fs.writeFileSync(path.join(root, 'kit-install.json'), JSON.stringify({ files: { 'kit-tools/kit-approve.cjs': sha256(approver) } }));
+	const lead = launch.liftOwnerHold(holdAnswer, { tool_name: 'Bash', tool_input: { command: 'node --test tests/a.test.mjs' }, cwd: root, session_id: 's1' }, root);
+	assert.notEqual(lead && lead.hookSpecificOutput && lead.hookSpecificOutput.permissionDecision, 'deny');
+	const sub = launch.liftOwnerHold(holdAnswer, { tool_name: 'Bash', tool_input: { command: 'node --test tests/a.test.mjs' }, cwd: root, session_id: 's1', agent_id: 'a1' }, root);
+	assert.equal(sub, holdAnswer);
+	fs.appendFileSync(path.join(root, 'kit-tools', 'kit-approve.cjs'), '// changed\n');
+	const tampered = launch.liftOwnerHold(holdAnswer, { tool_name: 'Bash', tool_input: { command: 'node --test tests/a.test.mjs' }, cwd: root, session_id: 's1' }, root);
+	assert.equal(tampered, holdAnswer);
+});

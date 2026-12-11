@@ -593,3 +593,11 @@ test('L9: rounds exits 0 when a PASS record quotes an earlier VERDICT: FIX line'
 	const r = rounds(dir);
 	assert.equal(r.code, 0, r.out);
 });
+
+// why: catches the unused crypto import left in flow-check.mjs, or the rounds and proof-key checks lost while it is removed (Build 6B U2 dead-surface delete)
+test('flow-check.mjs holds no unused crypto import and keeps its rounds and red-run.key checks', () => {
+	const src = fs.readFileSync(FLOW, 'utf8');
+	assert.doesNotMatch(src, /^import crypto from 'node:crypto';$/m, 'crypto is used nowhere in flow-check.mjs');
+	assert.match(src, /function rounds\(unit, dir\)/, 'the rounds check stays');
+	assert.match(src, /red-run\.key/, 'the proof key checks stay and still name red-run.key');
+});

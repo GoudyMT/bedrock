@@ -1853,3 +1853,236 @@ test('recall-score (K231): the user layer is called measured only when every can
   const old = cli((name) => (name === 'cand-1' ? '' : 'own (CLAUDE.md sha256 aaaaaaaaaaaa)')).stdout.split('\n').find((l) => l.startsWith('Not measured: the user layer')) || '';
   for (const token of ['cand', 'no User layer line']) assert.ok(old.includes(token), old);
 });
+
+// ---- Build 6B U2 (EVT-0272 C1): the scored graded tree ----
+// why: guards rule:instruments-and-evals (the graded-tree predicate and line format are exported; the tree hash follows the spec, moves for a graded edit and ignores ungraded files; it fails closed on a dash ref, an unknown ref and a tree with no graded file; and the graded-hash command prints both scored lines or the bare hash)
+test('recall C1: the graded-tree predicate, the hash, its refusals and the graded-hash command', async () => {
+	// The oracle follows the spec, not the code under test: SHA-256 of "graded-tree-v1\0" and, per graded file in path order,
+	// "<mode> <type> <oid>\0<path>\0", read from the commit's tree.
+	const SCORES_REL = 'docs/evals/results/recall-scores.md';
+	const treeOracle = async (dir, ref) => {
+	  const { BEHAVE_GRADED_TREE } = await recallTools();
+	  const g = spawnSync('git', ['-C', dir, 'ls-tree', '-r', '-z', '--full-tree', `${ref}^{tree}`], { encoding: 'utf8' });
+	  assert.equal(g.status, 0, g.stderr);
+	  const rows = g.stdout.split('\0').filter(Boolean).map((r) => { const [meta, rel] = r.split('\t'); const [mode, type, oid] = meta.split(' '); return { rel, text: `${mode} ${type} ${oid}\0${rel}\0` }; })
+	    .filter((r) => BEHAVE_GRADED_TREE.test(r.rel)).sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+	  return crypto.createHash('sha256').update(`graded-tree-v1\0${rows.map((r) => r.text).join('')}`).digest('hex');
+	};
+	// A recorded run: the rule commit, then the scores file with the gate line and the given scored lines ({scored} is the
+	// rule commit's id, {tree} its graded-tree hash).
+	const treeRecord = async (r, lines, { gateLine = PASS_GATE } = {}) => {
+	  r.record(gateLine, () => {}, false);
+	  const rules = r.git('rev-parse', 'HEAD~1').trim();
+	  const tree = await treeOracle(r.dir, rules);
+	  const fill = (l) => l.replaceAll('{scored}', rules).replaceAll('{tree}', tree);
+	  r.put(SCORES_REL, `${read(path.join(r.dir, SCORES_REL))}${lines.map(fill).join('\n')}${lines.length ? '\n' : ''}`);
+	  if (lines.length) { r.git('add', '.'); r.git('commit', '-qm', 'scored lines'); }
+	  return { rules, tree };
+	};
+	const gateWith = (r, env = {}) => spawnSync('node', [path.join(r.dir, 'scripts/recall.mjs'), 'gate', 'base', 'HEAD'], { encoding: 'utf8', cwd: r.dir, env: { ...process.env, ...env } });
+	const lateEdit = (r, rel, text) => { r.put(rel, text); r.git('add', '.'); r.git('commit', '-qm', `edit ${rel}`); };
+	{
+	  const { SCORED_TREE_LINE, BEHAVE_GRADED_TREE, gradedTreeHash } = await recallTools();
+	  assert.equal(typeof gradedTreeHash, 'function', 'recall.mjs exports gradedTreeHash');
+	  assert.ok(SCORED_TREE_LINE instanceof RegExp, 'recall.mjs exports SCORED_TREE_LINE');
+	  const hex = 'a'.repeat(64);
+	  assert.equal(SCORED_TREE_LINE.exec(`scored-tree: ${hex}`)?.[1], hex);
+	  for (const bad of [`scored-tree: ${hex.toUpperCase()}`, `scored-tree: ${'a'.repeat(63)}`, `scored-tree: ${'a'.repeat(65)}`, `scored-tree:${hex}`, ` scored-tree: ${hex}`, `scored-tree: ${hex} `, 'scored-tree: ']) assert.equal(SCORED_TREE_LINE.test(bad), false, bad);
+	  const graded = ['rules/core.md', 'project/CLAUDE.md', 'memory/note.md', 'user/CLAUDE.md', 'scripts/recall.mjs', 'docs/evals/recall-questions.md', 'user/agents/builder.md', 'user/skills/tdd/SKILL.md', 'project/.claude/guard.cjs', 'project/.claude/settings.json', 'user/kit-hooks/call-cap.cjs'];
+	  const plain = ['README.md', 'tests/kit-recall.test.mjs', 'docs/evals/results/recall-scores.md', 'user/kit-tools/event-log.mjs', 'scripts/word-check.mjs', 'project/.claude/deep/inner.cjs', 'src/app.js'];
+	  assert.deepEqual(graded.filter((f) => !BEHAVE_GRADED_TREE.test(f)), [], 'graded files the predicate misses');
+	  assert.deepEqual(plain.filter((f) => BEHAVE_GRADED_TREE.test(f)), [], 'ungraded files the predicate takes');
+	}
+	{
+	  const { gradedTreeHash } = await recallTools();
+	  assert.equal(typeof gradedTreeHash, 'function', 'recall.mjs exports gradedTreeHash');
+	  const r = gateRepo();
+	  r.put('rules/core.md', 'rule one\n'); r.put('user/skills/x/SKILL.md', 'skill\n'); r.put('tests/a.test.mjs', 't1\n');
+	  r.git('add', '.'); r.git('commit', '-qm', 'files');
+	  const first = gradedTreeHash('HEAD', { cwd: r.dir });
+	  assert.match(first, /^[0-9a-f]{64}$/);
+	  assert.equal(first, await treeOracle(r.dir, 'HEAD'));
+	  lateEdit(r, 'tests/a.test.mjs', 't2\n');
+	  lateEdit(r, SCORES_REL, '# Scores\nchanged\n');
+	  assert.equal(gradedTreeHash('HEAD', { cwd: r.dir }), first, 'an ungraded edit moved the hash');
+	  lateEdit(r, 'user/skills/x/SKILL.md', 'skill two\n');
+	  const second = gradedTreeHash('HEAD', { cwd: r.dir });
+	  assert.notEqual(second, first, 'a graded edit left the hash');
+	  assert.equal(second, await treeOracle(r.dir, 'HEAD'));
+	  // The mode is part of the entry: a file made executable is a change.
+	  r.git('update-index', '--chmod=+x', 'rules/core.md'); r.git('commit', '-qm', 'mode');
+	  assert.notEqual(gradedTreeHash('HEAD', { cwd: r.dir }), second, 'a mode change left the hash');
+	  // A ref is resolved to a tree with replace refs off: a replace ref cannot stand in for the commit.
+	  const head = r.git('rev-parse', 'HEAD').trim();
+	  const before = gradedTreeHash(head, { cwd: r.dir });
+	  lateEdit(r, 'rules/core.md', 'rule changed\n');
+	  r.git('replace', head, 'HEAD');
+	  assert.equal(gradedTreeHash(head, { cwd: r.dir }), before, 'a replace ref moved the hash');
+	}
+	{
+	  const { gradedTreeHash } = await recallTools();
+	  assert.equal(typeof gradedTreeHash, 'function', 'recall.mjs exports gradedTreeHash');
+	  const r = gateRepo();
+	  r.put('rules/core.md', 'x\n'); r.git('add', '.'); r.git('commit', '-qm', 'rule');
+	  for (const ref of ['-', '--all', '-x', 'no-such-ref', '']) assert.throws(() => gradedTreeHash(ref, { cwd: r.dir }), (e) => e instanceof Error && e.message.length > 0, `ref ${JSON.stringify(ref)}`);
+	  const none = makeTemp('graded-none-');
+	  const git = (...a) => { const g = spawnSync('git', ['-C', none, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' }); assert.equal(g.status, 0, g.stderr); };
+	  git('init', '-q', '-b', 'main'); fs.writeFileSync(path.join(none, 'plain.txt'), 'x\n'); git('add', '.'); git('commit', '-qm', 'plain');
+	  assert.throws(() => gradedTreeHash('HEAD', { cwd: none }), /no graded file/i);
+	}
+	{
+	  const r = gateRepo();
+	  r.put('rules/core.md', 'x\n'); r.git('add', '.'); r.git('commit', '-qm', 'rule');
+	  const run = (...args) => spawnSync('node', [path.join(r.dir, 'scripts/recall.mjs'), 'graded-hash', ...args], { encoding: 'utf8', cwd: r.dir });
+	  const head = r.git('rev-parse', 'HEAD').trim();
+	  const tree = await treeOracle(r.dir, 'HEAD');
+	  const both = run();
+	  assert.equal(both.status, 0, both.stderr);
+	  assert.equal(both.stdout, `scored: ${head}\nscored-tree: ${tree}\n`);
+	  assert.equal(run('HEAD').stdout, both.stdout);
+	  const raw = run('HEAD', '--raw');
+	  assert.equal(raw.status, 0, raw.stderr);
+	  assert.equal(raw.stdout, `${tree}\n`);
+	  assert.equal(run('--raw').stdout, `${tree}\n`);
+	  const bad = run('-');
+	  assert.equal(bad.status, 1);
+	  assert.equal(bad.stdout, '');
+	  assert.match(bad.stderr, /\S/);
+	  assert.equal(run('no-such-ref').status, 1);
+	}
+});
+
+// why: guards rule:instruments-and-evals (the gate judges the graded tree: a graded edit after the scored tree is refused, a bad or mismatched line fails closed, an unresolvable scored commit falls back to the tree, and the rollback latch judges the scored commit under K116 with the base config alone able to set it)
+test('recall gate (C1): the scored tree, its refusals, the rewrite fallback and the rollback latch', async () => {
+	// The oracle follows the spec, not the code under test: SHA-256 of "graded-tree-v1\0" and, per graded file in path order,
+	// "<mode> <type> <oid>\0<path>\0", read from the commit's tree.
+	const SCORES_REL = 'docs/evals/results/recall-scores.md';
+	const treeOracle = async (dir, ref) => {
+	  const { BEHAVE_GRADED_TREE } = await recallTools();
+	  const g = spawnSync('git', ['-C', dir, 'ls-tree', '-r', '-z', '--full-tree', `${ref}^{tree}`], { encoding: 'utf8' });
+	  assert.equal(g.status, 0, g.stderr);
+	  const rows = g.stdout.split('\0').filter(Boolean).map((r) => { const [meta, rel] = r.split('\t'); const [mode, type, oid] = meta.split(' '); return { rel, text: `${mode} ${type} ${oid}\0${rel}\0` }; })
+	    .filter((r) => BEHAVE_GRADED_TREE.test(r.rel)).sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+	  return crypto.createHash('sha256').update(`graded-tree-v1\0${rows.map((r) => r.text).join('')}`).digest('hex');
+	};
+	// A recorded run: the rule commit, then the scores file with the gate line and the given scored lines ({scored} is the
+	// rule commit's id, {tree} its graded-tree hash).
+	const treeRecord = async (r, lines, { gateLine = PASS_GATE } = {}) => {
+	  r.record(gateLine, () => {}, false);
+	  const rules = r.git('rev-parse', 'HEAD~1').trim();
+	  const tree = await treeOracle(r.dir, rules);
+	  const fill = (l) => l.replaceAll('{scored}', rules).replaceAll('{tree}', tree);
+	  r.put(SCORES_REL, `${read(path.join(r.dir, SCORES_REL))}${lines.map(fill).join('\n')}${lines.length ? '\n' : ''}`);
+	  if (lines.length) { r.git('add', '.'); r.git('commit', '-qm', 'scored lines'); }
+	  return { rules, tree };
+	};
+	const gateWith = (r, env = {}) => spawnSync('node', [path.join(r.dir, 'scripts/recall.mjs'), 'gate', 'base', 'HEAD'], { encoding: 'utf8', cwd: r.dir, env: { ...process.env, ...env } });
+	const lateEdit = (r, rel, text) => { r.put(rel, text); r.git('add', '.'); r.git('commit', '-qm', `edit ${rel}`); };
+	{
+	  const dual = gateRepo();
+	  await treeRecord(dual, ['scored: {scored}', 'scored-tree: {tree}']);
+	  const ok = gateWith(dual);
+	  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+	  lateEdit(dual, 'tests/later.test.mjs', 'not graded\n');
+	  assert.equal(gateWith(dual).status, 0, gateWith(dual).stdout);
+	  lateEdit(dual, 'rules/core.md', 'edited after the run\n');
+	  const late = gateWith(dual);
+	  assert.equal(late.status, 1, late.stdout);
+	  assert.match(late.stdout, /rule text changed after the scored tree/);
+	  // A scored-only record is the old format: it passes while the rollback is off.
+	  const legacy = gateRepo();
+	  await treeRecord(legacy, ['scored: {scored}']);
+	  assert.equal(gateWith(legacy).status, 0, gateWith(legacy).stdout);
+	  // A tree-only record passes too: the tree is what the gate judges.
+	  const only = gateRepo();
+	  await treeRecord(only, ['scored-tree: {tree}']);
+	  assert.equal(gateWith(only).status, 0, gateWith(only).stdout);
+	  lateEdit(only, 'rules/core.md', 'edited after the run\n');
+	  assert.match(gateWith(only).stdout, /rule text changed after the scored tree/);
+	}
+	{
+	  const hex = 'b'.repeat(64);
+	  const fails = async (label, lines, want) => {
+	    const r = gateRepo();
+	    await treeRecord(r, lines);
+	    const out = gateWith(r);
+	    assert.equal(out.status, 1, `${label}: ${out.stdout}${out.stderr}`);
+	    assert.match(out.stdout, want, label);
+	  };
+	  await fails('malformed value', ['scored: {scored}', 'scored-tree: NOT-A-HASH'], /scored-tree/);
+	  await fails('uppercase value', ['scored: {scored}', `scored-tree: ${'A'.repeat(64)}`], /scored-tree/);
+	  await fails('wrong tree', ['scored: {scored}', `scored-tree: ${hex}`], /rule text changed after the scored tree/);
+	  await fails('two different trees', ['scored: {scored}', 'scored-tree: {tree}', `scored-tree: ${hex}`], /scored-tree/);
+	  // A scored-tree line before the gate line belongs to an earlier entry and never counts.
+	  const early = gateRepo({ scores: `# Scores\n\nscored-tree: ${hex}\n` });
+	  await treeRecord(early, ['scored: {scored}', 'scored-tree: {tree}']);
+	  assert.equal(gateWith(early).status, 0, gateWith(early).stdout);
+	  // The scored commit's own graded tree must equal the scored tree: a scored line naming other text is a mismatch.
+	  const mismatch = gateRepo();
+	  const { tree } = await treeRecord(mismatch, []);
+	  const baseSha = mismatch.git('rev-parse', 'base').trim();
+	  mismatch.put(SCORES_REL, `${read(path.join(mismatch.dir, SCORES_REL))}scored: ${baseSha}\nscored-tree: ${tree}\n`);
+	  mismatch.git('add', '.'); mismatch.git('commit', '-qm', 'scored names the base');
+	  const out = gateWith(mismatch);
+	  assert.equal(out.status, 1, out.stdout);
+	  assert.match(out.stdout, /scored commit .* does not match the scored tree/);
+	}
+	{
+	  const gone = 'a'.repeat(40);
+	  const r = gateRepo();
+	  await treeRecord(r, [`scored: ${gone}`, 'scored-tree: {tree}']);
+	  const ok = gateWith(r);
+	  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+	  lateEdit(r, 'rules/core.md', 'mutated after the run\n');
+	  const mutated = gateWith(r);
+	  assert.equal(mutated.status, 1, mutated.stdout);
+	  assert.match(mutated.stdout, /rule text changed after the scored tree/);
+	  // With no scored tree the unresolvable commit is the old refusal.
+	  const bare = gateRepo();
+	  await treeRecord(bare, [`scored: ${gone}`]);
+	  assert.match(gateWith(bare).stdout, /rule text changed.*the scored commit/);
+	}
+	{
+	  const hex = 'c'.repeat(64);
+	  const latch = path.join(makeTemp('latch-'), 'rollback.flag');
+	  fs.writeFileSync(latch, 'on\n');
+	  const missing = path.join(path.dirname(latch), 'absent.flag');
+	  // Dual record with a wrong tree and a good scored commit: off -> refused, on -> the scored commit judges it.
+	  const dual = gateRepo();
+	  await treeRecord(dual, ['scored: {scored}', `scored-tree: ${hex}`]);
+	  assert.equal(gateWith(dual).status, 1);
+	  assert.equal(gateWith(dual, { KIT_RECALL_ROLLBACK_FILE: missing }).status, 1, 'a missing latch file is not a latch');
+	  const on = gateWith(dual, { KIT_RECALL_ROLLBACK_FILE: latch });
+	  assert.equal(on.status, 0, on.stdout + on.stderr);
+	  // Under the latch a tree-only record names no scored commit, and a rewritten commit is the old off-branch refusal.
+	  const treeOnly = gateRepo();
+	  await treeRecord(treeOnly, ['scored-tree: {tree}']);
+	  assert.equal(gateWith(treeOnly).status, 0);
+	  assert.match(gateWith(treeOnly, { KIT_RECALL_ROLLBACK_FILE: latch }).stdout, /names no scored commit/);
+	  const rewritten = gateRepo();
+	  await treeRecord(rewritten, [`scored: ${'a'.repeat(40)}`, 'scored-tree: {tree}']);
+	  assert.equal(gateWith(rewritten).status, 0);
+	  assert.match(gateWith(rewritten, { KIT_RECALL_ROLLBACK_FILE: latch }).stdout, /rule text changed.*the scored commit/);
+	  // The base branch's kit.config.json turns it on; the head's own copy cannot.
+	  const baseOn = gateRepo();
+	  baseOn.put('kit.config.json', JSON.stringify({ recall: { disableScoredTree: true } }));
+	  baseOn.git('add', '.'); baseOn.git('commit', '-qm', 'config'); baseOn.git('tag', '-f', 'base');
+	  await treeRecord(baseOn, ['scored: {scored}', `scored-tree: ${hex}`]);
+	  assert.equal(gateWith(baseOn).status, 0, gateWith(baseOn).stdout);
+	  const headOn = gateRepo();
+	  await treeRecord(headOn, ['scored: {scored}', `scored-tree: ${hex}`]);
+	  headOn.put('kit.config.json', JSON.stringify({ recall: { disableScoredTree: true } }));
+	  headOn.git('add', '.'); headOn.git('commit', '-qm', 'head config');
+	  assert.equal(gateWith(headOn).status, 1, 'the head turned the tree check off for itself');
+	}
+});
+
+// why: guards rule:instruments-and-evals (the gate's graded check stays on the base ruler: the 25% control cap, the existing exports and the any-graded-change boundary are kept and documented)
+test('recall C1: the gate keeps its exports, its control cap and a comment on the anyGradedChanged boundary', async () => {
+  const mod = await recallTools();
+  for (const name of ['checkGate', 'currentVersion', 'questionCount', 'passBar', 'questions', 'versionText', 'scrubRecallEnv', 'readCues', 'CUES_OFF_LINE', 'GATE_PIN', 'gateModel', 'runHeader', 'askAll']) assert.ok(name in mod, `${name} is still exported`);
+  const text = read(RECALL);
+  assert.match(text, /anyGradedChanged/, 'recall.mjs documents the anyGradedChanged boundary');
+  assert.match(text, /\* 4 > behaveTop/, 'the behaviour control cap is untouched');
+  assert.doesNotMatch(text, /[^\x00-\x7f]/, 'recall.mjs stays ASCII');
+});

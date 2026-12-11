@@ -224,3 +224,79 @@ test('event-log.mjs adds _kitSwarmCount to spend state, skips status/models/titl
 	assert.deepEqual(past.rows.map((r) => r.msg), ['row 1', 'row 2', 'row 3'], 'an offset past the end reads the log again from 0');
 	assert.equal(past.offset, fs.statSync(log).size);
 });
+
+
+// why: guards rule:swarm-contract (a subagent's spend is booked once per transcript, keyed by a hash of the transcript, never by its role, and it never moves the lead's run)
+test('recordSubagentSpend keys agentUsd by tx:<sha256[:24]>, books only the new dollars, keeps the run, and takes no role key', async () => {
+	const mod = await load();
+	need(mod, ['recordSubagentSpend', 'recordSpawn']);
+	const c = commonDir();
+	const { createHash } = await import('node:crypto');
+	const txKey = (t) => `tx:${createHash('sha256').update(t).digest('hex').slice(0, 24)}`;
+	const tx = path.join(c, 'subagents', 'agent-a1.jsonl');
+	await mod.recordSpawn(c, { head: head('a'), usd: 0, source: 'sub', run: 'run-lead' });
+	assert.equal((await mod.recordSubagentSpend(c, { tx, usd: 1.5, source: 'sub', head: head('a') })).ok, true);
+	await mod.recordSubagentSpend(c, { tx, usd: 2, source: 'sub', head: head('a') });
+	await mod.recordSubagentSpend(c, { tx, usd: 2, source: 'sub', head: head('a') });
+	const s = readJson(path.join(c, 'kit-spend-state.json'));
+	assert.deepEqual(Object.keys(s.agentUsd), [txKey(tx)], 'one key, tx: and 24 hex of the transcript path hash');
+	assert.match(Object.keys(s.agentUsd)[0], /^tx:[0-9a-f]{24}$/);
+	assert.equal(s.agentUsd[txKey(tx)], 2, 'the key holds the transcript total');
+	assert.equal(s.usdRun, 2, 'the run books 1.5, then 0.5, then nothing for a repeat');
+	assert.equal(s.run, 'run-lead', 'a subagent flush leaves the lead run as it was');
+	assert.equal(s.runSpawns, 1, 'a flush counts no spawn');
+	// A later spawn keeps what was booked.
+	await mod.recordSpawn(c, { head: head('a'), usd: 0, source: 'sub', run: 'run-lead' });
+	assert.equal(readJson(path.join(c, 'kit-spend-state.json')).agentUsd[txKey(tx)], 2, 'recordSpawn keeps agentUsd');
+	// A new lead run starts the books again.
+	await mod.recordSpawn(c, { head: head('a'), usd: 0, source: 'sub', run: 'run-2' });
+	assert.deepEqual(readJson(path.join(c, 'kit-spend-state.json')).agentUsd || {}, {}, 'a new run drops the old transcripts');
+	// No transcript, no booking: a role name is never a key.
+	const c2 = commonDir();
+	const bad = await mod.recordSubagentSpend(c2, { role: 'writer', usd: 1, source: 'sub', head: head('b') });
+	assert.equal(bad.ok, false, 'a call with no transcript is refused');
+	assert.equal(fs.existsSync(path.join(c2, 'kit-spend-state.json')), false, 'and writes nothing');
+	assert.ok(!JSON.stringify(readJson(path.join(c, 'kit-spend-state.json'))).includes('role:'), 'no role: key anywhere');
+});
+
+// why: guards rule:swarm-contract (a flush under 5 cents waits for the next one unless it is the last, so a busy subagent does not rewrite the state file on every call)
+test('recordSubagentSpend skips a delta under $0.05 unless the call is a flush, and a flush books it', async () => {
+	const mod = await load();
+	need(mod, ['recordSubagentSpend']);
+	const c = commonDir();
+	const tx = path.join(c, 'subagents', 'agent-t1.jsonl');
+	const small = await mod.recordSubagentSpend(c, { tx, usd: 0.04, source: 'sub', head: head('a') });
+	assert.equal(small.ok, true);
+	assert.equal(small.skipped, 'throttled', 'under 5 cents is not booked');
+	assert.equal(fs.existsSync(path.join(c, 'kit-spend-state.json')), false, 'and writes no state');
+	const flushed = await mod.recordSubagentSpend(c, { tx, usd: 0.04, source: 'sub', head: head('a'), flush: true });
+	assert.equal(flushed.ok, true);
+	assert.ok(Math.abs(readJson(path.join(c, 'kit-spend-state.json')).usdRun - 0.04) < 1e-9, 'a flush books the tail');
+	const more = await mod.recordSubagentSpend(c, { tx, usd: 0.09, source: 'sub', head: head('a') });
+	assert.equal(more.skipped, 'throttled', '5 cents is measured from what is booked');
+	const enough = await mod.recordSubagentSpend(c, { tx, usd: 0.1, source: 'sub', head: head('a') });
+	assert.equal(enough.skipped, undefined);
+	assert.ok(Math.abs(readJson(path.join(c, 'kit-spend-state.json')).usdRun - 0.1) < 1e-9);
+});
+
+// why: guards rule:swarm-contract (money already spent is booked even past $35, so the next spawn is refused: a spend breaker that cannot book the overrun lets a run go on unseen)
+test('recordSubagentSpend books spend over the $35 run cap with recordOverCap, and the next spawn is refused', async () => {
+	const mod = await load();
+	need(mod, ['recordSubagentSpend', 'recordSpawn']);
+	const c = commonDir();
+	await mod.recordSpawn(c, { head: head('a'), usd: 34.5, source: 'api', run: 'run-lead' });
+	const tx = path.join(c, 'subagents', 'agent-o1.jsonl');
+	const over = await mod.recordSubagentSpend(c, { tx, usd: 1.5, source: 'api', head: head('a') });
+	assert.equal(over.ok, true, 'the spend is booked');
+	assert.equal(over.overCap, true, 'and flagged over the cap');
+	const s = readJson(path.join(c, 'kit-spend-state.json'));
+	assert.ok(Math.abs(s.usdRun - 36) < 1e-9, `usdRun is 36, got ${s.usdRun}`);
+	assert.ok(Math.abs(s.apiUsdRun - 36) < 1e-9);
+	const next = await mod.recordSpawn(c, { head: head('a'), usd: 0, source: 'sub', run: 'run-lead' });
+	assert.equal(next.ok, false, 'a spawn after the overrun is refused');
+	assert.match(next.reason, /\$36\.00 in this run, the limit is \$35\.00 per run/);
+	// A plain spawn still cannot cross the cap: only the books of spend already made may.
+	const c2 = commonDir();
+	await mod.recordSpawn(c2, { head: head('a'), usd: 34.5, source: 'api', run: 'run-lead' });
+	assert.equal((await mod.recordSpawn(c2, { head: head('a'), usd: 1.5, source: 'api', run: 'run-lead' })).ok, false);
+});
