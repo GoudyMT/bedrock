@@ -1726,16 +1726,20 @@ function nonJsSkipFaults(kind, src) {
 		const plainFrom = new Set();
 		// Python statements end at a line break or a semicolon (the code is read with strings and comments blanked), so each
 		// import is read alone; a name is a Unicode identifier and is escaped before it joins a pattern.
-		const importCode = joinedCode.replace(/;/g, '\n');
+		// A backslash line continuation joins its two lines first, so an import split across them is still one statement.
+		const importCode = joinedCode.replace(/\\[ \t]*\r?\n/g, ' ').replace(/;/g, '\n');
+		// Past a Unicode alias a plain \b sees no edge, so the end of a name is the end of the identifier characters.
+		const NAME_END = '(?![\\p{L}\\p{Mn}\\p{Mc}\\p{Nd}\\p{Pc}_])';
 		const IDENT = /^[\p{L}\p{Nl}_][\p{L}\p{Mn}\p{Mc}\p{Nd}\p{Pc}]*$/u;
 		const esc = (s) => s.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
-		for (const m of importCode.matchAll(/\bfrom\s+(pytest|unittest)\s+import\s+(\([^)]*\)|[^\n]+)/g)) {
+		// The modules that define them count too: unittest.case and _pytest.outcomes.
+		for (const m of importCode.matchAll(/\bfrom\s+(_pytest\.outcomes|pytest|unittest(?:\.case)?)\s+import\s+(\([^)]*\)|[^\n]+)/g)) {
 			for (const part of m[2].replace(/[()]/g, ' ').split(',')) {
 				const [orig, alias] = part.trim().split(/\s+as\s+/);
 				if (!orig) continue;
 				const name = alias || orig;
 				if (!IDENT.test(name) || !IDENT.test(orig)) continue;
-				if (m[1] === 'pytest') {
+				if (/pytest/.test(m[1])) {
 					if (orig === 'skip' || orig === 'xfail') fnNames.add(name);
 					else if (orig === 'mark') markNames.add(name);
 				} else if (/^(?:skip|skipIf|skipUnless|SkipTest)$/.test(orig)) plainFrom.add(`${orig}:${name}`);
@@ -1745,8 +1749,8 @@ function nonJsSkipFaults(kind, src) {
 			for (const part of m[1].split(',')) {
 				const [orig, alias] = part.trim().split(/\s+as\s+/);
 				if (alias !== undefined && !IDENT.test(alias)) continue;
-				if (orig === 'pytest') modNames.add(alias || orig);
-				if (orig === 'unittest') unitNames.add(alias || orig);
+				if (orig === 'pytest' || orig === '_pytest.outcomes') modNames.add(alias || orig);
+				if (orig === 'unittest' || orig === 'unittest.case') unitNames.add(alias || orig);
 			}
 		}
 		const MODS = [...modNames].map(esc).join('|');
@@ -1774,7 +1778,7 @@ function nonJsSkipFaults(kind, src) {
 		for (const m of joinedCode.matchAll(callRe)) hit(lineOf(m.index), 'a runtime skip or xfail (pytest.skip, pytest.skip.Exception, pytest.xfail)', '#', true);
 		// unittest: @unittest.skip, @unittest.skipIf(cond, why), self.skipTest(), raise unittest.SkipTest.
 		const plain = [...plainFrom].map((e) => e.split(':')[1]);
-		const unitRe = new RegExp(`(?<![\\w$.])(?:${UNIT})\\s*\\.\\s*(skip|skipIf|skipUnless)\\b(\\s*\\()?${plain.length ? `|(?<![\\w$.])(${plain.map((n) => n.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('|')})\\b(\\s*\\()?` : ''}`, 'g');
+		const unitRe = new RegExp(`(?<![\\w$.])(?:${UNIT})\\s*\\.\\s*(skip|skipIf|skipUnless)\\b(\\s*\\()?${plain.length ? `|(?<![\\w$.])(${plain.map(esc).join('|')})${NAME_END}(\\s*\\()?` : ''}`, 'gu');
 		for (const m of joinedCode.matchAll(unitRe)) {
 			let kindName = m[1];
 			let paren = m[2];
@@ -1787,7 +1791,10 @@ function nonJsSkipFaults(kind, src) {
 			}
 			hit(lineOf(m.index), `a skipped unittest (${kindName})`, '#', false);
 		}
-		for (const m of joinedCode.matchAll(/(?<![\w$])self\s*\.\s*skipTest\s*\(|\braise\s+(?:[\w$]+\s*\.\s*)*SkipTest\b/g)) hit(lineOf(m.index), 'a runtime unittest skip (self.skipTest, SkipTest)', '#', true);
+		// SkipTest is raised by its name or by the alias it was imported as.
+		const skipTests = ['SkipTest', ...[...plainFrom].map((e) => e.split(':')).filter(([o]) => o === 'SkipTest').map(([, n]) => n)];
+		const raiseRe = new RegExp(`(?<![\\w$])self\\s*\\.\\s*skipTest\\s*\\(|\\braise\\s+(?:[\\p{L}\\p{Nl}\\p{Mn}\\p{Mc}\\p{Nd}\\p{Pc}_$]+\\s*\\.\\s*)*(?:${skipTests.map(esc).join('|')})${NAME_END}`, 'gu');
+		for (const m of joinedCode.matchAll(raiseRe)) hit(lineOf(m.index), 'a runtime unittest skip (self.skipTest, SkipTest)', '#', true);
 	} else if (kind === 'go') {
 		const code = codeOf;
 		const names = new Set(['t', 'b', 'tb', 'f']);
@@ -2969,6 +2976,13 @@ function judgeShell(command, cwd) {
 	for (const abs of targets) {
 		const held = pathHold(abs);
 		if (held) return { held };
+	}
+	// Under enforce the owner's switch is held with no gate lock too: any command naming it, and any write whose target
+	// the shell builds inside the git folder (where the switch lives), since pathHold cannot read either.
+	if (process.env.KIT_C3_SKIP_GUARDS === 'enforce') {
+		if (/c3-test-skip-rollback/i.test(String(command || ''))) return { held: { file: SKIP_ROLLBACK_NAME, reason: `Held: ${SKIP_ROLLBACK_NAME} is the owner's switch for the skip guards; stop and ask the lead.` } };
+		const intoGit = targets.dynamic.find((d) => /(?:^|[\\/\s"'$])\.git(?:[\\/\s"']|$)|--git-(?:common-)?dir|\bGIT_DIR\b/i.test(d));
+		if (intoGit) return { held: { file: intoGit, reason: `Held: this command writes to ${intoGit.slice(0, 60)}, a target in the git folder the guard cannot read; name the file plainly.` } };
 	}
 	for (const abs of targets.writes) {
 		const where = placeOf(path.resolve(openedName(abs)));

@@ -64,6 +64,7 @@ const SUBAGENT_LOCK_TARGETS = [
   ['kit-red-runs.jsonl', /\bkit-red-runs\.jsonl\b/i],
   ['kit-handback-reds.jsonl', /\bkit-handback-reds\.jsonl\b/i],
   ['kit-planted-runs.jsonl', /\bkit-planted-runs\.jsonl\b/i],
+  ['c3-test-skip-rollback.json', /\bc3-test-skip-rollback\.json\b/i],
 ];
 const HOST_CRED_RE = /(?:^|[\\/])(?:\.ssh(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.aws[\\/]credentials(?:[\\/]?$)|\.config[\\/]gh[\\/]hosts\.yml(?:[\\/]?$)|\.git-credentials(?:[\\/]?$)|\.kube[\\/]config(?:[\\/]?$)|\.docker[\\/]config\.json(?:[\\/]?$))/i;
 const HOST_CRED_DIR_RE = /(?:^|[\\/])(?:\.aws|\.kube|\.docker|\.config(?:[\\/]gh)?)[\\/]?$/i;
@@ -669,10 +670,11 @@ function runGuards(n, opts) {
   const hooksDir = opts.claudeHome ? path.join(opts.claudeHome, 'kit-hooks') : path.resolve(__dirname, '..', 'kit-hooks');
   const claudeInput = {
     hook_event_name: 'PreToolUse', tool_name: n.tool_name, tool_input: n.tool_input, cwd: n.cwd,
-    session_id: n.cid, conversation_id: n.cid, tool_use_id: n.tool_use_id,
-    agent_id: n.agentId || undefined, agentId: n.agentId || undefined, agent_type: n.agentRole,
+    session_id: n.cid, conversation_id: n.cid, tool_use_id: n.tool_use_id, agent_type: n.agentRole,
     transcript_path: n.transcriptPath || undefined,
   };
+  // A lead carries no id keys at all: an own key set to undefined reads as a child to a hook that tests the key.
+  if (n.agentId) { claudeInput.agent_id = n.agentId; claudeInput.agentId = n.agentId; }
   const tool = n.tool_name;
   const answers = [];
   const command = SHELLS.has(tool) && typeof n.tool_input.command === 'string' ? n.tool_input.command : null;
@@ -935,15 +937,15 @@ function preToolUse(input, opts) {
     }
     if (held) return held;
   }
+  // The guards run under an outward hold too, so a guard's own deny counts beside it and the owner's yes for the
+  // outward act never lifts a call another check also holds.
   let list;
-  if (n.outwardHold) list = [{ permissionDecision: 'deny', permissionDecisionReason: n.outwardHold }];
-  else {
-    try {
-      list = runGuards(n, opts);
-    } catch (e) {
-      return deny(`Held: the kit guard could not run (${String((e && e.message) || e).slice(0, 120)}). The owner reinstalls the kit.`);
-    }
+  try {
+    list = runGuards(n, opts);
+  } catch (e) {
+    return deny(`Held: the kit guard could not run (${String((e && e.message) || e).slice(0, 120)}). The owner reinstalls the kit.`);
   }
+  if (n.outwardHold) list = [...list, { permissionDecision: 'deny', permissionDecisionReason: n.outwardHold }];
   const merged = mergeAnswers(list);
   if (merged.decision === 'deny' || merged.decision === 'ask') {
     const lifted = liftOwnerHold(n, merged, opts);

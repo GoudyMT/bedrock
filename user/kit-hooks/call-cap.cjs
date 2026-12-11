@@ -444,9 +444,12 @@ function logCtxKnee(input, role, tokens, limit, fence) {
 	if (res && (res.symlink || res.value === false)) logOpen(input, 'refusing symlinked kit-events path');
 }
 
+// A child's id, from either field the hosts use: Claude Code's agent_id or the adapter's agentId.
+const agentIdOf = (input) => String((input && (input.agent_id || input.agentId)) || '');
+
 function claudeSubagentFile(input) {
 	if (!input.transcript_path) return null;
-	const sub = path.join(String(input.transcript_path).replace(/\.jsonl$/, ''), 'subagents', `agent-${input.agent_id}.jsonl`);
+	const sub = path.join(String(input.transcript_path).replace(/\.jsonl$/, ''), 'subagents', `agent-${agentIdOf(input)}.jsonl`);
 	return fs.existsSync(sub) ? sub : null;
 }
 
@@ -459,7 +462,7 @@ function resolveKneeSource(input, warm) {
 	if (sub) return { source: sub, loggedOpen: false };
 	const tp = String(input.transcript_path);
 	if (!fs.existsSync(tp)) {
-		logOpen(input, `missing subagent transcript for ${String(input.agent_id || 'subagent')}`);
+		logOpen(input, `missing subagent transcript for ${(agentIdOf(input) || 'subagent')}`);
 		return { source: null, loggedOpen: true };
 	}
 	let st;
@@ -478,7 +481,7 @@ function resolveKneeSource(input, warm) {
 	if (probed && probed.provider && probed.provider !== 'claude') {
 		return { source: tp, meterRes: probed, loggedOpen: false };
 	}
-	logOpen(input, `missing Claude subagent transcript for ${String(input.agent_id || 'subagent')}; Lead fallback refused`);
+	logOpen(input, `missing Claude subagent transcript for ${(agentIdOf(input) || 'subagent')}; Lead fallback refused`);
 	return { source: null, loggedOpen: true };
 }
 
@@ -655,7 +658,7 @@ function roleMeter(input, type, alreadyLoggedOpen = false) {
 	if (!file || !fs.statSync(file).isFile()) {
 		if (!alreadyLoggedOpen && fs.existsSync(String(input.transcript_path)) && !fs.statSync(String(input.transcript_path)).isDirectory()) {
 			// Only log if warm did not already log for this missing Claude subagent transcript.
-			logOpen(input, `missing Claude subagent transcript for ${String(input.agent_id || 'subagent')}`);
+			logOpen(input, `missing Claude subagent transcript for ${(agentIdOf(input) || 'subagent')}`);
 		}
 		return null;
 	}
@@ -672,7 +675,7 @@ function roleMeter(input, type, alreadyLoggedOpen = false) {
 
 // The cap and the ceiling, from the reviewer's own transcript: a refusal, or nothing.
 function meter(input) {
-	const file = path.join(String(input.transcript_path).replace(/\.jsonl$/, ''), 'subagents', `agent-${input.agent_id}.jsonl`);
+	const file = path.join(String(input.transcript_path).replace(/\.jsonl$/, ''), 'subagents', `agent-${agentIdOf(input)}.jsonl`);
 	// A Gemini reviewer writes no Claude subagent transcript (or one with no Claude usage rows): its own planner rows are
 	// metered at 60 calls and $1, so it never runs unmetered.
 	const claude = fs.existsSync(file) ? readCalls(file, input) : null;
@@ -749,7 +752,7 @@ function logOpen(input, e) {
 	try {
 		// git with the repo's fsmonitor off, from Node's own folder, as the other guards run it (the build 20 sweep).
 		const r = require('child_process').spawnSync('git', ['-C', String(input.cwd || process.cwd()), '-c', 'core.fsmonitor=false', 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', timeout: 3000, cwd: path.dirname(process.execPath) });
-		if (r.status === 0) fs.appendFileSync(path.join(r.stdout.trim(), 'kit-guard-open.log'), `${JSON.stringify({ at: new Date().toISOString(), hook: 'call-cap', agent: String(input.agent_id || ''), cause: String((e && e.code) || (e && e.message) || e).slice(0, 120) })}\n`);
+		if (r.status === 0) fs.appendFileSync(path.join(r.stdout.trim(), 'kit-guard-open.log'), `${JSON.stringify({ at: new Date().toISOString(), hook: 'call-cap', agent: agentIdOf(input), cause: String((e && e.code) || (e && e.message) || e).slice(0, 120) })}\n`);
 	} catch { /* nothing more to do */ }
 }
 // The subagent's own spend, booked under a hash of its own transcript's path (event-log.mjs recordSubagentSpend). Only the
@@ -775,10 +778,14 @@ function flushSpend(input, { flush = false } = {}) {
 		let gemini = null;
 		try {
 			if (tp && (!isClaudeLeadUuid || isGeminiCaller) && fs.statSync(tp).isFile()) {
+				// The first planner row can sit past a long first line (a system prompt row), so up to 64 KB and the first
+				// few lines are sniffed, never the whole file.
 				const fd = fs.openSync(tp, 'r');
-				const head = Buffer.alloc(512);
-				try { head.fill(0, fs.readSync(fd, head, 0, head.length, 0)); } finally { fs.closeSync(fd); }
-				if (/^\s*\{[^\n]*"type"\s*:\s*"PLANNER_RESPONSE"/.test(head.toString('utf8'))) gemini = geminiRoleCalls(tp);
+				const head = Buffer.alloc(64 * 1024);
+				let got = 0;
+				try { got = fs.readSync(fd, head, 0, head.length, 0); } finally { fs.closeSync(fd); }
+				const firstLines = head.subarray(0, got).toString('utf8').split('\n').slice(0, 8);
+				if (firstLines.some((l) => /^\s*\{.*"type"\s*:\s*"PLANNER_RESPONSE"/.test(l))) gemini = geminiRoleCalls(tp);
 			}
 		} catch { /* no readable transcript */ }
 		if (!gemini) return { skipped: 'no-transcript' };
@@ -799,7 +806,7 @@ const safeCheck = (input) => {
 	// The spend flush rides on a subagent's call when its folder is named; a flush that fails never changes the answer.
 	if (isSubagentInput(input) && input.cwd) { try { flushSpend(input); } catch (e) { logOpen(input, e); } }
 	try { return check(input) || null; } catch (e) {
-		if (!(input && input.agent_id)) { logOpen(input || {}, e); return null; }
+		if (!isSubagentInput(input)) { logOpen(input || {}, e); return null; }
 		try { return require('./hook-error.cjs').onError('call-cap', e, String(input.cwd || process.cwd()), input); } catch (helperError) {
 			logOpen(input, helperError);
 			return deny('hook error: lead review: hook-error.cjs is missing');

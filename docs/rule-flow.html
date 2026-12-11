@@ -81,7 +81,7 @@ code{font-family:var(--mono);font-size:.9em}
       <div class="step"><span class="n">2</span><b>Rule sort</b><p>At each pre-compact, every new rule is tagged "this project only" or "every project".</p><span class="tag t-live">today</span></div>
       <div class="step"><span class="n">3</span><b>Kit report</b><p>A hook runs fold-back in report mode before the compact: "N rules waiting for the kit".</p><span class="tag t-live">hook, today</span></div>
       <div class="step owner"><span class="n">4</span><b>The owner decides</b><p>Each rule, one at a time: general (goes to the kit) or project detail (stays).</p><span class="tag t-owner">owner's yes</span></div>
-      <div class="step"><span class="n">5</span><b>Kit release</b><p>Written into the kit without project details, tested, version bumped. New rules start as a trial. Pushed only on the owner's go.</p><span class="tag t-live">today</span></div>
+      <div class="step"><span class="n">5</span><b>Kit release</b><p>Written into the kit without project details, tested, version bumped. New rules start as a trial. Pushed only on the owner's yes.</p><span class="tag t-live">today</span></div>
       <div class="step"><span class="n">6</span><b>Every project catches up</b><p>A hook at session start: "kit has N newer rules, run update". New projects start from the latest kit.</p><span class="tag t-live">hook, today</span></div>
     </div>
     <p class="loop">6 feeds back into 1: a project that pulls the update keeps working, finds the next improvement, and the loop repeats.</p>
@@ -152,7 +152,7 @@ flowchart LR
       <table>
         <thead><tr><th>Safeguard</th><th>What it prevents</th><th>Status</th></tr></thead>
         <tbody>
-          <tr><td><b>Backup of private files</b><br>The project's private standards, plans and notes go to a private GitHub repo at each pre-compact, on the owner's go.</td><td>Losing every decision if one disk fails.</td><td><span class="tag t-live">today</span></td></tr>
+          <tr><td><b>Backup of private files</b><br>The project's private standards, plans and notes go to a private GitHub repo at each pre-compact, on the owner's yes.</td><td>Losing every decision if one disk fails.</td><td><span class="tag t-live">today</span></td></tr>
           <tr><td><b>One home per rule</b><br>A rule lives in the standards file; notes only point to it.</td><td>Two copies drifting apart.</td><td><span class="tag t-live">today</span></td></tr>
           <tr><td><b>Merge and retire</b><br>Each kit release merges or removes old rules under a size cap; every rule says why.</td><td>A rulebook too long for anyone to read.</td><td><span class="tag t-live">today</span></td></tr>
           <tr><td><b>Twice means a guard</b><br>A slip that repeats becomes a hook or a test.</td><td>The same mistake coming back despite a written rule.</td><td><span class="tag t-live">today</span></td></tr>

@@ -633,7 +633,12 @@ function gate([base, head]) {
   const recordAdded = record.filter((l) => l.startsWith('+') && !l.startsWith('+++')).map((l) => l.slice(1).trim());
   const scored = recordAdded.map((l) => l.match(SCORED_LINE)).filter(Boolean).pop()?.[1] ?? null;
   // C1: the scored tree lines of this entry (after its gate line), judged unless the rollback latch is on.
-  const lastGate = recordAdded.map((l) => /^gate:/.test(l)).lastIndexOf(true);
+  // The active gate line is the one checkGate reads: a gate line the diff removes and adds back (a record with no newline at its
+  // end) is history, never the PR's own, so the tree lines are read after the PR's own last gate line.
+  const recordRemovedGate = record.filter((l) => l.startsWith('-') && !l.startsWith('---')).map((l) => l.slice(1).trim()).filter((l) => /^gate:/i.test(l));
+  const isGate = recordAdded.map((l) => l.startsWith('gate:'));
+  const ownGate = isGate.map((g, i) => (g && !recordRemovedGate.includes(recordAdded[i]) ? i : -1)).filter((i) => i >= 0);
+  const lastGate = ownGate.length ? ownGate[ownGate.length - 1] : isGate.lastIndexOf(true);
   const treeLines = recordAdded.slice(lastGate + 1).filter((l) => l.startsWith('scored-tree:'));
   const latch = rollbackLatch(onBase('kit.config.json'));
   const treeFaults = [];

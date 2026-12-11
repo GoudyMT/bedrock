@@ -2,11 +2,11 @@
   "project": "Bedrock",
   "goal": "One set of working rules, scripts and skills that every project installs, so each session follows the same proven method and improvements flow back.",
   "successBar": [
-    "A fresh session in any kit project answers 12 of 13 rule questions right (the recall test)",
+    "A fresh session in any kit project meets the recall bar (29 of 29 rule questions, never under the floor of 14)",
     "Every check that can be a script is a script or hook, not text",
     "What loads before the first message stays under its cap (kit.mjs measure --real)"
   ],
-  "updated": "2026-11-30",
+  "updated": "2026-12-10",
   "parts": [
     { "id": "rules", "name": "Rules", "does": "one source for every rule", "files": ["rules"] },
     { "id": "build", "name": "Build", "does": "writes each tool's files", "files": ["scripts/kit.mjs"] },

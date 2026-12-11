@@ -448,6 +448,9 @@ function sessionYes(act, { since = 0, sessionId = process.env.CLAUDE_CODE_SESSIO
 // transcript readers above stay the fallback until V2.1.
 function loadKitApprove() {
 	const base = home();
+	// An unfilled copy reads home() from CLAUDE_CONFIG_DIR, which a caller sets: the tap then counts only from the account's
+	// own ~/.claude, so a planted folder with its own record and tool is never asked (R3-F1).
+	if (INSTALLED_HOME.startsWith('{' + '{') && path.resolve(base) !== path.resolve(path.join(os.homedir(), '.claude'))) return null;
 	const plain = (file) => { const st = fs.lstatSync(file, { throwIfNoEntry: false }); return Boolean(st && st.isFile() && !st.isSymbolicLink()); };
 	const record = path.join(base, 'kit-install.json');
 	const tool = path.join(base, 'kit-tools', 'kit-approve.cjs');

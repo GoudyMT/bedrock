@@ -19,6 +19,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const os = require('os');
 const Module = require('module');
 const { spawnSync } = require('child_process');
 
@@ -233,14 +234,19 @@ function roleHooks(input, event, root = ROOT) {
 	return null;
 }
 
-// M7: the owner's tap (kit-approve.cjs), taken only from the copy the plugin's kit-install.json records, compiled from the bytes
-// that were hashed (builtins only). Any fault is a no, so the hold stands.
-function m7Approved(input, kind, root) {
+// The owner's own Claude folder, named by the OS account: never HOME, USERPROFILE or CLAUDE_CONFIG_DIR, which a caller sets.
+const ownerClaudeHome = () => path.join(os.userInfo().homedir, '.claude');
+
+// M7: the owner's tap (kit-approve.cjs), taken only from the copy in the owner's Claude folder that its kit-install.json
+// records, never from the plugin root (a plugin folder is no proof of the owner's key), compiled from the bytes that were
+// hashed (builtins only). Any fault is a no, so the hold stands.
+function m7Approved(input, kind, home = ownerClaudeHome()) {
 	try {
-		const want = ((JSON.parse(fs.readFileSync(path.join(root, 'kit-install.json'), 'utf8')).files) || {})['kit-tools/kit-approve.cjs'];
+		const record = path.join(home, 'kit-install.json');
+		const file = path.join(home, 'kit-tools', 'kit-approve.cjs');
+		if (hasLink(record) || hasLink(file)) return false;
+		const want = ((JSON.parse(fs.readFileSync(record, 'utf8')).files) || {})['kit-tools/kit-approve.cjs'];
 		if (!want) return false;
-		const file = path.join(root, 'kit-tools', 'kit-approve.cjs');
-		if (hasLink(file)) return false;
 		const bytes = fs.readFileSync(file);
 		if (sha(bytes) !== want) return false;
 		const m = new Module(file, null);
@@ -255,14 +261,15 @@ function m7Approved(input, kind, root) {
 /**
  * K176's hook point: a card grant may lift an "Owner's yes needed" hold for the main session's own call, never a
  * subagent's. Only when kit-tools/owner-grant.cjs is in the plugin (built in, and in the manifest); a grant that throws
- * leaves the hold as it was. lift(answer, input, home) returns the answer to give, home being the plugin root.
+ * leaves the hold as it was. lift(answer, input, home) returns the answer to give, home being the plugin root. The M7 tap
+ * is read from claudeHome, the owner's Claude folder (a test passes its own).
  */
-function liftOwnerHold(answer, input, root = ROOT) {
+function liftOwnerHold(answer, input, root = ROOT, claudeHome = ownerClaudeHome()) {
 	const h = answer && answer.hookSpecificOutput;
 	if (!h || !['deny', 'ask'].includes(h.permissionDecision) || !/Owner's yes needed/.test(String(h.permissionDecisionReason || ''))) return answer;
 	if (!input || input.agent_id) return answer;
 	// M7: the owner's tap lifts a test-scope hold for the main session, beside the card grant below.
-	if (/a local test run/.test(String(h.permissionDecisionReason || '')) && m7Approved(input, 'test-scope', root)) return null;
+	if (/a local test run/.test(String(h.permissionDecisionReason || '')) && m7Approved(input, 'test-scope', claudeHome)) return null;
 	const grant = path.join(root, 'kit-tools', 'owner-grant.cjs');
 	if (!fs.existsSync(grant)) return answer;
 	try {

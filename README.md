@@ -234,4 +234,4 @@ Run a fold-back at the end of any session that changed the standards, and at the
 The repository is public. `scripts/kit.mjs scrub` checks every kit file for home-folder paths, non-ASCII
 characters and the words in `scrub.local.json` (kept out of git, so the list itself never leaks). The owner's profile is
 not in it: install reads `~/.claude/kit-owner-profile.md` from the owner's own Claude folder. `kit.config.json` holds
-only the owner's first name. Git history before 1.44.0 still holds the old profile file.
+the kit settings; the only personal detail in it is the owner's first name. Git history before 1.44.0 still holds the old profile file.

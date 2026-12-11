@@ -1003,6 +1003,16 @@ function threadsVerdict(tool, call) {
 	call.threads.forEach((thread, i) => {
 		const n = i + 1;
 		if (!asObj(thread)) { flag(`malformed thread ${n}`, `malformed thread ${n}: a thread is one object`); return; }
+		// The thread's own model or effort would overwrite the call's in the merge below, so a top value that differs from
+		// the thread's is a conflict read before the merge hides it.
+		const topModels = modelSlots(base).canon;
+		const ownModels = modelSlots(thread).canon;
+		const models = [...new Set([...topModels, ...ownModels])];
+		if (topModels.length && ownModels.length && models.length >= 2) flag(`thread ${n}: conflicting model fields: ${models.join(' vs ')}`, `thread ${n}: conflicting model fields: ${models.slice(0, 2).join(' vs ')}`);
+		const topEfforts = effortOf(tool, base).distinct;
+		const ownEfforts = effortOf(tool, thread).distinct;
+		const efforts = [...new Set([...topEfforts, ...ownEfforts])];
+		if (topEfforts.length && ownEfforts.length && efforts.length >= 2) flag(`thread ${n}: conflicting effort fields: ${efforts.join(' vs ')}`, `thread ${n}: conflicting effort fields: ${efforts.slice(0, 2).join(' vs ')}`);
 		const merged = { ...base, ...thread };
 		for (const key of ['target', 'modelSelection', 'options']) {
 			const own = asObj(thread[key]);
@@ -1140,7 +1150,9 @@ function spendGate(cwd, input, count) {
 		if (common === null) return null;
 		const head = gitLine(cwd, ['HEAD']) || 'unknown';
 		// Only the lead's spawn sets the run: a child carries its own session id, and a new run would wipe the spawn count and dollars.
-		const lead = !input.agent_id && !input.agentId && !Object.hasOwn(input, 'agent_id') && !Object.hasOwn(input, 'agentId') && depthOf(input) === 0;
+		// An own key set to undefined (an in-process caller that spread a lead's absent id) is no id; an empty string still is.
+		const named = (k) => Object.hasOwn(input, k) && input[k] !== undefined;
+		const lead = !input.agent_id && !input.agentId && !named('agent_id') && !named('agentId') && depthOf(input) === 0;
 		const r = kitTool('event-log.mjs').recordSpawn(common, { head, usd: 0, source: 'sub', _kitSwarmCount: count, run: lead ? String(input.session_id || '') || undefined : undefined });
 		return r && r.ok === false ? deny(`spawn limit: ${r.reason}; the owner's yes lifts it`) : null;
 	} catch (err) {
@@ -1382,7 +1394,9 @@ function check(input) {
 		if (!refuse && spawnTool) {
 			refuse = leaseAndEvent(cwd, input, type, prompt, call, swarmSpawn);
 			// A swarm add or fork counts every agent it starts; it is counted even with no session id, an ordinary spawn is not.
-			const count = swarmSpawn && Number.isInteger(call._kitSwarmCount) && call._kitSwarmCount >= 1 ? call._kitSwarmCount : 1;
+			// A create_threads call starts one agent per thread, so each counts.
+			const threadCount = isThreadsCall(tool, call) && Array.isArray(call.threads) ? Math.max(1, call.threads.length) : 1;
+			const count = swarmSpawn && Number.isInteger(call._kitSwarmCount) && call._kitSwarmCount >= 1 ? call._kitSwarmCount : threadCount;
 			if (!refuse && (swarmSpawn || input.session_id)) refuse = spendGate(cwd, input, count);
 		}
 		// Commit the unit lock file and unlink the staged list ONLY after all gates (including leaseAndEvent and spendGate) pass.

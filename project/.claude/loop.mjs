@@ -48,7 +48,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import Module, { createRequire } from 'node:module';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import safeSpawn from './safe-spawn.cjs';
 
@@ -311,7 +311,7 @@ function read() {
 // itself back under CI, a test run or a closed visual lock; a missing tool or a failed start never blocks the run.
 function startDashboard() {
 	try {
-		const tool = [path.join(yesReader.home(), 'kit-tools', 'board.mjs'), path.join(ROOT, '..', 'user', 'kit-tools', 'board.mjs')].find((x) => fs.existsSync(x));
+		const tool = [path.join(yesReader.home(), 'kit-tools', 'board.mjs'), path.join(ROOT, 'user', 'kit-tools', 'board.mjs')].find((x) => fs.existsSync(x));
 		if (tool) spawnSync(process.execPath, [tool, 'ensure', '--auto', '--root', ROOT], { stdio: ['ignore', 'inherit', 'inherit'], timeout: 15000, windowsHide: true });
 	} catch { /* the dashboard is optional */ }
 }
@@ -320,38 +320,25 @@ function startDashboard() {
 function session() {
 	try { const id = fs.readFileSync(path.join(GIT, 'kit-loop-session'), 'utf8').trim(); return /^[0-9a-f-]{36}$/i.test(id) ? id : null; } catch { return null; }
 }
-// M7 (additive): the owner's passkey tap, read through kit-approve.cjs when the Claude folder holds it. The act is asked
-// as the one script run it names; any trouble, a missing tool or a refusal answers no, and the transcript Yes below
-// stays the fallback.
-function passkeyYes(s, act) {
+// M7 (additive): the owner's passkey tap, read through owner-yes.cjs's passkeyApproval (the hash-checked kit-approve.cjs
+// in the owner's Claude folder). The act is asked as the one script run it names. The tap counts only when made at or
+// after the time the act's question opened, and is spent by its challenge id, so one tap answers one ask; any trouble,
+// a missing tool or a refusal answers no, and the transcript Yes below stays the fallback.
+function passkeyYes(s, act, since) {
 	try {
-		const home = yesReader.home();
-		const recFile = path.join(home, 'kit-install.json');
-		const recSt = fs.lstatSync(recFile, { throwIfNoEntry: false });
-		if (!recSt || recSt.isSymbolicLink() || !recSt.isFile()) return null;
-		const rec = JSON.parse(fs.readFileSync(recFile, 'utf8'));
-		const want = rec && rec.files && rec.files['kit-tools/kit-approve.cjs'];
-		if (!want) return null;
-		const tool = path.join(home, 'kit-tools', 'kit-approve.cjs');
-		const toolSt = fs.lstatSync(tool, { throwIfNoEntry: false });
-		if (!toolSt || toolSt.isSymbolicLink() || !toolSt.isFile()) return null;
-		const bytes = fs.readFileSync(tool);
-		if (crypto.createHash('sha256').update(bytes).digest('hex') !== want) return null;
-		const tap = `m7:${act}`;
-		if (s.taps.has(tap)) return null;
-		const req = createRequire(tool);
-		const m = new Module(tool, null);
-		m.filename = tool;
-		m.paths = Module._nodeModulePaths(path.dirname(tool));
-		m.require = (id) => { if (Module.isBuiltin(id)) return req(id); throw new Error(`unverified require ${id}`); };
-		m._compile(bytes.toString('utf8'), tool);
+		if (typeof yesReader.passkeyApproval !== 'function') return null;
 		const input = { tool_name: 'Bash', tool_input: { command: `node .claude/loop.mjs ${act.replace(/^loop /, '')}` }, cwd: ROOT };
-		return m.exports && typeof m.exports.ownerApproved === 'function' && m.exports.ownerApproved(input, 'run-script') === true ? { tap } : null;
+		const got = yesReader.passkeyApproval(input, 'run-script');
+		if (!got) return null;
+		const sinceMs = typeof since === 'number' ? since : Date.parse(since);
+		if (Number.isFinite(sinceMs) && !(got.approvedAt >= sinceMs)) return null;
+		const tap = `m7:${got.challenge}`;
+		return s.taps.has(tap) ? null : { tap };
 	} catch { return null; }
 }
 // The owner's unused Yes to an act since a time, in the recorded session, or the reason there is none.
 function ownerYes(s, act, since) {
-	const passkey = passkeyYes(s, act);
+	const passkey = passkeyYes(s, act, since);
 	if (passkey) return passkey;
 	const sid = session();
 	if (!sid) return { why: 'no session is recorded (the kit\'s prompt hook records it at the owner\'s next message)' };

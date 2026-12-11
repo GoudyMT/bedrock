@@ -53,6 +53,8 @@ const boardConfig = (root) => jsonAt(path.join(root, 'kit.config.json'))?.board 
 const isValidPort = (p) => Number.isInteger(p) && p >= 1 && p <= 65535;
 
 // A repo is a kit source checkout only when the out-of-repo installer record matches both this script's path and the repo's git common dir.
+// This script may be the source checkout's copy, the installed copy in the kit-tools folder, or the copy in the root's own
+// worktree of that checkout (which shares its git common dir, checked below).
 function isKitRepoRoot(root, opts = {}) {
 	if (typeof opts.isKitRepo === 'boolean') return opts.isKitRepo;
 	const at = containedPath(kitToolsDirOf(opts), 'kit-source.json');
@@ -62,8 +64,9 @@ function isKitRepoRoot(root, opts = {}) {
 	if (common === null) return false;
 	try {
 		const selfReal = fs.realpathSync.native(fileURLToPath(import.meta.url));
-		const expectedBoard = fs.realpathSync.native(path.join(src.sourceRoot, 'user', 'kit-tools', 'board.mjs'));
-		if (normPath(selfReal) !== normPath(expectedBoard)) return false;
+		const real = (p) => { try { return normPath(fs.realpathSync.native(p)); } catch { return null; } };
+		const expected = [path.join(src.sourceRoot, 'user', 'kit-tools', 'board.mjs'), path.join(kitToolsDirOf(opts), 'board.mjs'), path.join(root, 'user', 'kit-tools', 'board.mjs')].map(real);
+		if (!expected.includes(normPath(selfReal))) return false;
 		return normPath(fs.realpathSync.native(common)) === normPath(fs.realpathSync.native(src.gitCommonDir));
 	} catch {
 		return false;
@@ -92,8 +95,10 @@ export function checkVisualLock(root, opts = {}) {
 	const verifySha = (specPath) => {
 		if (typeof expectedSha === 'string' && expectedSha !== '') {
 			if (!specPath || !fs.statSync(specPath).isFile()) return { ok: false, reason: 'the visual lock spec file is missing for sha256 check' };
-			const actual = crypto.createHash('sha256').update(fs.readFileSync(specPath)).digest('hex');
-			if (actual !== expectedSha.toLowerCase()) return { ok: false, reason: 'the visual lock spec sha256 mismatch' };
+			// A checkout with autocrlf holds the spec with CRLF endings: the pin is over its LF text, or its bytes as they are.
+			const bytes = fs.readFileSync(specPath);
+			const hashes = [bytes, Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1')].map((b) => crypto.createHash('sha256').update(b).digest('hex'));
+			if (!hashes.includes(expectedSha.toLowerCase())) return { ok: false, reason: 'the visual lock spec sha256 mismatch' };
 		}
 		return null;
 	};

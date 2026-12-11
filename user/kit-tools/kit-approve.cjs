@@ -112,8 +112,13 @@ const SPEC_RES = [
 	/\bexport\s+(?:\*|\{[^}]*\})(?:\s+as\s+\w+)?\s+from\s+(['"])([^'"\n]+)\1/g,
 	/\brequire\s*\(\s*(['"])([^'"\n]+)\1\s*\)/g,
 	/\bimport\s*\(\s*(['"])([^'"\n]+)\1\s*\)/g,
+	/\bcreateRequire\s*\(\s*import\.meta\.url\s*\)\s*\(\s*(['"])([^'"\n]+)\1\s*\)/g,
 ];
 const NON_LITERAL = [/\brequire\s*\(\s*(?!['"])/, /\bimport\s*\(\s*(?!['"])/];
+// A loader reached by another name (createRequire, or require held as a value) can load what no pattern above sees. Only
+// the loop's own named files may hold one or a computed load: each such load takes a builtin, or a file outside the repo
+// whose hash is checked before it runs, and the files themselves are still hashed here, so any change ends the yes.
+const ALIASED = [/\bcreateRequire\b/, /\brequire\b(?!\s*\(|\.main\b)/];
 const TRY_EXT = ['', '.js', '.mjs', '.cjs', '.json', '/index.js', '/index.mjs', '/index.cjs'];
 
 class Refuse extends Error {}
@@ -127,7 +132,8 @@ const LOOP_ALLOWED_FILES = new Set(['.claude/loop.mjs', '.claude/owner-yes.cjs',
 function closureSha256(repoRoot, files) {
 	const root = fs.realpathSync.native(repoRoot);
 	const seen = new Map();
-	const allowLoop = files.length === 1 && posix(files[0]).replace(/^\.\//, '') === '.claude/loop.mjs';
+	// files may come relative or absolute (request() hands absolute paths), so the check reads them against the root.
+	const allowLoop = files.length === 1 && posix(path.relative(root, path.resolve(root, files[0]))) === '.claude/loop.mjs';
 	const queue = files.map((f) => path.resolve(root, f));
 	while (queue.length) {
 		const file = queue.pop();
@@ -143,7 +149,9 @@ function closureSha256(repoRoot, files) {
 		seen.set(rel, sha256(bytes));
 		if (!SCRIPT_EXT.test(rel)) continue;
 		const text = bytes.toString('utf8');
-		if (NON_LITERAL.some((re) => re.test(text))) refuse(`${rel} loads a module by a computed name`);
+		const loopOwn = allowLoop && LOOP_ALLOWED_FILES.has(rel);
+		if (!loopOwn && NON_LITERAL.some((re) => re.test(text))) refuse(`${rel} loads a module by a computed name`);
+		if (!loopOwn && ALIASED.some((re) => re.test(text))) refuse(`${rel} loads a module through another name for require`);
 		for (const re of SPEC_RES) {
 			re.lastIndex = 0;
 			for (let m = re.exec(text); m; m = re.exec(text)) {
@@ -157,6 +165,10 @@ function closureSha256(repoRoot, files) {
 			}
 		}
 	}
+	// A gitignored file never shows in worktreeDirtySha256, so a change to it could slip under a yes: refuse it. Exit 0
+	// means one is ignored; 1 none; anything else (not a repo) leaves the closure as hashed.
+	const ig = gitRun(root, ['check-ignore', '--', ...seen.keys()]);
+	if (ig.status === 0) refuse(`${ig.stdout.trim().split('\n')[0]} is ignored by git`);
 	return sha256([...seen].sort(([a], [b]) => (a < b ? -1 : 1)).map(([rel, h]) => `${rel}\0${h}\n`).join(''));
 }
 
@@ -537,7 +549,8 @@ function makeApprover(deps = {}) {
 				fault('verified');
 				delete s.pending[challenge];
 				s.spent[challenge] = payload.expiresAt;
-				s.approvals[challenge] = { payload, approvedAt: t, expiresAt: payload.expiresAt };
+				const { authenticatorData, clientDataJSON, signature } = assertion.response;
+				s.approvals[challenge] = { payload, approvedAt: t, expiresAt: payload.expiresAt, assertion: { authenticatorData, clientDataJSON, signature } };
 				s.counter = got.signCount;
 				fault('before-write');
 				writeAtomic(file('state'), s);
@@ -554,7 +567,9 @@ function makeApprover(deps = {}) {
 				const s = prune(loadState());
 				const argsHash = argsHashOf(action.args);
 				const t = now();
-				const live = Object.entries(s.approvals).filter(([ch, { payload: p, expiresAt }]) => p.v === SCHEMA && p.kind === action.kind && p.argsHash === argsHash && t <= expiresAt && p.expiresAt - p.issuedAt <= TTL_MS && challengeOf(p) === ch);
+				// A yes counts only with the owner's signature over its challenge: a record written into the state file by hand is void.
+				const signedFor = (ch, a) => Boolean(a && typeof a === 'object' && !checkAssertion({ assertion: { response: a }, challenge: ch, key, rpId: key.rpId, origins: [key.origin] }).why);
+				const live = Object.entries(s.approvals).filter(([ch, { payload: p, expiresAt, assertion }]) => p.v === SCHEMA && p.kind === action.kind && p.argsHash === argsHash && t <= expiresAt && t <= p.expiresAt && p.expiresAt - p.issuedAt <= TTL_MS && challengeOf(p) === ch && signedFor(ch, assertion));
 				if (!live.length) return null;
 				const f = facts(action);
 				let best = null;
@@ -732,14 +747,17 @@ function main(argv, out = (s) => process.stdout.write(s)) {
 	return undefined;
 }
 
+const FROM_SOURCE = path.basename(__dirname) === 'kit-tools' && path.basename(path.dirname(__dirname)) === 'user' && fs.existsSync(path.join(__dirname, '..', '..', 'scripts', 'kit.mjs'));
+
 module.exports = {
 	SCHEMA, TTL_MS, KINDS, DEFAULT_PORT,
 	// The hook's call: one input and a kind. A third argument is ignored; nothing here reads an environment variable.
 	ownerApproved: (input, kind) => ownerApproved(input, kind),
 	ownerApproval: (input, kind) => ownerApproval(input, kind),
 	main,
-	// Test-only seam (R3): the launcher and the CLI never reach for it.
-	testing: { makeApprover, canon, challengeOf, argsHashOf, closureSha256, worktreeDirtySha256, counterVerdict, checkAssertion, checkAttestation, cbor, parseCommand, banReason, actionOf, liveGit, pageHtml, startServer, esc, FILES },
+	// Test-only seam (R3): the launcher and the CLI never reach for it, and only the kit's source copy (user/kit-tools/ beside
+	// scripts/kit.mjs) hands it out; an installed copy in a Claude folder exports none.
+	testing: FROM_SOURCE ? { makeApprover, canon, challengeOf, argsHashOf, closureSha256, worktreeDirtySha256, counterVerdict, checkAssertion, checkAttestation, cbor, parseCommand, banReason, actionOf, liveGit, pageHtml, startServer, esc, FILES } : undefined,
 };
 
 if (require.main === module) {

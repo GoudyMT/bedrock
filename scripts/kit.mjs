@@ -1300,7 +1300,8 @@ function keepGuardFilesLf(projectDir, gitCommonDir, prefix, tracked) {
   const git = (...a) => spawnSync('git', ['-C', projectDir, ...NO_PROGRAMS, ...a], { encoding: 'utf8', cwd: SAFE_CWD });
   const file = tracked ? path.join(projectDir, '.gitattributes') : path.join(gitCommonDir, 'info', 'attributes');
   const old = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
-  const own = (old || '').replace(/\n?# kit:lf:begin[\s\S]*?# kit:lf:end\n?/g, '\n').replace(/^\n+/, '').trimEnd();
+  // A CRLF attributes file (autocrlf, or an editor) is read as LF first, so the old block is found and never repeated.
+  const own = (old || '').replace(/\r\n/g, '\n').replace(/\n?# kit:lf:begin[\s\S]*?# kit:lf:end\n?/g, '\n').replace(/^\n+/, '').trimEnd();
   const base = own ? own + '\n' : '';
   if (old !== null && old !== base) fs.writeFileSync(file, base);
   const lf = git('check-attr', 'eol', '--', '.claude/x.cjs', '.githooks/x').stdout.trim().split('\n').filter(Boolean);
