@@ -147,3 +147,20 @@ test('U4 hold-check.mjs --calibrate evaluates retirementCandidate while exemptin
 	assert.equal(exempt.exempt, true, `${named} is exempt by its id`);
 	assert.equal(exempt.retirementCandidate, false);
 });
+
+// why: guards the dashboard unlock - a lock flipped on without the committed writeup's exact bytes, or a retired start script left installed
+test('the dashboard lock is approved on the committed writeup sha, the ledger cap is untouched, and the shell start script is retired', async () => {
+	const { createHash } = await import('node:crypto');
+	const cfg = JSON.parse(fs.readFileSync(path.join(SRC, 'kit.config.json'), 'utf8'));
+	const specPath = path.join(SRC, 'docs', 'plans', 'build-dashboard', 'LOCK-WRITEUP.md');
+	assert.ok(fs.existsSync(specPath), 'LOCK-WRITEUP.md is committed');
+	const bytes = fs.readFileSync(specPath);
+	assert.ok(bytes.every((b) => b < 128), 'the writeup is pure ASCII');
+	assert.doesNotMatch(bytes.toString('utf8'), /[A-Za-z]:[\\/]+(?:Users|home)|\/home\/|\bMax\b/, 'no host path or personal name');
+	assert.equal(cfg.board.visualLockApproved, true);
+	assert.equal(cfg.board.visualSpecRef, 'docs/plans/build-dashboard/LOCK-WRITEUP.md');
+	assert.equal(cfg.board.visualSpecSha256, createHash('sha256').update(bytes).digest('hex'));
+	assert.equal(cfg.board.autoOpenBrowser, true);
+	assert.equal(cfg.caps.ledgerMaxBytes, 65536, 'the ledger cap stays as locked');
+	assert.ok(Object.keys(cfg.retired.user).includes('kit-tools/kit-start.sh'), 'the shell start script leaves on upgrade');
+});

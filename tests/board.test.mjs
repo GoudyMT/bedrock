@@ -255,3 +255,29 @@ test('EVT-0192 Opt V1 visualSpecSha256 pin plus R3-F5 CSP sha256 script hash and
 	const boardSrc = fs.readFileSync(BOARD, 'utf8');
 	assert.doesNotMatch(boardSrc, /send\(500,\s*'text\/plain',\s*`\$\{e\.message\}/, 'HTTP 500 still echoes e.message');
 });
+
+// why: guards the auto-open - a browser opened under CI, tests or no terminal, twice for one run, or through a shell
+test('the browser opens only for a run that has not opened it, never under CI, a test run or no terminal, and the server idles out after closeout', async () => {
+	const mod = await load(BOARD);
+	for (const name of ['openDecision', 'idleExitDue']) assert.equal(typeof mod[name], 'function', `board.mjs exports ${name}`);
+	const base = { autoOpenBrowser: true, env: {}, isTTY: true, runId: 'r1', openedRunId: null };
+	assert.equal(mod.openDecision(base).open, true);
+	assert.equal(mod.openDecision({ ...base, openedRunId: 'r1' }).open, false, 'once per run');
+	assert.equal(mod.openDecision({ ...base, openedRunId: 'r0' }).open, true, 'a new run opens again');
+	assert.equal(mod.openDecision({ ...base, autoOpenBrowser: false }).open, false);
+	assert.equal(mod.openDecision({ ...base, env: { CI: 'true' } }).open, false);
+	assert.equal(mod.openDecision({ ...base, env: { GITHUB_ACTIONS: 'true' } }).open, false);
+	assert.equal(mod.openDecision({ ...base, env: { NODE_TEST_CONTEXT: 'child-v8' } }).open, false);
+	assert.equal(mod.openDecision({ ...base, isTTY: false }).open, false);
+	assert.equal(mod.openDecision({ ...base, runId: null }).open, false);
+	const grace = 30 * 60 * 1000;
+	assert.equal(mod.idleExitDue({ runOpen: false, idleMs: grace, graceMs: grace }), true);
+	assert.equal(mod.idleExitDue({ runOpen: false, idleMs: grace - 1, graceMs: grace }), false);
+	assert.equal(mod.idleExitDue({ runOpen: true, idleMs: grace * 9, graceMs: grace }), false, 'an open run keeps it up');
+	const src = fs.readFileSync(BOARD, 'utf8');
+	assert.match(src, /autoOpenBrowser/);
+	assert.match(src, /postCloseoutGraceMs/);
+	assert.match(src, /execFile/);
+	assert.doesNotMatch(src, /shell:\s*true/, 'a browser open never goes through a shell');
+	assert.match(src, /Project Script/, 'the T3 Preview note');
+});

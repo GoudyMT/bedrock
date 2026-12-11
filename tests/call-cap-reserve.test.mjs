@@ -464,3 +464,13 @@ test('C5 call-cap.cjs no longer holds the dead leadTokensIn', () => {
 	assert.doesNotMatch(text, /leadTokensIn/);
 	assert.match(text, /function leadScan\(/, 'leadScan, the live reader, stays');
 });
+
+// why: guards rule:security-standards (flushSpend never reads a Claude lead UUID transcript_path even if its prose mentions PLANNER_RESPONSE)
+test('C5 flushSpend skips Claude lead UUID transcript_path when subagent file is absent', () => {
+	const cap = createRequire(import.meta.url)('../user/kit-hooks/call-cap.cjs');
+	const dir = kitTemp.makeTemp('cap-no-lead-read-');
+	const leadTx = path.join(dir, '12345678-1234-1234-1234-123456789abc.jsonl');
+	fs.writeFileSync(leadTx, `${JSON.stringify({ type: 'user', message: { content: 'mentioning PLANNER_RESPONSE in prose' } })}\n`);
+	const res = cap.flushSpend({ cwd: process.cwd(), session_id: '12345678-1234-1234-1234-123456789abc', agent_id: 'sub99', agent_type: 'writer', transcript_path: leadTx }, { flush: true });
+	assert.equal(res.skipped, 'no-transcript', JSON.stringify(res));
+});

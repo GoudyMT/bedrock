@@ -798,3 +798,58 @@ test('R1: loop fitRow caps risks array within 512 bytes while preserving structu
 	if (nxt.status !== 0 || !/plan K9\b/.test(nxt.stdout)) faults.push(`next did not read preserved plan item K9: ${nxt.stdout}`);
 	assert.deepEqual(faults, []);
 });
+
+// why: guards the dashboard start - ensure --auto runs once at build kickoff, never from a per-call hook, and a failing start never blocks the run
+test('a build kickoff starts the dashboard with ensure --auto and is never wired to PreToolUse', () => {
+	const src = fs.readFileSync(path.resolve('project/.claude/loop.mjs'), 'utf8');
+	assert.match(src, /'ensure', '--auto'/);
+	assert.doesNotMatch(src, /PreToolUse/);
+	const r = repo();
+	const tools = path.join(r.cfg, 'kit-tools');
+	fs.mkdirSync(tools, { recursive: true });
+	const marker = path.join(r.cfg, 'board-ran.txt');
+	fs.writeFileSync(path.join(tools, 'board.mjs'), `import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(marker)}, process.argv.slice(2).join(' ') + '\\n');\nprocess.exit(1);\n`);
+	const start = loop(r, ['start', 'K1']);
+	assert.equal(start.status, 0, start.stdout + start.stderr);
+	assert.match(fs.readFileSync(marker, 'utf8'), /^ensure --auto --root /m);
+	assert.equal(fs.readFileSync(marker, 'utf8').trim().split('\n').length, 1, 'once per start');
+	loop(r, ['next']);
+	assert.equal(fs.readFileSync(marker, 'utf8').trim().split('\n').length, 1, 'not on later calls');
+});
+
+// why: guards the additive passkey approval - loop hash-checks kit-approve.cjs against kit-install.json, and real kit-approve hashes .claude/loop.mjs while keeping .claude/guard.cjs blocked
+test('an owner step is also cleared by a hash-verified passkey approval tool, and real kit-approve allows .claude/loop.mjs only', async () => {
+	const { createHash } = await import('node:crypto');
+	const { createRequire } = await import('node:module');
+	const sha = (b) => createHash('sha256').update(b).digest('hex');
+	const r = repo();
+	const tools = path.join(r.cfg, 'kit-tools');
+	fs.mkdirSync(tools, { recursive: true });
+	const marker = path.join(r.cfg, 'm7-asked.txt');
+	const install = (cfg, answer, record = true) => {
+		const codeText = `const fs = require('fs');\nexports.ownerApproved = (input, kind) => { fs.appendFileSync(${JSON.stringify(marker)}, JSON.stringify([input.tool_input.command, kind]) + '\\n'); return ${answer}; };\n`;
+		const file = path.join(cfg, 'kit-tools', 'kit-approve.cjs');
+		fs.writeFileSync(file, codeText);
+		if (record) fs.writeFileSync(path.join(cfg, 'kit-install.json'), JSON.stringify({ files: { 'kit-tools/kit-approve.cjs': sha(Buffer.from(codeText)) } }));
+	};
+	loop(r, ['start', 'K1']);
+	const act = `loop visual-check ${code(loop(r, ['show']).stdout, 'visual-check')}`;
+	install(r.cfg, true, false);
+	assert.equal(loop(r, ['count', 'visual-check']).status, 1, 'unrecorded kit-approve.cjs is refused');
+	install(r.cfg, false, true);
+	assert.equal(loop(r, ['count', 'visual-check']).status, 1, 'a refusal is no Yes');
+	assert.match(fs.readFileSync(marker, 'utf8'), /loop\.mjs visual-check [0-9a-f]{6}/, 'the tool was asked about this act');
+	ownerTaps(r, act);
+	assert.equal(loop(r, ['count', 'visual-check']).status, 0, 'the transcript Yes still clears it');
+	const q = repo();
+	fs.mkdirSync(path.join(q.cfg, 'kit-tools'), { recursive: true });
+	install(q.cfg, true, true);
+	loop(q, ['start', 'K1']);
+	assert.equal(loop(q, ['count', 'visual-check']).status, 0, 'a hash-verified passkey approval alone clears the step');
+	const realApprove = createRequire(import.meta.url)(path.resolve('user/kit-tools/kit-approve.cjs'));
+	const action = realApprove.testing.actionOf('run-script', ['node', '.claude/loop.mjs', 'visual-check', 'abcdef'], r.dir);
+	assert.ok(action, 'actionOf accepts node .claude/loop.mjs');
+	const h = realApprove.testing.closureSha256(r.dir, action.files);
+	assert.match(h, /^[0-9a-f]{64}$/, 'real kit-approve hashes .claude/loop.mjs');
+	assert.throws(() => realApprove.testing.closureSha256(r.dir, ['.claude/guard.cjs']), /folder no tap approves/, 'other .claude files stay blocked');
+});
