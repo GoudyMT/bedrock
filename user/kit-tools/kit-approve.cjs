@@ -545,33 +545,48 @@ function makeApprover(deps = {}) {
 				return { ok: true, challenge };
 			}));
 		},
-		/** Whether the owner approved exactly this action, on exactly this repo and these bytes, and the yes is still live. */
-		isApproved(action) {
+		/** The newest live approval for exactly this action, repo and bytes, or null. */
+		approvalOf(action) {
 			try {
-				if (!dirOk() || rolledBack()) return false;
+				if (!dirOk() || rolledBack()) return null;
 				const key = loadKey();
-				if (!key) return false;
+				if (!key) return null;
 				const s = prune(loadState());
 				const argsHash = argsHashOf(action.args);
 				const t = now();
-				const live = Object.values(s.approvals).filter(({ payload: p, expiresAt }) => p.v === SCHEMA && p.kind === action.kind && p.argsHash === argsHash && t <= expiresAt && p.expiresAt - p.issuedAt <= TTL_MS && challengeOf(p) in s.approvals);
-				if (!live.length) return false;
+				const live = Object.entries(s.approvals).filter(([ch, { payload: p, expiresAt }]) => p.v === SCHEMA && p.kind === action.kind && p.argsHash === argsHash && t <= expiresAt && p.expiresAt - p.issuedAt <= TTL_MS && challengeOf(p) === ch);
+				if (!live.length) return null;
 				const f = facts(action);
-				return live.some(({ payload: p }) => p.repoRoot === f.repoRoot && p.headSha === f.headSha && p.baseRef === f.baseRef && p.closureSha256 === f.closureSha256 && p.worktreeDirtySha256 === f.worktreeDirtySha256);
-			} catch { return false; }
+				let best = null;
+				for (const [challenge, { payload: p, approvedAt }] of live) {
+					if (p.repoRoot === f.repoRoot && p.headSha === f.headSha && p.baseRef === f.baseRef && p.closureSha256 === f.closureSha256 && p.worktreeDirtySha256 === f.worktreeDirtySha256) {
+						if (!best || approvedAt > best.approvedAt) best = { challenge, approvedAt };
+					}
+				}
+				return best;
+			} catch { return null; }
+		},
+		/** Whether the owner approved exactly this action, on exactly this repo and these bytes, and the yes is still live. */
+		isApproved(action) {
+			return Boolean(this.approvalOf(action));
 		},
 	};
 }
 
-/** The hook's question: did the owner tap yes for this call? Any trouble answers no. */
-function ownerApproved(input, kind) {
+/** The hook's question: the live approval ({ challenge, approvedAt }) for this call, or null. Any trouble answers null. */
+function ownerApproval(input, kind) {
 	try {
 		const t = input && input.tool_input;
 		const tool = String((input && input.tool_name) || '');
-		if (!['Bash', 'PowerShell'].includes(tool) || !t || typeof t.command !== 'string' || !input.cwd) return false;
+		if (!['Bash', 'PowerShell'].includes(tool) || !t || typeof t.command !== 'string' || !input.cwd) return null;
 		const action = actionOf(kind, parseCommand(t.command), input.cwd);
-		return Boolean(action) && production().isApproved(action);
-	} catch { return false; }
+		return action ? production().approvalOf(action) : null;
+	} catch { return null; }
+}
+
+/** The hook's question: did the owner tap yes for this call? Any trouble answers no. */
+function ownerApproved(input, kind) {
+	return Boolean(ownerApproval(input, kind));
 }
 let prod = null;
 const production = () => prod || (prod = makeApprover());
@@ -721,6 +736,7 @@ module.exports = {
 	SCHEMA, TTL_MS, KINDS, DEFAULT_PORT,
 	// The hook's call: one input and a kind. A third argument is ignored; nothing here reads an environment variable.
 	ownerApproved: (input, kind) => ownerApproved(input, kind),
+	ownerApproval: (input, kind) => ownerApproval(input, kind),
 	main,
 	// Test-only seam (R3): the launcher and the CLI never reach for it.
 	testing: { makeApprover, canon, challengeOf, argsHashOf, closureSha256, worktreeDirtySha256, counterVerdict, checkAssertion, checkAttestation, cbor, parseCommand, banReason, actionOf, liveGit, pageHtml, startServer, esc, FILES },
