@@ -8,7 +8,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { filesOf } from './test-budget.mjs';
 
 const GRADED_LINE = /^const GRADED = \/(.+)\/([a-z]*);/m;
 const SCORE_LINE = /^\s*(?:-\s+)?(Score gate:.*)$/;

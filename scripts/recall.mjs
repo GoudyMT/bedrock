@@ -79,6 +79,13 @@ const CONTROL_LINE = /^control: (\d+)$/;
 // K116 (1.42.0): the commit a run scored, on its own line beside the gate line (the base branch's gate reads only the
 // gate line). Rule text changed after it ships unscored, so the gate refuses it.
 const SCORED_LINE = /^scored: ([0-9a-f]{40})$/;
+// EVT-0272 C1: the graded tree a run measured, beside the scored commit. A commit id changes when history is rewritten, so a
+// squash or a rebase leaves "scored:" naming a commit the branch no longer holds; the tree hash of the graded files does not
+// move with it. Dual lines are written (scored: and scored-tree:); a record with only "scored:" still passes while the latch is off.
+export const SCORED_TREE_LINE = /^scored-tree: ([0-9a-f]{64})$/;
+// What the behaviour suite reads at a session's start: the wording the gate grades, plus the agents, the skills, the project
+// layer's hooks (and its settings) and the user layer's hooks. Wider than GRADED on purpose: a change there moves a score too.
+export const BEHAVE_GRADED_TREE = new RegExp(`(?:${GRADED.source})|^(?:user/agents/|user/skills/|project/\\.claude/[^/]+\\.cjs$|project/\\.claude/settings\\.json$|user/kit-hooks/)`, 'i');
 const CONTROL_FROM = 4;
 // K198 (Max's fixed gate, 2026-11-20): every graded PR needs a median of 14 or more on both suites, two blind scorers
 // on the wording runs, and no question or scenario worse than the release measured the same day. There is no owner
@@ -406,7 +413,7 @@ export function runHeader({ label, keys, facts, when, cli, only = null, userLaye
 // behaviour is { suite, bar } from the head's suite when the caller reads the behaviour line; left out, it is not asked.
 // floor is the K198 floor the gate command passes; left out (a direct call), the K198 lines are not asked for.
 // cues is { count, corrupt } from the head's rules/cues.json; left out or with none, the cues-off arm is not asked for.
-export function checkGate({ changed, added, removed = [], brief, keys, bar = null, was = {}, scored, after = [], behaviour, floor, count = null, rowsOk = true, cues }) {
+export function checkGate({ changed, added, removed = [], brief, keys, bar = null, was = {}, scored, after = [], behaviour, floor, count = null, rowsOk = true, cues, treeFaults = [] }) {
   const all = added.map((l) => l.trim()).filter((l) => l.startsWith('gate:'));
   // A file with no newline at its end shows its last line removed and added back unchanged when an entry is
   // appended (the 1.24.0 build). Beside the PR's own new line, that line is still recorded, so it is no
@@ -416,6 +423,9 @@ export function checkGate({ changed, added, removed = [], brief, keys, bar = nul
   const own = all.filter((l) => !removedGate.includes(l));
   const lines = own.length ? own : all;
   const dropped = removedGate.some((l) => !(own.length && all.includes(l)));
+  // The anyGradedChanged boundary: this is the only place that asks whether a PR needs a recall run, and it asks by GRADED
+  // alone (the wording, the keys and the ruler). BEHAVE_GRADED_TREE is wider (agents, skills, hooks), but it only widens what a
+  // record's scored tree must still match when the PR does need a run; a PR that changes only those wider files asks for none.
   const graded = changed.some((f) => GRADED.test(f));
   if (!lines.length && !dropped && !graded) return { ok: true, detail: 'no rule text, ruler or gate line changed' };
   // K198: no line the PR adds may carry the owner's marker; a recorded line only shown again is history.
@@ -507,6 +517,7 @@ export function checkGate({ changed, added, removed = [], brief, keys, bar = nul
     behaviour && (behaviour.moved || suiteMoved) && !newSet && graded && `this PR changes the behaviour suite it is graded on (suite v${behaviour.suite})`,
     scoredAsked && !scored && 'it names no scored commit: add "scored: <the full commit id the run measured>" beside the gate line',
     scoredAsked && scored && after.length && `rule text changed after the scored commit ${scored.slice(0, 7)}: ${after.join(', ')}`,
+    ...(scoredAsked ? treeFaults : []),
     dropped && 'this PR removes a recorded gate line',
     moved && !newSet && `this PR changes the ruler it is graded on (now brief v${brief} keys v${keys})`,
     // The owner's pick, 2026-11-21: the same-day release score is no longer held against the last one recorded. With no
@@ -517,6 +528,73 @@ export function checkGate({ changed, added, removed = [], brief, keys, bar = nul
   ].filter(Boolean);
   if (!faults.length) return { ok: true, detail: `${label}: median ${median}, baseline ${baseline}` };
   return { ok: false, detail: `${label}: ${faults.join('; ')}. A miss is fixed, not accepted (K198)` };
+}
+
+/**
+ * The hash of the graded files of a commit's tree: SHA-256 of "graded-tree-v1\0" and, for each file the behaviour suite
+ * reads (BEHAVE_GRADED_TREE), in path order, "<mode> <type> <oid>\0<path>\0". Replace refs are off, so a graft cannot stand
+ * in for a commit. It fails closed: a ref that starts with "-", one git cannot resolve, an entry it cannot read, or a tree with
+ * no graded file is an error, never a hash.
+ *
+ * Args:
+ *     ref: a commit-ish
+ *     opts: { cwd } the repository folder; the process's own by default
+ *
+ * Returns:
+ *     the 64-character hex hash
+ */
+export function gradedTreeHash(ref, { cwd } = {}) {
+  const name = String(ref ?? '');
+  if (name === '' || name.startsWith('-')) throw new Error(`graded tree: ${JSON.stringify(name.slice(0, 40))} is no commit name`);
+  const git = (...a) => spawnSync('git', ['--no-replace-objects', ...a], { encoding: 'buffer', maxBuffer: 1 << 30, cwd });
+  const resolved = git('rev-parse', '--verify', '--quiet', '--end-of-options', `${name}^{tree}`);
+  const tree = resolved.stdout ? resolved.stdout.toString('utf8').trim() : '';
+  if (resolved.status !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) throw new Error(`graded tree: git cannot resolve ${JSON.stringify(name.slice(0, 40))} to a tree`);
+  const listed = git('ls-tree', '-r', '-z', '--full-tree', tree);
+  if (listed.status !== 0) throw new Error(`graded tree: git ls-tree failed with ${listed.status}`);
+  const entries = [];
+  for (const raw of listed.stdout.toString('utf8').split('\0')) {
+    if (raw === '') continue;
+    const m = /^(\d{6}) (blob|commit|tree) ([0-9a-f]{40,64})\t([\s\S]+)$/.exec(raw);
+    if (!m) throw new Error('graded tree: git ls-tree gave an entry that cannot be read');
+    if (BEHAVE_GRADED_TREE.test(m[4])) entries.push({ rel: m[4], line: `${m[1]} ${m[2]} ${m[3]}\0${m[4]}\0` });
+  }
+  if (!entries.length) throw new Error('graded tree: the tree holds no graded file');
+  entries.sort((a, b) => Buffer.compare(Buffer.from(a.rel), Buffer.from(b.rel)));
+  return crypto.createHash('sha256').update(`graded-tree-v1\0${entries.map((e) => e.line).join('')}`).digest('hex');
+}
+
+// graded-hash [ref] [--raw]: the two lines a record carries (scored: and scored-tree:), or only the hash with --raw.
+function gradedHashCli(argv) {
+  try {
+    const raw = argv.includes('--raw');
+    const rest = argv.filter((a) => a !== '--raw');
+    if (rest.length > 1) throw new Error('usage: node scripts/recall.mjs graded-hash [ref] [--raw]');
+    const ref = rest[0] ?? 'HEAD';
+    const hash = gradedTreeHash(ref);
+    if (raw) { console.log(hash); return 0; }
+    const commit = spawnSync('git', ['--no-replace-objects', 'rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], { encoding: 'utf8' });
+    if (commit.status !== 0 || !/^[0-9a-f]{40}$/.test(commit.stdout.trim())) throw new Error(`graded tree: git cannot resolve ${JSON.stringify(ref.slice(0, 40))} to a commit`);
+    console.log(`scored: ${commit.stdout.trim()}\nscored-tree: ${hash}`);
+    return 0;
+  } catch (e) {
+    console.error(String((e && e.message) || e));
+    return 1;
+  }
+}
+
+// The latch that turns the scored tree off and judges "scored:" under K116 alone: a file named by KIT_RECALL_ROLLBACK_FILE
+// (present at all, a link included), or recall.disableScoredTree: true in the BASE branch's kit.config.json, never the head's
+// own copy. A latch that cannot be read leaves the tree on and says so.
+function rollbackLatch(baseConfigText, env = process.env) {
+  const file = env.KIT_RECALL_ROLLBACK_FILE;
+  if (typeof file === 'string' && file !== '') {
+    try { fs.lstatSync(file); return { on: true }; } catch (e) {
+      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return { on: false, fault: `the rollback file cannot be read (${e.code}): the scored tree stays on` };
+    }
+  }
+  try { if (JSON.parse(baseConfigText)?.recall?.disableScoredTree === true) return { on: true }; } catch { /* no latch in the config */ }
+  return { on: false };
 }
 
 function gate([base, head]) {
@@ -554,6 +632,30 @@ function gate([base, head]) {
   // branch scored other text, so every graded file the PR changes counts.
   const recordAdded = record.filter((l) => l.startsWith('+') && !l.startsWith('+++')).map((l) => l.slice(1).trim());
   const scored = recordAdded.map((l) => l.match(SCORED_LINE)).filter(Boolean).pop()?.[1] ?? null;
+  // C1: the scored tree lines of this entry (after its gate line), judged unless the rollback latch is on.
+  const lastGate = recordAdded.map((l) => /^gate:/.test(l)).lastIndexOf(true);
+  const treeLines = recordAdded.slice(lastGate + 1).filter((l) => l.startsWith('scored-tree:'));
+  const latch = rollbackLatch(onBase('kit.config.json'));
+  const treeFaults = [];
+  let scoredTree = null;
+  if (!latch.on) {
+    if (latch.fault) treeFaults.push(latch.fault);
+    const values = [];
+    for (const l of treeLines) {
+      const m = l.match(SCORED_TREE_LINE);
+      if (m) values.push(m[1]); else treeFaults.push(`a scored-tree line is not "scored-tree: <64 hex>": ${l.slice(0, 60)}`);
+    }
+    if (new Set(values).size > 1) treeFaults.push('the record holds two different scored-tree lines: keep one');
+    else if (values.length) scoredTree = values[0];
+  }
+  if (scoredTree !== null) {
+    try {
+      if (gradedTreeHash(head) !== scoredTree) treeFaults.push('rule text changed after the scored tree: the graded files at the head differ from the tree the run measured');
+      // A scored commit the branch still holds must name the same tree; one a rewrite removed cannot, and the tree stands in for it.
+      const held = scored && spawnSync('git', ['--no-replace-objects', 'rev-parse', '--verify', '--quiet', '--end-of-options', `${scored}^{commit}`], opts).status === 0;
+      if (held && gradedTreeHash(scored) !== scoredTree) treeFaults.push(`scored commit ${scored.slice(0, 7)} does not match the scored tree`);
+    } catch (e) { treeFaults.push(`the graded tree cannot be read: ${String((e && e.message) || e).slice(0, 120)}`); }
+  }
   const prChanged = names(`${base}...${head}`);
   const onBranch = scored && spawnSync('git', ['merge-base', '--is-ancestor', scored, head], opts).status === 0;
   const after = !scored ? [] : onBranch
@@ -592,8 +694,10 @@ function gate([base, head]) {
     // The count is declared in the keys' own Pass line, so a new set must show that many rows, numbered from 1.
     rowsOk: (() => { const q = questions(now(QUESTIONS_REL), keys); return q.length === questionCount(now(QUESTIONS_REL), keys) && q.every((x, i) => x.n === i + 1); })(),
     behaviour,
-    scored,
-    after,
+    // With a scored tree the tree judges the graded files, so the commit check stands down (it still names the commit).
+    scored: scoredTree !== null ? (scored ?? scoredTree) : scored,
+    after: scoredTree !== null ? [] : after,
+    treeFaults,
     // Each side of a rename counts, and a name stays plain: a rule file moved away is rule text changed.
     changed: names(`${base}...${head}`),
     added: record.filter((l) => l.startsWith('+') && !l.startsWith('+++')).map((l) => l.slice(1)),
@@ -716,5 +820,5 @@ async function main(argv) {
 const realOf = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.meta.url))) {
   const args = process.argv.slice(2);
-  if (args[0] === 'gate') gate(args.slice(1)); else await main(args);
+  if (args[0] === 'gate') gate(args.slice(1)); else if (args[0] === 'graded-hash') process.exitCode = gradedHashCli(args.slice(1)); else await main(args);
 }

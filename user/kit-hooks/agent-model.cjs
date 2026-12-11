@@ -988,6 +988,40 @@ function modelVerdict(tool, call, type, prompt, want) {
 	return { whys, text };
 }
 
+// K549: a create_threads call names each thread's model in threads[i].target.model and its effort in target.options, so each thread
+// is judged as a call of its own. The thread's own fields win over the call's, except that the model-bearing objects (target,
+// modelSelection, options) are merged, so a model at the top and another in a thread are two slots that conflict. A threads
+// value that is no list, or an element that is no object, fails closed.
+const isThreadsCall = (tool, call) => /(?:^|_)create_threads$/.test(String(tool)) || Object.hasOwn(call, 'threads');
+function threadsVerdict(tool, call) {
+	const whys = [];
+	let text = null;
+	const flag = (why, say) => { whys.push(asciiCap(why, 200)); text = text || say || why; };
+	if (!Array.isArray(call.threads)) { flag('malformed threads', 'malformed threads: threads is one list of thread objects'); return { whys, text }; }
+	const base = { ...call };
+	delete base.threads;
+	call.threads.forEach((thread, i) => {
+		const n = i + 1;
+		if (!asObj(thread)) { flag(`malformed thread ${n}`, `malformed thread ${n}: a thread is one object`); return; }
+		const merged = { ...base, ...thread };
+		for (const key of ['target', 'modelSelection', 'options']) {
+			const own = asObj(thread[key]);
+			const top = asObj(base[key]);
+			if (own || top) merged[key] = { ...(top || {}), ...(own || {}) };
+			const ownOptions = own && asObj(own.options);
+			const topOptions = top && asObj(top.options);
+			if (key !== 'options' && (ownOptions || topOptions)) merged[key].options = { ...(topOptions || {}), ...(ownOptions || {}) };
+		}
+		const f = fieldsOf(tool, merged);
+		const own = thread.prompt ?? thread.Prompt ?? thread.task ?? thread.brief ?? thread.message;
+		const prompt = own == null ? f.prompt : String(own);
+		const verdict = modelVerdict(tool, merged, f.type, prompt, roleModel(f.type));
+		for (const why of verdict.whys) whys.push(asciiCap(`thread ${n}: ${why}`, 200));
+		if (verdict.text) text = text || `thread ${n}: ${verdict.text}`;
+	});
+	return { whys, text };
+}
+
 // The swarm action of a call, read one way for the depth rule and for swarmCheck so the two never disagree.
 const swarmActionOf = (call) => String(call._kitSwarmAction || call.action || '').trim().toLowerCase();
 
@@ -1105,7 +1139,9 @@ function spendGate(cwd, input, count) {
 		const common = commonDir(cwd);
 		if (common === null) return null;
 		const head = gitLine(cwd, ['HEAD']) || 'unknown';
-		const r = kitTool('event-log.mjs').recordSpawn(common, { head, usd: 0, source: 'sub', _kitSwarmCount: count, run: String(input.session_id || '') || undefined });
+		// Only the lead's spawn sets the run: a child carries its own session id, and a new run would wipe the spawn count and dollars.
+		const lead = !input.agent_id && !input.agentId && !Object.hasOwn(input, 'agent_id') && !Object.hasOwn(input, 'agentId') && depthOf(input) === 0;
+		const r = kitTool('event-log.mjs').recordSpawn(common, { head, usd: 0, source: 'sub', _kitSwarmCount: count, run: lead ? String(input.session_id || '') || undefined : undefined });
 		return r && r.ok === false ? deny(`spawn limit: ${r.reason}; the owner's yes lifts it`) : null;
 	} catch (err) {
 		openRow(cwd, `the spend breaker could not run: ${String((err && err.message) || err)}`);
@@ -1286,6 +1322,11 @@ function check(input) {
 		const verdict = modelVerdict(tool, call, type, prompt, want);
 		whys.push(...verdict.whys);
 		if (verdict.text && hold.mode === 'enforce') refuse = refuse || modelDeny(verdict.text);
+		if (isThreadsCall(tool, call)) {
+			const threads = threadsVerdict(tool, call);
+			whys.push(...threads.whys);
+			if (threads.text && hold.mode === 'enforce') refuse = refuse || modelDeny(threads.text);
+		}
 		for (const why of whys) logRow(cwd, { type, model, want: want === undefined ? null : want, why }, hold);
 		// The list gate: a tester, writer or builder spawn waits for kit-unit-files.txt in the worktree its brief names. Isolated
 		// spawns pass (their worktree does not exist until the spawn); a worktree git cannot read passes and is logged.
