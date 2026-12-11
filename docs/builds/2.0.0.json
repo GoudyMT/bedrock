@@ -1,0 +1,299 @@
+{
+  "version": "2.0.0",
+  "date": "2026-12-10",
+  "level": "major",
+  "area": "Bedrock cutover and guards",
+  "title": "feat: cut over to Bedrock v2.0.0",
+  "headline": "Cuts over to Bedrock v2.0.0 with passkey approval, worker caps, and Dashboard v0.1.",
+  "alignment": "v2.0.0 lands the Bedrock cutover, passkey owner approval, worker role caps, recall tree hash, and Dashboard v0.1 atop v1.58.0.",
+  "valueCard": true,
+  "foldDetails": true,
+  "mustCoverIds": ["K544", "K545", "K549", "K550", "K553"],
+  "items": [
+    {
+      "id": "bedrock-cutover",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds Phase 0 dual-accept for Bedrock slugs and titles, zero-dep WebAuthn passkey approval (`kit-approve.cjs`), retires `kit-start.sh`, fixes K544/K545 and LF guard hashing, and updates `README.md` and `coherence-audit.mjs`.",
+      "evidence": "user/kit-tools/kit-approve.cjs, project/.githooks/pre-push, project/.claude/release-check.mjs, project/.claude/report-scrub.mjs, user/kit-tools/kit-launch.cjs, scripts/kit.mjs, project/.claude/owner-yes.cjs, user/skills/pre-pr-sweep/approve.mjs, README.md, scripts/coherence-audit.mjs",
+      "where": "Bedrock cutover, passkey approval, and docs",
+      "before": "Releases accepted one slug and title, owner approval needed a session transcript, `kit-start.sh` remained alongside `kit-start.cjs`, and `README.md` drifted",
+      "after": "Guards accept both slugs and titles, passkey taps work across lanes with signed state verification, `kit-start.cjs` launches alone, and `README.md` matches code",
+      "tests": [
+        "tests/release-check.test.mjs::H5 release-check accepts the title Methodology Kit v<ver> or Bedrock v<ver>, with the same brand as the notes heading, and no other",
+        "tests/release-check.test.mjs::K544 a workbench result that ends a sentence with the tag counts, and a tag that is only a prefix of another does not",
+        "tests/kit-approve.test.mjs::R3: an installed copy exports no testing seam, and its hook call takes a real tap from its own folder whatever a caller passes",
+        "tests/coherence-audit.test.mjs::U4 approve.mjs --owner-yes refuses a passkey tap from before the ask and spends each tap once"
+      ]
+    },
+    {
+      "id": "guards-and-recall",
+      "kind": "added",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": false,
+      "text": "Adds worker role caps and a $35/run spend breaker, closes K549 (`create_threads`), K550 (`c3-test-skip-rollback.json` protection), and K553 (Python skip aliases), and adds dual `scored:`/`scored-tree:` recall hashing.",
+      "evidence": "user/kit-hooks/call-cap.cjs, user/kit-hooks/agent-model.cjs, user/kit-hooks/why-rule.cjs, user/kit-tools/agy-adapter.cjs, user/kit-tools/plugin-launch.cjs, user/kit-tools/event-log.mjs, project/.claude/agents/Explore.md, scripts/recall.mjs",
+      "where": "Worker caps, write guards, and recall gate",
+      "before": "Child workers lacked per-role spend caps, `create_threads` skipped per-thread checks, rollback files were writable, and recall tracked only commit SHAs",
+      "after": "Role caps and a $35/run breaker bound child workers, K549/K550/K553 fail closed, and recall verifies graded-tree hashes with a rollback latch",
+      "tests": [
+        "tests/call-cap-reserve.test.mjs::R2-F4 call-cap reads agentId like agent_id: the reviewer meter finds its own transcript, and a crash on its call is held, not let through",
+        "tests/model-table.test.mjs::R2-F6 and R2-F8 agent-model: a top-level vs per-thread conflict is refused, create_threads counts every thread, and undefined id keys are a lead",
+        "tests/why-at-write.test.mjs::R2-F2: under enforce a command naming c3-test-skip-rollback or writing a built target in the git folder is held with no gate lock",
+        "tests/kit-recall.test.mjs::R2-F7 recall gate: the scored tree is read after the active gate line, never after a re-added old one"
+      ]
+    },
+    {
+      "id": "dashboard",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": false,
+      "text": "Unlocks Build Dashboard v0.1 behind its pinned `LOCK-WRITEUP.md` spec with `kit-source.json`, safe non-shell browser auto-open once per run, 30m post-closeout idle exit, and `loop.mjs` kickoff wiring.",
+      "evidence": "docs/plans/build-dashboard/LOCK-WRITEUP.md, kit.config.json, user/kit-tools/board.mjs, project/.claude/loop.mjs",
+      "where": "Build Dashboard v0.1",
+      "before": "The Build Dashboard stayed locked behind an unapproved visual spec and had no auto-open or idle exit",
+      "after": "Dashboard v0.1 starts on build kickoff, opens once per run in interactive terminals, and exits after closeout idle",
+      "tests": [
+        "tests/board.test.mjs::EVT-0192 Opt V1 visualSpecSha256 pin plus R3-F5 CSP sha256 script hash and R3-F7 static 500 body",
+        "tests/board.test.mjs::the browser opens only for a run that has not opened it, never under CI, a test run or no terminal, and the server idles out after closeout",
+        "tests/loop.test.mjs::a build kickoff starts the dashboard with ensure --auto and is never wired to PreToolUse"
+      ]
+    }
+  ],
+  "visuals": {
+    "fold": false,
+    "itemIds": ["dashboard"],
+    "body": "Build Dashboard v0.1 unlocked behind its pinned visual spec.\n\n![Screenshot: dashboard: Build Dashboard v0.1](https://github.com/GoudyMT/working-methodology/raw/4173ed55056500b65a4be7e5e71aab5eb18469ec/docs/visuals/v200-build-dashboard.png)"
+  },
+  "decisions": [
+    {
+      "decision": "Ship Phase 1 dual-accept before renaming the GitHub repo or tagging v2.0.0",
+      "why": "Preserves one-step git revert and origin/main BASE_COMPAT while migrating to Bedrock."
+    },
+    {
+      "decision": "Add WebAuthn passkey approval alongside the existing transcript check",
+      "why": "Unblocks other host lanes while keeping legacy fallback alive during the shadow soak."
+    },
+    {
+      "decision": "Emit both `scored:` and `scored-tree:` lines in recall records",
+      "why": "Preserves v1.58.0 base recall gate compatibility while surviving rebase/amend rewrites."
+    }
+  ],
+  "verification": [
+    "Targeted unit, retest, and sweep-fix suites pass with 0 failures.",
+    "`verify --quick` (24 twins), `word-check`, `coherence-audit` (14/14), and `test-integrity` pass.",
+    "Session-start load stays at 32,186 bytes (cap 80,000); `kit.mjs build` has 0 drift."
+  ],
+  "upgrading": "Run `install user` first, then `install project` in each project to pick up Bedrock v2.0.0, `kit-approve.cjs`, Dashboard v0.1, and `kit-start.sh` retirement.",
+  "limits": "Worker role caps (`shadow-113-c5-subagent-caps`), passkey approval (`shadow-101-m7-approve`), and Bedrock cutover (`shadow-108-bedrock-cutover`) soak before v2.1 finalization.",
+  "tests": {
+    "before": 3225,
+    "after": 3310,
+    "flips": "targeted suites pass locally; CI runs the full 178-suite matrix"
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive, public-text)",
+    "commit": "b73835b6c976abf58085594d0f5a2eae951c86ea",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Zero secret shapes, no host paths, and `README.md` privacy wording aligned with `kit.config.json`."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; `kit-approve.cjs` uses Node built-ins and verifies closure hashes."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII prose across `NOTICE`, `LOCK-WRITEUP.md`, `README.md`, skills, and build records."
+      },
+      {
+        "name": "Code security",
+        "result": "14 high security fixes closed passkey state verification, single-hold lift hardening, `CLAUDE_CONFIG_DIR` forgery, outward-hold guard bypass, rollback protection, and worker cap normalization."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "85 new tests added across security, guard, dashboard, and recall suites; `test-integrity` and `round-zero` pass."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 14,
+      "medium": 2,
+      "low": 0
+    },
+    "fixes": [
+      {
+        "id": "fix-SF-1",
+        "finding": "SF-1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Gate `kit-approve.cjs` `testing` export behind source-repo check so installed copies never expose test seams (R1-F1)",
+        "commit": "2530ffdf",
+        "test": "tests/kit-approve.test.mjs::R3: an installed copy exports no testing seam, and its hook call takes a real tap from its own folder whatever a caller passes"
+      },
+      {
+        "id": "fix-SF-2",
+        "finding": "SF-2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Store signed WebAuthn assertion in `kit-approve.cjs` state and re-verify in `approvalOf` so forged records fail (R1-F2)",
+        "commit": "2530ffdf",
+        "test": "tests/kit-approve.test.mjs::a forged approval in the state file, unsigned or carrying another challenge's signature, is no yes"
+      },
+      {
+        "id": "fix-SF-3",
+        "finding": "SF-3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Compute repo-relative path for `allowLoop` and reject aliased `require`/`createRequire` and gitignored files (R7-F1, R1-F3)",
+        "commit": "2530ffdf",
+        "test": "tests/kit-approve.test.mjs::request approves node .claude/loop.mjs with its named helpers hashed, and a change to a helper ends the yes"
+      },
+      {
+        "id": "fix-SF-4",
+        "finding": "SF-4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Verify `kit-approve.cjs` from owner home in `plugin-launch.cjs` instead of read-only plugin root (R7-F2)",
+        "commit": "2530ffdf",
+        "test": "tests/agy-adapter.test.mjs::U2 plugin-launch SubagentStop flushes spend and liftOwnerHold bridges M7 for the lead only"
+      },
+      {
+        "id": "fix-SF-5",
+        "finding": "SF-5",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Refuse untrusted `CLAUDE_CONFIG_DIR` in unfilled `owner-yes.cjs` twins unless resolved to owner home (R3-F1)",
+        "commit": "2530ffdf",
+        "test": "tests/coherence-audit.test.mjs::U4 approve.mjs --owner-yes refuses a passkey tap from before the ask and spends each tap once"
+      },
+      {
+        "id": "fix-SF-6",
+        "finding": "SF-6",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Route `loop.mjs` passkey checks through `passkeyApproval` with `since` enforcement and `m7:<challenge>` tap keys (R3-F2, R7-F3)",
+        "commit": "2530ffdf",
+        "test": "tests/loop.test.mjs::an owner step is also cleared by a hash-verified passkey approval tool, and real kit-approve allows .claude/loop.mjs only"
+      },
+      {
+        "id": "fix-SF-7",
+        "finding": "SF-7",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Accept worktree and installed `board.mjs` paths sharing `gitCommonDir`, normalize CRLF spec hashes, and fix `loop.mjs` fallback (R7-F4, R3-F3)",
+        "commit": "2530ffdf",
+        "test": "tests/board.test.mjs::EVT-0192 Opt V1 visualSpecSha256 pin plus R3-F5 CSP sha256 script hash and R3-F7 static 500 body"
+      },
+      {
+        "id": "fix-SF-8",
+        "finding": "SF-8",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Pin `approve.mjs` `since` refusal, single-use `tapUsed` replay, and `kit-approve.cjs` child-process checks (R4-F1, R5-F1)",
+        "commit": "a609e611",
+        "test": "tests/coherence-audit.test.mjs::U4 approve.mjs --owner-yes refuses a passkey tap from before the ask and spends each tap once"
+      },
+      {
+        "id": "fix-SF-9",
+        "finding": "SF-9",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Always run guards under `outwardHold` in `agy-adapter.cjs` so one-time grants only lift a lone outward hold (R2-F1)",
+        "commit": "2530ffdf",
+        "test": "tests/agy-adapter.test.mjs::R2-F1 an outward hold still runs the guards, so a grant never lifts a call a second check holds"
+      },
+      {
+        "id": "fix-SF-10",
+        "finding": "SF-10",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Block `c3-test-skip-rollback.json` in `agy-adapter.cjs` lock targets and `why-rule.cjs` `judgeShell` under enforce (R2-F2)",
+        "commit": "2530ffdf",
+        "test": "tests/why-at-write.test.mjs::R2-F2: under enforce a command naming c3-test-skip-rollback or writing a built target in the git folder is held with no gate lock"
+      },
+      {
+        "id": "fix-SF-11",
+        "finding": "SF-11",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Catch aliased `SkipTest` raises, Unicode alias boundaries, continued imports, and defining modules in `why-rule.cjs` (R2-F3)",
+        "commit": "2530ffdf",
+        "test": "tests/why-at-write.test.mjs::R2-F3: aliased SkipTest, Unicode plain aliases, continued imports and the defining modules are read as skips"
+      },
+      {
+        "id": "fix-SF-12",
+        "finding": "SF-12",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Normalize `agent_id || agentId` across `call-cap.cjs` and fail closed via `isSubagentInput` in `safeCheck` (R2-F4)",
+        "commit": "2530ffdf",
+        "test": "tests/call-cap-reserve.test.mjs::R2-F4 call-cap reads agentId like agent_id: the reviewer meter finds its own transcript, and a crash on its call is held, not let through"
+      },
+      {
+        "id": "fix-SF-13",
+        "finding": "SF-13",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Sniff up to 64 KB in `call-cap.cjs` `flushSpend` for `PLANNER_RESPONSE` rows while skipping lead UUID files (R2-F5)",
+        "commit": "2530ffdf",
+        "test": "tests/call-cap-reserve.test.mjs::R2-F5 flushSpend finds a PLANNER_RESPONSE row past a long first line, and still never reads a Claude lead UUID transcript"
+      },
+      {
+        "id": "fix-SF-14",
+        "finding": "SF-14",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "Omit undefined id keys for leads in `agy-adapter.cjs`, detect `create_threads` conflicts, and count per-thread spawns (R2-F6, R2-F8)",
+        "commit": "2530ffdf",
+        "test": "tests/model-table.test.mjs::R2-F6 and R2-F8 agent-model: a top-level vs per-thread conflict is refused, create_threads counts every thread, and undefined id keys are a lead"
+      },
+      {
+        "id": "fix-SF-15",
+        "finding": "SF-15",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "Slice `scored-tree:` after the active gate line in `scripts/recall.mjs` using the `removedGate` filter (R2-F7)",
+        "commit": "2530ffdf",
+        "test": "tests/kit-recall.test.mjs::R2-F7 recall gate: the scored tree is read after the active gate line, never after a re-added old one"
+      },
+      {
+        "id": "fix-SF-16",
+        "finding": "SF-16",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Require a lone main-session test-scope hold in `plugin-launch.cjs` and `kit-launch.cjs` passkey lifts and check `hasLink(record)` in `agy-adapter.cjs`",
+        "commit": "b73835b6",
+        "test": "tests/kit-approve.test.mjs::plugin-launch liftOwnerHold lifts only a lone main-session test-scope hold, never merged denies or subagents"
+      }
+    ],
+    "deferred": [
+      "R2-F2-guard-cjs: add `c3-test-skip-rollback.json` to `guard.cjs` `CONTRACT_SENSITIVE_RE` in v2.1 (outside B6B lock)."
+    ]
+  }
+}
