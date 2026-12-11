@@ -321,12 +321,14 @@ test('U4 dead-surface-audit has no PRE_V21_LEGACY or DEAD_SINCE_LEGACY exemption
 	assert.equal(mod.PRE_V21_LEGACY, undefined);
 	assert.equal(mod.DEAD_SINCE_LEGACY, undefined);
 	for (const name of [RETIRED[1], RETIRED[2]]) assert.ok(!fs.existsSync(path.join(KIT, 'project', '.claude', name)), `${name} is still in the kit`);
-	const nameOf = (...p) => p.join('');
 	await caught('dead-surface-audit', { [`project/.claude/${RETIRED[1]}`]: () => 'module.exports = {};\n' });
 	await caught('dead-surface-audit', { [`project/.claude/${RETIRED[2]}`]: () => 'module.exports = {};\n' });
-	await caught('dead-surface-audit', { 'scripts/kit.mjs': (t) => `${t}\nexport function ${nameOf('runs', 'Project', 'Guard')}() { return 1; }\n` });
-	await caught('dead-surface-audit', { 'user/kit-hooks/test-scope.cjs': (t) => `${t}\nmodule.exports.${nameOf('node', 'Script', 'At')} = () => 1;\n` });
-	await caught('dead-surface-audit', { 'user/kit-hooks/call-cap.cjs': (t) => `${t}\nmodule.exports.${nameOf('lead', 'Tokens', 'In')} = () => 1;\n` });
+	// The three names the lists once let through are spelled out by other tests (their absence checks), so a laid export of
+	// one would count as used; the audit's own source is what must carry no exemption for them.
+	const source = fs.readFileSync(AUDIT, 'utf8');
+	assert.doesNotMatch(source, /PRE_V21_LEGACY|DEAD_SINCE_LEGACY/, 'Check 13 names no exemption list');
+	assert.doesNotMatch(source, /runsProjectGuard|nodeScriptAt|leadTokensIn/, 'Check 13 names none of the helpers the lists let through');
+	assert.doesNotMatch(source, /PRE_V21|SINCE_LEGACY|\.includes\(file\)/, 'Check 13 skips no file by name');
 });
 
 // why: guards rule:kit-standards - the brand, the mirrors and the fixed placeholder wording must move together in every copy
