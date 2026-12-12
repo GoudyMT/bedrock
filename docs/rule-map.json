@@ -101,7 +101,12 @@
   "code-standards": {
    "guards": [],
    "scripts": [],
-   "tests": [],
+   "tests": [
+    "tests/call-cap-reserve.test.mjs",
+    "tests/flow-lock.test.mjs",
+    "tests/gate-plan.test.mjs",
+    "tests/pre-grade.test.mjs"
+   ],
    "workflows": []
   },
   "size-budgets": {
@@ -110,6 +115,7 @@
     "project/.claude/size-band.mjs"
    ],
    "tests": [
+    "tests/board-ledger.test.mjs",
     "tests/kit-helpers.mjs",
     "tests/kit-install.test.mjs",
     "tests/kit-rules.test.mjs",
@@ -132,7 +138,8 @@
    "guards": [],
    "scripts": [],
    "tests": [
-    "tests/kit-install.test.mjs"
+    "tests/kit-install.test.mjs",
+    "tests/loop.test.mjs"
    ],
    "workflows": []
   },
@@ -219,6 +226,8 @@
     "project/.claude/project-map.mjs"
    ],
    "tests": [
+    "tests/board-ledger.test.mjs",
+    "tests/board.test.mjs",
     "tests/kit-install.test.mjs"
    ],
    "workflows": []
@@ -276,7 +285,9 @@
   "pre-commit": {
    "guards": [],
    "scripts": [],
-   "tests": [],
+   "tests": [
+    "tests/git-hooks.test.mjs"
+   ],
    "workflows": []
   },
   "commit-message-format": {
@@ -329,10 +340,12 @@
    "tests": [
     "tests/build-record.test.mjs",
     "tests/guards-hold.test.mjs",
+    "tests/kit-hooks.test.mjs",
     "tests/kit-recall.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/kit-sweep-outcome.test.mjs",
     "tests/lean-fit-holds.test.mjs",
+    "tests/release-check.test.mjs",
     "tests/visuals.test.mjs"
    ],
    "workflows": []
@@ -726,12 +739,10 @@
   }
  },
  "prose": [
-  "code-standards",
   "session-workflow",
   "fix-round-limit",
   "dual-horizon",
   "re-plan-on-failure",
-  "pre-commit",
   "correction-loop",
   "features-first",
   "mid-design-red-team"
