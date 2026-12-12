@@ -706,7 +706,7 @@ test('the attribution check refuses every disguise in the corpus and passes pros
 
 // K143 (build 18, checking CodeQL's sanitizing alerts on these audits): the alerts' nested markers were caught, but a
 // comment inside a word, which the page hides (Re<!---->quested by), passed the PR check and the release notes audit.
-// why: catches a Requested by line split by an HTML comment passing the PR and release attribution checks
+// why: guards rule:post-merge-check - a comment inside a word cannot hide a Requested by line under either brand
 test('a comment inside a word cannot hide a Requested by line from the PR or release notes check', async () => {
   // The build 18 sweep: a comment over a line break, an empty link inside the word, and the marker split by a comment.
   const bodies = ['Text\n\nRe<!---->quested by Pat\n', 'Text\n\nRequ<!-- x -->ested by **Pat**\n', 'Text\n\nRe<!-<!---->->quested by Pat\n',
@@ -718,7 +718,10 @@ test('a comment inside a word cannot hide a Requested by line from the PR or rel
   }
   const dir = makeTemp('k143-');
   // H5: the notes heading carries either release brand, and the hidden line is caught under both.
+  const br = await import('../scripts/build-record.mjs');
+  assert.equal(typeof br.releaseTitleAccepted, 'function', 'releaseTitleAccepted exported');
   for (const brand of ['Methodology Kit', 'Bedrock']) {
+    assert.equal(br.releaseTitleAccepted(`${brand} v1.2.0`, '1.2.0'), true, `${brand} title accepted`);
     const clean = path.join(dir, 'clean.md');
     fs.writeFileSync(clean, `# ${brand} v1.2.0\n\n## What changed\n\n- Plain change.\n`);
     const ok = spawnSync(process.execPath, [path.resolve('user/skills/release-notes/audit.mjs'), clean, '1.2.0'], { encoding: 'utf8', cwd: dir });

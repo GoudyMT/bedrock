@@ -458,7 +458,7 @@ test('C5 isSubagentInput and flushSpend: the agent_id test, the tx key, no lead 
 	assert.equal(noCwd.skipped, 'no-cwd', 'a flush with no cwd never guesses a git folder');
 });
 
-// why: catches the dead leadTokensIn left in call-cap.cjs (it was exported nowhere and called nowhere)
+// why: guards rule:code-standards - call-cap.cjs no longer holds the dead leadTokensIn
 test('C5 call-cap.cjs no longer holds the dead leadTokensIn', () => {
 	const text = fs.readFileSync('user/kit-hooks/call-cap.cjs', 'utf8');
 	assert.doesNotMatch(text, /leadTokensIn/);

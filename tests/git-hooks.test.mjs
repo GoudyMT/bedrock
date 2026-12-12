@@ -1430,7 +1430,7 @@ test('R2-Note2 project pre-push runsCopy ignores block scalars of other keys, st
 	held(`${head}    if: |\n      false\n    steps:\n      - run: node .claude/test-integrity.mjs "$BASE_SHA"\n`, 'a job with a multiline if: | false');
 });
 
-// why: catches H1 (Bedrock cutover, phase 0): the push hook accepts the kit-policy pin under either kit slug, only exact, only 40-hex
+// why: guards rule:pre-commit - pre-push accepts exact GoudyMT/bedrock kit-policy pin beside the old slug and holds every other slug and ref
 test('H1 pre-push accepts the exact GoudyMT/bedrock kit-policy pin beside the old slug and holds every other slug and ref', async () => {
 	const { g, commitAll } = await import('./kit-helpers.mjs');
 	const bash = process.platform === 'win32' ? (() => {

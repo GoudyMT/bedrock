@@ -322,7 +322,7 @@ test('build-record notes prints the draft, and the upgrading and limits lines ar
 });
 
 // H5: a published release carries either brand in its title until the title flips; the record still writes the old brand.
-// why: catches a release title check that accepts only one brand, or any name with a stray brand, version or case
+// why: guards rule:post-merge-check - release title is accepted under either brand and under no other name (H5)
 test('the release title is accepted under either brand and under no other name (H5)', async () => {
 	const br = await import('../scripts/build-record.mjs');
 	assert.equal(typeof br.releaseTitleAccepted, 'function', 'releaseTitleAccepted exported');

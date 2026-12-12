@@ -528,7 +528,7 @@ test('R2-F7 fail-closed: a deleted rules/ or a size baseline deleted from the tr
 	assert.equal(verdict(fixture()), '', 'control: a full tree with no baseline anywhere is clean');
 });
 
-// why: catches the dead slash helper left in pre-grade-check.mjs, or the pinned allowlist changing while it is removed (Build 6B U2 dead-surface delete)
+// why: guards rule:code-standards - pre-grade-check.mjs holds no dead slash helper and keeps its empty pinned allowlist
 test('pre-grade-check.mjs holds no dead slash helper and keeps its empty pinned allowlist', () => {
 	const src = fs.readFileSync(abs('scripts/pre-grade-check.mjs'), 'utf8');
 	assert.doesNotMatch(src, /const slash = /, 'the slash helper is called nowhere');

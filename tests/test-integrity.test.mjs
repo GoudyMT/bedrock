@@ -79,7 +79,7 @@ function pushRun(hook, dir, bare, input) {
 	return spawnSync('sh', [hook, 'origin', bare], { cwd: dir, env: isolatedEnv(NO_MARKERS), input, encoding: 'utf8' });
 }
 
-// why: catches a feature-branch push that changes, deletes or retests a test still asking for the owner's yes under kit hook or CI-integrity project hook, or relaxing when main lacks CI integrity (K367 S1, K439)
+// why: guards rule:test-integrity - a feature-branch push that edits, deletes or retests a test passes both pre-push hooks with no ask
 test('a feature-branch push that edits, deletes or retests a test passes both pre-push hooks with no ask', () => {
 	const featCommits = (dir, red) => {
 		git(dir, ['checkout', '-q', '-b', 'feat/x', red]);

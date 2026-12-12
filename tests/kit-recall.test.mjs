@@ -2089,7 +2089,7 @@ test('recall C1: the gate keeps its exports, its control cap and a comment on th
   assert.doesNotMatch(text, /[^\x00-\x7f]/, 'recall.mjs stays ASCII');
 });
 
-// why: catches the gate judging the scored tree after a re-added old gate line (a base record with no newline at its end shows its last gate line removed and added back) instead of the PR's own gate line, so the PR's scored-tree line is never read and a rule edit after the run passes (sweep R2-F7)
+// why: guards rule:instruments-and-evals - recall gate reads scored-tree after the active gate line, never after a re-added old one
 test('R2-F7 recall gate: the scored tree is read after the active gate line, never after a re-added old one', async () => {
 	const SCORES_REL = 'docs/evals/results/recall-scores.md';
 	const treeOracle = async (dir, ref) => {

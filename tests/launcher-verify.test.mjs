@@ -1303,7 +1303,7 @@ test('C verify reads CRLF and LF guard text as one, keeps git hooks and lone-CR 
 	assert.deepEqual(L.verify(dir, { ...full, host: ['.claude/guard.cjs'], accepted: { '.claude/guard.cjs': [sha('host version\r\n')] } }, [], shims).changed, []);
 });
 
-// why: catches H (kit-start.sh retirement, NG #100h): one launcher; the shell start script and every name for it are gone from the launch path
+// why: guards rule:security-standards - kit-start.sh is retired and neither the launcher nor kit-start.cjs names it
 test('H kit-start.sh is gone, and neither the launcher nor kit-start.cjs names it', () => {
 	assert.equal(fs.existsSync(path.resolve('user/kit-tools/kit-start.sh')), false, 'the shell start script is deleted');
 	for (const f of ['user/kit-tools/kit-launch.cjs', 'user/kit-tools/kit-start.cjs', 'scripts/kit.mjs', 'scripts/build-record.mjs']) {
