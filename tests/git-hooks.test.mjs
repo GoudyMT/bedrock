@@ -1466,7 +1466,7 @@ test('H1 pre-push accepts the exact GoudyMT/bedrock kit-policy pin beside the ol
 		fs.appendFileSync(path.join(repo, 'tests', 'a.test.mjs'), '// edited\n');
 		commitAll(repo, 'test: edit an existing test');
 		const after = g(repo, 'rev-parse', 'HEAD').stdout.trim();
-		const r = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: 'refs/heads/feat/x ' + after + ' refs/heads/feat/x ' + before + '\n', env });
+		const r = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: 'refs/heads/feat/x ' + after + ' refs/heads/feat/x ' + before + '\n', timeout: 60000, env });
 		return r.status !== 0 && /holds a test change/.test(r.stderr) ? 'held' : r.status === 0 ? 'passed' : 'failed: ' + r.stderr;
 	};
 	const use = (slug, ref = PIN) => wf('    uses: ' + slug + '/.github/workflows/kit-policy.yml' + AT + ref);
