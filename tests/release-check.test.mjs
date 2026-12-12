@@ -1018,7 +1018,7 @@ test('K544 a workbench result that ends a sentence with the tag counts, and a ta
 	assert.match(step(loose), /MISSING.*is not committed in/);
 });
 
-// why: guards rule:release-standards (H5: live release notes missing a # heading fail when expected notes have one)
+// why: guards rule:post-merge-check - live release notes missing a # heading fail when expected notes have one
 test('H5 release-check rejects live release notes with no # heading when expected notes have one', () => {
 	const t = setup();
 	fs.mkdirSync(path.join(t.project, 'docs', 'builds'), { recursive: true });

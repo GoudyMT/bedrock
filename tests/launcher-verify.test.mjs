@@ -1324,6 +1324,7 @@ test('M7 the launcher accepts a live tap for the same command only through a rec
 		fs.mkdirSync(path.join(home, 'kit-guard'));
 		const L = require((() => { fs.copyFileSync(SRC, path.join(home, 'kit-tools', 'kit-launch.cjs')); return path.join(home, 'kit-tools', 'kit-launch.cjs'); })());
 		const approveFile = path.join(home, 'kit-tools', 'kit-approve.cjs');
+		assert.equal(fs.existsSync(path.resolve('user/kit-tools/kit-approve.cjs')), true, 'kit-approve.cjs exists');
 		fs.copyFileSync(path.resolve('user/kit-tools/kit-approve.cjs'), approveFile);
 		assert.equal(require(approveFile).testing, undefined, 'an installed copy hands out no test seam');
 		// The source copy's seam, over this Claude folder on the real clock: the yes is asked and tapped as the owner's would be.

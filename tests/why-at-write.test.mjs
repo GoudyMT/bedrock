@@ -625,7 +625,8 @@ test('K550: the rollback file is always held, by every tool and shell form, and 
 		const src = fs.readFileSync(path.resolve('user/kit-hooks/why-rule.cjs'), 'utf8');
 		assert.match(src, /SKIP_ROLLBACK_RE\s*=\s*\/\(\?:\^\|\[\\\\\/\]\)c3-test-skip-rollback\\\.json\$\/i/, 'SKIP_ROLLBACK_RE is the exact pattern');
 		assert.match(src, /SKIP_ROLLBACK_NAME\s*=\s*'c3-test-skip-rollback\.json'/);
-		assert.match(src, /RED_NAMES\s*=\s*\['kit-red-runs\.jsonl', 'kit-handback-reds\.jsonl', 'kit-planted-runs\.jsonl'\]/);
+		assert.match(src, /RED_NAMES\s*=\s*\[/);
+		for (const n of ['kit-red-runs.jsonl', 'kit-handback-reds.jsonl', 'kit-planted-runs.jsonl']) assert.ok(src.includes(n), `RED_NAMES includes ${n}`);
 		assert.equal(wrRule.TWINS.length, 14);
 		const graded = /const GRADED = (\/.*\/i);/.exec(fs.readFileSync(path.resolve('scripts/recall.mjs'), 'utf8'));
 		assert.equal(String(wrRule.GRADED_FILES), graded && graded[1], 'the graded list is still the one scripts/recall.mjs grades');

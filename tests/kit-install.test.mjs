@@ -1762,8 +1762,7 @@ test('bypass: antigravity/claude-opus-5-5 paired with claude-opus-5-5 is rejecte
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
 });
 
-// why: U1 (v2.0.0 cutover) - the board and the plugin find the kit's checkout from kit-source.json, written by install user
-// only when the kit folder is a git checkout; a plain copy gets no file, so nothing points at a folder that is not one.
+// why: catches install user writing kit-source.json for a non-git folder or missing it for a git checkout
 test('U1 install user records the kit checkout in kit-tools/kit-source.json, only for a git checkout', () => {
   const home = makeTemp('kit-source-home-');
   install({ kit: path.resolve('.'), home, target: 'user' });
@@ -1787,8 +1786,7 @@ test('U1 install user records the kit checkout in kit-tools/kit-source.json, onl
   assert.ok(!fs.existsSync(path.join(dry, 'kit-tools', 'kit-source.json')), 'a dry run writes no kit-source.json');
 });
 
-// why: U1 (EVT-0265) - a Windows checkout with autocrlf turns the installed guard files to CRLF; install keeps them LF
-// through the repo's own attribute file (kit-local mode) or the project's .gitattributes (kit tracked), never twice.
+// why: catches Windows autocrlf turning installed guard files to CRLF by keeping .claude and .githooks LF via git attributes
 test('U1 install project keeps .claude and .githooks LF through git attributes, once, and keeps the owner lines', () => {
   const eolOf = (dir, rel) => spawnSync('git', ['-C', dir, 'check-attr', 'eol', '--', rel], { encoding: 'utf8' }).stdout.trim();
   const wire = (kitJson) => {
@@ -1832,8 +1830,7 @@ test('U1 install project keeps .claude and .githooks LF through git attributes, 
   assert.ok(!fs.existsSync(cInfo) || !/eol=lf/.test(read(cInfo)), 'no block where LF is already forced');
 });
 
-// why: U1 (H) - kit-approve.cjs rides the user-tools copy and the install record; kit-start.sh is retired, so no
-// install lands it and the dead helpers named by the cutover are gone from the source.
+// why: catches install user omitting kit-approve.cjs or landing retired kit-start.sh and dead helpers
 test('U1 install user lands kit-approve.cjs, never kit-start.sh, and the dead helpers are gone', () => {
   const home = makeTemp('kit-approve-home-');
   install({ kit: path.resolve('.'), home, target: 'user' });

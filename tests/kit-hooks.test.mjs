@@ -718,11 +718,17 @@ test('a comment inside a word cannot hide a Requested by line from the PR or rel
   }
   const dir = makeTemp('k143-');
   // H5: the notes heading carries either release brand, and the hidden line is caught under both.
-  for (const brand of ['Methodology Kit', 'Bedrock']) for (const b of bodies) {
-    const f = path.join(dir, 'notes.md');
-    fs.writeFileSync(f, `# ${brand} v1.2.0\n\n${b}`);
-    const r = spawnSync(process.execPath, [path.resolve('user/skills/release-notes/audit.mjs'), f, '1.2.0'], { encoding: 'utf8', cwd: dir });
-    assert.match(r.stdout + r.stderr, /attribution block/, `${brand} ${JSON.stringify(b)}`);
+  for (const brand of ['Methodology Kit', 'Bedrock']) {
+    const clean = path.join(dir, 'clean.md');
+    fs.writeFileSync(clean, `# ${brand} v1.2.0\n\n## What changed\n\n- Plain change.\n`);
+    const ok = spawnSync(process.execPath, [path.resolve('user/skills/release-notes/audit.mjs'), clean, '1.2.0'], { encoding: 'utf8', cwd: dir });
+    assert.equal(ok.status, 0, `${brand} clean heading passes: ${ok.stdout}${ok.stderr}`);
+    for (const b of bodies) {
+      const f = path.join(dir, 'notes.md');
+      fs.writeFileSync(f, `# ${brand} v1.2.0\n\n${b}`);
+      const r = spawnSync(process.execPath, [path.resolve('user/skills/release-notes/audit.mjs'), f, '1.2.0'], { encoding: 'utf8', cwd: dir });
+      assert.match(r.stdout + r.stderr, /attribution block/, `${brand} ${JSON.stringify(b)}`);
+    }
   }
 });
 

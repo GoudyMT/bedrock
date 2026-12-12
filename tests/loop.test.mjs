@@ -799,7 +799,7 @@ test('R1: loop fitRow caps risks array within 512 bytes while preserving structu
 	assert.deepEqual(faults, []);
 });
 
-// why: guards the dashboard start - ensure --auto runs once at build kickoff, never from a per-call hook, and a failing start never blocks the run
+// why: guards rule:loop-driver - ensure --auto runs once at build kickoff, never from a per-call hook, and a failing start never blocks the run
 test('a build kickoff starts the dashboard with ensure --auto and is never wired to PreToolUse', () => {
 	const src = fs.readFileSync(path.resolve('project/.claude/loop.mjs'), 'utf8');
 	assert.match(src, /'ensure', '--auto'/);
@@ -817,7 +817,7 @@ test('a build kickoff starts the dashboard with ensure --auto and is never wired
 	assert.equal(fs.readFileSync(marker, 'utf8').trim().split('\n').length, 1, 'not on later calls');
 });
 
-// why: guards the additive passkey approval - loop hash-checks kit-approve.cjs against kit-install.json, and real kit-approve hashes .claude/loop.mjs while keeping .claude/guard.cjs blocked
+// why: guards rule:owners-rules - loop hash-checks kit-approve.cjs against kit-install.json and real kit-approve allows .claude/loop.mjs only
 test('an owner step is also cleared by a hash-verified passkey approval tool, and real kit-approve allows .claude/loop.mjs only', async () => {
 	const { createHash } = await import('node:crypto');
 	const { createRequire } = await import('node:module');
@@ -844,6 +844,7 @@ test('an owner step is also cleared by a hash-verified passkey approval tool, an
 	assert.equal(loop(r, ['count', 'visual-check']).status, 1, 'unrecorded kit-approve.cjs is refused');
 	install(r.cfg, false, true);
 	assert.equal(loop(r, ['count', 'visual-check']).status, 1, 'a refusal is no Yes');
+	assert.equal(fs.existsSync(marker), true, 'kit-approve.cjs was asked');
 	assert.match(fs.readFileSync(marker, 'utf8'), /loop\.mjs visual-check [0-9a-f]{6}/, 'the tool was asked about this act');
 	ownerTaps(r, act);
 	assert.equal(loop(r, ['count', 'visual-check']).status, 0, 'the transcript Yes still clears it');

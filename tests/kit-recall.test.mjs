@@ -1862,6 +1862,7 @@ test('recall C1: the graded-tree predicate, the hash, its refusals and the grade
 	const SCORES_REL = 'docs/evals/results/recall-scores.md';
 	const treeOracle = async (dir, ref) => {
 	  const { BEHAVE_GRADED_TREE } = await recallTools();
+	  assert.ok(BEHAVE_GRADED_TREE instanceof RegExp, 'BEHAVE_GRADED_TREE exported');
 	  const g = spawnSync('git', ['-C', dir, 'ls-tree', '-r', '-z', '--full-tree', `${ref}^{tree}`], { encoding: 'utf8' });
 	  assert.equal(g.status, 0, g.stderr);
 	  const rows = g.stdout.split('\0').filter(Boolean).map((r) => { const [meta, rel] = r.split('\t'); const [mode, type, oid] = meta.split(' '); return { rel, text: `${mode} ${type} ${oid}\0${rel}\0` }; })
@@ -1959,6 +1960,7 @@ test('recall gate (C1): the scored tree, its refusals, the rewrite fallback and 
 	const SCORES_REL = 'docs/evals/results/recall-scores.md';
 	const treeOracle = async (dir, ref) => {
 	  const { BEHAVE_GRADED_TREE } = await recallTools();
+	  assert.ok(BEHAVE_GRADED_TREE instanceof RegExp, 'BEHAVE_GRADED_TREE exported');
 	  const g = spawnSync('git', ['-C', dir, 'ls-tree', '-r', '-z', '--full-tree', `${ref}^{tree}`], { encoding: 'utf8' });
 	  assert.equal(g.status, 0, g.stderr);
 	  const rows = g.stdout.split('\0').filter(Boolean).map((r) => { const [meta, rel] = r.split('\t'); const [mode, type, oid] = meta.split(' '); return { rel, text: `${mode} ${type} ${oid}\0${rel}\0` }; })
@@ -2092,6 +2094,7 @@ test('R2-F7 recall gate: the scored tree is read after the active gate line, nev
 	const SCORES_REL = 'docs/evals/results/recall-scores.md';
 	const treeOracle = async (dir, ref) => {
 	  const { BEHAVE_GRADED_TREE } = await recallTools();
+	  assert.ok(BEHAVE_GRADED_TREE instanceof RegExp, 'BEHAVE_GRADED_TREE exported');
 	  const out = spawnSync('git', ['-C', dir, 'ls-tree', '-r', '-z', '--full-tree', `${ref}^{tree}`], { encoding: 'utf8' });
 	  assert.equal(out.status, 0, out.stderr);
 	  const rows = out.stdout.split('\0').filter(Boolean).map((r) => { const [meta, rel] = r.split('\t'); const [mode, type, oid] = meta.split(' '); return { rel, text: `${mode} ${type} ${oid}\0${rel}\0` }; })

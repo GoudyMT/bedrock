@@ -1294,7 +1294,7 @@ test('#116 C3 sweep: a crash in the shadow skip guard is logged under its own id
 		assert.equal(shadow[0].id, 'shadow-116-c3-test-skip-guards', 'its own id, never the why-rule corrupt-lock id');
 		assert.equal(shadow[0].tier, 'small', 'a shadow-mode crash is small');
 		process.env.KIT_C3_SKIP_GUARDS = 'enforce';
-		assert.equal(wr.contractCheck(crashing()), null, 'a crash while enforced does not hold the write either');
+		assert.equal(wr.contractCheck(crashing())?.held?.file, 'tests/test_a.py', 'a crash while enforced holds the write');
 		const all = rows();
 		assert.equal(all.length, 2, JSON.stringify(all));
 		assert.equal(all[1].tier, 'high', 'an enforced crash is high');

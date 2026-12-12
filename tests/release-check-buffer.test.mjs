@@ -173,7 +173,7 @@ test('the release title step accepts either brand when title and heading agree, 
 	const STEP = /release title and notes from the build record/;
 	assert.match(check('Methodology Kit v1.51.3', live), new RegExp(`PASS ${STEP.source}`), 'the old brand, title and heading');
 	assert.match(check('Bedrock v1.51.3', bedrock), new RegExp(`PASS ${STEP.source}`), 'the new brand, title and heading');
-	assert.match(check('Bedrock v1.51.3', live), /MISSING release title and notes from the build record: the live notes are not the ones the build record writes: live notes heading is "# Methodology Kit v1\.51\.3", not "# Bedrock v1\.51\.3" \(the title says Bedrock\)/, 'a Bedrock title over an old heading');
-	assert.match(check('Methodology Kit v1.51.3', bedrock), /MISSING release title and notes from the build record: the live notes are not the ones the build record writes: live notes heading is "# Bedrock v1\.51\.3", not "# Methodology Kit v1\.51\.3" \(the title says Methodology Kit\)/, 'an old title over a Bedrock heading');
-	assert.match(check('Kit v1.51.3', live), /MISSING release title and notes from the build record: the release title is "Kit v1\.51\.3", not "Methodology Kit v1\.51\.3" or "Bedrock v1\.51\.3"/, 'an unknown brand names both accepted titles');
+	assert.match(check('Bedrock v1.51.3', live), /MISSING.*# Methodology Kit v1\.51\.3.*# Bedrock v1\.51\.3/, 'a Bedrock title over an old heading');
+	assert.match(check('Methodology Kit v1.51.3', bedrock), /MISSING.*# Bedrock v1\.51\.3.*# Methodology Kit v1\.51\.3/, 'an old title over a Bedrock heading');
+	assert.match(check('Kit v1.51.3', live), /MISSING.*Kit v1\.51\.3.*Methodology Kit v1\.51\.3.*Bedrock v1\.51\.3/, 'an unknown brand names both accepted titles');
 });

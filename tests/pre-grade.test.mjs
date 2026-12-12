@@ -251,7 +251,7 @@ test('kit.config.json repoints roles.*.rules adds 43 retiredRules map and caps.s
 	assert.deepEqual(Object.keys(cfg.retiredRules).sort(), [...RETIRED_IDS].sort(), 'retiredRules names the 43 retired ids');
 	for (const e of map.retired) assert.deepEqual(cfg.retiredRules[e.id], { action: e.action, to: e.preservedIn }, `retiredRules.${e.id} matches the migration map`);
 	// The install map the engine reads stays as it was (kit.mjs reads cfg.retired).
-	assert.deepEqual(cfg.retired, { project: { '_Working Standards.md': 'AGENTS.md', '.claude/attribution.mjs': ['.claude/pr-body-audit.mjs', '.claude/pr-body-audit-lean.mjs'] }, user: { 'skills/plan-feature/references/explore-and-options.md': ['skills/brainstorm/references/question-craft.md', 'skills/plan-feature/SKILL.md'] } }, 'retired.project and retired.user are intact');
+	assert.deepEqual(cfg.retired, { project: { '_Working Standards.md': 'AGENTS.md', '.claude/attribution.mjs': ['.claude/pr-body-audit.mjs', '.claude/pr-body-audit-lean.mjs'] }, user: { 'kit-tools/kit-start.sh': 'kit-tools/kit-start.cjs', 'skills/plan-feature/references/explore-and-options.md': ['skills/brainstorm/references/question-craft.md', 'skills/plan-feature/SKILL.md'] } }, 'retired.project and retired.user are intact');
 	for (const [role, r] of Object.entries(cfg.roles)) {
 		for (const id of r.rules) assert.ok(map.surviving.includes(id), `roles.${role}.rules names ${id}, which must be a surviving rule`);
 		assert.ok(r.denied.includes('Workflow'), `roles.${role}.denied keeps Workflow`);
