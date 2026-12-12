@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import kitTemp from '../project/.claude/kit-temp.cjs';
-import { problems, changelog, prBody, notes, checkRepo } from '../scripts/build-record.mjs';
+import { problems, changelog, prBody, notes, checkRepo, releaseTitle } from '../scripts/build-record.mjs';
 
 kitTemp.sessionRoot();
 const record = () => ({
@@ -319,6 +319,18 @@ test('build-record notes prints the draft, and the upgrading and limits lines ar
 	assert.equal(rel.status, 0, rel.stderr);
 	assert.equal(fs.readFileSync(out, 'utf8'), notes(rec));
 	assert.equal(rel.stdout.trim(), `gh release create v1.2.0 --title "Methodology Kit v1.2.0" --notes-file "${out}"`);
+});
+
+// H5: a published release carries either brand in its title until the title flips; the record still writes the old brand.
+// why: guards rule:post-merge-check - release title is accepted under either brand and under no other name (H5)
+test('the release title is accepted under either brand and under no other name (H5)', async () => {
+	const br = await import('../scripts/build-record.mjs');
+	assert.equal(typeof br.releaseTitleAccepted, 'function', 'releaseTitleAccepted exported');
+	assert.deepEqual(br.RELEASE_BRANDS, ['Methodology Kit', 'Bedrock']);
+	assert.deepEqual(br.releaseTitles('1.2.0'), ['Methodology Kit v1.2.0', 'Bedrock v1.2.0']);
+	assert.equal(releaseTitle(record()), 'Methodology Kit v1.2.0', 'the record writes the old brand until the title flips');
+	for (const name of ['Methodology Kit v1.2.0', 'Bedrock v1.2.0']) assert.equal(br.releaseTitleAccepted(name, '1.2.0'), true, name);
+	for (const name of ['v1.2.0', 'Bedrock v1.2.1', 'bedrock v1.2.0', 'Methodology Kit 1.2.0', 'Bedrock v1.2.0 ', 'Kit v1.2.0', '', undefined]) assert.equal(br.releaseTitleAccepted(name, '1.2.0'), false, String(name));
 });
 
 // K105 (build 13, PR 49): the PR said each finding had a test that fails first, and nothing checked it; six low or

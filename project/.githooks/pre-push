@@ -572,7 +572,7 @@ flushPending();
 if (onFlowMode) consumeOnFlow(onFlowMode, onFlowBuf);
 if (flowDepth > 0) hasBadPin = true;
 
-const EXACT = /^GoudyMT\/working-methodology\/\.github\/workflows\/kit-policy\.yml@([0-9a-fA-F]{40})$/;
+const EXACT = /^GoudyMT\/(?:working-methodology|bedrock)\/\.github\/workflows\/kit-policy\.yml@([0-9a-fA-F]{40})$/;
 const ALL_SAME = /^([0-9a-fA-F])\1{39}$/;
 let hasActivePin = false;
 for (const j of jobs) {

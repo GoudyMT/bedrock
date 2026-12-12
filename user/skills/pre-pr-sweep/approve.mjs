@@ -161,7 +161,7 @@ export { modelFamilyOf, resolvePool };
 const { price, dollars, reportDollars } = req(kitPath('kit-hooks', 'prices.cjs'));
 
 // The owner's pop-up answers, read the way the guards read them (an exact copy the kit's build keeps in kit-tools).
-const { sessionYes, unquotedYes, sessionGap, sessionAnswers, sessionLatest, home: ownerHome } = req(kitPath('kit-tools', 'owner-yes.cjs'));
+const { sessionYes, unquotedYes, sessionGap, sessionAnswers, sessionLatest, passkeyApproval, home: ownerHome } = req(kitPath('kit-tools', 'owner-yes.cjs'));
 // git starts from node's own folder, never the repo, through the helper the PR audits use (build 23).
 const safeSpawn = req(kitPath('kit-tools', 'audits', 'safe-spawn.cjs'));
 
@@ -1653,7 +1653,36 @@ const inOwnKey = (act, l, faults) => {
 		return Boolean(e && e.yes && e.single && e.tap === l.tap);
 	});
 };
+// M7 (additive): the owner's passkey tap for this very command line, asked of the hash-checked kit-approve.cjs through
+// owner-yes.cjs. It needs no session record, so a lane that keeps none (Antigravity, Codex, Gemini) can hold the owner's
+// yes too. The owner taps the command as it is run, the script path relative to the folder it runs in; any fault (an older
+// owner-yes.cjs, a path that cannot be written relative, a word the tool will not read, a refusal) is a no, and the
+// transcript Yes below stays the fallback until V2.1. One answer is for one ask: the tap is the approval's challenge id,
+// and approvedAt must be at or after opts.since so tapUsed spends each tap once and pre-ask taps never count.
+let passkeyMemo;
+const passkeyNow = () => {
+	if (passkeyMemo !== undefined) return passkeyMemo;
+	passkeyMemo = null;
+	try {
+		if (typeof passkeyApproval !== 'function') return null;
+		const cwd = process.cwd();
+		const script = path.relative(cwd, SELF).split(path.sep).join('/');
+		if (!script || path.isAbsolute(script)) return null;
+		const words = ['node', script, ...args];
+		if (words.some((w) => /["\r\n\0`$]/.test(w))) return null;
+		const command = words.map((w) => (w === '' || /[\s;&|<>(){}']/.test(w) ? `"${w}"` : w)).join(' ');
+		const got = passkeyApproval({ tool_name: 'Bash', tool_input: { command }, cwd }, 'run-script');
+		if (got && typeof got.challenge === 'string' && got.challenge && typeof got.approvedAt === 'number' && Number.isFinite(got.approvedAt)) {
+			passkeyMemo = { challenge: got.challenge, approvedAt: got.approvedAt };
+		}
+	} catch { passkeyMemo = null; }
+	return passkeyMemo;
+};
 const sessionYesAny = (act, opts = {}) => {
+	const pk = passkeyNow();
+	if (pk && (!(typeof opts.since === 'number' && Number.isFinite(opts.since)) || pk.approvedAt >= opts.since)) {
+		return { at: pk.approvedAt, yes: true, single: true, tap: `m7:${pk.challenge}` };
+	}
 	scopeFaults.length = 0;
 	const scope = [...new Set([...repoRoots(), ...worktreeRoots()])].flatMap((repo) => recordIds(repo, true).map((sessionId) => ({ repo, sessionId })));
 	if (scopeFaults.length) return null;
@@ -1666,6 +1695,7 @@ const sessionYesAny = (act, opts = {}) => {
 };
 const unquotedYesAny = (act, opts = {}) => newest(readers().map((r) => unquotedYes(act, { ...opts, ...r })));
 const sessionGapAny = () => {
+	if (passkeyNow()) return '';
 	if (!process.env.CLAUDE_CODE_SESSION_ID) return readers().length ? '' : 'no session record of this repository can be read';
 	const gaps = repoRoots().map((repo) => sessionGap({ repo })); return gaps.includes('') ? '' : gaps[0];
 };

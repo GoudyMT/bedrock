@@ -157,3 +157,23 @@ test('the notes step passes on a record and body that match, and a body that dif
 	assert.match(check(live), /PASS release title and notes from the build record/, 'a matching body'); // pin: 1 the release-step check reads it
 	assert.match(check(live.replace(LIVE, 'Limits differ.')), /MISSING release title and notes from the build record: the live notes are not the ones the build record writes/); // pin: 1 the release-step check reads it
 });
+
+// why: catches the release title step accepting one brand only, or a title and heading that name different brands (H5)
+test('the release title step accepts either brand when title and heading agree, and refuses a split or unknown brand (H5)', () => {
+	const s = setup();
+	const live = notes({ ...JSON.parse(fs.readFileSync(RECORD, 'utf8')), limits: LIVE });
+	assert.match(live, /^# Methodology Kit v1\.51\.3$/m, 'the record still writes the old brand heading');
+	const bedrock = live.replace('# Methodology Kit v1.51.3', '# Bedrock v1.51.3');
+	const deps = (lines) => ({ audit: () => [], state: () => ({ status: 0, stdout: 'PASS state' }), log: (l) => lines.push(l) });
+	const check = (name, body) => withFakeGh(spec(s, 0, { tagName: 'v1.51.3', name, isDraft: false, body }), () => {
+		const lines = [];
+		releaseCheck({ tag: 'v1.51.3', pr: 5, repo: 'o/r', project: s.project, copy: REPO }, deps(lines));
+		return lines.join('\n');
+	});
+	const STEP = /release title and notes from the build record/;
+	assert.match(check('Methodology Kit v1.51.3', live), new RegExp(`PASS ${STEP.source}`), 'the old brand, title and heading');
+	assert.match(check('Bedrock v1.51.3', bedrock), new RegExp(`PASS ${STEP.source}`), 'the new brand, title and heading');
+	assert.match(check('Bedrock v1.51.3', live), /MISSING.*# Methodology Kit v1\.51\.3.*# Bedrock v1\.51\.3/, 'a Bedrock title over an old heading');
+	assert.match(check('Methodology Kit v1.51.3', bedrock), /MISSING.*# Bedrock v1\.51\.3.*# Methodology Kit v1\.51\.3/, 'an old title over a Bedrock heading');
+	assert.match(check('Kit v1.51.3', live), /MISSING.*Kit v1\.51\.3.*Methodology Kit v1\.51\.3.*Bedrock v1\.51\.3/, 'an unknown brand names both accepted titles');
+});

@@ -103,8 +103,8 @@ const deadExport = { 'user/kit-tools/warm.mjs': (t) => `${t}\nexport function ${
 test('U5 NEW-11 coherence-audit.mjs passes 6 base + Weekly #6/#11/#14/#19 + Intake #2/#12/#15/#16 checks in <2s -> U5-S4', async () => {
 	const mod = await audit();
 	assert.deepEqual(mod.CHECK_IDS, IDS);
-	assert.ok(Object.isFrozen(mod.CHECK_IDS) && Object.isFrozen(mod.PRE_V21_LEGACY));
-	assert.deepEqual([...mod.PRE_V21_LEGACY].sort(), ['project/.claude/doc-words.cjs', 'project/.claude/mutate.cjs', 'scripts/kit.mjs#runsProjectGuard', 'user/kit-hooks/test-scope.cjs#nodeScriptAt']);
+	assert.ok(Object.isFrozen(mod.CHECK_IDS));
+	assert.equal(mod.PRE_V21_LEGACY, undefined, 'the pre-V2.1 legacy list is gone: Check 13 has no exemption');
 	const res = await mod.runAudit(fixture());
 	assert.deepEqual(res.faults, []);
 	assert.equal(res.ok, true);
@@ -193,10 +193,10 @@ test('U5 repeat: coherence-audit.mjs and mine-rules.mjs run twice emit determini
 });
 
 // why: guards rule:ci-gate
-test('coherence-audit exports frozen DEAD_SINCE_LEGACY and checks hook-output-channels per event entry', async () => {
+test('coherence-audit holds no DEAD_SINCE_LEGACY list and checks hook-output-channels per event entry', async () => {
 	const mod = await audit();
-	assert.ok(Array.isArray(mod.DEAD_SINCE_LEGACY) && Object.isFrozen(mod.DEAD_SINCE_LEGACY), 'DEAD_SINCE_LEGACY is a frozen list');
-	assert.deepEqual([...mod.DEAD_SINCE_LEGACY], ['user/kit-hooks/call-cap.cjs#leadTokensIn']);
+	assert.equal(mod.DEAD_SINCE_LEGACY, undefined, 'the dead-since-legacy list is gone: Check 13 has no exemption');
+	assert.deepEqual(Object.keys(mod).filter((k) => /LEGACY/.test(k)), [], 'no exemption list of either name is exported');
 
 	await caught('hook-output-channels', {
 		'project/.claude/kit-hook.cjs': (t) => `${t}\nif (MODE === 'prompt') process.stdout.write(JSON.stringify({ systemMessage: 'bare' }));\n`,
@@ -266,4 +266,225 @@ test('R7-F6 R6-F8 EVT-0192 K1 and R4-F3..F6 coherence-audit confines exists, enf
 	assert.equal(timed.ok, true, JSON.stringify(timed.faults));
 	assert.ok(timed.elapsedMs < 2000, `elapsedMs ${timed.elapsedMs}ms >= 2000ms`);
 	assert.ok(wallMs - timed.elapsedMs < 1500, `uncounted delay ${Math.round(wallMs - timed.elapsedMs)}ms`);
+});
+
+// why: guards rule:kit-standards - the README told readers four roles, a short skill list and an old brand; a reader trusts it first
+test('U4 README.md carries the Bedrock brand, names every role and skill, keeps its pinned lines and leaks no slot or retired name', () => {
+	// Retired names are built at run time, so this file is no "caller" of a file the kit retired.
+	const RETIRED = [['kit', 'start'].join('-') + '.sh', ['doc', 'words'].join('-') + '.cjs', ['mu', 'tate'].join('') + '.cjs'];
+	const dirNames = (rel) => fs.readdirSync(path.join(KIT, ...rel.split('/')), { withFileTypes: true });
+	const text = fs.readFileSync(path.join(KIT, 'README.md'), 'utf8').replace(/\r\n/g, '\n');
+	assert.match(text, /^# Bedrock\n/, 'the first line is the Bedrock title');
+	for (const bad of ['Working Methodology Kit', 'GoudyMT/working-methodology', '{{OWNER_NAME}}', '{{OWNER_PROFILE}}', ...RETIRED]) assert.ok(!text.includes(bad), `README still holds ${bad}`);
+	for (const e of dirNames('user/agents').filter((d) => d.isFile() && d.name.endsWith('.md'))) {
+		const role = e.name.slice(0, -3);
+		assert.match(text, new RegExp(`(?<![\\w-])${role}(?![\\w-])`), `README names no role ${role}`);
+	}
+	for (const e of dirNames('user/skills').filter((d) => d.isDirectory())) assert.match(text, new RegExp(`(?<![\\w-])${e.name}(?![\\w-])`), `README names no skill ${e.name}`);
+	// The pins other checks read: the owner-yes line for test-run, the command and the install record, the plugin name.
+	assert.match(text, /test-run\.mjs[^\n]*--owner-yes|--owner-yes[^\n]*test-run\.mjs/);
+	for (const kept of ['/methodology-kit', 'kit-install.json', 'kit-plugin', 'node scripts/kit.mjs install user', 'cp owner-profile.md ~/.claude/kit-owner-profile.md']) assert.ok(text.includes(kept), `README lost ${kept}`);
+	assert.ok(fs.readFileSync(path.join(KIT, 'scripts', 'word-check.mjs'), 'utf8').includes("'README.md'"), 'word-check still reads the README');
+});
+
+// why: guards rule:ci-gate - Check 8 now judges the README (paths, flags, retired names, slots, brand) and the three briefs
+test('U4 doc-code-drift reads README.md, the three briefs and every SKILL.md for paths, flags, retired names, slots and brand', async () => {
+	const RETIRED = [['kit', 'start'].join('-') + '.sh', ['doc', 'words'].join('-') + '.cjs', ['mu', 'tate'].join('') + '.cjs'];
+	const lay =(text) => ({ 'README.md': (t) => `${t}\n${text}\n` });
+	await caught('doc-code-drift', lay('See `docs/zz-gone.md` for the rest.'));
+	await caught('doc-code-drift', lay('Tools sit in `user/kit-tools/zz-gone.mjs`.'));
+	await caught('doc-code-drift', lay('Run `node scripts/kit.mjs --zz-no-such-flag` once.'));
+	for (const name of RETIRED) await caught('doc-code-drift', lay(`The old file ${name} is gone.`));
+	await caught('doc-code-drift', lay('The rules sit in `_Working Standards.md`.'));
+	await caught('doc-code-drift', lay('A name slot reads {{OWNER_NAME}} here.'));
+	await caught('doc-code-drift', lay('This is the Working Methodology Kit.'));
+	await caught('doc-code-drift', lay('Pull GoudyMT/working-methodology first.'));
+	await caught('doc-code-drift', lay('Bedrock here means AWS Bedrock.'));
+	await caught('doc-code-drift', { 'README.md': (t) => t.replaceAll('scanner', 'zzrole') });
+	await caught('doc-code-drift', { 'README.md': (t) => t.replaceAll('closeout', 'zzskill') });
+	for (const role of ['builder', 'checker', 'tester']) {
+		const file = `user/skills/agent-team-build/templates/${role}-brief.md`;
+		await caught('doc-code-drift', { [file]: (t) => `${t}\nSee \`_Working Standards.md\` for the rules.\n` });
+		await caught('doc-code-drift', { [file]: (t) => `${t}\nA project still on one standards file keeps\nit in \`_Working Standards.md\`.\n` });
+	}
+	await caught('doc-code-drift', { 'user/skills/adr/SKILL.md': (t) => `${t}\nPut it back as {{OWNER_NAME}}.\n` });
+	// The AWS routing variables are not the brand: naming them is no fault.
+	const { runAudit } = await audit();
+	const aws = await overlaid(lay('AWS routing sets CLAUDE_CODE_USE_BEDROCK and ANTHROPIC_BEDROCK_BASE_URL.'), (dir) => runAudit(dir));
+	assert.deepEqual(aws.faults.filter((f) => f.check === 'doc-code-drift'), []);
+});
+
+// why: guards rule:ci-gate - Check 13 keeps no exemption list; a file or name the lists once let through is judged like any other
+test('U4 dead-surface-audit has no PRE_V21_LEGACY or DEAD_SINCE_LEGACY exemption and the two dead scripts are deleted', async () => {
+	const RETIRED = [['kit', 'start'].join('-') + '.sh', ['doc', 'words'].join('-') + '.cjs', ['mu', 'tate'].join('') + '.cjs'];
+	const mod = await audit();
+	assert.equal(mod.PRE_V21_LEGACY, undefined);
+	assert.equal(mod.DEAD_SINCE_LEGACY, undefined);
+	for (const name of [RETIRED[1], RETIRED[2]]) assert.ok(!fs.existsSync(path.join(KIT, 'project', '.claude', name)), `${name} is still in the kit`);
+	await caught('dead-surface-audit', { [`project/.claude/${RETIRED[1]}`]: () => 'module.exports = {};\n' });
+	await caught('dead-surface-audit', { [`project/.claude/${RETIRED[2]}`]: () => 'module.exports = {};\n' });
+	// The three names the lists once let through are spelled out by other tests (their absence checks), so a laid export of
+	// one would count as used; the audit's own source is what must carry no exemption for them.
+	const source = fs.readFileSync(AUDIT, 'utf8');
+	assert.doesNotMatch(source, /PRE_V21_LEGACY|DEAD_SINCE_LEGACY/, 'Check 13 names no exemption list');
+	assert.doesNotMatch(source, /runsProjectGuard|nodeScriptAt|leadTokensIn/, 'Check 13 names none of the helpers the lists let through');
+	assert.doesNotMatch(source, /PRE_V21|SINCE_LEGACY|\.includes\(file\)/, 'Check 13 skips no file by name');
+});
+
+// why: guards rule:kit-standards - the brand, the mirrors and the fixed placeholder wording must move together in every copy
+test('U4 brand lines, the SKILL slot fix, the brief wording and the migration labels are synced, and every twin pair is byte-identical', () => {
+	const read = (rel) => fs.readFileSync(path.join(KIT, ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n');
+	assert.equal(read('NOTICE').split('\n')[0], 'Bedrock');
+	assert.equal(JSON.parse(read('.kit/project-map.json')).project, 'Bedrock');
+	const flow = read('docs/rule-flow.html');
+	assert.ok(flow.includes('subgraph M["Bedrock"]') && flow.includes('<h3>Bedrock</h3>'), 'rule-flow names Bedrock');
+	assert.ok(!/Methodology kit"|The methodology kit/.test(flow) && flow.includes('methodology-kit (new, existing'), 'the old brand is gone and the skill name stays');
+	const adapter = read('standards/agent-team-adapter.md');
+	assert.ok(adapter.includes('Bedrock - RULES EVERY AGENT FOLLOWS') && !adapter.includes('Working Methodology Kit'));
+	assert.ok(adapter.includes('Confirmation phrase: open your first message') && !adapter.includes('{{'), 'the canary line stays and the file stays slot-free');
+	const skill = read('user/skills/methodology-kit/SKILL.md');
+	assert.match(skill, /\n# Bedrock\n/);
+	assert.ok(!skill.includes('{{OWNER_NAME}}') && /^name: methodology-kit$/m.test(skill), 'no literal slot; the skill keeps its name');
+	for (const role of ['builder', 'checker', 'tester']) {
+		const brief = read(`user/skills/agent-team-build/templates/${role}-brief.md`);
+		assert.ok(brief.split('\n').some((l) => l.includes('_Working Standards.md') && l.includes('one standards file')), `${role}: one line names the old file and its context`);
+	}
+	assert.ok(read('user/skills/agent-team-build/templates/builder-brief.md').includes('one test per plan line'), 'the C10 test-floor prose stays');
+	for (const rel of ['docs/migrations/1.0.0-pointers.mjs', 'docs/migrations/1.0.0-split.mjs']) assert.doesNotMatch(read(rel), /\b(?:Phase|Task|Session)\s+\d+\b|\bADR-\d+\b/, `${rel} keeps a stale comment label`);
+	const pairs = [['project/.claude/owner-yes.cjs', 'user/kit-tools/owner-yes.cjs'], ['user/skills/pre-pr-sweep/approve.mjs', 'project/.agents/skills/pre-pr-sweep/approve.mjs'],
+		['user/skills/methodology-kit/SKILL.md', 'project/.agents/skills/methodology-kit/SKILL.md'],
+		...['builder', 'checker', 'tester'].map((r) => [`user/skills/agent-team-build/templates/${r}-brief.md`, `project/.agents/skills/agent-team-build/templates/${r}-brief.md`])];
+	for (const [a, b] of pairs) assert.ok(fs.readFileSync(path.join(KIT, ...a.split('/'))).equals(fs.readFileSync(path.join(KIT, ...b.split('/')))), `${a} and ${b} differ`);
+});
+
+// why: guards rule:ci-gate - the dual-brand release title check is a real caller, so Check 13 sees no dead export in build-record.mjs
+test('U4 releaseTitleAccepted takes the old and the new brand title for one version and nothing else', async () => {
+	const br = await import(pathToFileURL(path.join(KIT, 'scripts', 'build-record.mjs')).href);
+	assert.equal(typeof br.releaseTitleAccepted, 'function', 'releaseTitleAccepted exported');
+	const { releaseTitleAccepted } = br;
+	assert.equal(releaseTitleAccepted('Bedrock v2.0.0', '2.0.0'), true);
+	assert.equal(releaseTitleAccepted('Methodology Kit v2.0.0', '2.0.0'), true);
+	for (const bad of ['Bedrock 2.0.0', 'Bedrock v2.0.1', 'Other v2.0.0', '']) assert.equal(releaseTitleAccepted(bad, '2.0.0'), false, `${JSON.stringify(bad)} was accepted`);
+});
+
+// why: guards rule:security-standards - the passkey tap counts only from the hash-checked kit-approve.cjs, and any fault is a no
+test('U4 owner-yes.cjs and approve.mjs take the passkey tap only from the hash-checked kit-approve.cjs and fall back to the transcript Yes', async () => {
+	const { default: crypto } = await import('node:crypto');
+	const { createRequire } = await import('node:module');
+	// A Claude folder holding a stand-in kit-approve.cjs and the install record that names its hash.
+	// The folder is <home>/.claude, so an unfilled copy run with HOME (USERPROFILE) at <home> reads it as the account's own.
+	const passkeyHome = (stub, { hash, record = true } = {}) => {
+		const dir = path.join(kitTemp.makeTemp('u4-m7-'), '.claude');
+		fs.mkdirSync(path.join(dir, 'kit-tools'), { recursive: true });
+		const tool = path.join(dir, 'kit-tools', 'kit-approve.cjs');
+		fs.writeFileSync(tool, stub);
+		if (record) fs.writeFileSync(path.join(dir, 'kit-install.json'), JSON.stringify({ version: '2.0.0', files: { 'kit-tools/kit-approve.cjs': hash ?? crypto.createHash('sha256').update(fs.readFileSync(tool)).digest('hex') } }));
+		return dir;
+	};
+	const SAY_YES = "const fs = require('fs'); const path = require('path');\nexports.ownerApproved = (input, kind) => { fs.writeFileSync(path.join(__dirname, 'seen.json'), JSON.stringify({ input, kind })); return true; };\nexports.ownerApproval = (input, kind) => { fs.writeFileSync(path.join(__dirname, 'seen.json'), JSON.stringify({ input, kind })); return { challenge: 'chal-u4-1', approvedAt: Date.now() }; };\n";
+	const OY_SRC = fs.readFileSync(path.join(KIT, 'user', 'kit-tools', 'owner-yes.cjs'), 'utf8');
+	const source = createRequire(import.meta.url)(path.join(KIT, 'user', 'kit-tools', 'owner-yes.cjs'));
+	// An installed copy: install project fills INSTALLED_HOME, so CLAUDE_CONFIG_DIR plays no part in where it reads.
+	const installedAt = (dir) => {
+		assert.match(OY_SRC, /const INSTALLED_HOME = "\{\{CLAUDE_HOME\}\}";/);
+		const f = path.join(kitTemp.makeTemp('u4-oy-'), 'owner-yes.cjs');
+		fs.writeFileSync(f, OY_SRC.replace('"{{CLAUDE_HOME}}"', JSON.stringify(dir)));
+		return createRequire(import.meta.url)(f);
+	};
+	const ownerYes = source;
+	assert.equal(typeof ownerYes.passkeyApproved, 'function', 'owner-yes.cjs exports passkeyApproved');
+	assert.equal(typeof ownerYes.passkeyApproval, 'function', 'owner-yes.cjs exports passkeyApproval');
+	const input = { tool_name: 'Bash', tool_input: { command: 'node a.mjs --go' }, cwd: KIT };
+	const at = (dir, fn) => {
+		const old = process.env.CLAUDE_CONFIG_DIR;
+		process.env.CLAUDE_CONFIG_DIR = dir;
+		try { return fn(); } finally { if (old === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = old; }
+	};
+	const good = passkeyHome(SAY_YES);
+	// R3-F1: an unfilled copy never takes a planted CLAUDE_CONFIG_DIR as the owner's folder.
+	assert.equal(at(good, () => source.passkeyApproved(input, 'run-script')), false, 'CLAUDE_CONFIG_DIR alone names no owner folder');
+	assert.equal(at(good, () => source.passkeyApproval(input, 'run-script')), null);
+	assert.equal(installedAt(good).passkeyApproved(input, 'run-script'), true, 'a matching hash and a yes is a yes');
+	const shape = installedAt(good).passkeyApproval(input, 'run-script');
+	assert.deepEqual(Object.keys(shape).sort(), ['approvedAt', 'challenge']);
+	assert.equal(shape.challenge, 'chal-u4-1');
+	assert.equal(Number.isFinite(shape.approvedAt), true);
+	for (const [label, ret] of [['no challenge', "{ approvedAt: 1 }"], ['an empty challenge', "{ challenge: '', approvedAt: 1 }"], ['a text time', "{ challenge: 'c', approvedAt: '1' }"], ['an endless time', "{ challenge: 'c', approvedAt: Infinity }"], ['true', 'true']]) {
+		assert.equal(installedAt(passkeyHome(`exports.ownerApproval = () => (${ret});\n`)).passkeyApproval(input, 'run-script'), null, label);
+	}
+	const seen = JSON.parse(fs.readFileSync(path.join(good, 'kit-tools', 'seen.json'), 'utf8'));
+	assert.deepEqual([seen.kind, seen.input.tool_input.command], ['run-script', 'node a.mjs --go'], 'the tool is asked the call as given');
+	const no = (label, dir) => assert.equal(installedAt(dir).passkeyApproved(input, 'run-script'), false, label);
+	no('a wrong hash', passkeyHome(SAY_YES, { hash: 'f'.repeat(64) }));
+	no('no install record', passkeyHome(SAY_YES, { record: false }));
+	no('a tool that says no', passkeyHome('exports.ownerApproved = () => false;\n'));
+	no('a tool that says something truthy', passkeyHome("exports.ownerApproved = () => 'yes';\n"));
+	no('a tool that throws', passkeyHome("exports.ownerApproved = () => { throw new Error('x'); };\n"));
+	no('a tool that requires a file, not a builtin', passkeyHome("const x = require('./other.cjs'); exports.ownerApproved = () => Boolean(x);\n"));
+	no('a missing Claude folder', path.join(good, 'nowhere'));
+	// The JSONL fallback is untouched: the transcript readers are still exported and read nothing from a folder with no transcripts.
+	for (const name of ['sessionYes', 'sessionLatest', 'sessionAnswers', 'sessionGap', 'unquotedYes', 'pushGrant', 'recordOf']) assert.equal(typeof ownerYes[name], 'function', `${name} is still exported`);
+	assert.equal(at(good, () => installedAt(good).sessionYes('sweep yes zz', { sessionId: '11111111-1111-1111-1111-111111111111', repo: KIT })), null);
+
+	// approve.mjs reads the passkey tap for the exact command it was started with, else the transcript Yes.
+	const act = 'sweep yes abcd';
+	const script = 'user/skills/pre-pr-sweep/approve.mjs';
+	const run = (home) => {
+		const env = cleanEnv();
+		delete env.CLAUDE_CODE_SESSION_ID;
+		env.CLAUDE_CONFIG_DIR = home;
+		env.HOME = path.dirname(home);
+		env.USERPROFILE = path.dirname(home);
+		return spawnSync(process.execPath, [script, '--tap', act], { cwd: KIT, env, encoding: 'utf8', timeout: 60000 });
+	};
+	// HOME left as the account's: the unfilled copy approve.mjs loads refuses CLAUDE_CONFIG_DIR alone.
+	const planted = cleanEnv();
+	delete planted.CLAUDE_CODE_SESSION_ID;
+	planted.CLAUDE_CONFIG_DIR = passkeyHome(SAY_YES);
+	const plantedRun = spawnSync(process.execPath, [script, '--tap', act], { cwd: KIT, env: planted, encoding: 'utf8', timeout: 60000 });
+	assert.equal(plantedRun.status, 1, `${plantedRun.stdout}${plantedRun.stderr}`.slice(0, 400));
+	assert.match(plantedRun.stdout, /No Yes from the owner/, 'a planted CLAUDE_CONFIG_DIR is no Yes');
+	const yes = passkeyHome(SAY_YES);
+	const got = run(yes);
+	assert.equal(got.status, 0, `${got.stdout}${got.stderr}`.slice(0, 600));
+	assert.match(got.stdout, /sweep yes abcd/);
+	const asked = JSON.parse(fs.readFileSync(path.join(yes, 'kit-tools', 'seen.json'), 'utf8'));
+	assert.equal(asked.kind, 'run-script');
+	assert.equal(asked.input.tool_name, 'Bash');
+	assert.equal(asked.input.tool_input.command, `node ${script} --tap "${act}"`, 'the call is the one command this process was started with');
+	assert.equal(path.resolve(asked.input.cwd), path.resolve(KIT));
+	for (const [label, home] of [['a wrong hash', passkeyHome(SAY_YES, { hash: 'e'.repeat(64) })], ['a tool that says no', passkeyHome('exports.ownerApproved = () => false;\n')], ['no record', passkeyHome(SAY_YES, { record: false })]]) {
+		const r = run(home);
+		assert.equal(r.status, 1, `${label}: ${r.stdout}${r.stderr}`.slice(0, 400));
+		assert.match(r.stdout, /No Yes from the owner/, label);
+	}
+});
+
+// why: guards rule:security-standards - a passkey tap counts for an ask only when made after it, and one tap answers one ask
+test('U4 approve.mjs --owner-yes refuses a passkey tap from before the ask and spends each tap once', async () => {
+	const { default: crypto } = await import('node:crypto');
+	const { sweepRepo, approveRun, askContract, APPROVE } = await import('./kit-helpers.mjs');
+	const home = path.join(kitTemp.makeTemp('u4-since-'), '.claude');
+	fs.mkdirSync(path.join(home, 'kit-tools'), { recursive: true });
+	const stub = "const fs = require('fs'); const path = require('path');\nexports.ownerApproval = () => ({ challenge: 'chal-since-1', approvedAt: Number(fs.readFileSync(path.join(__dirname, 'at.txt'), 'utf8')) });\nexports.ownerApproved = () => true;\n";
+	fs.writeFileSync(path.join(home, 'kit-tools', 'kit-approve.cjs'), stub);
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { 'kit-tools/kit-approve.cjs': crypto.createHash('sha256').update(stub).digest('hex') } }));
+	const tappedAt = (ms) => fs.writeFileSync(path.join(home, 'kit-tools', 'at.txt'), String(ms));
+	const r = approveRun(askContract(), sweepRepo());
+	const code = /`sweep yes ([0-9a-f]{6})`/.exec(r.stdout);
+	assert.ok(code, r.stdout.slice(0, 600));
+	const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot || '', CLAUDE_CONFIG_DIR: home, HOME: path.dirname(home), USERPROFILE: path.dirname(home) };
+	const run = (...a) => spawnSync(process.execPath, [APPROVE, ...a], { cwd: r.dir, env, encoding: 'utf8', timeout: 60000 });
+	tappedAt(1);
+	const early = run(r.f, '--owner-yes');
+	assert.equal(early.status, 1, early.stdout.slice(0, 600));
+	assert.match(early.stdout, /no Yes.*sweep yes [0-9a-f]{6}/, 'a tap from before the ask');
+	tappedAt(4102444800000); // 2100-01-01, after any ask this run makes
+	const late = run(r.f, '--owner-yes');
+	assert.equal(late.status, 0, late.stdout.slice(0, 600));
+	const log = fs.readFileSync(path.join(r.dir, '.git', 'kit-sweep-approvals.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	assert.equal(log.filter((e) => e.kind === 'owner-yes').pop().tap, 'm7:chal-since-1', 'the tap is the approval\'s challenge');
+	const again = run('--tap', `sweep yes ${code[1]}`);
+	assert.equal(again.status, 1, again.stdout.slice(0, 600));
+	assert.match(again.stdout, /already used/, 'the same challenge cannot answer twice');
 });

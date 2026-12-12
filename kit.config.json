@@ -1,6 +1,6 @@
 {
   "ownerName": "Max",
-  "retired": { "project": { "_Working Standards.md": "AGENTS.md", ".claude/attribution.mjs": [".claude/pr-body-audit.mjs", ".claude/pr-body-audit-lean.mjs"] }, "user": { "skills/plan-feature/references/explore-and-options.md": ["skills/brainstorm/references/question-craft.md", "skills/plan-feature/SKILL.md"] } },
+  "retired": { "project": { "_Working Standards.md": "AGENTS.md", ".claude/attribution.mjs": [".claude/pr-body-audit.mjs", ".claude/pr-body-audit-lean.mjs"] }, "user": { "kit-tools/kit-start.sh": "kit-tools/kit-start.cjs", "skills/plan-feature/references/explore-and-options.md": ["skills/brainstorm/references/question-craft.md", "skills/plan-feature/SKILL.md"] } },
   "retiredRules": {
     "agent-team-adapter": { "action": "fold", "to": "rules/agent-teams.md#swarm-contract" },
     "autonomous-fixes": { "action": "fold", "to": "rules/kit-standards.md#kit-standards" },
@@ -107,7 +107,7 @@
   },
   "contextLimits": { "worker": 110000, "warm": 150000, "lead": 250000, "reviewerCloseout": 315000, "calibrated": false },
   "caps": { "module": 14000, "skill": 14000, "agentsMd": 22000, "sessionStart": 45500, "realLoad": 80000, "ledgerRowBytes": 512, "ledgerMaxBytes": 65536, "ledgerKeepRecent": 10 },
-  "board": { "visualLockApproved": false, "visualSpecRef": "docs/plans/build-dashboard/LOCK-WRITEUP.md", "viewMode": "auto", "autoStart": true, "autoOpenBrowser": true, "port": 4718, "lanPort": 4719, "postCloseoutGraceMs": 1800000, "lanAllowed": false, "cleanRunStreakTarget": 10 },
+  "board": { "visualLockApproved": true, "visualSpecRef": "docs/plans/build-dashboard/LOCK-WRITEUP.md", "visualSpecSha256": "0a4ae9ecffa25148b8525cc917f6ea4a7f0b860710302bc163d1a4b99e5c250a", "viewMode": "auto", "autoStart": true, "autoOpenBrowser": true, "port": 4718, "lanPort": 4719, "postCloseoutGraceMs": 1800000, "lanAllowed": false, "cleanRunStreakTarget": 10 },
   "vendor": {
     "dir": "../kit-vendor",
     "plugins": [

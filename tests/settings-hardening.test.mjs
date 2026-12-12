@@ -245,7 +245,10 @@ test('kit-launch and plugin-launch emit kitAck on KIT_START_PROTOCOL=1, normaliz
 	if (L.launcherWired(settings((mode) => ({ type: 'command', command: line(mode).replace(/^NODE_OPTIONS= /, ''), onFailure: 'block' })), LAUNCH, process.execPath)) faults.push('launcherWired counted a kit-start.cjs line that leaves NODE_OPTIONS set');
 	if (L.launcherWired(settings((mode) => ({ type: 'command', command: process.execPath, args: [start, LAUNCH, ...(mode ? [mode] : [])], onFailure: 'block' })), LAUNCH, process.execPath)) faults.push('launcherWired counted the node-with-args form');
 	const sh = settings((mode) => ({ type: 'command', command: L.launchCommand(LAUNCH, process.execPath, mode), onFailure: 'block' }));
-	if (!L.launcherWired(sh, LAUNCH, process.execPath)) faults.push('control: the kit-start.sh line stopped counting as wired');
+	if (!L.launcherWired(sh, LAUNCH, process.execPath)) faults.push('control: the kit-start.cjs line with its printf fallback stopped counting as wired');
+	const shLine = sh.hooks.PreToolUse[0].hooks[0].command;
+	if (!/^NODE_OPTIONS= .*kit-start\.cjs' .*kit-launch\.cjs' \|\| printf /.test(shLine) || /kit-start\.sh/.test(shLine)) faults.push(`launchCommand is not the kit-start.cjs line with a printf fallback: ${shLine}`);
+	if (fs.existsSync(path.resolve('user/kit-tools/kit-start.sh'))) faults.push('kit-start.sh is still present');
 	assert.deepEqual(faults, []);
 });
 

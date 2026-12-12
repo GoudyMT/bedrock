@@ -251,7 +251,7 @@ test('kit.config.json repoints roles.*.rules adds 43 retiredRules map and caps.s
 	assert.deepEqual(Object.keys(cfg.retiredRules).sort(), [...RETIRED_IDS].sort(), 'retiredRules names the 43 retired ids');
 	for (const e of map.retired) assert.deepEqual(cfg.retiredRules[e.id], { action: e.action, to: e.preservedIn }, `retiredRules.${e.id} matches the migration map`);
 	// The install map the engine reads stays as it was (kit.mjs reads cfg.retired).
-	assert.deepEqual(cfg.retired, { project: { '_Working Standards.md': 'AGENTS.md', '.claude/attribution.mjs': ['.claude/pr-body-audit.mjs', '.claude/pr-body-audit-lean.mjs'] }, user: { 'skills/plan-feature/references/explore-and-options.md': ['skills/brainstorm/references/question-craft.md', 'skills/plan-feature/SKILL.md'] } }, 'retired.project and retired.user are intact');
+	assert.deepEqual(cfg.retired, { project: { '_Working Standards.md': 'AGENTS.md', '.claude/attribution.mjs': ['.claude/pr-body-audit.mjs', '.claude/pr-body-audit-lean.mjs'] }, user: { 'kit-tools/kit-start.sh': 'kit-tools/kit-start.cjs', 'skills/plan-feature/references/explore-and-options.md': ['skills/brainstorm/references/question-craft.md', 'skills/plan-feature/SKILL.md'] } }, 'retired.project and retired.user are intact');
 	for (const [role, r] of Object.entries(cfg.roles)) {
 		for (const id of r.rules) assert.ok(map.surviving.includes(id), `roles.${role}.rules names ${id}, which must be a surviving rule`);
 		assert.ok(r.denied.includes('Workflow'), `roles.${role}.denied keeps Workflow`);
@@ -526,4 +526,11 @@ test('R2-F7 fail-closed: a deleted rules/ or a size baseline deleted from the tr
 	gitIn(atBase, 'commit', '-q', '-m', 'drop the baseline');
 	assert.match(verdict(atBase, 'HEAD~1'), /size baseline/, 'a baseline deleted on the branch but present at the base');
 	assert.equal(verdict(fixture()), '', 'control: a full tree with no baseline anywhere is clean');
+});
+
+// why: guards rule:code-standards - pre-grade-check.mjs holds no dead slash helper and keeps its empty pinned allowlist
+test('pre-grade-check.mjs holds no dead slash helper and keeps its empty pinned allowlist', () => {
+	const src = fs.readFileSync(abs('scripts/pre-grade-check.mjs'), 'utf8');
+	assert.doesNotMatch(src, /const slash = /, 'the slash helper is called nowhere');
+	assert.match(src, /export const PINNED_U0A_ALLOWLIST = Object\.freeze\(\{\}\);/, 'the empty pinned allowlist stays');
 });

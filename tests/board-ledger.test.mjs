@@ -34,7 +34,7 @@ const write = (root, rel, text) => {
 	fs.writeFileSync(path.join(root, rel), text);
 };
 
-// why: catches a gate model bar left on one constant, or a ledger cap that never reached the config
+// why: guards rule:size-budgets - kit.config.json consolidates enforcers, ledger caps, and caps.skill 14000
 // planted: {"file":"kit.config.json","was":"\"skill\": 14000","to":"\"skill\": 14001"}
 test('U4 kit.config.json consolidates O4b const-list enforcers ledger caps and mine-rules preserving caps.skill 14000 -> U4-S1', () => {
 	const config = JSON.parse(fs.readFileSync(path.join(SRC, 'kit.config.json'), 'utf8'));
@@ -48,8 +48,9 @@ test('U4 kit.config.json consolidates O4b const-list enforcers ledger caps and m
 	}
 	assert.deepEqual(config.steps['mine-rules'], { model: 'claude-haiku-5-5', effort: 'low', enforcer: 'script:scripts/mine-rules.mjs' });
 	assert.deepEqual(config.board, {
-		visualLockApproved: false,
+		visualLockApproved: true,
 		visualSpecRef: 'docs/plans/build-dashboard/LOCK-WRITEUP.md',
+		visualSpecSha256: '0a4ae9ecffa25148b8525cc917f6ea4a7f0b860710302bc163d1a4b99e5c250a',
 		viewMode: 'auto',
 		autoStart: true,
 		autoOpenBrowser: true,
@@ -146,4 +147,21 @@ test('U4 hold-check.mjs --calibrate evaluates retirementCandidate while exemptin
 	const exempt = byId(rowsOf(mod.evaluateCalibration([hold(named, 'small')], { [named]: seen(0, 4, 40, 9) }))).get(named);
 	assert.equal(exempt.exempt, true, `${named} is exempt by its id`);
 	assert.equal(exempt.retirementCandidate, false);
+});
+
+// why: guards rule:visual-design-collaboration - dashboard lock uses committed writeup sha, ledger cap stays untouched, and kit-start.sh is retired
+test('the dashboard lock is approved on the committed writeup sha, the ledger cap is untouched, and the shell start script is retired', async () => {
+	const { createHash } = await import('node:crypto');
+	const cfg = JSON.parse(fs.readFileSync(path.join(SRC, 'kit.config.json'), 'utf8'));
+	const specPath = path.join(SRC, 'docs', 'plans', 'build-dashboard', 'LOCK-WRITEUP.md');
+	assert.ok(fs.existsSync(specPath), 'LOCK-WRITEUP.md is committed');
+	const bytes = fs.readFileSync(specPath);
+	assert.ok(bytes.every((b) => b < 128), 'the writeup is pure ASCII');
+	assert.doesNotMatch(bytes.toString('utf8'), /[A-Za-z]:[\\/]+(?:Users|home)|\/home\/|\bMax\b/, 'no host path or personal name');
+	assert.equal(cfg.board.visualLockApproved, true);
+	assert.equal(cfg.board.visualSpecRef, 'docs/plans/build-dashboard/LOCK-WRITEUP.md');
+	assert.equal(cfg.board.visualSpecSha256, createHash('sha256').update(bytes).digest('hex'));
+	assert.equal(cfg.board.autoOpenBrowser, true);
+	assert.equal(cfg.caps.ledgerMaxBytes, 65536, 'the ledger cap stays as locked');
+	assert.ok(Object.keys(cfg.retired.user).includes('kit-tools/kit-start.sh'), 'the shell start script leaves on upgrade');
 });

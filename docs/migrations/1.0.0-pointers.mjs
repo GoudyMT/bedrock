@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// One-time migration (plan rule-modules, Phase 1 unit 3): rewrite every pointer of the form
+// One-time migration (the rule-modules plan, unit 3): rewrite every pointer of the form
 // `_Working Standards.md "Heading"` (with or without backticks, a markdown link or the word "section") to
 // `rule:<id>`. A heading is matched exactly, then as the unique heading the quoted words start. Anything that
 // does not resolve is printed and left alone, to be fixed by hand. Kept as the record of how pointers moved.

@@ -150,7 +150,9 @@ export function readLeases(common) {
 const countOf = (n) => (Number.isInteger(n) && n >= 1 ? n : 1);
 
 // Adds one spend to kit-spend-state.json under the lock, or refuses it; count is the spawns it adds (0 for a cost alone).
-function applySpend(common, { head, usd, source, count, lifted, run }) {
+// tx (a subagent's transcript key) books only what its running total grew by since the last flush, and recordOverCap books
+// money already spent past the run's cap instead of refusing it, so the next spawn is the one the breaker stops.
+function applySpend(common, { head, usd, source, count, lifted, run, tx, flush, recordOverCap }) {
 	const file = path.join(common, SPEND);
 	return withEventsLock(common, () => {
 		let s = readJsonOr(file, {});
@@ -159,10 +161,26 @@ function applySpend(common, { head, usd, source, count, lifted, run }) {
 		const heads = s.heads && typeof s.heads === 'object' ? s.heads : {};
 		// A call with no run (a priced cost, a caller that has no session id) keeps the run the state already holds.
 		const runId = run !== undefined ? run : s.run;
+		const agentUsd = s.agentUsd && typeof s.agentUsd === 'object' && !Array.isArray(s.agentUsd) ? { ...s.agentUsd } : {};
 		const state = { ...(runId !== undefined ? { run: runId } : {}), runSpawns: Number(s.runSpawns) || 0, usdRun: Number(s.usdRun) || 0, apiUsdRun: Number(s.apiUsdRun) || 0, subEqUsdRun: Number(s.subEqUsdRun) || 0, heads };
 		const key = String(head || 'unknown');
 		const onHead = (Number(heads[key]) || 0) + count;
-		const cost = Number.isFinite(usd) && usd > 0 ? usd : 0;
+		let cost = Number.isFinite(usd) && usd > 0 ? usd : 0;
+		if (tx !== undefined) {
+			const was = Number(agentUsd[tx]) || 0;
+			cost = Math.max(0, cost - was);
+			// A small delta waits for the next flush, unless it is the last one or the run is at its cap.
+			if (flush !== true && cost < 0.05 && state.usdRun + cost <= MAX_USD_RUN + 1e-9) return { ok: true, skipped: 'throttled' };
+			agentUsd[tx] = was + cost;
+		}
+		if (Object.keys(agentUsd).length) state.agentUsd = agentUsd;
+		if (recordOverCap === true) {
+			state.usdRun += cost;
+			if (SUB_SOURCES.has(source)) state.subEqUsdRun += cost;
+			else state.apiUsdRun += cost;
+			writeAtomic(file, `${JSON.stringify(state)}\n`);
+			return { ok: true, runSpawns: state.runSpawns, usdRun: state.usdRun, ...(state.usdRun > MAX_USD_RUN + 1e-9 ? { overCap: true } : {}) };
+		}
 		let reason = null;
 		if (onHead > MAX_PER_HEAD) reason = `${onHead} spawns on HEAD ${key.slice(0, 12)}, the limit is ${MAX_PER_HEAD} per HEAD`;
 		else if (state.runSpawns + count > MAX_PER_RUN) reason = `${state.runSpawns + count} spawns in this run, the limit is ${MAX_PER_RUN} per run`;
@@ -193,6 +211,25 @@ export function recordSpawn(common, spawn) {
 	const s = spawn || {};
 	if (SKIPPED_ACTIONS.has(s._kitSwarmAction)) return { ok: true, skipped: true };
 	return applySpend(common, { head: s.head, usd: Number(s.usd) || 0, source: s.source, count: countOf(s._kitSwarmCount), lifted: s.lifted, run: typeof s.run === 'string' && s.run !== '' ? s.run : undefined });
+}
+
+/**
+ * Books a subagent's own spend, keyed by a hash of its transcript path, so a flush adds only what the transcript grew by since
+ * the last one and no role name is ever a key. A delta under $0.05 waits unless flush is set; spend past the $35 run cap is
+ * booked (overCap: true) so the next spawn is refused. It counts no spawn and never changes the lead's run.
+ *
+ * Args:
+ *     common: the git common folder
+ *     call: { tx (the subagent's transcript path), usd (its total so far), source, head, flush }
+ *
+ * Returns:
+ *     { ok: true, ... }, { ok: true, skipped: 'throttled' } or { ok: false, reason }
+ */
+export function recordSubagentSpend(common, call) {
+	const c = call || {};
+	if (typeof c.tx !== 'string' || c.tx === '') return { ok: false, reason: 'a subagent spend names its transcript' };
+	const tx = `tx:${crypto.createHash('sha256').update(c.tx).digest('hex').slice(0, 24)}`;
+	return applySpend(common, { head: c.head, usd: Number(c.usd) || 0, source: c.source, count: 0, run: undefined, tx, flush: c.flush === true, recordOverCap: true });
 }
 
 /**

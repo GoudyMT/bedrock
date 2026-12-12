@@ -8,6 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const Module = require('module');
 const { spawnSync } = require('child_process');
 
 const CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/;
@@ -32,7 +33,7 @@ const SWARM_ROLES = {
   researcher: 'researcher',
   scanner: 'scanner',
 };
-const LISTED_ROLE = /^(?:[\w.-]+:)?(builder|tester|writer|checker|reviewer|implementer|researcher|scanner|auditor|verifier|test-writer|test-reviewer|drafter|explore|plan|general-purpose)$/i;
+const LISTED_ROLE = /^(?:[\w.-]+:)?(builder|tester|writer|checker|reviewer|implementer|researcher|scanner|auditor|verifier|test-writer|test-reviewer|drafter|orchestrator|explore|plan|general-purpose)$/i;
 function isAgentCaller(n) {
   if (!n || typeof n !== 'object') return false;
   return Boolean(n.hasAgentField || n.agentId || (n.agentRole && LISTED_ROLE.test(String(n.agentRole).trim())));
@@ -63,6 +64,7 @@ const SUBAGENT_LOCK_TARGETS = [
   ['kit-red-runs.jsonl', /\bkit-red-runs\.jsonl\b/i],
   ['kit-handback-reds.jsonl', /\bkit-handback-reds\.jsonl\b/i],
   ['kit-planted-runs.jsonl', /\bkit-planted-runs\.jsonl\b/i],
+  ['c3-test-skip-rollback.json', /\bc3-test-skip-rollback\.json\b/i],
 ];
 const HOST_CRED_RE = /(?:^|[\\/])(?:\.ssh(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.aws[\\/]credentials(?:[\\/]?$)|\.config[\\/]gh[\\/]hosts\.yml(?:[\\/]?$)|\.git-credentials(?:[\\/]?$)|\.kube[\\/]config(?:[\\/]?$)|\.docker[\\/]config\.json(?:[\\/]?$))/i;
 const HOST_CRED_DIR_RE = /(?:^|[\\/])(?:\.aws|\.kube|\.docker|\.config(?:[\\/]gh)?)[\\/]?$/i;
@@ -639,16 +641,41 @@ function fallbackEnvRead(n) {
   return null;
 }
 
+// M7: the owner's tap, taken only from the kit-approve.cjs that kit-install.json records, compiled from the bytes that were hashed
+// (builtins only), and never for a subagent. Any fault is a no, so the hold stands and the usual grant still applies.
+function m7Approved(claudeInput, kind, claudeHome) {
+  try {
+    if (!claudeHome || claudeInput.agent_id || claudeInput.agentId) return false;
+    const record = path.join(claudeHome, 'kit-install.json');
+    const file = path.join(claudeHome, 'kit-tools', 'kit-approve.cjs');
+    if (hasLink(record) || hasLink(file)) return false;
+    const want = ((JSON.parse(fs.readFileSync(record, 'utf8')).files) || {})['kit-tools/kit-approve.cjs'];
+    if (!want) return false;
+    const bytes = fs.readFileSync(file);
+    if (sha256(bytes) !== want) return false;
+    const m = new Module(file, null);
+    m.filename = file;
+    m.paths = Module._nodeModulePaths(path.dirname(file));
+    m.require = (id) => { if (Module.isBuiltin(id)) return require(id); throw new Error(`unverified require ${id}`); };
+    m._compile(bytes.toString('utf8'), file);
+    return m.exports.ownerApproved(claudeInput, kind) === true;
+  } catch { return false; }
+}
+
+// An agent that names its role but no id (the host gave none) still needs one for the spend books and the call caps.
+const capId = (n) => n.agentId || `agy-${String(n.cid || 'agent').slice(0, 16)}`;
+
 function runGuards(n, opts) {
   const projDir = opts.projectDir || n.cwd;
   const dir = guardDirOf(projDir);
   const hooksDir = opts.claudeHome ? path.join(opts.claudeHome, 'kit-hooks') : path.resolve(__dirname, '..', 'kit-hooks');
   const claudeInput = {
     hook_event_name: 'PreToolUse', tool_name: n.tool_name, tool_input: n.tool_input, cwd: n.cwd,
-    session_id: n.cid, conversation_id: n.cid, tool_use_id: n.tool_use_id,
-    agent_id: n.agentId || undefined, agentId: n.agentId || undefined, agent_type: n.agentRole,
+    session_id: n.cid, conversation_id: n.cid, tool_use_id: n.tool_use_id, agent_type: n.agentRole,
     transcript_path: n.transcriptPath || undefined,
   };
+  // A lead carries no id keys at all: an own key set to undefined reads as a child to a hook that tests the key.
+  if (n.agentId) { claudeInput.agent_id = n.agentId; claudeInput.agentId = n.agentId; }
   const tool = n.tool_name;
   const answers = [];
   const command = SHELLS.has(tool) && typeof n.tool_input.command === 'string' ? n.tool_input.command : null;
@@ -697,7 +724,17 @@ function runGuards(n, opts) {
     const grant = require(path.resolve(__dirname, 'owner-grant.cjs')).runsGrantTool(claudeInput);
     if (grant) answers.push(grant.hookSpecificOutput);
     const scoped = user('test-scope.cjs');
-    if (scoped) answers.push(scoped.hookSpecificOutput);
+    if (scoped) {
+      const h = scoped.hookSpecificOutput;
+      const lifted = !isAgentCaller(n) && h && String(h.permissionDecisionReason || '').startsWith(HOLD_PREFIX) && m7Approved(claudeInput, 'test-scope', opts.claudeHome);
+      if (!lifted) answers.push(h);
+    }
+  }
+  // The call and dollar caps meter every tool an agent makes, not only its spawns.
+  if (isAgentCaller(n)) {
+    const capInput = { ...claudeInput, agent_id: capId(n), agentId: capId(n) };
+    const cap = userCheck(hooksDir, 'call-cap.cjs', capInput, opts.claudeHome);
+    if (cap) answers.push(cap.hookSpecificOutput);
   }
   if (WRITES.has(tool) || SHELLS.has(tool)) {
     const ci = user('ci-fix.cjs');
@@ -705,6 +742,8 @@ function runGuards(n, opts) {
   }
   if (AGENT_TOOLS.has(tool)) {
     for (const name of ['canary.cjs', 'sweep-guard.cjs', 'agent-model.cjs']) {
+      // A spawn an earlier guard already refused starts nothing, so agent-model counts no spawn and takes no slot for it.
+      if (name === 'agent-model.cjs' && answers.some((a) => a && a.permissionDecision === 'deny')) continue;
       const out = user(name);
       if (out) answers.push(out.hookSpecificOutput);
       // A start the canary refuses never happens, so no later hook may count it.
@@ -899,15 +938,15 @@ function preToolUse(input, opts) {
     }
     if (held) return held;
   }
+  // The guards run under an outward hold too, so a guard's own deny counts beside it and the owner's yes for the
+  // outward act never lifts a call another check also holds.
   let list;
-  if (n.outwardHold) list = [{ permissionDecision: 'deny', permissionDecisionReason: n.outwardHold }];
-  else {
-    try {
-      list = runGuards(n, opts);
-    } catch (e) {
-      return deny(`Held: the kit guard could not run (${String((e && e.message) || e).slice(0, 120)}). The owner reinstalls the kit.`);
-    }
+  try {
+    list = runGuards(n, opts);
+  } catch (e) {
+    return deny(`Held: the kit guard could not run (${String((e && e.message) || e).slice(0, 120)}). The owner reinstalls the kit.`);
   }
+  if (n.outwardHold) list = [...list, { permissionDecision: 'deny', permissionDecisionReason: n.outwardHold }];
   const merged = mergeAnswers(list);
   if (merged.decision === 'deny' || merged.decision === 'ask') {
     const lifted = liftOwnerHold(n, merged, opts);
@@ -987,8 +1026,30 @@ function translateHookOutput(event, out) {
   return out;
 }
 
+// The Stop of an agent: its spend tail is booked once, through the call-cap.cjs the install record vouches for (checked before it
+// is loaded). A lead's Stop books nothing, and a flush that fails never holds the stop.
+function stopEvent(input, opts) {
+  try {
+    const hasAgentField = Object.hasOwn(input, 'agentId') || Object.hasOwn(input, 'agent_id');
+    const agentId = String(input.agentId || input.agent_id || '');
+    const agentRole = String(process.env.KIT_AGENT_ROLE || input.agentRole || input.agent_type || '');
+    const cid = String(input.conversationId || input.session_id || '');
+    if (!isAgentCaller({ hasAgentField, agentId, agentRole })) return {};
+    if (hookFault(opts.claudeHome, 'call-cap.cjs')) return {};
+    const hooksDir = opts.claudeHome ? path.join(opts.claudeHome, 'kit-hooks') : path.resolve(__dirname, '..', 'kit-hooks');
+    const file = path.join(hooksDir, 'call-cap.cjs');
+    if (!fs.existsSync(file)) return {};
+    const cap = require(file);
+    if (typeof cap.flushSpend !== 'function') return {};
+    const cwd = String(input.cwd || opts.projectDir || '');
+    cap.flushSpend({ cwd, session_id: cid, agent_id: capId({ agentId, cid }), agent_type: agentRole, transcript_path: String(input.transcript_path || input.transcriptPath || '') || undefined }, { flush: true });
+  } catch { /* a stop is never held by its spend flush */ }
+  return {};
+}
+
 function handle(input, opts = {}) {
   const event = String(input.hookEventName || '');
+  if (event === 'Stop') return stopEvent(input, opts);
   if (event === 'SessionStart') return sessionStart(input, opts);
   if (event === 'PreInvocation') return preInvocation(input, opts);
   if (event === 'PreToolUse') return preToolUse(input, opts);

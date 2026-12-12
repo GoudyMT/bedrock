@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import safeSpawn from './safe-spawn.cjs';
 import { LEDGER_FILES, readLedger } from './ledger.mjs';
@@ -20,6 +20,9 @@ const STATE_FILE = 'kit-dashboard.json';
 const DEFAULT_PORT = 4718;
 const DEFAULT_STREAK_TARGET = 10;
 const START_WAIT_MS = 5000;
+const DEFAULT_GRACE_MS = 30 * 60 * 1000;
+const OPENED_FILE = 'kit-dashboard-opened.json';
+const IDLE_CHECK_MS = 60 * 1000;
 const FORMULA_LEAD = /^[\s|=+\-@]/;
 const CSV_COLUMNS = ['ver', 'build', 'ts', 'evRef', 'cleanRun', 'cleanChecksTotal', 'streak', 'repN', 'repUsd', 'repPct', 'hookP50', 'hookP95', 'contractFaults', 'stage', 'kneeMaxPct', 'airbags', 'handoffs', 'singleFamilyRoots', 'redRejectedFp', 'add', 'del', 'codeAdd', 'testAdd', 'auth', 'apiUsd', 'subEqUsd', 'tokTurn', 'callTurn', 'shChars', 'subHitPct', 'subCwTok', 'exp', 'l4'];
 
@@ -50,6 +53,8 @@ const boardConfig = (root) => jsonAt(path.join(root, 'kit.config.json'))?.board 
 const isValidPort = (p) => Number.isInteger(p) && p >= 1 && p <= 65535;
 
 // A repo is a kit source checkout only when the out-of-repo installer record matches both this script's path and the repo's git common dir.
+// This script may be the source checkout's copy, the installed copy in the kit-tools folder, or the copy in the root's own
+// worktree of that checkout (which shares its git common dir, checked below).
 function isKitRepoRoot(root, opts = {}) {
 	if (typeof opts.isKitRepo === 'boolean') return opts.isKitRepo;
 	const at = containedPath(kitToolsDirOf(opts), 'kit-source.json');
@@ -59,8 +64,9 @@ function isKitRepoRoot(root, opts = {}) {
 	if (common === null) return false;
 	try {
 		const selfReal = fs.realpathSync.native(fileURLToPath(import.meta.url));
-		const expectedBoard = fs.realpathSync.native(path.join(src.sourceRoot, 'user', 'kit-tools', 'board.mjs'));
-		if (normPath(selfReal) !== normPath(expectedBoard)) return false;
+		const real = (p) => { try { return normPath(fs.realpathSync.native(p)); } catch { return null; } };
+		const expected = [path.join(src.sourceRoot, 'user', 'kit-tools', 'board.mjs'), path.join(kitToolsDirOf(opts), 'board.mjs'), path.join(root, 'user', 'kit-tools', 'board.mjs')].map(real);
+		if (!expected.includes(normPath(selfReal))) return false;
 		return normPath(fs.realpathSync.native(common)) === normPath(fs.realpathSync.native(src.gitCommonDir));
 	} catch {
 		return false;
@@ -89,8 +95,10 @@ export function checkVisualLock(root, opts = {}) {
 	const verifySha = (specPath) => {
 		if (typeof expectedSha === 'string' && expectedSha !== '') {
 			if (!specPath || !fs.statSync(specPath).isFile()) return { ok: false, reason: 'the visual lock spec file is missing for sha256 check' };
-			const actual = crypto.createHash('sha256').update(fs.readFileSync(specPath)).digest('hex');
-			if (actual !== expectedSha.toLowerCase()) return { ok: false, reason: 'the visual lock spec sha256 mismatch' };
+			// A checkout with autocrlf holds the spec with CRLF endings: the pin is over its LF text, or its bytes as they are.
+			const bytes = fs.readFileSync(specPath);
+			const hashes = [bytes, Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1')].map((b) => crypto.createHash('sha256').update(b).digest('hex'));
+			if (!hashes.includes(expectedSha.toLowerCase())) return { ok: false, reason: 'the visual lock spec sha256 mismatch' };
 		}
 		return null;
 	};
@@ -278,6 +286,50 @@ function health(port) {
 	});
 }
 
+/**
+ * Whether the browser may open by itself: only when board.autoOpenBrowser is on, never under CI, a test run or with no
+ * terminal, and at most once per loop run (openedRunId is the run that already opened it).
+ * Returns { open, reason }.
+ */
+export function openDecision({ autoOpenBrowser, env = {}, isTTY, runId, openedRunId }) {
+	if (autoOpenBrowser !== true) return { open: false, reason: 'board.autoOpenBrowser is not true' };
+	if (env.CI || env.GITHUB_ACTIONS) return { open: false, reason: 'a CI run' };
+	if (env.NODE_TEST_CONTEXT) return { open: false, reason: 'a test run' };
+	if (!isTTY) return { open: false, reason: 'no terminal' };
+	if (typeof runId !== 'string' || runId === '') return { open: false, reason: 'no build run is open' };
+	if (runId === openedRunId) return { open: false, reason: 'already opened for this run' };
+	return { open: true, reason: '' };
+}
+
+/** The post-closeout idle exit: the server stops once no run is open and nothing asked for the page for the grace time. */
+export function idleExitDue({ runOpen, idleMs, graceMs }) {
+	return runOpen !== true && idleMs >= graceMs;
+}
+
+// The loop driver's log: the run open now (or null) and whether any run was ever started here.
+function loopRuns(common) {
+	const state = { runId: null, everRan: false };
+	if (common === null) return state;
+	let text = '';
+	try { text = fs.readFileSync(path.join(common, 'kit-loop.jsonl'), 'utf8'); } catch { return state; }
+	for (const line of text.split('\n')) {
+		if (!line) continue;
+		let e = null;
+		try { e = JSON.parse(line); } catch { continue; }
+		if (e && e.kind === 'start' && typeof e.run === 'string') { state.runId = e.run; state.everRan = true; }
+		else if (e && e.kind === 'close') state.runId = null;
+	}
+	return state;
+}
+
+// Opens the page in the default browser with no shell: the address is this server's own loopback URL, and the command
+// and its arguments go to execFile as separate words.
+function openBrowser(url) {
+	if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/$/.test(url)) return;
+	const [cmd, args] = process.platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', url]] : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+	try { execFile(cmd, args, { windowsHide: true }, () => {}).unref(); } catch { /* no browser to open: the URL is printed */ }
+}
+
 // The recorded server of this project, when it still answers as this project with the recorded process.
 async function running(root, common) {
 	const state = jsonAt(path.join(common, STATE_FILE));
@@ -289,7 +341,9 @@ async function running(root, common) {
 function serve(root, port, common) {
 	if (!isValidPort(port)) throw new Error('board: port must be an integer between 1 and 65535');
 	const realRoot = fs.realpathSync.native(root);
+	let lastAsk = Date.now();
 	const server = http.createServer((req, res) => {
+		lastAsk = Date.now();
 		const send = (status, type, body) => {
 			res.writeHead(status, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
 			res.end(body);
@@ -321,6 +375,15 @@ function serve(root, port, common) {
 			fs.renameSync(tmp, path.join(common, STATE_FILE));
 		}
 		process.stdout.write(`${DASHBOARD_TITLE}: ${url}\n`);
+		// postCloseoutGraceMs: after the build closes out, the server stops once the page has sat unasked for that long.
+		const graceMs = Number.isFinite(boardConfig(root).postCloseoutGraceMs) ? boardConfig(root).postCloseoutGraceMs : DEFAULT_GRACE_MS;
+		setInterval(() => {
+			const runs = loopRuns(common);
+			if (!runs.everRan || !idleExitDue({ runOpen: runs.runId !== null, idleMs: Date.now() - lastAsk, graceMs })) return;
+			if (common !== null) fs.rmSync(path.join(common, STATE_FILE), { force: true });
+			server.close(() => process.exit(0));
+			setTimeout(() => process.exit(0), 2000).unref();
+		}, IDLE_CHECK_MS).unref();
 	});
 }
 
@@ -361,7 +424,21 @@ async function ensure(root, port, auto) {
 		return 1;
 	}
 	process.stdout.write(`${state.url}\n`);
+	if (auto) autoOpen(root, common, state.url);
 	return 0;
+}
+
+// A kickoff start opens the page once per run; in T3 Code the Preview pane or a Project Script shows it instead.
+function autoOpen(root, common, url) {
+	const runId = loopRuns(common).runId;
+	const openedRunId = jsonAt(path.join(common, OPENED_FILE))?.openedRunId ?? null;
+	const d = openDecision({ autoOpenBrowser: boardConfig(root).autoOpenBrowser, env: process.env, isTTY: Boolean(process.stdout.isTTY), runId, openedRunId });
+	if (!d.open) {
+		process.stderr.write(`board: browser not opened: ${d.reason}. In T3 Code, open ${url} in Preview or add a Project Script that runs board.mjs ensure.\n`);
+		return;
+	}
+	try { fs.writeFileSync(path.join(common, OPENED_FILE), `${JSON.stringify({ openedRunId: runId })}\n`); } catch { return; }
+	openBrowser(url);
 }
 
 async function stop(root) {

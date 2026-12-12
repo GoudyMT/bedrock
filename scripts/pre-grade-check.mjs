@@ -26,7 +26,6 @@ const BINARY_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.ico', '.pdf', '.
 const REF_SHAPE = /^[A-Za-z0-9._\/@{}^~][A-Za-z0-9._\/@{}^~-]*$/;
 const MAX_SCAN_BYTES = 5 * 1024 * 1024;
 
-const slash = (p) => p.split(path.sep).join('/');
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const isText = (v) => typeof v === 'string' && v !== '';

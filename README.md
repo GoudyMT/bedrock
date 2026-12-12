@@ -1,7 +1,9 @@
-# Working Methodology Kit
+# Bedrock
 
 One developer's way of building software with Claude Code, packaged so any new or existing project starts from
-the latest version of it, and every improvement a project makes can flow back in.
+the latest version of it, and every improvement a project makes can flow back in. The repository is
+`GoudyMT/bedrock`; the install command, the skill and the install record keep their names (`/methodology-kit`,
+`kit-install.json`, `kit-plugin`).
 
 It holds the rules (how decisions are made and locked, test-first, test integrity, reviews, security, git and
 release discipline), the session system that keeps long AI-assisted work from drifting (tracking files, the
@@ -26,7 +28,7 @@ flowchart LR
         C["3. Kit report<br/>hook before each compact"]
         D{"4. Owner decides<br/>each rule"}
     end
-    subgraph M["Methodology kit"]
+    subgraph M["Bedrock"]
         E["5. Kit release<br/>generalized, tested, versioned<br/>new rules start as a trial"]
     end
     subgraph X["Every project"]
@@ -50,21 +52,25 @@ The full map, with the three places a rule can live and the skills by situation:
 
 | Folder / file | Installs to | What it is |
 |---|---|---|
-| `user/CLAUDE.md` | `~/.claude/CLAUDE.md` | Global rules for every project. `{{OWNER_NAME}}` is filled from `kit.config.json` and `{{OWNER_PROFILE}}` from `~/.claude/kit-owner-profile.md` at install. |
-| `user/agents/` | `~/.claude/agents/` | Agent roles: builder, checker, orchestrator, scanner. |
-| `user/kit-tools/`, `user/kit-hooks/` | `~/.claude/kit-tools/`, `~/.claude/kit-hooks/` | The merge gate and its audit copies, and the sweep and call-cap hooks: outside every repo, so no branch can edit them. |
-| `user/skills/` | `~/.claude/skills/` | agent-team-build, brainstorm, teacher, teacher-sync, human-factor, methodology-kit; the format skills (pr-body, release-notes, closeout, preview-test, pre-pr-sweep, adr), each with its steps, examples and audit; and the builder and checker rules preloaded by their roles. |
+| `user/CLAUDE.md` | `~/.claude/CLAUDE.md` | Global rules for every project. The owner's name is filled from `kit.config.json` and the owner's profile from `~/.claude/kit-owner-profile.md` at install. |
+| `user/agents/` | `~/.claude/agents/` | Agent roles: builder, checker, drafter, orchestrator, researcher, reviewer, scanner, test-reviewer, tester, writer. |
+| `user/kit-tools/`, `user/kit-hooks/` | `~/.claude/kit-tools/`, `~/.claude/kit-hooks/` | The merge gate and its audit copies, the readers of the owner's yes (`owner-yes.cjs`, and `kit-approve.cjs` for the passkey tap), the launchers, and the sweep, call-cap and spend hooks: outside every repo, so no branch can edit them. |
+| `user/skills/` | `~/.claude/skills/` | The skills: adr, agent-team-build, brainstorm, closeout, debugging, human-factor, methodology-kit, plan-feature, pr-body, pre-pr-sweep, preview-test, release-notes, tdd, teacher, teacher-sync, ui-craft, ui-review; each with its steps, examples and audit. The rules each agent role preloads sit beside them: builder-rules, checker-rules, researcher-rules, reviewer-rules, test-reviewer-rules, tester-rules. |
 | `rules/` | - | The rules themselves: a core and one module per kind of work, tool-neutral Markdown. The only place a rule is edited. |
-| `project/` | the project folder | `AGENTS.md`, `standards/` and `.claude/rules/` (written by `kit.mjs build` from `rules/`), `_Start Here.md`, `_Loop Learnings.md`, `CLAUDE.md`, the four tracking files, `_Templates/`, `.claude/` tools, hooks and settings, and the skills-by-case map (`.claude/kit/skill-cases.json`). |
+| `standards/` | - | The kit repo's own filled adapter for the agent-team build (`standards/agent-team-adapter.md`) and the index of every rule ID (`standards/INDEX.md`). |
+| `project/` | the project folder | `AGENTS.md`, `standards/` and `.claude/rules/` (written by `kit.mjs build` from `rules/`), `_Start Here.md`, `_Loop Learnings.md`, `CLAUDE.md`, the four tracking files, the state and list data files (`_State.json`, `_Decisions.jsonl`, `_List.jsonl`), `_Templates/`, `.claude/` tools, hooks and settings, the skills-by-case map (`.claude/kit/skill-cases.json`), and `.agents/skills/`, the copies of the skills that tools reading `.agents` use (byte-identical to `user/skills/`, held by tests). |
 | `memory/` | `~/.claude/projects/<project>/memory/` | The owner's working style as subject files, with `MEMORY.md` as the index. |
 | `NEW-PROJECT.md` | - | Entry point for a project that starts from nothing. |
 | `EXISTING-PROJECT.md` | - | Entry point for a project that already exists: orient, map, find gaps, then adopt. |
 | `THIRD-PARTY.md` | - | The plugins and skills the kit uses, their makers and licenses, and how to restore them. |
 | `LICENSE`, `NOTICE` | - | The kit's own license, Apache-2.0, and its notice. |
 | `vendor-index.json` | - | What the credited backup of each third-party plugin and skill holds; the copies live in a private repo the config's `vendor.dir` names. |
-| `scripts/kit.mjs` | - | The one tool: install, fold-back, bump, snapshot, restore, scrub, build, measure, find, and the hook reports. Tests in `tests/`. |
-| `docs/` | - | The plan record, the recall and lookup tests, and the 1.0.0 migration record (ledger, IDs, reworded lines). |
+| `scripts/kit.mjs` | - | The kit's main tool: install, fold-back, bump, snapshot, restore, scrub, build, measure, find, status, forget and the hook reports. |
+| `scripts/` | - | The checks around it: `test-run.mjs` (the test runner), `word-check.mjs` (one name for each thing), `coherence-audit.mjs` (14 offline checks that hold text, code and gates to one another), `verify.mjs` (the quick repo check), `recall.mjs` (the recall test) and the CI helpers. |
+| `tests/` | - | The kit's tests: every guard, format and script. CI runs the full suite. |
+| `docs/` | - | The recall and behaviour tests (`docs/evals/`), the build and closeout records (`docs/builds/`), the ledger, the plans, the rule map and the rule-flow page. |
 | `TRIALS.md` | - | New rules on trial, until a second project uses them cleanly. |
+| `CHANGELOG.md`, `VERSION` | - | What each release changed, and the version the next install records. |
 | `kit.config.json` | - | The owner's name (the one settings line), the size caps, retired files and the third-party backup list. |
 | `owner-profile.example.md` | - | The shape of the owner's profile. The real one is `~/.claude/kit-owner-profile.md`, outside the repo, placed into the global rules at install. |
 
@@ -108,6 +114,16 @@ removes the files only that build had.
 Add `--dry-run` to see what would change first. Add `--force` to replace files that differ from the kit; the
 old copies are kept in a dated `kit-backups` folder next to the install record. Use it once, when a machine or
 project adopts the kit for the first time, after reading the dry run.
+
+`node scripts/kit.mjs status "<project folder>"` says whether a project is on the newest release and names each
+file it changed or is missing. `install user` also records where the kit checkout is, for the board and the plugin.
+
+To build the Claude Code plugin (the `kit-plugin` repository publishes it), run the build from a clean release
+tag, or add `--unreleased` for a trial build:
+
+```bash
+node scripts/kit.mjs build plugin --out "<folder>"
+```
 
 To retire a kit project, delete its folder yourself, then clear its guard record (`install user` names each one
 whose folder is gone). Until then, a command that names the folder is held, the forget alone excepted; the record
@@ -156,12 +172,32 @@ remembering (rule:kit-standards):
 - **Before each compact:** counts the rule changes waiting for the kit, backs up the private vault to its own git
   repository (a local commit; the push waits for the owner), and flags third-party plugins that moved past their
   backup.
-- **Before any push:** the push guard asks the owner first.
+- **Before a push outside the push bound** (main, a tag, a force or a delete): the push guard asks the owner first.
+  A feature-branch push and the pull request for it need no yes.
 - **Before any delete outside the session's own folder and the project:** the delete guard asks the owner first.
+- **On agent spawns and calls:** the spend breaker caps spawns per HEAD and dollars per run, and the call cap stops
+  a reviewer at its limit.
 
 The kit's tests also hold the kit itself to its rules: every backup credited, every skill in the case map real,
 briefs pointing to one rules block, memory pointing instead of repeating, a why in every rule section, every
-pointer resolving to a real rule ID, the written-out files matching a fresh build, and the size caps.
+pointer resolving to a real rule ID, the written-out files matching a fresh build, and the size caps. The
+coherence audit (`node scripts/coherence-audit.mjs`) holds the kit's text to its code: every script, path and flag a
+guide names is there, and this file names every role and skill.
+
+## The owner's yes
+
+A held act waits for the owner's yes. In a Claude Code session that is a choice pop-up quoting the act, read from
+the session's own transcript. A script run can also be answered by a passkey tap, with no model and no transcript
+in the loop, so the Antigravity, Codex and Gemini lanes can hold the owner's yes too. The tap is for one `node`
+script run (or one `node --test` run) on the repo state and the bytes shown, and lasts 30 minutes. It counts only
+through `kit-approve.cjs`, and only when `kit-install.json` records that file's hash; any fault is a no, and the
+transcript yes stays the fallback. Only the owner's own terminal starts the ceremony:
+
+```bash
+node ~/.claude/kit-tools/kit-approve.cjs status
+node ~/.claude/kit-tools/kit-approve.cjs enroll [--port N]
+node ~/.claude/kit-tools/kit-approve.cjs approve --kind run-script|test-scope [--cwd DIR] [--port N] -- <command words>
+```
 
 ## Update pipeline
 
@@ -181,7 +217,8 @@ latest kit; an existing one catches up with one command.
 2. The owner picks what is general enough for the kit. Claude writes it in `rules/`, generalized, then runs
    `node scripts/kit.mjs build`. A project still on one standards file is compared section by section; the report
    names the kit rule ID for each changed section.
-3. `node scripts/test-run.mjs` and `node scripts/kit.mjs scrub` must both pass. The runner refuses to start above
+3. `node scripts/test-run.mjs` and `node scripts/kit.mjs scrub` must both pass, with `node scripts/word-check.mjs` and
+   `node scripts/coherence-audit.mjs` clean. The runner refuses to start above
    80% of the temp disk's inodes used, clears the folders of killed runs, and fails if a run leaves anything in temp.
    In the Cowork VM, run the full suite only through it: the VM's shell time limit kills long runs, and a killed
    run's folder stays until the next run sweeps it. A full or `--changed` run is CI's job:
@@ -197,4 +234,4 @@ Run a fold-back at the end of any session that changed the standards, and at the
 The repository is public. `scripts/kit.mjs scrub` checks every kit file for home-folder paths, non-ASCII
 characters and the words in `scrub.local.json` (kept out of git, so the list itself never leaks). The owner's profile is
 not in it: install reads `~/.claude/kit-owner-profile.md` from the owner's own Claude folder. `kit.config.json` holds
-only the owner's first name. Git history before 1.44.0 still holds the old profile file.
+the kit settings; the only personal detail in it is the owner's first name. Git history before 1.44.0 still holds the old profile file.

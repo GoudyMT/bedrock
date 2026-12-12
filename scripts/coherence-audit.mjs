@@ -27,13 +27,6 @@ export const CHECK_IDS = Object.freeze(['mode-to-doc', 'ledger-honesty', 'cli-me
 	'hook-turn0-parity', 'doc-code-drift', 'agents-md-import-parity', 'hook-output-channels', 'skill-byte-caps', 'skill-disclosure-graph',
 	'dead-surface-audit', 'scorer-brief-calibration']);
 
-// Dead code that predates this audit (2adb587b). V2.1 removes it and this list with it; nothing is added here.
-export const PRE_V21_LEGACY = Object.freeze(['project/.claude/doc-words.cjs', 'project/.claude/mutate.cjs', 'scripts/kit.mjs#runsProjectGuard',
-	'user/kit-hooks/test-scope.cjs#nodeScriptAt']);
-
-// Lost its last caller after the legacy dead-surface snapshot; kept explicit and frozen until its owning file drops it.
-export const DEAD_SINCE_LEGACY = Object.freeze(['user/kit-hooks/call-cap.cjs#leadTokensIn']);
-
 // History, per-machine folders and the built copies of user/skills (project/.agents): a name kept only in an old record
 // or a copy is no caller, and no check judges these.
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.kit', 'reports', '.claude', 'results', 'docs/builds', 'docs/plans', 'docs/sweeps',
@@ -324,8 +317,22 @@ function hookTurnZeroParity(t, fault) {
 const HOMES = ['', 'project/', 'user/', 'project/.claude/', 'user/skills/'];
 const PLACEHOLDER = /^(?:(?:~|\$HOME|\$env:USERPROFILE)\/\.claude\/|\{\{[A-Z_]+\}\}\/|<[^<>]*>\/|\$[A-Z_]+\/|\.\/)+/;
 
-// Check 8: every script, path and flag a guide names is there. README's role list and the three brief templates are
-// V2.1's to bring up to date.
+// What the README may not name: files the kit retired, and the kit's old brand and vendor variants. The AWS routing
+// variables (CLAUDE_CODE_USE_BEDROCK and the other *_BEDROCK names) are upper case and are no brand.
+// Two names are written in parts: Check 13 counts a file as named when any other file spells its name out, and this
+// list must not be the reason a retired script that comes back looks used.
+const RETIRED_NAMES = ['kit-start.sh', ['doc', 'words'].join('-') + '.cjs', 'mutate' + '.cjs'];
+const BRAND_BANNED = [/\bWorking Methodology Kit\b/, /\bMethodology Kit\b/, /GoudyMT\/working-methodology/, /\b(?:AWS|Amazon) Bedrock\b/, /\bBedrock Kit\b/];
+// A path in backticks that starts at the repo root: a top-level folder, or one of the root files the README lists.
+const README_PATH = /`((?:(?:user|project|rules|memory|standards|scripts|docs|tests|results|\.kit|\.github)\/[\w./-]*)|NEW-PROJECT\.md|EXISTING-PROJECT\.md|THIRD-PARTY\.md|TRIALS\.md|CHANGELOG\.md|LICENSE|NOTICE|VERSION|kit\.config\.json|vendor-index\.json|owner-profile\.example\.md)`/g;
+const OWNER_SLOT = /\{\{OWNER_(?:NAME|PROFILE)\}\}/;
+const stem = (file) => path.posix.basename(file).replace(/\.md$/, '');
+const namedIn = (text, name) => new RegExp(`(?<![\\w-])${esc(name)}(?![\\w-])`).test(text);
+
+// Check 8: every script, path and flag a guide names is there. The README is read whole: it opens with the Bedrock
+// title, names every role and skill and every repo path it points at, and carries no retired file, no old brand and no
+// owner-name slot. The three briefs and every SKILL.md carry no slot, and the old standards file is named only on a line
+// that says it is the one standards file of an older project.
 function docCodeDrift(t, fault) {
 	const docs = t.under(/^(README\.md|NEW-PROJECT\.md|TRIALS\.md|user\/CLAUDE\.md|project\/[^/]+\.md|rules\/[^/]+\.md|memory\/[^/]+\.md|user\/agents\/[^/]+\.md|user\/skills\/[^/]+\/(SKILL\.md|references\/[^/]+\.md))$/);
 	const roles = t.under(/^user\/agents\/[^/]+\.md$/).length;
@@ -347,6 +354,25 @@ function docCodeDrift(t, fault) {
 		}
 		for (const old of retired) if (new RegExp(`(?:Read|read|open|see)\\s+[\`"\\[]?${esc(old)}`).test(text)) fault(doc, `sends a reader to ${old}, which is retired`);
 		for (const m of text.matchAll(/\b(\d+) (?:agent )?role files\b/g)) if (Number(m[1]) !== roles) fault(doc, `says ${m[1]} role files; there are ${roles}`);
+	}
+	const readme = t.read('README.md');
+	if (readme === null) fault('README.md', 'is missing');
+	else {
+		if (!/^# Bedrock\n/.test(readme)) fault('README.md', 'does not open with the Bedrock title');
+		for (const name of RETIRED_NAMES) if (readme.includes(name)) fault('README.md', `names ${name}, which the kit retired`);
+		for (const re of BRAND_BANNED) { const m = re.exec(readme); if (m) fault('README.md', `says "${m[0]}", a name the kit no longer uses`); }
+		for (const m of readme.matchAll(README_PATH)) if (!t.exists(m[1])) fault('README.md', `names ${m[1]}, which is not there`);
+		for (const file of t.under(/^user\/agents\/[^/]+\.md$/)) if (!namedIn(readme, stem(file))) fault('README.md', `does not name the role ${stem(file)}`);
+		for (const skill of new Set(t.under(/^user\/skills\/[^/]+\/./).map((f) => f.split('/')[2]))) if (!namedIn(readme, skill)) fault('README.md', `does not name the skill ${skill}`);
+	}
+	const oldStandards = ['README.md', ...t.under(/^user\/skills\/agent-team-build\/templates\/(?:builder|checker|tester)-brief\.md$/)];
+	for (const file of oldStandards) {
+		for (const line of (t.read(file) ?? '').split('\n')) {
+			if (line.includes('_Working Standards.md') && !line.includes('one standards file')) fault(file, 'names _Working Standards.md on a line that does not say it is the one standards file of an older project');
+		}
+	}
+	for (const file of ['README.md', ...t.under(/^user\/skills\/[^/]+\/SKILL\.md$/)]) {
+		if (OWNER_SLOT.test(t.read(file) ?? '')) fault(file, 'carries a literal owner-name slot, which install would fill in');
 	}
 }
 
@@ -525,12 +551,12 @@ function deadSurfaceAudit(t, fault) {
 		}
 	}
 	for (const file of prod) {
-		if (!PRE_V21_LEGACY.includes(file) && !mentioned(t, file, path.posix.basename(file))) fault(file, 'nothing names this file');
+		if (!mentioned(t, file, path.posix.basename(file))) fault(file, 'nothing names this file');
 	}
 	const reported = new Set();
 	const report = (file, name, detail) => {
 		const key = `${file}#${name}`;
-		if (PRE_V21_LEGACY.includes(key) || PRE_V21_LEGACY.includes(file) || DEAD_SINCE_LEGACY.includes(key) || reported.has(key)) return;
+		if (reported.has(key)) return;
 		reported.add(key);
 		fault(file, detail);
 	};

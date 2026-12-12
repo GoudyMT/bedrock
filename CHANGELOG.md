@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.0 - 2026-12-10
+
+Cuts over to Bedrock v2.0.0 with passkey approval, worker caps, and Dashboard v0.1.
+
+### Added
+- Adds worker role caps and a $35/run spend breaker, closes K549 (`create_threads`), K550 (`c3-test-skip-rollback.json` protection), and K553 (Python skip aliases), and adds dual `scored:`/`scored-tree:` recall hashing.
+- Unlocks Build Dashboard v0.1 behind its pinned `LOCK-WRITEUP.md` spec with `kit-source.json`, safe non-shell browser auto-open once per run, 30m post-closeout idle exit, and `loop.mjs` kickoff wiring.
+
+### Changed
+- Adds Phase 0 dual-accept for Bedrock slugs and titles, zero-dep WebAuthn passkey approval (`kit-approve.cjs`), retires `kit-start.sh`, fixes K544/K545 and LF guard hashing, and updates `README.md` and `coherence-audit.mjs`.
+
 ## 1.58.0 - 2026-12-10
 
 Standardizes PR visuals, adds polyglot skip guards, and extends model-gate portability.

@@ -441,6 +441,50 @@ function sessionYes(act, { since = 0, sessionId = process.env.CLAUDE_CODE_SESSIO
 	return best;
 }
 
+// M7 (additive): the owner's passkey tap, asked of the kit-approve.cjs in the Claude folder with no session transcript
+// in the loop, so a lane with no Claude transcript (Antigravity, Codex, Gemini) can still hold the owner's yes. The tool
+// counts only when kit-install.json records its hash and the bytes read now match it; it is compiled from those bytes
+// with builtin modules alone. Any fault (no record, a link, a wrong hash, a throw, anything but true) is a no, and the
+// transcript readers above stay the fallback until V2.1.
+function loadKitApprove() {
+	const base = home();
+	// An unfilled copy reads home() from CLAUDE_CONFIG_DIR, which a caller sets: the tap then counts only from the account's
+	// own ~/.claude, so a planted folder with its own record and tool is never asked (R3-F1).
+	if (INSTALLED_HOME.startsWith('{' + '{') && path.resolve(base) !== path.resolve(path.join(os.homedir(), '.claude'))) return null;
+	const plain = (file) => { const st = fs.lstatSync(file, { throwIfNoEntry: false }); return Boolean(st && st.isFile() && !st.isSymbolicLink()); };
+	const record = path.join(base, 'kit-install.json');
+	const tool = path.join(base, 'kit-tools', 'kit-approve.cjs');
+	if (!plain(record) || !plain(tool)) return null;
+	const want = ((JSON.parse(fs.readFileSync(record, 'utf8')).files) || {})['kit-tools/kit-approve.cjs'];
+	if (typeof want !== 'string' || !want) return null;
+	const bytes = fs.readFileSync(tool);
+	if (require('crypto').createHash('sha256').update(bytes).digest('hex') !== want) return null;
+	const Module = require('module');
+	const m = new Module(tool, null);
+	m.filename = tool;
+	m.paths = Module._nodeModulePaths(path.dirname(tool));
+	m.require = (id) => { if (Module.isBuiltin(id)) return require(id); throw new Error(`unverified require ${id}`); };
+	m._compile(bytes.toString('utf8'), tool);
+	return m.exports;
+}
+
+function passkeyApproval(input, kind) {
+	try {
+		const mod = loadKitApprove();
+		if (!mod || typeof mod.ownerApproval !== 'function') return null;
+		const got = mod.ownerApproval(input, kind);
+		if (!got || typeof got.challenge !== 'string' || !got.challenge || typeof got.approvedAt !== 'number' || !Number.isFinite(got.approvedAt)) return null;
+		return { challenge: got.challenge, approvedAt: got.approvedAt };
+	} catch { return null; }
+}
+
+function passkeyApproved(input, kind) {
+	try {
+		const mod = loadKitApprove();
+		return Boolean(mod && typeof mod.ownerApproved === 'function' && mod.ownerApproved(input, kind) === true);
+	} catch { return false; }
+}
+
 // Why no pop-up of this session can be read at all, or '' (New 2, build 12): a script run from the owner's terminal
 // needs the session's id, and finds its transcript only from the repo that session works in.
 function sessionGap({ sessionId = process.env.CLAUDE_CODE_SESSION_ID, repo = process.cwd() } = {}) {
@@ -793,4 +837,4 @@ if (require.main === module && process.argv[2] === '--push-spend') {
 	process.exitCode = shellSessions().some(({ sessionId, provider }) => pushSpend({ ids, sessionId, provider }).ok) ? 0 : 1;
 }
 
-module.exports = { YES_RECORD, yesCanary, home, ownerYes, actText, howToAsk, askText, yesText, neverText, heldText, pushGrant, grantsRef, sessionYes, sessionAnswers, sessionLatest, sessionCut, unquotedYes, sessionGap, tailLines, FRESH_MS, recordOf, parseAct, recordYes, logOpen, OUTWARD_TOOLS, MCP_PREFIX, GRANT_FILE, CONVERSATION_ID, SKEW_MS, throughLink, pushCheck, pushSpend };
+module.exports = { YES_RECORD, yesCanary, home, ownerYes, actText, howToAsk, askText, yesText, neverText, heldText, pushGrant, grantsRef, sessionYes, passkeyApproval, passkeyApproved, sessionAnswers, sessionLatest, sessionCut, unquotedYes, sessionGap, tailLines, FRESH_MS, recordOf, parseAct, recordYes, logOpen, OUTWARD_TOOLS, MCP_PREFIX, GRANT_FILE, CONVERSATION_ID, SKEW_MS, throughLink, pushCheck, pushSpend };

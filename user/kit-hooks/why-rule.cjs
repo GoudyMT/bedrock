@@ -1146,6 +1146,10 @@ function heldKind(rel, abs) {
 // The red-run records a tester's hand-back is judged against: only the kit's runner writes them, never a tool call.
 const RED_RECORDS = /(?:^|[\\/])kit-(?:red-runs|handback-reds|planted-runs)\.jsonl$/i;
 const RED_NAMES = ['kit-red-runs.jsonl', 'kit-handback-reds.jsonl', 'kit-planted-runs.jsonl'];
+// K550: the file that switches the extended skip guards off (skipGuardMode). Only the owner writes it, so a tool never creates,
+// edits or removes it, by name, by a wildcard that can name it, or through the folder that holds it.
+const SKIP_ROLLBACK_RE = /(?:^|[\\/])c3-test-skip-rollback\.json$/i;
+const SKIP_ROLLBACK_NAME = 'c3-test-skip-rollback.json';
 
 /**
  * Why a write to one absolute path is held, or null: a red-run record always; under an active or corrupt gate lock a
@@ -1163,18 +1167,22 @@ function pathHold(abs) {
 	for (const p of new Set([path.resolve(abs), realNearest(abs), opened, realNearest(opened)])) {
 		const red = { file: p, reason: `Held: ${path.basename(p)} is or holds a red-run record that only the kit's test runner writes; stop and ask the lead.` };
 		if (RED_RECORDS.test(p)) return red;
+		const skip = { file: p, reason: `Held: ${SKIP_ROLLBACK_NAME} is the owner's switch for the skip guards; stop and ask the lead.` };
+		if (SKIP_ROLLBACK_RE.test(p)) return skip;
 		// A wildcard that can name a record, or the folder that holds one (the git folder). The worktree top is not
 		// checked here: every `.` argument would be held for good once a record exists.
 		const base = path.basename(p);
 		// Only in a folder that can hold a record (the git folder, or a path whose folder is itself a wildcard): a
 		// wildcard in an ordinary folder such as tests/* names no record, and holding it falsely holds `npm test -- tests/*`.
 		const dirOf = path.dirname(p);
-		if (/[*?[]/.test(base) && (/[\\/]\.git(?:[\\/]|$)/i.test(dirOf) || /[*?[]/.test(dirOf) || RED_NAMES.some((n) => fs.existsSync(path.join(dirOf, n))))) {
+		if (/[*?[]/.test(base) && (/[\\/]\.git(?:[\\/]|$)/i.test(dirOf) || /[*?[]/.test(dirOf) || [...RED_NAMES, SKIP_ROLLBACK_NAME].some((n) => fs.existsSync(path.join(dirOf, n))))) {
 			let re = null;
 			try { re = new RegExp(`^${base.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i'); } catch { return red; }
 			if (RED_NAMES.some((n) => re.test(n))) return red;
+			if (re.test(SKIP_ROLLBACK_NAME)) return skip;
 		}
 		if (RED_NAMES.some((n) => fs.existsSync(path.join(p, n)))) return red;
+		if (fs.existsSync(path.join(p, SKIP_ROLLBACK_NAME))) return skip;
 		const where = placeOf(p);
 		if (!where) continue;
 		const held = gateHold([where.rel], activeGateLock(where.top), p);
@@ -1716,28 +1724,39 @@ function nonJsSkipFaults(kind, src) {
 		const modNames = new Set(['pytest']);
 		const unitNames = new Set(['unittest']);
 		const plainFrom = new Set();
-		for (const m of joinedCode.matchAll(/\bfrom\s+(pytest|unittest)\s+import\s+(\([^)]*\)|[^\n]+)/g)) {
+		// Python statements end at a line break or a semicolon (the code is read with strings and comments blanked), so each
+		// import is read alone; a name is a Unicode identifier and is escaped before it joins a pattern.
+		// A backslash line continuation joins its two lines first, so an import split across them is still one statement.
+		const importCode = joinedCode.replace(/\\[ \t]*\r?\n/g, ' ').replace(/;/g, '\n');
+		// Past a Unicode alias a plain \b sees no edge, so the end of a name is the end of the identifier characters.
+		const NAME_END = '(?![\\p{L}\\p{Mn}\\p{Mc}\\p{Nd}\\p{Pc}_])';
+		const IDENT = /^[\p{L}\p{Nl}_][\p{L}\p{Mn}\p{Mc}\p{Nd}\p{Pc}]*$/u;
+		const esc = (s) => s.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+		// The modules that define them count too: unittest.case and _pytest.outcomes.
+		for (const m of importCode.matchAll(/\bfrom\s+(_pytest\.outcomes|pytest|unittest(?:\.case)?)\s+import\s+(\([^)]*\)|[^\n]+)/g)) {
 			for (const part of m[2].replace(/[()]/g, ' ').split(',')) {
 				const [orig, alias] = part.trim().split(/\s+as\s+/);
 				if (!orig) continue;
 				const name = alias || orig;
-				if (m[1] === 'pytest') {
+				if (!IDENT.test(name) || !IDENT.test(orig)) continue;
+				if (/pytest/.test(m[1])) {
 					if (orig === 'skip' || orig === 'xfail') fnNames.add(name);
 					else if (orig === 'mark') markNames.add(name);
 				} else if (/^(?:skip|skipIf|skipUnless|SkipTest)$/.test(orig)) plainFrom.add(`${orig}:${name}`);
 			}
 		}
-		for (const m of joinedCode.matchAll(/^\s*import\s+([^\n]+)$/gm)) {
+		for (const m of importCode.matchAll(/^\s*import\s+([^\n]+)$/gm)) {
 			for (const part of m[1].split(',')) {
 				const [orig, alias] = part.trim().split(/\s+as\s+/);
-				if (orig === 'pytest') modNames.add(alias || orig);
-				if (orig === 'unittest') unitNames.add(alias || orig);
+				if (alias !== undefined && !IDENT.test(alias)) continue;
+				if (orig === 'pytest' || orig === '_pytest.outcomes') modNames.add(alias || orig);
+				if (orig === 'unittest' || orig === 'unittest.case') unitNames.add(alias || orig);
 			}
 		}
-		const MODS = [...modNames].join('|');
-		const UNIT = [...unitNames].join('|');
-		const MARKS = ['\\.\\s*mark', ...(markNames.size ? [`(?<![\\w$.])(?:${[...markNames].join('|')})`] : [])].join('|');
-		const FNS = [...fnNames].join('|');
+		const MODS = [...modNames].map(esc).join('|');
+		const UNIT = [...unitNames].map(esc).join('|');
+		const MARKS = ['\\.\\s*mark', ...(markNames.size ? [`(?<![\\w$.])(?:${[...markNames].map(esc).join('|')})`] : [])].join('|');
+		const FNS = [...fnNames].map(esc).join('|');
 		// The conditional marks: the condition is the first argument (or condition=), read across lines, never the reason.
 		const condOf = (open) => {
 			const args = open === null ? [] : callArgs(joinedCode, open);
@@ -1759,7 +1778,7 @@ function nonJsSkipFaults(kind, src) {
 		for (const m of joinedCode.matchAll(callRe)) hit(lineOf(m.index), 'a runtime skip or xfail (pytest.skip, pytest.skip.Exception, pytest.xfail)', '#', true);
 		// unittest: @unittest.skip, @unittest.skipIf(cond, why), self.skipTest(), raise unittest.SkipTest.
 		const plain = [...plainFrom].map((e) => e.split(':')[1]);
-		const unitRe = new RegExp(`(?<![\\w$.])(?:${UNIT})\\s*\\.\\s*(skip|skipIf|skipUnless)\\b(\\s*\\()?${plain.length ? `|(?<![\\w$.])(${plain.map((n) => n.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('|')})\\b(\\s*\\()?` : ''}`, 'g');
+		const unitRe = new RegExp(`(?<![\\w$.])(?:${UNIT})\\s*\\.\\s*(skip|skipIf|skipUnless)\\b(\\s*\\()?${plain.length ? `|(?<![\\w$.])(${plain.map(esc).join('|')})${NAME_END}(\\s*\\()?` : ''}`, 'gu');
 		for (const m of joinedCode.matchAll(unitRe)) {
 			let kindName = m[1];
 			let paren = m[2];
@@ -1772,7 +1791,10 @@ function nonJsSkipFaults(kind, src) {
 			}
 			hit(lineOf(m.index), `a skipped unittest (${kindName})`, '#', false);
 		}
-		for (const m of joinedCode.matchAll(/(?<![\w$])self\s*\.\s*skipTest\s*\(|\braise\s+(?:[\w$]+\s*\.\s*)*SkipTest\b/g)) hit(lineOf(m.index), 'a runtime unittest skip (self.skipTest, SkipTest)', '#', true);
+		// SkipTest is raised by its name or by the alias it was imported as.
+		const skipTests = ['SkipTest', ...[...plainFrom].map((e) => e.split(':')).filter(([o]) => o === 'SkipTest').map(([, n]) => n)];
+		const raiseRe = new RegExp(`(?<![\\w$])self\\s*\\.\\s*skipTest\\s*\\(|\\braise\\s+(?:[\\p{L}\\p{Nl}\\p{Mn}\\p{Mc}\\p{Nd}\\p{Pc}_$]+\\s*\\.\\s*)*(?:${skipTests.map(esc).join('|')})${NAME_END}`, 'gu');
+		for (const m of joinedCode.matchAll(raiseRe)) hit(lineOf(m.index), 'a runtime unittest skip (self.skipTest, SkipTest)', '#', true);
 	} else if (kind === 'go') {
 		const code = codeOf;
 		const names = new Set(['t', 'b', 'tb', 'f']);
@@ -2955,6 +2977,13 @@ function judgeShell(command, cwd) {
 		const held = pathHold(abs);
 		if (held) return { held };
 	}
+	// Under enforce the owner's switch is held with no gate lock too: any command naming it, and any write whose target
+	// the shell builds inside the git folder (where the switch lives), since pathHold cannot read either.
+	if (process.env.KIT_C3_SKIP_GUARDS === 'enforce') {
+		if (/c3-test-skip-rollback/i.test(String(command || ''))) return { held: { file: SKIP_ROLLBACK_NAME, reason: `Held: ${SKIP_ROLLBACK_NAME} is the owner's switch for the skip guards; stop and ask the lead.` } };
+		const intoGit = targets.dynamic.find((d) => /(?:^|[\\/\s"'$])\.git(?:[\\/\s"']|$)|--git-(?:common-)?dir|\bGIT_DIR\b/i.test(d));
+		if (intoGit) return { held: { file: intoGit, reason: `Held: this command writes to ${intoGit.slice(0, 60)}, a target in the git folder the guard cannot read; name the file plainly.` } };
+	}
 	for (const abs of targets.writes) {
 		const where = placeOf(path.resolve(openedName(abs)));
 		if (!where || !isTestFile(where.rel) || optedOut(where.top) || !lockedState(activeGateLock(where.top))) continue;
@@ -2975,7 +3004,10 @@ const SKIP_GUARD_ID = 'shadow-116-c3-test-skip-guards';
 
 function skipGuardMode(top) {
 	const common = gitDirs(top)[1];
-	if (common && fs.existsSync(path.join(common, 'c3-test-skip-rollback.json'))) return 'off';
+	// lstat: a folder or a link of that name is no switch, and a missing file is no error.
+	let st = null;
+	try { st = common ? fs.lstatSync(path.join(common, SKIP_ROLLBACK_NAME), { throwIfNoEntry: false }) : null; } catch { st = null; }
+	if (st && st.isFile()) return 'off';
 	return process.env.KIT_C3_SKIP_GUARDS === 'enforce' ? 'enforce' : 'shadow';
 }
 
@@ -3017,6 +3049,8 @@ function skipGuardAnswer(tool, given, rel, abs, where) {
 	} catch (error) {
 		// Under its own id, so a crash here never reads as the why-rule corrupt-lock row; a shadow-mode crash is small, an enforced one high.
 		logSkipRow(where.top, { kind: 'hook-error', id: SKIP_GUARD_ID, hook: 'why-rule.cjs', tier: mode === 'enforce' ? 'high' : 'small', error: String((error && error.message) || error).slice(0, 80) });
+		// Enforced, a guard that cannot read the write holds it (fail closed); in shadow the write goes through.
+		if (mode === 'enforce') return { held: { file: rel, reason: `Held: ${String(rel).replace(/[^\x20-\x7e]/g, '?').slice(0, 50)} could not be checked for test skips (guard crashed); stop and ask the lead.`.slice(0, 128) } };
 	}
 	return null;
 }

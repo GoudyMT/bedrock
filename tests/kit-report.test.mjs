@@ -267,3 +267,60 @@ test('U2 report-scrub scrubs seatTuple safely', async () => {
 	const { projectDir, home } = setup();
 	assert.ok(scrub({ ...CLEAN, seatTuple: raw }, knownWords(projectDir, home)).length > 0);
 });
+
+
+// why: guards rule:security-standards (H4: the word bedrock is free only in the kit's own repo; a consumer repo named bedrock stays private)
+test('H4 knownWords frees the word bedrock only for the kit repo on GitHub, and never in the shared common list', () => {
+	const mk = (dirName, remote, own) => {
+		const root = kitTemp.makeTemp('h4-');
+		const projectDir = path.join(root, dirName);
+		const home = path.join(root, 'home');
+		fs.mkdirSync(path.join(projectDir, '.kit'), { recursive: true });
+		fs.mkdirSync(home);
+		const g = (...a) => spawnSync('git', a, { cwd: projectDir, encoding: 'utf8' });
+		g('init', '-q', '-b', 'main');
+		if (remote) g('remote', 'add', 'origin', remote);
+		g('config', 'user.name', 'Quillon Marsh');
+		g('config', 'user.email', 'qmarsh@example.org');
+		if (own) fs.writeFileSync(path.join(home, 'kit-scrub-words.json'), JSON.stringify({ words: own }));
+		return { projectDir, home };
+	};
+	const about = { ...CLEAN, title: 'Bedrock guard check holds a read', note: 'The Bedrock launcher named the file.' };
+	for (const [dir, remote] of [
+		['bedrock', 'https://github.com/GoudyMT/bedrock.git'],
+		['checkout', 'https://github.com/GoudyMT/bedrock'],
+		['checkout', 'https://github.com/GoudyMT/bedrock/'],
+		['checkout', 'git@github.com:GoudyMT/bedrock.git'],
+		['bedrock', 'https://github.com/GoudyMT/working-methodology.git'],
+		['working-methodology', 'https://github.com/GoudyMT/working-methodology.git'],
+	]) {
+		const { projectDir, home } = mk(dir, remote);
+		const words = knownWords(projectDir, home);
+		assert.equal(words.includes('bedrock'), false, `${dir} ${remote}: the kit's own repo may say bedrock`);
+		assert.ok(words.includes('goudymt'), `${remote}: the owner's name is still a word`);
+		assert.deepEqual(scrub(about, words), [], `${dir} ${remote}: a report about the kit passes`);
+		assert.ok(scrub({ ...CLEAN, note: 'GoudyMT saw it' }, words).some((w) => /names this project/.test(w)), 'the owner name is still refused');
+	}
+	for (const [dir, remote] of [
+		['bedrock', 'https://github.com/acme/bedrock.git'],
+		['shop', 'https://github.com/acme/bedrock'],
+		['shop', 'https://github.com/GoudyMT/bedrock-fork.git'],
+		['shop', 'https://github.com/GoudyMT/bedrock-fork'],
+		['bedrock', 'https://git.zebracorn.example/team/bedrock.git'],
+		['shop', 'https://evil.example/GoudyMT/bedrock.git'],
+		['shop', 'https://github.com/evil/GoudyMT/bedrock.git'],
+		['bedrock', null],
+	]) {
+		const { projectDir, home } = mk(dir, remote);
+		const words = knownWords(projectDir, home);
+		assert.ok(words.includes('bedrock'), `${dir} ${remote}: a consumer repo named bedrock keeps the word`);
+		assert.ok(scrub(about, words).some((w) => /names this project/.test(w)), `${dir} ${remote}: its reports are refused`);
+	}
+	// The owner's own list is never loosened, even in the kit's repo.
+	const { projectDir, home } = mk('checkout', 'https://github.com/GoudyMT/bedrock.git', ['Bedrock']);
+	assert.ok(knownWords(projectDir, home).includes('bedrock'), 'a word the owner listed stays');
+	// The shared list a consumer repo is read against does not hold it, and neither does an AWS variable name.
+	const src = fs.readFileSync(path.join(KIT, 'project', '.claude', 'report-scrub.mjs'), 'utf8');
+	assert.equal(/const COMMON = new Set\(\[[^\]]*bedrock/i.test(src), false, 'bedrock is not in COMMON');
+	assert.equal(/CLAUDE_CODE_USE_BEDROCK|_BEDROCK/.test(src), false, 'no AWS variable is a scrub term');
+});

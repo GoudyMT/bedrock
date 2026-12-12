@@ -13,7 +13,9 @@
     "user/skills/pre-pr-sweep/approve.mjs"
    ],
    "tests": [
+    "tests/agy-adapter.test.mjs",
     "tests/call-cap-reserve.test.mjs",
+    "tests/event-log.test.mjs",
     "tests/flow-lock.test.mjs",
     "tests/guard-rows.test.mjs",
     "tests/handoff.test.mjs",
@@ -99,7 +101,12 @@
   "code-standards": {
    "guards": [],
    "scripts": [],
-   "tests": [],
+   "tests": [
+    "tests/call-cap-reserve.test.mjs",
+    "tests/flow-lock.test.mjs",
+    "tests/gate-plan.test.mjs",
+    "tests/pre-grade.test.mjs"
+   ],
    "workflows": []
   },
   "size-budgets": {
@@ -108,6 +115,7 @@
     "project/.claude/size-band.mjs"
    ],
    "tests": [
+    "tests/board-ledger.test.mjs",
     "tests/kit-helpers.mjs",
     "tests/kit-install.test.mjs",
     "tests/kit-rules.test.mjs",
@@ -130,7 +138,8 @@
    "guards": [],
    "scripts": [],
    "tests": [
-    "tests/kit-install.test.mjs"
+    "tests/kit-install.test.mjs",
+    "tests/loop.test.mjs"
    ],
    "workflows": []
   },
@@ -217,6 +226,8 @@
     "project/.claude/project-map.mjs"
    ],
    "tests": [
+    "tests/board-ledger.test.mjs",
+    "tests/board.test.mjs",
     "tests/kit-install.test.mjs"
    ],
    "workflows": []
@@ -274,7 +285,9 @@
   "pre-commit": {
    "guards": [],
    "scripts": [],
-   "tests": [],
+   "tests": [
+    "tests/git-hooks.test.mjs"
+   ],
    "workflows": []
   },
   "commit-message-format": {
@@ -327,10 +340,12 @@
    "tests": [
     "tests/build-record.test.mjs",
     "tests/guards-hold.test.mjs",
+    "tests/kit-hooks.test.mjs",
     "tests/kit-recall.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/kit-sweep-outcome.test.mjs",
     "tests/lean-fit-holds.test.mjs",
+    "tests/release-check.test.mjs",
     "tests/visuals.test.mjs"
    ],
    "workflows": []
@@ -385,9 +400,11 @@
     "user/kit-tools/merge-gate.mjs"
    ],
    "tests": [
+    "tests/agy-adapter.test.mjs",
     "tests/aligned-2r-sweep.test.mjs",
     "tests/kit-hooks.test.mjs",
     "tests/kit-install.test.mjs",
+    "tests/launcher-verify.test.mjs",
     "tests/merge-gate-server.test.mjs",
     "tests/merge-gate.test.mjs",
     "tests/merge-on-green.test.mjs",
@@ -411,6 +428,7 @@
     "scripts/kit.mjs"
    ],
    "tests": [
+    "tests/coherence-audit.test.mjs",
     "tests/hold-modes.test.mjs",
     "tests/kit-helpers.mjs",
     "tests/kit-hooks.test.mjs",
@@ -544,9 +562,12 @@
    "scripts": [],
    "tests": [
     "tests/agy-adapter.test.mjs",
+    "tests/call-cap-reserve.test.mjs",
     "tests/ci-workflows.test.mjs",
+    "tests/coherence-audit.test.mjs",
     "tests/guards-hold.test.mjs",
     "tests/guards-outside.test.mjs",
+    "tests/kit-approve.test.mjs",
     "tests/kit-install.test.mjs",
     "tests/kit-plugin.test.mjs",
     "tests/kit-push-secrets.test.mjs",
@@ -718,12 +739,10 @@
   }
  },
  "prose": [
-  "code-standards",
   "session-workflow",
   "fix-round-limit",
   "dual-horizon",
   "re-plan-on-failure",
-  "pre-commit",
   "correction-loop",
   "features-first",
   "mid-design-red-team"

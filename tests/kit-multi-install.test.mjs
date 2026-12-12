@@ -594,7 +594,7 @@ test('fail-closed: kit-start.cjs given missing LAUNCHER or tampered hash denies 
 });
 
 // U1 (v1.56.0): the user settings start the guard launcher through kit-start.cjs, which clears NODE_OPTIONS before node
-// loads, and the plugin does the same for the events that can stop a call. The sh start script (R7.2) stays installed.
+// loads, and the plugin does the same for the events that can stop a call. The sh start script (R7.2) is retired.
 // why: guards rule:outward-acts (a launcher line that no longer clears NODE_OPTIONS, or that skips the start script, is not the line install wrote)
 test('kit-multi-install tests multi-target install and guards-outside standalone retest updates lines 945 to 948 keeping R7.2 intact -> U1-S2', () => {
 	const { home, proj } = installed();
@@ -608,8 +608,26 @@ test('kit-multi-install tests multi-target install and guards-outside standalone
 	assert.equal(cfg.onFailure, 'block');
 	const st = kit.status({ kit: KIT, home, projectDir: proj, ahead: () => 0, protection: () => null, newest: () => null, inodes: () => ({ level: 'ok', text: '' }), claudeVersion: () => '2.1.325 (Claude Code)' });
 	assert.doesNotMatch(st.text, /launcher is not wired/, 'status calls the new line wired');
-	assert.ok(fs.existsSync(path.join(home, 'kit-tools', 'kit-start.sh')), 'the sh start script stays installed (R7.2)');
-	assert.ok(JSON.parse(fs.readFileSync(path.join(home, 'kit-install.json'), 'utf8')).files['kit-tools/kit-start.sh'], 'and stays in the install record');
+	const files = JSON.parse(fs.readFileSync(path.join(home, 'kit-install.json'), 'utf8')).files;
+	for (const name of ['kit-start.cjs', 'kit-approve.cjs']) {
+		assert.ok(fs.existsSync(path.join(home, 'kit-tools', name)), `${name} is installed`);
+		assert.ok(files[`kit-tools/${name}`], `${name} is in the install record`);
+	}
+	assert.ok(!fs.existsSync(path.join(home, 'kit-tools', 'kit-start.sh')), 'the sh start script is retired (U1)');
+	assert.equal(files['kit-tools/kit-start.sh'], undefined, 'and gone from the install record');
+	// An upgrade from an install that still holds the sh start script removes it, and the old file is never kept beside the new one.
+	// The older install wrote the file and recorded its hash, which is what lets a later install remove it.
+	const old = '#!/bin/sh\nexit 0\n';
+	fs.writeFileSync(path.join(home, 'kit-tools', 'kit-start.sh'), old);
+	const recFile = path.join(home, 'kit-install.json');
+	const rec = JSON.parse(fs.readFileSync(recFile, 'utf8'));
+	rec.files['kit-tools/kit-start.sh'] = crypto.createHash('sha256').update(old).digest('hex');
+	fs.writeFileSync(recFile, JSON.stringify(rec));
+	const up = kit.install({ kit: KIT, home, target: 'user' });
+	assert.ok(up.retired.includes('kit-tools/kit-start.sh'), `the upgrade reports it retired: ${JSON.stringify(up.retired)}`);
+	assert.equal(JSON.parse(fs.readFileSync(recFile, 'utf8')).files['kit-tools/kit-start.sh'], undefined, 'and drops it from the record');
+	assert.ok(!fs.existsSync(path.join(home, 'kit-tools', 'kit-start.sh')), 'an upgrade removes a leftover kit-start.sh');
+	assert.ok(fs.existsSync(path.join(home, 'kit-tools', 'kit-start.cjs')), 'and keeps kit-start.cjs');
 	const plugin = kit.pluginHooks().hooks;
 	const lineOf = (event) => (plugin[event] || []).flatMap((e) => e.hooks || []).map((h) => h.command).join('\n');
 	for (const event of ['PreToolUse', 'PreSkillShellCommand', 'ConfigChange']) assert.match(lineOf(event), /^NODE_OPTIONS= .*kit-start\.cjs/, `the plugin starts ${event} through kit-start.cjs`);

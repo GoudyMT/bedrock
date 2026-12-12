@@ -1,0 +1,23 @@
+{
+  "version": "2.0.0",
+  "head": "b73835b6c976abf58085594d0f5a2eae951c86ea",
+  "findings": [
+    { "id": "SF-1", "severity": "high", "security": true, "owner": false, "text": "kit-approve.cjs exported testing seam unconditionally even when installed under ~/.claude/kit-tools (R1-F1)" },
+    { "id": "SF-2", "severity": "high", "security": true, "owner": false, "text": "kit-approve.cjs approvalOf trusted state-file records without re-verifying the signed WebAuthn assertion (R1-F2)" },
+    { "id": "SF-3", "severity": "high", "security": true, "owner": false, "text": "kit-approve.cjs allowLoop check needed repo-relative normalization and loader needed aliased require/gitignored rejection (R7-F1, R1-F3)" },
+    { "id": "SF-4", "severity": "high", "security": true, "owner": false, "text": "plugin-launch.cjs loaded kit-approve.cjs from read-only plugin root instead of owner Claude home (R7-F2)" },
+    { "id": "SF-5", "severity": "high", "security": true, "owner": false, "text": "owner-yes.cjs twins accepted arbitrary CLAUDE_CONFIG_DIR when INSTALLED_HOME was unfilled (R3-F1)" },
+    { "id": "SF-6", "severity": "high", "security": true, "owner": false, "text": "loop.mjs used inline passkeyYes without since enforcement or m7:<challenge> tap keys (R3-F2, R7-F3)" },
+    { "id": "SF-7", "severity": "high", "security": true, "owner": false, "text": "board.mjs rejected worktree paths sharing gitCommonDir and CRLF spec hashes, and loop.mjs fallback left repo root (R7-F4, R3-F3, R7-F8)" },
+    { "id": "SF-8", "severity": "high", "security": true, "owner": false, "text": "approve.mjs since/tapUsed replay and kit-approve.cjs installed-copy child process needed explicit test pins (R4-F1, R5-F1)" },
+    { "id": "SF-9", "severity": "high", "security": true, "owner": false, "text": "agy-adapter.cjs skipped runGuards under outwardHold so one-time grants could lift a second guard hold (R2-F1)" },
+    { "id": "SF-10", "severity": "high", "security": true, "owner": false, "text": "agy-adapter.cjs and why-rule.cjs judgeShell needed c3-test-skip-rollback.json protection under enforce (R2-F2)" },
+    { "id": "SF-11", "severity": "high", "security": true, "owner": false, "text": "why-rule.cjs missed aliased SkipTest raises, Unicode alias boundaries, continued imports, and defining modules (R2-F3)" },
+    { "id": "SF-12", "severity": "high", "security": true, "owner": false, "text": "call-cap.cjs missed agentId camelCase in three sites and safeCheck failed open on subagent crashes (R2-F4)" },
+    { "id": "SF-13", "severity": "high", "security": true, "owner": false, "text": "call-cap.cjs flushSpend sniffed too little to find PLANNER_RESPONSE rows past long first lines (R2-F5)" },
+    { "id": "SF-14", "severity": "medium", "security": true, "owner": false, "text": "agy-adapter.cjs emitted undefined id keys on leads and agent-model.cjs missed create_threads conflicts and per-thread spawn counts (R2-F6, R2-F8)" },
+    { "id": "SF-15", "severity": "medium", "security": true, "owner": false, "text": "scripts/recall.mjs gate() sliced scored-tree lines without excluding removedGate lines (R2-F7)" },
+    { "id": "SF-16", "severity": "high", "security": true, "owner": false, "text": "plugin-launch.cjs liftOwnerHold could wipe merged denies or lift for subagents, kit-launch.cjs preToolUse missed passkey test-scope wiring, and agy-adapter.cjs missed hasLink(record) before reading kit-install.json" }
+  ],
+  "tickets": ["SF-1", "SF-2", "SF-3", "SF-4", "SF-5", "SF-6", "SF-7", "SF-8", "SF-9", "SF-10", "SF-11", "SF-12", "SF-13", "SF-14", "SF-15", "SF-16"]
+}

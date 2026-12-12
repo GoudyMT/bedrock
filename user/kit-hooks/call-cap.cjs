@@ -44,7 +44,19 @@ const ROLE_LIMITS = {
 	scanner: { calls: 60, dollars: 1.0 },
 	explore: { calls: 40, dollars: 0.25 },
 	researcher: { calls: 40, dollars: 0.25 },
+	writer: { calls: 120, dollars: 2.5 },
+	orchestrator: { calls: 150, dollars: 8 },
+	'test-reviewer': { calls: 60, dollars: 3 },
+	drafter: { calls: 60, dollars: 1 },
 };
+// A subagent role no table lists (general-purpose, a plugin role, a name nobody wrote down) is still metered. A Gemini
+// transcript is held at 60 calls and $1 whatever the role (geminiHold takes the lower of the two).
+const DEFAULT_ROLE_LIMIT = { calls: 120, dollars: 6 };
+// The role's limit: an own property only, so a role named constructor or __proto__ reads as unlisted, never as a function.
+const limitOf = (roleName) => (Object.hasOwn(ROLE_LIMITS, roleName) ? ROLE_LIMITS[roleName] : DEFAULT_ROLE_LIMIT);
+// A refusal's role name, as plain ASCII and short, so the whole answer stays within 128 bytes.
+const roleLabel = (name) => String(name).replace(/[^\x20-\x7e]/g, '?').slice(0, 24);
+const clip = (text) => text.slice(0, 128);
 let cachedWarm = null;
 function loadWarm() {
 	if (cachedWarm) return cachedWarm;
@@ -234,10 +246,6 @@ function readTail(file, size) {
 	const lines = buf.toString('utf8').split('\n');
 	// A cut start leaves half a line, which is dropped.
 	return from > 0 ? lines.slice(1) : lines;
-}
-
-function leadTokensIn(lines) {
-	return leadScan(lines).tokens;
 }
 
 // Claude: the last assistant call's input, cache read and cache creation (output stays out). Gemini: prompt + candidates
@@ -436,9 +444,12 @@ function logCtxKnee(input, role, tokens, limit, fence) {
 	if (res && (res.symlink || res.value === false)) logOpen(input, 'refusing symlinked kit-events path');
 }
 
+// A child's id, from either field the hosts use: Claude Code's agent_id or the adapter's agentId.
+const agentIdOf = (input) => String((input && (input.agent_id || input.agentId)) || '');
+
 function claudeSubagentFile(input) {
 	if (!input.transcript_path) return null;
-	const sub = path.join(String(input.transcript_path).replace(/\.jsonl$/, ''), 'subagents', `agent-${input.agent_id}.jsonl`);
+	const sub = path.join(String(input.transcript_path).replace(/\.jsonl$/, ''), 'subagents', `agent-${agentIdOf(input)}.jsonl`);
 	return fs.existsSync(sub) ? sub : null;
 }
 
@@ -451,7 +462,7 @@ function resolveKneeSource(input, warm) {
 	if (sub) return { source: sub, loggedOpen: false };
 	const tp = String(input.transcript_path);
 	if (!fs.existsSync(tp)) {
-		logOpen(input, `missing subagent transcript for ${String(input.agent_id || 'subagent')}`);
+		logOpen(input, `missing subagent transcript for ${(agentIdOf(input) || 'subagent')}`);
 		return { source: null, loggedOpen: true };
 	}
 	let st;
@@ -470,7 +481,7 @@ function resolveKneeSource(input, warm) {
 	if (probed && probed.provider && probed.provider !== 'claude') {
 		return { source: tp, meterRes: probed, loggedOpen: false };
 	}
-	logOpen(input, `missing Claude subagent transcript for ${String(input.agent_id || 'subagent')}; Lead fallback refused`);
+	logOpen(input, `missing Claude subagent transcript for ${(agentIdOf(input) || 'subagent')}; Lead fallback refused`);
 	return { source: null, loggedOpen: true };
 }
 
@@ -499,8 +510,14 @@ function kneeFenceCheck(input, type) {
 	return { knee: null, loggedOpen: resolved.loggedOpen };
 }
 
+// A subagent's call carries its own agent id. A session started with --agent has a role name and no id: it is the lead.
+function isSubagentInput(input) {
+	if (!input || typeof input !== 'object') return false;
+	return [input.agent_id, input.agentId].some((v) => typeof v === 'string' && v !== '');
+}
+
 function check(input) {
-	if (!input.agent_id) return watch(input);
+	if (!isSubagentInput(input)) return watch(input);
 	if (input.tool_name === 'SubagentHandback') return;
 	const t = input.tool_input || {};
 	const type = String(input.agent_type || '');
@@ -623,7 +640,7 @@ function geminiHold(tp, roleName, callCap, dollarCap) {
 	if (!fs.existsSync(tp) || fs.statSync(tp).isDirectory()) return null;
 	const gemini = geminiRoleCalls(tp);
 	if (!gemini) return null;
-	if (gemini.length >= callCap) return { held: deny(`Role call ceiling reached for ${roleName} (${gemini.length} of ${callCap} calls). hand in your report.`) };
+	if (gemini.length >= callCap) return { held: deny(clip(`Role call ceiling reached for ${roleLabel(roleName)} (${gemini.length} of ${callCap} calls). hand in your report.`)) };
 	const spent = gemini.reduce((t, u) => t + dollars(u, priceModel(u.model)), 0);
 	if (spent >= dollarCap) return { held: deny(`Dollar ceiling reached ($${spent.toFixed(2)} of $${dollarCap.toFixed(2)}). hand in your report.`) };
 	return { held: null };
@@ -631,8 +648,8 @@ function geminiHold(tp, roleName, callCap, dollarCap) {
 
 function roleMeter(input, type, alreadyLoggedOpen = false) {
 	const roleName = type.includes(':') ? type.split(':').pop().toLowerCase() : type.toLowerCase();
-	const lim = ROLE_LIMITS[roleName];
-	if (!lim || !input.transcript_path) return null;
+	const lim = limitOf(roleName);
+	if (!input.transcript_path) return null;
 	const tp = String(input.transcript_path);
 	// A Gemini role is held at 60 calls and $1, or at its own role's limits when they are lower (explore, researcher).
 	const gemini = geminiHold(tp, roleName, Math.min(60, lim.calls), Math.min(1, lim.dollars));
@@ -641,24 +658,24 @@ function roleMeter(input, type, alreadyLoggedOpen = false) {
 	if (!file || !fs.statSync(file).isFile()) {
 		if (!alreadyLoggedOpen && fs.existsSync(String(input.transcript_path)) && !fs.statSync(String(input.transcript_path)).isDirectory()) {
 			// Only log if warm did not already log for this missing Claude subagent transcript.
-			logOpen(input, `missing Claude subagent transcript for ${String(input.agent_id || 'subagent')}`);
+			logOpen(input, `missing Claude subagent transcript for ${(agentIdOf(input) || 'subagent')}`);
 		}
 		return null;
 	}
 	const { calls } = readCalls(file, input);
 	if (calls.size >= lim.calls) {
-		return deny(`Role call ceiling reached for ${roleName} (${calls.size} of ${lim.calls} calls). Only SubagentHandback still works: hand back your findings now.`);
+		return deny(clip(`Role call ceiling reached for ${roleLabel(roleName)} (${calls.size} of ${lim.calls} calls). Only SubagentHandback still works: hand back your findings now.`));
 	}
 	const spent = [...calls.values()].reduce((t, u) => t + dollars(u, priceModel(u.model)), 0);
 	if (spent >= lim.dollars) {
-		return deny(`Role dollar ceiling reached for ${roleName} ($${spent.toFixed(2)} of $${lim.dollars.toFixed(2)}). Only SubagentHandback still works: hand back your findings now.`);
+		return deny(clip(`Role dollar ceiling reached for ${roleLabel(roleName)} ($${spent.toFixed(2)} of $${lim.dollars.toFixed(2)}). Only SubagentHandback still works: hand back your findings now.`));
 	}
 	return null;
 }
 
 // The cap and the ceiling, from the reviewer's own transcript: a refusal, or nothing.
 function meter(input) {
-	const file = path.join(String(input.transcript_path).replace(/\.jsonl$/, ''), 'subagents', `agent-${input.agent_id}.jsonl`);
+	const file = path.join(String(input.transcript_path).replace(/\.jsonl$/, ''), 'subagents', `agent-${agentIdOf(input)}.jsonl`);
 	// A Gemini reviewer writes no Claude subagent transcript (or one with no Claude usage rows): its own planner rows are
 	// metered at 60 calls and $1, so it never runs unmetered.
 	const claude = fs.existsSync(file) ? readCalls(file, input) : null;
@@ -735,15 +752,61 @@ function logOpen(input, e) {
 	try {
 		// git with the repo's fsmonitor off, from Node's own folder, as the other guards run it (the build 20 sweep).
 		const r = require('child_process').spawnSync('git', ['-C', String(input.cwd || process.cwd()), '-c', 'core.fsmonitor=false', 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', timeout: 3000, cwd: path.dirname(process.execPath) });
-		if (r.status === 0) fs.appendFileSync(path.join(r.stdout.trim(), 'kit-guard-open.log'), `${JSON.stringify({ at: new Date().toISOString(), hook: 'call-cap', agent: String(input.agent_id || ''), cause: String((e && e.code) || (e && e.message) || e).slice(0, 120) })}\n`);
+		if (r.status === 0) fs.appendFileSync(path.join(r.stdout.trim(), 'kit-guard-open.log'), `${JSON.stringify({ at: new Date().toISOString(), hook: 'call-cap', agent: agentIdOf(input), cause: String((e && e.code) || (e && e.message) || e).slice(0, 120) })}\n`);
 	} catch { /* nothing more to do */ }
 }
+// The subagent's own spend, booked under a hash of its own transcript's path (event-log.mjs recordSubagentSpend). Only the
+// subagent's file is read, never the Claude lead's transcript_path: a Claude subagent's own file is agent-<id>.jsonl beside
+// it, a Gemini planner's transcript is its transcript_path itself (sniffed by its first bytes, never read whole as a lead's).
+// flush books a tail under $0.05 too (the Stop event); the answer says why nothing was booked, and a call that cannot book
+// never stops the agent.
+function flushSpend(input, { flush = false } = {}) {
+	if (!isSubagentInput(input)) return { skipped: 'lead' };
+	if (!input.cwd) return { skipped: 'no-cwd' };
+	const id = String(input.agent_id || input.agentId);
+	const agent = { ...input, agent_id: id };
+	let tx = null;
+	let spent = 0;
+	const sub = claudeSubagentFile(agent);
+	if (sub && fs.statSync(sub).isFile()) {
+		tx = sub;
+		spent = [...readCalls(sub, { ...agent, tool_use_id: '' }).calls.values()].reduce((t, u) => t + dollars(u, priceModel(u.model)), 0);
+	} else {
+		const tp = String(input.transcript_path || '');
+		const isGeminiCaller = Boolean(input.agentId || input.agentRole || process.env.KIT_AGENT_ROLE);
+		const isClaudeLeadUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/i.test(path.basename(tp));
+		let gemini = null;
+		try {
+			if (tp && (!isClaudeLeadUuid || isGeminiCaller) && fs.statSync(tp).isFile()) {
+				// The first planner row can sit past a long first line (a system prompt row), so up to 64 KB and the first
+				// few lines are sniffed, never the whole file.
+				const fd = fs.openSync(tp, 'r');
+				const head = Buffer.alloc(64 * 1024);
+				let got = 0;
+				try { got = fs.readSync(fd, head, 0, head.length, 0); } finally { fs.closeSync(fd); }
+				const firstLines = head.subarray(0, got).toString('utf8').split('\n').slice(0, 8);
+				if (firstLines.some((l) => /^\s*\{.*"type"\s*:\s*"PLANNER_RESPONSE"/.test(l))) gemini = geminiRoleCalls(tp);
+			}
+		} catch { /* no readable transcript */ }
+		if (!gemini) return { skipped: 'no-transcript' };
+		tx = tp;
+		spent = gemini.reduce((t, u) => t + dollars(u, priceModel(u.model)), 0);
+	}
+	const common = commonDirFs(String(input.cwd));
+	if (!common) return { skipped: 'no-repo' };
+	let log;
+	try { log = require('../kit-tools/event-log.mjs'); } catch (e) { logOpen(agent, e); return { skipped: 'no-event-log' }; }
+	return log.recordSubagentSpend(common, { tx, usd: spent, source: 'sub', flush });
+}
+
 // Anything unexpected lets the call through, except a crash on an agent's call: that one answers by the hook's tier
 // (high, so a deny) through hook-error.cjs (K375 S1F1). The main session's context watch is small, so its crash passes.
 // With the helper missing the agent's call is refused with its own row, as guard.cjs refuses a failed hook then.
 const safeCheck = (input) => {
+	// The spend flush rides on a subagent's call when its folder is named; a flush that fails never changes the answer.
+	if (isSubagentInput(input) && input.cwd) { try { flushSpend(input); } catch (e) { logOpen(input, e); } }
 	try { return check(input) || null; } catch (e) {
-		if (!(input && input.agent_id)) { logOpen(input || {}, e); return null; }
+		if (!isSubagentInput(input)) { logOpen(input || {}, e); return null; }
 		try { return require('./hook-error.cjs').onError('call-cap', e, String(input.cwd || process.cwd()), input); } catch (helperError) {
 			logOpen(input, helperError);
 			return deny('hook error: lead review: hook-error.cjs is missing');
@@ -756,4 +819,4 @@ if (require.main === module) {
 	if (out) process.stdout.write(JSON.stringify(out));
 }
 
-module.exports = { check: safeCheck };
+module.exports = { check: safeCheck, isSubagentInput, flushSpend };

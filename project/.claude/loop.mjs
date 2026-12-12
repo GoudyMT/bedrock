@@ -307,12 +307,39 @@ function read() {
 	return s;
 }
 
+// Build kickoff: start the Build Dashboard server once, when a run opens (never from a per-call hook). board.mjs holds
+// itself back under CI, a test run or a closed visual lock; a missing tool or a failed start never blocks the run.
+function startDashboard() {
+	try {
+		const tool = [path.join(yesReader.home(), 'kit-tools', 'board.mjs'), path.join(ROOT, 'user', 'kit-tools', 'board.mjs')].find((x) => fs.existsSync(x));
+		if (tool) spawnSync(process.execPath, [tool, 'ensure', '--auto', '--root', ROOT], { stdio: ['ignore', 'inherit', 'inherit'], timeout: 15000, windowsHide: true });
+	} catch { /* the dashboard is optional */ }
+}
+
 // The session the kit's hooks recorded: the one whose owner's answers count.
 function session() {
 	try { const id = fs.readFileSync(path.join(GIT, 'kit-loop-session'), 'utf8').trim(); return /^[0-9a-f-]{36}$/i.test(id) ? id : null; } catch { return null; }
 }
+// M7 (additive): the owner's passkey tap, read through owner-yes.cjs's passkeyApproval (the hash-checked kit-approve.cjs
+// in the owner's Claude folder). The act is asked as the one script run it names. The tap counts only when made at or
+// after the time the act's question opened, and is spent by its challenge id, so one tap answers one ask; any trouble,
+// a missing tool or a refusal answers no, and the transcript Yes below stays the fallback.
+function passkeyYes(s, act, since) {
+	try {
+		if (typeof yesReader.passkeyApproval !== 'function') return null;
+		const input = { tool_name: 'Bash', tool_input: { command: `node .claude/loop.mjs ${act.replace(/^loop /, '')}` }, cwd: ROOT };
+		const got = yesReader.passkeyApproval(input, 'run-script');
+		if (!got) return null;
+		const sinceMs = typeof since === 'number' ? since : Date.parse(since);
+		if (Number.isFinite(sinceMs) && !(got.approvedAt >= sinceMs)) return null;
+		const tap = `m7:${got.challenge}`;
+		return s.taps.has(tap) ? null : { tap };
+	} catch { return null; }
+}
 // The owner's unused Yes to an act since a time, in the recorded session, or the reason there is none.
 function ownerYes(s, act, since) {
+	const passkey = passkeyYes(s, act, since);
+	if (passkey) return passkey;
 	const sid = session();
 	if (!sid) return { why: 'no session is recorded (the kit\'s prompt hook records it at the owner\'s next message)' };
 	// The owner's latest answer decides, and a Yes counts only for a question quoting this one act, as the guards read
@@ -581,6 +608,7 @@ function main(argv) {
 		}
 		write({ kind: 'start', item: String(item), run: sha(`${item}:${Date.now()}:${crypto.randomBytes(8).toString('hex')}`), bounds: b.hash, ...(tap ? { tap } : {}) });
 		s = read();
+		startDashboard();
 	}
 	if (cmd === 'chain' && (!rest[0] || rest[0].startsWith('--'))) { out('usage: node .claude/loop.mjs chain <handoff.md> [--open]'); return 2; }
 	if (b.why) { out(`${cmd === 'chain' ? 'STOP: ' : 'loop: '}${b.why}.`); return 1; }

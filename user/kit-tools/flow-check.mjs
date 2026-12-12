@@ -17,7 +17,6 @@
 // - break <faults.json> [--repo <dir>] [--concurrency <n>] [--json] - plants each fault in a temp copy and runs its test: CAUGHT, SURVIVED or CRASHED
 // - planted <commit> - the green commit passes, and each test a prior first-parent test: commit touched that carries a "// planted:" tag fails on an
 //   assertion with its planted bug (unit-check's verifyPlantedForTest, in a temp tree); signs {at, commit, short, source, tests, alg, hmac} into kit-planted-runs.jsonl
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

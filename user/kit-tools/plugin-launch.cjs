@@ -19,6 +19,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const os = require('os');
 const Module = require('module');
 const { spawnSync } = require('child_process');
 
@@ -233,15 +234,43 @@ function roleHooks(input, event, root = ROOT) {
 	return null;
 }
 
+// The owner's own Claude folder, named by the OS account: never HOME, USERPROFILE or CLAUDE_CONFIG_DIR, which a caller sets.
+const ownerClaudeHome = () => path.join(os.userInfo().homedir, '.claude');
+
+// M7: the owner's tap (kit-approve.cjs), taken only from the copy in the owner's Claude folder that its kit-install.json
+// records, never from the plugin root (a plugin folder is no proof of the owner's key), compiled from the bytes that were
+// hashed (builtins only). Any fault is a no, so the hold stands.
+function m7Approved(input, kind, home = ownerClaudeHome()) {
+	try {
+		const record = path.join(home, 'kit-install.json');
+		const file = path.join(home, 'kit-tools', 'kit-approve.cjs');
+		if (hasLink(record) || hasLink(file)) return false;
+		const want = ((JSON.parse(fs.readFileSync(record, 'utf8')).files) || {})['kit-tools/kit-approve.cjs'];
+		if (!want) return false;
+		const bytes = fs.readFileSync(file);
+		if (sha(bytes) !== want) return false;
+		const m = new Module(file, null);
+		m.filename = file;
+		m.paths = Module._nodeModulePaths(path.dirname(file));
+		m.require = (id) => { if (Module.isBuiltin(id)) return require(id); throw new Error(`unverified require ${id}`); };
+		m._compile(bytes.toString('utf8'), file);
+		return m.exports.ownerApproved(input, kind) === true;
+	} catch { return false; }
+}
+
 /**
  * K176's hook point: a card grant may lift an "Owner's yes needed" hold for the main session's own call, never a
  * subagent's. Only when kit-tools/owner-grant.cjs is in the plugin (built in, and in the manifest); a grant that throws
- * leaves the hold as it was. lift(answer, input, home) returns the answer to give, home being the plugin root.
+ * leaves the hold as it was. lift(answer, input, home) returns the answer to give, home being the plugin root. The M7 tap
+ * is read from claudeHome, the owner's Claude folder (a test passes its own).
  */
-function liftOwnerHold(answer, input, root = ROOT) {
+function liftOwnerHold(answer, input, root = ROOT, claudeHome = ownerClaudeHome()) {
 	const h = answer && answer.hookSpecificOutput;
-	if (!h || !['deny', 'ask'].includes(h.permissionDecision) || !/Owner's yes needed/.test(String(h.permissionDecisionReason || ''))) return answer;
-	if (!input || input.agent_id) return answer;
+	const reason = String((h && h.permissionDecisionReason) || '');
+	if (!h || !['deny', 'ask'].includes(h.permissionDecision) || !/Owner's yes needed/.test(reason)) return answer;
+	if (!input || input.agent_id || input.agentId || input.agent_type) return answer;
+	// M7: the owner's tap lifts ONLY a lone test-scope hold for the main session, never merged or co-occurring denies.
+	if (/^Owner's yes needed:\s*a local test run\b/.test(reason) && !/ \| /.test(reason) && !/\b(?:Held|Never by a tool):/.test(reason) && m7Approved(input, 'test-scope', claudeHome)) return null;
 	const grant = path.join(root, 'kit-tools', 'owner-grant.cjs');
 	if (!fs.existsSync(grant)) return answer;
 	try {
@@ -623,10 +652,42 @@ function prompt(input, raw, root = ROOT) {
 	return mergeAnswers(answers);
 }
 
+// A stopping subagent's spend tail, booked once through call-cap.cjs flushSpend. The hook and the sibling it loads come from the
+// bytes the manifest check just hashed; a flush that fails never holds the stop.
+function flushSubagentSpend(input, root, bytes) {
+	try {
+		if (!input || typeof input !== 'object' || !input.agent_id || !bytes.has('kit-hooks/call-cap.cjs')) return;
+		const cache = new Map();
+		const load = (rel) => {
+			if (cache.has(rel)) return cache.get(rel);
+			const src = bytes.get(rel);
+			if (!src) throw new Error(`${rel} is not in the manifest`);
+			const file = path.join(root, ...rel.split('/'));
+			const mod = new Module(file, null);
+			mod.filename = file;
+			mod.paths = Module._nodeModulePaths(path.dirname(file));
+			mod.require = (id) => {
+				if (Module.isBuiltin(id)) return require(id);
+				const sib = /^\.\/([\w.-]+\.cjs)$/.exec(id);
+				if (sib) return load(`kit-hooks/${sib[1]}`);
+				if (id === '../kit-tools/event-log.mjs') return require(path.join(root, 'kit-tools', 'event-log.mjs'));
+				throw new Error(`unverified require ${id}`);
+			};
+			cache.set(rel, mod.exports);
+			mod._compile(src.toString('utf8'), file);
+			cache.set(rel, mod.exports);
+			return mod.exports;
+		};
+		const cap = load('kit-hooks/call-cap.cjs');
+		if (typeof cap.flushSpend === 'function') cap.flushSpend({ cwd: input.cwd, session_id: input.session_id, agent_id: input.agent_id, agent_type: input.agent_type, transcript_path: input.transcript_path }, { flush: true });
+	} catch { /* the books can lose a tail, never the stop */ }
+}
+
 /** SubagentStop: the role's Stop hooks. Returns { code, stderr }. */
 function subagentStop(input, root = ROOT) {
 	const m = checkManifest(root);
 	if (m.changed.length) return input && input.stop_hook_active ? { code: 0 } : { code: 2, stderr: `Kit plugin: ${heldText(m.changed)}` };
+	flushSubagentSpend(input, root, m.bytes);
 	const r = roleHooks(input || {}, 'Stop', root);
 	return r && r.stop ? { code: 2, stderr: r.stop } : { code: 0 };
 }

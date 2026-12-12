@@ -1389,3 +1389,214 @@ test('U4 agent-model reads the 19-model fallback when require of model-table.mjs
 	const broken = go('ERR_SOMETHING_ELSE');
 	assert.notEqual(broken.status, 0, 'any other load error is still thrown, not read as an absent table');
 });
+
+// why: guards rule:agent-role-table and rule:swarm-contract (a create_threads call names each thread's model in threads[i].target.model and its effort in target.options, and the hook read neither; the shipped log mode logs a tier-4 thread and still allows the call; and only the lead's spawn sets the spend run, so a child with its own session id cannot wipe the run's counts)
+test('K549 and C5 agent-model: create_threads is judged per thread, log mode only logs, and spendGate sets the run for the lead alone', () => {
+	const AGENT_MODEL_HOOK = path.resolve('user/kit-hooks/agent-model.cjs');
+	const CHECK_ALL = "const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(a.hook); process.stdout.write(JSON.stringify(a.calls.map((c) => m.check(c))));";
+	const newRepo = (tag) => {
+		const dir = kitTemp.makeTemp(tag);
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', dir], { encoding: 'utf8' }).status, 0);
+		return fs.realpathSync.native(dir);
+	};
+	// Runs the hook's check() for each call in one child process, with the role files of cfg, and returns the answers.
+	function checkAll(hook, cfg, calls) {
+		const r = spawnSync(process.execPath, ['-e', CHECK_ALL], { encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: cfg, CLAUDE_CONFIG_DIR: cfg, KIT_TEST_ARGS: JSON.stringify({ hook, calls }) } });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout);
+	}
+	const roleCfg = () => {
+		const cfg = kitTemp.makeTemp('amodel-k549-cfg-');
+		fs.mkdirSync(path.join(cfg, 'agents'));
+		for (const [name, model] of [['writer', HAIKU], ['builder', HAIKU], ['reviewer', SONNET]]) fs.writeFileSync(path.join(cfg, 'agents', `${name}.md`), `---\nname: ${name}\nmodel: ${model}\n---\nrole\n`);
+		return cfg;
+	};
+	// The hook beside a hold-mode that reads enforce, or beside the real holds.json (agent-model in log).
+	function hookCopy(mode) {
+		const root = kitTemp.makeTemp('amodel-k549-kit-');
+		const hookDir = path.join(root, 'kit-hooks');
+		fs.mkdirSync(hookDir);
+		fs.copyFileSync(AGENT_MODEL_HOOK, path.join(hookDir, 'agent-model.cjs'));
+		if (mode === 'enforce') fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode() { return 'enforce'; } };\n");
+		else for (const f of ['hold-mode.cjs', 'holds.json']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hookDir, f));
+		fs.mkdirSync(path.join(root, 'kit-tools'));
+		fs.copyFileSync(path.resolve('user/kit-tools/model-table.mjs'), path.join(root, 'kit-tools', 'model-table.mjs'));
+		return path.join(hookDir, 'agent-model.cjs');
+	}
+	const CT = 'mcp__t3-code__create_threads';
+	const thread = (extra = {}) => ({ title: 't', role: 'writer', prompt: 'Role: writer\nUnit: U1\nBuild it.', ...extra });
+	{
+		const dir = newRepo('amodel-k549-repo-');
+		const wide = String.fromCharCode(0xe9).repeat(200);
+		const CASES = [
+			['tier-4 model in threads[0].target.model', { threads: [thread({ target: { model: 'claude-fable-5-2' } })] }, /thread 1.*tier-4 model/],
+			['tier-4 model in the second thread only', { threads: [thread({ target: { model: HAIKU } }), thread({ target: { model: 'us.anthropic.claude-fable-5-2-v1:0' } })] }, /thread 2.*tier-4 model/],
+			['a thread over its role cap', { threads: [thread({ target: { model: OPUS } })] }, /thread 1.*over the role cap/],
+			['a thread below its role floor, the other thread fine', { threads: [thread({ target: { model: HAIKU } }), thread({ role: 'reviewer', target: { model: HAIKU } })] }, /thread 2.*below the role floor/],
+			['two threads on conflicting models', { threads: [thread({ model: HAIKU, target: { model: OPUS } })] }, /thread 1.*conflicting model fields/],
+			['conflicting effort in target.options and the thread', { threads: [thread({ effort: 'high', target: { model: HAIKU, options: { effort: 'low' } } })] }, /thread 1.*conflicting effort fields/],
+			['an unranked model id', { threads: [thread({ target: { model: 'totally-unknown-model' } })] }, /thread 1/],
+			['a multibyte model id', { threads: [thread({ target: { model: `${wide}claude-opus-5-5` } })] }, /thread 1/],
+			['threads is an object', { threads: { a: 1 } }, /malformed threads/],
+			['threads is a string', { threads: 'x' }, /malformed threads/],
+			['threads is null', { threads: null }, /malformed threads/],
+			['threads is missing', {}, /malformed threads/],
+			['a thread that is a string', { threads: ['x'] }, /malformed thread 1/],
+			['a thread that is null', { threads: [thread(), null] }, /malformed thread 2/],
+			['a thread that is an array', { threads: [[]] }, /malformed thread 1/],
+			['tier-4 in a thread whose brief names another role', { threads: [thread({ role: '', prompt: 'Role: builder', target: { model: 'claude-fable-5-2' } })] }, /thread 1.*tier-4 model/],
+			['allowed: two threads on their own models', { threads: [thread({ target: { model: HAIKU } }), thread({ target: { model: HAIKU, options: { effort: 'medium' } }, effort: 'medium' })] }, 'allow'],
+			['allowed: a reviewer thread on its floor', { threads: [thread({ role: 'reviewer', target: { model: SONNET } })] }, 'allow'],
+			['allowed: a plan verifier in prompt', { threads: [thread({ role: '', prompt: 'Role: plan-verifier', target: { model: 'claude-fable-5-2' } })] }, 'allow'],
+			['allowed: a plan verifier in brief', { threads: [{ title: 't', brief: 'Role: plan-verifier', target: { model: 'claude-fable-5-2' } }] }, 'allow'],
+			['allowed: a plan verifier in message', { threads: [{ title: 't', message: 'Role: plan-verifier', target: { model: 'claude-fable-5-2' } }] }, 'allow'],
+			['allowed: a plan verifier in task', { threads: [{ title: 't', task: 'Role: plan-verifier', target: { model: 'claude-fable-5-2' } }] }, 'allow'],
+			['allowed: a plan verifier in Prompt', { threads: [{ title: 't', Prompt: 'Role: plan-verifier', target: { model: 'claude-fable-5-2' } }] }, 'allow'],
+		];
+		const hook = hookCopy('enforce');
+		const answers = checkAll(hook, roleCfg(), CASES.map(([, input]) => ({ tool_name: CT, tool_input: input, cwd: dir })));
+		CASES.forEach(([label, , expected], i) => {
+			const out = answers[i];
+			if (expected === 'allow') { assert.equal(out, null, `${label}: allowed with 0 bytes, got ${JSON.stringify(out)}`); return; }
+			const hso = out && out.hookSpecificOutput;
+			assert.equal(hso && hso.permissionDecision, 'deny', `${label}: refused, got ${JSON.stringify(out)}`);
+			assert.match(hso.permissionDecisionReason, expected, label);
+			assert.match(hso.permissionDecisionReason, /^[\x20-\x7e]+$/, `${label}: ASCII`);
+			assert.ok(Buffer.byteLength(hso.permissionDecisionReason) <= 128, `${label}: ${Buffer.byteLength(hso.permissionDecisionReason)} bytes`);
+		});
+		// The same list under the bare tool name and the single-underscore prefix, and as the tagged Agent call the AGY adapter makes.
+		const other = checkAll(hook, roleCfg(), [
+			{ tool_name: 'create_threads', tool_input: { threads: [thread({ target: { model: 'claude-fable-5-2' } })] }, cwd: dir },
+			{ tool_name: 'mcp_t3-code_create_threads', tool_input: { threads: [thread({ target: { model: 'claude-fable-5-2' } })] }, cwd: dir },
+			{ tool_name: 'Agent', tool_input: { prompt: 'x', threads: [thread({ target: { model: 'claude-fable-5-2' } })] }, cwd: dir },
+		]);
+		for (const out of other) assert.equal(out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision, 'deny', JSON.stringify(out));
+	}
+	{
+		const holds = JSON.parse(fs.readFileSync(path.resolve('user/kit-hooks/holds.json'), 'utf8')).holds;
+		assert.equal(holds.find((h) => h.id === 'agent-model').mode, 'log', 'agent-model stays in log');
+		const dir = newRepo('amodel-k549-log-repo-');
+		const [out] = checkAll(hookCopy('log'), roleCfg(), [{ tool_name: CT, tool_input: { threads: [thread({ target: { model: 'claude-fable-5-2' } })] }, cwd: dir }]);
+		assert.equal(out, null, 'log mode allows with 0 bytes');
+		const log = path.join(dir, '.git', 'kit-agent-model.log');
+		assert.ok(fs.existsSync(log), 'a row was logged');
+		const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+		assert.ok(rows.some((r) => /tier-4/.test(r.why) && r.mode === 'log'), JSON.stringify(rows));
+		assert.match(JSON.stringify(rows), /^[\x20-\x7e]+$/, 'the rows are ASCII');
+	}
+	{
+		const dir = newRepo('amodel-c5-spend-repo-');
+		const cfg = roleCfg();
+		const stateFile = path.join(dir, '.git', 'kit-spend-state.json');
+		const state = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+		const spawn = (extra) => checkAll(AGENT_MODEL_HOOK, cfg, [{ tool_name: 'Agent', tool_input: { subagent_type: 'general-purpose', prompt: 'x' }, cwd: dir, ...extra }])[0];
+		assert.equal(spawn({ session_id: 'lead-A' }), null);
+		assert.deepEqual([state().run, state().runSpawns], ['lead-A', 1], 'the lead sets the run');
+		const lead = path.join(kitTemp.makeTemp('amodel-c5-tx-'), 'lead.jsonl');
+		for (const [label, extra] of [
+			['agent_id', { agent_id: 'c1', session_id: 'child-B', transcript_path: lead }],
+			['agentId', { agentId: 'c2', session_id: 'child-C', transcript_path: lead }],
+			['an empty agent_id field', { agent_id: '', session_id: 'child-D', transcript_path: lead }],
+			['a subagent transcript at depth 1', { session_id: 'child-E', transcript_path: path.join(path.dirname(lead), 'lead', 'subagents', 'agent-x.jsonl') }],
+		]) {
+			assert.equal(spawn(extra), null, `${label}: the spawn goes through`);
+			assert.equal(state().run, 'lead-A', `${label}: the run is still the lead's`);
+		}
+		assert.equal(state().runSpawns, 5, 'the four child spawns are counted on the lead run');
+		// A new lead session starts the counts again, as before.
+		assert.equal(spawn({ session_id: 'lead-Z' }), null);
+		assert.deepEqual([state().run, state().runSpawns], ['lead-Z', 1]);
+	}
+});
+
+// why: guards rule:agent-role-table (G4: Explore keeps its 6 KB CLAUDE.md out of its context with omitClaudeMd, adds no hooks, and stays on haiku)
+test('C5 Explore.md sets omitClaudeMd: true, carries no hooks: block, and keeps model claude-haiku-5-5', () => {
+	const text = fs.readFileSync(path.resolve('project/.claude/agents/Explore.md'), 'utf8').replace(/\r\n/g, '\n');
+	const front = /^---\n([\s\S]*?)\n---\n/.exec(text);
+	assert.ok(front, 'Explore.md has frontmatter');
+	assert.match(front[1], /^omitClaudeMd: true$/m);
+	assert.doesNotMatch(front[1], /^hooks:/m);
+	assert.match(front[1], /^model: claude-haiku-5-5$/m);
+	assert.match(front[1], /^name: Explore$/m);
+});
+
+
+// why: catches a create_threads call whose top-level model or effort the thread's own silently overwrites (so a decoy top slot hides the real one), a create_threads of n threads counted as one spawn, and a lead spawn handed in-process with agent id keys set to undefined read as a child that never sets the spend run (sweep R2-F6, R2-F8)
+test('R2-F6 and R2-F8 agent-model: a top-level vs per-thread conflict is refused, create_threads counts every thread, and undefined id keys are a lead', () => {
+	const AGENT_MODEL_HOOK = path.resolve('user/kit-hooks/agent-model.cjs');
+	// Each call runs in one child process; a call marked _undefIds gets own agent_id and agentId keys set to undefined, which JSON cannot carry.
+	const CHECK_ALL = "const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(a.hook); process.stdout.write(JSON.stringify(a.calls.map((c) => { if (c._undefIds) { delete c._undefIds; c.agent_id = undefined; c.agentId = undefined; } return m.check(c); })));";
+	const newRepo = (tag) => {
+		const dir = kitTemp.makeTemp(tag);
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', dir], { encoding: 'utf8' }).status, 0);
+		return fs.realpathSync.native(dir);
+	};
+	function checkAll(hook, cfg, calls) {
+		const r = spawnSync(process.execPath, ['-e', CHECK_ALL], { encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: cfg, CLAUDE_CONFIG_DIR: cfg, KIT_TEST_ARGS: JSON.stringify({ hook, calls }) } });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout);
+	}
+	const roleCfg = () => {
+		const cfg = kitTemp.makeTemp('amodel-r2-cfg-');
+		fs.mkdirSync(path.join(cfg, 'agents'));
+		for (const [name, model] of [['writer', HAIKU], ['reviewer', SONNET]]) fs.writeFileSync(path.join(cfg, 'agents', `${name}.md`), `---\nname: ${name}\nmodel: ${model}\n---\nrole\n`);
+		return cfg;
+	};
+	function enforcedHook() {
+		const root = kitTemp.makeTemp('amodel-r2-kit-');
+		const hookDir = path.join(root, 'kit-hooks');
+		fs.mkdirSync(hookDir);
+		fs.copyFileSync(AGENT_MODEL_HOOK, path.join(hookDir, 'agent-model.cjs'));
+		fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode() { return 'enforce'; } };\n");
+		fs.mkdirSync(path.join(root, 'kit-tools'));
+		fs.copyFileSync(path.resolve('user/kit-tools/model-table.mjs'), path.join(root, 'kit-tools', 'model-table.mjs'));
+		return path.join(hookDir, 'agent-model.cjs');
+	}
+	const CT = 'mcp__t3-code__create_threads';
+	const thread = (extra = {}) => ({ title: 't', role: 'writer', prompt: 'Role: writer\nUnit: U1\nBuild it.', ...extra });
+	{
+		const dir = newRepo('amodel-r2-conf-');
+		const CASES = [
+			['a top target.model under a thread target.model', { target: { model: SONNET }, threads: [thread({ target: { model: HAIKU } })] }, /thread 1.*conflicting model fields/],
+			['a top model under a thread model', { model: SONNET, threads: [thread({ model: HAIKU })] }, /thread 1.*conflicting model fields/],
+			['a top effort under a thread effort', { target: { model: HAIKU, options: { effort: 'high' } }, threads: [thread({ target: { model: HAIKU, options: { effort: 'low' } } })] }, /thread 1.*conflicting effort fields/],
+			['the second thread only', { effort: 'high', threads: [thread({ target: { model: HAIKU } }), thread({ effort: 'low', target: { model: HAIKU } })] }, /thread 2.*conflicting effort fields/],
+			['allowed: the same model at the top and in the thread', { target: { model: HAIKU }, threads: [thread({ target: { model: HAIKU } })] }, 'allow'],
+			['allowed: a top model and a thread with none', { target: { model: HAIKU }, threads: [thread()] }, 'allow'],
+			['allowed: the same effort at the top and in the thread', { effort: 'medium', threads: [thread({ effort: 'medium', target: { model: HAIKU } })] }, 'allow'],
+		];
+		const answers = checkAll(enforcedHook(), roleCfg(), CASES.map(([, input]) => ({ tool_name: CT, tool_input: input, cwd: dir })));
+		const faults = [];
+		CASES.forEach(([label, , expected], i) => {
+			const out = answers[i];
+			if (expected === 'allow') { if (out !== null) faults.push(`${label}: ${JSON.stringify(out)}`); return; }
+			const hso = out && out.hookSpecificOutput;
+			if (!hso || hso.permissionDecision !== 'deny' || !expected.test(hso.permissionDecisionReason)) faults.push(`${label}: ${JSON.stringify(out)}`);
+			else if (Buffer.byteLength(hso.permissionDecisionReason) > 128 || !/^[\x20-\x7e]+$/.test(hso.permissionDecisionReason)) faults.push(`${label}: words not ASCII or over 128 bytes`);
+		});
+		assert.deepEqual(faults, []);
+	}
+	{
+		const dir = newRepo('amodel-r2-count-');
+		const cfg = roleCfg();
+		const state = () => JSON.parse(fs.readFileSync(path.join(dir, '.git', 'kit-spend-state.json'), 'utf8'));
+		const [first] = checkAll(AGENT_MODEL_HOOK, cfg, [{ tool_name: CT, tool_input: { threads: [thread(), thread(), thread()] }, cwd: dir, session_id: 'lead-T' }]);
+		assert.equal(first, null, JSON.stringify(first));
+		assert.deepEqual([state().run, state().runSpawns], ['lead-T', 3], 'three threads are three spawns');
+		const [plain] = checkAll(AGENT_MODEL_HOOK, cfg, [{ tool_name: 'Agent', tool_input: { subagent_type: 'general-purpose', prompt: 'x' }, cwd: dir, session_id: 'lead-T' }]);
+		assert.equal(plain, null);
+		assert.equal(state().runSpawns, 4, 'control: an ordinary spawn counts one');
+	}
+	{
+		const dir = newRepo('amodel-r2-lead-');
+		const cfg = roleCfg();
+		const state = () => JSON.parse(fs.readFileSync(path.join(dir, '.git', 'kit-spend-state.json'), 'utf8'));
+		const spawn = (extra) => checkAll(AGENT_MODEL_HOOK, cfg, [{ tool_name: 'Agent', tool_input: { subagent_type: 'general-purpose', prompt: 'x' }, cwd: dir, ...extra }])[0];
+		assert.equal(spawn({ session_id: 'lead-A' }), null);
+		assert.equal(state().run, 'lead-A');
+		assert.equal(spawn({ session_id: 'lead-B', _undefIds: true }), null);
+		assert.equal(state().run, 'lead-B', 'own id keys set to undefined are a lead, which sets the run');
+		assert.equal(spawn({ session_id: 'child-C', agent_id: '' }), null);
+		assert.equal(state().run, 'lead-B', 'control: an empty agent_id is still a child');
+	}
+});

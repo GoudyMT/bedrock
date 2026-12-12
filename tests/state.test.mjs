@@ -689,7 +689,8 @@ test('bypass: K523 state doneProof rejects full false beside another version row
 	const logFile = path.join(dir, '.git', 'kit-release-checks.jsonl');
 	const rows = () => fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 	// release-check: the kit slug in any case, with only its five required steps, is not full.
-	for (const slug of ['GoudyMT/Working-Methodology', 'goudymt/working-methodology']) {
+	// H2: the kit answers to either slug while the rename keeps both.
+	for (const slug of ['GoudyMT/Working-Methodology', 'goudymt/working-methodology', 'GoudyMT/Bedrock', 'goudymt/bedrock']) {
 		const start = lines.length;
 		const r = releaseCheck({ tag: 'v1.35.0', pr: 5, project: dir, repo: slug }, deps);
 		const runLines = lines.slice(start);
@@ -699,8 +700,8 @@ test('bypass: K523 state doneProof rejects full false beside another version row
 		assert.match(runLines.at(-1) || '', /^PARTIAL RELEASE CHECK \(5\/12 steps\):/, runLines.join('\n'));
 	}
 	const kitRows = rows();
-	assert.equal(kitRows.length, 2, 'each complete run logged a row');
-	assert.deepEqual(kitRows.map((r) => r.full), [false, false], `a mixed or lower case kit slug cannot get full true with an optional step omitted: ${JSON.stringify(kitRows)}`);
+	assert.equal(kitRows.length, 4, 'each complete run logged a row');
+	assert.deepEqual(kitRows.map((r) => r.full), [false, false, false, false], `a mixed or lower case kit slug cannot get full true with an optional step omitted: ${JSON.stringify(kitRows)}`);
 	// Another version's check of a repo that is not the kit's is full true, and sits beside the full false rows.
 	assert.equal(releaseCheck({ tag: 'v1.36.0', pr: 6, project: dir, repo: 'o/r' }, deps).ok, true, lines.join('\n'));
 	assert.equal(rows().at(-1).full, true, 'a non-kit repo check is full');

@@ -79,7 +79,7 @@ function pushRun(hook, dir, bare, input) {
 	return spawnSync('sh', [hook, 'origin', bare], { cwd: dir, env: isolatedEnv(NO_MARKERS), input, encoding: 'utf8' });
 }
 
-// why: catches a feature-branch push that changes, deletes or retests a test still asking for the owner's yes under kit hook or CI-integrity project hook, or relaxing when main lacks CI integrity (K367 S1, K439)
+// why: guards rule:test-integrity - a feature-branch push that edits, deletes or retests a test passes both pre-push hooks with no ask
 test('a feature-branch push that edits, deletes or retests a test passes both pre-push hooks with no ask', () => {
 	const featCommits = (dir, red) => {
 		git(dir, ['checkout', '-q', '-b', 'feat/x', red]);
@@ -112,7 +112,8 @@ test('a feature-branch push that edits, deletes or retests a test passes both pr
 	// K439 + K529: project hook relaxes feature-branch test edits when origin main enforces test integrity (workflow-invoked .claude/test-integrity.mjs or pinned kit-policy.yml).
 	for (const [caseName, extra] of [
 		['project hook + workflow-invoked .claude/test-integrity.mjs', { '.claude/test-integrity.mjs': '// ci test-integrity\n', '.github/workflows/ci.yml': 'on:\n  pull_request:\njobs:\n  integrity:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node .claude/test-integrity.mjs "$BASE_SHA"\n' }],
-		['project hook + pinned kit-policy.yml', { '.github/workflows/ci.yml': 'on:\n  pull_request:\njobs:\n  policy:\n    uses: GoudyMT/working-methodology/.github/workflows/kit-policy.yml@0123456789abcdef0123456789abcdef01234567\n' }],
+		// H2: the kit's own repo answers to either slug while the rename keeps both (the hook's pin pattern is case exact).
+		...['working-methodology', 'bedrock'].map((slug) => [`project hook + pinned kit-policy.yml (${slug})`, { '.github/workflows/ci.yml': `on:\n  pull_request:\njobs:\n  policy:\n    uses: GoudyMT/${slug}/.github/workflows/kit-policy.yml@0123456789abcdef0123456789abcdef01234567\n` }]),
 	]) {
 		const { dir, red, bare } = pushRepo(extra);
 		let was = red;
