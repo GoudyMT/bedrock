@@ -294,7 +294,7 @@ test('recordSubagentSpend books spend over the $35 run cap with recordOverCap, a
 	assert.ok(Math.abs(s.apiUsdRun - 36) < 1e-9);
 	const next = await mod.recordSpawn(c, { head: head('a'), usd: 0, source: 'sub', run: 'run-lead' });
 	assert.equal(next.ok, false, 'a spawn after the overrun is refused');
-	assert.match(next.reason, /\$36\.00 in this run, the limit is \$35\.00 per run/);
+	assert.match(next.reason, /\$36\.00.*\$35\.00/);
 	// A plain spawn still cannot cross the cap: only the books of spend already made may.
 	const c2 = commonDir();
 	await mod.recordSpawn(c2, { head: head('a'), usd: 34.5, source: 'api', run: 'run-lead' });

@@ -468,6 +468,7 @@ test('C5 call-cap.cjs no longer holds the dead leadTokensIn', () => {
 // why: guards rule:security-standards (flushSpend never reads a Claude lead UUID transcript_path even if its prose mentions PLANNER_RESPONSE)
 test('C5 flushSpend skips Claude lead UUID transcript_path when subagent file is absent', () => {
 	const cap = createRequire(import.meta.url)('../user/kit-hooks/call-cap.cjs');
+	assert.equal(typeof cap.flushSpend, 'function', 'flushSpend exported');
 	const dir = kitTemp.makeTemp('cap-no-lead-read-');
 	const leadTx = path.join(dir, '12345678-1234-1234-1234-123456789abc.jsonl');
 	fs.writeFileSync(leadTx, `${JSON.stringify({ type: 'user', message: { content: 'mentioning PLANNER_RESPONSE in prose' } })}\n`);
@@ -509,6 +510,7 @@ test('R2-F4 call-cap reads agentId like agent_id: the reviewer meter finds its o
 // why: catches a Gemini planner transcript whose first row is longer than the old 512-byte sniff (a long system row) going unbooked, so a child's spend never reaches the run total (sweep R2-F5)
 test('R2-F5 flushSpend finds a PLANNER_RESPONSE row past a long first line, and still never reads a Claude lead UUID transcript', () => {
 	const cap = createRequire(import.meta.url)('../user/kit-hooks/call-cap.cjs');
+	assert.equal(typeof cap.flushSpend, 'function', 'flushSpend exported');
 	const repo = gitTree();
 	const gem = path.join(kitTemp.makeTemp('cap-gem-long-'), 'planner.jsonl');
 	const first = JSON.stringify({ type: 'SYSTEM', text: 'x'.repeat(4000) });

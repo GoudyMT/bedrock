@@ -34,7 +34,7 @@ const write = (root, rel, text) => {
 	fs.writeFileSync(path.join(root, rel), text);
 };
 
-// why: catches a gate model bar left on one constant, or a ledger cap that never reached the config
+// why: guards rule:size-budgets - kit.config.json consolidates enforcers, ledger caps, and caps.skill 14000
 // planted: {"file":"kit.config.json","was":"\"skill\": 14000","to":"\"skill\": 14001"}
 test('U4 kit.config.json consolidates O4b const-list enforcers ledger caps and mine-rules preserving caps.skill 14000 -> U4-S1', () => {
 	const config = JSON.parse(fs.readFileSync(path.join(SRC, 'kit.config.json'), 'utf8'));
@@ -149,7 +149,7 @@ test('U4 hold-check.mjs --calibrate evaluates retirementCandidate while exemptin
 	assert.equal(exempt.retirementCandidate, false);
 });
 
-// why: guards the dashboard unlock - a lock flipped on without the committed writeup's exact bytes, or a retired start script left installed
+// why: guards rule:visual-design-collaboration - dashboard lock uses committed writeup sha, ledger cap stays untouched, and kit-start.sh is retired
 test('the dashboard lock is approved on the committed writeup sha, the ledger cap is untouched, and the shell start script is retired', async () => {
 	const { createHash } = await import('node:crypto');
 	const cfg = JSON.parse(fs.readFileSync(path.join(SRC, 'kit.config.json'), 'utf8'));

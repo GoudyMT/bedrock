@@ -457,6 +457,7 @@ test('a forged approval in the state file, unsigned or carrying another challeng
 	assert.equal(approve(w, r).ok, true);
 	const file = path.join(w.home, 'kit-guard', 'kit-approve-state.json');
 	const s = w.state();
+	assert.ok(s.approvals[r.challenge].assertion, 'the signed answer is kept');
 	assert.deepEqual(Object.keys(s.approvals[r.challenge].assertion).sort(), ['authenticatorData', 'clientDataJSON', 'signature'], 'the signed answer is kept');
 	const other = w.action('run-script', ['node', 'scripts/s.mjs', 'b']);
 	const p = w.ap.request(other);
@@ -525,6 +526,7 @@ test('the ceremony page runs real WebAuthn, escapes the action text, and the ser
 	assert.match(html, /userVerification: 'required'/);
 	assert.match(html, /nonce="N0NCE"/);
 	assert.equal(html.includes('<img src=x'), false, 'the action text is escaped');
+	// pin: 3 frozen text (HTML-escaped action payload)
 	assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;&quot;&amp;/);
 	assert.equal(/\.local/.test(html), false);
 	assert.equal(T.esc(`<>&"'`), '&lt;&gt;&amp;&quot;&#39;');

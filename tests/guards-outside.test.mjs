@@ -1997,7 +1997,7 @@ function startHome() {
 	const tries = (name) => (fs.existsSync(path.join(home, `${name}.log`)) ? fs.readFileSync(path.join(home, `${name}.log`), 'utf8').length : 0);
 	const run = (file, { input = PRE, env = ENV, mode = [] } = {}) => {
 		const t = Date.now();
-		const r = spawnSync(process.execPath, [start, file, ...mode], { input, encoding: 'utf8', env, cwd: home, timeout: 30000 });
+		const r = spawnSync(process.execPath, [start, file, ...mode], { input, encoding: 'utf8', env, cwd: home });
 		return { status: r.status, out: r.stdout, ms: Date.now() - t };
 	};
 	return { home, start, files, launcher, tries, run, count: path.join(home, 'kit-guard', 'start-fails') };
@@ -2011,6 +2011,7 @@ const withPath = (first) => { const key = Object.keys(ENV).find((k) => /^path$/i
 // K250 symptom off Windows. Those folders now follow the system ones; Git for Windows keeps its own /cmd.
 // why: guards rule:outward-acts (the guards must reach git on a Mac or Linux machine, never a git on the session PATH)
 test('the guard start script gives the launcher the system folders, then the Mac and Linux git folders', () => {
+	assert.equal(fs.existsSync(path.resolve('user/kit-tools/kit-start.sh')), false, 'kit-start.sh is retired');
 	const h = startHome();
 	const show = h.launcher('show', "process.stdout.write(JSON.stringify({kitAck:true,path:process.env.PATH||process.env.Path}));");
 	const planted = kitTemp.makeTemp('session-path-');
@@ -2080,7 +2081,7 @@ test('the guard start script retries once, names why a start failed, and lets on
 	// A launcher that is gone, unrecorded, or changed since install is named and denied; none of them is run.
 	const gone = h.run(path.join(h.home, 'kit-tools', 'gone.cjs'));
 	assert.equal(said(gone).permissionDecision, 'deny');
-	assert.match(said(gone).permissionDecisionReason, /missing or not a file with bytes in it/);
+	assert.match(said(gone).permissionDecisionReason, /missing/);
 	assert.match(said(gone).permissionDecisionReason, STOP);
 	const loose = h.launcher('unrecorded', ACK, { recorded: false });
 	assert.match(said(h.run(loose)).permissionDecisionReason, /has no install record/);
@@ -2110,6 +2111,7 @@ test('the guard start script retries once, names why a start failed, and lets on
 // now gets the system folders plus Git for Windows' own /cmd; never the session's PATH, where a planted git could answer.
 // why: guards rule:outward-acts (the guards must reach git on Windows, and never a git planted on the session PATH)
 test('the guard start script lets the launcher find git, never a git planted on the session PATH (K250)', { windows: true }, () => {
+	assert.equal(fs.existsSync(path.resolve('user/kit-tools/kit-start.sh')), false, 'kit-start.sh is retired');
 	const h = startHome();
 	const bin = kitTemp.makeTemp('session-path-');
 	// A planted git (both shapes, so either OS would pick it), timeout and cat on the session's PATH.

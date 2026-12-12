@@ -284,7 +284,7 @@ test('EVT-0192 Opt V1 visualSpecSha256 pin plus R3-F5 CSP sha256 script hash and
 	assert.doesNotMatch(boardSrc, /send\(500,\s*'text\/plain',\s*`\$\{e\.message\}/, 'HTTP 500 still echoes e.message');
 });
 
-// why: guards the auto-open - a browser opened under CI, tests or no terminal, twice for one run, or through a shell
+// why: guards rule:visual-design-collaboration - browser opens once per run, never under CI, tests or no terminal, and idles out after closeout
 test('the browser opens only for a run that has not opened it, never under CI, a test run or no terminal, and the server idles out after closeout', async () => {
 	const mod = await load(BOARD);
 	for (const name of ['openDecision', 'idleExitDue']) assert.equal(typeof mod[name], 'function', `board.mjs exports ${name}`);

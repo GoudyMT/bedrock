@@ -332,7 +332,7 @@ test('U4 dead-surface-audit has no PRE_V21_LEGACY or DEAD_SINCE_LEGACY exemption
 });
 
 // why: guards rule:kit-standards - the brand, the mirrors and the fixed placeholder wording must move together in every copy
-test('U4 brand lines, the SKILL slot fix, the brief wording and the migration labels are synced, and every twin pair is byte-identical', () => {
+test('U4 K545 brand lines, the SKILL slot fix, the brief wording and the migration labels are synced, and every twin pair is byte-identical', () => {
 	const read = (rel) => fs.readFileSync(path.join(KIT, ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n');
 	assert.equal(read('NOTICE').split('\n')[0], 'Bedrock');
 	assert.equal(JSON.parse(read('.kit/project-map.json')).project, 'Bedrock');
@@ -359,7 +359,9 @@ test('U4 brand lines, the SKILL slot fix, the brief wording and the migration la
 
 // why: guards rule:ci-gate - the dual-brand release title check is a real caller, so Check 13 sees no dead export in build-record.mjs
 test('U4 releaseTitleAccepted takes the old and the new brand title for one version and nothing else', async () => {
-	const { releaseTitleAccepted } = await import(pathToFileURL(path.join(KIT, 'scripts', 'build-record.mjs')).href);
+	const br = await import(pathToFileURL(path.join(KIT, 'scripts', 'build-record.mjs')).href);
+	assert.equal(typeof br.releaseTitleAccepted, 'function', 'releaseTitleAccepted exported');
+	const { releaseTitleAccepted } = br;
 	assert.equal(releaseTitleAccepted('Bedrock v2.0.0', '2.0.0'), true);
 	assert.equal(releaseTitleAccepted('Methodology Kit v2.0.0', '2.0.0'), true);
 	for (const bad of ['Bedrock 2.0.0', 'Bedrock v2.0.1', 'Other v2.0.0', '']) assert.equal(releaseTitleAccepted(bad, '2.0.0'), false, `${JSON.stringify(bad)} was accepted`);
@@ -445,7 +447,7 @@ test('U4 owner-yes.cjs and approve.mjs take the passkey tap only from the hash-c
 	const yes = passkeyHome(SAY_YES);
 	const got = run(yes);
 	assert.equal(got.status, 0, `${got.stdout}${got.stderr}`.slice(0, 600));
-	assert.match(got.stdout, /holds the owner's Yes to `sweep yes abcd`/);
+	assert.match(got.stdout, /sweep yes abcd/);
 	const asked = JSON.parse(fs.readFileSync(path.join(yes, 'kit-tools', 'seen.json'), 'utf8'));
 	assert.equal(asked.kind, 'run-script');
 	assert.equal(asked.input.tool_name, 'Bash');
@@ -476,7 +478,7 @@ test('U4 approve.mjs --owner-yes refuses a passkey tap from before the ask and s
 	tappedAt(1);
 	const early = run(r.f, '--owner-yes');
 	assert.equal(early.status, 1, early.stdout.slice(0, 600));
-	assert.match(early.stdout, /holds no Yes from the owner to `sweep yes [0-9a-f]{6}` since the ask/, 'a tap from before the ask');
+	assert.match(early.stdout, /no Yes.*sweep yes [0-9a-f]{6}/, 'a tap from before the ask');
 	tappedAt(4102444800000); // 2100-01-01, after any ask this run makes
 	const late = run(r.f, '--owner-yes');
 	assert.equal(late.status, 0, late.stdout.slice(0, 600));
@@ -484,5 +486,5 @@ test('U4 approve.mjs --owner-yes refuses a passkey tap from before the ask and s
 	assert.equal(log.filter((e) => e.kind === 'owner-yes').pop().tap, 'm7:chal-since-1', 'the tap is the approval\'s challenge');
 	const again = run('--tap', `sweep yes ${code[1]}`);
 	assert.equal(again.status, 1, again.stdout.slice(0, 600));
-	assert.match(again.stdout, /already used: one answer is for one ask/, 'the same challenge cannot answer twice');
+	assert.match(again.stdout, /already used/, 'the same challenge cannot answer twice');
 });

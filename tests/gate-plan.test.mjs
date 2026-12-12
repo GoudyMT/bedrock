@@ -222,7 +222,7 @@ test('gate-plan checklist with an early "score gate" mention still reports the r
 	assert.deepEqual(early, [], 'the real gate item before CI green, with an early mention: expected no fault');
 });
 
-// why: catches the unused filesOf import left in gate-plan.mjs, which loads test-budget.mjs for nothing (Build 6B U2 dead-surface delete)
+// why: guards rule:code-standards - gate-plan.mjs holds no unused filesOf import from test-budget.mjs
 test('gate-plan.mjs holds no unused filesOf import from test-budget.mjs', () => {
 	const src = fs.readFileSync(fileURLToPath(new URL('../user/kit-tools/gate-plan.mjs', import.meta.url)), 'utf8');
 	assert.doesNotMatch(src, /import \{ filesOf \} from '\.\/test-budget\.mjs';/, 'filesOf is called nowhere in gate-plan.mjs');
