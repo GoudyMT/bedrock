@@ -332,6 +332,7 @@ test('U4 dead-surface-audit has no PRE_V21_LEGACY or DEAD_SINCE_LEGACY exemption
 });
 
 // why: guards rule:kit-standards - the brand, the mirrors and the fixed placeholder wording must move together in every copy
+// renamed from: U4 brand lines, the SKILL slot fix, the brief wording and the migration labels are synced, and every twin pair is byte-identical
 test('U4 K545 brand lines, the SKILL slot fix, the brief wording and the migration labels are synced, and every twin pair is byte-identical', () => {
 	const read = (rel) => fs.readFileSync(path.join(KIT, ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n');
 	assert.equal(read('NOTICE').split('\n')[0], 'Bedrock');

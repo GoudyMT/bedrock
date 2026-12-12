@@ -1997,7 +1997,7 @@ function startHome() {
 	const tries = (name) => (fs.existsSync(path.join(home, `${name}.log`)) ? fs.readFileSync(path.join(home, `${name}.log`), 'utf8').length : 0);
 	const run = (file, { input = PRE, env = ENV, mode = [] } = {}) => {
 		const t = Date.now();
-		const r = spawnSync(process.execPath, [start, file, ...mode], { input, encoding: 'utf8', env, cwd: home });
+		const r = spawnSync(process.execPath, [start, file, ...mode], { input, encoding: 'utf8', env, cwd: home, timeout: 30000 });
 		return { status: r.status, out: r.stdout, ms: Date.now() - t };
 	};
 	return { home, start, files, launcher, tries, run, count: path.join(home, 'kit-guard', 'start-fails') };
