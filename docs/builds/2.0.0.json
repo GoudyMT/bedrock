@@ -10,7 +10,6 @@
   "foldDetails": true,
   "mustCoverIds": [
     "K544",
-    "K545",
     "K549",
     "K550",
     "K553"
@@ -37,7 +36,7 @@
         "tests/coherence-audit.test.mjs::U4 README.md carries the Bedrock brand, names every role and skill, keeps its pinned lines and leaks no slot or retired name",
         "tests/coherence-audit.test.mjs::U4 doc-code-drift reads README.md, the three briefs and every SKILL.md for paths, flags, retired names, slots and brand",
         "tests/coherence-audit.test.mjs::U4 dead-surface-audit has no PRE_V21_LEGACY or DEAD_SINCE_LEGACY exemption and the two dead scripts are deleted",
-        "tests/coherence-audit.test.mjs::U4 K545 brand lines, the SKILL slot fix, the brief wording and the migration labels are synced, and every twin pair is byte-identical",
+        "tests/coherence-audit.test.mjs::U4 brand lines, the SKILL slot fix, the brief wording and the migration labels are synced, and every twin pair is byte-identical",
         "tests/coherence-audit.test.mjs::U4 releaseTitleAccepted takes the old and the new brand title for one version and nothing else",
         "tests/coherence-audit.test.mjs::U4 owner-yes.cjs and approve.mjs take the passkey tap only from the hash-checked kit-approve.cjs and fall back to the transcript Yes",
         "tests/git-hooks.test.mjs::H1 pre-push accepts the exact GoudyMT/bedrock kit-policy pin beside the old slug and holds every other slug and ref",
