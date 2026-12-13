@@ -65,7 +65,7 @@ function records(text) {
 
 // An empty prefix, or none, matches every URL.
 const insteadOfRows = (configZ) => records(configZ).flatMap(({ key, value }) => {
-	const m = /^url\.([\s\S]*)\.insteadof$/i.exec(key);
+	const m = /^url\.([\s\S]*)\.(push)?insteadof$/i.exec(key);
 	return m ? [{ base: m[1], prefix: value || '' }] : [];
 });
 
@@ -104,7 +104,8 @@ function resolveInsteadOf(url, configZ) {
  *     true when an override is set
  */
 function hasTransportHijack({ env = process.env, config = '' } = {}) {
-	if (['GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_PROXY_COMMAND'].some((k) => env[k])) return true;
+	if (Object.keys(env || {}).some((k) => /^GIT_SSH/i.test(k) && env[k])) return true;
+	if (env && env.GIT_PROXY_COMMAND) return true;
 	// Git reads this one by its presence, empty or not.
 	if (env.GIT_SSL_NO_VERIFY !== undefined) return true;
 	return records(config).some(({ key, value }) => {
@@ -322,7 +323,7 @@ function readHookConfig(text, remoteName) {
 		const [scope, row] = [tokens[i], tokens[i + 1]];
 		const [{ key, value } = { key: '' }] = records(row);
 		if (key === 'spof20.status') out.status = value;
-		else if (/^url\.[\s\S]*\.insteadof$/.test(key)) out.configZ += `${row}\0`;
+		else if (/^url\.[\s\S]*\.(push)?insteadof$/i.test(key)) out.configZ += `${row}\0`;
 		else if (key === `remote.${remoteName}.url`) { if (value) out.urls.push(value); }
 		else if (key === `remote.${remoteName}.pushurl`) { if (value) out.pushUrls.push(value); }
 		// The machine's own proxy stands; one set by the repo or the command line is an override.
@@ -339,12 +340,15 @@ function checkPushCli(remoteName, pushUrl, commonDir, env) {
 	if (latch.badSession) return stop(1, `the session ids (cid) are malformed or conflict (${SESSION_KEYS.join(', ')}), so the push is held.`);
 	const read = readHookConfig(fs.readFileSync(0, 'utf8'), remoteName);
 	if (read.status !== '0' && read.status !== '1') return stop(1, 'git config could not be read, so a url.insteadOf rewrite cannot be ruled out.');
+	const raw = read.pushUrls.length ? read.pushUrls : read.urls;
 	if (latch.reverted) {
-		// Rolled back: the strict check, refusing any rewrite of the push URL.
-		if (!insteadOfRows(read.configZ).some((r) => String(pushUrl).startsWith(r.prefix))) return 0;
+		// Rolled back: the strict check, refusing any insteadOf/pushInsteadOf rewrite of declared or push URLs.
+		const declared = raw.length ? raw : (remoteName && remoteName !== pushUrl ? [remoteName] : []);
+		const targets = [...declared, String(pushUrl || '')].filter(Boolean);
+		const rows = insteadOfRows(read.configZ);
+		if (!targets.some((u) => rows.some((r) => u.startsWith(r.prefix)))) return 0;
 		return stop(1, `a url.insteadOf setting rewrites ${shown(pushUrl)}, so the hook cannot ask the real remote what it holds (the SPOF-20 rollback latch is on).${out}`);
 	}
-	const raw = read.pushUrls.length ? read.pushUrls : read.urls;
 	const verdict = checkPushInsteadOf({ remoteName, pushUrl, rawRemoteUrl: raw.join('\n'), configZ: read.configZ, env, config: read.config });
 	return verdict.ok ? 0 : stop(1, `${verdict.reason}, so the hook cannot ask the real remote what it holds.${out}`);
 }
