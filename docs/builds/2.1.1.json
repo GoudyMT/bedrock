@@ -5,7 +5,7 @@
   "buildTitle": "Map Merge Parity",
   "brand": "Bedrock",
   "area": "Coverage map and test runner",
-  "title": "fix: stop map-trace fixture leaks and harden map-merge parity (v2.1.1)",
+  "title": "fix: stop map-trace fixture leaks (v2.1.1)",
   "headline": "Stops fixture test leaks into coverage map parts and fails closed on phantom map entries.",
   "alignment": "v2.1.1 fixes K555 / EVT-0369 map-merge parity atop v2.1.0 without weakening map-merge or hold-check.",
   "items": [
@@ -31,7 +31,7 @@
       "reach": "kit",
       "text": "Splits `KIT_TRACE_DIR` from `KIT_MAP_DIR` in `tests/map-trace.cjs`, enforces `KIT_MAP_ROOT` in `tests/harness.mjs`, and fails closed in `scripts/test-run.mjs` `buildMap()` on phantom `entry.file` while keeping `map-merge.mjs` fail-closed.",
       "evidence": "tests/map-trace.cjs, tests/harness.mjs, scripts/test-run.mjs, tests/map-merge-parity.test.mjs",
-      "where": "Coverage map tracer, test harness, and map builder",
+      "where": "Coverage map tracer, test harness, and map writer",
       "before": "map-trace re-injected KIT_MAP_DIR into children, harness mapped out-of-repo temp files, and buildMap silently ingested phantom test files",
       "after": "map-trace propagates KIT_TRACE_DIR only, harness refuses files outside KIT_MAP_ROOT, test-run strips KIT_TRACE_DIR/KIT_MAP_ROOT, and buildMap throws on phantom entry.file",
       "tests": [
