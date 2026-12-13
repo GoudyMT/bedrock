@@ -490,7 +490,7 @@ await t.test('SPOF-05 contracts.mjs verifies kit-outage-receipt/v1: HMAC-SHA256,
 	assert.equal(mod.PROMOTION_RECEIPT_SCHEMA, 'kit-ruler-promotion/v1');
 	const repoRoot = kitTemp.makeTemp('u3-outage-repo-');
 	const planSha = 'b'.repeat(64);
-	const live = u3Pool({ anthropic: ['claude-fable-5-2'] }, { anthropic: ['claude-opus-5-5'], xai: ['grok-4.7'] });
+	const live = u3Pool({ anthropic: ['claude-fable-5-2'], openai: ['gpt-5.4'] }, { anthropic: ['claude-opus-5-5'], xai: ['grok-4.7'] });
 	const opts = (over = {}) => ({ key: U3_KEY, repoRoot, planSha256: planSha, now: U3_NOW, livePool: live, ...over });
 	const r = (over = {}, key) => u3Outage(mod, repoRoot, planSha, over, key);
 	const faults = [];

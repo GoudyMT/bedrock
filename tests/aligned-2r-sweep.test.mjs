@@ -646,6 +646,11 @@ await t.test('U3 SPOF-05 approve.mjs degradedFaults takes degradedDeliberation o
 		probeEvidence: [{ family: 'anthropic', status: 'down', at: new Date(now - 120000).toISOString() }, { family: 'openai', status: 'down', at: new Date(now - 120000).toISOString() }],
 		ownerAck: { method: 'local-tty', at: new Date(now - 90000).toISOString() }, issuedAt: new Date(now - 60000).toISOString(), expiresAt: new Date(now + 3600000).toISOString(), nonce: 'u3-outage', ...over });
 	const signed = contracts.signOutageReceipt(body(), key);
+	const signedOne = contracts.signOutageReceipt(body({
+		downFamilies: ['anthropic', 'openai', 'xai'],
+		probeEvidence: ['anthropic', 'openai', 'xai'].map((family) => ({ family, status: 'down', at: new Date(now - 120000).toISOString() })),
+		nonce: 'u3-outage-one',
+	}), key);
 	const twoLive = pool({ google: ['gemini-4-carbon'] }, { xai: ['grok-4.7'] });
 	const threeLive = pool({ google: ['gemini-4-carbon'] }, { xai: ['grok-4.7'], openai: ['gpt-5.4'] });
 	const oneLive = pool({ google: ['gemini-4-carbon'] }, {});
@@ -655,7 +660,7 @@ await t.test('U3 SPOF-05 approve.mjs degradedFaults takes degradedDeliberation o
 		['a verified receipt and 3 live senior families', signed, threeLive, key],
 		['a receipt checked with another key', signed, twoLive, Buffer.alloc(32, 4)],
 		['an unsigned receipt', { ...signed, hmac: undefined }, twoLive, key],
-		['a verified receipt and 1 live senior model', signed, oneLive, key],
+		['a verified receipt and 1 live senior model', signedOne, oneLive, key],
 	];
 	const faults = u3ApproveChild(
 		'return a.map((s) => m.degradedFaults(s.root, ["HEAD"], s.receipt ? { receipt: s.receipt, key: Buffer.from(s.keyHex, "hex"), livePool: s.livePool, planSha256: s.planSha256, now: Date.now() } : undefined));',
