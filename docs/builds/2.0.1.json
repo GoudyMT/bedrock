@@ -1,0 +1,87 @@
+{
+  "version": "2.0.1",
+  "date": "2026-12-12",
+  "level": "patch",
+  "area": "Kit hooks",
+  "title": "fix: resolve `.claude` paths in .githooks under V3 kit-guard",
+  "headline": "Resolves helper paths from the sealed runtime folder before project copies in kit hooks.",
+  "alignment": "v2.0.1 fixes V3 kit-guard hook path lookup atop v2.0.0 with no rule or workflow changes.",
+  "items": [
+    {
+      "id": "H1",
+      "kind": "fixed",
+      "reach": "kit",
+      "text": "Updates `.githooks/pre-commit`, `.githooks/commit-msg`, and `.githooks/pre-push` to check the sibling helper folder first before falling back to `../project`, keeping commits and pushes working under V3 `kit-guard` sealed `run` directories.",
+      "evidence": ".githooks/pre-commit, .githooks/commit-msg, .githooks/pre-push, tests/kit-guard-hooks.test.mjs",
+      "where": "Kit repository git hooks",
+      "before": "All three kit hooks hardcoded `../project` lookups and failed inside V3 `kit-guard` sealed `run` folders",
+      "after": "All three kit hooks check the sibling helper folder first and fall back to `../project`, covered by 3 sealed-dir tests",
+      "tests": [
+        "tests/kit-guard-hooks.test.mjs::.githooks/pre-commit finds .claude/secret-shapes.mjs from a sealed kit-guard run dir with no project/ folder",
+        "tests/kit-guard-hooks.test.mjs::.githooks/commit-msg finds .claude/name-check.mjs from a sealed kit-guard run dir with no project/ folder",
+        "tests/kit-guard-hooks.test.mjs::.githooks/pre-push finds .claude/ scripts from a sealed kit-guard run dir with no project/ folder"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Check sibling helper path before falling back to `../project` in `.githooks/*`",
+      "why": "Supports V3 `kit-guard` sealed `run` dirs (no `project` folder) and direct checkouts with one POSIX check."
+    },
+    {
+      "decision": "Add the 3 sealed-dir regression tests in a new `tests/kit-guard-hooks.test.mjs` file",
+      "why": "Avoids touching existing test lines in `tests/git-hooks.test.mjs` so `test-integrity` stays clean."
+    }
+  ],
+  "verification": [
+    "`node --test tests/pin-check.test.mjs tests/kit-guard-hooks.test.mjs` passes (5/5).",
+    "`node scripts/build-record.mjs check` and `node scripts/kit.mjs build` pass.",
+    "Staged `secret-shapes.mjs --staged` and `comment-label-check.mjs --staged` checks pass."
+  ],
+  "upgrading": "No project reinstall is required; repository contributors pick up the updated `.githooks/*` scripts on pull.",
+  "limits": "Only the kit repository's own `.githooks/*` scripts needed this fallback; installed project hooks already resolve relative to their project root.",
+  "tests": {
+    "before": 3310,
+    "after": 3313,
+    "flips": "targeted suites pass locally; CI runs the full matrix"
+  },
+  "sweep": {
+    "tier": "Fix",
+    "commit": "d85b12e8793125db4d713ea5b387df33c48161b1",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Zero secret shapes, no host paths, and no personal data touched."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; POSIX `[ -f ]` path check only."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII prose across `VERSION`, `CHANGELOG.md`, and build record."
+      },
+      {
+        "name": "Code security",
+        "result": "Preserves fail-closed exits when neither helper path exists."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "Adds 3 isolated sealed-dir tests covering clean and blocked paths for all three hooks."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0
+    },
+    "accepted": [],
+    "deferred": [],
+    "fixes": []
+  }
+}
