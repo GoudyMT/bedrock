@@ -4,17 +4,17 @@
   "level": "minor",
   "buildTitle": "Quota Freedom",
   "brand": "Bedrock",
-  "area": "Quota freedom, multi-provider recall, and guards",
-  "title": "feat: Quota Freedom (v2.1.0)",
-  "headline": "Adds multi-provider Recall Gate v2, 4-family RULER and degraded seats, effort-default medium, OS-neutral plugin and doc-freshness guards, and PR Body v4 / README v2.",
-  "alignment": "v2.1.0 delivers Quota Freedom across SPOF-20, EVT-0289, SPOF-05/22, Effort Default = Medium, Testing/Mutation Harness, Recall Gate v2 Arm 3a, and PR Body v4 / README v2 atop v2.0.0.",
+  "area": "Guards and recall",
+  "title": "feat: add Quota Freedom (v2.1.0)",
+  "headline": "Adds multi-provider Recall Gate v2, 4-family RULER, effort-medium, and README v2.",
+  "alignment": "v2.1.0 lands Quota Freedom atop v2.0.0 across SPOF-05/20/22, EVT-0289, harness checks, and README v2.",
   "valueCard": true,
   "foldDetails": true,
   "mustCoverIds": [
     "SPOF-20",
     "SPOF-05",
     "SPOF-22",
-    "EVT-0288",
+    "SPOF-01",
     "EVT-0289",
     "EVT-0332",
     "EVT-0335"
@@ -189,18 +189,18 @@
   ],
   "decisions": [
     {
-      "decision": "Keep `cardFormat: \"value\"` and untitled CHANGELOG H2 in `v2.1.0` for two-step Gate 3 `BASE_COMPAT` cutover",
-      "why": "`origin/main` (`v2.0.0`) runs base-copy `pr-body-audit.mjs` and `build-record.mjs check` during PR CI and rejects v4 `DUAL` bodies and titled CHANGELOG H2 until `v2.1.0` lands."
+      "decision": "Keep `cardFormat: \"value\"` and untitled CHANGELOG H2 in `v2.1.0` for two-step `BASE_COMPAT` cutover",
+      "why": "`origin/main` (`v2.0.0`) runs base-copy audits during PR CI and rejects v4 `DUAL` bodies until `v2.1.0` lands."
     },
     {
       "decision": "Reuse the project `red-run.key` under a distinct HMAC label (`owner-intent-pin\\0`) for `OWNER-INTENT.md` pins",
-      "why": "Prevents forging sha256 intent pins without introducing a second unmanaged key file outside `<claude home>/kit-guard/`."
+      "why": "Prevents forging sha256 intent pins without introducing a second unmanaged key file outside `kit-guard/`."
     }
   ],
   "verification": [
     "Targeted unit, retest, and S1/S2/S3 sweep-fix suites pass with 0 failures.",
     "`verify --quick` (24 twins), `coherence-audit` (14/14), `rule-map`, and `test-integrity` pass.",
-    "`kit.mjs build` has 0 drift; Recall Gate `v210r1` pending Owner `/login` on `~/.claude-probe`."
+    "`kit.mjs build` has 0 drift; Recall Gate `v210r1` pending probe login refresh."
   ],
   "upgrading": "Run `install user` first, then `install project` in each project to pick up Quota Freedom v2.1.0, `spof20-core.cjs`, `spof22-core.cjs`, `judgment-guard.cjs`, and updated hooks.",
   "limits": "Shadow soaks across the 8 Quota Freedom `shadow-registry.json` gates (`n >= 10` live runs) run post-merge before enforce promotion; `cardFormat` flips to `dual` in `v2.2.0`.",
@@ -403,7 +403,7 @@
         "severity": "high",
         "security": false,
         "owner": false,
-        "text": "Harden `BAR_LIKE`, catch-up `<details>` boundary, stripped-line `DUAL` detection, and word-cap parity (R6-F1..F4)",
+        "text": "Harden `BAR_LIKE`, catch-up details boundary, stripped-line `DUAL` detection, and word-cap parity (R6-F1..F4)",
         "commit": "33ac18a5",
         "test": "tests/build-record.test.mjs::U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand"
       }

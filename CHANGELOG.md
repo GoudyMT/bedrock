@@ -2,7 +2,7 @@
 
 ## 2.1.0 - 2026-12-13
 
-Adds multi-provider Recall Gate v2, 4-family RULER and degraded seats, effort-default medium, OS-neutral plugin and doc-freshness guards, and PR Body v4 / README v2.
+Adds multi-provider Recall Gate v2, 4-family RULER, effort-medium, and README v2.
 
 ### Added
 - Adds Multi-Provider Recall Gate v2 (`gate-anchors.json`, quota ledger, rollback latch), 4-family RULER (`spof22-core.cjs`), SPOF-05 signed outage receipts, and Effort Default = Medium with `runId` CI dedup.
