@@ -1,0 +1,131 @@
+{
+  "version": "2.1.1",
+  "date": "2026-12-13",
+  "level": "patch",
+  "buildTitle": "Map Merge Parity",
+  "brand": "Bedrock",
+  "area": "Coverage map and test runner",
+  "title": "fix: stop map-trace fixture leaks (v2.1.1)",
+  "headline": "Stops fixture test leaks into coverage map parts and fails closed on phantom map entries.",
+  "alignment": "v2.1.1 fixes K555 / EVT-0369 map-merge parity atop v2.1.0 without weakening map-merge or hold-check.",
+  "items": [
+    {
+      "id": "M1",
+      "kind": "fixed",
+      "reach": "kit",
+      "text": "Sets `KIT_MAP_OFF=1` in `user/kit-tools/unit-check.mjs`, `user/kit-tools/flow-check.mjs`, `tests/cloud-skips.test.mjs`, and `tests/lane-state.test.mjs` so inner fixture test runs never write into the outer coverage map (K555 / EVT-0369).",
+      "evidence": "user/kit-tools/unit-check.mjs, user/kit-tools/flow-check.mjs, tests/cloud-skips.test.mjs, tests/lane-state.test.mjs, tests/map-merge-parity.test.mjs",
+      "where": "Child test env isolation in unit-check, flow-check, cloud-skips, and lane-state",
+      "before": "Stripping KIT_* without KIT_MAP_OFF=1 allowed map-trace.cjs to re-inject KIT_MAP_DIR into fixture children, leaking 10 fixture keys across 6 map parts and breaking main map-merge",
+      "after": "All 4 sites set KIT_MAP_OFF=1 so fixture runs never register entries in the outer coverage map",
+      "tests": [
+        "tests/map-merge-parity.test.mjs::M1 unit-check.mjs sets KIT_MAP_OFF=1 and leaks zero fixture entries under map-trace",
+        "tests/map-merge-parity.test.mjs::M1 flow-check.mjs sets KIT_MAP_OFF=1 and leaks zero fixture entries under map-trace",
+        "tests/map-merge-parity.test.mjs::M1 cloud-skips.test.mjs leaks zero fixture entries under map-trace",
+        "tests/map-merge-parity.test.mjs::M1 lane-state.test.mjs leaks zero fixture entries under map-trace"
+      ]
+    },
+    {
+      "id": "M2-M4",
+      "kind": "fixed",
+      "reach": "kit",
+      "text": "Splits `KIT_TRACE_DIR` from `KIT_MAP_DIR` in `tests/map-trace.cjs`, enforces `KIT_MAP_ROOT` in `tests/harness.mjs`, and fails closed in `scripts/test-run.mjs` `buildMap()` on phantom `entry.file` while keeping `map-merge.mjs` fail-closed.",
+      "evidence": "tests/map-trace.cjs, tests/harness.mjs, scripts/test-run.mjs, tests/map-merge-parity.test.mjs",
+      "where": "Coverage map tracer, test harness, and map writer",
+      "before": "map-trace re-injected KIT_MAP_DIR into children, harness mapped out-of-repo temp files, and buildMap silently ingested phantom test files",
+      "after": "map-trace propagates KIT_TRACE_DIR only, harness refuses files outside KIT_MAP_ROOT, test-run strips KIT_TRACE_DIR/KIT_MAP_ROOT, and buildMap throws on phantom entry.file",
+      "tests": [
+        "tests/map-merge-parity.test.mjs::M2 map-trace.cjs propagates KIT_TRACE_DIR for reads without re-injecting KIT_MAP_DIR",
+        "tests/map-merge-parity.test.mjs::M3 harness.mjs refuses to map test files outside KIT_MAP_ROOT and maps those inside",
+        "tests/map-merge-parity.test.mjs::M4 test-run.mjs buildMap fails closed on phantom entry.file and strips KIT_TRACE_DIR and KIT_MAP_ROOT"
+      ]
+    },
+    {
+      "id": "K556-K557",
+      "kind": "fixed",
+      "reach": "kit",
+      "text": "Amends `docs/builds/2.1.0.json` to document `judgment-guard` shipping enforced with the `hub-judgment-rollback.json` latch (K556) and to correct the PR-base test count to `3313->3438` (K557).",
+      "evidence": "docs/builds/2.1.0.json",
+      "where": "v2.1.0 build record metadata",
+      "before": "v2.1.0 build record omitted the judgment-guard enforce/latch note and started tests.before at 3310 instead of the v2.0.1 PR base 3313",
+      "after": "v2.1.0 build record documents judgment-guard enforced with hub-judgment-rollback.json latch and records 3313->3438",
+      "tests": [
+        "tests/map-merge-parity.test.mjs::M1 unit-check.mjs sets KIT_MAP_OFF=1 and leaks zero fixture entries under map-trace"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Split `KIT_TRACE_DIR` from `KIT_MAP_DIR` instead of weakening `map-merge.mjs` or adding a filename denylist",
+      "why": "Preserves fail-closed collision detection (NG-A) and avoids brittle denylists (NG-B) while keeping child read tracing intact."
+    },
+    {
+      "decision": "Keep `judgment-guard` at `enforce` and document the `hub-judgment-rollback.json` latch (K556)",
+      "why": "`hold-check.mjs` blocks enforce-to-log regressions after v2.1.0 and the owner rollback latch already provides safe stand-down."
+    }
+  ],
+  "verification": [
+    "`node --test tests/map-merge-parity.test.mjs` passes (7/7), failing first on base before M1..M4.",
+    "Full traced `--map` across all slices plus `scripts/map-merge.mjs` exits 0 with 0 fixture keys in any part.",
+    "`node scripts/build-record.mjs check`, `node scripts/kit.mjs build`, and `node scripts/verify.mjs --quick` pass."
+  ],
+  "upgrading": "Run `install user` to pick up the `KIT_MAP_OFF=1` child-env fixes in `unit-check.mjs` and `flow-check.mjs`; no project reinstall is required.",
+  "limits": "Shadow soaks across the Quota Freedom `shadow-registry.json` gates run post-merge; `judgment-guard` ships enforced with the `hub-judgment-rollback.json` owner rollback latch; PR `--map` CI parity (`M5..M7`) is tracked separately in Speed & Flow.",
+  "tests": {
+    "before": 3438,
+    "after": 3445,
+    "flips": "targeted suites and full traced map-merge proof pass locally; CI runs the full matrix"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Map Merge Parity (v2.1.1) stops fixture test leaks into coverage map parts and fails closed on phantom map entries.",
+    "visualCaption": "Deterministic Bedrock README v2 enforcement and workflow SVG visuals verified by SHA-256 manifest.",
+    "items": [
+      "Sets `KIT_MAP_OFF=1` in `unit-check.mjs`, `flow-check.mjs`, `cloud-skips.test.mjs`, and `lane-state.test.mjs` (K555 / EVT-0369).",
+      "Splits `KIT_TRACE_DIR` from `KIT_MAP_DIR`, enforces `KIT_MAP_ROOT` in `harness.mjs`, and fails closed in `buildMap()` on phantom `entry.file`.",
+      "Amends `v2.1.0` build record limits (`judgment-guard` enforced with rollback latch, K556) and PR-base test count (`3313->3438`, K557)."
+    ],
+    "safety": "Preserves fail-closed `map-merge.mjs` and `hold-check.mjs`, keeps `judgment-guard` enforced with its rollback latch, and adds zero dependencies."
+  },
+  "sweep": {
+    "tier": "Fix",
+    "commit": "0741f27a25e9866b789d085d064e6e13cc01ec50",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Zero secret shapes, no host paths, and no personal data touched."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; Node built-ins only."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII prose across VERSION, CHANGELOG.md, and build records."
+      },
+      {
+        "name": "Code security",
+        "result": "Preserves fail-closed map-merge, hold-check, and judgment-guard enforce mode; buildMap now fails closed on phantom entry.file."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "7 failing-first tests on real files cover M1..M4, plus full traced --map and map-merge verification."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0
+    },
+    "accepted": [],
+    "deferred": [
+      "R1 review P2 notes (buildMap realpath symlink containment, direct KIT_MAP_OFF assertion in cloud-skips/lane-state tests) tracked for Speed & Flow (M5..M7)."
+    ],
+    "fixes": []
+  }
+}

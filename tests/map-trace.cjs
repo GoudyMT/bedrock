@@ -1,7 +1,7 @@
 'use strict';
 // Loaded with --require into every process of a coverage-map run (scripts/test-run.mjs --map): records each file
 // or folder a test reads, so a change to a rule, a template or a JSON file selects the tests that read it.
-// It writes to <KIT_MAP_DIR>/<KIT_MAP_TEST>/reads-<pid>.txt, read at each call, so the harness can switch tests.
+// It writes to <KIT_TRACE_DIR>/<KIT_MAP_TEST>/reads-<pid>.txt, read at each call, so the harness can switch tests.
 const fs = require('fs');
 const path = require('path');
 const { syncBuiltinESMExports } = require('module');
@@ -14,7 +14,7 @@ const where = (p) => {
 	return typeof p === 'string' ? path.resolve(p) : null;
 };
 function note(p, dir) {
-	const dirName = process.env.KIT_MAP_DIR;
+	const dirName = process.env.KIT_TRACE_DIR || process.env.KIT_MAP_DIR;
 	const test = process.env.KIT_MAP_TEST;
 	const abs = where(p);
 	if (!dirName || !test || !abs) return;
@@ -38,7 +38,7 @@ wrap(fs.promises, 'cp', true);
 // A child process is part of the test that starts it: a script it runs counts as read (a shell hook too), and a
 // child given an env of its own still gets the map's variables, so its coverage and reads land with the test.
 const cp = require('child_process');
-const MAP_VARS = ['KIT_MAP_DIR', 'KIT_MAP_TEST', 'NODE_V8_COVERAGE', 'NODE_OPTIONS'];
+const MAP_VARS = ['KIT_TRACE_DIR', 'KIT_MAP_TEST', 'NODE_V8_COVERAGE', 'NODE_OPTIONS'];
 const isFile = (p) => { try { return typeof p === 'string' && fs.statSync(p).isFile(); } catch { return false; } };
 function child(name) {
 	const orig = cp[name];

@@ -13,13 +13,20 @@ import inspector from 'node:inspector';
 
 const [SHARD, SHARDS] = (process.env.KIT_SHARD || '0/1').split('/').map(Number);
 const ONLY = process.env.KIT_ONLY ? new Set(JSON.parse(fs.readFileSync(process.env.KIT_ONLY, 'utf8'))) : null;
-const MAP = process.env.KIT_MAP_OFF ? '' : process.env.KIT_MAP_DIR || '';
 const AT = process.env.KIT_RUN_AT || '';
 const PACK = process.env.KIT_PACK && process.env.KIT_SHARD ? JSON.parse(fs.readFileSync(process.env.KIT_PACK, 'utf8')) : null;
 // node --test runs each file in its own process, as `node <file>`. Both sides are read by the folder's real name: a
 // short name (CI's RUNNER~1) or a junction would otherwise key the test outside the repo.
 const real = (p) => { try { return fs.realpathSync.native(p); } catch { return p; } };
-const FILE = path.relative(real(process.env.KIT_REPO || process.cwd()), real(process.argv[1] || '')).split(path.sep).join('/');
+const SCRIPT = real(process.argv[1] || '');
+const FILE = path.relative(real(process.env.KIT_REPO || process.cwd()), SCRIPT).split(path.sep).join('/');
+const MAP_ROOT = process.env.KIT_MAP_ROOT ? real(process.env.KIT_MAP_ROOT) : '';
+const IN_MAP_ROOT = !MAP_ROOT || (() => {
+	if (!SCRIPT) return false;
+	const rel = path.relative(MAP_ROOT, SCRIPT);
+	return Boolean(rel) && rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel);
+})();
+const MAP = process.env.KIT_MAP_OFF || !IN_MAP_ROOT ? '' : process.env.KIT_MAP_DIR || '';
 
 let count = 0;
 let session = null;

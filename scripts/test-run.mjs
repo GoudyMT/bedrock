@@ -147,10 +147,19 @@ function ranLines(result, root, into) {
 	}
 }
 
-function buildMap(mapDir, root, sha) {
+export function buildMap(mapDir, root, sha) {
 	const tests = {};
+	const realRoot = real(root);
 	const list = fs.existsSync(path.join(mapDir, 'tests.jsonl')) ? fs.readFileSync(path.join(mapDir, 'tests.jsonl'), 'utf8').trim().split('\n') : [];
 	for (const entry of list.filter(Boolean).map((l) => JSON.parse(l))) {
+		const file = typeof entry.file === 'string' ? entry.file : '';
+		const abs = file ? path.resolve(realRoot, file) : '';
+		const rel = abs ? path.relative(realRoot, abs) : '';
+		let isFile = false;
+		if (file && !path.isAbsolute(file) && rel && rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel)) {
+			try { isFile = fs.statSync(abs).isFile(); } catch { /* phantom */ }
+		}
+		if (!isFile) throw new Error(`test-run: phantom map entry ${entry.file}::${entry.name} (file does not exist in ${realRoot})`);
 		const dir = path.join(mapDir, entry.id);
 		const lines = {};
 		const reads = new Set();
@@ -299,7 +308,7 @@ function runOne(args, env, label, atFile) {
 	return new Promise((resolve) => {
 		// Run from inside a test, node:test's own context variable would make the child report in its binary protocol.
 		// A run inside a run (the runner's own tests) must not inherit the outer run's shard, selection or map.
-		const { NODE_TEST_CONTEXT, KIT_SHARD, KIT_PACK, KIT_ONLY, KIT_MAP_DIR, KIT_MAP_TEST, KIT_MAP_OFF, KIT_RUN_AT, ...base } = process.env;
+		const { NODE_TEST_CONTEXT, KIT_SHARD, KIT_PACK, KIT_ONLY, KIT_MAP_DIR, KIT_TRACE_DIR, KIT_MAP_ROOT, KIT_MAP_TEST, KIT_MAP_OFF, KIT_RUN_AT, ...base } = process.env;
 		const childEnv = withGitNoMaintenance({ ...base, ...(env.KIT_MAP_DIR ? {} : { KIT_MAP_OFF: '1' }), ...env, KIT_RUN_AT: atFile });
 		const child = spawn(process.execPath, args, { env: childEnv });
 		let out = '';
@@ -415,7 +424,7 @@ async function measure(argv) {
 		fs.mkdirSync(claudeDir);
 		// A run inside a run must not inherit the outer run's shard, selection or map, and the files run with a throwaway
 		// Claude folder, as every test does.
-		const { NODE_TEST_CONTEXT, KIT_SHARD, KIT_PACK, KIT_ONLY, KIT_MAP_DIR, KIT_MAP_TEST, KIT_MAP_OFF, KIT_RUN_AT, ...base } = process.env;
+		const { NODE_TEST_CONTEXT, KIT_SHARD, KIT_PACK, KIT_ONLY, KIT_MAP_DIR, KIT_TRACE_DIR, KIT_MAP_ROOT, KIT_MAP_TEST, KIT_MAP_OFF, KIT_RUN_AT, ...base } = process.env;
 		const env = withGitNoMaintenance({ ...base, KIT_MAP_OFF: '1', KIT_REPO: root, KIT_CLAUDE_HOME: claudeDir, CLAUDE_CONFIG_DIR: claudeDir });
 		const t0 = Date.now();
 		let ok = true;
@@ -594,6 +603,8 @@ export async function main(argv) {
 		}
 		if (o.map) {
 			env.KIT_MAP_DIR = path.join(work, 'map');
+			env.KIT_TRACE_DIR = env.KIT_MAP_DIR;
+			env.KIT_MAP_ROOT = root;
 			fs.mkdirSync(env.KIT_MAP_DIR);
 			env.NODE_OPTIONS = `${process.env.NODE_OPTIONS || ''} --import ${pathToFileURL(TRACE).href}`.trim(); // a URL: --require would first read the package.json in the child's folder
 		}

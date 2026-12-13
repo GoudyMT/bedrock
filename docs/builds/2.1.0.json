@@ -203,10 +203,10 @@
     "`kit.mjs build` has 0 drift; Recall Gate `v210r2` PASS (wording `29/29`, behaviour `17/17`)."
   ],
   "upgrading": "Run `install user` first, then `install project` in each project to pick up Quota Freedom v2.1.0, `spof20-core.cjs`, `spof22-core.cjs`, `judgment-guard.cjs`, and updated hooks.",
-  "limits": "Shadow soaks across the 8 Quota Freedom `shadow-registry.json` gates (`n >= 10` live runs) run post-merge before enforce promotion; `cardFormat` flips to `dual` in `v2.2.0`.",
+  "limits": "Shadow soaks across the Quota Freedom `shadow-registry.json` gates (`n >= 10` live runs) run post-merge before enforce promotion; `judgment-guard` ships enforced with the `hub-judgment-rollback.json` owner rollback latch; `cardFormat` flips to `dual` in `v2.2.0`.",
   "tests": {
-    "before": 3310,
-    "after": 3435,
+    "before": 3313,
+    "after": 3438,
     "flips": "targeted suites pass locally; CI runs the full matrix"
   },
   "release": {
