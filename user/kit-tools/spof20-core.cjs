@@ -66,31 +66,41 @@ function records(text) {
 // An empty prefix, or none, matches every URL.
 const insteadOfRows = (configZ) => records(configZ).flatMap(({ key, value }) => {
 	const m = /^url\.([\s\S]*)\.(push)?insteadof$/i.exec(key);
-	return m ? [{ base: m[1], prefix: value || '' }] : [];
+	return m ? [{ base: m[1], prefix: value || '', pushOnly: Boolean(m[2]) }] : [];
 });
 
 /**
- * Apply url.insteadOf to a URL as git does, and refuse whatever is not one plain rewrite.
+ * Apply url.insteadOf (or url.pushInsteadOf when mode is 'push') to a URL as git does, refusing ambiguous or chained rules.
  *
  * Args:
  *     url: the URL as it was given
- *     configZ: `git config -z --get-regexp` output holding the url.*.insteadof rows
+ *     configZ: `git config -z --get-regexp` output holding the url.*.(push)?insteadof rows
+ *     opts: { mode: 'fetch' | 'push' } (default 'fetch', matching git ls-remote and explicit pushurl)
  *
  * Returns:
  *     { ok, url, matched, reason }: ok false for an empty prefix, a tie between bases or a second hop
  */
-function resolveInsteadOf(url, configZ) {
-	const rows = insteadOfRows(configZ);
+function resolveInsteadOf(url, configZ, { mode = 'fetch' } = {}) {
+	const allRows = insteadOfRows(configZ);
 	const refuse = (reason, matched) => ({ ok: false, url, matched, reason });
-	if (rows.some((r) => r.prefix === '')) return refuse('an empty url.insteadOf value matches every URL', true);
-	const hits = rows.filter((r) => url.startsWith(r.prefix));
-	if (!hits.length) return { ok: true, url, matched: false };
-	const length = Math.max(...hits.map((r) => r.prefix.length));
-	const best = hits.filter((r) => r.prefix.length === length);
-	if (new Set(best.map((r) => r.base)).size > 1) return refuse('two url.insteadOf bases claim one prefix', true);
-	const next = best[0].base + url.slice(length);
-	if (rows.some((r) => next.startsWith(r.prefix))) return refuse('url.insteadOf settings chain into a second rewrite', true);
-	return { ok: true, url: next, matched: true };
+	if (allRows.some((r) => r.prefix === '')) return refuse('an empty url.insteadOf value matches every URL', true);
+	const fetchRows = allRows.filter((r) => !r.pushOnly);
+	const pushRows = allRows.filter((r) => r.pushOnly);
+	const runPool = (pool) => {
+		const hits = pool.filter((r) => url.startsWith(r.prefix));
+		if (!hits.length) return { ok: true, url, matched: false };
+		const length = Math.max(...hits.map((r) => r.prefix.length));
+		const best = hits.filter((r) => r.prefix.length === length);
+		if (new Set(best.map((r) => r.base)).size > 1) return refuse('two url.insteadOf bases claim one prefix', true);
+		const next = best[0].base + url.slice(length);
+		if (pool.some((r) => next.startsWith(r.prefix))) return refuse('url.insteadOf settings chain into a second rewrite', true);
+		return { ok: true, url: next, matched: true };
+	};
+	if (mode === 'push') {
+		const pushed = runPool(pushRows);
+		if (!pushed.ok || pushed.matched) return pushed;
+	}
+	return runPool(fetchRows);
 }
 
 /**
@@ -136,18 +146,32 @@ const shown = (url) => String(url).replace(/\/\/[^/@]*@/, '//***@').replace(/[^\
  * Returns:
  *     { ok } or { ok: false, reason }
  */
-function checkPushInsteadOf({ remoteName, pushUrl, rawRemoteUrl, configZ, env = process.env, config = '' } = {}) {
+function checkPushInsteadOf({ remoteName, pushUrl, rawRemoteUrl, hasPushUrl = false, configZ, env = process.env, config = '' } = {}) {
 	let declared = String(rawRemoteUrl || '').split('\n').filter(Boolean);
 	// A push to a typed URL: git hands the typed one as $1 and the rewritten one as $2.
 	if (!declared.length && remoteName && remoteName !== pushUrl) declared = [remoteName];
 	let rewritten = false;
-	// Both hops: what git made of the declared URL, and what ls-remote would make of $2.
-	for (const from of [...declared, String(pushUrl || '')]) {
-		const to = resolveInsteadOf(from, configZ);
+	const checkOne = (from, mode) => {
+		const to = resolveInsteadOf(from, configZ, { mode });
 		if (!to.ok) return { ok: false, reason: to.reason };
-		if (!to.matched) continue;
+		if (!to.matched) return { ok: true };
 		if (!sameCanonicalRepo(from, to.url)) return { ok: false, reason: `a url.insteadOf setting rewrites ${shown(from)} to ${shown(to.url)}, which is not the same repository` };
 		rewritten = true;
+		return { ok: true };
+	};
+	// Declared URLs: git prefers pushInsteadOf over insteadOf unless an explicit pushurl is set.
+	for (const from of declared) {
+		if (!hasPushUrl) {
+			const p = checkOne(from, 'push');
+			if (!p.ok) return p;
+		}
+		const f = checkOne(from, 'fetch');
+		if (!f.ok) return f;
+	}
+	// Hook $2: what ls-remote would make of $2 (fetch mode, since git ignores pushInsteadOf on ls-remote).
+	if (pushUrl) {
+		const ls = checkOne(String(pushUrl), 'fetch');
+		if (!ls.ok) return ls;
 	}
 	if (rewritten && hasTransportHijack({ env, config })) {
 		return { ok: false, reason: 'a url.insteadOf rewrite runs with a transport override set (an ssh or proxy command, a protocol, proxy, header or TLS setting)' };
@@ -349,7 +373,7 @@ function checkPushCli(remoteName, pushUrl, commonDir, env) {
 		if (!targets.some((u) => rows.some((r) => u.startsWith(r.prefix)))) return 0;
 		return stop(1, `a url.insteadOf setting rewrites ${shown(pushUrl)}, so the hook cannot ask the real remote what it holds (the SPOF-20 rollback latch is on).${out}`);
 	}
-	const verdict = checkPushInsteadOf({ remoteName, pushUrl, rawRemoteUrl: raw.join('\n'), configZ: read.configZ, env, config: read.config });
+	const verdict = checkPushInsteadOf({ remoteName, pushUrl, rawRemoteUrl: raw.join('\n'), hasPushUrl: read.pushUrls.length > 0, configZ: read.configZ, env, config: read.config });
 	return verdict.ok ? 0 : stop(1, `${verdict.reason}, so the hook cannot ask the real remote what it holds.${out}`);
 }
 
