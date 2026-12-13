@@ -54,6 +54,7 @@ function checkLatch(common) {
 	let data;
 	try { data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { throw new Fault('BAD_LATCH', 'the rollback latch is not JSON'); }
 	if (!data || typeof data.tripped !== 'boolean') throw new Fault('BAD_LATCH', 'the rollback latch has no boolean tripped');
+	return data.tripped;
 }
 
 // The explicit id wins over the Claude session id; an Antigravity id that says otherwise is a clash.
@@ -214,7 +215,11 @@ export function docFreshnessDiff({ root, base, head = 'HEAD', cid, mode = 'shado
 		if (mode === 'enforce' && !canGraduate(shadowRows)) throw new Fault('ENFORCE_LOCKED', 'enforce mode is locked until the live shadow runs graduate', false);
 		out.cid = pickCid(cid, env);
 		const common = checkRoot(root);
-		checkLatch(common);
+		// A tripped latch is the owner's rollback: the check stands down and reads no commit.
+		if (checkLatch(common)) {
+			out.tripped = true;
+			return out;
+		}
 		out.warnings = surfaces(root, commitOf(root, base), commitOf(root, head));
 	} catch (e) {
 		out.exitCode = 2;

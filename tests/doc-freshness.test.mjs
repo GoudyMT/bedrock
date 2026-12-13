@@ -139,6 +139,18 @@ test('doc freshness fails closed on a linked root, a non-git folder and a dash o
 	}
 });
 
+// why: catches a tripped rollback latch that the check ignores, so the owner's rollback still warns or faults
+test('S1 M-S1: doc freshness stands down on a tripped rollback latch and still runs on an untripped one', async () => {
+	const { root, base } = repo();
+	commit(root, { 'user/agents/newrole.md': 'new\n' });
+	fs.writeFileSync(path.join(root, '.git', LATCH), '{"tripped":true}');
+	const off = await run(root, base, { head: 'no-such-ref' });
+	assert.deepEqual([off.exitCode, off.tripped, off.warnings], [0, true, []], JSON.stringify(off));
+	fs.writeFileSync(path.join(root, '.git', LATCH), '{"tripped":false}');
+	const on = await run(root, base);
+	assert.ok(hits(on, 'S_AGENT', 'newrole') > 0, `an untripped latch must still warn: ${JSON.stringify(on)}`);
+});
+
 // why: guards rule:security-standards (C5: a linked, non-file or corrupt rollback latch is a fault)
 test('doc freshness fails closed on a linked, folder or corrupt rollback latch', async () => {
 	await load();

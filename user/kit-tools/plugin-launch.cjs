@@ -29,6 +29,9 @@ const WIN = process.platform === 'win32';
 const SAFE_CWD = path.dirname(process.execPath);
 const SHELLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal'];
 const FILE_WRITES = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
+// S1 H2: a host may name the command under another key; every one is read, so a command under any of them is seen.
+const COMMAND_KEYS = ['command', 'CommandLine', 'cmd', 'input'];
+const commandOf = (ti) => COMMAND_KEYS.map((k) => (ti || {})[k]).filter((v) => typeof v === 'string').join('\n');
 const posix = (p) => String(p).split(path.sep).join('/');
 const sha = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 const fold = (p) => (WIN ? p.toLowerCase() : p);
@@ -120,7 +123,7 @@ function writesPlugin(input, root = ROOT) {
 		return 'Kit plugin: the plugin folder holds the guards; it is never edited in a session.';
 	}
 	if (!SHELLS.includes(tool)) return '';
-	let command = String(ti.command ?? '');
+	let command = commandOf(ti);
 	// Windows: a quoted script path spelled with backslashes is the same path to both shells.
 	if (WIN) command = command.replace(/^(node +")([^"]+)"/, (m, lead, p) => `${lead}${p.replace(/\\/g, '/')}"`);
 	// An exact run of a plugin tool is taken out, its arguments still read; any other mention of the folder is a reach.
@@ -169,7 +172,10 @@ function pathReaches(w, base, roots) {
 	const cut = parts.findIndex((x) => GLOB.test(x));
 	// K284: an expansion in any part before the plugin's own name may stand for any folder: it reaches the plugin
 	// when a later part names the plugin folder (the commit security review: $X/kit-plugin/launch.cjs, fixed/$X/kit-plugin).
-	if (cut >= 0 && /[$%`]/.test(parts[cut]) && roots.some((r) => parts.slice(cut + 1).some((x) => fold(x) === fold(path.basename(r))))) return true;
+	// S1 H2: a later part that is a wildcard or a partial name able to match the plugin's name ($X/kit-pl*, $X/kit-pl$Y)
+	// reaches it too, as no fixed part says where $X points.
+	const names = (x, r) => fold(x) === fold(path.basename(r)) || (GLOB.test(x) && globPart(x).test(path.basename(r)));
+	if (cut >= 0 && /[$%`]/.test(parts[cut]) && roots.some((r) => parts.slice(cut + 1).some((x) => names(x, r)))) return true;
 	if (cut < 0) return roots.some((r) => within(path.resolve(base, parts.join('/')), r));
 	const fixed = path.resolve(base, parts.slice(0, cut).join('/') || '.');
 	return roots.some((r) => { const rel = posix(path.relative(fixed, r)); return within(r, fixed) && (rel === '' || globPart(parts[cut]).test(rel.split('/')[0])); });
@@ -548,7 +554,7 @@ function confinedRead(input, root) {
 	}
 	if (!SHELLS.includes(tool)) return '';
 	if (!inside(cwd)) return refuse;
-	const command = String(ti.command ?? '');
+	const command = commandOf(ti);
 	// Two readings, and either one refuses. The first cuts at every quote, so a word inside a nested string is seen.
 	let base = cwd;
 	const tokens = command.split(/[\s"';&|<>()]+/).filter(Boolean);
@@ -655,7 +661,7 @@ function preTool(input, root = ROOT) {
 	const confined = confinedRead(input, root);
 	if (confined) return deny(confined);
 	if ((process.env.KIT_WORKER_JOB || process.env.KIT_WORKER_TREE) && SHELLS.includes(String(input.tool_name || ''))) {
-		const stripped = String((input.tool_input || {}).command ?? '').replace(/['"`\\^]/g, '');
+		const stripped = commandOf(input.tool_input).replace(/['"`\\^]/g, '');
 		if (/approve\.mjs\b|\bpre-pr-sweep\b/i.test(stripped)) return deny('Held: a cloud worker runs no sweep approval.');
 	}
 	// K206 P3, the PC launcher's own check, with the plugin root as this session's Claude folder.

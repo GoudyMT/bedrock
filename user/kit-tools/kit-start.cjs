@@ -60,18 +60,19 @@ const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 
 // Why the user hooks cannot be trusted, or '': an install record that is missing, unreadable, unparsable or lists no
 // kit-hooks file fails closed; so does a hook that no longer matches it (a missing one counts), named.
+// tampered marks a hook whose hash moved: no opt-out ever waives that, as the hook guards every project on the machine.
 function hookProblem() {
 	let files = null;
 	try { files = JSON.parse(fs.readFileSync(path.join(HOME, 'kit-install.json'), 'utf8')).files; } catch { /* below */ }
 	const keys = files && typeof files === 'object' ? Object.keys(files).filter((k) => k.startsWith('kit-hooks/')) : [];
-	if (!keys.length) return 'install record missing or unreadable';
+	if (!keys.length) return { cause: 'install record missing or unreadable', tampered: false };
 	const bad = [];
 	for (const key of keys) {
 		let now = null;
 		try { now = sha(fs.readFileSync(path.join(HOME, key))); } catch { /* gone */ }
 		if (now !== files[key]) bad.push(key.slice('kit-hooks/'.length));
 	}
-	return bad.length ? `the protected file ${bad.join(', ')} in the Claude folder no longer matches what install wrote` : '';
+	return bad.length ? { cause: `the protected file ${bad.join(', ')} in the Claude folder no longer matches what install wrote`, tampered: true } : { cause: '', tampered: false };
 }
 
 // The child's PATH: fixed system folders, node's own folder and Git for Windows' cmd folder when present, never the
@@ -95,13 +96,17 @@ function safePath() {
 	return dirs.join(path.delimiter);
 }
 
-// Whether the call's project opted out of the kit with .kit/no-kit: looked for from its folder up to its git root.
+// Whether the call's project opted out of the kit with .kit/no-kit: looked for from its folder up to its git root and
+// never past it. A folder in no repo has no root to stop at, so a marker in a parent (the home folder, a drive root)
+// never counts.
 function optedOut(start) {
+	const dirs = [];
 	let dir = path.resolve(String(start || process.cwd()));
 	for (let i = 0; i < 64; i += 1) {
-		if (fs.existsSync(path.join(dir, '.kit', 'no-kit'))) return true;
+		dirs.push(dir);
+		if (fs.existsSync(path.join(dir, '.git'))) return dirs.some((d) => fs.existsSync(path.join(d, '.kit', 'no-kit')));
 		const up = path.dirname(dir);
-		if (up === dir || fs.existsSync(path.join(dir, '.git'))) return false;
+		if (up === dir) return false;
 		dir = up;
 	}
 	return false;
@@ -201,11 +206,12 @@ function main() {
 	const bad = launcherProblem();
 	if (bad) { logBlock(cwd, bad); deny(denyEvent, bad); return; }
 	if (event === 'SessionStart') {
-		const cause = hookProblem();
+		const { cause, tampered } = hookProblem();
 		if (cause) {
 			logBlock(cwd, cause);
-			// A folder that opted out is not locked at start; its calls still go through the checked launcher.
-			if (!optedOut(cwd)) {
+			// A folder that opted out is not locked at start for a missing record; its calls still go through the checked
+			// launcher. A tampered hook is locked everywhere.
+			if (tampered || !optedOut(cwd)) {
 				const reason = `Blocked: ${cause}. Ask the owner to run kit.mjs install user from the release copy.`;
 				process.stdout.write(JSON.stringify({ continue: false, stopReason: reason, decision: 'block', reason }));
 				return;

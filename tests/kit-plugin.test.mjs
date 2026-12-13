@@ -733,6 +733,24 @@ test('writesPlugin lets only Bash and PowerShell run a plugin tool, audits and r
 	assert.deepEqual(faults, []);
 });
 
+// why: guards rule:security-standards (S1 H2: a variable-led wildcard or partial name of the plugin folder, or a command
+// sent under CommandLine, cmd or input, reached the plugin unread)
+test('S1 H2 writesPlugin fails closed on a variable-led wildcard path and reads command, CommandLine, cmd and input', () => {
+	const { writesPlugin, reachesByV21 } = createRequire(import.meta.url)(path.resolve('user/kit-tools/plugin-launch.cjs'));
+	const root = plugin();
+	const repo = gitRepo();
+	const R = fwd(root);
+	const faults = [];
+	for (const command of ['cat $X/kit-pl*/launch.cjs', 'echo x > $X/kit-plu?in/launch.cjs', 'cp a ${X}/kit-pl$Y/launch.cjs', 'cp a %X%/kit-*/launch.cjs']) {
+		if (!reachesByV21(command, repo, [root], 'Bash')) faults.push(`${command} was not read as a reach`);
+	}
+	if (reachesByV21('cat $X/*.log', repo, [root], 'Bash')) faults.push('control: a variable-led wildcard that cannot name the plugin was held');
+	for (const key of ['CommandLine', 'cmd', 'input']) {
+		if (!writesPlugin({ tool_name: 'PowerShell', tool_input: { [key]: `Set-Content "${R}/launch.cjs" x` }, cwd: repo }, root)) faults.push(`a command under ${key} was not read`);
+	}
+	assert.deepEqual(faults, []);
+});
+
 // why: guards rule:security-standards (an approval attestation minted for a tool that is not a shell the grammar covers)
 test('a Monitor call of the plugin approve script mints no attestation (#128)', () => {
 	const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });

@@ -9,15 +9,24 @@
 // Exit: 0 AUTO or NOTICE, 3 ASK the owner (card printed), 2 HOLD or could not run.
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const LATCH = 'hub-judgment-rollback.json';
 const LEDGER = 'kit-recall-quota.json';
+const FIX_ROUNDS = 'kit-fix-rounds.jsonl';
 const INTENT = 'OWNER-INTENT.md';
 const LATCH_MAX = 4096;
 const INTENT_MAX = 1536;
 const LEDGER_MAX = 4 * 1024 * 1024;
+// The day cap of scripts/recall.mjs (DAY_CAP): model calls in any 24 hours, kept here as this file imports no kit code.
+export const DAY_CAP = 1200;
+const DAY_MS = 24 * 60 * 60 * 1000;
+// S1 C1: a pin is an HMAC under the project's red-run key (<claude home>/kit-guard/<record>/red-run.key, which no session
+// may read), so an agent that edits the capsule cannot write a pin that verifies. The label keeps it apart from red-run proofs.
+const PIN_LABEL = 'owner-intent-pin\0';
+const KEY_NAME = 'red-run.key';
 const PIN_LINE = /^pin: ?([0-9a-f]{64})$/m;
 const PIN_LINES = /^pin:.*\n/gm;
 const AGENT_ENV = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'AI_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'CI', 'GITHUB_ACTIONS'];
@@ -66,13 +75,16 @@ export function loopKey({ headSha, surfaceHash, target } = {}) {
  *
  * Args:
  *     facts: { target, headSha, surfaceHash, quotaActionPct, quotaStepPct, callsStep, activeStepMin, runs, flips,
- *         fixrounds, ambiguous, paid }
+ *         fixrounds, ambiguous, paid, daySpend, planned, failedHeads }
  *
  * Returns:
  *     trip ids, empty when nothing trips
  */
 export function tripsFor(facts = {}) {
 	const out = [];
+	// S1 H1: the shared ledger's own stops, read here as recall.mjs reads them: the day cap and a head whose run failed.
+	if (Number.isFinite(facts.daySpend) && facts.daySpend + (Number(facts.planned) || 0) > DAY_CAP) out.push('DAY_CAP');
+	if (typeof facts.headSha === 'string' && facts.headSha && (facts.failedHeads || []).includes(facts.headSha)) out.push('FAILED_HEAD');
 	if (facts.quotaActionPct >= LIMIT.quotaActionPct) out.push('QUOTA_ACTION');
 	if (facts.quotaStepPct >= LIMIT.quotaStepPct) out.push('QUOTA_STEP');
 	if (facts.callsStep >= LIMIT.callsStep) out.push('CALLS_STEP');
@@ -206,40 +218,94 @@ function intentBody(file) {
 	return { text };
 }
 
+// The record folder name of a project, as owner-proof.cjs and contracts.mjs name it.
+function recordNameOf(dir) {
+	const full = process.platform === 'win32' ? path.resolve(dir).toLowerCase() : path.resolve(dir);
+	return `${full.replace(/[^A-Za-z0-9]/g, '-').slice(0, 100)}-${sha256(full).slice(0, 10)}`;
+}
+const claudeHome = (env) => env.KIT_CLAUDE_HOME || env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+const keyFiles = (dir, env) => {
+	const dirs = new Set([path.resolve(dir)]);
+	try { dirs.add(fs.realpathSync.native(dir)); } catch { /* a folder that is gone names no record */ }
+	return [...dirs].map((d) => path.join(claudeHome(env), 'kit-guard', recordNameOf(d), KEY_NAME));
+};
+
 /**
- * Reads and checks the owner intent capsule.
+ * The project's 32-byte pin key, never followed through a link.
  *
  * Args:
- *     opts: { file }
+ *     opts: { dir: the project folder the record is named after, env }
+ *
+ * Returns:
+ *     a Buffer, or null when there is none
+ */
+export function readPinKey({ dir, env = process.env } = {}) {
+	for (const file of keyFiles(dir, env)) {
+		try {
+			const st = fs.lstatSync(file);
+			if (st.isSymbolicLink() || !st.isFile()) continue;
+			const buf = fs.readFileSync(file);
+			if (buf.length === 32) return buf;
+		} catch { /* no key here */ }
+	}
+	return null;
+}
+
+const pinOf = (key, body) => crypto.createHmac('sha256', key).update(PIN_LABEL + body, 'utf8').digest('hex');
+
+/**
+ * Reads and checks the owner intent capsule. The pin must be the HMAC of the capsule under the project key.
+ *
+ * Args:
+ *     opts: { file, key (a Buffer; read from the project's record when not given), env }
  *
  * Returns:
  *     { ok, code, pin }; code starts INTENT_ when not ok
  */
-export function readIntent({ file } = {}) {
+export function readIntent({ file, key, env = process.env } = {}) {
 	const got = intentBody(file);
 	if (got.code) return { ok: false, code: got.code, pin: null };
 	const pin = PIN_LINE.exec(got.text)?.[1];
 	if (!pin) return { ok: false, code: 'INTENT_UNPINNED', pin: null };
-	if (sha256(got.text.replace(PIN_LINES, '')) !== pin) return { ok: false, code: 'INTENT_DRIFT', pin: null };
+	const k = key ?? readPinKey({ dir: path.dirname(path.resolve(file)), env });
+	if (!Buffer.isBuffer(k) || k.length !== 32) return { ok: false, code: 'INTENT_KEY_MISSING', pin: null };
+	const want = Buffer.from(pinOf(k, got.text.replace(PIN_LINES, '')), 'hex');
+	if (!crypto.timingSafeEqual(want, Buffer.from(pin, 'hex'))) return { ok: false, code: 'INTENT_DRIFT', pin: null };
 	return { ok: true, code: null, pin };
+}
+
+// The pin key, made once (0600, never over an existing file) when the owner pins before any hook has made it.
+function pinKeyFor(dir, env) {
+	const have = readPinKey({ dir, env });
+	if (have) return have;
+	const file = keyFiles(dir, env)[0];
+	for (const d of [path.join(claudeHome(env), 'kit-guard'), path.dirname(file)]) {
+		fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+		const st = fs.lstatSync(d);
+		if (st.isSymbolicLink() || !st.isDirectory()) return null;
+	}
+	try { fs.writeFileSync(file, crypto.randomBytes(32), { flag: 'wx', mode: 0o600 }); } catch (e) { if (!e || e.code !== 'EEXIST') return null; }
+	return readPinKey({ dir, env });
 }
 
 /**
  * Pins the capsule. Only the owner at a terminal may: any agent or CI marker, or no terminal, is refused.
  *
  * Args:
- *     opts: { file, env, isTTY }
+ *     opts: { file, env, isTTY, key (a Buffer; the project's key, made if missing, when not given) }
  *
  * Returns:
  *     { ok, code, pin }; a refusal writes nothing
  */
-export function pinCapsule({ file, env = process.env, isTTY = false } = {}) {
+export function pinCapsule({ file, env = process.env, isTTY = false, key } = {}) {
 	if (isTTY !== true || AGENT_ENV.some((k) => env[k])) return { ok: false, code: 'PIN_OWNER_ONLY' };
 	const got = intentBody(file);
 	if (got.code) return { ok: false, code: got.code };
 	let body = got.text.replace(/^pin:.*(\n|$)/gm, '');
 	if (!body.endsWith('\n')) body += '\n';
-	const pin = sha256(body);
+	const k = key ?? pinKeyFor(path.dirname(path.resolve(file)), env);
+	if (!Buffer.isBuffer(k) || k.length !== 32) return { ok: false, code: 'INTENT_KEY_MISSING' };
+	const pin = pinOf(k, body);
 	const next = `${body}pin: ${pin}\n`;
 	if (Buffer.byteLength(next) > INTENT_MAX) return { ok: false, code: 'INTENT_OVERSIZE' };
 	const tmp = `${file}.${process.pid}.tmp`;
@@ -290,15 +356,76 @@ export function readHubLatch({ commonDir } = {}) {
  *     opts: { commonDir }
  *
  * Returns:
- *     { ok, rows, data, exitCode, hookFault }; absent is ok and empty
+ *     { ok, rows, data, calls, failedHeads, exitCode, hookFault }; absent is ok and empty. S1 H1: calls and failedHeads
+ *     are the { calls, failedHeads } shape recall.mjs writes; one present in another shape is a fault, never an empty ledger.
  */
 export function readQuotaLedger({ commonDir } = {}) {
+	const empty = { data: null, rows: [], calls: [], failedHeads: [] };
 	const got = commonFile(commonDir, LEDGER, LEDGER_MAX);
-	if (got.absent) return { ok: true, data: null, rows: [], exitCode: 0, hookFault: false };
-	if (got.fault || !got.data || typeof got.data !== 'object') return { ok: false, data: null, rows: [], exitCode: 2, hookFault: true };
+	if (got.absent) return { ok: true, ...empty, exitCode: 0, hookFault: false };
+	if (got.fault || !got.data || typeof got.data !== 'object') return { ok: false, ...empty, exitCode: 2, hookFault: true };
 	const data = got.data;
+	const calls = Object.hasOwn(data, 'calls') ? data.calls : [];
+	const failedHeads = Object.hasOwn(data, 'failedHeads') ? data.failedHeads : [];
+	const callsOk = Array.isArray(calls) && calls.every((c) => c && Number.isFinite(c.at) && Number.isInteger(c.n) && c.n >= 0);
+	if (!callsOk || !Array.isArray(failedHeads) || !failedHeads.every((h) => typeof h === 'string')) return { ok: false, ...empty, exitCode: 2, hookFault: true };
 	const rows = [data, data.rows, data.runs].find(Array.isArray) || [];
-	return { ok: true, data, rows: rows.filter((r) => r && typeof r === 'object'), exitCode: 0, hookFault: false };
+	return { ok: true, data, rows: rows.filter((r) => r && typeof r === 'object'), calls, failedHeads, exitCode: 0, hookFault: false };
+}
+
+/** The model calls the ledger holds for the 24 hours before nowMs, as recall.mjs counts them. */
+export function daySpendOf(calls, nowMs = Date.now()) {
+	return (calls || []).filter((c) => c.at > nowMs - DAY_MS && c.at <= nowMs).reduce((n, c) => n + c.n, 0);
+}
+
+/**
+ * The fix rounds of the last 24 hours from the shared fix-round ledger loop.mjs and ci-fix write (one JSON row a line).
+ *
+ * Args:
+ *     opts: { commonDir, nowMs }
+ *
+ * Returns:
+ *     { ok, fixrounds: [{ failingId }], hookFault }; absent is ok and empty, a link, folder or bad line is a fault
+ */
+export function readFixRounds({ commonDir, nowMs = Date.now() } = {}) {
+	const none = { ok: true, fixrounds: [], exitCode: 0, hookFault: false };
+	if (!commonDir) return none;
+	const file = path.join(commonDir, FIX_ROUNDS);
+	let text;
+	try {
+		const st = fs.lstatSync(file);
+		if (st.isSymbolicLink() || !st.isFile() || st.size > LEDGER_MAX) return { ok: false, fixrounds: [], exitCode: 2, hookFault: true };
+		text = fs.readFileSync(file, 'utf8');
+	} catch (e) {
+		return e.code === 'ENOENT' ? none : { ok: false, fixrounds: [], exitCode: 2, hookFault: true };
+	}
+	const rows = [];
+	for (const line of text.split(/\r?\n/)) {
+		if (!line.trim()) continue;
+		try { rows.push(JSON.parse(line)); } catch { return { ok: false, fixrounds: [], exitCode: 2, hookFault: true }; }
+	}
+	// A row with no readable time still counts: an undated round is never taken for an old one.
+	const recent = (r) => { const t = Date.parse(r.at); return !Number.isFinite(t) || t > nowMs - DAY_MS; };
+	const fixrounds = rows.filter((r) => r && r.kind === 'fixRound' && typeof r.logicalId === 'string' && r.logicalId && recent(r)).map((r) => ({ failingId: r.logicalId }));
+	return { ok: true, fixrounds, exitCode: 0, hookFault: false };
+}
+
+/** The commit HEAD names in a checkout, from file reads alone; null when it cannot be told. */
+export function headOf({ gitDir, commonDir } = {}) {
+	const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+	try {
+		const head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
+		if (SHA.test(head)) return head;
+		const m = /^ref:\s*(refs\/[\w./-]+)$/.exec(head);
+		if (!m || m[1].split('/').some((p) => p === '..' || p === '.')) return null;
+		for (const dir of [gitDir, commonDir]) {
+			try { const v = fs.readFileSync(path.join(dir, m[1]), 'utf8').trim(); if (SHA.test(v)) return v; } catch { /* packed */ }
+		}
+		const packed = fs.readFileSync(path.join(commonDir, 'packed-refs'), 'utf8').split(/\r?\n/).map((l) => l.split(' ')).find(([, ref]) => ref === m[1]);
+		return packed && SHA.test(packed[0]) ? packed[0] : null;
+	} catch {
+		return null;
+	}
 }
 
 /** The top folder and git common folder of dir, from file reads only; nulls outside a repo. */
@@ -309,7 +436,7 @@ export function findRepo(dir) {
 		let st = null;
 		try { st = fs.lstatSync(dotGit); } catch (e) { if (e.code !== 'ENOENT') throw e; }
 		if (st && st.isSymbolicLink()) throw new Error('.git is a symlink');
-		if (st && st.isDirectory()) return { root: at, commonDir: dotGit };
+		if (st && st.isDirectory()) return { root: at, gitDir: dotGit, commonDir: dotGit };
 		if (st && st.isFile()) {
 			const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
 			if (!m) throw new Error('the .git file names no git folder');
@@ -326,10 +453,10 @@ export function findRepo(dir) {
 				const d = fs.lstatSync(commonDir);
 				if (d.isSymbolicLink() || !d.isDirectory()) throw new Error('commonDir is not a plain folder');
 			}
-			return { root: at, commonDir };
+			return { root: at, gitDir: gitdir, commonDir };
 		}
 		const up = path.dirname(at);
-		if (up === at) return { root: null, commonDir: null };
+		if (up === at) return { root: null, gitDir: null, commonDir: null };
 		at = up;
 	}
 }
@@ -367,20 +494,23 @@ function main(argv) {
 	const target = a['--target'];
 	const latch = readHubLatch({ commonDir: repo.commonDir });
 	const ledger = readQuotaLedger({ commonDir: repo.commonDir });
+	const rounds = readFixRounds({ commonDir: repo.commonDir });
 	const intent = readIntent({ file });
 	const price = priceOf({ target, planned: a['--planned'] });
-	const rows = ledger.rows;
 	const trips = tripsFor({
 		target,
 		headSha: a['--head'],
 		surfaceHash: a['--surface'],
 		paid: premium,
-		runs: rows.filter((r) => r.kind !== 'fixround'),
-		fixrounds: rows.filter((r) => r.kind === 'fixround'),
+		runs: ledger.rows,
+		fixrounds: rounds.fixrounds,
+		daySpend: premium ? daySpendOf(ledger.calls) : undefined,
+		planned: price.price,
+		failedHeads: ledger.failedHeads,
 	});
 	const cap = { ok: intent.ok, acked: intent.ok && a['--ack'] === intent.pin, code: intent.code };
 	let out = decide({ kind, premium, trips, cap, target, price: price.price });
-	const hookFault = latch.hookFault || ledger.hookFault;
+	const hookFault = latch.hookFault || ledger.hookFault || rounds.hookFault;
 	if (out.gated && hookFault) out = { gated: true, verdict: 'HOLD', exitCode: 2 };
 	// A tripped latch is the owner's rollback: the guard still says what it would do, and blocks nothing.
 	else if (out.gated && latch.mode === 'advisory') out = { ...out, would: out.verdict, verdict: 'NOTICE', exitCode: 0 };

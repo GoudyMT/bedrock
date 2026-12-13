@@ -137,7 +137,11 @@ const USER = [
 	['ci-fix.cjs', (t) => WRITES.includes(t) || SHELLS.includes(t)],
 	// E18 (build 20): a choice pop-up opens with a plain overview, never item codes alone.
 	['grounding.cjs', (t) => t === 'AskUserQuestion'],
+	// S1 C2 (NG #126): a paid model run started from a shell is held to the judgment guard, in the mode its hold names
+	// (hold-mode.cjs, read by the hook). Only a call whose text, quotes and escapes dropped, names a paid CLI starts it.
+	['judgment-guard.cjs', (t, input) => SHELLS.includes(t) && PAID_HINT.test(JSON.stringify((input && input.tool_input) || {}).replace(/["'`^\\]/g, ''))],
 ];
+const PAID_HINT = /claude|agy|codex|grok|gemini|worker\.mjs/i;
 
 const STARTED = Date.now();
 const USER_BUDGET_MS = 4000;
@@ -419,6 +423,7 @@ const DEFAULT_HOOK_TIERS = {
 	'prices.cjs': 'high',
 	'safe-spawn.cjs': 'high',
 	'grounding.cjs': 'process',
+	'judgment-guard.cjs': 'high',
 };
 
 function holdWithOwnerYes(input, what) {
@@ -913,7 +918,10 @@ function answers(called) {
 				const left = USER_BUDGET_MS - (Date.now() - STARTED);
 				const skipped = { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `Kit: the kit hook ${file} ran out of its time and did not finish; the owner runs install user to bring it up to date.` } };
 				if (left < 100) { out.push([file, skipped]); continue; }
-				const r = require('child_process').spawnSync(process.execPath, ['-e', text], { input: JSON.stringify(input), encoding: 'utf8', timeout: Math.min(2000, left) });
+				// The judgment guard finds its tool beside the hooks folder by __dirname, which -e sets to '.': it gets the
+				// hooks folder, and still runs from the checked bytes.
+				const src = file === 'judgment-guard.cjs' ? `(function (__dirname) {\n${text}\n})(${JSON.stringify(hooksDir)});` : text;
+				const r = require('child_process').spawnSync(process.execPath, ['-e', src], { input: JSON.stringify(input), encoding: 'utf8', timeout: Math.min(2000, left) });
 				// A child that times out, is killed or exits non-zero is that hook's error, as a throw in its own code is.
 					if (r.error || r.signal || r.status !== 0) throw new Error(r.error ? r.error.message : r.signal ? `killed by ${r.signal}` : `exit ${r.status}: ${String(r.stderr || '').split('\n')[0]}`);
 				out.push([file, valve(file, r.stdout && r.stdout.trim() ? JSON.parse(r.stdout) : null, input)]);

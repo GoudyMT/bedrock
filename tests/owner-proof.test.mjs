@@ -960,3 +960,23 @@ test('owner-proof holds kit-agy, kit-watch, .grok hooks, npm pkg set and renamed
 	assert.equal(run('Write', { file_path: path.join(fakeKit, '.npmrc'), content: 'node-options=--require=./x.js' }, fakeKit), 'deny', 'kit .npmrc deny');
 	assert.equal(run('Write', { file_path: path.join(fakeKit, 'package.json'), content: '{}' }, fakeKit), 'deny', 'kit package.json deny even without kit.config.json');
 });
+
+// why: guards rule:security-standards (S1 C1: a tool that writes a guard's rollback latch in .git, or the owner intent
+// capsule, switches that guard to advisory or rewrites the owner's intent)
+test('S1 C1 owner-proof holds the guard latches in .git and OWNER-INTENT.md against every tool write', () => {
+	const repo = kitTemp.makeTemp('proof-s1-c1-');
+	fs.mkdirSync(path.join(repo, '.git'));
+	const faults = [];
+	const want = (decision, tool, input, label) => { const got = run(tool, input, repo); if (got !== decision) faults.push(`${label}: ${got}`); };
+	for (const name of ['spof01-recall-neutral-rollback.json', 'hub-judgment-rollback.json', 'c5-doc-freshness-rollback.json', 'effort-policy-rollback.json', 'pr-body-dual-audience-rollback.json']) {
+		want('deny', 'Write', { file_path: path.join(repo, '.git', name), content: '{"tripped":true}' }, `Write .git/${name}`);
+		want('deny', 'Bash', { command: `echo '{"tripped":true}' > .git/${name}` }, `Bash .git/${name}`);
+		want('deny', 'PowerShell', { command: `Set-Content .git\\${name.toUpperCase()} '{}'` }, `PowerShell .git/${name}`);
+	}
+	want('deny', 'Write', { file_path: path.join(repo, 'OWNER-INTENT.md'), content: 'goal: x\npin: 00\n' }, 'Write OWNER-INTENT.md');
+	want('deny', 'Edit', { file_path: path.join(repo, 'owner-intent.md'), old_string: 'a', new_string: 'b' }, 'Edit owner-intent.md');
+	want('deny', 'Bash', { command: 'echo pin: 00 >> OWNER-INTENT.md' }, 'Bash OWNER-INTENT.md');
+	want('allow', 'Write', { file_path: path.join(repo, 'notes.md'), content: 'x' }, 'control: notes.md');
+	want('allow', 'Bash', { command: 'cat .git/hub-judgment-rollback.json' }, 'control: a read of the latch');
+	assert.deepEqual(faults, []);
+});
