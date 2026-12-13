@@ -488,6 +488,7 @@
    ],
    "tests": [
     "tests/guards-hold.test.mjs",
+    "tests/judgment-guard.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/loop.test.mjs"
    ],
