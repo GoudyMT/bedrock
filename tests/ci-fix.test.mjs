@@ -1721,7 +1721,7 @@ test('U4 ci-fix diagnose writes a folded retry digest and one medium failure row
 
 	// why: catches a ledger reader that refuses every digest row (all CI fixing stops) or trusts an invalid one, and a list that never shows the last attempt
 	await t.test('a prior valid digest row is read and listed; an invalid digest row refuses the diagnosis', () => {
-		const prior = { at: new Date().toISOString(), runId: '100', logicalId: '', kind: 'ciFix', attempt: 1, limit: 2, source: 'ci-fix', digest: { attempt: 1, diffSha: 'deadbee', hyp: 'widen the parser edge', fail: 'expected 2 got 3', loc: 'tests/foo.test.mjs:12', ref: 'run 100' } };
+		const prior = { at: new Date().toISOString(), runId: '100', logicalId: 'unit-tests (0)::fails thing', kind: 'ciFix', attempt: 1, limit: 2, source: 'ci-fix', digest: { attempt: 1, diffSha: 'deadbee', hyp: 'widen the parser edge', fail: 'expected 2 got 3', loc: 'tests/foo.test.mjs:12', ref: 'run 100' } };
 		const root = mkRepo();
 		fs.writeFileSync(ledgerFile(root), `${JSON.stringify(prior)}\n`);
 		const list = cifix(root, 'list');
