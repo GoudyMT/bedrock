@@ -488,3 +488,90 @@ test('U4 approve.mjs --owner-yes refuses a passkey tap from before the ask and s
 	assert.equal(again.status, 1, again.stdout.slice(0, 600));
 	assert.match(again.stdout, /already used/, 'the same challenge cannot answer twice');
 });
+
+// why: guards rule:kit-standards and rule:ci-gate (EVT-0332: the README is the first page a reader trusts, so its four landing
+// visuals are static dual-theme SVGs the audit holds fresh against their generator, with no Mermaid; SPOF-22: a gate model
+// earns its seat at the effort it runs at, so the floor check reads GATE_MODEL_EFFORTS, not the bare model list)
+// Shapes pinned here that the spec leaves open:
+//   node scripts/build-readme-visuals.mjs --out <dir> writes the 8 SVGs and readme-visuals-manifest.json flat into <dir>
+//   the manifest is { files: { "docs/visuals/<name>.svg": "<64-hex sha256>" } }
+//   README picture and SVG freshness faults are rows under doc-code-drift; the effort floor faults sit under eval-and-floor
+test('U6: EVT-0332 Bedrock README v2, SVG manifest freshness & SPOF-22 effort-aware floor', async (t) => {
+	const { createHash } = await import('node:crypto');
+	const NAMES = ['system-loop', 'enforcement', 'boundary', 'graduation'];
+	const SVGS = NAMES.flatMap((n) => ['light', 'dark'].map((th) => `docs/visuals/readme-${n}-${th}.svg`));
+	const MANIFEST = 'docs/visuals/readme-visuals-manifest.json';
+	const GEN = path.join(KIT, 'scripts', 'build-readme-visuals.mjs');
+	const sha = (buf) => createHash('sha256').update(buf).digest('hex');
+	const readme = () => fs.readFileSync(path.join(KIT, 'README.md'), 'utf8').replace(/\r\n/g, '\n');
+
+	await t.test('README.md opens with # Bedrock, has no Mermaid, states the Node floor, folds the reference, and is ASCII', () => {
+		const text = readme();
+		assert.match(text, /^# Bedrock\n/);
+		assert.doesNotMatch(text, /```mermaid/i, 'the README still carries a Mermaid block');
+		assert.ok(text.includes('20.19+') && text.includes('22.12+'), 'the README does not state the Node 20.19+ / 22.12+ floor (SPOF-09)');
+		assert.match(text, /<details>\s*\n\s*<summary>[^<\n]*(Agent|Contributor)[^<\n]*<\/summary>/, 'no folded Agent/Contributor reference');
+		const bad = [...text].filter((c) => !/[\x20-\x7E\n\t]/.test(c));
+		assert.deepEqual(bad.slice(0, 5), [], `the README holds ${bad.length} non-ASCII characters`);
+	});
+
+	await t.test('README.md shows each of the 4 visuals as a dual-theme <picture>', () => {
+		const pictures = [...readme().matchAll(/<picture>[\s\S]*?<\/picture>/g)].map((m) => m[0]);
+		for (const name of NAMES) {
+			const pic = pictures.find((p) => p.includes(`docs/visuals/readme-${name}-dark.svg`));
+			assert.ok(pic, `no <picture> for readme-${name}`);
+			assert.match(pic, /prefers-color-scheme: ?dark/);
+			assert.ok(pic.includes(`docs/visuals/readme-${name}-light.svg`), `the ${name} picture has no light SVG`);
+			assert.match(pic, /<img [^>]*alt="[^"]+"/, `the ${name} picture has no img with alt text`);
+		}
+		for (const rel of SVGS) assert.ok(fs.existsSync(path.join(KIT, ...rel.split('/'))), `${rel} is missing`);
+	});
+
+	await t.test('build-readme-visuals.mjs writes deterministic SVGs and a manifest whose SHA-256 match the files on disk', () => {
+		assert.ok(fs.existsSync(GEN), 'scripts/build-readme-visuals.mjs does not exist');
+		const outs = [kitTemp.makeTemp('readme-vis-a-'), kitTemp.makeTemp('readme-vis-b-')];
+		for (const out of outs) {
+			const r = spawnSync(process.execPath, [GEN, '--out', out], { cwd: KIT, encoding: 'utf8', timeout: 60000 });
+			assert.equal(r.status, 0, r.stderr);
+		}
+		const manifest = JSON.parse(fs.readFileSync(path.join(KIT, ...MANIFEST.split('/')), 'utf8'));
+		assert.deepEqual(Object.keys(manifest.files).sort(), [...SVGS].sort());
+		for (const rel of SVGS) {
+			const base = path.posix.basename(rel);
+			const a = fs.readFileSync(path.join(outs[0], base));
+			assert.ok(a.equals(fs.readFileSync(path.join(outs[1], base))), `${base} differs between two runs`);
+			const disk = fs.readFileSync(path.join(KIT, ...rel.split('/')));
+			assert.ok(a.equals(disk), `${rel} on disk is not what the generator writes`);
+			assert.match(manifest.files[rel], /^[0-9a-f]{64}$/);
+			assert.equal(manifest.files[rel], sha(disk), `${rel} drifted from the manifest`);
+			const svg = disk.toString('utf8');
+			assert.match(svg, /^<svg[\s>]/);
+			assert.ok([...svg].every((c) => /[\x20-\x7E\n\t]/.test(c)), `${rel} is not ASCII`);
+		}
+		const written = fs.readFileSync(path.join(outs[0], 'readme-visuals-manifest.json'));
+		assert.ok(written.equals(fs.readFileSync(path.join(KIT, ...MANIFEST.split('/')))), 'the manifest on disk is not what the generator writes');
+	});
+
+	await t.test('coherence-audit passes the fresh README visuals and faults a missing picture SVG or a drifted hash', async () => {
+		const { runAudit } = await audit();
+		const fresh = await runAudit(fixture());
+		assert.deepEqual(fresh.faults.filter((f) => f.check === 'doc-code-drift'), [], JSON.stringify(fresh.faults).slice(0, 400));
+		const gone = ['zz', 'gone'].join('-');
+		await caught('doc-code-drift', { 'README.md': (x) => x.replace(`docs/visuals/readme-boundary-dark.svg`, `docs/visuals/readme-${gone}-dark.svg`) });
+		await caught('doc-code-drift', { 'README.md': (x) => `${x}\n<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="docs/visuals/readme-${gone}-dark.svg">\n  <img src="docs/visuals/readme-${gone}-light.svg" alt="gone">\n</picture>\n` });
+		await caught('doc-code-drift', { 'docs/visuals/readme-enforcement-light.svg': (x) => x.replace('</svg>', '<!-- drift --></svg>') });
+		await caught('doc-code-drift', { [MANIFEST]: (x) => x.replace(/"[0-9a-f]{64}"/, `"${'0'.repeat(64)}"`) });
+	});
+
+	await t.test('eval-and-floor reads GATE_MODEL_EFFORTS: grok-4.7 meets the floor at xhigh and faults at medium', async () => {
+		const { meetsFloor } = await import('../user/kit-tools/model-table.mjs');
+		assert.equal(meetsFloor('grok-4.7', 'claude-opus-5-5', 'xhigh'), true);
+		assert.equal(meetsFloor('grok-4.7', 'claude-opus-5-5', 'medium'), false);
+		assert.equal(recall.GATE_MODEL_EFFORTS['grok-4.7'], 'xhigh');
+		const { runAudit } = await audit();
+		const fresh = await runAudit(fixture());
+		assert.deepEqual(fresh.faults.filter((f) => f.check === 'eval-and-floor'), [], JSON.stringify(fresh.faults).slice(0, 400));
+		await caught('eval-and-floor', { 'scripts/recall.mjs': (x) => x.replace("'grok-4.7': 'xhigh' })", "'grok-4.7': 'medium' })") });
+		await caught('eval-and-floor', { 'scripts/recall.mjs': (x) => x.replace("'grok-4.7': 'xhigh' })", "'grok-4.7': 'xhigh', 'zz-no-model': 'high' })") });
+	});
+});
