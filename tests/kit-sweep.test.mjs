@@ -2049,7 +2049,7 @@ test('F3.1 approve.mjs matches Claude lines only on whole ids, holds E40 to a kn
 	const declared = contract({ model: 'claude-opus-5-5' }, {}, { degradedDeliberation: true });
 	const wide = sweepKit.approveRun(declared, deletedRepo(measured('claude-opus-5-5', 'gemini-4-neon', 'grok-4.7')));
 	assert.equal(wide.status, FIX_EXIT, `a deleted kit.config.json naming three families let the flag through: ${said(wide)}`);
-	assert.match(said(wide), /E40:.*"degradedDeliberation": true.*refused.*3 model families/);
+	assert.match(said(wide), /E40:.*"degradedDeliberation": true.*refused.*3 active model families/);
 	const narrow = sweepKit.approveRun(declared, deletedRepo(measured('claude-opus-5-5', 'claude-sonnet-5-5')));
 	assert.equal(narrow.status, 0, `control: a deleted kit.config.json naming one family: ${said(narrow)}`);
 	const listless = sweepKit.sweepRepo();

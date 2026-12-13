@@ -359,7 +359,7 @@ test('control characters become a space in the alert, the push and the log, from
 	assert.deepEqual([given.alerts.length, given.pushes.length], [1, 1], 'and it sends nothing');
 });
 
-// why: catches a config that ships no plugin repo, or one the watcher could not pass to gh
+// why: guards rule:outward-acts - catches a config that ships no plugin repo, or one the watcher could not pass to gh
 test('EVT-0289 SPOF-10 kit.config.json names pluginRepo, and the watcher accepts it as a repo', () => {
 	const { pluginRepo } = JSON.parse(fs.readFileSync(path.resolve('kit.config.json'), 'utf8'));
 	assert.equal(typeof pluginRepo, 'string', 'kit.config.json holds pluginRepo');

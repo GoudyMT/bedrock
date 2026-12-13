@@ -1092,7 +1092,7 @@ test('merge gate: live pr holds to the base GitHub has', () => {
 	assert.match(r.faults.join('\n'), /GitHub's base/);
 });
 
-// why: catches an org repo where no user can ever pass the guard, and an allowlist that lets an unlisted login pass
+// why: guards rule:outward-acts - catches an org repo where no user can ever pass the guard, and an allowlist that lets an unlisted login pass
 test('EVT-0289 SPOF-10 workflow-guard lets the owner or a listed approver apply owner-approved, and no one else', () => {
 	const g = fs.readFileSync(path.resolve('.github/workflows/workflow-guard.yml'), 'utf8').replace(/\r\n/g, '\n');
 	assert.match(g, /APPROVERS:\s*\$\{\{\s*vars\.KIT_APPROVERS\s*\}\}/, 'the allowlist comes from a repository variable, which a PR cannot edit');

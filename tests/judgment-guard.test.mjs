@@ -227,7 +227,7 @@ test('judgment guard hook stops a paid child run on a broken latch and leaves ls
 	assert.equal(denied(cheap), false, cheap.stdout);
 });
 
-// why: catches the rerun limit missing from the file the loop reads
+// why: guards rule:loop-mode - catches the rerun limit missing from the file the loop reads
 test('project bounds.json caps gate reruns at 2', () => {
 	const bounds = JSON.parse(fs.readFileSync(path.resolve('project/.claude/bounds.json'), 'utf8'));
 	assert.equal(bounds.limits.gateRerun, 2);
