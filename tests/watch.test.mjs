@@ -358,3 +358,30 @@ test('control characters become a space in the alert, the push and the log, from
 	assert.equal(main(['deliver'], out), 2, 'deliver with no text is a usage error');
 	assert.deepEqual([given.alerts.length, given.pushes.length], [1, 1], 'and it sends nothing');
 });
+
+// why: catches a config that ships no plugin repo, or one the watcher could not pass to gh
+test('EVT-0289 SPOF-10 kit.config.json names pluginRepo, and the watcher accepts it as a repo', () => {
+	const { pluginRepo } = JSON.parse(fs.readFileSync(path.resolve('kit.config.json'), 'utf8'));
+	assert.equal(typeof pluginRepo, 'string', 'kit.config.json holds pluginRepo');
+	const r = rig();
+	const out = r.run(['add', pluginRepo, '1']);
+	assert.equal(out.code, 0, out.out);
+});
+
+// why: catches PR text run as AppleScript or read as an option, and a missing notifier crashing the pass
+test('EVT-0289 SPOF-18 notifyCommand passes the text as one argument on macOS and Linux, and is null with no notifier', async () => {
+	const { notifyCommand } = await import('../user/kit-tools/watch.mjs');
+	assert.equal(typeof notifyCommand, 'function', 'watch.mjs exports notifyCommand');
+	const text = '-u critical" & do shell script "id';
+	const find = (name) => `/usr/bin/${name}`;
+	const mac = notifyCommand(text, { platform: 'darwin', find });
+	assert.equal(mac.file, '/usr/bin/osascript');
+	assert.equal(mac.args.at(-1), text);
+	assert.ok(!mac.args.slice(0, -1).some((a) => a.includes(text)), 'the text is never part of the script');
+	const linux = notifyCommand(text, { platform: 'linux', find });
+	assert.equal(linux.file, '/usr/bin/notify-send');
+	assert.equal(linux.args.at(-1), text);
+	assert.ok(linux.args.includes('--') && linux.args.indexOf('--') < linux.args.length - 1, 'options end before the text');
+	const none = () => { throw new Error('not found'); };
+	assert.equal(notifyCommand(text, { platform: 'linux', find: none }), null);
+});

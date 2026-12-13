@@ -1030,3 +1030,27 @@ test('H5 release-check rejects live release notes with no # heading when expecte
 	assert.equal(r.ok, false, t.lines.join('\n'));
 	assert.match(t.lines.join('\n'), /live notes heading is "\(none\)", not "# Bedrock v1\.1\.0"/);
 });
+
+// why: catches a fork or an org whose plugin release is checked against the original owner's plugin repo
+test('EVT-0289 SPOF-10 release-check reads the plugin repo from kit.config.json pluginRepo and refuses a malformed one', () => {
+	const GOOD = 'a'.repeat(40);
+	const t = setup();
+	const plugin = kitTemp.makeTemp('rc-pluginrepo-');
+	fs.writeFileSync(path.join(plugin, 'kit-build.json'), JSON.stringify({ name: 'kit', version: '1.1.0', tag: 'v1.1.0', commit: t.merged }));
+	const seen = [];
+	const gh = (args) => {
+		seen.push(args.join(' '));
+		if (String(args[1]).includes('kit-plugin')) return { status: 0, stdout: JSON.stringify({ sha: GOOD }) };
+		return t.deps.gh(args);
+	};
+	const config = (pluginRepo) => fs.writeFileSync(path.join(t.project, 'kit.config.json'), JSON.stringify({ pluginRepo }));
+	config('acme/kit-plugin');
+	const r = releaseCheck({ ...t.opts, plugin, sha: GOOD }, { ...t.deps, gh });
+	assert.equal(r.ok, true, r.missing.join(' | '));
+	assert.ok(seen.some((a) => a.includes('repos/acme/kit-plugin/commits/refs/tags/v1.1.0')), seen.join('\n'));
+	assert.ok(!seen.some((a) => a.includes('GoudyMT/kit-plugin')), 'the default repo was still read');
+	seen.length = 0;
+	config('acme/../x/kit-plugin');
+	assert.equal(releaseCheck({ ...t.opts, plugin, sha: GOOD }, { ...t.deps, gh }).ok, false, 'a malformed pluginRepo passed');
+	assert.ok(!seen.some((a) => a.includes('kit-plugin')), 'a malformed pluginRepo reached gh');
+});

@@ -283,6 +283,37 @@ test('antigravity install refuses a clean junction whose target holds a metachar
 	assert.equal(fs.existsSync(path.join(home2, 'kit-agy', 'adapter.sha')), false, 'missing nodePath wrote adapter.sha');
 });
 
+// why: guards rule:security-standards (NG #126 and SPOF-03: the judgment guard is wired for AGY, and a fallback node is verified before use)
+test('antigravity install wires the judgment guard hook and falls back only to a verified node (SPOF-03)', async () => {
+	const installAgy = await load();
+	const { spawnSync } = await import('node:child_process');
+	const node = fs.realpathSync.native(process.execPath);
+	const projectDir = kitTemp.makeTemp('agy-judge-proj-');
+	const claudeHome = kitTemp.makeTemp('agy-judge-claude-');
+	await installAgy({ projectDir, claudeHome, grokHome: kitTemp.makeTemp('agy-judge-grok-'), skillsDir: skillTree(), nodePath: node });
+	const hooks = JSON.parse(fs.readFileSync(path.join(projectDir, '.agents', 'hooks.json'), 'utf8'));
+	const commands = (hooks.hooks?.PreToolUse ?? []).flatMap((e) => e.hooks.map((h) => String(h.command)));
+	const installed = path.join(claudeHome, 'kit-hooks', 'judgment-guard.cjs');
+	const wired = commands.find((c) => c.split('\\').join('/').includes(installed.split('\\').join('/')));
+	assert.ok(wired, `PreToolUse does not run the judgment guard: ${commands.join(' ; ')}`);
+	assert.match(wired, /\|\|.*deny/, 'the judgment guard command has no fail-closed fallback');
+	assert.match(commands[0], /agy-adapter\.cjs/, 'the adapter stays first');
+	assert.equal(fs.readFileSync(installed, 'utf8'), fs.readFileSync(path.resolve('user/kit-hooks/judgment-guard.cjs'), 'utf8'));
+	const ran = spawnSync(node, [installed], { cwd: projectDir, encoding: 'utf8', timeout: 30000, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: 'x' }, cwd: projectDir }) });
+	assert.equal(ran.status, 0, `the installed hook cannot run, a dependency is missing: ${ran.stderr}`);
+	const { resolveNode } = await import(pathToFileURL(INSTALLER).href);
+	assert.equal(typeof resolveNode, 'function', 'kit-agy-install.mjs exports resolveNode');
+	const exe = process.platform === 'win32' ? 'node.exe' : 'node';
+	const gone = path.join(kitTemp.makeTemp('agy-gone-'), exe);
+	const fake = kitTemp.makeTemp('agy-fake-');
+	fs.writeFileSync(path.join(fake, exe), 'not a program', { mode: 0o755 });
+	const env = (...dirs) => ({ PATH: dirs.join(path.delimiter) });
+	assert.equal(resolveNode({ pinned: node, env: env(fake) }), node, 'a live pinned node wins');
+	assert.equal(resolveNode({ pinned: gone, env: env(fake, path.dirname(node)) }), node, 'a node that does not run was taken, or the real one was missed');
+	assert.equal(resolveNode({ pinned: gone, env: env(fake) }), null, 'no verified node');
+	assert.equal(resolveNode({ pinned: gone, env: env('.') }), null, 'a relative PATH entry is never trusted');
+});
+
 // why: catches kit-agy-install with a missing skills folder (U1 exit)
 test('kit-agy-install with a missing skills folder -> exit 1, no adapter or adapter.sha written', async () => {
 	const { spawnSync } = await import('node:child_process');

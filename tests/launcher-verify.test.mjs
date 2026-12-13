@@ -1398,3 +1398,104 @@ test('M7 launcher denies agent shell commands that start kit-approve enroll or a
 	assert.equal(isDeny(L.blocksApproveCeremony({ tool_name: 'Bash', tool_input: { command: 'node ~/.claude/kit-tools/kit-approve.cjs status' } })), false, 'status is read-only');
 	assert.equal(isDeny(L.blocksApproveCeremony({ tool_name: 'Bash', tool_input: { command: 'git status' } })), false);
 });
+
+// why: catches a changed user hook locking the owner out of a folder they marked as not using the kit
+test('EVT-0289 SPOF-03 kit-start.cjs does not block SessionStart in a .kit/no-kit repo when a user hook differs', () => {
+	const home = kitTemp.makeTemp('ks-289-home-');
+	fs.mkdirSync(path.join(home, 'kit-tools'));
+	fs.copyFileSync(path.resolve('user/kit-tools/kit-start.cjs'), path.join(home, 'kit-tools', 'kit-start.cjs'));
+	fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "const k = Object.keys(process.env).find((x) => /^path$/i.test(x)); process.stdout.write(JSON.stringify({ path: process.env[k] }));\n");
+	const files = {
+		'kit-tools/kit-start.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'kit-start.cjs'))),
+		'kit-tools/stub-launch.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'))),
+	};
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { ...files, 'kit-hooks/gone.cjs': '0'.repeat(64) } }));
+	const run = (proj, input) => spawnSync(process.execPath, [path.join(home, 'kit-tools', 'kit-start.cjs'), path.join(home, 'kit-tools', 'stub-launch.cjs')], { cwd: proj, input: JSON.stringify({ cwd: proj, ...input }), encoding: 'utf8' });
+	const marked = kitTemp.makeTemp('ks-nokit-');
+	fs.mkdirSync(path.join(marked, '.kit'));
+	fs.writeFileSync(path.join(marked, '.kit', 'no-kit'), '');
+	const plain = kitTemp.makeTemp('ks-kit-');
+	assert.match(run(plain, { hook_event_name: 'SessionStart' }).stdout, /"decision":"block"/, 'control: an unmarked folder is blocked');
+	const r = run(marked, { hook_event_name: 'SessionStart' });
+	assert.equal(r.status, 0, r.stderr);
+	assert.doesNotMatch(r.stdout, /"decision":"block"/, 'a no-kit folder is not locked');
+});
+
+// why: catches git from Scoop, Winget, Nix or Linuxbrew being invisible to the guard, without taking any folder on trust
+test('EVT-0289 SPOF-08 kit-start.cjs adds the recorded gitDir to the pinned PATH only when it is absolute and holds git', () => {
+	const exe = process.platform === 'win32' ? 'git.exe' : 'git';
+	const good = kitTemp.makeTemp('ks-gitdir-');
+	fs.writeFileSync(path.join(good, exe), 'stub');
+	const empty = kitTemp.makeTemp('ks-nogit-');
+	const home = kitTemp.makeTemp('ks-289-home-');
+	fs.mkdirSync(path.join(home, 'kit-tools'));
+	fs.copyFileSync(path.resolve('user/kit-tools/kit-start.cjs'), path.join(home, 'kit-tools', 'kit-start.cjs'));
+	fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "const k = Object.keys(process.env).find((x) => /^path$/i.test(x)); process.stdout.write(JSON.stringify({ path: process.env[k] }));\n");
+	const files = {
+		'kit-tools/kit-start.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'kit-start.cjs'))),
+		'kit-tools/stub-launch.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'))),
+	};
+	const proj = kitTemp.makeTemp('ks-gitdir-proj-');
+	const dirs = (gitDir) => {
+		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ gitDir, files }));
+		const r = spawnSync(process.execPath, [path.join(home, 'kit-tools', 'kit-start.cjs'), path.join(home, 'kit-tools', 'stub-launch.cjs')], { cwd: proj, input: JSON.stringify({ cwd: proj, tool_name: 'Bash', tool_input: { command: 'ls' } }), encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout).path.split(path.delimiter);
+	};
+	assert.ok(dirs(good).includes(good), 'the recorded git folder is on the pinned PATH');
+	assert.ok(!dirs(empty).includes(empty), 'a folder with no git is not added');
+	assert.ok(!dirs('tools/git').includes('tools/git'), 'a relative folder is not added');
+});
+
+// why: catches a moved kit checkout silencing the session report, and a tampered installed copy being run
+test('EVT-0289 SPOF-04 kit-hook.cjs runs the installed hash-verified bundle first and never a tampered one', () => {
+	const home = kitTemp.makeTemp('hook-289-home-');
+	const kit = kitTemp.makeTemp('hook-289-kit-');
+	const stub = (who) => `export const sessionStartReport = () => 'REPORT-FROM-${who}';\nexport const promptCheckReport = () => '';\n`;
+	const put = (root, rel, text) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), text); };
+	put(home, 'kit-tools/kit.mjs', stub('INSTALLED'));
+	put(home, 'kit-tools/verify.mjs', 'export const verify = 1;\n');
+	put(kit, 'scripts/kit.mjs', stub('KITDIR'));
+	const files = Object.fromEntries(['kit.mjs', 'verify.mjs'].map((n) => [`kit-tools/${n}`, sha(fs.readFileSync(path.join(home, 'kit-tools', n)))]));
+	const stamp = (kitDir) => put(home, 'kit-install.json', JSON.stringify({ kitDir, files }));
+	stamp(kit);
+	const env = { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_PROJECT_DIR: kitTemp.makeTemp('hook-289-proj-') };
+	delete env.CLAUDE_PLUGIN_ROOT;
+	const run = (mode, input) => spawnSync(process.execPath, [path.resolve('project/.claude/kit-hook.cjs'), mode], { input: JSON.stringify(input), encoding: 'utf8', env, cwd: env.CLAUDE_PROJECT_DIR, timeout: 30000 });
+	const first = run('session-start', { source: 'startup' }).stdout;
+	assert.match(first, /REPORT-FROM-INSTALLED/);
+	assert.doesNotMatch(first, /REPORT-FROM-KITDIR/);
+	stamp(path.join(home, 'moved-away'));
+	assert.match(run('session-start', { source: 'startup' }).stdout, /REPORT-FROM-INSTALLED/, 'a missing kitDir does not matter');
+	stamp(kit);
+	fs.writeFileSync(path.join(home, 'kit-tools', 'kit.mjs'), "export const sessionStartReport = () => 'REPORT-FROM-TAMPERED';\n");
+	assert.doesNotMatch(run('session-start', { source: 'startup' }).stdout, /REPORT-FROM-TAMPERED/);
+});
+
+// why: catches a macOS or Linux owner being handed a PowerShell command to mend the install
+test('EVT-0289 SPOF-18 kit-hook.cjs gives a POSIX recovery command off Windows', () => {
+	const home = kitTemp.makeTemp('hook-289-home-');
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ kitDir: path.join(home, 'moved-away'), files: {} }));
+	const fake = path.join(home, 'as-linux.cjs');
+	fs.writeFileSync(fake, "Object.defineProperty(process, 'platform', { value: 'linux' });\n");
+	const proj = kitTemp.makeTemp('hook-289-rec-');
+	fs.mkdirSync(path.join(proj, '.kit'));
+	fs.writeFileSync(path.join(proj, '.kit', 'kit-version.json'), JSON.stringify({ kitDir: '/opt/kit' }));
+	const env = { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_PROJECT_DIR: proj };
+	delete env.CLAUDE_PLUGIN_ROOT;
+	const r = spawnSync(process.execPath, ['--require', fake, path.resolve('project/.claude/kit-hook.cjs'), 'prompt'], { input: JSON.stringify({ prompt: 'hello' }), encoding: 'utf8', env, cwd: proj, timeout: 30000 });
+	const { reason } = JSON.parse(r.stdout);
+	assert.doesNotMatch(reason, /PowerShell|\$env:/);
+	assert.match(reason, /CLAUDE_CONFIG_DIR='[^']+' node "\/opt\/kit\/scripts\/kit\.mjs" install user/);
+});
+
+// why: catches load-guard asking macOS ps for GNU options, and vendor roots that exist only on Windows
+test('EVT-0289 SPOF-18 load-guard uses ps -Ao comm -r on macOS and kit.config.json names a non-Windows plugin root', () => {
+	const G = createRequire(import.meta.url)(path.resolve('project/.claude/load-guard.cjs'));
+	assert.equal(typeof G.psArgs, 'function', 'load-guard.cjs exports psArgs');
+	assert.deepEqual(G.psArgs('darwin'), ['-Ao', 'comm', '-r']);
+	assert.deepEqual(G.psArgs('linux'), ['-eo', 'comm', '--sort=-pcpu', '--no-headers']);
+	const roots = JSON.stringify(JSON.parse(fs.readFileSync(path.resolve('kit.config.json'), 'utf8')).vendor.pluginRoots);
+	assert.match(roots, /%APPDATA%/, 'the Windows root stays');
+	assert.match(roots, /Library\/Application Support/, 'a macOS root is named');
+});
