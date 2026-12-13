@@ -665,3 +665,100 @@ test('R2-F4 a planted tag naming a path outside the checkout, an absolute path, 
 		assert.match(r.stdout, new RegExp(`A1 tests/a\\.test\\.mjs::${name}: .*not a source file inside the checkout`), `${name}: ${r.stdout}`);
 	}
 });
+
+// why: guards Intake #27 U0a Security Hybrid: general JS pending tests are auto-proved on an assertion kill, security/guard and 0-cov tests still need // planted:
+test('U4 test-check Security Hybrid auto-proves an untagged general JS test that passes on the base, and still demands // planted: on security and crash-only tests', async (t) => {
+	const { pathToFileURL: toUrl } = await import('node:url');
+	// A repo with the kit's runner and harness, a base commit and a head commit of the given files.
+	const hybridRepo = (baseFiles, headFiles) => {
+		const dir = kitTemp.makeTemp('checkrepo-u4-');
+		for (const f of ['scripts/test-run.mjs', 'scripts/mutation-check.mjs', 'tests/harness.mjs', 'tests/map-trace.cjs', 'project/.claude/kit-temp.cjs', 'project/standards/INDEX.md']) {
+			fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+			fs.copyFileSync(path.resolve(f), path.join(dir, f));
+		}
+		fs.writeFileSync(path.join(dir, '.gitignore'), 'tests/.map.json\n');
+		const put = (files) => {
+			for (const [rel, text] of Object.entries(files)) {
+				fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+				fs.writeFileSync(path.join(dir, rel), text);
+			}
+		};
+		put(baseFiles);
+		sh(dir, 'init', '-q', '-b', 'main');
+		sh(dir, 'add', '.');
+		sh(dir, 'commit', '-qm', 'base');
+		put(headFiles);
+		sh(dir, 'add', '.');
+		sh(dir, 'commit', '-qm', 'head');
+		return dir;
+	};
+	const head = (name, src) => ["import { test } from './harness.mjs';", "import assert from 'node:assert/strict';", "import { createRequire } from 'node:module';", `const ${name} = createRequire(import.meta.url)('../src/${src}');`];
+	const check = (dir, ...flags) => spawnSync(process.execPath, [CHECK, 'HEAD~1', ...flags], { cwd: dir, encoding: 'utf8' });
+	// The Security Hybrid route table, pinned the same in tests/unit-check.test.mjs: reached production files -> proof route.
+	const U4_PROOF_ROUTES = [
+		[['src/a.cjs'], 'auto'],
+		[['src/a.cjs', 'project/.claude/kit-temp.cjs', 'tests/harness.mjs'], 'auto'],
+		[['user/kit-tools/ci-fix.mjs'], 'auto'],
+		[['user/kit-hooks/guard-bash.cjs'], 'planted'],
+		[['project/.claude/guard.cjs'], 'planted'],
+		[['project/.claude/owner-proof.cjs'], 'planted'],
+		[['user/kit-tools/agy-adapter.mjs'], 'planted'],
+		[['user/kit-hooks/agent-model.cjs'], 'planted'],
+		[['user/kit-tools/kit-launch.cjs'], 'planted'],
+		[['user/kit-tools/plugin-launch.cjs'], 'planted'],
+		[['user/kit-hooks/edit-fence.cjs'], 'planted'],
+		[['user/kit-hooks/why-rule.cjs'], 'planted'],
+		[['src/hold-mode.cjs'], 'planted'],
+		[['user/kit-hooks/test-scope.cjs'], 'planted'],
+		[['user/kit-hooks/ci-fix.cjs'], 'planted'],
+		[['.githooks/pre-push'], 'planted'],
+		[['project/.githooks/commit-msg'], 'planted'],
+		[[], 'planted'],
+		[['kit.config.json'], 'planted'],
+		[['tests/harness.mjs', 'project/.claude/kit-temp.cjs'], 'planted'],
+		[['src/a.cjs', 'user/kit-hooks/guard-read.cjs'], 'planted'],
+	];
+
+	// why: catches the 51% tag tax kept on general JS: a sound untagged test that passes on the base, and kills a flip on an assertion, still failing A1
+	await t.test('an untagged general JS test that kills a flip of the changed line on an assertion is auto-proved and passes --strict', () => {
+		const dir = hybridRepo(
+			{ 'src/a.cjs': 'exports.isPos = (x) => x >= 0;\n', 'tests/a.test.mjs': [...head('a', 'a.cjs'), "test('one is positive', () => { assert.equal(a.isPos(1), true); });", ''].join('\n') },
+			{ 'src/a.cjs': 'exports.isPos = (x) => x > 0;\n', 'tests/a.test.mjs': [...head('a', 'a.cjs'), "test('one is positive', () => { assert.equal(a.isPos(1), true); });", '// why: guards rule:outward-acts', "test('two is positive', () => { assert.equal(a.isPos(2), true); });", ''].join('\n') },
+		);
+		const r = check(dir, '--strict');
+		assert.equal(r.status, 0, `an auto-proved general test fails strict: ${r.stdout}${r.stderr}`);
+		assert.match(r.stdout, /auto-proved tests\/a\.test\.mjs::two is positive/, r.stdout);
+		assert.doesNotMatch(r.stdout, /A1 tests\/a\.test\.mjs::two is positive/, r.stdout);
+	});
+
+	// why: catches ADV-4 (a hollow guard test auto-proved by a lucky flip) and ADV-3 (a crash-only flip read as a kill) passing A1
+	await t.test('a security path test still needs a // planted: tag, and a test whose flips only crash is not auto-proved', () => {
+		const dir = hybridRepo(
+			{
+				'src/hold-mode.cjs': 'exports.on = (x) => x >= 0;\n',
+				'src/m.cjs': 'exports.mk = (x) => { return { n: x, v: 1 }; };\n',
+				'tests/hm.test.mjs': [...head('hm', 'hold-mode.cjs'), "test('one is on', () => { assert.equal(hm.on(1), true); });", ''].join('\n'),
+				'tests/m.test.mjs': [...head('m', 'm.cjs'), "test('mk is an object', () => { assert.equal(typeof m.mk(1), 'object'); });", ''].join('\n'),
+			},
+			{
+				'src/hold-mode.cjs': 'exports.on = (x) => x > 0;\n',
+				'src/m.cjs': 'exports.mk = (x) => { return { n: x }; };\n',
+				'tests/hm.test.mjs': [...head('hm', 'hold-mode.cjs'), "test('one is on', () => { assert.equal(hm.on(1), true); });", '// why: guards rule:outward-acts', "test('two is on', () => { assert.equal(hm.on(2), true); });", ''].join('\n'),
+				'tests/m.test.mjs': [...head('m', 'm.cjs'), "test('mk is an object', () => { assert.equal(typeof m.mk(1), 'object'); });", '// why: guards rule:outward-acts', "test('mk keeps n', () => { const n = m.mk(3).n; assert.ok(n !== null); });", ''].join('\n'),
+			},
+		);
+		const r = check(dir);
+		assert.equal(r.status, 0, `report mode exits 0: ${r.stdout}${r.stderr}`);
+		assert.match(r.stdout, /A1 tests\/hm\.test\.mjs::two is on: [^\n]*needs a \/\/ planted: tag/, r.stdout);
+		assert.match(r.stdout, /A1 tests\/m\.test\.mjs::mk keeps n: passes on the base commit/, r.stdout);
+		assert.doesNotMatch(r.stdout, /auto-proved tests\/(?:hm|m)\.test\.mjs/, r.stdout);
+		assert.equal(check(dir, '--strict').status, 1, 'strict fails on both');
+	});
+
+	// why: catches a route table that lets a guard, a git hook or a 0-coverage/non-JS pin skip its // planted: proof (twin of unit-check.mjs)
+	await t.test('proofRoute sends security/guard, non-JS and 0-coverage tests to planted and general JS to auto', async () => {
+		const m = await import(toUrl(CHECK).href);
+		assert.equal(typeof m.proofRoute, 'function', 'test-check.mjs exports proofRoute');
+		for (const [reached, want] of U4_PROOF_ROUTES) assert.equal(m.proofRoute('tests/x.test.mjs', reached), want, `${JSON.stringify(reached)} routes ${want}`);
+	});
+}); // U4

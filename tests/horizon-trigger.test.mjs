@@ -245,3 +245,58 @@ test('F4.2 horizon-trigger.mjs reads three-dot diffs, unquoted names and real fi
 	assert.equal(quoted.status, 0, quoted.stderr);
 	assert.deepEqual(safeJson(quoted.stdout)?.triggers, ['new-source-module', 'public-export-or-cli'], 'a quoted file name keeps its added lines');
 });
+
+// why: guards Weekly #1 O-0: a rewrite, a port or a *-core split must meet the rewrite-or-port trigger so its plan owes a differential shadow
+test('U4 horizon-trigger.mjs meets rewrite-or-port on a port, a -core split and a whole-file rewrite, and not on a small edit', async (t) => {
+	// A base with one 40-line source file beside the usual ones, so a whole-file rewrite is measurable.
+	const BIG = Array.from({ length: 40 }, (_, i) => `const v${i} = ${i};`).join('\n') + '\n';
+	const u4Repo = () => {
+		const dir = kitTemp.makeTemp('horizon-u4-');
+		git(dir, 'init', '-q', '-b', 'main');
+		for (const [rel, text] of Object.entries({ ...BASE_FILES, 'scripts/big.mjs': BIG })) write(dir, rel, text);
+		git(dir, 'add', '-A');
+		git(dir, 'commit', '-q', '-m', 'base');
+		return { dir, base: git(dir, 'rev-parse', 'HEAD') };
+	};
+	const on = (repo, name, edits, remove = []) => {
+		git(repo.dir, 'checkout', '-q', '-b', name, repo.base);
+		for (const [rel, text] of Object.entries(edits)) write(repo.dir, rel, text);
+		for (const rel of remove) git(repo.dir, 'rm', '-q', rel);
+		git(repo.dir, 'add', '-A');
+		git(repo.dir, 'commit', '-q', '-m', `change ${name}`);
+		const r = horizon(repo);
+		assert.equal(r.status, 0, `${name}: ${r.stderr}`);
+		return safeJson(r.stdout)?.triggers;
+	};
+
+	// why: catches a port (a source file deleted and re-added under a new extension) that passes as one new module only
+	await t.test('a port to a new extension meets rewrite-or-port', () => {
+		const repo = u4Repo();
+		assert.deepEqual(on(repo, 'u4-port', { 'scripts/old.cjs': '// old\nconst a = 1;\n' }, ['scripts/old.mjs']), ['new-source-module', 'rewrite-or-port']);
+	});
+
+	// why: catches a new *-core split (21 of them are planned) that skips the differential shadow its split owes
+	await t.test('a new -core split meets rewrite-or-port', () => {
+		const repo = u4Repo();
+		assert.deepEqual(on(repo, 'u4-split', { 'project/.claude/loop-core.mjs': '// core\nconst k = 1;\n' }), ['new-source-module', 'rewrite-or-port']);
+		assert.deepEqual(on(repo, 'u4-split-cjs', { 'user/kit-tools/spof-core.cjs': '// core\nconst k = 1;\n' }), ['new-source-module', 'rewrite-or-port']);
+	});
+
+	// why: catches a whole-file rewrite read as an ordinary edit, and a one-line edit read as a rewrite (a false trigger)
+	await t.test('a whole-file rewrite meets rewrite-or-port and a one-line edit of the same file does not', () => {
+		const repo = u4Repo();
+		const rewritten = Array.from({ length: 40 }, (_, i) => `let w${i} = ${i} * 2;`).join('\n') + '\n';
+		assert.deepEqual(on(repo, 'u4-rewrite', { 'scripts/big.mjs': rewritten }), ['rewrite-or-port']);
+		const oneLine = BIG.replace('const v7 = 7;', 'const v7 = 8;');
+		assert.deepEqual(on(repo, 'u4-small', { 'scripts/big.mjs': oneLine }), [], 'a one-line edit is no rewrite');
+		assert.deepEqual(on(repo, 'u4-note', { 'docs/big-core.md': '# not code\n' }), [], 'a -core note is no split');
+	});
+
+	// why: catches plan-check reading a planned -core file without the new trigger, since it calls triggersOf with plan paths
+	await t.test('triggersOf meets rewrite-or-port for a new -core file from a plan, last in the trigger order', async () => {
+		const { pathToFileURL } = await import('node:url');
+		const m = await import(pathToFileURL(path.resolve(TOOL_REL)).href);
+		assert.deepEqual(m.triggersOf([{ status: 'A', file: 'user/kit-tools/plan-core.mjs', added: [] }]), ['new-source-module', 'rewrite-or-port']);
+		assert.deepEqual(m.triggersOf([{ status: 'M', file: 'user/kit-tools/plan-check.mjs', added: [] }]), [], 'a planned edit of a plain file meets nothing');
+	});
+}); // U4

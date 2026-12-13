@@ -2109,6 +2109,55 @@ test('U1 sweep: edit-fence blocks listed-role ln from outside worktree and edits
 	assert.equal(editNormal.status, 0, `Edit of nlink === 1 file must pass: ${editNormal.stderr}`);
 });
 
+// why: guards Intake #1 Row 4 in handoff.mjs: the next retry's brief names every prior attempt's diff and file:line, so a fresh agent does not repeat a failed fix
+test('U4 handoff.mjs retry-brief names each prior digest of one unit from kit-fix-rounds.jsonl', async (t) => {
+	const mod = await import(pathToFileURL(CLI).href);
+	const gitRepo = () => {
+		const dir = kitTemp.makeTemp('handoff-u4-');
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir }).status, 0);
+		return { dir, common: path.join(dir, '.git') };
+	};
+	const row = (logicalId, attempt, diffSha, loc) => ({ at: new Date().toISOString(), runId: `run-${attempt}`, logicalId, kind: 'fixRound', attempt, limit: 2, source: 'loop', digest: { attempt, diffSha, hyp: `hypothesis ${attempt}`, fail: `failure ${attempt}`, loc, ref: `run-${attempt}` } });
+	const writeLedger = (common, rows) => fs.writeFileSync(path.join(common, 'kit-fix-rounds.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+	const cli = (cwd, ...args) => spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: 'utf8' });
+
+	// why: catches a retry brief that drops an earlier attempt or mixes in another unit's attempts
+	await t.test('retryBrief lists the unit\'s own digests, in attempt order, and nothing of another unit', () => {
+		assert.equal(typeof mod.retryBrief, 'function', 'handoff.mjs exports retryBrief');
+		const r = gitRepo();
+		writeLedger(r.common, [row('u1', 1, 'aaaaaaa', 'src/parse.mjs:41'), row('u2', 1, 'ccccccc', 'src/other.mjs:9'), row('u1', 2, 'bbbbbbb', 'src/parse.mjs:57'), { at: new Date().toISOString(), runId: 'run-9', logicalId: 'u1', kind: 'fixRound', attempt: 3, limit: 2, source: 'loop' }]);
+		const out = mod.retryBrief(r.common, 'u1');
+		assert.equal(out.fault, undefined, JSON.stringify(out));
+		assert.match(out.text, /aaaaaaa/);
+		assert.match(out.text, /src\/parse\.mjs:41/);
+		assert.match(out.text, /bbbbbbb/);
+		assert.match(out.text, /src\/parse\.mjs:57/);
+		assert.ok(out.text.indexOf('aaaaaaa') < out.text.indexOf('bbbbbbb'), 'attempt 1 comes before attempt 2');
+		assert.doesNotMatch(out.text, /ccccccc|src\/other\.mjs/, 'another unit\'s attempt is not in this brief');
+		assert.ok(/^[\x20-\x7e\n]*$/.test(out.text), 'the brief is ASCII');
+		assert.equal(mod.retryBrief(r.common, 'u9').text, '', 'a unit with no digest gets an empty brief');
+		const none = gitRepo();
+		assert.equal(mod.retryBrief(none.common, 'u1').text, '', 'no ledger is no prior attempt');
+	});
+
+	// why: catches a planted folder at the ledger path read as "no prior attempts", so a retry runs blind
+	await t.test('a ledger that is a folder is a fault, and the CLI prints the brief or exits 1', () => {
+		const r = gitRepo();
+		writeLedger(r.common, [row('u1', 1, 'aaaaaaa', 'src/parse.mjs:41')]);
+		const ok = cli(r.dir, 'retry-brief', 'u1');
+		assert.equal(ok.status, 0, ok.stderr);
+		assert.match(ok.stdout, /aaaaaaa/);
+		assert.match(ok.stdout, /src\/parse\.mjs:41/);
+		const bad = gitRepo();
+		fs.mkdirSync(path.join(bad.common, 'kit-fix-rounds.jsonl'));
+		assert.ok(typeof mod.retryBrief(bad.common, 'u1').fault === 'string', 'a folder ledger is a fault');
+		const res = cli(bad.dir, 'retry-brief', 'u1');
+		assert.equal(res.status, 1, res.stdout + res.stderr);
+		assert.match(res.stderr, /kit-fix-rounds/);
+		assert.equal(cli(r.dir, 'retry-brief').status, 2, 'no unit id is a usage error');
+	});
+}); // U4
+
 // why: catches handoff.mjs given each verdict value in turn (U1 checked)
 test('handoff.mjs given each verdict value in turn -> checked (K498); a bad RECORD verdict -> an explicit fault, never null (K499)', () => {
 	for (const verdict of ['confirmed', 'plausible', 'pass', 'fail', 'yes', 'no', ' Confirmed ']) {

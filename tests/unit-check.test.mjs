@@ -1055,3 +1055,88 @@ test('unit-check.mjs adds plantsOfTest and verifyPlantedForTest matching test-ch
 	assert.ok(verify().some((f) => /not JSON/.test(f)), 'a tag that is not JSON is a fault');
 	assert.equal(fs.readFileSync(path.join(root, 'src/add.mjs'), 'utf8'), SRC, 'the source is untouched after every proof');
 });
+
+// why: guards Intake #27 U0a Security Hybrid in unit-check.mjs: auto-proof with stop-on-first-kill for general JS, a mandatory planted tag on security paths
+test('U4 unit-check autoProveForTest proves a general JS test by its first assertion kill, refuses a crash-only proof, and routes a security path to a planted tag', async (t) => {
+	const mod = await import(new URL('../user/kit-tools/unit-check.mjs', import.meta.url).href);
+	const tree = (files) => {
+		const root = kitTemp.makeTemp('unit-check-auto-');
+		for (const [rel, text] of Object.entries(files)) {
+			fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+			fs.writeFileSync(path.join(root, rel), text);
+		}
+		return root;
+	};
+	const HEAD = ["import { test } from 'node:test';", "import assert from 'node:assert/strict';", "import { createRequire } from 'node:module';"];
+
+	// why: catches an auto-proof that keeps flipping after the first kill (B3-04 ran 5,488 ms where stop-on-first-kill took 1,119 ms) or leaves a flip in the source
+	await t.test('a general JS test is proved on its first assertion kill and the source is restored', () => {
+		assert.equal(typeof mod.autoProveForTest, 'function', 'unit-check.mjs exports autoProveForTest');
+		const SRC = 'exports.isPos = (x) => x > 0;\nexports.isNeg = (x) => x < 0;\nexports.isBig = (x) => x > 10;\n';
+		const root = tree({
+			'src/g.cjs': SRC,
+			'tests/g.test.mjs': [...HEAD, "const g = createRequire(import.meta.url)('../src/g.cjs');", "test('pos', () => { assert.equal(g.isPos(1), true); assert.equal(g.isNeg(-1), true); assert.equal(g.isBig(11), true); });", ''].join('\n'),
+		});
+		const r = mod.autoProveForTest(root, 'tests/g.test.mjs', 'pos', ['src/g.cjs']);
+		assert.equal(r.route, 'auto');
+		assert.deepEqual(r.faults, [], JSON.stringify(r));
+		assert.equal(r.flipsRun, 1, 'the run stops at the first flip that kills');
+		assert.equal(fs.readFileSync(path.join(root, 'src/g.cjs'), 'utf8'), SRC, 'the source is restored');
+	});
+
+	// why: catches ADV-3: a test whose only flips crash it (TypeError) auto-proved as if it had caught a bug on an assertion
+	await t.test('a test whose flips only crash it is not proved', () => {
+		const SRC = 'exports.mk = (x) => { return { n: x }; };\n';
+		const root = tree({
+			'src/m.cjs': SRC,
+			'tests/m.test.mjs': [...HEAD, "const m = createRequire(import.meta.url)('../src/m.cjs');", "test('mk', () => { const n = m.mk(3).n; assert.ok(n !== null); });", ''].join('\n'),
+		});
+		const r = mod.autoProveForTest(root, 'tests/m.test.mjs', 'mk', ['src/m.cjs']);
+		assert.equal(r.route, 'auto');
+		assert.ok(r.faults.length > 0, `a crash-only flip proved the test: ${JSON.stringify(r)}`);
+		assert.equal(fs.readFileSync(path.join(root, 'src/m.cjs'), 'utf8'), SRC, 'the source is restored');
+	});
+
+	// why: catches ADV-4: a hollow guard test auto-proved by a lucky flip instead of the planted invariant a security path needs
+	await t.test('a security path is routed to a planted tag and no flip is run', () => {
+		const SRC = 'exports.on = (x) => x > 0;\n';
+		const root = tree({
+			'user/kit-hooks/hold-mode.cjs': SRC,
+			'tests/hm.test.mjs': [...HEAD, "const hm = createRequire(import.meta.url)('../user/kit-hooks/hold-mode.cjs');", "test('on', () => { assert.equal(hm.on(1), true); });", ''].join('\n'),
+		});
+		const r = mod.autoProveForTest(root, 'tests/hm.test.mjs', 'on', ['user/kit-hooks/hold-mode.cjs']);
+		assert.equal(r.route, 'planted');
+		assert.equal(r.flipsRun, 0, 'no flip is run on a security path');
+		assert.ok(r.faults.some((f) => f.includes(['//', 'planted:'].join(' '))), `the fault names the planted tag: ${JSON.stringify(r)}`);
+		assert.equal(fs.readFileSync(path.join(root, 'user/kit-hooks/hold-mode.cjs'), 'utf8'), SRC);
+	});
+
+	// why: catches the unit-check route table drifting from test-check.mjs's, so one tool auto-proves what the other demands a planted tag for
+	await t.test('proofRoute matches the test-check.mjs table', () => {
+		assert.equal(typeof mod.proofRoute, 'function', 'unit-check.mjs exports proofRoute');
+		const ROUTES = [
+			[['src/a.cjs'], 'auto'],
+			[['src/a.cjs', 'project/.claude/kit-temp.cjs', 'tests/harness.mjs'], 'auto'],
+			[['user/kit-tools/ci-fix.mjs'], 'auto'],
+			[['user/kit-hooks/guard-bash.cjs'], 'planted'],
+			[['project/.claude/guard.cjs'], 'planted'],
+			[['project/.claude/owner-proof.cjs'], 'planted'],
+			[['user/kit-tools/agy-adapter.mjs'], 'planted'],
+			[['user/kit-hooks/agent-model.cjs'], 'planted'],
+			[['user/kit-tools/kit-launch.cjs'], 'planted'],
+			[['user/kit-tools/plugin-launch.cjs'], 'planted'],
+			[['user/kit-hooks/edit-fence.cjs'], 'planted'],
+			[['user/kit-hooks/why-rule.cjs'], 'planted'],
+			[['src/hold-mode.cjs'], 'planted'],
+			[['user/kit-hooks/test-scope.cjs'], 'planted'],
+			[['user/kit-hooks/ci-fix.cjs'], 'planted'],
+			[['.githooks/pre-push'], 'planted'],
+			[['project/.githooks/commit-msg'], 'planted'],
+			[[], 'planted'],
+			[['kit.config.json'], 'planted'],
+			[['tests/harness.mjs', 'project/.claude/kit-temp.cjs'], 'planted'],
+			[['src/a.cjs', 'user/kit-hooks/guard-read.cjs'], 'planted'],
+		];
+		for (const [reached, want] of ROUTES) assert.equal(mod.proofRoute('tests/x.test.mjs', reached), want, `${JSON.stringify(reached)} routes ${want}`);
+	});
+}); // U4

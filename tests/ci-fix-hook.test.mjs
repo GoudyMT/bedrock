@@ -1008,3 +1008,68 @@ test('bypass: a relative mixed-case CLAUDE_CONFIG_DIR is still ignored by the re
 	addPr(second, absEnv);
 	assert.equal(fs.existsSync(path.join(used, 'watch.json')), true, 'watch.mjs writes under an absolute CLAUDE_CONFIG_DIR');
 });
+
+// why: guards Effort Default = Medium in ci-fix.cjs: a red CI run the hook reads is the hook-written measured failure that agent-model.cjs counts, never a brief's claim
+test('U4 ci-fix.cjs appends one medium builder failure row per red CI run it reads from gh', async (t) => {
+	const preload = path.join(kitTemp.makeTemp('ci-fix-hook-u4-'), 'gh-u4.cjs');
+	fs.writeFileSync(preload, [
+		"const path = require('node:path');",
+		'if (/^gh(\\.exe)?$/i.test(path.basename(process.execPath))) {',
+		'	const a = [path.basename(process.argv[1]), ...process.argv.slice(2)];',
+		"	if (a[0] === 'run' && a[1] === 'list') process.stdout.write(process.env.CI_FIX_GH_RUNS);",
+		"	else if (a[0] === 'run' && a[1] === 'view' && a.includes('--json')) process.stdout.write(JSON.stringify({ jobs: [{ id: 1, databaseId: 1, name: 'unit-tests (0)', status: 'completed', conclusion: 'failure', steps: [{ name: 'Run tests', number: 1, status: 'completed', conclusion: 'failure' }] }] }));",
+		"	else if (a[0] === 'run' && a[1] === 'view') process.stdout.write('not ok 1 - red in run ' + a[2] + '\\n');",
+		'	process.exit(0);',
+		'}',
+	].join('\n'));
+	const redRun = (id) => [{ databaseId: id, name: 'CI', status: 'completed', conclusion: 'failure' }];
+	const readRed = (root, id) => {
+		const env = { ...fakeGhEnv(path.join(common(root), 'gh-calls.jsonl')), NODE_OPTIONS: `--require ${preload.split(path.sep).join('/')}`, CI_FIX_GH_RUNS: JSON.stringify(redRun(id)) };
+		check(root, ...editOf(root, 'src/a.mjs'), env);
+	};
+	const effortFile = (root) => path.join(common(root), 'kit-effort-escalations.jsonl');
+	const rawRows = (root) => (fs.existsSync(effortFile(root)) ? fs.readFileSync(effortFile(root), 'latin1').split('\n').filter(Boolean) : []);
+	// The rows agent-model.cjs measuredFailures counts: builder, medium, a non-empty runId and failureClass, at most 512 B of ASCII.
+	const counted = (root) => new Set(rawRows(root).filter((l) => l.length <= 512 && /^[\x20-\x7e]+$/.test(l)).map((l) => JSON.parse(l)).filter((r) => r.role === 'builder' && r.effort === 'medium' && typeof r.runId === 'string' && r.runId !== '' && typeof r.failureClass === 'string' && r.failureClass !== '').map((r) => r.runId)).size;
+
+	// why: catches a red run the hook records in kit-ci-state.json but never logs as a medium failure, so high stays locked forever
+	await t.test('the first red run read from gh adds one row naming the run and the head', () => {
+		const root = mkRepo({ state: 'none' });
+		readRed(root, 301);
+		const rows = rawRows(root).map((l) => JSON.parse(l));
+		assert.equal(rows.length, 1, rawRows(root).join('\n'));
+		assert.deepEqual(Object.keys(rows[0]).sort(), ['at', 'effort', 'failureClass', 'headSha', 'role', 'runId']);
+		assert.equal(rows[0].runId, '301');
+		assert.equal(rows[0].headSha, git(root, ['rev-parse', 'HEAD']));
+		assert.equal(rows[0].role, 'builder');
+		assert.equal(rows[0].effort, 'medium');
+		assert.equal(counted(root), 1, 'one red run is one measured failure: high stays locked');
+		// The same run read again is the same failure, not a second one.
+		readRed(root, 301);
+		assert.equal(counted(root), 1, 'a run read twice is counted once');
+	});
+
+	// why: catches a second red run on a new head that never reaches the log, so the 2-failure unlock in agent-model.cjs cannot fire
+	await t.test('a second red run on a new head adds a second distinct run, the two rows agent-model.cjs needs for high', () => {
+		const root = mkRepo({ state: 'none' });
+		readRed(root, 301);
+		write(root, 'src/a.mjs', '// a fixed once\n');
+		git(root, ['add', '-A']);
+		git(root, ['commit', '-q', '-m', 'fix one']);
+		readRed(root, 302);
+		const rows = rawRows(root).map((l) => JSON.parse(l));
+		assert.deepEqual(rows.map((r) => r.runId), ['301', '302']);
+		assert.notEqual(rows[0].headSha, rows[1].headSha, 'each row names the head its run failed on');
+		assert.equal(counted(root), 2);
+	});
+
+	// why: catches a hook that writes through a folder or a link planted at the log path
+	await t.test('a folder at the log path is never written into', () => {
+		const root = mkRepo({ state: 'none' });
+		fs.mkdirSync(effortFile(root));
+		readRed(root, 301);
+		assert.ok(fs.statSync(effortFile(root)).isDirectory());
+		assert.deepEqual(fs.readdirSync(effortFile(root)), []);
+		assert.ok(logRows(root).some((r) => /kit-effort-escalations/.test(String(r.cause))), 'the fault is logged by hook ci-fix');
+	});
+}); // U4
