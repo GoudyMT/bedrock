@@ -666,8 +666,9 @@ test('R2-F4 a planted tag naming a path outside the checkout, an absolute path, 
 	}
 });
 
-// why: guards Intake #27 U0a Security Hybrid: general JS pending tests are auto-proved on an assertion kill, security/guard and 0-cov tests still need // planted:
+// why: guards rule:tdd (Intake #27 U0a Security Hybrid: general JS pending tests auto-proved on assertion kill, security/guard and 0-cov need // planted:)
 test('U4 test-check Security Hybrid auto-proves an untagged general JS test that passes on the base, and still demands // planted: on security and crash-only tests', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('scripts/test-check.mjs'), 'utf8'), /\bproofRoute\b/);
 	const { pathToFileURL: toUrl } = await import('node:url');
 	// A repo with the kit's runner and harness, a base commit and a head commit of the given files.
 	const hybridRepo = (baseFiles, headFiles) => {
@@ -750,7 +751,7 @@ test('U4 test-check Security Hybrid auto-proves an untagged general JS test that
 		const r = check(dir);
 		assert.equal(r.status, 0, `report mode exits 0: ${r.stdout}${r.stderr}`);
 		assert.match(r.stdout, /A1 tests\/hm\.test\.mjs::two is on: [^\n]*needs a \/\/ planted: tag/, r.stdout);
-		assert.match(r.stdout, /A1 tests\/m\.test\.mjs::mk keeps n: passes on the base commit/, r.stdout);
+		assert.match(r.stdout, /A1 tests\/m\.test\.mjs::mk keeps n: passes on the base commit/, r.stdout); // pin: 1
 		assert.doesNotMatch(r.stdout, /auto-proved tests\/(?:hm|m)\.test\.mjs/, r.stdout);
 		assert.equal(check(dir, '--strict').status, 1, 'strict fails on both');
 	});

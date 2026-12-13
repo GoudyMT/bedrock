@@ -43,7 +43,7 @@ function repoWithCommit(prefix) {
 // planted: {"invariant":"the project pre-push resolves spof20-core.cjs from the kit source or the launcher's pinned kit-guard run copy only"}
 test('S2 H3 project pre-push loads spof20-core.cjs from the kit source or the install-pinned Claude folder, never CLAUDE_CONFIG_DIR or HOME', () => {
 	const text = fs.readFileSync(path.resolve('project/.githooks/pre-push'), 'utf8');
-	assert.doesNotMatch(text, /\$\{CLAUDE_CONFIG_DIR|\$CLAUDE_CONFIG_DIR|\$HOME\/\.claude|\$\{HOME\}/, 'no core path from a variable a caller sets');
+	assert.doesNotMatch(text, /\$\{CLAUDE_CONFIG_DIR|\$CLAUDE_CONFIG_DIR|\$HOME\/\.claude|\$\{HOME\}/, 'no core path from a variable a caller sets'); // pin: 1
 	assert.match(text, /\*\/kit-guard\/\*\/run\/\*\)/, 'the launcher run copy case');
 	assert.match(text, /\$up\/\.\.\/\.\.\/\.\.\/\.\.\/kit-tools\/spof20-core\.cjs/, 'the pinned Claude folder, four folders above the run copy');
 	const root = fs.readFileSync(path.resolve('.githooks/pre-push'), 'utf8');
@@ -53,7 +53,9 @@ test('S2 H3 project pre-push loads spof20-core.cjs from the kit source or the in
 // why: guards rule:outward-acts (R8-F5: a pushurl other than the url moves the push as an insteadOf rewrite does)
 // planted: {"invariant":"a pushurl that differs from the url passes only for the same canonical repo over a clean transport"}
 test('S2 H4 spof20 checkPushInsteadOf judges a pushurl unlike the url as a rewrite: same repo and a clean transport only', () => {
-	const { checkPushInsteadOf } = require(path.resolve('user/kit-tools/spof20-core.cjs'));
+	const spof20File = path.resolve('user/kit-tools/spof20-core.cjs');
+	assert.equal(fs.existsSync(spof20File), true, 'spof20-core.cjs exists');
+	const { checkPushInsteadOf } = require(spof20File);
 	const URL = 'https://github.com/org/repo.git';
 	const SSH = 'git@github.com:org/repo.git';
 	const cfg = (...rows) => rows.map(([k, v]) => `${k}\n${v}\0`).join('');
@@ -69,7 +71,9 @@ test('S2 H4 spof20 checkPushInsteadOf judges a pushurl unlike the url as a rewri
 // why: guards rule:outward-acts (R8-F5: the guard's same-repo pass must not outlive the SPOF-20 latch or a transport override)
 // planted: {"invariant":"originMoved reads a same-repo pushurl as moved while the rollback latch is on or a transport override is set"}
 test('S2 H4 guard-outward asks for a same-repo pushurl while the SPOF-20 latch is on or a transport override is set', () => {
-	const { tripRollbackLatch } = require(path.resolve('user/kit-tools/spof20-core.cjs'));
+	const spof20File = path.resolve('user/kit-tools/spof20-core.cjs');
+	assert.equal(fs.existsSync(spof20File), true, 'spof20-core.cjs exists');
+	const { tripRollbackLatch } = require(spof20File);
 	const cfg = kitTemp.makeTemp('s2-guard-cfg-');
 	const { dir, g, common } = repoWithCommit('s2-guard-');
 	g('remote', 'add', 'origin', 'https://github.com/owner/app.git');
@@ -107,6 +111,7 @@ function outage(mod, repoRoot, planSha256, down) {
 // planted: {"invariant":"verifyOutageReceipt refuses a receipt whose downFamilies leave out a senior family with no live senior model"}
 test('S2 H5 contracts verifyOutageReceipt needs every non-live senior family in downFamilies', async () => {
 	const mod = await contracts();
+	assert.equal(typeof mod.verifyOutageReceipt, 'function', 'contracts.mjs exports verifyOutageReceipt');
 	const repoRoot = kitTemp.makeTemp('s2-outage-');
 	const plan = 'b'.repeat(64);
 	const opts = { key: KEY, repoRoot, planSha256: plan, now: NOW, livePool: TWO_LIVE };
@@ -269,6 +274,7 @@ test('S2 H8 loop.mjs count ci-fix carries the active CI run id and counts a run 
 // planted: {"invariant":"resolveGateSeat reads the caller's latch and the KIT_RECALL_PROVIDER_ROLLBACK_FILE latch together"}
 test('S2 M-S2 recall resolveGateSeat reads the env latch beside the git-common latch, never instead of it', async () => {
 	const { resolveGateSeat } = await import(pathToFileURL(path.resolve('scripts/recall.mjs')).href);
+	assert.equal(typeof resolveGateSeat, 'function', 'recall.mjs exports resolveGateSeat');
 	const dir = kitTemp.makeTemp('s2-recall-');
 	const tripped = path.join(dir, 'common-latch.json');
 	fs.writeFileSync(tripped, JSON.stringify({ tripped: true }));

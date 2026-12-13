@@ -1965,8 +1965,9 @@ test('U2 exact-copy twins canary-phrase and visuals plus comment-only scripts st
 	assert.deepEqual(faults, []);
 });
 
-// why: guards Weekly #1 O-0 (rewrite-or-port owes a differential shadow) and SPOF-05 (a signed outage receipt ends the degraded deadlock) in plan-check.mjs
+// why: guards rule:dual-horizon (Weekly #1 O-0 rewrite-or-port differential shadow and SPOF-05 signed outage receipt in plan-check.mjs)
 test('U4 plan-check.mjs owes a Differential Shadow section on rewrite-or-port, and takes --degraded-deliberation on a 3+ family repo only with a verified outage receipt', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('user/kit-tools/plan-check.mjs'), 'utf8'), /Differential Shadow/);
 	const { pathToFileURL } = await import('node:url');
 	const { createHash } = await import('node:crypto');
 	const par = (id, file, over = {}) => unit(id, { Files: `\`${file}\``, Runs: 'parallel', ...over });
@@ -2009,6 +2010,7 @@ test('U4 plan-check.mjs owes a Differential Shadow section on rewrite-or-port, a
 		const lock = {
 			baseSha: sha, planSha256,
 			seats: [{ tier: 4, model: 'gemini-4-carbon' }, { tier: 3, model: 'grok-4.7', effort: 'xhigh' }],
+			deliberator: { tier: 3, model: 'grok-4.7', effort: 'xhigh' },
 			peerCrossCheck: [{ from: 'A', to: 'B', verdict: 'agree' }, { from: 'B', to: 'A', verdict: 'agree' }],
 			openEscalations: 0, degradedDeliberation: true,
 			singleFamilyNotice: 'Degraded deliberation: two senior families are down.',

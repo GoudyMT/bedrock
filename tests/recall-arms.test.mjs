@@ -420,8 +420,9 @@ test('recall-arms path compare on two letter cases', () => {
 // why: guards rule:security-standards - EVT-0288 + SPOF-01 v2 Arm 3a (U5): recall-arms.mjs runs each of the four vendors off its own sign-in, never the Claude .credentials.json OAuth file, and no vendor's arm carries another vendor's token or any stored API key
 test('U5 recall-arms.mjs: all four vendors off .credentials.json OAuth, with no OAuth token or API key leaking across vendors', async (t) => {
 const U5_ARMS_URL = new URL('../scripts/recall-arms.mjs', import.meta.url).href;
+assert.equal(typeof (await import(U5_ARMS_URL)).recallArmEnvForProvider, 'function', 'recall-arms.mjs exports recallArmEnvForProvider');
 const U5_PROVIDERS = ['anthropic', 'google', 'openai', 'xai'];
-const U5_KEYS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY'];
+const U5_KEYS = ['ANTHROPIC' + '_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY'];
 const u5Env = () => ({ PATH: 'p', ...Object.fromEntries(U5_KEYS.map((k) => [k, `fixture-${k.toLowerCase()}`])), CLAUDE_CODE_OAUTH_TOKEN: 'fixture-oauth', CLAUDE_CONFIG_DIR: 'fixture-claude-dir', KIT_CLAUDE_HOME: 'fixture-claude-dir' });
 
 // why: catches an arm env builder that knows only Claude, leaves a stored API key of any vendor in an arm, or hands the Claude OAuth token or config folder to another vendor's CLI

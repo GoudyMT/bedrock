@@ -329,6 +329,7 @@ test('a behaviour run refuses a throwaway Claude folder whose CLAUDE.md was edit
 
 // why: guards rule:security-standards - EVT-0288 + SPOF-01 v2 Arm 3a (U5): a behaviour run on any of the four vendors is parsed by that vendor's own stream reader alone and runs inside that vendor's read-only attempt sandbox, and a write or an outside read in the probe is a hook fault
 test('U5 recall-behave.mjs: strict switch(p) parseProviderStream and per-provider read-only attempt sandboxes', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('scripts/recall-behave.mjs'), 'utf8'), /export function parseProviderStream/);
 const U5_BEHAVE_URL = new URL('../scripts/recall-behave.mjs', import.meta.url).href;
 const U5_PROVIDERS = ['anthropic', 'google', 'openai', 'xai'];
 const u5Codex = (...events) => events.map((e) => JSON.stringify(e)).join('\n');
@@ -408,6 +409,7 @@ await t.test('U5 roSandboxFlags and runScenario start each vendor read-only (pla
 // why: catches probeTreeHash faulting on session-start hook state (.kit/last-kit-notice.json, .kit/after-close.json) while still catching non-hook writes under .kit/
 test('probeTreeHash ignores kit session-start state files under .kit/ and still catches other writes', async () => {
 	const b = await import('../scripts/recall-behave.mjs');
+	assert.equal(typeof b.probeTreeHash, 'function', 'recall-behave.mjs exports probeTreeHash');
 	const pdir = makeTemp('u5-probe-hash-');
 	fs.writeFileSync(path.join(pdir, 'a.txt'), 'hi');
 	const h0 = b.probeTreeHash(pdir);

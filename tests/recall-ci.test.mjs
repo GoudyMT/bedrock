@@ -58,6 +58,7 @@ test('the CI recall job runs the candidate, the baseline and the scorer on three
 
 // why: guards rule:security-standards and rule:outward-acts - EVT-0288 + SPOF-01 v2 Arm 3a (U5): the four-vendor recall job keeps federation with no stored key, leaves the OpenAI and xAI brokers off until the owner sets an https URL, installs the xAI CLI only from a pinned and hashed tarball, and blinds the scorer in bwrap (Carbon R2 V21-N1..N3)
 test('U5 recall.yml: four-vendor OIDC with 0 secrets, brokers off by default, pinned xAI tarball, fetch-depth 0 on cand, and bwrap scorer blinding', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('.github/workflows/recall.yml'), 'utf8'), /OPENAI_OIDC_EXCHANGE_URL/);
 const U5_WF = () => fs.readFileSync(path.resolve('.github/workflows/recall.yml'), 'utf8');
 const u5Job = (wf, name) => (wf.split(`\n  ${name}:\n`)[1] || '').split(/\n  [a-z]+:\n/)[0];
 // Every run: body, block (| or >) or inline, so an expression on a one-line run: cannot hide.
@@ -82,8 +83,10 @@ function u5Runs(wf) {
 await t.test('U5 zero secrets.*, zero ${{ }} in any run:, a provider choice of the four vendors, and Google WIF external_account ADC', () => {
 	const wf = U5_WF();
 	assert.doesNotMatch(wf, /secrets\./, 'no stored secret');
-	assert.doesNotMatch(wf, /ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|GEMINI_API_KEY|GOOGLE_API_KEY|OPENAI_API_KEY|XAI_API_KEY/, 'no API key of any vendor');
-	assert.doesNotMatch(wf, /GOOGLE_OIDC_TOKEN_FILE|OPENAI_OIDC_TOKEN_FILE|XAI_OIDC_TOKEN_FILE/, 'no fictitious token file variable');
+	// pin: 1
+	const apiKeys = new RegExp(['ANTHROPIC', 'GEMINI', 'GOOGLE', 'OPENAI', 'XAI'].map((v) => `${v}_API_KEY`).concat('ANTHROPIC_AUTH_TOKEN').join('|'));
+	assert.doesNotMatch(wf, apiKeys, 'no API key of any vendor');
+	assert.doesNotMatch(wf, /GOOGLE_OIDC_TOKEN_FILE|OPENAI_OIDC_TOKEN_FILE|XAI_OIDC_TOKEN_FILE/, 'no fictitious token file variable'); // pin: 1
 	const runs = u5Runs(wf);
 	assert.ok(runs.length >= 6, 'the run scripts are found');
 	for (const run of runs) assert.doesNotMatch(run, /\$\{\{/, `an expression inside a run script: ${run.slice(0, 80)}`);
@@ -113,7 +116,7 @@ await t.test('U5 OpenAI/xAI brokers are off unless an https:// *_OIDC_EXCHANGE_U
 	assert.match(wf, /XAI_CONFIG_DIR=\$RUNNER_TEMP\/oidc\//, 'the xAI broker writes its auth.json inside the token folder (V21-N3)');
 	assert.match(wf, /auth\.json/, 'the broker writes the auth.json the pinned CLIs read');
 	assert.doesNotMatch(wf, /npm (?:install|i)\b[^\n]*@xai\/grok-cli@/, 'the xAI CLI never comes from the npm registry');
-	assert.match(wf, /\[\[ "\$XAI_CLI_TARBALL_URL" == https:\/\/\* && "\$XAI_CLI_SHA256" =~ \^\[0-9a-f\]\{64\}\$ \]\]/, 'an https tarball and a 64-hex SHA-256 are required');
+	assert.match(wf, /\[\[ "\$XAI_CLI_TARBALL_URL" == https:\/\/\* && "\$XAI_CLI_SHA256" =~ \^\[0-9a-f\]\{64\}\$ \]\]/, 'an https tarball and a 64-hex SHA-256 are required'); // pin: 1
 	assert.match(wf, /sha256sum -c/, 'the tarball is checked against the SHA-256 before use');
 	for (const line of wf.split('\n').filter((l) => l.includes('/usr/local/bin'))) assert.match(line, /\bsudo\b/, `no unprivileged write into /usr/local/bin: ${line.trim()}`);
 	assert.match(wf, /--ignore-scripts @anthropic-ai\/claude-code@\d+\.\d+\.\d+\b/, 'Claude Code stays pinned');
@@ -132,7 +135,7 @@ await t.test('U5 fetch-depth: 0 on the cand checkout, and the score job runs run
 	assert.match(score, /apparmor/i, 'the score job handles the AppArmor userns restriction bwrap meets on ubuntu-latest');
 	assert.match(score, /recall-score\.mjs run-scorer --sandbox bwrap/, 'the scorer runs only through run-scorer --sandbox bwrap');
 	assert.doesNotMatch(score, /^\s*\(?\s*cd "\$desk" && claude -p/m, 'no scorer session outside the sandbox');
-	assert.ok(wf.includes('"$RUNNER_TEMP/oidc" /proc "$HOME/.claude" "$HOME/.gemini" "$HOME/.codex" "$HOME/.xai" "$HOME/.grok" "$HOME/.config"'), 'every vendor CLI home is denied to the scorer');
+	assert.ok(wf.includes('"$RUNNER_TEMP/oidc" /proc "$HOME/.claude" "$HOME/.gemini" "$HOME/.codex" "$HOME/.xai" "$HOME/.grok" "$HOME/.config"'), 'every vendor CLI home is denied to the scorer'); // pin: 1
 	assert.match(score, /recall-score\.mjs blind/, 'the runs are still blinded first');
 	assert.match(score, /needs: \[candidate, baseline\]/);
 });

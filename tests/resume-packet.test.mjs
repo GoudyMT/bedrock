@@ -593,8 +593,9 @@ test('K528 resume-packet parse handles CRLF, rejects malformed or duplicate clos
 	assert.match(verdict(moved.stdout), /^VERDICT: read /);
 });
 
-// why: guards Intake #1 (Open lessons trimmed to a 600 B cap, _Loop Learnings.md capped at 8 open entries) so a long lessons list never pushes the Resume Point out of the packet
+// why: guards rule:session-workflow (Intake #1 Open lessons trimmed to 600 B cap and _Loop Learnings.md capped at 8 open entries)
 test('U4 the packet trims Open lessons to 600 bytes with a pointer, and tracking-check caps holds _Loop Learnings.md to 8 open lessons', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('project/.claude/resume-packet.mjs'), 'utf8'), /600/);
 	const lesson = (i) => `### L-${String(i).padStart(2, '0')} | Lesson number ${i} about a stale fixture | open\n- What happened: a test read an old fixture copy number ${i}\n- Root cause: copied once and never rebuilt\n- Rule (never/always): always build fixtures in the test\n- Recurred: 0`;
 	const withLessons = (n) => {
 		const dir = project();

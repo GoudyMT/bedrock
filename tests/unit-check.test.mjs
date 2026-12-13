@@ -1058,6 +1058,7 @@ test('unit-check.mjs adds plantsOfTest and verifyPlantedForTest matching test-ch
 
 // why: guards rule:test-value (Intake #27 U0a Security Hybrid in unit-check.mjs: auto-proof with stop-on-first-kill for general JS, planted tag on security paths)
 test('U4 unit-check autoProveForTest proves a general JS test by its first assertion kill, refuses a crash-only proof, and routes a security path to a planted tag', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('user/kit-tools/unit-check.mjs'), 'utf8'), /export function autoProveForTest/);
 	const mod = await import(new URL('../user/kit-tools/unit-check.mjs', import.meta.url).href);
 	const tree = (files) => {
 		const root = kitTemp.makeTemp('unit-check-auto-');

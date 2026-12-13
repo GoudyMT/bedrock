@@ -571,8 +571,9 @@ test('U1 sweep: worker.mjs verifies branch kit-hook.cjs hash, tightens hook shap
 	assert.equal(ok.code, 0, `canonical kit-hook.cjs must pass: ${ok.out}`);
 });
 
-// why: guards Effort Default = Medium (NG #127) pre-spawn check and escalation logging in worker.mjs
+// why: guards rule:agent-role-table (Effort Default = Medium NG #127 pre-spawn check and escalation logging in worker.mjs)
 test('U3 worker.mjs: effort-policy pre-spawn check and escalation logging', async (t) => {
+assert.match(fs.readFileSync(path.resolve('user/kit-tools/worker.mjs'), 'utf8'), /kit-effort-escalations\.jsonl/);
 const u3Failed = { type: 'result', subtype: 'error_during_execution', is_error: true, total_cost_usd: 0.01, session_id: 's1' };
 const u3Bad = (plugin) => [hookStarted, hookResponse(kitHookOut), init(plugin), toolUse, text, u3Failed];
 const u3Log = (r) => path.join(r.dir, '.git', 'kit-effort-escalations.jsonl');
