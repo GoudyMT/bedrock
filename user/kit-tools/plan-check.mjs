@@ -40,7 +40,7 @@ import { hasRetestLine } from './checklist.mjs';
 import { KINDS } from './test-contract.mjs';
 import { gatePlanFaults, gradedFrom, checkRejectedIdeas, extractUnitRows, isGradedFile } from './gate-plan.mjs';
 import { resolvePool } from './model-table.mjs';
-import { validatePlanLockReceipt, validatePreflightReceipt, shaIsAncestor } from './contracts.mjs';
+import { validatePlanLockReceipt, validatePreflightReceipt, shaIsAncestor, verifyOutageReceipt, readRedRunKey, seniorLadderOf } from './contracts.mjs';
 import { triggersOf } from './horizon-trigger.mjs';
 
 const COLUMNS = ['Id', 'Files', 'Runs', 'Risk', 'Category', 'Tests', 'Tester'];
@@ -479,25 +479,29 @@ function unitFileRows(text) {
 	})).filter((u) => u.id);
 }
 
-// The Dual-Horizon block a plan carries when its files meet a horizon trigger (horizon-trigger.mjs reads the same six on a
+// The Dual-Horizon block a plan carries when its files meet a horizon trigger (horizon-trigger.mjs reads the same seven on a
 // diff). The plan only knows paths and "(new)" marks, so a new file counts as added and the rest as changed; the trigger that
 // reads added lines (a public export) cannot fire from a plan.
 const DUAL_HORIZON = /^#{2,3} Dual-Horizon\b/m;
+const DIFF_SHADOW = /^#{2,3} Differential Shadow\b/m;
 export function evaluateHorizon(text) {
 	const list = unitFileRows(text);
 	const seen = new Map();
 	for (const u of list) for (const f of fileMarks(u.files)) seen.set(f.file, seen.get(f.file) || f.isNew);
 	const files = [...seen].map(([file, isNew]) => ({ status: isNew ? 'A' : 'M', file, added: [] }));
 	const triggers = triggersOf(files);
-	const missing = triggers.length > 0 && !dualHorizonBody(text);
-	return { triggers, faults: missing ? [`the plan meets the horizon trigger ${triggers.join(', ')} and has no "## Dual-Horizon" section with its impact written out`] : [] };
+	const found = [];
+	if (triggers.length > 0 && !sectionBody(text, DUAL_HORIZON)) found.push(`the plan meets the horizon trigger ${triggers.join(', ')} and has no "## Dual-Horizon" section with its impact written out`);
+	// Weekly #1 O-0: a rewrite, a port or a *-core split owes the corpus its old and new code are compared on.
+	if (triggers.includes('rewrite-or-port') && !sectionBody(text, DIFF_SHADOW)) found.push('the plan meets the rewrite-or-port trigger and has no "## Differential Shadow" section naming the corpus scripts/diff-shadow.mjs proves parity on');
+	return { triggers, faults: found };
 }
 
-// F3.9: the Dual-Horizon section's text, up to the next heading of its level or higher, read from the prose (a heading in a
-// code block or a comment is no section); '' when the plan has none or the heading has nothing under it.
-function dualHorizonBody(text) {
+// F3.9: a section's text (Dual-Horizon, Differential Shadow), up to the next heading of its level or higher, read from the
+// prose (a heading in a code block or a comment is no section); '' when the plan has none or the heading has nothing under it.
+function sectionBody(text, heading) {
 	const lines = proseOf(text).split('\n');
-	const at = lines.findIndex((l) => DUAL_HORIZON.test(l));
+	const at = lines.findIndex((l) => heading.test(l));
 	if (at < 0) return '';
 	const level = /^#+/.exec(lines[at])[0].length;
 	const body = [];
@@ -938,6 +942,37 @@ function readJsonObject(file) {
 	}
 }
 
+// SPOF-05: on a repo that measures FAMILIES_FULL or more families, a real outage of senior families would deadlock every
+// degraded lock. It is lifted only while the rollback latch <common>/spof05-degraded-seats-rollback.json is off (absent or
+// { active: false }; a link or a folder fails closed), by a kit-outage-receipt/v1 in <common>/kit-outage-receipt.json that
+// verifies under the red-run key for this repo and this plan, against the live pool in <common>/kit-live-pool.json, with at
+// least two live senior models on the Ladder and fewer than FAMILIES_FULL senior families live. Returns null when it stands,
+// else why not (approve.mjs outageFaults reads the same files).
+function outageFaults(plan, text, root) {
+	const { common } = gateLockFiles(plan);
+	if (common === null) return 'the plan is not in a git repo';
+	const latchFile = path.join(common, 'spof05-degraded-seats-rollback.json');
+	const held = fs.lstatSync(latchFile, { throwIfNoEntry: false });
+	if (held) {
+		if (held.isSymbolicLink() || !held.isFile()) return `${latchFile} is a link or not a plain file`;
+		const latch = readJsonObject(latchFile);
+		if (!latch.doc || latch.doc.active !== false) return 'the spof05 degraded-seats rollback latch is active';
+	}
+	const receipt = readJsonObject(path.join(common, 'kit-outage-receipt.json'));
+	if (receipt.why) return `kit-outage-receipt.json is ${receipt.why}`;
+	const poolDoc = readJsonObject(path.join(common, 'kit-live-pool.json'));
+	if (poolDoc.why) return `kit-live-pool.json is ${poolDoc.why}`;
+	const livePool = Array.isArray(poolDoc.doc.providers) ? resolvePool(poolDoc.doc) : poolDoc.doc;
+	const key = readRedRunKey([root, path.dirname(path.resolve(plan))]);
+	if (key === null) return 'no red-run key is installed for this repo';
+	const v = verifyOutageReceipt(receipt.doc, { key, repoRoot: root, planSha256: planSha(text), livePool });
+	if (!v.ok) return `the receipt does not verify (${v.errors.join('; ')})`;
+	const ladder = seniorLadderOf(livePool);
+	if (ladder.level === 'refuse') return `under two live senior models (${ladder.seniorCount} live), so no Ladder step seats a plan`;
+	if (ladder.seniorFamilies.length >= FAMILIES_FULL) return `${ladder.seniorFamilies.length} senior families are live, so full deliberation is available`;
+	return null;
+}
+
 // --lock-rows beside a plan of two or more units needs the plan lock of this very plan (two families, a deliberator of a
 // third, no open escalation), whose base is still in HEAD's history. A one-unit plan is a Quick or Small fixture and needs
 // none. --degraded-deliberation is allowed only while fewer than three model families are active, and a degraded plan lock
@@ -950,8 +985,10 @@ function planLockFaults(plan, text, unitCount, degradedFlag) {
 	const pool = models === null ? null : resolvePool({ providers: [{ models }] });
 	if (degradedFlag) {
 		if (pool === null) found.push(`--degraded-deliberation is refused: ${path.join(root, 'kit.config.json')} cannot be read, so the active model families are unknown`);
-		else if (pool.activeFamilies.length >= FAMILIES_FULL) found.push(`--degraded-deliberation is refused: ${pool.activeFamilies.length} model families are active (${pool.activeFamilies.join(', ')}), so full deliberation is available`);
-		else notice = pool.singleFamilyNotice;
+		else if (pool.activeFamilies.length >= FAMILIES_FULL) {
+			const why = outageFaults(plan, text, root);
+			if (why !== null) found.push(`--degraded-deliberation is refused: ${pool.activeFamilies.length} model families are active (${pool.activeFamilies.join(', ')}), so full deliberation is available unless a verified kit-outage-receipt/v1 says otherwise: ${why}`);
+		} else notice = pool.singleFamilyNotice;
 	}
 	if (unitCount < 2) return { found, notice };
 	const { common } = gateLockFiles(plan);

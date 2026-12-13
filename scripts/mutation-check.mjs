@@ -14,6 +14,10 @@
 //                       one: for a check that asks only whether each test catches some flip (the test check's A2, K131)
 //   --whole             a flip that survives its mapped tests runs once more against every test of their files: the map
 //                       misses code reached through a child it never traced (K126)
+//   --assert-only       a flip is caught only when a test fails on an assertion (ERR_ASSERTION), never on a crash or a hang
+//   --target-first      each flip runs the suite named after its file first, and kit-temp and safe-spawn are not flipped;
+//                       bounded at 8 flips unless --max-flips says otherwise
+//   --max-flips <n>     at most n flips (a whole number of 1 or more; anything else is a usage error, exit 2)
 //   --value             the value check (U21): the tests that catch nothing, a covering set, each reached test's seconds
 //                       (its duration_ms) and dollars (kit.config.json ciRatePerMinute, else "not priced"), and the functions
 //                       by approx complexity (1 + branches, over 10 first). Report only: exits 0 whatever it finds; a
@@ -160,9 +164,12 @@ export function enclosingFn(text, line) {
 }
 
 function parseArgs(argv) {
-	const o = { files: [], base: null, also: [], timeout: 120000, json: null, slice: null, count: false, untilCaught: false, whole: false, report: false, value: false };
+	const o = { files: [], base: null, also: [], timeout: 120000, json: null, slice: null, count: false, untilCaught: false, whole: false, report: false, value: false, assertOnly: false, targetFirst: false, maxFlips: null };
 	for (let i = 0; i < argv.length; i++) {
 		if (argv[i] === '--base') o.base = argv[++i];
+		else if (argv[i] === '--assert-only') o.assertOnly = true;
+		else if (argv[i] === '--target-first') o.targetFirst = true;
+		else if (argv[i] === '--max-flips') o.maxFlips = /^[1-9]\d*$/.test(argv[++i] || '') ? Number(argv[i]) : 'bad';
 		else if (argv[i] === '--json') o.json = argv[++i];
 		else if (argv[i] === '--slice') {
 			const m = /^(\d+)\/(\d+)$/.exec(argv[++i] || '');
@@ -204,7 +211,11 @@ export function changedLines(root, base) {
 	return out;
 }
 
-export function runTests(copy, keys, timeout, home, timing) {
+// Intake #27 U0a (ADV-3): a flip that only crashes its test (a TypeError from a value it broke) proves nothing about what
+// the test asserts. With { assertOnly: true } a run catches a flip only when a test failed on an assertion (TAP's
+// "code: 'ERR_ASSERTION'"); a crash or a hang is no kill.
+const ASSERTION_KILL = /^\s+code: '?ERR_ASSERTION'?\s*$/m;
+export function runTests(copy, keys, timeout, home, timing, { assertOnly = false } = {}) {
 	return new Promise((resolve) => {
 		const only = path.join(copy, '.mutation-only.json');
 		fs.writeFileSync(only, JSON.stringify(keys));
@@ -226,10 +237,34 @@ export function runTests(copy, keys, timeout, home, timing) {
 			for (const k of keys) { const ms = took.get(k.slice(k.indexOf('::') + 2)); if (timing && ms !== undefined) timing.set(k, { sum: (timing.get(k)?.sum ?? 0) + ms, n: (timing.get(k)?.n ?? 0) + 1 }); }
 			// A whole-file key (<file>::*, one file per run) names each test of that file that went red (the build 17 sweep).
 			const named = keys.flatMap((k) => (k.endsWith('::*') ? [...red].map((n) => `${k.slice(0, -1)}${n}`) : red.has(k.slice(k.indexOf('::') + 2)) ? [k] : []));
-			const caught = code !== 0 || fail > 0;
+			const caught = assertOnly ? fail > 0 && ASSERTION_KILL.test(out) : code !== 0 || fail > 0;
 			resolve({ caught, ran: pass + fail, timedOut: code === null, caughtBy: caught ? (named.length ? named : keys) : [] });
 		});
 	});
+}
+
+// Intake #27 U0a: files every test reaches (the temp folders, the spawn wrapper) say nothing about one test's value, and a
+// flip of them breaks every suite at once, so a target-first run flips none of them.
+const INFRA = /(?:^|\/)(?:kit-temp|safe-spawn)\.[cm]?js$/;
+const TARGET_FIRST_CAP = 8;
+const stemOf = (f) => path.posix.basename(f).replace(/(?:\.test)?\.[cm]?[jt]s$/, '');
+
+/**
+ * The tests to run on a flip of a source file, target first: the suite named after the file (plan-check.mjs ->
+ * tests/plan-check.test.mjs) leads, the rest keep their order (B3-09 ran 12 unrelated suites first). Infrastructure
+ * reached by every test gets no tests, so it is never flipped.
+ *
+ * Args:
+ *     file: the source file's repo path
+ *     keys: the map's "<test file>::<name>" keys that reach it
+ *
+ * Returns:
+ *     A new array of keys
+ */
+export function targetFirst(file, keys) {
+	if (INFRA.test(file)) return [];
+	const own = (k) => stemOf(k.slice(0, k.indexOf('::'))) === stemOf(file);
+	return [...keys.filter(own), ...keys.filter((k) => !own(k))];
 }
 
 // U21, the value check (--value): what the flips say about each test. Approx complexity is 1 plus a branch word, a
@@ -302,6 +337,9 @@ function valueUsage(argv) {
 export async function main(argv) {
 	const o = parseArgs(argv);
 	if (o.slice && (o.slice === 'bad' || !sliceOk(o))) { process.stderr.write(`mutation-check: --slice takes i/n${o.report ? ' with 1 <= i <= n' : ' with i below n'}\n`); return 2; }
+	if (o.maxFlips === 'bad') { process.stderr.write('mutation-check: --max-flips takes a whole number of 1 or more\n'); return 2; }
+	// B3-03 ran 171 flips at 15 s each (44 minutes): a target-first run is bounded at TARGET_FIRST_CAP unless told otherwise.
+	const cap = o.maxFlips ?? (o.targetFirst ? TARGET_FIRST_CAP : null);
 	const usage = valueUsage(argv);
 	if (usage) { process.stderr.write(`${usage}\n`); return 2; }
 	const top = git(process.cwd(), 'rev-parse', '--show-toplevel');
@@ -364,7 +402,8 @@ export async function main(argv) {
 		// Only lines that flip are counted, so the slices split the real work: slice i takes every n-th flip from i.
 		const every = [...byLine.values()].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line)
 			.filter((s) => (!o.report || !isTest(s.file)) && flip((fs.readFileSync(path.join(copy, s.file), 'utf8').split('\n')[s.line - 1]) ?? ''));
-		const spots = every.filter((s, k) => !o.slice || k % o.slice[1] === o.slice[0] - (o.report ? 1 : 0));
+		if (o.targetFirst) for (const s of every) s.tests = targetFirst(s.file, s.tests);
+		const spots = every.filter((s, k) => (!o.slice || k % o.slice[1] === o.slice[0] - (o.report ? 1 : 0)) && s.tests.length > 0).slice(0, cap ?? Infinity);
 		if (o.count) { process.stdout.write(`flips: ${spots.length}\n`); return 0; }
 		if (o.report) process.stdout.write(`flips: ${spots.length}\n`);
 		// A scoped run with no flip measured nothing: said as that, never as a clean pass.
@@ -397,12 +436,12 @@ export async function main(argv) {
 			lines[s.line - 1] = f.text;
 			fs.writeFileSync(file, lines.join('\n'));
 			try {
-				let r = await runTests(copy, tests, o.timeout, home, timing);
+				let r = await runTests(copy, tests, o.timeout, home, timing, { assertOnly: o.assertOnly });
 				let byWhole = false;
 				// The build 17 sweep: one file per run, so each red test is named; a run out of time catches nothing.
 				if (!r.caught && o.whole) {
 					for (const wf of new Set(tests.map((k) => k.slice(0, k.indexOf('::'))))) {
-						const w = await runTests(copy, [`${wf}::*`], o.timeout, home, timing);
+						const w = await runTests(copy, [`${wf}::*`], o.timeout, home, timing, { assertOnly: o.assertOnly });
 						if (w.timedOut) { r = { ...r, timedOut: true }; continue; }
 						if (w.caught) { r = w; byWhole = true; break; }
 					}

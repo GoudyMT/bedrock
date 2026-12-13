@@ -3,7 +3,8 @@
 // added, placed on the lines the coverage map ties to tests. Report only: it exits 0 whatever the flips show.
 //   node scripts/flip-plan.mjs --base <PR base sha> [--since <last measured head sha>] [--budget <s>] [--workers <n>]
 //                              [--json <file>]
-// Run at the PR head, with tests/.map.json made at HEAD. A usage error or an unreadable map exits 2.
+// Run at the PR head, with tests/.map.json made at HEAD or at an older commit (its lines are translated to HEAD's); each
+// flip's tests run direct suite first, fastest first. A usage error or an unreadable map exits 2.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,11 +39,86 @@ function parseArgs(argv) {
 	return { base: o.base, since: o.since, budget, workers, json: o.json };
 }
 
-function readMap(root) {
+// The map's tests, at HEAD's line numbers. Intake #1: CI's minimal-code job reuses a map made at the base commit, whose
+// line numbers are the base's; read as they are, 3 of 6 flips landed on the wrong HEAD line. A map of another commit is
+// translated through the -U0 diff from that commit to HEAD.
+function readMap(root, head) {
 	let parsed;
 	try { parsed = JSON.parse(fs.readFileSync(path.join(root, 'tests', '.map.json'), 'utf8')); } catch { throw new Error('cannot read tests/.map.json: make it with node scripts/test-run.mjs --map'); }
 	if (typeof parsed?.tests !== 'object' || parsed.tests === null) throw new Error('tests/.map.json has no tests object');
-	return parsed.tests;
+	if (typeof parsed.sha !== 'string' || parsed.sha === head) return parsed.tests;
+	if (!/^[0-9a-f]{40,64}$/.test(parsed.sha)) throw new Error(`tests/.map.json names no commit sha (${String(parsed.sha).slice(0, 64)})`);
+	const diff = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '-U0', '--no-color', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', parsed.sha, head, '--'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 });
+	if (diff.status !== 0) throw new Error(`tests/.map.json is of ${parsed.sha.slice(0, 12)}, which this repo cannot diff against HEAD`);
+	return translateMap(parsed.tests, diff.stdout);
+}
+
+/**
+ * Moves a map's line numbers through a -U0 diff from the map's commit to HEAD. A line after a hunk shifts by the hunk's
+ * net length; a line inside a hunk that swaps as many lines as it removes maps to its counterpart; a line a hunk deletes
+ * or rewrites unevenly is dropped. A file the diff does not touch keeps its lines.
+ *
+ * Args:
+ *     tests: the map's tests object ({ "<file>::<name>": { ms, lines: { <file>: [n...] } } })
+ *     diff: the git diff -U0 text, with a/ and b/ prefixes
+ *
+ * Returns:
+ *     A new tests object; the input is not changed
+ */
+export function translateMap(tests, diff) {
+	const hunks = new Map();
+	let file = null;
+	for (const l of diff.split('\n')) {
+		if (l.startsWith('diff --git ')) { file = null; continue; }
+		if (l.startsWith('--- ')) { file = l === '--- /dev/null' ? null : l.slice(6).replace(/\t$/, ''); continue; }
+		const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(l);
+		if (m && file !== null) {
+			const [oldStart, oldCount, newStart, newCount] = [Number(m[1]), Number(m[2] ?? 1), Number(m[3]), Number(m[4] ?? 1)];
+			(hunks.get(file) || hunks.set(file, []).get(file)).push({ oldStart, oldCount, newStart, newCount });
+		}
+	}
+	const move = (list, n) => {
+		let delta = 0;
+		for (const h of list) {
+			// A hunk that adds only (oldCount 0) sits after its oldStart line; one that removes ends at its last old line.
+			const oldEnd = h.oldCount ? h.oldStart + h.oldCount - 1 : h.oldStart;
+			const newEnd = h.newCount ? h.newStart + h.newCount - 1 : h.newStart;
+			if (h.oldCount && n >= h.oldStart && n <= oldEnd) return h.oldCount === h.newCount ? h.newStart + (n - h.oldStart) : null;
+			if (n > oldEnd) delta = newEnd - oldEnd;
+		}
+		return n + delta;
+	};
+	const out = {};
+	for (const [key, t] of Object.entries(tests)) {
+		const lines = {};
+		for (const [f, nums] of Object.entries(t?.lines || {})) {
+			const list = hunks.get(f);
+			lines[f] = list ? [...new Set(nums.map((n) => move(list, n)).filter((n) => n !== null))].sort((a, b) => a - b) : [...nums];
+		}
+		out[key] = { ...t, lines };
+	}
+	return out;
+}
+
+/**
+ * The order a flip's tests run in: the suite named after the flipped file first (src/a.cjs -> tests/a.test.mjs), then
+ * the rest; within each, fastest first by the map's ms, and a test with no valid ms last. Intake #1: sorted this way a
+ * flip's run fell from 7527 ms to 1944 ms, since the run stops at the first test that catches it.
+ *
+ * Args:
+ *     file: the flipped file's repo path
+ *     keys: the "<test file>::<name>" keys that reach it
+ *     tests: the map's tests object, for each key's ms
+ *
+ * Returns:
+ *     A new array of keys; the caller's is not reordered
+ */
+export function orderTests(file, keys, tests) {
+	const stem = (f) => path.posix.basename(f).replace(/(?:\.test)?\.[cm]?[jt]s$/, '');
+	const direct = (k) => stem(k.slice(0, k.indexOf('::'))) === stem(file);
+	const cost = (k) => (validMs(tests[k]?.ms) ? tests[k].ms : Infinity);
+	const byCost = (a, b) => (cost(a) === cost(b) ? 0 : cost(a) < cost(b) ? -1 : 1);
+	return [...keys].sort((a, b) => Number(direct(b)) - Number(direct(a)) || byCost(a, b));
 }
 
 // A timing counts only when it is a finite number of 0 or more: NaN, Infinity, a negative or a text is a corrupt timing.
@@ -105,7 +181,7 @@ function candidates(root, head, tests, scope) {
 	for (const spot of [...seen.values()].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line)) {
 		if (!sources.has(spot.file)) sources.set(spot.file, git(root, 'show', `${head}:${spot.file}`).stdout.split('\n'));
 		const f = flip(sources.get(spot.file)[spot.line - 1] ?? '');
-		if (f) spots.push({ ...spot, op: f.op, text: f.text, seconds: spot.ms / 1000 });
+		if (f) spots.push({ ...spot, tests: orderTests(spot.file, spot.tests, tests), op: f.op, text: f.text, seconds: spot.ms / 1000 });
 	}
 	return spots;
 }
@@ -173,7 +249,7 @@ export async function main(argv) {
 	if (top.status !== 0) throw new Error('run it inside a git repo');
 	const root = path.resolve(top.stdout.trim());
 	const head = git(root, 'rev-parse', 'HEAD').stdout.trim();
-	const tests = readMap(root);
+	const tests = readMap(root, head);
 	const scope = changedLines(root, o.base);
 	if (!scope || scope.overflow) throw new Error(`base "${o.base}" is not a commit this repo can diff against HEAD`);
 	const sinceScope = o.since === undefined ? null : changedLines(root, o.since);

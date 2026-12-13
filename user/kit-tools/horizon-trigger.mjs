@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Names which of six triggers a branch's diff meets, so the plan check can require a Dual-Horizon section when one is
-// met. The six: a new source module, a public export or CLI, a contract or state file, a UI or visual file, a tier-0
-// guard or hook file, and three or more source files.
+// Names which of seven triggers a branch's diff meets, so the plan check can require a Dual-Horizon section when one is
+// met. The seven: a new source module, a public export or CLI, a contract or state file, a UI or visual file, a tier-0
+// guard or hook file, three or more source files, and a rewrite or port (which also owes a Differential Shadow section).
 //   node horizon-trigger.mjs --base <ref> [--label <label>]...
 // Prints one JSON line { triggers, labelIgnored } and exits 0. A bugfix label never switches a trigger off: labelIgnored
 // only reports that one was given beside a met trigger. Exit 2 on a usage error (no --base, or a --base that starts with
@@ -11,8 +11,11 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import safeSpawn from './safe-spawn.cjs';
 
-const TRIGGERS = ['new-source-module', 'public-export-or-cli', 'contract-or-state', 'ui-or-visual', 'tier0-guard-or-hook', 'multi-file-or-component'];
+const TRIGGERS = ['new-source-module', 'public-export-or-cli', 'contract-or-state', 'ui-or-visual', 'tier0-guard-or-hook', 'multi-file-or-component', 'rewrite-or-port'];
 const MULTI_FILE = 3;
+const CORE_FILE = /-core\.[a-z]+$/i;
+const REWRITE_MIN_LINES = 20;
+const REWRITE_SHARE = 0.5;
 const SOURCE_EXT = /\.(?:mjs|cjs|js|jsx|ts|tsx|py)$/i;
 const UI_EXT = /\.(?:css|scss|html|svg|vue|svelte|jsx|tsx)$/i;
 const CONTRACT_FILE = /(?:^|\/)(?:state|contracts|event-log|list-data)\.(?:mjs|cjs)$/;
@@ -73,6 +76,17 @@ function changes(root, base) {
 			continue;
 		}
 		if (current && line.startsWith('+')) current.added.push(line.replace(/\r$/, ''));
+		else if (current && line.startsWith('-')) current.removed = (current.removed || 0) + 1;
+	}
+	// A whole-file rewrite is measured against the file's size at the merge base, read only for an edit big enough to count.
+	const big = files.filter((f) => f.status === 'M' && isSource(f.file) && f.removed >= REWRITE_MIN_LINES);
+	if (big.length) {
+		const mb = safeSpawn.gitRead(root, ['merge-base', base, 'HEAD'], { encoding: 'utf8' });
+		if (mb.status !== 0) return { fault: String(mb.stderr || 'git could not find the merge base').trim() };
+		for (const f of big) {
+			const old = safeSpawn.gitRead(root, ['cat-file', '-p', `${mb.stdout.trim()}:${f.file}`], { encoding: 'utf8', maxBuffer: 1 << 28 });
+			if (old.status === 0) f.baseLines = old.stdout.split('\n').length - (old.stdout.endsWith('\n') ? 1 : 0);
+		}
 	}
 	return { files };
 }
@@ -87,6 +101,13 @@ export function triggersOf(files) {
 	if (files.some((f) => f.status !== 'D' && UI_EXT.test(f.file))) met.add('ui-or-visual');
 	if (files.some((f) => GUARD_FILE.test(f.file))) met.add('tier0-guard-or-hook');
 	if (source.length >= MULTI_FILE) met.add('multi-file-or-component');
+	// A port (a source file deleted and re-added under another extension), a new *-core split, or a whole-file rewrite
+	// passes its unit tests yet can drift on real inputs, so the plan owes a differential shadow (Weekly #1 O-0).
+	const stem = (f) => f.replace(SOURCE_EXT, '');
+	const gone = new Set(files.filter((f) => f.status === 'D' && isSource(f.file)).map((f) => stem(f.file)));
+	const added = source.filter((f) => f.status === 'A');
+	if (added.some((f) => gone.has(stem(f.file)) || CORE_FILE.test(f.file))
+		|| source.some((f) => f.status === 'M' && f.removed >= REWRITE_MIN_LINES && f.removed >= REWRITE_SHARE * f.baseLines)) met.add('rewrite-or-port');
 	return TRIGGERS.filter((t) => met.has(t));
 }
 

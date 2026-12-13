@@ -513,3 +513,89 @@ export function verifyPlantedForTest(root, testFile, testName) {
 	}
 	return faults;
 }
+
+// Intake #27 U0a, the Security Hybrid. A test that passes on the base proves itself one of two ways. General JS code is
+// auto-proved: a flip of a line the test reaches must fail it on an assertion, and the first such kill ends the run (B3-04:
+// 5,488 ms flipping on, 1,119 ms stopping at the first kill). A crash is no kill (ADV-3: a TypeError from a broken value
+// says nothing about what the test asserts). Security and guard code, a non-JS file and a test that reaches no production
+// file keep the "// planted:" tag (ADV-4: a lucky flip would auto-prove a hollow guard test). scripts/test-check.mjs reads
+// this same table, so the two tools never route a test apart.
+const INFRA_FILE = /^tests\/|(?:^|\/)(?:kit-temp|safe-spawn)\.[cm]?js$/;
+const SECURITY_FILE = /^(?:user\/kit-hooks\/|\.githooks\/|project\/\.githooks\/|\.github\/|project\/\.claude\/[^/]+\.cjs$)|(?:^|\/)(?:[^/]*guard[^/]*|hold-mode|owner-[^/]*|why-rule|edit-fence|test-scope|agent-model|[^/]*-launch|kit-start|kit-approve|grant|approve|contracts|event-log|merge-gate|worker|ci-measure|agy-adapter|horizon-trigger)\.[cm]?[jt]s$/;
+const JS_FILE = /\.[cm]?js$/;
+// The flips, one per line and the first that applies: the same ops in the same order as scripts/mutation-check.mjs flip(),
+// copied since this file is installed without the kit's scripts folder.
+const FLIP_OPS = [
+	[/===/, '!==', '=== to !=='], [/!==/, '===', '!== to ==='], [/ && /, ' || ', '&& to ||'], [/ \|\| /, ' && ', '|| to &&'],
+	[/\btrue\b/, 'false', 'true to false'], [/\bfalse\b/, 'true', 'false to true'], [/ >= /, ' < ', '>= to <'],
+	[/ <= /, ' > ', '<= to >'], [/ > (?!=)/, ' <= ', '> to <='], [/ < (?!=)/, ' >= ', '< to >='],
+	[/\breturn (?!;)/, 'return void ', 'return x to return void x'],
+];
+function flipLine(line) {
+	const t = line.trim();
+	if (!t || t.startsWith('//') || t.startsWith('/*') || t.startsWith('*') || t.startsWith('import ')) return null;
+	for (const [re, to, op] of FLIP_OPS) if (re.test(line)) return { op, text: line.replace(re, to) };
+	return null;
+}
+
+/**
+ * How a test that passes on the base proves itself: 'auto' when every production file it reaches is general JS, else
+ * 'planted'. Test files and the temp and spawn helpers every test reaches are left out first; nothing left (a 0-coverage
+ * pin), a non-JS file, or a security or guard path routes to a "// planted:" tag.
+ *
+ * Args:
+ *     testFile: the test file, relative to the repo
+ *     reached: the repo paths the coverage map says the test runs
+ *
+ * Returns:
+ *     'auto' or 'planted'
+ */
+export function proofRoute(testFile, reached) {
+	const prod = [...new Set(reached.map((f) => String(f).replace(/\\/g, '/')))].filter((f) => !INFRA_FILE.test(f));
+	if (!JS_FILE.test(testFile) || prod.length === 0) return 'planted';
+	return prod.every((f) => JS_FILE.test(f) && !SECURITY_FILE.test(f)) ? 'auto' : 'planted';
+}
+
+/**
+ * The Security Hybrid proof of one test under root: on the auto route each flippable line of the reached files (or only the
+ * lines `only` names per file) is flipped in turn and the test run, until one flip fails it on an assertion. Every flip is
+ * restored. The planted route runs no flip and names the tag the test needs.
+ *
+ * Args:
+ *     root: the tree the test and its source live in
+ *     testFile: the test file, relative to root
+ *     testName: the test's name
+ *     reached: the files the test reaches, relative to root
+ *     only: optional { <file>: Set of line numbers } to flip, else every line
+ *
+ * Returns:
+ *     { route, faults, flipsRun, kill }: faults empty when proved; kill names the flip that proved it
+ */
+export function autoProveForTest(root, testFile, testName, reached, only = null) {
+	const route = proofRoute(testFile, reached);
+	const tag = ['//', 'planted:'].join(' ');
+	if (route === 'planted') return { route, flipsRun: 0, kill: null, faults: [`${testFile}: ${testName}: reaches a security or guard path, a non-JS file or no production file, so it needs a ${tag} tag`] };
+	let flipsRun = 0;
+	const pattern = `^${testName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
+	for (const file of reached.filter((f) => !INFRA_FILE.test(f))) {
+		const src = path.join(root, file);
+		const was = fs.readFileSync(src, 'utf8');
+		const lines = was.split('\n');
+		for (let n = 1; n <= lines.length; n++) {
+			if (only && !(only[file] && only[file].has(n))) continue;
+			const f = flipLine(lines[n - 1]);
+			if (!f) continue;
+			flipsRun++;
+			let state;
+			try {
+				fs.writeFileSync(src, [...lines.slice(0, n - 1), f.text, ...lines.slice(n)].join('\n'));
+				const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', `--test-name-pattern=${pattern}`, path.join(root, testFile)], { cwd: root, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env: childEnv() });
+				state = parseTap(r.stdout).get(testName);
+			} finally {
+				fs.writeFileSync(src, was);
+			}
+			if (state === 'assertion') return { route, flipsRun, kill: `${f.op} at ${file}:${n}`, faults: [] };
+		}
+	}
+	return { route, flipsRun, kill: null, faults: [`${testFile}: ${testName}: no flip of the code it reaches fails it on an assertion (${flipsRun} tried; a crash is no kill), so it needs a ${tag} tag`] };
+}

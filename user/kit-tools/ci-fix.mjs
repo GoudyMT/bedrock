@@ -13,7 +13,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import crypto from 'node:crypto';
 import safeSpawn from './safe-spawn.cjs';
+import { RETRY_DIGEST_MAX_BYTES, validateRetryDigest } from './contracts.mjs';
 import { digest, FAILED, gitDirs, headSha, readCifix, readText, ghRun, popUpAnswer, popUpFresh, attempt2Acts } from './ci-digest.mjs';
 
 const CAUSES = ['code', 'pin', 'env'];
@@ -34,6 +36,10 @@ const LEDGER_MAX_BYTES = 512;
 const CI_FIX_CAP = 2;
 const LEDGER_FILE = 'kit-fix-rounds.jsonl';
 const LOCK_FILE = 'kit-fix-rounds.lock';
+// Effort Default = Medium: a red CI run this tool diagnoses is one measured medium builder failure, a row in
+// <git common dir>/kit-effort-escalations.jsonl that agent-model.cjs counts toward the medium -> high unlock.
+const EFFORT_FILE = 'kit-effort-escalations.jsonl';
+const EFFORT_ROW_MAX = 512;
 // A lock older than this is a dead writer's; a live one holds it for a few milliseconds.
 const LOCK_STALE_MS = 30000;
 const LOCK_TRIES = 40;
@@ -55,7 +61,8 @@ function ciCapOf(common) {
 }
 
 // The ledger's rows, or { fault } naming the first line a reader cannot trust: every non-blank line is one JSON object of
-// exactly the seven keys, in 512 bytes, with a known kind, the limit that kind carries, a whole attempt from 1 and names.
+// exactly the seven keys (and a valid retry digest when it carries one), in 512 bytes, with a known kind, the limit that
+// kind carries, a whole attempt from 1 and names.
 function readLedger(common) {
 	const file = path.join(common, LEDGER_FILE);
 	let text;
@@ -76,8 +83,9 @@ function readLedger(common) {
 		const bad = (why) => ({ fault: `kit-fix-rounds.jsonl line ${i + 1} ${why}` });
 		if (!r || typeof r !== 'object' || Array.isArray(r)) return bad('is not an object');
 		if (Buffer.byteLength(lines[i]) > LEDGER_MAX_BYTES) return bad(`is over ${LEDGER_MAX_BYTES} bytes`);
-		const keys = Object.keys(r);
+		const keys = Object.keys(r).filter((k) => k !== 'digest');
 		if (keys.length !== LEDGER_KEYS.length || !LEDGER_KEYS.every((k) => keys.includes(k))) return bad(`does not hold exactly ${LEDGER_KEYS.join(', ')}`);
+		if ('digest' in r && !validateRetryDigest(r.digest).ok) return bad(`has an invalid digest (${validateRetryDigest(r.digest).errors.join('; ')})`);
 		if (!LEDGER_KINDS.includes(r.kind)) return bad('has an unknown kind');
 		if (r.limit !== (r.kind === 'bakeoff' ? 1 : 2)) return bad('has a limit its kind does not carry');
 		if (!Number.isInteger(r.attempt) || r.attempt < 1) return bad('has no whole attempt from 1');
@@ -178,6 +186,17 @@ function cmdList(d, root) {
 	if (s.settled === false) out.push('wait for settle before pushing: the run has not ended');
 	for (const it of s.failed) out.push(`${it.n}  ${it.key}  [${it.kind}]  ${it.message}`);
 	if (s.failed.length === 0) out.push('no failing items');
+	// The prior CI rounds' digests since the last green, so the next fix does not repeat a failed one.
+	const ledger = readLedger(d.common);
+	if (ledger.fault) out.push(`note: ${ledger.fault}, so the prior attempts cannot be listed`);
+	else {
+		let rounds = [];
+		for (const r of ledger.rows) {
+			if (r.kind === 'reset' && r.logicalId === 'ciFix') rounds = [];
+			else if (r.kind === 'ciFix' && r.digest) rounds.push(r.digest);
+		}
+		for (const g of rounds) out.push(`prior attempt ${g.attempt}: diff ${g.diffSha} at ${g.loc}; failed: ${g.fail}; tried: ${g.hyp} (${g.ref})`);
+	}
 	process.stdout.write(`${out.join('\n')}\n`);
 	return 0;
 }
@@ -277,8 +296,8 @@ function causeFault(cause, files, item) {
 
 // The ledger row of one CI round, its logicalId cut by whole characters until the serialized row fits the line limit (a long
 // or multi-byte item key would otherwise write a row every reader refuses); null when even an empty id cannot fit.
-function ledgerRow(runId, key, attempt) {
-	const row = { at: new Date().toISOString(), runId, logicalId: '', kind: 'ciFix', attempt, limit: CI_FIX_CAP, source: 'ci-fix' };
+function ledgerRow(runId, key, attempt, digest) {
+	const row = { at: new Date().toISOString(), runId, logicalId: '', kind: 'ciFix', attempt, limit: CI_FIX_CAP, source: 'ci-fix', ...(digest ? { digest } : {}) };
 	const chars = Array.from(String(key).slice(0, 200));
 	while (chars.length > 0) {
 		row.logicalId = chars.join('');
@@ -286,6 +305,29 @@ function ledgerRow(runId, key, attempt) {
 		chars.pop();
 	}
 	return null;
+}
+
+// Intake #1 Row 4: the retry digest of one CI round, { attempt, diffSha, hyp, fail, loc, ref }, folded to 200 bytes so the next
+// round's brief names what this one changed, guessed and hit. hyp, fail and ref are cut, the longest first; loc is never cut,
+// so its file:line stays whole. null when the item names no file:line or the digest still fails the contract.
+function retryDigest(root, attempt, fix, item, runId) {
+	if (typeof item.file !== 'string' || item.file === '' || !Number.isInteger(item.line)) return null;
+	const diff = safeSpawn.gitRead(root, ['diff', 'HEAD'], { encoding: 'utf8' });
+	const ascii = (s) => String(s ?? '').replace(/[^\x20-\x7e]/g, '?');
+	const d = { attempt, diffSha: crypto.createHash('sha256').update(diff.status === 0 ? diff.stdout : '').digest('hex').slice(0, 12), hyp: ascii(fix), fail: ascii(item.message || item.name), loc: ascii(`${item.file}:${item.line}`), ref: `run ${ascii(runId)}` };
+	while (Buffer.byteLength(JSON.stringify(d)) > RETRY_DIGEST_MAX_BYTES) {
+		const key = ['hyp', 'fail', 'ref'].reduce((a, k) => (d[k].length > d[a].length ? k : a));
+		if (d[key].length <= 1) break;
+		const over = Buffer.byteLength(JSON.stringify(d)) - RETRY_DIGEST_MAX_BYTES;
+		d[key] = d[key].slice(0, Math.max(1, d[key].length - over)).trimEnd() || d[key].slice(0, 1);
+	}
+	return validateRetryDigest(d).ok ? d : null;
+}
+
+// The escalation log's problem, or null: a missing or plain file is fine; a link or a folder is never written through.
+function effortLogFault(common) {
+	const st = fs.lstatSync(path.join(common, EFFORT_FILE), { throwIfNoEntry: false });
+	return st && (st.isSymbolicLink() || !st.isFile()) ? `${EFFORT_FILE} is a link or not a plain file` : null;
 }
 
 // Runs fn holding <git common dir>/kit-fix-rounds.lock (created exclusive, removed in finally). A lock older than LOCK_STALE_MS
@@ -352,6 +394,8 @@ function cmdDiagnose(d, root, argv) {
 	const locked = withLedgerLock(d.common, () => {
 		const ledger = readLedger(d.common);
 		if (ledger.fault) return refuse(root, `kit-fix-rounds: ${ledger.fault}`, `${ledger.fault}: the retry count cannot be trusted, so nothing is diagnosed`);
+		const effortFault = effortLogFault(d.common);
+		if (effortFault) return refuse(root, `kit-effort-escalations: ${effortFault}`, `${effortFault}: the measured failure cannot be kept, so nothing is diagnosed`);
 		const rounds = ciRounds(ledger.rows);
 		if (!rounds.has(thisRun) && rounds.size >= cap) return refuse(root, 'diagnose', `the CI-fix cap is ${cap} rounds and ${rounds.size} are used: a third red run is the owner's call`);
 		const earlier = cf.lines.filter((l) => l && l.key === item.key && l.run !== s.run);
@@ -366,13 +410,22 @@ function cmdDiagnose(d, root, argv) {
 		}
 		line = { run: s.run, key: item.key, cause, fix, files, attempt, ...(grant ? { grant } : {}), ...(ok ? { proof: proofOf(ok) } : {}) };
 		if (!rounds.has(thisRun)) {
-			const row = ledgerRow(thisRun, item.key, rounds.size + 1);
+			const row = ledgerRow(thisRun, item.key, rounds.size + 1, retryDigest(root, rounds.size + 1, fix, item, thisRun));
 			if (row === null) return refuse(root, 'diagnose', 'the ledger row cannot be kept inside 512 bytes: nothing is diagnosed');
 			try {
 				fs.appendFileSync(path.join(d.common, LEDGER_FILE), `${JSON.stringify(row)}
 `);
 			} catch (e) {
 				return refuse(root, 'kit-fix-rounds: write', `${LEDGER_FILE} could not be written: ${e.code || e.message}`);
+			}
+			// One red run is one measured failure: its row is written once, with the round's ledger row.
+			const effort = JSON.stringify({ at: new Date().toISOString(), headSha: head, role: 'builder', effort: 'medium', failureClass: 'ci-red', runId: thisRun });
+			if (/^[0-9a-f]{40}$/.test(head) && Buffer.byteLength(effort) <= EFFORT_ROW_MAX && /^[\x20-\x7e]+$/.test(effort)) {
+				try {
+					fs.appendFileSync(path.join(d.common, EFFORT_FILE), `${effort}\n`);
+				} catch (e) {
+					process.stderr.write(`ci-fix: note: the measured failure row was not written (${e.code || e.message})\n`);
+				}
 			}
 		}
 		return 0;

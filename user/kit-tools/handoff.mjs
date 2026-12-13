@@ -6,6 +6,7 @@
 //
 // Usage: node handoff.mjs check <file|-> [--role <r>] [--commit <c>]     (exit 0 valid, 1 invalid with errors on stderr, 2 unreadable input)
 //        node handoff.mjs check --review <unit> [--dir <folder>]          (exit 0 every review finding has a fixed line, 1 not, 2 unreadable)
+//        node handoff.mjs retry-brief <unit>                              (exit 0 the unit's prior digests printed, 1 an untrusted ledger, 2 usage)
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -299,6 +300,50 @@ function closeLogFault(common) {
 }
 
 // True when a failed phase-ack check stops the ack; in log mode it is only reported.
+/**
+ * Intake #1 Row 4: the retry brief of one unit, every prior attempt's folded digest from <git common>/kit-fix-rounds.jsonl in
+ * attempt order, so the next try's agent sees what each failed try changed, guessed and hit and does not repeat it. Only a
+ * missing ledger is no prior attempt; a link, a folder, a line that is not ASCII JSON or a digest that fails the contract is
+ * a fault, so a retry never runs blind or on an injected brief.
+ *
+ * Args:
+ *     common: the git common dir that holds the ledger
+ *     unit: the unit id (matched as loop.mjs keys it: any case, any run of other characters as one dash)
+ *
+ * Returns:
+ *     { text } (empty when the unit has no digest), or { fault }
+ */
+export function retryBrief(common, unit) {
+	const file = path.join(common, 'kit-fix-rounds.jsonl');
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (!st) return { text: '' };
+	if (st.isSymbolicLink() || !st.isFile()) return { fault: 'kit-fix-rounds.jsonl is a link or not a plain file' };
+	const key = (u) => String(u).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
+	const want = key(unit);
+	const digests = [];
+	try {
+		// Loaded only when there is a ledger to read, as closeLogFault loads it.
+		const { validateRetryDigest } = createRequire(import.meta.url)('./contracts.mjs');
+		const lines = fs.readFileSync(file, 'latin1').split('\n');
+		for (let i = 0; i < lines.length; i++) {
+			const line = lines[i].replace(/\r$/, '');
+			if (line.trim() === '') continue;
+			if (!/^[\x20-\x7e]+$/.test(line)) return { fault: `kit-fix-rounds.jsonl line ${i + 1} is not printable ASCII` };
+			const row = JSON.parse(line);
+			if (!isObject(row) || row.digest === undefined || key(row.logicalId) !== want) continue;
+			const v = validateRetryDigest(row.digest);
+			if (!v.ok) return { fault: `kit-fix-rounds.jsonl line ${i + 1} has an invalid digest (${v.errors.join('; ')})` };
+			digests.push(row.digest);
+		}
+	} catch (e) {
+		return { fault: `kit-fix-rounds.jsonl cannot be read: ${String(e.message).split('\n')[0]}` };
+	}
+	if (digests.length === 0) return { text: '' };
+	digests.sort((a, b) => a.attempt - b.attempt);
+	const lines = digests.map((g) => `- attempt ${g.attempt}: diff ${g.diffSha} at ${g.loc}; failed: ${g.fail}; tried: ${g.hyp} (${g.ref})`);
+	return { text: `Prior attempts of ${want} (do not repeat one):\n${lines.join('\n')}\n` };
+}
+
 function ackHeld(why) {
 	const enforced = PHASE_ACK_MODE === 'enforce';
 	console.error(`phase-ack ${enforced ? 'refused' : 'would refuse'}: ${why}`);
@@ -352,6 +397,15 @@ function roleLine(text) {
 function main(argv) {
 	const [cmd, ...rest] = argv;
 	if (cmd === 'phase-write' || cmd === 'phase-ack') return phaseMain(cmd, rest);
+	if (cmd === 'retry-brief') {
+		if (rest.length !== 1 || !rest[0].trim()) { console.error('usage: node handoff.mjs retry-brief <unit>'); return 2; }
+		const common = gitOut(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+		if (!common) { console.error('retry-brief: this folder is in no git repository, so there is no kit-fix-rounds.jsonl'); return 2; }
+		const r = retryBrief(common, rest[0]);
+		if (r.fault) { console.error(`retry-brief: ${r.fault}`); return 1; }
+		process.stdout.write(r.text);
+		return 0;
+	}
 	const expect = {};
 	let file;
 	let review;

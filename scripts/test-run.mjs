@@ -157,7 +157,8 @@ function buildMap(mapDir, root, sha) {
 		let ms = null;
 		for (const f of fs.readdirSync(dir)) {
 			const p = path.join(dir, f);
-			if (f === 'ms') { ms = Number(fs.readFileSync(p, 'utf8')) || 0; continue; }
+			// Intake #1: each test's ms is kept as a finite number of 0 or more, so flip-plan.mjs can run a flip's fastest tests first.
+			if (f === 'ms') { const v = Number(fs.readFileSync(p, 'utf8')); ms = Number.isFinite(v) && v >= 0 ? v : 0; continue; }
 			if (f.endsWith('.json')) ranLines(JSON.parse(fs.readFileSync(p, 'utf8')).result, root, lines);
 			else if (f.startsWith('reads-')) {
 				for (const abs of fs.readFileSync(p, 'utf8').split('\n').filter(Boolean)) {
