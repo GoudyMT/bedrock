@@ -11,6 +11,13 @@ Adds multi-provider Recall Gate v2, 4-family RULER, effort-medium, and README v2
 ### Changed
 - Adds `diff-shadow.mjs`, `diff-residue.mjs`, `mutation-check.mjs`, Security Hybrid auto-proof, PR Body v4 and Release Notes v2 readers (`EVT-0335`, `BASE_COMPAT`), and Bedrock `README.md` v2 (`EVT-0332`) SVGs.
 
+## 2.0.1 - 2026-12-12
+
+Resolves helper paths from the sealed runtime folder before project copies in kit hooks.
+
+### Fixed
+- Updates `.githooks/pre-commit`, `.githooks/commit-msg`, and `.githooks/pre-push` to check the sibling helper folder first before falling back to `../project`, keeping commits and pushes working under V3 `kit-guard` sealed `run` directories.
+
 ## 2.0.0 - 2026-12-10
 
 Cuts over to Bedrock v2.0.0 with passkey approval, worker caps, and Dashboard v0.1.
