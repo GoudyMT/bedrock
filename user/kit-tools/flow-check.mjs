@@ -252,8 +252,8 @@ function checklistCmd(logFile, planFile, hooksFile, requireFlag) {
 const SHA40 = /^[0-9a-f]{40}$/;
 const CLOSE_KEYS = ['alg', 'at', 'base', 'head', 'hmac', 'testIntegrity', 'unit', 'unitCheck'];
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-// The child runs keep the kit runner's switches out, so a leaked NODE_TEST_CONTEXT never turns a run into a child run.
-const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^KIT_|^NODE_TEST_CONTEXT$/.test(k)));
+// The child runs keep the kit runner's switches out, so a leaked NODE_TEST_CONTEXT never turns a run into a child run; KIT_MAP_OFF stops map-trace re-injection.
+const cleanEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^KIT_|^NODE_TEST_CONTEXT$/.test(k))), KIT_MAP_OFF: '1' });
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 // The repo's top folder and its git common folder from a folder; null outside a repo.

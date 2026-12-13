@@ -29,8 +29,8 @@ const SKIPPED_DIRS = /(^|\/)(node_modules|vendor)\//;
 const TAP = /^\s*(not ok|ok) \d+ - (.*?)(?: # (SKIP|TODO)\b.*)?$/;
 const HUNK = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/;
 
-// The kit runner's switches stay out of the child runs.
-const childEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^KIT_|^NODE_TEST_CONTEXT$/.test(k)));
+// The kit runner's switches stay out of the child runs; KIT_MAP_OFF stops map-trace from re-injecting map vars.
+const childEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^KIT_|^NODE_TEST_CONTEXT$/.test(k))), KIT_MAP_OFF: '1' });
 
 // The new-file line numbers a commit adds to one file.
 function addedLines(repo, hash, file) {
