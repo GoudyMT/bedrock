@@ -200,13 +200,13 @@
   "verification": [
     "Targeted unit, retest, and S1/S2/S3 sweep-fix suites pass with 0 failures.",
     "`verify --quick` (24 twins), `coherence-audit` (14/14), `rule-map`, and `test-integrity` pass.",
-    "`kit.mjs build` has 0 drift; Recall Gate `v210r1` pending probe login refresh."
+    "`kit.mjs build` has 0 drift; Recall Gate `v210r2` PASS (wording `29/29`, behaviour `17/17`)."
   ],
   "upgrading": "Run `install user` first, then `install project` in each project to pick up Quota Freedom v2.1.0, `spof20-core.cjs`, `spof22-core.cjs`, `judgment-guard.cjs`, and updated hooks.",
   "limits": "Shadow soaks across the 8 Quota Freedom `shadow-registry.json` gates (`n >= 10` live runs) run post-merge before enforce promotion; `cardFormat` flips to `dual` in `v2.2.0`.",
   "tests": {
     "before": 3310,
-    "after": 3434,
+    "after": 3435,
     "flips": "targeted suites pass locally; CI runs the full matrix"
   },
   "release": {
@@ -219,7 +219,7 @@
       "SPOF-20 canonical push/browser guards, EVT-0289 runtime bundles, OS-neutral plugin (#128), C5 doc-freshness, and Hub Judgment Guard.",
       "Testing/mutation harness (`diff-shadow`, `diff-residue`, `mutation-check`, Security Hybrid auto-proof), PR Body v4 / Release Notes v2 readers, and README v2."
     ],
-    "safety": "Every new guard ships with a fail-closed rollback latch, zero new third-party dependencies, and 15 Critical/High pre-PR sweep fixes verified by tests."
+    "safety": "Every new guard ships with a fail-closed rollback latch, zero new third-party dependencies, and 16 Critical/High pre-PR sweep fixes verified by tests."
   },
   "sweep": {
     "tier": "Feature (security-sensitive, public-text)",
@@ -243,7 +243,7 @@
       },
       {
         "name": "Gaps, scaling, test value",
-        "result": "124 new tests added across security, harness, recall, and audit suites; `test-integrity` passes."
+        "result": "125 new tests added across security, harness, recall, and audit suites; `test-integrity` passes."
       },
       {
         "name": "Alignment",
@@ -252,7 +252,7 @@
     ],
     "findings": {
       "critical": 2,
-      "high": 13,
+      "high": 14,
       "medium": 0,
       "low": 0
     },
@@ -406,6 +406,16 @@
         "text": "Harden `BAR_LIKE`, catch-up details boundary, stripped-line `DUAL` detection, and word-cap parity (R6-F1..F4)",
         "commit": "33ac18a5",
         "test": "tests/build-record.test.mjs::U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand"
+      },
+      {
+        "id": "fix-SF-16",
+        "finding": "SF-16",
+        "severity": "high",
+        "security": false,
+        "owner": true,
+        "text": "Ignore `.kit/` session-start state files in `recall-behave.mjs` `probeTreeHash` while still catching all other probe writes",
+        "commit": "3512f7be",
+        "test": "tests/recall-behave.test.mjs::probeTreeHash ignores kit session-start state files under .kit/ and still catches other writes"
       }
     ],
     "deferred": [
