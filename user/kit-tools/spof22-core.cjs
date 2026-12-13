@@ -172,7 +172,7 @@ function ttlErrors(doc, now, ttl, label) {
 
 // The faults of a kit-outage-receipt/v1, read as contracts.mjs verifyOutageReceipt reads it, with the live probe given as
 // the families up now.
-function outageErrors(doc, { key, repoRoot, planSha256, now, up }) {
+function outageErrors(doc, { key, repoRoot, planSha256, now, up, live = [] }) {
 	if (!isObject(doc)) return ['OUTAGE_MISSING: there is no outage receipt'];
 	if (tooDeep(doc, MAX_DEPTH)) return [`OUTAGE_DEPTH: the outage receipt nests deeper than ${MAX_DEPTH} levels`];
 	const errors = [];
@@ -190,6 +190,9 @@ function outageErrors(doc, { key, repoRoot, planSha256, now, up }) {
 	if (down) {
 		const lie = down.filter((f) => up.has(f));
 		if (lie.length) errors.push(`OUTAGE_CONTRADICTS_LIVE_PROBE: ${lie.join(', ')} is live`);
+		// R2-F5: every senior family that is not live is named down, so a receipt never hides a family it did not probe.
+		const unnamed = SENIOR_FAMILIES.filter((f) => !live.includes(f) && !down.includes(f));
+		if (unnamed.length) errors.push(`OUTAGE_FAMILIES_INCOMPLETE: ${unnamed.join(', ')} is not live and not in downFamilies`);
 	}
 	return errors;
 }
@@ -363,7 +366,7 @@ function verifyPromotion(receipt, ctx) {
 			required = 2;
 			if (receipt.deferredThirdFamilyCheck !== true) errors.push('QUORUM_3: 2-of-4 needs deferredThirdFamilyCheck');
 			const outage = c.outageReceipt;
-			errors.push(...outageErrors(outage, { key: c.key, repoRoot: c.repoRoot, planSha256: c.planSha256, now, up: upFamilies(c.liveModels) }));
+			errors.push(...outageErrors(outage, { key: c.key, repoRoot: c.repoRoot, planSha256: c.planSha256, now, up: upFamilies(c.liveModels), live }));
 			if (isObject(outage)) {
 				if (outage.nonce === receipt.promoNonce) errors.push('OUTAGE_NONCE: the outage nonce is the promotion nonce');
 				if (receipt.outageNonce !== outage.nonce) errors.push('OUTAGE_NONCE: the promotion names another outage receipt');

@@ -652,3 +652,26 @@ await t.test('U3 worker.mjs end to end: two failed medium workers write two rows
 	assert.equal(above.calls.length, 0);
 });
 });
+
+// why: guards rule:security-standards (R2-F7, R2-F8: a research job ran at any effort, and failures off this line of work or before green CI unlocked high)
+// planted: {"invariant":"a research job is routine, and only failure rows on HEAD's line since the last ciFix reset count toward high"}
+test('S2 worker.mjs holds a research job to routine and counts only failures on this line of work since the last green CI', async () => {
+	const r = repo();
+	const research = await runIt(r, good(r.plugin), { branch: 'feat/research-high', job: 'research', extra: ['--effort', 'high'] });
+	assert.equal(research.code, 2, `a research job on high is refused: ${research.out}`);
+	assert.match(research.out, /routine class of a researcher job/);
+	assert.equal(research.calls.length, 0, 'refused before any spawn');
+	const head = r.git('rev-parse', 'HEAD').stdout.trim();
+	const log = path.join(r.dir, '.git', 'kit-effort-escalations.jsonl');
+	const row = (i, over = {}) => JSON.stringify({ at: '2026-12-12T00:00:00.000Z', headSha: head, role: 'builder', effort: 'medium', failureClass: 'result-error', runId: `run-${i}`, ...over });
+	fs.writeFileSync(log, `${row(1, { headSha: 'f'.repeat(40) })}\n${row(2, { headSha: 'e'.repeat(40) })}\n`);
+	const off = await runIt(r, good(r.plugin), { branch: 'feat/off-line', extra: ['--effort', 'high'] });
+	assert.equal(off.code, 2, `failures on commits HEAD does not descend from unlock nothing: ${off.out}`);
+	fs.writeFileSync(log, `${row(1)}\n${row(2)}\n`);
+	fs.writeFileSync(path.join(r.dir, '.git', 'kit-fix-rounds.jsonl'), `${JSON.stringify({ at: '2026-12-12T06:00:00.000Z', runId: 'r', logicalId: 'ciFix', kind: 'reset', attempt: 1, limit: 2, source: 'loop' })}\n`);
+	const stale = await runIt(r, good(r.plugin), { branch: 'feat/stale', extra: ['--effort', 'high'] });
+	assert.equal(stale.code, 2, `failures before the last green CI reset unlock nothing: ${stale.out}`);
+	fs.writeFileSync(log, `${row(1, { at: '2026-12-12T07:00:00.000Z' })}\n${row(2, { at: '2026-12-12T08:00:00.000Z' })}\n`);
+	const fresh = await runIt(r, good(r.plugin), { branch: 'feat/fresh', extra: ['--effort', 'high'] });
+	assert.equal(fresh.code, 0, `control: two failures on HEAD after the reset unlock high: ${fresh.out}`);
+});

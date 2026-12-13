@@ -167,19 +167,21 @@ export function seatHashOf(seat) {
  *
  * Args:
  *     opts: { provider, model, effort, env, rollbackPath } - provider and model default to KIT_GATE_PROVIDER and
- *         KIT_GATE_MODEL, the latch to KIT_RECALL_PROVIDER_ROLLBACK_FILE
+ *         KIT_GATE_MODEL; rollbackPath is one latch file or a list, and KIT_RECALL_PROVIDER_ROLLBACK_FILE is read beside it
  *
  * Returns:
  *     { ok: true, seat: { provider, modelFamily, model, reasoningOption, seatHash } } or { ok: false, code, error, exitCode, hookFault }
  */
 export function resolveGateSeat({ provider, model, effort, env = process.env, rollbackPath } = {}) {
   const refuse = (code, error, fault = false) => ({ ok: false, code, error, exitCode: fault ? 2 : 1, hookFault: fault });
-  const latchFile = rollbackPath ?? env[ROLLBACK_ENV];
+  // R1-F2: the env latch is one more latch to read, never a stand-in for the git-common one the caller names: a tripped or
+  // faulty latch in either holds the seat.
+  const latchFiles = [...new Set([].concat(rollbackPath ?? [], env[ROLLBACK_ENV] || []).filter((f) => typeof f === 'string' && f !== ''))];
   let anthropicOnly = false;
-  if (latchFile) {
+  for (const latchFile of latchFiles) {
     const latch = inspectRollbackLatch(latchFile);
     if (latch.hookFault) return refuse('LATCH_FAULT', latch.error, true);
-    anthropicOnly = latch.anthropicOnly;
+    anthropicOnly = anthropicOnly || latch.anthropicOnly;
   }
   const asked = provider ?? env.KIT_GATE_PROVIDER;
   let p = asked === undefined || asked === '' ? null : String(asked);
@@ -1263,7 +1265,8 @@ async function main(argv) {
   refuseOverCap(kitDir, noKit);
   // Pillar 5 and the SPOF-01 latch, both in the git common folder of the harness that runs.
   const common = gitCommonDir(KIT);
-  const rollbackPath = process.env[ROLLBACK_ENV] || (common ? path.join(common, ROLLBACK_LATCH_FILE) : undefined);
+  // R1-F2: the git-common latch is always read; KIT_RECALL_PROVIDER_ROLLBACK_FILE is added to it inside resolveGateSeat.
+  const rollbackPath = common ? path.join(common, ROLLBACK_LATCH_FILE) : undefined;
   const seat = resolveGateSeat({ env: process.env, rollbackPath });
   if (!seat.ok && seat.hookFault) hookFaultExit(seat.error);
   if (!seat.ok) throw new Error(seat.error);

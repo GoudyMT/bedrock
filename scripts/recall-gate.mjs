@@ -25,7 +25,6 @@ import safeSpawn from '../user/kit-tools/safe-spawn.cjs';
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RECALL = path.join(KIT, 'scripts', 'recall.mjs');
 const LOCK_FILE = 'kit-gate-lock.json';
-const ROLLBACK_ENV = 'KIT_RECALL_PROVIDER_ROLLBACK_FILE';
 // SPOF-22 (U5): the seat tuple Shift Catcher reads is contracts.mjs buildSeatTuple's. A copy of this runner made with only
 // the gate's own files has no contracts.mjs; it then builds the same record by the same rule (seatHash over provider,
 // model and effort; the family read from the seat).
@@ -216,7 +215,8 @@ function check(args) {
   if (!args.rulerUnlock) refuseDirtyRuler();
   const common = refuseGateLock();
   refuseQuotaFile(common);
-  const seat = seatOf(process.env[ROLLBACK_ENV] || path.join(common, ROLLBACK_LATCH_FILE));
+  // R1-F2: the git-common latch always; resolveGateSeat adds the KIT_RECALL_PROVIDER_ROLLBACK_FILE one to it.
+  const seat = seatOf(path.join(common, ROLLBACK_LATCH_FILE));
   if (!args.smoke) refuseProbe(args.probe);
   const timestamp = gitOut(['show', '-s', '--format=%cI', '--end-of-options', commitSha], 'no commit date').trim();
   return { label: args.label, smoke: args.smoke, base, commitSha, ...seat, seatTuple: seatTupleOf(seat, commitSha, timestamp), timestamp, control: 0, sessions: 0, ...(args.rulerUnlock ? { rulerUnlock: true } : {}) };

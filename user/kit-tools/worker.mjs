@@ -240,9 +240,8 @@ const git = (run, repo, ...a) => run('git', ['-C', repo, ...NO_PROGRAMS, ...a]);
 const EFFORT_LOG = 'kit-effort-escalations.jsonl';
 const EFFORT_ROW_MAX = 512;
 const EFFORT_LOG_MAX = 1 << 20;
-// The job roles this runner holds to a class. The research job (researcher) is not held here yet: K279 lets it start at an
-// explicit --effort, and the hook still holds a researcher spawn (agent-model.cjs ROLE_CLASS).
-const ROLE_CLASS = { builder: 'routine', reviewer: 'security' };
+// The job roles this runner holds to a class, as agent-model.cjs ROLE_CLASS holds a spawn (R2-F7: the research job too).
+const ROLE_CLASS = { builder: 'routine', reviewer: 'security', researcher: 'routine' };
 const EFFORT_CLASSES = { security: ['high', 'xhigh'], mechanical: ['low', 'medium'], routine: ['medium'] };
 const ESCALATE_AFTER = 2;
 const JUSTIFY_MIN = 24;
@@ -255,15 +254,39 @@ function effortLogState(file) {
 	return st.size > EFFORT_LOG_MAX ? 'oversize' : 'file';
 }
 
+// R2-F8: when the CI-fix streak last ended, from the ciFix reset rows of <git common>/kit-fix-rounds.jsonl beside the log;
+// 0 with no ledger, null for a ledger that is a link, no plain file or unreadable (twin of lastCiGreen in agent-model.cjs).
+function lastCiGreen(common) {
+	const file = path.join(common, 'kit-fix-rounds.jsonl');
+	let text;
+	try {
+		const st = fs.lstatSync(file);
+		if (st.isSymbolicLink() || !st.isFile()) return null;
+		text = fs.readFileSync(file, 'utf8');
+	} catch (e) {
+		return e.code === 'ENOENT' ? 0 : null;
+	}
+	let at = 0;
+	for (const line of text.split(/\r?\n/)) {
+		let r;
+		try { r = JSON.parse(line); } catch { continue; }
+		const t = r && typeof r === 'object' && r.kind === 'reset' && r.logicalId === 'ciFix' ? Date.parse(r.at) : Number.NaN;
+		if (t > at) at = t;
+	}
+	return at;
+}
+
 // The distinct failed medium runs of a role in the log: a row over 512 bytes, with a byte outside printable ASCII, of another
-// role or another effort, without failureClass, or that is no JSON is skipped.
-function measuredFailures(file, role) {
+// role or another effort, without failureClass, or that is no JSON is skipped. R2-F8: only failures of this line of work
+// count: written after the last green CI reset (since), on a commit onLine(headSha) says HEAD is or descends from.
+function measuredFailures(file, role, since, onLine) {
 	const runs = new Set();
 	for (const line of fs.readFileSync(file).toString('latin1').split('\n')) {
 		if (line === '' || line.length > EFFORT_ROW_MAX || !/^[\x20-\x7e]+$/.test(line)) continue;
 		let row;
 		try { row = JSON.parse(line); } catch { continue; }
 		if (!row || typeof row !== 'object' || row.role !== role || row.effort !== 'medium' || typeof row.runId !== 'string' || row.runId === '' || typeof row.failureClass !== 'string' || row.failureClass === '') continue;
+		if (!(Date.parse(row.at) > since) || typeof row.headSha !== 'string' || !/^[0-9a-f]{40}$/.test(row.headSha) || !onLine(row.headSha)) continue;
 		runs.add(row.runId);
 	}
 	return runs.size;
@@ -277,11 +300,12 @@ function measuredFailures(file, role) {
  *     effort: the effort it would start at (undefined: none named)
  *     brief: the brief text (read for an Effort-Justification: line only)
  *     logFile: the escalation log path, or null outside a repo
+ *     onLine: true for a commit HEAD is or descends from (a failure row on another line of work does not count)
  *
  * Returns:
  *     the refusal text, or null
  */
-function effortRefusal(role, effort, brief, logFile) {
+function effortRefusal(role, effort, brief, logFile, onLine = () => false) {
 	if (effort === undefined) return null;
 	const cls = Object.hasOwn(ROLE_CLASS, role) ? ROLE_CLASS[role] : null;
 	if (effort === 'max' || effort === 'ultracode') {
@@ -299,7 +323,9 @@ function effortRefusal(role, effort, brief, logFile) {
 		const state = effortLogState(logFile);
 		if (state === 'bad') return `effort-policy hook error: ${EFFORT_LOG} is a link or not a plain file`;
 		if (state === 'oversize') return `effort-policy hook error: ${EFFORT_LOG} is over ${EFFORT_LOG_MAX} bytes`;
-		if (state === 'file' && measuredFailures(logFile, role) >= ESCALATE_AFTER) return null;
+		const since = state === 'file' ? lastCiGreen(path.dirname(logFile)) : 0;
+		if (since === null) return 'effort-policy hook error: kit-fix-rounds.jsonl is a link, not a plain file or unreadable';
+		if (state === 'file' && measuredFailures(logFile, role, since, onLine) >= ESCALATE_AFTER) return null;
 	}
 	return `effort ${effort} is outside the ${cls} class of a ${role} job (${allowed.join(', ')})${cls === 'routine' ? `; high needs ${ESCALATE_AFTER} measured medium failures` : ''}`;
 }
@@ -670,7 +696,9 @@ export async function main(argv, { env = process.env, run = realRun, start = rea
 	const effort = o.effort || roleEffort(plugin, role);
 	const commonGit = git(run, repo, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.trim();
 	const effortLog = commonGit ? path.join(commonGit, EFFORT_LOG) : null;
-	const effortWhy = effortRefusal(role, effort, brief, effortLog);
+	const headNow = git(run, repo, 'rev-parse', 'HEAD').stdout.trim();
+	const onLine = (sha) => /^[0-9a-f]{40}$/.test(headNow) && (sha === headNow || git(run, repo, 'merge-base', '--is-ancestor', sha, headNow).status === 0);
+	const effortWhy = effortRefusal(role, effort, brief, effortLog, onLine);
 	if (effortWhy) return refuse(effortWhy);
 	const faults = branchFaults({ repo, branch: o.branch, run });
 	if (faults.length) return refuse(faults.join('; '));

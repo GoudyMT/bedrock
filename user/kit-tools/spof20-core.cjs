@@ -139,6 +139,8 @@ const shown = (url) => String(url).replace(/\/\/[^/@]*@/, '//***@').replace(/[^\
  *     remoteName: the hook's $1 (a remote's name, or the URL as typed)
  *     pushUrl: the hook's $2
  *     rawRemoteUrl: the remote's configured URLs before any rewrite, one a line; empty for a push to a typed URL
+ *     hasPushUrl: true when rawRemoteUrl holds the remote's pushurl rows
+ *     fetchUrl: the remote's url rows, one a line; a pushurl not among them is judged as a rewrite
  *     configZ: the url.*.insteadof rows
  *     env: the environment git runs in
  *     config: the transport rows
@@ -146,11 +148,21 @@ const shown = (url) => String(url).replace(/\/\/[^/@]*@/, '//***@').replace(/[^\
  * Returns:
  *     { ok } or { ok: false, reason }
  */
-function checkPushInsteadOf({ remoteName, pushUrl, rawRemoteUrl, hasPushUrl = false, configZ, env = process.env, config = '' } = {}) {
+function checkPushInsteadOf({ remoteName, pushUrl, rawRemoteUrl, hasPushUrl = false, fetchUrl = '', configZ, env = process.env, config = '' } = {}) {
 	let declared = String(rawRemoteUrl || '').split('\n').filter(Boolean);
 	// A push to a typed URL: git hands the typed one as $1 and the rewritten one as $2.
 	if (!declared.length && remoteName && remoteName !== pushUrl) declared = [remoteName];
 	let rewritten = false;
+	// R8-F5: a pushurl that is not the fetch url moves the push as a rewrite does, so it is judged as one: the same canonical
+	// repo, and (below) a clean transport. fetchUrl is the remote's url rows, one a line.
+	const fetched = String(fetchUrl || '').split('\n').filter(Boolean);
+	if (hasPushUrl && fetched.length) {
+		for (const to of declared) {
+			if (fetched.includes(to)) continue;
+			if (!fetched.every((from) => sameCanonicalRepo(from, to))) return { ok: false, reason: `the push url ${shown(to)} is not the same repository as the fetch url ${shown(fetched[0])}` };
+			rewritten = true;
+		}
+	}
 	const checkOne = (from, mode) => {
 		const to = resolveInsteadOf(from, configZ, { mode });
 		if (!to.ok) return { ok: false, reason: to.reason };
@@ -365,7 +377,10 @@ function checkPushCli(remoteName, pushUrl, commonDir, env) {
 	const read = readHookConfig(fs.readFileSync(0, 'utf8'), remoteName);
 	if (read.status !== '0' && read.status !== '1') return stop(1, 'git config could not be read, so a url.insteadOf rewrite cannot be ruled out.');
 	const raw = read.pushUrls.length ? read.pushUrls : read.urls;
+	// R8-F5: a pushurl other than the url is a move of the push, as a rewrite is.
+	const pushMoved = read.pushUrls.length > 0 && read.pushUrls.some((u) => !read.urls.includes(u));
 	if (latch.reverted) {
+		if (pushMoved) return stop(1, `remote.${shown(remoteName)}.pushurl sends the push somewhere other than its url (the SPOF-20 rollback latch is on).${out}`);
 		// Rolled back: the strict check, refusing any insteadOf/pushInsteadOf rewrite of declared or push URLs.
 		const declared = raw.length ? raw : (remoteName && remoteName !== pushUrl ? [remoteName] : []);
 		const targets = [...declared, String(pushUrl || '')].filter(Boolean);
@@ -373,7 +388,7 @@ function checkPushCli(remoteName, pushUrl, commonDir, env) {
 		if (!targets.some((u) => rows.some((r) => u.startsWith(r.prefix)))) return 0;
 		return stop(1, `a url.insteadOf setting rewrites ${shown(pushUrl)}, so the hook cannot ask the real remote what it holds (the SPOF-20 rollback latch is on).${out}`);
 	}
-	const verdict = checkPushInsteadOf({ remoteName, pushUrl, rawRemoteUrl: raw.join('\n'), hasPushUrl: read.pushUrls.length > 0, configZ: read.configZ, env, config: read.config });
+	const verdict = checkPushInsteadOf({ remoteName, pushUrl, rawRemoteUrl: raw.join('\n'), hasPushUrl: read.pushUrls.length > 0, fetchUrl: read.urls.join('\n'), configZ: read.configZ, env, config: read.config });
 	return verdict.ok ? 0 : stop(1, `${verdict.reason}, so the hook cannot ask the real remote what it holds.${out}`);
 }
 

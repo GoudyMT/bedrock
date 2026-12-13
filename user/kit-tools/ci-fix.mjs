@@ -95,12 +95,13 @@ function readLedger(common) {
 	return { rows };
 }
 
-// The runs this tool recorded as ciFix rounds since the last reset.
+// The CI runs recorded as ciFix rounds since the last reset. R8-F6: by this tool or loop.mjs, one run counted once, so a
+// round the loop logged for a run is the same round here.
 function ciRounds(rows) {
 	let runs = new Set();
 	for (const r of rows) {
 		if (r.kind === 'reset' && r.logicalId === 'ciFix') runs = new Set();
-		else if (r.kind === 'ciFix' && r.source === 'ci-fix') runs.add(r.runId);
+		else if (r.kind === 'ciFix') runs.add(String(r.runId));
 	}
 	return runs;
 }
@@ -420,7 +421,10 @@ function cmdDiagnose(d, root, argv) {
 			}
 			// One red run is one measured failure: its row is written once, with the round's ledger row.
 			const effort = JSON.stringify({ at: new Date().toISOString(), headSha: head, role: 'builder', effort: 'medium', failureClass: 'ci-red', runId: thisRun });
-			if (/^[0-9a-f]{40}$/.test(head) && Buffer.byteLength(effort) <= EFFORT_ROW_MAX && /^[\x20-\x7e]+$/.test(effort)) {
+			// R2-F8: the hook or the loop may have written this run's row already; it is one failure, written once.
+			const effortFile = path.join(d.common, EFFORT_FILE);
+			const seen = fs.existsSync(effortFile) && fs.readFileSync(effortFile, 'latin1').split('\n').some((l) => { try { return String(JSON.parse(l).runId) === thisRun; } catch { return false; } });
+			if (!seen && /^[0-9a-f]{40}$/.test(head) && Buffer.byteLength(effort) <= EFFORT_ROW_MAX && /^[\x20-\x7e]+$/.test(effort)) {
 				try {
 					fs.appendFileSync(path.join(d.common, EFFORT_FILE), `${effort}\n`);
 				} catch (e) {

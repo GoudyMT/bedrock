@@ -196,7 +196,9 @@ const TOP_DEFAULT = 'claude-opus-5-5';
 // is its own model, not opus.
 const CLAUDE_LINE = /^(?:claude-)?(fable|opus|sonnet|haiku)(?:-\d+(?:[.-]\d+)*)?$/;
 const modelKey = (m) => {
-	const id = String(m ?? DEFAULT_MODEL).trim().toLowerCase().split('/').pop().replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '');
+	let id = String(m ?? DEFAULT_MODEL).trim().toLowerCase().split('/').pop();
+	// R8-F8: the [..] and date suffixes come off in any order and any number, as canonicalModelId reads them.
+	for (let prev = ''; prev !== id;) { prev = id; id = id.replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, ''); }
 	const line = CLAUDE_LINE.exec(id);
 	return line ? line[1] : id || null;
 };
@@ -1073,31 +1075,21 @@ function loadDecideOutage(root) {
 			return JSON.parse(fs.readFileSync(p, 'utf8'));
 		} catch { return null; }
 	};
+	// R2-F5: the live pool is <common>/kit-live-pool.json only, never the working tree's kit.config.json, which a branch writes.
+	let livePool = null;
+	const pool = readPlainJson(path.join(common, 'kit-live-pool.json'));
+	if (pool && Array.isArray(pool.providers)) livePool = resolvePool(pool);
+	else if (pool && pool.tier4ModelsByFamily && pool.tier3ModelsByFamily) livePool = pool;
 	let planSha256;
 	const gateLock = readPlainJson(path.join(common, 'kit-gate-lock.json'));
 	if (gateLock && typeof gateLock.plan === 'string' && gateLock.plan !== '' && gateLock.plan !== 'none') {
 		try { planSha256 = fullSha256(fs.readFileSync(path.resolve(root, gateLock.plan), 'utf8').replace(/\r\n/g, '\n')); } catch { /* fall through */ }
 	}
 	if (!planSha256) {
+		// R2-F6: a plan lock's planSha256 is read only from a lock that validates against the live pool.
 		const planLock = readPlainJson(path.join(common, 'kit-plan-lock.json'));
-		if (planLock && typeof planLock.planSha256 === 'string') planSha256 = planLock.planSha256;
-	}
-	let livePool = null;
-	const poolFile = path.join(common, 'kit-live-pool.json');
-	let poolSt = null;
-	try { poolSt = fs.lstatSync(poolFile); } catch { /* absent */ }
-	if (poolSt) {
-		if (!poolSt.isSymbolicLink() && poolSt.isFile()) {
-			try {
-				const doc = JSON.parse(fs.readFileSync(poolFile, 'utf8'));
-				if (doc && Array.isArray(doc.providers)) livePool = resolvePool(doc);
-				else if (doc && doc.tier4ModelsByFamily && doc.tier3ModelsByFamily) livePool = doc;
-			} catch { livePool = null; }
-		}
-	} else {
-		const cfg = readPlainJson(path.join(root, 'kit.config.json'));
-		if (cfg && Array.isArray(cfg.providers)) livePool = resolvePool(cfg);
-		else if (cfg && cfg.models && Array.isArray(cfg.models.measured)) livePool = resolvePool({ providers: [{ models: cfg.models.measured.filter((m) => typeof m === 'string') }] });
+		const valid = planLock && proof && typeof proof.validatePlanLockReceipt === 'function' && proof.validatePlanLockReceipt(planLock, { livePool }).ok;
+		if (valid && typeof planLock.planSha256 === 'string') planSha256 = planLock.planSha256;
 	}
 	return { commonDir: common, receipt, key, planSha256, livePool, now: Date.now() };
 }
@@ -1119,6 +1111,34 @@ function outageFaults(root, outage) {
 	if (ladder.level === 'refuse') return no(`under ${LIVE_SENIOR_MIN} live senior models (${ladder.seniorCount} live), so no Ladder step L0..L3 seats a plan`);
 	if (ladder.seniorFamilies.length >= FAMILIES_FULL) return no(`${ladder.seniorFamilies.length} senior families are live (${ladder.seniorFamilies.join(', ')}), so full deliberation is available`);
 	return [];
+}
+
+/**
+ * R2-F6: a degraded sweep taken on an outage receipt runs on the live pool: its deliberator is a live senior model, each
+ * reviewer is of a family with a live senior model, and while 2 or more senior families are live the deliberator and the
+ * reviewers span 2 of them.
+ *
+ * Args:
+ *     c: the Swarm Contract (deliberator, roles)
+ *     outage: { livePool } as loadDecideOutage reads it
+ *
+ * Returns:
+ *     the faults, empty when the seats stand
+ */
+export function degradedSeatFaults(c, outage) {
+	if (!c || !c.deliberator || !outage || typeof outage !== 'object') return [];
+	const no = (why) => `E40: "degradedDeliberation": true is refused: ${why}`;
+	const ladder = seniorLadder(outage.livePool);
+	const faults = [];
+	const live = proof && typeof proof.isLiveSeniorModel === 'function' && proof.isLiveSeniorModel(c.deliberator.model, c.deliberator.effort, outage.livePool);
+	if (!live) faults.push(no(`the deliberator's model "${c.deliberator.model}" is not a live senior model in kit-live-pool.json`));
+	const reviewers = (Array.isArray(c.roles) ? c.roles : []).map((r, i) => ({ i, model: roleModel(r), family: modelFamilyOf(roleModel(r)) }));
+	for (const r of reviewers) if (!ladder.seniorFamilies.includes(r.family)) faults.push(no(`role ${r.i + 1}'s reviewer model "${r.model}" is of no family live in kit-live-pool.json`));
+	if (ladder.seniorFamilies.length >= 2) {
+		const used = new Set([modelFamilyOf(c.deliberator.model), ...reviewers.map((r) => r.family)].filter(Boolean));
+		if (used.size < 2) faults.push(no(`${ladder.seniorFamilies.length} senior families are live (${ladder.seniorFamilies.join(', ')}), but the deliberator and reviewers are of one family`));
+	}
+	return faults;
 }
 
 /**
@@ -1369,7 +1389,13 @@ function decide() {
 		const used = new Set(reviewers.map((r) => r.family).filter(Boolean));
 		if (!family) fix.push(`E40: the deliberator's model "${c.deliberator.model}" is in no family the catalog knows`);
 		else if (catalogRank(c.deliberator.model, c.deliberator.effort) < TOP_RANK) fix.push(`E40: the deliberator's model "${c.deliberator.model}"${c.deliberator.effort ? ` at effort ${c.deliberator.effort}` : ''} is rank ${catalogRank(c.deliberator.model, c.deliberator.effort)}, under the top rank ${TOP_RANK}`);
-		if (c.degradedDeliberation === true) fix.push(...degradedFaults(toplevel(), ['HEAD', facts && facts.base].filter(Boolean), loadDecideOutage(toplevel())));
+		if (c.degradedDeliberation === true) {
+			const refs = ['HEAD', facts && facts.base].filter(Boolean);
+			const plain = degradedFaults(toplevel(), refs);
+			const outage = plain.length ? loadDecideOutage(toplevel()) : undefined;
+			// R2-F6: the outage path also holds the deliberator and the reviewers to the live pool.
+			fix.push(...(outage ? [...degradedFaults(toplevel(), refs, outage), ...degradedSeatFaults(c, outage)] : plain));
+		}
 		else if (family && used.has(family)) fix.push(`E40: the deliberator (${c.deliberator.model}) is of the ${family} family, which a reviewer also runs on: name a model of another family, or set "degradedDeliberation": true on a single-family run`);
 	}
 	fix.push(...outsideFaults(Array.isArray(c.roles) ? c.roles : []));

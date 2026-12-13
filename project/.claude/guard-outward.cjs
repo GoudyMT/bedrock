@@ -1680,7 +1680,32 @@ function originMoved(input) {
 	// only the same text passes, so the push asks.
 	const from = raw.stdout.trim();
 	const core = spof20Core();
-	const same = (to) => to === from || Boolean(core && core.sameCanonicalRepo(from, to));
+	// R8-F5: a move to the same canonical repo (https to fetch, ssh to push) passes only while the SPOF-20 rollback latch is
+	// off and no transport override (an ssh or proxy command, a protocol, proxy, header or TLS setting) is set, as the
+	// pre-push hook judges it. Any doubt reads as moved, so the push asks.
+	let clean = null;
+	const transportClean = () => {
+		if (clean !== null) return clean;
+		clean = false;
+		try {
+			const dir = git('rev-parse', '--path-format=absolute', '--git-common-dir');
+			if (dir.status !== 0) return clean;
+			if (core.readRollbackLatch({ commonDir: dir.stdout.trim(), env: process.env }).reverted !== false) return clean;
+			const rows = git('config', '-z', '--show-scope', '--get-regexp', '^(core\\.(sshcommand|gitproxy)|ssh\\.variant|protocol\\.(.*\\.)?allow|http\\.(.*\\.)?(sslverify|proxy|extraheader))$');
+			if (rows.status !== 0 && rows.status !== 1) return clean;
+			const tokens = String(rows.stdout).split('\0');
+			let config = '';
+			// scope NUL key newline value NUL; the machine's own proxy stands, as the hook reads it.
+			for (let i = 0; i + 1 < tokens.length; i += 2) {
+				const key = tokens[i + 1].split('\n')[0].toLowerCase();
+				if (/^http\.(.*\.)?proxy$/.test(key) && (tokens[i] === 'system' || tokens[i] === 'global')) continue;
+				config += `${tokens[i + 1]}\0`;
+			}
+			clean = !core.hasTransportHijack({ env: process.env, config });
+		} catch { clean = false; }
+		return clean;
+	};
+	const same = (to) => to === from || Boolean(core && core.sameCanonicalRepo(from, to) && transportClean());
 	return !from || [fetch.stdout, ...push.stdout.split(/\r?\n/)].map((u) => u.trim()).filter(Boolean).some((to) => !same(to));
 }
 

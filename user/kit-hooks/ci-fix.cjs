@@ -382,7 +382,8 @@ function readLedger(common) {
 		if (!Number.isInteger(r.attempt) || r.attempt < 1) return bad('has no whole attempt from 1');
 		for (const k of ['at', 'runId', 'logicalId', 'source']) if (typeof r[k] !== 'string' || r[k].trim() === '') return bad(`has an empty ${k}`);
 		if (r.kind === 'reset' && r.logicalId === 'ciFix') rounds = new Set();
-		else if (r.kind === 'ciFix' && r.source === 'ci-fix') rounds.add(r.runId);
+		// R8-F6: one CI run is one round, whether ci-fix.mjs or loop.mjs recorded it (twin of ciRounds in ci-fix.mjs).
+		else if (r.kind === 'ciFix') rounds.add(String(r.runId));
 	}
 	return { rounds };
 }

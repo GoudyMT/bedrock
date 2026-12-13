@@ -495,10 +495,11 @@ async function main(argv) {
 	const { label: name, kitDir, noKit, allowSeniorProbe = false } = parseRunArgs(argv);
 	refuseOverCap(kitDir, noKit);
 	const hookFaultExit = (error) => { process.stderr.write(`${JSON.stringify({ hookFault: true, exitCode: 2, error: String(error).slice(0, 300) })}\n`); process.exit(2); };
-	// U5: the gate's seat, as recall.mjs resolves it: the SPOF-01 rollback latch named by KIT_RECALL_PROVIDER_ROLLBACK_FILE, or
-	// else the one in the git common folder of the harness that runs, so a linked or non-file latch there exits 2 here too.
+	// U5: the gate's seat, as recall.mjs resolves it: the SPOF-01 rollback latch in the git common folder of the harness that
+	// runs, and (R1-F2) the one KIT_RECALL_PROVIDER_ROLLBACK_FILE names as well, never instead, so a linked or non-file latch
+	// in either exits 2 here too.
 	const common = gitCommonDir(KIT);
-	const rollbackPath = process.env.KIT_RECALL_PROVIDER_ROLLBACK_FILE || (common ? path.join(common, ROLLBACK_LATCH_FILE) : undefined);
+	const rollbackPath = common ? path.join(common, ROLLBACK_LATCH_FILE) : undefined;
 	const seat = resolveGateSeat({ env: process.env, rollbackPath });
 	if (!seat.ok && seat.hookFault) hookFaultExit(seat.error);
 	if (!seat.ok) throw new Error(seat.error);

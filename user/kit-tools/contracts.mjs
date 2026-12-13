@@ -315,6 +315,17 @@ export function validatePlanLockReceipt(doc, opts) {
 	if (pooled && isObject(doc.deliberator) && typeof doc.deliberator.model === 'string' && !isLiveSeniorModel(doc.deliberator.model, doc.deliberator.effort, opts.livePool)) {
 		errors.push(`the deliberator's model ${doc.deliberator.model} is not a live senior model`);
 	}
+	// R2-F5, R2-F6: on a live pool a degraded lock still has a live senior deliberator, is refused while 3 or more senior
+	// families are live (full deliberation is there), and with 2 or more live its seats and deliberator span 2 families.
+	if (pooled && livePoolFault(opts.livePool) === null) {
+		const fams = seniorLadderOf(opts.livePool).seniorFamilies;
+		if (doc.degradedDeliberation === true) {
+			if (!isObject(doc.deliberator) || typeof doc.deliberator.model !== 'string') errors.push('a degraded lock on a live pool has no live senior deliberator');
+			if (fams.length >= 3) errors.push(`degradedDeliberation is refused: ${fams.length} senior families are live (${fams.join(', ')})`);
+		}
+		const used = new Set([...(Array.isArray(doc.seats) ? doc.seats : []), doc.deliberator].filter((s) => isObject(s) && typeof s.model === 'string').map((s) => modelFamilyOf(s.model)).filter(Boolean));
+		if (fams.length >= 2 && used.size < 2) errors.push(`${fams.length} senior families are live, but the seats and deliberator are of one family`);
+	}
 	errors.push(...seats.errors);
 	if (!Array.isArray(doc.peerCrossCheck) || doc.peerCrossCheck.length < 2 || !doc.peerCrossCheck.every((r) => isObject(r) && Object.keys(r).length > 0)) errors.push('peerCrossCheck needs at least two non-empty records');
 	const d = doc.deliberator;
@@ -571,6 +582,10 @@ export function verifyOutageReceipt(doc, { key, repoRoot, planSha256, now = Date
 		const up = new Set([...liveIdsOf(livePool).values()].map((e) => e.family));
 		const lie = down.filter((f) => up.has(f));
 		if (lie.length) errors.push(`OUTAGE_CONTRADICTS_LIVE_PROBE: ${lie.join(', ')} is live`);
+		// R2-F5: every senior family with no live senior model is named down, so a receipt never hides one it did not probe.
+		const live = seniorLadderOf(livePool).seniorFamilies;
+		const unnamed = SENIOR_FAMILIES.filter((f) => !live.includes(f) && !down.includes(f));
+		if (unnamed.length) errors.push(`OUTAGE_FAMILIES_INCOMPLETE: ${unnamed.join(', ')} is not live and not in downFamilies`);
 	}
 	return result(errors);
 }

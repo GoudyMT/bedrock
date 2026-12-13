@@ -811,7 +811,12 @@ const LEGACY_CLAUDE = /^(?:claude-)?(fable|opus|sonnet|haiku)(?:-\d+(?:[.-]\d+)*
 function fallbackTable() {
 	const MODEL_CATALOG = {};
 	for (const [id, [rank, fam]] of Object.entries(FALLBACK_MODELS)) MODEL_CATALOG[id] = { id, rank, family: fam };
-	const bare = (m) => String(m == null ? '' : m).trim().toLowerCase().replace(/^.*\//, '').replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '');
+	// R8-F8: the [..] and date suffixes come off in any order and any number, as canonicalModelId reads them.
+	const bare = (m) => {
+		let id = String(m == null ? '' : m).trim().toLowerCase().replace(/^.*\//, '');
+		for (let prev = ''; prev !== id;) { prev = id; id = id.replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, ''); }
+		return id;
+	};
 	// normalizeEffort as model-table.mjs reads it: sentinels and unknown values are no effort, max and ultracode read as high.
 	const normalizeEffort = (effort) => {
 		if (effort === undefined || effort === null) return null;
@@ -871,8 +876,12 @@ function modelTable() {
 // suffixes dropped, and a bare family name read as its current model. A table key written without claude- reads with it.
 function normalizeTier4Id(model) {
 	let m = String(model == null ? '' : model).normalize('NFKC').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, '').trim().toLowerCase();
-	m = m.slice(m.lastIndexOf('/') + 1).replace(/\[[^\]]*\]$/, '').replace(/@[\w.-]*$/, '');
-	m = m.replace(/^(?:[a-z]{2,6}\.)?anthropic\./, '').replace(/-v\d+(?::\d+)?$/, '').replace(/:\d+$/, '').replace(/-\d{8}$/, '');
+	m = m.slice(m.lastIndexOf('/') + 1).replace(/^(?:[a-z]{2,6}\.)?anthropic\./, '');
+	// R8-F8: every suffix comes off until none is left, in any order ([1m] after a date, a date after -v1:0).
+	for (let prev = ''; prev !== m;) {
+		prev = m;
+		m = m.replace(/\[[^\]]*\]$/, '').replace(/@[\w.-]*$/, '').replace(/-v\d+(?::\d+)?$/, '').replace(/:\d+$/, '').replace(/-\d{8}$/, '');
+	}
 	if (Object.hasOwn(FAMILY_ID, m)) return FAMILY_ID[m];
 	const catalog = modelTable().MODEL_CATALOG;
 	return !Object.hasOwn(catalog, m) && Object.hasOwn(catalog, `claude-${m}`) ? `claude-${m}` : m;
@@ -926,8 +935,33 @@ function effortFault(message) {
 	err.effortFault = true;
 	return err;
 }
+// R2-F8: when the CI-fix streak last ended, from the ciFix reset rows (a settled green run) of the shared retry ledger
+// <git common>/kit-fix-rounds.jsonl; 0 with no ledger. A ledger that is a link, no plain file or unreadable is a fault.
+const FIX_LEDGER = 'kit-fix-rounds.jsonl';
+function lastCiGreen(common) {
+	const file = path.join(common, FIX_LEDGER);
+	let text;
+	try {
+		const st = fs.lstatSync(file);
+		if (st.isSymbolicLink() || !st.isFile()) throw effortFault(`${FIX_LEDGER} is a link or not a plain file`);
+		text = fs.readFileSync(file, 'utf8');
+	} catch (err) {
+		if (err && err.effortFault) throw err;
+		if (err && err.code === 'ENOENT') return 0;
+		throw effortFault(`${FIX_LEDGER} cannot be read (${(err && err.code) || 'error'})`);
+	}
+	let at = 0;
+	for (const line of text.split(/\r?\n/)) {
+		let r;
+		try { r = JSON.parse(line); } catch { continue; }
+		const t = asObj(r) && r.kind === 'reset' && r.logicalId === 'ciFix' ? Date.parse(r.at) : Number.NaN;
+		if (t > at) at = t;
+	}
+	return at;
+}
 // The distinct runs that failed at medium for a role, from the hook-written rows of the escalation log. A row over 512 bytes,
-// one with any byte outside printable ASCII, another role's, one not at medium, and junk are skipped.
+// one with any byte outside printable ASCII, another role's, one not at medium, and junk are skipped. R2-F8: only failures of
+// this line of work count: written after the last green CI reset, on HEAD or a commit HEAD descends from.
 function measuredFailures(cwd, role) {
 	const common = commonDir(cwd);
 	if (common === null) return 0;
@@ -936,6 +970,17 @@ function measuredFailures(cwd, role) {
 	if (!st) return 0;
 	if (st.isSymbolicLink() || !st.isFile()) throw effortFault(`${EFFORT_LOG} is a link or not a plain file`);
 	if (st.size > EFFORT_LOG_MAX) throw effortFault(`${EFFORT_LOG} is over ${EFFORT_LOG_MAX} bytes`);
+	const since = lastCiGreen(common);
+	const head = gitLine(cwd, ['HEAD']);
+	if (head === null) return 0;
+	const onLine = new Map();
+	const descends = (sha) => {
+		if (!onLine.has(sha)) {
+			const r = spawnSync('git', ['-C', cwd, '-c', 'core.fsmonitor=false', 'merge-base', '--is-ancestor', sha, head], { timeout: 3000, windowsHide: true, cwd: path.dirname(process.execPath), env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' } });
+			onLine.set(sha, sha === head || r.status === 0);
+		}
+		return onLine.get(sha);
+	};
 	const runs = new Set();
 	// latin1 keeps one character per byte, so a non-ASCII byte fails the printable test and a length is a byte count.
 	for (const line of fs.readFileSync(file).toString('latin1').split('\n')) {
@@ -944,16 +989,20 @@ function measuredFailures(cwd, role) {
 		try { row = JSON.parse(line); } catch { continue; }
 		if (!asObj(row) || row.role !== role || row.effort !== 'medium') continue;
 		if (typeof row.runId !== 'string' || row.runId === '' || typeof row.failureClass !== 'string' || row.failureClass === '') continue;
+		if (!(Date.parse(row.at) > since) || typeof row.headSha !== 'string' || !/^[0-9a-f]{40}$/.test(row.headSha) || !descends(row.headSha)) continue;
 		runs.add(row.runId);
 	}
 	return runs.size;
 }
 // The canonical role of a spawn for effort-policy: a typed agent keeps its type; a general agent reads its Role: line
 // through roleNamed (catching "Role: the builder") with alias mapping (implementer->builder, test-writer->tester, lead->orchestrator).
-function effortRoleOf(type, prompt) {
+// R2-F7: a swarm add under a custom agent name (alice-1) is read by its Role: line too, as a general agent is.
+function effortRoleOf(type, prompt, swarmAdd = false) {
 	const bare = String(type).split(':').pop().trim().toLowerCase();
-	const raw = GENERAL_TYPES.has(bare) ? (roleNamed(prompt, ROLE_WORDS) || roleOf(prompt)) : bare;
-	return Object.hasOwn(ROLE_ALIAS, raw) ? ROLE_ALIAS[raw] : raw;
+	const alias = (r) => (Object.hasOwn(ROLE_ALIAS, r) ? ROLE_ALIAS[r] : r);
+	const custom = swarmAdd && !Object.hasOwn(ROLE_CLASS, alias(bare));
+	const raw = GENERAL_TYPES.has(bare) || custom ? (roleNamed(prompt, ROLE_WORDS) || roleOf(prompt) || (custom ? bare : '')) : bare;
+	return alias(raw);
 }
 // The effort-policy refusal text of a spawn, or null when its effort is in its class (or it names none, or its role has no class).
 // Malformed/blank/unknown efforts and max/ultracode are refused even on role-less spawns. The effort is the call's own
@@ -961,19 +1010,22 @@ function effortRoleOf(type, prompt) {
 function effortVerdict(cwd, tool, call, type, prompt) {
 	const eff = effortOf(tool, call);
 	if (eff.malformed) return 'malformed effort field: effort must be a string';
-	if (eff.blank && eff.distinct.length === 0) return 'blank effort field: name an effort level or leave it out';
+	// R2-F7: a blank slot beside a set one, or two slots that disagree, leave the run's effort to whichever the runtime reads.
+	if (eff.blank) return 'blank effort field: name an effort level or leave it out';
+	if (eff.distinct.length >= 2) return `conflicting effort fields: ${asciiCap(eff.distinct.slice(0, 2).join(' vs '), 40)}`;
 	for (const rawVal of eff.distinct) {
 		const ce = canonEffort(rawVal);
 		if (ce === null) return `unknown effort ${asciiCap(rawVal, 16)}: use low, medium, high or xhigh`;
 		if (ce === 'max') return `effort ${asciiCap(rawVal, 12)} is above xhigh, the ceiling`;
 	}
-	const role = effortRoleOf(type, prompt);
+	const role = effortRoleOf(type, prompt, SWARM_SPAWN.has(swarmActOf(tool, call, prompt)));
 	const raw = eff.distinct.length ? eff.distinct[0] : (role ? roleEffort(role) : roleEffort(type));
 	const e = canonEffort(raw);
 	if (raw !== null && raw !== undefined && e === null) return `unknown effort ${asciiCap(raw, 16)}: use low, medium, high or xhigh`;
 	if (e === 'max') return `effort ${asciiCap(raw, 12)} is above xhigh, the ceiling`;
-	const cls = Object.hasOwn(ROLE_CLASS, role) ? ROLE_CLASS[role] : null;
-	if (!cls || e === null) return null;
+	// R2-F7: a spawn of no classed role is routine (medium), so an unnamed role is no way past the policy.
+	const cls = Object.hasOwn(ROLE_CLASS, role) ? ROLE_CLASS[role] : 'routine';
+	if (e === null) return null;
 	const allowed = EFFORT_CLASSES[cls];
 	if (allowed.includes(e)) {
 		if (cls !== 'security' || e !== 'xhigh') return null;
@@ -981,7 +1033,7 @@ function effortVerdict(cwd, tool, call, type, prompt) {
 		return just !== null && just.length >= JUSTIFY_MIN ? null : `effort xhigh on a ${role} needs an Effort-Justification: line of ${JUSTIFY_MIN}+ characters`;
 	}
 	if (cls === 'routine' && e === 'high' && measuredFailures(cwd, role) >= ESCALATE_AFTER) return null;
-	return `effort ${e} is outside the ${cls} class of a ${role} (${allowed.join(', ')})${cls === 'routine' ? `; high needs ${ESCALATE_AFTER} measured medium failures` : ''}`;
+	return `effort ${e} is outside the ${cls} class of a ${role || 'spawn with no role'} (${allowed.join(', ')})${cls === 'routine' ? `; high needs ${ESCALATE_AFTER} measured medium failures` : ''}`;
 }
 
 // Every model slot of a call: call.model, call.Model, target.model, modelSelection.model. An empty or null slot never hides a
@@ -1248,9 +1300,9 @@ function spof05Latch(common) {
 	} catch { return { on: true }; }
 }
 
-// SPOF-05 real live pool: read from <common>/kit-live-pool.json (plain file), else from <top>/kit.config.json via
-// model-table resolvePool. Never fabricated from planLock seats.
-function readRealLivePool(common, top) {
+// SPOF-05 real live pool: read from <common>/kit-live-pool.json (plain file) only, via model-table resolvePool for a
+// providers list. Never fabricated from planLock seats.
+function readRealLivePool(common) {
 	const poolDoc = readLockJson(path.join(common, 'kit-live-pool.json'));
 	const tbl = modelTable();
 	if (poolDoc !== null) {
@@ -1259,15 +1311,7 @@ function readRealLivePool(common, top) {
 		if (asObj(poolDoc.tier4ModelsByFamily) && asObj(poolDoc.tier3ModelsByFamily)) return poolDoc;
 		throw new Error('kit-live-pool.json is malformed');
 	}
-	const cfgPath = path.join(top, 'kit.config.json');
-	const st = fs.lstatSync(cfgPath, { throwIfNoEntry: false });
-	if (st && !st.isSymbolicLink() && st.isFile() && typeof tbl.resolvePool === 'function') {
-		try {
-			const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-			if (Array.isArray(cfg?.providers)) return tbl.resolvePool(cfg);
-			if (Array.isArray(cfg?.models?.measured)) return tbl.resolvePool({ providers: [{ models: cfg.models.measured.filter((m) => typeof m === 'string') }] });
-		} catch { return null; }
-	}
+	// R2-F5: no <common>/kit-live-pool.json is no live pool; the working tree's kit.config.json is a branch's to write.
 	return null;
 }
 
@@ -1318,7 +1362,7 @@ function lockGate(cwd, type, prompt, role) {
 			const latch = spof05Latch(common);
 			if (latch.fault) throw new Error(latch.fault);
 			if (latch.on) return need('spof05 rollback latch is active; degraded outage lock refused');
-			const livePool = readRealLivePool(common, top);
+			const livePool = readRealLivePool(common);
 			const outage = outageWhy(contracts, cwd, common, top, live, livePool);
 			if (outage) return need(outage);
 			planOpts = { livePool };
