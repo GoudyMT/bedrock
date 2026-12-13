@@ -7,6 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 
 kitTemp.sessionRoot();
@@ -131,22 +132,47 @@ test('judgment guard pins the intent capsule for the owner alone and catches dri
 	const { pinCapsule, readIntent } = await load('pinCapsule', 'readIntent');
 	const file = path.join(temp('judge-intent-'), 'OWNER-INTENT.md');
 	const body = 'goal: ship the guard\nstop: ask before spend\n';
+	const key = crypto.randomBytes(32);
 	fs.writeFileSync(file, body);
-	assert.equal(pinCapsule({ file, env: {}, isTTY: false }).ok, false, 'no terminal');
-	for (const key of AGENT_KEYS) assert.equal(pinCapsule({ file, env: { [key]: '1' }, isTTY: true }).ok, false, key);
+	assert.equal(pinCapsule({ file, env: {}, isTTY: false, key }).ok, false, 'no terminal');
+	for (const k of AGENT_KEYS) assert.equal(pinCapsule({ file, env: { [k]: '1' }, isTTY: true, key }).ok, false, k);
 	assert.equal(fs.readFileSync(file, 'utf8'), body, 'a refused pin writes nothing');
-	assert.match(readIntent({ file }).code, /^INTENT_/, 'unpinned');
-	assert.equal(pinCapsule({ file, env: {}, isTTY: true }).ok, true, 'the owner at a terminal');
+	assert.match(readIntent({ file, key }).code, /^INTENT_/, 'unpinned');
+	assert.equal(pinCapsule({ file, env: {}, isTTY: true, key }).ok, true, 'the owner at a terminal');
 	const pinned = fs.readFileSync(file, 'utf8');
-	assert.equal(/^pin: ?([0-9a-f]{64})$/m.exec(pinned)?.[1], sha(pinned.replace(/^pin:.*\n/m, '')), 'pin is the hash of the capsule minus its pin line');
-	assert.equal(readIntent({ file }).ok, true);
+	// S1 C1: the pin is the keyed HMAC of the capsule minus its pin line, never a bare hash anyone can compute.
+	const mac = crypto.createHmac('sha256', key).update(`owner-intent-pin\0${pinned.replace(/^pin:.*\n/m, '')}`, 'utf8').digest('hex');
+	assert.equal(/^pin: ?([0-9a-f]{64})$/m.exec(pinned)?.[1], mac, 'pin is the HMAC of the capsule minus its pin line');
+	assert.equal(readIntent({ file, key }).ok, true);
 	for (const [what, text] of [['drift', `${pinned}more: added later\n`], ['non-ASCII', `goal: ${String.fromCharCode(233)}\n`], ['over 1536 bytes', `goal: ${'x'.repeat(1600)}\n`]]) {
 		fs.writeFileSync(file, text);
-		const got = readIntent({ file });
+		const got = readIntent({ file, key });
 		assert.equal(got.ok, false, what);
 		assert.match(got.code, /^INTENT_/, what);
 	}
-	assert.equal(pinCapsule({ file, env: {}, isTTY: true }).ok, false, 'an oversize capsule is never pinned');
+	assert.equal(pinCapsule({ file, env: {}, isTTY: true, key }).ok, false, 'an oversize capsule is never pinned');
+});
+
+// why: guards rule:security-standards (S1 C1: an agent that edits the capsule and writes its sha256 as the pin forged the
+// owner's intent)
+test('S1 C1 judgment guard refuses a sha256 or wrong-key pin and finds the pin key in the project record', async () => {
+	const { readIntent, pinCapsule, readPinKey } = await load('readIntent', 'pinCapsule', 'readPinKey');
+	const dir = temp('judge-forge-');
+	const file = path.join(dir, 'OWNER-INTENT.md');
+	const body = 'goal: run the gate once\n';
+	const key = crypto.randomBytes(32);
+	fs.writeFileSync(file, `${body}pin: ${sha(body)}\n`);
+	assert.deepEqual([readIntent({ file, key }).ok, readIntent({ file, key }).code], [false, 'INTENT_DRIFT'], 'a sha256 pin is forged');
+	assert.equal(pinCapsule({ file, env: {}, isTTY: true, key: crypto.randomBytes(32) }).ok, true);
+	assert.equal(readIntent({ file, key }).ok, false, 'a pin under another key');
+	const home = temp('judge-home-');
+	const env = { KIT_CLAUDE_HOME: home };
+	assert.equal(readPinKey({ dir, env }), null, 'no key yet');
+	assert.equal(readIntent({ file, env }).code, 'INTENT_KEY_MISSING', 'no key never verifies');
+	assert.equal(pinCapsule({ file, env, isTTY: true }).ok, true, 'the owner pin makes the key');
+	const made = readPinKey({ dir, env });
+	assert.equal(made && made.length, 32, 'a 32-byte key in the record');
+	assert.equal(readIntent({ file, env }).ok, true, 'the record key verifies the owner pin');
 });
 
 // why: guards rule:security-standards (NG #126: a linked or folder latch or ledger is a fault, not an absence)
@@ -235,4 +261,107 @@ test('U2 R1: judgment guard rejects linked .git/commonDir, emits AGY deny on bad
 	for (const cmd of ['codex -m o3 exec "grade it"', 'claude \\\n -p "grade it"']) {
 		assert.match(run(cmd).stdout, /"permissionDecision"\s*:\s*"deny"/, `PAID must catch ${JSON.stringify(cmd)}`);
 	}
+});
+
+// why: catches a day cap, a failed head or a repeated fix round that the guard never sees because it read the wrong shape
+test('S1 H1 judgment guard trips on the day cap, a failed head and a repeated fixRound from the shared ledgers', async () => {
+	const { tripsFor, readQuotaLedger, readFixRounds, daySpendOf, DAY_CAP } = await load('tripsFor', 'readQuotaLedger', 'readFixRounds', 'daySpendOf', 'DAY_CAP');
+	const trips = (over) => tripsFor({ ...QUIET, ...over });
+	assert.ok(trips({ daySpend: DAY_CAP, planned: 1 }).includes('DAY_CAP'), 'over the cap');
+	assert.ok(!trips({ daySpend: DAY_CAP - 1, planned: 1 }).includes('DAY_CAP'), 'at the cap');
+	assert.ok(trips({ failedHeads: ['h1'] }).includes('FAILED_HEAD'), 'a failed head');
+	assert.ok(!trips({ failedHeads: ['h2'] }).includes('FAILED_HEAD'), 'another head');
+	const now = Date.now();
+	const commonDir = temp('judge-q-');
+	fs.writeFileSync(path.join(commonDir, LEDGER), JSON.stringify({ calls: [{ at: now - 1000, n: 700 }, { at: now - 2000, n: 600 }, { at: now - 2 * 86400000, n: 999 }], failedHeads: ['h1'] }));
+	const ledger = readQuotaLedger({ commonDir });
+	assert.deepEqual([ledger.ok, ledger.failedHeads, daySpendOf(ledger.calls, now)], [true, ['h1'], 1300], 'the { calls, failedHeads } shape');
+	fs.writeFileSync(path.join(commonDir, LEDGER), JSON.stringify({ calls: [{ at: 'soon', n: 1 }], failedHeads: [] }));
+	assert.equal(readQuotaLedger({ commonDir }).hookFault, true, 'a calls list in another shape is a fault');
+	const row = (kind, logicalId, at = new Date(now).toISOString()) => JSON.stringify({ at, runId: 'r', logicalId, kind, attempt: 1, limit: 2, source: 'loop' });
+	fs.writeFileSync(path.join(commonDir, 'kit-fix-rounds.jsonl'), `${[row('fixRound', 'item-a'), row('fixRound', 'item-a'), row('fixround', 'item-b'), row('fixround', 'item-b'), row('ciFix', 'item-c'), row('ciFix', 'item-c')].join('\n')}\n`);
+	const rounds = readFixRounds({ commonDir, nowMs: now });
+	assert.deepEqual(rounds.fixrounds, [{ failingId: 'item-a' }, { failingId: 'item-a' }], 'only kind fixRound rows, by logicalId');
+	assert.ok(trips({ fixrounds: rounds.fixrounds }).includes('SAME_FAILURE_FIXROUND'));
+	fs.writeFileSync(path.join(commonDir, 'kit-fix-rounds.jsonl'), '{not json\n');
+	assert.equal(readFixRounds({ commonDir }).hookFault, true, 'a bad fix-round row is a fault');
+});
+
+// A repo with one commit, a pinned capsule under its own key, and an optional shared ledger, for the hook to judge.
+const pinnedRepo = async ({ ledger, rounds } = {}) => {
+	const { pinCapsule } = await load('pinCapsule');
+	const root = repo();
+	const g = spawnSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'test: fixture'], { encoding: 'utf8' });
+	assert.equal(g.status, 0, g.stderr);
+	const head = spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+	const home = temp('judge-hook-home-');
+	fs.writeFileSync(path.join(root, 'OWNER-INTENT.md'), 'goal: grade once\n');
+	assert.equal(pinCapsule({ file: path.join(root, 'OWNER-INTENT.md'), env: { KIT_CLAUDE_HOME: home }, isTTY: true }).ok, true);
+	if (ledger) fs.writeFileSync(path.join(root, '.git', LEDGER), JSON.stringify(ledger(head)));
+	if (rounds) fs.writeFileSync(path.join(root, '.git', 'kit-fix-rounds.jsonl'), rounds);
+	return { root, head, env: { ...cleanEnv(), KIT_CLAUDE_HOME: home } };
+};
+
+// why: catches a shell-started paid run judged without the ledger facts, so a spent day or a failed head goes unasked
+test('S1 H1 judgment guard hook names the day cap, failed head and repeated fix round on a paid shell run', async () => {
+	await load();
+	const at = new Date().toISOString();
+	const fix = (id) => JSON.stringify({ at, runId: 'r', logicalId: id, kind: 'fixRound', attempt: 1, limit: 2, source: 'loop' });
+	const { root, env } = await pinnedRepo({ ledger: (head) => ({ calls: [{ at: Date.now() - 1000, n: 1300 }], failedHeads: [head] }), rounds: `${fix('item-a')}\n${fix('item-a')}\n` });
+	const r = spawnSync(process.execPath, [HOOK], { cwd: root, encoding: 'utf8', env, timeout: 30000, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'claude -p "grade it"' }, cwd: root }) });
+	const out = JSON.parse(r.stdout).hookSpecificOutput;
+	assert.equal(out.permissionDecision, 'ask', r.stdout);
+	for (const id of ['DAY_CAP', 'FAILED_HEAD', 'SAME_FAILURE_FIXROUND', 'SURFACE_UNKNOWN']) assert.match(out.permissionDecisionReason, new RegExp(id), id);
+});
+
+// why: catches a paid run the hook never reads: from Monitor or the terminal tool, spelled with quotes or escapes, or
+// started as gemini, claude-code or the cloud worker
+test('S1 C2 judgment guard hook reads every shell tool and spelling of a paid run', () => {
+	const root = repo();
+	fs.mkdirSync(path.join(root, '.git', LATCH));
+	const hook = (tool_name, command) => spawnSync(process.execPath, [HOOK], { cwd: root, encoding: 'utf8', env: cleanEnv(), timeout: 30000, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input: { command }, cwd: root }) });
+	const denied = (r) => /"permissionDecision"\s*:\s*"deny"/.test(r.stdout);
+	const faults = [];
+	for (const [tool, command] of [
+		['Monitor', 'claude -p "grade it"'],
+		['mcp__terminal__run_in_terminal', 'claude -p "grade it"'],
+		['Bash', 'c"laude" -p "grade it"'],
+		['Bash', "cl'au'de --print x"],
+		['Bash', 'cl\\aude -p x'],
+		['PowerShell', 'cl`aude -p x'],
+		['Bash', 'gemini -p "grade it"'],
+		['Bash', 'claude-code -p "grade it"'],
+		['Bash', 'node user/kit-tools/worker.mjs run --job j1'],
+	]) if (!denied(hook(tool, command))) faults.push(`${tool}: ${command}`);
+	for (const command of ['ls', 'echo gemini', 'node user/kit-tools/worker.mjs status']) if (denied(hook('Bash', command))) faults.push(`control held: ${command}`);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches the judgment guard hook missing from the guard's user hooks, so no shell paid run is ever judged, or one
+// that ignores its hold's log mode
+test('S1 C2 guard.cjs runs the judgment guard hook on a paid shell run and honors its hold mode', () => {
+	const { routes } = createRequire(import.meta.url)(path.resolve('project/.claude/guard.cjs'));
+	assert.ok(routes('Bash', { tool_input: { command: 'c"laude" -p x' } }).includes('judgment-guard.cjs'), 'a paid Bash run routes to the hook');
+	assert.ok(routes('Monitor', { tool_input: { command: 'codex exec x' } }).includes('judgment-guard.cjs'), 'a paid Monitor run routes to the hook');
+	assert.ok(!routes('Bash', { tool_input: { command: 'ls' } }).includes('judgment-guard.cjs'), 'ls does not start the hook');
+	const verdict = (mode) => {
+		const home = temp('judge-guard-home-');
+		fs.mkdirSync(path.join(home, 'kit-hooks'));
+		fs.mkdirSync(path.join(home, 'kit-tools'));
+		fs.copyFileSync(HOOK, path.join(home, 'kit-hooks', 'judgment-guard.cjs'));
+		fs.copyFileSync(path.resolve('user/kit-hooks/hold-mode.cjs'), path.join(home, 'kit-hooks', 'hold-mode.cjs'));
+		fs.writeFileSync(path.join(home, 'kit-hooks', 'holds.json'), JSON.stringify({ holds: [{ id: 'judgment-guard', hook: 'judgment-guard.cjs', mode, tier: 'high' }] }));
+		fs.copyFileSync(TOOL, path.join(home, 'kit-tools', 'judgment-guard.mjs'));
+		const files = Object.fromEntries(['judgment-guard.cjs', 'hold-mode.cjs', 'holds.json'].map((f) => [`kit-hooks/${f}`, sha(fs.readFileSync(path.join(home, 'kit-hooks', f)))]));
+		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files }));
+		const root = repo();
+		fs.mkdirSync(path.join(root, '.git', LATCH));
+		const r = spawnSync(process.execPath, [path.resolve('project/.claude/guard.cjs')], { cwd: root, encoding: 'utf8', env: { ...cleanEnv(), KIT_CLAUDE_HOME: home }, timeout: 30000, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'claude -p "grade it"' }, cwd: root, session_id: 'judge-s1' }) });
+		return (r.stdout ? JSON.parse(r.stdout) : {}).hookSpecificOutput || {};
+	};
+	const enforce = verdict('enforce');
+	assert.match(String(enforce.permissionDecisionReason), /judgment guard latch/, JSON.stringify(enforce));
+	const log = verdict('log');
+	assert.doesNotMatch(String(log.permissionDecisionReason), /judgment guard latch/, JSON.stringify(log));
+	assert.match(String(log.additionalContext), /judgment-guard is in log mode/, JSON.stringify(log));
 });

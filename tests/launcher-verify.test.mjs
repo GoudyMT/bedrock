@@ -1399,8 +1399,9 @@ test('M7 launcher denies agent shell commands that start kit-approve enroll or a
 	assert.equal(isDeny(L.blocksApproveCeremony({ tool_name: 'Bash', tool_input: { command: 'git status' } })), false);
 });
 
-// why: catches a changed user hook locking the owner out of a folder they marked as not using the kit
-test('EVT-0289 SPOF-03 kit-start.cjs does not block SessionStart in a .kit/no-kit repo when a user hook differs', () => {
+// why: guards rule:security-standards (S1 M-S1: a .kit/no-kit marker never waives a tampered user hook, and a marker
+// above the git root, or in a folder with no git root, never counts)
+test('S1 M-S1 kit-start.cjs blocks SessionStart on a tampered hook even in a no-kit repo and stops the no-kit walk at the git root', () => {
 	const home = kitTemp.makeTemp('ks-289-home-');
 	fs.mkdirSync(path.join(home, 'kit-tools'));
 	fs.copyFileSync(path.resolve('user/kit-tools/kit-start.cjs'), path.join(home, 'kit-tools', 'kit-start.cjs'));
@@ -1409,16 +1410,28 @@ test('EVT-0289 SPOF-03 kit-start.cjs does not block SessionStart in a .kit/no-ki
 		'kit-tools/kit-start.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'kit-start.cjs'))),
 		'kit-tools/stub-launch.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'))),
 	};
-	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { ...files, 'kit-hooks/gone.cjs': '0'.repeat(64) } }));
+	const record = (extra) => fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { ...files, ...extra } }));
 	const run = (proj, input) => spawnSync(process.execPath, [path.join(home, 'kit-tools', 'kit-start.cjs'), path.join(home, 'kit-tools', 'stub-launch.cjs')], { cwd: proj, input: JSON.stringify({ cwd: proj, ...input }), encoding: 'utf8' });
+	const blocked = (proj) => /"decision":"block"/.test(run(proj, { hook_event_name: 'SessionStart' }).stdout);
 	const marked = kitTemp.makeTemp('ks-nokit-');
+	fs.mkdirSync(path.join(marked, '.git'));
 	fs.mkdirSync(path.join(marked, '.kit'));
 	fs.writeFileSync(path.join(marked, '.kit', 'no-kit'), '');
-	const plain = kitTemp.makeTemp('ks-kit-');
-	assert.match(run(plain, { hook_event_name: 'SessionStart' }).stdout, /"decision":"block"/, 'control: an unmarked folder is blocked');
-	const r = run(marked, { hook_event_name: 'SessionStart' });
-	assert.equal(r.status, 0, r.stderr);
-	assert.doesNotMatch(r.stdout, /"decision":"block"/, 'a no-kit folder is not locked');
+	record({ 'kit-hooks/gone.cjs': '0'.repeat(64) });
+	assert.equal(blocked(marked), true, 'a no-kit marker waived a tampered user hook');
+	// A record with no kit-hooks entry is not a tamper: the opt-out still covers it, inside the repo only.
+	record({});
+	assert.equal(blocked(kitTemp.makeTemp('ks-kit-')), true, 'control: an unmarked folder is blocked');
+	assert.equal(blocked(marked), false, 'a no-kit repo is not locked for a missing record');
+	const above = kitTemp.makeTemp('ks-above-');
+	fs.mkdirSync(path.join(above, '.kit'));
+	fs.writeFileSync(path.join(above, '.kit', 'no-kit'), '');
+	const inner = path.join(above, 'repo');
+	fs.mkdirSync(path.join(inner, '.git'), { recursive: true });
+	assert.equal(blocked(inner), true, 'a no-kit marker above the git root counted');
+	const loose = path.join(above, 'no-git-here');
+	fs.mkdirSync(loose);
+	assert.equal(blocked(loose), true, 'a no-kit marker in a parent of a folder with no git root counted');
 });
 
 // why: catches git from Scoop, Winget, Nix or Linuxbrew being invisible to the guard, without taking any folder on trust
