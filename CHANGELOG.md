@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.1.0 - 2026-12-13
+
+Adds multi-provider Recall Gate v2, 4-family RULER and degraded seats, effort-default medium, OS-neutral plugin and doc-freshness guards, and PR Body v4 / README v2.
+
+### Added
+- Adds Multi-Provider Recall Gate v2 (`gate-anchors.json`, quota ledger, rollback latch), 4-family RULER (`spof22-core.cjs`), SPOF-05 signed outage receipts, and Effort Default = Medium with `runId` CI dedup.
+- Adds `spof20-core.cjs` git `insteadOf`/`pushurl` and K214 browser guards, EVT-0289 verified runtime bundles, OS-neutral `kit-plugin` (#128), C5 `doc-freshness.mjs`, and Hub Judgment Guard with HMAC intent pins.
+
+### Changed
+- Adds `diff-shadow.mjs`, `diff-residue.mjs`, `mutation-check.mjs`, Security Hybrid auto-proof, PR Body v4 and Release Notes v2 readers (`EVT-0335`, `BASE_COMPAT`), and Bedrock `README.md` v2 (`EVT-0332`) SVGs.
+
 ## 2.0.0 - 2026-12-10
 
 Cuts over to Bedrock v2.0.0 with passkey approval, worker caps, and Dashboard v0.1.
