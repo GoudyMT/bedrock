@@ -25,6 +25,7 @@
     { "id": "grounding", "hook": "grounding.cjs", "mode": "enforce", "tier": "process" },
     { "id": "kit-gate", "hook": "kit-gate.cjs", "mode": "enforce", "tier": "high" },
     { "id": "record-counts", "hook": "record-counts.cjs", "mode": "enforce", "tier": "high" },
-    { "id": "edit-on-main", "hook": "edit-on-main.cjs", "mode": "enforce", "tier": "high" }
+    { "id": "edit-on-main", "hook": "edit-on-main.cjs", "mode": "enforce", "tier": "high" },
+    { "id": "judgment-guard", "hook": "judgment-guard.cjs", "mode": "enforce", "tier": "high" }
   ]
 }
