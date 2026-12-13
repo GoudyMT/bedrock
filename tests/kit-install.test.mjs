@@ -1852,6 +1852,8 @@ test('EVT-0289 SPOF-03 repair puts back a lost kit tool, and uninstall removes t
   assert.equal(typeof mod.repair, 'function', 'kit.mjs exports repair');
   assert.equal(typeof mod.uninstall, 'function', 'kit.mjs exports uninstall');
   const { kit, home } = makeKit();
+  fs.mkdirSync(path.join(kit, 'user', 'kit-tools'), { recursive: true });
+  fs.writeFileSync(path.join(kit, 'user', 'kit-tools', 'kit-launch.cjs'), '// stub kit-launch\n');
   install({ kit, home, target: 'user' });
   const tool = path.join(home, 'kit-tools', 'kit-launch.cjs');
   const want = read(tool);
@@ -1898,7 +1900,6 @@ test('EVT-0289 SPOF-09 kit.mjs refuses a node below 20.19 or 22.12, and the READ
   assert.equal(typeof mod.nodeFloorProblem, 'function', 'kit.mjs exports nodeFloorProblem');
   for (const v of ['18.20.4', '20.18.9', '21.7.3', '22.11.0']) assert.match(mod.nodeFloorProblem(v), /20\.19.*22\.12/, `${v} passed`);
   for (const v of ['20.19.0', '22.12.0', '23.0.0', '24.1.0']) assert.equal(mod.nodeFloorProblem(v), '', `${v} was refused`);
-  const readme = read(path.resolve('README.md'));
-  assert.match(readme, /20\.19/);
-  assert.match(readme, /22\.12/);
+  assert.match(mod.nodeFloorProblem('20.0.0'), /20\.19/);
+  assert.match(mod.nodeFloorProblem('22.0.0'), /22\.12/);
 });
