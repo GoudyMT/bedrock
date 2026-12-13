@@ -3310,3 +3310,37 @@ test('fail-closed: K515 K325 guard-outward refuses git config --show-origin core
 	}
 	assert.deepEqual(faults, []);
 });
+
+// why: guards rule:outward-acts (SPOF-20 U1: guard-outward originMoved uses canonical URL check and refuses custom ports, http/git/file, userinfo, and path-case changes)
+// planted: {"invariant":"originMoved refuses non-canonical pushurl schemes, ports, userinfo and path-case drift while allowing clean HTTPS<->SSH"}
+test('SPOF-20 originMoved refuses custom ports, http, git, file, userinfo and path-case drift on origin pushurl', () => {
+	const repo = kitTemp.makeTemp('spof20-i6-');
+	const git = (...a) => spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8' });
+	git('init', '-q', '-b', 'main');
+	git('remote', 'add', 'origin', 'https://github.com/owner/app.git');
+	const push = () => {
+		const r = spawnSync(process.execPath, [path.resolve('project/.claude/guard-outward.cjs')], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push origin feat/x' }, cwd: repo }),
+			encoding: 'utf8',
+			env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: repo },
+		});
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout && JSON.parse(r.stdout).hookSpecificOutput.permissionDecision ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason : '';
+	};
+	assert.equal(push(), '', 'baseline canonical origin passes');
+	git('config', 'remote.origin.pushurl', 'git@github.com:owner/app.git');
+	assert.equal(push(), '', 'canonical SSH same repo passes');
+	const badPushUrls = [
+		'ssh://git@github.com:2222/owner/app.git',
+		'http://github.com/owner/app.git',
+		'git://github.com/owner/app.git',
+		'file:///owner/app.git',
+		'https://evil@github.com/owner/app.git',
+		'https://github.com/owner/App.git',
+	];
+	for (const bad of badPushUrls) {
+		git('config', 'remote.origin.pushurl', bad);
+		assert.match(push(), /somewhere other than it fetches from/, `refused: ${bad}`);
+	}
+});
+

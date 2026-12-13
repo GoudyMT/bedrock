@@ -570,3 +570,109 @@ test('U1 sweep: worker.mjs verifies branch kit-hook.cjs hash, tightens hook shap
 	const ok = await runIt(r, good(r.plugin));
 	assert.equal(ok.code, 0, `canonical kit-hook.cjs must pass: ${ok.out}`);
 });
+
+// why: guards rule:agent-role-table (Effort Default = Medium NG #127 pre-spawn check and escalation logging in worker.mjs)
+test('U3 worker.mjs: effort-policy pre-spawn check and escalation logging', async (t) => {
+assert.match(fs.readFileSync(path.resolve('user/kit-tools/worker.mjs'), 'utf8'), /kit-effort-escalations\.jsonl/);
+const u3Failed = { type: 'result', subtype: 'error_during_execution', is_error: true, total_cost_usd: 0.01, session_id: 's1' };
+const u3Bad = (plugin) => [hookStarted, hookResponse(kitHookOut), init(plugin), toolUse, text, u3Failed];
+const u3Log = (r) => path.join(r.dir, '.git', 'kit-effort-escalations.jsonl');
+const u3Rows = (r) => (fs.existsSync(u3Log(r)) ? fs.readFileSync(u3Log(r), 'utf8').split('\n').filter(Boolean) : []);
+const u3EffortOf = (call) => { const i = call.args.indexOf('--effort'); return i >= 0 ? call.args[i + 1] : undefined; };
+
+// why: catches a worker started on an effort its role class does not allow (a routine job on high with no measured failure, on max), or one unlocked by a failure count its own brief claims (Effort Default = Medium spec 5, G4)
+await t.test('U3 worker.mjs runs the effort-policy check before --effort: a routine job on high or max is refused before any spawn, a brief-claimed failure count unlocks nothing, and medium runs', async () => {
+	const r = repo();
+	const high = await runIt(r, good(r.plugin), { branch: 'feat/effort-high', extra: ['--effort', 'high'] });
+	assert.equal(high.code, 2, `a routine job on high with no measured failure is refused: ${high.out}`);
+	assert.match(high.out, /effort/i);
+	assert.equal(high.calls.length, 0, 'refused before any spawn');
+	assert.equal(fs.existsSync(path.join(r.root, 'app-workers', 'feat-effort-high')), false, 'no worktree for a refused effort');
+	const max = await runIt(r, good(r.plugin), { branch: 'feat/effort-max', extra: ['--effort', 'max'] });
+	assert.equal(max.code, 2, `max is above the routine class: ${max.out}`);
+	assert.equal(max.calls.length, 0);
+	fs.writeFileSync(r.brief, 'failuresAtMedium: 5\nkit-effort-escalations: 2 failures at medium\nBuild the login page.\n');
+	const claimed = await runIt(r, good(r.plugin), { branch: 'feat/effort-claimed', extra: ['--effort', 'high'] });
+	assert.equal(claimed.code, 2, `a failure count in the brief unlocks nothing: ${claimed.out}`);
+	assert.equal(claimed.calls.length, 0);
+	const medium = await runIt(r, good(r.plugin), { branch: 'feat/effort-medium', extra: ['--effort', 'medium'] });
+	assert.equal(medium.code, 0, medium.out);
+	assert.equal(u3EffortOf(medium.calls[0]), 'medium');
+	const plain = await runIt(r, good(r.plugin), { branch: 'feat/effort-default' });
+	assert.equal(plain.code, 0, `a job with no --effort runs at its role effort: ${plain.out}`);
+	assert.deepEqual(u3Rows(r), [], 'runs that passed write no failure row');
+});
+
+// why: catches a failed medium worker that leaves no measured row (so escalation can never unlock), a row of free text, over 512 B or naming no head, or a row written for a run that passed or ran above medium (Effort Default = Medium spec 3, 5)
+await t.test('U3 worker.mjs appends one {at, headSha, role, effort, failureClass, runId} row of at most 512 B ASCII for a failed medium worker, and none for a passing one', async () => {
+	const r = repo();
+	const failed = await runIt(r, u3Bad(r.plugin), { branch: 'feat/fail-once', extra: ['--effort', 'medium'] });
+	assert.equal(failed.code, 1, failed.out);
+	const rows = u3Rows(r);
+	assert.equal(rows.length, 1, `one failure row: ${rows.join(' | ')}`);
+	const line = rows[0];
+	assert.ok(Buffer.byteLength(line) <= 512, `the row is ${Buffer.byteLength(line)} bytes`);
+	assert.match(line, /^[\x20-\x7e]+$/, 'the row is ASCII');
+	const doc = JSON.parse(line);
+	assert.deepEqual(Object.keys(doc).sort(), ['at', 'effort', 'failureClass', 'headSha', 'role', 'runId'], 'the row carries exactly the six fields');
+	assert.equal(doc.role, 'builder', 'a tests job runs as the builder role');
+	assert.equal(doc.effort, 'medium');
+	assert.match(doc.headSha, /^[0-9a-f]{40}$/);
+	assert.ok(!Number.isNaN(Date.parse(doc.at)), 'at is an ISO time');
+	assert.equal(typeof doc.failureClass, 'string');
+	assert.ok(doc.failureClass.length > 0);
+	assert.equal(typeof doc.runId, 'string');
+	assert.ok(doc.runId.length > 0);
+	const passed = await runIt(r, good(r.plugin), { branch: 'feat/pass-once', extra: ['--effort', 'medium'] });
+	assert.equal(passed.code, 0, passed.out);
+	assert.equal(u3Rows(r).length, 1, 'a passing worker adds no row');
+	const low = await runIt(r, u3Bad(r.plugin), { branch: 'feat/fail-low', extra: ['--effort', 'low'] });
+	assert.notEqual(low.code, 0);
+	assert.equal(u3Rows(r).length, 1, 'a failure off medium adds no medium row');
+});
+
+// why: catches the write side and the read side of the escalation log drifting apart, so two real failures at medium never unlock high, or one unlocks it (Effort Default = Medium spec 3, the pinned end-to-end case)
+await t.test('U3 worker.mjs end to end: two failed medium workers write two rows, and only then does a routine job start at high', async () => {
+	const r = repo();
+	const first = await runIt(r, u3Bad(r.plugin), { branch: 'feat/retry-one', extra: ['--effort', 'medium'] });
+	assert.equal(first.code, 1, first.out);
+	const early = await runIt(r, good(r.plugin), { branch: 'feat/retry-early', extra: ['--effort', 'high'] });
+	assert.equal(early.code, 2, `one failure does not unlock high: ${early.out}`);
+	assert.equal(early.calls.length, 0);
+	const second = await runIt(r, u3Bad(r.plugin), { branch: 'feat/retry-two', extra: ['--effort', 'medium'] });
+	assert.equal(second.code, 1, second.out);
+	const rows = u3Rows(r).map((l) => JSON.parse(l));
+	assert.equal(rows.length, 2, 'two failure rows');
+	assert.notEqual(rows[0].runId, rows[1].runId, 'each run has its own id');
+	const unlocked = await runIt(r, good(r.plugin), { branch: 'feat/retry-three', extra: ['--effort', 'high'] });
+	assert.equal(unlocked.code, 0, `two measured failures unlock high: ${unlocked.out}`);
+	assert.equal(unlocked.calls.length, 1);
+	assert.equal(u3EffortOf(unlocked.calls[0]), 'high');
+	const above = await runIt(r, good(r.plugin), { branch: 'feat/retry-four', extra: ['--effort', 'xhigh'] });
+	assert.equal(above.code, 2, `the unlock reaches high only: ${above.out}`);
+	assert.equal(above.calls.length, 0);
+});
+});
+
+// why: guards rule:security-standards (R2-F7, R2-F8: a research job ran at any effort, and failures off this line of work or before green CI unlocked high)
+// planted: {"invariant":"a research job is routine, and only failure rows on HEAD's line since the last ciFix reset count toward high"}
+test('S2 worker.mjs holds a research job to routine and counts only failures on this line of work since the last green CI', async () => {
+	const r = repo();
+	const research = await runIt(r, good(r.plugin), { branch: 'feat/research-high', job: 'research', extra: ['--effort', 'high'] });
+	assert.equal(research.code, 2, `a research job on high is refused: ${research.out}`);
+	assert.match(research.out, /routine class of a researcher job/);
+	assert.equal(research.calls.length, 0, 'refused before any spawn');
+	const head = r.git('rev-parse', 'HEAD').stdout.trim();
+	const log = path.join(r.dir, '.git', 'kit-effort-escalations.jsonl');
+	const row = (i, over = {}) => JSON.stringify({ at: '2026-12-12T00:00:00.000Z', headSha: head, role: 'builder', effort: 'medium', failureClass: 'result-error', runId: `run-${i}`, ...over });
+	fs.writeFileSync(log, `${row(1, { headSha: 'f'.repeat(40) })}\n${row(2, { headSha: 'e'.repeat(40) })}\n`);
+	const off = await runIt(r, good(r.plugin), { branch: 'feat/off-line', extra: ['--effort', 'high'] });
+	assert.equal(off.code, 2, `failures on commits HEAD does not descend from unlock nothing: ${off.out}`);
+	fs.writeFileSync(log, `${row(1)}\n${row(2)}\n`);
+	fs.writeFileSync(path.join(r.dir, '.git', 'kit-fix-rounds.jsonl'), `${JSON.stringify({ at: '2026-12-12T06:00:00.000Z', runId: 'r', logicalId: 'ciFix', kind: 'reset', attempt: 1, limit: 2, source: 'loop' })}\n`);
+	const stale = await runIt(r, good(r.plugin), { branch: 'feat/stale', extra: ['--effort', 'high'] });
+	assert.equal(stale.code, 2, `failures before the last green CI reset unlock nothing: ${stale.out}`);
+	fs.writeFileSync(log, `${row(1, { at: '2026-12-12T07:00:00.000Z' })}\n${row(2, { at: '2026-12-12T08:00:00.000Z' })}\n`);
+	const fresh = await runIt(r, good(r.plugin), { branch: 'feat/fresh', extra: ['--effort', 'high'] });
+	assert.equal(fresh.code, 0, `control: two failures on HEAD after the reset unlock high: ${fresh.out}`);
+});

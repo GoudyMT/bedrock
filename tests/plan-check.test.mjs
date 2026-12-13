@@ -1964,3 +1964,138 @@ test('U2 exact-copy twins canary-phrase and visuals plus comment-only scripts st
 	}
 	assert.deepEqual(faults, []);
 });
+
+// why: guards rule:dual-horizon (Weekly #1 O-0 rewrite-or-port differential shadow and SPOF-05 signed outage receipt in plan-check.mjs)
+test('U4 plan-check.mjs owes a Differential Shadow section on rewrite-or-port, and takes --degraded-deliberation on a 3+ family repo only with a verified outage receipt', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('user/kit-tools/plan-check.mjs'), 'utf8'), /Differential Shadow/);
+	const { pathToFileURL } = await import('node:url');
+	const { createHash } = await import('node:crypto');
+	const par = (id, file, over = {}) => unit(id, { Files: `\`${file}\``, Runs: 'parallel', ...over });
+	const DUAL = '\n## Dual-Horizon\n\n- Impact now: one more module.\n- Impact later: a place to grow.\n';
+	const SHADOW = '\n## Differential Shadow\n\n- Corpus: 240 recorded inputs, old vs new through scripts/diff-shadow.mjs, parity before merge.\n';
+
+	// why: catches a planned -core split or port that locks with no differential shadow section, so its parity is never proven
+	await t.test('a planned -core file meets rewrite-or-port and needs a Differential Shadow section beside Dual-Horizon', async () => {
+		const m = await import(pathToFileURL(CHECK).href);
+		const split = par('U1', 'user/kit-tools/plan-core.mjs', { Files: '`user/kit-tools/plan-core.mjs` (new)' });
+		const plain = planText([split]);
+		assert.ok(m.evaluateHorizon(plain).triggers.includes('rewrite-or-port'), 'a new -core file meets rewrite-or-port');
+		const dualOnly = run(`${plain}${DUAL}`);
+		assert.equal(dualOnly.status, 1, `a -core split with no Differential Shadow section passed: ${out(dualOnly)}`);
+		assert.match(out(dualOnly), /Differential Shadow/);
+		const both = run(`${plain}${DUAL}${SHADOW}`);
+		assert.equal(both.status, 0, out(both));
+		const emptyShadow = run(`${plain}${DUAL}\n## Differential Shadow\n\n## Collision notes\n`);
+		assert.equal(emptyShadow.status, 1, `an empty Differential Shadow section passed: ${out(emptyShadow)}`);
+		// control: a new plain module owes Dual-Horizon only
+		const fresh = par('U1', 'user/kit-tools/new-thing.mjs', { Files: '`user/kit-tools/new-thing.mjs` (new)' });
+		const plainNew = run(`${planText([fresh])}${DUAL}`);
+		assert.equal(plainNew.status, 0, `a plain new module asked for a shadow: ${out(plainNew)}`);
+	});
+
+	// A 2-unit batch plan in a repo whose committed kit.config.json measures all four families, a degraded plan lock for it,
+	// and a red-run key in a throwaway Claude folder: what --lock-rows --degraded-deliberation reads.
+	const contracts = await import(pathToFileURL(fileURLToPath(new URL('../user/kit-tools/contracts.mjs', import.meta.url))).href);
+	const rig = () => {
+		const dir = kitTemp.makeTemp('plan-check-u4-');
+		const g = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' });
+		g('init', '-q', '-b', 'main');
+		fs.writeFileSync(path.join(dir, 'kit.config.json'), JSON.stringify({ models: { measured: ['claude-opus-5-5', 'gemini-4-carbon', 'gpt-5.4', 'grok-4.7'] } }));
+		g('add', '-A');
+		g('commit', '-q', '-m', 'config');
+		const sha = g('rev-parse', 'HEAD').stdout.trim();
+		const batch = `${planText([par('U1', 'src/a.mjs'), par('U2', 'src/b.mjs')])}\n- **Rows: R1**\n`;
+		fs.writeFileSync(path.join(dir, 'plan.md'), batch);
+		const planSha256 = createHash('sha256').update(batch).digest('hex');
+		const lock = {
+			baseSha: sha, planSha256,
+			seats: [{ tier: 4, model: 'gemini-4-carbon' }, { tier: 3, model: 'grok-4.7', effort: 'xhigh' }],
+			deliberator: { tier: 3, model: 'grok-4.7', effort: 'xhigh' },
+			peerCrossCheck: [{ from: 'A', to: 'B', verdict: 'agree' }, { from: 'B', to: 'A', verdict: 'agree' }],
+			openEscalations: 0, degradedDeliberation: true,
+			singleFamilyNotice: 'Degraded deliberation: two senior families are down.',
+			lockedAt: '2026-12-03T00:00:00.000Z',
+		};
+		assert.equal(contracts.validatePlanLockReceipt(lock, { livePool: { tier4ModelsByFamily: { google: ['gemini-4-carbon'] }, tier3ModelsByFamily: { xai: ['grok-4.7'] } } }).ok, true, 'the degraded fixture plan lock is valid');
+		const common = path.join(dir, '.git');
+		fs.writeFileSync(path.join(common, 'kit-plan-lock.json'), JSON.stringify(lock));
+		const home = kitTemp.makeTemp('plan-check-u4-home-');
+		const key = Buffer.alloc(32, 7);
+		const keyDir = path.join(home, 'kit-guard', contracts.recordNameOf(dir));
+		fs.mkdirSync(keyDir, { recursive: true });
+		fs.writeFileSync(path.join(keyDir, 'red-run.key'), key);
+		const now = Date.now();
+		const body = (over = {}) => ({
+			schema: 'kit-outage-receipt/v1', repoRoot: fs.realpathSync.native(dir), planSha256, downFamilies: ['anthropic', 'openai'],
+			probeEvidence: [{ family: 'anthropic', status: 'down', at: new Date(now - 120000).toISOString() }, { family: 'openai', status: 'down', at: new Date(now - 120000).toISOString() }],
+			ownerAck: { method: 'local-tty', at: new Date(now - 90000).toISOString() },
+			issuedAt: new Date(now - 60000).toISOString(), expiresAt: new Date(now + 3600000).toISOString(), nonce: 'u4-plan-check', ...over,
+		});
+		const receipt = (signWith = key, over = {}) => fs.writeFileSync(path.join(common, 'kit-outage-receipt.json'), JSON.stringify(contracts.signOutageReceipt(body(over), signWith)));
+		const livePool = (t3 = { xai: ['grok-4.7'] }) => fs.writeFileSync(path.join(common, 'kit-live-pool.json'), JSON.stringify({ tier4ModelsByFamily: { google: ['gemini-4-carbon'] }, tier3ModelsByFamily: t3 }));
+		const latch = (doc) => fs.writeFileSync(path.join(common, 'spof05-degraded-seats-rollback.json'), JSON.stringify(doc));
+		const rowsLock = path.join(dir, 'plan.md.locks.json');
+		const lockRows = () => {
+			fs.rmSync(rowsLock, { force: true });
+			fs.rmSync(path.join(dir, 'plan.md.rows.txt'), { force: true });
+			return spawnSync(process.execPath, [CHECK, path.join(dir, 'plan.md'), '--lock-rows', '--degraded-deliberation'], { cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home } });
+		};
+		return { dir, common, receipt, livePool, latch, lockRows, rowsLock };
+	};
+
+	// why: catches the 100% deadlock: a real two-family outage on a four-family repo refused even with a verified owner-acked receipt
+	await t.test('a verified outage receipt with 2 live senior families lets --degraded-deliberation lock the rows', () => {
+		const r = rig();
+		r.receipt();
+		r.livePool();
+		const ok = r.lockRows();
+		assert.equal(ok.status, 0, `a verified receipt with 2 live senior families was refused: ${out(ok)}`);
+		assert.ok(fs.existsSync(r.rowsLock), 'the rows lock is written');
+	});
+
+	// why: catches a degraded lock taken on no receipt, a forged or wrong-key receipt, a receipt the live probe contradicts, or with the rollback latch on
+	await t.test('no receipt, a wrong-key receipt, a contradicted receipt, an active latch or a latch that is a folder all refuse', () => {
+		const refused = (label, r) => {
+			const res = r.lockRows();
+			assert.equal(res.status, 1, `${label} passed: ${out(res)}`);
+			assert.equal(fs.existsSync(r.rowsLock), false, `${label} wrote the rows lock`);
+		};
+		const none = rig();
+		none.livePool();
+		refused('no receipt', none);
+		const forged = rig();
+		forged.receipt(Buffer.alloc(32, 9));
+		forged.livePool();
+		refused('a receipt signed with another key', forged);
+		const contradicted = rig();
+		contradicted.receipt();
+		contradicted.livePool({ xai: ['grok-4.7'], openai: ['gpt-5.4'] });
+		refused('a receipt whose down family the live pool still lists', contradicted);
+		const latched = rig();
+		latched.receipt();
+		latched.livePool();
+		latched.latch({ active: true });
+		refused('an active spof05 rollback latch', latched);
+		const folder = rig();
+		folder.receipt();
+		folder.livePool();
+		fs.mkdirSync(path.join(folder.common, 'spof05-degraded-seats-rollback.json'));
+		refused('a rollback latch that is a folder', folder);
+		// control: a latch written off ({ active: false }) leaves the verified receipt standing
+		const off = rig();
+		off.receipt();
+		off.livePool();
+		off.latch({ active: false });
+		assert.equal(off.lockRows().status, 0, 'an inactive latch keeps the receipt path open');
+	});
+
+	// why: catches the F3.2 bypass coming back: a deleted working-tree kit.config.json read as no models while HEAD measures four families
+	await t.test('a deleted working-tree kit.config.json is still read from HEAD, so no receipt still refuses', () => {
+		const r = rig();
+		r.livePool();
+		fs.rmSync(path.join(r.dir, 'kit.config.json'));
+		const res = r.lockRows();
+		assert.equal(res.status, 1, `the HEAD fallback was lost: ${out(res)}`);
+		assert.equal(fs.existsSync(r.rowsLock), false);
+	});
+}); // U4

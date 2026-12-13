@@ -17,9 +17,11 @@
 //                   "per": "session" (default) | "request" | ...;
 //                   "tokens": { "before", "after", "source", "measuredAt": [<base>, <head>] } }] }
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import safeSpawn from './safe-spawn.cjs';
 
 export const IMPACTS = ['cost', 'time', 'room'];
@@ -309,7 +311,8 @@ export function claimedMoves(text) {
 // outcome sentence's numbers in the rows; every change and derived row recomputed; the chart bounded; every row given
 // its why; an image only as this repo's pinned chart; no link, no private data, the prose capped.
 // opts: { require: a section must be there; repo: "owner/name" the image must come from; record: the build record,
-// whose visuals.itemIds each name one of its items[].id, and each Screenshot's alt text starts with one of those ids }
+// whose visuals.itemIds each name one of its items[].id, and each Screenshot's alt text starts with one of those ids;
+// pictures: the v4 / v2 section of pinned pictures (pictureFaults); look: each picture has a "What to look at:" line }
 export function checkSection(text, level = '###', opts = {}) {
 	const all = locateAll(String(text).replace(/\r\n/g, '\n'));
 	const ids = opts.record?.visuals?.itemIds;
@@ -320,6 +323,7 @@ export function checkSection(text, level = '###', opts = {}) {
 	const found = all[0];
 	if (found.level && found.level !== level) faults.push(`Visuals: the heading is ${found.level} Visuals where ${level} Visuals belongs`);
 	const lines = found.body.split('\n');
+	if (opts.pictures) return [...faults, ...pictureFaults(found, lines, opts)];
 	const firstAt = lines.findIndex((l) => l.trim());
 	const first = lines[firstAt];
 	const lead = [];
@@ -437,6 +441,49 @@ export function checkSection(text, level = '###', opts = {}) {
 	return faults;
 }
 
+// PR Body v4 and Release Notes v2 (EVT-0335): the section is pinned pictures and plain lines, with no metrics table and
+// no chart block of its own (checkSection with opts.pictures). The same leak, HTML image, link, repo and record checks
+// hold as for the older section; with opts.look each picture has its own "What to look at:" line.
+function pictureFaults(found, lines, opts) {
+	const faults = [];
+	if (found.fold) faults.push('Visuals: a picture section is open, never folded');
+	if (found.body.includes('<why>')) faults.push('Visuals: a <why> line is still open');
+	if (PRIVATE.test(found.body)) faults.push('Visuals: holds a home folder, an email or a token');
+	if (lines.some((l) => /^\s*\|/.test(l))) faults.push('Visuals: a picture section holds no table');
+	if (lines.some((l) => /^\s*(```|~~~)/.test(l))) faults.push('Visuals: a picture section holds no code block');
+	const named = Array.isArray(opts.record?.visuals?.itemIds) ? opts.record.visuals.itemIds : null;
+	const shots = { Before: 0, After: 0 };
+	let pictures = 0;
+	for (const l of lines) {
+		if (/<img\b/i.test(l)) faults.push('Visuals: an HTML image; a picture is a markdown image of this repo\'s pinned file');
+		if (!/!\[|\]\(|\]\[|https?:\/\//i.test(l)) continue;
+		const t = l.trim();
+		const chart = CHART_LINE.exec(t);
+		const screen = SCREEN_LINE.exec(t);
+		const shot = SHOT_LINE.exec(t);
+		if (!chart && !screen && !shot) { faults.push('Visuals: a link or image other than a picture pinned to a full commit under docs/visuals/, alone on its line'); continue; }
+		pictures++;
+		const from = chart ? `${chart[3]}/${chart[4]}` : screen ? `${screen[2]}/${screen[3]}` : `${shot[2]}/${shot[3]}`;
+		if (opts.repo && from.toLowerCase() !== opts.repo.toLowerCase()) faults.push(`Visuals: a picture comes from ${from}, not this repo (${opts.repo})`);
+		if (shot) shots[shot[1]]++;
+		if (screen && named) {
+			const first = /^([\w.-]+): \S/.exec(screen[1]);
+			if (!first || !named.includes(first[1])) faults.push(`Visuals: a screenshot's alt text starts with the id of an item the record's visuals.itemIds names (${named.join(', ') || 'none named'}), then ": "`);
+		}
+	}
+	if (pictures && opts.repo === null) faults.push('Visuals: origin is not a GitHub repo; no image may be linked');
+	if (!pictures) faults.push('Visuals: no picture');
+	if (pictures > MAX_SCREENS) faults.push(`Visuals: ${pictures} pictures, over ${MAX_SCREENS}`);
+	if (shots.Before !== shots.After || shots.Before > 1) faults.push('Visuals: screenshots come as one Before and one After');
+	if (opts.look) {
+		const looks = lines.filter((l) => /^What to look at: \S/.test(l.trim())).length;
+		if (looks < pictures) faults.push(`Visuals: ${pictures} picture(s) but ${looks} "What to look at:" line(s); each picture has its own`);
+	}
+	const words = lines.filter((l) => !CHART_LINE.test(l.trim()) && !SHOT_LINE.test(l.trim()) && !SCREEN_LINE.test(l.trim())).join(' ').split(/\s+/).filter(Boolean).length;
+	if (words > MAX_PROSE_WORDS) faults.push(`Visuals: ${words} words of prose, over ${MAX_PROSE_WORDS}`);
+	return faults;
+}
+
 // The repo the chart image must come from: origin's owner and name, on GitHub.
 export function repoOf(url) {
 	const m = /github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(String(url || '').trim());
@@ -475,13 +522,28 @@ function svg(title, rows) {
 	});
 	return { text: s + '</svg>', height: H };
 }
-function browser() {
-	const pick = process.env.VISUALS_BROWSER;
-	if (pick === 'none') return null;
-	const known = [pick, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
-		'C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
-		'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
-	return known.find((p) => p && fs.existsSync(p)) || null;
+// SPOF-20: the one browser lookup (spof20-core.cjs, findBrowser). It is loaded only from where the kit puts it, never
+// from the project this runs in: above the audits folder, in the kit source, then in the Claude folder.
+function lookupCore() {
+	const here = path.dirname(fileURLToPath(import.meta.url));
+	const up = path.dirname(here);
+	const places = [];
+	if (path.basename(here) === 'audits' && path.basename(up) === 'kit-tools') places.push(path.join(up, 'spof20-core.cjs'));
+	if (path.basename(up) === 'project' && fs.existsSync(path.join(up, '..', 'scripts', 'kit.mjs'))) places.push(path.join(up, '..', 'user', 'kit-tools', 'spof20-core.cjs'));
+	const home = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+	if (path.isAbsolute(home)) places.push(path.join(home, 'kit-tools', 'spof20-core.cjs'));
+	const load = createRequire(import.meta.url);
+	for (const p of places) { try { return load(p); } catch { /* the next place */ } }
+	return null;
+}
+// The browser to draw the PNG with, or why there is none. With no lookup, nothing is started.
+function browser(repoRoot) {
+	const core = lookupCore();
+	if (!core) return { exe: null, why: 'no browser lookup: spof20-core.cjs is missing, run kit.mjs install user' };
+	const exe = core.findBrowser({ env: process.env, repoRoot });
+	const set = ['VISUALS_BROWSER', 'KIT_BROWSER_BIN', 'CHROME_PATH'].find((k) => process.env[k]);
+	const why = !set ? 'no browser found' : process.env[set] === 'none' ? `no browser: ${set} is none` : `browser refused: ${set} names no usable browser`;
+	return { exe, why };
 }
 
 function main(args) {
@@ -536,7 +598,7 @@ function main(args) {
 	const pngFile = path.join(out, 'chart.png');
 	const drawn = svg(built.sentence, built.rows);
 	fs.writeFileSync(svgFile, drawn.text);
-	const exe = browser();
+	const { exe, why } = browser(git('rev-parse', '--show-toplevel').stdout.trim() || process.cwd());
 	if (exe) spawnSync(exe, ['--headless', '--disable-gpu', '--hide-scrollbars', `--screenshot=${path.resolve(pngFile)}`, `--window-size=760,${drawn.height}`, pathToFileURL(path.resolve(svgFile)).href], { timeout: 60000 });
 	// The image is linked at the last commit that holds it, a full commit id, and only while that commit holds this very
 	// file: a chart drawn since then is committed first. The repo is origin's, never a typed one.
@@ -562,7 +624,7 @@ function main(args) {
 		fs.writeFileSync(bodyFile, i >= 0 ? `${body.slice(0, i).trimEnd()}\n\n${text}${body.slice(i)}` : `${body.trimEnd()}\n\n${text}`);
 	} else console.log(text);
 	for (const r of built.rows) report.push(`  ${r.metric.padEnd(48)} ${fmt(r.before, r.unit).padStart(10)} to ${fmt(r.after, r.unit).padStart(10)}`);
-	report.push(`chart: ${svgFile.split(path.sep).join('/')}; png ${exe ? (fs.existsSync(pngFile) ? 'rendered' : 'not rendered') : 'not rendered (no Edge or Chrome found)'}${image ? '; image linked' : note}`);
+	report.push(`chart: ${svgFile.split(path.sep).join('/')}; png ${exe ? (fs.existsSync(pngFile) ? 'rendered' : 'not rendered') : `not rendered (${why}; skipped PNG)`}${image ? '; image linked' : note}`);
 	const open = built.rows.filter((r) => !r.why).length;
 	report.push(`${bodyFile ? `section written to ${path.basename(bodyFile)}; ` : ''}fill ${open} <why> line${open === 1 ? '' : 's'}`);
 	console.log(report.join('\n'));

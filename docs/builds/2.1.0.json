@@ -1,0 +1,425 @@
+{
+  "version": "2.1.0",
+  "date": "2026-12-13",
+  "level": "minor",
+  "buildTitle": "Quota Freedom",
+  "brand": "Bedrock",
+  "area": "Guards and recall",
+  "title": "feat: add Quota Freedom (v2.1.0)",
+  "headline": "Adds multi-provider Recall Gate v2, 4-family RULER, effort-medium, and README v2.",
+  "alignment": "v2.1.0 lands Quota Freedom atop v2.0.0 across SPOF-05/20/22, EVT-0289, harness checks, and README v2.",
+  "valueCard": true,
+  "foldDetails": true,
+  "mustCoverIds": [
+    "SPOF-20",
+    "SPOF-05",
+    "SPOF-22",
+    "Arm 3a",
+    "EVT-0289",
+    "EVT-0332",
+    "EVT-0335"
+  ],
+  "items": [
+    {
+      "id": "quota-freedom-and-recall",
+      "kind": "added",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": false,
+      "text": "Adds Multi-Provider Recall Gate v2 (`gate-anchors.json`, quota ledger, rollback latch), 4-family RULER (`spof22-core.cjs`), SPOF-05 signed outage receipts, and Effort Default = Medium with `runId` CI dedup.",
+      "evidence": "scripts/recall.mjs, scripts/recall-behave.mjs, scripts/recall-gate.mjs, docs/evals/gate-anchors.json, user/kit-tools/spof22-core.cjs, user/kit-tools/contracts.mjs, user/skills/pre-pr-sweep/approve.mjs, user/kit-hooks/agent-model.cjs, user/kit-tools/worker.mjs, project/.claude/loop.mjs, user/kit-tools/ci-fix.mjs",
+      "where": "Multi-provider recall, 4-family RULER, and effort policy",
+      "before": "Recall Gate was pinned to one vendor, RULER quorum was fixed to 3 families, degraded seats lacked signed outage receipts, and routine spawns had no effort-medium gate",
+      "after": "Anchored multi-provider recall, 3-of-4 (or 2-of-4 with verified outage receipt) RULER quorum, live senior ladder, and measured-failure effort escalation enforce quota freedom",
+      "tests": [
+        "tests/aligned-2r-sweep.test.mjs::U3 approve.mjs twins: SPOF-04 runtime bundle and SPOF-05 degradedFaults",
+        "tests/ci-fix-hook.test.mjs::U4 ci-fix.cjs appends one medium builder failure row per red CI run it reads from gh",
+        "tests/ci-fix.test.mjs::U4 ci-fix diagnose writes a folded retry digest and one medium failure row per red run",
+        "tests/contracts.test.mjs::U3 contracts.mjs: SPOF-05 outage receipts, live senior ladder, retry digest, and Door 1",
+        "tests/kit-recall.test.mjs::U5 recall.mjs Arm 3a: calibrated multi-provider seats, base-only anchors, K198 floors, Pillar 2/4/5 and the fail-closed quota and latch files",
+        "tests/loop.test.mjs::U4 loop.mjs count writes a folded retry digest into kit-fix-rounds.jsonl and a medium failure row into kit-effort-escalations.jsonl",
+        "tests/recall-arms.test.mjs::U5 recall-arms.mjs: all four vendors off .credentials.json OAuth, with no OAuth token or API key leaking across vendors",
+        "tests/recall-behave.test.mjs::U5 recall-behave.mjs: strict switch(p) parseProviderStream and per-provider read-only attempt sandboxes",
+        "tests/spof22-core.test.mjs::SPOF-22 core: the canonical 4-family senior pool strips date and bracket tags in any order and ranks by effort",
+        "tests/spof22-core.test.mjs::SPOF-22 core: kit-ruler-promotion/v1 needs 3-of-4, takes 2-of-4 only with a verified outage receipt and deferredThirdFamilyCheck, and refuses under 2",
+        "tests/spof22-core.test.mjs::SPOF-22 core: a promotion is HMAC-signed, bound to gateId, repoRoot, baseSha and commitSha, lives at most 24h, and its nonce is single-use",
+        "tests/spof22-core.test.mjs::SPOF-22 core: each family row is held to k >= 3, minQDelta >= 0, 100% accuracy, control <= 0.25, 100% planted catch, a 64-hex seatHash and the base anchor, and a dissenting 4th family fails closed",
+        "tests/spof22-core.test.mjs::SPOF-22 core: policyMode comes from a trusted allowlist, legacy claude maps to anthropic only for an anthropic model, and a receipt deeper than 16 levels is refused",
+        "tests/spof22-core.test.mjs::SPOF-22 core: the rollback latch reverts only the quorum step to LEGACY_FIXED_3, keeps the signature, binding and row checks, and a non-file latch is a hook fault",
+        "tests/spof22-core.test.mjs::SPOF-22 core: an outage receipt signed by contracts.mjs verifies in the core and the core signature verifies in contracts.mjs",
+        "tests/sweep-s2-hardening.test.mjs::S2 H3 project pre-push loads spof20-core.cjs from the kit source or the install-pinned Claude folder, never CLAUDE_CONFIG_DIR or HOME",
+        "tests/sweep-s2-hardening.test.mjs::S2 H4 spof20 checkPushInsteadOf judges a pushurl unlike the url as a rewrite: same repo and a clean transport only",
+        "tests/sweep-s2-hardening.test.mjs::S2 H4 guard-outward asks for a same-repo pushurl while the SPOF-20 latch is on or a transport override is set",
+        "tests/sweep-s2-hardening.test.mjs::S2 H5 contracts verifyOutageReceipt needs every non-live senior family in downFamilies",
+        "tests/sweep-s2-hardening.test.mjs::S2 H5 H6 contracts validatePlanLockReceipt on a live pool needs a live senior deliberator and refuses degraded with 3 live senior families",
+        "tests/sweep-s2-hardening.test.mjs::S2 H6 approve.mjs degradedSeatFaults holds the deliberator and reviewers to the live pool and to a 2-family spread",
+        "tests/sweep-s2-hardening.test.mjs::S2 H7 effort-policy refuses blank and conflicting effort slots, holds unclassed spawns to routine, and reads Role: on a custom swarm add",
+        "tests/sweep-s2-hardening.test.mjs::S2 H8 effort-policy counts measured failures only on this line of work and since the last green CI reset",
+        "tests/sweep-s2-hardening.test.mjs::S2 H8 loop.mjs count ci-fix carries the active CI run id and counts a run ci-fix.mjs recorded once",
+        "tests/sweep-s2-hardening.test.mjs::S2 M-S2 recall resolveGateSeat reads the env latch beside the git-common latch, never instead of it",
+        "tests/sweep-s2-hardening.test.mjs::S2 M-S2 agent-model normalizeTier4Id strips stacked suffixes until none is left",
+        "tests/worker.test.mjs::U3 worker.mjs: effort-policy pre-spawn check and escalation logging",
+        "tests/worker.test.mjs::S2 worker.mjs holds a research job to routine and counts only failures on this line of work since the last green CI"
+      ]
+    },
+    {
+      "id": "spof20-runtime-and-guards",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds `spof20-core.cjs` git `insteadOf`/`pushurl` and K214 browser guards, EVT-0289 verified runtime bundles, OS-neutral `kit-plugin` (#128), C5 `doc-freshness.mjs`, and Hub Judgment Guard with HMAC intent pins.",
+      "evidence": "user/kit-tools/spof20-core.cjs, project/.githooks/pre-push, project/.claude/guard-outward.cjs, project/.claude/visuals.mjs, scripts/kit.mjs, scripts/doc-freshness.mjs, user/kit-tools/kit-start.cjs, user/kit-tools/plugin-launch.cjs, user/kit-tools/judgment-guard.mjs, user/kit-hooks/judgment-guard.cjs, project/.claude/guard.cjs, project/.claude/owner-proof.cjs",
+      "where": "Push, browser, plugin, doc-freshness, and judgment guards",
+      "before": "Push URL rewrites, browser lookup, plugin paths, doc drift, and paid shell runs relied on heuristics or live checkouts without unified fail-closed guards",
+      "after": "Canonical URL/transport checks, hash-verified runtime bundles, OS-neutral plugin checks, HEAD-tree doc freshness, and wired judgment/owner-proof guards fail closed",
+      "tests": [
+        "tests/board.test.mjs::EVT-0289 SPOF-14 the installed board reads a moved kit checkout as the kit by git common dir plus repo markers",
+        "tests/board.test.mjs::EVT-0289 SPOF-17 fallbackPort is stable per repo in 4718..4799, and ui moves off a port another program holds",
+        "tests/cutover-verify.test.mjs::cutover-verify passes a whole install and names each broken pointer without writing anything",
+        "tests/cutover-verify.test.mjs::cutover-verify exits 0 on a whole install and 1 on a broken one",
+        "tests/doc-freshness.test.mjs::doc freshness warns in shadow mode, exit 0, when an agent role is added or removed without the role list",
+        "tests/doc-freshness.test.mjs::doc freshness matches skill flags as whole tokens in the skill own docs",
+        "tests/doc-freshness.test.mjs::doc freshness reads the HEAD commit tree and never the working tree",
+        "tests/doc-freshness.test.mjs::doc freshness fails closed on a missing or corrupt commit blob",
+        "tests/doc-freshness.test.mjs::doc freshness fails closed on a linked root, a non-git folder and a dash or unknown ref",
+        "tests/doc-freshness.test.mjs::S1 M-S1: doc freshness stands down on a tripped rollback latch and still runs on an untripped one",
+        "tests/doc-freshness.test.mjs::doc freshness fails closed on a linked, folder or corrupt rollback latch",
+        "tests/doc-freshness.test.mjs::doc freshness takes an explicit cid over CLAUDE_CODE_SESSION_ID and refuses a bad or clashing one",
+        "tests/doc-freshness.test.mjs::doc freshness refuses enforce mode until 10 distinct clean live runs",
+        "tests/doc-freshness.test.mjs::verify --doc-freshness warns with exit 0 and exits 2 on a doubled flag or a locked enforce",
+        "tests/git-hooks.test.mjs::SPOF-20 pre-push twins allow clean HTTPS<->SSH insteadOf and block decoys, transport hijacks, bad cid and symlink latch",
+        "tests/guards-hold.test.mjs::SPOF-20 originMoved refuses custom ports, http, git, file, userinfo and path-case drift on origin pushurl",
+        "tests/judgment-guard.test.mjs::judgment guard trips on each threshold and stays quiet just below it",
+        "tests/judgment-guard.test.mjs::judgment guard counts retries by head, surface and target, never by step name",
+        "tests/judgment-guard.test.mjs::judgment guard prices a gate at the higher of the table and the caller",
+        "tests/judgment-guard.test.mjs::judgment guard fails closed on premium, ruling and outbound acts and leaves cheap work alone",
+        "tests/judgment-guard.test.mjs::judgment guard ask matrix sends only small reversible work straight through",
+        "tests/judgment-guard.test.mjs::judgment guard refuses an ask card that offers to lower a bar",
+        "tests/judgment-guard.test.mjs::judgment guard pins the intent capsule for the owner alone and catches drift and size",
+        "tests/judgment-guard.test.mjs::S1 C1 judgment guard refuses a sha256 or wrong-key pin and finds the pin key in the project record",
+        "tests/judgment-guard.test.mjs::judgment guard faults on a linked or folder latch and quota ledger",
+        "tests/judgment-guard.test.mjs::judgment guard CLI exits 3 to ask, 2 to hold and 0 for cheap work",
+        "tests/judgment-guard.test.mjs::judgment guard hook stops a paid child run on a broken latch and leaves ls alone",
+        "tests/judgment-guard.test.mjs::project bounds.json caps gate reruns at 2",
+        "tests/judgment-guard.test.mjs::U2 R1: judgment guard rejects linked .git/commonDir, emits AGY deny on bad JSON, and catches codex flags and line continuations",
+        "tests/judgment-guard.test.mjs::S1 H1 judgment guard trips on the day cap, a failed head and a repeated fixRound from the shared ledgers",
+        "tests/judgment-guard.test.mjs::S1 H1 judgment guard hook names the day cap, failed head and repeated fix round on a paid shell run",
+        "tests/judgment-guard.test.mjs::S1 C2 judgment guard hook reads every shell tool and spelling of a paid run",
+        "tests/judgment-guard.test.mjs::S1 C2 guard.cjs runs the judgment guard hook on a paid shell run and honors its hold mode",
+        "tests/kit-install.test.mjs::EVT-0289 SPOF-03 repair puts back a lost kit tool, and uninstall removes the kit files and keeps the owner files",
+        "tests/kit-install.test.mjs::EVT-0289 SPOF-04 install user lands a loadable kit.mjs and verify.mjs bundle in kit-tools, each hashed in the record",
+        "tests/kit-install.test.mjs::EVT-0289 SPOF-08 install user records the absolute folder of the git it verified",
+        "tests/kit-install.test.mjs::EVT-0289 SPOF-09 kit.mjs refuses a node below 20.19 or 22.12, and the README states the floor",
+        "tests/kit-install.test.mjs::U2 R1: kit-hook verifies runtime hashes, survives moved kitDir, and uninstall refuses agent env and symlinks",
+        "tests/kit-plugin.test.mjs::parseExactPluginNodeCall accepts only an exact Bash or PowerShell node call of a plugin tool (#128)",
+        "tests/kit-plugin.test.mjs::writesPlugin lets only Bash and PowerShell run a plugin tool, audits and root variables included (#128)",
+        "tests/kit-plugin.test.mjs::S1 H2 writesPlugin fails closed on a variable-led wildcard path and reads command, CommandLine, cmd and input",
+        "tests/kit-plugin.test.mjs::a Monitor call of the plugin approve script mints no attestation (#128)",
+        "tests/kit-plugin.test.mjs::reachesByV21 reads split, quoted, tilde, PowerShell-space and cd-flag spellings of the plugin folder (#128)",
+        "tests/kit-plugin.test.mjs::reachesByV21 reads MSYS and Cygwin drive paths as the plugin folder (#128)",
+        "tests/kit-plugin.test.mjs::the plugin manifest names every file under skills/ (#128)",
+        "tests/kit-plugin.test.mjs::checkManifest refuses an unmanifested skills file and a linked skills folder (#128)",
+        "tests/kit-plugin.test.mjs::the plugin methodology-kit skill names the owner files in ~/.claude and the plugin README (#128)",
+        "tests/kit-plugin.test.mjs::build plugin writes a 244 byte ASCII README.md at the plugin root (#128)",
+        "tests/kit-plugin.test.mjs::KIT_PLUGIN_MANIFEST_MODE=legacy skips the skills scan, says so at start, and still fails closed (#128)",
+        "tests/kit-plugin.test.mjs::U2 R1: reachesByV21 blocks slash-free plugin name and glob from parent dir",
+        "tests/launcher-verify.test.mjs::S1 M-S1 kit-start.cjs blocks SessionStart on a tampered hook even in a no-kit repo and stops the no-kit walk at the git root",
+        "tests/launcher-verify.test.mjs::EVT-0289 SPOF-08 kit-start.cjs adds the recorded gitDir to the pinned PATH only when it is absolute and holds git",
+        "tests/launcher-verify.test.mjs::EVT-0289 SPOF-04 kit-hook.cjs runs the installed hash-verified bundle first and never a tampered one",
+        "tests/launcher-verify.test.mjs::EVT-0289 SPOF-18 kit-hook.cjs gives a POSIX recovery command off Windows",
+        "tests/launcher-verify.test.mjs::EVT-0289 SPOF-18 load-guard uses ps -Ao comm -r on macOS and kit.config.json names a non-Windows plugin root",
+        "tests/merge-gate.test.mjs::EVT-0289 SPOF-10 workflow-guard lets the owner or a listed approver apply owner-approved, and no one else",
+        "tests/owner-proof.test.mjs::S1 C1 owner-proof holds the guard latches in .git and OWNER-INTENT.md against every tool write",
+        "tests/spof20-core.test.mjs::spof20 parseCanonicalGitUrl takes only canonical https, ssh and scp urls",
+        "tests/spof20-core.test.mjs::spof20 sameCanonicalRepo matches across https and ssh and keeps the exact path case",
+        "tests/spof20-core.test.mjs::spof20 resolveInsteadOf takes the longest prefix and refuses an empty prefix, a tie and a chain",
+        "tests/spof20-core.test.mjs::spof20 checkPushInsteadOf passes a same-repo rewrite and refuses a decoy, a direct-url decoy included",
+        "tests/spof20-core.test.mjs::spof20 hasTransportHijack flags every transport override and passes a clean setup",
+        "tests/spof20-core.test.mjs::spof20 findBrowser keeps the override order and never falls back from a bad override",
+        "tests/spof20-core.test.mjs::spof20 findBrowser refuses UNC, repo-local, junction, directory, non-browser and relative PATH candidates",
+        "tests/spof20-core.test.mjs::spof20 readRollbackLatch reverts on an active, corrupt or non-ASCII latch",
+        "tests/spof20-core.test.mjs::spof20 rollback latch faults on a folder, a link and a linked parent",
+        "tests/spof20-core.test.mjs::spof20 rollback latch fails closed on a bad or conflicting session id",
+        "tests/spof20-core.test.mjs::spof20 resetRollbackLatch is refused without a terminal and in agent or CI environments",
+        "tests/spof20-core.test.mjs::spof20-core.cjs is ASCII CommonJS with node built-ins only",
+        "tests/visuals.test.mjs::SPOF-20 visuals.mjs uses K214-safe browser lookup with KIT_BROWSER_BIN, no silent fallthrough, and byte-identical twins",
+        "tests/watch.test.mjs::EVT-0289 SPOF-10 kit.config.json names pluginRepo, and the watcher accepts it as a repo",
+        "tests/watch.test.mjs::EVT-0289 SPOF-18 notifyCommand passes the text as one argument on macOS and Linux, and is null with no notifier"
+      ]
+    },
+    {
+      "id": "testing-harness-and-docs-v2",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds `diff-shadow.mjs`, `diff-residue.mjs`, `mutation-check.mjs`, Security Hybrid auto-proof, PR Body v4 and Release Notes v2 readers (`EVT-0335`, `BASE_COMPAT`), and Bedrock `README.md` v2 (`EVT-0332`) SVGs.",
+      "evidence": "scripts/diff-shadow.mjs, scripts/diff-residue.mjs, scripts/mutation-check.mjs, scripts/test-check.mjs, user/kit-tools/unit-check.mjs, scripts/build-record.mjs, project/.claude/pr-body-audit.mjs, project/.claude/pr-body-audit-lean.mjs, project/.claude/release-check.mjs, user/skills/release-notes/audit.mjs, scripts/build-readme-visuals.mjs, README.md, scripts/coherence-audit.mjs",
+      "where": "Testing/mutation harness, PR Body v4, and README v2",
+      "before": "Port rewrites lacked shadow parity checks, general JS tests needed manual planted tags, PR/release audits lacked dual-audience readers, and README relied on Mermaid",
+      "after": "Offline shadow parity, diff-residue and mutation checks, Security Hybrid auto-proof, dual-audience PR/release readers, and hashed `<picture>` SVG visuals land cleanly",
+      "tests": [
+        "tests/build-record.test.mjs::U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand",
+        "tests/coherence-audit.test.mjs::U6: EVT-0332 Bedrock README v2, SVG manifest freshness & SPOF-22 effort-aware floor",
+        "tests/diff-residue.test.mjs::U4 diff-residue names an added sub-hunk no test needs, keeps a needed one, skips a revert that cannot parse, and changes nothing",
+        "tests/diff-residue.test.mjs::U4 ci.yml minimal-code runs diff-residue.mjs as a report-only step",
+        "tests/diff-shadow.test.mjs::U4 diff-shadow runShadow reports parity for an identical port and groups each mismatch by its first diverging stage",
+        "tests/diff-shadow.test.mjs::U4 diff-shadow CLI runs a corpus file offline, exits 0 on parity, 1 on drift and 2 on bad use, and imports only node builtins",
+        "tests/diff-shadow.test.mjs::U4 RED differential shadow parity is written into rules/testing.md, the tdd skill twins and the sweep angles twins",
+        "tests/flip-plan.test.mjs::U4 flip-plan orders a flip's tests direct-suite then fastest first, translates a base map to HEAD lines, and the map carries each test's ms",
+        "tests/gate-set.test.mjs::U5 recall-gate.mjs: SPOF-22 canonical 4-family seats, contracts.mjs --json seatTuple, and hookFault exit 2 on the quota and latch files",
+        "tests/guard-dispatch.test.mjs::U3 effort-policy in agent-model.cjs and holds.json",
+        "tests/handoff.test.mjs::U4 handoff.mjs retry-brief names each prior digest of one unit from kit-fix-rounds.jsonl",
+        "tests/horizon-trigger.test.mjs::U4 horizon-trigger.mjs meets rewrite-or-port on a port, a -core split and a whole-file rewrite, and not on a small edit",
+        "tests/kit-agy-install.test.mjs::antigravity install wires the judgment guard hook and falls back only to a verified node (SPOF-03)",
+        "tests/launcher-other-home.test.mjs::EVT-0289 SPOF-03 resolveNode keeps the recorded node, else takes only an absolute, present candidate at the floor",
+        "tests/mine-rules.test.mjs::U5 recall-score.mjs keeps r.lines and the Opus scorers, and run-scorer blinds the scorer in bwrap with fd-passed auth (V21-N1)",
+        "tests/model-override.test.mjs::U3 model-table.mjs and model-override.mjs: canonEffort, effortFaults, canonicalModelId, and resolvePool",
+        "tests/mutation-check.test.mjs::U4 mutation-check --assert-only counts only ERR_ASSERTION kills, --target-first orders and skips infrastructure, and --max-flips bounds the run",
+        "tests/plan-check.test.mjs::U4 plan-check.mjs owes a Differential Shadow section on rewrite-or-port, and takes --degraded-deliberation on a 3+ family repo only with a verified outage receipt",
+        "tests/recall-ci.test.mjs::U5 recall.yml: four-vendor OIDC with 0 secrets, brokers off by default, pinned xAI tarball, fetch-depth 0 on cand, and bwrap scorer blinding",
+        "tests/release-check.test.mjs::EVT-0289 SPOF-10 release-check reads the plugin repo from kit.config.json pluginRepo and refuses a malformed one",
+        "tests/release-check.test.mjs::H11 release-check accepts EVT-0335 titled release and notes alongside legacy v1, and fails closed on non-zero audit exit without line N:",
+        "tests/resume-packet.test.mjs::U4 the packet trims Open lessons to 600 bytes with a pointer, and tracking-check caps holds _Loop Learnings.md to 8 open lessons",
+        "tests/test-check.test.mjs::U4 test-check Security Hybrid auto-proves an untagged general JS test that passes on the base, and still demands // planted: on security and crash-only tests",
+        "tests/unit-check.test.mjs::U4 unit-check autoProveForTest proves a general JS test by its first assertion kill, refuses a crash-only proof, and routes a security path to a planted tag"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Keep `cardFormat: \"value\"` and untitled CHANGELOG H2 in `v2.1.0` for two-step `BASE_COMPAT` cutover",
+      "why": "`origin/main` (`v2.0.0`) runs base-copy audits during PR CI and rejects v4 `DUAL` bodies until `v2.1.0` lands."
+    },
+    {
+      "decision": "Reuse the project `red-run.key` under a distinct HMAC label (`owner-intent-pin\\0`) for `OWNER-INTENT.md` pins",
+      "why": "Prevents forging sha256 intent pins without introducing a second unmanaged key file outside `kit-guard/`."
+    }
+  ],
+  "verification": [
+    "Targeted unit, retest, and S1/S2/S3 sweep-fix suites pass with 0 failures.",
+    "`verify --quick` (24 twins), `coherence-audit` (14/14), `rule-map`, and `test-integrity` pass.",
+    "`kit.mjs build` has 0 drift; Recall Gate `v210r2` PASS (wording `29/29`, behaviour `17/17`)."
+  ],
+  "upgrading": "Run `install user` first, then `install project` in each project to pick up Quota Freedom v2.1.0, `spof20-core.cjs`, `spof22-core.cjs`, `judgment-guard.cjs`, and updated hooks.",
+  "limits": "Shadow soaks across the 8 Quota Freedom `shadow-registry.json` gates (`n >= 10` live runs) run post-merge before enforce promotion; `cardFormat` flips to `dual` in `v2.2.0`.",
+  "tests": {
+    "before": 3310,
+    "after": 3435,
+    "flips": "targeted suites pass locally; CI runs the full matrix"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Quota Freedom (v2.1.0) adds multi-provider Recall Gate v2, 4-family RULER and degraded seats, effort-default medium, OS-neutral plugin and doc-freshness guards, and PR Body v4 / README v2.",
+    "visualCaption": "Deterministic Bedrock README v2 enforcement and workflow SVG visuals verified by SHA-256 manifest.",
+    "items": [
+      "Multi-provider Recall Gate v2 Arm 3a with calibration anchors, locked quota ledger, and additive rollback latch.",
+      "4-family RULER promotion (`spof22-core.cjs`), SPOF-05 signed outage receipts, and Effort Default = Medium.",
+      "SPOF-20 canonical push/browser guards, EVT-0289 runtime bundles, OS-neutral plugin (#128), C5 doc-freshness, and Hub Judgment Guard.",
+      "Testing/mutation harness (`diff-shadow`, `diff-residue`, `mutation-check`, Security Hybrid auto-proof), PR Body v4 / Release Notes v2 readers, and README v2."
+    ],
+    "safety": "Every new guard ships with a fail-closed rollback latch, zero new third-party dependencies, and 16 Critical/High pre-PR sweep fixes verified by tests."
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive, public-text)",
+    "commit": "db72acaef51bcdee1fea7310125b89693b3332f5",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Zero secret shapes across 11,710 added lines; `OWNER-INTENT.md` pins authenticated by HMAC."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; `pre-push` pinned to kit source or install-pinned `kit-tools`."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII prose across `README.md`, SVGs, skills, release notes, and build records."
+      },
+      {
+        "name": "Code security",
+        "result": "2 Critical and 8 Security High fixes closed guard wiring, HMAC pins, SPOF-20/05/22, effort policy, and `ci-fix` runId dedup."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "125 new tests added across security, harness, recall, and audit suites; `test-integrity` passes."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 2,
+      "high": 14,
+      "medium": 0,
+      "low": 0
+    },
+    "fixes": [
+      {
+        "id": "fix-SF-1",
+        "finding": "SF-1",
+        "severity": "critical",
+        "security": true,
+        "owner": false,
+        "text": "Extend `.git/` write-deny to guard latches and `OWNER-INTENT.md` and HMAC-authenticate intent pins (R2-F1)",
+        "commit": "4c786ab1",
+        "test": "tests/owner-proof.test.mjs::S1 C1 owner-proof holds the guard latches in .git and OWNER-INTENT.md against every tool write"
+      },
+      {
+        "id": "fix-SF-2",
+        "finding": "SF-2",
+        "severity": "critical",
+        "security": true,
+        "owner": false,
+        "text": "Wire `judgment-guard.cjs` into `guard.cjs` `USER` array and expand shell tool and `PAID` matching (R2-F2)",
+        "commit": "4c786ab1",
+        "test": "tests/judgment-guard.test.mjs::S1 C2 guard.cjs runs the judgment guard hook on a paid shell run and honors its hold mode"
+      },
+      {
+        "id": "fix-SF-3",
+        "finding": "SF-3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Pass paid 24h spend, `failedHeads`, and `fixRound` counts from shared ledgers into `tripsFor` (R2-F3, R8-F4)",
+        "commit": "4c786ab1",
+        "test": "tests/judgment-guard.test.mjs::S1 H1 judgment guard trips on the day cap, a failed head and a repeated fixRound from the shared ledgers"
+      },
+      {
+        "id": "fix-SF-4",
+        "finding": "SF-4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Fail closed in `plugin-launch.cjs` `pathReaches` on variable-led wildcards and read all command keys (R2-F4)",
+        "commit": "4c786ab1",
+        "test": "tests/kit-plugin.test.mjs::S1 H2 writesPlugin fails closed on a variable-led wildcard path and reads command, CommandLine, cmd and input"
+      },
+      {
+        "id": "fix-SF-5",
+        "finding": "SF-5",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Pin `project/.githooks/pre-push` `spof20-core.cjs` lookup to kit source or install-pinned path (R1-F1)",
+        "commit": "7b64c33f",
+        "test": "tests/sweep-s2-hardening.test.mjs::S2 H3 project pre-push loads spof20-core.cjs from the kit source or the install-pinned Claude folder, never CLAUDE_CONFIG_DIR or HOME"
+      },
+      {
+        "id": "fix-SF-6",
+        "finding": "SF-6",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Enforce clean SPOF-20 latch, transport-hijack refusal, and `pushUrls != urls` on `pushurl` rewrites (R8-F5)",
+        "commit": "7b64c33f",
+        "test": "tests/sweep-s2-hardening.test.mjs::S2 H4 guard-outward asks for a same-repo pushurl while the SPOF-20 latch is on or a transport override is set"
+      },
+      {
+        "id": "fix-SF-7",
+        "finding": "SF-7",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Require complete `downFamilies`, refuse degraded with >=3 live senior families, and read git-common live pool (R2-F5)",
+        "commit": "7b64c33f",
+        "test": "tests/sweep-s2-hardening.test.mjs::S2 H5 contracts verifyOutageReceipt needs every non-live senior family in downFamilies"
+      },
+      {
+        "id": "fix-SF-8",
+        "finding": "SF-8",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Hold deliberator/reviewers to `livePool` with 2-family spread and validate `kit-plan-lock.json` (R2-F6)",
+        "commit": "7b64c33f",
+        "test": "tests/sweep-s2-hardening.test.mjs::S2 H6 approve.mjs degradedSeatFaults holds the deliberator and reviewers to the live pool and to a 2-family spread"
+      },
+      {
+        "id": "fix-SF-9",
+        "finding": "SF-9",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Reject conflicting/blank effort slots, default unclassed spawns to `routine`, and add `researcher` to `ROLE_CLASS` (R2-F7)",
+        "commit": "7b64c33f",
+        "test": "tests/sweep-s2-hardening.test.mjs::S2 H7 effort-policy refuses blank and conflicting effort slots, holds unclassed spawns to routine, and reads Role: on a custom swarm add"
+      },
+      {
+        "id": "fix-SF-10",
+        "finding": "SF-10",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Deduplicate `ci-fix` by active `runId` and scope `measuredFailures` to current `headSha` since last `ci-green` (R8-F6, R2-F8)",
+        "commit": "7b64c33f",
+        "test": "tests/sweep-s2-hardening.test.mjs::S2 H8 effort-policy counts measured failures only on this line of work and since the last green CI reset"
+      },
+      {
+        "id": "fix-SF-11",
+        "finding": "SF-11",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Keep `cardFormat: \"value\"` and untitled CHANGELOG H2 for Gate 3 `BASE_COMPAT` two-step cutover (R8-F1, R7-F1)",
+        "commit": "33ac18a5",
+        "test": "tests/build-record.test.mjs::U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand"
+      },
+      {
+        "id": "fix-SF-12",
+        "finding": "SF-12",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Stop `pr-body-audit-lean.mjs` immediately after `DUAL` delegation so `process.exitCode` is preserved (R8-F2, R6-F7)",
+        "commit": "33ac18a5",
+        "test": "tests/build-record.test.mjs::U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand"
+      },
+      {
+        "id": "fix-SF-13",
+        "finding": "SF-13",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Accept EVT-0335 titled release headers in `release-check.mjs` and fail closed on non-zero `audit.mjs` exit (R8-F3, R7-F2)",
+        "commit": "33ac18a5",
+        "test": "tests/release-check.test.mjs::H11 release-check accepts EVT-0335 titled release and notes alongside legacy v1, and fails closed on non-zero audit exit without line N:"
+      },
+      {
+        "id": "fix-SF-14",
+        "finding": "SF-14",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Prefix all Release Notes V2 faults with `line <N>:` in `release-notes/audit.mjs` twins (R7-F3)",
+        "commit": "33ac18a5",
+        "test": "tests/build-record.test.mjs::U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand"
+      },
+      {
+        "id": "fix-SF-15",
+        "finding": "SF-15",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Harden `BAR_LIKE`, catch-up details boundary, stripped-line `DUAL` detection, and word-cap parity (R6-F1..F4)",
+        "commit": "33ac18a5",
+        "test": "tests/build-record.test.mjs::U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand"
+      },
+      {
+        "id": "fix-SF-16",
+        "finding": "SF-16",
+        "severity": "high",
+        "security": false,
+        "owner": true,
+        "text": "Ignore `.kit/` session-start state files in `recall-behave.mjs` `probeTreeHash` while still catching all other probe writes",
+        "commit": "3512f7be",
+        "test": "tests/recall-behave.test.mjs::probeTreeHash ignores kit session-start state files under .kit/ and still catches other writes"
+      }
+    ],
+    "deferred": [
+      "Deferred medium/low sweep notes (kit-start/kit-launch cwd, board:335, kit-hook runtimeKeys, stale doc comments, recall omitted model default) tracked for v2.2.0."
+    ]
+  }
+}

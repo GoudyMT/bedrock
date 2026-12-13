@@ -70,7 +70,10 @@ Mutate the code as a real bug would (wrong constant, wrong branch, missing side 
 validation for empty, zero or malformed input) and show the test that turns red. A plausible break nothing catches
 gets a test; a test no plausible break reddens is cut (rule:test-value). Substantive logic also gets
 fresh-checker verification (rule:agent-role-table).
-Done when: each realistic mutation has a red row, named.
+A rewrite, a port or a `*-core` split (the rewrite-or-port trigger) also owes RED differential shadow parity: run a
+recorded corpus through the old and new code with `scripts/diff-shadow.mjs` before the new code lands, and reach
+parity (every stage checkpoint and output equal). Unit tests alone passed a port that drifted on 177 of 240 inputs.
+Done when: each realistic mutation has a red row, named, and a rewrite or port shows shadow parity.
 
 ### 8. Verify before you claim
 Before any word that says done, fixed, passing, clean or ready: run the command that proves it, in full, in this

@@ -112,7 +112,9 @@ test('K280: the worker loads project settings only and its env names its job and
 test('K279: --effort is checked, forwarded, and defaults to the role effort in kit.config.json for each job', async () => {
 	assert.equal(after(workerArgs({ plugin: '/p/kit', effort: 'high' }), '--effort'), 'high');
 	assert.equal(workerArgs({ plugin: '/p/kit' }).includes('--effort'), false);
-	const explicit = await runIt(repo(), good(builtPlugin()), { job: 'research', extra: ['--effort', 'xhigh'] });
+	const xr = repo();
+	fs.writeFileSync(xr.brief, 'Effort-Justification: security review of login auth flow\nReview the login page.\n');
+	const explicit = await runIt(xr, good(builtPlugin()), { job: 'read-only review', extra: ['--effort', 'xhigh'] });
 	assert.equal(explicit.code, 0, explicit.out);
 	assert.equal(after(explicit.calls[0].args, '--effort'), 'xhigh');
 	const roles = JSON.parse(fs.readFileSync(path.resolve('kit.config.json'), 'utf8')).roles;

@@ -35,9 +35,29 @@ $refs
 EOF
 fi
 OWNER_WAY="The owner's own push from their own terminal has its own way (rule:outward-acts)."
-# A url.insteadOf rewrite of the push URL would send every ls-remote to a decoy: refused, whoever runs it. Keys and
-# values are read NUL-split, so a value with spaces counts whole, and an empty one matches every URL.
-if git config -z --get-regexp '^url\..*\.insteadof$' 2>/dev/null | KIT_URL="$2" node -e 'let s="";process.stdin.on("data",(d)=>{s+=d;}).on("end",()=>{process.exit(s.split("\0").some((r)=>{const n=r.indexOf("\n");const v=r.slice(n+1);return n>=0&&process.env.KIT_URL.startsWith(v);})?0:1);})'; then
+# A url.insteadOf rewrite of the push URL would send every ls-remote to a decoy: refused, whoever runs it. SPOF-20:
+# spof20-core.cjs judges it, passing a rewrite to the same canonical repo (https <-> ssh) over a clean transport. It is
+# loaded from the kit source or the Claude folder, never from this project; without it any rewrite is refused. R1-F1: the
+# Claude folder is the one install pinned, read from where this hook runs (the launcher's checked copy sits at
+# <Claude folder>/kit-guard/<project>/run/<id>/.githooks), never from CLAUDE_CONFIG_DIR or HOME, which any caller can set.
+core=""
+up=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)
+case "$up" in
+  */project) [ -f "$up/../scripts/kit.mjs" ] && core="$up/../user/kit-tools/spof20-core.cjs" ;;
+  */kit-guard/*/run/*) [ -f "$up/../../../../kit-tools/spof20-core.cjs" ] && core="$up/../../../../kit-tools/spof20-core.cjs" ;;
+esac
+if [ -f "$core" ]; then
+  common=$(git rev-parse --git-common-dir 2>/dev/null) || common=""
+  # The last row is git's exit status, so a git that could not answer is never read as "no settings".
+  { git config -z --show-scope --get-regexp '^(url\..*\.(push)?insteadof|remote\..*\.(url|pushurl)|core\.(sshcommand|gitproxy)|ssh\.variant|protocol\.(.*\.)?allow|http\.(.*\.)?(sslverify|proxy|extraheader))$' 2>/dev/null
+    printf 'command\0spof20.status\n%s\0' "$?"
+  } | node "$core" --check-push "$1" "$2" "$common"
+  case $? in
+    0) ;;
+    2) exit 2 ;;
+    *) exit 1 ;;
+  esac
+elif git config -z --get-regexp '^url\..*\.(push)?insteadof$' 2>/dev/null | KIT_RAW="$(git config --get-all "remote.$1.pushurl" 2>/dev/null; git config --get-all "remote.$1.url" 2>/dev/null)" KIT_REMOTE="$1" KIT_URL="$2" node -e 'let s="";process.stdin.on("data",(d)=>{s+=d;}).on("end",()=>{const u=[process.env.KIT_URL||"",process.env.KIT_REMOTE||"",...(process.env.KIT_RAW||"").split(/\r?\n/)].filter(Boolean);process.exit(s.split("\0").some((r)=>{const n=r.indexOf("\n");const v=r.slice(n+1);return n>=0&&u.some((x)=>x.startsWith(v));})?0:1);})'; then
   echo "Push blocked: a url.insteadOf setting rewrites $2, so the hook cannot ask the real remote what it holds. Push to the remote's own URL with that setting out of the way." >&2
   exit 1
 fi

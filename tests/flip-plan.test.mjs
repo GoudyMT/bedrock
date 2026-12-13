@@ -216,3 +216,71 @@ test('flip-plan counts only finite ms of 0 or more, and an unknown cost is picke
 	assert.deepEqual(r.carried.map((s) => s.seconds), [100]);
 	assert.equal(r.used, 90);
 });
+
+// why: guards rule:tdd (Intake #1 Rows 1 and 6 ComputeWise: fastest-first direct-suite flips and a base map translated to HEAD lines)
+test('U4 flip-plan orders a flip\'s tests direct-suite then fastest first, translates a base map to HEAD lines, and the map carries each test\'s ms', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('scripts/flip-plan.mjs'), 'utf8'), /export function translateMap/);
+	// why: catches a flip that runs a slow unrelated suite before the fast direct one (7527 ms -> 1944 ms when sorted)
+	await t.test('orderTests puts the direct suite first, then ascending ms, with unknown ms last', async () => {
+		const mod = await import(pathToFileURL(PLAN).href);
+		assert.equal(typeof mod.orderTests, 'function', 'flip-plan.mjs exports orderTests');
+		const tests = {
+			'tests/zeta.test.mjs::slow': { ms: 900 },
+			'tests/zeta.test.mjs::fast': { ms: 10 },
+			'tests/a.test.mjs::mid': { ms: 300 },
+			'tests/a.test.mjs::unknown': {},
+			'tests/a.test.mjs::quick': { ms: 40 },
+		};
+		const keys = ['tests/zeta.test.mjs::slow', 'tests/a.test.mjs::unknown', 'tests/zeta.test.mjs::fast', 'tests/a.test.mjs::mid', 'tests/a.test.mjs::quick'];
+		assert.deepEqual(mod.orderTests('src/a.cjs', keys, tests), ['tests/a.test.mjs::quick', 'tests/a.test.mjs::mid', 'tests/a.test.mjs::unknown', 'tests/zeta.test.mjs::fast', 'tests/zeta.test.mjs::slow']);
+		assert.deepEqual(keys[0], 'tests/zeta.test.mjs::slow', 'the caller\'s list is not reordered in place');
+	});
+
+	// why: catches a base-commit map read with its own line numbers at HEAD, so a shifted line is never flipped and a comment is flipped instead
+	await t.test('translateMap shifts each base line by the -U0 hunks, maps a 1:1 replacement and drops a deleted line', async () => {
+		const mod = await import(pathToFileURL(PLAN).href);
+		assert.equal(typeof mod.translateMap, 'function', 'flip-plan.mjs exports translateMap');
+		const diff = [
+			'diff --git a/src/a.cjs b/src/a.cjs',
+			'--- a/src/a.cjs',
+			'+++ b/src/a.cjs',
+			'@@ -2,0 +3,2 @@',
+			'+x',
+			'+y',
+			'@@ -5 +7 @@',
+			'-old',
+			'+new',
+			'@@ -8,1 +9,0 @@',
+			'-gone',
+			'',
+		].join('\n');
+		const tests = {
+			'tests/a.test.mjs::t': { ms: 5, lines: { 'src/a.cjs': [1, 2, 3, 4, 5, 6, 7, 8, 9], 'src/b.cjs': [3, 4] } },
+		};
+		const out = mod.translateMap(tests, diff);
+		assert.deepEqual(out['tests/a.test.mjs::t'].lines['src/a.cjs'], [1, 2, 5, 6, 7, 8, 9, 10]);
+		assert.deepEqual(out['tests/a.test.mjs::t'].lines['src/b.cjs'], [3, 4], 'a file the diff does not touch keeps its lines');
+		assert.equal(out['tests/a.test.mjs::t'].ms, 5, 'the ms is kept');
+		assert.deepEqual(tests['tests/a.test.mjs::t'].lines['src/a.cjs'], [1, 2, 3, 4, 5, 6, 7, 8, 9], 'the input map is not changed in place');
+	});
+
+	// why: catches CI's base-commit map placing flips on the wrong HEAD lines (the minimal-code job reuses main's map) and a map with no per-test ms
+	await t.test('a map made at the base commit is translated, so the changed line is flipped at its HEAD number, and every entry has a finite ms', () => {
+		const dir = repo();
+		fs.writeFileSync(path.join(dir, '.gitignore'), 'tests/.map.json\n');
+		const base = commit(dir, {
+			'src/a.cjs': 'exports.z = 1;\nexports.isPos = (x) => x > 0;\n',
+			'tests/a.test.mjs': testFile("test('pos', () => { assert.equal(a.isPos(1), true); assert.equal(a.isPos(0), false); });"),
+		}, 'base');
+		const mapped = spawnSync(process.execPath, [path.resolve('scripts/test-run.mjs'), '--map', '--shards', '1', path.join(dir, 'tests', 'a.test.mjs')], { cwd: dir, encoding: 'utf8' });
+		assert.equal(mapped.status, 0, mapped.stdout + mapped.stderr);
+		const map = JSON.parse(fs.readFileSync(path.join(dir, 'tests', '.map.json'), 'utf8'));
+		assert.equal(map.sha, base);
+		for (const [key, entry] of Object.entries(map.tests)) assert.ok(typeof entry.ms === 'number' && Number.isFinite(entry.ms) && entry.ms >= 0, `${key} has no finite ms: ${JSON.stringify(entry)}`);
+		commit(dir, { 'src/a.cjs': '// header one\n// header two\nexports.z = 1;\nexports.isPos = (x) => x >= 1;\n' }, 'head');
+		const out = ok(plan(dir, ['--base', base]));
+		assert.match(out, /^flips: 1 new of 1$/m, out);
+		assert.match(out, /^run: src\/a\.cjs:4 >= to < caught$/m, out);
+		assert.doesNotMatch(out, /src\/a\.cjs:2\b/, 'no flip is placed on the base line number');
+	});
+}); // U4

@@ -738,7 +738,7 @@ test('U4 agent-model refuses the H1..36 hostile canaries under enforce, passes r
 		const hookDir = path.join(root, variant, 'kit-hooks');
 		fs.mkdirSync(hookDir, { recursive: true });
 		fs.copyFileSync(path.resolve('user/kit-hooks/agent-model.cjs'), path.join(hookDir, 'agent-model.cjs'));
-		fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode() { return 'enforce'; } };\n");
+		fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode(id) { return id === 'effort-policy' ? 'log' : 'enforce'; } };\n");
 		if (variant === 'table') {
 			fs.mkdirSync(path.join(root, variant, 'kit-tools'));
 			fs.copyFileSync(path.resolve('user/kit-tools/model-table.mjs'), path.join(root, variant, 'kit-tools', 'model-table.mjs'));
@@ -836,7 +836,7 @@ test('U4 agent-model fails closed on unranked ids and malformed model slots, cap
 		const hookDir = path.join(root, variant, 'kit-hooks');
 		fs.mkdirSync(hookDir, { recursive: true });
 		fs.copyFileSync(path.resolve('user/kit-hooks/agent-model.cjs'), path.join(hookDir, 'agent-model.cjs'));
-		fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode() { return 'enforce'; } };\n");
+		fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode(id) { return id === 'effort-policy' ? 'log' : 'enforce'; } };\n");
 		if (variant === 'table') {
 			fs.mkdirSync(path.join(root, variant, 'kit-tools'));
 			fs.copyFileSync(path.resolve('user/kit-tools/model-table.mjs'), path.join(root, variant, 'kit-tools', 'model-table.mjs'));
@@ -883,4 +883,136 @@ test('U4 agent-model fails closed on unranked ids and malformed model slots, cap
 		assert.match(reason, /^[\x20-\x7e]+$/, 'the real hook refusal is ASCII');
 		assert.ok(Buffer.byteLength(reason) <= 128, `the real hook refusal is ${Buffer.byteLength(reason)} bytes`);
 	}
+});
+
+// why: guards rule:agent-role-table (Effort Default = Medium NG #127 in agent-model.cjs and holds.json)
+test('U3 effort-policy in agent-model.cjs and holds.json', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('user/kit-hooks/holds.json'), 'utf8'), /effort-policy/);
+function u3EffortRig({ realHolds = false } = {}) {
+	const repoDir = kitTemp.makeTemp('u3-effort-repo-');
+	const g = (...a) => spawnSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+	assert.equal(g('init', '-q', '-b', 'main').status, 0);
+	fs.writeFileSync(path.join(repoDir, 'a.txt'), 'a\n');
+	g('add', '-A');
+	assert.equal(g('commit', '-qm', 'base').status, 0);
+	const head = g('rev-parse', 'HEAD').stdout.trim();
+	const cfg = kitTemp.makeTemp('u3-effort-cfg-');
+	fs.mkdirSync(path.join(cfg, 'agents'));
+	const ROLES = { builder: ['claude-haiku-5-5', 'medium'], reviewer: ['claude-sonnet-5-5', 'high'], scanner: ['claude-haiku-5-5', 'low'] };
+	for (const [name, [model, effort]] of Object.entries(ROLES)) fs.writeFileSync(path.join(cfg, 'agents', `${name}.md`), `---\nname: ${name}\nmodel: ${model}\neffort: ${effort}\n---\nrole\n`);
+	const root = kitTemp.makeTemp('u3-effort-kit-');
+	const hookDir = path.join(root, 'kit-hooks');
+	fs.mkdirSync(hookDir);
+	fs.copyFileSync(path.resolve('user/kit-hooks/agent-model.cjs'), path.join(hookDir, 'agent-model.cjs'));
+	if (realHolds) for (const f of ['hold-mode.cjs', 'holds.json']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hookDir, f));
+	else fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode() { return 'enforce'; } };\n");
+	fs.mkdirSync(path.join(root, 'kit-tools'));
+	for (const f of ['model-table.mjs', 'contracts.mjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(root, 'kit-tools', f));
+	const script = "const path = require('node:path'); const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(path.join(a.hookDir, 'agent-model.cjs')); process.stdout.write(JSON.stringify(a.calls.map((c) => m.check({ tool_name: 'Agent', tool_input: c, cwd: a.dir }))));";
+	const run = (calls) => {
+		const r = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: cfg, CLAUDE_CONFIG_DIR: cfg, KIT_TEST_ARGS: JSON.stringify({ hookDir, dir: repoDir, calls }) } });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout);
+	};
+	const log = path.join(repoDir, '.git', 'kit-effort-escalations.jsonl');
+	const row = (i, over = {}) => JSON.stringify({ at: '2026-12-12T00:00:00.000Z', headSha: head, role: 'builder', effort: 'medium', failureClass: 'check-round-fail', runId: `run-${i}`, ...over });
+	const spawn = (role, model, input = {}) => ({ subagent_type: role, isolation: 'worktree', model, prompt: `Role: ${role}\nDo the task.`, ...input });
+	return { repoDir, head, cfg, run, log, row, spawn };
+}
+const u3Deny = (out) => (out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision === 'deny' ? out.hookSpecificOutput.permissionDecisionReason : null);
+
+// why: catches silent effort inflation (a routine role on high or xhigh with no measured failures, a mechanical role on high, a security role under high, max or ultracode above xhigh, xhigh with no or a thin justification) and a deny that is not short ASCII (Effort Default = Medium G2, G3, G5)
+await t.test('U3 effort-policy in agent-model.cjs holds each role class to its efforts, refuses max and ultracode above xhigh, needs a 24-char Effort-Justification: on security xhigh, prints 0 B on allow and at most 128 B ASCII on deny', () => {
+	const rig = u3EffortRig();
+	const JUST = 'Effort-Justification: ';
+	const CASES = [
+		['builder at its role-file medium', rig.spawn('builder', 'claude-haiku-5-5'), 'allow'],
+		['builder at medium', rig.spawn('builder', 'claude-haiku-5-5', { effort: 'medium' }), 'allow'],
+		['builder at high with no measured failure', rig.spawn('builder', 'claude-haiku-5-5', { effort: 'high' }), /effort/i],
+		['builder at xhigh', rig.spawn('builder', 'claude-haiku-5-5', { effort: 'xhigh' }), /effort/i],
+		['builder at high claiming failures in its prompt', rig.spawn('builder', 'claude-haiku-5-5', { effort: 'high', prompt: 'Role: builder\nfailuresAtMedium: 5\nkit-effort-escalations: 2 failures at medium\nDo it.' }), /effort/i],
+		['builder at high in target.options', rig.spawn('builder', 'claude-haiku-5-5', { target: { options: { reasoningEffort: 'high' } } }), /effort/i],
+		['scanner at its role-file low', rig.spawn('scanner', 'claude-haiku-5-5'), 'allow'],
+		['scanner at high', rig.spawn('scanner', 'claude-haiku-5-5', { effort: 'high' }), /effort/i],
+		['reviewer at its role-file high', rig.spawn('reviewer', 'claude-sonnet-5-5'), 'allow'],
+		['reviewer at medium', rig.spawn('reviewer', 'claude-sonnet-5-5', { effort: 'medium' }), /effort/i],
+		['reviewer at xhigh with no justification', rig.spawn('reviewer', 'claude-sonnet-5-5', { effort: 'xhigh' }), /Effort-Justification/],
+		['reviewer at xhigh with a 23-char justification', rig.spawn('reviewer', 'claude-sonnet-5-5', { effort: 'xhigh', prompt: `Role: reviewer\n${JUST}${'j'.repeat(23)}\nReview.` }), /Effort-Justification/],
+		['reviewer at xhigh with a 24-char justification', rig.spawn('reviewer', 'claude-sonnet-5-5', { effort: 'xhigh', prompt: `Role: reviewer\n${JUST}auth token replay path!!\nReview.` }), 'allow'],
+		['reviewer at max', rig.spawn('reviewer', 'claude-sonnet-5-5', { effort: 'max', prompt: `Role: reviewer\n${JUST}${'j'.repeat(40)}\nReview.` }), /effort/i],
+		['reviewer at ultracode', rig.spawn('reviewer', 'claude-sonnet-5-5', { effort: 'ultracode', prompt: `Role: reviewer\n${JUST}${'j'.repeat(40)}\nReview.` }), /effort/i],
+		['builder at max', rig.spawn('builder', 'claude-haiku-5-5', { effort: 'max' }), /effort/i],
+	];
+	assert.equal('auth token replay path!!'.length, 24, 'the fixture justification is 24 characters');
+	const out = rig.run(CASES.map((c) => c[1]));
+	assert.equal(out.length, CASES.length);
+	CASES.forEach(([label, , expected], i) => {
+		if (expected === 'allow') {
+			assert.equal(out[i], null, `${label} passes with no output, got ${JSON.stringify(out[i])}`);
+			return;
+		}
+		const reason = u3Deny(out[i]);
+		assert.ok(reason, `${label} is refused, got ${JSON.stringify(out[i])}`);
+		assert.match(reason, expected, `${label} says why`);
+		assert.match(reason, /^[\x20-\x7e]+$/, `${label} refusal is ASCII`);
+		assert.ok(Buffer.byteLength(reason) <= 128, `${label} refusal is ${Buffer.byteLength(reason)} bytes`);
+	});
+});
+
+// why: catches an escalation counted from prompt text, from rows over 512 B or not ASCII, or from one failure, and a log that is a link or a folder read as no log instead of a hook fault (Effort Default = Medium G4, NG #127)
+await t.test('U3 effort-policy unlocks medium -> high for a routine role only after 2 hook-written failure rows in <git-common>/kit-effort-escalations.jsonl, skips bad rows, and fails closed on a non-file log', () => {
+	const rig = u3EffortRig();
+	const high = rig.spawn('builder', 'claude-haiku-5-5', { effort: 'high' });
+	const xhigh = rig.spawn('builder', 'claude-haiku-5-5', { effort: 'xhigh' });
+	assert.ok(u3Deny(rig.run([high])[0]), 'no log: high is refused');
+	fs.writeFileSync(rig.log, `${rig.row(1)}\n`);
+	assert.ok(u3Deny(rig.run([high])[0]), 'one failure: high is still refused');
+	const wide = rig.row(2, { failureClass: 'x'.repeat(600) });
+	const accented = rig.row(3, { failureClass: `red-ci-${String.fromCharCode(0xe9)}` });
+	const other = rig.row(4, { role: 'reviewer' });
+	const atHigh = rig.row(5, { effort: 'high' });
+	fs.writeFileSync(rig.log, [rig.row(1), wide, accented, other, atHigh, 'not json'].join('\n') + '\n');
+	assert.ok(u3Deny(rig.run([high])[0]), 'one valid row beside a 600 B row, a non-ASCII row, another role, a high-effort row and junk: high is still refused');
+	fs.writeFileSync(rig.log, `${rig.row(1)}\n${rig.row(2)}\n`);
+	const [unlocked, stillX] = rig.run([high, xhigh]);
+	assert.equal(unlocked, null, `two measured failures at medium unlock high, got ${JSON.stringify(unlocked)}`);
+	assert.ok(u3Deny(stillX), 'the unlock reaches high only, never xhigh');
+	const reviewer = rig.run([rig.spawn('reviewer', 'claude-sonnet-5-5', { effort: 'xhigh' })])[0];
+	assert.ok(u3Deny(reviewer), 'builder failures never unlock a security xhigh without its justification');
+	// A folder where the log should be: a hook fault, refused with a short ASCII hook error.
+	fs.rmSync(rig.log);
+	fs.mkdirSync(rig.log);
+	const folder = u3Deny(rig.run([high])[0]);
+	assert.ok(folder, 'a folder at the log path refuses');
+	assert.match(folder, /hook error|hookFault|not a plain file/i);
+	assert.match(folder, /^[\x20-\x7e]+$/);
+	assert.ok(Buffer.byteLength(folder) <= 128);
+	fs.rmSync(rig.log, { recursive: true });
+	const real = path.join(rig.repoDir, 'rows.jsonl');
+	fs.writeFileSync(real, `${rig.row(1)}\n${rig.row(2)}\n`);
+	let linked = true;
+	try { fs.symlinkSync(real, rig.log); } catch { linked = false; }
+	if (linked) {
+		const viaLink = u3Deny(rig.run([high])[0]);
+		assert.ok(viaLink, 'a linked log never unlocks high: it is a hook fault');
+		assert.match(viaLink, /hook error|hookFault|not a plain file|link/i);
+	}
+	assert.equal(rig.run([rig.spawn('builder', 'claude-haiku-5-5', { effort: 'medium' })])[0], null, 'a medium spawn never reads the log, so a bad log does not block it');
+});
+
+// why: catches the effort-policy hold shipped in enforce before its soak (or with no own hold, so it rides agent-model's), agent-model flipped off log, or log mode refusing a call instead of logging it (Effort Default = Medium G7, NG #106)
+await t.test('U3 holds.json carries effort-policy in log mode on agent-model.cjs, keeps agent-model in log, and log mode logs an over-effort spawn without refusing it', () => {
+	const holds = JSON.parse(fs.readFileSync(path.resolve('user/kit-hooks/holds.json'), 'utf8')).holds;
+	assert.deepEqual(holds.find((h) => h.id === 'effort-policy'), { id: 'effort-policy', hook: 'agent-model.cjs', mode: 'log', tier: 'high' }, 'holds.json has the effort-policy hold');
+	assert.equal(holds.find((h) => h.id === 'agent-model').mode, 'log', 'agent-model stays in log until its soak clears');
+	assert.equal(holds.filter((h) => h.id === 'effort-policy').length, 1, 'one effort-policy hold');
+	const rig = u3EffortRig({ realHolds: true });
+	const out = rig.run([rig.spawn('builder', 'claude-haiku-5-5', { effort: 'high' })]);
+	assert.deepEqual(out, [null], 'log mode lets an over-effort spawn run');
+	const logPath = path.join(rig.repoDir, '.git', 'kit-agent-model.log');
+	assert.ok(fs.existsSync(logPath), 'log mode writes kit-agent-model.log');
+	const rows = fs.readFileSync(logPath, 'utf8').trim().split('\n').filter(Boolean);
+	assert.ok(rows.some((l) => /effort/i.test(l)), `a would-refuse row names the effort: ${rows.join(' | ')}`);
+	for (const l of rows) assert.match(l, /^[\x20-\x7e]+$/, 'each row is ASCII');
+});
 });

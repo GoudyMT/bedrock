@@ -662,6 +662,13 @@ jobs:
       - name: Flips within the budget (report only)
         run: node scripts/flip-plan.mjs --base ${{ github.event.pull_request.base.sha }} --budget 150 || echo "flip-plan exit $? is report only, so this job still passes"
 
+      # Intake #1 Row 2: the added code no test needs (DRA-SubHunk), named for a person to read. Diagnostic only: it reverts
+      # nothing in the checkout, and a residue, a timeout or a failure never fails this job.
+      - name: Added code no test needs (report only)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: timeout 45 node scripts/diff-residue.mjs --base "$BASE_SHA" || echo "diff-residue exit $? is report only, so this job still passes"
+
   # K373 (1.51.4, CIFP): the merge gate's content checks, in a job with no needs, so one fault does not hide the next: every
   # step runs (!cancelled()), and the last step writes the ids of the base-copy steps that failed as this job's output.
   # kit-tests needs it and prints them in one report. Each check runs the base commit's copy on a PR, the PR's own on main.

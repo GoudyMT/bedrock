@@ -1607,13 +1607,13 @@ test('kit-hook.cjs prompt resolves kit-prompt.mjs through kitDir, and runs its i
 test('holds.json carries 5 security, 16 high and 2 process holds, with grounding and warm-agents process and ci-fix enforce', () => {
   const holds = JSON.parse(fs.readFileSync(path.resolve('user/kit-hooks/holds.json'), 'utf8')).holds;
   const count = (t) => holds.filter((h) => h.tier === t).length;
-  assert.deepEqual([count('security'), count('high'), count('process')], [5, 18, 2]);
+  assert.deepEqual([count('security'), count('high'), count('process')], [5, 20, 2]);
   const tierOf = (id) => holds.find((h) => h.id === id)?.tier;
   assert.equal(tierOf('grounding'), 'process');
   assert.equal(tierOf('warm-agents'), 'process');
   for (const id of ['kit-gate', 'spawn-list', 'record-counts']) assert.equal(tierOf(id), 'high', id);
   assert.equal(holds.find((h) => h.id === 'ci-fix').mode, 'enforce');
-  assert.equal(holds.length, 25, 'no hold added or dropped by the flip');
+  assert.equal(holds.length, 27, 'no hold added or dropped by the flip');
 });
 
 // why: catches scripts/kit-prompt.mjs promptCheckReport drifting from scripts/kit.mjs promptCheckReport (U6)
@@ -1844,4 +1844,106 @@ test('U1 install user lands kit-approve.cjs, never kit-start.sh, and the dead he
   assert.ok(!/runsProjectGuard/.test(read(path.resolve('scripts/kit.mjs'))), 'the dead runsProjectGuard export is gone');
   assert.ok(!/nodeScriptAt/.test(read(path.resolve('user/kit-hooks/test-scope.cjs'))), 'the dead nodeScriptAt helper is gone');
   assert.ok(!/kit-start\.sh/.test(read(path.resolve('scripts/kit.mjs'))), 'kit.mjs names no kit-start.sh');
+});
+
+// why: catches a damaged install that only a full release checkout can mend, and an uninstall that takes the owner's files
+test('EVT-0289 SPOF-03 repair puts back a lost kit tool, and uninstall removes the kit files and keeps the owner files', async () => {
+  const mod = await import('../scripts/kit.mjs');
+  assert.equal(typeof mod.repair, 'function', 'kit.mjs exports repair');
+  assert.equal(typeof mod.uninstall, 'function', 'kit.mjs exports uninstall');
+  const { kit, home } = makeKit();
+  fs.mkdirSync(path.join(kit, 'user', 'kit-tools'), { recursive: true });
+  fs.writeFileSync(path.join(kit, 'user', 'kit-tools', 'kit-launch.cjs'), '// stub kit-launch\n');
+  install({ kit, home, target: 'user' });
+  const tool = path.join(home, 'kit-tools', 'kit-launch.cjs');
+  const want = read(tool);
+  fs.rmSync(tool);
+  mod.repair({ kit, home, target: 'user' });
+  assert.equal(read(tool), want, 'repair restores the lost tool');
+  const mine = path.join(home, 'skills', 'mine', 'SKILL.md');
+  fs.mkdirSync(path.dirname(mine), { recursive: true });
+  fs.writeFileSync(mine, 'owner skill\n');
+  mod.uninstall({ home });
+  assert.ok(!fs.existsSync(tool), 'uninstall removes the kit tool');
+  assert.ok(!fs.existsSync(path.join(home, 'kit-install.json')), 'uninstall removes the install record');
+  assert.equal(read(mine), 'owner skill\n', 'the owner skill stays');
+  assert.equal(read(path.join(home, 'kit-owner-profile.md')), '- Likes tests\n', 'the owner profile stays');
+});
+
+// why: catches hooks that depend on a kit checkout staying where it was: the runtime must live in the Claude folder
+test('EVT-0289 SPOF-04 install user lands a loadable kit.mjs and verify.mjs bundle in kit-tools, each hashed in the record', () => {
+  const home = makeTemp('kit-bundle-home-');
+  install({ kit: path.resolve('.'), home, target: 'user' });
+  const stamp = JSON.parse(read(path.join(home, 'kit-install.json')));
+  for (const name of ['kit.mjs', 'verify.mjs']) {
+    const file = path.join(home, 'kit-tools', name);
+    assert.ok(fs.existsSync(file), `kit-tools/${name} is installed`);
+    assert.equal(stamp.files[`kit-tools/${name}`], crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'), `the record hashes ${name}`);
+  }
+  const url = pathToFileURL(path.join(home, 'kit-tools', 'kit.mjs')).href;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(url)})`], { cwd: home, encoding: 'utf8', timeout: 30000 });
+  assert.equal(r.status, 0, `the installed kit.mjs does not load on its own: ${r.stderr}`);
+});
+
+// why: catches a PATH-pinned guard child that cannot find git installed outside the fixed folders
+test('EVT-0289 SPOF-08 install user records the absolute folder of the git it verified', () => {
+  const home = makeTemp('kit-gitdir-home-');
+  install({ kit: path.resolve('.'), home, target: 'user' });
+  const { gitDir } = JSON.parse(read(path.join(home, 'kit-install.json')));
+  assert.ok(typeof gitDir === 'string' && path.isAbsolute(gitDir), `gitDir is ${gitDir}`);
+  assert.ok(fs.existsSync(path.join(gitDir, process.platform === 'win32' ? 'git.exe' : 'git')), 'gitDir holds git');
+});
+
+// why: catches an install on a node that cannot require an ES module, which breaks every CJS hook at its first call
+test('EVT-0289 SPOF-09 kit.mjs refuses a node below 20.19 or 22.12, and the README states the floor', async () => {
+  const mod = await import('../scripts/kit.mjs');
+  assert.equal(typeof mod.nodeFloorProblem, 'function', 'kit.mjs exports nodeFloorProblem');
+  for (const v of ['18.20.4', '20.18.9', '21.7.3', '22.11.0']) assert.match(mod.nodeFloorProblem(v), /20\.19.*22\.12/, `${v} passed`);
+  for (const v of ['20.19.0', '22.12.0', '23.0.0', '24.1.0']) assert.equal(mod.nodeFloorProblem(v), '', `${v} was refused`);
+  assert.match(mod.nodeFloorProblem('20.0.0'), /20\.19/);
+  assert.match(mod.nodeFloorProblem('22.0.0'), /22\.12/);
+});
+
+// why: guards rule:security-standards (tampered runtime file, moved kitDir ENOENT, or agent/symlink uninstall)
+test('U2 R1: kit-hook verifies runtime hashes, survives moved kitDir, and uninstall refuses agent env and symlinks', () => {
+  const home = makeTemp('kit-r1-home-');
+  const proj = makeTemp('kit-r1-proj-');
+  install({ kit: path.resolve('.'), home, target: 'user' });
+  install({ kit: path.resolve('.'), home, target: 'project', projectDir: proj });
+  const stampFile = path.join(home, 'kit-install.json');
+  const stamp = JSON.parse(read(stampFile));
+  for (const rel of ['VERSION', 'kit.config.json', 'CHANGELOG.md', 'rules/cues.json']) {
+    const key = `kit-tools/runtime/${rel}`;
+    assert.ok(stamp.files[key], `install record hashes ${key}`);
+    assert.ok(fs.existsSync(path.join(home, key)), `${key} is bundled`);
+  }
+  // Simulate moved kitDir: kit-hook must still run session-start and prompt without ENOENT.
+  stamp.kitDir = path.join(makeTemp('kit-moved-'), 'gone');
+  fs.writeFileSync(stampFile, JSON.stringify(stamp, null, 2));
+  const runHook = (mode, input) => spawnSync(process.execPath, [path.join(proj, '.claude', 'kit-hook.cjs'), mode], {
+    cwd: proj,
+    input: JSON.stringify(input),
+    encoding: 'utf8',
+    timeout: 30000,
+    env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_PROJECT_DIR: proj, CLAUDE_PLUGIN_ROOT: '' },
+  });
+  const start = runHook('session-start', { source: 'startup', session_id: 's1' });
+  assert.equal(start.status, 0, start.stderr);
+  assert.doesNotMatch(start.stdout, /ENOENT|skipped/i);
+  const prompt = runHook('prompt', { prompt: 'hello', session_id: 's1' });
+  assert.equal(prompt.status, 0, prompt.stderr);
+  assert.doesNotMatch(prompt.stdout, /"decision"\s*:\s*"block"/);
+  // Tamper a runtime file: installedLib must refuse it and fall through to missing-kit full stop.
+  fs.appendFileSync(path.join(home, 'kit-tools', 'runtime', 'scripts', 'kit.mjs'), '\n// tampered\n');
+  const blocked = runHook('prompt', { prompt: 'hello', session_id: 's1' });
+  assert.match(blocked.stdout, /"decision"\s*:\s*"block"/, 'tampered runtime file must be refused');
+  // CLI uninstall refuses AGY/Grok/CI env markers.
+  for (const k of ['ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'CI']) {
+    const r = spawnSync(process.execPath, [path.resolve('scripts/kit.mjs'), 'uninstall'], {
+      encoding: 'utf8',
+      timeout: 15000,
+      env: { ...process.env, KIT_CLAUDE_HOME: home, [k]: '1' },
+    });
+    assert.equal(r.status, 1, `uninstall must refuse ${k}`);
+  }
 });

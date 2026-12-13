@@ -163,7 +163,7 @@ test('U5 recall.mjs and recall-gate.mjs enforce zero-control gate O4b Option 1A 
 	assert.equal(recall.GATE_PIN, 'claude-opus-5-5');
 	assert.equal(recall.gateModel({}), 'claude-opus-5-5');
 	assert.doesNotThrow(() => recall.gateModel({ KIT_GATE_MODEL: 'claude-fable-5-2' }));
-	for (const m of ['claude-sonnet-5-5', 'grok-4.7', 'gemini-4-neon']) assert.throws(() => recall.gateModel({ KIT_GATE_MODEL: m }), /not a gate model/, m);
+	for (const m of ['claude-sonnet-5-5', 'claude-haiku-5-5', 'gpt-5.4-mini']) assert.throws(() => recall.gateModel({ KIT_GATE_MODEL: m }), /not a gate model/, m);
 
 	assert.equal(recall.checkGate(newSetFacts(0)).ok, true);
 	assert.equal(recall.checkGate(newSetFacts(4)).ok, true);
@@ -614,4 +614,56 @@ test('R3-F4 recall.mjs gate fails closed when base had cues and head empties rul
 	const r = spawnSync(process.execPath, [path.join(KIT, 'scripts', 'recall.mjs'), 'gate', base, tip], { cwd: dir, encoding: 'utf8' });
 	assert.equal(r.status, 1, `emptied rules/cues.json passed recall gate: ${r.stdout}${r.stderr}`);
 	assert.match(`${r.stdout}${r.stderr}`, /cues/i);
+});
+
+// why: guards rule:instruments-and-evals - EVT-0288 + SPOF-01 v2 Arm 3a (U5): recall-score.mjs keeps the lines the gate reads, keeps two Opus blind scorers whichever vendor ran the arms, and runs a scorer only inside bwrap with its sign-in passed by file descriptor, never as a readable token folder (Carbon R2 V21-N1)
+test('U5 recall-score.mjs keeps r.lines and the Opus scorers, and run-scorer blinds the scorer in bwrap with fd-passed auth (V21-N1)', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('scripts/recall-score.mjs'), 'utf8'), /run-scorer/);
+const U5_SCORE = path.join(KIT, 'scripts', 'recall-score.mjs');
+const U5_FIX = { desk: '/rt/desk', out: '/rt/recall', workspace: '/ws/kit', oidcDir: '/rt/oidc', home: '/hm', authFd: 3 };
+
+// why: catches a vendor-neutral rewrite that moves the gate's lines (r.lines, Intake #16/#30/#42) or swaps the two Opus blind scorers for a cheaper or same-vendor model
+await t.test('U5 r.lines is printed as before, and the scorers stay two at claude-opus-5-5', async () => {
+	const s = await import(pathToFileURL(U5_SCORE).href);
+	assert.equal(s.SCORERS, 2, 'two blind scorers');
+	assert.equal(s.SCORER_MODEL, 'claude-opus-5-5', 'recall-score.mjs exports SCORER_MODEL, the Opus scorer');
+	assert.equal(typeof s.score, 'function');
+	assert.equal(typeof s.summarize, 'function');
+	const src = fs.readFileSync(U5_SCORE, 'utf8');
+	assert.ok(src.includes("console.log(`\\n${r.lines.join('\\n')}`);"), 'the gate lines are printed byte for byte as before');
+});
+
+// why: catches a scorer sandbox that mounts the sealed map, the workspace, the token folder, the host /proc or a vendor CLI home into the scorer's view, or that reaches its sign-in by a path the scorer can Read instead of a passed descriptor (V21-N1)
+await t.test('U5 scorerSandboxArgs builds a bwrap argv that shows only the desk read-only and passes auth by fd', async () => {
+	const s = await import(pathToFileURL(U5_SCORE).href);
+	assert.equal(typeof s.scorerSandboxArgs, 'function', 'recall-score.mjs exports scorerSandboxArgs');
+	const argv = s.scorerSandboxArgs(U5_FIX);
+	assert.ok(Array.isArray(argv) && argv.every((a) => typeof a === 'string'), 'an argv of strings');
+	assert.equal(argv[0], 'bwrap', 'the scorer runs under bwrap');
+	const at = argv.findIndex((a, i) => a === '--ro-bind' && argv[i + 1] === U5_FIX.desk && argv[i + 2] === U5_FIX.desk);
+	assert.ok(at > 0, 'the desk is bound read-only');
+	assert.ok(argv.includes('--unshare-pid') || argv.includes('--unshare-all'), 'its own pid namespace');
+	assert.ok(argv.includes('--die-with-parent'), 'it dies with the runner');
+	for (const [i, a] of argv.entries()) {
+		if (['--bind', '--ro-bind', '--dev-bind', '--bind-try', '--ro-bind-try'].includes(a)) assert.notEqual(argv[i + 1], '/proc', 'the host /proc is never bound');
+		for (const hidden of [U5_FIX.out, U5_FIX.workspace, U5_FIX.oidcDir]) assert.ok(!a.startsWith(hidden), `the scorer never sees ${hidden}: ${a}`);
+		for (const dot of ['.claude', '.gemini', '.codex', '.xai', '.grok', '.config']) assert.notEqual(a, `${U5_FIX.home}/${dot}`, `the scorer never sees ~/${dot}`);
+	}
+	const fd = String(U5_FIX.authFd);
+	const byFile = argv.some((a, i) => a === '--file' && argv[i + 1] === fd);
+	const byPath = argv.some((a) => a.includes(`/dev/fd/${fd}`));
+	assert.ok(byFile || byPath, 'the sign-in reaches the scorer by the passed descriptor');
+	assert.throws(() => s.scorerSandboxArgs({ ...U5_FIX, authFd: undefined }), /fd|descriptor|auth/i, 'no descriptor, no scorer');
+});
+
+// why: catches a run-scorer that starts a scorer with no sandbox or another sandbox, so the blind scorer could read the sealed map or the token
+await t.test('U5 run-scorer is offered with --sandbox bwrap and refuses any other sandbox before a scorer starts', () => {
+	const usage = spawnSync(process.execPath, [U5_SCORE], { cwd: KIT, encoding: 'utf8' });
+	assert.equal(usage.status, 2);
+	assert.match(`${usage.stdout}${usage.stderr}`, /run-scorer/, 'the usage names run-scorer');
+	assert.match(`${usage.stdout}${usage.stderr}`, /--sandbox bwrap/, 'the usage names --sandbox bwrap');
+	const none = spawnSync(process.execPath, [U5_SCORE, 'run-scorer', '--sandbox', 'none', '--provider', 'anthropic', '--desk', kitTemp.makeTemp('u5-desk-')], { cwd: KIT, encoding: 'utf8', env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot || '' } });
+	assert.notEqual(none.status, 0, 'a scorer with no bwrap is refused');
+	assert.match(`${none.stdout}${none.stderr}`, /bwrap/, 'the refusal names bwrap');
+});
 });

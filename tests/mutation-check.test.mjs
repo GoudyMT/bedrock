@@ -504,3 +504,115 @@ test('mutation-check CLI rejects allow entries missing a non-empty why string wi
 	const ok = check(dir, ['src/a.cjs']);
 	assert.equal(ok.status, 0, `control valid why must exit 0: ${ok.stdout}${ok.stderr}`);
 });
+
+// why: guards rule:test-value (Intake #27 U0a: a flip counts as caught only on an assertion, runs target-first and is bounded)
+test('U4 mutation-check --assert-only counts only ERR_ASSERTION kills, --target-first orders and skips infrastructure, and --max-flips bounds the run', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('scripts/mutation-check.mjs'), 'utf8'), /--assert-only/);
+	// A repo with a line a test pins on an assertion (isPos) and a line whose flip only crashes its test (mk returns void).
+	const crashRepo = () => {
+		const dir = kitTemp.makeTemp('mutrepo-u4-');
+		fs.mkdirSync(path.join(dir, 'src'));
+		fs.mkdirSync(path.join(dir, 'tests'));
+		fs.writeFileSync(path.join(dir, 'src', 'c.cjs'), ['exports.isPos = (x) => x > 0;', 'exports.mk = (x) => { return { n: x }; };', ''].join('\n'));
+		fs.writeFileSync(path.join(dir, 'tests', 'c.test.mjs'), [
+			`import { test } from ${HARNESS};`,
+			"import assert from 'node:assert/strict';",
+			"import { createRequire } from 'node:module';",
+			"const c = createRequire(import.meta.url)('../src/c.cjs');",
+			"test('pos', () => { assert.equal(c.isPos(1), true); assert.equal(c.isPos(-1), false); });",
+			"test('mk', () => { const n = c.mk(3).n; assert.ok(n !== null); });",
+			'',
+		].join('\n'));
+		sh(dir, 'init', '-q', '-b', 'main');
+		sh(dir, 'add', '.');
+		sh(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'fixture');
+		const r = spawnSync(process.execPath, [RUNNER, '--map', '--shards', '1', path.join(dir, 'tests', 'c.test.mjs')], { cwd: dir, encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stdout + r.stderr);
+		return dir;
+	};
+	// A repo with twelve flippable lines, every one reached by one test.
+	const wideRepo = () => {
+		const dir = kitTemp.makeTemp('mutrepo-u4w-');
+		fs.mkdirSync(path.join(dir, 'src'));
+		fs.mkdirSync(path.join(dir, 'tests'));
+		fs.writeFileSync(path.join(dir, 'src', 'w.cjs'), Array.from({ length: 12 }, (_, i) => `exports.f${i} = (x) => x > ${i};`).join('\n') + '\n');
+		fs.writeFileSync(path.join(dir, 'tests', 'w.test.mjs'), [
+			`import { test } from ${HARNESS};`,
+			"import assert from 'node:assert/strict';",
+			"import { createRequire } from 'node:module';",
+			"const w = createRequire(import.meta.url)('../src/w.cjs');",
+			`test('all', () => { for (let i = 0; i < 12; i++) assert.equal(w['f' + i](i + 1), true); });`,
+			'',
+		].join('\n'));
+		sh(dir, 'init', '-q', '-b', 'main');
+		sh(dir, 'add', '.');
+		sh(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'fixture');
+		const r = spawnSync(process.execPath, [RUNNER, '--map', '--shards', '1', path.join(dir, 'tests', 'w.test.mjs')], { cwd: dir, encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stdout + r.stderr);
+		return dir;
+	};
+
+	// why: catches ADV-3: a flip whose test only crashes (a TypeError, not an assertion) counted as caught, a false pass on a hollow test
+	await t.test('--assert-only names a crash-only flip a survivor and still counts an assertion kill', () => {
+		const dir = crashRepo();
+		const legacy = check(dir, ['src/c.cjs']);
+		assert.match(legacy.stdout, /caught src\/c\.cjs:2 /, `control: the legacy mode counts the crash as caught: ${legacy.stdout}${legacy.stderr}`);
+		const strict = check(dir, ['src/c.cjs', '--assert-only']);
+		assert.equal(strict.status, 1, `a crash-only flip survives under --assert-only: ${strict.stdout}${strict.stderr}`);
+		assert.match(strict.stdout, /SURVIVED src\/c\.cjs:2 return x to return void x/, strict.stdout);
+		assert.match(strict.stdout, /caught src\/c\.cjs:1 /, 'an assertion kill is still caught');
+		assert.match(strict.stdout, /mutation check: 2 flips, 1 caught, 1 survived/);
+	});
+
+	// why: catches runTests reading a non-zero exit as a kill when asked for assertion kills only (the code!==0 gap at mutation-check.mjs:229)
+	await t.test('runTests with { assertOnly: true } reads a TypeError as no catch and an assertion as a catch', async () => {
+		const m = await import(pathToFileURL(CHECK).href);
+		const dir = kitTemp.makeTemp('mut-runtests-u4-');
+		fs.mkdirSync(path.join(dir, 'tests'));
+		fs.writeFileSync(path.join(dir, 'tests', 'r.test.mjs'), [
+			`import { test } from ${HARNESS};`,
+			"import assert from 'node:assert/strict';",
+			"test('crash', () => { const o = undefined; return o.size > 0; });",
+			"test('assert', () => { assert.equal(1, 2); });",
+			'',
+		].join('\n'));
+		const home = { KIT_CLAUDE_HOME: kitTemp.makeTemp('mut-home-u4-') };
+		const crash = await m.runTests(dir, ['tests/r.test.mjs::crash'], 60000, home, undefined, { assertOnly: true });
+		assert.equal(crash.caught, false, 'a crash is no assertion kill');
+		const legacy = await m.runTests(dir, ['tests/r.test.mjs::crash'], 60000, home);
+		assert.equal(legacy.caught, true, 'control: without assertOnly the crash still counts');
+		const kill = await m.runTests(dir, ['tests/r.test.mjs::assert'], 60000, home, undefined, { assertOnly: true });
+		assert.equal(kill.caught, true, 'an assertion failure is a kill');
+		assert.deepEqual(kill.caughtBy, ['tests/r.test.mjs::assert']);
+	});
+
+	// why: catches a target-first order that runs unrelated suites first (B3-09 wasted 12 runs) or flips kit-temp/safe-spawn reached by every test
+	await t.test('targetFirst puts the tests named after the source first and skips kit-temp and safe-spawn', async () => {
+		const m = await import(pathToFileURL(CHECK).href);
+		assert.equal(typeof m.targetFirst, 'function', 'mutation-check.mjs exports targetFirst');
+		const keys = ['tests/zeta.test.mjs::z', 'tests/plan-check.test.mjs::p', 'tests/alpha.test.mjs::a', 'tests/plan-check.test.mjs::q'];
+		assert.deepEqual(m.targetFirst('user/kit-tools/plan-check.mjs', keys), ['tests/plan-check.test.mjs::p', 'tests/plan-check.test.mjs::q', 'tests/zeta.test.mjs::z', 'tests/alpha.test.mjs::a'], 'the direct suite first, the rest in their given order');
+		assert.deepEqual(m.targetFirst('project/.claude/kit-temp.cjs', keys), [], 'kit-temp is infrastructure: no flip of it is run');
+		assert.deepEqual(m.targetFirst('user/kit-tools/safe-spawn.cjs', keys), [], 'safe-spawn is infrastructure: no flip of it is run');
+	});
+
+	// why: catches an unbounded run (B3-03: 171 flips at 15 s each, 44 minutes) and a bound that takes a bad value
+	await t.test('--max-flips caps the flips, --target-first defaults the cap to 8, and a bad cap is a usage error', () => {
+		const dir = wideRepo();
+		assert.match(check(dir, ['src/w.cjs', '--count']).stdout, /^flips: 12$/m, 'control: twelve flips unbounded');
+		assert.match(check(dir, ['src/w.cjs', '--count', '--max-flips', '5']).stdout, /^flips: 5$/m);
+		assert.match(check(dir, ['src/w.cjs', '--count', '--target-first']).stdout, /^flips: 8$/m, '--target-first bounds the run at 8 by default');
+		for (const bad of ['0', '-1', 'x', '2.5']) {
+			const r = check(dir, ['src/w.cjs', '--count', '--max-flips', bad]);
+			assert.equal(r.status, 2, `--max-flips ${bad} must be a usage error: ${r.stdout}${r.stderr}`);
+			assert.match(r.stderr, /--max-flips/);
+		}
+		const run = check(dir, ['src/w.cjs', '--max-flips', '2', '--assert-only']);
+		assert.match(run.stdout, /mutation check: 2 flips, 2 caught, 0 survived/, run.stdout + run.stderr);
+		assert.match(run.stdout, /capped at 2 of 12/, `capped summary missing total: ${run.stdout}`);
+		const tf = check(dir, ['src/w.cjs', '--target-first', '--assert-only']);
+		assert.match(tf.stdout, /capped at 8 of 12/, `target-first cap summary missing total: ${tf.stdout}`);
+		const fullRun = check(dir, ['src/w.cjs', '--max-flips', '20', '--assert-only']);
+		assert.doesNotMatch(fullRun.stdout, /capped at/, `uncapped run claimed a cap: ${fullRun.stdout}`);
+	});
+}); // U4

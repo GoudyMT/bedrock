@@ -659,3 +659,226 @@ test('plugin-launch blocks decoy file_path, tilde reads, PowerShell FileSystem p
 	assert.equal(open.status, 0, open.stderr);
 	assert.notEqual(decision(open.out), 'deny', 'control: in-tree Read passes');
 });
+
+// why: guards rule:security-standards (a command that only looks like a kit tool run is read as one)
+test('parseExactPluginNodeCall accepts only an exact Bash or PowerShell node call of a plugin tool (#128)', () => {
+	const { parseExactPluginNodeCall } = createRequire(import.meta.url)(path.resolve('user/kit-tools/plugin-launch.cjs'));
+	const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });
+	const pwsh = (command) => ({ tool_name: 'PowerShell', tool_input: { command } });
+	assert.equal(typeof parseExactPluginNodeCall, 'function', 'plugin-launch.cjs exports parseExactPluginNodeCall');
+	const root = plugin();
+	const R = fwd(root);
+	const tool = `"${R}/kit-tools/merge-gate.mjs"`;
+	const faults = [];
+	const yes = (label, input, at = root) => { if (!parseExactPluginNodeCall(input, at)) faults.push(`${label} was refused`); };
+	const no = (label, input, at = root) => { if (parseExactPluginNodeCall(input, at)) faults.push(`${label} was accepted`); };
+	yes('Bash plain', bash(`node ${tool} --help`));
+	yes('PowerShell plain', pwsh(`node ${tool} --help`));
+	yes('audits tool', bash(`node "${R}/kit-tools/audits/name-check.mjs" --help`));
+	yes('skill tool', bash(`node "${R}/skills/pre-pr-sweep/approve.mjs" --help`));
+	yes('braced variable', bash('node "${CLAUDE_PLUGIN_ROOT}/kit-tools/merge-gate.mjs" --help'));
+	yes('bare variable', bash('node "$CLAUDE_PLUGIN_ROOT/kit-tools/merge-gate.mjs"'));
+	yes('PowerShell variable', pwsh('node "$env:CLAUDE_PLUGIN_ROOT/kit-tools/merge-gate.mjs"'));
+	yes('comma, quoted space and range args', bash(`node ${tool} a,b "two words" abc123..def456 --x=1`));
+	no('Monitor', { tool_name: 'Monitor', tool_input: { command: `node ${tool}` } });
+	no('terminal tool', { tool_name: 'mcp__terminal__run_in_terminal', tool_input: { command: `node ${tool}` } });
+	no('plugin data variable', bash('node "${CLAUDE_PLUGIN_DATA}/kit-tools/merge-gate.mjs"'));
+	no('lower-case variable', bash('node "${claude_plugin_root}/kit-tools/merge-gate.mjs"'));
+	no('PowerShell spelling in Bash', bash('node "$env:CLAUDE_PLUGIN_ROOT/kit-tools/merge-gate.mjs"'));
+	no('Bash spelling in PowerShell', pwsh('node "${CLAUDE_PLUGIN_ROOT}/kit-tools/merge-gate.mjs"'));
+	no('non-ASCII argument', bash(`node ${tool} caf${String.fromCharCode(0xe9)}`));
+	no('tab separator', bash(`node\t${tool}`));
+	no('backslash', bash(`node ${tool} a\\b`));
+	no('single quote', bash(`node ${tool} 'a'`));
+	no('tilde argument', bash(`node ${tool} ~/x`));
+	no('8.3 argument', bash(`node ${tool} RUNNER~1`));
+	no('8.3 tool name', bash(`node "${R}/kit-tools/MERGE-~1.mjs"`));
+	no('quote-split tool path', bash(`node "${R}/kit-to""ols/merge-gate.mjs"`));
+	no('leading comma argument', bash(`node ${tool} ,x`));
+	no('leading at argument', bash(`node ${tool} @x`));
+	no('chained command', bash(`node ${tool} --help; echo x`));
+	no('nested audits folder', bash(`node "${R}/kit-tools/audits/sub/x.mjs"`));
+	// An 8.3 part is allowed only in the root itself, which the check already knows.
+	const short = path.join(os.tmpdir(), 'RUNNER~1', 'kit-plugin');
+	yes('8.3 root', bash(`node "${fwd(short)}/kit-tools/merge-gate.mjs"`), short);
+	const tilde = path.join(os.tmpdir(), '~', 'kit-plugin');
+	no('bare tilde in the root', bash(`node "${fwd(tilde)}/kit-tools/merge-gate.mjs"`), tilde);
+	assert.deepEqual(faults, []);
+});
+
+// why: guards rule:security-standards (a kit tool run that is refused, or a looser call let through as one)
+test('writesPlugin lets only Bash and PowerShell run a plugin tool, audits and root variables included (#128)', () => {
+	const { writesPlugin } = createRequire(import.meta.url)(path.resolve('user/kit-tools/plugin-launch.cjs'));
+	const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });
+	const pwsh = (command) => ({ tool_name: 'PowerShell', tool_input: { command } });
+	const root = plugin();
+	const repo = gitRepo();
+	const R = fwd(root);
+	const faults = [];
+	const ask = (input) => writesPlugin({ ...input, cwd: repo }, root);
+	const open = (label, input) => { const why = ask(input); if (why) faults.push(`${label} was held: ${why}`); };
+	const held = (label, input) => { if (!ask(input)) faults.push(`${label} was allowed`); };
+	const audit = `node "${R}/kit-tools/audits/name-check.mjs" --help`;
+	open('audits Bash', bash(audit));
+	open('audits PowerShell', pwsh(audit));
+	open('braced variable', bash('node "${CLAUDE_PLUGIN_ROOT}/kit-tools/merge-gate.mjs" --help'));
+	open('PowerShell variable', pwsh('node "$env:CLAUDE_PLUGIN_ROOT/kit-tools/merge-gate.mjs" --help'));
+	open('commit range', bash(`node "${R}/kit-tools/merge-gate.mjs" abc123..def456`));
+	held('audits redirect', bash(`${audit} > "${R}/launch.cjs"`));
+	held('Monitor', { tool_name: 'Monitor', tool_input: { command: `node "${R}/kit-tools/merge-gate.mjs" --help` } });
+	held('terminal tool', { tool_name: 'mcp__terminal__run_in_terminal', tool_input: { command: `node "${R}/kit-tools/merge-gate.mjs" --help` } });
+	held('plugin data variable', bash('node "${CLAUDE_PLUGIN_DATA}/kit-tools/merge-gate.mjs"'));
+	held('climbing option value', bash(`node "${R}/kit-tools/merge-gate.mjs" --x=..`));
+	held('climbing argument', bash(`node "${R}/kit-tools/merge-gate.mjs" ../x`));
+	assert.deepEqual(faults, []);
+});
+
+// why: guards rule:security-standards (S1 H2: a variable-led wildcard or partial name of the plugin folder, or a command
+// sent under CommandLine, cmd or input, reached the plugin unread)
+test('S1 H2 writesPlugin fails closed on a variable-led wildcard path and reads command, CommandLine, cmd and input', () => {
+	const { writesPlugin, reachesByV21 } = createRequire(import.meta.url)(path.resolve('user/kit-tools/plugin-launch.cjs'));
+	assert.equal(typeof reachesByV21, 'function', 'plugin-launch.cjs exports reachesByV21');
+	const root = plugin();
+	const repo = gitRepo();
+	const R = fwd(root);
+	const faults = [];
+	for (const command of ['cat $X/kit-pl*/launch.cjs', 'echo x > $X/kit-plu?in/launch.cjs', 'cp a ${X}/kit-pl$Y/launch.cjs', 'cp a %X%/kit-*/launch.cjs']) {
+		if (!reachesByV21(command, repo, [root], 'Bash')) faults.push(`${command} was not read as a reach`);
+	}
+	if (reachesByV21('cat $X/*.log', repo, [root], 'Bash')) faults.push('control: a variable-led wildcard that cannot name the plugin was held');
+	for (const key of ['CommandLine', 'cmd', 'input']) {
+		if (!writesPlugin({ tool_name: 'PowerShell', tool_input: { [key]: `Set-Content "${R}/launch.cjs" x` }, cwd: repo }, root)) faults.push(`a command under ${key} was not read`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: guards rule:security-standards (an approval attestation minted for a tool that is not a shell the grammar covers)
+test('a Monitor call of the plugin approve script mints no attestation (#128)', () => {
+	const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });
+	const root = plugin();
+	const repo = gitRepo();
+	const command = `node "${fwd(root)}/skills/pre-pr-sweep/approve.mjs"`;
+	const at = (id) => path.join(repo, '.git', 'kit-plugin-attest', `${id}.json`);
+	launch(root, { ...bash(command), cwd: repo, tool_use_id: 'toolu_v21_bash' });
+	launch(root, { tool_name: 'Monitor', tool_input: { command }, cwd: repo, tool_use_id: 'toolu_v21_monitor' });
+	assert.equal(fs.existsSync(at('toolu_v21_bash')), true, 'control: the Bash call is attested');
+	assert.equal(fs.existsSync(at('toolu_v21_monitor')), false);
+});
+
+// why: guards rule:security-standards (a plugin path glued to a separator, split by quotes or hidden behind a cd flag)
+test('reachesByV21 reads split, quoted, tilde, PowerShell-space and cd-flag spellings of the plugin folder (#128)', () => {
+	const { reachesByV21 } = createRequire(import.meta.url)(path.resolve('user/kit-tools/plugin-launch.cjs'));
+	assert.equal(typeof reachesByV21, 'function', 'plugin-launch.cjs exports reachesByV21');
+	const base = path.join(os.homedir(), 'kit-home-probe');
+	const root = path.join(base, 'kit-plugin');
+	const cwd = path.join(os.homedir(), 'kit-home-work');
+	const R = fwd(root);
+	const rel = fwd(path.relative(os.homedir(), root));
+	const faults = [];
+	const reach = (command, tool = 'Bash') => reachesByV21(command, cwd, [root], tool);
+	const held = (command, tool) => { if (!reach(command, tool)) faults.push(`missed: ${JSON.stringify(command)}`); };
+	const open = (command, tool) => { if (reach(command, tool)) faults.push(`false hit: ${JSON.stringify(command)}`); };
+	held(`tar --file=${R}/launch.cjs`);
+	held(`Set-Content -Path x,${R}/launch.cjs`, 'PowerShell');
+	held(`scp x:${R}/launch.cjs .`);
+	held(`echo x > ../kit-home-probe/kit-pl''ugin/launch.cjs`);
+	held(`echo x > ../kit-home-probe/kit-pl""ugin/launch.cjs`, 'PowerShell');
+	held(`Set-Content -Path x,~/${rel}/launch.cjs`, 'PowerShell');
+	held(`tool --out=~/${rel}/x`);
+	held(`tool x:~/${rel}/x`);
+	held(`Remove-Item\u0085${R}/launch.cjs`, 'PowerShell');
+	held(`Remove-Item\u001c${R}/launch.cjs`, 'PowerShell');
+	for (const cd of ['cd -P', 'pushd -n', 'Set-Location -LiteralPath']) {
+		held(`${cd} "${fwd(base)}" && echo x > kit-pl''ugin/launch.cjs`, cd.startsWith('Set') ? 'PowerShell' : 'Bash');
+	}
+	open('echo hello');
+	open('git log abc123..def456');
+	open(`cd -P "${fwd(cwd)}" && echo ok`);
+	assert.deepEqual(faults, []);
+});
+
+// why: guards rule:security-standards (a Git Bash or Cygwin drive path that reaches the plugin folder unread)
+test('reachesByV21 reads MSYS and Cygwin drive paths as the plugin folder (#128)', { windows: true }, () => {
+	const { reachesByV21 } = createRequire(import.meta.url)(path.resolve('user/kit-tools/plugin-launch.cjs'));
+	assert.equal(typeof reachesByV21, 'function', 'plugin-launch.cjs exports reachesByV21');
+	const root = path.join(os.homedir(), 'kit-home-probe', 'kit-plugin');
+	const cwd = path.join(os.homedir(), 'kit-home-work');
+	const R = fwd(root);
+	const drive = R[0].toLowerCase();
+	const missed = [`/${drive}`, `/cygdrive/${drive}`, `/proc/cygdrive/${drive}`].filter((p) => !reachesByV21(`echo x > ${p}${R.slice(2)}/launch.cjs`, cwd, [root], 'Bash'));
+	assert.deepEqual(missed, []);
+});
+
+// why: guards rule:security-standards (a skill file the launcher never hashes, so an edit to it goes unseen)
+test('the plugin manifest names every file under skills/ (#128)', () => {
+	const root = plugin();
+	const man = JSON.parse(fs.readFileSync(path.join(root, 'guard-manifest.json'), 'utf8')).files;
+	const files = Object.keys(tree(path.join(root, 'skills'))).map((f) => `skills/${f}`);
+	assert.ok(files.length > 0, 'control: the build holds skills');
+	assert.deepEqual(files.filter((f) => !man[f]), []);
+});
+
+// why: guards rule:security-standards (code planted under skills/, or the whole folder swapped for a link)
+test('checkManifest refuses an unmanifested skills file and a linked skills folder (#128)', () => {
+	const { checkManifest } = createRequire(import.meta.url)(path.resolve('user/kit-tools/plugin-launch.cjs'));
+	const pluginCopy = () => { const r = path.join(makeTemp('plugin-v21-'), 'kit-plugin'); fs.cpSync(plugin(), r, { recursive: true }); return r; };
+	const added = pluginCopy();
+	assert.deepEqual(checkManifest(added).changed, [], 'control: an untouched copy');
+	fs.writeFileSync(path.join(added, 'skills', 'pre-pr-sweep', 'planted.py'), '');
+	assert.match(checkManifest(added).changed.join('\n'), /skills\/pre-pr-sweep\/planted\.py/);
+	const linked = pluginCopy();
+	const moved = path.join(makeTemp('plugin-skills-'), 'skills');
+	fs.cpSync(path.join(linked, 'skills'), moved, { recursive: true });
+	fs.rmSync(path.join(linked, 'skills'), { recursive: true, force: true });
+	fs.symlinkSync(moved, path.join(linked, 'skills'), process.platform === 'win32' ? 'junction' : 'dir');
+	assert.notDeepEqual(checkManifest(linked).changed, []);
+});
+
+// why: guards rule:kit-standards (a plugin skill that points at owner files inside the plugin folder)
+test('the plugin methodology-kit skill names the owner files in ~/.claude and the plugin README (#128)', () => {
+	const text = fs.readFileSync(path.join(plugin(), 'skills', 'methodology-kit', 'SKILL.md'), 'utf8');
+	const want = ['~/.claude/kit-install.json', '~/.claude/kit-owner-profile.md', '${CLAUDE_PLUGIN_ROOT}/kit/README.md'];
+	assert.deepEqual(want.filter((w) => !text.includes(w)), []);
+	assert.doesNotMatch(text, /\$\{CLAUDE_PLUGIN_ROOT\}\/kit-(install\.json|owner-profile\.md)/); // pin: 1
+});
+
+// why: guards rule:kit-standards (a plugin published with no README, or one that is not plain ASCII)
+test('build plugin writes a 244 byte ASCII README.md at the plugin root (#128)', () => {
+	const file = path.join(plugin(), 'README.md');
+	assert.equal(fs.existsSync(file), true, 'the plugin root holds README.md');
+	const bytes = fs.readFileSync(file);
+	assert.equal(bytes.length, 244);
+	assert.equal(bytes.every((b) => b === 10 || (b >= 32 && b <= 126)), true);
+});
+
+// why: guards rule:security-standards (a rollback switch that also turns off the refusal of a changed guard file)
+test('KIT_PLUGIN_MANIFEST_MODE=legacy skips the skills scan, says so at start, and still fails closed (#128)', () => {
+	const root = path.join(makeTemp('plugin-v21-'), 'kit-plugin');
+	fs.cpSync(plugin(), root, { recursive: true });
+	const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });
+	const repo = gitRepo();
+	const call = { ...bash('git status'), cwd: repo, session_id: 's1' };
+	const legacy = { KIT_PLUGIN_MANIFEST_MODE: 'legacy' };
+	const start = (env) => spawnSync(process.execPath, [path.join(root, 'launch.cjs'), 'session-start'], { input: JSON.stringify({ source: 'startup', cwd: repo }), encoding: 'utf8', timeout: 40000, env: { ...process.env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PROJECT_DIR: repo, ...env } }).stdout;
+	assert.doesNotMatch(start({ KIT_PLUGIN_MANIFEST_MODE: '' }), /KIT_PLUGIN_MANIFEST_MODE/);
+	fs.writeFileSync(path.join(root, 'skills', 'pre-pr-sweep', 'planted.py'), '');
+	assert.equal(decision(launch(root, call).out), 'deny', 'the default mode refuses the planted file');
+	assert.notEqual(decision(launch(root, call, undefined, legacy).out), 'deny', 'legacy mode does not scan skills/');
+	assert.match(start(legacy), /KIT_PLUGIN_MANIFEST_MODE/);
+	fs.appendFileSync(path.join(root, 'kit-hooks', 'call-cap.cjs'), '\n// one line more\n');
+	assert.equal(decision(launch(root, call, undefined, legacy).out), 'deny', 'a changed guard file');
+	fs.writeFileSync(path.join(root, 'guard-manifest.json'), '{');
+	assert.equal(decision(launch(root, call, undefined, legacy).out), 'deny', 'a corrupt manifest');
+});
+
+// why: guards rule:security-standards (slash-free plugin name or glob after cd to plugin parent)
+test('U2 R1: reachesByV21 blocks slash-free plugin name and glob from parent dir', () => {
+	const { reachesByV21 } = createRequire(import.meta.url)(path.resolve('user/kit-tools/plugin-launch.cjs'));
+	assert.equal(typeof reachesByV21, 'function', 'plugin-launch.cjs exports reachesByV21');
+	const base = path.join(os.homedir(), 'kit-home-probe');
+	const root = path.join(base, 'kit-plugin');
+	const cwd = path.join(os.homedir(), 'kit-home-work');
+	assert.equal(reachesByV21(`cd "${fwd(base)}" && rm -rf kit-plugin`, cwd, [root], 'Bash'), true);
+	assert.equal(reachesByV21(`cd "${fwd(base)}" && rm -rf kit*`, cwd, [root], 'Bash'), true);
+	assert.equal(reachesByV21(`cd "${fwd(base)}" && echo ok`, cwd, [root], 'Bash'), false);
+});

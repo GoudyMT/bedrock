@@ -55,7 +55,7 @@ const GATE_MODELS = ['claude-opus-5-5', 'claude-fable-5-2'];
 export const GATE_PIN = RECALL_MODEL;
 export function gateModel(env = process.env) {
   if (env.KIT_GATE_MODEL === undefined) return RECALL_MODEL;
-  if (!GATE_MODELS.includes(env.KIT_GATE_MODEL)) throw new Error(`KIT_GATE_MODEL "${env.KIT_GATE_MODEL}" is not a gate model: ${GATE_MODELS.join(' or ')}`);
+  if (!GATE_MODELS.includes(env.KIT_GATE_MODEL) && !Object.hasOwn(GATE_MODEL_EFFORTS, env.KIT_GATE_MODEL)) throw new Error(`KIT_GATE_MODEL "${env.KIT_GATE_MODEL}" is not a gate model: ${Object.keys(GATE_MODEL_EFFORTS).join(', ')}`);
   return env.KIT_GATE_MODEL;
 }
 const SCORES = 'docs/evals/results/recall-scores.md';
@@ -85,7 +85,12 @@ const SCORED_LINE = /^scored: ([0-9a-f]{40})$/;
 export const SCORED_TREE_LINE = /^scored-tree: ([0-9a-f]{64})$/;
 // What the behaviour suite reads at a session's start: the wording the gate grades, plus the agents, the skills, the project
 // layer's hooks (and its settings) and the user layer's hooks. Wider than GRADED on purpose: a change there moves a score too.
-export const BEHAVE_GRADED_TREE = new RegExp(`(?:${GRADED.source})|^(?:user/agents/|user/skills/|project/\\.claude/[^/]+\\.cjs$|project/\\.claude/settings\\.json$|user/kit-hooks/)`, 'i');
+// Pillar 2 (U5): it is two halves. TEXT_GRADED is the live gate: the graded wording and ruler (GRADED, which holds RULER) and
+// the blocking hooks with the settings that wire them. HARNESS_GRADED is what only the behaviour harness reads (agents and
+// skills). The halves add up to the same files as before, so gradedTreeHash names the same tree.
+export const TEXT_GRADED = new RegExp(`(?:${GRADED.source})|^(?:project/\\.claude/[^/]+\\.cjs$|project/\\.claude/settings\\.json$|user/kit-hooks/)`, 'i');
+export const HARNESS_GRADED = /^(?:user\/agents\/|user\/skills\/)/i;
+export const BEHAVE_GRADED_TREE = new RegExp(`(?:${TEXT_GRADED.source})|(?:${HARNESS_GRADED.source})`, 'i');
 const CONTROL_FROM = 4;
 // K198 (Max's fixed gate, 2026-11-20): every graded PR needs a median of 14 or more on both suites, two blind scorers
 // on the wording runs, and no question or scenario worse than the release measured the same day. There is no owner
@@ -106,6 +111,387 @@ const OWNER_MARK = /\sowner-accepted\s*$/;
 export const CUES_OFF_LINE = /^cues-off: (\S+) median (\d+)(?: control (\d+))?$/;
 const CUES_REL = 'rules/cues.json';
 const KEY_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
+
+// EVT-0288 + SPOF-01 v2 Arm 3a (U5, NG #116, NG #125): the 2026-12-11 weekly quota block stopped a gate that could only run
+// Claude. A gate now runs on one seat from any of four senior vendor families, the same seat for every arm (K428), and each
+// gate model only at an effort where it holds rank 3 or more (model-table.mjs rank). Plain literals and no import: CI runs
+// the base branch's copy of this file alone for the gate command. GATE_MODELS above stays the Claude list the model table
+// check reads; a cross-vendor seat is named here with its effort.
+export const GATE_MODEL_EFFORTS = Object.freeze({ 'claude-opus-5-5': 'medium', 'claude-fable-5-2': 'medium', 'gemini-4-neon': 'high', 'gemini-4-carbon': 'high', 'gpt-5.4': 'high', 'grok-4.7': 'xhigh' });
+// The efforts a gate model may run at and keep its rank-3 seat; grok-4.7 is senior at xhigh alone.
+const SEAT_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
+const SENIOR_EFFORTS = Object.freeze({ 'grok-4.7': ['xhigh'] });
+// The family of a gate model. Read only for a model GATE_MODEL_EFFORTS already holds, so a prefix never admits a new id.
+const familyOfGate = (model) => (/^claude-/.test(model) ? 'anthropic' : /^gemini-/.test(model) ? 'google' : /^gpt-/.test(model) ? 'openai' : /^grok-/.test(model) ? 'xai' : '');
+const ROLLBACK_ENV = 'KIT_RECALL_PROVIDER_ROLLBACK_FILE';
+
+/**
+ * One adapter per senior family: the CLI it starts, its default seat, the API key names it never runs on, and the
+ * read-only flags its sessions start with. Only the anthropic adapter carries the 5m prompt cache (Weekly #7, NG #16): each
+ * recall question is one short session, and the hour cache bills every one of them at the hour rate.
+ */
+export const PROVIDER_ADAPTERS = Object.freeze({
+  anthropic: Object.freeze({
+    provider: 'anthropic', cliBin: 'claude', configEnv: 'CLAUDE_CONFIG_DIR', defaultModel: RECALL_MODEL, defaultEffort: RECALL_EFFORT, keyVars: Object.freeze([...KEY_VARS]),
+    promptCacheEnv: Object.freeze({ CLAUDE_CODE_PROMPT_CACHE_TTL: '5m', CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: '5m' }),
+    roFlags: Object.freeze(['--allowedTools', 'Read,Grep,Glob', '--disallowedTools', 'Edit,Write,Bash,PowerShell,WebFetch,WebSearch,Agent']),
+    askArgs: (model, effort, ro) => ['-p', '--model', model, '--effort', effort, '--setting-sources', 'project', '--strict-mcp-config', ...ro, '--max-turns', MAX_TURNS, '--no-session-persistence'],
+  }),
+  google: Object.freeze({
+    provider: 'google', cliBin: 'gemini', configEnv: 'GEMINI_CLI_HOME', defaultModel: 'gemini-4-neon', defaultEffort: 'high', keyVars: Object.freeze(['GEMINI_API_KEY', 'GOOGLE_API_KEY']),
+    promptCacheEnv: Object.freeze({}), roFlags: Object.freeze(['--approval-mode', 'plan']),
+    askArgs: (model, _effort, ro) => ['--model', model, ...ro],
+  }),
+  openai: Object.freeze({
+    provider: 'openai', cliBin: 'codex', configEnv: 'CODEX_HOME', defaultModel: 'gpt-5.4', defaultEffort: 'high', keyVars: Object.freeze(['OPENAI_API_KEY']),
+    promptCacheEnv: Object.freeze({}), roFlags: Object.freeze(['--sandbox', 'read-only']),
+    askArgs: (model, effort, ro) => ['exec', '--model', model, '-c', `model_reasoning_effort=${effort}`, ...ro, '--skip-git-repo-check', '-'],
+  }),
+  xai: Object.freeze({
+    provider: 'xai', cliBin: 'grok', configEnv: 'XAI_CONFIG_DIR', defaultModel: 'grok-4.7', defaultEffort: 'xhigh', keyVars: Object.freeze(['XAI_API_KEY']),
+    promptCacheEnv: Object.freeze({}), roFlags: Object.freeze(['--approval-mode', 'deny-writes']),
+    askArgs: (model, effort, ro) => ['-p', '--model', model, '--reasoning-effort', effort, ...ro],
+  }),
+});
+
+/** A seat's hash: SHA-256 of [provider, modelFamily, model, reasoningOption], so one seat keeps one hash in every record. */
+export function seatHashOf(seat) {
+  return crypto.createHash('sha256').update(JSON.stringify([seat.provider, seat.modelFamily, seat.model, seat.reasoningOption])).digest('hex');
+}
+
+/**
+ * The seat a gate runs on, or a refusal. A seat is a gate model at an effort where it holds rank 3 or more, under its own
+ * family's provider. The legacy provider spelling "claude" folds to anthropic only for an anthropic model. An unknown
+ * provider, or a rollback latch that is a link or not a file, is a hook fault (exit 2); a tripped or corrupt latch holds
+ * the gate to the anthropic seat (SPOF-01 rollback).
+ *
+ * Args:
+ *     opts: { provider, model, effort, env, rollbackPath } - provider and model default to KIT_GATE_PROVIDER and
+ *         KIT_GATE_MODEL; rollbackPath is one latch file or a list, and KIT_RECALL_PROVIDER_ROLLBACK_FILE is read beside it
+ *
+ * Returns:
+ *     { ok: true, seat: { provider, modelFamily, model, reasoningOption, seatHash } } or { ok: false, code, error, exitCode, hookFault }
+ */
+export function resolveGateSeat({ provider, model, effort, env = process.env, rollbackPath } = {}) {
+  const refuse = (code, error, fault = false) => ({ ok: false, code, error, exitCode: fault ? 2 : 1, hookFault: fault });
+  // R1-F2: the env latch is one more latch to read, never a stand-in for the git-common one the caller names: a tripped or
+  // faulty latch in either holds the seat.
+  const latchFiles = [...new Set([].concat(rollbackPath ?? [], env[ROLLBACK_ENV] || []).filter((f) => typeof f === 'string' && f !== ''))];
+  let anthropicOnly = false;
+  for (const latchFile of latchFiles) {
+    const latch = inspectRollbackLatch(latchFile);
+    if (latch.hookFault) return refuse('LATCH_FAULT', latch.error, true);
+    anthropicOnly = anthropicOnly || latch.anthropicOnly;
+  }
+  const asked = provider ?? env.KIT_GATE_PROVIDER;
+  let p = asked === undefined || asked === '' ? null : String(asked);
+  if (p !== null && p !== 'claude' && !Object.hasOwn(PROVIDER_ADAPTERS, p)) return refuse('UNKNOWN_PROVIDER', `provider "${p.slice(0, 40)}" is not one of ${Object.keys(PROVIDER_ADAPTERS).join(', ')}`, true);
+  const m = String(model ?? env.KIT_GATE_MODEL ?? (p && p !== 'claude' ? PROVIDER_ADAPTERS[p].defaultModel : RECALL_MODEL));
+  if (!Object.hasOwn(GATE_MODEL_EFFORTS, m)) return refuse('NOT_GATE_MODEL', `KIT_GATE_MODEL "${m.slice(0, 60)}" is not a gate model: ${Object.keys(GATE_MODEL_EFFORTS).join(', ')}`);
+  const family = familyOfGate(m);
+  if (p === 'claude') {
+    if (family !== 'anthropic') return refuse('MIXED_SEAT', `the legacy provider "claude" names anthropic, which cannot run ${m}, a ${family} model`);
+    p = 'anthropic';
+  }
+  if (p !== null && p !== family) return refuse('MIXED_SEAT', `provider ${p} cannot run ${m}, a ${family} model: a seat is one vendor`);
+  const e = String(effort ?? GATE_MODEL_EFFORTS[m]);
+  if (!(SENIOR_EFFORTS[m] || SEAT_EFFORTS).includes(e)) return refuse('UNDER_RANK', `${m} at effort ${e.slice(0, 20)} is under rank 3: a gate seat is senior`);
+  if (anthropicOnly && family !== 'anthropic') return refuse('ROLLBACK_LATCH', `the recall provider rollback latch is tripped: only the anthropic seat runs, not ${m}`);
+  const seat = { provider: family, modelFamily: family, model: m, reasoningOption: e };
+  return { ok: true, seat: { ...seat, seatHash: seatHashOf(seat) } };
+}
+
+/**
+ * A calibration anchor for a seat (K198 stays whole): at least k = 3 runs, read from the base commit only, every release
+ * run at the full set (29 of 29 wording, 17 of 17 behaviour), every control at or under 25% of the set, and every planted
+ * break caught.
+ *
+ * Args:
+ *     facts: { seat, refAnchor: { releaseMedian }, runs: [{ releaseScore, controlScore, plantedCaught, plantedTotal }],
+ *         totalCount, anchorSource, minK, maxControlRate }
+ *
+ * Returns:
+ *     { ok, faults, anchorFloor, k, seatHash }
+ */
+export function evaluateCalibrationAnchor({ seat, refAnchor, runs, totalCount, anchorSource, minK = 3, maxControlRate = 0.25 } = {}) {
+  const list = Array.isArray(runs) ? runs : [];
+  const total = Number(totalCount);
+  const anchorFloor = Math.max(FLOOR, Number.isInteger(total) ? total : 0);
+  const k = list.length;
+  const scores = list.map((r) => Number(r?.releaseScore)).sort((a, b) => a - b);
+  const mid = k ? (k % 2 ? scores[(k - 1) / 2] : (scores[k / 2 - 1] + scores[k / 2]) / 2) : NaN;
+  const faults = [
+    anchorSource !== 'base' && `the anchor comes from ${String(anchorSource).slice(0, 20)}, not the base commit`,
+    !/^[0-9a-f]{64}$/.test(String(seat?.seatHash)) && 'the seat has no 64-hex seatHash',
+    !Array.isArray(runs) && 'no runs list',
+    !(Number.isInteger(total) && total > 0) && 'the set size is not a whole number',
+    !(Number.isInteger(minK) && minK >= 3) && `minK ${minK} is under 3`,
+    !(k >= Math.max(3, Number.isInteger(minK) ? minK : 3)) && `k = ${k} runs, under ${Math.max(3, Number.isInteger(minK) ? minK : 3)}`,
+    !(typeof maxControlRate === 'number' && maxControlRate >= 0 && maxControlRate <= 0.25) && `the control cap ${maxControlRate} is not a rate at or under 25%`,
+    list.some((r) => !(Number(r?.releaseScore) >= anchorFloor)) && `a release run is under the full set of ${anchorFloor}`,
+    !(mid >= anchorFloor) && `the release median is under the full set of ${anchorFloor}`,
+    !(Number(refAnchor?.releaseMedian) >= anchorFloor) && `the reference anchor median is under the full set of ${anchorFloor}`,
+    list.some((r) => !(Number(r?.controlScore) >= 0 && Number(r.controlScore) <= Math.min(maxControlRate, 0.25) * total)) && 'a control run is over 25% of the set',
+    list.some((r) => !(Number.isInteger(r?.plantedTotal) && r.plantedTotal >= 1 && r.plantedCaught === r.plantedTotal)) && 'a planted break was missed',
+  ].filter(Boolean);
+  return { ok: faults.length === 0, faults, anchorFloor, k, seatHash: seat?.seatHash ?? null };
+}
+
+// The calibration anchors, read only from the base commit's blob: the head is the PR under test and could rewrite its own ruler.
+export const GATE_ANCHORS_REL = 'docs/evals/gate-anchors.json';
+const ANCHORS_SCHEMA = 'kit-gate-anchors/v1';
+
+/**
+ * The gate anchors as the base commit holds them, never the head's or the working tree's.
+ *
+ * Args:
+ *     baseRef: the base commit-ish
+ *     opts: { cwd } the repository folder
+ *
+ * Returns:
+ *     { ok: true, source: 'base', baseSha, anchors, anchorSha256, floors, minK, maxControlRate } or { ok: false, errors }
+ */
+export function loadGateAnchors(baseRef, { cwd } = {}) {
+  const name = String(baseRef ?? '');
+  if (name === '' || name.startsWith('-')) return { ok: false, errors: [`${JSON.stringify(name.slice(0, 40))} is no commit name`] };
+  const git = (...a) => spawnSync('git', ['--no-replace-objects', ...a], { encoding: 'buffer', maxBuffer: 1 << 24, cwd });
+  const rev = git('rev-parse', '--verify', '--quiet', '--end-of-options', `${name}^{commit}`);
+  const sha = rev.stdout ? rev.stdout.toString('utf8').trim() : '';
+  if (rev.status !== 0 || !/^[0-9a-f]{40,64}$/.test(sha)) return { ok: false, errors: [`git cannot resolve ${JSON.stringify(name.slice(0, 40))} to a commit`] };
+  const blob = git('cat-file', 'blob', `${sha}:${GATE_ANCHORS_REL}`);
+  if (blob.status !== 0 || !blob.stdout) return { ok: false, errors: [`the base commit ${sha.slice(0, 7)} holds no ${GATE_ANCHORS_REL}`] };
+  const bytes = blob.stdout;
+  if (bytes.some((b) => !(b === 9 || b === 10 || b === 13 || (b >= 32 && b <= 126)))) return { ok: false, errors: ['the anchors file is not plain ASCII'] };
+  let doc;
+  try { doc = JSON.parse(bytes.toString('utf8')); } catch (e) { return { ok: false, errors: [`the anchors file is not JSON: ${e.message}`] }; }
+  const errors = [];
+  if (doc?.schema !== ANCHORS_SCHEMA) errors.push(`schema is not ${ANCHORS_SCHEMA}`);
+  if (doc?.floors?.wording !== 29 || doc?.floors?.behaviour !== 17) errors.push('the floors are not the K198 full sets (wording 29, behaviour 17)');
+  if (!(Number.isInteger(doc?.minK) && doc.minK >= 3)) errors.push('minK is under 3');
+  if (!(typeof doc?.maxControlRate === 'number' && doc.maxControlRate <= 0.25)) errors.push('maxControlRate is over 0.25');
+  const anchors = Array.isArray(doc?.anchors) ? doc.anchors : [];
+  if (!anchors.length) errors.push('it holds no anchor');
+  for (const a of anchors) {
+    const got = resolveGateSeat({ provider: a?.provider, model: a?.model, effort: a?.reasoningOption, env: {} });
+    const id = `${String(a?.model).slice(0, 40)}@${String(a?.reasoningOption).slice(0, 20)}`;
+    if (!got.ok) { errors.push(`anchor ${id}: ${got.error}`); continue; }
+    // Every field is required: a missing one is a fault, never a check skipped (the U5 R1 security review).
+    if (!/^[0-9a-f]{64}$/.test(String(a.seatHash)) || a.seatHash !== got.seat.seatHash) errors.push(`anchor ${id}: no 64-hex seatHash that binds its seat`);
+    if (!(Number.isInteger(a.k) && a.k >= Math.max(3, doc.minK))) errors.push(`anchor ${id}: k missing or under ${Math.max(3, Number(doc.minK) || 3)}`);
+    if (!(typeof a.controlRate === 'number' && a.controlRate >= 0 && a.controlRate <= Math.min(0.25, doc.maxControlRate))) errors.push(`anchor ${id}: control rate missing or over ${doc.maxControlRate}`);
+    if (a.plantedCatch !== 1) errors.push(`anchor ${id}: planted catch missing or a planted break was missed`);
+    if (!(typeof a.releaseMedian === 'number' && a.releaseMedian >= doc.floors?.wording)) errors.push(`anchor ${id}: release median missing or under the wording floor ${doc.floors?.wording}`);
+    if (!(typeof a.behaviourReleaseMedian === 'number' && a.behaviourReleaseMedian >= doc.floors?.behaviour)) errors.push(`anchor ${id}: behaviour release median missing or under the behaviour floor ${doc.floors?.behaviour}`);
+  }
+  if (errors.length) return { ok: false, errors };
+  return { ok: true, source: 'base', baseSha: sha, anchors, anchorSha256: crypto.createHash('sha256').update(bytes).digest('hex'), floors: doc.floors, minK: doc.minK, maxControlRate: doc.maxControlRate };
+}
+
+// Pillar 5: one shared quota ledger in the git common folder, so every worktree of a repo draws on one day cap. The judgment
+// guard reads the same file. DAY_CAP is model calls in any 24 hours; one failed run on a head holds that head until the
+// owner, at a local terminal, resets it.
+export const DAY_CAP = 1200;
+export const QUOTA_FILE = 'kit-recall-quota.json';
+export const ROLLBACK_LATCH_FILE = 'spof01-recall-neutral-rollback.json';
+const QUOTA_MAX_BYTES = 4 * 1024 * 1024;
+const DAY = 24 * 60 * 60 * 1000;
+
+// A guarded state file: absent, a plain file, or a fault. A link or a folder there could point the gate at another ledger.
+function plainState(file) {
+  let st;
+  try { st = fs.lstatSync(file); } catch (e) {
+    if (e.code === 'ENOENT') return { absent: true };
+    return { fault: `${path.basename(file)} cannot be read (${e.code || 'error'})` };
+  }
+  let linked = st.isSymbolicLink();
+  if (!linked) { try { fs.readlinkSync(file); linked = true; } catch { /* not a link */ } }
+  if (linked) return { fault: `${path.basename(file)} is a link, not a plain file` };
+  if (!st.isFile()) return { fault: `${path.basename(file)} is not a plain file` };
+  if (st.size > QUOTA_MAX_BYTES) return { fault: `${path.basename(file)} is over ${QUOTA_MAX_BYTES} bytes` };
+  return { text: fs.readFileSync(file, 'utf8') };
+}
+
+/**
+ * The shared quota ledger in a git common folder.
+ *
+ * Args:
+ *     commonDir: the git common folder
+ *
+ * Returns:
+ *     { ok, ledger: { calls, failedHeads }, file } or { ok: false, error, exitCode, hookFault }; no file is an empty ledger
+ */
+export function readQuota(commonDir) {
+  const file = path.join(commonDir, QUOTA_FILE);
+  const got = plainState(file);
+  if (got.absent) return { ok: true, ledger: { calls: [], failedHeads: [] }, file };
+  if (got.fault) return { ok: false, error: got.fault, exitCode: 2, hookFault: true, file };
+  let doc;
+  try { doc = JSON.parse(got.text); } catch { return { ok: false, error: `${QUOTA_FILE} is not JSON`, exitCode: 1, hookFault: false, file }; }
+  const calls = Array.isArray(doc?.calls) ? doc.calls : null;
+  const failedHeads = Array.isArray(doc?.failedHeads) ? doc.failedHeads : null;
+  if (!calls || !failedHeads || !calls.every((c) => Number.isFinite(c?.at) && Number.isInteger(c?.n) && c.n >= 0) || !failedHeads.every((h) => typeof h === 'string')) {
+    return { ok: false, error: `${QUOTA_FILE} is not a { calls, failedHeads } ledger`, exitCode: 1, hookFault: false, file };
+  }
+  return { ok: true, ledger: { ...doc, calls, failedHeads }, file };
+}
+
+/**
+ * Whether a run may start: the calls of the last 24 hours plus the planned ones stay within DAY_CAP, and the head has no
+ * failed run. --allow-senior-probe runs within the cap like any run; it never lifts it.
+ *
+ * Args:
+ *     facts: { ledger, plannedCalls, headSha, nowMs, allowSeniorProbe }
+ *
+ * Returns:
+ *     { ok, code, used, planned, cap, detail }
+ */
+export function quotaDecision({ ledger, plannedCalls, headSha, nowMs = Date.now(), allowSeniorProbe = false } = {}) {
+  const planned = Number(plannedCalls);
+  const used = (ledger?.calls || []).filter((c) => c.at > nowMs - DAY && c.at <= nowMs).reduce((n, c) => n + c.n, 0);
+  const base = { used, planned, cap: DAY_CAP, allowSeniorProbe: !!allowSeniorProbe };
+  if (!(Number.isInteger(planned) && planned >= 0)) return { ...base, ok: false, code: 'PLANNED', detail: 'the planned call count is not a whole number' };
+  if ((ledger?.failedHeads || []).includes(headSha)) return { ...base, ok: false, code: 'BREAKER', detail: `a run on ${String(headSha).slice(0, 7)} failed: the owner resets it at a local terminal (node scripts/recall.mjs quota-reset)` };
+  if (used + planned > DAY_CAP) return { ...base, ok: false, code: 'DAY_CAP', detail: `${used} calls in the last 24 hours and ${planned} planned is over the cap of ${DAY_CAP}` };
+  return { ...base, ok: true, code: null, detail: `${used} + ${planned} of ${DAY_CAP} calls` };
+}
+
+// The variables an agent session, a CI runner or another vendor's CLI sets (the judgment guard's and spof20-core's lists,
+// as plain literals: CI runs this file alone). A TTY alone is no proof of the owner: an agent's shell can hold one.
+const AGENT_ENV = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CURSOR_AGENT', 'GEMINI_CLI', 'CI', 'GITHUB_ACTIONS', 'GITLAB_CI', 'TF_BUILD'];
+
+/** The owner's reset of a held head: only at a local terminal, never in CI, Actions or an agent's shell. */
+export function resetQuotaBreaker({ ledger, headSha, isTTY = false, env = process.env } = {}) {
+  if (isTTY !== true) return { ok: false, detail: 'the breaker is reset only at a local terminal' };
+  if (env.CI || env.GITHUB_ACTIONS) return { ok: false, detail: 'CI never resets the breaker' };
+  const agent = AGENT_ENV.find((k) => Object.keys(env || {}).some((n) => n.toUpperCase() === k && env[n]));
+  if (agent) return { ok: false, detail: `an agent session never resets the breaker (${agent} is set): the owner runs it at their own terminal` };
+  return { ok: true, ledger: { ...ledger, calls: [...(ledger?.calls || [])], failedHeads: (ledger?.failedHeads || []).filter((h) => h !== headSha) } };
+}
+
+// The ledger written whole: a new file opened exclusively, then renamed over the old, and never through a link. Called only
+// under the quota lock (recordQuota), so two runs never write over each other.
+function writeQuota(commonDir, ledger, nowMs = Date.now()) {
+  const file = path.join(commonDir, QUOTA_FILE);
+  const got = plainState(file);
+  if (got.fault) throw Object.assign(new Error(got.fault), { exitCode: 2, hookFault: true });
+  const kept = { ...ledger, calls: ledger.calls.filter((c) => c.at > nowMs - DAY), failedHeads: [...new Set(ledger.failedHeads)] };
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, `${JSON.stringify(kept)}\n`, { flag: 'wx', mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* never made, or already renamed */ }
+    throw e;
+  }
+}
+
+// One writer at a time across every worktree: an exclusive lock file beside the ledger (the kit-events.lock pattern), owned
+// by pid and token, broken only when stale and its holder is gone.
+const QUOTA_LOCK = 'kit-recall-quota.lock';
+const QUOTA_LOCK_BREAK_MS = 30000;
+const QUOTA_LOCK_TIMEOUT_MS = 10000;
+function withQuotaLock(commonDir, fn) {
+  const file = path.join(commonDir, QUOTA_LOCK);
+  const mine = { pid: process.pid, token: crypto.randomBytes(8).toString('hex'), at: new Date().toISOString() };
+  const alive = (pid) => { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+  const deadline = Date.now() + QUOTA_LOCK_TIMEOUT_MS;
+  for (;;) {
+    try {
+      const fd = fs.openSync(file, 'wx', 0o600);
+      try { fs.writeSync(fd, JSON.stringify(mine)); } finally { fs.closeSync(fd); }
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw Object.assign(new Error(`${QUOTA_LOCK} cannot be taken (${e.code || 'error'})`), { exitCode: 2, hookFault: true });
+      // A link or a folder at the lock's name is never broken or written through.
+      const st = (() => { try { return fs.lstatSync(file); } catch { return null; } })();
+      if (st && !st.isFile()) throw Object.assign(new Error(`${QUOTA_LOCK} is not a plain file`), { exitCode: 2, hookFault: true });
+      if (st && Date.now() - st.mtimeMs > QUOTA_LOCK_BREAK_MS) {
+        let holder = null;
+        try { holder = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* a corrupt lock is no holder */ }
+        if (!(holder && alive(holder.pid))) { try { fs.unlinkSync(file); } catch { /* another run broke it first */ } continue; }
+      }
+      if (Date.now() >= deadline) throw new Error(`${QUOTA_LOCK} is held by another run; waited ${QUOTA_LOCK_TIMEOUT_MS} ms`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+  try { return fn(); } finally {
+    try { const now = JSON.parse(fs.readFileSync(file, 'utf8')); if (now.pid === mine.pid && now.token === mine.token) fs.unlinkSync(file); } catch { /* gone, or no longer ours */ }
+  }
+}
+
+/**
+ * One read-modify-write of the shared ledger under its lock: read it fresh, let change(ledger) return the next ledger (or
+ * null to write nothing), and write it whole. A linked or non-file ledger is a hook fault (exit 2), as readQuota says.
+ *
+ * Args:
+ *     commonDir: the git common folder
+ *     change: (ledger) => the next ledger, or null
+ *
+ * Returns:
+ *     the ledger as it now stands; throws { exitCode, hookFault } when the ledger cannot be read
+ */
+export function recordQuota(commonDir, change) {
+  return withQuotaLock(commonDir, () => {
+    const q = readQuota(commonDir);
+    if (!q.ok) throw Object.assign(new Error(`the shared quota ledger: ${q.error}`), { exitCode: q.exitCode, hookFault: q.hookFault });
+    const next = change(q.ledger);
+    if (next) writeQuota(commonDir, next);
+    return next || q.ledger;
+  });
+}
+
+/**
+ * The run's calls, checked against the day cap and the head's breaker and booked in one locked step, so two runs that start
+ * together can never both fit under the cap on one stale read.
+ *
+ * Args:
+ *     commonDir: the git common folder
+ *     facts: { plannedCalls, headSha, nowMs, allowSeniorProbe }
+ *
+ * Returns:
+ *     quotaDecision's result; the calls are booked only when ok
+ */
+export function reserveQuota(commonDir, { plannedCalls, headSha, nowMs = Date.now(), allowSeniorProbe = false } = {}) {
+  let decision = null;
+  recordQuota(commonDir, (ledger) => {
+    decision = quotaDecision({ ledger, plannedCalls, headSha, nowMs, allowSeniorProbe });
+    return decision.ok ? { ...ledger, calls: [...ledger.calls, { at: nowMs, n: Number(plannedCalls) }] } : null;
+  });
+  return decision;
+}
+
+/** A failed run holds its head (one fail), booked under the lock on a fresh read of the ledger. */
+export function holdQuotaHead(commonDir, headSha) {
+  if (!headSha) return;
+  recordQuota(commonDir, (ledger) => ({ ...ledger, failedHeads: [...ledger.failedHeads, headSha] }));
+}
+
+/**
+ * The SPOF-01 rollback latch: absent or untripped runs every provider; tripped or corrupt holds the gate to anthropic; a
+ * link or a folder at its name is a hook fault (exit 2).
+ *
+ * Args:
+ *     file: the latch's path
+ *
+ * Returns:
+ *     { anthropicOnly, tripped, exitCode, hookFault, error }
+ */
+export function inspectRollbackLatch(file) {
+  const got = plainState(file);
+  if (got.absent) return { anthropicOnly: false, tripped: false, exitCode: 0, hookFault: false };
+  if (got.fault) return { anthropicOnly: true, tripped: null, exitCode: 2, hookFault: true, error: `the recall provider rollback latch: ${got.fault}` };
+  let doc;
+  try { doc = JSON.parse(got.text); } catch { return { anthropicOnly: true, tripped: null, exitCode: 0, hookFault: false, error: 'the latch is corrupt: anthropic only' }; }
+  if (typeof doc?.tripped !== 'boolean') return { anthropicOnly: true, tripped: null, exitCode: 0, hookFault: false, error: 'the latch has no tripped flag: anthropic only' };
+  return { anthropicOnly: doc.tripped, tripped: doc.tripped, exitCode: 0, hookFault: false };
+}
+
+// The git common folder of a checkout, or null outside one.
+function gitCommonDir(cwd) {
+  const r = spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd, encoding: 'utf8' });
+  const out = (r.stdout || '').trim();
+  return r.status === 0 && out ? path.resolve(cwd, out) : null;
+}
 
 // A cues file's list, or why it holds none that can be counted.
 function parseCues(text) {
@@ -133,12 +519,14 @@ export function readCues(file) {
  * Returns:
  *     { env, auth, stripped }: the copy, where the sessions' sign-in comes from, and the names taken out
  */
-export function scrubRecallEnv(env = process.env, { noKit = false } = {}) {
+export function scrubRecallEnv(env = process.env, { noKit = false, provider = 'anthropic' } = {}) {
   const copy = { ...env };
   if (noKit) return { env: copy, auth: 'control', stripped: [] };
   if (env.KIT_ALLOW_API_KEY_BILLING === '1') return { env: copy, auth: 'api-key', stripped: [] };
+  // U5: each vendor's CLI bills its own key names the same way, so a non-Claude seat drops its own vendor's.
+  const keyVars = provider === 'anthropic' ? KEY_VARS : PROVIDER_ADAPTERS[provider]?.keyVars ?? KEY_VARS;
   // Windows reads a variable name in any case, so every spelling goes.
-  const stripped = Object.keys(copy).filter((k) => KEY_VARS.includes(k.toUpperCase()));
+  const stripped = Object.keys(copy).filter((k) => keyVars.includes(k.toUpperCase()));
   for (const k of stripped) delete copy[k];
   return { env: copy, auth: stripped.length || copy.CLAUDE_CODE_OAUTH_TOKEN ? 'oauth' : 'unknown', stripped };
 }
@@ -208,7 +596,10 @@ export function installFacts({ projectDir, home, osHome = os.homedir() }) {
 
 /** The run's arguments, or a refusal. The old "<folder> <label>" call fails here: a label is one plain word. */
 export function parseRunArgs(argv) {
-  const usage = 'usage: node scripts/recall.mjs <label> [kit folder] [--only <n,...>] | <label> --no-kit';
+  const usage = 'usage: node scripts/recall.mjs <label> [kit folder] [--only <n,...>] [--allow-senior-probe] | <label> --no-kit';
+  // --allow-senior-probe (Pillar 5): a probe run on a senior seat, counted against the shared day cap like any run.
+  const allowSeniorProbe = argv.includes('--allow-senior-probe');
+  argv = argv.filter((a) => a !== '--allow-senior-probe');
   // --only <n,...>: a second look asks the named questions alone (seen twice); a plain run carries no such field.
   const at = argv.indexOf('--only');
   let only = null;
@@ -222,7 +613,7 @@ export function parseRunArgs(argv) {
   const [label, second] = rest;
   if (rest.length < 1 || rest.length > 2 || !/^\w[\w.-]*$/.test(label)) throw new Error(usage);
   const noKit = second === '--no-kit';
-  return { label, kitDir: second && !noKit ? second : null, noKit, ...(only ? { only } : {}) };
+  return { label, kitDir: second && !noKit ? second : null, noKit, ...(only ? { only } : {}), ...(allowSeniorProbe ? { allowSeniorProbe } : {}) };
 }
 
 /**
@@ -713,8 +1104,29 @@ function gate([base, head]) {
     bar: (() => { questionCount(now(QUESTIONS_REL), keys); return passBar(now(QUESTIONS_REL), keys); })(),
     was: { brief: baseVersion(BRIEF), keys: baseVersion(QUESTIONS_REL), edited, ...baseSet },
   });
-  console.log(r.detail);
-  if (!r.ok) process.exitCode = 1;
+  // U5: a record scored off the pin names its seat: "model: <id>" (recall-score.mjs) and "behaviour model: <id>"
+  // (recall-behave.mjs line). Each named model, a Claude one included, passes only as a gate seat (rank 3 or more) that
+  // the base commit's calibration anchors hold, bound by seatHash; the two lines name one seat (K428). The head's own
+  // anchors file is the PR under test, so it is never read.
+  const modelOf = (re) => recordAdded.map((l) => l.match(re)).filter(Boolean).pop()?.[1];
+  const named = [['wording', modelOf(/^model: (\S+)$/)], ['behaviour', modelOf(/^behaviour model: (\S+)$/)]].filter(([, m]) => m);
+  let anchorFault = null;
+  if (named.length) {
+    const models = [...new Set(named.map(([, m]) => m))];
+    if (models.length > 1) anchorFault = `the wording runs were on ${named[0][1]} and the behaviour runs on ${named[1][1]}: a gate is one seat (K428)`;
+    else {
+      const seatModel = models[0];
+      const seat = resolveGateSeat({ model: seatModel, env: {} });
+      if (!seat.ok) anchorFault = `the run was on ${seatModel.slice(0, 60)}, which is no gate seat: ${seat.error}`;
+      else {
+        const anchors = loadGateAnchors(base);
+        if (!anchors.ok) anchorFault = `the run was on ${seatModel}, and the base commit holds no usable calibration anchors: ${anchors.errors.join('; ')}`;
+        else if (!anchors.anchors.some((a) => a.model === seatModel && a.seatHash === seat.seat.seatHash)) anchorFault = `the run was on ${seatModel}, which has no calibration anchor bound to its seat on the base commit`;
+      }
+    }
+  }
+  console.log(anchorFault ? `${r.detail}; ${anchorFault}` : r.detail);
+  if (!r.ok || anchorFault) process.exitCode = 1;
 }
 
 /** What a run asks and records, or a refusal: all of it before any session starts. */
@@ -733,17 +1145,18 @@ export function prepare({ projectDir, label, home, osHome, text, when, cli, only
 }
 
 /** Ask each question in a fresh session in the probe folder, and return the answers as run-file lines. */
-export function askAll({ qs, projectDir, run, model = RECALL_MODEL, env = process.env, noKit = false }) {
+export function askAll({ qs, projectDir, run, model = RECALL_MODEL, env = process.env, noKit = false, provider = 'anthropic', effort = GATE_MODEL_EFFORTS[model] ?? RECALL_EFFORT }) {
+  const adapter = PROVIDER_ADAPTERS[provider];
+  if (!adapter) throw new Error(`provider "${String(provider).slice(0, 40)}" has no recall adapter`);
   const lines = [];
-  // Each question is one short session, so the five minute prompt cache is the cheaper one.
-  const sessionEnv = { ...scrubRecallEnv(env, { noKit }).env, CLAUDE_CODE_PROMPT_CACHE_TTL: '5m', CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: '5m' };
+  // Each question is one short session, so the five minute prompt cache is the cheaper one (the anthropic adapter pins it
+  // over any value the caller's environment holds).
+  const sessionEnv = { ...scrubRecallEnv(env, { noKit, provider }).env, ...adapter.promptCacheEnv };
   for (const { n, q, key } of qs) {
     let r;
     let answer = '';
     for (let attempt = 0; attempt <= MAX_TURNS_RETRIES; attempt++) {
-      r = run('claude', ['-p', '--model', model, '--effort', RECALL_EFFORT, '--setting-sources', 'project', '--strict-mcp-config', '--allowedTools', 'Read,Grep,Glob',
-        '--disallowedTools', 'Edit,Write,Bash,PowerShell,WebFetch,WebSearch,Agent', '--max-turns', MAX_TURNS,
-        '--no-session-persistence'], { cwd: projectDir, input: q, encoding: 'utf8', timeout: 600000, env: sessionEnv });
+      r = run(adapter.cliBin, adapter.askArgs(model, effort, adapter.roFlags), { cwd: projectDir, input: q, encoding: 'utf8', timeout: 600000, env: sessionEnv });
       answer = (r.stdout || '').trim();
       // A failed session is not an answer: stop rather than save a run that would score as a wrong answer.
       if (/Not logged in/i.test(answer)) {
@@ -772,23 +1185,27 @@ export function askAll({ qs, projectDir, run, model = RECALL_MODEL, env = proces
  * Returns:
  *     the path of the saved run
  */
-export function recallRun({ label, kitDir, noKit, home, osHome, env, text, when, outDir, run, kitTools, only = null }) {
+export function recallRun({ label, kitDir, noKit, home, osHome, env, text, when, outDir, run, kitTools, only = null, rollbackPath }) {
   // The build 22 sweep: a saved run is paid for; a rerun or a second look takes a new label.
   if (fs.existsSync(path.join(outDir, `${label}.md`))) throw new Error(`${label} is already saved in ${outDir}: give this run a new label (a second look: cand-<x>-<n>, base-<x>-<n>)`);
   checkUserLayer(home, osHome);
   checkHome(env);
-  checkSessionHome(home, run);
+  // U5: the seat (provider, model, effort) the whole gate runs on, before any folder or session exists.
+  const resolved = resolveGateSeat({ env, rollbackPath });
+  if (!resolved.ok) throw Object.assign(new Error(resolved.error), { exitCode: resolved.exitCode, hookFault: resolved.hookFault });
+  const { provider, model, reasoningOption: effort } = resolved.seat;
+  // The CLI's own report of the folder it reads is Claude Code's; another vendor's CLI keeps its sign-in in its own folder.
+  if (provider === 'anthropic') checkSessionHome(home, run);
   const kit = path.resolve(kitDir || KIT);
-  const model = gateModel(env);
   // K231: checked before the probe exists, so a refused layer leaves nothing behind.
   const layer = armUserLayer({ home, kitDir: kit, noKit, osHome });
   const projectDir = probePath(osHome);
   try {
     setupProbe({ dir: projectDir, kitDir: kit, noKit, released: !noKit && !kitTools.releaseState(kit).problems.length, run });
     carryUserLayer(projectDir, layer);
-    const cli = `${(run('claude', ['--version'], {}).stdout || 'unknown').trim()}; model ${model}, effort ${RECALL_EFFORT}`;
-    const { qs, lines } = prepare({ projectDir, label, home, osHome, text, when, cli, only, userLayer: layer.line, auth: scrubRecallEnv(env, { noKit }).auth });
-    lines.push(...askAll({ qs, projectDir, run, model, env, noKit }));
+    const cli = `${(run(PROVIDER_ADAPTERS[provider].cliBin, ['--version'], {}).stdout || 'unknown').trim()}; model ${model}, effort ${effort}`;
+    const { qs, lines } = prepare({ projectDir, label, home, osHome, text, when, cli, only, userLayer: layer.line, auth: scrubRecallEnv(env, { noKit, provider }).auth });
+    lines.push(...askAll({ qs, projectDir, run, model, env, noKit, provider, effort }));
     fs.mkdirSync(outDir, { recursive: true });
     const out = path.join(outDir, `${label}.md`);
     fs.writeFileSync(out, lines.join('\n'));
@@ -807,23 +1224,91 @@ export function refuseOverCap(kitDir, noKit) {
   process.exit(1);
 }
 
+// A hook fault (a linked or non-file ledger or latch, an unknown provider): one JSON line, exit 2.
+function hookFaultExit(error) {
+  process.stderr.write(`${JSON.stringify({ hookFault: true, exitCode: 2, error: String(error).slice(0, 300) })}\n`);
+  process.exit(2);
+}
+
+// quota-reset: the owner clears a held head, at a local terminal only.
+function quotaResetCli(argv = []) {
+  const common = gitCommonDir(KIT);
+  if (!common) { console.error('quota-reset: not in a git checkout'); return 1; }
+  const ref = argv[0] || 'HEAD';
+  if (argv.length > 1 || String(ref).startsWith('-')) { console.error('usage: node scripts/recall.mjs quota-reset [ref]'); return 1; }
+  const resolved = spawnSync('git', ['--no-replace-objects', 'rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], { cwd: KIT, encoding: 'utf8' });
+  const head = (resolved.stdout || '').trim();
+  if (resolved.status !== 0 || !/^[0-9a-f]{40,64}$/.test(head)) { console.error(`quota-reset: cannot resolve ${ref}`); return 1; }
+  const isTTY = !!(process.stdin.isTTY && process.stdout.isTTY);
+  // Refused before the ledger is touched: no TTY, CI, or an agent's shell.
+  const asked = resetQuotaBreaker({ ledger: { calls: [], failedHeads: [] }, headSha: head, isTTY, env: process.env });
+  if (!asked.ok) { console.error(`quota-reset: ${asked.detail}`); return 1; }
+  try {
+    recordQuota(common, (ledger) => resetQuotaBreaker({ ledger, headSha: head, isTTY, env: process.env }).ledger);
+  } catch (e) {
+    if (e.hookFault) hookFaultExit(e.message);
+    console.error(`quota-reset: ${e.message}`);
+    return 1;
+  }
+  console.log(`quota-reset: ${head.slice(0, 7)} may run again`);
+  return 0;
+}
+
+/**
+ * The folder an arm's kit user layer sits in, found the way kit.mjs finds the Claude folder. An arm on another vendor holds
+ * no Claude variable (recall-arms.mjs keeps them out of it), so its own config folder, where its user layer was installed,
+ * stands in.
+ */
+export function armHome(env, provider = 'anthropic') {
+  const own = provider !== 'anthropic' ? env[PROVIDER_ADAPTERS[provider]?.configEnv] : undefined;
+  return env.KIT_CLAUDE_HOME || env.CLAUDE_CONFIG_DIR || own || path.join(os.homedir(), '.claude');
+}
+
 async function main(argv) {
-  const { label, kitDir, noKit, only } = parseRunArgs(argv);
+  const { label, kitDir, noKit, only, allowSeniorProbe } = parseRunArgs(argv);
   refuseOverCap(kitDir, noKit);
-  // The Claude config folder, found the way kit.mjs finds it.
-  const home = process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  // Pillar 5 and the SPOF-01 latch, both in the git common folder of the harness that runs.
+  const common = gitCommonDir(KIT);
+  // R1-F2: the git-common latch is always read; KIT_RECALL_PROVIDER_ROLLBACK_FILE is added to it inside resolveGateSeat.
+  const rollbackPath = common ? path.join(common, ROLLBACK_LATCH_FILE) : undefined;
+  const seat = resolveGateSeat({ env: process.env, rollbackPath });
+  if (!seat.ok && seat.hookFault) hookFaultExit(seat.error);
+  if (!seat.ok) throw new Error(seat.error);
+  const home = armHome(process.env, seat.seat.provider);
   checkUserLayer(home);
   checkGateHome(home);
+  const text = fs.readFileSync(QUESTIONS, 'utf8');
+  let booked = false;
+  let head = '';
+  if (common) {
+    head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: path.resolve(kitDir || KIT), encoding: 'utf8' }).stdout.trim();
+    // One session per question; a retry on max turns is the cap's headroom.
+    const planned = only ? only.length : questionCount(text, currentVersion(text));
+    // The check and the booking are one locked step on a fresh read, so a run in another worktree is never written over.
+    let d;
+    try { d = reserveQuota(common, { plannedCalls: planned, headSha: head, nowMs: Date.now(), allowSeniorProbe }); } catch (e) {
+      if (e.hookFault) hookFaultExit(e.message);
+      throw e;
+    }
+    if (!d.ok) throw new Error(`the shared quota ledger refuses this run: ${d.detail}`);
+    booked = true;
+  }
   // Loaded here so the gate command runs only this file's code.
   const kitTools = await import('./kit.mjs');
   const run = (cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', ...opts });
-  const out = recallRun({ label, kitDir, noKit, home, osHome: os.homedir(), env: process.env, text: fs.readFileSync(QUESTIONS, 'utf8'), when: new Date().toISOString(), outDir: OUT_DIR, run, kitTools, only });
-  console.log(`saved ${out}`);
+  try {
+    const out = recallRun({ label, kitDir, noKit, home, osHome: os.homedir(), env: process.env, text, when: new Date().toISOString(), outDir: OUT_DIR, run, kitTools, only, rollbackPath });
+    console.log(`saved ${out}`);
+  } catch (e) {
+    // The calls were booked before the run; a failed run holds its head (one fail) until the owner resets it.
+    if (booked) holdQuotaHead(common, head);
+    throw e;
+  }
 }
 
 // Paths compared after links: run through a junction, the script must still run, not exit 0 having done nothing (S18-2).
 const realOf = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.meta.url))) {
   const args = process.argv.slice(2);
-  if (args[0] === 'gate') gate(args.slice(1)); else if (args[0] === 'graded-hash') process.exitCode = gradedHashCli(args.slice(1)); else await main(args);
+  if (args[0] === 'gate') gate(args.slice(1)); else if (args[0] === 'graded-hash') process.exitCode = gradedHashCli(args.slice(1)); else if (args[0] === 'quota-reset') process.exitCode = quotaResetCli(args.slice(1)); else await main(args);
 }

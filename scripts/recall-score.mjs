@@ -21,7 +21,9 @@
 // K200: runs named any other way (pc-*, cloud-*) are tallied side by side with no gate line.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { currentVersion, FLOOR, GATE_PIN, questionCount } from './recall.mjs';
 
@@ -135,7 +137,137 @@ const median = (xs) => { const s = [...xs].sort((a, b) => a - b); const n = s.le
 
 export const RUNS = 5;
 export const SCORERS = 2;
-const DAY_MS = 24 * 60 * 60 * 1000;
+// U5: the two blind scorers stay Opus whichever vendor ran the arms; a cheaper or same-vendor scorer needs its own
+// calibration and the owner's lock first (NG #125).
+export const SCORER_MODEL = 'claude-opus-5-5';
+export const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Pillar 4: how long a base arm's runs may be reused. The release must be measured the same day as the candidate (K198),
+ * and a cached base is still read at the end of the next cycle, so it lives a day less one cycle, never more than DAY_MS.
+ *
+ * Args:
+ *     cycleMs: how long one gate cycle takes, start to score
+ *
+ * Returns:
+ *     the time to live in milliseconds, 0 when a cycle takes a day or more
+ */
+export function baseCacheTtl(cycleMs) {
+  const cycle = Number(cycleMs);
+  if (!Number.isFinite(cycle) || cycle < 0) return 0;
+  return Math.max(0, Math.min(DAY_MS, DAY_MS - cycle));
+}
+
+/** Whether a cached base arm may stand in for a new one: the same base commit, the same seat, and young enough. */
+export function baseCacheHit({ entry, baseSha, seatHash, nowMs = Date.now(), cycleMs } = {}) {
+  if (!entry || !/^[0-9a-f]{40,64}$/.test(String(baseSha)) || !/^[0-9a-f]{64}$/.test(String(seatHash))) return false;
+  if (entry.baseSha !== baseSha || entry.seatHash !== seatHash) return false;
+  const age = nowMs - Number(entry.whenMs);
+  return Number.isFinite(age) && age >= 0 && age <= baseCacheTtl(cycleMs);
+}
+
+// V21-N1 (Carbon R2): the scorer runs inside bwrap. It sees the system folders and its desk, read-only, in its own pid and
+// mount namespaces, with a fresh /proc and no host environment. Its sign-in is passed as an open descriptor that bwrap copies
+// into the sandbox, so no token folder, sealed map, raw run, workspace or vendor CLI home is ever on a path it can read.
+const SCORER_HOME = '/scorer-home';
+const SCORER_AUTH = '/scorer-auth/token';
+const SCORER_CLI = '/scorer-bin/claude';
+const SYSTEM_RO = ['/usr', '/etc'];
+// /opt/hostedtoolcache is where actions/setup-node puts Node on a GitHub runner (and the global npm packages beside it), so
+// without it the scorer could exec neither node nor the claude CLI. It holds tool builds only, never a token.
+const SYSTEM_RO_TRY = ['/bin', '/lib', '/lib64', '/sbin', '/opt/hostedtoolcache'];
+
+/**
+ * The bwrap argv a blind scorer starts under, up to the "--" before its command.
+ *
+ * Args:
+ *     opts: { desk, out, workspace, oidcDir, home, authFd, cliPath, nodeDir, cliPackageDir, setenv } - desk is the only
+ *         folder shown; out, workspace, oidcDir and home are what must stay hidden; authFd is the open descriptor of the
+ *         sign-in; cliPath the scorer CLI file, bound alone; nodeDir the Node install prefix (its bin goes on PATH) and
+ *         cliPackageDir the global @anthropic-ai/claude-code folder, each bound read-only at its own path when given;
+ *         setenv extra plain variables (ids, never a token)
+ *
+ * Returns:
+ *     the argv, starting with "bwrap"; throws with no descriptor, a desk inside a hidden folder, or a tool folder that is
+ *     not an absolute path outside every hidden folder and the home folder's dot folders
+ */
+export function scorerSandboxArgs({ desk, out, workspace, oidcDir, home, authFd, cliPath = null, nodeDir = null, cliPackageDir = null, setenv = {} } = {}) {
+  if (!Number.isInteger(authFd) || authFd < 3) throw new Error('run-scorer: the scorer sign-in must be passed as an open file descriptor (3 or more)');
+  if (typeof desk !== 'string' || !desk.startsWith('/')) throw new Error('run-scorer: the desk must be an absolute path');
+  const under = (p, dir) => typeof dir === 'string' && dir !== '' && (p === dir || p.startsWith(`${dir.replace(/\/+$/, '')}/`) || dir.startsWith(`${p.replace(/\/+$/, '')}/`));
+  for (const hidden of [out, workspace, oidcDir]) if (under(desk, hidden)) throw new Error('run-scorer: the desk shares a folder with what the scorer must not see');
+  // A desk inside the home folder is fine (only the desk is bound); one that holds the home folder would show its CLI homes.
+  if (typeof home === 'string' && home !== '' && (desk === home || home.startsWith(`${desk.replace(/\/+$/, '')}/`))) throw new Error('run-scorer: the desk holds the home folder');
+  if (cliPath !== null && (typeof cliPath !== 'string' || !cliPath.startsWith('/') || [out, workspace, oidcDir].some((h) => under(cliPath, h)))) throw new Error('run-scorer: the scorer CLI must be an absolute path outside the hidden folders');
+  // A tool folder is bound whole, so it may hold no hidden folder, sit in none, and never be a home folder's dot folder (a CLI home).
+  const inDotHome = (p) => typeof home === 'string' && home !== '' && (p === home || p.startsWith(`${home.replace(/\/+$/, '')}/.`));
+  for (const [what, dir] of [['the Node folder', nodeDir], ['the claude-code package folder', cliPackageDir]]) {
+    if (dir === null) continue;
+    if (typeof dir !== 'string' || !dir.startsWith('/') || dir === '/' || dir.includes('/../') || dir.endsWith('/..') || [out, workspace, oidcDir].some((h) => under(dir, h)) || inDotHome(dir) || dir === '/proc' || dir.startsWith('/proc/')) throw new Error(`run-scorer: ${what} must be an absolute path outside the hidden folders and the home folder's CLI homes`);
+  }
+  const env = Object.entries(setenv).filter(([k, v]) => /^[A-Z][A-Z0-9_]*$/.test(k) && typeof v === 'string' && !/TOKEN|KEY|SECRET|PASSWORD/.test(k));
+  const nodeBin = nodeDir ? `${nodeDir.replace(/\/+$/, '')}/bin:` : '';
+  return [
+    'bwrap', '--unshare-all', '--share-net', '--die-with-parent', '--new-session', '--clearenv',
+    ...SYSTEM_RO.flatMap((d) => ['--ro-bind', d, d]),
+    ...SYSTEM_RO_TRY.flatMap((d) => ['--ro-bind-try', d, d]),
+    ...[nodeDir, cliPackageDir].filter(Boolean).flatMap((d) => ['--ro-bind-try', d, d]),
+    '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--tmpfs', SCORER_HOME,
+    ...(cliPath ? ['--ro-bind', cliPath, SCORER_CLI] : []),
+    '--ro-bind', desk, desk, '--chdir', desk,
+    '--dir', '/scorer-auth', '--file', String(authFd), SCORER_AUTH,
+    '--setenv', 'HOME', SCORER_HOME, '--setenv', 'CLAUDE_CONFIG_DIR', `${SCORER_HOME}/.claude`,
+    '--setenv', 'PATH', `/scorer-bin:${nodeBin}/usr/local/bin:/usr/bin:/bin`, '--setenv', 'ANTHROPIC_IDENTITY_TOKEN_FILE', SCORER_AUTH,
+    ...env.flatMap(([k, v]) => ['--setenv', k, v]),
+    '--',
+  ];
+}
+
+// The plain ids a federated sign-in needs beside its token; each names an account, none is a credential.
+const FEDERATION_IDS = ['ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_ORGANIZATION_ID', 'ANTHROPIC_SERVICE_ACCOUNT_ID', 'ANTHROPIC_WORKSPACE_ID'];
+const RUN_SCORER_USAGE = 'run-scorer --sandbox bwrap --provider anthropic --desk <folder> --prompt-file <file> --out <file> [--settings <json>] [--cli <path>]';
+
+/** run-scorer: one blind scorer session under bwrap, its marks written to --out. Returns the exit code. */
+function runScorerCli(argv) {
+  const opts = {};
+  for (let i = 0; i < argv.length; i += 2) {
+    if (!/^--(sandbox|provider|desk|prompt-file|out|settings|cli)$/.test(argv[i]) || argv[i + 1] === undefined) { console.error(`usage: node scripts/recall-score.mjs ${RUN_SCORER_USAGE}`); return 2; }
+    opts[argv[i].slice(2)] = argv[i + 1];
+  }
+  if (opts.sandbox !== 'bwrap') { console.error('run-scorer: a blind scorer runs only with --sandbox bwrap, so it cannot read the sealed map or a token'); return 2; }
+  if (opts.provider !== 'anthropic') { console.error(`run-scorer: the blind scorers are ${SCORER_MODEL} (--provider anthropic) whichever vendor ran the arms`); return 2; }
+  if (process.platform !== 'linux') { console.error('run-scorer: bwrap runs on Linux only'); return 2; }
+  for (const k of ['desk', 'prompt-file', 'out']) if (!opts[k]) { console.error(`usage: node scripts/recall-score.mjs ${RUN_SCORER_USAGE}`); return 2; }
+  const tokenFile = process.env.ANTHROPIC_IDENTITY_TOKEN_FILE;
+  if (!tokenFile) { console.error('run-scorer: no ANTHROPIC_IDENTITY_TOKEN_FILE to pass to the scorer by descriptor'); return 1; }
+  const desk = fs.realpathSync(opts.desk);
+  const outFile = path.resolve(opts.out);
+  const prompt = fs.readFileSync(opts['prompt-file'], 'utf8');
+  // The Node that runs this script (its prefix holds bin/node and, under setup-node, the global packages), and the global
+  // @anthropic-ai/claude-code folder the CLI file sits in: a CLI that is a script needs both to start inside the sandbox.
+  const cliPath = opts.cli ? fs.realpathSync(opts.cli) : null;
+  const nodeDir = path.dirname(path.dirname(fs.realpathSync(process.execPath)));
+  const pkgOf = (file) => { for (let d = path.dirname(file); d !== path.dirname(d); d = path.dirname(d)) if (path.basename(d) === 'claude-code' && path.basename(path.dirname(d)) === '@anthropic-ai') return d; return null; };
+  const globalPkg = path.join(nodeDir, 'lib', 'node_modules', '@anthropic-ai', 'claude-code');
+  const cliPackageDir = (cliPath && pkgOf(cliPath)) || (fs.existsSync(globalPkg) ? fs.realpathSync(globalPkg) : null);
+  // Inside its bound package folder the CLI starts from its own path, so its relative files resolve; otherwise the lone copy.
+  const cliCmd = !cliPath ? 'claude' : cliPackageDir && cliPath.startsWith(`${cliPackageDir}/`) ? cliPath : SCORER_CLI;
+  const fd = fs.openSync(tokenFile, 'r');
+  try {
+    const box = scorerSandboxArgs({
+      desk, out: path.dirname(outFile), workspace: process.env.GITHUB_WORKSPACE || process.cwd(), oidcDir: path.dirname(path.resolve(tokenFile)), home: os.homedir(), authFd: 3,
+      cliPath, nodeDir, cliPackageDir, setenv: Object.fromEntries(FEDERATION_IDS.filter((k) => process.env[k]).map((k) => [k, process.env[k]])),
+    });
+    const cmd = [cliCmd, '-p', '--model', SCORER_MODEL, '--setting-sources', 'project', ...(opts.settings ? ['--settings', opts.settings] : []),
+      '--allowedTools', 'Read,Glob', '--disallowedTools', 'Edit,Write,Bash,WebFetch,WebSearch,Agent', '--max-turns', '60', '--no-session-persistence'];
+    const r = spawnSync(box[0], [...box.slice(1), ...cmd], { input: prompt, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['pipe', 'pipe', 'inherit', fd] });
+    if (r.error || r.status !== 0) { console.error(`run-scorer: the scorer session failed (${r.error ? r.error.code : `exit ${r.status}`})`); return 1; }
+    fs.writeFileSync(outFile, r.stdout);
+    return 0;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 const GATE_ARMS = ['cand', 'base', 'control'];
 const TITLES = { cand: 'Candidate', base: 'Baseline', control: 'Control' };
 
@@ -315,8 +447,10 @@ if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.m
         process.exitCode = 1;
       }
     }
+  } else if (cmd === 'run-scorer') {
+    process.exitCode = runScorerCli(rest);
   } else {
-    console.log('Usage: node scripts/recall-score.mjs blind <out> <run.md> ... | score <scorer A output> <scorer B output> <sealed-map.json> <label> [--again <scorer A output> <scorer B output> <sealed-map.json>]');
+    console.log(`Usage: node scripts/recall-score.mjs blind <out> <run.md> ... | score <scorer A output> <scorer B output> <sealed-map.json> <label> [--again <scorer A output> <scorer B output> <sealed-map.json>] | ${RUN_SCORER_USAGE}`);
     process.exit(2);
   }
 }

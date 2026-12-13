@@ -5,7 +5,7 @@
 // the hash it had when the packet was written, so only what changed is read again. The Active Plan and every file the
 // Resume Point names (at most 3) are read every time (1.30.1): the sections shown are a preview, never a stand-in.
 //
-//   write  saves .kit/resume-packet.md (about 2,048 bytes; the lessons and hash lines are never cut): the sections
+//   write  saves .kit/resume-packet.md (about 2,048 bytes; the hash lines are never cut, the lessons are held to 600): the sections
 //          built from the tracking files, the hash of each, and git. The closeout and the pre-compact hook run it; it
 //          names any label or file name a check could not read.
 //   check  prints the sections rebuilt NOW from the files (never the saved text), one line per file (same / CHANGED /
@@ -95,17 +95,32 @@ function block(text, label, { note = false } = {}) {
 }
 const nonEmpty = (b) => (b && b.length ? b : null);
 
-/** Each open lesson: its title and its never / always line. Never trimmed. */
+/** Each open lesson as one group of lines: its title, its never / always line, then its other list lines. */
 function lessons(text) {
 	const m = (text || '').match(/^## Open lessons\s*$([\s\S]*?)(?=^## |(?![\s\S]))/m);
 	if (!m) return null;
 	const out = [];
 	for (const e of m[1].split(/^### /m).slice(1)) {
-		const title = e.split(/\r?\n/)[0].replace(/\s*\|\s*open\s*$/i, '').trim();
+		const lines = e.split(/\r?\n/);
+		const title = lines[0].replace(/\s*\|\s*open\s*$/i, '').trim();
 		const rule = (e.match(/^- Rule \(never\/always\): *(.*)$/m) || [])[1] || '(no rule line)';
-		out.push(`- ${title}`, `  ${rule.trim()}`);
+		const rest = lines.slice(1).filter((l) => /^- /.test(l) && !/^- Rule \(never\/always\):/.test(l)).map((l) => `  ${l.trim()}`);
+		out.push([`- ${title}`, `  ${rule.trim()}`, ...rest]);
 	}
-	return out.length ? out : ['- none open'];
+	return out;
+}
+
+// Intake #1: ten open lessons crowded the Resume Point and the owner's pending pick out of the 2 KB packet. The section is
+// held to 600 bytes as rendered: whole lessons from the top of the file, then one note naming the file for a read.
+const LESSONS_MAX = 600;
+function capLessons(groups) {
+	if (groups === null) return { lines: null, cut: false };
+	if (groups.length === 0) return { lines: ['- none open'], cut: false };
+	const size = (lines) => Buffer.byteLength(render({ 'Open lessons': lines }));
+	const at = (n) => (n === groups.length ? groups.flat() : [...groups.slice(0, n).flat(), `- (${groups.length - n} more lessons trimmed; read _Loop Learnings.md)`]);
+	let n = groups.length;
+	while (n > 0 && size(at(n)) > LESSONS_MAX) n--;
+	return { lines: at(n), cut: n < groups.length };
 }
 
 /**
@@ -168,6 +183,8 @@ export function sections() {
 		}
 		return v;
 	};
+	const held = capLessons(lessons(read('_Loop Learnings.md')));
+	if (held.cut) reads.push('_Loop Learnings.md');
 	if (!next) missing.push('the Resume Point (**NEXT:** in _Active Plan.md or **Resume Point:** in _Working Memory.md)');
 	if (where.refused) missing.push(`the files the Resume Point names: ${where.refused}`);
 	const s = {
@@ -175,16 +192,16 @@ export function sections() {
 		'Last session': shown(nonEmpty(block(memory, 'Last Session')), '_Working Memory.md'),
 		'Pending the owner': shown(block(plan, 'Pending the owner'), '_Active Plan.md'),
 		'Carry-overs': shown(block(plan, 'Carry-overs from the last PR', { note: true }), '_Active Plan.md'),
-		'Open lessons': shown(lessons(read('_Loop Learnings.md')), '_Loop Learnings.md'), // never trimmed, but cut like the rest
+		'Open lessons': shown(held.lines,'_Loop Learnings.md'), // held to LESSONS_MAX, never by fit
 		Plan: where.plans?.length ? where.plans.map((p) => `plan: ${p}`) : ['plan: none named'],
 	};
 	const plans = where.plans || [];
 	return { s, files: [...FILES, ...(hasState() ? [STATE_FILE] : []), ...plans], plans, reads, lost, missing, resumeFrom: fromPlan ? '_Active Plan.md' : '_Working Memory.md' };
 }
 // What each section is built from: a trimmed section names these files for a fresh read.
-const SOURCES = { 'Last session': ['_Working Memory.md'], 'Pending the owner': ['_Active Plan.md'], 'Carry-overs': ['_Active Plan.md'] };
-// Trimmed first when over the size; never the lessons, the plan or a hash line. The Resume Point goes last.
-const TRIM = ['Pending the owner', 'Carry-overs', 'Last session', 'Resume Point'];
+const SOURCES = { 'Last session': ['_Working Memory.md'], 'Pending the owner': ['_Active Plan.md'], 'Carry-overs': ['_Active Plan.md'], 'Open lessons': ['_Loop Learnings.md'] };
+// Trimmed first when over the size; never the plan or a hash line. The Resume Point goes last.
+const TRIM = ['Pending the owner', 'Carry-overs', 'Open lessons', 'Last session', 'Resume Point'];
 
 // Every line from a file is printed after "| ", so no file can start a line of the packet's or the check's own.
 // Control characters and the Unicode line and paragraph separators become spaces first: a lone CR or a U+2028 would
@@ -257,7 +274,7 @@ function write(session, closed = false) {
 	const text = `${head}${render(s)}\n## Files\n${hashes.join('\n')}\n`;
 	save(PACKET, text);
 	const size = Buffer.byteLength(text);
-	console.log(`resume packet written: .kit/resume-packet.md (${size} bytes${size > MAX ? `, over ${MAX}: the lessons and hashes are never cut` : ''})`);
+	console.log(`resume packet written: .kit/resume-packet.md (${size} bytes${size > MAX ? `, over ${MAX}: the hashes are never cut` : ''})`);
 	// Said at write time, so the closeout fixes the file (step 5) instead of every later session paying for it.
 	if (missing.length) console.log(clean(`fix before the next session: a check now is the full reading, it cannot tell ${missing.join('; ')}`));
 	if (lost.length) console.log(clean(`fix before the next session: a section label is not found, so a check names ${[...new Set(lost)].join(', ')} for a read`));

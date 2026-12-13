@@ -14,8 +14,8 @@
 // guard runs from the checked bytes with the plugin root as its Claude folder. The guards catch slips; they are not a
 // sandbox: a session past the self-protection could rewrite the manifest too. A cloud session installs the plugin
 // fresh from a pinned tag, so a change never outlives the session.
-// Exported for the runner and the grant: checkManifest, writesPlugin, roleHooks, liftOwnerHold, preTool, sessionStart,
-// prompt, subagentStop, configChange, pluginConfigChange.
+// Exported for the runner and the grant: checkManifest, parseExactPluginNodeCall, reachesByV21, writesPlugin, roleHooks,
+// liftOwnerHold, preTool, sessionStart, prompt, subagentStop, configChange, pluginConfigChange.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -29,12 +29,25 @@ const WIN = process.platform === 'win32';
 const SAFE_CWD = path.dirname(process.execPath);
 const SHELLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal'];
 const FILE_WRITES = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
+// S1 H2: a host may name the command under another key; every one is read, so a command under any of them is seen.
+const COMMAND_KEYS = ['command', 'CommandLine', 'cmd', 'input'];
+const commandOf = (ti) => COMMAND_KEYS.map((k) => (ti || {})[k]).filter((v) => typeof v === 'string').join('\n');
 const posix = (p) => String(p).split(path.sep).join('/');
 const sha = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 const fold = (p) => (WIN ? p.toLowerCase() : p);
 const deny = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
 // The files a launcher cannot run without: a manifest that leaves one out is not the release's.
 const MUST = ['launch.cjs', 'hooks/hooks.json', 'roles.json', 'kit-install.json', 'kit-tools/kit-launch.cjs', 'kit/project/.claude/guard.cjs'];
+
+// #128 rollback: the owner's env switch that skips only the skills/ scan below; every hash check still holds.
+const legacyManifest = () => process.env.KIT_PLUGIN_MANIFEST_MODE === 'legacy';
+
+// Every entry under skills/ that is not a folder (a link to a folder included), relative to the plugin root.
+function filesUnder(root, rel) {
+	let entries = [];
+	try { entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true }); } catch { return []; }
+	return entries.flatMap((e) => (e.isDirectory() ? filesUnder(root, `${rel}/${e.name}`) : [`${rel}/${e.name}`]));
+}
 
 /**
  * Hash every file the manifest names. Returns { changed: [paths], bytes: Map(path -> Buffer) }; a manifest that is
@@ -59,11 +72,45 @@ function checkManifest(root = ROOT) {
 		try { names = fs.readdirSync(path.join(root, dir), { recursive: true }).map((n) => `${dir}/${String(n).split(path.sep).join('/')}`); } catch { continue; }
 		for (const rel of names) if (loads(rel) && !Object.hasOwn(files, rel)) changed.push(`${rel} (not in the manifest)`);
 	}
+	// #128: any file at all under skills/ is one the release names, and the folder itself is no link.
+	if (!legacyManifest()) {
+		let linked = false;
+		try { linked = fs.lstatSync(path.join(root, 'skills')).isSymbolicLink(); } catch { /* a missing folder fails its hashes */ }
+		if (linked) changed.push('skills (a link)');
+		else for (const rel of filesUnder(root, 'skills')) if (!Object.hasOwn(files, rel)) changed.push(`${rel} (not in the manifest)`);
+	}
 	return { changed, bytes };
 }
 
 const real = (p) => { try { return fs.realpathSync.native(path.resolve(p)); } catch { return path.resolve(p); } };
 const within = (p, r) => { const a = fold(posix(p)); const b = fold(posix(r)); return a === b || a.startsWith(b.endsWith('/') ? b : `${b}/`); };
+
+// #128: the one spelling of a kit tool run. Printable ASCII, single spaces, no backslash and no single quote.
+const EXACT_CALL = /^node +(?:"([^"]+)"|([^ "]+))((?: +(?:[A-Za-z0-9_./=-][A-Za-z0-9_.,/:@=-]*|"[A-Za-z0-9_.,/:@ =-]+"))*)$/;
+const TOOL_REL = /^(?:kit-tools\/(?:audits\/)?[A-Za-z0-9_-]+\.[cm]js|skills\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\.[cm]js)$/;
+// A parent step as a path or an option value; a commit range (abc..def) is none.
+const DOTDOT_TRAVERSAL_RE = /(?:^|[ /"=:,])\.\.|\.\.(?:[ /"=:,]|$)/;
+const ROOT_VARIABLES = { Bash: ['${CLAUDE_PLUGIN_ROOT}', '$CLAUDE_PLUGIN_ROOT'], PowerShell: ['$env:CLAUDE_PLUGIN_ROOT'] };
+// A ~ in the root is allowed only as a Windows 8.3 short name (RUNNER~1), which the check already knows.
+const hasUnsafeTildeInRoot = (p) => p.split('/').some((s) => s.includes('~') && !/^[A-Za-z0-9_][A-Za-z0-9_-]*~[0-9]+$/.test(s));
+
+/** { script, rel, args } when the call is exactly a Bash or PowerShell node run of a plugin tool, else null. */
+function parseExactPluginNodeCall(input, root = ROOT) {
+	const tool = String((input && input.tool_name) || '');
+	if (!Object.hasOwn(ROOT_VARIABLES, tool)) return null;
+	const command = String((input.tool_input || {}).command ?? '');
+	if (!/^[\x20-\x7E]+$/.test(command) || /[\\']/.test(command)) return null;
+	const m = EXACT_CALL.exec(command);
+	if (!m) return null;
+	const script = m[1] || m[2];
+	const args = m[3] || '';
+	if (DOTDOT_TRAVERSAL_RE.test(args)) return null;
+	const spelled = [...new Set([posix(path.resolve(root)), posix(real(root))])].filter((r) => !hasUnsafeTildeInRoot(r));
+	const prefix = ROOT_VARIABLES[tool].find((v) => script.startsWith(`${v}/`)) || spelled.find((r) => fold(script).startsWith(fold(`${r}/`)));
+	if (!prefix) return null;
+	const rel = script.slice(prefix.length + 1);
+	return TOOL_REL.test(rel) ? { script, rel, args } : null;
+}
 
 /** Why a call writes into the plugin folder, or ''. A kit tool run from the plugin (node <root>/skills/..., kit-tools/...) is no write. */
 function writesPlugin(input, root = ROOT) {
@@ -76,13 +123,14 @@ function writesPlugin(input, root = ROOT) {
 		return 'Kit plugin: the plugin folder holds the guards; it is never edited in a session.';
 	}
 	if (!SHELLS.includes(tool)) return '';
-	const command = posix(String(ti.command ?? '')).replace(/\\/g, '/');
-	const spelled = roots.map((r) => fold(posix(r)));
-	// Each kit tool run from the plugin is taken out first; any other mention of the folder is a reach into it.
-	const RUN = /(?:^|[\s;&|(])["']?(?:[^\s"';&|]*\/)?node(?:\.exe)?["']?\s+["']?([^\s"';&|]+?)\/(skills\/[\w.-]+\/[\w.-]+\.[cm]js|kit-tools\/[\w.-]+\.[cm]js)["']?(?=\s|$|[;&|)])/gi;
-	const rest = command.replace(RUN, (m, dir) => (spelled.includes(fold(posix(path.resolve(cwd, dir)))) ? ' ' : m));
-	if (spelled.some((r) => fold(rest).includes(r)) || /CLAUDE_PLUGIN_(ROOT|DATA)/.test(rest) || roots.some((r) => within(cwd, r)) || reachesBy(rest, cwd, roots)) {
-		return 'Kit plugin: a command that reaches the plugin folder is refused; the plugin folder holds the guards. Run a kit tool from it as node <plugin root>/skills/... or kit-tools/..., with nothing else naming the folder.';
+	let command = commandOf(ti);
+	// Windows: a quoted script path spelled with backslashes is the same path to both shells.
+	if (WIN) command = command.replace(/^(node +")([^"]+)"/, (m, lead, p) => `${lead}${p.replace(/\\/g, '/')}"`);
+	// An exact run of a plugin tool is taken out, its arguments still read; any other mention of the folder is a reach.
+	const exact = parseExactPluginNodeCall({ tool_name: tool, tool_input: { command } }, root);
+	const rest = exact ? exact.args : command;
+	if (/CLAUDE_PLUGIN_(ROOT|DATA)/.test(rest) || roots.some((r) => within(cwd, r)) || reachesByV21(rest, cwd, roots, tool)) {
+		return 'Kit plugin: a command that reaches the plugin folder is refused; the plugin folder holds the guards. Run a kit tool from it in Bash or PowerShell as exactly node "<plugin root>/skills/..." or kit-tools/..., with plain arguments and nothing else.';
 	}
 	return '';
 }
@@ -105,31 +153,69 @@ const HOME_DIR = require('os').homedir();
 const expandHome = (w) => w.replace(/^~(?=\/|\\|$)/, HOME_DIR)
 	.replace(/^(\$\{?HOME\}?|\$\{?USERPROFILE\}?|\$env:(HOME|USERPROFILE)|%USERPROFILE%|%HOME%)(?=\/|\\|$)/i, HOME_DIR)
 	.replace(/^(\$\{?CLAUDE_CONFIG_DIR\}?|\$env:CLAUDE_CONFIG_DIR|%CLAUDE_CONFIG_DIR%)(?=\/|\\|$)/i, process.env.CLAUDE_CONFIG_DIR || path.join(HOME_DIR, '.claude'));
-function reachesBy(command, cwd, roots) {
+// #128: a Git Bash or Cygwin drive path (/c/..., /cygdrive/c/...) as Windows reads it.
+const drivePath = (w) => (WIN ? w.replace(/^\/+(?:(?:proc\/+)?cygdrive\/+)?([A-Za-z])(\/.*|$)/, (m, d, tail) => `${d}:${tail || '/'}`) : w);
+// Every path a word may hold: itself, each side of a , or =, and what follows each : (x:path keeps C:/ whole too).
+function expandTokenCandidates(word) {
+	const out = new Set();
+	for (const part of [word, ...word.split(/[,=]/)]) {
+		out.add(part);
+		for (let i = part.indexOf(':'); i >= 0; i = part.indexOf(':', i + 1)) out.add(part.slice(i + 1));
+	}
+	return [...out].filter(Boolean).map((c) => drivePath(expandHome(c)));
+}
+
+function pathReaches(w, base, roots) {
+	const atParent = roots.some((r) => fold(posix(path.resolve(base))) === fold(posix(path.dirname(r))));
+	if (!/[/\\]/.test(w) && !/^\.\.?$/.test(w) && !atParent) return false;
+	const parts = w.replace(/\\/g, '/').split('/');
+	const cut = parts.findIndex((x) => GLOB.test(x));
+	// K284: an expansion in any part before the plugin's own name may stand for any folder: it reaches the plugin
+	// when a later part names the plugin folder (the commit security review: $X/kit-plugin/launch.cjs, fixed/$X/kit-plugin).
+	// S1 H2: a later part that is a wildcard or a partial name able to match the plugin's name ($X/kit-pl*, $X/kit-pl$Y)
+	// reaches it too, as no fixed part says where $X points.
+	const names = (x, r) => fold(x) === fold(path.basename(r)) || (GLOB.test(x) && globPart(x).test(path.basename(r)));
+	if (cut >= 0 && /[$%`]/.test(parts[cut]) && roots.some((r) => parts.slice(cut + 1).some((x) => names(x, r)))) return true;
+	if (cut < 0) return roots.some((r) => within(path.resolve(base, parts.join('/')), r));
+	const fixed = path.resolve(base, parts.slice(0, cut).join('/') || '.');
+	return roots.some((r) => { const rel = posix(path.relative(fixed, r)); return within(r, fixed) && (rel === '' || globPart(parts[cut]).test(rel.split('/')[0])); });
+}
+
+function wordsReach(words, cwd, roots) {
 	let base = cwd;
-	const raw = command.split(/[\s"';&|<>()]+/).filter(Boolean);
-	// K284: a ~user path names another user's home, which no check here can resolve.
-	if (raw.some((w) => /^~[^/\\]+/.test(w))) return true;
-	const words = raw.map(expandHome);
+	const bare = (w) => w.replace(/['"]/g, '');
 	for (let i = 0; i < words.length; i++) {
 		const w = words[i];
-		if (/^(cd|pushd|set-location|sl)$/i.test(w)) {
+		if (CD_WORD.test(bare(w))) {
+			while (CD_OPTION.test(bare(words[i + 1] ?? ''))) i++;
 			// K284: a cd with no folder, a dash, or a folder still holding an expansion is unresolved, so it may reach the plugin.
-			const next = words[i + 1];
-			if (!next || next === '-' || /[*?[{$%`~]/.test(next)) return true;
-			base = path.resolve(base, words[++i]);
+			const next = drivePath(expandHome(bare(words[++i] ?? '')));
+			if (!next || next === '-' || /[*?[{$%`~]/.test(next.replace(/~\d/g, ''))) return true;
+			base = path.resolve(base, next);
 			if (roots.some((r) => within(base, r))) return true;
 			continue;
 		}
-		if (!/[/\\]/.test(w) && !/^\.\.?$/.test(w)) continue;
-		const parts = w.replace(/\\/g, '/').split('/');
-		const cut = parts.findIndex((x) => GLOB.test(x));
-		// K284: an expansion in any part before the plugin's own name may stand for any folder: it reaches the plugin
-		// when a later part names the plugin folder (the commit security review: $X/kit-plugin/launch.cjs, fixed/$X/kit-plugin).
-		if (cut >= 0 && /[$%`]/.test(parts[cut]) && roots.some((r) => parts.slice(cut + 1).some((x) => fold(x) === fold(path.basename(r))))) return true;
-		if (cut < 0) { if (roots.some((r) => within(path.resolve(base, parts.join('/')), r))) return true; continue; }
-		const fixed = path.resolve(base, parts.slice(0, cut).join('/') || '.');
-		if (roots.some((r) => { const rel = posix(path.relative(fixed, r)); return within(r, fixed) && (rel === '' || globPart(parts[cut]).test(rel.split('/')[0])); })) return true;
+		for (const form of new Set([w, bare(w)])) {
+			if (expandTokenCandidates(form).some((c) => pathReaches(c, base, roots))) return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * Whether a command line reaches one of the folders. Words are read twice: split only where the shell splits them, so
+ * quote-split names join (kit-pl''ugin), and cut at every quote, so a word inside a nested string is seen.
+ */
+function reachesByV21(command, cwd, roots, tool = 'Bash') {
+	const split = tool === 'PowerShell' ? /[\s\u0085\x1C-\x1F;&|<>()]+/ : /[ \t\n;&|<>()]+/;
+	const text = String(command);
+	for (const line of new Set([text.replace(/\\/g, '/'), text.replace(/\\(.)/g, '$1')])) {
+		const stripped = fold(line.replace(/['"]/g, ''));
+		if (roots.some((r) => stripped.includes(fold(posix(r))))) return true;
+		// K284: a ~user path names another user's home, which no check here can resolve.
+		const quoteCut = line.split(/[\s"';&|<>()]+/).filter(Boolean);
+		if (quoteCut.some((w) => /^~[^/\\]+/.test(w))) return true;
+		if (wordsReach(line.split(split).filter(Boolean), cwd, roots) || wordsReach(quoteCut, cwd, roots)) return true;
 	}
 	return false;
 }
@@ -322,7 +408,7 @@ function realNearest(p) {
 
 const CD_WORD = /^(cd|chdir|pushd|set-location|sl)$/i;
 // The options a cd may carry before its folder.
-const CD_OPTION = /^(-L|-P|-e|-@|--|-Path|-LiteralPath|\/d)$/i;
+const CD_OPTION = /^(-L|-P|-e|-@|-n|--|-Path|-LiteralPath|\/d)$/i;
 // A word still holding an expansion (a variable, a substitution, a ~, a glob or a brace list) names a folder the check
 // cannot resolve.
 const EXPANDS = /[$%`~*?[{]/;
@@ -468,7 +554,7 @@ function confinedRead(input, root) {
 	}
 	if (!SHELLS.includes(tool)) return '';
 	if (!inside(cwd)) return refuse;
-	const command = String(ti.command ?? '');
+	const command = commandOf(ti);
 	// Two readings, and either one refuses. The first cuts at every quote, so a word inside a nested string is seen.
 	let base = cwd;
 	const tokens = command.split(/[\s"';&|<>()]+/).filter(Boolean);
@@ -492,8 +578,9 @@ function confinedRead(input, root) {
 // writes a second one, and the file holds no timestamp (the id and the plugin root only).
 function attestApprove(input, root) {
 	const id = input.tool_use_id;
-	if (!SHELLS.includes(String(input.tool_name || '')) || typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{3,127}$/.test(id)) return;
+	if (!Object.hasOwn(ROOT_VARIABLES, String(input.tool_name || '')) || typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{3,127}$/.test(id)) return;
 	const rawCmd = String((input.tool_input || {}).command ?? '').trim();
+	if (DOTDOT_TRAVERSAL_RE.test(posix(rawCmd))) return;
 	// Nothing that chains, redirects or substitutes another command is read as one verified call; quoted parens in a path pass.
 	if (/[<>$;&|`\r\n]/.test(rawCmd) || /[()]/.test(rawCmd.replace(/"[^"\r\n]*"|'[^'\r\n]*'/g, ''))) return;
 	const m = /^(?:NODE_OPTIONS=\s*)?(?:"([^"]+)"|'([^']+)'|([^\s"']+))\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))(?:\s+[\s\S]*)?$/i.exec(posix(rawCmd));
@@ -574,7 +661,7 @@ function preTool(input, root = ROOT) {
 	const confined = confinedRead(input, root);
 	if (confined) return deny(confined);
 	if ((process.env.KIT_WORKER_JOB || process.env.KIT_WORKER_TREE) && SHELLS.includes(String(input.tool_name || ''))) {
-		const stripped = String((input.tool_input || {}).command ?? '').replace(/['"`\\^]/g, '');
+		const stripped = commandOf(input.tool_input).replace(/['"`\\^]/g, '');
 		if (/approve\.mjs\b|\bpre-pr-sweep\b/i.test(stripped)) return deny('Held: a cloud worker runs no sweep approval.');
 	}
 	// K206 P3, the PC launcher's own check, with the plugin root as this session's Claude folder.
@@ -609,7 +696,12 @@ function sessionStart(input, raw, root = ROOT) {
 		return JSON.stringify({ systemMessage: text, hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } });
 	}
 	const r = spawnSync(process.execPath, [path.join(root, 'kit', 'project', '.claude', 'kit-hook.cjs'), 'session-start'], { input: raw, cwd: projectOf(input), encoding: 'utf8', timeout: 25000, env: { ...childEnv(root), CLAUDE_PROJECT_DIR: projectOf(input) } });
-	return r.stdout || '';
+	if (!legacyManifest()) return r.stdout || '';
+	const note = 'Kit plugin: KIT_PLUGIN_MANIFEST_MODE=legacy is set, so a file added under skills/ is not checked. Unset it to restore the check.';
+	let out = {};
+	try { out = JSON.parse(r.stdout) || {}; } catch { out = { hookSpecificOutput: { additionalContext: String(r.stdout || '') } }; }
+	const context = [out.hookSpecificOutput && out.hookSpecificOutput.additionalContext, note].filter(Boolean).join('\n');
+	return JSON.stringify({ ...out, systemMessage: [out.systemMessage, note].filter(Boolean).join('\n'), hookSpecificOutput: { ...out.hookSpecificOutput, hookEventName: 'SessionStart', additionalContext: context } });
 }
 
 // Two hooks' answers as one: their messages and added context joined, every other field kept.
@@ -766,4 +858,4 @@ if (require.main === module) {
 	else if (ackEligible && !heldOrObj) process.stdout.write(JSON.stringify({ kitAck: true }));
 }
 
-module.exports = { checkManifest, writesPlugin, roleHooks, liftOwnerHold, preTool, sessionStart, prompt, subagentStop, configChange, pluginConfigChange, validateHookOnFailure };
+module.exports = { checkManifest, parseExactPluginNodeCall, reachesByV21, writesPlugin, roleHooks, liftOwnerHold, preTool, sessionStart, prompt, subagentStop, configChange, pluginConfigChange, validateHookOnFailure };

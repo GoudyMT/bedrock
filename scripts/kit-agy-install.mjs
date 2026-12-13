@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
@@ -11,6 +12,9 @@ const { throughLink } = createRequire(import.meta.url)('../user/kit-tools/owner-
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ADAPTER_SOURCE = path.resolve(HERE, '..', 'user', 'kit-tools', 'agy-adapter.cjs');
+// The judgment guard (NG #126): the hook and the module it loads, kept at the same relative places.
+const GUARD_HOOK = ['kit-hooks', 'judgment-guard.cjs'];
+const GUARD_TOOL = ['kit-tools', 'judgment-guard.mjs'];
 const SKILL_NAME = /^[a-z0-9-]{1,64}$/;
 const SHELL_META = /[&|^<>"%\r\n\0$;`\\'\t!()]/;
 const GUIDE = 'K298: cloud push is off by default; configure per-project push setup explicitly.';
@@ -117,6 +121,31 @@ function mergeToml(text, header, key, line, entry) {
   return `${joined.slice(0, list.last + 1)}${comma} "${entry}"${joined.slice(list.last + 1)}`;
 }
 
+// A node is taken only when it starts and names its version; a file that merely has the name is not one.
+function runsAsNode(file) {
+  const got = spawnSync(file, ['--version'], { encoding: 'utf8', timeout: 10000, windowsHide: true, shell: false, cwd: path.dirname(process.execPath) });
+  return got.status === 0 && /^v\d+\.\d+\.\d+/.test(String(got.stdout));
+}
+
+/**
+ * The node a hook may fall back to (SPOF-03): the pinned one while it runs, else the first verified node on PATH.
+ *
+ * Args:
+ *     pinned: the node path recorded at install
+ *     env: the environment whose PATH is searched
+ *
+ * Returns:
+ *     a node path, or null; a relative PATH entry is never searched
+ */
+export function resolveNode({ pinned, env = process.env } = {}) {
+  const exe = process.platform === 'win32' ? 'node.exe' : 'node';
+  const listed = String(env.PATH || env.Path || '').split(path.delimiter);
+  for (const file of [pinned, ...listed.filter((d) => d && path.isAbsolute(d)).map((d) => path.join(d, exe))]) {
+    if (file && path.isAbsolute(file) && fs.existsSync(file) && runsAsNode(file)) return file;
+  }
+  return null;
+}
+
 /**
  * Installs the Antigravity adapter, its hooks, its skills and the Grok config.
  *
@@ -148,7 +177,9 @@ export async function installAgy({ projectDir, claudeHome, grokHome, skillsDir, 
   const nodePosix = posix(realNodePath);
   const adapterInstalled = path.join(claudeHome, 'kit-tools', 'agy-adapter.cjs');
   const adapterPosix = posix(adapterInstalled);
-  if (SHELL_META.test(nodePosix) || SHELL_META.test(adapterPosix)) {
+  const guardInstalled = path.join(claudeHome, ...GUARD_HOOK);
+  const guardPosix = posix(guardInstalled);
+  if (SHELL_META.test(nodePosix) || SHELL_META.test(adapterPosix) || SHELL_META.test(guardPosix)) {
     throw new Error('Held: hook launch failure: metacharacter in path');
   }
   const adapterBytes = fs.readFileSync(ADAPTER_SOURCE);
@@ -168,6 +199,7 @@ export async function installAgy({ projectDir, claudeHome, grokHome, skillsDir, 
     copies.push([path.join(destSkills, name, 'SKILL.md'), fs.readFileSync(src)]);
   }
   if (copies.length === 0) throw new Error(`Held: the skills folder ${skills} holds no skill to copy`);
+  const guardCopies = [GUARD_HOOK, GUARD_TOOL].map((rel) => [path.join(claudeHome, ...rel), fs.readFileSync(path.resolve(HERE, '..', 'user', ...rel))]);
 
   // The Grok config is merged before any write too: a config the merge refuses stops the install with nothing written.
   const tomlPath = path.join(grokHome, 'config.toml');
@@ -178,7 +210,7 @@ export async function installAgy({ projectDir, claudeHome, grokHome, skillsDir, 
   // The adapter: a real copy, with its bytes recorded outside the repo for the adapter's own check.
   writeSafe(adapterInstalled, adapterBytes);
   writeSafe(path.join(claudeHome, 'kit-agy', 'adapter.sha'), sha256(adapterBytes));
-  for (const [dest, bytes] of copies) writeSafe(dest, bytes);
+  for (const [dest, bytes] of [...guardCopies, ...copies]) writeSafe(dest, bytes);
 
   // The hook file: every event runs the adapter with the recorded node. A PreToolUse failure to launch is a deny.
   // sort reads a fixed deny file in both POSIX sh and Windows cmd.exe; the single-quoted echo backs up POSIX sh.
@@ -192,7 +224,7 @@ export async function installAgy({ projectDir, claudeHome, grokHome, skillsDir, 
     hooks: {
       SessionStart: [{ hooks: [{ type: 'command', command: run }] }],
       PreInvocation: [{ hooks: [{ type: 'command', command: run }] }],
-      PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: run + fallback }] }],
+      PreToolUse: [{ matcher: '*', hooks: [run, `"${nodePosix}" "${guardPosix}"`].map((c) => ({ type: 'command', command: c + fallback })) }],
       PostToolUse: [{ hooks: [{ type: 'command', command: run }] }],
       Stop: [{ hooks: [{ type: 'command', command: run }] }],
     },

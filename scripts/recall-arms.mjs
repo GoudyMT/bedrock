@@ -8,7 +8,7 @@
 // file is only read, never written.
 // Why the names cand-<label>-<n> and base-<label>-<n>: scripts/recall-score.mjs reads the arm from the name.
 //
-// Usage: node scripts/recall-arms.mjs <label> --release <kit folder> --probe <probe config folder>
+// Usage: node scripts/recall-arms.mjs <label> --release <kit folder> --probe <probe config folder> [--provider <vendor>]
 // KIT_LOAD_SAMPLE, a JSON array of three { cpu, gpu } readings, replaces the live sampling (tests use it).
 // KIT_RECALL_SCRIPT replaces the recall script both arms run (tests use it). KIT_RECALL_RUNS names the runs folder
 // the next number is counted from; without it, the candidate's and the release's reports/evals folders are counted.
@@ -99,22 +99,79 @@ function parseArgs(argv) {
   const [label] = argv;
   const release = value('--release');
   const probe = value('--probe');
-  if (!label || !/^\w[\w.-]*$/.test(label) || !release || !probe) return null;
-  return { label, release: path.resolve(release), probe: path.resolve(probe) };
+  // --provider: the vendor both arms run on (K428: one seat a gate); anthropic when none is named.
+  const provider = argv.includes('--provider') ? value('--provider') : 'anthropic';
+  if (!label || !/^\w[\w.-]*$/.test(label) || !release || !probe || !Object.hasOwn(VENDOR_LOGIN, String(provider))) return null;
+  return { label, release: path.resolve(release), probe: path.resolve(probe), provider };
+}
+
+// U5 (EVT-0288 + SPOF-01): each vendor's CLI signs in from its own config folder and login file, never from the Claude
+// .credentials.json OAuth file, and no arm carries a stored API key of any vendor or another vendor's token or folder.
+// refreshOf reads the refresh token out of that vendor's login file.
+const VENDOR_LOGIN = Object.freeze({
+  anthropic: Object.freeze({ loginFile: LOGIN_FILE, configEnv: 'CLAUDE_CONFIG_DIR', refreshOf: (j) => j?.claudeAiOauth?.refreshToken }),
+  google: Object.freeze({ loginFile: 'oauth_creds.json', configEnv: 'GEMINI_CLI_HOME', refreshOf: (j) => j?.refresh_token }),
+  openai: Object.freeze({ loginFile: 'auth.json', configEnv: 'CODEX_HOME', refreshOf: (j) => j?.tokens?.refresh_token }),
+  xai: Object.freeze({ loginFile: 'auth.json', configEnv: 'XAI_CONFIG_DIR', refreshOf: (j) => j?.refresh_token ?? j?.refreshToken }),
+});
+const API_KEY_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY'];
+const CLAUDE_LOGIN_VARS = ['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'KIT_CLAUDE_HOME'];
+// Federated and ambient sign-ins (OIDC token files, Google ADC, gcloud's own config, a token broker, the GitHub Actions OIDC
+// request pair): an arm signs in from its own copied login file alone, so none of these reaches any arm, the anthropic one
+// included. A run that held them could mint or reuse another vendor's token, or its own outside the arm's folder.
+const FEDERATED_VARS = ['ANTHROPIC_IDENTITY_TOKEN_FILE', 'ANTHROPIC_FEDERATION_RULE_ID', 'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'GCLOUD_PROJECT', 'OPENAI_OIDC_EXCHANGE_URL', 'XAI_OIDC_EXCHANGE_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_URL'];
+const FEDERATED_PREFIXES = ['CLOUDSDK_'];
+const OWN_KEY_VARS = Object.freeze({ anthropic: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'], google: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'], openai: ['OPENAI_API_KEY'], xai: ['XAI_API_KEY'] });
+
+function vendorOf(provider) {
+  if (!Object.hasOwn(VENDOR_LOGIN, String(provider))) throw new Error(`arms: provider ${JSON.stringify(String(provider).slice(0, 40))} is not one of ${Object.keys(VENDOR_LOGIN).join(', ')}`);
+  return VENDOR_LOGIN[provider];
+}
+
+/**
+ * One vendor's arm environment, never changing the input: every stored API key goes (any spelling), another vendor's
+ * config folder goes, a non-Claude arm loses the Claude OAuth token and folder, and the arm's own config folder is set.
+ * The anthropic arm keeps what recallArmEnv sets (the 5m cache and the rest).
+ *
+ * Args:
+ *     provider: anthropic, google, openai or xai
+ *     env: the environment to copy
+ *     opts: { configDir } the arm's own config folder
+ *
+ * Returns:
+ *     { env, loginFile, configEnv, stripped }
+ */
+export function recallArmEnvForProvider(provider, env, { configDir } = {}) {
+  const vendor = vendorOf(provider);
+  const base = provider === 'anthropic' ? recallArmEnv(env, 'arm') : { ...(env || {}) };
+  const otherHomes = Object.entries(VENDOR_LOGIN).filter(([p]) => p !== provider).map(([, v]) => v.configEnv);
+  // The owner's billing opt-in (KIT_ALLOW_API_KEY_BILLING=1, as recallArmEnv reads it) keeps the arm vendor's own keys only.
+  const own = (env || {}).KIT_ALLOW_API_KEY_BILLING === '1' ? OWN_KEY_VARS[provider] : [];
+  const drop = new Set([...API_KEY_VARS.filter((k) => !own.includes(k)), ...otherHomes, ...FEDERATED_VARS, ...(provider === 'anthropic' ? [] : CLAUDE_LOGIN_VARS)]);
+  // Windows reads a variable name in any case, so every spelling goes.
+  const stripped = Object.keys(base).filter((k) => drop.has(k.toUpperCase()) || FEDERATED_PREFIXES.some((p) => k.toUpperCase().startsWith(p)));
+  for (const k of stripped) delete base[k];
+  if (configDir) {
+    base[vendor.configEnv] = configDir;
+    if (provider === 'anthropic') base.KIT_CLAUDE_HOME = configDir;
+  }
+  return { env: base, loginFile: vendor.loginFile, configEnv: vendor.configEnv, stripped };
 }
 
 // The probe login is read, never written. Each arm's own copy renews an expired access token from the refresh token, so a
-// login without one is the fault: its access token lapses partway through a run and nothing can renew it.
-function probeLoginFault(probe) {
+// login without one is the fault: its access token lapses partway through a run and nothing can renew it. Each vendor's
+// login is its own file: a Claude .credentials.json is never another vendor's sign-in.
+export function probeLoginFault(probe, provider = 'anthropic') {
+  const vendor = vendorOf(provider);
   let text;
   try {
-    text = fs.readFileSync(path.join(probe, LOGIN_FILE), 'utf8');
+    text = fs.readFileSync(path.join(probe, vendor.loginFile), 'utf8');
   } catch (e) {
     return e.code === 'ENOENT' ? 'no probe login file' : 'the probe login cannot be read';
   }
   let refreshToken;
   try {
-    refreshToken = JSON.parse(text)?.claudeAiOauth?.refreshToken;
+    refreshToken = vendor.refreshOf(JSON.parse(text));
   } catch {
     return 'the probe login cannot be read';
   }
@@ -237,11 +294,14 @@ export function recallArmEnv(env, arm) {
 }
 
 function startArm(arm) {
+  // Every vendor's arm, anthropic included, is built by recallArmEnvForProvider: the anthropic arm keeps recallArmEnv's pins
+  // and its own folder, and loses every other vendor's key, home and federated sign-in like the rest.
+  const env = { ...recallArmEnvForProvider(arm.provider, process.env, { configDir: arm.configDir }).env, KIT_GATE_PROVIDER: arm.provider };
   const child = spawn(process.execPath, [arm.script, arm.name, arm.kit], {
     cwd: SAFE_CWD,
     windowsHide: true,
     stdio: 'inherit',
-    env: { ...recallArmEnv(process.env, arm.name), CLAUDE_CONFIG_DIR: arm.configDir, KIT_CLAUDE_HOME: arm.configDir },
+    env,
   });
   let settle;
   const done = new Promise((resolve) => { settle = resolve; });
@@ -281,11 +341,12 @@ async function main(argv) {
     console.error(USAGE);
     return EXIT_USAGE;
   }
-  const fault = probeLoginFault(args.probe);
+  const fault = probeLoginFault(args.probe, args.provider);
   if (fault) {
-    console.error(`arms: ${fault}: ${LOGIN_STEP} ${shown(args.probe)}`);
+    console.error(`arms: ${fault}: ${args.provider === 'anthropic' ? LOGIN_STEP : `sign in to the ${args.provider} CLI with ${VENDOR_LOGIN[args.provider].configEnv} set to`} ${shown(args.probe)}`);
     return EXIT_FAILED;
   }
+  const loginFile = VENDOR_LOGIN[args.provider].loginFile;
   const candScript = recallScript(KIT);
   const baseScript = recallScript(args.release);
   for (const script of [candScript, baseScript]) {
@@ -318,13 +379,13 @@ async function main(argv) {
   const root = path.join(kitProbes, `arms-${randomBytes(6).toString('hex')}`);
   fs.mkdirSync(root, { mode: 0o700 });
   const arms = [
-    { name: `cand-${args.label}-${n}`, script: candScript, kit: KIT, configDir: path.join(root, 'cand') },
-    { name: `base-${args.label}-${n}`, script: baseScript, kit: args.release, configDir: path.join(root, 'base') },
+    { name: `cand-${args.label}-${n}`, script: candScript, kit: KIT, configDir: path.join(root, 'cand'), provider: args.provider },
+    { name: `base-${args.label}-${n}`, script: baseScript, kit: args.release, configDir: path.join(root, 'base'), provider: args.provider },
   ];
   try {
     for (const arm of arms) {
       fs.mkdirSync(arm.configDir, { mode: 0o700 });
-      fs.copyFileSync(path.join(args.probe, LOGIN_FILE), path.join(arm.configDir, LOGIN_FILE));
+      fs.copyFileSync(path.join(args.probe, loginFile), path.join(arm.configDir, loginFile));
       // The arm's user layer comes from its own kit, stamped as the CLI stamps it (a release, or an unreleased build in
       // this throwaway folder), so recall.mjs's checkUserLayer accepts it: a stamp with no release flag is refused.
       const rel = releaseState(arm.kit);

@@ -631,3 +631,25 @@ test('U1 R1-F6 the release audit reads docs/builds/<version>.json and binds each
 	assert.equal(rel(notes('T1'), record(['T2']), 'v1.2.0').status, 1, 'a v-prefixed version reads the same record');
 	assert.equal(fs.readFileSync(path.resolve('user/skills/release-notes/SKILL.md'), 'utf8'), fs.readFileSync(path.resolve('project/.agents/skills/release-notes/SKILL.md'), 'utf8'), 'the SKILL.md twins are byte-identical');
 });
+
+// why: guards rule:post-merge-check (SPOF-20 U1: visuals.mjs uses K214-safe spof20-core browser lookup, respects KIT_BROWSER_BIN, refuses invalid explicit overrides without fallthrough, and keeps twins byte-identical)
+// planted: {"invariant":"visuals.mjs uses K214-safe browser lookup with zero silent fallthrough on invalid explicit override and graceful no-browser note"}
+test('SPOF-20 visuals.mjs uses K214-safe browser lookup with KIT_BROWSER_BIN, no silent fallthrough, and byte-identical twins', () => {
+	assert.equal(
+		fs.readFileSync(path.resolve('project/.claude/visuals.mjs'), 'utf8'),
+		fs.readFileSync(path.resolve('user/kit-tools/audits/visuals.mjs'), 'utf8'),
+		'visuals.mjs twins stay byte-identical',
+	);
+	const r = repo();
+	fs.writeFileSync(path.join(r.dir, 'visuals.json'), JSON.stringify(config(r)));
+	fs.writeFileSync(path.join(r.dir, 'body.md'), '## Rules: a body\n');
+	// Invalid explicit KIT_BROWSER_BIN (non-browser binary / UNC / missing) must NOT silently fall through to a real browser.
+	const badEnv = { ...process.env, KIT_BROWSER_BIN: '\\\\evil.example\\share\\chrome.exe' };
+	delete badEnv.VISUALS_BROWSER;
+	delete badEnv.CHROME_PATH;
+	const res = spawnSync(process.execPath, [SCRIPT, r.base, r.head, '--config', 'visuals.json', '--body', 'body.md', '--out', 'out'], { cwd: r.dir, encoding: 'utf8', env: badEnv });
+	assert.equal(res.status, 0, res.stdout + res.stderr);
+	assert.equal(fs.existsSync(path.join(r.dir, 'out', 'chart.png')), false, 'invalid explicit KIT_BROWSER_BIN must not render PNG via fallback browser');
+	assert.match(res.stdout, /no browser|browser refused|skipped PNG/i, `graceful note printed: ${res.stdout}`);
+});
+

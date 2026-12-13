@@ -732,7 +732,11 @@ function guardShape(p) {
 		if (fits(p[i], '.git') && i + 1 < p.length && (fits(p[i + 1], 'hooks') || fits(p[i + 1], 'config') || fits(p[i + 1], 'config.worktree') || fits(p[p.length - 1], 'config.worktree'))) return true;
 		// The push log and the sweep log spend the owner's yes; emptied or made read-only, a yes is used again (the
 		// 1.25.0 sweep).
-		if (fits(p[i], '.git') && i + 1 < p.length && (/^kit-/i.test(p[i + 1]) || /[*?[]/.test(p[i + 1]))) return true;
+		// S1 C1: so do the rollback latches and state files of the judgment, recall, doc-freshness, effort and PR-body
+		// guards: one written by a tool would switch its guard to advisory or forge its record.
+		if (fits(p[i], '.git') && i + 1 < p.length && (/^kit-/i.test(p[i + 1]) || /^(spof[^/]*-|hub-judgment-|c5-doc-freshness-|effort-policy-|pr-body-dual-audience-)/i.test(p[i + 1]) || /[*?[]/.test(p[i + 1]))) return true;
+		// The owner intent capsule is the owner's to write in their own editor and pin at a terminal (NG #126).
+		if (i === p.length - 1 && !/^[\x01*?[\]]+$/.test(p[i]) && fits(p[i], 'owner-intent.md')) return true;
 		// The user's git config can move the hooks or where origin points, as .git/config can.
 		if (i === p.length - 1 && fits(p[i], '.gitconfig')) return true;
 		if (fits(p[i], '.config') && p[i + 1] === 'git' && i + 2 < p.length && fits(p[i + 2], 'config')) return true;

@@ -16,6 +16,8 @@ const CAPS = [
 	{ file: '_Working Memory.md', unit: 'lines', cap: 60, count: (t) => t.split('\n').filter((l, i, a) => i < a.length - 1 || l).length },
 	{ file: '_Active Plan.md', unit: 'lines', cap: 70, count: (t) => t.split('\n').filter((l, i, a) => i < a.length - 1 || l).length },
 	{ file: '_Session Log.md', unit: 'sessions', cap: 10, count: (t) => (t.match(/^## /gm) || []).length },
+	// Intake #1: more than 8 open lessons crowd the resume packet's 600-byte lessons section; the rest move to _Archive/.
+	{ file: '_Loop Learnings.md', unit: 'open lessons', cap: 8, count: (t) => section(t, 'Open lessons').filter((l) => /^### .*\|\s*open\s*$/i.test(l.trim())).length },
 ];
 
 // The lines of one "## <name>" or "### <name>" section (a suffix such as "(ticked with evidence)" allowed), up to the

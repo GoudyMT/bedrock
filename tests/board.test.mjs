@@ -309,3 +309,55 @@ test('the browser opens only for a run that has not opened it, never under CI, a
 	assert.doesNotMatch(src, /shell:\s*true/, 'a browser open never goes through a shell');
 	assert.match(src, /Project Script/, 'the T3 Preview note');
 });
+
+// why: guards rule:kit-standards - catches a moved kit checkout losing its developer view, and repo markers alone letting a consumer pass as the kit
+// planted: {"file":"user/kit-tools/board.mjs","was":"return normPath(fs.realpathSync.native(common)) === normPath(fs.realpathSync.native(src.gitCommonDir));","to":"return false;"}
+test('EVT-0289 SPOF-14 the installed board reads a moved kit checkout as the kit by git common dir plus repo markers', async () => {
+	const home = kitTemp.makeTemp('board-moved-home-');
+	for (const f of ['board.mjs', 'safe-spawn.cjs', 'ledger.mjs', 'plan-drift.mjs']) write(home, `.claude/kit-tools/${f}`, fs.readFileSync(path.join(SRC, 'user', 'kit-tools', f)));
+	const inst = await load(path.join(home, '.claude', 'kit-tools', 'board.mjs'));
+	const repo = () => {
+		const root = project('B6');
+		write(root, 'scripts/kit.mjs', '\n');
+		write(root, 'user/kit-tools/board.mjs', '\n');
+		return root;
+	};
+	const moved = repo();
+	const other = repo();
+	write(home, '.claude/kit-tools/kit-source.json', JSON.stringify({ sourceRoot: path.join(home, 'old-place'), gitCommonDir: path.join(moved, '.git') }));
+	assert.equal(inst.buildSummary(moved, { homeDir: home }).view, 'developer', 'the moved checkout is still the kit');
+	assert.equal(inst.buildSummary(other, { homeDir: home }).view, 'simple', 'markers with another common dir are no kit');
+});
+
+// why: catches two projects fighting over port 4718, so the second dashboard never starts
+test('EVT-0289 SPOF-17 fallbackPort is stable per repo in 4718..4799, and ui moves off a port another program holds', async () => {
+	const mod = await load(BOARD);
+	assert.equal(typeof mod.fallbackPort, 'function', 'board.mjs exports fallbackPort');
+	const roots = Array.from({ length: 6 }, (_, i) => path.join(SRC, `repo-${i}`));
+	const ports = roots.map((r) => mod.fallbackPort(r));
+	assert.deepEqual(roots.map((r) => mod.fallbackPort(r)), ports, 'the same root gets the same port');
+	for (const p of ports) assert.ok(p === 0 || (p >= 4718 && p <= 4799), `port ${p}`);
+	assert.ok(new Set(ports).size > 1, 'every root got one port');
+
+	const http = await import('node:http');
+	const { spawn } = await import('node:child_process');
+	const holder = http.createServer((req, res) => res.end('other'));
+	await new Promise((done) => holder.listen(0, '127.0.0.1', done));
+	const held = holder.address().port;
+	const root = project('B6');
+	write(root, 'kit.config.json', config({ port: held, autoOpenBrowser: false }));
+	const home = kitTemp.makeTemp('board-port-home-');
+	write(home, '.claude/kit-tools/visual-lock-approved.json', JSON.stringify({ visualLockApproved: true }));
+	const child = spawn(process.execPath, [BOARD, 'ui', '--root', root], { cwd: root, stdio: 'ignore', windowsHide: true, env: { ...process.env, HOME: home, USERPROFILE: home } });
+	const exited = new Promise((done) => child.once('exit', done));
+	const state = path.join(root, '.git', 'kit-dashboard.json');
+	try {
+		const until = Date.now() + 10000;
+		while (!fs.existsSync(state) && child.exitCode === null && Date.now() < until) await new Promise((done) => setTimeout(done, 100));
+		assert.ok(fs.existsSync(state), 'no server recorded itself while the configured port was held');
+		assert.notEqual(JSON.parse(fs.readFileSync(state, 'utf8')).port, held);
+	} finally {
+		if (child.exitCode === null) { child.kill(); await exited; }
+		holder.close();
+	}
+});

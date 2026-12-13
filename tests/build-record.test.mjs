@@ -1128,3 +1128,452 @@ test('U1 Intake #50 choice B: rec.visuals.itemIds binds a folded multi-image gal
 	const legacy = prBody({ ...lead, foldDetails: false });
 	assert.ok(legacy.indexOf('Version alignment: YES.') < legacy.indexOf('### Visuals'), 'flat bodies keep Visuals after Review');
 });
+
+// why: guards rule:post-merge-check (EVT-0335 title-first builds, Brand Rule 4r explicit brand, PR Body v4 dual audience and
+// Release Notes v2: a reader gets a plain title, a two-sentence brief, measured-only bars and a hard human/agent boundary,
+// and the brand is never guessed from a PR title)
+// Shapes pinned here that the spec leaves open:
+//   buildSlug(title) and resolveBrand(rec, { root, repo }) are exports of scripts/build-record.mjs
+//   card: { brief, areas: [{ title, what, why, before, after }], metrics: [{ name, before, after, unit, basis, source }], visuals: [{ alt, src, look }] }
+//   release: { brand, headline, visualCaption, items: [string], safety }
+//   a bar is "[" + 10 cells of "#" or "." + "]"; the PR H1 of a dual body is "## <buildTitle> (v<version>)"
+test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('scripts/build-record.mjs'), 'utf8'), /export function buildTitleFaults/);
+	const br = await import('../scripts/build-record.mjs');
+	const SHA = 'b'.repeat(40);
+	const chartUrl = `https://github.com/o/r/raw/${SHA}/docs/visuals/feat/quota/stalls.png`;
+	const BAR = /\[[#.]{10}\]/g;
+	const words = (s) => s.split(/\s+/).filter(Boolean).length;
+	const V4 = (over = {}) => ({
+		...record(), version: '2.1.0', date: '2026-12-13', level: 'minor', area: 'Quota', title: 'feat: add quota freedom',
+		buildTitle: 'Quota Freedom', brand: 'Bedrock', valueCard: true, limits: 'One known limit.',
+		items: record().items.map((it) => ({ ...it, reach: 'projects' })),
+		card: {
+			brief: 'Long builds keep moving when one provider runs out of quota. Spend stays inside a hard budget the owner sets.',
+			areas: [
+				{ title: 'Provider handoff', what: 'A quota stop hands the step to another family.', why: 'One empty account no longer stalls a whole build.', before: 'the build stopped', after: 'the next family runs it' },
+				{ title: 'Spend ledger', what: 'Each child run books its spend.', why: 'A runaway loop cannot spend past the budget.', before: 'no ledger', after: 'a booked ledger' },
+			],
+			metrics: [
+				{ name: 'Stalled builds per week', before: 4, after: 1, unit: 'builds', basis: 'measured', source: 'ledger rows at abc1234' },
+				{ name: 'Read time', before: 47, after: 90, unit: 's', basis: 'modeled', source: 'reading model' },
+				{ name: 'Spawn cap', before: 'none', after: '$35', unit: '', basis: 'code', source: 'quota.mjs' },
+			],
+			visuals: [{ alt: 'Chart: stalled builds per week, 4 to 1', src: chartUrl, look: 'the after bar sits under the budget line' }],
+		},
+		release: {
+			brand: 'Bedrock',
+			headline: 'Long builds no longer stall when one provider runs out of quota, because the work moves to another family and the spend stays inside a hard budget.',
+			visualCaption: 'The chart shows stalled builds per week before and after the ledger, with the budget line marked.',
+			items: [
+				'A build that hits a quota limit hands its next step to another provider family instead of stopping.',
+				'Each child run books its spend, and a spawn past the budget is refused before it starts.',
+				'The recall gate accepts any listed model that meets the floor at its effort.',
+			],
+			safety: 'Upgrade with install user, then install project in each project. Rollback is one revert of the merge commit, and the old card format stays one setting away.',
+		},
+		...over,
+	});
+	const recDir = (rec, extra = {}) => {
+		const dir = kitTemp.makeTemp('record-v4-');
+		fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'VERSION'), `${rec.version}\n`);
+		fs.writeFileSync(path.join(dir, 'docs', 'builds', `${rec.version}.json`), JSON.stringify(rec));
+		fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `# Changelog\n\n${changelog(rec)}`);
+		for (const [rel, text] of Object.entries(extra)) fs.writeFileSync(path.join(dir, rel), text);
+		return dir;
+	};
+	const runAudit = (script, dir, rec, text) => {
+		fs.writeFileSync(path.join(dir, 'body.md'), text);
+		return spawnSync(process.execPath, [path.resolve(script), path.join(dir, 'body.md'), rec.title, '31'], { encoding: 'utf8', cwd: dir });
+	};
+	const full = 'project/.claude/pr-body-audit.mjs';
+	const lean = 'project/.claude/pr-body-audit-lean.mjs';
+	const failed = (r) => `${r.stdout}${r.stderr}`.split('\n').filter((l) => l.startsWith('FAIL')).join('\n') || `${r.stdout}${r.stderr}`.slice(0, 600);
+	const notesAudit = (text, version) => {
+		const file = path.join(kitTemp.makeTemp('notes-v2-'), 'notes.md');
+		fs.writeFileSync(file, text);
+		return spawnSync(process.execPath, [path.resolve('user/skills/release-notes/audit.mjs'), file, version], { encoding: 'utf8', cwd: path.dirname(file) });
+	};
+
+	await t.test('EVT-0335 buildTitle is required from 2.1.0, optional before, and held to its shape', () => {
+		assert.deepEqual(problems(V4()), [], 'a whole v4 record has no gap');
+		const none = V4();
+		delete none.buildTitle;
+		assert.match(problems(none).join('\n'), /buildTitle/, 'a 2.1.0 record with no buildTitle passed');
+		const old = { ...record(), version: '2.0.0' };
+		assert.doesNotMatch(problems(old).join('\n'), /buildTitle/, 'a 2.0.0 record was held to a buildTitle');
+		for (const bad of ['B12 Quota', 'Quota B12', 'Build 4 Sync', 'Build-7 Sync', 'build 12', 'Quota', 'Five Words Are Far Too', 'Quota Freedom Extremely Longnamed', `Quota Fr${String.fromCharCode(0xe9)}edom`, '']) {
+			assert.match(problems(V4({ buildTitle: bad })).join('\n'), /buildTitle/, `buildTitle "${bad}" was accepted`);
+		}
+		for (const good of ['Quota Freedom', 'Speed & Flow', 'Bedrock README Visuals Split']) assert.doesNotMatch(problems(V4({ buildTitle: good })).join('\n'), /buildTitle/, good);
+		assert.equal(typeof br.buildSlug, 'function', 'buildSlug is exported');
+		assert.equal(br.buildSlug('Quota Freedom'), 'quota-freedom');
+		assert.equal(br.buildSlug('Speed & Flow'), 'speed-and-flow');
+		for (const title of ['Quota Freedom', 'Speed & Flow', 'Bedrock README Visuals Split']) assert.match(br.buildSlug(title), /^[a-z][a-z0-9-]{1,31}$/);
+		assert.match(problems(V4({ buildTitle: '4 Quick Wins' })).join('\n'), /buildTitle|slug/, 'a title whose slug starts with a digit was accepted');
+	});
+
+	await t.test('Brand Rule 4r: release.brand, then rec.brand, then kit.config.json brand, then the kit repos; never the PR title', () => {
+		assert.equal(typeof br.resolveBrand, 'function', 'resolveBrand is exported');
+		const empty = kitTemp.makeTemp('brand-empty-');
+		assert.equal(br.resolveBrand({ release: { brand: 'Acme App' }, brand: 'Other' }, { root: empty }), 'Acme App');
+		assert.equal(br.resolveBrand({ brand: 'Other' }, { root: empty }), 'Other');
+		const cfg = kitTemp.makeTemp('brand-cfg-');
+		fs.writeFileSync(path.join(cfg, 'kit.config.json'), JSON.stringify({ brand: 'Config Brand' }));
+		assert.equal(br.resolveBrand({}, { root: cfg }), 'Config Brand');
+		assert.equal(br.resolveBrand({}, { root: empty, repo: 'GoudyMT/bedrock' }), 'Bedrock', 'a kit repo falls back to the kit brand');
+		assert.throws(() => br.resolveBrand({}, { root: empty, repo: 'acme/app' }), /brand/, 'a missing brand did not fail closed');
+		assert.throws(() => br.resolveBrand({ title: 'feat: Bedrock sync' }, { root: empty }), /brand/, 'a brand was guessed from the title');
+		// Zero PR-title inference: Acme App with Bedrock in its PR title writes no Bedrock word.
+		const acme = V4({ title: 'feat: Bedrock style workspace sync', buildTitle: 'Workspace Sync', brand: 'Acme App', release: { ...V4().release, brand: 'Acme App', pr: 'feat: Bedrock style workspace sync' } });
+		const text = notes(acme);
+		assert.equal(text.split('\n')[0], '# Acme App: Workspace Sync (v2.1.0)');
+		assert.equal((text.match(/Bedrock/g) || []).length, 0, text);
+		// Fail-closed: a 2.1.0 record with no brand anywhere is a gap, and notes refuse to guess.
+		const bare = V4({ brand: undefined, release: { ...V4().release, brand: undefined } });
+		assert.match(problems(bare).join('\n'), /brand/, 'a record with no brand passed');
+		assert.throws(() => notes(bare), /brand/);
+		// The kit.config.json brand reaches the notes the CLI writes.
+		const viaCfg = V4({ brand: undefined, release: { ...V4().release, brand: undefined } });
+		const dir = recDir(viaCfg, { 'kit.config.json': JSON.stringify({ brand: 'Config Brand' }) });
+		const cli = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'notes'], { encoding: 'utf8', cwd: dir, env: { ...process.env, KIT_RECORD_ROOT: dir } });
+		assert.equal(cli.status, 0, cli.stderr);
+		assert.equal(cli.stdout.split('\n')[0], '# Config Brand: Quota Freedom (v2.1.0)');
+	});
+
+	await t.test('PR Body v4: title-first H1, brief, Visuals, numbered sections, measured-only bars, safety, boundary, catch-up fold', () => {
+		const rec = V4();
+		const body = prBody(rec);
+		const lines = body.split('\n');
+		assert.equal(lines[0], '## Quota Freedom (v2.1.0)');
+		const brief = body.slice(body.indexOf('\n') + 1, body.indexOf('### ')).trim();
+		assert.ok(brief.includes(rec.card.brief), `the brief is not the card brief: ${brief}`);
+		assert.equal((brief.match(/[.!?](\s|$)/g) || []).length, 2, `the brief is not two sentences: ${brief}`);
+		assert.doesNotMatch(body, /Why it matters:/);
+		const at = (s) => body.indexOf(s);
+		assert.ok(at('### Visuals') > 0 && at('### Visuals') < at('### 1. '), 'Visuals does not sit near the top');
+		assert.ok(at('What to look at:') > at('### Visuals') && at('What to look at:') < at('### 1. '), 'Visuals has no What to look at line');
+		assert.ok(body.includes(chartUrl), 'the visual is missing');
+		assert.ok(at('### 1. Provider handoff') > 0 && at('### 2. Spend ledger') > at('### 1. Provider handoff'), 'the numbered sections are missing');
+		assert.doesNotMatch(body, /^### 3\. /m);
+		for (const [i, area] of rec.card.areas.entries()) {
+			const start = at(`### ${i + 1}. ${area.title}`);
+			const next = body.indexOf('\n### ', start + 4);
+			const part = body.slice(start, next < 0 ? undefined : next);
+			for (const label of ['What:', 'Why:', 'Before:', 'After:']) assert.ok(part.includes(label), `section ${i + 1} has no ${label}`);
+			for (const v of [area.what, area.why, area.before, area.after]) assert.ok(part.includes(v), `section ${i + 1} lost "${v}"`);
+		}
+		assert.doesNotMatch(body, /```mermaid/i);
+		assert.equal((body.match(BAR) || []).length, 1, 'only the one measured numeric metric gets a bar');
+		const twoMeasured = V4({ card: { ...rec.card, metrics: [...rec.card.metrics, { name: 'Refused spawns', before: 0, after: 3, unit: 'spawns', basis: 'measured', source: 'ledger' }] } });
+		assert.equal((prBody(twoMeasured).match(BAR) || []).length, 2, 'a second measured metric got no bar');
+		const notFinite = V4({ card: { ...rec.card, metrics: [{ name: 'Odd', before: Number.NaN, after: 2, unit: '', basis: 'measured', source: 'x' }, rec.card.metrics[1]] } });
+		assert.equal((prBody(notFinite).match(BAR) || []).length, 0, 'a non-finite or unmeasured metric got a bar');
+		const safety = at('### Safety checks and rollback');
+		assert.ok(safety > at('### 2. Spend ledger'), 'Safety does not follow the numbered sections');
+		const nonEmpty = lines.map((l) => l.trim()).filter(Boolean);
+		const end = nonEmpty.indexOf('**End Human Review**');
+		assert.ok(end > 0, 'no End Human Review line');
+		assert.deepEqual(nonEmpty.slice(end, end + 3), ['**End Human Review**', '---', '**Start Agent Review**'], 'the boundary is not exact');
+		assert.equal(nonEmpty.filter((l) => l === '**End Human Review**').length, 1);
+		assert.ok(safety < at('**End Human Review**'), 'Safety sits after the boundary');
+		assert.ok(at('<summary>Catch-up record') > at('**Start Agent Review**'), 'the Catch-up record fold is not after the boundary');
+		assert.ok(body.includes('- **Secrets:** no secrets or account information in the diff.'), 'the agent half lost the Secrets line'); // pin: 3
+		// The CLI writes the same body, and both audits and the body check pass it.
+		const dir = recDir(rec);
+		const cli = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'pr'], { encoding: 'utf8', cwd: dir, env: { ...process.env, KIT_RECORD_ROOT: dir } });
+		assert.equal(cli.status, 0, cli.stderr);
+		assert.equal(cli.stdout, body);
+		assert.equal(runAudit(full, dir, rec, body).status, 0, failed(runAudit(full, dir, rec, body)));
+		assert.equal(runAudit(lean, dir, rec, body).status, 0, failed(runAudit(lean, dir, rec, body)));
+		fs.writeFileSync(path.join(dir, 'body.md'), body);
+		const held = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'body', path.join(dir, 'body.md')], { encoding: 'utf8', cwd: dir, env: { ...process.env, KIT_RECORD_ROOT: dir } });
+		assert.equal(held.status, 0, held.stdout + held.stderr);
+	});
+
+	await t.test('PR Body v4 audit: only the exact Start Agent Review line is exempt, and Mermaid, fake bars and a Why label fail', () => {
+		const rec = V4();
+		const body = prBody(rec);
+		const dir = recDir(rec);
+		const briefEnd = body.indexOf(rec.card.brief) + rec.card.brief.length;
+		const inBrief = (s) => `${body.slice(0, briefEnd)} ${s}${body.slice(briefEnd)}`;
+		const inSafety = (s) => body.replace('### Safety checks and rollback\n', `### Safety checks and rollback\n\n${s}\n`);
+		const faults = [
+			['a loose agent word', inSafety('An agent wrote this part.')],
+			['an LLM word', inSafety('The LLM checked it.')],
+			['an AI word', inSafety('AI checked it.')],
+			['a lower-case boundary', body.replace('**Start Agent Review**', '**Start agent review**')],
+			['a boundary with no rule', body.replace(/\*\*End Human Review\*\*\s*\n\s*---\s*\n/, '**End Human Review**\n\n')],
+			['a Why it matters label', inBrief('**Why it matters:** it is faster.')],
+			['a Mermaid block', body.replace('### 1. Provider handoff', '```mermaid\ngraph TD; A-->B\n```\n\n### 1. Provider handoff')],
+			['a bar on a modeled metric', body.replace('### 2. Spend ledger', 'Read time [#####.....] 47 to 90 s\n\n### 2. Spend ledger')],
+		];
+		for (const [what, text] of faults) {
+			assert.notEqual(text, body, `${what}: the fault changed nothing`);
+			assert.notEqual(runAudit(full, dir, rec, text).status, 0, `pr-body-audit passed ${what}`);
+		}
+		for (const [what, text] of faults.slice(0, 4)) assert.notEqual(runAudit(lean, dir, rec, text).status, 0, `pr-body-audit-lean passed ${what}`);
+	});
+
+	await t.test('rollback: cardFormat "value" writes the legacy card, and a v2.0.0 record keeps its body, changelog and notes', () => {
+		const rec = V4({ cardFormat: 'value' });
+		assert.deepEqual(problems(rec), []);
+		const body = prBody(rec);
+		assert.equal(body.split('\n')[0], '## Quota: add quota freedom');
+		assert.doesNotMatch(body, /\*\*End Human Review\*\*|\*\*Start Agent Review\*\*|Catch-up record/); // pin: 1
+		const dir = recDir(rec);
+		assert.equal(runAudit(full, dir, rec, body).status, 0, failed(runAudit(full, dir, rec, body)));
+		assert.match(problems(V4({ cardFormat: 'fancy' })).join('\n'), /cardFormat/);
+		const real = JSON.parse(fs.readFileSync(path.resolve('docs/builds/2.0.0.json'), 'utf8'));
+		assert.doesNotMatch(problems(real).join('\n'), /buildTitle|brand|cardFormat/);
+		assert.equal(prBody(real).split('\n')[0], `## ${real.area}: ${real.title.replace(/^[a-z]+: /, '')}`);
+		assert.doesNotMatch(prBody(real), /\*\*End Human Review\*\*/);
+		assert.equal(changelog(real).split('\n')[0], `## 2.0.0 - ${real.date}`);
+		assert.match(notes(real).split('\n')[0], /^# (Methodology Kit|Bedrock) v2\.0\.0$/);
+	});
+
+	await t.test('Release Notes v2: H1, CHANGELOG H2, 120-170 words, caption before image, Upgrading & safety, 1-hop footer', () => {
+		const rec = V4();
+		const log = changelog(rec);
+		assert.equal(log.split('\n')[0], '## 2.1.0 - Quota Freedom (2026-12-13)');
+		assert.match(`# Changelog\n\n${log}`, /^(?=## \d)/m);
+		const text = notes(rec);
+		const lines = text.split('\n');
+		assert.equal(lines[0], '# Bedrock: Quota Freedom (v2.1.0)');
+		const n = words(text);
+		assert.ok(n >= 120 && n <= 170, `${n} words, outside 120-170`);
+		const vis = text.indexOf('\n## Visuals\n');
+		assert.ok(vis > 0, 'no ## Visuals section');
+		const visPart = text.slice(vis, text.indexOf('\n## ', vis + 4) < 0 ? undefined : text.indexOf('\n## ', vis + 4));
+		assert.doesNotMatch(visPart, /<details>/, 'the Visuals section is folded');
+		assert.ok(visPart.indexOf(rec.release.visualCaption) >= 0 && visPart.indexOf(rec.release.visualCaption) < visPart.indexOf('!['), 'the caption does not come before the image');
+		assert.match(text, /^## Upgrading & safety$/m);
+		const last = lines.map((l) => l.trim()).filter(Boolean).pop();
+		assert.equal((last.match(/\]\(/g) || []).length, 1, `the footer is not one link: ${last}`);
+		const dir = recDir(rec);
+		const cli = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'notes'], { encoding: 'utf8', cwd: dir, env: { ...process.env, KIT_RECORD_ROOT: dir } });
+		assert.equal(cli.status, 0, cli.stderr);
+		assert.equal(cli.stdout, text);
+		assert.equal(notesAudit(text, '2.1.0').status, 0, notesAudit(text, '2.1.0').stdout);
+		const image = visPart.split('\n').find((l) => l.startsWith('!['));
+		const faults = [
+			['the caption after the image', text.replace(`${rec.release.visualCaption}\n\n${image}`, `${image}\n\n${rec.release.visualCaption}`)],
+			['a folded Visuals section', text.replace(visPart, `\n<details>\n<summary>Visuals</summary>\n${visPart}\n</details>\n`)],
+			['over 170 words', `${text}\n${'Extra words pad this release note well past its cap. '.repeat(10)}\n`],
+			['no Upgrading & safety', text.replace('## Upgrading & safety', '## Upgrading')],
+			['a wrong version in the H1', text.replace('(v2.1.0)', '(v2.1.1)')],
+		];
+		for (const [what, bad] of faults) {
+			assert.notEqual(bad, text, `${what}: the fault changed nothing`);
+			assert.notEqual(notesAudit(bad, '2.1.0').status, 0, `the release-notes audit passed ${what}`);
+		}
+	});
+
+	await t.test('twin skills are byte-identical and each SKILL.md is under 14000 bytes', () => {
+		for (const [a, b, cap] of [
+			['user/skills/pr-body/SKILL.md', 'project/.agents/skills/pr-body/SKILL.md', 14000],
+			['user/skills/release-notes/SKILL.md', 'project/.agents/skills/release-notes/SKILL.md', 14000],
+			['user/skills/release-notes/audit.mjs', 'project/.agents/skills/release-notes/audit.mjs', null],
+		]) {
+			const x = fs.readFileSync(path.resolve(a));
+			assert.ok(x.equals(fs.readFileSync(path.resolve(b))), `${a} and ${b} differ`);
+			if (cap) assert.ok(x.length < cap, `${a} is ${x.length} bytes, not under ${cap}`);
+		}
+		const skill = fs.readFileSync(path.resolve('user/skills/pr-body/SKILL.md'), 'utf8');
+		for (const word of ['**End Human Review**', '**Start Agent Review**', 'Catch-up record', 'What to look at:', 'Safety checks and rollback']) assert.ok(skill.includes(word), `pr-body SKILL.md does not teach ${word}`);
+		const rn = fs.readFileSync(path.resolve('user/skills/release-notes/SKILL.md'), 'utf8');
+		for (const word of ['## Upgrading & safety', 'buildTitle', 'brand']) assert.ok(rn.includes(word), `release-notes SKILL.md does not teach ${word}`);
+	});
+
+	await t.test('H9 BASE_COMPAT: kit.config.json keeps cardFormat value, changelog omits buildTitle under value, and origin/main checks pass', () => {
+		const cfg = JSON.parse(fs.readFileSync(path.resolve('kit.config.json'), 'utf8'));
+		assert.equal(cfg.cardFormat, 'value', 'kit.config.json keeps cardFormat "value" for the 2.0.x -> 2.1.0 cutover');
+		const rec = V4();
+		assert.equal(changelog(rec).split('\n')[0], '## 2.1.0 - Quota Freedom (2026-12-13)');
+		assert.equal(changelog(V4({ cardFormat: 'value' })).split('\n')[0], '## 2.1.0 - 2026-12-13');
+		const dir = kitTemp.makeTemp('record-h9-');
+		fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'kit.config.json'), JSON.stringify({ cardFormat: 'value', brand: 'Bedrock' }));
+		fs.writeFileSync(path.join(dir, 'VERSION'), '2.1.0\n');
+		fs.writeFileSync(path.join(dir, 'docs', 'builds', '2.1.0.json'), JSON.stringify(rec));
+		const log = changelog(rec, { root: dir });
+		assert.equal(log.split('\n')[0], '## 2.1.0 - 2026-12-13', 'config cardFormat "value" keeps untitled CHANGELOG H2 for base-copy check');
+		fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `# Changelog\n\n${log}`);
+		assert.deepEqual(checkRepo(dir, undefined, { closeout: false }).problems, []);
+		const body = prBody(rec, { root: dir });
+		fs.writeFileSync(path.join(dir, 'body.md'), body);
+		// Unpack origin/main as CI does and verify base-copy check, body, and pr-body-audit all pass alongside HEAD's copies.
+		const baseDir = kitTemp.makeTemp('base-h9-');
+		const tar = path.join(baseDir, 'base.tar');
+		const copy = path.join(baseDir, 'copy');
+		fs.mkdirSync(copy);
+		const arch = spawnSync('git', ['archive', '--format=tar', '-o', tar, 'origin/main', 'scripts', 'project', 'user'], { encoding: 'utf8' });
+		assert.equal(arch.status, 0, arch.stderr);
+		const unp = spawnSync('tar', ['-xf', path.join('..', 'base.tar')], { cwd: copy, encoding: 'utf8' });
+		assert.equal(unp.status, 0, unp.stderr);
+		for (const rootCopy of [copy, path.resolve('.')]) {
+			const chk = spawnSync(process.execPath, [path.join(rootCopy, 'scripts', 'build-record.mjs'), 'check'], { cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: dir } });
+			assert.equal(chk.status, 0, `${rootCopy} check: ${chk.stdout}${chk.stderr}`);
+			const bdy = spawnSync(process.execPath, [path.join(rootCopy, 'scripts', 'build-record.mjs'), 'body', path.join(dir, 'body.md')], { cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: dir } });
+			assert.equal(bdy.status, 0, `${rootCopy} body: ${bdy.stdout}${bdy.stderr}`);
+			const aud = spawnSync(process.execPath, [path.join(rootCopy, 'project', '.claude', 'pr-body-audit.mjs'), path.join(dir, 'body.md'), rec.title, '31'], { cwd: dir, encoding: 'utf8' });
+			assert.equal(aud.status, 0, `${rootCopy} audit: ${aud.stdout}${aud.stderr}`);
+		}
+	});
+
+	await t.test('H10 pr-body-audit-lean stops immediately after DUAL delegation without clobbering exitCode or running Lean rows', () => {
+		assert.ok(fs.readFileSync(path.resolve(lean)).equals(fs.readFileSync(path.resolve('user/kit-tools/audits/pr-body-audit-lean.mjs'))), 'pr-body-audit-lean twins are byte-identical');
+		const rec = V4();
+		const body = prBody(rec);
+		const dir = recDir(rec);
+		// With PR_BASE set in a non-git temp dir, pr-body-audit fails the PR_BASE row (exit 1); if lean continued past import,
+		// lean would run a second gitRead + rows pass and could clobber exitCode or print a second verdict.
+		fs.writeFileSync(path.join(dir, 'body.md'), body);
+		const badEnv = { ...process.env, PR_BASE: 'origin/no-such-base-ref' };
+		const rFail = spawnSync(process.execPath, [path.resolve(lean), path.join(dir, 'body.md'), rec.title, '31'], { cwd: dir, encoding: 'utf8', env: badEnv });
+		assert.equal(rFail.status, 1, rFail.stdout + rFail.stderr);
+		assert.equal((rFail.stdout.match(/AUDIT (?:PASSED|FAILED)/g) || []).length, 1, `lean ran past DUAL delegation:\n${rFail.stdout}`);
+		assert.equal((rFail.stdout.match(/every retest: commit of the PR is named in the body/g) || []).length, 1, 'PR_BASE check ran twice');
+		const rOk = runAudit(lean, dir, rec, body);
+		assert.equal(rOk.status, 0, failed(rOk));
+		assert.equal((rOk.stdout.match(/AUDIT PASSED/g) || []).length, 1);
+		// A Lean body quoting boundary markers in inline code or a fenced block stays Lean (not DUAL).
+		const leanBody = [
+			'## Audits: tighten dual boundary checks',
+			'',
+			'Keep `**End Human Review**` and `<summary>Catch-up record</summary>` in code.',
+			'',
+			'```',
+			'**Start Agent Review**',
+			'```',
+			'',
+			'**Changes**',
+			'- Stop the lean audit delegate right after a dual body runs the full check.',
+			'',
+			'**Gates**',
+			'- [x] Failing-first unit test passes.',
+			'- [x] Targeted suite passes (no user-facing change; no version bump).',
+			'- [x] Fix-tier review clean: privacy, supply chain, legal, code security; no secrets or account information.',
+			'',
+			'**Notes** - None.',
+			'',
+		].join('\n');
+		const rLean = runAudit(lean, dir, { title: 'fix: tighten dual boundary checks' }, leanBody);
+		assert.equal(rLean.status, 0, failed(rLean));
+		assert.match(rLean.stdout, /PASS\s+Changes \/ Gates \/ Notes, in order/);
+	});
+
+	await t.test('H12 release-notes audit prefixes every V2 fault with line N: and keeps twins byte-identical', () => {
+		const rec = V4();
+		const text = notes(rec);
+		const visIdx = text.indexOf('\n## Visuals\n');
+		const visPart = text.slice(visIdx, text.indexOf('\n## ', visIdx + 4));
+		const image = visPart.split('\n').find((l) => l.startsWith('!['));
+		const cases = [
+			text.replace('(v2.1.0)', '(v2.1.1)'),
+			text.replace("## What's new", '## Changes'),
+			text.replace(/- A build[\s\S]*?(?=\n## Upgrading & safety)/, ''),
+			`${text}\n## What changed for projects\n\n- Extra.\n`,
+			`${text}\nContact jdoe@example.com for help.\n`,
+			text.replace(image, '<img src="https://example.com/a.png">'),
+			`${text}\n${image}\n`,
+			'# Bedrock: Quota Freedom (v2.1.0)\n\nToo short.\n\n## What\'s new\n\n- One.\n\n## Upgrading & safety\n\nSafe.\n\nSee [changelog](CHANGELOG.md).\n',
+			text.replace(visPart, `\n<details>\n<summary>Visuals</summary>\n${visPart}\n</details>\n`),
+			text.replace('## Upgrading & safety', '## Upgrading'),
+			text.replace('## Visuals\n\n', ''),
+			text.replace(`${rec.release.visualCaption}\n\n${image}`, `${image}\n\n${rec.release.visualCaption}`),
+			text.replace(`\n\n${image}`, ''),
+			text.replace(SHA, 'main'),
+			text.replace(/Every change is listed[^\n]+/, 'Plain footer without any link.'),
+		];
+		for (const bad of cases) {
+			const r = notesAudit(bad, '2.1.0');
+			assert.equal(r.status, 1, `expected fault for:\n${bad}`);
+			const lines = r.stdout.trim().split(/\r?\n/).filter(Boolean);
+			assert.ok(lines.length >= 1);
+			for (const l of lines) assert.match(l, /^line \d+: /, `unprefixed V2 fault: "${l}"`);
+		}
+		assert.ok(fs.readFileSync(path.resolve('user/skills/release-notes/audit.mjs')).equals(fs.readFileSync(path.resolve('project/.agents/skills/release-notes/audit.mjs'))));
+	});
+
+	await t.test('H13 pr-body-audit hardens BAR_LIKE, immediate balanced Catch-up fold, stripped DUAL detection, H1 title/version, non-empty Safety, and aligned DUAL prose cap', () => {
+		const rec = V4();
+		const body = prBody(rec);
+		const dir = recDir(rec);
+		// 1. BAR_LIKE: non-path/non-flag code spans, widened glyphs, per-block evaluation, and m.before to m.after check.
+		for (const badBar of [
+			body.replace('### 2. Spend ledger', '- **Read time:** `[#####.....]` 47 to 90 s\n\n### 2. Spend ledger'),
+			body.replace('### 2. Spend ledger', '- **Read time:** [|||||.....] 47 to 90 s\n\n### 2. Spend ledger'),
+			body.replace('### 2. Spend ledger', '- **Read time:** [*****.....] 47 to 90 s\n\n### 2. Spend ledger'),
+			body.replace('### 2. Spend ledger', '- **Read time:** [+++++-----] 47 to 90 s\n\n### 2. Spend ledger'),
+			body.replace('### 2. Spend ledger', '- **Read time:** [:::::.....] 47 to 90 s\n\n### 2. Spend ledger'),
+			body.replace('4 to 1 builds', '400 to 100 builds'),
+			body.replace('; measured: ledger rows at abc1234)', '; measured: ledger rows at abc1234)\n  and a second bar [###.......]'),
+		]) {
+			assert.notEqual(runAudit(full, dir, rec, badBar).status, 0, `BAR_LIKE passed:\n${badBar}`);
+		}
+		// Path and flag code spans with brackets pass, and a wrapped long metric name with its bar on the continuation line passes.
+		const withFlagSpan = body.replace('One known limit.', 'One known limit (`scripts/kit.mjs [--dry-run]`).');
+		assert.equal(runAudit(full, dir, rec, withFlagSpan).status, 0, failed(runAudit(full, dir, rec, withFlagSpan)));
+		const longMetricRec = V4({ card: { ...rec.card, metrics: [{ name: 'Stalled multi-provider builds per active engineering week', before: 4, after: 1, unit: 'builds', basis: 'measured', source: 'ledger rows at abc1234 across the full seven-day window' }] } });
+		const longMetricDir = recDir(longMetricRec);
+		const longMetricBody = prBody(longMetricRec);
+		assert.equal(runAudit(full, longMetricDir, longMetricRec, longMetricBody).status, 0, failed(runAudit(full, longMetricDir, longMetricRec, longMetricBody)));
+		// 2. Immediate balanced Catch-up record fold with nothing trailing.
+		for (const badFold of [
+			body.replace('**Start Agent Review**\n\n<details>', '**Start Agent Review**\n\nUnchecked prose outside fold.\n\n<details>'),
+			`${body.trimEnd()}\n\nTrailing prose after close.\n`,
+			`${body.trimEnd()}\n\n<details>\n<summary>Extra</summary>\n\nHidden.\n</details>\n`,
+		]) {
+			assert.notEqual(runAudit(full, dir, rec, badFold).status, 0, `Catch-up fold passed:\n${badFold}`);
+		}
+		// 3. Stripped DUAL detection + H1 title/version + non-empty Safety.
+		const stdRec = V4({ cardFormat: 'value' });
+		const stdDir = recDir(stdRec);
+		const stdWithQuotedMarkers = `${prBody(stdRec).replace('One record:** the changelog', 'One record:** `**End Human Review**` keeps the changelog')}\n\`\`\`\n**Start Agent Review**\n<summary>Catch-up record\n\`\`\`\n`;
+		assert.equal(runAudit(full, stdDir, stdRec, stdWithQuotedMarkers).status, 0, failed(runAudit(full, stdDir, stdRec, stdWithQuotedMarkers)));
+		for (const badH1 of [
+			body.replace('## Quota Freedom (v2.1.0)', '## Quota (v2.1.0)'),
+			body.replace('## Quota Freedom (v2.1.0)', '## Build 12 Quota (v2.1.0)'),
+			body.replace('## Quota Freedom (v2.1.0)', '## Other Title (v2.1.0)'),
+			body.replace('## Quota Freedom (v2.1.0)', '## Quota Freedom (v2.9.0)'),
+		]) {
+			assert.notEqual(runAudit(full, dir, rec, badH1).status, 0, `H1 passed: ${badH1.split('\n')[0]}`);
+		}
+		const emptySafety = body.replace(/### Safety checks and rollback[\s\S]*?\n\*\*End Human Review\*\*/, '### Safety checks and rollback\n\n<!-- empty -->\n\n**End Human Review**');
+		assert.notEqual(runAudit(full, dir, rec, emptySafety).status, 0, 'empty Safety section passed');
+		// 4. Aligned DUAL prose word cap between cardProblems and pr-body-audit.mjs.
+		const fiveAreas = V4({
+			card: {
+				...rec.card,
+				areas: Array.from({ length: 5 }, (_, i) => ({
+					title: `Area section ${i + 1}`,
+					what: 'A quota limit hands the next step cleanly to another provider family without dropping progress or losing state.',
+					why: 'One empty account no longer stalls an overnight build while other measured families still have room.',
+					before: 'the whole run halted at the first provider limit and waited for morning',
+					after: 'the next measured family picks up the step within the hard budget',
+				})),
+			},
+		});
+		assert.deepEqual(problems(fiveAreas), [], `5-area card within cap had problems: ${problems(fiveAreas).join('; ')}`);
+		const fiveDir = recDir(fiveAreas);
+		const fiveBody = prBody(fiveAreas);
+		assert.equal(runAudit(full, fiveDir, fiveAreas, fiveBody).status, 0, failed(runAudit(full, fiveDir, fiveAreas, fiveBody)));
+		const bloated = V4({
+			card: {
+				...rec.card,
+				areas: Array.from({ length: 5 }, (_, i) => ({
+					title: `Bloated area ${i + 1}`,
+					what: 'This sentence packs thirty two separate plain words into the what line so five sections push the human half well beyond six hundred words of on screen prose today right here now.',
+					why: 'This sentence also packs thirty two separate plain words into the why line so five sections push the human half well beyond six hundred words of on screen prose today right here.',
+					before: 'twenty six extra plain words sit inside this before line so the total on screen prose climbs past the dual audience word ceiling on screen today',
+					after: 'twenty six extra plain words sit inside this after line so the total on screen prose climbs past the dual audience word ceiling on screen today',
+				})),
+			},
+		});
+		assert.match(problems(bloated).join('\n'), /words of prose/, 'cardProblems missed a DUAL card over the prose word cap');
+		assert.notEqual(runAudit(full, recDir(bloated), bloated, prBody(bloated)).status, 0, 'pr-body-audit passed a DUAL body over the prose word cap');
+		assert.ok(fs.readFileSync(path.resolve(full)).equals(fs.readFileSync(path.resolve('user/kit-tools/audits/pr-body-audit.mjs'))), 'pr-body-audit twins are byte-identical');
+	});
+});

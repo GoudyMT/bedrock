@@ -21,7 +21,7 @@
 // promise is this file's, and a test fails on any other program.
 //
 // Folder: <Claude folder>/kit-watch (watch.json, watch.log, watch-off). Exit 0 done, 1 refused, 2 a usage error.
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
@@ -82,10 +82,30 @@ function ghRead(repo, pr) {
 	return JSON.parse(execFileSync(program('gh'), readArgs(repo, pr), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, windowsHide: true }));
 }
 
-// A Windows desktop alert; the text goes in as an argument, never as script. Elsewhere the log is the alert.
+/**
+ * The desktop alert command of a platform; the text is always its own last argument, never part of a script or an option.
+ *
+ * Args:
+ *     text: what the alert says
+ *     opts.platform: the platform to answer for
+ *     opts.find: (name) -> full path of the program, throwing when there is none
+ *
+ * Returns:
+ *     { file, args }, or null when there is no notifier (the log is then the alert).
+ */
+export function notifyCommand(text, { platform = process.platform, find = program } = {}) {
+	const [name, args] = platform === 'win32' ? ['powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(path.dirname(SELF), 'watch-toast.ps1'), 'Kit watcher', text]]
+		: platform === 'darwin' ? ['osascript', ['-e', 'on run argv', '-e', 'display notification (item 1 of argv) with title "Kit watcher"', '-e', 'end run', '--', text]]
+			: platform === 'linux' ? ['notify-send', ['--', 'Kit watcher', text]] : [null, []];
+	if (!name) return null;
+	try { return { file: find(name), args }; } catch { return null; }
+}
+
 function toast(text) {
-	if (process.platform !== 'win32') return;
-	execFileSync(program('powershell'), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(path.dirname(SELF), 'watch-toast.ps1'), 'Kit watcher', text], { stdio: 'ignore', timeout: 30000, windowsHide: true });
+	const c = notifyCommand(text);
+	if (!c) return;
+	if (process.platform === 'win32') execFileSync(program('powershell'), c.args, { stdio: 'ignore', timeout: 30000, windowsHide: true });
+	else execFile(c.file, c.args, { timeout: 30000, windowsHide: true }, () => {});
 }
 
 // Whether the folder or any folder above it is a link or a junction; a part not made yet is none. macOS keeps /var,

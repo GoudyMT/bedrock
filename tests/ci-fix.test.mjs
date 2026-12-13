@@ -1687,3 +1687,78 @@ test('parseLog splits K401 OVER, TREND and ::warning:: lines into notices and ke
 		assert.deepEqual(otherWarn.notices, [], `${rel}: control: non-K401 warning is not a notice`);
 	}
 });
+
+// why: guards rule:fix-round-limit (Intake #1 Row 4 folded retry digest on each ciFix round and Effort Default = Medium in ci-fix.mjs)
+test('U4 ci-fix diagnose writes a folded retry digest and one medium failure row per red run', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('user/kit-tools/ci-fix.mjs'), 'utf8'), /kit-effort-escalations\.jsonl/);
+	const { pathToFileURL } = await import('node:url');
+	const contracts = await import(pathToFileURL(path.join(KIT, 'user', 'kit-tools', 'contracts.mjs')).href);
+	const ledgerFile = (root) => path.join(root, '.git', 'kit-fix-rounds.jsonl');
+	const effortFile = (root) => path.join(root, '.git', 'kit-effort-escalations.jsonl');
+	const lines = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'latin1').split('\n').filter(Boolean) : []);
+	const diagnose = (root, fix = SIX) => cifix(root, 'diagnose', '1', '--cause', 'code', '--fix', fix, '--files', 'src/a.mjs');
+
+	// why: catches a CI retry that repeats the last failed fix because its ledger row kept no hypothesis, failure or file:line
+	await t.test('diagnose writes a digest naming the failing test line and the run, at most 200 bytes', () => {
+		const root = mkRepo();
+		const r = diagnose(root);
+		assert.equal(r.status, 0, r.stdout + r.stderr);
+		const raw = lines(ledgerFile(root)).at(-1);
+		assert.ok(raw && Buffer.byteLength(raw) <= 512 && /^[\x20-\x7e]+$/.test(raw), `the row is at most 512 B of ASCII: ${raw}`);
+		const row = JSON.parse(raw);
+		assert.ok(row.digest, `the ciFix row carries a digest: ${raw}`);
+		const v = contracts.validateRetryDigest(row.digest);
+		assert.equal(v.ok, true, JSON.stringify(v.errors));
+		assert.equal(row.digest.attempt, 1);
+		assert.equal(row.digest.loc, 'tests/foo.test.mjs:12');
+		assert.match(row.digest.ref, /200/);
+		assert.ok(Buffer.byteLength(JSON.stringify(row.digest)) <= 200);
+		// A 300-character fix is folded into the cap, never refused for length and never written past it.
+		const long = mkRepo();
+		assert.equal(diagnose(long, `${SIX} `.repeat(9).trim().slice(0, 300)).status, 0);
+		const folded = JSON.parse(lines(ledgerFile(long)).at(-1));
+		assert.equal(contracts.validateRetryDigest(folded.digest).ok, true, JSON.stringify(folded.digest));
+	});
+
+	// why: catches a ledger reader that refuses every digest row (all CI fixing stops) or trusts an invalid one, and a list that never shows the last attempt
+	await t.test('a prior valid digest row is read and listed; an invalid digest row refuses the diagnosis', () => {
+		const prior = { at: new Date().toISOString(), runId: '100', logicalId: 'unit-tests (0)::fails thing', kind: 'ciFix', attempt: 1, limit: 2, source: 'ci-fix', digest: { attempt: 1, diffSha: 'deadbee', hyp: 'widen the parser edge', fail: 'expected 2 got 3', loc: 'tests/foo.test.mjs:12', ref: 'run 100' } };
+		const root = mkRepo();
+		fs.writeFileSync(ledgerFile(root), `${JSON.stringify(prior)}\n`);
+		const list = cifix(root, 'list');
+		assert.equal(list.status, 0, list.stdout + list.stderr);
+		assert.match(list.stdout, /deadbee/, 'the list names the last attempt\'s diff');
+		assert.match(list.stdout, /tests\/foo\.test\.mjs:12/, 'the list names the last attempt\'s file:line');
+		const ok = diagnose(root);
+		assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+		assert.equal(JSON.parse(lines(ledgerFile(root)).at(-1)).digest.attempt, 2, 'the second run is attempt 2');
+		const bad = mkRepo();
+		fs.writeFileSync(ledgerFile(bad), `${JSON.stringify({ ...prior, digest: { ...prior.digest, loc: 'no line' } })}\n`);
+		const before = fs.readFileSync(ledgerFile(bad));
+		assert.equal(diagnose(bad).status, 1, 'an invalid digest row is refused');
+		assert.ok(fs.readFileSync(ledgerFile(bad)).equals(before));
+		assert.deepEqual(cifixLines(bad), []);
+	});
+
+	// why: catches a red CI run that never reaches the escalation log, so the builder can never earn high effort on measured failures
+	await t.test('diagnose appends one medium builder row for the red run, and a folder at the log is refused untouched', () => {
+		const root = mkRepo();
+		assert.equal(diagnose(root).status, 0);
+		const rows = lines(effortFile(root));
+		assert.equal(rows.length, 1, rows.join('\n'));
+		assert.ok(Buffer.byteLength(rows[0]) <= 512 && /^[\x20-\x7e]+$/.test(rows[0]));
+		const row = JSON.parse(rows[0]);
+		assert.deepEqual(Object.keys(row).sort(), ['at', 'effort', 'failureClass', 'headSha', 'role', 'runId']);
+		assert.equal(row.role, 'builder');
+		assert.equal(row.effort, 'medium');
+		assert.equal(row.headSha, git(root, 'rev-parse', 'HEAD'));
+		assert.equal(row.runId, '200');
+		assert.ok(typeof row.failureClass === 'string' && row.failureClass !== '');
+		const dirRoot = mkRepo();
+		fs.mkdirSync(effortFile(dirRoot));
+		const r = diagnose(dirRoot);
+		assert.notEqual(r.status, 0, 'a folder at the escalation log is a fault');
+		assert.ok(fs.statSync(effortFile(dirRoot)).isDirectory());
+		assert.deepEqual(fs.readdirSync(effortFile(dirRoot)), [], 'nothing is written into the folder');
+	});
+}); // U4

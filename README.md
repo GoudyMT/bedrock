@@ -1,52 +1,97 @@
 # Bedrock
 
-One developer's way of building software with Claude Code, packaged so any new or existing project starts from
-the latest version of it, and every improvement a project makes can flow back in. The repository is
-`GoudyMT/bedrock`; the install command, the skill and the install record keep their names (`/methodology-kit`,
-`kit-install.json`, `kit-plugin`).
+Rules your AI coding agents cannot talk their way around: enforced outside the repo, proven test-first, and
+carried from one session and one project to the next.
 
-It holds the rules (how decisions are made and locked, test-first, test integrity, reviews, security, git and
-release discipline), the session system that keeps long AI-assisted work from drifting (tracking files, the
-orientation protocol, pre-compact closeout), the agent-team build method, the skills, the tools, and the owner's
-working style as memory.
+**v2.1.0** | **Zero-dep, Node 20.19+ / 22.12+** | **Local-only** | **Apache-2.0**
 
-**The kit stays local.** It lives in each project's working folder, ready to use and continue, but never in that
-project's repo unless the owner tracks a chosen file on purpose to show growth. The install keeps every kit path
-out of git in the folder's own `.git/info/exclude`, and a strict check runs before the first push to a remote
-(rule:kit-stays-local, rule:first-push-gate).
+[Why Bedrock](#why-bedrock) - [How it works](#how-it-works) - [Quickstart](#quickstart) - [Safety](#safety) - [Agent and contributor reference](#agent-and-contributor-reference)
 
-## How a new rule travels
+## Why Bedrock
 
-```mermaid
-flowchart LR
-    subgraph P["One project"]
-        A["1. We find a better way<br/>saved to the project's standards"]
-        B["2. Rule sort at pre-compact<br/>project only or every project"]
-        K["Backup of private files<br/>private repo, on owner's yes"]
-    end
-    subgraph R["Review"]
-        C["3. Kit report<br/>hook before each compact"]
-        D{"4. Owner decides<br/>each rule"}
-    end
-    subgraph M["Bedrock"]
-        E["5. Kit release<br/>generalized, tested, versioned<br/>new rules start as a trial"]
-    end
-    subgraph X["Every project"]
-        F["6. Session-start check<br/>kit has N newer rules, run update<br/>lists files update skipped"]
-    end
+A prompt asks an agent to behave. Bedrock holds it there, in Claude Code, Codex, Gemini and Antigravity alike, from
+one `AGENTS.md` and one copy of the skills in `.agents/skills/`.
 
-    A --> B --> C --> D
-    B -. "project only" .-> A
-    B --> K
-    D -- "general" --> E
-    D -- "project detail" --> A
-    E --> F
-    F -- "next improvement" --> A
-```
+| Enforced outside the repo | Proof before code | Work that survives the session |
+|---|---|---|
+| `PreToolUse` hooks and `holds.json` live in the owner's Claude folder, so no branch can edit them away. Outward acts wait for the owner's yes, by pop-up or passkey tap (`kit-approve.cjs`). | A test goes red before the code that turns it green, in any language: `why-rule.cjs` and the test contract skip nothing silently, and `edit-fence.cjs` keeps a build inside the files its plan names. | `resume-packet.mjs` hands the next session the state, the decisions and the open work. A slip that repeats becomes a guard, and earns the right to act alone only after 10 clean runs. |
 
-**Safeguards:** one home per rule (notes hold pointers) - each release merges and retires old rules under a size cap - a slip that repeats becomes a hook or a test - agent briefs pull the rules from one source file - a new rule is a trial until a second project uses it cleanly.
+## How it works
 
-The full map, with the three places a rule can live and the skills by situation: [docs/rule-flow.html](docs/rule-flow.html).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/visuals/readme-system-loop-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/visuals/readme-system-loop-light.svg">
+  <img src="docs/visuals/readme-system-loop-light.svg" alt="The Bedrock system loop: rules, kit.mjs build, local install, guarded run, and fold-back into the rules" width="704">
+</picture>
+
+Every rule is edited in one place, `rules/`. `kit.mjs build` renders it for each harness, install copies it into
+your machine and your project, and what a guarded run teaches folds back into `rules/`.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/visuals/readme-enforcement-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/visuals/readme-enforcement-light.svg">
+  <img src="docs/visuals/readme-enforcement-light.svg" alt="Four layers of enforcement: AGENTS.md is read, PreToolUse hooks block the call, git hooks and audits block the commit, the owner's yes and CI decide" width="704">
+</picture>
+
+Words come first, but words are not the guard. A call the rules forbid is stopped before it runs, a commit that
+breaks them is stopped before it lands, and anything that leaves the machine waits for the owner.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/visuals/readme-boundary-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/visuals/readme-boundary-light.svg">
+  <img src="docs/visuals/readme-boundary-light.svg" alt="Human and agent boundary: the human locks intent and outward acts, the agent builds on a branch, and holds.json, PreToolUse and kit-approve.cjs guard the seam" width="704">
+</picture>
+
+The human decides what and why; the agent does the branch work. The seam between them is code, not trust.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/visuals/readme-graduation-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/visuals/readme-graduation-light.svg">
+  <img src="docs/visuals/readme-graduation-light.svg" alt="The 10-run graduation loop: slip repeats, shadow trial, 10 clean runs, watched auto, and any fault returns to the shadow trial" width="704">
+</picture>
+
+A new guard starts as a shadow trial beside the work. Ten clean runs in a row graduate it; one fault sends it back.
+
+The Build Dashboard (`board.mjs`) shows each build's units, gates and holds as they move:
+
+![The Build Dashboard: a build's units, gates and holds](docs/visuals/v200-build-dashboard.png)
+
+## Quickstart
+
+Needs git and Node 20.19+ on 20, or 22.12+. Check out the newest release tag (`git tag --sort=-v:refname` lists it
+first), never `git pull`: install runs only from a release.
+
+| New project (`NEW-PROJECT.md`) | Existing project (`EXISTING-PROJECT.md`) |
+|---|---|
+| 1. `git fetch --tags; git checkout <newest v tag>` | 1. `git fetch --tags; git checkout <newest v tag>` |
+| 2. `node scripts/kit.mjs install user` | 2. `node scripts/kit.mjs install user` |
+| 3. In a session: `/methodology-kit new` | 3. In a session: `/methodology-kit existing` |
+
+The skill installs the project for you; by hand it is `node scripts/kit.mjs install project "<project folder>"`.
+
+## Safety
+
+- **Local-only.** The kit lives in each project's working folder, never in its repo: install keeps every kit path
+  out of git in `.git/info/exclude`, and a strict check runs before the first push to a remote
+  (rule:kit-stays-local, rule:first-push-gate).
+- **Scrubbed.** The repository is public. `scripts/kit.mjs scrub` checks every kit file for home-folder paths,
+  non-ASCII characters and the words in `scrub.local.json` (kept out of git, so the list itself never leaks).
+- **Tamper-evident.** Install records a hash of every file it writes (`kit-install.json`). A passkey tap counts
+  only through `kit-approve.cjs`, and only while its hash matches that record; any fault is a no.
+
+<a id="agent-and-contributor-reference"></a>
+<details>
+<summary>Agent and contributor reference</summary>
+
+## Agent and contributor reference
+
+| Start here | For |
+|---|---|
+| `AGENTS.md` (in `project/`) | The core rules every agent reads on turn 0 |
+| `standards/INDEX.md` | Every rule ID, its file and the other words people use for it |
+| `kit.config.json` | The owner's name, the size caps, the step table of models, retired files |
+| `docs/rule-map.json` | Which rule each guard, test and check enforces |
+| `NEW-PROJECT.md`, `EXISTING-PROJECT.md` | The two entry points |
 
 ## What is in it
 
@@ -54,7 +99,7 @@ The full map, with the three places a rule can live and the skills by situation:
 |---|---|---|
 | `user/CLAUDE.md` | `~/.claude/CLAUDE.md` | Global rules for every project. The owner's name is filled from `kit.config.json` and the owner's profile from `~/.claude/kit-owner-profile.md` at install. |
 | `user/agents/` | `~/.claude/agents/` | Agent roles: builder, checker, drafter, orchestrator, researcher, reviewer, scanner, test-reviewer, tester, writer. |
-| `user/kit-tools/`, `user/kit-hooks/` | `~/.claude/kit-tools/`, `~/.claude/kit-hooks/` | The merge gate and its audit copies, the readers of the owner's yes (`owner-yes.cjs`, and `kit-approve.cjs` for the passkey tap), the launchers, and the sweep, call-cap and spend hooks: outside every repo, so no branch can edit them. |
+| `user/kit-tools/`, `user/kit-hooks/` | `~/.claude/kit-tools/`, `~/.claude/kit-hooks/` | The merge gate and its audit copies, the readers of the owner's yes (`owner-yes.cjs`, and `kit-approve.cjs` for the passkey tap), the launchers, the Antigravity adapter (`agy-adapter.cjs`), the holds (`holds.json`, `edit-on-main.cjs`, `edit-fence.cjs`) and the sweep, call-cap and spend hooks: outside every repo, so no branch can edit them. |
 | `user/skills/` | `~/.claude/skills/` | The skills: adr, agent-team-build, brainstorm, closeout, debugging, human-factor, methodology-kit, plan-feature, pr-body, pre-pr-sweep, preview-test, release-notes, tdd, teacher, teacher-sync, ui-craft, ui-review; each with its steps, examples and audit. The rules each agent role preloads sit beside them: builder-rules, checker-rules, researcher-rules, reviewer-rules, test-reviewer-rules, tester-rules. |
 | `rules/` | - | The rules themselves: a core and one module per kind of work, tool-neutral Markdown. The only place a rule is edited. |
 | `standards/` | - | The kit repo's own filled adapter for the agent-team build (`standards/agent-team-adapter.md`) and the index of every rule ID (`standards/INDEX.md`). |
@@ -66,25 +111,23 @@ The full map, with the three places a rule can live and the skills by situation:
 | `LICENSE`, `NOTICE` | - | The kit's own license, Apache-2.0, and its notice. |
 | `vendor-index.json` | - | What the credited backup of each third-party plugin and skill holds; the copies live in a private repo the config's `vendor.dir` names. |
 | `scripts/kit.mjs` | - | The kit's main tool: install, fold-back, bump, snapshot, restore, scrub, build, measure, find, status, forget and the hook reports. |
-| `scripts/` | - | The checks around it: `test-run.mjs` (the test runner), `word-check.mjs` (one name for each thing), `coherence-audit.mjs` (14 offline checks that hold text, code and gates to one another), `verify.mjs` (the quick repo check), `recall.mjs` (the recall test) and the CI helpers. |
+| `scripts/` | - | The checks around it: `test-run.mjs` (the test runner), `word-check.mjs` (one name for each thing), `coherence-audit.mjs` (14 offline checks that hold text, code and gates to one another), `verify.mjs` (the quick repo check), `recall.mjs` (the recall test), `build-readme-visuals.mjs` (this page's diagrams) and the CI helpers. |
 | `tests/` | - | The kit's tests: every guard, format and script. CI runs the full suite. |
-| `docs/` | - | The recall and behaviour tests (`docs/evals/`), the build and closeout records (`docs/builds/`), the ledger, the plans, the rule map and the rule-flow page. |
+| `docs/` | - | The recall and behaviour tests (`docs/evals/`), the build and closeout records (`docs/builds/`), the ledger, the plans, the rule map, the rule-flow page and this page's visuals (`docs/visuals/`). |
 | `TRIALS.md` | - | New rules on trial, until a second project uses them cleanly. |
 | `CHANGELOG.md`, `VERSION` | - | What each release changed, and the version the next install records. |
 | `kit.config.json` | - | The owner's name (the one settings line), the size caps, retired files and the third-party backup list. |
 | `owner-profile.example.md` | - | The shape of the owner's profile. The real one is `~/.claude/kit-owner-profile.md`, outside the repo, placed into the global rules at install. |
 
-Every rule says "the owner". The name lives only in `kit.config.json`.
+Every rule says "the owner". The name lives only in `kit.config.json`. The repository is `GoudyMT/bedrock`; the
+install command, the skill and the install record keep their names (`/methodology-kit`, `kit-install.json`,
+`kit-plugin`).
 
-## Use it
-
-Needs Node 20 or later and git. From a Claude Code session, say "/methodology-kit new" or "/methodology-kit
-existing" (after the first `install user`), or follow the entry-point files by hand.
+## Install, CLI, passkeys and the watcher
 
 Install runs only from a release: the kit folder's HEAD must be exactly at tag `v<VERSION>`, with nothing
 changed or new in what install copies or reads (`user/`, `project/`, `memory/`, `scripts/`, `VERSION` and the
-config); otherwise it is refused, `--dry-run` too, and names why. So check out the newest release tag first
-(`git tag --sort=-v:refname` lists it first), never `git pull`, which moves the folder onto main.
+config); otherwise it is refused, `--dry-run` too, and names why.
 
 Upgrading from 1.43.x or older: the profile left the kit folder in 1.44.0, so move it before the checkout, which
 deletes it. Install user refuses rather than blank the Owner Context lines it finds with no profile:
@@ -96,14 +139,7 @@ cp owner-profile.md ~/.claude/kit-owner-profile.md
 Already checked out? `git show v1.43.1:owner-profile.md > ~/.claude/kit-owner-profile.md` prints the last copy.
 
 ```bash
-git fetch --tags; git checkout <newest v tag>
-```
-
-```bash
 node scripts/kit.mjs install user
-```
-
-```bash
 node scripts/kit.mjs install project "<project folder>"
 ```
 
@@ -131,6 +167,19 @@ goes once its drive answers:
 
 ```bash
 node scripts/kit.mjs forget "<deleted project folder>"
+```
+
+A held act waits for the owner's yes. In a Claude Code session that is a choice pop-up quoting the act, read from
+the session's own transcript. A script run can also be answered by a passkey tap, with no model and no transcript
+in the loop, so the Antigravity, Codex and Gemini lanes can hold the owner's yes too. The tap is for one `node`
+script run (or one `node --test` run) on the repo state and the bytes shown, and lasts 30 minutes. It counts only
+through `kit-approve.cjs`, and only when `kit-install.json` records that file's hash; any fault is a no, and the
+transcript yes stays the fallback. Only the owner's own terminal starts the ceremony:
+
+```bash
+node ~/.claude/kit-tools/kit-approve.cjs status
+node ~/.claude/kit-tools/kit-approve.cjs enroll [--port N]
+node ~/.claude/kit-tools/kit-approve.cjs approve --kind run-script|test-scope [--cwd DIR] [--port N] -- <command words>
 ```
 
 To hear when a pull request turns green, fails, conflicts or merges without watching it, add it to the watcher and
@@ -165,8 +214,9 @@ use for it.
 Every project the kit installs gets these, wired in `.claude/settings.json`, so none of them depends on anyone
 remembering (rule:kit-standards):
 
-- **At session start:** fetches the kit's GitHub repo and says if it is ahead of the kit folder, says when the kit has newer rules and how many, lists kit files this project changed
-  (update leaves them alone), and lists the skills for this project's cases. Claude and the owner both see it.
+- **At session start:** fetches the kit's GitHub repo and says if it is ahead of the kit folder, says when the kit
+  has newer rules and how many, lists kit files this project changed (update leaves them alone), and lists the
+  skills for this project's cases. Claude and the owner both see it.
 - **On each message:** if another project released a kit update while this session runs, says so once per new
   version, so a project running in parallel never works for hours on old rules. It adds about 0.15 s.
 - **Before each compact:** counts the rule changes waiting for the kit, backs up the private vault to its own git
@@ -182,24 +232,10 @@ The kit's tests also hold the kit itself to its rules: every backup credited, ev
 briefs pointing to one rules block, memory pointing instead of repeating, a why in every rule section, every
 pointer resolving to a real rule ID, the written-out files matching a fresh build, and the size caps. The
 coherence audit (`node scripts/coherence-audit.mjs`) holds the kit's text to its code: every script, path and flag a
-guide names is there, and this file names every role and skill.
+guide names is there, this file names every role and skill, and every visual on this page is what its generator
+writes today.
 
-## The owner's yes
-
-A held act waits for the owner's yes. In a Claude Code session that is a choice pop-up quoting the act, read from
-the session's own transcript. A script run can also be answered by a passkey tap, with no model and no transcript
-in the loop, so the Antigravity, Codex and Gemini lanes can hold the owner's yes too. The tap is for one `node`
-script run (or one `node --test` run) on the repo state and the bytes shown, and lasts 30 minutes. It counts only
-through `kit-approve.cjs`, and only when `kit-install.json` records that file's hash; any fault is a no, and the
-transcript yes stays the fallback. Only the owner's own terminal starts the ceremony:
-
-```bash
-node ~/.claude/kit-tools/kit-approve.cjs status
-node ~/.claude/kit-tools/kit-approve.cjs enroll [--port N]
-node ~/.claude/kit-tools/kit-approve.cjs approve --kind run-script|test-scope [--cwd DIR] [--port N] -- <command words>
-```
-
-## Update pipeline
+## Fold-back, visuals and release
 
 Methods change. The kit is the single source, and changes move both ways:
 
@@ -229,9 +265,17 @@ latest kit; an existing one catches up with one command.
 
 Run a fold-back at the end of any session that changed the standards, and at the end of every project.
 
+The diagrams on this page are generated, never hand-edited. After changing `scripts/build-readme-visuals.mjs`, run
+`node scripts/build-readme-visuals.mjs --out docs/visuals` and commit the SVGs with
+`docs/visuals/readme-visuals-manifest.json`; the coherence audit faults any copy or hash that drifts.
+
+The full map of how a rule travels, with the three places a rule can live and the skills by situation:
+[docs/rule-flow.html](docs/rule-flow.html).
+
 ## Privacy
 
-The repository is public. `scripts/kit.mjs scrub` checks every kit file for home-folder paths, non-ASCII
-characters and the words in `scrub.local.json` (kept out of git, so the list itself never leaks). The owner's profile is
-not in it: install reads `~/.claude/kit-owner-profile.md` from the owner's own Claude folder. `kit.config.json` holds
-the kit settings; the only personal detail in it is the owner's first name. Git history before 1.44.0 still holds the old profile file.
+The owner's profile is not in the repository: install reads `~/.claude/kit-owner-profile.md` from the owner's own
+Claude folder. `kit.config.json` holds the kit settings; the only personal detail in it is the owner's first name.
+Git history before 1.44.0 still holds the old profile file.
+
+</details>

@@ -314,7 +314,7 @@ test('the real kit table gives no fault', () => {
 // The real steps table, one entry per step: the values the table must hold, as the spec of this unit names them.
 const EXPECTED = {
 	lead: { model: OPUS, effort: 'medium', enforcer: 'settings', floor: OPUS },
-	orchestrator: { model: OPUS, effort: 'high', enforcer: 'role:orchestrator' },
+	orchestrator: { model: OPUS, effort: 'medium', enforcer: 'role:orchestrator' },
 	tester: { model: HAIKU, effort: 'medium', enforcer: 'role:tester', stepUp: SONNET },
 	'test-review': { model: SONNET, effort: 'medium', enforcer: 'role:test-reviewer' },
 	builder: { model: HAIKU, effort: 'medium', enforcer: 'role:builder', stepUp: SONNET },
@@ -328,7 +328,7 @@ const EXPECTED = {
 	scanner: { model: HAIKU, effort: 'low', enforcer: 'role:scanner' },
 	researcher: { model: HAIKU, effort: 'medium', enforcer: 'role:researcher' },
 	lookup: { model: HAIKU, effort: 'medium', enforcer: 'file:project/.claude/agents/Explore.md' },
-	drafter: { model: HAIKU, effort: 'high', enforcer: 'role:drafter' },
+	drafter: { model: HAIKU, effort: 'medium', enforcer: 'role:drafter' },
 	writer: { model: HAIKU, effort: 'medium', enforcer: 'role:writer' },
 	closeout: { model: OPUS, effort: 'medium', enforcer: 'lead', floor: OPUS },
 	step6: { model: 'none', effort: '-', enforcer: 'script:scripts/release-verify.mjs' },

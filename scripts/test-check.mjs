@@ -12,6 +12,9 @@
 //                       listed for the owner as trimmed or adapted. A5 measures a fix test whose file the base lacks on
 //                       the commit before its fix. Off Windows, a test marked { windows: true } and a planted bug
 //                       tagged "os": "win32" are left to the Windows job, whose part (--windows) measures only those.
+//                       The Security Hybrid (Intake #27 U0a): an untagged test that passes on the base and reaches only
+//                       general JS is auto-proved when a flip of a line the change made fails it on an assertion; one
+//                       that reaches a security or guard path, a non-JS file or no production file still needs the tag.
 //   A2 earns its place  the test carries "// why: guards <rule or the owner's decision>", or catches a flip in the
 //                       lines the change made (the mutation check, with a map of only these tests). U21: a why line
 //                       "doc claim:", "pin:" or "guard proof:" is named as its kind and needs no flip.
@@ -63,9 +66,12 @@ const LARGE = /\b(fetch|https?\.(get|request)|goto)\(\s*['"`]https?:\/\/(?!127\.
 // The top-level test parse and the why rule live in the kit's hook folder, so the edit fence and handoff-gate judge the
 // same rule this check does (K368, U21).
 import whyRule from '../user/kit-hooks/why-rule.cjs';
+// Intake #27 U0a: the Security Hybrid's route table and auto-proof live in unit-check.mjs, so both tools route alike.
+import { autoProveForTest, proofRoute } from '../user/kit-tools/unit-check.mjs';
+import { changedLines } from './mutation-check.mjs';
 
 const { NAMED, LOOP, headOf, whyFault, tests, codeLines, loadRuleIndex } = whyRule;
-export { whyFault, tests };
+export { whyFault, tests, proofRoute };
 
 /**
  * Whether a test's new version only loses lines of its old one (its name aside): each code line it keeps is an old
@@ -214,6 +220,42 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 		}
 		return co;
 	};
+	// The Security Hybrid's proof of untagged tests that pass on the base, by key: a HEAD copy is mapped for these tests
+	// alone (V8 coverage through test-run.mjs --map), and each test's reached files are routed and, on the auto route, its
+	// reached lines this change made are flipped until one fails it on an assertion. A map that cannot be made proves none.
+	const securityHybrid = (list) => {
+		const out = new Map();
+		const at = makeTemp('test-check-auto-');
+		const home = makeTemp('test-check-home-');
+		const onlyDir = makeTemp('test-check-only-');
+		try {
+			const ms = left();
+			const headSha = git(root, 'rev-parse', 'HEAD').stdout.trim();
+			const cl = ms > 0 ? git(path.dirname(at), 'clone', '--quiet', '--no-hardlinks', '--no-checkout', root, at) : { status: 1 };
+			const co = cl.status === 0 ? git(at, '-c', 'advice.detachedHead=false', 'checkout', '--quiet', headSha) : cl;
+			if (ms <= 0 || co.status !== 0) return out;
+			const onlyFile = path.join(onlyDir, 'only.json');
+			fs.writeFileSync(onlyFile, JSON.stringify(list.map((t) => t.key)));
+			const { NODE_TEST_CONTEXT: _c, KIT_SHARD: _s, KIT_MAP_DIR: _m, KIT_MAP_TEST: _t, KIT_RUN_AT: _a, KIT_ONLY: _o, ...env } = process.env;
+			const mapped = spawnSync(process.execPath, [path.join(HERE, 'test-run.mjs'), '--map', '--shards', '1', '--only', onlyFile, ...new Set(list.map((t) => t.file))], { cwd: at, encoding: 'utf8', killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, env: { ...env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home }, ...(budget === null ? {} : { timeout: ms }) });
+			let map;
+			try { map = mapped.status === 0 ? JSON.parse(fs.readFileSync(path.join(at, 'tests', '.map.json'), 'utf8')).tests : null; } catch { map = null; }
+			if (!map) return out;
+			const scope = changedLines(root, baseSha) || {};
+			for (const t of list) {
+				if (left() <= 0) break;
+				const lines = map[t.key]?.lines || {};
+				const reached = Object.keys(lines);
+				const only = Object.fromEntries(reached.map((f) => [f, new Set(lines[f].filter((n) => scope[f] instanceof Set && scope[f].has(n)))]));
+				out.set(t.key, autoProveForTest(at, t.file, t.name, reached, only));
+			}
+		} finally {
+			removeTemp(at);
+			removeTemp(home);
+			removeTemp(onlyDir);
+		}
+		return out;
+	};
 	const proven = [];
 	let newOrChanged = [];
 	// A test whose only change is its comment lines (a why line added) adds no catch to prove: it gets A6 only (the
@@ -353,7 +395,17 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 		// no looser than deleting the test, which the check never sees) or adapted.
 		const provable = pending.filter((t) => !t.loop && (plantsOf(t).length || t.old));
 		const fail = (t, why) => note(t.key, 'A1', `${t.isNew ? 'passes on the base commit' : 'changed, and passes on the base commit'}${why}`);
-		for (const t of pending.filter((x) => !provable.includes(x))) note(t.key, 'A1', t.isNew ? 'passes on the base commit: it does not fail first' : 'changed, and passes on the base commit: it adds no catch', spotOf(t));
+		// Intake #27 U0a, the Security Hybrid: an untagged test that passes on the base is auto-proved when it reaches only
+		// general JS and a flip of a line this change made fails it on an assertion; security and guard paths, non-JS and
+		// 0-coverage tests still need a // planted: tag (unit-check.mjs holds the route table both tools read).
+		const untaggedPending = pending.filter((x) => !provable.includes(x));
+		const routed = untaggedPending.some((x) => !x.loop) ? securityHybrid(untaggedPending.filter((x) => !x.loop)) : new Map();
+		for (const t of untaggedPending) {
+			const r = routed.get(t.key);
+			if (r && r.faults.length === 0) { proven.push(`    auto-proved ${t.key}: fails on an assertion with the flip ${r.kill}`); t.proof = `auto-proved by the flip ${r.kill}`; continue; }
+			const why = r && r.route === 'planted' ? ', and it reaches a security or guard path, a non-JS file or no production file, so it needs a // planted: tag' : '';
+			note(t.key, 'A1', `${t.isNew ? 'passes on the base commit: it does not fail first' : 'changed, and passes on the base commit: it adds no catch'}${why}`, spotOf(t));
+		}
 		if (provable.length) {
 			const at = makeTemp('test-check-head-');
 			const home2 = makeTemp('test-check-home-');

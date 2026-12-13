@@ -15,6 +15,6 @@
     { "step": "verify", "who": "alone" },
     { "step": "closeout", "who": "alone" }
   ],
-  "limits": { "fixRound": 2, "canaryMiss": 2, "visual": 3, "ciFix": 2, "debugTries": 2, "bakeoff": 1 },
+  "limits": { "fixRound": 2, "canaryMiss": 2, "gateRerun": 2, "visual": 3, "ciFix": 2, "debugTries": 2, "bakeoff": 1 },
   "shadow": { "step": "design", "streak": 10 }
 }

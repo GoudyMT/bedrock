@@ -92,7 +92,13 @@ function launcherBroken(home) {
 	// Its entry names node by the path install user recorded (B14): a node moved or upgraded since fails every call.
 	let node = null;
 	try { node = JSON.parse(fs.readFileSync(path.join(home, 'kit-install.json'), 'utf8')).node || null; } catch { /* none */ }
-	if (node && !fs.existsSync(node)) return `started by a node that is no longer there (${String(node).split(path.sep).join('/')}; moved or upgraded since install user)`;
+	if (node && !fs.existsSync(node)) {
+		// A checked stand-in, named for the repair only: the entries still name the recorded node.
+		let other = null;
+		try { other = require(f).resolveNode({ recorded: node }); } catch { /* none to name */ }
+		const repair = other ? `; run install user again with ${String(other).split(path.sep).join('/')}` : '';
+		return `started by a node that is no longer there (${String(node).split(path.sep).join('/')}; moved or upgraded since install user${repair})`;
+	}
 	return '';
 }
 

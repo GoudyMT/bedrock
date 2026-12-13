@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="704" height="316" viewBox="0 0 704 316" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title id="t">The Bedrock system loop</title>
+  <desc id="d">Rules are built into every harness, installed locally, run under guards, and what a run teaches folds back into the rules.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#59636e"/></marker>
+    <marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#9a6700"/></marker>
+  </defs>
+  <rect x="0.5" y="0.5" width="703" height="315" rx="12" fill="#ffffff" stroke="#d1d9e0"/>
+  <text x="24" y="36" font-size="17" font-weight="600" fill="#1f2328" text-anchor="start">The Bedrock system loop</text>
+  <rect x="24" y="64" width="200" height="76" rx="10" fill="#f6f8fa" stroke="#0969da" stroke-width="1.5"/>
+  <text x="124" y="98" font-size="15" font-weight="600" fill="#1f2328" text-anchor="middle">rules/</text>
+  <text x="124" y="116" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">the one source of truth</text>
+  <rect x="252" y="64" width="200" height="76" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="352" y="98" font-size="15" font-weight="600" fill="#1f2328" text-anchor="middle">kit.mjs build</text>
+  <text x="352" y="116" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">renders every harness</text>
+  <rect x="480" y="64" width="200" height="76" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="580" y="98" font-size="15" font-weight="600" fill="#1f2328" text-anchor="middle">Local install</text>
+  <text x="580" y="116" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">user + project, no cloud</text>
+  <rect x="480" y="208" width="200" height="76" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="580" y="242" font-size="15" font-weight="600" fill="#1f2328" text-anchor="middle">Guarded run</text>
+  <text x="580" y="260" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">hooks, gates, the owner's yes</text>
+  <rect x="24" y="208" width="200" height="76" rx="10" fill="#f6f8fa" stroke="#1a7f37" stroke-width="1.5"/>
+  <text x="124" y="242" font-size="15" font-weight="600" fill="#1f2328" text-anchor="middle">Fold-back</text>
+  <text x="124" y="260" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">a slip becomes a rule</text>
+  <path d="M 226 102 L 249 102" fill="none" stroke="#59636e" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M 454 102 L 477 102" fill="none" stroke="#59636e" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M 580 142 L 580 205" fill="none" stroke="#59636e" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M 478 246 L 227 246" fill="none" stroke="#1a7f37" stroke-width="2" marker-end="url(#a)"/>
+  <text x="352" y="236" font-size="12" font-weight="400" fill="#1a7f37" text-anchor="middle">slips + lessons</text>
+  <path d="M 124 206 L 124 143" fill="none" stroke="#1a7f37" stroke-width="2" marker-end="url(#a)"/>
+  <text x="352" y="178" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">every improvement returns to one place</text>
+  <text x="352" y="300" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">One loop: edit a rule once in rules/, and every project gets it on its next install.</text>
+</svg>

@@ -457,7 +457,7 @@ test('recall-gate run with --smoke and --json flags', () => {
 	assert.equal(seat.commitSha, second, 'commitSha: default is HEAD');
 	assert.match(String(seat.seatHash), /^[0-9a-f]{64}$/, 'seatHash: 64 hex');
 	assert.equal(seat.provider, 'anthropic', 'provider field');
-	assert.equal(seat.modelFamily, 'claude', 'modelFamily field');
+	assert.equal(seat.modelFamily, 'anthropic', 'modelFamily field');
 	assert.equal(seat.model, gateModel({}), 'model: the pinned gate model');
 	assert.equal(seat.reasoningOption, 'medium', 'reasoningOption field');
 	assert.match(String(seat.timestamp), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/, 'timestamp: ISO 8601');
@@ -674,4 +674,78 @@ test('fixture repo disables Git auto-maintenance locally', async () => {
 	assert.equal(typeof withGitNoMaintenance, 'function', 'test-run.mjs must export withGitNoMaintenance');
 	const env = withGitNoMaintenance({});
 	assert.equal(env.GIT_CONFIG_COUNT, '2');
+});
+
+// why: guards rule:instruments-and-evals - EVT-0288 + SPOF-01 v2 Arm 3a (U5) with SPOF-22: recall-gate.mjs names a seat by the canonical four-family pool, prints the contracts.mjs seat tuple Shift Catcher reads, and stops with a hook fault when the shared quota ledger or the rollback latch is not a plain file
+test('U5 recall-gate.mjs: SPOF-22 canonical 4-family seats, contracts.mjs --json seatTuple, and hookFault exit 2 on the quota and latch files', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('scripts/recall-gate.mjs'), 'utf8'), /resolveGateSeat/);
+const U5_SEAT_KEYS = ['provider', 'modelFamily', 'model', 'reasoningOption'];
+const u5Sha = async (text) => (await import('node:crypto')).createHash('sha256').update(text).digest('hex');
+const u5Contracts = async () => import(new URL('../user/kit-tools/contracts.mjs', import.meta.url).href);
+const u5Core = async () => (await import(new URL('../user/kit-tools/spof22-core.cjs', import.meta.url).href)).default;
+const u5Out = (r) => `${r.stdout}${r.stderr}`;
+function u5Link(target, link) {
+	try { fs.symlinkSync(target, link, 'file'); return true; } catch { /* no file links without privilege */ }
+	try { const dir = `${target}-dir`; fs.mkdirSync(dir, { recursive: true }); fs.symlinkSync(dir, link, 'junction'); return true; } catch { return false; }
+}
+
+// why: catches recall-gate still printing the hardcoded modelFamily 'claude' (SPOF-22), a seat for a non-Claude gate model at the wrong effort, a sub-floor or mixed-vendor seat that passes, and a --json record without the contracts.mjs seatTuple
+await t.test('U5 recall-gate --json names each seat by its canonical family (anthropic/google/openai/xai) and carries the contracts.mjs seatTuple', async () => {
+	assert.ok(fs.existsSync(GATE), NO_GATE);
+	const { buildSeatTuple } = await u5Contracts();
+	const core = await u5Core();
+	const ctx = fixture();
+	const seat = tupleFrom(runGate(ctx, SMOKE_JSON), 'default seat');
+	assert.equal(seat.provider, 'anthropic');
+	assert.equal(seat.modelFamily, 'anthropic', 'the canonical family, never the legacy claude');
+	assert.equal(seat.modelFamily, core.modelFamilyOf(seat.model), 'the family is spof22-core.cjs modelFamilyOf');
+	assert.equal(seat.seatHash, await u5Sha(JSON.stringify(U5_SEAT_KEYS.map((k) => seat[k]))), 'seatHash is sha256 of [provider, modelFamily, model, reasoningOption]');
+	assert.ok(seat.seatTuple && typeof seat.seatTuple === 'object', 'the --json record carries seatTuple');
+	assert.deepEqual(seat.seatTuple, buildSeatTuple({ provider: seat.provider, model: seat.model, reasoningOption: seat.reasoningOption, commitSha: seat.commitSha, timestamp: seat.timestamp }), 'seatTuple is contracts.mjs buildSeatTuple of the seat');
+	const hashes = new Set([seat.seatHash]);
+	for (const [model, provider, effort] of [['gemini-4-neon', 'google', 'high'], ['gpt-5.4', 'openai', 'high'], ['grok-4.7', 'xai', 'xhigh']]) {
+		const got = tupleFrom(runGate(ctx, SMOKE_JSON, { env: { KIT_GATE_MODEL: model } }), model);
+		assert.deepEqual(U5_SEAT_KEYS.map((k) => got[k]), [provider, provider, model, effort], `${model}: provider, canonical family and gate effort`);
+		assert.equal(got.seatTuple.modelFamily, provider, `${model}: the seat tuple's family`);
+		hashes.add(got.seatHash);
+	}
+	assert.equal(hashes.size, 4, 'four seats, four seatHashes');
+	assert.equal(runGate(ctx, SMOKE_JSON, { env: { KIT_GATE_MODEL: 'claude-sonnet-5-5' } }).status, 1, 'a sub-floor model is refused');
+	const mixed = runGate(ctx, SMOKE_JSON, { env: { KIT_GATE_PROVIDER: 'google', KIT_GATE_MODEL: 'claude-opus-5-5' } });
+	assert.notEqual(mixed.status, 0, 'a provider with another vendor\'s model is refused');
+	assert.equal(mixed.stdout.trim().startsWith('{"label"'), false, 'no seat record is printed for a mixed seat');
+	const legacy = tupleFrom(runGate(ctx, SMOKE_JSON, { env: { KIT_GATE_PROVIDER: 'claude' } }), 'legacy claude provider');
+	assert.deepEqual([legacy.provider, legacy.modelFamily], ['anthropic', 'anthropic'], 'the legacy claude spelling folds to anthropic for an anthropic model');
+	assert.notEqual(runGate(ctx, SMOKE_JSON, { env: { KIT_GATE_PROVIDER: 'claude', KIT_GATE_MODEL: 'gpt-5.4' } }).status, 0, 'the legacy claude spelling never folds a non-anthropic model');
+	assert.doesNotMatch(fs.readFileSync(GATE, 'utf8'), /MODEL_FAMILY = 'claude'/, 'no hardcoded claude family');
+});
+
+// why: catches a gate that reads a linked or non-file <git-common>/kit-recall-quota.json or spof01-recall-neutral-rollback.json (a planted pointer to another ledger) instead of stopping with exit 2 and hookFault, or that runs a non-anthropic seat while the rollback latch is tripped
+await t.test('U5 a folder or link at <git-common>/kit-recall-quota.json or spof01-recall-neutral-rollback.json exits 2 with hookFault: true, and a tripped latch holds the gate to anthropic', () => {
+	assert.ok(fs.existsSync(GATE), NO_GATE);
+	const ctx = fixture();
+	const common = path.join(ctx.repo, '.git');
+	assertPasses(runGate(ctx, SMOKE_JSON), 'control: no ledger and no latch');
+	for (const name of ['kit-recall-quota.json', 'spof01-recall-neutral-rollback.json']) {
+		const at = path.join(common, name);
+		fs.mkdirSync(at);
+		const asDir = runGate(ctx, SMOKE_JSON);
+		assert.equal(asDir.status, 2, `a folder at ${name}: ${shown(asDir)}`);
+		assert.match(u5Out(asDir), /"hookFault":\s*true/, `a folder at ${name} is a hook fault: ${shown(asDir)}`);
+		fs.rmSync(at, { recursive: true, force: true });
+		const real = path.join(ctx.root, `${name}.real`);
+		fs.writeFileSync(real, name.startsWith('kit-') ? JSON.stringify({ calls: [], failedHeads: [] }) : JSON.stringify({ tripped: false }));
+		if (u5Link(real, at)) {
+			const asLink = runGate(ctx, SMOKE_JSON);
+			assert.equal(asLink.status, 2, `a link at ${name}: ${shown(asLink)}`);
+			assert.match(u5Out(asLink), /"hookFault":\s*true/, `a link at ${name} is a hook fault: ${shown(asLink)}`);
+			fs.rmSync(at, { recursive: true, force: true });
+		}
+	}
+	assertPasses(runGate(ctx, SMOKE_JSON), 'control: the files gone again');
+	fs.writeFileSync(path.join(common, 'spof01-recall-neutral-rollback.json'), JSON.stringify({ tripped: true, reason: 'soak fail' }));
+	assertPasses(runGate(ctx, SMOKE_JSON), 'a tripped latch keeps the anthropic seat');
+	const held = runGate(ctx, SMOKE_JSON, { env: { KIT_GATE_MODEL: 'gemini-4-neon' } });
+	assert.notEqual(held.status, 0, `a tripped latch refuses a google seat: ${shown(held)}`);
+});
 });

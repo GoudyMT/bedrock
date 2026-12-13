@@ -592,3 +592,71 @@ test('K528 resume-packet parse handles CRLF, rejects malformed or duplicate clos
 	assert.match(moved.stdout, /^git head: CHANGED/m);
 	assert.match(verdict(moved.stdout), /^VERDICT: read /);
 });
+
+// why: guards rule:session-workflow (Intake #1 Open lessons trimmed to 600 B cap and _Loop Learnings.md capped at 8 open entries)
+test('U4 the packet trims Open lessons to 600 bytes with a pointer, and tracking-check caps holds _Loop Learnings.md to 8 open lessons', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('project/.claude/resume-packet.mjs'), 'utf8'), /600/);
+	const lesson = (i) => `### L-${String(i).padStart(2, '0')} | Lesson number ${i} about a stale fixture | open\n- What happened: a test read an old fixture copy number ${i}\n- Root cause: copied once and never rebuilt\n- Rule (never/always): always build fixtures in the test\n- Recurred: 0`;
+	const withLessons = (n) => {
+		const dir = project();
+		const p = path.join(dir, '_Loop Learnings.md');
+		const text = fs.readFileSync(p, 'utf8');
+		const start = text.indexOf('### L-03 | Stale fixture | open');
+		const end = text.indexOf('- Recurred: 0', start) + '- Recurred: 0'.length;
+		assert.ok(start > 0 && end > start, 'the fixture holds the L-03 lesson to replace');
+		fs.writeFileSync(p, text.slice(0, start) + Array.from({ length: n }, (_, i) => lesson(i + 1)).join('\n\n') + text.slice(end));
+		return dir;
+	};
+	const openLessons = (dir) => {
+		const text = fs.readFileSync(packet(dir), 'utf8');
+		const m = text.match(/^## Open lessons\n([\s\S]*?)(?=\n## |$(?![\s\S]))/m);
+		assert.ok(m, `the packet has an Open lessons section:\n${text}`);
+		return `## Open lessons\n${m[1]}`;
+	};
+
+	// why: catches ten open lessons that crowd the Resume Point and the owner's pending pick out of the 2 KB packet
+	await t.test('ten lessons: the section is at most 600 bytes and points at the file; the Resume Point and Pending stay', () => {
+		const dir = withLessons(10);
+		const w = run(dir, 'write');
+		assert.equal(w.status, 0, w.stdout + w.stderr);
+		const text = fs.readFileSync(packet(dir), 'utf8');
+		assert.ok(Buffer.byteLength(text) <= 2048, `the packet is at most 2048 bytes: ${Buffer.byteLength(text)}`);
+		const sec = openLessons(dir);
+		assert.ok(Buffer.byteLength(sec) <= 600, `the Open lessons section is at most 600 bytes: ${Buffer.byteLength(sec)}\n${sec}`);
+		assert.match(sec, /L-01/, 'the newest lessons are kept, not all dropped');
+		assert.doesNotMatch(sec, /L-10/, 'the section is cut');
+		assert.match(sec, /trimmed[^\n]*_Loop Learnings\.md|_Loop Learnings\.md[^\n]*trimmed/, 'the cut note names the file to read');
+		assert.match(text, /build the export step/, 'the Resume Point is kept');
+		assert.match(text, /pick the export format/, 'the pending pick is kept');
+		const c = verdict(run(dir, 'check').stdout);
+		assert.match(c, /^VERDICT: read /);
+		assert.match(c, /_Loop Learnings\.md/, 'the check names the lessons file for a read');
+		assert.match(c, /docs\/plans\/export step\.md/, 'the check still names the plan the Resume Point names');
+	});
+
+	// why: catches a cap that cuts a single short lesson the packet has room for
+	await t.test('one lesson is shown whole, with no cut note', () => {
+		const dir = withLessons(1);
+		assert.equal(run(dir, 'write').status, 0);
+		const sec = openLessons(dir);
+		assert.match(sec, /L-01/);
+		assert.match(sec, /always build fixtures in the test/);
+		assert.match(sec, /Recurred: 0/);
+		assert.doesNotMatch(sec, /trimmed/);
+	});
+
+	// why: catches a lessons file that grows past 8 open entries with no row in the caps table that the post-compact orientation runs
+	await t.test('tracking-check caps: 9 open lessons is OVER the cap of 8 and points at _Archive; 8 is ok', () => {
+		const caps = (dir) => spawnSync(process.execPath, [path.join(KIT, 'project', '.claude', 'tracking-check.mjs'), 'caps'], { cwd: dir, encoding: 'utf8' });
+		const over = withLessons(9);
+		const before = fs.readFileSync(path.join(over, '_Loop Learnings.md'));
+		const r = caps(over);
+		assert.equal(r.status, 1, r.stdout + r.stderr);
+		assert.match(r.stdout, /\| _Loop Learnings\.md \| 9 [^|]*\| 8 \| OVER \|/);
+		assert.match(r.stdout, /_Archive/);
+		assert.ok(fs.readFileSync(path.join(over, '_Loop Learnings.md')).equals(before), 'the check never moves or deletes a lesson');
+		const ok = caps(withLessons(8));
+		assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+		assert.match(ok.stdout, /\| _Loop Learnings\.md \| 8 [^|]*\| 8 \| ok \|/);
+	});
+}); // U4

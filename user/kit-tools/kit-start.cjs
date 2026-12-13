@@ -60,18 +60,19 @@ const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 
 // Why the user hooks cannot be trusted, or '': an install record that is missing, unreadable, unparsable or lists no
 // kit-hooks file fails closed; so does a hook that no longer matches it (a missing one counts), named.
+// tampered marks a hook whose hash moved: no opt-out ever waives that, as the hook guards every project on the machine.
 function hookProblem() {
 	let files = null;
 	try { files = JSON.parse(fs.readFileSync(path.join(HOME, 'kit-install.json'), 'utf8')).files; } catch { /* below */ }
 	const keys = files && typeof files === 'object' ? Object.keys(files).filter((k) => k.startsWith('kit-hooks/')) : [];
-	if (!keys.length) return 'install record missing or unreadable';
+	if (!keys.length) return { cause: 'install record missing or unreadable', tampered: false };
 	const bad = [];
 	for (const key of keys) {
 		let now = null;
 		try { now = sha(fs.readFileSync(path.join(HOME, key))); } catch { /* gone */ }
 		if (now !== files[key]) bad.push(key.slice('kit-hooks/'.length));
 	}
-	return bad.length ? `the protected file ${bad.join(', ')} in the Claude folder no longer matches what install wrote` : '';
+	return bad.length ? { cause: `the protected file ${bad.join(', ')} in the Claude folder no longer matches what install wrote`, tampered: true } : { cause: '', tampered: false };
 }
 
 // The child's PATH: fixed system folders, node's own folder and Git for Windows' cmd folder when present, never the
@@ -87,7 +88,28 @@ function safePath() {
 	} else {
 		dirs.push('/usr/bin', '/bin', '/usr/local/bin', '/opt/homebrew/bin');
 	}
+	// The git folder install user recorded (Scoop, Winget, Nix, Linuxbrew): only an absolute one that holds git.
+	try {
+		const gitDir = JSON.parse(fs.readFileSync(path.join(HOME, 'kit-install.json'), 'utf8')).gitDir;
+		if (typeof gitDir === 'string' && path.isAbsolute(gitDir) && fs.statSync(path.join(gitDir, process.platform === 'win32' ? 'git.exe' : 'git')).isFile()) dirs.push(gitDir);
+	} catch { /* none recorded, or no git there */ }
 	return dirs.join(path.delimiter);
+}
+
+// Whether the call's project opted out of the kit with .kit/no-kit: looked for from its folder up to its git root and
+// never past it. A folder in no repo has no root to stop at, so a marker in a parent (the home folder, a drive root)
+// never counts.
+function optedOut(start) {
+	const dirs = [];
+	let dir = path.resolve(String(start || process.cwd()));
+	for (let i = 0; i < 64; i += 1) {
+		dirs.push(dir);
+		if (fs.existsSync(path.join(dir, '.git'))) return dirs.some((d) => fs.existsSync(path.join(d, '.kit', 'no-kit')));
+		const up = path.dirname(dir);
+		if (up === dir) return false;
+		dir = up;
+	}
+	return false;
 }
 
 function normalize(input) {
@@ -184,12 +206,16 @@ function main() {
 	const bad = launcherProblem();
 	if (bad) { logBlock(cwd, bad); deny(denyEvent, bad); return; }
 	if (event === 'SessionStart') {
-		const cause = hookProblem();
+		const { cause, tampered } = hookProblem();
 		if (cause) {
 			logBlock(cwd, cause);
-			const reason = `Blocked: ${cause}. Ask the owner to run kit.mjs install user from the release copy.`;
-			process.stdout.write(JSON.stringify({ continue: false, stopReason: reason, decision: 'block', reason }));
-			return;
+			// A folder that opted out is not locked at start for a missing record; its calls still go through the checked
+			// launcher. A tampered hook is locked everywhere.
+			if (tampered || !optedOut(cwd)) {
+				const reason = `Blocked: ${cause}. Ask the owner to run kit.mjs install user from the release copy.`;
+				process.stdout.write(JSON.stringify({ continue: false, stopReason: reason, decision: 'block', reason }));
+				return;
+			}
 		}
 	}
 	const body = input && typeof input === 'object' ? JSON.stringify(normalize(input)) : raw;
@@ -198,9 +224,14 @@ function main() {
 	env.KIT_START_PROTOCOL = KIT_START_PROTOCOL;
 	// The launcher gets the mode after its own path (session-start, config-change, pre-tool, skill-shell).
 	const argv = [LAUNCHER, ...process.argv.slice(3)];
-	const run = () => spawnSync(process.execPath, argv, { input: body, encoding: 'utf8', env, cwd: path.dirname(process.execPath), windowsHide: true, timeout: 4000 });
+	const run = (node = process.execPath) => spawnSync(node, argv, { input: body, encoding: 'utf8', env, cwd: path.dirname(process.execPath), windowsHide: true, timeout: 4000 });
 	let r = run();
-	if (r.status !== 0 && !(r.error && r.error.code === 'ENOENT')) r = run();
+	if (r.error && r.error.code === 'ENOENT') {
+		// This node went away under us: a checked stand-in, found by the launcher just held to the install record.
+		let other = null;
+		try { other = require(path.resolve(LAUNCHER)).resolveNode({ recorded: null }); } catch { /* none */ }
+		if (other) r = run(other);
+	} else if (r.status !== 0) r = run();
 	const needsAck = NEEDS_ACK.has(event) || (!event && BLOCKING_MODES.has(mode));
 	if (r.status === 0) {
 		if (!needsAck) { countStart(true); process.stdout.write(r.stdout || ''); return; }

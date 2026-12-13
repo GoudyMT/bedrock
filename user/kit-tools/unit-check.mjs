@@ -513,3 +513,235 @@ export function verifyPlantedForTest(root, testFile, testName) {
 	}
 	return faults;
 }
+
+// Intake #27 U0a, the Security Hybrid. A test that passes on the base proves itself one of two ways. General JS code is
+// auto-proved: a flip of a line the test reaches must fail it on an assertion, and the first such kill ends the run (B3-04:
+// 5,488 ms flipping on, 1,119 ms stopping at the first kill). A crash is no kill (ADV-3: a TypeError from a broken value
+// says nothing about what the test asserts). Security and guard code, a non-JS file and a test that reaches no production
+// file keep the "// planted:" tag (ADV-4: a lucky flip would auto-prove a hollow guard test). scripts/test-check.mjs reads
+// this same table, so the two tools never route a test apart.
+const INFRA_FILE = /^tests\/|(?:^|\/)(?:kit-temp|safe-spawn)\.[cm]?js$/;
+const SECURITY_FILE = /^(?:user\/kit-hooks\/|\.githooks\/|project\/\.githooks\/|\.github\/|project\/\.claude\/[^/]+\.cjs$)|(?:^|\/)(?:[^/]*guard[^/]*|hold-mode|owner-[^/]*|why-rule|edit-fence|test-scope|agent-model|[^/]*-launch|kit-start|kit-approve|grant|approve|contracts|event-log|merge-gate|worker|ci-measure|agy-adapter|horizon-trigger)\.[cm]?[jt]s$/;
+const JS_FILE = /\.[cm]?js$/;
+// The flips, one per line and the first that applies: the same ops in the same order as scripts/mutation-check.mjs flip(),
+// copied since this file is installed without the kit's scripts folder.
+const FLIP_OPS = [
+	[/===/, '!==', '=== to !=='], [/!==/, '===', '!== to ==='], [/ && /, ' || ', '&& to ||'], [/ \|\| /, ' && ', '|| to &&'],
+	[/\btrue\b/, 'false', 'true to false'], [/\bfalse\b/, 'true', 'false to true'], [/ >= /, ' < ', '>= to <'],
+	[/ <= /, ' > ', '<= to >'], [/ > (?!=)/, ' <= ', '> to <='], [/ < (?!=)/, ' >= ', '< to >='],
+	[/\breturn (?!;)/, 'return void ', 'return x to return void x'],
+];
+// Blank comments, string literals, regex literals and static template text to spaces (keeping \n and ${...} expressions in
+// place) so flipLine never mutates string literals or wastes the auto-proof cap on non-code tokens.
+const REGEX_KW = new Set(['return', 'throw', 'case', 'typeof', 'void', 'delete', 'in', 'instanceof', 'new', 'yield', 'await', 'of', 'else', 'do']);
+function maskNonCode(src) {
+	const out = [];
+	const tplStack = [];
+	let depth = 0;
+	let inTpl = false;
+	let canRegex = true;
+	let i = 0;
+	const pushMask = (ch) => out.push(ch === '\n' ? '\n' : ' ');
+	while (i < src.length) {
+		const ch = src[i];
+		if (inTpl) {
+			if (ch === '\\' && i + 1 < src.length) { pushMask(ch); pushMask(src[i + 1]); i += 2; continue; }
+			if (ch === '`') { out.push(' '); inTpl = false; canRegex = false; i++; continue; }
+			if (ch === '$' && src[i + 1] === '{') { out.push(' ', ' '); tplStack.push(depth); inTpl = false; canRegex = true; i += 2; continue; }
+			pushMask(ch);
+			i++;
+			continue;
+		}
+		if (ch === '/' && src[i + 1] === '/') {
+			while (i < src.length && src[i] !== '\n') { out.push(' '); i++; }
+			continue;
+		}
+		if (ch === '/' && src[i + 1] === '*') {
+			out.push(' ', ' ');
+			i += 2;
+			while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) { pushMask(src[i]); i++; }
+			if (i < src.length) { out.push(' ', ' '); i += 2; }
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			const q = ch;
+			out.push(' ');
+			i++;
+			while (i < src.length && src[i] !== q && src[i] !== '\n') {
+				if (src[i] === '\\' && i + 1 < src.length) { pushMask(src[i]); pushMask(src[i + 1]); i += 2; continue; }
+				out.push(' ');
+				i++;
+			}
+			if (i < src.length && src[i] === q) { out.push(' '); i++; }
+			canRegex = false;
+			continue;
+		}
+		if (ch === '`') { out.push(' '); inTpl = true; i++; continue; }
+		if (ch === '/' && canRegex) {
+			out.push(' ');
+			i++;
+			let inClass = false;
+			while (i < src.length && src[i] !== '\n') {
+				if (src[i] === '\\' && i + 1 < src.length) { pushMask(src[i]); pushMask(src[i + 1]); i += 2; continue; }
+				if (src[i] === '[') inClass = true;
+				else if (src[i] === ']') inClass = false;
+				else if (src[i] === '/' && !inClass) { out.push(' '); i++; break; }
+				out.push(' ');
+				i++;
+			}
+			while (i < src.length && /[A-Za-z]/.test(src[i])) { out.push(' '); i++; }
+			canRegex = false;
+			continue;
+		}
+		if (/\s/.test(ch)) { out.push(ch); i++; continue; }
+		if (/[A-Za-z_$]/.test(ch)) {
+			let j = i + 1;
+			while (j < src.length && /[\w$]/.test(src[j])) j++;
+			const word = src.slice(i, j);
+			for (let k = i; k < j; k++) out.push(src[k]);
+			canRegex = REGEX_KW.has(word);
+			i = j;
+			continue;
+		}
+		if (/[0-9]/.test(ch)) {
+			while (i < src.length && /[\w.]/.test(src[i])) { out.push(src[i]); i++; }
+			canRegex = false;
+			continue;
+		}
+		if (ch === '{') { depth++; out.push(ch); canRegex = true; i++; continue; }
+		if (ch === '}') {
+			if (tplStack.length && depth === tplStack[tplStack.length - 1]) {
+				tplStack.pop();
+				out.push(' ');
+				inTpl = true;
+				i++;
+				continue;
+			}
+			if (depth > 0) depth--;
+			out.push(ch);
+			canRegex = false;
+			i++;
+			continue;
+		}
+		out.push(ch);
+		canRegex = !/[)\]]/.test(ch);
+		i++;
+	}
+	return out.join('');
+}
+
+function flipLine(line, maskedLine = maskNonCode(line)) {
+	const t = maskedLine.trim();
+	if (!t || t.startsWith('import ')) return null;
+	for (const [re, to, op] of FLIP_OPS) {
+		const m = re.exec(maskedLine);
+		if (m) return { op, text: line.slice(0, m.index) + to + line.slice(m.index + m[0].length) };
+	}
+	return null;
+}
+
+/**
+ * How a test that passes on the base proves itself: 'auto' when every production file it reaches is general JS, else
+ * 'planted'. Test files and the temp and spawn helpers every test reaches are left out first; nothing left (a 0-coverage
+ * pin), a non-JS file, or a security or guard path routes to a "// planted:" tag.
+ *
+ * Args:
+ *     testFile: the test file, relative to the repo
+ *     reached: the repo paths the coverage map says the test runs
+ *
+ * Returns:
+ *     'auto' or 'planted'
+ */
+export function proofRoute(testFile, reached) {
+	const normTest = String(testFile).replace(/\\/g, '/');
+	const prod = [...new Set(reached.map((f) => String(f).replace(/\\/g, '/')))].filter((f) => !INFRA_FILE.test(f));
+	if (!JS_FILE.test(normTest) || prod.length === 0) return 'planted';
+	return prod.every((f) => JS_FILE.test(f) && !SECURITY_FILE.test(f)) ? 'auto' : 'planted';
+}
+
+/**
+ * The Security Hybrid proof of one test under root: on the auto route each flippable line of the reached files (or only the
+ * lines `only` names per file) is flipped in turn and the test run, until one flip fails it on an assertion. Every flip is
+ * restored. The planted route runs no flip and names the tag the test needs.
+ *
+ * Args:
+ *     root: the tree the test and its source live in
+ *     testFile: the test file, relative to root
+ *     testName: the test's name
+ *     reached: the files the test reaches, relative to root
+ *     only: optional { <file>: Set of line numbers } to flip, else every line
+ *
+ * Returns:
+ *     { route, faults, flipsRun, kill }: faults empty when proved; kill names the flip that proved it
+ */
+const MAX_AUTO_FLIPS = 8;
+export function autoProveForTest(root, testFile, testName, reached, only = null, maxFlips = MAX_AUTO_FLIPS) {
+	const normTest = String(testFile).replace(/\\/g, '/');
+	const normReached = [...new Set(reached.map((f) => String(f).replace(/\\/g, '/')))];
+	const route = proofRoute(normTest, normReached);
+	const tag = ['//', 'planted:'].join(' ');
+	if (route === 'planted') return { route, flipsRun: 0, kill: null, faults: [`${normTest}: ${testName}: reaches a security or guard path, a non-JS file or no production file, so it needs a ${tag} tag`] };
+	let normOnly = null;
+	if (only) {
+		normOnly = {};
+		for (const [k, set] of Object.entries(only)) {
+			const nk = String(k).replace(/\\/g, '/');
+			if (!normOnly[nk]) normOnly[nk] = new Set();
+			for (const v of set || []) normOnly[nk].add(v);
+		}
+	}
+	let flipsRun = 0;
+	const pattern = `^${testName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
+	const testPath = path.join(root, ...normTest.split('/'));
+	const claudeDir = kitTemp.makeTemp('claude-home-');
+	const userHome = kitTemp.makeTemp('user-home-');
+	try { fs.copyFileSync(path.join(os.homedir(), '.gitconfig'), path.join(userHome, '.gitconfig')); } catch { /* none */ }
+	const env = { ...childEnv(), KIT_CLAUDE_HOME: claudeDir, CLAUDE_CONFIG_DIR: claudeDir, HOME: userHome, USERPROFILE: userHome };
+	try {
+		const baseRun = spawnSync(process.execPath, ['--test', '--test-reporter=tap', `--test-name-pattern=${pattern}`, testPath], { cwd: root, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env });
+		let baseStates = parseTap(baseRun.stdout);
+		let baseState = baseStates.get(testName);
+		if (baseState === undefined && baseStates.size === 0) {
+			const baseRun2 = spawnSync(process.execPath, ['--test', '--test-reporter=tap', testPath], { cwd: root, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env });
+			baseStates = parseTap(baseRun2.stdout);
+			baseState = baseStates.get(testName);
+		}
+		if (baseState !== 'pass') {
+			return { route, flipsRun: 0, kill: null, faults: [`${normTest}: ${testName}: does not pass on the unflipped code (${baseState || 'did not run'}), so no flip can prove it`] };
+		}
+		for (const file of normReached.filter((f) => !INFRA_FILE.test(f))) {
+			if (flipsRun >= maxFlips) break;
+			const src = path.join(root, ...file.split('/'));
+			const was = fs.readFileSync(src, 'utf8');
+			const lines = was.split('\n');
+			const maskedLines = maskNonCode(was).split('\n');
+			for (let n = 1; n <= lines.length; n++) {
+				if (flipsRun >= maxFlips) break;
+				if (normOnly && !(normOnly[file] && normOnly[file].has(n))) continue;
+				const f = flipLine(lines[n - 1], maskedLines[n - 1]);
+				if (!f) continue;
+				flipsRun++;
+				let killed = false;
+				try {
+					fs.writeFileSync(src, [...lines.slice(0, n - 1), f.text, ...lines.slice(n)].join('\n'));
+					const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', `--test-name-pattern=${pattern}`, testPath], { cwd: root, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env });
+					const states = parseTap(r.stdout);
+					const state = states.get(testName);
+					if (state === 'assertion' || (state === 'fail' && [...states.values()].includes('assertion'))) killed = true;
+					else if (state === undefined && states.size === 0) {
+						const r2 = spawnSync(process.execPath, ['--test', '--test-reporter=tap', testPath], { cwd: root, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env });
+						const s2 = parseTap(r2.stdout);
+						killed = s2.get(testName) === 'assertion';
+					}
+				} finally {
+					fs.writeFileSync(src, was);
+				}
+				if (killed) return { route, flipsRun, kill: `${f.op} at ${file}:${n}`, faults: [] };
+			}
+		}
+	} finally {
+		kitTemp.removeTemp(claudeDir);
+		kitTemp.removeTemp(userHome);
+	}
+	return { route, flipsRun, kill: null, faults: [`${normTest}: ${testName}: no flip of the code it reaches fails it on an assertion (${flipsRun} tried; a crash is no kill), so it needs a ${tag} tag`] };
+}

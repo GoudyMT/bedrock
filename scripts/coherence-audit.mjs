@@ -17,6 +17,7 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../project/.claude/cli.mjs';
 import { MODEL_CATALOG, meetsFloor } from '../user/kit-tools/model-table.mjs';
+import { renderVisuals, visualsManifest } from './build-readme-visuals.mjs';
 import { currentVersion } from './recall.mjs';
 import { grade } from './recall-behave.mjs';
 import { lexJs } from './round-zero.mjs';
@@ -251,6 +252,19 @@ const constList = (text, name) => {
 	const body = new RegExp(`^const ${name} = \\[([^\\]]*)\\];`, 'm').exec(text ?? '')?.[1];
 	return body === undefined ? null : body.split(',').map((s) => s.trim()).filter(Boolean).map((s) => /^'([^']+)'$/.exec(s)?.[1] ?? s);
 };
+// A frozen one-line map of quoted keys to quoted values, read as text; null when any entry is not that plain shape.
+const constMap = (text, name) => {
+	const body = new RegExp(`^export const ${name} = Object\\.freeze\\(\\{([^{}]*)\\}\\);`, 'm').exec(text ?? '')?.[1];
+	if (body === undefined) return null;
+	// No prototype: a key such as __proto__ in the audited text is a plain key, never a write to Object.prototype.
+	const out = Object.create(null);
+	for (const part of body.split(',').map((s) => s.trim()).filter(Boolean)) {
+		const m = /^'([^']+)'\s*:\s*'([^']+)'$/.exec(part);
+		if (!m) return null;
+		out[m[1]] = m[2];
+	}
+	return Object.keys(out).length ? out : null;
+};
 
 // Check 6: the ruler is on its versions, a session that does nothing passes nothing, the gate models meet their floor,
 // the cue arm can be switched off, and a drifted build never counts as a clean one.
@@ -270,6 +284,7 @@ function evalAndFloor(t, fault) {
 
 	const recall = 'scripts/recall.mjs';
 	const models = constList(t.read(recall), 'GATE_MODELS');
+	const efforts = constMap(t.read(recall), 'GATE_MODEL_EFFORTS');
 	const steps = t.json('kit.config.json').steps || {};
 	for (const name of ['recall-gate', 'behaviour-gate']) {
 		const step = steps[name];
@@ -277,7 +292,13 @@ function evalAndFloor(t, fault) {
 		if (!models?.length) { fault(recall, 'GATE_MODELS is not a plain list of model ids'); continue; }
 		for (const m of models) {
 			if (!Object.hasOwn(MODEL_CATALOG, m)) fault(recall, `GATE_MODELS lists ${m}, which the model catalog does not hold`);
-			else if (!meetsFloor(m, step.floor)) fault(recall, `GATE_MODELS lists ${m}, under the floor of ${name}`);
+			else if (!meetsFloor(m, step.floor, efforts?.[m])) fault(recall, `GATE_MODELS lists ${m}, under the floor of ${name}`);
+		}
+		// SPOF-22: a cross-vendor seat earns its rank only at the effort it runs at (grok-4.7 is senior at xhigh alone).
+		if (!efforts) { fault(recall, 'GATE_MODEL_EFFORTS is not a plain map of model ids to efforts'); continue; }
+		for (const [m, effort] of Object.entries(efforts)) {
+			if (!Object.hasOwn(MODEL_CATALOG, m)) fault(recall, `GATE_MODEL_EFFORTS lists ${m}, which the model catalog does not hold`);
+			else if (!meetsFloor(m, step.floor, effort)) fault(recall, `GATE_MODEL_EFFORTS runs ${m} at ${effort}, under the floor of ${name}`);
 		}
 	}
 
@@ -329,6 +350,24 @@ const OWNER_SLOT = /\{\{OWNER_(?:NAME|PROFILE)\}\}/;
 const stem = (file) => path.posix.basename(file).replace(/\.md$/, '');
 const namedIn = (text, name) => new RegExp(`(?<![\\w-])${esc(name)}(?![\\w-])`).test(text);
 
+// EVT-0332: the README's visuals are what build-readme-visuals.mjs writes today. This kit's own generator renders them
+// in memory (the audited tree's copy is never run), and each SVG on disk and each manifest hash must match that render.
+const VISUALS_MANIFEST = 'docs/visuals/readme-visuals-manifest.json';
+function readmeVisualsFresh(t, fault) {
+	const svgs = renderVisuals();
+	const want = JSON.parse(visualsManifest(svgs)).files;
+	let have = null;
+	try { have = t.json(VISUALS_MANIFEST).files; } catch { /* reported below */ }
+	if (!have || typeof have !== 'object') return fault(VISUALS_MANIFEST, 'is missing or holds no files map: run node scripts/build-readme-visuals.mjs');
+	for (const rel of Object.keys(have)) if (!Object.hasOwn(want, rel)) fault(VISUALS_MANIFEST, `lists ${rel}, which the generator does not write`);
+	for (const [rel, sha] of Object.entries(want)) {
+		if (have[rel] !== sha) fault(VISUALS_MANIFEST, `the hash for ${rel} is not what the generator writes`);
+		const disk = t.read(rel);
+		if (disk === null) fault(rel, 'is missing: run node scripts/build-readme-visuals.mjs');
+		else if (crypto.createHash('sha256').update(disk, 'utf8').digest('hex') !== sha) fault(rel, 'drifted from what build-readme-visuals.mjs writes');
+	}
+}
+
 // Check 8: every script, path and flag a guide names is there. The README is read whole: it opens with the Bedrock
 // title, names every role and skill and every repo path it points at, and carries no retired file, no old brand and no
 // owner-name slot. The three briefs and every SKILL.md carry no slot, and the old standards file is named only on a line
@@ -359,12 +398,34 @@ function docCodeDrift(t, fault) {
 	if (readme === null) fault('README.md', 'is missing');
 	else {
 		if (!/^# Bedrock\n/.test(readme)) fault('README.md', 'does not open with the Bedrock title');
+		const ver = (t.read('VERSION') ?? '').trim();
+		if (ver && !readme.includes(`**v${ver}**`)) fault('README.md', `does not carry the **v${ver}** badge matching VERSION`);
+		const openReadme = readme.replace(/<details\b[\s\S]*?<\/details>/gi, '');
+		const openAnchors = new Set();
+		for (const m of openReadme.matchAll(/<a\b[^>]*\bid=["']([^"']+)["']/gi)) openAnchors.add(m[1]);
+		for (const m of openReadme.matchAll(/^#{1,6}[ \t]+(.+?)[ \t]*$/gm)) {
+			const slug = m[1].toLowerCase().replace(/[^\w -]/g, '').trim().replace(/\s+/g, '-');
+			if (slug) openAnchors.add(slug);
+		}
+		for (const m of openReadme.matchAll(/\]\(#([^)\s]+)\)/g)) {
+			if (!openAnchors.has(m[1])) fault('README.md', `links to #${m[1]} above a fold, which has no open heading or anchor`);
+		}
 		for (const name of RETIRED_NAMES) if (readme.includes(name)) fault('README.md', `names ${name}, which the kit retired`);
 		for (const re of BRAND_BANNED) { const m = re.exec(readme); if (m) fault('README.md', `says "${m[0]}", a name the kit no longer uses`); }
 		for (const m of readme.matchAll(README_PATH)) if (!t.exists(m[1])) fault('README.md', `names ${m[1]}, which is not there`);
 		for (const file of t.under(/^user\/agents\/[^/]+\.md$/)) if (!namedIn(readme, stem(file))) fault('README.md', `does not name the role ${stem(file)}`);
 		for (const skill of new Set(t.under(/^user\/skills\/[^/]+\/./).map((f) => f.split('/')[2]))) if (!namedIn(readme, skill)) fault('README.md', `does not name the skill ${skill}`);
+		for (const pic of readme.matchAll(/<picture>[\s\S]*?<\/picture>/g)) {
+			for (const m of pic[0].matchAll(/\b(?:srcset|src)="([^"]+)"/g)) {
+				// A path that climbs out (..) or starts at a root is never checked against the tree: it is refused.
+				if (/(^|[\\/])\.\.([\\/]|$)/.test(m[1]) || /^([\\/]|[A-Za-z]:)/.test(m[1])) fault('README.md', `shows ${m[1]} in a <picture>, a path that leaves the repo`);
+				else if (!t.exists(m[1])) fault('README.md', `shows ${m[1]} in a <picture>, which is not there`);
+			}
+		}
+		// The README's pictures are committed SVGs; a Mermaid block renders differently per viewer and is refused.
+		if (/^ {0,3}(`{3,}|~{3,})[ \t]*mermaid\b/im.test(readme)) fault('README.md', 'holds a Mermaid block; the README shows committed pictures only');
 	}
+	readmeVisualsFresh(t, fault);
 	const oldStandards = ['README.md', ...t.under(/^user\/skills\/agent-team-build\/templates\/(?:builder|checker|tester)-brief\.md$/)];
 	for (const file of oldStandards) {
 		for (const line of (t.read(file) ?? '').split('\n')) {

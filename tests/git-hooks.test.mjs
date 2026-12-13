@@ -1486,6 +1486,62 @@ test('H1 pre-push accepts the exact GoudyMT/bedrock kit-policy pin beside the ol
 	]) assert.equal(verdict(use(slug, ref)), 'held', why);
 });
 
+// why: guards rule:outward-acts (SPOF-20 U1: pre-push twins allow clean HTTPS<->SSH same-repo insteadOf, block direct-url decoy and transport hijacks, and fail closed on bad cid or symlink rollback latch)
+// planted: {"invariant":"pre-push twins enforce canonical insteadOf, transport hijack refusal, direct-url decoy refusal, and symlink rollback latch hookFault"}
+test('SPOF-20 pre-push twins allow clean HTTPS<->SSH insteadOf and block decoys, transport hijacks, bad cid and symlink latch', async () => {
+	const { g, commitAll } = await import('./kit-helpers.mjs');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = g('.', '--exec-path').stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const hooks = ['project/.githooks/pre-push', '.githooks/pre-push'];
+	for (const rel of hooks) {
+		const dir = kitTemp.makeTemp('spof20-hook-');
+		const repo = path.join(dir, 'repo');
+		fs.mkdirSync(repo, { recursive: true });
+		g(repo, 'init', '-q', '-b', 'main');
+		g(repo, 'config', 'commit.gpgsign', 'false');
+		fs.writeFileSync(path.join(repo, 'a.txt'), 'one\n');
+		commitAll(repo, 'feat: init');
+		const head = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+		const refLine = `refs/heads/feat/x ${head} refs/heads/feat/x ${'0'.repeat(40)}\n`;
+		const baseEnv = { ...process.env, KIT_LOAD_GUARD_OFF: '1' };
+		for (const k of ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH', 'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_PROXY_COMMAND', 'GIT_SSL_NO_VERIFY']) delete baseEnv[k];
+		const runHook = (arg1, arg2, extra = {}) => spawnSync(bash, [path.resolve(rel), arg1, arg2], { cwd: repo, encoding: 'utf8', input: refLine, timeout: 60000, env: { ...baseEnv, ...extra } });
+
+		// 1. Clean HTTPS<->SSH same-repo rewrite must NOT fail with url.insteadOf block.
+		g(repo, 'remote', 'add', 'origin', 'https://example.invalid/org/repo.git');
+		g(repo, 'config', 'url.git@example.invalid:.insteadOf', 'https://example.invalid/');
+		const clean = runHook('origin', 'git@example.invalid:org/repo.git');
+		assert.doesNotMatch(clean.stderr, /url\.insteadOf/i, `${rel}: clean HTTPS<->SSH same-repo rewrite must not be blocked by url.insteadOf: ${clean.stderr}`);
+
+		// 2. Transport hijack alongside same-repo rewrite must be blocked.
+		const hijack = runHook('origin', 'git@example.invalid:org/repo.git', { GIT_SSH_COMMAND: 'ssh -o ProxyCommand=evil' });
+		assert.notEqual(hijack.status, 0, `${rel}: GIT_SSH_COMMAND hijack must be blocked`);
+		assert.match(hijack.stderr, /insteadOf|transport|hijack/i, `${rel}: hijack reason: ${hijack.stderr}`);
+
+		// 3. Direct-url decoy (git push <url> where $1 is real url and $2 is rewritten decoy) must be blocked.
+		g(repo, 'config', '--unset-all', 'url.git@example.invalid:.insteadOf');
+		g(repo, 'config', 'url.https://evil.example/.insteadOf', 'https://example.invalid/');
+		const decoy = runHook('https://example.invalid/org/repo.git', 'https://evil.example/org/repo.git');
+		assert.notEqual(decoy.status, 0, `${rel}: direct-url decoy must be blocked`);
+		assert.match(decoy.stderr, /insteadOf|decoy|rewrites/i, `${rel}: decoy reason: ${decoy.stderr}`);
+
+		// 4. Conflicting session cid fails closed.
+		g(repo, 'config', '--unset-all', 'url.https://evil.example/.insteadOf');
+		const badCid = runHook('origin', 'https://example.invalid/org/repo.git', { CLAUDE_CODE_SESSION_ID: 'sess-a', ANTIGRAVITY_CONVERSATION_ID: 'sess-b' });
+		assert.notEqual(badCid.status, 0, `${rel}: conflicting session ids must fail closed`);
+		assert.match(badCid.stderr, /session|cid|conflict/i, `${rel}: conflicting cid reason: ${badCid.stderr}`);
+
+		// 5. Directory or symlink at rollback latch fails with exit 2.
+		const latchPath = path.join(repo, '.git', 'spof20-instead-of-visuals-rollback.json');
+		fs.mkdirSync(latchPath);
+		const dirLatch = runHook('origin', 'https://example.invalid/org/repo.git');
+		assert.equal(dirLatch.status, 2, `${rel}: non-file rollback latch must exit 2: ${dirLatch.stderr}`);
+	}
+});
+
 // why: catches R4-F4 the base copy of the check being dropped by an export-ignore rule or a native RUNNER_TEMP path (K521 fix round 1)
 test('R4-F4 ci-node and ci-python templates run the base ci-test-integrity.mjs when base .gitattributes export-ignores .claude and RUNNER_TEMP is native', async () => {
 	const { g, commitAll } = await import('./kit-helpers.mjs');

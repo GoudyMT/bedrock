@@ -31,6 +31,11 @@ function gpuBusy() {
 	return String(r.stdout || '').split(/\r?\n/).map((s) => s.replace(/%/g, '').trim()).filter((s) => /^\d+(?:\.\d+)?$/.test(s)).map(Number);
 }
 
+/** The ps arguments that list program names, busiest first: macOS ps has no GNU --sort or --no-headers. */
+function psArgs(platform = process.platform) {
+	return platform === 'darwin' ? ['-Ao', 'comm', '-r'] : ['-eo', 'comm', '--sort=-pcpu', '--no-headers'];
+}
+
 /** The processes with the most CPU time, by name - a hint for the owner, not an exact live reading. */
 function topProcesses(n = 3) {
 	const r = process.platform === 'win32'
@@ -38,8 +43,9 @@ function topProcesses(n = 3) {
 			`Get-Process | Sort-Object CPU -Descending | Select-Object -First ${n} -ExpandProperty ProcessName`], { cwd: path.dirname(process.execPath), shell: false, windowsHide: true, encoding: 'utf8', timeout: 10000 })
 		// ps runs off Windows only, where no folder is searched first; it starts from node's own folder all the same, so
 		// the spawn check (scripts/spawn-check.mjs) can see it is safe rather than take it on trust (build 23).
-		: require('./safe-spawn.cjs').tool('ps', ['-eo', 'comm', '--sort=-pcpu', '--no-headers'], { encoding: 'utf8', timeout: 10000 });
-	return (r.stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean).slice(0, n);
+		: require('./safe-spawn.cjs').tool('ps', psArgs(), { encoding: 'utf8', timeout: 10000 });
+	// macOS ps keeps its COMM header line.
+	return (r.stdout || '').split(/\r?\n/).map((s) => s.trim()).filter((s) => s && s !== 'COMM').slice(0, n);
 }
 
 /**
@@ -79,5 +85,5 @@ async function main() {
 	}
 }
 
-module.exports = { checkLoad, busyPercent, gpuBusy, topProcesses, DEFAULT_MAX, DEFAULT_GPU_MAX, SAMPLE_MS };
+module.exports = { psArgs, checkLoad,busyPercent, gpuBusy, topProcesses, DEFAULT_MAX, DEFAULT_GPU_MAX, SAMPLE_MS };
 if (require.main === module) main();

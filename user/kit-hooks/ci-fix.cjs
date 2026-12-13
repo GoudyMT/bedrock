@@ -218,6 +218,7 @@ function ciFor(ctx, repo, head) {
 		resetOnGreen(repo, green);
 		return green;
 	}
+	effortRow(repo, head, red.databaseId);
 	return fillRed(ctx, repo, name, head, red.databaseId);
 }
 
@@ -309,6 +310,38 @@ const LEDGER_KINDS = ['fixRound', 'ciFix', 'debugTries', 'bakeoff', 'reset'];
 const LEDGER_KEYS = ['at', 'runId', 'logicalId', 'kind', 'attempt', 'limit', 'source'];
 const LEDGER_MAX_BYTES = 512;
 const CI_FIX_CAP = 2;
+// Intake #1 Row 4: a ledger row may carry a retry digest { attempt, diffSha, hyp, fail, loc, ref } of at most 200 bytes
+// (written by loop.mjs and ci-fix.mjs). The rules are contracts.mjs validateRetryDigest's, held here so the hook loads no ESM.
+const DIGEST_KEYS = ['attempt', 'diffSha', 'hyp', 'fail', 'loc', 'ref'];
+const DIGEST_MAX_BYTES = 200;
+function digestFault(d) {
+	if (!d || typeof d !== 'object' || Array.isArray(d)) return 'the digest is not an object';
+	if (Object.keys(d).some((k) => !DIGEST_KEYS.includes(k))) return 'the digest holds a field it does not carry';
+	if (!Number.isInteger(d.attempt) || d.attempt < 1) return 'the digest has no whole attempt from 1';
+	if (typeof d.diffSha !== 'string' || !/^[0-9a-f]{7,64}$/.test(d.diffSha)) return 'the digest diffSha is not 7 to 64 hex';
+	for (const k of ['hyp', 'fail', 'loc', 'ref']) if (typeof d[k] !== 'string' || d[k].trim() === '' || !/^[\x20-\x7e]*$/.test(d[k])) return `the digest ${k} is empty or not printable ASCII`;
+	if (!/:\d+$/.test(d.loc)) return 'the digest loc names no file:line';
+	if (Buffer.byteLength(JSON.stringify(d)) > DIGEST_MAX_BYTES) return `the digest is over ${DIGEST_MAX_BYTES} bytes`;
+	return null;
+}
+// Effort Default = Medium: a red CI run the hook reads from gh is one measured medium builder failure, a row in
+// <git common>/kit-effort-escalations.jsonl that agent-model.cjs counts toward the medium -> high unlock. One row per run;
+// a link or a folder at the log path is never written through, and the fault is logged.
+const EFFORT_LOG = 'kit-effort-escalations.jsonl';
+const EFFORT_ROW_MAX = 512;
+function effortRow(repo, head, runId) {
+	const file = path.join(repo.common, EFFORT_LOG);
+	try {
+		const st = fs.lstatSync(file, { throwIfNoEntry: false });
+		if (st && (st.isSymbolicLink() || !st.isFile())) { logRow(repo.common, `${EFFORT_LOG} is a link or not a plain file; no failure row was written for run ${runId}`); return; }
+		const id = String(runId);
+		if (st && fs.readFileSync(file, 'latin1').split('\n').some((l) => { try { return JSON.parse(l).runId === id; } catch { return false; } })) return;
+		const line = JSON.stringify({ at: new Date().toISOString(), headSha: head, role: 'builder', effort: 'medium', failureClass: 'ci-red', runId: id });
+		if (/^[0-9a-f]{40}$/.test(head) && Buffer.byteLength(line) <= EFFORT_ROW_MAX && /^[\x20-\x7e]+$/.test(line)) fs.appendFileSync(file, `${line}\n`);
+	} catch (e) {
+		logRow(repo.common, `${EFFORT_LOG}: the failure row was not written (${e.code || e.message})`);
+	}
+}
 // The CI-fix cap: limits.ciFix of the main checkout's .claude/bounds.json (beside the shared ledger) when that is a plain file
 // holding a whole number from 1, else 2 (twin of ciCapOf in ci-fix.mjs). The rows keep their fixed limit of 2.
 function ciCapOf(common) {
@@ -341,14 +374,16 @@ function readLedger(common) {
 		try { r = JSON.parse(lines[i]); } catch { return bad('is not JSON'); }
 		if (!r || typeof r !== 'object' || Array.isArray(r)) return bad('is not an object');
 		if (Buffer.byteLength(lines[i]) > LEDGER_MAX_BYTES) return bad(`is over ${LEDGER_MAX_BYTES} bytes`);
-		const keys = Object.keys(r);
+		const keys = Object.keys(r).filter((k) => k !== 'digest');
 		if (keys.length !== LEDGER_KEYS.length || !LEDGER_KEYS.every((k) => keys.includes(k))) return bad(`does not hold exactly ${LEDGER_KEYS.join(', ')}`);
+		if ('digest' in r && digestFault(r.digest)) return bad(`has an invalid digest (${digestFault(r.digest)})`);
 		if (!LEDGER_KINDS.includes(r.kind)) return bad('has an unknown kind');
 		if (r.limit !== (r.kind === 'bakeoff' ? 1 : 2)) return bad('has a limit its kind does not carry');
 		if (!Number.isInteger(r.attempt) || r.attempt < 1) return bad('has no whole attempt from 1');
 		for (const k of ['at', 'runId', 'logicalId', 'source']) if (typeof r[k] !== 'string' || r[k].trim() === '') return bad(`has an empty ${k}`);
 		if (r.kind === 'reset' && r.logicalId === 'ciFix') rounds = new Set();
-		else if (r.kind === 'ciFix' && r.source === 'ci-fix') rounds.add(r.runId);
+		// R8-F6: one CI run is one round, whether ci-fix.mjs or loop.mjs recorded it (twin of ciRounds in ci-fix.mjs).
+		else if (r.kind === 'ciFix') rounds.add(String(r.runId));
 	}
 	return { rounds };
 }

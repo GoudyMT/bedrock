@@ -35,6 +35,9 @@ role with its own question finds what the others cannot; one without is a clone.
   - *Concurrency:* two writers to one value; locks taken in different orders; a lock held across an `await`
     (Rust/Tokio: can deadlock); a stale write after an async gap.
   - *Serialization boundary:* both sides match - field names and casing, optional on both, enum tags.
+  - *Rewrite or port:* a rewrite, a port or a `*-core` split (the rewrite-or-port trigger) shows RED differential shadow
+    parity: a recorded corpus run through old and new code by `scripts/diff-shadow.mjs`, every group closed.
+    No shadow run, or an open mismatch group, is a finding: passing unit tests hid 177 of 240 drifted inputs.
 - **Skip when:** nothing that runs changes (markup, copy, styles, docs).
 - **Finding:** "`store.ts:88` - `catch {}` drops a quota error; the save reports success; the entry is lost."
 

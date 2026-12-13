@@ -132,18 +132,36 @@ const shownBody = shownLines(written.split('\n'));
 const proseLines = shownBody.out.map((l) => entities(l));
 // The text with comments cut on the raw line, then decoded: a decoded &lt;!-- is a word, never a comment opener.
 const pageLines = shownBody.page.map((l) => entities(l));
+// PR Body v4 (dual audience): detected on shown lines with comments, code fences, definitions and inline code spans
+// stripped, as in pr-body-audit.mjs. When dual, delegate immediately and stop so this audit never clobbers exitCode.
+const DUAL_MARK = /\*\*\s*(end human review|start agent review)\s*\*\*|<summary>\s*catch-up record\b/i;
+const DUAL = pageLines.some((l) => DUAL_MARK.test(l.replace(/(`+)[^`]*?\1/g, ' ')));
+if (DUAL) {
+	await import('./pr-body-audit.mjs');
+	process.exit(process.exitCode ?? 0);
+}
+const BOUNDARY_START = '**Start Agent Review**';
 row('no unclosed code fence', !shownBody.unclosed, shownBody.unclosed ? `the fence opened at line ${shownBody.unclosed} never closes` : 'none');
 const attribution = attributionFaults(written);
 row('no attribution block', attribution.length === 0, attribution.join(', ') || 'none');
 
 const subject = title.replace(/^[a-z]+(\([a-z0-9-]+\))?: /, '');
 row('title is type: subject, at most 72 with the squash suffix (smaller PR)', /^(feat|fix|refactor|test|docs|chore|security|perf)(\([a-z0-9-]+\))?: [a-z0-9`]/.test(title) && squash <= 72, `${title} (${squash} with the suffix)`);
-row('H1 is <Area>: <line>, no type prefix', /^## [A-Z][A-Za-z ]+: [a-z]/.test(lines[0]) && !/^## (feat|fix|chore|security|docs)/.test(lines[0]), lines[0]);
-row('H1 line carries the title subject', lines[0].endsWith(subject), `subject: ${subject}`);
-// A heading whose area repeats the subject's first word reads twice ("Grants: grant ..."): the area names the part, the subject what changed.
-const stem = (w) => String(w || '').toLowerCase().replace(/[^a-z0-9]/g, '').replace(/(es|s)$/, '');
-const area = (/^## ([^:]+):/.exec(lines[0]) || [])[1] || '';
-row('H1 area does not repeat the subject', !area || stem(area.split(/\s+/).pop()) !== stem(subject.split(/\s+/)[0]), `${area} / ${subject.split(/\s+/)[0] || ''}`);
+if (DUAL) {
+	row('H1 is <Title> (v<version>)', /^## [A-Za-z][A-Za-z0-9&' -]{2,31} \(v\d+\.\d+\.\d+\)$/.test(lines[0]), lines[0]);
+	const kept = lines.map((l) => l.trim()).filter(Boolean);
+	const end = kept.indexOf('**End Human Review**');
+	const marks = kept.filter((l) => /^\*\*\s*(end human review|start agent review)\s*\*\*$/i.test(l)).length;
+	row('boundary is exactly End Human Review / --- / Start Agent Review', end > 0 && marks === 2 && kept[end + 1] === '---' && kept[end + 2] === BOUNDARY_START,
+		end < 0 ? 'no **End Human Review** line' : kept.slice(end, end + 3).join(' / '));
+} else {
+	row('H1 is <Area>: <line>, no type prefix', /^## [A-Z][A-Za-z ]+: [a-z]/.test(lines[0]) && !/^## (feat|fix|chore|security|docs)/.test(lines[0]), lines[0]);
+	row('H1 line carries the title subject', lines[0].endsWith(subject), `subject: ${subject}`);
+	// A heading whose area repeats the subject's first word reads twice ("Grants: grant ..."): the area names the part, the subject what changed.
+	const stem = (w) => String(w || '').toLowerCase().replace(/[^a-z0-9]/g, '').replace(/(es|s)$/, '');
+	const area = (/^## ([^:]+):/.exec(lines[0]) || [])[1] || '';
+	row('H1 area does not repeat the subject', !area || stem(area.split(/\s+/).pop()) !== stem(subject.split(/\s+/)[0]), `${area} / ${subject.split(/\s+/)[0] || ''}`);
+}
 
 const long = lines.map((l, i) => [i + 1, l.length]).filter(([, n]) => n > 110);
 row('every line <= 110', long.length === 0, `max ${Math.max(...lines.map((l) => l.length))}; over: ${JSON.stringify(long)}`);
@@ -151,41 +169,45 @@ row('every line <= 110', long.length === 0, `max ${Math.max(...lines.map((l) => 
 const nonAscii = [...body].filter((c) => c.charCodeAt(0) > 0x7e || (c.charCodeAt(0) < 0x20 && c !== '\n' && c !== '\r'));
 row('0 non-ASCII characters', nonAscii.length === 0, `found ${nonAscii.length}`);
 
-const banned = [/\bAI\b/, /\bagents?\b/i, /\bsubagents?\b/i, /\bclaude\b/i, /\banthropic\b/i, /\bswarm\b/i, /\bopus\b/i, /\bsonnet\b/i, /\bbuilders?\b/i, /\bcheckers?\b/i];
+const banned = [/\bAI\b/, /\bagents?\b/i, /\bsubagents?\b/i, /\bclaude\b/i, /\banthropic\b/i, /\bswarm\b/i, /\bopus\b/i, /\bsonnet\b/i, /\bbuilders?\b/i, /\bcheckers?\b/i, /\bLLM\b/];
 // K115 (1.42.0): a code span quoting a path or a command (a slash, a dot or a flag) is code; a span of bare words is
 // still those words (the 1.42.0 Visuals sweep: `Claude Opus` passed).
 const prose = (l) => l.replace(/`[^`]*`/g, (s) => (/[/.]|(^|\s)-/.test(s.slice(1, -1)) ? '``' : s));
-const bannedHits = banned.flatMap((re) => proseLines.flatMap((l, i) => (re.test(prose(l)) ? [`${re} @${i + 1}`] : [])));
+// The one exempt line: the exact boundary **Start Agent Review**, alone on its line.
+const bannedHits = banned.flatMap((re) => proseLines.flatMap((l, i) => (!(DUAL && l === BOUNDARY_START) && re.test(prose(l)) ? [`${re} @${i + 1}`] : [])));
 row('no mechanism or AI words', bannedHits.length === 0, bannedHits.join(', ') || 'none');
 
 const vault = /docs\/sweeps|docs\/superpowers|docs\/decisions|_Master|_Working|_Active|_Session|_Loop|\.claude\//;
 const vaultHits = lines.flatMap((l, i) => (vault.test(l) ? [i + 1] : []));
 row('no vault paths', vaultHits.length === 0, vaultHits.length ? `lines ${vaultHits}` : 'none');
 
-const framing = body.slice(body.indexOf('\n') + 1, body.indexOf('**Changes**')).trim();
-row('framing summary before Changes', framing.length > 0, `${framing.split('\n').length} lines`);
-
+// The Lean shape (framing, Changes / Gates / Notes, the small size) is a Lean body's; a dual body's shape is the full audit's.
 const at = ['**Changes**', '**Gates**', '**Notes** - '].map((s) => body.indexOf(s));
-row('Changes / Gates / Notes, in order', at.every((n, i) => n > 0 && (i === 0 || n > at[i - 1])), JSON.stringify(at));
-// K125: a smaller PR that moves a number states it in its gate line; the Visuals section is the Standard body's.
-row('no Visuals section in a Lean body', !/^#{1,6}[ \t]*Visuals[ \t]*$|<summary>\s*Visuals:/im.test(body), 'a moved number goes in its gate line');
-
 const gates = body.slice(at[1], at[2]).split('\n').filter((l) => l.startsWith('- ['));
-row('every gate ticked', gates.length > 0 && gates.every((l) => l.startsWith('- [x]')), `${gates.length} gates`);
+if (!DUAL) {
+	const framing = body.slice(body.indexOf('\n') + 1, body.indexOf('**Changes**')).trim();
+	row('framing summary before Changes', framing.length > 0, `${framing.split('\n').length} lines`);
 
-const dims = ['privacy', 'supply chain', 'legal', 'code security', 'secrets or account information'];
-const missing = dims.filter((d) => !body.replace(/\s+/g, ' ').includes(d));
-row('review names the dimensions', missing.length === 0, missing.length ? `missing ${missing}` : dims.join(', '));
-// The third gate is the sweep tier and its result by dimension (rule:post-merge-check, rule:pre-pr-deep-sweep), or a stated exemption:
-// a named tier is one the owner can correct. It opens a gate (the build 13 sweep: a tier word inside another gate's
-// sentence, a comment, an unfilled placeholder or "Not sweep exempt" passed when read anywhere in the gates).
-const tier = gates.map((g) => /^- \[x\] ((?:feature|fix|triage|first push|launch gate)[ -]tier\b|sweep exempt\b)/i.exec(g)).find(Boolean);
-row('review names the sweep tier', Boolean(tier), tier ? tier[1] : 'open a gate with the tier (Feature, Fix, Triage, First push or Launch gate tier) or "Sweep exempt"');
+	row('Changes / Gates / Notes, in order', at.every((n, i) => n > 0 && (i === 0 || n > at[i - 1])), JSON.stringify(at));
+	// K125: a smaller PR that moves a number states it in its gate line; the Visuals section is the Standard body's.
+	row('no Visuals section in a Lean body', !/^#{1,6}[ \t]*Visuals[ \t]*$|<summary>\s*Visuals:/im.test(body), 'a moved number goes in its gate line');
+
+	row('every gate ticked', gates.length > 0 && gates.every((l) => l.startsWith('- [x]')), `${gates.length} gates`);
+
+	const dims = ['privacy', 'supply chain', 'legal', 'code security', 'secrets or account information'];
+	const missing = dims.filter((d) => !body.replace(/\s+/g, ' ').includes(d));
+	row('review names the dimensions', missing.length === 0, missing.length ? `missing ${missing}` : dims.join(', '));
+	// The third gate is the sweep tier and its result by dimension (rule:post-merge-check, rule:pre-pr-deep-sweep), or a stated exemption:
+	// a named tier is one the owner can correct. It opens a gate (the build 13 sweep: a tier word inside another gate's
+	// sentence, a comment, an unfilled placeholder or "Not sweep exempt" passed when read anywhere in the gates).
+	const tier = gates.map((g) => /^- \[x\] ((?:feature|fix|triage|first push|launch gate)[ -]tier\b|sweep exempt\b)/i.exec(g)).find(Boolean);
+	row('review names the sweep tier', Boolean(tier), tier ? tier[1] : 'open a gate with the tier (Feature, Fix, Triage, First push or Launch gate tier) or "Sweep exempt"');
+}
 
 // The template's own "**Notes** - " marker is structure, and inline code (`node --flag`) and fenced code blocks
 // are code; every other spaced dash is prose.
 const inFence = lines.map(((open) => (l) => { if (/^\s*```/.test(l)) { open = !open; return true; } return open; })(false));
-const spacedDash = lines.flatMap((l, i) => (!inFence[i] && / - |--/.test(l.replace(/`[^`]*`/g, '').replace(/^- /, '').replace('**Notes** - ', '')) ? [i + 1] : []));
+const spacedDash = lines.flatMap((l, i) => (!inFence[i] && !(DUAL && (l === '---' || /^\|[\s|:-]+\|$/.test(l.trim()))) && / - |--/.test(l.replace(/`[^`]*`/g, '').replace(DUAL ? /^\s*- / : /^- /, '').replace('**Notes** - ', '')) ? [i + 1] : []));
 row('no spaced dashes in prose', spacedDash.length === 0, spacedDash.length ? `lines ${spacedDash}` : 'none');
 
 // Every small PR (docs, chore, test, a dependency or security bump, any minor update) gets the small body: short,
@@ -195,7 +217,7 @@ row('no spaced dashes in prose', spacedDash.length === 0, spacedDash.length ? `l
 const nonEmpty = lines.filter((l) => l.trim() !== '').length;
 const words = body.split(/\s+/).filter(Boolean).length;
 const changes = body.slice(at[0], at[1]).split('\n').filter((l) => l.startsWith('- ')).length;
-row(
+if (!DUAL) row(
 	'size: small body (<= 180 words, 18 lines, 3 changes, 3 gates)',
 	words <= 180 && nonEmpty <= 18 && changes <= 3 && gates.length <= 3,
 	`${words} words, ${nonEmpty} non-empty lines, ${changes} changes, ${gates.length} gates`
@@ -267,10 +289,13 @@ row('no confirmation phrase', !carriesPhrase(body), 'rule:agent-canary');
 const bump = versionBumpCheck(body);
 row('version bumped, or no user-facing change', bump.ok, bump.detail);
 
-// K184: what the diff touches may raise a small body to the full one, never lower it.
-const fit = leanFitCheck();
-row('small body fits the diff', fit.ok, fit.detail);
+// A dual body's verdict is the full audit's, printed above; the rows below are a small body's.
+if (!DUAL) {
+	// K184: what the diff touches may raise a small body to the full one, never lower it.
+	const fit = leanFitCheck();
+	row('small body fits the diff', fit.ok, fit.detail);
 
-for (const r of rows) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name.padEnd(38)} ${r.detail}`);
-console.log(rows.every((r) => r.ok) ? 'AUDIT PASSED' : 'AUDIT FAILED');
-process.exitCode = rows.every((r) => r.ok) ? 0 : 1;
+	for (const r of rows) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name.padEnd(38)} ${r.detail}`);
+	console.log(rows.every((r) => r.ok) ? 'AUDIT PASSED' : 'AUDIT FAILED');
+	process.exitCode = rows.every((r) => r.ok) ? 0 : 1;
+}

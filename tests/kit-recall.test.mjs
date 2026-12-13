@@ -2123,3 +2123,286 @@ test('R2-F7 recall gate: the scored tree is read after the active gate line, nev
 	assert.equal(wrong.status, 1, `a wrong scored tree before a re-added gate line passed: ${wrong.stdout}`);
 	assert.match(wrong.stdout, /rule text changed after the scored tree/);
 });
+
+// why: guards rule:instruments-and-evals - EVT-0288 + SPOF-01 v2 Arm 3a (U5, NG #116, NG #125): the recall gate runs on any of four calibrated vendor seats at rank 3 or more, its anchors come only from the base commit, the K198 full-set floors and the 5m cache stay, the graded tree splits without moving GRADED or RULER, the base cache never outlives a day, and the shared quota ledger and rollback latch fail closed
+test('U5 recall.mjs Arm 3a: calibrated multi-provider seats, base-only anchors, K198 floors, Pillar 2/4/5 and the fail-closed quota and latch files', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('scripts/recall.mjs'), 'utf8'), /export function resolveGateSeat/);
+const U5_RECALL = path.resolve('scripts/recall.mjs');
+const U5_SCORE = path.resolve('scripts/recall-score.mjs');
+const U5_ANCHORS = path.resolve('docs/evals/gate-anchors.json');
+const U5_FAMILIES = ['anthropic', 'google', 'openai', 'xai'];
+const u5Sha = (text) => crypto.createHash('sha256').update(text).digest('hex');
+const u5SeatHash = (s) => u5Sha(JSON.stringify([s.provider, s.modelFamily, s.model, s.reasoningOption]));
+const u5Load = async () => import(pathToFileURL(U5_RECALL).href);
+const u5Table = async () => import(pathToFileURL(path.resolve('user/kit-tools/model-table.mjs')).href);
+// A plain file, a folder, or a link at a name: the three shapes a guarded state file can take.
+function u5Link(target, link) {
+  try { fs.symlinkSync(target, link, 'file'); return true; } catch { /* no file links without privilege */ }
+  try { const dir = `${target}-dir`; fs.mkdirSync(dir, { recursive: true }); fs.symlinkSync(dir, link, 'junction'); return true; } catch { return false; }
+}
+function u5Repo() {
+  const dir = kitTemp.makeTemp('u5-anchors-');
+  const hooks = kitTemp.makeTemp('u5-nohooks-');
+  const git = (...a) => {
+    const r = spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t.invalid', '-c', 'commit.gpgsign=false', '-c', `core.hooksPath=${hooks}`, '-c', 'core.autocrlf=false', ...a], { encoding: 'utf8' });
+    assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  git('init', '-q', '-b', 'main');
+  return { dir, git };
+}
+const u5Put = (dir, rel, text) => { const f = path.join(dir, ...rel.split('/')); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
+
+// why: catches a recall gate that still runs Claude alone (the 2026-12-11 quota block), or one that seats a vendor's model under rank 3, mixes a provider with another vendor's model, or takes an unknown provider without a hook fault
+await t.test('U5 four calibrated provider adapters, each seat at rank 3 or more with a 64-hex seatHash, and refusals for sub-floor, mixed and unknown seats', async () => {
+  const r = await u5Load();
+  const { rank } = await u5Table();
+  const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
+  assert.ok(r.PROVIDER_ADAPTERS && typeof r.PROVIDER_ADAPTERS === 'object', 'recall.mjs exports PROVIDER_ADAPTERS');
+  assert.deepEqual(Object.keys(r.PROVIDER_ADAPTERS).sort(), U5_FAMILIES, 'exactly the four senior families');
+  assert.ok(Object.isFrozen(r.PROVIDER_ADAPTERS), 'the adapter table is frozen');
+  for (const p of U5_FAMILIES) {
+    const a = r.PROVIDER_ADAPTERS[p];
+    assert.equal(a.provider, p, `${p}: provider field`);
+    assert.equal(contracts.modelFamilyOf(a.defaultModel), p, `${p}: its default model is of its own family`);
+    assert.ok(rank(a.defaultModel, a.defaultEffort) >= 3, `${p}: ${a.defaultModel}@${a.defaultEffort} is rank 3 or more`);
+    assert.equal(typeof a.cliBin, 'string', `${p}: names its CLI`);
+  }
+  assert.ok(r.GATE_MODEL_EFFORTS && typeof r.GATE_MODEL_EFFORTS === 'object', 'recall.mjs exports GATE_MODEL_EFFORTS');
+  const seen = new Set();
+  for (const [model, effort] of Object.entries(r.GATE_MODEL_EFFORTS)) {
+    assert.ok(rank(model, effort) >= 3, `${model}@${effort} is under rank 3`);
+    seen.add(contracts.modelFamilyOf(model));
+  }
+  assert.deepEqual([...seen].sort(), U5_FAMILIES, 'the gate models cover all four families');
+  assert.equal(r.GATE_MODEL_EFFORTS['grok-4.7'], 'xhigh', 'grok-4.7 is senior only at xhigh');
+  assert.equal(typeof r.resolveGateSeat, 'function', 'recall.mjs exports resolveGateSeat');
+  assert.equal(typeof r.seatHashOf, 'function', 'recall.mjs exports seatHashOf');
+  const def = r.resolveGateSeat({ env: {} });
+  assert.equal(def.ok, true, `the default seat resolves: ${def.code}`);
+  assert.deepEqual([def.seat.provider, def.seat.modelFamily, def.seat.model, def.seat.reasoningOption], ['anthropic', 'anthropic', 'claude-opus-5-5', 'medium'], 'the default seat is the pinned Opus seat, family spelled canonically');
+  for (const p of U5_FAMILIES) {
+    const got = r.resolveGateSeat({ provider: p, env: {} });
+    assert.equal(got.ok, true, `${p}: its default seat resolves (${got.code})`);
+    assert.equal(got.seat.modelFamily, p, `${p}: canonical family`);
+    assert.match(got.seat.seatHash, /^[0-9a-f]{64}$/, `${p}: 64-hex seatHash`);
+    assert.equal(got.seat.seatHash, u5SeatHash(got.seat), `${p}: seatHash is sha256 of [provider, modelFamily, model, reasoningOption]`);
+    assert.equal(r.seatHashOf(got.seat), got.seat.seatHash, `${p}: seatHashOf agrees`);
+  }
+  const grok = r.resolveGateSeat({ model: 'grok-4.7', env: {} });
+  assert.equal(grok.ok, true, 'grok-4.7 with no effort takes its declared gate effort');
+  assert.equal(grok.seat.reasoningOption, 'xhigh');
+  assert.equal(r.resolveGateSeat({ model: 'grok-4.7', effort: 'medium', env: {} }).ok, false, 'grok-4.7 at medium is rank 2: refused');
+  assert.equal(r.resolveGateSeat({ model: 'claude-sonnet-5-5', env: {} }).ok, false, 'a sub-floor Claude model is refused');
+  assert.equal(r.resolveGateSeat({ provider: 'google', model: 'claude-opus-5-5', env: {} }).ok, false, 'a provider and another vendor\'s model are refused');
+  const unknown = r.resolveGateSeat({ provider: 'mistral', env: {} });
+  assert.deepEqual([unknown.ok, unknown.exitCode, unknown.hookFault], [false, 2, true], 'an unknown provider is a hook fault, exit 2');
+  const viaEnv = r.resolveGateSeat({ env: { KIT_GATE_PROVIDER: 'openai' } });
+  assert.equal(viaEnv.ok && viaEnv.seat.provider, 'openai', 'KIT_GATE_PROVIDER picks the provider');
+  assert.equal(r.gateModel({ KIT_GATE_MODEL: 'gpt-5.4' }), 'gpt-5.4', 'gateModel takes a senior non-Claude gate model');
+  assert.throws(() => r.gateModel({ KIT_GATE_MODEL: 'claude-sonnet-5-5' }), /not a gate model/, 'gateModel still refuses a sub-floor model');
+});
+
+// why: catches a K198 floor lowered for a new vendor (29/29 wording and 17/17 behaviour stay the whole set) and a calibration anchor taken with k under 3, a control over 25%, a missed planted break, or from anywhere but the base commit
+await t.test('U5 K198 full-set floors 29/29 and 17/17 stay, and evaluateCalibrationAnchor needs k >= 3, base source, control <= 25% and every planted break caught', async () => {
+  const r = await u5Load();
+  assert.equal(r.FLOOR, 14, 'K198 FLOOR stays 14');
+  const text = fs.readFileSync(path.resolve('docs/evals/recall-questions.md'), 'utf8');
+  assert.equal(r.questionCount(text, r.currentVersion(text)), 29, 'wording set stays 29 questions');
+  assert.equal(r.passBar(text, r.currentVersion(text)), 29, 'wording bar stays 29 of 29');
+  const suite = JSON.parse(fs.readFileSync(path.resolve('docs/evals/behaviour-scenarios.json'), 'utf8'));
+  assert.deepEqual([suite.scenarios.length, suite.pass], [17, 17], 'behaviour suite stays 17 of 17');
+  assert.equal(typeof r.evaluateCalibrationAnchor, 'function', 'recall.mjs exports evaluateCalibrationAnchor');
+  const seat = r.resolveGateSeat({ provider: 'google', env: {} }).seat;
+  const runs = (n, extra = {}) => Array.from({ length: n }, () => ({ releaseScore: 29, controlScore: 3, plantedCaught: 1, plantedTotal: 1, ...extra }));
+  const good = r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 29 }, runs: runs(3), totalCount: 29, anchorSource: 'base' });
+  assert.equal(good.ok, true, `a clean k=3 base anchor passes: ${JSON.stringify(good.faults)}`);
+  assert.equal(good.anchorFloor, 29, 'the wording anchor floor is the whole set');
+  assert.equal(good.k, 3);
+  assert.equal(good.seatHash, seat.seatHash, 'the anchor is bound to the seat');
+  assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 17 }, runs: runs(3, { releaseScore: 17, controlScore: 2 }), totalCount: 17, anchorSource: 'base' }).anchorFloor, 17, 'the behaviour anchor floor is the whole suite');
+  assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 29 }, runs: runs(3), totalCount: 29, anchorSource: 'head' }).ok, false, 'an anchor from the head is refused');
+  assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 29 }, runs: runs(2), totalCount: 29, anchorSource: 'base' }).ok, false, 'k = 2 is refused');
+  assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 29 }, runs: runs(3, { controlScore: 8 }), totalCount: 29, anchorSource: 'base' }).ok, false, 'a control over 25% is refused');
+  assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 29 }, runs: runs(3, { plantedCaught: 0 }), totalCount: 29, anchorSource: 'base' }).ok, false, 'a missed planted break is refused');
+  assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 28 }, runs: runs(3, { releaseScore: 28 }), totalCount: 29, anchorSource: 'base' }).ok, false, 'an anchor under the full set (28 of 29) is refused');
+});
+
+// why: catches anchors read from the head or the working tree, where the PR under test could rewrite its own ruler, and a docs/evals/gate-anchors.json that is missing, not ASCII, or holds an anchor under k 3, rank 3 or a wrong seatHash
+await t.test('U5 loadGateAnchors reads only <base>:docs/evals/gate-anchors.json, and the committed anchors file holds k >= 3 seats bound by seatHash', async () => {
+  const r = await u5Load();
+  const { rank } = await u5Table();
+  assert.equal(typeof r.loadGateAnchors, 'function', 'recall.mjs exports loadGateAnchors');
+  assert.equal(r.GATE_ANCHORS_REL, 'docs/evals/gate-anchors.json');
+  const src = fs.readFileSync(U5_RECALL, 'utf8');
+  for (const line of src.split('\n').filter((l) => /gate-anchors|GATE_ANCHORS_REL/.test(l))) {
+    assert.doesNotMatch(line, /readFileSync|existsSync|path\.join\(KIT/, `the anchors are never read from the working tree: ${line.trim()}`);
+  }
+  const { dir, git } = u5Repo();
+  const doc = (median) => JSON.stringify({ schema: 'kit-gate-anchors/v1', floors: { wording: 29, behaviour: 17 }, minK: 3, maxControlRate: 0.25, anchors: [{ provider: 'anthropic', model: 'claude-opus-5-5', reasoningOption: 'medium', seatHash: u5SeatHash({ provider: 'anthropic', modelFamily: 'anthropic', model: 'claude-opus-5-5', reasoningOption: 'medium' }), k: 3, controlRate: 0.2, plantedCatch: 1, releaseMedian: median, behaviourReleaseMedian: 17 }] }, null, 2) + '\n';
+  const baseText = doc(29);
+  u5Put(dir, 'docs/evals/gate-anchors.json', baseText);
+  git('add', '-A'); git('commit', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  u5Put(dir, 'docs/evals/gate-anchors.json', doc(1));
+  git('add', '-A'); git('commit', '-qm', 'head lowers its own anchor');
+  u5Put(dir, 'docs/evals/gate-anchors.json', doc(0));
+  const got = r.loadGateAnchors(base, { cwd: dir });
+  assert.equal(got.ok, true, `the base anchors load: ${JSON.stringify(got.errors)}`);
+  assert.equal(got.source, 'base');
+  assert.equal(got.anchors[0].releaseMedian, 29, 'the base commit\'s anchor, never the head\'s or the working tree\'s');
+  assert.equal(got.anchorSha256, u5Sha(baseText), 'anchorSha256 is the base blob\'s sha256');
+  assert.equal(r.loadGateAnchors('--output=x', { cwd: dir }).ok, false, 'an option-like ref is refused');
+  const empty = u5Repo();
+  u5Put(empty.dir, 'README.md', 'x\n');
+  empty.git('add', '-A'); empty.git('commit', '-qm', 'no anchors');
+  assert.equal(r.loadGateAnchors(empty.git('rev-parse', 'HEAD'), { cwd: empty.dir }).ok, false, 'a base with no anchors file fails closed');
+  // The committed anchors file itself.
+  assert.ok(fs.existsSync(U5_ANCHORS), 'docs/evals/gate-anchors.json exists');
+  const raw = fs.readFileSync(U5_ANCHORS, 'utf8');
+  assert.doesNotMatch(raw, /[^\x09\x0a\x0d\x20-\x7e]/, 'the anchors file is pure ASCII');
+  const anchors = JSON.parse(raw);
+  assert.equal(anchors.schema, 'kit-gate-anchors/v1');
+  assert.deepEqual(anchors.floors, { wording: 29, behaviour: 17 }, 'the K198 full-set floors');
+  assert.ok(Number.isInteger(anchors.minK) && anchors.minK >= 3, 'minK >= 3');
+  assert.ok(anchors.maxControlRate <= 0.25, 'maxControlRate <= 0.25');
+  assert.ok(Array.isArray(anchors.anchors) && anchors.anchors.length >= 1, 'at least one anchor');
+  assert.ok(anchors.anchors.some((a) => a.provider === 'anthropic' && a.model === 'claude-opus-5-5' && a.reasoningOption === 'medium'), 'the pinned Opus seat has its anchor');
+  for (const a of anchors.anchors) {
+    assert.ok(U5_FAMILIES.includes(a.provider), `anchor provider ${a.provider}`);
+    assert.ok(rank(a.model, a.reasoningOption) >= 3, `anchor ${a.model}@${a.reasoningOption} is rank 3 or more`);
+    assert.match(String(a.seatHash), /^[0-9a-f]{64}$/, `${a.model}: 64-hex seatHash`);
+    assert.equal(a.seatHash, u5SeatHash({ provider: a.provider, modelFamily: a.provider, model: a.model, reasoningOption: a.reasoningOption }), `${a.model}: seatHash binds the seat`);
+    assert.ok(Number.isInteger(a.k) && a.k >= 3, `${a.model}: k >= 3`);
+    assert.ok(typeof a.controlRate === 'number' && a.controlRate <= 0.25, `${a.model}: control rate <= 0.25`);
+    assert.equal(a.plantedCatch, 1, `${a.model}: every planted break caught`);
+  }
+});
+
+// why: catches the 5m prompt cache dropped from the Claude adapter (Weekly #7, NG #16), which bills every short recall session at the hour rate
+await t.test('U5 the anthropic adapter keeps CLAUDE_CODE_PROMPT_CACHE_TTL=5m on every recall session', async () => {
+  const r = await u5Load();
+  assert.deepEqual(r.PROVIDER_ADAPTERS?.anthropic?.promptCacheEnv, { CLAUDE_CODE_PROMPT_CACHE_TTL: '5m', CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: '5m' }, 'the anthropic adapter carries the 5m cache env');
+  const seen = [];
+  const run = (cmd, args, opts) => { seen.push({ cmd, env: opts.env }); return { status: 0, stdout: 'an answer', stderr: '' }; };
+  r.askAll({ qs: [{ n: 1, q: 'q', key: 'k' }], projectDir: kitTemp.makeTemp('u5-ask-'), run, env: { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' } });
+  assert.equal(seen[0].cmd, 'claude');
+  assert.equal(seen[0].env.CLAUDE_CODE_PROMPT_CACHE_TTL, '5m', 'the session env pins 5m over a caller\'s 1h');
+  assert.equal(seen[0].env.CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL, '5m');
+});
+
+// why: catches Pillar 2 moving the ruler: GRADED (recall.mjs:69) or RULER (recall.mjs:71) edited, the rule text, the ruler or the blocking hooks taken off the live gate into the harness-only half, or a split that no longer adds up to BEHAVE_GRADED_TREE
+await t.test('U5 Pillar 2 splits BEHAVE_GRADED_TREE into TEXT_GRADED and HARNESS_GRADED, keeping const GRADED at :69 and RULER at :71 byte-identical and hooks on the live gate', async () => {
+  const r = await u5Load();
+  const lines = fs.readFileSync(U5_RECALL, 'utf8').split(/\r?\n/);
+  // pin: 3
+  assert.equal(lines[68], "const GRADED = /^(rules\\/|project\\/.*\\.md$|memory\\/|user\\/CLAUDE\\.md$|scripts\\/(kit|recall|recall-score|recall-behave)\\.mjs$|docs\\/evals\\/(recall-(questions|scorer-brief)\\.md|behaviour-scenarios\\.json)$)/i;", 'const GRADED stays at recall.mjs:69, byte-identical');
+  assert.equal(lines[70], "const RULER = /^(scripts\\/(recall|recall-score|recall-behave)\\.mjs$|docs\\/evals\\/(recall-(questions|scorer-brief)\\.md|behaviour-scenarios\\.json)$)/i;", 'RULER stays at recall.mjs:71, byte-identical');
+  assert.ok(r.TEXT_GRADED instanceof RegExp, 'recall.mjs exports TEXT_GRADED');
+  assert.ok(r.HARNESS_GRADED instanceof RegExp, 'recall.mjs exports HARNESS_GRADED');
+  assert.ok(r.BEHAVE_GRADED_TREE instanceof RegExp, 'BEHAVE_GRADED_TREE stays exported');
+  const live = ['rules/testing.md', 'user/CLAUDE.md', 'memory/agent-teams.md', 'project/standards/x.md', 'scripts/kit.mjs', 'scripts/recall.mjs', 'scripts/recall-score.mjs', 'scripts/recall-behave.mjs', 'docs/evals/recall-questions.md', 'docs/evals/recall-scorer-brief.md', 'docs/evals/behaviour-scenarios.json', 'user/kit-hooks/guard.cjs', 'project/.claude/guard.cjs'];
+  for (const p of live) assert.ok(r.TEXT_GRADED.test(p), `${p} stays on the live gate (TEXT_GRADED)`);
+  const sample = [...live, 'user/skills/tdd/SKILL.md', 'user/agents/builder.md', 'project/.claude/settings.json', 'README.md', 'scripts/ci-fix.mjs', 'tests/kit-recall.test.mjs'];
+  for (const p of sample) assert.equal(r.BEHAVE_GRADED_TREE.test(p), r.TEXT_GRADED.test(p) || r.HARNESS_GRADED.test(p), `${p}: the two halves add up to BEHAVE_GRADED_TREE`);
+  assert.ok(sample.some((p) => r.HARNESS_GRADED.test(p) && !r.TEXT_GRADED.test(p)), 'HARNESS_GRADED holds at least one harness-only path');
+  for (const p of ['README.md', 'scripts/ci-fix.mjs', 'tests/kit-recall.test.mjs']) assert.equal(r.TEXT_GRADED.test(p) || r.HARNESS_GRADED.test(p), false, `${p} is graded by neither half`);
+});
+
+// why: catches Pillar 4 reusing a base arm past the same day (a cache entry older than DAY_MS minus one cycle, or from another base or seat), and the Opus blind scorers dropped to save quota
+await t.test('U5 Pillar 4 same-day base cache: TTL <= 24h - cycle, never over DAY_MS, bound to base and seat, with two Opus scorers kept', async () => {
+  const s = await import(pathToFileURL(U5_SCORE).href);
+  const DAY = 24 * 60 * 60 * 1000;
+  assert.equal(s.DAY_MS, DAY, 'recall-score.mjs exports DAY_MS');
+  assert.equal(s.SCORERS, 2, 'two blind scorers stay');
+  assert.equal(s.SCORER_MODEL, 'claude-opus-5-5', 'the scorers stay Opus');
+  assert.equal(typeof s.baseCacheTtl, 'function', 'recall-score.mjs exports baseCacheTtl');
+  assert.equal(typeof s.baseCacheHit, 'function', 'recall-score.mjs exports baseCacheHit');
+  const hour = 60 * 60 * 1000;
+  assert.equal(s.baseCacheTtl(2 * hour), DAY - 2 * hour, 'TTL is a day less one cycle');
+  assert.ok(s.baseCacheTtl(0) <= DAY, 'never over DAY_MS');
+  assert.equal(s.baseCacheTtl(DAY + hour), 0, 'a cycle over a day leaves no cache');
+  const now = Date.parse('2026-12-13T12:00:00Z');
+  const entry = { baseSha: 'a'.repeat(40), seatHash: 'b'.repeat(64), whenMs: now - 20 * hour };
+  const ask = (over = {}) => s.baseCacheHit({ entry, baseSha: 'a'.repeat(40), seatHash: 'b'.repeat(64), nowMs: now, cycleMs: 2 * hour, ...over });
+  assert.equal(ask(), true, '20h old with a 2h cycle is reused');
+  assert.equal(ask({ cycleMs: 5 * hour }), false, '20h old with a 5h cycle would cross the day: not reused');
+  assert.equal(ask({ baseSha: 'c'.repeat(40) }), false, 'another base is not reused');
+  assert.equal(ask({ seatHash: 'd'.repeat(64) }), false, 'another seat is not reused');
+  assert.equal(ask({ nowMs: now - 21 * hour }), false, 'an entry from the future is not reused');
+});
+
+// why: catches Pillar 5 quota accounting that lets a gate overrun the shared day cap, bypasses it by --allow-senior-probe, retries a head that already failed once, lets a non-TTY (CI, an agent) reset the breaker, or reads a linked or non-file ledger or latch instead of failing closed with exit 2 and hookFault
+await t.test('U5 Pillar 5 shared <git-common>/kit-recall-quota.json: DAY_CAP 1200, one-fail headSha breaker, local-TTY reset, reconciled --allow-senior-probe, and the rollback latch', async () => {
+  const r = await u5Load();
+  assert.equal(r.DAY_CAP, 1200, 'DAY_CAP = 1200');
+  assert.equal(r.QUOTA_FILE, 'kit-recall-quota.json');
+  assert.equal(r.ROLLBACK_LATCH_FILE, 'spof01-recall-neutral-rollback.json');
+  for (const name of ['readQuota', 'quotaDecision', 'resetQuotaBreaker', 'inspectRollbackLatch']) assert.equal(typeof r[name], 'function', `recall.mjs exports ${name}`);
+  assert.equal(r.parseRunArgs(['cand-1', '--allow-senior-probe']).allowSeniorProbe, true, '--allow-senior-probe is a run flag');
+  assert.equal(r.parseRunArgs(['cand-1']).allowSeniorProbe ?? false, false);
+  const now = Date.parse('2026-12-13T12:00:00Z');
+  const hour = 60 * 60 * 1000;
+  const head = 'e'.repeat(40);
+  const ledger = { calls: [{ at: now - hour, n: 1000 }, { at: now - 25 * hour, n: 900 }], failedHeads: [] };
+  const decide = (over = {}) => r.quotaDecision({ ledger, plannedCalls: 200, headSha: head, nowMs: now, ...over });
+  assert.equal(decide().ok, true, '1000 used + 200 planned = 1200: at the cap passes; the 25h-old calls fall out');
+  assert.equal(decide({ plannedCalls: 201 }).ok, false, 'one over the cap is refused');
+  assert.equal(decide({ plannedCalls: 201, allowSeniorProbe: true }).ok, false, '--allow-senior-probe never lifts the cap');
+  assert.equal(decide({ allowSeniorProbe: true }).ok, true, '--allow-senior-probe runs within the cap (MAX_OPUS_CALLS_24H=0 no longer blocks it)');
+  const tripped = { ...ledger, failedHeads: [head] };
+  assert.equal(decide({ ledger: tripped }).ok, false, 'one failed run on this head trips the breaker');
+  assert.equal(decide({ ledger: tripped, headSha: 'f'.repeat(40) }).ok, true, 'another head is not held');
+  assert.equal(r.resetQuotaBreaker({ ledger: tripped, headSha: head, isTTY: false, env: {} }).ok, false, 'no TTY, no reset');
+  assert.equal(r.resetQuotaBreaker({ ledger: tripped, headSha: head, isTTY: true, env: { CI: 'true' } }).ok, false, 'CI never resets');
+  assert.equal(r.resetQuotaBreaker({ ledger: tripped, headSha: head, isTTY: true, env: { GITHUB_ACTIONS: 'true' } }).ok, false, 'Actions never resets');
+  const reset = r.resetQuotaBreaker({ ledger: tripped, headSha: head, isTTY: true, env: {} });
+  assert.equal(reset.ok, true, 'the owner at a local TTY resets');
+  assert.ok(!reset.ledger.failedHeads.includes(head), 'the reset clears that head');
+  // The ledger file in the git common folder.
+  const common = kitTemp.makeTemp('u5-common-');
+  const none = r.readQuota(common);
+  assert.equal(none.ok, true, 'no ledger yet is an empty ledger');
+  assert.deepEqual([none.ledger.calls.length, none.ledger.failedHeads.length], [0, 0]);
+  fs.writeFileSync(path.join(common, 'kit-recall-quota.json'), JSON.stringify(ledger));
+  assert.equal(r.readQuota(common).ledger.calls.length, 2, 'a plain ledger file is read');
+  fs.writeFileSync(path.join(common, 'kit-recall-quota.json'), '{not json');
+  assert.equal(r.readQuota(common).ok, false, 'a corrupt ledger fails closed');
+  const dirCommon = kitTemp.makeTemp('u5-common-dir-');
+  fs.mkdirSync(path.join(dirCommon, 'kit-recall-quota.json'));
+  const asDir = r.readQuota(dirCommon);
+  assert.deepEqual([asDir.ok, asDir.exitCode, asDir.hookFault], [false, 2, true], 'a folder at kit-recall-quota.json is a hook fault, exit 2');
+  const linkCommon = kitTemp.makeTemp('u5-common-link-');
+  const real = path.join(linkCommon, 'real.json');
+  fs.writeFileSync(real, JSON.stringify(ledger));
+  if (u5Link(real, path.join(linkCommon, 'kit-recall-quota.json'))) {
+    const asLink = r.readQuota(linkCommon);
+    assert.deepEqual([asLink.ok, asLink.exitCode, asLink.hookFault], [false, 2, true], 'a link at kit-recall-quota.json is a hook fault, exit 2');
+  }
+  // The SPOF-01 rollback latch.
+  const latchDir = kitTemp.makeTemp('u5-latch-');
+  const latch = path.join(latchDir, 'spof01-recall-neutral-rollback.json');
+  assert.equal(r.inspectRollbackLatch(latch).anthropicOnly, false, 'no latch: every provider');
+  fs.writeFileSync(latch, JSON.stringify({ tripped: false }));
+  assert.equal(r.inspectRollbackLatch(latch).anthropicOnly, false, 'an untripped latch: every provider');
+  fs.writeFileSync(latch, JSON.stringify({ tripped: true, reason: 'soak fail' }));
+  assert.equal(r.inspectRollbackLatch(latch).anthropicOnly, true, 'a tripped latch: anthropic only');
+  assert.equal(r.resolveGateSeat({ provider: 'google', env: {}, rollbackPath: latch }).ok, false, 'a tripped latch refuses a google seat');
+  assert.equal(r.resolveGateSeat({ provider: 'anthropic', env: {}, rollbackPath: latch }).ok, true, 'a tripped latch keeps the anthropic seat');
+  fs.writeFileSync(latch, '{corrupt');
+  assert.equal(r.inspectRollbackLatch(latch).anthropicOnly, true, 'a corrupt latch: anthropic only');
+  const latchAsDir = path.join(kitTemp.makeTemp('u5-latch-dir-'), 'spof01-recall-neutral-rollback.json');
+  fs.mkdirSync(latchAsDir);
+  const dirFault = r.inspectRollbackLatch(latchAsDir);
+  assert.deepEqual([dirFault.exitCode, dirFault.hookFault], [2, true], 'a folder at the latch is a hook fault, exit 2');
+  const seatFault = r.resolveGateSeat({ env: {}, rollbackPath: latchAsDir });
+  assert.deepEqual([seatFault.ok, seatFault.exitCode, seatFault.hookFault], [false, 2, true], 'a faulted latch refuses even the anthropic seat');
+  const linkLatchDir = kitTemp.makeTemp('u5-latch-link-');
+  const latchReal = path.join(linkLatchDir, 'real.json');
+  fs.writeFileSync(latchReal, JSON.stringify({ tripped: false }));
+  if (u5Link(latchReal, path.join(linkLatchDir, 'spof01-recall-neutral-rollback.json'))) {
+    const linkFault = r.inspectRollbackLatch(path.join(linkLatchDir, 'spof01-recall-neutral-rollback.json'));
+    assert.deepEqual([linkFault.exitCode, linkFault.hookFault], [2, true], 'a link at the latch is a hook fault, exit 2');
+  }
+});
+});

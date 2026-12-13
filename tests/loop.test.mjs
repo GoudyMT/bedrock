@@ -867,3 +867,94 @@ test('an owner step is also cleared by a hash-verified passkey approval tool, an
 	assert.notEqual(realApprove.testing.closureSha256(r.dir, action.files), h, 'owner-yes.cjs, loaded through createRequire, is in the hash');
 	assert.throws(() => realApprove.testing.closureSha256(r.dir, ['.claude/guard.cjs']), /folder no tap approves/, 'other .claude files stay blocked');
 });
+
+// why: guards rule:loop-driver (Intake #1 Row 4 folded retry digest and Effort Default = Medium hook-written failure rows in loop.mjs)
+test('U4 loop.mjs count writes a folded retry digest into kit-fix-rounds.jsonl and a medium failure row into kit-effort-escalations.jsonl', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('project/.claude/loop.mjs'), 'utf8'), /kit-effort-escalations\.jsonl/);
+	const { pathToFileURL } = await import('node:url');
+	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
+	const started = () => {
+		const r = repo();
+		const g = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-q', '-m', 'init'], { cwd: r.dir, encoding: 'utf8' });
+		assert.equal(g.status, 0, g.stderr);
+		r.head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: r.dir, encoding: 'utf8' }).stdout.trim();
+		assert.equal(loop(r, ['start', 'K1']).status, 0);
+		return r;
+	};
+	const ledgerFile = (r) => path.join(r.dir, '.git', 'kit-fix-rounds.jsonl');
+	const effortFile = (r) => path.join(r.dir, '.git', 'kit-effort-escalations.jsonl');
+	const lines = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'latin1').split('\n').filter(Boolean) : []);
+	const DIGEST = ['--hyp', 'the parser drops the last row', '--fail', 'expected 3 got 2', '--loc', 'src/parse.mjs:41', '--ref', 'run-77'];
+
+	// why: catches a retry that repeats the last failed attempt because the ledger kept no diff, hypothesis or file:line of it
+	await t.test('count fix-round with digest flags writes a valid digest of at most 200 bytes on its ledger row', () => {
+		const r = started();
+		const res = loop(r, ['count', 'fix-round', '--unit', 'U1', ...DIGEST]);
+		assert.equal(res.status, 0, res.stdout + res.stderr);
+		const raw = lines(ledgerFile(r)).at(-1);
+		assert.ok(raw && Buffer.byteLength(raw) <= 512 && /^[\x20-\x7e]+$/.test(raw), `the row is at most 512 B of ASCII: ${raw}`);
+		const row = JSON.parse(raw);
+		assert.ok(row.digest, `the row carries a digest: ${raw}`);
+		assert.equal(contracts.validateRetryDigest(row.digest).ok, true, JSON.stringify(contracts.validateRetryDigest(row.digest).errors));
+		assert.ok(Buffer.byteLength(JSON.stringify(row.digest)) <= 200);
+		assert.equal(row.digest.attempt, 1);
+		assert.equal(row.digest.loc, 'src/parse.mjs:41');
+		assert.equal(row.digest.ref, 'run-77');
+		assert.equal(contracts.validateFixRoundRow({ kind: row.kind, limit: row.limit, reset: false, round: row.attempt, digest: row.digest }).ok, true);
+		// A long hypothesis is folded, never written past the cap.
+		const long = loop(r, ['count', 'fix-round', '--unit', 'U2', '--hyp', 'h'.repeat(400), '--fail', 'f'.repeat(300), '--loc', 'src/parse.mjs:41', '--ref', 'run-78']);
+		assert.equal(long.status, 0, long.stdout + long.stderr);
+		const folded = JSON.parse(lines(ledgerFile(r)).at(-1));
+		assert.equal(contracts.validateRetryDigest(folded.digest).ok, true, JSON.stringify(folded.digest));
+		// Without the flags the row keeps its seven keys, so older readers still read it.
+		assert.equal(loop(r, ['count', 'fix-round', '--unit', 'U3']).status, 0);
+		assert.deepEqual(Object.keys(JSON.parse(lines(ledgerFile(r)).at(-1))).sort(), ['at', 'attempt', 'kind', 'limit', 'logicalId', 'runId', 'source']);
+	});
+
+	// why: catches a ledger reader that refuses every digest row (the count stops) or trusts a non-ASCII or oversize digest (a prompt-injected retry brief)
+	await t.test('a ledger with a valid digest row is read, and one with a non-ASCII digest is refused with nothing written', () => {
+		const r = started();
+		const good = { at: new Date().toISOString(), runId: 'run-x', logicalId: 'u9', kind: 'fixRound', attempt: 1, limit: 2, source: 'loop', digest: { attempt: 1, diffSha: 'abc1234', hyp: 'off by one', fail: 'expected 3 got 2', loc: 'src/a.mjs:4', ref: 'run-1' } };
+		fs.writeFileSync(ledgerFile(r), `${JSON.stringify(good)}\n`);
+		assert.equal(loop(r, ['count', 'fix-round', '--unit', 'U1']).status, 0, 'a valid digest row is read');
+		const bad = { ...good, digest: { ...good.digest, hyp: `off by ${String.fromCharCode(0xe9)}` } };
+		fs.writeFileSync(ledgerFile(r), `${JSON.stringify(bad)}\n`);
+		const before = fs.readFileSync(ledgerFile(r));
+		assert.equal(loop(r, ['count', 'fix-round', '--unit', 'U4']).status, 1, 'a non-ASCII digest row is refused');
+		assert.ok(fs.readFileSync(ledgerFile(r)).equals(before), 'nothing is written beside an untrusted ledger');
+		fs.writeFileSync(ledgerFile(r), '');
+		assert.notEqual(loop(r, ['count', 'fix-round', '--unit', 'U5', '--hyp', 'x', '--fail', 'y', '--loc', 'no-line-here', '--ref', 'z']).status, 0, 'a digest whose loc names no file:line is refused');
+		assert.deepEqual(lines(ledgerFile(r)), [], 'a refused digest writes no row');
+	});
+
+	// why: catches a medium failure that never reaches the escalation log, so the effort-policy unlock (2 measured failures) can never fire, or one row per count reused
+	await t.test('each failed fix round and ci-fix round at medium appends one hook-written row with its own runId', () => {
+		const r = started();
+		assert.equal(loop(r, ['count', 'fix-round', '--unit', 'U1']).status, 0);
+		assert.equal(loop(r, ['count', 'ci-fix']).status, 0);
+		const rows = lines(effortFile(r));
+		assert.equal(rows.length, 2, `one row per counted failure: ${rows.join('\n')}`);
+		for (const raw of rows) {
+			assert.ok(Buffer.byteLength(raw) <= 512 && /^[\x20-\x7e]+$/.test(raw), `a row is at most 512 B of ASCII: ${raw}`);
+			const row = JSON.parse(raw);
+			assert.deepEqual(Object.keys(row).sort(), ['at', 'effort', 'failureClass', 'headSha', 'role', 'runId']);
+			assert.equal(row.role, 'builder');
+			assert.equal(row.effort, 'medium');
+			assert.equal(row.headSha, r.head);
+			assert.ok(typeof row.failureClass === 'string' && row.failureClass !== '');
+			assert.ok(typeof row.runId === 'string' && row.runId !== '');
+			assert.ok(!Number.isNaN(Date.parse(row.at)));
+		}
+		assert.notEqual(JSON.parse(rows[0]).runId, JSON.parse(rows[1]).runId, 'two failures are two runs');
+	});
+
+	// why: catches an escalation log that is a folder or a link read as no log, so a planted path could feed the unlock
+	await t.test('an escalation log that is a folder refuses the count and writes no ledger row', () => {
+		const r = started();
+		fs.mkdirSync(effortFile(r));
+		const res = loop(r, ['count', 'fix-round', '--unit', 'U1']);
+		assert.equal(res.status, 1, `a folder at the escalation log: ${res.stdout}`);
+		assert.match(res.stdout + res.stderr, /kit-effort-escalations/);
+		assert.deepEqual(lines(ledgerFile(r)), [], 'no ledger row beside a log the hook cannot trust');
+	});
+}); // U4

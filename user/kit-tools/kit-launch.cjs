@@ -1353,7 +1353,60 @@ function installedNode() {
 	try { return JSON.parse(fs.readFileSync(path.join(HOME, 'kit-install.json'), 'utf8')).node || null; } catch { return null; }
 }
 
-const everyTool = (m) => m === undefined || m === null || m === '' || m === '*' || m === '.*';
+// The Node floor (require(esm) without a flag): 20.19+, or 22.12+.
+const atNodeFloor = (v) => {
+	const m = /^(\d+)\.(\d+)\./.exec(String(v || ''));
+	if (!m) return false;
+	const [major, minor] = [Number(m[1]), Number(m[2])];
+	return (major === 20 && minor >= 19) || (major === 22 && minor >= 12) || major > 22;
+};
+
+// Where installers and version managers put node. PATH is left out on purpose: checking a candidate runs it, and a
+// session's PATH can name a planted program.
+function nodeCandidates() {
+	const user = require('os').homedir();
+	const exe = WIN ? 'node.exe' : 'node';
+	const list = WIN
+		? ['C:\\Program Files\\nodejs\\node.exe', path.join(user, 'AppData', 'Local', 'Volta', 'bin', exe)]
+		: ['/usr/local/bin/node', '/opt/homebrew/bin/node', '/usr/bin/node', path.join(user, '.volta', 'bin', exe)];
+	// nvm and fnm keep one folder per version: the newest comes first.
+	for (const [root, tail] of WIN
+		? [[path.join(user, 'AppData', 'Roaming', 'nvm'), [exe]], [path.join(user, 'AppData', 'Roaming', 'fnm', 'node-versions'), ['installation', exe]]]
+		: [[path.join(user, '.nvm', 'versions', 'node'), ['bin', exe]], [path.join(user, '.local', 'share', 'fnm', 'node-versions'), ['installation', 'bin', exe]]]) {
+		try {
+			for (const v of fs.readdirSync(root).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))) list.push(path.join(root, v, ...tail));
+		} catch { /* that manager is not here */ }
+	}
+	return list;
+}
+
+function nodeVersionOf(file) {
+	const r = spawnSync(file, ['--version'], { encoding: 'utf8', timeout: 3000, windowsHide: true, cwd: path.dirname(process.execPath) });
+	const m = /^v(\d+\.\d+\.\d+)/.exec(String(r.stdout || ''));
+	return r.status === 0 && m ? m[1] : null;
+}
+
+/**
+ * The node to run the kit with: the recorded one while it stands, else the first candidate that does.
+ *
+ * Args:
+ *     recorded: the node install user recorded
+ *     candidates: paths to try in order
+ *     versionOf: (path) -> version string or null
+ *
+ * Returns:
+ *     An absolute, present file at the Node floor, or null.
+ */
+function resolveNode({ recorded = installedNode(), candidates = nodeCandidates(), versionOf = nodeVersionOf } = {}) {
+	const stands = (p) => {
+		if (typeof p !== 'string' || !path.isAbsolute(p)) return false;
+		try { if (!fs.statSync(p).isFile()) return false; } catch { return false; }
+		return atNodeFloor(versionOf(p));
+	};
+	return [recorded, ...candidates].find(stands) || null;
+}
+
+const everyTool = (m) => m === undefined|| m === null || m === '' || m === '*' || m === '.*';
 
 /**
  * Whether a settings object still runs this launcher whole, as install wrote it: the exact line (this launcher, the
@@ -2557,4 +2610,4 @@ if (require.main === module) {
 	else if (ackEligible) process.stdout.write(JSON.stringify({ kitAck: true }));
 }
 
-module.exports = { START_FALLBACK, CONFIG_FALLBACK, configChangeNodeCheck, UNFAMILIAR_NOTICE,configChangeAnswer, otherHomeTool, gone, kitFingerprint, runGuard, verify, settingsProblem, oldGuardEntries, runsKitGuard, recordName, legacyRecordName, recordDir, findProject, isFix, launchCommand, launcherWired, installedNode, shellDir, shq, hooksPathNow, validateHookOnFailure, userLayerLag, extractClaudeImports, detectAgentsMdShadow, skillShellDirectives, checkUnrecordedSetupGate, selfHostingKitRepo, runInstalledTestScope, m7Approved, blocksApproveCeremony, PROOF_RECORD };
+module.exports = { resolveNode, START_FALLBACK,CONFIG_FALLBACK, configChangeNodeCheck, UNFAMILIAR_NOTICE,configChangeAnswer, otherHomeTool, gone, kitFingerprint, runGuard, verify, settingsProblem, oldGuardEntries, runsKitGuard, recordName, legacyRecordName, recordDir, findProject, isFix, launchCommand, launcherWired, installedNode, shellDir, shq, hooksPathNow, validateHookOnFailure, userLayerLag, extractClaudeImports, detectAgentsMdShadow, skillShellDirectives, checkUnrecordedSetupGate, selfHostingKitRepo, runInstalledTestScope, m7Approved, blocksApproveCeremony, PROOF_RECORD };

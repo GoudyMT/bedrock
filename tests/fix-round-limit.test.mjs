@@ -103,7 +103,7 @@ function hookEdit({ root }, file = 'src/a.mjs') {
 // why: catches a cap that stays at the old numbers, or a counter with no limit, so a loop runs past two rounds unseen
 test('NEW-4 bounds.json sets unified limits fixRound 2, ciFix 2, debugTries 2, bakeoff 1 and loop.mjs preserves planted invariants', () => {
 	const shipped = JSON.parse(fs.readFileSync(path.resolve('project/.claude/bounds.json'), 'utf8'));
-	assert.deepEqual(shipped.limits, { fixRound: 2, canaryMiss: 2, visual: 3, ciFix: 2, debugTries: 2, bakeoff: 1 }, "the owner's unified caps");
+	assert.deepEqual(shipped.limits, { fixRound: 2, canaryMiss: 2, gateRerun: 2, visual: 3, ciFix: 2, debugTries: 2, bakeoff: 1 }, "the owner's unified caps");
 	// A fix round halts on its second count, per unit, and one unit by any spelling (case, a trailing space) is one count.
 	const fix = loopRepo();
 	assert.equal(count(fix, 'fix-round', 'U1').status, 0, 'the first fix round');

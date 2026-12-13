@@ -2,7 +2,7 @@
 name: orchestrator
 description: Leads ONE phase of ONE prong of an orchestrated agent-team build - plans its own team of builders, checkers and scanners (each on the model the step table in kit.config.json names), stops for the user's approval of that team plan, then runs the work through the team and reports evidence to the overseer. Use only when the overseer (the main session) hands over a complete orchestrator brief.
 model: claude-opus-5-5
-effort: high
+effort: medium
 omitClaudeMd: true
 tools: Agent, SendMessage, ToolSearch, Read, Edit, Write, Grep, Glob, Bash, PowerShell, WebSearch, WebFetch
 disallowedTools: Workflow

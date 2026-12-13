@@ -1030,3 +1030,74 @@ test('H5 release-check rejects live release notes with no # heading when expecte
 	assert.equal(r.ok, false, t.lines.join('\n'));
 	assert.match(t.lines.join('\n'), /live notes heading is "\(none\)", not "# Bedrock v1\.1\.0"/);
 });
+
+// why: catches a fork or an org whose plugin release is checked against the original owner's plugin repo
+test('EVT-0289 SPOF-10 release-check reads the plugin repo from kit.config.json pluginRepo and refuses a malformed one', () => {
+	const GOOD = 'a'.repeat(40);
+	const t = setup();
+	const plugin = kitTemp.makeTemp('rc-pluginrepo-');
+	fs.writeFileSync(path.join(plugin, 'kit-build.json'), JSON.stringify({ name: 'kit', version: '1.1.0', tag: 'v1.1.0', commit: t.merged }));
+	const seen = [];
+	const gh = (args) => {
+		seen.push(args.join(' '));
+		if (String(args[1]).includes('kit-plugin')) return { status: 0, stdout: JSON.stringify({ sha: GOOD }) };
+		return t.deps.gh(args);
+	};
+	const config = (pluginRepo) => fs.writeFileSync(path.join(t.project, 'kit.config.json'), JSON.stringify({ pluginRepo }));
+	config('acme/kit-plugin');
+	const r = releaseCheck({ ...t.opts, plugin, sha: GOOD }, { ...t.deps, gh });
+	assert.equal(r.ok, true, r.missing.join(' | '));
+	assert.ok(seen.some((a) => a.includes('repos/acme/kit-plugin/commits/refs/tags/v1.1.0')), seen.join('\n'));
+	assert.ok(!seen.some((a) => a.includes('GoudyMT/kit-plugin')), 'the default repo was still read');
+	seen.length = 0;
+	config('acme/../x/kit-plugin');
+	assert.equal(releaseCheck({ ...t.opts, plugin, sha: GOOD }, { ...t.deps, gh }).ok, false, 'a malformed pluginRepo passed');
+	assert.ok(!seen.some((a) => a.includes('kit-plugin')), 'a malformed pluginRepo reached gh');
+});
+
+// why: guards rule:post-merge-check (H11: release-check accepts EVT-0335 titled release + notes alongside legacy v1, and fails closed when audit.mjs exits non-zero without a line N: prefix)
+test('H11 release-check accepts EVT-0335 titled release and notes alongside legacy v1, and fails closed on non-zero audit exit without line N:', () => {
+	const v2Notes = '# Bedrock: Quota Freedom (v1.1.0)\n\nLong builds move across families within a hard budget.\n';
+	for (const [name, body, want] of [
+		['Bedrock: Quota Freedom (v1.1.0)', v2Notes, null],
+		['Bedrock: Quota Freedom (v1.1.0)', v2Notes.replace(/\n/g, '\r\n'), null],
+		['Bedrock v1.1.0', v2Notes, /title is "Bedrock v1\.1\.0", not "Bedrock: Quota Freedom \(v1\.1\.0\)"/],
+		['Methodology Kit: Quota Freedom (v1.1.0)', v2Notes, /title is/],
+		['Bedrock: Quota Freedom (v1.1.0)', '# Bedrock v1.1.0\n\nLong builds move across families within a hard budget.\n', /heading/],
+		['Bedrock: Quota Freedom (v1.1.0)', 'Long builds move across families within a hard budget.\n', /heading is "\(none\)"/],
+		['Bedrock: Quota Freedom (v1.1.0)', '# Bedrock: Quota Freedom (v1.1.0)\n\nDifferent body.\n', /notes are not the ones the build record writes/],
+	]) {
+		const t = setup();
+		fs.mkdirSync(path.join(t.project, 'docs', 'builds'), { recursive: true });
+		fs.writeFileSync(path.join(t.project, 'docs', 'builds', '1.1.0.json'), '{}');
+		t.facts.release = { tagName: 'v1.1.0', name, isDraft: false, body };
+		t.deps.notes = () => v2Notes;
+		const r = releaseCheck(t.opts, t.deps);
+		if (want) {
+			assert.equal(r.ok, false, `expected failure for ${name}`);
+			assert.match(all(r), want, name);
+		} else assert.equal(r.ok, true, all(r));
+	}
+	// Fail-closed when audit.mjs exits non-zero without any "line N:" prefix, or silently with no output at all.
+	for (const [script, want] of [
+		['console.log("the footer is not one line with one link"); process.exit(1);\n', /fail the release-notes audit: the footer is not one line/],
+		['process.exit(2);\n', /fail the release-notes audit: audit exited 2/],
+	]) {
+		const home = kitTemp.makeTemp('rc-h11-home-');
+		fs.mkdirSync(path.join(home, 'skills', 'release-notes'), { recursive: true });
+		fs.writeFileSync(path.join(home, 'skills', 'release-notes', 'audit.mjs'), script);
+		const prev = process.env.CLAUDE_CONFIG_DIR;
+		process.env.CLAUDE_CONFIG_DIR = home;
+		try {
+			const t = setup();
+			t.facts.release = { tagName: 'v1.1.0', isDraft: false, body: 'Some release notes.' };
+			delete t.deps.audit;
+			const r = releaseCheck(t.opts, t.deps);
+			assert.equal(r.ok, false, `audit failed open on: ${script}`);
+			assert.match(all(r), want);
+		} finally {
+			if (prev === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+			else process.env.CLAUDE_CONFIG_DIR = prev;
+		}
+	}
+});

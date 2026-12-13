@@ -173,3 +173,19 @@ process.stdin.on('data', (d) => { s += d; }).on('end', () => {
 	assert.deepEqual(JSON.parse(a.stdout).hooks, ['guard.cjs', 'owner-proof.cjs', 'task-gate.cjs']);
 	assert.deepEqual(JSON.parse(b.stdout), JSON.parse(a.stdout), 'the second run saw the same hook set and the same scrubbed env');
 });
+
+// why: catches a node upgrade (nvm, fnm, Volta, Homebrew) locking every call, or an unchecked program taking node's place
+test('EVT-0289 SPOF-03 resolveNode keeps the recorded node, else takes only an absolute, present candidate at the floor', () => {
+	const L = require(SRC);
+	assert.equal(typeof L.resolveNode, 'function', 'kit-launch.cjs exports resolveNode');
+	const dir = kitTemp.makeTemp('oh-node-');
+	const [recorded, old, good] = ['recorded', 'old', 'good'].map((n) => path.join(dir, n));
+	for (const f of [recorded, old, good]) fs.writeFileSync(f, 'node');
+	const versions = { [recorded]: '22.12.0', [old]: '18.20.4', [good]: '20.19.0', node: '24.0.0', [path.join(dir, 'absent')]: '24.0.0' };
+	const versionOf = (p) => versions[p] ?? null;
+	const candidates = ['node', path.join(dir, 'absent'), old, good];
+	assert.equal(L.resolveNode({ recorded, candidates, versionOf }), recorded);
+	fs.rmSync(recorded);
+	assert.equal(L.resolveNode({ recorded, candidates, versionOf }), good);
+	assert.equal(L.resolveNode({ recorded, candidates: ['node', old], versionOf }), null, 'nothing verified, nothing returned');
+});

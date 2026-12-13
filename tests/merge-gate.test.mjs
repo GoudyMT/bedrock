@@ -1091,3 +1091,22 @@ test('merge gate: live pr holds to the base GitHub has', () => {
 	assert.equal(r.ok, false);
 	assert.match(r.faults.join('\n'), /GitHub's base/);
 });
+
+// why: guards rule:outward-acts - catches an org repo where no user can ever pass the guard, and an allowlist that lets an unlisted login pass
+test('EVT-0289 SPOF-10 workflow-guard lets the owner or a listed approver apply owner-approved, and no one else', () => {
+	const g = fs.readFileSync(path.resolve('.github/workflows/workflow-guard.yml'), 'utf8').replace(/\r\n/g, '\n');
+	assert.match(g, /APPROVERS:\s*\$\{\{\s*vars\.KIT_APPROVERS\s*\}\}/, 'the allowlist comes from a repository variable, which a PR cannot edit');
+	const lines = g.split('\n');
+	const script = lines.slice(lines.indexOf('        run: |') + 1).map((l) => l.slice(10)).join('\n');
+	const dir = kitTemp.makeTemp('guard-approvers-');
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) echo "F scripts/test-run.mjs" ;;\n *) echo aaa ;;\nesac\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, 'run.sh'), script);
+	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'org/r', PR: '5', CHANGED: '1', ACTION: 'labeled', LABEL: 'owner-approved', HEAD: 'aaa', OWNER: 'org' };
+	const status = (SENDER, APPROVERS) => spawnSync('bash', ['run.sh'], { cwd: dir, env: { ...env, SENDER, APPROVERS }, encoding: 'utf8' }).status;
+	assert.equal(status('org', ''), 0, 'the owner still passes');
+	assert.equal(status('ana', 'bo ana'), 0, 'a listed approver passes');
+	assert.equal(status('an', 'bo ana'), 1, 'part of a listed name does not pass');
+	assert.equal(status('eve', 'bo ana'), 1, 'an unlisted login does not pass');
+	assert.equal(status('eve', ''), 1, 'an empty list admits no one else');
+	assert.equal(status('', 'bo ana'), 1, 'an empty sender does not pass');
+});

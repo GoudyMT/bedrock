@@ -14,6 +14,8 @@
 //   node .claude/loop.mjs count fix-round|canary-miss|debug-tries|bakeoff --unit <id> | visual | visual-check | ci-fix | ci-green
 //        fix-round, ci-fix, debug-tries and bakeoff also write a row to <git common dir>/kit-fix-rounds.jsonl, the ledger
 //        ci-fix.mjs and the ci-fix hook share, so a count carries across commits (ci-green writes a reset row only when kit-ci-state.json is green for HEAD)
+//        --hyp "<guess>" --fail "<what failed>" --loc <file:line> --ref "<run or log>" fold a <= 200 B retry digest onto that row
+//        fix-round and ci-fix also append one medium builder failure row to <git common dir>/kit-effort-escalations.jsonl
 //        visual-check is the owner looking: it needs their Yes to `loop visual-check <code>` (show prints it)
 //        ci-fix is one push meant to fix a red CI run; it halts at limits.ciFix when the owner set one, and ci-green
 //        (or the ci step done) ends the red streak (K210)
@@ -63,6 +65,16 @@ const LEDGER_KIND = { 'fix-round': 'fixRound', 'ci-fix': 'ciFix', 'debug-tries':
 const LEDGER_KINDS = ['fixRound', 'ciFix', 'debugTries', 'bakeoff', 'reset'];
 const LEDGER_KEYS = ['at', 'runId', 'logicalId', 'kind', 'attempt', 'limit', 'source'];
 const LEDGER_MAX_BYTES = 512;
+// Intake #1 Row 4: a retry digest { attempt, diffSha, hyp, fail, loc, ref } folded to 200 bytes rides on a ledger row, so
+// the next try reads what the last one changed, guessed and hit instead of repeating it. The rules are contracts.mjs
+// validateRetryDigest's; this script is copied into a project alone, so it holds them itself.
+const DIGEST_KEYS = ['attempt', 'diffSha', 'hyp', 'fail', 'loc', 'ref'];
+const DIGEST_MAX_BYTES = 200;
+const DIGEST_FLAGS = ['--hyp', '--fail', '--loc', '--ref'];
+// Effort Default = Medium: a failed fix round or a red CI push is one measured medium failure, the row agent-model.cjs
+// counts toward the medium -> high unlock. The tool writes it, never a brief.
+const EFFORT_FAILURE = { 'fix-round': 'check-round-fail', 'ci-fix': 'ci-red' };
+const EFFORT_ROW_MAX = 512;
 const WHO = ['alone', 'owner', 'guard'];
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
 // R2F-10: a loop write takes the same kit-events.lock event-log.mjs takes, so the two logs cannot land on each other.
@@ -156,9 +168,51 @@ const LOG = GIT ? path.join(GIT, 'kit-loop.jsonl') : null;
 const HEAD = LOG ? `${LOG}.head` : null;
 const BOUNDS = path.join(ROOT, '.claude', 'bounds.json');
 const LEDGER = GIT ? path.join(GIT, 'kit-fix-rounds.jsonl') : null;
+const EFFORT_LOG = GIT ? path.join(GIT, 'kit-effort-escalations.jsonl') : null;
 
-// The first fault in a ledger's text, or null: every non-blank line is one JSON object of exactly the seven keys, in
-// 512 bytes, with a known kind, the limit that kind carries, a whole attempt from 1, and non-empty names.
+// The first fault of a retry digest, or null.
+function digestFault(d) {
+	if (!d || typeof d !== 'object' || Array.isArray(d)) return 'the digest is not an object';
+	if (Object.keys(d).some((k) => !DIGEST_KEYS.includes(k))) return 'the digest holds a field it does not carry';
+	if (!Number.isInteger(d.attempt) || d.attempt < 1) return 'the digest has no whole attempt from 1';
+	if (typeof d.diffSha !== 'string' || !/^[0-9a-f]{7,64}$/.test(d.diffSha)) return 'the digest diffSha is not 7 to 64 hex';
+	for (const k of ['hyp', 'fail', 'loc', 'ref']) if (typeof d[k] !== 'string' || d[k].trim() === '' || !/^[\x20-\x7e]*$/.test(d[k])) return `the digest ${k} is empty or not printable ASCII`;
+	if (!/:\d+$/.test(d.loc)) return 'the digest loc names no file:line';
+	if (Buffer.byteLength(JSON.stringify(d)) > DIGEST_MAX_BYTES) return `the digest is over ${DIGEST_MAX_BYTES} bytes`;
+	return null;
+}
+// A digest folded into its cap: hyp, fail and ref are cut, the longest first; loc is never cut, so its file:line stays whole.
+function foldDigest(d) {
+	const copy = { ...d };
+	while (Buffer.byteLength(JSON.stringify(copy)) > DIGEST_MAX_BYTES) {
+		const key = ['hyp', 'fail', 'ref'].reduce((a, k) => (String(copy[k]).length > String(copy[a]).length ? k : a));
+		if (String(copy[key]).length <= 1) break;
+		const over = Buffer.byteLength(JSON.stringify(copy)) - DIGEST_MAX_BYTES;
+		copy[key] = copy[key].slice(0, Math.max(1, copy[key].length - over)).trimEnd() || copy[key].slice(0, 1);
+	}
+	return copy;
+}
+// The escalation log's problem, or null: a missing or plain file is fine; a link or a folder is never written through.
+function effortLogProblem() {
+	if (EFFORT_LOG === null) return null;
+	const st = fs.lstatSync(EFFORT_LOG, { throwIfNoEntry: false });
+	return st && (st.isSymbolicLink() || !st.isFile()) ? `${EFFORT_LOG} (kit-effort-escalations.jsonl) is a link or not a plain file` : null;
+}
+// One measured medium builder failure: {at, headSha, role, effort, failureClass, runId}, at most 512 bytes of ASCII.
+function effortAppend(failureClass) {
+	const head = safeSpawn.gitRead(ROOT, ['rev-parse', 'HEAD'], { encoding: 'utf8' });
+	const headSha = head.status === 0 ? head.stdout.trim() : '';
+	if (!/^[0-9a-f]{40}$/.test(headSha) || effortLogProblem()) return;
+	// R8-F6: a red CI run is one measured failure, whoever records it: its row carries the run id and is written once.
+	const ciRun = failureClass === 'ci-red' ? activeCiRun() : null;
+	if (ciRun !== null && fs.existsSync(EFFORT_LOG) && fs.readFileSync(EFFORT_LOG, 'latin1').split('\n').some((l) => { try { return JSON.parse(l).runId === ciRun; } catch { return false; } })) return;
+	const line = JSON.stringify({ at: new Date().toISOString(), headSha, role: 'builder', effort: 'medium', failureClass, runId: ciRun || crypto.randomUUID() });
+	if (Buffer.byteLength(line) <= EFFORT_ROW_MAX && /^[\x20-\x7e]+$/.test(line)) fs.appendFileSync(EFFORT_LOG, `${line}\n`);
+}
+
+// The first fault in a ledger's text, or null: every non-blank line is one JSON object of exactly the seven keys (and a
+// valid digest when it carries one), in 512 bytes, with a known kind, the limit that kind carries, a whole attempt from 1,
+// and non-empty names.
 function ledgerFault(text) {
 	const lines = String(text).split(/\r?\n/);
 	for (let i = 0; i < lines.length; i++) {
@@ -168,7 +222,9 @@ function ledgerFault(text) {
 		if (!r || typeof r !== 'object' || Array.isArray(r)) return `line ${i + 1} is not an object`;
 		if (Buffer.byteLength(lines[i]) > LEDGER_MAX_BYTES) return `line ${i + 1} is over ${LEDGER_MAX_BYTES} bytes`;
 		const keys = Object.keys(r);
-		if (keys.length !== LEDGER_KEYS.length || !LEDGER_KEYS.every((k) => keys.includes(k))) return `line ${i + 1} does not hold exactly ${LEDGER_KEYS.join(', ')}`;
+		const own = keys.filter((k) => k !== 'digest');
+		if (own.length !== LEDGER_KEYS.length || !LEDGER_KEYS.every((k) => own.includes(k))) return `line ${i + 1} does not hold exactly ${LEDGER_KEYS.join(', ')}`;
+		if ('digest' in r && digestFault(r.digest)) return `line ${i + 1}: ${digestFault(r.digest)}`;
 		if (!LEDGER_KINDS.includes(r.kind)) return `line ${i + 1} has an unknown kind`;
 		if (r.limit !== (r.kind === 'bakeoff' ? 1 : 2)) return `line ${i + 1} has a limit its kind does not carry`;
 		if (!Number.isInteger(r.attempt) || r.attempt < 1) return `line ${i + 1} has no whole attempt from 1`;
@@ -208,22 +264,54 @@ function ciStateGreen() {
 }
 // The ciFix rounds on the ledger since its last ciFix reset, whoever wrote them (this loop's pushes and ci-fix.mjs's runs): a
 // reset thread with no green CI cannot start the count again, because the ledger still holds the streak.
-function ledgerCiFixRounds() {
-	if (LEDGER === null) return 0;
-	let rounds = 0;
+// R8-F6: one red CI run is one round, whoever records it, so the rounds are the distinct run ids since the reset.
+function ledgerCiFixRuns() {
+	const runs = new Set();
+	if (LEDGER === null) return runs;
 	let text;
-	try { text = fs.readFileSync(LEDGER, 'utf8'); } catch { return 0; }
+	try { text = fs.readFileSync(LEDGER, 'utf8'); } catch { return runs; }
 	for (const line of text.split(/\r?\n/)) {
 		if (line.trim() === '') continue;
 		const r = JSON.parse(line);
-		if (r.kind === 'reset' && r.logicalId === 'ciFix') rounds = 0;
-		else if (r.kind === 'ciFix') rounds++;
+		if (r.kind === 'reset' && r.logicalId === 'ciFix') runs.clear();
+		else if (r.kind === 'ciFix') runs.add(String(r.runId));
 	}
-	return rounds;
+	return runs;
 }
-function ledgerAppend(s, kind, logicalId, attempt) {
-	const row = { at: new Date().toISOString(), runId: s.run.id, logicalId: String(logicalId).slice(0, 200), kind, attempt, limit: kind === 'bakeoff' ? 1 : 2, source: 'loop' };
-	fs.appendFileSync(LEDGER, `${JSON.stringify(row)}\n`);
+// The CI run a ci-fix round answers: the run id of the settled state the CI tools keep (kit-ci-state.json), or null. A
+// link, a folder or a state with no whole run id names none.
+function activeCiRun() {
+	if (!GIT) return null;
+	try {
+		const file = path.join(GIT, 'kit-ci-state.json');
+		const lst = fs.lstatSync(file);
+		if (lst.isSymbolicLink() || !lst.isFile()) return null;
+		const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+		const run = st && typeof st === 'object' && !Array.isArray(st) ? st.run : null;
+		return (typeof run === 'number' || typeof run === 'string') && /^\d+$/.test(String(run)) ? String(run) : null;
+	} catch {
+		return null;
+	}
+}
+// The round a ci-fix count takes: one past the distinct runs, unless the active run already holds a row.
+function nextCiFixRound() {
+	const runs = ledgerCiFixRuns();
+	const active = activeCiRun();
+	return runs.size + (active !== null && runs.has(active) ? 0 : 1);
+}
+function ledgerAppend(s, kind, logicalId, attempt, digest) {
+	let id = String(logicalId).slice(0, 200);
+	const at = new Date().toISOString();
+	// A ciFix row carries the CI run it answers, so ci-fix.mjs and this loop count that run once; with no CI state it is
+	// this loop's own round.
+	const runId = kind === 'ciFix' ? (activeCiRun() || `${s.run.id}#${attempt}`) : s.run.id;
+	const make = (lid) => JSON.stringify({ at, runId, logicalId: lid, kind, attempt, limit: kind === 'bakeoff' ? 1 : 2, source: 'loop', ...(digest ? { digest } : {}) });
+	let line = make(id);
+	while (id.length > 1 && Buffer.byteLength(line) > LEDGER_MAX_BYTES) {
+		id = id.slice(0, Math.max(1, id.length - Math.max(1, Buffer.byteLength(line) - LEDGER_MAX_BYTES)));
+		line = make(id);
+	}
+	fs.appendFileSync(LEDGER, `${line}\n`);
 }
 
 const out = (s) => process.stdout.write(`${s}\n`);
@@ -761,6 +849,19 @@ function main(argv) {
 		const ledgered = counter in LEDGER_KIND || counter === 'ci-green';
 		const fault = ledgered ? ledgerProblem() : null;
 		if (fault) { out(`loop: refused: ${LEDGER} is unreadable (${fault}), so the retry count cannot be kept; the owner looks at kit-fix-rounds.jsonl first. Nothing written.`); return 1; }
+		const effortFault = counter in EFFORT_FAILURE ? effortLogProblem() : null;
+		if (effortFault) { out(`loop: refused: ${effortFault}, so the measured failure cannot be kept; the owner looks at it first. Nothing written.`); return 1; }
+		let digest = null;
+		if (DIGEST_FLAGS.some((f) => rest.includes(f))) {
+			if (!(counter in LEDGER_KIND)) { out(`usage: the digest flags ${DIGEST_FLAGS.join(' ')} go only with ${Object.keys(LEDGER_KIND).join('|')}`); return 2; }
+			const diff = safeSpawn.gitRead(ROOT, ['diff', 'HEAD'], { encoding: 'utf8' });
+			const diffSha = crypto.createHash('sha256').update(diff.status === 0 ? diff.stdout : '').digest('hex').slice(0, 12);
+			// The attempt is checked here at the count it will take; the row carries the count the log settles on.
+			const next = (s.counts[key] || 0) + 1;
+			digest = foldDigest({ attempt: counter === 'ci-fix' ? Math.max(next, nextCiFixRound()) : next, diffSha, hyp: String(opt('--hyp') ?? ''), fail: String(opt('--fail') ?? ''), loc: String(opt('--loc') ?? ''), ref: String(opt('--ref') ?? '') });
+			const bad = digestFault(digest);
+			if (bad) { out(`loop: refused: ${bad}. Nothing written.`); return 1; }
+		}
 		// A ci-green count is the thread's word that CI went green: it is taken only beside a settled green state for HEAD.
 		if (counter === 'ci-green' && !ciStateGreen()) { out('loop: refused: ci-green requires a settled green CI state for HEAD. Nothing written.'); return 1; }
 		write({ kind: 'count', counter, key, ...(unit ? { unit: unitKey(unit) } : {}), ...(tap ? { tap } : {}) });
@@ -768,8 +869,9 @@ function main(argv) {
 		const limit = COUNTERS[counter] ? b.limits[COUNTERS[counter]] : null;
 		let n = counter === 'visual' ? now.visualSince : now.counts[key];
 		// The shared ledger holds the streak this log may have lost (a reset with no green CI): the count is the larger of the two.
-		if (counter === 'ci-fix') n = Math.max(n, ledgerCiFixRounds() + 1);
-		if (counter in LEDGER_KIND) ledgerAppend(s, LEDGER_KIND[counter], PER_UNIT.has(counter) ? unitKey(unit) : counter, n);
+		if (counter === 'ci-fix') n = Math.max(n, nextCiFixRound());
+		if (counter in LEDGER_KIND) ledgerAppend(s, LEDGER_KIND[counter], PER_UNIT.has(counter) ? unitKey(unit) : counter, n, digest ? foldDigest({ ...digest, attempt: n }) : null);
+		if (counter in EFFORT_FAILURE) effortAppend(EFFORT_FAILURE[counter]);
 		else if (counter === 'ci-green') ledgerAppend(s, 'reset', 'ciFix', 1);
 		if (limit && n >= limit) {
 			const why = counter === 'fix-round' ? `fix round ${n} of unit ${unitKey(unit)} (the bounds allow ${limit - 1})`

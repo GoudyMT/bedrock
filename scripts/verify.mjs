@@ -10,6 +10,8 @@
 //        whether base...HEAD changes motion; a motion change on a seat below the floor fails
 //   node scripts/verify.mjs --base-parity <base>
 //        the base's copy of the model table check judges this tree
+//   node scripts/verify.mjs --doc-freshness <base> [--mode shadow|enforce] [--cid id] [--json]
+//        warns when base...HEAD changes an agent role or a skill flag without its docs (shadow exits 0)
 //
 // Exit: 0 pass, 1 finding, 2 could not run.
 import fs from 'node:fs';
@@ -21,6 +23,7 @@ import kitTemp from '../user/kit-tools/kit-temp.cjs';
 import { isMain } from '../project/.claude/cli.mjs';
 import { buildSeatTuple, checkCommonDir } from '../user/kit-tools/contracts.mjs';
 import { rank } from '../user/kit-tools/model-table.mjs';
+import { docFreshnessDiff } from './doc-freshness.mjs';
 
 const SELF_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MOTION_FLOOR_RANK = 2;
@@ -155,6 +158,28 @@ function main(args) {
 		return value;
 	};
 	const root = rootOf(process.cwd());
+	if (args.includes('--doc-freshness')) {
+		for (const flag of ['--doc-freshness', '--mode', '--cid', '--json']) {
+			if (args.indexOf(flag) !== args.lastIndexOf(flag)) throw new CannotRun(`${flag} is given twice`);
+		}
+		const out = docFreshnessDiff({
+			root,
+			base: need('--doc-freshness'),
+			mode: args.includes('--mode') ? need('--mode') : undefined,
+			cid: args.includes('--cid') ? need('--cid') : undefined,
+		});
+		if (asJson) {
+			const payload = { mode: out.mode, exitCode: out.exitCode, hookFault: out.hookFault, code: out.code, warnings: out.warnings };
+			if (out.tripped) payload.tripped = true;
+			if (out.error) payload.error = out.error;
+			console.log(JSON.stringify(payload));
+		}
+		else {
+			for (const w of out.warnings) console.log(`WARN  ${w.surface} ${w.word}: ${w.note} (${w.file})`);
+			console.log(`doc-freshness (${out.mode}): ${out.exitCode ? `FAULT ${out.code}` : `${out.warnings.length} warning(s)`}`);
+		}
+		return out.exitCode;
+	}
 	if (args.includes('--quick')) {
 		const out = quick(root);
 		if (asJson) console.log(JSON.stringify(out));
@@ -179,7 +204,7 @@ function main(args) {
 		return low ? 1 : 0;
 	}
 	if (args.includes('--base-parity')) return baseParity(root, need('--base-parity'));
-	throw new CannotRun('usage: verify.mjs --quick | --seat-tuple | --motion <base> | --base-parity <base>');
+	throw new CannotRun('usage: verify.mjs --quick | --seat-tuple | --motion <base> | --base-parity <base> | --doc-freshness <base>');
 }
 
 if (isMain(import.meta.url, process.argv[1])) {

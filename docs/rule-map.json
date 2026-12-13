@@ -27,6 +27,7 @@
     "tests/overwatch.test.mjs",
     "tests/plan-check.test.mjs",
     "tests/plan-graph.test.mjs",
+    "tests/sweep-s2-hardening.test.mjs",
     "tests/test-budget.test.mjs",
     "tests/test-count.test.mjs",
     "tests/test-lock.test.mjs",
@@ -57,6 +58,8 @@
     "scripts/kit.mjs"
    ],
    "tests": [
+    "tests/ci-fix-hook.test.mjs",
+    "tests/guard-dispatch.test.mjs",
     "tests/guard-rows.test.mjs",
     "tests/hold-modes.test.mjs",
     "tests/kit-helpers.mjs",
@@ -71,7 +74,8 @@
     "tests/review-gate.test.mjs",
     "tests/size-band.test.mjs",
     "tests/test-count.test.mjs",
-    "tests/test-lock.test.mjs"
+    "tests/test-lock.test.mjs",
+    "tests/worker.test.mjs"
    ],
    "workflows": []
   },
@@ -172,6 +176,7 @@
     "project/.claude/test-push-scan.mjs",
     "project/.claude/visuals.mjs",
     "scripts/build-record.mjs",
+    "scripts/doc-freshness.mjs",
     "user/kit-tools/agy-adapter.cjs",
     "user/kit-tools/audits/visuals.mjs",
     "user/skills/release-notes/audit.mjs"
@@ -180,12 +185,14 @@
     "tests/agy-adapter.test.mjs",
     "tests/ci-workflows.test.mjs",
     "tests/comment-label.test.mjs",
+    "tests/doc-freshness.test.mjs",
     "tests/escape-valve.test.mjs",
     "tests/git-hooks.test.mjs",
     "tests/guard-dispatch.test.mjs",
     "tests/guard-prompts.test.mjs",
     "tests/guards-hold.test.mjs",
     "tests/guards-outside.test.mjs",
+    "tests/judgment-guard.test.mjs",
     "tests/kit-hooks.test.mjs",
     "tests/kit-install.test.mjs",
     "tests/kit-multi-install.test.mjs",
@@ -198,6 +205,7 @@
     "tests/kit-sweep.test.mjs",
     "tests/lane-state.test.mjs",
     "tests/launcher-verify.test.mjs",
+    "tests/merge-gate.test.mjs",
     "tests/owner-grant.test.mjs",
     "tests/owner-proof.test.mjs",
     "tests/owner-yes-record.test.mjs",
@@ -208,16 +216,21 @@
     "tests/run-records-kept.test.mjs",
     "tests/safe-spawn.test.mjs",
     "tests/slow/ci-install-check.test.mjs",
+    "tests/spof20-core.test.mjs",
+    "tests/sweep-s2-hardening.test.mjs",
     "tests/test-check.test.mjs",
     "tests/test-value.test.mjs",
-    "tests/use-check.test.mjs"
+    "tests/use-check.test.mjs",
+    "tests/watch.test.mjs"
    ],
    "workflows": []
   },
   "session-workflow": {
    "guards": [],
    "scripts": [],
-   "tests": [],
+   "tests": [
+    "tests/resume-packet.test.mjs"
+   ],
    "workflows": []
   },
   "visual-design-collaboration": {
@@ -243,7 +256,10 @@
   "fix-round-limit": {
    "guards": [],
    "scripts": [],
-   "tests": [],
+   "tests": [
+    "tests/ci-fix.test.mjs",
+    "tests/handoff.test.mjs"
+   ],
    "workflows": []
   },
   "instruments-and-evals": {
@@ -253,6 +269,7 @@
     "tests/ci-shape.test.mjs",
     "tests/coherence-audit.test.mjs",
     "tests/gate-seen-twice.test.mjs",
+    "tests/gate-set.test.mjs",
     "tests/kit-recall.test.mjs",
     "tests/kit-sweep-budget.test.mjs",
     "tests/mine-rules.test.mjs",
@@ -273,7 +290,10 @@
   "dual-horizon": {
    "guards": [],
    "scripts": [],
-   "tests": [],
+   "tests": [
+    "tests/horizon-trigger.test.mjs",
+    "tests/plan-check.test.mjs"
+   ],
    "workflows": []
   },
   "re-plan-on-failure": {
@@ -428,7 +448,9 @@
     "scripts/kit.mjs"
    ],
    "tests": [
+    "tests/board.test.mjs",
     "tests/coherence-audit.test.mjs",
+    "tests/contracts.test.mjs",
     "tests/hold-modes.test.mjs",
     "tests/kit-helpers.mjs",
     "tests/kit-hooks.test.mjs",
@@ -466,6 +488,7 @@
    ],
    "tests": [
     "tests/guards-hold.test.mjs",
+    "tests/judgment-guard.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/loop.test.mjs"
    ],
@@ -495,7 +518,8 @@
     "tests/kit-sweep-budget.test.mjs",
     "tests/kit-sweep-outcome.test.mjs",
     "tests/lanes.test.mjs",
-    "tests/launcher-other-home.test.mjs"
+    "tests/launcher-other-home.test.mjs",
+    "tests/sweep-s2-hardening.test.mjs"
    ],
    "workflows": []
   },
@@ -565,8 +589,11 @@
     "tests/call-cap-reserve.test.mjs",
     "tests/ci-workflows.test.mjs",
     "tests/coherence-audit.test.mjs",
+    "tests/doc-freshness.test.mjs",
     "tests/guards-hold.test.mjs",
     "tests/guards-outside.test.mjs",
+    "tests/judgment-guard.test.mjs",
+    "tests/kit-agy-install.test.mjs",
     "tests/kit-approve.test.mjs",
     "tests/kit-install.test.mjs",
     "tests/kit-plugin.test.mjs",
@@ -577,11 +604,15 @@
     "tests/link-scan.test.mjs",
     "tests/owner-proof.test.mjs",
     "tests/pre-grade.test.mjs",
+    "tests/recall-arms.test.mjs",
     "tests/recall-behave.test.mjs",
     "tests/recall-ci.test.mjs",
     "tests/resume-packet.test.mjs",
+    "tests/spof20-core.test.mjs",
+    "tests/sweep-s2-hardening.test.mjs",
     "tests/test-lock.test.mjs",
-    "tests/what-holds.test.mjs"
+    "tests/what-holds.test.mjs",
+    "tests/worker.test.mjs"
    ],
    "workflows": []
   },
@@ -597,8 +628,10 @@
    "tests": [
     "tests/build-record.test.mjs",
     "tests/comment-label.test.mjs",
+    "tests/flip-plan.test.mjs",
     "tests/kit-sweep-budget.test.mjs",
-    "tests/model-scripts.test.mjs"
+    "tests/model-scripts.test.mjs",
+    "tests/test-check.test.mjs"
    ],
    "workflows": []
   },
@@ -612,6 +645,7 @@
     "tests/ci-measure.test.mjs",
     "tests/cloud-skips.test.mjs",
     "tests/coherence-audit.test.mjs",
+    "tests/diff-residue.test.mjs",
     "tests/gate-seen-twice.test.mjs",
     "tests/gate-set.test.mjs",
     "tests/harness.test.mjs",
@@ -649,9 +683,11 @@
    ],
    "scripts": [
     "project/.claude/test-push-scan.mjs",
-    "scripts/test-integrity.mjs"
+    "scripts/test-integrity.mjs",
+    "user/kit-tools/judgment-guard.mjs"
    ],
    "tests": [
+    "tests/judgment-guard.test.mjs",
     "tests/kit-recall.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/pre-grade.test.mjs",
@@ -673,6 +709,8 @@
    ],
    "tests": [
     "tests/build-record.test.mjs",
+    "tests/diff-residue.test.mjs",
+    "tests/diff-shadow.test.mjs",
     "tests/kit-hooks.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/kit-sweep-budget.test.mjs",
@@ -685,6 +723,7 @@
     "tests/test-format.test.mjs",
     "tests/test-integrity.test.mjs",
     "tests/test-value.test.mjs",
+    "tests/unit-check.test.mjs",
     "tests/why-at-write.test.mjs"
    ],
    "workflows": []
@@ -739,9 +778,6 @@
   }
  },
  "prose": [
-  "session-workflow",
-  "fix-round-limit",
-  "dual-horizon",
   "re-plan-on-failure",
   "correction-loop",
   "features-first",

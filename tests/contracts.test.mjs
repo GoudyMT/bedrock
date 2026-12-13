@@ -468,3 +468,161 @@ test('F3.2 contracts.mjs reads families and ranks from the model catalog, refuse
 	const none = degradedRun(() => {});
 	assert.equal(none.status, 0, `control: a repo with no kit.config.json anywhere has no active family: ${none.stdout}${none.stderr}`);
 });
+
+// why: guards rule:kit-standards (SPOF-05 outage receipts, live senior models, retry digest, and Door 1)
+test('U3 contracts.mjs: SPOF-05 outage receipts, live senior ladder, retry digest, and Door 1', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('user/kit-tools/contracts.mjs'), 'utf8'), /export function verifyOutageReceipt/);
+const U3_KEY = Buffer.alloc(32, 5);
+const U3_NOW = Date.parse('2026-12-12T00:00:00.000Z');
+const u3Iso = (ms) => new Date(ms).toISOString();
+const U3_HOUR = 3600 * 1000;
+const u3Pool = (t4 = {}, t3 = {}) => ({ tier4ModelsByFamily: t4, tier3ModelsByFamily: t3 });
+const u3Outage = (mod, repoRoot, planSha256, over = {}, key = U3_KEY) => mod.signOutageReceipt({
+	schema: 'kit-outage-receipt/v1', repoRoot, planSha256, downFamilies: ['google'],
+	probeEvidence: [{ family: 'google', status: 'down', at: u3Iso(U3_NOW - 120000) }],
+	ownerAck: { method: 'm7-passkey', at: u3Iso(U3_NOW - 90000) }, issuedAt: u3Iso(U3_NOW - 60000), expiresAt: u3Iso(U3_NOW + 3 * U3_HOUR), nonce: 'outage-1', ...over,
+}, key);
+
+// why: catches an outage receipt taken unsigned, from another repo or plan, past 4 hours or 30 s of clock skew, with an agent's own ack, with no probe evidence, or naming a family the live probe sees up (SPOF-05 A20, A21, U12, U13, U16)
+await t.test('SPOF-05 contracts.mjs verifies kit-outage-receipt/v1: HMAC-SHA256, TTL <= 4h, +-30s skew, repoRoot, exact planSha256, known downFamilies, probeEvidence, a non-agent ownerAck, and fails closed on a contradicting live probe', async () => {
+	const mod = await load();
+	need(mod, ['signOutageReceipt', 'verifyOutageReceipt']);
+	assert.equal(mod.OUTAGE_RECEIPT_SCHEMA, 'kit-outage-receipt/v1');
+	assert.equal(mod.PROMOTION_RECEIPT_SCHEMA, 'kit-ruler-promotion/v1');
+	const repoRoot = kitTemp.makeTemp('u3-outage-repo-');
+	const planSha = 'b'.repeat(64);
+	const live = u3Pool({ anthropic: ['claude-fable-5-2'], openai: ['gpt-5.4'] }, { anthropic: ['claude-opus-5-5'], xai: ['grok-4.7'] });
+	const opts = (over = {}) => ({ key: U3_KEY, repoRoot, planSha256: planSha, now: U3_NOW, livePool: live, ...over });
+	const r = (over = {}, key) => u3Outage(mod, repoRoot, planSha, over, key);
+	const faults = [];
+	const want = (label, got, expected) => { if (got !== expected) faults.push(`${label}: ${got}, wanted ${expected}`); };
+	const check = (label, receipt, expected, o = opts()) => want(label, allowed(() => mod.verifyOutageReceipt(receipt, o)), expected);
+	const good = r();
+	assert.equal(good.alg, 'hmac-sha256');
+	assert.match(String(good.hmac), /^[0-9a-f]{64}$/);
+	check('a signed receipt', good, true);
+	check('a local-tty ack', r({ ownerAck: { method: 'local-tty', at: u3Iso(U3_NOW - 90000) } }), true);
+	check('a TTL of exactly 4 hours', r({ issuedAt: u3Iso(U3_NOW - 60000), expiresAt: u3Iso(U3_NOW - 60000 + 4 * U3_HOUR) }), true);
+	check('issued 29 s ahead of the clock', r({ issuedAt: u3Iso(U3_NOW + 29000) }), true);
+	check('another key', r({}, Buffer.alloc(32, 6)), false);
+	check('an edited downFamilies', { ...good, downFamilies: ['google', 'openai'] }, false);
+	check('no hmac', { ...good, hmac: undefined }, false);
+	check('a wrong schema', r({ schema: 'kit-outage-receipt/v0' }), false);
+	check('a TTL of 4 hours and 1 s', r({ issuedAt: u3Iso(U3_NOW - 60000), expiresAt: u3Iso(U3_NOW - 60000 + 4 * U3_HOUR + 1000) }), false);
+	check('issued 31 s ahead of the clock', r({ issuedAt: u3Iso(U3_NOW + 31000) }), false);
+	check('expired 31 s ago', r({ issuedAt: u3Iso(U3_NOW - 2 * U3_HOUR), expiresAt: u3Iso(U3_NOW - 31000) }), false);
+	check('another repoRoot', good, false, opts({ repoRoot: kitTemp.makeTemp('u3-outage-other-') }));
+	check('another plan', good, false, opts({ planSha256: 'c'.repeat(64) }));
+	check('a null planSha256 replayed on a plan', r({ planSha256: null }), false);
+	check('an unknown down family', r({ downFamilies: ['acme'], probeEvidence: [{ family: 'acme', status: 'down', at: u3Iso(U3_NOW - 120000) }] }), false);
+	check('no down family', r({ downFamilies: [], probeEvidence: [] }), false);
+	check('no probe evidence', r({ probeEvidence: undefined }), false);
+	check('probe evidence for another family only', r({ probeEvidence: [{ family: 'openai', status: 'down', at: u3Iso(U3_NOW - 120000) }] }), false);
+	check('an agent ack', r({ ownerAck: { method: 'agent', at: u3Iso(U3_NOW - 90000) } }), false);
+	check('a prompt ack', r({ ownerAck: { method: 'prompt', at: u3Iso(U3_NOW - 90000) } }), false);
+	check('no ack', r({ ownerAck: undefined }), false);
+	check('no live pool', good, false, opts({ livePool: undefined }));
+	check('a malformed live pool', good, false, opts({ livePool: { tier4ModelsByFamily: 'google' } }));
+	assert.deepEqual(faults, [], `kit-outage-receipt/v1 faults:\n${faults.join('\n')}`);
+	const contradicted = mod.verifyOutageReceipt(good, opts({ livePool: u3Pool({ google: ['gemini-4-carbon'] }, { anthropic: ['claude-opus-5-5'] }) }));
+	assert.equal(contradicted && contradicted.ok, false, 'a receipt naming a family the live probe sees up is refused');
+	assert.match(JSON.stringify(contradicted), /OUTAGE_CONTRADICTS_LIVE_PROBE/);
+});
+
+// why: catches a seat or deliberator that is senior in the catalog but not live, grok-4.7 seated without xhigh, a ladder step taken while a stricter one is open, or fewer than two live senior models still seating a plan lock (SPOF-05 A22, A23, L0..L3)
+await t.test('SPOF-05 contracts.mjs isLiveSeniorModel needs a live rank >= 3 model at its effort, and validateSeatTuple with a live pool walks Ladder L0..L3 and refuses under 2 live senior models', async () => {
+	const mod = await load();
+	need(mod, ['isLiveSeniorModel', 'validateSeatTuple', 'validatePlanLockReceipt']);
+	const faults = [];
+	const want = (label, got, expected) => { if (got !== expected) faults.push(`${label}: ${got}, wanted ${expected}`); };
+	const grokLive = u3Pool({ google: ['gemini-4-carbon'] }, { xai: ['grok-4.7'] });
+	want('grok-4.7 at xhigh, live', mod.isLiveSeniorModel('grok-4.7', 'xhigh', grokLive), true);
+	want('grok-4.7 at high, live', mod.isLiveSeniorModel('grok-4.7', 'high', grokLive), false);
+	want('grok-4.7 with no effort, live', mod.isLiveSeniorModel('grok-4.7', undefined, grokLive), false);
+	want('a dated tier-4 id, live', mod.isLiveSeniorModel('gemini-4-carbon-20261201', undefined, grokLive), true);
+	want('claude-opus-5-5, not live', mod.isLiveSeniorModel('claude-opus-5-5', undefined, grokLive), false);
+	want('claude-haiku-5-5 listed live', mod.isLiveSeniorModel('claude-haiku-5-5', undefined, u3Pool({}, { anthropic: ['claude-haiku-5-5'] })), false);
+	want('no live pool', mod.isLiveSeniorModel('claude-opus-5-5', undefined, undefined), false);
+	const seats = (label, list, pool, expected) => want(label, allowed(() => mod.validateSeatTuple(list, { livePool: pool })), expected);
+	const t4 = (model) => ({ tier: 4, model });
+	const t3 = (model, effort) => ({ tier: 3, model, ...(effort ? { effort } : {}) });
+	const bothT4 = u3Pool({ anthropic: ['claude-fable-5-2'], google: ['gemini-4-carbon'] }, { openai: ['gpt-5.4'] });
+	seats('L0 two live tier-4 families', [t4('claude-fable-5-2'), t4('gemini-4-carbon')], bothT4, true);
+	seats('L0 open but a tier-3 seat taken', [t4('claude-fable-5-2'), t3('gpt-5.4')], bothT4, false);
+	seats('L1 one tier-4 and a cross-family grok-4.7 at xhigh', [t4('gemini-4-carbon'), t3('grok-4.7', 'xhigh')], grokLive, true);
+	seats('L1 with grok-4.7 at high', [t4('gemini-4-carbon'), t3('grok-4.7', 'high')], grokLive, false);
+	seats('L1 with a tier-3 seat that is not live', [t4('gemini-4-carbon'), t3('gpt-5.4')], grokLive, false);
+	const noT4 = u3Pool({}, { anthropic: ['claude-opus-5-5'], openai: ['gpt-5.4'] });
+	seats('L3 two live tier-3 seats of two families', [t3('claude-opus-5-5'), t3('gpt-5.4')], noT4, true);
+	seats('L3 two tier-3 seats of one family', [t3('claude-opus-5-5'), t3('claude-opus-5-5')], u3Pool({}, { anthropic: ['claude-opus-5-5'], openai: ['gpt-5.4'] }), false);
+	seats('one live senior model', [t3('claude-opus-5-5'), t3('gpt-5.4')], u3Pool({}, { anthropic: ['claude-opus-5-5'] }), false);
+	seats('a malformed live pool', [t4('claude-fable-5-2'), t4('gemini-4-carbon')], { tier4ModelsByFamily: [] }, false);
+	want('control: no live pool keeps the strict 2xT4 rule', allowed(() => mod.validateSeatTuple([t4('gemini-4-carbon'), t3('grok-4.7', 'xhigh')])), false);
+	const lock = (deliberator) => ({ baseSha: 'a'.repeat(40), planSha256: 'b'.repeat(64), seats: [t4('claude-fable-5-2'), t4('gemini-4-carbon')], peerCrossCheck: [{ from: 'A', to: 'B', verdict: 'agree' }, { from: 'B', to: 'A', verdict: 'agree' }], deliberator, openEscalations: 0, degradedDeliberation: false, lockedAt: AT });
+	want('a live third-family deliberator', allowed(() => mod.validatePlanLockReceipt(lock({ tier: 3, model: 'gpt-5.4' }), { livePool: bothT4 })), true);
+	want('a deliberator senior in the catalog but not live', allowed(() => mod.validatePlanLockReceipt(lock({ tier: 3, model: 'grok-4.7', effort: 'xhigh' }), { livePool: bothT4 })), false);
+	assert.deepEqual(faults, [], `live senior faults:\n${faults.join('\n')}`);
+});
+
+// why: catches a retry digest that grows past 200 B, carries a newline or non-ASCII text into a brief, or drops the file:line a second try needs, so retries repeat the failed fix (Intake #1 Row 4)
+await t.test('Intake #1 contracts.mjs validates the folded retry digest {attempt, diffSha, hyp, fail, loc, ref} at <= 200 B single-line ASCII, alone and inside a fix-round row', async () => {
+	const mod = await load();
+	need(mod, ['validateRetryDigest', 'validateFixRoundRow']);
+	assert.equal(mod.RETRY_DIGEST_MAX_BYTES, 200);
+	const digest = { attempt: 1, diffSha: 'abc1234', hyp: 'off-by-one in the window', fail: 'expected 3 got 4', loc: 'src/win.mjs:42', ref: 'tests/win.test.mjs:7' };
+	assert.ok(Buffer.byteLength(JSON.stringify(digest)) <= 200, 'the fixture digest fits');
+	const faults = [];
+	const want = (label, got, expected) => { if (got !== expected) faults.push(`${label}: ${got}, wanted ${expected}`); };
+	const d = (label, value, expected) => want(label, allowed(() => mod.validateRetryDigest(value)), expected);
+	d('a full digest', digest, true);
+	d('a 200 B digest', { ...digest, hyp: digest.hyp + 'x'.repeat(200 - Buffer.byteLength(JSON.stringify(digest))) }, true);
+	d('a 201 B digest', { ...digest, hyp: digest.hyp + 'x'.repeat(201 - Buffer.byteLength(JSON.stringify(digest))) }, false);
+	d('a newline in hyp', { ...digest, hyp: 'two\nlines' }, false);
+	d('non-ASCII in fail', { ...digest, fail: `bad ${String.fromCharCode(0xe9)}` }, false);
+	d('a control character in ref', { ...digest, ref: `a${String.fromCharCode(7)}b` }, false);
+	d('attempt 0', { ...digest, attempt: 0 }, false);
+	d('attempt 1.5', { ...digest, attempt: 1.5 }, false);
+	d('a diffSha that is not hex', { ...digest, diffSha: 'not-a-sha' }, false);
+	d('no loc', { ...digest, loc: undefined }, false);
+	d('a loc with no line', { ...digest, loc: 'src/win.mjs' }, false);
+	d('no hyp', { ...digest, hyp: undefined }, false);
+	d('a digest that is no object', 'attempt 1', false);
+	const round = { kind: 'fix', limit: 2, reset: false, round: 1 };
+	want('a fix-round row with no digest', allowed(() => mod.validateFixRoundRow(round)), true);
+	want('a fix-round row with a digest', allowed(() => mod.validateFixRoundRow({ ...round, digest })), true);
+	want('a fix-round row with a 201 B digest', allowed(() => mod.validateFixRoundRow({ ...round, digest: { ...digest, hyp: 'y'.repeat(200) } })), false);
+	assert.deepEqual(faults, [], `retry digest faults:\n${faults.join('\n')}`);
+});
+
+// why: catches Door 1 letting a builder spawn through on a plan lock that only says degradedDeliberation: true, with no signed outage receipt for the live plan (SPOF-05 A20)
+await t.test('SPOF-05 Door 1 in agent-model.cjs refuses an unsigned degradedDeliberation plan lock and needs a verified kit-outage-receipt/v1 for the live plan', async () => {
+	const mod = await load();
+	need(mod, ['signOutageReceipt', 'recordNameOf']);
+	const degradedLock = (fx) => ({ baseSha: fx.base, planSha256: fx.planSha, seats: [{ tier: 4, model: 'claude-fable-5-2' }, { tier: 4, model: 'gemini-pro-orchestrator' }], peerCrossCheck: [{ from: 'A', to: 'B', verdict: 'agree' }, { from: 'B', to: 'A', verdict: 'agree' }], deliberator: { tier: 3, model: 'claude-opus-5-5' }, openEscalations: 0, degradedDeliberation: true, singleFamilyNotice: 'only two model families are live', lockedAt: AT });
+	const withKey = (fx) => {
+		const dir = path.join(fx.home, 'kit-guard', mod.recordNameOf(fx.repo));
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(path.join(dir, 'red-run.key'), U3_KEY);
+	};
+	const healthy = amFixture();
+	assert.deepEqual(healthy.run([spawnOf('builder')]), [null], 'control: a full-deliberation lock lets the builder through');
+	const unsigned = amFixture();
+	unsigned.put('kit-plan-lock.json', degradedLock(unsigned));
+	withKey(unsigned);
+	const wrongKey = amFixture();
+	wrongKey.put('kit-plan-lock.json', degradedLock(wrongKey));
+	withKey(wrongKey);
+	wrongKey.put('kit-outage-receipt.json', u3Outage(mod, wrongKey.repo, wrongKey.planSha, { issuedAt: new Date(Date.now() - 60000).toISOString(), expiresAt: new Date(Date.now() + U3_HOUR).toISOString() }, Buffer.alloc(32, 6)));
+	const otherPlan = amFixture();
+	otherPlan.put('kit-plan-lock.json', degradedLock(otherPlan));
+	withKey(otherPlan);
+	otherPlan.put('kit-outage-receipt.json', u3Outage(mod, otherPlan.repo, 'c'.repeat(64), { issuedAt: new Date(Date.now() - 60000).toISOString(), expiresAt: new Date(Date.now() + U3_HOUR).toISOString() }));
+	for (const [label, fx] of [['no outage receipt', unsigned], ['a receipt signed by another key', wrongKey], ['a receipt for another plan', otherPlan]]) {
+		const got = fx.run([spawnOf('builder')])[0];
+		assert.ok(denied(got), `Door 1 refuses a degraded lock with ${label}, got ${JSON.stringify(got)}`);
+		const reason = got.hookSpecificOutput.permissionDecisionReason;
+		assert.match(reason, /outage/i, `Door 1 names the outage receipt for ${label}`);
+		assert.match(reason, /^[\x20-\x7e]+$/, 'the refusal is ASCII');
+	}
+});
+});
