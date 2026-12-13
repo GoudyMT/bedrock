@@ -497,6 +497,7 @@ test('U4 approve.mjs --owner-yes refuses a passkey tap from before the ask and s
 //   the manifest is { files: { "docs/visuals/<name>.svg": "<64-hex sha256>" } }
 //   README picture and SVG freshness faults are rows under doc-code-drift; the effort floor faults sit under eval-and-floor
 test('U6: EVT-0332 Bedrock README v2, SVG manifest freshness & SPOF-22 effort-aware floor', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('scripts/coherence-audit.mjs'), 'utf8'), /EVT-0332|MANIFEST|svg/i);
 	const { createHash } = await import('node:crypto');
 	const NAMES = ['system-loop', 'enforcement', 'boundary', 'graduation'];
 	const SVGS = NAMES.flatMap((n) => ['light', 'dark'].map((th) => `docs/visuals/readme-${n}-${th}.svg`));

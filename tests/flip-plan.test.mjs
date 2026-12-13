@@ -217,8 +217,9 @@ test('flip-plan counts only finite ms of 0 or more, and an unknown cost is picke
 	assert.equal(r.used, 90);
 });
 
-// why: guards Intake #1 Rows 1 and 6 (ComputeWise): fastest-first direct-suite flips and a base map translated to HEAD lines (3/6 flips were misplaced)
+// why: guards rule:tdd (Intake #1 Rows 1 and 6 ComputeWise: fastest-first direct-suite flips and a base map translated to HEAD lines)
 test('U4 flip-plan orders a flip\'s tests direct-suite then fastest first, translates a base map to HEAD lines, and the map carries each test\'s ms', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('scripts/flip-plan.mjs'), 'utf8'), /export function translateMap/);
 	// why: catches a flip that runs a slow unrelated suite before the fast direct one (7527 ms -> 1944 ms when sorted)
 	await t.test('orderTests puts the direct suite first, then ascending ms, with unknown ms last', async () => {
 		const mod = await import(pathToFileURL(PLAN).href);

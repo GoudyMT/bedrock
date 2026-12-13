@@ -1688,8 +1688,9 @@ test('parseLog splits K401 OVER, TREND and ::warning:: lines into notices and ke
 	}
 });
 
-// why: guards Intake #1 Row 4 (folded retry digest on each ciFix round) and Effort Default = Medium (a red CI run is one measured medium failure) in ci-fix.mjs
+// why: guards rule:fix-round-limit (Intake #1 Row 4 folded retry digest on each ciFix round and Effort Default = Medium in ci-fix.mjs)
 test('U4 ci-fix diagnose writes a folded retry digest and one medium failure row per red run', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('user/kit-tools/ci-fix.mjs'), 'utf8'), /kit-effort-escalations\.jsonl/);
 	const { pathToFileURL } = await import('node:url');
 	const contracts = await import(pathToFileURL(path.join(KIT, 'user', 'kit-tools', 'contracts.mjs')).href);
 	const ledgerFile = (root) => path.join(root, '.git', 'kit-fix-rounds.jsonl');

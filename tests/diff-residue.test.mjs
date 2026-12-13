@@ -66,6 +66,7 @@ const residue = (dir, args) => spawnSync(process.execPath, [TOOL, ...args], { cw
 
 // why: guards rule:test-value (Intake #1 Row 2: DRA-SubHunk names unneeded added code with 0 auto-revert)
 test('U4 diff-residue names an added sub-hunk no test needs, keeps a needed one, skips a revert that cannot parse, and changes nothing', async (t) => {
+	assert.equal(fs.existsSync(path.resolve('scripts/diff-residue.mjs')), true, 'scripts/diff-residue.mjs exists');
 	// why: catches sub-hunk splitting that merges two separate added runs into one, so a needed line hides an unneeded one
 	await t.test('subHunks splits the added lines of a -U0 diff into contiguous HEAD-side runs per file', async () => {
 		assert.ok(fs.existsSync(TOOL), 'scripts/diff-residue.mjs is not built yet');

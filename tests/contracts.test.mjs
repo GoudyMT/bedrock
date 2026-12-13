@@ -469,8 +469,9 @@ test('F3.2 contracts.mjs reads families and ranks from the model catalog, refuse
 	assert.equal(none.status, 0, `control: a repo with no kit.config.json anywhere has no active family: ${none.stdout}${none.stderr}`);
 });
 
-// why: guards SPOF-05 outage receipts, live senior models, retry digest, and Door 1
+// why: guards rule:kit-standards (SPOF-05 outage receipts, live senior models, retry digest, and Door 1)
 test('U3 contracts.mjs: SPOF-05 outage receipts, live senior ladder, retry digest, and Door 1', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('user/kit-tools/contracts.mjs'), 'utf8'), /export function verifyOutageReceipt/);
 const U3_KEY = Buffer.alloc(32, 5);
 const U3_NOW = Date.parse('2026-12-12T00:00:00.000Z');
 const u3Iso = (ms) => new Date(ms).toISOString();

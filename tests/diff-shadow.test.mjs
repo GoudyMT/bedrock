@@ -30,6 +30,7 @@ const oldImpl = (x, cp) => {
 
 // why: guards rule:test-value (Weekly #1 O-0 differential shadow parity: a port with the same outputs must report parity and no groups)
 test('U4 diff-shadow runShadow reports parity for an identical port and groups each mismatch by its first diverging stage', async (t) => {
+	assert.equal(fs.existsSync(path.resolve('scripts/diff-shadow.mjs')), true, 'scripts/diff-shadow.mjs exists');
 	// why: catches a shadow runner that reports a drift where none is, or counts a matched input as a mismatch
 	await t.test('an identical new implementation is full parity with no groups', async () => {
 		const m = await load();
@@ -109,6 +110,7 @@ test('U4 diff-shadow runShadow reports parity for an identical port and groups e
 
 // why: guards rule:test-value (Weekly #1 O-0: the runner is a zero-dep offline CLI, so a shadow gate never needs the network or a package)
 test('U4 diff-shadow CLI runs a corpus file offline, exits 0 on parity, 1 on drift and 2 on bad use, and imports only node builtins', async (t) => {
+	assert.equal(fs.existsSync(path.resolve('scripts/diff-shadow.mjs')), true, 'scripts/diff-shadow.mjs exists');
 	const dir = kitTemp.makeTemp('diff-shadow-');
 	const put = (name, text) => { fs.writeFileSync(path.join(dir, name), text); return path.join(dir, name); };
 	const oldMod = put('old.mjs', 'export default (x, cp) => { cp("parse", x * 2); return x * 2 + 1; };\n');

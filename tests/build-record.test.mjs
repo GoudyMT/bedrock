@@ -1138,6 +1138,7 @@ test('U1 Intake #50 choice B: rec.visuals.itemIds binds a folded multi-image gal
 //   release: { brand, headline, visualCaption, items: [string], safety }
 //   a bar is "[" + 10 cells of "#" or "." + "]"; the PR H1 of a dual body is "## <buildTitle> (v<version>)"
 test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('scripts/build-record.mjs'), 'utf8'), /export function buildTitleFaults/);
 	const br = await import('../scripts/build-record.mjs');
 	const SHA = 'b'.repeat(40);
 	const chartUrl = `https://github.com/o/r/raw/${SHA}/docs/visuals/feat/quota/stalls.png`;
@@ -1278,7 +1279,7 @@ test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', 
 		assert.equal(nonEmpty.filter((l) => l === '**End Human Review**').length, 1);
 		assert.ok(safety < at('**End Human Review**'), 'Safety sits after the boundary');
 		assert.ok(at('<summary>Catch-up record') > at('**Start Agent Review**'), 'the Catch-up record fold is not after the boundary');
-		assert.ok(body.includes('- **Secrets:** no secrets or account information in the diff.'), 'the agent half lost the Secrets line');
+		assert.ok(body.includes('- **Secrets:** no secrets or account information in the diff.'), 'the agent half lost the Secrets line'); // pin: 3
 		// The CLI writes the same body, and both audits and the body check pass it.
 		const dir = recDir(rec);
 		const cli = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'pr'], { encoding: 'utf8', cwd: dir, env: { ...process.env, KIT_RECORD_ROOT: dir } });
@@ -1320,7 +1321,7 @@ test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', 
 		assert.deepEqual(problems(rec), []);
 		const body = prBody(rec);
 		assert.equal(body.split('\n')[0], '## Quota: add quota freedom');
-		assert.doesNotMatch(body, /\*\*End Human Review\*\*|\*\*Start Agent Review\*\*|Catch-up record/);
+		assert.doesNotMatch(body, /\*\*End Human Review\*\*|\*\*Start Agent Review\*\*|Catch-up record/); // pin: 1
 		const dir = recDir(rec);
 		assert.equal(runAudit(full, dir, rec, body).status, 0, failed(runAudit(full, dir, rec, body)));
 		assert.match(problems(V4({ cardFormat: 'fancy' })).join('\n'), /cardFormat/);

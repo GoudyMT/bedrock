@@ -1009,8 +1009,9 @@ test('bypass: a relative mixed-case CLAUDE_CONFIG_DIR is still ignored by the re
 	assert.equal(fs.existsSync(path.join(used, 'watch.json')), true, 'watch.mjs writes under an absolute CLAUDE_CONFIG_DIR');
 });
 
-// why: guards Effort Default = Medium in ci-fix.cjs: a red CI run the hook reads is the hook-written measured failure that agent-model.cjs counts, never a brief's claim
+// why: guards rule:agent-role-table (Effort Default = Medium in ci-fix.cjs: a red CI run the hook reads is the hook-written measured failure that agent-model.cjs counts, never a brief's claim)
 test('U4 ci-fix.cjs appends one medium builder failure row per red CI run it reads from gh', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('user/kit-hooks/ci-fix.cjs'), 'utf8'), /kit-effort-escalations\.jsonl/);
 	const preload = path.join(kitTemp.makeTemp('ci-fix-hook-u4-'), 'gh-u4.cjs');
 	fs.writeFileSync(preload, [
 		"const path = require('node:path');",

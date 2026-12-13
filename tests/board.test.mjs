@@ -311,6 +311,7 @@ test('the browser opens only for a run that has not opened it, never under CI, a
 });
 
 // why: catches a moved kit checkout losing its developer view, and repo markers alone letting a consumer pass as the kit
+// planted: {"file":"user/kit-tools/board.mjs","was":"return normPath(fs.realpathSync.native(common)) === normPath(fs.realpathSync.native(src.gitCommonDir));","to":"return false;"}
 test('EVT-0289 SPOF-14 the installed board reads a moved kit checkout as the kit by git common dir plus repo markers', async () => {
 	const home = kitTemp.makeTemp('board-moved-home-');
 	for (const f of ['board.mjs', 'safe-spawn.cjs', 'ledger.mjs', 'plan-drift.mjs']) write(home, `.claude/kit-tools/${f}`, fs.readFileSync(path.join(SRC, 'user', 'kit-tools', f)));

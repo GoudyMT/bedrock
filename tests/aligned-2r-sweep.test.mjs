@@ -564,8 +564,9 @@ test('U2 sweep hardening: approve.mjs enforces RECORD taxonomy fields and ref-ch
 	assert.equal(approvalLog(degDir).pop().decision, 'fix');
 });
 
-// why: guards SPOF-04 runtime bundle and SPOF-05 degradedFaults in approve.mjs twins
+// why: guards rule:pre-pr-deep-sweep (SPOF-04 runtime bundle and SPOF-05 degradedFaults in approve.mjs twins)
 test('U3 approve.mjs twins: SPOF-04 runtime bundle and SPOF-05 degradedFaults', async (t) => {
+assert.match(fs.readFileSync(path.resolve('user/skills/pre-pr-sweep/approve.mjs'), 'utf8'), /export function degradedSeatFaults/);
 const U3_TWIN = path.resolve('project/.agents/skills/pre-pr-sweep/approve.mjs');
 function u3ApproveChild(body, args, cwd) {
 	const dir = kitTemp.makeTemp('u3-approve-');
