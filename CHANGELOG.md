@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.1.1 - 2026-12-13
+
+Stops fixture test leaks into coverage map parts and fails closed on phantom map entries.
+
+### Fixed
+- Sets `KIT_MAP_OFF=1` in `user/kit-tools/unit-check.mjs`, `user/kit-tools/flow-check.mjs`, `tests/cloud-skips.test.mjs`, and `tests/lane-state.test.mjs` so inner fixture test runs never write into the outer coverage map (K555 / EVT-0369).
+- Splits `KIT_TRACE_DIR` from `KIT_MAP_DIR` in `tests/map-trace.cjs`, enforces `KIT_MAP_ROOT` in `tests/harness.mjs`, and fails closed in `scripts/test-run.mjs` `buildMap()` on phantom `entry.file` while keeping `map-merge.mjs` fail-closed.
+- Amends `docs/builds/2.1.0.json` to document `judgment-guard` shipping enforced with the `hub-judgment-rollback.json` latch (K556) and to correct the PR-base test count to `3313->3438` (K557).
+
 ## 2.1.0 - 2026-12-13
 
 Adds multi-provider Recall Gate v2, 4-family RULER, effort-medium, and README v2.
