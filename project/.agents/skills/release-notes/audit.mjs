@@ -254,10 +254,13 @@ const uncommented = (text) => { let t = String(text), was; do { was = t; t = t.r
 // shared check reads it); a Screenshot image outside the section is never left unchecked.
 const hasVisuals = /^#{1,6}[ \t]*Visuals[ \t]*$|<summary>\s*Visuals:/im.test(text);
 const hasShots = /!\[Screenshot: /i.test(text);
+// Release Notes v2 (EVT-0335): the H1 is "# <Brand>: <Title> (v<ver>)"; its Visuals section is a caption and pinned
+// pictures, checked below, not the metrics table of the older notes.
+const V2 = /^# [^:#\n]+: [^\n]+ \(v\d+\.\d+\.\d+\)$/.test(lines[0].replace(/\r$/, ''));
 if (hasVisuals || hasShots) {
   const { checkSection, locateAll, repoOf } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'visuals.mjs')).href);
   const flat = text.replace(/\r\n/g, '\n');
-  if (hasVisuals) {
+  if (hasVisuals && !V2) {
     const origin = safeSpawn.gitRead(process.cwd(), ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
     // The version's build record, when there is one, binds each screenshot to its item (as the PR audit does); a version
     // that is no plain name reads none. A repo is judged only when origin was read: null (not on GitHub) refuses every image.
@@ -279,6 +282,40 @@ if (hasVisuals || hasShots) {
   const { claimedMoves } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'visuals.mjs')).href);
   const moves = claimedMoves(text);
   if (moves.length) faults.push(`a measured move with no Visuals: "${moves[0]}" needs a Visuals section`);
+}
+
+// Release Notes v2: the H1 names this version, 120 to 170 words, no fold, an unfolded Visuals section whose caption comes
+// before its pinned pictures, an Upgrading & safety section, and a footer of one link.
+if (V2) {
+  const flat = text.replace(/\r\n/g, '\n');
+  const vlines = flat.split('\n');
+  const named = /\(v(\d+\.\d+\.\d+)\)$/.exec(vlines[0])[1];
+  if (named !== version.replace(/^v/, '')) faults.push(`line 1: the title names v${named}, the release is ${version}`);
+  const words = flat.split(/\s+/).filter(Boolean).length;
+  if (words < 120 || words > 170) faults.push(`${words} words: release notes v2 run 120 to 170 words`);
+  if (/<details\b/i.test(flat)) faults.push('a fold: release notes v2 show every section open');
+  if (!vlines.includes('## Upgrading & safety')) faults.push('no "## Upgrading & safety" section');
+  const images = vlines.filter((l) => /!\[/.test(l));
+  const at = vlines.indexOf('## Visuals');
+  if (images.length && at < 0) faults.push('pictures with no ## Visuals section');
+  if (at >= 0) {
+    const stop = vlines.findIndex((l, i) => i > at && /^#{1,2} /.test(l));
+    const part = vlines.slice(at + 1, stop < 0 ? vlines.length : stop).filter((l) => l.trim());
+    if (!part.length || /^\s*(!\[|<|\||#)/.test(part[0])) faults.push('Visuals: the caption comes first, before its picture');
+    if (!part.some((l) => /^!\[/.test(l))) faults.push('Visuals: no picture');
+  }
+  if (images.length) {
+    const { CHART_LINE, SCREEN_LINE, SHOT_LINE, repoOf } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'visuals.mjs')).href);
+    const origin = safeSpawn.gitRead(process.cwd(), ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
+    const repo = origin.status === 0 ? repoOf(origin.stdout) : undefined;
+    for (const l of images) {
+      if (![CHART_LINE, SCREEN_LINE, SHOT_LINE].some((re) => re.test(l.trim()))) { faults.push('Visuals: a picture not pinned to a full commit under docs/visuals/'); continue; }
+      const from = /github\.com\/([\w.-]+\/[\w.-]+)\//.exec(l)[1];
+      if (repo !== undefined && (repo === null || from.toLowerCase() !== repo.toLowerCase())) faults.push(`Visuals: a picture from ${from}, not this repo`);
+    }
+  }
+  const last = vlines.map((l) => l.trim()).filter(Boolean).pop() || '';
+  if ((last.match(/\]\(/g) || []).length !== 1) faults.push('the footer is not one line with one link');
 }
 
 const pkg = path.join(process.cwd(), 'package.json');

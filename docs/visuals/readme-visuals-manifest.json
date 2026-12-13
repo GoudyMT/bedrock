@@ -1,0 +1,12 @@
+{
+  "files": {
+    "docs/visuals/readme-system-loop-light.svg": "6e6581efbde5b9098c7ffc7ae9cb0ded2d1edd8e0e17f605091fa54cac16fb7e",
+    "docs/visuals/readme-system-loop-dark.svg": "4bb94930197edd9af362b7561158ac18a6e0193eb1d17522cf87f74dc822f2a7",
+    "docs/visuals/readme-enforcement-light.svg": "a02bcce2ba4a3087ba489c65aca20ec364e4a402b67bcd08c75afc98cd1f3a9e",
+    "docs/visuals/readme-enforcement-dark.svg": "9c9c6ee4286b23861cbeb6632d71f0c6be59bb95abdb82864cf01d6b347ba5c8",
+    "docs/visuals/readme-boundary-light.svg": "389f8d4667bcbf70d1ba4cf43a6aa13df0411f6d7a13f2facf9baad43e770413",
+    "docs/visuals/readme-boundary-dark.svg": "18f4884209a37df325da4286b885312d5914544cfc28a8cfd72207670d7f8517",
+    "docs/visuals/readme-graduation-light.svg": "fcdccd6994e8108ed4bcc69c0efc89526d0d892ea43149f6549f207a74669de8",
+    "docs/visuals/readme-graduation-dark.svg": "962635cb6ad691ea449c03f618c6ce77faa637dfc82b7ebcaae5fe7cedd0aaa4"
+  }
+}

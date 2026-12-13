@@ -42,6 +42,11 @@ const CLEAN = ['secrets or account information in the diff', ...(Array.isArray(p
 const written = readFileSync(file, 'utf8').replace(/\r\n?/g, '\n');
 const body = entities(written);
 const lines = body.split('\n');
+// PR Body v4 (dual audience, from 2.1.0): a human half, the boundary **End Human Review** / --- / **Start Agent Review**,
+// then the Standard sections whole in one Catch-up record fold. Any trace of the boundary or the fold reads the body as
+// dual, so a misspelt boundary fails its own row rather than passing as a Standard body.
+const DUAL = /\*\*\s*(end human review|start agent review)\s*\*\*|<summary>\s*catch-up record/i.test(body);
+const BOUNDARY_START = '**Start Agent Review**';
 const rows = [];
 const row = (name, ok, detail) => rows.push({ name, ok, detail });
 
@@ -193,12 +198,17 @@ const wordCount = (s) => s.split(/\s+/).filter(Boolean).length;
 // The title is the squash commit's subject on main (T13, the owner: "type: subject"); the H1 leads with the area.
 const subject = title.replace(/^[a-z]+(\([a-z0-9-]+\))?: /, '');
 row('title is type: subject, at most 72 with the squash suffix', /^(feat|fix|refactor|test|docs|chore|security|perf)(\([a-z0-9-]+\))?: [a-z0-9`]/.test(title) && squash <= 72, `${title} (${squash} with the suffix)`);
-row('H1 is <Area>: <line>, no type prefix', /^## [A-Z][A-Za-z ]+: [a-z]/.test(lines[0]) && !/^## (feat|fix|chore|security|docs)/.test(lines[0]), lines[0]);
-row('H1 line carries the title subject', lines[0].endsWith(subject), `subject: ${subject}`);
-// A heading whose area repeats the subject's first word reads twice ("Grants: grant ..."): the area names the part, the subject what changed.
-const stem = (w) => String(w || '').toLowerCase().replace(/[^a-z0-9]/g, '').replace(/(es|s)$/, '');
-const area = (/^## ([^:]+):/.exec(lines[0]) || [])[1] || '';
-row('H1 area does not repeat the subject', !area || stem(area.split(/\s+/).pop()) !== stem(subject.split(/\s+/)[0]), `${area} / ${subject.split(/\s+/)[0] || ''}`);
+if (DUAL) {
+	// EVT-0335: a dual body leads with the build's own title and version, "## <Title> (v<ver>)".
+	row('H1 is <Title> (v<version>)', /^## [A-Za-z][A-Za-z0-9&' -]{2,31} \(v\d+\.\d+\.\d+\)$/.test(lines[0]), lines[0]);
+} else {
+	row('H1 is <Area>: <line>, no type prefix', /^## [A-Z][A-Za-z ]+: [a-z]/.test(lines[0]) && !/^## (feat|fix|chore|security|docs)/.test(lines[0]), lines[0]);
+	row('H1 line carries the title subject', lines[0].endsWith(subject), `subject: ${subject}`);
+	// A heading whose area repeats the subject's first word reads twice ("Grants: grant ..."): the area names the part, the subject what changed.
+	const stem = (w) => String(w || '').toLowerCase().replace(/[^a-z0-9]/g, '').replace(/(es|s)$/, '');
+	const area = (/^## ([^:]+):/.exec(lines[0]) || [])[1] || '';
+	row('H1 area does not repeat the subject', !area || stem(area.split(/\s+/).pop()) !== stem(subject.split(/\s+/)[0]), `${area} / ${subject.split(/\s+/)[0] || ''}`);
+}
 
 // The Visuals chart image line is a link, not prose (K125); any other line, an image or not, keeps the limit.
 const long = lines.map((l, i) => [i + 1, l]).filter(([, l]) => !isTable(l) && !CHART_LINE.test(l.trim()) && !SHOT_LINE.test(l.trim()) && !SCREEN_LINE.test(l.trim()) && l.length > 110).map(([n, l]) => [n, l.length]);
@@ -215,7 +225,8 @@ const banned = [/\bAI\b/, /\bagents?\b/i, /\bsubagents?\b/i, /\bclaude\b/i, /\ba
 const codeSpan = (s) => /[/.]|(^|\s)-/.test(s.slice(1, -1));
 const prose = (l) => l.replace(/`[^`]*`/g, (s) => (codeSpan(s) ? '``' : s))
 	.replace(/(?:[\w~.-]*\/)*[\w-]+\.(md|mjs|cjs|js|json|ya?ml|txt|sh|ps1|py|ts|png|svg)\b|(?<![\w.])\.[a-z][\w-]*\/[\w./-]*/gi, ' ');
-const bannedHits = banned.flatMap((re) => proseLines.flatMap((l, i) => (re.test(prose(l)) ? [`${re} @${i + 1}`] : [])));
+// The one exempt line: the exact boundary **Start Agent Review**, alone on its line. Any other spelling keeps the rule.
+const bannedHits = banned.flatMap((re) => proseLines.flatMap((l, i) => (!(DUAL && l === BOUNDARY_START) && re.test(prose(l)) ? [`${re} @${i + 1}`] : [])));
 row('no mechanism or AI words', bannedHits.length === 0, bannedHits.join(', ') || 'none');
 
 const vault = /docs\/sweeps|docs\/superpowers|docs\/decisions|_Master|_Working|_Active|_Session|_Loop|\.claude\//;
@@ -226,13 +237,18 @@ row('no vault paths', vaultHits.length === 0, vaultHits.length ? `lines ${vaultH
 // is the section's name; the body is read as the same four sections, so the unfolded Standard body and the folded one
 // both pass, and every check below (fix span, Secrets line, review receipt, tier, dimensions) reads the same text.
 const FOLDED = /(^|\n)<details>\n<summary>(Design decisions|Verification|Review)<\/summary>\n\n([\s\S]*?)\n<\/details>(?=\n|$)/g;
-const shape = body.replace(FOLDED, (m, lead, name, inner) => `${lead}### ${name}\n\n${inner}`);
+// A dual body's four sections are the ones inside its Catch-up record fold; its human half is read on its own below.
+const CATCH_UP = /(?:^|\n)<details>\n<summary>Catch-up record<\/summary>\n\n([\s\S]*)\n<\/details>\n?$/.exec(body);
+const humanEnd = body.indexOf('\n**End Human Review**');
+const human = DUAL ? body.slice(0, humanEnd < 0 ? body.length : humanEnd) : '';
+const shape = (DUAL ? (CATCH_UP ? CATCH_UP[1] : '') : body).replace(FOLDED, (m, lead, name, inner) => `${lead}### ${name}\n\n${inner}`);
 const shapeLines = shape.split('\n');
 const sections = shapeLines.filter((l) => l.startsWith('### ')).map((l) => l.slice(4));
 const wanted = ['Summary', 'Design decisions', 'Verification', 'Review'];
 // K125: Visuals is the one optional fifth section, after Review, and its numbers are checked by the script that writes
 // it (rule:post-merge-check). 1.58.0: a Value Card body shows its lead Visuals right under Summary instead.
-row('the four ### sections, in order', [wanted, [...wanted, 'Visuals'], ['Summary', 'Visuals', ...wanted.slice(1)]].some((w) => JSON.stringify(sections) === JSON.stringify(w)), sections.join(' / '));
+if (DUAL) row('the four ### sections, in order, in the Catch-up record', JSON.stringify(sections) === JSON.stringify(wanted), sections.join(' / ') || 'no Catch-up record fold closing the body');
+else row('the four ### sections, in order', [wanted, [...wanted, 'Visuals'], ['Summary', 'Visuals', ...wanted.slice(1)]].some((w) => JSON.stringify(sections) === JSON.stringify(w)), sections.join(' / '));
 // The chart image must come from this repo: origin's owner and name.
 const origin = safeSpawn.gitRead(root, ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
 // Record traceability: the version's build record, when there is one, binds the visual to its items.
@@ -240,9 +256,34 @@ let record = null;
 try { record = JSON.parse(readFileSync(path.join(root, 'docs', 'builds', `${readFileSync(path.join(root, 'VERSION'), 'utf8').trim()}.json`), 'utf8')); } catch { /* no record */ }
 // A repo is judged only when origin was read: null (origin is not on GitHub) refuses every image, while an unreadable
 // origin (no remote at all) leaves the repo unset, as before.
-const visualsFaults = checkSection(body.replace(/\r\n/g, '\n'), '###', { repo: origin.status === 0 ? repoOf(origin.stdout) : undefined, record });
+const originRepo = origin.status === 0 ? repoOf(origin.stdout) : undefined;
 const visualsSections = locateAll(body.replace(/\r\n/g, '\n'));
-row('Visuals: numbers, chart and why lines check out', visualsFaults.length === 0, visualsFaults.join('; ') || (visualsSections.length ? 'checked' : 'no section'));
+if (DUAL) {
+	// A dual Visuals section is pictures with a What to look at line each, and the card's metric lines: every image is
+	// pinned to a full commit under docs/visuals/ (this repo's, when origin is read), and no table or chart block of its own.
+	const vis = visualsSections.length === 1 && !visualsSections[0].fold ? visualsSections[0].body.split('\n') : null;
+	const images = vis ? vis.filter((l) => /!\[/.test(l)) : [];
+	const pinned = (l) => [CHART_LINE, SCREEN_LINE, SHOT_LINE].map((re) => re.exec(l.trim())).find(Boolean);
+	const faults = [];
+	if (!vis) faults.push('one unfolded ### Visuals section');
+	else {
+		if (!images.length) faults.push('no picture');
+		for (const l of images) {
+			const m = pinned(l);
+			if (!m) faults.push('an image not pinned to a full commit under docs/visuals/');
+			else if (originRepo !== undefined) {
+				const [owner, name] = m[0].match(/github\.com\/([\w.-]+)\/([\w.-]+)\//).slice(1);
+				if (originRepo === null || `${owner}/${name}`.toLowerCase() !== originRepo.toLowerCase()) faults.push(`an image from ${owner}/${name}, not this repo`);
+			}
+		}
+		if (!vis.some((l) => /^What to look at: \S/.test(l))) faults.push('no "What to look at:" line');
+		if (vis.some((l) => /^\s*\|/.test(l) || /^\s*(```|~~~)/.test(l))) faults.push('a table or code block');
+	}
+	row('Visuals: pinned pictures, each with What to look at', faults.length === 0, faults.join('; ') || `${images.length} picture(s)`);
+} else {
+	const visualsFaults = checkSection(body.replace(/\r\n/g, '\n'), '###', { repo: originRepo, record });
+	row('Visuals: numbers, chart and why lines check out', visualsFaults.length === 0, visualsFaults.join('; ') || (visualsSections.length ? 'checked' : 'no section'));
+}
 // R1-F2: a Visuals section ends at a fold (Design decisions, Verification or Review) only in the Value Card order, and
 // the text outside it is read whole for private data and images, so nothing hides in a fold the section check never reaches.
 const flatBody = body.replace(/\r\n/g, '\n');
@@ -258,8 +299,15 @@ row('no private data or image outside the Visuals section', hiding.length === 0,
 const moves = claimedMoves(body);
 row('a claimed measured move carries Visuals', !moves.length || visualsSections.length > 0, moves.length ? `${moves.length} claimed: ${moves[0]}` : 'none claimed');
 
-const framing = body.slice(body.indexOf('\n') + 1, body.indexOf('### Summary')).trim();
-row('framing of 1-3 lines before Summary', framing.length > 0 && !framing.startsWith('#') && framing.split('\n').length <= 3, `${framing.split('\n').length} lines`);
+if (DUAL) {
+	// The brief: two plain sentences under the H1, with no label ("Why it matters:" sells; the sentences say it).
+	const brief = body.slice(body.indexOf('\n') + 1, body.indexOf('\n### ')).trim();
+	const ends = (brief.match(/[.!?](\s|$)/g) || []).length;
+	row('brief of two plain sentences before the first section', brief.length > 0 && !/^[#<!|-]/.test(brief) && brief.split('\n').length <= 3 && ends === 2, `${brief.split('\n').length} line(s), ${ends} sentence(s)`);
+} else {
+	const framing = body.slice(body.indexOf('\n') + 1, body.indexOf('### Summary')).trim();
+	row('framing of 1-3 lines before Summary', framing.length > 0 && !framing.startsWith('#') && framing.split('\n').length <= 3, `${framing.split('\n').length} lines`);
+}
 
 // K139 (PR 53): a header with no rows passed; the table needs at least one row under its separator.
 // CRLF line ends and a space after a row's last bar are a table still (the build 18 sweep).
@@ -307,7 +355,8 @@ row('every fold closes, has a summary and a blank line', opens === closes && ope
 // Inline code (`node --flag`) and fenced code blocks are code, not a prose dash.
 const inFence = lines.map(((open) => (l) => { if (/^\s*```/.test(l)) { open = !open; return true; } return open; })(false));
 const dashed = lines.flatMap((l, i) => {
-	if (isFoldTag(l) || inFence[i]) return [];
+	// The dual boundary's rule line (exactly ---) is a page break, not a dash in prose.
+	if (isFoldTag(l) || inFence[i] || (DUAL && l === '---')) return [];
 	const prose = l.replace(/`[^`]*`/g, '');
 	if (isTable(l)) return /^\|[\s|:-]+\|$/.test(l.trim()) ? [] : / - /.test(prose) ? [i + 1] : [];
 	return / - |--/.test(prose.replace(/^\s*- /, '')) ? [i + 1] : [];
@@ -399,6 +448,33 @@ if (/accepted risks:?\s*:?\s*(?:none|nothing)\b|every finding above low (?:is |a
 			row(`${path.basename(name)} is readable`, false, `${name} exists but cannot be read`);
 		}
 	}
+}
+
+// PR Body v4 (H5-H10): the human half's shape, the exact boundary, and numbers drawn as bars only where they were measured.
+if (DUAL) {
+	const kept = lines.map((l) => l.trim()).filter(Boolean);
+	const end = kept.indexOf('**End Human Review**');
+	const marks = kept.filter((l) => /^\*\*\s*(end human review|start agent review)\s*\*\*$/i.test(l)).length;
+	row('boundary is exactly End Human Review / --- / Start Agent Review', end > 0 && marks === 2 && kept[end + 1] === '---' && kept[end + 2] === BOUNDARY_START,
+		end < 0 ? 'no **End Human Review** line' : kept.slice(end, end + 3).join(' / '));
+	const startAt = body.indexOf(`\n${BOUNDARY_START}\n`);
+	row('Catch-up record fold follows the boundary and closes the body', Boolean(CATCH_UP) && startAt > 0 && body.indexOf('<summary>Catch-up record</summary>') > startAt, CATCH_UP ? 'found' : 'no fold');
+	row('no "Why it matters:" label', !/why it matters:/i.test(body), 'the brief says it in two sentences');
+	row('no Mermaid block', !/^ {0,3}(```|~~~)\s*mermaid/im.test(body), 'pictures are pinned images');
+	// The human half: Visuals, then ### 1. to ### N. (What, Why, Before, After), then Safety checks and rollback.
+	const heads = human.split('\n').filter((l) => l.startsWith('### ')).map((l) => l.slice(4));
+	const numbered = heads.slice(1, -1);
+	const shapeOk = heads[0] === 'Visuals' && heads[heads.length - 1] === 'Safety checks and rollback' && numbered.length >= 1
+		&& numbered.every((h, i) => h.startsWith(`${i + 1}. `) && h.length > `${i + 1}. `.length);
+	const parts = human.split(/\n(?=### )/).filter((p) => /^### \d+\. /.test(p));
+	const unlabelled = parts.filter((p) => !['What:', 'Why:', 'Before:', 'After:'].every((k) => new RegExp(`^- ${k} \\S`, 'm').test(p))).map((p) => p.split('\n')[0]);
+	row('human half: Visuals, numbered sections, Safety checks and rollback', shapeOk && unlabelled.length === 0, unlabelled.length ? `no What/Why/Before/After in ${unlabelled.join(', ')}` : heads.join(' / '));
+	// A bar ([##########], 10 cells) only on a metric the build record marks measured, with finite numbers, drawn to scale.
+	const metrics = record && record.card && Array.isArray(record.card.metrics) ? record.card.metrics : [];
+	const barOf = (m) => { const top = Math.max(Math.abs(m.before), Math.abs(m.after)); const n = top === 0 ? 0 : Math.round((10 * Math.abs(m.after)) / top); return `[${'#'.repeat(n)}${'.'.repeat(10 - n)}]`; };
+	const finite = (m) => m && m.basis === 'measured' && [m.before, m.after].every((v) => typeof v === 'number' && Number.isFinite(v));
+	const badBars = lines.flatMap((l, i) => (/\[[#.]{10}\]/.test(l) && !metrics.some((m) => finite(m) && l.includes(`${m.name}`) && l.includes(barOf(m))) ? [i + 1] : []));
+	row('bars only on measured metrics, to scale', badBars.length === 0, badBars.length ? `lines ${badBars}` : 'none unmeasured');
 }
 
 // The agents' confirmation phrase never goes out (rule:agent-canary).

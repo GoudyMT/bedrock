@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="704" height="244" viewBox="0 0 704 244" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title id="t">The 10-run graduation loop</title>
+  <desc id="d">A slip that repeats becomes a shadow trial that only logs; after 10 clean runs in a row it acts on its own, still watched; any fault sends it back to the shadow trial.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#59636e"/></marker>
+    <marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#9a6700"/></marker>
+  </defs>
+  <rect x="0.5" y="0.5" width="703" height="243" rx="12" fill="#ffffff" stroke="#d1d9e0"/>
+  <text x="24" y="36" font-size="17" font-weight="600" fill="#1f2328" text-anchor="start">The 10-run graduation loop</text>
+  <rect x="24" y="64" width="146" height="84" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="97" y="94" font-size="15" font-weight="600" fill="#1f2328" text-anchor="middle">Slip repeats</text>
+  <text x="97" y="112" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">seen twice,</text>
+  <text x="97" y="128" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">written down</text>
+  <rect x="194" y="64" width="146" height="84" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="267" y="94" font-size="15" font-weight="600" fill="#1f2328" text-anchor="middle">Shadow trial</text>
+  <text x="267" y="112" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">runs beside you,</text>
+  <text x="267" y="128" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">logs only</text>
+  <rect x="364" y="64" width="146" height="84" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="437" y="94" font-size="15" font-weight="600" fill="#1f2328" text-anchor="middle">10 clean runs</text>
+  <text x="437" y="112" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">no fault</text>
+  <text x="437" y="128" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">in a row</text>
+  <rect x="534" y="64" width="146" height="84" rx="10" fill="#f6f8fa" stroke="#1a7f37" stroke-width="1.5"/>
+  <text x="607" y="94" font-size="15" font-weight="600" fill="#1f2328" text-anchor="middle">Watched auto</text>
+  <text x="607" y="112" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">acts alone,</text>
+  <text x="607" y="128" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">still watched</text>
+  <path d="M 172 106 L 191 106" fill="none" stroke="#59636e" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M 342 106 L 361 106" fill="none" stroke="#59636e" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M 512 106 L 531 106" fill="none" stroke="#59636e" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M 607 150 L 607 196 L 267 196 L 267 151" fill="none" stroke="#9a6700" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#w)"/>
+  <path d="M 437 150 L 437 196" fill="none" stroke="#9a6700" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="437" y="218" font-size="12" font-weight="400" fill="#9a6700" text-anchor="middle">any fault: back to the shadow trial, and the count starts again</text>
+</svg>
