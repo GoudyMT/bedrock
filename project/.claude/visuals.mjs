@@ -17,9 +17,11 @@
 //                   "per": "session" (default) | "request" | ...;
 //                   "tokens": { "before", "after", "source", "measuredAt": [<base>, <head>] } }] }
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import safeSpawn from './safe-spawn.cjs';
 
 export const IMPACTS = ['cost', 'time', 'room'];
@@ -475,13 +477,28 @@ function svg(title, rows) {
 	});
 	return { text: s + '</svg>', height: H };
 }
-function browser() {
-	const pick = process.env.VISUALS_BROWSER;
-	if (pick === 'none') return null;
-	const known = [pick, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
-		'C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
-		'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
-	return known.find((p) => p && fs.existsSync(p)) || null;
+// SPOF-20: the one browser lookup (spof20-core.cjs, findBrowser). It is loaded only from where the kit puts it, never
+// from the project this runs in: above the audits folder, in the kit source, then in the Claude folder.
+function lookupCore() {
+	const here = path.dirname(fileURLToPath(import.meta.url));
+	const up = path.dirname(here);
+	const places = [];
+	if (path.basename(here) === 'audits' && path.basename(up) === 'kit-tools') places.push(path.join(up, 'spof20-core.cjs'));
+	if (path.basename(up) === 'project' && fs.existsSync(path.join(up, '..', 'scripts', 'kit.mjs'))) places.push(path.join(up, '..', 'user', 'kit-tools', 'spof20-core.cjs'));
+	const home = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+	if (path.isAbsolute(home)) places.push(path.join(home, 'kit-tools', 'spof20-core.cjs'));
+	const load = createRequire(import.meta.url);
+	for (const p of places) { try { return load(p); } catch { /* the next place */ } }
+	return null;
+}
+// The browser to draw the PNG with, or why there is none. With no lookup, nothing is started.
+function browser(repoRoot) {
+	const core = lookupCore();
+	if (!core) return { exe: null, why: 'no browser lookup: spof20-core.cjs is missing, run kit.mjs install user' };
+	const exe = core.findBrowser({ env: process.env, repoRoot });
+	const set = ['VISUALS_BROWSER', 'KIT_BROWSER_BIN', 'CHROME_PATH'].find((k) => process.env[k]);
+	const why = !set ? 'no browser found' : process.env[set] === 'none' ? `no browser: ${set} is none` : `browser refused: ${set} names no usable browser`;
+	return { exe, why };
 }
 
 function main(args) {
@@ -536,7 +553,7 @@ function main(args) {
 	const pngFile = path.join(out, 'chart.png');
 	const drawn = svg(built.sentence, built.rows);
 	fs.writeFileSync(svgFile, drawn.text);
-	const exe = browser();
+	const { exe, why } = browser(git('rev-parse', '--show-toplevel').stdout.trim() || process.cwd());
 	if (exe) spawnSync(exe, ['--headless', '--disable-gpu', '--hide-scrollbars', `--screenshot=${path.resolve(pngFile)}`, `--window-size=760,${drawn.height}`, pathToFileURL(path.resolve(svgFile)).href], { timeout: 60000 });
 	// The image is linked at the last commit that holds it, a full commit id, and only while that commit holds this very
 	// file: a chart drawn since then is committed first. The repo is origin's, never a typed one.
@@ -562,7 +579,7 @@ function main(args) {
 		fs.writeFileSync(bodyFile, i >= 0 ? `${body.slice(0, i).trimEnd()}\n\n${text}${body.slice(i)}` : `${body.trimEnd()}\n\n${text}`);
 	} else console.log(text);
 	for (const r of built.rows) report.push(`  ${r.metric.padEnd(48)} ${fmt(r.before, r.unit).padStart(10)} to ${fmt(r.after, r.unit).padStart(10)}`);
-	report.push(`chart: ${svgFile.split(path.sep).join('/')}; png ${exe ? (fs.existsSync(pngFile) ? 'rendered' : 'not rendered') : 'not rendered (no Edge or Chrome found)'}${image ? '; image linked' : note}`);
+	report.push(`chart: ${svgFile.split(path.sep).join('/')}; png ${exe ? (fs.existsSync(pngFile) ? 'rendered' : 'not rendered') : `not rendered (${why}; skipped PNG)`}${image ? '; image linked' : note}`);
 	const open = built.rows.filter((r) => !r.why).length;
 	report.push(`${bodyFile ? `section written to ${path.basename(bodyFile)}; ` : ''}fill ${open} <why> line${open === 1 ? '' : 's'}`);
 	console.log(report.join('\n'));

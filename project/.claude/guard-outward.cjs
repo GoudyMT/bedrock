@@ -1649,6 +1649,18 @@ function uncheckedRepo(input) {
 	return !hooks || !real(path.resolve(cwd, hooks)).startsWith(real(path.join(home, 'kit-guard')) + path.sep);
 }
 
+// SPOF-20: the canonical repo URL reading ships with the kit's tools. It is loaded from the kit source or a plugin build
+// around this file, else from the Claude folder; never from the project.
+function spof20Core() {
+	const up = path.dirname(__dirname);
+	const places = [];
+	if (path.basename(up) === 'project' && fs.existsSync(path.join(up, '..', 'scripts', 'kit.mjs'))) places.push(path.join(up, '..', 'user', 'kit-tools'));
+	if (path.basename(path.dirname(up)) === 'kit' && fs.existsSync(path.join(up, '..', '..', 'launch.cjs'))) places.push(path.join(up, '..', '..', 'kit-tools'));
+	if (path.isAbsolute(home())) places.push(path.join(home(), 'kit-tools'));
+	for (const dir of places) { try { return require(path.join(dir, 'spof20-core.cjs')); } catch { /* the next place */ } }
+	return null;
+}
+
 // I6: whether origin is set to push somewhere other than where it fetches from (a push URL of its own, or a rewrite
 // that applies to pushes only). Git's own answer for both, rewrites applied. A folder that is no repo, or a repo with
 // no origin, pushes nothing; any other failure to answer is taken as moved, so the push asks.
@@ -1663,11 +1675,13 @@ function originMoved(input) {
 	const push = git('remote', 'get-url', '--push', '--all', 'origin');
 	const raw = git('config', '--get', 'remote.origin.url');
 	if (push.status !== 0 || raw.status !== 0) return true;
-	// By host and path, from the URL as origin was given it: https to fetch and ssh to push are one repo, while a
-	// rewrite of both sides to another host (insteadOf) is another one, though fetch and push then agree.
-	const where = (url) => String(url).trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/^[^@/]*@/, '').replace(/^([^/:]+):(?!\d+\/)/, '$1/').replace(/^([^/:]+):\d+\//, '$1/').replace(/\.git\/?$/, '').replace(/\/+$/, '');
-	const from = where(raw.stdout);
-	return !from || [fetch.stdout, ...push.stdout.split(/\r?\n/)].filter((u) => u.trim()).some((to) => where(to) !== from);
+	// Against the URL as origin was given it: the same text, or one canonical repo (https to fetch and ssh to push).
+	// A rewrite of both sides to another host (insteadOf) is another one, though fetch and push then agree. With no core
+	// only the same text passes, so the push asks.
+	const from = raw.stdout.trim();
+	const core = spof20Core();
+	const same = (to) => to === from || Boolean(core && core.sameCanonicalRepo(from, to));
+	return !from || [fetch.stdout, ...push.stdout.split(/\r?\n/)].map((u) => u.trim()).filter(Boolean).some((to) => !same(to));
 }
 
 function decide(input) {
