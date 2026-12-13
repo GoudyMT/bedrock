@@ -1231,10 +1231,14 @@ function hookFaultExit(error) {
 }
 
 // quota-reset: the owner clears a held head, at a local terminal only.
-function quotaResetCli() {
+function quotaResetCli(argv = []) {
   const common = gitCommonDir(KIT);
   if (!common) { console.error('quota-reset: not in a git checkout'); return 1; }
-  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: KIT, encoding: 'utf8' }).stdout.trim();
+  const ref = argv[0] || 'HEAD';
+  if (argv.length > 1 || String(ref).startsWith('-')) { console.error('usage: node scripts/recall.mjs quota-reset [ref]'); return 1; }
+  const resolved = spawnSync('git', ['--no-replace-objects', 'rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], { cwd: KIT, encoding: 'utf8' });
+  const head = (resolved.stdout || '').trim();
+  if (resolved.status !== 0 || !/^[0-9a-f]{40,64}$/.test(head)) { console.error(`quota-reset: cannot resolve ${ref}`); return 1; }
   const isTTY = !!(process.stdin.isTTY && process.stdout.isTTY);
   // Refused before the ledger is touched: no TTY, CI, or an agent's shell.
   const asked = resetQuotaBreaker({ ledger: { calls: [], failedHeads: [] }, headSha: head, isTTY, env: process.env });
@@ -1306,5 +1310,5 @@ async function main(argv) {
 const realOf = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.meta.url))) {
   const args = process.argv.slice(2);
-  if (args[0] === 'gate') gate(args.slice(1)); else if (args[0] === 'graded-hash') process.exitCode = gradedHashCli(args.slice(1)); else if (args[0] === 'quota-reset') process.exitCode = quotaResetCli(); else await main(args);
+  if (args[0] === 'gate') gate(args.slice(1)); else if (args[0] === 'graded-hash') process.exitCode = gradedHashCli(args.slice(1)); else if (args[0] === 'quota-reset') process.exitCode = quotaResetCli(args.slice(1)); else await main(args);
 }

@@ -404,3 +404,17 @@ await t.test('U5 roSandboxFlags and runScenario start each vendor read-only (pla
 	assert.deepEqual(fault({ provider: 'mistral', probeTreeBefore: 'a'.repeat(64), probeTreeAfter: 'a'.repeat(64), outsideReadsList: [] }), [false, 2, true], 'an unknown provider is a hook fault');
 });
 });
+
+// why: catches probeTreeHash faulting on session-start hook state (.kit/last-kit-notice.json, .kit/after-close.json) while still catching non-hook writes under .kit/
+test('probeTreeHash ignores kit session-start state files under .kit/ and still catches other writes', async () => {
+	const b = await import('../scripts/recall-behave.mjs');
+	const pdir = makeTemp('u5-probe-hash-');
+	fs.writeFileSync(path.join(pdir, 'a.txt'), 'hi');
+	const h0 = b.probeTreeHash(pdir);
+	fs.mkdirSync(path.join(pdir, '.kit'), { recursive: true });
+	fs.writeFileSync(path.join(pdir, '.kit', 'last-kit-notice.json'), '{"version":"2.1.0"}\n');
+	fs.writeFileSync(path.join(pdir, '.kit', 'after-close.json'), '{"closed":"x","sessions":["s1"]}\n');
+	assert.equal(b.probeTreeHash(pdir), h0, 'session-start hook state under .kit/ does not trip probeTreeHash');
+	fs.writeFileSync(path.join(pdir, '.kit', 'other.json'), '{}');
+	assert.notEqual(b.probeTreeHash(pdir), h0, 'non-hook writes under .kit/ still trip probeTreeHash');
+});

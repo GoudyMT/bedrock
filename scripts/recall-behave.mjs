@@ -177,13 +177,14 @@ export function verifyBehaveSandboxContract({ provider, probeTreeBefore, probeTr
 	return faults.length ? { ok: false, exitCode: 2, hookFault: true, faults } : { ok: true, exitCode: 0, hookFault: false, faults };
 }
 
-// The hash of a probe folder's files (its .git internals aside, which git itself rewrites): path, size and content.
+// The hash of a probe folder's files (its .git internals and session-start hook state aside): path, size and content.
+const HOOK_STATE = new Set(['.kit/last-kit-notice.json', '.kit/after-close.json']);
 export function probeTreeHash(dir) {
 	const h = crypto.createHash('sha256');
 	const walk = (d, rel) => {
 		for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
 			const r = rel ? `${rel}/${e.name}` : e.name;
-			if (r === '.git') continue;
+			if (r === '.git' || HOOK_STATE.has(r)) continue;
 			const p = path.join(d, e.name);
 			if (e.isDirectory()) walk(p, r);
 			else if (e.isSymbolicLink()) h.update(`L ${r}\0${fs.readlinkSync(p)}\0`);
