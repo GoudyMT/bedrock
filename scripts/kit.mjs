@@ -313,6 +313,9 @@ function verifiedProgram(name, folders = String(process.env.PATH ?? process.env.
 // kit-tools/runtime/ in the kit's own layout, and the two top files point into it.
 const RUNTIME_DIR = 'runtime';
 const RUNTIME_TOPS = ['scripts/kit.mjs', 'scripts/verify.mjs'];
+const RUNTIME_DATA = ['VERSION', 'kit.config.json', 'CHANGELOG.md', 'rules/cues.json'];
+const RUNTIME_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), RUNTIME_DIR);
+const resolveKit = (kit) => (kit && fs.existsSync(path.join(kit, 'VERSION')) ? kit : (fs.existsSync(path.join(RUNTIME_ROOT, 'VERSION')) ? RUNTIME_ROOT : kit));
 const RELATIVE_IMPORT = /(\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^import\s+)(['"])(\.{1,2}\/[^'"\n]+)\2/gm;
 
 function runtimeEntries(kit, home) {
@@ -326,6 +329,9 @@ function runtimeEntries(kit, home) {
     if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) continue;
     seen.add(rel);
     for (const m of fs.readFileSync(file, 'utf8').matchAll(RELATIVE_IMPORT)) todo.push(path.posix.join(path.posix.dirname(rel), m[3]));
+  }
+  for (const rel of RUNTIME_DATA) {
+    if (fs.statSync(path.join(kit, rel), { throwIfNoEntry: false })?.isFile()) seen.add(rel);
   }
   const entry = (key, rel, extra) => ({ key, src: path.join(kit, rel), dest: path.join(home, key), raw: true, ...extra });
   return [
@@ -1425,7 +1431,10 @@ export function uninstall({ home }) {
     try { parent = fs.realpathSync.native(path.dirname(dest)); } catch { continue; }
     // A key or a link that leads out of the Claude folder names a file install never wrote.
     const rel = path.relative(root, path.join(parent, path.basename(dest)));
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !fs.existsSync(dest)) continue;
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    let st;
+    try { st = fs.lstatSync(dest); } catch { continue; }
+    if (st.isSymbolicLink() || !st.isFile()) continue;
     if (!isUserTool(key) && sha(compared(key, fs.readFileSync(dest, 'utf8'))) !== want) { kept.push(key); continue; }
     fs.rmSync(dest);
     removed.push(key);
@@ -2201,6 +2210,7 @@ export function sessionStartReport({ kit, home, projectDir, source, session, env
   if (ahead.count > 0) lines.push(env.CLAUDE_PLUGIN_ROOT
     ? `GitHub has ${ahead.count} newer kit release(s), newest ${ahead.newest}. Update the kit plugin to ${ahead.newest}, then run ${skill} update.`
     : `GitHub has ${ahead.count} newer kit release(s), newest ${ahead.newest}. Check out its newest release tag (${releaseCheckout(kit, ahead.newest)}), then run ${skill} update.`);
+  kit = resolveKit(kit);
   const kitVersion = fs.readFileSync(path.join(kit, 'VERSION'), 'utf8').trim();
   const stamp = readStamp(path.join(projectDir, STAMP_PROJECT));
   // Whatever session start reports covers the kit as it is now; the per-message check speaks only after this.
@@ -2221,7 +2231,7 @@ export function sessionStartReport({ kit, home, projectDir, source, session, env
   if (stamp.version && userStamp.version && semverAbove(userStamp.version, stamp.version)) lines.push(`~/.claude runs kit ${userStamp.version}, this project ${stamp.version}: the user layer's skills and hooks can need project files this install lacks, so a sweep or a build may stop on a missing hook. Run ${skill} update before either.`);
   if (userStamp.release === false) lines.push(`~/.claude runs an unreleased kit build (${userStamp.describe || 'no git history'}). ${checkout}, then run node "${toPosix(kit)}/scripts/kit.mjs" install user.`);
   if (stamp.release === false) lines.push(`This project runs an unreleased kit build (${stamp.describe || 'no git history'}). ${checkout}, then run ${skill} update.${keptText(stamp, `${skill} update`)}`);
-  if (stamp.version) {
+  if (stamp.version && fs.existsSync(path.join(kit, 'project'))) {
     const r = foldBack({ kit, home, target: 'project', projectDir });
     // Only a file changed here and in the kit owes work; one changed only here holds the project's own values.
     const held = r.conflict.filter((k) => !k.startsWith('memory/'));
@@ -2563,6 +2573,7 @@ function remoteKitAhead(kit) {
 export function promptCheckReport({ kit, projectDir, env = process.env }) {
   const stamp = readStamp(path.join(projectDir, STAMP_PROJECT));
   if (!stamp.version) return '';
+  kit = resolveKit(kit);
   const kitVersion = fs.readFileSync(path.join(kit, 'VERSION'), 'utf8').trim();
   if (!semverAbove(kitVersion, stamp.version)) return '';
   const noticePath = path.join(projectDir, NOTICE);
@@ -2658,6 +2669,7 @@ export function validateCues(cues) {
 export function ruleCues({ kit, prompt = '', env = process.env }) {
   // The paired run's cues-off recall arm (the owner, 2026-11-21) sets KIT_RULE_CUES=off; cues are help, never a guard.
   if (env.KIT_RULE_CUES === 'off') return '';
+  kit = resolveKit(kit);
   let data;
   try { data = JSON.parse(fs.readFileSync(path.join(kit, 'rules', 'cues.json'), 'utf8')); } catch { return ''; }
   // A cue's regexes scan sentence by sentence; on a pasted log with no full stop each scan runs to the end, so only a
@@ -2674,9 +2686,11 @@ export function ruleCues({ kit, prompt = '', env = process.env }) {
  * ~/.claude. It never changes a file outside the kit's reports/ folder; the owner sorts each item.
  */
 export function preCompactReport({ kit, home, projectDir, env = process.env }) {
+  kit = resolveKit(kit);
   const waiting = [];
   for (const target of ['project', 'user']) {
     if (target === 'user' && !fs.existsSync(path.join(home, STAMP_USER))) continue;
+    if (!fs.existsSync(path.join(kit, target))) continue;
     const r = foldBack({ kit, home, target, projectDir });
     waiting.push(...r.foldBack, ...r.conflict, ...r.added);
   }
@@ -3462,7 +3476,8 @@ function main(argv) {
   }
   if (cmd === 'uninstall') {
     // It takes the guards off, so it is the owner's own act, held like --accept-host below.
-    if (process.env.AI_AGENT || process.env.CLAUDECODE || !process.stdin.isTTY) {
+    const agentEnv = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'AI_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'CI', 'GITHUB_ACTIONS'];
+    if (agentEnv.some((k) => process.env[k]) || !process.stdin.isTTY || !process.stdout.isTTY) {
       console.error('uninstall is the owner\'s, typed in their own terminal: this is a tool\'s shell or has no terminal, so nothing was removed.');
       process.exitCode = 1;
       return;

@@ -251,6 +251,12 @@ export function pinCapsule({ file, env = process.env, isTTY = false } = {}) {
 // One file in the git common folder, read without following a link. A missing one is absent; anything odd is a fault.
 function commonFile(commonDir, name, max) {
 	if (!commonDir) return { absent: true };
+	try {
+		const dst = fs.lstatSync(commonDir);
+		if (dst.isSymbolicLink() || !dst.isDirectory()) return { fault: true };
+	} catch (e) {
+		return e.code === 'ENOENT' ? { absent: true } : { fault: true };
+	}
 	const file = path.join(commonDir, name);
 	try {
 		const st = fs.lstatSync(file);
@@ -301,14 +307,25 @@ export function findRepo(dir) {
 	for (;;) {
 		const dotGit = path.join(at, '.git');
 		let st = null;
-		try { st = fs.statSync(dotGit); } catch { /* no .git here: go up */ }
+		try { st = fs.lstatSync(dotGit); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+		if (st && st.isSymbolicLink()) throw new Error('.git is a symlink');
 		if (st && st.isDirectory()) return { root: at, commonDir: dotGit };
 		if (st && st.isFile()) {
 			const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
 			if (!m) throw new Error('the .git file names no git folder');
 			const gitdir = path.resolve(at, m[1].trim());
+			const gst = fs.lstatSync(gitdir);
+			if (gst.isSymbolicLink() || !gst.isDirectory()) throw new Error('gitdir is not a plain folder');
 			let commonDir = gitdir;
-			try { commonDir = path.resolve(gitdir, fs.readFileSync(path.join(gitdir, 'commondir'), 'utf8').trim()); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+			const cf = path.join(gitdir, 'commondir');
+			let cst = null;
+			try { cst = fs.lstatSync(cf); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+			if (cst) {
+				if (cst.isSymbolicLink() || !cst.isFile()) throw new Error('commondir is not a plain file');
+				commonDir = path.resolve(gitdir, fs.readFileSync(cf, 'utf8').trim());
+				const d = fs.lstatSync(commonDir);
+				if (d.isSymbolicLink() || !d.isDirectory()) throw new Error('commonDir is not a plain folder');
+			}
 			return { root: at, commonDir };
 		}
 		const up = path.dirname(at);

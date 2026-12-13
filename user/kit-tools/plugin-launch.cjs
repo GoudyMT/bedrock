@@ -163,7 +163,8 @@ function expandTokenCandidates(word) {
 }
 
 function pathReaches(w, base, roots) {
-	if (!/[/\\]/.test(w) && !/^\.\.?$/.test(w)) return false;
+	const atParent = roots.some((r) => fold(posix(path.resolve(base))) === fold(posix(path.dirname(r))));
+	if (!/[/\\]/.test(w) && !/^\.\.?$/.test(w) && !atParent) return false;
 	const parts = w.replace(/\\/g, '/').split('/');
 	const cut = parts.findIndex((x) => GLOB.test(x));
 	// K284: an expansion in any part before the plugin's own name may stand for any folder: it reaches the plugin

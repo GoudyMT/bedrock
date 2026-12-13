@@ -95,13 +95,23 @@ function sessionStartNotices(kit, projectDir) {
 	return notices;
 }
 
-// The kit library install user copied into kit-tools, loaded only while both files hash to the install record: a moved
-// kit folder then still reports, and a changed copy is never run. Null when there is none to trust.
+// The kit library install user copied into kit-tools, loaded only while the entry files and every bundled runtime file
+// hash to the install record: a moved kit folder then still reports, and a changed copy is never run.
 async function installedLib() {
 	try {
 		const { files } = JSON.parse(fs.readFileSync(path.join(HOME, 'kit-install.json'), 'utf8'));
-		const sha = (name) => require('crypto').createHash('sha256').update(fs.readFileSync(path.join(HOME, 'kit-tools', name))).digest('hex');
-		if (!['kit.mjs', 'verify.mjs'].every((name) => files[`kit-tools/${name}`] === sha(name))) return null;
+		if (!files || typeof files !== 'object') return null;
+		const runtimeKeys = Object.keys(files).filter((k) => k.startsWith('kit-tools/runtime/'));
+		const must = ['kit-tools/kit.mjs', 'kit-tools/verify.mjs', ...runtimeKeys];
+		if (!must.every((k) => typeof files[k] === 'string' && files[k].length === 64)) return null;
+		const crypto = require('crypto');
+		for (const k of must) {
+			const file = path.join(HOME, k);
+			const st = fs.lstatSync(file);
+			if (st.isSymbolicLink() || !st.isFile()) return null;
+			const hash = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+			if (files[k] !== hash) return null;
+		}
 		return await import(pathToFileURL(path.join(HOME, 'kit-tools', 'kit.mjs')).href);
 	} catch {
 		return null; // missing or unloadable: the kit folder answers
@@ -159,7 +169,10 @@ async function main() {
 		return;
 	}
 	const lib = installed || await import(pathToFileURL(path.join(kit, 'scripts', 'kit.mjs')).href);
-	kit = kit || path.join(HOME, 'kit-tools');
+	const runtimeRoot = path.join(HOME, 'kit-tools', 'runtime');
+	if (!kit || !fs.existsSync(path.join(kit, 'VERSION'))) {
+		kit = installed && fs.existsSync(path.join(runtimeRoot, 'VERSION')) ? runtimeRoot : (kit || path.join(HOME, 'kit-tools'));
+	}
 	// Claude Code passes the hook input on stdin; for SessionStart, source is startup, resume, clear or compact.
 	const ctx = { kit, home: HOME, projectDir: PROJECT, source: INPUT.source, session: INPUT.session_id };
 	if (MODE === 'session-start') {

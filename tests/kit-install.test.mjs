@@ -1903,3 +1903,47 @@ test('EVT-0289 SPOF-09 kit.mjs refuses a node below 20.19 or 22.12, and the READ
   assert.match(mod.nodeFloorProblem('20.0.0'), /20\.19/);
   assert.match(mod.nodeFloorProblem('22.0.0'), /22\.12/);
 });
+
+// why: guards rule:security-standards (tampered runtime file, moved kitDir ENOENT, or agent/symlink uninstall)
+test('U2 R1: kit-hook verifies runtime hashes, survives moved kitDir, and uninstall refuses agent env and symlinks', () => {
+  const home = makeTemp('kit-r1-home-');
+  const proj = makeTemp('kit-r1-proj-');
+  install({ kit: path.resolve('.'), home, target: 'user' });
+  install({ kit: path.resolve('.'), home, target: 'project', projectDir: proj });
+  const stampFile = path.join(home, 'kit-install.json');
+  const stamp = JSON.parse(read(stampFile));
+  for (const rel of ['VERSION', 'kit.config.json', 'CHANGELOG.md', 'rules/cues.json']) {
+    const key = `kit-tools/runtime/${rel}`;
+    assert.ok(stamp.files[key], `install record hashes ${key}`);
+    assert.ok(fs.existsSync(path.join(home, key)), `${key} is bundled`);
+  }
+  // Simulate moved kitDir: kit-hook must still run session-start and prompt without ENOENT.
+  stamp.kitDir = path.join(makeTemp('kit-moved-'), 'gone');
+  fs.writeFileSync(stampFile, JSON.stringify(stamp, null, 2));
+  const runHook = (mode, input) => spawnSync(process.execPath, [path.join(proj, '.claude', 'kit-hook.cjs'), mode], {
+    cwd: proj,
+    input: JSON.stringify(input),
+    encoding: 'utf8',
+    timeout: 30000,
+    env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_PROJECT_DIR: proj, CLAUDE_PLUGIN_ROOT: '' },
+  });
+  const start = runHook('session-start', { source: 'startup', session_id: 's1' });
+  assert.equal(start.status, 0, start.stderr);
+  assert.doesNotMatch(start.stdout, /ENOENT|skipped/i);
+  const prompt = runHook('prompt', { prompt: 'hello', session_id: 's1' });
+  assert.equal(prompt.status, 0, prompt.stderr);
+  assert.doesNotMatch(prompt.stdout, /"decision"\s*:\s*"block"/);
+  // Tamper a runtime file: installedLib must refuse it and fall through to missing-kit full stop.
+  fs.appendFileSync(path.join(home, 'kit-tools', 'runtime', 'scripts', 'kit.mjs'), '\n// tampered\n');
+  const blocked = runHook('prompt', { prompt: 'hello', session_id: 's1' });
+  assert.match(blocked.stdout, /"decision"\s*:\s*"block"/, 'tampered runtime file must be refused');
+  // CLI uninstall refuses AGY/Grok/CI env markers.
+  for (const k of ['ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'CI']) {
+    const r = spawnSync(process.execPath, [path.resolve('scripts/kit.mjs'), 'uninstall'], {
+      encoding: 'utf8',
+      timeout: 15000,
+      env: { ...process.env, KIT_CLAUDE_HOME: home, [k]: '1' },
+    });
+    assert.equal(r.status, 1, `uninstall must refuse ${k}`);
+  }
+});

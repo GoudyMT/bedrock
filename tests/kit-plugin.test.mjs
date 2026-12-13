@@ -851,3 +851,14 @@ test('KIT_PLUGIN_MANIFEST_MODE=legacy skips the skills scan, says so at start, a
 	fs.writeFileSync(path.join(root, 'guard-manifest.json'), '{');
 	assert.equal(decision(launch(root, call, undefined, legacy).out), 'deny', 'a corrupt manifest');
 });
+
+// why: guards rule:security-standards (slash-free plugin name or glob after cd to plugin parent)
+test('U2 R1: reachesByV21 blocks slash-free plugin name and glob from parent dir', () => {
+	const { reachesByV21 } = createRequire(import.meta.url)(path.resolve('user/kit-tools/plugin-launch.cjs'));
+	const base = path.join(os.homedir(), 'kit-home-probe');
+	const root = path.join(base, 'kit-plugin');
+	const cwd = path.join(os.homedir(), 'kit-home-work');
+	assert.equal(reachesByV21(`cd "${fwd(base)}" && rm -rf kit-plugin`, cwd, [root], 'Bash'), true);
+	assert.equal(reachesByV21(`cd "${fwd(base)}" && rm -rf kit*`, cwd, [root], 'Bash'), true);
+	assert.equal(reachesByV21(`cd "${fwd(base)}" && echo ok`, cwd, [root], 'Bash'), false);
+});

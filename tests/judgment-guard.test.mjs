@@ -206,3 +206,33 @@ test('project bounds.json caps gate reruns at 2', () => {
 	const bounds = JSON.parse(fs.readFileSync(path.resolve('project/.claude/bounds.json'), 'utf8'));
 	assert.equal(bounds.limits.gateRerun, 2);
 });
+
+// why: guards rule:security-standards (linked .git/commonDir bypass, AGY null-input deny, and codex/line-continuation PAID)
+test('U2 R1: judgment guard rejects linked .git/commonDir, emits AGY deny on bad JSON, and catches codex flags and line continuations', async () => {
+	const { findRepo, readHubLatch } = await load('findRepo', 'readHubLatch');
+	const targetDir = temp('judge-link-target-');
+	fs.writeFileSync(path.join(targetDir, LATCH), '{"tripped":true}');
+	const linkedCommon = path.join(temp('judge-link-parent-'), 'common');
+	fs.symlinkSync(targetDir, linkedCommon, process.platform === 'win32' ? 'junction' : 'dir');
+	const latch = readHubLatch({ commonDir: linkedCommon });
+	assert.deepEqual([latch.mode, latch.exitCode, latch.hookFault], ['hold', 2, true], 'linked commonDir must fault');
+	const linkedRepo = temp('judge-linked-repo-');
+	fs.symlinkSync(targetDir, path.join(linkedRepo, '.git'), process.platform === 'win32' ? 'junction' : 'dir');
+	assert.throws(() => findRepo(linkedRepo), /symlink/i, 'linked .git must throw');
+	const bad = spawnSync(process.execPath, [HOOK], { cwd: linkedRepo, encoding: 'utf8', env: cleanEnv(), timeout: 15000, input: '{bad-json' });
+	const badOut = JSON.parse(bad.stdout);
+	assert.equal(badOut.decision, 'deny', 'null input must emit top-level AGY decision:deny');
+	assert.equal(badOut.hookSpecificOutput?.permissionDecision, 'deny', 'null input must also emit Claude deny');
+	const root = repo();
+	fs.mkdirSync(path.join(root, '.git', LATCH));
+	const run = (command) => spawnSync(process.execPath, [HOOK], {
+		cwd: root,
+		encoding: 'utf8',
+		env: cleanEnv(),
+		timeout: 15000,
+		input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: root }),
+	});
+	for (const cmd of ['codex -m o3 exec "grade it"', 'claude \\\n -p "grade it"']) {
+		assert.match(run(cmd).stdout, /"permissionDecision"\s*:\s*"deny"/, `PAID must catch ${JSON.stringify(cmd)}`);
+	}
+});
