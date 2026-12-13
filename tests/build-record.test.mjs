@@ -1384,4 +1384,195 @@ test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', 
 		const rn = fs.readFileSync(path.resolve('user/skills/release-notes/SKILL.md'), 'utf8');
 		for (const word of ['## Upgrading & safety', 'buildTitle', 'brand']) assert.ok(rn.includes(word), `release-notes SKILL.md does not teach ${word}`);
 	});
+
+	await t.test('H9 BASE_COMPAT: kit.config.json keeps cardFormat value, changelog omits buildTitle under value, and origin/main checks pass', () => {
+		const cfg = JSON.parse(fs.readFileSync(path.resolve('kit.config.json'), 'utf8'));
+		assert.equal(cfg.cardFormat, 'value', 'kit.config.json keeps cardFormat "value" for the 2.0.x -> 2.1.0 cutover');
+		const rec = V4();
+		assert.equal(changelog(rec).split('\n')[0], '## 2.1.0 - Quota Freedom (2026-12-13)');
+		assert.equal(changelog(V4({ cardFormat: 'value' })).split('\n')[0], '## 2.1.0 - 2026-12-13');
+		const dir = kitTemp.makeTemp('record-h9-');
+		fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'kit.config.json'), JSON.stringify({ cardFormat: 'value', brand: 'Bedrock' }));
+		fs.writeFileSync(path.join(dir, 'VERSION'), '2.1.0\n');
+		fs.writeFileSync(path.join(dir, 'docs', 'builds', '2.1.0.json'), JSON.stringify(rec));
+		const log = changelog(rec, { root: dir });
+		assert.equal(log.split('\n')[0], '## 2.1.0 - 2026-12-13', 'config cardFormat "value" keeps untitled CHANGELOG H2 for base-copy check');
+		fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `# Changelog\n\n${log}`);
+		assert.deepEqual(checkRepo(dir, undefined, { closeout: false }).problems, []);
+		const body = prBody(rec, { root: dir });
+		fs.writeFileSync(path.join(dir, 'body.md'), body);
+		// Unpack origin/main as CI does and verify base-copy check, body, and pr-body-audit all pass alongside HEAD's copies.
+		const baseDir = kitTemp.makeTemp('base-h9-');
+		const tar = path.join(baseDir, 'base.tar');
+		const copy = path.join(baseDir, 'copy');
+		fs.mkdirSync(copy);
+		const arch = spawnSync('git', ['archive', '--format=tar', '-o', tar, 'origin/main', 'scripts', 'project', 'user'], { encoding: 'utf8' });
+		assert.equal(arch.status, 0, arch.stderr);
+		const unp = spawnSync('tar', ['-xf', path.join('..', 'base.tar')], { cwd: copy, encoding: 'utf8' });
+		assert.equal(unp.status, 0, unp.stderr);
+		for (const rootCopy of [copy, path.resolve('.')]) {
+			const chk = spawnSync(process.execPath, [path.join(rootCopy, 'scripts', 'build-record.mjs'), 'check'], { cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: dir } });
+			assert.equal(chk.status, 0, `${rootCopy} check: ${chk.stdout}${chk.stderr}`);
+			const bdy = spawnSync(process.execPath, [path.join(rootCopy, 'scripts', 'build-record.mjs'), 'body', path.join(dir, 'body.md')], { cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: dir } });
+			assert.equal(bdy.status, 0, `${rootCopy} body: ${bdy.stdout}${bdy.stderr}`);
+			const aud = spawnSync(process.execPath, [path.join(rootCopy, 'project', '.claude', 'pr-body-audit.mjs'), path.join(dir, 'body.md'), rec.title, '31'], { cwd: dir, encoding: 'utf8' });
+			assert.equal(aud.status, 0, `${rootCopy} audit: ${aud.stdout}${aud.stderr}`);
+		}
+	});
+
+	await t.test('H10 pr-body-audit-lean stops immediately after DUAL delegation without clobbering exitCode or running Lean rows', () => {
+		assert.ok(fs.readFileSync(path.resolve(lean)).equals(fs.readFileSync(path.resolve('user/kit-tools/audits/pr-body-audit-lean.mjs'))), 'pr-body-audit-lean twins are byte-identical');
+		const rec = V4();
+		const body = prBody(rec);
+		const dir = recDir(rec);
+		// With PR_BASE set in a non-git temp dir, pr-body-audit fails the PR_BASE row (exit 1); if lean continued past import,
+		// lean would run a second gitRead + rows pass and could clobber exitCode or print a second verdict.
+		fs.writeFileSync(path.join(dir, 'body.md'), body);
+		const badEnv = { ...process.env, PR_BASE: 'origin/no-such-base-ref' };
+		const rFail = spawnSync(process.execPath, [path.resolve(lean), path.join(dir, 'body.md'), rec.title, '31'], { cwd: dir, encoding: 'utf8', env: badEnv });
+		assert.equal(rFail.status, 1, rFail.stdout + rFail.stderr);
+		assert.equal((rFail.stdout.match(/AUDIT (?:PASSED|FAILED)/g) || []).length, 1, `lean ran past DUAL delegation:\n${rFail.stdout}`);
+		assert.equal((rFail.stdout.match(/every retest: commit of the PR is named in the body/g) || []).length, 1, 'PR_BASE check ran twice');
+		const rOk = runAudit(lean, dir, rec, body);
+		assert.equal(rOk.status, 0, failed(rOk));
+		assert.equal((rOk.stdout.match(/AUDIT PASSED/g) || []).length, 1);
+		// A Lean body quoting boundary markers in inline code or a fenced block stays Lean (not DUAL).
+		const leanBody = [
+			'## Audits: tighten dual boundary checks',
+			'',
+			'Keep `**End Human Review**` and `<summary>Catch-up record</summary>` in code.',
+			'',
+			'```',
+			'**Start Agent Review**',
+			'```',
+			'',
+			'**Changes**',
+			'- Stop the lean audit delegate right after a dual body runs the full check.',
+			'',
+			'**Gates**',
+			'- [x] Failing-first unit test passes.',
+			'- [x] Targeted suite passes (no user-facing change; no version bump).',
+			'- [x] Fix-tier review clean: privacy, supply chain, legal, code security; no secrets or account information.',
+			'',
+			'**Notes** - None.',
+			'',
+		].join('\n');
+		const rLean = runAudit(lean, dir, { title: 'fix: tighten dual boundary checks' }, leanBody);
+		assert.equal(rLean.status, 0, failed(rLean));
+		assert.match(rLean.stdout, /PASS\s+Changes \/ Gates \/ Notes, in order/);
+	});
+
+	await t.test('H12 release-notes audit prefixes every V2 fault with line N: and keeps twins byte-identical', () => {
+		const rec = V4();
+		const text = notes(rec);
+		const visIdx = text.indexOf('\n## Visuals\n');
+		const visPart = text.slice(visIdx, text.indexOf('\n## ', visIdx + 4));
+		const image = visPart.split('\n').find((l) => l.startsWith('!['));
+		const cases = [
+			text.replace('(v2.1.0)', '(v2.1.1)'),
+			text.replace("## What's new", '## Changes'),
+			text.replace(/- A build[\s\S]*?(?=\n## Upgrading & safety)/, ''),
+			`${text}\n## What changed for projects\n\n- Extra.\n`,
+			`${text}\nContact jdoe@example.com for help.\n`,
+			text.replace(image, '<img src="https://example.com/a.png">'),
+			`${text}\n${image}\n`,
+			'# Bedrock: Quota Freedom (v2.1.0)\n\nToo short.\n\n## What\'s new\n\n- One.\n\n## Upgrading & safety\n\nSafe.\n\nSee [changelog](CHANGELOG.md).\n',
+			text.replace(visPart, `\n<details>\n<summary>Visuals</summary>\n${visPart}\n</details>\n`),
+			text.replace('## Upgrading & safety', '## Upgrading'),
+			text.replace('## Visuals\n\n', ''),
+			text.replace(`${rec.release.visualCaption}\n\n${image}`, `${image}\n\n${rec.release.visualCaption}`),
+			text.replace(`\n\n${image}`, ''),
+			text.replace(SHA, 'main'),
+			text.replace(/Every change is listed[^\n]+/, 'Plain footer without any link.'),
+		];
+		for (const bad of cases) {
+			const r = notesAudit(bad, '2.1.0');
+			assert.equal(r.status, 1, `expected fault for:\n${bad}`);
+			const lines = r.stdout.trim().split(/\r?\n/).filter(Boolean);
+			assert.ok(lines.length >= 1);
+			for (const l of lines) assert.match(l, /^line \d+: /, `unprefixed V2 fault: "${l}"`);
+		}
+		assert.ok(fs.readFileSync(path.resolve('user/skills/release-notes/audit.mjs')).equals(fs.readFileSync(path.resolve('project/.agents/skills/release-notes/audit.mjs'))));
+	});
+
+	await t.test('H13 pr-body-audit hardens BAR_LIKE, immediate balanced Catch-up fold, stripped DUAL detection, H1 title/version, non-empty Safety, and aligned DUAL prose cap', () => {
+		const rec = V4();
+		const body = prBody(rec);
+		const dir = recDir(rec);
+		// 1. BAR_LIKE: non-path/non-flag code spans, widened glyphs, per-block evaluation, and m.before to m.after check.
+		for (const badBar of [
+			body.replace('### 2. Spend ledger', '- **Read time:** `[#####.....]` 47 to 90 s\n\n### 2. Spend ledger'),
+			body.replace('### 2. Spend ledger', '- **Read time:** [|||||.....] 47 to 90 s\n\n### 2. Spend ledger'),
+			body.replace('### 2. Spend ledger', '- **Read time:** [*****.....] 47 to 90 s\n\n### 2. Spend ledger'),
+			body.replace('### 2. Spend ledger', '- **Read time:** [+++++-----] 47 to 90 s\n\n### 2. Spend ledger'),
+			body.replace('### 2. Spend ledger', '- **Read time:** [:::::.....] 47 to 90 s\n\n### 2. Spend ledger'),
+			body.replace('4 to 1 builds', '400 to 100 builds'),
+			body.replace('; measured: ledger rows at abc1234)', '; measured: ledger rows at abc1234)\n  and a second bar [###.......]'),
+		]) {
+			assert.notEqual(runAudit(full, dir, rec, badBar).status, 0, `BAR_LIKE passed:\n${badBar}`);
+		}
+		// Path and flag code spans with brackets pass, and a wrapped long metric name with its bar on the continuation line passes.
+		const withFlagSpan = body.replace('One known limit.', 'One known limit (`scripts/kit.mjs [--dry-run]`).');
+		assert.equal(runAudit(full, dir, rec, withFlagSpan).status, 0, failed(runAudit(full, dir, rec, withFlagSpan)));
+		const longMetricRec = V4({ card: { ...rec.card, metrics: [{ name: 'Stalled multi-provider builds per active engineering week', before: 4, after: 1, unit: 'builds', basis: 'measured', source: 'ledger rows at abc1234 across the full seven-day window' }] } });
+		const longMetricDir = recDir(longMetricRec);
+		const longMetricBody = prBody(longMetricRec);
+		assert.equal(runAudit(full, longMetricDir, longMetricRec, longMetricBody).status, 0, failed(runAudit(full, longMetricDir, longMetricRec, longMetricBody)));
+		// 2. Immediate balanced Catch-up record fold with nothing trailing.
+		for (const badFold of [
+			body.replace('**Start Agent Review**\n\n<details>', '**Start Agent Review**\n\nUnchecked prose outside fold.\n\n<details>'),
+			`${body.trimEnd()}\n\nTrailing prose after close.\n`,
+			`${body.trimEnd()}\n\n<details>\n<summary>Extra</summary>\n\nHidden.\n</details>\n`,
+		]) {
+			assert.notEqual(runAudit(full, dir, rec, badFold).status, 0, `Catch-up fold passed:\n${badFold}`);
+		}
+		// 3. Stripped DUAL detection + H1 title/version + non-empty Safety.
+		const stdRec = V4({ cardFormat: 'value' });
+		const stdDir = recDir(stdRec);
+		const stdWithQuotedMarkers = `${prBody(stdRec).replace('One record:** the changelog', 'One record:** `**End Human Review**` keeps the changelog')}\n\`\`\`\n**Start Agent Review**\n<summary>Catch-up record\n\`\`\`\n`;
+		assert.equal(runAudit(full, stdDir, stdRec, stdWithQuotedMarkers).status, 0, failed(runAudit(full, stdDir, stdRec, stdWithQuotedMarkers)));
+		for (const badH1 of [
+			body.replace('## Quota Freedom (v2.1.0)', '## Quota (v2.1.0)'),
+			body.replace('## Quota Freedom (v2.1.0)', '## Build 12 Quota (v2.1.0)'),
+			body.replace('## Quota Freedom (v2.1.0)', '## Other Title (v2.1.0)'),
+			body.replace('## Quota Freedom (v2.1.0)', '## Quota Freedom (v2.9.0)'),
+		]) {
+			assert.notEqual(runAudit(full, dir, rec, badH1).status, 0, `H1 passed: ${badH1.split('\n')[0]}`);
+		}
+		const emptySafety = body.replace(/### Safety checks and rollback[\s\S]*?\n\*\*End Human Review\*\*/, '### Safety checks and rollback\n\n<!-- empty -->\n\n**End Human Review**');
+		assert.notEqual(runAudit(full, dir, rec, emptySafety).status, 0, 'empty Safety section passed');
+		// 4. Aligned DUAL prose word cap between cardProblems and pr-body-audit.mjs.
+		const fiveAreas = V4({
+			card: {
+				...rec.card,
+				areas: Array.from({ length: 5 }, (_, i) => ({
+					title: `Area section ${i + 1}`,
+					what: 'A quota limit hands the next step cleanly to another provider family without dropping progress or losing state.',
+					why: 'One empty account no longer stalls an overnight build while other measured families still have room.',
+					before: 'the whole run halted at the first provider limit and waited for morning',
+					after: 'the next measured family picks up the step within the hard budget',
+				})),
+			},
+		});
+		assert.deepEqual(problems(fiveAreas), [], `5-area card within cap had problems: ${problems(fiveAreas).join('; ')}`);
+		const fiveDir = recDir(fiveAreas);
+		const fiveBody = prBody(fiveAreas);
+		assert.equal(runAudit(full, fiveDir, fiveAreas, fiveBody).status, 0, failed(runAudit(full, fiveDir, fiveAreas, fiveBody)));
+		const bloated = V4({
+			card: {
+				...rec.card,
+				areas: Array.from({ length: 5 }, (_, i) => ({
+					title: `Bloated area ${i + 1}`,
+					what: 'This sentence packs thirty two separate plain words into the what line so five sections push the human half well beyond six hundred words of on screen prose today right here now.',
+					why: 'This sentence also packs thirty two separate plain words into the why line so five sections push the human half well beyond six hundred words of on screen prose today right here.',
+					before: 'twenty six extra plain words sit inside this before line so the total on screen prose climbs past the dual audience word ceiling on screen today',
+					after: 'twenty six extra plain words sit inside this after line so the total on screen prose climbs past the dual audience word ceiling on screen today',
+				})),
+			},
+		});
+		assert.match(problems(bloated).join('\n'), /words of prose/, 'cardProblems missed a DUAL card over the prose word cap');
+		assert.notEqual(runAudit(full, recDir(bloated), bloated, prBody(bloated)).status, 0, 'pr-body-audit passed a DUAL body over the prose word cap');
+		assert.ok(fs.readFileSync(path.resolve(full)).equals(fs.readFileSync(path.resolve('user/kit-tools/audits/pr-body-audit.mjs'))), 'pr-body-audit twins are byte-identical');
+	});
 });

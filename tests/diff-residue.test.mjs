@@ -64,7 +64,7 @@ function residueRepo() {
 }
 const residue = (dir, args) => spawnSync(process.execPath, [TOOL, ...args], { cwd: dir, encoding: 'utf8' });
 
-// why: guards Intake #1 Row 2: DRA-SubHunk names unneeded added code (12/12 recall) but stays advisory with 0 auto-revert
+// why: guards rule:test-value (Intake #1 Row 2: DRA-SubHunk names unneeded added code with 0 auto-revert)
 test('U4 diff-residue names an added sub-hunk no test needs, keeps a needed one, skips a revert that cannot parse, and changes nothing', async (t) => {
 	// why: catches sub-hunk splitting that merges two separate added runs into one, so a needed line hides an unneeded one
 	await t.test('subHunks splits the added lines of a -U0 diff into contiguous HEAD-side runs per file', async () => {
@@ -120,9 +120,24 @@ test('U4 diff-residue names an added sub-hunk no test needs, keeps a needed one,
 		assert.equal(r.status, 2, 'a dash base');
 		assert.equal(fs.existsSync(evil), false, 'the dash base never ran as a git option');
 	});
+
+	// why: catches diff-residue mislabeling newly added sub-hunks as residue when tests/.map.json is from base (map.sha != HEAD)
+	await t.test('M-S3 when map.sha is not HEAD, added sub-hunks with no mapped test are marked unmapped instead of residue', () => {
+		const { dir, base } = residueRepo();
+		fs.writeFileSync(path.join(dir, 'tests', '.map.json'), JSON.stringify({
+			sha: base,
+			tests: { 'tests/a.test.mjs::pos': { ms: 5, lines: { 'src/a.cjs': [1] } } },
+		}));
+		const r = residue(dir, ['--base', base]);
+		assert.equal(r.status, 0, r.stdout + r.stderr);
+		assert.match(r.stdout, /^unmapped: src\/a\.cjs:2\b/m, r.stdout);
+		assert.match(r.stdout, /^unmapped: src\/a\.cjs:4\b/m, r.stdout);
+		assert.doesNotMatch(r.stdout, /^residue: src\/a\.cjs:[24]\b/m, `stale map mislabeled unmapped hunk as residue:\n${r.stdout}`);
+		assert.match(r.stdout, /residue total: 0 of \d+ sub-hunk\(s\), 2 unmapped \(report only\)/, r.stdout);
+	});
 });
 
-// why: guards Intake #1 Rows 1 and 6: CI runs the residue report beside the flips, and it never fails the job
+// why: guards rule:ci-gate (Intake #1 Rows 1 and 6: CI runs the residue report beside the flips, and it never fails the job)
 test('U4 ci.yml minimal-code runs diff-residue.mjs as a report-only step', () => {
 	const ci = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8');
 	const at = ci.indexOf('\n  minimal-code:');

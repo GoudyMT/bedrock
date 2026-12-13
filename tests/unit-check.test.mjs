@@ -1056,7 +1056,7 @@ test('unit-check.mjs adds plantsOfTest and verifyPlantedForTest matching test-ch
 	assert.equal(fs.readFileSync(path.join(root, 'src/add.mjs'), 'utf8'), SRC, 'the source is untouched after every proof');
 });
 
-// why: guards Intake #27 U0a Security Hybrid in unit-check.mjs: auto-proof with stop-on-first-kill for general JS, a mandatory planted tag on security paths
+// why: guards rule:test-value (Intake #27 U0a Security Hybrid in unit-check.mjs: auto-proof with stop-on-first-kill for general JS, planted tag on security paths)
 test('U4 unit-check autoProveForTest proves a general JS test by its first assertion kill, refuses a crash-only proof, and routes a security path to a planted tag', async (t) => {
 	const mod = await import(new URL('../user/kit-tools/unit-check.mjs', import.meta.url).href);
 	const tree = (files) => {
@@ -1138,5 +1138,54 @@ test('U4 unit-check autoProveForTest proves a general JS test by its first asser
 			[['src/a.cjs', 'user/kit-hooks/guard-read.cjs'], 'planted'],
 		];
 		for (const [reached, want] of ROUTES) assert.equal(mod.proofRoute('tests/x.test.mjs', reached), want, `${JSON.stringify(reached)} routes ${want}`);
+	});
+
+	// why: catches autoProveForTest passing an already-red test, failing on Windows backslashes in reached/only, or flipping string literals
+	await t.test('M-S3 autoProveForTest checks baseline pass, normalizes backslashes, and skips string-literal flips', () => {
+		// 1. Baseline pass check: a test that already fails before any flip cannot be proved.
+		const redRoot = tree({
+			'src/r.cjs': 'exports.isPos = (x) => x > 0;\n',
+			'tests/r.test.mjs': [...HEAD, "const r = createRequire(import.meta.url)('../src/r.cjs');", "test('already red', () => { assert.equal(r.isPos(1), false); });", ''].join('\n'),
+		});
+		const redRes = mod.autoProveForTest(redRoot, 'tests/r.test.mjs', 'already red', ['src/r.cjs']);
+		assert.equal(redRes.flipsRun, 0, 'no flip runs when the baseline test already fails');
+		assert.equal(redRes.kill, null);
+		assert.ok(redRes.faults.some((f) => /unflipped|pass/i.test(f)), JSON.stringify(redRes));
+
+		// 2. Backslash normalization on reached, testFile and only.
+		const winRoot = tree({
+			'tests/harness.mjs': 'export const ok = true;\n',
+			'project/.claude/kit-temp.cjs': 'module.exports = { ok: true };\n',
+			'src/w.cjs': 'exports.isPos = (x) => x > 0;\nexports.unused = (x) => x < 0;\n',
+			'tests/w.test.mjs': [...HEAD, "const w = createRequire(import.meta.url)('../src/w.cjs');", "test('win', () => { assert.equal(w.isPos(1), true); assert.equal(w.isPos(-1), false); });", ''].join('\n'),
+		});
+		const winRes = mod.autoProveForTest(
+			winRoot,
+			'tests\\w.test.mjs',
+			'win',
+			['tests\\harness.mjs', 'project\\.claude\\kit-temp.cjs', 'src\\w.cjs'],
+			{ 'src\\w.cjs': new Set([1]) },
+		);
+		assert.deepEqual(winRes.faults, [], JSON.stringify(winRes));
+		assert.equal(winRes.flipsRun, 1);
+		assert.equal(winRes.kill, '> to <= at src/w.cjs:1');
+
+		// 3. String-literal flips are skipped so they neither burn the 8-flip cap nor prove a string-echo test.
+		const strLines = Array.from({ length: 10 }, (_, i) => `const s${i} = 'a === b && true || false > 0';`);
+		const strRoot = tree({
+			'src/s.cjs': [...strLines, 'exports.msg = () => s0;', 'exports.isPos = (x) => x > 0;', ''].join('\n'),
+			'tests/s.test.mjs': [
+				...HEAD,
+				"const s = createRequire(import.meta.url)('../src/s.cjs');",
+				"test('real check', () => { assert.equal(s.isPos(1), true); assert.equal(s.isPos(-1), false); });",
+				"test('echo string', () => { assert.equal(s.msg(), 'a === b && true || false > 0'); });",
+				'',
+			].join('\n'),
+		});
+		const realRes = mod.autoProveForTest(strRoot, 'tests/s.test.mjs', 'real check', ['src/s.cjs']);
+		assert.deepEqual(realRes.faults, [], `10 string lines burned maxFlips before reaching code: ${JSON.stringify(realRes)}`);
+		assert.equal(realRes.flipsRun, 1, 'only the real code line was flipped');
+		const echoRes = mod.autoProveForTest(strRoot, 'tests/s.test.mjs', 'echo string', ['src/s.cjs']);
+		assert.ok(echoRes.faults.length > 0, `a string-literal flip falsely proved echo string: ${JSON.stringify(echoRes)}`);
 	});
 }); // U4

@@ -28,7 +28,7 @@ const oldImpl = (x, cp) => {
 	return emitted * 10;
 };
 
-// why: guards Weekly #1 O-0 differential shadow parity: a port with the same outputs must report parity and no groups
+// why: guards rule:test-value (Weekly #1 O-0 differential shadow parity: a port with the same outputs must report parity and no groups)
 test('U4 diff-shadow runShadow reports parity for an identical port and groups each mismatch by its first diverging stage', async (t) => {
 	// why: catches a shadow runner that reports a drift where none is, or counts a matched input as a mismatch
 	await t.test('an identical new implementation is full parity with no groups', async () => {
@@ -77,9 +77,37 @@ test('U4 diff-shadow runShadow reports parity for an identical port and groups e
 		const output = await m.runShadow({ corpus: [1, 2, 3], oldImpl, newImpl: (x, cp) => oldImpl(x, cp) + 1 });
 		assert.deepEqual(output.groups.map((g) => [g.stage, g.count]), [['output', 3]], 'equal stages with a different return split at output');
 	});
+
+	// why: catches diff-shadow discarding checkpoints recorded before a throw or claiming parity when two runs diverge before throwing the same error
+	await t.test('M-S3 checkpoints recorded before an error are compared first, including post-checkpoint mutation and same-error throws', async () => {
+		const m = await load();
+		// 1. Divergence at parse before a throw in emit must report parse, not throw.
+		const beforeThrow = await m.runShadow({
+			corpus: [1, 2],
+			oldImpl,
+			newImpl: (x, cp) => { cp('parse', x * 99); throw new TypeError('later'); },
+		});
+		assert.equal(beforeThrow.parity, false);
+		assert.deepEqual(beforeThrow.groups.map((g) => [g.stage, g.count]), [['parse', 2]]);
+		// 2. Both throw the same error, but diverge at a checkpoint (or checkpoint count) before throwing: never parity.
+		const sameErrDrift = await m.runShadow({
+			corpus: [1, 2],
+			oldImpl: (x, cp) => { cp('parse', x * 2); throw new RangeError('halt'); },
+			newImpl: (x, cp) => { if (x === 1) cp('parse', x * 3); throw new RangeError('halt'); },
+		});
+		assert.equal(sameErrDrift.parity, false);
+		assert.equal(sameErrDrift.mismatched, 2);
+		// 3. In-place mutation of a checkpointed object before throwing does not overwrite the recorded checkpoint snapshot.
+		const mutatedObj = await m.runShadow({
+			corpus: [1],
+			oldImpl: (x, cp) => { const st = { v: x }; cp('parse', st); throw new Error('stop'); },
+			newImpl: (x, cp) => { const st = { v: x }; cp('parse', st); st.v = 999; throw new Error('stop'); },
+		});
+		assert.equal(mutatedObj.parity, true, JSON.stringify(mutatedObj));
+	});
 });
 
-// why: guards Weekly #1 O-0: the runner is a zero-dep offline CLI, so a shadow gate never needs the network or a package
+// why: guards rule:test-value (Weekly #1 O-0: the runner is a zero-dep offline CLI, so a shadow gate never needs the network or a package)
 test('U4 diff-shadow CLI runs a corpus file offline, exits 0 on parity, 1 on drift and 2 on bad use, and imports only node builtins', async (t) => {
 	const dir = kitTemp.makeTemp('diff-shadow-');
 	const put = (name, text) => { fs.writeFileSync(path.join(dir, name), text); return path.join(dir, name); };
@@ -117,7 +145,7 @@ test('U4 diff-shadow CLI runs a corpus file offline, exits 0 on parity, 1 on dri
 	});
 });
 
-// why: guards Weekly #1 O-0: the rule that a rewrite or port proves RED differential shadow parity lives in the rule text and both twins
+// why: guards rule:test-value (Weekly #1 O-0: the rule that a rewrite or port proves RED differential shadow parity lives in the rule text and both twins)
 test('U4 RED differential shadow parity is written into rules/testing.md, the tdd skill twins and the sweep angles twins', () => {
 	const files = ['rules/testing.md', 'user/skills/tdd/SKILL.md', 'project/.agents/skills/tdd/SKILL.md', 'user/skills/pre-pr-sweep/references/angles.md', 'project/.agents/skills/pre-pr-sweep/references/angles.md'];
 	for (const f of files) {

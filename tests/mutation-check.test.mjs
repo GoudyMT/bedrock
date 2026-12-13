@@ -505,7 +505,7 @@ test('mutation-check CLI rejects allow entries missing a non-empty why string wi
 	assert.equal(ok.status, 0, `control valid why must exit 0: ${ok.stdout}${ok.stderr}`);
 });
 
-// why: guards Intake #27 U0a: a flip counts as caught only on an assertion (ADV-3 crash false-pass), runs target-first and is bounded (B3-03 ran 44 min)
+// why: guards rule:test-value (Intake #27 U0a: a flip counts as caught only on an assertion, runs target-first and is bounded)
 test('U4 mutation-check --assert-only counts only ERR_ASSERTION kills, --target-first orders and skips infrastructure, and --max-flips bounds the run', async (t) => {
 	// A repo with a line a test pins on an assertion (isPos) and a line whose flip only crashes its test (mk returns void).
 	const crashRepo = () => {
@@ -608,5 +608,10 @@ test('U4 mutation-check --assert-only counts only ERR_ASSERTION kills, --target-
 		}
 		const run = check(dir, ['src/w.cjs', '--max-flips', '2', '--assert-only']);
 		assert.match(run.stdout, /mutation check: 2 flips, 2 caught, 0 survived/, run.stdout + run.stderr);
+		assert.match(run.stdout, /capped at 2 of 12/, `capped summary missing total: ${run.stdout}`);
+		const tf = check(dir, ['src/w.cjs', '--target-first', '--assert-only']);
+		assert.match(tf.stdout, /capped at 8 of 12/, `target-first cap summary missing total: ${tf.stdout}`);
+		const fullRun = check(dir, ['src/w.cjs', '--max-flips', '20', '--assert-only']);
+		assert.doesNotMatch(fullRun.stdout, /capped at/, `uncapped run claimed a cap: ${fullRun.stdout}`);
 	});
 }); // U4

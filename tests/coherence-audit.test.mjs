@@ -574,4 +574,17 @@ test('U6: EVT-0332 Bedrock README v2, SVG manifest freshness & SPOF-22 effort-aw
 		await caught('eval-and-floor', { 'scripts/recall.mjs': (x) => x.replace("'grok-4.7': 'xhigh' })", "'grok-4.7': 'medium' })") });
 		await caught('eval-and-floor', { 'scripts/recall.mjs': (x) => x.replace("'grok-4.7': 'xhigh' })", "'grok-4.7': 'xhigh', 'zz-no-model': 'high' })") });
 	});
+
+	await t.test('M-S3 enforcement visual names real L3 git hooks, README anchor sits above details, and coherence-audit checks VERSION badge', async () => {
+		const { renderVisuals } = await import('../scripts/build-readme-visuals.mjs');
+		const enf = renderVisuals().get('readme-enforcement-light.svg');
+		for (const hook of ['pre-commit', 'commit-msg', 'pre-push']) assert.ok(enf.includes(hook), `L3 enforcement SVG lacks ${hook}`);
+		for (const l2Only of ['edit-fence.cjs', 'why-rule.cjs']) assert.ok(!enf.includes(l2Only), `L3 enforcement SVG still names L2 hook ${l2Only}`);
+		const text = readme();
+		const anchorAt = text.indexOf('<a id="agent-and-contributor-reference"></a>');
+		const detailsAt = text.indexOf('<details>');
+		assert.ok(anchorAt > 0 && anchorAt < detailsAt, 'README anchor #agent-and-contributor-reference must sit above <details>');
+		await caught('doc-code-drift', { 'VERSION': () => '9.9.9\n' });
+		await caught('doc-code-drift', { 'README.md': (x) => x.replace('<a id="agent-and-contributor-reference"></a>\n', '') });
+	});
 });
