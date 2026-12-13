@@ -14,8 +14,10 @@ const written = readFileSync(file, 'utf8').replace(/\r\n?/g, '\n');
 const body = entities(written);
 const lines = body.split('\n');
 // PR Body v4 (dual audience): a body that carries the boundary or the Catch-up record fold is read as one, here as in
-// pr-body-audit.mjs, which holds its full shape; this audit holds its H1, words, dashes and the exact boundary.
+// pr-body-audit.mjs. A dual body is never small, so it is held to the whole v4 contract: the full audit runs on it (it
+// reads the same arguments), prints its rows and sets the exit code, and this audit's own rows are not the verdict.
 const DUAL = /\*\*\s*(end human review|start agent review)\s*\*\*|<summary>\s*catch-up record/i.test(body);
+if (DUAL) await import('./pr-body-audit.mjs');
 const BOUNDARY_START = '**Start Agent Review**';
 const rows = [];
 const row = (name, ok, detail) => rows.push({ name, ok, detail });
@@ -158,8 +160,7 @@ if (DUAL) {
 	row('H1 area does not repeat the subject', !area || stem(area.split(/\s+/).pop()) !== stem(subject.split(/\s+/)[0]), `${area} / ${subject.split(/\s+/)[0] || ''}`);
 }
 
-// A dual body's pinned image lines are links, not prose, as the full audit reads them.
-const long = lines.map((l, i) => [i + 1, l.length]).filter(([i, n]) => n > 110 && !(DUAL && /^!\[[^\]\n]*\]\(https:\/\/\S+\)$/.test(lines[i - 1].trim())));
+const long = lines.map((l, i) => [i + 1, l.length]).filter(([, n]) => n > 110);
 row('every line <= 110', long.length === 0, `max ${Math.max(...lines.map((l) => l.length))}; over: ${JSON.stringify(long)}`);
 
 const nonAscii = [...body].filter((c) => c.charCodeAt(0) > 0x7e || (c.charCodeAt(0) < 0x20 && c !== '\n' && c !== '\r'));
@@ -285,10 +286,13 @@ row('no confirmation phrase', !carriesPhrase(body), 'rule:agent-canary');
 const bump = versionBumpCheck(body);
 row('version bumped, or no user-facing change', bump.ok, bump.detail);
 
-// K184: what the diff touches may raise a small body to the full one, never lower it.
-const fit = leanFitCheck();
-row('small body fits the diff', fit.ok, fit.detail);
+// A dual body's verdict is the full audit's, printed above; the rows below are a small body's.
+if (!DUAL) {
+	// K184: what the diff touches may raise a small body to the full one, never lower it.
+	const fit = leanFitCheck();
+	row('small body fits the diff', fit.ok, fit.detail);
 
-for (const r of rows) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name.padEnd(38)} ${r.detail}`);
-console.log(rows.every((r) => r.ok) ? 'AUDIT PASSED' : 'AUDIT FAILED');
-process.exitCode = rows.every((r) => r.ok) ? 0 : 1;
+	for (const r of rows) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name.padEnd(38)} ${r.detail}`);
+	console.log(rows.every((r) => r.ok) ? 'AUDIT PASSED' : 'AUDIT FAILED');
+	process.exitCode = rows.every((r) => r.ok) ? 0 : 1;
+}

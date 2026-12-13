@@ -311,7 +311,8 @@ export function claimedMoves(text) {
 // outcome sentence's numbers in the rows; every change and derived row recomputed; the chart bounded; every row given
 // its why; an image only as this repo's pinned chart; no link, no private data, the prose capped.
 // opts: { require: a section must be there; repo: "owner/name" the image must come from; record: the build record,
-// whose visuals.itemIds each name one of its items[].id, and each Screenshot's alt text starts with one of those ids }
+// whose visuals.itemIds each name one of its items[].id, and each Screenshot's alt text starts with one of those ids;
+// pictures: the v4 / v2 section of pinned pictures (pictureFaults); look: each picture has a "What to look at:" line }
 export function checkSection(text, level = '###', opts = {}) {
 	const all = locateAll(String(text).replace(/\r\n/g, '\n'));
 	const ids = opts.record?.visuals?.itemIds;
@@ -322,6 +323,7 @@ export function checkSection(text, level = '###', opts = {}) {
 	const found = all[0];
 	if (found.level && found.level !== level) faults.push(`Visuals: the heading is ${found.level} Visuals where ${level} Visuals belongs`);
 	const lines = found.body.split('\n');
+	if (opts.pictures) return [...faults, ...pictureFaults(found, lines, opts)];
 	const firstAt = lines.findIndex((l) => l.trim());
 	const first = lines[firstAt];
 	const lead = [];
@@ -435,6 +437,49 @@ export function checkSection(text, level = '###', opts = {}) {
 	// The section is off the body's word ceilings, so its own prose is capped: the sentence and the why lines.
 	const prose = lines.filter((l, i) => !/^\s*\|/.test(l) && !CHART_LINE.test(l.trim()) && !SHOT_LINE.test(l.trim()) && !SCREEN_LINE.test(l.trim()) && !(fenceAt >= 0 && i >= fenceAt && i <= lines.indexOf('```', fenceAt + 1)));
 	const words = prose.join(' ').split(/\s+/).filter(Boolean).length;
+	if (words > MAX_PROSE_WORDS) faults.push(`Visuals: ${words} words of prose, over ${MAX_PROSE_WORDS}`);
+	return faults;
+}
+
+// PR Body v4 and Release Notes v2 (EVT-0335): the section is pinned pictures and plain lines, with no metrics table and
+// no chart block of its own (checkSection with opts.pictures). The same leak, HTML image, link, repo and record checks
+// hold as for the older section; with opts.look each picture has its own "What to look at:" line.
+function pictureFaults(found, lines, opts) {
+	const faults = [];
+	if (found.fold) faults.push('Visuals: a picture section is open, never folded');
+	if (found.body.includes('<why>')) faults.push('Visuals: a <why> line is still open');
+	if (PRIVATE.test(found.body)) faults.push('Visuals: holds a home folder, an email or a token');
+	if (lines.some((l) => /^\s*\|/.test(l))) faults.push('Visuals: a picture section holds no table');
+	if (lines.some((l) => /^\s*(```|~~~)/.test(l))) faults.push('Visuals: a picture section holds no code block');
+	const named = Array.isArray(opts.record?.visuals?.itemIds) ? opts.record.visuals.itemIds : null;
+	const shots = { Before: 0, After: 0 };
+	let pictures = 0;
+	for (const l of lines) {
+		if (/<img\b/i.test(l)) faults.push('Visuals: an HTML image; a picture is a markdown image of this repo\'s pinned file');
+		if (!/!\[|\]\(|\]\[|https?:\/\//i.test(l)) continue;
+		const t = l.trim();
+		const chart = CHART_LINE.exec(t);
+		const screen = SCREEN_LINE.exec(t);
+		const shot = SHOT_LINE.exec(t);
+		if (!chart && !screen && !shot) { faults.push('Visuals: a link or image other than a picture pinned to a full commit under docs/visuals/, alone on its line'); continue; }
+		pictures++;
+		const from = chart ? `${chart[3]}/${chart[4]}` : screen ? `${screen[2]}/${screen[3]}` : `${shot[2]}/${shot[3]}`;
+		if (opts.repo && from.toLowerCase() !== opts.repo.toLowerCase()) faults.push(`Visuals: a picture comes from ${from}, not this repo (${opts.repo})`);
+		if (shot) shots[shot[1]]++;
+		if (screen && named) {
+			const first = /^([\w.-]+): \S/.exec(screen[1]);
+			if (!first || !named.includes(first[1])) faults.push(`Visuals: a screenshot's alt text starts with the id of an item the record's visuals.itemIds names (${named.join(', ') || 'none named'}), then ": "`);
+		}
+	}
+	if (pictures && opts.repo === null) faults.push('Visuals: origin is not a GitHub repo; no image may be linked');
+	if (!pictures) faults.push('Visuals: no picture');
+	if (pictures > MAX_SCREENS) faults.push(`Visuals: ${pictures} pictures, over ${MAX_SCREENS}`);
+	if (shots.Before !== shots.After || shots.Before > 1) faults.push('Visuals: screenshots come as one Before and one After');
+	if (opts.look) {
+		const looks = lines.filter((l) => /^What to look at: \S/.test(l.trim())).length;
+		if (looks < pictures) faults.push(`Visuals: ${pictures} picture(s) but ${looks} "What to look at:" line(s); each picture has its own`);
+	}
+	const words = lines.filter((l) => !CHART_LINE.test(l.trim()) && !SHOT_LINE.test(l.trim()) && !SCREEN_LINE.test(l.trim())).join(' ').split(/\s+/).filter(Boolean).length;
 	if (words > MAX_PROSE_WORDS) faults.push(`Visuals: ${words} words of prose, over ${MAX_PROSE_WORDS}`);
 	return faults;
 }

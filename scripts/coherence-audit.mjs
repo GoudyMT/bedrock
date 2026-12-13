@@ -256,7 +256,8 @@ const constList = (text, name) => {
 const constMap = (text, name) => {
 	const body = new RegExp(`^export const ${name} = Object\\.freeze\\(\\{([^{}]*)\\}\\);`, 'm').exec(text ?? '')?.[1];
 	if (body === undefined) return null;
-	const out = {};
+	// No prototype: a key such as __proto__ in the audited text is a plain key, never a write to Object.prototype.
+	const out = Object.create(null);
 	for (const part of body.split(',').map((s) => s.trim()).filter(Boolean)) {
 		const m = /^'([^']+)'\s*:\s*'([^']+)'$/.exec(part);
 		if (!m) return null;
@@ -403,8 +404,14 @@ function docCodeDrift(t, fault) {
 		for (const file of t.under(/^user\/agents\/[^/]+\.md$/)) if (!namedIn(readme, stem(file))) fault('README.md', `does not name the role ${stem(file)}`);
 		for (const skill of new Set(t.under(/^user\/skills\/[^/]+\/./).map((f) => f.split('/')[2]))) if (!namedIn(readme, skill)) fault('README.md', `does not name the skill ${skill}`);
 		for (const pic of readme.matchAll(/<picture>[\s\S]*?<\/picture>/g)) {
-			for (const m of pic[0].matchAll(/\b(?:srcset|src)="([^"]+)"/g)) if (!t.exists(m[1])) fault('README.md', `shows ${m[1]} in a <picture>, which is not there`);
+			for (const m of pic[0].matchAll(/\b(?:srcset|src)="([^"]+)"/g)) {
+				// A path that climbs out (..) or starts at a root is never checked against the tree: it is refused.
+				if (/(^|[\\/])\.\.([\\/]|$)/.test(m[1]) || /^([\\/]|[A-Za-z]:)/.test(m[1])) fault('README.md', `shows ${m[1]} in a <picture>, a path that leaves the repo`);
+				else if (!t.exists(m[1])) fault('README.md', `shows ${m[1]} in a <picture>, which is not there`);
+			}
 		}
+		// The README's pictures are committed SVGs; a Mermaid block renders differently per viewer and is refused.
+		if (/^ {0,3}(`{3,}|~{3,})[ \t]*mermaid\b/im.test(readme)) fault('README.md', 'holds a Mermaid block; the README shows committed pictures only');
 	}
 	readmeVisualsFresh(t, fault);
 	const oldStandards = ['README.md', ...t.under(/^user\/skills\/agent-team-build\/templates\/(?:builder|checker|tester)-brief\.md$/)];

@@ -259,27 +259,12 @@ try { record = JSON.parse(readFileSync(path.join(root, 'docs', 'builds', `${read
 const originRepo = origin.status === 0 ? repoOf(origin.stdout) : undefined;
 const visualsSections = locateAll(body.replace(/\r\n/g, '\n'));
 if (DUAL) {
-	// A dual Visuals section is pictures with a What to look at line each, and the card's metric lines: every image is
-	// pinned to a full commit under docs/visuals/ (this repo's, when origin is read), and no table or chart block of its own.
-	const vis = visualsSections.length === 1 && !visualsSections[0].fold ? visualsSections[0].body.split('\n') : null;
-	const images = vis ? vis.filter((l) => /!\[/.test(l)) : [];
-	const pinned = (l) => [CHART_LINE, SCREEN_LINE, SHOT_LINE].map((re) => re.exec(l.trim())).find(Boolean);
-	const faults = [];
-	if (!vis) faults.push('one unfolded ### Visuals section');
-	else {
-		if (!images.length) faults.push('no picture');
-		for (const l of images) {
-			const m = pinned(l);
-			if (!m) faults.push('an image not pinned to a full commit under docs/visuals/');
-			else if (originRepo !== undefined) {
-				const [owner, name] = m[0].match(/github\.com\/([\w.-]+)\/([\w.-]+)\//).slice(1);
-				if (originRepo === null || `${owner}/${name}`.toLowerCase() !== originRepo.toLowerCase()) faults.push(`an image from ${owner}/${name}, not this repo`);
-			}
-		}
-		if (!vis.some((l) => /^What to look at: \S/.test(l))) faults.push('no "What to look at:" line');
-		if (vis.some((l) => /^\s*\|/.test(l) || /^\s*(```|~~~)/.test(l))) faults.push('a table or code block');
-	}
-	row('Visuals: pinned pictures, each with What to look at', faults.length === 0, faults.join('; ') || `${images.length} picture(s)`);
+	// A dual Visuals section is pictures with a What to look at line each, and the card's metric lines. It runs through the
+	// same section check as any other (leaks, HTML images, links, repo, record), in its pictures shape: every image pinned
+	// to a full commit under docs/visuals/, one "What to look at:" line per picture, and no table or chart block.
+	const faults = checkSection(body.replace(/\r\n/g, '\n'), '###', { require: true, repo: originRepo, record, pictures: true, look: true });
+	if (visualsSections.some((s) => s.fold)) faults.push('Visuals: a dual body shows its Visuals open, never folded');
+	row('Visuals: pinned pictures, each with What to look at', faults.length === 0, faults.join('; ') || `${visualsSections.length} section`);
 } else {
 	const visualsFaults = checkSection(body.replace(/\r\n/g, '\n'), '###', { repo: originRepo, record });
 	row('Visuals: numbers, chart and why lines check out', visualsFaults.length === 0, visualsFaults.join('; ') || (visualsSections.length ? 'checked' : 'no section'));
@@ -469,12 +454,25 @@ if (DUAL) {
 	const parts = human.split(/\n(?=### )/).filter((p) => /^### \d+\. /.test(p));
 	const unlabelled = parts.filter((p) => !['What:', 'Why:', 'Before:', 'After:'].every((k) => new RegExp(`^- ${k} \\S`, 'm').test(p))).map((p) => p.split('\n')[0]);
 	row('human half: Visuals, numbered sections, Safety checks and rollback', shapeOk && unlabelled.length === 0, unlabelled.length ? `no What/Why/Before/After in ${unlabelled.join(', ')}` : heads.join(' / '));
-	// A bar ([##########], 10 cells) only on a metric the build record marks measured, with finite numbers, drawn to scale.
+	// A bar ([##########], 10 cells of # or .) only on a metric the build record marks measured, with finite numbers and a
+	// source, drawn to scale and naming that source as its receipt ("measured: <source>"). Anything drawn like a bar that is
+	// not that shape (a short or long run, - or = cells) is a bar that no check could hold to a number, so it fails too.
 	const metrics = record && record.card && Array.isArray(record.card.metrics) ? record.card.metrics : [];
 	const barOf = (m) => { const top = Math.max(Math.abs(m.before), Math.abs(m.after)); const n = top === 0 ? 0 : Math.round((10 * Math.abs(m.after)) / top); return `[${'#'.repeat(n)}${'.'.repeat(10 - n)}]`; };
-	const finite = (m) => m && m.basis === 'measured' && [m.before, m.after].every((v) => typeof v === 'number' && Number.isFinite(v));
-	const badBars = lines.flatMap((l, i) => (/\[[#.]{10}\]/.test(l) && !metrics.some((m) => finite(m) && l.includes(`${m.name}`) && l.includes(barOf(m))) ? [i + 1] : []));
-	row('bars only on measured metrics, to scale', badBars.length === 0, badBars.length ? `lines ${badBars}` : 'none unmeasured');
+	const finite = (m) => m && m.basis === 'measured' && [m.before, m.after].every((v) => typeof v === 'number' && Number.isFinite(v))
+		&& typeof m.source === 'string' && m.source.trim() !== '';
+	const BAR_LIKE = /\[[#.=\-_*+ ]*[#=][#.=\-_*+ ]*\]|\[[.=\-]{3,}\]/g;
+	// A metric bullet wraps at 110, so its receipt may sit on an indented line below: the bullet is read whole.
+	const blockOf = (i) => { let s = proseLines[i]; for (let j = i + 1; j < proseLines.length && /^ {2,}\S/.test(proseLines[j]); j++) s += ` ${proseLines[j].trim()}`; return s; };
+	const badBars = proseLines.flatMap((line, i) => {
+		const drawn = line.replace(/`[^`]*`/g, ' ').match(BAR_LIKE) || [];
+		if (!drawn.length) return [];
+		const l = blockOf(i);
+		const ok = drawn.every((b) => /^\[[#.]{10}\]$/.test(b))
+			&& metrics.some((m) => finite(m) && l.includes(`**${m.name}:**`) && l.includes(barOf(m)) && l.includes(`measured: ${m.source.trim()}`));
+		return ok && drawn.length === 1 ? [] : [i + 1];
+	});
+	row('bars only on measured metrics, to scale, with a receipt', badBars.length === 0, badBars.length ? `lines ${badBars}` : 'none unmeasured');
 }
 
 // The agents' confirmation phrase never goes out (rule:agent-canary).

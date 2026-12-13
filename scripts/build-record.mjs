@@ -40,11 +40,26 @@ export const KINDS = { added: 'Added', changed: 'Changed', fixed: 'Fixed', secur
 const SEVERITIES = ['critical', 'high', 'medium', 'low'];
 export const SIX_DIMENSIONS = ['Privacy', 'Supply chain', 'Legal', 'Code security', 'Gaps, scaling, test value', 'Alignment'];
 // The release's title, written as data with its notes (build 20: five of eleven titles were typed as a bare tag).
-export const releaseTitle = (rec) => `Methodology Kit v${rec.version}`;
+// EVT-0335: a titled build's release is "<Brand>: <Title> (v<ver>)", as its notes' H1, with the brand resolveBrand reads;
+// a record with no buildTitle (or no brand to read) keeps the old title.
+export function releaseTitle(rec, opts = {}) {
+	if (rec && typeof rec.buildTitle === 'string' && rec.buildTitle.trim()) {
+		try { return `${resolveBrand(rec, opts)}: ${rec.buildTitle.trim()} (v${rec.version})`; } catch { /* no brand: the old title */ }
+	}
+	return `Methodology Kit v${rec.version}`;
+}
 // H5: a published release carries one of two brands, in its title and in the heading of its notes, until the title flips to the new brand.
 export const RELEASE_BRANDS = ['Methodology Kit', 'Bedrock'];
 export const releaseTitles = (version) => RELEASE_BRANDS.map((b) => `${b} v${version}`);
-export const releaseTitleAccepted = (name, version) => releaseTitles(version).includes(String(name));
+// The H5 titles, or a titled build's "<Brand>: <Title> (v<ver>)" with a plain brand and a title buildTitleFaults passes.
+export function releaseTitleAccepted(name, version) {
+	const n = String(name ?? '');
+	if (releaseTitles(version).includes(n)) return true;
+	const ver = String(version ?? '');
+	if (!/^\d+\.\d+\.\d+$/.test(ver)) return false;
+	const m = new RegExp(`^([^:#\\n]+): ([^\\n]+) \\(v${ver.replace(/\./g, '\\.')}\\)$`).exec(n);
+	return Boolean(m) && brandOk(m[1]) && m[1] === m[1].trim() && buildTitleFaults(m[2]).length === 0;
+}
 // EVT-0335 (title-first builds): a build carries a plain title, 2 to 4 ASCII words within 32 characters, never a build
 // number. Required from 2.1.0; an older record may carry one. Its slug names branches and folders.
 export const buildSlug = (title) => String(title ?? '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -57,7 +72,7 @@ export function buildTitleFaults(title) {
 	const words = t.trim().split(/\s+/);
 	if (words.length < 2 || words.length > 4) out.push(`buildTitle has ${words.length} word(s), not 2 to 4`);
 	if (t.length > 32) out.push(`buildTitle is ${t.length} characters, over 32`);
-	if (/(^|[^A-Za-z0-9])B\d+\b|\bbuild[\s_-]*\d+/i.test(t)) out.push('buildTitle names a build number (B<N> or Build <N>); name what the build does');
+	if (/(^|[\s-])(?:B\d+|Build[\s-]*\d+)\b/i.test(t)) out.push('buildTitle names a build number (B<N> or Build <N>); name what the build does');
 	if (!/^[a-z][a-z0-9-]{1,31}$/.test(buildSlug(t))) out.push(`buildTitle slug "${buildSlug(t)}" is not a letter then 1 to 31 letters, digits or hyphens`);
 	return out;
 }
@@ -78,7 +93,17 @@ export function resolveBrand(rec, { root, repo } = {}) {
 	throw new Error('no brand: set release.brand or brand in the build record, or brand in kit.config.json (a brand is never read from the PR title)');
 }
 // The dual-audience card (PR Body v4) is the default from 2.1.0; cardFormat "value" rolls a record back to the Value Card.
-const dualOn = (rec) => rec.cardFormat !== 'value' && Boolean(rec.card) && atLeast(rec, 2, 1);
+// The rollback is read from the record, then from kit.config.json at the root the caller names, so one setting rolls back
+// every record the project writes.
+function configCardFormat(root) {
+	if (!root) return undefined;
+	try {
+		const cfg = JSON.parse(fs.readFileSync(path.join(root, 'kit.config.json'), 'utf8'));
+		return cfg && typeof cfg === 'object' ? cfg.cardFormat : undefined;
+	} catch { return undefined; }
+}
+const cardFormatOf = (rec, { root } = {}) => (rec.cardFormat !== undefined ? rec.cardFormat : configCardFormat(root));
+const dualOn = (rec, opts = {}) => cardFormatOf(rec, opts) !== 'value' && Boolean(rec.card) && atLeast(rec, 2, 1);
 // A bar is 10 cells, "#" filled to the after value's share of the larger of before and after. Measured numbers only.
 const barMetric = (m) => Boolean(m) && m.basis === 'measured' && typeof m.before === 'number' && typeof m.after === 'number' && Number.isFinite(m.before) && Number.isFinite(m.after);
 export function barOf(m) {
@@ -315,12 +340,15 @@ function cardProblems(rec, { root, repo } = {}) {
 	const from21 = atLeast(rec, 2, 1);
 	if (rec.buildTitle !== undefined || from21) out.push(...buildTitleFaults(rec.buildTitle));
 	need(rec.cardFormat === undefined || ['value', 'dual'].includes(rec.cardFormat), `cardFormat "${rec.cardFormat}" is not value or dual`);
+	const cfgFormat = configCardFormat(root);
+	need(cfgFormat === undefined || ['value', 'dual'].includes(cfgFormat), `kit.config.json cardFormat "${cfgFormat}" is not value or dual`);
+	const format = cardFormatOf(rec, { root });
 	for (const [where, b] of [['release.brand', rec.release && rec.release.brand], ['brand', rec.brand]]) need(b === undefined || brandOk(b), `${where} is not a plain brand name (ASCII, up to 40 characters, no colon)`);
 	if (from21) {
 		try { resolveBrand(rec, { root, repo }); } catch { out.push('brand is missing: set release.brand or brand (or kit.config.json brand); it is never read from the PR title'); }
 	}
 	const card = rec.card;
-	if (card !== undefined || (from21 && rec.cardFormat !== 'value')) {
+	if (card !== undefined || (from21 && format !== 'value')) {
 		need(card && typeof card === 'object', 'card is missing: brief, areas, metrics and visuals (or cardFormat "value")');
 		if (card && typeof card === 'object') {
 			need(text(card.brief) && card.brief.length <= 240 && (card.brief.match(/[.!?](\s|$)/g) || []).length === 2, 'card brief is not two plain sentences within 240 characters');
@@ -333,16 +361,24 @@ function cardProblems(rec, { root, repo } = {}) {
 			});
 			need(card.metrics === undefined || Array.isArray(card.metrics), 'card metrics is not a list');
 			(Array.isArray(card.metrics) ? card.metrics : []).forEach((m, i) => {
-				need(m && text(m.name) && ['measured', 'modeled', 'code'].includes(m.basis) && text(m.source), `card metric ${i + 1} needs a name, a basis (measured, modeled or code) and a source`);
-				need(!m || (m.before !== undefined && m.after !== undefined), `card metric ${i + 1} needs a before and an after`);
+				need(m && typeof m === 'object' && text(m.name) && ['measured', 'modeled', 'code'].includes(m.basis) && text(m.source), `card metric ${i + 1} needs a name, a basis (measured, modeled or code) and a source`);
+				need(m && typeof m === 'object' && m.before !== undefined && m.after !== undefined, `card metric ${i + 1} needs a before and an after`);
+				// A measured metric is drawn as a bar, so its numbers are finite and its source names the receipt they came from.
+				if (m && m.basis === 'measured') need([m.before, m.after].every((v) => typeof v === 'number' && Number.isFinite(v)) && text(m.source), `card metric ${i + 1} is measured: its before and after are finite numbers and its source names the receipt`);
+				need(!m || m.unit === undefined || (typeof m.unit === 'string' && !/[\n|]/.test(m.unit)), `card metric ${i + 1} unit is not one plain word`);
+				need(!m || !text(m.name) || (m.name.length <= 60 && !/[\n|#]/.test(m.name)), `card metric ${i + 1} name is not one plain line within 60 characters`);
 			});
 			need(Array.isArray(card.visuals) && card.visuals.length >= 1, 'card visuals is not a list of at least one visual');
 			(Array.isArray(card.visuals) ? card.visuals : []).forEach((v, i) => {
 				need(v && /^(Chart|Screenshot|Before|After): [^\]\n]+$/.test(String(v.alt || '')) && text(v.look), `card visual ${i + 1} needs alt text starting Chart:, Screenshot:, Before: or After:, and a look line`);
-				need(v && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/raw\/[0-9a-f]{40}\/docs\/visuals\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.(?:png|svg)$/.test(String(v.src || '')), `card visual ${i + 1} src is not an image pinned to a full commit under docs/visuals/`);
+				// The audits pin a chart as .png or .svg and a screenshot (Screenshot, Before, After) as .png only; the record
+				// holds the same rule, so it never writes a picture the audit refuses.
+				const ext = /^Chart: /.test(String((v && v.alt) || '')) ? '(?:png|svg)' : 'png';
+				need(v && new RegExp(`^https:\\/\\/github\\.com\\/[\\w.-]+\\/[\\w.-]+\\/raw\\/[0-9a-f]{40}\\/docs\\/visuals\\/(?:[\\w-][\\w.-]*\\/)*[\\w-][\\w.-]*\\.${ext}$`).test(String(v.src || '')), `card visual ${i + 1} src is not an image pinned to a full commit under docs/visuals/ (.png, or .svg for a Chart)`);
 			});
 			const prose = [card.brief, ...(Array.isArray(card.areas) ? card.areas : []).flatMap((a) => (a ? [a.title, a.what, a.why, a.before, a.after] : [])),
-				...(Array.isArray(card.visuals) ? card.visuals : []).map((v) => v && v.look)].filter(text);
+				...(Array.isArray(card.visuals) ? card.visuals : []).map((v) => v && v.look),
+				...(Array.isArray(card.metrics) ? card.metrics : []).flatMap((m) => (m ? [m.name, m.source] : []))].filter(text);
 			for (const p of prose) {
 				const plain = p.replace(/`[^`]*`/g, '');
 				const word = BANNED.find((re) => re.test(plain));
@@ -357,9 +393,20 @@ function cardProblems(rec, { root, repo } = {}) {
 		if (r && typeof r === 'object') {
 			for (const k of ['headline', 'safety']) need(text(r[k]), `release ${k} is missing`);
 			need(r.visualCaption === undefined || text(r.visualCaption), 'release visualCaption is empty');
-			need(Array.isArray(r.items) && r.items.length >= 1 && r.items.every(text), 'release items is not a list of plain lines');
+			need(Array.isArray(r.items) && r.items.length >= 1 && r.items.length <= 8 && r.items.every(text), 'release items is not a list of 1 to 8 plain lines');
+			// The notes show the caption before the card's pictures; pictures with no caption would leave the section out.
+			const pictures = rec.card && Array.isArray(rec.card.visuals) ? rec.card.visuals.length : 0;
+			need(!from21 || !pictures || text(r.visualCaption), 'release visualCaption is missing: the notes caption the card visuals before showing them');
+			for (const k of ['headline', 'visualCaption', 'safety']) need(r[k] === undefined || typeof r[k] === 'string', `release ${k} is not text`);
 			const all = [r.headline, r.visualCaption, r.safety, ...(Array.isArray(r.items) ? r.items : [])].filter(text);
-			for (const p of all) need(!/--/.test(p.replace(/`[^`]*`/g, '')), `release: "${p.slice(0, 40)}..." has a double hyphen`);
+			for (const p of all) {
+				const plain = p.replace(/`[^`]*`/g, '');
+				need(!/--/.test(plain), `release: "${p.slice(0, 40)}..." has a double hyphen`);
+				need(!/\n/.test(p), `release: "${p.slice(0, 40)}..." is more than one line`);
+				const word = BANNED.find((re) => re.test(plain));
+				need(!word, `release: "${p.slice(0, 40)}..." has a mechanism or AI word (${word})`);
+			}
+			for (const it of Array.isArray(r.items) ? r.items.filter(text) : []) need(it.length <= 240, `release: "${it.slice(0, 40)}..." is over 240 characters`);
 		}
 	}
 	return out;
@@ -466,7 +513,7 @@ function dualBody(rec, render, standard) {
 }
 
 /** The Standard PR body (rule:outward-acts), written from the record. */
-export function prBody(rec) {
+export function prBody(rec, opts = {}) {
 	const subject = rec.title.replace(/^[a-z]+: /, '');
 	const rows = rec.items.filter((it) => it.where);
 	const s = rec.sweep;
@@ -495,7 +542,7 @@ export function prBody(rec) {
 	out.push(`- **Accepted risks:** ${count(s.accepted) ? `\n${count(s.accepted)}` : 'none.'}`);
 	out.push('- **Secrets:** no secrets or account information in the diff.', '', `Version alignment: YES. ${rec.alignment || `v${rec.version} is the ${rec.level} release this build plans.`}`, '');
 	const render = (lines) => lines.map((l) => (l.startsWith('|') || l.startsWith('![') ? l : l.split('\n').map((x) => wrap(x)).join('\n'))).join('\n');
-	if (dualOn(rec)) return dualBody(rec, render, out.slice(out.indexOf('### Summary')));
+	if (dualOn(rec, opts)) return dualBody(rec, render, out.slice(out.indexOf('### Summary')));
 	if (!folded(rec)) {
 		const text = render(out);
 		return rec.visuals ? `${text}\n${visualsBlock(rec, 'pr')}` : text;
@@ -1040,13 +1087,19 @@ if (RUN_DIRECTLY && process.argv[2] === '--from-plan') {
 		const span = (t) => { const s = String(t).replace(/\r\n/g, '\n'); const a = s.indexOf('- **High and critical findings:**'); const b = s.indexOf('- **Deferred:**', a); return a < 0 || b < 0 ? null : s.slice(a, b).replace(/\s+/g, ' ').trim(); };
 		let body = null;
 		try { body = fs.readFileSync(file || '', 'utf8'); } catch { /* named below */ }
-		const want = r.rec && !problems(r.rec, ctx).length ? span(prBody(r.rec)) : null;
+		// PR Body v4: the human half (title, brief, Visuals with its metric lines and bars, numbered sections, safety) up to the
+		// boundary, so a bar or a number typed by hand after the record wrote it is named.
+		const humanOf = (t) => { const s = String(t).replace(/\r\n/g, '\n'); const b = s.indexOf('\n**End Human Review**'); return b < 0 ? null : s.slice(0, b).replace(/\s+/g, ' ').trim(); };
+		const whole = r.rec && !problems(r.rec, ctx).length;
+		const written = whole ? prBody(r.rec, ctx) : '';
+		const want = whole ? span(written) : null;
 		if (body === null || want === null) { process.stderr.write(`build record body: ${body === null ? `cannot read "${file || ''}"` : 'the record is not whole'}\n`); process.exitCode = 2; }
 		else if (span(body) !== want) { process.stderr.write(`build record body: the body's fix lines differ from the build record (run: node scripts/build-record.mjs pr)\n`); process.exitCode = 1; }
 		// K438: the Secrets line too, read at its LAST occurrence, so an earlier copy of the line cannot stand in for it.
-		else if (secretsOf(body) !== secretsOf(prBody(r.rec))) { process.stderr.write(`build record body: the body's Secrets line differs from the build record (run: node scripts/build-record.mjs pr)\n`); process.exitCode = 1; }
+		else if (secretsOf(body) !== secretsOf(written)) { process.stderr.write(`build record body: the body's Secrets line differs from the build record (run: node scripts/build-record.mjs pr)\n`); process.exitCode = 1; }
 		// K125: the Visuals section too, from its fold or heading to the end of the body.
-		else if (r.rec.visuals && visualsOf(body) !== visualsOf(prBody(r.rec))) { process.stderr.write(`build record body: the body's Visuals section differs from the build record (run: node scripts/build-record.mjs pr)\n`); process.exitCode = 1; }
+		else if (r.rec.visuals && visualsOf(body) !== visualsOf(written)) { process.stderr.write(`build record body: the body's Visuals section differs from the build record (run: node scripts/build-record.mjs pr)\n`); process.exitCode = 1; }
+		else if (dualOn(r.rec, ctx) && humanOf(body) !== humanOf(written)) { process.stderr.write(`build record body: the body's human half differs from the build record (run: node scripts/build-record.mjs pr)\n`); process.exitCode = 1; }
 		else process.stdout.write('build record body: the fix lines match the record\n');
 	} else if (cmd === 'check') {
 		if (r.problems.length) { process.stderr.write(`Build record ${path.relative(root, r.at)}:\n${r.problems.map((p) => `    ${p}`).join('\n')}\n`); process.exitCode = 1; }
@@ -1057,7 +1110,7 @@ if (RUN_DIRECTLY && process.argv[2] === '--from-plan') {
 		const out = path.resolve(process.argv[4] || path.join(root, 'reports', `release-v${r.rec.version}.md`));
 		fs.mkdirSync(path.dirname(out), { recursive: true });
 		fs.writeFileSync(out, notes(r.rec, ctx));
-		process.stdout.write(`gh release create v${r.rec.version} --title "${releaseTitle(r.rec)}" --notes-file "${out}"\n`);
+		process.stdout.write(`gh release create v${r.rec.version} --title "${releaseTitle(r.rec, ctx)}" --notes-file "${out}"\n`);
 	} else if (['changelog', 'pr', 'notes'].includes(cmd) && r.rec && !problems(r.rec, ctx).length) {
 		process.stdout.write({ changelog, pr: prBody, notes }[cmd](r.rec, ctx));
 	} else {

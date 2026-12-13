@@ -255,12 +255,25 @@ const uncommented = (text) => { let t = String(text), was; do { was = t; t = t.r
 const hasVisuals = /^#{1,6}[ \t]*Visuals[ \t]*$|<summary>\s*Visuals:/im.test(text);
 const hasShots = /!\[Screenshot: /i.test(text);
 // Release Notes v2 (EVT-0335): the H1 is "# <Brand>: <Title> (v<ver>)"; its Visuals section is a caption and pinned
-// pictures, checked below, not the metrics table of the older notes.
-const V2 = /^# [^:#\n]+: [^\n]+ \(v\d+\.\d+\.\d+\)$/.test(lines[0].replace(/\r$/, ''));
+// pictures, checked below in the shared check's pictures shape, not the metrics table of the older notes. A first line
+// that ends "(v<ver>)" or notes with a "## What's new" section read as v2, so a malformed v2 title fails its own check
+// rather than passing as v1 notes; v1 notes ("# <Brand> v<ver>") carry neither.
+const firstLine = lines[0].replace(/\r$/, '');
+const V2 = /^#\s.*\(v\d+\.\d+\.\d+\)\s*$/.test(firstLine) || /^## What's new[ \t]*\r?$/m.test(text);
+if (V2) {
+  const h1 = /^# ([^:#\n]+): ([^\n]+) \(v(\d+\.\d+\.\d+)\)$/.exec(firstLine);
+  const brand = h1 ? h1[1] : '';
+  const title = h1 ? h1[2] : '';
+  const titleWords = title.split(' ').filter(Boolean);
+  if (!h1) faults.push('line 1: release notes v2 open "# <Brand>: <Title> (v<version>)"');
+  else if (brand !== brand.trim() || !/^[A-Za-z0-9][\x20-\x7e]{0,39}$/.test(brand)) faults.push('line 1: the brand is not a plain name (ASCII, up to 40 characters)');
+  else if (title !== title.trim() || /\s{2,}/.test(title) || title.length > 32 || titleWords.length < 2 || titleWords.length > 4) faults.push('line 1: the title is not 2 to 4 plain words within 32 characters');
+  else if (/(^|[\s-])(?:B\d+|Build[\s-]*\d+)\b/i.test(title)) faults.push('line 1: the title names a build number');
+}
 if (hasVisuals || hasShots) {
   const { checkSection, locateAll, repoOf } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'visuals.mjs')).href);
   const flat = text.replace(/\r\n/g, '\n');
-  if (hasVisuals && !V2) {
+  if (hasVisuals) {
     const origin = safeSpawn.gitRead(process.cwd(), ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
     // The version's build record, when there is one, binds each screenshot to its item (as the PR audit does); a version
     // that is no plain name reads none. A repo is judged only when origin was read: null (not on GitHub) refuses every image.
@@ -269,7 +282,7 @@ if (hasVisuals || hasShots) {
     if (/^[\w.+-]+$/.test(named)) {
       try { record = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'docs', 'builds', `${named}.json`), 'utf8')); } catch { /* no record */ }
     }
-    faults.push(...checkSection(flat, '##', { repo: origin.status === 0 ? repoOf(origin.stdout) : undefined, record }));
+    faults.push(...checkSection(flat, '##', { repo: origin.status === 0 ? repoOf(origin.stdout) : undefined, record, pictures: V2 }));
   }
   const inside = locateAll(flat);
   let at = 0;
@@ -289,8 +302,23 @@ if (hasVisuals || hasShots) {
 if (V2) {
   const flat = text.replace(/\r\n/g, '\n');
   const vlines = flat.split('\n');
-  const named = /\(v(\d+\.\d+\.\d+)\)$/.exec(vlines[0])[1];
-  if (named !== version.replace(/^v/, '')) faults.push(`line 1: the title names v${named}, the release is ${version}`);
+  const named = (/\(v(\d+\.\d+\.\d+)\)\s*$/.exec(vlines[0]) || [])[1];
+  if (named && named !== version.replace(/^v/, '')) faults.push(`line 1: the title names v${named}, the release is ${version}`);
+  // What is new is one section of bullets; v2 notes do not split it into the older notes' project and kit sections.
+  const news = vlines.filter((l) => l === "## What's new").length;
+  if (news !== 1) faults.push(`${news} "## What's new" sections: release notes v2 carry one`);
+  else {
+    const from = vlines.indexOf("## What's new");
+    const stop = vlines.findIndex((l, i) => i > from && /^#{1,2} /.test(l));
+    if (!vlines.slice(from + 1, stop < 0 ? vlines.length : stop).some((l) => /^- \S/.test(l))) faults.push('"## What\'s new" lists no change');
+  }
+  if (vlines.some((l) => /^#{1,6} What changed (for projects|in the kit itself)\s*$/.test(l))) faults.push('release notes v2 list changes under "## What\'s new", not the older project and kit sections');
+  // A picture, an HTML image or private data is never outside the checked Visuals section.
+  const { locateAll: sections, PRIVATE } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'visuals.mjs')).href);
+  const outside = sections(flat).reverse().reduce((t, s) => t.slice(0, s.start) + t.slice(s.end), flat);
+  if (PRIVATE.test(outside)) faults.push('a home folder, an email or a token outside the Visuals section');
+  if (/<img\b/i.test(flat)) faults.push('an HTML image: a picture is a markdown image pinned under docs/visuals/');
+  if (/!\[[^\]\n]*\](?:\(|\[)/.test(outside)) faults.push('a picture outside the ## Visuals section');
   const words = flat.split(/\s+/).filter(Boolean).length;
   if (words < 120 || words > 170) faults.push(`${words} words: release notes v2 run 120 to 170 words`);
   if (/<details\b/i.test(flat)) faults.push('a fold: release notes v2 show every section open');
