@@ -275,8 +275,15 @@ function ledgerCiFixRounds() {
 	return rounds;
 }
 function ledgerAppend(s, kind, logicalId, attempt, digest) {
-	const row = { at: new Date().toISOString(), runId: s.run.id, logicalId: String(logicalId).slice(0, 200), kind, attempt, limit: kind === 'bakeoff' ? 1 : 2, source: 'loop', ...(digest ? { digest } : {}) };
-	fs.appendFileSync(LEDGER, `${JSON.stringify(row)}\n`);
+	let id = String(logicalId).slice(0, 200);
+	const at = new Date().toISOString();
+	const make = (lid) => JSON.stringify({ at, runId: s.run.id, logicalId: lid, kind, attempt, limit: kind === 'bakeoff' ? 1 : 2, source: 'loop', ...(digest ? { digest } : {}) });
+	let line = make(id);
+	while (id.length > 1 && Buffer.byteLength(line) > LEDGER_MAX_BYTES) {
+		id = id.slice(0, Math.max(1, id.length - Math.max(1, Buffer.byteLength(line) - LEDGER_MAX_BYTES)));
+		line = make(id);
+	}
+	fs.appendFileSync(LEDGER, `${line}\n`);
 }
 
 const out = (s) => process.stdout.write(`${s}\n`);
@@ -835,7 +842,7 @@ function main(argv) {
 		let n = counter === 'visual' ? now.visualSince : now.counts[key];
 		// The shared ledger holds the streak this log may have lost (a reset with no green CI): the count is the larger of the two.
 		if (counter === 'ci-fix') n = Math.max(n, ledgerCiFixRounds() + 1);
-		if (counter in LEDGER_KIND) ledgerAppend(s, LEDGER_KIND[counter], PER_UNIT.has(counter) ? unitKey(unit) : counter, n, digest ? { ...digest, attempt: n } : null);
+		if (counter in LEDGER_KIND) ledgerAppend(s, LEDGER_KIND[counter], PER_UNIT.has(counter) ? unitKey(unit) : counter, n, digest ? foldDigest({ ...digest, attempt: n }) : null);
 		if (counter in EFFORT_FAILURE) effortAppend(EFFORT_FAILURE[counter]);
 		else if (counter === 'ci-green') ledgerAppend(s, 'reset', 'ciFix', 1);
 		if (limit && n >= limit) {

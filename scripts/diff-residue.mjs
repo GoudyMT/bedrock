@@ -30,16 +30,18 @@ function addedHunks(diff) {
 	const out = [];
 	let file = null;
 	let cur = null;
+	let inHeader = true;
 	for (const l of diff.split('\n')) {
-		if (l.startsWith('diff --git ')) { file = null; cur = null; continue; }
-		if (l.startsWith('+++ ')) { file = l === '+++ /dev/null' ? null : l.slice(6).replace(/\t$/, ''); continue; }
-		if (l.startsWith('--- ')) continue;
+		if (l.startsWith('diff --git ')) { file = null; cur = null; inHeader = true; continue; }
+		if (inHeader && l.startsWith('+++ ')) { file = l === '+++ /dev/null' ? null : l.slice(6).replace(/\t$/, ''); continue; }
+		if (inHeader && l.startsWith('--- ')) continue;
 		const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(l);
 		if (m) {
+			inHeader = false;
 			const count = Number(m[2] ?? 1);
 			cur = file !== null && count > 0 ? { file, start: Number(m[1]), end: Number(m[1]) + count - 1, removed: [] } : null;
 			if (cur) out.push(cur);
-		} else if (cur && l.startsWith('-')) cur.removed.push(l.slice(1));
+		} else if (!inHeader && cur && l.startsWith('-')) cur.removed.push(l.slice(1));
 	}
 	return out;
 }
@@ -90,7 +92,13 @@ async function main(argv) {
 	let tests;
 	try {
 		const map = JSON.parse(fs.readFileSync(path.join(root, 'tests', '.map.json'), 'utf8'));
-		tests = map.sha === head ? map.tests : translateMap(map.tests, git(root, 'diff', '-U0', '--no-color', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', String(map.sha), head, '--').stdout);
+		if (map.sha === head) tests = map.tests;
+		else {
+			if (typeof map.sha !== 'string' || !/^[0-9a-f]{40,64}$/i.test(map.sha)) throw new Error('bad map sha');
+			const td = git(root, '-c', 'core.quotePath=false', 'diff', '-U0', '--no-color', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', map.sha, head, '--');
+			if (td.status !== 0) throw new Error('map diff failed');
+			tests = translateMap(map.tests, td.stdout);
+		}
 	} catch {
 		say('note: no readable tests/.map.json (node scripts/test-run.mjs --map); no residue measured');
 		return 0;

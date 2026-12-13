@@ -199,9 +199,9 @@ export function sections() {
 	return { s, files: [...FILES, ...(hasState() ? [STATE_FILE] : []), ...plans], plans, reads, lost, missing, resumeFrom: fromPlan ? '_Active Plan.md' : '_Working Memory.md' };
 }
 // What each section is built from: a trimmed section names these files for a fresh read.
-const SOURCES = { 'Last session': ['_Working Memory.md'], 'Pending the owner': ['_Active Plan.md'], 'Carry-overs': ['_Active Plan.md'] };
-// Trimmed first when over the size; never the lessons (held to LESSONS_MAX on their own), the plan or a hash line. The Resume Point goes last.
-const TRIM = ['Pending the owner', 'Carry-overs', 'Last session', 'Resume Point'];
+const SOURCES = { 'Last session': ['_Working Memory.md'], 'Pending the owner': ['_Active Plan.md'], 'Carry-overs': ['_Active Plan.md'], 'Open lessons': ['_Loop Learnings.md'] };
+// Trimmed first when over the size; never the plan or a hash line. The Resume Point goes last.
+const TRIM = ['Pending the owner', 'Carry-overs', 'Open lessons', 'Last session', 'Resume Point'];
 
 // Every line from a file is printed after "| ", so no file can start a line of the packet's or the check's own.
 // Control characters and the Unicode line and paragraph separators become spaces first: a lone CR or a U+2028 would

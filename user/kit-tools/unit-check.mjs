@@ -571,31 +571,50 @@ export function proofRoute(testFile, reached) {
  * Returns:
  *     { route, faults, flipsRun, kill }: faults empty when proved; kill names the flip that proved it
  */
-export function autoProveForTest(root, testFile, testName, reached, only = null) {
+const MAX_AUTO_FLIPS = 8;
+export function autoProveForTest(root, testFile, testName, reached, only = null, maxFlips = MAX_AUTO_FLIPS) {
 	const route = proofRoute(testFile, reached);
 	const tag = ['//', 'planted:'].join(' ');
 	if (route === 'planted') return { route, flipsRun: 0, kill: null, faults: [`${testFile}: ${testName}: reaches a security or guard path, a non-JS file or no production file, so it needs a ${tag} tag`] };
 	let flipsRun = 0;
 	const pattern = `^${testName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
-	for (const file of reached.filter((f) => !INFRA_FILE.test(f))) {
-		const src = path.join(root, file);
-		const was = fs.readFileSync(src, 'utf8');
-		const lines = was.split('\n');
-		for (let n = 1; n <= lines.length; n++) {
-			if (only && !(only[file] && only[file].has(n))) continue;
-			const f = flipLine(lines[n - 1]);
-			if (!f) continue;
-			flipsRun++;
-			let state;
-			try {
-				fs.writeFileSync(src, [...lines.slice(0, n - 1), f.text, ...lines.slice(n)].join('\n'));
-				const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', `--test-name-pattern=${pattern}`, path.join(root, testFile)], { cwd: root, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env: childEnv() });
-				state = parseTap(r.stdout).get(testName);
-			} finally {
-				fs.writeFileSync(src, was);
+	const claudeDir = kitTemp.makeTemp('claude-home-');
+	const userHome = kitTemp.makeTemp('user-home-');
+	try { fs.copyFileSync(path.join(os.homedir(), '.gitconfig'), path.join(userHome, '.gitconfig')); } catch { /* none */ }
+	const env = { ...childEnv(), KIT_CLAUDE_HOME: claudeDir, CLAUDE_CONFIG_DIR: claudeDir, HOME: userHome, USERPROFILE: userHome };
+	try {
+		for (const file of reached.filter((f) => !INFRA_FILE.test(f))) {
+			if (flipsRun >= maxFlips) break;
+			const src = path.join(root, file);
+			const was = fs.readFileSync(src, 'utf8');
+			const lines = was.split('\n');
+			for (let n = 1; n <= lines.length; n++) {
+				if (flipsRun >= maxFlips) break;
+				if (only && !(only[file] && only[file].has(n))) continue;
+				const f = flipLine(lines[n - 1]);
+				if (!f) continue;
+				flipsRun++;
+				let killed = false;
+				try {
+					fs.writeFileSync(src, [...lines.slice(0, n - 1), f.text, ...lines.slice(n)].join('\n'));
+					const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', `--test-name-pattern=${pattern}`, path.join(root, testFile)], { cwd: root, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env });
+					const states = parseTap(r.stdout);
+					const state = states.get(testName);
+					if (state === 'assertion' || (state === 'fail' && [...states.values()].includes('assertion'))) killed = true;
+					else if (state === undefined && states.size === 0) {
+						const r2 = spawnSync(process.execPath, ['--test', '--test-reporter=tap', path.join(root, testFile)], { cwd: root, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env });
+						const s2 = parseTap(r2.stdout);
+						killed = s2.get(testName) === 'assertion';
+					}
+				} finally {
+					fs.writeFileSync(src, was);
+				}
+				if (killed) return { route, flipsRun, kill: `${f.op} at ${file}:${n}`, faults: [] };
 			}
-			if (state === 'assertion') return { route, flipsRun, kill: `${f.op} at ${file}:${n}`, faults: [] };
 		}
+	} finally {
+		kitTemp.removeTemp(claudeDir);
+		kitTemp.removeTemp(userHome);
 	}
 	return { route, flipsRun, kill: null, faults: [`${testFile}: ${testName}: no flip of the code it reaches fails it on an assertion (${flipsRun} tried; a crash is no kill), so it needs a ${tag} tag`] };
 }

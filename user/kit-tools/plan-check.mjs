@@ -950,27 +950,35 @@ function readJsonObject(file) {
 // else why not (approve.mjs outageFaults reads the same files).
 function outageFaults(plan, text, root) {
 	const { common } = gateLockFiles(plan);
-	if (common === null) return 'the plan is not in a git repo';
+	if (common === null) return { why: 'the plan is not in a git repo', livePool: null };
 	const latchFile = path.join(common, 'spof05-degraded-seats-rollback.json');
 	const held = fs.lstatSync(latchFile, { throwIfNoEntry: false });
 	if (held) {
-		if (held.isSymbolicLink() || !held.isFile()) return `${latchFile} is a link or not a plain file`;
-		const latch = readJsonObject(latchFile);
-		if (!latch.doc || latch.doc.active !== false) return 'the spof05 degraded-seats rollback latch is active';
+		if (held.isSymbolicLink() || !held.isFile()) return { why: `${latchFile} is a link or not a plain file`, livePool: null };
+		if (held.size > 4096) return { why: 'the spof05 degraded-seats rollback latch is active', livePool: null };
+		let latch = null;
+		try {
+			const buf = fs.readFileSync(latchFile);
+			if (buf.every((b) => (b >= 0x20 && b <= 0x7e) || b === 0x09 || b === 0x0a || b === 0x0d)) {
+				const doc = JSON.parse(buf.toString('ascii'));
+				if (doc && typeof doc === 'object' && !Array.isArray(doc)) latch = doc;
+			}
+		} catch { latch = null; }
+		if (!latch || latch.active !== false) return { why: 'the spof05 degraded-seats rollback latch is active', livePool: null };
 	}
 	const receipt = readJsonObject(path.join(common, 'kit-outage-receipt.json'));
-	if (receipt.why) return `kit-outage-receipt.json is ${receipt.why}`;
+	if (receipt.why) return { why: `kit-outage-receipt.json is ${receipt.why}`, livePool: null };
 	const poolDoc = readJsonObject(path.join(common, 'kit-live-pool.json'));
-	if (poolDoc.why) return `kit-live-pool.json is ${poolDoc.why}`;
+	if (poolDoc.why) return { why: `kit-live-pool.json is ${poolDoc.why}`, livePool: null };
 	const livePool = Array.isArray(poolDoc.doc.providers) ? resolvePool(poolDoc.doc) : poolDoc.doc;
 	const key = readRedRunKey([root, path.dirname(path.resolve(plan))]);
-	if (key === null) return 'no red-run key is installed for this repo';
+	if (key === null) return { why: 'no red-run key is installed for this repo', livePool: null };
 	const v = verifyOutageReceipt(receipt.doc, { key, repoRoot: root, planSha256: planSha(text), livePool });
-	if (!v.ok) return `the receipt does not verify (${v.errors.join('; ')})`;
+	if (!v.ok) return { why: `the receipt does not verify (${v.errors.join('; ')})`, livePool: null };
 	const ladder = seniorLadderOf(livePool);
-	if (ladder.level === 'refuse') return `under two live senior models (${ladder.seniorCount} live), so no Ladder step seats a plan`;
-	if (ladder.seniorFamilies.length >= FAMILIES_FULL) return `${ladder.seniorFamilies.length} senior families are live, so full deliberation is available`;
-	return null;
+	if (ladder.level === 'refuse') return { why: `under two live senior models (${ladder.seniorCount} live), so no Ladder step seats a plan`, livePool: null };
+	if (ladder.seniorFamilies.length >= FAMILIES_FULL) return { why: `${ladder.seniorFamilies.length} senior families are live, so full deliberation is available`, livePool: null };
+	return { why: null, livePool };
 }
 
 // --lock-rows beside a plan of two or more units needs the plan lock of this very plan (two families, a deliberator of a
@@ -980,14 +988,16 @@ function outageFaults(plan, text, root) {
 function planLockFaults(plan, text, unitCount, degradedFlag) {
 	const found = [];
 	let notice = null;
+	let livePool = null;
 	const root = repoRootOf(plan);
 	const models = activeModels(root);
 	const pool = models === null ? null : resolvePool({ providers: [{ models }] });
 	if (degradedFlag) {
 		if (pool === null) found.push(`--degraded-deliberation is refused: ${path.join(root, 'kit.config.json')} cannot be read, so the active model families are unknown`);
 		else if (pool.activeFamilies.length >= FAMILIES_FULL) {
-			const why = outageFaults(plan, text, root);
-			if (why !== null) found.push(`--degraded-deliberation is refused: ${pool.activeFamilies.length} model families are active (${pool.activeFamilies.join(', ')}), so full deliberation is available unless a verified kit-outage-receipt/v1 says otherwise: ${why}`);
+			const out = outageFaults(plan, text, root);
+			if (out.why !== null) found.push(`--degraded-deliberation is refused: ${pool.activeFamilies.length} model families are active (${pool.activeFamilies.join(', ')}), so full deliberation is available unless a verified kit-outage-receipt/v1 says otherwise: ${out.why}`);
+			else livePool = out.livePool;
 		} else notice = pool.singleFamilyNotice;
 	}
 	if (unitCount < 2) return { found, notice };
@@ -996,7 +1006,7 @@ function planLockFaults(plan, text, unitCount, degradedFlag) {
 	const file = path.join(common, PLAN_LOCK);
 	const got = readJsonObject(file);
 	if (got.why) return { found: [...found, `the plan has ${unitCount} units and needs a valid ${PLAN_LOCK} (${got.why}): run plan-check.mjs --preflight`], notice };
-	const verdict = validatePlanLockReceipt(got.doc);
+	const verdict = validatePlanLockReceipt(got.doc, livePool ? { livePool } : undefined);
 	for (const e of verdict.errors) found.push(`${PLAN_LOCK}: ${e}`);
 	if (verdict.ok) {
 		if (got.doc.planSha256 !== planSha(text)) found.push(`${PLAN_LOCK} is the lock of another plan: its planSha256 is not this plan's`);
