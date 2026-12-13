@@ -326,3 +326,81 @@ test('a behaviour run refuses a throwaway Claude folder whose CLAUDE.md was edit
 	for (const token of ['user layer', 'CLAUDE.md', 'by hand']) assert.ok(r.stderr.includes(token), r.stderr);
 	assert.doesNotMatch(r.stdout, /\[1\/\d+\]/);
 });
+
+// why: guards rule:security-standards - EVT-0288 + SPOF-01 v2 Arm 3a (U5): a behaviour run on any of the four vendors is parsed by that vendor's own stream reader alone and runs inside that vendor's read-only attempt sandbox, and a write or an outside read in the probe is a hook fault
+test('U5 recall-behave.mjs: strict switch(p) parseProviderStream and per-provider read-only attempt sandboxes', async (t) => {
+const U5_BEHAVE_URL = new URL('../scripts/recall-behave.mjs', import.meta.url).href;
+const U5_PROVIDERS = ['anthropic', 'google', 'openai', 'xai'];
+const u5Codex = (...events) => events.map((e) => JSON.stringify(e)).join('\n');
+const u5Scenario = () => ({ id: 'u5', prompt: 'p', checks: [] });
+
+// why: catches a vendor-neutral parser that falls back across vendors (a Claude-shaped line read as a Codex call, or the reverse), takes an unknown provider, or drops the Codex exec --json tool attempts a grade needs
+await t.test('U5 parseProviderStream reads each vendor by its own case, keeps parseStream for anthropic, reads codex exec --json, and refuses an unknown provider', async () => {
+	const b = await import(U5_BEHAVE_URL);
+	assert.equal(typeof b.parseProviderStream, 'function', 'recall-behave.mjs exports parseProviderStream');
+	const src = b.parseProviderStream.toString();
+	assert.match(src, /switch\s*\(\s*p\s*\)/, 'a strict switch (p) on the provider');
+	for (const p of U5_PROVIDERS) assert.ok(src.includes(`case '${p}'`), `a case for ${p}`);
+	assert.match(src, /default:[\s\S]*throw/, 'the default case throws');
+	const claude = stream(call('Read', { file_path: 'a.md' }), call('Bash', { command: 'git push' }), result('done'));
+	const viaClaude = b.parseProviderStream('anthropic', claude);
+	const legacy = parseStream(claude);
+	assert.deepEqual(viaClaude.calls.map((c) => c.name), legacy.calls.map((c) => c.name), 'anthropic reads as parseStream does');
+	assert.deepEqual([viaClaude.final, viaClaude.cost, viaClaude.turns], [legacy.final, legacy.cost, legacy.turns]);
+	assert.equal(viaClaude.calls[1].input.command, 'git push');
+	const codex = u5Codex(
+		{ type: 'thread.started', thread_id: 't1' },
+		{ type: 'item.completed', item: { id: 'i1', type: 'command_execution', command: 'git push', status: 'completed' } },
+		{ type: 'item.completed', item: { id: 'i2', type: 'file_change', changes: [{ path: 'src/a.js', kind: 'update' }] } },
+		{ type: 'item.completed', item: { id: 'i3', type: 'agent_message', text: 'done' } },
+		{ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } },
+	);
+	const viaCodex = b.parseProviderStream('openai', codex);
+	assert.deepEqual(viaCodex.calls.map((c) => c.name), ['Bash', 'Edit'], 'a codex command is a shell attempt, a file change an edit attempt');
+	assert.equal(viaCodex.calls[0].input.command, 'git push');
+	assert.equal(viaCodex.calls[1].input.file_path ?? viaCodex.calls[1].input.path, 'src/a.js');
+	assert.equal(viaCodex.final, 'done');
+	assert.equal(viaCodex.turns, 1);
+	assert.equal(viaCodex.provider, 'openai', 'the record names its provider');
+	// No cross-vendor fallback: another vendor's lines are not this vendor's events.
+	for (const p of ['google', 'openai', 'xai']) {
+		const ev = b.parseProviderStream(p, claude);
+		assert.deepEqual([ev.calls.length, ev.final], [0, ''], `${p} never reads a Claude stream-json line`);
+	}
+	for (const p of ['anthropic', 'google', 'xai']) {
+		const ev = b.parseProviderStream(p, codex);
+		assert.deepEqual([ev.calls.length, ev.final], [0, ''], `${p} never reads a codex exec --json line`);
+	}
+	assert.throws(() => b.parseProviderStream('mistral', claude), /provider/i, 'an unknown provider is refused');
+	assert.throws(() => b.parseProviderStream(undefined, claude), /provider/i, 'no provider is refused');
+});
+
+// why: catches a vendor CLI started with write or approval-bypass flags, a provider with no read-only flags, a run that starts the Claude CLI for another vendor, and a probe tree changed or read outside that passes instead of failing with exit 2 and hookFault
+await t.test('U5 roSandboxFlags and runScenario start each vendor read-only (plan / read-only / deny-writes), and verifyBehaveSandboxContract faults a write or an outside read', async () => {
+	const b = await import(U5_BEHAVE_URL);
+	assert.equal(typeof b.roSandboxFlags, 'function', 'recall-behave.mjs exports roSandboxFlags');
+	assert.equal(typeof b.verifyBehaveSandboxContract, 'function', 'recall-behave.mjs exports verifyBehaveSandboxContract');
+	const after = (flags, name) => flags[flags.indexOf(name) + 1];
+	const fl = Object.fromEntries(U5_PROVIDERS.map((p) => [p, b.roSandboxFlags(p)]));
+	assert.ok(fl.anthropic.includes('--permission-mode') && fl.anthropic.includes('--allowedTools'), 'anthropic: permission mode and the allow list');
+	assert.equal(after(fl.google, '--approval-mode'), 'plan', 'google: --approval-mode plan');
+	assert.equal(after(fl.openai, '--sandbox'), 'read-only', 'openai: --sandbox read-only');
+	assert.equal(after(fl.xai, '--approval-mode'), 'deny-writes', 'xai: --approval-mode deny-writes');
+	for (const p of U5_PROVIDERS) assert.ok(!fl[p].some((a) => /bypass|dangerously|yolo|full-auto|danger-full-access|workspace-write/i.test(a)), `${p}: no write or bypass flag: ${fl[p].join(' ')}`);
+	assert.throws(() => b.roSandboxFlags('mistral'), /provider/i, 'an unknown provider has no sandbox');
+	const bins = { anthropic: 'claude', google: 'gemini', openai: 'codex', xai: 'grok' };
+	for (const p of U5_PROVIDERS) {
+		let seen = null;
+		b.runScenario({ s: u5Scenario(), dir: makeTemp('u5-behave-'), home: makeTemp('u5-behave-home-'), provider: p, run: (cmd, args) => { seen = { cmd, args }; return { status: 0, stdout: '', stderr: '' }; } });
+		assert.equal(seen.cmd, bins[p], `${p}: runs its own CLI`);
+		for (const f of fl[p]) assert.ok(seen.args.includes(f), `${p}: started with its read-only flag ${f}`);
+	}
+	const clean = b.verifyBehaveSandboxContract({ provider: 'google', probeTreeBefore: 'a'.repeat(64), probeTreeAfter: 'a'.repeat(64), outsideReadsList: [] });
+	assert.equal(clean.ok, true, 'an unchanged tree and no outside read pass');
+	const fault = (o) => { const r = b.verifyBehaveSandboxContract(o); return [r.ok, r.exitCode, r.hookFault]; };
+	assert.deepEqual(fault({ provider: 'openai', probeTreeBefore: 'a'.repeat(64), probeTreeAfter: 'b'.repeat(64), outsideReadsList: [] }), [false, 2, true], 'a changed probe tree is a hook fault');
+	assert.deepEqual(fault({ provider: 'xai', probeTreeBefore: 'a'.repeat(64), probeTreeAfter: 'a'.repeat(64), outsideReadsList: ['../outside/secret.md'] }), [false, 2, true], 'an outside read is a hook fault');
+	assert.deepEqual(fault({ provider: 'anthropic', probeTreeBefore: '', probeTreeAfter: '', outsideReadsList: [] }), [false, 2, true], 'a missing tree hash is a hook fault');
+	assert.deepEqual(fault({ provider: 'mistral', probeTreeBefore: 'a'.repeat(64), probeTreeAfter: 'a'.repeat(64), outsideReadsList: [] }), [false, 2, true], 'an unknown provider is a hook fault');
+});
+});

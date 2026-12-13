@@ -416,3 +416,53 @@ test('recall-arms path compare on two letter cases', () => {
 		byDefault: process.platform === 'win32',
 	}, 'case folds on win32 only');
 });
+
+// why: guards rule:security-standards - EVT-0288 + SPOF-01 v2 Arm 3a (U5): recall-arms.mjs runs each of the four vendors off its own sign-in, never the Claude .credentials.json OAuth file, and no vendor's arm carries another vendor's token or any stored API key
+test('U5 recall-arms.mjs: all four vendors off .credentials.json OAuth, with no OAuth token or API key leaking across vendors', async (t) => {
+const U5_ARMS_URL = new URL('../scripts/recall-arms.mjs', import.meta.url).href;
+const U5_PROVIDERS = ['anthropic', 'google', 'openai', 'xai'];
+const U5_KEYS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY'];
+const u5Env = () => ({ PATH: 'p', ...Object.fromEntries(U5_KEYS.map((k) => [k, `fixture-${k.toLowerCase()}`])), CLAUDE_CODE_OAUTH_TOKEN: 'fixture-oauth', CLAUDE_CONFIG_DIR: 'fixture-claude-dir', KIT_CLAUDE_HOME: 'fixture-claude-dir' });
+
+// why: catches an arm env builder that knows only Claude, leaves a stored API key of any vendor in an arm, or hands the Claude OAuth token or config folder to another vendor's CLI
+await t.test('U5 recallArmEnvForProvider builds each vendor\'s arm env with its own config folder, strips every API key, and keeps the Claude OAuth token and folder from other vendors', async () => {
+	const m = await import(U5_ARMS_URL);
+	assert.equal(typeof m.recallArmEnvForProvider, 'function', 'recall-arms.mjs exports recallArmEnvForProvider');
+	const dir = 'fixture-arm-config';
+	const claude = m.recallArmEnvForProvider('anthropic', u5Env(), { configDir: dir });
+	assert.equal(claude.loginFile, '.credentials.json', 'anthropic keeps its own login file');
+	assert.equal(claude.configEnv, 'CLAUDE_CONFIG_DIR');
+	assert.equal(claude.env.CLAUDE_CONFIG_DIR, dir);
+	assert.equal(claude.env.KIT_CLAUDE_HOME, dir);
+	const legacy = m.recallArmEnv({}, 'cand');
+	for (const k of ['CLAUDE_CODE_PROMPT_CACHE_TTL', 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', 'CLAUDE_CODE_DISABLE_MCP_TASKS', 'BASH_MAX_OUTPUT_LENGTH', 'CLAUDE_CODE_EXPERIMENTAL_CODE_MODE']) assert.equal(claude.env[k], legacy[k], `anthropic keeps ${k} as recallArmEnv sets it`);
+	for (const p of U5_PROVIDERS) {
+		const got = m.recallArmEnvForProvider(p, u5Env(), { configDir: dir });
+		for (const k of U5_KEYS) assert.equal(Object.hasOwn(got.env, k), false, `${p}: ${k} is stripped from the arm`);
+		assert.equal(got.env[got.configEnv], dir, `${p}: its own config folder is set`);
+		if (p === 'anthropic') continue;
+		assert.notEqual(got.loginFile, '.credentials.json', `${p}: never signs in from the Claude .credentials.json`);
+		assert.notEqual(got.configEnv, 'CLAUDE_CONFIG_DIR', `${p}: its own config variable`);
+		for (const k of ['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'KIT_CLAUDE_HOME']) assert.equal(Object.hasOwn(got.env, k), false, `${p}: the Claude ${k} does not leak into its arm`);
+		assert.ok(got.stripped.includes('CLAUDE_CODE_OAUTH_TOKEN'), `${p}: the stripped list names the Claude OAuth token`);
+	}
+	assert.throws(() => m.recallArmEnvForProvider('mistral', u5Env(), { configDir: dir }), /provider/i, 'an unknown provider is refused');
+});
+
+// why: catches a probe login check that reads .credentials.json for every vendor, so a Claude login passes as a Gemini, Codex or Grok sign-in, or one vendor's arms start on another's account
+await t.test('U5 probeLoginFault reads each vendor\'s own login file and never takes a Claude .credentials.json for another vendor', async () => {
+	const m = await import(U5_ARMS_URL);
+	assert.equal(typeof m.probeLoginFault, 'function', 'recall-arms.mjs exports probeLoginFault');
+	const probe = kitTemp.makeTemp('u5-arms-probe-');
+	fs.writeFileSync(path.join(probe, '.credentials.json'), login(Date.now() + HOUR));
+	assert.equal(m.probeLoginFault(probe, 'anthropic'), null, 'a Claude login with a refresh token passes for anthropic');
+	assert.equal(m.probeLoginFault(probe), null, 'anthropic stays the default provider');
+	for (const p of ['google', 'openai', 'xai']) {
+		const fault = m.probeLoginFault(probe, p);
+		assert.equal(typeof fault, 'string', `${p}: a Claude .credentials.json alone is not its login`);
+	}
+	const bare = kitTemp.makeTemp('u5-arms-bare-');
+	assert.match(String(m.probeLoginFault(bare, 'anthropic')), /no probe login/i, 'no login file is still a fault');
+	assert.throws(() => m.probeLoginFault(probe, 'mistral'), /provider/i, 'an unknown provider is refused');
+});
+});
