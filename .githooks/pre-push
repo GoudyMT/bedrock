@@ -91,7 +91,8 @@ fi
 # A test change needs the owner's yes when the push is to main or the default branch, a tag or a force (K367: a
 # feature-branch push is judged by CI's test-integrity instead). The helper holds each test path such a push changes, by
 # net effect, and each retest: subject; a history it cannot read, or a shallow repo, is held too, and no yes lifts that.
-scan_tests="$(dirname "$0")/../project/.claude/test-push-scan.mjs"
+scan_tests="$(dirname "$0")/../.claude/test-push-scan.mjs"
+[ -f "$scan_tests" ] || scan_tests="$(dirname "$0")/../project/.claude/test-push-scan.mjs"
 if [ ! -f "$scan_tests" ]; then
   echo "Push blocked: the test-change scan (project/.claude/test-push-scan.mjs) is missing; reinstall the kit." >&2
   exit 1
@@ -105,7 +106,8 @@ case "$scan_rc" in
 esac
 # A worker has no pop-up: its yes is a grant for this push, read as project/.githooks/pre-push reads it. Every ref is
 # read here, spending nothing; the grant is spent at the end, once every other check has passed.
-yes="$(dirname "$0")/../project/.claude/owner-yes.cjs"
+yes="$(dirname "$0")/../.claude/owner-yes.cjs"
+[ -f "$yes" ] || yes="$(dirname "$0")/../project/.claude/owner-yes.cjs"
 common=$(git rev-parse --git-common-dir 2>/dev/null) || common=""
 grant_ids=""
 if [ "$KIT_OWNER_PUSH" != "1" ] && [ -f "$yes" ] && [ -n "$CLAUDE_CODE_SESSION_ID$ANTIGRAVITY_CONVERSATION_ID$GROK_SESSION_ID" ]; then
@@ -241,7 +243,8 @@ if (hits.size) {
 ' "$2" || exit 1
 # The secret scan (K371): every commit the push sends is read, not only the net change, so a key added and taken out
 # again in a later commit still goes out. A missing scan script holds the push: the scan cannot be skipped by deleting it.
-scan="$(dirname "$0")/../project/.claude/secret-shapes.mjs"
+scan="$(dirname "$0")/../.claude/secret-shapes.mjs"
+[ -f "$scan" ] || scan="$(dirname "$0")/../project/.claude/secret-shapes.mjs"
 if [ ! -f "$scan" ]; then
   echo "Push blocked: the secret scan (project/.claude/secret-shapes.mjs) is missing; reinstall the kit." >&2
   exit 1
