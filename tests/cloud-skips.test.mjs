@@ -19,8 +19,8 @@ function runFixture(source, env) {
 	const file = path.join(dir, 'x.test.mjs');
 	const harness = JSON.stringify(pathToFileURL(path.resolve('tests/harness.mjs')).href);
 	fs.writeFileSync(file, `import { test } from ${harness};\nimport fs from 'node:fs';\nconst log = ${JSON.stringify(log)};\n${source}\n`);
-	const { KIT_ONLY: _o, KIT_SHARD: _s, KIT_MAP_DIR: _m, KIT_MAP_TEST: _t, KIT_RUN_AT: _a, KIT_PACK: _p, KIT_WINDOWS_SLICE: _w, KIT_TEST_PLATFORM: _pl, KIT_TEST_UID: _u, KIT_TEST_REMOTE: _r, NODE_TEST_CONTEXT: _c, ...base } = process.env;
-	const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-concurrency=1', file], { cwd: dir, encoding: 'utf8', env: { ...base, ...env } });
+	const { KIT_ONLY: _o, KIT_SHARD: _s, KIT_MAP_DIR: _m, KIT_TRACE_DIR: _td, KIT_MAP_ROOT: _mr, KIT_MAP_TEST: _t, KIT_RUN_AT: _a, KIT_PACK: _p, KIT_WINDOWS_SLICE: _w, KIT_TEST_PLATFORM: _pl, KIT_TEST_UID: _u, KIT_TEST_REMOTE: _r, NODE_TEST_CONTEXT: _c, ...base } = process.env;
+	const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-concurrency=1', file], { cwd: dir, encoding: 'utf8', env: { ...base, KIT_MAP_OFF: '1', ...env } });
 	return { status: r.status, stdout: r.stdout, stderr: r.stderr, log };
 }
 
