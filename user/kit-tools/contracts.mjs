@@ -30,8 +30,8 @@ export function modelFamilyOf(model) {
 	return catalogFamilyOf(model) || '';
 }
 
-// A model's catalog id as the table reads it: provider prefix, [context] and a -YYYYMMDD date dropped.
-const catalogIdOf = (model) => String(model ?? '').trim().toLowerCase().split('/').pop().replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '');
+// A model's catalog id as the table reads it: provider prefix, [context] and -YYYYMMDD dates dropped iteratively.
+const catalogIdOf = (model) => canonicalModelId(model);
 // The rank a deliberator's model holds. An effort it names is read with it (grok-4.7 is senior only at xhigh); a deliberator
 // that names no effort holds its catalog seat, since a plan lock records the seat, not the effort it ran at.
 function deliberatorRank(d) {
@@ -662,7 +662,7 @@ export function buildSeatTuple({ provider, model, reasoningOption, commitSha, ti
 		reasoningOption: effort,
 		commitSha: String(commitSha ?? ''),
 		timestamp: String(timestamp),
-		seatHash: sha256Hex(JSON.stringify([from, id, effort])).slice(0, 16),
+		seatHash: sha256Hex(JSON.stringify([from, id, effort])),
 	};
 }
 

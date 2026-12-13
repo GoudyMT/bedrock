@@ -1035,11 +1035,83 @@ export function seniorLadder(livePool) {
 	return proof.seniorLadderOf(livePool);
 }
 
+// SPOF-05 rollback latch in <common>/spof05-degraded-seats-rollback.json: absent or { active: false } is off; active,
+// corrupt, non-ASCII or >4KB is on; symlink or non-file is a fault.
+function spof05LatchState(common) {
+	if (typeof common !== 'string' || common === '') return { on: false };
+	const file = path.join(common, 'spof05-degraded-seats-rollback.json');
+	let st;
+	try { st = fs.lstatSync(file); } catch (e) { return e && e.code === 'ENOENT' ? { on: false } : { fault: `spof05 rollback latch unreadable (${e.code || e.message})` }; }
+	if (st.isSymbolicLink() || !st.isFile()) return { fault: 'spof05-degraded-seats-rollback.json is a link or not a plain file' };
+	if (st.size > 4096) return { on: true };
+	try {
+		const buf = fs.readFileSync(file);
+		if (!buf.every((b) => (b >= 0x20 && b <= 0x7e) || b === 0x09 || b === 0x0a || b === 0x0d)) return { on: true };
+		const doc = JSON.parse(buf.toString('ascii'));
+		return { on: !(doc && typeof doc === 'object' && !Array.isArray(doc) && doc.active === false) };
+	} catch { return { on: true }; }
+}
+
+// Load <common>/kit-outage-receipt.json, proof key, live planSha256 and real livePool for decide()'s degradedFaults check.
+function loadDecideOutage(root) {
+	if (!root) return undefined;
+	const common = path.dirname(LOG);
+	const latch = spof05LatchState(common);
+	if (latch.fault) return { commonDir: common };
+	if (latch.on) return undefined;
+	const receiptFile = path.join(common, 'kit-outage-receipt.json');
+	let st;
+	try { st = fs.lstatSync(receiptFile); } catch (e) { return e && e.code === 'ENOENT' ? undefined : { commonDir: common, receipt: null }; }
+	if (st.isSymbolicLink() || !st.isFile()) return { commonDir: common, receipt: null };
+	let receipt;
+	try { receipt = JSON.parse(fs.readFileSync(receiptFile, 'utf8')); } catch { return { commonDir: common, receipt: null }; }
+	const key = proof && typeof proof.readRedRunKey === 'function' ? proof.readRedRunKey([root, ...repoRoots()]) : null;
+	const readPlainJson = (p) => {
+		try {
+			const s = fs.lstatSync(p);
+			if (s.isSymbolicLink() || !s.isFile()) return null;
+			return JSON.parse(fs.readFileSync(p, 'utf8'));
+		} catch { return null; }
+	};
+	let planSha256;
+	const gateLock = readPlainJson(path.join(common, 'kit-gate-lock.json'));
+	if (gateLock && typeof gateLock.plan === 'string' && gateLock.plan !== '' && gateLock.plan !== 'none') {
+		try { planSha256 = fullSha256(fs.readFileSync(path.resolve(root, gateLock.plan), 'utf8').replace(/\r\n/g, '\n')); } catch { /* fall through */ }
+	}
+	if (!planSha256) {
+		const planLock = readPlainJson(path.join(common, 'kit-plan-lock.json'));
+		if (planLock && typeof planLock.planSha256 === 'string') planSha256 = planLock.planSha256;
+	}
+	let livePool = null;
+	const poolFile = path.join(common, 'kit-live-pool.json');
+	let poolSt = null;
+	try { poolSt = fs.lstatSync(poolFile); } catch { /* absent */ }
+	if (poolSt) {
+		if (!poolSt.isSymbolicLink() && poolSt.isFile()) {
+			try {
+				const doc = JSON.parse(fs.readFileSync(poolFile, 'utf8'));
+				if (doc && Array.isArray(doc.providers)) livePool = resolvePool(doc);
+				else if (doc && doc.tier4ModelsByFamily && doc.tier3ModelsByFamily) livePool = doc;
+			} catch { livePool = null; }
+		}
+	} else {
+		const cfg = readPlainJson(path.join(root, 'kit.config.json'));
+		if (cfg && Array.isArray(cfg.providers)) livePool = resolvePool(cfg);
+		else if (cfg && cfg.models && Array.isArray(cfg.models.measured)) livePool = resolvePool({ providers: [{ models: cfg.models.measured.filter((m) => typeof m === 'string') }] });
+	}
+	return { commonDir: common, receipt, key, planSha256, livePool, now: Date.now() };
+}
+
 // SPOF-05 (G3-1): on a repo whose measured models name FAMILIES_FULL or more families, degradedDeliberation stands only on a
 // kit-outage-receipt/v1 that verifies for this repo and the live plan, with fewer than FAMILIES_FULL senior families live and at
 // least LIVE_SENIOR_MIN live senior models on the Ladder. Without it a real outage would deadlock every sweep.
 function outageFaults(root, outage) {
 	const no = (why) => [`E40: "degradedDeliberation": true is refused on a ${FAMILIES_FULL}+ family repo: ${why}`];
+	if (outage.commonDir) {
+		const latch = spof05LatchState(outage.commonDir);
+		if (latch.fault) return no(latch.fault);
+		if (latch.on) return no('spof05-degraded-seats-rollback.json latch is active');
+	}
 	if (!proof || typeof proof.verifyOutageReceipt !== 'function') return no('contracts.mjs cannot verify a kit-outage-receipt/v1');
 	const v = proof.verifyOutageReceipt(outage.receipt, { key: outage.key, repoRoot: root, planSha256: outage.planSha256, now: typeof outage.now === 'number' ? outage.now : Date.now(), livePool: outage.livePool });
 	if (!v.ok) return no(`the kit-outage-receipt/v1 does not verify (${v.errors.join('; ')})`);
@@ -1118,24 +1190,42 @@ const claudeHome = () => (IS_MIRROR ? KIT_ROOT : process.env.CLAUDE_CONFIG_DIR |
 const installRecord = (home) => { try { return JSON.parse(fs.readFileSync(path.join(home, 'kit-install.json'), 'utf8')) || {}; } catch { return {}; } };
 
 // SPOF-04 (NG #115): the runtime bundle's verify.mjs, <home>/kit-tools/verify.mjs, when the install record hashes it under
-// files["kit-tools/verify.mjs"] and the copy on disk still has that hash. A moved or edited kit folder then never decides a
-// sweep. A changed copy, a link, a copy under .agents or .codex, or a Claude folder inside the reviewed repo is none.
+// files["kit-tools/verify.mjs"] and every kit-tools/runtime/* entry on disk still has its recorded hash. A moved or edited
+// kit folder then never decides a sweep. A changed copy, a link (including home), a copy under .agents or .codex, or a
+// Claude folder inside the reviewed repo is none.
 function bundledVerify(record, home, repoRoot) {
 	try {
-		const want = record.files && typeof record.files === 'object' ? record.files['kit-tools/verify.mjs'] : undefined;
-		if (!SHA64.test(String(want))) return null;
-		const dir = path.join(path.resolve(home), 'kit-tools');
-		const file = path.join(dir, 'verify.mjs');
-		const dirSt = fs.lstatSync(dir);
-		const st = fs.lstatSync(file);
-		if (dirSt.isSymbolicLink() || !dirSt.isDirectory() || st.isSymbolicLink() || !st.isFile()) return null;
-		const real = fs.realpathSync.native(file);
-		if (AGENTS_DIR_RE.test(toPosix(file)) || AGENTS_DIR_RE.test(toPosix(real))) return null;
-		if (repoRoot) {
-			const repo = realOf(repoRoot);
-			if (insideDir(realOf(home), repo) || insideDir(real, repo)) return null;
+		const files = record.files && typeof record.files === 'object' ? record.files : null;
+		if (!files) return null;
+		const resolvedHome = path.resolve(home);
+		const homeSt = fs.lstatSync(resolvedHome);
+		if (homeSt.isSymbolicLink() || !homeSt.isDirectory()) return null;
+		const runtimeKeys = Object.keys(files).filter((k) => k.startsWith('kit-tools/runtime/'));
+		const must = ['kit-tools/verify.mjs', ...runtimeKeys];
+		const repo = repoRoot ? realOf(repoRoot) : null;
+		if (repo && insideDir(realOf(resolvedHome), repo)) return null;
+		let verifyReal = null;
+		for (const key of must) {
+			const want = files[key];
+			if (!SHA64.test(String(want))) return null;
+			const parts = key.split('/');
+			if (parts.some((p) => p === '' || p === '.' || p === '..')) return null;
+			let cur = resolvedHome;
+			for (let i = 0; i < parts.length - 1; i++) {
+				cur = path.join(cur, parts[i]);
+				const dSt = fs.lstatSync(cur);
+				if (dSt.isSymbolicLink() || !dSt.isDirectory()) return null;
+			}
+			const file = path.join(cur, parts[parts.length - 1]);
+			const st = fs.lstatSync(file);
+			if (st.isSymbolicLink() || !st.isFile()) return null;
+			const real = fs.realpathSync.native(file);
+			if (AGENTS_DIR_RE.test(toPosix(file)) || AGENTS_DIR_RE.test(toPosix(real))) return null;
+			if (repo && insideDir(real, repo)) return null;
+			if (fullSha256(fs.readFileSync(real)) !== want) return null;
+			if (key === 'kit-tools/verify.mjs') verifyReal = real;
 		}
-		return fullSha256(fs.readFileSync(real)) === want ? real : null;
+		return verifyReal;
 	} catch {
 		return null;
 	}
@@ -1203,14 +1293,19 @@ export function bootVerifyQuick(repoRoot, { home = claudeHome() } = {}) {
 	return out;
 }
 
-// An install that ships a verify script runs it before a sweep is cleared; an older install has none to run.
+// An install that ships a verify script (bundled or in kitRoot) runs it before a sweep is cleared; an older install has none to run.
 function verifyFaults(root) {
 	const record = installRecord(claudeHome());
-	if (!record.kitScripts || !record.kitScripts['scripts/verify.mjs']) return [];
+	const hasBundle = Boolean(record.files && typeof record.files === 'object' && record.files['kit-tools/verify.mjs']);
+	const hasScript = Boolean(record.kitScripts && record.kitScripts['scripts/verify.mjs']);
+	if (!hasBundle && !hasScript) return [];
 	const got = bootVerifyQuick(root);
 	if (got.ok) return [];
+	const scriptHint = typeof record.kitRoot === 'string' && record.kitRoot
+		? toPosix(path.join(record.kitRoot, 'scripts', 'verify.mjs'))
+		: toPosix(path.join(claudeHome(), 'kit-tools', 'verify.mjs'));
 	return [got.ran
-		? `the kit's quick verify fails here: run node ${toPosix(path.join(String(record.kitRoot), 'scripts', 'verify.mjs'))} --quick from the checkout and fix what it names`
+		? `the kit's quick verify fails here: run node ${scriptHint} --quick from the checkout and fix what it names`
 		: 'the installed verify script does not match its install record, so it was not run: run install user again from a released kit'];
 }
 
@@ -1274,7 +1369,7 @@ function decide() {
 		const used = new Set(reviewers.map((r) => r.family).filter(Boolean));
 		if (!family) fix.push(`E40: the deliberator's model "${c.deliberator.model}" is in no family the catalog knows`);
 		else if (catalogRank(c.deliberator.model, c.deliberator.effort) < TOP_RANK) fix.push(`E40: the deliberator's model "${c.deliberator.model}"${c.deliberator.effort ? ` at effort ${c.deliberator.effort}` : ''} is rank ${catalogRank(c.deliberator.model, c.deliberator.effort)}, under the top rank ${TOP_RANK}`);
-		if (c.degradedDeliberation === true) fix.push(...degradedFaults(toplevel(), ['HEAD', facts && facts.base].filter(Boolean)));
+		if (c.degradedDeliberation === true) fix.push(...degradedFaults(toplevel(), ['HEAD', facts && facts.base].filter(Boolean), loadDecideOutage(toplevel())));
 		else if (family && used.has(family)) fix.push(`E40: the deliberator (${c.deliberator.model}) is of the ${family} family, which a reviewer also runs on: name a model of another family, or set "degradedDeliberation": true on a single-family run`);
 	}
 	fix.push(...outsideFaults(Array.isArray(c.roles) ? c.roles : []));

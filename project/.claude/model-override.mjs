@@ -52,7 +52,7 @@ export function normalizeEffort(effort, _model) {
 // A model id read whole: its provider prefix, a [context] suffix and a -YYYYMMDD date dropped. Only an exact catalog
 // key or an older Claude id (LEGACY_CLAUDE) is known; a substring never is, so cheap-fable or gpt-opus is no model.
 function normalizeId(model) {
-	return stripProvider(model).replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '');
+	return canonicalModelId(model);
 }
 const LEGACY_CLAUDE = /^(?:claude-)?(fable|opus|sonnet|haiku)(?:-\d+(?:[.-]\d+)*)?$/;
 const LEGACY_RANK = { fable: 4, opus: 3, sonnet: 2, haiku: 1 };
@@ -129,8 +129,7 @@ export function meetsFloor(model, floor, effort) {
 // A model id with its provider prefix dropped and every trailing -YYYYMMDD and [..] tag stripped, in any order, so a
 // dated or bracketed id finds its catalog row (SPOF-05 O09, SPOF-22 C08).
 export function canonicalModelId(model) {
-	let id = String(model ?? '').trim().toLowerCase();
-	id = id.slice(id.lastIndexOf('/') + 1);
+	let id = stripProvider(model);
 	for (let prev = ''; prev !== id;) {
 		prev = id;
 		id = id.replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '');

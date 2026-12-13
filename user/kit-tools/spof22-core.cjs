@@ -17,6 +17,7 @@ const PROMOTION_SCHEMA = 'kit-ruler-promotion/v1';
 const OUTAGE_SCHEMA = 'kit-outage-receipt/v1';
 const ALG = 'hmac-sha256';
 const LATCH = 'spof22-multifamily-gates-rollback.json';
+const SPENT_NONCES_FILE = 'spof22-spent-nonces.json';
 const LATCH_MAX_BYTES = 4096;
 const MAX_DEPTH = 16;
 const SENIOR_RANK = 3;
@@ -173,6 +174,7 @@ function ttlErrors(doc, now, ttl, label) {
 // the families up now.
 function outageErrors(doc, { key, repoRoot, planSha256, now, up }) {
 	if (!isObject(doc)) return ['OUTAGE_MISSING: there is no outage receipt'];
+	if (tooDeep(doc, MAX_DEPTH)) return [`OUTAGE_DEPTH: the outage receipt nests deeper than ${MAX_DEPTH} levels`];
 	const errors = [];
 	if (doc.schema !== OUTAGE_SCHEMA) errors.push(`OUTAGE_SCHEMA: not ${OUTAGE_SCHEMA}`);
 	if (!signed(doc, key)) errors.push('OUTAGE_HMAC: the outage receipt hmac does not verify');
@@ -192,10 +194,68 @@ function outageErrors(doc, { key, repoRoot, planSha256, now, up }) {
 	return errors;
 }
 
+// Atomic 0o600 wx tmp+rename write for sensitive state files (latch, spent nonces). Refuses symlinks on dir or target.
+function writePrivateJson(file, data) {
+	const dir = path.dirname(file);
+	const dirSt = fs.lstatSync(dir);
+	if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) throw new Error('target directory is a link or not a plain directory');
+	const cur = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (cur && (cur.isSymbolicLink() || !cur.isFile())) throw new Error('target file is a link or not a plain file');
+	const tmp = `${file}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+	try {
+		fs.writeFileSync(tmp, `${JSON.stringify(data)}\n`, { flag: 'wx', mode: 0o600 });
+		fs.renameSync(tmp, file);
+	} finally {
+		fs.rmSync(tmp, { force: true });
+	}
+}
+
+// Write the rollback latch atomically with 0o600 wx.
+function writeRollbackLatch(commonDir, active, reason = '') {
+	const dirSt = fs.lstatSync(commonDir);
+	if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) throw new Error('commonDir is a link or not a plain directory');
+	const file = path.join(commonDir, LATCH);
+	writePrivateJson(file, { active: Boolean(active), at: new Date().toISOString(), ...(reason ? { reason: String(reason).slice(0, 200) } : {}) });
+}
+
+// Persisted spent-nonce store under commonDir: checks lstatSync on dir and file, writes atomically with 0o600 wx.
+function openSpentNonces(commonDir) {
+	const dirSt = fs.lstatSync(commonDir);
+	if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) return { fault: 'commonDir is a link or not a plain directory' };
+	const file = path.join(commonDir, SPENT_NONCES_FILE);
+	let list = [];
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (st) {
+		if (st.isSymbolicLink() || !st.isFile()) return { fault: `${SPENT_NONCES_FILE} is a link or not a plain file` };
+		try {
+			const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+			if (!Array.isArray(parsed) || !parsed.every((x) => typeof x === 'string')) return { fault: `${SPENT_NONCES_FILE} is malformed` };
+			list = parsed;
+		} catch (err) {
+			return { fault: `${SPENT_NONCES_FILE} cannot be read (${(err && err.code) || 'error'})` };
+		}
+	}
+	const set = new Set(list);
+	return {
+		store: {
+			has: (n) => set.has(n),
+			add: (n) => { set.add(n); writePrivateJson(file, [...set]); },
+		},
+	};
+}
+
 // The rollback latch in the git common folder: absent is off; { "active": false } in plain ASCII is off; anything else (active,
-// corrupt, non-ASCII, over 4 KB) is on and reverts the quorum to LEGACY_FIXED_3. A latch that is a folder or a link is a hook fault.
+// corrupt, non-ASCII, over 4 KB) is on and reverts the quorum to LEGACY_FIXED_3. A latch or commonDir that is a link or
+// wrong type is a hook fault.
 function latchOf(commonDir) {
 	if (typeof commonDir !== 'string' || commonDir === '') return { on: false };
+	let dirSt;
+	try {
+		dirSt = fs.lstatSync(commonDir);
+	} catch (err) {
+		return { fault: `commonDir cannot be read (${(err && err.code) || 'error'})` };
+	}
+	if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) return { fault: 'commonDir is a link or not a plain directory' };
 	const file = path.join(commonDir, LATCH);
 	let st;
 	try {
@@ -266,7 +326,12 @@ function verifyPromotion(receipt, ctx) {
 	if (typeof c.baseSha !== 'string' || !SHA40.test(c.baseSha) || receipt.baseSha !== c.baseSha) errors.push('BIND_BASE: another base');
 	if (typeof c.commitSha !== 'string' || !SHA40.test(c.commitSha) || receipt.commitSha !== c.commitSha) errors.push('BIND_COMMIT: another commit');
 	errors.push(...ttlErrors(receipt, now, PROMOTION_TTL_MS, 'PROMOTION_TTL'));
-	const spent = c.spentNonces;
+	let spent = c.spentNonces;
+	if (spent === undefined && typeof c.commonDir === 'string' && c.commonDir !== '') {
+		const opened = openSpentNonces(c.commonDir);
+		if (opened.fault) return { ok: false, errors: [`HOOK_FAULT: ${opened.fault}`], required, quorumMode, hookFault: true, exitCode: 2 };
+		spent = opened.store;
+	}
 	const nonceOk = typeof receipt.promoNonce === 'string' && receipt.promoNonce.trim() !== '';
 	if (!nonceOk) errors.push('PROMOTION_NONCE: no promoNonce');
 	else if (!spent || typeof spent.has !== 'function' || typeof spent.add !== 'function') errors.push('PROMOTION_NONCE: no spent-nonce store');
@@ -322,4 +387,5 @@ module.exports = {
 	liveSeniorFamilies,
 	signReceipt,
 	verifyPromotion,
+	writeRollbackLatch,
 };

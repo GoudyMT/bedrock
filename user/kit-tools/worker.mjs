@@ -239,6 +239,7 @@ const git = (run, repo, ...a) => run('git', ['-C', repo, ...NO_PROGRAMS, ...a]);
 // measured itself in <git common>/kit-effort-escalations.jsonl, never a count its brief claims.
 const EFFORT_LOG = 'kit-effort-escalations.jsonl';
 const EFFORT_ROW_MAX = 512;
+const EFFORT_LOG_MAX = 1 << 20;
 // The job roles this runner holds to a class. The research job (researcher) is not held here yet: K279 lets it start at an
 // explicit --effort, and the hook still holds a researcher spawn (agent-model.cjs ROLE_CLASS).
 const ROLE_CLASS = { builder: 'routine', reviewer: 'security' };
@@ -246,22 +247,23 @@ const EFFORT_CLASSES = { security: ['high', 'xhigh'], mechanical: ['low', 'mediu
 const ESCALATE_AFTER = 2;
 const JUSTIFY_MIN = 24;
 
-// The plain-file state of the escalation log: 'none', 'file', or 'bad' (a link or no plain file).
+// The plain-file state of the escalation log: 'none', 'file', 'oversize', or 'bad' (a link or no plain file).
 function effortLogState(file) {
 	const st = fs.lstatSync(file, { throwIfNoEntry: false });
 	if (!st) return 'none';
-	return st.isSymbolicLink() || !st.isFile() ? 'bad' : 'file';
+	if (st.isSymbolicLink() || !st.isFile()) return 'bad';
+	return st.size > EFFORT_LOG_MAX ? 'oversize' : 'file';
 }
 
 // The distinct failed medium runs of a role in the log: a row over 512 bytes, with a byte outside printable ASCII, of another
-// role or another effort, or that is no JSON is skipped.
+// role or another effort, without failureClass, or that is no JSON is skipped.
 function measuredFailures(file, role) {
 	const runs = new Set();
 	for (const line of fs.readFileSync(file).toString('latin1').split('\n')) {
 		if (line === '' || line.length > EFFORT_ROW_MAX || !/^[\x20-\x7e]+$/.test(line)) continue;
 		let row;
 		try { row = JSON.parse(line); } catch { continue; }
-		if (!row || typeof row !== 'object' || row.role !== role || row.effort !== 'medium' || typeof row.runId !== 'string' || row.runId === '') continue;
+		if (!row || typeof row !== 'object' || row.role !== role || row.effort !== 'medium' || typeof row.runId !== 'string' || row.runId === '' || typeof row.failureClass !== 'string' || row.failureClass === '') continue;
 		runs.add(row.runId);
 	}
 	return runs.size;
@@ -280,10 +282,14 @@ function measuredFailures(file, role) {
  *     the refusal text, or null
  */
 function effortRefusal(role, effort, brief, logFile) {
+	if (effort === undefined) return null;
 	const cls = Object.hasOwn(ROLE_CLASS, role) ? ROLE_CLASS[role] : null;
-	if (!cls || effort === undefined) return null;
+	if (effort === 'max' || effort === 'ultracode') {
+		const allowed = cls ? EFFORT_CLASSES[cls] : null;
+		return allowed ? `effort ${effort} is above xhigh, the ceiling: a ${role} job runs at ${allowed.join(' or ')}` : `effort ${effort} is above xhigh, the ceiling`;
+	}
+	if (!cls) return null;
 	const allowed = EFFORT_CLASSES[cls];
-	if (effort === 'max') return `effort max is above xhigh, the ceiling: a ${role} job runs at ${allowed.join(' or ')}`;
 	if (allowed.includes(effort)) {
 		if (cls !== 'security' || effort !== 'xhigh') return null;
 		const just = /^[ \t]*Effort-Justification:[ \t]*(.*)$/im.exec(brief);
@@ -292,6 +298,7 @@ function effortRefusal(role, effort, brief, logFile) {
 	if (cls === 'routine' && effort === 'high' && logFile) {
 		const state = effortLogState(logFile);
 		if (state === 'bad') return `effort-policy hook error: ${EFFORT_LOG} is a link or not a plain file`;
+		if (state === 'oversize') return `effort-policy hook error: ${EFFORT_LOG} is over ${EFFORT_LOG_MAX} bytes`;
 		if (state === 'file' && measuredFailures(logFile, role) >= ESCALATE_AFTER) return null;
 	}
 	return `effort ${effort} is outside the ${cls} class of a ${role} job (${allowed.join(', ')})${cls === 'routine' ? `; high needs ${ESCALATE_AFTER} measured medium failures` : ''}`;

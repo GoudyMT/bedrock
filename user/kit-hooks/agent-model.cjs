@@ -895,6 +895,7 @@ const EFFORT_ROW_MAX = 512;
 const EFFORT_LOG_MAX = 1 << 20;
 const EFFORT_LADDER = ['low', 'medium', 'high', 'xhigh', 'max'];
 const ROLE_CLASS = { builder: 'routine', checker: 'security', orchestrator: 'routine', reviewer: 'security', scanner: 'mechanical', tester: 'routine', 'test-reviewer': 'routine', researcher: 'routine', drafter: 'routine', writer: 'routine' };
+const ROLE_ALIAS = { implementer: 'builder', 'test-writer': 'tester', lead: 'orchestrator' };
 const EFFORT_CLASSES = { security: ['high', 'xhigh'], mechanical: ['low', 'medium'], routine: ['medium'] };
 const ESCALATE_AFTER = 2;
 const JUSTIFY_MIN = 24;
@@ -947,19 +948,33 @@ function measuredFailures(cwd, role) {
 	}
 	return runs.size;
 }
-// The effort-policy refusal text of a spawn, or null when its effort is in its class (or it names none, or its role has no class).
-// The effort is the call's own (any slot, target.options included), else the role file's.
-function effortVerdict(cwd, tool, call, type, prompt) {
+// The canonical role of a spawn for effort-policy: a typed agent keeps its type; a general agent reads its Role: line
+// through roleNamed (catching "Role: the builder") with alias mapping (implementer->builder, test-writer->tester, lead->orchestrator).
+function effortRoleOf(type, prompt) {
 	const bare = String(type).split(':').pop().trim().toLowerCase();
-	const role = GENERAL_TYPES.has(bare) ? roleOf(prompt) : bare;
-	const cls = Object.hasOwn(ROLE_CLASS, role) ? ROLE_CLASS[role] : null;
-	if (!cls) return null;
-	const named = effortOf(tool, call).distinct;
-	const raw = named.length ? named[0] : roleEffort(type);
+	const raw = GENERAL_TYPES.has(bare) ? (roleNamed(prompt, ROLE_WORDS) || roleOf(prompt)) : bare;
+	return Object.hasOwn(ROLE_ALIAS, raw) ? ROLE_ALIAS[raw] : raw;
+}
+// The effort-policy refusal text of a spawn, or null when its effort is in its class (or it names none, or its role has no class).
+// Malformed/blank/unknown efforts and max/ultracode are refused even on role-less spawns. The effort is the call's own
+// (any slot, target.options included), else the resolved role file's.
+function effortVerdict(cwd, tool, call, type, prompt) {
+	const eff = effortOf(tool, call);
+	if (eff.malformed) return 'malformed effort field: effort must be a string';
+	if (eff.blank && eff.distinct.length === 0) return 'blank effort field: name an effort level or leave it out';
+	for (const rawVal of eff.distinct) {
+		const ce = canonEffort(rawVal);
+		if (ce === null) return `unknown effort ${asciiCap(rawVal, 16)}: use low, medium, high or xhigh`;
+		if (ce === 'max') return `effort ${asciiCap(rawVal, 12)} is above xhigh, the ceiling`;
+	}
+	const role = effortRoleOf(type, prompt);
+	const raw = eff.distinct.length ? eff.distinct[0] : (role ? roleEffort(role) : roleEffort(type));
 	const e = canonEffort(raw);
-	if (e === null) return null;
+	if (raw !== null && raw !== undefined && e === null) return `unknown effort ${asciiCap(raw, 16)}: use low, medium, high or xhigh`;
+	if (e === 'max') return `effort ${asciiCap(raw, 12)} is above xhigh, the ceiling`;
+	const cls = Object.hasOwn(ROLE_CLASS, role) ? ROLE_CLASS[role] : null;
+	if (!cls || e === null) return null;
 	const allowed = EFFORT_CLASSES[cls];
-	if (e === 'max') return `effort ${asciiCap(raw, 12)} is above xhigh, the ceiling: a ${role} runs at ${allowed.join(' or ')}`;
 	if (allowed.includes(e)) {
 		if (cls !== 'security' || e !== 'xhigh') return null;
 		const just = lineValue(prompt, 'effort-justification');
@@ -998,9 +1013,20 @@ const effortsIn = (o) => (o ? EFFORT_KEYS.map((k) => o[k]).filter((v) => typeof 
 function effortOf(tool, call) {
 	const t = asObj(call.target);
 	const ms = asObj(call.modelSelection);
-	const distinct = [...new Set([call, t, t && asObj(t.options), ms, ms && asObj(ms.options), asObj(call.options)].flatMap(effortsIn))];
+	const objs = [call, t, t && asObj(t.options), ms, ms && asObj(ms.options), asObj(call.options)].filter(Boolean);
+	let malformed = false;
+	let blank = false;
+	for (const o of objs) {
+		for (const k of EFFORT_KEYS) {
+			const v = o[k];
+			if (v === undefined || v === null) continue;
+			if (typeof v !== 'string') malformed = true;
+			else if (v.trim() === '') blank = true;
+		}
+	}
+	const distinct = [...new Set(objs.flatMap(effortsIn))];
 	const viaTarget = t !== null || /delegate_task$/.test(String(tool));
-	return { distinct, runtime: viaTarget ? effortsIn(t && asObj(t.options))[0] || null : distinct[0] || null };
+	return { distinct, runtime: viaTarget ? effortsIn(t && asObj(t.options))[0] || null : distinct[0] || null, malformed, blank };
 }
 
 // A role's seat above its role file's model: a builder or tester may run one rank up (rw+1); a reviewer, checker or orchestrator
@@ -1117,6 +1143,32 @@ function threadsVerdict(tool, call) {
 	return { whys, text };
 }
 
+// Effort-policy check per thread for create_threads calls: merges top-level options into each thread as threadsVerdict does.
+function threadsEffortVerdict(cwd, tool, call) {
+	if (!Array.isArray(call.threads)) return null;
+	const base = { ...call };
+	delete base.threads;
+	for (let i = 0; i < call.threads.length; i++) {
+		const thread = call.threads[i];
+		if (!asObj(thread)) continue;
+		const merged = { ...base, ...thread };
+		for (const key of ['target', 'modelSelection', 'options']) {
+			const own = asObj(thread[key]);
+			const top = asObj(base[key]);
+			if (own || top) merged[key] = { ...(top || {}), ...(own || {}) };
+			const ownOptions = own && asObj(own.options);
+			const topOptions = top && asObj(top.options);
+			if (key !== 'options' && (ownOptions || topOptions)) merged[key].options = { ...(topOptions || {}), ...(ownOptions || {}) };
+		}
+		const f = fieldsOf(tool, merged);
+		const own = thread.prompt ?? thread.Prompt ?? thread.task ?? thread.brief ?? thread.message;
+		const prompt = own == null ? f.prompt : String(own);
+		const why = effortVerdict(cwd, tool, merged, f.type, prompt);
+		if (why) return `thread ${i + 1}: ${why}`;
+	}
+	return null;
+}
+
 // The swarm action of a call, read one way for the depth rule and for swarmCheck so the two never disagree.
 const swarmActionOf = (call) => String(call._kitSwarmAction || call.action || '').trim().toLowerCase();
 
@@ -1180,32 +1232,60 @@ function predecessorsOf(text, unit) {
 	return null;
 }
 
+// SPOF-05 rollback latch in <common>/spof05-degraded-seats-rollback.json: absent or { active: false } is off; active,
+// corrupt, non-ASCII or >4KB is on; symlink or non-file is a hook fault.
+function spof05Latch(common) {
+	const file = path.join(common, 'spof05-degraded-seats-rollback.json');
+	let st;
+	try { st = fs.lstatSync(file); } catch (err) { return err && err.code === 'ENOENT' ? { on: false } : { fault: `spof05 latch unreadable (${(err && err.code) || 'error'})` }; }
+	if (st.isSymbolicLink() || !st.isFile()) return { fault: 'spof05-degraded-seats-rollback.json is a link or not a plain file' };
+	if (st.size > 4096) return { on: true };
+	try {
+		const buf = fs.readFileSync(file);
+		if (!buf.every((b) => (b >= 0x20 && b <= 0x7e) || b === 0x09 || b === 0x0a || b === 0x0d)) return { on: true };
+		const doc = JSON.parse(buf.toString('ascii'));
+		return { on: !(asObj(doc) && doc.active === false) };
+	} catch { return { on: true }; }
+}
+
+// SPOF-05 real live pool: read from <common>/kit-live-pool.json (plain file), else from <top>/kit.config.json via
+// model-table resolvePool. Never fabricated from planLock seats.
+function readRealLivePool(common, top) {
+	const poolDoc = readLockJson(path.join(common, 'kit-live-pool.json'));
+	const tbl = modelTable();
+	if (poolDoc !== null) {
+		if (!asObj(poolDoc)) throw new Error('kit-live-pool.json is not an object');
+		if (Array.isArray(poolDoc.providers) && typeof tbl.resolvePool === 'function') return tbl.resolvePool(poolDoc);
+		if (asObj(poolDoc.tier4ModelsByFamily) && asObj(poolDoc.tier3ModelsByFamily)) return poolDoc;
+		throw new Error('kit-live-pool.json is malformed');
+	}
+	const cfgPath = path.join(top, 'kit.config.json');
+	const st = fs.lstatSync(cfgPath, { throwIfNoEntry: false });
+	if (st && !st.isSymbolicLink() && st.isFile() && typeof tbl.resolvePool === 'function') {
+		try {
+			const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+			if (Array.isArray(cfg?.providers)) return tbl.resolvePool(cfg);
+			if (Array.isArray(cfg?.models?.measured)) return tbl.resolvePool({ providers: [{ models: cfg.models.measured.filter((m) => typeof m === 'string') }] });
+		} catch { return null; }
+	}
+	return null;
+}
+
 // SPOF-05 A20: why a degraded plan lock is not yet backed, or null. It needs <common>/kit-outage-receipt.json, a
-// kit-outage-receipt/v1 that verifies under this repo's red-run.key for the live plan. The live probe it is read against is the
-// plan lock's own seats and deliberator: the models that deliberated were up, so a receipt calling their family down is a lie.
-function outageWhy(contracts, cwd, common, top, live, planLock) {
-	const head = 'a degraded plan lock needs a verified kit-outage-receipt/v1 for the live plan';
+// kit-outage-receipt/v1 that verifies under this repo's red-run.key for the live plan against the real livePool.
+function outageWhy(contracts, cwd, common, top, live, livePool) {
+	const head = 'degraded lock needs verified outage receipt';
 	let receipt;
 	try {
 		receipt = readLockJson(path.join(common, 'kit-outage-receipt.json'));
 	} catch {
-		return `${head}: kit-outage-receipt.json cannot be read`;
+		return `${head}: receipt unreadable`;
 	}
-	if (receipt === null) return `${head}: there is none`;
+	if (receipt === null) return `${head}: none`;
 	const key = contracts.readRedRunKey([top, cwd]);
-	if (key === null) return `${head}: there is no red-run.key to verify it`;
-	const livePool = { tier4ModelsByFamily: {}, tier3ModelsByFamily: {} };
-	const sat = [...(Array.isArray(planLock.seats) ? planLock.seats : []), planLock.deliberator];
-	for (const s of sat) {
-		if (!asObj(s) || typeof s.model !== 'string') continue;
-		const fam = contracts.modelFamilyOf(s.model);
-		if (!fam) continue;
-		const map = livePool[s.tier === 4 ? 'tier4ModelsByFamily' : 'tier3ModelsByFamily'];
-		if (!Object.hasOwn(map, fam)) map[fam] = [];
-		map[fam].push(s.model);
-	}
+	if (key === null) return `${head}: no red-run.key`;
 	const v = contracts.verifyOutageReceipt(receipt, { key, repoRoot: top, planSha256: live, now: Date.now(), livePool });
-	return v.ok ? null : `${head}: ${asciiCap(v.errors[0], 80)}`;
+	return v.ok ? null : `${head}: ${asciiCap(v.errors[0], 56)}`;
 }
 
 // Door 1 (PREFLIGHT_LOCK) and the unit close gate, for a builder, tester or writer spawn under an active batch plan (a kit-gate-lock.json
@@ -1225,21 +1305,27 @@ function lockGate(cwd, type, prompt, role) {
 		const text = fs.readFileSync(planFile, 'utf8');
 		const live = sha256(text.replace(/\r\n/g, '\n'));
 		const contracts = kitTool('contracts.mjs');
-		const need = (why) => deny(`a ${role} spawn is held: ${why}`);
+		const need = (why) => deny(asciiCap(`a ${role} spawn is held: ${why}`));
 		let planLock;
 		let pre;
 		try { planLock = readLockJson(path.join(common, 'kit-plan-lock.json')); } catch (err) { return need(`kit-plan-lock.json cannot be read (${err.message})`); }
 		try { pre = readLockJson(path.join(common, 'kit-preflight-lock.json')); } catch (err) { return need(`kit-preflight-lock.json cannot be read (${err.message})`); }
 		if (planLock === null) return need('there is no kit-plan-lock.json: run the Stage 0 plan lock first');
 		if (pre === null) return need('there is no kit-preflight-lock.json: run plan-check --preflight first');
-		const pl = contracts.validatePlanLockReceipt(planLock);
+		let planOpts;
+		// SPOF-05 A20: a plan lock that says degradedDeliberation is taken only with spof05 latch off, a real livePool, and a signed outage receipt for the live plan.
+		if (planLock.degradedDeliberation === true) {
+			const latch = spof05Latch(common);
+			if (latch.fault) throw new Error(latch.fault);
+			if (latch.on) return need('spof05 rollback latch is active; degraded outage lock refused');
+			const livePool = readRealLivePool(common, top);
+			const outage = outageWhy(contracts, cwd, common, top, live, livePool);
+			if (outage) return need(outage);
+			planOpts = { livePool };
+		}
+		const pl = contracts.validatePlanLockReceipt(planLock, planOpts);
 		if (!pl.ok) return need(`kit-plan-lock.json is not a valid receipt: ${pl.errors.join('; ')}`);
 		if (planLock.planSha256 !== live) return need('kit-plan-lock.json names another version of the plan than the live one');
-		// SPOF-05 A20: a plan lock that says degradedDeliberation is taken only with a signed outage receipt for the live plan.
-		if (planLock.degradedDeliberation === true) {
-			const outage = outageWhy(contracts, cwd, common, top, live, planLock);
-			if (outage) return need(outage);
-		}
 		if (!contracts.shaIsAncestor(cwd, planLock.baseSha)) return need('the plan lock baseSha is no ancestor of HEAD');
 		const pf = contracts.validatePreflightReceipt(pre, { cwd, planSha256: live });
 		if (!pf.ok) return need(`kit-preflight-lock.json is not valid: ${pf.errors.join('; ')}`);
@@ -1467,7 +1553,7 @@ function check(input) {
 			let effortWhy = null;
 			let effortErr = null;
 			try {
-				effortWhy = effortVerdict(cwd, tool, call, type, prompt);
+				effortWhy = effortVerdict(cwd, tool, call, type, prompt) || (isThreadsCall(tool, call) ? threadsEffortVerdict(cwd, tool, call) : null);
 			} catch (err) {
 				if (!(err && err.effortFault)) throw err;
 				effortErr = err;
