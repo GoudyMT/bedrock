@@ -2008,13 +2008,13 @@ test('U4 plan-check.mjs owes a Differential Shadow section on rewrite-or-port, a
 		const planSha256 = createHash('sha256').update(batch).digest('hex');
 		const lock = {
 			baseSha: sha, planSha256,
-			seats: [{ tier: 4, model: 'claude-fable-5-2' }, { tier: 4, model: 'gemini-pro-orchestrator' }],
+			seats: [{ tier: 4, model: 'gemini-4-carbon' }, { tier: 3, model: 'grok-4.7', effort: 'xhigh' }],
 			peerCrossCheck: [{ from: 'A', to: 'B', verdict: 'agree' }, { from: 'B', to: 'A', verdict: 'agree' }],
 			openEscalations: 0, degradedDeliberation: true,
 			singleFamilyNotice: 'Degraded deliberation: two senior families are down.',
 			lockedAt: '2026-12-03T00:00:00.000Z',
 		};
-		assert.equal(contracts.validatePlanLockReceipt(lock).ok, true, 'the degraded fixture plan lock is valid');
+		assert.equal(contracts.validatePlanLockReceipt(lock, { livePool: { tier4ModelsByFamily: { google: ['gemini-4-carbon'] }, tier3ModelsByFamily: { xai: ['grok-4.7'] } } }).ok, true, 'the degraded fixture plan lock is valid');
 		const common = path.join(dir, '.git');
 		fs.writeFileSync(path.join(common, 'kit-plan-lock.json'), JSON.stringify(lock));
 		const home = kitTemp.makeTemp('plan-check-u4-home-');

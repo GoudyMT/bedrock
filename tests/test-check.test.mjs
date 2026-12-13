@@ -389,7 +389,7 @@ test('the test check keys each result by its file, and a fix test red only becau
 	const base = sh(dir, 'rev-parse', 'HEAD~1');
 	const lead = ["import { test } from './harness.mjs';", "import assert from 'node:assert/strict';", "import fs from 'node:fs';", "import { createRequire } from 'node:module';", "const a = createRequire(import.meta.url)('../src/a.cjs');"];
 	fs.appendFileSync(path.join(dir, 'tests', 'a.test.mjs'), [
-		"test('same name', () => { assert.equal(a.isPos(5), true); });",
+		"test('same name', () => { assert.equal(typeof a.isPos(5), 'boolean'); });",
 		"for (const n of [7, 8]) test(`zero check ${n}`, () => { assert.equal(a.isPos(n), true); });",
 		''].join('\n'));
 	fs.writeFileSync(path.join(dir, 'tests', 'c.test.mjs'), [...lead,
@@ -399,7 +399,7 @@ test('the test check keys each result by its file, and a fix test red only becau
 	// Passes on the base, but the file ends non-zero there.
 	fs.writeFileSync(path.join(dir, 'tests', 'd.test.mjs'), [...lead,
 		"process.on('exit', () => { if (!fs.existsSync('src/b.cjs')) process.exitCode = 1; });",
-		"test('d passes', () => { assert.equal(a.isPos(5), true); });", ''].join('\n'));
+		"test('d passes', () => { assert.equal(typeof a.isPos(5), 'boolean'); });", ''].join('\n'));
 	sh(dir, 'add', '.');
 	sh(dir, 'commit', '-qm', 'more');
 	const rec = path.join(dir, 'record.json');
