@@ -58,6 +58,8 @@
     "scripts/kit.mjs"
    ],
    "tests": [
+    "tests/ci-fix-hook.test.mjs",
+    "tests/guard-dispatch.test.mjs",
     "tests/guard-rows.test.mjs",
     "tests/hold-modes.test.mjs",
     "tests/kit-helpers.mjs",
@@ -72,7 +74,8 @@
     "tests/review-gate.test.mjs",
     "tests/size-band.test.mjs",
     "tests/test-count.test.mjs",
-    "tests/test-lock.test.mjs"
+    "tests/test-lock.test.mjs",
+    "tests/worker.test.mjs"
    ],
    "workflows": []
   },
@@ -202,6 +205,7 @@
     "tests/kit-sweep.test.mjs",
     "tests/lane-state.test.mjs",
     "tests/launcher-verify.test.mjs",
+    "tests/merge-gate.test.mjs",
     "tests/owner-grant.test.mjs",
     "tests/owner-proof.test.mjs",
     "tests/owner-yes-record.test.mjs",
@@ -216,14 +220,17 @@
     "tests/sweep-s2-hardening.test.mjs",
     "tests/test-check.test.mjs",
     "tests/test-value.test.mjs",
-    "tests/use-check.test.mjs"
+    "tests/use-check.test.mjs",
+    "tests/watch.test.mjs"
    ],
    "workflows": []
   },
   "session-workflow": {
    "guards": [],
    "scripts": [],
-   "tests": [],
+   "tests": [
+    "tests/resume-packet.test.mjs"
+   ],
    "workflows": []
   },
   "visual-design-collaboration": {
@@ -249,7 +256,10 @@
   "fix-round-limit": {
    "guards": [],
    "scripts": [],
-   "tests": [],
+   "tests": [
+    "tests/ci-fix.test.mjs",
+    "tests/handoff.test.mjs"
+   ],
    "workflows": []
   },
   "instruments-and-evals": {
@@ -280,7 +290,10 @@
   "dual-horizon": {
    "guards": [],
    "scripts": [],
-   "tests": [],
+   "tests": [
+    "tests/horizon-trigger.test.mjs",
+    "tests/plan-check.test.mjs"
+   ],
    "workflows": []
   },
   "re-plan-on-failure": {
@@ -435,7 +448,9 @@
     "scripts/kit.mjs"
    ],
    "tests": [
+    "tests/board.test.mjs",
     "tests/coherence-audit.test.mjs",
+    "tests/contracts.test.mjs",
     "tests/hold-modes.test.mjs",
     "tests/kit-helpers.mjs",
     "tests/kit-hooks.test.mjs",
@@ -612,8 +627,10 @@
    "tests": [
     "tests/build-record.test.mjs",
     "tests/comment-label.test.mjs",
+    "tests/flip-plan.test.mjs",
     "tests/kit-sweep-budget.test.mjs",
-    "tests/model-scripts.test.mjs"
+    "tests/model-scripts.test.mjs",
+    "tests/test-check.test.mjs"
    ],
    "workflows": []
   },
@@ -760,9 +777,6 @@
   }
  },
  "prose": [
-  "session-workflow",
-  "fix-round-limit",
-  "dual-horizon",
   "re-plan-on-failure",
   "correction-loop",
   "features-first",

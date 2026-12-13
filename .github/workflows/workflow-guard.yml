@@ -62,12 +62,12 @@ jobs:
           if [ "$ACTION" = "labeled" ] && [ "$LABEL" = "owner-approved" ]; then
             # Whole names only: the list is split on commas and white space, and the sender is matched literally.
             list=" $(printf '%s' "${APPROVERS:-}" | tr ',\r\n\t' '    ') "
-            if [ -z "$SENDER" ] || { [ "$SENDER" != "$OWNER" ] && [[ "$list" != *" $SENDER "* ]]; }; then
+            if ! { [ -n "$SENDER" ] && { [ "$SENDER" = "$OWNER" ] || [[ "$list" == *" $SENDER "* ]]; }; }; then
               echo "::error::owner-approved was applied by '$SENDER', not by the repository owner or a listed approver"
               exit 1
             fi
             now="$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha || true)"
-            if [ -z "$HEAD" ] || [ "$now" != "$HEAD" ]; then
+            if ! { [ -n "$HEAD" ] && [ "$now" = "$HEAD" ]; }; then
               echo "::error::the PR head is not the commit owner-approved was applied to, so it cannot be judged"
               exit 1
             fi
