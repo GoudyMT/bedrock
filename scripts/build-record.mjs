@@ -57,7 +57,9 @@ export function releaseTitleAccepted(name, version) {
 	if (releaseTitles(version).includes(n)) return true;
 	const ver = String(version ?? '');
 	if (!/^\d+\.\d+\.\d+$/.test(ver)) return false;
-	const m = new RegExp(`^([^:#\\n]+): ([^\\n]+) \\(v${ver.replace(/\./g, '\\.')}\\)$`).exec(n);
+	const suffix = ` (v${ver})`;
+	if (!n.endsWith(suffix)) return false;
+	const m = /^([^:#\n]+): ([^\n]+)$/.exec(n.slice(0, -suffix.length));
 	return Boolean(m) && brandOk(m[1]) && m[1] === m[1].trim() && buildTitleFaults(m[2]).length === 0;
 }
 // EVT-0335 (title-first builds): a build carries a plain title, 2 to 4 ASCII words within 32 characters, never a build

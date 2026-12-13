@@ -1165,7 +1165,7 @@ export function degradedFaults(root, refs = ['HEAD'], outage) {
 		if (!Array.isArray(measured)) return closed('has no models.measured list');
 		const models = measured.filter((m) => typeof m === 'string');
 		const pool = resolvePool({ providers: [{ models }] });
-		return pool.activeFamilies.length >= FAMILIES_FULL ? { full: [`E40: "degradedDeliberation": true is refused: ${from} names ${pool.activeFamilies.length} active model families (${pool.activeFamilies.join(', ')}), so full deliberation is available`] } : {};
+		return pool.activeFamilies.length >= FAMILIES_FULL ? { full: [`E40: "degradedDeliberation": true is refused: ${from} names ${pool.activeFamilies.length} model families (${pool.activeFamilies.join(', ')}), so full deliberation is available`] } : {};
 	};
 	const answers = [];
 	let st = null;

@@ -385,7 +385,7 @@
         "owner": false,
         "text": "Accept EVT-0335 titled release headers in `release-check.mjs` and fail closed on non-zero `audit.mjs` exit (R8-F3, R7-F2)",
         "commit": "33ac18a5",
-        "test": "tests/release-check.test.mjs::H11 release-check accepts EVT-0335 titled release and fails closed on non-zero audit without line N:"
+        "test": "tests/release-check.test.mjs::H11 release-check accepts EVT-0335 titled release and notes alongside legacy v1, and fails closed on non-zero audit exit without line N:"
       },
       {
         "id": "fix-SF-14",

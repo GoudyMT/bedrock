@@ -168,7 +168,12 @@ function main(args) {
 			mode: args.includes('--mode') ? need('--mode') : undefined,
 			cid: args.includes('--cid') ? need('--cid') : undefined,
 		});
-		if (asJson) console.log(JSON.stringify(out));
+		if (asJson) {
+			const payload = { mode: out.mode, exitCode: out.exitCode, hookFault: out.hookFault, code: out.code, warnings: out.warnings };
+			if (out.tripped) payload.tripped = true;
+			if (out.error) payload.error = out.error;
+			console.log(JSON.stringify(payload));
+		}
 		else {
 			for (const w of out.warnings) console.log(`WARN  ${w.surface} ${w.word}: ${w.note} (${w.file})`);
 			console.log(`doc-freshness (${out.mode}): ${out.exitCode ? `FAULT ${out.code}` : `${out.warnings.length} warning(s)`}`);
