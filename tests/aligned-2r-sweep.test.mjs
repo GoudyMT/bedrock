@@ -563,3 +563,115 @@ test('U2 sweep hardening: approve.mjs enforces RECORD taxonomy fields and ref-ch
 	assert.match(degRes.stdout + degRes.stderr, /degradedDeliberation/i);
 	assert.equal(approvalLog(degDir).pop().decision, 'fix');
 });
+
+// why: guards SPOF-04 runtime bundle and SPOF-05 degradedFaults in approve.mjs twins
+test('U3 approve.mjs twins: SPOF-04 runtime bundle and SPOF-05 degradedFaults', async (t) => {
+const U3_TWIN = path.resolve('project/.agents/skills/pre-pr-sweep/approve.mjs');
+function u3ApproveChild(body, args, cwd) {
+	const dir = kitTemp.makeTemp('u3-approve-');
+	const script = path.join(dir, 'child.mjs');
+	fs.writeFileSync(script, `const m = await import(process.env.APPROVE_URL);\nconst a = JSON.parse(process.env.ARGS);\nconst out = await (async () => { ${body} })();\nprocess.stdout.write('\\n${MARK}' + JSON.stringify(out) + '\\n');\n`);
+	const ran = spawnSync(process.execPath, [script], { cwd: cwd || dir, encoding: 'utf8', env: { PATH: process.env.PATH, APPROVE_URL: pathToFileURL(APPROVE).href, ARGS: JSON.stringify(args) } });
+	const line = ran.stdout.split('\n').find((l) => l.startsWith(MARK));
+	assert.ok(line, `the child printed no result line: ${ran.stderr.slice(0, 300)}`);
+	return JSON.parse(line.slice(MARK.length));
+}
+
+// why: catches approve.mjs running a verify.mjs the install did not bundle (or a changed bundle copy) ahead of the hashed kit-tools runtime bundle, so a moved or edited kit folder decides a sweep (SPOF-04, NG #115)
+await t.test('U3 SPOF-04 approve.mjs twins load the hashed ~/.claude/kit-tools runtime bundle verify.mjs first, refuse a changed bundle, and fall back to the recorded kit folder', () => {
+	assert.ok(fs.readFileSync(APPROVE).equals(fs.readFileSync(U3_TWIN)), 'the two approve.mjs copies are byte-identical');
+	const { createHash } = require('node:crypto');
+	const sha = (t) => createHash('sha256').update(t).digest('hex');
+	const write = (dir, file, text) => { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), text); };
+	const stub = "process.exit(0);\n";
+	const lib = "export const version = 'bundle';\n";
+	const kit = kitTemp.makeTemp('u3-bundle-kit-');
+	write(kit, 'scripts/verify.mjs', stub);
+	const home = ({ bundle = true, tamper = false, kitRoot = false } = {}) => {
+		const h = kitTemp.makeTemp('u3-bundle-home-');
+		const record = {};
+		if (bundle) {
+			write(h, 'kit-tools/verify.mjs', tamper ? `${stub}// changed\n` : stub);
+			write(h, 'kit-tools/kit.mjs', lib);
+			record.files = { 'kit-tools/verify.mjs': sha(stub), 'kit-tools/kit.mjs': sha(lib) };
+		}
+		if (kitRoot) Object.assign(record, { kitRoot: kit.split(path.sep).join('/'), kitScripts: { 'scripts/verify.mjs': sha(stub) } });
+		write(h, 'kit-install.json', JSON.stringify(record));
+		return h;
+	};
+	const repo = gitTree();
+	const cases = [home(), home({ kitRoot: true }), home({ tamper: true }), home({ tamper: true, kitRoot: true }), home({ bundle: false, kitRoot: true })];
+	const got = u3ApproveChild('return a.homes.map((home) => m.resolveTrustedVerify({ repoRoot: a.repo, home }));', { repo, homes: cases });
+	const real = (p) => (p ? fs.realpathSync.native(p).toLowerCase() : p);
+	const bundled = (h) => real(path.join(h, 'kit-tools', 'verify.mjs'));
+	const kitScript = real(path.join(kit, 'scripts', 'verify.mjs'));
+	assert.equal(real(got[0]), bundled(cases[0]), 'the hashed bundle copy is found with no kit folder recorded');
+	assert.equal(real(got[1]), bundled(cases[1]), 'the hashed bundle copy is loaded before the recorded kit folder');
+	assert.equal(got[2], null, 'a changed bundle copy with no kit folder is refused');
+	assert.equal(real(got[3]), kitScript, 'a changed bundle copy falls back to the recorded kit folder');
+	assert.equal(real(got[4]), kitScript, 'control: an install with no bundle keeps the kit folder');
+});
+
+// why: catches approve.mjs refusing degradedDeliberation on a 3+ family repo even with a signed outage receipt (the 100% deadlock), taking it with an unsigned receipt, while 3 senior families are still live, or with under 2 live senior models, and the HEAD/base anti-shrink check lost (SPOF-05, G3-1)
+await t.test('U3 SPOF-05 approve.mjs degradedFaults takes degradedDeliberation on a 3+ family repo only with a verified outage receipt and under 3 live senior families, walks Ladder L0..L3 with a floor of 2, and keeps the HEAD anti-shrink check', async () => {
+	assert.ok(fs.readFileSync(APPROVE).equals(fs.readFileSync(U3_TWIN)), 'the two approve.mjs copies are byte-identical');
+	const contractsFile = path.resolve('user/kit-tools/contracts.mjs');
+	const contracts = await import(pathToFileURL(contractsFile).href);
+	assert.equal(typeof contracts.signOutageReceipt, 'function', 'contracts.mjs exports signOutageReceipt');
+	const types = u3ApproveChild('return [typeof m.degradedFaults, typeof m.seniorLadder];', {});
+	assert.deepEqual(types, ['function', 'function'], 'approve.mjs exports degradedFaults and seniorLadder');
+	const pool = (t4 = {}, t3 = {}) => ({ tier4ModelsByFamily: t4, tier3ModelsByFamily: t3 });
+	const ladder = u3ApproveChild('return a.map((p) => { const r = m.seniorLadder(p); return r && r.level; });', [
+		pool({ anthropic: ['claude-fable-5-2'], google: ['gemini-4-carbon'] }, {}),
+		pool({ google: ['gemini-4-carbon'] }, { xai: ['grok-4.7'] }),
+		pool({ google: ['gemini-4-carbon', 'gemini-pro-orchestrator'] }, {}),
+		pool({ anthropic: ['claude-fable-5-2'] }, { anthropic: ['claude-opus-5-5'] }),
+		pool({}, { anthropic: ['claude-opus-5-5'], openai: ['gpt-5.4'] }),
+		pool({ google: ['gemini-4-carbon'] }, {}),
+		pool({}, { anthropic: ['claude-opus-5-5'] }),
+	]);
+	assert.deepEqual(ladder, ['L0', 'L1', 'L2', 'L2', 'L3', 'refuse', 'refuse'], 'the ladder steps L0..L3, and under 2 live senior models it refuses');
+	// A repo whose committed kit.config.json measures all four families.
+	const repo = kitTemp.makeTemp('u3-degraded-');
+	const g = (...x) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...x], { encoding: 'utf8' });
+	g('init', '-q', '-b', 'main');
+	const measured = FAMILIES.map((f) => idsOf(f)[0]);
+	fs.writeFileSync(path.join(repo, 'kit.config.json'), JSON.stringify({ models: { measured } }));
+	g('add', '-A');
+	assert.equal(g('commit', '-qm', 'config').status, 0);
+	const key = Buffer.alloc(32, 3);
+	const planSha256 = 'b'.repeat(64);
+	const now = Date.now();
+	const body = (over = {}) => ({ schema: 'kit-outage-receipt/v1', repoRoot: fs.realpathSync.native(repo), planSha256, downFamilies: ['anthropic', 'openai'],
+		probeEvidence: [{ family: 'anthropic', status: 'down', at: new Date(now - 120000).toISOString() }, { family: 'openai', status: 'down', at: new Date(now - 120000).toISOString() }],
+		ownerAck: { method: 'local-tty', at: new Date(now - 90000).toISOString() }, issuedAt: new Date(now - 60000).toISOString(), expiresAt: new Date(now + 3600000).toISOString(), nonce: 'u3-outage', ...over });
+	const signed = contracts.signOutageReceipt(body(), key);
+	const twoLive = pool({ google: ['gemini-4-carbon'] }, { xai: ['grok-4.7'] });
+	const threeLive = pool({ google: ['gemini-4-carbon'] }, { xai: ['grok-4.7'], openai: ['gpt-5.4'] });
+	const oneLive = pool({ google: ['gemini-4-carbon'] }, {});
+	const scenarios = [
+		['no receipt', null, twoLive, key],
+		['a verified receipt and 2 live senior families', signed, twoLive, key],
+		['a verified receipt and 3 live senior families', signed, threeLive, key],
+		['a receipt checked with another key', signed, twoLive, Buffer.alloc(32, 4)],
+		['an unsigned receipt', { ...signed, hmac: undefined }, twoLive, key],
+		['a verified receipt and 1 live senior model', signed, oneLive, key],
+	];
+	const faults = u3ApproveChild(
+		'return a.map((s) => m.degradedFaults(s.root, ["HEAD"], s.receipt ? { receipt: s.receipt, key: Buffer.from(s.keyHex, "hex"), livePool: s.livePool, planSha256: s.planSha256, now: Date.now() } : undefined));',
+		scenarios.map(([, receipt, livePool, k]) => ({ root: repo, receipt, livePool, keyHex: k.toString('hex'), planSha256 })),
+		repo,
+	);
+	assert.equal(faults.length, scenarios.length);
+	scenarios.forEach(([label], i) => {
+		const allowedNow = Array.isArray(faults[i]) && faults[i].length === 0;
+		assert.equal(allowedNow, label === 'a verified receipt and 2 live senior families', `${label}: ${JSON.stringify(faults[i])}`);
+	});
+	assert.match(JSON.stringify(faults[5]), /live senior/i, 'under 2 live senior models names the floor');
+	// Anti-shrink: the working tree shrunk to one family while HEAD measures four, no receipt: still refused.
+	fs.writeFileSync(path.join(repo, 'kit.config.json'), JSON.stringify({ models: { measured: [measured[0]] } }));
+	const shrunk = u3ApproveChild('return m.degradedFaults(a.root, ["HEAD"]);', { root: repo }, repo);
+	assert.ok(Array.isArray(shrunk) && shrunk.length > 0, `a shrunk working tree with HEAD at four families still refuses: ${JSON.stringify(shrunk)}`);
+	assert.match(JSON.stringify(shrunk), /HEAD:kit\.config\.json/);
+});
+});
