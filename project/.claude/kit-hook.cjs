@@ -95,6 +95,19 @@ function sessionStartNotices(kit, projectDir) {
 	return notices;
 }
 
+// The kit library install user copied into kit-tools, loaded only while both files hash to the install record: a moved
+// kit folder then still reports, and a changed copy is never run. Null when there is none to trust.
+async function installedLib() {
+	try {
+		const { files } = JSON.parse(fs.readFileSync(path.join(HOME, 'kit-install.json'), 'utf8'));
+		const sha = (name) => require('crypto').createHash('sha256').update(fs.readFileSync(path.join(HOME, 'kit-tools', name))).digest('hex');
+		if (!['kit.mjs', 'verify.mjs'].every((name) => files[`kit-tools/${name}`] === sha(name))) return null;
+		return await import(pathToFileURL(path.join(HOME, 'kit-tools', 'kit.mjs')).href);
+	} catch {
+		return null; // missing or unloadable: the kit folder answers
+	}
+}
+
 async function main() {
 	if (INPUT && INPUT.source === 'poll_event') return;
 	// First, so a missing kit never leaves an armed loop on; its two calls are cut at 3 seconds each, inside the hook's 10.
@@ -118,7 +131,9 @@ async function main() {
 	// moved full-stopped every prompt, and an older one beat the plugin's own).
 	const pluginKit = process.env.CLAUDE_PLUGIN_ROOT ? path.join(process.env.CLAUDE_PLUGIN_ROOT, 'kit') : null;
 	if (pluginKit) kit = pluginKit;
-	if (!kit || !fs.existsSync(path.join(kit, 'scripts', 'kit.mjs'))) {
+	// The installed copy comes first; kitDir is the developer's fallback. Under a plugin its own copy stays in use.
+	const installed = pluginKit ? null : await installedLib();
+	if (!installed && (!kit || !fs.existsSync(path.join(kit, 'scripts', 'kit.mjs')))) {
 		// A missing kit is a full stop (the owner, 2026-10-31): every prompt is refused with the fix, except a prompt
 		// that installs it.
 		if (MODE === 'prompt') {
@@ -128,8 +143,11 @@ async function main() {
 			// The kit folder, from this project's install record.
 			let kitDir = null;
 			try { kitDir = JSON.parse(fs.readFileSync(path.join(PROJECT, '.kit', 'kit-version.json'), 'utf8')).kitDir || null; } catch { /* none */ }
+			const install = process.platform === 'win32'
+				? `in PowerShell: $env:CLAUDE_CONFIG_DIR='${where}'; node "${kitDir}/scripts/kit.mjs" install user`
+				: `CLAUDE_CONFIG_DIR='${where.replace(/'/g, "'\\''")}' node "${kitDir}/scripts/kit.mjs" install user`;
 			const steps = kitDir
-				? `(1) git -C "${kitDir}" fetch --tags, then check out the newest release tag (git -C "${kitDir}" tag --sort=-v:refname lists it first); (2) in PowerShell: $env:CLAUDE_CONFIG_DIR='${where}'; node "${kitDir}/scripts/kit.mjs" install user`
+				? `(1) git -C "${kitDir}" fetch --tags, then check out the newest release tag (git -C "${kitDir}" tag --sort=-v:refname lists it first); (2) ${install}`
 				: `(1) in your kit folder, git fetch --tags, then check out the newest release tag; (2) with CLAUDE_CONFIG_DIR set to ${where}, run node <kit folder>/scripts/kit.mjs install user`;
 			const reason = pluginKit
 				? `Full stop: the kit plugin has no kit copy at ${pluginKit.split(path.sep).join('/')}. Reinstall the kit plugin from its release, then start a fresh session.`
@@ -140,7 +158,8 @@ async function main() {
 		emit(`${packet ? `${packet}\n` : ''}Methodology kit not found in the Claude config folder ${HOME.split(path.sep).join('/')} (no kitDir in its kit-install.json). Run "node <kit>/scripts/kit.mjs install user" with CLAUDE_CONFIG_DIR set to that folder.`);
 		return;
 	}
-	const lib = await import(pathToFileURL(path.join(kit, 'scripts', 'kit.mjs')).href);
+	const lib = installed || await import(pathToFileURL(path.join(kit, 'scripts', 'kit.mjs')).href);
+	kit = kit || path.join(HOME, 'kit-tools');
 	// Claude Code passes the hook input on stdin; for SessionStart, source is startup, resume, clear or compact.
 	const ctx = { kit, home: HOME, projectDir: PROJECT, source: INPUT.source, session: INPUT.session_id };
 	if (MODE === 'session-start') {
@@ -158,7 +177,7 @@ async function main() {
 		// U6: the banner comes from the kit's small scripts/kit-prompt.mjs when it has one, else from kit.mjs itself.
 		let banner;
 		const promptFile = path.join(kit, 'scripts', 'kit-prompt.mjs');
-		if (fs.existsSync(promptFile)) {
+		if (!(installed && typeof lib.promptCheckReport === 'function') && fs.existsSync(promptFile)) {
 			const mod = await import(pathToFileURL(promptFile).href);
 			const report = typeof mod.promptCheckReport === 'function' ? mod.promptCheckReport : mod.default;
 			banner = report(ctx);

@@ -34,6 +34,8 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
           SENDER: ${{ github.event.sender.login }}
           OWNER: ${{ github.repository_owner }}
+          # An org owns no login that can apply a label: the logins listed in this repository variable may too.
+          APPROVERS: ${{ vars.KIT_APPROVERS }}
         run: |
           set -euo pipefail
           [[ "$PR" =~ ^[0-9]+$ ]] || { echo "the PR number is not an integer" >&2; exit 1; }
@@ -55,10 +57,12 @@ jobs:
           hit="$(printf '%s\n%s\n%s\n' "$hit" "$approvals" "$runner" | sed '/^$/d')"
           if [ -z "$hit" ]; then echo "no workflow, holds file or test runner file changed"; exit 0; fi
           # With a protected path changed, only the event that applies owner-approved passes, and only when the label was
-          # applied by the repository owner and the PR's head is still the commit the event was sent for. A label from
+          # applied by the repository owner or a listed approver and the PR's head is still the commit the event was sent for. A label from
           # before the latest push, a reopen, an edit or a re-run never carries over.
           if [ "$ACTION" = "labeled" ] && [ "$LABEL" = "owner-approved" ]; then
-            [ -n "$SENDER" ] && [ "$SENDER" = "$OWNER" ] || { echo "::error::owner-approved was applied by '$SENDER', not by the repository owner"; exit 1; }
+            # Whole names only: the list is split on commas and white space, and the sender is matched literally.
+            list=" $(printf '%s' "${APPROVERS:-}" | tr ',\r\n\t' '    ') "
+            [ -n "$SENDER" ] && { [ "$SENDER" = "$OWNER" ] || [[ "$list" == *" $SENDER "* ]]; } || { echo "::error::owner-approved was applied by '$SENDER', not by the repository owner or a listed approver"; exit 1; }
             now="$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha || true)"
             [ -n "$HEAD" ] && [ "$now" = "$HEAD" ] || { echo "::error::the PR head is not the commit owner-approved was applied to, so it cannot be judged"; exit 1; }
             echo "owner-approved was just applied by the owner to the current head: the protected paths below may change"; printf '%s\n' "$hit"; exit 0

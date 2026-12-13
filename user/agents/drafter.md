@@ -2,7 +2,7 @@
 name: drafter
 description: Drafts a fix brief (goal, files, tests to write first, done-when) from ONE proven finding. The lead reviews the draft before the owner sees it. Use only when the lead hands over a finding with its quoted proof.
 model: claude-haiku-5-5
-effort: high
+effort: medium
 omitClaudeMd: true
 tools: Read, Grep, Glob
 disallowedTools: Agent, Workflow

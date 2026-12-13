@@ -102,6 +102,18 @@ export function repoOf(url) {
 	return m ? m[1] : null;
 }
 
+/**
+ * The plugin repo of kit.config.json "pluginRepo", the kit's own when the file or the key is absent, or null when the
+ * file does not parse or the value is not owner/name (it goes into a GitHub API path).
+ */
+function pluginRepoOf(root) {
+	let repo;
+	try { repo = JSON.parse(fs.readFileSync(path.join(root, 'kit.config.json'), 'utf8')).pluginRepo; } catch (e) { if (e.code !== 'ENOENT') return null; }
+	if (repo === undefined) return 'GoudyMT/kit-plugin';
+	const ok = typeof repo === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/.test(repo) && !['.', '..'].includes(repo.split('/')[1]);
+	return ok ? repo : null;
+}
+
 /** The release-notes skill's audit, run on the live body; the faults, or null when the audit is not installed. */
 function auditNotes(body, version) {
 	const audit = path.join(claudeHome(), 'skills', 'release-notes', 'audit.mjs');
@@ -293,12 +305,17 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 		// K338 (build 25): with the sha the owner gave, the plugin repo's own tag must hold it. Its call names no repo flag, so the
 			// kit repo is never read for it, and a plugin flag alone makes no call to the plugin repo.
 			if (plugin && sha) {
-				const resp = gh(['api', `repos/GoudyMT/kit-plugin/commits/refs/tags/${tag}`]);
+				const pluginRepo = pluginRepoOf(project);
+				const name = pluginRepo || 'the plugin repo';
 				let got = null;
-				try { got = resp && resp.status === 0 ? JSON.parse(resp.stdout).sha : null; } catch { got = null; }
-				step(`GoudyMT/kit-plugin tag ${tag} holds sha ${String(sha).slice(0, 12)}`, got === sha ? null
-					: got ? `GoudyMT/kit-plugin tag ${tag} is at ${String(got).slice(0, 12)}, not sha ${String(sha).slice(0, 12)}`
-						: `GoudyMT/kit-plugin tag ${tag} could not be read from GitHub`);
+				if (pluginRepo) {
+					const resp = gh(['api', `repos/${pluginRepo}/commits/refs/tags/${tag}`]);
+					try { got = resp && resp.status === 0 ? JSON.parse(resp.stdout).sha : null; } catch { got = null; }
+				}
+				step(`${name} tag ${tag} holds sha ${String(sha).slice(0, 12)}`, !pluginRepo ? 'kit.config.json is unreadable, or its pluginRepo is not owner/name'
+					: got === sha ? null
+						: got ? `${name} tag ${tag} is at ${String(got).slice(0, 12)}, not sha ${String(sha).slice(0, 12)}`
+							: `${name} tag ${tag} could not be read from GitHub`);
 			}
 			// The build 23b sweep: the record is two fields; the files are held to a build of the release copy, manifest for
 		// manifest (the manifest hashes every file a hook loads).

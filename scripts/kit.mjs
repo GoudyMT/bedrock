@@ -290,6 +290,52 @@ function showsUi(projectDir) {
   return false;
 }
 
+// SPOF-09: the CJS hooks require() ES modules, which node does unflagged from 20.19 and 22.12.
+export function nodeFloorProblem(v = process.versions.node) {
+  const [major, minor] = String(v).replace(/^v/, '').split('.').map(Number);
+  const ok = (major === 20 && minor >= 19) || (major === 22 && minor >= 12) || major >= 23;
+  return ok ? '' : `The kit needs Node 20.19 or later on 20, or 22.12 or later; this is ${v}. Install a newer Node, then run the command again.`;
+}
+
+// The first program of that name in an absolute PATH folder that answers --version; a relative folder is never read,
+// and a shim that needs a shell never answers.
+function verifiedProgram(name, folders = String(process.env.PATH ?? process.env.Path ?? '').split(path.delimiter)) {
+  const exe = process.platform === 'win32' ? `${name}.exe` : name;
+  for (const dir of folders) {
+    if (!path.isAbsolute(dir) || !fs.existsSync(path.join(dir, exe))) continue;
+    const r = spawnSync(path.join(dir, exe), ['--version'], { encoding: 'utf8', cwd: SAFE_CWD, timeout: 10000, windowsHide: true });
+    if (r.status === 0) return { file: path.join(dir, exe), version: String(r.stdout).trim() };
+  }
+  return null;
+}
+
+/** SPOF-04: kit.mjs and verify.mjs run from the Claude folder. Their static imports are copied under */
+// kit-tools/runtime/ in the kit's own layout, and the two top files point into it.
+const RUNTIME_DIR = 'runtime';
+const RUNTIME_TOPS = ['scripts/kit.mjs', 'scripts/verify.mjs'];
+const RELATIVE_IMPORT = /(\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^import\s+)(['"])(\.{1,2}\/[^'"\n]+)\2/gm;
+
+function runtimeEntries(kit, home) {
+  if (!RUNTIME_TOPS.every((rel) => fs.existsSync(path.join(kit, rel)))) return [];
+  const seen = new Set();
+  const todo = [...RUNTIME_TOPS];
+  while (todo.length) {
+    const rel = todo.pop();
+    if (seen.has(rel) || rel.startsWith('..')) continue;
+    const file = path.join(kit, rel);
+    if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+    seen.add(rel);
+    for (const m of fs.readFileSync(file, 'utf8').matchAll(RELATIVE_IMPORT)) todo.push(path.posix.join(path.posix.dirname(rel), m[3]));
+  }
+  const entry = (key, rel, extra) => ({ key, src: path.join(kit, rel), dest: path.join(home, key), raw: true, ...extra });
+  return [
+    ...[...seen].sort().map((rel) => entry(`kit-tools/${RUNTIME_DIR}/${rel}`, rel)),
+    ...RUNTIME_TOPS.map((rel) => entry(`kit-tools/${path.posix.basename(rel)}`, rel, { from: path.posix.dirname(rel) })),
+  ];
+}
+
+const pointIntoRuntime = (text, from) => text.replace(RELATIVE_IMPORT, (m, lead, q, spec) => `${lead}${q}./${path.posix.join(RUNTIME_DIR, from, spec)}${q}`);
+
 function plan({ kit, home, target, projectDir, withTemplates = [] }) {
   const entries = [];
   const add = (srcRoot, destRoot, prefix = '') => {
@@ -300,6 +346,7 @@ function plan({ kit, home, target, projectDir, withTemplates = [] }) {
   };
   if (target === 'user') {
     add(path.join(kit, 'user'), home);
+    entries.push(...runtimeEntries(kit, home));
     return { entries, stampPath: path.join(home, STAMP_USER) };
   }
   if (target !== 'project' || !projectDir) throw new Error('target must be "user" or "project <folder>"');
@@ -344,6 +391,8 @@ function releaseBytes(kit, tree, entries) {
 
 function renderEntry(kitInfo, entry, projectDir, home, checked = null) {
   const text = checked && checked.has(entry.src) ? checked.get(entry.src) : fs.readFileSync(entry.src, 'utf8');
+  // The runtime copy is code, never rendered: kit.mjs holds the placeholders it fills.
+  if (entry.raw) return entry.from ? pointIntoRuntime(text, entry.from) : text;
   // A project's .agents/skills mirror may be tracked in git, so it never gets this machine's Claude folder path.
   const mirrored = entry.key.startsWith('.agents/skills/');
   return render(text, {
@@ -1206,6 +1255,9 @@ export function install(ctx) {
     if (limitsOffered.length) out.limitsOffered = limitsOffered;
     // The node the launcher entry names (V3): kept here so status and the launcher can check the entry is the one written.
     if (ctx.target === 'user') out.node = toPosix(process.execPath);
+    // SPOF-08: the folder of the git that answered, for the pinned PATH of guard children.
+    const git = ctx.target === 'user' ? verifiedProgram('git') : null;
+    if (git) out.gitDir = toPosix(path.dirname(git.file));
     // Intake #10: the kit folder and the hashes of its scripts, read by the hooks that run a kit script by path.
     if (ctx.target === 'user') { out.kitRoot = toPosix(path.resolve(ctx.kit)); out.kitScripts = kitScriptHashes(ctx.kit); }
     // Kept through a run that cannot wire settings.json, so a later upgrade still knows the switch was the kit's.
@@ -1311,6 +1363,77 @@ function keepGuardFilesLf(projectDir, gitCommonDir, prefix, tracked) {
   const block = [LF_BEGIN, `${root}.claude/** text eol=lf`, `${root}.githooks/** text eol=lf`, LF_END].join('\n') + '\n';
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, base + block);
+}
+
+/**
+ * SPOF-03: put the kit's files back from the kit folder (the one given, or the one the install record names). It is
+ * install run again, so a file the owner changed is kept as install keeps it.
+ *
+ * Args:
+ *     ctx: the install context; target defaults to "user"
+ *
+ * Returns:
+ *     what install returns
+ */
+export function repair(ctx) {
+  const problem = nodeFloorProblem();
+  if (problem) throw new Error(problem);
+  const kit = ctx.kit || readStamp(path.join(ctx.home, STAMP_USER)).kitDir;
+  if (!kit || !fs.existsSync(path.join(kit, 'VERSION'))) throw new Error('repair: no kit folder is recorded or given. Check out the newest release tag and run kit.mjs install user from it.');
+  return install({ target: 'user', ...ctx, kit });
+}
+
+// Take the kit's hook entries out of the Claude folder's settings.json: left in, a launcher that is gone blocks every
+// call. The file as it was is kept beside it.
+function unwireGate(home, shellOffByKit) {
+  const file = path.join(home, 'settings.json');
+  let text, settings;
+  try { text = fs.readFileSync(file, 'utf8'); settings = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { return; }
+  const named = (h) => /\/kit-(tools\/kit-(launch|start)|hooks\/kit-gate)\.cjs/.test([h.command, ...(h.args || [])].join(' ').replace(/\\/g, '/'));
+  for (const [event, list] of Object.entries(settings.hooks || {})) {
+    if (!Array.isArray(list)) continue;
+    const left = list.map((e) => ({ ...e, hooks: (e.hooks || []).filter((h) => !named(h)) })).filter((e) => e.hooks.length);
+    if (left.length) settings.hooks[event] = left; else delete settings.hooks[event];
+  }
+  if (shellOffByKit) delete settings.disableSkillShellExecution;
+  const next = `${JSON.stringify(settings, null, 2)}\n`;
+  if (next === text) return;
+  fs.writeFileSync(`${file}.before-uninstall`, text);
+  fs.writeFileSync(file, next);
+}
+
+/**
+ * SPOF-03: remove what install user wrote, by its record. The owner's files stay: anything the record does not name,
+ * and any file changed since install, the kit's own tools and hooks excepted.
+ *
+ * Args:
+ *     home: the Claude config folder
+ *
+ * Returns:
+ *     { removed, kept } - record keys
+ */
+export function uninstall({ home }) {
+  const stampPath = path.join(home, STAMP_USER);
+  if (!fs.existsSync(stampPath)) throw new Error(`uninstall: no ${STAMP_USER} in ${toPosix(home)}, so nothing was removed`);
+  const stamp = readStamp(stampPath);
+  const root = fs.realpathSync.native(home);
+  const removed = [], kept = [];
+  unwireGate(home, stamp.disableSkillShellByKit === true);
+  for (const [key, want] of Object.entries(stamp.files)) {
+    const dest = path.join(home, key);
+    let parent;
+    try { parent = fs.realpathSync.native(path.dirname(dest)); } catch { continue; }
+    // A key or a link that leads out of the Claude folder names a file install never wrote.
+    const rel = path.relative(root, path.join(parent, path.basename(dest)));
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !fs.existsSync(dest)) continue;
+    if (!isUserTool(key) && sha(compared(key, fs.readFileSync(dest, 'utf8'))) !== want) { kept.push(key); continue; }
+    fs.rmSync(dest);
+    removed.push(key);
+    for (let d = path.dirname(dest); path.relative(home, d) && !fs.readdirSync(d).length; d = path.dirname(d)) fs.rmdirSync(d);
+  }
+  fs.rmSync(path.join(home, 'kit-tools', 'kit-source.json'), { force: true });
+  fs.rmSync(stampPath);
+  return { removed, kept };
 }
 
 /**
@@ -2823,7 +2946,22 @@ function agentsSkillFiles(kit) {
 // kit's tools find each other (approve.mjs loads ../../kit-hooks and ../../kit-tools) and the start-up line names real
 // paths; the kit's own copy (no .git, no tests) sits at kit/. Same input, same bytes: lists are sorted and nothing
 // records a time or a machine path.
-const PLUGIN_REPO = 'https://github.com/GoudyMT/kit-plugin.git';
+// SPOF-10: kit.config.json pluginRepo names the plugin's GitHub repo (owner/name).
+const PLUGIN_REPO = 'GoudyMT/kit-plugin';
+// C10: the plugin root's README, plain ASCII and the same on every build.
+const PLUGIN_README = [
+  '# Methodology kit plugin',
+  '',
+  'Built by kit.mjs build plugin from a release of the kit. Never edit these files by hand: each call checks them against',
+  'guard-manifest.json and refuses a changed file.',
+  '',
+  'The kit and its usage guide are in kit/README.md.',
+  '',
+].join('\n');
+// C7: under a plugin the owner's own files stay in ~/.claude, and the kit's README sits in the plugin.
+const pluginSkillPaths = (text) => text
+  .replace(/\{\{CLAUDE_HOME\}\}\/(kit-install\.json|kit-owner-profile\.md)/g, '~/.claude/$1')
+  .replace("Read the kit's `README.md`", 'Read `${CLAUDE_PLUGIN_ROOT}/kit/README.md`');
 // The files a hook runs or loads, by extension: hashed into guard-manifest.json, which the launcher checks every call.
 const MANIFEST_FILE = /\.(cjs|mjs|js|json|sh|ps1)$/;
 /** The hooks: block of a role file, moved out (Claude Code ignores a plugin agent's own hooks), and the text without it. */
@@ -2862,10 +3000,11 @@ export function pluginHooks() {
   } };
 }
 /** K179: the marketplace file that pins the plugin to its tag and the plugin repo's commit (a git-subdir source). */
-export function marketplaceJson({ version, tag, sha: commit }) {
+export function marketplaceJson({ version, tag, sha: commit, repo = PLUGIN_REPO }) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(String(repo))) throw new Error('build plugin: kit.config.json pluginRepo must be a GitHub owner/name');
   if (!/^v\d+\.\d+\.\d+$/.test(String(tag)) || !/^[0-9a-f]{40}$/.test(String(commit))) throw new Error('build plugin: the marketplace needs a release tag (vX.Y.Z) and the plugin repo commit (40 hex characters, --sha)');
   return { name: 'methodology-kit', owner: { name: 'GoudyMT' }, plugins: [{ name: 'kit', description: `Bedrock ${version}`, version,
-    source: { source: 'git-subdir', url: PLUGIN_REPO, path: 'plugins/kit', ref: tag, sha: commit } }] };
+    source: { source: 'git-subdir', url: `https://github.com/${repo}.git`, path: 'plugins/kit', ref: tag, sha: commit } }] };
 }
 // The kit's tracked files (the release's own list), or a walk where the folder has no git.
 function kitFiles(kit) {
@@ -2906,7 +3045,8 @@ export function buildPlugin({ kit, out, release = null }) {
     const rel = f.slice('user/'.length);
     let bytes = fs.readFileSync(path.join(k, f));
     if (rel.endsWith('.md')) {
-      let text = render(bytes.toString('utf8'), { ownerName: config.ownerName, ownerProfile: '', claudeHome: '${CLAUDE_PLUGIN_ROOT}' });
+      const source = rel === 'skills/methodology-kit/SKILL.md' ? pluginSkillPaths(bytes.toString('utf8')) : bytes.toString('utf8');
+      let text = render(source, { ownerName: config.ownerName, ownerProfile: '', claudeHome: '${CLAUDE_PLUGIN_ROOT}' });
       const role = /^agents\/([\w-]+)\.md$/.exec(rel);
       if (role) {
         if (config.roles && config.roles[role[1]]) text = roleLines(text, config.roles[role[1]]);
@@ -2923,6 +3063,7 @@ export function buildPlugin({ kit, out, release = null }) {
   files.set('roles.json', json(sorted(roles)));
   files.set('launch.cjs', fs.readFileSync(path.join(k, 'user', 'kit-tools', 'plugin-launch.cjs')));
   files.set('hooks/hooks.json', json(pluginHooks()));
+  files.set('README.md', Buffer.from(PLUGIN_README));
   files.set('.claude-plugin/plugin.json', json({ name: 'kit', version, description: `Methodology kit ${version} as a Claude Code plugin (built by kit.mjs build plugin; never edited by hand)` }));
   files.set('kit-build.json', json({ name: 'kit', version, tag: release ? release.tag : null, commit: release ? release.commit : null }));
   // The stamp the kit's guard reads the user-layer hooks against; no kitDir, so the start-up hook finds kit/ (K175).
@@ -2931,8 +3072,9 @@ export function buildPlugin({ kit, out, release = null }) {
   for (const [rel, b] of [...files].filter(([rel]) => /^kit-(hooks|tools)\//.test(rel) || rel === 'launch.cjs').sort(([a], [b]) => (a < b ? -1 : 1))) stampFiles[rel] = sha(b);
   files.set('kit-install.json', json({ version, release: Boolean(release), via: 'plugin', files: stampFiles }));
   const manifest = {};
-  // The build 23b sweep: the role files and every skill's SKILL.md (their tools, model and hooks lines) are hashed too.
-  for (const rel of [...files.keys()].sort()) if ((MANIFEST_FILE.test(rel) && !/^kit\/docs\//.test(rel)) || /^agents\/[^/]+\.md$|^skills\/[^/]+\/SKILL\.md$/.test(rel)) manifest[rel] = sha(files.get(rel));
+  // The build 23b sweep: the role files (their tools, model and hooks lines) are hashed too; #128: every skills/ file,
+  // and the root README.
+  for (const rel of [...files.keys()].sort()) if ((MANIFEST_FILE.test(rel) && !/^kit\/docs\//.test(rel)) || /^agents\/[^/]+\.md$|^skills\/|^README\.md$/.test(rel)) manifest[rel] = sha(files.get(rel));
   files.set('guard-manifest.json', json({ files: manifest }));
   fs.rmSync(o, { recursive: true, force: true });
   for (const rel of [...files.keys()].sort()) {
@@ -3302,10 +3444,34 @@ function unfilledSlotLines(ctx) {
 }
 
 function main(argv) {
-  const kit = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  let kit = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   // The Claude config folder: CLAUDE_CONFIG_DIR when a second one is in use, else ~/.claude.
   const home = process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
-  const [cmd, target, arg] = argv;
+  // Run from the installed copy (kit-tools/kit.mjs), the kit folder is the one the install record names.
+  if (!fs.existsSync(path.join(kit, 'VERSION'))) kit = readStamp(path.join(kit, STAMP_USER)).kitDir || kit;
+  // repair is install user run again; with no kit folder left there is nothing to copy from.
+  const repairing = argv[0] === 'repair';
+  const [cmd, target, arg] = repairing ? ['install', 'user'] : argv;
+  if (cmd === 'install' || repairing) {
+    const problem = nodeFloorProblem();
+    if (problem) {
+      console.error(problem);
+      process.exitCode = 1;
+      return;
+    }
+  }
+  if (cmd === 'uninstall') {
+    // It takes the guards off, so it is the owner's own act, held like --accept-host below.
+    if (process.env.AI_AGENT || process.env.CLAUDECODE || !process.stdin.isTTY) {
+      console.error('uninstall is the owner\'s, typed in their own terminal: this is a tool\'s shell or has no terminal, so nothing was removed.');
+      process.exitCode = 1;
+      return;
+    }
+    const r = uninstall({ home });
+    console.log(`uninstall: removed ${r.removed.length} kit file(s) from ${toPosix(home)}`);
+    for (const f of r.kept) console.log(`    kept (changed since install): ${f}`);
+    return;
+  }
   const dryRun = argv.includes('--dry-run');
   const force = argv.includes('--force');
   const overlay = argv.includes('--overlay');
@@ -3429,7 +3595,7 @@ function main(argv) {
     const head = spawnSync('git', ['-C', kit, ...NO_PROGRAMS, 'rev-parse', '-q', '--verify', 'HEAD^{commit}'], { encoding: 'utf8', cwd: SAFE_CWD }).stdout.trim();
     const release = rel.problems.length ? null : { tag: `v${version}`, commit: head };
     try {
-      const market = flag('--marketplace') ? marketplaceJson({ version, tag: release && release.tag, sha: flag('--sha') }) : null;
+      const market = flag('--marketplace') ? marketplaceJson({ version, tag: release && release.tag, sha: flag('--sha'), repo: loadKit(kit).config.pluginRepo }) : null;
       const r = buildPlugin({ kit, out, release });
       if (market) {
         fs.mkdirSync(path.dirname(path.resolve(flag('--marketplace'))), { recursive: true });
@@ -3489,6 +3655,7 @@ function main(argv) {
     process.exitCode = hits.length ? 1 : 0;
   } else {
     console.log('Usage: node scripts/kit.mjs install user | install project <folder> [--dry-run] [--force] [--overlay] [--merged <file>,<file>] [--with-templates web] [--unreleased] [--strict] [--set-model]');
+    console.log('       node scripts/kit.mjs repair | uninstall');
     console.log('       node scripts/kit.mjs fold-back user | fold-back project <folder>');
     console.log('       node scripts/kit.mjs bump major|minor|patch "<note>"');
     console.log('       node scripts/kit.mjs snapshot | restore <name>');

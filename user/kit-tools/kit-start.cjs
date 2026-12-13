@@ -87,7 +87,24 @@ function safePath() {
 	} else {
 		dirs.push('/usr/bin', '/bin', '/usr/local/bin', '/opt/homebrew/bin');
 	}
+	// The git folder install user recorded (Scoop, Winget, Nix, Linuxbrew): only an absolute one that holds git.
+	try {
+		const gitDir = JSON.parse(fs.readFileSync(path.join(HOME, 'kit-install.json'), 'utf8')).gitDir;
+		if (typeof gitDir === 'string' && path.isAbsolute(gitDir) && fs.statSync(path.join(gitDir, process.platform === 'win32' ? 'git.exe' : 'git')).isFile()) dirs.push(gitDir);
+	} catch { /* none recorded, or no git there */ }
 	return dirs.join(path.delimiter);
+}
+
+// Whether the call's project opted out of the kit with .kit/no-kit: looked for from its folder up to its git root.
+function optedOut(start) {
+	let dir = path.resolve(String(start || process.cwd()));
+	for (let i = 0; i < 64; i += 1) {
+		if (fs.existsSync(path.join(dir, '.kit', 'no-kit'))) return true;
+		const up = path.dirname(dir);
+		if (up === dir || fs.existsSync(path.join(dir, '.git'))) return false;
+		dir = up;
+	}
+	return false;
 }
 
 function normalize(input) {
@@ -187,9 +204,12 @@ function main() {
 		const cause = hookProblem();
 		if (cause) {
 			logBlock(cwd, cause);
-			const reason = `Blocked: ${cause}. Ask the owner to run kit.mjs install user from the release copy.`;
-			process.stdout.write(JSON.stringify({ continue: false, stopReason: reason, decision: 'block', reason }));
-			return;
+			// A folder that opted out is not locked at start; its calls still go through the checked launcher.
+			if (!optedOut(cwd)) {
+				const reason = `Blocked: ${cause}. Ask the owner to run kit.mjs install user from the release copy.`;
+				process.stdout.write(JSON.stringify({ continue: false, stopReason: reason, decision: 'block', reason }));
+				return;
+			}
 		}
 	}
 	const body = input && typeof input === 'object' ? JSON.stringify(normalize(input)) : raw;
@@ -198,9 +218,14 @@ function main() {
 	env.KIT_START_PROTOCOL = KIT_START_PROTOCOL;
 	// The launcher gets the mode after its own path (session-start, config-change, pre-tool, skill-shell).
 	const argv = [LAUNCHER, ...process.argv.slice(3)];
-	const run = () => spawnSync(process.execPath, argv, { input: body, encoding: 'utf8', env, cwd: path.dirname(process.execPath), windowsHide: true, timeout: 4000 });
+	const run = (node = process.execPath) => spawnSync(node, argv, { input: body, encoding: 'utf8', env, cwd: path.dirname(process.execPath), windowsHide: true, timeout: 4000 });
 	let r = run();
-	if (r.status !== 0 && !(r.error && r.error.code === 'ENOENT')) r = run();
+	if (r.error && r.error.code === 'ENOENT') {
+		// This node went away under us: a checked stand-in, found by the launcher just held to the install record.
+		let other = null;
+		try { other = require(path.resolve(LAUNCHER)).resolveNode({ recorded: null }); } catch { /* none */ }
+		if (other) r = run(other);
+	} else if (r.status !== 0) r = run();
 	const needsAck = NEEDS_ACK.has(event) || (!event && BLOCKING_MODES.has(mode));
 	if (r.status === 0) {
 		if (!needsAck) { countStart(true); process.stdout.write(r.stdout || ''); return; }

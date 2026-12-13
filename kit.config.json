@@ -1,5 +1,18 @@
 {
   "ownerName": "Max",
+  "pluginRepo": "GoudyMT/kit-plugin",
+  "cardFormat": "dual",
+  "effortPolicy": {
+    "default": "medium",
+    "classes": {
+      "security": { "default": "high", "allowed": ["high", "xhigh"], "justify": ["xhigh"] },
+      "mechanical": { "default": "low", "allowed": ["low", "medium"] },
+      "routine": { "default": "medium", "allowed": ["medium"], "escalate": { "from": "medium", "to": "high", "afterFailures": 2 } },
+      "exempt": { "steps": ["recall-gate", "behaviour-gate", "step6"] }
+    },
+    "roleClass": { "builder": "routine", "checker": "security", "orchestrator": "routine", "reviewer": "security", "scanner": "mechanical", "tester": "routine", "test-reviewer": "routine", "researcher": "routine", "drafter": "routine", "writer": "routine" },
+    "justifyLabel": "Effort-Justification:"
+  },
   "retired": { "project": { "_Working Standards.md": "AGENTS.md", ".claude/attribution.mjs": [".claude/pr-body-audit.mjs", ".claude/pr-body-audit-lean.mjs"] }, "user": { "kit-tools/kit-start.sh": "kit-tools/kit-start.cjs", "skills/plan-feature/references/explore-and-options.md": ["skills/brainstorm/references/question-craft.md", "skills/plan-feature/SKILL.md"] } },
   "retiredRules": {
     "agent-team-adapter": { "action": "fold", "to": "rules/agent-teams.md#swarm-contract" },
@@ -49,18 +62,18 @@
   "roles": {
     "builder": { "model": "claude-haiku-5-5", "effort": "medium", "tools": ["Read", "Edit", "Write", "Grep", "Glob", "Bash", "PowerShell"], "denied": ["WebFetch", "WebSearch", "Agent", "Workflow"], "rules": ["test-integrity", "test-value"] },
     "checker": { "model": "claude-opus-5-5", "effort": "high", "tools": ["Read", "Grep", "Glob", "Bash", "PowerShell"], "denied": ["Edit", "Write", "WebFetch", "WebSearch", "Agent", "Workflow"], "rules": ["test-integrity", "test-value", "anti-hallucination"] },
-    "orchestrator": { "model": "claude-opus-5-5", "effort": "high", "tools": ["Agent", "SendMessage", "ToolSearch", "Read", "Edit", "Write", "Grep", "Glob", "Bash", "PowerShell", "WebSearch", "WebFetch"], "denied": ["Workflow"], "rules": [] },
+    "orchestrator": { "model": "claude-opus-5-5", "effort": "medium", "tools": ["Agent", "SendMessage", "ToolSearch", "Read", "Edit", "Write", "Grep", "Glob", "Bash", "PowerShell", "WebSearch", "WebFetch"], "denied": ["Workflow"], "rules": [] },
     "reviewer": { "model": "claude-sonnet-5-5", "effort": "high", "tools": ["Read", "Grep", "Glob", "Bash", "PowerShell", "WebFetch", "WebSearch"], "denied": ["Edit", "Write", "Agent", "Workflow"], "rules": ["anti-hallucination"] },
     "scanner": { "model": "claude-haiku-5-5", "effort": "low", "tools": ["Read", "Grep", "Glob"], "denied": ["Agent", "Workflow"], "rules": [] },
     "tester": { "model": "claude-haiku-5-5", "effort": "medium", "tools": ["Read", "Edit", "Write", "Grep", "Glob", "Bash", "PowerShell"], "denied": ["WebFetch", "WebSearch", "Agent", "Workflow"], "rules": ["test-integrity", "test-value"] },
     "test-reviewer": { "model": "claude-sonnet-5-5", "effort": "medium", "tools": ["Read", "Grep", "Glob"], "denied": ["Agent", "Workflow"], "rules": ["test-integrity", "test-value"] },
     "researcher": { "model": "claude-haiku-5-5", "effort": "medium", "tools": ["Read", "Grep", "Glob"], "denied": ["Agent", "Workflow"], "rules": ["anti-hallucination"] },
-    "drafter": { "model": "claude-haiku-5-5", "effort": "high", "tools": ["Read", "Grep", "Glob"], "denied": ["Agent", "Workflow"], "rules": [] },
+    "drafter": { "model": "claude-haiku-5-5", "effort": "medium", "tools": ["Read", "Grep", "Glob"], "denied": ["Agent", "Workflow"], "rules": [] },
     "writer": { "model": "claude-haiku-5-5", "effort": "medium", "tools": ["Read", "Grep", "Glob", "Write"], "denied": ["Agent", "Workflow"], "rules": [] }
   },
   "steps": {
     "lead": { "model": "claude-opus-5-5", "effort": "medium", "enforcer": "settings", "floor": "claude-opus-5-5" },
-    "orchestrator": { "model": "claude-opus-5-5", "effort": "high", "enforcer": "role:orchestrator" },
+    "orchestrator": { "model": "claude-opus-5-5", "effort": "medium", "enforcer": "role:orchestrator" },
     "tester": { "model": "claude-haiku-5-5", "effort": "medium", "enforcer": "role:tester", "stepUp": "claude-sonnet-5-5" },
     "test-review": { "model": "claude-sonnet-5-5", "effort": "medium", "enforcer": "role:test-reviewer" },
     "builder": { "model": "claude-haiku-5-5", "effort": "medium", "enforcer": "role:builder", "stepUp": "claude-sonnet-5-5" },
@@ -74,7 +87,7 @@
     "scanner": { "model": "claude-haiku-5-5", "effort": "low", "enforcer": "role:scanner" },
     "researcher": { "model": "claude-haiku-5-5", "effort": "medium", "enforcer": "role:researcher" },
     "lookup": { "model": "claude-haiku-5-5", "effort": "medium", "enforcer": "file:project/.claude/agents/Explore.md" },
-    "drafter": { "model": "claude-haiku-5-5", "effort": "high", "enforcer": "role:drafter" },
+    "drafter": { "model": "claude-haiku-5-5", "effort": "medium", "enforcer": "role:drafter" },
     "writer": { "model": "claude-haiku-5-5", "effort": "medium", "enforcer": "role:writer" },
     "writer-large": { "model": "claude-opus-5-5", "effort": "medium", "enforcer": "script:user/kit-tools/pr-size.mjs" },
     "closeout": { "model": "claude-opus-5-5", "effort": "medium", "enforcer": "lead", "floor": "claude-opus-5-5" },
@@ -162,7 +175,8 @@
       }
     },
     "pluginRoots": [
-      "%APPDATA%/Claude/rpm"
+      "%APPDATA%/Claude/rpm",
+      "${HOME}/Library/Application Support/Claude/rpm"
     ]
   }
 }

@@ -18,6 +18,7 @@ export const FORBIDDEN_TELEMETRY_FILES = Object.freeze(['triage-spans.jsonl', 'b
 
 const STATE_FILE = 'kit-dashboard.json';
 const DEFAULT_PORT = 4718;
+const LAST_PORT = 4799;
 const DEFAULT_STREAK_TARGET = 10;
 const START_WAIT_MS = 5000;
 const DEFAULT_GRACE_MS = 30 * 60 * 1000;
@@ -338,6 +339,20 @@ async function running(root, common) {
 	return reply && reply.ok === true && reply.root === fs.realpathSync.native(root) && reply.pid === state.pid ? state : null;
 }
 
+/**
+ * The port a repo falls back to when the configured one is held: the same for the same folder on every run.
+ *
+ * Args:
+ *     root: the project folder
+ *
+ * Returns:
+ *     A port in 4718..4799.
+ */
+export function fallbackPort(root) {
+	const hash = crypto.createHash('sha256').update(normPath(path.resolve(root))).digest();
+	return DEFAULT_PORT + (hash.readUInt32BE(0) % (LAST_PORT - DEFAULT_PORT + 1));
+}
+
 function serve(root, port, common) {
 	if (!isValidPort(port)) throw new Error('board: port must be an integer between 1 and 65535');
 	const realRoot = fs.realpathSync.native(root);
@@ -362,11 +377,17 @@ function serve(root, port, common) {
 			return send(500, 'text/plain', 'internal error\n');
 		}
 	});
-	server.on('error', (e) => {
+	// A held port moves to the repo's own port, then to any free one (0); this repo's own server is never doubled.
+	const spare = [fallbackPort(realRoot), 0].filter((p) => p !== port);
+	server.on('error', async (e) => {
+		if (e.code === 'EADDRINUSE' && spare.length && (await health(port))?.root !== realRoot) {
+			server.listen(spare.shift(), '127.0.0.1');
+			return;
+		}
 		process.stderr.write(`board: cannot listen on 127.0.0.1:${port}: ${e.code || e.message}; set another board.port or --port\n`);
 		process.exitCode = 1;
 	});
-	server.listen(port, '127.0.0.1', () => {
+	server.once('listening', () => {
 		const bound = server.address().port;
 		const url = `http://127.0.0.1:${bound}/`;
 		if (common !== null) {
@@ -385,6 +406,7 @@ function serve(root, port, common) {
 			setTimeout(() => process.exit(0), 2000).unref();
 		}, IDLE_CHECK_MS).unref();
 	});
+	server.listen(port, '127.0.0.1');
 }
 
 // Why an automatic start is held back, or null.
