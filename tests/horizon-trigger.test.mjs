@@ -246,8 +246,9 @@ test('F4.2 horizon-trigger.mjs reads three-dot diffs, unquoted names and real fi
 	assert.deepEqual(safeJson(quoted.stdout)?.triggers, ['new-source-module', 'public-export-or-cli'], 'a quoted file name keeps its added lines');
 });
 
-// why: guards Weekly #1 O-0: a rewrite, a port or a *-core split must meet the rewrite-or-port trigger so its plan owes a differential shadow
+// why: guards rule:dual-horizon (Weekly #1 O-0: a rewrite, a port or a *-core split must meet the rewrite-or-port trigger)
 test('U4 horizon-trigger.mjs meets rewrite-or-port on a port, a -core split and a whole-file rewrite, and not on a small edit', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('user/kit-tools/horizon-trigger.mjs'), 'utf8'), /rewrite-or-port/);
 	// A base with one 40-line source file beside the usual ones, so a whole-file rewrite is measurable.
 	const BIG = Array.from({ length: 40 }, (_, i) => `const v${i} = ${i};`).join('\n') + '\n';
 	const u4Repo = () => {

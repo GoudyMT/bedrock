@@ -868,8 +868,9 @@ test('an owner step is also cleared by a hash-verified passkey approval tool, an
 	assert.throws(() => realApprove.testing.closureSha256(r.dir, ['.claude/guard.cjs']), /folder no tap approves/, 'other .claude files stay blocked');
 });
 
-// why: guards Intake #1 Row 4 (a <= 200 B folded retry digest cut duplicate failed retries 58% -> 0%) and Effort Default = Medium (hook-written failure rows) in loop.mjs
+// why: guards rule:loop-driver (Intake #1 Row 4 folded retry digest and Effort Default = Medium hook-written failure rows in loop.mjs)
 test('U4 loop.mjs count writes a folded retry digest into kit-fix-rounds.jsonl and a medium failure row into kit-effort-escalations.jsonl', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('project/.claude/loop.mjs'), 'utf8'), /kit-effort-escalations\.jsonl/);
 	const { pathToFileURL } = await import('node:url');
 	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
 	const started = () => {

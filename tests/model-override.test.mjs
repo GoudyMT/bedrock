@@ -219,8 +219,9 @@ test('the python CI template runs the override check as a live step', () => {
 	assert.match(text, /^\s*(?:- )?run:\s*node \.claude\/model-override\.mjs check\s*$/m, 'no live step runs node .claude/model-override.mjs check');
 });
 
-// why: guards Effort Default = Medium and SPOF-05/SPOF-22 additive model-table.mjs and model-override.mjs exports
+// why: guards rule:agent-role-table (Effort Default = Medium and SPOF-05/SPOF-22 additive model-table.mjs and model-override.mjs exports)
 test('U3 model-table.mjs and model-override.mjs: canonEffort, effortFaults, canonicalModelId, and resolvePool', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('user/kit-tools/model-table.mjs'), 'utf8'), /export function canonEffort/);
 const U3_TABLE = path.resolve('user/kit-tools/model-table.mjs');
 const U3_OVERRIDE = path.resolve('project/.claude/model-override.mjs');
 const u3Load = async (file) => {

@@ -737,6 +737,7 @@ test('writesPlugin lets only Bash and PowerShell run a plugin tool, audits and r
 // sent under CommandLine, cmd or input, reached the plugin unread)
 test('S1 H2 writesPlugin fails closed on a variable-led wildcard path and reads command, CommandLine, cmd and input', () => {
 	const { writesPlugin, reachesByV21 } = createRequire(import.meta.url)(path.resolve('user/kit-tools/plugin-launch.cjs'));
+	assert.equal(typeof reachesByV21, 'function', 'plugin-launch.cjs exports reachesByV21');
 	const root = plugin();
 	const repo = gitRepo();
 	const R = fwd(root);
@@ -838,7 +839,7 @@ test('the plugin methodology-kit skill names the owner files in ~/.claude and th
 	const text = fs.readFileSync(path.join(plugin(), 'skills', 'methodology-kit', 'SKILL.md'), 'utf8');
 	const want = ['~/.claude/kit-install.json', '~/.claude/kit-owner-profile.md', '${CLAUDE_PLUGIN_ROOT}/kit/README.md'];
 	assert.deepEqual(want.filter((w) => !text.includes(w)), []);
-	assert.doesNotMatch(text, /\$\{CLAUDE_PLUGIN_ROOT\}\/kit-(install\.json|owner-profile\.md)/);
+	assert.doesNotMatch(text, /\$\{CLAUDE_PLUGIN_ROOT\}\/kit-(install\.json|owner-profile\.md)/); // pin: 1
 });
 
 // why: guards rule:kit-standards (a plugin published with no README, or one that is not plain ASCII)
@@ -873,6 +874,7 @@ test('KIT_PLUGIN_MANIFEST_MODE=legacy skips the skills scan, says so at start, a
 // why: guards rule:security-standards (slash-free plugin name or glob after cd to plugin parent)
 test('U2 R1: reachesByV21 blocks slash-free plugin name and glob from parent dir', () => {
 	const { reachesByV21 } = createRequire(import.meta.url)(path.resolve('user/kit-tools/plugin-launch.cjs'));
+	assert.equal(typeof reachesByV21, 'function', 'plugin-launch.cjs exports reachesByV21');
 	const base = path.join(os.homedir(), 'kit-home-probe');
 	const root = path.join(base, 'kit-plugin');
 	const cwd = path.join(os.homedir(), 'kit-home-work');

@@ -507,6 +507,7 @@ test('mutation-check CLI rejects allow entries missing a non-empty why string wi
 
 // why: guards rule:test-value (Intake #27 U0a: a flip counts as caught only on an assertion, runs target-first and is bounded)
 test('U4 mutation-check --assert-only counts only ERR_ASSERTION kills, --target-first orders and skips infrastructure, and --max-flips bounds the run', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('scripts/mutation-check.mjs'), 'utf8'), /--assert-only/);
 	// A repo with a line a test pins on an assertion (isPos) and a line whose flip only crashes its test (mk returns void).
 	const crashRepo = () => {
 		const dir = kitTemp.makeTemp('mutrepo-u4-');

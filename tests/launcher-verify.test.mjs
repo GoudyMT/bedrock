@@ -1499,7 +1499,7 @@ test('EVT-0289 SPOF-18 kit-hook.cjs gives a POSIX recovery command off Windows',
 	const r = spawnSync(process.execPath, ['--require', fake, path.resolve('project/.claude/kit-hook.cjs'), 'prompt'], { input: JSON.stringify({ prompt: 'hello' }), encoding: 'utf8', env, cwd: proj, timeout: 30000 });
 	const { reason } = JSON.parse(r.stdout);
 	assert.doesNotMatch(reason, /PowerShell|\$env:/);
-	assert.match(reason, /CLAUDE_CONFIG_DIR='[^']+' node "\/opt\/kit\/scripts\/kit\.mjs" install user/);
+	assert.match(reason, /CLAUDE_CONFIG_DIR='[^']+' node "\/opt\/kit\/scripts\/kit\.mjs" install user/); // pin: 1
 });
 
 // why: catches load-guard asking macOS ps for GNU options, and vendor roots that exist only on Windows

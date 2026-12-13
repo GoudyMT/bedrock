@@ -885,8 +885,9 @@ test('U4 agent-model fails closed on unranked ids and malformed model slots, cap
 	}
 });
 
-// why: guards Effort Default = Medium (NG #127) in agent-model.cjs and holds.json
+// why: guards rule:agent-role-table (Effort Default = Medium NG #127 in agent-model.cjs and holds.json)
 test('U3 effort-policy in agent-model.cjs and holds.json', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('user/kit-hooks/holds.json'), 'utf8'), /effort-policy/);
 function u3EffortRig({ realHolds = false } = {}) {
 	const repoDir = kitTemp.makeTemp('u3-effort-repo-');
 	const g = (...a) => spawnSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });

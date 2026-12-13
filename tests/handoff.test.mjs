@@ -2109,8 +2109,9 @@ test('U1 sweep: edit-fence blocks listed-role ln from outside worktree and edits
 	assert.equal(editNormal.status, 0, `Edit of nlink === 1 file must pass: ${editNormal.stderr}`);
 });
 
-// why: guards Intake #1 Row 4 in handoff.mjs: the next retry's brief names every prior attempt's diff and file:line, so a fresh agent does not repeat a failed fix
+// why: guards rule:fix-round-limit (Intake #1 Row 4 in handoff.mjs: the next retry's brief names every prior attempt's diff and file:line)
 test('U4 handoff.mjs retry-brief names each prior digest of one unit from kit-fix-rounds.jsonl', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('user/kit-tools/handoff.mjs'), 'utf8'), /retry-brief/);
 	const mod = await import(pathToFileURL(CLI).href);
 	const gitRepo = () => {
 		const dir = kitTemp.makeTemp('handoff-u4-');

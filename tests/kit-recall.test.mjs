@@ -2126,6 +2126,7 @@ test('R2-F7 recall gate: the scored tree is read after the active gate line, nev
 
 // why: guards rule:instruments-and-evals - EVT-0288 + SPOF-01 v2 Arm 3a (U5, NG #116, NG #125): the recall gate runs on any of four calibrated vendor seats at rank 3 or more, its anchors come only from the base commit, the K198 full-set floors and the 5m cache stay, the graded tree splits without moving GRADED or RULER, the base cache never outlives a day, and the shared quota ledger and rollback latch fail closed
 test('U5 recall.mjs Arm 3a: calibrated multi-provider seats, base-only anchors, K198 floors, Pillar 2/4/5 and the fail-closed quota and latch files', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('scripts/recall.mjs'), 'utf8'), /export function resolveGateSeat/);
 const U5_RECALL = path.resolve('scripts/recall.mjs');
 const U5_SCORE = path.resolve('scripts/recall-score.mjs');
 const U5_ANCHORS = path.resolve('docs/evals/gate-anchors.json');
@@ -2294,6 +2295,7 @@ await t.test('U5 the anthropic adapter keeps CLAUDE_CODE_PROMPT_CACHE_TTL=5m on 
 await t.test('U5 Pillar 2 splits BEHAVE_GRADED_TREE into TEXT_GRADED and HARNESS_GRADED, keeping const GRADED at :69 and RULER at :71 byte-identical and hooks on the live gate', async () => {
   const r = await u5Load();
   const lines = fs.readFileSync(U5_RECALL, 'utf8').split(/\r?\n/);
+  // pin: 3
   assert.equal(lines[68], "const GRADED = /^(rules\\/|project\\/.*\\.md$|memory\\/|user\\/CLAUDE\\.md$|scripts\\/(kit|recall|recall-score|recall-behave)\\.mjs$|docs\\/evals\\/(recall-(questions|scorer-brief)\\.md|behaviour-scenarios\\.json)$)/i;", 'const GRADED stays at recall.mjs:69, byte-identical');
   assert.equal(lines[70], "const RULER = /^(scripts\\/(recall|recall-score|recall-behave)\\.mjs$|docs\\/evals\\/(recall-(questions|scorer-brief)\\.md|behaviour-scenarios\\.json)$)/i;", 'RULER stays at recall.mjs:71, byte-identical');
   assert.ok(r.TEXT_GRADED instanceof RegExp, 'recall.mjs exports TEXT_GRADED');

@@ -618,6 +618,7 @@ test('R3-F4 recall.mjs gate fails closed when base had cues and head empties rul
 
 // why: guards rule:instruments-and-evals - EVT-0288 + SPOF-01 v2 Arm 3a (U5): recall-score.mjs keeps the lines the gate reads, keeps two Opus blind scorers whichever vendor ran the arms, and runs a scorer only inside bwrap with its sign-in passed by file descriptor, never as a readable token folder (Carbon R2 V21-N1)
 test('U5 recall-score.mjs keeps r.lines and the Opus scorers, and run-scorer blinds the scorer in bwrap with fd-passed auth (V21-N1)', async (t) => {
+	assert.match(fs.readFileSync(path.resolve('scripts/recall-score.mjs'), 'utf8'), /run-scorer/);
 const U5_SCORE = path.join(KIT, 'scripts', 'recall-score.mjs');
 const U5_FIX = { desk: '/rt/desk', out: '/rt/recall', workspace: '/ws/kit', oidcDir: '/rt/oidc', home: '/hm', authFd: 3 };
 
