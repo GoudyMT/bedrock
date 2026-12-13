@@ -738,7 +738,7 @@ test('U4 agent-model refuses the H1..36 hostile canaries under enforce, passes r
 		const hookDir = path.join(root, variant, 'kit-hooks');
 		fs.mkdirSync(hookDir, { recursive: true });
 		fs.copyFileSync(path.resolve('user/kit-hooks/agent-model.cjs'), path.join(hookDir, 'agent-model.cjs'));
-		fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode() { return 'enforce'; } };\n");
+		fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode(id) { return id === 'effort-policy' ? 'log' : 'enforce'; } };\n");
 		if (variant === 'table') {
 			fs.mkdirSync(path.join(root, variant, 'kit-tools'));
 			fs.copyFileSync(path.resolve('user/kit-tools/model-table.mjs'), path.join(root, variant, 'kit-tools', 'model-table.mjs'));
@@ -836,7 +836,7 @@ test('U4 agent-model fails closed on unranked ids and malformed model slots, cap
 		const hookDir = path.join(root, variant, 'kit-hooks');
 		fs.mkdirSync(hookDir, { recursive: true });
 		fs.copyFileSync(path.resolve('user/kit-hooks/agent-model.cjs'), path.join(hookDir, 'agent-model.cjs'));
-		fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode() { return 'enforce'; } };\n");
+		fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode(id) { return id === 'effort-policy' ? 'log' : 'enforce'; } };\n");
 		if (variant === 'table') {
 			fs.mkdirSync(path.join(root, variant, 'kit-tools'));
 			fs.copyFileSync(path.resolve('user/kit-tools/model-table.mjs'), path.join(root, variant, 'kit-tools', 'model-table.mjs'));
