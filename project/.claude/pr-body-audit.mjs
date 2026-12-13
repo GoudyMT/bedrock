@@ -42,10 +42,6 @@ const CLEAN = ['secrets or account information in the diff', ...(Array.isArray(p
 const written = readFileSync(file, 'utf8').replace(/\r\n?/g, '\n');
 const body = entities(written);
 const lines = body.split('\n');
-// PR Body v4 (dual audience, from 2.1.0): a human half, the boundary **End Human Review** / --- / **Start Agent Review**,
-// then the Standard sections whole in one Catch-up record fold. Any trace of the boundary or the fold reads the body as
-// dual, so a misspelt boundary fails its own row rather than passing as a Standard body.
-const DUAL = /\*\*\s*(end human review|start agent review)\s*\*\*|<summary>\s*catch-up record/i.test(body);
 const BOUNDARY_START = '**Start Agent Review**';
 const rows = [];
 const row = (name, ok, detail) => rows.push({ name, ok, detail });
@@ -166,6 +162,16 @@ const shownBody = shownLines(written.split('\n'));
 const proseLines = shownBody.out.map((l) => entities(l));
 // The text with comments cut on the raw line, then decoded: a decoded &lt;!-- is a word, never a comment opener.
 const pageLines = shownBody.page.map((l) => entities(l));
+// PR Body v4 (dual audience, from 2.1.0): detected on shown lines with comments, code fences, definitions and inline code
+// spans stripped, so quoting a marker in code or a comment never flips a Standard or Lean body into dual mode.
+const DUAL_MARK = /\*\*\s*(end human review|start agent review)\s*\*\*|<summary>\s*catch-up record\b/i;
+const DUAL = pageLines.some((l) => DUAL_MARK.test(l.replace(/(`+)[^`]*?\1/g, ' ')));
+let repoVersion = '';
+try { repoVersion = readFileSync(path.join(root, 'VERSION'), 'utf8').trim(); } catch { /* no VERSION */ }
+let record = null;
+if (/^[\w.+-]+$/.test(repoVersion)) {
+	try { record = JSON.parse(readFileSync(path.join(root, 'docs', 'builds', `${repoVersion}.json`), 'utf8')); } catch { /* no record */ }
+}
 row('no unclosed code fence', !shownBody.unclosed, shownBody.unclosed ? `the fence opened at line ${shownBody.unclosed} never closes` : 'none');
 // 1.25.0 renamed the key; an old file would otherwise drop its rows to the default without a word.
 if (project.gates !== undefined) row('.kit/pr-body.json: "gates" is now "dimensions"', false, 'rename the key');
@@ -199,8 +205,19 @@ const wordCount = (s) => s.split(/\s+/).filter(Boolean).length;
 const subject = title.replace(/^[a-z]+(\([a-z0-9-]+\))?: /, '');
 row('title is type: subject, at most 72 with the squash suffix', /^(feat|fix|refactor|test|docs|chore|security|perf)(\([a-z0-9-]+\))?: [a-z0-9`]/.test(title) && squash <= 72, `${title} (${squash} with the suffix)`);
 if (DUAL) {
-	// EVT-0335: a dual body leads with the build's own title and version, "## <Title> (v<ver>)".
-	row('H1 is <Title> (v<version>)', /^## [A-Za-z][A-Za-z0-9&' -]{2,31} \(v\d+\.\d+\.\d+\)$/.test(lines[0]), lines[0]);
+	// EVT-0335: a dual body leads with the build's own title (2-4 ASCII words, <=32 chars, no build number) and version.
+	const h1 = /^## ([^\n]+) \(v(\d+\.\d+\.\d+)\)$/.exec(lines[0]);
+	const h1Title = h1 ? h1[1] : '';
+	const h1Ver = h1 ? h1[2] : '';
+	const h1Words = h1Title.split(' ').filter(Boolean);
+	const h1Slug = h1Title.toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+	const titleShapeOk = Boolean(h1) && h1Title === h1Title.trim() && !/\s{2,}/.test(h1Title) && /^[\x20-\x7e]{1,32}$/.test(h1Title)
+		&& h1Words.length >= 2 && h1Words.length <= 4 && !/(^|[\s-])(?:B\d+|Build[\s-]*\d+)\b/i.test(h1Title)
+		&& /^[a-z][a-z0-9-]{1,31}$/.test(h1Slug);
+	const verMatch = !/^\d+\.\d+\.\d+$/.test(repoVersion) || h1Ver === repoVersion;
+	const recTitle = record && typeof record.buildTitle === 'string' && record.buildTitle.trim() ? record.buildTitle.trim() : '';
+	const titleMatch = !recTitle || h1Title === recTitle;
+	row('H1 is <Title> (v<version>)', titleShapeOk && verMatch && titleMatch, lines[0]);
 } else {
 	row('H1 is <Area>: <line>, no type prefix', /^## [A-Z][A-Za-z ]+: [a-z]/.test(lines[0]) && !/^## (feat|fix|chore|security|docs)/.test(lines[0]), lines[0]);
 	row('H1 line carries the title subject', lines[0].endsWith(subject), `subject: ${subject}`);
@@ -237,11 +254,31 @@ row('no vault paths', vaultHits.length === 0, vaultHits.length ? `lines ${vaultH
 // is the section's name; the body is read as the same four sections, so the unfolded Standard body and the folded one
 // both pass, and every check below (fix span, Secrets line, review receipt, tier, dimensions) reads the same text.
 const FOLDED = /(^|\n)<details>\n<summary>(Design decisions|Verification|Review)<\/summary>\n\n([\s\S]*?)\n<\/details>(?=\n|$)/g;
-// A dual body's four sections are the ones inside its Catch-up record fold; its human half is read on its own below.
-const CATCH_UP = /(?:^|\n)<details>\n<summary>Catch-up record<\/summary>\n\n([\s\S]*)\n<\/details>\n?$/.exec(body);
+// A dual body's four sections are the ones inside its Catch-up record fold, immediately after **Start Agent Review**,
+// balanced to the closing </details> at the end of the body with nothing trailing.
+function extractCatchUp(text) {
+	const mark = `\n${BOUNDARY_START}\n`;
+	const at = text.indexOf(mark);
+	if (at < 0) return null;
+	const rest = text.slice(at + mark.length);
+	const open = /^\n?<details>\n<summary>Catch-up record<\/summary>\n\n([\s\S]*)$/.exec(rest);
+	if (!open) return null;
+	const tail = open[1].replace(/\n$/, '');
+	const tailLines = tail.split('\n');
+	if (!tailLines.length || tailLines[tailLines.length - 1] !== '</details>') return null;
+	let depth = 1;
+	for (let i = 0; i < tailLines.length; i++) {
+		const t = tailLines[i].trim();
+		if (/^<details(?:\s|>|$)/i.test(t)) depth++;
+		if (/^<\/details>$/i.test(t)) depth--;
+		if (depth <= 0 && i < tailLines.length - 1) return null;
+	}
+	return depth === 0 ? tailLines.slice(0, -1).join('\n') : null;
+}
+const CATCH_UP = DUAL ? extractCatchUp(body) : null;
 const humanEnd = body.indexOf('\n**End Human Review**');
 const human = DUAL ? body.slice(0, humanEnd < 0 ? body.length : humanEnd) : '';
-const shape = (DUAL ? (CATCH_UP ? CATCH_UP[1] : '') : body).replace(FOLDED, (m, lead, name, inner) => `${lead}### ${name}\n\n${inner}`);
+const shape = (DUAL ? (CATCH_UP ?? '') : body).replace(FOLDED, (m, lead, name, inner) => `${lead}### ${name}\n\n${inner}`);
 const shapeLines = shape.split('\n');
 const sections = shapeLines.filter((l) => l.startsWith('### ')).map((l) => l.slice(4));
 const wanted = ['Summary', 'Design decisions', 'Verification', 'Review'];
@@ -251,9 +288,6 @@ if (DUAL) row('the four ### sections, in order, in the Catch-up record', JSON.st
 else row('the four ### sections, in order', [wanted, [...wanted, 'Visuals'], ['Summary', 'Visuals', ...wanted.slice(1)]].some((w) => JSON.stringify(sections) === JSON.stringify(w)), sections.join(' / '));
 // The chart image must come from this repo: origin's owner and name.
 const origin = safeSpawn.gitRead(root, ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
-// Record traceability: the version's build record, when there is one, binds the visual to its items.
-let record = null;
-try { record = JSON.parse(readFileSync(path.join(root, 'docs', 'builds', `${readFileSync(path.join(root, 'VERSION'), 'utf8').trim()}.json`), 'utf8')); } catch { /* no record */ }
 // A repo is judged only when origin was read: null (origin is not on GitHub) refuses every image, while an unreadable
 // origin (no remote at all) leaves the repo unset, as before.
 const originRepo = origin.status === 0 ? repoOf(origin.stdout) : undefined;
@@ -374,9 +408,9 @@ row(`size: at most ${TOTAL_MAX} words in all`, total <= TOTAL_MAX, `${total} wor
 row(`size: at most ${VISIBLE_MAX} words on screen`, visible <= VISIBLE_MAX, `${visible} words`);
 // Intake #50 stage 2: the prose a reader meets before opening a fold. Tables, headings, code and retest: receipts are
 // not prose.
-const PROSE_MAX = 300;
+const PROSE_MAX = DUAL ? 600 : 300;
 const onScreen = wordCount(visibleText(counted.replace(/^ {0,3}(```|~~~)[^\n]*\n[\s\S]*?^ {0,3}\1[^\n]*$/gm, ''))
-	.split('\n').filter((l) => !/^\s*(?:\||#{1,6} |<\/?(?:details|summary)\b|retest: )/.test(l)).map((l) => l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')).join('\n'));
+	.split('\n').filter((l) => !/^\s*(?:\||#{1,6} |<\/?(?:details|summary)\b|retest: |\*\*(?:End Human|Start Agent) Review\*\*\s*$|---\s*$)/.test(l)).map((l) => l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')).join('\n'));
 row(`size: at most ${PROSE_MAX} words of prose above the folds`, onScreen <= PROSE_MAX, `${onScreen} words`);
 // Intake #50 stage 2: filler that sells and says nothing. A code span is code, and passes.
 const FILLER = /\b(delv(?:e|es|ed|ing)|seamless(?:ly)?|robust(?:ly|ness)?|leverag(?:e|es|ed|ing)|comprehensive(?:ly)?|cutting[- ]edge|game[- ]chang\w+|supercharg\w+|unleash\w*|effortless(?:ly)?|revolutionary|it(?:'s| is) worth noting)\b/i;
@@ -442,35 +476,63 @@ if (DUAL) {
 	const marks = kept.filter((l) => /^\*\*\s*(end human review|start agent review)\s*\*\*$/i.test(l)).length;
 	row('boundary is exactly End Human Review / --- / Start Agent Review', end > 0 && marks === 2 && kept[end + 1] === '---' && kept[end + 2] === BOUNDARY_START,
 		end < 0 ? 'no **End Human Review** line' : kept.slice(end, end + 3).join(' / '));
-	const startAt = body.indexOf(`\n${BOUNDARY_START}\n`);
-	row('Catch-up record fold follows the boundary and closes the body', Boolean(CATCH_UP) && startAt > 0 && body.indexOf('<summary>Catch-up record</summary>') > startAt, CATCH_UP ? 'found' : 'no fold');
+	row('Catch-up record fold follows the boundary and closes the body', CATCH_UP !== null, CATCH_UP !== null ? 'found' : 'no immediate balanced fold closing the body');
 	row('no "Why it matters:" label', !/why it matters:/i.test(body), 'the brief says it in two sentences');
 	row('no Mermaid block', !/^ {0,3}(```|~~~)\s*mermaid/im.test(body), 'pictures are pinned images');
-	// The human half: Visuals, then ### 1. to ### N. (What, Why, Before, After), then Safety checks and rollback.
+	// The human half: Visuals, then ### 1. to ### N. (What, Why, Before, After), then non-empty Safety checks and rollback.
 	const heads = human.split('\n').filter((l) => l.startsWith('### ')).map((l) => l.slice(4));
 	const numbered = heads.slice(1, -1);
 	const shapeOk = heads[0] === 'Visuals' && heads[heads.length - 1] === 'Safety checks and rollback' && numbered.length >= 1
 		&& numbered.every((h, i) => h.startsWith(`${i + 1}. `) && h.length > `${i + 1}. `.length);
 	const parts = human.split(/\n(?=### )/).filter((p) => /^### \d+\. /.test(p));
 	const unlabelled = parts.filter((p) => !['What:', 'Why:', 'Before:', 'After:'].every((k) => new RegExp(`^- ${k} \\S`, 'm').test(p))).map((p) => p.split('\n')[0]);
-	row('human half: Visuals, numbered sections, Safety checks and rollback', shapeOk && unlabelled.length === 0, unlabelled.length ? `no What/Why/Before/After in ${unlabelled.join(', ')}` : heads.join(' / '));
+	const endLineIdx = pageLines.findIndex((l) => l.trim() === '**End Human Review**');
+	const humanShown = pageLines.slice(0, endLineIdx < 0 ? pageLines.length : endLineIdx).join('\n');
+	const safetySection = humanShown.split(/\n(?=### )/).find((p) => /^### Safety checks and rollback[ \t]*$/.test(p.split('\n')[0])) || '';
+	const safetyOk = /^- \S/m.test(safetySection.slice(safetySection.indexOf('\n') + 1));
+	row('human half: Visuals, numbered sections, Safety checks and rollback', shapeOk && unlabelled.length === 0 && safetyOk,
+		unlabelled.length ? `no What/Why/Before/After in ${unlabelled.join(', ')}` : !safetyOk ? 'empty Safety checks and rollback' : heads.join(' / '));
 	// A bar ([##########], 10 cells of # or .) only on a metric the build record marks measured, with finite numbers and a
-	// source, drawn to scale and naming that source as its receipt ("measured: <source>"). Anything drawn like a bar that is
-	// not that shape (a short or long run, - or = cells) is a bar that no check could hold to a number, so it fails too.
+	// source, drawn to scale and naming its exact before-to-after values and receipt ("measured: <source>"). Non-path/non-flag
+	// code spans stay visible so a bar cannot hide in backticks, widened bar glyphs fail, and each bullet block is read whole.
 	const metrics = record && record.card && Array.isArray(record.card.metrics) ? record.card.metrics : [];
 	const barOf = (m) => { const top = Math.max(Math.abs(m.before), Math.abs(m.after)); const n = top === 0 ? 0 : Math.round((10 * Math.abs(m.after)) / top); return `[${'#'.repeat(n)}${'.'.repeat(10 - n)}]`; };
 	const finite = (m) => m && m.basis === 'measured' && [m.before, m.after].every((v) => typeof v === 'number' && Number.isFinite(v))
 		&& typeof m.source === 'string' && m.source.trim() !== '';
-	const BAR_LIKE = /\[[#.=\-_*+ ]*[#=][#.=\-_*+ ]*\]|\[[.=\-]{3,}\]/g;
-	// A metric bullet wraps at 110, so its receipt may sit on an indented line below: the bullet is read whole.
-	const blockOf = (i) => { let s = proseLines[i]; for (let j = i + 1; j < proseLines.length && /^ {2,}\S/.test(proseLines[j]); j++) s += ` ${proseLines[j].trim()}`; return s; };
-	const badBars = proseLines.flatMap((line, i) => {
-		const drawn = line.replace(/`[^`]*`/g, ' ').match(BAR_LIKE) || [];
+	const pathOrFlagSpan = (s) => {
+		const inner = s.slice(1, -1);
+		return /\/|(?:^|[^\w.])\.[A-Za-z]|[\w-]+\.[A-Za-z]|(?:^|[\s[])-[A-Za-z0-9-]/.test(inner);
+	};
+	const keepBarSpans = (s) => s.replace(/`[^`]*`/g, (m) => (pathOrFlagSpan(m) ? ' ' : m));
+	const BAR_LIKE = /\[(?=[#.=\-|*+:~/_\\ ]*[#.=\-|*+:~/_\\])[#.=\-|*+:~/_\\ ]{3,}\]|\[[#.=\-|*+:~/_\\ ]*[#=|][#.=\-|*+:~/_\\ ]*\]/g;
+	const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const barBlocks = [];
+	for (let i = 0; i < proseLines.length; i++) {
+		if (/^ *- /.test(proseLines[i])) {
+			let text = proseLines[i];
+			let j = i + 1;
+			while (j < proseLines.length && /^ {2,}\S/.test(proseLines[j]) && !/^ *- /.test(proseLines[j])) {
+				text += ` ${proseLines[j].trim()}`;
+				j++;
+			}
+			barBlocks.push({ line: i + 1, text, bullet: true });
+			i = j - 1;
+		} else {
+			barBlocks.push({ line: i + 1, text: proseLines[i], bullet: false });
+		}
+	}
+	const badBars = barBlocks.flatMap((blk) => {
+		const cleaned = keepBarSpans(blk.text);
+		const drawn = cleaned.match(BAR_LIKE) || [];
 		if (!drawn.length) return [];
-		const l = blockOf(i);
-		const ok = drawn.every((b) => /^\[[#.]{10}\]$/.test(b))
-			&& metrics.some((m) => finite(m) && l.includes(`**${m.name}:**`) && l.includes(barOf(m)) && l.includes(`measured: ${m.source.trim()}`));
-		return ok && drawn.length === 1 ? [] : [i + 1];
+		const ok = blk.bullet && drawn.length === 1 && /^\[[#.]{10}\]$/.test(drawn[0])
+			&& metrics.some((m) => {
+				if (!finite(m)) return false;
+				const unit = typeof m.unit === 'string' && m.unit.trim() ? ` ${m.unit.trim()}` : '';
+				const moveRe = new RegExp(`${escRe(barOf(m))} ${escRe(`${m.before} to ${m.after}${unit}`)}(?=$|[\\s,;.)])`);
+				return cleaned.includes(`**${m.name.trim()}:**`) && moveRe.test(cleaned) && cleaned.includes(`measured: ${m.source.trim()}`);
+			});
+		return ok ? [] : [blk.line];
 	});
 	row('bars only on measured metrics, to scale, with a receipt', badBars.length === 0, badBars.length ? `lines ${badBars}` : 'none unmeasured');
 }

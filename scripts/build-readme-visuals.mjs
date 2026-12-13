@@ -91,7 +91,7 @@ function enforcement(c) {
 	const layers = [
 		['L1', 'AGENTS.md', 'the rules every agent reads on turn 0', 'read'],
 		['L2', 'PreToolUse hooks', 'run outside the repo, so no branch can edit them away', 'blocks the call'],
-		['L3', 'Git hooks + audits', 'edit-fence.cjs, why-rule.cjs, coherence-audit.mjs', 'blocks the commit'],
+		['L3', 'Git hooks + audits', 'pre-commit, commit-msg, pre-push (secrets + audits)', 'blocks the commit'],
 		['L4', "The owner's yes + CI", 'a pop-up or passkey tap for outward acts; CI holds the merge', 'owner decides'],
 	];
 	const body = [];
@@ -105,7 +105,7 @@ function enforcement(c) {
 		body.push(text(664, y + 35, effect, { c, size: 12.5, weight: 600, fill: c.accent, anchor: 'end' }));
 		if (i < 3) body.push(arrow([[352, y + 62], [352, y + 81]], c));
 	});
-	return svgDoc(c, 400, 'Four layers of enforcement', 'L1 AGENTS.md is read; L2 PreToolUse hooks outside the repo block the call; L3 git hooks and audits block the commit; L4 the owner\'s yes and CI decide outward acts and merges.', body);
+	return svgDoc(c, 400, 'Four layers of enforcement', 'L1 AGENTS.md is read; L2 PreToolUse hooks outside the repo block the call; L3 git hooks (pre-commit, commit-msg, pre-push) and audits block the commit or push; L4 the owner\'s yes and CI decide outward acts and merges.', body);
 }
 
 // 3. What the human holds, what the agent runs, and the guards on the seam between them.

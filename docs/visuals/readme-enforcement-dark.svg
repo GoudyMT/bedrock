@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="704" height="400" viewBox="0 0 704 400" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
   <title id="t">Four layers of enforcement</title>
-  <desc id="d">L1 AGENTS.md is read; L2 PreToolUse hooks outside the repo block the call; L3 git hooks and audits block the commit; L4 the owner's yes and CI decide outward acts and merges.</desc>
+  <desc id="d">L1 AGENTS.md is read; L2 PreToolUse hooks outside the repo block the call; L3 git hooks (pre-commit, commit-msg, pre-push) and audits block the commit or push; L4 the owner's yes and CI decide outward acts and merges.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#9198a1"/></marker>
     <marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#d29922"/></marker>
@@ -25,7 +25,7 @@
   <circle cx="58" cy="262" r="18" fill="#4493f8"/>
   <text x="58" y="267" font-size="13" font-weight="700" fill="#0d1117" text-anchor="middle">L3</text>
   <text x="92" y="258" font-size="15" font-weight="600" fill="#e6edf3" text-anchor="start">Git hooks + audits</text>
-  <text x="92" y="278" font-size="12" font-weight="400" fill="#9198a1" text-anchor="start">edit-fence.cjs, why-rule.cjs, coherence-audit.mjs</text>
+  <text x="92" y="278" font-size="12" font-weight="400" fill="#9198a1" text-anchor="start">pre-commit, commit-msg, pre-push (secrets + audits)</text>
   <text x="664" y="267" font-size="12.5" font-weight="600" fill="#4493f8" text-anchor="end">blocks the commit</text>
   <path d="M 352 294 L 352 313" fill="none" stroke="#9198a1" stroke-width="2" marker-end="url(#a)"/>
   <rect x="24" y="316" width="656" height="60" rx="10" fill="#151b23" stroke="#4493f8" stroke-width="1.5"/>

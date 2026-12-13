@@ -13,12 +13,6 @@ const squash = title.length + (/^\d+$/.test(number || '') ? number.length + 4 : 
 const written = readFileSync(file, 'utf8').replace(/\r\n?/g, '\n');
 const body = entities(written);
 const lines = body.split('\n');
-// PR Body v4 (dual audience): a body that carries the boundary or the Catch-up record fold is read as one, here as in
-// pr-body-audit.mjs. A dual body is never small, so it is held to the whole v4 contract: the full audit runs on it (it
-// reads the same arguments), prints its rows and sets the exit code, and this audit's own rows are not the verdict.
-const DUAL = /\*\*\s*(end human review|start agent review)\s*\*\*|<summary>\s*catch-up record/i.test(body);
-if (DUAL) await import('./pr-body-audit.mjs');
-const BOUNDARY_START = '**Start Agent Review**';
 const rows = [];
 const row = (name, ok, detail) => rows.push({ name, ok, detail });
 
@@ -138,6 +132,15 @@ const shownBody = shownLines(written.split('\n'));
 const proseLines = shownBody.out.map((l) => entities(l));
 // The text with comments cut on the raw line, then decoded: a decoded &lt;!-- is a word, never a comment opener.
 const pageLines = shownBody.page.map((l) => entities(l));
+// PR Body v4 (dual audience): detected on shown lines with comments, code fences, definitions and inline code spans
+// stripped, as in pr-body-audit.mjs. When dual, delegate immediately and stop so this audit never clobbers exitCode.
+const DUAL_MARK = /\*\*\s*(end human review|start agent review)\s*\*\*|<summary>\s*catch-up record\b/i;
+const DUAL = pageLines.some((l) => DUAL_MARK.test(l.replace(/(`+)[^`]*?\1/g, ' ')));
+if (DUAL) {
+	await import('./pr-body-audit.mjs');
+	process.exit(process.exitCode ?? 0);
+}
+const BOUNDARY_START = '**Start Agent Review**';
 row('no unclosed code fence', !shownBody.unclosed, shownBody.unclosed ? `the fence opened at line ${shownBody.unclosed} never closes` : 'none');
 const attribution = attributionFaults(written);
 row('no attribution block', attribution.length === 0, attribution.join(', ') || 'none');

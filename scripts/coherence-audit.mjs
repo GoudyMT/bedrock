@@ -398,6 +398,18 @@ function docCodeDrift(t, fault) {
 	if (readme === null) fault('README.md', 'is missing');
 	else {
 		if (!/^# Bedrock\n/.test(readme)) fault('README.md', 'does not open with the Bedrock title');
+		const ver = (t.read('VERSION') ?? '').trim();
+		if (ver && !readme.includes(`**v${ver}**`)) fault('README.md', `does not carry the **v${ver}** badge matching VERSION`);
+		const openReadme = readme.replace(/<details\b[\s\S]*?<\/details>/gi, '');
+		const openAnchors = new Set();
+		for (const m of openReadme.matchAll(/<a\b[^>]*\bid=["']([^"']+)["']/gi)) openAnchors.add(m[1]);
+		for (const m of openReadme.matchAll(/^#{1,6}[ \t]+(.+?)[ \t]*$/gm)) {
+			const slug = m[1].toLowerCase().replace(/[^\w -]/g, '').trim().replace(/\s+/g, '-');
+			if (slug) openAnchors.add(slug);
+		}
+		for (const m of openReadme.matchAll(/\]\(#([^)\s]+)\)/g)) {
+			if (!openAnchors.has(m[1])) fault('README.md', `links to #${m[1]} above a fold, which has no open heading or anchor`);
+		}
 		for (const name of RETIRED_NAMES) if (readme.includes(name)) fault('README.md', `names ${name}, which the kit retired`);
 		for (const re of BRAND_BANNED) { const m = re.exec(readme); if (m) fault('README.md', `says "${m[0]}", a name the kit no longer uses`); }
 		for (const m of readme.matchAll(README_PATH)) if (!t.exists(m[1])) fault('README.md', `names ${m[1]}, which is not there`);

@@ -123,7 +123,12 @@ function auditNotes(body, version) {
 		const f = path.join(dir, 'notes.md');
 		fs.writeFileSync(f, body);
 		const r = spawnSync(process.execPath, [audit, f, version], { cwd: dir, encoding: 'utf8', timeout: 60000 });
-		return r.status === 0 ? [] : String(r.stdout || r.stderr).split(/\r?\n/).filter((l) => /^line \d+:/.test(l));
+		if (r.status === 0) return [];
+		const outLines = `${r.stdout || ''}\n${r.stderr || ''}`.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+		const numbered = outLines.filter((l) => /^line \d+:/.test(l));
+		if (numbered.length) return numbered;
+		if (outLines.length) return outLines;
+		return [`audit exited ${r.status ?? (r.signal || 'with an error')}`];
 	});
 }
 
@@ -269,13 +274,34 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 		const titles = BRANDS.map((b) => `${b} v${ver}`);
 		const brand = BRANDS.find((b) => rel && rel.name === `${b} v${ver}`);
 		// The heading line is judged by itself (same brand as the title); the rest of the notes must be the build record's, heading stripped from both sides.
+		// EVT-0335: a titled build writes "<Brand>: <Title> (v<ver>)" and "# <Brand>: <Title> (v<ver>)"; legacy v1 keeps "<Brand> v<ver>".
 		const headOf = (t) => { const l = String(t || '').replace(/\r\n/g, '\n').split('\n'); const i = l.findIndex((x) => x.trim()); return i >= 0 && /^#\s/.test(l[i]) ? { head: l[i].trim(), rest: l.slice(i + 1).join('\n') } : { head: null, rest: l.join('\n') }; };
 		const norm = (t) => String(t || '').replace(/\r\n/g, '\n').split('\n').map((l) => l.trimEnd()).join('\n').trim();
+		const v2TitleOk = (s) => {
+			if (!/^\d+\.\d+\.\d+$/.test(ver)) return false;
+			const m = new RegExp(`^([^:#\\n]+): ([^\\n]+) \\(v${ver.replace(/\./g, '\\.')}\\)$`).exec(String(s ?? ''));
+			if (!m) return false;
+			const [, b, ttl] = m;
+			const words = ttl.split(' ').filter(Boolean);
+			const slug = ttl.toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+			return b === b.trim() && /^[A-Za-z0-9][\x20-\x7e]{0,39}$/.test(b)
+				&& ttl === ttl.trim() && !/\s{2,}/.test(ttl) && /^[\x20-\x7e]{1,32}$/.test(ttl)
+				&& words.length >= 2 && words.length <= 4 && !/(^|[\s-])(?:B\d+|Build[\s-]*\d+)\b/i.test(ttl)
+				&& /^[a-z][a-z0-9-]{1,31}$/.test(slug);
+		};
+		const wantParts = want !== null ? headOf(want) : { head: null, rest: '' };
+		const liveParts = rel ? headOf(rel.body) : { head: null, rest: '' };
+		const wantV2 = wantParts.head && wantParts.head.startsWith('# ') && v2TitleOk(wantParts.head.slice(2)) ? wantParts.head.slice(2) : null;
+		const wantV1Ok = wantParts.head === null || BRANDS.some((b) => wantParts.head === `# ${b} v${ver}`);
 		step('release title and notes from the build record', uncommittedCloseout(g, recRoot, ver) || unboundVisual(recRoot, ver) || (!rel ? (big.has('release') ? TOO_BIG : 'no release to compare')
 			: want === null ? `the build record's notes could not be written (node scripts/build-record.mjs notes docs/builds/${ver}.json)`
+				: wantV2 ? (rel.name !== wantV2 ? `the release title is "${one(rel.name)}", not "${wantV2}"`
+					: liveParts.head !== `# ${wantV2}` ? `the live notes are not the ones the build record writes: live notes heading is "${one(liveParts.head || '(none)')}", not "# ${wantV2}"`
+					: norm(liveParts.rest) !== norm(wantParts.rest) ? `the live notes are not the ones the build record writes: publish what node scripts/build-record.mjs release docs/builds/${ver}.json writes` : null)
+				: !wantV1Ok ? `the build record's notes heading "${one(wantParts.head)}" is not a valid release heading`
 				: !brand ? `the release title is "${one(rel.name)}", not "${titles[0]}" or "${titles[1]}"`
-					: (headOf(want).head !== null || headOf(rel.body).head !== null) && headOf(rel.body).head !== `# ${brand} v${ver}` ? `the live notes are not the ones the build record writes: live notes heading is "${one(headOf(rel.body).head || '(none)')}", not "# ${brand} v${ver}" (the title says ${brand})`
-					: norm(headOf(rel.body).rest) !== norm(headOf(want).rest) ? `the live notes are not the ones the build record writes: publish what node scripts/build-record.mjs release docs/builds/${ver}.json writes` : null));
+					: (wantParts.head !== null || liveParts.head !== null) && liveParts.head !== `# ${brand} v${ver}` ? `the live notes are not the ones the build record writes: live notes heading is "${one(liveParts.head || '(none)')}", not "# ${brand} v${ver}" (the title says ${brand})`
+					: norm(liveParts.rest) !== norm(wantParts.rest) ? `the live notes are not the ones the build record writes: publish what node scripts/build-record.mjs release docs/builds/${ver}.json writes` : null));
 	}
 
 	const where = installed || project;

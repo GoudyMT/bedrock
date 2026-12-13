@@ -20,33 +20,47 @@ const USAGE = 'diff-shadow: usage: node scripts/diff-shadow.mjs --old <old.mjs> 
 
 const typeOf = (v) => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v);
 
+const snap = (v) => { try { return structuredClone(v); } catch { return v; } };
+
 // One run of an implementation on one input: its checkpoints in order, and its return value or the error it threw.
 async function trace(impl, input) {
 	const checkpoints = [];
-	const cp = (stage, value) => { checkpoints.push({ stage: String(stage), value }); };
+	const cp = (stage, value) => { checkpoints.push({ stage: String(stage), value: snap(value) }); };
 	try {
-		return { checkpoints, output: await impl(input, cp) };
+		return { checkpoints, output: await impl(snap(input), cp) };
 	} catch (e) {
 		return { checkpoints, error: e };
 	}
 }
 
-// Where and how two traces split, or null when they agree. A throw on either side (unless both throw the same error) is
-// its own split; then the first checkpoint whose stage name or value differs, or that one side lacks; then the output.
+// Where and how two traces split, or null when they agree. Checkpoints recorded by both sides before any throw are compared
+// first so an earlier stage drift is never masked by a later crash; then throws (and any checkpoint count mismatch before a
+// shared throw); then missing/extra checkpoints and the final output.
 function splitOf(a, b) {
+	const common = Math.min(a.checkpoints.length, b.checkpoints.length);
+	for (let i = 0; i < common; i++) {
+		const x = a.checkpoints[i];
+		const y = b.checkpoints[i];
+		if (x.stage !== y.stage) return { stage: x.stage, how: `new reports ${y.stage}` };
+		if (!isDeepStrictEqual(x.value, y.value)) return { stage: x.stage, how: `value ${typeOf(x.value)} to ${typeOf(y.value)}` };
+	}
+	if (!a.error && b.error && b.checkpoints.length > common) return { stage: b.checkpoints[common].stage, how: 'extra in new' };
+	if (a.error && !b.error && a.checkpoints.length > common) return { stage: a.checkpoints[common].stage, how: 'missing in new' };
 	if (a.error || b.error) {
 		const name = (e) => (e ? `${e.name}: ${e.message}` : 'none');
-		if (a.error && b.error && name(a.error) === name(b.error)) return null;
+		if (a.error && b.error && name(a.error) === name(b.error)) {
+			if (a.checkpoints.length > b.checkpoints.length) return { stage: a.checkpoints[common].stage, how: 'missing in new' };
+			if (b.checkpoints.length > a.checkpoints.length) return { stage: b.checkpoints[common].stage, how: 'extra in new' };
+			return null;
+		}
 		return { stage: 'throw', how: `old ${a.error ? a.error.name : 'none'} new ${b.error ? b.error.name : 'none'}` };
 	}
 	const n = Math.max(a.checkpoints.length, b.checkpoints.length);
-	for (let i = 0; i < n; i++) {
+	for (let i = common; i < n; i++) {
 		const x = a.checkpoints[i];
 		const y = b.checkpoints[i];
 		if (!y) return { stage: x.stage, how: 'missing in new' };
 		if (!x) return { stage: y.stage, how: 'extra in new' };
-		if (x.stage !== y.stage) return { stage: x.stage, how: `new reports ${y.stage}` };
-		if (!isDeepStrictEqual(x.value, y.value)) return { stage: x.stage, how: `value ${typeOf(x.value)} to ${typeOf(y.value)}` };
 	}
 	if (!isDeepStrictEqual(a.output, b.output)) return { stage: 'output', how: `value ${typeOf(a.output)} to ${typeOf(b.output)}` };
 	return null;

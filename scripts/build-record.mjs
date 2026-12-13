@@ -23,7 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { checkSection } from '../project/.claude/visuals.mjs';
+import { checkSection, locateAll } from '../project/.claude/visuals.mjs';
 import { SECRET_VALUE } from '../project/.claude/secret-patterns.mjs';
 import { check } from '../user/kit-tools/handoff.mjs';
 import { planUnits, testLines, testOf } from '../user/kit-tools/plan-check.mjs';
@@ -93,8 +93,10 @@ export function resolveBrand(rec, { root, repo } = {}) {
 	throw new Error('no brand: set release.brand or brand in the build record, or brand in kit.config.json (a brand is never read from the PR title)');
 }
 // The dual-audience card (PR Body v4) is the default from 2.1.0; cardFormat "value" rolls a record back to the Value Card.
-// The rollback is read from the record, then from kit.config.json at the root the caller names, so one setting rolls back
-// every record the project writes.
+// BASE_COMPAT (two-step cutover on 2.0.x -> 2.1.0): origin/main's CI runs its base copy of build-record.mjs check, body
+// and pr-body-audit.mjs, which require the Value Card PR body and untitled "## <ver> - <date>" CHANGELOG H2. Keeping
+// cardFormat "value" in kit.config.json while 2.1.0 lands the v4/v2 readers satisfies both copies; flipping cardFormat to
+// "dual" once 2.1.0 is on main turns PR Body v4 and titled CHANGELOG H2 on together.
 function configCardFormat(root) {
 	if (!root) return undefined;
 	try {
@@ -104,6 +106,29 @@ function configCardFormat(root) {
 }
 const cardFormatOf = (rec, { root } = {}) => (rec.cardFormat !== undefined ? rec.cardFormat : configCardFormat(root));
 const dualOn = (rec, opts = {}) => cardFormatOf(rec, opts) !== 'value' && Boolean(rec.card) && atLeast(rec, 2, 1);
+export const DUAL_PROSE_MAX = 600;
+function visibleBodyText(s) {
+	let out = s;
+	while (out.includes('<details>')) {
+		const a = out.indexOf('<details>');
+		const b = out.indexOf('</details>', a);
+		if (b < 0) break;
+		const summary = out.slice(a, b).match(/<summary>.*<\/summary>/)?.[0] ?? '';
+		out = out.slice(0, a) + summary + out.slice(b + '</details>'.length);
+	}
+	return out;
+}
+function dualProseWords(body) {
+	const flat = String(body).replace(/\r\n/g, '\n');
+	const one = locateAll(flat)[0];
+	const counted = one ? flat.slice(0, one.start) + flat.slice(one.end) : flat;
+	const text = visibleBodyText(counted.replace(/^ {0,3}(```|~~~)[^\n]*\n[\s\S]*?^ {0,3}\1[^\n]*$/gm, ''))
+		.split('\n')
+		.filter((l) => !/^\s*(?:\||#{1,6} |<\/?(?:details|summary)\b|retest: |\*\*(?:End Human|Start Agent) Review\*\*\s*$|---\s*$)/.test(l))
+		.map((l) => l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, ''))
+		.join('\n');
+	return text.split(/\s+/).filter(Boolean).length;
+}
 // A bar is 10 cells, "#" filled to the after value's share of the larger of before and after. Measured numbers only.
 const barMetric = (m) => Boolean(m) && m.basis === 'measured' && typeof m.before === 'number' && typeof m.after === 'number' && Number.isFinite(m.before) && Number.isFinite(m.after);
 export function barOf(m) {
@@ -356,7 +381,9 @@ function cardProblems(rec, { root, repo } = {}) {
 			need(Array.isArray(card.areas) && card.areas.length >= 1 && card.areas.length <= 5, 'card areas is not a list of 1 to 5 sections');
 			(Array.isArray(card.areas) ? card.areas : []).forEach((a, i) => {
 				need(a && ['title', 'what', 'why', 'before', 'after'].every((k) => text(a[k])), `card area ${i + 1} needs a title, what, why, before and after`);
-				need(!a || !text(a.why) || a.why.length <= 240, `card area ${i + 1} why is over 240 characters`);
+				for (const [k, lead] of [['what', '- What: '], ['why', '- Why: '], ['before', '- Before: '], ['after', '- After: ']]) {
+					need(!a || !text(a[k]) || (lead + a[k].trim()).length <= 240, `card area ${i + 1} ${k} is over 240 characters`);
+				}
 				need(!a || !text(a.title) || (a.title.length <= 60 && !/[#\n]/.test(a.title)), `card area ${i + 1} title is not one plain line within 60 characters`);
 			});
 			need(card.metrics === undefined || Array.isArray(card.metrics), 'card metrics is not a list');
@@ -384,6 +411,19 @@ function cardProblems(rec, { root, repo } = {}) {
 				const word = BANNED.find((re) => re.test(plain));
 				need(!word, `card: "${p.slice(0, 40)}..." has a mechanism or AI word (${word})`);
 				need(!/ - |--/.test(plain), `card: "${p.slice(0, 40)}..." has a spaced dash`);
+			}
+			if (text(card.brief) && Array.isArray(card.areas) && card.areas.every((a) => a && ['title', 'what', 'why', 'before', 'after'].every((k) => text(a[k])))
+				&& Array.isArray(card.visuals) && card.visuals.every((v) => v && text(v.alt) && text(v.src) && text(v.look))) {
+				const sampleSweep = rec.sweep && rec.sweep.findings && text(rec.sweep.tier)
+					? rec.sweep
+					: { tier: 'Feature', findings: { critical: 0, high: 0, medium: 0, low: 0 }, fixes: [] };
+				const sampleTests = rec.tests && Number.isInteger(rec.tests.before) && Number.isInteger(rec.tests.after)
+					? rec.tests
+					: { before: 0, after: 0 };
+				const renderLines = (ls) => ls.map((l) => (l.startsWith('|') || l.startsWith('![') ? l : l.split('\n').map((x) => wrap(x)).join('\n'))).join('\n');
+				const sample = dualBody({ ...rec, buildTitle: text(rec.buildTitle) ? rec.buildTitle.trim() : 'Sample Build', sweep: sampleSweep, tests: sampleTests }, renderLines, ['### Summary']);
+				const proseWords = dualProseWords(sample);
+				need(proseWords <= DUAL_PROSE_MAX, `card writes ${proseWords} words of prose above the folds, over ${DUAL_PROSE_MAX}`);
 			}
 		}
 	}
@@ -467,9 +507,11 @@ export const clean = (value) => [...String(value ?? '').replace(ANSI, '')]
 	.filter((ch) => !STRIP.some(([from, to]) => ch.codePointAt(0) >= from && ch.codePointAt(0) <= to)).join('');
 
 /** The CHANGELOG entry, items grouped by kind in a fixed order. */
-export function changelog(rec) {
-	// EVT-0335: a titled build heads its entry "<ver> - <Title> (<date>)"; the split on "## <digit>" still finds it.
-	const head = rec.buildTitle ? `## ${rec.version} - ${rec.buildTitle} (${rec.date})` : `## ${rec.version} - ${rec.date}`;
+export function changelog(rec, opts = {}) {
+	// EVT-0335 + BASE_COMPAT: a titled build heads its entry "<ver> - <Title> (<date>)" once dual format is active;
+	// cardFormat "value" keeps "## <ver> - <date>" so origin/main's base-copy check passes on the cutover PR.
+	const titled = rec.buildTitle && cardFormatOf(rec, opts) !== 'value';
+	const head = titled ? `## ${rec.version} - ${rec.buildTitle} (${rec.date})` : `## ${rec.version} - ${rec.date}`;
 	const lines = [head, '', rec.headline.trim(), ''];
 	for (const [kind, heading] of Object.entries(KINDS)) {
 		const items = rec.items.filter((it) => it.kind === kind);
@@ -695,7 +737,7 @@ export function checkRepo(root, file, { closeout = true, base = process.env.PR_B
 	}
 	const log = fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8').replace(/\r\n/g, '\n');
 	const top = (log.split(/^(?=## \d)/m).find((part) => part.startsWith('## ')) || '').trimEnd();
-	if (!found.length && top !== changelog(rec).trimEnd()) found.push(`the top CHANGELOG.md entry is not the one the record writes (run: node scripts/build-record.mjs changelog)`);
+	if (!found.length && top !== changelog(rec, { root }).trimEnd()) found.push(`the top CHANGELOG.md entry is not the one the record writes (run: node scripts/build-record.mjs changelog)`);
 	return { at, rec, problems: found };
 }
 

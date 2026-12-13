@@ -395,6 +395,8 @@ export async function main(argv) {
 	const home = { KIT_CLAUDE_HOME: claudeDir, CLAUDE_CONFIG_DIR: claudeDir, HOME: userHome, USERPROFILE: userHome };
 	let caught = 0;
 	let allowedCount = 0;
+	let totalAvailable = 0;
+	let spotsCount = 0;
 	const survived = [];
 	const record = [];
 	const timing = new Map();
@@ -403,13 +405,20 @@ export async function main(argv) {
 		const every = [...byLine.values()].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line)
 			.filter((s) => (!o.report || !isTest(s.file)) && flip((fs.readFileSync(path.join(copy, s.file), 'utf8').split('\n')[s.line - 1]) ?? ''));
 		if (o.targetFirst) for (const s of every) s.tests = targetFirst(s.file, s.tests);
-		const spots = every.filter((s, k) => (!o.slice || k % o.slice[1] === o.slice[0] - (o.report ? 1 : 0)) && s.tests.length > 0).slice(0, cap ?? Infinity);
+		const runnable = every.filter((s) => s.tests.length > 0);
+		const sliced = runnable.filter((s, k) => !o.slice || k % o.slice[1] === o.slice[0] - (o.report ? 1 : 0));
+		totalAvailable = sliced.length;
+		const spots = sliced.slice(0, cap ?? Infinity);
+		spotsCount = spots.length;
 		if (o.count) { process.stdout.write(`flips: ${spots.length}\n`); return 0; }
-		if (o.report) process.stdout.write(`flips: ${spots.length}\n`);
+		if (o.report) {
+			process.stdout.write(`flips: ${spots.length}\n`);
+			if (totalAvailable > spots.length) process.stdout.write(`note: capped at ${spots.length} of ${totalAvailable} flips\n`);
+		}
 		// A scoped run with no flip measured nothing: said as that, never as a clean pass.
 		if (o.base && spots.length === 0 && !o.report) {
 			if (o.json) fs.writeFileSync(o.json, JSON.stringify({ sha: head, slice: o.slice, base: o.base, flips: [] }, null, 1) + '\n');
-			process.stdout.write(every.length ? `mutation check: no flip in this slice (${every.length} in the whole run)\n` : `mutation check: nothing measured: no line changed since ${o.base} has a flip a test reaches\n`);
+			process.stdout.write(runnable.length ? `mutation check: no flip in this slice (${runnable.length} in the whole run)\n` : `mutation check: nothing measured: no line changed since ${o.base} has a flip a test reaches\n`);
 			return 0;
 		}
 		// K193: an outside check that fails on the clean copy would catch every flip (the delete proof's Windows-only
@@ -469,8 +478,9 @@ export async function main(argv) {
 		removeTemp(claudeDir);
 		removeTemp(userHome);
 	}
-	if (o.json) fs.writeFileSync(o.json, JSON.stringify({ sha: head, slice: o.slice, ...(o.base ? { base: o.base } : {}), flips: record }, null, 1) + '\n');
-	if (!o.report) process.stdout.write(`mutation check: ${caught + survived.length + allowedCount} flips, ${caught} caught, ${survived.length} survived${allowedCount ? `, ${allowedCount} allowed` : ''}\n`);
+	const wasCapped = totalAvailable > spotsCount;
+	if (o.json) fs.writeFileSync(o.json, JSON.stringify({ sha: head, slice: o.slice, ...(o.base ? { base: o.base } : {}), ...(wasCapped ? { capped: { ran: spotsCount, total: totalAvailable } } : {}), flips: record }, null, 1) + '\n');
+	if (!o.report) process.stdout.write(`mutation check: ${caught + survived.length + allowedCount} flips, ${caught} caught, ${survived.length} survived${allowedCount ? `, ${allowedCount} allowed` : ''}${wasCapped ? ` (capped at ${spotsCount} of ${totalAvailable})` : ''}\n`);
 	if (o.value) process.stdout.write(valueReport(root, map, record, timing));
 	return survived.length && !o.report ? 1 : 0;
 }

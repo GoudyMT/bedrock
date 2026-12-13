@@ -90,6 +90,7 @@ async function main(argv) {
 	const diff = git(root, '-c', 'core.quotePath=false', 'diff', '-U0', '--no-color', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', `${sha}...HEAD`, '--');
 	if (diff.status !== 0) { say('note: git cannot read the diff; no residue measured'); return 0; }
 	let tests;
+	let staleMap = '';
 	try {
 		const map = JSON.parse(fs.readFileSync(path.join(root, 'tests', '.map.json'), 'utf8'));
 		if (map.sha === head) tests = map.tests;
@@ -98,6 +99,7 @@ async function main(argv) {
 			const td = git(root, '-c', 'core.quotePath=false', 'diff', '-U0', '--no-color', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', map.sha, head, '--');
 			if (td.status !== 0) throw new Error('map diff failed');
 			tests = translateMap(map.tests, td.stdout);
+			staleMap = map.sha;
 		}
 	} catch {
 		say('note: no readable tests/.map.json (node scripts/test-run.mjs --map); no residue measured');
@@ -113,6 +115,7 @@ async function main(argv) {
 	try { fs.copyFileSync(path.join(os.homedir(), '.gitconfig'), path.join(userHome, '.gitconfig')); } catch { /* none */ }
 	const home = { KIT_CLAUDE_HOME: claudeDir, CLAUDE_CONFIG_DIR: claudeDir, HOME: userHome, USERPROFILE: userHome };
 	let residue = 0;
+	let unmapped = 0;
 	try {
 		// A scratch clone, as mutation-check makes it: no revert ever reaches the repo, its config or its hooks.
 		const made = git(path.dirname(copy), 'clone', '--quiet', '--no-hardlinks', '--no-checkout', root, copy);
@@ -126,6 +129,11 @@ async function main(argv) {
 			const reverted = [...lines.slice(0, h.start - 1), ...h.removed, ...lines.slice(h.end)].join('\n');
 			if (!parses(h.file, reverted)) { say(`skipped: ${where}: its revert alone does not parse (syntax)`); continue; }
 			const keys = Object.entries(tests || {}).filter(([, t]) => (t?.lines?.[h.file] || []).some((n) => n >= h.start && n <= h.end)).map(([k]) => k);
+			if (!keys.length && staleMap) {
+				unmapped++;
+				say(`unmapped: ${where}: tests/.map.json is for ${staleMap.slice(0, 12)}, not HEAD`);
+				continue;
+			}
 			let r = { caught: false, caughtBy: [] };
 			fs.writeFileSync(file, reverted);
 			try {
@@ -141,7 +149,7 @@ async function main(argv) {
 		removeTemp(claudeDir);
 		removeTemp(userHome);
 	}
-	say(`residue total: ${residue} of ${hunks.length} sub-hunk(s) (report only)`);
+	say(`residue total: ${residue} of ${hunks.length} sub-hunk(s)${unmapped ? `, ${unmapped} unmapped` : ''} (report only)`);
 	return 0;
 }
 

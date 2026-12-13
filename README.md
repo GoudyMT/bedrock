@@ -79,6 +79,7 @@ The skill installs the project for you; by hand it is `node scripts/kit.mjs inst
 - **Tamper-evident.** Install records a hash of every file it writes (`kit-install.json`). A passkey tap counts
   only through `kit-approve.cjs`, and only while its hash matches that record; any fault is a no.
 
+<a id="agent-and-contributor-reference"></a>
 <details>
 <summary>Agent and contributor reference</summary>
 

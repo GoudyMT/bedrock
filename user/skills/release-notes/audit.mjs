@@ -282,7 +282,9 @@ if (hasVisuals || hasShots) {
     if (/^[\w.+-]+$/.test(named)) {
       try { record = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'docs', 'builds', `${named}.json`), 'utf8')); } catch { /* no record */ }
     }
-    faults.push(...checkSection(flat, '##', { repo: origin.status === 0 ? repoOf(origin.stdout) : undefined, record, pictures: V2 }));
+    const secFaults = checkSection(flat, '##', { repo: origin.status === 0 ? repoOf(origin.stdout) : undefined, record, pictures: V2 });
+    const visHeadLine = Math.max(1, flat.split('\n').findIndex((l) => /^#{1,6}[ \t]*Visuals[ \t]*$|<summary>\s*Visuals:/i.test(l)) + 1);
+    faults.push(...secFaults.map((f) => (V2 && !/^line \d+:/.test(f) ? `line ${visHeadLine}: ${f}` : f)));
   }
   const inside = locateAll(flat);
   let at = 0;
@@ -306,50 +308,65 @@ if (V2) {
   if (named && named !== version.replace(/^v/, '')) faults.push(`line 1: the title names v${named}, the release is ${version}`);
   // What is new is one section of bullets; v2 notes do not split it into the older notes' project and kit sections.
   const news = vlines.filter((l) => l === "## What's new").length;
-  if (news !== 1) faults.push(`${news} "## What's new" sections: release notes v2 carry one`);
+  if (news !== 1) faults.push(`line ${news > 1 ? vlines.lastIndexOf("## What's new") + 1 : 1}: ${news} "## What's new" sections: release notes v2 carry one`);
   else {
     const from = vlines.indexOf("## What's new");
     const stop = vlines.findIndex((l, i) => i > from && /^#{1,2} /.test(l));
-    if (!vlines.slice(from + 1, stop < 0 ? vlines.length : stop).some((l) => /^- \S/.test(l))) faults.push('"## What\'s new" lists no change');
+    if (!vlines.slice(from + 1, stop < 0 ? vlines.length : stop).some((l) => /^- \S/.test(l))) faults.push(`line ${from + 1}: "## What's new" lists no change`);
   }
-  if (vlines.some((l) => /^#{1,6} What changed (for projects|in the kit itself)\s*$/.test(l))) faults.push('release notes v2 list changes under "## What\'s new", not the older project and kit sections');
+  const legacyHeadIdx = vlines.findIndex((l) => /^#{1,6} What changed (for projects|in the kit itself)\s*$/.test(l));
+  if (legacyHeadIdx >= 0) faults.push(`line ${legacyHeadIdx + 1}: release notes v2 list changes under "## What's new", not the older project and kit sections`);
   // A picture, an HTML image or private data is never outside the checked Visuals section.
   const { locateAll: sections, PRIVATE } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'visuals.mjs')).href);
-  const outside = sections(flat).reverse().reduce((t, s) => t.slice(0, s.start) + t.slice(s.end), flat);
-  if (PRIVATE.test(outside)) faults.push('a home folder, an email or a token outside the Visuals section');
-  if (/<img\b/i.test(flat)) faults.push('an HTML image: a picture is a markdown image pinned under docs/visuals/');
-  if (/!\[[^\]\n]*\](?:\(|\[)/.test(outside)) faults.push('a picture outside the ## Visuals section');
+  const v2Inside = sections(flat);
+  const outside = [...v2Inside].reverse().reduce((t, s) => t.slice(0, s.start) + t.slice(s.end), flat);
+  const lineOutside = (re) => {
+    let pos = 0;
+    for (let i = 0; i < vlines.length; i++) {
+      if (!v2Inside.some((s) => pos >= s.start && pos < s.end) && re.test(vlines[i])) return i + 1;
+      pos += vlines[i].length + 1;
+    }
+    return 1;
+  };
+  if (PRIVATE.test(outside)) faults.push(`line ${lineOutside(PRIVATE)}: a home folder, an email or a token outside the Visuals section`);
+  if (/<img\b/i.test(flat)) faults.push(`line ${Math.max(1, vlines.findIndex((l) => /<img\b/i.test(l)) + 1)}: an HTML image: a picture is a markdown image pinned under docs/visuals/`);
+  if (/!\[[^\]\n]*\](?:\(|\[)/.test(outside)) faults.push(`line ${lineOutside(/!\[[^\]\n]*\](?:\(|\[)/)}: a picture outside the ## Visuals section`);
   const words = flat.split(/\s+/).filter(Boolean).length;
-  if (words < 120 || words > 170) faults.push(`${words} words: release notes v2 run 120 to 170 words`);
-  if (/<details\b/i.test(flat)) faults.push('a fold: release notes v2 show every section open');
-  if (!vlines.includes('## Upgrading & safety')) faults.push('no "## Upgrading & safety" section');
-  const images = vlines.filter((l) => /!\[/.test(l));
+  if (words < 120 || words > 170) faults.push(`line 1: ${words} words: release notes v2 run 120 to 170 words`);
+  if (/<details\b/i.test(flat)) faults.push(`line ${Math.max(1, vlines.findIndex((l) => /<details\b/i.test(l)) + 1)}: a fold: release notes v2 show every section open`);
+  if (!vlines.includes('## Upgrading & safety')) faults.push('line 1: no "## Upgrading & safety" section');
+  const imageEntries = vlines.map((l, idx) => [idx + 1, l]).filter(([, l]) => /!\[/.test(l));
   const at = vlines.indexOf('## Visuals');
-  if (images.length && at < 0) faults.push('pictures with no ## Visuals section');
+  if (imageEntries.length && at < 0) faults.push(`line ${imageEntries[0][0]}: pictures with no ## Visuals section`);
   if (at >= 0) {
     const stop = vlines.findIndex((l, i) => i > at && /^#{1,2} /.test(l));
     const part = vlines.slice(at + 1, stop < 0 ? vlines.length : stop).filter((l) => l.trim());
-    if (!part.length || /^\s*(!\[|<|\||#)/.test(part[0])) faults.push('Visuals: the caption comes first, before its picture');
-    if (!part.some((l) => /^!\[/.test(l))) faults.push('Visuals: no picture');
+    if (!part.length || /^\s*(!\[|<|\||#)/.test(part[0])) faults.push(`line ${at + 1}: Visuals: the caption comes first, before its picture`);
+    if (!part.some((l) => /^!\[/.test(l))) faults.push(`line ${at + 1}: Visuals: no picture`);
   }
-  if (images.length) {
+  if (imageEntries.length) {
     const { CHART_LINE, SCREEN_LINE, SHOT_LINE, repoOf } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'visuals.mjs')).href);
     const origin = safeSpawn.gitRead(process.cwd(), ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
     const repo = origin.status === 0 ? repoOf(origin.stdout) : undefined;
-    for (const l of images) {
-      if (![CHART_LINE, SCREEN_LINE, SHOT_LINE].some((re) => re.test(l.trim()))) { faults.push('Visuals: a picture not pinned to a full commit under docs/visuals/'); continue; }
+    for (const [lineNo, l] of imageEntries) {
+      if (![CHART_LINE, SCREEN_LINE, SHOT_LINE].some((re) => re.test(l.trim()))) { faults.push(`line ${lineNo}: Visuals: a picture not pinned to a full commit under docs/visuals/`); continue; }
       const from = /github\.com\/([\w.-]+\/[\w.-]+)\//.exec(l)[1];
-      if (repo !== undefined && (repo === null || from.toLowerCase() !== repo.toLowerCase())) faults.push(`Visuals: a picture from ${from}, not this repo`);
+      if (repo !== undefined && (repo === null || from.toLowerCase() !== repo.toLowerCase())) faults.push(`line ${lineNo}: Visuals: a picture from ${from}, not this repo`);
     }
   }
-  const last = vlines.map((l) => l.trim()).filter(Boolean).pop() || '';
-  if ((last.match(/\]\(/g) || []).length !== 1) faults.push('the footer is not one line with one link');
+  let lastIdx = vlines.length - 1;
+  while (lastIdx > 0 && !vlines[lastIdx].trim()) lastIdx--;
+  const last = (vlines[lastIdx] || '').trim();
+  if ((last.match(/\]\(/g) || []).length !== 1) faults.push(`line ${Math.max(1, lastIdx + 1)}: the footer is not one line with one link`);
 }
 
 const pkg = path.join(process.cwd(), 'package.json');
 if (fs.existsSync(pkg)) {
   const want = JSON.parse(fs.readFileSync(pkg, 'utf8')).version;
-  if (want && want !== version.replace(/^v/, '')) faults.push(`version: package.json says ${want}, the release says ${version}`);
+  if (want && want !== version.replace(/^v/, '')) faults.push(`${V2 ? 'line 1: ' : ''}version: package.json says ${want}, the release says ${version}`);
+}
+if (V2) {
+  for (let i = 0; i < faults.length; i++) if (!/^line \d+:/.test(faults[i])) faults[i] = `line 1: ${faults[i]}`;
 }
 
 if (faults.length) {

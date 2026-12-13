@@ -531,10 +531,112 @@ const FLIP_OPS = [
 	[/ <= /, ' > ', '<= to >'], [/ > (?!=)/, ' <= ', '> to <='], [/ < (?!=)/, ' >= ', '< to >='],
 	[/\breturn (?!;)/, 'return void ', 'return x to return void x'],
 ];
-function flipLine(line) {
-	const t = line.trim();
-	if (!t || t.startsWith('//') || t.startsWith('/*') || t.startsWith('*') || t.startsWith('import ')) return null;
-	for (const [re, to, op] of FLIP_OPS) if (re.test(line)) return { op, text: line.replace(re, to) };
+// Blank comments, string literals, regex literals and static template text to spaces (keeping \n and ${...} expressions in
+// place) so flipLine never mutates string literals or wastes the auto-proof cap on non-code tokens.
+const REGEX_KW = new Set(['return', 'throw', 'case', 'typeof', 'void', 'delete', 'in', 'instanceof', 'new', 'yield', 'await', 'of', 'else', 'do']);
+function maskNonCode(src) {
+	const out = [];
+	const tplStack = [];
+	let depth = 0;
+	let inTpl = false;
+	let canRegex = true;
+	let i = 0;
+	const pushMask = (ch) => out.push(ch === '\n' ? '\n' : ' ');
+	while (i < src.length) {
+		const ch = src[i];
+		if (inTpl) {
+			if (ch === '\\' && i + 1 < src.length) { pushMask(ch); pushMask(src[i + 1]); i += 2; continue; }
+			if (ch === '`') { out.push(' '); inTpl = false; canRegex = false; i++; continue; }
+			if (ch === '$' && src[i + 1] === '{') { out.push(' ', ' '); tplStack.push(depth); inTpl = false; canRegex = true; i += 2; continue; }
+			pushMask(ch);
+			i++;
+			continue;
+		}
+		if (ch === '/' && src[i + 1] === '/') {
+			while (i < src.length && src[i] !== '\n') { out.push(' '); i++; }
+			continue;
+		}
+		if (ch === '/' && src[i + 1] === '*') {
+			out.push(' ', ' ');
+			i += 2;
+			while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) { pushMask(src[i]); i++; }
+			if (i < src.length) { out.push(' ', ' '); i += 2; }
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			const q = ch;
+			out.push(' ');
+			i++;
+			while (i < src.length && src[i] !== q && src[i] !== '\n') {
+				if (src[i] === '\\' && i + 1 < src.length) { pushMask(src[i]); pushMask(src[i + 1]); i += 2; continue; }
+				out.push(' ');
+				i++;
+			}
+			if (i < src.length && src[i] === q) { out.push(' '); i++; }
+			canRegex = false;
+			continue;
+		}
+		if (ch === '`') { out.push(' '); inTpl = true; i++; continue; }
+		if (ch === '/' && canRegex) {
+			out.push(' ');
+			i++;
+			let inClass = false;
+			while (i < src.length && src[i] !== '\n') {
+				if (src[i] === '\\' && i + 1 < src.length) { pushMask(src[i]); pushMask(src[i + 1]); i += 2; continue; }
+				if (src[i] === '[') inClass = true;
+				else if (src[i] === ']') inClass = false;
+				else if (src[i] === '/' && !inClass) { out.push(' '); i++; break; }
+				out.push(' ');
+				i++;
+			}
+			while (i < src.length && /[A-Za-z]/.test(src[i])) { out.push(' '); i++; }
+			canRegex = false;
+			continue;
+		}
+		if (/\s/.test(ch)) { out.push(ch); i++; continue; }
+		if (/[A-Za-z_$]/.test(ch)) {
+			let j = i + 1;
+			while (j < src.length && /[\w$]/.test(src[j])) j++;
+			const word = src.slice(i, j);
+			for (let k = i; k < j; k++) out.push(src[k]);
+			canRegex = REGEX_KW.has(word);
+			i = j;
+			continue;
+		}
+		if (/[0-9]/.test(ch)) {
+			while (i < src.length && /[\w.]/.test(src[i])) { out.push(src[i]); i++; }
+			canRegex = false;
+			continue;
+		}
+		if (ch === '{') { depth++; out.push(ch); canRegex = true; i++; continue; }
+		if (ch === '}') {
+			if (tplStack.length && depth === tplStack[tplStack.length - 1]) {
+				tplStack.pop();
+				out.push(' ');
+				inTpl = true;
+				i++;
+				continue;
+			}
+			if (depth > 0) depth--;
+			out.push(ch);
+			canRegex = false;
+			i++;
+			continue;
+		}
+		out.push(ch);
+		canRegex = !/[)\]]/.test(ch);
+		i++;
+	}
+	return out.join('');
+}
+
+function flipLine(line, maskedLine = maskNonCode(line)) {
+	const t = maskedLine.trim();
+	if (!t || t.startsWith('import ')) return null;
+	for (const [re, to, op] of FLIP_OPS) {
+		const m = re.exec(maskedLine);
+		if (m) return { op, text: line.slice(0, m.index) + to + line.slice(m.index + m[0].length) };
+	}
 	return null;
 }
 
@@ -551,8 +653,9 @@ function flipLine(line) {
  *     'auto' or 'planted'
  */
 export function proofRoute(testFile, reached) {
+	const normTest = String(testFile).replace(/\\/g, '/');
 	const prod = [...new Set(reached.map((f) => String(f).replace(/\\/g, '/')))].filter((f) => !INFRA_FILE.test(f));
-	if (!JS_FILE.test(testFile) || prod.length === 0) return 'planted';
+	if (!JS_FILE.test(normTest) || prod.length === 0) return 'planted';
 	return prod.every((f) => JS_FILE.test(f) && !SECURITY_FILE.test(f)) ? 'auto' : 'planted';
 }
 
@@ -573,36 +676,60 @@ export function proofRoute(testFile, reached) {
  */
 const MAX_AUTO_FLIPS = 8;
 export function autoProveForTest(root, testFile, testName, reached, only = null, maxFlips = MAX_AUTO_FLIPS) {
-	const route = proofRoute(testFile, reached);
+	const normTest = String(testFile).replace(/\\/g, '/');
+	const normReached = [...new Set(reached.map((f) => String(f).replace(/\\/g, '/')))];
+	const route = proofRoute(normTest, normReached);
 	const tag = ['//', 'planted:'].join(' ');
-	if (route === 'planted') return { route, flipsRun: 0, kill: null, faults: [`${testFile}: ${testName}: reaches a security or guard path, a non-JS file or no production file, so it needs a ${tag} tag`] };
+	if (route === 'planted') return { route, flipsRun: 0, kill: null, faults: [`${normTest}: ${testName}: reaches a security or guard path, a non-JS file or no production file, so it needs a ${tag} tag`] };
+	let normOnly = null;
+	if (only) {
+		normOnly = {};
+		for (const [k, set] of Object.entries(only)) {
+			const nk = String(k).replace(/\\/g, '/');
+			if (!normOnly[nk]) normOnly[nk] = new Set();
+			for (const v of set || []) normOnly[nk].add(v);
+		}
+	}
 	let flipsRun = 0;
 	const pattern = `^${testName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
+	const testPath = path.join(root, ...normTest.split('/'));
 	const claudeDir = kitTemp.makeTemp('claude-home-');
 	const userHome = kitTemp.makeTemp('user-home-');
 	try { fs.copyFileSync(path.join(os.homedir(), '.gitconfig'), path.join(userHome, '.gitconfig')); } catch { /* none */ }
 	const env = { ...childEnv(), KIT_CLAUDE_HOME: claudeDir, CLAUDE_CONFIG_DIR: claudeDir, HOME: userHome, USERPROFILE: userHome };
 	try {
-		for (const file of reached.filter((f) => !INFRA_FILE.test(f))) {
+		const baseRun = spawnSync(process.execPath, ['--test', '--test-reporter=tap', `--test-name-pattern=${pattern}`, testPath], { cwd: root, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env });
+		let baseStates = parseTap(baseRun.stdout);
+		let baseState = baseStates.get(testName);
+		if (baseState === undefined && baseStates.size === 0) {
+			const baseRun2 = spawnSync(process.execPath, ['--test', '--test-reporter=tap', testPath], { cwd: root, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env });
+			baseStates = parseTap(baseRun2.stdout);
+			baseState = baseStates.get(testName);
+		}
+		if (baseState !== 'pass') {
+			return { route, flipsRun: 0, kill: null, faults: [`${normTest}: ${testName}: does not pass on the unflipped code (${baseState || 'did not run'}), so no flip can prove it`] };
+		}
+		for (const file of normReached.filter((f) => !INFRA_FILE.test(f))) {
 			if (flipsRun >= maxFlips) break;
-			const src = path.join(root, file);
+			const src = path.join(root, ...file.split('/'));
 			const was = fs.readFileSync(src, 'utf8');
 			const lines = was.split('\n');
+			const maskedLines = maskNonCode(was).split('\n');
 			for (let n = 1; n <= lines.length; n++) {
 				if (flipsRun >= maxFlips) break;
-				if (only && !(only[file] && only[file].has(n))) continue;
-				const f = flipLine(lines[n - 1]);
+				if (normOnly && !(normOnly[file] && normOnly[file].has(n))) continue;
+				const f = flipLine(lines[n - 1], maskedLines[n - 1]);
 				if (!f) continue;
 				flipsRun++;
 				let killed = false;
 				try {
 					fs.writeFileSync(src, [...lines.slice(0, n - 1), f.text, ...lines.slice(n)].join('\n'));
-					const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', `--test-name-pattern=${pattern}`, path.join(root, testFile)], { cwd: root, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env });
+					const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', `--test-name-pattern=${pattern}`, testPath], { cwd: root, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env });
 					const states = parseTap(r.stdout);
 					const state = states.get(testName);
 					if (state === 'assertion' || (state === 'fail' && [...states.values()].includes('assertion'))) killed = true;
 					else if (state === undefined && states.size === 0) {
-						const r2 = spawnSync(process.execPath, ['--test', '--test-reporter=tap', path.join(root, testFile)], { cwd: root, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env });
+						const r2 = spawnSync(process.execPath, ['--test', '--test-reporter=tap', testPath], { cwd: root, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env });
 						const s2 = parseTap(r2.stdout);
 						killed = s2.get(testName) === 'assertion';
 					}
@@ -616,5 +743,5 @@ export function autoProveForTest(root, testFile, testName, reached, only = null,
 		kitTemp.removeTemp(claudeDir);
 		kitTemp.removeTemp(userHome);
 	}
-	return { route, flipsRun, kill: null, faults: [`${testFile}: ${testName}: no flip of the code it reaches fails it on an assertion (${flipsRun} tried; a crash is no kill), so it needs a ${tag} tag`] };
+	return { route, flipsRun, kill: null, faults: [`${normTest}: ${testName}: no flip of the code it reaches fails it on an assertion (${flipsRun} tried; a crash is no kill), so it needs a ${tag} tag`] };
 }

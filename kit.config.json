@@ -1,7 +1,7 @@
 {
   "ownerName": "Max",
   "pluginRepo": "GoudyMT/kit-plugin",
-  "cardFormat": "dual",
+  "cardFormat": "value",
   "effortPolicy": {
     "default": "medium",
     "classes": {
