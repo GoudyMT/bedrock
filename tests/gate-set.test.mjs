@@ -457,7 +457,7 @@ test('recall-gate run with --smoke and --json flags', () => {
 	assert.equal(seat.commitSha, second, 'commitSha: default is HEAD');
 	assert.match(String(seat.seatHash), /^[0-9a-f]{64}$/, 'seatHash: 64 hex');
 	assert.equal(seat.provider, 'anthropic', 'provider field');
-	assert.equal(seat.modelFamily, 'claude', 'modelFamily field');
+	assert.equal(seat.modelFamily, 'anthropic', 'modelFamily field');
 	assert.equal(seat.model, gateModel({}), 'model: the pinned gate model');
 	assert.equal(seat.reasoningOption, 'medium', 'reasoningOption field');
 	assert.match(String(seat.timestamp), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/, 'timestamp: ISO 8601');

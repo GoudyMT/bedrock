@@ -163,7 +163,7 @@ test('U5 recall.mjs and recall-gate.mjs enforce zero-control gate O4b Option 1A 
 	assert.equal(recall.GATE_PIN, 'claude-opus-5-5');
 	assert.equal(recall.gateModel({}), 'claude-opus-5-5');
 	assert.doesNotThrow(() => recall.gateModel({ KIT_GATE_MODEL: 'claude-fable-5-2' }));
-	for (const m of ['claude-sonnet-5-5', 'grok-4.7', 'gemini-4-neon']) assert.throws(() => recall.gateModel({ KIT_GATE_MODEL: m }), /not a gate model/, m);
+	for (const m of ['claude-sonnet-5-5', 'claude-haiku-5-5', 'gpt-5.4-mini']) assert.throws(() => recall.gateModel({ KIT_GATE_MODEL: m }), /not a gate model/, m);
 
 	assert.equal(recall.checkGate(newSetFacts(0)).ok, true);
 	assert.equal(recall.checkGate(newSetFacts(4)).ok, true);
