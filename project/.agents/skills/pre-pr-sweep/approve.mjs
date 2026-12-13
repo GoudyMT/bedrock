@@ -1017,35 +1017,82 @@ export function preSweepGateFaults(root) {
 // the commits (HEAD, then the base), so deleting it is no way round the family count; only a repo whose working tree and
 // commits all lack it has no active models.
 const FAMILIES_FULL = 3;
-function degradedFaults(root, refs = ['HEAD']) {
+const LIVE_SENIOR_MIN = 2;
+
+/**
+ * SPOF-05: the Ladder step a live pool reaches (contracts.mjs seniorLadderOf): L0 two tier-4 families, L1 one tier-4 family
+ * and a senior model of another, L2 one tier-4 family and a second senior model of it, L3 senior models of two families and
+ * no tier-4 one, and 'refuse' under 2 live senior models.
+ *
+ * Args:
+ *     livePool: { tier4ModelsByFamily, tier3ModelsByFamily }
+ *
+ * Returns:
+ *     { level, t4Families, seniorFamilies, seniorCount }
+ */
+export function seniorLadder(livePool) {
+	if (!proof || typeof proof.seniorLadderOf !== 'function') return { level: 'refuse', t4Families: [], seniorFamilies: [], seniorCount: 0 };
+	return proof.seniorLadderOf(livePool);
+}
+
+// SPOF-05 (G3-1): on a repo whose measured models name FAMILIES_FULL or more families, degradedDeliberation stands only on a
+// kit-outage-receipt/v1 that verifies for this repo and the live plan, with fewer than FAMILIES_FULL senior families live and at
+// least LIVE_SENIOR_MIN live senior models on the Ladder. Without it a real outage would deadlock every sweep.
+function outageFaults(root, outage) {
+	const no = (why) => [`E40: "degradedDeliberation": true is refused on a ${FAMILIES_FULL}+ family repo: ${why}`];
+	if (!proof || typeof proof.verifyOutageReceipt !== 'function') return no('contracts.mjs cannot verify a kit-outage-receipt/v1');
+	const v = proof.verifyOutageReceipt(outage.receipt, { key: outage.key, repoRoot: root, planSha256: outage.planSha256, now: typeof outage.now === 'number' ? outage.now : Date.now(), livePool: outage.livePool });
+	if (!v.ok) return no(`the kit-outage-receipt/v1 does not verify (${v.errors.join('; ')})`);
+	const ladder = seniorLadder(outage.livePool);
+	if (ladder.level === 'refuse') return no(`under ${LIVE_SENIOR_MIN} live senior models (${ladder.seniorCount} live), so no Ladder step L0..L3 seats a plan`);
+	if (ladder.seniorFamilies.length >= FAMILIES_FULL) return no(`${ladder.seniorFamilies.length} senior families are live (${ladder.seniorFamilies.join(', ')}), so full deliberation is available`);
+	return [];
+}
+
+/**
+ * E40 with "degradedDeliberation": true. The working tree's kit.config.json and each ref's (HEAD, then the base) are read; one
+ * that cannot be read fails closed, and one whose models.measured names FAMILIES_FULL or more families refuses the flag unless
+ * outage carries a verified outage receipt (SPOF-05), so shrinking the working tree never gets round HEAD's count.
+ *
+ * Args:
+ *     root: the checkout's top folder
+ *     refs: the commits read after the working tree
+ *     outage: optional { receipt, key, livePool, planSha256, now }
+ *
+ * Returns:
+ *     the faults, empty when the flag stands
+ */
+export function degradedFaults(root, refs = ['HEAD'], outage) {
 	if (!root) return [];
 	const file = path.join(root, 'kit.config.json');
+	// Each source's answer: { closed } when it cannot be read as a measured list, { full } when it names FAMILIES_FULL+ families.
 	const checkSource = (text, from) => {
-		const closed = (why) => [`E40: "degradedDeliberation": true is refused: ${from} ${why}, so the active model families are unknown`];
+		const closed = (why) => ({ closed: [`E40: "degradedDeliberation": true is refused: ${from} ${why}, so the active model families are unknown`] });
 		let measured;
 		try { measured = JSON.parse(text)?.models?.measured; } catch { return closed('is not valid JSON'); }
 		if (!Array.isArray(measured)) return closed('has no models.measured list');
 		const models = measured.filter((m) => typeof m === 'string');
 		const pool = resolvePool({ providers: [{ models }] });
-		return pool.activeFamilies.length >= FAMILIES_FULL ? [`E40: "degradedDeliberation": true is refused: ${pool.activeFamilies.length} model families are active (${pool.activeFamilies.join(', ')}), so full deliberation is available`] : [];
+		return pool.activeFamilies.length >= FAMILIES_FULL ? { full: [`E40: "degradedDeliberation": true is refused: ${from} names ${pool.activeFamilies.length} active model families (${pool.activeFamilies.join(', ')}), so full deliberation is available`] } : {};
 	};
+	const answers = [];
 	let st = null;
 	try { st = fs.lstatSync(file); } catch (e) { if (e.code !== 'ENOENT') return [`E40: "degradedDeliberation": true is refused: ${file} cannot be read (${e.code || e.message}), so the active model families are unknown`]; }
 	if (st) {
 		if (st.isSymbolicLink() || !st.isFile()) return [`E40: "degradedDeliberation": true is refused: ${file} is a link or not a plain file, so the active model families are unknown`];
 		let text;
 		try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return [`E40: "degradedDeliberation": true is refused: ${file} cannot be read (${e.code || e.message}), so the active model families are unknown`]; }
-		const wtFaults = checkSource(text, file);
-		if (wtFaults.length) return wtFaults;
+		answers.push(checkSource(text, file));
 	}
 	for (const ref of refs) {
 		const shown = git('show', `${ref}:kit.config.json`);
-		if (shown.status === 0) {
-			const refFaults = checkSource(shown.stdout, `${ref}:kit.config.json`);
-			if (refFaults.length) return refFaults;
-		}
+		if (shown.status === 0) answers.push(checkSource(shown.stdout, `${ref}:kit.config.json`));
 	}
-	return [];
+	const closed = answers.find((a) => a.closed);
+	if (closed) return closed.closed;
+	const full = answers.find((a) => a.full);
+	if (!full) return [];
+	return outage && typeof outage === 'object' ? outageFaults(root, outage) : full.full;
 }
 
 // E40: the faults of the outside seat. It adds a view only when it is one seat, senior, and of a family no other
@@ -1070,10 +1117,35 @@ const SHA64 = /^[0-9a-f]{64}$/;
 const claudeHome = () => (IS_MIRROR ? KIT_ROOT : process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
 const installRecord = (home) => { try { return JSON.parse(fs.readFileSync(path.join(home, 'kit-install.json'), 'utf8')) || {}; } catch { return {}; } };
 
+// SPOF-04 (NG #115): the runtime bundle's verify.mjs, <home>/kit-tools/verify.mjs, when the install record hashes it under
+// files["kit-tools/verify.mjs"] and the copy on disk still has that hash. A moved or edited kit folder then never decides a
+// sweep. A changed copy, a link, a copy under .agents or .codex, or a Claude folder inside the reviewed repo is none.
+function bundledVerify(record, home, repoRoot) {
+	try {
+		const want = record.files && typeof record.files === 'object' ? record.files['kit-tools/verify.mjs'] : undefined;
+		if (!SHA64.test(String(want))) return null;
+		const dir = path.join(path.resolve(home), 'kit-tools');
+		const file = path.join(dir, 'verify.mjs');
+		const dirSt = fs.lstatSync(dir);
+		const st = fs.lstatSync(file);
+		if (dirSt.isSymbolicLink() || !dirSt.isDirectory() || st.isSymbolicLink() || !st.isFile()) return null;
+		const real = fs.realpathSync.native(file);
+		if (AGENTS_DIR_RE.test(toPosix(file)) || AGENTS_DIR_RE.test(toPosix(real))) return null;
+		if (repoRoot) {
+			const repo = realOf(repoRoot);
+			if (insideDir(realOf(home), repo) || insideDir(real, repo)) return null;
+		}
+		return fullSha256(fs.readFileSync(real)) === want ? real : null;
+	} catch {
+		return null;
+	}
+}
+
 /**
- * The installed kit's verify script: <kitRoot>/scripts/verify.mjs as the install record in the Claude folder names it,
- * with the SHA-256 the record holds. A file the reviewed repo chooses is never one: not under .agents or .codex, not
- * inside the repo (unless the record names that repo as the kit), and not from a record kept inside the repo.
+ * The installed kit's verify script. First the hashed runtime bundle copy, <home>/kit-tools/verify.mjs (SPOF-04); else
+ * <kitRoot>/scripts/verify.mjs as the install record in the Claude folder names it, with the SHA-256 the record holds. A file
+ * the reviewed repo chooses is never one: not under .agents or .codex, not inside the repo (unless the record names that repo
+ * as the kit), and not from a record kept inside the repo.
  *
  * Args:
  *     repoRoot: the checkout under review
@@ -1083,6 +1155,8 @@ const installRecord = (home) => { try { return JSON.parse(fs.readFileSync(path.j
  *     the script's real path, or null
  */
 export function resolveTrustedVerify({ repoRoot, home = claudeHome() } = {}) {
+	const bundled = bundledVerify(installRecord(home), home, repoRoot);
+	if (bundled) return bundled;
 	try {
 		const record = installRecord(home);
 		const want = record.kitScripts && record.kitScripts['scripts/verify.mjs'];

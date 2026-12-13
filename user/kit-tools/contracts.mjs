@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { MODEL_CATALOG, modelFamilyOf as catalogFamilyOf, rank as catalogRank } from './model-table.mjs';
+import { MODEL_CATALOG, canonicalModelId, modelFamilyOf as catalogFamilyOf, rank as catalogRank } from './model-table.mjs';
 
 export const EVENT_MAX_BYTES = 512;
 export const MSG_MAX = 160;
@@ -119,8 +119,39 @@ export function validateLeases(obj, { nowMs = Date.now() } = {}) {
 	return result(errors);
 }
 
+// Intake #1 Row 4: the folded digest of one failed fix try, carried into the next brief so a retry does not repeat it.
+export const RETRY_DIGEST_MAX_BYTES = 200;
+const DIGEST_KEYS = ['attempt', 'diffSha', 'hyp', 'fail', 'loc', 'ref'];
+const PRINTABLE = /^[\x20-\x7e]*$/;
+
 /**
- * One kit-fix-rounds.jsonl row: the limit is 1 for a bakeoff and 2 for every other kind, and reset is a boolean.
+ * A retry digest { attempt, diffSha, hyp, fail, loc, ref }: one line of printable ASCII, at most 200 bytes as JSON, a
+ * whole attempt from 1, a hex diffSha, and a loc that names a file:line.
+ *
+ * Args:
+ *     digest: the digest object
+ *
+ * Returns:
+ *     { ok, errors }
+ */
+export function validateRetryDigest(digest) {
+	if (!isObject(digest)) return result(['the retry digest is not an object']);
+	const errors = [];
+	for (const k of Object.keys(digest)) if (!DIGEST_KEYS.includes(k)) errors.push(`key ${k} is not a digest field`);
+	if (!Number.isInteger(digest.attempt) || digest.attempt < 1) errors.push('attempt is not a whole number from 1');
+	if (typeof digest.diffSha !== 'string' || !/^[0-9a-f]{7,64}$/.test(digest.diffSha)) errors.push('diffSha is not 7 to 64 hex');
+	for (const k of ['hyp', 'fail', 'loc', 'ref']) {
+		if (typeof digest[k] !== 'string' || digest[k].trim() === '') errors.push(`${k} is not a non-empty string`);
+		else if (!PRINTABLE.test(digest[k])) errors.push(`${k} holds a line break, a control character or non-ASCII text`);
+	}
+	if (typeof digest.loc === 'string' && !/:\d+$/.test(digest.loc)) errors.push('loc names no file:line');
+	if (Buffer.byteLength(JSON.stringify(digest)) > RETRY_DIGEST_MAX_BYTES) errors.push(`the digest is over ${RETRY_DIGEST_MAX_BYTES} bytes`);
+	return result(errors);
+}
+
+/**
+ * One kit-fix-rounds.jsonl row: the limit is 1 for a bakeoff and 2 for every other kind, and reset is a boolean. A digest,
+ * when the row carries one, is a valid retry digest.
  */
 export function validateFixRoundRow(row) {
 	if (!isObject(row)) return result(['the row is not an object']);
@@ -129,6 +160,7 @@ export function validateFixRoundRow(row) {
 	else if (row.limit !== (row.kind === 'bakeoff' ? 1 : 2)) errors.push(`limit is ${JSON.stringify(row.limit)}, wanted ${row.kind === 'bakeoff' ? 1 : 2} for ${row.kind}`);
 	if (typeof row.reset !== 'boolean') errors.push('reset is not a boolean');
 	if (!Number.isInteger(row.round) || row.round < 0) errors.push('round is not a whole number');
+	if (row.digest !== undefined) errors.push(...validateRetryDigest(row.digest).errors.map((e) => `digest: ${e}`));
 	return result(errors);
 }
 
@@ -146,11 +178,110 @@ export function validateCatalog(catalog) {
 	return result(errors);
 }
 
+// SPOF-05: a live pool is { tier4ModelsByFamily, tier3ModelsByFamily } as resolvePool gives it, each a map of family to model
+// ids. The fault text of a pool that is not that shape; null for a sound one.
+function livePoolFault(pool) {
+	if (!isObject(pool)) return 'there is no live pool';
+	for (const k of ['tier4ModelsByFamily', 'tier3ModelsByFamily']) {
+		if (!isObject(pool[k])) return `the live pool ${k} is not a family map`;
+		for (const list of Object.values(pool[k])) {
+			if (!Array.isArray(list) || !list.every((m) => typeof m === 'string')) return `the live pool ${k} holds a family that is no list of model ids`;
+		}
+	}
+	return null;
+}
+// The canonical ids a sound live pool lists, each with its catalog family and rank (an id the catalog does not know is dropped).
+function liveIdsOf(pool) {
+	const out = new Map();
+	for (const k of ['tier4ModelsByFamily', 'tier3ModelsByFamily']) {
+		for (const list of Object.values(pool[k])) {
+			for (const raw of list) {
+				const id = canonicalModelId(raw);
+				if (Object.hasOwn(MODEL_CATALOG, id)) out.set(id, MODEL_CATALOG[id]);
+			}
+		}
+	}
+	return out;
+}
+
 /**
- * The two tier-4 seats of a plan lock: exactly two, each tier 4 with a model, of two distinct families.
+ * True when a model is senior (rank >= 3 at the effort it names) and the live pool lists it: grok-4.7 counts only at
+ * xhigh, and a model the catalog holds senior but the pool does not list is not live.
+ *
+ * Args:
+ *     model: the model id (a provider prefix and date or [..] tags are read through)
+ *     effort: the effort it runs at, or undefined
+ *     livePool: { tier4ModelsByFamily, tier3ModelsByFamily }
+ *
+ * Returns:
+ *     true or false
  */
-export function validateSeatTuple(seats) {
+export function isLiveSeniorModel(model, effort, livePool) {
+	if (livePoolFault(livePool) !== null) return false;
+	const id = canonicalModelId(model);
+	if (!Object.hasOwn(MODEL_CATALOG, id) || catalogRank(id, effort) < DELIBERATOR_RANK) return false;
+	return liveIdsOf(livePool).has(id);
+}
+
+/**
+ * The Ladder step a live pool reaches: L0 two tier-4 families, L1 one tier-4 family and a senior model of another family,
+ * L2 one tier-4 family and a second senior model of that family only, L3 no tier-4 model and senior models of two families,
+ * 'refuse' under two live senior models (or a malformed pool).
+ *
+ * Args:
+ *     livePool: { tier4ModelsByFamily, tier3ModelsByFamily }
+ *
+ * Returns:
+ *     { level, t4Families, seniorFamilies, seniorCount }
+ */
+export function seniorLadderOf(livePool) {
+	if (livePoolFault(livePool) !== null) return { level: 'refuse', t4Families: [], seniorFamilies: [], seniorCount: 0 };
+	const senior = [...liveIdsOf(livePool).entries()].filter(([, e]) => e.rank >= DELIBERATOR_RANK);
+	const t4 = new Set(senior.filter(([, e]) => e.rank >= SEAT_RANK).map(([, e]) => e.family));
+	const fams = new Set(senior.map(([, e]) => e.family));
+	const out = { t4Families: [...t4].sort(), seniorFamilies: [...fams].sort(), seniorCount: senior.length };
+	if (senior.length < 2) return { level: 'refuse', ...out };
+	if (t4.size >= 2) return { level: 'L0', ...out };
+	if (t4.size === 1) return { level: fams.size >= 2 ? 'L1' : 'L2', ...out };
+	return { level: fams.size >= 2 ? 'L3' : 'refuse', ...out };
+}
+
+// The seats a live pool's Ladder step takes: each seat a live senior model at its claimed tier, and the tiers its step names.
+function ladderSeatErrors(seats, livePool) {
+	const fault = livePoolFault(livePool);
+	if (fault) return [fault];
+	const ladder = seniorLadderOf(livePool);
+	if (ladder.level === 'refuse') return [`under 2 live senior models of the Ladder (${ladder.seniorCount} live)`];
+	const errors = [];
+	for (const s of seats) {
+		if (!isObject(s) || (s.tier !== 3 && s.tier !== 4) || typeof s.model !== 'string' || s.model.trim() === '') errors.push('a seat is not a tier-3 or tier-4 seat with a model');
+		else if (catalogRank(s.model, s.effort) !== s.tier) errors.push(`seat model ${s.model} is not a tier-${s.tier} model at its effort`);
+		else if (!isLiveSeniorModel(s.model, s.effort, livePool)) errors.push(`seat model ${s.model} is not a live senior model`);
+	}
+	if (errors.length) return errors;
+	const tiers = seats.map((s) => s.tier).sort().join('+');
+	const want = { L0: ['4+4'], L1: ['3+4'], L2: ['3+4', '4+4'], L3: ['3+3'] }[ladder.level];
+	if (!want.includes(tiers)) errors.push(`Ladder ${ladder.level} seats tiers ${want.join(' or ')}, not ${tiers}`);
+	const sameFamily = modelFamilyOf(seats[0].model) === modelFamilyOf(seats[1].model);
+	if (ladder.level !== 'L2' && sameFamily) errors.push('the two seats are of one model family');
+	if (ladder.level === 'L2' && canonicalModelId(seats[0].model) === canonicalModelId(seats[1].model)) errors.push('the two seats are one model');
+	return errors;
+}
+
+/**
+ * The two seats of a plan lock. With no live pool: exactly two, each tier 4 with a model, of two distinct families. With
+ * a live pool (SPOF-05): the seats its Ladder step L0..L3 takes, each a live senior model, and none under 2 live seniors.
+ *
+ * Args:
+ *     seats: the seat list
+ *     opts: { livePool } optional
+ *
+ * Returns:
+ *     { ok, errors }
+ */
+export function validateSeatTuple(seats, opts) {
 	if (!Array.isArray(seats) || seats.length !== 2) return result(['the seat tuple is not two seats']);
+	if (isObject(opts) && Object.hasOwn(opts, 'livePool')) return result(ladderSeatErrors(seats, opts.livePool));
 	const errors = [];
 	for (const s of seats) {
 		if (!isObject(s) || s.tier !== 4 || typeof s.model !== 'string' || s.model.trim() === '') errors.push('a seat is not a tier-4 seat with a model');
@@ -164,14 +295,26 @@ export function validateSeatTuple(seats) {
 
 /**
  * <git common>/kit-plan-lock.json: two distinct-family tier-4 seats, at least two non-empty peer cross-checks, a tier-3
- * deliberator of a third family (or a degraded flag with its notice), and no open escalation.
+ * deliberator of a third family (or a degraded flag with its notice), and no open escalation. With a live pool (SPOF-05) the
+ * seats walk the Ladder and the deliberator must be a live senior model too.
+ *
+ * Args:
+ *     doc: the receipt
+ *     opts: { livePool } optional
+ *
+ * Returns:
+ *     { ok, errors }
  */
-export function validatePlanLockReceipt(doc) {
+export function validatePlanLockReceipt(doc, opts) {
 	if (!isObject(doc)) return result(['the plan lock is not an object']);
 	const errors = [];
+	const pooled = isObject(opts) && Object.hasOwn(opts, 'livePool');
 	if (typeof doc.baseSha !== 'string' || !SHA40.test(doc.baseSha)) errors.push('baseSha is not 40 hex');
 	if (typeof doc.planSha256 !== 'string' || !SHA64.test(doc.planSha256)) errors.push('planSha256 is not 64 hex');
-	const seats = validateSeatTuple(doc.seats);
+	const seats = validateSeatTuple(doc.seats, pooled ? { livePool: opts.livePool } : undefined);
+	if (pooled && isObject(doc.deliberator) && typeof doc.deliberator.model === 'string' && !isLiveSeniorModel(doc.deliberator.model, doc.deliberator.effort, opts.livePool)) {
+		errors.push(`the deliberator's model ${doc.deliberator.model} is not a live senior model`);
+	}
 	errors.push(...seats.errors);
 	if (!Array.isArray(doc.peerCrossCheck) || doc.peerCrossCheck.length < 2 || !doc.peerCrossCheck.every((r) => isObject(r) && Object.keys(r).length > 0)) errors.push('peerCrossCheck needs at least two non-empty records');
 	const d = doc.deliberator;
@@ -326,6 +469,110 @@ export function verifyProofRow(row, key) {
 	} catch {
 		return false;
 	}
+}
+
+// SPOF-05 / SPOF-22: the signed receipts of the multi-family gates. One wire format with spof22-core.cjs: the HMAC-SHA256
+// of the receipt's JSON with every object's keys sorted at every depth and hmac left out, so a receipt either side signs
+// verifies on the other. A nested object written in another key order still signs the same.
+export const OUTAGE_RECEIPT_SCHEMA = 'kit-outage-receipt/v1';
+export const PROMOTION_RECEIPT_SCHEMA = 'kit-ruler-promotion/v1';
+export const SENIOR_FAMILIES = Object.freeze(['anthropic', 'google', 'openai', 'xai']);
+const OUTAGE_TTL_MS = 4 * 3600 * 1000;
+const SKEW_MS = 30 * 1000;
+// An owner's ack is a local terminal or a passkey tap; an agent's or a prompt's word is no ack.
+const OWNER_ACK_METHODS = Object.freeze(['local-tty', 'm7-passkey']);
+
+function canonJson(v) {
+	if (Array.isArray(v)) return `[${v.map((x) => (x === undefined ? 'null' : canonJson(x))).join(',')}]`;
+	if (isObject(v)) return `{${Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonJson(v[k])}`).join(',')}}`;
+	return JSON.stringify(v === undefined ? null : v);
+}
+const receiptMac = (doc, key) => {
+	const body = { ...doc };
+	delete body.hmac;
+	return crypto.createHmac('sha256', key).update(canonJson(body), 'utf8').digest('hex');
+};
+
+/**
+ * Signs a kit-outage-receipt/v1 (or any multi-family receipt): alg hmac-sha256 is stamped, then the hmac of the deep-sorted JSON.
+ *
+ * Args:
+ *     body: the receipt body
+ *     key: the proof key (a Buffer or string)
+ *
+ * Returns:
+ *     A new receipt with alg and a 64-hex hmac
+ */
+export function signOutageReceipt(body, key) {
+	const stamped = { ...body, alg: PROOF_ALG };
+	delete stamped.hmac;
+	return { ...stamped, hmac: receiptMac(stamped, key) };
+}
+
+function receiptSigned(doc, key) {
+	try {
+		if (!isObject(doc) || doc.alg !== PROOF_ALG || typeof doc.hmac !== 'string' || !HMAC64.test(doc.hmac) || key === undefined || key === null) return false;
+		return crypto.timingSafeEqual(Buffer.from(doc.hmac, 'hex'), Buffer.from(receiptMac(doc, key), 'hex'));
+	} catch {
+		return false;
+	}
+}
+
+// Two repo folders are one when their real paths match (case folded on Windows, either slash).
+function sameRepo(a, b) {
+	if (typeof a !== 'string' || typeof b !== 'string' || a === '' || b === '') return false;
+	const norm = (p) => {
+		let full = path.resolve(p);
+		try { full = fs.realpathSync.native(full); } catch { /* a folder that is gone is read as written */ }
+		full = full.replace(/\\/g, '/');
+		return process.platform === 'win32' ? full.toLowerCase() : full;
+	};
+	return norm(a) === norm(b);
+}
+
+/**
+ * Verifies a kit-outage-receipt/v1: its HMAC under key, a TTL of at most 4 hours read with +-30 s of clock skew, this repo,
+ * the exact live planSha256, one or more known downFamilies each with down probe evidence, an owner's ack that is no
+ * agent's, and no down family the live pool still lists (OUTAGE_CONTRADICTS_LIVE_PROBE).
+ *
+ * Args:
+ *     doc: the receipt
+ *     opts: { key, repoRoot, planSha256, now, livePool }
+ *
+ * Returns:
+ *     { ok, errors }
+ */
+export function verifyOutageReceipt(doc, { key, repoRoot, planSha256, now = Date.now(), livePool } = {}) {
+	if (!isObject(doc)) return result(['the outage receipt is not an object']);
+	const errors = [];
+	if (doc.schema !== OUTAGE_RECEIPT_SCHEMA) errors.push(`schema is not ${OUTAGE_RECEIPT_SCHEMA}`);
+	if (!receiptSigned(doc, key)) errors.push('the outage receipt hmac does not verify');
+	if (!sameRepo(doc.repoRoot, repoRoot)) errors.push('the outage receipt is for another repo');
+	if (typeof doc.planSha256 !== 'string' || !SHA64.test(doc.planSha256) || doc.planSha256 !== planSha256) errors.push('the outage receipt is not for the live plan');
+	const issued = isoOk(doc.issuedAt) ? Date.parse(doc.issuedAt) : Number.NaN;
+	const expires = isoOk(doc.expiresAt) ? Date.parse(doc.expiresAt) : Number.NaN;
+	if (Number.isNaN(issued) || Number.isNaN(expires)) errors.push('issuedAt or expiresAt is not an ISO time');
+	else {
+		if (expires <= issued || expires - issued > OUTAGE_TTL_MS) errors.push('the outage receipt lives over 4 hours');
+		if (issued > now + SKEW_MS) errors.push('the outage receipt is issued in the future');
+		if (now > expires + SKEW_MS) errors.push('the outage receipt has expired');
+	}
+	if (typeof doc.nonce !== 'string' || doc.nonce.trim() === '') errors.push('the outage receipt has no nonce');
+	const down = Array.isArray(doc.downFamilies) ? doc.downFamilies : null;
+	if (!down || down.length === 0) errors.push('downFamilies names no family');
+	else if (!down.every((f) => SENIOR_FAMILIES.includes(f)) || new Set(down).size !== down.length) errors.push('downFamilies names an unknown or repeated family');
+	const probes = Array.isArray(doc.probeEvidence) ? doc.probeEvidence : null;
+	if (!probes) errors.push('there is no probeEvidence');
+	else if (down && !down.every((f) => probes.some((p) => isObject(p) && p.family === f && p.status === 'down' && isoOk(p.at)))) errors.push('a down family has no down probe evidence');
+	if (!isObject(doc.ownerAck) || !OWNER_ACK_METHODS.includes(doc.ownerAck.method) || !isoOk(doc.ownerAck.at)) errors.push('there is no owner ack from a local terminal or passkey');
+	const poolFault = livePoolFault(livePool);
+	if (poolFault) errors.push(poolFault);
+	else if (down) {
+		const up = new Set([...liveIdsOf(livePool).values()].map((e) => e.family));
+		const lie = down.filter((f) => up.has(f));
+		if (lie.length) errors.push(`OUTAGE_CONTRADICTS_LIVE_PROBE: ${lie.join(', ')} is live`);
+	}
+	return result(errors);
 }
 
 const sha256Hex = (text) => crypto.createHash('sha256').update(text).digest('hex');

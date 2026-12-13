@@ -75,6 +75,8 @@ The three tiers align on planSha256, kit-unit-close.jsonl and kit-gate-lock.json
 
 CI for a batch runs `node scripts/test-run.mjs --shards 4`. A unit row with stepUp true may use the next model in the step table. Hub-first: the hub lane lands before a spoke lane.
 
+Effort: medium by default; security high, xhigh with a 24+ char Effort-Justification:; routine medium -> high only after 2 measured failures.
+
 ## Lead lessons from this patch
 
 Each lesson below came from a real run. Follow it as written.

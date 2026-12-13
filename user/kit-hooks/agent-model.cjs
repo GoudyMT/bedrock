@@ -884,6 +884,91 @@ const isTier4 = (model) => modelTable().rank(normalizeTier4Id(model)) >= 4;
 const asciiCap = (text, max = 128) => String(text).replace(/[^\x20-\x7e]/g, '?').slice(0, max);
 const modelDeny = (text) => deny(asciiCap(text));
 
+// Effort Default = Medium (NG #127): the effort-policy hold. Each role class has the efforts it may run at (the effortPolicy of
+// kit.config.json, kept here because this file loads alone from the Claude folder): a routine role runs at medium, a mechanical
+// one at low or medium, a security one at high or xhigh, and xhigh needs an Effort-Justification: line of 24+ characters. max
+// and ultracode sit above xhigh and are refused for every role. A routine role reaches high only after 2 measured failures at
+// medium: rows that worker.mjs (not a brief) writes to <git common>/kit-effort-escalations.jsonl, so a prompt that claims
+// failures unlocks nothing. A log that is a link or no plain file is a hook fault, never read as no log.
+const EFFORT_LOG = 'kit-effort-escalations.jsonl';
+const EFFORT_ROW_MAX = 512;
+const EFFORT_LOG_MAX = 1 << 20;
+const EFFORT_LADDER = ['low', 'medium', 'high', 'xhigh', 'max'];
+const ROLE_CLASS = { builder: 'routine', checker: 'security', orchestrator: 'routine', reviewer: 'security', scanner: 'mechanical', tester: 'routine', 'test-reviewer': 'routine', researcher: 'routine', drafter: 'routine', writer: 'routine' };
+const EFFORT_CLASSES = { security: ['high', 'xhigh'], mechanical: ['low', 'medium'], routine: ['medium'] };
+const ESCALATE_AFTER = 2;
+const JUSTIFY_MIN = 24;
+// An effort on the ladder (ultracode is max), or null for a value that names none.
+const canonEffort = (e) => {
+	const v = String(e == null ? '' : e).trim().toLowerCase();
+	if (v === 'ultracode') return 'max';
+	return EFFORT_LADDER.includes(v) ? v : null;
+};
+// The effort line in a role file's frontmatter, read as roleModel reads the model line; null when there is none.
+function roleEffort(type) {
+	const name = String(type).split(':').pop();
+	if (!/^[\w.-]+$/.test(name)) return null;
+	const home = process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+	let text;
+	try {
+		text = fs.readFileSync(path.join(home, 'agents', `${name}.md`), 'utf8');
+	} catch {
+		return null;
+	}
+	const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+	const m = front && /^effort:\s*['"]?([^'"\s]+)['"]?\s*$/m.exec(front[1]);
+	return m ? m[1] : null;
+}
+// A fault in the escalation log itself: answered as a hook fault, never as an empty log.
+function effortFault(message) {
+	const err = new Error(message);
+	err.effortFault = true;
+	return err;
+}
+// The distinct runs that failed at medium for a role, from the hook-written rows of the escalation log. A row over 512 bytes,
+// one with any byte outside printable ASCII, another role's, one not at medium, and junk are skipped.
+function measuredFailures(cwd, role) {
+	const common = commonDir(cwd);
+	if (common === null) return 0;
+	const file = path.join(common, EFFORT_LOG);
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (!st) return 0;
+	if (st.isSymbolicLink() || !st.isFile()) throw effortFault(`${EFFORT_LOG} is a link or not a plain file`);
+	if (st.size > EFFORT_LOG_MAX) throw effortFault(`${EFFORT_LOG} is over ${EFFORT_LOG_MAX} bytes`);
+	const runs = new Set();
+	// latin1 keeps one character per byte, so a non-ASCII byte fails the printable test and a length is a byte count.
+	for (const line of fs.readFileSync(file).toString('latin1').split('\n')) {
+		if (line === '' || line.length > EFFORT_ROW_MAX || !/^[\x20-\x7e]+$/.test(line)) continue;
+		let row;
+		try { row = JSON.parse(line); } catch { continue; }
+		if (!asObj(row) || row.role !== role || row.effort !== 'medium') continue;
+		if (typeof row.runId !== 'string' || row.runId === '' || typeof row.failureClass !== 'string' || row.failureClass === '') continue;
+		runs.add(row.runId);
+	}
+	return runs.size;
+}
+// The effort-policy refusal text of a spawn, or null when its effort is in its class (or it names none, or its role has no class).
+// The effort is the call's own (any slot, target.options included), else the role file's.
+function effortVerdict(cwd, tool, call, type, prompt) {
+	const bare = String(type).split(':').pop().trim().toLowerCase();
+	const role = GENERAL_TYPES.has(bare) ? roleOf(prompt) : bare;
+	const cls = Object.hasOwn(ROLE_CLASS, role) ? ROLE_CLASS[role] : null;
+	if (!cls) return null;
+	const named = effortOf(tool, call).distinct;
+	const raw = named.length ? named[0] : roleEffort(type);
+	const e = canonEffort(raw);
+	if (e === null) return null;
+	const allowed = EFFORT_CLASSES[cls];
+	if (e === 'max') return `effort ${asciiCap(raw, 12)} is above xhigh, the ceiling: a ${role} runs at ${allowed.join(' or ')}`;
+	if (allowed.includes(e)) {
+		if (cls !== 'security' || e !== 'xhigh') return null;
+		const just = lineValue(prompt, 'effort-justification');
+		return just !== null && just.length >= JUSTIFY_MIN ? null : `effort xhigh on a ${role} needs an Effort-Justification: line of ${JUSTIFY_MIN}+ characters`;
+	}
+	if (cls === 'routine' && e === 'high' && measuredFailures(cwd, role) >= ESCALATE_AFTER) return null;
+	return `effort ${e} is outside the ${cls} class of a ${role} (${allowed.join(', ')})${cls === 'routine' ? `; high needs ${ESCALATE_AFTER} measured medium failures` : ''}`;
+}
+
 // Every model slot of a call: call.model, call.Model, target.model, modelSelection.model. An empty or null slot never hides a
 // non-empty one; the canonical ids are the distinct normalizeTier4Id readings. blank is true when a slot is a string with no
 // model in it (empty, spaces or only marks).
@@ -1095,6 +1180,34 @@ function predecessorsOf(text, unit) {
 	return null;
 }
 
+// SPOF-05 A20: why a degraded plan lock is not yet backed, or null. It needs <common>/kit-outage-receipt.json, a
+// kit-outage-receipt/v1 that verifies under this repo's red-run.key for the live plan. The live probe it is read against is the
+// plan lock's own seats and deliberator: the models that deliberated were up, so a receipt calling their family down is a lie.
+function outageWhy(contracts, cwd, common, top, live, planLock) {
+	const head = 'a degraded plan lock needs a verified kit-outage-receipt/v1 for the live plan';
+	let receipt;
+	try {
+		receipt = readLockJson(path.join(common, 'kit-outage-receipt.json'));
+	} catch {
+		return `${head}: kit-outage-receipt.json cannot be read`;
+	}
+	if (receipt === null) return `${head}: there is none`;
+	const key = contracts.readRedRunKey([top, cwd]);
+	if (key === null) return `${head}: there is no red-run.key to verify it`;
+	const livePool = { tier4ModelsByFamily: {}, tier3ModelsByFamily: {} };
+	const sat = [...(Array.isArray(planLock.seats) ? planLock.seats : []), planLock.deliberator];
+	for (const s of sat) {
+		if (!asObj(s) || typeof s.model !== 'string') continue;
+		const fam = contracts.modelFamilyOf(s.model);
+		if (!fam) continue;
+		const map = livePool[s.tier === 4 ? 'tier4ModelsByFamily' : 'tier3ModelsByFamily'];
+		if (!Object.hasOwn(map, fam)) map[fam] = [];
+		map[fam].push(s.model);
+	}
+	const v = contracts.verifyOutageReceipt(receipt, { key, repoRoot: top, planSha256: live, now: Date.now(), livePool });
+	return v.ok ? null : `${head}: ${asciiCap(v.errors[0], 80)}`;
+}
+
 // Door 1 (PREFLIGHT_LOCK) and the unit close gate, for a builder, tester or writer spawn under an active batch plan (a kit-gate-lock.json
 // naming a plan). Door 1: <common>/kit-plan-lock.json and kit-preflight-lock.json both name the live plan (CRLF-normalized sha256),
 // pass their contracts, and carry a baseSha that is an ancestor of HEAD (or the same patch rebased). Unit N: a builder or tester for a
@@ -1122,6 +1235,11 @@ function lockGate(cwd, type, prompt, role) {
 		const pl = contracts.validatePlanLockReceipt(planLock);
 		if (!pl.ok) return need(`kit-plan-lock.json is not a valid receipt: ${pl.errors.join('; ')}`);
 		if (planLock.planSha256 !== live) return need('kit-plan-lock.json names another version of the plan than the live one');
+		// SPOF-05 A20: a plan lock that says degradedDeliberation is taken only with a signed outage receipt for the live plan.
+		if (planLock.degradedDeliberation === true) {
+			const outage = outageWhy(contracts, cwd, common, top, live, planLock);
+			if (outage) return need(outage);
+		}
 		if (!contracts.shaIsAncestor(cwd, planLock.baseSha)) return need('the plan lock baseSha is no ancestor of HEAD');
 		const pf = contracts.validatePreflightReceipt(pre, { cwd, planSha256: live });
 		if (!pf.ok) return need(`kit-preflight-lock.json is not valid: ${pf.errors.join('; ')}`);
@@ -1340,6 +1458,29 @@ function check(input) {
 			if (threads.text && hold.mode === 'enforce') refuse = refuse || modelDeny(threads.text);
 		}
 		for (const why of whys) logRow(cwd, { type, model, want: want === undefined ? null : want, why }, hold);
+		// Effort Default = Medium (NG #127): the effort-policy hold, its own mode. Log mode writes a wouldDeny row and lets the
+		// spawn run; enforce refuses in at most 128 bytes of ASCII. A bad escalation log is a hook error under enforce.
+		if (spawnTool) {
+			gate = 'effort-policy';
+			const effortHold = holdMode('effort-policy');
+			const enforceEffort = effortHold.mode === 'enforce';
+			let effortWhy = null;
+			let effortErr = null;
+			try {
+				effortWhy = effortVerdict(cwd, tool, call, type, prompt);
+			} catch (err) {
+				if (!(err && err.effortFault)) throw err;
+				effortErr = err;
+			}
+			if (effortErr) {
+				if (enforceEffort) refuse = refuse || hookError(cwd, null, new Error(`effort-policy: ${effortErr.message}`));
+				else logRow(cwd, { type, model, want: null, why: asciiCap(`effort-policy hook error: ${effortErr.message}`, 200), wouldDeny: true }, effortHold);
+			} else if (effortWhy) {
+				logRow(cwd, { type, model, want: null, why: asciiCap(effortWhy, 200), ...(enforceEffort ? {} : { wouldDeny: true }) }, effortHold);
+				if (enforceEffort) refuse = refuse || deny(asciiCap(effortWhy));
+			}
+			gate = 'agent-model';
+		}
 		// The list gate: a tester, writer or builder spawn waits for kit-unit-files.txt in the worktree its brief names. Isolated
 		// spawns pass (their worktree does not exist until the spawn); a worktree git cannot read passes and is logged.
 		const role = listRole(type, prompt, ['tester', 'writer', 'builder']);

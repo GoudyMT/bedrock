@@ -126,32 +126,58 @@ export function meetsFloor(model, floor, effort) {
 	return true;
 }
 
+// A model id with its provider prefix dropped and every trailing -YYYYMMDD and [..] tag stripped, in any order, so a
+// dated or bracketed id finds its catalog row (SPOF-05 O09, SPOF-22 C08).
+export function canonicalModelId(model) {
+	let id = String(model ?? '').trim().toLowerCase();
+	id = id.slice(id.lastIndexOf('/') + 1);
+	for (let prev = ''; prev !== id;) {
+		prev = id;
+		id = id.replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '');
+	}
+	return id;
+}
+
 const POOL_EXCLUDED_TIER2 = new Set(['gemini-4-argon', 'gemini-pro-orchestrator-argon', 'gemini-4-carbon']);
 const POOL_EXCLUDED_TIER1 = new Set(['grok-4.7-build-fast']);
 
 // Partition active provider capabilities into auto-dispatch pools and family availability flags without mutating inputs.
+// A model whose status is down is dropped; quota_exhausted drops a tier-4 model only (a tier-3 one still runs). The
+// tier-3 and tier-4 live ids per family are canonical, for the senior ladder (SPOF-05) to read.
 export function resolvePool(caps) {
 	const providers = Array.isArray(caps) ? caps : (Array.isArray(caps?.providers) ? caps.providers : []);
 	const byTier = { 'tier-4': [], 'tier-3': [], 'tier-2': [], 'tier-1': [] };
 	const seenTier = { 'tier-4': new Set(), 'tier-3': new Set(), 'tier-2': new Set(), 'tier-1': new Set() };
 	const families = new Set();
+	const t4Families = new Set();
+	const tier3ModelsByFamily = {};
+	const tier4ModelsByFamily = {};
+	const addTo = (map, fam, id) => {
+		if (!Object.hasOwn(map, fam)) map[fam] = [];
+		if (!map[fam].includes(id)) map[fam].push(id);
+	};
 	for (const p of providers) {
 		if (!p || p.enabled === false || p.canRunChildTask === false) continue;
 		const models = Array.isArray(p.models) ? p.models : [];
 		for (const item of models) {
 			const raw = typeof item === 'string' ? item : (item?.id ?? item?.model ?? item?.name ?? '');
-			if (!raw) continue;
-			const id = stripProvider(raw);
+			if (!raw || typeof raw !== 'string') continue;
+			const status = item && typeof item === 'object' && typeof item.status === 'string' ? item.status.trim().toLowerCase() : 'up';
+			if (status === 'down') continue;
+			const id = canonicalModelId(raw);
 			const entry = Object.hasOwn(MODEL_CATALOG, id) ? MODEL_CATALOG[id] : null;
 			if (!entry) continue;
 			if (entry.tier === 'tier-4' || entry.advisoryOnly) {
+				if (status === 'quota_exhausted') continue;
+				t4Families.add(entry.family);
+				addTo(tier4ModelsByFamily, entry.family, id);
 				if (!seenTier['tier-4'].has(raw)) { seenTier['tier-4'].add(raw); byTier['tier-4'].push(raw); }
 				continue;
 			}
 			if (entry.tier === 'tier-2' && POOL_EXCLUDED_TIER2.has(id)) continue;
 			if (entry.tier === 'tier-1' && POOL_EXCLUDED_TIER1.has(id)) continue;
-			const fam = modelFamilyOf(raw);
-			if (fam) families.add(fam);
+			families.add(entry.family);
+			if (entry.tier === 'tier-3') addTo(tier3ModelsByFamily, entry.family, id);
 			if (!seenTier[entry.tier].has(raw)) { seenTier[entry.tier].add(raw); byTier[entry.tier].push(raw); }
 		}
 	}
@@ -161,7 +187,8 @@ export function resolvePool(caps) {
 		? `Single active model family (${activeFamilies[0]}): cross-family review and full deliberation are unavailable.`
 		: null;
 	const degradedDeliberation = activeFamilies.length <= 2;
-	return { byTier, activeFamilies, crossFamilyAvailable, singleFamilyNotice, degradedDeliberation };
+	const tier4Families = [...t4Families].sort();
+	return { byTier, activeFamilies, crossFamilyAvailable, singleFamilyNotice, degradedDeliberation, tier4Families, tier3ModelsByFamily, tier4ModelsByFamily };
 }
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
