@@ -23,7 +23,7 @@ const TIERS = new Set(['security', 'high', 'process']);
 // build 6 U1 adds the spend-breaker hold, high, so 18 high (adds edit-on-main).
 const EXPECTED = {
 	'owner-proof': 'security', 'task-gate': 'security', 'guard-outward': 'security', 'guard-delete': 'security', 'guard-read': 'security',
-	'agent-model': 'high', 'spend-breaker': 'high', 'edit-on-main': 'high', 'sweep-guard': 'high', canary: 'high', 'handoff-gate': 'high', 'edit-fence': 'high', 'clean-tree': 'high', 'test-scope': 'high', 'call-cap': 'high', 'ci-fix': 'high',
+	'agent-model': 'high', 'effort-policy': 'high', 'judgment-guard': 'high', 'spend-breaker': 'high', 'edit-on-main': 'high', 'sweep-guard': 'high', canary: 'high', 'handoff-gate': 'high', 'edit-fence': 'high', 'clean-tree': 'high', 'test-scope': 'high', 'call-cap': 'high', 'ci-fix': 'high',
 	'spawn-list': 'high', 'round-cap': 'high', 'closeout-spawn': 'high', 'lead-state': 'high', 'sweep-lock': 'high', 'kit-gate': 'high', 'record-counts': 'high',
 	grounding: 'process', 'warm-agents': 'process',
 };
@@ -124,14 +124,14 @@ test("every hook the kit installs (kit-hooks/*.cjs and guard.cjs's PROJECT and U
 	const missing = [...ids].filter((id) => !holds.some((h) => h && h.id === id && TIERS.has(h.tier)));
 	assert.deepEqual(missing, [], `hooks with no tier entry in holds.json: ${missing.join(', ')}`);
 	const count = (t) => holds.filter((h) => h && h.tier === t).length;
-	assert.deepEqual([count('security'), count('high'), count('process')], [5, 18, 2], 'the holds are 5 security, 18 high, 2 process');
+	assert.deepEqual([count('security'), count('high'), count('process')], [5, 20, 2], 'the holds are 5 security, 20 high, 2 process');
 	// Max's list: each hook has exactly the tier he approved, and ci-fix is high.
 	for (const [id, tier] of Object.entries(EXPECTED)) {
 		const tiers = holds.filter((h) => h && h.id === id).map((h) => h.tier);
 		assert.deepEqual(tiers, [tier], `${id} is ${tier}`);
-		// A new tier entry must not switch a hook to log mode; agent-model stays in log mode per Owner #113 C4.
+		// A new tier entry must not switch a hook to log mode; agent-model and effort-policy stay in log mode per Owner #113 C4 / #127.
 		const modes = holds.filter((h) => h && h.id === id).map((h) => h.mode);
-		assert.deepEqual(modes, [id === 'agent-model' ? 'log' : 'enforce'], `${id} mode`);
+		assert.deepEqual(modes, [id === 'agent-model' || id === 'effort-policy' ? 'log' : 'enforce'], `${id} mode`);
 	}
 });
 
