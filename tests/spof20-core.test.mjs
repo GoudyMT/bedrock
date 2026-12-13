@@ -197,7 +197,7 @@ test('spof20 readRollbackLatch reverts on an active, corrupt or non-ASCII latch'
 	tripRollbackLatch({ commonDir: dir, env: CID, reason: 'live fail' });
 	assert.ok(fs.existsSync(path.join(dir, LATCH)), 'the trip writes the latch');
 	assert.equal(readRollbackLatch({ commonDir: dir, env: CID }).reverted, true, 'active');
-	for (const [what, text] of [['corrupt', '{not json'], ['non-ASCII', '{"active":false,"note":"é"}'], ['empty', '']]) {
+	for (const [what, text] of [['corrupt', '{not json'], ['non-ASCII', '{"active":false,"note":"\u00e9"}'], ['empty', '']]) {
 		fs.writeFileSync(path.join(dir, LATCH), text);
 		assert.equal(readRollbackLatch({ commonDir: dir, env: CID }).reverted, true, what);
 	}
