@@ -34,7 +34,7 @@ function readEntries(mapDir) {
 	return fs.readFileSync(p, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
 }
 
-// why: catches M1 leak in user/kit-tools/unit-check.mjs (childEnv missing KIT_MAP_OFF=1)
+// why: guards rule:ci-gate (M1 leak in user/kit-tools/unit-check.mjs: childEnv missing KIT_MAP_OFF=1)
 test('M1 unit-check.mjs sets KIT_MAP_OFF=1 and leaks zero fixture entries under map-trace', () => {
 	const mapDir = kitTemp.makeTemp('m1-unit-map-');
 	const repo = kitTemp.makeTemp('m1-unit-repo-');
@@ -60,7 +60,7 @@ test('M1 unit-check.mjs sets KIT_MAP_OFF=1 and leaks zero fixture entries under 
 	assert.deepEqual(readEntries(mapDir), [], 'unit-check fixture must not write to outer tests.jsonl');
 });
 
-// why: catches M1 leak in user/kit-tools/flow-check.mjs (cleanEnv missing KIT_MAP_OFF=1)
+// why: guards rule:ci-gate (M1 leak in user/kit-tools/flow-check.mjs: cleanEnv missing KIT_MAP_OFF=1)
 test('M1 flow-check.mjs sets KIT_MAP_OFF=1 and leaks zero fixture entries under map-trace', () => {
 	const mapDir = kitTemp.makeTemp('m1-flow-map-');
 	const repo = kitTemp.makeTemp('m1-flow-repo-');
@@ -86,7 +86,8 @@ test('M1 flow-check.mjs sets KIT_MAP_OFF=1 and leaks zero fixture entries under 
 	assert.deepEqual(readEntries(mapDir), [], 'flow-check fixture must not write to outer tests.jsonl');
 });
 
-// why: catches M1 leak in tests/cloud-skips.test.mjs (runFixture missing KIT_MAP_OFF=1)
+// why: guards rule:ci-gate (M1 leak in tests/cloud-skips.test.mjs: runFixture missing KIT_MAP_OFF=1)
+// planted: {"file":"tests/map-trace.cjs","was":"if (options && typeof options === 'object' && options.env && !options.env.KIT_MAP_OFF) {","to":"if (options && typeof options === 'object' && options.env) { options.env.KIT_MAP_DIR = process.env.KIT_MAP_DIR; delete options.env.KIT_MAP_OFF;"}
 test('M1 cloud-skips.test.mjs leaks zero fixture entries under map-trace', () => {
 	const mapDir = kitTemp.makeTemp('m1-cloud-map-');
 	const env = makeMapEnv(mapDir, 'outer-cloud');
@@ -100,7 +101,8 @@ test('M1 cloud-skips.test.mjs leaks zero fixture entries under map-trace', () =>
 	assert.deepEqual(leaked, [], `cloud-skips fixture leaked into tests.jsonl: ${JSON.stringify(leaked)}`);
 });
 
-// why: catches M1 leak in tests/lane-state.test.mjs (limit test missing KIT_MAP_OFF=1)
+// why: guards rule:ci-gate (M1 leak in tests/lane-state.test.mjs: limit test missing KIT_MAP_OFF=1)
+// planted: {"file":"tests/map-trace.cjs","was":"if (options && typeof options === 'object' && options.env && !options.env.KIT_MAP_OFF) {","to":"if (options && typeof options === 'object' && options.env) { options.env.KIT_MAP_DIR = process.env.KIT_MAP_DIR; delete options.env.KIT_MAP_OFF;"}
 test('M1 lane-state.test.mjs leaks zero fixture entries under map-trace', () => {
 	const mapDir = kitTemp.makeTemp('m1-lane-map-');
 	const env = makeMapEnv(mapDir, 'outer-lane');
@@ -114,7 +116,7 @@ test('M1 lane-state.test.mjs leaks zero fixture entries under map-trace', () => 
 	assert.deepEqual(leaked, [], `lane-state fixture leaked into tests.jsonl: ${JSON.stringify(leaked)}`);
 });
 
-// why: catches M2 KIT_TRACE_DIR split in tests/map-trace.cjs (never re-inject KIT_MAP_DIR into children)
+// why: guards rule:ci-gate (M2 KIT_TRACE_DIR split in tests/map-trace.cjs: never re-inject KIT_MAP_DIR into children)
 test('M2 map-trace.cjs propagates KIT_TRACE_DIR for reads without re-injecting KIT_MAP_DIR', () => {
 	const mapDir = kitTemp.makeTemp('m2-trace-map-');
 	const id = 'outer-m2';
@@ -145,7 +147,8 @@ test('M2 map-trace.cjs propagates KIT_TRACE_DIR for reads without re-injecting K
 	assert.ok(recorded.includes('data.txt'), 'grandchild read of data.txt must be recorded');
 });
 
-// why: catches M3 KIT_MAP_ROOT boundary in tests/harness.mjs
+// why: guards rule:ci-gate (M3 KIT_MAP_ROOT boundary in tests/harness.mjs)
+// planted: {"file":"tests/harness.mjs","was":"process.env.KIT_MAP_OFF || !IN_MAP_ROOT","to":"process.env.KIT_MAP_OFF"}
 test('M3 harness.mjs refuses to map test files outside KIT_MAP_ROOT and maps those inside', () => {
 	const mapDir = kitTemp.makeTemp('m3-map-');
 	const root = kitTemp.makeTemp('m3-root-');
@@ -168,7 +171,7 @@ test('M3 harness.mjs refuses to map test files outside KIT_MAP_ROOT and maps tho
 	assert.equal(entries[0].name, 'inside');
 });
 
-// why: catches M4 buildMap() phantom entry.file throw and test-run.mjs stripping KIT_TRACE_DIR/KIT_MAP_ROOT
+// why: guards rule:ci-gate (M4 buildMap() phantom entry.file throw and test-run.mjs stripping KIT_TRACE_DIR/KIT_MAP_ROOT)
 test('M4 test-run.mjs buildMap fails closed on phantom entry.file and strips KIT_TRACE_DIR and KIT_MAP_ROOT', async () => {
 	const mod = await import('../scripts/test-run.mjs');
 	assert.equal(typeof mod.buildMap, 'function', 'buildMap must be exported from scripts/test-run.mjs');

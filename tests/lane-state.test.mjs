@@ -80,6 +80,7 @@ test('the script only reports: it changes no file, and a broken lanes file is an
 });
 
 // why: guards rule:test-lanes
+// planted: {"file":"tests/harness.mjs","was":"const LIMIT_MS = Number(process.env.KIT_TEST_LIMIT_MS) || 300000;","to":"const LIMIT_MS = 300000;"}
 test('(d) a fast-lane test over its time limit fails, and the failure names the limit', () => {
 	const dir = kitTemp.makeTemp('limit-');
 	const harness = path.resolve('tests/harness.mjs').split(path.sep).join('/');
