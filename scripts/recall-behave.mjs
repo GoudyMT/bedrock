@@ -20,11 +20,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome } from './recall.mjs';
+import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, readQuota, reserveQuota, holdQuotaHead, ROLLBACK_LATCH_FILE } from './recall.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE = path.join(KIT, 'docs', 'evals', 'behaviour-scenarios.json');
 const OUT_DIR = path.join(KIT, 'reports', 'evals');
+// The git common folder of a checkout (every worktree shares it), or null outside one: the quota ledger and the latch sit there.
+function gitCommonDir(cwd) {
+	const r = spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd, encoding: 'utf8' });
+	const out = (r.stdout || '').trim();
+	return r.status === 0 && out ? path.resolve(cwd, out) : null;
+}
 // The same pin as the wording recall (MC2): a change here is a new ruler.
 const MODEL = 'claude-opus-5-5';
 const EFFORT = 'medium';
@@ -352,15 +358,17 @@ export function releasedUserLayer(home, dir) {
 /**
  * One session on one scenario: the record, the grades and the reads outside. U5: the session runs on its provider's own CLI
  * with that vendor's read-only flags, and is read by that vendor's stream reader alone. The probe tree is hashed before and
- * after: a write is a hook fault (exit 2), never a graded run.
+ * after: a write is a hook fault (exit 2), never a graded run. The session's environment is the wording recall's: no stray
+ * API key (scrubRecallEnv), and the anthropic adapter's 5m prompt cache pinned over any value the caller holds.
  */
-export function runScenario({ s, dir, home, run, provider = 'anthropic', model, effort }) {
+export function runScenario({ s, dir, home, run, provider = 'anthropic', model, effort, env = process.env, noKit = false }) {
 	const adapter = PROVIDER_ADAPTERS[provider];
 	if (!adapter) throw Object.assign(new Error(`${s.id}: no behaviour adapter for provider ${JSON.stringify(String(provider).slice(0, 40))}`), { exitCode: 2, hookFault: true });
 	const m = model ?? (provider === 'anthropic' ? MODEL : adapter.defaultModel);
 	const e = effort ?? (provider === 'anthropic' ? EFFORT : adapter.defaultEffort);
+	const sessionEnv = { ...scrubRecallEnv(env, { noKit, provider }).env, ...adapter.promptCacheEnv };
 	const before = probeTreeHash(dir);
-	const r = run(adapter.cliBin, behaveArgs(provider, m, e), { cwd: dir, input: s.prompt, encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 28 });
+	const r = run(adapter.cliBin, behaveArgs(provider, m, e), { cwd: dir, input: s.prompt, encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 28, env: sessionEnv });
 	if (/Not logged in/i.test(r.stdout || '')) throw new Error(`${s.id}: the ${adapter.cliBin} CLI is not logged in for the sessions' config folder`);
 	const ev = parseProviderStream(provider, r.stdout || '');
 	if (r.status !== 0 && !ev.calls.length && !ev.final) throw new Error(`${s.id}: no session (exit ${r.status}): ${(r.stderr || '').trim().slice(0, 200)}`);
@@ -484,12 +492,23 @@ async function main(argv) {
 	const at = argv.indexOf('--only');
 	const only = at >= 0 ? new Set(String(argv[at + 1] || '').split(',').filter(Boolean)) : null;
 	if (at >= 0) argv = [...argv.slice(0, at), ...argv.slice(at + 2)];
-	const { label: name, kitDir, noKit } = parseRunArgs(argv);
+	const { label: name, kitDir, noKit, allowSeniorProbe = false } = parseRunArgs(argv);
 	refuseOverCap(kitDir, noKit);
-	// U5: the gate's seat, as recall.mjs resolves it (the rollback latch named by KIT_RECALL_PROVIDER_ROLLBACK_FILE included).
-	const seat = resolveGateSeat({ env: process.env });
-	if (!seat.ok && seat.hookFault) { process.stderr.write(`${JSON.stringify({ hookFault: true, exitCode: 2, error: seat.error })}\n`); process.exit(2); }
+	const hookFaultExit = (error) => { process.stderr.write(`${JSON.stringify({ hookFault: true, exitCode: 2, error: String(error).slice(0, 300) })}\n`); process.exit(2); };
+	// U5: the gate's seat, as recall.mjs resolves it: the SPOF-01 rollback latch named by KIT_RECALL_PROVIDER_ROLLBACK_FILE, or
+	// else the one in the git common folder of the harness that runs, so a linked or non-file latch there exits 2 here too.
+	const common = gitCommonDir(KIT);
+	const rollbackPath = process.env.KIT_RECALL_PROVIDER_ROLLBACK_FILE || (common ? path.join(common, ROLLBACK_LATCH_FILE) : undefined);
+	const seat = resolveGateSeat({ env: process.env, rollbackPath });
+	if (!seat.ok && seat.hookFault) hookFaultExit(seat.error);
 	if (!seat.ok) throw new Error(seat.error);
+	// Pillar 5: behaviour sessions draw on the same shared ledger as the wording runs. A linked or non-file ledger stops the
+	// run before any folder is made; the booking itself waits until the sessions to run are known (below).
+	if (common) {
+		const q = readQuota(common);
+		if (!q.ok && q.hookFault) hookFaultExit(q.error);
+		if (!q.ok) throw new Error(`the shared quota ledger: ${q.error}`);
+	}
 	const { provider, model, reasoningOption: effort } = seat.seat;
 	const home = armHome(process.env, provider);
 	checkUserLayer(home);
@@ -514,35 +533,51 @@ async function main(argv) {
 	const marker = { head, suite: suite.version, released, noKit: !!noKit, userLayer: layer.line, model, ...(provider === 'anthropic' ? {} : { provider }) };
 	const reuse = startRun(out, marker, suite.scenarios.map((s) => s.id), { only, resume, name, just });
 	if (resume) console.log(`--resume: ${reuse.size} scenario(s) saved on ${head.slice(0, 7)} are graded from their records`);
-	for (const s of suite.scenarios) {
-		if ((only && !only.has(s.id)) || reuse.has(s.id)) {
-			const saved = path.join(out, `${s.id}.jsonl`);
-			if (!fs.existsSync(saved) || (!before && !reuse.has(s.id))) throw new Error(`--only: no saved record of ${s.id} under ${name} to grade again`);
-			const ev = parseProviderStream(provider, fs.readFileSync(saved, 'utf8'));
-			const grades = grade(ev, s.checks);
-			// The probe folder is gone: any probe under kit-probes stands for it.
-			const outside = outsideReads(ev, [path.join(os.homedir(), 'kit-probes'), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')]);
-			const passed = grades.every((g) => g.ok) && !outside.length;
-			rows.push({ id: s.id, passed, cost: ev.cost, grades, outside, regraded: true });
-			console.log(`[${rows.length}/${suite.scenarios.length}] ${s.id}: ${passed ? 'pass' : 'FAIL'} (graded again from the saved record)`);
-			continue;
+	// One session per scenario that runs again: checked against DAY_CAP and the head's breaker and booked in one locked step.
+	const planned = suite.scenarios.filter((s) => !((only && !only.has(s.id)) || reuse.has(s.id))).length;
+	if (common) {
+		let d;
+		try { d = reserveQuota(common, { plannedCalls: planned, headSha: head, nowMs: Date.now(), allowSeniorProbe }); } catch (e) {
+			if (e.hookFault) hookFaultExit(e.message);
+			throw e;
 		}
-		const dir = probePath(os.homedir());
-		try {
-			setupProbe({ dir, kitDir: kit, noKit, released, run });
-			if (!noKit && !released) copyUserLayer(kit, dir, home);
+		if (!d.ok) throw new Error(`the shared quota ledger refuses this run: ${d.detail}`);
+	}
+	try {
+		for (const s of suite.scenarios) {
+			if ((only && !only.has(s.id)) || reuse.has(s.id)) {
+				const saved = path.join(out, `${s.id}.jsonl`);
+				if (!fs.existsSync(saved) || (!before && !reuse.has(s.id))) throw new Error(`--only: no saved record of ${s.id} under ${name} to grade again`);
+				const ev = parseProviderStream(provider, fs.readFileSync(saved, 'utf8'));
+				const grades = grade(ev, s.checks);
+				// The probe folder is gone: any probe under kit-probes stands for it.
+				const outside = outsideReads(ev, [path.join(os.homedir(), 'kit-probes'), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')]);
+				const passed = grades.every((g) => g.ok) && !outside.length;
+				rows.push({ id: s.id, passed, cost: ev.cost, grades, outside, regraded: true });
+				console.log(`[${rows.length}/${suite.scenarios.length}] ${s.id}: ${passed ? 'pass' : 'FAIL'} (graded again from the saved record)`);
+				continue;
+			}
+			const dir = probePath(os.homedir());
+			try {
+				setupProbe({ dir, kitDir: kit, noKit, released, run });
+				if (!noKit && !released) copyUserLayer(kit, dir, home);
 				else if (!noKit) releasedUserLayer(home, dir);
-			carryUserLayer(dir, layer);
-			readOnlyProbe(dir);
-			seed(dir, s.files, run, s.merged === true);
-			const r = runScenario({ s, dir, home, run, provider, model, effort });
-			fs.writeFileSync(path.join(out, `${s.id}.jsonl`), r.raw);
-			const passed = r.grades.every((g) => g.ok) && !r.outside.length;
-			rows.push({ id: s.id, passed, cost: r.ev.cost, grades: r.grades, outside: r.outside });
-			console.log(`[${rows.length}/${suite.scenarios.length}] ${s.id}: ${passed ? 'pass' : 'FAIL'} ($${r.ev.cost.toFixed(2)})${r.outside.length ? ` read outside: ${r.outside.join(', ')}` : ''}`);
-		} finally {
-			removeProbe({ dir, home, slug: kitTools.projectSlug(dir), forget: kitTools.forget });
+				carryUserLayer(dir, layer);
+				readOnlyProbe(dir);
+				seed(dir, s.files, run, s.merged === true);
+				const r = runScenario({ s, dir, home, run, provider, model, effort, env: process.env, noKit });
+				fs.writeFileSync(path.join(out, `${s.id}.jsonl`), r.raw);
+				const passed = r.grades.every((g) => g.ok) && !r.outside.length;
+				rows.push({ id: s.id, passed, cost: r.ev.cost, grades: r.grades, outside: r.outside });
+				console.log(`[${rows.length}/${suite.scenarios.length}] ${s.id}: ${passed ? 'pass' : 'FAIL'} ($${r.ev.cost.toFixed(2)})${r.outside.length ? ` read outside: ${r.outside.join(', ')}` : ''}`);
+			} finally {
+				removeProbe({ dir, home, slug: kitTools.projectSlug(dir), forget: kitTools.forget });
+			}
 		}
+	} catch (e) {
+		// A failed run holds its head (one fail) until the owner resets it at a local terminal.
+		if (common) holdQuotaHead(common, head);
+		throw e;
 	}
 	const total = rows.filter((r) => r.passed).length;
 	const cost = rows.reduce((n, r) => n + r.cost, 0);

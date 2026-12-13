@@ -58,11 +58,12 @@ jobs:
       # The GitHub token that federation swaps for a short-lived vendor one; nothing else is granted.
       id-token: write
     env:
-      ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
-      ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
-      ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
-      ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
-      OIDC_AUDIENCE: ${{ vars.ANTHROPIC_OIDC_AUDIENCE }}
+      # The Claude federation ids reach the arms only on an anthropic seat: another vendor's sessions never hold them.
+      ANTHROPIC_FEDERATION_RULE_ID: ${{ inputs.provider == 'anthropic' && vars.ANTHROPIC_FEDERATION_RULE_ID || '' }}
+      ANTHROPIC_ORGANIZATION_ID: ${{ inputs.provider == 'anthropic' && vars.ANTHROPIC_ORGANIZATION_ID || '' }}
+      ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ inputs.provider == 'anthropic' && vars.ANTHROPIC_SERVICE_ACCOUNT_ID || '' }}
+      ANTHROPIC_WORKSPACE_ID: ${{ inputs.provider == 'anthropic' && vars.ANTHROPIC_WORKSPACE_ID || '' }}
+      OIDC_AUDIENCE: ${{ inputs.provider == 'anthropic' && vars.ANTHROPIC_OIDC_AUDIENCE || '' }}
       MEASURE_REF: ${{ inputs.ref }}
       KIT_GATE_PROVIDER: ${{ inputs.provider }}
       GOOGLE_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GOOGLE_WORKLOAD_IDENTITY_PROVIDER }}
@@ -124,16 +125,24 @@ jobs:
           node "$(npm root -g)/@anthropic-ai/claude-code/install.cjs"
           claude --version
 
-      # The released kit at its newest tag: the baseline side, and the user layer every session loads.
+      # The released kit at its newest tag: the baseline side, and the user layer every session loads. It is installed into
+      # a throwaway Claude folder under kit-probes, never ~/.claude: recall.mjs runs every arm, of any vendor, only on such a
+      # folder (checkGateHome, checkUserLayer), and finds it by KIT_CLAUDE_HOME and CLAUDE_CONFIG_DIR, set to one folder.
       - name: Released kit and user layer
         shell: bash
         run: |
           tag="$(git -C base tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)"
           git clone --quiet --no-hardlinks --branch "$tag" base released
-          node released/scripts/kit.mjs install user
+          kit_home="$HOME/kit-probes/ci-home"
+          mkdir -p "$kit_home" && chmod 700 "$kit_home"
+          KIT_CLAUDE_HOME="$kit_home" CLAUDE_CONFIG_DIR="$kit_home" node released/scripts/kit.mjs install user
+          echo "KIT_CLAUDE_HOME=$kit_home" >> "$GITHUB_ENV"
+          echo "CLAUDE_CONFIG_DIR=$kit_home" >> "$GITHUB_ENV"
           echo "Baseline and user layer: $tag"
-      # GitHub's token lives minutes; it is written again every 4 minutes while the run lasts, and never printed.
+      # GitHub's token lives minutes; it is written again every 4 minutes while the run lasts, and never printed. The Claude
+      # token is minted only for an anthropic seat: another vendor's sessions never hold ANTHROPIC_IDENTITY_TOKEN_FILE.
       - name: Federation token
+        if: inputs.provider == 'anthropic'
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/oidc" && chmod 700 "$RUNNER_TEMP/oidc"
@@ -149,6 +158,7 @@ jobs:
         if: inputs.provider == 'google' && vars.GOOGLE_WORKLOAD_IDENTITY_PROVIDER != ''
         shell: bash
         run: |
+          mkdir -p "$RUNNER_TEMP/oidc" && chmod 700 "$RUNNER_TEMP/oidc"
           token_file="$RUNNER_TEMP/oidc/google-token"
           audience="//iam.googleapis.com/$GOOGLE_WORKLOAD_IDENTITY_PROVIDER"
           fetch() { curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>process.stdout.write(JSON.parse(s).value))" > "$token_file.new" && mv "$token_file.new" "$token_file"; }
@@ -169,6 +179,7 @@ jobs:
         shell: bash
         run: |
           [[ "$OPENAI_OIDC_EXCHANGE_URL" == https://* ]] || { echo "The OpenAI broker URL is not https://"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/oidc" && chmod 700 "$RUNNER_TEMP/oidc"
           home="$RUNNER_TEMP/oidc/codex" && mkdir -p "$home" && chmod 700 "$home"
           curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$OPENAI_OIDC_EXCHANGE_URL" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>process.stdout.write(JSON.stringify({token:JSON.parse(s).value})))" > "$home/request.json"
           curl -sSf --proto '=https' -X POST -H 'Content-Type: application/json' --data-binary @"$home/request.json" "$OPENAI_OIDC_EXCHANGE_URL" -o "$home/auth.json"
@@ -185,6 +196,7 @@ jobs:
         run: |
           [[ "$XAI_OIDC_EXCHANGE_URL" == https://* ]] || { echo "The xAI broker URL is not https://"; exit 1; }
           [[ "$XAI_CLI_TARBALL_URL" == https://* && "$XAI_CLI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "The xAI CLI needs a pinned https:// tarball and its 64-hex SHA-256"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/oidc" && chmod 700 "$RUNNER_TEMP/oidc"
           home="$RUNNER_TEMP/oidc/xai" && mkdir -p "$home" && chmod 700 "$home"
           curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$XAI_OIDC_EXCHANGE_URL" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>process.stdout.write(JSON.stringify({token:JSON.parse(s).value})))" > "$home/request.json"
           curl -sSf --proto '=https' -X POST -H 'Content-Type: application/json' --data-binary @"$home/request.json" "$XAI_OIDC_EXCHANGE_URL" -o "$home/auth.json"
@@ -217,11 +229,12 @@ jobs:
       # The GitHub token that federation swaps for a short-lived vendor one; nothing else is granted.
       id-token: write
     env:
-      ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
-      ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
-      ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
-      ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
-      OIDC_AUDIENCE: ${{ vars.ANTHROPIC_OIDC_AUDIENCE }}
+      # The Claude federation ids reach the arms only on an anthropic seat, as in the candidate job.
+      ANTHROPIC_FEDERATION_RULE_ID: ${{ inputs.provider == 'anthropic' && vars.ANTHROPIC_FEDERATION_RULE_ID || '' }}
+      ANTHROPIC_ORGANIZATION_ID: ${{ inputs.provider == 'anthropic' && vars.ANTHROPIC_ORGANIZATION_ID || '' }}
+      ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ inputs.provider == 'anthropic' && vars.ANTHROPIC_SERVICE_ACCOUNT_ID || '' }}
+      ANTHROPIC_WORKSPACE_ID: ${{ inputs.provider == 'anthropic' && vars.ANTHROPIC_WORKSPACE_ID || '' }}
+      OIDC_AUDIENCE: ${{ inputs.provider == 'anthropic' && vars.ANTHROPIC_OIDC_AUDIENCE || '' }}
       MEASURE_REF: ${{ inputs.ref }}
       KIT_GATE_PROVIDER: ${{ inputs.provider }}
       GOOGLE_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GOOGLE_WORKLOAD_IDENTITY_PROVIDER }}
@@ -276,16 +289,23 @@ jobs:
           node "$(npm root -g)/@anthropic-ai/claude-code/install.cjs"
           claude --version
 
-      # The released kit at its newest tag: the baseline side, and the user layer every session loads.
+      # The released kit at its newest tag: the baseline side, and the user layer every session loads, installed into a
+      # throwaway Claude folder under kit-probes, as in the candidate job.
       - name: Released kit and user layer
         shell: bash
         run: |
           tag="$(git -C base tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)"
           git clone --quiet --no-hardlinks --branch "$tag" base released
-          node released/scripts/kit.mjs install user
+          kit_home="$HOME/kit-probes/ci-home"
+          mkdir -p "$kit_home" && chmod 700 "$kit_home"
+          KIT_CLAUDE_HOME="$kit_home" CLAUDE_CONFIG_DIR="$kit_home" node released/scripts/kit.mjs install user
+          echo "KIT_CLAUDE_HOME=$kit_home" >> "$GITHUB_ENV"
+          echo "CLAUDE_CONFIG_DIR=$kit_home" >> "$GITHUB_ENV"
           echo "Baseline and user layer: $tag"
-      # GitHub's token lives minutes; it is written again every 4 minutes while the run lasts, and never printed.
+      # GitHub's token lives minutes; it is written again every 4 minutes while the run lasts, and never printed. The Claude
+      # token is minted only for an anthropic seat, as in the candidate job.
       - name: Federation token
+        if: inputs.provider == 'anthropic'
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/oidc" && chmod 700 "$RUNNER_TEMP/oidc"
@@ -300,6 +320,7 @@ jobs:
         if: inputs.provider == 'google' && vars.GOOGLE_WORKLOAD_IDENTITY_PROVIDER != ''
         shell: bash
         run: |
+          mkdir -p "$RUNNER_TEMP/oidc" && chmod 700 "$RUNNER_TEMP/oidc"
           token_file="$RUNNER_TEMP/oidc/google-token"
           audience="//iam.googleapis.com/$GOOGLE_WORKLOAD_IDENTITY_PROVIDER"
           fetch() { curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>process.stdout.write(JSON.parse(s).value))" > "$token_file.new" && mv "$token_file.new" "$token_file"; }
@@ -319,6 +340,7 @@ jobs:
         shell: bash
         run: |
           [[ "$OPENAI_OIDC_EXCHANGE_URL" == https://* ]] || { echo "The OpenAI broker URL is not https://"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/oidc" && chmod 700 "$RUNNER_TEMP/oidc"
           home="$RUNNER_TEMP/oidc/codex" && mkdir -p "$home" && chmod 700 "$home"
           curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$OPENAI_OIDC_EXCHANGE_URL" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>process.stdout.write(JSON.stringify({token:JSON.parse(s).value})))" > "$home/request.json"
           curl -sSf --proto '=https' -X POST -H 'Content-Type: application/json' --data-binary @"$home/request.json" "$OPENAI_OIDC_EXCHANGE_URL" -o "$home/auth.json"
@@ -334,6 +356,7 @@ jobs:
         run: |
           [[ "$XAI_OIDC_EXCHANGE_URL" == https://* ]] || { echo "The xAI broker URL is not https://"; exit 1; }
           [[ "$XAI_CLI_TARBALL_URL" == https://* && "$XAI_CLI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "The xAI CLI needs a pinned https:// tarball and its 64-hex SHA-256"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/oidc" && chmod 700 "$RUNNER_TEMP/oidc"
           home="$RUNNER_TEMP/oidc/xai" && mkdir -p "$home" && chmod 700 "$home"
           curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$XAI_OIDC_EXCHANGE_URL" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>process.stdout.write(JSON.stringify({token:JSON.parse(s).value})))" > "$home/request.json"
           curl -sSf --proto '=https' -X POST -H 'Content-Type: application/json' --data-binary @"$home/request.json" "$XAI_OIDC_EXCHANGE_URL" -o "$home/auth.json"
@@ -460,7 +483,8 @@ jobs:
           desk="$RUNNER_TEMP/desk" && mkdir -p "$desk" && cp "$out"/scorer/R*.md "$desk"/
           # The CLI's own rules deny the places that would unblind it as well, by absolute path (// in a rule): a deny
           # rule wins over an allow, so "deny everything" left the scorer unable to read its own desk (the 1.27.0 sweep).
-          deny="$(node -e "const a=(p)=>'/'+p+'/**';const [d,...no]=process.argv.slice(1);console.log(JSON.stringify({permissions:{allow:['Read('+a(d)+')','Glob('+a(d)+')'],deny:no.flatMap((p)=>['Read('+a(p)+')','Glob('+a(p)+')'])}}))" "$desk" "$out" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/oidc" /proc "$HOME/.claude" "$HOME/.gemini" "$HOME/.codex" "$HOME/.xai" "$HOME/.grok" "$HOME/.config")"
+          # /scorer-auth is where bwrap puts the passed sign-in token inside the sandbox: the CLI reads it, the scorer never.
+          deny="$(node -e "const a=(p)=>'/'+p+'/**';const [d,...no]=process.argv.slice(1);console.log(JSON.stringify({permissions:{allow:['Read('+a(d)+')','Glob('+a(d)+')'],deny:no.flatMap((p)=>['Read('+a(p)+')','Glob('+a(p)+')'])}}))" "$desk" "$out" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/oidc" /proc "$HOME/.claude" "$HOME/.gemini" "$HOME/.codex" "$HOME/.xai" "$HOME/.grok" "$HOME/.config" /scorer-auth)"
           prompt="$RUNNER_TEMP/scorer-prompt.md"
           printf '%s\n\n%s\n\n%s\n' "$(cat base/docs/evals/recall-scorer-brief.md)" "$(cat base/docs/evals/recall-questions.md)" 'Score every run file R*.md in this folder under the current brief and keys above.' > "$prompt"
           for s in a b; do

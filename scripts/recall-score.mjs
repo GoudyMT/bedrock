@@ -173,20 +173,25 @@ const SCORER_HOME = '/scorer-home';
 const SCORER_AUTH = '/scorer-auth/token';
 const SCORER_CLI = '/scorer-bin/claude';
 const SYSTEM_RO = ['/usr', '/etc'];
-const SYSTEM_RO_TRY = ['/bin', '/lib', '/lib64', '/sbin'];
+// /opt/hostedtoolcache is where actions/setup-node puts Node on a GitHub runner (and the global npm packages beside it), so
+// without it the scorer could exec neither node nor the claude CLI. It holds tool builds only, never a token.
+const SYSTEM_RO_TRY = ['/bin', '/lib', '/lib64', '/sbin', '/opt/hostedtoolcache'];
 
 /**
  * The bwrap argv a blind scorer starts under, up to the "--" before its command.
  *
  * Args:
- *     opts: { desk, out, workspace, oidcDir, home, authFd, cliPath, setenv } - desk is the only folder shown; out, workspace,
- *         oidcDir and home are what must stay hidden; authFd is the open descriptor of the sign-in; cliPath the scorer CLI
- *         file, bound alone; setenv extra plain variables (ids, never a token)
+ *     opts: { desk, out, workspace, oidcDir, home, authFd, cliPath, nodeDir, cliPackageDir, setenv } - desk is the only
+ *         folder shown; out, workspace, oidcDir and home are what must stay hidden; authFd is the open descriptor of the
+ *         sign-in; cliPath the scorer CLI file, bound alone; nodeDir the Node install prefix (its bin goes on PATH) and
+ *         cliPackageDir the global @anthropic-ai/claude-code folder, each bound read-only at its own path when given;
+ *         setenv extra plain variables (ids, never a token)
  *
  * Returns:
- *     the argv, starting with "bwrap"; throws with no descriptor or a desk inside a hidden folder
+ *     the argv, starting with "bwrap"; throws with no descriptor, a desk inside a hidden folder, or a tool folder that is
+ *     not an absolute path outside every hidden folder and the home folder's dot folders
  */
-export function scorerSandboxArgs({ desk, out, workspace, oidcDir, home, authFd, cliPath = null, setenv = {} } = {}) {
+export function scorerSandboxArgs({ desk, out, workspace, oidcDir, home, authFd, cliPath = null, nodeDir = null, cliPackageDir = null, setenv = {} } = {}) {
   if (!Number.isInteger(authFd) || authFd < 3) throw new Error('run-scorer: the scorer sign-in must be passed as an open file descriptor (3 or more)');
   if (typeof desk !== 'string' || !desk.startsWith('/')) throw new Error('run-scorer: the desk must be an absolute path');
   const under = (p, dir) => typeof dir === 'string' && dir !== '' && (p === dir || p.startsWith(`${dir.replace(/\/+$/, '')}/`) || dir.startsWith(`${p.replace(/\/+$/, '')}/`));
@@ -194,17 +199,25 @@ export function scorerSandboxArgs({ desk, out, workspace, oidcDir, home, authFd,
   // A desk inside the home folder is fine (only the desk is bound); one that holds the home folder would show its CLI homes.
   if (typeof home === 'string' && home !== '' && (desk === home || home.startsWith(`${desk.replace(/\/+$/, '')}/`))) throw new Error('run-scorer: the desk holds the home folder');
   if (cliPath !== null && (typeof cliPath !== 'string' || !cliPath.startsWith('/') || [out, workspace, oidcDir].some((h) => under(cliPath, h)))) throw new Error('run-scorer: the scorer CLI must be an absolute path outside the hidden folders');
+  // A tool folder is bound whole, so it may hold no hidden folder, sit in none, and never be a home folder's dot folder (a CLI home).
+  const inDotHome = (p) => typeof home === 'string' && home !== '' && (p === home || p.startsWith(`${home.replace(/\/+$/, '')}/.`));
+  for (const [what, dir] of [['the Node folder', nodeDir], ['the claude-code package folder', cliPackageDir]]) {
+    if (dir === null) continue;
+    if (typeof dir !== 'string' || !dir.startsWith('/') || dir === '/' || dir.includes('/../') || dir.endsWith('/..') || [out, workspace, oidcDir].some((h) => under(dir, h)) || inDotHome(dir) || dir === '/proc' || dir.startsWith('/proc/')) throw new Error(`run-scorer: ${what} must be an absolute path outside the hidden folders and the home folder's CLI homes`);
+  }
   const env = Object.entries(setenv).filter(([k, v]) => /^[A-Z][A-Z0-9_]*$/.test(k) && typeof v === 'string' && !/TOKEN|KEY|SECRET|PASSWORD/.test(k));
+  const nodeBin = nodeDir ? `${nodeDir.replace(/\/+$/, '')}/bin:` : '';
   return [
     'bwrap', '--unshare-all', '--share-net', '--die-with-parent', '--new-session', '--clearenv',
     ...SYSTEM_RO.flatMap((d) => ['--ro-bind', d, d]),
     ...SYSTEM_RO_TRY.flatMap((d) => ['--ro-bind-try', d, d]),
+    ...[nodeDir, cliPackageDir].filter(Boolean).flatMap((d) => ['--ro-bind-try', d, d]),
     '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--tmpfs', SCORER_HOME,
     ...(cliPath ? ['--ro-bind', cliPath, SCORER_CLI] : []),
     '--ro-bind', desk, desk, '--chdir', desk,
     '--dir', '/scorer-auth', '--file', String(authFd), SCORER_AUTH,
     '--setenv', 'HOME', SCORER_HOME, '--setenv', 'CLAUDE_CONFIG_DIR', `${SCORER_HOME}/.claude`,
-    '--setenv', 'PATH', '/scorer-bin:/usr/local/bin:/usr/bin:/bin', '--setenv', 'ANTHROPIC_IDENTITY_TOKEN_FILE', SCORER_AUTH,
+    '--setenv', 'PATH', `/scorer-bin:${nodeBin}/usr/local/bin:/usr/bin:/bin`, '--setenv', 'ANTHROPIC_IDENTITY_TOKEN_FILE', SCORER_AUTH,
     ...env.flatMap(([k, v]) => ['--setenv', k, v]),
     '--',
   ];
@@ -230,13 +243,22 @@ function runScorerCli(argv) {
   const desk = fs.realpathSync(opts.desk);
   const outFile = path.resolve(opts.out);
   const prompt = fs.readFileSync(opts['prompt-file'], 'utf8');
+  // The Node that runs this script (its prefix holds bin/node and, under setup-node, the global packages), and the global
+  // @anthropic-ai/claude-code folder the CLI file sits in: a CLI that is a script needs both to start inside the sandbox.
+  const cliPath = opts.cli ? fs.realpathSync(opts.cli) : null;
+  const nodeDir = path.dirname(path.dirname(fs.realpathSync(process.execPath)));
+  const pkgOf = (file) => { for (let d = path.dirname(file); d !== path.dirname(d); d = path.dirname(d)) if (path.basename(d) === 'claude-code' && path.basename(path.dirname(d)) === '@anthropic-ai') return d; return null; };
+  const globalPkg = path.join(nodeDir, 'lib', 'node_modules', '@anthropic-ai', 'claude-code');
+  const cliPackageDir = (cliPath && pkgOf(cliPath)) || (fs.existsSync(globalPkg) ? fs.realpathSync(globalPkg) : null);
+  // Inside its bound package folder the CLI starts from its own path, so its relative files resolve; otherwise the lone copy.
+  const cliCmd = !cliPath ? 'claude' : cliPackageDir && cliPath.startsWith(`${cliPackageDir}/`) ? cliPath : SCORER_CLI;
   const fd = fs.openSync(tokenFile, 'r');
   try {
     const box = scorerSandboxArgs({
       desk, out: path.dirname(outFile), workspace: process.env.GITHUB_WORKSPACE || process.cwd(), oidcDir: path.dirname(path.resolve(tokenFile)), home: os.homedir(), authFd: 3,
-      cliPath: opts.cli ? fs.realpathSync(opts.cli) : null, setenv: Object.fromEntries(FEDERATION_IDS.filter((k) => process.env[k]).map((k) => [k, process.env[k]])),
+      cliPath, nodeDir, cliPackageDir, setenv: Object.fromEntries(FEDERATION_IDS.filter((k) => process.env[k]).map((k) => [k, process.env[k]])),
     });
-    const cmd = [opts.cli ? SCORER_CLI : 'claude', '-p', '--model', SCORER_MODEL, '--setting-sources', 'project', ...(opts.settings ? ['--settings', opts.settings] : []),
+    const cmd = [cliCmd, '-p', '--model', SCORER_MODEL, '--setting-sources', 'project', ...(opts.settings ? ['--settings', opts.settings] : []),
       '--allowedTools', 'Read,Glob', '--disallowedTools', 'Edit,Write,Bash,WebFetch,WebSearch,Agent', '--max-turns', '60', '--no-session-persistence'];
     const r = spawnSync(box[0], [...box.slice(1), ...cmd], { input: prompt, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['pipe', 'pipe', 'inherit', fd] });
     if (r.error || r.status !== 0) { console.error(`run-scorer: the scorer session failed (${r.error ? r.error.code : `exit ${r.status}`})`); return 1; }

@@ -221,10 +221,11 @@ export function evaluateCalibrationAnchor({ seat, refAnchor, runs, totalCount, a
   const faults = [
     anchorSource !== 'base' && `the anchor comes from ${String(anchorSource).slice(0, 20)}, not the base commit`,
     !/^[0-9a-f]{64}$/.test(String(seat?.seatHash)) && 'the seat has no 64-hex seatHash',
+    !Array.isArray(runs) && 'no runs list',
     !(Number.isInteger(total) && total > 0) && 'the set size is not a whole number',
     !(Number.isInteger(minK) && minK >= 3) && `minK ${minK} is under 3`,
-    k < Math.max(3, minK) && `k = ${k} runs, under ${Math.max(3, minK)}`,
-    !(maxControlRate <= 0.25) && `the control cap ${maxControlRate} is over 25%`,
+    !(k >= Math.max(3, Number.isInteger(minK) ? minK : 3)) && `k = ${k} runs, under ${Math.max(3, Number.isInteger(minK) ? minK : 3)}`,
+    !(typeof maxControlRate === 'number' && maxControlRate >= 0 && maxControlRate <= 0.25) && `the control cap ${maxControlRate} is not a rate at or under 25%`,
     list.some((r) => !(Number(r?.releaseScore) >= anchorFloor)) && `a release run is under the full set of ${anchorFloor}`,
     !(mid >= anchorFloor) && `the release median is under the full set of ${anchorFloor}`,
     !(Number(refAnchor?.releaseMedian) >= anchorFloor) && `the reference anchor median is under the full set of ${anchorFloor}`,
@@ -272,10 +273,13 @@ export function loadGateAnchors(baseRef, { cwd } = {}) {
     const got = resolveGateSeat({ provider: a?.provider, model: a?.model, effort: a?.reasoningOption, env: {} });
     const id = `${String(a?.model).slice(0, 40)}@${String(a?.reasoningOption).slice(0, 20)}`;
     if (!got.ok) { errors.push(`anchor ${id}: ${got.error}`); continue; }
-    if (a.seatHash !== undefined && a.seatHash !== got.seat.seatHash) errors.push(`anchor ${id}: its seatHash does not bind its seat`);
-    if (a.k !== undefined && !(Number.isInteger(a.k) && a.k >= doc.minK)) errors.push(`anchor ${id}: k under ${doc.minK}`);
-    if (a.controlRate !== undefined && !(a.controlRate <= doc.maxControlRate)) errors.push(`anchor ${id}: control rate over ${doc.maxControlRate}`);
-    if (a.plantedCatch !== undefined && a.plantedCatch !== 1) errors.push(`anchor ${id}: a planted break was missed`);
+    // Every field is required: a missing one is a fault, never a check skipped (the U5 R1 security review).
+    if (!/^[0-9a-f]{64}$/.test(String(a.seatHash)) || a.seatHash !== got.seat.seatHash) errors.push(`anchor ${id}: no 64-hex seatHash that binds its seat`);
+    if (!(Number.isInteger(a.k) && a.k >= Math.max(3, doc.minK))) errors.push(`anchor ${id}: k missing or under ${Math.max(3, Number(doc.minK) || 3)}`);
+    if (!(typeof a.controlRate === 'number' && a.controlRate >= 0 && a.controlRate <= Math.min(0.25, doc.maxControlRate))) errors.push(`anchor ${id}: control rate missing or over ${doc.maxControlRate}`);
+    if (a.plantedCatch !== 1) errors.push(`anchor ${id}: planted catch missing or a planted break was missed`);
+    if (!(typeof a.releaseMedian === 'number' && a.releaseMedian >= doc.floors?.wording)) errors.push(`anchor ${id}: release median missing or under the wording floor ${doc.floors?.wording}`);
+    if (!(typeof a.behaviourReleaseMedian === 'number' && a.behaviourReleaseMedian >= doc.floors?.behaviour)) errors.push(`anchor ${id}: behaviour release median missing or under the behaviour floor ${doc.floors?.behaviour}`);
   }
   if (errors.length) return { ok: false, errors };
   return { ok: true, source: 'base', baseSha: sha, anchors, anchorSha256: crypto.createHash('sha256').update(bytes).digest('hex'), floors: doc.floors, minK: doc.minK, maxControlRate: doc.maxControlRate };
@@ -349,22 +353,115 @@ export function quotaDecision({ ledger, plannedCalls, headSha, nowMs = Date.now(
   return { ...base, ok: true, code: null, detail: `${used} + ${planned} of ${DAY_CAP} calls` };
 }
 
-/** The owner's reset of a held head: only at a local terminal, never in CI or Actions. */
+// The variables an agent session, a CI runner or another vendor's CLI sets (the judgment guard's and spof20-core's lists,
+// as plain literals: CI runs this file alone). A TTY alone is no proof of the owner: an agent's shell can hold one.
+const AGENT_ENV = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CURSOR_AGENT', 'GEMINI_CLI', 'CI', 'GITHUB_ACTIONS', 'GITLAB_CI', 'TF_BUILD'];
+
+/** The owner's reset of a held head: only at a local terminal, never in CI, Actions or an agent's shell. */
 export function resetQuotaBreaker({ ledger, headSha, isTTY = false, env = process.env } = {}) {
-  if (!isTTY) return { ok: false, detail: 'the breaker is reset only at a local terminal' };
+  if (isTTY !== true) return { ok: false, detail: 'the breaker is reset only at a local terminal' };
   if (env.CI || env.GITHUB_ACTIONS) return { ok: false, detail: 'CI never resets the breaker' };
+  const agent = AGENT_ENV.find((k) => Object.keys(env || {}).some((n) => n.toUpperCase() === k && env[n]));
+  if (agent) return { ok: false, detail: `an agent session never resets the breaker (${agent} is set): the owner runs it at their own terminal` };
   return { ok: true, ledger: { ...ledger, calls: [...(ledger?.calls || [])], failedHeads: (ledger?.failedHeads || []).filter((h) => h !== headSha) } };
 }
 
-// The ledger written whole: a new file opened exclusively, then renamed over the old, and never through a link.
+// The ledger written whole: a new file opened exclusively, then renamed over the old, and never through a link. Called only
+// under the quota lock (recordQuota), so two runs never write over each other.
 function writeQuota(commonDir, ledger, nowMs = Date.now()) {
   const file = path.join(commonDir, QUOTA_FILE);
   const got = plainState(file);
   if (got.fault) throw Object.assign(new Error(got.fault), { exitCode: 2, hookFault: true });
   const kept = { ...ledger, calls: ledger.calls.filter((c) => c.at > nowMs - DAY), failedHeads: [...new Set(ledger.failedHeads)] };
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(kept)}\n`, { flag: 'wx', mode: 0o600 });
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, `${JSON.stringify(kept)}\n`, { flag: 'wx', mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* never made, or already renamed */ }
+    throw e;
+  }
+}
+
+// One writer at a time across every worktree: an exclusive lock file beside the ledger (the kit-events.lock pattern), owned
+// by pid and token, broken only when stale and its holder is gone.
+const QUOTA_LOCK = 'kit-recall-quota.lock';
+const QUOTA_LOCK_BREAK_MS = 30000;
+const QUOTA_LOCK_TIMEOUT_MS = 10000;
+function withQuotaLock(commonDir, fn) {
+  const file = path.join(commonDir, QUOTA_LOCK);
+  const mine = { pid: process.pid, token: crypto.randomBytes(8).toString('hex'), at: new Date().toISOString() };
+  const alive = (pid) => { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+  const deadline = Date.now() + QUOTA_LOCK_TIMEOUT_MS;
+  for (;;) {
+    try {
+      const fd = fs.openSync(file, 'wx', 0o600);
+      try { fs.writeSync(fd, JSON.stringify(mine)); } finally { fs.closeSync(fd); }
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw Object.assign(new Error(`${QUOTA_LOCK} cannot be taken (${e.code || 'error'})`), { exitCode: 2, hookFault: true });
+      // A link or a folder at the lock's name is never broken or written through.
+      const st = (() => { try { return fs.lstatSync(file); } catch { return null; } })();
+      if (st && !st.isFile()) throw Object.assign(new Error(`${QUOTA_LOCK} is not a plain file`), { exitCode: 2, hookFault: true });
+      if (st && Date.now() - st.mtimeMs > QUOTA_LOCK_BREAK_MS) {
+        let holder = null;
+        try { holder = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* a corrupt lock is no holder */ }
+        if (!(holder && alive(holder.pid))) { try { fs.unlinkSync(file); } catch { /* another run broke it first */ } continue; }
+      }
+      if (Date.now() >= deadline) throw new Error(`${QUOTA_LOCK} is held by another run; waited ${QUOTA_LOCK_TIMEOUT_MS} ms`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+  try { return fn(); } finally {
+    try { const now = JSON.parse(fs.readFileSync(file, 'utf8')); if (now.pid === mine.pid && now.token === mine.token) fs.unlinkSync(file); } catch { /* gone, or no longer ours */ }
+  }
+}
+
+/**
+ * One read-modify-write of the shared ledger under its lock: read it fresh, let change(ledger) return the next ledger (or
+ * null to write nothing), and write it whole. A linked or non-file ledger is a hook fault (exit 2), as readQuota says.
+ *
+ * Args:
+ *     commonDir: the git common folder
+ *     change: (ledger) => the next ledger, or null
+ *
+ * Returns:
+ *     the ledger as it now stands; throws { exitCode, hookFault } when the ledger cannot be read
+ */
+export function recordQuota(commonDir, change) {
+  return withQuotaLock(commonDir, () => {
+    const q = readQuota(commonDir);
+    if (!q.ok) throw Object.assign(new Error(`the shared quota ledger: ${q.error}`), { exitCode: q.exitCode, hookFault: q.hookFault });
+    const next = change(q.ledger);
+    if (next) writeQuota(commonDir, next);
+    return next || q.ledger;
+  });
+}
+
+/**
+ * The run's calls, checked against the day cap and the head's breaker and booked in one locked step, so two runs that start
+ * together can never both fit under the cap on one stale read.
+ *
+ * Args:
+ *     commonDir: the git common folder
+ *     facts: { plannedCalls, headSha, nowMs, allowSeniorProbe }
+ *
+ * Returns:
+ *     quotaDecision's result; the calls are booked only when ok
+ */
+export function reserveQuota(commonDir, { plannedCalls, headSha, nowMs = Date.now(), allowSeniorProbe = false } = {}) {
+  let decision = null;
+  recordQuota(commonDir, (ledger) => {
+    decision = quotaDecision({ ledger, plannedCalls, headSha, nowMs, allowSeniorProbe });
+    return decision.ok ? { ...ledger, calls: [...ledger.calls, { at: nowMs, n: Number(plannedCalls) }] } : null;
+  });
+  return decision;
+}
+
+/** A failed run holds its head (one fail), booked under the lock on a fresh read of the ledger. */
+export function holdQuotaHead(commonDir, headSha) {
+  if (!headSha) return;
+  recordQuota(commonDir, (ledger) => ({ ...ledger, failedHeads: [...ledger.failedHeads, headSha] }));
 }
 
 /**
@@ -1005,14 +1102,26 @@ function gate([base, head]) {
     bar: (() => { questionCount(now(QUESTIONS_REL), keys); return passBar(now(QUESTIONS_REL), keys); })(),
     was: { brief: baseVersion(BRIEF), keys: baseVersion(QUESTIONS_REL), edited, ...baseSet },
   });
-  // U5: a record scored on another vendor's seat ("model: <id>", as recall-score.mjs prints it) passes only on a calibration
-  // anchor the base commit holds for that model: the head's own anchors file is the PR under test.
-  const seatModel = recordAdded.map((l) => l.match(/^model: (\S+)$/)).filter(Boolean).pop()?.[1];
+  // U5: a record scored off the pin names its seat: "model: <id>" (recall-score.mjs) and "behaviour model: <id>"
+  // (recall-behave.mjs line). Each named model, a Claude one included, passes only as a gate seat (rank 3 or more) that
+  // the base commit's calibration anchors hold, bound by seatHash; the two lines name one seat (K428). The head's own
+  // anchors file is the PR under test, so it is never read.
+  const modelOf = (re) => recordAdded.map((l) => l.match(re)).filter(Boolean).pop()?.[1];
+  const named = [['wording', modelOf(/^model: (\S+)$/)], ['behaviour', modelOf(/^behaviour model: (\S+)$/)]].filter(([, m]) => m);
   let anchorFault = null;
-  if (seatModel && familyOfGate(seatModel) !== 'anthropic') {
-    const anchors = loadGateAnchors(base);
-    if (!anchors.ok) anchorFault = `the run was on ${seatModel}, and the base commit holds no usable calibration anchors: ${anchors.errors.join('; ')}`;
-    else if (!anchors.anchors.some((a) => a.model === seatModel)) anchorFault = `the run was on ${seatModel}, which has no calibration anchor on the base commit`;
+  if (named.length) {
+    const models = [...new Set(named.map(([, m]) => m))];
+    if (models.length > 1) anchorFault = `the wording runs were on ${named[0][1]} and the behaviour runs on ${named[1][1]}: a gate is one seat (K428)`;
+    else {
+      const seatModel = models[0];
+      const seat = resolveGateSeat({ model: seatModel, env: {} });
+      if (!seat.ok) anchorFault = `the run was on ${seatModel.slice(0, 60)}, which is no gate seat: ${seat.error}`;
+      else {
+        const anchors = loadGateAnchors(base);
+        if (!anchors.ok) anchorFault = `the run was on ${seatModel}, and the base commit holds no usable calibration anchors: ${anchors.errors.join('; ')}`;
+        else if (!anchors.anchors.some((a) => a.model === seatModel && a.seatHash === seat.seat.seatHash)) anchorFault = `the run was on ${seatModel}, which has no calibration anchor bound to its seat on the base commit`;
+      }
+    }
   }
   console.log(anchorFault ? `${r.detail}; ${anchorFault}` : r.detail);
   if (!r.ok || anchorFault) process.exitCode = 1;
@@ -1123,12 +1232,18 @@ function hookFaultExit(error) {
 function quotaResetCli() {
   const common = gitCommonDir(KIT);
   if (!common) { console.error('quota-reset: not in a git checkout'); return 1; }
-  const q = readQuota(common);
-  if (!q.ok) { if (q.hookFault) hookFaultExit(q.error); console.error(`quota-reset: ${q.error}`); return 1; }
   const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: KIT, encoding: 'utf8' }).stdout.trim();
-  const reset = resetQuotaBreaker({ ledger: q.ledger, headSha: head, isTTY: !!(process.stdin.isTTY && process.stdout.isTTY), env: process.env });
-  if (!reset.ok) { console.error(`quota-reset: ${reset.detail}`); return 1; }
-  writeQuota(common, reset.ledger);
+  const isTTY = !!(process.stdin.isTTY && process.stdout.isTTY);
+  // Refused before the ledger is touched: no TTY, CI, or an agent's shell.
+  const asked = resetQuotaBreaker({ ledger: { calls: [], failedHeads: [] }, headSha: head, isTTY, env: process.env });
+  if (!asked.ok) { console.error(`quota-reset: ${asked.detail}`); return 1; }
+  try {
+    recordQuota(common, (ledger) => resetQuotaBreaker({ ledger, headSha: head, isTTY, env: process.env }).ledger);
+  } catch (e) {
+    if (e.hookFault) hookFaultExit(e.message);
+    console.error(`quota-reset: ${e.message}`);
+    return 1;
+  }
   console.log(`quota-reset: ${head.slice(0, 7)} may run again`);
   return 0;
 }
@@ -1156,33 +1271,31 @@ async function main(argv) {
   checkUserLayer(home);
   checkGateHome(home);
   const text = fs.readFileSync(QUESTIONS, 'utf8');
-  let ledger = null;
+  let booked = false;
   let head = '';
-  let planned = 0;
   if (common) {
-    const q = readQuota(common);
-    if (!q.ok && q.hookFault) hookFaultExit(q.error);
-    if (!q.ok) throw new Error(`the shared quota ledger: ${q.error}`);
     head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: path.resolve(kitDir || KIT), encoding: 'utf8' }).stdout.trim();
     // One session per question; a retry on max turns is the cap's headroom.
-    planned = only ? only.length : questionCount(text, currentVersion(text));
-    const d = quotaDecision({ ledger: q.ledger, plannedCalls: planned, headSha: head, nowMs: Date.now(), allowSeniorProbe });
+    const planned = only ? only.length : questionCount(text, currentVersion(text));
+    // The check and the booking are one locked step on a fresh read, so a run in another worktree is never written over.
+    let d;
+    try { d = reserveQuota(common, { plannedCalls: planned, headSha: head, nowMs: Date.now(), allowSeniorProbe }); } catch (e) {
+      if (e.hookFault) hookFaultExit(e.message);
+      throw e;
+    }
     if (!d.ok) throw new Error(`the shared quota ledger refuses this run: ${d.detail}`);
-    ledger = q.ledger;
+    booked = true;
   }
   // Loaded here so the gate command runs only this file's code.
   const kitTools = await import('./kit.mjs');
   const run = (cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', ...opts });
-  let failed = false;
   try {
     const out = recallRun({ label, kitDir, noKit, home, osHome: os.homedir(), env: process.env, text, when: new Date().toISOString(), outDir: OUT_DIR, run, kitTools, only, rollbackPath });
     console.log(`saved ${out}`);
   } catch (e) {
-    failed = true;
+    // The calls were booked before the run; a failed run holds its head (one fail) until the owner resets it.
+    if (booked) holdQuotaHead(common, head);
     throw e;
-  } finally {
-    // The calls are spent either way; a failed run holds its head (one fail) until the owner resets it.
-    if (ledger) writeQuota(common, { ...ledger, calls: [...ledger.calls, { at: Date.now(), n: planned }], failedHeads: failed && head ? [...ledger.failedHeads, head] : ledger.failedHeads });
   }
 }
 

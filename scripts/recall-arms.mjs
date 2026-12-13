@@ -116,6 +116,11 @@ const VENDOR_LOGIN = Object.freeze({
 });
 const API_KEY_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY'];
 const CLAUDE_LOGIN_VARS = ['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'KIT_CLAUDE_HOME'];
+// Federated and ambient sign-ins (OIDC token files, Google ADC, gcloud's own config, a token broker, the GitHub Actions OIDC
+// request pair): an arm signs in from its own copied login file alone, so none of these reaches any arm, the anthropic one
+// included. A run that held them could mint or reuse another vendor's token, or its own outside the arm's folder.
+const FEDERATED_VARS = ['ANTHROPIC_IDENTITY_TOKEN_FILE', 'ANTHROPIC_FEDERATION_RULE_ID', 'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'GCLOUD_PROJECT', 'OPENAI_OIDC_EXCHANGE_URL', 'XAI_OIDC_EXCHANGE_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_URL'];
+const FEDERATED_PREFIXES = ['CLOUDSDK_'];
 const OWN_KEY_VARS = Object.freeze({ anthropic: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'], google: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'], openai: ['OPENAI_API_KEY'], xai: ['XAI_API_KEY'] });
 
 function vendorOf(provider) {
@@ -142,9 +147,9 @@ export function recallArmEnvForProvider(provider, env, { configDir } = {}) {
   const otherHomes = Object.entries(VENDOR_LOGIN).filter(([p]) => p !== provider).map(([, v]) => v.configEnv);
   // The owner's billing opt-in (KIT_ALLOW_API_KEY_BILLING=1, as recallArmEnv reads it) keeps the arm vendor's own keys only.
   const own = (env || {}).KIT_ALLOW_API_KEY_BILLING === '1' ? OWN_KEY_VARS[provider] : [];
-  const drop = new Set([...API_KEY_VARS.filter((k) => !own.includes(k)), ...otherHomes, ...(provider === 'anthropic' ? [] : CLAUDE_LOGIN_VARS)]);
+  const drop = new Set([...API_KEY_VARS.filter((k) => !own.includes(k)), ...otherHomes, ...FEDERATED_VARS, ...(provider === 'anthropic' ? [] : CLAUDE_LOGIN_VARS)]);
   // Windows reads a variable name in any case, so every spelling goes.
-  const stripped = Object.keys(base).filter((k) => drop.has(k.toUpperCase()));
+  const stripped = Object.keys(base).filter((k) => drop.has(k.toUpperCase()) || FEDERATED_PREFIXES.some((p) => k.toUpperCase().startsWith(p)));
   for (const k of stripped) delete base[k];
   if (configDir) {
     base[vendor.configEnv] = configDir;
@@ -289,10 +294,9 @@ export function recallArmEnv(env, arm) {
 }
 
 function startArm(arm) {
-  // The anthropic arm's env is recallArmEnv's, as before; another vendor's arm is built off that vendor's own sign-in.
-  const env = arm.provider === 'anthropic'
-    ? { ...recallArmEnv(process.env, arm.name), CLAUDE_CONFIG_DIR: arm.configDir, KIT_CLAUDE_HOME: arm.configDir }
-    : { ...recallArmEnvForProvider(arm.provider, process.env, { configDir: arm.configDir }).env, KIT_GATE_PROVIDER: arm.provider };
+  // Every vendor's arm, anthropic included, is built by recallArmEnvForProvider: the anthropic arm keeps recallArmEnv's pins
+  // and its own folder, and loses every other vendor's key, home and federated sign-in like the rest.
+  const env = { ...recallArmEnvForProvider(arm.provider, process.env, { configDir: arm.configDir }).env, KIT_GATE_PROVIDER: arm.provider };
   const child = spawn(process.execPath, [arm.script, arm.name, arm.kit], {
     cwd: SAFE_CWD,
     windowsHide: true,
