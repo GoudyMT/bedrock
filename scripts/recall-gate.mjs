@@ -18,21 +18,27 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { gateModel } from './recall.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolveGateSeat, readQuota, ROLLBACK_LATCH_FILE } from './recall.mjs';
 import safeSpawn from '../user/kit-tools/safe-spawn.cjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RECALL = path.join(KIT, 'scripts', 'recall.mjs');
 const LOCK_FILE = 'kit-gate-lock.json';
-const PROVIDER = 'anthropic';
-const MODEL_FAMILY = 'claude';
+const ROLLBACK_ENV = 'KIT_RECALL_PROVIDER_ROLLBACK_FILE';
+// SPOF-22 (U5): the seat tuple Shift Catcher reads is contracts.mjs buildSeatTuple's. A copy of this runner made with only
+// the gate's own files has no contracts.mjs; it then builds the same record by the same rule (seatHash over provider,
+// model and effort; the family read from the seat).
+const CONTRACTS = path.join(KIT, 'user', 'kit-tools', 'contracts.mjs');
+const contracts = fs.existsSync(CONTRACTS) ? await import(pathToFileURL(CONTRACTS).href) : null;
 const VALUE_FLAGS = ['--base', '--cand', '--probe'];
 const SWITCHES = ['--smoke', '--json', '--ruler-unlock'];
 const LABEL = /^\w[\w.-]*$/;
 const USAGE = 'usage: node scripts/recall-gate.mjs <label> [--smoke] [--json] [--ruler-unlock] --base <ref> [--cand <ref>] [--probe <dir>]';
 
 class Refused extends Error {}
+// A state file that is a link or not a file, or a provider no adapter knows: exit 2 with hookFault, never a plain refusal.
+class HookFault extends Error {}
 
 // Both forms of a value flag. In the spaced form the next argument is the value whatever it looks like, so an
 // option-like ref reaches the ref check and is refused there by name.
@@ -139,12 +145,21 @@ function refuseDirtyRuler() {
   }
 }
 
-// No lock file is no lock. Anything else at that path must read as a lock for this branch.
+// No lock file is no lock. Anything else at that path must read as a lock for this branch. Returns the git common folder.
 function refuseGateLock() {
   const common = path.resolve(process.cwd(), gitOut(['rev-parse', '--git-common-dir'], 'no git folder').trim());
   const top = path.resolve(process.cwd(), gitOut(['rev-parse', '--show-toplevel'], 'no git folder').trim());
   // The three places the write guard reads a lock from, so a lock the guard holds is a lock this refuses on too.
   for (const file of [path.join(top, '.kit', 'gate-lock.json'), path.join(top, '.kit', LOCK_FILE), path.join(common, LOCK_FILE)]) refuseLockAt(file);
+  return common;
+}
+
+// Pillar 5: the shared quota ledger must be absent or a plain ledger; a link or a folder there is a hook fault.
+function refuseQuotaFile(common) {
+  const q = readQuota(common);
+  if (q.ok) return;
+  if (q.hookFault) throw new HookFault(q.error);
+  throw new Refused(`the shared quota ledger: ${q.error}`);
 }
 
 function refuseLockAt(file) {
@@ -176,29 +191,35 @@ function refuseProbe(probe) {
   }
 }
 
-// The seat a gate would run on: the model and effort the recall run itself pins.
-function seatOf() {
-  let model;
-  try {
-    model = gateModel();
-  } catch (e) {
-    throw new Refused(e.message);
-  }
-  const effort = fromRecall(/^const RECALL_EFFORT = '([a-z]+)';/m, 'RECALL_EFFORT')[1];
-  const seat = { provider: PROVIDER, modelFamily: MODEL_FAMILY, model, reasoningOption: effort };
-  return { seatHash: crypto.createHash('sha256').update(JSON.stringify(Object.values(seat))).digest('hex'), ...seat };
+// The seat a gate would run on, as recall.mjs resolves it: KIT_GATE_PROVIDER and KIT_GATE_MODEL, each model at its gate
+// effort, its family the canonical one of the four (SPOF-22: never the legacy "claude"), and the rollback latch read.
+function seatOf(rollbackPath) {
+  const got = resolveGateSeat({ env: process.env, rollbackPath });
+  if (got.ok) return got.seat;
+  if (got.hookFault) throw new HookFault(got.error);
+  throw new Refused(got.error);
+}
+
+// contracts.mjs buildSeatTuple, or the same record built by its rule when this runner copy has no contracts.mjs.
+function seatTupleOf(seat, commitSha, timestamp) {
+  const facts = { provider: seat.provider, model: seat.model, reasoningOption: seat.reasoningOption, commitSha, timestamp };
+  if (contracts) return contracts.buildSeatTuple(facts);
+  return { ...facts, modelFamily: seat.modelFamily, seatHash: crypto.createHash('sha256').update(JSON.stringify([seat.provider, seat.model, seat.reasoningOption])).digest('hex') };
 }
 
 function check(args) {
   if (!args.rulerUnlock) refuseEditedRecall();
-  const seat = seatOf();
+  // A model or provider refusal first, as before; the latch is read once the git folder is known.
+  seatOf(undefined);
   const base = verifyCommitRef(args.base);
   const commitSha = verifyCommitRef(args.cand);
   if (!args.rulerUnlock) refuseDirtyRuler();
-  refuseGateLock();
+  const common = refuseGateLock();
+  refuseQuotaFile(common);
+  const seat = seatOf(process.env[ROLLBACK_ENV] || path.join(common, ROLLBACK_LATCH_FILE));
   if (!args.smoke) refuseProbe(args.probe);
   const timestamp = gitOut(['show', '-s', '--format=%cI', '--end-of-options', commitSha], 'no commit date').trim();
-  return { label: args.label, smoke: args.smoke, base, commitSha, ...seat, timestamp, control: 0, sessions: 0, ...(args.rulerUnlock ? { rulerUnlock: true } : {}) };
+  return { label: args.label, smoke: args.smoke, base, commitSha, ...seat, seatTuple: seatTupleOf(seat, commitSha, timestamp), timestamp, control: 0, sessions: 0, ...(args.rulerUnlock ? { rulerUnlock: true } : {}) };
 }
 
 function main(argv) {
@@ -211,8 +232,13 @@ function main(argv) {
   try {
     tuple = check(args);
   } catch (e) {
+    const line = String(e.message).replace(/[\x00-\x1f\x7f]+/g, ' ');
+    if (e instanceof HookFault) {
+      process.stderr.write(`${JSON.stringify({ hookFault: true, exitCode: 2, error: `recall-gate: ${line}` })}\n`);
+      return 2;
+    }
     // One line, whatever a ref or git's own message holds.
-    process.stderr.write(`recall-gate: refused: ${String(e.message).replace(/[\x00-\x1f\x7f]+/g, ' ')}\n`);
+    process.stderr.write(`recall-gate: refused: ${line}\n`);
     return 1;
   }
   console.log(args.json

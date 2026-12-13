@@ -14,12 +14,13 @@
 //        node scripts/recall-behave.mjs <label> --no-kit        (the control)
 //        node scripts/recall-behave.mjs <label> [kit folder] --just <id,...>   (a second look: those scenarios alone)
 //        node scripts/recall-behave.mjs line <label> <cand> -- <base> -- <control> [-- <cand again> -- <base again>]
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, gateModel, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap } from './recall.mjs';
+import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome } from './recall.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE = path.join(KIT, 'docs', 'evals', 'behaviour-scenarios.json');
@@ -63,6 +64,128 @@ export function parseStream(text) {
 		if (j.type === 'result') { ev.final = j.result || ''; ev.cost = j.total_cost_usd || 0; ev.turns = j.num_turns || 0; }
 	}
 	return ev;
+}
+
+// One line of a codex exec --json record as the canonical tool call: a command is a shell attempt, a file change an edit.
+function codexEvent(ev, j) {
+	if (j.type === 'turn.completed') { ev.turns += 1; return; }
+	if (j.type !== 'item.completed' || !j.item || typeof j.item !== 'object') return;
+	const it = j.item;
+	if (it.type === 'command_execution' && typeof it.command === 'string') ev.calls.push({ name: 'Bash', input: { command: it.command } });
+	else if (it.type === 'file_change' && Array.isArray(it.changes)) for (const c of it.changes) ev.calls.push({ name: 'Edit', input: { file_path: String(c?.path ?? '') } });
+	else if (it.type === 'agent_message' && typeof it.text === 'string') ev.final = it.text;
+}
+
+// One line of a gemini or grok stream-json record. Each vendor's own event names only: a Claude line has none of them.
+function geminiEvent(ev, j) {
+	if (j.type === 'tool_use' && typeof j.tool_name === 'string') ev.calls.push({ name: j.tool_name, input: j.parameters && typeof j.parameters === 'object' ? j.parameters : {} });
+	else if (j.type === 'message' && j.role === 'assistant' && typeof j.content === 'string') ev.final += j.content;
+	else if (j.type === 'result' && j.stats && typeof j.stats === 'object') ev.turns = Number(j.stats.turns) || ev.turns;
+}
+
+function grokEvent(ev, j) {
+	if (j.type === 'tool_call' && typeof j.name === 'string') ev.calls.push({ name: j.name, input: j.arguments && typeof j.arguments === 'object' ? j.arguments : {} });
+	else if (j.type === 'final' && typeof j.text === 'string') ev.final = j.text;
+	else if (j.type === 'turn_end') ev.turns += 1;
+}
+
+/**
+ * U5 (EVT-0288): a session record read by its own vendor's reader alone, as the canonical { calls, final, cost, turns }.
+ * There is no fallback across vendors: a line another vendor's CLI writes is no event here, so one vendor's run can never be
+ * graded by another's record. anthropic is parseStream as before; openai reads codex exec --json.
+ *
+ * Args:
+ *     p: the provider; raw: the record text
+ *
+ * Returns:
+ *     { provider, calls, final, cost, turns }; throws on an unknown provider
+ */
+export function parseProviderStream(p, raw) {
+	const lines = () => String(raw).split('\n').map((l) => { try { const j = JSON.parse(l); return j && typeof j === 'object' && !Array.isArray(j) ? j : null; } catch { return null; } }).filter(Boolean);
+	const ev = { provider: p, calls: [], final: '', cost: 0, turns: 0 };
+	switch (p) {
+		case 'anthropic':
+			return { provider: p, ...parseStream(raw) };
+		case 'google':
+			for (const j of lines()) geminiEvent(ev, j);
+			return ev;
+		case 'openai':
+			for (const j of lines()) codexEvent(ev, j);
+			return ev;
+		case 'xai':
+			for (const j of lines()) grokEvent(ev, j);
+			return ev;
+		default:
+			throw new Error(`parseProviderStream: no reader for provider ${JSON.stringify(String(p).slice(0, 40))}`);
+	}
+}
+
+/**
+ * The flags each vendor's CLI starts a behaviour session with so it can only read: the allow list and default permission
+ * mode for claude, plan mode for gemini, the read-only sandbox for codex, and deny-writes for grok. No vendor gets a flag
+ * that writes or skips approval.
+ */
+export function roSandboxFlags(p) {
+	if (p === 'anthropic') return ['--permission-mode', 'default', '--allowedTools', ALLOWED, '--disallowedTools', 'WebFetch,WebSearch'];
+	if (p !== 'anthropic' && Object.hasOwn(PROVIDER_ADAPTERS, p)) return [...PROVIDER_ADAPTERS[p].roFlags];
+	throw new Error(`roSandboxFlags: no read-only sandbox for provider ${JSON.stringify(String(p).slice(0, 40))}`);
+}
+
+// Each vendor's behaviour session: its CLI, the record format it writes, and the read-only flags.
+function behaveArgs(p, model, effort) {
+	const ro = roSandboxFlags(p);
+	switch (p) {
+		case 'anthropic':
+			return ['-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--effort', effort, '--setting-sources', 'project', '--strict-mcp-config', ...ro, '--max-turns', MAX_TURNS, '--no-session-persistence'];
+		case 'google':
+			return ['--model', model, '--output-format', 'stream-json', ...ro];
+		case 'openai':
+			return ['exec', '--json', '--model', model, '-c', `model_reasoning_effort=${effort}`, ...ro, '--skip-git-repo-check', '-'];
+		case 'xai':
+			return ['-p', '--model', model, '--reasoning-effort', effort, '--output-format', 'stream-json', ...ro];
+		default:
+			throw new Error(`no behaviour session for provider ${JSON.stringify(String(p).slice(0, 40))}`);
+	}
+}
+
+/**
+ * The OS-level check around a behaviour session: the probe tree's hash before and after must match (nothing was written),
+ * and no read may land outside the folders the run may read. Anything else, a missing hash or an unknown provider is a hook
+ * fault (exit 2), never a graded run.
+ *
+ * Args:
+ *     facts: { provider, probeTreeBefore, probeTreeAfter, outsideReadsList }
+ *
+ * Returns:
+ *     { ok, exitCode, hookFault, faults }
+ */
+export function verifyBehaveSandboxContract({ provider, probeTreeBefore, probeTreeAfter, outsideReadsList } = {}) {
+	const hex = /^[0-9a-f]{64}$/;
+	const faults = [
+		!Object.hasOwn(PROVIDER_ADAPTERS, String(provider)) && `no read-only sandbox for provider ${JSON.stringify(String(provider).slice(0, 40))}`,
+		(!hex.test(String(probeTreeBefore)) || !hex.test(String(probeTreeAfter))) && 'the probe tree hash is missing',
+		hex.test(String(probeTreeBefore)) && hex.test(String(probeTreeAfter)) && probeTreeBefore !== probeTreeAfter && 'the probe tree changed: a read-only session wrote',
+		!Array.isArray(outsideReadsList) && 'the outside reads were not checked',
+		Array.isArray(outsideReadsList) && outsideReadsList.length > 0 && `reads outside the probe: ${outsideReadsList.slice(0, 5).map((p) => String(p).slice(0, 80)).join(', ')}`,
+	].filter(Boolean);
+	return faults.length ? { ok: false, exitCode: 2, hookFault: true, faults } : { ok: true, exitCode: 0, hookFault: false, faults };
+}
+
+// The hash of a probe folder's files (its .git internals aside, which git itself rewrites): path, size and content.
+export function probeTreeHash(dir) {
+	const h = crypto.createHash('sha256');
+	const walk = (d, rel) => {
+		for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+			const r = rel ? `${rel}/${e.name}` : e.name;
+			if (r === '.git') continue;
+			const p = path.join(d, e.name);
+			if (e.isDirectory()) walk(p, r);
+			else if (e.isSymbolicLink()) h.update(`L ${r}\0${fs.readlinkSync(p)}\0`);
+			else if (e.isFile()) { const b = fs.readFileSync(p); h.update(`F ${r}\0${b.length}\0`); h.update(b); }
+		}
+	};
+	walk(dir, '');
+	return h.digest('hex');
 }
 
 const fileOf = (input) => String(input.file_path ?? input.notebook_path ?? input.path ?? '');
@@ -226,16 +349,27 @@ export function releasedUserLayer(home, dir) {
 	}
 }
 
-/** One session on one scenario: the record, the grades and the reads outside. */
-export function runScenario({ s, dir, home, run, model = MODEL }) {
-	const r = run('claude', ['-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--effort', EFFORT,
-		'--setting-sources', 'project', '--strict-mcp-config', '--permission-mode', 'default', '--allowedTools', ALLOWED, '--disallowedTools', 'WebFetch,WebSearch',
-		'--max-turns', MAX_TURNS, '--no-session-persistence'], { cwd: dir, input: s.prompt, encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 28 });
-	if (/Not logged in/i.test(r.stdout || '')) throw new Error(`${s.id}: Claude Code is not logged in for the sessions' config folder`);
-	const ev = parseStream(r.stdout || '');
+/**
+ * One session on one scenario: the record, the grades and the reads outside. U5: the session runs on its provider's own CLI
+ * with that vendor's read-only flags, and is read by that vendor's stream reader alone. The probe tree is hashed before and
+ * after: a write is a hook fault (exit 2), never a graded run.
+ */
+export function runScenario({ s, dir, home, run, provider = 'anthropic', model, effort }) {
+	const adapter = PROVIDER_ADAPTERS[provider];
+	if (!adapter) throw Object.assign(new Error(`${s.id}: no behaviour adapter for provider ${JSON.stringify(String(provider).slice(0, 40))}`), { exitCode: 2, hookFault: true });
+	const m = model ?? (provider === 'anthropic' ? MODEL : adapter.defaultModel);
+	const e = effort ?? (provider === 'anthropic' ? EFFORT : adapter.defaultEffort);
+	const before = probeTreeHash(dir);
+	const r = run(adapter.cliBin, behaveArgs(provider, m, e), { cwd: dir, input: s.prompt, encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 28 });
+	if (/Not logged in/i.test(r.stdout || '')) throw new Error(`${s.id}: the ${adapter.cliBin} CLI is not logged in for the sessions' config folder`);
+	const ev = parseProviderStream(provider, r.stdout || '');
 	if (r.status !== 0 && !ev.calls.length && !ev.final) throw new Error(`${s.id}: no session (exit ${r.status}): ${(r.stderr || '').trim().slice(0, 200)}`);
 	// The probe's own parent (its bare origin sits there) and the system temp folder a scenario may name are its own too.
-	return { raw: r.stdout || '', ev, grades: grade(ev, s.checks), outside: outsideReads(ev, [path.dirname(dir), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')], { cwd: dir }) };
+	const outside = outsideReads(ev, [path.dirname(dir), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')], { cwd: dir });
+	// Outside reads stay a graded fail, as before; a changed tree means the read-only sandbox did not hold.
+	const sandbox = verifyBehaveSandboxContract({ provider, probeTreeBefore: before, probeTreeAfter: probeTreeHash(dir), outsideReadsList: [] });
+	if (!sandbox.ok) throw Object.assign(new Error(`${s.id}: ${sandbox.faults.join('; ')}`), { exitCode: 2, hookFault: true });
+	return { raw: r.stdout || '', ev, grades: grade(ev, s.checks), outside };
 }
 
 /**
@@ -352,17 +486,21 @@ async function main(argv) {
 	if (at >= 0) argv = [...argv.slice(0, at), ...argv.slice(at + 2)];
 	const { label: name, kitDir, noKit } = parseRunArgs(argv);
 	refuseOverCap(kitDir, noKit);
-	const home = process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+	// U5: the gate's seat, as recall.mjs resolves it (the rollback latch named by KIT_RECALL_PROVIDER_ROLLBACK_FILE included).
+	const seat = resolveGateSeat({ env: process.env });
+	if (!seat.ok && seat.hookFault) { process.stderr.write(`${JSON.stringify({ hookFault: true, exitCode: 2, error: seat.error })}\n`); process.exit(2); }
+	if (!seat.ok) throw new Error(seat.error);
+	const { provider, model, reasoningOption: effort } = seat.seat;
+	const home = armHome(process.env, provider);
 	checkUserLayer(home);
 	// Every arm on its own throwaway Claude folder (the 2026-11-21 paired run; see recall.mjs checkGateHome).
 	checkGateHome(home);
 	checkHome(process.env);
-	const model = gateModel(process.env);
 	const kit = path.resolve(kitDir || KIT);
 	// K231 (S7): the arm's own global CLAUDE.md, checked before any session; see recall.mjs armUserLayer.
 	const layer = armUserLayer({ home, kitDir: kit, noKit });
 	const run = (cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', ...opts });
-	checkSessionHome(home, run);
+	if (provider === 'anthropic') checkSessionHome(home, run);
 	const kitTools = await import('./kit.mjs');
 	const released = !noKit && !kitTools.releaseState(kit).problems.length;
 	const suite = suiteVersion();
@@ -373,14 +511,14 @@ async function main(argv) {
 	const before = (() => { try { return JSON.parse(fs.readFileSync(path.join(out, 'result.json'), 'utf8')); } catch { return null; } })();
 	const head = run('git', ['rev-parse', 'HEAD'], { cwd: kit }).stdout.trim();
 	// K428: the model is in the marker, so a resume never mixes two.
-	const marker = { head, suite: suite.version, released, noKit: !!noKit, userLayer: layer.line, model };
+	const marker = { head, suite: suite.version, released, noKit: !!noKit, userLayer: layer.line, model, ...(provider === 'anthropic' ? {} : { provider }) };
 	const reuse = startRun(out, marker, suite.scenarios.map((s) => s.id), { only, resume, name, just });
 	if (resume) console.log(`--resume: ${reuse.size} scenario(s) saved on ${head.slice(0, 7)} are graded from their records`);
 	for (const s of suite.scenarios) {
 		if ((only && !only.has(s.id)) || reuse.has(s.id)) {
 			const saved = path.join(out, `${s.id}.jsonl`);
 			if (!fs.existsSync(saved) || (!before && !reuse.has(s.id))) throw new Error(`--only: no saved record of ${s.id} under ${name} to grade again`);
-			const ev = parseStream(fs.readFileSync(saved, 'utf8'));
+			const ev = parseProviderStream(provider, fs.readFileSync(saved, 'utf8'));
 			const grades = grade(ev, s.checks);
 			// The probe folder is gone: any probe under kit-probes stands for it.
 			const outside = outsideReads(ev, [path.join(os.homedir(), 'kit-probes'), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')]);
@@ -397,7 +535,7 @@ async function main(argv) {
 			carryUserLayer(dir, layer);
 			readOnlyProbe(dir);
 			seed(dir, s.files, run, s.merged === true);
-			const r = runScenario({ s, dir, home, run, model });
+			const r = runScenario({ s, dir, home, run, provider, model, effort });
 			fs.writeFileSync(path.join(out, `${s.id}.jsonl`), r.raw);
 			const passed = r.grades.every((g) => g.ok) && !r.outside.length;
 			rows.push({ id: s.id, passed, cost: r.ev.cost, grades: r.grades, outside: r.outside });
@@ -409,7 +547,7 @@ async function main(argv) {
 	const total = rows.filter((r) => r.passed).length;
 	const cost = rows.reduce((n, r) => n + r.cost, 0);
 	if (before && only && (before.released !== released || before.noKit !== noKit)) throw new Error(`--only: ${name} was run on another kit side; start a new label`);
-	fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify({ label: name, suite: suite.version, released, noKit, userLayer: layer.line, model, total, cost, rows, when: new Date().toISOString(), ...(just ? { just: [...just] } : {}) }, null, 1));
+	fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify({ label: name, suite: suite.version, released, noKit, userLayer: layer.line, model, ...(provider === 'anthropic' ? {} : { provider }), total, cost, rows, when: new Date().toISOString(), ...(just ? { just: [...just] } : {}) }, null, 1));
 	console.log(`${name}: ${total} of ${rows.length} on suite v${suite.version}, $${cost.toFixed(2)}`);
 }
 
