@@ -2238,7 +2238,7 @@ await t.test('U5 loadGateAnchors reads only <base>:docs/evals/gate-anchors.json,
     assert.doesNotMatch(line, /readFileSync|existsSync|path\.join\(KIT/, `the anchors are never read from the working tree: ${line.trim()}`);
   }
   const { dir, git } = u5Repo();
-  const doc = (median) => JSON.stringify({ schema: 'kit-gate-anchors/v1', floors: { wording: 29, behaviour: 17 }, minK: 3, maxControlRate: 0.25, anchors: [{ provider: 'anthropic', model: 'claude-opus-5-5', reasoningOption: 'medium', releaseMedian: median }] }, null, 2) + '\n';
+  const doc = (median) => JSON.stringify({ schema: 'kit-gate-anchors/v1', floors: { wording: 29, behaviour: 17 }, minK: 3, maxControlRate: 0.25, anchors: [{ provider: 'anthropic', model: 'claude-opus-5-5', reasoningOption: 'medium', seatHash: u5SeatHash({ provider: 'anthropic', modelFamily: 'anthropic', model: 'claude-opus-5-5', reasoningOption: 'medium' }), k: 3, controlRate: 0.2, plantedCatch: 1, releaseMedian: median, behaviourReleaseMedian: 17 }] }, null, 2) + '\n';
   const baseText = doc(29);
   u5Put(dir, 'docs/evals/gate-anchors.json', baseText);
   git('add', '-A'); git('commit', '-qm', 'base');
