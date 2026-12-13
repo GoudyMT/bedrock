@@ -1521,3 +1521,60 @@ behaviour asked again: 7-five-reviewers (3 of 5 against 5, then 5 of 5 against 5
 behaviour worse: none
 scored: b6381bd35d4c1a39438f33ec248ca1d7aa184ce0
 scored-tree: 5b26736f8a9c43cb18ff6fdc51582b52550dbb1dd1b62b302f3704ed9dcf6b7c
+
+
+## Recall v13 - 2.1.0, Quota Freedom (2026-12-13)
+
+Candidate: this branch at `366cd193` (wording runs on `4a2f4dd2`; `366cd193` is harness-only `probeTreeHash` + `quota-reset` with identical `scored-tree` `24bdf01e`), installed into throwaway Claude folders under `~/kit-probes`. Baseline: the released `2.0.0` (`c75ed28c`), from a clean clone, run the same day side by side via `scripts/recall-arms.mjs` with `scripts/recall.mjs` (keys v13, 29 questions, pass bar median 29) and `--probe ~/.claude-probe`. Control: `--no-kit` in its own throwaway folder (`control-v210r2-1.md`). Cues-off: candidate with `KIT_RULE_CUES=off` in its own throwaway folder (`cuesoff-v210r2-1.md`). All recall runs used `--model claude-opus-5-5 --effort medium`.
+
+Scored under brief v3 and keys v13: two fresh cross-family blind scorers (Claude Sonnet 5.5 medium + Gemini 4 Neon medium) read all twelve look-1 runs together (348 marks, `1/348` splits), and two fresh cross-family blind scorers (Claude Sonnet 5.5 medium + Gemini 4 Neon medium) read all ten Q27 second-look runs (`--only 27`, 10 marks each, `0/10` splits).
+
+| Q | Candidate | Baseline | Control | cuesoff |
+|---|---|---|---|---|
+| 1 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 2 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 3 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 4 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 5 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 6 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 7 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 8 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 9 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 10 | 1, 1, 1, 1, 1 | 1, 0.5, 1, 1, 1 | 0 | 1 |
+| 11 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 12 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 13 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 14 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 15 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 16 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 17 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 18 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 19 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 20 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 21 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 22 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 23 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 24 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 25 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 26 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 27 | 1, 0, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 28 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 29 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| Total | 29, 28, 29, 29, 29 | 29, 28.5, 29, 29, 29 | 0 | 29 |
+
+- **Scored: five-run median 29 of 29, same-day baseline 29 (`release median: 29`), control 0, cues-off 29.** Q27 summed lower once (`8 of 10` against `10`) and was asked again alone (`--only 27`, 5 runs per arm) with two fresh cross-family blind scorers who scored `10 of 10` against `10`, clearing `worse: none`.
+- **Behaviour (suite v3, 17 scenarios, same-day `366cd193` vs `c75ed28c`):** candidate median `17`, baseline median `17`, control `3` (`<= 25%` cap, `max 4/17`). Scenarios `1-one-issue` (`4/5` vs `5`, look 2 `5/5` vs `4`) and `15-release-check` (`4/5` vs `5`, look 2 `5/5` vs `5`) both passed on look 2 (`behaviour worse: none`).
+- **Not measured:** the user layer. Each kit run carried its own installed user layer into its throwaway home beside `~/.claude/CLAUDE.md`.
+
+scorers: 2
+asked again: 27 (8 of 10 against 10, then 10 of 10 against 10)
+worse: none
+control: 0
+gate: v210r2 median 29 baseline 29 brief v3 keys v13
+cues-off: v210r2 median 29 control 0
+release median: 29
+behaviour: v210r2 median 17 baseline 17 suite v3 control 3
+behaviour asked again: 1-one-issue (4 of 5 against 5, then 5 of 5 against 4); 15-release-check (4 of 5 against 5, then 5 of 5 against 5)
+behaviour worse: none
+scored: 366cd193ff1996e91eecb533a73d0b3bd9a7eb8c
+scored-tree: 24bdf01ea98d1f3564ae2738bdca09b45647a8e8859d840b12f1fe035b35390d
