@@ -1947,3 +1947,27 @@ test('U2 R1: kit-hook verifies runtime hashes, survives moved kitDir, and uninst
     assert.equal(r.status, 1, `uninstall must refuse ${k}`);
   }
 });
+
+// why: guards rule:security-standards (catches bundled kit-tools/verify.mjs --quick failing closed on a kit tree when coherence-audit.mjs is unbundled or SELF_ROOT points outside kit-tools/runtime)
+// planted: {"file":"scripts/verify.mjs","was":"fs.existsSync(path.join(RUNTIME_ROOT, 'VERSION'))","to":"false"}
+test('v2.1.2 bundled kit-tools/verify.mjs --quick runs coherence-audit from kit-tools/runtime and passes on a kit tree', () => {
+  const kit = path.resolve('.');
+  const home = makeTemp('kit-verify-bundle-home-');
+  install({ kit, home, target: 'user' });
+  const stamp = JSON.parse(read(path.join(home, 'kit-install.json')));
+  const bundledAuditKey = 'kit-tools/runtime/scripts/coherence-audit.mjs';
+  const bundledAudit = path.join(home, bundledAuditKey);
+  assert.ok(fs.existsSync(bundledAudit), `${bundledAuditKey} is bundled in kit-tools/runtime`);
+  assert.equal(stamp.files[bundledAuditKey], crypto.createHash('sha256').update(fs.readFileSync(bundledAudit)).digest('hex'), `the install record hashes ${bundledAuditKey}`);
+  const bundledVerify = path.join(home, 'kit-tools', 'verify.mjs');
+  const pass = spawnSync(process.execPath, [bundledVerify, '--quick', '--json'], { cwd: kit, encoding: 'utf8', timeout: 90000 });
+  assert.equal(pass.status, 0, `bundled verify --quick failed: ${pass.stdout}${pass.stderr}`);
+  const out = JSON.parse(pass.stdout);
+  assert.equal(out.ok, true, `bundled verify --quick reported not ok: ${pass.stdout}${pass.stderr}`);
+  // Fail-closed: removing the bundled coherence-audit script must fail verify --quick with a missing-script error pointing at kit-tools/runtime.
+  fs.rmSync(bundledAudit);
+  const fail = spawnSync(process.execPath, [bundledVerify, '--quick', '--json'], { cwd: kit, encoding: 'utf8', timeout: 30000 });
+  assert.equal(fail.status, 1, 'bundled verify --quick must fail closed when runtime coherence-audit is missing');
+  assert.equal(JSON.parse(fail.stdout).ok, false);
+  assert.match(fail.stderr, /scripts\/coherence-audit\.mjs is missing from .*runtime/i);
+});

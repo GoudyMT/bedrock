@@ -25,7 +25,9 @@ import { buildSeatTuple, checkCommonDir } from '../user/kit-tools/contracts.mjs'
 import { rank } from '../user/kit-tools/model-table.mjs';
 import { docFreshnessDiff } from './doc-freshness.mjs';
 
-const SELF_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const RUNTIME_ROOT = path.join(HERE, 'runtime');
+const SELF_ROOT = fs.existsSync(path.join(RUNTIME_ROOT, 'VERSION')) ? RUNTIME_ROOT : path.resolve(HERE, '..');
 const MOTION_FLOOR_RANK = 2;
 const COHERENCE = 'scripts/coherence-audit.mjs';
 const MODEL_TABLE = 'user/kit-tools/model-table.mjs';
