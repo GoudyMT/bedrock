@@ -765,7 +765,7 @@ test('U4 test-check Security Hybrid auto-proves an untagged general JS test that
 }); // U4
 
 // why: guards rule:kit-standards (test-check --static-only)
-// planted: fails if --static-only executes tests or drops --strict non-zero exit codes
+// planted: {"file":"scripts/test-check.mjs","was":"cliStaticOnly = args.includes('--static-only');","to":"cliStaticOnly = false;"}
 test('U6 test-check.mjs --static-only runs fast static checks without running tests and preserves --strict exit codes', () => {
 	const dir = repo();
 	const marker = path.join(dir, 'ran-test.flag');

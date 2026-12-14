@@ -209,7 +209,7 @@ test('M4 test-run.mjs buildMap fails closed on phantom entry.file and strips KIT
 
 // why: guards rule:kit-standards (KIT_* strippers preserve KIT_MAP_OFF=1)
 // why: guards rule:kit-standards (map-merge parity)
-// planted: fails if any KIT_* env stripper omits KIT_MAP_OFF
+// planted: {"file":"user/kit-tools/unit-check.mjs","was":"KIT_MAP_OFF: '1' });","to":"});"}
 test('EVT-0369 M7 every KIT_* env stripper in scripts/ and user/kit-tools/ explicitly sets KIT_MAP_OFF', () => {
 	const roots = [path.join(REPO, 'scripts'), path.join(REPO, 'user', 'kit-tools')];
 	const files = [];
