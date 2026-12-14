@@ -736,6 +736,11 @@ function answers(called) {
 			const envAns = gr.checkEnvRead(called);
 			if (envAns) out.push(['guard-read.cjs', envAns]);
 		}
+		// Door 2: a direct write on a build branch with no matching preflight lock is held (guard-read preflightHold).
+		if (typeof gr.preflightHold === 'function') {
+			const held = gr.preflightHold(input);
+			if (held) out.push(['guard-read.cjs', held]);
+		}
 	} catch (e) {
 		out.push(['guard-read.cjs', refuse(`Held: the kit guard guard-read.cjs could not run (${String(e && e.message).slice(0, 120)}). The owner reinstalls the kit with install project.`)]);
 	}

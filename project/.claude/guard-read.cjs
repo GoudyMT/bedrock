@@ -1029,4 +1029,101 @@ function checkEnvRead(input) {
 	return null;
 }
 
-module.exports = { BACKSLASH, BACKTICK, LF, CR, LISTED_ROLE, isSubagentCaller, expandGlobMatches, normalize, plainText, withoutComments, joinContinuations, tokenize, canonical, searchBlanked, foldInlineStrings, checkEnvRead };
+// Door 2 of the preflight: where a repo's .kit/preflight-policy.json enforces it, a direct write on a build branch needs
+// the lock plan-check --preflight wrote for that branch, that base and the plan as it is now. It reads files only (no git
+// runs in a hook). Notes and records stay open: docs/**, *.md, .kit/** and .claude/plans/**. A detached HEAD is on no
+// branch, so it is no build branch here, and shell writes are not direct writes.
+const PREFLIGHT_WRITES = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+const PREFLIGHT_EXEMPT = /^(?:docs\/|\.kit\/|\.claude\/plans\/)|\.md$/i;
+const PREFLIGHT_READ_MAX = 4 * 1024 * 1024;
+
+// A plain file's text, null when there is none; a link, a folder or an oversized file throws.
+function plainFileText(file) {
+	let st;
+	try { st = fs.lstatSync(file); } catch (e) {
+		if (e.code === 'ENOENT') return null;
+		throw e;
+	}
+	if (st.isSymbolicLink() || !st.isFile() || st.size > PREFLIGHT_READ_MAX) throw new Error(`${path.basename(file)} is a link, not a plain file, or too large`);
+	return fs.readFileSync(file, 'utf8');
+}
+
+// The repo a path sits in: its worktree root, or null outside every repo.
+function repoAbove(file) {
+	for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+		if (fs.existsSync(path.join(dir, '.git'))) return dir;
+		if (path.dirname(dir) === dir) return null;
+	}
+}
+
+// Why a write to this absolute path is held, or null.
+function preflightFaultFor(file) {
+	const root = repoAbove(file);
+	if (root === null) return null;
+	const policyFile = path.join(root, '.kit', 'preflight-policy.json');
+	// Present at all, a link included, is a policy to read; only a plain absence turns the door off.
+	try { fs.lstatSync(policyFile); } catch (e) {
+		if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null;
+		return 'the preflight policy cannot be read';
+	}
+	const rel = path.relative(root, file).split(path.sep).join('/');
+	if (rel.toLowerCase() !== '.kit/preflight-policy.json' && PREFLIGHT_EXEMPT.test(rel)) return null;
+	let pattern;
+	let policy;
+	try {
+		policy = JSON.parse(plainFileText(policyFile));
+		if (!policy || typeof policy !== 'object' || Array.isArray(policy)) return '.kit/preflight-policy.json is not a JSON object';
+		if (policy.enforceDirectWrites !== true) return null;
+		if (typeof policy.buildBranchPattern !== 'string' || policy.buildBranchPattern.length > 200) return '.kit/preflight-policy.json names no buildBranchPattern';
+		pattern = new RegExp(policy.buildBranchPattern);
+	} catch (e) {
+		return `.kit/preflight-policy.json cannot be used (${String(e && e.message).slice(0, 80)})`;
+	}
+	try {
+		const dotGit = path.join(root, '.git');
+		let gitDir = dotGit;
+		if (fs.statSync(dotGit).isFile()) gitDir = path.resolve(root, /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'))[1].trim());
+		let common = gitDir;
+		try { common = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim()); } catch { /* not a linked worktree */ }
+		const head = /^ref:\s*refs\/heads\/(.+?)\s*$/m.exec(fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8'));
+		const branch = head ? head[1] : '';
+		if (!branch || !pattern.test(branch)) return null;
+		const text = plainFileText(path.join(common, 'kit-preflight-lock.json'));
+		if (text === null) return `branch ${branch} is a build branch with no preflight lock`;
+		const lock = JSON.parse(text);
+		if (!lock || typeof lock !== 'object' || Array.isArray(lock) || lock.ok !== true) return 'the preflight lock is not a clean lock';
+		if (lock.branch !== branch) return `the preflight lock is for another branch than ${branch}`;
+		if (!/^[0-9a-f]{40}$/i.test(String(lock.baseSha)) || (policy.baseSha !== undefined && lock.baseSha !== policy.baseSha)) return 'the preflight lock is for another base than the policy names';
+		const plan = typeof lock.planPath === 'string' && lock.planPath ? plainFileText(path.resolve(root, lock.planPath)) : null;
+		if (plan === null) return 'the plan the preflight lock names is missing';
+		const live = require('crypto').createHash('sha256').update(plan.replace(/\r\n/g, '\n')).digest('hex');
+		return live === lock.planSha256 ? null : 'the plan changed after its preflight lock was written';
+	} catch (e) {
+		return `the preflight lock cannot be checked (${String(e && e.message).slice(0, 80)})`;
+	}
+}
+
+/**
+ * Door 2: holds a direct write on a build branch that has no matching preflight lock.
+ *
+ * Args:
+ *     input: the hook input (tool_name, tool_input, cwd)
+ *
+ * Returns:
+ *     a deny answer, or null when the write is free or the call is no direct write
+ */
+function preflightHold(input) {
+	if (!input || !PREFLIGHT_WRITES.has(String(input.tool_name))) return null;
+	const t = input.tool_input || {};
+	const raw = String(t.file_path || t.notebook_path || t.TargetFile || t.Path || '').trim();
+	if (!raw) return null;
+	const cwd = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+	// The path as written and the file a link leads to are both held, so no link moves a write past the exempt folders.
+	for (const file of new Set([path.resolve(cwd, expandUserPath(raw)), resolveRealPath(raw, cwd)])) {
+		const why = preflightFaultFor(file);
+		if (why !== null) return denyRead(`Held: preflight lock: ${why}. The lead runs plan-check.mjs <plan.md> --preflight on this branch.`);
+	}
+	return null;
+}
+
+module.exports = { BACKSLASH, BACKTICK, LF, CR, LISTED_ROLE, isSubagentCaller, expandGlobMatches, normalize, plainText, withoutComments, joinContinuations, tokenize, canonical, searchBlanked, foldInlineStrings, checkEnvRead, preflightHold };

@@ -20,18 +20,26 @@
 // absent and each edited file present at the base, no test of one unit imports a file another concurrent unit edits, and the
 // baseline cache names the base; it writes <git common>/kit-preflight-lock.json when it is clean. The default check prints one
 // DISPATCH_MODE line after "plan check:", built from the Units table alone. --check-coverage needs each Must-cover id in a test title.
+// --preflight also needs a base in HEAD's history, a whole "## Contracts" section where the plan has one, at most 15 units
+// (--p0-receipt <json> lifts the cap for the units it names), and, where scripts/round-zero.mjs is in the repo, a clean run
+// of it (--skip-local-gate leaves that run out). With --prior-version <x.y.z> the last release must be whole: its tag, its
+// kit-release-checks.jsonl row, a published GitHub release whose merge commit holds the tag's tree, and every deferred
+// sweep row of docs/builds/<x.y.z>.json decided in the plan. --gh-mock <json> reads the GitHub answers from a file.
+// --lock-rows on two or more units also starts the Build Dashboard (board.mjs ensure --wave0); a failure there is ignored.
 //   node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows [--degraded-deliberation]]
 //   node plan-check.mjs <plan.md> --whys
 //   node plan-check.mjs <plan.md> --brief <unit> --role tester|builder
-//   node plan-check.mjs <plan.md> --preflight [--base <sha>]
+//   node plan-check.mjs <plan.md> --preflight [--base <sha>] [--prior-version <x.y.z> [--gh-mock <json>]] [--p0-receipt <json>] [--skip-local-gate]
 //   node plan-check.mjs <plan.md> --check-coverage
 // Exit 0 clean, 1 faults on stdout (or an unknown unit or role, or a unit with no lane, on stderr), 2 unreadable input or bad
 // usage (stderr).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { units, faults } from './plan-graph.mjs';
+import { contractFaults, rolloverAccounting, p0Faults, releaseRow } from './plan-preflight-core.mjs';
 import safeSpawn from './safe-spawn.cjs';
 import { check } from './handoff.mjs';
 import { budget, filesOf, readMap, InputError, CEILING, ORDER } from './test-budget.mjs';
@@ -1108,6 +1116,157 @@ function preflightFaults(plan, text, base) {
 	return { found, baseline, common };
 }
 
+const RELEASE_CHECKS = 'kit-release-checks.jsonl';
+const ROUND_ZERO = ['scripts', 'round-zero.mjs'];
+const ROUND_ZERO_MS = 120000;
+const BOARD_MS = 20000;
+
+// The GitHub release of a tag: { published, draft, mergeCommitSha } or { why }. With --gh-mock the answers come from that
+// file, keyed by tag; without it gh reads the release and the merged pull request that holds the tag's commit.
+function githubRelease(root, tag, commit, mockFile) {
+	if (mockFile !== null) {
+		const got = readJsonObject(mockFile);
+		if (got.why) return { why: `the --gh-mock file is ${got.why}` };
+		const held = got.doc[tag];
+		return held && typeof held === 'object' ? held : { why: `the --gh-mock file has no release ${tag}` };
+	}
+	const origin = safeSpawn.gitRead(root, ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
+	const slug = origin.status === 0 ? /^(?:https:\/\/(?:[^@/]+@)?|git@|ssh:\/\/git@)github\.com[:/]([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(origin.stdout.trim()) : null;
+	if (slug === null) return { why: `origin is no GitHub repository, so the release ${tag} cannot be read` };
+	const ask = (args) => {
+		const r = safeSpawn.tool('gh', args, { encoding: 'utf8' });
+		if (r.status !== 0) return null;
+		try { return JSON.parse(r.stdout); } catch { return null; }
+	};
+	const release = ask(['release', 'view', tag, '-R', slug[1], '--json', 'isDraft,publishedAt']);
+	if (release === null) return { why: `gh cannot read the GitHub release ${tag}` };
+	const pulls = commit === null ? null : ask(['api', `repos/${slug[1]}/commits/${commit}/pulls`]);
+	const merged = Array.isArray(pulls) ? pulls.find((p) => p && p.merged_at && p.merge_commit_sha) : null;
+	return { published: Boolean(release.publishedAt), draft: release.isDraft, mergeCommitSha: merged ? merged.merge_commit_sha : '' };
+}
+
+// The last release, whole: the tag, the complete release check row, the published GitHub release whose merge commit holds
+// the tag's tree, and each deferred sweep row of its build record decided in the plan. Every fault names the version.
+function priorReleaseFaults(args, text, root, base, common) {
+	const version = args.priorVersion;
+	const tag = `v${version}`;
+	const found = [];
+	const revParse = (spec) => {
+		const r = safeSpawn.gitRead(root, ['rev-parse', '--verify', '--quiet', spec], { encoding: 'utf8' });
+		return r.status === 0 ? r.stdout.trim() : null;
+	};
+	const commit = revParse(`refs/tags/${tag}^{commit}`);
+	if (commit === null) found.push(`there is no tag ${tag}`);
+	let rows = '';
+	if (common !== null) {
+		const file = path.join(common, RELEASE_CHECKS);
+		try {
+			if (fs.lstatSync(file).isFile()) rows = fs.readFileSync(file, 'utf8');
+		} catch { /* no file: no row, faulted below */ }
+	}
+	if (releaseRow(rows, version) === null) found.push(`${RELEASE_CHECKS} has no complete release check row for ${tag}: run the release check first`);
+	const release = githubRelease(root, tag, commit, args.ghMock);
+	if (release.why) found.push(release.why);
+	else if (release.draft !== false || release.published !== true) found.push(`the GitHub release ${tag} is a draft or is not published`);
+	else if (commit !== null) {
+		const sha40 = /^[0-9a-f]{40}$/i.test(String(release.mergeCommitSha));
+		const merged = sha40 ? revParse(`${release.mergeCommitSha}^{tree}`) : null;
+		if (merged === null) found.push(`the merge commit of ${tag} cannot be read`);
+		else if (merged !== revParse(`refs/tags/${tag}^{tree}`)) found.push(`the tree of tag ${tag} is not the tree of its merge commit`);
+	}
+	let rollover = null;
+	const recordPath = `docs/builds/${version}.json`;
+	let record = null;
+	try { record = JSON.parse(showAt(root, base, recordPath)); } catch { /* faulted below */ }
+	const deferred = record === null || typeof record !== 'object' ? null : (record.sweep?.deferred ?? []);
+	if (!Array.isArray(deferred)) found.push(`${recordPath} cannot be read at ${base.slice(0, 12)}, so its deferred rows are unknown`);
+	else {
+		const { total, accounted, faults: open } = rolloverAccounting(text, deferred);
+		found.push(...open);
+		rollover = { version, total, accounted };
+	}
+	return { found: found.map((f) => `prior release ${version}: ${f}`), release: { version, tag, ok: found.length === 0 }, rollover };
+}
+
+// The repo's own round zero, run where the repo has one.
+function roundZeroFaults(root) {
+	const script = path.join(root, ...ROUND_ZERO);
+	if (!fs.existsSync(script)) return [];
+	const r = spawnSync(process.execPath, [script, '--root', root], { cwd: root, encoding: 'utf8', timeout: ROUND_ZERO_MS, windowsHide: true, maxBuffer: 1 << 26 });
+	if (r.status === 0) return [];
+	const first = String(r.stdout || r.stderr || '').split('\n').find(Boolean) || (r.error ? r.error.message : `exit ${r.status}`);
+	return [`round zero (${ROUND_ZERO.join('/')}) does not pass: ${first.slice(0, 160)}`];
+}
+
+// The checks --preflight makes beside the unit checks: the base, the Contracts section, the unit cap, the last release and
+// round zero. Returns the faults and the parts of the lock they fill.
+function lifecycleFaults(args, text, base) {
+	const root = repoRootOf(args.plan);
+	const { common } = gateLockFiles(args.plan);
+	const found = [];
+	if (safeSpawn.gitRead(root, ['merge-base', '--is-ancestor', base, 'HEAD'], { encoding: 'utf8' }).status !== 0) {
+		found.push(`the base ${base.slice(0, 12)} is not an ancestor of HEAD (git merge-base --is-ancestor): build on a commit of this branch`);
+	}
+	found.push(...contractFaults(text));
+	let receipt;
+	if (args.p0Receipt !== null) {
+		const got = readJsonObject(args.p0Receipt);
+		if (got.why) found.push(`the P0 receipt is ${got.why}`);
+		else receipt = got.doc;
+	}
+	const cap = p0Faults({ unitIds: [...new Set((planGraph(text) || []).map((u) => u.id))], receipt });
+	found.push(...cap.faults);
+	let priorRelease = null;
+	let priorRollover = null;
+	if (args.priorVersion !== null) {
+		const prior = priorReleaseFaults(args, text, root, base, common);
+		found.push(...prior.found);
+		priorRelease = prior.release;
+		priorRollover = prior.rollover;
+	}
+	if (!args.skipLocalGate) found.push(...roundZeroFaults(root));
+	return { found, priorRelease, priorRollover, p0Overrides: cap.overrides };
+}
+
+// The sha256 of each unit's row, and the unit ids of each layer the Units table names.
+function unitLockParts(text) {
+	const table = unitsTable(text);
+	const idAt = table.head.findIndex((h) => h.startsWith('id'));
+	const layerAt = table.head.findIndex((h) => h.startsWith('layer'));
+	const unitShas = {};
+	const layerSummary = {};
+	table.rows.forEach((row, n) => {
+		const id = (row[idAt] || '').replace(/[*_`]/g, '').trim();
+		if (!id) return;
+		unitShas[id] = sha(table.raws[n]);
+		const layer = layerAt < 0 ? '' : (row[layerAt] || '').replace(/[*_`]/g, '').trim().toUpperCase();
+		if (layer) (layerSummary[layer] ||= []).push(id);
+	});
+	return { unitShas, layerSummary };
+}
+
+// The dashboard's name for this build: the branch, or the plan file's name on main or a detached HEAD.
+function buildKeyOf(plan) {
+	const slug = (s) => String(s).replace(/[^A-Za-z0-9._/-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 128);
+	const branch = branchOf(plan);
+	const named = branch && !/^(?:main|master)$/.test(branch) ? slug(branch) : '';
+	return named || slug(path.basename(plan).replace(/\.md$/i, '')) || 'build';
+}
+
+// Wave 0 of a build of two or more units: the dashboard starts and its ready line is passed on. A one-unit fix, a CI or
+// test run and KIT_NO_DASHBOARD=1 start nothing, and no failure here touches the rows lock.
+function startWave0Board(plan, unitCount) {
+	const env = process.env;
+	if (unitCount < 2 || env.CI || env.GITHUB_ACTIONS || env.NODE_TEST_CONTEXT || env.KIT_NO_DASHBOARD === '1') return '';
+	try {
+		const board = fileURLToPath(new URL('./board.mjs', import.meta.url));
+		const r = spawnSync(process.execPath, [board, 'ensure', '--wave0', '--build-key', buildKeyOf(plan), '--root', repoRootOf(plan)], { encoding: 'utf8', timeout: BOARD_MS, windowsHide: true });
+		return r.status === 0 ? r.stdout : '';
+	} catch {
+		return '';
+	}
+}
+
 // --check-coverage: each id the plan's "- **Must-cover:**" line lists must sit in a test title (test( or it( ) of a file in the
 // repo's tests folder. An id named only in a comment, or in a test body, covers nothing.
 // F3.8: a skipped or todo test covers nothing, by its modifier (test.skip, it.todo) or its options ({ skip: true }).
@@ -1182,8 +1341,9 @@ function parseArgs(argv) {
 	let checkCoverage = false;
 	let degraded = false;
 	let readyQueueFlag = false;
+	let skipLocalGate = false;
 	for (let i = 0; i < argv.length; i++) {
-		if (['--records', '--lock', '--brief', '--role', '--list', '--base', '--merged'].includes(argv[i])) {
+		if (['--records', '--lock', '--brief', '--role', '--list', '--base', '--merged', '--prior-version', '--p0-receipt', '--gh-mock'].includes(argv[i])) {
 			if (i + 1 >= argv.length) return null;
 			opt[argv[i].slice(2)] = argv[++i];
 		} else if (argv[i] === '--whys') {
@@ -1202,6 +1362,8 @@ function parseArgs(argv) {
 			degraded = true;
 		} else if (argv[i] === '--ready-queue') {
 			readyQueueFlag = true;
+		} else if (argv[i] === '--skip-local-gate') {
+			skipLocalGate = true;
 		} else if (argv[i].startsWith('--')) {
 			return null;
 		} else {
@@ -1235,13 +1397,19 @@ function parseArgs(argv) {
 		merged = parts;
 	}
 	if (degraded && !lockRows) return null;
-	return { plan: pos[0], records, list, lock, lockRows, whys, brief, role: opt.role ?? null, unlockGate, predictRetests, preflight, checkCoverage, degraded, base, readyQueue: readyQueueFlag, merged };
+	const priorVersion = opt['prior-version'] ?? null;
+	const p0Receipt = opt['p0-receipt'] ?? null;
+	const ghMock = opt['gh-mock'] ?? null;
+	if (!preflight && (priorVersion !== null || p0Receipt !== null || ghMock !== null || skipLocalGate)) return null;
+	if (priorVersion !== null && !/^\d+\.\d+\.\d+$/.test(priorVersion)) return null;
+	if (ghMock !== null && priorVersion === null) return null;
+	return { plan: pos[0], records, list, lock, lockRows, whys, brief, role: opt.role ?? null, unlockGate, predictRetests, preflight, checkCoverage, degraded, base, readyQueue: readyQueueFlag, merged, priorVersion, p0Receipt, ghMock, skipLocalGate };
 }
 
 function main(argv) {
 	const args = parseArgs(argv);
 	if (!args) {
-		process.stderr.write('plan-check: usage: node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows [--degraded-deliberation]] | <plan.md> --whys | <plan.md> --brief <unit> --role tester|builder | <plan.md> --unlock-gate | <plan.md> --predict-retests | <plan.md> --preflight [--base <sha>] | <plan.md> --check-coverage | <plan.md> --ready-queue [--merged <ids>]\n');
+		process.stderr.write('plan-check: usage: node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows [--degraded-deliberation]] | <plan.md> --whys | <plan.md> --brief <unit> --role tester|builder | <plan.md> --unlock-gate | <plan.md> --predict-retests | <plan.md> --preflight [--base <sha>] [--prior-version <x.y.z> [--gh-mock <json>]] [--p0-receipt <json>] [--skip-local-gate] | <plan.md> --check-coverage | <plan.md> --ready-queue [--merged <ids>]\n');
 		return 2;
 	}
 	try {
@@ -1328,9 +1496,26 @@ function main(argv) {
 			if (resolved.status !== 0 || !/^[0-9a-f]{40}$/i.test(resolved.stdout.trim())) throw new Unreadable(`--base ${baseArg} is not a commit of the plan's repo`);
 			const baseSha = resolved.stdout.trim().toLowerCase();
 			const pre = preflightFaults(args.plan, text, baseSha);
-			for (const f of pre.found) process.stdout.write(`fault: ${f}\n`);
-			if (pre.found.length === 0) {
-				const lock = { ok: true, baseSha, planSha256: planSha(text), baselineHeadSha: pre.baseline.baselineHeadSha, checkedAt: new Date().toISOString() };
+			const life = lifecycleFaults(args, text, baseSha);
+			const found = [...pre.found, ...life.found];
+			for (const f of found) process.stdout.write(`fault: ${f}\n`);
+			if (args.ghMock !== null) process.stdout.write('note: the GitHub release was read from the --gh-mock file, not from GitHub\n');
+			if (found.length === 0) {
+				const lock = {
+					schemaVersion: 1,
+					ok: true,
+					mode: 'preflight-lock',
+					branch: branchOf(args.plan),
+					baseSha,
+					baselineHeadSha: pre.baseline.baselineHeadSha,
+					planPath: path.resolve(args.plan).replace(/\\/g, '/'),
+					planSha256: planSha(text),
+					...unitLockParts(text),
+					priorRelease: life.priorRelease,
+					priorRollover: life.priorRollover,
+					p0Overrides: life.p0Overrides,
+					checkedAt: new Date().toISOString(),
+				};
 				// The lock is written over a plain file or none: a link or a folder in its place stops the run before "locked:".
 				const lockPath = path.join(pre.common, PREFLIGHT_LOCK);
 				const held = fs.lstatSync(lockPath, { throwIfNoEntry: false });
@@ -1342,8 +1527,8 @@ function main(argv) {
 				}
 				process.stdout.write(`locked: preflight in ${path.join(pre.common, PREFLIGHT_LOCK)}\n`);
 			}
-			process.stdout.write(`preflight: ${pre.found.length} fault(s)\n`);
-			return pre.found.length ? 1 : 0;
+			process.stdout.write(`preflight: ${found.length} fault(s)\n`);
+			return found.length ? 1 : 0;
 		}
 		if (args.predictRetests) {
 			for (const u of planUnits(text)) {
@@ -1404,6 +1589,7 @@ function main(argv) {
 			if (lockNotice) process.stdout.write(`${lockNotice}\n`);
 			// A plan that says "Score gate: none" holds graded writes from this lock on, until --unlock-gate removes it.
 			if (/^\s*(?:-\s+)?Score gate: none\b/m.test(text)) process.stdout.write(writeGateLock(args.plan));
+			process.stdout.write(startWave0Board(args.plan, plan.rowCount));
 		} else if (args.lockRows) {
 			process.stdout.write('not locked: rows, the plan has faults\n');
 		}
