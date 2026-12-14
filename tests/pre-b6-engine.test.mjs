@@ -36,7 +36,7 @@ function makeLink(target, linkPath) {
 
 // --- #56: HMAC handoff nonces ---
 
-// why: guards #56 HMAC handoff roundtrip, replay protection, tamper/staleness rejection, strict types, family mapping, and rollback latch
+// why: catches #56 HMAC handoff roundtrip, replay protection, tamper/staleness rejection, strict types, family mapping, and rollback latch
 test('#56 signHandoff and verifyHandoff enforce roundtrip, nonce replay, context/staleness, strict types, family mapping, and rollback latches', () => {
 	const dir = kitTemp.makeTemp('pre-b6-hs56-');
 	const spentFile = path.join(dir, 'hs56-spent-nonces.json');
@@ -119,7 +119,7 @@ test('#56 signHandoff and verifyHandoff enforce roundtrip, nonce replay, context
 
 // --- #57: Lead rotation meter ---
 
-// why: guards #57 200K/235K rotation thresholds, 100K/135K shadow-only mode, active 100K rollback latch, and runway input validation
+// why: catches #57 200K/235K rotation thresholds, 100K/135K shadow-only mode, active 100K rollback latch, and runway input validation
 test('#57 evaluateRotationMeter enforces 200K/235K thresholds, 100K/135K shadow-only mode, active 100K cap rollback, and runway validation', () => {
 	const rbOk = kitTemp.makeTemp('pre-b6-rot-ok-');
 
@@ -158,7 +158,7 @@ test('#57 evaluateRotationMeter enforces 200K/235K thresholds, 100K/135K shadow-
 
 // --- #59: b5b-shadow.jsonl & routing gate ---
 
-// why: guards #59 13-key B5B_SESS_KEYS whitelist, <=400B pure ASCII shadow rows, symlink/evRef/undefined/oversize rejection, and rollback latch
+// why: catches #59 13-key B5B_SESS_KEYS whitelist, <=400B pure ASCII shadow rows, symlink/evRef/undefined/oversize rejection, and rollback latch
 test('#59 B5B_SESS_KEYS, appendB5bShadowRow, and evaluateB5bRouting enforce 13-key whitelist, <=400B ASCII, and rollback latches', () => {
 	const keys = Array.isArray(B5B_SESS_KEYS) ? B5B_SESS_KEYS : [...B5B_SESS_KEYS];
 	assert.equal(keys.length, 13, `B5B_SESS_KEYS must have exactly 13 whitelisted keys, got ${keys.length}`);
@@ -213,7 +213,7 @@ test('#59 B5B_SESS_KEYS, appendB5bShadowRow, and evaluateB5bRouting enforce 13-k
 
 // --- #60: Deterministic index ---
 
-// why: guards #60 deterministic detSha excluding timings, save/reload roundtrip, corrupt/mismatched failure, and ROLLBACK_DIR_REQUIRED
+// why: catches #60 deterministic detSha excluding timings, save/reload roundtrip, corrupt/mismatched failure, and ROLLBACK_DIR_REQUIRED
 test('#60 buildDeterministicIndex, saveDeterministicIndex, and loadDeterministicIndex keep timings outside detSha and fail closed on corruption', () => {
 	const dir = kitTemp.makeTemp('pre-b6-idx-');
 	const rb = path.join(dir, 'rb');
@@ -258,7 +258,7 @@ test('#60 buildDeterministicIndex, saveDeterministicIndex, and loadDeterministic
 
 // --- #61: Watchdog S1/S2 zombie detector ---
 
-// why: guards #61 S1/S2 zombie detection, <=400B pure ASCII triage-spans.jsonl schema with 0 evRef, autoKills === 0, and symlink rejection
+// why: catches #61 S1/S2 zombie detection, <=400B pure ASCII triage-spans.jsonl schema with 0 evRef, autoKills === 0, and symlink rejection
 test('#61 scanWatchdogZombies detects S1/S2 zombies, writes <=400B ASCII triage-spans.jsonl with 0 evRef, enforces autoKills === 0, and rejects symlinks', () => {
 	const dir = kitTemp.makeTemp('pre-b6-wd-');
 	const rb = path.join(dir, 'rb');
@@ -299,7 +299,7 @@ test('#61 scanWatchdogZombies detects S1/S2 zombies, writes <=400B ASCII triage-
 
 // --- #62: Manifest/handoff parity & rollback latches ---
 
-// why: guards #62 null manifest rollback latch, ROLLBACK_DIR_REQUIRED, multi-marker dedup, and expectBuild tied to handoffPath
+// why: catches #62 null manifest rollback latch, ROLLBACK_DIR_REQUIRED, multi-marker dedup, and expectBuild tied to handoffPath
 test('#62 checkManifestHandoffParity latches hub-ops-rollback.json on null manifest, requires rollbackDir, dedups markers, and ties expectBuild to handoffPath', () => {
 	const baseHandoff = {
 		handoffPath: 'docs/handoffs/build-42.md',
