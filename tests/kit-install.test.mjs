@@ -1971,3 +1971,84 @@ test('v2.1.2 bundled kit-tools/verify.mjs --quick runs coherence-audit from kit-
   assert.equal(JSON.parse(fail.stdout).ok, false);
   assert.match(fail.stderr, /scripts\/coherence-audit\.mjs is missing from .*runtime/i);
 });
+
+// why: catches KIT_STARTUP_DIET defaulting away from off, cutting below Standby-B without RULER approval, ignoring diet34-rollback.json, deleting project/CLAUDE.md, or emitting stdout on clean allow (#34)
+test('startup diet defaults to off, enforces RULER gate on stage2, honors diet34-rollback.json latch, preserves project/CLAUDE.md, and accounts budget in measureReal', async () => {
+  const mod = await import('../scripts/kit.mjs');
+  assert.equal(typeof mod.resolveStartupDiet, 'function', 'kit.mjs exports resolveStartupDiet');
+
+  const common = makeTemp('kit-diet34-common-');
+  // Default is off when env var is unset or invalid.
+  assert.equal(mod.resolveStartupDiet({ env: {}, commonDir: common }).mode, 'off');
+  assert.equal(mod.resolveStartupDiet({ env: { KIT_STARTUP_DIET: 'bogus' }, commonDir: common }).mode, 'off');
+
+  // Stage 1 is allowed and targets the Standby-B floor (~6.5-9 KB, 7,653 B).
+  const s1 = mod.resolveStartupDiet({ env: { KIT_STARTUP_DIET: 'stage1' }, commonDir: common });
+  assert.equal(s1.mode, 'stage1');
+  assert.ok(s1.targetBytes >= 6500 && s1.targetBytes <= 9000, `stage1 targetBytes=${s1.targetBytes}`);
+  assert.equal(s1.latched, false);
+
+  // Stage 2 (<= 2,177 B / 1,945 B) is strictly RULER-gated (k >= 3, minQDelta >= 0, 3 families).
+  const s2Blocked = mod.resolveStartupDiet({ env: { KIT_STARTUP_DIET: 'stage2' }, commonDir: common });
+  assert.notEqual(s2Blocked.mode, 'stage2', 'stage2 without RULER approval must not cut below Standby-B floor');
+  assert.ok(s2Blocked.targetBytes >= 6500, 'unapproved stage2 must stay at or above Standby-B floor');
+
+  const s2Partial = mod.resolveStartupDiet({
+    env: { KIT_STARTUP_DIET: 'stage2' },
+    commonDir: common,
+    ruler: { k: 2, minQDelta: 0, families: 3 },
+  });
+  assert.notEqual(s2Partial.mode, 'stage2', 'k < 3 must not unlock stage2');
+
+  const s2Ok = mod.resolveStartupDiet({
+    env: { KIT_STARTUP_DIET: 'stage2' },
+    commonDir: common,
+    ruler: { k: 3, minQDelta: 0, families: 3 },
+  });
+  assert.equal(s2Ok.mode, 'stage2');
+  assert.ok(s2Ok.targetBytes <= 2177 && s2Ok.targetBytes >= 1500, `stage2 targetBytes=${s2Ok.targetBytes}`);
+
+  // <git-common>/diet34-rollback.json latch forces off even when stage1/stage2 is requested.
+  const latchPath = path.join(common, 'diet34-rollback.json');
+  fs.writeFileSync(latchPath, JSON.stringify({ active: true, reason: 'recall drop' }) + '\n');
+  const latched = mod.resolveStartupDiet({
+    env: { KIT_STARTUP_DIET: 'stage2' },
+    commonDir: common,
+    ruler: { k: 3, minQDelta: 0, families: 3 },
+  });
+  assert.equal(latched.mode, 'off', 'diet34-rollback.json must force off');
+  assert.equal(latched.latched, true);
+
+  // Corrupt or symlinked diet34-rollback.json also fails closed to off.
+  fs.writeFileSync(latchPath, '{corrupt');
+  assert.equal(mod.resolveStartupDiet({ env: { KIT_STARTUP_DIET: 'stage1' }, commonDir: common }).mode, 'off');
+  fs.rmSync(latchPath, { force: true });
+  const outside = path.join(makeTemp('kit-diet34-out-'), 'latch.json');
+  fs.writeFileSync(outside, JSON.stringify({ active: false }));
+  let linked = true;
+  try { fs.symlinkSync(outside, latchPath); } catch { linked = false; }
+  if (linked) {
+    const sym = mod.resolveStartupDiet({ env: { KIT_STARTUP_DIET: 'stage1' }, commonDir: common });
+    assert.equal(sym.mode, 'off', 'symlinked diet34-rollback.json must fail closed to off');
+    assert.equal(sym.latched, true);
+    fs.rmSync(latchPath, { force: true });
+  }
+
+  // measureReal reports startup diet budget accounting and install never deletes project/CLAUDE.md.
+  const { kit, home, proj } = makeKit();
+  fs.writeFileSync(path.join(proj, 'CLAUDE.md'), '# Project\nKeep this file.\n');
+  const prevDiet = process.env.KIT_STARTUP_DIET;
+  process.env.KIT_STARTUP_DIET = 'stage1';
+  try {
+    install({ kit, home, target: 'project', projectDir: proj });
+    assert.ok(fs.existsSync(path.join(proj, 'CLAUDE.md')), 'project/CLAUDE.md must never be deleted');
+    const mr = mod.measureReal({ projectDir: proj, home, commonDir: common });
+    assert.ok(mr.diet && typeof mr.diet === 'object', 'measureReal exposes diet budget accounting');
+    assert.equal(mr.diet.mode, 'stage1');
+    assert.equal(typeof mr.diet.targetBytes, 'number');
+    assert.equal(typeof mr.diet.overBudgetBytes, 'number');
+  } finally {
+    if (prevDiet === undefined) delete process.env.KIT_STARTUP_DIET;
+    else process.env.KIT_STARTUP_DIET = prevDiet;
+  }
+});

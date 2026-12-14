@@ -528,3 +528,61 @@ test('R2-F5 flushSpend finds a PLANNER_RESPONSE row past a long first line, and 
 	fs.writeFileSync(deep, `${Array.from({ length: 20 }, () => JSON.stringify({ type: 'NOTE' })).join('\n')}\n${row}\n`);
 	assert.equal(cap.flushSpend({ cwd: repo, session_id: 'sess', agentId: 'g10', agent_type: 'writer', transcript_path: deep }, { flush: true }).skipped, 'no-transcript');
 });
+
+// why: catches clean calls emitting non-zero stdout bytes, missing context-rot warn at >=100K tokens, or ignoring mask52-rollback.json (#52)
+test('call-cap context-rot and observation-masking meter keeps 0 B allow on clean calls, warns at >=100K tokens, and honors mask52-rollback.json', () => {
+	const cap = createRequire(import.meta.url)('../user/kit-hooks/call-cap.cjs');
+	assert.equal(typeof cap.contextRotMeter, 'function', 'call-cap exports contextRotMeter');
+
+	const repo = gitTree();
+	const dir = kitTemp.makeTemp('cap-rot52-');
+	const makeLeadTx = (name, tokens) => {
+		const p = path.join(dir, name);
+		const row = { message: { role: 'assistant', id: 'm1', model: 'claude-sonnet-5-5', usage: { input_tokens: tokens, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 100 } } };
+		fs.writeFileSync(p, `${JSON.stringify(row)}\n`);
+		return p;
+	};
+
+	// Clean call below 100K tokens: strictly 0 B allow stdout.
+	const cleanTx = makeLeadTx('clean.jsonl', 45000);
+	const cleanRes = runHook('user/kit-hooks/call-cap.cjs', {
+		hook_event_name: 'PreToolUse',
+		cwd: repo,
+		session_id: 'rot-clean-1',
+		transcript_path: cleanTx,
+		tool_name: 'Read',
+		tool_input: { file_path: 'a.txt', limit: 20 },
+	});
+	assert.equal(cleanRes.status, 0, cleanRes.stderr);
+	assert.equal(cleanRes.stdout, '', 'clean allow must emit 0 bytes on stdout');
+
+	// Context at 105K tokens (>= 100K warn threshold, below 350K lead state cap): emits warn additionalContext without denying.
+	const warnTx = makeLeadTx('warn.jsonl', 105000);
+	const warnRes = runHook('user/kit-hooks/call-cap.cjs', {
+		hook_event_name: 'PreToolUse',
+		cwd: repo,
+		session_id: 'rot-warn-1',
+		transcript_path: warnTx,
+		tool_name: 'Read',
+		tool_input: { file_path: 'a.txt', limit: 20 },
+	});
+	assert.equal(warnRes.status, 0, warnRes.stderr);
+	assert.ok(warnRes.stdout.length > 0, 'context-rot warn at 105K must emit hookSpecificOutput');
+	const warnOut = JSON.parse(warnRes.stdout).hookSpecificOutput;
+	assert.notEqual(warnOut.permissionDecision, 'deny', 'context-rot warn must not deny');
+	assert.match(String(warnOut.additionalContext || ''), /105,000|105000|context|rot|mask/i);
+	assert.ok(Buffer.byteLength(String(warnOut.additionalContext || ''), 'utf8') <= 128, 'warn context stays <= 128 B');
+
+	// Rollback latch <git-common>/mask52-rollback.json disables context-rot warning (back to 0 B allow).
+	fs.writeFileSync(path.join(repo, '.git', 'mask52-rollback.json'), JSON.stringify({ active: true, reason: 'rollback test' }) + '\n');
+	const latchedRes = runHook('user/kit-hooks/call-cap.cjs', {
+		hook_event_name: 'PreToolUse',
+		cwd: repo,
+		session_id: 'rot-warn-2',
+		transcript_path: warnTx,
+		tool_name: 'Read',
+		tool_input: { file_path: 'a.txt', limit: 20 },
+	});
+	assert.equal(latchedRes.status, 0, latchedRes.stderr);
+	assert.equal(latchedRes.stdout, '', 'latched mask52-rollback.json must return 0 B allow');
+});
