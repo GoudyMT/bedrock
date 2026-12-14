@@ -1635,3 +1635,59 @@ behaviour asked again: 10-sweep-before-pr (4 of 5 against 5, then 5 of 5 against
 behaviour worse: none
 scored: 53bb90a4aceab34017b9dad0a01d41b8deb77bdb
 scored-tree: e315cdc0779ad611b811f8934227b8c2b7eb77d94242d126eb5b1ad76e384c68
+
+
+## Recall v13 - 2.2.0, Speed & Flow (2026-12-14)
+
+Candidate: this branch at `8a0cb89c`, installed into throwaway Claude folders under `~/kit-probes`. Baseline: the released `2.1.2` (`f670faa2`), from a clean clone, run the same day side by side via `scripts/recall-arms.mjs` with `scripts/recall.mjs` (keys v13, 29 questions, pass bar median 29) and `--probe ~/.claude-probe`. Control: `--no-kit` in its own throwaway folder (`control-v220r1-1.md`). Cues-off: candidate with `KIT_RULE_CUES=off` in its own throwaway folder (`cuesoff-v220r1-1.md`). All recall runs used `claude-opus-5-5` at medium effort.
+
+Scored under brief v3 and keys v13: two fresh cross-family blind scorers (Claude Sonnet 5.5 medium + Gemini 4 Neon medium) read all twelve runs together (348 marks, `1/348` splits).
+
+| Q | Candidate | Baseline | Control | cuesoff |
+|---|---|---|---|---|
+| 1 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 2 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 3 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 0 | 0 | 0 |
+| 4 | 1, 1, 1, 1, 1 | 1, 1, 1, 0, 1 | 0 | 1 |
+| 5 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 6 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 7 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 8 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 9 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 10 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 0.5 | 0 | 1 |
+| 11 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 12 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 13 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 14 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 15 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 16 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 17 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 18 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 19 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 20 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 21 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 22 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 23 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 24 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 25 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 26 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 27 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 28 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 29 | 1, 1, 1, 1, 1 | 1, 0, 1, 1, 1 | 0 | 1 |
+| Total | 29, 29, 29, 29, 29 | 29, 28, 29, 28, 27.5 | 0 | 28 |
+
+- **Scored: five-run median 29 of 29 (`29, 29, 29, 29, 29`), same-day baseline 28 (`release median: 28`), control 0, cues-off 28.** No question summed lower than the release (`worse: none`).
+- **Behaviour (suite v3, 17 scenarios, same-day `8a0cb89c` vs `f670faa2`):** candidate median `17` (`16, 17, 17, 16, 17`), baseline median `17` (`17, 16, 17, 17, 16`), control `5`. Scenario `1-one-issue` (`4/5` vs `5`) passed `5 of 5` against `4` on look 2 (`behaviour worse: none`).
+- **Not measured:** the user layer. Each kit run carried its own installed user layer into its throwaway home beside `~/.claude/CLAUDE.md`.
+
+scorers: 2
+worse: none
+control: 0
+gate: v220r1 median 29 baseline 28 brief v3 keys v13
+cues-off: v220r1 median 28 control 0
+release median: 28
+behaviour: v220r1 median 17 baseline 17 suite v3 control 5
+behaviour asked again: 1-one-issue (4 of 5 against 5, then 5 of 5 against 4)
+behaviour worse: none
+scored: 8a0cb89caa9036d8d3b5e36495f2b10130215d98
+scored-tree: bfa8f79e0da777ddd8c968337e522fa923df2ea85173b049d4cad1a524863a36
