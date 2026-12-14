@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.2.0 - 2026-12-14
+## 2.2.0 - Speed & Flow (2026-12-14)
 
 Adds Speed & Flow: preflight Door 2 lock, startup and turn budget ratchets, durable orchestration, and CI parity gates.
 
