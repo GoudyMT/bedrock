@@ -36,7 +36,7 @@ const load = async () => {
 	return import(pathToFileURL(BUS).href);
 };
 
-// why: catches hub-bus gaining third-party dependencies or non-ASCII characters
+// why: guards rule:kit-standards (hub-bus stays zero-dep and pure ASCII)
 test('hub-bus is zero-dep (node built-ins only) and pure ASCII', async () => {
 	await load();
 	const src = fs.readFileSync(BUS, 'utf8');

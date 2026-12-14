@@ -27,7 +27,7 @@ const load = async () => {
 	return import(pathToFileURL(CORE).href);
 };
 
-// why: catches springboard-core gaining third-party dependencies or non-ASCII characters
+// why: guards rule:kit-standards (springboard-core stays zero-dep and pure ASCII)
 test('springboard-core is zero-dep and pure ASCII', async () => {
 	await load();
 	const src = fs.readFileSync(CORE, 'utf8');

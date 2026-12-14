@@ -1640,7 +1640,7 @@ test('#53 T0..T3 tier routing keeps 9/9 T2/T3 at high, gates Stage-2 low on RULE
 	assert.equal(hydroLow.allowed, false, 'gemini-4-hydrogen @low below step-up floor must be blocked');
 });
 
-// why: catches G3-21 base-compat drift in STEP_KEYS, normalizeEffort, rank, canonEffort, effortFaults, canonicalModelId, and H21
+// why: guards rule:kit-standards (base-compat exports STEP_KEYS, normalizeEffort, rank, canonEffort, effortFaults, canonicalModelId, and H21)
 test('G3-21 base-compat exports and H21 pins stay intact alongside T0..T3 tier routing', () => {
 	assert.equal(typeof modelTable.routeThinkingTier, 'function', 'model-table.mjs must export routeThinkingTier');
 	assert.equal(modelTable.normalizeEffort('max'), 'high', 'H21: normalizeEffort folds max to high');
