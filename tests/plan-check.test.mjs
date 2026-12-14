@@ -2247,6 +2247,7 @@ test('Door 2 preflightHold blocks fake .git roots, .git path exemptions, linked-
 	const { createRequire } = await import('node:module');
 	const require = createRequire(import.meta.url);
 	const { preflightHold } = require('../project/.claude/guard-read.cjs');
+	assert.equal(typeof preflightHold, 'function', 'guard-read.cjs must export preflightHold');
 	const g = (cwd, ...args) => {
 		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
 		assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);

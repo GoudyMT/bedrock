@@ -32,6 +32,7 @@ function runBridgeCli(stdinText) {
 
 // why: catches gear-bridge failing to advance passing SubagentStop, TaskCompleted, and TeammateIdle events with exit 0 and pure ASCII JSON
 test('gear-bridge advances passing SubagentStop, TaskCompleted, and TeammateIdle events via handleEvent and CLI exit 0', () => {
+	assert.ok(fs.existsSync(BRIDGE_PATH), 'gear-bridge.cjs must exist');
 	const { handleEvent } = require(BRIDGE_PATH);
 	assert.equal(typeof handleEvent, 'function', 'gear-bridge.cjs exports handleEvent');
 
@@ -53,6 +54,7 @@ test('gear-bridge advances passing SubagentStop, TaskCompleted, and TeammateIdle
 
 // why: catches gear-bridge failing to block failed, breaker-open, or estop events with exit 2 and a reason
 test('gear-bridge blocks failed, breaker-open, and estop events with exit 2 and pure ASCII JSON', () => {
+	assert.ok(fs.existsSync(BRIDGE_PATH), 'gear-bridge.cjs must exist');
 	const { handleEvent } = require(BRIDGE_PATH);
 
 	const blockedPayloads = [
@@ -99,6 +101,7 @@ test('gear-bridge fails closed with exit 2 on malformed stdin and never contains
 
 // why: catches gear-bridge accepting unknown or missing events, missing statuses, non-object JSON payloads, or leaking unscrubbed non-ASCII or onFailure text
 test('gear-bridge blocks unknown/missing events, missing status, non-object payloads, supports hook_event_name, and scrubs echoed text', () => {
+	assert.ok(fs.existsSync(BRIDGE_PATH), 'gear-bridge.cjs must exist');
 	const { handleEvent } = require(BRIDGE_PATH);
 
 	// Unknown/missing event, missing status, and non-object JSON payloads must all fail closed with exit 2.

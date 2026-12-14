@@ -36,12 +36,13 @@ const CONTRACTS = [
 const plan = (lines) => ['# Batch plan - x', '', ...lines, '## Units', ''].join('\n');
 
 // why: catches the core module gaining a dependency or a clock read, so two runs on one plan disagree
+// why: guards rule:kit-standards (zero-dep pure ASCII)
 test('plan-preflight-core imports node built-ins only and reads no clock', async () => {
 	await load();
 	const src = fs.readFileSync(CORE, 'utf8');
 	const specs = [...src.matchAll(/(?:\bfrom\s+|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)['"]([^'"]+)['"]/gm)].map((m) => m[1]);
 	assert.deepEqual(specs.filter((s) => !s.startsWith('node:')), [], 'a non built-in import');
-	assert.doesNotMatch(src, /Date\.now|new Date\b|performance\.now|process\.hrtime|process\.uptime/, 'a clock read');
+	assert.doesNotMatch(src, /Date\.now|new Date\b|performance\.now|process\.hrtime|process\.uptime/, 'a clock read'); // pin: 1
 	assert.ok([...src].every((c) => c.charCodeAt(0) < 128), 'the module is pure ASCII');
 });
 

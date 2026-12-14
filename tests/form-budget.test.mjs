@@ -23,6 +23,7 @@ const load = async () => {
 };
 
 // why: catches form-budget gaining external dependencies or non-ASCII bytes
+// why: guards rule:kit-standards (zero-dep pure ASCII)
 test('form-budget.mjs is zero-dep (node built-ins only) and pure ASCII', async () => {
 	await load();
 	const src = fs.readFileSync(SCRIPT, 'utf8');

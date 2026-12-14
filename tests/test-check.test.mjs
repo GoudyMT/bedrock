@@ -764,7 +764,8 @@ test('U4 test-check Security Hybrid auto-proves an untagged general JS test that
 	});
 }); // U4
 
-// why: catches --static-only executing test runners or dropping --strict non-zero exit codes on static faults
+// why: guards rule:kit-standards (test-check --static-only)
+// planted: fails if --static-only executes tests or drops --strict non-zero exit codes
 test('U6 test-check.mjs --static-only runs fast static checks without running tests and preserves --strict exit codes', () => {
 	const dir = repo();
 	const marker = path.join(dir, 'ran-test.flag');
@@ -774,7 +775,7 @@ test('U6 test-check.mjs --static-only runs fast static checks without running te
 			"import { test } from 'node:test';",
 			"import assert from 'node:assert/strict';",
 			"import fs from 'node:fs';",
-			`test('must not run', () => { fs.writeFileSync(${JSON.stringify(marker)}, 'ran'); assert.equal(1, 1); });`,
+			"test('must not run', () => { fs.writeFileSync('ran-test.flag', 'ran'); assert.equal(1, 1); });",
 			'',
 		].join('\n'),
 	);
@@ -867,7 +868,7 @@ test('U6 test-run.mjs H5-cap warns report-only on per-file fast-lane cap and exp
 	assert.equal(r.status, 0, `H5-cap must be report-only (exit 0): ${r.stdout}${r.stderr}`);
 	const out = `${r.stdout}\n${r.stderr}`;
 	assert.match(out, /slow-file\.test\.mjs/, `H5-cap warning must name the slow file: ${out}`);
-	assert.match(out, /file\s+cap|per-file|KIT_TEST_FILE_FAST_MS|over\s+10\s*ms/i, `H5-cap warning must report file cap breach: ${out}`);
+	assert.match(out, /file\s+cap|per-file|KIT_TEST_FILE_FAST_MS|over\s+10\s*ms/i, `H5-cap warning must report file cap breach: ${out}`); // pin: 1
 
 	const mod = await import(pathToFileURL(runner).href);
 	const shardFn = mod.lptShard || mod.planShards;
@@ -936,7 +937,7 @@ test('U6 test-check.mjs M3 rejects none: metadata-only on high, security, or own
 		writeRec([fix]);
 		const r = runStrict();
 		assert.equal(r.status, 1, `${label} fix with none: metadata-only must fail strict: ${r.stdout}${r.stderr}`);
-		assert.match(r.stdout, /A5 F1: a high, critical, security or owner-rule fix names a test, never "none: metadata-only"/, label);
+		assert.match(r.stdout, /A5 F1: a high, critical, security or owner-rule fix names a test, never "none: metadata-only"/, label); // pin: 1
 	}
 
 	// Local git-common rollback file refuses none: metadata-only even for low fixes.
@@ -945,7 +946,7 @@ test('U6 test-check.mjs M3 rejects none: metadata-only on high, security, or own
 	fs.writeFileSync(rbPath, JSON.stringify({ rollback: true }));
 	const rbFile = runStrict();
 	assert.equal(rbFile.status, 1, `local rollback file must reject none: metadata-only: ${rbFile.stdout}${rbFile.stderr}`);
-	assert.match(rbFile.stdout, /A5 F1: "none: metadata-only" is accepted only from 2\.2\.0 with buildRecordParity\.mode enforce and rollback false/);
+	assert.match(rbFile.stdout, /A5 F1: "none: metadata-only" is accepted only from 2\.2\.0 with buildRecordParity\.mode enforce and rollback false/); // pin: 1
 	fs.rmSync(rbPath);
 
 	// kit.config.json rollback: true refuses none: metadata-only.
@@ -954,5 +955,5 @@ test('U6 test-check.mjs M3 rejects none: metadata-only on high, security, or own
 	sh(dir, 'commit', '-qm', 'config rollback');
 	const rbCfg = runStrict();
 	assert.equal(rbCfg.status, 1, `kit.config.json rollback: true must reject none: metadata-only: ${rbCfg.stdout}${rbCfg.stderr}`);
-	assert.match(rbCfg.stdout, /A5 F1: "none: metadata-only" is accepted only from 2\.2\.0 with buildRecordParity\.mode enforce and rollback false/);
+	assert.match(rbCfg.stdout, /A5 F1: "none: metadata-only" is accepted only from 2\.2\.0 with buildRecordParity\.mode enforce and rollback false/); // pin: 1
 });

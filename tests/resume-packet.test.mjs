@@ -672,7 +672,7 @@ test('resume-packet check --delta emits a pure-ASCII delta-slice boot payload <=
 	assert.equal(clean.status, 0, clean.stderr);
 	assert.ok(Buffer.byteLength(clean.stdout, 'utf8') <= 1080, `delta-slice boot was ${Buffer.byteLength(clean.stdout, 'utf8')} B (cap 1080 B):\n${clean.stdout}`);
 	assert.ok([...clean.stdout].every((c) => c.charCodeAt(0) < 128), 'delta-slice output must be pure ASCII');
-	assert.equal(verdict(clean.stdout), 'VERDICT: read _Active Plan.md, docs/plans/export step.md');
+	assert.equal(verdict(clean.stdout), 'VERDICT: read _Active Plan.md, docs/plans/export step.md'); // pin: 1
 	assert.doesNotMatch(clean.stdout, /^same _Master Roadmap\.md$/m, 'delta-slice omits unchanged file status lines');
 
 	// Changed file appears in delta-slice VERDICT while staying <= 1,080 B.

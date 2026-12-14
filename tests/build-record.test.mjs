@@ -1904,8 +1904,8 @@ test('RETRO-G1 valid 2.2.0 fixture passes allowed metadata-only and base without
 		recOver: metaItem(['README.md']),
 	});
 	assert.equal(v212BaseMeta.status, 1, 'metadata-only over base without buildRecordParity must fail closed');
-	assert.match(v212BaseMeta.stderr, /the kit\.config\.json at main has no whole buildRecordParity/);
-	assert.match(v212BaseMeta.stderr, /"none: metadata-only" is accepted only from 2\.2\.0 with buildRecordParity\.mode enforce and rollback false/);
+	assert.match(v212BaseMeta.stderr, /the kit\.config\.json at main has no whole buildRecordParity/); // pin: 1
+	assert.match(v212BaseMeta.stderr, /"none: metadata-only" is accepted only from 2\.2\.0 with buildRecordParity\.mode enforce and rollback false/); // pin: 1
 
 	// 4. Base shadow / head enforce cannot self-enable metadata-only.
 	const selfEnable = runCheck({
@@ -1915,7 +1915,7 @@ test('RETRO-G1 valid 2.2.0 fixture passes allowed metadata-only and base without
 		recOver: metaItem(['README.md']),
 	});
 	assert.equal(selfEnable.status, 1, 'base shadow / head enforce must refuse metadata-only');
-	assert.match(selfEnable.stderr, /"none: metadata-only" is accepted only from 2\.2\.0 with buildRecordParity\.mode enforce and rollback false/);
+	assert.match(selfEnable.stderr, /"none: metadata-only" is accepted only from 2\.2\.0 with buildRecordParity\.mode enforce and rollback false/); // pin: 1
 
 	// 5. rollback: true in kit.config.json and local git-common rollback file both refuse metadata-only with exact text.
 	const cfgRollback = runCheck({
@@ -1925,7 +1925,7 @@ test('RETRO-G1 valid 2.2.0 fixture passes allowed metadata-only and base without
 		recOver: metaItem(['README.md']),
 	});
 	assert.equal(cfgRollback.status, 1, 'rollback: true in kit.config.json must refuse metadata-only');
-	assert.match(cfgRollback.stderr, /"none: metadata-only" is accepted only from 2\.2\.0 with buildRecordParity\.mode enforce and rollback false/);
+	assert.match(cfgRollback.stderr, /"none: metadata-only" is accepted only from 2\.2\.0 with buildRecordParity\.mode enforce and rollback false/); // pin: 1
 
 	const fileRollback = runCheck({
 		baseCfg: enforceCfg,
@@ -1935,7 +1935,7 @@ test('RETRO-G1 valid 2.2.0 fixture passes allowed metadata-only and base without
 		localRollback: JSON.stringify({ rollback: true }),
 	});
 	assert.equal(fileRollback.status, 1, 'local git-common rollback: true must refuse metadata-only');
-	assert.match(fileRollback.stderr, /"none: metadata-only" is accepted only from 2\.2\.0 with buildRecordParity\.mode enforce and rollback false/);
+	assert.match(fileRollback.stderr, /"none: metadata-only" is accepted only from 2\.2\.0 with buildRecordParity\.mode enforce and rollback false/); // pin: 1
 
 	// 6. Rename from code file into docs/ is rejected.
 	const renamed = runCheck({
@@ -1946,7 +1946,7 @@ test('RETRO-G1 valid 2.2.0 fixture passes allowed metadata-only and base without
 		recOver: metaItem(['docs/guide.md']),
 	});
 	assert.equal(renamed.status, 1, 'rename from code into docs/ must refuse metadata-only');
-	assert.match(renamed.stderr, /is a rename with scripts\/helper\.mjs, which is not in META_ONLY_ALLOW/);
+	assert.match(renamed.stderr, /is a rename with scripts\/helper\.mjs, which is not in META_ONLY_ALLOW/); // pin: 1
 });
 
 // why: catches metadata-only bypasses via docs/CLAUDE.local.md, code paths hidden in item.evidence, empty or out-of-range fix commits, and failed git-common-dir
@@ -2039,7 +2039,7 @@ test('RETRO-G1 rejects docs/CLAUDE.local.md, code in item.evidence behind VERSIO
 		git('commit', '-qm', 'claude local');
 		const res = run(dir);
 		assert.equal(res.status, 1, 'docs/CLAUDE.local.md must be refused for metadata-only');
-		assert.match(res.stderr, /docs\/CLAUDE\.local\.md is not in META_ONLY_ALLOW/);
+		assert.match(res.stderr, /docs\/CLAUDE\.local\.md is not in META_ONLY_ALLOW/); // pin: 1
 	}
 
 	// 2. R2-F2: boilerplate VERSION/CHANGELOG.md in files cannot hide code path in item.evidence.
@@ -2057,7 +2057,7 @@ test('RETRO-G1 rejects docs/CLAUDE.local.md, code in item.evidence behind VERSIO
 		git('commit', '-qm', 'hidden code');
 		const res = run(dir);
 		assert.equal(res.status, 1, 'code in item.evidence behind VERSION/CHANGELOG.md must be refused');
-		assert.match(res.stderr, /its evidence names scripts\/helper\.mjs, which is not in META_ONLY_ALLOW/);
+		assert.match(res.stderr, /its evidence names scripts\/helper\.mjs, which is not in META_ONLY_ALLOW/); // pin: 1
 	}
 
 	// 3. R2-F3: empty fix commit and out-of-range base commit are both rejected.
@@ -2095,6 +2095,6 @@ test('RETRO-G1 rejects docs/CLAUDE.local.md, code in item.evidence behind VERSIO
 		const nonGit = kitTemp.makeTemp('retro-g1-nongit-');
 		fs.writeFileSync(path.join(nonGit, 'kit.config.json'), JSON.stringify(enforceCfg) + '\n');
 		const found = problems(valid220(), { root: nonGit }).join('\n');
-		assert.match(found, /"none: metadata-only" is accepted only from 2\.2\.0 with buildRecordParity\.mode enforce and rollback false/);
+		assert.match(found, /"none: metadata-only" is accepted only from 2\.2\.0 with buildRecordParity\.mode enforce and rollback false/); // pin: 1
 	}
 });

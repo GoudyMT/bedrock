@@ -1797,7 +1797,7 @@ test('ci-fix holds push advice on list and refuses fix when kit-ci-state.json ha
 	const root = mkRepo({ state: { settled: false } });
 	const list = cifix(root, 'list');
 	assert.equal(list.status, 0, list.stderr);
-	assert.match(list.stdout, /wait for settle|do not push|not settled/i, `list must hold push advice when unsettled: ${list.stdout}`);
+	assert.match(list.stdout, /wait for settle|do not push|not settled/i, `list must hold push advice when unsettled: ${list.stdout}`); // pin: 1
 
 	const fix = cifix(root, 'fix');
 	assert.notEqual(fix.status, 0, `fix must refuse when settled is false: ${fix.stdout}${fix.stderr}`);

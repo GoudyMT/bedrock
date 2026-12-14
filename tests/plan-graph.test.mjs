@@ -44,6 +44,7 @@ test('the plan graph names parallel units that share a file, and passes units ke
 });
 
 // why: catches layers being added as new unit keys, which changes what every reader of units() is handed
+// why: guards rule:kit-standards (plan-graph backward compat)
 test('units() keeps its keys when the table has a Layer column', async () => {
 	const { pathToFileURL } = await import('node:url');
 	const mod = await import(pathToFileURL(GRAPH).href);
@@ -71,6 +72,7 @@ test('layerFaults passes L0..L4 in order and names a backward layer dependency a
 });
 
 // why: catches the installed user-level plan graph drifting from the project copy
+// why: guards rule:kit-standards (twin parity)
 test('the two plan-graph.mjs copies are byte-identical and both export layerFaults', async () => {
 	const { pathToFileURL } = await import('node:url');
 	const twin = path.resolve('user/kit-tools/plan-graph.mjs');

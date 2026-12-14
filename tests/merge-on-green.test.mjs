@@ -309,6 +309,7 @@ test('readyMergePlan flags unmapped units and mergeOnGreen respects explicit clo
 // why: catches runSerialMergeQueue failing to cherry-pick disjoint commits in order on a real git repo
 test('runSerialMergeQueue cherry-picks disjoint feature commits in order and reports merged SHAs', async () => {
 	const { runSerialMergeQueue } = await import('../scripts/merge-on-green.mjs');
+	assert.equal(typeof runSerialMergeQueue, 'function', 'merge-on-green.mjs must export runSerialMergeQueue');
 	assert.equal(typeof runSerialMergeQueue, 'function', 'merge-on-green.mjs exports runSerialMergeQueue');
 
 	const repoDir = kitTemp.makeTemp('mog-queue-ok-');
@@ -340,6 +341,7 @@ test('runSerialMergeQueue cherry-picks disjoint feature commits in order and rep
 // why: catches runSerialMergeQueue leaving a dirty cherry-pick state instead of aborting cleanly on conflict
 test('runSerialMergeQueue aborts conflicting cherry-pick cleanly with no CHERRY_PICK_HEAD left behind', async () => {
 	const { runSerialMergeQueue } = await import('../scripts/merge-on-green.mjs');
+	assert.equal(typeof runSerialMergeQueue, 'function', 'merge-on-green.mjs must export runSerialMergeQueue');
 	assert.equal(typeof runSerialMergeQueue, 'function', 'merge-on-green.mjs exports runSerialMergeQueue');
 
 	const repoDir = kitTemp.makeTemp('mog-queue-conflict-');
@@ -371,6 +373,7 @@ test('runSerialMergeQueue aborts conflicting cherry-pick cleanly with no CHERRY_
 // why: catches runSerialMergeQueue passing invalid or non-hex commit SHAs to git instead of rejecting fail-closed
 test('runSerialMergeQueue rejects invalid and non-hex commit SHAs fail-closed without executing git', async () => {
 	const { runSerialMergeQueue } = await import('../scripts/merge-on-green.mjs');
+	assert.equal(typeof runSerialMergeQueue, 'function', 'merge-on-green.mjs must export runSerialMergeQueue');
 	assert.equal(typeof runSerialMergeQueue, 'function', 'merge-on-green.mjs exports runSerialMergeQueue');
 
 	const nonGitDir = kitTemp.makeTemp('mog-queue-invalid-');
@@ -385,6 +388,7 @@ test('runSerialMergeQueue rejects invalid and non-hex commit SHAs fail-closed wi
 // why: catches runSerialMergeQueue invoking git on bad SHAs, omitting hook/gpg flags, or using cherry-pick --abort instead of reset --merge prePickHead
 test('runSerialMergeQueue recording git stub proves zero git calls on bad SHAs, safe flags, and reset --merge on conflict', async () => {
 	const { runSerialMergeQueue } = await import('../scripts/merge-on-green.mjs');
+	assert.equal(typeof runSerialMergeQueue, 'function', 'merge-on-green.mjs must export runSerialMergeQueue');
 	const dir = kitTemp.makeTemp('mog-queue-stub-');
 	const sha1 = '1'.repeat(40);
 	const sha2 = '2'.repeat(40);
@@ -444,6 +448,7 @@ test('runSerialMergeQueue recording git stub proves zero git calls on bad SHAs, 
 // why: catches runSerialMergeQueue disturbing an already-open cherry-pick, sequencer, revert, merge, or rebase state
 test('runSerialMergeQueue refuses when any open git sequence, merge, revert, or rebase state exists and preserves prior picks on conflict', async () => {
 	const { runSerialMergeQueue } = await import('../scripts/merge-on-green.mjs');
+	assert.equal(typeof runSerialMergeQueue, 'function', 'merge-on-green.mjs must export runSerialMergeQueue');
 	const repoDir = kitTemp.makeTemp('mog-queue-open-');
 	g(repoDir, 'init', '-q', '-b', 'main');
 	fs.writeFileSync(path.join(repoDir, 'file.txt'), 'base\n', 'utf8');

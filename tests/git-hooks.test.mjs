@@ -1554,6 +1554,8 @@ test('both pre-push hooks wire ci-push-guard.mjs and uncached verify.mjs --ci-pa
 });
 
 // why: catches guard-outward allowing AI-shell commands to set KIT_OWNER_PUSH or KIT_CI_EARLY_PUSH
+// why: guards rule:kit-standards (outward guard)
+// planted: fails if guard-outward allows AI-shell KIT_OWNER_PUSH=1 or KIT_CI_EARLY_PUSH=1
 test('guard-outward rejects AI-shell commands setting KIT_OWNER_PUSH=1 or KIT_CI_EARLY_PUSH=1', () => {
 	const dir = kitTemp.makeTemp('u6-guard-bypass-');
 	const runGuard = (command) => {

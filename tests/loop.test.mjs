@@ -1004,6 +1004,7 @@ test('loop.mjs start --scope scoped invokes board.mjs with --wave0 --build-key a
 });
 
 // why: catches invalid --scope values silently starting a run instead of exiting with usage code 2
+// why: guards rule:kit-standards (loop scope CLI validation)
 test('loop.mjs start --scope invalid exits with usage error code 2', () => {
 	const r = repo();
 	const res = loop(r, ['start', 'K-BAD', '--scope', 'invalid']);

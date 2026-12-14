@@ -1103,6 +1103,8 @@ test('H11 release-check accepts EVT-0335 titled release and notes alongside lega
 });
 
 // why: catches K523 partial 5-step release-check runs exiting zero or printing RELEASE COMPLETE when steps are missing
+// why: guards rule:kit-standards (K523 release-check)
+// planted: fails if release-check exits 0 or prints RELEASE COMPLETE on a partial 5-step run
 test('K523 release-check exits non-zero and never prints RELEASE COMPLETE on a partial 5-step run', () => {
 	const t = setup();
 	const partial = releaseCheck({ ...t.opts, repo: 'GoudyMT/working-methodology' }, t.deps);

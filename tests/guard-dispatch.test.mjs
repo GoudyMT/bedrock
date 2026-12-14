@@ -1018,6 +1018,7 @@ await t.test('U3 holds.json carries effort-policy in log mode on agent-model.cjs
 });
 
 // why: catches prices.cjs failing to normalize effort/host/worker suffixes across 18 model IDs (causing 3.49x cost inflation) or weakening MAX_PRICE for unknown models (#47)
+// why: guards rule:kit-standards (model price normalization)
 test('prices.cjs normalizes 18 model IDs to canonical rows without weakening MAX_PRICE for unknown models', () => {
 	const { price, dollars, MAX_PRICE, PRICE } = require('../user/kit-hooks/prices.cjs');
 	const CASES = [

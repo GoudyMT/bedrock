@@ -208,6 +208,8 @@ test('M4 test-run.mjs buildMap fails closed on phantom entry.file and strips KIT
 });
 
 // why: guards rule:kit-standards (KIT_* strippers preserve KIT_MAP_OFF=1)
+// why: guards rule:kit-standards (map-merge parity)
+// planted: fails if any KIT_* env stripper omits KIT_MAP_OFF
 test('EVT-0369 M7 every KIT_* env stripper in scripts/ and user/kit-tools/ explicitly sets KIT_MAP_OFF', () => {
 	const roots = [path.join(REPO, 'scripts'), path.join(REPO, 'user', 'kit-tools')];
 	const files = [];
@@ -248,6 +250,6 @@ test('U6 rules/testing.md and skill twins carry Full-Matrix CI batching prose an
 		const buf = fs.readFileSync(abs);
 		assert.ok(buf.length <= 14000, `${rel} is ${buf.length} B, over the 14000 B cap`);
 		const text = buf.toString('utf8');
-		assert.match(text, /full[- ]matrix|ci\s+batch|batch(?:ed|ing)?\s+ci/i, `${rel} must include Full-Matrix CI batching prose`);
+		assert.match(text, /full[- ]matrix|ci\s+batch|batch(?:ed|ing)?\s+ci/i, `${rel} must include Full-Matrix CI batching prose`); // pin: 1
 	}
 });

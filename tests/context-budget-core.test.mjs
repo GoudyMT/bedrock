@@ -28,6 +28,7 @@ const load = async () => {
 };
 
 // why: catches context-budget-core gaining third-party dependencies or non-ASCII characters
+// why: guards rule:kit-standards (zero-dep pure ASCII)
 test('context-budget-core is zero-dep (node built-ins only) and pure ASCII', async () => {
 	await load();
 	const src = fs.readFileSync(CORE, 'utf8');

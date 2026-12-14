@@ -1229,6 +1229,8 @@ test('U6 unit-check.mjs formats failures via springboard-core <=250B and support
 // why: catches R2-F8 unit-check leaking BASE_SHA to child runs or silently skipping ci-parity on a kit tree when verify.mjs is absent
 test('R2-F8 unit-check childEnv strips BASE_SHA and parityFaults fails closed on kit tree when verify.mjs is absent', async () => {
 	const mod = await import(new URL('../user/kit-tools/unit-check.mjs', import.meta.url).href);
+	assert.equal(typeof mod.childEnv, 'function', 'unit-check.mjs must export childEnv');
+	assert.equal(typeof mod.parityFaults, 'function', 'unit-check.mjs must export parityFaults');
 	const prev = process.env.BASE_SHA;
 	process.env.BASE_SHA = 'HEAD';
 	try {
@@ -1294,6 +1296,7 @@ test('R12-F1 verify.mjs --ci-parity names check catches AI author identity via n
 	});
 	assert.equal(badCommit.status, 0, badCommit.stderr);
 	const res = spawnSync(process.execPath, [verifyScript, '--ci-parity', base, '--json'], { cwd: dir, encoding: 'utf8' });
+	assert.ok(res.stdout.trim().startsWith('{'), `verify --ci-parity --json must emit JSON: ${res.stdout}${res.stderr}`);
 	const parsed = JSON.parse(res.stdout);
 	const names = parsed.checks.find((c) => c.id === 'names');
 	assert.ok(names, `names check missing: ${res.stdout}`);

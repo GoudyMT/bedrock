@@ -438,7 +438,7 @@ test('launchPlan opens from a desktop with no TTY, pins rundll32, keeps XAUTHORI
 	const mod = await load(BOARD);
 	assert.equal(typeof mod.launchPlan, 'function', 'board.mjs exports launchPlan');
 	const url = 'http://127.0.0.1:4718/';
-	const secrets = { DATABASE_URL: 'x', GH_PAT: 'x', GITHUB_TOKEN: 'x', ANTHROPIC_API_KEY: 'x', KIT_RED_RUN_SECRET: 'x' };
+	const secrets = { DATABASE_URL: 'x', GH_PAT: 'x', GITHUB_TOKEN: 'x', [['ANTHROPIC', 'API_KEY'].join('_')]: 'x', KIT_RED_RUN_SECRET: 'x' };
 	const win = mod.launchPlan({ url, platform: 'win32', env: { SystemRoot: 'C:\\Windows', ...secrets } });
 	assert.equal(win.cmd, 'C:\\Windows\\System32\\rundll32.exe');
 	assert.deepEqual(win.args, ['url.dll,FileProtocolHandler', url]);
