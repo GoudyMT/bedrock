@@ -305,3 +305,79 @@ test('readyMergePlan flags unmapped units and mergeOnGreen respects explicit clo
 	const forcedOff = mergeOnGreen({ home, projectDir: plainDir, gh: repoAnswer(true, true), protection: () => 'protected', cloudPush: false, platform: 'linux' });
 	assert.equal(step(forcedOff, 'cloud-push'), undefined, 'cloudPush: false suppresses the cloud-push step');
 });
+
+// why: catches runSerialMergeQueue failing to cherry-pick disjoint commits in order on a real git repo
+test('runSerialMergeQueue cherry-picks disjoint feature commits in order and reports merged SHAs', async () => {
+	const { runSerialMergeQueue } = await import('../scripts/merge-on-green.mjs');
+	assert.equal(typeof runSerialMergeQueue, 'function', 'merge-on-green.mjs exports runSerialMergeQueue');
+
+	const repoDir = kitTemp.makeTemp('mog-queue-ok-');
+	g(repoDir, 'init', '-q', '-b', 'main');
+	fs.writeFileSync(path.join(repoDir, 'base.txt'), 'base\n', 'utf8');
+	g(repoDir, 'add', 'base.txt');
+	g(repoDir, 'commit', '-q', '-m', 'chore: base');
+	const baseSha = g(repoDir, 'rev-parse', 'HEAD');
+
+	g(repoDir, 'checkout', '-q', '-b', 'feat-1', baseSha);
+	fs.writeFileSync(path.join(repoDir, 'a.txt'), 'alpha\n', 'utf8');
+	g(repoDir, 'add', 'a.txt');
+	g(repoDir, 'commit', '-q', '-m', 'feat: add a');
+	const sha1 = g(repoDir, 'rev-parse', 'HEAD');
+
+	g(repoDir, 'checkout', '-q', '-b', 'feat-2', baseSha);
+	fs.writeFileSync(path.join(repoDir, 'b.txt'), 'beta\n', 'utf8');
+	g(repoDir, 'add', 'b.txt');
+	g(repoDir, 'commit', '-q', '-m', 'feat: add b');
+	const sha2 = g(repoDir, 'rev-parse', 'HEAD');
+
+	g(repoDir, 'checkout', '-q', 'main');
+	const res = runSerialMergeQueue([sha1, sha2], { repoDir });
+	assert.deepEqual(res, { ok: true, merged: [sha1, sha2], conflicted: null, aborted: false });
+	assert.equal(fs.readFileSync(path.join(repoDir, 'a.txt'), 'utf8'), 'alpha\n');
+	assert.equal(fs.readFileSync(path.join(repoDir, 'b.txt'), 'utf8'), 'beta\n');
+});
+
+// why: catches runSerialMergeQueue leaving a dirty cherry-pick state instead of aborting cleanly on conflict
+test('runSerialMergeQueue aborts conflicting cherry-pick cleanly with no CHERRY_PICK_HEAD left behind', async () => {
+	const { runSerialMergeQueue } = await import('../scripts/merge-on-green.mjs');
+	assert.equal(typeof runSerialMergeQueue, 'function', 'merge-on-green.mjs exports runSerialMergeQueue');
+
+	const repoDir = kitTemp.makeTemp('mog-queue-conflict-');
+	g(repoDir, 'init', '-q', '-b', 'main');
+	fs.writeFileSync(path.join(repoDir, 'shared.txt'), 'line1\n', 'utf8');
+	g(repoDir, 'add', 'shared.txt');
+	g(repoDir, 'commit', '-q', '-m', 'chore: base');
+	const baseSha = g(repoDir, 'rev-parse', 'HEAD');
+
+	g(repoDir, 'checkout', '-q', '-b', 'feat-1', baseSha);
+	fs.writeFileSync(path.join(repoDir, 'shared.txt'), 'from-feat-1\n', 'utf8');
+	g(repoDir, 'add', 'shared.txt');
+	g(repoDir, 'commit', '-q', '-m', 'feat: edit shared 1');
+	const sha1 = g(repoDir, 'rev-parse', 'HEAD');
+
+	g(repoDir, 'checkout', '-q', '-b', 'feat-2', baseSha);
+	fs.writeFileSync(path.join(repoDir, 'shared.txt'), 'from-feat-2\n', 'utf8');
+	g(repoDir, 'add', 'shared.txt');
+	g(repoDir, 'commit', '-q', '-m', 'feat: edit shared 2');
+	const conflictSha = g(repoDir, 'rev-parse', 'HEAD');
+
+	g(repoDir, 'checkout', '-q', 'main');
+	const res = runSerialMergeQueue([sha1, conflictSha], { repoDir });
+	assert.deepEqual(res, { ok: false, merged: [sha1], conflicted: conflictSha, aborted: true });
+	assert.equal(g(repoDir, 'status', '--porcelain'), '', 'working tree must be clean after conflict abort');
+	assert.equal(fs.existsSync(path.join(repoDir, '.git', 'CHERRY_PICK_HEAD')), false, 'CHERRY_PICK_HEAD must not remain');
+});
+
+// why: catches runSerialMergeQueue passing invalid or non-hex commit SHAs to git instead of rejecting fail-closed
+test('runSerialMergeQueue rejects invalid and non-hex commit SHAs fail-closed without executing git', async () => {
+	const { runSerialMergeQueue } = await import('../scripts/merge-on-green.mjs');
+	assert.equal(typeof runSerialMergeQueue, 'function', 'merge-on-green.mjs exports runSerialMergeQueue');
+
+	const nonGitDir = kitTemp.makeTemp('mog-queue-invalid-');
+	for (const badCommits of [['not-a-sha'], ['--exec=evil'], ['zzzzzzzz'], ['a'.repeat(40), '../bad']]) {
+		const res = runSerialMergeQueue(badCommits, { repoDir: nonGitDir });
+		assert.equal(res.ok, false, `must reject invalid SHA list: ${JSON.stringify(badCommits)}`);
+		assert.deepEqual(res.merged, []);
+		assert.equal(res.aborted, false);
+	}
+});
