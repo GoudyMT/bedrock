@@ -167,9 +167,9 @@ function scriptFor(baseDir, root, rel) {
 
 // The base commit's scripts, project, tests and user folders, written from git's own objects: no tar, and no replace ref
 // that would hand this branch's blob back as the base's.
-function unpackBase(root, commit, dir) {
+function unpackBase(root, commit, dir, paths = ['scripts', 'project', 'tests', 'user']) {
 	const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' };
-	const listed = read(root, ['ls-tree', '-r', '-z', '--full-tree', commit, '--', 'scripts', 'project', 'tests', 'user']);
+	const listed = read(root, ['ls-tree', '-r', '-z', '--full-tree', commit, '--', ...paths]);
 	if (listed.status !== 0) throw new CannotRun(`the base commit's files cannot be listed: ${String(listed.stderr).trim()}`);
 	const rows = listed.stdout.split('\0')
 		.map((row) => /^100(?:644|755) blob ([0-9a-f]+)\t([\s\S]+)$/.exec(row))
@@ -277,9 +277,14 @@ function treeChecks(root, baseDir, base) {
 		return /links OUTSIDE: 0\s*$/.test(ran.stdout || '') ? ran : { ...ran, status: 1 };
 	});
 	// A change to the build's own code is built by this tree's copy, as CI's last step does.
+	// Checked against HEAD's committed tree (what a push actually sends), not unstaged working-tree edits.
 	check('build-fresh', 'scripts/kit.mjs', (s) => {
 		const changed = read(root, ['diff', '--quiet', base, 'HEAD', '--', 'scripts']).status !== 0;
-		return node(['-e', BUILD_FRESH, changed ? path.join(root, 'scripts', 'kit.mjs') : s, root]);
+		return kitTemp.withTemp('kit-build-fresh-', (headDir) => {
+			unpackBase(root, 'HEAD', headDir, ['rules', 'project', 'user', 'scripts', 'kit.config.json']);
+			const kitScript = changed ? path.join(headDir, 'scripts', 'kit.mjs') : s;
+			return node(['-e', BUILD_FRESH, kitScript, headDir]);
+		});
 	});
 	simple('model-table', MODEL_TABLE, 'check', root);
 	simple('hold-check', 'user/kit-tools/hold-check.mjs', '.');
