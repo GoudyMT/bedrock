@@ -1514,6 +1514,8 @@ function main(argv) {
 					priorRelease: life.priorRelease,
 					priorRollover: life.priorRollover,
 					p0Overrides: life.p0Overrides,
+					skipLocalGate: Boolean(args.skipLocalGate),
+					ghMock: args.ghMock !== null,
 					checkedAt: new Date().toISOString(),
 				};
 				// The lock is written over a plain file or none: a link or a folder in its place stops the run before "locked:".

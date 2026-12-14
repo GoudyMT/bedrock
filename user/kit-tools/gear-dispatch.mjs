@@ -29,6 +29,11 @@ export function createCircuitBreaker({ failureThreshold = 3, cooldownMs = 30000 
 	let since = 0;
 	return {
 		state: () => state,
+		peek(nowMs = Date.now()) {
+			if (!Number.isFinite(nowMs)) return false;
+			if (state === 'CLOSED') return true;
+			return nowMs - since >= cooldownMs;
+		},
 		allow(nowMs = Date.now()) {
 			if (!Number.isFinite(nowMs)) return false;
 			if (state === 'CLOSED') return true;
@@ -162,8 +167,17 @@ export function canRollover(state) {
 	return { ok: true };
 }
 
-// Plan paths compare without regard to slash style or case, so one file cannot be locked twice under two spellings.
-const fileKey = (f) => String(f).replace(/\\/g, '/').replace(/^(\.\/)+/, '').toLowerCase();
+// Plan paths normalize via POSIX rules and reject absolute or parent-escaping spellings, so one file cannot be locked twice.
+function fileKey(f) {
+	if (typeof f !== 'string') throw new Error('invalid file path');
+	const raw = f.trim().replace(/\\/g, '/');
+	if (!raw || raw.startsWith('/') || /^[a-zA-Z]:/.test(raw)) throw new Error('invalid file path');
+	const norm = path.posix.normalize(raw).replace(/\/+$/, '');
+	if (!norm || norm === '.' || norm === '..' || norm.startsWith('../') || norm.startsWith('/')) {
+		throw new Error('invalid file path');
+	}
+	return norm.toLowerCase();
+}
 const fileKeys = (files) => (files instanceof Set || Array.isArray(files) ? [...files].map(fileKey) : []);
 
 /**
@@ -192,9 +206,13 @@ export function planReadyQueue(source, { completed = [], inFlight = [], breaker,
 		// A unit that runs alone, or names no files, cannot be proven disjoint from anything.
 		const isExclusive = (u) => u.runs === 'alone' || fileKeys(u.files).length === 0;
 		let exclusive = false;
+		let inFlightCost = 0;
 		for (const entry of inFlight) {
 			const id = typeof entry === 'string' ? entry : entry.id;
 			const unit = { ...byId.get(id), ...(typeof entry === 'string' ? {} : entry) };
+			const usd = unit.estimatedUsd ?? 0;
+			if (!isAmount(usd)) return halt('bad estimatedUsd');
+			inFlightCost += usd;
 			running.add(id);
 			if (isExclusive(unit)) exclusive = true;
 			for (const key of fileKeys(unit.files)) locked.add(key);
@@ -216,19 +234,28 @@ export function planReadyQueue(source, { completed = [], inFlight = [], breaker,
 			for (const k of keys) locked.add(k);
 		}
 
-		// Ask the breaker only when there is work (or it is already tripped), so an empty wave spends no probe.
 		const state = typeof breaker.state === 'function' ? breaker.state() : breaker.state;
-		if ((ready.length || state === 'OPEN') && !breaker.allow(nowMs)) return halt('circuit breaker is open');
-		const after = typeof breaker.state === 'function' ? breaker.state() : breaker.state;
-		if (after === 'HALF-OPEN') ready = ready.slice(0, 1);
+		if (ready.length === 0) {
+			// Peek on an empty wave so an elapsed cooldown does not spend the HALF-OPEN probe with zero work.
+			if (state === 'OPEN') {
+				const canProbe = typeof breaker.peek === 'function' ? breaker.peek(nowMs) : false;
+				if (!canProbe) return halt('circuit breaker is open');
+			}
+			return { ok: true, ready: [] };
+		}
 
-		let cost = 0;
-		for (const unit of ready) {
+		const candidate = state === 'CLOSED' ? ready : ready.slice(0, 1);
+		let cost = inFlightCost;
+		for (const unit of candidate) {
 			const usd = unit.estimatedUsd ?? 0;
 			if (!isAmount(usd)) return halt('bad estimatedUsd');
 			cost += usd;
 		}
-		if (ready.length && !budget.escrowCheck(cost)) return halt('budget escrow denied');
+		// Check escrow before calling breaker.allow() so a budget denial never spends a HALF-OPEN probe.
+		if (!budget.escrowCheck(cost)) return halt('budget escrow denied');
+		if (!breaker.allow(nowMs)) return halt('circuit breaker is open');
+		const after = typeof breaker.state === 'function' ? breaker.state() : breaker.state;
+		ready = after === 'HALF-OPEN' ? candidate.slice(0, 1) : candidate;
 		return { ok: true, ready };
 	} catch {
 		return halt('dispatch fault');

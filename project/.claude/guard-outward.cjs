@@ -897,14 +897,16 @@ function markersCleared(flat) {
 	// An unset or env -u whose name is built at run time may name a marker (the 1.28.0 sweep): held.
 	if (/\b(unset|export\s+-n|declare\s+\+x|typeset\s+\+x|local\s+\+x)\b[^;|&\n]*[$`]|--unset[= ][^;|&\n\s]*[$`]|\benv(\.exe)?\s+([^;|&\n]*\s)?-u\s*[^;|&\n\s]*[$`]/i.test(flat)) return true;
 	const psClear = /(^|[^$\w])env:/i.test(flat) && /(^|[\s;|&(])(remove-item|ri|rm|del|erase|rd|rmdir|clear-item|cli)(\s|;|$)/i.test(flat);
-	return /\b(CLAUDECODE|AI_AGENT|CLAUDE_CODE_SESSION_ID|ANTIGRAVITY_CONVERSATION_ID|GROK_SESSION_ID|KIT_WORKER_JOB|KIT_WORKER_TREE|CLAUDE_CODE_REMOTE|CLAUDE_SESSION_INGRESS_TOKEN_FILE)\b/i.test(flat) || /\benv(\.exe)?\s+([^;|&\n]*\s)?(-i|--ignore-environment|-)(\s|$)/i.test(flat) || psClear || /\[(system\.)?environment\]::setenvironmentvariable/i.test(flat);
+	return /\b(CLAUDECODE|AI_AGENT|ANTIGRAVITY_AGENT|CLAUDE_CODE_SESSION_ID|ANTIGRAVITY_CONVERSATION_ID|GROK_SESSION_ID|KIT_WORKER_JOB|KIT_WORKER_TREE|CLAUDE_CODE_REMOTE|CLAUDE_SESSION_INGRESS_TOKEN_FILE)\b/i.test(flat) || /\benv(\.exe)?\s+([^;|&\n]*\s)?(-i|--ignore-environment|-)(\s|$)/i.test(flat) || psClear || /\[(system\.)?environment\]::setenvironmentvariable/i.test(flat);
 }
 
 // K2 (the 1.27.0 sweep): a marker named only as a word a plain reader prints or searches for, or inside a commit
 // message, clears nothing. The exemption holds only for a command with no way to clear or run anything: no setting,
 // unsetting or env, no shell, eval or source, no Env: drive, and every command that names a marker a reader of it.
 // The session-id names are markers too: a shell that sets one makes the next call read as another session (K493 group).
-const MARKER = /\b(CLAUDECODE|AI_AGENT|CLAUDE_CODE_SESSION_ID|ANTIGRAVITY_CONVERSATION_ID|GROK_SESSION_ID|KIT_WORKER_JOB|KIT_WORKER_TREE|CLAUDE_CODE_REMOTE|CLAUDE_SESSION_INGRESS_TOKEN_FILE)\b/i;
+const MARKER = /\b(CLAUDECODE|AI_AGENT|ANTIGRAVITY_AGENT|CLAUDE_CODE_SESSION_ID|ANTIGRAVITY_CONVERSATION_ID|GROK_SESSION_ID|KIT_WORKER_JOB|KIT_WORKER_TREE|CLAUDE_CODE_REMOTE|CLAUDE_SESSION_INGRESS_TOKEN_FILE)\b/i;
+const EARLY_PUSH_SET = /\bKIT_CI_EARLY_PUSH\s*\+?=|env:KIT_CI_EARLY_PUSH\b|SetEnvironmentVariable[^;|&\n]*KIT_CI_EARLY_PUSH|\bprintf\b[^;|&\n]*-v\s*KIT_CI_EARLY_PUSH\b/i;
+const GH_OVERRIDE_SET = /\b(GH_TOKEN|GH_HOST|GH_CONFIG_DIR)\s*\+?=|\b(unset|export\s+-n|declare\s+\+x|typeset\s+\+x|local\s+\+x)\b[^;|&\n]*\b(GH_TOKEN|GH_HOST|GH_CONFIG_DIR)\b|\benv(\.exe)?\s+([^;|&\n]*\s)?-u\s*(GH_TOKEN|GH_HOST|GH_CONFIG_DIR)\b|env:(GH_TOKEN|GH_HOST|GH_CONFIG_DIR)\b|SetEnvironmentVariable[^;|&\n]*(GH_TOKEN|GH_HOST|GH_CONFIG_DIR)|\bprintf\b[^;|&\n]*-v\s*(GH_TOKEN|GH_HOST|GH_CONFIG_DIR)\b/i;
 const MARKER_READERS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls', 'echo', 'printf', 'cat', 'type', 'get-content', 'gc', 'head', 'tail', 'git']);
 function markerOnlyNamed(text, again = true) {
 	// Read with git or gh written by its bare name, so a folder on its path (Git/cmd/git.exe) is not read as a shell.
@@ -913,7 +915,7 @@ function markerOnlyNamed(text, again = true) {
 	// Read as the shell reads it too (u"nset" is unset), and never with -v (printf -v sets a variable) or a redirect
 	// (a reader writing the marker's name into a file, a profile among them): the 1.28.0 sweep.
 	if (/(^|\s)-v\b|[<>]/.test(text) || markerOnlyNamed.strict(plainText(text, 'Bash').replace(/["']/g, ''))) return false;
-	if (/\b(CLAUDECODE|AI_AGENT)\s*\+?=|\b(unset|export|declare|typeset|local|readonly|set|setx|env|exec|eval|source|iex|invoke-expression|xargs|sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|start-process|saps|remove-item|ri|clear-item|cli|new-item|ni|set-item|si|set-content|sc|rv|remove-variable)(\.exe)?\b|env:|setenvironmentvariable|(^|[\s;|&(])\.\s|[`]|\$\(/i.test(text)) return false;
+	if (/\b(CLAUDECODE|AI_AGENT|ANTIGRAVITY_AGENT)\s*\+?=|\b(unset|export|declare|typeset|local|readonly|set|setx|env|exec|eval|source|iex|invoke-expression|xargs|sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|start-process|saps|remove-item|ri|clear-item|cli|new-item|ni|set-item|si|set-content|sc|rv|remove-variable)(\.exe)?\b|env:|setenvironmentvariable|(^|[\s;|&(])\.\s|[`]|\$\(/i.test(text)) return false;
 	if (/\b(CLAUDE_CODE_SESSION_ID|ANTIGRAVITY_CONVERSATION_ID|GROK_SESSION_ID|KIT_WORKER_JOB|KIT_WORKER_TREE|CLAUDE_CODE_REMOTE|CLAUDE_SESSION_INGRESS_TOKEN_FILE)\s*\+?=/i.test(unquotedText(text, false))) return false;
 	const segments = tokenize(joinContinuations(text));
 	for (let s = 0; s < segments.length; s++) {
@@ -1169,10 +1171,11 @@ function findOutward(text, depth, tool = '', strict = true) {
 	if (/(^|[\s;|&(/\\"'])claude(\.exe|\.cmd)?(\s|$)/i.test(text) && /<wake|author-id|trust=["']?principal/i.test(text)) return 'a session started with a thread message';
 	const flat = text.replace(/[\\`^]\r?\n/g, '').replace(/[\\`^'"]/g, '');
 	if (markersCleared(flat) && !markerOnlyNamed(text)) return MARKERS;
+	if (EARLY_PUSH_SET.test(flat) || GH_OVERRIDE_SET.test(flat)) return MARKERS;
 	// K163 (build 21): the owner's own push sets KIT_OWNER_PUSH to pass the pre-push hook's bound; a tool never does.
 	if (/KIT_OWNER_PUSH/i.test(flat)) return MARKERS;
-	// U6: the retired early-push switch is refused where it is set, so no tool carries a way round the CI push guard.
-	if (/KIT_CI_EARLY_PUSH\s*=|env:KIT_CI_EARLY_PUSH\b|SetEnvironmentVariable[^;|&\n]*KIT_CI_EARLY_PUSH/i.test(flat)) return MARKERS;
+	// U6: the retired early-push switch and gh auth/host/config overrides are refused where set, so no tool bypasses the CI push guard.
+	if (EARLY_PUSH_SET.test(flat) || GH_OVERRIDE_SET.test(flat)) return MARKERS;
 	// The pre-push hook lets a push to main or a tag through only with this marker set and the owner's pop-up yes, so
 	// setting it is the owner's yes.
 	if (/KIT_PUSH_APPROVED/i.test(flat)) return 'the push hook\'s owner-yes marker';
@@ -1520,6 +1523,7 @@ function bypassIn(text, depth = 0, tool = '') {
 	if (/\bGIT_(DIR|COMMON_DIR)\s*=/i.test(flat) && /\bgit\b/i.test(flat)) return 'git with its hooks moved';
 	if (/GIT_CONFIG_(KEY_\d+=\s*include|PARAMETERS=[^;&|\n]*include)/i.test(flat)) return 'git with its hooks moved';
 	if (markersCleared(flat) && !markerOnlyNamed(text)) return MARKERS;
+	if (EARLY_PUSH_SET.test(flat) || GH_OVERRIDE_SET.test(flat)) return MARKERS;
 	if (/(^|[\s=])--accept-host(?=$|[\s=;&|)])/i.test(flat) && /\binstall\b/i.test(flat)) return ACCEPTS;
 	// Check unsplit command chunks (raw and plainText) before comma-splitting for hookspath and includeIf.
 	for (const rawChunk of unsplitCommands(text, psShell)) {

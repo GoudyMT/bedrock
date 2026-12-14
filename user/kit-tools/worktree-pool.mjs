@@ -7,8 +7,17 @@ import { fileURLToPath } from 'node:url';
 const DEFAULT_SLOTS = 4;
 const DEFAULT_SHARDS = 4;
 
-// Same spelling rule as the ready queue: slash style and case never make two locks out of one file.
-const fileKey = (f) => String(f).replace(/\\/g, '/').replace(/^(\.\/)+/, '').toLowerCase();
+// Same spelling rule as the ready queue: POSIX normalize and reject absolute or parent-escaping paths.
+function fileKey(f) {
+	if (typeof f !== 'string') throw new Error('invalid file path');
+	const raw = f.trim().replace(/\\/g, '/');
+	if (!raw || raw.startsWith('/') || /^[a-zA-Z]:/.test(raw)) throw new Error('invalid file path');
+	const norm = path.posix.normalize(raw).replace(/\/+$/, '');
+	if (!norm || norm === '.' || norm === '..' || norm.startsWith('../') || norm.startsWith('/')) {
+		throw new Error('invalid file path');
+	}
+	return norm.toLowerCase();
+}
 
 /**
  * A pool of reusable slots, where no two active slots hold the same file.
@@ -28,7 +37,12 @@ export function createWorktreePool({ maxSlots = DEFAULT_SLOTS } = {}) {
 		acquire({ unitId, files } = {}) {
 			const no = (reason) => ({ ok: false, reason });
 			if (!unitId || !Array.isArray(files) || files.length === 0) return no('acquire needs a unitId and files');
-			const keys = files.map(fileKey);
+			let keys;
+			try {
+				keys = files.map(fileKey);
+			} catch {
+				return no('invalid file path');
+			}
 			for (const slot of active.values()) {
 				if (slot.unitId === unitId) return no('unit already holds a slot');
 				if (keys.some((k) => slot.keys.has(k))) return no(`files are locked by ${slot.unitId}`);

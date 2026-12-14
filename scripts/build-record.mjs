@@ -158,11 +158,21 @@ export const fixLine = (f) => `${String(f.text).trim().replace(/\.$/, '')}. Fixe
 // file it covers is release metadata. Agent instruction files and eval records are never metadata, wherever they sit.
 const META_ONLY = 'none: metadata-only';
 const META_ONLY_ALLOW = [/^README\.md$/, /^CHANGELOG\.md$/, /^VERSION$/, /^docs\/(?!evals\/)(?:[\w.-]+\/)*[\w.-]+\.(?:md|json|svg|png)$/i];
-const metaOnlyAllowed = (file) => typeof file === 'string' && !file.split('/').some((s) => s === '.' || s === '..' || /^(evals|agents\.md|claude\.md)$/i.test(s)) && META_ONLY_ALLOW.some((re) => re.test(file));
+const metaOnlyAllowed = (file) => typeof file === 'string' && !file.split('/').some((s) => s === '.' || s === '..' || /^(evals|agents(?:\.local)?\.md|claude(?:\.local)?\.md)$/i.test(s)) && META_ONLY_ALLOW.some((re) => re.test(file));
 const claimsMetaOnly = (rec) => ({
 	items: (Array.isArray(rec.items) ? rec.items : []).filter((it) => it && (it.test === META_ONLY || it.tests === META_ONLY)),
 	fixes: (rec.sweep && Array.isArray(rec.sweep.fixes) ? rec.sweep.fixes : []).filter((f) => f && f.test === META_ONLY),
 });
+// File-like paths named inside an item's evidence string, so boilerplate VERSION/CHANGELOG.md in files cannot hide code.
+function evidencePaths(evidence) {
+	const out = new Set();
+	for (const raw of String(evidence || '').split(/[\s,;()[\]{}"'`]+/)) {
+		const tok = raw.replace(/\\/g, '/').replace(/(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$/, '').replace(/(?<=[A-Za-z0-9_-])[.:]+$/, '');
+		if (!tok) continue;
+		if (tok.includes('/') || /^(?:Makefile|Dockerfile|Jenkinsfile|Vagrantfile|Procfile)$/.test(tok) || /^[\w.-]+\.[A-Za-z][A-Za-z0-9]*$/.test(tok)) out.add(tok);
+	}
+	return [...out];
+}
 
 const ROLLBACK_FILE = 'build-record-parity-rollback.json';
 const ROLLBACK_MAX_BYTES = 4096;
@@ -179,7 +189,7 @@ function parityOf(raw) {
 // small plain file; anything else there is a fault, never read as "not rolled back".
 function rollbackState(root) {
 	const common = safeSpawn.gitRead(root, ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
-	if (common.status !== 0) return { rolled: false };
+	if (common.status !== 0) return { rolled: true };
 	const at = path.join(path.resolve(root, common.stdout.trim()), ROLLBACK_FILE);
 	const bad = { rolled: true, fault: `${ROLLBACK_FILE} in the git common folder is not a plain file of ${ROLLBACK_MAX_BYTES} bytes or less holding {"rollback": true or false}` };
 	try {
@@ -205,7 +215,7 @@ function rollbackState(root) {
 
 // Whether "none: metadata-only" is open, and what is wrong with the settings that decide it. With a base, the base's own
 // kit.config.json must say enforce too, so a pull request cannot switch the mode on for itself.
-function parityState(root, base) {
+function parityState(root, base, { requireBase = false } = {}) {
 	const faults = [];
 	let head = null;
 	try { head = parityOf(fs.readFileSync(path.join(root, 'kit.config.json'), 'utf8')); } catch { /* named below */ }
@@ -215,24 +225,28 @@ function parityState(root, base) {
 		// gitRead drops GIT_NO_REPLACE_OBJECTS, so the flag keeps a replace ref from passing as the base's file.
 		const shown = safeSpawn.gitRead(root, ['--no-replace-objects', 'show', '--end-of-options', `${base}:kit.config.json`], { encoding: 'utf8' });
 		trusted = shown.status === 0 ? parityOf(shown.stdout) : null;
-		if (!trusted) faults.push(`the kit.config.json at ${base} has no whole buildRecordParity`);
+		if (!trusted) {
+			if (requireBase) faults.push(`the kit.config.json at ${base} has no whole buildRecordParity`);
+			else trusted = { mode: 'shadow', rollback: false };
+		}
 	}
 	const local = rollbackState(root);
 	if (local.fault) faults.push(local.fault);
-	const enforce = !faults.length && !local.rolled && [head, trusted].every((p) => p.mode === 'enforce' && !p.rollback);
+	const enforce = !faults.length && !local.rolled && Boolean(head && trusted) && [head, trusted].every((p) => p.mode === 'enforce' && !p.rollback);
 	return { faults, enforce };
 }
 
-// Each "none: metadata-only" in a record: open at all, and each item's files in the allow list.
+// Each "none: metadata-only" in a record: open at all, and each item's files and evidence paths in the allow list.
 function metaOnlyProblems(rec, { root, base } = {}) {
 	const { items, fixes } = claimsMetaOnly(rec);
 	const out = [];
 	if (!items.length && !fixes.length) return out;
-	if (!(atLeast(rec, 2, 2) && root && parityState(root, base).enforce)) out.push(`"${META_ONLY}" is accepted only from 2.2.0 with buildRecordParity.mode enforce and rollback false; shadow mode or a rollback refuses it`);
+	if (!(atLeast(rec, 2, 2) && root && parityState(root, base, { requireBase: true }).enforce)) out.push(`"${META_ONLY}" is accepted only from 2.2.0 with buildRecordParity.mode enforce and rollback false; shadow mode or a rollback refuses it`);
 	for (const it of items) {
 		const files = Array.isArray(it.files) ? it.files : [];
 		if (!files.length) out.push(`item ${it.id} says ${META_ONLY} but names no files`);
 		for (const f of files) if (!metaOnlyAllowed(f)) out.push(`item ${it.id} says ${META_ONLY}, but ${String(f).slice(0, 120)} is not in META_ONLY_ALLOW`);
+		for (const p of evidencePaths(it.evidence)) if (!metaOnlyAllowed(p)) out.push(`item ${it.id} says ${META_ONLY}, but its evidence names ${p.slice(0, 120)}, which is not in META_ONLY_ALLOW`);
 	}
 	return out;
 }
@@ -838,7 +852,9 @@ function notesAuditProblems(root, rec) {
 
 // The 2.2.0 checks of check: the parity settings, the two test counts, the metadata-only files and the notes audit.
 function retroProblems(root, rec, { base, inRepo }) {
-	const out = [...parityState(root, base).faults];
+	const claimed = claimsMetaOnly(rec);
+	const hasMetaOnly = claimed.items.length > 0 || claimed.fixes.length > 0;
+	const out = [...parityState(root, base, { requireBase: hasMetaOnly }).faults];
 	const head = process.env.PR_HEAD;
 	if (!base || !head) {
 		if (process.env.CI === 'true') out.push('ci-missing-env: CI needs PR_BASE and PR_HEAD to count the tests');
@@ -873,14 +889,33 @@ export function checkRepo(root, file, { closeout = true, base = process.env.PR_B
 	// The build 14 sweep: a row's severity and flags are typed, so a guard fix typed medium shipped with no test. In a
 	// repo, each row's commit must resolve, and a row with no test may not change a guard or gate file.
 	const inRepo = safeSpawn.gitRead(root, ['rev-parse', '--git-dir'], { encoding: 'utf8' }).status === 0;
+	const gitNoReplace = (args) => safeSpawn.gitRead(root, ['--no-replace-objects', ...args], { encoding: 'utf8' });
+	const headRef = process.env.PR_HEAD || 'HEAD';
+	let range = null;
+	if (inRepo && base) {
+		const b = gitNoReplace(['rev-parse', '--verify', '--quiet', '--end-of-options', `${base}^{commit}`]);
+		const h = gitNoReplace(['rev-parse', '--verify', '--quiet', '--end-of-options', `${headRef}^{commit}`]);
+		const mb = b.status === 0 && h.status === 0 ? gitNoReplace(['merge-base', b.stdout.trim(), h.stdout.trim()]) : { status: 1 };
+		if (mb.status === 0) range = { mergeBase: mb.stdout.trim(), head: h.stdout.trim() };
+	}
 	for (const f of (inRepo && rec.sweep && Array.isArray(rec.sweep.fixes) ? rec.sweep.fixes : [])) {
 		if (!f || typeof f.commit !== 'string' || !f.commit.trim()) continue;
+		const rev = gitNoReplace(['rev-parse', '--verify', '--quiet', '--end-of-options', `${f.commit}^{commit}`]);
+		if (rev.status !== 0) { found.push(`fix ${f.id} commit ${f.commit} is not a commit here`); continue; }
+		const fixSha = rev.stdout.trim();
 		// Both names of a rename, and a merge's changes against its first parent, so neither hides a file.
-		const shown = safeSpawn.gitRead(root, ['show', '--no-renames', '-m', '--first-parent', '--name-only', '--format=', '--end-of-options', `${f.commit}^{commit}`], { encoding: 'utf8' });
+		const shown = gitNoReplace(['show', '--no-renames', '-m', '--first-parent', '--name-only', '--format=', '--end-of-options', fixSha]);
 		if (shown.status !== 0) { found.push(`fix ${f.id} commit ${f.commit} is not a commit here`); continue; }
-		const guarded = shown.stdout.split('\n').filter((p) => GUARDED.test(p));
+		const files = shown.stdout.split('\n').filter(Boolean);
+		if (!files.length) found.push(`fix ${f.id} commit ${f.commit} changes no files`);
+		if (range) {
+			const inHead = gitNoReplace(['merge-base', '--is-ancestor', fixSha, range.head]).status === 0;
+			const inBase = gitNoReplace(['merge-base', '--is-ancestor', fixSha, range.mergeBase]).status === 0;
+			if (!inHead || inBase) found.push(`fix ${f.id} commit ${f.commit} is not in ${base}..${headRef}`);
+		}
+		const guarded = files.filter((p) => GUARDED.test(p));
 		if ((f.test === NO_TEST || f.test === META_ONLY) && guarded.length) found.push(`fix ${f.id} changes ${guarded.join(', ')}, a guard or gate file: mark it security and name its test`);
-		const code = f.test === META_ONLY ? shown.stdout.split('\n').filter((p) => p && !metaOnlyAllowed(p)) : [];
+		const code = f.test === META_ONLY ? files.filter((p) => !metaOnlyAllowed(p)) : [];
 		if (code.length) found.push(`fix ${f.id} says ${META_ONLY}, but its commit changes ${code.slice(0, 5).join(', ')}, which is not in META_ONLY_ALLOW`);
 	}
 	if (atLeast(rec, 2, 2)) found.push(...retroProblems(root, rec, { base, inRepo }));
@@ -888,7 +923,7 @@ export function checkRepo(root, file, { closeout = true, base = process.env.PR_B
 	// this build did not do. A path the repo does not track, or text that is no path, is not read. Without a base (a
 	// local run outside a pull request) nothing is compared.
 	if (inRepo && base && Array.isArray(rec.items)) {
-		const diff = safeSpawn.gitRead(root, ['diff', '--name-only', '-z', '--end-of-options', `${base}..HEAD`], { encoding: 'utf8' });
+		const diff = gitNoReplace(['diff', '--name-only', '-z', '--end-of-options', `${base}..HEAD`]);
 		const tracked = safeSpawn.gitRead(root, ['ls-files', '-z'], { encoding: 'utf8' });
 		if (diff.status !== 0) found.push(`base ${base} is not a commit here, so the evidence paths cannot be compared with base..HEAD`);
 		else {

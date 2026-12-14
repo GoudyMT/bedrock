@@ -788,7 +788,7 @@ fi
   common=$(git rev-parse --git-common-dir)
   # The owner's marker is a variable a run-time-built name could set past the guard, so it counts only in a shell with
   # neither AI marker; the guard holds a command that clears those.
-  if [ "$KIT_OWNER_PUSH" = "1" ] && [ -n "$AI_AGENT$CLAUDECODE" ]; then
+  if [ "$KIT_OWNER_PUSH" = "1" ] && [ -n "$AI_AGENT$CLAUDECODE$ANTIGRAVITY_AGENT" ]; then
     echo "Push blocked: KIT_OWNER_PUSH is the owner's own, from their own terminal; this shell is an AI's. Ask the owner; after a yes, run the push with KIT_PUSH_APPROVED=1." >&2
     exit 1
   elif [ "$KIT_OWNER_PUSH" = "1" ]; then
@@ -959,9 +959,9 @@ guard="$(dirname "$0")/../.claude/ci-push-guard.mjs"
 if [ -f "$guard" ]; then
   printf '%s\n' "$refs" | node "$guard" "$1" "$2" || exit 1
 else
-  # The guard judges only a GitHub push (release-check.mjs repoOf), so only that push is held without it.
+  # The guard judges only a GitHub push (ci-push-guard.mjs githubRepoOf), so only that push is held without it.
   case "$2" in
-    https://github.com/*|git@github.com:*|ssh://git@github.com/*)
+    *[Gg][Ii][Tt][Hh][Uu][Bb].[Cc][Oo][Mm][:/]*)
       echo "Push blocked: the CI push guard (.claude/ci-push-guard.mjs) is missing; reinstall the kit." >&2
       exit 1 ;;
   esac
@@ -971,10 +971,10 @@ fi
 # checked is the one being pushed, with a base to measure from. A push that only deletes sends no tree to check.
 case "$up" in
   */project)
-    if [ -f "$up/../scripts/verify.mjs" ] && [ -f ./scripts/kit.mjs ] && [ -f ./scripts/verify.mjs ] &&
-      { git rev-parse -q --verify 'origin/main^{commit}' >/dev/null 2>&1 || git rev-parse -q --verify 'main^{commit}' >/dev/null 2>&1; } &&
+    parity_base=$(git rev-parse -q --verify 'origin/main^{commit}' 2>/dev/null || git rev-parse -q --verify 'main^{commit}' 2>/dev/null || true)
+    if [ -f "$up/../scripts/verify.mjs" ] && [ -f ./scripts/kit.mjs ] && [ -f ./scripts/verify.mjs ] && [ -n "$parity_base" ] &&
       printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then
-      node ./scripts/verify.mjs --ci-parity || { echo "Push blocked: CI's tracked-tree checks fail here (node scripts/verify.mjs --ci-parity). Fix them, then push." >&2; exit 1; }
+      (unset BASE_SHA; node ./scripts/verify.mjs --ci-parity "$parity_base") || { echo "Push blocked: CI's tracked-tree checks fail here (node scripts/verify.mjs --ci-parity). Fix them, then push." >&2; exit 1; }
     fi ;;
 esac
 # Logged last: an owner push the log cannot record does not go.

@@ -244,7 +244,7 @@ function treeChecks(root, baseDir, base) {
 			if (ran.status !== 0) return ran;
 		}
 		const commits = read(root, ['rev-list', '--no-merges', `${base}..HEAD`]).stdout.split('\n').filter(Boolean);
-		return kitTemp.withTemp('kit-parity-msg-', (dir) => {
+		const msgRes = kitTemp.withTemp('kit-parity-msg-', (dir) => {
 			const file = path.join(dir, 'msg.txt');
 			for (const c of commits) {
 				fs.writeFileSync(file, read(root, ['log', '-1', '--format=%B', c]).stdout);
@@ -253,6 +253,19 @@ function treeChecks(root, baseDir, base) {
 			}
 			return { status: 0 };
 		});
+		if (msgRes.status !== 0) return msgRes;
+		const allCommits = read(root, ['rev-list', `${base}..HEAD`]).stdout.split('\n').filter(Boolean);
+		for (const c of allCommits) {
+			const [an = '', ae = '', cn = '', ce = ''] = read(root, ['log', '-1', '--format=%an%x00%ae%x00%cn%x00%ce', c]).stdout.replace(/\r?\n$/, '').split('\0');
+			const ran = node([s, 'ident'], {
+				GIT_AUTHOR_NAME: an,
+				GIT_AUTHOR_EMAIL: ae,
+				GIT_COMMITTER_NAME: cn,
+				GIT_COMMITTER_EMAIL: ce,
+			});
+			if (ran.status !== 0) return { status: ran.status, stdout: `commit ${c}\n${ran.stdout || ''}`, stderr: ran.stderr };
+		}
+		return { status: 0 };
 	});
 	simple('secret-scan', 'project/.claude/secret-shapes.mjs', base);
 	simple('scrub', 'scripts/kit.mjs', 'scrub');
@@ -297,7 +310,7 @@ function ciParity(root, given, asJson) {
 }
 
 function main(args) {
-	const opt =(name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+	const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 	const asJson = args.includes('--json');
 	const need = (name) => {
 		const value = opt(name);

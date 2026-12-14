@@ -1048,18 +1048,95 @@ function plainFileText(file) {
 	return fs.readFileSync(file, 'utf8');
 }
 
-// The repo a path sits in: its worktree root, or null outside every repo.
-function repoAbove(file) {
-	for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
-		if (fs.existsSync(path.join(dir, '.git'))) return dir;
+function normSeg(s) {
+	return s.replace(/:.*$/, '').replace(/[. ]+$/, '').toLowerCase();
+}
+
+function hasDotGitSegment(file) {
+	return file.split(/[\\/]+/).some((s) => normSeg(s) === '.git');
+}
+
+function isPreflightLockFile(file) {
+	return normSeg(path.basename(file)) === 'kit-preflight-lock.json';
+}
+
+function isInsideDir(target, dir) {
+	const a = process.platform === 'win32' ? target.toLowerCase() : target;
+	const b = process.platform === 'win32' ? dir.toLowerCase() : dir;
+	const rel = path.relative(b, a);
+	return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function gitDirsOf(root) {
+	const dotGit = path.join(root, '.git');
+	let gitDir = dotGit;
+	const st = fs.lstatSync(dotGit);
+	if (st.isFile()) {
+		const text = plainFileText(dotGit);
+		const m = text !== null && /^gitdir:\s*(.+)$/m.exec(text);
+		if (!m) throw new Error('.git file has no gitdir');
+		gitDir = path.resolve(root, m[1].trim());
+	} else if (!st.isDirectory()) {
+		throw new Error('.git is not a folder or file');
+	}
+	let common = gitDir;
+	try {
+		common = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim());
+	} catch { /* not a linked worktree */ }
+	return { gitDir, common };
+}
+
+function isRealGitRoot(dir) {
+	const dotGit = path.join(dir, '.git');
+	try {
+		const st = fs.lstatSync(dotGit);
+		if (st.isDirectory()) return fs.lstatSync(path.join(dotGit, 'HEAD')).isFile();
+		if (st.isFile()) {
+			const text = plainFileText(dotGit);
+			const m = text !== null && /^gitdir:\s*(.+)$/m.exec(text);
+			if (!m) return false;
+			return fs.lstatSync(path.join(path.resolve(dir, m[1].trim()), 'HEAD')).isFile();
+		}
+	} catch { /* not a real git root */ }
+	return false;
+}
+
+function repoRootForDir(startDir) {
+	for (let dir = startDir; ; dir = path.dirname(dir)) {
+		if (isRealGitRoot(dir)) return dir;
 		if (path.dirname(dir) === dir) return null;
 	}
 }
 
+// The repo a path sits in: its worktree root, or null outside every repo.
+function repoAbove(file) {
+	return repoRootForDir(path.dirname(file));
+}
+
+function insideGitDirs(file, root) {
+	try {
+		const { gitDir, common } = gitDirsOf(root);
+		for (const d of [gitDir, common]) {
+			if (isInsideDir(file, d)) return true;
+			try {
+				if (isInsideDir(file, fs.realpathSync(d))) return true;
+			} catch { /* realpath unavailable */ }
+		}
+	} catch { /* unreadable git dir handled by caller */ }
+	return false;
+}
+
 // Why a write to this absolute path is held, or null.
-function preflightFaultFor(file) {
+function preflightFaultFor(file, cwd) {
+	if (isPreflightLockFile(file)) return 'direct writes to kit-preflight-lock.json are held';
+	if (hasDotGitSegment(file)) return 'direct writes inside .git are held';
+	if (cwd) {
+		const cwdRoot = repoRootForDir(path.resolve(cwd));
+		if (cwdRoot !== null && insideGitDirs(file, cwdRoot)) return 'direct writes inside the git common directory are held';
+	}
 	const root = repoAbove(file);
 	if (root === null) return null;
+	if (insideGitDirs(file, root)) return 'direct writes inside the git common directory are held';
 	const kitDir = path.join(root, '.kit');
 	try {
 		const kst = fs.lstatSync(kitDir);
@@ -1078,7 +1155,7 @@ function preflightFaultFor(file) {
 	const segs = rawRel.split('/');
 	const hasStream = segs.some((s) => s.includes(':'));
 	const normRel = segs.map((s) => s.replace(/:.*$/, '').replace(/[. ]+$/, '')).join('/');
-	if (!hasStream && normRel.toLowerCase() !== '.kit/preflight-policy.json' && PREFLIGHT_EXEMPT.test(normRel)) return null;
+	if (!hasStream && !segs.some((s) => normSeg(s) === '.git') && normRel.toLowerCase() !== '.kit/preflight-policy.json' && PREFLIGHT_EXEMPT.test(normRel)) return null;
 	let pattern;
 	let policy;
 	try {
@@ -1091,11 +1168,7 @@ function preflightFaultFor(file) {
 		return `.kit/preflight-policy.json cannot be used (${String(e && e.message).slice(0, 80)})`;
 	}
 	try {
-		const dotGit = path.join(root, '.git');
-		let gitDir = dotGit;
-		if (fs.statSync(dotGit).isFile()) gitDir = path.resolve(root, /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'))[1].trim());
-		let common = gitDir;
-		try { common = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim()); } catch { /* not a linked worktree */ }
+		const { gitDir, common } = gitDirsOf(root);
 		const head = /^ref:\s*refs\/heads\/(.+?)\s*$/m.exec(fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8'));
 		const branch = head ? head[1] : '';
 		if (!branch || !pattern.test(branch)) return null;
@@ -1131,7 +1204,7 @@ function preflightHold(input) {
 	const cwd = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
 	// The path as written and the file a link leads to are both held, so no link moves a write past the exempt folders.
 	for (const file of new Set([path.resolve(cwd, expandUserPath(raw)), resolveRealPath(raw, cwd)])) {
-		const why = preflightFaultFor(file);
+		const why = preflightFaultFor(file, cwd);
 		if (why !== null) return denyRead(`Held: preflight lock: ${why}. The lead runs plan-check.mjs <plan.md> --preflight on this branch.`);
 	}
 	return null;

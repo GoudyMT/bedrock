@@ -3327,12 +3327,13 @@ const DIET_LATCH_MAX = 4096;
 
 // Only no file, or a small plain file saying active: false, is not latched.
 function dietLatched(commonDir) {
-  if (!commonDir) return false;
+  if (typeof commonDir !== 'string' || !commonDir.trim()) return true;
   const file = path.join(commonDir, DIET_LATCH);
   try {
     const st = fs.lstatSync(file);
     if (!st.isFile() || st.size > DIET_LATCH_MAX) return true;
-    return JSON.parse(fs.readFileSync(file, 'utf8')).active !== false;
+    const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return !rec || rec.active !== false;
   } catch (e) {
     return e.code !== 'ENOENT';
   }

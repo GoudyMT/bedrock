@@ -33,10 +33,27 @@ function lstat(file) {
 const isPlainOrAbsent = (file) => { const st = lstat(file); return st === null || st.isFile(); };
 
 function latch(rollbackDir, name, reason) {
+	const file = path.join(rollbackDir, name);
+	const payload = `${JSON.stringify({ active: true, reason, at: new Date().toISOString() })}\n`;
 	try {
 		fs.mkdirSync(rollbackDir, { recursive: true });
-		fs.writeFileSync(path.join(rollbackDir, name), `${JSON.stringify({ active: true, reason, at: new Date().toISOString() })}\n`, { flag: 'wx' });
-	} catch { /* an existing latch keeps its first reason; the caller refuses either way */ }
+		const st = lstat(file);
+		if (st === null) {
+			fs.writeFileSync(file, payload, { flag: 'wx' });
+			return;
+		}
+		if (!st.isFile()) return;
+		const cur = JSON.parse(fs.readFileSync(file, 'utf8'));
+		if (!cur || cur.active !== false) return;
+		const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+		try {
+			fs.writeFileSync(tmp, payload, { flag: 'wx' });
+			fs.renameSync(tmp, file);
+		} catch (e) {
+			try { fs.rmSync(tmp, { force: true }); } catch { /* ignore cleanup */ }
+			throw e;
+		}
+	} catch { /* an existing active latch keeps its first reason; the caller refuses either way */ }
 }
 
 // A latch file that cannot be read or parsed counts as active.
@@ -171,17 +188,34 @@ export function evaluateRotationMeter(input, { rollbackDir } = {}) {
 
 // --- #59: b5b shadow log and routing gate ---
 
+const isScalar = (v) => v === null || typeof v === 'string' || typeof v === 'boolean' || Number.isFinite(v);
+
 // The row's one-line JSON, or why it is refused. undefined is refused because JSON.stringify drops it silently.
 function routeRow(row) {
-	if (!isObject(row) || !isObject(row.sess)) return { why: 'ROW_SHAPE' };
-	const values = [...Object.values(row), ...Object.values(row.sess)];
+	if (!isObject(row)) return { why: 'ROW_SHAPE' };
+	const sess = row.sess;
+	if (!isObject(sess)) return { why: 'ROW_SHAPE' };
+	const rowKeys = Object.keys(row);
+	const sessKeys = Object.keys(sess);
+	const cleanRow = Object.create(null);
+	const cleanSess = Object.create(null);
+	for (const k of rowKeys) cleanRow[k] = k === 'sess' ? sess : row[k];
+	for (const k of sessKeys) cleanSess[k] = sess[k];
+	const values = [...Object.values(cleanRow), ...Object.values(cleanSess)];
 	if (values.some((v) => v === undefined)) return { why: 'UNDEFINED_FIELD' };
-	if (Object.keys(row).includes('evRef')) return { why: 'EVREF_FORBIDDEN' };
-	if (Object.keys(row).some((k) => !ROUTE_ROW_KEYS.includes(k))) return { why: 'ROW_KEY' };
-	if (Object.keys(row.sess).some((k) => !B5B_SESS_KEYS.includes(k))) return { why: 'SESS_KEY' };
-	// Scalars only, so a nested object cannot carry a key the whitelist never sees.
-	if (values.some((v) => v !== row.sess && v !== null && !['string', 'boolean'].includes(typeof v) && !Number.isFinite(v))) return { why: 'ROW_VALUE' };
-	const line = JSON.stringify(row);
+	if (rowKeys.includes('evRef')) return { why: 'EVREF_FORBIDDEN' };
+	if (rowKeys.some((k) => !ROUTE_ROW_KEYS.includes(k))) return { why: 'ROW_KEY' };
+	if (sessKeys.some((k) => !B5B_SESS_KEYS.includes(k))) return { why: 'SESS_KEY' };
+	// Scalars only, so a nested object or circular sess cannot carry a key the whitelist never sees.
+	if (rowKeys.some((k) => k !== 'sess' && !isScalar(cleanRow[k]))) return { why: 'ROW_VALUE' };
+	if (sessKeys.some((k) => !isScalar(cleanSess[k]))) return { why: 'ROW_VALUE' };
+	cleanRow.sess = cleanSess;
+	let line;
+	try {
+		line = JSON.stringify(cleanRow);
+	} catch {
+		return { why: 'ROW_VALUE' };
+	}
 	if (!isAscii(line)) return { why: 'NON_ASCII' };
 	if (Buffer.byteLength(line) > ROW_MAX_BYTES) return { why: 'OVERSIZE' };
 	return { line };
@@ -338,7 +372,8 @@ export function checkManifestHandoffParity(manifest, handoff, { rollbackDir } = 
 	const { handoffPath, expectBuild } = handoff;
 	if (typeof handoffPath !== 'string' || !handoffPath || manifest.handoffPath !== handoffPath) return refuse('HANDOFF_PATH_MISMATCH');
 	// The handoff's file name is the build's name, so a manifest and handoff cannot agree on some other build.
-	if (typeof expectBuild !== 'string' || path.basename(handoffPath, path.extname(handoffPath)) !== expectBuild || manifest.build !== expectBuild) return refuse('BUILD_MISMATCH');
+	const normPath = handoffPath.replace(/\\/g, '/');
+	if (typeof expectBuild !== 'string' || path.posix.basename(normPath, path.posix.extname(normPath)) !== expectBuild || manifest.build !== expectBuild) return refuse('BUILD_MISMATCH');
 	const wanted = markerSet(handoff.markers);
 	const have = markerSet(manifest.markers);
 	if (!wanted || !have || wanted.length !== have.length || wanted.some((m) => !have.includes(m))) return refuse('MARKER_MISMATCH');

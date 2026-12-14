@@ -31,7 +31,7 @@ const TAP = /^\s*(not ok|ok) \d+ - (.*?)(?: # (SKIP|TODO)\b.*)?$/;
 const HUNK = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/;
 
 // The kit runner's switches stay out of the child runs; KIT_MAP_OFF stops map-trace from re-injecting map vars.
-const childEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^KIT_|^NODE_TEST_CONTEXT$/.test(k))), KIT_MAP_OFF: '1' });
+export const childEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^KIT_|^NODE_TEST_CONTEXT$|^BASE_SHA$/.test(k))), KIT_MAP_OFF: '1' });
 
 // The new-file line numbers a commit adds to one file.
 function addedLines(repo, hash, file) {
@@ -392,12 +392,21 @@ function precheckRefusal(repo, unit) {
 	return 'kit-precheck-pass.jsonl holds no signed pass receipt for the live HEAD';
 }
 
-// The closeout's --ci-parity: CI's tracked-tree checks, by the kit source's verify.mjs beside this tool, from the range's
-// base. Returns the fault lines; an installed kit holds no verify.mjs, and says so.
-function parityFaults(repo, base) {
-	const verify = fileURLToPath(new URL('../../scripts/verify.mjs', import.meta.url));
-	if (!fs.existsSync(verify)) {
-		process.stdout.write('ci-parity: not run: no scripts/verify.mjs beside this tool (the kit source holds it)\n');
+const isKitTree = (root) => fs.existsSync(path.join(root, 'kit.config.json')) && fs.existsSync(path.join(root, 'scripts', 'kit.mjs')) && fs.existsSync(path.join(root, 'rules'));
+
+// The closeout's --ci-parity: CI's tracked-tree checks, by verify.mjs (kit source or beside this tool), from the range's
+// base. Fails closed on a kit tree if verify.mjs is absent; a non-kit tree has no tracked-tree check to run.
+export function parityFaults(repo, base, verifyOverride) {
+	const candidates = verifyOverride !== undefined
+		? (verifyOverride ? [verifyOverride] : [])
+		: [
+			fileURLToPath(new URL('../../scripts/verify.mjs', import.meta.url)),
+			fileURLToPath(new URL('./verify.mjs', import.meta.url)),
+		];
+	const verify = candidates.find((p) => fs.existsSync(p));
+	if (!verify) {
+		if (isKitTree(repo)) return ['ci-parity: verify.mjs is missing beside unit-check.mjs on a kit tree; reinstall the kit'];
+		process.stdout.write('ci-parity: not run: no verify.mjs beside this tool (the kit source holds it)\n');
 		return [];
 	}
 	const r = spawnSync(process.execPath, [verify, '--ci-parity', ...(base ? [base] : [])], { cwd: repo, env: childEnv(), encoding: 'utf8', timeout: 900000, maxBuffer: 64 * 1024 * 1024, windowsHide: true });

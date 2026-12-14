@@ -151,7 +151,8 @@ export function runwayTurns({ startTok, growthPerTurn, warnCap = WARN_CAP, rotCa
  *     { state: 'ok' | 'warn' | 'rot', tokens, warnCap, rotCap }
  */
 export function contextRotState({ tokens, warnCap = WARN_CAP, rotCap = ROT_CAP } = {}) {
-	const state = tokens >= rotCap ? 'rot' : tokens >= warnCap ? 'warn' : 'ok';
+	const n = count(tokens);
+	const state = n >= rotCap ? 'rot' : n >= warnCap ? 'warn' : 'ok';
 	return { state, tokens, warnCap, rotCap };
 }
 

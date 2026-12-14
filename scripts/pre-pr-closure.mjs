@@ -5,7 +5,7 @@
 //
 // Usage (from the repo):
 //   node scripts/pre-pr-closure.mjs [--input <closure.json>] [--json]
-//   <closure.json>: { artifacts?, closeout?, headSha?, receipts? }; a check whose input is absent is not asked.
+//   <closure.json>: { artifacts?, closeout?, receipts? }; a check whose input is absent is not asked.
 // Exit 0 closed, 1 a finding, 2 could not run.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,9 +27,50 @@ const textOf = (file) => {
 	}
 };
 
+const isWithin = (base, target, allowSame = false) => {
+	const r = path.relative(base, target);
+	if (r === '') return allowSame;
+	return r !== '..' && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r);
+};
+
 const inside = (root, rel) => {
-	const r = path.relative(root, path.resolve(root, rel));
-	return r !== '' && r !== '..' && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r);
+	if (typeof rel !== 'string' || !rel) return false;
+	const resolvedRoot = path.resolve(root);
+	const resolvedTarget = path.resolve(resolvedRoot, rel);
+	if (!isWithin(resolvedRoot, resolvedTarget)) return false;
+	let realRoot;
+	try {
+		realRoot = fs.realpathSync.native(resolvedRoot);
+	} catch {
+		return false;
+	}
+	let probe = resolvedTarget;
+	while (true) {
+		try {
+			fs.lstatSync(probe);
+		} catch (e) {
+			if (e && e.code === 'ENOENT') {
+				const parent = path.dirname(probe);
+				if (parent === probe) return false;
+				probe = parent;
+				continue;
+			}
+			return false;
+		}
+		try {
+			const realProbe = fs.realpathSync.native(probe);
+			return isWithin(realRoot, realProbe, probe !== resolvedTarget);
+		} catch {
+			return false;
+		}
+	}
+};
+
+const isModuleImport = (prefix) => {
+	const code = prefix.replace(/\/\*[\s\S]*?\*\//g, '');
+	if (code.includes('//') || code.includes('/*')) return false;
+	if (/^\s*(?:(?:import|export)\b[^;\n]*\bfrom|import|\}\s*from)\s+$/.test(code)) return true;
+	return /(?:^|[\s(=:,;!?&|])(?:import|require)\s*\(\s*$/.test(code);
 };
 
 /**
@@ -52,7 +93,7 @@ export function checkInstallClosure({ repoDir }) {
 			const rel = m[2];
 			// A module's own relative import is not an install target.
 			const lineStart = text.lastIndexOf('\n', m.index) + 1;
-			if (/\b(?:import|from|require)\b[^\n]*$/.test(text.slice(lineStart, m.index))) continue;
+			if (isModuleImport(text.slice(lineStart, m.index))) continue;
 			if (!inside(repoDir, rel)) findings.push(`${installer}: ${rel} leaves the repo`);
 			else if (!fs.existsSync(path.join(repoDir, rel))) findings.push(`${installer}: ${rel} is missing`);
 		}
@@ -73,7 +114,7 @@ export function checkInstallClosure({ repoDir }) {
 export function checkProducerConsumer({ repoDir, artifacts = [] }) {
 	const findings = [];
 	for (const a of artifacts) {
-		const name = a && a.name;
+		const name = typeof a?.name === 'string' && a.name.trim() ? a.name : '';
 		if (!name) {
 			findings.push('an artifact has no name');
 			continue;
@@ -84,6 +125,7 @@ export function checkProducerConsumer({ repoDir, artifacts = [] }) {
 			for (const rel of list) {
 				const text = inside(repoDir, rel) ? textOf(path.join(repoDir, rel)) : null;
 				if (text === null) findings.push(`${name}: ${role} ${rel} cannot be read`);
+				else if (!text.includes(name)) findings.push(`${name}: ${role} ${rel} does not reference ${name}`);
 			}
 		}
 		const fence = a.fence && inside(repoDir, a.fence) ? textOf(path.join(repoDir, a.fence)) : null;
@@ -116,7 +158,7 @@ export function checkCloseoutHead({ closeout, headSha }) {
 }
 
 /**
- * Every claim holds at least one command that ran red (a whole, non-zero exit code).
+ * Every claim holds at least one command that ran red (a whole exit code in 1..255).
  *
  * Args:
  *     receipts: [{ claim, commands: [{ command, exitCode }] }]
@@ -129,8 +171,8 @@ export function verifyClaimReceipts(receipts) {
 	const findings = [];
 	for (const r of receipts) {
 		const commands = Array.isArray(r?.commands) ? r.commands : [];
-		const red = commands.some((c) => c && c.command && Number.isInteger(c.exitCode) && c.exitCode !== 0);
-		if (!red) findings.push(`receipts: claim ${r?.claim ?? '(unnamed)'} has no red command with a whole exit code`);
+		const red = commands.some((c) => c && typeof c.command === 'string' && c.command.trim().length > 0 && Number.isInteger(c.exitCode) && c.exitCode >= 1 && c.exitCode <= 255);
+		if (!red) findings.push(`receipts: claim ${r?.claim ?? '(unnamed)'} has no red command with a 1..255 exit code`);
 	}
 	return verdict(findings);
 }
@@ -175,7 +217,7 @@ function main(argv) {
 	if (input.artifacts) findings.push(...checkProducerConsumer({ repoDir, artifacts: input.artifacts }).findings);
 	if (input.closeout !== undefined) {
 		const head = git('rev-parse', 'HEAD');
-		findings.push(...checkCloseoutHead({ closeout: input.closeout, headSha: input.headSha || (head.status === 0 ? head.stdout.trim() : '') }).findings);
+		findings.push(...checkCloseoutHead({ closeout: input.closeout, headSha: head.status === 0 ? head.stdout.trim() : '' }).findings);
 	}
 	if (input.receipts !== undefined) findings.push(...verifyClaimReceipts(input.receipts).findings);
 	const out = verdict(findings);

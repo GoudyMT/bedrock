@@ -10,12 +10,46 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { isMain } from './cli.mjs';
-import { repoOf } from './release-check.mjs';
 
 const ZERO = /^0+$/;
 const SHA = /^[0-9a-f]{40,64}$/i;
 const HEADS = 'refs/heads/';
 const AI_MARKERS = ['AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT', 'CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID'];
+const GITHUB_HOSTS = new Set(['github.com', 'ssh.github.com']);
+const SLUG_RE = /^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/[A-Za-z0-9._-]+?)(?:\.git)?\/?$/;
+const AUTH_CONFIG_ERR = /\b(auth|login|logged in|token|credential|config|unauthorized|forbidden|401|403|gh_token|gh_host|gh_config_dir)\b/i;
+
+/**
+ * Normalize a GitHub remote URL (HTTPS, SSH, or SCP-like) to "owner/repo", or null for non-GitHub URLs.
+ * Handles uppercase hosts, optional userinfo, standard ports (:443 for https/ssh, :22 for ssh), and ssh.github.com.
+ */
+export function githubRepoOf(url) {
+	const raw = String(url || '').trim();
+	if (!raw) return null;
+	const scp = /^(?:[^@/\s]+@)?([A-Za-z0-9.-]+):([^/\s][^?\s#]*)$/.exec(raw);
+	if (scp && !raw.includes('://')) {
+		const host = scp[1].toLowerCase().replace(/\.$/, '');
+		if (!GITHUB_HOSTS.has(host)) return null;
+		const m = SLUG_RE.exec(scp[2]);
+		return m && !['.', '..'].includes(m[1].split('/')[1]) ? m[1] : null;
+	}
+	let parsedUrl;
+	try {
+		parsedUrl = new URL(raw);
+	} catch {
+		return null;
+	}
+	const proto = parsedUrl.protocol.toLowerCase();
+	if (proto !== 'https:' && proto !== 'ssh:') return null;
+	const host = parsedUrl.hostname.toLowerCase().replace(/\.$/, '');
+	if (!GITHUB_HOSTS.has(host)) return null;
+	const port = parsedUrl.port;
+	if (proto === 'https:' && port && port !== '443') return null;
+	if (proto === 'ssh:' && port && port !== '22' && port !== '443') return null;
+	const pathname = parsedUrl.pathname.replace(/^\/+/, '');
+	const m = SLUG_RE.exec(pathname);
+	return m && !['.', '..'].includes(m[1].split('/')[1]) ? m[1] : null;
+}
 
 const parsed = (r) => {
 	try {
@@ -48,8 +82,10 @@ export function evaluatePushGuard({ refUpdates = [], gh, localState = null, env 
 		}
 	};
 
+	const isAiShell = AI_MARKERS.some((k) => env[k]);
+	const hasGhOverride = Boolean(env.GH_TOKEN || env.GH_HOST || env.GH_CONFIG_DIR);
 	if (env.KIT_OWNER_PUSH === '1') {
-		if (AI_MARKERS.some((k) => env[k])) return out(false, false, 'KIT_OWNER_PUSH is the owner\'s own, from their own terminal; this shell is an AI\'s', true);
+		if (isAiShell) return out(false, false, 'KIT_OWNER_PUSH is the owner\'s own, from their own terminal; this shell is an AI\'s', true);
 		if (isTTY) return out(true, false, 'owner push from their own terminal');
 	}
 
@@ -62,15 +98,23 @@ export function evaluatePushGuard({ refUpdates = [], gh, localState = null, env 
 		// A name that reads as an option never reaches gh.
 		if (branch.startsWith('-')) return out(false, false, `the branch name ${branch} starts with "-"`);
 		if (localState && localState.hasPr === false && (!localState.branch || localState.branch === branch)) continue;
-		const prs = parsed(call(['pr', 'list', `--head=${branch}`, '--state', 'open', '--json', 'number,state,isDraft,headRefName']));
+		const prRes = call(['pr', 'list', `--head=${branch}`, '--state', 'open', '--json', 'number,state,isDraft,headRefName']);
+		const prs = parsed(prRes);
 		if (!prs) {
+			if (isAiShell && (hasGhOverride || AUTH_CONFIG_ERR.test(String(prRes?.stderr || '')))) {
+				return out(false, false, `gh failed auth/config in an AI shell while checking ${branch}`);
+			}
 			warning = `gh could not be asked about ${branch}, so its running checks are unknown`;
 			continue;
 		}
 		const pr = prs.find((p) => p && p.state === 'OPEN' && (!p.headRefName || p.headRefName === branch));
 		if (!pr) continue;
-		const runs = parsed(call(['run', 'list', '--commit', u.rsha, '--limit', '100', '--json', 'databaseId,status,conclusion']));
+		const runRes = call(['run', 'list', '--commit', u.rsha, '--limit', '100', '--json', 'databaseId,status,conclusion']);
+		const runs = parsed(runRes);
 		if (!runs) {
+			if (isAiShell && (hasGhOverride || AUTH_CONFIG_ERR.test(String(runRes?.stderr || '')))) {
+				return out(false, false, `gh failed auth/config in an AI shell while checking PR ${pr.number}`);
+			}
 			warning = `gh could not list the runs of PR ${pr.number}, so its running checks are unknown`;
 			continue;
 		}
@@ -88,12 +132,15 @@ function main(argv) {
 	const args = argv.filter((a, i) => a !== '--mode' && argv[i - 1] !== '--mode');
 	const at = argv.indexOf('--mode');
 	const mode = at >= 0 ? argv[at + 1] : undefined;
-	const slug = repoOf(args[1]);
+	const slug = githubRepoOf(args[1]);
 	// Only a GitHub push has checks gh can read.
 	if (!slug) return 0;
 	const refUpdates = refLines(fs.readFileSync(0, 'utf8'));
+	// Strip untrusted gh auth/host/config overrides so an AI shell cannot redirect or break gh.
+	const ghEnv = { ...process.env };
+	for (const k of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GH_HOST', 'GH_CONFIG_DIR']) delete ghEnv[k];
 	// gh starts from node's own folder, so a gh.exe planted in the project is not the one found first on Windows.
-	const gh = (a) => spawnSync('gh', [...a, '-R', slug], { cwd: path.dirname(process.execPath), encoding: 'utf8', timeout: 20000, maxBuffer: 8 * 1024 * 1024 });
+	const gh = (a) => spawnSync('gh', [...a, '-R', slug], { cwd: path.dirname(process.execPath), env: ghEnv, encoding: 'utf8', timeout: 20000, maxBuffer: 8 * 1024 * 1024 });
 	const res = evaluatePushGuard({ refUpdates, gh, env: process.env, isTTY: Boolean(process.stderr.isTTY || process.stdout.isTTY), mode });
 	if (!res.allow) {
 		process.stderr.write(`Push blocked: ${res.reason}.\n`);
