@@ -1,0 +1,112 @@
+{
+  "version": "2.2.1",
+  "date": "2026-12-14",
+  "level": "patch",
+  "buildTitle": "Prepush Parity Committed Tree",
+  "brand": "Bedrock",
+  "area": "Prepush parity",
+  "title": "fix: check HEAD tree and remote main in pre-push parity (v2.2.1)",
+  "headline": "Checks committed HEAD in build-fresh and remote main in pre-push parity.",
+  "alignment": "v2.2.1 hotfix keeps `--ci-parity` active for real kit pushes while matching the pushed committed tree and remote main base.",
+  "items": [
+    {
+      "id": "H1",
+      "kind": "fixed",
+      "reach": "kit",
+      "text": "Resolves `parity_base` from the push target's `refs/heads/main` first in `.githooks/pre-push` and `project/.githooks/pre-push`, falling back to `origin/main` and `main`.",
+      "evidence": ".githooks/pre-push, project/.githooks/pre-push",
+      "where": "parity_base resolution in .githooks/pre-push and project/.githooks/pre-push",
+      "before": "Read origin/main or main only, skipping `--ci-parity` in PR CI clones and reading stale local main locally",
+      "after": "Resolves refs/heads/main from the push target first (verifying local commit existence), falling back to origin/main and main",
+      "tests": [
+        "tests/git-hooks.test.mjs::K440 project/.githooks/pre-push relaxes feature-branch test-change hold per K439 and binds retest push yes strictly to held list",
+        "tests/git-hooks.test.mjs::R2-F1 R2-F7 pre-push hooks unset BASE_SHA, pass explicit base to verify --ci-parity, and block ANTIGRAVITY_AGENT KIT_OWNER_PUSH"
+      ]
+    },
+    {
+      "id": "H2",
+      "kind": "fixed",
+      "reach": "kit",
+      "text": "Unpacks `HEAD` in `scripts/verify.mjs` `build-fresh` so `--ci-parity` checks the committed tree being pushed instead of unstaged working-tree edits.",
+      "evidence": "scripts/verify.mjs",
+      "where": "build-fresh in scripts/verify.mjs",
+      "before": "Checked the working tree on disk, failing on unstaged test stubs and missing uncommitted build outputs",
+      "after": "Unpacks HEAD into a temp tree and checks the committed tree that is actually pushed",
+      "tests": [
+        "tests/git-hooks.test.mjs::fail-closed: failing owner-yes push-check exit > 1 or unreadable closeout file refuses and is logged",
+        "tests/git-hooks.test.mjs::R2-F8 kit pre-push refuses a url.insteadOf decoy, takes kit-push.lock and spends an owner yes once via a fail-closed kit-push.log"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Resolve parity_base from the push target first",
+      "why": "Keeps `--ci-parity` active for real kit pushes while matching the actual base on the remote instead of stale local tracking refs."
+    },
+    {
+      "decision": "Unpack HEAD for build-fresh",
+      "why": "Matches what CI sees on push, avoids false failures from unstaged edits in fixtures, and catches committed sources whose built outputs were left unstaged."
+    }
+  ],
+  "verification": [
+    "`node --test tests/git-hooks.test.mjs` passes all 3 previously failing tests and `R2-F1`/`R2-F7`.",
+    "`node --test tests/unit-check.test.mjs` (90/90) and `tests/coherence-audit.test.mjs` (21/21) pass.",
+    "`node scripts/verify.mjs --ci-parity` (11/11), `verify.mjs --quick` (24 twins), `build-record.mjs check`, and `rule-map.mjs check` pass."
+  ],
+  "upgrading": "Run `install user` and `install project` to refresh `project/.githooks/pre-push` and `kit-tools/verify.mjs`.",
+  "limits": "Existing temp-repo clones with stale local main refs pass once updated to v2.2.1; `--ci-parity` remains active on every kit push.",
+  "tests": {
+    "before": 3578,
+    "after": 3578,
+    "flips": "all 3 main-CI failing tests reproduced locally before fix and pass after fix; CI runs the full matrix"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Prepush Parity Committed Tree (v2.2.1) fixes main CI hook failures by checking the committed HEAD tree in `build-fresh` and resolving remote `main` first in pre-push `--ci-parity`.",
+    "visualCaption": "Deterministic Bedrock README v2 enforcement and workflow SVG visuals verified by SHA-256 manifest.",
+    "items": [
+      "Resolves `parity_base` from the push target's `refs/heads/main` first in `.githooks/pre-push` and `project/.githooks/pre-push`, verifying local commit existence before falling back to `origin/main` and `main`.",
+      "Unpacks `HEAD` into a temp tree inside `scripts/verify.mjs` `build-fresh` so `--ci-parity` checks the committed tree being pushed instead of unstaged working-tree edits or fixture stubs."
+    ],
+    "safety": "Uses `git ls-remote --` to prevent flag injection, guards `cat-file` and `unpackBase` with `GIT_NO_REPLACE_OBJECTS=1`, keeps `--ci-parity` active on every real kit push without weakening any test, and adds zero dependencies."
+  },
+  "sweep": {
+    "tier": "Fix",
+    "commit": "babda48c2a9dabcbfd776cfc62301c5d8736a439",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Zero secret shapes, host paths, or personal data touched."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; POSIX shell and Node built-ins only."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across VERSION, CHANGELOG.md, README.md, and build record."
+      },
+      {
+        "name": "Code security",
+        "result": "git ls-remote -- prevents flag injection and GIT_NO_REPLACE_OBJECTS=1 guards cat-file and unpackBase."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "All 3 previously failing git-hooks tests and R2-F1/R2-F7 pass without weakening any test or disabling `--ci-parity`."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0
+    },
+    "accepted": [],
+    "deferred": [],
+    "fixes": []
+  }
+}
