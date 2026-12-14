@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.1.2 - 2026-12-14
+
+Bundles coherence-audit.mjs in the user runtime and fixes bundled verify SELF_ROOT.
+
+### Fixed
+- Includes `scripts/coherence-audit.mjs` and its static imports in `scripts/kit.mjs` `runtimeEntries()` under `kit-tools/runtime/` so installed user runtimes carry the coherence audit script and its hashes.
+- Resolves `SELF_ROOT` in `scripts/verify.mjs` to `kit-tools/runtime` when `runtime/VERSION` is present beside the bundled script, falling back to the repo parent when run from `scripts/`.
+
 ## 2.1.1 - 2026-12-13
 
 Stops fixture test leaks into coverage map parts and fails closed on phantom map entries.
