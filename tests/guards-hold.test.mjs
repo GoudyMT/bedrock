@@ -3346,7 +3346,7 @@ test('SPOF-20 originMoved refuses custom ports, http, git, file, userinfo and pa
 
 // why: catches guard-outward letting AI-shell commands bypass push guards via KIT_OWNER_PUSH or KIT_CI_EARLY_PUSH
 // why: guards rule:kit-standards (outward guard)
-// planted: {"file":"project/.claude/guard-outward.cjs","was":"if (/KIT_OWNER_PUSH/i.test(flat)) return MARKERS;","to":"if (false && /KIT_OWNER_PUSH/i.test(flat)) return MARKERS;"}
+// planted: {"file":"project/.claude/guard-outward.cjs","was":"const EARLY_PUSH_SET = /\\bKIT_CI_EARLY_PUSH\\s*\\+?=|env:KIT_CI_EARLY_PUSH\\b|SetEnvironmentVariable[^;|&\\n]*KIT_CI_EARLY_PUSH|\\bprintf\\b[^;|&\\n]*-v\\s*KIT_CI_EARLY_PUSH\\b/i;","to":"const EARLY_PUSH_SET = /(?!)/;"}
 test('guard-outward denies AI-shell KIT_OWNER_PUSH=1 and KIT_CI_EARLY_PUSH=1 git push while allowing normal commands', () => {
 	const runOutward = (command) => {
 		const r = spawnSync(process.execPath, [path.resolve('project/.claude/guard-outward.cjs')], {
