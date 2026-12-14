@@ -958,3 +958,54 @@ test('U4 loop.mjs count writes a folded retry digest into kit-fix-rounds.jsonl a
 		assert.deepEqual(lines(ledgerFile(r)), [], 'no ledger row beside a log the hook cannot trust');
 	});
 }); // U4
+
+// why: guards rule:kit-standards (kit.config.json dashboardSurface and buildRecordParity)
+test('kit.config.json declares valid dashboardSurface and buildRecordParity defaults', () => {
+	const cfg = JSON.parse(fs.readFileSync(path.resolve('kit.config.json'), 'utf8'));
+	assert.ok(['t3', 'os', 'auto'].includes(cfg.dashboardSurface), `dashboardSurface must be one of t3|os|auto, got ${JSON.stringify(cfg.dashboardSurface)}`);
+	assert.deepEqual(cfg.buildRecordParity, { mode: 'shadow', rollback: false }, 'buildRecordParity must default to { mode: "shadow", rollback: false }');
+});
+
+// why: catches hotfix scope spawning the build dashboard when hotfix runs should stay lightweight and skip board.mjs
+test('loop.mjs start --scope hotfix starts normally without invoking board.mjs', () => {
+	const r = repo();
+	const stubDir = path.join(r.cfg, 'kit-tools');
+	fs.mkdirSync(stubDir, { recursive: true });
+	const marker = path.join(r.dir, 'board-invoked.json');
+	fs.writeFileSync(path.join(stubDir, 'board.mjs'), `import fs from 'node:fs'; import path from 'node:path'; fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2))); fs.mkdirSync(path.join(${JSON.stringify(r.dir)}, '.kit'), { recursive: true }); fs.writeFileSync(path.join(${JSON.stringify(r.dir)}, '.kit', 'dashboard-state.json'), '{}');\n`);
+	const res = loop(r, ['start', 'HF-1', '--scope', 'hotfix', '--build-key', 'hf-1']);
+	assert.equal(res.status, 0, res.stdout + res.stderr);
+	assert.equal(fs.existsSync(marker), false, 'hotfix scope must not invoke board.mjs');
+	assert.equal(fs.existsSync(path.join(r.dir, '.kit', 'dashboard-state.json')), false, 'hotfix scope must not create .kit/dashboard-state.json');
+});
+
+// why: catches scoped builds failing to pass --wave0 --build-key to board.mjs or blocking loop start if board.mjs fails
+test('loop.mjs start --scope scoped invokes board.mjs with --wave0 --build-key and fails open on board errors', () => {
+	const r = repo();
+	const stubDir = path.join(r.cfg, 'kit-tools');
+	fs.mkdirSync(stubDir, { recursive: true });
+	const marker = path.join(r.dir, 'board-invoked.json');
+	fs.writeFileSync(path.join(stubDir, 'board.mjs'), `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)));\n`);
+	const res = loop(r, ['start', 'K-DEMO', '--scope', 'scoped', '--build-key', 'feat-demo']);
+	assert.equal(res.status, 0, res.stdout + res.stderr);
+	assert.equal(fs.existsSync(marker), true, 'scoped start must invoke board.mjs');
+	const argv = JSON.parse(fs.readFileSync(marker, 'utf8'));
+	assert.ok(argv.includes('--wave0'), `board.mjs must be invoked with --wave0, got ${JSON.stringify(argv)}`);
+	const bkIdx = argv.indexOf('--build-key');
+	assert.ok(bkIdx >= 0 && argv[bkIdx + 1] === 'feat-demo', `board.mjs must receive --build-key feat-demo, got ${JSON.stringify(argv)}`);
+
+	// Non-blocking / fail-open: a failing board.mjs must not fail loop start
+	const r2 = repo();
+	const stubDir2 = path.join(r2.cfg, 'kit-tools');
+	fs.mkdirSync(stubDir2, { recursive: true });
+	fs.writeFileSync(path.join(stubDir2, 'board.mjs'), 'process.exit(1);\n');
+	const res2 = loop(r2, ['start', 'K-FAILOPEN', '--scope', 'scoped', '--build-key', 'feat-demo']);
+	assert.equal(res2.status, 0, `scoped start must fail open when board.mjs exits non-zero: ${res2.stdout}${res2.stderr}`);
+});
+
+// why: catches invalid --scope values silently starting a run instead of exiting with usage code 2
+test('loop.mjs start --scope invalid exits with usage error code 2', () => {
+	const r = repo();
+	const res = loop(r, ['start', 'K-BAD', '--scope', 'invalid']);
+	assert.equal(res.status, 2, `invalid --scope must exit 2, got ${res.status}: ${res.stdout}${res.stderr}`);
+});
