@@ -69,6 +69,32 @@ export function validateEvent(row) {
 	return result(errors);
 }
 
+// #38: one runs.jsonl row. d2r (denies to recovery turns) is additive: a row without it still passes.
+export const RUN_ROW_MAX_BYTES = 512;
+
+/**
+ * One row of runs.jsonl: an ISO time, a run id, one line of printable ASCII of at most 512 bytes, and a d2r that, when
+ * present, is a finite number of 0 or more.
+ *
+ * Args:
+ *     row: the row object
+ *
+ * Returns:
+ *     { ok, errors }
+ */
+export function validateRunRow(row) {
+	if (!isObject(row)) return result(['the run row is not an object']);
+	const errors = [];
+	if (!isoOk(row.at)) errors.push('at is not an ISO time');
+	if (typeof row.runId !== 'string' || row.runId === '') errors.push('runId is not a name');
+	if (row.d2r !== undefined && !(Number.isFinite(row.d2r) && row.d2r >= 0)) errors.push('d2r is not a number of 0 or more');
+	const line = JSON.stringify(row);
+	if (hasLineBreak(row)) errors.push('a field holds a newline');
+	if (!/^[\x20-\x7e]*$/.test(line)) errors.push('the row holds non-ASCII text');
+	if (Buffer.byteLength(line) > RUN_ROW_MAX_BYTES) errors.push(`the row is over ${RUN_ROW_MAX_BYTES} bytes`);
+	return result(errors);
+}
+
 // The caps a role's active leases may reach; a role with no entry is held to LEASE_HARD_CAP.
 const LEASE_CAPS = { 'test-reviewer': 3, checker: 2, e40: 1 };
 export const LEASE_HARD_CAP = 3;

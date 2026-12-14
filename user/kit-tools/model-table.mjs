@@ -171,6 +171,44 @@ export function effortFaults(config) {
 	return faults;
 }
 
+// Proportional thinking (#53): the effort of a task follows its tier. T2 and T3 tasks always run at high. T0 and T1 run
+// at medium, and drop to low only in stage2 with a measured (RULER) approval.
+export const THINKING_TIERS = Object.freeze({
+	T0: Object.freeze({ effort: 'medium', stage2: 'low', tasks: Object.freeze([]) }),
+	T1: Object.freeze({ effort: 'medium', stage2: 'low', tasks: Object.freeze([]) }),
+	T2: Object.freeze({ effort: 'high', tasks: Object.freeze(['arch-design', 'api-contract', 'migration', 'concurrency', 'perf-plan']) }),
+	T3: Object.freeze({ effort: 'high', tasks: Object.freeze(['security-audit', 'adversarial-review', 'gate-lock', 'root-cause']) }),
+});
+
+/**
+ * The effort a task runs at, and whether the model may run it there.
+ *
+ * Args:
+ *     opts: { tier, task?, model, floor?, stage?, rulerApproved? }
+ *
+ * Returns:
+ *     { allowed, effort, tier, requiresRuler, reason }; an unknown tier or model is not allowed
+ */
+export function routeThinkingTier({ tier, task, model, floor, stage, rulerApproved } = {}) {
+	if (!Object.hasOwn(THINKING_TIERS, tier)) {
+		return { allowed: false, effort: 'high', tier, requiresRuler: false, reason: `tier ${tier} is not one of ${Object.keys(THINKING_TIERS).join(', ')}` };
+	}
+	// A T2 or T3 task named under a lower tier keeps its own tier.
+	const owner = Object.keys(THINKING_TIERS).find((t) => THINKING_TIERS[t].tasks.includes(task));
+	const used = owner && owner > tier ? owner : tier;
+	const row = THINKING_TIERS[used];
+	const drop = stage === 'stage2' && row.stage2 !== undefined;
+	const effort = drop && rulerApproved === true ? row.stage2 : row.effort;
+	const allowed = floor === undefined ? rank(model, effort) > 0 : meetsFloor(model, floor, effort);
+	return {
+		allowed,
+		effort,
+		tier: used,
+		requiresRuler: drop && rulerApproved !== true,
+		reason: allowed ? '' : `model ${model} at ${effort} is below the floor ${floor ?? '(a known model)'}`,
+	};
+}
+
 // A model id with its provider prefix dropped and every trailing -YYYYMMDD and [..] tag stripped, in any order, so a
 // dated or bracketed id finds its catalog row (SPOF-05 O09, SPOF-22 C08).
 export function canonicalModelId(model) {
