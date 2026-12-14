@@ -829,8 +829,14 @@ test('U6 test-check.mjs M3 parity accepts none: metadata-only only when buildRec
 	writeRec('enforce');
 	sh(dir, 'add', 'kit.config.json');
 	sh(dir, 'commit', '-qm', 'meta enforce');
+	const selfEnableRes = spawnSync(process.execPath, [CHECK, 'HEAD~1', '--strict', '--record', 'docs/builds/2.2.0.json'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(selfEnableRes.status, 1, `PR self-enabling enforce over shadow base must be rejected: ${selfEnableRes.stdout}${selfEnableRes.stderr}`);
+
+	fs.writeFileSync(path.join(dir, 'README.md'), '# Updated readme 2\n');
+	sh(dir, 'add', 'README.md');
+	sh(dir, 'commit', '-qm', 'meta under enforce base');
 	const enforceRes = spawnSync(process.execPath, [CHECK, 'HEAD~1', '--strict', '--record', 'docs/builds/2.2.0.json'], { cwd: dir, encoding: 'utf8' });
-	assert.equal(enforceRes.status, 0, `enforce mode must accept none: metadata-only for >=2.2.0: ${enforceRes.stdout}${enforceRes.stderr}`);
+	assert.equal(enforceRes.status, 0, `enforce base must accept none: metadata-only for >=2.2.0: ${enforceRes.stdout}${enforceRes.stderr}`);
 });
 
 // why: catches missing per-file fast-lane timing warning or missing LPT-4 duration-balanced Windows sharding helper in test-run.mjs
