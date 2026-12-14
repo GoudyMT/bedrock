@@ -1034,3 +1034,60 @@ test('warm.mjs warmContinue and rolloverEligible fail closed on missing, non-fin
 		assert.equal(warm.rolloverEligible(input), false, `rolloverEligible must fail closed on ${label}`);
 	}
 });
+
+// why: catches warm.mjs missing trackPrefixAffinity or failing to compute prefix hits, coldMisses, hitRate, prefixChurn, and cacheThrash
+test('warm.mjs trackPrefixAffinity tracks hits, coldMisses, hitRate, prefixChurn, cacheThrash, empty input, and TTL expiry', async () => {
+	const warm = await import(pathToFileURL(WARM).href);
+	assert.equal(typeof warm.trackPrefixAffinity, 'function', 'warm.mjs exports trackPrefixAffinity');
+
+	// 1. Empty events handled cleanly
+	const empty = warm.trackPrefixAffinity([], { cacheTtlMs: 300_000 });
+	assert.equal(empty.hits, 0, 'empty events have 0 hits');
+	assert.equal(empty.coldMisses, 0, 'empty events have 0 coldMisses');
+	assert.ok(empty.hitRate === 0 || empty.hitRate === 1, `empty hitRate must be 0 or 1, got ${empty.hitRate}`);
+	assert.equal(empty.prefixChurn, 0, 'empty events have 0 prefixChurn');
+	assert.equal(empty.cacheThrash, false, 'empty events have cacheThrash false');
+
+	// 2. Warm prefix affinity sequence: 1 initial cold miss followed by 4 hits within TTL
+	const t0 = 1_700_000_000_000;
+	const warmEvents = [
+		{ at: t0, prefixHash: 'p-stable' },
+		{ at: t0 + 10_000, prefixHash: 'p-stable' },
+		{ at: t0 + 20_000, prefixHash: 'p-stable' },
+		{ at: t0 + 30_000, prefixHash: 'p-stable' },
+		{ at: t0 + 40_000, prefixHash: 'p-stable' },
+	];
+	const warmRes = warm.trackPrefixAffinity(warmEvents, { cacheTtlMs: 300_000 });
+	assert.equal(warmRes.hits, 4, `expected 4 hits, got ${JSON.stringify(warmRes)}`);
+	assert.equal(warmRes.coldMisses, 1, `expected 1 cold miss, got ${JSON.stringify(warmRes)}`);
+	assert.ok(warmRes.hitRate > 0.5 && warmRes.hitRate <= 1, `warm hitRate should be >0.5, got ${warmRes.hitRate}`);
+	assert.equal(warmRes.prefixChurn, 0, 'stable prefix has 0 prefixChurn');
+	assert.equal(warmRes.cacheThrash, false, 'stable prefix does not thrash');
+
+	// 3. Thrashing sequence: rapidly changing prefixHash triggers prefixChurn and cacheThrash
+	const thrashEvents = [
+		{ at: t0, prefixHash: 'p-1' },
+		{ at: t0 + 5_000, prefixHash: 'p-2' },
+		{ at: t0 + 10_000, prefixHash: 'p-3' },
+		{ at: t0 + 15_000, prefixHash: 'p-4' },
+		{ at: t0 + 20_000, prefixHash: 'p-5' },
+		{ at: t0 + 25_000, prefixHash: 'p-6' },
+	];
+	const thrashRes = warm.trackPrefixAffinity(thrashEvents, { cacheTtlMs: 300_000 });
+	assert.equal(thrashRes.hits, 0, 'changing prefixes yield 0 hits');
+	assert.equal(thrashRes.coldMisses, 6, 'every new prefix is a cold miss');
+	assert.equal(thrashRes.hitRate, 0, 'hitRate is 0 when all calls miss');
+	assert.ok(thrashRes.prefixChurn >= 5, `expected prefixChurn >= 5, got ${thrashRes.prefixChurn}`);
+	assert.equal(thrashRes.cacheThrash, true, 'high cold miss ratio/count must flag cacheThrash true');
+
+	// 4. TTL expiry cold miss when gap > cacheTtlMs even with matching prefixHash
+	const ttlEvents = [
+		{ at: t0, prefixHash: 'p-same' },
+		{ at: t0 + 301_000, prefixHash: 'p-same' }, // gap > 300_000 -> TTL expired -> cold miss
+		{ at: t0 + 311_000, prefixHash: 'p-same' }, // gap 10_000 <= 300_000 -> hit
+	];
+	const ttlRes = warm.trackPrefixAffinity(ttlEvents, { cacheTtlMs: 300_000 });
+	assert.equal(ttlRes.coldMisses, 2, `TTL expiry must record a cold miss even with matching prefixHash: ${JSON.stringify(ttlRes)}`);
+	assert.equal(ttlRes.hits, 1, `subsequent in-TTL call with matching prefixHash is a hit: ${JSON.stringify(ttlRes)}`);
+	assert.equal(ttlRes.prefixChurn, 0, 'matching prefixHash across TTL expiry is not prefixChurn');
+});

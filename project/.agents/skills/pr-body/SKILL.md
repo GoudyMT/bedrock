@@ -34,6 +34,7 @@ template and audit scripts win over anything here.
 6. **Report CI unasked:** after each push to the PR, start `node .claude/ci-wait.mjs <pushed commit>` in the
    background and pass each line it prints on to the owner as it comes: one line as each run ends, green or red,
    one once a run passes ten minutes, and the result.
+   CI batch fixes: on red, wait for the full matrix, root-cause failures one by one, verify locally, push once.
 
 ## The rule
 

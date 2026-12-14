@@ -149,6 +149,39 @@ test('U4 hold-check.mjs --calibrate evaluates retirementCandidate while exemptin
 	assert.equal(exempt.retirementCandidate, false);
 });
 
+// why: catches a shadow row carrying an evidence ref, running long or holding non-ASCII being read as valid telemetry
+test('readShadowRows takes ASCII rows of at most 400 bytes with no evRef from triage-spans and b5b-shadow only', async () => {
+	const board = await import(pathToFileURL(path.join(SRC, 'user', 'kit-tools', 'board.mjs')).href);
+	assert.equal(typeof board.readShadowRows, 'function', 'board.mjs exports readShadowRows(file) -> { rows, faults }');
+	const dir = kitTemp.makeTemp('ledger-shadow-');
+	const at = '2026-12-01T00:00:00.000Z';
+	const good = {
+		'b5b-shadow.jsonl': { at, sess: 's1', model: 'claude-haiku-5-5', role: 'builder', tokens: 10, usd: 0.01, ok: true, canary: false },
+		'triage-spans.jsonl': { at, spanId: 'sp1', status: 'open', ageMs: 5, stage: 'S1', canary: false },
+	};
+	for (const [name, row] of Object.entries(good)) {
+		const read = (text) => { write(dir, name, text); return board.readShadowRows(path.join(dir, name)); };
+		assert.deepEqual(read(`${JSON.stringify(row)}\n`), { rows: [row], faults: [] }, name);
+		for (const [label, line] of [
+			['an evRef key', JSON.stringify({ ...row, evRef: 'EVT-0001' })],
+			['over 400 bytes', JSON.stringify({ ...row, at: 'x'.repeat(400) })],
+			['non-ASCII', JSON.stringify({ ...row, at: String.fromCharCode(233) })],
+			['not JSON', '{nope'],
+		]) {
+			const got = read(`${line}\n`);
+			assert.deepEqual(got.rows, [], `${name}: ${label} was read`);
+			assert.equal(got.faults.length, 1, `${name}: ${label} named no fault`);
+		}
+	}
+	const outside = kitTemp.makeTemp('ledger-shadow-outside-');
+	const linked = path.join(kitTemp.makeTemp('ledger-shadow-link-'), 'b5b-shadow.jsonl');
+	fs.symlinkSync(outside, linked, 'junction');
+	const got = board.readShadowRows(linked);
+	assert.deepEqual(got.rows, []);
+	assert.equal(got.faults.length, 1, 'a linked shadow file named no fault');
+	assert.throws(() => board.readShadowRows(path.join(dir, 'runs.jsonl')), /runs\.jsonl/, 'a ledger is no shadow file');
+});
+
 // why: guards rule:visual-design-collaboration - dashboard lock uses committed writeup sha, ledger cap stays untouched, and kit-start.sh is retired
 test('the dashboard lock is approved on the committed writeup sha, the ledger cap is untouched, and the shell start script is retired', async () => {
 	const { createHash } = await import('node:crypto');

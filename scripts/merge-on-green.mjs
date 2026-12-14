@@ -187,6 +187,53 @@ export function mergeOnGreen({ home, projectDir, userHome = os.homedir(), gh, pr
 	return { steps, gate, psGate, platform };
 }
 
+const COMMIT_SHA = /^[0-9a-f]{7,40}$/i;
+const OPEN_GIT_STATES = ['CHERRY_PICK_HEAD', 'sequencer', 'REVERT_HEAD', 'MERGE_HEAD', 'rebase-merge', 'rebase-apply'];
+
+/**
+ * Cherry-pick commits one at a time onto the branch checked out in repoDir, stopping at the first that fails.
+ *
+ * Args:
+ *     commits: commit SHAs, in merge order
+ *     repoDir: the repo to merge into
+ *     git: runs git on a folder, as (dir, ...args) (safeGit by default; tests may inject one)
+ *
+ * Returns:
+ *     { ok, merged, conflicted, aborted }
+ */
+export function runSerialMergeQueue(commits, { repoDir, git = safeGit } = {}) {
+	const merged = [];
+	const fail = (conflicted, aborted = false) => ({ ok: false, merged, conflicted, aborted });
+	// Every SHA is checked before the first git call, so one bad entry merges nothing and nothing reads as an option.
+	if (!repoDir || !Array.isArray(commits)) return fail(null);
+	const bad = commits.findIndex((c) => typeof c !== 'string' || !COMMIT_SHA.test(c));
+	if (bad !== -1) return fail(String(commits[bad]));
+	// Refuse if any git sequence/merge/rebase operation is already open, so we never disturb user state.
+	for (const statePath of OPEN_GIT_STATES) {
+		const p = git(repoDir, 'rev-parse', '--git-path', statePath);
+		if (p.status !== 0) return fail(null);
+		const resolved = String(p.stdout || '').trim();
+		if (resolved && fs.existsSync(path.resolve(repoDir, resolved))) return fail(null);
+	}
+
+	// The repo config is not trusted to run hooks or a signing program during a pick.
+	const flags = ['-c', `core.hooksPath=${os.devNull}`, '-c', 'commit.gpgsign=false'];
+	// A runner with no git identity (CI) cannot commit a pick; a configured identity is left alone.
+	if (git(repoDir, 'config', '--get', 'user.email').status !== 0) {
+		flags.push('-c', 'user.name=merge-queue', '-c', 'user.email=merge-queue@localhost');
+	}
+	for (const sha of commits) {
+		const headRes = git(repoDir, 'rev-parse', '--verify', 'HEAD');
+		const prePickHead = String(headRes.stdout || '').trim();
+		if (headRes.status !== 0 || !COMMIT_SHA.test(prePickHead)) return fail(sha, false);
+		if (git(repoDir, ...flags, 'cherry-pick', sha).status !== 0) {
+			return fail(sha, git(repoDir, ...flags, 'reset', '--merge', prePickHead).status === 0);
+		}
+		merged.push(sha);
+	}
+	return { ok: true, merged, conflicted: null, aborted: false };
+}
+
 /**
  * The merge-on-green block install prints: a count, then each step with its lines unless it is done.
  */

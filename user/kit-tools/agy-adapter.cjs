@@ -696,6 +696,11 @@ function runGuards(n, opts) {
       const envAns = gr.checkEnvRead(claudeInput);
       if (envAns && envAns.hookSpecificOutput) answers.push(envAns.hookSpecificOutput);
     }
+    // Door 2: a direct write on a build branch with no matching preflight lock is held.
+    if (typeof gr.preflightHold === 'function') {
+      const held = gr.preflightHold(claudeInput);
+      if (held) answers.push(held.hookSpecificOutput);
+    }
   }
 
   // The shared reader's second reading: the command with each spelling written one way (guard-read canonical).

@@ -676,3 +676,53 @@ test('S2 worker.mjs holds a research job to routine and counts only failures on 
 	const fresh = await runIt(r, good(r.plugin), { branch: 'feat/fresh', extra: ['--effort', 'high'] });
 	assert.equal(fresh.code, 0, `control: two failures on HEAD after the reset unlock high: ${fresh.out}`);
 });
+
+// why: catches #53 child delegate_task effort tier wiring dropping T2/T3 below high or breaking G3-4 cloud worker pins
+test('#53 worker.mjs wires child delegate_task effort tiers and preserves G3-4 cloud worker contract', async () => {
+	const mod = await import('../user/kit-tools/worker.mjs');
+	assert.equal(typeof mod.delegateTaskEffort, 'function', 'worker.mjs must export delegateTaskEffort');
+
+	const t3 = mod.delegateTaskEffort({ role: 'reviewer', tier: 'T3', model: 'claude-opus-5-5', floor: 'claude-opus-5-5' });
+	assert.equal(t3.allowed, true, JSON.stringify(t3));
+	assert.equal(t3.effort, 'high', 'T3 reviewer child must run at high');
+
+	const t2 = mod.delegateTaskEffort({ role: 'builder', tier: 'T2', model: 'claude-sonnet-5-5', floor: 'claude-sonnet-5-5', stage: 'stage2', rulerApproved: true });
+	assert.equal(t2.allowed, true, JSON.stringify(t2));
+	assert.equal(t2.effort, 'high', 'T2 child must stay at high');
+
+	const t0Grok = mod.delegateTaskEffort({ role: 'builder', tier: 'T0', model: 'grok-4.7', floor: 'claude-opus-5-5', stage: 'stage2', rulerApproved: true });
+	assert.equal(t0Grok.allowed, false, 'grok-4.7 @low below floor must be refused for child delegate_task');
+
+	// G3-4 pins: JOBS, CLAUDE_CODE_REMOTE, and --effort flag handling stay intact.
+	assert.deepEqual(JOBS, ['tests', 'builds', 'gate checks', 'research', 'read-only review']);
+	const env = workerEnv({ PATH: '/usr/bin' }, '/tmp/cfg', { job: 'tests' });
+	assert.equal(env.CLAUDE_CODE_REMOTE, 'true');
+	const args = workerArgs({ plugin: '/p', model: 'claude-sonnet-5-5', budget: 5, effort: 'high' });
+	assert.equal(args[args.indexOf('--effort') + 1], 'high');
+});
+
+// why: catches #53 THINKING_SPIKE (>4K tokens or >60s) and READ_BLOAT (>30K bytes) telemetry thresholds drifting or missing alerts
+test('#53 worker.mjs telemetrySpikes flags THINKING_SPIKE (>4000 tok or >60000 ms) and READ_BLOAT (>30000 B)', async () => {
+	const mod = await import('../user/kit-tools/worker.mjs');
+	assert.equal(mod.THINKING_SPIKE_TOKENS, 4000, 'worker.mjs must export THINKING_SPIKE_TOKENS = 4000');
+	assert.equal(mod.THINKING_SPIKE_MS, 60000, 'worker.mjs must export THINKING_SPIKE_MS = 60000');
+	assert.equal(mod.READ_BLOAT_BYTES, 30000, 'worker.mjs must export READ_BLOAT_BYTES = 30000');
+	assert.equal(typeof mod.telemetrySpikes, 'function', 'worker.mjs must export telemetrySpikes');
+
+	const clean = mod.telemetrySpikes([
+		{ turn: 1, outputTokens: 4000, durationMs: 60000, readBytes: 30000 },
+	]);
+	assert.deepEqual(clean.alerts, [], 'exact threshold boundaries must not alert');
+	assert.equal(clean.thinkingSpikes, 0);
+	assert.equal(clean.readBloats, 0);
+
+	const spiked = mod.telemetrySpikes([
+		{ turn: 1, outputTokens: 4001, durationMs: 12000, readBytes: 5000 },
+		{ turn: 2, outputTokens: 800, durationMs: 60001, readBytes: 4000 },
+		{ turn: 3, outputTokens: 500, durationMs: 2000, readBytes: 30001 },
+	]);
+	assert.equal(spiked.thinkingSpikes, 2, 'two THINKING_SPIKE turns (>4000 tok and >60000 ms)');
+	assert.equal(spiked.readBloats, 1, 'one READ_BLOAT turn (>30000 B)');
+	assert.equal(spiked.alerts.filter((a) => a.code === 'THINKING_SPIKE').length, 2);
+	assert.equal(spiked.alerts.filter((a) => a.code === 'READ_BLOAT').length, 1);
+});

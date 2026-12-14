@@ -1600,3 +1600,59 @@ test('R2-F6 and R2-F8 agent-model: a top-level vs per-thread conflict is refused
 		assert.equal(state().run, 'lead-B', 'control: an empty agent_id is still a child');
 	}
 });
+
+// why: catches #53 T0..T3 tier routing dropping any T2/T3 task below high, bypassing RULER on Stage-2 low, or allowing grok-4.7/gemini-4-hydrogen at low
+test('#53 T0..T3 tier routing keeps 9/9 T2/T3 at high, gates Stage-2 low on RULER, and blocks grok-4.7/hydrogen at low', () => {
+	assert.ok(modelTable.THINKING_TIERS && typeof modelTable.THINKING_TIERS === 'object', 'model-table.mjs must export THINKING_TIERS');
+	assert.equal(typeof modelTable.routeThinkingTier, 'function', 'model-table.mjs must export routeThinkingTier');
+	for (const t of ['T0', 'T1', 'T2', 'T3']) {
+		assert.ok(Object.hasOwn(modelTable.THINKING_TIERS, t), `THINKING_TIERS missing ${t}`);
+	}
+
+	// All 9/9 T2 (5) and T3 (4) tasks must stay at high even under Stage-2 with rulerApproved.
+	const t2t3Cases = [
+		['T2', 'arch-design'], ['T2', 'api-contract'], ['T2', 'migration'], ['T2', 'concurrency'], ['T2', 'perf-plan'],
+		['T3', 'security-audit'], ['T3', 'adversarial-review'], ['T3', 'gate-lock'], ['T3', 'root-cause'],
+	];
+	let highCount = 0;
+	for (const [tier, task] of t2t3Cases) {
+		const res = modelTable.routeThinkingTier({ tier, task, model: OPUS, floor: OPUS, stage: 'stage2', rulerApproved: true });
+		assert.equal(res.allowed, true, `${tier}/${task} must be allowed`);
+		assert.equal(res.effort, 'high', `${tier}/${task} must stay high, never dropped`);
+		highCount++;
+	}
+	assert.equal(highCount, 9);
+
+	// Stage-2 low drop for T0/T1 requires RULER approval; without it, stays at medium (or requiresRuler: true).
+	const unapproved = modelTable.routeThinkingTier({ tier: 'T1', model: SONNET, floor: SONNET, stage: 'stage2', rulerApproved: false });
+	assert.notEqual(unapproved.effort, 'low', 'un-RULER-gated Stage-2 T1 must not drop to low');
+	assert.equal(unapproved.requiresRuler, true, 'Stage-2 drop must report requiresRuler: true');
+	const approved = modelTable.routeThinkingTier({ tier: 'T0', model: HAIKU, floor: HAIKU, stage: 'stage2', rulerApproved: true });
+	assert.equal(approved.allowed, true);
+	assert.equal(approved.effort, 'low', 'RULER-approved Stage-2 T0 on haiku may route to low');
+
+	// Floor guard via meetsFloor: grok-4.7 and gemini-4-hydrogen at low are blocked when floor requires higher rank.
+	assert.equal(modelTable.meetsFloor('grok-4.7', OPUS, 'low'), false);
+	assert.equal(modelTable.meetsFloor('gemini-4-hydrogen', SONNET, 'low'), false);
+	const grokLow = modelTable.routeThinkingTier({ tier: 'T0', model: 'grok-4.7', floor: OPUS, stage: 'stage2', rulerApproved: true });
+	assert.equal(grokLow.allowed, false, 'grok-4.7 @low below senior floor must be blocked');
+	const hydroLow = modelTable.routeThinkingTier({ tier: 'T0', model: 'gemini-4-hydrogen', floor: SONNET, stage: 'stage2', rulerApproved: true });
+	assert.equal(hydroLow.allowed, false, 'gemini-4-hydrogen @low below step-up floor must be blocked');
+});
+
+// why: guards rule:kit-standards (base-compat exports STEP_KEYS, normalizeEffort, rank, canonEffort, effortFaults, canonicalModelId, and H21)
+test('G3-21 base-compat exports and H21 pins stay intact alongside T0..T3 tier routing', () => {
+	assert.equal(typeof modelTable.routeThinkingTier, 'function', 'model-table.mjs must export routeThinkingTier');
+	assert.equal(modelTable.normalizeEffort('max'), 'high', 'H21: normalizeEffort folds max to high');
+	assert.equal(modelTable.normalizeEffort('ultracode'), 'high', 'H21: normalizeEffort folds ultracode to high');
+	assert.equal(modelTable.canonEffort('ultracode'), 'max', 'canonEffort preserves ultracode as max');
+	assert.equal(modelTable.rank('grok-4.7', 'xhigh'), 3);
+	assert.equal(modelTable.rank('grok-4.7', 'low'), 1);
+	assert.equal(modelTable.rank('gemini-4-hydrogen', 'medium'), 2);
+	assert.equal(modelTable.rank('gemini-4-hydrogen', 'low'), 1);
+	assert.equal(modelTable.canonicalModelId('antigravity/claude-opus-5-5-20260101[1m]'), OPUS);
+	assert.deepEqual(modelTable.effortFaults({}), []);
+	const badKey = soundConfig();
+	badKey.steps.builder.extraKey = 'bad';
+	assert.ok(tableFaults(badKey, kit(badKey, soundFiles())).some((f) => /extraKey/.test(f)), 'STEP_KEYS still rejects unknown step keys');
+});

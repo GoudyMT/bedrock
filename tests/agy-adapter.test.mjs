@@ -863,6 +863,101 @@ test('R2-F2 agy-adapter blocks subagent writes to c3-test-skip-rollback.json by 
 	assert.doesNotMatch(String(read && read.reason), /cannot write, rename, or delete c3-test-skip-rollback/, 'a plain cat is no write');
 });
 
+// why: catches a build branch taking direct writes with no preflight lock, exempt notes being held, valid locks refused, or damaged/linked locks or policies passing
+test('Door 2 preflightHold enforces preflight lock on build branches in adapter and guard.cjs, allows exempt/matching/off, and fails closed on corrupt/linked/stale', () => {
+	const LOCK_REL = ['.git', 'kit-preflight-lock.json'];
+	const POLICY_REL = ['.kit', 'preflight-policy.json'];
+	const HELD = /preflight/i;
+	const doorRig = (branch = 'build/x') => {
+		const repo = kitTemp.makeTemp('agy-door2-');
+		const home = kitTemp.makeTemp('agy-door2-home-');
+		assert.equal(git(repo, 'init', '-q', '-b', branch).status, 0);
+		fs.writeFileSync(path.join(repo, 'plan.md'), '# Batch plan - x\n');
+		assert.equal(git(repo, 'add', 'plan.md').status, 0);
+		assert.equal(git(repo, 'commit', '-q', '-m', 'x').status, 0);
+		const sha = git(repo, 'rev-parse', 'HEAD').stdout.trim();
+		const put = (parts, value) => {
+			const file = path.join(repo, ...parts);
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+			fs.rmSync(file, { recursive: true, force: true });
+			fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
+		};
+		const planSha256 = crypto.createHash('sha256').update('# Batch plan - x\n').digest('hex');
+		const lock = { schemaVersion: 1, ok: true, mode: 'preflight-lock', branch, baseSha: sha, baselineHeadSha: sha, planPath: path.join(repo, 'plan.md').replace(/\\/g, '/'), planSha256 };
+		const policy = { enforceDirectWrites: true, buildBranchPattern: '^build/', baseSha: sha };
+		const link = (parts) => {
+			const file = path.join(repo, ...parts);
+			fs.rmSync(file, { recursive: true, force: true });
+			fs.symlinkSync(kitTemp.makeTemp('agy-door2-out-'), file, 'junction');
+		};
+		return { repo, home, sha, put, link, lock, policy };
+	};
+	const adapterWrite = (rig, rel, name = 'write_file') => {
+		const { handle } = require(ADAPTER);
+		const args = name === 'write_file' ? { Path: path.join(rig.repo, rel), Content: 'x\n' } : { Path: path.join(rig.repo, rel), Target: 'x', Replacement: 'y' };
+		return handle({ hookEventName: 'PreToolUse', cwd: rig.repo, conversationId: 'conv-12345678', toolCall: { id: 'toolu_1', name, args } }, { projectDir: KIT, claudeHome: rig.home, platform: 'win32', now: NOW });
+	};
+	const guardWrite = (rig, rel) => {
+		const r = spawnSync(process.execPath, [path.resolve('project/.claude/guard.cjs')], { cwd: rig.repo, encoding: 'utf8', timeout: 30000, windowsHide: true, env: { ...process.env, KIT_CLAUDE_HOME: rig.home, CLAUDE_CONFIG_DIR: rig.home }, input: JSON.stringify({ hook_event_name: 'PreToolUse', cwd: rig.repo, session_id: 'door2', tool_name: 'Write', tool_input: { file_path: path.join(rig.repo, rel), content: 'x\n' } }) });
+		assert.equal(r.status, 0, r.stderr);
+		const h = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: h.permissionDecision || 'allow', reason: h.permissionDecisionReason || '' };
+	};
+
+	const gr = require(path.resolve('project/.claude/guard-read.cjs'));
+	assert.equal(typeof gr.preflightHold, 'function', 'guard-read.cjs exports preflightHold');
+	const rig = doorRig();
+	rig.put(POLICY_REL, rig.policy);
+	for (const name of ['write_file', 'edit_file']) {
+		const held = adapterWrite(rig, 'src/a.js', name);
+		assert.equal(held.decision, 'deny', `${name}: ${held.reason}`);
+		assert.match(String(held.reason), HELD);
+	}
+	const hook = guardWrite(rig, 'src/a.js');
+	assert.equal(hook.decision, 'deny', hook.reason);
+	assert.match(hook.reason, HELD);
+	for (const rel of ['docs/a/b.txt', 'README.md', 'sub/notes.md', '.kit/x.json', '.claude/plans/p.txt']) {
+		assert.doesNotMatch(String(adapterWrite(rig, rel).reason || ''), HELD, `the adapter held ${rel}`);
+		assert.doesNotMatch(guardWrite(rig, rel).reason, HELD, `guard.cjs held ${rel}`);
+	}
+
+	const locked = doorRig();
+	locked.put(POLICY_REL, locked.policy);
+	locked.put(LOCK_REL, locked.lock);
+	const ok = adapterWrite(locked, 'src/a.js');
+	assert.equal(ok.decision, 'ask', ok.reason);
+	assert.doesNotMatch(guardWrite(locked, 'src/a.js').reason, HELD);
+	const bare = doorRig();
+	assert.equal(adapterWrite(bare, 'src/a.js').decision, 'ask', 'a repo with no policy');
+	const side = doorRig('feat/y');
+	side.put(POLICY_REL, side.policy);
+	assert.equal(adapterWrite(side, 'src/a.js').decision, 'ask', 'a branch outside the pattern');
+	const off = doorRig();
+	off.put(POLICY_REL, { ...off.policy, enforceDirectWrites: false });
+	assert.equal(adapterWrite(off, 'src/a.js').decision, 'ask', 'enforceDirectWrites false');
+
+	const cases = [
+		['a corrupt lock', (r) => r.put(LOCK_REL, '{nope')],
+		['a lock that is null', (r) => r.put(LOCK_REL, 'null')],
+		['a lock with ok false', (r) => r.put(LOCK_REL, { ...r.lock, ok: false })],
+		['a linked lock', (r) => r.link(LOCK_REL)],
+		['another branch', (r) => r.put(LOCK_REL, { ...r.lock, branch: 'build/other' })],
+		['another base', (r) => r.put(LOCK_REL, { ...r.lock, baseSha: 'a'.repeat(40) })],
+		['a stale planSha256', (r) => { r.put(LOCK_REL, r.lock); r.put(['plan.md'], '# Batch plan - changed\n'); }],
+		['a linked policy', (r) => { r.put(LOCK_REL, r.lock); r.link(POLICY_REL); }],
+		['an invalid buildBranchPattern', (r) => { r.put(LOCK_REL, r.lock); r.put(POLICY_REL, { ...r.policy, buildBranchPattern: '(' }); }],
+	];
+	const passed = [];
+	for (const [label, damage] of cases) {
+		const badRig = doorRig();
+		badRig.put(POLICY_REL, badRig.policy);
+		damage(badRig);
+		const got = adapterWrite(badRig, 'src/a.js');
+		if (got.decision !== 'deny' || !HELD.test(String(got.reason))) passed.push(`${label}: ${got.decision} ${String(got.reason || '').slice(0, 120)}`);
+	}
+	assert.deepEqual(passed, []);
+});
+
 // why: catches the adapter handing a lead's spawn to agent-model with own agent_id/agentId keys set to undefined, which a hook that tests the key reads as a child, so the lead never sets the spend run (sweep R2-F6)
 test('R2-F6 a lead spawn reaches the user hooks with no agent id keys, and a child spawn with both', () => {
 	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');

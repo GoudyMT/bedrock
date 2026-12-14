@@ -660,3 +660,31 @@ test('U4 the packet trims Open lessons to 600 bytes with a pointer, and tracking
 		assert.match(ok.stdout, /\| _Loop Learnings\.md \| 8 [^|]*\| 8 \| ok \|/);
 	});
 }); // U4
+
+// why: catches delta-slice boot exceeding 1,080 bytes, dropping changed files, or failing open when the packet is missing (#52)
+test('resume-packet check --delta emits a pure-ASCII delta-slice boot payload <= 1,080 B and still fails closed on missing packet', () => {
+	const dir = project();
+	const w = run(dir, 'write');
+	assert.equal(w.status, 0, w.stderr);
+
+	// Clean delta check: <= 1,080 B, pure ASCII, omits unchanged tracking files from delta list, keeps single VERDICT.
+	const clean = run(dir, 'check', '--delta');
+	assert.equal(clean.status, 0, clean.stderr);
+	assert.ok(Buffer.byteLength(clean.stdout, 'utf8') <= 1080, `delta-slice boot was ${Buffer.byteLength(clean.stdout, 'utf8')} B (cap 1080 B):\n${clean.stdout}`);
+	assert.ok([...clean.stdout].every((c) => c.charCodeAt(0) < 128), 'delta-slice output must be pure ASCII');
+	assert.equal(verdict(clean.stdout), 'VERDICT: read _Active Plan.md, docs/plans/export step.md'); // pin: 1
+	assert.doesNotMatch(clean.stdout, /^same _Master Roadmap\.md$/m, 'delta-slice omits unchanged file status lines');
+
+	// Changed file appears in delta-slice VERDICT while staying <= 1,080 B.
+	fs.appendFileSync(path.join(dir, '_Working Memory.md'), '\ndelta change\n');
+	const changed = run(dir, 'check', '--delta');
+	assert.equal(changed.status, 0, changed.stderr);
+	assert.ok(Buffer.byteLength(changed.stdout, 'utf8') <= 1080, `changed delta-slice was ${Buffer.byteLength(changed.stdout, 'utf8')} B:\n${changed.stdout}`);
+	assert.match(verdict(changed.stdout), /_Working Memory\.md/, 'changed file must be named in delta VERDICT');
+
+	// Missing packet still fails closed to full reading.
+	fs.rmSync(packet(dir));
+	const missing = run(dir, 'check', '--delta');
+	assert.equal(missing.status, 0, missing.stderr);
+	assert.match(verdict(missing.stdout), /^VERDICT: full reading:/, 'missing packet must fail closed');
+});

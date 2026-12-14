@@ -329,6 +329,140 @@ test('EVT-0289 SPOF-14 the installed board reads a moved kit checkout as the kit
 	assert.equal(inst.buildSummary(other, { homeDir: home }).view, 'simple', 'markers with another common dir are no kit');
 });
 
+// why: catches Wave 0 showing no dashboard because no loop run is open yet, a dismissed build popping up again, rollback switch ignored, corrupt/linked/oversized state files, or concurrent writes losing keys
+test('Wave-0 ensure --build-key lifecycle, KIT_NO_DASHBOARD=1, corrupt/LRU/non-symlink state, and concurrent mark-opened', async () => {
+	const STATE_REL = '.kit/dashboard-state.json';
+	const KEY = 'feat-v220-speed';
+	const wave0Project = () => {
+		const root = project('B6');
+		write(root, 'kit.config.json', JSON.stringify({ dashboardSurface: 't3', board: { autoOpenBrowser: false } }));
+		const home = kitTemp.makeTemp('board-wave0-home-');
+		write(home, '.claude/kit-tools/visual-lock-approved.json', JSON.stringify({ visualLockApproved: true }));
+		const run = (args, env = {}) => cli(root, args, { HOME: home, USERPROFILE: home, ...env });
+		const state = () => JSON.parse(fs.readFileSync(path.join(root, STATE_REL), 'utf8'));
+		return { root, home, run, state };
+	};
+	const readyEvent = (res) => {
+		const line = res.stdout.split('\n').find((l) => l.includes('"dashboard_ready"'));
+		assert.ok(line, `no dashboard_ready event: ${res.stdout}${res.stderr}`);
+		return JSON.parse(line);
+	};
+
+	const rig = wave0Project();
+	try {
+		const first = rig.run(['ensure', '--wave0', '--build-key', KEY]);
+		assert.equal(first.status, 0, first.stdout + first.stderr);
+		const event = readyEvent(first);
+		assert.equal(event.buildKey, KEY);
+		assert.match(event.url, /^http:\/\/127\.0\.0\.1:\d{1,5}\/$/);
+		assert.equal(event.dismissed, false);
+		assert.equal(event.opened, false, 'opened is latched by mark-opened only');
+		const marked = rig.run(['mark-opened', '--build-key', KEY]);
+		assert.equal(marked.status, 0, marked.stderr);
+		assert.ok(rig.state().builds[KEY].openedAt, 'openedAt is not recorded');
+		assert.equal(readyEvent(rig.run(['ensure', '--wave0', '--build-key', KEY])).opened, true);
+		const dismissed = rig.run(['dismiss', '--build-key', KEY]);
+		assert.equal(dismissed.status, 0, dismissed.stderr);
+		assert.ok(rig.state().builds[KEY].dismissedAt, 'dismissedAt is not recorded');
+		assert.equal(readyEvent(rig.run(['ensure', '--wave0', '--build-key', KEY])).dismissed, true);
+		assert.equal(readyEvent(rig.run(['ensure', '--wave0', '--build-key', KEY, '--reopen'])).dismissed, false);
+		const opened = rig.run(['ensure', '--wave0', '--build-key', KEY, '--open']);
+		assert.equal(opened.status, 0, `--open is refused: ${opened.stderr}`);
+	} finally {
+		rig.run(['stop']);
+	}
+
+	const rigOff = wave0Project();
+	const off = rigOff.run(['ensure', '--wave0', '--build-key', KEY], { KIT_NO_DASHBOARD: '1' });
+	assert.equal(off.status, 0, off.stdout + off.stderr);
+	assert.ok(!fs.existsSync(path.join(rigOff.root, '.git', 'kit-dashboard.json')), 'a server started under KIT_NO_DASHBOARD=1');
+	assert.doesNotMatch(off.stdout, /dashboard_ready/);
+	assert.equal(rigOff.run(['mark-opened', '--build-key', KEY]).status, 0);
+	for (const bad of ['', 'a b', 'a"b', '__proto__', 'x'.repeat(300)]) {
+		const res = rigOff.run(['mark-opened', '--build-key', bad]);
+		assert.equal(res.status, 2, `build key ${JSON.stringify(bad.slice(0, 12))} exited ${res.status}`);
+	}
+	assert.deepEqual(Object.keys(rigOff.state().builds), [KEY]);
+
+	const rigCorrupt = wave0Project();
+	for (const bad of ['{not json', 'null', '[]', '{"builds":null}', '{"builds":[]}']) {
+		write(rigCorrupt.root, STATE_REL, bad);
+		const res = rigCorrupt.run(['mark-opened', '--build-key', KEY]);
+		assert.equal(res.status, 0, `${bad}: ${res.stderr}`);
+		assert.ok(rigCorrupt.state().builds[KEY].openedAt, `${bad}: the state was not rewritten`);
+	}
+	const stamp = (i) => new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString();
+	const builds = Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`build-${i}`, { openedAt: stamp(i), dismissedAt: null }]));
+	write(rigCorrupt.root, STATE_REL, JSON.stringify({ builds }));
+	const pruned = rigCorrupt.run(['mark-opened', '--build-key', KEY]);
+	assert.equal(pruned.status, 0, pruned.stderr);
+	assert.ok(fs.statSync(path.join(rigCorrupt.root, STATE_REL)).size <= 16384, 'the state file is over 16 KB');
+	const kept = rigCorrupt.state().builds;
+	assert.ok(kept[KEY] && kept['build-399'], 'a newest entry was pruned');
+	assert.ok(!kept['build-0'], 'the oldest entry was kept');
+
+	const rigLink = wave0Project();
+	const outside = kitTemp.makeTemp('board-state-outside-');
+	fs.mkdirSync(path.join(rigLink.root, '.kit'), { recursive: true });
+	fs.symlinkSync(outside, path.join(rigLink.root, STATE_REL), 'junction');
+	const linkRes = rigLink.run(['mark-opened', '--build-key', KEY]);
+	assert.notEqual(linkRes.status, 2, `mark-opened is refused as usage: ${linkRes.stderr}`);
+	assert.deepEqual(fs.readdirSync(outside), []);
+	assert.ok(fs.lstatSync(path.join(rigLink.root, STATE_REL)).isSymbolicLink(), 'the link was replaced');
+
+	const { spawn } = await import('node:child_process');
+	const rigConc = wave0Project();
+	const keys = Array.from({ length: 8 }, (_, i) => `wave-${i}`);
+	const codes = await Promise.all(keys.map((key) => new Promise((done) => {
+		const child = spawn(process.execPath, [BOARD, 'mark-opened', '--build-key', key, '--root', rigConc.root], { cwd: rigConc.root, stdio: 'ignore', windowsHide: true, env: { ...process.env, HOME: rigConc.home, USERPROFILE: rigConc.home } });
+		child.once('exit', done);
+	})));
+	assert.deepEqual(codes, keys.map(() => 0));
+	assert.deepEqual(Object.keys(rigConc.state().builds).sort(), keys);
+});
+
+// why: catches a second browser inside T3 because an unset or unknown surface is not read as auto
+test('dashboardSurface reads t3, os or auto from kit.config.json and is auto otherwise', async () => {
+	const mod = await load(BOARD);
+	assert.equal(typeof mod.dashboardSurface, 'function', 'board.mjs exports dashboardSurface');
+	const root = kitTemp.makeTemp('board-surface-');
+	assert.equal(mod.dashboardSurface(root), 'auto', 'no config');
+	for (const [value, want] of [['t3', 't3'], ['os', 'os'], ['auto', 'auto'], ['browser', 'auto'], [7, 'auto'], [undefined, 'auto']]) {
+		write(root, 'kit.config.json', JSON.stringify({ dashboardSurface: value }));
+		assert.equal(mod.dashboardSurface(root), want, `surface ${value}`);
+	}
+});
+
+// why: catches a desktop shell with no terminal getting no browser, a bare rundll32 picked up from the folder, or secrets handed to the browser
+test('launchPlan opens from a desktop with no TTY, pins rundll32, keeps XAUTHORITY, scrubs secrets and holds when headless', async () => {
+	const mod = await load(BOARD);
+	assert.equal(typeof mod.launchPlan, 'function', 'board.mjs exports launchPlan');
+	const url = 'http://127.0.0.1:4718/';
+	const secrets = { DATABASE_URL: 'x', GH_PAT: 'x', GITHUB_TOKEN: 'x', [['ANTHROPIC', 'API_KEY'].join('_')]: 'x', KIT_RED_RUN_SECRET: 'x' };
+	const win = mod.launchPlan({ url, platform: 'win32', env: { SystemRoot: 'C:\\Windows', ...secrets } });
+	assert.equal(win.cmd, 'C:\\Windows\\System32\\rundll32.exe');
+	assert.deepEqual(win.args, ['url.dll,FileProtocolHandler', url]);
+	const linux = mod.launchPlan({ url, platform: 'linux', env: { DISPLAY: ':0', XAUTHORITY: '/run/x', ...secrets } });
+	assert.equal(linux.env.XAUTHORITY, '/run/x');
+	assert.equal(linux.env.DISPLAY, ':0');
+	for (const plan of [win, linux]) for (const name of Object.keys(secrets)) assert.equal(plan.env[name], undefined, `${name} reached the browser`);
+	for (const env of [{ CI: 'true' }, { GITHUB_ACTIONS: 'true' }, { NODE_TEST_CONTEXT: 'x' }, { KIT_NO_DASHBOARD: '1' }]) {
+		assert.equal(mod.launchPlan({ url, platform: 'linux', env: { DISPLAY: ':0', ...env } }), null, JSON.stringify(env));
+	}
+	assert.equal(mod.launchPlan({ url, platform: 'linux', env: {} }), null, 'linux with no display');
+	assert.equal(mod.launchPlan({ url, platform: 'linux', env: { SSH_CONNECTION: 'x' } }), null, 'ssh with no display');
+	assert.equal(mod.launchPlan({ url: 'http://example.com/', platform: 'linux', env: { DISPLAY: ':0' } }), null, 'a non-loopback url');
+});
+
+// why: catches a network share spelled with mixed slashes passing as a local path
+test('isUncPath refuses every slash spelling of a network path, and launchPlan takes no SystemRoot on a share', async () => {
+	const mod = await load(BOARD);
+	assert.equal(typeof mod.isUncPath, 'function', 'board.mjs exports isUncPath');
+	for (const p of ['\\\\host\\share', '//host/share', '\\/host\\share', '/\\host/share']) assert.equal(mod.isUncPath(p), true, p);
+	for (const p of ['C:\\Windows', '/usr/bin', './a', 'a\\b']) assert.equal(mod.isUncPath(p), false, p);
+	for (const root of ['\\\\host\\win', '\\/host\\win']) assert.equal(mod.launchPlan({ url: 'http://127.0.0.1:4718/', platform: 'win32', env: { SystemRoot: root } }), null, root);
+});
+
 // why: catches two projects fighting over port 4718, so the second dashboard never starts
 test('EVT-0289 SPOF-17 fallbackPort is stable per repo in 4718..4799, and ui moves off a port another program holds', async () => {
 	const mod = await load(BOARD);

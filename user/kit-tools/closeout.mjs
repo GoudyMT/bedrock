@@ -745,6 +745,13 @@ function askProblems(root) {
 	return r.ok ? [] : r.errors.map((error) => `${rel} ${error}`);
 }
 
+/** A closeout problem as one springboard line (springboard-core.mjs): { holdKind?, lane?, surface?, where, fix, next }. */
+export function formatCloseoutProblem(problem, opts = {}) {
+	// Loaded only when asked, so the check itself does not depend on it.
+	const { formatSpringboard } = createRequire(import.meta.url)('./springboard-core.mjs');
+	return formatSpringboard({ ...opts, what: problem });
+}
+
 /**
  * Check the build closeout at `root` in-process without printing or logging.
  *

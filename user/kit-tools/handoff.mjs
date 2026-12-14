@@ -455,6 +455,67 @@ function main(argv) {
 	return 0;
 }
 
+/**
+ * A handoff in two tiers (#54): the L0 anchors are always carried whole, and an L1 entry whose hash the reader already
+ * holds is dropped.
+ *
+ * Args:
+ *     opts: { l0, l1: [{ hash, summary }], priorHashes }
+ *
+ * Returns:
+ *     { l0, l1, deduped }
+ */
+export function buildTieredHandoff({ l0, l1 = [], priorHashes = [] } = {}) {
+	const seen = new Set(priorHashes);
+	const kept = l1.filter((e) => {
+		if (e.hash === undefined) return true;
+		if (seen.has(e.hash)) return false;
+		seen.add(e.hash);
+		return true;
+	});
+	return { l0, l1: kept, deduped: l1.length - kept.length };
+}
+
+const ACK_MAX_CHARS = 120;
+const RECEIPT_MAX_BYTES = 400;
+const asciiLine = (v) => String(v ?? '').replace(/\s+/g, ' ').replace(/[^\x20-\x7e]/g, '?').trim();
+
+/**
+ * A short ack backed by a receipt on disk (#54). An ack that cannot be receipted is refused, and a receipt is never
+ * written over.
+ *
+ * Args:
+ *     opts: { id, unit, status, summary, receiptDir, at? }
+ *
+ * Returns:
+ *     { ok, ack, receiptPath } or { ok: false, errors }
+ */
+export function formatAckWithReceipt({ id, unit, status, summary, receiptDir, at = new Date().toISOString() } = {}) {
+	const deny = (why) => ({ ok: false, errors: [why] });
+	if (!filled(receiptDir)) return deny('no receiptDir, so the ack would have no receipt');
+	if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id ?? '')) return deny('id is not a plain name');
+	const full = asciiLine(summary);
+	const row = { id, unit: asciiLine(unit), status: asciiLine(status), at: asciiLine(at), sha: crypto.createHash('sha256').update(full).digest('hex').slice(0, 16), summary: full };
+	while (row.summary && Buffer.byteLength(JSON.stringify(row)) > RECEIPT_MAX_BYTES) row.summary = row.summary.slice(0, -1);
+	const line = JSON.stringify(row);
+	if (Buffer.byteLength(line) > RECEIPT_MAX_BYTES) return deny(`the receipt is over ${RECEIPT_MAX_BYTES} bytes`);
+	const receiptPath = path.join(receiptDir, `ack-${id}.json`);
+	try {
+		fs.mkdirSync(receiptDir, { recursive: true });
+		fs.writeFileSync(receiptPath, `${line}\n`, { flag: 'wx' });
+	} catch (e) {
+		return deny(`the receipt was not written: ${e.code || e.message}`);
+	}
+	return { ok: true, ack: `ack ${id} ${row.unit} ${row.status}: ${full}`.slice(0, ACK_MAX_CHARS), receiptPath };
+}
+
+/** Handoff errors as one springboard line (springboard-core.mjs); without a mechanical lane it is a security hold. */
+export function formatHandoffError(errors, { where, fix, next, lane, holdKind, surface } = {}) {
+	// Loaded only when asked, so a copy of this file alone still checks records.
+	const { formatSpringboard } = createRequire(import.meta.url)('./springboard-core.mjs');
+	return formatSpringboard({ what: [].concat(errors).join('; '), where, fix, next, lane, holdKind, surface });
+}
+
 // Run only when started directly, never when a test or tool imports check.
 // Real paths on both sides, so a run through a junction or symlink still checks.
 function runDirectly() {

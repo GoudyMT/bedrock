@@ -2099,3 +2099,263 @@ test('U4 plan-check.mjs owes a Differential Shadow section on rewrite-or-port, a
 		assert.equal(fs.existsSync(r.rowsLock), false);
 	});
 }); // U4
+
+// why: catches a build starting on an unfinished release, unaccounted rollover rows, scope >15 without P0 receipt, short Contracts, backward layers, non-ancestor base, or --lock-rows skipping Wave-0 board
+test('plan-check --preflight validates prior release, rollover, scope cap, contracts, layers, ancestor base, and --lock-rows triggers board ensure --wave0', async () => {
+	const PRIOR = '1.2.3';
+	const flowGit = (dir, ...a) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-c', 'core.autocrlf=false', ...a], { cwd: dir, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const flowRig = ({ deferred = [] } = {}) => {
+		const dir = kitTemp.makeTemp('plan-check-flow-');
+		const put = (rel, text) => {
+			fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+			fs.writeFileSync(path.join(dir, rel), text);
+		};
+		flowGit(dir, 'init', '-q', '-b', 'main');
+		put('src/keep.mjs', 'export const keep = 1;\n');
+		put(`docs/builds/${PRIOR}.json`, `${JSON.stringify({ version: PRIOR, sweep: { deferred } })}\n`);
+		flowGit(dir, 'add', '-A');
+		flowGit(dir, 'commit', '-q', '-m', 'release');
+		const sha = flowGit(dir, 'rev-parse', 'HEAD');
+		flowGit(dir, 'tag', `v${PRIOR}`);
+		const lockPath = path.join(dir, '.git', 'kit-preflight-lock.json');
+		put('.git/kit-baseline-head.json', JSON.stringify({ ok: true, baseSha: sha, baselineHeadSha: sha, checkedAt: '2026-12-03T00:00:00.000Z' }));
+		const releaseRows = (rows) => put('.git/kit-release-checks.jsonl', rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+		releaseRows([{ at: '2026-12-02T00:00:00.000Z', tag: `v${PRIOR}`, version: PRIOR }]);
+		const gh = (over = {}) => put('gh.json', JSON.stringify({ [`v${PRIOR}`]: { published: true, draft: false, mergeCommitSha: sha, ...over } }));
+		gh();
+		const pre = (text, extra = [], base = sha) => {
+			put('plan.md', text);
+			fs.rmSync(lockPath, { force: true });
+			return spawnSync(process.execPath, [CHECK, path.join(dir, 'plan.md'), '--preflight', '--base', base, '--skip-local-gate', ...extra], { cwd: dir, encoding: 'utf8', timeout: 60000, windowsHide: true });
+		};
+		const prior = () => ['--prior-version', PRIOR, '--gh-mock', path.join(dir, 'gh.json')];
+		return { dir, sha, lockPath, put, releaseRows, gh, pre, prior };
+	};
+	const par = (id, file, over = {}) => unit(id, { Files: `\`${file}\``, Runs: 'parallel', ...over });
+	const withSections = (text, sections) => text.replace('## Units', `${sections.join('\n')}\n\n## Units`);
+	const ROLLOVER = ['## Prior Rollover Accounting', '', '| Ref | Disposition | Target |', '|---|---|---|', '| D1 | carried | U1 |', '| D2 | closed-invalid | - |'];
+
+	const rig = flowRig();
+	const text = planText([par('U1', 'src/keep.mjs')]);
+	const ok = rig.pre(text, rig.prior());
+	assert.equal(ok.status, 0, out(ok));
+	const lock = JSON.parse(fs.readFileSync(rig.lockPath, 'utf8'));
+	assert.equal(lock.schemaVersion, 1);
+	assert.equal(lock.ok, true);
+	assert.equal(lock.mode, 'preflight-lock');
+	assert.equal(lock.branch, 'main');
+	assert.equal(lock.baseSha, rig.sha);
+	assert.equal(lock.baselineHeadSha, rig.sha);
+	assert.match(lock.planPath, /plan\.md$/);
+	assert.match(lock.planSha256, /^[0-9a-f]{64}$/);
+	for (const key of ['unitShas', 'layerSummary', 'priorRollover', 'p0Overrides']) assert.ok(Object.hasOwn(lock, key), `the lock lacks ${key}`);
+	assert.deepEqual(lock.priorRelease, { version: PRIOR, tag: `v${PRIOR}`, ok: true });
+
+	const refused = (label, res) => {
+		assert.equal(res.status, 1, `${label} passed: ${out(res)}`);
+		assert.match(out(res), /1\.2\.3/, `${label} does not name the version`);
+		assert.equal(fs.existsSync(rig.lockPath), false, `${label} wrote a lock`);
+	};
+	rig.releaseRows([]);
+	refused('no release row', rig.pre(text, rig.prior()));
+	rig.releaseRows([{ at: '2026-12-02T00:00:00.000Z', tag: `v${PRIOR}`, version: PRIOR }]);
+	rig.gh({ draft: true });
+	refused('a draft release', rig.pre(text, rig.prior()));
+	rig.gh({ published: false });
+	refused('an unpublished release', rig.pre(text, rig.prior()));
+	rig.gh();
+	flowGit(rig.dir, 'tag', '-d', `v${PRIOR}`);
+	refused('a missing tag', rig.pre(text, rig.prior()));
+	rig.put('src/other.mjs', 'export const other = 1;\n');
+	flowGit(rig.dir, 'add', 'src/other.mjs');
+	flowGit(rig.dir, 'commit', '-q', '-m', 'other');
+	flowGit(rig.dir, 'tag', `v${PRIOR}`);
+	refused('a tag whose tree is not the merge commit tree', rig.pre(text, rig.prior()));
+
+	const rigRoll = flowRig({ deferred: ['first note', 'second note'] });
+	const rows = [par('U1', 'src/keep.mjs')];
+	const none = rigRoll.pre(planText(rows), rigRoll.prior());
+	assert.equal(none.status, 1, out(none));
+	assert.match(out(none), /\bD1\b/);
+	assert.match(out(none), /\bD2\b/);
+	const all = rigRoll.pre(withSections(planText(rows), ROLLOVER), rigRoll.prior());
+	assert.equal(all.status, 0, out(all));
+	assert.deepEqual(JSON.parse(fs.readFileSync(rigRoll.lockPath, 'utf8')).priorRollover, { version: PRIOR, total: 2, accounted: 2 });
+
+	const rigCap = flowRig();
+	const many = (n) => planText(Array.from({ length: n }, (_, i) => par(`U${i + 1}`, `src/new${i + 1}.mjs`, { Files: `\`src/new${i + 1}.mjs\` (new)` })));
+	const fifteen = rigCap.pre(many(15));
+	assert.equal(fifteen.status, 0, out(fifteen));
+	const over = rigCap.pre(many(16));
+	assert.equal(over.status, 1, `16 units passed with no receipt: ${out(over)}`);
+	assert.match(out(over), /P0/);
+	rigCap.put('p0.json', JSON.stringify({ id: 'P0-1', severity: 'P0', reason: 'a live hole', approvedBy: 'owner', addedUnitIds: ['U16'] }));
+	const covered = rigCap.pre(many(16), ['--p0-receipt', path.join(rigCap.dir, 'p0.json')]);
+	assert.equal(covered.status, 0, out(covered));
+	assert.equal(JSON.parse(fs.readFileSync(rigCap.lockPath, 'utf8')).p0Overrides[0].id, 'P0-1');
+
+	const rigFaults = flowRig();
+	const short = rigFaults.pre(withSections(planText([par('U1', 'src/keep.mjs')]), ['## Contracts', '', '- CI 6.1a: node --test tests/a.test.mjs', '- CI 6.1b: node scripts/test-run.mjs', '- Pre-build Micro-PR: none', '- mustCoverIds: MC-1']));
+	assert.equal(short.status, 1, out(short));
+	assert.match(out(short), /Budgets/);
+	const layerCols = [...COLS, { key: 'Layer', head: 'Layer' }];
+	const layers = planText([unit('U1', { Files: '`src/keep.mjs`', Layer: 'L2' }), unit('U2', { Files: '`src/two.mjs` (new)', Runs: 'after U1', Layer: 'L0' })], layerCols);
+	const back = rigFaults.pre(layers);
+	assert.equal(back.status, 1, `a backward layer passed: ${out(back)}`);
+	assert.match(out(back), /layer|L0/i);
+	const side = flowGit(rigFaults.dir, 'commit-tree', `${rigFaults.sha}^{tree}`, '-m', 'side');
+	const stray = rigFaults.pre(planText([par('U1', 'src/keep.mjs')]), [], side);
+	assert.equal(stray.status, 1, `a base outside HEAD's history passed: ${out(stray)}`);
+	assert.match(out(stray), /ancestor/i);
+
+	const { createHash } = await import('node:crypto');
+	const kit = kitTemp.makeTemp('plan-check-board-');
+	for (const folder of ['kit-tools', 'kit-hooks']) fs.cpSync(fileURLToPath(new URL(`../user/${folder}`, import.meta.url)), path.join(kit, folder), { recursive: true });
+	const seen = path.join(kit, 'kit-tools', 'board-argv.jsonl');
+	fs.writeFileSync(path.join(kit, 'kit-tools', 'board.mjs'), "import fs from 'node:fs';\nfs.appendFileSync(new URL('./board-argv.jsonl', import.meta.url), JSON.stringify(process.argv.slice(2)) + '\\n');\nprocess.exitCode = 1;\n");
+	const rigBoard = flowRig();
+	const batch = `${planText([par('U1', 'src/a.mjs'), par('U2', 'src/b.mjs')])}\n- **Rows: R1**\n`;
+	rigBoard.put('plan.md', batch);
+	rigBoard.put('.git/kit-plan-lock.json', JSON.stringify({
+		baseSha: rigBoard.sha,
+		planSha256: createHash('sha256').update(batch).digest('hex'),
+		seats: [{ tier: 4, model: 'claude-fable-5-2' }, { tier: 4, model: 'gemini-pro-orchestrator' }],
+		peerCrossCheck: [{ from: 'A', to: 'B', verdict: 'agree' }, { from: 'B', to: 'A', verdict: 'agree' }],
+		deliberator: { tier: 3, model: 'grok-4.7' },
+		openEscalations: 0,
+		degradedDeliberation: false,
+		lockedAt: '2026-12-03T00:00:00.000Z',
+	}));
+	const env = { ...process.env };
+	for (const key of ['CI', 'GITHUB_ACTIONS', 'NODE_TEST_CONTEXT', 'KIT_NO_DASHBOARD']) delete env[key];
+	const res = spawnSync(process.execPath, [path.join(kit, 'kit-tools', 'plan-check.mjs'), path.join(rigBoard.dir, 'plan.md'), '--lock-rows'], { cwd: rigBoard.dir, encoding: 'utf8', timeout: 60000, windowsHide: true, env });
+	assert.equal(res.status, 0, out(res));
+	assert.ok(fs.existsSync(path.join(rigBoard.dir, 'plan.md.locks.json')), 'the rows lock is written');
+	assert.ok(fs.existsSync(seen), 'board.mjs was never run');
+	const argv = JSON.parse(fs.readFileSync(seen, 'utf8').split('\n')[0]);
+	assert.equal(argv[0], 'ensure');
+	assert.ok(argv.includes('--wave0'), JSON.stringify(argv));
+	assert.match(argv[argv.indexOf('--build-key') + 1] || '', /^[A-Za-z0-9._\/-]+$/);
+});
+
+// why: catches R1-F1 fake .git root bypasses via exempt .md writes and R1-F2 linked-worktree lock forgery into main .git or commonDir
+test('Door 2 preflightHold blocks fake .git roots, .git path exemptions, linked-worktree lock forgery, and commonDir writes', async () => {
+	const { createRequire } = await import('node:module');
+	const require = createRequire(import.meta.url);
+	const { preflightHold } = require('../project/.claude/guard-read.cjs');
+	assert.equal(typeof preflightHold, 'function', 'guard-read.cjs must export preflightHold');
+	const g = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const callWrite = (cwd, filePath) => preflightHold({ tool_name: 'Write', tool_input: { file_path: filePath, content: 'x\n' }, cwd });
+	const isHeld = (res) => Boolean(res && res.hookSpecificOutput && res.hookSpecificOutput.permissionDecision === 'deny');
+
+	// 1. R1-F1: build branch with Door 2 enforced and no preflight lock.
+	const repo = kitTemp.makeTemp('door2-r1f1-');
+	g(repo, 'init', '-q', '-b', 'build/door2');
+	fs.writeFileSync(path.join(repo, 'plan.md'), '# Batch plan - x\n');
+	g(repo, 'add', 'plan.md');
+	g(repo, 'commit', '-q', '-m', 'init');
+	const sha = g(repo, 'rev-parse', 'HEAD');
+	fs.mkdirSync(path.join(repo, '.kit'), { recursive: true });
+	fs.writeFileSync(path.join(repo, '.kit', 'preflight-policy.json'), JSON.stringify({ enforceDirectWrites: true, buildBranchPattern: '^build/', baseSha: sha }));
+
+	// Exempt .md / docs paths still pass when they do not contain a .git segment.
+	assert.equal(callWrite(repo, path.join(repo, 'docs', 'notes.md')), null, 'docs/notes.md stays exempt');
+	assert.equal(callWrite(repo, path.join(repo, 'src', 'README.md')), null, 'src/README.md stays exempt');
+
+	// Any path containing a .git segment is never exempt, even if it ends with .md or sits under docs/.
+	for (const badRel of ['src/.git/n.md', 'docs/.git/n.md', '.git/notes.md', 'src/.git']) {
+		assert.ok(isHeld(callWrite(repo, path.join(repo, badRel))), `${badRel} must be held`);
+	}
+
+	// A pre-existing fake src/.git directory (no HEAD file) or fake .git file (no valid gitdir:) must not shadow the real repo root.
+	fs.mkdirSync(path.join(repo, 'src', '.git'), { recursive: true });
+	assert.ok(isHeld(callWrite(repo, path.join(repo, 'src', 'a.js'))), 'fake src/.git dir without HEAD must not bypass Door 2');
+	fs.rmSync(path.join(repo, 'src', '.git'), { recursive: true, force: true });
+	fs.writeFileSync(path.join(repo, 'src', '.git'), 'not a gitdir\n');
+	assert.ok(isHeld(callWrite(repo, path.join(repo, 'src', 'a.js'))), 'fake src/.git file without gitdir: must not bypass Door 2');
+	fs.writeFileSync(path.join(repo, 'src', '.git'), 'gitdir: ./missing-dir\n');
+	assert.ok(isHeld(callWrite(repo, path.join(repo, 'src', 'a.js'))), 'fake src/.git file with missing gitdir target must not bypass Door 2');
+
+	// 2. R1-F2: linked worktree on build/wt whose main worktree is on main (no policy on main).
+	const mainRepo = kitTemp.makeTemp('door2-r1f2-main-');
+	const wtRepo = kitTemp.makeTemp('door2-r1f2-wt-');
+	fs.rmSync(wtRepo, { recursive: true, force: true });
+	g(mainRepo, 'init', '-q', '-b', 'main');
+	fs.writeFileSync(path.join(mainRepo, 'plan.md'), '# Batch plan - x\n');
+	g(mainRepo, 'add', 'plan.md');
+	g(mainRepo, 'commit', '-q', '-m', 'init');
+	g(mainRepo, 'worktree', 'add', '-q', '-b', 'build/wt', wtRepo);
+	const wtSha = g(wtRepo, 'rev-parse', 'HEAD');
+	fs.mkdirSync(path.join(wtRepo, '.kit'), { recursive: true });
+	fs.writeFileSync(path.join(wtRepo, '.kit', 'preflight-policy.json'), JSON.stringify({ enforceDirectWrites: true, buildBranchPattern: '^build/', baseSha: wtSha }));
+
+	// Writing main's .git/kit-preflight-lock.json from the linked worktree (or from main itself) must be held regardless of branch.
+	const mainLock = path.join(mainRepo, '.git', 'kit-preflight-lock.json');
+	assert.ok(isHeld(callWrite(wtRepo, mainLock)), 'linked worktree writing main .git/kit-preflight-lock.json must be held');
+	assert.ok(isHeld(callWrite(mainRepo, mainLock)), 'main branch writing .git/kit-preflight-lock.json must be held');
+	assert.ok(isHeld(callWrite(mainRepo, path.join(mainRepo, 'kit-preflight-lock.json'))), 'direct write to kit-preflight-lock.json anywhere must be held');
+	assert.ok(isHeld(callWrite(wtRepo, path.join(mainRepo, '.git', 'HEAD'))), 'linked worktree writing main .git/HEAD must be held');
+
+	// Custom non-.git commonDir is also held regardless of branch.
+	const customStore = kitTemp.makeTemp('door2-r1f2-store-');
+	const customWt = kitTemp.makeTemp('door2-r1f2-cwt-');
+	fs.mkdirSync(path.join(customStore, 'worktrees', 'wt'), { recursive: true });
+	fs.writeFileSync(path.join(customStore, 'HEAD'), 'ref: refs/heads/main\n');
+	fs.writeFileSync(path.join(customStore, 'worktrees', 'wt', 'HEAD'), 'ref: refs/heads/main\n');
+	fs.writeFileSync(path.join(customStore, 'worktrees', 'wt', 'commondir'), '../..\n');
+	fs.writeFileSync(path.join(customWt, '.git'), `gitdir: ${path.join(customStore, 'worktrees', 'wt').replace(/\\/g, '/')}\n`);
+	assert.ok(isHeld(callWrite(customWt, path.join(customStore, 'config'))), 'writing inside custom commonDir must be held regardless of branch');
+});
+
+// why: catches R1-F3/R13-F3 omission of skipLocalGate and ghMock flags in kit-preflight-lock.json
+test('plan-check.mjs --preflight records skipLocalGate and ghMock flags in kit-preflight-lock.json', () => {
+	const PRIOR = '1.2.3';
+	const g = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const dir = kitTemp.makeTemp('plan-check-r1f3-');
+	const put = (rel, text) => {
+		fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+		fs.writeFileSync(path.join(dir, rel), text);
+	};
+	g(dir, 'init', '-q', '-b', 'main');
+	put('src/keep.mjs', 'export const keep = 1;\n');
+	put(`docs/builds/${PRIOR}.json`, `${JSON.stringify({ version: PRIOR, sweep: { deferred: [] } })}\n`);
+	g(dir, 'add', '-A');
+	g(dir, 'commit', '-q', '-m', 'init');
+	const sha = g(dir, 'rev-parse', 'HEAD');
+	g(dir, 'tag', `v${PRIOR}`);
+	put('.git/kit-baseline-head.json', JSON.stringify({ ok: true, baseSha: sha, baselineHeadSha: sha, checkedAt: '2026-12-03T00:00:00.000Z' }));
+	put('.git/kit-release-checks.jsonl', `${JSON.stringify({ at: '2026-12-02T00:00:00.000Z', tag: `v${PRIOR}`, version: PRIOR })}\n`);
+	put('gh.json', JSON.stringify({ [`v${PRIOR}`]: { published: true, draft: false, mergeCommitSha: sha } }));
+	put('plan.md', planText([unit('U1', { Files: '`src/keep.mjs`', Runs: 'parallel' })]));
+	const lockPath = path.join(dir, '.git', 'kit-preflight-lock.json');
+	const runPre = (...extra) => {
+		fs.rmSync(lockPath, { force: true });
+		const res = spawnSync(process.execPath, [CHECK, path.join(dir, 'plan.md'), '--preflight', '--base', sha, ...extra], { cwd: dir, encoding: 'utf8', timeout: 60000, windowsHide: true });
+		assert.equal(res.status, 0, out(res));
+		return JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+	};
+
+	const plain = runPre();
+	assert.equal(plain.skipLocalGate, false, 'default preflight records skipLocalGate: false');
+	assert.equal(plain.ghMock, false, 'default preflight records ghMock: false');
+
+	const skipped = runPre('--skip-local-gate');
+	assert.equal(skipped.skipLocalGate, true, '--skip-local-gate records skipLocalGate: true');
+	assert.equal(skipped.ghMock, false, '--skip-local-gate alone records ghMock: false');
+
+	const mocked = runPre('--skip-local-gate', '--prior-version', PRIOR, '--gh-mock', path.join(dir, 'gh.json'));
+	assert.equal(mocked.skipLocalGate, true, 'combined run records skipLocalGate: true');
+	assert.equal(mocked.ghMock, true, '--gh-mock records ghMock: true');
+});

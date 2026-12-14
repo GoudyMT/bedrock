@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.2.0 - Speed & Flow (2026-12-14)
+
+Adds Speed & Flow: preflight Door 2 lock, startup and turn budget ratchets, durable orchestration, and CI parity gates.
+
+### Added
+- Adds Standby-A preflight core (`plan-preflight-core.mjs`, Door 2 `preflightHold()`), Wave-0 Dashboard Auto-Start (`board.mjs`, `loop.mjs`), and Startup/Form/Context budget ratchets (`KIT_STARTUP_DIET`, `prices.cjs`).
+- Adds proportional thinking (`model-table.mjs`, `worker.mjs`), notification bus (`hub-bus.mjs`), springboard core, Pre-B6 engine (`pre-b6-engine.mjs`), Gear pull-queue (`gear-dispatch.mjs`, `merge-on-green.mjs`), and `worktree-pool.mjs`.
+
+### Changed
+- Adds mechanical closure (`pre-pr-closure.mjs`, `release-check.mjs`), H5 fast-file cap and LPT-4 sharding (`test-run.mjs`), Full-Matrix CI batching (`ci-push-guard.mjs`), EVT-0368/0369 parity, and RETRO-G1 `build-record.mjs`.
+
 ## 2.1.2 - 2026-12-14
 
 Bundles coherence-audit.mjs in the user runtime and fixes bundled verify SELF_ROOT.

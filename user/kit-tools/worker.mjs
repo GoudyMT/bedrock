@@ -233,6 +233,46 @@ function roleEffort(plugin, role) {
 
 const git = (run, repo, ...a) => run('git', ['-C', repo, ...NO_PROGRAMS, ...a]);
 
+/**
+ * The effort of a delegate_task child, from its task tier (model-table.mjs routeThinkingTier). A security role always
+ * routes as T3, whatever tier it is given.
+ *
+ * Args:
+ *     opts: { role, tier, task?, model, floor?, stage?, rulerApproved? }
+ *
+ * Returns:
+ *     { allowed, effort, tier, requiresRuler, reason }
+ */
+export function delegateTaskEffort({ role, tier, ...rest } = {}) {
+	// Loaded only when asked, so the runner starts without the model table.
+	const { routeThinkingTier } = createRequire(import.meta.url)('./model-table.mjs');
+	return routeThinkingTier({ ...rest, tier: ROLE_CLASS[role] === 'security' ? 'T3' : tier });
+}
+
+// #53: a turn over either thinking bound, or one that read over the read bound, is reported. A bound itself is not over.
+export const THINKING_SPIKE_TOKENS = 4000;
+export const THINKING_SPIKE_MS = 60000;
+export const READ_BLOAT_BYTES = 30000;
+
+/**
+ * The spikes of a run's turns.
+ *
+ * Args:
+ *     turns: [{ turn, outputTokens, durationMs, readBytes }]
+ *
+ * Returns:
+ *     { alerts, thinkingSpikes, readBloats }
+ */
+export function telemetrySpikes(turns) {
+	const alerts = [];
+	for (const t of Array.isArray(turns) ? turns : []) {
+		if (t?.outputTokens > THINKING_SPIKE_TOKENS || t?.durationMs > THINKING_SPIKE_MS) alerts.push({ code: 'THINKING_SPIKE', turn: t.turn });
+		if (t?.readBytes > READ_BLOAT_BYTES) alerts.push({ code: 'READ_BLOAT', turn: t.turn });
+	}
+	const count = (code) => alerts.filter((a) => a.code === code).length;
+	return { alerts, thinkingSpikes: count('THINKING_SPIKE'), readBloats: count('READ_BLOAT') };
+}
+
 // Effort Default = Medium (NG #127): the effort-policy check, as agent-model.cjs holds a spawn to it. A routine role runs at
 // medium, a mechanical one at low or medium, a security one at high or xhigh (xhigh with an Effort-Justification: line of 24+
 // characters); max sits above xhigh for every role. A routine role reaches high only after 2 failed medium runs this runner

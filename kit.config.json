@@ -2,6 +2,8 @@
   "ownerName": "Max",
   "pluginRepo": "GoudyMT/kit-plugin",
   "cardFormat": "value",
+  "dashboardSurface": "auto",
+  "buildRecordParity": { "mode": "shadow", "rollback": false },
   "effortPolicy": {
     "default": "medium",
     "classes": {

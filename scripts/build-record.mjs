@@ -18,6 +18,10 @@
 //                                                        git blobs (one cat-file --batch); a body file always adds the
 //                                                        base's body audit, and adds its build-record body check only when
 //                                                        VERSION changed against origin/main
+//   node scripts/build-record.mjs --draft-counts          prints the test() counts at merge-base(PR_BASE, PR_HEAD) and at
+//                                                        PR_HEAD as JSON (defaults origin/main and HEAD)
+// From 2.2.0 check also holds the record to the release notes audit, to those two counts (CI needs PR_BASE and PR_HEAD),
+// and to kit.config.json buildRecordParity, which alone lets an item or a fix row say "none: metadata-only".
 // With no record named, the one for the version in VERSION is read.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -149,7 +153,103 @@ const itemKey = (v) => typeof v === 'string' && EXACT_KEY.test(v);
 const FIX_CLAIM = /\b(each|every|all)\s+(of\s+the\s+)?(sweep\s+|high\s+|other\s+)?(findings?|fix(es)?)\b[^.]*\btests?\b/i;
 // A fix row's line in the PR body: its text, its commit and whether it names a test. The key itself stays in the record:
 // test names hold words the body audit reads as prose (the build 14 sweep).
-export const fixLine = (f) => `${String(f.text).trim().replace(/\.$/, '')}. Fixed in ${f.commit}, ${f.test === NO_TEST ? NO_TEST : 'with a named test'}.`;
+export const fixLine = (f) => `${String(f.text).trim().replace(/\.$/, '')}. Fixed in ${f.commit}, ${f.test === NO_TEST || f.test === META_ONLY ? f.test : 'with a named test'}.`;
+// RETRO-G1 (2.2.0): what an item or a fix row may say instead of a test, when buildRecordParity is on enforce and every
+// file it covers is release metadata. Agent instruction files and eval records are never metadata, wherever they sit.
+const META_ONLY = 'none: metadata-only';
+const META_ONLY_ALLOW = [/^README\.md$/, /^CHANGELOG\.md$/, /^VERSION$/, /^docs\/(?!evals\/)(?:[\w.-]+\/)*[\w.-]+\.(?:md|json|svg|png)$/i];
+const metaOnlyAllowed = (file) => typeof file === 'string' && !file.split('/').some((s) => s === '.' || s === '..' || /^(evals|agents(?:\.local)?\.md|claude(?:\.local)?\.md)$/i.test(s)) && META_ONLY_ALLOW.some((re) => re.test(file));
+const claimsMetaOnly = (rec) => ({
+	items: (Array.isArray(rec.items) ? rec.items : []).filter((it) => it && (it.test === META_ONLY || it.tests === META_ONLY)),
+	fixes: (rec.sweep && Array.isArray(rec.sweep.fixes) ? rec.sweep.fixes : []).filter((f) => f && f.test === META_ONLY),
+});
+// File-like paths named inside an item's evidence string, so boilerplate VERSION/CHANGELOG.md in files cannot hide code.
+function evidencePaths(evidence) {
+	const out = new Set();
+	for (const raw of String(evidence || '').split(/[\s,;()[\]{}"'`]+/)) {
+		const tok = raw.replace(/\\/g, '/').replace(/(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$/, '').replace(/(?<=[A-Za-z0-9_-])[.:]+$/, '');
+		if (!tok) continue;
+		if (tok.includes('/') || /^(?:Makefile|Dockerfile|Jenkinsfile|Vagrantfile|Procfile)$/.test(tok) || /^[\w.-]+\.[A-Za-z][A-Za-z0-9]*$/.test(tok)) out.add(tok);
+	}
+	return [...out];
+}
+
+const ROLLBACK_FILE = 'build-record-parity-rollback.json';
+const ROLLBACK_MAX_BYTES = 4096;
+
+// The buildRecordParity of a kit.config.json text, or null unless it is whole.
+function parityOf(raw) {
+	try {
+		const p = JSON.parse(raw)?.buildRecordParity;
+		return p && ['shadow', 'enforce'].includes(p.mode) && typeof p.rollback === 'boolean' ? p : null;
+	} catch { return null; }
+}
+
+// The local rollback switch in the git common folder. It is opened without following a link and read only when it is a
+// small plain file; anything else there is a fault, never read as "not rolled back".
+function rollbackState(root) {
+	const common = safeSpawn.gitRead(root, ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
+	if (common.status !== 0) return { rolled: true };
+	const at = path.join(path.resolve(root, common.stdout.trim()), ROLLBACK_FILE);
+	const bad = { rolled: true, fault: `${ROLLBACK_FILE} in the git common folder is not a plain file of ${ROLLBACK_MAX_BYTES} bytes or less holding {"rollback": true or false}` };
+	try {
+		if (!fs.lstatSync(at).isFile()) return bad;
+	} catch (e) {
+		return e.code === 'ENOENT' ? { rolled: false } : bad;
+	}
+	let fd = null;
+	try {
+		fd = fs.openSync(at, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+		const st = fs.fstatSync(fd);
+		if (!st.isFile() || st.size > ROLLBACK_MAX_BYTES) return bad;
+		const buf = Buffer.alloc(st.size);
+		fs.readSync(fd, buf, 0, st.size, 0);
+		const rolled = JSON.parse(buf.toString('utf8'))?.rollback;
+		return typeof rolled === 'boolean' ? { rolled } : bad;
+	} catch {
+		return bad;
+	} finally {
+		if (fd !== null) fs.closeSync(fd);
+	}
+}
+
+// Whether "none: metadata-only" is open, and what is wrong with the settings that decide it. With a base, the base's own
+// kit.config.json must say enforce too, so a pull request cannot switch the mode on for itself.
+function parityState(root, base, { requireBase = false } = {}) {
+	const faults = [];
+	let head = null;
+	try { head = parityOf(fs.readFileSync(path.join(root, 'kit.config.json'), 'utf8')); } catch { /* named below */ }
+	if (!head) faults.push('kit.config.json has no whole buildRecordParity (mode shadow or enforce, rollback true or false)');
+	let trusted = head;
+	if (base) {
+		// gitRead drops GIT_NO_REPLACE_OBJECTS, so the flag keeps a replace ref from passing as the base's file.
+		const shown = safeSpawn.gitRead(root, ['--no-replace-objects', 'show', '--end-of-options', `${base}:kit.config.json`], { encoding: 'utf8' });
+		trusted = shown.status === 0 ? parityOf(shown.stdout) : null;
+		if (!trusted) {
+			if (requireBase) faults.push(`the kit.config.json at ${base} has no whole buildRecordParity`);
+			else trusted = { mode: 'shadow', rollback: false };
+		}
+	}
+	const local = rollbackState(root);
+	if (local.fault) faults.push(local.fault);
+	const enforce = !faults.length && !local.rolled && Boolean(head && trusted) && [head, trusted].every((p) => p.mode === 'enforce' && !p.rollback);
+	return { faults, enforce };
+}
+
+// Each "none: metadata-only" in a record: open at all, and each item's files and evidence paths in the allow list.
+function metaOnlyProblems(rec, { root, base } = {}) {
+	const { items, fixes } = claimsMetaOnly(rec);
+	const out = [];
+	if (!items.length && !fixes.length) return out;
+	if (!(atLeast(rec, 2, 2) && root && parityState(root, base, { requireBase: true }).enforce)) out.push(`"${META_ONLY}" is accepted only from 2.2.0 with buildRecordParity.mode enforce and rollback false; shadow mode or a rollback refuses it`);
+	for (const it of items) {
+		const files = Array.isArray(it.files) ? it.files : [];
+		if (!files.length) out.push(`item ${it.id} says ${META_ONLY} but names no files`);
+		for (const f of files) if (!metaOnlyAllowed(f)) out.push(`item ${it.id} says ${META_ONLY}, but ${String(f).slice(0, 120)} is not in META_ONLY_ALLOW`);
+		for (const p of evidencePaths(it.evidence)) if (!metaOnlyAllowed(p)) out.push(`item ${it.id} says ${META_ONLY}, but its evidence names ${p.slice(0, 120)}, which is not in META_ONLY_ALLOW`);
+	}
+	return out;
+}
 // The files whose fix owes a test whatever its severity: the guards, the hooks, the owner's yes and the gates.
 export const GUARDED = /^(project\/\.claude\/[^/]+\.cjs$|project\/\.githooks\/|user\/kit-hooks\/|user\/kit-tools\/(owner-yes\.cjs|contracts\.mjs|event-log\.mjs|horizon-trigger\.mjs|merge-gate\.mjs|kit-launch\.cjs|kit-start\.cjs|kit-approve\.cjs|owner-grant\.cjs|grant\.mjs|plugin-launch\.cjs|worker\.mjs|ci-measure\.(cjs|mjs)|agy-adapter\.cjs)$|scripts\/kit-agy-install\.mjs$|user\/skills\/pre-pr-sweep\/approve\.mjs$|\.github\/)/;
 
@@ -250,8 +350,8 @@ export function problems(rec, opts = {}) {
 		need(!it.where || (text(it.before) && text(it.after)), `item ${i + 1} (${it.id}) names a where without its before and after`);
 		// An item names one test in test, or many in tests, each an exact key; the message names the item, never the entry.
 		const label = `item ${i + 1} (${typeof it.id === 'string' ? it.id : '?'})`;
-		need(it.test === undefined || itemKey(it.test), `${label} test is not an exact test key`);
-		need(it.tests === undefined || (Array.isArray(it.tests) && it.tests.every(itemKey)), `${label} tests is not a list of exact test keys`);
+		need(it.test === undefined || it.test === META_ONLY || itemKey(it.test), `${label} test is not an exact test key`);
+		need(it.tests === undefined || it.tests === META_ONLY || (Array.isArray(it.tests) && it.tests.every(itemKey)), `${label} tests is not a list of exact test keys`);
 		// 1.58.0 (Intake #50 choice B): optional marks, written up as the Ops ledger on the PR and the Operations check in the notes.
 		for (const flag of ['rollback', 'humanCheck']) need(it[flag] === undefined || typeof it[flag] === 'boolean', `${label} ${flag} is not true or false`);
 		// K109: a missing reach read as projects and filed a kit-only item under projects; from 1.41.0 each item says it.
@@ -278,7 +378,7 @@ export function problems(rec, opts = {}) {
 			need(f && text(f.id) && SEVERITIES.includes(f.severity) && text(f.text) && text(f.commit), `fix ${id} needs an id, a severity (${SEVERITIES.join(', ')}), a text and a commit`);
 			if (!f) return;
 			const key = TEST_KEY.test(f.test || '');
-			need(key || f.test === NO_TEST, `fix ${id} test "${f.test}" is not a test key or "${NO_TEST}"`);
+			need(key || f.test === NO_TEST || f.test === META_ONLY, `fix ${id} test "${f.test}" is not a test key or "${NO_TEST}"`);
 			for (const flag of ['security', 'owner']) need(f[flag] === undefined || typeof f[flag] === 'boolean', `fix ${id} ${flag} is not true or false`);
 			need(!text(f.text) || !text(f.commit) || fixLine(f).length <= 240, `fix ${id} writes a body line over 240 characters`);
 			const owed = ['critical', 'high'].includes(f.severity) || f.security === true || f.owner === true;
@@ -355,6 +455,7 @@ export function problems(rec, opts = {}) {
 		const shownRows = (rec.items || []).filter((it) => it && it.where).length;
 		need(!atLeast(rec, 1, 58) || shownRows <= 3, `valueCard shows ${shownRows} Before and After rows, over 3`);
 	}
+	out.push(...metaOnlyProblems(rec, opts));
 	out.push(...cardProblems(rec, opts));
 	return out;
 }
@@ -540,7 +641,7 @@ function dualBody(rec, render, standard) {
 	const { card, sweep: s } = rec;
 	const f = s.findings;
 	const fixes = s.fixes || [];
-	const tested = fixes.filter((x) => x.test !== NO_TEST).length;
+	const tested = fixes.filter((x) => x.test !== NO_TEST && x.test !== META_ONLY).length;
 	const safety = (rec.release && rec.release.safety) || rec.upgrading || 'Run `install user` first, then `install project` in each project.';
 	const out = [`## ${rec.buildTitle} (v${rec.version})`, '', card.brief.trim(), '', '### Visuals', ''];
 	for (const v of card.visuals) out.push(`What to look at: ${v.look.trim()}`, '', `![${v.alt}](${v.src})`, '');
@@ -580,8 +681,9 @@ export function prBody(rec, opts = {}) {
 	const hcAccepted = (s.accepted || []).filter((a) => /^(high|critical)\b/i.test(String(a)));
 	out.push(`- **High and critical findings:** ${hc ? `${hc}, each fixed here or accepted by the owner:\n${count([...hcFixes, ...hcAccepted]) || ''}` : 'none.'}`);
 	// K105: the line says only what the rows hold; the verdict of each named test is CI's test check's to state.
-	const tested = fixes.filter((f) => f.test !== NO_TEST).length;
-	out.push(`- **Fix tests:** ${tested} ${tested === 1 ? 'names' : 'name'} a test, its verdict in CI's test check; ${fixes.length - tested} with ${NO_TEST}.`);
+	const meta = fixes.filter((f) => f.test === META_ONLY).length;
+	const tested = fixes.filter((f) => f.test !== NO_TEST && f.test !== META_ONLY).length;
+	out.push(`- **Fix tests:** ${tested} ${tested === 1 ? 'names' : 'name'} a test, its verdict in CI's test check; ${fixes.length - tested - meta} with ${NO_TEST}${meta ? `; ${meta} with ${META_ONLY}` : ''}.`);
 	out.push(`- **Deferred:** ${count(s.deferred) ? `\n${count(s.deferred)}` : 'none.'}`);
 	out.push(`- **Accepted risks:** ${count(s.accepted) ? `\n${count(s.accepted)}` : 'none.'}`);
 	out.push('- **Secrets:** no secrets or account information in the diff.', '', `Version alignment: YES. ${rec.alignment || `v${rec.version} is the ${rec.level} release this build plans.`}`, '');
@@ -667,6 +769,107 @@ function originRepo(root) {
 	return m ? `${m[1]}/${m[2]}` : undefined;
 }
 
+const TEST_LINE = /^\s*test\(/;
+
+/**
+ * The test() lines of tests/*.test.mjs at merge-base(base, head) and at head, read from git blobs.
+ *
+ * Args:
+ *     root: the repo folder
+ *     base: the pull request's base ref (PR_BASE)
+ *     head: its head ref (PR_HEAD)
+ *
+ * Returns:
+ *     {mergeBase, head, before, after}, or {fault} when git cannot read them
+ */
+function testCounts(root, base, head) {
+	const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' };
+	const git = (args) => safeSpawn.gitRead(root, ['--no-replace-objects', ...args], { encoding: 'utf8', maxBuffer: 1 << 28 });
+	const shaOf = (ref) => { const r = git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]); return r.status === 0 ? r.stdout.trim() : null; };
+	const fault = { fault: `the tests cannot be counted: PR_BASE ${base} and PR_HEAD ${head} are not both readable commits with a merge base` };
+	const [b, h] = [shaOf(base), shaOf(head)];
+	if (!b || !h) return fault;
+	const mb = git(['merge-base', b, h]);
+	if (mb.status !== 0) return fault;
+	const count = (rev) => {
+		const ls = git(['ls-tree', '-r', '--name-only', '-z', rev, '--', 'tests']);
+		if (ls.status !== 0) return null;
+		const files = ls.stdout.split('\0').filter((p) => TEST_PATH.test(p));
+		const blobs = files.length ? catBatch(root, env, files.map((f) => `${rev}:${f}`)) : new Map();
+		if (blobs === null) return null;
+		return [...blobs.values()].reduce((n, t) => n + String(t || '').split('\n').filter((l) => TEST_LINE.test(l)).length, 0);
+	};
+	const mergeBase = mb.stdout.trim();
+	const [before, after] = [count(mergeBase), count(h)];
+	return before === null || after === null ? fault : { mergeBase, head: h, before, after };
+}
+
+// Each item that says "none: metadata-only" must name files this pull request changes; a rename keeps both of its names
+// inside the allow list, so a file cannot be moved there from outside it.
+function metaOnlyDiffProblems(root, rec, { mergeBase, head }) {
+	const { items } = claimsMetaOnly(rec);
+	if (!items.length) return [];
+	const git = (args) => safeSpawn.gitRead(root, ['--no-replace-objects', ...args], { encoding: 'utf8', maxBuffer: 1 << 28 });
+	const all = git(['diff', '--no-renames', '--name-only', '-z', mergeBase, head]);
+	const moved = git(['diff', '-M', '--diff-filter=R', '--name-status', '-z', mergeBase, head]);
+	if (all.status !== 0 || moved.status !== 0) return [`git diff failed, so the ${META_ONLY} files cannot be checked`];
+	const changed = new Set(all.stdout.split('\0').filter(Boolean));
+	// -z writes a rename as three fields: the status, the old name and the new one.
+	const fields = moved.stdout.split('\0');
+	const renames = [];
+	for (let i = 0; i + 2 < fields.length; i += 3) renames.push([fields[i + 1], fields[i + 2]]);
+	const out = [];
+	for (const it of items) {
+		for (const f of Array.isArray(it.files) ? it.files : []) {
+			if (!changed.has(f)) out.push(`item ${it.id} says ${META_ONLY}, but base..HEAD does not change ${String(f).slice(0, 120)}`);
+			for (const pair of renames) {
+				const other = pair.includes(f) ? pair.find((p) => !metaOnlyAllowed(p)) : undefined;
+				if (other) out.push(`item ${it.id} says ${META_ONLY}, but ${String(f).slice(0, 120)} is a rename with ${other.slice(0, 120)}, which is not in META_ONLY_ALLOW`);
+			}
+		}
+	}
+	return out;
+}
+
+// The published notes of a 2.2.0 or later record pass the release notes audit, run over the record's own notes draft.
+// A draft that cannot be written or audited is a problem, never a pass.
+function notesAuditProblems(root, rec) {
+	const audit = path.join(ROOT, 'user/skills/release-notes/audit.mjs');
+	const dir = kitTemp.makeTemp('notes-audit-');
+	try {
+		const file = path.join(dir, 'notes.md');
+		fs.writeFileSync(file, notes(rec, { root, repo: originRepo(root) }));
+		const r = spawnSync(process.execPath, [audit, file, rec.version], { cwd: root, encoding: 'utf8', windowsHide: true });
+		if (r.status === 0) return [];
+		const lines = String(r.stdout || '').split('\n').filter(Boolean);
+		return (lines.length ? lines : [`exit ${r.status}: ${String(r.stderr || '').trim().split('\n').pop()}`]).map((l) => `release notes audit: ${l}`);
+	} catch (e) {
+		return [`release notes audit could not run: ${String(e.message).split('\n')[0]}`];
+	} finally {
+		kitTemp.removeTemp(dir);
+	}
+}
+
+// The 2.2.0 checks of check: the parity settings, the two test counts, the metadata-only files and the notes audit.
+function retroProblems(root, rec, { base, inRepo }) {
+	const claimed = claimsMetaOnly(rec);
+	const hasMetaOnly = claimed.items.length > 0 || claimed.fixes.length > 0;
+	const out = [...parityState(root, base, { requireBase: hasMetaOnly }).faults];
+	const head = process.env.PR_HEAD;
+	if (!base || !head) {
+		if (process.env.CI === 'true') out.push('ci-missing-env: CI needs PR_BASE and PR_HEAD to count the tests');
+	} else if (inRepo) {
+		const c = testCounts(root, base, head);
+		if (c.fault) out.push(c.fault);
+		else {
+			for (const k of ['before', 'after']) if (rec.tests?.[k] !== c[k]) out.push(`tests.${k} is ${rec.tests?.[k]}, but the count of test() lines is ${c[k]} (run: node scripts/build-record.mjs --draft-counts)`);
+			out.push(...metaOnlyDiffProblems(root, rec, c));
+		}
+	} else out.push('the tests cannot be counted outside a git repository');
+	out.push(...notesAuditProblems(root, rec));
+	return out;
+}
+
 /**
  * The record for the version in VERSION, its path, and the checks against VERSION and CHANGELOG.md.
  * Args:
@@ -681,23 +884,46 @@ export function checkRepo(root, file, { closeout = true, base = process.env.PR_B
 	const at = file ? path.resolve(file) : path.join(root, 'docs', 'builds', `${version}.json`);
 	let rec;
 	try { rec = JSON.parse(fs.readFileSync(at, 'utf8')); } catch (e) { return { at, rec: null, problems: [`cannot read ${path.relative(root, at)}: ${e.message.split('\n')[0]}`] }; }
-	const found = problems(rec, { root, repo: originRepo(root) });
+	const found = problems(rec, { root, repo: originRepo(root), base });
 	if (rec.version !== version) found.push(`the record is for ${rec.version}, VERSION says ${version}`);
 	// The build 14 sweep: a row's severity and flags are typed, so a guard fix typed medium shipped with no test. In a
 	// repo, each row's commit must resolve, and a row with no test may not change a guard or gate file.
 	const inRepo = safeSpawn.gitRead(root, ['rev-parse', '--git-dir'], { encoding: 'utf8' }).status === 0;
+	const gitNoReplace = (args) => safeSpawn.gitRead(root, ['--no-replace-objects', ...args], { encoding: 'utf8' });
+	const headRef = process.env.PR_HEAD || 'HEAD';
+	let range = null;
+	if (inRepo && base) {
+		const b = gitNoReplace(['rev-parse', '--verify', '--quiet', '--end-of-options', `${base}^{commit}`]);
+		const h = gitNoReplace(['rev-parse', '--verify', '--quiet', '--end-of-options', `${headRef}^{commit}`]);
+		const mb = b.status === 0 && h.status === 0 ? gitNoReplace(['merge-base', b.stdout.trim(), h.stdout.trim()]) : { status: 1 };
+		if (mb.status === 0) range = { mergeBase: mb.stdout.trim(), head: h.stdout.trim() };
+	}
 	for (const f of (inRepo && rec.sweep && Array.isArray(rec.sweep.fixes) ? rec.sweep.fixes : [])) {
 		if (!f || typeof f.commit !== 'string' || !f.commit.trim()) continue;
-		const shown = safeSpawn.gitRead(root, ['show', '--name-only', '--format=', '--end-of-options', `${f.commit}^{commit}`], { encoding: 'utf8' });
+		const rev = gitNoReplace(['rev-parse', '--verify', '--quiet', '--end-of-options', `${f.commit}^{commit}`]);
+		if (rev.status !== 0) { found.push(`fix ${f.id} commit ${f.commit} is not a commit here`); continue; }
+		const fixSha = rev.stdout.trim();
+		// Both names of a rename, and a merge's changes against its first parent, so neither hides a file.
+		const shown = gitNoReplace(['show', '--no-renames', '-m', '--first-parent', '--name-only', '--format=', '--end-of-options', fixSha]);
 		if (shown.status !== 0) { found.push(`fix ${f.id} commit ${f.commit} is not a commit here`); continue; }
-		const guarded = shown.stdout.split('\n').filter((p) => GUARDED.test(p));
-		if (f.test === NO_TEST && guarded.length) found.push(`fix ${f.id} changes ${guarded.join(', ')}, a guard or gate file: mark it security and name its test`);
+		const files = shown.stdout.split('\n').filter(Boolean);
+		if (!files.length) found.push(`fix ${f.id} commit ${f.commit} changes no files`);
+		if (range) {
+			const inHead = gitNoReplace(['merge-base', '--is-ancestor', fixSha, range.head]).status === 0;
+			const inBase = gitNoReplace(['merge-base', '--is-ancestor', fixSha, range.mergeBase]).status === 0;
+			if (!inHead || inBase) found.push(`fix ${f.id} commit ${f.commit} is not in ${base}..${headRef}`);
+		}
+		const guarded = files.filter((p) => GUARDED.test(p));
+		if ((f.test === NO_TEST || f.test === META_ONLY) && guarded.length) found.push(`fix ${f.id} changes ${guarded.join(', ')}, a guard or gate file: mark it security and name its test`);
+		const code = f.test === META_ONLY ? files.filter((p) => !metaOnlyAllowed(p)) : [];
+		if (code.length) found.push(`fix ${f.id} says ${META_ONLY}, but its commit changes ${code.slice(0, 5).join(', ')}, which is not in META_ONLY_ALLOW`);
 	}
+	if (atLeast(rec, 2, 2)) found.push(...retroProblems(root, rec, { base, inRepo }));
 	// K516: a file path an item names as its evidence must be one the build changed (base..HEAD), or the item cites work
 	// this build did not do. A path the repo does not track, or text that is no path, is not read. Without a base (a
 	// local run outside a pull request) nothing is compared.
 	if (inRepo && base && Array.isArray(rec.items)) {
-		const diff = safeSpawn.gitRead(root, ['diff', '--name-only', '-z', '--end-of-options', `${base}..HEAD`], { encoding: 'utf8' });
+		const diff = gitNoReplace(['diff', '--name-only', '-z', '--end-of-options', `${base}..HEAD`]);
 		const tracked = safeSpawn.gitRead(root, ['ls-files', '-z'], { encoding: 'utf8' });
 		if (diff.status !== 0) found.push(`base ${base} is not a commit here, so the evidence paths cannot be compared with base..HEAD`);
 		else {
@@ -875,7 +1101,7 @@ function staticParity(root, env) {
 	const fixes = j.sweep && Array.isArray(j.sweep.fixes) ? j.sweep.fixes.filter((f) => f && typeof f === 'object') : [];
 	const must = Array.isArray(j.mustCoverIds) ? j.mustCoverIds.filter((x) => typeof x === 'string' && x.trim()) : [];
 	const sweepSha = j.sweep && /^[0-9a-f]{40}$/.test(String(j.sweep.commit || '')) && git(['cat-file', '-e', `${j.sweep.commit}^{commit}`]).status === 0 ? j.sweep.commit : null;
-	const itemKeys = [...new Set(items.flatMap((i) => [i.test, ...(Array.isArray(i.tests) ? i.tests : [])]).filter((k) => typeof k === 'string'))];
+	const itemKeys = [...new Set(items.flatMap((i) => [i.test, ...(Array.isArray(i.tests) ? i.tests : [])]).filter((k) => typeof k === 'string' && k !== META_ONLY))];
 	const named = new Set([...itemKeys, ...fixes.map((f) => f.test).filter((k) => typeof k === 'string')]);
 	const split = (key) => { const c = key.indexOf('::'); return c > 0 && c + 2 < key.length ? { file: key.slice(0, c), name: key.slice(c + 2) } : null; };
 	const realKey = (key) => { const s = split(key); return s && TEST_PATH.test(s.file) && !s.file.split('/').includes('..') ? s : null; };
@@ -932,7 +1158,7 @@ function parityMain(args) {
 		const unpack = spawnSync('tar', ['-xf', path.join('..', 'base.tar')], { cwd: copy, encoding: 'utf8', windowsHide: true });
 		if (unpack.status !== 0) { process.stderr.write(`build-record --parity: tar could not unpack the base copy: ${String(unpack.error ? unpack.error.message : unpack.stderr).trim()}\n`); return 2; }
 		const run = (script, scriptArgs, extra = {}) => {
-			const r = spawnSync(process.execPath, [script, ...scriptArgs], { cwd: root, encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: root, PR_BASE: PARITY_BASE, ...extra }, windowsHide: true });
+			const r = spawnSync(process.execPath, [script, ...scriptArgs], { cwd: root, encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: root, PR_BASE: PARITY_BASE, PR_HEAD: 'HEAD', ...extra }, windowsHide: true });
 			process.stdout.write(String(r.stdout || ''));
 			process.stderr.write(String(r.stderr || ''));
 			return r.status === null ? 2 : r.status;
@@ -1110,8 +1336,26 @@ function draftTestsMain(args) {
 	return 0;
 }
 
+// --draft-counts: the two numbers a record's tests field takes, counted as check counts them.
+function draftCountsMain(args) {
+	if (args.length) {
+		process.stderr.write('usage: node scripts/build-record.mjs --draft-counts\n');
+		return 2;
+	}
+	const root = process.env.KIT_RECORD_ROOT ? path.resolve(process.env.KIT_RECORD_ROOT) : ROOT;
+	const c = testCounts(root, process.env.PR_BASE || PARITY_BASE, process.env.PR_HEAD || 'HEAD');
+	if (c.fault) {
+		process.stderr.write(`build-record --draft-counts: ${c.fault}\n`);
+		return 2;
+	}
+	process.stdout.write(`${JSON.stringify({ before: c.before, after: c.after })}\n`);
+	return 0;
+}
+
 const RUN_DIRECTLY = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
-if (RUN_DIRECTLY && process.argv[2] === '--from-plan') {
+if (RUN_DIRECTLY && process.argv[2] === '--draft-counts') {
+	process.exitCode = draftCountsMain(process.argv.slice(3));
+} else if (RUN_DIRECTLY && process.argv[2] === '--from-plan') {
 	process.exitCode = fromPlanMain(process.argv.slice(3));
 } else if (RUN_DIRECTLY && process.argv[2] === '--parity') {
 	process.exitCode = parityMain(process.argv.slice(3));

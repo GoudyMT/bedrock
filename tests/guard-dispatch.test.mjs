@@ -1016,3 +1016,49 @@ await t.test('U3 holds.json carries effort-policy in log mode on agent-model.cjs
 	for (const l of rows) assert.match(l, /^[\x20-\x7e]+$/, 'each row is ASCII');
 });
 });
+
+// why: catches prices.cjs failing to normalize effort/host/worker suffixes across 18 model IDs (causing 3.49x cost inflation) or weakening MAX_PRICE for unknown models (#47)
+// why: guards rule:kit-standards (model price normalization)
+test('prices.cjs normalizes 18 model IDs to canonical rows without weakening MAX_PRICE for unknown models', () => {
+	const { price, dollars, MAX_PRICE, PRICE } = require('../user/kit-hooks/prices.cjs');
+	const CASES = [
+		['claude-opus-5-5-high', 'opus-5-5'],
+		['claude-opus-5-5-xhigh', 'opus-5-5'],
+		['claude-sonnet-5-5-high', 'sonnet-5-5'],
+		['claude-sonnet-5-5-medium', 'sonnet-5-5'],
+		['claude-haiku-5-5-low', 'haiku-5-5'],
+		['claude-haiku-5-5-medium', 'haiku-5-5'],
+		['anthropic/claude-sonnet-5-5-high', 'sonnet-5-5'],
+		['claude-sonnet-5-5[1m]-high', 'sonnet-5-5'],
+		['claude-opus-5-5-20261001-xhigh', 'opus-5-5'],
+		['grok-4.7-build', 'grok-4.7'],
+		['grok-4.7-high', 'grok-4.7'],
+		['grok-4.7-xhigh', 'grok-4.7'],
+		['gemini-4-neon-high', 'gemini-4-neon'],
+		['gemini-4-argon-xhigh', 'gemini-4-argon'],
+		['gemini-4-hydrogen-medium', 'gemini-4-hydrogen'],
+		['gemini-flash-worker', 'gemini-3.8-flash'],
+		['gemini-flash-worker-agy', 'gemini-3.8-flash'],
+		['gpt-5.4-high', 'gpt-5.4'],
+	];
+	assert.equal(CASES.length, 18);
+
+	for (const [raw, expectedKey] of CASES) {
+		const p = price(raw);
+		assert.equal(p.known, true, `${raw} must normalize as known (got key=${p.key})`);
+		assert.equal(p.key, expectedKey, `${raw} -> expected ${expectedKey}, got ${p.key}`);
+		const [inp, out, cw, cr, cw1h] = PRICE[expectedKey];
+		assert.deepEqual([p.input, p.output, p.cacheWrite, p.cacheRead, p.cacheWrite1h], [inp, out, cw, cr, cw1h], `rates for ${raw}`);
+	}
+
+	// Inflation check: 1M input + 1M output on claude-sonnet-5-5-high is $12, not MAX_PRICE $48.
+	const sonHigh = dollars({ input_tokens: 1e6, output_tokens: 1e6 }, 'claude-sonnet-5-5-high');
+	assert.equal(sonHigh, 12, `expected $12 for sonnet-5-5-high, got $${sonHigh}`);
+
+	// Unknown models stay unknown and priced at MAX_PRICE (no substring matching).
+	for (const unk of ['claude-mystery-9', 'unknown-model-high', 'grok-99-build', 'claude-opus-5-5-haiku-5-5', '']) {
+		const p = price(unk);
+		assert.equal(p.known, false, `${unk} must remain unknown`);
+		assert.deepEqual([p.input, p.output, p.cacheWrite, p.cacheRead, p.cacheWrite1h], MAX_PRICE, `${unk} must use MAX_PRICE`);
+	}
+});

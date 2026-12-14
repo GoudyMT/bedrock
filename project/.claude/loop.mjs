@@ -7,6 +7,8 @@
 //
 // Usage (one command per call; the project is the one this script sits in, wherever it is run from):
 //   node .claude/loop.mjs start <item>                         opens a run for one list item
+//        [--scope scoped|hotfix] [--build-key <id>]            hotfix starts no dashboard; scoped with a build key
+//        runs the dashboard's first start (ensure --wave0 --build-key <id>)
 //   node .claude/loop.mjs next | show                          the one next step | the run, its counts and loop mode
 //   node .claude/loop.mjs done <step> --evidence "<proof>"     an owner's step needs the owner's Yes to the
 //                                                              `loop <step> <code>` act next prints, after it opened
@@ -397,10 +399,13 @@ function read() {
 
 // Build kickoff: start the Build Dashboard server once, when a run opens (never from a per-call hook). board.mjs holds
 // itself back under CI, a test run or a closed visual lock; a missing tool or a failed start never blocks the run.
-function startDashboard() {
+// A hotfix run stays light: no dashboard at all.
+function startDashboard({ scope, buildKey } = {}) {
+	if (scope === 'hotfix') return;
+	const how = scope === 'scoped' && buildKey ? ['--wave0', '--build-key', buildKey] : null;
 	try {
 		const tool = [path.join(yesReader.home(), 'kit-tools', 'board.mjs'), path.join(ROOT, 'user', 'kit-tools', 'board.mjs')].find((x) => fs.existsSync(x));
-		if (tool) spawnSync(process.execPath, [tool, 'ensure', '--auto', '--root', ROOT], { stdio: ['ignore', 'inherit', 'inherit'], timeout: 15000, windowsHide: true });
+		if (tool) spawnSync(process.execPath, [tool, ...(how ? ['ensure', ...how] : ['ensure', '--auto']), '--root', ROOT], { stdio: ['ignore', 'inherit', 'inherit'], timeout: 15000, windowsHide: true });
 	} catch { /* the dashboard is optional */ }
 }
 
@@ -683,7 +688,11 @@ function main(argv) {
 	}
 	if (cmd === 'start') {
 		const item = rest[0];
-		if (!item) { out('usage: node .claude/loop.mjs start <item>'); return 2; }
+		const scope = opt('--scope');
+		const buildKey = opt('--build-key');
+		const badScope = rest.includes('--scope') && !['scoped', 'hotfix'].includes(scope);
+		const badKey = rest.includes('--build-key') && (!buildKey || buildKey.startsWith('--'));
+		if (!item || ['--scope', '--build-key'].includes(item) || badScope || badKey) { out('usage: node .claude/loop.mjs start <item> [--scope scoped|hotfix] [--build-key <id>]'); return 2; }
 		if (b.why) { out(`loop: no run started: ${b.why}.`); return 1; }
 		if (s.run) { out(`loop: run ${s.run.item} is still open; finish it or ask the owner to end it first. Nothing written.`); return 1; }
 		// A bounds file other than the last run's (an edit, a restore, a stash) applies only on the owner's Yes to it.
@@ -696,7 +705,7 @@ function main(argv) {
 		}
 		write({ kind: 'start', item: String(item), run: sha(`${item}:${Date.now()}:${crypto.randomBytes(8).toString('hex')}`), bounds: b.hash, ...(tap ? { tap } : {}) });
 		s = read();
-		startDashboard();
+		startDashboard({ scope, buildKey });
 	}
 	if (cmd === 'chain' && (!rest[0] || rest[0].startsWith('--'))) { out('usage: node .claude/loop.mjs chain <handoff.md> [--open]'); return 2; }
 	if (b.why) { out(`${cmd === 'chain' ? 'STOP: ' : 'loop: '}${b.why}.`); return 1; }

@@ -2,6 +2,9 @@
 // Build 6 U4: the Build Dashboard. It reads docs/ledger/{runs,findings,list-moves,asks}.jsonl and the fence-expand rows
 // of <git common>/kit-events.jsonl, and nothing else. A server starts only behind the visual lock, and only on 127.0.0.1.
 //   node user/kit-tools/board.mjs summary | report [--json | --csv] | ensure [--auto] | stop | ui  [--root <dir>] [--port <n>]
+//   node user/kit-tools/board.mjs ensure --wave0 --build-key <id> [--open] [--reopen] | mark-opened | dismiss --build-key <id>
+// ensure --wave0 is a build's first start: it needs no open loop run, prints a dashboard_ready line, and opens a browser at
+// most once per build key (.kit/dashboard-state.json). KIT_NO_DASHBOARD=1 turns it off.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -323,12 +326,216 @@ function loopRuns(common) {
 	return state;
 }
 
-// Opens the page in the default browser with no shell: the address is this server's own loopback URL, and the command
-// and its arguments go to execFile as separate words.
+const LOOPBACK_URL = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/$/;
+// What a browser needs to start. Everything else stays behind, so no token, key or database address reaches it.
+const BROWSER_ENV = /^(?:PATH|PATHEXT|HOME|USER|LOGNAME|USERPROFILE|HOMEDRIVE|HOMEPATH|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|LANG|LC_[A-Z_]+|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_[A-Z_]+|DBUS_SESSION_BUS_ADDRESS|WSL_DISTRO_NAME|WSL_INTEROP)$/i;
+
+/** True for a path that starts like a network share, in any mix of the two slashes. */
+export function isUncPath(p) {
+	return /^[\\/]{2}/.test(String(p));
+}
+
+/**
+ * How to open this dashboard's page on a desktop, whether or not there is a terminal.
+ *
+ * Args:
+ *     url: this server's loopback address
+ *     platform: process.platform
+ *     env: the environment to read
+ *
+ * Returns:
+ *     { cmd, args, env } to start with no shell, or null: another address, a CI or test run, KIT_NO_DASHBOARD=1, a remote
+ *     or headless machine, or a Windows folder that is not a local path
+ */
+export function launchPlan({ url, platform, env = {} }) {
+	const match = LOOPBACK_URL.exec(String(url));
+	if (!match) return null;
+	const port = Number(match[1]);
+	if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+	const names = Object.keys(env);
+	const get = (name) => env[names.find((k) => k.toUpperCase() === name.toUpperCase())];
+	if (env.CI || env.GITHUB_ACTIONS || env.NODE_TEST_CONTEXT || env.KIT_NO_DASHBOARD === '1') return null;
+	const display = Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
+	if ((env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY) && !display) return null;
+	const clean = Object.fromEntries(names.filter((k) => BROWSER_ENV.test(k)).map((k) => [k, env[k]]));
+	if (platform === 'win32') {
+		// The system's own rundll32 by its full path, never one found by name in a project folder.
+		const system = get('SystemRoot') || get('windir');
+		if (!system || isUncPath(system) || !/^[A-Za-z]:[\\/]/.test(system) || system.split(/[\\/]/).includes('..')) return null;
+		return { cmd: path.win32.join(system, 'System32', 'rundll32.exe'), args: ['url.dll,FileProtocolHandler', url], env: clean };
+	}
+	if (platform === 'darwin') return { cmd: '/usr/bin/open', args: [url], env: clean };
+	if (env.WSL_DISTRO_NAME) return { cmd: 'wslview', args: [url], env: clean };
+	return display ? { cmd: 'xdg-open', args: [url], env: clean } : null;
+}
+
+// Opens the page in the default browser with no shell, from node's own folder. True when the program started. Its pipes
+// are closed at once, so a browser that stays open never keeps this command waiting.
 function openBrowser(url) {
-	if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/$/.test(url)) return;
-	const [cmd, args] = process.platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', url]] : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
-	try { execFile(cmd, args, { windowsHide: true }, () => {}).unref(); } catch { /* no browser to open: the URL is printed */ }
+	const plan = launchPlan({ url, platform: process.platform, env: process.env });
+	if (plan === null) return Promise.resolve(false);
+	return new Promise((resolve) => {
+		try {
+			const child = execFile(plan.cmd, plan.args, { env: plan.env, cwd: path.dirname(process.execPath), windowsHide: true }, () => {});
+			child.once('error', () => resolve(false));
+			child.once('spawn', () => {
+				for (const pipe of [child.stdin, child.stdout, child.stderr]) pipe?.destroy();
+				child.unref();
+				resolve(true);
+			});
+		} catch {
+			resolve(false);
+		}
+	});
+}
+
+const BUILD_KEY = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
+const BUILD_STATE = ['.kit', 'dashboard-state.json'];
+const BUILD_STATE_CAP = 16 * 1024;
+const BUILD_STATE_READ_MAX = 1024 * 1024;
+const LOCK_WAIT_MS = 10000;
+const LOCK_STALE_MS = 5000;
+const SHADOW_ROW_MAX = 400;
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Which surface shows the dashboard: kit.config.json dashboardSurface "t3" or "os", else "auto". */
+export function dashboardSurface(root) {
+	const value = jsonAt(path.join(root, 'kit.config.json'))?.dashboardSurface;
+	return value === 't3' || value === 'os' ? value : 'auto';
+}
+
+// The state is written only as a plain file in a real .kit folder: a link is never followed or replaced.
+function absentOr(file, kind) {
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	return !st || (!st.isSymbolicLink() && st[kind]());
+}
+
+// The builds the state file holds. A missing, oversized or damaged file holds none.
+function readBuilds(root) {
+	let doc = null;
+	try {
+		const file = path.join(root, ...BUILD_STATE);
+		const st = fs.lstatSync(file);
+		if (st.isFile() && st.size <= BUILD_STATE_READ_MAX) doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+	} catch { /* none */ }
+	const builds = isObject(doc) && isObject(doc.builds) ? Object.entries(doc.builds) : [];
+	return new Map(builds.filter(([key, entry]) => BUILD_KEY.test(key) && isObject(entry)));
+}
+
+// Writes the builds whole (temp file, then rename), dropping the oldest entries until the file is within the cap.
+function writeBuilds(root, builds, keep) {
+	const serialize = () => `${JSON.stringify({ builds: Object.fromEntries(builds) })}\n`;
+	const ageOf = (e) => Math.max(0, ...[e.openedAt, e.dismissedAt, e.updatedAt].map((t) => Date.parse(t) || 0));
+	let text = serialize();
+	if (Buffer.byteLength(text) > BUILD_STATE_CAP) {
+		for (const key of [...builds.keys()].filter((k) => k !== keep).sort((a, b) => ageOf(builds.get(a)) - ageOf(builds.get(b)))) {
+			builds.delete(key);
+			text = serialize();
+			if (Buffer.byteLength(text) <= BUILD_STATE_CAP) break;
+		}
+	}
+	const file = path.join(root, ...BUILD_STATE);
+	const tmp = `${file}.${process.pid}.tmp`;
+	fs.rmSync(tmp, { force: true });
+	fs.writeFileSync(tmp, text, { flag: 'wx' });
+	for (let tries = 0; ; tries++) {
+		try {
+			fs.renameSync(tmp, file);
+			return;
+		} catch (e) {
+			// Windows refuses a rename over a file another process is reading; it lets go within moments.
+			if (tries >= 100 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) {
+				fs.rmSync(tmp, { force: true });
+				throw e;
+			}
+			sleepMs(20);
+		}
+	}
+}
+
+// Runs fn while this process alone holds the state's lock file; null when the lock cannot be taken.
+function withStateLock(root, fn) {
+	const lock = `${path.join(root, ...BUILD_STATE)}.lock`;
+	fs.mkdirSync(path.dirname(lock), { recursive: true });
+	let fd = null;
+	for (let waited = 0; fd === null && waited < LOCK_WAIT_MS; waited += 20) {
+		try {
+			fd = fs.openSync(lock, 'wx');
+		} catch (e) {
+			if (!['EEXIST', 'EPERM', 'EACCES'].includes(e.code)) throw e;
+			// A lock left by a process that died is taken over.
+			try {
+				if (Date.now() - fs.lstatSync(lock).mtimeMs > LOCK_STALE_MS) fs.rmSync(lock, { force: true });
+			} catch { /* gone already */ }
+			sleepMs(20);
+		}
+	}
+	if (fd === null) return null;
+	try {
+		return fn();
+	} finally {
+		fs.closeSync(fd);
+		try { fs.rmSync(lock, { force: true }); } catch { /* the next writer takes it over once stale */ }
+	}
+}
+
+// Changes one build's entry and returns it, or null when the state cannot be written.
+function updateBuild(root, key, change) {
+	try {
+		// The folder is checked before the lock is made inside it; the file is checked while the lock is held.
+		if (!absentOr(path.join(root, BUILD_STATE[0]), 'isDirectory')) return null;
+		return withStateLock(root, () => {
+			if (!absentOr(path.join(root, ...BUILD_STATE), 'isFile')) return null;
+			const builds = readBuilds(root);
+			const held = builds.get(key) || {};
+			const stamp = (v) => (typeof v === 'string' && v.length <= 40 ? v : null);
+			const whole = (v) => (Number.isInteger(v) ? v : null);
+			const surface = ['t3', 'os', 'auto'].includes(held.surface) ? held.surface : null;
+			const entry = { openedAt: stamp(held.openedAt), dismissedAt: stamp(held.dismissedAt), port: whole(held.port), pid: whole(held.pid), surface };
+			change(entry);
+			entry.updatedAt = new Date().toISOString();
+			builds.set(key, entry);
+			writeBuilds(root, builds, key);
+			return entry;
+		});
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The rows of one shadow telemetry file, triage-spans.jsonl or b5b-shadow.jsonl. The dashboard never shows them.
+ *
+ * Args:
+ *     file: the path of the file; any other name throws
+ *
+ * Returns:
+ *     { rows, faults }: a row is read only as JSON of at most 400 ASCII bytes with no evRef key; a linked file gives none
+ */
+export function readShadowRows(file) {
+	const name = path.basename(file);
+	if (!FORBIDDEN_TELEMETRY_FILES.includes(name)) throw new Error(`board: ${name} is no shadow telemetry file`);
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (!st) return { rows: [], faults: [] };
+	if (st.isSymbolicLink() || !st.isFile()) return { rows: [], faults: [`${name} is a link or not a plain file`] };
+	const hasEvRef = (v) => v !== null && typeof v === 'object' && (Object.hasOwn(v, 'evRef') || Object.values(v).some(hasEvRef));
+	const rows = [];
+	const faults = [];
+	// latin1 keeps one character per byte, so the length below is the byte length and any byte past ASCII is seen.
+	fs.readFileSync(file, 'latin1').split('\n').forEach((raw, n) => {
+		const line = raw.replace(/\r$/, '');
+		if (!line) return;
+		const fault = (why) => faults.push(`${name} line ${n + 1} ${why}`);
+		if (line.length > SHADOW_ROW_MAX) return fault(`is over ${SHADOW_ROW_MAX} bytes`);
+		if (!/^[\x20-\x7e\t]+$/.test(line)) return fault('is not ASCII');
+		let row = null;
+		try { row = JSON.parse(line); } catch { /* faulted below */ }
+		if (!isObject(row)) return fault('is not a JSON object');
+		if (hasEvRef(row)) return fault('carries an evRef');
+		rows.push(row);
+	});
+	return { rows, faults };
 }
 
 // The recorded server of this project, when it still answers as this project with the recorded process.
@@ -420,7 +627,22 @@ function autoHeld(root) {
 	return lock.ok ? null : lock.reason;
 }
 
-async function ensure(root, port, auto) {
+// This project's server, started when none answers; null when none does in time.
+async function startServer(root, port, common) {
+	let state = await running(root, common);
+	if (state === null) {
+		fs.rmSync(path.join(common, STATE_FILE), { force: true });
+		spawn(process.execPath, [fileURLToPath(import.meta.url), 'ui', '--root', root, '--port', String(port)], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+		for (let waited = 0; state === null && waited < START_WAIT_MS; waited += 100) {
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			state = await running(root, common);
+		}
+	}
+	if (state === null) process.stderr.write(`board: no server answered on port ${port}; another project may hold it\n`);
+	return state;
+}
+
+async function ensure(root, port, { auto, open }) {
 	const held = auto ? autoHeld(root) : null;
 	if (held !== null) {
 		process.stdout.write(`board: not started: ${held}\n`);
@@ -432,21 +654,52 @@ async function ensure(root, port, auto) {
 		process.stderr.write(`board: ${lock.ok ? 'the root is not a git repository' : lock.reason}\n`);
 		return 1;
 	}
-	let state = await running(root, common);
-	if (state === null) {
-		fs.rmSync(path.join(common, STATE_FILE), { force: true });
-		spawn(process.execPath, [fileURLToPath(import.meta.url), 'ui', '--root', root, '--port', String(port)], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-		for (let waited = 0; state === null && waited < START_WAIT_MS; waited += 100) {
-			await new Promise((resolve) => setTimeout(resolve, 100));
-			state = await running(root, common);
-		}
-	}
-	if (state === null) {
-		process.stderr.write(`board: no server answered on port ${port}; another project may hold it\n`);
-		return 1;
+	const state = await startServer(root, port, common);
+	if (state === null) return 1;
+	process.stdout.write(`${state.url}\n`);
+	if (open) await openBrowser(state.url);
+	else if (auto) autoOpen(root, common, state.url);
+	return 0;
+}
+
+// Wave 0 of a build: no loop run and no terminal are asked for. The browser opens by itself once per build key, never
+// after a dismissal, never for surface "t3" (T3 Code opens its Preview from the event) or board.autoOpenBrowser false.
+async function ensureWave0(root, port, key, { open, reopen }) {
+	const skip = (why) => {
+		process.stdout.write(`board: not started: ${why}\n`);
+		return 0;
+	};
+	if (process.env.KIT_NO_DASHBOARD === '1') return skip('KIT_NO_DASHBOARD is set');
+	if (boardConfig(root).autoStart === false) return skip('board.autoStart is false');
+	const lock = checkVisualLock(root);
+	if (!lock.ok) return skip(lock.reason);
+	const common = commonDirOf(root);
+	if (common === null) return skip('the root is not a git repository');
+	const state = await startServer(root, port, common);
+	if (state === null) return 1;
+	const surface = dashboardSurface(root);
+	let entry = updateBuild(root, key, (e) => {
+		if (reopen) { e.openedAt = null; e.dismissedAt = null; }
+		Object.assign(e, { port: state.port, pid: state.pid, surface });
+	});
+	// A state that cannot be written opens nothing by itself, or the page would come back on every wave.
+	const byItself = entry !== null && surface !== 't3' && boardConfig(root).autoOpenBrowser !== false && !entry.dismissedAt && !entry.openedAt;
+	if ((open || byItself) && await openBrowser(state.url)) {
+		entry = updateBuild(root, key, (e) => { e.openedAt = new Date().toISOString(); }) || entry;
 	}
 	process.stdout.write(`${state.url}\n`);
-	if (auto) autoOpen(root, common, state.url);
+	process.stdout.write(`${JSON.stringify({ event: 'dashboard_ready', url: state.url, buildKey: key, dismissed: Boolean(entry?.dismissedAt), opened: Boolean(entry?.openedAt) })}\n`);
+	return 0;
+}
+
+// mark-opened and dismiss record what the surface did with this build's page.
+function record(root, key, cmd) {
+	const field = cmd === 'dismiss' ? 'dismissedAt' : 'openedAt';
+	if (updateBuild(root, key, (e) => { e[field] = new Date().toISOString(); }) === null) {
+		process.stderr.write(`board: ${BUILD_STATE.join('/')} cannot be written (a link, not a plain file, or a held lock)\n`);
+		return 1;
+	}
+	process.stdout.write(`board: ${cmd} recorded for ${key}\n`);
 	return 0;
 }
 
@@ -479,32 +732,42 @@ function main(argv) {
 	const flags = new Set();
 	let root = '.';
 	let port = null;
+	let buildKey = null;
 	for (let i = 0; i < rest.length; i++) {
 		if (rest[i] === '--root' && rest[i + 1] !== undefined) root = rest[++i];
+		else if (rest[i] === '--build-key' && rest[i + 1] !== undefined) buildKey = rest[++i];
 		else if (rest[i] === '--port' && rest[i + 1] !== undefined) {
 			const val = rest[++i];
 			if (/^\d{1,5}$/.test(val) && isValidPort(Number(val))) port = Number(val);
 			else flags.add('bad-port');
 		}
-		else if (['--json', '--csv', '--auto'].includes(rest[i])) flags.add(rest[i]);
+		else if (['--json', '--csv', '--auto', '--wave0', '--open', '--reopen'].includes(rest[i])) flags.add(rest[i]);
 		else flags.add('unknown');
 	}
 	if (flags.has('bad-port')) {
 		process.stderr.write('board: port must be an integer between 1 and 65535\n');
 		return 2;
 	}
-	if (!['summary', 'report', 'ensure', 'stop', 'ui'].includes(cmd) || flags.has('unknown')) {
-		process.stderr.write('usage: node user/kit-tools/board.mjs summary | report [--json | --csv] | ensure [--auto] | stop | ui  [--root <dir>] [--port <n>]\n');
+	const records = ['mark-opened', 'dismiss'].includes(cmd);
+	const wave0 = flags.has('--wave0') || flags.has('--reopen');
+	if (!['summary', 'report', 'ensure', 'stop', 'ui', 'mark-opened', 'dismiss'].includes(cmd) || flags.has('unknown') || ((records || wave0) && buildKey === null)) {
+		process.stderr.write('usage: node user/kit-tools/board.mjs summary | report [--json | --csv] | ensure [--auto | --wave0 --build-key <id>] [--open] [--reopen] | mark-opened --build-key <id> | dismiss --build-key <id> | stop | ui  [--root <dir>] [--port <n>]\n');
+		return 2;
+	}
+	if (buildKey !== null && !BUILD_KEY.test(buildKey)) {
+		process.stderr.write('board: --build-key takes letters, digits, ".", "_", "-" and "/", starting with a letter or digit, at most 128\n');
 		return 2;
 	}
 	root = path.resolve(root);
+	if (records) return record(root, buildKey, cmd);
 	const rawPort = port !== null ? port : boardConfig(root).port;
 	if (rawPort !== undefined && !isValidPort(rawPort)) {
 		process.stderr.write('board: port must be an integer between 1 and 65535\n');
 		return 2;
 	}
 	port = rawPort ?? DEFAULT_PORT;
-	if (cmd === 'ensure') return ensure(root, port, flags.has('--auto'));
+	const shows = { open: flags.has('--open'), reopen: flags.has('--reopen') };
+	if (cmd === 'ensure') return wave0 ? ensureWave0(root, port, buildKey, shows) : ensure(root, port, { auto: flags.has('--auto'), open: shows.open });
 	if (cmd === 'stop') return stop(root);
 	if (cmd === 'ui') {
 		const lock = checkVisualLock(root);

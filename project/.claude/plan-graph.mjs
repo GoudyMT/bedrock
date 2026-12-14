@@ -13,6 +13,9 @@ import path from 'node:path';
 import safeSpawn from './safe-spawn.cjs';
 import { pathToFileURL } from 'node:url';
 
+// Each unit's Layer cell, held beside the unit, so units() hands its readers the same keys with or without the column.
+const LAYERS = new WeakMap();
+
 /** The units of a plan's text: [{ id, files: Set, runs: 'parallel' | 'alone' | 'after', after: [] }]. */
 export function units(text) {
 	const lines = String(text).replace(/\r\n/g, '\n').split('\n');
@@ -30,12 +33,14 @@ export function units(text) {
 		if (cells.every((c) => /^:?-+:?$/.test(c))) continue;
 		const col = (name) => cells[head.findIndex((h) => h.startsWith(name))] || '';
 		const filesCell = col('files');
-		rows.push({
+		const unit = {
 			id: col('id').replace(/[*_`]/g, '').trim(),
 			files: new Set([...filesCell.matchAll(/`([^`]+)`/g)].map((m) => norm(m[1]))),
 			unread: filesCell.trim() !== '' && !/`[^`]+`/.test(filesCell),
 			runsCell: col('runs'),
-		});
+		};
+		LAYERS.set(unit, col('layer').replace(/[*_`]/g, '').trim().toUpperCase());
+		rows.push(unit);
 	}
 	if (!head) return null;
 	const list = rows.filter((u) => u.id);
@@ -54,6 +59,33 @@ export function units(text) {
 const norm = (p) => p.trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '').toLowerCase();
 // Two paths touch when they are the same, or one is a folder the other sits in.
 const touch = (a, b) => a === b || (a.endsWith('/') && b.startsWith(a)) || (b.endsWith('/') && a.startsWith(b));
+
+/**
+ * The layer faults of a plan's units: a Layer cell that is not L0 to L4, or a unit that comes after (directly or through
+ * others) a unit of a higher layer. A unit with no Layer cell has no fault.
+ */
+export function layerFaults(list) {
+	const out = [];
+	const byId = new Map(list.map((u) => [u.id.toUpperCase(), u]));
+	const levelOf = (u) => (/^L[0-4]$/.test(LAYERS.get(u) || '') ? Number(LAYERS.get(u)[1]) : null);
+	for (const u of list) {
+		const cell = LAYERS.get(u) || '';
+		const mine = levelOf(u);
+		if (cell && mine === null) out.push(`${u.id} has the layer "${cell}", which is not L0, L1, L2, L3 or L4`);
+		if (mine === null) continue;
+		const seen = new Set();
+		const todo = [...u.after];
+		while (todo.length) {
+			const id = todo.pop();
+			const base = byId.get(id);
+			if (seen.has(id) || !base) continue;
+			seen.add(id);
+			todo.push(...base.after);
+			if (base !== u && levelOf(base) !== null && levelOf(base) > mine) out.push(`${u.id} (layer L${mine}) runs after ${base.id} (layer L${levelOf(base)}): a layer never builds on a higher one`);
+		}
+	}
+	return out;
+}
 
 /** The faults of a plan's units, as plain lines. */
 export function faults(list) {
@@ -81,6 +113,7 @@ export function faults(list) {
 			if (shared.length) out.push(`${a.id} and ${b.id} may run at once and both touch ${shared.join(', ')}: order them (after) or run one alone`);
 		}
 	}
+	out.push(...layerFaults(list));
 	return out;
 }
 

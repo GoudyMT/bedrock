@@ -36,10 +36,15 @@ const ALIAS = { fable: 'fable-5-2', opus: 'opus-5-5', sonnet: 'sonnet-5-5', haik
 // Older Claude generations priced under their family row (claude-opus-4-1 is opus-4, claude-opus-5-4 is opus-5).
 const LEGACY = /^(opus-4|opus-5|sonnet-5)(?:-\d+)?$/;
 
+// An effort, agy or build suffix names the model under it (#47). One, at the end, never from the middle.
+const RUN_SUFFIX = /-(?:low|medium|high|xhigh|agy|build)$/;
+// A worker alias that is not the model's own name.
+const WORKERS = { 'gemini-flash-worker': 'gemini-3.8-flash' };
+
 /**
- * The prices for a model id, matched whole: a provider prefix, a [context] suffix, a -YYYYMMDD date and a leading
- * claude- are dropped, then the id must be a table key, a bare family name or an older Claude generation. A substring
- * never matches (claude-opus-5-5-haiku-5-5 is not haiku), so an unknown id is priced at the dearest row.
+ * The prices for a model id, matched whole: a provider prefix, a run suffix, a [context] suffix, a -YYYYMMDD date and
+ * a leading claude- are dropped, then the id must be a table key, a bare family name, a worker alias or an older Claude
+ * generation. A substring never matches (claude-opus-5-5-haiku-5-5 is not haiku), so an unknown id is priced at the dearest row.
  *
  * Args:
  *     model: a model id as a transcript or a contract writes it (claude-opus-5-5, sonnet, ...)
@@ -49,7 +54,8 @@ const LEGACY = /^(opus-4|opus-5|sonnet-5)(?:-\d+)?$/;
  */
 function price(model) {
 	let m = String(model || '').trim().toLowerCase();
-	m = m.slice(m.lastIndexOf('/') + 1).replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '').replace(/^claude-/, '');
+	m = m.slice(m.lastIndexOf('/') + 1).replace(RUN_SUFFIX, '').replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '').replace(/^claude-/, '');
+	if (Object.hasOwn(WORKERS, m)) m = WORKERS[m];
 	const legacy = LEGACY.exec(m);
 	const key = Object.hasOwn(PRICE, m) ? m : Object.hasOwn(ALIAS, m) ? ALIAS[m] : legacy ? legacy[1] : null;
 	const [input, output, cacheWrite, cacheRead, cacheWrite1h] = key ? PRICE[key] : MAX_PRICE;

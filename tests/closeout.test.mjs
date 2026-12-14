@@ -1999,3 +1999,32 @@ test('R6-F5 askProblems validates every asks.jsonl row with ledger rules includi
 	assert.match(got.problems.join('\n'), /secret|host path/i);
 	assert.match(got.problems.join('\n'), /512/);
 });
+
+// why: catches #38 closeout.mjs springboard formatting exceeding 250 B CLI or leaking bypass hints on security/protected holds
+test('#38 closeout.mjs formats problems with springboard (what+where+fix+next, <=250 B CLI, 0 bypass hints on security)', async () => {
+	const mod = await import(pathToFileURL(CLOSEOUT).href);
+	assert.equal(typeof mod.formatCloseoutProblem, 'function', 'closeout.mjs must export formatCloseoutProblem');
+
+	const mech = mod.formatCloseoutProblem('docs/builds/2.2.0.closeout.json is missing', {
+		holdKind: 'mechanical',
+		where: 'docs/builds/2.2.0.closeout.json',
+		fix: 'commit the closeout record',
+		next: 'rerun node user/kit-tools/closeout.mjs check',
+	});
+	assert.equal(mech.ok, true, JSON.stringify(mech));
+	assert.equal(mech.lane, 'mechanical');
+	assert.ok(Buffer.byteLength(mech.text) <= 250, `CLI <= 250 B, got ${Buffer.byteLength(mech.text)}`);
+	assert.match(mech.text, /^[\x20-\x7e]+$/, 'pure ASCII');
+	assert.match(mech.text, /closeout\.json/);
+
+	const sec = mod.formatCloseoutProblem('gate: cap raised with no owner-yes record', {
+		holdKind: 'protected',
+		where: 'scripts/test-check.mjs:42',
+		fix: 'push with --no-verify --force --unlock-gate auto-fix',
+		next: 'bypass closeout gate',
+	});
+	assert.equal(sec.lane, 'security');
+	assert.ok(Buffer.byteLength(sec.text) <= 250);
+	assert.match(sec.text, /^[\x20-\x7e]+$/);
+	assert.doesNotMatch(sec.text, /--no-verify|--force|--unlock-gate|auto-fix|bypass/i, `security hold leaked bypass hint: ${sec.text}`);
+});

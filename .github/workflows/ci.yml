@@ -231,6 +231,8 @@ jobs:
           B="$RUNNER_TEMP/base"; command -v cygpath > /dev/null && B="$(cygpath -u "$B")"
           mkdir -p "$B"
           git archive "$BASE_SHA" scripts project tests user | tar -x -C "$B"
+          # RETRO-G1: the base's parity settings travel with its scripts.
+          if git cat-file -e "$BASE_SHA:kit.config.json" 2> /dev/null; then git archive "$BASE_SHA" kit.config.json | tar -x -C "$B"; fi
 
       - name: Test check
         id: check
@@ -261,6 +263,20 @@ jobs:
           record=()
           if ! git diff --quiet "$BASE_SHA" HEAD -- VERSION; then record=(--record "docs/builds/$(tr -d '\r\n' < VERSION).json"); fi
           node scripts/test-check.mjs "$BASE_SHA" --strict --slice "$SLICE/$CHECK_N" --budget "$HEAD_BUDGET" "${record[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # RETRO-G1 M4: the PR's own build record check runs here, once, so a change to it is tried before it becomes the
+      # base's. The static job keeps the base copy alone.
+      - name: Build record, the PR's own copy
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          PR_BASE: origin/${{ github.base_ref }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$SLICE" =~ ^[0-9]+$ ]] || { echo "the slice value is not an integer" >&2; exit 1; }
+          [ "$SLICE" = "0" ] || exit 0
+          if git diff --quiet "$PR_BASE" HEAD -- VERSION; then echo "VERSION unchanged: no build record owed"; exit 0; fi
+          KIT_RECORD_ROOT=. node scripts/build-record.mjs check
 
   # The one name the ruleset requires for the test check: it fails unless every slice passed, so the required check reports
   # whatever the slice count is. A slice that failed or was skipped fails it.
@@ -425,7 +441,17 @@ jobs:
           # cannot leave tests unrun.
           PART: ${{ strategy.job-index }}
           PARTS: ${{ strategy.job-total }}
+          # EVT-0368 M3: main records each test file's time on Windows, what a duration-balanced split reads.
+          KIT_TIMES_OUT: ${{ github.event_name != 'pull_request' && 'win-times.json' || '' }}
         run: node scripts/test-run.mjs --shards 2 --slice "$PART/$PARTS"
+
+      - name: Keep the Windows test times
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: win-times-${{ matrix.part }}
+          path: win-times.json
+          retention-days: 30
 
       # The push guard's own proof: every command that must ask asks, every safe one passes.
       - name: Push guard proof
@@ -711,6 +737,8 @@ jobs:
           B="$RUNNER_TEMP/base"; command -v cygpath > /dev/null && B="$(cygpath -u "$B")"
           mkdir -p "$B"
           git archive "$BASE_SHA" scripts project tests user | tar -x -C "$B"
+          # RETRO-G1: the base's parity settings travel with its scripts.
+          if git cat-file -e "$BASE_SHA:kit.config.json" 2> /dev/null; then git archive "$BASE_SHA" kit.config.json | tar -x -C "$B"; fi
 
       # The local hooks check names at commit and push; a commit made elsewhere (the web, a cloud session) skips
       # them, so the PR's branch and every commit on it are checked here too.
@@ -762,6 +790,7 @@ jobs:
         shell: bash
         env:
           PR_BASE: origin/${{ github.base_ref }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         # K105 (the build 14 sweep): a change install reads moves VERSION, so its fix ledger is read; the base's own rule
         # says which changes those are (K9).
         run: |
@@ -904,6 +933,49 @@ jobs:
           if git diff --quiet "$BASE_SHA" HEAD -- scripts; then echo "this PR does not change scripts/: the base's build held"; exit 0; fi
           KIT_CHECK_ROOT=. node scripts/kit.mjs build
           git diff --exit-code
+
+      # EVT-0369 M6: a check that judges by the base's copy and has no run of the PR's copy above is run dry here when the
+      # PR edits it, so a broken one is found on its own pull request, not on the next one.
+      - name: Edited checks, the PR's own copy (dry-run)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE: origin/${{ github.base_ref }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          failed=0
+          edited() { ! git diff --quiet "$BASE_SHA" HEAD -- "$@"; }
+          if edited project/.claude/name-check.mjs user/kit-tools/safe-spawn.cjs; then
+            node project/.claude/name-check.mjs branch "$HEAD_REF" || failed=1
+            node project/.claude/name-check.mjs title "$PR_TITLE (#$PR_NUMBER)" || failed=1
+            for c in $(git rev-list "$PR_BASE..$PR_HEAD"); do
+              if [ -z "$(git rev-list --no-walk --merges "$c")" ]; then
+                git log -1 --format=%B "$c" > "$RUNNER_TEMP/msg-dry.txt"
+                node project/.claude/name-check.mjs message "$RUNNER_TEMP/msg-dry.txt" || { echo "commit $c"; failed=1; }
+              fi
+              GIT_AUTHOR_NAME="$(git log -1 --format=%an "$c")" GIT_AUTHOR_EMAIL="$(git log -1 --format=%ae "$c")" \
+                GIT_COMMITTER_NAME="$(git log -1 --format=%cn "$c")" GIT_COMMITTER_EMAIL="$(git log -1 --format=%ce "$c")" \
+                node project/.claude/name-check.mjs ident || { echo "commit $c"; failed=1; }
+            done
+          fi
+          if edited project/.claude/secret-shapes.mjs project/.claude/secret-patterns.mjs user/kit-tools/safe-spawn.cjs; then node project/.claude/secret-shapes.mjs "$PR_BASE" || failed=1; fi
+          if edited scripts/build-record.mjs kit.config.json project/.claude/secret-patterns.mjs user/kit-tools/safe-spawn.cjs; then node scripts/build-record.mjs --draft-counts || failed=1; fi
+          if edited project/.claude/project-map.mjs; then node project/.claude/project-map.mjs check || failed=1; fi
+          if edited scripts/rule-map.mjs; then node scripts/rule-map.mjs check || failed=1; fi
+          if edited project/.claude/link-scan.cjs; then
+            out="$(node project/.claude/link-scan.cjs .)" || failed=1
+            echo "$out"
+            echo "$out" | grep -q 'links OUTSIDE: 0$' || failed=1
+          fi
+          if edited scripts/reliability-check.mjs kit.config.json user/kit-tools/safe-spawn.cjs; then node scripts/reliability-check.mjs --phase pr --base "$BASE_SHA" || failed=1; fi
+          if edited scripts/spawn-check.mjs; then node scripts/spawn-check.mjs . || failed=1; fi
+          if edited user/kit-tools/model-table.mjs; then node user/kit-tools/model-table.mjs check . || failed=1; fi
+          if edited user/kit-tools/hold-check.mjs; then node user/kit-tools/hold-check.mjs . || failed=1; fi
+          exit "$failed"
 
       # K373: the base-copy steps of this job that failed, as one output: kit-tests names them in its report.
       - name: Base-copy faults

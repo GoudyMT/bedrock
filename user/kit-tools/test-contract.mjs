@@ -6,6 +6,12 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const wr = require('../kit-hooks/why-rule.cjs');
 
+/** A contract hold as one springboard line (springboard-core.mjs): { lane?, holdKind?, surface?, what, where, fix, next }. */
+export function formatContractHold(hold) {
+	// Loaded only when asked, so a copy of this file alone still loads.
+	return require('./springboard-core.mjs').formatSpringboard(hold);
+}
+
 // The four kinds a test can be: a flip it catches, a pinned text, a doc's wiring claim, a guard proof.
 export const KINDS = ['behavioral', 'pin', 'wiring', 'guard'];
 
