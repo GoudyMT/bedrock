@@ -1225,3 +1225,78 @@ test('U6 unit-check.mjs formats failures via springboard-core <=250B and support
 	const parity = spawnSync(process.execPath, [MODULE, 'base..HEAD', '--repo', dir, '--ci-parity'], { encoding: 'utf8' });
 	assert.notEqual(parity.status, 2, `unit-check.mjs must accept --ci-parity without usage error: ${parity.stdout}${parity.stderr}`);
 });
+
+// why: catches R2-F8 unit-check leaking BASE_SHA to child runs or silently skipping ci-parity on a kit tree when verify.mjs is absent
+test('R2-F8 unit-check childEnv strips BASE_SHA and parityFaults fails closed on kit tree when verify.mjs is absent', async () => {
+	const mod = await import(new URL('../user/kit-tools/unit-check.mjs', import.meta.url).href);
+	const prev = process.env.BASE_SHA;
+	process.env.BASE_SHA = 'HEAD';
+	try {
+		const env = mod.childEnv();
+		assert.equal(env.BASE_SHA, undefined, 'childEnv must strip BASE_SHA');
+		assert.equal(env.KIT_MAP_OFF, '1');
+	} finally {
+		if (prev === undefined) delete process.env.BASE_SHA;
+		else process.env.BASE_SHA = prev;
+	}
+
+	const kitDir = kitTemp.makeTemp('r2f8-kit-');
+	fs.mkdirSync(path.join(kitDir, 'scripts'), { recursive: true });
+	fs.mkdirSync(path.join(kitDir, 'rules'), { recursive: true });
+	fs.writeFileSync(path.join(kitDir, 'kit.config.json'), '{}\n');
+	fs.writeFileSync(path.join(kitDir, 'scripts', 'kit.mjs'), 'export const x = 1;\n');
+	const kitFaults = mod.parityFaults(kitDir, 'HEAD', '');
+	assert.ok(kitFaults.length > 0 && /verify\.mjs is missing/i.test(kitFaults[0]), `kit tree with absent verify.mjs must fail closed: ${JSON.stringify(kitFaults)}`);
+
+	const nonKitDir = kitTemp.makeTemp('r2f8-nonkit-');
+	assert.deepEqual(mod.parityFaults(nonKitDir, 'HEAD', ''), [], 'non-kit tree with absent verify.mjs skips cleanly');
+
+	const stubVerify = path.join(nonKitDir, 'verify.mjs');
+	const outPath = path.join(nonKitDir, 'seen.json');
+	fs.writeFileSync(stubVerify, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(outPath)}, JSON.stringify({ baseSha: process.env.BASE_SHA || null, args: process.argv.slice(2) }));\n`);
+	process.env.BASE_SHA = 'HEAD';
+	try {
+		assert.deepEqual(mod.parityFaults(kitDir, 'abc1234', stubVerify), []);
+	} finally {
+		if (prev === undefined) delete process.env.BASE_SHA;
+		else process.env.BASE_SHA = prev;
+	}
+	const seen = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+	assert.equal(seen.baseSha, null, 'verify.mjs child must not inherit BASE_SHA');
+	assert.deepEqual(seen.args, ['--ci-parity', 'abc1234']);
+});
+
+// why: catches R12-F1 verify.mjs --ci-parity omitting commit author/committer ident check in names
+test('R12-F1 verify.mjs --ci-parity names check catches AI author identity via name-check ident', () => {
+	const verifyScript = fileURLToPath(new URL('../scripts/verify.mjs', import.meta.url));
+	const dir = kitTemp.makeTemp('r12f1-ident-');
+	const g = (...a) => spawnSync('git', ['-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' });
+	g('init', '-q', '-b', 'main');
+	g('config', 'user.name', 'Owner');
+	g('config', 'user.email', 'owner@example.com');
+	fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+	fs.mkdirSync(path.join(dir, 'rules'), { recursive: true });
+	fs.mkdirSync(path.join(dir, 'project', '.claude'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'kit.config.json'), '{}\n');
+	fs.writeFileSync(path.join(dir, 'scripts', 'kit.mjs'), 'export function build() { return []; }\n');
+	fs.copyFileSync(path.resolve('project/.claude/name-check.mjs'), path.join(dir, 'project', '.claude', 'name-check.mjs'));
+	fs.copyFileSync(path.resolve('project/.claude/safe-spawn.cjs'), path.join(dir, 'project', '.claude', 'safe-spawn.cjs'));
+	g('add', '-A');
+	g('commit', '-q', '-m', 'feat: initial commit');
+	const base = g('rev-parse', 'HEAD').stdout.trim();
+	g('checkout', '-q', '-b', 'feat/check-ident');
+	fs.writeFileSync(path.join(dir, 'note.txt'), 'hi\n');
+	g('add', 'note.txt');
+	const badCommit = spawnSync('git', ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'feat: add note'], {
+		cwd: dir,
+		encoding: 'utf8',
+		env: { ...process.env, GIT_AUTHOR_NAME: 'Claude', GIT_AUTHOR_EMAIL: 'claude@anthropic.com', GIT_COMMITTER_NAME: 'Owner', GIT_COMMITTER_EMAIL: 'owner@example.com' },
+	});
+	assert.equal(badCommit.status, 0, badCommit.stderr);
+	const res = spawnSync(process.execPath, [verifyScript, '--ci-parity', base, '--json'], { cwd: dir, encoding: 'utf8' });
+	const parsed = JSON.parse(res.stdout);
+	const names = parsed.checks.find((c) => c.id === 'names');
+	assert.ok(names, `names check missing: ${res.stdout}`);
+	assert.equal(names.status, 'fail', `names check must fail on AI author identity: ${JSON.stringify(names)}`);
+	assert.match(names.output, /names an AI tool/i, names.output);
+});

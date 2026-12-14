@@ -405,3 +405,27 @@ test('U6 ci.yml wires EVT-0368 M3 win-times.json, EVT-0369 M6 PR-copy dry-runs, 
 	assert.match(checkJob, /PR_HEAD:/, 'test-check must wire PR_HEAD');
 	assert.match(checkJob, /build-record\.mjs/, 'test-check must include M4 PR-copy build-record parity check');
 });
+
+// why: guards rule:kit-standards (R2-F6, R4-F8: assert exact step commands and triggers in ci.yml M6 PR-copy dry-run)
+test('R2-F6 ci.yml M6 dry-run step runs name-check message/ident, build-record --draft-counts, and triggers on shared config/helpers', () => {
+	const ci = read('.github/workflows/ci.yml').replace(/\r\n/g, '\n');
+	const dry = step(job(ci, 'static'), "Edited checks, the PR's own copy (dry-run)");
+	assert.match(dry, /PR_HEAD:\s*\$\{\{\s*github\.event\.pull_request\.head\.sha\s*\}\}/, 'M6 dry-run must wire PR_HEAD');
+	assert.match(dry, /edited\(\) \{ ! git diff --quiet "\$BASE_SHA" HEAD -- "\$@"; \}/, 'edited() helper must accept multiple paths');
+	assert.match(dry, /if edited project\/\.claude\/name-check\.mjs user\/kit-tools\/safe-spawn\.cjs;/, 'name-check dry-run must trigger on safe-spawn.cjs');
+	assert.match(dry, /node project\/\.claude\/name-check\.mjs message /, 'name-check dry-run must run message mode');
+	assert.match(dry, /node project\/\.claude\/name-check\.mjs ident\b/, 'name-check dry-run must run ident mode');
+	assert.match(dry, /if edited project\/\.claude\/secret-shapes\.mjs project\/\.claude\/secret-patterns\.mjs user\/kit-tools\/safe-spawn\.cjs;/, 'secret-shapes dry-run must trigger on secret-patterns and safe-spawn');
+	assert.match(dry, /if edited scripts\/build-record\.mjs kit\.config\.json project\/\.claude\/secret-patterns\.mjs user\/kit-tools\/safe-spawn\.cjs; then node scripts\/build-record\.mjs --draft-counts/, 'build-record --draft-counts must run when edited or shared deps change');
+	assert.match(dry, /if edited scripts\/reliability-check\.mjs kit\.config\.json user\/kit-tools\/safe-spawn\.cjs;/, 'reliability-check dry-run must trigger on kit.config.json and safe-spawn');
+	for (const cmd of [
+		/node project\/\.claude\/project-map\.mjs check/,
+		/node scripts\/rule-map\.mjs check/,
+		/node project\/\.claude\/link-scan\.cjs \./,
+		/node scripts\/spawn-check\.mjs \./,
+		/node user\/kit-tools\/model-table\.mjs check \./,
+		/node user\/kit-tools\/hold-check\.mjs \./,
+	]) {
+		assert.match(dry, cmd, `M6 dry-run must include ${cmd}`);
+	}
+});

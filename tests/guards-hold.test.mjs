@@ -3368,4 +3368,36 @@ test('guard-outward denies AI-shell KIT_OWNER_PUSH=1 and KIT_CI_EARLY_PUSH=1 git
 	}
 });
 
+// why: guards rule:outward-acts (R2-F4, R2-F7: ANTIGRAVITY_AGENT clearing, KIT_CI_EARLY_PUSH +=/printf -v, and GH env overrides are Never by a tool)
+test('R2-F4 R2-F7 guard-outward refuses ANTIGRAVITY_AGENT clearing, KIT_CI_EARLY_PUSH +=/printf -v, and GH_TOKEN/GH_HOST/GH_CONFIG_DIR overrides', () => {
+	const reason = (tool_name, command) => {
+		const r = spawnSync(process.execPath, [path.resolve('project/.claude/guard-outward.cjs')], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input: { command }, cwd: proj }),
+			encoding: 'utf8',
+			env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj },
+		});
+		assert.equal(r.status, 0, `guard-outward crashed: ${r.stderr}`);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason || '' : '';
+	};
+	for (const [tool, cmd] of [
+		['Bash', 'unset ANTIGRAVITY_AGENT; git push origin feat/x'],
+		['Bash', 'ANTIGRAVITY_AGENT= git push origin feat/x'],
+		['PowerShell', 'Remove-Item Env:ANTIGRAVITY_AGENT; git push origin feat/x'],
+		['Bash', 'KIT_CI_EARLY_PUSH+=1 git push origin feat/x'],
+		['Bash', 'printf -v KIT_CI_EARLY_PUSH 1; git push origin feat/x'],
+		['Bash', 'git push origin main && KIT_CI_EARLY_PUSH+=1'],
+		['Bash', 'GH_TOKEN=bad git push origin feat/x'],
+		['Bash', 'GH_HOST=evil.example git push origin feat/x'],
+		['Bash', 'GH_CONFIG_DIR=/tmp/empty git push origin feat/x'],
+		['Bash', 'export GH_TOKEN=bad; git push origin feat/x'],
+		['Bash', 'unset GH_TOKEN; git push origin feat/x'],
+		['Bash', 'printf -v GH_HOST evil; git push origin feat/x'],
+		['PowerShell', '$env:GH_CONFIG_DIR="C:\\empty"; git push origin feat/x'],
+	]) {
+		assert.match(reason(tool, cmd), /^Never by a tool:/, `${tool}: ${cmd}`);
+	}
+	assert.doesNotMatch(reason('Bash', 'grep -n ANTIGRAVITY_AGENT project/.githooks/pre-push'), /Never by a tool/, 'plain grep of ANTIGRAVITY_AGENT passes');
+	assert.doesNotMatch(reason('Bash', 'grep -n GH_TOKEN .github/workflows/ci.yml'), /Never by a tool/, 'plain grep of GH_TOKEN passes');
+});
+
 

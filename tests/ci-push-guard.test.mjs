@@ -146,3 +146,90 @@ test('evaluatePushGuard in shadow mode warns without blocking active PR checks',
 	assert.equal(shadow.allow, true, `shadow mode must allow: ${JSON.stringify(shadow)}`);
 	assert.equal(shadow.warn, true, `shadow mode must warn: ${JSON.stringify(shadow)}`);
 });
+
+// why: catches R4-F3 ci-push-guard passing wrong commit to gh, allowing non-TTY KIT_OWNER_PUSH, missing AI markers, or failing open on AI auth/config errors
+test('evaluatePushGuard passes --commit OLD_SHA, blocks non-TTY KIT_OWNER_PUSH, rejects all 6 AI markers, and fails closed on AI auth/config errors', () => {
+	const seen = [];
+	const ghActive = (args) => {
+		seen.push(args);
+		if (args[0] === 'pr') return { status: 0, stdout: JSON.stringify([{ number: 42, state: 'OPEN', isDraft: false, headRefName: 'feat/speed-flow' }]), stderr: '' };
+		return { status: 0, stdout: JSON.stringify([{ databaseId: 10, status: 'in_progress', conclusion: null }]), stderr: '' };
+	};
+	const blocked = evaluatePushGuard({ refUpdates: branchUpdate(), gh: ghActive, env: {}, isTTY: false });
+	assert.equal(blocked.allow, false);
+	const runCall = seen.find((a) => a[0] === 'run');
+	assert.ok(runCall, 'must query gh run list');
+	assert.equal(runCall[runCall.indexOf('--commit') + 1], OLD_SHA, `must pass --commit ${OLD_SHA}, got ${JSON.stringify(runCall)}`);
+
+	const nonTtyOwner = evaluatePushGuard({
+		refUpdates: branchUpdate(),
+		gh: ghActive,
+		env: { KIT_OWNER_PUSH: '1' },
+		isTTY: false,
+	});
+	assert.equal(nonTtyOwner.allow, false, `non-TTY KIT_OWNER_PUSH=1 must not bypass: ${JSON.stringify(nonTtyOwner)}`);
+
+	for (const marker of ['AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT', 'CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID']) {
+		const res = evaluatePushGuard({
+			refUpdates: branchUpdate(),
+			gh: ghActive,
+			env: { [marker]: '1', KIT_OWNER_PUSH: '1' },
+			isTTY: true,
+		});
+		assert.equal(res.allow, false, `${marker} must block KIT_OWNER_PUSH`);
+		assert.equal(res.agentBypassBlocked, true, `${marker} must flag agentBypassBlocked`);
+	}
+
+	const ghAuthErr = () => ({ status: 1, stdout: '', stderr: 'To get started with GitHub CLI, please run: gh auth login' });
+	const authClosed = evaluatePushGuard({
+		refUpdates: branchUpdate(),
+		gh: ghAuthErr,
+		env: { CLAUDECODE: '1' },
+		isTTY: false,
+	});
+	assert.equal(authClosed.allow, false, `AI shell auth error must fail closed: ${JSON.stringify(authClosed)}`);
+
+	const ghGenericErr = () => ({ status: 1, stdout: '', stderr: 'connection reset' });
+	for (const k of ['GH_TOKEN', 'GH_HOST', 'GH_CONFIG_DIR']) {
+		const overrideClosed = evaluatePushGuard({
+			refUpdates: branchUpdate(),
+			gh: ghGenericErr,
+			env: { ANTIGRAVITY_AGENT: '1', [k]: 'override' },
+			isTTY: false,
+		});
+		assert.equal(overrideClosed.allow, false, `AI shell with ${k} must fail closed on gh error: ${JSON.stringify(overrideClosed)}`);
+	}
+});
+
+// why: catches R2-F4 and R4-F3 githubRepoOf rejecting uppercase/userinfo/port/ssh.github.com URLs and verifies CLI entry
+test('ci-push-guard normalizes GitHub URLs with uppercase, userinfo, ports, and ssh.github.com and enforces via CLI entry', async () => {
+	const { spawnSync } = await import('node:child_process');
+	const path = await import('node:path');
+	const { githubRepoOf } = await import('../project/.claude/ci-push-guard.mjs');
+
+	for (const [url, want] of [
+		['https://github.com/Owner/Repo.git', 'Owner/Repo'],
+		['https://GITHUB.COM/Owner/Repo.git', 'Owner/Repo'],
+		['https://user:pass@github.com:443/Owner/Repo', 'Owner/Repo'],
+		['ssh://git@github.com:22/Owner/Repo.git', 'Owner/Repo'],
+		['ssh://git@ssh.github.com:443/Owner/Repo.git', 'Owner/Repo'],
+		['git@GITHUB.COM:Owner/Repo.git', 'Owner/Repo'],
+		['git@ssh.github.com:Owner/Repo.git', 'Owner/Repo'],
+	]) {
+		assert.equal(githubRepoOf(url), want, `expected ${want} for ${url}`);
+	}
+	for (const bad of ['https://gitlab.com/Owner/Repo.git', 'https://github.com.evil.com/Owner/Repo.git', 'https://github.com:8443/Owner/Repo.git', '']) {
+		assert.equal(githubRepoOf(bad), null, `expected null for ${bad}`);
+	}
+
+	const script = path.resolve('project/.claude/ci-push-guard.mjs');
+	const stdin = `refs/heads/feat/x ${NEW_SHA} refs/heads/feat/x ${OLD_SHA}\n`;
+	const env = { ...process.env, KIT_OWNER_PUSH: '1', ANTIGRAVITY_AGENT: '1' };
+	for (const url of ['https://user@GITHUB.COM:443/Owner/Repo.git', 'ssh://git@ssh.github.com:443/Owner/Repo.git', 'git@GITHUB.COM:Owner/Repo.git']) {
+		const r = spawnSync(process.execPath, [script, 'origin', url], { input: stdin, env, encoding: 'utf8' });
+		assert.equal(r.status, 1, `CLI must recognize ${url} and block AI KIT_OWNER_PUSH: ${r.stdout}${r.stderr}`);
+		assert.match(r.stderr, /Push blocked:/, `${url}: stderr must report Push blocked`);
+	}
+	const nonGh = spawnSync(process.execPath, [script, 'origin', 'https://gitlab.com/Owner/Repo.git'], { input: stdin, env, encoding: 'utf8' });
+	assert.equal(nonGh.status, 0, `non-GitHub URL must exit 0: ${nonGh.stderr}`);
+});

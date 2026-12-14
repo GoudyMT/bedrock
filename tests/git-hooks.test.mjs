@@ -1613,3 +1613,63 @@ test('R4-F4 ci-node and ci-python templates run the base ci-test-integrity.mjs w
 		assert.match(r.stdout, /RAN base-ci/, stack + ': the base copy of ci-test-integrity.mjs is the one that ran: ' + r.stdout + r.stderr);
 	}
 });
+
+// why: guards rule:kit-standards (R2-F1, R2-F7, R4-F6: strip comments in both pre-push hooks and verify real hook invocation)
+test('R2-F1 R2-F7 pre-push hooks unset BASE_SHA, pass explicit base to verify --ci-parity, and block ANTIGRAVITY_AGENT KIT_OWNER_PUSH', async () => {
+	const { g, commitAll } = await import('./kit-helpers.mjs');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = g('.', '--exec-path').stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	for (const rel of ['.githooks/pre-push', 'project/.githooks/pre-push']) {
+		const active = fs.readFileSync(path.resolve(rel), 'utf8').split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).join('\n');
+		assert.match(active, /ci-push-guard\.mjs/, `${rel}: active code must invoke ci-push-guard.mjs`);
+		assert.match(active, /unset BASE_SHA;[^\n]*verify\.mjs --ci-parity "\$parity_base"/, `${rel}: active code must unset BASE_SHA and pass explicit base`);
+		assert.match(active, /ANTIGRAVITY_AGENT/, `${rel}: active code must check ANTIGRAVITY_AGENT`);
+	}
+
+	const dir = kitTemp.makeTemp('r2f1-prepush-');
+	const remote = path.join(dir, 'origin.git');
+	const repo = path.join(dir, 'repo');
+	g(dir, 'init', '-q', '-b', 'main', '--bare', remote);
+	fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
+	fs.mkdirSync(path.join(repo, '.githooks'), { recursive: true });
+	g(repo, 'init', '-q', '-b', 'main');
+	g(repo, 'config', 'commit.gpgsign', 'false');
+	fs.writeFileSync(path.join(repo, 'scripts', 'kit.mjs'), 'export const ok = 1;\n');
+	fs.writeFileSync(path.join(repo, 'scripts', 'verify.mjs'), 'import fs from "node:fs";\nfs.writeFileSync(process.env.PARITY_OUT, JSON.stringify({ baseSha: process.env.BASE_SHA || null, args: process.argv.slice(2) }));\n');
+	commitAll(repo, 'feat: init');
+	const mainSha = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+	g(repo, 'push', '-q', remote, 'main');
+	g(repo, 'remote', 'add', 'origin', remote);
+	g(repo, 'fetch', '-q', 'origin');
+	g(repo, 'checkout', '-q', '-b', 'feat/x');
+	fs.writeFileSync(path.join(repo, 'a.txt'), 'one\n');
+	commitAll(repo, 'feat: add a');
+	const headSha = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+	fs.cpSync(path.resolve('project/.claude'), path.join(repo, 'project', '.claude'), { recursive: true });
+	fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
+	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(repo, '.githooks', 'pre-push'));
+	const parityOut = path.join(dir, 'parity.json');
+	const baseEnv = { ...process.env, KIT_LOAD_GUARD_OFF: '1', PARITY_OUT: parityOut };
+	for (const k of ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH', 'BASE_SHA']) delete baseEnv[k];
+	const refLine = `refs/heads/feat/x ${headSha} refs/heads/feat/x ${'0'.repeat(40)}\n`;
+
+	// R2-F1: BASE_SHA=HEAD in env must be unset and origin/main SHA passed explicitly to verify.mjs --ci-parity.
+	const runParity = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: refLine, env: { ...baseEnv, BASE_SHA: 'HEAD' }, timeout: 60000 });
+	assert.equal(runParity.status, 0, `expected pre-push to pass with stub verify: ${runParity.stdout}${runParity.stderr}`);
+	const seen = JSON.parse(fs.readFileSync(parityOut, 'utf8'));
+	assert.equal(seen.baseSha, null, `BASE_SHA must be unset before verify.mjs, got ${seen.baseSha}`);
+	assert.deepEqual(seen.args, ['--ci-parity', mainSha], `must pass explicit origin/main SHA ${mainSha}`);
+
+	// R2-F7: ANTIGRAVITY_AGENT with KIT_OWNER_PUSH=1 must be blocked in both pre-push hooks.
+	const agyKit = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: refLine, env: { ...baseEnv, KIT_OWNER_PUSH: '1', ANTIGRAVITY_AGENT: '1' }, timeout: 60000 });
+	assert.notEqual(agyKit.status, 0, 'kit pre-push must block ANTIGRAVITY_AGENT KIT_OWNER_PUSH=1');
+	assert.match(agyKit.stderr, /KIT_OWNER_PUSH/, agyKit.stderr);
+
+	fs.copyFileSync(path.resolve('project/.githooks/pre-push'), path.join(repo, '.githooks', 'pre-push'));
+	const agyProj = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: refLine, env: { ...baseEnv, KIT_OWNER_PUSH: '1', ANTIGRAVITY_AGENT: '1' }, timeout: 60000 });
+	assert.notEqual(agyProj.status, 0, 'project pre-push must block ANTIGRAVITY_AGENT KIT_OWNER_PUSH=1');
+	assert.match(agyProj.stderr, /KIT_OWNER_PUSH/, agyProj.stderr);
+});
