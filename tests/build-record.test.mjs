@@ -1584,7 +1584,7 @@ test('RETRO-G1 M1 >=2.2.0 build records invoke release-notes audit and fail clos
 		const p = path.resolve('docs', 'builds', `${ver}.json`);
 		if (!fs.existsSync(p)) continue;
 		const hist = JSON.parse(fs.readFileSync(p, 'utf8'));
-		assert.deepEqual(problems(hist), [], `G3-18 historical record v${ver} must still pass problems()`);
+		assert.deepEqual(problems(hist, { root: path.resolve('.') }), [], `G3-18 historical record v${ver} must still pass problems()`);
 	}
 
 	const src = fs.readFileSync(path.resolve('scripts/build-record.mjs'), 'utf8');

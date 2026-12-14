@@ -655,7 +655,7 @@ test('parseLog still reads a failing TAP test after a printed ##[group] line tha
 test('ci-wait reports the first red job before the run ends with settled: false, and --settle writes the full list', async () => {
 	const common = kitTemp.makeTemp('cw-early-');
 	const early = fakeGh({ runs: () => [runOf('in_progress')], jobs: earlyJobs });
-	const first = await waitWith({ common }, early);
+	const first = await waitWith({ common, early: true }, early);
 	assert.equal(first.code, 1, 'the first red job ends the wait with code 1 while the run is open');
 	assert.ok(first.lines.some((l) => /unit-tests \(0\)/.test(l)), `the report names the red job: ${first.lines.join(' | ')}`);
 	const s1 = readState(common);

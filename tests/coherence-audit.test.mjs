@@ -21,7 +21,7 @@ const AUDIT = path.join(KIT, 'scripts', 'coherence-audit.mjs');
 const MINE = path.join(KIT, 'scripts', 'mine-rules.mjs');
 const MISSING = 'scripts/coherence-audit.mjs does not exist';
 const IDS = ['mode-to-doc', 'ledger-honesty', 'cli-memory-perms', 'guard-precision', 'ci-and-orphans', 'eval-and-floor', 'hook-turn0-parity',
-	'doc-code-drift', 'agents-md-import-parity', 'hook-output-channels', 'skill-byte-caps', 'skill-disclosure-graph', 'dead-surface-audit', 'scorer-brief-calibration'];
+	'doc-code-drift', 'agents-md-import-parity', 'hook-output-channels', 'skill-byte-caps', 'skill-disclosure-graph', 'dead-surface-audit', 'scorer-brief-calibration', 'main-ci-parity'];
 
 function cleanEnv() {
 	const env = {};
