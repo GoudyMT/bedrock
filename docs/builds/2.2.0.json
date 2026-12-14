@@ -5,9 +5,10 @@
   "buildTitle": "Speed & Flow",
   "brand": "Bedrock",
   "area": "Preflight, budgets, orchestration, and CI parity",
-  "title": "feat: Speed & Flow (v2.2.0)",
+  "title": "feat: add Speed & Flow (v2.2.0)",
   "headline": "Adds Speed & Flow: preflight Door 2 lock, startup and turn budget ratchets, durable orchestration, and CI parity gates.",
   "alignment": "v2.2.0 lands all 15 locked Speed & Flow items atop v2.1.2 across preflight Door 2, budget ratchets, Pre-B6/Gear/Worktree runtimes, and CI/build-record parity.",
+  "cardFormat": "dual",
   "valueCard": true,
   "foldDetails": true,
   "card": {
@@ -42,7 +43,7 @@
         "after": 3578,
         "unit": "tests",
         "basis": "measured",
-        "source": "`build-record.mjs --draft-counts`"
+        "source": "draft-counts receipt"
       },
       {
         "name": "Wording recall",
@@ -156,8 +157,8 @@
       "why": "Keeps `user/kit-hooks/holds.json` and `tests/hook-tiers.test.mjs` at zero edits while `install user` distributes it cleanly."
     },
     {
-      "decision": "Require base `buildRecordParity` in `kit.config.json` only when `none: metadata-only` is claimed",
-      "why": "Preserves `BASE_COMPAT` against `v2.1.2` (`f670faa2`) where `buildRecordParity` did not yet exist while failing closed on metadata-only claims."
+      "decision": "Require base `buildRecordParity` only when `none: metadata-only` is claimed",
+      "why": "Keeps `BASE_COMPAT` with `v2.1.2` (`f670faa2`) while failing closed on metadata-only claims."
     }
   ],
   "verification": [
@@ -166,7 +167,7 @@
     "Armed Recall Gate `v220r1` PASS: wording `29/29` (baseline `28`, control `0`, cues-off `28`), behaviour `17/17` (baseline `17`, control `5`, `worse: none`)."
   ],
   "upgrading": "Run `install user` first, then `install project` in each project to pick up Speed & Flow v2.2.0, Door 2 preflight guards, budget ratchets, Pre-B6/Gear/Worktree runtimes, and CI parity hooks.",
-  "limits": "All 8 Speed & Flow `shadow-registry.json` gates ship in shadow mode with fail-closed rollback latches (`n >= 10` or `n >= 20` clean runs before enforce promotion); `KIT_STARTUP_DIET` defaults to `off`; `RULER` and `holds.json` remain untouched.",
+  "limits": "All 8 Speed & Flow shadow gates ship in shadow mode with fail-closed rollback latches before enforce promotion; `KIT_STARTUP_DIET` defaults to `off`; `RULER` and `holds.json` stay untouched.",
   "tests": {
     "before": 3446,
     "after": 3578,
@@ -181,7 +182,7 @@
       "Proportional thinking, locked notification bus, springboard denials, Pre-B6 durable engine, standalone Gear/Lever pull-queue, and Golden River worktree pool.",
       "Mechanical pre-PR closure, H5 fast-file cap, LPT-4 Windows sharding, Full-Matrix CI batching, EVT-0368/0369 CI parity, and RETRO-G1 build-record parity."
     ],
-    "safety": "Zero edits to `RULER` or `holds.json`, zero new third-party dependencies, 6 disjoint pre-PR sweep fix lanes closed across 14 multi-family review roles, and armed Recall Gate `v220r1` passing at 29/29 wording and 17/17 behaviour."
+    "safety": "Zero edits to `RULER` or `holds.json`, zero new dependencies, 6 sweep fix lanes closed across 14 review roles, and Recall Gate `v220r1` passing at 29/29 wording and 17/17 behaviour."
   },
   "sweep": {
     "tier": "Feature (security-sensitive, public-text)",
@@ -189,7 +190,7 @@
     "dimensions": [
       {
         "name": "Privacy",
-        "result": "Zero secret shapes across all added lines; `GH_TOKEN`/`GH_HOST`/`GH_CONFIG_DIR` overrides stripped and guarded in AI shells."
+        "result": "Zero secret shapes across all added lines; `GH_TOKEN`/`GH_HOST`/`GH_CONFIG_DIR` overrides stripped and guarded in tool shells."
       },
       {
         "name": "Supply chain",
@@ -245,7 +246,7 @@
         "severity": "high",
         "security": true,
         "owner": false,
-        "text": "Normalize GitHub URLs and strip `GH_TOKEN`/`GH_HOST`/`GH_CONFIG_DIR` in `ci-push-guard.mjs`; guard `ANTIGRAVITY_AGENT` and `GH_*`/`KIT_CI_EARLY_PUSH` in `guard-outward.cjs` (R2-F4, R2-F7)",
+        "text": "Normalize GitHub URLs and strip `GH_*` env overrides in `ci-push-guard.mjs`; guard `ANTIGRAVITY_AGENT` and `KIT_CI_EARLY_PUSH` in `guard-outward.cjs` (R2-F4, R2-F7)",
         "commit": "9f371fff",
         "test": "tests/ci-push-guard.test.mjs::evaluatePushGuard passes --commit OLD_SHA, blocks non-TTY KIT_OWNER_PUSH, rejects all 6 AI markers, and fails closed on AI auth/config errors"
       },
@@ -315,7 +316,7 @@
         "severity": "high",
         "security": true,
         "owner": false,
-        "text": "Fail closed on non-finite tokens in `contextRotState`, missing `commonDir` in `kit.mjs` `dietLatched`, and latch/path/circular-`sess` edges in `pre-b6-engine.mjs` (R1-F4, R5-F5, R14-F1..F3)",
+        "text": "Fail closed on non-finite tokens in `contextRotState`, missing `commonDir` in `kit.mjs`, and latch/path/circular-`sess` edges in `pre-b6-engine.mjs` (R1-F4, R5-F5)",
         "commit": "9f371fff",
         "test": "tests/pre-b6-engine.test.mjs::all rollback latches write readable active JSON, enforce ROLLBACK_ACTIVE on read-back, and rewrite inactive plain latch files"
       },
@@ -335,7 +336,7 @@
         "severity": "high",
         "security": false,
         "owner": false,
-        "text": "Rebuild `project/.claude/rules/testing.md` via `kit.mjs build` and refresh `docs/rule-map.json` via `rule-map.mjs write` (R10-F1)",
+        "text": "Rebuild `testing.md` via `kit.mjs build` and refresh `rule-map.json` via `rule-map.mjs write` (R10-F1)",
         "commit": "8a0cb89c",
         "test": "tests/unit-check.test.mjs::R12-F1 verify.mjs --ci-parity names check catches AI author identity via name-check ident"
       }
