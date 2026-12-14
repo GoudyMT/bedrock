@@ -43,6 +43,41 @@ test('the plan graph names parallel units that share a file, and passes units ke
 	assert.equal(check([]).status, 2, 'a plan with no units table');
 });
 
+// why: catches layers being added as new unit keys, which changes what every reader of units() is handed
+test('units() keeps its keys when the table has a Layer column', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const mod = await import(pathToFileURL(GRAPH).href);
+	assert.equal(typeof mod.layerFaults, 'function', 'plan-graph.mjs exports layerFaults');
+	const layered = (rows) => ['# Batch plan - x', '', '## Units', '', '| Id | Title | Layer | Files | Runs |', '|---|---|---|---|---|', ...rows.map(([id, layer, runs], n) => `| ${id} | t | ${layer} | \`f${n}.mjs\` | ${runs} |`), ''].join('\n');
+	const list = mod.units(layered([['U1', 'L0', 'alone'], ['U2', 'L2', 'after U1']]));
+	for (const u of list) assert.deepEqual(Object.keys(u).sort(), ['after', 'files', 'id', 'runs', 'runsCell', 'unknownAfter', 'unread']);
+});
+
+// why: catches a base layer built on top of a feature layer, or a layer name that means nothing, passing the plan graph
+test('layerFaults passes L0..L4 in order and names a backward layer dependency and an unknown layer', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const mod = await import(pathToFileURL(GRAPH).href);
+	assert.equal(typeof mod.layerFaults, 'function', 'plan-graph.mjs exports layerFaults');
+	const layered = (rows) => ['# Batch plan - x', '', '## Units', '', '| Id | Title | Layer | Files | Runs |', '|---|---|---|---|---|', ...rows.map(([id, layer, runs], n) => `| ${id} | t | ${layer} | \`f${n}.mjs\` | ${runs} |`), ''].join('\n');
+	const of = (rows) => mod.layerFaults(mod.units(layered(rows)));
+	assert.deepEqual(of([['U1', 'L0', 'alone'], ['U2', 'L1', 'after U1'], ['U3', 'L2', 'after U2'], ['U4', 'L3', 'after U1'], ['U5', 'L4', 'after U3, U4']]), []);
+	for (const [low, high] of [['L0', 'L2'], ['L1', 'L2'], ['L0', 'L3'], ['L1', 'L3']]) {
+		const found = of([['U1', high, 'alone'], ['U2', low, 'after U1']]);
+		assert.ok(found.some((f) => /\bU2\b/.test(f) && /\bU1\b/.test(f)), `${low} after ${high}: ${JSON.stringify(found)}`);
+	}
+	const unknown = of([['U1', 'L5', 'alone']]);
+	assert.ok(unknown.some((f) => /\bU1\b/.test(f) && /L5/.test(f)), JSON.stringify(unknown));
+	assert.deepEqual(mod.layerFaults(mod.units(plan([row('U1', '`a.js`', 'parallel')]))), [], 'a table with no Layer column has no layer fault');
+});
+
+// why: catches the installed user-level plan graph drifting from the project copy
+test('the two plan-graph.mjs copies are byte-identical and both export layerFaults', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const twin = path.resolve('user/kit-tools/plan-graph.mjs');
+	assert.ok(fs.readFileSync(twin).equals(fs.readFileSync(GRAPH)), 'the plan-graph.mjs twins differ');
+	assert.equal(typeof (await import(pathToFileURL(twin).href)).layerFaults, 'function', 'user/kit-tools/plan-graph.mjs exports layerFaults');
+});
+
 // The build 14 sweep (role 5): an escaped pipe shifted the columns, a file outside backticks, a folder, a ./ prefix or
 // another letter case was dropped or missed, a side table under Units was read as units, and "after" took any word
 // starting with u. Each now finds the clash, or names what it could not read.
