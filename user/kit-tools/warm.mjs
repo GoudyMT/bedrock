@@ -476,7 +476,7 @@ export function trackPrefixAffinity(events, { cacheTtlMs = DEFAULT_CACHE_TTL_MS 
 	for (const e of Array.isArray(events) ? events : []) {
 		const changed = last !== null && e.prefixHash !== last.prefixHash;
 		if (changed) prefixChurn += 1;
-		if (last !== null && !changed && e.at - last.at <= cacheTtlMs) hits += 1;
+		if (last !== null && !changed && e.at >= last.at && e.at - last.at <= cacheTtlMs) hits += 1;
 		else coldMisses += 1;
 		last = e;
 	}

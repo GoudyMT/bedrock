@@ -43,7 +43,9 @@ function latch(rollbackDir, name, reason) {
 function latched(rollbackDir, name) {
 	const file = path.join(rollbackDir, name);
 	try {
-		if (lstat(file) === null) return false;
+		const st = lstat(file);
+		if (st === null) return false;
+		if (!st.isFile()) return true;
 		return JSON.parse(fs.readFileSync(file, 'utf8')).active !== false;
 	} catch { return true; }
 }
@@ -100,7 +102,7 @@ export function signHandoff(payload, hmacKey, { nowMs = Date.now() } = {}) {
 export function verifyHandoff(signed, hmacKey, { spentFile, rollbackDir, nowMs = Date.now(), expectContext } = {}) {
 	if (!rollbackDir) return fail('ROLLBACK_DIR_REQUIRED');
 	if (latched(rollbackDir, 'hs56-rollback.json')) return fail('ROLLBACK_ACTIVE');
-	if (!hmacKey || !spentFile || !isObject(signed)) return fail('INVALID_INPUT');
+	if ((typeof hmacKey !== 'string' && !Buffer.isBuffer(hmacKey)) || !hmacKey.length || !spentFile || !isObject(signed)) return fail('INVALID_INPUT');
 	const { context, family, step, strict, at, nonce, mac } = signed;
 	if (typeof context !== 'string' || !context || !FAMILIES.includes(family) || !isCount(step) || typeof strict !== 'boolean') return fail('INVALID_HANDOFF_FIELD');
 	if (!isCount(at) || !isCount(nowMs) || typeof nonce !== 'string' || !/^[0-9a-f]{32}$/.test(nonce)) return fail('INVALID_HANDOFF_FIELD');
