@@ -3367,7 +3367,7 @@ function commonDirOf(start) {
 export function resolveStartupDiet({ env = process.env, commonDir = null, ruler = null } = {}) {
   const asked = ['stage1', 'stage2'].includes(env.KIT_STARTUP_DIET) ? env.KIT_STARTUP_DIET : 'off';
   const latched = dietLatched(commonDir);
-  const ruled = Boolean(ruler && ruler.k >= 3 && ruler.minQDelta >= 0 && ruler.families >= 3);
+  const ruled = Boolean(ruler && Number.isFinite(ruler.k) && ruler.k >= 3 && Number.isFinite(ruler.minQDelta) && ruler.minQDelta >= 0 && Number.isFinite(ruler.families) && ruler.families >= 3);
   const mode = latched ? 'off' : asked === 'stage2' && !ruled ? 'stage1' : asked;
   return { mode, targetBytes: DIET_TARGET[mode], latched };
 }

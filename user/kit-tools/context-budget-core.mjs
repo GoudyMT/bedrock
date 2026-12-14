@@ -165,7 +165,8 @@ export function contextRotState({ tokens, warnCap = WARN_CAP, rotCap = ROT_CAP }
  *     { latched, reason, path }
  */
 export function readRollbackLatch(commonDir) {
-	const file = path.join(String(commonDir), LATCH_NAME);
+	if (typeof commonDir !== 'string' || !commonDir.trim()) return { latched: true, reason: 'missing git common dir', path: '' };
+	const file = path.join(commonDir, LATCH_NAME);
 	const held = (latched, reason) => ({ latched, reason, path: file });
 	try {
 		const st = fs.lstatSync(file);
