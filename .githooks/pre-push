@@ -286,11 +286,16 @@ fi
 # here first, run whole on every push.
 guard="$(dirname "$0")/../.claude/ci-push-guard.mjs"
 [ -f "$guard" ] || guard="$(dirname "$0")/../project/.claude/ci-push-guard.mjs"
-if [ ! -f "$guard" ]; then
-  echo "Push blocked: the CI push guard (project/.claude/ci-push-guard.mjs) is missing; reinstall the kit." >&2
-  exit 1
+if [ -f "$guard" ]; then
+  printf '%s\n' "$refs" | node "$guard" "$1" "$2" || exit 1
+else
+  # The guard judges only a GitHub push (ci-push-guard.mjs githubRepoOf), so only that push is held without it.
+  case "$2" in
+    *[Gg][Ii][Tt][Hh][Uu][Bb].[Cc][Oo][Mm][:/]*)
+      echo "Push blocked: the CI push guard (project/.claude/ci-push-guard.mjs) is missing; reinstall the kit." >&2
+      exit 1 ;;
+  esac
 fi
-printf '%s\n' "$refs" | node "$guard" "$1" "$2" || exit 1
 # The tree checked is the one being pushed, with a base to measure from. A push that only deletes sends no tree to check.
 parity_base=$(git rev-parse -q --verify 'origin/main^{commit}' 2>/dev/null || git rev-parse -q --verify 'main^{commit}' 2>/dev/null || true)
 if [ -f ./scripts/kit.mjs ] && [ -f ./scripts/verify.mjs ] && [ -n "$parity_base" ] &&
