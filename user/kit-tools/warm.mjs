@@ -454,6 +454,36 @@ export function openAgents(dir) {
 	});
 }
 
+const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000;
+// Thrash: at least this many calls, with more than half of them cold.
+const THRASH_MIN_CALLS = 4;
+
+/**
+ * Measures how well a run of model calls reused the prompt cache.
+ *
+ * Args:
+ *     events: [{ at: milliseconds, prefixHash }] in call order
+ *     options: { cacheTtlMs } how long a prefix stays cached after its last call
+ *
+ * Returns:
+ *     { hits, coldMisses, hitRate, prefixChurn, cacheThrash }; churn counts calls whose prefix differs from the one before
+ */
+export function trackPrefixAffinity(events, { cacheTtlMs = DEFAULT_CACHE_TTL_MS } = {}) {
+	let hits = 0;
+	let coldMisses = 0;
+	let prefixChurn = 0;
+	let last = null;
+	for (const e of Array.isArray(events) ? events : []) {
+		const changed = last !== null && e.prefixHash !== last.prefixHash;
+		if (changed) prefixChurn += 1;
+		if (last !== null && !changed && e.at - last.at <= cacheTtlMs) hits += 1;
+		else coldMisses += 1;
+		last = e;
+	}
+	const calls = hits + coldMisses;
+	return { hits, coldMisses, hitRate: calls ? hits / calls : 0, prefixChurn, cacheThrash: calls >= THRASH_MIN_CALLS && coldMisses * 2 > calls };
+}
+
 // The reset flags, each with its value; null when one is missing or has no value.
 const FLAGS = ['--agent', '--role', '--tokens', '--reason', '--log'];
 function flagsOf(args) {
