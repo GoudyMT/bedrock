@@ -14,12 +14,13 @@ import { spawn, spawnSync } from 'node:child_process';
 import kitTemp from './kit-temp.cjs';
 import { BLANK, commitOf, countGate, gitOut, gitRun, gitShow, isTestFile, testsIn } from './count-gate.mjs';
 import { readRedRunKey, verifyProofRow } from './contracts.mjs';
+import { formatSpringboard } from './springboard-core.mjs';
 
 const UNCHECKED = new Set(['chore', 'docs', 'build', 'ci']);
 const MIXED = 'mixed: the commit touches source and test files; split it';
 const NO_RED = 'no red commit before it';
 const NO_RED_TEST = 'test changed without a red test; use retest:';
-const USAGE = 'usage: node unit-check.mjs <base>..<head> [--repo <dir>] [--timeout <ms>] [--plan <plan.md> --unit <id>] [--workers <n>] [--mode hybrid-sharded|kit-only] (node:test projects only)\n';
+const USAGE = 'usage: node unit-check.mjs <base>..<head> [--repo <dir>] [--timeout <ms>] [--plan <plan.md> --unit <id>] [--workers <n>] [--mode hybrid-sharded|kit-only] [--ci-parity] (node:test projects only)\n';
 const MODES = new Set(['hybrid-sharded', 'kit-only']);
 const MAX_WORKERS = Math.min(os.cpus().length, 8);
 // A node:test file of a tree: the files the full run takes, not the helpers that sit in a tests folder.
@@ -355,7 +356,8 @@ function parseArgs(argv) {
 				if (v === undefined || (a === '--timeout' && !(/^\d+$/.test(v) && Number(v) > 0))) return null;
 				out[a.slice(2)] = a === '--timeout' ? Number(v) : v;
 			}
-		} else if (out.range === undefined) out.range = a;
+		} else if (a === '--ci-parity') out.ciParity = true;
+		else if (out.range === undefined) out.range = a;
 		else return null;
 	}
 	if (out.range === undefined || !out.range.includes('..') || (out.plan === undefined) !== (out.unit === undefined)) return null;
@@ -390,6 +392,19 @@ function precheckRefusal(repo, unit) {
 	return 'kit-precheck-pass.jsonl holds no signed pass receipt for the live HEAD';
 }
 
+// The closeout's --ci-parity: CI's tracked-tree checks, by the kit source's verify.mjs beside this tool, from the range's
+// base. Returns the fault lines; an installed kit holds no verify.mjs, and says so.
+function parityFaults(repo, base) {
+	const verify = fileURLToPath(new URL('../../scripts/verify.mjs', import.meta.url));
+	if (!fs.existsSync(verify)) {
+		process.stdout.write('ci-parity: not run: no scripts/verify.mjs beside this tool (the kit source holds it)\n');
+		return [];
+	}
+	const r = spawnSync(process.execPath, [verify, '--ci-parity', ...(base ? [base] : [])], { cwd: repo, env: childEnv(), encoding: 'utf8', timeout: 900000, maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+	if (r.status === 0) return [];
+	return [`ci-parity: CI's tracked-tree checks did not pass (exit ${r.status ?? r.signal})`, `${r.stdout || ''}${r.stderr || ''}`.trim().slice(-4000)];
+}
+
 async function run(args) {
 	const { range, repo, timeout } = args;
 	if (gitRun(repo, ['rev-parse', '--git-dir']).status !== 0) {
@@ -420,8 +435,11 @@ async function run(args) {
 	const { faults, notes } = await check(repo, hashes, timeout, { workers: args.workers, mode: args.mode });
 	if (args.plan !== undefined) faults.push(...countGate(repo, hashes, args.plan, args.unit));
 	for (const n of notes) process.stdout.write(`${n}\n`);
+	if (args.ciParity) faults.push(...parityFaults(repo, range.split('..')[0]));
 	if (faults.length) {
 		process.stderr.write(`${faults.join('\n')}\n`);
+		// The springboard line (#38) goes to stdout: stderr stays one line per fault, which its readers count.
+		process.stdout.write(`${formatSpringboard({ lane: 'mechanical', what: faults[0], where: range, fix: 'fix each fault listed', next: 'run unit-check again' }).text}\n`);
 		return 1;
 	}
 	return 0;

@@ -1171,6 +1171,8 @@ function findOutward(text, depth, tool = '', strict = true) {
 	if (markersCleared(flat) && !markerOnlyNamed(text)) return MARKERS;
 	// K163 (build 21): the owner's own push sets KIT_OWNER_PUSH to pass the pre-push hook's bound; a tool never does.
 	if (/KIT_OWNER_PUSH/i.test(flat)) return MARKERS;
+	// U6: the retired early-push switch is refused where it is set, so no tool carries a way round the CI push guard.
+	if (/KIT_CI_EARLY_PUSH\s*=|env:KIT_CI_EARLY_PUSH\b|SetEnvironmentVariable[^;|&\n]*KIT_CI_EARLY_PUSH/i.test(flat)) return MARKERS;
 	// The pre-push hook lets a push to main or a tag through only with this marker set and the owner's pop-up yes, so
 	// setting it is the owner's yes.
 	if (/KIT_PUSH_APPROVED/i.test(flat)) return 'the push hook\'s owner-yes marker';

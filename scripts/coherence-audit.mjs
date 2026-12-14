@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Holds the kit's text, code and gates to one another: 14 offline checks, no session, no network, no child process.
+// Holds the kit's text, code and gates to one another: 15 offline checks, no session, no network, no child process.
+// The last, main-ci-parity, is report only: it writes warnings, never faults.
 // scripts/verify.mjs --quick runs it on its own tree.
 //
 // Why one scan: every check reads through the same cache, so a file is read once and the whole run stays under 2 s.
@@ -26,7 +27,7 @@ const SELF_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 
 export const CHECK_IDS = Object.freeze(['mode-to-doc', 'ledger-honesty', 'cli-memory-perms', 'guard-precision', 'ci-and-orphans', 'eval-and-floor',
 	'hook-turn0-parity', 'doc-code-drift', 'agents-md-import-parity', 'hook-output-channels', 'skill-byte-caps', 'skill-disclosure-graph',
-	'dead-surface-audit', 'scorer-brief-calibration']);
+	'dead-surface-audit', 'scorer-brief-calibration', 'main-ci-parity']);
 
 // History, per-machine folders and the built copies of user/skills (project/.agents): a name kept only in an old record
 // or a copy is no caller, and no check judges these.
@@ -649,8 +650,53 @@ function scorerBriefCalibration(t, fault) {
 	if (!/AC1 ?< ?0\.70/.test(now) || !/>= ?2 splits/.test(now)) fault(file, 'has no rule for scorers who keep disagreeing');
 }
 
+// What only main runs, by job and step ('' is the job's own if), and the base-copy steps that have no run of the pull
+// request's copy. Each is listed here on purpose.
+const MAIN_ONLY_OK = Object.freeze({ 'unit-tests': ['Every test, with the coverage map', 'Keep the coverage map part'], 'map-merge': [''], 'windows-tests': ['Keep the Windows test times'] });
+const BASE_ONLY_OK = Object.freeze({ 'kit-tests': ['Attempt check', "Time budget of the run's jobs"] });
+const MAIN_ONLY_IF = /github\.event_name\s*(?:!=\s*'pull_request'|==\s*'push')/;
+const BASE_SCRIPT = /\$RUNNER_TEMP\/base\/([\w./-]+\.(?:mjs|cjs|js))/g;
+
+/** Each job (name '') and step of a workflow, with its if line and its lines less the comments. */
+function workflowSteps(text) {
+	const out = [];
+	let job = null;
+	let at = null;
+	for (const line of text.slice(text.search(/^jobs:\s*$/m)).split('\n')) {
+		if (/^\s*#/.test(line)) continue;
+		const head = /^ {2}([\w-]+):\s*$/.exec(line);
+		if (head) { job = head[1]; out.push(at = { job, name: '', cond: '', body: '' }); continue; }
+		if (!at) continue;
+		const step = /^ {6}- (.*)$/.exec(line);
+		if (step) out.push(at = { job, name: step[1], cond: '', body: '' });
+		const key = step ? step[1] : /^ {8}(\S.*)$/.exec(line)?.[1] ?? (at.name === '' ? /^ {4}(if: .*)$/.exec(line)?.[1] : undefined);
+		if (key?.startsWith('name: ')) at.name = key.slice(6).trim();
+		else if (key?.startsWith('if: ')) at.cond = key.slice(4);
+		at.body += `${line}\n`;
+	}
+	return out;
+}
+
+// Check 15, report only: a step only main runs, or a script a pull request runs only from the base copy, fails for the
+// first time after its merge. Each is listed above, or the pull request runs its own copy somewhere too.
+function mainCiParity(t, fault, warn) {
+	const ci = '.github/workflows/ci.yml';
+	const text = t.read(ci);
+	if (text === null) return;
+	const steps = workflowSteps(text);
+	for (const s of steps) {
+		const where = s.name ? `job ${s.job}, step "${s.name}"` : `job ${s.job}`;
+		if (MAIN_ONLY_IF.test(s.cond) && !MAIN_ONLY_OK[s.job]?.includes(s.name)) warn(ci, `${where} runs only on main and is not listed: ${/^\s*(?:- )?run: (.+)$/m.exec(s.body)?.[1] ?? 'no one-line run'}`);
+		if (/PR's own copy|dry-run/i.test(s.name) || BASE_ONLY_OK[s.job]?.includes(s.name)) continue;
+		for (const rel of new Set([...s.body.matchAll(BASE_SCRIPT)].map((m) => m[1]))) {
+			const own = new RegExp(`(?:^|[\\s(])node\\s+${esc(rel)}(?![\\w./-])`, 'm');
+			if (!steps.some((other) => other !== s && own.test(other.body))) warn(ci, `${where} runs ${rel} from the base copy, and no other step runs the pull request's copy`);
+		}
+	}
+}
+
 const CHECKS = [modeToDoc, ledgerHonesty, cliMemoryPerms, guardPrecision, ciAndOrphans, evalAndFloor, hookTurnZeroParity, docCodeDrift,
-	agentsMdImportParity, hookOutputChannels, skillByteCaps, skillDisclosureGraph, deadSurfaceAudit, scorerBriefCalibration];
+	agentsMdImportParity, hookOutputChannels, skillByteCaps, skillDisclosureGraph, deadSurfaceAudit, scorerBriefCalibration, mainCiParity];
 
 /**
  * Run every check on a kit tree.
@@ -659,18 +705,20 @@ const CHECKS = [modeToDoc, ledgerHonesty, cliMemoryPerms, guardPrecision, ciAndO
  *     root: the kit folder to judge
  *
  * Returns:
- *     a promise of { ok, elapsedMs, checks: [{ id, ok }], faults: [{ check, file, detail }], summary }; a check that cannot read
- *     what it judges is a fault, never a pass
+ *     a promise of { ok, elapsedMs, checks: [{ id, ok }], faults: [{ check, file, detail }], warnings (the same shape, from
+ *     a report-only check), summary }; a check that cannot read what it judges is a fault, never a pass
  */
 export async function runAudit(root = SELF_ROOT) {
 	const started = performance.now();
 	const t = await scan(path.resolve(root));
 	const faults = [];
+	const warnings = [];
 	const checks = CHECK_IDS.map((id, i) => {
 		const before = faults.length;
 		const fault = (file, detail) => { faults.push({ check: id, file, detail }); };
+		const warn = (file, detail) => { warnings.push({ check: id, file, detail }); };
 		try {
-			CHECKS[i](t, fault);
+			CHECKS[i](t, fault, warn);
 		} catch (e) {
 			fault('', `the check could not run: ${e.message}`);
 		}
@@ -682,7 +730,8 @@ export async function runAudit(root = SELF_ROOT) {
 		elapsedMs: Math.round(performance.now() - started),
 		checks,
 		faults,
-		summary: `${checks.length - failed} of ${checks.length} checks pass, ${faults.length} findings, ${t.files.length} files`,
+		warnings,
+		summary:`${checks.length - failed} of ${checks.length} checks pass, ${faults.length} findings, ${t.files.length} files`,
 	};
 }
 
@@ -705,6 +754,7 @@ async function main(argv) {
 	if (json) console.log(JSON.stringify(res));
 	else {
 		for (const f of res.faults) console.log(`FAIL  ${f.check}  ${f.file}: ${f.detail}`);
+		for (const w of res.warnings) console.log(`WARN  ${w.check}  ${w.file}: ${w.detail}`);
 		console.log(`coherence-audit: ${res.summary} (${res.elapsedMs} ms)`);
 	}
 	return res.ok ? 0 : 1;

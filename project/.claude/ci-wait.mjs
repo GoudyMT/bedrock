@@ -5,12 +5,12 @@
 // passes each line on to the owner.
 //
 // K399 (patch 1.51.4, U21): it also writes the CI state file `<git common dir>/kit-ci-state.json` when a run ends (the
-// digest of its red jobs, from ci-digest.mjs), and when the first non-rollup job ends red while the run is still open,
-// it writes a partial state (settled: false) and exits 1 at once, so the lead can start diagnosing. --settle waits for
-// the whole run and writes the full list.
+// digest of its red jobs, from ci-digest.mjs). When the first non-rollup job ends red while the run is still open, it
+// prints a "CI progress:" line and a partial state (settled: false), so the lead can start diagnosing, and keeps
+// waiting: a push before the matrix ends restarts it (U6). --settle is that default; --early exits 1 at the first red.
 //
 // Usage (from the project folder):
-//   node .claude/ci-wait.mjs <full commit sha> [--every <seconds>] [--max <minutes>] [--settle]
+//   node .claude/ci-wait.mjs <full commit sha> [--every <seconds>] [--max <minutes>] [--early | --settle]
 // It polls `gh run list --commit <sha>` every 15 seconds (10 to 600), for at most 60 minutes (up to 360). The result
 // waits for two polls in a row that show the same runs, all finished, so a run that registers late is not missed. A
 // commit with no run after 5 minutes is reported and given up. It only reads; gh starts from Node's own folder, so a
@@ -33,14 +33,15 @@ const verdict = (c) => (c === 'success' ? 'green' : ['skipped', 'neutral'].inclu
  * Watch one commit's CI runs to their end.
  *
  * Args:
- *     opts: { commit, repo, every (seconds, default 15), max (minutes), settle (wait for the whole run), common (the git
- *             common folder for the state file; default the repo's own), root (the repo; default the cwd) }
+ *     opts: { commit, repo, every (seconds, default 15), max (minutes), settle (wait for the whole run, default true),
+ *             early (exit at the first red job), common (the git common folder for the state file; default the repo's
+ *             own), root (the repo; default the cwd) }
  *     deps: { gh(args), sleep(ms), now(), log(line) } - the outside calls, so a test can run the clock
  *
  * Returns:
  *     { code } - 0 all finished, one or more green and none red; 1 a run red; 2 no run, none green, or given up
  */
-export async function ciWait({ commit, repo, every = 15, max = 60, settle = false, common, root }, deps = {}) {
+export async function ciWait({ commit, repo, every = 15, max = 60, settle = true, early = false, common, root }, deps = {}) {
 	const gh = deps.gh || ghRun;
 	const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
 	const now = deps.now || (() => Date.now());
@@ -74,6 +75,8 @@ export async function ciWait({ commit, repo, every = 15, max = 60, settle = fals
 	};
 	let said = false;
 	let settled = null;
+	const toEnd = settle && !early;
+	const told = new Set();
 	for (;;) {
 		const r = gh(['run', 'list', '-R', repo, '--commit', commit, '--json', 'databaseId,name,status,conclusion,url']);
 		let runs = null;
@@ -127,19 +130,20 @@ export async function ciWait({ commit, repo, every = 15, max = 60, settle = fals
 			return { code: red ? 1 : green ? 0 : 2 };
 		}
 		settled = shape;
-		// The first red job of an open run: report it now, with the partial list, unless --settle waits for the whole run.
-		if (!settle) {
-			for (const run of open) {
-				const jobs = jobsOf(run.databaseId);
-				if (!jobs || !Array.isArray(jobs.jobs)) continue;
-				const pending = jobs.jobs.filter((j) => j && j.status !== 'completed').length;
-				const d = digestOf(jobs, run.databaseId);
-				if (pending && d.items.length) {
-					log(`CI red early: ${one(d.items[0].job)} failed (${pending} jobs still running); the lead can diagnose now`);
-					writeState({ sha: commit, run: run.databaseId, verdict: 'red', settled: false, failed: d.items, at: new Date().toISOString() });
-					return { code: 1 };
-				}
-			}
+		// The first red job of an open run: report it now, with the partial list; only --early stops the wait there.
+		for (const run of open) {
+			if (told.has(run.databaseId)) continue;
+			const jobs = jobsOf(run.databaseId);
+			if (!jobs || !Array.isArray(jobs.jobs)) continue;
+			const pending = jobs.jobs.filter((j) => j && j.status !== 'completed').length;
+			const d = digestOf(jobs, run.databaseId);
+			if (!pending || !d.items.length) continue;
+			told.add(run.databaseId);
+			log(toEnd
+				? `CI progress: ${one(d.items[0].job)} failed (${pending} jobs still running); diagnose now, push after the run ends`
+				: `CI red early: ${one(d.items[0].job)} failed (${pending} jobs still running); the lead can diagnose now`);
+			writeState({ sha: commit, run: run.databaseId, verdict: 'red', settled: false, failed: d.items, at: new Date().toISOString() });
+			if (!toEnd) return { code: 1 };
 		}
 		if (!said && open.length && t >= MID) { said = true; log(`CI still running after 10 min: ${open.map((x) => one(x.name)).join(', ')}`); }
 		if ((!runs || !runs.length) && t >= NONE) { log(`CI: no CI run started for ${String(commit).slice(0, 12)} in 5 min`); return { code: 2 }; }
@@ -155,14 +159,14 @@ if (isMain(import.meta.url, process.argv[1])) {
 	const commit = a[0];
 	const every = opt('--every', 15);
 	const max = opt('--max', 60);
-	const settle = a.includes('--settle');
+	const early = a.includes('--early');
 	// gh runs outside the project, so the repo is named: --repo, or the one the project's origin remote names.
 	const ri = a.indexOf('--repo');
 	const origin = spawnSync('git', ['--no-optional-locks', '-C', process.cwd(), '-c', 'core.fsmonitor=false', 'remote', 'get-url', 'origin'], { cwd: path.dirname(process.execPath), encoding: 'utf8' });
 	const repo = ri >= 0 ? a[ri + 1] : repoOf(origin.stdout);
 	// gh matches a commit by its full sha only: a short one would find no run and report none.
 	if (!/^[0-9a-f]{40}$/i.test(commit || '') || !(every >= 10 && every <= 600) || !(max > 0 && max <= 360) || !/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo || '')) {
-		process.stdout.write('usage: node .claude/ci-wait.mjs <full 40-character commit sha> [--repo <owner/name>] [--every <seconds, 10 to 600, default 15>] [--max <minutes, up to 360>] [--settle] (the repo comes from the origin remote when not given)\n');
+		process.stdout.write('usage: node .claude/ci-wait.mjs <full 40-character commit sha> [--repo <owner/name>] [--every <seconds, 10 to 600, default 15>] [--max <minutes, up to 360>] [--early | --settle (default: wait for the whole run)] (the repo comes from the origin remote when not given)\n');
 		process.exitCode = 2;
-	} else ciWait({ commit, repo, every, max, settle }).then((r) => { process.exitCode = r.code; });
+	} else ciWait({ commit, repo, every, max, early }).then((r) => { process.exitCode = r.code; });
 }

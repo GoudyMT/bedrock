@@ -22,8 +22,10 @@
 //                       and a suite takes test from tests/harness.mjs (where there is one), which the shards split.
 //   A4 owed             a change of prose, wiring or removals only, that adds a test, is named.
 //   A5 fix ledger       with --record <build record>: each test the record's sweep.fixes names gets its A1 verdict; a
-//                       fix whose test does not fail first, or is not added or changed here, is named (K105).
-//   A6 names its use    the test carries one why line: guards rule:<id>, guards the owner's <decision>, or catches
+//                       fix whose test does not fail first, or is not added or changed here, is named (K105). An item or
+//                       fix row says "none: metadata-only" instead of a test only from 2.2.0 with kit.config.json
+//                       buildRecordParity on enforce, and never for a high, critical, security or owner fix.
+//   A6 names its use   the test carries one why line: guards rule:<id>, guards the owner's <decision>, or catches
 //                       <the real failure> in six words or more, or one of the exempt kinds (doc claim:, pin:, guard
 //                       proof:) with six words or more after the colon (tests/test-format.test.mjs holds every test to it).
 //   A new test in a file the base lacks fails first when that file cannot load there; a loop that makes tests is one
@@ -188,7 +190,19 @@ export function executingNames(dir) {
 
 let cliStaticOnly = false;
 
-export function check(root, base, { strict = false, slice = null, budget = null, record = null, items = [], sweepCommit = null, windowsPart = false, mustCoverIds = [], staticOnly = false } = {}) {
+// What a record says instead of a test for release metadata (RETRO-G1 M3). The build record check holds the rest: the
+// files it covers, the base's own setting and the local rollback switch.
+const META_ONLY = 'none: metadata-only';
+function metaOnlyOpen(root, version) {
+	const [major, minor] = String(version).split('.').map(Number);
+	if (!(major > 2 || (major === 2 && minor >= 2))) return false;
+	try {
+		const parity = JSON.parse(fs.readFileSync(path.join(root, 'kit.config.json'), 'utf8')).buildRecordParity;
+		return parity?.mode === 'enforce' && parity.rollback === false;
+	} catch { return false; }
+}
+
+export function check(root, base, { strict = false, slice = null, budget = null, record = null, items = [], version = null, sweepCommit = null, windowsPart = false, mustCoverIds = [], staticOnly = false } = {}) {
 	staticOnly = staticOnly || cliStaticOnly;
 	// K95 (build 12): a step that would run past the budget is not started or is stopped, and its tests are named.
 	const deadline = budget === null ? Infinity : Date.now() + budget;
@@ -458,6 +472,18 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 			}
 		}
 	}
+	// M3: a "none: metadata-only" claim is judged from the files alone, so --static-only holds it too.
+	if (record && !windowsPart && (!slice || slice.i === 0)) {
+		const open = metaOnlyOpen(root, version);
+		const only = 'is accepted only from 2.2.0 with buildRecordParity.mode enforce and rollback false';
+		for (const i of items) if (i && (i.test === META_ONLY || i.tests === META_ONLY) && !open) note(i.id, 'A5', `"${META_ONLY}" ${only}`);
+		for (const f of record) {
+			if (!f || f.test !== META_ONLY) continue;
+			const owed = ['critical', 'high'].includes(f.severity) || f.security === true || f.owner === true;
+			if (owed) note(f.id, 'A5', `a high, critical, security or owner-rule fix names a test, never "${META_ONLY}"`);
+			else if (!open) note(f.id, 'A5', `"${META_ONLY}" ${only}`);
+		}
+	}
 	// A5 runs before the A2 flip run, the slow step, so a time budget spent on flips still leaves the ledger its proof.
 	// A5 (K105): each test the fix ledger names gets its A1 verdict, and the PR's fix line may claim only that. A fix
 	// whose test does not fail first, or is not one this change adds or changes, is a finding. With slices, the slice
@@ -468,7 +494,7 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 		for (const f of record) {
 			if (windowsPart && !mine.has(f.test)) continue;
 			const head = `${f.id} (${f.severity})`;
-			if (f.test === 'no test: no real input') { if (!slice || slice.i === 0) ledger.push(`    ${head} no test: no real input`); continue; }
+			if (f.test === 'no test: no real input' || f.test === META_ONLY) { if (!slice || slice.i === 0) ledger.push(`    ${head} ${f.test}`); continue; }
 			if (!allKeys.has(f.test)) {
 				if (!slice || slice.i === 0) { ledger.push(`    ${head} ${f.test}: not added or changed here`); note(f.id, 'A5', 'the test it names is not one this change adds or changes'); }
 				continue;
@@ -586,7 +612,7 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 			};
 			const hasTest = (m, name) => !!m && (m.has(name) || [...m.loops].some((l) => new RegExp(`^${l.split(/\$\{[^}]*\}/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*?')}$`).test(name)));
 			const sweepSha = typeof sweepCommit === 'string' ? git(root, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${sweepCommit}^{commit}`).stdout.trim() : '';
-			const itemKeys = new Set(items.flatMap((i) => (i ? [i.test, ...(Array.isArray(i.tests) ? i.tests : [])] : [])).filter((k) => typeof k === 'string'));
+			const itemKeys = new Set(items.flatMap((i) => (i ? [i.test, ...(Array.isArray(i.tests) ? i.tests : [])] : [])).filter((k) => typeof k === 'string' && k !== META_ONLY));
 			for (const key of itemKeys) {
 				const cut = key.indexOf('::');
 				const file = cut > 0 ? key.slice(0, cut) : '';
@@ -631,7 +657,7 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
 	const args = process.argv.slice(2);
 	const base = args.find((a, k) => !a.startsWith('--') && !['--slice', '--budget', '--record'].includes(args[k - 1]));
-	if (!base) { process.stderr.write('usage: node scripts/test-check.mjs <base> [--strict]\n'); process.exitCode = 2; }
+	if (!base) { process.stderr.write('usage: node scripts/test-check.mjs <base> [--strict] [--static-only]\n'); process.exitCode = 2; }
 	else {
 		const top = git(process.cwd(), 'rev-parse', '--show-toplevel').stdout.trim();
 		const at = args.indexOf('--slice');
@@ -643,6 +669,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
 		const rt = args.indexOf('--record');
 		let record = null;
 		let items = [];
+		let version = null;
 		let sweepCommit = null;
 		let mustCoverIds = [];
 		let bad = null;
@@ -650,6 +677,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
 			try {
 				const j = JSON.parse(fs.readFileSync(args[rt + 1] || '', 'utf8'));
 				record = j.sweep.fixes; items = Array.isArray(j.items) ? j.items : []; sweepCommit = typeof j.sweep.commit === 'string' ? j.sweep.commit : null;
+				version = typeof j.version === 'string' ? j.version : null;
 				if (j.mustCoverIds !== undefined) mustCoverIds = Array.isArray(j.mustCoverIds) && j.mustCoverIds.every((x) => typeof x === 'string' && x.trim()) ? j.mustCoverIds : null;
 			} catch { /* named below */ }
 			if (!Array.isArray(record)) bad = `test check: cannot read the fix ledger (sweep.fixes) in "${args[rt + 1] || ''}"`;
@@ -662,7 +690,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
 			: bt >= 0 && secs === null ? { code: 2, text: 'test check: --budget takes whole seconds' }
 				: bad ? { code: 2, text: bad }
 					: args.includes('--windows') && process.platform !== 'win32' ? { code: 2, text: 'test check: --windows measures what only Windows shows, so it runs on Windows' }
-							: check(path.resolve(top || '.'), base, { strict: args.includes('--strict'), slice, budget: secs === null ? null : secs * 1000, record, items, sweepCommit, windowsPart: args.includes('--windows'), mustCoverIds });
+							: check(path.resolve(top || '.'), base, { strict: args.includes('--strict'), slice, budget: secs === null ? null : secs * 1000, record, items, version, sweepCommit, windowsPart: args.includes('--windows'), mustCoverIds });
 		} finally {
 			cliStaticOnly = false;
 		}

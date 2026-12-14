@@ -5,7 +5,7 @@ description: Build an approved feature with a team of agents, in batch or orches
 
 # Agent-Team Build
 
-Ship more work per session without lowering the bar. This file is the same in every project. Project-specific fields live in the project's adapter. Batch: the main session leads. Orchestrated: the main session oversees one lead per phase. The mode choice, the setup check, the role table and the scoreboard are in [references/patterns-and-dispatch.md](references/patterns-and-dispatch.md).
+Project-specific fields live in the project's adapter. Batch: the main session leads. Orchestrated: the main session oversees one lead per phase. The mode choice, the setup check, the role table and the scoreboard are in [references/patterns-and-dispatch.md](references/patterns-and-dispatch.md).
 
 ## When to use it, and when not
 
@@ -28,7 +28,7 @@ Every build has a written plan file that every agent reads before its unit runs:
    bisect by re-checking per pick. A trim pass's brief
    carries an allow-list of what may be trimmed; the lead diffs each trim commit against it before keeping it, and a
    line outside it is reverted and the run stops for the user. Run the project's **full gate** - every step its CI
-   runs; where CI runs it, the push is that run (rule:ci-gate). A red gate is a finding: diagnose with data, fix the root, one change per commit. On CI red, run `ci-fix.mjs list` (never raw logs), then `ci-fix.mjs diagnose`, then fix only the named files. A second red on the same test means ask the owner; a cap raise is the owner's choice. Remove the finished
+   runs; where CI runs it, the push is that run (rule:ci-gate). A red gate is a finding: diagnose with data, fix the root, one change per commit. On CI red, wait for the full matrix, run `ci-fix.mjs list` (never raw logs), then `ci-fix.mjs diagnose`, then fix only the named files one by one, verify locally and push once. A second red on the same test means ask the owner; a cap raise is the owner's choice. Remove the finished
    worktrees.
 6. **Review (lead and user).** The project's pre-PR review runs as ONE review wave on the integrated branch,
    scaled to stakes, under a Swarm Contract cleared by `{{CLAUDE_HOME}}/skills/pre-pr-sweep/approve.mjs` first (the user decides only on its ASK; FIX THE CONTRACT is the lead's to fix and rerun;
@@ -79,7 +79,7 @@ Effort: medium by default; security high, xhigh with a 24+ char Effort-Justifica
 
 ## Lead lessons from this patch
 
-Each lesson below came from a real run. Follow it as written.
+Follow each as written.
 
 **Lanes and briefs.**
 - Run at most 4 lanes building at once.

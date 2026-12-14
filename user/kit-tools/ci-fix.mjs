@@ -184,7 +184,7 @@ function cmdList(d, root) {
 	const out = [`CI run ${s.run} on ${s.sha.slice(0, 12)}: ${s.verdict}, settled: ${s.settled === false ? 'no' : 'yes'}`];
 	const head = headSha(root);
 	if (head !== s.sha) out.push(`note: this state is for ${s.sha.slice(0, 12)}, not HEAD: run ci-wait.mjs on HEAD`);
-	if (s.settled === false) out.push('wait for settle before pushing: the run has not ended');
+	if (s.settled === false) out.push('wait for settle before pushing: the run has not ended; do not push yet');
 	for (const it of s.failed) out.push(`${it.n}  ${it.key}  [${it.kind}]  ${it.message}`);
 	if (s.failed.length === 0) out.push('no failing items');
 	// The prior CI rounds' digests since the last green, so the next fix does not repeat a failed one.
@@ -439,6 +439,8 @@ function cmdDiagnose(d, root, argv) {
 	fs.mkdirSync(path.dirname(cf.file), { recursive: true });
 	fs.appendFileSync(cf.file, `${JSON.stringify(line)}\n`);
 	process.stdout.write(`${item.name}: ${cause}, ${fix}\n`);
+	// An early diagnosis is wanted; a push before the matrix ends restarts it (U6).
+	if (s.settled === false) process.stdout.write('wait for settle before pushing: the run has not ended; do not push yet\n');
 	return 0;
 }
 
@@ -498,6 +500,7 @@ function cmdFix(d, root) {
 	}
 	const head = headSha(root);
 	if (head === null || s.sha !== head) return refuse(root, 'fix', `the state is for ${s.sha.slice(0, 12)}, not HEAD: run ci-wait.mjs on HEAD`);
+	if (s.settled === false) return refuse(root, 'fix', 'the run has not ended (the state is provisional): wait for ci-wait.mjs on HEAD to settle, then fix');
 	const fixable = s.failed.filter((i) => i && i.kind === 'fixable');
 	if (fixable.length === 0) {
 		process.stdout.write('no fixable items: diagnose the others with ci-fix.mjs diagnose\n');

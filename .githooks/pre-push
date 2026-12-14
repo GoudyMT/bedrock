@@ -282,6 +282,19 @@ if [ -f "$gatelog" ]; then
 $refs
 EOF
 fi
+# U6: no push onto an open PR whose checks still run (ci-push-guard.mjs asks gh), and CI's tracked-tree checks pass
+# here first, run whole on every push.
+guard="$(dirname "$0")/../.claude/ci-push-guard.mjs"
+[ -f "$guard" ] || guard="$(dirname "$0")/../project/.claude/ci-push-guard.mjs"
+if [ ! -f "$guard" ]; then
+  echo "Push blocked: the CI push guard (project/.claude/ci-push-guard.mjs) is missing; reinstall the kit." >&2
+  exit 1
+fi
+printf '%s\n' "$refs" | node "$guard" "$1" "$2" || exit 1
+# A push that only deletes sends no tree to check. A sealed kit-guard run folder holds .claude/ only, no scripts/ to run.
+if [ -f "$(dirname "$0")/../scripts/verify.mjs" ] && printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then
+  node "$(dirname "$0")/../scripts/verify.mjs" --ci-parity || { echo "Push blocked: CI's tracked-tree checks fail here (node scripts/verify.mjs --ci-parity). Fix them, then push." >&2; exit 1; }
+fi
 # Logged last, as project/.githooks/pre-push logs it: owner-yes.cjs reads this log, so a logged owner push spends the
 # yes it went on. An owner push the log cannot record does not go.
 {

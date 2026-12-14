@@ -954,6 +954,19 @@ if [ -f "$gatelog" ]; then
 $refs
 EOF
 fi
+# U6: no push onto an open PR whose checks still run (ci-push-guard.mjs asks gh).
+guard="$(dirname "$0")/../.claude/ci-push-guard.mjs"
+if [ -f "$guard" ]; then
+  printf '%s\n' "$refs" | node "$guard" "$1" "$2" || exit 1
+fi
+# The kit source also passes CI's tracked-tree checks here first, run whole on every push. An installed project has none:
+# its own scripts/ folder is never run from this hook. A push that only deletes sends no tree to check.
+case "$up" in
+  */project)
+    if [ -f "$up/../scripts/kit.mjs" ] && printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then
+      node "$up/../scripts/verify.mjs" --ci-parity || { echo "Push blocked: CI's tracked-tree checks fail here (node scripts/verify.mjs --ci-parity). Fix them, then push." >&2; exit 1; }
+    fi ;;
+esac
 # Logged last: an owner push the log cannot record does not go.
 {
   how=auto

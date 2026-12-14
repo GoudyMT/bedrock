@@ -21,7 +21,10 @@
 // 2. sweeps the roots of finished or killed runs, before and after;
 // 3. fails when the temp folder holds more entries after than before, and names them;
 // 4. reports a fast-lane test over the cap (30 s, or KIT_TEST_FAST_MS in ms), never failing the run (K401); tests under
-//    tests/slow are exempt, and a --map run is.
+//    tests/slow are exempt, and a --map run is;
+// 5. reports a fast-lane test file whose tests take over the file cap in all (60 s, 120 s on Windows, or
+//    KIT_TEST_FILE_FAST_MS in ms), with the same exemptions, never failing the run.
+// KIT_TIMES_OUT=<file> writes each test file's time in ms as JSON, the record lptShard packs by.
 // A file that imports tests/harness.mjs is split over the shards; any other file runs whole, once.
 // The full suite still runs in CI at every push: a changed run is for the owner's machine.
 import fs from 'node:fs';
@@ -51,6 +54,9 @@ const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8' });
 // A fast-lane test over this many ms is reported (K401, the owner's yes 2026-11-23: runner speed alone made 7 of PR 71's
 // 29 reds, so time is a report and a trend, not a gate); KIT_TEST_FAST_MS sets another cap. tests/slow is exempt.
 const FAST_CAP_MS = 30000;
+// H5 (2.2.0): one file's tests in all over this many ms are reported too; Windows runs the same tests about twice as slow.
+// KIT_TEST_FILE_FAST_MS sets another.
+const FILE_CAP_MS = process.platform === 'win32' ? 120000 : 60000;
 // TAP names no file once several files share one node process, so the runner also writes a JUnit report, which names
 // each test's file and its time in seconds. Its reporter both writes stdout (the TAP the runner reads) and the file.
 const reporters = (xml) => ['--test-reporter=tap', '--test-reporter=junit', '--test-reporter-destination=stdout', `--test-reporter-destination=${xml}`];
@@ -67,6 +73,66 @@ function overCap(xml, cap, files) {
 		if (ms > cap) over.push({ name: at.name, file: at.file || (files.length === 1 ? files[0] : undefined), files, ms });
 	}
 	return over;
+}
+
+// Each top-level test of a JUnit report, as its attributes. A test with subtests is written as a testsuite, so only what
+// sits outside every testsuite, and each outermost testsuite, is taken.
+function topCases(xml) {
+	const out = [];
+	let depth = 0;
+	for (const m of fs.readFileSync(xml, 'utf8').matchAll(/<(\/?)(testsuite|testcase)\b((?:\s+[\w:-]+="[^"]*")*)\s*(\/?)>/g)) {
+		const [, close, tag, attrs, self] = m;
+		if (close) { if (tag === 'testsuite') depth--; continue; }
+		if (depth === 0) out.push(Object.fromEntries([...attrs.matchAll(/([\w:-]+)="([^"]*)"/g)].map(([, k, v]) => [k, unxml(v)])));
+		if (tag === 'testsuite' && !self) depth++;
+	}
+	return out;
+}
+
+// The time of each file's tests in ms, summed over the shards. A report of several files names none, so a test is placed
+// by its name; a name two files hold, or one built at run time, is left out.
+function fileTimes(xmls) {
+	const owner = new Map();
+	for (const f of new Set(xmls.flatMap((x) => (x.files.length > 1 ? x.files : [])))) {
+		for (const t of testRanges(fs.readFileSync(f, 'utf8'))) if (t.name !== null) owner.set(t.name, owner.has(t.name) && owner.get(t.name) !== f ? null : f);
+	}
+	const ms = new Map();
+	for (const { xml, files } of xmls) {
+		if (!fs.existsSync(xml)) continue;
+		for (const at of topCases(xml)) {
+			const file = at.file || (files.length === 1 ? files[0] : owner.get(at.name));
+			const took = Number(at.time) * 1000;
+			if (file && Number.isFinite(took)) ms.set(file, (ms.get(file) || 0) + took);
+		}
+	}
+	return ms;
+}
+
+/**
+ * LPT packing of test files into runners by their recorded times: the longest file first, each onto the least loaded
+ * runner, so the runners finish together. A file with no recorded time counts as the middle recorded one.
+ *
+ * Args:
+ *     files: the test files to split
+ *     n: how many runners
+ *     times: {file: ms}, as KIT_TIMES_OUT writes it
+ *
+ * Returns:
+ *     n lists that together hold each file once; the same input gives the same lists on every runner
+ */
+export function lptShard(files, n, times = {}) {
+	const timed = (f) => Number.isFinite(times[f]) && times[f] >= 0;
+	const known = files.filter(timed).map((f) => times[f]).sort((a, b) => a - b);
+	const fill = known.length ? known[Math.floor(known.length / 2)] : 1;
+	const ms = (f) => Math.max(1, timed(f) ? times[f] : fill);
+	const buckets = Array.from({ length: Math.max(1, n) }, () => []);
+	const load = buckets.map(() => 0);
+	for (const f of [...files].sort((a, b) => ms(b) - ms(a) || (a < b ? -1 : a > b ? 1 : 0))) {
+		const i = load.indexOf(Math.min(...load));
+		buckets[i].push(f);
+		load[i] += ms(f);
+	}
+	return buckets;
 }
 
 function parseArgs(args) {
@@ -308,7 +374,7 @@ function runOne(args, env, label, atFile) {
 	return new Promise((resolve) => {
 		// Run from inside a test, node:test's own context variable would make the child report in its binary protocol.
 		// A run inside a run (the runner's own tests) must not inherit the outer run's shard, selection or map.
-		const { NODE_TEST_CONTEXT, KIT_SHARD, KIT_PACK, KIT_ONLY, KIT_MAP_DIR, KIT_TRACE_DIR, KIT_MAP_ROOT, KIT_MAP_TEST, KIT_MAP_OFF, KIT_RUN_AT, ...base } = process.env;
+		const { NODE_TEST_CONTEXT, KIT_SHARD, KIT_PACK, KIT_ONLY, KIT_MAP_DIR, KIT_TRACE_DIR, KIT_MAP_ROOT, KIT_MAP_TEST, KIT_MAP_OFF, KIT_RUN_AT, KIT_TIMES_OUT, ...base } = process.env;
 		const childEnv = withGitNoMaintenance({ ...base, ...(env.KIT_MAP_DIR ? {} : { KIT_MAP_OFF: '1' }), ...env, KIT_RUN_AT: atFile });
 		const child = spawn(process.execPath, args, { env: childEnv });
 		let out = '';
@@ -472,6 +538,11 @@ export async function main(argv) {
 	const cap = process.env.KIT_TEST_FAST_MS === undefined ? FAST_CAP_MS : Number(process.env.KIT_TEST_FAST_MS);
 	if (!(cap > 0)) {
 		process.stderr.write('test-run: KIT_TEST_FAST_MS takes a number of ms above 0\n');
+		return 2;
+	}
+	const fileCap = process.env.KIT_TEST_FILE_FAST_MS === undefined ? FILE_CAP_MS : Number(process.env.KIT_TEST_FILE_FAST_MS);
+	if (!(fileCap > 0)) {
+		process.stderr.write('test-run: KIT_TEST_FILE_FAST_MS takes a number of ms above 0\n');
 		return 2;
 	}
 	const tmp = os.tmpdir();
@@ -661,7 +732,16 @@ export async function main(argv) {
 			process.stdout.write(line);
 			process.stderr.write(line);
 		}
-		const sum = (k) => results.reduce((n, r) => n + r[k], 0);
+		// H5: the file cap, report only, over the tests this run ran (a slice holds only its share of a file).
+		const spent = [...fileTimes(xmls)].map(([f, ms]) => [posix(path.relative(root, real(f))), Math.ceil(ms), f]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+		for (const [rel, ms, f] of o.map ? [] : spent) {
+			if (ms <= fileCap || inSlow(f)) continue;
+			const line = `test-run: per-file fast-lane cap (report only): ${rel} took ${ms} ms in all (cap ${fileCap} ms, KIT_TEST_FILE_FAST_MS)\n`;
+			process.stdout.write(line);
+			process.stderr.write(line);
+		}
+		if (process.env.KIT_TIMES_OUT) fs.writeFileSync(path.resolve(root, process.env.KIT_TIMES_OUT), `${JSON.stringify(Object.fromEntries(spent.map(([rel, ms]) => [rel, ms])))}\n`);
+		const sum =(k) => results.reduce((n, r) => n + r[k], 0);
 		const label = `${name}${shardFiles.length ? `${shards} shards` : 'no shards'}`;
 		const skipped = sum('skipped') ? `, skipped ${sum('skipped')}` : '';
 		process.stdout.write(`test-run: ${label}, pass ${sum('pass')}, fail ${sum('fail')}${skipped} in ${((Date.now() - t0) / 1000).toFixed(1)} s\n`);
