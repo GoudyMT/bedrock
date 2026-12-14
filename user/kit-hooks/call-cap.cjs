@@ -337,6 +337,45 @@ function watch(input) {
 	return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `context at ${tokens.toLocaleString('en-US')}: state record written` } };
 }
 
+// The context-rot warn (#52): one line once per state and session, telling the lead to mask old tool output. It speaks
+// only from 100,000 to under 200,000 tokens: past that the rotation lines and the watch above are the ones that act.
+const ROT_WARN = 100000;
+const ROT_LINE = 135000;
+const ROT_END = 200000;
+
+// The rollback latch: only no file, or a small plain file saying active: false, leaves the warn on.
+function maskLatched(cwd) {
+	const common = commonDirFs(cwd);
+	if (!common) return false;
+	const file = path.join(common, 'mask52-rollback.json');
+	try {
+		const st = fs.lstatSync(file);
+		if (!st.isFile() || st.size > 4096) return true;
+		return JSON.parse(fs.readFileSync(file, 'utf8')).active !== false;
+	} catch (e) {
+		return !(e && e.code === 'ENOENT');
+	}
+}
+
+function contextRotMeter(input) {
+	if (!input.transcript_path) return;
+	const sid = String(input.session_id || '').replace(/[^\w.-]/g, '_');
+	if (!sid) return;
+	const { tokens } = leadTokens(String(input.transcript_path));
+	const dir = path.join(os.tmpdir(), 'kit-context-rot');
+	const mark = (state) => path.join(dir, `${sid}.${state}`);
+	// Under the line (after a compact) both warns are armed again.
+	if (tokens < ROT_WARN) {
+		for (const state of ['warn', 'rot']) fs.rmSync(mark(state), { force: true });
+		return;
+	}
+	const state = tokens >= ROT_LINE ? 'rot' : 'warn';
+	if (tokens >= ROT_END || fs.existsSync(mark(state)) || maskLatched(String(input.cwd || process.cwd()))) return;
+	fs.mkdirSync(dir, { recursive: true });
+	fs.writeFileSync(mark(state), '');
+	return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: clip(`context ${tokens.toLocaleString('en-US')} (${state}): mask old tool output, keep error tails`) } };
+}
+
 function commonDirFs(startDir) {
 	for (let dir = path.resolve(String(startDir || process.cwd())); ; dir = path.dirname(dir)) {
 		const dotGit = path.join(dir, '.git');
@@ -517,7 +556,7 @@ function isSubagentInput(input) {
 }
 
 function check(input) {
-	if (!isSubagentInput(input)) return watch(input);
+	if (!isSubagentInput(input)) return watch(input) || contextRotMeter(input);
 	if (input.tool_name === 'SubagentHandback') return;
 	const t = input.tool_input || {};
 	const type = String(input.agent_type || '');
@@ -819,4 +858,4 @@ if (require.main === module) {
 	if (out) process.stdout.write(JSON.stringify(out));
 }
 
-module.exports = { check: safeCheck, isSubagentInput, flushSpend };
+module.exports = { check: safeCheck, isSubagentInput, flushSpend, contextRotMeter };

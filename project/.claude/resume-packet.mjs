@@ -20,7 +20,7 @@
 // it fails closed; a section label not found names its file for a read. It reports, never blocks:
 // exit 0 always. Limits: a tracking file hard-linked to a file outside the project is read as the project's own
 // (owners link vault files on purpose); the session that wrote the packet is recorded, not compared.
-// Usage: node .claude/resume-packet.mjs write [--session <id>] | check     (run in the project folder)
+// Usage: node .claude/resume-packet.mjs write [--session <id>] | check [--delta]     (run in the project folder)
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -352,7 +352,25 @@ export function parse(text) {
 	return { git: { branch: g[1], head: g[2], ahead: g[3], behind: g[4] }, files, closed };
 }
 
-function check() {
+// The delta slice (#52): only what moved since the packet, held to 1,080 bytes of ASCII. The verdict line is the full
+// check's own and is never cut; other lines are dropped to fit, and a verdict that cannot be printed as ASCII in the
+// size is the full reading.
+const DELTA_MAX = 1080;
+const DELTA_ORIENT = 'Then orient (rule:post-compact-orientation) before source-of-truth work; state the working mode and the first action.';
+const ascii = (t) => clean(t).replace(/[^\x20-\x7e]/g, '?');
+function delta(lines, readList, fresh) {
+	let verdict = `VERDICT: read ${readList.join(', ')}`;
+	if (ascii(verdict) !== verdict || Buffer.byteLength(verdict) > DELTA_MAX - 300) verdict = `VERDICT: full reading: ${FULL}`;
+	const tail = `${DELTA_ORIENT}\n${verdict}`;
+	let body = `Delta since the packet:${fresh ? ' (this packet is closed: start fresh on the next task)' : ''}\n`;
+	for (const l of lines) {
+		const next = `${body}${ascii(l).slice(0, 160)}\n`;
+		if (Buffer.byteLength(`${next}${tail}\n`) <= DELTA_MAX) body = next;
+	}
+	console.log(`${body}${tail}`);
+}
+
+function check(deltaOnly = false) {
 	let text;
 	try {
 		if (!kitDir({ create: false })) return full('No resume packet at .kit/resume-packet.md (no closeout or compact has written one).');
@@ -395,6 +413,10 @@ function check() {
 	const capsule = capsuleOf({ s, g, readList });
 	out.push('', '## Capsule', capsule);
 	try { save(STAMP, `${JSON.stringify({ checked: new Date().toISOString(), capsule, head: g.head })}\n`); } catch { /* the stamp is only the use check's trace */ }
+	if (deltaOnly) {
+		const moved = [...Object.entries(state).filter(([, v]) => v !== 'same').map(([f, v]) => `${v} ${f}`), ...out.filter((l) => /^git \w+: CHANGED/.test(l))];
+		return delta([...moved, `Resume: ${firstBulletText(s['Resume Point'], 'none')}`, `Git: ${g.branch} @ ${g.head}`], readList, Boolean(saved.closed));
+	}
 	const fresh = saved.closed ? 'This packet is closed. Start fresh on the next task.\n\n' : '';
 	console.log(`${fresh}${out.join('\n')}\n\n${ORIENT}\nVERDICT: read ${readList.length ? readList.join(', ') : 'nothing more'}`);
 }
@@ -412,8 +434,8 @@ if (isDirectRun) {
 		const at = rest.indexOf('--session');
 		const id = at >= 0 && rest[at + 1] && !rest[at + 1].startsWith('--') ? rest[at + 1] : '';
 		if (cmd === 'write') write(String(id).replace(/[^\w.-]/g, '').slice(0, 64), rest.includes('--closed'));
-		else if (cmd === 'check') check();
-		else console.log('usage: node .claude/resume-packet.mjs write [--session <id>] [--closed] | check');
+		else if (cmd === 'check') check(rest.includes('--delta'));
+		else console.log('usage: node .claude/resume-packet.mjs write [--session <id>] [--closed] | check [--delta]');
 	} catch (e) {
 		// A check that throws still ends in a verdict: the full reading.
 		if (cmd === 'check') full(`The check could not run (${String(e.message).slice(0, 120)}).`);

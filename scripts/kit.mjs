@@ -3318,6 +3318,60 @@ function agentListing(file, prefix) {
   return skillListing(file, prefix) + Buffer.byteLength(` (Tools: ${tools})`);
 }
 
+// The startup diet (#34): a byte target the start load is measured against, off unless KIT_STARTUP_DIET asks. It
+// accounts only: no stage cuts or deletes a file. Stage 2 is under the Standby-B floor, so it needs a RULER result
+// (k >= 3, minQDelta >= 0, 3 model families); without one it stays at stage 1.
+const DIET_TARGET = { off: 43478, stage1: 7653, stage2: 1945 };
+const DIET_LATCH = 'diet34-rollback.json';
+const DIET_LATCH_MAX = 4096;
+
+// Only no file, or a small plain file saying active: false, is not latched.
+function dietLatched(commonDir) {
+  if (!commonDir) return false;
+  const file = path.join(commonDir, DIET_LATCH);
+  try {
+    const st = fs.lstatSync(file);
+    if (!st.isFile() || st.size > DIET_LATCH_MAX) return true;
+    return JSON.parse(fs.readFileSync(file, 'utf8')).active !== false;
+  } catch (e) {
+    return e.code !== 'ENOENT';
+  }
+}
+
+// The git common folder read from disk, with no git run: a worktree's .git file leads to it through commondir.
+function commonDirOf(start) {
+  for (let dir = path.resolve(start); ; dir = path.dirname(dir)) {
+    const dot = path.join(dir, '.git');
+    const st = fs.statSync(dot, { throwIfNoEntry: false });
+    if (st?.isDirectory()) return dot;
+    if (st?.isFile()) {
+      const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dot, 'utf8'));
+      if (!m) return null;
+      const gitDir = path.resolve(dir, m[1].trim());
+      const up = path.join(gitDir, 'commondir');
+      return fs.existsSync(up) ? path.resolve(gitDir, fs.readFileSync(up, 'utf8').trim()) : gitDir;
+    }
+    if (path.dirname(dir) === dir) return null;
+  }
+}
+
+/**
+ * The startup diet in force.
+ *
+ * Args:
+ *     ctx: { env, commonDir, ruler: { k, minQDelta, families } }
+ *
+ * Returns:
+ *     { mode: 'off' | 'stage1' | 'stage2', targetBytes, latched }
+ */
+export function resolveStartupDiet({ env = process.env, commonDir = null, ruler = null } = {}) {
+  const asked = ['stage1', 'stage2'].includes(env.KIT_STARTUP_DIET) ? env.KIT_STARTUP_DIET : 'off';
+  const latched = dietLatched(commonDir);
+  const ruled = Boolean(ruler && ruler.k >= 3 && ruler.minQDelta >= 0 && ruler.families >= 3);
+  const mode = latched ? 'off' : asked === 'stage2' && !ruled ? 'stage1' : asked;
+  return { mode, targetBytes: DIET_TARGET[mode], latched };
+}
+
 /**
  * Measure what really loads before a session's first message (rule:kit-standards item 14): the project's own
  * start load (measure), the memory index, the global CLAUDE.md and its imports, and the listing line of every
@@ -3325,12 +3379,14 @@ function agentListing(file, prefix) {
  * organization's catalog are not on disk here and are not counted.
  *
  * Args:
- *     ctx: { projectDir, home, hookText }: hookText is the start-up hook's text, counted as sent (K232)
+ *     ctx: { projectDir, home, hookText, commonDir }: hookText is the start-up hook's text, counted as sent (K232);
+ *         commonDir is the git common folder the diet latch is read from, the project's own when not named
  *
  * Returns:
- *     { parts: { project, memoryIndex, globalClaude, userSkills, plugins, agents, startHook }, total }
+ *     { parts: { project, memoryIndex, globalClaude, userSkills, plugins, agents, startHook }, total,
+ *       diet: { mode, targetBytes, latched, overBudgetBytes } }
  */
-export function measureReal({ projectDir, home, hookText = '' }) {
+export function measureReal({ projectDir, home, hookText = '', commonDir = commonDirOf(projectDir) }) {
   const size = (p) => (fs.existsSync(p) ? fs.statSync(p).size : 0);
   const skillFiles = (root) => walk(root).filter((f) => path.basename(f) === 'SKILL.md');
   const homeLoad = fs.existsSync(path.join(home, 'CLAUDE.md')) ? measure({ projectDir: home }).files.filter((f) => !f.file.startsWith('.claude/')) : [];
@@ -3356,7 +3412,9 @@ export function measureReal({ projectDir, home, hookText = '' }) {
     const agentDir = path.join(entry.installPath, 'agents');
     if (fs.existsSync(agentDir)) parts.agents += fs.readdirSync(agentDir).filter((n) => n.endsWith('.md')).reduce((s, n) => s + agentListing(path.join(agentDir, n), prefix), 0);
   }
-  return { parts, total: Object.values(parts).reduce((a, b) => a + b, 0) };
+  const total = Object.values(parts).reduce((a, b) => a + b, 0);
+  const diet = resolveStartupDiet({ commonDir });
+  return { parts, total, diet: { ...diet, overBudgetBytes: Math.max(0, total - diet.targetBytes) } };
 }
 
 /**
