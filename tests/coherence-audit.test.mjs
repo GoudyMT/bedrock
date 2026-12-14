@@ -589,3 +589,24 @@ test('U6: EVT-0332 Bedrock README v2, SVG manifest freshness & SPOF-22 effort-aw
 		await caught('doc-code-drift', { 'README.md': (x) => x.replace('<a id="agent-and-contributor-reference"></a>\n', '') });
 	});
 });
+
+// why: catches main-ci-parity missing from coherence-audit CHECK_IDS or failing to flag unlisted push-only workflow steps
+test('EVT-0369 M7 check #15 main-ci-parity is listed, report-only, and flags unlisted push-only CI steps', async () => {
+	const mod = await import(pathToFileURL(AUDIT).href);
+	assert.ok(mod.CHECK_IDS.includes('main-ci-parity'), 'CHECK_IDS must include Check #15 main-ci-parity');
+	assert.ok(mod.CHECK_IDS.length >= 15, `expected at least 15 checks, got ${mod.CHECK_IDS.length}`);
+
+	await overlaid({
+		'.github/workflows/ci.yml': (x) => x.replace(
+			"      - name: Spawn check\n",
+			"      - name: Unlisted push-only step\n        if: github.event_name != 'pull_request'\n        run: node scripts/unlisted-main-only.mjs\n\n      - name: Spawn check\n",
+		),
+	}, async (dir) => {
+		const res = await mod.runAudit(dir);
+		assert.ok(res.checks.some((c) => c.id === 'main-ci-parity'), 'runAudit checks must include main-ci-parity');
+		const hits = [...(res.warnings || []), ...(res.faults || [])].filter((f) => f.check === 'main-ci-parity');
+		assert.ok(hits.length > 0, `main-ci-parity must flag unlisted != pull_request step: ${JSON.stringify(res.checks)}`);
+		assert.ok(hits.some((h) => /Unlisted push-only step|unlisted-main-only/i.test(`${h.detail || ''} ${h.message || ''}`)), `finding must name the unlisted step: ${JSON.stringify(hits)}`);
+		assert.equal(res.ok, true, 'main-ci-parity is report-only and must not fail the overall audit');
+	});
+});

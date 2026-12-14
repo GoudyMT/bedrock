@@ -1762,3 +1762,45 @@ test('U4 ci-fix diagnose writes a folded retry digest and one medium failure row
 		assert.deepEqual(fs.readdirSync(effortFile(dirRoot)), [], 'nothing is written into the folder');
 	});
 }); // U4
+
+// why: catches ci-wait exiting early by default instead of waiting for matrix settle while streaming CI progress lines
+test('ci-wait defaults to settle=true, streams CI progress on early red, and retains --early for explicit early exit', async () => {
+	const gh = fakeGh({
+		runs: (p) => [p === 0 ? runOf('in_progress', null) : runOf('completed', 'failure')],
+		jobs: (p) => (p <= 1 ? earlyJobs() : fixtureJobs()),
+	});
+	const common = kitTemp.makeTemp('cw-settle-default-');
+	const res = await waitWith({ common }, gh);
+	assert.equal(res.code, 1, 'failed run exits 1 after matrix settles');
+	assert.ok(res.lines.some((l) => l.includes('CI progress:')), `expected CI progress: line while waiting, got: ${res.lines.join(' | ')}`);
+	const settledState = readState(common);
+	assert.ok(settledState, 'state file is written after settle');
+	assert.equal(settledState.settled, true, 'default ci-wait must wait until matrix settles');
+
+	const earlyGh = fakeGh({
+		runs: () => [runOf('in_progress', null)],
+		jobs: () => earlyJobs(),
+	});
+	const earlyCommon = kitTemp.makeTemp('cw-explicit-early-');
+	const earlyRes = await waitWith({ common: earlyCommon, early: true }, earlyGh);
+	assert.equal(earlyRes.code, 1, 'explicit early mode exits 1 on first red job');
+	const earlyState = readState(earlyCommon);
+	assert.ok(earlyState, 'early mode writes provisional state');
+	assert.equal(earlyState.settled, false, 'explicit early mode leaves settled: false');
+
+	const usage = spawnSync(process.execPath, [path.join(KIT, 'project', '.claude', 'ci-wait.mjs')], { cwd: KIT, encoding: 'utf8' });
+	assert.match(`${usage.stdout}${usage.stderr}`, /--early/, 'CLI usage documents retained --early flag');
+});
+
+// why: catches ci-fix allowing push or autofix advice while kit-ci-state.json is still unsettled
+test('ci-fix holds push advice on list and refuses fix when kit-ci-state.json has settled: false', () => {
+	const root = mkRepo({ state: { settled: false } });
+	const list = cifix(root, 'list');
+	assert.equal(list.status, 0, list.stderr);
+	assert.match(list.stdout, /wait for settle|do not push|not settled/i, `list must hold push advice when unsettled: ${list.stdout}`);
+
+	const fix = cifix(root, 'fix');
+	assert.notEqual(fix.status, 0, `fix must refuse when settled is false: ${fix.stdout}${fix.stderr}`);
+	assert.match(`${fix.stdout}${fix.stderr}`, /settle|not ended|provisional|wait/i, `fix refusal must explain unsettled state: ${fix.stdout}${fix.stderr}`);
+});
+

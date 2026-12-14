@@ -1577,3 +1577,201 @@ test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', 
 		assert.ok(fs.readFileSync(path.resolve(full)).equals(fs.readFileSync(path.resolve('user/kit-tools/audits/pr-body-audit.mjs'))), 'pr-body-audit twins are byte-identical');
 	});
 });
+
+// why: catches >=2.2.0 build records skipping release-notes audit or breaking historical v2.1.0/v2.1.1 records
+test('RETRO-G1 M1 >=2.2.0 build records invoke release-notes audit and fail closed while v2.1.0/v2.1.1 still pass', () => {
+	for (const ver of ['2.1.0', '2.1.1']) {
+		const p = path.resolve('docs', 'builds', `${ver}.json`);
+		if (!fs.existsSync(p)) continue;
+		const hist = JSON.parse(fs.readFileSync(p, 'utf8'));
+		assert.deepEqual(problems(hist), [], `G3-18 historical record v${ver} must still pass problems()`);
+	}
+
+	const src = fs.readFileSync(path.resolve('scripts/build-record.mjs'), 'utf8');
+	assert.match(src, /release-notes\/audit\.mjs/, 'build-record.mjs must invoke user/skills/release-notes/audit.mjs for >=2.2.0');
+
+	const dir = kitTemp.makeTemp('retro-g1-m1-');
+	fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+	const rec = {
+		...record(),
+		version: '2.2.0',
+		buildTitle: 'Speed And Flow',
+		headline: 'TBD placeholder headline that fails release-notes audit.',
+	};
+	fs.writeFileSync(path.join(dir, 'VERSION'), '2.2.0\n');
+	fs.writeFileSync(path.join(dir, 'kit.config.json'), JSON.stringify({ buildRecordParity: { mode: 'enforce', rollback: false } }) + '\n');
+	fs.writeFileSync(path.join(dir, 'docs', 'builds', '2.2.0.json'), JSON.stringify(rec, null, 2) + '\n');
+	fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), '# Changelog\n\n' + changelog(rec) + '\n');
+	const r = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'check'], {
+		cwd: dir,
+		encoding: 'utf8',
+		env: { ...process.env, KIT_RECORD_ROOT: dir },
+	});
+	assert.notEqual(r.status, 0, `>=2.2.0 record with invalid release notes must fail closed: ${r.stdout}${r.stderr}`);
+});
+
+// why: catches build-record.mjs ignoring merge-base test counts or silently passing in CI when PR_BASE or PR_HEAD is missing
+test('RETRO-G1 M2 counts test() at merge-base(PR_BASE, PR_HEAD) and PR_HEAD and fails closed in CI with ci-missing-env', () => {
+	const dir = kitTemp.makeTemp('retro-g1-m2-');
+	const git = (...a) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+	fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'kit.config.json'), JSON.stringify({ buildRecordParity: { mode: 'enforce', rollback: false } }) + '\n');
+	fs.writeFileSync(path.join(dir, 'tests', 'a.test.mjs'), "test('one', () => {});\ntest('two', () => {});\n");
+	git('init', '-q', '-b', 'main');
+	git('add', '.');
+	git('commit', '-qm', 'base');
+	git('checkout', '-qb', 'feat/m2');
+
+	const rec = { ...record(), version: '2.2.0', buildTitle: 'Speed And Flow', tests: { before: 99, after: 100 } };
+	fs.writeFileSync(path.join(dir, 'VERSION'), '2.2.0\n');
+	fs.writeFileSync(path.join(dir, 'docs', 'builds', '2.2.0.json'), JSON.stringify(rec, null, 2) + '\n');
+	fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), '# Changelog\n\n' + changelog(rec) + '\n');
+	fs.writeFileSync(path.join(dir, 'tests', 'a.test.mjs'), "test('one', () => {});\ntest('two', () => {});\ntest('three', () => {});\n");
+	git('add', '.');
+	git('commit', '-qm', 'head');
+
+	const { PR_BASE: _b, PR_HEAD: _h, ...cleanEnv } = process.env;
+	const ciMiss = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'check'], {
+		cwd: dir,
+		encoding: 'utf8',
+		env: { ...cleanEnv, CI: 'true', KIT_RECORD_ROOT: dir },
+	});
+	assert.notEqual(ciMiss.status, 0, 'CI=true without PR_BASE/PR_HEAD must fail closed');
+	assert.match(`${ciMiss.stdout}\n${ciMiss.stderr}`, /ci-missing-env/, 'missing CI env must report ci-missing-env');
+
+	const mismatch = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'check'], {
+		cwd: dir,
+		encoding: 'utf8',
+		env: { ...cleanEnv, CI: 'true', PR_BASE: 'main', PR_HEAD: 'HEAD', KIT_RECORD_ROOT: dir },
+	});
+	assert.notEqual(mismatch.status, 0, 'mismatched merge-base/HEAD test counts must fail closed');
+	assert.match(`${mismatch.stdout}\n${mismatch.stderr}`, /before|after|count/i);
+});
+
+// why: catches none: metadata-only bypass in shadow/rollback mode or for disallowed files like AGENTS.md, CLAUDE.md, or docs/evals
+test('RETRO-G1 M3 none: metadata-only accepted only in enforce mode for META_ONLY_ALLOW files and rejected otherwise', () => {
+	const mkRepo = (mode, rollback, files) => {
+		const dir = kitTemp.makeTemp('retro-g1-m3-');
+		const git = (...a) => {
+			const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' });
+			assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
+		};
+		fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'kit.config.json'), JSON.stringify({ buildRecordParity: { mode, rollback } }) + '\n');
+		git('init', '-q', '-b', 'main');
+		git('add', '.');
+		git('commit', '-qm', 'base');
+		const rec = {
+			...record(),
+			version: '2.2.0',
+			buildTitle: 'Speed And Flow',
+			items: [{ id: 'M1', kind: 'changed', text: 'Metadata update.', evidence: files[0], files, tests: 'none: metadata-only' }],
+			tests: { before: 0, after: 0 },
+		};
+		for (const f of files) {
+			fs.mkdirSync(path.join(dir, path.dirname(f)), { recursive: true });
+			fs.writeFileSync(path.join(dir, f), 'updated\n');
+		}
+		fs.writeFileSync(path.join(dir, 'VERSION'), '2.2.0\n');
+		fs.writeFileSync(path.join(dir, 'docs', 'builds', '2.2.0.json'), JSON.stringify(rec, null, 2) + '\n');
+		fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), '# Changelog\n\n' + changelog(rec) + '\n');
+		git('add', '.');
+		git('commit', '-qm', 'update');
+		return spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'check'], {
+			cwd: dir,
+			encoding: 'utf8',
+			env: { ...process.env, PR_BASE: 'main', PR_HEAD: 'HEAD', KIT_RECORD_ROOT: dir },
+		});
+	};
+
+	const shadow = mkRepo('shadow', false, ['README.md']);
+	assert.notEqual(shadow.status, 0, 'none: metadata-only must be rejected in shadow mode');
+	assert.match(`${shadow.stdout}\n${shadow.stderr}`, /metadata-only|shadow/i);
+
+	const rolledBack = mkRepo('enforce', true, ['README.md']);
+	assert.notEqual(rolledBack.status, 0, 'none: metadata-only must be rejected when rollback is true');
+
+	for (const bad of ['AGENTS.md', 'CLAUDE.md', 'docs/evals/sample.md', 'Makefile']) {
+		const res = mkRepo('enforce', false, [bad]);
+		assert.notEqual(res.status, 0, `none: metadata-only must reject disallowed file ${bad}: ${res.stdout}${res.stderr}`);
+	}
+
+	const allowed = mkRepo('enforce', false, ['README.md', 'CHANGELOG.md', 'VERSION', 'docs/rule-map.json', 'docs/guide.md']);
+	assert.doesNotMatch(`${allowed.stdout}\n${allowed.stderr}`, /metadata-only.*disallowed|not in META_ONLY_ALLOW/i);
+});
+
+// why: catches missing or corrupt buildRecordParity config failing open or oversized rollback file bypassing size/symlink guards
+test('RETRO-G1 M6 requires buildRecordParity in kit.config.json and validates git-common rollback file safely', () => {
+	const mkRepo = (cfgRaw, rollbackRaw = null) => {
+		const dir = kitTemp.makeTemp('retro-g1-m6-');
+		const git = (...a) => {
+			const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' });
+			assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
+		};
+		fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+		if (cfgRaw !== null) fs.writeFileSync(path.join(dir, 'kit.config.json'), cfgRaw);
+		git('init', '-q', '-b', 'main');
+		git('add', '.');
+		git('commit', '-qm', 'base');
+		const rec = { ...record(), version: '2.2.0', buildTitle: 'Speed And Flow', tests: { before: 0, after: 0 } };
+		fs.writeFileSync(path.join(dir, 'VERSION'), '2.2.0\n');
+		fs.writeFileSync(path.join(dir, 'docs', 'builds', '2.2.0.json'), JSON.stringify(rec, null, 2) + '\n');
+		fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), '# Changelog\n\n' + changelog(rec) + '\n');
+		git('add', '.');
+		git('commit', '-qm', 'head');
+		if (rollbackRaw !== null) {
+			fs.writeFileSync(path.join(dir, '.git', 'build-record-parity-rollback.json'), rollbackRaw);
+		}
+		return spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'check'], {
+			cwd: dir,
+			encoding: 'utf8',
+			env: { ...process.env, PR_BASE: 'main', PR_HEAD: 'HEAD', KIT_RECORD_ROOT: dir },
+		});
+	};
+
+	const missing = mkRepo(JSON.stringify({ ownerName: 'Max' }) + '\n');
+	assert.notEqual(missing.status, 0, 'missing buildRecordParity in kit.config.json must fail closed');
+	assert.match(`${missing.stdout}\n${missing.stderr}`, /buildRecordParity/i);
+
+	const corrupt = mkRepo('{bad json');
+	assert.notEqual(corrupt.status, 0, 'corrupt kit.config.json must fail closed');
+
+	const oversized = mkRepo(JSON.stringify({ buildRecordParity: { mode: 'enforce', rollback: false } }) + '\n', 'x'.repeat(5000));
+	assert.notEqual(oversized.status, 0, 'oversized >4096B rollback file in git-common must fail closed');
+
+	const src = fs.readFileSync(path.resolve('scripts/build-record.mjs'), 'utf8');
+	assert.match(src, /build-record-parity-rollback\.json/, 'build-record.mjs must read git-common rollback file');
+	assert.match(src, /O_NOFOLLOW/, 'build-record.mjs must open rollback file with O_NOFOLLOW');
+});
+
+// why: catches missing or broken --draft-counts CLI flag in scripts/build-record.mjs
+test('RETRO-G1 M7 --draft-counts prints merge-base and HEAD test counts cleanly', () => {
+	const dir = kitTemp.makeTemp('retro-g1-m7-');
+	const git = (...a) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
+	};
+	fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'tests', 'a.test.mjs'), "test('one', () => {});\ntest('two', () => {});\n");
+	git('init', '-q', '-b', 'main');
+	git('add', '.');
+	git('commit', '-qm', 'base');
+	git('checkout', '-qb', 'feat/m7');
+	fs.writeFileSync(path.join(dir, 'tests', 'a.test.mjs'), "test('one', () => {});\ntest('two', () => {});\ntest('three', () => {});\ntest('four', () => {});\n");
+	git('add', '.');
+	git('commit', '-qm', 'head');
+
+	const r = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), '--draft-counts'], {
+		cwd: dir,
+		encoding: 'utf8',
+		env: { ...process.env, PR_BASE: 'main', PR_HEAD: 'HEAD', KIT_RECORD_ROOT: dir },
+	});
+	assert.equal(r.status, 0, `--draft-counts must exit 0: ${r.stdout}${r.stderr}`);
+	assert.match(r.stdout, /before[^\d]*2/i, `expected before count 2 in stdout: ${r.stdout}`);
+	assert.match(r.stdout, /after[^\d]*4/i, `expected after count 4 in stdout: ${r.stdout}`);
+});

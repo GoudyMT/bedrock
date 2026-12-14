@@ -3344,3 +3344,28 @@ test('SPOF-20 originMoved refuses custom ports, http, git, file, userinfo and pa
 	}
 });
 
+// why: catches guard-outward letting AI-shell commands bypass push guards via KIT_OWNER_PUSH or KIT_CI_EARLY_PUSH
+test('guard-outward denies AI-shell KIT_OWNER_PUSH=1 and KIT_CI_EARLY_PUSH=1 git push while allowing normal commands', () => {
+	const runOutward = (command) => {
+		const r = spawnSync(process.execPath, [path.resolve('project/.claude/guard-outward.cjs')], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: proj }),
+			encoding: 'utf8',
+			env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj },
+		});
+		assert.equal(r.status, 0, `guard-outward crashed: ${r.stderr}`);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : 'allow';
+	};
+	for (const denied of [
+		'KIT_OWNER_PUSH=1 git push',
+		'KIT_OWNER_PUSH=1 git push origin feat/x',
+		'KIT_CI_EARLY_PUSH=1 git push',
+		'KIT_CI_EARLY_PUSH=1 git push origin feat/x',
+	]) {
+		assert.equal(runOutward(denied), 'deny', `expected deny for: ${denied}`);
+	}
+	for (const allowed of ['git status', 'git diff --stat', 'git log -1']) {
+		assert.equal(runOutward(allowed), 'allow', `expected allow for: ${allowed}`);
+	}
+});
+
+

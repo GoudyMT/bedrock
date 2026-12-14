@@ -1101,3 +1101,19 @@ test('H11 release-check accepts EVT-0335 titled release and notes alongside lega
 		}
 	}
 });
+
+// why: catches K523 partial 5-step release-check runs exiting zero or printing RELEASE COMPLETE when steps are missing
+test('K523 release-check exits non-zero and never prints RELEASE COMPLETE on a partial 5-step run', () => {
+	const t = setup();
+	const partial = releaseCheck({ ...t.opts, repo: 'GoudyMT/working-methodology' }, t.deps);
+	assert.equal(partial.ok, false, `partial 5-step run must not be ok: ${t.lines.join('\n')}`);
+	assert.equal(partial.full, false, 'partial 5-step run must report full: false');
+	assert.doesNotMatch(t.lines.join('\n'), /RELEASE COMPLETE/, 'partial 5-step run must never print RELEASE COMPLETE');
+
+	const proj = kitTemp.makeTemp('rc-k523-cli-');
+	sh(proj, 'init', '-q', '-b', 'main');
+	const cli = spawnSync(process.execPath, [path.resolve('project/.claude/release-check.mjs'), 'v1.1.0', '--pr', '5', '--repo', 'GoudyMT/working-methodology'], { cwd: proj, encoding: 'utf8', timeout: 60000 });
+	assert.notEqual(cli.status, 0, `partial CLI run must exit non-zero: ${cli.stdout}${cli.stderr}`);
+	assert.doesNotMatch(`${cli.stdout}${cli.stderr}`, /RELEASE COMPLETE/, 'partial CLI run must never print RELEASE COMPLETE');
+});
+

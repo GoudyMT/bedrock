@@ -1542,6 +1542,40 @@ test('SPOF-20 pre-push twins allow clean HTTPS<->SSH insteadOf and block decoys,
 	}
 });
 
+// why: guards rule:kit-standards (pre-push wires ci-push-guard and uncached verify --ci-parity)
+test('both pre-push hooks wire ci-push-guard.mjs and uncached verify.mjs --ci-parity with no pass-cache or KIT_CI_EARLY_PUSH', () => {
+	for (const rel of ['.githooks/pre-push', 'project/.githooks/pre-push']) {
+		const text = fs.readFileSync(path.resolve(rel), 'utf8');
+		assert.match(text, /ci-push-guard\.mjs/, `${rel}: must invoke ci-push-guard.mjs`);
+		assert.match(text, /verify\.mjs[^\n]*--ci-parity/, `${rel}: must invoke verify.mjs --ci-parity`);
+		assert.doesNotMatch(text, /pass[-_ ]?cache|PASS_CACHE|kit-pass-cache/i, `${rel}: must not use a pass cache`);
+		assert.doesNotMatch(text, /KIT_CI_EARLY_PUSH/, `${rel}: must not reference legacy KIT_CI_EARLY_PUSH`);
+	}
+});
+
+// why: catches guard-outward allowing AI-shell commands to set KIT_OWNER_PUSH or KIT_CI_EARLY_PUSH
+test('guard-outward rejects AI-shell commands setting KIT_OWNER_PUSH=1 or KIT_CI_EARLY_PUSH=1', () => {
+	const dir = kitTemp.makeTemp('u6-guard-bypass-');
+	const runGuard = (command) => {
+		const r = spawnSync(process.execPath, [path.resolve('project/.claude/guard-outward.cjs')], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: dir }),
+			encoding: 'utf8',
+			env: { ...process.env, CLAUDE_PROJECT_DIR: dir },
+		});
+		assert.equal(r.status, 0, `guard-outward crashed: ${r.stderr}`);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : 'allow';
+	};
+	for (const cmd of [
+		'KIT_OWNER_PUSH=1 git push origin feat/x',
+		'export KIT_OWNER_PUSH=1; git push origin feat/x',
+		'KIT_CI_EARLY_PUSH=1 git push origin feat/x',
+		'env KIT_OWNER_PUSH=1 git push',
+	]) {
+		assert.equal(runGuard(cmd), 'deny', `expected deny for: ${cmd}`);
+	}
+	assert.equal(runGuard('git status'), 'allow', 'control: normal git status passes');
+});
+
 // why: catches R4-F4 the base copy of the check being dropped by an export-ignore rule or a native RUNNER_TEMP path (K521 fix round 1)
 test('R4-F4 ci-node and ci-python templates run the base ci-test-integrity.mjs when base .gitattributes export-ignores .claude and RUNNER_TEMP is native', async () => {
 	const { g, commitAll } = await import('./kit-helpers.mjs');

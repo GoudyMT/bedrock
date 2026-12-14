@@ -377,3 +377,31 @@ test('U3a K487 K505 ci.yml and workflow-guard.yml enforce protected .claude/appr
 	}
 	assert.equal(run('F .claude/approvals.yml', { ACTION: 'labeled', LABEL: 'owner-approved', SENDER: 'owner' }).status, 0, 'the owner label passes it');
 });
+
+// why: guards rule:kit-standards (ci.yml EVT-0368 M3, EVT-0369 M6, and RETRO-G1 wiring)
+test('U6 ci.yml wires EVT-0368 M3 win-times.json, EVT-0369 M6 PR-copy dry-runs, and RETRO-G1 parity', () => {
+	const ci = read('.github/workflows/ci.yml').replace(/\r\n/g, '\n');
+
+	// EVT-0368 M3: win-times.json upload on main.
+	assert.match(ci, /win-times\.json/, 'ci.yml must reference win-times.json for EVT-0368 M3');
+	assert.match(ci, /upload-artifact@[\s\S]{0,300}win-times/, 'ci.yml must upload win-times artifact on main');
+
+	// EVT-0369 M6: PR-copy dry-runs when BS7/BS8/BS4 scripts are edited.
+	assert.match(ci, /dry-run/i, 'ci.yml must wire EVT-0369 M6 PR-copy dry-run checks');
+
+	// RETRO-G1: static unpacks kit.config.json, wires PR_BASE and PR_HEAD, and keeps static Build record base-only.
+	const staticJob = job(ci, 'static');
+	const unpack = step(staticJob, "The base commit's scripts");
+	assert.match(unpack, /git\s+(?:archive|show)\s+"\$BASE_SHA"[^\n]*kit\.config\.json/, 'static base unpack must include kit.config.json');
+	const buildRec = step(staticJob, 'Build record');
+	assert.match(buildRec, /PR_BASE:/, 'static Build record must wire PR_BASE');
+	assert.match(buildRec, /PR_HEAD:/, 'static Build record must wire PR_HEAD');
+	assert.doesNotMatch(staticJob, /Build record,\s*the PR's own copy/i, 'static Build record must remain base-only');
+
+	// RETRO-G1 M4: test-check runs PR-copy parity wiring.
+	const checkJob = job(ci, 'test-check');
+	assert.match(checkJob, /kit\.config\.json/, 'test-check must unpack kit.config.json for RETRO-G1 parity');
+	assert.match(checkJob, /PR_BASE:/, 'test-check must wire PR_BASE');
+	assert.match(checkJob, /PR_HEAD:/, 'test-check must wire PR_HEAD');
+	assert.match(checkJob, /build-record\.mjs/, 'test-check must include M4 PR-copy build-record parity check');
+});

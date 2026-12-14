@@ -1190,3 +1190,38 @@ test('U4 unit-check autoProveForTest proves a general JS test by its first asser
 		assert.ok(echoRes.faults.length > 0, `a string-literal flip falsely proved echo string: ${JSON.stringify(echoRes)}`);
 	});
 }); // U4
+
+// why: catches missing --closure or --ci-parity flags in verify.mjs or replace-ref bypass during base parity unpack
+test('U6 verify.mjs supports --closure, --base-parity, and --ci-parity with replace-ref guard and 11 checks', () => {
+	const verifyScript = fileURLToPath(new URL('../scripts/verify.mjs', import.meta.url));
+	const src = fs.readFileSync(verifyScript, 'utf8');
+	assert.match(src, /--closure/, 'verify.mjs must support --closure');
+	assert.match(src, /--base-parity/, 'verify.mjs must support --base-parity');
+	assert.match(src, /--ci-parity/, 'verify.mjs must support --ci-parity');
+	assert.match(src, /GIT_NO_REPLACE_OBJECTS/, 'verify.mjs --ci-parity must guard unpack with GIT_NO_REPLACE_OBJECTS=1');
+
+	const dir = repo();
+	const closure = spawnSync(process.execPath, [verifyScript, '--closure', '--json'], { cwd: dir, encoding: 'utf8' });
+	assert.notEqual(closure.status, 2, `verify.mjs --closure exited 2 (unsupported): ${closure.stdout}${closure.stderr}`);
+
+	const parity = spawnSync(process.execPath, [verifyScript, '--ci-parity', 'HEAD', '--json'], { cwd: dir, encoding: 'utf8' });
+	assert.notEqual(parity.status, 2, `verify.mjs --ci-parity exited 2 (unsupported): ${parity.stdout}${parity.stderr}`);
+	const combined = `${parity.stdout}\n${parity.stderr}`;
+	assert.doesNotMatch(combined, /"id"\s*:\s*"build-record"/, '--ci-parity tracked-tree checks must exclude build-record');
+});
+
+// why: catches unit-check.mjs omitting #38 springboard formatting on failures or missing --ci-parity closeout support
+test('U6 unit-check.mjs formats failures via springboard-core <=250B and supports --ci-parity closeout wiring', () => {
+	const dir = repo();
+	commit(dir, 'feat: mixed source and test change', { 'src/add.mjs': GOOD_SRC, 'tests/add.test.mjs': RED_FILE });
+
+	const fail = spawnSync(process.execPath, [MODULE, 'base..HEAD', '--repo', dir], { encoding: 'utf8' });
+	assert.equal(fail.status, 1, `expected fault exit 1: ${fail.stdout}${fail.stderr}`);
+	const outLines = `${fail.stdout}\n${fail.stderr}`.split(/\r?\n/).filter(Boolean);
+	const sbLine = outLines.find((l) => l.includes(' | at ') && l.includes(' | fix: ') && l.includes(' | next: '));
+	assert.ok(sbLine, `unit-check failure must emit #38 springboard line (what | at | fix: | next:): ${fail.stdout}${fail.stderr}`);
+	assert.ok(Buffer.byteLength(sbLine, 'utf8') <= 250, `springboard line exceeds 250 B (${Buffer.byteLength(sbLine, 'utf8')} B): ${sbLine}`);
+
+	const parity = spawnSync(process.execPath, [MODULE, 'base..HEAD', '--repo', dir, '--ci-parity'], { encoding: 'utf8' });
+	assert.notEqual(parity.status, 2, `unit-check.mjs must accept --ci-parity without usage error: ${parity.stdout}${parity.stderr}`);
+});

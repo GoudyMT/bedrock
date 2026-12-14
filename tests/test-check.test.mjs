@@ -763,3 +763,115 @@ test('U4 test-check Security Hybrid auto-proves an untagged general JS test that
 		for (const [reached, want] of U4_PROOF_ROUTES) assert.equal(m.proofRoute('tests/x.test.mjs', reached), want, `${JSON.stringify(reached)} routes ${want}`);
 	});
 }); // U4
+
+// why: catches --static-only executing test runners or dropping --strict non-zero exit codes on static faults
+test('U6 test-check.mjs --static-only runs fast static checks without running tests and preserves --strict exit codes', () => {
+	const dir = repo();
+	const marker = path.join(dir, 'ran-test.flag');
+	fs.writeFileSync(
+		path.join(dir, 'tests', 'b.test.mjs'),
+		[
+			"import { test } from 'node:test';",
+			"import assert from 'node:assert/strict';",
+			"import fs from 'node:fs';",
+			`test('must not run', () => { fs.writeFileSync(${JSON.stringify(marker)}, 'ran'); assert.equal(1, 1); });`,
+			'',
+		].join('\n'),
+	);
+	sh(dir, 'add', 'tests/b.test.mjs');
+	sh(dir, 'commit', '-qm', 'add static fault');
+
+	const report = spawnSync(process.execPath, [CHECK, 'HEAD~1', '--static-only'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(fs.existsSync(marker), false, '--static-only must not execute test files');
+	assert.equal(report.status, 0, `report mode --static-only exits 0: ${report.stdout}${report.stderr}`);
+
+	const strict = spawnSync(process.execPath, [CHECK, 'HEAD~1', '--static-only', '--strict'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(fs.existsSync(marker), false, '--static-only --strict must not execute test files');
+	assert.equal(strict.status, 1, `--static-only --strict must fail on static faults: ${strict.stdout}${strict.stderr}`);
+});
+
+// why: catches test-check.mjs accepting none: metadata-only in shadow mode or rejecting it in enforce mode for >=2.2.0 records
+test('U6 test-check.mjs M3 parity accepts none: metadata-only only when buildRecordParity.mode is enforce for >=2.2.0', () => {
+	const dir = repo();
+	const writeRec = (mode) => {
+		fs.writeFileSync(path.join(dir, 'kit.config.json'), JSON.stringify({ buildRecordParity: { mode, rollback: false } }, null, 2) + '\n');
+		fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'VERSION'), '2.2.0\n');
+		fs.writeFileSync(path.join(dir, 'README.md'), '# Updated readme\n');
+		const rec = {
+			version: '2.2.0',
+			date: '2026-12-14',
+			level: 'minor',
+			area: 'Speed',
+			title: 'feat: speed and flow',
+			headline: 'Metadata only record.',
+			items: [{ id: 'M1', kind: 'changed', text: 'Updated readme.', evidence: 'README.md', files: ['README.md'], tests: 'none: metadata-only' }],
+			decisions: [{ decision: 'D1', why: 'clarity' }],
+			verification: ['Checked.'],
+			sweep: {
+				tier: 'Feature',
+				commit: 'abc1234',
+				dimensions: ['Privacy', 'Supply chain', 'Legal', 'Code security', 'Gaps, scaling, test value', 'Alignment'].map((name) => ({ name, result: 'clean' })),
+				findings: { critical: 0, high: 0, medium: 0, low: 1 },
+				fixes: [{ id: 'F1', severity: 'low', text: 'readme typo', commit: 'abc1234', test: 'none: metadata-only' }],
+			},
+			tests: { before: 2, after: 2 },
+		};
+		fs.writeFileSync(path.join(dir, 'docs', 'builds', '2.2.0.json'), JSON.stringify(rec, null, 2) + '\n');
+	};
+
+	writeRec('shadow');
+	sh(dir, 'add', '.');
+	sh(dir, 'commit', '-qm', 'meta shadow');
+	const shadowRes = spawnSync(process.execPath, [CHECK, 'HEAD~1', '--strict', '--record', 'docs/builds/2.2.0.json'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(shadowRes.status, 1, `shadow mode must reject none: metadata-only: ${shadowRes.stdout}${shadowRes.stderr}`);
+
+	writeRec('enforce');
+	sh(dir, 'add', 'kit.config.json');
+	sh(dir, 'commit', '-qm', 'meta enforce');
+	const enforceRes = spawnSync(process.execPath, [CHECK, 'HEAD~1', '--strict', '--record', 'docs/builds/2.2.0.json'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(enforceRes.status, 0, `enforce mode must accept none: metadata-only for >=2.2.0: ${enforceRes.stdout}${enforceRes.stderr}`);
+});
+
+// why: catches missing per-file fast-lane timing warning or missing LPT-4 duration-balanced Windows sharding helper in test-run.mjs
+test('U6 test-run.mjs H5-cap warns report-only on per-file fast-lane cap and exports LPT-4 Windows sharding helper', async () => {
+	const runner = path.resolve('scripts/test-run.mjs');
+	const harnessUrl = pathToFileURL(path.resolve('tests/harness.mjs')).href;
+	const dir = kitTemp.makeTemp('u6-h5cap-');
+	fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+	const slowFile = path.join(dir, 'tests', 'slow-file.test.mjs');
+	fs.writeFileSync(
+		slowFile,
+		[
+			`import { test } from ${JSON.stringify(harnessUrl)};`,
+			"import assert from 'node:assert/strict';",
+			"test('sleeps briefly', () => {",
+			'  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 80);',
+			'  assert.equal(1, 1);',
+			'});',
+			'',
+		].join('\n'),
+	);
+	const { KIT_WINDOWS_SLICE: _w, KIT_SHARD: _s, KIT_MAP_DIR: _m, ...baseEnv } = process.env;
+	const r = spawnSync(process.execPath, [runner, '--shards', '1', slowFile], {
+		cwd: dir,
+		encoding: 'utf8',
+		env: { ...baseEnv, KIT_TEST_FILE_FAST_MS: '10', KIT_LOAD_GUARD_OFF: '1', KIT_MAP_OFF: '1' },
+	});
+	assert.equal(r.status, 0, `H5-cap must be report-only (exit 0): ${r.stdout}${r.stderr}`);
+	const out = `${r.stdout}\n${r.stderr}`;
+	assert.match(out, /slow-file\.test\.mjs/, `H5-cap warning must name the slow file: ${out}`);
+	assert.match(out, /file\s+cap|per-file|KIT_TEST_FILE_FAST_MS|over\s+10\s*ms/i, `H5-cap warning must report file cap breach: ${out}`);
+
+	const mod = await import(pathToFileURL(runner).href);
+	const shardFn = mod.lptShard || mod.planShards;
+	assert.equal(typeof shardFn, 'function', 'scripts/test-run.mjs must export lptShard or planShards for EVT-0368 M3');
+	const files = ['a.test.mjs', 'b.test.mjs', 'c.test.mjs', 'd.test.mjs', 'e.test.mjs', 'f.test.mjs'];
+	const times = { 'a.test.mjs': 100, 'b.test.mjs': 90, 'c.test.mjs': 40, 'd.test.mjs': 30, 'e.test.mjs': 20, 'f.test.mjs': 10 };
+	const buckets = shardFn(files, 2, times);
+	assert.equal(buckets.length, 2, 'K384 keeps 2 Windows buckets');
+	const flat = buckets.flat().sort();
+	assert.deepEqual(flat, [...files].sort(), 'LPT sharding must preserve every file once');
+	const totals = buckets.map((b) => b.reduce((sum, f) => sum + times[f], 0));
+	assert.ok(Math.abs(totals[0] - totals[1]) <= 20, `LPT-4 buckets must be duration-balanced, got ${JSON.stringify(totals)}`);
+});
