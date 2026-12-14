@@ -381,3 +381,112 @@ test('runSerialMergeQueue rejects invalid and non-hex commit SHAs fail-closed wi
 		assert.equal(res.aborted, false);
 	}
 });
+
+// why: catches runSerialMergeQueue invoking git on bad SHAs, omitting hook/gpg flags, or using cherry-pick --abort instead of reset --merge prePickHead
+test('runSerialMergeQueue recording git stub proves zero git calls on bad SHAs, safe flags, and reset --merge on conflict', async () => {
+	const { runSerialMergeQueue } = await import('../scripts/merge-on-green.mjs');
+	const dir = kitTemp.makeTemp('mog-queue-stub-');
+	const sha1 = '1'.repeat(40);
+	const sha2 = '2'.repeat(40);
+	const head0 = 'a'.repeat(40);
+	const head1 = 'b'.repeat(40);
+
+	// Invalid SHA must not invoke git at all.
+	const badCalls = [];
+	const badStub = (repoDir, ...args) => {
+		badCalls.push(args);
+		return { status: 0, stdout: '', stderr: '' };
+	};
+	const badRes = runSerialMergeQueue([sha1, '--exec=pwn'], { repoDir: dir, git: badStub });
+	assert.equal(badRes.ok, false);
+	assert.equal(badCalls.length, 0, 'invalid SHA must reject before any git call');
+
+	// Conflict on second commit must undo only the second pick with reset --merge <head1>, never cherry-pick --abort.
+	const calls = [];
+	let currentHead = head0;
+	const stub = (repoDir, ...args) => {
+		calls.push(args);
+		if (args[0] === 'rev-parse' && args[1] === '--git-path') {
+			return { status: 0, stdout: `.git/${args[2]}\n`, stderr: '' };
+		}
+		if (args[0] === 'config' && args[1] === '--get') {
+			return { status: 0, stdout: 'user@example.test\n', stderr: '' };
+		}
+		if (args[0] === 'rev-parse' && args[1] === '--verify' && args[2] === 'HEAD') {
+			return { status: 0, stdout: `${currentHead}\n`, stderr: '' };
+		}
+		if (args.includes('cherry-pick') && args.includes(sha1)) {
+			currentHead = head1;
+			return { status: 0, stdout: '', stderr: '' };
+		}
+		if (args.includes('cherry-pick') && args.includes(sha2)) {
+			return { status: 1, stdout: '', stderr: 'conflict' };
+		}
+		if (args.includes('reset') && args.includes('--merge') && args.includes(head1)) {
+			return { status: 0, stdout: '', stderr: '' };
+		}
+		return { status: 1, stdout: '', stderr: `unexpected git call: ${args.join(' ')}` };
+	};
+	const res = runSerialMergeQueue([sha1, sha2], { repoDir: dir, git: stub });
+	assert.deepEqual(res, { ok: false, merged: [sha1], conflicted: sha2, aborted: true });
+	const pickCalls = calls.filter((a) => a.includes('cherry-pick'));
+	assert.equal(pickCalls.length, 2, 'two cherry-pick attempts recorded');
+	for (const c of pickCalls) {
+		assert.ok(c.some((arg) => arg.startsWith('core.hooksPath=')), 'hooks disabled on cherry-pick');
+		assert.ok(c.includes('commit.gpgsign=false'), 'gpgsign disabled on cherry-pick');
+		assert.ok(!c.includes('--abort'), 'must never call cherry-pick --abort');
+	}
+	const resetCalls = calls.filter((a) => a.includes('reset') && a.includes('--merge'));
+	assert.equal(resetCalls.length, 1, 'conflict triggers git reset --merge');
+	assert.equal(resetCalls[0][resetCalls[0].length - 1], head1, 'reset --merge targets prePickHead of the conflicting pick');
+});
+
+// why: catches runSerialMergeQueue disturbing an already-open cherry-pick, sequencer, revert, merge, or rebase state
+test('runSerialMergeQueue refuses when any open git sequence, merge, revert, or rebase state exists and preserves prior picks on conflict', async () => {
+	const { runSerialMergeQueue } = await import('../scripts/merge-on-green.mjs');
+	const repoDir = kitTemp.makeTemp('mog-queue-open-');
+	g(repoDir, 'init', '-q', '-b', 'main');
+	fs.writeFileSync(path.join(repoDir, 'file.txt'), 'base\n', 'utf8');
+	g(repoDir, 'add', 'file.txt');
+	g(repoDir, 'commit', '-q', '-m', 'chore: base');
+	const baseSha = g(repoDir, 'rev-parse', 'HEAD');
+
+	g(repoDir, 'checkout', '-q', '-b', 'feat-1', baseSha);
+	fs.writeFileSync(path.join(repoDir, 'file.txt'), 'feat-1\n', 'utf8');
+	g(repoDir, 'add', 'file.txt');
+	g(repoDir, 'commit', '-q', '-m', 'feat: 1');
+	const sha1 = g(repoDir, 'rev-parse', 'HEAD');
+
+	g(repoDir, 'checkout', '-q', '-b', 'feat-2', baseSha);
+	fs.writeFileSync(path.join(repoDir, 'file.txt'), 'feat-2\n', 'utf8');
+	g(repoDir, 'add', 'file.txt');
+	g(repoDir, 'commit', '-q', '-m', 'feat: 2');
+	const sha2 = g(repoDir, 'rev-parse', 'HEAD');
+
+	g(repoDir, 'checkout', '-q', 'main');
+	const gitDir = path.join(repoDir, '.git');
+	const markers = [
+		['CHERRY_PICK_HEAD', 'file'],
+		['sequencer', 'dir'],
+		['REVERT_HEAD', 'file'],
+		['MERGE_HEAD', 'file'],
+		['rebase-merge', 'dir'],
+		['rebase-apply', 'dir'],
+	];
+	for (const [name, kind] of markers) {
+		const target = path.join(gitDir, name);
+		if (kind === 'dir') fs.mkdirSync(target, { recursive: true });
+		else fs.writeFileSync(target, `${sha1}\n`, 'utf8');
+		const res = runSerialMergeQueue([sha1], { repoDir });
+		assert.deepEqual(res, { ok: false, merged: [], conflicted: null, aborted: false }, `must refuse when ${name} exists`);
+		assert.equal(fs.existsSync(target), true, `${name} must not be deleted or aborted by the queue`);
+		assert.equal(g(repoDir, 'rev-parse', 'HEAD'), baseSha, `HEAD unchanged when ${name} blocks queue`);
+		fs.rmSync(target, { recursive: true, force: true });
+	}
+
+	// Control: once clear, sha1 merges and conflicting sha2 is undone via reset --merge leaving sha1 committed.
+	const conflictRes = runSerialMergeQueue([sha1, sha2], { repoDir });
+	assert.deepEqual(conflictRes, { ok: false, merged: [sha1], conflicted: sha2, aborted: true });
+	assert.equal(fs.readFileSync(path.join(repoDir, 'file.txt'), 'utf8').replace(/\r\n/g, '\n'), 'feat-1\n');
+	assert.equal(fs.existsSync(path.join(gitDir, 'CHERRY_PICK_HEAD')), false);
+});

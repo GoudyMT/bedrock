@@ -222,3 +222,131 @@ test('planReadyQueue handles U1 preflight/plan-graph and #23 adapter inputs, dis
 	assert.equal(estopHalted.ok, false, 'tripped estop halts dispatch fail-closed');
 	assert.deepEqual(estopHalted.ready, []);
 });
+
+// why: catches estop failing to persist across a fresh budget latch instance, corrupt ledger rows being treated as zero spend, or non-ASCII ledger writes
+test('createBudgetLatch persists estop across new instances, fails closed on corrupt ledger rows, and escapes non-ASCII notes', () => {
+	const dir = kitTemp.makeTemp('gear-budget-persist-');
+	const ledgerFile = path.join(dir, 'spend.jsonl');
+	const estopFile = path.join(dir, 'estop.json');
+
+	const b1 = createBudgetLatch({ ledgerFile, maxUsd: 10, estopFile });
+	b1.recordSpend({ usd: 1.5, unit: 'U1', note: `caf\u00e9 \u2603` });
+	const ledgerText = fs.readFileSync(ledgerFile, 'utf8').trim();
+	assert.ok(isAscii(ledgerText), 'non-ASCII note must be escaped to pure ASCII in ledger');
+
+	b1.tripEstop('cross-process halt');
+	const b2 = createBudgetLatch({ ledgerFile, maxUsd: 10, estopFile });
+	assert.equal(b2.estopTripped(), true, 'new latch instance reads persisted estopFile');
+	assert.equal(b2.escrowCheck(0.01), false, 'new latch instance fails closed on escrowCheck when estopFile exists');
+
+	// Corrupt JSONL ledger fails closed (never treated as zero spend).
+	const corruptDir = kitTemp.makeTemp('gear-budget-corrupt-');
+	const corruptLedger = path.join(corruptDir, 'corrupt.jsonl');
+	const cleanEstop = path.join(corruptDir, 'estop.json');
+	fs.writeFileSync(corruptLedger, '{"usd":1}\n{not-valid-json\n', 'utf8');
+	const bCorrupt = createBudgetLatch({ ledgerFile: corruptLedger, maxUsd: 100, estopFile: cleanEstop });
+	assert.equal(bCorrupt.escrowCheck(0.01), false, 'corrupt JSONL line fails closed');
+
+	// Negative usd row in ledger fails closed.
+	const negLedger = path.join(corruptDir, 'neg.jsonl');
+	fs.writeFileSync(negLedger, '{"usd":-5}\n', 'utf8');
+	const bNeg = createBudgetLatch({ ledgerFile: negLedger, maxUsd: 100, estopFile: cleanEstop });
+	assert.equal(bNeg.escrowCheck(0.01), false, 'negative usd ledger row fails closed');
+});
+
+// why: catches planReadyQueue omitting inFlight estimatedUsd from escrow, spending a HALF-OPEN probe on budget denial or empty wave, or allowing path traversal/unnormalized lock bypasses
+test('planReadyQueue includes inFlight cost in escrow, preserves HALF-OPEN probe on empty or over-budget waves, and normalizes/validates file paths', () => {
+	const dir = kitTemp.makeTemp('gear-queue-hardening-');
+	const t0 = 1_700_000_000_000;
+	const budget = createBudgetLatch({
+		ledgerFile: path.join(dir, 'ledger.jsonl'),
+		maxUsd: 10,
+		estopFile: path.join(dir, 'estop.json'),
+	});
+	const source = {
+		units: [
+			{ id: 'U1', files: ['src/a.mjs'], estimatedUsd: 7 },
+			{ id: 'U2', files: ['src/b.mjs'], estimatedUsd: 4 },
+			{ id: 'U3', files: ['src/c.mjs'], estimatedUsd: 3 },
+		],
+	};
+
+	// 1. inFlight estimatedUsd counts toward escrowCheck.
+	const bClosed = createCircuitBreaker({ failureThreshold: 2, cooldownMs: 5000 });
+	const overWithInFlight = planReadyQueue(
+		{ units: [source.units[0], source.units[1]] },
+		{ completed: [], inFlight: [{ id: 'U1', files: ['src/a.mjs'], estimatedUsd: 7 }], breaker: bClosed, budget }
+	);
+	assert.equal(overWithInFlight.ok, false, 'inFlight 7 + ready 4 exceeds maxUsd 10');
+	assert.deepEqual(overWithInFlight.ready, []);
+
+	const withinWithInFlight = planReadyQueue(
+		{ units: [source.units[0], source.units[2]] },
+		{ completed: [], inFlight: [{ id: 'U1', files: ['src/a.mjs'], estimatedUsd: 7 }], breaker: bClosed, budget }
+	);
+	assert.equal(withinWithInFlight.ok, true, 'inFlight 7 + ready 3 fits within maxUsd 10');
+	assert.deepEqual(withinWithInFlight.ready.map((u) => u.id), ['U3']);
+
+	// 2. Empty wave after cooldown peeks without spending HALF-OPEN probe; over-budget wave checks escrow before breaker.allow().
+	const bProbe = createCircuitBreaker({ failureThreshold: 1, cooldownMs: 5000 });
+	bProbe.recordFailure(t0);
+	assert.equal(stateOf(bProbe), 'OPEN');
+
+	const emptyBeforeCooldown = planReadyQueue(
+		{ units: [{ id: 'U1', files: ['src/a.mjs'], estimatedUsd: 1 }] },
+		{ completed: ['U1'], inFlight: [], breaker: bProbe, budget, nowMs: t0 + 1000 }
+	);
+	assert.equal(emptyBeforeCooldown.ok, false, 'empty wave during cooldown still reports breaker open');
+	assert.equal(stateOf(bProbe), 'OPEN');
+
+	const emptyAfterCooldown = planReadyQueue(
+		{ units: [{ id: 'U1', files: ['src/a.mjs'], estimatedUsd: 1 }] },
+		{ completed: ['U1'], inFlight: [], breaker: bProbe, budget, nowMs: t0 + 6000 }
+	);
+	assert.equal(emptyAfterCooldown.ok, true, 'empty wave after cooldown succeeds without dispatching');
+	assert.deepEqual(emptyAfterCooldown.ready, []);
+	assert.equal(stateOf(bProbe), 'OPEN', 'empty wave must not spend HALF-OPEN probe');
+
+	const deniedBeforeProbe = planReadyQueue(
+		{ units: [{ id: 'U1', files: ['src/a.mjs'], estimatedUsd: 25 }] },
+		{ completed: [], inFlight: [], breaker: bProbe, budget, nowMs: t0 + 6000 }
+	);
+	assert.equal(deniedBeforeProbe.ok, false, 'over-budget wave halts on escrow');
+	assert.equal(stateOf(bProbe), 'OPEN', 'escrow denial must happen before breaker.allow() so HALF-OPEN probe is not spent');
+
+	const probeWave = planReadyQueue(
+		{
+			units: [
+				{ id: 'U1', files: ['src/a.mjs'], estimatedUsd: 2 },
+				{ id: 'U2', files: ['src/b.mjs'], estimatedUsd: 2 },
+			],
+		},
+		{ completed: [], inFlight: [], breaker: bProbe, budget, nowMs: t0 + 6000 }
+	);
+	assert.equal(probeWave.ok, true, 'affordable wave consumes the HALF-OPEN probe');
+	assert.equal(stateOf(bProbe), 'HALF-OPEN');
+	assert.deepEqual(probeWave.ready.map((u) => u.id), ['U1'], 'HALF-OPEN dispatches only one probe unit');
+
+	// 3. Normalized path collision and traversal/absolute path rejection.
+	const normWave = planReadyQueue(
+		{
+			units: [
+				{ id: 'N1', files: ['src/a.mjs'], estimatedUsd: 1 },
+				{ id: 'N2', files: ['src/sub/../a.mjs'], estimatedUsd: 1 },
+				{ id: 'N3', files: ['./SRC\\A.MJS'], estimatedUsd: 1 },
+			],
+		},
+		{ completed: [], inFlight: [], breaker: bClosed, budget }
+	);
+	assert.equal(normWave.ok, true);
+	assert.deepEqual(normWave.ready.map((u) => u.id), ['N1'], 'normalized spellings of src/a.mjs collide and cannot run together');
+
+	for (const badPath of ['../outside.mjs', 'a/../../outside.mjs', '/etc/passwd', 'C:/abs/file.mjs', '.', '..']) {
+		const res = planReadyQueue(
+			{ units: [{ id: 'BAD', files: [badPath], estimatedUsd: 1 }] },
+			{ completed: [], inFlight: [], breaker: bClosed, budget }
+		);
+		assert.equal(res.ok, false, `must reject unsafe path: ${badPath}`);
+		assert.deepEqual(res.ready, []);
+	}
+});

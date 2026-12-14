@@ -136,3 +136,54 @@ test('evaluateVelocityScorecard and --scorecard CLI pass only when escapedFindin
 	assert.equal(parsedFail.ok, false);
 	assert.equal(parsedFail.verdict, 'HOLD V2.1');
 });
+
+// why: catches worktree pool failing to normalize file paths for lock collision or failing to reject parent-traversal and absolute paths
+test('createWorktreePool normalizes POSIX paths, rejects traversal and absolute paths, and handles duplicate unit or release calls', () => {
+	const pool = createWorktreePool({ maxSlots: 3 });
+	const s1 = pool.acquire({ unitId: 'U1', files: ['src/a.mjs'] });
+	assert.equal(s1.ok, true);
+
+	// Equivalent normalized spellings must collide with U1's lock.
+	for (const alias of ['src/sub/../a.mjs', './src//a.mjs', 'SRC\\A.MJS', 'src/a.mjs/']) {
+		const res = pool.acquire({ unitId: 'U2', files: [alias] });
+		assert.equal(res.ok, false, `normalized alias ${alias} must collide with src/a.mjs`);
+	}
+
+	// Unsafe traversal and absolute paths must be rejected fail-closed without consuming a slot.
+	for (const badPath of ['../escape.mjs', 'a/../../escape.mjs', '/etc/passwd', 'C:/abs/file.mjs', '.', '..']) {
+		const res = pool.acquire({ unitId: 'UBAD', files: [badPath] });
+		assert.equal(res.ok, false, `unsafe path ${badPath} must be rejected`);
+	}
+
+	// Same unitId cannot hold two slots; unknown or double release fails closed.
+	assert.equal(pool.acquire({ unitId: 'U1', files: ['src/other.mjs'] }).ok, false, 'active unitId cannot acquire a second slot');
+	assert.equal(pool.release('slot-does-not-exist').ok, false, 'unknown slot release returns ok=false');
+	assert.equal(pool.release(s1.slotId).ok, true);
+	assert.equal(pool.release(s1.slotId).ok, false, 'double release returns ok=false');
+});
+
+// why: catches dedupTestRuns skipping units without SHAs or scorecard CLI failing open on missing or malformed files
+test('dedupTestRuns never skips missing-SHA units and scorecard CLI fails closed on missing or malformed input files', () => {
+	const res = dedupTestRuns(
+		[
+			{ id: 'U1', tests: ['tests/a.test.mjs'] },
+			{ id: 'U2', sha: '', tests: ['tests/b.test.mjs'] },
+		],
+		{ lastRunShas: { U1: '', U2: '' }, shards: 2 }
+	);
+	assert.deepEqual(res.skipped, [], 'units without a non-empty SHA are never skipped');
+	assert.deepEqual(res.shards.flat().sort(), ['tests/a.test.mjs', 'tests/b.test.mjs']);
+	assert.throws(() => dedupTestRuns([], { shards: 0 }), /shards/i);
+
+	const dir = kitTemp.makeTemp('scorecard-edge-');
+	const badJsonFile = path.join(dir, 'bad.json');
+	fs.writeFileSync(badJsonFile, '{bad json', 'utf8');
+	for (const filePath of [path.join(dir, 'missing.json'), badJsonFile]) {
+		const cli = runScorecardCli(filePath);
+		assert.equal(cli.status, 1, `missing or malformed scorecard file exits 1: ${path.basename(filePath)}`);
+		assert.ok(isAscii(cli.stdout));
+		const parsed = JSON.parse(cli.stdout);
+		assert.equal(parsed.ok, false);
+		assert.equal(parsed.verdict, 'HOLD V2.1');
+	}
+});

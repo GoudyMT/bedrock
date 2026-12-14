@@ -96,3 +96,52 @@ test('gear-bridge fails closed with exit 2 on malformed stdin and never contains
 	assert.doesNotMatch(src, /"onFailure"\s*:\s*"block"/, 'source must never contain "onFailure":"block"');
 	assert.doesNotMatch(src, /\bonFailure\b/, 'source must never contain onFailure');
 });
+
+// why: catches gear-bridge accepting unknown or missing events, missing statuses, non-object JSON payloads, or leaking unscrubbed non-ASCII or onFailure text
+test('gear-bridge blocks unknown/missing events, missing status, non-object payloads, supports hook_event_name, and scrubs echoed text', () => {
+	const { handleEvent } = require(BRIDGE_PATH);
+
+	// Unknown/missing event, missing status, and non-object JSON payloads must all fail closed with exit 2.
+	const failClosedInputs = [
+		{ event: 'UnknownEvent', status: 'pass' },
+		{ status: 'pass' },
+		{ event: 'SubagentStop' },
+		{ event: 'SubagentStop', status: 'error' },
+		null,
+		[],
+		123,
+		'plain-string',
+		true,
+	];
+	for (const input of failClosedInputs) {
+		const direct = handleEvent(input);
+		assert.equal(direct.ok, false, `handleEvent must block ${JSON.stringify(input)}`);
+		assert.equal(direct.action, 'block');
+		assert.ok(typeof direct.reason === 'string' && direct.reason.length > 0);
+
+		const cli = runBridgeCli(JSON.stringify(input));
+		assert.equal(cli.status, 2, `CLI must exit 2 for ${JSON.stringify(input)}`);
+		assert.ok(isAscii(cli.stdout), 'stdout must be pure ASCII');
+		const parsed = JSON.parse(cli.stdout);
+		assert.equal(parsed.ok, false);
+		assert.equal(parsed.action, 'block');
+	}
+
+	// hook_event_name alias advances cleanly.
+	const aliasRes = handleEvent({ hook_event_name: 'TaskCompleted', status: 'ok', unitId: 'U9' });
+	assert.deepEqual(aliasRes, { ok: true, action: 'advance', event: 'TaskCompleted', unitId: 'U9' });
+
+	// Scrubbing: non-ASCII chars, onFailure/on_failure/on-failure keys, and >500-char payloads are sanitized and bounded.
+	const dirtyReason = `bad \u00e9 onFailure on_failure on-failure ${'x'.repeat(600)}`;
+	const scrubbedBlock = handleEvent({ event: 'SubagentStop', status: 'failed', reason: dirtyReason });
+	assert.equal(scrubbedBlock.ok, false);
+	assert.ok(isAscii(scrubbedBlock.reason), 'scrubbed reason is pure ASCII');
+	assert.doesNotMatch(scrubbedBlock.reason, /on[_-]?failure/i, 'scrubbed reason strips onFailure variants');
+	assert.ok(scrubbedBlock.reason.length <= 500, 'scrubbed reason is bounded to 500 chars');
+
+	const dirtyUnit = handleEvent({ event: 'SubagentStop', status: 'pass', unitId: `U\u2603-onFailure-${'y'.repeat(600)}` });
+	assert.equal(dirtyUnit.ok, true);
+	assert.ok(isAscii(dirtyUnit.unitId), 'scrubbed unitId is pure ASCII');
+	assert.doesNotMatch(dirtyUnit.unitId, /on[_-]?failure/i, 'scrubbed unitId strips onFailure variants');
+	assert.ok(dirtyUnit.unitId.length <= 500, 'scrubbed unitId is bounded to 500 chars');
+});
