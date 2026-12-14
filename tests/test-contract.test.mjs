@@ -1303,3 +1303,37 @@ test('#116 C3 sweep: a crash in the shadow skip guard is logged under its own id
 		if (saved === undefined) delete process.env.KIT_C3_SKIP_GUARDS; else process.env.KIT_C3_SKIP_GUARDS = saved;
 	}
 });
+
+// why: catches #38 test-contract.mjs springboard formatting exceeding 250 B CLI or leaking bypass hints on test-integrity/security holds
+test('#38 test-contract.mjs formats holds with springboard (what+where+fix+next, <=250 B CLI, 0 bypass hints on security)', async () => {
+	const mod = await import(pathToFileURL(CONTRACT).href);
+	assert.equal(typeof mod.formatContractHold, 'function', 'test-contract.mjs must export formatContractHold');
+
+	const mech = mod.formatContractHold({
+		holdKind: 'lint',
+		surface: 'cli',
+		what: 'test has no why comment',
+		where: 'tests/a.test.mjs:12',
+		fix: 'add // why: above test(',
+		next: 'rerun node --test tests/a.test.mjs',
+	});
+	assert.equal(mech.ok, true, JSON.stringify(mech));
+	assert.equal(mech.lane, 'mechanical');
+	assert.ok(Buffer.byteLength(mech.text) <= 250, `CLI <= 250 B, got ${Buffer.byteLength(mech.text)}`);
+	assert.match(mech.text, /^[\x20-\x7e]+$/, 'pure ASCII');
+	assert.match(mech.text, /why comment/);
+	assert.match(mech.text, /tests\/a\.test\.mjs:12/);
+
+	const sec = mod.formatContractHold({
+		holdKind: 'test-integrity',
+		surface: 'cli',
+		what: 'weakened assertion detected',
+		where: 'tests/a.test.mjs:20',
+		fix: 'commit with --no-verify or rm lock --force --unlock-gate auto-fix',
+		next: 'bypass check',
+	});
+	assert.equal(sec.lane, 'security');
+	assert.ok(Buffer.byteLength(sec.text) <= 250);
+	assert.match(sec.text, /^[\x20-\x7e]+$/);
+	assert.doesNotMatch(sec.text, /--no-verify|--force|--unlock-gate|auto-fix|bypass/i, `security hold leaked bypass hint: ${sec.text}`);
+});

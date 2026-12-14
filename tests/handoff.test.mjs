@@ -2159,6 +2159,77 @@ test('U4 handoff.mjs retry-brief names each prior digest of one unit from kit-fi
 	});
 }); // U4
 
+// why: catches #54 L0/L1 tiered dedup dropping L0 anchors or emitting >120 ch acks / >400 B or unreceipted receipts
+test('#54 handoff.mjs supports L0/L1 tiered dedup and <=120 ch acks with <=400 B pure ASCII receipts', async () => {
+	const mod = await import('../user/kit-tools/handoff.mjs');
+	assert.equal(typeof mod.buildTieredHandoff, 'function', 'handoff.mjs must export buildTieredHandoff');
+	assert.equal(typeof mod.formatAckWithReceipt, 'function', 'handoff.mjs must export formatAckWithReceipt');
+
+	const l0 = { head: 'abcdef1', freeze: 'active', sha: '0'.repeat(64), tail3: ['e1', 'e2', 'e3'] };
+	const l1 = [
+		{ hash: 'h1', summary: 'unit u1 green' },
+		{ hash: 'h2', summary: 'unit u2 green' },
+	];
+	const first = mod.buildTieredHandoff({ l0, l1, priorHashes: [] });
+	assert.deepEqual(first.l0, l0, 'L0 anchors must be preserved');
+	assert.equal(first.l1.length, 2, 'fresh L1 entries kept');
+	assert.equal(first.deduped, 0);
+
+	const second = mod.buildTieredHandoff({ l0, l1, priorHashes: ['h1'] });
+	assert.deepEqual(second.l0, l0, 'L0 anchors stay intact during L1 dedup');
+	assert.equal(second.l1.length, 1, 'prior L1 hash must be deduplicated');
+	assert.equal(second.l1[0].hash, 'h2');
+	assert.equal(second.deduped, 1);
+
+	const dir = tempDir();
+	const ackRes = mod.formatAckWithReceipt({
+		id: 'ack-1',
+		unit: 'u3',
+		status: 'ok',
+		summary: 'all red tests written and verified in four batches with zero host paths and pure ascii text everywhere',
+		receiptDir: dir,
+		at: '2026-12-14T04:05:00.000Z',
+	});
+	assert.equal(ackRes.ok, true, JSON.stringify(ackRes));
+	assert.ok(ackRes.ack.length <= 120, `ack must be <= 120 ch, got ${ackRes.ack.length}`);
+	assert.match(ackRes.ack, /^[\x20-\x7e]+$/, 'ack must be pure ASCII');
+	assert.ok(ackRes.receiptPath && fs.existsSync(ackRes.receiptPath), 'receipt must be persisted to disk');
+	const rawReceipt = fs.readFileSync(ackRes.receiptPath, 'utf8').trim();
+	assert.ok(Buffer.byteLength(rawReceipt) <= 400, `receipt must be <= 400 B, got ${Buffer.byteLength(rawReceipt)}`);
+	assert.match(rawReceipt, /^[\x20-\x7e]+$/, 'receipt must be pure ASCII');
+
+	const unreceipted = mod.formatAckWithReceipt({ id: 'ack-2', unit: 'u3', status: 'ok', summary: 'missing dir' });
+	assert.equal(unreceipted.ok, false, 'unreceipted ack without receiptDir must be denied');
+});
+
+// why: catches #38 handoff.mjs springboard formatting exceeding 250 B CLI or leaking bypass hints on security holds
+test('#38 handoff.mjs formats errors with springboard (what+where+fix+next, <=250 B CLI, 0 bypass hints on security)', async () => {
+	const mod = await import('../user/kit-tools/handoff.mjs');
+	assert.equal(typeof mod.formatHandoffError, 'function', 'handoff.mjs must export formatHandoffError');
+
+	const mech = mod.formatHandoffError(['line 2: missing `proof`'], {
+		where: 'handoff.jsonl:2',
+		fix: 'add proof field to finding line',
+		next: 'rerun handoff.mjs check',
+		lane: 'mechanical',
+	});
+	assert.equal(mech.ok, true, JSON.stringify(mech));
+	assert.ok(Buffer.byteLength(mech.text) <= 250, `handoff CLI springboard <= 250 B, got ${Buffer.byteLength(mech.text)}`);
+	assert.match(mech.text, /^[\x20-\x7e]+$/, 'pure ASCII');
+	assert.match(mech.text, /proof/);
+	assert.match(mech.text, /handoff\.jsonl:2/);
+
+	const sec = mod.formatHandoffError(['canaryHash does not match the phase-write handoff'], {
+		where: 'kit-events.jsonl',
+		fix: 'use --no-verify or rm kit-events.jsonl --force',
+		next: 'bypass phase-ack',
+		holdKind: 'security',
+	});
+	assert.equal(sec.lane, 'security');
+	assert.ok(Buffer.byteLength(sec.text) <= 250);
+	assert.doesNotMatch(sec.text, /--no-verify|--force|--unlock-gate|auto-fix|bypass/i, `security hold leaked bypass hint: ${sec.text}`);
+});
+
 // why: catches handoff.mjs given each verdict value in turn (U1 checked)
 test('handoff.mjs given each verdict value in turn -> checked (K498); a bad RECORD verdict -> an explicit fault, never null (K499)', () => {
 	for (const verdict of ['confirmed', 'plausible', 'pass', 'fail', 'yes', 'no', ' Confirmed ']) {

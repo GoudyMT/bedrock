@@ -626,3 +626,48 @@ await t.test('SPOF-05 Door 1 in agent-model.cjs refuses an unsigned degradedDeli
 	}
 });
 });
+
+// why: catches #38 runs.jsonl d2r (denies_to_recovery_turns) schema accepting >512 B, non-ASCII, or negative d2r while preserving G3-1 contracts
+test('#38 contracts.mjs validates runs.jsonl <=512 B pure ASCII with additive non-negative d2r and preserves G3-1 contracts', async () => {
+	const mod = await load();
+	assert.equal(mod.RUN_ROW_MAX_BYTES, 512, 'contracts.mjs must export RUN_ROW_MAX_BYTES = 512');
+	need(mod, ['validateRunRow', 'validateEvent', 'validateFixRoundRow', 'signProofRow', 'verifyProofRow']);
+
+	const valid = {
+		at: AT,
+		runId: 'run-220-1',
+		d2r: 1.5,
+		tokTurn: 4200,
+		callTurn: 3,
+		shChars: 180,
+	};
+	assert.equal(mod.validateRunRow(valid).ok, true, 'valid runs.jsonl row with d2r passes');
+	assert.equal(mod.validateRunRow({ ...valid, d2r: 0 }).ok, true, 'zero d2r is non-negative and allowed');
+
+	const withoutD2r = { at: AT, runId: 'run-legacy-1', tokTurn: 1000, callTurn: 2, shChars: 80 };
+	assert.equal(mod.validateRunRow(withoutD2r).ok, true, 'additive d2r: legacy runs.jsonl row without d2r still passes');
+
+	const negD2r = mod.validateRunRow({ ...valid, d2r: -0.5 });
+	assert.equal(negD2r.ok, false, 'negative d2r must be denied');
+
+	const nanD2r = mod.validateRunRow({ ...valid, d2r: Number.NaN });
+	assert.equal(nanD2r.ok, false, 'NaN d2r must be denied');
+
+	const strD2r = mod.validateRunRow({ ...valid, d2r: '1' });
+	assert.equal(strD2r.ok, false, 'string d2r must be denied');
+
+	const over512 = mod.validateRunRow({ ...valid, runId: 'r'.repeat(500) });
+	assert.equal(over512.ok, false, 'runs.jsonl row > 512 B must be denied');
+
+	const nonAscii = mod.validateRunRow({ ...valid, runId: `run-${String.fromCharCode(0x2014)}` });
+	assert.equal(nonAscii.ok, false, 'non-ASCII runs.jsonl row must be denied');
+
+	const withNewline = mod.validateRunRow({ ...valid, runId: 'run\n1' });
+	assert.equal(withNewline.ok, false, 'newline in runs.jsonl row must be denied');
+
+	// G3-1 control: existing validateEvent and signProofRow/verifyProofRow remain intact.
+	assert.equal(mod.validateEvent({ kind: 'gate', at: AT, msg: 'ok' }).ok, true);
+	const key = Buffer.alloc(32, 9);
+	const signed = mod.signProofRow({ kind: 'unit-close', unit: 'u3' }, key);
+	assert.equal(mod.verifyProofRow(signed, key), true);
+});
