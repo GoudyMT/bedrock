@@ -333,8 +333,8 @@ test('runSerialMergeQueue cherry-picks disjoint feature commits in order and rep
 	g(repoDir, 'checkout', '-q', 'main');
 	const res = runSerialMergeQueue([sha1, sha2], { repoDir });
 	assert.deepEqual(res, { ok: true, merged: [sha1, sha2], conflicted: null, aborted: false });
-	assert.equal(fs.readFileSync(path.join(repoDir, 'a.txt'), 'utf8'), 'alpha\n');
-	assert.equal(fs.readFileSync(path.join(repoDir, 'b.txt'), 'utf8'), 'beta\n');
+	assert.equal(fs.readFileSync(path.join(repoDir, 'a.txt'), 'utf8').replace(/\r\n/g, '\n'), 'alpha\n');
+	assert.equal(fs.readFileSync(path.join(repoDir, 'b.txt'), 'utf8').replace(/\r\n/g, '\n'), 'beta\n');
 });
 
 // why: catches runSerialMergeQueue leaving a dirty cherry-pick state instead of aborting cleanly on conflict
