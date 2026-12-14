@@ -1,0 +1,110 @@
+{
+  "version": "2.1.2",
+  "date": "2026-12-14",
+  "level": "patch",
+  "buildTitle": "Bundled Verify Coherence",
+  "brand": "Bedrock",
+  "area": "User runtime bundle and verify gate",
+  "title": "fix: bundle coherence-audit in user runtime (v2.1.2)",
+  "headline": "Bundles coherence-audit.mjs in the user runtime and fixes bundled verify SELF_ROOT.",
+  "alignment": "v2.1.2 hotfix unblocks bundled `kit-tools/verify.mjs --quick` on kit trees without weakening fail-closed coherence checks.",
+  "items": [
+    {
+      "id": "H1",
+      "kind": "fixed",
+      "reach": "kit",
+      "text": "Includes `scripts/coherence-audit.mjs` and its static imports in `scripts/kit.mjs` `runtimeEntries()` under `kit-tools/runtime/` so installed user runtimes carry the coherence audit script and its hashes.",
+      "evidence": "scripts/kit.mjs, tests/kit-install.test.mjs",
+      "where": "SPOF-04 runtime bundling in scripts/kit.mjs",
+      "before": "runtimeEntries() walked only scripts/kit.mjs and scripts/verify.mjs static imports, omitting dynamically spawned scripts/coherence-audit.mjs",
+      "after": "runtimeEntries() seeds scripts/coherence-audit.mjs in RUNTIME_SCRIPTS so it and its static imports are copied and hashed under kit-tools/runtime/",
+      "tests": [
+        "tests/kit-install.test.mjs::v2.1.2 bundled kit-tools/verify.mjs --quick runs coherence-audit from kit-tools/runtime and passes on a kit tree"
+      ]
+    },
+    {
+      "id": "H2",
+      "kind": "fixed",
+      "reach": "kit",
+      "text": "Resolves `SELF_ROOT` in `scripts/verify.mjs` to `kit-tools/runtime` when `runtime/VERSION` is present beside the bundled script, falling back to the repo parent when run from `scripts/`.",
+      "evidence": "scripts/verify.mjs, tests/kit-install.test.mjs",
+      "where": "SELF_ROOT resolution in scripts/verify.mjs",
+      "before": "Bundled kit-tools/verify.mjs resolved SELF_ROOT to its parent folder and failed closed looking for scripts/coherence-audit.mjs there",
+      "after": "Bundled verify.mjs resolves SELF_ROOT to kit-tools/runtime when runtime/VERSION exists, running the hashed runtime coherence-audit.mjs while staying fail-closed if missing",
+      "tests": [
+        "tests/kit-install.test.mjs::v2.1.2 bundled kit-tools/verify.mjs --quick runs coherence-audit from kit-tools/runtime and passes on a kit tree"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Add RUNTIME_SCRIPTS in scripts/kit.mjs instead of adding coherence-audit.mjs to RUNTIME_TOPS",
+      "why": "coherence-audit.mjs is invoked inside kit-tools/runtime/scripts/ by verify.mjs and needs no rewritten top-level copy in kit-tools/."
+    },
+    {
+      "decision": "Resolve SELF_ROOT via runtime/VERSION presence in scripts/verify.mjs matching kit.mjs",
+      "why": "Keeps bundled and repo-local invocations consistent while preserving fail-closed behavior if the runtime audit script is removed."
+    }
+  ],
+  "verification": [
+    "`node --test tests/kit-install.test.mjs` and `tests/merge-gate-server.test.mjs` pass (new bundled verify test failed first before the fix).",
+    "`verify.mjs --quick`, `coherence-audit.mjs`, `test-integrity.mjs`, `test-check.mjs`, `word-check.mjs`, `round-zero.mjs`, and `ci-install-check.mjs` pass.",
+    "`build-record.mjs check`, `kit.mjs build`, and `rule-map.mjs check` pass."
+  ],
+  "upgrading": "Run `install user` to refresh `kit-tools/verify.mjs` and `kit-tools/runtime/`; no project reinstall is required.",
+  "limits": "Local `approve.mjs` prior to upgrading the user install still invokes the installed v2.1.1 `kit-tools/verify.mjs` (the bug fixed by this release); once v2.1.2 is installed via `install user`, bundled `verify.mjs --quick` passes on kit trees.",
+  "tests": {
+    "before": 3445,
+    "after": 3446,
+    "flips": "new bundled verify test verified failing-first and passing after fix; CI runs full test-check and matrix"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bundled Verify Coherence (v2.1.2) bundles `coherence-audit.mjs` in the user runtime and fixes bundled `verify.mjs --quick` on kit trees.",
+    "visualCaption": "Deterministic Bedrock README v2 enforcement and workflow SVG visuals verified by SHA-256 manifest.",
+    "items": [
+      "Bundles `scripts/coherence-audit.mjs` and its static imports under `kit-tools/runtime/` in `scripts/kit.mjs`.",
+      "Resolves `SELF_ROOT` to `kit-tools/runtime` in bundled `scripts/verify.mjs` when `runtime/VERSION` is present."
+    ],
+    "safety": "Preserves fail-closed coherence checks when `scripts/coherence-audit.mjs` is missing from `SELF_ROOT`, hashes all newly bundled runtime files in `kit-install.json`, and adds zero dependencies."
+  },
+  "sweep": {
+    "tier": "Fix",
+    "commit": "61e4647dbb89ad18bcc8577abb0d26ebf4d7f0c5",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Zero secret shapes, no host paths, and no personal data touched."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; Node built-ins only."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII prose across VERSION, CHANGELOG.md, README.md, and build record."
+      },
+      {
+        "name": "Code security",
+        "result": "All newly bundled runtime files are hashed in kit-install.json and verify.mjs stays fail-closed when coherence-audit.mjs is absent."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "Failing-first test covers both bundled pass on a real kit tree and fail-closed missing-script path."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0
+    },
+    "accepted": [],
+    "deferred": [],
+    "fixes": []
+  }
+}
