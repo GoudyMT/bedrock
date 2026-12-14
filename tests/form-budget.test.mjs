@@ -144,3 +144,24 @@ test('form-budget.mjs CLI runs Stage-1 warn-only (exit 0), emits pure ASCII JSON
 	assert.equal(data.autoCut, 0);
 	assert.equal(fs.readFileSync(formFile, 'utf8'), original, 'Stage-1 meter must never modify form files');
 });
+
+// why: catches form-budget.mjs CLI ignoring --root and silently measuring the repository root instead of the fixture
+test('form-budget.mjs CLI --root measures only the fixture directory and reports its exact relative form path', () => {
+	assert.ok(fs.existsSync(SCRIPT), 'scripts/form-budget.mjs is missing');
+	const fixture = kitTemp.makeTemp('form-budget-root-');
+	const formDir = path.join(fixture, 'user', 'skills', 'brainstorm', 'references');
+	fs.mkdirSync(formDir, { recursive: true });
+	const formFile = path.join(formDir, 'question-craft.md');
+	const original = '# Question craft\n\nAim for 5-7 distinct ideas before judging any.\nNever skip owner approval.\n';
+	fs.writeFileSync(formFile, original);
+
+	const r = spawnSync(process.execPath, [SCRIPT, '--json', '--root', fixture], { encoding: 'utf8', timeout: 15000 });
+	assert.equal(r.status, 0, `CLI exited ${r.status}: ${r.stderr}`);
+	const data = JSON.parse(r.stdout);
+	assert.equal(data.forms.length, 1, `expected exactly 1 form under --root fixture, got ${data.forms.length}`);
+	assert.equal(data.forms[0].path, 'user/skills/brainstorm/references/question-craft.md');
+	assert.equal(data.forms[0].family, 'brainstorm');
+	assert.equal(data.totalBytes, Buffer.byteLength(original, 'utf8'));
+	assert.ok(data.boundaryCount >= 1, 'fixture must count BOUNDARY line');
+	assert.ok(data.strategyCount >= 1, 'fixture must count STRATEGY line');
+});

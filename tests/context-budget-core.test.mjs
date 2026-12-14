@@ -193,3 +193,63 @@ test('readRollbackLatch reads <git-common>/mask52-rollback.json and fails closed
 		assert.match(sym.reason, /symlink|link/i);
 	}
 });
+
+// why: catches maskObservation only keeping errors that happen to sit in the last 3 tail lines
+test('maskObservation preserves mid-output error lines separated from the tail by clean output', async () => {
+	const mod = await load();
+	const before = Array.from({ length: 40 }, (_, i) => `pre line ${i}: ${'a'.repeat(50)}`).join('\n');
+	const midErr = 'TypeError: mid-output failure in worker-7';
+	const after = Array.from({ length: 60 }, (_, i) => `post line ${i}: ${'b'.repeat(50)}`).join('\n');
+	const raw = `${before}\n${midErr}\n${after}\nfinal-clean-tail\n`;
+
+	const res = mod.maskObservation(raw, { maxBytes: 1500 });
+	assert.equal(res.masked, true);
+	assert.ok(res.maskedBytes <= 1500, `maskedBytes=${res.maskedBytes} must be <= 1500`);
+	assert.equal(res.preservedErrors, true, 'mid-output error must set preservedErrors: true');
+	assert.match(res.text, /mid-output failure in worker-7/, 'mid-output error line must be preserved');
+	assert.match(res.text, /final-clean-tail/, 'final tail line must also be preserved');
+});
+
+// why: catches non-finite or negative numbers bypassing evaluateStrictBoot or contextRotState fail-closed checks
+test('evaluateStrictBoot and contextRotState fail closed on non-finite, negative, or missing numbers', async () => {
+	const mod = await load();
+	const badBoots = [
+		{ startupTok: Number.NaN, mcpTok: 0, slipPct: 0 },
+		{ startupTok: 1000, mcpTok: Number.POSITIVE_INFINITY, slipPct: 0 },
+		{ startupTok: -1, mcpTok: 0, slipPct: 0 },
+		{ startupTok: 1000, mcpTok: 0, slipPct: Number.NaN },
+		{ startupTok: 1000, mcpTok: 0, slipPct: -0.5 },
+		{ startupTok: 1000, mcpTok: 0, slipPct: Number.POSITIVE_INFINITY },
+		{},
+	];
+	for (const input of badBoots) {
+		const res = mod.evaluateStrictBoot(input);
+		assert.equal(res.ok, false, `evaluateStrictBoot must fail closed for ${JSON.stringify(input)}`);
+		assert.ok(res.reasons.length > 0, `expected failure reason for ${JSON.stringify(input)}`);
+	}
+
+	for (const tokens of [Number.NaN, -1, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY, undefined, null, '1000']) {
+		const rot = mod.contextRotState({ tokens });
+		assert.equal(rot.state, 'rot', `contextRotState({ tokens: ${String(tokens)} }) must fail closed to rot`);
+	}
+	assert.equal(mod.contextRotState().state, 'rot', 'contextRotState() with no args must fail closed to rot');
+	assert.equal(mod.contextRotState({ tokens: 0 }).state, 'ok', 'contextRotState({ tokens: 0 }) stays ok');
+});
+
+// why: catches readRollbackLatch treating {} or null JSON or missing commonDir as unlatched
+test('readRollbackLatch fails closed on empty object {}, null JSON, and missing commonDir', async () => {
+	const mod = await load();
+	const common = kitTemp.makeTemp('mask52-edge-');
+	const latchPath = path.join(common, 'mask52-rollback.json');
+
+	fs.writeFileSync(latchPath, '{}\n');
+	assert.equal(mod.readRollbackLatch(common).latched, true, '{} without active: false must fail closed');
+
+	fs.writeFileSync(latchPath, 'null\n');
+	assert.equal(mod.readRollbackLatch(common).latched, true, 'null JSON must fail closed');
+
+	assert.equal(mod.readRollbackLatch('').latched, true, 'empty commonDir must fail closed');
+	assert.equal(mod.readRollbackLatch('   ').latched, true, 'whitespace commonDir must fail closed');
+	assert.equal(mod.readRollbackLatch(null).latched, true, 'null commonDir must fail closed');
+	assert.equal(mod.readRollbackLatch(undefined).latched, true, 'undefined commonDir must fail closed');
+});

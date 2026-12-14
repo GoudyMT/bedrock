@@ -341,3 +341,184 @@ test('#62 checkManifestHandoffParity latches hub-ops-rollback.json on null manif
 	assert.equal(mismatched.ok, false, 'expectBuild not matching handoffPath must fail closed');
 	assert.equal(fs.existsSync(path.join(rbMis, 'hub-ops-rollback.json')), true, 'hub-ops-rollback.json latches on expectBuild/handoffPath mismatch');
 });
+
+// why: catches #56 accepting wrong-key HMAC, future signed.at (nowMs < at), or corrupt/non-array spentFile
+test('#56 verifyHandoff rejects wrong-key HMAC, future signed.at (nowMs < at), and corrupt or non-array spentFile', () => {
+	const dir = kitTemp.makeTemp('pre-b6-hs56-extra-');
+	const rb = path.join(dir, 'rb');
+	fs.mkdirSync(rb, { recursive: true });
+	const hmacKey = 'a'.repeat(32);
+	const wrongKey = 'b'.repeat(32);
+	const nowMs = 1_700_000_000_000;
+
+	// 1. Wrong-key HMAC fails with BAD_SIGNATURE
+	const signed = signHandoff({ context: 'ctx-1', family: 'claude', step: 1, strict: true }, hmacKey, { nowMs });
+	const wrongRes = verifyHandoff(signed, wrongKey, { spentFile: path.join(dir, 'spent-1.json'), rollbackDir: rb, nowMs: nowMs + 1000, expectContext: 'ctx-1' });
+	assert.equal(wrongRes.ok, false, 'wrong HMAC key must fail closed');
+	assert.equal(wrongRes.code, 'BAD_SIGNATURE');
+
+	// 2. Future signed.at (nowMs < signed.at) fails with STALE_HANDOFF
+	const futureRes = verifyHandoff(signed, hmacKey, { spentFile: path.join(dir, 'spent-2.json'), rollbackDir: rb, nowMs: nowMs - 1000, expectContext: 'ctx-1' });
+	assert.equal(futureRes.ok, false, 'future signed.at (nowMs < at) must fail closed');
+	assert.equal(futureRes.code, 'STALE_HANDOFF');
+
+	// 3. Corrupt JSON spentFile fails with SPENT_FILE_CORRUPT
+	const corruptSpent = path.join(dir, 'spent-corrupt.json');
+	fs.writeFileSync(corruptSpent, '{not-json');
+	const corruptRes = verifyHandoff(signed, hmacKey, { spentFile: corruptSpent, rollbackDir: rb, nowMs: nowMs + 1000, expectContext: 'ctx-1' });
+	assert.equal(corruptRes.ok, false, 'corrupt spentFile must fail closed');
+	assert.equal(corruptRes.code, 'SPENT_FILE_CORRUPT');
+
+	// 4. Non-array JSON spentFile fails with SPENT_FILE_CORRUPT
+	const objSpent = path.join(dir, 'spent-obj.json');
+	fs.writeFileSync(objSpent, '{"spent":true}\n');
+	const objRes = verifyHandoff(signed, hmacKey, { spentFile: objSpent, rollbackDir: rb, nowMs: nowMs + 1000, expectContext: 'ctx-1' });
+	assert.equal(objRes.ok, false, 'non-array spentFile must fail closed');
+	assert.equal(objRes.code, 'SPENT_FILE_CORRUPT');
+});
+
+// why: catches #59 evaluateB5bRouting missing bad rows, nested/circular sess values throwing or slipping through, or toJSON mutating serialized rows
+test('#59 evaluateB5bRouting and appendB5bShadowRow reject bad rows, nested/circular sess, and ignore custom toJSON', () => {
+	const keys = [...B5B_SESS_KEYS];
+	const validRow = { at: '2026-12-14T13:00:00Z', route: 'fast', sess: { [keys[0]]: 'v1', [keys[1]]: 2 } };
+
+	// 1. evaluateB5bRouting rejects bad row and latches b5b-routing-rollback.json
+	const rbBad = kitTemp.makeTemp('pre-b6-b5b-eval-bad-');
+	const evalBad = evaluateB5bRouting([validRow, { at: '2026-12-14T13:00:00Z', route: 'fast', evRef: 'e1', sess: { [keys[0]]: 'v1' } }], { rollbackDir: rbBad });
+	assert.equal(evalBad.ok, false, 'evaluateB5bRouting must reject bad row');
+	assert.equal(evalBad.code, 'EVREF_FORBIDDEN');
+	const latchRec = JSON.parse(fs.readFileSync(path.join(rbBad, 'b5b-routing-rollback.json'), 'utf8'));
+	assert.equal(latchRec.active, true);
+	assert.equal(latchRec.reason, 'EVREF_FORBIDDEN');
+	assert.equal(evaluateB5bRouting([validRow], { rollbackDir: rbBad }).code, 'ROLLBACK_ACTIVE');
+
+	// 2. Nested object in sess fails closed with ROW_VALUE in both append and evaluate
+	const rbNest = kitTemp.makeTemp('pre-b6-b5b-nest-');
+	const nestRow = { at: '2026-12-14T13:00:00Z', route: 'fast', sess: { [keys[0]]: { hidden: 'secret' } } };
+	const nestAppend = appendB5bShadowRow(path.join(rbNest, 'shadow.jsonl'), nestRow, { rollbackDir: rbNest });
+	assert.equal(nestAppend.ok, false, 'nested sess object must fail closed');
+	assert.equal(nestAppend.code, 'ROW_VALUE');
+
+	const rbNestEval = kitTemp.makeTemp('pre-b6-b5b-nest-eval-');
+	const nestEval = evaluateB5bRouting([nestRow], { rollbackDir: rbNestEval });
+	assert.equal(nestEval.ok, false, 'evaluateB5bRouting must reject nested sess object');
+	assert.equal(nestEval.code, 'ROW_VALUE');
+
+	// 3. Circular sess (sess.id = sess) fails closed with ROW_VALUE instead of throwing
+	const rbCirc = kitTemp.makeTemp('pre-b6-b5b-circ-');
+	const circSess = {};
+	circSess[keys[0]] = circSess;
+	const circRow = { at: '2026-12-14T13:00:00Z', route: 'fast', sess: circSess };
+	const circRes = appendB5bShadowRow(path.join(rbCirc, 'shadow.jsonl'), circRow, { rollbackDir: rbCirc });
+	assert.equal(circRes.ok, false, 'circular sess must fail closed');
+	assert.equal(circRes.code, 'ROW_VALUE');
+
+	const rbCircEval = kitTemp.makeTemp('pre-b6-b5b-circ-eval-');
+	const circEval = evaluateB5bRouting([circRow], { rollbackDir: rbCircEval });
+	assert.equal(circEval.ok, false, 'evaluateB5bRouting must reject circular sess without throwing');
+	assert.equal(circEval.code, 'ROW_VALUE');
+
+	// 4. Prototype toJSON cannot inject unvalidated keys into JSON.stringify
+	const rbProto = kitTemp.makeTemp('pre-b6-b5b-proto-');
+	const shadowFile = path.join(rbProto, 'shadow.jsonl');
+	const proto = { toJSON() { return { evRef: 'injected' }; } };
+	const protoRow = Object.assign(Object.create(proto), { at: '2026-12-14T13:00:00Z', route: 'fast', sess: { [keys[0]]: 'ok' } });
+	const protoRes = appendB5bShadowRow(shadowFile, protoRow, { rollbackDir: rbProto });
+	assert.equal(protoRes.ok, true, `plain-copied row must succeed: ${JSON.stringify(protoRes)}`);
+	const parsed = JSON.parse(fs.readFileSync(shadowFile, 'utf8').trim());
+	assert.equal('evRef' in parsed, false, 'prototype toJSON must not inject evRef');
+	assert.equal(parsed.route, 'fast');
+});
+
+// why: catches #62 parity check missing path/build/marker mismatches or failing on Windows backslash handoffPath
+test('#62 checkManifestHandoffParity catches path, build, and marker mismatches and normalizes backslash handoffPath', () => {
+	const goodHandoff = { handoffPath: 'docs/handoffs/build-42.md', expectBuild: 'build-42', markers: ['M1', 'M2'] };
+	const goodManifest = { build: 'build-42', handoffPath: 'docs/handoffs/build-42.md', markers: ['M1', 'M2'] };
+
+	// 1. handoffPath mismatch
+	const rbPath = kitTemp.makeTemp('pre-b6-par-path-');
+	const pathMis = checkManifestHandoffParity({ ...goodManifest, handoffPath: 'docs/handoffs/other.md' }, goodHandoff, { rollbackDir: rbPath });
+	assert.equal(pathMis.ok, false);
+	assert.equal(pathMis.code, 'HANDOFF_PATH_MISMATCH');
+
+	// 2. manifest.build mismatch (handoffPath matches expectBuild, manifest.build differs)
+	const rbBuild = kitTemp.makeTemp('pre-b6-par-build-');
+	const buildMis = checkManifestHandoffParity({ ...goodManifest, build: 'build-99' }, goodHandoff, { rollbackDir: rbBuild });
+	assert.equal(buildMis.ok, false);
+	assert.equal(buildMis.code, 'BUILD_MISMATCH');
+
+	// 3. Marker mismatch (missing and extra)
+	const rbMark1 = kitTemp.makeTemp('pre-b6-par-mark1-');
+	const markMis1 = checkManifestHandoffParity({ ...goodManifest, markers: ['M1'] }, goodHandoff, { rollbackDir: rbMark1 });
+	assert.equal(markMis1.ok, false);
+	assert.equal(markMis1.code, 'MARKER_MISMATCH');
+
+	const rbMark2 = kitTemp.makeTemp('pre-b6-par-mark2-');
+	const markMis2 = checkManifestHandoffParity({ ...goodManifest, markers: ['M1', 'M2', 'M3'] }, goodHandoff, { rollbackDir: rbMark2 });
+	assert.equal(markMis2.ok, false);
+	assert.equal(markMis2.code, 'MARKER_MISMATCH');
+
+	// 4. Backslash handoffPath normalizes cleanly to basename build-42
+	const rbWin = kitTemp.makeTemp('pre-b6-par-win-');
+	const winRes = checkManifestHandoffParity(
+		{ build: 'build-42', handoffPath: 'docs\\handoffs\\build-42.md', markers: ['M1', 'M2'] },
+		{ handoffPath: 'docs\\handoffs\\build-42.md', expectBuild: 'build-42', markers: ['M1', 'M2'] },
+		{ rollbackDir: rbWin },
+	);
+	assert.equal(winRes.ok, true, `backslash handoffPath must normalize: ${JSON.stringify(winRes)}`);
+});
+
+// why: catches rollback latches not recording active JSON, not blocking subsequent calls, or failing to rewrite an inactive plain latch file
+test('all rollback latches write readable active JSON, enforce ROLLBACK_ACTIVE on read-back, and rewrite inactive plain latch files', () => {
+	const keys = [...B5B_SESS_KEYS];
+	const validRow = { at: '2026-12-14T13:00:00Z', route: 'fast', sess: { [keys[0]]: 'v1' } };
+	const goodHandoff = { handoffPath: 'docs/handoffs/build-42.md', expectBuild: 'build-42', markers: ['M1'] };
+	const goodManifest = { build: 'build-42', handoffPath: 'docs/handoffs/build-42.md', markers: ['M1'] };
+
+	const cases = [
+		{
+			file: 'rot200k-rollback.json',
+			trigger: (rb) => evaluateRotationMeter({ tokens: 120000, softWarn: 100000, hardRotate: 135000, mode: 'active', nS: 4 }, { rollbackDir: rb }),
+			followUp: (rb) => evaluateRotationMeter({ tokens: 100000, softWarn: 200000, hardRotate: 235000, mode: 'active', nS: 4 }, { rollbackDir: rb }),
+			expectedReason: 'INVALID_ROTATION_CAP',
+		},
+		{
+			file: 'b5b-routing-rollback.json',
+			trigger: (rb) => appendB5bShadowRow(path.join(rb, 'shadow.jsonl'), { at: '2026-12-14T13:00:00Z', route: 'fast', evRef: 'bad', sess: { [keys[0]]: 'v1' } }, { rollbackDir: rb }),
+			followUp: (rb) => appendB5bShadowRow(path.join(rb, 'shadow.jsonl'), validRow, { rollbackDir: rb }),
+			expectedReason: 'EVREF_FORBIDDEN',
+		},
+		{
+			file: 'hub-ops-rollback.json',
+			trigger: (rb) => checkManifestHandoffParity(null, goodHandoff, { rollbackDir: rb }),
+			followUp: (rb) => checkManifestHandoffParity(goodManifest, goodHandoff, { rollbackDir: rb }),
+			expectedReason: 'MANIFEST_OR_HANDOFF_MISSING',
+		},
+	];
+
+	for (const c of cases) {
+		// Fresh dir: trigger writes active latch JSON and follow-up fails with ROLLBACK_ACTIVE
+		const rbFresh = kitTemp.makeTemp('pre-b6-latch-fresh-');
+		const r1 = c.trigger(rbFresh);
+		assert.equal(r1.ok, false, `${c.file} trigger must fail`);
+		const rec1 = JSON.parse(fs.readFileSync(path.join(rbFresh, c.file), 'utf8'));
+		assert.equal(rec1.active, true, `${c.file} must have active: true`);
+		assert.equal(rec1.reason, c.expectedReason, `${c.file} must record reason`);
+		assert.equal(typeof rec1.at, 'string', `${c.file} must record ISO timestamp`);
+		const f1 = c.followUp(rbFresh);
+		assert.equal(f1.ok, false, `${c.file} must block follow-up`);
+		assert.equal(f1.code, 'ROLLBACK_ACTIVE', `${c.file} follow-up must return ROLLBACK_ACTIVE`);
+
+		// Pre-existing inactive plain latch file ({ active: false }): trigger must rewrite it to active: true
+		const rbInactive = kitTemp.makeTemp('pre-b6-latch-inactive-');
+		fs.writeFileSync(path.join(rbInactive, c.file), JSON.stringify({ active: false, reason: 'previously-cleared' }) + '\n');
+		const r2 = c.trigger(rbInactive);
+		assert.equal(r2.ok, false, `${c.file} trigger over inactive latch must fail`);
+		const rec2 = JSON.parse(fs.readFileSync(path.join(rbInactive, c.file), 'utf8'));
+		assert.equal(rec2.active, true, `${c.file} inactive latch must be rewritten to active: true`);
+		assert.equal(rec2.reason, c.expectedReason, `${c.file} rewritten latch must record new reason`);
+		const f2 = c.followUp(rbInactive);
+		assert.equal(f2.ok, false, `${c.file} rewritten latch must block follow-up`);
+		assert.equal(f2.code, 'ROLLBACK_ACTIVE', `${c.file} rewritten latch follow-up must return ROLLBACK_ACTIVE`);
+	}
+});
