@@ -291,9 +291,11 @@ if [ ! -f "$guard" ]; then
   exit 1
 fi
 printf '%s\n' "$refs" | node "$guard" "$1" "$2" || exit 1
-# A push that only deletes sends no tree to check. A sealed kit-guard run folder holds .claude/ only, no scripts/ to run.
-if [ -f "$(dirname "$0")/../scripts/verify.mjs" ] && printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then
-  node "$(dirname "$0")/../scripts/verify.mjs" --ci-parity || { echo "Push blocked: CI's tracked-tree checks fail here (node scripts/verify.mjs --ci-parity). Fix them, then push." >&2; exit 1; }
+# The tree checked is the one being pushed, with a base to measure from. A push that only deletes sends no tree to check.
+if [ -f ./scripts/kit.mjs ] && [ -f ./scripts/verify.mjs ] &&
+  { git rev-parse -q --verify 'origin/main^{commit}' >/dev/null 2>&1 || git rev-parse -q --verify 'main^{commit}' >/dev/null 2>&1; } &&
+  printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then
+  node ./scripts/verify.mjs --ci-parity || { echo "Push blocked: CI's tracked-tree checks fail here (node scripts/verify.mjs --ci-parity). Fix them, then push." >&2; exit 1; }
 fi
 # Logged last, as project/.githooks/pre-push logs it: owner-yes.cjs reads this log, so a logged owner push spends the
 # yes it went on. An owner push the log cannot record does not go.

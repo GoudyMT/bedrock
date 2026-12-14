@@ -958,13 +958,23 @@ fi
 guard="$(dirname "$0")/../.claude/ci-push-guard.mjs"
 if [ -f "$guard" ]; then
   printf '%s\n' "$refs" | node "$guard" "$1" "$2" || exit 1
+else
+  # The guard judges only a GitHub push (release-check.mjs repoOf), so only that push is held without it.
+  case "$2" in
+    https://github.com/*|git@github.com:*|ssh://git@github.com/*)
+      echo "Push blocked: the CI push guard (.claude/ci-push-guard.mjs) is missing; reinstall the kit." >&2
+      exit 1 ;;
+  esac
 fi
 # The kit source also passes CI's tracked-tree checks here first, run whole on every push. An installed project has none:
-# its own scripts/ folder is never run from this hook. A push that only deletes sends no tree to check.
+# its own scripts/ folder is never run from this hook (only a hook inside the kit's checkout gets here), and the tree
+# checked is the one being pushed, with a base to measure from. A push that only deletes sends no tree to check.
 case "$up" in
   */project)
-    if [ -f "$up/../scripts/kit.mjs" ] && printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then
-      node "$up/../scripts/verify.mjs" --ci-parity || { echo "Push blocked: CI's tracked-tree checks fail here (node scripts/verify.mjs --ci-parity). Fix them, then push." >&2; exit 1; }
+    if [ -f "$up/../scripts/verify.mjs" ] && [ -f ./scripts/kit.mjs ] && [ -f ./scripts/verify.mjs ] &&
+      { git rev-parse -q --verify 'origin/main^{commit}' >/dev/null 2>&1 || git rev-parse -q --verify 'main^{commit}' >/dev/null 2>&1; } &&
+      printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then
+      node ./scripts/verify.mjs --ci-parity || { echo "Push blocked: CI's tracked-tree checks fail here (node scripts/verify.mjs --ci-parity). Fix them, then push." >&2; exit 1; }
     fi ;;
 esac
 # Logged last: an owner push the log cannot record does not go.

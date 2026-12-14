@@ -15,7 +15,7 @@ import { repoOf } from './release-check.mjs';
 const ZERO = /^0+$/;
 const SHA = /^[0-9a-f]{40,64}$/i;
 const HEADS = 'refs/heads/';
-const AI_MARKERS = ['AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT'];
+const AI_MARKERS = ['AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT', 'CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID'];
 
 const parsed = (r) => {
 	try {
@@ -59,8 +59,10 @@ export function evaluatePushGuard({ refUpdates = [], gh, localState = null, env 
 	let held = '';
 	for (const u of updates) {
 		const branch = u.rref.slice(HEADS.length);
+		// A name that reads as an option never reaches gh.
+		if (branch.startsWith('-')) return out(false, false, `the branch name ${branch} starts with "-"`);
 		if (localState && localState.hasPr === false && (!localState.branch || localState.branch === branch)) continue;
-		const prs = parsed(call(['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,state,isDraft,headRefName']));
+		const prs = parsed(call(['pr', 'list', `--head=${branch}`, '--state', 'open', '--json', 'number,state,isDraft,headRefName']));
 		if (!prs) {
 			warning = `gh could not be asked about ${branch}, so its running checks are unknown`;
 			continue;

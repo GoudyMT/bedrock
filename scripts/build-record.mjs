@@ -158,7 +158,7 @@ export const fixLine = (f) => `${String(f.text).trim().replace(/\.$/, '')}. Fixe
 // file it covers is release metadata. Agent instruction files and eval records are never metadata, wherever they sit.
 const META_ONLY = 'none: metadata-only';
 const META_ONLY_ALLOW = [/^README\.md$/, /^CHANGELOG\.md$/, /^VERSION$/, /^docs\/(?!evals\/)(?:[\w.-]+\/)*[\w.-]+\.(?:md|json|svg|png)$/i];
-const metaOnlyAllowed = (file) => typeof file === 'string' && !file.split('/').some((s) => s === '..' || /^(agents|claude)\.md$/i.test(s)) && META_ONLY_ALLOW.some((re) => re.test(file));
+const metaOnlyAllowed = (file) => typeof file === 'string' && !file.split('/').some((s) => s === '.' || s === '..' || /^(evals|agents\.md|claude\.md)$/i.test(s)) && META_ONLY_ALLOW.some((re) => re.test(file));
 const claimsMetaOnly = (rec) => ({
 	items: (Array.isArray(rec.items) ? rec.items : []).filter((it) => it && (it.test === META_ONLY || it.tests === META_ONLY)),
 	fixes: (rec.sweep && Array.isArray(rec.sweep.fixes) ? rec.sweep.fixes : []).filter((f) => f && f.test === META_ONLY),
@@ -212,7 +212,8 @@ function parityState(root, base) {
 	if (!head) faults.push('kit.config.json has no whole buildRecordParity (mode shadow or enforce, rollback true or false)');
 	let trusted = head;
 	if (base) {
-		const shown = safeSpawn.gitRead(root, ['show', '--end-of-options', `${base}:kit.config.json`], { encoding: 'utf8' });
+		// gitRead drops GIT_NO_REPLACE_OBJECTS, so the flag keeps a replace ref from passing as the base's file.
+		const shown = safeSpawn.gitRead(root, ['--no-replace-objects', 'show', '--end-of-options', `${base}:kit.config.json`], { encoding: 'utf8' });
 		trusted = shown.status === 0 ? parityOf(shown.stdout) : null;
 		if (!trusted) faults.push(`the kit.config.json at ${base} has no whole buildRecordParity`);
 	}
@@ -626,7 +627,7 @@ function dualBody(rec, render, standard) {
 	const { card, sweep: s } = rec;
 	const f = s.findings;
 	const fixes = s.fixes || [];
-	const tested = fixes.filter((x) => x.test !== NO_TEST).length;
+	const tested = fixes.filter((x) => x.test !== NO_TEST && x.test !== META_ONLY).length;
 	const safety = (rec.release && rec.release.safety) || rec.upgrading || 'Run `install user` first, then `install project` in each project.';
 	const out = [`## ${rec.buildTitle} (v${rec.version})`, '', card.brief.trim(), '', '### Visuals', ''];
 	for (const v of card.visuals) out.push(`What to look at: ${v.look.trim()}`, '', `![${v.alt}](${v.src})`, '');
@@ -666,8 +667,9 @@ export function prBody(rec, opts = {}) {
 	const hcAccepted = (s.accepted || []).filter((a) => /^(high|critical)\b/i.test(String(a)));
 	out.push(`- **High and critical findings:** ${hc ? `${hc}, each fixed here or accepted by the owner:\n${count([...hcFixes, ...hcAccepted]) || ''}` : 'none.'}`);
 	// K105: the line says only what the rows hold; the verdict of each named test is CI's test check's to state.
-	const tested = fixes.filter((f) => f.test !== NO_TEST).length;
-	out.push(`- **Fix tests:** ${tested} ${tested === 1 ? 'names' : 'name'} a test, its verdict in CI's test check; ${fixes.length - tested} with ${NO_TEST}.`);
+	const meta = fixes.filter((f) => f.test === META_ONLY).length;
+	const tested = fixes.filter((f) => f.test !== NO_TEST && f.test !== META_ONLY).length;
+	out.push(`- **Fix tests:** ${tested} ${tested === 1 ? 'names' : 'name'} a test, its verdict in CI's test check; ${fixes.length - tested - meta} with ${NO_TEST}${meta ? `; ${meta} with ${META_ONLY}` : ''}.`);
 	out.push(`- **Deferred:** ${count(s.deferred) ? `\n${count(s.deferred)}` : 'none.'}`);
 	out.push(`- **Accepted risks:** ${count(s.accepted) ? `\n${count(s.accepted)}` : 'none.'}`);
 	out.push('- **Secrets:** no secrets or account information in the diff.', '', `Version alignment: YES. ${rec.alignment || `v${rec.version} is the ${rec.level} release this build plans.`}`, '');
@@ -768,7 +770,7 @@ const TEST_LINE = /^\s*test\(/;
  */
 function testCounts(root, base, head) {
 	const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' };
-	const git = (args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', env, windowsHide: true, maxBuffer: 1 << 28 });
+	const git = (args) => safeSpawn.gitRead(root, ['--no-replace-objects', ...args], { encoding: 'utf8', maxBuffer: 1 << 28 });
 	const shaOf = (ref) => { const r = git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]); return r.status === 0 ? r.stdout.trim() : null; };
 	const fault = { fault: `the tests cannot be counted: PR_BASE ${base} and PR_HEAD ${head} are not both readable commits with a merge base` };
 	const [b, h] = [shaOf(base), shaOf(head)];
@@ -793,8 +795,7 @@ function testCounts(root, base, head) {
 function metaOnlyDiffProblems(root, rec, { mergeBase, head }) {
 	const { items } = claimsMetaOnly(rec);
 	if (!items.length) return [];
-	const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' };
-	const git = (args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', env, windowsHide: true, maxBuffer: 1 << 28 });
+	const git = (args) => safeSpawn.gitRead(root, ['--no-replace-objects', ...args], { encoding: 'utf8', maxBuffer: 1 << 28 });
 	const all = git(['diff', '--no-renames', '--name-only', '-z', mergeBase, head]);
 	const moved = git(['diff', '-M', '--diff-filter=R', '--name-status', '-z', mergeBase, head]);
 	if (all.status !== 0 || moved.status !== 0) return [`git diff failed, so the ${META_ONLY} files cannot be checked`];
@@ -874,7 +875,8 @@ export function checkRepo(root, file, { closeout = true, base = process.env.PR_B
 	const inRepo = safeSpawn.gitRead(root, ['rev-parse', '--git-dir'], { encoding: 'utf8' }).status === 0;
 	for (const f of (inRepo && rec.sweep && Array.isArray(rec.sweep.fixes) ? rec.sweep.fixes : [])) {
 		if (!f || typeof f.commit !== 'string' || !f.commit.trim()) continue;
-		const shown = safeSpawn.gitRead(root, ['show', '--name-only', '--format=', '--end-of-options', `${f.commit}^{commit}`], { encoding: 'utf8' });
+		// Both names of a rename, and a merge's changes against its first parent, so neither hides a file.
+		const shown = safeSpawn.gitRead(root, ['show', '--no-renames', '-m', '--first-parent', '--name-only', '--format=', '--end-of-options', `${f.commit}^{commit}`], { encoding: 'utf8' });
 		if (shown.status !== 0) { found.push(`fix ${f.id} commit ${f.commit} is not a commit here`); continue; }
 		const guarded = shown.stdout.split('\n').filter((p) => GUARDED.test(p));
 		if ((f.test === NO_TEST || f.test === META_ONLY) && guarded.length) found.push(`fix ${f.id} changes ${guarded.join(', ')}, a guard or gate file: mark it security and name its test`);

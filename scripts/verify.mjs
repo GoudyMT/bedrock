@@ -173,7 +173,7 @@ function unpackBase(root, commit, dir) {
 	if (listed.status !== 0) throw new CannotRun(`the base commit's files cannot be listed: ${String(listed.stderr).trim()}`);
 	const rows = listed.stdout.split('\0')
 		.map((row) => /^100(?:644|755) blob ([0-9a-f]+)\t([\s\S]+)$/.exec(row))
-		.filter((m) => m && !m[2].split('/').includes('..'));
+		.filter((m) => m && !m[2].split(/[\\/]/).includes('..'));
 	if (!rows.length) return;
 	// From node's own folder, so a git.exe planted in the tree is not the one found first on Windows.
 	const got = spawnSync('git', ['--no-replace-objects', '-C', root, 'cat-file', '--batch'], { cwd: path.dirname(process.execPath), input: rows.map((m) => `${m[1]}\n`).join(''), env, timeout: 90000, maxBuffer: 4 * MAX_BUFFER, windowsHide: true });
@@ -182,7 +182,7 @@ function unpackBase(root, commit, dir) {
 	for (const [, , rel] of rows) {
 		const eol = got.stdout.indexOf(10, at);
 		const size = Number(got.stdout.toString('latin1', at, eol).split(' ')[2]);
-		if (eol < 0 || !Number.isInteger(size)) throw new CannotRun(`the base commit's ${rel} cannot be read`);
+		if (eol < 0 || !Number.isInteger(size) || size < 0 || eol + 1 + size > got.stdout.length) throw new CannotRun(`the base commit's ${rel} cannot be read`);
 		const file = path.join(dir, rel);
 		fs.mkdirSync(path.dirname(file), { recursive: true });
 		fs.writeFileSync(file, got.stdout.subarray(eol + 1, eol + 1 + size));

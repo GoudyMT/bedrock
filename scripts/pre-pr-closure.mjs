@@ -12,7 +12,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { isMain } from '../project/.claude/cli.mjs';
 
-const INSTALLER = 'scripts/install.mjs';
+// The kit's own installer, and the name a test repo gives its one.
+const INSTALLERS = ['scripts/kit.mjs', 'scripts/install.mjs'];
 // A quoted path under a shipped folder, or one that climbs out of the repo.
 const INSTALL_REF = /(['"])((?:\.\.[\\/]|(?:project|user|scripts)\/)[A-Za-z0-9_.\\/ -]*[A-Za-z0-9_-]\.[A-Za-z0-9]+)\1/g;
 
@@ -38,20 +39,25 @@ const inside = (root, rel) => {
  *     opts: { repoDir }
  *
  * Returns:
- *     { ok, findings }; a repo with no installer has nothing to close.
+ *     { ok, findings }; a repo with no installer is a finding, never a vacuous pass.
  */
 export function checkInstallClosure({ repoDir }) {
-	const text = textOf(path.join(repoDir, INSTALLER));
-	if (text === null) return verdict([]);
 	const findings = [];
-	for (const m of text.matchAll(INSTALL_REF)) {
-		const rel = m[2];
-		// A module's own relative import is not an install target.
-		const lineStart = text.lastIndexOf('\n', m.index) + 1;
-		if (/\b(?:import|from|require)\b[^\n]*$/.test(text.slice(lineStart, m.index))) continue;
-		if (!inside(repoDir, rel)) findings.push(`${INSTALLER}: ${rel} leaves the repo`);
-		else if (!fs.existsSync(path.join(repoDir, rel))) findings.push(`${INSTALLER}: ${rel} is missing`);
+	let read = 0;
+	for (const installer of INSTALLERS) {
+		const text = textOf(path.join(repoDir, installer));
+		if (text === null) continue;
+		read++;
+		for (const m of text.matchAll(INSTALL_REF)) {
+			const rel = m[2];
+			// A module's own relative import is not an install target.
+			const lineStart = text.lastIndexOf('\n', m.index) + 1;
+			if (/\b(?:import|from|require)\b[^\n]*$/.test(text.slice(lineStart, m.index))) continue;
+			if (!inside(repoDir, rel)) findings.push(`${installer}: ${rel} leaves the repo`);
+			else if (!fs.existsSync(path.join(repoDir, rel))) findings.push(`${installer}: ${rel} is missing`);
+		}
 	}
+	if (!read) findings.push(`install closure: no installer to read (${INSTALLERS.join(' or ')})`);
 	return verdict(findings);
 }
 

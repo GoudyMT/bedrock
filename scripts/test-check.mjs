@@ -193,12 +193,49 @@ let cliStaticOnly = false;
 // What a record says instead of a test for release metadata (RETRO-G1 M3). The build record check holds the rest: the
 // files it covers, the base's own setting and the local rollback switch.
 const META_ONLY = 'none: metadata-only';
-function metaOnlyOpen(root, version) {
+const ROLLBACK_FILE = 'build-record-parity-rollback.json';
+const ROLLBACK_MAX_BYTES = 4096;
+
+// The local rollback switch, read as build-record.mjs reads it: a small plain file opened without following a link.
+// Anything else there counts as rolled back.
+function rolledBack(root) {
+	const common = git(root, 'rev-parse', '--git-common-dir');
+	if (common.status !== 0) return true;
+	const at = path.join(path.resolve(root, common.stdout.trim()), ROLLBACK_FILE);
+	try {
+		if (!fs.lstatSync(at).isFile()) return true;
+	} catch (e) {
+		return e.code !== 'ENOENT';
+	}
+	let fd = null;
+	try {
+		fd = fs.openSync(at, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+		const st = fs.fstatSync(fd);
+		if (!st.isFile() || st.size > ROLLBACK_MAX_BYTES) return true;
+		const buf = Buffer.alloc(st.size);
+		fs.readSync(fd, buf, 0, st.size, 0);
+		return JSON.parse(buf.toString('utf8'))?.rollback !== false;
+	} catch {
+		return true;
+	} finally {
+		if (fd !== null) fs.closeSync(fd);
+	}
+}
+
+// With a base, the base's own kit.config.json must say enforce too, so a pull request cannot switch the mode on for itself.
+function metaOnlyOpen(root, version, base) {
 	const [major, minor] = String(version).split('.').map(Number);
 	if (!(major > 2 || (major === 2 && minor >= 2))) return false;
-	try {
-		const parity = JSON.parse(fs.readFileSync(path.join(root, 'kit.config.json'), 'utf8')).buildRecordParity;
+	const on = (raw) => {
+		const parity = JSON.parse(raw)?.buildRecordParity;
 		return parity?.mode === 'enforce' && parity.rollback === false;
+	};
+	try {
+		if (base) {
+			const shown = git(root, '--no-replace-objects', 'show', `${base}:kit.config.json`);
+			if (shown.status !== 0 || !on(shown.stdout)) return false;
+		}
+		return on(fs.readFileSync(path.join(root, 'kit.config.json'), 'utf8')) && !rolledBack(root);
 	} catch { return false; }
 }
 
@@ -474,7 +511,7 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 	}
 	// M3: a "none: metadata-only" claim is judged from the files alone, so --static-only holds it too.
 	if (record && !windowsPart && (!slice || slice.i === 0)) {
-		const open = metaOnlyOpen(root, version);
+		const open = metaOnlyOpen(root, version, baseSha);
 		const only = 'is accepted only from 2.2.0 with buildRecordParity.mode enforce and rollback false';
 		for (const i of items) if (i && (i.test === META_ONLY || i.tests === META_ONLY) && !open) note(i.id, 'A5', `"${META_ONLY}" ${only}`);
 		for (const f of record) {
