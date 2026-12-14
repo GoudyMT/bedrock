@@ -326,7 +326,7 @@ function loopRuns(common) {
 	return state;
 }
 
-const LOOPBACK_URL = /^http:\/\/127\.0\.0\.1:\d{1,5}\/$/;
+const LOOPBACK_URL = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/$/;
 // What a browser needs to start. Everything else stays behind, so no token, key or database address reaches it.
 const BROWSER_ENV = /^(?:PATH|PATHEXT|HOME|USER|LOGNAME|USERPROFILE|HOMEDRIVE|HOMEPATH|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|LANG|LC_[A-Z_]+|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_[A-Z_]+|DBUS_SESSION_BUS_ADDRESS|WSL_DISTRO_NAME|WSL_INTEROP)$/i;
 
@@ -348,7 +348,10 @@ export function isUncPath(p) {
  *     or headless machine, or a Windows folder that is not a local path
  */
 export function launchPlan({ url, platform, env = {} }) {
-	if (!LOOPBACK_URL.test(String(url))) return null;
+	const match = LOOPBACK_URL.exec(String(url));
+	if (!match) return null;
+	const port = Number(match[1]);
+	if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
 	const names = Object.keys(env);
 	const get = (name) => env[names.find((k) => k.toUpperCase() === name.toUpperCase())];
 	if (env.CI || env.GITHUB_ACTIONS || env.NODE_TEST_CONTEXT || env.KIT_NO_DASHBOARD === '1') return null;
@@ -358,7 +361,7 @@ export function launchPlan({ url, platform, env = {} }) {
 	if (platform === 'win32') {
 		// The system's own rundll32 by its full path, never one found by name in a project folder.
 		const system = get('SystemRoot') || get('windir');
-		if (!system || isUncPath(system) || !path.win32.isAbsolute(system)) return null;
+		if (!system || isUncPath(system) || !/^[A-Za-z]:[\\/]/.test(system) || system.split(/[\\/]/).includes('..')) return null;
 		return { cmd: path.win32.join(system, 'System32', 'rundll32.exe'), args: ['url.dll,FileProtocolHandler', url], env: clean };
 	}
 	if (platform === 'darwin') return { cmd: '/usr/bin/open', args: [url], env: clean };

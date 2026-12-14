@@ -1060,14 +1060,25 @@ function repoAbove(file) {
 function preflightFaultFor(file) {
 	const root = repoAbove(file);
 	if (root === null) return null;
-	const policyFile = path.join(root, '.kit', 'preflight-policy.json');
+	const kitDir = path.join(root, '.kit');
+	try {
+		const kst = fs.lstatSync(kitDir);
+		if (kst.isSymbolicLink() || !kst.isDirectory()) return '.kit is a link or not a folder';
+	} catch (e) {
+		if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null;
+		return 'the preflight policy folder cannot be read';
+	}
+	const policyFile = path.join(kitDir, 'preflight-policy.json');
 	// Present at all, a link included, is a policy to read; only a plain absence turns the door off.
 	try { fs.lstatSync(policyFile); } catch (e) {
 		if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null;
 		return 'the preflight policy cannot be read';
 	}
-	const rel = path.relative(root, file).split(path.sep).join('/');
-	if (rel.toLowerCase() !== '.kit/preflight-policy.json' && PREFLIGHT_EXEMPT.test(rel)) return null;
+	const rawRel = path.relative(root, file).split(path.sep).join('/');
+	const segs = rawRel.split('/');
+	const hasStream = segs.some((s) => s.includes(':'));
+	const normRel = segs.map((s) => s.replace(/:.*$/, '').replace(/[. ]+$/, '')).join('/');
+	if (!hasStream && normRel.toLowerCase() !== '.kit/preflight-policy.json' && PREFLIGHT_EXEMPT.test(normRel)) return null;
 	let pattern;
 	let policy;
 	try {
