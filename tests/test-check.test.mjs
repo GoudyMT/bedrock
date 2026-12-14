@@ -881,3 +881,78 @@ test('U6 test-run.mjs H5-cap warns report-only on per-file fast-lane cap and exp
 	const totals = buckets.map((b) => b.reduce((sum, f) => sum + times[f], 0));
 	assert.ok(Math.abs(totals[0] - totals[1]) <= 20, `LPT-4 buckets must be duration-balanced, got ${JSON.stringify(totals)}`);
 });
+
+// why: catches test-check.mjs accepting none: metadata-only on high, security, or owner fixes or when rollback is true in config or git-common
+test('U6 test-check.mjs M3 rejects none: metadata-only on high, security, or owner fixes and when rollback is active', () => {
+	const dir = repo();
+	const writeConfig = (mode, rollback) => {
+		fs.writeFileSync(path.join(dir, 'kit.config.json'), JSON.stringify({ buildRecordParity: { mode, rollback } }, null, 2) + '\n');
+	};
+	const writeRec = (fixes) => {
+		fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'VERSION'), '2.2.0\n');
+		const rec = {
+			version: '2.2.0',
+			date: '2026-12-14',
+			level: 'minor',
+			area: 'Speed',
+			title: 'feat: speed and flow',
+			headline: 'Metadata only record.',
+			items: [{ id: 'M1', kind: 'changed', text: 'Updated readme.', evidence: 'README.md', files: ['README.md'], tests: 'none: metadata-only' }],
+			decisions: [{ decision: 'D1', why: 'clarity' }],
+			verification: ['Checked.'],
+			sweep: {
+				tier: 'Feature',
+				commit: 'abc1234',
+				dimensions: ['Privacy', 'Supply chain', 'Legal', 'Code security', 'Gaps, scaling, test value', 'Alignment'].map((name) => ({ name, result: 'clean' })),
+				findings: { critical: 0, high: 0, medium: 0, low: 1 },
+				fixes,
+			},
+			tests: { before: 2, after: 2 },
+		};
+		fs.writeFileSync(path.join(dir, 'docs', 'builds', '2.2.0.json'), JSON.stringify(rec, null, 2) + '\n');
+	};
+	writeConfig('enforce', false);
+	fs.writeFileSync(path.join(dir, 'README.md'), '# Base readme\n');
+	sh(dir, 'add', '.');
+	sh(dir, 'commit', '-qm', 'enforce base');
+	fs.writeFileSync(path.join(dir, 'README.md'), '# Updated readme\n');
+	sh(dir, 'add', 'README.md');
+	sh(dir, 'commit', '-qm', 'readme update');
+
+	const runStrict = () => spawnSync(process.execPath, [CHECK, 'HEAD~1', '--strict', '--static-only', '--record', 'docs/builds/2.2.0.json'], { cwd: dir, encoding: 'utf8' });
+
+	// Control: low non-security non-owner fix passes in enforce mode.
+	writeRec([{ id: 'F1', severity: 'low', text: 'readme typo', commit: 'abc1234', test: 'none: metadata-only' }]);
+	const ok = runStrict();
+	assert.equal(ok.status, 0, `low metadata-only fix in enforce mode must pass: ${ok.stdout}${ok.stderr}`);
+
+	// High, security, and owner fixes must never accept none: metadata-only.
+	for (const [label, fix] of [
+		['high', { id: 'F1', severity: 'high', text: 'high fix', commit: 'abc1234', test: 'none: metadata-only' }],
+		['security', { id: 'F1', severity: 'low', security: true, text: 'security fix', commit: 'abc1234', test: 'none: metadata-only' }],
+		['owner', { id: 'F1', severity: 'low', owner: true, text: 'owner fix', commit: 'abc1234', test: 'none: metadata-only' }],
+	]) {
+		writeRec([fix]);
+		const r = runStrict();
+		assert.equal(r.status, 1, `${label} fix with none: metadata-only must fail strict: ${r.stdout}${r.stderr}`);
+		assert.match(r.stdout, /A5 F1: a high, critical, security or owner-rule fix names a test, never "none: metadata-only"/, label);
+	}
+
+	// Local git-common rollback file refuses none: metadata-only even for low fixes.
+	writeRec([{ id: 'F1', severity: 'low', text: 'readme typo', commit: 'abc1234', test: 'none: metadata-only' }]);
+	const rbPath = path.join(dir, '.git', 'build-record-parity-rollback.json');
+	fs.writeFileSync(rbPath, JSON.stringify({ rollback: true }));
+	const rbFile = runStrict();
+	assert.equal(rbFile.status, 1, `local rollback file must reject none: metadata-only: ${rbFile.stdout}${rbFile.stderr}`);
+	assert.match(rbFile.stdout, /A5 F1: "none: metadata-only" is accepted only from 2\.2\.0 with buildRecordParity\.mode enforce and rollback false/);
+	fs.rmSync(rbPath);
+
+	// kit.config.json rollback: true refuses none: metadata-only.
+	writeConfig('enforce', true);
+	sh(dir, 'add', 'kit.config.json');
+	sh(dir, 'commit', '-qm', 'config rollback');
+	const rbCfg = runStrict();
+	assert.equal(rbCfg.status, 1, `kit.config.json rollback: true must reject none: metadata-only: ${rbCfg.stdout}${rbCfg.stderr}`);
+	assert.match(rbCfg.stdout, /A5 F1: "none: metadata-only" is accepted only from 2\.2\.0 with buildRecordParity\.mode enforce and rollback false/);
+});
