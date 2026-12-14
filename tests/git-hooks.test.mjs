@@ -1571,6 +1571,7 @@ test('guard-outward rejects AI-shell commands setting KIT_OWNER_PUSH=1 or KIT_CI
 		'KIT_OWNER_PUSH=1 git push origin feat/x',
 		'export KIT_OWNER_PUSH=1; git push origin feat/x',
 		'KIT_CI_EARLY_PUSH=1 git push origin feat/x',
+		'KIT_CI_EARLY_PUSH=1 echo ok',
 		'env KIT_OWNER_PUSH=1 git push',
 	]) {
 		assert.equal(runGuard(cmd), 'deny', `expected deny for: ${cmd}`);

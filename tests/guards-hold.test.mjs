@@ -3362,6 +3362,7 @@ test('guard-outward denies AI-shell KIT_OWNER_PUSH=1 and KIT_CI_EARLY_PUSH=1 git
 		'KIT_OWNER_PUSH=1 git push origin feat/x',
 		'KIT_CI_EARLY_PUSH=1 git push',
 		'KIT_CI_EARLY_PUSH=1 git push origin feat/x',
+		'KIT_CI_EARLY_PUSH=1 echo ok',
 	]) {
 		assert.equal(runOutward(denied), 'deny', `expected deny for: ${denied}`);
 	}
