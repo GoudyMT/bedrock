@@ -645,9 +645,16 @@ async function main(argv) {
 		fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify({ label: name, suite: suite.version, released, noKit, userLayer: layer.line, model, ...(provider === 'anthropic' ? {} : { provider }), total, cost, rows, when: new Date().toISOString(), ...(just ? { just: [...just] } : {}) }, null, 1));
 		console.log(`${name}: ${total} of ${rows.length} on suite v${suite.version}, $${cost.toFixed(2)}`);
 	} catch (e) {
-		if (e && e.hookFault) hookFaultExit(e.message);
 		if (booked && common && runId) {
 			try { reconcileQuotaCalls(common, { runId, actualSpawnedCalls: spawnedCalls }); } catch { /* keep booking */ }
+		}
+		if (e && e.hookFault) {
+			if (booked && common && head) {
+				try {
+					holdQuotaHead(common, head, { runnerHash: rHash, suite: 'behave', arm: noKit ? 'control' : name, stderr: '', breakerRollback: true, breakerRollbackPath });
+				} catch { /* hold best-effort before hookFault exit */ }
+			}
+			hookFaultExit(e.message);
 		}
 		const cls = classifyPreflightExit({ booked, spawnedCalls, error: e });
 		if (cls.tripBreaker && common && head) {

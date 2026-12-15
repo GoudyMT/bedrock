@@ -641,6 +641,27 @@ export function inspectBreakerRollbackLatch(file) {
   return { strictOneStrike: doc.tripped, tripped: doc.tripped, exitCode: 0, hookFault: false };
 }
 
+/** Intake #133 M7: write <git-common>/recall-breaker-rollback.json (wx tmp+rename, 0o600, symlink fail-closed). */
+export function tripBreakerRollbackLatch(commonDir, { reason = 'manual_trip', at = new Date().toISOString() } = {}) {
+  if (!commonDir || typeof commonDir !== 'string') throw new Error('commonDir is required');
+  const file = path.join(commonDir, BREAKER_ROLLBACK_FILE);
+  const existing = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+    throw Object.assign(new Error(`${BREAKER_ROLLBACK_FILE} is a link or not a file`), { exitCode: 2, hookFault: true });
+  }
+  const payload = `${JSON.stringify({ tripped: true, reason: String(reason).replace(/[^\x20-\x7e]/g, '').slice(0, 256), at: String(at).replace(/[^\x20-\x7e]/g, '').slice(0, 64) })}\n`;
+  if (Buffer.byteLength(payload, 'utf8') > LATCH_MAX_BYTES) throw new Error('breaker latch payload exceeds 4096 bytes');
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, payload, { flag: 'wx', mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    throw e;
+  }
+  return { ok: true, file };
+}
+
 /** Intake #133 M7: local-TTY-only reset of <git-common>/recall-breaker-rollback.json. */
 export function resetBreakerRollbackLatch({ commonDir, env = process.env, isTTY = false } = {}) {
   if (isTTY !== true) return { ok: false, detail: 'breaker latch reset requires a local TTY' };
@@ -1674,22 +1695,40 @@ export function recallRun({ label, kitDir, noKit, home, osHome, env, text, when,
   const layer = armUserLayer({ home, kitDir: kit, noKit, osHome });
   const ckptFile = path.join(outDir, `${label}.ckpt.json`);
   const keysVer = currentVersion(text);
-  const ckptMarker = { keys: keysVer, model, provider, noKit: Boolean(noKit) };
+  const kitHead = (() => { try { const r = spawnSync('git', ['--no-replace-objects', 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { cwd: kit, encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : 'none'; } catch { return 'none'; } })();
+  const kitTree = (() => { try { const r = spawnSync('git', ['--no-replace-objects', 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}'], { cwd: kit, encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : 'none'; } catch { return 'none'; } })();
+  const rTreeHash = (() => { try { return runnerTreeHash(KIT); } catch { return 'none'; } })();
+  const ckptMarker = { keys: keysVer, model, provider, effort, noKit: Boolean(noKit), headSha: kitHead, treeHash: kitTree, runnerTreeHash: rTreeHash };
   let resumeAnswers = {};
-  if (resume && fs.existsSync(ckptFile)) {
-    try {
-      const prev = JSON.parse(fs.readFileSync(ckptFile, 'utf8'));
-      if (prev && JSON.stringify(prev.marker) === JSON.stringify(ckptMarker) && prev.answers && typeof prev.answers === 'object') {
-        resumeAnswers = prev.answers;
-      }
-    } catch { /* corrupt checkpoint starts fresh */ }
+  if (resume) {
+    const ckptStat = fs.lstatSync(ckptFile, { throwIfNoEntry: false });
+    if (ckptStat && (ckptStat.isSymbolicLink() || !ckptStat.isFile())) {
+      throw Object.assign(new Error(`resume checkpoint ${ckptFile} is a symlink or non-file`), { exitCode: 2, hookFault: true });
+    }
+    if (ckptStat) {
+      try {
+        const prev = JSON.parse(fs.readFileSync(ckptFile, 'utf8'));
+        if (prev && JSON.stringify(prev.marker) === JSON.stringify(ckptMarker) && prev.answers && typeof prev.answers === 'object') {
+          resumeAnswers = prev.answers;
+        }
+      } catch { /* corrupt checkpoint starts fresh */ }
+    }
   }
   const saveCkpt = (n, ans) => {
     resumeAnswers[n] = ans;
+    fs.mkdirSync(outDir, { recursive: true });
+    const existing = fs.lstatSync(ckptFile, { throwIfNoEntry: false });
+    if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+      throw Object.assign(new Error(`resume checkpoint ${ckptFile} is a symlink or non-file`), { exitCode: 2, hookFault: true });
+    }
+    const tmp = `${ckptFile}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     try {
-      fs.mkdirSync(outDir, { recursive: true });
-      fs.writeFileSync(ckptFile, `${JSON.stringify({ marker: ckptMarker, answers: resumeAnswers })}\n`);
-    } catch { /* best-effort checkpoint */ }
+      fs.writeFileSync(tmp, `${JSON.stringify({ marker: ckptMarker, answers: resumeAnswers })}\n`, { flag: 'wx', mode: 0o600 });
+      fs.renameSync(tmp, ckptFile);
+    } catch (err) {
+      try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+      throw err;
+    }
   };
   const projectDir = probePath(osHome);
   try {
@@ -1757,8 +1796,21 @@ export function armHome(env, provider = 'anthropic') {
   return env.KIT_CLAUDE_HOME || env.CLAUDE_CONFIG_DIR || own || path.join(os.homedir(), '.claude');
 }
 
+function resetLatchCli(kind) {
+  const common = gitCommonDir(KIT);
+  if (!common) { console.error(`${kind}: not in a git checkout`); return 1; }
+  const isTTY = !!(process.stdin.isTTY && process.stdout.isTTY);
+  const res = kind === 'reset-breaker-latch'
+    ? resetBreakerRollbackLatch({ commonDir: common, env: process.env, isTTY })
+    : resetRecallLicenceLatch({ commonDir: common, env: process.env, isTTY });
+  if (res.hookFault) hookFaultExit(res.detail);
+  if (!res.ok) { console.error(`${kind}: ${res.detail}`); return 1; }
+  console.log(`${kind}: ${res.existed ? 'cleared' : 'already absent'}`);
+  return 0;
+}
+
 async function main(argv) {
-  const { label, kitDir, noKit, only, allowSeniorProbe, resume = false, outDir = OUT_DIR } = parseRunArgs(argv);
+  const { label, kitDir, noKit, only, allowSeniorProbe, resume = false, outDir = OUT_DIR, concurrency } = parseRunArgs(argv);
   refuseOverCap(kitDir, noKit);
   // Pillar 5 + Intake #133 M1/M2/M3/M6/M7 + EVT-0418 latches in the git common folder.
   const common = gitCommonDir(KIT);
@@ -1774,14 +1826,21 @@ async function main(argv) {
   const run = (cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', ...opts });
   try {
     // M1: all local preflights run BEFORE reserveQuota (!booked && spawnedCalls === 0 -> 0 burn).
-    const seat = resolveGateSeat({ env: process.env, rollbackPath });
+    const autoDef = process.env.KIT_RECALL_AUTO_DEFAULT === '1'
+      ? resolveAutoDefaultSeat({ cwd: KIT, env: process.env, licenceRollbackPath })
+      : null;
+    const seat = autoDef && autoDef.ok ? { ok: true, seat: autoDef.seat } : resolveGateSeat({ env: process.env, rollbackPath });
     if (!seat.ok && seat.hookFault) hookFaultExit(seat.error);
     if (!seat.ok) throw new Error(seat.error);
+    let effectiveConcurrency = concurrency ?? (autoDef && autoDef.ok ? autoDef.concurrency : 1);
     if (licenceRollbackPath) {
       const licLatch = inspectRecallLicenceLatch(licenceRollbackPath);
       if (licLatch.hookFault) hookFaultExit(licLatch.error);
-      if (licLatch.forceOpusSerial && seat.seat.provider !== 'anthropic') {
-        throw new Error('evt-0418 recall rollback latch is tripped: only anthropic C=1 runs');
+      if (licLatch.forceOpusSerial) {
+        effectiveConcurrency = 1;
+        if (seat.seat.provider !== 'anthropic') {
+          throw new Error('evt-0418 recall rollback latch is tripped: only anthropic C=1 runs');
+        }
       }
     }
     const home = armHome(process.env, seat.seat.provider);
@@ -1816,13 +1875,43 @@ async function main(argv) {
     }
     // Loaded here so the gate command runs only this file's code.
     const kitTools = await import('./kit.mjs');
-    const out = recallRun({ label, kitDir, noKit, home, osHome: os.homedir(), env: process.env, text, when: new Date().toISOString(), outDir, run, kitTools, only, rollbackPath, resume, onSpawn: () => { spawnedCalls += 1; } });
+    let out;
+    if (effectiveConcurrency > 1) {
+      const projectDir = probePath(os.homedir());
+      try {
+        setupProbe({ dir: projectDir, kitDir: kit, noKit, released: !noKit && !kitTools.releaseState(kit).problems.length, run });
+        const layer = armUserLayer({ home, kitDir: kit, noKit, osHome: os.homedir() });
+        carryUserLayer(projectDir, layer);
+        const { provider, model, reasoningOption: effort } = seat.seat;
+        const cli = `${(run(PROVIDER_ADAPTERS[provider].cliBin, ['--version'], {}).stdout || 'unknown').trim()}; model ${model}, effort ${effort}`;
+        const { qs, lines } = prepare({ projectDir, label, home, osHome: os.homedir(), text, when: new Date().toISOString(), cli, only, userLayer: layer.line, auth: scrubRecallEnv(process.env, { noKit, provider }).auth, noKit });
+        const poolLines = await askAllPool({ qs, projectDir, model, env: process.env, noKit, provider, effort, concurrency: effectiveConcurrency, onSpawn: () => { spawnedCalls += 1; } });
+        lines.push(...poolLines);
+        fs.mkdirSync(outDir, { recursive: true });
+        out = path.join(outDir, `${label}.md`);
+        fs.writeFileSync(out, lines.join('\n'));
+      } finally {
+        removeProbe({ dir: projectDir, home, slug: kitTools.projectSlug(projectDir), osHome: os.homedir(), forget: kitTools.forget });
+      }
+    } else {
+      out = recallRun({ label, kitDir, noKit, home, osHome: os.homedir(), env: process.env, text, when: new Date().toISOString(), outDir, run, kitTools, only, rollbackPath, resume, onSpawn: () => { spawnedCalls += 1; } });
+    }
     if (booked && common && runId) reconcileQuotaCalls(common, { runId, actualSpawnedCalls: spawnedCalls });
     console.log(`saved ${out}`);
   } catch (e) {
-    if (e && e.hookFault) hookFaultExit(e.message);
     if (booked && common && runId) {
       try { reconcileQuotaCalls(common, { runId, actualSpawnedCalls: spawnedCalls }); } catch { /* keep booking */ }
+    }
+    if (e && e.hookFault) {
+      if (booked && common && head) {
+        try {
+          holdQuotaHead(common, head, { runnerHash: rHash, suite: 'wording', arm: noKit ? 'control' : label, stderr: '', breakerRollback: true, breakerRollbackPath });
+        } catch { /* hold best-effort before hookFault exit */ }
+      }
+      hookFaultExit(e.message);
+    }
+    if (e && e.rateLimited) {
+      handleRateLimit429({ provider: 'anthropic', booked, spawnedCalls });
     }
     const cls = classifyPreflightExit({ booked, spawnedCalls, error: e });
     if (cls.tripBreaker && common && head) {
@@ -1840,5 +1929,9 @@ async function main(argv) {
 const realOf = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.meta.url))) {
   const args = process.argv.slice(2);
-  if (args[0] === 'gate') gate(args.slice(1)); else if (args[0] === 'graded-hash') process.exitCode = gradedHashCli(args.slice(1)); else if (args[0] === 'quota-reset') process.exitCode = quotaResetCli(args.slice(1)); else await main(args);
+  if (args[0] === 'gate') gate(args.slice(1));
+  else if (args[0] === 'graded-hash') process.exitCode = gradedHashCli(args.slice(1));
+  else if (args[0] === 'quota-reset') process.exitCode = quotaResetCli(args.slice(1));
+  else if (args[0] === 'reset-breaker-latch' || args[0] === 'reset-licence-latch') process.exitCode = resetLatchCli(args[0]);
+  else await main(args);
 }

@@ -280,7 +280,11 @@ const driftCard = (code) => ({
  * Returns:
  *     { gated, verdict: 'AUTO'|'NOTICE'|'ASK'|'HOLD', exitCode, card? }. Cheap work is never blocked.
  */
-export function decide({ kind = 'work', premium = false, trips = [], cap = {}, target, price } = {}) {
+export function decide({ kind = 'work', premium = false, trips = [], cap = {}, target, price, seat = null } = {}) {
+	if (seat && typeof seat === 'object') {
+		const tier = evaluateSeatTier(seat);
+		if (!tier.ok) return { gated: true, verdict: 'HOLD', exitCode: 2, seatTier: tier };
+	}
 	const gated = Boolean(premium) || kind === 'ruling' || kind === 'outbound';
 	if (!gated) return { gated, verdict: trips.length ? 'NOTICE' : 'AUTO', exitCode: 0 };
 	if (cap.ok !== true) return { gated, verdict: 'ASK', exitCode: 3, card: driftCard(cap.code || 'INTENT_UNKNOWN') };

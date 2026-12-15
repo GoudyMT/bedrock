@@ -1735,6 +1735,18 @@ function check(input) {
 		const verdict = modelVerdict(tool, call, type, prompt, want);
 		whys.push(...verdict.whys);
 		if (verdict.text && hold.mode === 'enforce') refuse = refuse || modelDeny(verdict.text);
+		// EVT-0418 P1: evaluate vendor-neutral seatLicence on non-Claude spawns under agent-model hold (log mode during v2.3.0 soak).
+		if (spawnTool && model && !/^claude-/i.test(normalizeTier4Id(model))) {
+			const seatEff = (call && call.target && call.target.options && (call.target.options.effort || call.target.options.thought_level || call.target.options.reasoning_effort)) || 'medium';
+			const licVerdict = evaluateSeatLicence({ cwd, role: type, model, effort: String(seatEff) });
+			if (!licVerdict.ok) {
+				if (licVerdict.hookFault && hold.mode === 'enforce') refuse = refuse || hookError(cwd, null, new Error(licVerdict.reason || 'seatLicence latch fault'));
+				else if (licVerdict.reason) {
+					whys.push(licVerdict.reason);
+					if (hold.mode === 'enforce') refuse = refuse || modelDeny(licVerdict.reason);
+				}
+			}
+		}
 		if (isThreadsCall(tool, call)) {
 			const threads = threadsVerdict(tool, call);
 			whys.push(...threads.whys);
@@ -2107,14 +2119,25 @@ function validSeatLicence(entry) {
 	return entry.plantedCatch === 1;
 }
 
-function readBaseGateAnchors(cwd, baseRef = 'HEAD') {
-	if (!cwd || typeof baseRef !== 'string' || baseRef.startsWith('-')) return null;
-	const r = gitRun(cwd, ['--no-replace-objects', 'show', `${baseRef}:docs/evals/gate-anchors.json`]);
+function resolveBaseRef(cwd, baseRef) {
+	if (typeof baseRef === 'string' && baseRef.trim() && !baseRef.startsWith('-')) return baseRef.trim();
+	if (!cwd) return null;
+	for (const candidate of ['origin/main', 'main']) {
+		const mb = gitRun(cwd, ['--no-replace-objects', 'merge-base', candidate, 'HEAD']);
+		if (mb.status === 0 && /^[0-9a-f]{40,64}$/.test(String(mb.stdout || '').trim())) return String(mb.stdout).trim();
+	}
+	return null;
+}
+
+function readBaseGateAnchors(cwd, baseRef) {
+	const ref = resolveBaseRef(cwd, baseRef);
+	if (!cwd || !ref) return null;
+	const r = gitRun(cwd, ['--no-replace-objects', 'show', `${ref}:docs/evals/gate-anchors.json`]);
 	if (r.status !== 0) return null;
 	try { return JSON.parse(r.stdout); } catch { return null; }
 }
 
-function evaluateSeatLicence({ cwd = null, commonDir: common = null, role = '', model = '', effort = 'medium', files = [], retries = 0, handBack = false, baseRef = 'HEAD', anchorsDoc = null } = {}) {
+function evaluateSeatLicence({ cwd = null, commonDir: common = null, role = '', model = '', effort = 'medium', files = [], retries = 0, handBack = false, baseRef = undefined, anchorsDoc = null } = {}) {
 	const dir = common || (cwd ? commonDir(cwd) : null);
 	const latch = inspectRecallLicenceLatch(dir);
 	if (latch.hookFault) {
@@ -2124,10 +2147,12 @@ function evaluateSeatLicence({ cwd = null, commonDir: common = null, role = '', 
 		return { ok: true, tier: 'T2', action: 'HAND_BACK', code: 'T2_HAND_BACK', role, model };
 	}
 	const canon = normalizeTier4Id(model);
+	const eff = String(effort || 'medium').toLowerCase();
 	const tbl = modelTable();
-	const r = tbl.rank(canon, effort);
+	const r = tbl.rank(canon, eff);
 	const doc = anchorsDoc || (cwd ? readBaseGateAnchors(cwd, baseRef) : null);
 	const licences = Array.isArray(doc && doc.seatLicences) ? doc.seatLicences : [];
+	const matchLicence = (m, e) => licences.find((s) => s && String(s.model).toLowerCase() === m && String(s.reasoningOption || '').toLowerCase() === e && validSeatLicence(s));
 	const guardHit = Array.isArray(files) && files.some((f) => guardOf(String(f).replace(/\\/g, '/').replace(/^(\.\/)+/, '')));
 	if (r === 1 && guardHit) {
 		const stepUpTo = RANK1_STEPUP[canon] || null;
@@ -2137,13 +2162,13 @@ function evaluateSeatLicence({ cwd = null, commonDir: common = null, role = '', 
 	if (latch.tripped && !isClaude) {
 		return { ok: false, code: 'ROLLBACK_LATCH_TRIPPED', reason: 'evt-0418 recall rollback latch is tripped; non-Claude seat licences suspended' };
 	}
-	if (!isClaude && r > 0 && r < 3) {
-		const lic = licences.find((s) => s && String(s.model).toLowerCase() === canon && validSeatLicence(s));
+	if (!isClaude && r < 3) {
+		const lic = matchLicence(canon, eff);
 		if (!lic) {
-			return { ok: false, code: 'UNLICENSED_SEAT', reason: `no valid base seatLicence for ${canon}` };
+			return { ok: false, code: 'UNLICENSED_SEAT', reason: `no valid base seatLicence for ${canon}@${eff}` };
 		}
 		if (guardHit && lic.guardPathsAllowed !== true) {
-			return { ok: false, tier: 'T1', code: 'T1_GUARD_PATH_DENY', stepUpTo: lic.stepUpTo || null, reason: `seatLicence for ${canon} does not allow GUARD_PATHS` };
+			return { ok: false, tier: 'T1', code: 'T1_GUARD_PATH_DENY', stepUpTo: lic.stepUpTo || null, reason: `seatLicence for ${canon}@${eff} does not allow GUARD_PATHS` };
 		}
 		return { ok: true, tier: r === 2 ? 'T3' : 'T0', action: 'ALLOW', licence: lic };
 	}
