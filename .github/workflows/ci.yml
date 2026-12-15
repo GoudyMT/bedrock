@@ -278,6 +278,21 @@ jobs:
           G="$RUNNER_TEMP/base"; [ -f "$G/scripts/test-check.mjs" ] || { echo "the base has no scripts/test-check.mjs: this PR's copy runs"; G=.; }
           node "$G/scripts/test-check.mjs" "$BASE_SHA" --strict --slice "$SLICE/$CHECK_N" --budget 120 "${record[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # EVT-0401 L4 R2-2: CI unit-check backstop verifies commit-range RED->GREEN discipline on every PR (slice 0).
+      # K128/E-3: base-copy judge runs before any step that executes PR code.
+      - name: Unit check backstop
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$SLICE" =~ ^[0-9]+$ ]] || { echo "the slice value is not an integer" >&2; exit 1; }
+          [ "$SLICE" = "0" ] || exit 0
+          U="$RUNNER_TEMP/base/user/kit-tools/unit-check.mjs"
+          grep -qs -- 'ci-unit-check' "$U" || { echo "the base has no ci-unit-check mode in unit-check.mjs: this PR's copy runs"; U=user/kit-tools/unit-check.mjs; }
+          node "$U" "$BASE_SHA..$PR_HEAD" --repo . --mode ci-unit-check
+
       # E-3: the PR's own copy runs too, after the base's, since it runs the PR's code; a PR that weakens the check
       # cannot hide behind the base's copy. With no base copy the step above already ran this one.
       - name: Test check, the PR's own copy
@@ -307,20 +322,6 @@ jobs:
           [ "$SLICE" = "0" ] || exit 0
           if git diff --quiet "$PR_BASE" HEAD -- VERSION; then echo "VERSION unchanged: no build record owed"; exit 0; fi
           KIT_RECORD_ROOT=. node scripts/build-record.mjs check
-
-      # EVT-0401 L4 R2-2: CI unit-check backstop verifies commit-range RED->GREEN discipline on every PR (slice 0).
-      - name: Unit check backstop
-        if: ${{ !cancelled() }}
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          [[ "$SLICE" =~ ^[0-9]+$ ]] || { echo "the slice value is not an integer" >&2; exit 1; }
-          [ "$SLICE" = "0" ] || exit 0
-          U="$RUNNER_TEMP/base/user/kit-tools/unit-check.mjs"
-          grep -qs -- 'ci-unit-check' "$U" || { echo "the base has no ci-unit-check mode in unit-check.mjs: this PR's copy runs"; U=user/kit-tools/unit-check.mjs; }
-          node "$U" "$BASE_SHA..$PR_HEAD" --repo . --mode ci-unit-check
 
       # E-3 / EVT-0369: when the PR edits unit-check.mjs or count-gate.mjs and the base copy already ran above, run the PR's own copy too.
       - name: Unit check backstop, the PR's own copy
