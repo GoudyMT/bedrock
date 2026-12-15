@@ -3536,3 +3536,58 @@ test('K539 mirrored approve.mjs and audit.mjs refuse .agents decoys and resolve 
 	if (fs.existsSync(sentinel)) faults.push('decoy .agents/kit-* helper was loaded');
 	assert.deepEqual(faults, []);
 });
+
+// why: catches kit-hook.cjs allowing /compact on warm-lane workers, clean-tree.cjs tripping on sibling worktree changes when scoped to target WT, or commit-msg twins missing lane-ctl commit-msg wiring
+test('kit-hook bans PreCompact /compact on warm-lane workers, clean-tree scopes to target worktree, and commit-msg twins wire lane-ctl commit-msg', () => {
+	// 1. project/.claude/kit-hook.cjs PreCompact /compact ban on warm-lane workers emits structured JSON block decision.
+	const repo = gitTree();
+	const hookPath = path.resolve('project/.claude/kit-hook.cjs');
+	const warmCompact = spawnSync(process.execPath, [hookPath, 'pre-compact'], {
+		cwd: repo,
+		input: JSON.stringify({ session_id: 's1', agent_id: 'b1', agent_type: 'builder', lane: 'L1', trigger: 'manual' }),
+		encoding: 'utf8',
+		env: { ...process.env, CLAUDE_PROJECT_DIR: repo },
+	});
+	assert.equal(warmCompact.status, 0, warmCompact.stderr);
+	const block = JSON.parse(warmCompact.stdout);
+	assert.equal(block.decision, 'block', `PreCompact on warm-lane worker must emit structured JSON block: ${warmCompact.stdout}`);
+	assert.equal(block.continue, false);
+	assert.equal(block.hookSpecificOutput && block.hookSpecificOutput.permissionDecision, 'deny');
+	assert.match(String(block.reason || ''), /compact|capsule/i);
+
+	// Rollback latch evt-0401-rollback.json reverts warm-lane PreCompact ban back to normal cold behavior.
+	const common = g(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.trim();
+	fs.writeFileSync(path.join(common, 'evt-0401-rollback.json'), JSON.stringify({ active: true, reason: 'revert', at: new Date().toISOString() }) + '\n');
+	const coldCompact = spawnSync(process.execPath, [hookPath, 'pre-compact'], {
+		cwd: repo,
+		input: JSON.stringify({ session_id: 's1', agent_id: 'b1', agent_type: 'builder', lane: 'L1', trigger: 'manual' }),
+		encoding: 'utf8',
+		env: { ...process.env, CLAUDE_PROJECT_DIR: repo },
+	});
+	assert.equal(coldCompact.status, 0, coldCompact.stderr);
+	const coldOut = coldCompact.stdout ? JSON.parse(coldCompact.stdout) : {};
+	assert.notEqual(coldOut.decision, 'block', 'active evt-0401-rollback.json must revert PreCompact ban to cold mode');
+	fs.rmSync(path.join(common, 'evt-0401-rollback.json'), { force: true });
+
+	// 2. clean-tree.cjs target-WT scoping ignores edits in sibling worktrees while still catching edits in target WT.
+	const ctRepo = gitTree();
+	const siblingWt = path.join(path.dirname(ctRepo), `${path.basename(ctRepo)}-sibling-wt`);
+	assert.equal(spawnSync('git', ['-C', ctRepo, 'worktree', 'add', '-q', siblingWt], { encoding: 'utf8' }).status, 0);
+	const scoped = { cwd: ctRepo, target_worktree: ctRepo, session_id: `ct-scoped-${Date.now()}` };
+	assert.equal(runHook('user/kit-hooks/clean-tree.cjs', { ...scoped, hook_event_name: 'PreToolUse' }).status, 0);
+	fs.writeFileSync(path.join(siblingWt, 'sibling-change.js'), 'concurrent builder edit\n');
+	assert.equal(runHook('user/kit-hooks/clean-tree.cjs', { ...scoped, hook_event_name: 'Stop' }).status, 0, 'sibling worktree edit must not trip target-WT scoped clean-tree');
+
+	const scopedDirty = { cwd: ctRepo, target_worktree: ctRepo, session_id: `ct-dirty-${Date.now()}` };
+	assert.equal(runHook('user/kit-hooks/clean-tree.cjs', { ...scopedDirty, hook_event_name: 'PreToolUse' }).status, 0);
+	fs.writeFileSync(path.join(ctRepo, 'target-change.js'), 'checker wrote here\n');
+	assert.equal(runHook('user/kit-hooks/clean-tree.cjs', { ...scopedDirty, hook_event_name: 'Stop' }).status, 2, 'target worktree edit must still trip clean-tree');
+
+	// 3. .githooks/commit-msg and project/.githooks/commit-msg twin parity calling lane-ctl commit-msg "$1".
+	const rootHook = fs.readFileSync(path.resolve('.githooks/commit-msg'), 'utf8');
+	const projHook = fs.readFileSync(path.resolve('project/.githooks/commit-msg'), 'utf8');
+	assert.match(rootHook, /lane-ctl\.mjs/, '.githooks/commit-msg must wire lane-ctl.mjs');
+	assert.match(rootHook, /commit-msg "\$1"/, '.githooks/commit-msg must pass commit-msg "$1"');
+	assert.match(projHook, /lane-ctl\.mjs/, 'project/.githooks/commit-msg must wire lane-ctl.mjs');
+	assert.match(projHook, /commit-msg "\$1"/, 'project/.githooks/commit-msg must pass commit-msg "$1"');
+});

@@ -976,3 +976,54 @@ test('R2-F6 a lead spawn reaches the user hooks with no agent id keys, and a chi
 	const child = spawn({ agentId: 'c1', agentRole: 'orchestrator' });
 	assert.match(String(child && child.reason), /keys agent_id=true agentId=true/, `child: ${child && child.reason}`);
 });
+
+// why: catches agy-adapter missing L2 warm-lane checks (lane > 4, lookahead > 1, warm Checker ban) or opt-in Lead handoff routing and brain-dir transcript lookup
+test('agy-adapter enforces L2 warm-lane bounds and supports opt-in Lead self-handoff routing with brain-dir lookup', () => {
+	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+	const adapter = require(ADAPTER);
+	assert.equal(typeof adapter.resolveBrainTranscript, 'function', 'agy-adapter.cjs must export resolveBrainTranscript');
+
+	const repo = kitTemp.makeTemp('agy-warm-m8-');
+	assert.equal(git(repo, 'init', '-q', '-b', 'main').status, 0);
+
+	// L2 warm-lane bounds: lane > 4, lookahead > 1, and warm Checker spawn must be denied.
+	const callAgent = (args) => adapter.handle({
+		hookEventName: 'PreToolUse',
+		cwd: repo,
+		conversationId: 'conv-12345678',
+		toolCall: { id: 'toolu_l2', name: 'delegate_task', args },
+	}, { projectDir: KIT, platform: 'win32', now: NOW });
+
+	const lane5 = callAgent({ task: 'Lane: 5\nBuild unit.', role: 'implementation', lane: 5 });
+	assert.equal(lane5.decision, 'deny', `lane > 4 must be denied: ${JSON.stringify(lane5)}`);
+	assert.match(String(lane5.reason), /lane/i);
+
+	const ahead2 = callAgent({ task: 'Lane: 1\nLookahead: 2\nWrite tests.', role: 'test', lane: 1, lookahead: 2 });
+	assert.equal(ahead2.decision, 'deny', `lookahead > 1 must be denied: ${JSON.stringify(ahead2)}`);
+	assert.match(String(ahead2.reason), /lookahead/i);
+
+	const warmChk = callAgent({ task: 'Lane: 1\nVerify unit.', role: 'review', subagent_type: 'checker', warmLane: true });
+	assert.equal(warmChk.decision, 'deny', `warm checker spawn must be denied: ${JSON.stringify(warmChk)}`);
+	assert.match(String(warmChk.reason), /checker/i);
+
+	// Brain-dir transcript lookup resolves <appDataDir>/brain/<cid>/.system_generated/logs/transcript.jsonl safely.
+	const appData = kitTemp.makeTemp('agy-brain-');
+	const cid = 'conv-abcdef12';
+	const logsDir = path.join(appData, 'brain', cid, '.system_generated', 'logs');
+	fs.mkdirSync(logsDir, { recursive: true });
+	const tx = path.join(logsDir, 'transcript.jsonl');
+	fs.writeFileSync(tx, `${JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon', input_tokens: 200000, cache_read_tokens: 60000, output_tokens: 1000 })}\n`);
+
+	assert.equal(adapter.resolveBrainTranscript(cid, { appDataDir: appData }), tx, 'resolveBrainTranscript must find brain transcript');
+	assert.equal(adapter.resolveBrainTranscript('../escape', { appDataDir: appData }), '', 'invalid cid must be rejected');
+
+	// Opt-in Lead self-handoff routing: returns advisory note without denying and writes .kit/lead-handoff-state.json.
+	const leadRead = adapter.handle({
+		hookEventName: 'PreToolUse',
+		cwd: repo,
+		conversationId: cid,
+		toolCall: { id: 'toolu_r1', name: 'read_file', args: { Path: path.join(repo, 'README.md') } },
+	}, { projectDir: KIT, appDataDir: appData, leadHandoff: true, platform: 'win32', now: NOW });
+	assert.equal(leadRead.decision, 'allow', `lead handoff must never hard-block: ${JSON.stringify(leadRead)}`);
+	assert.ok(fs.existsSync(path.join(repo, '.kit', 'lead-handoff-state.json')), 'opt-in lead handoff must write .kit/lead-handoff-state.json');
+});

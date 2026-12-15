@@ -1062,3 +1062,81 @@ test('prices.cjs normalizes 18 model IDs to canonical rows without weakening MAX
 		assert.deepEqual([p.input, p.output, p.cacheWrite, p.cacheRead, p.cacheWrite1h], MAX_PRICE, `${unk} must use MAX_PRICE`);
 	}
 });
+
+// why: catches plugin-launch missing nested budgets or silent observe / opt-in 1-shot >=80% elapsed signal + rollback latch, or edit-fence missing tester->src / lane-role-epoch WT binding
+test('plugin-launch adopts nested budgets and 2-stage 80% elapsed signal, and edit-fence enforces lane/role/epoch WT bind and tester->src block', () => {
+	const pl = require('../user/kit-tools/plugin-launch.cjs');
+	assert.equal(typeof pl.budgetsFor, 'function', 'plugin-launch.cjs must export budgetsFor');
+	assert.equal(typeof pl.hasInversion, 'function', 'plugin-launch.cjs must export hasInversion');
+	assert.equal(typeof pl.evaluateElapsedSignal, 'function', 'plugin-launch.cjs must export evaluateElapsedSignal');
+	assert.equal(typeof pl.readHarnessSignalsRollback, 'function', 'plugin-launch.cjs must export readHarnessSignalsRollback');
+
+	// 1. Nested hook budgets in plugin-launch.cjs.
+	const b10 = pl.budgetsFor(10000);
+	assert.equal(pl.hasInversion(b10), false);
+	assert.equal(b10.totalMs, 8500);
+	assert.ok(b10.try1.roleHookMs < b10.try1.outerMs && b10.try1.promptHookMs < b10.try1.outerMs);
+	const b4 = pl.budgetsFor(4000);
+	assert.equal(pl.hasInversion(b4), false);
+	assert.ok(b4.hostMarginMs > 0 && b4.totalMs < 4000);
+
+	// 2. Elapsed signal: default silent observe emits null for 20 runs even at >=80% elapsed.
+	const sigDir = kitTemp.makeTemp('pl-sig-');
+	const common = kitTemp.makeTemp('pl-common-');
+	const startMs = 1_750_000_000_000;
+	const env85 = { KIT_WORKER_START_MS: String(startMs), KIT_WORKER_TIMEOUT_MIN: '10' };
+	const now85 = startMs + 8.5 * 60 * 1000; // 85% elapsed
+	for (let i = 0; i < 20; i += 1) {
+		const obs = pl.evaluateElapsedSignal({ session_id: `s-obs-${i}` }, { env: env85, nowMs: now85, stateDir: sigDir, commonDir: common });
+		assert.equal(obs.emit, null, `silent observe run ${i} must emit NO 80% advisory yet`);
+		assert.equal(obs.phase, 1);
+		assert.equal(obs.wouldWarn, true);
+	}
+
+	// Opt-in advisory emits 1-shot cache-safe additionalContext on first crossing, then null on second.
+	const p2First = pl.evaluateElapsedSignal({ session_id: 's-p2-1' }, { env: { ...env85, KIT_HARNESS_SIGNALS_PHASE: '2' }, nowMs: now85, stateDir: sigDir, commonDir: common });
+	assert.ok(p2First.emit && typeof p2First.emit === 'string' && p2First.emit.length <= 160, `opt-in advisory must emit 1-shot warn: ${JSON.stringify(p2First)}`);
+	assert.match(p2First.emit, /80%|85%|timeout|elapsed/i);
+	const p2Second = pl.evaluateElapsedSignal({ session_id: 's-p2-1' }, { env: { ...env85, KIT_HARNESS_SIGNALS_PHASE: '2' }, nowMs: now85 + 1000, stateDir: sigDir, commonDir: common });
+	assert.equal(p2Second.emit, null, 'opt-in 1-shot dedup must suppress second emission');
+
+	// Rollback latch disables opt-in advisory.
+	fs.writeFileSync(path.join(common, 'harness-signals-rollback.json'), JSON.stringify({ active: true, reason: 'off', at: new Date().toISOString() }) + '\n');
+	assert.equal(pl.readHarnessSignalsRollback(common).active, true);
+	const rb = pl.evaluateElapsedSignal({ session_id: 's-p2-rb' }, { env: { ...env85, KIT_HARNESS_SIGNALS_PHASE: '2' }, nowMs: now85, stateDir: sigDir, commonDir: common });
+	assert.equal(rb.emit, null, 'active harness-signals-rollback.json must disable Phase 2');
+
+	// 3. edit-fence.cjs lane/role + epoch WT bind and tester->src block.
+	const repo = kitTemp.makeTemp('fence-lane-');
+	const g = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: repo, encoding: 'utf8' });
+	assert.equal(g('init', '-q', '-b', 'main').status, 0);
+	const commonDir = g('rev-parse', '--path-format=absolute', '--git-common-dir').stdout.trim();
+	const listFile = g('rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt').stdout.trim();
+	fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+	fs.mkdirSync(path.join(repo, 'tests'), { recursive: true });
+	fs.writeFileSync(path.join(repo, 'src', 'a.js'), 'export const a = 1;\n');
+	fs.writeFileSync(path.join(repo, 'tests', 'a.test.mjs'), '// why: catches a\ntest("a", () => {});\n');
+	fs.writeFileSync(path.join(commonDir, 'kit-lane-state.json'), JSON.stringify({ epoch: 5, lanes: { L1: { lane: 'L1', role: 'tester', worktree: repo, epoch: 5, status: 'active' } }, locks: {}, receipts: {}, flushHistory: [] }) + '\n');
+	fs.writeFileSync(listFile, `# lane L1\n# role tester\n# epoch 5\n# worktree ${repo}\nsrc/a.js\ntests/a.test.mjs\n`);
+
+	const runFence = (payload) => spawnSync(process.execPath, [path.resolve('user/kit-hooks/edit-fence.cjs')], { input: JSON.stringify(payload), encoding: 'utf8' });
+
+	// Tester editing a source file is blocked even if listed.
+	const tSrc = runFence({ cwd: repo, agent_type: 'tester', tool_name: 'Write', tool_input: { file_path: path.join(repo, 'src', 'a.js'), content: 'x\n' } });
+	assert.equal(tSrc.status, 2, `tester->src write must exit 2: ${tSrc.stderr}`);
+	assert.match(tSrc.stderr, /tester|source/i);
+
+	// Role mismatch (builder operating on tester-bound list) is blocked.
+	const roleMis = runFence({ cwd: repo, agent_type: 'builder', tool_name: 'Write', tool_input: { file_path: path.join(repo, 'src', 'a.js'), content: 'x\n' } });
+	assert.equal(roleMis.status, 2, `role mismatch must exit 2: ${roleMis.stderr}`);
+
+	// Matching tester on test file with matching epoch passes.
+	const ok = runFence({ cwd: repo, agent_type: 'tester', tool_name: 'Write', tool_input: { file_path: path.join(repo, 'tests', 'a.test.mjs'), content: '// why: catches a\ntest("a", () => {});\n' } });
+	assert.equal(ok.status, 0, `matching lane/role/epoch test write must pass: ${ok.stderr}`);
+
+	// Stale epoch on disk blocks further writes.
+	fs.writeFileSync(path.join(commonDir, 'kit-lane-state.json'), JSON.stringify({ epoch: 6, lanes: { L1: { lane: 'L1', role: 'tester', worktree: repo, epoch: 6, status: 'active' } }, locks: {}, receipts: {}, flushHistory: [] }) + '\n');
+	const stale = runFence({ cwd: repo, agent_type: 'tester', tool_name: 'Write', tool_input: { file_path: path.join(repo, 'tests', 'a.test.mjs'), content: '// why: catches a\ntest("a", () => {});\n' } });
+	assert.equal(stale.status, 2, `stale epoch must block edit-fence: ${stale.stderr}`);
+	assert.match(stale.stderr, /epoch/i);
+});

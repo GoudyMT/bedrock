@@ -1091,3 +1091,62 @@ test('warm.mjs trackPrefixAffinity tracks hits, coldMisses, hitRate, prefixChurn
 	assert.equal(ttlRes.hits, 1, `subsequent in-TTL call with matching prefixHash is a hit: ${JSON.stringify(ttlRes)}`);
 	assert.equal(ttlRes.prefixChurn, 0, 'matching prefixHash across TTL expiry is not prefixChurn');
 });
+
+// why: catches warm.mjs missing 110K warm-lane cap, amended rolloverEligible, 3-branch Keep-Warm/Rotate/DEAD_CUT rule, Checker zero-rollover ban, evt-0401-rollback.json, or live cache-keeper caller wiring
+test('warm.mjs enforces 110K warm-lane cap, amended rolloverEligible, 3-branch Keep-Warm/Rotate/DEAD_CUT, Checker ban, rollback latch, and live cache-keeper wiring', async () => {
+	const warm = await import(pathToFileURL(WARM).href);
+	assert.equal(typeof warm.decideWarmLaneAction, 'function', 'warm.mjs must export decideWarmLaneAction');
+	assert.equal(typeof warm.planWarmLaneKeepAlive, 'function', 'warm.mjs must export planWarmLaneKeepAlive');
+	assert.equal(typeof warm.readWarmLaneRollbackLatch, 'function', 'warm.mjs must export readWarmLaneRollbackLatch');
+	assert.ok(warm.WARM_LANE_LIMITS && warm.WARM_LANE_LIMITS.workerCap === 110000, 'warm.mjs must export WARM_LANE_LIMITS with workerCap=110000');
+	assert.equal(warm.WARM_LANE_LIMITS.checkerCap, 60000);
+
+	// 1. warmContinue enforces 110K cap and Checker zero-rollover ban.
+	const HEAD = 'a'.repeat(40);
+	assert.equal(warm.warmContinue({ role: 'builder', lane: 'A', unit: 'U1', tokens: 109999, head: HEAD }, { role: 'builder', lane: 'A', unit: 'U2' }, { head: HEAD }).ok, true);
+	assert.equal(warm.warmContinue({ role: 'builder', lane: 'A', unit: 'U1', tokens: 110000, head: HEAD }, { role: 'builder', lane: 'A', unit: 'U2' }, { head: HEAD }).ok, false, '110K must stop warmContinue');
+	assert.equal(warm.warmContinue({ role: 'checker', lane: 'A', unit: 'U1', tokens: 10000, head: HEAD }, { role: 'checker', lane: 'A', unit: 'U2' }, { head: HEAD }).ok, false, 'checker never rolls over');
+
+	// 2. Amended rolloverEligible in warm-lane mode lifts cap to <110K and allows bounded multi-rollover gated by (ctx-C) < 12.5*C/T.
+	const base = { warmLane: true, role: 'builder', nextRole: 'builder', lane: 'A', nextLane: 'A', compactions: 0, retries: 0, rollovers: 2, capsuleTokens: 15900, remainingTurns: 2 };
+	assert.equal(warm.rolloverEligible({ ...base, tokens: 90000 }), true, 'builder under 110K with favorable (ctx-C) < 12.5*C/T is eligible');
+	assert.equal(warm.rolloverEligible({ ...base, tokens: 110000 }), false, 'builder at 110K is ineligible');
+	assert.equal(warm.rolloverEligible({ ...base, tokens: 90000, remainingTurns: 10 }), false, 'when (ctx-C) >= 12.5*C/T capsule beats warm carry-over');
+	assert.equal(warm.rolloverEligible({ ...base, role: 'checker', nextRole: 'checker', tokens: 20000 }), false, 'checker zero-rollover ban holds');
+
+	// 3. 3-branch Keep-Warm / Rotate / DEAD_CUT rule.
+	assert.equal(warm.decideWarmLaneAction({ role: 'builder', ctxTokens: 50000, remainingInLaneRoleUnits: 0 }).action, 'DEAD_CUT');
+	assert.equal(warm.decideWarmLaneAction({ role: 'checker', ctxTokens: 20000, remainingInLaneRoleUnits: 2 }).action, 'DEAD_CUT');
+	assert.equal(warm.decideWarmLaneAction({ role: 'builder', ctxTokens: 110000, remainingInLaneRoleUnits: 2 }).action, 'ROTATE_CAPSULE');
+	assert.equal(warm.decideWarmLaneAction({ role: 'builder', ctxTokens: 50000, lastUnitRetried: true, remainingInLaneRoleUnits: 2 }).action, 'ROTATE_CAPSULE');
+	assert.equal(warm.decideWarmLaneAction({ role: 'tester', provider: 'agy', ctxTokens: 50000, idleMs: 5 * 60 * 1000 + 1, remainingInLaneRoleUnits: 2 }).action, 'ROTATE_CAPSULE');
+	assert.equal(warm.decideWarmLaneAction({ role: 'builder', provider: 'claude', ctxTokens: 50000, idleMs: 40.5 * 60 * 1000 + 1, remainingInLaneRoleUnits: 2 }).action, 'ROTATE_CAPSULE');
+	assert.equal(warm.decideWarmLaneAction({ role: 'builder', provider: 'claude', ctxTokens: 50000, pingsSent: 9, remainingInLaneRoleUnits: 2 }).action, 'ROTATE_CAPSULE');
+	assert.equal(warm.decideWarmLaneAction({ role: 'builder', provider: 'claude', ctxTokens: 50000, capsuleTokens: 15900, remainingTurns: 2, remainingInLaneRoleUnits: 2, idleMs: 60000, pingsSent: 1 }).action, 'KEEP_WARM');
+
+	// 4. Live caller wiring warm.mjs -> cache-keeper.mjs + rollback latch (both evt-0401-rollback.json and g8-golden-rollback.json).
+	const common = kitTemp.makeTemp('warm-live-keeper-');
+	const plan = warm.planWarmLaneKeepAlive({
+		sessionId: 'sess-warm-1',
+		family: 'C1M',
+		provider: 'claude',
+		commonDir: common,
+		role: 'builder',
+		ctxTokens: 50000,
+		capsuleTokens: 15900,
+		remainingTurns: 2,
+		remainingInLaneRoleUnits: 2,
+		idleMs: 240000,
+		pingsSent: 1,
+	});
+	assert.equal(plan.action, 'KEEP_WARM');
+	assert.equal(plan.keeperPlan.allow, true, `cache-keeper live call must allow fork ping: ${JSON.stringify(plan)}`);
+	assert.ok(Array.isArray(plan.keeperPlan.args) && plan.keeperPlan.args.includes('--fork-session'));
+
+	// Active evt-0401-rollback.json reverts to DEAD_CUT / cold mode.
+	fs.writeFileSync(path.join(common, 'evt-0401-rollback.json'), JSON.stringify({ active: true, reason: 'revert', at: new Date().toISOString() }) + '\n');
+	assert.equal(warm.readWarmLaneRollbackLatch(common).active, true);
+	const rolled = warm.planWarmLaneKeepAlive({ sessionId: 'sess-warm-1', family: 'C1M', commonDir: common, role: 'builder', ctxTokens: 50000, remainingInLaneRoleUnits: 2 });
+	assert.equal(rolled.action, 'DEAD_CUT');
+	assert.equal(rolled.coldMode, true);
+});
