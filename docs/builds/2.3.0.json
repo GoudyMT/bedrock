@@ -73,7 +73,7 @@
       {
         "name": "Test count",
         "before": 3578,
-        "after": 3677,
+        "after": 3678,
         "unit": "tests",
         "basis": "measured",
         "source": "draft-counts receipt",
@@ -219,7 +219,7 @@
   "limits": "All ten shadow gates start in observe mode with fail-closed rollback latches; `holds.json` and `settings.json` stay untouched.",
   "tests": {
     "before": 3578,
-    "after": 3677,
+    "after": 3678,
     "flips": "targeted suites pass locally; CI runs the full matrix"
   },
   "release": {
@@ -256,7 +256,7 @@
       },
       {
         "name": "Gaps, scaling, test value",
-        "result": "99 new tests added across lock, cache, warm-lane, recall, release-copy, cutover, and CI parity suites."
+        "result": "100 new tests added across lock, cache, warm-lane, recall, release-copy, cutover, and CI parity suites."
       },
       {
         "name": "Alignment",

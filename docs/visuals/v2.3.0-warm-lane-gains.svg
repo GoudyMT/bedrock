@@ -29,7 +29,7 @@
 
   <rect x="28" y="204" width="704" height="54" rx="8" fill="#1e293b" stroke="#475569" stroke-width="1"/>
   <text x="44" y="226" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="12" font-weight="700">Measured Gate Results:</text>
-  <text x="200" y="226" fill="#34d399" font-family="system-ui, sans-serif" font-size="12">Tests: 3578 -&gt; 3677 (+99)</text>
+  <text x="200" y="226" fill="#34d399" font-family="system-ui, sans-serif" font-size="12">Tests: 3578 -&gt; 3678 (+100)</text>
   <text x="392" y="226" fill="#38bdf8" font-family="system-ui, sans-serif" font-size="12">Wording Recall: 29/29</text>
   <text x="564" y="226" fill="#a78bfa" font-family="system-ui, sans-serif" font-size="12">Behaviour: 17/17</text>
   <text x="44" y="246" fill="#94a3b8" font-family="system-ui, sans-serif" font-size="11">All 10 new capabilities ship behind fail-closed shadow soak gates and git-common rollback latches.</text>
