@@ -467,3 +467,64 @@ await t.test('U5 probeLoginFault reads each vendor\'s own login file and never t
 	assert.throws(() => m.probeLoginFault(probe, 'mistral'), /provider/i, 'an unknown provider is refused');
 });
 });
+
+// why: guards rule:instruments-and-evals - EVT-0405 D2 USAGE --provider parity, Intake #133 M4 native --no-kit and --cues-off multi-arm support, --out-dir/--concurrency bounds, and EVT-0416 --auto-default
+test('U4 recall-arms.mjs: EVT-0405 D2 USAGE --provider, Intake #133 M4 native --no-kit/--cues-off/--out-dir, and EVT-0416 --auto-default', async () => {
+	const m = await import(new URL('../scripts/recall-arms.mjs', import.meta.url).href);
+	assert.equal(typeof m.parseArmsArgs, 'function', 'recall-arms.mjs exports parseArmsArgs');
+	assert.equal(typeof m.USAGE, 'string', 'recall-arms.mjs exports USAGE');
+	assert.match(m.USAGE, /--provider\b/, 'EVT-0405 D2: USAGE must document --provider');
+	assert.match(m.USAGE, /--no-kit\b/, 'M4: USAGE documents --no-kit');
+	assert.match(m.USAGE, /--cues-off\b/, 'M4: USAGE documents --cues-off');
+
+	const bad = spawnSync(process.execPath, [RUNNER], { encoding: 'utf8' });
+	assert.equal(bad.status, 2);
+	assert.match(bad.stderr, /--provider\b/, 'CLI usage error names --provider');
+
+	const outDir = kitTemp.makeTemp('u4-arms-out-');
+	const parsed = m.parseArmsArgs(['lbl1', '--release', '/tmp/rel', '--probe', '/tmp/prb', '--provider', 'google', '--no-kit', '--cues-off', '--out-dir', outDir, '--concurrency', '4']);
+	assert.ok(parsed, 'parseArmsArgs accepts M4 and EVT-0416 flags');
+	assert.equal(parsed.provider, 'google');
+	assert.equal(parsed.noKit, true);
+	assert.equal(parsed.cuesOff, true);
+	assert.equal(parsed.concurrency, 4);
+	assert.equal(path.resolve(parsed.outDir), path.resolve(outDir));
+	assert.equal(m.parseArmsArgs(['lbl1', '--release', '/tmp/rel', '--probe', '/tmp/prb', '--concurrency', '7']), null, 'NG #201: C > 6 refused');
+	const autoParsed = m.parseArmsArgs(['lbl1', '--release', '/tmp/rel', '--probe', '/tmp/prb', '--auto-default']);
+	assert.ok(autoParsed && autoParsed.autoDefault === true, 'EVT-0416 --auto-default flag accepted');
+
+	// Live stub run with native --no-kit and --cues-off arms: control arm gets --no-kit, cues-off arm gets KIT_RULE_CUES=off.
+	const ctx = setup(LABEL());
+	writeLogin(ctx, login(Date.now() + HOUR));
+	const multiStub = path.join(path.dirname(ctx.stub), 'stub-m4.mjs');
+	fs.writeFileSync(multiStub, `import fs from 'node:fs';
+import path from 'node:path';
+const name = process.argv[2];
+fs.writeFileSync(path.join(process.env.STUB_DIR, name + '.m4.json'), JSON.stringify({
+	argv: process.argv.slice(2),
+	cues: process.env.KIT_RULE_CUES || null,
+	hasInstall: fs.existsSync(path.join(process.env.CLAUDE_CONFIG_DIR || '', 'kit-install.json')),
+}));
+`);
+	const res = spawnSync(process.execPath, [RUNNER, ctx.label, '--release', ctx.release, '--probe', ctx.probe, '--no-kit', '--cues-off', '--out-dir', outDir], {
+		encoding: 'utf8',
+		env: {
+			...process.env,
+			HOME: ctx.home,
+			USERPROFILE: ctx.home,
+			KIT_LOAD_SAMPLE: JSON.stringify(QUIET),
+			KIT_RECALL_SCRIPT: multiStub,
+			KIT_RECALL_RUNS: ctx.runs,
+			STUB_DIR: ctx.stubDir,
+		},
+	});
+	assert.equal(res.status, 0, out(res));
+	const ctrl = recordOf(ctx, 'control-', '.m4.json');
+	const cuesOff = recordOf(ctx, 'cuesoff-', '.m4.json');
+	assert.ok(ctrl, 'native --no-kit control arm ran');
+	assert.ok(ctrl.argv.includes('--no-kit'), 'control arm passes --no-kit to recall.mjs');
+	assert.equal(ctrl.hasInstall, false, 'control arm does not install user kit layer');
+	assert.ok(cuesOff, 'native --cues-off arm ran');
+	assert.equal(cuesOff.cues, 'off', 'cues-off arm sets KIT_RULE_CUES=off');
+	assert.ok(cuesOff.argv.includes('--out-dir'), 'arms forward --out-dir to persist outside temp');
+});

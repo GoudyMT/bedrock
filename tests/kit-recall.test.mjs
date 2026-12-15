@@ -2406,3 +2406,287 @@ await t.test('U5 Pillar 5 shared <git-common>/kit-recall-quota.json: DAY_CAP 120
   }
 });
 });
+
+// why: guards rule:instruments-and-evals - Intake #133 Recall Breaker M1..M7: preflight-before-reserve skips checkUserLayer on --no-kit, PREFLIGHT_LOCAL exits 4 only before reserve, HEAD_BURN_CAP=400, stderr-only transient retries (1/arm, 2/head/24h), (headSha, runnerTreeHash) keying (<=2 hashes, bare lock on 3rd), --resume/--out-dir/--concurrency, monotonic actualSpawnedCalls reconcile, and recall-breaker-rollback.json fail-closed latch
+test('U4 Intake #133 recall breaker M1..M7: preflight exit 4, HEAD_BURN_CAP=400, stderr-only retry, runnerTreeHash keying, resume/out-dir, reconcile, and breaker latch', async (t) => {
+  const r = await import(pathToFileURL(path.resolve('scripts/recall.mjs')).href);
+  for (const name of [
+    'HEAD_BURN_CAP', 'BREAKER_ROLLBACK_FILE', 'PREFLIGHT_EXIT_CODE',
+    'runnerTreeHash', 'isStderrTransientError', 'classifyPreflightExit',
+    'reconcileQuotaCalls', 'inspectBreakerRollbackLatch', 'resetBreakerRollbackLatch',
+  ]) {
+    assert.ok(name in r, `recall.mjs must export ${name}`);
+  }
+  assert.equal(r.HEAD_BURN_CAP, 400, 'HEAD_BURN_CAP is 400 per head per 24h');
+  assert.equal(r.BREAKER_ROLLBACK_FILE, 'recall-breaker-rollback.json');
+  assert.equal(r.PREFLIGHT_EXIT_CODE, 4);
+
+  await t.test('M1/M2: noKit skips checkUserLayer in prepare/recallRun and PREFLIGHT_LOCAL exits 4 only when !booked && spawnedCalls === 0', () => {
+    const fakeHome = kitTemp.makeTemp('u4-nokit-home-');
+    const fakeOs = kitTemp.makeTemp('u4-nokit-os-');
+    const qText = fs.readFileSync(path.resolve('docs/evals/recall-questions.md'), 'utf8');
+    // noKit=true has no kit-install.json in fakeHome; prepare must not throw checkUserLayer.
+    assert.doesNotThrow(() => r.prepare({
+      projectDir: kitTemp.makeTemp('u4-nokit-proj-'),
+      label: 'control-1',
+      home: fakeHome,
+      osHome: fakeOs,
+      text: qText,
+      when: '2026-12-14T00:00:00.000Z',
+      cli: 'claude',
+      noKit: true,
+    }));
+    // Kit arm (noKit=false) still enforces checkUserLayer (K231/I20).
+    assert.throws(() => r.prepare({
+      projectDir: kitTemp.makeTemp('u4-kit-proj-'),
+      label: 'cand-1',
+      home: fakeHome,
+      osHome: fakeOs,
+      text: qText,
+      when: '2026-12-14T00:00:00.000Z',
+      cli: 'claude',
+      noKit: false,
+    }), /is not a released kit install/);
+    // M2 boundary: exit 4 strictly when !booked && spawnedCalls === 0.
+    const pre = r.classifyPreflightExit({ booked: false, spawnedCalls: 0, error: new Error('not logged in') });
+    assert.deepEqual([pre.code, pre.exitCode, pre.tripBreaker], ['PREFLIGHT_LOCAL', 4, false]);
+    const postBook = r.classifyPreflightExit({ booked: true, spawnedCalls: 0, error: new Error('not logged in') });
+    assert.notEqual(postBook.exitCode, 4);
+    assert.equal(postBook.tripBreaker, true);
+    const postSpawn = r.classifyPreflightExit({ booked: false, spawnedCalls: 1, error: new Error('ETIMEDOUT') });
+    assert.notEqual(postSpawn.exitCode, 4);
+    assert.equal(postSpawn.tripBreaker, true);
+    // KIT_SIBLING_ABORT is deleted/ignored.
+    const sib = r.classifyPreflightExit({ booked: true, spawnedCalls: 1, error: new Error('KIT_SIBLING_ABORT'), env: { KIT_SIBLING_ABORT: '1' } });
+    assert.equal(sib.tripBreaker, true);
+  });
+
+  await t.test('M3: stderr-only transient retry (1/arm, 2/head/24h), stdout spoof strike-1, HEAD_BURN_CAP=400, and (headSha, runnerTreeHash) <=2 hashes (bare lock on 3rd)', () => {
+    const hash = r.runnerTreeHash(path.resolve('.'));
+    assert.match(hash, /^[0-9a-f]{64}$/, 'runnerTreeHash is 64-hex SHA-256 of scripts/recall*.mjs');
+    // Stderr-only transient classification: never stdout!
+    assert.equal(r.isStderrTransientError({ stderr: 'Error: ETIMEDOUT connecting' }), true);
+    assert.equal(r.isStderrTransientError({ stderr: 'socket hang up ECONNRESET' }), true);
+    assert.equal(r.isStderrTransientError({ stderr: 'write EPIPE' }), true);
+    assert.equal(r.isStderrTransientError({ stdout: 'ETIMEDOUT', stderr: '' }), false, 'stdout ETIMEDOUT spoof must never be transient');
+    assert.equal(r.isStderrTransientError({ stderr: 'HTTP 429 Too Many Requests' }), false, 'post-book 429 is never transient (strike-1)');
+    assert.equal(r.isStderrTransientError({ stderr: 'Not logged in / auth expired' }), false, 'auth failure is strike-1');
+    assert.equal(r.isStderrTransientError({ stderr: 'usage: bad flag' }), false, 'usage failure is strike-1');
+
+    const now = Date.parse('2026-12-14T12:00:00.000Z');
+    const head = 'a'.repeat(40);
+    const common = kitTemp.makeTemp('u4-m3-common-');
+
+    // HEAD_BURN_CAP = 400 per head per 24h.
+    const burnLedger = { calls: [{ at: now - 1000, n: 380, headSha: head }], failedHeads: [] };
+    assert.equal(r.quotaDecision({ ledger: burnLedger, plannedCalls: 20, headSha: head, nowMs: now }).ok, true);
+    const overBurn = r.quotaDecision({ ledger: burnLedger, plannedCalls: 21, headSha: head, nowMs: now });
+    assert.equal(overBurn.ok, false);
+    assert.equal(overBurn.code, 'HEAD_BURN_CAP');
+
+    // Transient stderr retry: allows 1 retry/(head,suite,arm) (trips 2nd) and 2/head/24h (trips 3rd).
+    const t1 = r.holdQuotaHead(common, head, { runnerHash: '1'.repeat(64), suite: 'wording', arm: 'cand', stderr: 'ETIMEDOUT', nowMs: now });
+    assert.equal(t1.tripped, false, 'first transient stderr timeout allows 1 retry');
+    assert.equal(r.quotaDecision({ ledger: r.readQuota(common).ledger, plannedCalls: 10, headSha: head, runnerHash: '1'.repeat(64), nowMs: now + 1000 }).ok, true);
+    const t2SameArm = r.holdQuotaHead(common, head, { runnerHash: '1'.repeat(64), suite: 'wording', arm: 'cand', stderr: 'ETIMEDOUT', nowMs: now + 2000 });
+    assert.equal(t2SameArm.tripped, true, 'second transient timeout on same (head,suite,arm) trips breaker');
+
+    // Same runnerTreeHash is blocked, but a new runnerTreeHash (harness fix) unblocks up to 2 failed hashes; 3rd failed hash locks bare head (RB7).
+    assert.equal(r.quotaDecision({ ledger: r.readQuota(common).ledger, plannedCalls: 10, headSha: head, runnerHash: '1'.repeat(64), nowMs: now + 3000 }).ok, false, 'same failed runnerHash is held');
+    assert.equal(r.quotaDecision({ ledger: r.readQuota(common).ledger, plannedCalls: 10, headSha: head, runnerHash: '2'.repeat(64), nowMs: now + 3000 }).ok, true, 'fixed runnerHash unblocks head');
+    r.holdQuotaHead(common, head, { runnerHash: '2'.repeat(64), suite: 'wording', arm: 'cand', stderr: 'auth failed', nowMs: now + 4000 });
+    assert.equal(r.quotaDecision({ ledger: r.readQuota(common).ledger, plannedCalls: 10, headSha: head, runnerHash: '3'.repeat(64), nowMs: now + 5000 }).ok, true, '3rd distinct runnerHash allowed before 3rd failure');
+    r.holdQuotaHead(common, head, { runnerHash: '3'.repeat(64), suite: 'wording', arm: 'cand', stderr: 'auth failed', nowMs: now + 6000 });
+    assert.ok(r.readQuota(common).ledger.failedHeads.includes(head), 'RB7: 3rd failed runnerTreeHash stamps bare-head lock');
+    assert.equal(r.quotaDecision({ ledger: r.readQuota(common).ledger, plannedCalls: 10, headSha: head, runnerHash: '4'.repeat(64), nowMs: now + 7000 }).ok, false, 'bare-head lock blocks any 4th runnerHash');
+  });
+
+  await t.test('M5/M6/M7: parseRunArgs (--resume/--out-dir/--concurrency), monotonic reconcile, and recall-breaker-rollback.json latch', () => {
+    const outDir = kitTemp.makeTemp('u4-outdir-');
+    const parsed = r.parseRunArgs(['cand-1', '--resume', '--out-dir', outDir, '--concurrency', '4']);
+    assert.equal(parsed.resume, true);
+    assert.equal(path.resolve(parsed.outDir), path.resolve(outDir));
+    assert.equal(parsed.concurrency, 4);
+    assert.throws(() => r.parseRunArgs(['cand-1', '--concurrency', '7']), /concurrency/i, 'NG #201: C > 6 refused');
+    assert.throws(() => r.parseRunArgs(['cand-1', '--concurrency', '0']), /concurrency/i, 'C < 1 refused');
+
+    // M6: reserveQuota + monotonic actualSpawnedCalls reconcile.
+    const common = kitTemp.makeTemp('u4-m6-common-');
+    const now = Date.parse('2026-12-14T12:00:00.000Z');
+    const head = 'b'.repeat(40);
+    const res = r.reserveQuota(common, { plannedCalls: 29, headSha: head, runId: 'run-m6-1', nowMs: now });
+    assert.equal(res.ok, true);
+    r.reconcileQuotaCalls(common, { runId: 'run-m6-1', actualSpawnedCalls: 12, nowMs: now + 1000 });
+    const entry = r.readQuota(common).ledger.calls.find((c) => c.runId === 'run-m6-1');
+    assert.equal(entry?.n, 12, 'reconcile updates booked entry.n to actualSpawnedCalls');
+
+    // M7: recall-breaker-rollback.json reverts to strict 1-strike; symlink -> exit 2 hookFault; TTY reset only.
+    const latchFile = path.join(common, r.BREAKER_ROLLBACK_FILE);
+    assert.equal(r.inspectBreakerRollbackLatch(latchFile).strictOneStrike, false);
+    fs.writeFileSync(latchFile, JSON.stringify({ tripped: true, reason: 'anomaly', at: '2026-12-14T12:00:00.000Z' }));
+    assert.equal(r.inspectBreakerRollbackLatch(latchFile).strictOneStrike, true);
+    const strictHit = r.holdQuotaHead(common, 'c'.repeat(40), { runnerHash: '9'.repeat(64), suite: 'wording', arm: 'cand', stderr: 'ETIMEDOUT', nowMs: now, breakerRollbackPath: latchFile });
+    assert.equal(strictHit.tripped, true, 'tripped breaker latch reverts to strict 1-strike even on transient stderr');
+    assert.ok(r.readQuota(common).ledger.failedHeads.includes('c'.repeat(40)), 'strict 1-strike stamps bare head');
+    assert.equal(r.resetBreakerRollbackLatch({ commonDir: common, isTTY: false, env: {} }).ok, false, 'non-TTY reset refused');
+    assert.equal(r.resetBreakerRollbackLatch({ commonDir: common, isTTY: true, env: { CLAUDECODE: '1' } }).ok, false, 'agent env reset refused');
+    assert.equal(r.resetBreakerRollbackLatch({ commonDir: common, isTTY: true, env: {} }).ok, true, 'owner local TTY resets breaker latch');
+    const dirLatch = path.join(kitTemp.makeTemp('u4-m7-dir-'), r.BREAKER_ROLLBACK_FILE);
+    fs.mkdirSync(dirLatch);
+    const fault = r.inspectBreakerRollbackLatch(dirLatch);
+    assert.deepEqual([fault.exitCode, fault.hookFault], [2, true], 'non-file breaker latch is hookFault exit 2');
+  });
+});
+
+// why: guards rule:instruments-and-evals - EVT-0416/0417/0418 P1: gate-anchors.json non-Opus R>=3 anchors + vendor-neutral seatLicences[], calibrated auto-default gated by soak, C=4 <= 6 async pool with isolated per-slot config dirs & 429 backpressure, pre-reserve-only 15m failover, evt-0418-recall-rollback.json latch, and recall-gate dual soak checks
+test('U4 EVT-0416/0418 P1: gate-anchors seatLicences[], calibrated auto-default, C<=6 async pool, pre-reserve 429 failover, evt-0418 latch, and recall-gate dual soak', async (t) => {
+  const r = await import(pathToFileURL(path.resolve('scripts/recall.mjs')).href);
+  const g = await import(pathToFileURL(path.resolve('scripts/recall-gate.mjs')).href);
+  for (const name of [
+    'RECALL_LICENCE_ROLLBACK_FILE', 'AUTO_DEFAULT_ORDER', 'POOL_CONCURRENCY_DEFAULT', 'POOL_CONCURRENCY_MAX', 'COOLDOWN_MS',
+    'resolveAutoDefaultSeat', 'handleRateLimit429', 'askAllPool',
+    'inspectRecallLicenceLatch', 'tripRecallLicenceLatch', 'resetRecallLicenceLatch',
+  ]) {
+    assert.ok(name in r, `recall.mjs must export ${name}`);
+  }
+  assert.equal(typeof g.evaluateRecallSoakGates, 'function', 'recall-gate.mjs must export evaluateRecallSoakGates');
+  assert.equal(typeof g.tripLicenceRollback, 'function', 'recall-gate.mjs must export tripLicenceRollback');
+
+  // Seed a temp git repo with the current docs/evals/gate-anchors.json so <base> blob reads work pre-commit and post-commit.
+  const seededAnchorsRepo = () => {
+    const dir = kitTemp.makeTemp('u4-anchors-repo-');
+    const hooks = kitTemp.makeTemp('u4-nohooks-');
+    const git = (...a) => {
+      const res = spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t.invalid', '-c', 'commit.gpgsign=false', '-c', `core.hooksPath=${hooks}`, '-c', 'core.autocrlf=false', ...a], { encoding: 'utf8' });
+      assert.equal(res.status, 0, res.stderr);
+      return res.stdout.trim();
+    };
+    git('init', '-q', '-b', 'main');
+    const dst = path.join(dir, 'docs', 'evals', 'gate-anchors.json');
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(path.resolve('docs/evals/gate-anchors.json'), dst);
+    git('add', '-A');
+    git('commit', '-qm', 'base anchors');
+    return { dir, base: git('rev-parse', 'HEAD') };
+  };
+
+  await t.test('gate-anchors.json holds k>=3 R>=3 non-Opus anchors and vendor-neutral seatLicences[] with NG #125 parity', () => {
+    const raw = fs.readFileSync(path.resolve('docs/evals/gate-anchors.json'), 'utf8');
+    assert.ok(Buffer.byteLength(raw, 'utf8') <= 32768, 'gate-anchors.json <= 32768 B');
+    assert.doesNotMatch(raw, /[^\x09\x0a\x0d\x20-\x7e]/, 'gate-anchors.json pure ASCII');
+    const doc = JSON.parse(raw);
+    const models = doc.anchors.map((a) => `${a.model}@${a.reasoningOption}`);
+    for (const want of ['gemini-4-neon@high', 'gpt-5.4@high', 'grok-4.7@xhigh', 'claude-opus-5-5@medium']) {
+      assert.ok(models.includes(want), `gate-anchors.json anchors[] must include calibrated R>=3 ${want}`);
+    }
+    assert.ok(Array.isArray(doc.seatLicences) && doc.seatLicences.length >= 4, 'gate-anchors.json holds vendor-neutral seatLicences[]');
+    const families = new Set(doc.seatLicences.map((s) => s.provider));
+    for (const f of ['anthropic', 'google', 'openai', 'xai']) assert.ok(families.has(f), `seatLicences[] covers ${f}`);
+    for (const s of doc.seatLicences) {
+      assert.ok(s.k >= 3, `${s.model}: k >= 3`);
+      assert.ok(s.parityWording >= 0.9928, `${s.model}: NG #125 parityWording >= 0.9928`);
+      assert.ok(s.parityBehave >= 0.9877, `${s.model}: NG #125 parityBehave >= 0.9877`);
+      assert.equal(s.lowerTwiceCount, 0, `${s.model}: 0 lower twice`);
+      assert.equal(s.seatHash, r.seatHashOf({ provider: s.provider, modelFamily: s.provider, model: s.model, reasoningOption: s.reasoningOption }), `${s.model}: seatHash binds seat`);
+    }
+    const { dir, base } = seededAnchorsRepo();
+    const loaded = r.loadGateAnchors(base, { cwd: dir });
+    assert.equal(loaded.ok, true, JSON.stringify(loaded.errors));
+    assert.ok(Array.isArray(loaded.seatLicences) && loaded.seatLicences.length >= 4, 'loadGateAnchors returns seatLicences[]');
+  });
+
+  await t.test('resolveAutoDefaultSeat keeps Opus default until soak clears, fails over on pre-reserve 15m 429, and rejects post-book 429 failover', () => {
+    const common = kitTemp.makeTemp('u4-auto-common-');
+    const { dir, base } = seededAnchorsRepo();
+    // Before soak clears: Opus stays default.
+    const preSoak = r.resolveAutoDefaultSeat({ baseRef: base, cwd: dir, env: {}, soakPassed: false, authCheck: () => ({ ok: true }) });
+    assert.equal(preSoak.ok, true);
+    assert.equal(preSoak.seat.model, 'claude-opus-5-5', 'Opus stays default until shadow-evt-0418-recall-licence soak clears');
+
+    // After soak clears: calibrated auto-default order gemini-4-neon@high -> gpt-5.4@high -> grok-4.7@xhigh -> claude-opus-5-5@medium.
+    const postSoak = r.resolveAutoDefaultSeat({ baseRef: base, cwd: dir, env: {}, soakPassed: true, authCheck: () => ({ ok: true }) });
+    assert.equal(postSoak.ok, true);
+    assert.equal(postSoak.seat.model, 'gemini-4-neon');
+    assert.equal(postSoak.seat.reasoningOption, 'high');
+
+    // Pre-reserve 429 cooldown fails over to gpt-5.4@high with 0 burn; all exhausted -> exit 4 PREFLIGHT_AUTH.
+    const now = Date.parse('2026-12-14T12:00:00.000Z');
+    const pre429 = r.handleRateLimit429({ provider: 'google', booked: false, spawnedCalls: 0, nowMs: now, cooldownState: {} });
+    assert.equal(pre429.failoverAllowed, true);
+    assert.equal(pre429.strikeOne, false);
+    assert.equal(pre429.cooldownUntil, now + 900000);
+    const failedOver = r.resolveAutoDefaultSeat({ baseRef: base, cwd: dir, env: {}, soakPassed: true, authCheck: () => ({ ok: true }), cooldownState: { google: pre429.cooldownUntil }, nowMs: now + 1000 });
+    assert.equal(failedOver.ok, true);
+    assert.equal(failedOver.seat.model, 'gpt-5.4');
+
+    const allDead = r.resolveAutoDefaultSeat({ baseRef: base, cwd: dir, env: {}, soakPassed: true, authCheck: () => ({ ok: false, reason: 'expired' }), nowMs: now });
+    assert.deepEqual([allDead.ok, allDead.code, allDead.exitCode], [false, 'PREFLIGHT_AUTH', 4]);
+
+    // Post-book 429: NEVER fails over -> strike-1!
+    const post429 = r.handleRateLimit429({ provider: 'google', booked: true, spawnedCalls: 1, nowMs: now, cooldownState: {} });
+    assert.equal(post429.failoverAllowed, false);
+    assert.equal(post429.strikeOne, true);
+
+    // evt-0418-recall-rollback.json latch: RB1 link/non-file -> exit 2 hookFault; RB2 tripped/corrupt -> Opus C=1 (dead Anthropic -> exit 4).
+    g.tripLicenceRollback(common, { reason: 'parity_drop', at: '2026-12-14T12:00:00.000Z' });
+    const latchPath = path.join(common, r.RECALL_LICENCE_ROLLBACK_FILE);
+    assert.equal(r.inspectRecallLicenceLatch(latchPath).forceOpusSerial, true);
+    const rolled = r.resolveAutoDefaultSeat({ baseRef: base, cwd: dir, env: {}, soakPassed: true, licenceRollbackPath: latchPath, authCheck: (p) => ({ ok: p === 'anthropic' }) });
+    assert.equal(rolled.ok, true);
+    assert.equal(rolled.seat.model, 'claude-opus-5-5');
+    assert.equal(rolled.concurrency, 1);
+    const deadAnth = r.resolveAutoDefaultSeat({ baseRef: base, cwd: dir, env: {}, soakPassed: true, licenceRollbackPath: latchPath, authCheck: () => ({ ok: false }) });
+    assert.deepEqual([deadAnth.ok, deadAnth.exitCode], [false, 4], 'tripped latch + dead Anthropic exits 4');
+    assert.equal(r.resetRecallLicenceLatch({ commonDir: common, isTTY: true, env: {} }).ok, true);
+
+    const badLatchDir = path.join(kitTemp.makeTemp('u4-rb1-'), r.RECALL_LICENCE_ROLLBACK_FILE);
+    fs.mkdirSync(badLatchDir);
+    const rb1 = r.inspectRecallLicenceLatch(badLatchDir);
+    assert.deepEqual([rb1.exitCode, rb1.hookFault], [2, true], 'RB1: non-file evt-0418 latch is exit 2 hookFault');
+  });
+
+  await t.test('askAllPool runs C=4 <= 6 with isolated per-slot config dirs and 429 backpressure, and recall-gate enforces dual soak gates', async () => {
+    const srcCfg = kitTemp.makeTemp('u4-slot-src-');
+    fs.writeFileSync(path.join(srcCfg, '.credentials.json'), '{"claudeAiOauth":{"refreshToken":"tok"}}');
+    const seenDirs = new Set();
+    let maxInFlight = 0;
+    let inFlight = 0;
+    let spawns = 0;
+    const qs = Array.from({ length: 6 }, (_, i) => ({ n: i + 1, q: `Question ${i + 1}`, key: `Key ${i + 1}` }));
+    const lines = await r.askAllPool({
+      qs,
+      projectDir: kitTemp.makeTemp('u4-pool-proj-'),
+      provider: 'anthropic',
+      model: 'claude-opus-5-5',
+      effort: 'medium',
+      concurrency: 4,
+      jitterRangeMs: [0, 0],
+      sourceConfigDir: srcCfg,
+      onSpawn: () => { spawns += 1; },
+      runAsync: async (_cmd, _args, opts) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        seenDirs.add(opts.env.CLAUDE_CONFIG_DIR);
+        assert.notEqual(opts.env.CLAUDE_CONFIG_DIR, srcCfg, 'slot must use isolated copy, never shared source dir');
+        await new Promise((res) => setTimeout(res, 15));
+        inFlight -= 1;
+        return { status: 0, stdout: `ans-${opts.input}`, stderr: '' };
+      },
+    });
+    assert.equal(spawns, 6);
+    assert.ok(maxInFlight >= 2 && maxInFlight <= 4, `pool concurrency bounded 2..4, got ${maxInFlight}`);
+    assert.ok(seenDirs.size >= 2, 'slots use distinct isolated config dirs');
+    assert.match(lines[0], /^## 1\. Question 1$/);
+    assert.match(lines[50], /^## 6\. Question 6$/);
+    await assert.rejects(() => r.askAllPool({ qs, projectDir: kitTemp.makeTemp('u4-pool-bad-'), concurrency: 7, runAsync: async () => ({ status: 0, stdout: 'x', stderr: '' }) }), /concurrency/i, 'NG #201: C > 6 rejected');
+
+    // Dual soak gate check in recall-gate.mjs.
+    const { dir, base } = seededAnchorsRepo();
+    const cleanRuns = (n) => Array.from({ length: n }, () => ({ canary: false, ok: true, leak: 0, parityWording: 0.995, parityBehave: 0.99, lowerTwice: 0 }));
+    const passSoak = g.evaluateRecallSoakGates({ breakerRuns: cleanRuns(10), licenceRuns: cleanRuns(10), anchorsResult: r.loadGateAnchors(base, { cwd: dir }), rbResults: { RB1: true, RB2: true, RB3: true, RB4: true, RB5: true, RB6: true, RB7: true } });
+    assert.equal(passSoak.breakerReady, true);
+    assert.equal(passSoak.licenceReady, true);
+    const shortSoak = g.evaluateRecallSoakGates({ breakerRuns: cleanRuns(10), licenceRuns: cleanRuns(9), anchorsResult: r.loadGateAnchors(base, { cwd: dir }), rbResults: { RB1: true, RB2: true, RB3: true, RB4: true, RB5: true, RB6: true, RB7: true } });
+    assert.equal(shortSoak.licenceReady, false, 'n < 10 cannot graduate licence soak');
+  });
+});

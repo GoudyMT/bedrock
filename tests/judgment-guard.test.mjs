@@ -365,3 +365,45 @@ test('S1 C2 guard.cjs runs the judgment guard hook on a paid shell run and honor
 	assert.doesNotMatch(String(log.permissionDecisionReason), /judgment guard latch/, JSON.stringify(log));
 	assert.match(String(log.additionalContext), /judgment-guard is in log mode/, JSON.stringify(log));
 });
+
+// why: guards rule:instruments-and-evals - EVT-0418 M7: B5 surfaceHash prevents false SURFACE_UNKNOWN on clean pinned paid shell runs, and T1 GUARD_PATHS / T2 HAND_BACK / T3 licensed non-Claude step-up work fail-closed
+test('U4 EVT-0418 M7: B5 surfaceHash stops false SURFACE_UNKNOWN and T1/T2/T3 enforces GUARD_PATHS, HAND_BACK, and licensed non-Claude step-up', async () => {
+	const { computeSurfaceHash, evaluateSeatTier, GUARD_PATHS } = await load('computeSurfaceHash', 'evaluateSeatTier', 'GUARD_PATHS');
+	assert.ok(Array.isArray(GUARD_PATHS) && GUARD_PATHS.includes('kit-hooks/'), 'GUARD_PATHS exported');
+	const h = computeSurfaceHash({ command: 'claude -p "grade"', headSha: 'a'.repeat(40), root: '/repo' });
+	assert.match(String(h), /^[0-9a-f]{64}$/, 'computeSurfaceHash returns 64-hex hash');
+	assert.equal(computeSurfaceHash({ command: '', headSha: 'a'.repeat(40), root: '/repo' }), null, 'empty command still yields null so SURFACE_UNKNOWN fails closed');
+
+	// B5 end-to-end: clean pinned repo with NO ledger trips passes AUTO/allow (no spurious SURFACE_UNKNOWN ask!).
+	const { root, env } = await pinnedRepo();
+	const cleanRun = spawnSync(process.execPath, [HOOK], {
+		cwd: root,
+		encoding: 'utf8',
+		env,
+		timeout: 30000,
+		input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'claude -p "grade it"' }, cwd: root }),
+	});
+	assert.equal(cleanRun.status, 0, cleanRun.stderr);
+	assert.equal(cleanRun.stdout.trim(), '', `B5: clean pinned paid run must allow without SURFACE_UNKNOWN, got: ${cleanRun.stdout}`);
+
+	// T1/T2/T3 seat tier policy using committed seatLicences[].
+	const anchors = JSON.parse(fs.readFileSync(path.resolve('docs/evals/gate-anchors.json'), 'utf8'));
+	const licences = anchors.seatLicences || [];
+	// T1 (RB5): GUARD_PATHS on Rank-1 seat -> deny with step-up target.
+	const t1 = evaluateSeatTier({ role: 'tester', model: 'gemini-3.8-flash', files: ['user/kit-hooks/agent-model.cjs'], seatLicences: licences });
+	assert.equal(t1.ok, false, 'RB5: T1 denies Rank-1 seat on GUARD_PATHS');
+	assert.equal(t1.code, 'T1_GUARD_PATH_STEP_UP');
+	assert.equal(t1.stepUpTo, 'gemini-4-hydrogen');
+	// T2: HAND_BACK structured escalation.
+	const t2 = evaluateSeatTier({ role: 'builder', model: 'gemini-3.8-flash', handBack: true, seatLicences: licences });
+	assert.equal(t2.ok, true);
+	assert.equal(t2.tier, 'T2');
+	assert.equal(t2.action, 'HAND_BACK');
+	// T3: live red-rerun step-up extended to licensed non-Claude seats; unlicensed seat denied (RB3).
+	const t3 = evaluateSeatTier({ role: 'builder', model: 'codex-mini', retries: 1, seatLicences: licences });
+	assert.equal(t3.ok, true);
+	assert.equal(t3.tier, 'T3');
+	assert.equal(t3.stepUpTo, 'gpt-5.4-mini');
+	const rb3 = evaluateSeatTier({ role: 'builder', model: 'codex-mini', retries: 1, seatLicences: [] });
+	assert.equal(rb3.ok, false, 'RB3: unlicensed step-up target is denied fail-closed');
+});
