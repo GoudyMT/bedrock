@@ -376,9 +376,9 @@
         "severity": "high",
         "security": true,
         "owner": false,
-        "text": "Resolve linked worktree root in `evaluateDriftTripwire` and clamp Try-1 inner budget to 3000 ms in `call-cap.cjs`",
-        "commit": "80a1d11b",
-        "test": "tests/call-cap-reserve.test.mjs::call-cap drift tripwire reads the linked worktree, and Try-1 inner budget is 3000 ms"
+        "text": "Resolve linked worktree drift root, clamp Try-1 to 3000 ms, add `readDriftObservations` consumer, and use `safe-spawn.cjs`",
+        "commit": "d820cfb3",
+        "test": "tests/drift-tripwire.test.mjs::readDriftObservations reads kit-drift-observations.jsonl rows and refuses symlinks"
       },
       {
         "id": "fix-S-H12",

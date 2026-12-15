@@ -1102,6 +1102,7 @@ jobs:
           if [ "${{ steps.recall.outcome == 'failure' }}" = "true" ]; then faults="$faults recall"; fi
           if [ "${{ steps.reliability.outcome == 'failure' }}" = "true" ]; then faults="$faults reliability"; fi
           if [ "${{ steps.tagparity.outcome == 'failure' }}" = "true" ]; then faults="$faults tagparity"; fi
+          if [ "${{ steps.unitcheck.outcome == 'failure' }}" = "true" ]; then faults="$faults unitcheck"; fi
           echo "base_faults=${faults# }" >> "$GITHUB_OUTPUT"
 
   # The required check. It runs even when a job it needs fails, and fails then: a job skipped because a job it needs
