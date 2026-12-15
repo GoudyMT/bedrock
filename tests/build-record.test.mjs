@@ -2214,6 +2214,13 @@ test('PR Body v4 gates enforce fresh visuals, folded receipts, gain coverage, pu
 	// Clean 2.3.0 record passes v4GateProblems with 0 faults and renders folded Machine receipts (0 - Covers: above End Human Review).
 	const good = makeV4Rec();
 	assert.deepEqual(mod.v4GateProblems(good, { root: dir, base: baseSha }), [], 'valid 2.3.0 record has 0 v4 faults');
+	// why: R14-F2 a comma in a lockedItems id is refused, since the Covers writer and the comma-splitting audit reader would disagree on it
+	const commaId = makeV4Rec({ lockedItems: ['item-alpha', 'item-beta', 'gamma,delta'] });
+	assert.match(mod.v4GateProblems(commaId, { root: dir, base: baseSha }).join('\n'), /lockedItems\[2\].*commas/, 'comma in a lockedItems id is a fault');
+	// why: R14-F1 padding lockedItems with duplicates must not raise the area cap above the distinct-id cap of 5
+	const padded = makeV4Rec({ lockedItems: ['item-alpha', 'item-beta', ...Array.from({ length: 12 }, () => 'item-alpha')] });
+	padded.card = { ...padded.card, areas: Array.from({ length: 6 }, (_, i) => ({ ...padded.card.areas[i % 2] })) };
+	assert.match(mod.problems(padded, { root: dir, base: baseSha }).join('\n'), /areas is not a list of 1 to 5 sections/, 'duplicate padding cannot raise the area cap');
 	const rendered = mod.prBody(good, { root: dir });
 	const [aboveFold, belowFold] = rendered.split('**End Human Review**');
 	assert.doesNotMatch(aboveFold, /^- Covers:/m, 'no - Covers: above End Human Review');

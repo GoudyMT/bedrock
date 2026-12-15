@@ -1189,5 +1189,26 @@ test('cutover manifest parity grandfathers <=2.2.x, observes missing or corrupt 
 	assert.match(String(mod.cutoverManifestFault(sBig.work, '2.3.0')), /8192/);
 	const sNonAscii = makeVerSetup('2.3.0', JSON.stringify({ version: '2.3.0', defaultFlips: ['caf' + String.fromCharCode(0xe9)], deprecatedFlags: [], requiredCmdUpdates: [], noDefaultFlipReason: '' }));
 	assert.match(String(mod.cutoverManifestFault(sNonAscii.work, '2.3.0')), /ASCII/i);
+
+	// Tripped rollback latch (active:true) forces shadow mode even under cutoverMode:'enforce'; non-boolean latch faults.
+	const latchPath = path.join(s230Miss.work, '.git', 'evt-0405-cutover-rollback.json');
+	fs.writeFileSync(latchPath, JSON.stringify({ active: true, reason: 'rollback test' }));
+	const r230Rolled = mod.releaseCheck(s230Miss.opts, { ...s230Miss.deps, cutoverMode: 'enforce' });
+	assert.equal(r230Rolled.ok, true, 'tripped cutover latch forces shadow mode in enforce');
+	assert.notEqual(r230Rolled.exitCode, 2, 'tripped cutover latch does not exit 2');
+	fs.writeFileSync(latchPath, JSON.stringify({ reason: 'missing boolean' }));
+	const r230BadLatch = mod.releaseCheck(s230Good.opts, { ...s230Good.deps, cutoverMode: 'enforce' });
+	assert.equal(r230BadLatch.ok, true, 'non-latch repo stays green');
+	fs.writeFileSync(path.join(s230Good.work, '.git', 'evt-0405-cutover-rollback.json'), JSON.stringify({ reason: 'missing boolean' }));
+	assert.match(String(mod.cutoverManifestFault(s230Good.work, '2.3.0')), /boolean|active|tripped|latch/i, 'latch without boolean field faults');
+
+	// Uncommitted disk-only cutover.json does not satisfy HEAD requirement; dirty disk != HEAD faults.
+	const sDiskOnly = makeVerSetup('2.3.0', null);
+	fs.mkdirSync(path.join(sDiskOnly.work, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(sDiskOnly.work, 'docs', 'builds', '2.3.0.cutover.json'), validCutover);
+	assert.match(String(mod.cutoverManifestFault(sDiskOnly.work, '2.3.0')), /HEAD|missing|committed/i, 'uncommitted disk-only cutover manifest faults');
+	const sDrift = makeVerSetup('2.3.0', validCutover);
+	fs.writeFileSync(path.join(sDrift.work, 'docs', 'builds', '2.3.0.cutover.json'), validCutover.replace('cache-ttl', 'other-flip'));
+	assert.match(String(mod.cutoverManifestFault(sDrift.work, '2.3.0')), /differ|HEAD|disk/i, 'disk cutover manifest differing from HEAD faults');
 });
 

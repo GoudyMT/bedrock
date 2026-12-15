@@ -516,6 +516,7 @@ test('EVT-0401 and RETRO-G7 ci.yml wires unit-check backstop and --tag-parity on
 	// EVT-0401 L4 R2-2: CI unit-check backstop in test-check (slice 0, base copy w/ grep fallback, --mode ci-unit-check, PR-copy twin).
 	const tc = job(ci, 'test-check');
 	assert.ok(tc.includes('- name: Unit check backstop\n'), 'test-check must include Unit check backstop step');
+	assert.ok(tc.indexOf('- name: Unit check backstop\n') < tc.indexOf('- name: Test check\n'), 'Unit check backstop must run before Test check executes PR code');
 	const uc = step(tc, 'Unit check backstop');
 	assert.match(uc, /if:\s*\$\{\{\s*!cancelled\(\)\s*\}\}/);
 	assert.match(uc, /BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/);
