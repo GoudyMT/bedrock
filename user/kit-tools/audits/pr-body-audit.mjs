@@ -367,7 +367,7 @@ if (DUAL) {
 	try { cfgFormat = JSON.parse(readFileSync(path.join(root, 'kit.config.json'), 'utf8')).cardFormat; } catch { /* none */ }
 	const v4Latch = v4RollbackState(root);
 	if (v4Latch.fault) row('v4 rollback latch is valid', false, v4Latch.fault);
-	const v4Active = semverAtLeast(bodyVer, [2, 3, 0]) && cfgFormat !== 'value' && !(record && record.cardFormat === 'value') && !v4Latch.rolled;
+	const v4Active = semverAtLeast(bodyVer, [2, 3, 0]) && cfgFormat !== 'value' && !v4Latch.rolled;
 	const faults = checkSection(body.replace(/\r\n/g, '\n'), '###', {
 		require: true,
 		repo: originRepo,
@@ -630,7 +630,7 @@ if (DUAL) {
 	let dualCfgFmt = undefined;
 	try { dualCfgFmt = JSON.parse(readFileSync(path.join(root, 'kit.config.json'), 'utf8')).cardFormat; } catch { /* none */ }
 	const dualLatch = v4RollbackState(root);
-	if (semverAtLeast(dualVer, [2, 3, 0]) && dualCfgFmt !== 'value' && !(record && record.cardFormat === 'value') && !dualLatch.rolled) {
+	if (semverAtLeast(dualVer, [2, 3, 0]) && dualCfgFmt !== 'value' && !dualLatch.rolled) {
 		const patchVer = isPatchSemver(dualVer);
 		const humanLines = pageLines.slice(0, endLineIdx < 0 ? pageLines.length : endLineIdx);
 		// L1.4: ban internal IDs and - Covers: above **End Human Review**.

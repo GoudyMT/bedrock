@@ -209,7 +209,7 @@ function v4RollbackState(root, env = process.env) {
 export function v4GateProblems(rec, opts = {}) {
 	const { root = null, base = undefined, env = process.env } = opts;
 	if (!rec || typeof rec !== 'object' || !semverAtLeast(rec.version, [2, 3, 0])) return [];
-	if (cardFormatOf(rec, { root }) === 'value') return [];
+	if (configCardFormat(root) === 'value') return [];
 	const latch = v4RollbackState(root, env);
 	if (latch.fault) return [latch.fault];
 	if (latch.rolled) return [];
@@ -1166,12 +1166,12 @@ function retroProblems(root, rec, { base, inRepo }) {
  * Returns:
  *     {at, rec, problems}
  */
-export function checkRepo(root, file, { closeout = true, base = process.env.PR_BASE } = {}) {
+export function checkRepo(root, file, { closeout = true, base = process.env.PR_BASE, onV4Shadow } = {}) {
 	const version = fs.readFileSync(path.join(root, 'VERSION'), 'utf8').trim();
 	const at = file ? path.resolve(file) : path.join(root, 'docs', 'builds', `${version}.json`);
 	let rec;
 	try { rec = JSON.parse(fs.readFileSync(at, 'utf8')); } catch (e) { return { at, rec: null, problems: [`cannot read ${path.relative(root, at)}: ${e.message.split('\n')[0]}`] }; }
-	const found = problems(rec, { root, repo: originRepo(root), base });
+	const found = problems(rec, { root, repo: originRepo(root), base, onV4Shadow });
 	if (rec.version !== version) found.push(`the record is for ${rec.version}, VERSION says ${version}`);
 	// The build 14 sweep: a row's severity and flags are typed, so a guard fix typed medium shipped with no test. In a
 	// repo, each row's commit must resolve, and a row with no test may not change a guard or gate file.
@@ -1784,7 +1784,8 @@ if (RUN_DIRECTLY && process.argv[2] === '--tag-parity') {
 } else if (RUN_DIRECTLY) {
 	const [cmd, file] = process.argv.slice(2);
 	const root = process.env.KIT_RECORD_ROOT ? path.resolve(process.env.KIT_RECORD_ROOT) : ROOT;
-	const r = checkRepo(root, cmd === 'body' ? undefined : file, { closeout: cmd === 'check' });
+	const emitV4Shadow = (hits) => { for (const h of hits) process.stderr.write(`SHADOW ${h}\n`); };
+	const r = checkRepo(root, cmd === 'body' ? undefined : file, { closeout: cmd === 'check', onV4Shadow: (cmd === 'check' || cmd === 'body') ? emitV4Shadow : undefined });
 	// Brand Rule 4r: the CLI reads kit.config.json and origin for the brand; never the PR title.
 	const ctx = { root, repo: originRepo(root) };
 	if (cmd === 'body') {
