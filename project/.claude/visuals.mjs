@@ -16,6 +16,7 @@
 //                   "limit"; "impact": ["cost" | "time" | "room"]; "lead": true (the outcome sentence's metric);
 //                   "per": "session" (default) | "request" | ...;
 //                   "tokens": { "before", "after", "source", "measuredAt": [<base>, <head>] } }] }
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,6 +24,158 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import safeSpawn from './safe-spawn.cjs';
+
+// PR Body v4 visual uniqueness gate (from 2.3.0): code-constant shadow/observe mode until soak graduation.
+export const PR_BODY_V4_GATE_MODE = 'shadow';
+
+function semverAtLeast(ver, floor) {
+	const p = String(ver || '').replace(/^v/, '').split('.').map(Number);
+	if (p.length !== 3 || p.some((n) => !Number.isInteger(n) || n < 0)) return false;
+	return p[0] > floor[0] || (p[0] === floor[0] && (p[1] > floor[1] || (p[1] === floor[1] && p[2] >= floor[2])));
+}
+
+const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+export function isReadmeVisualPath(relPath) {
+	const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+	const base = path.posix.basename(norm);
+	return /^readme-.*\.(?:svg|png)$/i.test(base);
+}
+
+export function isReleaseVisualPath(relPath, version) {
+	const ver = String(version || '').replace(/^v/, '');
+	if (!/^\d+\.\d+\.\d+$/.test(ver)) return false;
+	const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+	const under = norm.startsWith('docs/visuals/') ? norm.slice('docs/visuals/'.length) : norm;
+	if (!under || under.includes('..') || isReadmeVisualPath(under)) return false;
+	return new RegExp(`^v${escRe(ver)}(?:-|/)[^/].*\\.(?:svg|png)$`, 'i').test(under);
+}
+
+const sha256Buf = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+
+function extractVisualRelFromUrl(url) {
+	const m = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/raw\/[0-9a-f]{40}\/(docs\/visuals\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.(?:png|svg))$/i.exec(String(url || '').trim());
+	return m ? m[1] : null;
+}
+
+/**
+ * L1.1 release visual uniqueness checks (>= 2.3.0):
+ * - ban readme-*.{svg,png}
+ * - require docs/visuals/v<ver>{-,/}*.{svg,png}
+ * - ban reuse of prior visuals (excluding self docs/builds/<ver>.json) by path and SHA-256
+ * - require every visual to appear in base..HEAD diff (fail closed in CI when diff is unavailable)
+ */
+export function visualUniquenessFaults({ visualPaths = [], version, root = null, base = null, env = process.env } = {}) {
+	const ver = String(version || '').replace(/^v/, '');
+	if (!semverAtLeast(ver, [2, 3, 0])) return [];
+	const faults = [];
+	const normPaths = visualPaths.map((p) => {
+		const fromUrl = extractVisualRelFromUrl(p);
+		const raw = fromUrl || String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
+		return raw.startsWith('docs/visuals/') ? raw : `docs/visuals/${raw.replace(/^\/+/, '')}`;
+	});
+	const inCi = env.CI === '1' || env.CI === 'true' || env.GITHUB_ACTIONS === 'true';
+
+	for (const rel of normPaths) {
+		if (isReadmeVisualPath(rel)) faults.push(`Visuals: ${rel} is a readme-* asset; release visuals must be fresh v${ver} files`);
+		else if (!isReleaseVisualPath(rel, ver)) faults.push(`Visuals: ${rel} does not match docs/visuals/v${ver}{-,/}*.{svg,png}`);
+	}
+
+	if (!root) {
+		if (inCi && !base) faults.push('Visuals: PR_BASE is missing in CI, so base..HEAD visual diff cannot be verified');
+		return faults;
+	}
+
+	// Collect prior visual paths from other build records (excluding self <ver>.json).
+	const priorPaths = new Set();
+	const buildsDir = path.join(root, 'docs', 'builds');
+	try {
+		for (const f of fs.readdirSync(buildsDir)) {
+			if (!f.endsWith('.json') || f === `${ver}.json` || f.endsWith('.closeout.json') || f.endsWith('.cutover.json')) continue;
+			try {
+				const rec = JSON.parse(fs.readFileSync(path.join(buildsDir, f), 'utf8'));
+				for (const v of (rec && rec.card && Array.isArray(rec.card.visuals) ? rec.card.visuals : [])) {
+					const rel = extractVisualRelFromUrl(v && v.src);
+					if (rel) priorPaths.add(rel.toLowerCase());
+				}
+				if (rec && rec.visuals && typeof rec.visuals.body === 'string') {
+					for (const m of rec.visuals.body.matchAll(/docs\/visuals\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.(?:png|svg)/gi)) {
+						priorPaths.add(m[0].toLowerCase());
+					}
+				}
+			} catch { /* skip unreadable prior record */ }
+		}
+	} catch { /* no docs/builds */ }
+
+	// Collect SHA-256 digests of prior visuals and readme-* visuals on disk or at base.
+	const priorHashes = new Map();
+	const addHash = (rel, buf) => {
+		if (!buf) return;
+		const h = sha256Buf(buf);
+		if (!priorHashes.has(h)) priorHashes.set(h, rel);
+	};
+	const visDir = path.join(root, 'docs', 'visuals');
+	const walkVis = (dir) => {
+		let entries = [];
+		try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+		for (const e of entries) {
+			const full = path.join(dir, e.name);
+			if (e.isDirectory()) { walkVis(full); continue; }
+			if (!/\.(?:svg|png)$/i.test(e.name)) continue;
+			const rel = path.relative(root, full).split(path.sep).join('/');
+			const isOwnCurrent = normPaths.some((np) => np.toLowerCase() === rel.toLowerCase());
+			if (!isOwnCurrent && (isReadmeVisualPath(rel) || priorPaths.has(rel.toLowerCase()) || !isReleaseVisualPath(rel, ver))) {
+				try { addHash(rel, fs.readFileSync(full)); } catch { /* skip */ }
+			}
+		}
+	};
+	walkVis(visDir);
+
+	// Check base..HEAD diff when base is given (or fail closed in CI if base is missing).
+	let diffChanged = null;
+	if (base) {
+		const diff = safeSpawn.gitRead(root, ['--no-replace-objects', 'diff', '--name-only', '-z', '--diff-filter=AM', '--end-of-options', `${base}..HEAD`, '--', 'docs/visuals'], { encoding: 'utf8' });
+		if (diff.status !== 0) {
+			faults.push(`Visuals: git diff ${base}..HEAD failed, so fresh visual diff cannot be verified`);
+		} else {
+			diffChanged = new Set(diff.stdout.split('\0').filter(Boolean).map((p) => p.toLowerCase()));
+		}
+		// Also hash visuals present at base commit so deleted/moved prior visuals cannot be re-added verbatim.
+		const lsBase = safeSpawn.gitRead(root, ['--no-replace-objects', 'ls-tree', '-r', '--name-only', '-z', base, '--', 'docs/visuals'], { encoding: 'utf8' });
+		if (lsBase.status === 0) {
+			for (const bf of lsBase.stdout.split('\0').filter((p) => /\.(?:svg|png)$/i.test(p))) {
+				priorPaths.add(bf.toLowerCase());
+				const blob = safeSpawn.gitRead(root, ['--no-replace-objects', 'show', '--end-of-options', `${base}:${bf}`], { encoding: null });
+				if (blob.status === 0 && Buffer.isBuffer(blob.stdout)) addHash(bf, blob.stdout);
+			}
+		}
+	} else if (inCi) {
+		faults.push('Visuals: PR_BASE is missing in CI, so base..HEAD visual diff cannot be verified');
+	}
+
+	for (const rel of normPaths) {
+		if (priorPaths.has(rel.toLowerCase())) {
+			faults.push(`Visuals: ${rel} reuses a prior visual path`);
+		}
+		if (diffChanged !== null && !diffChanged.has(rel.toLowerCase())) {
+			faults.push(`Visuals: ${rel} is not added or modified in base..HEAD diff`);
+		}
+		let buf = null;
+		const full = path.join(root, rel);
+		try { if (fs.existsSync(full)) buf = fs.readFileSync(full); } catch { /* fallback to HEAD */ }
+		if (!buf) {
+			const blob = safeSpawn.gitRead(root, ['--no-replace-objects', 'show', '--end-of-options', `HEAD:${rel}`], { encoding: null });
+			if (blob.status === 0 && Buffer.isBuffer(blob.stdout)) buf = blob.stdout;
+		}
+		if (buf) {
+			const h = sha256Buf(buf);
+			if (priorHashes.has(h)) {
+				faults.push(`Visuals: ${rel} duplicates prior visual ${priorHashes.get(h)} by SHA-256`);
+			}
+		}
+	}
+	return faults;
+}
 
 export const IMPACTS = ['cost', 'time', 'room'];
 const MAX_ROWS = 6;
@@ -453,6 +606,7 @@ function pictureFaults(found, lines, opts) {
 	if (lines.some((l) => /^\s*(```|~~~)/.test(l))) faults.push('Visuals: a picture section holds no code block');
 	const named = Array.isArray(opts.record?.visuals?.itemIds) ? opts.record.visuals.itemIds : null;
 	const shots = { Before: 0, After: 0 };
+	const picUrls = [];
 	let pictures = 0;
 	for (const l of lines) {
 		if (/<img\b/i.test(l)) faults.push('Visuals: an HTML image; a picture is a markdown image of this repo\'s pinned file');
@@ -463,6 +617,8 @@ function pictureFaults(found, lines, opts) {
 		const shot = SHOT_LINE.exec(t);
 		if (!chart && !screen && !shot) { faults.push('Visuals: a link or image other than a picture pinned to a full commit under docs/visuals/, alone on its line'); continue; }
 		pictures++;
+		const urlMatch = /\((https:\/\/[^)\s]+)\)$/.exec(t);
+		if (urlMatch) picUrls.push(urlMatch[1]);
 		const from = chart ? `${chart[3]}/${chart[4]}` : screen ? `${screen[2]}/${screen[3]}` : `${shot[2]}/${shot[3]}`;
 		if (opts.repo && from.toLowerCase() !== opts.repo.toLowerCase()) faults.push(`Visuals: a picture comes from ${from}, not this repo (${opts.repo})`);
 		if (shot) shots[shot[1]]++;
@@ -481,6 +637,14 @@ function pictureFaults(found, lines, opts) {
 	}
 	const words = lines.filter((l) => !CHART_LINE.test(l.trim()) && !SHOT_LINE.test(l.trim()) && !SCREEN_LINE.test(l.trim())).join(' ').split(/\s+/).filter(Boolean).length;
 	if (words > MAX_PROSE_WORDS) faults.push(`Visuals: ${words} words of prose, over ${MAX_PROSE_WORDS}`);
+	if (picUrls.length && opts.version && semverAtLeast(opts.version, [2, 3, 0])) {
+		const v4Mode = opts.v4Mode || PR_BODY_V4_GATE_MODE;
+		const uniq = visualUniquenessFaults({ visualPaths: picUrls, version: opts.version, root: opts.root || null, base: opts.base || null, env: opts.env || process.env });
+		if (uniq.length) {
+			if (v4Mode === 'enforce') faults.push(...uniq);
+			else if (typeof opts.onShadow === 'function') opts.onShadow(uniq);
+		}
+	}
 	return faults;
 }
 
@@ -591,11 +755,25 @@ function main(args) {
 	const own = checkSection(section(built, { level, fold }), level).filter((f) => !f.includes('<why>'));
 	if (own.length) { console.log(['visuals: the section failed its own check, nothing written:', ...own].join('\n')); return 1; }
 	// The chart files go to a folder per branch (its name's parts as folders), so two PRs never write one path.
+	// With --release <ver>, default to docs/visuals/v<ver> and verify v<ver>{-,/}*.{svg,png} naming.
+	const releaseVer = opt('--release');
+	const v4Enforce = args.includes('--v4-enforce') || PR_BODY_V4_GATE_MODE === 'enforce';
 	const branch = git('rev-parse', '--abbrev-ref', 'HEAD').stdout.trim().split('/').map((p) => p.replace(/[^\w.-]+/g, '-').replace(/^\.+/, '_')).join('/') || 'detached';
-	const out = opt('--out', `docs/visuals/${branch}`);
-	fs.mkdirSync(out, { recursive: true });
+	const defaultOut = releaseVer ? `docs/visuals/v${String(releaseVer).replace(/^v/, '')}` : `docs/visuals/${branch}`;
+	const out = opt('--out', defaultOut);
 	const svgFile = path.join(out, 'chart.svg');
 	const pngFile = path.join(out, 'chart.png');
+	if (releaseVer) {
+		const cleanVer = String(releaseVer).replace(/^v/, '');
+		const relSvg = svgFile.split(path.sep).join('/');
+		const relOk = isReleaseVisualPath(relSvg, cleanVer);
+		if (!relOk) {
+			const msg = `visuals: --release ${cleanVer} requires output under docs/visuals/v${cleanVer}{-,/}*.{svg,png}, got ${relSvg}`;
+			if (v4Enforce) { console.log(msg); return 1; }
+			console.error(`SHADOW ${msg}`);
+		}
+	}
+	fs.mkdirSync(out, { recursive: true });
 	const drawn = svg(built.sentence, built.rows);
 	fs.writeFileSync(svgFile, drawn.text);
 	const { exe, why } = browser(git('rev-parse', '--show-toplevel').stdout.trim() || process.cwd());

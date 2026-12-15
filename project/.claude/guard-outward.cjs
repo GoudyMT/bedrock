@@ -610,6 +610,10 @@ function rawHookMatch(s) {
 	const low = String(s || '').replace(/[\\`^'"]/g, '').toLowerCase();
 	return low.includes('hookspath') || /(?:^|[\s=])include(?:if\.|\.path(?:=|$|\s))/.test(low);
 }
+function rawKitRoleMatch(s) {
+	const low = String(s || '').replace(/[\\`^'"]/g, '').toLowerCase();
+	return /(?:^|[\s=,-]|-c)kit\.role(?:[=\s]|$)/.test(low);
+}
 function rawFormsOf(raw, tool) {
 	if (!raw) return [];
 	const forms = [raw];
@@ -684,6 +688,24 @@ function gitHooksOff(words, start, at, raw = '', tool = '') {
 			}
 		}
 	}
+	// Hold kit.role writes via git -c, git config (non-read), or git clone -c/--config so tools cannot mark a checkout as a release copy.
+	const mentionsKitRole = (w) => /(?:^|=|-c)kit\.role(?:=|$)/.test(w);
+	let rawPreRole = false;
+	let rawPostRole = false;
+	if (rForms.length && (subWord === 'config' || subWord === 'clone' || subWord === undefined)) {
+		const subRe = subWord ? new RegExp(`\\b${subWord}\\b`, 'i') : null;
+		for (const rf of rForms) {
+			const idx = subRe ? rf.search(subRe) : -1;
+			if (idx < 0) { if (rawKitRoleMatch(rf)) rawPreRole = true; }
+			else {
+				if (rawKitRoleMatch(rf.slice(0, idx))) rawPreRole = true;
+				if (rawKitRoleMatch(rf.slice(idx + subWord.length))) rawPostRole = true;
+			}
+		}
+	}
+	if (rawPreRole || words.slice(0, at).some(mentionsKitRole)) return 'git with its kit.role changed';
+	if (subWord === 'config' && (rawPostRole || args.some(mentionsKitRole)) && !configReadOnly(args, false)) return 'git with its kit.role changed';
+	if (subWord === 'clone' && (rawPostRole || args.some(mentionsKitRole))) return 'git with its kit.role changed';
 	return '';
 }
 
@@ -1501,7 +1523,7 @@ function mergeOne(text, depth) {
 	}
 	return false;
 }
-const BYPASS = new Set([RECORD_WRITE,'git with its hooks skipped', 'git with its hooks moved', 'a write to main that runs no pre-push hook', MARKERS, ACCEPTS]);
+const BYPASS = new Set([RECORD_WRITE, 'git with its hooks skipped', 'git with its hooks moved', 'git with its kit.role changed', 'a write to main that runs no pre-push hook', MARKERS, ACCEPTS]);
 // A command the guard cannot read is held, not called an outward act, and no yes runs it: the yes could not be matched
 // to what would run (C14).
 const HELD = new Set(['a command too long to read', 'the guard could not read this command']);
@@ -1518,6 +1540,7 @@ function bypassIn(text, depth = 0, tool = '') {
 	if (gitish && /(^|[\s=])--no-(?:v(?:e(?:r(?:i(?:f(?:y)?)?)?)?)?)?(?=$|[\s=;&|)])/i.test(flat)) return 'git with its hooks skipped';
 	// The hooks path set from the environment (GIT_CONFIG_KEY_<n>, GIT_CONFIG_PARAMETERS) moves it as -c does.
 	if (/GIT_CONFIG_(KEY_\d+=\s*core\.hookspath|PARAMETERS=[^;&|\n]*hookspath)/i.test(flat)) return 'git with its hooks moved';
+	if (/GIT_CONFIG_(KEY_\d+=\s*kit\.role|PARAMETERS=[^;&|\n]*kit\.role)/i.test(flat)) return 'git with its kit.role changed';
 	// Another git folder set for the whole shell (export GIT_DIR=x; git commit), and an included config from the
 	// environment (S2).
 	if (/\bGIT_(DIR|COMMON_DIR)\s*=/i.test(flat) && /\bgit\b/i.test(flat)) return 'git with its hooks moved';
@@ -1882,7 +1905,7 @@ function check(input) {
 		: reason === RECORD_WRITE
 		? neverText('running the yes-record writer owner-yes.cjs --record; the owner writes a yes record by typing a name at their own terminal, never through a tool')
 		: BYPASS.has(reason)
-		? neverText(`${reason === 'git with its hooks skipped' ? 'skipping the git hooks' : 'moving the git hooks path'} is a gate bypass; it switches off the checks the owner's yes relies on. Fix what the hook reports; a skip is the owner's own, in their own terminal`)
+		? neverText(`${reason === 'git with its hooks skipped' ? 'skipping the git hooks' : reason === 'git with its kit.role changed' ? 'setting git kit.role' : 'moving the git hooks path'} is a gate bypass; it switches off the checks the owner's yes relies on. Fix what the hook reports; a skip is the owner's own, in their own terminal`)
 		: verdict === 'allow' && viaRecord ? `Owner's yes given by a yes record from the owner's terminal, for this exact act and head, once: ${what}.`
 		: verdict === 'allow' ? yesText(what) : askText(what, input, act, lead);
 	const output = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: verdict, permissionDecisionReason: text } };

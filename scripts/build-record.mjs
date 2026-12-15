@@ -27,7 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { checkSection, locateAll } from '../project/.claude/visuals.mjs';
+import { checkSection, locateAll, visualUniquenessFaults } from '../project/.claude/visuals.mjs';
 import { SECRET_VALUE } from '../project/.claude/secret-patterns.mjs';
 import { check } from '../user/kit-tools/handoff.mjs';
 import { planUnits, testLines, testOf } from '../user/kit-tools/plan-check.mjs';
@@ -113,6 +113,262 @@ function configCardFormat(root) {
 const cardFormatOf = (rec, { root } = {}) => (rec.cardFormat !== undefined ? rec.cardFormat : configCardFormat(root));
 const dualOn = (rec, opts = {}) => cardFormatOf(rec, opts) !== 'value' && Boolean(rec.card) && atLeast(rec, 2, 1);
 export const DUAL_PROSE_MAX = 600;
+// PR Body v4 gates (from 2.3.0): code-constant shadow/observe mode until soak graduation; no env bypass.
+export const PR_BODY_V4_GATE_MODE = 'shadow';
+const V4_ROLLBACK_FILE = 'evt-0422-pr-body-v4-rollback.json';
+const V4_ROLLBACK_MAX_BYTES = 4096;
+const UNTAGGED_ALLOWLIST_MAX_BYTES = 8192;
+const INTERNAL_ID_PATTERNS = [
+	/\bEVT-\d+\b/i,
+	/\bRETRO-G\d+\b/i,
+	/\bIntake\s+#\d+/i,
+	/\bWeekly\s+#\d+/i,
+	/\bSPOF-\d+\b/i,
+	/\bNG\s+#\d+/i,
+	/\bK\d{2,4}\b/,
+	/\bU[1-9]\b/,
+];
+const SCRIPT_PATH_RE = /(?:scripts|project\/\.claude|user\/kit-tools|user\/kit-hooks|user\/skills)\/[\w./-]+\.(?:mjs|cjs|js)\b|\b[\w-]+\.(?:mjs|cjs)\b/i;
+const HOLLOW_WHY_RE = /^(?:because\s+(?:it\s+is\s+)?(?:needed|required|better)|per\s+spec|see\s+above|fixes?\s+(?:the\s+)?issue|improves?\s+things?|tbd|todo)\.?$/i;
+
+function semverParts(ver) {
+	const p = String(ver || '').replace(/^v/, '').split('.').map(Number);
+	return p.length === 3 && p.every((n) => Number.isInteger(n) && n >= 0) ? p : null;
+}
+function semverAtLeast(ver, floor) {
+	const p = semverParts(ver);
+	if (!p) return false;
+	return p[0] > floor[0] || (p[0] === floor[0] && (p[1] > floor[1] || (p[1] === floor[1] && p[2] >= floor[2])));
+}
+function isPatchSemver(ver) {
+	const p = semverParts(ver);
+	return Boolean(p && p[2] > 0);
+}
+function decodeEntities(text) {
+	const map = { nbsp: ' ', lt: '<', gt: '>', amp: '&', quot: '"' };
+	return String(text || '').replace(/&(?:#(\d+);?|#x([\da-f]+);?|([a-z]+);)/gi, (m, dec, hex, name) => {
+		if (name) return map[name.toLowerCase()] ?? m;
+		const code = dec ? Number(dec) : parseInt(hex, 16);
+		return Number.isFinite(code) && code <= 0x10FFFF ? String.fromCodePoint(code) : ' ';
+	});
+}
+function findInternalId(text) {
+	const raw = String(text || '');
+	const dec = decodeEntities(raw);
+	return INTERNAL_ID_PATTERNS.find((re) => re.test(raw) || re.test(dec)) || null;
+}
+function dualProseMax(rec) {
+	if (semverAtLeast(rec && rec.version, [2, 3, 0]) && !isPatchSemver(rec && rec.version) && Array.isArray(rec && rec.lockedItems)) {
+		return Math.min(850, 600 + Math.max(0, rec.lockedItems.length - 6) * 20);
+	}
+	return DUAL_PROSE_MAX;
+}
+function dualMaxAreas(rec) {
+	if (semverAtLeast(rec && rec.version, [2, 3, 0]) && !isPatchSemver(rec && rec.version) && Array.isArray(rec && rec.lockedItems) && rec.lockedItems.length > 0) {
+		return Math.min(8, Math.max(5, Math.ceil(rec.lockedItems.length / 2)));
+	}
+	return 5;
+}
+function v4RollbackState(root, env = process.env) {
+	// CI ignores local rollback latches; CI rollback is kit.config.json cardFormat:"value" ONLY.
+	if (env.CI === '1' || env.CI === 'true' || env.GITHUB_ACTIONS === 'true') return { rolled: false, fault: null };
+	if (!root) return { rolled: false, fault: null };
+	const common = safeSpawn.gitRead(root, ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
+	if (common.status !== 0) return { rolled: false, fault: null };
+	const at = path.join(path.resolve(root, common.stdout.trim()), V4_ROLLBACK_FILE);
+	const bad = { rolled: false, fault: `${V4_ROLLBACK_FILE} in the git common folder is not a plain ASCII file of ${V4_ROLLBACK_MAX_BYTES} bytes or less holding {"rollback": true or false}` };
+	try {
+		if (!fs.lstatSync(at).isFile()) return bad;
+	} catch (e) {
+		return e.code === 'ENOENT' ? { rolled: false, fault: null } : bad;
+	}
+	let fd = null;
+	try {
+		fd = fs.openSync(at, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+		const st = fs.fstatSync(fd);
+		if (!st.isFile() || st.size > V4_ROLLBACK_MAX_BYTES) return bad;
+		const buf = Buffer.alloc(st.size);
+		fs.readSync(fd, buf, 0, st.size, 0);
+		const text = buf.toString('utf8');
+		if (!/^[\x09\x0a\x0d\x20-\x7e]*$/.test(text)) return bad;
+		const parsed = JSON.parse(text);
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return bad;
+		const flag = typeof parsed.rollback === 'boolean' ? parsed.rollback : typeof parsed.active === 'boolean' ? parsed.active : null;
+		return flag === null ? bad : { rolled: flag, fault: null };
+	} catch {
+		return bad;
+	} finally {
+		if (fd !== null) fs.closeSync(fd);
+	}
+}
+
+/**
+ * PR Body v4 Option B L1.1..L1.4 checks for >= 2.3.0 releases.
+ * Returns plain fault lines; empty when valid, < 2.3.0, or rolled back.
+ */
+export function v4GateProblems(rec, opts = {}) {
+	const { root = null, base = undefined, env = process.env } = opts;
+	if (!rec || typeof rec !== 'object' || !semverAtLeast(rec.version, [2, 3, 0])) return [];
+	if (cardFormatOf(rec, { root }) === 'value') return [];
+	const latch = v4RollbackState(root, env);
+	if (latch.fault) return [latch.fault];
+	if (latch.rolled) return [];
+
+	const out = [];
+	const text = (v) => typeof v === 'string' && v.trim().length > 0;
+	const patch = isPatchSemver(rec.version);
+	const hasCard = Boolean(rec.card && typeof rec.card === 'object');
+
+	// L1.4 release notes internal-ID ban & plain outcomes (internal-ID ban covers patches too).
+	if (rec.release && typeof rec.release === 'object') {
+		const r = rec.release;
+		for (const [label, val] of [['release.headline', r.headline], ['release.visualCaption', r.visualCaption], ['release.safety', r.safety]]) {
+			if (!text(val)) continue;
+			const idHit = findInternalId(val);
+			if (idHit) out.push(`L1.4 ${label} contains internal ID (${idHit})`);
+		}
+		for (const [i, item] of (Array.isArray(r.items) ? r.items : []).entries()) {
+			if (!text(item)) continue;
+			const idHit = findInternalId(item);
+			if (idHit) out.push(`L1.4 release.items[${i}] contains internal ID (${idHit})`);
+			const trimmed = item.trim();
+			const wc = trimmed.split(/\s+/).filter(Boolean).length;
+			if (trimmed.length < 20 || wc < 4) out.push(`L1.4 release.items[${i}] must be a plain outcome (>= 20 chars and >= 4 words)`);
+			if (!patch && SCRIPT_PATH_RE.test(trimmed)) out.push(`L1.4 release.items[${i}] names an internal script path in non-patch release notes`);
+		}
+	}
+
+	// Patch semver without card is exempt from L1.1..L1.3.
+	if (patch && !hasCard) return out;
+
+	if (!hasCard) {
+		out.push('L1.2 non-patch release >= 2.3.0 requires card (or kit.config.json cardFormat "value")');
+		return out;
+	}
+	const card = rec.card;
+
+	// L1.1 Visual uniqueness (readme-* ban, v<ver>{-,/}*.{svg,png}, prior path + SHA-256, base..HEAD diff).
+	const visUrls = (Array.isArray(card.visuals) ? card.visuals : []).map((v) => v && v.src).filter(text);
+	out.push(...visualUniquenessFaults({ visualPaths: visUrls, version: rec.version, root, base, env }));
+
+	// L1.4 Public readability above **End Human Review** (card prose + safety/limits).
+	const publicFields = [
+		['card.brief', card.brief],
+		['card.allNonMetricJustification', card.allNonMetricJustification],
+		['limits', rec.limits],
+		['upgrading', rec.upgrading],
+	];
+	for (const [i, a] of (Array.isArray(card.areas) ? card.areas : []).entries()) {
+		if (!a || typeof a !== 'object') continue;
+		for (const k of ['title', 'what', 'why', 'before', 'after', 'impact']) publicFields.push([`card.areas[${i}].${k}`, a[k]]);
+	}
+	for (const [i, v] of (Array.isArray(card.visuals) ? card.visuals : []).entries()) {
+		if (!v || typeof v !== 'object') continue;
+		publicFields.push([`card.visuals[${i}].alt`, v.alt], [`card.visuals[${i}].look`, v.look]);
+	}
+	for (const [i, m] of (Array.isArray(card.metrics) ? card.metrics : []).entries()) {
+		if (!m || typeof m !== 'object') continue;
+		publicFields.push([`card.metrics[${i}].name`, m.name], [`card.metrics[${i}].source`, m.source]);
+	}
+	for (const [where, val] of publicFields) {
+		if (!text(val)) continue;
+		const idHit = findInternalId(val);
+		if (idHit) out.push(`L1.4 ${where} contains internal ID (${idHit}) above End Human Review`);
+	}
+
+	// Patch with card keeps older checks & <= 600w cap; only non-patch requires lockedItems[] & L1.2/L1.3 full coverage.
+	if (patch) return out;
+
+	// L1.2 lockedItems[], flexible card.areas, 100% areas[].itemIds[] coverage.
+	const locked = rec.lockedItems;
+	const itemCount = Array.isArray(rec.items) ? rec.items.length : 0;
+	let lockedSet = new Set();
+	if (!Array.isArray(locked) || locked.length === 0) {
+		out.push('L1.2 non-patch release >= 2.3.0 requires non-empty lockedItems[]');
+	} else {
+		if (locked.length < itemCount) out.push(`L1.2 lockedItems has ${locked.length} entries, fewer than items (${itemCount})`);
+		const seen = new Set();
+		for (const [i, id] of locked.entries()) {
+			if (typeof id !== 'string' || !id.trim() || !/^[\x20-\x7e]+$/.test(id) || id.includes('`')) {
+				out.push(`L1.2 lockedItems[${i}] must be non-empty printable ASCII with no backticks`);
+				continue;
+			}
+			if (seen.has(id)) out.push(`L1.2 lockedItems has duplicate entry "${id}"`);
+			seen.add(id);
+		}
+		lockedSet = seen;
+	}
+
+	const maxAreas = lockedSet.size > 0 ? Math.min(8, Math.max(5, Math.ceil(lockedSet.size / 2))) : 5;
+	const areas = Array.isArray(card.areas) ? card.areas : [];
+	if (areas.length < 1 || areas.length > maxAreas) {
+		out.push(`L1.2 card.areas has ${areas.length} section(s), outside 1..${maxAreas}`);
+	}
+	const coveredByAreas = new Set();
+	for (const [i, a] of areas.entries()) {
+		if (!a || typeof a !== 'object') continue;
+		if (text(a.title) && SCRIPT_PATH_RE.test(a.title)) out.push(`L1.4 card.areas[${i}].title names an internal script path`);
+		if (!text(a.why) || a.why.trim().length < 20 || a.why.trim().split(/\s+/).filter(Boolean).length < 4 || HOLLOW_WHY_RE.test(a.why.trim())) {
+			out.push(`L1.4 card.areas[${i}].why must be >= 20 chars, >= 4 words, and non-hollow`);
+		}
+		if (!text(a.impact) || a.impact.trim().length < 12 || a.impact.trim().split(/\s+/).filter(Boolean).length < 3) {
+			out.push(`L1.4 card.areas[${i}].impact must be >= 12 chars and >= 3 words`);
+		}
+		if (!Array.isArray(a.itemIds) || a.itemIds.length === 0) {
+			out.push(`L1.2 card.areas[${i}] requires non-empty itemIds[]`);
+		} else {
+			for (const id of a.itemIds) {
+				if (lockedSet.size > 0 && !lockedSet.has(id)) out.push(`L1.2 card.areas[${i}].itemIds names unknown item "${id}"`);
+				else coveredByAreas.add(id);
+			}
+		}
+	}
+	if (lockedSet.size > 0) {
+		const uncovered = [...lockedSet].filter((id) => !coveredByAreas.has(id));
+		if (uncovered.length) out.push(`L1.2 card.areas[].itemIds leaves lockedItems uncovered: ${uncovered.join(', ')}`);
+	}
+
+	// L1.3 Gains / noMetricItems[] / allNonMetricJustification.
+	const metricCovered = new Set();
+	for (const m of Array.isArray(card.metrics) ? card.metrics : []) {
+		if (!m || typeof m !== 'object') continue;
+		if (!['measured', 'modeled'].includes(m.basis) || !text(m.source)) continue;
+		if (Array.isArray(m.itemIds)) {
+			for (const id of m.itemIds) {
+				if (lockedSet.size > 0 && !lockedSet.has(id)) out.push(`L1.3 card.metrics "${m.name}" itemIds names unknown item "${id}"`);
+				else metricCovered.add(id);
+			}
+		}
+	}
+	const VALID_NO_METRIC_CATS = new Set(['process', 'guard', 'refactor', 'docs-only']);
+	const noMetricCovered = new Set();
+	if (card.noMetricItems !== undefined && !Array.isArray(card.noMetricItems)) {
+		out.push('L1.3 card.noMetricItems must be a list');
+	} else {
+		for (const [i, nm] of (Array.isArray(card.noMetricItems) ? card.noMetricItems : []).entries()) {
+			if (!nm || typeof nm !== 'object') { out.push(`L1.3 card.noMetricItems[${i}] must be an object`); continue; }
+			if (!text(nm.id) || (lockedSet.size > 0 && !lockedSet.has(nm.id))) out.push(`L1.3 card.noMetricItems[${i}].id is missing or not in lockedItems`);
+			else if (noMetricCovered.has(nm.id)) out.push(`L1.3 card.noMetricItems has duplicate id "${nm.id}"`);
+			else noMetricCovered.add(nm.id);
+			if (!VALID_NO_METRIC_CATS.has(nm.category)) out.push(`L1.3 card.noMetricItems[${i}].category must be process, guard, refactor or docs-only`);
+			if (!text(nm.reason) || nm.reason.trim().length < 12 || nm.reason.trim().split(/\s+/).filter(Boolean).length < 3) {
+				out.push(`L1.3 card.noMetricItems[${i}].reason must be >= 12 chars and >= 3 words`);
+			}
+		}
+	}
+	if (lockedSet.size > 0) {
+		const uncoveredGains = [...lockedSet].filter((id) => !metricCovered.has(id) && !noMetricCovered.has(id));
+		if (uncoveredGains.length) out.push(`L1.3 lockedItems missing from metrics[].itemIds[] or noMetricItems[]: ${uncoveredGains.join(', ')}`);
+		const nonMetricOnly = [...lockedSet].filter((id) => noMetricCovered.has(id) && !metricCovered.has(id)).length;
+		if (nonMetricOnly > lockedSet.size / 2) {
+			const just = typeof card.allNonMetricJustification === 'string' ? card.allNonMetricJustification.trim() : '';
+			if (just.length < 20 || just.split(/\s+/).filter(Boolean).length < 5) {
+				out.push('L1.3 >50% non-metric items require card.allNonMetricJustification (>= 20 chars and >= 5 words)');
+			}
+		}
+	}
+	return out;
+}
 function visibleBodyText(s) {
 	let out = s;
 	while (out.includes('<details>')) {
@@ -461,7 +717,8 @@ export function problems(rec, opts = {}) {
 }
 
 // EVT-0335, Brand Rule 4r, PR Body v4 and Release Notes v2: the title, the brand, the card and the release fields.
-function cardProblems(rec, { root, repo } = {}) {
+function cardProblems(rec, opts = {}) {
+	const { root, repo } = opts;
 	const out = [];
 	const need = (cond, what) => { if (!cond) out.push(what); };
 	const text = (v) => typeof v === 'string' && v.trim().length > 0;
@@ -481,10 +738,11 @@ function cardProblems(rec, { root, repo } = {}) {
 		if (card && typeof card === 'object') {
 			need(text(card.brief) && card.brief.length <= 240 && (card.brief.match(/[.!?](\s|$)/g) || []).length === 2, 'card brief is not two plain sentences within 240 characters');
 			need(!/why it matters:/i.test(String(card.brief || '')), 'card brief carries a "Why it matters:" label');
-			need(Array.isArray(card.areas) && card.areas.length >= 1 && card.areas.length <= 5, 'card areas is not a list of 1 to 5 sections');
+			const maxAreas = dualMaxAreas(rec);
+			need(Array.isArray(card.areas) && card.areas.length >= 1 && card.areas.length <= maxAreas, `card areas is not a list of 1 to ${maxAreas} sections`);
 			(Array.isArray(card.areas) ? card.areas : []).forEach((a, i) => {
 				need(a && ['title', 'what', 'why', 'before', 'after'].every((k) => text(a[k])), `card area ${i + 1} needs a title, what, why, before and after`);
-				for (const [k, lead] of [['what', '- What: '], ['why', '- Why: '], ['before', '- Before: '], ['after', '- After: ']]) {
+				for (const [k, lead] of [['what', '- What: '], ['why', '- Why: '], ['before', '- Before: '], ['after', '- After: '], ['impact', '- Impact: ']]) {
 					need(!a || !text(a[k]) || (lead + a[k].trim()).length <= 240, `card area ${i + 1} ${k} is over 240 characters`);
 				}
 				need(!a || !text(a.title) || (a.title.length <= 60 && !/[#\n]/.test(a.title)), `card area ${i + 1} title is not one plain line within 60 characters`);
@@ -506,7 +764,7 @@ function cardProblems(rec, { root, repo } = {}) {
 				const ext = /^Chart: /.test(String((v && v.alt) || '')) ? '(?:png|svg)' : 'png';
 				need(v && new RegExp(`^https:\\/\\/github\\.com\\/[\\w.-]+\\/[\\w.-]+\\/raw\\/[0-9a-f]{40}\\/docs\\/visuals\\/(?:[\\w-][\\w.-]*\\/)*[\\w-][\\w.-]*\\.${ext}$`).test(String(v.src || '')), `card visual ${i + 1} src is not an image pinned to a full commit under docs/visuals/ (.png, or .svg for a Chart)`);
 			});
-			const prose = [card.brief, ...(Array.isArray(card.areas) ? card.areas : []).flatMap((a) => (a ? [a.title, a.what, a.why, a.before, a.after] : [])),
+			const prose = [card.brief, card.allNonMetricJustification, ...(Array.isArray(card.areas) ? card.areas : []).flatMap((a) => (a ? [a.title, a.what, a.why, a.before, a.after, a.impact] : [])),
 				...(Array.isArray(card.visuals) ? card.visuals : []).map((v) => v && v.look),
 				...(Array.isArray(card.metrics) ? card.metrics : []).flatMap((m) => (m ? [m.name, m.source] : []))].filter(text);
 			for (const p of prose) {
@@ -526,7 +784,8 @@ function cardProblems(rec, { root, repo } = {}) {
 				const renderLines = (ls) => ls.map((l) => (l.startsWith('|') || l.startsWith('![') ? l : l.split('\n').map((x) => wrap(x)).join('\n'))).join('\n');
 				const sample = dualBody({ ...rec, buildTitle: text(rec.buildTitle) ? rec.buildTitle.trim() : 'Sample Build', sweep: sampleSweep, tests: sampleTests }, renderLines, ['### Summary']);
 				const proseWords = dualProseWords(sample);
-				need(proseWords <= DUAL_PROSE_MAX, `card writes ${proseWords} words of prose above the folds, over ${DUAL_PROSE_MAX}`);
+				const cap = dualProseMax(rec);
+				need(proseWords <= cap, `card writes ${proseWords} words of prose above the folds, over ${cap}`);
 			}
 		}
 	}
@@ -550,6 +809,16 @@ function cardProblems(rec, { root, repo } = {}) {
 				need(!word, `release: "${p.slice(0, 40)}..." has a mechanism or AI word (${word})`);
 			}
 			for (const it of Array.isArray(r.items) ? r.items.filter(text) : []) need(it.length <= 240, `release: "${it.slice(0, 40)}..." is over 240 characters`);
+		}
+	}
+	const v4Mode = opts.v4Mode || PR_BODY_V4_GATE_MODE;
+	const v4Hits = v4GateProblems(rec, opts);
+	if (v4Hits.length) {
+		if (v4Mode === 'enforce') out.push(...v4Hits);
+		else {
+			const latchHits = v4Hits.filter((h) => h.includes(V4_ROLLBACK_FILE));
+			if (latchHits.length) out.push(...latchHits);
+			if (typeof opts.onV4Shadow === 'function') opts.onV4Shadow(v4Hits);
 		}
 	}
 	return out;
@@ -646,7 +915,14 @@ function dualBody(rec, render, standard) {
 	const out = [`## ${rec.buildTitle} (v${rec.version})`, '', card.brief.trim(), '', '### Visuals', ''];
 	for (const v of card.visuals) out.push(`What to look at: ${v.look.trim()}`, '', `![${v.alt}](${v.src})`, '');
 	if ((card.metrics || []).length) out.push(...card.metrics.map(metricLine), '');
-	card.areas.forEach((a, i) => out.push(`### ${i + 1}. ${a.title.trim()}`, '', `- What: ${a.what.trim()}`, `- Why: ${a.why.trim()}`, `- Before: ${a.before.trim()}`, `- After: ${a.after.trim()}`, ''));
+	card.areas.forEach((a, i) => {
+		const areaLines = [`### ${i + 1}. ${a.title.trim()}`, '', `- What: ${a.what.trim()}`, `- Why: ${a.why.trim()}`, `- Before: ${a.before.trim()}`, `- After: ${a.after.trim()}`];
+		if (typeof a.impact === 'string' && a.impact.trim()) areaLines.push(`- Impact: ${a.impact.trim()}`);
+		out.push(...areaLines, '');
+	});
+	if (typeof card.allNonMetricJustification === 'string' && card.allNonMetricJustification.trim()) {
+		out.push(`**Non-metric scope:** ${card.allNonMetricJustification.trim()}`, '');
+	}
 	out.push('### Safety checks and rollback', '',
 		`- **Review:** ${s.tier.replace(/ \(.*\)$/, '')} review found ${f.critical} critical, ${f.high} high, ${f.medium} medium and ${f.low} low; ${fixes.length} fixed here, ${tested} with a named test; ${(s.deferred || []).length} deferred.`,
 		`- **Tests:** ${rec.tests.before} before, ${rec.tests.after} after.`,
@@ -654,7 +930,18 @@ function dualBody(rec, render, standard) {
 		...(rec.limits ? [`- **Known limits:** ${rec.limits.trim()}`] : []), '',
 		'**End Human Review**', '', '---', '', '**Start Agent Review**', '',
 		'<details>', '<summary>Catch-up record</summary>', '');
-	return `${render(out)}\n${render(standard).replace(/\n+$/, '')}\n</details>\n`;
+	const receipts = [];
+	const coverIds = card.areas.flatMap((a) => (Array.isArray(a.itemIds) ? a.itemIds : []));
+	const noMetrics = Array.isArray(card.noMetricItems) ? card.noMetricItems : [];
+	if (coverIds.length || noMetrics.length) {
+		receipts.push('', '#### Machine receipts', '');
+		for (const id of [...new Set(coverIds)]) receipts.push(`- Covers: \`${id}\``);
+		for (const nm of noMetrics) {
+			if (nm && nm.id && nm.category && nm.reason) receipts.push(`- No-metric: \`${nm.id}\` (${nm.category}): ${String(nm.reason).trim()}`);
+		}
+	}
+	const tail = receipts.length ? `\n${render(receipts)}` : '';
+	return `${render(out)}\n${render(standard).replace(/\n+$/, '')}${tail}\n</details>\n`;
 }
 
 /** The Standard PR body (rule:outward-acts), written from the record. */
@@ -1336,6 +1623,137 @@ function draftTestsMain(args) {
 	return 0;
 }
 
+// Prior-main tag parity (>= 2.2.1; v2.2.0 was intentionally untagged due to red main CI) + docs/untagged-allowlist.json.
+function parseAllowlist(raw, label) {
+	const faults = [];
+	if (raw === null || raw === undefined) return { map: {}, faults };
+	if (Buffer.byteLength(raw, 'utf8') > UNTAGGED_ALLOWLIST_MAX_BYTES) {
+		return { map: {}, faults: [`${label} exceeds ${UNTAGGED_ALLOWLIST_MAX_BYTES} bytes`] };
+	}
+	if (!/^[\x09\x0a\x0d\x20-\x7e]*$/.test(raw)) {
+		return { map: {}, faults: [`${label} holds non-ASCII characters`] };
+	}
+	let obj;
+	try { obj = JSON.parse(raw); } catch { return { map: {}, faults: [`${label} is corrupt JSON`] }; }
+	if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+		return { map: {}, faults: [`${label} must be a JSON object`] };
+	}
+	const map = {};
+	for (const [ver, entry] of Object.entries(obj)) {
+		if (!/^\d+\.\d+\.\d+$/.test(ver)) { faults.push(`${label}: key "${ver}" is not plain x.y.z semver`); continue; }
+		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) { faults.push(`${label}: entry "${ver}" must be an object`); continue; }
+		if (typeof entry.commit !== 'string' || !/^[0-9a-f]{40}$/.test(entry.commit)) faults.push(`${label}: entry "${ver}" needs a 40-hex commit`);
+		if (typeof entry.reason !== 'string' || entry.reason.trim().length < 8) faults.push(`${label}: entry "${ver}" needs a reason of at least 8 characters`);
+		map[ver] = { commit: entry.commit, reason: entry.reason };
+	}
+	return { map, faults };
+}
+
+/**
+ * Verify prior main VERSION bumps >= minVersion (default 2.2.1) each have a valid v<ver> tag
+ * or a valid reverted-release exemption in docs/untagged-allowlist.json (never bundled with a VERSION bump or self-exempted).
+ */
+export function tagParity(root, { base = process.env.PR_BASE || PARITY_BASE, head = process.env.PR_HEAD || 'HEAD', minVersion = '2.2.1' } = {}) {
+	const git = (args) => safeSpawn.gitRead(root, ['--no-replace-objects', ...args], { encoding: 'utf8', maxBuffer: 1 << 28 });
+	const floor = semverParts(minVersion) || [2, 2, 1];
+	const shaOf = (ref) => {
+		const r = git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
+		return r.status === 0 ? r.stdout.trim() : null;
+	};
+	const baseSha = shaOf(base);
+	const headSha = shaOf(head);
+	if (!baseSha) return { ok: false, faults: [`tag-parity: base ${base} is not a readable commit`] };
+	if (!headSha) return { ok: false, faults: [`tag-parity: head ${head} is not a readable commit`] };
+
+	const showBlob = (ref, rel) => {
+		const r = git(['show', '--end-of-options', `${ref}:${rel}`]);
+		return r.status === 0 ? r.stdout : null;
+	};
+	const faults = [];
+	const headRaw = showBlob(headSha, 'docs/untagged-allowlist.json');
+	const baseRaw = showBlob(baseSha, 'docs/untagged-allowlist.json');
+	const headParsed = parseAllowlist(headRaw, 'HEAD:docs/untagged-allowlist.json');
+	const baseParsed = parseAllowlist(baseRaw, `${base}:docs/untagged-allowlist.json`);
+	faults.push(...headParsed.faults);
+	const allowlist = headRaw !== null ? headParsed.map : baseParsed.map;
+
+	// Ban bundling allowlist exemption entries with a VERSION bump, and ban self-exemption.
+	if (headSha !== baseSha) {
+		const headVer = (showBlob(headSha, 'VERSION') || '').trim();
+		const baseVer = (showBlob(baseSha, 'VERSION') || '').trim();
+		const addedOrChanged = Object.keys(headParsed.map).filter((k) => {
+			const prev = baseParsed.map[k];
+			const cur = headParsed.map[k];
+			return !prev || prev.commit !== cur.commit || prev.reason !== cur.reason;
+		});
+		if (headVer && baseVer && headVer !== baseVer) {
+			if (addedOrChanged.length > 0) {
+				faults.push(`tag-parity: cannot bundle docs/untagged-allowlist.json exemption entries (${addedOrChanged.join(', ')}) with a VERSION bump (${baseVer} -> ${headVer})`);
+			}
+			if (Object.hasOwn(headParsed.map, headVer)) {
+				faults.push(`tag-parity: cannot self-exempt current VERSION ${headVer} in docs/untagged-allowlist.json`);
+			}
+		}
+	}
+
+	// Walk first-parent history of VERSION on baseSha in chronological order.
+	const log = git(['log', '--first-parent', '--reverse', '--format=%H %T', baseSha, '--', 'VERSION']);
+	if (log.status !== 0) return { ok: false, faults: [`tag-parity: git log failed on ${base}`] };
+	const bumps = [];
+	let prevVer = null;
+	for (const line of log.stdout.split('\n').map((l) => l.trim()).filter(Boolean)) {
+		const [sha, tree] = line.split(' ');
+		const ver = (showBlob(sha, 'VERSION') || '').trim();
+		if (!semverParts(ver)) continue;
+		if (ver !== prevVer) {
+			bumps.push({ ver, sha, tree });
+			prevVer = ver;
+		}
+	}
+
+	const isAnc = (a, b) => git(['merge-base', '--is-ancestor', a, b]).status === 0;
+	for (const b of bumps) {
+		if (!semverAtLeast(b.ver, floor)) continue;
+		// Revert exemption in docs/untagged-allowlist.json (exempts reverted release commit even if v<ver> exists).
+		const ex = allowlist[b.ver];
+		if (ex && ex.commit === b.sha && typeof ex.reason === 'string' && ex.reason.trim().length >= 8) continue;
+
+		const tagCommit = shaOf(`refs/tags/v${b.ver}`);
+		if (!tagCommit) {
+			faults.push(`tag-parity: missing tag v${b.ver} for prior VERSION bump at ${b.sha.slice(0, 12)}`);
+			continue;
+		}
+		const tagVer = (showBlob(tagCommit, 'VERSION') || '').trim();
+		if (tagVer !== b.ver) {
+			faults.push(`tag-parity: tag v${b.ver} has VERSION="${tagVer}", expected "${b.ver}"`);
+			continue;
+		}
+		const tagTree = git(['rev-parse', '--verify', '--quiet', `${tagCommit}^{tree}`]).stdout.trim();
+		const ancOk = isAnc(b.sha, tagCommit) && isAnc(tagCommit, baseSha);
+		const treeOk = Boolean(tagTree) && tagTree === b.tree;
+		if (!ancOk && !treeOk) {
+			faults.push(`tag-parity: tag v${b.ver} (${tagCommit.slice(0, 12)}) does not match bump ${b.sha.slice(0, 12)} on ${base}`);
+		}
+	}
+	return { ok: faults.length === 0, faults };
+}
+
+function tagParityMain(args) {
+	let base = process.env.PR_BASE || PARITY_BASE;
+	for (let i = 0; i < args.length; i++) {
+		if (args[i] === '--base' && args[i + 1] !== undefined) base = args[++i];
+		else { process.stderr.write('usage: node scripts/build-record.mjs --tag-parity [--base <ref>]\n'); return 2; }
+	}
+	const root = process.env.KIT_RECORD_ROOT ? path.resolve(process.env.KIT_RECORD_ROOT) : ROOT;
+	const r = tagParity(root, { base });
+	if (!r.ok) {
+		for (const f of r.faults) process.stderr.write(`${f}\n`);
+		return 1;
+	}
+	process.stdout.write('tag-parity: clean\n');
+	return 0;
+}
+
 // --draft-counts: the two numbers a record's tests field takes, counted as check counts them.
 function draftCountsMain(args) {
 	if (args.length) {
@@ -1353,7 +1771,9 @@ function draftCountsMain(args) {
 }
 
 const RUN_DIRECTLY = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
-if (RUN_DIRECTLY && process.argv[2] === '--draft-counts') {
+if (RUN_DIRECTLY && process.argv[2] === '--tag-parity') {
+	process.exitCode = tagParityMain(process.argv.slice(3));
+} else if (RUN_DIRECTLY && process.argv[2] === '--draft-counts') {
 	process.exitCode = draftCountsMain(process.argv.slice(3));
 } else if (RUN_DIRECTLY && process.argv[2] === '--from-plan') {
 	process.exitCode = fromPlanMain(process.argv.slice(3));

@@ -626,7 +626,7 @@ function twinOf(abs) {
 		const st = fs.statSync(abs, { bigint: true });
 		if (!st.isFile() || st.nlink < 2n) return null;
 		const root = process.env.CLAUDE_PROJECT_DIR || process.cwd();
-		const files = [path.join(root, '.git', 'config')];
+		const files = [path.join(root, '.git', 'config'), path.join(root, 'docs', 'untagged-allowlist.json')];
 		for (const d of ['.claude', '.githooks', path.join('.git', 'hooks')]) {
 			try { for (const e of fs.readdirSync(path.join(root, d), { withFileTypes: true }).slice(0, 400)) if (e.isFile()) files.push(path.join(root, d, e.name)); } catch { /* none */ }
 		}
@@ -737,6 +737,9 @@ function guardShape(p) {
 		if (fits(p[i], '.git') && i + 1 < p.length && (/^kit-/i.test(p[i + 1]) || /^(spof[^/]*-|hub-judgment-|c5-doc-freshness-|effort-policy-|pr-body-dual-audience-)/i.test(p[i + 1]) || /[*?[]/.test(p[i + 1]))) return true;
 		// The owner intent capsule is the owner's to write in their own editor and pin at a terminal (NG #126).
 		if (i === p.length - 1 && !/^[\x01*?[\]]+$/.test(p[i]) && fits(p[i], 'owner-intent.md')) return true;
+		// Reverted-release tag-parity allowlist: owner-only so tools cannot exempt untagged releases.
+		if (fits(p[i], 'docs') && i + 1 < p.length && fits(p[i + 1], 'untagged-allowlist.json')) return true;
+		if (i === p.length - 1 && !/[*?[]/.test(p[i]) && p[i] === 'untagged-allowlist.json') return true;
 		// The user's git config can move the hooks or where origin points, as .git/config can.
 		if (i === p.length - 1 && fits(p[i], '.gitconfig')) return true;
 		if (fits(p[i], '.config') && p[i + 1] === 'git' && i + 2 < p.length && fits(p[i + 2], 'config')) return true;
@@ -1011,7 +1014,7 @@ function plainFolder(word, cwd) {
 // .claude and .githooks folders, and the settings, the folder list and git's config and hooks by name.
 function filterFits(pattern, cwd, pathWord = false) {
 	const root = process.env.CLAUDE_PROJECT_DIR || (Array.isArray(cwd) ? (/^[a-z]:$/i.test(cwd[0] || '') ? '' : '/') + cwd.join('/') : process.cwd());
-	const named = ['settings.json', 'settings.local.json', 'protected-folders.json', 'config', 'hooks', '.claude', '.githooks', '.git', '.agents', '.grok', 'kit-owner.json'];
+	const named = ['settings.json', 'settings.local.json', 'protected-folders.json', 'untagged-allowlist.json', 'config', 'hooks', '.claude', '.githooks', '.git', '.agents', '.grok', 'kit-owner.json'];
 	for (const d of ['.claude', '.githooks']) { try { named.push(...fs.readdirSync(path.join(root, d)).slice(0, 400).map((n) => n.toLowerCase())); } catch { /* none */ } }
 	const p = slash(String(pattern)).replace(/^(["'])(.*)\1$/, '$2');
 	// A word by position may be the path, not the filter: only its last part is held against the names.

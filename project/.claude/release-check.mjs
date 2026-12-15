@@ -53,6 +53,93 @@ const git = (dir, ...a) => run('git', ['--no-optional-locks', '-C', dir, '-c', '
 const INSTALLED_HOME = "{{CLAUDE_HOME}}";
 const claudeHome = () => (INSTALLED_HOME.startsWith('{' + '{') ? process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude') : INSTALLED_HOME);
 
+// Post-ship cutover manifest parity (from 2.3.0; <= 2.2.x grandfathered). Ships in code-constant shadow/observe mode
+// until soak graduation and owner approval; no env override.
+export const CUTOVER_PARITY_MODE = 'shadow';
+const CUTOVER_MAX_BYTES = 8192;
+const CUTOVER_LATCH_FILE = 'evt-0405-cutover-rollback.json';
+const CUTOVER_LATCH_MAX_BYTES = 4096;
+
+function semverAtLeast(ver, floor) {
+	const p = String(ver || '').replace(/^v/, '').split('.').map(Number);
+	if (p.length !== 3 || p.some((n) => !Number.isInteger(n) || n < 0)) return false;
+	return p[0] > floor[0] || (p[0] === floor[0] && (p[1] > floor[1] || (p[1] === floor[1] && p[2] >= floor[2])));
+}
+
+function cutoverLatchFault(root) {
+	if (!root) return null;
+	let common = null;
+	try {
+		const own = path.join(root, '.git');
+		common = fs.lstatSync(own).isDirectory() ? own : commonDirFs(root, root);
+	} catch { return null; }
+	if (!common) return null;
+	const at = path.join(common, CUTOVER_LATCH_FILE);
+	let st;
+	try { st = fs.lstatSync(at); } catch (e) { return e.code === 'ENOENT' ? null : `${CUTOVER_LATCH_FILE} cannot be read`; }
+	if (st.isSymbolicLink() || !st.isFile() || st.size > CUTOVER_LATCH_MAX_BYTES) {
+		return `${CUTOVER_LATCH_FILE} is not a regular file within ${CUTOVER_LATCH_MAX_BYTES} bytes`;
+	}
+	let fd = null;
+	try {
+		fd = fs.openSync(at, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+		const fst = fs.fstatSync(fd);
+		if (!fst.isFile() || fst.size > CUTOVER_LATCH_MAX_BYTES) return `${CUTOVER_LATCH_FILE} is not a regular file within ${CUTOVER_LATCH_MAX_BYTES} bytes`;
+		const buf = Buffer.alloc(fst.size);
+		fs.readSync(fd, buf, 0, fst.size, 0);
+		const text = buf.toString('utf8');
+		if (!/^[\x09\x0a\x0d\x20-\x7e]*$/.test(text)) return `${CUTOVER_LATCH_FILE} holds non-ASCII characters`;
+		const data = JSON.parse(text);
+		if (!data || typeof data !== 'object' || Array.isArray(data)) return `${CUTOVER_LATCH_FILE} is not a JSON object`;
+		if (data.tripped === true) return `${CUTOVER_LATCH_FILE} latch is tripped`;
+		return null;
+	} catch {
+		return `${CUTOVER_LATCH_FILE} is corrupt JSON`;
+	} finally {
+		if (fd !== null) fs.closeSync(fd);
+	}
+}
+
+/**
+ * Verify docs/builds/<ver>.cutover.json for releases >= 2.3.0 (<= 2.2.x grandfathered).
+ * Returns a plain fault line, or null when valid or grandfathered.
+ */
+export function cutoverManifestFault(root, ver, g = git) {
+	const cleanVer = String(ver || '').replace(/^v/, '');
+	if (!semverAtLeast(cleanVer, [2, 3, 0])) return null;
+	const latch = cutoverLatchFault(root);
+	if (latch) return latch;
+	if (!root) return `docs/builds/${cleanVer}.cutover.json: no project directory to verify`;
+	const rel = `docs/builds/${cleanVer}.cutover.json`;
+	const diskPath = path.join(root, rel);
+	let raw = null;
+	let st = null;
+	try { st = fs.lstatSync(diskPath); } catch (e) { if (e.code !== 'ENOENT') return `${rel} cannot be read`; }
+	if (st) {
+		if (st.isSymbolicLink() || !st.isFile()) return `${rel} is not a regular file`;
+		if (st.size > CUTOVER_MAX_BYTES) return `${rel} is ${st.size} bytes, over ${CUTOVER_MAX_BYTES}`;
+		try { raw = fs.readFileSync(diskPath, 'utf8'); } catch { return `${rel} cannot be read`; }
+	} else {
+		const shown = g(root, 'show', '--end-of-options', `HEAD:${rel}`);
+		if (shown.status === 0) raw = shown.stdout;
+	}
+	if (raw === null) return `${rel} is missing for release ${cleanVer}`;
+	if (Buffer.byteLength(raw, 'utf8') > CUTOVER_MAX_BYTES) return `${rel} exceeds ${CUTOVER_MAX_BYTES} bytes`;
+	if (!/^[\x09\x0a\x0d\x20-\x7e]*$/.test(raw)) return `${rel} holds non-ASCII characters`;
+	let obj;
+	try { obj = JSON.parse(raw); } catch { return `${rel} is corrupt JSON`; }
+	if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return `${rel} is not a JSON object`;
+	if (obj.version !== cleanVer) return `${rel} version is ${String(obj.version)}, expected ${cleanVer}`;
+	for (const k of ['defaultFlips', 'deprecatedFlags', 'requiredCmdUpdates']) {
+		if (!Array.isArray(obj[k])) return `${rel} field ${k} must be a list`;
+	}
+	if (typeof obj.noDefaultFlipReason !== 'string') return `${rel} field noDefaultFlipReason must be a string`;
+	if (obj.defaultFlips.length === 0 && !obj.noDefaultFlipReason.trim()) {
+		return `${rel} has empty defaultFlips without a non-empty noDefaultFlipReason`;
+	}
+	return null;
+}
+
 // K408: a record with a sweep ships only with its closeout file committed beside it. The record on disk and the committed
 // one are both asked, so an edit nobody committed cannot switch this off; the closeout's disk copy is never read.
 // Returns the fault as a plain line, or null.
@@ -391,6 +478,22 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 		// K544: a committed result that does not name the tag is a different fault from one that is not committed.
 		step(`workbench step 6 result for ${tag}`, found ? null : unnamed ? `${unnamed} is committed in ${workbench} but does not name the tag ${tag}` : `${rels.join(' or ')} is not committed in ${workbench}`);
 	}
+	// Post-ship cutover manifest parity (>= 2.3.0; <= 2.2.x grandfathered). Code-constant shadow mode records without exit 2.
+	const cutoverMode = deps.cutoverMode || CUTOVER_PARITY_MODE;
+	const cutoverRoot = recRoot || copy || project;
+	const cutoverFault = cutoverManifestFault(cutoverRoot, ver, g);
+	let cutoverShadow = null;
+	let exitCode = null;
+	if (cutoverFault) {
+		if (cutoverMode === 'enforce') {
+			missing.push(`cutover manifest: ${one(cutoverFault)}`);
+			log(`CUTOVER FAULT (${ver}): ${one(cutoverFault)}`);
+			exitCode = 2;
+		} else {
+			cutoverShadow = cutoverFault;
+			log(`SHADOW cutover manifest (${ver}): ${one(cutoverFault)}`);
+		}
+	}
 	// K523: the row names which steps ran. The kit's own repo (any case of the slug) is full only when all 12 steps ran; any other repo is full.
 	const kitSteps = steps - (workbench ? 1 : 0);
 	const full = KIT_REPOS.has(slug.toLowerCase()) ? kitSteps === 12 : true;
@@ -406,7 +509,10 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 	if (!missing.length) {
 		(deps.record || recordComplete)(installed || project, tag, { repo: slug, steps, copy, installed, result, record: recRoot, plugin, pluginSha: plugin && sha, full });
 	}
-	return { ok: missing.length === 0 && full, missing, full };
+	const out = { ok: missing.length === 0 && full, missing, full };
+	if (cutoverShadow) out.cutoverShadow = cutoverShadow;
+	if (exitCode !== null) out.exitCode = exitCode;
+	return out;
 }
 
 /** The arguments, or a reason they are not usable: a flag with no value, or one the check does not know, is refused. */
@@ -436,6 +542,6 @@ if (isMain(import.meta.url, process.argv[1])) {
 		process.exitCode = 1;
 	} else {
 		const r = releaseCheck({ tag: o.tag, pr: o.pr, repo: o.repo, project: process.cwd(), copy: o.copy && path.resolve(o.copy), installed: o.installed && path.resolve(o.installed), result: o.result && path.resolve(o.result), plugin: o.plugin && path.resolve(o.plugin), sha: o.sha, workbench: o.workbench && path.resolve(o.workbench) });
-		process.exitCode = r.ok ? 0 : 1;
+		process.exitCode = r.exitCode !== undefined ? r.exitCode : (r.ok ? 0 : 1);
 	}
 }
