@@ -154,6 +154,11 @@ export const PROVIDER_ADAPTERS = Object.freeze({
   }),
 });
 
+/** Whether a string is a full git commit sha (SHA-1 or SHA-256), the only head the quota ledger books against. */
+export function isHeadSha(s) {
+  return typeof s === 'string' && /^[0-9a-f]{40,64}$/.test(s);
+}
+
 /** A seat's hash: SHA-256 of [provider, modelFamily, model, reasoningOption], so one seat keeps one hash in every record. */
 export function seatHashOf(seat) {
   return crypto.createHash('sha256').update(JSON.stringify([seat.provider, seat.modelFamily, seat.model, seat.reasoningOption])).digest('hex');
@@ -424,8 +429,13 @@ export function quotaDecision({ ledger, plannedCalls, headSha, runnerHash = null
   const base = { used, headUsed, planned, cap: DAY_CAP, headCap: HEAD_BURN_CAP, allowSeniorProbe: !!allowSeniorProbe };
   if (!(Number.isInteger(planned) && planned >= 0)) return { ...base, ok: false, code: 'PLANNED', detail: 'the planned call count is not a whole number' };
   if ((ledger?.failedHeads || []).includes(headSha)) return { ...base, ok: false, code: 'BREAKER', detail: `a run on ${String(headSha).slice(0, 7)} failed: the owner resets it at a local terminal (node scripts/recall.mjs quota-reset)` };
-  if (headSha && !breakerRollback) {
+  if (headSha) {
     const recentFails = (ledger?.failedRuns || []).filter((f) => f && f.headSha === headSha && Number.isFinite(f.at) && f.at > nowMs - DAY && f.at <= nowMs);
+    // R2-F1: a tripped breaker-rollback latch is strict one-strike: any active 24h failed run on this head holds it,
+    // whatever runner hash it carried.
+    if (breakerRollback && recentFails.length >= 1) {
+      return { ...base, ok: false, code: 'BREAKER', detail: `the breaker rollback latch is tripped and ${String(headSha).slice(0, 7)} has ${recentFails.length} failed run(s) in 24h: reset via quota-reset` };
+    }
     const distinctHashes = new Set(recentFails.map((f) => f.runnerHash).filter(Boolean));
     if (distinctHashes.size >= 3 || recentFails.length >= 4) {
       return { ...base, ok: false, code: 'BREAKER', detail: `${String(headSha).slice(0, 7)} hit the 24h failed-runner cap (${distinctHashes.size} hashes, ${recentFails.length} fails): reset via quota-reset` };
@@ -591,12 +601,13 @@ export function holdQuotaHead(commonDir, headSha, opts = null) {
     recordQuota(commonDir, (ledger) => ({ ...ledger, failedHeads: [...ledger.failedHeads, headSha] }));
     return { tripped: true, bareLocked: true };
   }
-  const { runnerHash = null, suite = 'wording', arm = 'cand', stderr = '', signal = null, code = null, nowMs = Date.now(), breakerRollbackPath = null } = opts;
-  let strictOneStrike = false;
+  const { runnerHash = null, suite = 'wording', arm = 'cand', stderr = '', signal = null, code = null, nowMs = Date.now(), breakerRollbackPath = null, breakerRollback = false } = opts;
+  // R2-F2: a caller that passes breakerRollback (the hook-fault path) bare-locks the head, latch or no latch.
+  let strictOneStrike = Boolean(breakerRollback);
   if (breakerRollbackPath) {
     const latch = inspectBreakerRollbackLatch(breakerRollbackPath);
     if (latch.hookFault) throw Object.assign(new Error(latch.error), { exitCode: 2, hookFault: true });
-    strictOneStrike = latch.strictOneStrike;
+    strictOneStrike = strictOneStrike || latch.strictOneStrike;
   }
   const transient = !strictOneStrike && isStderrTransientError({ stderr, signal, code });
   let outcome = { tripped: true, bareLocked: false, retryAllowed: false };
@@ -737,10 +748,12 @@ export function resolveAutoDefaultSeat({
 } = {}) {
   let anthropicOnly = false;
   let forceOpusSerial = false;
-  if (rollbackPath) {
-    const l1 = inspectRollbackLatch(rollbackPath);
+  // R2-F3: the same latch set resolveGateSeat reads: the git-common latch and the KIT_RECALL_PROVIDER_ROLLBACK_FILE one.
+  const latchFiles = [...new Set([].concat(rollbackPath ?? [], (env && env[ROLLBACK_ENV]) || []).filter((f) => typeof f === 'string' && f !== ''))];
+  for (const latchFile of latchFiles) {
+    const l1 = inspectRollbackLatch(latchFile);
     if (l1.hookFault) return { ok: false, code: 'LATCH_FAULT', exitCode: 2, hookFault: true, error: l1.error };
-    anthropicOnly = l1.anthropicOnly;
+    anthropicOnly = anthropicOnly || l1.anthropicOnly;
   }
   if (licenceRollbackPath) {
     const l2 = inspectRecallLicenceLatch(licenceRollbackPath);
@@ -753,7 +766,8 @@ export function resolveAutoDefaultSeat({
       return { ok: false, code: 'PREFLIGHT_AUTH', exitCode: PREFLIGHT_EXIT_CODE, hookFault: false, error: 'anthropic auth unavailable under Opus default/rollback' };
     }
     const baseSeat = resolveGateSeat({ provider: 'anthropic', env: {} });
-    return { ok: true, seat: baseSeat.seat, concurrency: forceOpusSerial ? 1 : POOL_CONCURRENCY_DEFAULT, autoDefault: false };
+    // R15-F2: Opus stays C=1 until the soak passes, so --resume checkpoints (serial path only) are kept.
+    return { ok: true, seat: baseSeat.seat, concurrency: forceOpusSerial || !soakPassed ? 1 : POOL_CONCURRENCY_DEFAULT, autoDefault: false };
   }
   const loaded = loadGateAnchors(baseRef, { cwd });
   if (!loaded.ok) {
@@ -1603,6 +1617,8 @@ export async function askAllPool({
         activeCount += 1;
         try {
           if (idx > 0) await jitter();
+          // R15-F2: another slot may have hit a 429 or an error during the jitter: spawn no paid call after it.
+          if (firstErr) return;
           let answer = '';
           for (let attempt = 0; attempt <= MAX_TURNS_RETRIES; attempt++) {
             if (typeof onSpawn === 'function') onSpawn();
@@ -1806,8 +1822,9 @@ async function main(argv) {
   try {
     // M1: all local preflights run BEFORE reserveQuota (!booked && spawnedCalls === 0 -> 0 burn).
     const autoDef = process.env.KIT_RECALL_AUTO_DEFAULT === '1'
-      ? resolveAutoDefaultSeat({ cwd: KIT, env: process.env, licenceRollbackPath })
+      ? resolveAutoDefaultSeat({ cwd: KIT, env: process.env, rollbackPath, licenceRollbackPath })
       : null;
+    if (autoDef && autoDef.hookFault) hookFaultExit(autoDef.error);
     const seat = autoDef && autoDef.ok ? { ok: true, seat: autoDef.seat } : resolveGateSeat({ env: process.env, rollbackPath });
     if (!seat.ok && seat.hookFault) hookFaultExit(seat.error);
     if (!seat.ok) throw new Error(seat.error);
@@ -1836,7 +1853,12 @@ async function main(argv) {
     }
     const text = fs.readFileSync(QUESTIONS, 'utf8');
     if (common) {
-      head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: kit, encoding: 'utf8' }).stdout.trim();
+      head = (spawnSync('git', ['rev-parse', 'HEAD'], { cwd: noKit ? KIT : kit, encoding: 'utf8' }).stdout || '').trim();
+      // R15-F2: an unreadable head would book and key the breaker on '': refuse before any reserve.
+      if (!isHeadSha(head)) {
+        process.stderr.write(`PREFLIGHT_LOCAL: the kit HEAD is not a commit sha (${JSON.stringify(head.slice(0, 20))})\n`);
+        process.exit(PREFLIGHT_EXIT_CODE);
+      }
       rHash = runnerTreeHash(KIT);
       const bLatch = inspectBreakerRollbackLatch(breakerRollbackPath);
       if (bLatch.hookFault) hookFaultExit(bLatch.error);
@@ -1864,7 +1886,7 @@ async function main(argv) {
         const { provider, model, reasoningOption: effort } = seat.seat;
         const cli = `${(run(PROVIDER_ADAPTERS[provider].cliBin, ['--version'], {}).stdout || 'unknown').trim()}; model ${model}, effort ${effort}`;
         const { qs, lines } = prepare({ projectDir, label, home, osHome: os.homedir(), text, when: new Date().toISOString(), cli, only, userLayer: layer.line, auth: scrubRecallEnv(process.env, { noKit, provider }).auth, noKit });
-        const poolLines = await askAllPool({ qs, projectDir, model, env: process.env, noKit, provider, effort, concurrency: effectiveConcurrency, onSpawn: () => { spawnedCalls += 1; } });
+        const poolLines = await askAllPool({ qs, projectDir, model, env: process.env, noKit, provider, effort, concurrency: effectiveConcurrency, sourceConfigDir: home, onSpawn: () => { spawnedCalls += 1; } });
         lines.push(...poolLines);
         fs.mkdirSync(outDir, { recursive: true });
         out = path.join(outDir, `${label}.md`);

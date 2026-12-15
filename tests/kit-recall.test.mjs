@@ -2690,3 +2690,83 @@ test('U4 EVT-0416/0418 P1: gate-anchors seatLicences[], calibrated auto-default,
     assert.equal(shortSoak.licenceReady, false, 'n < 10 cannot graduate licence soak');
   });
 });
+
+// why: guards rule:instruments-and-evals - Sweep Lane A: a tripped breaker latch holds a head on any 24h failed run, the
+// hook-fault hold bare-locks, the auto-default seat reads both provider latches, Opus stays C=1 before soak, a 429 stops
+// new paid spawns, and one dirty soak run fails the gate
+test('Sweep Lane A: recall breaker one-strike, hook-fault hold, auto-default latches, pool 429 stop, and strict soak gates', async (t) => {
+  const r = await import(pathToFileURL(path.resolve('scripts/recall.mjs')).href);
+  const g = await import(pathToFileURL(path.resolve('scripts/recall-gate.mjs')).href);
+  const now = Date.parse('2026-12-15T12:00:00.000Z');
+  const head = 'd'.repeat(40);
+
+  await t.test('R2-F1 quotaDecision holds a head with one active failed run when the breaker latch is tripped, whatever its runner hash', () => {
+    const ledger = { calls: [], failedHeads: [], failedRuns: [{ headSha: head, runnerHash: '1'.repeat(64), at: now - 1000, kind: 'strike' }] };
+    const strict = r.quotaDecision({ ledger, plannedCalls: 10, headSha: head, runnerHash: '2'.repeat(64), nowMs: now, breakerRollback: true });
+    assert.deepEqual([strict.ok, strict.code], [false, 'BREAKER'], 'tripped latch: one strike on another runner hash still holds');
+    assert.equal(r.quotaDecision({ ledger, plannedCalls: 10, headSha: head, runnerHash: '2'.repeat(64), nowMs: now }).ok, true, 'latch clear: a new runner hash may retry');
+    const stale = { ...ledger, failedRuns: [{ ...ledger.failedRuns[0], at: now - 2 * 86400000 }] };
+    assert.equal(r.quotaDecision({ ledger: stale, plannedCalls: 10, headSha: head, runnerHash: '2'.repeat(64), nowMs: now, breakerRollback: true }).ok, true, 'a strike older than 24h no longer holds');
+  });
+
+  await t.test('R2-F2 holdQuotaHead with breakerRollback bare-locks the head even on transient stderr and no latch file', () => {
+    const common = kitTemp.makeTemp('lane-a-f2-');
+    const out = r.holdQuotaHead(common, head, { runnerHash: '3'.repeat(64), suite: 'wording', arm: 'cand', stderr: 'ETIMEDOUT', nowMs: now, breakerRollback: true });
+    assert.deepEqual([out.tripped, out.bareLocked, out.retryAllowed], [true, true, false]);
+    assert.ok(r.readQuota(common).ledger.failedHeads.includes(head), 'the head is in failedHeads');
+  });
+
+  await t.test('R2-F3 resolveAutoDefaultSeat reads the git-common and env provider latches, and Opus stays C=1 before soak', () => {
+    const env = 'KIT_RECALL_PROVIDER_ROLLBACK_FILE';
+    const dirLatch = path.join(kitTemp.makeTemp('lane-a-f3-dir-'), r.ROLLBACK_LATCH_FILE);
+    fs.mkdirSync(dirLatch);
+    const viaPath = r.resolveAutoDefaultSeat({ env: {}, rollbackPath: dirLatch, soakPassed: true, authCheck: () => ({ ok: true }) });
+    assert.deepEqual([viaPath.ok, viaPath.exitCode, viaPath.hookFault], [false, 2, true], 'a folder at the git-common latch is a hook fault');
+    const viaEnv = r.resolveAutoDefaultSeat({ env: { [env]: dirLatch }, soakPassed: true, authCheck: () => ({ ok: true }) });
+    assert.deepEqual([viaEnv.ok, viaEnv.exitCode, viaEnv.hookFault], [false, 2, true], 'a folder at the env latch is a hook fault');
+    const tripped = path.join(kitTemp.makeTemp('lane-a-f3-trip-'), r.ROLLBACK_LATCH_FILE);
+    fs.writeFileSync(tripped, JSON.stringify({ tripped: true }));
+    for (const opts of [{ rollbackPath: tripped, env: {} }, { env: { [env]: tripped } }]) {
+      const held = r.resolveAutoDefaultSeat({ ...opts, soakPassed: true, authCheck: () => ({ ok: true }) });
+      assert.deepEqual([held.ok, held.seat.provider, held.autoDefault], [true, 'anthropic', false], 'a tripped latch holds the seat to anthropic');
+    }
+    const preSoak = r.resolveAutoDefaultSeat({ env: {}, soakPassed: false, authCheck: () => ({ ok: true }) });
+    assert.deepEqual([preSoak.seat.model, preSoak.concurrency], ['claude-opus-5-5', 1], 'Opus runs serial until the soak passes');
+  });
+
+  await t.test('R15-F2 askAllPool starts no new paid call after a slot hits HTTP 429', async () => {
+    let spawns = 0;
+    const qs = Array.from({ length: 8 }, (_, i) => ({ n: i + 1, q: `Question ${i + 1}`, key: `Key ${i + 1}` }));
+    await assert.rejects(() => r.askAllPool({
+      qs,
+      projectDir: kitTemp.makeTemp('lane-a-429-'),
+      concurrency: 4,
+      jitterRangeMs: [40, 40],
+      onSpawn: () => { spawns += 1; },
+      runAsync: async () => ({ status: 1, stdout: '', stderr: 'HTTP 429 Too Many Requests' }),
+    }), (e) => e.rateLimited === true);
+    assert.equal(spawns, 1, `only the call that hit 429 spawned, got ${spawns}`);
+  });
+
+  await t.test('R15-F2 isHeadSha takes only a full commit sha', () => {
+    assert.equal(r.isHeadSha('a'.repeat(40)), true);
+    assert.equal(r.isHeadSha('a'.repeat(64)), true);
+    for (const bad of ['', 'HEAD', 'a'.repeat(39), 'A'.repeat(40), 'a'.repeat(65), null]) assert.equal(r.isHeadSha(bad), false, String(bad));
+  });
+
+  await t.test('R16-F5 evaluateRecallSoakGates fails on any dirty canary:false run beside 10 clean ones', () => {
+    const clean = (n) => Array.from({ length: n }, () => ({ canary: false, ok: true, leak: 0, parityWording: 0.995, parityBehave: 0.99, lowerTwice: 0 }));
+    const rb = { RB1: true, RB2: true, RB3: true, RB4: true, RB5: true, RB6: true, RB7: true };
+    const anchorsResult = { ok: true, anchors: [{ k: 3 }] };
+    const gate = (breakerRuns, licenceRuns) => g.evaluateRecallSoakGates({ breakerRuns, licenceRuns, anchorsResult, rbResults: rb });
+    const ok = gate(clean(10), clean(10));
+    assert.deepEqual([ok.breakerReady, ok.licenceReady], [true, true]);
+    assert.equal(gate([...clean(10), { ...clean(1)[0], leak: 1 }], clean(10)).breakerReady, false, 'a leaking breaker run fails');
+    assert.equal(gate([...clean(10), { canary: false, ok: true }], clean(10)).breakerReady, false, 'a breaker run with no leak count fails');
+    assert.equal(gate([...clean(10), { ...clean(1)[0], ok: false }], clean(10)).breakerReady, false, 'a failed breaker run fails');
+    for (const dirty of [{ ok: false }, { leak: 1 }, { lowerTwice: 1 }, { lowerTwice: undefined }, { parityWording: 0.99 }, { parityBehave: 0.98 }]) {
+      assert.equal(gate(clean(10), [...clean(10), { ...clean(1)[0], ...dirty }]).licenceReady, false, JSON.stringify(dirty));
+    }
+    assert.equal(gate([...clean(10), { canary: true, ok: false }], clean(10)).breakerReady, true, 'canary runs are judged by RB, not here');
+  });
+});

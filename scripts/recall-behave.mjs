@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, runnerTreeHash, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE } from './recall.mjs';
+import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE } from './recall.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE = path.join(KIT, 'docs', 'evals', 'behaviour-scenarios.json');
@@ -587,7 +587,12 @@ async function main(argv) {
 		fs.mkdirSync(out, { recursive: true });
 		const rows = [];
 		const before = (() => { try { return JSON.parse(fs.readFileSync(path.join(out, 'result.json'), 'utf8')); } catch { return null; } })();
-		head = run('git', ['rev-parse', 'HEAD'], { cwd: kit }).stdout.trim();
+		head = (run('git', ['rev-parse', 'HEAD'], { cwd: noKit ? KIT : kit }).stdout || '').trim();
+		// R15-F2: an unreadable head would book and key the breaker on '': refuse before any reserve.
+		if (common && !isHeadSha(head)) {
+			process.stderr.write(`PREFLIGHT_LOCAL: the kit HEAD is not a commit sha (${JSON.stringify(head.slice(0, 20))})\n`);
+			process.exit(PREFLIGHT_EXIT_CODE);
+		}
 		// K428: the model is in the marker, so a resume never mixes two.
 		const marker = { head, suite: suite.version, released, noKit: !!noKit, userLayer: layer.line, model, ...(provider === 'anthropic' ? {} : { provider }) };
 		const reuse = startRun(out, marker, suite.scenarios.map((s) => s.id), { only, resume, name, just });

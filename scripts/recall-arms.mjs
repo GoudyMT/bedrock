@@ -19,7 +19,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { install, releaseState } from './kit.mjs';
-import { POOL_CONCURRENCY_MAX, resolveAutoDefaultSeat } from './recall.mjs';
+import { POOL_CONCURRENCY_MAX, resolveAutoDefaultSeat, ROLLBACK_LATCH_FILE, RECALL_LICENCE_ROLLBACK_FILE } from './recall.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // A program named by its bare name starts from node's own folder, so a same-named file left in a folder never runs.
@@ -376,7 +376,21 @@ async function main(argv) {
   }
   let provider = args.provider;
   if (args.autoDefault && !argv.includes('--provider')) {
-    const auto = resolveAutoDefaultSeat({ baseRef: 'HEAD', cwd: KIT, env: process.env, soakPassed: false });
+    // R2-F3: both git-common latches are read here too; a linked or non-file latch is a hook fault (exit 2).
+    const cr = spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd: KIT, encoding: 'utf8' });
+    const common = cr.status === 0 && (cr.stdout || '').trim() ? path.resolve(KIT, cr.stdout.trim()) : null;
+    const auto = resolveAutoDefaultSeat({
+      baseRef: 'HEAD',
+      cwd: KIT,
+      env: process.env,
+      soakPassed: false,
+      rollbackPath: common ? path.join(common, ROLLBACK_LATCH_FILE) : null,
+      licenceRollbackPath: common ? path.join(common, RECALL_LICENCE_ROLLBACK_FILE) : null,
+    });
+    if (auto.hookFault) {
+      console.error(`arms: ${auto.error}`);
+      return 2;
+    }
     if (auto.ok) provider = auto.seat.provider;
   }
   const fault = probeLoginFault(args.probe, provider);

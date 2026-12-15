@@ -19,7 +19,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { resolveGateSeat, readQuota, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, tripRecallLicenceLatch, NG125_PARITY_WORDING, NG125_PARITY_BEHAVE } from './recall.mjs';
+import { resolveGateSeat, seatHashOf, readQuota, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, tripRecallLicenceLatch, NG125_PARITY_WORDING, NG125_PARITY_BEHAVE } from './recall.mjs';
 import safeSpawn from '../user/kit-tools/safe-spawn.cjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -203,7 +203,8 @@ function seatOf(rollbackPath) {
 function seatTupleOf(seat, commitSha, timestamp) {
   const facts = { provider: seat.provider, model: seat.model, reasoningOption: seat.reasoningOption, commitSha, timestamp };
   if (contracts) return contracts.buildSeatTuple(facts);
-  return { ...facts, modelFamily: seat.modelFamily, seatHash: crypto.createHash('sha256').update(JSON.stringify([seat.provider, seat.model, seat.reasoningOption])).digest('hex') };
+  // R2-F7: the one seat hash (4 fields), so a fallback record matches every other record of the seat.
+  return { ...facts, modelFamily: seat.modelFamily, seatHash: seatHashOf(seat) };
 }
 
 // EVT-0418 P1: trip <git-common>/evt-0418-recall-rollback.json atomically on escape, outsideRead, parity drop, or RB miss.
@@ -216,22 +217,25 @@ export function tripLicenceRollback(commonDir, { reason = 'recall_gate_trip', at
 // Gate (b) shadow-evt-0418-recall-licence (n >= 10, canary: false, NG #125 parity, 0 lower twice, k >= 3 base anchors, RB1..7)
 // gates BOTH holds.json:3 'enforce' promotion AND leaving Opus as default.
 export function evaluateRecallSoakGates({ breakerRuns = [], licenceRuns = [], anchorsResult = null, rbResults = {} } = {}) {
-  const breakerClean = (Array.isArray(breakerRuns) ? breakerRuns : []).filter((r) => r && r.canary === false && r.ok === true && (r.leak ?? 0) === 0);
+  // R16-F5: every canary:false run counts, not only the clean ones: one dirty run (not ok, a leak, a missing leak count)
+  // fails the gate, on top of the >= 10 clean runs.
+  const breakerReal = (Array.isArray(breakerRuns) ? breakerRuns : []).filter((r) => r && r.canary === false);
+  const breakerClean = breakerReal.filter((r) => r.ok === true && r.leak === 0);
   const breakerFaults = [];
   if (breakerClean.length < 10) breakerFaults.push(`shadow-133-recall-breaker needs >= 10 clean canary:false runs, got ${breakerClean.length}`);
+  if (breakerClean.length < breakerReal.length) breakerFaults.push(`shadow-133-recall-breaker has ${breakerReal.length - breakerClean.length} canary:false run(s) not ok or with a leak`);
 
-  const licenceList = Array.isArray(licenceRuns) ? licenceRuns : [];
-  const licenceClean = licenceList.filter((r) => (
-    r
-    && r.canary === false
-    && r.ok === true
-    && (r.leak ?? 0) === 0
+  const licenceReal = (Array.isArray(licenceRuns) ? licenceRuns : []).filter((r) => r && r.canary === false);
+  const licenceClean = licenceReal.filter((r) => (
+    r.ok === true
+    && r.leak === 0
     && Number(r.parityWording) >= NG125_PARITY_WORDING
     && Number(r.parityBehave) >= NG125_PARITY_BEHAVE
-    && Number(r.lowerTwice ?? 0) === 0
+    && r.lowerTwice === 0
   ));
   const licenceFaults = [];
   if (licenceClean.length < 10) licenceFaults.push(`shadow-evt-0418-recall-licence needs >= 10 clean NG #125 runs, got ${licenceClean.length}`);
+  if (licenceClean.length < licenceReal.length) licenceFaults.push(`shadow-evt-0418-recall-licence has ${licenceReal.length - licenceClean.length} canary:false run(s) not ok, leaking, lowered twice or under NG #125 parity`);
   if (!anchorsResult || anchorsResult.ok !== true || !Array.isArray(anchorsResult.anchors) || anchorsResult.anchors.length < 1) {
     licenceFaults.push('base gate-anchors.json is missing or invalid');
   } else if (anchorsResult.anchors.some((a) => !Number.isInteger(a.k) || a.k < 3)) {

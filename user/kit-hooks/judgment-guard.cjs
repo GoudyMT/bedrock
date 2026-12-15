@@ -75,6 +75,8 @@ async function judge(input) {
     surfaceHash,
     daySpend: guard.daySpendOf(ledger.calls),
     failedHeads: ledger.failedHeads,
+    failedRuns: ledger.failedRuns,
+    calls: ledger.calls,
     fixrounds: rounds.fixrounds,
   });
   const out = guard.decide({ premium: true, trips, cap: { ok: intent.ok, acked: intent.ok, code: intent.code }, target: 'paid run' });

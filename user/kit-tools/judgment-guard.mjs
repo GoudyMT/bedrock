@@ -22,6 +22,8 @@ const INTENT_MAX = 1536;
 const LEDGER_MAX = 4 * 1024 * 1024;
 // The day cap of scripts/recall.mjs (DAY_CAP): model calls in any 24 hours, kept here as this file imports no kit code.
 export const DAY_CAP = 1200;
+// The per-head burn cap of scripts/recall.mjs (HEAD_BURN_CAP): model calls on one head in any 24 hours.
+export const HEAD_BURN_CAP = 400;
 const DAY_MS = 24 * 60 * 60 * 1000;
 // S1 C1: a pin is an HMAC under the project's red-run key (<claude home>/kit-guard/<record>/red-run.key, which no session
 // may read), so an agent that edits the capsule cannot write a pin that verifies. The label keeps it apart from red-run proofs.
@@ -88,7 +90,10 @@ function licenceValid(entry) {
 	if (entry.lowerTwiceCount !== 0) return false;
 	if (!(typeof entry.controlRate === 'number' && entry.controlRate >= 0 && entry.controlRate <= 0.25)) return false;
 	if (entry.plantedCatch !== 1) return false;
-	return /^[0-9a-f]{64}$/.test(String(entry.seatHash || ''));
+	// R2-F5: the hash is recomputed from the seat it names (recall.mjs seatHashOf, modelFamily = provider), so a licence
+	// copied onto another model, provider or effort never verifies.
+	if (![entry.provider, entry.model, entry.reasoningOption].every((v) => typeof v === 'string' && v !== '')) return false;
+	return entry.seatHash === sha256(JSON.stringify([entry.provider, entry.provider, entry.model, entry.reasoningOption]));
 }
 
 /**
@@ -102,7 +107,9 @@ export function evaluateSeatTier({ role = '', model = '', files = [], retries = 
 	}
 	const isRank1 = Object.hasOwn(RANK1_DEFAULT_STEPUP, m);
 	const guardHit = Array.isArray(files) && files.some((f) => matchesGuardPath(f));
-	const licOf = (id) => list.find((s) => s && String(s.model || '').toLowerCase() === id && licenceValid(s)) || null;
+	// R2-F5: a licence that names its roles covers only those roles.
+	const roleOk = (s) => !Object.hasOwn(s, 'roles') || (Array.isArray(s.roles) && s.roles.includes(role));
+	const licOf = (id) => list.find((s) => s && String(s.model || '').toLowerCase() === id && licenceValid(s) && roleOk(s)) || null;
 	if (isRank1 && guardHit) {
 		const ownLic = licOf(m);
 		const stepTarget = (ownLic && ownLic.stepUpTo) || RANK1_DEFAULT_STEPUP[m];
@@ -130,6 +137,10 @@ export function evaluateSeatTier({ role = '', model = '', files = [], retries = 
 			};
 		}
 		return { ok: true, tier: 'T3', action: 'STEP_UP', code: 'T3_LICENSED_STEP_UP', stepUpTo: stepLic.model, provider: stepLic.provider };
+	}
+	// R2-F5: a non-Claude seat (rank 1, 2 or unknown) runs only under a valid licence for this role.
+	if (m && !m.startsWith('claude-') && !licOf(m)) {
+		return { ok: false, tier: 'T3', code: 'T3_UNLICENSED_SEAT', stepUpTo: null, reason: `no valid seatLicence for ${m} as ${role || 'this role'}` };
 	}
 	return { ok: true, tier: 'T0', action: 'ALLOW', code: null, role, model: m };
 }
@@ -169,6 +180,15 @@ export function tripsFor(facts = {}) {
 	// S1 H1: the shared ledger's own stops, read here as recall.mjs reads them: the day cap and a head whose run failed.
 	if (Number.isFinite(facts.daySpend) && facts.daySpend + (Number(facts.planned) || 0) > DAY_CAP) out.push('DAY_CAP');
 	if (typeof facts.headSha === 'string' && facts.headSha && (facts.failedHeads || []).includes(facts.headSha)) out.push('FAILED_HEAD');
+	// R2-F5: recall.mjs also holds a head on an active 24h failed run and on its per-head burn cap; the guard reads both.
+	if (typeof facts.headSha === 'string' && facts.headSha) {
+		const nowMs = Number.isFinite(facts.nowMs) ? facts.nowMs : Date.now();
+		const live = (r) => r && r.headSha === facts.headSha && Number.isFinite(r.at) && r.at > nowMs - DAY_MS && r.at <= nowMs;
+		if ((facts.failedRuns || []).some(live)) out.push('FAILED_RUN');
+		const headSpend = (facts.calls || []).filter(live).reduce((n, c) => n + (Number(c.n) || 0), 0);
+		// Spend only: the table price of a whole gate (GATE_COST) is above the cap by itself, so planned is not added here.
+		if (headSpend > HEAD_BURN_CAP) out.push('HEAD_BURN_CAP');
+	}
 	if (facts.quotaActionPct >= LIMIT.quotaActionPct) out.push('QUOTA_ACTION');
 	if (facts.quotaStepPct >= LIMIT.quotaStepPct) out.push('QUOTA_STEP');
 	if (facts.callsStep >= LIMIT.callsStep) out.push('CALLS_STEP');
@@ -448,7 +468,7 @@ export function readHubLatch({ commonDir } = {}) {
  *     are the { calls, failedHeads } shape recall.mjs writes; one present in another shape is a fault, never an empty ledger.
  */
 export function readQuotaLedger({ commonDir } = {}) {
-	const empty = { data: null, rows: [], calls: [], failedHeads: [] };
+	const empty = { data: null, rows: [], calls: [], failedHeads: [], failedRuns: [] };
 	const got = commonFile(commonDir, LEDGER, LEDGER_MAX);
 	if (got.absent) return { ok: true, ...empty, exitCode: 0, hookFault: false };
 	if (got.fault || !got.data || typeof got.data !== 'object') return { ok: false, ...empty, exitCode: 2, hookFault: true };
@@ -457,8 +477,10 @@ export function readQuotaLedger({ commonDir } = {}) {
 	const failedHeads = Object.hasOwn(data, 'failedHeads') ? data.failedHeads : [];
 	const callsOk = Array.isArray(calls) && calls.every((c) => c && Number.isFinite(c.at) && Number.isInteger(c.n) && c.n >= 0);
 	if (!callsOk || !Array.isArray(failedHeads) || !failedHeads.every((h) => typeof h === 'string')) return { ok: false, ...empty, exitCode: 2, hookFault: true };
+	const failedRuns = Object.hasOwn(data, 'failedRuns') ? data.failedRuns : [];
+	if (!Array.isArray(failedRuns)) return { ok: false, ...empty, exitCode: 2, hookFault: true };
 	const rows = [data, data.rows, data.runs].find(Array.isArray) || [];
-	return { ok: true, data, rows: rows.filter((r) => r && typeof r === 'object'), calls, failedHeads, exitCode: 0, hookFault: false };
+	return { ok: true, data, rows: rows.filter((r) => r && typeof r === 'object'), calls, failedHeads, failedRuns: failedRuns.filter((f) => f && typeof f === 'object'), exitCode: 0, hookFault: false };
 }
 
 /** The model calls the ledger holds for the 24 hours before nowMs, as recall.mjs counts them. */
@@ -595,6 +617,8 @@ function main(argv) {
 		daySpend: premium ? daySpendOf(ledger.calls) : undefined,
 		planned: price.price,
 		failedHeads: ledger.failedHeads,
+		failedRuns: ledger.failedRuns,
+		calls: ledger.calls,
 	});
 	const cap = { ok: intent.ok, acked: intent.ok && a['--ack'] === intent.pin, code: intent.code };
 	let out = decide({ kind, premium, trips, cap, target, price: price.price });
