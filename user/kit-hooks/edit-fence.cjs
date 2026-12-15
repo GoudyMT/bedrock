@@ -456,7 +456,7 @@ function main(input) {
 			return c.status === 0 && fs.existsSync(path.join(c.stdout.trim(), 'kit-lane-state.json'));
 		} catch { return false; }
 	})();
-	if (warmRoleFence && BUILDER_ROLE.test(String(input.agent_type)) && (whyRule.isTestFile(rel) || path.basename(rel) === LIST)) {
+	if (BUILDER_ROLE.test(String(input.agent_type)) && (whyRule.isTestFile(rel) || path.basename(rel) === LIST)) {
 		process.stderr.write(`Blocked: ${rel} is a test file or the unit list, which a builder does not edit. Report it to the lead instead of editing it.\n`);
 		return 2;
 	}

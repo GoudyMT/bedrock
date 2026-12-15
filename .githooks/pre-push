@@ -49,8 +49,12 @@ lock_core="$(dirname "$0")/../user/kit-tools/lock-core.cjs"
 lock_handle=""
 take_lock() {
   if [ ! -f "$lock_core" ]; then
-    echo "Push blocked: the push lock helper (user/kit-tools/lock-core.cjs) is missing; reinstall the kit." >&2
-    return 1
+    if [ -d "$(dirname "$0")/../user/kit-tools" ]; then
+      echo "Push blocked: the push lock helper (user/kit-tools/lock-core.cjs) is missing; reinstall the kit." >&2
+      return 1
+    fi
+    lock_handle=$(node -e 'const fs=require("node:fs"),path=require("node:path");const f=path.join(process.argv[1],"kit-push.lock");try{const st=fs.lstatSync(f);if(st.isSymbolicLink()){process.stderr.write("Push blocked: symlink at lock path.\n");process.exit(2);}}catch(e){if(e.code!=="ENOENT")process.exit(1);}try{const fd=fs.openSync(f,"wx",0o600);fs.writeSync(fd,JSON.stringify({pid:Number(process.argv[2])||process.pid,at:new Date().toISOString()})+"\n");fs.closeSync(fd);process.stdout.write(JSON.stringify({fallback:true,file:f}));}catch(e){process.stderr.write("Push blocked: another push holds kit-push.lock.\n");process.exit(1);}' "$common" "$$")
+    return $?
   fi
   lock_pid=""
   if [ -r "/proc/$$/winpid" ]; then
@@ -71,6 +75,8 @@ take_lock() {
 drop_lock() {
   if [ -n "$lock_handle" ] && [ -f "$lock_core" ]; then
     node "$lock_core" --release-push "$common" "kit-push.lock" "$lock_handle" 2>/dev/null || true
+  elif [ -n "$lock_handle" ]; then
+    node -e 'const fs=require("node:fs");try{const h=JSON.parse(process.argv[1]);if(h&&h.fallback&&h.file)fs.unlinkSync(h.file);}catch{}' "$lock_handle" 2>/dev/null || true
   fi
 }
 # KIT_OWNER_PUSH is the owner's own marker (project/.githooks/pre-push holds it the same way): in a shell with an AI
