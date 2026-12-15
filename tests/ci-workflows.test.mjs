@@ -28,6 +28,7 @@ test('every step that judges a PR runs the base commit\'s copy of its script, be
 	assert.match(ci, /^  static:$/m, 'ci.yml has the static job that holds the content checks');
 	const judged = [
 		[job(ci, 'test-check'), 'Test check'],
+		[job(ci, 'test-check'), 'Unit check backstop'],
 		// Build 23: the spawn check holds every installed launch of a bare program name to node's own folder.
 		[job(ci, 'unit-tests'), 'Spawn check'],
 		[job(ci, 'windows-tests'), 'Test check, Windows part'],
