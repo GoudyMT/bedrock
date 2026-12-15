@@ -72,19 +72,18 @@ test('event-log.mjs serializes kit-events.lock with pid+token ownership, writes 
 	fs.utimesSync(path.join(c4, 'kit-events.lock'), OLD_SECONDS, OLD_SECONDS);
 	assert.equal(await mod.withEventsLock(c4, () => 'got it'), 'got it', 'a corrupt lock older than 30 s is broken');
 	const c5 = commonDir();
-	fs.writeFileSync(path.join(c5, 'kit-events.lock'), JSON.stringify({ pid: process.pid, token: 'live-holder', at: AT }));
-	fs.utimesSync(path.join(c5, 'kit-events.lock'), OLD_SECONDS, OLD_SECONDS);
-	await assert.rejects(async () => mod.withEventsLock(c5, () => 'got it'), 'a lock whose holder is alive is never broken, so the caller times out');
+	fs.writeFileSync(path.join(c5, 'kit-events.lock'), JSON.stringify({ pid: process.pid, token: 'live-holder', at: new Date().toISOString() }));
+	await assert.rejects(async () => mod.withEventsLock(c5, () => 'got it'), 'a lock whose holder is alive and inside its lease is never broken, so the caller times out');
 	assert.equal(readJson(path.join(c5, 'kit-events.lock')).token, 'live-holder', 'the live holder keeps its lock');
-	// A dead or corrupt holder younger than 30 s is not broken yet: the caller times out with the held message and the lock stays.
+	// A dead or corrupt holder is reclaimed past 1.5 s inside the 3 s wait (v1 waited 30 s).
 	const c9 = commonDir();
 	fs.writeFileSync(path.join(c9, 'kit-events.lock'), 'not json at all');
-	assert.throws(() => mod.withEventsLock(c9, () => 'got it'), /is held by another process/, 'a fresh corrupt lock is not broken');
-	assert.equal(fs.readFileSync(path.join(c9, 'kit-events.lock'), 'utf8'), 'not json at all', 'the fresh corrupt lock is left in place');
+	assert.equal(mod.withEventsLock(c9, () => 'got it'), 'got it', 'a fresh corrupt lock is reclaimed past 1.5 s');
+	assert.equal(fs.existsSync(path.join(c9, 'kit-events.lock')), false, 'the reclaimed corrupt lock is released after');
 	const c10 = commonDir();
-	fs.writeFileSync(path.join(c10, 'kit-events.lock'), JSON.stringify({ pid: Number(dead.stdout), token: 'gone-fresh', at: AT }));
-	assert.throws(() => mod.withEventsLock(c10, () => 'got it'), /is held by another process/, 'a fresh lock of a dead pid is not broken');
-	assert.equal(readJson(path.join(c10, 'kit-events.lock')).token, 'gone-fresh', 'the fresh dead-pid lock is left in place');
+	fs.writeFileSync(path.join(c10, 'kit-events.lock'), JSON.stringify({ pid: Number(dead.stdout), token: 'gone-fresh', at: new Date().toISOString() }));
+	assert.equal(mod.withEventsLock(c10, () => 'got it'), 'got it', 'a fresh lock of a dead pid is reclaimed past 1.5 s');
+	assert.equal(fs.existsSync(path.join(c10, 'kit-events.lock')), false, 'the reclaimed dead-pid lock is released after');
 	// A callback that throws, or an async one that rejects, still releases the lock, so the next caller gets it at once.
 	const c11 = commonDir();
 	assert.throws(() => mod.withEventsLock(c11, () => { throw new Error('boom'); }), /boom/);
