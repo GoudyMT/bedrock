@@ -45,7 +45,7 @@ test('every step that judges a PR runs the base commit\'s copy of its script, be
 		[job(body, 'pr-body'), 'The fix lines match the build record'],
 	];
 	// What may run before a judge: the checkout, node, git settings, a step that only fails the job, the unpack, a judge.
-	const safe = new Set(['Prepare git identity', 'Prepare the shell and git identity', 'Every test job passed', 'The install check passed or was not owed', "The base commit's scripts", ...judged.map(([, n]) => n)]);
+	const safe = new Set(['Prepare git identity', 'Prepare the shell and git identity', 'PR main ref parity', 'Every test job passed', 'The install check passed or was not owed', "The base commit's scripts", ...judged.map(([, n]) => n)]);
 	for (const [text, name] of judged) {
 		const at = text.indexOf(`- name: ${name}\n`);
 		const unpack = text.indexOf("- name: The base commit's scripts\n");
