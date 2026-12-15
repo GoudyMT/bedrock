@@ -2302,10 +2302,25 @@ test('PR Body v4 gates enforce fresh visuals, folded receipts, gain coverage, pu
 	assert.equal(rnEnforce.status, 1, `release-notes audit --v4-enforce exits 1 on encoded internal ID:\n${rnEnforce.stdout}`);
 	assert.match(rnEnforce.stdout, /internal/i);
 
-	// Rollback: CI ignores local rollback latch; cardFormat:"value" is the ONLY CI rollback.
+	// Rollback: CI ignores local rollback latch; kit.config.json cardFormat:"value" is the ONLY CI rollback (rec.cardFormat is ignored on >= 2.3.0).
 	const latchPath = path.join(dir, '.git', 'evt-0422-pr-body-v4-rollback.json');
 	fs.writeFileSync(latchPath, JSON.stringify({ rollback: true }) + '\n');
 	assert.equal(mod.v4GateProblems(idLeak, { root: dir, base: baseSha, env: {} }).length, 0, 'local latch rolls back outside CI');
 	assert.ok(mod.v4GateProblems(idLeak, { root: dir, base: baseSha, env: { CI: 'true' } }).length > 0, 'CI ignores local rollback latch');
-	assert.equal(mod.v4GateProblems({ ...idLeak, cardFormat: 'value' }, { root: dir, base: baseSha, env: { CI: 'true' } }).length, 0, 'cardFormat:value rolls back in CI');
+	assert.ok(mod.v4GateProblems({ ...idLeak, cardFormat: 'value' }, { root: dir, base: baseSha, env: { CI: 'true' } }).length > 0, 'rec.cardFormat:value cannot disable v4 gates on >= 2.3.0');
+	fs.unlinkSync(latchPath);
+
+	// CLI check path emits SHADOW lines to stderr when v4 shadow hits occur.
+	fs.writeFileSync(path.join(dir, 'VERSION'), '2.3.0\n');
+	fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `# Changelog\n\n${mod.changelog(idLeak, { root: dir })}`);
+	const cliShadow = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'check'], {
+		cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: dir, PR_BASE: baseSha },
+	});
+	assert.match(cliShadow.stderr, /SHADOW L1\./, 'CLI check surfaces v4 shadow hits on stderr');
+
+	// kit.config.json cardFormat:"value" rolls back v4 gates in CI.
+	const cfgPath = path.join(dir, 'kit.config.json');
+	fs.writeFileSync(cfgPath, JSON.stringify({ cardFormat: 'value' }) + '\n');
+	assert.equal(mod.v4GateProblems(idLeak, { root: dir, base: baseSha, env: { CI: 'true' } }).length, 0, 'kit.config.json cardFormat:value rolls back in CI');
+	fs.unlinkSync(cfgPath);
 });
