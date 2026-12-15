@@ -55,6 +55,7 @@ export const SHADOW_LADDER = Object.freeze({
 		stopAt: 300000,
 		promptCacheTtl: '5m',
 		transport: 'acp-hooks',
+		maxPings: 0,
 		keeperEnabled: true,
 	}),
 	GAPI: Object.freeze({
@@ -81,12 +82,6 @@ export const SHADOW_LADDER = Object.freeze({
 		family: 'C200K',
 		noPassingCap: true,
 		routeTo: 'C1M',
-		softCap: 200000,
-		hardCap: 250000,
-		stopAt: 300000,
-		promptCacheTtl: '5m',
-		transport: 'claude-fork-ping',
-		keeperEnabled: true,
 	}),
 });
 
@@ -217,13 +212,18 @@ export function tripRollbackLatch({ commonDir, reason = 'manual_trip', at = new 
 	}
 
 	const tmpPath = `${latchPath}.${process.pid}.${Date.now()}.tmp`;
-	const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+	const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o600);
 	try {
 		fs.writeSync(fd, buf);
 	} finally {
 		fs.closeSync(fd);
 	}
-	fs.renameSync(tmpPath, latchPath);
+	try {
+		fs.renameSync(tmpPath, latchPath);
+	} catch (e) {
+		try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+		throw e;
+	}
 	return { ok: true, path: latchPath };
 }
 
@@ -277,6 +277,16 @@ export function resolveFamilyPolicy(family, { commonDir = null, rollback = null 
 	const entry = Object.prototype.hasOwnProperty.call(SHADOW_LADDER, key)
 		? SHADOW_LADDER[key]
 		: SHADOW_LADDER.C1M;
+	if (entry.routeTo && Object.prototype.hasOwnProperty.call(SHADOW_LADDER, entry.routeTo)) {
+		const target = SHADOW_LADDER[entry.routeTo];
+		return {
+			...target,
+			routedFrom: entry.family,
+			routeTo: entry.routeTo,
+			noPassingCap: Boolean(entry.noPassingCap),
+			rollbackActive: false,
+		};
+	}
 	return { ...entry, rollbackActive: false };
 }
 
@@ -296,6 +306,7 @@ export class CacheKeeper {
 		sessionId = '',
 		family = 'C1M',
 		commonDir = null,
+		rollback = null,
 		maxPings = MAX_CLAUDE_PINGS,
 		minPingIntervalMs = 3 * 60 * 1000,
 		bufferBytes = 64,
@@ -303,34 +314,50 @@ export class CacheKeeper {
 		this.sessionId = cleanAscii(sessionId, 128);
 		this.family = String(family || 'C1M').toUpperCase();
 		this.commonDir = commonDir;
-		this.maxPings = Math.min(MAX_CLAUDE_PINGS, Math.max(0, Number(maxPings) || MAX_CLAUDE_PINGS));
+		this.rollback = rollback;
+		const pol = resolveFamilyPolicy(this.family, { rollback: { active: false } });
+		const familyMax = Number.isInteger(pol.maxPings) ? pol.maxPings : MAX_CLAUDE_PINGS;
+		const reqMax = Number.isFinite(Number(maxPings)) ? Number(maxPings) : MAX_CLAUDE_PINGS;
+		this.maxPings = Math.min(MAX_CLAUDE_PINGS, familyMax, Math.max(0, reqMax));
 		this.minPingIntervalMs = Math.max(0, Number(minPingIntervalMs) || 0);
 		this.state = KEEPER_STATES.ACTIVE_BURST;
 		this.pingCount = 0;
 		this.lastCacheWarmMs = 0;
 		this.lastHitRate = null;
+		this.horizonMs = 0;
+		this.horizonStartMs = null;
 		this.buffer = new Uint8Array(Math.max(1, Number(bufferBytes) || 64));
 	}
 
-	classifyState({ isDeadCut = false, isActiveBurst = false, isChildOrCi = false, isDirtyWorkday = false, breakEvenMs = 0 } = {}) {
+	classifyState({ isDeadCut = false, isActiveBurst = false, isChildOrCi = false, isDirtyWorkday = false, breakEvenMs = 0, nowMs = null } = {}) {
 		if (isDeadCut) {
 			this.state = KEEPER_STATES.DEAD_CUT;
+			this.horizonMs = 0;
+			this.horizonStartMs = null;
 			return { state: this.state, horizonMs: 0, maxPings: 0 };
 		}
 		if (isActiveBurst) {
 			this.state = KEEPER_STATES.ACTIVE_BURST;
+			this.horizonMs = 0;
+			this.horizonStartMs = null;
 			return { state: this.state, horizonMs: 0, maxPings: 0 };
 		}
 		if (isChildOrCi) {
 			this.state = KEEPER_STATES.CHILD_OR_CI;
-			return { state: this.state, horizonMs: CHILD_OR_CI_TTL_MS, maxPings: this.maxPings };
+			this.horizonMs = CHILD_OR_CI_TTL_MS;
+			this.horizonStartMs = Number.isFinite(nowMs) ? nowMs : null;
+			return { state: this.state, horizonMs: this.horizonMs, maxPings: this.maxPings };
 		}
 		if (isDirtyWorkday) {
 			this.state = KEEPER_STATES.DIRTY_WORKDAY;
 			const be = Math.max(0, Number(breakEvenMs) || 0);
-			return { state: this.state, horizonMs: Math.round(DIRTY_WORKDAY_FACTOR * be), maxPings: this.maxPings };
+			this.horizonMs = Math.round(DIRTY_WORKDAY_FACTOR * be);
+			this.horizonStartMs = Number.isFinite(nowMs) ? nowMs : null;
+			return { state: this.state, horizonMs: this.horizonMs, maxPings: this.maxPings };
 		}
 		this.state = KEEPER_STATES.ACTIVE_BURST;
+		this.horizonMs = 0;
+		this.horizonStartMs = null;
 		return { state: this.state, horizonMs: 0, maxPings: 0 };
 	}
 
@@ -361,8 +388,11 @@ export class CacheKeeper {
 		};
 	}
 
-	planPing({ nowMs = Date.now(), state = this.state, commonDir = this.commonDir, model = '', effort = 'low' } = {}) {
-		const policy = resolveFamilyPolicy(this.family, { commonDir });
+	planPing({ nowMs = Date.now(), state = this.state, commonDir = this.commonDir, rollback = this.rollback, requireCommonDir = false, model = '', effort = 'low' } = {}) {
+		if (requireCommonDir && !commonDir && rollback === null) {
+			return { allow: false, pings: 0, reason: 'no_common_dir' };
+		}
+		const policy = resolveFamilyPolicy(this.family, { commonDir, rollback });
 		if (policy.rollbackActive || !policy.keeperEnabled) {
 			return {
 				allow: false,
@@ -374,6 +404,15 @@ export class CacheKeeper {
 			};
 		}
 
+		if (policy.transport !== 'claude-fork-ping') {
+			return {
+				allow: false,
+				pings: 0,
+				reason: 'transport_not_claude',
+				transport: policy.transport,
+			};
+		}
+
 		if (state === KEEPER_STATES.DEAD_CUT) {
 			const cut = this.deadCut();
 			return { allow: false, pings: 0, costUsd: 0, reason: 'dead_cut', cut };
@@ -381,6 +420,24 @@ export class CacheKeeper {
 
 		if (state === KEEPER_STATES.ACTIVE_BURST) {
 			return { allow: false, pings: 0, reason: 'active_burst' };
+		}
+
+		if (state === KEEPER_STATES.KEY_WAKE) {
+			return { allow: false, pings: 0, reason: 'key_wake' };
+		}
+
+		if (this.horizonMs > 0) {
+			if (this.horizonStartMs === null) {
+				this.horizonStartMs = nowMs;
+			} else if (nowMs - this.horizonStartMs >= this.horizonMs) {
+				return {
+					allow: false,
+					pings: 0,
+					reason: 'horizon_elapsed',
+					elapsedMs: nowMs - this.horizonStartMs,
+					horizonMs: this.horizonMs,
+				};
+			}
 		}
 
 		if (this.pingCount >= this.maxPings) {

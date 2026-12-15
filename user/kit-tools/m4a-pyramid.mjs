@@ -84,12 +84,15 @@ export function lexSymbols(source) {
 
 	// Record all top-level (depth === 0) tokens with offsets so we can extract col-0 declarations accurately.
 	const declStarts = [];
+	let missingCol0 = 0;
 	const depthAtIndex = new Int32Array(len + 1);
 	const parenAtIndex = new Int32Array(len + 1);
-	const mark = (idx, d, p) => {
+	const nonCodeAtIndex = new Uint8Array(len + 1);
+	const mark = (idx, d, p, nonCode = 0) => {
 		if (idx <= len) {
 			depthAtIndex[idx] = d;
 			parenAtIndex[idx] = p;
+			if (nonCode) nonCodeAtIndex[idx] = 1;
 		}
 	};
 
@@ -99,10 +102,11 @@ export function lexSymbols(source) {
 
 		// Line comment //
 		if (ch === 47 && i + 1 < len && src.charCodeAt(i + 1) === 47) {
-			mark(i + 1, depth, parenDepth);
+			mark(i, depth, parenDepth, 1);
+			mark(i + 1, depth, parenDepth, 1);
 			i += 2;
 			while (i < len && src.charCodeAt(i) !== 10) {
-				mark(i, depth, parenDepth);
+				mark(i, depth, parenDepth, 1);
 				i += 1;
 			}
 			continue;
@@ -110,12 +114,13 @@ export function lexSymbols(source) {
 
 		// Block comment /* ... */
 		if (ch === 47 && i + 1 < len && src.charCodeAt(i + 1) === 42) {
-			mark(i + 1, depth, parenDepth);
+			mark(i, depth, parenDepth, 1);
+			mark(i + 1, depth, parenDepth, 1);
 			i += 2;
 			while (i < len) {
-				mark(i, depth, parenDepth);
+				mark(i, depth, parenDepth, 1);
 				if (src.charCodeAt(i) === 42 && i + 1 < len && src.charCodeAt(i + 1) === 47) {
-					mark(i + 1, depth, parenDepth);
+					mark(i + 1, depth, parenDepth, 1);
 					i += 2;
 					break;
 				}
@@ -127,12 +132,13 @@ export function lexSymbols(source) {
 		// Single or double quoted string
 		if (ch === 39 || ch === 34) {
 			const quote = ch;
+			mark(i, depth, parenDepth, 1);
 			i += 1;
 			while (i < len) {
-				mark(i, depth, parenDepth);
+				mark(i, depth, parenDepth, 1);
 				const c = src.charCodeAt(i);
 				if (c === 92) {
-					mark(i + 1, depth, parenDepth);
+					mark(i + 1, depth, parenDepth, 1);
 					i += 2;
 					continue;
 				}
@@ -146,17 +152,18 @@ export function lexSymbols(source) {
 
 		// Template literal `...`
 		if (ch === 96) {
+			mark(i, depth, parenDepth, 1);
 			i += 1;
 			while (i < len) {
-				mark(i, depth, parenDepth);
+				mark(i, depth, parenDepth, 1);
 				const c = src.charCodeAt(i);
 				if (c === 92) {
-					mark(i + 1, depth, parenDepth);
+					mark(i + 1, depth, parenDepth, 1);
 					i += 2;
 					continue;
 				}
 				if (c === 36 && i + 1 < len && src.charCodeAt(i + 1) === 123) {
-					mark(i + 1, depth, parenDepth);
+					mark(i + 1, depth, parenDepth, 1);
 					tplBraceStack.push(depth);
 					depth += 1;
 					i += 2;
@@ -176,13 +183,14 @@ export function lexSymbols(source) {
 
 		// Regex literal /.../flags
 		if (ch === 47 && canStartRegex(prevKind, prevWord)) {
+			mark(i, depth, parenDepth, 1);
 			i += 1;
 			let inClass = false;
 			while (i < len) {
-				mark(i, depth, parenDepth);
+				mark(i, depth, parenDepth, 1);
 				const c = src.charCodeAt(i);
 				if (c === 92) {
-					mark(i + 1, depth, parenDepth);
+					mark(i + 1, depth, parenDepth, 1);
 					i += 2;
 					continue;
 				}
@@ -191,7 +199,7 @@ export function lexSymbols(source) {
 				else if (c === 47 && !inClass) {
 					i += 1;
 					while (i < len && /[a-z]/i.test(src[i])) {
-						mark(i, depth, parenDepth);
+						mark(i, depth, parenDepth, 1);
 						i += 1;
 					}
 					break;
@@ -220,6 +228,8 @@ export function lexSymbols(source) {
 				const rhs = lineText.slice(mVar[0].length).trim();
 				const isFnExpr = /^(?:async\s+)?(?:\(|[A-Za-z_$][\w$]*\s*=>|function\b)/.test(rhs);
 				declStarts.push({ startOffset: i, kind: isFnExpr ? 'function' : mVar[1], name: mVar[2] });
+			} else if (/^(?:export\s+(?:default\b|\{|\*|(?:async\s+)?function\b|class\b|const\b|let\b|var\b)|(?:async\s+)?function\b|class\b)/.test(lineText)) {
+				missingCol0 += 1;
 			}
 		}
 
@@ -237,15 +247,15 @@ export function lexSymbols(source) {
 				tplBraceStack.pop();
 				i += 1;
 				while (i < len) {
-					mark(i, depth, parenDepth);
+					mark(i, depth, parenDepth, 1);
 					const c = src.charCodeAt(i);
 					if (c === 92) {
-						mark(i + 1, depth, parenDepth);
+						mark(i + 1, depth, parenDepth, 1);
 						i += 2;
 						continue;
 					}
 					if (c === 36 && i + 1 < len && src.charCodeAt(i + 1) === 123) {
-						mark(i + 1, depth, parenDepth);
+						mark(i + 1, depth, parenDepth, 1);
 						tplBraceStack.push(depth);
 						depth += 1;
 						i += 2;
@@ -332,7 +342,7 @@ export function lexSymbols(source) {
 	for (let idx = 0; idx < declStarts.length; idx += 1) {
 		const decl = declStarts[idx];
 		const nextStart = idx + 1 < declStarts.length ? declStarts[idx + 1].startOffset : len;
-		let endOffset = findDeclEnd(src, decl.startOffset, nextStart, depthAtIndex, parenAtIndex);
+		let endOffset = findDeclEnd(src, decl.startOffset, nextStart, depthAtIndex, parenAtIndex, nonCodeAtIndex);
 		if (endOffset > len) endOffset = len;
 		const startLine = offsetToLine(lineStarts, decl.startOffset);
 		const endLine = offsetToLine(lineStarts, Math.max(decl.startOffset, endOffset - 1));
@@ -351,19 +361,20 @@ export function lexSymbols(source) {
 	return {
 		symbols,
 		eofDepth: depth,
-		missingCol0: 0,
+		missingCol0,
 		totalLines: lines.length,
 	};
 }
 
 // Find the exact end of a top-level declaration starting at startOffset (bounded by nextStart).
-function findDeclEnd(src, startOffset, nextStart, depthAtIndex, parenAtIndex) {
+function findDeclEnd(src, startOffset, nextStart, depthAtIndex, parenAtIndex, nonCodeAtIndex) {
 	// Skip parameter lists (parenAtIndex > 0) before the declaration body opens.
 	let seenBrace = false;
 	for (let i = startOffset; i < nextStart; i += 1) {
 		const d = depthAtIndex[i];
 		const p = parenAtIndex[i];
 		const c = src.charCodeAt(i);
+		if (nonCodeAtIndex && nonCodeAtIndex[i]) continue;
 		if (!seenBrace && p > 0) continue;
 
 		if (d > 0) {
@@ -390,16 +401,17 @@ function findDeclEnd(src, startOffset, nextStart, depthAtIndex, parenAtIndex) {
 	return end;
 }
 
-// Verify that an extracted symbol slice parses cleanly as JavaScript.
+// Verify that an extracted symbol slice parses cleanly as JavaScript (including ESM import.meta & top-level await).
 export function verifySliceParse(sliceText, filename = 'slice.mjs') {
 	const raw = String(sliceText || '').trim();
 	if (!raw) return { ok: false, error: 'empty_slice' };
-	// Normalize leading ESM export keyword so vm.Script can syntax-check the declaration.
+	// Normalize leading ESM export keyword and import.meta, then wrap in async function body so top-level await parses.
 	const normalized = raw
 		.replace(/^export\s+default\s+/, 'const __default__ = ')
-		.replace(/^export\s+/, '');
+		.replace(/^export\s+/, '')
+		.replace(/\bimport\.meta\b/g, '__import_meta__');
 	try {
-		new vm.Script(normalized, { filename });
+		new vm.Script(`(async () => {\n${normalized}\n});`, { filename });
 		return { ok: true };
 	} catch (err) {
 		return { ok: false, error: cleanAscii(err && err.message ? err.message : String(err)) };
@@ -505,7 +517,7 @@ export function createCas({ dir = null } = {}) {
 		}
 	}
 
-	return {
+	const api = {
 		put(content) {
 			const text = String(content || '');
 			const hash = sha256Hex(text);
@@ -553,7 +565,7 @@ export function createCas({ dir = null } = {}) {
 		},
 
 		slice(hash, startLine, endLine) {
-			const text = this.get(hash);
+			const text = api.get(hash);
 			if (text === null) return null;
 			const lines = text.split('\n');
 			const s = Math.max(1, Number(startLine) || 1);
@@ -561,6 +573,7 @@ export function createCas({ dir = null } = {}) {
 			return lines.slice(s - 1, e).join('\n');
 		},
 	};
+	return api;
 }
 
 // Build complete M4a-Pyramid artifact (L0 + L1 + L2 CAS + slice parse gate).

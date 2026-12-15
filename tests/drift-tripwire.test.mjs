@@ -170,3 +170,29 @@ test('evaluateToolCall combines stale-SHA check and dup-read/rotate tracking for
 	assert.equal(bad.staleSha, true);
 	assert.equal(bad.dupRead, true);
 });
+
+
+test('DriftTripwireGuard relativizes absolute paths against rootDir and round-trips state via toState/fromState', async () => {
+	const m = await load(['DriftTripwireGuard', 'buildInvariantTable']);
+	const dir = makeDir();
+	fs.writeFileSync(path.join(dir, 'pinned.js'), 'export const x = 1;\n');
+	const table = m.buildInvariantTable(dir, ['pinned.js']);
+
+	const guard = new m.DriftTripwireGuard({ mode: 'enforce', table, rootDir: dir });
+	const r1 = guard.evaluateToolCall({ toolName: 'Read', filePath: path.join(dir, 'pinned.js'), turn: 1, content: 'export const x = 1;\n' });
+	assert.equal(r1.allow, true);
+	assert.equal(r1.dupRead, false);
+
+	const r2 = guard.evaluateToolCall({ toolName: 'Read', filePath: path.join(dir, 'pinned.js'), turn: 3, content: 'export const x = 999;\n' });
+	assert.equal(r2.allow, false);
+	assert.equal(r2.staleSha, true);
+	assert.equal(r2.dupRead, true);
+
+	const saved = guard.toState();
+	const restored = new m.DriftTripwireGuard({ mode: 'enforce', table, rootDir: dir }).fromState(saved);
+	const r3 = restored.evaluateToolCall({ toolName: 'Read', filePath: path.join(dir, 'pinned.js'), turn: 5, content: 'export const x = 999;\n' });
+	assert.equal(r3.allow, false);
+	assert.equal(r3.staleSha, true);
+	assert.equal(r3.dupRead, true);
+	assert.equal(r3.rotate, true);
+});

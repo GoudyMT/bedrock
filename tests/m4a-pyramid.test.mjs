@@ -173,3 +173,41 @@ test('slice parse gate detects unbalanced braces or syntax errors', async () => 
 	const res = m.buildPyramid(broken, { file: 'broken.mjs', verifySlices: true });
 	assert.notEqual(res.eofDepth, 0);
 });
+
+
+test('slice parse gate rejects balanced-brace syntax errors and accepts ESM import.meta, top-level await, and real kit-tools', async () => {
+	const m = await load(['buildPyramid', 'lexSymbols']);
+	const broken = 'export function bad(x) {\n\treturn x + ;\n';
+	const resBroken = m.buildPyramid(broken, { file: 'broken.mjs', verifySlices: true });
+	assert.equal(resBroken.parseGate.ok, false);
+
+	const balancedBroken = 'export function badSyntax(x) {\n\treturn x + ;\n}\n';
+	const resBal = m.buildPyramid(balancedBroken, { file: 'balanced-broken.mjs', verifySlices: true });
+	assert.equal(resBal.eofDepth, 0);
+	assert.equal(resBal.parseGate.ok, false);
+	assert.ok(resBal.parseGate.failures.length > 0, 'balanced-brace syntax error must produce parseGate failures');
+
+	const esmSrc = [
+		'export const here = import.meta.url;',
+		'export const loaded = await Promise.resolve(42);',
+		'export const tpl = `semi; inside; template\nsecond line`;',
+		'export function okFn() { return here + loaded + tpl; }',
+	].join('\n');
+	const resEsm = m.buildPyramid(esmSrc, { file: 'esm-sample.mjs', verifySlices: true });
+	assert.equal(resEsm.eofDepth, 0);
+	assert.equal(resEsm.missingCol0, 0);
+	assert.equal(resEsm.parseGate.ok, true, JSON.stringify(resEsm.parseGate.failures));
+	assert.equal(resEsm.parseGate.passed, resEsm.parseGate.total);
+
+	const missed = m.lexSymbols('export default { a: 1 };\nexport { a };\n');
+	assert.equal(missed.missingCol0, 2);
+
+	for (const rel of ['user/kit-tools/builder-model.mjs', 'user/kit-tools/gate-plan.mjs', 'user/kit-tools/cache-keeper.mjs']) {
+		const fp = path.resolve(rel);
+		if (!fs.existsSync(fp)) continue;
+		const src = fs.readFileSync(fp, 'utf8');
+		const p = m.buildPyramid(src, { file: rel, verifySlices: true });
+		assert.equal(p.eofDepth, 0, `${rel} eofDepth must be 0`);
+		assert.equal(p.parseGate.ok, true, `${rel} parseGate failed: ${JSON.stringify(p.parseGate.failures)}`);
+	}
+});

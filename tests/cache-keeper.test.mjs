@@ -254,3 +254,41 @@ test('kit.config.json declares goldenLine shadow 200/250K, warmLane 110K cap, an
 	assert.equal(cfg.recallShadow.poolConcurrency, 4);
 	assert.equal(cfg.recallShadow.soakGate, 'shadow-evt-0418-recall-licence');
 });
+
+
+test('C200K routes to C1M without own caps, non-Claude transports deny fork pings, and horizon elapsed stops pings', async () => {
+	const m = await load(['SHADOW_LADDER', 'resolveFamilyPolicy', 'CacheKeeper']);
+	assert.equal(m.SHADOW_LADDER.C200K.softCap, undefined);
+	assert.equal(m.SHADOW_LADDER.C200K.hardCap, undefined);
+	assert.equal(m.SHADOW_LADDER.ACP.maxPings, 0);
+
+	const c200 = m.resolveFamilyPolicy('C200K');
+	assert.equal(c200.family, 'C1M');
+	assert.equal(c200.routedFrom, 'C200K');
+	assert.equal(c200.routeTo, 'C1M');
+
+	for (const fam of ['ACP', 'CDX', 'GAPI']) {
+		const nonClaude = new m.CacheKeeper({ sessionId: 'nc-1', family: fam, rollback: { active: false } });
+		const res = nonClaude.planPing({ nowMs: 1_000_000, state: 'DIRTY_WORKDAY' });
+		assert.equal(res.allow, false, `${fam} must not plan claude-fork-ping`);
+		assert.equal(res.reason, 'transport_not_claude');
+	}
+
+	const strictKeeper = new m.CacheKeeper({ sessionId: 'nd-1', family: 'C1M' });
+	const noDirRes = strictKeeper.planPing({ nowMs: 1_000_000, state: 'DIRTY_WORKDAY', requireCommonDir: true });
+	assert.equal(noDirRes.allow, false);
+	assert.equal(noDirRes.reason, 'no_common_dir');
+
+	const horiz = new m.CacheKeeper({ sessionId: 'hz-1', family: 'C1M', rollback: { active: false } });
+	const start = 10_000_000;
+	horiz.classifyState({ isDirtyWorkday: true, breakEvenMs: 10 * 60 * 1000, nowMs: start });
+	const within = horiz.planPing({ nowMs: start + 5 * 60 * 1000 });
+	assert.equal(within.allow, true);
+	const past = horiz.planPing({ nowMs: start + 9 * 60 * 1000 });
+	assert.equal(past.allow, false);
+	assert.equal(past.reason, 'horizon_elapsed');
+
+	const wakeRes = horiz.planPing({ nowMs: start + 1000, state: 'KEY_WAKE' });
+	assert.equal(wakeRes.allow, false);
+	assert.equal(wakeRes.reason, 'key_wake');
+});

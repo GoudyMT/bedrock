@@ -63,11 +63,15 @@ function validateTableObject(doc) {
 		if (!row || typeof row !== 'object' || typeof row.path !== 'string' || !row.path) {
 			throw makeCodeError('INVARIANT_TABLE entry requires non-empty path', 'INVARIANT_INVALID_SCHEMA');
 		}
+		const norm = normalizeRelPath(row.path);
+		if (!norm || norm.split('/').includes('..') || path.isAbsolute(row.path) || path.isAbsolute(norm) || /^[A-Za-z]:/.test(norm)) {
+			throw makeCodeError(`INVARIANT_TABLE entry must be safe repo-relative path: ${row.path}`, 'INVARIANT_INVALID_SCHEMA');
+		}
 		if (typeof row.sha256 !== 'string' || !SHA256_RE.test(row.sha256)) {
 			throw makeCodeError(`INVARIANT_TABLE entry requires 64-hex sha256: ${row.path}`, 'INVARIANT_INVALID_SCHEMA');
 		}
 		cleanEntries.push({
-			path: normalizeRelPath(row.path),
+			path: norm,
 			sha256: row.sha256,
 			...(typeof row.invariant === 'string' && row.invariant ? { invariant: row.invariant } : {}),
 		});
@@ -79,7 +83,7 @@ function validateTableObject(doc) {
 	};
 }
 
-function readRegularFileBytes(filePath, label = 'file') {
+function readRegularFileBytes(filePath, label = 'file', maxBytes = null) {
 	let st;
 	try {
 		st = fs.lstatSync(filePath);
@@ -88,6 +92,9 @@ function readRegularFileBytes(filePath, label = 'file') {
 	}
 	if (st.isSymbolicLink() || !st.isFile()) {
 		throw makeFault(`${label} is a symlink or non-file: ${filePath}`);
+	}
+	if (maxBytes !== null && st.size > maxBytes) {
+		throw makeCodeError(`${label} exceeds ${maxBytes} bytes`, 'INVARIANT_SIZE_EXCEEDED');
 	}
 	let fd;
 	try {
@@ -105,6 +112,19 @@ function readRegularFileBytes(filePath, label = 'file') {
 	}
 }
 
+function serializeInvariantTable(table) {
+	const valid = validateTableObject(table);
+	const payload = JSON.stringify(valid) + '\n';
+	const buf = Buffer.from(payload, 'utf8');
+	if (buf.length > INVARIANT_MAX_BYTES) {
+		throw makeCodeError(`INVARIANT_TABLE exceeds ${INVARIANT_MAX_BYTES} bytes`, 'INVARIANT_SIZE_EXCEEDED');
+	}
+	if (!isPrintableAsciiBuffer(buf)) {
+		throw makeCodeError('INVARIANT_TABLE must be pure ASCII', 'INVARIANT_NON_ASCII');
+	}
+	return { valid, buf };
+}
+
 export function buildInvariantTable(rootDir, relPaths = [], { generatedAt = new Date().toISOString(), schemaVersion = 1 } = {}) {
 	const entries = [];
 	for (const item of relPaths) {
@@ -120,15 +140,8 @@ export function buildInvariantTable(rootDir, relPaths = [], { generatedAt = new 
 		}
 		entries.push(row);
 	}
-	const table = validateTableObject({ schemaVersion, generatedAt, entries });
-	const serialized = Buffer.from(JSON.stringify(table) + '\n', 'utf8');
-	if (serialized.length > INVARIANT_MAX_BYTES) {
-		throw makeCodeError(`INVARIANT_TABLE exceeds ${INVARIANT_MAX_BYTES} bytes`, 'INVARIANT_SIZE_EXCEEDED');
-	}
-	if (!isPrintableAsciiBuffer(serialized)) {
-		throw makeCodeError('INVARIANT_TABLE must be pure ASCII', 'INVARIANT_NON_ASCII');
-	}
-	return table;
+	const { valid } = serializeInvariantTable({ schemaVersion, generatedAt, entries });
+	return valid;
 }
 
 export function writeInvariantTable(filePath, table) {
@@ -140,21 +153,25 @@ export function writeInvariantTable(filePath, table) {
 	} catch (e) {
 		if (!e || e.code !== 'ENOENT') throw e;
 	}
-	const valid = validateTableObject(table);
-	const payload = JSON.stringify(valid, null, 2) + '\n';
-	const buf = Buffer.from(payload, 'utf8');
-	if (buf.length > INVARIANT_MAX_BYTES) {
-		throw makeCodeError(`INVARIANT_TABLE exceeds ${INVARIANT_MAX_BYTES} bytes`, 'INVARIANT_SIZE_EXCEEDED');
+	const { valid, buf } = serializeInvariantTable(table);
+	const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+	const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o600);
+	try {
+		fs.writeSync(fd, buf);
+	} finally {
+		fs.closeSync(fd);
 	}
-	if (!isPrintableAsciiBuffer(buf)) {
-		throw makeCodeError('INVARIANT_TABLE must be pure ASCII', 'INVARIANT_NON_ASCII');
+	try {
+		fs.renameSync(tmpPath, filePath);
+	} catch (e) {
+		try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+		throw e;
 	}
-	fs.writeFileSync(filePath, buf, { mode: 0o600 });
 	return { ok: true, bytes: buf.length, entries: valid.entries.length };
 }
 
 export function readInvariantTable(filePath) {
-	const buf = readRegularFileBytes(filePath, 'INVARIANT_TABLE');
+	const buf = readRegularFileBytes(filePath, 'INVARIANT_TABLE', INVARIANT_MAX_BYTES);
 	if (buf.length > INVARIANT_MAX_BYTES) {
 		throw makeCodeError(`INVARIANT_TABLE exceeds ${INVARIANT_MAX_BYTES} bytes`, 'INVARIANT_SIZE_EXCEEDED');
 	}
@@ -201,14 +218,56 @@ export class DriftTripwireGuard {
 		return this.pins.size;
 	}
 
-	checkFilePin(relPath, actualShaOrContent) {
-		const norm = normalizeRelPath(relPath);
-		if (!this.pins.has(norm)) {
+	resolveRelPath(filePath) {
+		const raw = String(filePath || '');
+		if (!raw) return '';
+		if (this.rootDir && (path.isAbsolute(raw) || /^[A-Za-z]:[\\/]/.test(raw))) {
+			const rel = normalizeRelPath(path.relative(path.resolve(this.rootDir), path.resolve(raw)));
+			if (!rel || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) {
+				return '';
+			}
+			return rel;
+		}
+		return normalizeRelPath(raw);
+	}
+
+	toState() {
+		return {
+			lastReadTurn: Object.fromEntries(this.lastReadTurn.entries()),
+			dupEvents: this.dupEvents.map((e) => ({ path: e.path, turn: e.turn })),
+			observations: this.observations.slice(-64),
+		};
+	}
+
+	fromState(state) {
+		if (!state || typeof state !== 'object') return this;
+		this.lastReadTurn.clear();
+		if (state.lastReadTurn && typeof state.lastReadTurn === 'object') {
+			for (const [k, v] of Object.entries(state.lastReadTurn)) {
+				if (Number.isFinite(Number(v))) this.lastReadTurn.set(normalizeRelPath(k), Number(v));
+			}
+		}
+		this.dupEvents = Array.isArray(state.dupEvents)
+			? state.dupEvents
+				.filter((e) => e && typeof e.path === 'string' && Number.isFinite(Number(e.turn)))
+				.map((e) => ({ path: normalizeRelPath(e.path), turn: Number(e.turn) }))
+			: [];
+		this.observations = Array.isArray(state.observations) ? state.observations.slice(-64) : [];
+		return this;
+	}
+
+	checkFilePin(relPath, actualShaOrContent, { isSha = null } = {}) {
+		const norm = this.resolveRelPath(relPath);
+		if (!norm || !this.pins.has(norm)) {
 			return { allow: true, decision: 'allow', staleSha: false, pinned: false, path: norm };
 		}
 		const expectedSha = this.pins.get(norm);
 		let actualSha = '';
-		if (typeof actualShaOrContent === 'string' && SHA256_RE.test(actualShaOrContent)) {
+		if (isSha === true && typeof actualShaOrContent === 'string') {
+			actualSha = actualShaOrContent;
+		} else if (isSha === false && actualShaOrContent !== undefined && actualShaOrContent !== null) {
+			actualSha = sha256Hex(Buffer.isBuffer(actualShaOrContent) ? actualShaOrContent : Buffer.from(String(actualShaOrContent), 'utf8'));
+		} else if (typeof actualShaOrContent === 'string' && SHA256_RE.test(actualShaOrContent)) {
 			actualSha = actualShaOrContent;
 		} else if (actualShaOrContent !== undefined && actualShaOrContent !== null) {
 			actualSha = sha256Hex(Buffer.isBuffer(actualShaOrContent) ? actualShaOrContent : Buffer.from(String(actualShaOrContent), 'utf8'));
@@ -264,7 +323,7 @@ export class DriftTripwireGuard {
 	}
 
 	recordRead({ path: filePath, turn }) {
-		const norm = normalizeRelPath(filePath);
+		const norm = this.resolveRelPath(filePath) || normalizeRelPath(filePath);
 		const t = Number(turn) || 0;
 		const prev = this.lastReadTurn.has(norm) ? this.lastReadTurn.get(norm) : null;
 		const dupRead = prev !== null && t - prev >= 0 && t - prev <= this.dupWindowTurns;
@@ -292,8 +351,10 @@ export class DriftTripwireGuard {
 
 	// Single entry point for live PreToolUse hook callers (call-cap.cjs).
 	evaluateToolCall({ toolName = 'Read', filePath = '', turn = 0, actualSha256 = null, content = null } = {}) {
-		const norm = normalizeRelPath(filePath);
-		const pinRes = this.checkFilePin(norm, actualSha256 !== null ? actualSha256 : content);
+		const norm = this.resolveRelPath(filePath);
+		const pinRes = actualSha256 !== null
+			? this.checkFilePin(norm, actualSha256, { isSha: true })
+			: this.checkFilePin(norm, content, { isSha: false });
 		const isReadTool = /^(read|read_file|view_file)$/i.test(String(toolName || ''));
 		const readRes = isReadTool && norm
 			? this.recordRead({ path: norm, turn })
