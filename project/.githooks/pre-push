@@ -809,8 +809,6 @@ fi
     # The marker alone is no owner: a script can clear both markers. The owner's push passes the bound only beside a
     # fresh pop-up yes naming each ref; the checks below still run.
     yes="$(dirname "$0")/../.claude/owner-yes.cjs"
-    take_lock || exit 1
-    trap drop_lock EXIT
     while read -r lref lsha rref rsha; do
       [ -n "$rref" ] || continue
       kind=""
@@ -841,6 +839,9 @@ fi
     done <<EOF
 $refs
 EOF
+    # The lease starts after the owner's typing at the terminal, so a slow typist cannot outlast its 180 seconds.
+    take_lock || exit 1
+    trap drop_lock EXIT
   elif [ "$KIT_PUSH_APPROVED" != "1" ] && [ -z "$grant_ids" ]; then
     default=$(remote_default "$1" "$2")
     sent=0

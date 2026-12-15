@@ -157,15 +157,23 @@ function findInternalId(text) {
 	const dec = decodeEntities(raw);
 	return INTERNAL_ID_PATTERNS.find((re) => re.test(raw) || re.test(dec)) || null;
 }
+// One lockedItems id: non-empty printable ASCII, no backtick (the Covers line quotes ids) and no comma (the audit reader splits on it).
+function validLockedId(id) {
+	return typeof id === 'string' && !!id.trim() && /^[\x20-\x7e]+$/.test(id) && !id.includes('`') && !id.includes(',');
+}
+// Distinct valid ids, the same set v4GateProblems checks, so padding or duplicates cannot raise the caps.
+function validLockedCount(rec) {
+	return new Set(rec.lockedItems.filter(validLockedId)).size;
+}
 function dualProseMax(rec) {
 	if (semverAtLeast(rec && rec.version, [2, 3, 0]) && !isPatchSemver(rec && rec.version) && Array.isArray(rec && rec.lockedItems)) {
-		return Math.min(850, 600 + Math.max(0, rec.lockedItems.length - 6) * 20);
+		return Math.min(850, 600 + Math.max(0, validLockedCount(rec) - 6) * 20);
 	}
 	return DUAL_PROSE_MAX;
 }
 function dualMaxAreas(rec) {
-	if (semverAtLeast(rec && rec.version, [2, 3, 0]) && !isPatchSemver(rec && rec.version) && Array.isArray(rec && rec.lockedItems) && rec.lockedItems.length > 0) {
-		return Math.min(8, Math.max(5, Math.ceil(rec.lockedItems.length / 2)));
+	if (semverAtLeast(rec && rec.version, [2, 3, 0]) && !isPatchSemver(rec && rec.version) && Array.isArray(rec && rec.lockedItems) && validLockedCount(rec) > 0) {
+		return Math.min(8, Math.max(5, Math.ceil(validLockedCount(rec) / 2)));
 	}
 	return 5;
 }
@@ -289,8 +297,8 @@ export function v4GateProblems(rec, opts = {}) {
 		if (locked.length < itemCount) out.push(`L1.2 lockedItems has ${locked.length} entries, fewer than items (${itemCount})`);
 		const seen = new Set();
 		for (const [i, id] of locked.entries()) {
-			if (typeof id !== 'string' || !id.trim() || !/^[\x20-\x7e]+$/.test(id) || id.includes('`')) {
-				out.push(`L1.2 lockedItems[${i}] must be non-empty printable ASCII with no backticks`);
+			if (!validLockedId(id)) {
+				out.push(`L1.2 lockedItems[${i}] must be non-empty printable ASCII with no backticks or commas`);
 				continue;
 			}
 			if (seen.has(id)) out.push(`L1.2 lockedItems has duplicate entry "${id}"`);

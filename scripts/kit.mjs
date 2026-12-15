@@ -258,17 +258,22 @@ export function checkReleaseCopy({
   }
 
   // Carveout (b): strictly GITHUB_ACTIONS==='true' (not CI), under <userHome>/kit-probes, and no CLAUDECODE or AI_AGENT.
+  // The probes folder must be a plain directory (not a link or junction), the home must not be or sit under a real
+  // Claude folder, and no agent marker may be set (only CI and GITHUB_ACTIONS are expected here).
+  const notLink = (p) => { try { return !fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
   const ciProbesSafe = env.GITHUB_ACTIONS === 'true'
-    && !env.CLAUDECODE
-    && !env.AI_AGENT
-    && uniqHomes.some((uh) => isUnderCanonical(canonHome, path.join(uh, 'kit-probes')));
+    && RELEASE_COPY_AGENT_ENV.every((k) => k === 'CI' || k === 'GITHUB_ACTIONS' || !env[k])
+    && !realClaudeDirs.some((rc) => sameCanonicalPath(canonHome, rc) || isUnderCanonical(canonHome, rc))
+    && uniqHomes.some((uh) => notLink(path.join(uh, 'kit-probes')) && isUnderCanonical(canonHome, path.join(uh, 'kit-probes')));
   if (ciProbesSafe) {
     return { carvedOut: 'ci-probes', signals: [], reasons: [], wouldBlock: false, blocked: false, shadow: resolvedMode === 'shadow', mode: resolvedMode, role: '' };
   }
 
   const ownerTty = Boolean(isTTY) && !RELEASE_COPY_AGENT_ENV.some((k) => Boolean(env[k]));
-  const git = (...a) => spawnSync('git', ['-C', kit, ...NO_PROGRAMS, ...a], { encoding: 'utf8', cwd: SAFE_CWD });
-  const roleRes = git('config', '--get', 'kit.role');
+  // kit.role comes from the repo's own config only: no include file, and no GIT_CONFIG_* variable can set it.
+  const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_CONFIG')));
+  const git = (...a) => spawnSync('git', ['-C', kit, ...NO_PROGRAMS, ...a], { encoding: 'utf8', cwd: SAFE_CWD, env: gitEnv });
+  const roleRes = git('config', '--local', '--no-includes', '--get', 'kit.role');
   const role = roleRes.status === 0 ? roleRes.stdout.trim().toLowerCase() : '';
   const signals = [];
   const reasons = [];
