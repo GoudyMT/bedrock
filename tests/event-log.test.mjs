@@ -300,3 +300,118 @@ test('recordSubagentSpend books spend over the $35 run cap with recordOverCap, a
 	await mod.recordSpawn(c2, { head: head('a'), usd: 34.5, source: 'api', run: 'run-lead' });
 	assert.equal((await mod.recordSpawn(c2, { head: head('a'), usd: 1.5, source: 'api', run: 'run-lead' })).ok, false);
 });
+
+// why: guards SPOF-12 (event-log.mjs takes kit-events.lock through lock-core.cjs: a v2 lock of kind events while the callback runs)
+test('withEventsLock holds a v2 lock of kind events from lock-core.cjs for the callback and leaves nothing behind', async () => {
+	const mod = await load();
+	need(mod, ['withEventsLock']);
+	assert.match(fs.readFileSync(MOD, 'utf8'), /lock-core\.cjs/, 'event-log.mjs loads user/kit-tools/lock-core.cjs');
+	const c = commonDir();
+	let inside = null;
+	let raw = null;
+	await mod.withEventsLock(c, () => { raw = fs.readFileSync(path.join(c, 'kit-events.lock')); inside = JSON.parse(raw.toString('utf8')); });
+	assert.deepEqual(Object.keys(inside).sort(), ['at', 'atMs', 'bootEpochMs', 'bootId', 'host', 'kind', 'leaseMs', 'pid', 'startTimeMs', 'token', 'v']);
+	assert.equal(inside.v, 2);
+	assert.equal(inside.kind, 'events');
+	assert.equal(inside.pid, process.pid);
+	assert.equal(inside.leaseMs, 60000);
+	assert.ok(raw.length <= 512 && /^[\x20-\x7e\r\n]*$/.test(raw.toString('latin1')), 'at most 512 bytes of printable ASCII');
+	assert.deepEqual(fs.readdirSync(c), [], 'released, with no temp, break or release file left');
+});
+
+// why: guards SPOF-12 (a dead holder is taken over past 1.5 s, not 30 s; a live holder past its 60 s lease is fenced; one inside its lease is waited for)
+test('withEventsLock takes over a dead holder 5 s old and a live one hung past 60 s, and keeps waiting for a live one inside its lease', async () => {
+	const { createRequire } = await import('node:module');
+	const CORE = path.resolve('user/kit-tools/lock-core.cjs');
+	const plantLock = (common, over, ageMs) => {
+		assert.ok(fs.existsSync(CORE), 'user/kit-tools/lock-core.cjs does not exist yet');
+		const file = path.join(common, 'kit-events.lock');
+		const at = Date.now() - ageMs;
+		fs.writeFileSync(file, JSON.stringify({ ...createRequire(import.meta.url)(CORE).buildLock({ kind: 'events' }), atMs: at, at: new Date(at).toISOString(), ...over }));
+		fs.utimesSync(file, at / 1000, at / 1000);
+		return file;
+	};
+	const deadPid = () => Number(spawnSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }).stdout);
+	const mod = await load();
+	need(mod, ['withEventsLock']);
+	const dead = deadPid();
+	const c1 = commonDir();
+	plantLock(c1, { pid: dead, token: 'gone' }, 5000);
+	assert.equal(mod.withEventsLock(c1, () => 'got it'), 'got it', 'a v2 lock of a dead pid 5 s old is taken over');
+	const c2 = commonDir();
+	plantLock(c2, { token: 'hung' }, 70000);
+	assert.equal(mod.withEventsLock(c2, () => 'got it'), 'got it', 'a live holder 70 s into a 60 s lease is fenced and its lock taken over');
+	const c3 = commonDir();
+	plantLock(c3, { pid: dead, token: 'v1', atMs: undefined, v: undefined, startTimeMs: undefined, bootId: undefined, bootEpochMs: undefined, host: undefined, leaseMs: undefined, kind: undefined }, 5000);
+	assert.equal(mod.withEventsLock(c3, () => 'got it'), 'got it', 'a v1 lock (pid, token, at) of a dead pid 5 s old is taken over');
+	const c4 = commonDir();
+	plantLock(c4, { token: 'live-in-lease' }, 30000);
+	assert.throws(() => mod.withEventsLock(c4, () => 'got it'), /is held by another process/, 'a live holder 30 s into its lease is not broken');
+	assert.equal(readJson(path.join(c4, 'kit-events.lock')).token, 'live-in-lease');
+});
+
+// why: guards SPOF-12 (a link at kit-events.lock is a hook fault, exit 2: no event, lease or spend is written through it)
+test('a symlink at kit-events.lock stops withEventsLock, appendEvent and recordSpawn with exitCode 2 and hookFault, and writes nothing through it', async () => {
+	const plantLink = (common, at) => {
+		const target = path.join(common, 'link-target');
+		if (process.platform === 'win32') fs.mkdirSync(target); else fs.writeFileSync(target, 'precious');
+		try {
+			fs.symlinkSync(target, at, process.platform === 'win32' ? 'junction' : 'file');
+		} catch (e) {
+			if (e.code === 'EPERM' || e.code === 'EACCES') return null;
+			throw e;
+		}
+		return () => (process.platform === 'win32' ? fs.readdirSync(target).length === 0 : fs.readFileSync(target, 'utf8') === 'precious');
+	};
+	const mod = await load();
+	need(mod, ['withEventsLock', 'appendEvent', 'recordSpawn']);
+	const c = commonDir();
+	const intact = plantLink(c, path.join(c, 'kit-events.lock'));
+	if (intact === null) return;
+	const calls = [
+		['withEventsLock', () => mod.withEventsLock(c, () => 'got it')],
+		['appendEvent', () => mod.appendEvent(c, { kind: 'phase-ack', unit: 'U1', at: AT, msg: 'row' })],
+		['recordSpawn', () => mod.recordSpawn(c, { head: head('a'), usd: 0, source: 'sub' })],
+	];
+	for (const [name, call] of calls) {
+		let err = null;
+		try { await call(); } catch (e) { err = e; }
+		assert.ok(err && err.exitCode === 2 && err.hookFault === true, `${name}: a link at the lock is a fault with exitCode 2 and hookFault, got ${err && err.message}`);
+	}
+	assert.ok(intact(), 'the link target is untouched');
+	assert.equal(fs.lstatSync(path.join(c, 'kit-events.lock')).isSymbolicLink(), true, 'and the link is still there');
+	assert.equal(fs.existsSync(path.join(c, 'kit-events.jsonl')), false, 'no event row was written');
+	assert.equal(fs.existsSync(path.join(c, 'kit-spend-state.json')), false, 'no spend was written');
+});
+
+// why: guards SPOF-12 (the rollback latch puts event-log back on v1: 30 s for a dead holder, never a live one)
+test('with spof12-lock-resilience-rollback.json active withEventsLock keeps the v1 30 s rule, and a folder in the latch place is a fault', async () => {
+	const { createRequire } = await import('node:module');
+	const CORE = path.resolve('user/kit-tools/lock-core.cjs');
+	const plantLock = (common, over, ageMs) => {
+		assert.ok(fs.existsSync(CORE), 'user/kit-tools/lock-core.cjs does not exist yet');
+		const file = path.join(common, 'kit-events.lock');
+		const at = Date.now() - ageMs;
+		fs.writeFileSync(file, JSON.stringify({ ...createRequire(import.meta.url)(CORE).buildLock({ kind: 'events' }), atMs: at, at: new Date(at).toISOString(), ...over }));
+		fs.utimesSync(file, at / 1000, at / 1000);
+		return file;
+	};
+	const deadPid = () => Number(spawnSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }).stdout);
+	const mod = await load();
+	need(mod, ['withEventsLock']);
+	const latch = (c) => fs.writeFileSync(path.join(c, 'spof12-lock-resilience-rollback.json'), JSON.stringify({ active: true, reason: 'test', at: AT }));
+	const dead = deadPid();
+	const c1 = commonDir();
+	latch(c1);
+	plantLock(c1, { pid: dead, token: 'gone' }, 5000);
+	assert.throws(() => mod.withEventsLock(c1, () => 'got it'), /is held by another process/, 'latch on: a dead holder 5 s old is not taken over');
+	const c2 = commonDir();
+	latch(c2);
+	plantLock(c2, { pid: dead, token: 'gone' }, 40000);
+	assert.equal(mod.withEventsLock(c2, () => 'got it'), 'got it', 'latch on: a dead holder 40 s old is taken over');
+	const c3 = commonDir();
+	fs.mkdirSync(path.join(c3, 'spof12-lock-resilience-rollback.json'));
+	let err = null;
+	try { mod.withEventsLock(c3, () => 'got it'); } catch (e) { err = e; }
+	assert.ok(err && err.exitCode === 2 && err.hookFault === true, `a folder at the latch is a fault with exitCode 2 and hookFault, got ${err && err.message}`);
+});

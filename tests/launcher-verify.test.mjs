@@ -1512,3 +1512,102 @@ test('EVT-0289 SPOF-18 load-guard uses ps -Ao comm -r on macOS and kit.config.js
 	assert.match(roots, /%APPDATA%/, 'the Windows root stays');
 	assert.match(roots, /Library\/Application Support/, 'a macOS root is named');
 });
+
+// SPOF-12 (v2.3.0): kit-start.cjs runs the launcher under nested budgets instead of 4 s twice. Try 1 may run up to 5500 ms
+// (its inner wait 3000 ms), Try 2 up to 3000 ms (inner 2400 ms): 8500 ms in all against a 10 s host, a 1500 ms margin.
+// A host that allows less shrinks every figure so that totalMs + hostMarginMs <= hostMs. The module must load without
+// running main (guarded by require.main) and export budgetsFor(hostMs) and hasInversion(budgets). No environment
+// variable moves a budget (a session sets its own environment and must not stretch the guard's wait).
+
+// why: catches SPOF-12 kit-start.cjs missing or mis-sizing its nested Try-1 and Try-2 budgets, or a host figure of 10 s that leaves no margin
+test('SPOF-12 kit-start.cjs exports budgetsFor and hasInversion: 5500/3000 then 3000/2400 in 8500 ms of a 10 s host, shrunk to fit a smaller host', () => {
+	const KS_SRC = path.resolve('user/kit-tools/kit-start.cjs');
+	const KS_CHILD = [
+		'const k = require(process.env.KS_PATH);',
+		'const out = { has: typeof k.budgetsFor === "function" && typeof k.hasInversion === "function" };',
+		'if (out.has) {',
+		'  out.def = k.budgetsFor();',
+		'  out.sweep = [2500, 3000, 4000, 5000, 5499, 5500, 6000, 8000, 10000].map((h) => k.budgetsFor(h));',
+		'  const ok = k.budgetsFor(10000);',
+		'  const bump = (o) => JSON.parse(JSON.stringify({ ...ok, ...o }));',
+		'  out.table = {',
+		'    fine: k.hasInversion(ok),',
+		'    innerNotBelowOuter: k.hasInversion(bump({ try1: { outerMs: 3000, innerMs: 3000 } })),',
+		'    try2InnerAbove: k.hasInversion(bump({ try2: { outerMs: ok.try2.outerMs, innerMs: ok.try1.innerMs + 1 } })),',
+		'    try2OuterAbove: k.hasInversion(bump({ try2: { outerMs: ok.try1.outerMs + 1, innerMs: ok.try2.innerMs } })),',
+		'    noMargin: k.hasInversion(bump({ hostMarginMs: 0 })),',
+		'  };',
+		'}',
+		'process.stdout.write("\\n@@" + JSON.stringify(out) + "\\n");',
+		'',
+	].join('\n');
+	const ksChild = (extraEnv = {}) => {
+		const home = kitTemp.makeTemp('ks-budget-');
+		fs.mkdirSync(path.join(home, 'kit-tools'));
+		const file = path.join(home, 'kit-tools', 'kit-start.cjs');
+		fs.copyFileSync(KS_SRC, file);
+		const r = spawnSync(process.execPath, ['-e', KS_CHILD], { input: '', encoding: 'utf8', timeout: 20000, env: { ...process.env, ...extraEnv, KS_PATH: file } });
+		const line = String(r.stdout || '').split('\n').filter((l) => l.startsWith('@@')).pop();
+		assert.ok(line, `kit-start.cjs loads as a module without answering a hook call (status ${r.status}): ${r.stdout}${r.stderr}`);
+		return JSON.parse(line.slice(2));
+	};
+	const o = ksChild();
+	assert.equal(o.has, true, 'kit-start.cjs exports budgetsFor and hasInversion');
+	assert.deepEqual(o.def.try1, { outerMs: 5500, innerMs: 3000 }, 'Try 1 defaults');
+	assert.deepEqual(o.def.try2, { outerMs: 3000, innerMs: 2400 }, 'Try 2 defaults');
+	assert.equal(o.def.hostMs, 10000, 'the host default is 10 s');
+	assert.equal(o.def.totalMs, 8500, 'both tries together stay at 8500 ms');
+	assert.equal(o.def.hostMarginMs, 1500, 'a 1500 ms margin is left to the host');
+	assert.equal(o.sweep.length, 9);
+	for (const b of o.sweep) {
+		const what = `host ${b.hostMs} ms: ${JSON.stringify(b)}`;
+		assert.ok(b.hostMarginMs > 0, `a margin is always left: ${what}`);
+		assert.ok(b.totalMs + b.hostMarginMs <= b.hostMs, `the tries and the margin fit the host: ${what}`);
+		assert.ok(b.try1.innerMs > 0 && b.try2.innerMs > 0, `no zero wait: ${what}`);
+		assert.ok(b.try1.innerMs < b.try1.outerMs && b.try2.innerMs < b.try2.outerMs, `inner is below outer in each try: ${what}`);
+		assert.ok(b.try2.innerMs <= b.try1.innerMs && b.try2.outerMs <= b.try1.outerMs, `Try 2 never waits longer than Try 1: ${what}`);
+		assert.ok(b.try1.outerMs + b.try2.outerMs <= b.totalMs, `the outer waits fit the total: ${what}`);
+	}
+	assert.equal(o.sweep.find((b) => b.hostMs === 10000).totalMs, 8500, 'a 10 s host gets the 8500 ms default');
+	const small = o.sweep.find((b) => b.hostMs === 2500);
+	assert.ok(small.totalMs < 8500, `a 2.5 s host gets a smaller total: ${JSON.stringify(small)}`);
+	assert.deepEqual(o.table, { fine: false, innerNotBelowOuter: true, try2InnerAbove: true, try2OuterAbove: true, noMargin: true });
+	const env = {};
+	for (const k of ['KIT_START_TIMEOUT_MS', 'KIT_START_BUDGET_MS', 'KIT_START_HOST_MS', 'KIT_LAUNCH_TIMEOUT_MS', 'KIT_HOOK_TIMEOUT_MS', 'HOOK_TIMEOUT_MS', 'CLAUDE_HOOK_TIMEOUT_MS']) env[k] = '1';
+	assert.deepEqual(ksChild(env), o, 'the same budgets with timeout variables set to 1');
+	const big = {};
+	for (const k of Object.keys(env)) big[k] = '999999';
+	assert.deepEqual(ksChild(big), o, 'the same budgets with timeout variables set to 999999');
+});
+
+// why: catches SPOF-12 a hung launcher still costing about 8 s (two 4 s waits) or a deny text that still says 4 seconds, twice
+test('SPOF-12 a launcher that never answers is denied inside 6.5 s, with a cause that no longer claims 4 seconds twice', () => {
+	const KS_SRC = path.resolve('user/kit-tools/kit-start.cjs');
+	const home = kitTemp.makeTemp('ks-hang-');
+	fs.mkdirSync(path.join(home, 'kit-tools'));
+	fs.mkdirSync(path.join(home, 'kit-hooks'));
+	fs.copyFileSync(KS_SRC, path.join(home, 'kit-tools', 'kit-start.cjs'));
+	fs.writeFileSync(path.join(home, 'kit-tools', 'hang-launch.cjs'), "process.stdin.resume(); setInterval(() => {}, 1000);\n");
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: {
+		'kit-tools/kit-start.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'kit-start.cjs'))),
+		'kit-tools/hang-launch.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'hang-launch.cjs'))),
+	} }));
+	const proj = kitTemp.makeTemp('ks-hang-proj-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: proj });
+	const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(node_options|node_path|node_repl_external_module)$/i.test(k)));
+	const t0 = Date.now();
+	const r = spawnSync(process.execPath, [path.join(home, 'kit-tools', 'kit-start.cjs'), path.join(home, 'kit-tools', 'hang-launch.cjs')], {
+		cwd: proj, input: JSON.stringify({ cwd: proj, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'ls' } }), encoding: 'utf8', env: base, timeout: 30000,
+	});
+	const took = Date.now() - t0;
+	assert.equal(r.status, 0, `kit-start.cjs answers with a deny and exits 0: ${r.stderr}`);
+	const out = JSON.parse(r.stdout);
+	assert.equal(out.hookSpecificOutput.permissionDecision, 'deny', 'a launcher that never answers is denied');
+	assert.match(out.hookSpecificOutput.permissionDecisionReason, /^Held: /);
+	assert.doesNotMatch(out.hookSpecificOutput.permissionDecisionReason, /4 seconds/, 'the cause no longer states the old 4 s twice figure');
+	assert.ok(took >= 5000, `Try 1 waits its own budget before the deny (took ${took} ms)`);
+	assert.ok(took <= 15000, `the deny comes well inside the ceiling, not after two full 30 s waits (took ${took} ms)`);
+	const log = fs.readFileSync(path.join(proj, '.git', 'kit-guard-open.log'), 'utf8');
+	assert.match(log, /"hook":"kit-start"/, 'the block is logged in the git folder');
+	assert.doesNotMatch(log, /4 seconds/, 'the logged cause does not claim 4 seconds either');
+});
