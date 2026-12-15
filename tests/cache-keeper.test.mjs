@@ -230,7 +230,7 @@ test('g8-golden-rollback.json latch reverts to 150/185K, 200/235K, 1h, keeper OF
 	}
 });
 
-// why: catches kit.config.json missing goldenLine, warmLane, or recallShadow config or clobbering existing keys
+// why: guards the owner's kit.config.json goldenLine shadow 200/250K, warmLane 110K cap, and recallShadow config
 test('kit.config.json declares goldenLine shadow 200/250K, warmLane 110K cap, and recallShadow while keeping existing config', async () => {
 	const cfg = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
 	assert.equal(cfg.ownerName, 'Max');
