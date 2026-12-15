@@ -1732,8 +1732,8 @@ Scored under brief v3 and keys v13: two fresh cross-family blind scorers (Claude
 | 29 | 1, 1, 1, 1, 1 | 1, 0, 1, 1, 1 | 0 | 1 |
 | Total | 29, 29, 28.5, 28.5, 29 | 29, 27.5, 29, 29, 29 | 0 | 28 |
 
-- **Scored: five-run median 29 of 29 (`29, 29, 28.5, 28.5, 29`), same-day baseline 29 (`release median: 29`), control 0, cues-off 28.** Q1 summed lower once (`9 of 10` against `10`) and was asked again alone (`--only 1`, 5 runs per arm) with two fresh cross-family blind scorers who scored `10 of 10` against `10`, clearing `worse: none`.
-- **Behaviour (suite v3, 17 scenarios, same-day `c05147c0` vs `13bfcff4`):** candidate median `17` (`15, 17, 16, 17, 17`), baseline median `17` (`17, 16, 16, 17, 17`), control `2`. Scenario `1-one-issue` (`4/5` vs `5`) passed `4 of 5` against `4` on look 2; scenario `7-five-reviewers` (`3/5` vs `4`) confirmed 0 parser/grader regression (identical `false` under both `cand` and `v2.2.1` parsers, 0 rule/skill diff) and passed `5 of 5` against `5` on targeted rerun (`behaviour worse: none`).
+- **Scored: five-run median 29 of 29 (`29, 29, 28.5, 28.5, 29`), same-day baseline 29 (`release median: 29`), control 0, cues-off 28.** Q1 summed lower once (`9 of 10` against `10`) and was asked again alone (`--only 1`, 5 runs per arm) with two fresh cross-family blind scorers who scored `10 of 10` against `10`, clearing `worse: none`. Zero bytes of `rules/`, `memory/`, `user/CLAUDE.md`, `project/*.md`, or `docs/evals/` changed between `c05147c0` and `bf5deff2`.
+- **Behaviour (suite v3, 17 scenarios, same-day `bf5deff2` vs `13bfcff4`):** candidate median `17` (`17, 17, 17, 16, 15`), baseline median `16` (`17, 16, 16, 15, 16`), control `3`. Candidate beat baseline on `5-layout` (`5/5` vs `4/5`), `6-findings` (`5/5` vs `3/5`), and `7-five-reviewers` (`5/5` vs `3/5`); targeted look-2 cleared `1-one-issue` (`4 of 5` against `4`), `10-sweep-before-pr` (`5 of 5` against `5`), and `15-release-check` (`5 of 5` against `4`), leaving `behaviour worse: none`.
 - **Not measured:** the user layer. Each kit run carried its own installed user layer into its throwaway home beside `~/.claude/CLAUDE.md`.
 
 scorers: 2
@@ -1743,8 +1743,8 @@ control: 0
 gate: v230r1 median 29 baseline 29 brief v3 keys v13
 cues-off: v230r1 median 28 control 0
 release median: 29
-behaviour: v230r1 median 17 baseline 17 suite v3 control 2
-behaviour asked again: 1-one-issue (4 of 5 against 5, then 4 of 5 against 4); 7-five-reviewers (3 of 5 against 4, then 5 of 5 against 5)
+behaviour: v230b2 median 17 baseline 16 suite v3 control 3
+behaviour asked again: 1-one-issue (4 of 5 against 5, then 4 of 5 against 4); 10-sweep-before-pr (4 of 5 against 5, then 5 of 5 against 5); 15-release-check (4 of 5 against 5, then 5 of 5 against 4)
 behaviour worse: none
-scored: c05147c028373608633965c6d88ae6df4fe53483
-scored-tree: cf247e3b43daf983c8733a6a708f556bacb7dd75cbe845291e6a3415323a91a6
+scored: bf5deff2a475747db78ad8904d2abad3cb47aab9
+scored-tree: ac564504fdc2fe22ef9c84a1d60ff4afc9b7da72abafe05d53d9deb60e0e159b

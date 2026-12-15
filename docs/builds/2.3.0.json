@@ -292,7 +292,7 @@
   "verification": [
     "All three disjoint pre-PR sweep fix lanes landed and passed targeted test suites with zero failures.",
     "`verify.mjs --quick` passed across all 24 twin pairs and `kit.mjs build` regenerated 152 files cleanly.",
-    "Armed Recall Gate passed: wording 29 of 29 (baseline 29, control 0, cues-off 28), behaviour 17 of 17 (baseline 17, control 2, worse none)."
+    "Armed Recall Gate passed: wording 29 of 29 (baseline 29, control 0, cues-off 28), behaviour 17 of 17 (baseline 16, control 3, worse none)."
   ],
   "upgrading": "Run `install user` from a tagged release copy first, then `install project` in each project to pick up Warm-Lane Pipelining v2.3.0.",
   "limits": "All ten shadow gates start in observe mode with fail-closed rollback latches; `holds.json` and `settings.json` stay untouched.",
