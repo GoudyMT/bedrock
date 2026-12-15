@@ -53,6 +53,108 @@ const git = (dir, ...a) => run('git', ['--no-optional-locks', '-C', dir, '-c', '
 const INSTALLED_HOME = "{{CLAUDE_HOME}}";
 const claudeHome = () => (INSTALLED_HOME.startsWith('{' + '{') ? process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude') : INSTALLED_HOME);
 
+// Post-ship cutover manifest parity (from 2.3.0; <= 2.2.x grandfathered). Ships in code-constant shadow/observe mode
+// until soak graduation and owner approval; no env override.
+export const CUTOVER_PARITY_MODE = 'shadow';
+const CUTOVER_MAX_BYTES = 8192;
+const CUTOVER_LATCH_FILE = 'evt-0405-cutover-rollback.json';
+const CUTOVER_LATCH_MAX_BYTES = 4096;
+
+function semverAtLeast(ver, floor) {
+	const p = String(ver || '').replace(/^v/, '').split('.').map(Number);
+	if (p.length !== 3 || p.some((n) => !Number.isInteger(n) || n < 0)) return false;
+	return p[0] > floor[0] || (p[0] === floor[0] && (p[1] > floor[1] || (p[1] === floor[1] && p[2] >= floor[2])));
+}
+
+// The rollback latch as { fault, tripped }. Rollback is on when active === true or tripped === true; a latch where
+// neither field is a boolean fails closed (a fault), so a half-written file never reads as "off".
+function cutoverLatchState(root) {
+	const off = { fault: null, tripped: false };
+	if (!root) return off;
+	let common = null;
+	try {
+		const own = path.join(root, '.git');
+		common = fs.lstatSync(own).isDirectory() ? own : commonDirFs(root, root);
+	} catch { return off; }
+	if (!common) return off;
+	const at = path.join(common, CUTOVER_LATCH_FILE);
+	const bad = (why) => ({ fault: `${CUTOVER_LATCH_FILE} ${why}`, tripped: false });
+	let st;
+	try { st = fs.lstatSync(at); } catch (e) { return e.code === 'ENOENT' ? off : bad('cannot be read'); }
+	if (st.isSymbolicLink() || !st.isFile() || st.size > CUTOVER_LATCH_MAX_BYTES) {
+		return bad(`is not a regular file within ${CUTOVER_LATCH_MAX_BYTES} bytes`);
+	}
+	let fd = null;
+	try {
+		fd = fs.openSync(at, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+		const fst = fs.fstatSync(fd);
+		if (!fst.isFile() || fst.size > CUTOVER_LATCH_MAX_BYTES) return bad(`is not a regular file within ${CUTOVER_LATCH_MAX_BYTES} bytes`);
+		const buf = Buffer.alloc(fst.size);
+		fs.readSync(fd, buf, 0, fst.size, 0);
+		const text = buf.toString('utf8');
+		if (!/^[\x09\x0a\x0d\x20-\x7e]*$/.test(text)) return bad('holds non-ASCII characters');
+		const data = JSON.parse(text);
+		if (!data || typeof data !== 'object' || Array.isArray(data)) return bad('is not a JSON object');
+		if (typeof data.active !== 'boolean' && typeof data.tripped !== 'boolean') return bad('needs a boolean active or tripped field');
+		return { fault: null, tripped: data.active === true || data.tripped === true };
+	} catch {
+		return bad('is corrupt JSON');
+	} finally {
+		if (fd !== null) fs.closeSync(fd);
+	}
+}
+
+// One manifest text checked against its release: a plain fault line, or null.
+function cutoverTextFault(raw, rel, cleanVer) {
+	if (Buffer.byteLength(raw, 'utf8') > CUTOVER_MAX_BYTES) return `${rel} exceeds ${CUTOVER_MAX_BYTES} bytes`;
+	if (!/^[\x09\x0a\x0d\x20-\x7e]*$/.test(raw)) return `${rel} holds non-ASCII characters`;
+	let obj;
+	try { obj = JSON.parse(raw); } catch { return `${rel} is corrupt JSON`; }
+	if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return `${rel} is not a JSON object`;
+	if (obj.version !== cleanVer) return `${rel} version is ${String(obj.version)}, expected ${cleanVer}`;
+	for (const k of ['defaultFlips', 'deprecatedFlags', 'requiredCmdUpdates']) {
+		if (!Array.isArray(obj[k])) return `${rel} field ${k} must be a list`;
+	}
+	if (typeof obj.noDefaultFlipReason !== 'string') return `${rel} field noDefaultFlipReason must be a string`;
+	if (obj.defaultFlips.length === 0 && !obj.noDefaultFlipReason.trim()) {
+		return `${rel} has empty defaultFlips without a non-empty noDefaultFlipReason`;
+	}
+	return null;
+}
+
+/**
+ * Verify docs/builds/<ver>.cutover.json for releases >= 2.3.0 (<= 2.2.x grandfathered).
+ * The committed HEAD copy must exist and validate; a disk copy, when present, must validate and equal it (K408 parity).
+ * The rollback latch is read from latchRoot (the project), never a --copy clone; a broken latch is a fault, and a tripped
+ * one is read by the caller through cutoverLatchState, which forces shadow mode.
+ * Returns a plain fault line, or null when valid or grandfathered.
+ */
+export function cutoverManifestFault(root, ver, g = git, latchRoot = root) {
+	const cleanVer = String(ver || '').replace(/^v/, '');
+	if (!semverAtLeast(cleanVer, [2, 3, 0])) return null;
+	const latch = cutoverLatchState(latchRoot);
+	if (latch.fault) return latch.fault;
+	if (!root) return `docs/builds/${cleanVer}.cutover.json: no project directory to verify`;
+	const rel = `docs/builds/${cleanVer}.cutover.json`;
+	const shown = g(root, 'show', '--end-of-options', `HEAD:${rel}`);
+	if (shown.status !== 0) return `${rel} is missing for release ${cleanVer} (not committed at HEAD)`;
+	const headFault = cutoverTextFault(shown.stdout, rel, cleanVer);
+	if (headFault) return headFault;
+	const diskPath = path.join(root, rel);
+	let st = null;
+	try { st = fs.lstatSync(diskPath); } catch (e) { if (e.code !== 'ENOENT') return `${rel} cannot be read`; }
+	if (st) {
+		if (st.isSymbolicLink() || !st.isFile()) return `${rel} is not a regular file`;
+		if (st.size > CUTOVER_MAX_BYTES) return `${rel} is ${st.size} bytes, over ${CUTOVER_MAX_BYTES}`;
+		let disk;
+		try { disk = fs.readFileSync(diskPath, 'utf8'); } catch { return `${rel} cannot be read`; }
+		const diskFault = cutoverTextFault(disk, rel, cleanVer);
+		if (diskFault) return diskFault;
+		if (disk !== shown.stdout) return `${rel} on disk differs from the committed copy at HEAD`;
+	}
+	return null;
+}
+
 // K408: a record with a sweep ships only with its closeout file committed beside it. The record on disk and the committed
 // one are both asked, so an edit nobody committed cannot switch this off; the closeout's disk copy is never read.
 // Returns the fault as a plain line, or null.
@@ -391,6 +493,25 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 		// K544: a committed result that does not name the tag is a different fault from one that is not committed.
 		step(`workbench step 6 result for ${tag}`, found ? null : unnamed ? `${unnamed} is committed in ${workbench} but does not name the tag ${tag}` : `${rels.join(' or ')} is not committed in ${workbench}`);
 	}
+	// Post-ship cutover manifest parity (>= 2.3.0; <= 2.2.x grandfathered). Code-constant shadow mode records without exit 2.
+	// A tripped rollback latch (read from the project's git folder, never a --copy clone) forces shadow mode.
+	const latchTripped = semverAtLeast(ver, [2, 3, 0]) && cutoverLatchState(project).tripped;
+	const cutoverMode = latchTripped ? 'shadow' : (deps.cutoverMode || CUTOVER_PARITY_MODE);
+	if (latchTripped) log(`CUTOVER rollback latch is tripped (${CUTOVER_LATCH_FILE}): shadow mode forced.`);
+	const cutoverRoot = recRoot || copy || project;
+	const cutoverFault = cutoverManifestFault(cutoverRoot, ver, g, project);
+	let cutoverShadow = null;
+	let exitCode = null;
+	if (cutoverFault) {
+		if (cutoverMode === 'enforce') {
+			missing.push(`cutover manifest: ${one(cutoverFault)}`);
+			log(`CUTOVER FAULT (${ver}): ${one(cutoverFault)}`);
+			exitCode = 2;
+		} else {
+			cutoverShadow = cutoverFault;
+			log(`SHADOW cutover manifest (${ver}): ${one(cutoverFault)}`);
+		}
+	}
 	// K523: the row names which steps ran. The kit's own repo (any case of the slug) is full only when all 12 steps ran; any other repo is full.
 	const kitSteps = steps - (workbench ? 1 : 0);
 	const full = KIT_REPOS.has(slug.toLowerCase()) ? kitSteps === 12 : true;
@@ -406,7 +527,10 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 	if (!missing.length) {
 		(deps.record || recordComplete)(installed || project, tag, { repo: slug, steps, copy, installed, result, record: recRoot, plugin, pluginSha: plugin && sha, full });
 	}
-	return { ok: missing.length === 0 && full, missing, full };
+	const out = { ok: missing.length === 0 && full, missing, full };
+	if (cutoverShadow) out.cutoverShadow = cutoverShadow;
+	if (exitCode !== null) out.exitCode = exitCode;
+	return out;
 }
 
 /** The arguments, or a reason they are not usable: a flag with no value, or one the check does not know, is refused. */
@@ -436,6 +560,6 @@ if (isMain(import.meta.url, process.argv[1])) {
 		process.exitCode = 1;
 	} else {
 		const r = releaseCheck({ tag: o.tag, pr: o.pr, repo: o.repo, project: process.cwd(), copy: o.copy && path.resolve(o.copy), installed: o.installed && path.resolve(o.installed), result: o.result && path.resolve(o.result), plugin: o.plugin && path.resolve(o.plugin), sha: o.sha, workbench: o.workbench && path.resolve(o.workbench) });
-		process.exitCode = r.ok ? 0 : 1;
+		process.exitCode = r.exitCode !== undefined ? r.exitCode : (r.ok ? 0 : 1);
 	}
 }

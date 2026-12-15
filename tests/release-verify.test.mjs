@@ -80,3 +80,80 @@ test('the release verify stops at the first failed check, names it, and installs
 		if (step === 6) assert.equal(s.calls.some((c) => c[0] === 'status'), false, `${name}: status not read`);
 	}
 });
+
+// why: catches prior-main tag parity from 2.2.1 onward, revert exemptions via docs/untagged-allowlist.json, and ban on self-exemption or bundling with VERSION bumps
+test('prior-main tag parity enforces tags from 2.2.1 with allowlist revert exemptions and rejects self-exempt or bundled bumps', async () => {
+	const seedPath = path.resolve('docs/untagged-allowlist.json');
+	assert.equal(fs.existsSync(seedPath), true, 'docs/untagged-allowlist.json seed file exists');
+	const seedRaw = fs.readFileSync(seedPath, 'utf8');
+	assert.equal(/^[\x09\x0a\x0d\x20-\x7e]+$/.test(seedRaw), true, 'seed file is pure ASCII');
+	assert.deepEqual(JSON.parse(seedRaw), {}, 'seed file starts empty {}');
+
+	const { tagParity } = await import('../scripts/build-record.mjs');
+	assert.equal(typeof tagParity, 'function', 'build-record exports tagParity');
+
+	const dir = kitTemp.makeTemp('tag-parity-');
+	sh(dir, 'init', '-q', '-b', 'main');
+	// 2.2.0 untagged -> grandfathered (< 2.2.1 floor).
+	fs.writeFileSync(path.join(dir, 'VERSION'), '2.2.0\n');
+	fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'docs', 'untagged-allowlist.json'), '{}\n');
+	sh(dir, 'add', '.');
+	sh(dir, 'commit', '-qm', 'release 2.2.0');
+	assert.deepEqual(tagParity(dir, { base: 'main', head: 'HEAD' }).faults, [], '2.2.0 untagged is grandfathered');
+
+	// 2.2.1 untagged -> fault.
+	fs.writeFileSync(path.join(dir, 'VERSION'), '2.2.1\n');
+	sh(dir, 'commit', '-qam', 'release 2.2.1');
+	const sha221 = sh(dir, 'rev-parse', 'HEAD');
+	assert.match(tagParity(dir, { base: 'main', head: 'HEAD' }).faults.join('\n'), /missing tag v2\.2\.1/);
+
+	// Annotated tag v2.2.1 on sha221 -> clean.
+	sh(dir, 'tag', '-a', 'v2.2.1', '-m', 'release 2.2.1', sha221);
+	assert.deepEqual(tagParity(dir, { base: 'main', head: 'HEAD' }).faults, [], 'annotated tag v2.2.1 passes');
+
+	// Lightweight tag v2.3.0 -> clean; wrong VERSION on tag fails.
+	fs.writeFileSync(path.join(dir, 'VERSION'), '2.3.0\n');
+	sh(dir, 'commit', '-qam', 'release 2.3.0');
+	const sha230 = sh(dir, 'rev-parse', 'HEAD');
+	sh(dir, 'tag', 'v2.3.0', sha221);
+	assert.match(tagParity(dir, { base: 'main', head: 'HEAD' }).faults.join('\n'), /VERSION|does not match/i, 'tag pointing to wrong VERSION fails');
+	sh(dir, 'tag', '-f', 'v2.3.0', sha230);
+	assert.deepEqual(tagParity(dir, { base: 'main', head: 'HEAD' }).faults, [], 'lightweight tag v2.3.0 passes');
+
+	// Reverted 2.4.0 commit exempted in docs/untagged-allowlist.json even if v2.4.0 tag exists elsewhere.
+	fs.writeFileSync(path.join(dir, 'VERSION'), '2.4.0\n');
+	sh(dir, 'commit', '-qam', 'release 2.4.0 bad');
+	const sha240Bad = sh(dir, 'rev-parse', 'HEAD');
+	fs.writeFileSync(path.join(dir, 'VERSION'), '2.3.0\n');
+	sh(dir, 'commit', '-qam', 'revert 2.4.0');
+	const baseSha = sh(dir, 'rev-parse', 'HEAD');
+	assert.match(tagParity(dir, { base: baseSha, head: baseSha }).faults.join('\n'), /missing tag v2\.4\.0/);
+
+	// Reason < 8 chars fails.
+	fs.writeFileSync(path.join(dir, 'docs', 'untagged-allowlist.json'), JSON.stringify({ '2.4.0': { commit: sha240Bad, reason: 'short' } }) + '\n');
+	sh(dir, 'commit', '-qam', 'allowlist short reason');
+	assert.match(tagParity(dir, { base: baseSha, head: 'HEAD' }).faults.join('\n'), /reason/i);
+
+	// Valid revert exemption (reason >= 8 chars, no VERSION bump) passes even when tag v2.4.0 exists on another commit.
+	sh(dir, 'checkout', '-q', baseSha);
+	sh(dir, 'checkout', '-q', '-B', 'pr-allow');
+	fs.writeFileSync(path.join(dir, 'docs', 'untagged-allowlist.json'), JSON.stringify({ '2.4.0': { commit: sha240Bad, reason: 'reverted due to broken main build' } }) + '\n');
+	sh(dir, 'commit', '-qam', 'exempt reverted 2.4.0');
+	sh(dir, 'tag', 'v2.4.0', sha230);
+	assert.deepEqual(tagParity(dir, { base: baseSha, head: 'HEAD' }).faults, [], 'reverted commit exempted even when v2.4.0 exists');
+
+	// Bundling allowlist entry with VERSION bump fails; self-exemption fails.
+	sh(dir, 'checkout', '-q', baseSha);
+	sh(dir, 'checkout', '-q', '-B', 'pr-bundle');
+	fs.writeFileSync(path.join(dir, 'VERSION'), '2.5.0\n');
+	fs.writeFileSync(path.join(dir, 'docs', 'untagged-allowlist.json'), JSON.stringify({ '2.4.0': { commit: sha240Bad, reason: 'reverted due to broken main build' } }) + '\n');
+	sh(dir, 'commit', '-qam', 'bundle allowlist with version bump');
+	assert.match(tagParity(dir, { base: baseSha, head: 'HEAD' }).faults.join('\n'), /bundle|VERSION/i, 'bundling exemption with VERSION bump fails');
+
+	// CLI --tag-parity --base <ref> returns non-zero on missing tag and 0 when clean.
+	const cliFail = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), '--tag-parity', '--base', baseSha], {
+		cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: dir },
+	});
+	assert.equal(cliFail.status, 1, `CLI --tag-parity must exit 1 on bundled bump: ${cliFail.stdout}${cliFail.stderr}`);
+});

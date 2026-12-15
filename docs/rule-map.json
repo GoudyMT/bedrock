@@ -209,6 +209,7 @@
     "tests/owner-grant.test.mjs",
     "tests/owner-proof.test.mjs",
     "tests/owner-yes-record.test.mjs",
+    "tests/pr-scope.test.mjs",
     "tests/push-text.test.mjs",
     "tests/recall-ci.test.mjs",
     "tests/release-verify.test.mjs",
@@ -270,9 +271,11 @@
     "tests/coherence-audit.test.mjs",
     "tests/gate-seen-twice.test.mjs",
     "tests/gate-set.test.mjs",
+    "tests/judgment-guard.test.mjs",
     "tests/kit-recall.test.mjs",
     "tests/kit-sweep-budget.test.mjs",
     "tests/mine-rules.test.mjs",
+    "tests/recall-arms.test.mjs",
     "tests/recall-behave.test.mjs",
     "tests/run-records-kept.test.mjs"
    ],
@@ -658,6 +661,8 @@
    ],
    "tests": [
     "tests/ci-measure.test.mjs",
+    "tests/ci-parity-real-tree.test.mjs",
+    "tests/ci-workflows.test.mjs",
     "tests/cloud-skips.test.mjs",
     "tests/coherence-audit.test.mjs",
     "tests/diff-residue.test.mjs",

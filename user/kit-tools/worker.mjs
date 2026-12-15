@@ -201,7 +201,7 @@ export function branchSkillFaults({ repo, ref, run = realRun }) {
  * its job and worktree are named, so the plugin's hooks can tell what it is and hold it there. A cloud login wins over
  * an API key, which would bill the API instead; allowApiKey keeps both.
  */
-export function workerEnv(env, configDir, { job, tree, allowApiKey } = {}) {
+export function workerEnv(env, configDir, { job, tree, allowApiKey, startMs, timeoutMin, maxBudgetUsd, signalsDisabled = false } = {}) {
 	const out = Object.fromEntries(KEEP.filter((k) => env[k] != null && env[k] !== '').map((k) => [k, env[k]]));
 	if (!allowApiKey && (out.CLAUDE_CODE_OAUTH_TOKEN || out.CLAUDE_SESSION_INGRESS_TOKEN_FILE)) delete out.ANTHROPIC_API_KEY;
 	Object.assign(out, PINS);
@@ -209,7 +209,137 @@ export function workerEnv(env, configDir, { job, tree, allowApiKey } = {}) {
 	out.CLAUDE_CODE_REMOTE = 'true';
 	if (job) out.KIT_WORKER_JOB = String(job);
 	if (tree) out.KIT_WORKER_TREE = String(tree);
+	if (!signalsDisabled) {
+		const startVal = Number.isFinite(Number(startMs)) && startMs !== undefined ? Math.trunc(Number(startMs)) : Date.now();
+		const timeoutVal = Number.isFinite(Number(timeoutMin)) && Number(timeoutMin) > 0 ? Number(timeoutMin) : 120;
+		const budgetVal = Number.isFinite(Number(maxBudgetUsd)) && Number(maxBudgetUsd) > 0 ? Number(maxBudgetUsd) : 10;
+		out.KIT_WORKER_START_MS = String(startVal);
+		out.KIT_WORKER_TIMEOUT_MIN = String(timeoutVal);
+		out.KIT_WORKER_MAX_BUDGET_USD = String(budgetVal);
+	}
 	return out;
+}
+
+export const ENV_FAULT_KINDS = Object.freeze(['missing_dep', 'bad_cred', 'tool_silent_fail', 'broken_task']);
+export const ENV_FAULT_MAX_BYTES = 2048;
+export const HARNESS_SIGNALS_LATCH = 'harness-signals-rollback.json';
+const HARNESS_LATCH_MAX_BYTES = 4096;
+const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
+
+function isAsciiBuf(buf) {
+	for (let i = 0; i < buf.length; i += 1) {
+		const b = buf[i];
+		if (b >= 0x20 && b <= 0x7e) continue;
+		if (b === 0x0a || b === 0x0d || b === 0x09) continue;
+		return false;
+	}
+	return true;
+}
+
+// Fail-closed reader for <git-common>/harness-signals-rollback.json.
+export function readHarnessSignalsRollback(commonDir) {
+	if (!commonDir || typeof commonDir !== 'string') return { active: false, present: false };
+	const file = path.join(commonDir, HARNESS_SIGNALS_LATCH);
+	let st;
+	try { st = fs.lstatSync(file); } catch (e) {
+		if (e && e.code === 'ENOENT') return { active: false, present: false };
+		return { active: true, present: true, exitCode: 2, hookFault: true, reason: 'stat_error' };
+	}
+	if (st.isSymbolicLink() || !st.isFile()) {
+		return { active: true, present: true, exitCode: 2, hookFault: true, reason: 'symlink_or_non_file' };
+	}
+	if (st.size > HARNESS_LATCH_MAX_BYTES) return { active: true, present: true, reason: 'size_exceeded' };
+	let fd;
+	try {
+		fd = fs.openSync(file, fs.constants.O_RDONLY | O_NOFOLLOW);
+		const buf = fs.readFileSync(fd);
+		if (buf.length > HARNESS_LATCH_MAX_BYTES) return { active: true, present: true, reason: 'size_exceeded' };
+		if (!isAsciiBuf(buf)) return { active: true, present: true, reason: 'non_ascii' };
+		const doc = JSON.parse(buf.toString('utf8'));
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc) || typeof doc.active !== 'boolean') {
+			return { active: true, present: true, reason: 'corrupt_json' };
+		}
+		return doc.active
+			? { active: true, present: true, reason: String(doc.reason || 'rollback_active').slice(0, 256), at: String(doc.at || '') }
+			: { active: false, present: true, reason: String(doc.reason || ''), at: String(doc.at || '') };
+	} catch (e) {
+		if (e && e.code === 'ELOOP') return { active: true, present: true, exitCode: 2, hookFault: true, reason: 'symlink_or_non_file' };
+		return { active: true, present: true, reason: 'corrupt_json' };
+	} finally {
+		if (fd !== undefined) {
+			try { fs.closeSync(fd); } catch { /* ignore */ }
+		}
+	}
+}
+
+// Read-only exit parse of opt-in <=2KB regular-file .kit/worker-env-fault.json (lstatSync fail-closed).
+export function readWorkerEnvFault(tree, { commonDir = null, rollback = null } = {}) {
+	const latch = rollback !== null ? rollback : (commonDir ? readHarnessSignalsRollback(commonDir) : { active: false });
+	if (latch && latch.active) {
+		return {
+			present: false,
+			ok: !latch.hookFault,
+			disabled: true,
+			fault: null,
+			exitCode: latch.exitCode,
+			hookFault: latch.hookFault,
+			reason: latch.reason || 'rollback_active',
+		};
+	}
+	if (!tree || typeof tree !== 'string') return { present: false, ok: true, fault: null };
+	const kitDir = path.join(tree, '.kit');
+	const faultFile = path.join(kitDir, 'worker-env-fault.json');
+	let dirSt;
+	try { dirSt = fs.lstatSync(kitDir); } catch (e) {
+		if (e && e.code === 'ENOENT') return { present: false, ok: true, fault: null };
+		return { present: true, ok: false, exitCode: 2, hookFault: true, reason: 'kit_dir_stat_error', fault: null };
+	}
+	if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) {
+		return { present: true, ok: false, exitCode: 2, hookFault: true, reason: 'symlink_or_non_dir', fault: null };
+	}
+	let st;
+	try { st = fs.lstatSync(faultFile); } catch (e) {
+		if (e && e.code === 'ENOENT') return { present: false, ok: true, fault: null };
+		return { present: true, ok: false, exitCode: 2, hookFault: true, reason: 'stat_error', fault: null };
+	}
+	if (st.isSymbolicLink() || !st.isFile()) {
+		return { present: true, ok: false, exitCode: 2, hookFault: true, reason: 'symlink_or_non_file', fault: null };
+	}
+	if (st.size > ENV_FAULT_MAX_BYTES) {
+		return { present: true, ok: false, reason: 'size_exceeded', fault: null };
+	}
+	let fd;
+	try {
+		fd = fs.openSync(faultFile, fs.constants.O_RDONLY | O_NOFOLLOW);
+		const buf = fs.readFileSync(fd);
+		if (buf.length > ENV_FAULT_MAX_BYTES) return { present: true, ok: false, reason: 'size_exceeded', fault: null };
+		if (!isAsciiBuf(buf)) return { present: true, ok: false, reason: 'non_ascii', fault: null };
+		const doc = JSON.parse(buf.toString('utf8'));
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+			return { present: true, ok: false, reason: 'corrupt_json', fault: null };
+		}
+		if (typeof doc.kind !== 'string' || !ENV_FAULT_KINDS.includes(doc.kind)) {
+			return { present: true, ok: false, reason: 'invalid_kind', fault: null };
+		}
+		if (typeof doc.detail !== 'string') {
+			return { present: true, ok: false, reason: 'invalid_detail', fault: null };
+		}
+		const cleanDetail = doc.detail.replace(/[^\x20-\x7e]/g, '?').trim().slice(0, 256);
+		if (!cleanDetail) {
+			return { present: true, ok: false, reason: 'invalid_detail', fault: null };
+		}
+		if (typeof doc.at !== 'string' || Number.isNaN(Date.parse(doc.at))) {
+			return { present: true, ok: false, reason: 'invalid_at', fault: null };
+		}
+		return { present: true, ok: true, fault: { kind: doc.kind, detail: cleanDetail, at: doc.at } };
+	} catch (e) {
+		if (e && e.code === 'ELOOP') return { present: true, ok: false, exitCode: 2, hookFault: true, reason: 'symlink_or_non_file', fault: null };
+		return { present: true, ok: false, reason: 'corrupt_json', fault: null };
+	} finally {
+		if (fd !== undefined) {
+			try { fs.closeSync(fd); } catch { /* ignore */ }
+		}
+	}
 }
 
 /** The fixed flags every worker starts with; the brief goes in on stdin. */
@@ -800,10 +930,20 @@ export async function main(argv, { env = process.env, run = realRun, start = rea
 	fs.writeFileSync(path.join(config, '.claude.json'), `${JSON.stringify({ projects: { [tree]: { hasTrustDialogAccepted: true } } })}\n`);
 
 	const timeout = Math.round(timeoutMin * 60000);
+	const signalsLatch = readHarnessSignalsRollback(commonGit);
+	if (signalsLatch.hookFault) return refuse(`harness-signals-rollback.json fault: ${signalsLatch.reason}`);
 	// POSIX: the worker leads its own process group, so a stop reaches every program it started (the build 23b sweep).
 	// Made before the start, so the worker cannot change the hooks the audit snapshots.
 	const audit = streamAudit({ tree });
-	const childEnv = workerEnv(env, config, { job: o.job, tree, allowApiKey: o.allowApiKey });
+	const childEnv = workerEnv(env, config, {
+		job: o.job,
+		tree,
+		allowApiKey: o.allowApiKey,
+		startMs: Date.now(),
+		timeoutMin,
+		maxBudgetUsd: o.budget !== undefined ? Number(o.budget) : 10,
+		signalsDisabled: signalsLatch.active,
+	});
 	const startSha = telemetry ? git(run, tree, 'rev-parse', 'HEAD').stdout.trim() : '';
 	const counts = meter();
 	const child = start(claude, workerArgs({ plugin, model: o.model, budget: o.budget, effort }), { cwd: tree, env: childEnv, timeout, detached: process.platform !== 'win32' });
@@ -847,7 +987,18 @@ export async function main(argv, { env = process.env, run = realRun, start = rea
 	if (!stopWhy && (outcome.is_error !== false || outcome.subtype !== 'success')) stopWhy = `the worker ended in an error (${outcome.subtype || 'no subtype'})`;
 	if (!stopWhy && typeof outcome.num_turns === 'number' && outcome.num_turns <= 0) stopWhy = 'the worker took no turns, so it did no work (a hook may have blocked its brief)';
 	if (!stopWhy && !answered) stopWhy = 'the worker did no work: it never answered (a hook may have blocked its brief)';
-	const exitCode = stopWhy ? 1 : typeof code === 'number' ? code : 1;
+	const envFault = readWorkerEnvFault(tree, { rollback: signalsLatch });
+	let envFaultExit = null;
+	if (envFault.present) {
+		if (envFault.ok) {
+			stopWhy = `env-fault (${envFault.fault.kind}): ${envFault.fault.detail}`;
+			envFaultExit = 2;
+		} else {
+			stopWhy = `invalid worker-env-fault.json (${envFault.reason})`;
+			envFaultExit = 2;
+		}
+	}
+	const exitCode = envFaultExit !== null ? envFaultExit : (stopWhy ? 1 : typeof code === 'number' ? code : 1);
 	// A failed medium worker is one measured failure: the row the effort-policy check counts toward the medium -> high unlock.
 	if (exitCode !== 0 && effort === 'medium' && effortLog) {
 		const headSha = git(run, repo, 'rev-parse', 'HEAD').stdout.trim();
@@ -857,7 +1008,7 @@ export async function main(argv, { env = process.env, run = realRun, start = rea
 	}
 	if (telemetry) {
 		// A write that fails is reported on stderr only: the run's result and stdout stay what they were.
-		try { writeTelemetry(telemetry, { exitCode, ...touched(run, tree, startSha), costUsd: outcome?.total_cost_usd ?? null, ...counts.totals() }); } catch (e) { console.error(`telemetry not written: ${e.message}`); }
+		try { writeTelemetry(telemetry, { exitCode, ...touched(run, tree, startSha), costUsd: outcome?.total_cost_usd ?? null, ...(envFault.present && envFault.ok ? { envFault: envFault.fault } : {}), ...counts.totals() }); } catch (e) { console.error(`telemetry not written: ${e.message}`); }
 	}
 	if (stopWhy) { print(`stopped: ${stopWhy} (worktree ${tree}, log ${log})`); return exitCode; }
 	print(`ran: exit ${code ?? signal}, worktree ${tree}, log ${log}`);

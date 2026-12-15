@@ -945,6 +945,91 @@ test('ci-fix.mjs gate-yes refuses the bare-line act when the state is for HEAD b
 	assert.equal(notRed.status, 1, `a green state that still lists the file in failed refuses the bare line: ${notRed.stdout}`);
 });
 
+// SPOF-12 (Warm-Lane U1): ci-fix.mjs takes <git common dir>/kit-fix-rounds.lock through lock-core.cjs (kind ci-fix). The refusal
+// wording, the exit codes and the one-line outputs the ci-fix hook and its tests read do not change (G3-1).
+
+// why: catches SPOF-12 (the diagnosis lock names its holder: a dead one is taken over past 1.5 s, a hung live one past 60 s, a live one in its lease is waited for)
+test('ci-fix.mjs diagnose takes over a dead lock holder 5 s old and a hung live one, and refuses while a live holder is inside its lease', async () => {
+	const { createRequire } = await import('node:module');
+	const LOCK_CORE = path.join(KIT, 'user', 'kit-tools', 'lock-core.cjs');
+	const diagLock = (root) => path.join(root, '.git', 'kit-fix-rounds.lock');
+	const plantDiagLock = (root, over = {}, ageMs = 5000) => {
+		assert.ok(fs.existsSync(LOCK_CORE), 'user/kit-tools/lock-core.cjs does not exist yet');
+		const at = Date.now() - ageMs;
+		fs.writeFileSync(diagLock(root), JSON.stringify({ ...createRequire(import.meta.url)(LOCK_CORE).buildLock({ kind: 'ci-fix' }), atMs: at, at: new Date(at).toISOString(), ...over }));
+		fs.utimesSync(diagLock(root), at / 1000, at / 1000);
+	};
+	const diagnoseOne = (root) => cifix(root, 'diagnose', '1', '--cause', 'code', '--fix', SIX, '--files', 'src/a.mjs');
+	const deadPid = () => Number(spawnSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }).stdout);
+	assert.match(fs.readFileSync(CIFIX, 'utf8'), /lock-core\.cjs/, 'ci-fix.mjs loads lock-core.cjs');
+	let root = mkRepo();
+	plantDiagLock(root, { pid: deadPid(), token: 'gone' }, 5000);
+	let r = diagnoseOne(root);
+	assert.equal(r.status, 0, `a dead holder 5 s old: ${r.stdout}${r.stderr}`);
+	assert.equal(fs.existsSync(diagLock(root)), false, 'the lock is released after the diagnosis');
+	assert.equal(cifixLines(root).length, 1, 'and the diagnosis is written');
+	root = mkRepo();
+	plantDiagLock(root, { token: 'hung' }, 70000);
+	r = diagnoseOne(root);
+	assert.equal(r.status, 0, `a live holder 70 s into a 60 s lease is fenced: ${r.stdout}${r.stderr}`);
+	root = mkRepo();
+	plantDiagLock(root, { token: 'live-in-lease' }, 200);
+	r = diagnoseOne(root);
+	assert.equal(r.status, 1, `a live holder inside its lease holds the diagnosis off: ${r.stdout}${r.stderr}`);
+	assert.match(r.stderr, /kit-fix-rounds\.lock is held by another diagnosis: nothing is diagnosed, try again/, 'the refusal keeps its wording'); // pin: 1 (CI workflow/contract check)
+	assert.equal(JSON.parse(fs.readFileSync(diagLock(root), 'utf8')).token, 'live-in-lease', 'the live holder keeps its lock');
+	assert.deepEqual(cifixLines(root), [], 'and nothing was diagnosed');
+	assert.ok(logLines(root).some((l) => l.hook === 'ci-fix'), 'the refusal is logged by hook ci-fix');
+});
+
+// why: catches SPOF-12 (a link at kit-fix-rounds.lock is a hook fault, exit 2: the ledger and the cifix file are not written through it)
+test('ci-fix.mjs diagnose with a symlink at kit-fix-rounds.lock exits 2 and writes no ledger row and no diagnosis', () => {
+	const diagLock = (root) => path.join(root, '.git', 'kit-fix-rounds.lock');
+	const diagnoseOne = (root) => cifix(root, 'diagnose', '1', '--cause', 'code', '--fix', SIX, '--files', 'src/a.mjs');
+	const root = mkRepo();
+	const target = path.join(root, '.git', 'link-target');
+	if (process.platform === 'win32') fs.mkdirSync(target); else fs.writeFileSync(target, 'precious');
+	try {
+		fs.symlinkSync(target, diagLock(root), process.platform === 'win32' ? 'junction' : 'file');
+	} catch (e) {
+		if (e.code === 'EPERM' || e.code === 'EACCES') return;
+		throw e;
+	}
+	const r = diagnoseOne(root);
+	assert.equal(r.status, 2, `a linked lock is a hook fault, exit 2: ${r.stdout}${r.stderr}`);
+	assert.deepEqual(cifixLines(root), [], 'no diagnosis was written');
+	assert.equal(fs.existsSync(path.join(root, '.git', 'kit-fix-rounds.jsonl')), false, 'no ledger row was written');
+	assert.equal(fs.lstatSync(diagLock(root)).isSymbolicLink(), true, 'the link is still there');
+	assert.ok(process.platform === 'win32' ? fs.readdirSync(target).length === 0 : fs.readFileSync(target, 'utf8') === 'precious', 'the target was not written through');
+});
+
+// why: catches SPOF-12 (the rollback latch puts the diagnosis lock back on v1: a dead holder 5 s old is waited for)
+test('with spof12-lock-resilience-rollback.json active ci-fix.mjs diagnose keeps the v1 30 s rule', async () => {
+	const { createRequire } = await import('node:module');
+	const LOCK_CORE = path.join(KIT, 'user', 'kit-tools', 'lock-core.cjs');
+	const diagLock = (root) => path.join(root, '.git', 'kit-fix-rounds.lock');
+	const plantDiagLock = (root, over = {}, ageMs = 5000) => {
+		assert.ok(fs.existsSync(LOCK_CORE), 'user/kit-tools/lock-core.cjs does not exist yet');
+		const at = Date.now() - ageMs;
+		fs.writeFileSync(diagLock(root), JSON.stringify({ ...createRequire(import.meta.url)(LOCK_CORE).buildLock({ kind: 'ci-fix' }), atMs: at, at: new Date(at).toISOString(), ...over }));
+		fs.utimesSync(diagLock(root), at / 1000, at / 1000);
+	};
+	const diagnoseOne = (root) => cifix(root, 'diagnose', '1', '--cause', 'code', '--fix', SIX, '--files', 'src/a.mjs');
+	const deadPid = () => Number(spawnSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }).stdout);
+	const latch = (root) => fs.writeFileSync(path.join(root, '.git', 'spof12-lock-resilience-rollback.json'), JSON.stringify({ active: true, reason: 'test', at: '2026-12-14T00:00:00.000Z' }));
+	let root = mkRepo();
+	latch(root);
+	plantDiagLock(root, { pid: deadPid(), token: 'gone' }, 5000);
+	let r = diagnoseOne(root);
+	assert.equal(r.status, 1, `latch on: a dead holder 5 s old is not taken over: ${r.stdout}${r.stderr}`);
+	assert.match(r.stderr, /kit-fix-rounds\.lock is held by another diagnosis/);
+	root = mkRepo();
+	latch(root);
+	plantDiagLock(root, { pid: deadPid(), token: 'gone' }, 40000);
+	r = diagnoseOne(root);
+	assert.equal(r.status, 0, `latch on: a dead holder 40 s old is taken over: ${r.stdout}${r.stderr}`);
+});
+
 // why: catches a block comment before an unclosed quote dropped, so the line is not kept whole and fails open
 test('ci-digest gateLine keeps the raw line, comment numbers included, when a block comment precedes an unclosed quote', () => {
 	const g = gateLine('scripts/test-run.mjs', '/* was 1 */ const FAST_CAP_MS = 60000; const S = "oops');

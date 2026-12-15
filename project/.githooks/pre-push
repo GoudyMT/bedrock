@@ -74,28 +74,44 @@ remote_default() {
   fi
   printf '%s\n' "$d"
 }
-# Two pushes on one yes would race. A lock over 10 minutes old, whose owner (pid and nonce) is gone, is taken over;
-# only its owner removes it.
-lock_me="$$ $(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
+# SPOF-12: pure-Node push lock via lock-core.cjs (kind push: 180 s lease, 15 s dead-holder window, dual-reading legacy kit-push.lock/owner).
+lock_core=""
+case "$up" in
+  */project) [ -f "$up/../scripts/kit.mjs" ] && lock_core="$up/../user/kit-tools/lock-core.cjs" ;;
+  */kit-guard/*/run/*) [ -f "$up/../../../../kit-tools/lock-core.cjs" ] && lock_core="$up/../../../../kit-tools/lock-core.cjs" ;;
+esac
+if [ -z "$lock_core" ] && [ -f "$up/.claude/owner-yes.cjs" ]; then
+  lock_home=$(node -e 'const fs=require("node:fs"),os=require("node:os"),path=require("node:path");try{const s=fs.readFileSync(process.argv[1],"utf8");const m=s.match(/const INSTALLED_HOME = "([^"]*)";/);const h=m&&m[1]&&!m[1].startsWith("{"+"{")?m[1]:path.join(os.userInfo().homedir,".claude");if(h)process.stdout.write(h);}catch{}' "$up/.claude/owner-yes.cjs" 2>/dev/null) || lock_home=""
+  [ -n "$lock_home" ] && [ -f "$lock_home/kit-tools/lock-core.cjs" ] && lock_core="$lock_home/kit-tools/lock-core.cjs"
+fi
+lock_handle=""
 take_lock() {
-  l="$common/kit-push.lock"
-  if mkdir "$l" 2>/dev/null; then printf '%s\n' "$lock_me" > "$l/owner"; return 0; fi
-  if [ -n "$(find "$l" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
-    pid=$(cut -d' ' -f1 "$l/owner" 2>/dev/null)
-    case "$pid" in ''|*[!0-9]*) pid="" ;; esac
-    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
-      if mv "$l" "$l.stale.$$" 2>/dev/null && mkdir "$l" 2>/dev/null; then
-        rm -rf "$l.stale.$$"
-        printf '%s\n' "$lock_me" > "$l/owner"
-        return 0
-      fi
-    fi
+  if [ -z "$lock_core" ] || [ ! -f "$lock_core" ]; then
+    lock_handle=$(node -e 'const fs=require("node:fs"),path=require("node:path");const f=path.join(process.argv[1],"kit-push.lock");try{const st=fs.lstatSync(f);if(st.isSymbolicLink()){process.stderr.write("Push blocked: symlink at lock path.\n");process.exit(2);}let live=false;if(st.isDirectory()){try{const m=/^\s*(\d+)\b/.exec(fs.readFileSync(path.join(f,"owner"),"utf8"));const p=m?Number(m[1]):NaN;if(p>0){process.kill(p,0);live=true;}}catch{}}if(!live&&Date.now()-st.mtimeMs>180000){fs.rmSync(f,{recursive:true,force:true});}}catch(e){if(e.code!=="ENOENT")process.exit(1);}try{const fd=fs.openSync(f,"wx",0o600);fs.writeSync(fd,JSON.stringify({pid:Number(process.argv[2])||process.pid,at:new Date().toISOString()})+"\n");fs.closeSync(fd);process.stdout.write(JSON.stringify({fallback:true,file:f}));}catch(e){process.stderr.write("Push blocked: another push on the owner'\''s yes is running ("+f+"). Wait for it; a stale lock is taken over.\n");process.exit(1);}' "$common" "$$")
+    return $?
+  fi
+  lock_pid=""
+  if [ -r "/proc/$$/winpid" ]; then
+    IFS= read -r lock_pid < "/proc/$$/winpid" 2>/dev/null || lock_pid=""
+  fi
+  [ -n "$lock_pid" ] || lock_pid="$$"
+  lock_handle=$(node "$lock_core" --acquire-push "$common" "kit-push.lock" "$lock_pid" "owner")
+  lock_rc=$?
+  if [ "$lock_rc" -eq 0 ]; then
+    return 0
+  fi
+  if [ "$lock_rc" -eq 2 ]; then
+    exit 2
   fi
   echo "Push blocked: another push on the owner's yes is running ($common/kit-push.lock). Wait for it; a stale lock is taken over." >&2
   return 1
 }
 drop_lock() {
-  [ "$(cat "$common/kit-push.lock/owner" 2>/dev/null)" = "$lock_me" ] && rm -rf "$common/kit-push.lock"
+  if [ -n "$lock_handle" ] && [ -n "$lock_core" ] && [ -f "$lock_core" ]; then
+    node "$lock_core" --release-push "$common" "kit-push.lock" "$lock_handle" 2>/dev/null || true
+  elif [ -n "$lock_handle" ]; then
+    node -e 'const fs=require("node:fs");try{const h=JSON.parse(process.argv[1]);if(h&&h.fallback&&h.file)fs.unlinkSync(h.file);}catch{}' "$lock_handle" 2>/dev/null || true
+  fi
 }
 # A test change needs the owner's yes on protected pushes, or always unless the remote default commit enforces test integrity.
 # An unreadable history, missing remote default, or missing base check fails closed to holding every branch.
@@ -795,8 +811,6 @@ fi
     # The marker alone is no owner: a script can clear both markers. The owner's push passes the bound only beside a
     # fresh pop-up yes naming each ref; the checks below still run.
     yes="$(dirname "$0")/../.claude/owner-yes.cjs"
-    take_lock || exit 1
-    trap drop_lock EXIT
     while read -r lref lsha rref rsha; do
       [ -n "$rref" ] || continue
       kind=""
@@ -827,6 +841,9 @@ fi
     done <<EOF
 $refs
 EOF
+    # The lease starts after the owner's typing at the terminal, so a slow typist cannot outlast its 180 seconds.
+    take_lock || exit 1
+    trap drop_lock EXIT
   elif [ "$KIT_PUSH_APPROVED" != "1" ] && [ -z "$grant_ids" ]; then
     default=$(remote_default "$1" "$2")
     sent=0

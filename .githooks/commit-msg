@@ -6,4 +6,11 @@ check="$(dirname "$0")/../.claude/name-check.mjs"
 [ -f "$check" ] || check="$(dirname "$0")/../project/.claude/name-check.mjs"
 node "$check" ident; who=$?
 node "$check" message "$1"; what=$?
-[ "$who" -eq 0 ] && [ "$what" -eq 0 ]
+lane_ctl="$(dirname "$0")/../user/kit-tools/lane-ctl.mjs"
+[ -f "$lane_ctl" ] || lane_ctl="${KIT_CLAUDE_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}/kit-tools/lane-ctl.mjs"
+if [ -f "$lane_ctl" ]; then
+	node "$lane_ctl" commit-msg "$1"; lane=$?
+else
+	lane=0
+fi
+[ "$who" -eq 0 ] && [ "$what" -eq 0 ] && [ "$lane" -eq 0 ]

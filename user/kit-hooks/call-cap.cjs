@@ -32,9 +32,119 @@ function priceModel(model) {
 const LARGE_READ = 40 * 1024;
 const IDLE_MS = 5 * 60 * 1000;
 const WARM_PATH = path.join(__dirname, '..', 'kit-tools', 'warm.mjs');
-const LOCK_STALE_MS = 30000;
-const LOCK_TIMEOUT_MS = 5000;
-const LOCK_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+const LOCK_CORE_PATH = path.join(__dirname, '..', 'kit-tools', 'lock-core.cjs');
+const DRIFT_PATH = path.join(__dirname, '..', 'kit-tools', 'drift-tripwire.mjs');
+const LEAD_HANDOFF_PATH = path.join(__dirname, '..', 'kit-tools', 'lead-handoff.mjs');
+const HARNESS_LATCH_FILE = 'harness-signals-rollback.json';
+const HARNESS_LATCH_MAX_BYTES = 4096;
+const CHECKER_CONTEXT_CAP = 60000;
+
+// Nested Try-1 (5500/3000) + Try-2 (3000/2400) = 8500 ms inside a 10 s host (1500 ms margin).
+// Smaller hosts shrink proportionally while preserving positive hostMarginMs and inner < outer invariants.
+function budgetsFor(hostMs = 10000) {
+	const raw = hostMs === undefined || hostMs === null ? 10000 : Number(hostMs);
+	const h = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 10000;
+	if (h >= 10000) {
+		return {
+			hostMs: h,
+			totalMs: 8500,
+			hostMarginMs: h - 8500,
+			try1: { outerMs: 5500, innerMs: 3000 },
+			try2: { outerMs: 3000, innerMs: 2400 },
+		};
+	}
+	const scale = h / 10000;
+	const hostMarginMs = Math.max(1, Math.min(Math.max(1, Math.floor(h * 0.15)), Math.max(100, Math.round(1500 * scale))));
+	const totalMs = Math.max(4, h - hostMarginMs);
+	const try1Outer = Math.max(2, Math.floor(totalMs * (5500 / 8500)));
+	const try2Outer = Math.max(2, Math.min(try1Outer, totalMs - try1Outer));
+	const try1Inner = Math.max(1, Math.min(try1Outer - 1, Math.floor(try1Outer * (3000 / 5500))));
+	const try2Inner = Math.max(1, Math.min(try2Outer - 1, try1Inner, Math.floor(try2Outer * (2400 / 3000))));
+	return {
+		hostMs: h,
+		totalMs,
+		hostMarginMs,
+		try1: { outerMs: try1Outer, innerMs: try1Inner },
+		try2: { outerMs: try2Outer, innerMs: try2Inner },
+	};
+}
+
+function hasInversion(b) {
+	if (!b || typeof b !== 'object' || !b.try1 || !b.try2) return true;
+	const nums = [b.hostMs, b.totalMs, b.hostMarginMs, b.try1.outerMs, b.try1.innerMs, b.try2.outerMs, b.try2.innerMs];
+	if (!nums.every((n) => typeof n === 'number' && Number.isFinite(n))) return true;
+	if (b.hostMs <= 0 || b.totalMs <= 0 || b.hostMarginMs <= 0) return true;
+	if (b.totalMs + b.hostMarginMs > b.hostMs) return true;
+	if (b.try1.innerMs <= 0 || b.try2.innerMs <= 0) return true;
+	if (b.try1.innerMs >= b.try1.outerMs || b.try2.innerMs >= b.try2.outerMs) return true;
+	if (b.try2.innerMs > b.try1.innerMs || b.try2.outerMs > b.try1.outerMs) return true;
+	if (b.try1.outerMs + b.try2.outerMs > b.totalMs) return true;
+	return false;
+}
+
+function isAsciiBuf(buf) {
+	for (let i = 0; i < buf.length; i += 1) {
+		const b = buf[i];
+		if (b >= 0x20 && b <= 0x7e) continue;
+		if (b === 0x0a || b === 0x0d || b === 0x09) continue;
+		return false;
+	}
+	return true;
+}
+
+// Fail-closed reader for <git-common>/harness-signals-rollback.json.
+function readHarnessSignalsRollback(commonDir) {
+	if (!commonDir || typeof commonDir !== 'string') return { active: false, present: false };
+	const file = path.join(commonDir, HARNESS_LATCH_FILE);
+	let st;
+	try { st = fs.lstatSync(file); } catch (e) {
+		if (e && e.code === 'ENOENT') return { active: false, present: false };
+		return { active: true, present: true, exitCode: 2, hookFault: true, reason: 'stat_error' };
+	}
+	if (st.isSymbolicLink() || !st.isFile()) {
+		return { active: true, present: true, exitCode: 2, hookFault: true, reason: 'symlink_or_non_file' };
+	}
+	if (st.size > HARNESS_LATCH_MAX_BYTES) return { active: true, present: true, reason: 'size_exceeded' };
+	let fd;
+	try {
+		fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+		const buf = fs.readFileSync(fd);
+		if (buf.length > HARNESS_LATCH_MAX_BYTES) return { active: true, present: true, reason: 'size_exceeded' };
+		if (!isAsciiBuf(buf)) return { active: true, present: true, reason: 'non_ascii' };
+		const doc = JSON.parse(buf.toString('utf8'));
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc) || typeof doc.active !== 'boolean') {
+			return { active: true, present: true, reason: 'corrupt_json' };
+		}
+		return doc.active
+			? { active: true, present: true, reason: String(doc.reason || 'rollback_active').slice(0, 256) }
+			: { active: false, present: true, reason: String(doc.reason || '') };
+	} catch (e) {
+		if (e && e.code === 'ELOOP') return { active: true, present: true, exitCode: 2, hookFault: true, reason: 'symlink_or_non_file' };
+		return { active: true, present: true, reason: 'corrupt_json' };
+	} finally {
+		if (fd !== undefined) {
+			try { fs.closeSync(fd); } catch { /* ignore */ }
+		}
+	}
+}
+
+let cachedLockCore = null;
+function loadLockCore() {
+	if (cachedLockCore) return cachedLockCore;
+	try { cachedLockCore = require(LOCK_CORE_PATH); return cachedLockCore; } catch { return null; }
+}
+
+let cachedDrift = null;
+function loadDrift() {
+	if (cachedDrift) return cachedDrift;
+	try { cachedDrift = require(DRIFT_PATH); return cachedDrift; } catch { return null; }
+}
+
+let cachedLeadHandoff = null;
+function loadLeadHandoff() {
+	if (cachedLeadHandoff) return cachedLeadHandoff;
+	try { cachedLeadHandoff = require(LEAD_HANDOFF_PATH); return cachedLeadHandoff; } catch { return null; }
+}
 const ROLE_LIMITS = {
 	builder: { calls: 120, dollars: 2.5 },
 	tester: { calls: 120, dollars: 2.5 },
@@ -265,6 +375,9 @@ function leadScan(lines) {
 			const u = row.usageMetadata && typeof row.usageMetadata === 'object' ? row.usageMetadata : null;
 			if (u && (u.promptTokenCount != null || u.candidatesTokenCount != null || u.thoughtsTokenCount != null)) {
 				gemini = n(u.promptTokenCount) + n(u.candidatesTokenCount) + n(u.thoughtsTokenCount);
+			} else {
+				const flat = n(row.input_tokens) + n(row.cache_read_tokens) + n(row.output_tokens);
+				if (flat > 0) gemini = flat;
 			}
 		}
 		const m = row.message;
@@ -399,57 +512,88 @@ function commonDirFs(startDir) {
 	}
 }
 
-function pidAlive(pid) {
-	if (!Number.isInteger(pid) || pid <= 0) return false;
-	try { process.kill(pid, 0); return true; } catch (e) { return Boolean(e && e.code === 'EPERM'); }
+// Hardened lock acquisition via lock-core.cjs (nested Try-1/Try-2 wait budget, symlink deny, v2 lease metadata).
+function withKneeEventsLock(common, fn) {
+	const lockPath = path.join(common, 'kit-events.lock');
+	if (isSymlinkPath(lockPath)) return { symlink: lockPath };
+	const lc = loadLockCore();
+	const budget = budgetsFor();
+	const waitMs = hasInversion(budget) ? 3500 : budget.try1.innerMs;
+	if (lc && typeof lc.withLock === 'function') {
+		try {
+			const val = lc.withLock({ common, name: 'kit-events.lock', kind: 'events', waitMs }, fn);
+			return { ok: true, value: val };
+		} catch (e) {
+			if (e && e.hookFault) return { symlink: lockPath };
+			if (e && e.code === 'LOCK_HELD') return null;
+			throw e;
+		}
+	}
+	return null;
+}
+
+// The first folder at or above cwd that holds a .git file or folder (the worktree top); cwd itself when none does.
+function worktreeTop(cwd) {
+	let dir = path.resolve(cwd);
+	for (;;) {
+		try { fs.lstatSync(path.join(dir, '.git')); return dir; } catch { /* keep walking */ }
+		const up = path.dirname(dir);
+		if (up === dir) return path.resolve(cwd);
+		dir = up;
+	}
+}
+
+// Live caller wiring into drift-tripwire.mjs: observe-only during golden-line soak, deny on stale SHA when enforced.
+function evaluateDriftTripwire(input, { commonDir = null, rootDir = null, mode = 'observe', tablePath = null } = {}) {
+	const drift = loadDrift();
+	if (!drift || typeof drift.DriftTripwireGuard !== 'function') return { allow: true, skipped: true };
+	const cwd = String((input && input.cwd) || rootDir || process.cwd());
+	const common = commonDir || commonDirFs(cwd);
+	// The worktree top holds the files the guard reads; the common dir (shared by every worktree) only holds the table and log.
+	const root = rootDir || worktreeTop(cwd);
+	const candidates = tablePath ? [tablePath] : [
+		...(common ? [path.join(common, 'INVARIANT_TABLE.json')] : []),
+		path.join(root, '.kit', 'INVARIANT_TABLE.json'),
+	];
+	const found = candidates.find((p) => { try { return Boolean(fs.lstatSync(p)); } catch { return false; } });
+	if (!found) return { allow: true, skipped: true };
+	const table = drift.readInvariantTable(found);
+	const guard = new drift.DriftTripwireGuard({ mode, table, rootDir: root });
+	const ti = (input && input.tool_input) || {};
+	const filePath = String(ti.file_path || ti.path || ti.Path || '');
+	if (!filePath) return { allow: true, skipped: true };
+	const res = guard.evaluateToolCall({ toolName: String((input && input.tool_name) || 'Read'), filePath, turn: Number(input && input.turn) || 0 });
+	if (common && (res.staleSha || res.dupRead || res.rotate)) {
+		try {
+			const obsFile = path.join(common, 'kit-drift-observations.jsonl');
+			if (!isSymlinkPath(obsFile)) {
+				fs.appendFileSync(obsFile, `${JSON.stringify({ at: new Date().toISOString(), mode, path: filePath, staleSha: res.staleSha, dupRead: res.dupRead, rotate: res.rotate })}\n`, 'utf8');
+			}
+		} catch { /* observe log is best-effort */ }
+	}
+	return res;
+}
+
+// Opt-in advisory lead self-handoff honoring contextLimits.lead (250,000) without ever hard-blocking.
+function leadHandoffCheck(input) {
+	if (!input || !input.transcript_path) return null;
+	const optIn = input.lead_handoff === true || process.env.KIT_LEAD_HANDOFF === '1';
+	if (!optIn) return null;
+	const lh = loadLeadHandoff();
+	if (!lh || typeof lh.evaluateLeadHandoff !== 'function') return null;
+	const cwd = String(input.cwd || process.cwd());
+	const common = commonDirFs(cwd);
+	const repoRoot = common ? path.dirname(common) : cwd;
+	const warm = loadWarm();
+	const leadCap = Number((warm && warm.CONTEXT_LIMITS && warm.CONTEXT_LIMITS.lead) || 250000);
+	const res = lh.evaluateLeadHandoff({ repoRoot, transcriptPath: String(input.transcript_path), cap: leadCap, optIn: true });
+	if (!res || !res.advisory || !res.additionalContext) return null;
+	return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: res.additionalContext } };
 }
 
 function isSymlinkPath(p) {
 	try { return fs.lstatSync(p).isSymbolicLink(); }
 	catch (e) { if (e && e.code === 'ENOENT') return false; throw e; }
-}
-
-function releaseLock(lockPath, token) {
-	try {
-		if (isSymlinkPath(lockPath)) return;
-		const cur = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-		if (cur && cur.pid === process.pid && cur.token === token) fs.rmSync(lockPath, { force: true });
-	} catch { /* already gone */ }
-}
-
-// Exclusive wx lock with PID/token check so concurrent hook calls never interleave kit-events.jsonl rows.
-function withKneeEventsLock(common, fn) {
-	const lockPath = path.join(common, 'kit-events.lock');
-	if (isSymlinkPath(lockPath)) return { symlink: lockPath };
-	const deadline = Date.now() + LOCK_TIMEOUT_MS;
-	while (Date.now() < deadline) {
-		const token = crypto.randomBytes(8).toString('hex');
-		try {
-			const fd = fs.openSync(lockPath, 'wx');
-			try { fs.writeFileSync(fd, `${JSON.stringify({ pid: process.pid, token, at: Date.now() })}\n`, 'utf8'); } finally { fs.closeSync(fd); }
-			try { return { ok: true, value: fn() }; } finally { releaseLock(lockPath, token); }
-		} catch (e) {
-			if (!e || e.code !== 'EEXIST') throw e;
-			let broken = false;
-			try {
-				const st = fs.lstatSync(lockPath);
-				if (st.isSymbolicLink()) return { symlink: lockPath };
-				if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-					let stale = false;
-					try {
-						const cur = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-						if (!cur || !pidAlive(cur.pid)) stale = true;
-					} catch { stale = true; }
-					if (stale) { fs.rmSync(lockPath, { force: true }); broken = true; }
-				}
-			} catch (lstatErr) {
-				if (lstatErr && lstatErr.code === 'ENOENT') broken = true;
-				else throw lstatErr;
-			}
-			if (!broken) Atomics.wait(LOCK_SLEEP_BUF, 0, 0, 25);
-		}
-	}
-	return null;
 }
 
 function logCtxKnee(input, role, tokens, limit, fence) {
@@ -537,8 +681,14 @@ function kneeFenceCheck(input, type) {
 		catch (e) { logOpen(input, e); return { knee: null, loggedOpen: true }; }
 	}
 	const isReviewer = /(^|:)reviewer$/i.test(type);
+	const isChecker = /(^|:)checker$/i.test(type);
 	const limits = warm.CONTEXT_LIMITS || {};
-	const limit = Number(isReviewer ? (limits.reviewerCloseout || 315000) : (limits.worker || 110000));
+	const warmLaneLimits = warm.WARM_LANE_LIMITS || {};
+	const limit = Number(isReviewer
+		? (limits.reviewerCloseout || 315000)
+		: isChecker
+			? (warmLaneLimits.checkerCap || CHECKER_CONTEXT_CAP)
+			: Math.min(warmLaneLimits.workerCap || 110000, limits.worker || warmLaneLimits.workerCap || 110000));
 	const fence = warm.evaluateKneeFence({ tokens: meterRes.tokens, limit, tool_name: input.tool_name, tool_input: input.tool_input });
 	if (fence.decision === 'deny') {
 		const role = type.includes(':') ? type.split(':').pop().toLowerCase() : (type.toLowerCase() || 'worker');
@@ -556,7 +706,7 @@ function isSubagentInput(input) {
 }
 
 function check(input) {
-	if (!isSubagentInput(input)) return watch(input) || contextRotMeter(input);
+	if (!isSubagentInput(input)) return watch(input) || leadHandoffCheck(input) || contextRotMeter(input);
 	if (input.tool_name === 'SubagentHandback') return;
 	const t = input.tool_input || {};
 	const type = String(input.agent_type || '');
@@ -583,11 +733,20 @@ function check(input) {
 	}
 	const { knee, loggedOpen } = kneeFenceCheck(input, type);
 	if (knee && knee.deny) return knee.deny;
+	if (/^(?:Read|Edit|Write|MultiEdit)$/i.test(String(input.tool_name || '')) && input.cwd) {
+		try {
+			const driftRes = evaluateDriftTripwire(input, { mode: 'observe' });
+			if (driftRes && driftRes.allow === false) return deny(clip(driftRes.reason || 'Stale invariant SHA detected.'));
+		} catch (e) { logOpen(input, e); }
+	}
 	if (!/(^|:)reviewer$/i.test(type)) {
 		let workerHeld = null;
 		try { workerHeld = roleMeter(input, type, loggedOpen); } catch (e) { logOpen(input, e); }
-		if (workerHeld) return workerHeld;
-		if (knee && knee.warn) return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: knee.warn } };
+		if (workerHeld && workerHeld.hookSpecificOutput) return workerHeld;
+		const roleWarn = workerHeld && workerHeld._roleWarn ? workerHeld._roleWarn : '';
+		const kneeWarn = knee && knee.warn ? knee.warn : '';
+		const merged = [kneeWarn, roleWarn].filter(Boolean).join(' | ');
+		if (merged) return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: merged } };
 		return;
 	}
 	// K151 (build 20): the cap and the ceiling answer before any other hold. Build 19's role 1 ran to 1,072,274 against
@@ -709,6 +868,35 @@ function roleMeter(input, type, alreadyLoggedOpen = false) {
 	if (spent >= lim.dollars) {
 		return deny(clip(`Role dollar ceiling reached for ${roleLabel(roleName)} ($${spent.toFixed(2)} of $${lim.dollars.toFixed(2)}). Only SubagentHandback still works: hand back your findings now.`));
 	}
+	// Role >=85% advisory signal: silent observe by default (0 B allow stdout); opt-in advisory mode emits 1-shot warn.
+	const callPct = lim.calls > 0 ? Math.floor((calls.size * 100) / lim.calls) : 0;
+	const dollarPct = lim.dollars > 0 ? Math.floor((spent * 100) / lim.dollars) : 0;
+	const maxPct = Math.max(callPct, dollarPct);
+	if (maxPct >= 85) {
+		const activePhase = input._harnessSignalsPhase === 2 || String(process.env.KIT_HARNESS_SIGNALS_PHASE || '') === '2' ? 2 : 1;
+		if (activePhase === 2) {
+			const common = input.cwd ? commonDirFs(String(input.cwd)) : null;
+			const latch = common ? readHarnessSignalsRollback(common) : { active: false };
+			if (latch.hookFault) logOpen(input, `harness-signals-rollback fault: ${latch.reason}`);
+			if (!latch.active) {
+				const sid = String(input.session_id || 's').replace(/[^\w.-]/g, '_');
+				const aid = agentIdOf(input).replace(/[^\w.-]/g, '_') || 'agent';
+				const dir = typeof input._signalStateDir === 'string' && input._signalStateDir ? input._signalStateDir : path.join(os.tmpdir(), 'kit-harness-signals');
+				const marker = path.join(dir, `role-${sid}-${aid}.mark`);
+				try {
+					if (!isSymlinkPath(dir)) {
+						fs.mkdirSync(dir, { recursive: true });
+						if (!isSymlinkPath(marker)) {
+							fs.writeFileSync(marker, '1\n', { flag: 'wx' });
+							return { _roleWarn: clip(`Role budget at ${maxPct}% for ${roleLabel(roleName)} (${calls.size}/${lim.calls} calls, $${spent.toFixed(2)}/$${lim.dollars.toFixed(2)}): wrap up soon.`) };
+						}
+					}
+				} catch (e) {
+					if (!e || e.code !== 'EEXIST') logOpen(input, e);
+				}
+			}
+		}
+	}
 	return null;
 }
 
@@ -799,7 +987,7 @@ function logOpen(input, e) {
 // it, a Gemini planner's transcript is its transcript_path itself (sniffed by its first bytes, never read whole as a lead's).
 // flush books a tail under $0.05 too (the Stop event); the answer says why nothing was booked, and a call that cannot book
 // never stops the agent.
-function flushSpend(input, { flush = false } = {}) {
+function flushSpend(input, { flush = false, fallbackEventLog = '' } = {}) {
 	if (!isSubagentInput(input)) return { skipped: 'lead' };
 	if (!input.cwd) return { skipped: 'no-cwd' };
 	const id = String(input.agent_id || input.agentId);
@@ -834,7 +1022,16 @@ function flushSpend(input, { flush = false } = {}) {
 	const common = commonDirFs(String(input.cwd));
 	if (!common) return { skipped: 'no-repo' };
 	let log;
-	try { log = require('../kit-tools/event-log.mjs'); } catch (e) { logOpen(agent, e); return { skipped: 'no-event-log' }; }
+	try {
+		log = require('../kit-tools/event-log.mjs');
+	} catch (e) {
+		if (fallbackEventLog && fs.existsSync(fallbackEventLog)) {
+			try { log = require(fallbackEventLog); } catch (e2) { logOpen(agent, e2); return { skipped: 'no-event-log' }; }
+		} else {
+			logOpen(agent, e);
+			return { skipped: 'no-event-log' };
+		}
+	}
 	return log.recordSubagentSpend(common, { tx, usd: spent, source: 'sub', flush });
 }
 
@@ -858,4 +1055,4 @@ if (require.main === module) {
 	if (out) process.stdout.write(JSON.stringify(out));
 }
 
-module.exports = { check: safeCheck, isSubagentInput, flushSpend, contextRotMeter };
+module.exports = { check: safeCheck, isSubagentInput, flushSpend, contextRotMeter, budgetsFor, hasInversion, readHarnessSignalsRollback, evaluateDriftTripwire };

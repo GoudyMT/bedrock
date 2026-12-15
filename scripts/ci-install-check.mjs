@@ -113,7 +113,7 @@ function main(argv) {
 	// Install parity (v2.0.0): the owner-tap tool lands in the Claude folder; the retired shell start script does not.
 	say(fs.existsSync(path.join(home, 'kit-tools', 'kit-approve.cjs')), 'install user landed kit-tools/kit-approve.cjs');
 	// The guard files a hook or a git hook loads by path: missing, each fails closed or goes silent at run time.
-	for (const rel of ['kit-tools/spof20-core.cjs', 'kit-hooks/judgment-guard.cjs', 'kit-tools/judgment-guard.mjs']) {
+	for (const rel of ['kit-tools/lock-core.cjs', 'kit-tools/spof20-core.cjs', 'kit-hooks/judgment-guard.cjs', 'kit-tools/judgment-guard.mjs']) {
 		say(fs.existsSync(path.join(home, ...rel.split('/'))), `install user landed ${rel}`);
 	}
 	const oldStarts = fs.readdirSync(path.join(home, 'kit-tools')).filter((n) => /^kit-start\./.test(n) && n !== 'kit-start.cjs');

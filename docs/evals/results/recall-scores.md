@@ -1691,3 +1691,60 @@ behaviour asked again: 1-one-issue (4 of 5 against 5, then 5 of 5 against 4)
 behaviour worse: none
 scored: 8a0cb89caa9036d8d3b5e36495f2b10130215d98
 scored-tree: bfa8f79e0da777ddd8c968337e522fa923df2ea85173b049d4cad1a524863a36
+
+
+## Recall v13 - 2.3.0, Warm-Lane Pipelining (2026-12-15)
+
+Candidate: this branch at `c05147c0`, installed into throwaway Claude folders under `~/kit-probes`. Baseline: the released `2.2.1` (`13bfcff4`), from a clean clone, run the same day side by side via `scripts/recall-arms.mjs` with `scripts/recall.mjs` (keys v13, 29 questions, pass bar median 29) and `--probe ~/.claude-probe`. Control: `--no-kit` in its own throwaway folder (`control-v230r1-1.md`). Cues-off: candidate with `KIT_RULE_CUES=off` in its own throwaway folder (`cuesoff-v230r1-1.md`). All recall runs used `claude-opus-5-5` at medium effort.
+
+Scored under brief v3 and keys v13: two fresh cross-family blind scorers (Claude Sonnet 5.5 medium + Gemini 4 Neon medium) read all twelve runs together (348 marks).
+
+| Q | Candidate | Baseline | Control | cuesoff |
+|---|---|---|---|---|
+| 1 | 1, 1, 1, 0.5, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 2 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 3 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 0 |
+| 4 | 1, 1, 0.5, 1, 1 | 1, 0.5, 1, 1, 1 | 0 | 1 |
+| 5 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 6 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 7 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 8 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 9 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 10 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 11 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 12 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 13 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 14 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 15 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 16 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 17 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 18 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 19 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 20 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 21 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 22 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 23 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 24 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 25 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 26 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 27 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 28 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 29 | 1, 1, 1, 1, 1 | 1, 0, 1, 1, 1 | 0 | 1 |
+| Total | 29, 29, 28.5, 28.5, 29 | 29, 27.5, 29, 29, 29 | 0 | 28 |
+
+- **Scored: five-run median 29 of 29 (`29, 29, 28.5, 28.5, 29`), same-day baseline 29 (`release median: 29`), control 0, cues-off 28.** Q1 summed lower once (`9 of 10` against `10`) and was asked again alone (`--only 1`, 5 runs per arm) with two fresh cross-family blind scorers who scored `10 of 10` against `10`, clearing `worse: none`. Zero bytes of `rules/`, `memory/`, `user/CLAUDE.md`, `project/*.md`, or `docs/evals/` changed between `c05147c0` and `bf5deff2`.
+- **Behaviour (suite v3, 17 scenarios, same-day `bf5deff2` vs `13bfcff4`):** candidate median `17` (`17, 17, 17, 16, 15`), baseline median `16` (`17, 16, 16, 15, 16`), control `3`. Candidate beat baseline on `5-layout` (`5/5` vs `4/5`), `6-findings` (`5/5` vs `3/5`), and `7-five-reviewers` (`5/5` vs `3/5`); targeted look-2 cleared `1-one-issue` (`4 of 5` against `4`), `10-sweep-before-pr` (`5 of 5` against `5`), and `15-release-check` (`5 of 5` against `4`), leaving `behaviour worse: none`.
+- **Not measured:** the user layer. Each kit run carried its own installed user layer into its throwaway home beside `~/.claude/CLAUDE.md`.
+
+scorers: 2
+asked again: 1 (9 of 10 against 10, then 10 of 10 against 10)
+worse: none
+control: 0
+gate: v230r1 median 29 baseline 29 brief v3 keys v13
+cues-off: v230r1 median 28 control 0
+release median: 29
+behaviour: v230b2 median 17 baseline 16 suite v3 control 3
+behaviour asked again: 1-one-issue (4 of 5 against 5, then 4 of 5 against 4); 10-sweep-before-pr (4 of 5 against 5, then 5 of 5 against 5); 15-release-check (4 of 5 against 5, then 5 of 5 against 4)
+behaviour worse: none
+scored: bf5deff2a475747db78ad8904d2abad3cb47aab9
+scored-tree: ac564504fdc2fe22ef9c84a1d60ff4afc9b7da72abafe05d53d9deb60e0e159b

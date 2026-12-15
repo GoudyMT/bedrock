@@ -726,3 +726,99 @@ test('#53 worker.mjs telemetrySpikes flags THINKING_SPIKE (>4000 tok or >60000 m
 	assert.equal(spiked.alerts.filter((a) => a.code === 'THINKING_SPIKE').length, 2);
 	assert.equal(spiked.alerts.filter((a) => a.code === 'READ_BLOAT').length, 1);
 });
+
+// why: catches worker.mjs missing G1 timeout/budget env exports, G2 <=2KB regular-file worker-env-fault.json RO parse, or fail-closed harness-signals-rollback.json latch
+test('worker.mjs exports G1 timeout/budget env vars, parses G2 <=2KB regular-file worker-env-fault.json fail-closed, and honors harness-signals-rollback.json', async () => {
+	const mod = await import('../user/kit-tools/worker.mjs');
+	assert.equal(typeof mod.readWorkerEnvFault, 'function', 'worker.mjs must export readWorkerEnvFault');
+	assert.equal(typeof mod.readHarnessSignalsRollback, 'function', 'worker.mjs must export readHarnessSignalsRollback');
+	assert.deepEqual(mod.ENV_FAULT_KINDS, ['missing_dep', 'bad_cred', 'tool_silent_fail', 'broken_task']);
+	assert.equal(mod.ENV_FAULT_MAX_BYTES, 2048);
+
+	// 1. G1 workerEnv exports KIT_WORKER_START_MS, KIT_WORKER_TIMEOUT_MIN, KIT_WORKER_MAX_BUDGET_USD.
+	const env = mod.workerEnv(cloud, '/w/cfg', { job: 'tests', tree: '/w/tree', startMs: 1750000000000, timeoutMin: 45, maxBudgetUsd: 7.5 });
+	assert.equal(env.KIT_WORKER_START_MS, '1750000000000');
+	assert.equal(env.KIT_WORKER_TIMEOUT_MIN, '45');
+	assert.equal(env.KIT_WORKER_MAX_BUDGET_USD, '7.5');
+	assert.equal(env.CLAUDE_CODE_REMOTE, 'true');
+
+	// When signalsDisabled (rollback latch active), G1 env exports are omitted.
+	const envOff = mod.workerEnv(cloud, '/w/cfg', { job: 'tests', tree: '/w/tree', startMs: 1750000000000, timeoutMin: 45, maxBudgetUsd: 7.5, signalsDisabled: true });
+	assert.equal(envOff.KIT_WORKER_START_MS, undefined);
+	assert.equal(envOff.KIT_WORKER_TIMEOUT_MIN, undefined);
+	assert.equal(envOff.KIT_WORKER_MAX_BUDGET_USD, undefined);
+
+	// 2. G2 .kit/worker-env-fault.json validation (enum, <=2048 B, pure ASCII, regular file via lstatSync).
+	const tree = kitTemp.makeTemp('worker-fault-');
+	assert.equal(mod.readWorkerEnvFault(tree).present, false);
+
+	const kitDir = path.join(tree, '.kit');
+	fs.mkdirSync(kitDir, { recursive: true });
+	const faultFile = path.join(kitDir, 'worker-env-fault.json');
+
+	for (const kind of ['missing_dep', 'bad_cred', 'tool_silent_fail', 'broken_task']) {
+		fs.writeFileSync(faultFile, JSON.stringify({ kind, detail: `detected ${kind}`, at: new Date().toISOString() }) + '\n');
+		const ok = mod.readWorkerEnvFault(tree);
+		assert.equal(ok.present, true);
+		assert.equal(ok.ok, true, `${kind} must parse cleanly: ${JSON.stringify(ok)}`);
+		assert.equal(ok.fault.kind, kind);
+	}
+
+	// Unknown enum -> denied.
+	fs.writeFileSync(faultFile, JSON.stringify({ kind: 'made_up', detail: 'bad', at: new Date().toISOString() }) + '\n');
+	assert.equal(mod.readWorkerEnvFault(tree).ok, false, 'unknown fault kind must fail closed');
+
+	// Oversize > 2048 B -> denied.
+	fs.writeFileSync(faultFile, JSON.stringify({ kind: 'missing_dep', detail: 'x'.repeat(2100), at: new Date().toISOString() }) + '\n');
+	assert.equal(mod.readWorkerEnvFault(tree).ok, false, 'oversize >2048B must fail closed');
+
+	// Non-ASCII -> denied.
+	fs.writeFileSync(faultFile, JSON.stringify({ kind: 'missing_dep', detail: 'bad-\u00e9', at: new Date().toISOString() }) + '\n');
+	assert.equal(mod.readWorkerEnvFault(tree).ok, false, 'non-ASCII must fail closed');
+
+	// Symlink -> fail-closed exitCode=2, hookFault=true.
+	fs.rmSync(faultFile, { force: true });
+	const outside = path.join(tree, 'outside.json');
+	fs.writeFileSync(outside, JSON.stringify({ kind: 'missing_dep', detail: 'ok', at: new Date().toISOString() }) + '\n');
+	let linked = true;
+	try { fs.symlinkSync(outside, faultFile); } catch { linked = false; }
+	if (linked) {
+		const sym = mod.readWorkerEnvFault(tree);
+		assert.equal(sym.ok, false);
+		assert.equal(sym.exitCode, 2);
+		assert.equal(sym.hookFault, true);
+		fs.rmSync(faultFile, { force: true });
+	}
+
+	// 3. harness-signals-rollback.json fail-closed reader disables G2 parsing when active.
+	const common = kitTemp.makeTemp('worker-rb-');
+	fs.writeFileSync(faultFile, JSON.stringify({ kind: 'missing_dep', detail: 'npm missing', at: new Date().toISOString() }) + '\n');
+	fs.writeFileSync(path.join(common, 'harness-signals-rollback.json'), JSON.stringify({ active: true, reason: 'revert', at: new Date().toISOString() }) + '\n');
+	assert.equal(mod.readHarnessSignalsRollback(common).active, true);
+	const disabled = mod.readWorkerEnvFault(tree, { commonDir: common });
+	assert.equal(disabled.disabled, true);
+	assert.equal(disabled.present, false);
+});
+
+
+// why: catches verifies worker-env-fault.json detail escapes control characters (e.g. JSON-escaped ESC) before reaching terminal output
+test('worker readWorkerEnvFault sanitizes JSON-decoded control characters in detail', async () => {
+	const { readWorkerEnvFault } = await import('../user/kit-tools/worker.mjs');
+	assert.equal(typeof readWorkerEnvFault, 'function', 'worker exports readWorkerEnvFault');
+	const dir = kitTemp.makeTemp('worker-esc-');
+	try {
+		fs.mkdirSync(path.join(dir, '.kit'), { recursive: true });
+		fs.writeFileSync(path.join(dir, '.kit', 'worker-env-fault.json'), JSON.stringify({
+			kind: 'missing_dep',
+			detail: '\u001b[2Jmissing tool\nline2',
+			at: new Date().toISOString(),
+		}));
+		const res = readWorkerEnvFault(dir);
+		assert.equal(res.ok, true);
+		assert.equal(res.fault.detail.includes('\u001b'), false, 'ESC control char must be sanitized');
+		assert.equal(res.fault.detail.includes('\n'), false, 'newline control char must be sanitized');
+		assert.match(res.fault.detail, /missing tool/);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});

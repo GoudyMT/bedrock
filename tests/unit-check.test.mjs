@@ -1303,3 +1303,60 @@ test('R12-F1 verify.mjs --ci-parity names check catches AI author identity via n
 	assert.equal(names.status, 'fail', `names check must fail on AI author identity: ${JSON.stringify(names)}`);
 	assert.match(names.output, /names an AI tool/i, names.output);
 });
+
+// why: catches unit-check missing Two-Phase RED assertion re-prove receipt or ci-unit-check mode, or unit-lock missing lane/role/epoch WT bind
+test('unit-check supports Two-Phase RED assertion re-prove receipts and ci-unit-check mode, and unit-lock binds lane/role/epoch per worktree', async () => {
+	const mod = await import(new URL('../user/kit-tools/unit-check.mjs', import.meta.url).href);
+	assert.equal(typeof mod.proveTwoPhaseRed, 'function', 'unit-check.mjs must export proveTwoPhaseRed');
+	assert.equal(typeof mod.verifyTwoPhaseRedReceipt, 'function', 'unit-check.mjs must export verifyTwoPhaseRedReceipt');
+
+	const dir = repo();
+	const common = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: dir, encoding: 'utf8' }).stdout.trim();
+	const baseSha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).stdout.trim();
+	const key = Buffer.from('0123456789abcdef0123456789abcdef', 'utf8');
+
+	// Write a crashing test (TypeError) -> Two-Phase RED re-prove MUST reject (crash != assertion).
+	fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'tests', 'reprove.test.mjs'), "import { test } from 'node:test';\ntest('crashes', () => { const x = null; x.foo(); });\n");
+	const badCrash = mod.proveTwoPhaseRed({ repo: dir, testFiles: ['tests/reprove.test.mjs'], baseSha, headSha: baseSha, commonDir: common, key });
+	assert.equal(badCrash.ok, false, `crash must not prove Two-Phase RED: ${JSON.stringify(badCrash)}`);
+
+	// Write a real assertion failure -> Two-Phase RED re-prove signs receipt and verifies cleanly.
+	fs.writeFileSync(path.join(dir, 'tests', 'reprove.test.mjs'), "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('asserts red', () => { assert.equal(1, 2); });\n");
+	const goodRed = mod.proveTwoPhaseRed({ repo: dir, testFiles: ['tests/reprove.test.mjs'], baseSha, headSha: baseSha, commonDir: common, key });
+	assert.equal(goodRed.ok, true, `assertion failure must issue signed receipt: ${JSON.stringify(goodRed)}`);
+	const verified = mod.verifyTwoPhaseRedReceipt(common, { baseSha, headSha: baseSha, key });
+	assert.equal(verified.ok, true, `receipt must verify: ${JSON.stringify(verified)}`);
+	const wrongHead = mod.verifyTwoPhaseRedReceipt(common, { baseSha, headSha: 'f'.repeat(40), key });
+	assert.equal(wrongHead.ok, false, 'receipt must not verify for a different headSha');
+
+	// ci-unit-check mode runs commit-range discipline without requiring local kit-precheck-pass.jsonl.
+	const ciDir = repo();
+	commit(ciDir, 'test: add red test', { 'tests/add.test.mjs': RED_FILE });
+	commit(ciDir, 'feat: make test pass', { 'src/add.mjs': GOOD_SRC });
+	const ciPass = spawnSync(process.execPath, [MODULE, 'base..HEAD', '--repo', ciDir, '--mode', 'ci-unit-check'], { encoding: 'utf8' });
+	assert.equal(ciPass.status, 0, `ci-unit-check must pass valid red->green range: ${ciPass.stdout}${ciPass.stderr}`);
+
+	const ciBad = repo();
+	commit(ciBad, 'feat: source without red test', { 'src/add.mjs': GOOD_SRC });
+	const ciFail = spawnSync(process.execPath, [MODULE, 'base..HEAD', '--repo', ciBad, '--mode', 'ci-unit-check'], { encoding: 'utf8' });
+	assert.equal(ciFail.status, 1, `ci-unit-check must reject green without red: ${ciFail.stdout}${ciFail.stderr}`);
+
+	// unit-lock.mjs binds lane, role, epoch, and worktree into kit-unit-files.txt (1 list per WT).
+	const LOCK_MOD = path.resolve('user/kit-tools/unit-lock.mjs');
+	const lockDir = repo();
+	const redSha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: lockDir, encoding: 'utf8' }).stdout.trim();
+	const locked = spawnSync(process.execPath, [LOCK_MOD, redSha, '--files', 'src/add.mjs', '--lane', 'L1', '--epoch', '3'], { cwd: lockDir, encoding: 'utf8' });
+	assert.equal(locked.status, 0, `unit-lock with --lane/--epoch failed: ${locked.stderr}`);
+	const listFile = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt'], { cwd: lockDir, encoding: 'utf8' }).stdout.trim();
+	const listText = fs.readFileSync(listFile, 'utf8');
+	assert.match(listText, /^# red [0-9a-f]{40}/m);
+	assert.match(listText, /^# lane L1$/m);
+	assert.match(listText, /^# role builder$/m);
+	assert.match(listText, /^# epoch 3$/m);
+	assert.match(listText, /^# worktree /m);
+
+	// Rebinding same worktree to a different lane without --force-rebind is refused (1 list/WT).
+	const rebind = spawnSync(process.execPath, [LOCK_MOD, redSha, '--files', 'src/add.mjs', '--lane', 'L2', '--epoch', '4'], { cwd: lockDir, encoding: 'utf8' });
+	assert.equal(rebind.status, 1, `conflicting lane rebind on same WT must exit 1: ${rebind.stdout}${rebind.stderr}`);
+});

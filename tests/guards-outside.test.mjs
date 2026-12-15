@@ -2067,7 +2067,7 @@ test('the guard start script retries once, names why a start failed, and lets on
 	// Always slow: denied with the cause, inside Claude Code's 10 second hook limit.
 	const stuck = h.run(h.launcher('stuck', 'setTimeout(()=>{},20000);'));
 	assert.equal(said(stuck).permissionDecision, 'deny');
-	assert.match(said(stuck).permissionDecisionReason, /did not answer within 4 seconds, twice/);
+	assert.match(said(stuck).permissionDecisionReason, /did not answer within its \d+ ms nested budget/); // pin: 1 (SPOF-12 timeout cause)
 	assert.match(said(stuck).permissionDecisionReason, STOP);
 	assert.ok(stuck.ms < 10000, `${stuck.ms} ms`);
 	assert.equal(fs.readFileSync(h.count, 'utf8'), '2');

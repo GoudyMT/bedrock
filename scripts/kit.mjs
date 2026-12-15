@@ -189,6 +189,171 @@ function guardProfile(ctx, kitInfo) {
 // config is rendered into the installed files, and the script decides what install does.
 const RELEASE_PATHS = ['user', 'project', 'memory', 'scripts', 'VERSION', 'kit.config.json'];
 
+// Release-copy install guard: ships in code-constant shadow mode (no env override).
+export const RELEASE_COPY_GUARD_MODE = 'shadow';
+const RELEASE_COPY_AGENT_ENV = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'AI_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'CI', 'GITHUB_ACTIONS'];
+
+function realCanonicalPath(p) {
+  const abs = path.resolve(String(p || '.'));
+  const tail = [];
+  let cur = abs;
+  while (!fs.existsSync(cur) && path.dirname(cur) !== cur) {
+    tail.unshift(path.basename(cur));
+    cur = path.dirname(cur);
+  }
+  try { return path.join(fs.realpathSync.native(cur), ...tail); } catch { return abs; }
+}
+
+function normPathCase(p) {
+  return process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p;
+}
+
+function sameCanonicalPath(a, b) {
+  return normPathCase(realCanonicalPath(a)) === normPathCase(realCanonicalPath(b));
+}
+
+function isUnderCanonical(child, parent) {
+  const c = normPathCase(realCanonicalPath(child));
+  const p = normPathCase(realCanonicalPath(parent));
+  const sep = p.endsWith(path.sep) ? p : p + path.sep;
+  return c === p || c.startsWith(sep);
+}
+
+/**
+ * Evaluate release-copy install hygiene for install user and install project.
+ * Ignores any KIT_G7_MODE env override; mode is controlled strictly by the code constant.
+ */
+export function checkReleaseCopy({
+  kit,
+  home,
+  target = 'user',
+  fromSource = false,
+  unreleased = false,
+  repairing = false,
+  env = process.env,
+  isTTY = Boolean(process.stdin.isTTY && process.stdout.isTTY),
+  mode = RELEASE_COPY_GUARD_MODE,
+  userHomes = null,
+  tmpRoot = null,
+} = {}) {
+  const resolvedMode = mode === 'enforce' ? 'enforce' : 'shadow';
+  const homes = [];
+  if (Array.isArray(userHomes) && userHomes.length) {
+    for (const h of userHomes) if (h) homes.push(realCanonicalPath(h));
+  } else {
+    try { const u = os.userInfo().homedir; if (u) homes.push(realCanonicalPath(u)); } catch { /* fallback */ }
+    try { const h = os.homedir(); if (h) homes.push(realCanonicalPath(h)); } catch { /* fallback */ }
+  }
+  const uniqHomes = [...new Set(homes.map((h) => normPathCase(h)))].map((k) => homes.find((h) => normPathCase(h) === k));
+  const canonHome = realCanonicalPath(home);
+  const canonTmp = realCanonicalPath(tmpRoot || os.tmpdir());
+  const realClaudeDirs = uniqHomes.map((u) => realCanonicalPath(path.join(u, '.claude')));
+
+  // Carveout (a): canonical home inside tmpdir, not real ~/.claude, and tmpdir is not user home or a parent of it.
+  const tmpSafe = isUnderCanonical(canonHome, canonTmp)
+    && !realClaudeDirs.some((rc) => sameCanonicalPath(canonHome, rc) || isUnderCanonical(canonHome, rc))
+    && !uniqHomes.some((uh) => sameCanonicalPath(canonTmp, uh) || isUnderCanonical(uh, canonTmp));
+  if (tmpSafe) {
+    return { carvedOut: 'tmpdir', signals: [], reasons: [], wouldBlock: false, blocked: false, shadow: resolvedMode === 'shadow', mode: resolvedMode, role: '' };
+  }
+
+  // Carveout (b): strictly GITHUB_ACTIONS==='true' (not CI), under <userHome>/kit-probes, and no CLAUDECODE or AI_AGENT.
+  // The probes folder must be a plain directory (not a link or junction), the home must not be or sit under a real
+  // Claude folder, and no agent marker may be set (only CI and GITHUB_ACTIONS are expected here).
+  const notLink = (p) => { try { return !fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
+  const ciProbesSafe = env.GITHUB_ACTIONS === 'true'
+    && RELEASE_COPY_AGENT_ENV.every((k) => k === 'CI' || k === 'GITHUB_ACTIONS' || !env[k])
+    && !realClaudeDirs.some((rc) => sameCanonicalPath(canonHome, rc) || isUnderCanonical(canonHome, rc))
+    && uniqHomes.some((uh) => notLink(path.join(uh, 'kit-probes')) && isUnderCanonical(canonHome, path.join(uh, 'kit-probes')));
+  if (ciProbesSafe) {
+    return { carvedOut: 'ci-probes', signals: [], reasons: [], wouldBlock: false, blocked: false, shadow: resolvedMode === 'shadow', mode: resolvedMode, role: '' };
+  }
+
+  const ownerTty = Boolean(isTTY) && !RELEASE_COPY_AGENT_ENV.some((k) => Boolean(env[k]));
+  // kit.role comes from the repo's own config only: no include file, and no GIT_CONFIG_* variable can set it.
+  const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_CONFIG')));
+  const git = (...a) => spawnSync('git', ['-C', kit, ...NO_PROGRAMS, ...a], { encoding: 'utf8', cwd: SAFE_CWD, env: gitEnv });
+  const roleRes = git('config', '--local', '--no-includes', '--get', 'kit.role');
+  const role = roleRes.status === 0 ? roleRes.stdout.trim().toLowerCase() : '';
+  const signals = [];
+  const reasons = [];
+
+  if (unreleased && !ownerTty) {
+    signals.push('TTY:unreleased');
+    reasons.push('--unreleased onto a non-carved Claude config folder requires an interactive owner terminal.');
+  }
+
+  if (fromSource) {
+    if (!ownerTty) {
+      signals.push('TTY:from-source');
+      reasons.push('--from-source requires an interactive owner terminal with no agent or CI markers.');
+    }
+    const wouldBlock = reasons.length > 0;
+    return { carvedOut: null, signals, reasons, wouldBlock, blocked: wouldBlock && resolvedMode === 'enforce', shadow: resolvedMode === 'shadow', mode: resolvedMode, role };
+  }
+
+  // Source checkout signals: S1 (attached branch or linked worktree), S3 (>1 worktree), S4 (>1 branch), S5 (kit.role=source).
+  const gitDirRes = git('rev-parse', '--path-format=absolute', '--git-dir');
+  const commonDirRes = git('rev-parse', '--path-format=absolute', '--git-common-dir');
+  if (gitDirRes.status === 0 && commonDirRes.status === 0 && !sameCanonicalPath(gitDirRes.stdout.trim(), commonDirRes.stdout.trim())) {
+    signals.push('S1:worktree');
+    reasons.push('this kit folder is a linked git worktree, not a standalone release copy.');
+  }
+  const symHead = git('symbolic-ref', '-q', 'HEAD');
+  if (symHead.status === 0 && symHead.stdout.trim()) {
+    signals.push('S1:branch');
+    reasons.push(`this kit folder is on branch ${symHead.stdout.trim().replace(/^refs\/heads\//, '')}, not detached at a release tag.`);
+  }
+  const wtList = git('worktree', 'list', '--porcelain');
+  if (wtList.status === 0) {
+    const wtCount = wtList.stdout.split(/\r?\n/).filter((l) => l.startsWith('worktree ')).length;
+    if (wtCount > 1) {
+      signals.push('S3:multi-worktree');
+      reasons.push(`this kit repository has ${wtCount} worktrees (looks like a development checkout).`);
+    }
+  }
+  const brList = git('for-each-ref', '--format=%(refname:short)', 'refs/heads');
+  if (brList.status === 0) {
+    const brCount = brList.stdout.split(/\r?\n/).filter(Boolean).length;
+    if (brCount > 1) {
+      signals.push('S4:multi-branch');
+      reasons.push(`this kit repository has ${brCount} local branches (looks like a development checkout).`);
+    }
+  }
+  if (role === 'source') {
+    signals.push('S5:role-source');
+    reasons.push('git config kit.role is set to source on this checkout.');
+  }
+
+  // Directional S2 + cold unmarked TTY check when no source checkout signal fired.
+  if (!signals.length) {
+    const stamp = readStamp(path.join(home, STAMP_USER));
+    const existingKitDir = stamp && typeof stamp.kitDir === 'string' && stamp.kitDir.trim() ? stamp.kitDir.trim() : '';
+    if (existingKitDir) {
+      const samePath = sameCanonicalPath(existingKitDir, kit);
+      if (!samePath && role !== 'release') {
+        signals.push('S2:moved-unmarked');
+        reasons.push(`moving installed kitDir from ${toPosix(existingKitDir)} to ${toPosix(kit)} requires git config kit.role release on the new release copy.`);
+      }
+    } else if (role !== 'release' && !repairing && !ownerTty) {
+      signals.push('TTY:cold-unmarked');
+      reasons.push(`cold unmarked install ${target} onto ${toPosix(home)} requires an interactive owner terminal or kit.role=release.`);
+    }
+  }
+
+  const wouldBlock = reasons.length > 0;
+  return {
+    carvedOut: null,
+    signals,
+    reasons,
+    wouldBlock,
+    blocked: wouldBlock && resolvedMode === 'enforce',
+    shadow: resolvedMode === 'shadow',
+    mode: resolvedMode,
+    role,
+  };
+}
+
 /**
  * Whether the kit folder is a release: HEAD exactly at tag v<VERSION>, and nothing changed, new or ignored under
  * the paths install copies. Only the CLI asks; install() itself also runs on fixture folders with no git.
@@ -3576,9 +3741,21 @@ function main(argv) {
       process.exitCode = 1;
       return;
     }
+    const fromSource = argv.includes('--from-source');
+    const unreleasedFlag = argv.includes('--unreleased');
+    const rcGuard = checkReleaseCopy({ kit, home, target, fromSource, unreleased: unreleasedFlag, repairing });
+    if (rcGuard.blocked) {
+      console.error(['Install refused: this kit folder failed the release-copy guard.', ...rcGuard.reasons.map((p) => '    ' + p),
+        '    Fix: install from a dedicated release copy (git config kit.role release) or run with --from-source in your own terminal.'].join('\n'));
+      process.exitCode = 1;
+      return;
+    }
+    if (rcGuard.wouldBlock && rcGuard.shadow) {
+      console.error(`SHADOW (release-copy guard): ${rcGuard.signals.join(', ')} - ${rcGuard.reasons.join(' ')}`);
+    }
     // Installs run only from a release, or by name for a throwaway test (the owner, 2026-11-02).
     const rel = releaseState(kit);
-    if (rel.problems.length && !argv.includes('--unreleased')) {
+    if (rel.problems.length && !unreleasedFlag) {
       console.error(['Install refused: this kit folder is not a release.', ...rel.problems.map((p) => '    ' + p),
         `    Fix: commit or drop any changes above, then check out the newest release tag (${releaseCheckout(kit, newestTag(kit))}), or add --unreleased for a throwaway test install.`].join('\n'));
       process.exitCode = 1;

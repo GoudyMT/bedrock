@@ -1,10 +1,71 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, openSync, fstatSync, readSync, closeSync, readFileSync, constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import safeSpawn from './safe-spawn.cjs';
 import { carriesPhrase } from './canary-phrase.mjs';
 import { versionBumpCheck } from './version-bump-check.mjs';
 import { attributionFaults, entities } from './no-attribution.mjs';
 import { checkSection, locateAll, claimedMoves, CHART_LINE, SHOT_LINE, SCREEN_LINE, PRIVATE, repoOf } from './visuals.mjs';
+
+// PR Body v4 Option B L1.1..L1.4 gates (from 2.3.0): code-constant shadow/observe mode until soak graduation.
+const PR_BODY_V4_GATE_MODE = 'shadow';
+const V4_ROLLBACK_FILE = 'evt-0422-pr-body-v4-rollback.json';
+const V4_ROLLBACK_MAX_BYTES = 4096;
+const INTERNAL_ID_PATTERNS = [
+	/\bEVT-\d+\b/i,
+	/\bRETRO-G\d+\b/i,
+	/\bIntake\s+#\d+/i,
+	/\bWeekly\s+#\d+/i,
+	/\bSPOF-\d+\b/i,
+	/\bNG\s+#\d+/i,
+	/\bK\d{2,4}\b/,
+	/\bU[1-9]\b/,
+];
+const HOLLOW_WHY_RE = /^(?:because\s+(?:it\s+is\s+)?(?:needed|required|better)|per\s+spec|see\s+above|fixes?\s+(?:the\s+)?issue|improves?\s+things?|tbd|todo)\.?$/i;
+const SCRIPT_PATH_RE = /(?:scripts|project\/\.claude|user\/kit-tools|user\/kit-hooks|user\/skills)\/[\w./-]+\.(?:mjs|cjs|js)\b|\b[\w-]+\.(?:mjs|cjs)\b/i;
+
+function semverParts(ver) {
+	const p = String(ver || '').replace(/^v/, '').split('.').map(Number);
+	return p.length === 3 && p.every((n) => Number.isInteger(n) && n >= 0) ? p : null;
+}
+function semverAtLeast(ver, floor) {
+	const p = semverParts(ver);
+	if (!p) return false;
+	return p[0] > floor[0] || (p[0] === floor[0] && (p[1] > floor[1] || (p[1] === floor[1] && p[2] >= floor[2])));
+}
+function isPatchSemver(ver) {
+	const p = semverParts(ver);
+	return Boolean(p && p[2] > 0);
+}
+function v4RollbackState(repoRoot) {
+	if (process.env.CI === '1' || process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true') return { rolled: false, fault: null };
+	const common = safeSpawn.gitRead(repoRoot, ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
+	if (common.status !== 0) return { rolled: false, fault: null };
+	const at = path.join(path.resolve(repoRoot, common.stdout.trim()), V4_ROLLBACK_FILE);
+	const bad = { rolled: false, fault: `${V4_ROLLBACK_FILE} is not a plain ASCII file <= ${V4_ROLLBACK_MAX_BYTES} bytes` };
+	try {
+		if (!lstatSync(at).isFile()) return bad;
+	} catch (e) {
+		return e.code === 'ENOENT' ? { rolled: false, fault: null } : bad;
+	}
+	let fd = null;
+	try {
+		fd = openSync(at, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
+		const st = fstatSync(fd);
+		if (!st.isFile() || st.size > V4_ROLLBACK_MAX_BYTES) return bad;
+		const buf = Buffer.alloc(st.size);
+		readSync(fd, buf, 0, st.size, 0);
+		const txt = buf.toString('utf8');
+		if (!/^[\x09\x0a\x0d\x20-\x7e]*$/.test(txt)) return bad;
+		const parsed = JSON.parse(txt);
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return bad;
+		const flag = typeof parsed.rollback === 'boolean' ? parsed.rollback : typeof parsed.active === 'boolean' ? parsed.active : null;
+		return flag === null ? bad : { rolled: flag, fault: null };
+	} catch {
+		return bad;
+	} finally {
+		if (fd !== null) closeSync(fd);
+	}
+}
 
 // The large-PR body audit: a feature or large PR body that is detailed but not a text wall. The
 // changes read as a before / after table; decisions and the review stay on screen. T13 (the owner, 2026-11-10): what
@@ -13,7 +74,9 @@ import { checkSection, locateAll, claimedMoves, CHART_LINE, SHOT_LINE, SCREEN_LI
 // Small PRs (docs, chore, test, bump, a quality-of-life fix) keep their own short form: pr-body-audit-lean.mjs.
 // // Usage: node .claude/pr-body-audit.mjs <body.md> "<title>"
 
-const [file, title, number] = process.argv.slice(2);
+const rawCliArgs = process.argv.slice(2);
+const v4EnforceFlag = rawCliArgs.includes('--v4-enforce') || PR_BODY_V4_GATE_MODE === 'enforce';
+const [file, title, number] = rawCliArgs.filter((a) => a !== '--v4-enforce');
 // The squash subject on main is the title plus " (#n)": with no number yet, room is kept for four digits (K16).
 const squash = title.length + (/^\d+$/.test(number || '') ? number.length + 4 : 8);
 
@@ -45,6 +108,7 @@ const lines = body.split('\n');
 const BOUNDARY_START = '**Start Agent Review**';
 const rows = [];
 const row = (name, ok, detail) => rows.push({ name, ok, detail });
+const v4Row = (name, ok, detail) => rows.push({ name, ok: ok || !v4EnforceFlag, shadow: !ok && !v4EnforceFlag, detail });
 
 // The body as the page shows it: a fenced block (0-3 spaces, backticks or tildes), an indented code block after a blank
 // line and a [ref]: definition are blanked, line for line, so a line number still points at the body. This runs before
@@ -296,9 +360,29 @@ if (DUAL) {
 	// A dual Visuals section is pictures with a What to look at line each, and the card's metric lines. It runs through the
 	// same section check as any other (leaks, HTML images, links, repo, record), in its pictures shape: every image pinned
 	// to a full commit under docs/visuals/, one "What to look at:" line per picture, and no table or chart block.
-	const faults = checkSection(body.replace(/\r\n/g, '\n'), '###', { require: true, repo: originRepo, record, pictures: true, look: true });
+	const v4VisShadows = [];
+	const h1VerMatch = /^## [^\n]+ \(v(\d+\.\d+\.\d+)\)$/.exec(lines[0]);
+	const bodyVer = (h1VerMatch && h1VerMatch[1]) || repoVersion;
+	let cfgFormat = undefined;
+	try { cfgFormat = JSON.parse(readFileSync(path.join(root, 'kit.config.json'), 'utf8')).cardFormat; } catch { /* none */ }
+	const v4Latch = v4RollbackState(root);
+	if (v4Latch.fault) row('v4 rollback latch is valid', false, v4Latch.fault);
+	const v4Active = semverAtLeast(bodyVer, [2, 3, 0]) && cfgFormat !== 'value' && !v4Latch.rolled;
+	const faults = checkSection(body.replace(/\r\n/g, '\n'), '###', {
+		require: true,
+		repo: originRepo,
+		record,
+		pictures: true,
+		look: true,
+		version: v4Active ? bodyVer : undefined,
+		root: v4Active ? root : null,
+		base: v4Active ? base : null,
+		v4Mode: v4Active ? (v4EnforceFlag ? 'enforce' : 'shadow') : 'shadow',
+		onShadow: (hits) => v4VisShadows.push(...hits),
+	});
 	if (visualsSections.some((s) => s.fold)) faults.push('Visuals: a dual body shows its Visuals open, never folded');
 	row('Visuals: pinned pictures, each with What to look at', faults.length === 0, faults.join('; ') || `${visualsSections.length} section`);
+	if (v4Active && v4VisShadows.length) v4Row('Visuals (v4 L1.1): fresh release visuals', false, v4VisShadows.join('; '));
 } else {
 	const visualsFaults = checkSection(body.replace(/\r\n/g, '\n'), '###', { repo: originRepo, record });
 	row('Visuals: numbers, chart and why lines check out', visualsFaults.length === 0, visualsFaults.join('; ') || (visualsSections.length ? 'checked' : 'no section'));
@@ -408,7 +492,12 @@ row(`size: at most ${TOTAL_MAX} words in all`, total <= TOTAL_MAX, `${total} wor
 row(`size: at most ${VISIBLE_MAX} words on screen`, visible <= VISIBLE_MAX, `${visible} words`);
 // Intake #50 stage 2: the prose a reader meets before opening a fold. Tables, headings, code and retest: receipts are
 // not prose.
-const PROSE_MAX = DUAL ? 600 : 300;
+const h1VerForCap = (DUAL && (/^## [^\n]+ \(v(\d+\.\d+\.\d+)\)$/.exec(lines[0]) || [])[1]) || repoVersion;
+const PROSE_MAX = DUAL
+	? (semverAtLeast(h1VerForCap, [2, 3, 0]) && !isPatchSemver(h1VerForCap) && record && Array.isArray(record.lockedItems)
+		? Math.min(850, 600 + Math.max(0, record.lockedItems.length - 6) * 20)
+		: 600)
+	: 300;
 const onScreen = wordCount(visibleText(counted.replace(/^ {0,3}(```|~~~)[^\n]*\n[\s\S]*?^ {0,3}\1[^\n]*$/gm, ''))
 	.split('\n').filter((l) => !/^\s*(?:\||#{1,6} |<\/?(?:details|summary)\b|retest: |\*\*(?:End Human|Start Agent) Review\*\*\s*$|---\s*$)/.test(l)).map((l) => l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')).join('\n'));
 row(`size: at most ${PROSE_MAX} words of prose above the folds`, onScreen <= PROSE_MAX, `${onScreen} words`);
@@ -535,6 +624,85 @@ if (DUAL) {
 		return ok ? [] : [blk.line];
 	});
 	row('bars only on measured metrics, to scale, with a receipt', badBars.length === 0, badBars.length ? `lines ${badBars}` : 'none unmeasured');
+
+	// PR Body v4 Option B L1.2..L1.4 checks (>= 2.3.0; code-constant shadow mode unless --v4-enforce / graduated).
+	const dualVer = ((/^## [^\n]+ \(v(\d+\.\d+\.\d+)\)$/.exec(lines[0]) || [])[1]) || repoVersion;
+	let dualCfgFmt = undefined;
+	try { dualCfgFmt = JSON.parse(readFileSync(path.join(root, 'kit.config.json'), 'utf8')).cardFormat; } catch { /* none */ }
+	const dualLatch = v4RollbackState(root);
+	if (semverAtLeast(dualVer, [2, 3, 0]) && dualCfgFmt !== 'value' && !dualLatch.rolled) {
+		const patchVer = isPatchSemver(dualVer);
+		const humanLines = pageLines.slice(0, endLineIdx < 0 ? pageLines.length : endLineIdx);
+		// L1.4: ban internal IDs and - Covers: above **End Human Review**.
+		const idLeaks = [];
+		const coversAbove = [];
+		for (let i = 0; i < humanLines.length; i++) {
+			const ln = humanLines[i];
+			const hit = INTERNAL_ID_PATTERNS.find((re) => re.test(ln));
+			if (hit) idLeaks.push(`${hit} @${i + 1}`);
+			if (/^\s*-\s*Covers:/i.test(ln)) coversAbove.push(i + 1);
+		}
+		v4Row('no internal IDs above End Human Review', idLeaks.length === 0, idLeaks.join(', ') || 'none');
+		v4Row('no - Covers: above End Human Review', coversAbove.length === 0, coversAbove.length ? `lines ${coversAbove}` : 'none');
+
+		if (!patchVer) {
+			// L1.4: area title, - Why: (>=20ch,>=4w,non-hollow), - Impact: (>=12ch,>=3w).
+			const areaIssues = [];
+			for (const p of parts) {
+				const hdr = p.split('\n')[0] || '';
+				if (SCRIPT_PATH_RE.test(hdr)) areaIssues.push(`${hdr}: script path in title`);
+				const whyM = /^- Why:\s+(.+)$/m.exec(p);
+				const whyTxt = whyM ? whyM[1].trim() : '';
+				if (whyTxt.length < 20 || whyTxt.split(/\s+/).filter(Boolean).length < 4 || HOLLOW_WHY_RE.test(whyTxt)) {
+					areaIssues.push(`${hdr}: - Why: needs >=20 chars, >=4 words, non-hollow`);
+				}
+				const impM = /^- Impact:\s+(.+)$/m.exec(p);
+				const impTxt = impM ? impM[1].trim() : '';
+				if (impTxt.length < 12 || impTxt.split(/\s+/).filter(Boolean).length < 3) {
+					areaIssues.push(`${hdr}: - Impact: needs >=12 chars and >=3 words`);
+				}
+			}
+			v4Row('human areas have plain Why and Impact lines', areaIssues.length === 0, areaIssues.join('; ') || 'ok');
+
+			// L1.2: folded Catch-up record holds #### Machine receipts with 0 nested <details> and covers lockedItems[].
+			const hasNestedFold = CATCH_UP !== null && /<details\b/i.test(CATCH_UP);
+			const receiptsIdx = CATCH_UP !== null ? CATCH_UP.indexOf('#### Machine receipts') : -1;
+			const receiptsBlock = receiptsIdx >= 0 ? CATCH_UP.slice(receiptsIdx) : '';
+			const parsedCovers = new Set();
+			if (receiptsBlock) {
+				const cleanReceipts = shownLines(receiptsBlock.split('\n')).page.map((l) => entities(l));
+				for (const rl of cleanReceipts) {
+					const cm = /^\s*-\s*Covers:\s*(.+)$/i.exec(rl);
+					if (!cm) continue;
+					for (const part of cm[1].split(',')) {
+						const id = part.trim().replace(/^`+|`+$/g, '').trim();
+						if (id) parsedCovers.add(id);
+					}
+				}
+			}
+			let receiptDetail = 'found';
+			let receiptsOk = CATCH_UP !== null && !hasNestedFold && receiptsIdx >= 0;
+			if (hasNestedFold) receiptDetail = 'nested <details> inside Catch-up record';
+			else if (receiptsIdx < 0) receiptDetail = 'missing #### Machine receipts in Catch-up record';
+			else if (record && Array.isArray(record.lockedItems) && record.lockedItems.length) {
+				const missingIds = record.lockedItems.filter((id) => !parsedCovers.has(id));
+				if (missingIds.length) { receiptsOk = false; receiptDetail = `missing lockedItems: ${missingIds.join(', ')}`; }
+			}
+			v4Row('folded Machine receipts cover lockedItems with no nested folds', receiptsOk, receiptDetail);
+
+			// L1.3: >50% non-metric scope requires **Non-metric scope:** above and - No-metric: below.
+			if (record && record.card && Array.isArray(record.lockedItems) && record.lockedItems.length) {
+				const metricIds = new Set((record.card.metrics || []).filter((m) => m && ['measured', 'modeled'].includes(m.basis)).flatMap((m) => Array.isArray(m.itemIds) ? m.itemIds : []));
+				const noMetricIds = new Set((record.card.noMetricItems || []).map((x) => x && x.id).filter(Boolean));
+				const nonMetricOnly = record.lockedItems.filter((id) => noMetricIds.has(id) && !metricIds.has(id)).length;
+				if (nonMetricOnly > record.lockedItems.length / 2) {
+					const hasAbove = /\*\*Non-metric scope:\*\*\s+\S/.test(humanShown);
+					const hasBelow = CATCH_UP !== null && /^- No-metric:\s+\S/m.test(CATCH_UP);
+					v4Row('non-metric scope justification above and - No-metric: below', hasAbove && hasBelow, hasAbove && hasBelow ? 'present' : `above=${hasAbove}, below=${hasBelow}`);
+				}
+			}
+		}
+	}
 }
 
 // The agents' confirmation phrase never goes out (rule:agent-canary).
@@ -544,7 +712,7 @@ row('no confirmation phrase', !carriesPhrase(body), 'rule:agent-canary');
 const bump = versionBumpCheck(body);
 row('version bumped, or no user-facing change', bump.ok, bump.detail);
 
-for (const r of rows) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name.padEnd(46)} ${r.detail}`);
+for (const r of rows) console.log(`${r.shadow ? 'SHADOW' : r.ok ? 'PASS' : 'FAIL'}  ${r.name.padEnd(46)} ${r.detail}`);
 const passed = rows.every((r) => r.ok);
 console.log(passed ? 'AUDIT PASSED' : 'AUDIT FAILED');
 process.exitCode = passed ? 0 : 1;

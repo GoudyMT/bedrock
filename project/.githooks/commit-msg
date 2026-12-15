@@ -6,4 +6,10 @@ check="$(dirname "$0")/../.claude/name-check.mjs"
 # Both checks run, so a refused author does not hide a refused message (the build 23a sweep).
 node "$check" ident; who=$?
 node "$check" message "$1"; what=$?
-[ "$who" -eq 0 ] && [ "$what" -eq 0 ]
+lane_ctl="${KIT_CLAUDE_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}/kit-tools/lane-ctl.mjs"
+if [ -f "$lane_ctl" ]; then
+	node "$lane_ctl" commit-msg "$1"; lane=$?
+else
+	lane=0
+fi
+[ "$who" -eq 0 ] && [ "$what" -eq 0 ] && [ "$lane" -eq 0 ]

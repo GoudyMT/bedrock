@@ -59,6 +59,7 @@ function failed(error) {
 // A plugin role is named kit:builder, so a role matches by its last name after a colon, as sweep-guard matches it.
 const LISTED_ROLE = /(^|:)(builder|tester|writer)$/i;
 const BUILDER_ROLE = /(^|:)builder$/i;
+const TESTER_ROLE = /(^|:)tester$/i;
 const BUILDER_TESTER_ROLE = /(^|:)(builder|tester)$/i;
 const SHELL_TOOL = /^(Bash|PowerShell)$/;
 // U4 (build 24): the unit list's name. A builder edits neither a test file (why-rule.cjs's isTestFile) nor the list,
@@ -81,6 +82,74 @@ const norm = (p) => {
 
 const listOf = (listFile) => fs.readFileSync(listFile, 'utf8').split(/\r?\n/).map(norm).filter((p) => p && !p.startsWith('#'));
 const outsideOf = (rel) => rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+
+function listMetaOf(listFile) {
+	const meta = {};
+	for (const line of fs.readFileSync(listFile, 'utf8').split(/\r?\n/)) {
+		const t = line.trim();
+		if (!t.startsWith('#')) continue;
+		const m = /^#\s*(lane|role|epoch|worktree)\s+(.+)$/i.exec(t);
+		if (m) meta[m[1].toLowerCase()] = m[2].trim();
+	}
+	return meta;
+}
+
+// Verify optional # lane / # role / # epoch / # worktree metadata embedded in kit-unit-files.txt.
+function laneBindRefusal(input, root, listFile) {
+	if (!listFile || !fs.existsSync(listFile)) return 0;
+	const meta = listMetaOf(listFile);
+	if (!meta.lane && !meta.role && !meta.epoch && !meta.worktree) return 0;
+	const callerRole = String(input.agent_type || '').toLowerCase().split(':').pop();
+	if (meta.role && callerRole && LISTED_ROLE.test(String(input.agent_type || '')) && callerRole !== meta.role.toLowerCase()) {
+		return refuse('Blocked: ', callerRole, ` does not match bound list role ${meta.role}.`);
+	}
+	if (meta.worktree) {
+		try {
+			if (norm(real(meta.worktree)) !== norm(root)) {
+				return refuse('Blocked: ', meta.lane || 'lane', ' list is bound to another worktree.');
+			}
+		} catch {
+			return refuse('Blocked: ', meta.lane || 'lane', ' worktree binding cannot be resolved.');
+		}
+	}
+	if (meta.epoch !== undefined) {
+		const boundEpoch = Number(meta.epoch);
+		if (!Number.isInteger(boundEpoch) || boundEpoch < 0) {
+			return refuse('Blocked: ', meta.lane || 'lane', ' has invalid epoch binding.');
+		}
+		if (input.lane_epoch !== undefined && Number(input.lane_epoch) !== boundEpoch) {
+			return refuse('Blocked: ', meta.lane || 'lane', ` stale epoch (${input.lane_epoch} != ${boundEpoch}).`);
+		}
+		const common = commonDirFs(root);
+		if (common && meta.lane) {
+			const statePath = path.join(common, 'kit-lane-state.json');
+			let st = null;
+			try { st = fs.lstatSync(statePath); } catch (e) { if (!e || e.code !== 'ENOENT') return refuse('Blocked: ', meta.lane, ' lane state cannot be inspected.'); }
+			if (st) {
+				if (st.isSymbolicLink() || !st.isFile() || st.size > 16384) {
+					return refuse('Blocked: ', meta.lane, ' lane state is a link or oversize.');
+				}
+				let doc;
+				try {
+					const fd = fs.openSync(statePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+					try { doc = JSON.parse(fs.readFileSync(fd, 'utf8')); } finally { fs.closeSync(fd); }
+				} catch {
+					return refuse('Blocked: ', meta.lane, ' lane state is unreadable.');
+				}
+				const entry = doc && doc.lanes && doc.lanes[meta.lane];
+				if (entry) {
+					if (entry.status === 'flushed' || entry.freshCheckerRequired) {
+						return refuse('Blocked: ', meta.lane, ' was flushed; fresh checker review required.');
+					}
+					if (Number.isInteger(entry.epoch) && entry.epoch !== boundEpoch) {
+						return refuse('Blocked: ', meta.lane, ` stale epoch (${boundEpoch} != ${entry.epoch}).`);
+					}
+				}
+			}
+		}
+	}
+	return 0;
+}
 
 // A refusal in at most 128 bytes: what, where, the fix and the next step. A long path keeps its end.
 const MAX_DENY = 128;
@@ -333,6 +402,8 @@ function writingCall(input, rootTop, listFile, targets) {
 	if (!listFile || !fs.existsSync(listFile)) return noList(input.agent_type);
 	if (targets.blind.length) return refuse('Blocked: ', String(input.tool_name), ' writes a target the fence cannot read. Name the file plainly, or use Edit.');
 	const root = real(rootTop);
+	const bindFault = laneBindRefusal(input, root, listFile);
+	if (bindFault) return bindFault;
 	const allowed = listOf(listFile);
 	for (const abs of targets.writes) {
 		const target = real(abs);
@@ -340,6 +411,7 @@ function writingCall(input, rootTop, listFile, targets) {
 		if (outsideOf(rel)) return refuse('Blocked: write outside your worktree: ', target, ". Write only your unit's files.");
 		if (hasHardLinks(abs) || (target !== abs && hasHardLinks(target))) return refuse('Blocked: ', rel, ' has multiple hard links (nlink > 1); refuse editing a shared inode.');
 		if (BUILDER_ROLE.test(String(input.agent_type)) && (whyRule.isTestFile(rel) || path.basename(rel) === LIST)) return refuse('Blocked: ', rel, ' is a test file or the unit list; a builder reports it to the lead.');
+		if (TESTER_ROLE.test(String(input.agent_type)) && (!whyRule.isTestFile(rel) || path.basename(rel) === LIST)) return refuse('Blocked: ', rel, ' is a source file; a tester edits test files only.');
 		if (!allowed.includes(norm(rel))) return offList(rel);
 	}
 	return 0;
@@ -375,13 +447,26 @@ function main(input) {
 		process.stderr.write(`Blocked: ${rel} has multiple hard links (nlink > 1); refuse editing a shared inode.\n`);
 		return 2;
 	}
+	const listFile = listPath(root);
+	hydrateIsolatedUnitList(input, path.resolve(top.stdout.trim()), listFile);
+	const warmRoleFence = (() => {
+		try {
+			if (listFile && fs.existsSync(listFile) && /^#\s*(?:lane|role)\s+\S/im.test(fs.readFileSync(listFile, 'utf8'))) return true;
+			const c = safeSpawn.gitRead(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
+			return c.status === 0 && fs.existsSync(path.join(c.stdout.trim(), 'kit-lane-state.json'));
+		} catch { return false; }
+	})();
 	if (BUILDER_ROLE.test(String(input.agent_type)) && (whyRule.isTestFile(rel) || path.basename(rel) === LIST)) {
 		process.stderr.write(`Blocked: ${rel} is a test file or the unit list, which a builder does not edit. Report it to the lead instead of editing it.\n`);
 		return 2;
 	}
-	const listFile = listPath(root);
-	hydrateIsolatedUnitList(input, path.resolve(top.stdout.trim()), listFile);
+	if (warmRoleFence && TESTER_ROLE.test(String(input.agent_type)) && (!whyRule.isTestFile(rel) || path.basename(rel) === LIST)) {
+		process.stderr.write(`Blocked: ${rel} is a source file, which a tester does not edit. Report it to the lead instead of editing it.\n`);
+		return 2;
+	}
 	if (listFile && fs.existsSync(listFile)) {
+		const bindFault = laneBindRefusal(input, root, listFile);
+		if (bindFault) return bindFault;
 		if (!listOf(listFile).includes(norm(rel))) return offList(rel);
 	} else if (LISTED_ROLE.test(String(input.agent_type))) {
 		// A builder, tester or writer edits only what the lead listed, so with no list it stops.

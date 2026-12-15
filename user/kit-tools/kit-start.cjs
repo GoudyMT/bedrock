@@ -11,7 +11,7 @@
 // hashed too. A changed or missing file blocks the call, and the block is logged in the git folder. The launcher runs
 // with KIT_START_PROTOCOL=1 and answers an allow with {"kitAck":true}, which is stripped here: on an event that can
 // stop a call, an empty, blank, unreadable or {} answer is no answer, and the call is denied. A launcher that cannot
-// start or does not answer in 4 seconds gets one fresh try, then the call is denied with the cause named.
+// start or does not answer within its nested Try-1/Try-2 budget gets one retry inside the host ceiling, then denies.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -28,6 +28,50 @@ const NEEDS_ACK = new Set(['PreToolUse', 'PreSkillShellCommand', 'PermissionRequ
 const BLOCKING_MODES = new Set(['', 'pre-tool', 'skill-shell', 'config-change']);
 // The events that read a permission decision; the other events read continue and decision.
 const PERMISSION_EVENTS = new Set(['PreToolUse', 'PreSkillShellCommand', 'PermissionRequest']);
+
+// SPOF-12: nested Try-1 (5500/3000) + Try-2 (3000/2400) = 8500 ms inside a 10 s host (1500 ms margin).
+// Smaller hosts shrink proportionally while preserving positive hostMarginMs and inner < outer invariants.
+// All timeout environment variables are ignored so a session cannot stretch or starve the guard budget.
+function budgetsFor(hostMs = 10000) {
+	const raw = hostMs === undefined || hostMs === null ? 10000 : Number(hostMs);
+	const h = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 10000;
+	if (h >= 10000) {
+		return {
+			hostMs: h,
+			totalMs: 8500,
+			hostMarginMs: h - 8500,
+			try1: { outerMs: 5500, innerMs: 3000 },
+			try2: { outerMs: 3000, innerMs: 2400 },
+		};
+	}
+	const scale = h / 10000;
+	const hostMarginMs = Math.max(1, Math.min(Math.max(1, Math.floor(h * 0.15)), Math.max(100, Math.round(1500 * scale))));
+	const totalMs = Math.max(4, h - hostMarginMs);
+	const try1Outer = Math.max(2, Math.floor(totalMs * (5500 / 8500)));
+	const try2Outer = Math.max(2, Math.min(try1Outer, totalMs - try1Outer));
+	const try1Inner = Math.max(1, Math.min(try1Outer - 1, Math.floor(try1Outer * (3000 / 5500))));
+	const try2Inner = Math.max(1, Math.min(try2Outer - 1, try1Inner, Math.floor(try2Outer * (2400 / 3000))));
+	return {
+		hostMs: h,
+		totalMs,
+		hostMarginMs,
+		try1: { outerMs: try1Outer, innerMs: try1Inner },
+		try2: { outerMs: try2Outer, innerMs: try2Inner },
+	};
+}
+
+function hasInversion(b) {
+	if (!b || typeof b !== 'object' || !b.try1 || !b.try2) return true;
+	const nums = [b.hostMs, b.totalMs, b.hostMarginMs, b.try1.outerMs, b.try1.innerMs, b.try2.outerMs, b.try2.innerMs];
+	if (!nums.every((n) => typeof n === 'number' && Number.isFinite(n))) return true;
+	if (b.hostMs <= 0 || b.totalMs <= 0 || b.hostMarginMs <= 0) return true;
+	if (b.totalMs + b.hostMarginMs > b.hostMs) return true;
+	if (b.try1.innerMs <= 0 || b.try2.innerMs <= 0) return true;
+	if (b.try1.innerMs >= b.try1.outerMs || b.try2.innerMs >= b.try2.outerMs) return true;
+	if (b.try2.innerMs > b.try1.innerMs || b.try2.outerMs > b.try1.outerMs) return true;
+	if (b.try1.outerMs + b.try2.outerMs > b.totalMs) return true;
+	return false;
+}
 
 function readStdin() {
 	try { return fs.readFileSync(0, 'utf8'); } catch { return ''; }
@@ -224,14 +268,23 @@ function main() {
 	env.KIT_START_PROTOCOL = KIT_START_PROTOCOL;
 	// The launcher gets the mode after its own path (session-start, config-change, pre-tool, skill-shell).
 	const argv = [LAUNCHER, ...process.argv.slice(3)];
-	const run = (node = process.execPath) => spawnSync(node, argv, { input: body, encoding: 'utf8', env, cwd: path.dirname(process.execPath), windowsHide: true, timeout: 4000 });
-	let r = run();
+	let budget = budgetsFor();
+	if (hasInversion(budget)) {
+		budget = { hostMs: 10000, totalMs: 8500, hostMarginMs: 1500, try1: { outerMs: 5500, innerMs: 3000 }, try2: { outerMs: 3000, innerMs: 2400 } };
+	}
+	const run = (node = process.execPath, timeout = budget.try1.outerMs) => spawnSync(node, argv, { input: body, encoding: 'utf8', env, cwd: path.dirname(process.execPath), windowsHide: true, timeout });
+	const startedAt = Date.now();
+	let r = run(process.execPath, budget.try1.outerMs);
 	if (r.error && r.error.code === 'ENOENT') {
 		// This node went away under us: a checked stand-in, found by the launcher just held to the install record.
 		let other = null;
 		try { other = require(path.resolve(LAUNCHER)).resolveNode({ recorded: null }); } catch { /* none */ }
-		if (other) r = run(other);
-	} else if (r.status !== 0) r = run();
+		const left = budget.totalMs - (Date.now() - startedAt);
+		if (other && left >= 200) r = run(other, Math.min(budget.try2.outerMs, left));
+	} else if (r.status !== 0) {
+		const left = budget.totalMs - (Date.now() - startedAt);
+		if (left >= 200) r = run(process.execPath, Math.min(budget.try2.outerMs, left));
+	}
 	const needsAck = NEEDS_ACK.has(event) || (!event && BLOCKING_MODES.has(mode));
 	if (r.status === 0) {
 		if (!needsAck) { countStart(true); process.stdout.write(r.stdout || ''); return; }
@@ -247,7 +300,7 @@ function main() {
 		process.stdout.write(answer);
 		return;
 	}
-	const cause = r.error && r.error.code === 'ETIMEDOUT' ? 'the kit guard launcher did not answer within 4 seconds, twice'
+	const cause = r.error && r.error.code === 'ETIMEDOUT' ? `the kit guard launcher did not answer within its ${budget.totalMs} ms nested budget (${budget.try1.outerMs} ms / ${budget.try2.outerMs} ms)`
 		: r.error ? 'node could not be started for the kit guard launcher (missing or not runnable)'
 		: `the kit guard launcher stopped with exit ${r.status}, twice`;
 	countStart(false);
@@ -255,11 +308,15 @@ function main() {
 	deny(denyEvent, cause);
 }
 
-try { main(); } catch (e) {
-	const msg = `the kit guard start script failed (${String((e && e.message) || e)})`;
-	const mode = process.argv[3] || '';
-	const ev = mode === 'config-change' ? 'ConfigChange' : mode === 'skill-shell' ? 'PreSkillShellCommand' : null;
-	logBlock(null, msg);
-	deny(ev, msg);
+module.exports = { budgetsFor, hasInversion };
+
+if (require.main === module) {
+	try { main(); } catch (e) {
+		const msg = `the kit guard start script failed (${String((e && e.message) || e)})`;
+		const mode = process.argv[3] || '';
+		const ev = mode === 'config-change' ? 'ConfigChange' : mode === 'skill-shell' ? 'PreSkillShellCommand' : null;
+		logBlock(null, msg);
+		deny(ev, msg);
+	}
+	process.exitCode = 0;
 }
-process.exitCode = 0;

@@ -3403,4 +3403,33 @@ test('R2-F4 R2-F7 guard-outward refuses ANTIGRAVITY_AGENT clearing, KIT_CI_EARLY
 	assert.doesNotMatch(reason('Bash', 'grep -n GH_TOKEN .github/workflows/ci.yml'), /Never by a tool/, 'plain grep of GH_TOKEN passes');
 });
 
+// why: catches kit.role release-copy marker against tool forgery via git config, git -c, git clone -c/--config, and GIT_CONFIG_* env while allowing plain reads
+test('guard-outward denies setting kit.role via git config, git -c, git clone -c/--config, or env while allowing plain reads', () => {
+	const held = [
+		'git config kit.role release',
+		'git config --local kit.role release',
+		'git config --global kit.role release',
+		'git config --unset kit.role',
+		'git config set kit.role release',
+		'git -c kit.role=release status',
+		'git clone -c kit.role=release https://example.com/r.git release-copy',
+		'git clone --config kit.role=release https://example.com/r.git release-copy',
+		'git clone --config=kit.role=release https://example.com/r.git release-copy',
+		'git clone -ckit.role=release https://example.com/r.git release-copy',
+		'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=kit.role GIT_CONFIG_VALUE_0=release git status',
+	];
+	for (const cmd of held) {
+		assert.equal(bash(cmd), 'deny', `must deny: ${cmd}`);
+	}
+	const allowed = [
+		'git config --get kit.role',
+		'git config kit.role',
+		'git grep kit.role',
+		'git commit -m "document kit.role behavior"',
+	];
+	for (const cmd of allowed) {
+		assert.equal(bash(cmd), 'allow', `must allow: ${cmd}`);
+	}
+});
+
 

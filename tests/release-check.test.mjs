@@ -1119,3 +1119,96 @@ test('K523 release-check exits non-zero and never prints RELEASE COMPLETE on a p
 	assert.doesNotMatch(`${cli.stdout}${cli.stderr}`, /RELEASE COMPLETE/, 'partial CLI run must never print RELEASE COMPLETE');
 });
 
+// why: catches cutover manifest parity from 2.3.0 onward in code-constant shadow mode, grandfathering <=2.2.x and exiting 2 when enforced on missing or corrupt manifests
+test('cutover manifest parity grandfathers <=2.2.x, observes missing or corrupt >=2.3.0 in shadow mode, and exits 2 in enforce mode', async () => {
+	const mod = await import('../project/.claude/release-check.mjs');
+	assert.equal(mod.CUTOVER_PARITY_MODE, 'shadow', 'ships in code-constant shadow mode');
+	assert.equal(typeof mod.cutoverManifestFault, 'function', 'exports cutoverManifestFault');
+
+	const makeVerSetup = (ver, cutoverContent = null) => {
+		const work = kitTemp.makeTemp('rc-cutover-');
+		sh(work, 'init', '-q', '-b', 'main');
+		fs.writeFileSync(path.join(work, 'VERSION'), `${ver}\n`);
+		if (cutoverContent !== null) {
+			fs.mkdirSync(path.join(work, 'docs', 'builds'), { recursive: true });
+			fs.writeFileSync(path.join(work, 'docs', 'builds', `${ver}.cutover.json`), cutoverContent);
+		}
+		sh(work, 'add', '.');
+		sh(work, 'commit', '-qm', `release ${ver}`);
+		sh(work, 'tag', `v${ver}`);
+		const merged = sh(work, 'rev-parse', 'HEAD');
+		const tree = sh(work, 'rev-parse', 'HEAD^{tree}');
+		const lines = [];
+		const gh = (args) => {
+			if (args[0] === 'pr') return { status: 0, stdout: JSON.stringify({ state: 'MERGED', mergeCommit: { oid: merged }, baseRefName: 'main' }) };
+			if (args[0] === 'run') return { status: 0, stdout: JSON.stringify([{ name: 'CI', status: 'completed', conclusion: 'success', headBranch: 'main', event: 'push' }]) };
+			if (args[0] === 'release') return { status: 0, stdout: JSON.stringify({ tagName: `v${ver}`, name: `Bedrock v${ver}`, isDraft: false, body: `Bedrock ${ver} notes.` }) };
+			if (args[0] === 'api') return { status: 0, stdout: JSON.stringify({ sha: merged, commit: { tree: { sha: tree } } }) };
+			return { status: 1, stdout: '' };
+		};
+		const deps = { gh, state: () => ({ status: 0, stdout: 'ok', stderr: '' }), audit: () => [], log: (l) => lines.push(l), record: () => {} };
+		return { work, opts: { tag: `v${ver}`, pr: 99, repo: 'o/r', project: work }, deps, lines };
+	};
+
+	// <= 2.2.x grandfathered even with no cutover.json in enforce mode.
+	const s221 = makeVerSetup('2.2.1', null);
+	assert.equal(mod.cutoverManifestFault(s221.work, '2.2.1'), null, '2.2.1 is grandfathered');
+	const r221 = mod.releaseCheck(s221.opts, { ...s221.deps, cutoverMode: 'enforce' });
+	assert.equal(r221.ok, true, '2.2.1 passes without cutover.json');
+
+	// >= 2.3.0 with valid cutover.json passes in enforce mode.
+	const validCutover = JSON.stringify({
+		version: '2.3.0',
+		defaultFlips: ['cache-ttl'],
+		deprecatedFlags: [],
+		requiredCmdUpdates: ['kit install user'],
+		noDefaultFlipReason: '',
+	}, null, 2) + '\n';
+	const s230Good = makeVerSetup('2.3.0', validCutover);
+	assert.equal(mod.cutoverManifestFault(s230Good.work, '2.3.0'), null, 'valid 2.3.0 cutover.json passes');
+	const r230Good = mod.releaseCheck(s230Good.opts, { ...s230Good.deps, cutoverMode: 'enforce' });
+	assert.equal(r230Good.ok, true, 'valid 2.3.0 release passes in enforce mode');
+
+	// >= 2.3.0 missing cutover.json: shadow records without failing or exit 2; enforce fails with exitCode 2.
+	const s230Miss = makeVerSetup('2.3.0', null);
+	assert.match(String(mod.cutoverManifestFault(s230Miss.work, '2.3.0')), /cutover\.json/i);
+	const r230Shadow = mod.releaseCheck(s230Miss.opts, s230Miss.deps);
+	assert.equal(r230Shadow.ok, true, 'shadow mode does not fail releaseCheck on missing cutover.json');
+	assert.notEqual(r230Shadow.exitCode, 2, 'shadow mode does not return exitCode 2');
+	assert.match(String(r230Shadow.cutoverShadow || ''), /cutover\.json/i, 'shadow mode records missing cutover');
+	const r230Enforce = mod.releaseCheck(s230Miss.opts, { ...s230Miss.deps, cutoverMode: 'enforce' });
+	assert.equal(r230Enforce.ok, false, 'enforce mode fails on missing cutover.json');
+	assert.equal(r230Enforce.exitCode, 2, 'enforce mode returns exitCode 2 on missing cutover.json');
+
+	// Empty defaultFlips without noDefaultFlipReason, corrupt JSON, non-ASCII, and > 8192 B are rejected.
+	const sEmptyFlip = makeVerSetup('2.3.0', JSON.stringify({ version: '2.3.0', defaultFlips: [], deprecatedFlags: [], requiredCmdUpdates: [], noDefaultFlipReason: '' }));
+	assert.match(String(mod.cutoverManifestFault(sEmptyFlip.work, '2.3.0')), /noDefaultFlipReason/i);
+	const sCorrupt = makeVerSetup('2.3.0', '{bad json');
+	assert.match(String(mod.cutoverManifestFault(sCorrupt.work, '2.3.0')), /JSON|corrupt/i);
+	const sBig = makeVerSetup('2.3.0', JSON.stringify({ version: '2.3.0', defaultFlips: ['x'.repeat(9000)], deprecatedFlags: [], requiredCmdUpdates: [], noDefaultFlipReason: '' }));
+	assert.match(String(mod.cutoverManifestFault(sBig.work, '2.3.0')), /8192/);
+	const sNonAscii = makeVerSetup('2.3.0', JSON.stringify({ version: '2.3.0', defaultFlips: ['caf' + String.fromCharCode(0xe9)], deprecatedFlags: [], requiredCmdUpdates: [], noDefaultFlipReason: '' }));
+	assert.match(String(mod.cutoverManifestFault(sNonAscii.work, '2.3.0')), /ASCII/i);
+
+	// Tripped rollback latch (active:true) forces shadow mode even under cutoverMode:'enforce'; non-boolean latch faults.
+	const latchPath = path.join(s230Miss.work, '.git', 'evt-0405-cutover-rollback.json');
+	fs.writeFileSync(latchPath, JSON.stringify({ active: true, reason: 'rollback test' }));
+	const r230Rolled = mod.releaseCheck(s230Miss.opts, { ...s230Miss.deps, cutoverMode: 'enforce' });
+	assert.equal(r230Rolled.ok, true, 'tripped cutover latch forces shadow mode in enforce');
+	assert.notEqual(r230Rolled.exitCode, 2, 'tripped cutover latch does not exit 2');
+	fs.writeFileSync(latchPath, JSON.stringify({ reason: 'missing boolean' }));
+	const r230BadLatch = mod.releaseCheck(s230Good.opts, { ...s230Good.deps, cutoverMode: 'enforce' });
+	assert.equal(r230BadLatch.ok, true, 'non-latch repo stays green');
+	fs.writeFileSync(path.join(s230Good.work, '.git', 'evt-0405-cutover-rollback.json'), JSON.stringify({ reason: 'missing boolean' }));
+	assert.match(String(mod.cutoverManifestFault(s230Good.work, '2.3.0')), /boolean|active|tripped|latch/i, 'latch without boolean field faults');
+
+	// Uncommitted disk-only cutover.json does not satisfy HEAD requirement; dirty disk != HEAD faults.
+	const sDiskOnly = makeVerSetup('2.3.0', null);
+	fs.mkdirSync(path.join(sDiskOnly.work, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(sDiskOnly.work, 'docs', 'builds', '2.3.0.cutover.json'), validCutover);
+	assert.match(String(mod.cutoverManifestFault(sDiskOnly.work, '2.3.0')), /HEAD|missing|committed/i, 'uncommitted disk-only cutover manifest faults');
+	const sDrift = makeVerSetup('2.3.0', validCutover);
+	fs.writeFileSync(path.join(sDrift.work, 'docs', 'builds', '2.3.0.cutover.json'), validCutover.replace('cache-ttl', 'other-flip'));
+	assert.match(String(mod.cutoverManifestFault(sDrift.work, '2.3.0')), /differ|HEAD|disk/i, 'disk cutover manifest differing from HEAD faults');
+});
+

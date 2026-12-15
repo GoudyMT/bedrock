@@ -35,7 +35,7 @@ export function scope(root, base) {
 
 // The only files install never reads: a PR that changes nothing else skips the install check (the owner's pick
 // 2026-11-12). Every other file runs it, so a rename out of a list, a quoted name or a new input fails closed (K8).
-export const INSTALL_SAFE = /^(tests\/|reports\/|docs\/plans\/|README\.md$|TRIALS\.md$)/;
+export const INSTALL_SAFE = /^(tests\/|reports\/|docs\/plans\/|docs\/untagged-allowlist\.json$|README\.md$|TRIALS\.md$)/;
 
 /** Whether a PR owes the install check: true unless every changed file is in INSTALL_SAFE, or the diff is unreadable. */
 export function installLane(root, base) {

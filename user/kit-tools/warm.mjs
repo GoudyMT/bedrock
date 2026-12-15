@@ -6,9 +6,90 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const DEFAULT_CONTEXT_LIMITS = { worker: 110000, warm: 150000, lead: 250000, reviewerCloseout: 315000, calibrated: false };
+const _require = createRequire(import.meta.url);
+const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
+
+function isAsciiBuf(buf) {
+	for (let i = 0; i < buf.length; i += 1) {
+		const b = buf[i];
+		if (b >= 0x20 && b <= 0x7e) continue;
+		if (b === 0x0a || b === 0x0d || b === 0x09) continue;
+		return false;
+	}
+	return true;
+}
+
+export function readWarmLaneRollbackLatch(commonDir) {
+	try {
+		const mod = _require('./lane-ctl.mjs');
+		if (mod && typeof mod.readRollbackLatch === 'function') return mod.readRollbackLatch(commonDir);
+	} catch { /* standalone copy fallback below */ }
+	if (!commonDir || typeof commonDir !== 'string') return { active: false, present: false };
+	const file = path.join(commonDir, 'evt-0401-rollback.json');
+	let st;
+	try { st = fs.lstatSync(file); } catch (e) {
+		if (e && e.code === 'ENOENT') return { active: false, present: false };
+		return { active: true, present: true, exitCode: 2, hookFault: true, reason: 'stat_error' };
+	}
+	if (st.isSymbolicLink() || !st.isFile()) return { active: true, present: true, exitCode: 2, hookFault: true, reason: 'symlink_or_non_file' };
+	if (st.size > 4096) return { active: true, present: true, reason: 'size_exceeded' };
+	let fd;
+	try {
+		fd = fs.openSync(file, fs.constants.O_RDONLY | O_NOFOLLOW);
+		const buf = fs.readFileSync(fd);
+		if (buf.length > 4096) return { active: true, present: true, reason: 'size_exceeded' };
+		if (!isAsciiBuf(buf)) return { active: true, present: true, reason: 'non_ascii' };
+		const doc = JSON.parse(buf.toString('utf8'));
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc) || typeof doc.active !== 'boolean') {
+			return { active: true, present: true, reason: 'corrupt_json' };
+		}
+		return doc.active
+			? { active: true, present: true, reason: String(doc.reason || 'rollback_active').slice(0, 256) }
+			: { active: false, present: true, reason: String(doc.reason || '') };
+	} catch (e) {
+		if (e && e.code === 'ELOOP') return { active: true, present: true, exitCode: 2, hookFault: true, reason: 'symlink_or_non_file' };
+		return { active: true, present: true, reason: 'corrupt_json' };
+	} finally {
+		if (fd !== undefined) {
+			try { fs.closeSync(fd); } catch { /* ignore */ }
+		}
+	}
+}
+
+const DEFAULT_CONTEXT_LIMITS = { worker: 110000, warm: 110000, lead: 250000, reviewerCloseout: 315000, calibrated: false };
+const DEFAULT_WARM_LANE_LIMITS = { workerCap: 110000, workerWarn: 93500, checkerCap: 60000, maxLanes: 4, maxLookahead: 1, capsuleMaxBytes: 4096 };
+const CLAUDE_MAX_IDLE_MS = 40.5 * 60 * 1000;
+const AGY_MAX_IDLE_MS = 5 * 60 * 1000;
+const MAX_CLAUDE_PINGS = 9;
+
+function readWarmLaneLimits() {
+	const here = path.dirname(fileURLToPath(import.meta.url));
+	const home = process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+	const candidates = [path.resolve(here, '..', '..', 'kit.config.json'), path.join(home, 'kit.config.json')];
+	try {
+		const inst = JSON.parse(fs.readFileSync(path.join(home, 'kit-install.json'), 'utf8'));
+		if (inst && typeof inst.kitDir === 'string' && inst.kitDir) candidates.push(path.join(inst.kitDir, 'kit.config.json'));
+	} catch { /* defaults stand */ }
+	for (const file of candidates) {
+		try {
+			const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+			if (cfg && cfg.warmLane && typeof cfg.warmLane === 'object') {
+				const out = { ...DEFAULT_WARM_LANE_LIMITS };
+				for (const [k, defVal] of Object.entries(DEFAULT_WARM_LANE_LIMITS)) {
+					const raw = cfg.warmLane[k];
+					if (Number.isInteger(raw) && raw > 0) out[k] = Math.min(raw, defVal);
+				}
+				return Object.freeze(out);
+			}
+		} catch { /* try next */ }
+	}
+	return Object.freeze({ ...DEFAULT_WARM_LANE_LIMITS });
+}
+
+export const WARM_LANE_LIMITS = readWarmLaneLimits();
 
 // Context limits from kit.config.json (repo copy or installed kitDir), falling back to locked defaults when absent.
 function readContextLimits() {
@@ -264,14 +345,21 @@ export function warmContinue(agent, next, state) {
 	const a = agent && typeof agent === 'object' ? agent : {};
 	const n = next && typeof next === 'object' ? next : {};
 	const s = state && typeof state === 'object' ? state : {};
+	if (s.commonDir) {
+		const latch = readWarmLaneRollbackLatch(s.commonDir);
+		if (latch.active) {
+			return { ok: false, reason: latch.reason || 'rollback latch active', coldMode: true, exitCode: latch.exitCode, hookFault: latch.hookFault };
+		}
+	}
 	const aRole = nonEmptyStr(a.role) ? a.role.trim().toLowerCase() : '';
 	const nRole = nonEmptyStr(n.role) ? n.role.trim().toLowerCase() : '';
 	if (!aRole || !nRole || aRole !== nRole) return { ok: false, reason: 'role missing or differs' };
+	if (/^(?:test-reviewer|checker)$/i.test(aRole)) return { ok: false, reason: 'checker and test-reviewer never roll over' };
 	const aLane = nonEmptyStr(a.lane) ? a.lane.trim() : '';
 	const nLane = nonEmptyStr(n.lane) ? n.lane.trim() : '';
 	if (!aLane || !nLane || aLane !== nLane) return { ok: false, reason: 'lane missing or differs' };
 	if (!nonNegFinite(a.tokens)) return { ok: false, reason: 'tokens missing or not finite' };
-	if (a.tokens >= CONTEXT_LIMITS.warm) return { ok: false, reason: 'tokens at the warm limit' };
+	if (a.tokens >= WARM_LANE_LIMITS.workerCap) return { ok: false, reason: 'tokens at the warm limit' };
 	if (typeof a.head !== 'string' || typeof s.head !== 'string' || !SHA40.test(a.head) || !SHA40.test(s.head)) {
 		return { ok: false, reason: 'head missing or not a 40-hex sha' };
 	}
@@ -281,26 +369,140 @@ export function warmContinue(agent, next, state) {
 	if (aRole === 'tester') {
 		const builder = unitNum(s.builderUnit);
 		if (builder === null) return { ok: false, reason: 'invalid builder unit' };
-		if (ahead > builder + 1) return { ok: false, reason: 'more than one unit ahead of the builder' };
+		if (ahead > builder + WARM_LANE_LIMITS.maxLookahead) return { ok: false, reason: 'more than one unit ahead of the builder' };
 	}
 	return { ok: true };
 }
 
-// A live context may roll once into the next unit of the same role and lane. A cold test-reviewer or checker never does.
+// A live context may roll into the next unit of the same role and lane. A cold test-reviewer or checker never does.
+// Warm-lane mode raises the tester/builder cap to <110K and allows bounded reuse gated by (ctx - C) < 12.5 * C / T.
 export function rolloverEligible(o) {
 	if (!o || typeof o !== 'object') return false;
+	if (o.commonDir && readWarmLaneRollbackLatch(o.commonDir).active) return false;
 	const role = nonEmptyStr(o.role) ? o.role.trim() : '';
 	const nextRole = nonEmptyStr(o.nextRole) ? o.nextRole.trim() : '';
 	const lane = nonEmptyStr(o.lane) ? o.lane.trim() : '';
 	const nextLane = nonEmptyStr(o.nextLane) ? o.nextLane.trim() : '';
 	if (!role || !nextRole || !lane || !nextLane) return false;
 	if (/^(?:test-reviewer|checker)$/i.test(role)) return false;
-	if (!nonNegFinite(o.tokens) || !(o.tokens < 75000)) return false;
+	if (!nonNegFinite(o.tokens)) return false;
 	if (!nonNegFinite(o.compactions) || !nonNegFinite(o.retries) || !nonNegFinite(o.rollovers)) return false;
-	if (o.compactions !== 0 || o.retries !== 0 || o.rollovers !== 0) return false;
+	if (o.compactions !== 0 || o.retries !== 0) return false;
 	if (role.toLowerCase() !== nextRole.toLowerCase()) return false;
 	if (lane !== nextLane) return false;
+	const isWarmLane = o.warmLane === true || o.capsuleTokens !== undefined || o.remainingTurns !== undefined;
+	if (!isWarmLane) {
+		if (!(o.tokens < 75000) || o.rollovers !== 0) return false;
+		return true;
+	}
+	if (!(o.tokens < WARM_LANE_LIMITS.workerCap)) return false;
+	if (o.capsuleTokens !== undefined && o.remainingTurns !== undefined) {
+		const c = Number(o.capsuleTokens);
+		const t = Number(o.remainingTurns);
+		if (!Number.isFinite(c) || c <= 0 || !Number.isFinite(t) || t <= 0) return false;
+		if ((o.tokens - c) >= (12.5 * c) / t) return false;
+	}
 	return true;
+}
+
+// 3-branch Keep-Warm / Rotate-Capsule / DEAD_CUT rule for warm-lane workers.
+export function decideWarmLaneAction({
+	role = 'builder',
+	provider = 'claude',
+	ctxTokens = 0,
+	capsuleTokens = 15900,
+	remainingTurns = 1,
+	remainingInLaneRoleUnits = 1,
+	lastUnitRetried = false,
+	idleMs = 0,
+	pingsSent = 0,
+	commonDir = null,
+} = {}) {
+	if (commonDir) {
+		const latch = readWarmLaneRollbackLatch(commonDir);
+		if (latch.active) {
+			return { action: 'DEAD_CUT', reason: latch.reason || 'rollback_active', coldMode: true, durationMs: 0, costUsd: 0, exitCode: latch.exitCode, hookFault: latch.hookFault };
+		}
+	}
+	const cleanRole = String(role || '').trim().toLowerCase();
+	if (/^(?:test-reviewer|checker)$/i.test(cleanRole)) {
+		return { action: 'DEAD_CUT', reason: 'checker_zero_rollover', durationMs: 0, costUsd: 0 };
+	}
+	const rem = Number(remainingInLaneRoleUnits);
+	if (!Number.isFinite(rem) || rem <= 0) {
+		return { action: 'DEAD_CUT', reason: 'no_remaining_units', durationMs: 0, costUsd: 0 };
+	}
+	const ctx = Math.max(0, Number(ctxTokens) || 0);
+	const cap = Math.max(1, Number(capsuleTokens) || 15900);
+	const turns = Math.max(1, Number(remainingTurns) || 1);
+	const idle = Math.max(0, Number(idleMs) || 0);
+	const pings = Math.max(0, Number(pingsSent) || 0);
+	const prov = String(provider || 'claude').trim().toLowerCase();
+	const isAgy = /^(?:agy|antigravity|gemini)$/i.test(prov);
+
+	if (ctx >= WARM_LANE_LIMITS.workerCap) return { action: 'ROTATE_CAPSULE', reason: 'ctx_cap_reached' };
+	if (lastUnitRetried === true) return { action: 'ROTATE_CAPSULE', reason: 'last_unit_retried' };
+	if (isAgy && idle > AGY_MAX_IDLE_MS) return { action: 'ROTATE_CAPSULE', reason: 'agy_idle_exceeded' };
+	if (!isAgy && (idle > CLAUDE_MAX_IDLE_MS || pings >= MAX_CLAUDE_PINGS)) {
+		return { action: 'ROTATE_CAPSULE', reason: pings >= MAX_CLAUDE_PINGS ? 'claude_ping_cap' : 'claude_idle_exceeded' };
+	}
+	if ((ctx - cap) >= (12.5 * cap) / turns) {
+		return { action: 'ROTATE_CAPSULE', reason: 'capsule_beats_warm' };
+	}
+	return { action: 'KEEP_WARM', reason: 'warm_favorable' };
+}
+
+// Live caller wiring into cache-keeper.mjs for warm-lane keep-alive planning.
+export function planWarmLaneKeepAlive({
+	sessionId = 'warm-lane',
+	family = 'C1M',
+	provider = 'claude',
+	commonDir = null,
+	state = 'DIRTY_WORKDAY',
+	breakEvenMs = 30 * 60 * 1000,
+	nowMs = Date.now(),
+	role = 'builder',
+	ctxTokens = 50000,
+	capsuleTokens = 15900,
+	remainingTurns = 1,
+	remainingInLaneRoleUnits = 1,
+	lastUnitRetried = false,
+	idleMs = 0,
+	pingsSent = 0,
+	model = '',
+	effort = 'low',
+} = {}) {
+	const decision = decideWarmLaneAction({
+		role,
+		provider,
+		ctxTokens,
+		capsuleTokens,
+		remainingTurns,
+		remainingInLaneRoleUnits,
+		lastUnitRetried,
+		idleMs,
+		pingsSent,
+		commonDir,
+	});
+	const { CacheKeeper, KEEPER_STATES } = _require('./cache-keeper.mjs');
+	const keeper = new CacheKeeper({ sessionId, family, commonDir });
+	keeper.pingCount = Math.max(0, Number(pingsSent) || 0);
+	if (decision.action === 'DEAD_CUT') {
+		const cut = keeper.deadCut();
+		return { ...decision, keeperPlan: { allow: false, pings: 0, reason: decision.reason, cut } };
+	}
+	if (decision.action === 'ROTATE_CAPSULE') {
+		return { ...decision, keeperPlan: { allow: false, pings: 0, reason: decision.reason } };
+	}
+	keeper.classifyState({
+		isDirtyWorkday: state === KEEPER_STATES.DIRTY_WORKDAY,
+		isChildOrCi: state === KEEPER_STATES.CHILD_OR_CI,
+		isActiveBurst: state === KEEPER_STATES.ACTIVE_BURST,
+		breakEvenMs,
+		nowMs,
+	});
+	const keeperPlan = keeper.planPing({ nowMs, commonDir, model, effort });
+	return { ...decision, keeperPlan };
 }
 
 const READ_TOOLS = new Set(['Read', 'View', 'read_file', 'view_file', 'Grep', 'Glob', 'grep_search', 'find_by_name', 'SubagentHandback']);
@@ -497,12 +699,61 @@ function flagsOf(args) {
 	return out;
 }
 
-// Logs one reset: appends {kind, agent, role, tokens, reason, at} to --log and prints the row. Exit 2 on a bad call.
+// The absolute git common dir of cwd, or null outside a repo.
+function gitCommonDir(cwd) {
+	const safeSpawn = _require('./safe-spawn.cjs');
+	const r = safeSpawn.gitRead(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', timeout: 10000 });
+	const out = r.status === 0 ? String(r.stdout || '').trim() : '';
+	return out ? path.resolve(out) : null;
+}
+
+// Logs one reset or plans a warm-lane keep-alive via cache-keeper.mjs. Exit 2 on a bad call.
 function main(argv) {
+	if (argv[0] === 'keep-alive') {
+		const get = (f) => {
+			const i = argv.indexOf(f);
+			return i >= 0 && i + 1 < argv.length ? argv[i + 1] : undefined;
+		};
+		// A numeric flag that is passed must be a finite count >= 0; anything else is a bad call (exit 2), never a silent NaN.
+		const nums = {};
+		for (const [flag, def] of [['--tokens', 50000], ['--capsule-tokens', 15900], ['--idle-ms', 0], ['--pings', 0]]) {
+			const raw = get(flag);
+			if (raw === undefined) { nums[flag] = def; continue; }
+			const n = String(raw).trim() === '' ? NaN : Number(raw);
+			if (!Number.isFinite(n) || n < 0) {
+				process.stderr.write(`warm.mjs keep-alive: ${flag} must be a finite number >= 0\n`);
+				process.exitCode = 2;
+				return;
+			}
+			nums[flag] = n;
+		}
+		const provider = String(get('--provider') || 'claude').trim().toLowerCase();
+		// A non-Claude provider never gets Claude's --fork-session ping args: its family defaults to ACP unless one is named.
+		const familyFlag = get('--family');
+		const family = familyFlag || (provider === 'claude' ? 'C1M' : 'ACP');
+		// With no --common the git common dir is resolved, so the g8-golden-rollback.json latch is always read.
+		const commonDir = get('--common') || gitCommonDir(process.cwd());
+		const res = planWarmLaneKeepAlive({
+			sessionId: get('--session') || 'warm-lane',
+			family,
+			provider,
+			commonDir,
+			role: get('--role') || 'builder',
+			ctxTokens: nums['--tokens'],
+			capsuleTokens: nums['--capsule-tokens'],
+			remainingTurns: Number(get('--remaining-turns') || 1),
+			remainingInLaneRoleUnits: Number(get('--remaining-units') || 1),
+			idleMs: nums['--idle-ms'],
+			pingsSent: nums['--pings'],
+		});
+		process.stdout.write(`${JSON.stringify(res)}\n`);
+		process.exitCode = res.exitCode || (res.keeperPlan && res.keeperPlan.exitCode) || 0;
+		return;
+	}
 	const flags = argv[0] === 'reset' ? flagsOf(argv.slice(1)) : null;
 	const tokens = flags ? Number(flags.tokens) : NaN;
 	if (!flags || !Number.isFinite(tokens)) {
-		process.stderr.write('usage: node user/kit-tools/warm.mjs reset --agent <id> --role <role> --tokens <n> --reason <text> --log <file>\n');
+		process.stderr.write('usage: node user/kit-tools/warm.mjs reset --agent <id> --role <role> --tokens <n> --reason <text> --log <file> | keep-alive [--common <dir>]\n');
 		process.exitCode = 2;
 		return;
 	}

@@ -634,3 +634,48 @@ test('kit-multi-install tests multi-target install and guards-outside standalone
 	assert.match(lineOf('PreToolUse'), /launch\.cjs/, 'and keeps the launcher named');
 	for (const event of ['SessionStart', 'UserPromptSubmit', 'UserPromptExpansion', 'SubagentStop']) assert.doesNotMatch(lineOf(event), /kit-start/, `${event} runs the launcher directly`);
 });
+
+// SPOF-12 (v2.3.0): user/kit-tools/lock-core.cjs is the one lock every kit tool and both pre-push hooks load by path, so
+// install user must land it, the install record must hash it, and the CI install check must name it with the other guard
+// files a hook loads by path. A hook that loads a kit-tools file the check does not name could go silent on a real machine.
+
+// why: guards rule:outward-acts (install user must land lock-core.cjs and hash it in kit-install.json)
+test('SPOF-12 install user lands kit-tools/lock-core.cjs and the install record holds its hash', () => {
+	assert.ok(fs.existsSync(path.join(KIT, 'user', 'kit-tools', 'lock-core.cjs')), 'user/kit-tools/lock-core.cjs exists in the kit');
+	const { home } = installed();
+	const at = path.join(home, 'kit-tools', 'lock-core.cjs');
+	assert.ok(fs.existsSync(at), 'install user landed kit-tools/lock-core.cjs');
+	const rec = parse(fs.readFileSync(path.join(home, 'kit-install.json'), 'utf8'));
+	assert.equal(rec.files['kit-tools/lock-core.cjs'], sha(fs.readFileSync(at)), 'the install record hashes the landed lock-core.cjs');
+});
+
+// why: catches SPOF-12 scripts/ci-install-check.mjs not checking that lock-core.cjs landed, so a kit that forgets to ship it passes CI
+test('SPOF-12 ci-install-check.mjs names kit-tools/lock-core.cjs among the guard files install user must land', () => {
+	const LANDED_LOOP = /for \(const rel of \[([^\]]*)\]\) \{\s*say\(fs\.existsSync\(path\.join\(home, \.\.\.rel\.split\('\/'\)\)\), `install user landed \$\{rel\}`\)/;
+	const m = LANDED_LOOP.exec(read('scripts', 'ci-install-check.mjs'));
+	assert.ok(m, 'the landed-guard-files loop is still there');
+	assert.match(m[1], /'kit-tools\/lock-core\.cjs'/, `lock-core.cjs is in the landed list: ${m[1]}`);
+	for (const keep of ['kit-tools/spof20-core.cjs', 'kit-hooks/judgment-guard.cjs', 'kit-tools/judgment-guard.mjs']) assert.ok(m[1].includes(`'${keep}'`), `${keep} stays in the landed list`);
+});
+
+// why: guards rule:outward-acts (every kit-tools file a pre-push hook loads by path is checked as landed by ci-install-check.mjs)
+test('SPOF-12 every kit-tools file a pre-push hook loads by path is checked as landed, and OTHER_GUARD keeps its three-part rows', () => {
+	const LANDED_LOOP = /for \(const rel of \[([^\]]*)\]\) \{\s*say\(fs\.existsSync\(path\.join\(home, \.\.\.rel\.split\('\/'\)\)\), `install user landed \$\{rel\}`\)/;
+	const src = read('scripts', 'ci-install-check.mjs');
+	const m = LANDED_LOOP.exec(src);
+	assert.ok(m, 'the landed-guard-files loop is still there');
+	const landed = new Set([...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]));
+	// Files the install check tests in other ways (the approver, the start script, the launcher) need not be in this list.
+	const checkedElsewhere = new Set(['kit-tools/kit-approve.cjs', 'kit-tools/kit-start.cjs', 'kit-tools/kit-launch.cjs']);
+	for (const rel of ['.githooks/pre-push', 'project/.githooks/pre-push']) {
+		const active = read(...rel.split('/')).split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).join('\n');
+		const loaded = new Set([...active.matchAll(/user\/kit-tools\/([A-Za-z0-9._-]+\.(?:cjs|mjs))/g)].map((x) => `kit-tools/${x[1]}`));
+		assert.ok(loaded.has('kit-tools/lock-core.cjs'), `${rel} loads kit-tools/lock-core.cjs by path`);
+		for (const f of loaded) assert.ok(landed.has(f) || checkedElsewhere.has(f), `${rel} loads ${f}, which ci-install-check.mjs must check as landed`);
+	}
+	const block = /const OTHER_GUARD = \[([\s\S]*?)\n\t\t\];/.exec(src);
+	assert.ok(block, 'the OTHER_GUARD list is still in ci-install-check.mjs');
+	const rows = block[1].split('\n').filter((l) => /^\t\t\t\[\//.test(l));
+	assert.ok(rows.length >= 3, `OTHER_GUARD keeps its rows (${rows.length})`);
+	for (const row of rows) assert.match(row, /^\t\t\t\[\/.*\/, \/.*\/, '[^']+'\],?$/, `each OTHER_GUARD row is a command pattern, a held-text pattern and a named reason: ${row}`);
+});

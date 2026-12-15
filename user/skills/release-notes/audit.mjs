@@ -103,7 +103,12 @@ function kitPath(...parts) {
 }
 const safeSpawn = req(kitPath('kit-tools', 'audits', 'safe-spawn.cjs'));
 
-const [file, version] = process.argv.slice(2);
+// PR Body v4 public readability gate (L1.4, from 2.3.0): code-constant shadow/observe mode until soak graduation.
+const PR_BODY_V4_GATE_MODE = 'shadow';
+const rawArgs = process.argv.slice(2);
+const v4Enforce = rawArgs.includes('--v4-enforce') || PR_BODY_V4_GATE_MODE === 'enforce';
+const posArgs = rawArgs.filter((a) => a !== '--v4-enforce');
+const [file, version] = posArgs;
 if (!file || !version) {
   console.log('Usage: node audit.mjs <notes.md> <version>');
   process.exit(2);
@@ -367,6 +372,55 @@ if (fs.existsSync(pkg)) {
 }
 if (V2) {
   for (let i = 0; i < faults.length; i++) if (!/^line \d+:/.test(faults[i])) faults[i] = `line 1: ${faults[i]}`;
+}
+
+// L1.4 public readability & internal-ID ban (from 2.3.0; internal-ID ban covers patches too).
+{
+  const verParts = String(version || '').replace(/^v/, '').split('.').map(Number);
+  const from230 = verParts.length === 3 && verParts.every((n) => Number.isInteger(n) && n >= 0)
+    && (verParts[0] > 2 || (verParts[0] === 2 && verParts[1] >= 3));
+  const isPatch = verParts.length === 3 && verParts[2] > 0;
+  if (from230) {
+    const INTERNAL_IDS = [
+      /\bEVT-\d+\b/i,
+      /\bRETRO-G\d+\b/i,
+      /\bIntake\s+#\d+/i,
+      /\bWeekly\s+#\d+/i,
+      /\bSPOF-\d+\b/i,
+      /\bNG\s+#\d+/i,
+      /\bK\d{2,4}\b/,
+      /\bU[1-9]\b/,
+    ];
+    const SCRIPT_PATH_RE = /(?:scripts|project\/\.claude|user\/kit-tools|user\/kit-hooks|user\/skills)\/[\w./-]+\.(?:mjs|cjs|js)\b|\b[\w-]+\.(?:mjs|cjs)\b/i;
+    const v4Faults = [];
+    const decodedLines = plain(text).replace(/\r\n?/g, '\n').split('\n');
+    for (let i = 0; i < decodedLines.length; i++) {
+      const dec = decodedLines[i];
+      const raw = lines[i] || '';
+      const hit = INTERNAL_IDS.find((re) => re.test(dec) || re.test(raw));
+      if (hit) v4Faults.push(`line ${i + 1}: internal tracking ID in public release notes (${hit})`);
+    }
+    if (V2) {
+      const flatLines = text.replace(/\r\n/g, '\n').split('\n');
+      const from = flatLines.indexOf("## What's new");
+      if (from >= 0) {
+        const stop = flatLines.findIndex((l, i) => i > from && /^#{1,2} /.test(l));
+        const end = stop < 0 ? flatLines.length : stop;
+        for (let i = from + 1; i < end; i++) {
+          const m = /^- (.+)$/.exec(flatLines[i].trim());
+          if (!m) continue;
+          const item = m[1].trim();
+          const wc = item.split(/\s+/).filter(Boolean).length;
+          if (item.length < 20 || wc < 4) v4Faults.push(`line ${i + 1}: release note outcome is too terse (need >= 20 chars and >= 4 words)`);
+          if (!isPatch && SCRIPT_PATH_RE.test(item)) v4Faults.push(`line ${i + 1}: internal script path in non-patch release notes (describe the user outcome instead)`);
+        }
+      }
+    }
+    if (v4Faults.length) {
+      if (v4Enforce) faults.push(...v4Faults);
+      else for (const f of v4Faults) process.stderr.write(`SHADOW ${f}\n`);
+    }
+  }
 }
 
 if (faults.length) {

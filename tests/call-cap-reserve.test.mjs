@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
 import { runHook, gitTree } from './kit-helpers.mjs';
 
 const { dollars, reportDollars } = createRequire(import.meta.url)('../user/kit-hooks/prices.cjs');
@@ -585,4 +586,119 @@ test('call-cap context-rot and observation-masking meter keeps 0 B allow on clea
 	});
 	assert.equal(latchedRes.status, 0, latchedRes.stderr);
 	assert.equal(latchedRes.stdout, '', 'latched mask52-rollback.json must return 0 B allow');
+});
+
+// why: catches call-cap missing nested Try-1/Try-2 budgets, Checker 60K cap, live drift-tripwire caller, Phase-1 silent observe / Phase-2 1-shot 85% warn + rollback latch, or opt-in lead 250K advisory
+test('call-cap adopts lock-core nested budgets, Checker 60K cap, live drift-tripwire caller, 2-phase 85% role signal, and opt-in lead 250K advisory', async () => {
+	const cap = createRequire(import.meta.url)('../user/kit-hooks/call-cap.cjs');
+	assert.equal(typeof cap.budgetsFor, 'function', 'call-cap.cjs must export budgetsFor');
+	assert.equal(typeof cap.hasInversion, 'function', 'call-cap.cjs must export hasInversion');
+	assert.equal(typeof cap.readHarnessSignalsRollback, 'function', 'call-cap.cjs must export readHarnessSignalsRollback');
+	assert.equal(typeof cap.evaluateDriftTripwire, 'function', 'call-cap.cjs must export evaluateDriftTripwire');
+
+	// 1. Nested hook budgets: default 8500ms, Try-1 < 5500, Try-2 < 3000, clamp <5.5s, 0 inversion.
+	const b10 = cap.budgetsFor(10000);
+	assert.equal(cap.hasInversion(b10), false, `default budget must have no inversion: ${JSON.stringify(b10)}`);
+	assert.equal(b10.totalMs, 8500);
+	assert.ok(b10.try1.innerMs < b10.try1.outerMs && b10.try2.innerMs < b10.try2.outerMs);
+	const b4 = cap.budgetsFor(4000);
+	assert.equal(cap.hasInversion(b4), false, `host < 5.5s clamp must have no inversion: ${JSON.stringify(b4)}`);
+	assert.ok(b4.hostMarginMs > 0 && b4.totalMs < 4000);
+
+	// 2. Checker 60K cap denies mutating call at 60,000 tokens (while builder at 60,000 is allowed under 110K).
+	const repo = gitTree();
+	const dir = kitTemp.makeTemp('cap-u3-');
+	const sess = path.join(dir, 'sess');
+	fs.mkdirSync(path.join(sess, 'subagents'), { recursive: true });
+	const mkSub = (id, count, tok) => {
+		const rows = [{ message: { role: 'user', content: 'Do the unit.' } }];
+		for (let i = 0; i < count; i += 1) {
+			rows.push({ message: { role: 'assistant', id: `m-${id}-${i}`, model: 'claude-haiku-5-5', usage: { input_tokens: 0, cache_read_input_tokens: tok, cache_creation_input_tokens: 0, output_tokens: 10 }, content: [{ type: 'text', text: 'ok' }] } });
+		}
+		fs.writeFileSync(path.join(sess, 'subagents', `agent-${id}.jsonl`), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+	};
+	mkSub('chk60', 1, 60000);
+	const chkOut = runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', cwd: repo, transcript_path: `${sess}.jsonl`, agent_id: 'chk60', agent_type: 'checker', tool_name: 'Write', tool_input: { file_path: 'a.txt', content: 'x' } });
+	assert.equal(chkOut.status, 0, chkOut.stderr);
+	assert.equal(JSON.parse(chkOut.stdout).hookSpecificOutput.permissionDecision, 'deny', 'checker at 60K must deny mutating tools');
+
+	// 3. Silent observe mode emits 0 B at >=85% role cap (keeping clean allow output empty).
+	mkSub('b105', 105, 5000); // 105 / 120 = 87.5% >= 85%
+	const p1 = runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', cwd: repo, session_id: 's-p1', transcript_path: `${sess}.jsonl`, agent_id: 'b105', agent_type: 'builder', tool_name: 'Read', tool_input: { file_path: 'a.txt' } });
+	assert.equal(p1.status, 0, p1.stderr);
+	assert.equal(p1.stdout, '', 'silent observe mode must emit 0 B stdout at >=85% role cap');
+
+	// Opt-in advisory mode emits stateful 1-shot additionalContext once, then 0 B on repeat; merges knee warn when both fire.
+	const sigDir = kitTemp.makeTemp('cap-sig-p2-');
+	const p2First = runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', cwd: repo, session_id: 's-p2', transcript_path: `${sess}.jsonl`, agent_id: 'b105', agent_type: 'builder', tool_name: 'Read', tool_input: { file_path: 'a.txt' }, _signalStateDir: sigDir }, { KIT_HARNESS_SIGNALS_PHASE: '2' });
+	assert.equal(p2First.status, 0, p2First.stderr);
+	const p2Obj = JSON.parse(p2First.stdout).hookSpecificOutput;
+	assert.equal(p2Obj.permissionDecision, undefined, 'advisory mode must not emit permissionDecision allow');
+	assert.match(String(p2Obj.additionalContext || ''), /85%|87%|calls|budget/i);
+
+	const p2Second = runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', cwd: repo, session_id: 's-p2', transcript_path: `${sess}.jsonl`, agent_id: 'b105', agent_type: 'builder', tool_name: 'Read', tool_input: { file_path: 'a.txt' }, _signalStateDir: sigDir }, { KIT_HARNESS_SIGNALS_PHASE: '2' });
+	assert.equal(p2Second.stdout, '', '1-shot dedup must suppress repeat warn');
+
+	// Merge knee warn and 85% role warn into one additionalContext.
+	mkSub('b105k', 105, 96000); // both >=85% calls AND >=85% of 110K context
+	const merged = runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', cwd: repo, session_id: 's-merge', transcript_path: `${sess}.jsonl`, agent_id: 'b105k', agent_type: 'builder', tool_name: 'Read', tool_input: { file_path: 'a.txt' }, _signalStateDir: sigDir }, { KIT_HARNESS_SIGNALS_PHASE: '2' });
+	const mergedCtx = JSON.parse(merged.stdout).hookSpecificOutput.additionalContext;
+	assert.match(mergedCtx, /Context at/i, 'merged warn must include knee warn');
+	assert.match(mergedCtx, /calls|role/i, 'merged warn must include role warn');
+
+	// harness-signals-rollback.json disables opt-in advisory warn.
+	fs.writeFileSync(path.join(repo, '.git', 'harness-signals-rollback.json'), JSON.stringify({ active: true, reason: 'halt', at: new Date().toISOString() }) + '\n');
+	assert.equal(cap.readHarnessSignalsRollback(path.join(repo, '.git')).active, true);
+	const rbOut = runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', cwd: repo, session_id: 's-rb', transcript_path: `${sess}.jsonl`, agent_id: 'b105', agent_type: 'builder', tool_name: 'Read', tool_input: { file_path: 'a.txt' }, _signalStateDir: sigDir }, { KIT_HARNESS_SIGNALS_PHASE: '2' });
+	assert.equal(rbOut.stdout, '', 'active harness-signals-rollback.json must disable advisory mode');
+	fs.rmSync(path.join(repo, '.git', 'harness-signals-rollback.json'), { force: true });
+
+	// 4. Live caller wiring: call-cap -> drift-tripwire.mjs in observe mode records stale SHA without hard-blocking.
+	const driftMod = await import('../user/kit-tools/drift-tripwire.mjs');
+	fs.writeFileSync(path.join(repo, 'pinned.txt'), 'original\n');
+	const table = driftMod.buildInvariantTable(repo, ['pinned.txt']);
+	driftMod.writeInvariantTable(path.join(repo, '.git', 'INVARIANT_TABLE.json'), table);
+	fs.writeFileSync(path.join(repo, 'pinned.txt'), 'mutated\n');
+	const obs = cap.evaluateDriftTripwire({ cwd: repo, agent_id: 'b1', tool_name: 'Read', tool_input: { file_path: 'pinned.txt' } }, { commonDir: path.join(repo, '.git'), rootDir: repo, mode: 'observe' });
+	assert.equal(obs.allow, true, 'observe mode during soak must not hard-block');
+	assert.equal(obs.staleSha, true, 'drift-tripwire must detect stale SHA via live caller');
+
+	// 5. Opt-in Lead 250K advisory with flat Gemini PLANNER_RESPONSE (never hard-blocks).
+	const leadTx = path.join(dir, 'lead-flat-gem.jsonl');
+	fs.writeFileSync(leadTx, `${JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon', input_tokens: 190000, cache_read_tokens: 70000, output_tokens: 500 })}\n`);
+	const leadAdv = runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', cwd: repo, session_id: 'lead-m8', transcript_path: leadTx, tool_name: 'Read', tool_input: { file_path: 'pinned.txt' }, lead_handoff: true });
+	assert.equal(leadAdv.status, 0, leadAdv.stderr);
+	const leadJson = JSON.parse(leadAdv.stdout).hookSpecificOutput;
+	assert.equal(leadJson.permissionDecision, undefined, 'lead handoff advisory must never hard-block');
+	assert.match(String(leadJson.additionalContext || ''), /260,500|250,000|handoff/i);
+	assert.equal(fs.existsSync(path.join(repo, '.kit', 'lead-handoff-state.json')), true, 'lead handoff must write .kit/lead-handoff-state.json');
+});
+
+// why: catches evaluateDriftTripwire reading files from the main checkout (dirname of the common dir) instead of the linked worktree, and a Try-1 inner budget out of step with kit-start.cjs
+test('call-cap drift tripwire reads the linked worktree, and Try-1 inner budget is 3000 ms', async () => {
+	const cap = createRequire(import.meta.url)('../user/kit-hooks/call-cap.cjs');
+	assert.equal(typeof cap.budgetsFor, 'function', 'call-cap exports budgetsFor');
+	assert.equal(cap.budgetsFor(10000).try1.innerMs, 3000, 'Try-1 inner budget must match kit-start.cjs (5500/3000)');
+	assert.equal(cap.hasInversion(cap.budgetsFor(6000)), false);
+
+	const repo = kitTemp.makeTemp('cap-drift-wt-');
+	const g = (cwd, ...a) => spawnSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' });
+	assert.equal(g(repo, 'init', '-q', '-b', 'main').status, 0);
+	fs.writeFileSync(path.join(repo, 'pinned.txt'), 'original\n');
+	assert.equal(g(repo, 'add', '.').status, 0);
+	assert.equal(g(repo, 'commit', '-q', '-m', 'chore: init').status, 0);
+	const wt = path.join(kitTemp.makeTemp('cap-drift-wt2-'), 'wt');
+	const added = g(repo, 'worktree', 'add', '-q', wt);
+	assert.equal(added.status, 0, added.stderr);
+	const common = g(wt, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.trim();
+
+	const driftMod = await import('../user/kit-tools/drift-tripwire.mjs');
+	driftMod.writeInvariantTable(path.join(common, 'INVARIANT_TABLE.json'), driftMod.buildInvariantTable(wt, ['pinned.txt']));
+	// Only the worktree copy drifts; the main checkout keeps the pinned bytes.
+	fs.writeFileSync(path.join(wt, 'pinned.txt'), 'mutated in worktree\n');
+	const sub = path.join(wt, 'sub');
+	fs.mkdirSync(sub);
+	const obs = cap.evaluateDriftTripwire({ cwd: sub, agent_id: 'b1', tool_name: 'Read', tool_input: { file_path: 'pinned.txt' } }, { mode: 'observe' });
+	assert.equal(obs.allow, true, 'observe mode must not hard-block');
+	assert.equal(obs.staleSha, true, `drift must be read from the worktree top, not the main checkout: ${JSON.stringify(obs)}`);
 });

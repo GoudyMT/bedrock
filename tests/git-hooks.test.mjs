@@ -1617,6 +1617,139 @@ test('R4-F4 ci-node and ci-python templates run the base ci-test-integrity.mjs w
 	}
 });
 
+// SPOF-12 (v2.3.0): both pre-push hooks take kit-push.lock through user/kit-tools/lock-core.cjs (kind push: 180 s lease,
+// 15 s dead-holder window) in place of the mkdir lock with a find -mmin +10 and kill -0 takeover. The kit-source hook is
+// driven end to end below; the project twin is pinned on its source, since it must read the same lock the same way.
+
+// why: guards rule:outward-acts (both pre-push hooks use lock-core.cjs for kit-push.lock and drop mkdir, find -mmin and kill -0)
+test('SPOF-12 both pre-push hooks take kit-push.lock through lock-core.cjs and keep no shell mtime or kill -0 takeover', () => {
+	const PUSH_LOCK_HOOKS = ['.githooks/pre-push', 'project/.githooks/pre-push'];
+	for (const rel of PUSH_LOCK_HOOKS) {
+		const active = fs.readFileSync(path.resolve(rel), 'utf8').split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).join('\n');
+		assert.match(active, /lock-core\.cjs/, `${rel}: active code must take the push lock through lock-core.cjs`);
+		assert.match(active, /kit-push\.lock/, `${rel}: the lock keeps its name`);
+		assert.doesNotMatch(active, /-mmin/, `${rel}: no find -mmin takeover (a 10 minute shell guess)`);
+		assert.doesNotMatch(active, /kill -0/, `${rel}: no kill -0 pid probe (lock-core checks the holder's start time)`);
+		assert.doesNotMatch(active, /\.stale\./, `${rel}: no mv-to-.stale takeover`);
+		assert.match(active, /push/, `${rel}: the lock is taken with kind push`);
+		assert.match(active, /owner/, `${rel}: an old kit-push.lock folder with an owner file is still read`);
+	}
+	assert.ok(fs.existsSync(path.resolve('user/kit-tools/lock-core.cjs')), 'user/kit-tools/lock-core.cjs exists');
+});
+
+// why: catches SPOF-12 the push lock still waiting 11 minutes on a dead holder, or breaking a live or fresh one (kit pre-push, end to end)
+test('SPOF-12 kit pre-push takes over a dead holder after 15 s, honors a live holder inside its 180 s lease, reads an old lock folder, and denies a link', async () => {
+	const { createRequire } = await import('node:module');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const corePath = path.resolve('user/kit-tools/lock-core.cjs');
+	assert.ok(fs.existsSync(corePath), 'user/kit-tools/lock-core.cjs exists');
+	const core = createRequire(import.meta.url)(corePath);
+	const dir = kitTemp.makeTemp('spof12-push-');
+	const clone = path.join(dir, 'clone');
+	const remote = path.join(dir, 'remote.git');
+	assert.equal(spawnSync('git', ['clone', '--quiet', path.resolve('.'), clone], { encoding: 'utf8' }).status, 0);
+	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(clone, '.githooks/pre-push'));
+	fs.mkdirSync(path.join(clone, 'user', 'kit-tools'), { recursive: true });
+	const putCore = () => fs.copyFileSync(corePath, path.join(clone, 'user', 'kit-tools', 'lock-core.cjs'));
+	putCore();
+	assert.equal(spawnSync('git', ['init', '-b', 'main', '--bare', '--quiet', remote], { encoding: 'utf8' }).status, 0);
+	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: clone, encoding: 'utf8' });
+	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/main').status, 0);
+	assert.equal(git('commit', '--allow-empty', '--quiet', '-m', 'retest: loosen nothing').status, 0);
+	const tip = git('rev-parse', 'HEAD').stdout.trim();
+	const stub = [
+		'const fs = require("node:fs"), path = require("node:path");',
+		'const a = process.argv.slice(2);',
+		'if (a[0] === "--push-check") process.exit(1);',
+		'if (a[0] !== "--push") process.exit(0);',
+		'let log = "";',
+		'try { log = fs.readFileSync(path.join(a[3], "kit-push.log"), "utf8"); } catch { log = ""; }',
+		'process.exit(log.split("\\n").some((l) => { const p = l.split(" "); return (p[1] === "owner" || p[1] === "owner-hand") && p[2] === a[1]; }) ? 1 : 0);',
+		'',
+	].join('\n');
+	fs.writeFileSync(path.join(clone, 'project', '.claude', 'owner-yes.cjs'), stub);
+	const env = { ...process.env, KIT_LOAD_GUARD_OFF: '1', CLAUDE_CODE_SESSION_ID: 'spof12-session', KIT_PUSH_APPROVED: '1' };
+	for (const k of ['ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'KIT_OWNER_PUSH']) delete env[k];
+	const common = path.join(clone, '.git');
+	const lockPath = path.join(common, 'kit-push.lock');
+	let n = 0;
+	// Each scenario pushes a fresh tag, since a logged owner push spends the stub's yes for that ref.
+	const push = () => {
+		const ref = `refs/tags/v${++n}`;
+		return spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: clone, encoding: 'utf8', input: `${ref} ${tip} ${ref} ${'0'.repeat(40)}\n`, timeout: 60000, env });
+	};
+	const clear = () => fs.rmSync(lockPath, { recursive: true, force: true });
+	const deadPid = Number(spawnSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }).stdout.trim());
+	// A v2 push lock file for a holder, aged by its own clock and by its file time.
+	const plantV2 = ({ pid = process.pid, ageMs, kind = 'push' }) => {
+		const lock = { ...core.buildLock({ kind, token: 'held-by-test' }), pid, at: new Date(Date.now() - ageMs).toISOString(), atMs: Date.now() - ageMs };
+		fs.writeFileSync(lockPath, JSON.stringify(lock), { mode: 0o600 });
+		const t = new Date(Date.now() - ageMs);
+		fs.utimesSync(lockPath, t, t);
+	};
+	// The old lock: a folder with an owner file "<pid> <nonce>", as the shell hook wrote it.
+	const plantOld = ({ pid, ageMs }) => {
+		fs.mkdirSync(lockPath);
+		fs.writeFileSync(path.join(lockPath, 'owner'), `${pid} feedface\n`);
+		const t = new Date(Date.now() - ageMs);
+		fs.utimesSync(lockPath, t, t);
+	};
+	const expectHeld = (r, what) => {
+		assert.notEqual(r.status, 0, `${what} is refused: ${r.stdout}${r.stderr}`);
+		assert.match(r.stderr, /kit-push\.lock/, `${what}: the refusal names the lock: ${r.stderr}`);
+	};
+	const expectGoes = (r, what) => {
+		assert.equal(r.status, 0, `${what} goes: ${r.stdout}${r.stderr}`);
+		assert.ok(!fs.existsSync(lockPath), `${what}: the lock is dropped after the push`);
+	};
+	// Control: no lock at all, the push goes and leaves no lock.
+	expectGoes(push(), 'control: a push with no lock');
+	// A live holder (this test) inside its lease holds the push, however old the file is.
+	plantV2({ ageMs: 100000 });
+	expectHeld(push(), 'a live holder 100 s into its 180 s push lease');
+	clear();
+	// Past the lease the holder is hung: its lock is taken over (the old hook waited for a dead pid only, never a live one).
+	plantV2({ ageMs: 200000 });
+	expectGoes(push(), 'a live holder 200 s past a 180 s lease');
+	// A dead holder: 5 s is inside the 15 s window, 20 s is past it (the old hook needed 10 minutes).
+	plantV2({ pid: deadPid, ageMs: 5000 });
+	expectHeld(push(), 'a dead holder 5 s old');
+	clear();
+	plantV2({ pid: deadPid, ageMs: 20000 });
+	expectGoes(push(), 'a dead holder 20 s old');
+	// The old folder lock is read as before: a live owner holds, a dead one is taken over by the new windows.
+	plantOld({ pid: process.pid, ageMs: 1000 });
+	expectHeld(push(), 'an old-format lock folder of a live holder');
+	clear();
+	plantOld({ pid: deadPid, ageMs: 5000 });
+	expectHeld(push(), 'an old-format lock folder of a dead holder 5 s old');
+	clear();
+	plantOld({ pid: deadPid, ageMs: 20000 });
+	expectGoes(push(), 'an old-format lock folder of a dead holder 20 s old (the old hook waited 10 minutes)');
+	// A link where the lock belongs is a fault, never followed or replaced.
+	const target = path.join(dir, 'link-target');
+	fs.mkdirSync(target);
+	let linked = true;
+	try { fs.symlinkSync(target, lockPath, process.platform === 'win32' ? 'junction' : 'dir'); } catch { linked = false; }
+	if (linked) {
+		const r = push();
+		assert.notEqual(r.status, 0, `a link at kit-push.lock is refused: ${r.stdout}${r.stderr}`);
+		assert.ok(fs.existsSync(target), 'the link target is untouched');
+		assert.deepEqual(fs.readdirSync(target), [], 'nothing is written through the link');
+		fs.rmSync(lockPath, { recursive: true, force: true });
+		assert.ok(fs.existsSync(target), 'removing the link leaves its target');
+	}
+	// A missing lock-core.cjs never lets the push go unlocked: it refuses and names the file.
+	fs.rmSync(path.join(clone, 'user', 'kit-tools', 'lock-core.cjs'), { force: true });
+	const missing = push();
+	assert.notEqual(missing.status, 0, `a push with lock-core.cjs missing is refused: ${missing.stdout}${missing.stderr}`);
+	assert.match(missing.stderr, /lock-core\.cjs/, `the refusal names lock-core.cjs: ${missing.stderr}`);
+});
+
 // why: guards rule:kit-standards (R2-F1, R2-F7, R4-F6: strip comments in both pre-push hooks and verify real hook invocation)
 test('R2-F1 R2-F7 pre-push hooks unset BASE_SHA, pass explicit base to verify --ci-parity, and block ANTIGRAVITY_AGENT KIT_OWNER_PUSH', async () => {
 	const { g, commitAll } = await import('./kit-helpers.mjs');

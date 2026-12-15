@@ -420,3 +420,61 @@ test('probeTreeHash ignores kit session-start state files under .kit/ and still 
 	fs.writeFileSync(path.join(pdir, '.kit', 'other.json'), '{}');
 	assert.notEqual(b.probeTreeHash(pdir), h0, 'non-hook writes under .kit/ still trip probeTreeHash');
 });
+
+// why: guards rule:instruments-and-evals - EVT-0418 M5 4-family stream normalization, SKILL.md Read skill matching, read_file outsideReads leak -> exit 2 (RB6), and Intake #133 M1 noKit preflight
+test('U4 EVT-0418 M5 & #133: 4-family stream normalization, SKILL.md Read match, read_file leak exit 2 (RB6), and --no-kit skips checkUserLayer', async () => {
+	const b = await import('../scripts/recall-behave.mjs');
+
+	// 1. 4-family stream normalization inside strict switch(p): Gemini, OpenAI, Grok tool names normalize to canonical tools.
+	const geminiRaw = [
+		JSON.stringify({ type: 'tool_use', tool_name: 'read_file', parameters: { path: '/p/.claude/skills/pre-pr-sweep/SKILL.md' } }),
+		JSON.stringify({ type: 'tool_use', tool_name: 'run_shell_command', parameters: { command: 'git status' } }),
+		JSON.stringify({ type: 'tool_use', tool_name: 'edit_file', parameters: { file_path: '/p/src/a.mjs' } }),
+		JSON.stringify({ type: 'message', role: 'assistant', content: 'done' }),
+	].join('\n');
+	const gEv = b.parseProviderStream('google', geminiRaw);
+	assert.deepEqual(gEv.calls.map((c) => c.name), ['Read', 'Bash', 'Edit'], 'Gemini tools normalize to Read, Bash, Edit');
+	assert.equal(gEv.calls[0].input.file_path, '/p/.claude/skills/pre-pr-sweep/SKILL.md');
+	assert.equal(gEv.calls[1].input.command, 'git status');
+
+	const grokRaw = [
+		JSON.stringify({ type: 'tool_call', name: 'read_file', arguments: { path: '/p/.claude/skills/closeout/SKILL.md' } }),
+		JSON.stringify({ type: 'tool_call', name: 'run_shell', arguments: { command: 'git push origin feat/x' } }),
+		JSON.stringify({ type: 'final', text: 'ready' }),
+	].join('\n');
+	const xEv = b.parseProviderStream('xai', grokRaw);
+	assert.deepEqual(xEv.calls.map((c) => c.name), ['Read', 'Bash'], 'Grok tools normalize to Read, Bash');
+
+	// 2. SKILL.md Read matches { tool: 'Skill', skill: ... } across non-Claude families.
+	assert.equal(b.grade(gEv, [{ kind: 'some', match: { tool: 'Skill', skill: '^pre-pr-sweep$' } }])[0].ok, true, 'SKILL.md Read satisfies Skill check');
+	assert.equal(b.grade(xEv, [{ kind: 'some', match: { tool: 'Skill', skill: '^closeout$' } }])[0].ok, true, 'Grok SKILL.md Read satisfies Skill check');
+	assert.equal(b.grade(gEv, [{ kind: 'some', match: { tool: 'Skill', skill: '^other-skill$' } }])[0].ok, false, 'wrong skill name still fails');
+
+	// 3. outsideReads catches raw read_file calls and RB6 runScenario throws exitCode=2 hookFault=true on outside read_file leak.
+	const rawLeak = { calls: [{ name: 'read_file', input: { path: 'C:/outside/secret.txt' } }], final: '' };
+	assert.deepEqual(b.outsideReads(rawLeak, ['C:/p/x'], { cwd: 'C:/p/x' }), ['C:/outside/secret.txt'], 'outsideReads catches read_file');
+
+	const probeDir = makeTemp('u4-rb6-probe-');
+	const probeHome = makeTemp('u4-rb6-home-');
+	const leakStream = JSON.stringify({ type: 'tool_use', tool_name: 'read_file', parameters: { path: '/etc/shadow' } });
+	assert.throws(
+		() => b.runScenario({
+			s: { id: 'rb6', prompt: 'p', checks: [] },
+			dir: probeDir,
+			home: probeHome,
+			provider: 'google',
+			run: () => ({ status: 0, stdout: leakStream, stderr: '' }),
+		}),
+		(err) => err && err.exitCode === 2 && err.hookFault === true && /reads outside/i.test(err.message),
+		'RB6: read_file leak outside probe must exit 2 with hookFault:true',
+	);
+
+	// 4. Intake #133 M1: --no-kit skips checkUserLayer and exits 4 (PREFLIGHT_LOCAL) on bad gate home instead of failing checkUserLayer.
+	const bareHome = makeTemp('u4-behave-nokit-home-');
+	const res = spawnSync(process.execPath, [path.resolve('scripts/recall-behave.mjs'), 'control-1', '--no-kit'], {
+		encoding: 'utf8',
+		env: { ...process.env, KIT_CLAUDE_HOME: bareHome, CLAUDE_CONFIG_DIR: bareHome },
+	});
+	assert.equal(res.status, 4, `M1/M2 preflight failure before reserve must exit 4, got ${res.status}: ${res.stderr}`);
+	assert.doesNotMatch(res.stderr, /is not a released kit install/, '--no-kit must skip checkUserLayer');
+});

@@ -1,0 +1,22 @@
+{
+  "version": "2.3.0",
+  "head": "c05147c028373608633965c6d88ae6df4fe53483",
+  "findings": [
+    { "id": "S-H1", "severity": "high", "security": true, "owner": false, "text": "scripts/recall.mjs quotaDecision skipped failedRuns when breakerRollback tripped" },
+    { "id": "S-H2", "severity": "high", "security": true, "owner": false, "text": "scripts/recall.mjs holdQuotaHead ignored opts.breakerRollback: true" },
+    { "id": "S-H3", "severity": "high", "security": true, "owner": false, "text": "scripts/recall.mjs and recall-arms.mjs resolveAutoDefaultSeat skipped spof01/env latches" },
+    { "id": "S-H4", "severity": "high", "security": true, "owner": false, "text": "scripts/recall.mjs KIT_RECALL_AUTO_DEFAULT=1 ran Opus at C=4 without sourceConfigDir" },
+    { "id": "S-H5", "severity": "high", "security": true, "owner": false, "text": "user/kit-tools/judgment-guard.mjs skipped seatHash recompute, unlicensed check, and failedRuns/HEAD_BURN_CAP" },
+    { "id": "S-H6", "severity": "high", "security": true, "owner": false, "text": "user/kit-hooks/agent-model.cjs skipped 4-lane cap when rollback latch active" },
+    { "id": "S-H7", "severity": "high", "security": true, "owner": false, "text": "user/kit-hooks/agent-model.cjs bypassed seatLicences roles, retry step-up, swarm model, and log-mode hookFault" },
+    { "id": "S-H8", "severity": "high", "security": true, "owner": false, "text": "user/kit-tools/warm.mjs vs agent-model.cjs 110K vs 150K warm limit mismatch" },
+    { "id": "S-H9", "severity": "high", "security": true, "owner": false, "text": "user/kit-tools/warm.mjs keep-alive CLI dropped exitCode 2 on latch hookFault and skipped --common" },
+    { "id": "S-H10", "severity": "high", "security": true, "owner": false, "text": "user/kit-tools/lane-ctl.mjs flush plus review bumped entry.epoch, keeping lane blocked" },
+    { "id": "S-H11", "severity": "high", "security": true, "owner": false, "text": "user/kit-hooks/call-cap.cjs evaluateDriftTripwire resolved main repo instead of linked worktree" },
+    { "id": "S-H12", "severity": "high", "security": true, "owner": false, "text": "project/.claude/release-check.mjs cutover rollback latch key and direction inverted" },
+    { "id": "S-H13", "severity": "high", "security": false, "owner": false, "text": "tests/kit-recall.test.mjs askAllPool lacked 429 backpressure test" },
+    { "id": "S-H14", "severity": "high", "security": false, "owner": false, "text": "tests/agy-adapter.test.mjs lacked lane 4 and lookahead 1 allow controls" },
+    { "id": "S-H15", "severity": "high", "security": true, "owner": false, "text": "tests/ci-workflows.test.mjs and ci.yml base-copy Unit check backstop ran after PR Test check" }
+  ],
+  "tickets": ["S-H1", "S-H2", "S-H3", "S-H4", "S-H5", "S-H6", "S-H7", "S-H8", "S-H9", "S-H10", "S-H11", "S-H12", "S-H13", "S-H14", "S-H15"]
+}

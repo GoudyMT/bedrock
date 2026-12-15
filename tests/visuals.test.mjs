@@ -653,3 +653,46 @@ test('SPOF-20 visuals.mjs uses K214-safe browser lookup with KIT_BROWSER_BIN, no
 	assert.match(res.stdout, /no browser|browser refused|skipped PNG/i, `graceful note printed: ${res.stdout}`);
 });
 
+// why: catches release visual uniqueness (--release <ver>, v<ver>{-,/}*.{svg,png}, ban on readme-* and prior visuals by path+SHA-256) in shadow and enforce modes
+test('visuals.mjs enforces v<ver> release paths, bans readme-* and prior visual duplicates, and stays byte-identical with its twin', async () => {
+	const mod = await import('../project/.claude/visuals.mjs');
+	assert.equal(mod.PR_BODY_V4_GATE_MODE, 'shadow', 'visuals.mjs ships in code-constant shadow mode');
+	assert.equal(typeof mod.visualUniquenessFaults, 'function', 'exports visualUniquenessFaults');
+	assert.equal(
+		fs.readFileSync(path.resolve('project/.claude/visuals.mjs'), 'utf8'),
+		fs.readFileSync(path.resolve('user/kit-tools/audits/visuals.mjs'), 'utf8'),
+		'visuals.mjs twins stay byte-identical',
+	);
+
+	// CLI --release 2.3.0 writes to docs/visuals/v2.3.0/chart.svg by default.
+	const r = repo();
+	fs.writeFileSync(path.join(r.dir, 'visuals.json'), JSON.stringify(config(r)));
+	fs.writeFileSync(path.join(r.dir, 'body.md'), '## Rules: a body\n');
+	const okRel = spawnSync(process.execPath, [SCRIPT, r.base, r.head, '--config', 'visuals.json', '--body', 'body.md', '--release', '2.3.0'], {
+		cwd: r.dir, encoding: 'utf8', env: { ...process.env, VISUALS_BROWSER: 'none' },
+	});
+	assert.equal(okRel.status, 0, okRel.stdout + okRel.stderr);
+	assert.equal(fs.existsSync(path.join(r.dir, 'docs', 'visuals', 'v2.3.0', 'chart.svg')), true, '--release 2.3.0 writes under docs/visuals/v2.3.0/');
+
+	// CLI --release 2.3.0 with --out docs/visuals/readme-bad: observes in shadow, exits 1 with --v4-enforce.
+	const badShadow = spawnSync(process.execPath, [SCRIPT, r.base, r.head, '--config', 'visuals.json', '--body', 'body.md', '--release', '2.3.0', '--out', 'docs/visuals/readme-bad'], {
+		cwd: r.dir, encoding: 'utf8', env: { ...process.env, VISUALS_BROWSER: 'none' },
+	});
+	assert.equal(badShadow.status, 0, badShadow.stdout + badShadow.stderr);
+	assert.match(`${badShadow.stdout}${badShadow.stderr}`, /SHADOW/i);
+	const badEnforce = spawnSync(process.execPath, [SCRIPT, r.base, r.head, '--config', 'visuals.json', '--body', 'body.md', '--release', '2.3.0', '--out', 'docs/visuals/readme-bad', '--v4-enforce'], {
+		cwd: r.dir, encoding: 'utf8', env: { ...process.env, VISUALS_BROWSER: 'none' },
+	});
+	assert.equal(badEnforce.status, 1, `expected exit 1 on non-versioned --out with --release --v4-enforce: ${badEnforce.stdout}`);
+
+	// checkSection pictures mode on 2.3.0 rejects readme-* in enforce mode and records via onShadow in shadow mode.
+	const sha40 = 'b'.repeat(40);
+	const sec = `### Visuals\n\nWhat to look at: recycled image.\n\n![Chart: old 1 to 2](https://github.com/o/r/raw/${sha40}/docs/visuals/readme-system-loop.svg)\n`;
+	const shadowHits = [];
+	const sFaults = mod.checkSection(sec, '###', { pictures: true, look: true, version: '2.3.0', v4Mode: 'shadow', onShadow: (f) => shadowHits.push(...f) });
+	assert.deepEqual(sFaults, [], 'shadow mode does not return v4 faults as hard faults');
+	assert.match(shadowHits.join('\n'), /readme-|v2\.3\.0/i, 'shadow mode reports v4 findings via onShadow');
+	const eFaults = mod.checkSection(sec, '###', { pictures: true, look: true, version: '2.3.0', v4Mode: 'enforce' });
+	assert.match(eFaults.join('\n'), /readme-|v2\.3\.0/i, 'enforce mode returns v4 faults');
+});
+

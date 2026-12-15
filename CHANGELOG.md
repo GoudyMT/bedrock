@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.3.0 - Warm-Lane Pipelining (2026-12-15)
+
+Adds Warm-Lane Pipelining: bounded four-lane worktree pipelining, cache-keeper golden line, hardened file locks, faster recall gates, and release parity.
+
+### Added
+- Adds `lock-core.cjs` v2 fencing, `m4a-pyramid.mjs`, `cache-keeper.mjs`, `drift-tripwire.mjs`, four-lane pipelining (`lane-ctl.mjs`, `lane-reaper.mjs`, `warm.mjs`), worker signals, and `lead-handoff.mjs`.
+
+### Changed
+- Hardens recall preflight-before-reserve isolation, per-head burn caps, native multi-arm flags, calibrated async pooling, and vendor-neutral seat licences (`recall*.mjs`, `judgment-guard`, `agent-model.cjs`).
+- Adds release-copy install guards (`kit.mjs`, `guard-outward.cjs`), tag parity (`untagged-allowlist.json`), cutover checks (`release-check.mjs`), PR-body v4 gates, and CI ref parity (`ci.yml`).
+
 ## 2.2.1 - 2026-12-14
 
 Checks committed HEAD in build-fresh and remote main in pre-push parity.

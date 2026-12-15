@@ -62,7 +62,7 @@ try { contracts = await import('./contracts.mjs'); } catch { /* redRunFaults nam
 // project's grant and gate settings, git hooks, and the loaded rule files.
 // Case-blind: Windows folds case, so .GitHooks lands in the real folder.
 // The folder's own name counts too: a link named .githooks lands git's hooks somewhere else.
-export const PROTECTED = [/^\.github(\/|$)/i, /^\.kit(\/|$)/i, /^\.githooks(\/|$)/i, /(^|\/)\.claude(\/|$)/i, /^project\/\.claude(\/|$)/i,/^(AGENTS|CLAUDE|CLAUDE\.local)\.md$/i, /^standards\/project-adapter\.md$/i];
+export const PROTECTED = [/^\.github(\/|$)/i, /^\.kit(\/|$)/i, /^\.githooks(\/|$)/i, /(^|\/)\.claude(\/|$)/i, /^project\/\.claude(\/|$)/i, /^(AGENTS|CLAUDE|CLAUDE\.local)\.md$/i, /^standards\/project-adapter\.md$/i, /^docs\/untagged-allowlist\.json$/i];
 // In the kit's own source the same things live here, and install carries them to every project: the owner's merge.
 export const KIT_SOURCE_PROTECTED = [/^user\//i, /^project\//i, /^rules\//i, /^scripts\//i, /^tests\//i, /^kit\.config\.json$/i];
 // git runs a repo's hooks on its own commands, and a branch can ship one under core.hooksPath. Replace refs and diff

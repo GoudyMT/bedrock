@@ -19,6 +19,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { install, releaseState } from './kit.mjs';
+import { POOL_CONCURRENCY_MAX, resolveAutoDefaultSeat, ROLLBACK_LATCH_FILE, RECALL_LICENCE_ROLLBACK_FILE } from './recall.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // A program named by its bare name starts from node's own folder, so a same-named file left in a folder never runs.
@@ -31,7 +32,8 @@ const SAMPLE_MS = 1000;
 const GPU_TIMEOUT_MS = 10000;
 const LOGIN_FILE = '.credentials.json';
 const LOGIN_STEP = 'run claude, then /login, with CLAUDE_CONFIG_DIR set to';
-const USAGE = 'usage: node scripts/recall-arms.mjs <label> --release <kit folder> --probe <probe config folder>';
+// EVT-0405 D2 + Intake #133 M4 + EVT-0416: document --provider, native --no-kit/--cues-off/--out-dir/--concurrency/--auto-default.
+export const USAGE = 'usage: node scripts/recall-arms.mjs <label> --release <kit folder> --probe <probe config folder> [--provider <vendor>] [--no-kit] [--cues-off] [--out-dir <dir>] [--concurrency <1..6>] [--auto-default]';
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
 const EXIT_USAGE = 2;
@@ -90,7 +92,7 @@ export function cleanControlConfig(dir) {
   return fs.realpathSync.native(full);
 }
 
-function parseArgs(argv) {
+export function parseArmsArgs(argv) {
   const value = (flag) => {
     const at = argv.indexOf(flag);
     const v = at >= 0 ? argv[at + 1] : undefined;
@@ -99,11 +101,35 @@ function parseArgs(argv) {
   const [label] = argv;
   const release = value('--release');
   const probe = value('--probe');
+  const autoDefault = argv.includes('--auto-default');
   // --provider: the vendor both arms run on (K428: one seat a gate); anthropic when none is named.
   const provider = argv.includes('--provider') ? value('--provider') : 'anthropic';
+  const noKit = argv.includes('--no-kit');
+  const cuesOff = argv.includes('--cues-off');
+  const outDirRaw = argv.includes('--out-dir') ? value('--out-dir') : undefined;
+  if (argv.includes('--out-dir') && !outDirRaw) return null;
+  let concurrency = null;
+  if (argv.includes('--concurrency')) {
+    const rawC = value('--concurrency');
+    if (!rawC || !/^\d+$/.test(rawC)) return null;
+    const c = Number(rawC);
+    if (c < 1 || c > POOL_CONCURRENCY_MAX) return null;
+    concurrency = c;
+  }
   if (!label || !/^\w[\w.-]*$/.test(label) || !release || !probe || !Object.hasOwn(VENDOR_LOGIN, String(provider))) return null;
-  return { label, release: path.resolve(release), probe: path.resolve(probe), provider };
+  return {
+    label,
+    release: path.resolve(release),
+    probe: path.resolve(probe),
+    provider,
+    noKit,
+    cuesOff,
+    autoDefault,
+    outDir: outDirRaw ? path.resolve(outDirRaw) : null,
+    concurrency,
+  };
 }
+const parseArgs = parseArmsArgs;
 
 // U5 (EVT-0288 + SPOF-01): each vendor's CLI signs in from its own config folder and login file, never from the Claude
 // .credentials.json OAuth file, and no arm carries a stored API key of any vendor or another vendor's token or folder.
@@ -296,8 +322,15 @@ export function recallArmEnv(env, arm) {
 function startArm(arm) {
   // Every vendor's arm, anthropic included, is built by recallArmEnvForProvider: the anthropic arm keeps recallArmEnv's pins
   // and its own folder, and loses every other vendor's key, home and federated sign-in like the rest.
-  const env = { ...recallArmEnvForProvider(arm.provider, process.env, { configDir: arm.configDir }).env, KIT_GATE_PROVIDER: arm.provider };
-  const child = spawn(process.execPath, [arm.script, arm.name, arm.kit], {
+  const env = {
+    ...recallArmEnvForProvider(arm.provider, process.env, { configDir: arm.configDir }).env,
+    KIT_GATE_PROVIDER: arm.provider,
+    ...(arm.cuesOff ? { KIT_RULE_CUES: 'off' } : {}),
+  };
+  const childArgs = [arm.script, arm.name, ...(arm.noKit ? ['--no-kit'] : [arm.kit])];
+  if (arm.outDir) childArgs.push('--out-dir', arm.outDir);
+  if (arm.concurrency) childArgs.push('--concurrency', String(arm.concurrency));
+  const child = spawn(process.execPath, childArgs, {
     cwd: SAFE_CWD,
     windowsHide: true,
     stdio: 'inherit',
@@ -341,12 +374,31 @@ async function main(argv) {
     console.error(USAGE);
     return EXIT_USAGE;
   }
-  const fault = probeLoginFault(args.probe, args.provider);
+  let provider = args.provider;
+  if (args.autoDefault && !argv.includes('--provider')) {
+    // R2-F3: both git-common latches are read here too; a linked or non-file latch is a hook fault (exit 2).
+    const cr = spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd: KIT, encoding: 'utf8' });
+    const common = cr.status === 0 && (cr.stdout || '').trim() ? path.resolve(KIT, cr.stdout.trim()) : null;
+    const auto = resolveAutoDefaultSeat({
+      baseRef: 'HEAD',
+      cwd: KIT,
+      env: process.env,
+      soakPassed: false,
+      rollbackPath: common ? path.join(common, ROLLBACK_LATCH_FILE) : null,
+      licenceRollbackPath: common ? path.join(common, RECALL_LICENCE_ROLLBACK_FILE) : null,
+    });
+    if (auto.hookFault) {
+      console.error(`arms: ${auto.error}`);
+      return 2;
+    }
+    if (auto.ok) provider = auto.seat.provider;
+  }
+  const fault = probeLoginFault(args.probe, provider);
   if (fault) {
-    console.error(`arms: ${fault}: ${args.provider === 'anthropic' ? LOGIN_STEP : `sign in to the ${args.provider} CLI with ${VENDOR_LOGIN[args.provider].configEnv} set to`} ${shown(args.probe)}`);
+    console.error(`arms: ${fault}: ${provider === 'anthropic' ? LOGIN_STEP : `sign in to the ${provider} CLI with ${VENDOR_LOGIN[provider].configEnv} set to`} ${shown(args.probe)}`);
     return EXIT_FAILED;
   }
-  const loginFile = VENDOR_LOGIN[args.provider].loginFile;
+  const loginFile = VENDOR_LOGIN[provider].loginFile;
   const candScript = recallScript(KIT);
   const baseScript = recallScript(args.release);
   for (const script of [candScript, baseScript]) {
@@ -369,7 +421,7 @@ async function main(argv) {
     return EXIT_HELD;
   }
   const dirs = [...new Set([
-    process.env.KIT_RECALL_RUNS || path.join(KIT, 'reports', 'evals'),
+    args.outDir || process.env.KIT_RECALL_RUNS || path.join(KIT, 'reports', 'evals'),
     path.join(args.release, 'reports', 'evals'),
   ])];
   const n = nextNumber(args.label, dirs);
@@ -378,12 +430,25 @@ async function main(argv) {
   // A random name and an exclusive mkdir (only kit-temp.cjs calls mkdtemp); the arms' folders sit under kit-probes.
   const root = path.join(kitProbes, `arms-${randomBytes(6).toString('hex')}`);
   fs.mkdirSync(root, { mode: 0o700 });
+  const sharedOpts = { provider, outDir: args.outDir, concurrency: args.concurrency };
   const arms = [
-    { name: `cand-${args.label}-${n}`, script: candScript, kit: KIT, configDir: path.join(root, 'cand'), provider: args.provider },
-    { name: `base-${args.label}-${n}`, script: baseScript, kit: args.release, configDir: path.join(root, 'base'), provider: args.provider },
+    { name: `cand-${args.label}-${n}`, script: candScript, kit: KIT, configDir: path.join(root, 'cand'), ...sharedOpts },
+    { name: `base-${args.label}-${n}`, script: baseScript, kit: args.release, configDir: path.join(root, 'base'), ...sharedOpts },
   ];
+  if (args.noKit) {
+    arms.push({ name: `control-${args.label}-${n}`, script: candScript, kit: null, noKit: true, configDir: path.join(root, 'control'), ...sharedOpts });
+  }
+  if (args.cuesOff) {
+    arms.push({ name: `cuesoff-${args.label}-${n}`, script: candScript, kit: KIT, cuesOff: true, configDir: path.join(root, 'cuesoff'), ...sharedOpts });
+  }
   try {
     for (const arm of arms) {
+      if (arm.noKit) {
+        // Intake #133 M4: control arm uses cleanControlConfig and skips user-layer install.
+        cleanControlConfig(arm.configDir);
+        fs.copyFileSync(path.join(args.probe, loginFile), path.join(arm.configDir, loginFile));
+        continue;
+      }
       fs.mkdirSync(arm.configDir, { mode: 0o700 });
       fs.copyFileSync(path.join(args.probe, loginFile), path.join(arm.configDir, loginFile));
       // The arm's user layer comes from its own kit, stamped as the CLI stamps it (a release, or an unreleased build in

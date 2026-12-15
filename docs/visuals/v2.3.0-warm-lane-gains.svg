@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 280" width="760" height="280" role="img" aria-label="Warm-Lane Pipelining v2.3.0 architecture and measured gains">
+  <rect width="760" height="280" rx="12" fill="#0f172a"/>
+  <text x="28" y="38" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="700">Warm-Lane Pipelining (v2.3.0) - Architecture and Gains</text>
+  <text x="28" y="58" fill="#94a3b8" font-family="system-ui, -apple-system, sans-serif" font-size="12">Bounded 4-lane worktrees, cache-keeper golden line, hardened locks, and faster recall gates</text>
+
+  <rect x="28" y="80" width="166" height="104" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="42" y="104" fill="#38bdf8" font-family="system-ui, sans-serif" font-size="13" font-weight="700">4-Lane Pipeline</text>
+  <text x="42" y="126" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="11">Cap: 110K warm / 60K check</text>
+  <text x="42" y="144" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="11">1-unit lookahead + freeze</text>
+  <text x="42" y="162" fill="#94a3b8" font-family="system-ui, sans-serif" font-size="11">5-layer fail-closed fence</text>
+
+  <rect x="208" y="80" width="166" height="104" rx="8" fill="#1e293b" stroke="#34d399" stroke-width="1.5"/>
+  <text x="222" y="104" fill="#34d399" font-family="system-ui, sans-serif" font-size="13" font-weight="700">Golden Line Cache</text>
+  <text x="222" y="126" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="11">Lexed pyramid + L2 CAS</text>
+  <text x="222" y="144" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="11">200/250K shadow ladder</text>
+  <text x="222" y="162" fill="#94a3b8" font-family="system-ui, sans-serif" font-size="11">Stale-SHA drift tripwire</text>
+
+  <rect x="388" y="80" width="166" height="104" rx="8" fill="#1e293b" stroke="#a78bfa" stroke-width="1.5"/>
+  <text x="402" y="104" fill="#a78bfa" font-family="system-ui, sans-serif" font-size="13" font-weight="700">Lock &amp; Recall Core</text>
+  <text x="402" y="126" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="11">Boot-id v2 lock fencing</text>
+  <text x="402" y="144" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="11">Preflight-before-reserve</text>
+  <text x="402" y="162" fill="#94a3b8" font-family="system-ui, sans-serif" font-size="11">C=4 pool + seat licences</text>
+
+  <rect x="568" y="80" width="164" height="104" rx="8" fill="#1e293b" stroke="#fbbf24" stroke-width="1.5"/>
+  <text x="582" y="104" fill="#fbbf24" font-family="system-ui, sans-serif" font-size="13" font-weight="700">Release &amp; CI Parity</text>
+  <text x="582" y="126" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="11">Release-copy guard + tags</text>
+  <text x="582" y="144" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="11">Cutover manifest parity</text>
+  <text x="582" y="162" fill="#94a3b8" font-family="system-ui, sans-serif" font-size="11">PR-vs-main ref parity</text>
+
+  <rect x="28" y="204" width="704" height="54" rx="8" fill="#1e293b" stroke="#475569" stroke-width="1"/>
+  <text x="44" y="226" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="12" font-weight="700">Measured Gate Results:</text>
+  <text x="200" y="226" fill="#34d399" font-family="system-ui, sans-serif" font-size="12">Tests: 3578 -&gt; 3678 (+100)</text>
+  <text x="392" y="226" fill="#38bdf8" font-family="system-ui, sans-serif" font-size="12">Wording Recall: 29/29</text>
+  <text x="564" y="226" fill="#a78bfa" font-family="system-ui, sans-serif" font-size="12">Behaviour: 17/17</text>
+  <text x="44" y="246" fill="#94a3b8" font-family="system-ui, sans-serif" font-size="11">All 10 new capabilities ship behind fail-closed shadow soak gates and git-common rollback latches.</text>
+</svg>

@@ -62,12 +62,21 @@ async function judge(input) {
   }
   if (latch.mode === 'advisory') return ['allow', ''];
   const intent = guard.readIntent({ file: path.join(repo.root || cwd, 'OWNER-INTENT.md') });
+  const command = commandOf(input);
+  const headSha = repo.gitDir ? guard.headOf({ gitDir: repo.gitDir, commonDir: repo.commonDir }) : null;
+  // EVT-0418 M7 B5: compute surfaceHash so valid paid shell commands do not falsely trip SURFACE_UNKNOWN.
+  const surfaceHash = typeof guard.computeSurfaceHash === 'function'
+    ? guard.computeSurfaceHash({ command, headSha, root: repo.root || cwd })
+    : null;
   // S1 H1: a shell run is paid, and the ledger's day spend, failed heads and fix rounds are the facts it is judged on.
   const trips = guard.tripsFor({
     paid: true,
-    headSha: repo.gitDir ? guard.headOf({ gitDir: repo.gitDir, commonDir: repo.commonDir }) : null,
+    headSha,
+    surfaceHash,
     daySpend: guard.daySpendOf(ledger.calls),
     failedHeads: ledger.failedHeads,
+    failedRuns: ledger.failedRuns,
+    calls: ledger.calls,
     fixrounds: rounds.fixrounds,
   });
   const out = guard.decide({ premium: true, trips, cap: { ok: intent.ok, acked: intent.ok, code: intent.code }, target: 'paid run' });

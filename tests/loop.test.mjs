@@ -771,6 +771,106 @@ test('loop kit-events.lock serializes <= 512 B event rows and keeps horizon stdo
 	assert.ok(!missing.stdout.includes(other.cfg), 'a notice names the missing tool, never the machine path to it');
 });
 
+// SPOF-12 (Warm-Lane U1): the loop takes kit-events.lock through lock-core.cjs, as event-log.mjs does.
+// why: catches SPOF-12 (the loop shares the event log's lock rules: a dead holder past 1.5 s and a hung one past its 60 s lease are taken over, a live one inside its lease is waited for)
+test('loop start takes over a dead lock holder 5 s old and a hung live one 70 s old, and refuses while a live holder is inside its lease', async () => {
+	const { createRequire } = await import('node:module');
+	const CORE = path.resolve('user/kit-tools/lock-core.cjs');
+	const lockOf = (r) => path.join(r.dir, '.git', 'kit-events.lock');
+	const repoWithCore = () => {
+		const r = repo();
+		if (fs.existsSync(CORE)) {
+			fs.mkdirSync(path.join(r.cfg, 'kit-tools'), { recursive: true });
+			fs.copyFileSync(CORE, path.join(r.cfg, 'kit-tools', 'lock-core.cjs'));
+		}
+		return r;
+	};
+	const plantLoopLock = (r, over = {}, ageMs = 5000) => {
+		assert.ok(fs.existsSync(CORE), 'user/kit-tools/lock-core.cjs does not exist yet');
+		const at = Date.now() - ageMs;
+		const lock = { ...createRequire(import.meta.url)(CORE).buildLock({ kind: 'events' }), atMs: at, at: new Date(at).toISOString(), ...over };
+		fs.writeFileSync(lockOf(r), JSON.stringify(lock));
+		fs.utimesSync(lockOf(r), at / 1000, at / 1000);
+	};
+	const deadPid = () => Number(spawnSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }).stdout);
+	assert.match(fs.readFileSync(path.resolve('project/.claude/loop.mjs'), 'utf8'), /lock-core\.cjs/, 'loop.mjs loads lock-core.cjs');
+	let r = repoWithCore();
+	plantLoopLock(r, { pid: deadPid(), token: 'gone' }, 5000);
+	let out = loop(r, ['start', 'K1']);
+	assert.equal(out.status, 0, `a dead holder 5 s old: ${out.stdout}${out.stderr}`);
+	assert.equal(fs.existsSync(lockOf(r)), false, 'the lock is released after the write');
+	r = repoWithCore();
+	plantLoopLock(r, { token: 'hung' }, 70000);
+	out = loop(r, ['start', 'K1']);
+	assert.equal(out.status, 0, `a live holder 70 s into a 60 s lease: ${out.stdout}${out.stderr}`);
+	r = repoWithCore();
+	plantLoopLock(r, { token: 'live-in-lease' }, 200);
+	out = loop(r, ['start', 'K1']);
+	assert.notEqual(out.status, 0, 'a live holder inside its lease holds the loop off');
+	assert.match(`${out.stdout}${out.stderr}`, /kit-events\.lock is held by another process/);
+	assert.equal(JSON.parse(fs.readFileSync(lockOf(r), 'utf8')).token, 'live-in-lease', 'and keeps its lock');
+	assert.equal(fs.existsSync(path.join(r.dir, '.git', 'kit-loop.jsonl')), false, 'nothing was written without the lock');
+});
+
+// why: catches SPOF-12 (a link at kit-events.lock is a hook fault: the loop exits 2 and writes nothing through it)
+test('loop start with a symlink at kit-events.lock exits 2, writes no row and leaves the link target alone', () => {
+	const CORE = path.resolve('user/kit-tools/lock-core.cjs');
+	const lockOf = (r) => path.join(r.dir, '.git', 'kit-events.lock');
+	const r = repo();
+	if (fs.existsSync(CORE)) {
+		fs.mkdirSync(path.join(r.cfg, 'kit-tools'), { recursive: true });
+		fs.copyFileSync(CORE, path.join(r.cfg, 'kit-tools', 'lock-core.cjs'));
+	}
+	const target = path.join(r.dir, '.git', 'link-target');
+	if (process.platform === 'win32') fs.mkdirSync(target); else fs.writeFileSync(target, 'precious');
+	try {
+		fs.symlinkSync(target, lockOf(r), process.platform === 'win32' ? 'junction' : 'file');
+	} catch (e) {
+		if (e.code === 'EPERM' || e.code === 'EACCES') return;
+		throw e;
+	}
+	const out = loop(r, ['start', 'K1']);
+	assert.equal(out.status, 2, `a linked lock is a hook fault, exit 2: ${out.stdout}${out.stderr}`);
+	assert.equal(fs.existsSync(path.join(r.dir, '.git', 'kit-loop.jsonl')), false, 'no row was written');
+	assert.equal(fs.lstatSync(lockOf(r)).isSymbolicLink(), true, 'the link is still there');
+	assert.ok(process.platform === 'win32' ? fs.readdirSync(target).length === 0 : fs.readFileSync(target, 'utf8') === 'precious', 'the target was not written through');
+});
+
+// why: catches SPOF-12 (the rollback latch puts the loop back on v1: a dead holder 5 s old is waited for, one 40 s old taken over)
+test('with spof12-lock-resilience-rollback.json active the loop keeps the v1 30 s rule', async () => {
+	const { createRequire } = await import('node:module');
+	const CORE = path.resolve('user/kit-tools/lock-core.cjs');
+	const lockOf = (r) => path.join(r.dir, '.git', 'kit-events.lock');
+	const repoWithCore = () => {
+		const r = repo();
+		if (fs.existsSync(CORE)) {
+			fs.mkdirSync(path.join(r.cfg, 'kit-tools'), { recursive: true });
+			fs.copyFileSync(CORE, path.join(r.cfg, 'kit-tools', 'lock-core.cjs'));
+		}
+		return r;
+	};
+	const plantLoopLock = (r, over = {}, ageMs = 5000) => {
+		assert.ok(fs.existsSync(CORE), 'user/kit-tools/lock-core.cjs does not exist yet');
+		const at = Date.now() - ageMs;
+		const lock = { ...createRequire(import.meta.url)(CORE).buildLock({ kind: 'events' }), atMs: at, at: new Date(at).toISOString(), ...over };
+		fs.writeFileSync(lockOf(r), JSON.stringify(lock));
+		fs.utimesSync(lockOf(r), at / 1000, at / 1000);
+	};
+	const deadPid = () => Number(spawnSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }).stdout);
+	const latch = (r) => fs.writeFileSync(path.join(r.dir, '.git', 'spof12-lock-resilience-rollback.json'), JSON.stringify({ active: true, reason: 'test', at: '2026-12-14T00:00:00.000Z' }));
+	let r = repoWithCore();
+	latch(r);
+	plantLoopLock(r, { pid: deadPid(), token: 'gone' }, 5000);
+	let out = loop(r, ['start', 'K1']);
+	assert.notEqual(out.status, 0, 'latch on: a dead holder 5 s old is not taken over');
+	assert.match(`${out.stdout}${out.stderr}`, /is held by another process/);
+	r = repoWithCore();
+	latch(r);
+	plantLoopLock(r, { pid: deadPid(), token: 'gone' }, 40000);
+	out = loop(r, ['start', 'K1']);
+	assert.equal(out.status, 0, `latch on: a dead holder 40 s old is taken over: ${out.stdout}${out.stderr}`);
+});
+
 // why: catches loop fitRow writing an oversized row or wiping structural keys when three long risk strings exceed 512 bytes
 test('R1: loop fitRow caps risks array within 512 bytes while preserving structural keys', () => {
 	const r = repo();

@@ -477,3 +477,147 @@ test('session start never runs the project state.mjs', () => {
 	assert.equal(fs.existsSync(path.join(proj, 'ran.txt')), false, 'the project state.mjs ran at session start');
 	assert.equal(rows().length, 2);
 });
+
+// why: guards rule:agent-role-table and EVT-0401 L2 / EVT-0418 P1 - agent-model.cjs enforces warm-lane B4 signed rotateCapsule, lane<=4, lookahead<=1, warm Checker ban (under warm-agents enforce), and EVT-0418 seatLicences T1/T2/T3 + rollback latch while holds.json:3 agent-model stays log
+test('U4 agent-model.cjs: EVT-0401 L2 (B4 rotateCapsule, lane<=4, lookahead<=1, warm checker ban) and EVT-0418 P1 (seatLicences T1/T2/T3, latch), holds.json untouched', async () => {
+	// Absolute guard: holds.json keeps agent-model in log mode and warm-agents in enforce mode.
+	const holds = JSON.parse(fs.readFileSync(path.resolve('user/kit-hooks/holds.json'), 'utf8')).holds;
+	assert.equal(holds.find((h) => h.id === 'agent-model')?.mode, 'log', 'holds.json:3 agent-model must stay log during v2.3.0 soak');
+	assert.equal(holds.find((h) => h.id === 'warm-agents')?.mode, 'enforce', 'warm-agents must stay enforce');
+
+	const hook = require(HOOK);
+	assert.equal(typeof hook.evaluateSeatLicence, 'function', 'agent-model.cjs exports evaluateSeatLicence');
+	assert.equal(typeof hook.tripRecallLicenceLatch, 'function', 'agent-model.cjs exports tripRecallLicenceLatch');
+
+	// Setup temp repo + red-run key + lane-ctl state + fake subagent transcript.
+	const laneCtl = await import(new URL('../user/kit-tools/lane-ctl.mjs', import.meta.url).href);
+	const contracts = await import(new URL('../user/kit-tools/contracts.mjs', import.meta.url).href);
+	const repo = makeTemp('u4-am-repo-');
+	const g = gitIn(repo);
+	g('init', '-q', '-b', 'main');
+	listFor(repo);
+	const common = path.resolve(repo, '.git');
+	const home = makeTemp('u4-am-home-');
+	const prev = { a: process.env.KIT_CLAUDE_HOME, b: process.env.CLAUDE_CONFIG_DIR };
+	process.env.KIT_CLAUDE_HOME = home;
+	process.env.CLAUDE_CONFIG_DIR = home;
+	try {
+		const key = crypto.randomBytes(32);
+		const keyDir = path.join(home, 'kit-guard', contracts.recordNameOf(repo));
+		fs.mkdirSync(keyDir, { recursive: true });
+		fs.writeFileSync(path.join(keyDir, 'red-run.key'), key);
+		const sessRoot = makeTemp('u4-am-sess-');
+		const transcript = path.join(sessRoot, 'session.jsonl');
+		fs.writeFileSync(transcript, '');
+		const subDir = path.join(sessRoot, 'session', 'subagents');
+		fs.mkdirSync(subDir, { recursive: true });
+		const writeAgent = (id, role, lane, tokens) => {
+			const lines = [
+				JSON.stringify({ message: { role: 'user', content: `Role: ${role}\nLane: ${lane}\nWork.` } }),
+				JSON.stringify({ message: { role: 'assistant', id: `m-${id}`, usage: { input_tokens: tokens }, content: [{ type: 'text', text: 'ok' }] } }),
+			];
+			fs.writeFileSync(path.join(subDir, `agent-${id}.jsonl`), `${lines.join('\n')}\n`);
+		};
+		writeAgent('a1', 'builder', 'L1', 50000);
+		writeAgent('c1', 'checker', 'L1', 10000);
+
+		// Open L1 in lane-ctl and issue a signed single-use rotateCapsule receipt bound to a1.
+		assert.equal(laneCtl.openLane(common, { lane: 'L1', worktree: repo, role: 'builder', files: ['src/a.mjs'] }).ok, true);
+		const issued = laneCtl.issueRotateCapsule(common, { lane: 'L1', role: 'builder', oldAgentId: 'a1', capsule: 'tight capsule <=4KB', secret: key });
+		assert.equal(issued.ok, true, JSON.stringify(issued));
+
+		const denied = (d) => Boolean(d && d.hookSpecificOutput && d.hookSpecificOutput.permissionDecision === 'deny');
+		const whyOf = (d) => (d && d.hookSpecificOutput && d.hookSpecificOutput.permissionDecisionReason) || '';
+
+		// B4 fix: fresh builder spawn WITH valid signed rotateCapsule receipt is ALLOWED; replay of same receipt is DENIED!
+		const rotatedPrompt = `Role: builder\nLane: L1\nRotate-Capsule: ${JSON.stringify(issued.receipt)}\nContinue.`;
+		const firstUse = hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'builder', prompt: rotatedPrompt }, cwd: repo, transcript_path: transcript });
+		assert.equal(firstUse, null, `B4: valid signed rotateCapsule must allow fresh rotated spawn, got ${JSON.stringify(firstUse)}`);
+		const replayUse = hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'builder', prompt: rotatedPrompt }, cwd: repo, transcript_path: transcript });
+		assert.equal(denied(replayUse), true, 'B4: replayed rotateCapsule receipt must be denied');
+		assert.match(whyOf(replayUse), /reused_receipt|rotateCapsule/i);
+
+		// Tampered / unsigned rotateCapsule is DENIED.
+		const tampered = { ...issued.receipt, hmac: '0'.repeat(64) };
+		const badCap = hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'builder', prompt: `Role: builder\nLane: L1\nRotate-Capsule: ${JSON.stringify(tampered)}\n` }, cwd: repo, transcript_path: transcript });
+		assert.equal(denied(badCap), true, 'tampered rotateCapsule must be denied');
+
+		// Warm Checker ban (NG #188): SendMessage to open checker is DENIED; checker spawn with Rotate-Capsule is DENIED.
+		const warmChkMsg = hook.check({ tool_name: 'SendMessage', tool_input: { to: 'c1', message: 'review next unit' }, cwd: repo, transcript_path: transcript });
+		assert.equal(denied(warmChkMsg), true, 'NG #188: SendMessage to warm checker must be denied');
+		assert.match(whyOf(warmChkMsg), /checker/i);
+		const warmChkSpawn = hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'checker', prompt: `Lane: L1\nRotate-Capsule: ${JSON.stringify(issued.receipt)}\n` }, cwd: repo, transcript_path: transcript });
+		assert.equal(denied(warmChkSpawn), true, 'NG #188: checker spawn with Rotate-Capsule must be denied');
+
+		// lookahead > 1 DENIED under warm-agents.
+		const ahead2 = hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'tester', prompt: 'Lane: L2\nLookahead: 2\nWrite tests.' }, cwd: repo, transcript_path: transcript });
+		assert.equal(denied(ahead2), true, 'lookahead > 1 must be denied');
+		assert.match(whyOf(ahead2), /lookahead/i);
+
+		// lane > 4 DENIED under warm-agents when 4 active lanes already open in kit-lane-state.json.
+		for (const id of ['L2', 'L3', 'L4']) assert.equal(laneCtl.openLane(common, { lane: id, worktree: repo, role: 'builder', files: [`src/${id}.mjs`] }).ok, true);
+		const lane5 = hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'builder', prompt: 'Lane: L5\nBuild.' }, cwd: repo, transcript_path: transcript });
+		assert.equal(denied(lane5), true, '5th active lane (>4) must be denied');
+		assert.match(whyOf(lane5), /4|lane/i);
+
+		// EVT-0418 P1: seatLicences[] T1 GUARD_PATHS on R1 -> deny (RB5), T2 HAND_BACK, T3 licensed non-Claude step-up, RB1/RB2 rollback latch.
+		const anchorsDoc = JSON.parse(fs.readFileSync(path.resolve('docs/evals/gate-anchors.json'), 'utf8'));
+		const rb5 = hook.evaluateSeatLicence({ commonDir: common, role: 'tester', model: 'claude-haiku-5-5', files: ['user/kit-hooks/edit-fence.cjs'], anchorsDoc });
+		assert.equal(rb5.ok, false, 'RB5: T1 GUARD_PATHS on Rank-1 denied');
+		assert.equal(rb5.code, 'T1_GUARD_PATH_DENY');
+		const t2 = hook.evaluateSeatLicence({ commonDir: common, role: 'builder', model: 'gemini-3.8-flash', handBack: true, anchorsDoc });
+		assert.equal(t2.ok, true);
+		assert.equal(t2.action, 'HAND_BACK');
+		const t3Ok = hook.evaluateSeatLicence({ commonDir: common, role: 'builder', model: 'gemini-4-hydrogen', effort: 'medium', files: ['user/kit-hooks/edit-fence.cjs'], anchorsDoc });
+		assert.equal(t3Ok.ok, true, 'T3: licensed Rank-2 non-Claude seat allowed on GUARD_PATHS');
+		const rb3 = hook.evaluateSeatLicence({ commonDir: common, role: 'builder', model: 'gemini-4-hydrogen', effort: 'medium', files: ['user/kit-hooks/edit-fence.cjs'], anchorsDoc: { anchors: [], seatLicences: [] } });
+		assert.equal(rb3.ok, false, 'RB3: unlicensed seat denied');
+
+		// Trip evt-0418-recall-rollback.json latch via agent-model.cjs and verify symlink fault (RB1).
+		const tripped = hook.tripRecallLicenceLatch(common, { reason: 'outside_read_escape' });
+		assert.equal(tripped.ok, true);
+		const afterTrip = hook.evaluateSeatLicence({ commonDir: common, role: 'builder', model: 'gemini-4-hydrogen', effort: 'medium', files: ['user/kit-hooks/edit-fence.cjs'], anchorsDoc });
+		assert.equal(afterTrip.ok, false, 'RB2: tripped evt-0418 latch revokes non-Claude seat licence');
+		assert.equal(afterTrip.code, 'ROLLBACK_LATCH_TRIPPED');
+		const linkCommon = makeTemp('u4-am-rb1-');
+		fs.mkdirSync(path.join(linkCommon, 'evt-0418-recall-rollback.json'));
+		const rb1 = hook.evaluateSeatLicence({ commonDir: linkCommon, role: 'builder', model: 'gemini-4-hydrogen', effort: 'medium', anchorsDoc });
+		assert.deepEqual([rb1.ok, rb1.exitCode, rb1.hookFault], [false, 2, true], 'RB1: non-file evt-0418 latch is exit 2 hookFault');
+
+		// Seat licences honor lic.roles, the doc's minK / maxControlRate floors, and step a retried rank-1 seat up before ALLOW.
+		const cleanCommon = makeTemp('u4-am-lic-');
+		const roleMiss = hook.evaluateSeatLicence({ commonDir: cleanCommon, role: 'orchestrator', model: 'gemini-3.8-flash', effort: 'medium', anchorsDoc });
+		assert.equal(roleMiss.ok, false, `a licence whose roles omit the spawn role must not license it: ${JSON.stringify(roleMiss)}`);
+		assert.equal(roleMiss.code, 'UNLICENSED_SEAT');
+		const roleHit = hook.evaluateSeatLicence({ commonDir: cleanCommon, role: 'builder', model: 'gemini-3.8-flash', effort: 'medium', anchorsDoc });
+		assert.equal(roleHit.ok, true, JSON.stringify(roleHit));
+		const minKMiss = hook.evaluateSeatLicence({ commonDir: cleanCommon, role: 'builder', model: 'gemini-3.8-flash', effort: 'medium', anchorsDoc: { ...anchorsDoc, minK: 4 } });
+		assert.equal(minKMiss.code, 'UNLICENSED_SEAT', 'doc minK above a licence k voids it');
+		const ctlMiss = hook.evaluateSeatLicence({ commonDir: cleanCommon, role: 'builder', model: 'gemini-3.8-flash', effort: 'medium', anchorsDoc: { ...anchorsDoc, maxControlRate: 0.1 } });
+		assert.equal(ctlMiss.code, 'UNLICENSED_SEAT', 'doc maxControlRate below a licence controlRate voids it');
+		const retried = hook.evaluateSeatLicence({ commonDir: cleanCommon, role: 'builder', model: 'gemini-3.8-flash', effort: 'medium', retries: 1, anchorsDoc });
+		assert.equal(retried.action, 'STEP_UP', `a retried rank-1 non-Claude seat must step up, not ALLOW: ${JSON.stringify(retried)}`);
+		assert.equal(retried.stepUpTo, 'gemini-4-hydrogen');
+
+		// Warm limit for builder/tester is the 110K worker cap: an agent at 120K is no longer held open, and SendMessage to it is refused.
+		writeAgent('a2', 'builder', 'L2', 120000);
+		const past110 = hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'builder', prompt: 'Role: builder\nLane: L2\nBuild.' }, cwd: repo, transcript_path: transcript });
+		assert.equal(past110, null, `a builder past the 110K worker cap must not hold its lane: ${JSON.stringify(past110)}`);
+		const msg110 = hook.check({ tool_name: 'SendMessage', tool_input: { to: 'a2', message: 'next unit' }, cwd: repo, transcript_path: transcript });
+		assert.equal(denied(msg110), true, 'SendMessage to an agent past the 110K worker cap must be refused');
+		assert.match(whyOf(msg110), /110000/);
+
+		// EVT-0401 rollback latch active: cold mode refuses every lane-bearing spawn, a typed role or not.
+		const rbLatch = path.join(common, 'evt-0401-rollback.json');
+		fs.writeFileSync(rbLatch, `${JSON.stringify({ active: true, reason: 'soak_abort', at: new Date().toISOString() })}\n`);
+		const coldBuilder = hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'builder', prompt: 'Role: builder\nLane: L1\nBuild.' }, cwd: repo, transcript_path: transcript });
+		assert.equal(denied(coldBuilder), true, 'cold mode must refuse a lane-bearing builder spawn');
+		assert.match(whyOf(coldBuilder), /cold mode/i);
+		const coldGeneral = hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'general-purpose', prompt: 'Lane: L6\nScan the files.' }, cwd: repo, transcript_path: transcript });
+		assert.equal(denied(coldGeneral), true, 'cold mode must refuse a lane-bearing spawn with no warm role');
+		fs.rmSync(rbLatch, { force: true });
+	} finally {
+		if (prev.a === undefined) delete process.env.KIT_CLAUDE_HOME; else process.env.KIT_CLAUDE_HOME = prev.a;
+		if (prev.b === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = prev.b;
+	}
+});

@@ -308,10 +308,13 @@ test('S1 H1 judgment guard hook names the day cap, failed head and repeated fix 
 	const at = new Date().toISOString();
 	const fix = (id) => JSON.stringify({ at, runId: 'r', logicalId: id, kind: 'fixRound', attempt: 1, limit: 2, source: 'loop' });
 	const { root, env } = await pinnedRepo({ ledger: (head) => ({ calls: [{ at: Date.now() - 1000, n: 1300 }], failedHeads: [head] }), rounds: `${fix('item-a')}\n${fix('item-a')}\n` });
-	const r = spawnSync(process.execPath, [HOOK], { cwd: root, encoding: 'utf8', env, timeout: 30000, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'claude -p "grade it"' }, cwd: root }) });
+	const r = spawnSync(process.execPath, [HOOK], { cwd: root, encoding: 'utf8', env, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'claude -p "grade it"' }, cwd: root }) });
 	const out = JSON.parse(r.stdout).hookSpecificOutput;
 	assert.equal(out.permissionDecision, 'ask', r.stdout);
-	for (const id of ['DAY_CAP', 'FAILED_HEAD', 'SAME_FAILURE_FIXROUND', 'SURFACE_UNKNOWN']) assert.match(out.permissionDecisionReason, new RegExp(id), id);
+	for (const [id, want] of [['DAY_CAP', true], ['FAILED_HEAD', true], ['SAME_FAILURE_FIXROUND', true], ['SURFACE_UNKNOWN', false]]) {
+		if (want) assert.match(out.permissionDecisionReason, new RegExp(id), id);
+		else assert.doesNotMatch(out.permissionDecisionReason, new RegExp(id), `B5: ${id} does not trip when surfaceHash is computed`);
+	}
 });
 
 // why: catches a paid run the hook never reads: from Monitor or the terminal tool, spelled with quotes or escapes, or
@@ -364,4 +367,84 @@ test('S1 C2 guard.cjs runs the judgment guard hook on a paid shell run and honor
 	const log = verdict('log');
 	assert.doesNotMatch(String(log.permissionDecisionReason), /judgment guard latch/, JSON.stringify(log));
 	assert.match(String(log.additionalContext), /judgment-guard is in log mode/, JSON.stringify(log));
+});
+
+// why: guards rule:instruments-and-evals - EVT-0418 M7: B5 surfaceHash prevents false SURFACE_UNKNOWN on clean pinned paid shell runs, and T1 GUARD_PATHS / T2 HAND_BACK / T3 licensed non-Claude step-up work fail-closed
+test('U4 EVT-0418 M7: B5 surfaceHash stops false SURFACE_UNKNOWN and T1/T2/T3 enforces GUARD_PATHS, HAND_BACK, and licensed non-Claude step-up', async () => {
+	const { computeSurfaceHash, evaluateSeatTier, GUARD_PATHS } = await load('computeSurfaceHash', 'evaluateSeatTier', 'GUARD_PATHS');
+	assert.ok(Array.isArray(GUARD_PATHS) && GUARD_PATHS.includes('kit-hooks/'), 'GUARD_PATHS exported');
+	const h = computeSurfaceHash({ command: 'claude -p "grade"', headSha: 'a'.repeat(40), root: '/repo' });
+	assert.match(String(h), /^[0-9a-f]{64}$/, 'computeSurfaceHash returns 64-hex hash');
+	assert.equal(computeSurfaceHash({ command: '', headSha: 'a'.repeat(40), root: '/repo' }), null, 'empty command still yields null so SURFACE_UNKNOWN fails closed');
+
+	// B5 end-to-end: clean pinned repo with NO ledger trips passes AUTO/allow (no spurious SURFACE_UNKNOWN ask!).
+	const { root, env } = await pinnedRepo();
+	const cleanRun = spawnSync(process.execPath, [HOOK], {
+		cwd: root,
+		encoding: 'utf8',
+		env,
+		input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'claude -p "grade it"' }, cwd: root }),
+	});
+	assert.equal(cleanRun.status, 0, cleanRun.stderr);
+	assert.equal(cleanRun.stdout.trim(), '', `B5: clean pinned paid run must allow without SURFACE_UNKNOWN, got: ${cleanRun.stdout}`);
+
+	// T1/T2/T3 seat tier policy using committed seatLicences[].
+	const anchors = JSON.parse(fs.readFileSync(path.resolve('docs/evals/gate-anchors.json'), 'utf8'));
+	const licences = anchors.seatLicences || [];
+	// T1 (RB5): GUARD_PATHS on Rank-1 seat -> deny with step-up target.
+	const t1 = evaluateSeatTier({ role: 'tester', model: 'gemini-3.8-flash', files: ['user/kit-hooks/agent-model.cjs'], seatLicences: licences });
+	assert.equal(t1.ok, false, 'RB5: T1 denies Rank-1 seat on GUARD_PATHS');
+	assert.equal(t1.code, 'T1_GUARD_PATH_STEP_UP');
+	assert.equal(t1.stepUpTo, 'gemini-4-hydrogen');
+	// T2: HAND_BACK structured escalation.
+	const t2 = evaluateSeatTier({ role: 'builder', model: 'gemini-3.8-flash', handBack: true, seatLicences: licences });
+	assert.equal(t2.ok, true);
+	assert.equal(t2.tier, 'T2');
+	assert.equal(t2.action, 'HAND_BACK');
+	// T3: live red-rerun step-up extended to licensed non-Claude seats; unlicensed seat denied (RB3).
+	const t3 = evaluateSeatTier({ role: 'builder', model: 'codex-mini', retries: 1, seatLicences: licences });
+	assert.equal(t3.ok, true);
+	assert.equal(t3.tier, 'T3');
+	assert.equal(t3.stepUpTo, 'gpt-5.4-mini');
+	const rb3 = evaluateSeatTier({ role: 'builder', model: 'codex-mini', retries: 1, seatLicences: [] });
+	assert.equal(rb3.ok, false, 'RB3: unlicensed step-up target is denied fail-closed');
+});
+
+// why: guards rule:instruments-and-evals - Sweep Lane A R2-F5: a licence whose hash is not its own seat, a role it does
+// not name, an unlicensed non-Claude seat, or a head with a live failed run or over its burn cap never passes quietly
+test('R2-F5 judgment guard binds licences to their seat and role and trips on failed runs and the head burn cap', async () => {
+	const { evaluateSeatTier, tripsFor, readQuotaLedger, HEAD_BURN_CAP } = await load('evaluateSeatTier', 'tripsFor', 'readQuotaLedger', 'HEAD_BURN_CAP');
+	const seatHash = (p, m, e) => crypto.createHash('sha256').update(JSON.stringify([p, p, m, e])).digest('hex');
+	const lic = (model, provider, roles) => ({ model, provider, reasoningOption: 'medium', k: 3, parityWording: 0.995, parityBehave: 0.99, lowerTwiceCount: 0, controlRate: 0.1, plantedCatch: 1, seatHash: seatHash(provider, model, 'medium'), ...(roles ? { roles } : {}) });
+	const good = [lic('codex-mini', 'openai'), lic('gpt-5.4-mini', 'openai', ['builder'])];
+	const step = (licences, role = 'builder') => evaluateSeatTier({ role, model: 'codex-mini', retries: 1, seatLicences: licences });
+	assert.equal(step(good).code, 'T3_LICENSED_STEP_UP');
+	const forged = [good[0], { ...good[1], seatHash: seatHash('openai', 'gpt-5.4', 'medium') }];
+	assert.equal(step(forged).code, 'T3_UNLICENSED_STEP_UP', 'a 64-hex hash of another seat is no licence');
+	assert.equal(step(good, 'reviewer').code, 'T3_UNLICENSED_STEP_UP', 'a licence covers only the roles it names');
+	const plain = (licences, model = 'codex-mini') => evaluateSeatTier({ role: 'builder', model, seatLicences: licences });
+	assert.deepEqual([plain([]).ok, plain([]).code], [false, 'T3_UNLICENSED_SEAT'], 'an unlicensed rank-1 non-Claude seat is refused');
+	assert.equal(plain([], 'some-new-model').code, 'T3_UNLICENSED_SEAT', 'an unknown non-Claude seat is refused');
+	assert.equal(plain(good).ok, true, 'a licensed seat runs');
+	assert.equal(plain([], 'claude-haiku-5-5').ok, true, 'a Claude seat needs no licence');
+
+	const now = Date.now();
+	const trips = (over) => tripsFor({ ...QUIET, nowMs: now, ...over });
+	assert.ok(trips({ failedRuns: [{ headSha: 'h1', at: now - 1000 }] }).includes('FAILED_RUN'), 'a live failed run on this head');
+	assert.ok(!trips({ failedRuns: [{ headSha: 'h1', at: now - 2 * 86400000 }, { headSha: 'h2', at: now - 1000 }] }).includes('FAILED_RUN'), 'stale or another head');
+	assert.ok(trips({ calls: [{ headSha: 'h1', at: now - 1000, n: HEAD_BURN_CAP + 1 }] }).includes('HEAD_BURN_CAP'), 'over the head burn cap');
+	assert.ok(!trips({ calls: [{ headSha: 'h1', at: now - 1000, n: HEAD_BURN_CAP }, { headSha: 'h2', at: now - 1000, n: 999 }] }).includes('HEAD_BURN_CAP'), 'at the cap, other head apart');
+
+	const commonDir = temp('judge-lane-a-');
+	fs.writeFileSync(path.join(commonDir, LEDGER), JSON.stringify({ calls: [], failedHeads: [], failedRuns: [{ headSha: 'h1', at: now - 1000 }] }));
+	assert.deepEqual(readQuotaLedger({ commonDir }).failedRuns, [{ headSha: 'h1', at: now - 1000 }]);
+	fs.writeFileSync(path.join(commonDir, LEDGER), JSON.stringify({ calls: [], failedHeads: [], failedRuns: 'h1' }));
+	assert.equal(readQuotaLedger({ commonDir }).hookFault, true, 'failedRuns in another shape is a fault');
+
+	const { root, env } = await pinnedRepo({ ledger: (h) => ({ calls: [{ at: Date.now() - 1000, n: HEAD_BURN_CAP + 1, headSha: h }], failedHeads: [], failedRuns: [{ headSha: h, runnerHash: '1'.repeat(64), at: Date.now() - 1000 }] }) });
+	const r = spawnSync(process.execPath, [HOOK], { cwd: root, encoding: 'utf8', env, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'claude -p "grade it"' }, cwd: root }) });
+	const out = JSON.parse(r.stdout).hookSpecificOutput;
+	assert.equal(out.permissionDecision, 'ask', r.stdout);
+	assert.match(out.permissionDecisionReason, /FAILED_RUN/);
+	assert.match(out.permissionDecisionReason, /HEAD_BURN_CAP/);
 });
