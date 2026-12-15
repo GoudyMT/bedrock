@@ -39,7 +39,7 @@ const HARNESS_LATCH_FILE = 'harness-signals-rollback.json';
 const HARNESS_LATCH_MAX_BYTES = 4096;
 const CHECKER_CONTEXT_CAP = 60000;
 
-// Nested Try-1 (5500/3500) + Try-2 (3000/2400) = 8500 ms inside a 10 s host (1500 ms margin).
+// Nested Try-1 (5500/3000) + Try-2 (3000/2400) = 8500 ms inside a 10 s host (1500 ms margin).
 // Smaller hosts shrink proportionally while preserving positive hostMarginMs and inner < outer invariants.
 function budgetsFor(hostMs = 10000) {
 	const raw = hostMs === undefined || hostMs === null ? 10000 : Number(hostMs);
@@ -49,7 +49,7 @@ function budgetsFor(hostMs = 10000) {
 			hostMs: h,
 			totalMs: 8500,
 			hostMarginMs: h - 8500,
-			try1: { outerMs: 5500, innerMs: 3500 },
+			try1: { outerMs: 5500, innerMs: 3000 },
 			try2: { outerMs: 3000, innerMs: 2400 },
 		};
 	}
@@ -58,7 +58,7 @@ function budgetsFor(hostMs = 10000) {
 	const totalMs = Math.max(4, h - hostMarginMs);
 	const try1Outer = Math.max(2, Math.floor(totalMs * (5500 / 8500)));
 	const try2Outer = Math.max(2, Math.min(try1Outer, totalMs - try1Outer));
-	const try1Inner = Math.max(1, Math.min(try1Outer - 1, Math.floor(try1Outer * (3500 / 5500))));
+	const try1Inner = Math.max(1, Math.min(try1Outer - 1, Math.floor(try1Outer * (3000 / 5500))));
 	const try2Inner = Math.max(1, Math.min(try2Outer - 1, try1Inner, Math.floor(try2Outer * (2400 / 3000))));
 	return {
 		hostMs: h,
@@ -532,13 +532,25 @@ function withKneeEventsLock(common, fn) {
 	return null;
 }
 
+// The first folder at or above cwd that holds a .git file or folder (the worktree top); cwd itself when none does.
+function worktreeTop(cwd) {
+	let dir = path.resolve(cwd);
+	for (;;) {
+		try { fs.lstatSync(path.join(dir, '.git')); return dir; } catch { /* keep walking */ }
+		const up = path.dirname(dir);
+		if (up === dir) return path.resolve(cwd);
+		dir = up;
+	}
+}
+
 // Live caller wiring into drift-tripwire.mjs: observe-only during golden-line soak, deny on stale SHA when enforced.
 function evaluateDriftTripwire(input, { commonDir = null, rootDir = null, mode = 'observe', tablePath = null } = {}) {
 	const drift = loadDrift();
 	if (!drift || typeof drift.DriftTripwireGuard !== 'function') return { allow: true, skipped: true };
 	const cwd = String((input && input.cwd) || rootDir || process.cwd());
 	const common = commonDir || commonDirFs(cwd);
-	const root = rootDir || (common ? path.dirname(common) : cwd);
+	// The worktree top holds the files the guard reads; the common dir (shared by every worktree) only holds the table and log.
+	const root = rootDir || worktreeTop(cwd);
 	const candidates = tablePath ? [tablePath] : [
 		...(common ? [path.join(common, 'INVARIANT_TABLE.json')] : []),
 		path.join(root, '.kit', 'INVARIANT_TABLE.json'),
@@ -676,7 +688,7 @@ function kneeFenceCheck(input, type) {
 		? (limits.reviewerCloseout || 315000)
 		: isChecker
 			? (warmLaneLimits.checkerCap || CHECKER_CONTEXT_CAP)
-			: (warmLaneLimits.workerCap || limits.worker || 110000));
+			: Math.min(warmLaneLimits.workerCap || 110000, limits.worker || warmLaneLimits.workerCap || 110000));
 	const fence = warm.evaluateKneeFence({ tokens: meterRes.tokens, limit, tool_name: input.tool_name, tool_input: input.tool_input });
 	if (fence.decision === 'deny') {
 		const role = type.includes(':') ? type.split(':').pop().toLowerCase() : (type.toLowerCase() || 'worker');

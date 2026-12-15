@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -699,6 +700,13 @@ function flagsOf(args) {
 	return out;
 }
 
+// The absolute git common dir of cwd, or null outside a repo.
+function gitCommonDir(cwd) {
+	const r = spawnSync('git', ['-C', cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', timeout: 10000, windowsHide: true });
+	const out = r.status === 0 ? String(r.stdout || '').trim() : '';
+	return out ? path.resolve(out) : null;
+}
+
 // Logs one reset or plans a warm-lane keep-alive via cache-keeper.mjs. Exit 2 on a bad call.
 function main(argv) {
 	if (argv[0] === 'keep-alive') {
@@ -706,21 +714,40 @@ function main(argv) {
 			const i = argv.indexOf(f);
 			return i >= 0 && i + 1 < argv.length ? argv[i + 1] : undefined;
 		};
+		// A numeric flag that is passed must be a finite count >= 0; anything else is a bad call (exit 2), never a silent NaN.
+		const nums = {};
+		for (const [flag, def] of [['--tokens', 50000], ['--capsule-tokens', 15900], ['--idle-ms', 0], ['--pings', 0]]) {
+			const raw = get(flag);
+			if (raw === undefined) { nums[flag] = def; continue; }
+			const n = String(raw).trim() === '' ? NaN : Number(raw);
+			if (!Number.isFinite(n) || n < 0) {
+				process.stderr.write(`warm.mjs keep-alive: ${flag} must be a finite number >= 0\n`);
+				process.exitCode = 2;
+				return;
+			}
+			nums[flag] = n;
+		}
+		const provider = String(get('--provider') || 'claude').trim().toLowerCase();
+		// A non-Claude provider never gets Claude's --fork-session ping args: its family defaults to ACP unless one is named.
+		const familyFlag = get('--family');
+		const family = familyFlag || (provider === 'claude' ? 'C1M' : 'ACP');
+		// With no --common the git common dir is resolved, so the g8-golden-rollback.json latch is always read.
+		const commonDir = get('--common') || gitCommonDir(process.cwd());
 		const res = planWarmLaneKeepAlive({
 			sessionId: get('--session') || 'warm-lane',
-			family: get('--family') || 'C1M',
-			provider: get('--provider') || 'claude',
-			commonDir: get('--common') || null,
+			family,
+			provider,
+			commonDir,
 			role: get('--role') || 'builder',
-			ctxTokens: Number(get('--tokens') || 50000),
-			capsuleTokens: Number(get('--capsule-tokens') || 15900),
+			ctxTokens: nums['--tokens'],
+			capsuleTokens: nums['--capsule-tokens'],
 			remainingTurns: Number(get('--remaining-turns') || 1),
 			remainingInLaneRoleUnits: Number(get('--remaining-units') || 1),
-			idleMs: Number(get('--idle-ms') || 0),
-			pingsSent: Number(get('--pings') || 0),
+			idleMs: nums['--idle-ms'],
+			pingsSent: nums['--pings'],
 		});
 		process.stdout.write(`${JSON.stringify(res)}\n`);
-		process.exitCode = res.keeperPlan && res.keeperPlan.exitCode ? res.keeperPlan.exitCode : 0;
+		process.exitCode = res.exitCode || (res.keeperPlan && res.keeperPlan.exitCode) || 0;
 		return;
 	}
 	const flags = argv[0] === 'reset' ? flagsOf(argv.slice(1)) : null;

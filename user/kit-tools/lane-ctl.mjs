@@ -268,7 +268,11 @@ function releaseLaneLockVerified(lockPath, uuid, dev, ino) {
 	let postDoc = null;
 	try { postDoc = post.buf ? JSON.parse(post.buf.toString('utf8')) : null; } catch { postDoc = null; }
 	if (!postDoc || postDoc.uuid !== uuid) {
-		try { fs.renameSync(relPath, lockPath); } catch { /* ignore */ }
+		// Put the other holder's lock back without clobbering: link fails with EEXIST when a newer lock already took the path.
+		let restored = false;
+		try { fs.linkSync(relPath, lockPath); restored = true; } catch (e) { restored = !!e && e.code === 'EEXIST'; }
+		// Drop the side copy only once the path holds a lock again; otherwise leave it for the stale sweep.
+		if (restored) { try { fs.unlinkSync(relPath); } catch { /* best-effort */ } }
 		return { released: false, code: 'LANE_LOCK_FENCE_LOST' };
 	}
 	try { fs.unlinkSync(relPath); } catch { /* best-effort */ }
@@ -589,8 +593,8 @@ export function checkInterfaceFreeze(commonDir, { lane, currentInterfaces = {} }
 		entry.lookahead = 0;
 		entry.status = 'flushed';
 		entry.freshCheckerRequired = true;
+		// The lane's own epoch stays put: it must keep matching the worktree unit-lock header, or flush -> review -> commit never unblocks.
 		state.epoch += 1;
-		entry.epoch = state.epoch;
 		state.flushHistory.push({
 			lane: laneId,
 			at: new Date().toISOString(),
@@ -630,8 +634,8 @@ export function recordFreshCheckerReview(commonDir, { lane, checkerAgentId, comm
 		entry.freshCheckerRequired = false;
 		if (entry.status === 'flushed') entry.status = 'active';
 		entry.lastCheckerSha = sha.toLowerCase();
+		// The lane's own epoch stays put: it must keep matching the worktree unit-lock header, or flush -> review -> commit never unblocks.
 		state.epoch += 1;
-		entry.epoch = state.epoch;
 		writeLaneState(commonDir, state);
 		return { ok: true, lane: laneId, epoch: state.epoch };
 	});
@@ -764,6 +768,10 @@ export function verifyAndConsumeRotateCapsule(commonDir, { receipt, expectedOldA
 		const rec = state.receipts[receipt.id];
 		if (!rec) return { ok: false, reason: 'unknown_receipt' };
 		if (rec.used) return { ok: false, reason: 'reused_receipt' };
+		const issuedMs = Date.parse(rec.issuedAt);
+		if (!Number.isFinite(issuedMs) || Date.now() - issuedMs > RECEIPT_TTL_MS || receipt.issuedAt !== rec.issuedAt) {
+			return { ok: false, reason: 'expired_receipt' };
+		}
 		if (receipt.epoch !== laneEntry.epoch || rec.epoch !== laneEntry.epoch) {
 			return { ok: false, reason: 'stale_epoch' };
 		}
@@ -829,19 +837,16 @@ export function verifyCommitMsg(msgFile, { cwd = process.cwd(), commonDir = null
 	const common = commonDir || (info && info.common) || null;
 	if (!common) return { exitCode: 0 };
 
-	const latch = readRollbackLatch(common);
-	if (latch.hookFault) {
-		return { exitCode: 2, reason: `warm-lane rollback latch fault: ${latch.reason}` };
-	}
-	if (latch.active) {
-		return { exitCode: 0, coldMode: true };
-	}
-
 	const listPath = info ? path.join(info.gitDir, 'kit-unit-files.txt') : null;
 	const meta = parseListMeta(listPath);
 	if (!meta || !meta.lane) {
-		// Non-warm-lane checkout: pass cleanly.
+		// Non-warm-lane checkout: pass cleanly, whatever the rollback latch reads.
 		return { exitCode: 0 };
+	}
+
+	const latch = readRollbackLatch(common);
+	if (latch.hookFault) {
+		return { exitCode: 2, reason: `warm-lane rollback latch fault: ${latch.reason}` };
 	}
 
 	let state;
@@ -849,6 +854,15 @@ export function verifyCommitMsg(msgFile, { cwd = process.cwd(), commonDir = null
 		state = readLaneState(common);
 	} catch (e) {
 		return { exitCode: 2, reason: `lane state fault: ${e.message}` };
+	}
+
+	if (latch.active) {
+		// Cold mode lifts the lane checks, but never a lane still owed a fresh checker review or a provisional RED receipt.
+		const held = state.lanes[meta.lane];
+		if (held && (held.status === 'flushed' || held.freshCheckerRequired || held.provisional)) {
+			return { exitCode: 1, coldMode: true, reason: `lane ${meta.lane} is flushed, owed a fresh checker review, or provisional: cold mode does not lift it` };
+		}
+		return { exitCode: 0, coldMode: true };
 	}
 
 	const entry = state.lanes[meta.lane];

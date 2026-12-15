@@ -351,7 +351,10 @@ function warmGate(cwd, input, decide) {
 		const hold = holdMode('warm-agents');
 		const warm = require('../kit-tools/warm.mjs');
 		const dir = path.join(String(input.transcript_path).replace(/\.jsonl$/, ''), 'subagents');
-		const refusal = decide(() => warm.openAgents(dir), warm.WARM_LIMIT);
+		const limit = (warm.WARM_LANE_LIMITS && Number.isFinite(warm.WARM_LANE_LIMITS.workerCap)) ? warm.WARM_LANE_LIMITS.workerCap : warm.WARM_LIMIT;
+		const refusal = decide(() => warm.openAgents(dir), limit);
+		// A hook fault (corrupt latch, unreadable state) is never downgraded by log mode: it fails closed with exit 2.
+		if (refusal && refusal.kitHookFault) return refusal;
 		if (refusal && hold.mode !== 'enforce') {
 			const call = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
 			logRow(cwd, { type: String(call.subagent_type == null ? '' : call.subagent_type), model: null, want: null, why: `warm-agents would hold: ${refusal.hookSpecificOutput.permissionDecisionReason}` }, hold);
@@ -377,7 +380,10 @@ function readWarmLaneRollbackLatch(common) {
 	}
 	if (st.isSymbolicLink() || !st.isFile()) return { active: true, present: true, exitCode: 2, hookFault: true, reason: 'symlink_or_non_file' };
 	if (st.size > 4096) return { active: true, present: true, reason: 'size_exceeded' };
-	const buf = fs.readFileSync(file);
+	let buf;
+	try { buf = fs.readFileSync(file); } catch {
+		return { active: true, present: true, exitCode: 2, hookFault: true, reason: 'read_error' };
+	}
 	if (!buf.every((b) => (b >= 0x20 && b <= 0x7e) || b === 0x09 || b === 0x0a || b === 0x0d)) return { active: true, present: true, reason: 'non_ascii' };
 	try {
 		const doc = JSON.parse(buf.toString('ascii'));
@@ -400,7 +406,8 @@ function readWarmLaneState(common) {
 	}
 	if (st.isSymbolicLink() || !st.isFile()) throw new Error('kit-lane-state.json is a symlink or non-file');
 	if (st.size > 16384) throw new Error('kit-lane-state.json exceeds 16384 bytes');
-	const buf = fs.readFileSync(file);
+	let buf;
+	try { buf = fs.readFileSync(file); } catch (e) { throw new Error(`kit-lane-state.json read_error:${(e && e.code) || 'err'}`); }
 	if (!buf.every((b) => (b >= 0x20 && b <= 0x7e) || b === 0x09 || b === 0x0a || b === 0x0d)) {
 		throw new Error('kit-lane-state.json contains non-ASCII bytes');
 	}
@@ -473,12 +480,14 @@ function warmLanePolicyCheck(cwd, type, prompt, call) {
 		}
 	}
 	const lane = laneOf(prompt);
-	if (lane && role) {
+	if (lane) {
 		const common = commonDir(cwd);
 		if (common) {
 			const latch = readWarmLaneRollbackLatch(common);
 			if (latch && latch.hookFault) return hookError(cwd, common, new Error(`evt-0401-rollback.json fault: ${latch.reason}`));
-			if (!latch || !latch.active) {
+			// EVT-0401 rollback latch: while active the kit runs cold, so any lane-bearing spawn is refused outright.
+			if (latch && latch.active) return decide(`cold mode: evt-0401 rollback latch active (${asciiCap(String(latch.reason || 'rollback_active'), 40)}); lane ${asciiCap(lane, 24)} spawns refused`);
+			if (role) {
 				let state;
 				try { state = readWarmLaneState(common); } catch (err) { return hookError(cwd, common, err); }
 				if (state && state.lanes && typeof state.lanes === 'object') {
@@ -518,6 +527,9 @@ function warmSpawn(cwd, input, type, prompt, call) {
 			role,
 		});
 		if (verified && verified.ok === true) return null;
+		if (verified && verified.hookFault) {
+			return { ...hookError(cwd, common, new Error(`verify-rotate fault: ${asciiCap(String(verified.reason || 'hook_fault'), 80)}`)), kitHookFault: true };
+		}
 		return deny(`rotateCapsule refused: ${(verified && verified.reason) || 'invalid_receipt'}`);
 	});
 }
@@ -1650,9 +1662,27 @@ function swarmActOf(tool, call, prompt = '') {
 // mode. It starts no agent, so no spawn gate or counter runs.
 function swarmModel(f, call) {
 	const want = roleModel(f.type);
-	if (holdMode('agent-model').mode !== 'enforce') return null;
+	const enforce = holdMode('agent-model').mode === 'enforce';
+	// The seat licence binds a swarm model switch as it binds a spawn; a latch fault refuses whatever the hold mode.
+	if (f.model && !/^claude-/i.test(normalizeTier4Id(f.model))) {
+		const cwd = process.cwd();
+		const lic = evaluateSeatLicence({ cwd, role: f.type, model: f.model, effort: seatEffortOf('swarm', call) });
+		if (!lic.ok && lic.hookFault) return hookError(cwd, null, new Error(lic.reason || 'seatLicence latch fault'));
+		if (!lic.ok && enforce && lic.reason) return modelDeny(lic.reason);
+	}
+	if (!enforce) return null;
 	const verdict = modelVerdict('swarm', call, f.type, f.prompt, want);
 	return verdict.text ? modelDeny(verdict.text) : null;
+}
+
+// The effort a seat licence is read at: effortOf's runtime value (call.effort and target.options alike), else medium.
+function seatEffortOf(tool, call) {
+	try {
+		const e = effortOf(tool, call);
+		return String(e.runtime || e.distinct[0] || 'medium');
+	} catch {
+		return 'medium';
+	}
 }
 
 // The hook's answer for one Agent call: a deny when the hold reads enforce and the model is of another family, else nothing.
@@ -1737,10 +1767,14 @@ function check(input) {
 		if (verdict.text && hold.mode === 'enforce') refuse = refuse || modelDeny(verdict.text);
 		// EVT-0418 P1: evaluate vendor-neutral seatLicence on non-Claude spawns under agent-model hold (log mode during v2.3.0 soak).
 		if (spawnTool && model && !/^claude-/i.test(normalizeTier4Id(model))) {
-			const seatEff = (call && call.target && call.target.options && (call.target.options.effort || call.target.options.thought_level || call.target.options.reasoning_effort)) || 'medium';
-			const licVerdict = evaluateSeatLicence({ cwd, role: type, model, effort: String(seatEff) });
+			const seatEff = seatEffortOf(tool, call);
+			const seatFiles = Array.isArray(call.files) ? call.files.filter((x) => typeof x === 'string') : [];
+			const bareType = String(type || '').split(':').pop().trim().toLowerCase();
+			const seatRole = GENERAL_TYPES.has(bareType) ? (roleOf(prompt) || bareType) : bareType;
+			const licVerdict = evaluateSeatLicence({ cwd, role: seatRole, model, effort: seatEff, files: seatFiles });
 			if (!licVerdict.ok) {
-				if (licVerdict.hookFault && hold.mode === 'enforce') refuse = refuse || hookError(cwd, null, new Error(licVerdict.reason || 'seatLicence latch fault'));
+				// A latch fault fails closed whatever the hold mode reads: log mode never downgrades a hook fault.
+				if (licVerdict.hookFault) refuse = refuse || hookError(cwd, null, new Error(licVerdict.reason || 'seatLicence latch fault'));
 				else if (licVerdict.reason) {
 					whys.push(licVerdict.reason);
 					if (hold.mode === 'enforce') refuse = refuse || modelDeny(licVerdict.reason);
@@ -2104,18 +2138,21 @@ function tripRecallLicenceLatch(common, { reason = 'agent_model_trip', at = new 
 	return { ok: true, file };
 }
 
-function validSeatLicence(entry) {
+function validSeatLicence(entry, doc = null) {
 	if (!entry || typeof entry !== 'object') return false;
+	// The anchors doc's own floors bind each licence: minK raises the k floor, maxControlRate lowers the control-rate ceiling.
+	const minK = doc && Number.isInteger(doc.minK) && doc.minK > 3 ? doc.minK : 3;
+	const maxControl = doc && typeof doc.maxControlRate === 'number' && doc.maxControlRate >= 0 && doc.maxControlRate < 0.25 ? doc.maxControlRate : 0.25;
 	if (!['anthropic', 'google', 'openai', 'xai'].includes(String(entry.provider || ''))) return false;
 	if (typeof entry.model !== 'string' || !entry.model) return false;
 	if (!['low', 'medium', 'high', 'xhigh'].includes(String(entry.reasoningOption || ''))) return false;
 	const wantHash = sha256(JSON.stringify([entry.provider, entry.provider, entry.model, entry.reasoningOption]));
 	if (entry.seatHash !== wantHash) return false;
-	if (!Number.isInteger(entry.k) || entry.k < 3) return false;
+	if (!Number.isInteger(entry.k) || entry.k < minK) return false;
 	if (!(typeof entry.parityWording === 'number' && entry.parityWording >= NG125_PARITY_WORDING)) return false;
 	if (!(typeof entry.parityBehave === 'number' && entry.parityBehave >= NG125_PARITY_BEHAVE)) return false;
 	if (entry.lowerTwiceCount !== 0) return false;
-	if (!(typeof entry.controlRate === 'number' && entry.controlRate >= 0 && entry.controlRate <= 0.25)) return false;
+	if (!(typeof entry.controlRate === 'number' && entry.controlRate >= 0 && entry.controlRate <= maxControl)) return false;
 	return entry.plantedCatch === 1;
 }
 
@@ -2152,7 +2189,10 @@ function evaluateSeatLicence({ cwd = null, commonDir: common = null, role = '', 
 	const r = tbl.rank(canon, eff);
 	const doc = anchorsDoc || (cwd ? readBaseGateAnchors(cwd, baseRef) : null);
 	const licences = Array.isArray(doc && doc.seatLicences) ? doc.seatLicences : [];
-	const matchLicence = (m, e) => licences.find((s) => s && String(s.model).toLowerCase() === m && String(s.reasoningOption || '').toLowerCase() === e && validSeatLicence(s));
+	// A licence that lists roles covers only those roles: the spawn's canonical role (plugin prefix dropped) must be one of them.
+	const canonRole = String(role || '').split(':').pop().trim().toLowerCase();
+	const roleOk = (s) => !Array.isArray(s.roles) || s.roles.map((x) => String(x).trim().toLowerCase()).includes(canonRole);
+	const matchLicence = (m, e) => licences.find((s) => s && String(s.model).toLowerCase() === m && String(s.reasoningOption || '').toLowerCase() === e && validSeatLicence(s, doc) && roleOk(s));
 	const guardHit = Array.isArray(files) && files.some((f) => guardOf(String(f).replace(/\\/g, '/').replace(/^(\.\/)+/, '')));
 	if (r === 1 && guardHit) {
 		const stepUpTo = RANK1_STEPUP[canon] || null;
@@ -2161,6 +2201,15 @@ function evaluateSeatLicence({ cwd = null, commonDir: common = null, role = '', 
 	const isClaude = /^claude-/.test(canon);
 	if (latch.tripped && !isClaude) {
 		return { ok: false, code: 'ROLLBACK_LATCH_TRIPPED', reason: 'evt-0418 recall rollback latch is tripped; non-Claude seat licences suspended' };
+	}
+	// A rank-1 seat that already failed once steps up before any licence can ALLOW it again on the same seat.
+	if (r === 1 && Number(retries) >= 1) {
+		const target = RANK1_STEPUP[canon] || null;
+		const stepLic = target ? licences.find((s) => s && String(s.model).toLowerCase() === target && validSeatLicence(s, doc) && roleOk(s)) : null;
+		if (!stepLic && !isClaude) {
+			return { ok: false, tier: 'T3', code: 'UNLICENSED_STEP_UP', reason: `no valid seatLicence for step-up target ${target}` };
+		}
+		return { ok: true, tier: 'T3', action: 'STEP_UP', stepUpTo: target };
 	}
 	if (!isClaude && r < 3) {
 		const lic = matchLicence(canon, eff);
@@ -2171,14 +2220,6 @@ function evaluateSeatLicence({ cwd = null, commonDir: common = null, role = '', 
 			return { ok: false, tier: 'T1', code: 'T1_GUARD_PATH_DENY', stepUpTo: lic.stepUpTo || null, reason: `seatLicence for ${canon}@${eff} does not allow GUARD_PATHS` };
 		}
 		return { ok: true, tier: r === 2 ? 'T3' : 'T0', action: 'ALLOW', licence: lic };
-	}
-	if (r === 1 && Number(retries) >= 1) {
-		const target = RANK1_STEPUP[canon] || null;
-		const stepLic = target ? licences.find((s) => s && String(s.model).toLowerCase() === target && validSeatLicence(s)) : null;
-		if (!stepLic && !isClaude) {
-			return { ok: false, tier: 'T3', code: 'UNLICENSED_STEP_UP', reason: `no valid seatLicence for step-up target ${target}` };
-		}
-		return { ok: true, tier: 'T3', action: 'STEP_UP', stepUpTo: target };
 	}
 	return { ok: true, tier: 'T0', action: 'ALLOW', code: null };
 }

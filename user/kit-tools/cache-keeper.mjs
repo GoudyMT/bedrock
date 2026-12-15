@@ -125,7 +125,7 @@ export function readRollbackLatch(commonDir) {
 		st = fs.lstatSync(latchPath);
 	} catch (e) {
 		if (e && e.code === 'ENOENT') return { active: false, present: false };
-		return { active: true, present: true, reason: 'stat_error', targets: ROLLBACK_TARGETS };
+		return { active: true, present: true, exitCode: 2, hookFault: true, reason: 'stat_error', targets: ROLLBACK_TARGETS };
 	}
 
 	if (st.isSymbolicLink() || !st.isFile()) {
@@ -158,7 +158,7 @@ export function readRollbackLatch(commonDir) {
 			return { active: true, present: true, reason: 'corrupt_json', targets: ROLLBACK_TARGETS };
 		}
 		if (!doc.active) {
-			return { active: false, present: true, reason: doc.reason || '', at: doc.at || '' };
+			return { active: false, present: true, reason: cleanAscii(doc.reason || ''), at: cleanAscii(doc.at || '', 64) };
 		}
 		return {
 			active: true,
@@ -178,7 +178,9 @@ export function readRollbackLatch(commonDir) {
 				targets: ROLLBACK_TARGETS,
 			};
 		}
-		return { active: true, present: true, reason: 'corrupt_json', targets: ROLLBACK_TARGETS };
+		// A parse failure is a corrupt latch (active); an open or read failure is a hook fault (exit 2).
+		if (e instanceof SyntaxError) return { active: true, present: true, reason: 'corrupt_json', targets: ROLLBACK_TARGETS };
+		return { active: true, present: true, exitCode: 2, hookFault: true, reason: 'read_error', targets: ROLLBACK_TARGETS };
 	} finally {
 		if (fd !== undefined) {
 			try { fs.closeSync(fd); } catch { /* ignore */ }
@@ -228,7 +230,7 @@ export function tripRollbackLatch({ commonDir, reason = 'manual_trip', at = new 
 }
 
 // Owner local-TTY-only latch reset.
-export function resetRollbackLatch({ commonDir, env = process.env, isTTY = Boolean(process.stdin && process.stdin.isTTY) } = {}) {
+export function resetRollbackLatch({ commonDir, env = process.env, isTTY = Boolean(process.stdin && process.stdin.isTTY && process.stdout && process.stdout.isTTY) } = {}) {
 	if (!commonDir || typeof commonDir !== 'string') {
 		return { ok: false, reason: 'missing_common_dir' };
 	}
@@ -246,7 +248,7 @@ export function resetRollbackLatch({ commonDir, env = process.env, isTTY = Boole
 		st = fs.lstatSync(latchPath);
 	} catch (e) {
 		if (e && e.code === 'ENOENT') return { ok: true, existed: false };
-		return { ok: false, reason: 'stat_error' };
+		return { ok: false, exitCode: 2, hookFault: true, reason: 'stat_error' };
 	}
 	if (st.isSymbolicLink() || !st.isFile()) {
 		return { ok: false, exitCode: 2, hookFault: true, reason: 'symlink_or_non_file' };

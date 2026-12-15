@@ -28,12 +28,16 @@ function cleanAscii(text) {
 	return String(text || '').replace(/[^\x20-\x7e]/g, '?');
 }
 
+// The lines of a text with one trailing newline dropped first, so a 250-line file that ends in a newline is 250 lines, not 251.
+function linesOf(text) {
+	return text.length === 0 ? [] : text.replace(/\r?\n$/, '').split(/\r?\n/);
+}
+
 export function shouldPyramid(source) {
 	const text = String(source || '');
 	const bytes = Buffer.byteLength(text, 'utf8');
 	if (bytes > THRESHOLD_BYTES) return true;
-	const lines = text.length === 0 ? 0 : text.split(/\r?\n/).length;
-	return lines > THRESHOLD_LINES;
+	return linesOf(text).length > THRESHOLD_LINES;
 }
 
 // Compute line start byte/char offsets for O(log N) line lookup.
@@ -134,8 +138,10 @@ export function lexSymbols(source) {
 			mark(i, depth, parenDepth, 1);
 			i += 1;
 			while (i < len) {
-				mark(i, depth, parenDepth, 1);
 				const c = src.charCodeAt(i);
+				// A quoted string never spans an unescaped newline: stop there so one stray quote cannot swallow the rest of the file.
+				if (c === 10) break;
+				mark(i, depth, parenDepth, 1);
 				if (c === 92) {
 					mark(i + 1, depth, parenDepth, 1);
 					i += 2;
@@ -361,7 +367,7 @@ export function lexSymbols(source) {
 		symbols,
 		eofDepth: depth,
 		missingCol0,
-		totalLines: lines.length,
+		totalLines: linesOf(src).length,
 	};
 }
 
@@ -420,7 +426,7 @@ export function verifySliceParse(sliceText, filename = 'slice.mjs') {
 // Extract bounded L0 excerpt (strictly <= 150 lines) in 'head' or 'mid' mode.
 export function extractL0(source, { maxLines = L0_MAX_LINES, mode = 'head' } = {}) {
 	const cap = Math.max(1, Math.min(L0_MAX_LINES, Number(maxLines) || L0_MAX_LINES));
-	const lines = String(source || '').split(/\r?\n/);
+	const lines = linesOf(String(source || ''));
 	const totalLines = lines.length;
 	if (totalLines <= cap) {
 		return {
