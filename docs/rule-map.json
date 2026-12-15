@@ -209,6 +209,7 @@
     "tests/owner-grant.test.mjs",
     "tests/owner-proof.test.mjs",
     "tests/owner-yes-record.test.mjs",
+    "tests/pr-scope.test.mjs",
     "tests/push-text.test.mjs",
     "tests/recall-ci.test.mjs",
     "tests/release-verify.test.mjs",
