@@ -300,7 +300,7 @@ function main() {
 		process.stdout.write(answer);
 		return;
 	}
-	const cause = r.error && r.error.code === 'ETIMEDOUT' ? `the kit guard launcher did not answer within 4 seconds, twice (${budget.totalMs} ms nested budget: ${budget.try1.outerMs} ms / ${budget.try2.outerMs} ms)`
+	const cause = r.error && r.error.code === 'ETIMEDOUT' ? `the kit guard launcher did not answer within its ${budget.totalMs} ms nested budget (${budget.try1.outerMs} ms / ${budget.try2.outerMs} ms)`
 		: r.error ? 'node could not be started for the kit guard launcher (missing or not runnable)'
 		: `the kit guard launcher stopped with exit ${r.status}, twice`;
 	countStart(false);

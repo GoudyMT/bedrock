@@ -365,7 +365,7 @@ function inspectLock(file, kind, policy, rolledBack, me) {
 
 	if (!parsed.valid) {
 		if (futureMtime) return { stale: true, stat: res.stat };
-		const threshold = rolledBack ? V1_STALE_MS : (res.buf && res.buf.length === 0 ? Math.max(policy.deadMs, V1_STALE_MS) : policy.deadMs);
+		const threshold = rolledBack ? V1_STALE_MS : (kind === 'ci-fix' && res.buf && res.buf.length === 0 ? Math.max(policy.deadMs, V1_STALE_MS) : policy.deadMs);
 		return { stale: mtimeAge > threshold, stat: res.stat };
 	}
 

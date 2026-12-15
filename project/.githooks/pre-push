@@ -84,14 +84,10 @@ if [ -z "$lock_core" ] && [ -f "$up/.claude/owner-yes.cjs" ]; then
   lock_home=$(node -e 'const fs=require("node:fs"),os=require("node:os"),path=require("node:path");try{const s=fs.readFileSync(process.argv[1],"utf8");const m=s.match(/const INSTALLED_HOME = "([^"]*)";/);const h=m&&m[1]&&!m[1].startsWith("{"+"{")?m[1]:path.join(os.userInfo().homedir,".claude");if(h)process.stdout.write(h);}catch{}' "$up/.claude/owner-yes.cjs" 2>/dev/null) || lock_home=""
   [ -n "$lock_home" ] && [ -f "$lock_home/kit-tools/lock-core.cjs" ] && lock_core="$lock_home/kit-tools/lock-core.cjs"
 fi
-if [ -z "$lock_core" ]; then
-  lock_env_home="${KIT_CLAUDE_HOME:-${CLAUDE_CONFIG_DIR:-}}"
-  [ -n "$lock_env_home" ] && [ -f "$lock_env_home/kit-tools/lock-core.cjs" ] && lock_core="$lock_env_home/kit-tools/lock-core.cjs"
-fi
 lock_handle=""
 take_lock() {
   if [ -z "$lock_core" ] || [ ! -f "$lock_core" ]; then
-    lock_handle=$(node -e 'const fs=require("node:fs"),path=require("node:path");const f=path.join(process.argv[1],"kit-push.lock");try{const st=fs.lstatSync(f);if(st.isSymbolicLink()){process.stderr.write("Push blocked: symlink at lock path.\n");process.exit(2);}}catch(e){if(e.code!=="ENOENT")process.exit(1);}try{const fd=fs.openSync(f,"wx",0o600);fs.writeSync(fd,JSON.stringify({pid:Number(process.argv[2])||process.pid,at:new Date().toISOString()})+"\n");fs.closeSync(fd);process.stdout.write(JSON.stringify({fallback:true,file:f}));}catch(e){process.stderr.write("Push blocked: another push holds kit-push.lock.\n");process.exit(1);}' "$common" "$$")
+    lock_handle=$(node -e 'const fs=require("node:fs"),path=require("node:path");const f=path.join(process.argv[1],"kit-push.lock");try{const st=fs.lstatSync(f);if(st.isSymbolicLink()){process.stderr.write("Push blocked: symlink at lock path.\n");process.exit(2);}if(Date.now()-st.mtimeMs>180000){fs.rmSync(f,{recursive:true,force:true});}}catch(e){if(e.code!=="ENOENT")process.exit(1);}try{const fd=fs.openSync(f,"wx",0o600);fs.writeSync(fd,JSON.stringify({pid:Number(process.argv[2])||process.pid,at:new Date().toISOString()})+"\n");fs.closeSync(fd);process.stdout.write(JSON.stringify({fallback:true,file:f}));}catch(e){process.stderr.write("Push blocked: another push on the owner'\''s yes is running ("+f+"). Wait for it; a stale lock is taken over.\n");process.exit(1);}' "$common" "$$")
     return $?
   fi
   lock_pid=""

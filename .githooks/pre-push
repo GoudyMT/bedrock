@@ -53,7 +53,7 @@ take_lock() {
       echo "Push blocked: the push lock helper (user/kit-tools/lock-core.cjs) is missing; reinstall the kit." >&2
       return 1
     fi
-    lock_handle=$(node -e 'const fs=require("node:fs"),path=require("node:path");const f=path.join(process.argv[1],"kit-push.lock");try{const st=fs.lstatSync(f);if(st.isSymbolicLink()){process.stderr.write("Push blocked: symlink at lock path.\n");process.exit(2);}}catch(e){if(e.code!=="ENOENT")process.exit(1);}try{const fd=fs.openSync(f,"wx",0o600);fs.writeSync(fd,JSON.stringify({pid:Number(process.argv[2])||process.pid,at:new Date().toISOString()})+"\n");fs.closeSync(fd);process.stdout.write(JSON.stringify({fallback:true,file:f}));}catch(e){process.stderr.write("Push blocked: another push holds kit-push.lock.\n");process.exit(1);}' "$common" "$$")
+    lock_handle=$(node -e 'const fs=require("node:fs"),path=require("node:path");const f=path.join(process.argv[1],"kit-push.lock");try{const st=fs.lstatSync(f);if(st.isSymbolicLink()){process.stderr.write("Push blocked: symlink at lock path.\n");process.exit(2);}if(Date.now()-st.mtimeMs>180000){fs.rmSync(f,{recursive:true,force:true});}}catch(e){if(e.code!=="ENOENT")process.exit(1);}try{const fd=fs.openSync(f,"wx",0o600);fs.writeSync(fd,JSON.stringify({pid:Number(process.argv[2])||process.pid,at:new Date().toISOString()})+"\n");fs.closeSync(fd);process.stdout.write(JSON.stringify({fallback:true,file:f}));}catch(e){process.stderr.write("Push blocked: another push on the owner'\''s yes is running ("+f+"). Wait for it; a stale lock is taken over.\n");process.exit(1);}' "$common" "$$")
     return $?
   fi
   lock_pid=""
