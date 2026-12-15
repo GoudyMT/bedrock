@@ -123,6 +123,43 @@
   "contextLimits": { "worker": 110000, "warm": 150000, "lead": 250000, "reviewerCloseout": 315000, "calibrated": false },
   "caps": { "module": 14000, "skill": 14000, "agentsMd": 22000, "sessionStart": 45500, "realLoad": 80000, "ledgerRowBytes": 512, "ledgerMaxBytes": 65536, "ledgerKeepRecent": 10 },
   "board": { "visualLockApproved": true, "visualSpecRef": "docs/plans/build-dashboard/LOCK-WRITEUP.md", "visualSpecSha256": "0a4ae9ecffa25148b8525cc917f6ea4a7f0b860710302bc163d1a4b99e5c250a", "viewMode": "auto", "autoStart": true, "autoOpenBrowser": true, "port": 4718, "lanPort": 4719, "postCloseoutGraceMs": 1800000, "lanAllowed": false, "cleanRunStreakTarget": 10 },
+  "goldenLine": {
+    "mode": "shadow",
+    "soakGate": "shadow-g8-golden-line",
+    "minSamples": 10,
+    "promptCacheTtlDefault": "1h",
+    "promptCacheTtlShadow": "5m",
+    "rollbackLatch": "g8-golden-rollback.json",
+    "rollbackTargets": { "hubs": [150000, 185000], "leads": [200000, 235000], "promptCacheTtl": "1h", "keeperEnabled": false },
+    "ladder": {
+      "C1M": { "soft": 200000, "hard": 250000, "stop": 300000 },
+      "ACP": { "soft": 200000, "hard": 250000, "stop": 300000 },
+      "GAPI": { "soft": 200000, "hard": 250000, "maxPass": 350000, "stop": 400000 },
+      "CDX": { "soft": 200000, "hard": 200000, "stop": 250000, "dampingDependent": true },
+      "C200K": { "routeTo": "C1M", "noPassingCap": true }
+    },
+    "keeper": { "maxClaudePings": 9, "pingTokens": 50, "childOrCiMs": 7200000, "dirtyWorkdayFactor": 0.85, "keyWakeTtlMs": 300000 },
+    "driftTripwire": { "mode": "observe", "dupWindowTurns": 15, "rotateThreshold": 2, "rotateWindowTurns": 10, "invariantMaxBytes": 4096 }
+  },
+  "warmLane": {
+    "workerCap": 110000,
+    "workerWarn": 93500,
+    "checkerCap": 60000,
+    "maxLanes": 4,
+    "maxLookahead": 1,
+    "capsuleMaxBytes": 4096,
+    "soakGate": "shadow-evt-0401-warm-lane"
+  },
+  "recallShadow": {
+    "mode": "shadow",
+    "defaultModel": "claude-opus-5-5",
+    "calibratedAutoDefault": ["gemini-4-neon@high", "gpt-5.4@high", "grok-4.7@xhigh", "claude-opus-5-5@medium"],
+    "poolConcurrency": 4,
+    "maxConcurrency": 6,
+    "cooldownMs": 900000,
+    "soakGate": "shadow-evt-0418-recall-licence",
+    "rollbackLatch": "evt-0418-recall-rollback.json"
+  },
   "vendor": {
     "dir": "../kit-vendor",
     "plugins": [
