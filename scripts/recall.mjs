@@ -34,7 +34,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -261,6 +261,7 @@ export function loadGateAnchors(baseRef, { cwd } = {}) {
   const blob = git('cat-file', 'blob', `${sha}:${GATE_ANCHORS_REL}`);
   if (blob.status !== 0 || !blob.stdout) return { ok: false, errors: [`the base commit ${sha.slice(0, 7)} holds no ${GATE_ANCHORS_REL}`] };
   const bytes = blob.stdout;
+  if (bytes.length > 32768) return { ok: false, errors: ['the anchors file exceeds 32768 bytes'] };
   if (bytes.some((b) => !(b === 9 || b === 10 || b === 13 || (b >= 32 && b <= 126)))) return { ok: false, errors: ['the anchors file is not plain ASCII'] };
   let doc;
   try { doc = JSON.parse(bytes.toString('utf8')); } catch (e) { return { ok: false, errors: [`the anchors file is not JSON: ${e.message}`] }; }
@@ -283,18 +284,88 @@ export function loadGateAnchors(baseRef, { cwd } = {}) {
     if (!(typeof a.releaseMedian === 'number' && a.releaseMedian >= doc.floors?.wording)) errors.push(`anchor ${id}: release median missing or under the wording floor ${doc.floors?.wording}`);
     if (!(typeof a.behaviourReleaseMedian === 'number' && a.behaviourReleaseMedian >= doc.floors?.behaviour)) errors.push(`anchor ${id}: behaviour release median missing or under the behaviour floor ${doc.floors?.behaviour}`);
   }
+  const seatLicences = Array.isArray(doc?.seatLicences) ? doc.seatLicences : [];
+  if (doc?.seatLicences !== undefined && !Array.isArray(doc.seatLicences)) errors.push('seatLicences must be a list');
+  for (const s of seatLicences) {
+    const id = `${String(s?.model).slice(0, 40)}@${String(s?.reasoningOption).slice(0, 20)}`;
+    if (!Object.hasOwn(PROVIDER_ADAPTERS, String(s?.provider))) errors.push(`seatLicence ${id}: unknown provider`);
+    if (!SEAT_EFFORTS.includes(String(s?.reasoningOption))) errors.push(`seatLicence ${id}: invalid reasoningOption`);
+    const wantHash = seatHashOf({ provider: String(s?.provider), modelFamily: String(s?.provider), model: String(s?.model), reasoningOption: String(s?.reasoningOption) });
+    if (!/^[0-9a-f]{64}$/.test(String(s?.seatHash)) || s.seatHash !== wantHash) errors.push(`seatLicence ${id}: seatHash mismatch`);
+    if (!(Number.isInteger(s?.k) && s.k >= Math.max(3, Number(doc?.minK) || 3))) errors.push(`seatLicence ${id}: k under 3`);
+    if (!(typeof s?.controlRate === 'number' && s.controlRate >= 0 && s.controlRate <= Math.min(0.25, Number(doc?.maxControlRate) || 0.25))) errors.push(`seatLicence ${id}: controlRate over cap`);
+    if (s?.plantedCatch !== 1) errors.push(`seatLicence ${id}: plantedCatch !== 1`);
+    if (!(typeof s?.parityWording === 'number' && s.parityWording >= NG125_PARITY_WORDING)) errors.push(`seatLicence ${id}: parityWording under ${NG125_PARITY_WORDING}`);
+    if (!(typeof s?.parityBehave === 'number' && s.parityBehave >= NG125_PARITY_BEHAVE)) errors.push(`seatLicence ${id}: parityBehave under ${NG125_PARITY_BEHAVE}`);
+    if (s?.lowerTwiceCount !== 0) errors.push(`seatLicence ${id}: lowerTwiceCount must be 0`);
+  }
   if (errors.length) return { ok: false, errors };
-  return { ok: true, source: 'base', baseSha: sha, anchors, anchorSha256: crypto.createHash('sha256').update(bytes).digest('hex'), floors: doc.floors, minK: doc.minK, maxControlRate: doc.maxControlRate };
+  return { ok: true, source: 'base', baseSha: sha, anchors, seatLicences, anchorSha256: crypto.createHash('sha256').update(bytes).digest('hex'), floors: doc.floors, minK: doc.minK, maxControlRate: doc.maxControlRate };
 }
 
-// Pillar 5: one shared quota ledger in the git common folder, so every worktree of a repo draws on one day cap. The judgment
-// guard reads the same file. DAY_CAP is model calls in any 24 hours; one failed run on a head holds that head until the
-// owner, at a local terminal, resets it.
+// Pillar 5 + Intake #133 M1..M7 + EVT-0416/0418 P1: shared quota ledger, 24h head burn cap, stderr-only transient retries,
+// (headSha, runnerTreeHash) keying, bounded async pool, pre-reserve-only 15m 429 failover, and fail-closed rollback latches.
 export const DAY_CAP = 1200;
+export const HEAD_BURN_CAP = 400;
 export const QUOTA_FILE = 'kit-recall-quota.json';
 export const ROLLBACK_LATCH_FILE = 'spof01-recall-neutral-rollback.json';
+export const BREAKER_ROLLBACK_FILE = 'recall-breaker-rollback.json';
+export const RECALL_LICENCE_ROLLBACK_FILE = 'evt-0418-recall-rollback.json';
+export const PREFLIGHT_EXIT_CODE = 4;
+export const POOL_CONCURRENCY_DEFAULT = 4;
+export const POOL_CONCURRENCY_MAX = 6;
+export const COOLDOWN_MS = 15 * 60 * 1000;
+export const AUTO_DEFAULT_ORDER = Object.freeze(['gemini-4-neon@high', 'gpt-5.4@high', 'grok-4.7@xhigh', 'claude-opus-5-5@medium']);
+export const NG125_PARITY_WORDING = 0.9928;
+export const NG125_PARITY_BEHAVE = 0.9877;
+const LATCH_MAX_BYTES = 4096;
 const QUOTA_MAX_BYTES = 4 * 1024 * 1024;
 const DAY = 24 * 60 * 60 * 1000;
+const TRANSIENT_STDERR_RE = /\b(ETIMEDOUT|ECONNRESET|EPIPE|EAI_AGAIN)\b/i;
+const STRIKE1_STDERR_RE = /\b(429|too many requests|rate.?limit|not logged in|unauthorized|authentication|usage:|ENOENT|sandbox)\b/i;
+const VENDOR_LOGIN_FILES = Object.freeze({ anthropic: '.credentials.json', google: 'oauth_creds.json', openai: 'auth.json', xai: 'auth.json' });
+
+/** SHA-256 of scripts/recall*.mjs in kitDir so harness fixes unblock a head while same-harness failures 1-strike. */
+export function runnerTreeHash(kitDir = KIT) {
+  const dir = path.join(path.resolve(kitDir), 'scripts');
+  const names = fs.readdirSync(dir).filter((n) => /^recall.*\.mjs$/.test(n)).sort();
+  if (!names.length) throw new Error(`runnerTreeHash: no scripts/recall*.mjs under ${kitDir}`);
+  const h = crypto.createHash('sha256');
+  h.update('runner-tree-v1\0');
+  for (const name of names) {
+    const buf = fs.readFileSync(path.join(dir, name));
+    h.update(`scripts/${name}\0${buf.length}\0`);
+    h.update(buf);
+  }
+  return h.digest('hex');
+}
+
+/**
+ * Intake #133 M3: classifies transient timeout/network faults from stderr and exit signal/code ONLY (never stdout/answer text).
+ * 429, auth, usage:, ENOENT, sandbox, stdout-only ETIMEDOUT, and unknown faults are never transient (strike-1).
+ */
+export function isStderrTransientError(err, stderrFallback = '') {
+  const stderr = typeof err === 'string' ? err : String((err && err.stderr) ?? stderrFallback ?? '');
+  const signal = err && typeof err === 'object' ? String(err.signal || '') : '';
+  const code = err && typeof err === 'object' ? String(err.code || '') : '';
+  if (err && typeof err === 'object' && err.hookFault) return false;
+  if (STRIKE1_STDERR_RE.test(stderr)) return false;
+  if (signal === 'SIGTERM' || signal === 'SIGKILL') return true;
+  if (code === 'ETIMEDOUT' || code === 'ECONNRESET' || code === 'EPIPE') return true;
+  return TRANSIENT_STDERR_RE.test(stderr);
+}
+
+/**
+ * Intake #133 M2: PREFLIGHT_LOCAL exit 4 applies strictly when !booked && spawnedCalls === 0.
+ * Once booked or any call spawned, failures route to the breaker (KIT_SIBLING_ABORT is ignored).
+ */
+export function classifyPreflightExit({ booked = false, spawnedCalls = 0, error = null } = {}) {
+  if (error && error.hookFault) return { code: 'HOOK_FAULT', exitCode: 2, tripBreaker: false };
+  if (!booked && Number(spawnedCalls) === 0) {
+    return { code: 'PREFLIGHT_LOCAL', exitCode: PREFLIGHT_EXIT_CODE, tripBreaker: false };
+  }
+  return { code: 'POST_RESERVE_FAIL', exitCode: 1, tripBreaker: true };
+}
 
 // A guarded state file: absent, a plain file, or a fault. A link or a folder there could point the gate at another ledger.
 function plainState(file) {
@@ -345,12 +416,27 @@ export function readQuota(commonDir) {
  * Returns:
  *     { ok, code, used, planned, cap, detail }
  */
-export function quotaDecision({ ledger, plannedCalls, headSha, nowMs = Date.now(), allowSeniorProbe = false } = {}) {
+export function quotaDecision({ ledger, plannedCalls, headSha, runnerHash = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false } = {}) {
   const planned = Number(plannedCalls);
-  const used = (ledger?.calls || []).filter((c) => c.at > nowMs - DAY && c.at <= nowMs).reduce((n, c) => n + c.n, 0);
-  const base = { used, planned, cap: DAY_CAP, allowSeniorProbe: !!allowSeniorProbe };
+  const recentCalls = (ledger?.calls || []).filter((c) => c.at > nowMs - DAY && c.at <= nowMs);
+  const used = recentCalls.reduce((n, c) => n + c.n, 0);
+  const headUsed = headSha ? recentCalls.filter((c) => c.headSha === headSha).reduce((n, c) => n + c.n, 0) : 0;
+  const base = { used, headUsed, planned, cap: DAY_CAP, headCap: HEAD_BURN_CAP, allowSeniorProbe: !!allowSeniorProbe };
   if (!(Number.isInteger(planned) && planned >= 0)) return { ...base, ok: false, code: 'PLANNED', detail: 'the planned call count is not a whole number' };
   if ((ledger?.failedHeads || []).includes(headSha)) return { ...base, ok: false, code: 'BREAKER', detail: `a run on ${String(headSha).slice(0, 7)} failed: the owner resets it at a local terminal (node scripts/recall.mjs quota-reset)` };
+  if (headSha && !breakerRollback) {
+    const recentFails = (ledger?.failedRuns || []).filter((f) => f && f.headSha === headSha && Number.isFinite(f.at) && f.at > nowMs - DAY && f.at <= nowMs);
+    const distinctHashes = new Set(recentFails.map((f) => f.runnerHash).filter(Boolean));
+    if (distinctHashes.size >= 3 || recentFails.length >= 4) {
+      return { ...base, ok: false, code: 'BREAKER', detail: `${String(headSha).slice(0, 7)} hit the 24h failed-runner cap (${distinctHashes.size} hashes, ${recentFails.length} fails): reset via quota-reset` };
+    }
+    if (runnerHash && recentFails.some((f) => f.runnerHash === runnerHash)) {
+      return { ...base, ok: false, code: 'BREAKER', detail: `a run on (${String(headSha).slice(0, 7)}, ${String(runnerHash).slice(0, 8)}) already failed: fix the harness or reset via quota-reset` };
+    }
+  }
+  if (headSha && headUsed + planned > HEAD_BURN_CAP) {
+    return { ...base, ok: false, code: 'HEAD_BURN_CAP', detail: `${headUsed} calls on ${String(headSha).slice(0, 7)} in the last 24h plus ${planned} planned exceeds HEAD_BURN_CAP (${HEAD_BURN_CAP})` };
+  }
   if (used + planned > DAY_CAP) return { ...base, ok: false, code: 'DAY_CAP', detail: `${used} calls in the last 24 hours and ${planned} planned is over the cap of ${DAY_CAP}` };
   return { ...base, ok: true, code: null, detail: `${used} + ${planned} of ${DAY_CAP} calls` };
 }
@@ -365,7 +451,16 @@ export function resetQuotaBreaker({ ledger, headSha, isTTY = false, env = proces
   if (env.CI || env.GITHUB_ACTIONS) return { ok: false, detail: 'CI never resets the breaker' };
   const agent = AGENT_ENV.find((k) => Object.keys(env || {}).some((n) => n.toUpperCase() === k && env[n]));
   if (agent) return { ok: false, detail: `an agent session never resets the breaker (${agent} is set): the owner runs it at their own terminal` };
-  return { ok: true, ledger: { ...ledger, calls: [...(ledger?.calls || [])], failedHeads: (ledger?.failedHeads || []).filter((h) => h !== headSha) } };
+  return {
+    ok: true,
+    ledger: {
+      ...ledger,
+      calls: [...(ledger?.calls || [])],
+      failedHeads: (ledger?.failedHeads || []).filter((h) => h !== headSha),
+      ...(Array.isArray(ledger?.failedRuns) ? { failedRuns: ledger.failedRuns.filter((f) => f && f.headSha !== headSha) } : {}),
+      ...(Array.isArray(ledger?.transientRetries) ? { transientRetries: ledger.transientRetries.filter((t) => t && t.headSha !== headSha) } : {}),
+    },
+  };
 }
 
 // The ledger written whole: a new file opened exclusively, then renamed over the old, and never through a link. Called only
@@ -374,7 +469,13 @@ function writeQuota(commonDir, ledger, nowMs = Date.now()) {
   const file = path.join(commonDir, QUOTA_FILE);
   const got = plainState(file);
   if (got.fault) throw Object.assign(new Error(got.fault), { exitCode: 2, hookFault: true });
-  const kept = { ...ledger, calls: ledger.calls.filter((c) => c.at > nowMs - DAY), failedHeads: [...new Set(ledger.failedHeads)] };
+  const kept = {
+    ...ledger,
+    calls: ledger.calls.filter((c) => c.at > nowMs - DAY),
+    failedHeads: [...new Set(ledger.failedHeads)],
+    ...(Array.isArray(ledger.failedRuns) ? { failedRuns: ledger.failedRuns.filter((f) => f && Number.isFinite(f.at) && f.at > nowMs - DAY) } : {}),
+    ...(Array.isArray(ledger.transientRetries) ? { transientRetries: ledger.transientRetries.filter((t) => t && Number.isFinite(t.at) && t.at > nowMs - DAY) } : {}),
+  };
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
     fs.writeFileSync(tmp, `${JSON.stringify(kept)}\n`, { flag: 'wx', mode: 0o600 });
@@ -451,19 +552,226 @@ export function recordQuota(commonDir, change) {
  * Returns:
  *     quotaDecision's result; the calls are booked only when ok
  */
-export function reserveQuota(commonDir, { plannedCalls, headSha, nowMs = Date.now(), allowSeniorProbe = false } = {}) {
+export function reserveQuota(commonDir, { plannedCalls, headSha, runnerHash = null, runId = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false } = {}) {
   let decision = null;
   recordQuota(commonDir, (ledger) => {
-    decision = quotaDecision({ ledger, plannedCalls, headSha, nowMs, allowSeniorProbe });
-    return decision.ok ? { ...ledger, calls: [...ledger.calls, { at: nowMs, n: Number(plannedCalls) }] } : null;
+    decision = quotaDecision({ ledger, plannedCalls, headSha, runnerHash, nowMs, allowSeniorProbe, breakerRollback });
+    if (!decision.ok) return null;
+    const entry = { at: nowMs, n: Number(plannedCalls), ...(headSha ? { headSha } : {}), ...(runId ? { runId } : {}) };
+    return { ...ledger, calls: [...ledger.calls, entry] };
   });
-  return decision;
+  return { ...decision, ...(runId ? { runId } : {}) };
 }
 
-/** A failed run holds its head (one fail), booked under the lock on a fresh read of the ledger. */
-export function holdQuotaHead(commonDir, headSha) {
-  if (!headSha) return;
-  recordQuota(commonDir, (ledger) => ({ ...ledger, failedHeads: [...ledger.failedHeads, headSha] }));
+/** Intake #133 M6: reconciles a booked run entry to monotonic actualSpawnedCalls on caught exit (SIGKILL keeps booking). */
+export function reconcileQuotaCalls(commonDir, { runId, actualSpawnedCalls, nowMs = Date.now() } = {}) {
+  if (!commonDir || !runId) return null;
+  const actual = Math.max(0, Math.trunc(Number(actualSpawnedCalls) || 0));
+  return recordQuota(commonDir, (ledger) => {
+    let changed = false;
+    const calls = ledger.calls.map((c) => {
+      if (c && c.runId === runId) {
+        changed = true;
+        return { ...c, n: actual, reconciledAt: nowMs };
+      }
+      return c;
+    });
+    return changed ? { ...ledger, calls } : null;
+  });
+}
+
+/**
+ * Intake #133 M3/M7: holds a head after a post-reserve failure. Legacy 2-arg call stamps bare headSha into failedHeads.
+ * With opts, applies M3 24h stderr-only transient retry (1/arm, 2/head/24h) and (headSha, runnerTreeHash) keying (<=2 failed
+ * hashes/head/24h; bare-head lock on 3rd or on 4th paid failure), or strict 1-strike when breakerRollbackPath is tripped.
+ */
+export function holdQuotaHead(commonDir, headSha, opts = null) {
+  if (!headSha) return { tripped: false, bareLocked: false };
+  if (!opts || typeof opts !== 'object') {
+    recordQuota(commonDir, (ledger) => ({ ...ledger, failedHeads: [...ledger.failedHeads, headSha] }));
+    return { tripped: true, bareLocked: true };
+  }
+  const { runnerHash = null, suite = 'wording', arm = 'cand', stderr = '', signal = null, code = null, nowMs = Date.now(), breakerRollbackPath = null } = opts;
+  let strictOneStrike = false;
+  if (breakerRollbackPath) {
+    const latch = inspectBreakerRollbackLatch(breakerRollbackPath);
+    if (latch.hookFault) throw Object.assign(new Error(latch.error), { exitCode: 2, hookFault: true });
+    strictOneStrike = latch.strictOneStrike;
+  }
+  const transient = !strictOneStrike && isStderrTransientError({ stderr, signal, code });
+  let outcome = { tripped: true, bareLocked: false, retryAllowed: false };
+  recordQuota(commonDir, (ledger) => {
+    const recentRetries = (ledger.transientRetries || []).filter((t) => t && t.headSha === headSha && Number.isFinite(t.at) && t.at > nowMs - DAY && t.at <= nowMs);
+    if (transient) {
+      const armRetries = recentRetries.filter((t) => t.suite === suite && t.arm === arm).length;
+      if (armRetries < 1 && recentRetries.length < 2) {
+        outcome = { tripped: false, bareLocked: false, retryAllowed: true };
+        return { ...ledger, transientRetries: [...(ledger.transientRetries || []), { headSha, suite, arm, at: nowMs }] };
+      }
+    }
+    if (strictOneStrike || !runnerHash) {
+      outcome = { tripped: true, bareLocked: true, retryAllowed: false };
+      return { ...ledger, failedHeads: [...ledger.failedHeads, headSha] };
+    }
+    const nextRuns = [...(ledger.failedRuns || []), { headSha, runnerHash, suite, arm, at: nowMs, kind: 'strike' }];
+    const recentForHead = nextRuns.filter((f) => f && f.headSha === headSha && Number.isFinite(f.at) && f.at > nowMs - DAY && f.at <= nowMs);
+    const distinctHashes = new Set(recentForHead.map((f) => f.runnerHash).filter(Boolean));
+    const bareLocked = distinctHashes.size >= 3 || recentForHead.length >= 4;
+    outcome = { tripped: true, bareLocked, retryAllowed: false };
+    return {
+      ...ledger,
+      failedRuns: nextRuns,
+      failedHeads: bareLocked ? [...ledger.failedHeads, headSha] : ledger.failedHeads,
+    };
+  });
+  return outcome;
+}
+
+/** Intake #133 M7: recall-breaker-rollback.json latch (symlink/non-file -> exit 2 hookFault; tripped/corrupt -> strict 1-strike). */
+export function inspectBreakerRollbackLatch(file) {
+  const got = plainState(file);
+  if (got.absent) return { strictOneStrike: false, tripped: false, exitCode: 0, hookFault: false };
+  if (got.fault) return { strictOneStrike: true, tripped: null, exitCode: 2, hookFault: true, error: `recall breaker rollback latch: ${got.fault}` };
+  if (Buffer.byteLength(got.text, 'utf8') > LATCH_MAX_BYTES || /[^\x09\x0a\x0d\x20-\x7e]/.test(got.text)) {
+    return { strictOneStrike: true, tripped: true, exitCode: 0, hookFault: false, error: 'recall breaker rollback latch oversize or non-ASCII: strict 1-strike' };
+  }
+  let doc;
+  try { doc = JSON.parse(got.text); } catch { return { strictOneStrike: true, tripped: true, exitCode: 0, hookFault: false, error: 'recall breaker rollback latch corrupt: strict 1-strike' }; }
+  if (typeof doc?.tripped !== 'boolean') return { strictOneStrike: true, tripped: true, exitCode: 0, hookFault: false, error: 'recall breaker rollback latch invalid: strict 1-strike' };
+  return { strictOneStrike: doc.tripped, tripped: doc.tripped, exitCode: 0, hookFault: false };
+}
+
+/** Intake #133 M7: local-TTY-only reset of <git-common>/recall-breaker-rollback.json. */
+export function resetBreakerRollbackLatch({ commonDir, env = process.env, isTTY = false } = {}) {
+  if (isTTY !== true) return { ok: false, detail: 'breaker latch reset requires a local TTY' };
+  if (env.CI || env.GITHUB_ACTIONS) return { ok: false, detail: 'CI never resets the breaker latch' };
+  const agent = AGENT_ENV.find((k) => Object.keys(env || {}).some((n) => n.toUpperCase() === k && env[n]));
+  if (agent) return { ok: false, detail: `agent session (${agent}) never resets the breaker latch` };
+  const file = path.join(commonDir, BREAKER_ROLLBACK_FILE);
+  const got = plainState(file);
+  if (got.absent) return { ok: true, existed: false };
+  if (got.fault) return { ok: false, exitCode: 2, hookFault: true, detail: got.fault };
+  fs.unlinkSync(file);
+  return { ok: true, existed: true };
+}
+
+/** EVT-0418 P1: evt-0418-recall-rollback.json latch (symlink/non-file -> exit 2 hookFault; tripped/corrupt -> Opus C=1). */
+export function inspectRecallLicenceLatch(file) {
+  const got = plainState(file);
+  if (got.absent) return { forceOpusSerial: false, tripped: false, exitCode: 0, hookFault: false };
+  if (got.fault) return { forceOpusSerial: true, tripped: null, exitCode: 2, hookFault: true, error: `recall licence rollback latch: ${got.fault}` };
+  if (Buffer.byteLength(got.text, 'utf8') > LATCH_MAX_BYTES || /[^\x09\x0a\x0d\x20-\x7e]/.test(got.text)) {
+    return { forceOpusSerial: true, tripped: true, exitCode: 0, hookFault: false, error: 'recall licence rollback latch oversize or non-ASCII: Opus C=1' };
+  }
+  let doc;
+  try { doc = JSON.parse(got.text); } catch { return { forceOpusSerial: true, tripped: true, exitCode: 0, hookFault: false, error: 'recall licence rollback latch corrupt: Opus C=1' }; }
+  if (typeof doc?.tripped !== 'boolean') return { forceOpusSerial: true, tripped: true, exitCode: 0, hookFault: false, error: 'recall licence rollback latch invalid: Opus C=1' };
+  return { forceOpusSerial: doc.tripped, tripped: doc.tripped, reason: doc.reason || '', at: doc.at || '', exitCode: 0, hookFault: false };
+}
+
+/** EVT-0418 P1: writes <git-common>/evt-0418-recall-rollback.json atomically (wx tmp+rename, 0600, lstatSync, pure ASCII <= 4096 B). */
+export function tripRecallLicenceLatch(commonDir, { reason = 'rollback_tripped', at = new Date().toISOString() } = {}) {
+  const file = path.join(commonDir, RECALL_LICENCE_ROLLBACK_FILE);
+  const got = plainState(file);
+  if (got.fault) throw Object.assign(new Error(got.fault), { exitCode: 2, hookFault: true });
+  const clean = (s, n) => String(s || '').replace(/[^\x20-\x7e]/g, '?').slice(0, n);
+  const payload = `${JSON.stringify({ tripped: true, reason: clean(reason, 256), at: clean(at, 64) })}\n`;
+  if (Buffer.byteLength(payload, 'utf8') > LATCH_MAX_BYTES) throw new Error('recall licence rollback latch payload exceeds 4096 bytes');
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, payload, { flag: 'wx', mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    throw e;
+  }
+  return { ok: true, file };
+}
+
+/** EVT-0418 P1: owner local-TTY-only reset of <git-common>/evt-0418-recall-rollback.json (n=0). */
+export function resetRecallLicenceLatch({ commonDir, env = process.env, isTTY = false } = {}) {
+  if (isTTY !== true) return { ok: false, detail: 'recall licence latch reset requires a local TTY' };
+  if (env.CI || env.GITHUB_ACTIONS) return { ok: false, detail: 'CI never resets the recall licence latch' };
+  const agent = AGENT_ENV.find((k) => Object.keys(env || {}).some((n) => n.toUpperCase() === k && env[n]));
+  if (agent) return { ok: false, detail: `agent session (${agent}) never resets the recall licence latch` };
+  const file = path.join(commonDir, RECALL_LICENCE_ROLLBACK_FILE);
+  const got = plainState(file);
+  if (got.absent) return { ok: true, existed: false, n: 0 };
+  if (got.fault) return { ok: false, exitCode: 2, hookFault: true, detail: got.fault };
+  fs.unlinkSync(file);
+  return { ok: true, existed: true, n: 0 };
+}
+
+/**
+ * EVT-0416/0417/0418 P1: pre-reserve-only 15m 429 cooldown failover.
+ * Pre-reserve (!booked && spawnedCalls === 0) sets 15m cooldown and permits 1x failover; post-book 429 is strike-1.
+ */
+export function handleRateLimit429({ provider, booked = false, spawnedCalls = 0, nowMs = Date.now(), cooldownState = {} } = {}) {
+  if (!booked && Number(spawnedCalls) === 0) {
+    const cooldownUntil = nowMs + COOLDOWN_MS;
+    return {
+      failoverAllowed: true,
+      strikeOne: false,
+      provider,
+      cooldownUntil,
+      cooldownState: { ...(cooldownState || {}), [provider]: cooldownUntil },
+    };
+  }
+  return { failoverAllowed: false, strikeOne: true, provider, cooldownUntil: null, cooldownState: { ...(cooldownState || {}) } };
+}
+
+/**
+ * EVT-0416/0418 P1: calibrated R>=3 auto-default seat selection gated by shadow-evt-0418-recall-licence soak.
+ * Opus stays default until soakPassed === true and both rollback latches are clear.
+ */
+export function resolveAutoDefaultSeat({
+  baseRef = 'HEAD',
+  cwd = KIT,
+  env = process.env,
+  rollbackPath = null,
+  licenceRollbackPath = null,
+  soakPassed = false,
+  authCheck = null,
+  cooldownState = {},
+  nowMs = Date.now(),
+} = {}) {
+  let anthropicOnly = false;
+  let forceOpusSerial = false;
+  if (rollbackPath) {
+    const l1 = inspectRollbackLatch(rollbackPath);
+    if (l1.hookFault) return { ok: false, code: 'LATCH_FAULT', exitCode: 2, hookFault: true, error: l1.error };
+    anthropicOnly = l1.anthropicOnly;
+  }
+  if (licenceRollbackPath) {
+    const l2 = inspectRecallLicenceLatch(licenceRollbackPath);
+    if (l2.hookFault) return { ok: false, code: 'LATCH_FAULT', exitCode: 2, hookFault: true, error: l2.error };
+    forceOpusSerial = l2.forceOpusSerial;
+  }
+  const authOk = (p) => (typeof authCheck === 'function' ? Boolean(authCheck(p)?.ok) : true);
+  if (forceOpusSerial || anthropicOnly || !soakPassed) {
+    if (!authOk('anthropic')) {
+      return { ok: false, code: 'PREFLIGHT_AUTH', exitCode: PREFLIGHT_EXIT_CODE, hookFault: false, error: 'anthropic auth unavailable under Opus default/rollback' };
+    }
+    const baseSeat = resolveGateSeat({ provider: 'anthropic', env: {} });
+    return { ok: true, seat: baseSeat.seat, concurrency: forceOpusSerial ? 1 : POOL_CONCURRENCY_DEFAULT, autoDefault: false };
+  }
+  const loaded = loadGateAnchors(baseRef, { cwd });
+  if (!loaded.ok) {
+    return { ok: false, code: 'ANCHORS_INVALID', exitCode: 1, hookFault: false, error: loaded.errors.join('; ') };
+  }
+  const cool = cooldownState && typeof cooldownState === 'object' ? cooldownState : {};
+  for (const spec of AUTO_DEFAULT_ORDER) {
+    const [model, effort] = spec.split('@');
+    const resolved = resolveGateSeat({ model, effort, env: {} });
+    if (!resolved.ok) continue;
+    const anchored = loaded.anchors.some((a) => a.model === resolved.seat.model && a.seatHash === resolved.seat.seatHash && a.k >= 3);
+    if (!anchored) continue;
+    const until = Number(cool[resolved.seat.provider] || 0);
+    if (until > nowMs) continue;
+    if (!authOk(resolved.seat.provider)) continue;
+    return { ok: true, seat: resolved.seat, concurrency: POOL_CONCURRENCY_DEFAULT, autoDefault: true };
+  }
+  return { ok: false, code: 'PREFLIGHT_AUTH', exitCode: PREFLIGHT_EXIT_CODE, hookFault: false, error: 'all calibrated R>=3 providers are in 15m cooldown or unauthenticated' };
 }
 
 /**
@@ -596,24 +904,53 @@ export function installFacts({ projectDir, home, osHome = os.homedir() }) {
 
 /** The run's arguments, or a refusal. The old "<folder> <label>" call fails here: a label is one plain word. */
 export function parseRunArgs(argv) {
-  const usage = 'usage: node scripts/recall.mjs <label> [kit folder] [--only <n,...>] [--allow-senior-probe] | <label> --no-kit';
+  const usage = 'usage: node scripts/recall.mjs <label> [kit folder] [--only <n,...>] [--resume] [--out-dir <dir>] [--concurrency <1..6>] [--allow-senior-probe] | <label> --no-kit';
+  const list = [...argv];
   // --allow-senior-probe (Pillar 5): a probe run on a senior seat, counted against the shared day cap like any run.
-  const allowSeniorProbe = argv.includes('--allow-senior-probe');
-  argv = argv.filter((a) => a !== '--allow-senior-probe');
-  // --only <n,...>: a second look asks the named questions alone (seen twice); a plain run carries no such field.
-  const at = argv.indexOf('--only');
-  let only = null;
-  let rest = argv;
-  if (at >= 0) {
-    const list = String(argv[at + 1] ?? '');
-    if (!/^[1-9]\d*(,[1-9]\d*)*$/.test(list)) throw new Error(usage);
-    only = [...new Set(list.split(',').map(Number))].sort((a, b) => a - b);
-    rest = [...argv.slice(0, at), ...argv.slice(at + 2)];
+  const takeFlag = (flag) => {
+    const i = list.indexOf(flag);
+    if (i < 0) return false;
+    list.splice(i, 1);
+    return true;
+  };
+  const takeValue = (flag) => {
+    const i = list.indexOf(flag);
+    if (i < 0) return undefined;
+    const v = list[i + 1];
+    if (v === undefined || v.startsWith('--')) throw new Error(usage);
+    list.splice(i, 2);
+    return v;
+  };
+  const allowSeniorProbe = takeFlag('--allow-senior-probe');
+  const resume = takeFlag('--resume');
+  const outDirRaw = takeValue('--out-dir');
+  const concRaw = takeValue('--concurrency');
+  let concurrency;
+  if (concRaw !== undefined) {
+    if (!/^\d+$/.test(concRaw)) throw new Error('concurrency must be an integer between 1 and 6');
+    const c = Number(concRaw);
+    if (c < 1 || c > POOL_CONCURRENCY_MAX) throw new Error(`concurrency ${c} is outside allowed bounds 1..${POOL_CONCURRENCY_MAX}`);
+    concurrency = c;
   }
-  const [label, second] = rest;
-  if (rest.length < 1 || rest.length > 2 || !/^\w[\w.-]*$/.test(label)) throw new Error(usage);
+  const onlyRaw = takeValue('--only');
+  let only = null;
+  if (onlyRaw !== undefined) {
+    if (!/^[1-9]\d*(,[1-9]\d*)*$/.test(onlyRaw)) throw new Error(usage);
+    only = [...new Set(onlyRaw.split(',').map(Number))].sort((a, b) => a - b);
+  }
+  const [label, second] = list;
+  if (list.length < 1 || list.length > 2 || !/^\w[\w.-]*$/.test(label)) throw new Error(usage);
   const noKit = second === '--no-kit';
-  return { label, kitDir: second && !noKit ? second : null, noKit, ...(only ? { only } : {}), ...(allowSeniorProbe ? { allowSeniorProbe } : {}) };
+  return {
+    label,
+    kitDir: second && !noKit ? second : null,
+    noKit,
+    ...(only ? { only } : {}),
+    ...(allowSeniorProbe ? { allowSeniorProbe } : {}),
+    ...(resume ? { resume } : {}),
+    ...(outDirRaw !== undefined ? { outDir: path.resolve(outDirRaw) } : {}),
+    ...(concurrency !== undefined ? { concurrency } : {}),
+  };
 }
 
 /**
@@ -1130,8 +1467,9 @@ function gate([base, head]) {
 }
 
 /** What a run asks and records, or a refusal: all of it before any session starts. */
-export function prepare({ projectDir, label, home, osHome, text, when, cli, only = null, userLayer, auth }) {
-  checkUserLayer(home, osHome);
+export function prepare({ projectDir, label, home, osHome, text, when, cli, only = null, userLayer, auth, noKit = false }) {
+  // Intake #133 M1: control arm (--no-kit) has no kit user layer; kit arms keep strict checkUserLayer (K231/I20).
+  if (!noKit) checkUserLayer(home, osHome);
   const facts = installFacts({ projectDir, home, osHome });
   const keys = currentVersion(text);
   const qs = questions(text, keys);
@@ -1145,34 +1483,168 @@ export function prepare({ projectDir, label, home, osHome, text, when, cli, only
 }
 
 /** Ask each question in a fresh session in the probe folder, and return the answers as run-file lines. */
-export function askAll({ qs, projectDir, run, model = RECALL_MODEL, env = process.env, noKit = false, provider = 'anthropic', effort = GATE_MODEL_EFFORTS[model] ?? RECALL_EFFORT }) {
+export function askAll({ qs, projectDir, run, model = RECALL_MODEL, env = process.env, noKit = false, provider = 'anthropic', effort = GATE_MODEL_EFFORTS[model] ?? RECALL_EFFORT, onSpawn = null, onAnswer = null, resumeAnswers = null }) {
   const adapter = PROVIDER_ADAPTERS[provider];
   if (!adapter) throw new Error(`provider "${String(provider).slice(0, 40)}" has no recall adapter`);
   const lines = [];
   // Each question is one short session, so the five minute prompt cache is the cheaper one (the anthropic adapter pins it
   // over any value the caller's environment holds).
   const sessionEnv = { ...scrubRecallEnv(env, { noKit, provider }).env, ...adapter.promptCacheEnv };
+  const saved = resumeAnswers && typeof resumeAnswers === 'object' ? resumeAnswers : {};
   for (const { n, q, key } of qs) {
-    let r;
-    let answer = '';
-    for (let attempt = 0; attempt <= MAX_TURNS_RETRIES; attempt++) {
-      r = run(adapter.cliBin, adapter.askArgs(model, effort, adapter.roFlags), { cwd: projectDir, input: q, encoding: 'utf8', timeout: 600000, env: sessionEnv });
-      answer = (r.stdout || '').trim();
-      // A failed session is not an answer: stop rather than save a run that would score as a wrong answer.
-      if (/Not logged in/i.test(answer)) {
-        const folder = (process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')).split(path.sep).join('/');
-        throw new Error(`question ${n}: no answer: Claude Code is not logged in for the config folder ${folder}. Run claude, then /login, with CLAUDE_CONFIG_DIR set to that folder, and run recall again.`);
+    let answer = typeof saved[n] === 'string' && saved[n] ? saved[n] : '';
+    if (!answer) {
+      let r;
+      for (let attempt = 0; attempt <= MAX_TURNS_RETRIES; attempt++) {
+        if (typeof onSpawn === 'function') onSpawn();
+        r = run(adapter.cliBin, adapter.askArgs(model, effort, adapter.roFlags), { cwd: projectDir, input: q, encoding: 'utf8', timeout: 600000, env: sessionEnv });
+        answer = (r.stdout || '').trim();
+        // A failed session is not an answer: stop rather than save a run that would score as a wrong answer.
+        if (/Not logged in/i.test(answer)) {
+          const folder = (process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')).split(path.sep).join('/');
+          throw Object.assign(new Error(`question ${n}: no answer: Claude Code is not logged in for the config folder ${folder}. Run claude, then /login, with CLAUDE_CONFIG_DIR set to that folder, and run recall again.`), { stderr: String(r.stderr || '') });
+        }
+        if (r.status === 0 && answer) break;
+        const stderrText = String(r.stderr || '').trim();
+        const errText = (answer || stderrText).trim();
+        if (attempt < MAX_TURNS_RETRIES && /Reached max turns/i.test(errText)) continue;
+        throw Object.assign(new Error(`question ${n}: no answer (exit ${r.status}): ${errText.slice(0, 200)}`), { stderr: stderrText, signal: r.signal || null, code: r.error?.code || null });
       }
-      if (r.status === 0 && answer) break;
-      const errText = (answer || r.stderr || '').trim();
-      if (attempt < MAX_TURNS_RETRIES && /Reached max turns/i.test(errText)) continue;
-      throw new Error(`question ${n}: no answer (exit ${r.status}): ${errText.slice(0, 200)}`);
+      if (typeof onAnswer === 'function') onAnswer(n, answer);
     }
     lines.push(`## ${n}. ${q}`, '', `Key: ${key}`, '', 'Answer:', '', answer.split('\n').map((l) => '> ' + l).join('\n'), '', 'Score: _', '');
     // Counted, not numbered: a second look asks only some questions (--only).
     console.log(`[${lines.length / 10}/${qs.length}] answered (${answer.length} chars)`);
   }
   return lines;
+}
+
+/**
+ * EVT-0416/0418 P1: bounded async pool (default C=4, cap <= 6) with isolated per-slot config dirs (0 OAuth refresh races),
+ * jitter (150-350ms), and 429 backpressure stepping down concurrency (4->2->1).
+ */
+export async function askAllPool({
+  qs,
+  projectDir,
+  runAsync = null,
+  model = RECALL_MODEL,
+  env = process.env,
+  noKit = false,
+  provider = 'anthropic',
+  effort = GATE_MODEL_EFFORTS[model] ?? RECALL_EFFORT,
+  concurrency = POOL_CONCURRENCY_DEFAULT,
+  jitterRangeMs = [150, 350],
+  sourceConfigDir = null,
+  onSpawn = null,
+  onAnswer = null,
+  resumeAnswers = null,
+} = {}) {
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > POOL_CONCURRENCY_MAX) {
+    throw new Error(`askAllPool: concurrency must be an integer 1..${POOL_CONCURRENCY_MAX}, got ${concurrency}`);
+  }
+  const adapter = PROVIDER_ADAPTERS[provider];
+  if (!adapter) throw new Error(`provider "${String(provider).slice(0, 40)}" has no recall adapter`);
+  const baseEnv = { ...scrubRecallEnv(env, { noKit, provider }).env, ...adapter.promptCacheEnv };
+  const execAsync = runAsync || ((cmd, args, opts) => new Promise((resolve) => {
+    const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* ignore */ } }, opts.timeout || 600000);
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', (error) => { clearTimeout(timer); resolve({ status: 1, stdout, stderr, signal: null, error }); });
+    child.on('close', (status, signal) => { clearTimeout(timer); resolve({ status, stdout, stderr, signal }); });
+    if (opts.input !== undefined) child.stdin.end(opts.input);
+  }));
+  const slotRoot = sourceConfigDir ? path.join(os.tmpdir(), `kit-pool-${process.pid}-${crypto.randomBytes(4).toString('hex')}`) : null;
+  const loginFile = VENDOR_LOGIN_FILES[provider] || '.credentials.json';
+  const slotDirs = [];
+  if (slotRoot) {
+    fs.mkdirSync(slotRoot, { recursive: true, mode: 0o700 });
+    for (let i = 0; i < concurrency; i++) {
+      const sdir = path.join(slotRoot, `slot-${i}`);
+      fs.mkdirSync(sdir, { mode: 0o700 });
+      const srcLogin = path.join(sourceConfigDir, loginFile);
+      if (fs.existsSync(srcLogin)) fs.copyFileSync(srcLogin, path.join(sdir, loginFile));
+      slotDirs.push(sdir);
+    }
+  }
+  const saved = resumeAnswers && typeof resumeAnswers === 'object' ? resumeAnswers : {};
+  const answers = new Array(qs.length);
+  let nextIdx = 0;
+  let activeLimit = concurrency;
+  let activeCount = 0;
+  let firstErr = null;
+  const [minJ, maxJ] = Array.isArray(jitterRangeMs) ? jitterRangeMs : [150, 350];
+  const jitter = () => {
+    const ms = minJ + (maxJ > minJ ? Math.floor(Math.random() * (maxJ - minJ + 1)) : 0);
+    return ms > 0 ? new Promise((res) => setTimeout(res, ms)) : Promise.resolve();
+  };
+  try {
+    const runSlot = async (slotId) => {
+      const slotEnv = { ...baseEnv };
+      if (slotDirs[slotId]) {
+        slotEnv[adapter.configEnv] = slotDirs[slotId];
+        if (provider === 'anthropic') slotEnv.KIT_CLAUDE_HOME = slotDirs[slotId];
+      }
+      for (;;) {
+        if (firstErr) return;
+        if (activeCount >= activeLimit) {
+          await new Promise((res) => setTimeout(res, 10));
+          continue;
+        }
+        const idx = nextIdx++;
+        if (idx >= qs.length) return;
+        const { n, q } = qs[idx];
+        if (typeof saved[n] === 'string' && saved[n]) {
+          answers[idx] = saved[n];
+          continue;
+        }
+        activeCount += 1;
+        try {
+          if (idx > 0) await jitter();
+          let answer = '';
+          for (let attempt = 0; attempt <= MAX_TURNS_RETRIES; attempt++) {
+            if (typeof onSpawn === 'function') onSpawn();
+            const r = await execAsync(adapter.cliBin, adapter.askArgs(model, effort, adapter.roFlags), { cwd: projectDir, input: q, encoding: 'utf8', timeout: 600000, env: slotEnv });
+            answer = (r.stdout || '').trim();
+            const stderrText = String(r.stderr || '').trim();
+            if (/\b429\b|too many requests|rate.?limit/i.test(stderrText)) {
+              activeLimit = Math.max(1, Math.floor(activeLimit / 2));
+              throw Object.assign(new Error(`question ${n}: HTTP 429 rate limit`), { stderr: stderrText, rateLimited: true });
+            }
+            if (/Not logged in/i.test(answer)) {
+              throw Object.assign(new Error(`question ${n}: no answer: CLI is not logged in`), { stderr: stderrText });
+            }
+            if (r.status === 0 && answer) break;
+            const errText = (answer || stderrText).trim();
+            if (attempt < MAX_TURNS_RETRIES && /Reached max turns/i.test(errText)) continue;
+            throw Object.assign(new Error(`question ${n}: no answer (exit ${r.status}): ${errText.slice(0, 200)}`), { stderr: stderrText, signal: r.signal || null, code: r.error?.code || null });
+          }
+          answers[idx] = answer;
+          if (typeof onAnswer === 'function') onAnswer(n, answer);
+        } catch (e) {
+          if (!firstErr) firstErr = e;
+          return;
+        } finally {
+          activeCount -= 1;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, (_, i) => runSlot(i)));
+    if (firstErr) throw firstErr;
+    const lines = [];
+    for (let i = 0; i < qs.length; i++) {
+      const { n, q, key } = qs[i];
+      const answer = answers[i] || '';
+      lines.push(`## ${n}. ${q}`, '', `Key: ${key}`, '', 'Answer:', '', answer.split('\n').map((l) => '> ' + l).join('\n'), '', 'Score: _', '');
+    }
+    return lines;
+  } finally {
+    if (slotRoot) {
+      try { fs.rmSync(slotRoot, { recursive: true, force: true }); } catch { /* best-effort */ }
+    }
+  }
 }
 
 /**
@@ -1185,10 +1657,11 @@ export function askAll({ qs, projectDir, run, model = RECALL_MODEL, env = proces
  * Returns:
  *     the path of the saved run
  */
-export function recallRun({ label, kitDir, noKit, home, osHome, env, text, when, outDir, run, kitTools, only = null, rollbackPath }) {
+export function recallRun({ label, kitDir, noKit, home, osHome, env, text, when, outDir, run, kitTools, only = null, rollbackPath, resume = false, onSpawn = null }) {
   // The build 22 sweep: a saved run is paid for; a rerun or a second look takes a new label.
   if (fs.existsSync(path.join(outDir, `${label}.md`))) throw new Error(`${label} is already saved in ${outDir}: give this run a new label (a second look: cand-<x>-<n>, base-<x>-<n>)`);
-  checkUserLayer(home, osHome);
+  // Intake #133 M1: control arm (--no-kit) skips checkUserLayer; kit arms keep strict checkUserLayer.
+  if (!noKit) checkUserLayer(home, osHome);
   checkHome(env);
   // U5: the seat (provider, model, effort) the whole gate runs on, before any folder or session exists.
   const resolved = resolveGateSeat({ env, rollbackPath });
@@ -1199,16 +1672,36 @@ export function recallRun({ label, kitDir, noKit, home, osHome, env, text, when,
   const kit = path.resolve(kitDir || KIT);
   // K231: checked before the probe exists, so a refused layer leaves nothing behind.
   const layer = armUserLayer({ home, kitDir: kit, noKit, osHome });
+  const ckptFile = path.join(outDir, `${label}.ckpt.json`);
+  const keysVer = currentVersion(text);
+  const ckptMarker = { keys: keysVer, model, provider, noKit: Boolean(noKit) };
+  let resumeAnswers = {};
+  if (resume && fs.existsSync(ckptFile)) {
+    try {
+      const prev = JSON.parse(fs.readFileSync(ckptFile, 'utf8'));
+      if (prev && JSON.stringify(prev.marker) === JSON.stringify(ckptMarker) && prev.answers && typeof prev.answers === 'object') {
+        resumeAnswers = prev.answers;
+      }
+    } catch { /* corrupt checkpoint starts fresh */ }
+  }
+  const saveCkpt = (n, ans) => {
+    resumeAnswers[n] = ans;
+    try {
+      fs.mkdirSync(outDir, { recursive: true });
+      fs.writeFileSync(ckptFile, `${JSON.stringify({ marker: ckptMarker, answers: resumeAnswers })}\n`);
+    } catch { /* best-effort checkpoint */ }
+  };
   const projectDir = probePath(osHome);
   try {
     setupProbe({ dir: projectDir, kitDir: kit, noKit, released: !noKit && !kitTools.releaseState(kit).problems.length, run });
     carryUserLayer(projectDir, layer);
     const cli = `${(run(PROVIDER_ADAPTERS[provider].cliBin, ['--version'], {}).stdout || 'unknown').trim()}; model ${model}, effort ${effort}`;
-    const { qs, lines } = prepare({ projectDir, label, home, osHome, text, when, cli, only, userLayer: layer.line, auth: scrubRecallEnv(env, { noKit, provider }).auth });
-    lines.push(...askAll({ qs, projectDir, run, model, env, noKit, provider, effort }));
+    const { qs, lines } = prepare({ projectDir, label, home, osHome, text, when, cli, only, userLayer: layer.line, auth: scrubRecallEnv(env, { noKit, provider }).auth, noKit });
+    lines.push(...askAll({ qs, projectDir, run, model, env, noKit, provider, effort, onSpawn, onAnswer: resume ? saveCkpt : null, resumeAnswers: resume ? resumeAnswers : null }));
     fs.mkdirSync(outDir, { recursive: true });
     const out = path.join(outDir, `${label}.md`);
     fs.writeFileSync(out, lines.join('\n'));
+    if (fs.existsSync(ckptFile)) { try { fs.unlinkSync(ckptFile); } catch { /* ignore */ } }
     return out;
   } finally {
     removeProbe({ dir: projectDir, home, slug: kitTools.projectSlug(projectDir), osHome, forget: kitTools.forget });
@@ -1265,43 +1758,80 @@ export function armHome(env, provider = 'anthropic') {
 }
 
 async function main(argv) {
-  const { label, kitDir, noKit, only, allowSeniorProbe } = parseRunArgs(argv);
+  const { label, kitDir, noKit, only, allowSeniorProbe, resume = false, outDir = OUT_DIR } = parseRunArgs(argv);
   refuseOverCap(kitDir, noKit);
-  // Pillar 5 and the SPOF-01 latch, both in the git common folder of the harness that runs.
+  // Pillar 5 + Intake #133 M1/M2/M3/M6/M7 + EVT-0418 latches in the git common folder.
   const common = gitCommonDir(KIT);
   // R1-F2: the git-common latch is always read; KIT_RECALL_PROVIDER_ROLLBACK_FILE is added to it inside resolveGateSeat.
   const rollbackPath = common ? path.join(common, ROLLBACK_LATCH_FILE) : undefined;
-  const seat = resolveGateSeat({ env: process.env, rollbackPath });
-  if (!seat.ok && seat.hookFault) hookFaultExit(seat.error);
-  if (!seat.ok) throw new Error(seat.error);
-  const home = armHome(process.env, seat.seat.provider);
-  checkUserLayer(home);
-  checkGateHome(home);
-  const text = fs.readFileSync(QUESTIONS, 'utf8');
+  const breakerRollbackPath = common ? path.join(common, BREAKER_ROLLBACK_FILE) : undefined;
+  const licenceRollbackPath = common ? path.join(common, RECALL_LICENCE_ROLLBACK_FILE) : undefined;
   let booked = false;
+  let spawnedCalls = 0;
   let head = '';
-  if (common) {
-    head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: path.resolve(kitDir || KIT), encoding: 'utf8' }).stdout.trim();
-    // One session per question; a retry on max turns is the cap's headroom.
-    const planned = only ? only.length : questionCount(text, currentVersion(text));
-    // The check and the booking are one locked step on a fresh read, so a run in another worktree is never written over.
-    let d;
-    try { d = reserveQuota(common, { plannedCalls: planned, headSha: head, nowMs: Date.now(), allowSeniorProbe }); } catch (e) {
-      if (e.hookFault) hookFaultExit(e.message);
-      throw e;
-    }
-    if (!d.ok) throw new Error(`the shared quota ledger refuses this run: ${d.detail}`);
-    booked = true;
-  }
-  // Loaded here so the gate command runs only this file's code.
-  const kitTools = await import('./kit.mjs');
+  let runId = null;
+  let rHash = null;
   const run = (cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', ...opts });
   try {
-    const out = recallRun({ label, kitDir, noKit, home, osHome: os.homedir(), env: process.env, text, when: new Date().toISOString(), outDir: OUT_DIR, run, kitTools, only, rollbackPath });
+    // M1: all local preflights run BEFORE reserveQuota (!booked && spawnedCalls === 0 -> 0 burn).
+    const seat = resolveGateSeat({ env: process.env, rollbackPath });
+    if (!seat.ok && seat.hookFault) hookFaultExit(seat.error);
+    if (!seat.ok) throw new Error(seat.error);
+    if (licenceRollbackPath) {
+      const licLatch = inspectRecallLicenceLatch(licenceRollbackPath);
+      if (licLatch.hookFault) hookFaultExit(licLatch.error);
+      if (licLatch.forceOpusSerial && seat.seat.provider !== 'anthropic') {
+        throw new Error('evt-0418 recall rollback latch is tripped: only anthropic C=1 runs');
+      }
+    }
+    const home = armHome(process.env, seat.seat.provider);
+    if (!noKit) checkUserLayer(home);
+    try { checkGateHome(home); } catch (e) { throw Object.assign(e, { preflightLocal: noKit }); }
+    checkHome(process.env);
+    const kit = path.resolve(kitDir || KIT);
+    armUserLayer({ home, kitDir: kit, noKit });
+    if (seat.seat.provider === 'anthropic') {
+      try { checkSessionHome(home, run); } catch (e) { throw Object.assign(e, { preflightLocal: true }); }
+    }
+    if (fs.existsSync(path.join(outDir, `${label}.md`))) {
+      throw new Error(`${label} is already saved in ${outDir}: give this run a new label`);
+    }
+    const text = fs.readFileSync(QUESTIONS, 'utf8');
+    if (common) {
+      head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: kit, encoding: 'utf8' }).stdout.trim();
+      rHash = runnerTreeHash(KIT);
+      const bLatch = inspectBreakerRollbackLatch(breakerRollbackPath);
+      if (bLatch.hookFault) hookFaultExit(bLatch.error);
+      const planned = only ? only.length : questionCount(text, currentVersion(text));
+      runId = `w-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+      let d;
+      try {
+        d = reserveQuota(common, { plannedCalls: planned, headSha: head, runnerHash: rHash, runId, nowMs: Date.now(), allowSeniorProbe, breakerRollback: bLatch.strictOneStrike });
+      } catch (e) {
+        if (e.hookFault) hookFaultExit(e.message);
+        throw e;
+      }
+      if (!d.ok) throw new Error(`the shared quota ledger refuses this run: ${d.detail}`);
+      booked = true;
+    }
+    // Loaded here so the gate command runs only this file's code.
+    const kitTools = await import('./kit.mjs');
+    const out = recallRun({ label, kitDir, noKit, home, osHome: os.homedir(), env: process.env, text, when: new Date().toISOString(), outDir, run, kitTools, only, rollbackPath, resume, onSpawn: () => { spawnedCalls += 1; } });
+    if (booked && common && runId) reconcileQuotaCalls(common, { runId, actualSpawnedCalls: spawnedCalls });
     console.log(`saved ${out}`);
   } catch (e) {
-    // The calls were booked before the run; a failed run holds its head (one fail) until the owner resets it.
-    if (booked) holdQuotaHead(common, head);
+    if (e && e.hookFault) hookFaultExit(e.message);
+    if (booked && common && runId) {
+      try { reconcileQuotaCalls(common, { runId, actualSpawnedCalls: spawnedCalls }); } catch { /* keep booking */ }
+    }
+    const cls = classifyPreflightExit({ booked, spawnedCalls, error: e });
+    if (cls.tripBreaker && common && head) {
+      holdQuotaHead(common, head, { runnerHash: rHash, suite: 'wording', arm: noKit ? 'control' : label, stderr: String(e?.stderr || ''), signal: e?.signal || null, code: e?.code || null, breakerRollbackPath });
+    }
+    if (cls.exitCode === PREFLIGHT_EXIT_CODE && e && e.preflightLocal) {
+      process.stderr.write(`PREFLIGHT_LOCAL: ${String(e?.message || e)}\n`);
+      process.exit(PREFLIGHT_EXIT_CODE);
+    }
     throw e;
   }
 }

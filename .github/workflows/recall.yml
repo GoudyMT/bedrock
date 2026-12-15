@@ -31,7 +31,7 @@ on:
         description: Branch to measure (its rule text is the candidate)
         required: true
       provider:
-        description: Vendor family the gate seat runs on (one seat for both arms)
+        description: Vendor family the gate seat runs on (one seat for both arms; anthropic stays default until recall licence soak clears)
         type: choice
         default: anthropic
         options:
@@ -39,6 +39,17 @@ on:
           - google
           - openai
           - xai
+      concurrency:
+        description: Bounded async pool concurrency (1..6, default 4; NG #201 forbids C > 6)
+        type: choice
+        default: '4'
+        options:
+          - '1'
+          - '2'
+          - '3'
+          - '4'
+          - '5'
+          - '6'
 
 permissions:
   contents: read
@@ -66,6 +77,7 @@ jobs:
       OIDC_AUDIENCE: ${{ inputs.provider == 'anthropic' && vars.ANTHROPIC_OIDC_AUDIENCE || '' }}
       MEASURE_REF: ${{ inputs.ref }}
       KIT_GATE_PROVIDER: ${{ inputs.provider }}
+      KIT_RECALL_CONCURRENCY: ${{ inputs.concurrency }}
       GOOGLE_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GOOGLE_WORKLOAD_IDENTITY_PROVIDER }}
       GOOGLE_SERVICE_ACCOUNT: ${{ vars.GOOGLE_SERVICE_ACCOUNT }}
       GOOGLE_CLOUD_PROJECT: ${{ vars.GOOGLE_CLOUD_PROJECT }}
@@ -84,9 +96,11 @@ jobs:
           [[ "$MEASURE_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$MEASURE_REF" != *..* ]] || { echo "Not a plain branch name: $MEASURE_REF"; exit 1; }
 
       # A vendor runs only once the owner has set it up; an OpenAI or xAI seat needs its https:// broker.
+      # Bounded concurrency (1..6) is validated here too (NG #201).
       - name: The provider is set up
         shell: bash
         run: |
+          [[ "$KIT_RECALL_CONCURRENCY" =~ ^[1-6]$ ]] || { echo "Concurrency must be 1..6: $KIT_RECALL_CONCURRENCY"; exit 1; }
           case "$KIT_GATE_PROVIDER" in
             anthropic) ;;
             google) [[ -n "$GOOGLE_WORKLOAD_IDENTITY_PROVIDER" && -n "$GOOGLE_SERVICE_ACCOUNT" && "$GEMINI_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Google is not set up: workload identity provider, service account and a pinned Gemini CLI version"; exit 1; } ;;
@@ -211,7 +225,7 @@ jobs:
       - name: Candidate runs
         shell: bash
         run: |
-          for i in 1 2 3 4 5; do node base/scripts/recall.mjs "cand-$i" cand; done
+          for i in 1 2 3 4 5; do node base/scripts/recall.mjs "cand-$i" cand --concurrency "$KIT_RECALL_CONCURRENCY"; done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -237,6 +251,7 @@ jobs:
       OIDC_AUDIENCE: ${{ inputs.provider == 'anthropic' && vars.ANTHROPIC_OIDC_AUDIENCE || '' }}
       MEASURE_REF: ${{ inputs.ref }}
       KIT_GATE_PROVIDER: ${{ inputs.provider }}
+      KIT_RECALL_CONCURRENCY: ${{ inputs.concurrency }}
       GOOGLE_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GOOGLE_WORKLOAD_IDENTITY_PROVIDER }}
       GOOGLE_SERVICE_ACCOUNT: ${{ vars.GOOGLE_SERVICE_ACCOUNT }}
       GOOGLE_CLOUD_PROJECT: ${{ vars.GOOGLE_CLOUD_PROJECT }}
@@ -255,9 +270,11 @@ jobs:
           [[ "$MEASURE_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$MEASURE_REF" != *..* ]] || { echo "Not a plain branch name: $MEASURE_REF"; exit 1; }
 
       # A vendor runs only once the owner has set it up; an OpenAI or xAI seat needs its https:// broker.
+      # Bounded concurrency (1..6) is validated here too (NG #201).
       - name: The provider is set up
         shell: bash
         run: |
+          [[ "$KIT_RECALL_CONCURRENCY" =~ ^[1-6]$ ]] || { echo "Concurrency must be 1..6: $KIT_RECALL_CONCURRENCY"; exit 1; }
           case "$KIT_GATE_PROVIDER" in
             anthropic) ;;
             google) [[ -n "$GOOGLE_WORKLOAD_IDENTITY_PROVIDER" && -n "$GOOGLE_SERVICE_ACCOUNT" && "$GEMINI_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Google is not set up: workload identity provider, service account and a pinned Gemini CLI version"; exit 1; } ;;
@@ -371,8 +388,8 @@ jobs:
       - name: Baseline and control runs
         shell: bash
         run: |
-          for i in 1 2 3 4 5; do node base/scripts/recall.mjs "base-$i" released; done
-          node base/scripts/recall.mjs control-1 --no-kit
+          for i in 1 2 3 4 5; do node base/scripts/recall.mjs "base-$i" released --concurrency "$KIT_RECALL_CONCURRENCY"; done
+          node base/scripts/recall.mjs control-1 --no-kit --concurrency "$KIT_RECALL_CONCURRENCY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

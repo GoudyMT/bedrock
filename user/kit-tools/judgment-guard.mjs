@@ -49,6 +49,90 @@ const BAR_LOWERING = [
 ];
 
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
+
+// Guard paths mirrored with agent-model.cjs / tester-model.mjs (EVT-0418 M7 T1).
+export const GUARD_PATHS = Object.freeze(['kit-hooks/', '.githooks/', 'guard*.cjs', 'settings.json', 'approve.mjs', 'merge-gate.mjs']);
+const globRe = (glob) => new RegExp(`^${glob.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`);
+function matchesGuardPath(file) {
+	const clean = String(file || '').trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+	if (!clean) return false;
+	const base = clean.split('/').pop();
+	return GUARD_PATHS.some((g) => (g.endsWith('/') ? `/${clean}`.includes(`/${g}`) : g.includes('*') ? globRe(g).test(base) : base === g));
+}
+
+// Lower-tier rank-1 worker models and their step-up rank-2 pairs (EVT-0418 M7 T1/T3).
+const RANK1_DEFAULT_STEPUP = Object.freeze({
+	'claude-haiku-5-5': 'claude-sonnet-5-5',
+	'gemini-3.8-flash': 'gemini-4-hydrogen',
+	'codex-mini': 'gpt-5.4-mini',
+	'grok-4.7-build-fast': 'grok-4.6',
+});
+const NG125_PARITY_WORDING = 0.9928;
+const NG125_PARITY_BEHAVE = 0.9877;
+
+/**
+ * B5 fix (EVT-0418 M7): deterministic 64-hex surface hash for a paid shell run so valid commands never falsely
+ * trigger SURFACE_UNKNOWN. Returns null when command is empty so missing surfaces still fail closed.
+ */
+export function computeSurfaceHash({ command, headSha = '', root = '' } = {}) {
+	const cmd = String(command || '').trim();
+	if (!cmd) return null;
+	return sha256(JSON.stringify(['surface-v1', cmd, String(headSha || ''), String(root || '')]));
+}
+
+function licenceValid(entry) {
+	if (!entry || typeof entry !== 'object') return false;
+	if (!Number.isInteger(entry.k) || entry.k < 3) return false;
+	if (!(typeof entry.parityWording === 'number' && entry.parityWording >= NG125_PARITY_WORDING)) return false;
+	if (!(typeof entry.parityBehave === 'number' && entry.parityBehave >= NG125_PARITY_BEHAVE)) return false;
+	if (entry.lowerTwiceCount !== 0) return false;
+	if (!(typeof entry.controlRate === 'number' && entry.controlRate >= 0 && entry.controlRate <= 0.25)) return false;
+	if (entry.plantedCatch !== 1) return false;
+	return /^[0-9a-f]{64}$/.test(String(entry.seatHash || ''));
+}
+
+/**
+ * EVT-0418 M7 seat-tier policy (T1 GUARD_PATHS, T2 HAND_BACK, T3 live step-up extended to licensed non-Claude seats).
+ */
+export function evaluateSeatTier({ role = '', model = '', files = [], retries = 0, handBack = false, seatLicences = [] } = {}) {
+	const m = String(model || '').trim().toLowerCase();
+	const list = Array.isArray(seatLicences) ? seatLicences : [];
+	if (handBack === true) {
+		return { ok: true, tier: 'T2', action: 'HAND_BACK', code: 'T2_HAND_BACK', role, model: m };
+	}
+	const isRank1 = Object.hasOwn(RANK1_DEFAULT_STEPUP, m);
+	const guardHit = Array.isArray(files) && files.some((f) => matchesGuardPath(f));
+	const licOf = (id) => list.find((s) => s && String(s.model || '').toLowerCase() === id && licenceValid(s)) || null;
+	if (isRank1 && guardHit) {
+		const ownLic = licOf(m);
+		const stepTarget = (ownLic && ownLic.stepUpTo) || RANK1_DEFAULT_STEPUP[m];
+		const stepLic = stepTarget ? licOf(String(stepTarget).toLowerCase()) : null;
+		return {
+			ok: false,
+			tier: 'T1',
+			code: 'T1_GUARD_PATH_STEP_UP',
+			stepUpTo: stepLic ? stepLic.model : (stepTarget || null),
+			licensedStepUp: Boolean(stepLic),
+			reason: `${m} cannot touch GUARD_PATHS; step up to ${stepTarget || 'a licensed rank >= 2 seat'}`,
+		};
+	}
+	if (isRank1 && Number(retries) >= 1) {
+		const ownLic = licOf(m);
+		const stepTarget = (ownLic && ownLic.stepUpTo) || RANK1_DEFAULT_STEPUP[m];
+		const stepLic = stepTarget ? licOf(String(stepTarget).toLowerCase()) : null;
+		if (!stepLic) {
+			return {
+				ok: false,
+				tier: 'T3',
+				code: 'T3_UNLICENSED_STEP_UP',
+				stepUpTo: null,
+				reason: `no valid seatLicence for step-up target ${stepTarget || 'unknown'} from ${m}`,
+			};
+		}
+		return { ok: true, tier: 'T3', action: 'STEP_UP', code: 'T3_LICENSED_STEP_UP', stepUpTo: stepLic.model, provider: stepLic.provider };
+	}
+	return { ok: true, tier: 'T0', action: 'ALLOW', code: null, role, model: m };
+}
 const jaccard = (a, b) => {
 	const x = new Set(a);
 	const y = new Set(b);

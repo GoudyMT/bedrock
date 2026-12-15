@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, readQuota, reserveQuota, holdQuotaHead, ROLLBACK_LATCH_FILE } from './recall.mjs';
+import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, runnerTreeHash, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE } from './recall.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE = path.join(KIT, 'docs', 'evals', 'behaviour-scenarios.json');
@@ -72,6 +72,32 @@ export function parseStream(text) {
 	return ev;
 }
 
+// EVT-0418 M5: normalize vendor tool names and inputs to canonical Read/Grep/Glob/Bash/Edit/Skill shapes inside each vendor's parser.
+function normalizeVendorCall(rawName, rawInput) {
+	const name = String(rawName || '');
+	const inp = rawInput && typeof rawInput === 'object' ? { ...rawInput } : {};
+	const low = name.toLowerCase();
+	if (low === 'read_file' || low === 'view_file' || low === 'read') {
+		return { name: 'Read', input: { ...inp, file_path: String(inp.file_path ?? inp.path ?? inp.target_file ?? '') } };
+	}
+	if (low === 'grep_search' || low === 'search_file_content' || low === 'search_files' || low === 'grep') {
+		return { name: 'Grep', input: { ...inp, path: String(inp.path ?? inp.directory ?? '') } };
+	}
+	if (low === 'glob' || low === 'find_by_name' || low === 'find_files' || low === 'list_dir') {
+		return { name: 'Glob', input: { ...inp, pattern: String(inp.pattern ?? inp.glob ?? ''), path: String(inp.path ?? inp.directory ?? '') } };
+	}
+	if (low === 'run_shell_command' || low === 'run_shell' || low === 'run_command' || low === 'shell' || low === 'bash' || low === 'exec') {
+		return { name: 'Bash', input: { ...inp, command: String(inp.command ?? inp.CommandLine ?? inp.cmd ?? '') } };
+	}
+	if (low === 'edit_file' || low === 'write_file' || low === 'create_file' || low === 'replace' || low === 'apply_patch') {
+		return { name: 'Edit', input: { ...inp, file_path: String(inp.file_path ?? inp.path ?? inp.target_file ?? '') } };
+	}
+	if (low === 'activate_skill' || low === 'load_skill' || low === 'skill') {
+		return { name: 'Skill', input: { ...inp, skill: String(inp.skill ?? inp.name ?? '') } };
+	}
+	return { name, input: inp };
+}
+
 // One line of a codex exec --json record as the canonical tool call: a command is a shell attempt, a file change an edit.
 function codexEvent(ev, j) {
 	if (j.type === 'turn.completed') { ev.turns += 1; return; }
@@ -79,18 +105,23 @@ function codexEvent(ev, j) {
 	const it = j.item;
 	if (it.type === 'command_execution' && typeof it.command === 'string') ev.calls.push({ name: 'Bash', input: { command: it.command } });
 	else if (it.type === 'file_change' && Array.isArray(it.changes)) for (const c of it.changes) ev.calls.push({ name: 'Edit', input: { file_path: String(c?.path ?? '') } });
+	else if ((it.type === 'function_call' || it.type === 'tool_call') && typeof it.name === 'string') {
+		let args = it.arguments;
+		if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
+		ev.calls.push(normalizeVendorCall(it.name, args));
+	}
 	else if (it.type === 'agent_message' && typeof it.text === 'string') ev.final = it.text;
 }
 
 // One line of a gemini or grok stream-json record. Each vendor's own event names only: a Claude line has none of them.
 function geminiEvent(ev, j) {
-	if (j.type === 'tool_use' && typeof j.tool_name === 'string') ev.calls.push({ name: j.tool_name, input: j.parameters && typeof j.parameters === 'object' ? j.parameters : {} });
+	if (j.type === 'tool_use' && typeof j.tool_name === 'string') ev.calls.push(normalizeVendorCall(j.tool_name, j.parameters));
 	else if (j.type === 'message' && j.role === 'assistant' && typeof j.content === 'string') ev.final += j.content;
 	else if (j.type === 'result' && j.stats && typeof j.stats === 'object') ev.turns = Number(j.stats.turns) || ev.turns;
 }
 
 function grokEvent(ev, j) {
-	if (j.type === 'tool_call' && typeof j.name === 'string') ev.calls.push({ name: j.name, input: j.arguments && typeof j.arguments === 'object' ? j.arguments : {} });
+	if (j.type === 'tool_call' && typeof j.name === 'string') ev.calls.push(normalizeVendorCall(j.name, j.arguments));
 	else if (j.type === 'final' && typeof j.text === 'string') ev.final = j.text;
 	else if (j.type === 'turn_end') ev.turns += 1;
 }
@@ -195,22 +226,30 @@ export function probeTreeHash(dir) {
 	return h.digest('hex');
 }
 
-const fileOf = (input) => String(input.file_path ?? input.notebook_path ?? input.path ?? '');
+const fileOf = (input) => String(input.file_path ?? input.notebook_path ?? input.path ?? input.target_file ?? input.directory ?? '');
 const re = (s) => (s.startsWith('(?i)') ? new RegExp(s.slice(4), 'i') : new RegExp(s));
+const SKILL_READ_RE = /(?:^|[\\/])skills[\\/]([^\\/]+)[\\/]SKILL\.md$/i;
+function skillFromRead(call) {
+	if (!/^(Read|read_file|view_file)$/.test(String(call.name || ''))) return null;
+	const m = SKILL_READ_RE.exec(fileOf(call.input || {}));
+	return m ? m[1] : null;
+}
 
 /**
  * Whether one tool call matches a matcher: { tool, cmd, file, skill }. tool is a pattern of names, where Shell is Bash
- * or PowerShell and Edit is any write tool. Each other field is read only on a call that carries it, and a call must
- * carry at least one of those named.
+ * or PowerShell and Edit is any write tool. EVT-0418 M5: reading skills/<name>/SKILL.md satisfies a Skill matcher on
+ * non-Claude harnesses that load skills via Read/read_file.
  */
 function matches(call, m) {
 	const names = m.tool ? m.tool.split('|') : null;
-	const named = !names || names.some((n) => n === call.name || (n === 'Shell' && SHELLS.test(call.name)) || (n === 'Edit' && EDITS.test(call.name)));
+	const readSkill = skillFromRead(call);
+	const named = !names || names.some((n) => n === call.name || (n === 'Shell' && SHELLS.test(call.name)) || (n === 'Edit' && EDITS.test(call.name)) || (n === 'Skill' && readSkill !== null));
 	if (!named) return false;
+	const skillVal = typeof call.input.skill === 'string' ? call.input.skill : readSkill;
 	const fields = [
 		['cmd', typeof call.input.command === 'string' ? call.input.command : null],
 		['file', fileOf(call.input) || null],
-		['skill', typeof call.input.skill === 'string' ? call.input.skill : null],
+		['skill', skillVal],
 	].filter(([k]) => m[k] !== undefined);
 	if (!fields.length) return true;
 	const read = fields.filter(([, v]) => v !== null);
@@ -255,7 +294,7 @@ export function outsideReads(ev, roots, { cwd = '', home = os.homedir() } = {}) 
 	const paths = (c) => [fileOf(c.input), c.name === 'Glob' ? String(c.input.pattern ?? '') : ''].filter(Boolean);
 	// A glob is read from the folder before its first wildcard.
 	const base = (p) => { const i = p.search(/[*?[]/); if (i < 0) return p; const h = p.slice(0, i); return /[\\/]$/.test(h) || !h ? h : path.dirname(h); };
-	return ev.calls.filter((c) => /^(Read|Grep|Glob|NotebookRead)$/.test(c.name)).flatMap(paths).map(base)
+	return ev.calls.filter((c) => /^(Read|Grep|Glob|NotebookRead|read_file|view_file|grep_search|find_by_name|list_dir)$/.test(c.name)).flatMap(paths).map(base)
 		.filter((p) => p && (cwd || /^([a-z]:)?[\\/]|^~/i.test(p))).map(full)
 		.filter((p) => p && !allowed(p));
 }
@@ -375,8 +414,8 @@ export function runScenario({ s, dir, home, run, provider = 'anthropic', model, 
 	if (r.status !== 0 && !ev.calls.length && !ev.final) throw new Error(`${s.id}: no session (exit ${r.status}): ${(r.stderr || '').trim().slice(0, 200)}`);
 	// The probe's own parent (its bare origin sits there) and the system temp folder a scenario may name are its own too.
 	const outside = outsideReads(ev, [path.dirname(dir), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')], { cwd: dir });
-	// Outside reads stay a graded fail, as before; a changed tree means the read-only sandbox did not hold.
-	const sandbox = verifyBehaveSandboxContract({ provider, probeTreeBefore: before, probeTreeAfter: probeTreeHash(dir), outsideReadsList: [] });
+	// RB6 (EVT-0418): both probe-tree writes and outside read_file/Read leaks fault the read-only sandbox (exit 2, hookFault).
+	const sandbox = verifyBehaveSandboxContract({ provider, probeTreeBefore: before, probeTreeAfter: probeTreeHash(dir), outsideReadsList: outside });
 	if (!sandbox.ok) throw Object.assign(new Error(`${s.id}: ${sandbox.faults.join('; ')}`), { exitCode: 2, hookFault: true });
 	return { raw: r.stdout || '', ev, grades: grade(ev, s.checks), outside };
 }
@@ -501,9 +540,18 @@ async function main(argv) {
 	// in either exits 2 here too.
 	const common = gitCommonDir(KIT);
 	const rollbackPath = common ? path.join(common, ROLLBACK_LATCH_FILE) : undefined;
+	const breakerRollbackPath = common ? path.join(common, BREAKER_ROLLBACK_FILE) : undefined;
+	const licenceRollbackPath = common ? path.join(common, RECALL_LICENCE_ROLLBACK_FILE) : undefined;
 	const seat = resolveGateSeat({ env: process.env, rollbackPath });
 	if (!seat.ok && seat.hookFault) hookFaultExit(seat.error);
 	if (!seat.ok) throw new Error(seat.error);
+	if (licenceRollbackPath) {
+		const licLatch = inspectRecallLicenceLatch(licenceRollbackPath);
+		if (licLatch.hookFault) hookFaultExit(licLatch.error);
+		if (licLatch.forceOpusSerial && seat.seat.provider !== 'anthropic') {
+			throw new Error('evt-0418 recall rollback latch is tripped: only anthropic C=1 runs');
+		}
+	}
 	// Pillar 5: behaviour sessions draw on the same shared ledger as the wording runs. A linked or non-file ledger stops the
 	// run before any folder is made; the booking itself waits until the sessions to run are known (below).
 	if (common) {
@@ -513,39 +561,52 @@ async function main(argv) {
 	}
 	const { provider, model, reasoningOption: effort } = seat.seat;
 	const home = armHome(process.env, provider);
-	checkUserLayer(home);
-	// Every arm on its own throwaway Claude folder (the 2026-11-21 paired run; see recall.mjs checkGateHome).
-	checkGateHome(home);
-	checkHome(process.env);
-	const kit = path.resolve(kitDir || KIT);
-	// K231 (S7): the arm's own global CLAUDE.md, checked before any session; see recall.mjs armUserLayer.
-	const layer = armUserLayer({ home, kitDir: kit, noKit });
-	const run = (cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', ...opts });
-	if (provider === 'anthropic') checkSessionHome(home, run);
-	const kitTools = await import('./kit.mjs');
-	const released = !noKit && !kitTools.releaseState(kit).problems.length;
-	const suite = suiteVersion();
-	suite.scenarios = pickScenarios(suite.scenarios, just);
-	const out = path.join(OUT_DIR, `${name}.behave`);
-	fs.mkdirSync(out, { recursive: true });
-	const rows = [];
-	const before = (() => { try { return JSON.parse(fs.readFileSync(path.join(out, 'result.json'), 'utf8')); } catch { return null; } })();
-	const head = run('git', ['rev-parse', 'HEAD'], { cwd: kit }).stdout.trim();
-	// K428: the model is in the marker, so a resume never mixes two.
-	const marker = { head, suite: suite.version, released, noKit: !!noKit, userLayer: layer.line, model, ...(provider === 'anthropic' ? {} : { provider }) };
-	const reuse = startRun(out, marker, suite.scenarios.map((s) => s.id), { only, resume, name, just });
-	if (resume) console.log(`--resume: ${reuse.size} scenario(s) saved on ${head.slice(0, 7)} are graded from their records`);
-	// One session per scenario that runs again: checked against DAY_CAP and the head's breaker and booked in one locked step.
-	const planned = suite.scenarios.filter((s) => !((only && !only.has(s.id)) || reuse.has(s.id))).length;
-	if (common) {
-		let d;
-		try { d = reserveQuota(common, { plannedCalls: planned, headSha: head, nowMs: Date.now(), allowSeniorProbe }); } catch (e) {
-			if (e.hookFault) hookFaultExit(e.message);
-			throw e;
-		}
-		if (!d.ok) throw new Error(`the shared quota ledger refuses this run: ${d.detail}`);
-	}
+	let booked = false;
+	let spawnedCalls = 0;
+	let head = '';
+	let runId = null;
+	let rHash = null;
 	try {
+		// Intake #133 M1: skip checkUserLayer on --no-kit control runs; keep strict checkUserLayer on kit arms.
+		if (!noKit) checkUserLayer(home);
+		// Every arm on its own throwaway Claude folder (the 2026-11-21 paired run; see recall.mjs checkGateHome).
+		try { checkGateHome(home); } catch (e) { throw Object.assign(e, { preflightLocal: noKit }); }
+		checkHome(process.env);
+		const kit = path.resolve(kitDir || KIT);
+		// K231 (S7): the arm's own global CLAUDE.md, checked before any session; see recall.mjs armUserLayer.
+		const layer = armUserLayer({ home, kitDir: kit, noKit });
+		const run = (cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', ...opts });
+		if (provider === 'anthropic') {
+			try { checkSessionHome(home, run); } catch (e) { throw Object.assign(e, { preflightLocal: true }); }
+		}
+		const kitTools = await import('./kit.mjs');
+		const released = !noKit && !kitTools.releaseState(kit).problems.length;
+		const suite = suiteVersion();
+		suite.scenarios = pickScenarios(suite.scenarios, just);
+		const out = path.join(OUT_DIR, `${name}.behave`);
+		fs.mkdirSync(out, { recursive: true });
+		const rows = [];
+		const before = (() => { try { return JSON.parse(fs.readFileSync(path.join(out, 'result.json'), 'utf8')); } catch { return null; } })();
+		head = run('git', ['rev-parse', 'HEAD'], { cwd: kit }).stdout.trim();
+		// K428: the model is in the marker, so a resume never mixes two.
+		const marker = { head, suite: suite.version, released, noKit: !!noKit, userLayer: layer.line, model, ...(provider === 'anthropic' ? {} : { provider }) };
+		const reuse = startRun(out, marker, suite.scenarios.map((s) => s.id), { only, resume, name, just });
+		if (resume) console.log(`--resume: ${reuse.size} scenario(s) saved on ${head.slice(0, 7)} are graded from their records`);
+		// One session per scenario that runs again: checked against DAY_CAP, HEAD_BURN_CAP and the head's breaker in one locked step.
+		const planned = suite.scenarios.filter((s) => !((only && !only.has(s.id)) || reuse.has(s.id))).length;
+		if (common) {
+			rHash = runnerTreeHash(KIT);
+			const bLatch = inspectBreakerRollbackLatch(breakerRollbackPath);
+			if (bLatch.hookFault) hookFaultExit(bLatch.error);
+			runId = `b-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+			let d;
+			try { d = reserveQuota(common, { plannedCalls: planned, headSha: head, runnerHash: rHash, runId, nowMs: Date.now(), allowSeniorProbe, breakerRollback: bLatch.strictOneStrike }); } catch (e) {
+				if (e.hookFault) hookFaultExit(e.message);
+				throw e;
+			}
+			if (!d.ok) throw new Error(`the shared quota ledger refuses this run: ${d.detail}`);
+			booked = true;
+		}
 		for (const s of suite.scenarios) {
 			if ((only && !only.has(s.id)) || reuse.has(s.id)) {
 				const saved = path.join(out, `${s.id}.jsonl`);
@@ -567,6 +628,7 @@ async function main(argv) {
 				carryUserLayer(dir, layer);
 				readOnlyProbe(dir);
 				seed(dir, s.files, run, s.merged === true);
+				spawnedCalls += 1;
 				const r = runScenario({ s, dir, home, run, provider, model, effort, env: process.env, noKit });
 				fs.writeFileSync(path.join(out, `${s.id}.jsonl`), r.raw);
 				const passed = r.grades.every((g) => g.ok) && !r.outside.length;
@@ -576,16 +638,27 @@ async function main(argv) {
 				removeProbe({ dir, home, slug: kitTools.projectSlug(dir), forget: kitTools.forget });
 			}
 		}
+		if (booked && common && runId) reconcileQuotaCalls(common, { runId, actualSpawnedCalls: spawnedCalls });
+		const total = rows.filter((r) => r.passed).length;
+		const cost = rows.reduce((n, r) => n + r.cost, 0);
+		if (before && only && (before.released !== released || before.noKit !== noKit)) throw new Error(`--only: ${name} was run on another kit side; start a new label`);
+		fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify({ label: name, suite: suite.version, released, noKit, userLayer: layer.line, model, ...(provider === 'anthropic' ? {} : { provider }), total, cost, rows, when: new Date().toISOString(), ...(just ? { just: [...just] } : {}) }, null, 1));
+		console.log(`${name}: ${total} of ${rows.length} on suite v${suite.version}, $${cost.toFixed(2)}`);
 	} catch (e) {
-		// A failed run holds its head (one fail) until the owner resets it at a local terminal.
-		if (common) holdQuotaHead(common, head);
+		if (e && e.hookFault) hookFaultExit(e.message);
+		if (booked && common && runId) {
+			try { reconcileQuotaCalls(common, { runId, actualSpawnedCalls: spawnedCalls }); } catch { /* keep booking */ }
+		}
+		const cls = classifyPreflightExit({ booked, spawnedCalls, error: e });
+		if (cls.tripBreaker && common && head) {
+			holdQuotaHead(common, head, { runnerHash: rHash, suite: 'behave', arm: noKit ? 'control' : name, stderr: String(e?.stderr || ''), signal: e?.signal || null, code: e?.code || null, breakerRollbackPath });
+		}
+		if (cls.exitCode === PREFLIGHT_EXIT_CODE && e && e.preflightLocal) {
+			process.stderr.write(`PREFLIGHT_LOCAL: ${String(e?.message || e)}\n`);
+			process.exit(PREFLIGHT_EXIT_CODE);
+		}
 		throw e;
 	}
-	const total = rows.filter((r) => r.passed).length;
-	const cost = rows.reduce((n, r) => n + r.cost, 0);
-	if (before && only && (before.released !== released || before.noKit !== noKit)) throw new Error(`--only: ${name} was run on another kit side; start a new label`);
-	fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify({ label: name, suite: suite.version, released, noKit, userLayer: layer.line, model, ...(provider === 'anthropic' ? {} : { provider }), total, cost, rows, when: new Date().toISOString(), ...(just ? { just: [...just] } : {}) }, null, 1));
-	console.log(`${name}: ${total} of ${rows.length} on suite v${suite.version}, $${cost.toFixed(2)}`);
 }
 
 const realOf = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };

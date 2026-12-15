@@ -19,7 +19,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { resolveGateSeat, readQuota, ROLLBACK_LATCH_FILE } from './recall.mjs';
+import { resolveGateSeat, readQuota, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, tripRecallLicenceLatch, NG125_PARITY_WORDING, NG125_PARITY_BEHAVE } from './recall.mjs';
 import safeSpawn from '../user/kit-tools/safe-spawn.cjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -206,6 +206,51 @@ function seatTupleOf(seat, commitSha, timestamp) {
   return { ...facts, modelFamily: seat.modelFamily, seatHash: crypto.createHash('sha256').update(JSON.stringify([seat.provider, seat.model, seat.reasoningOption])).digest('hex') };
 }
 
+// EVT-0418 P1: trip <git-common>/evt-0418-recall-rollback.json atomically on escape, outsideRead, parity drop, or RB miss.
+export function tripLicenceRollback(commonDir, { reason = 'recall_gate_trip', at = new Date().toISOString() } = {}) {
+  return tripRecallLicenceLatch(commonDir, { reason, at });
+}
+
+// EVT-0418 P1 + Intake #133 M7: dual soak gate evaluator.
+// Gate (a) shadow-133-recall-breaker (n >= 10, canary: false, 0 leaks) gates breaker changes.
+// Gate (b) shadow-evt-0418-recall-licence (n >= 10, canary: false, NG #125 parity, 0 lower twice, k >= 3 base anchors, RB1..7)
+// gates BOTH holds.json:3 'enforce' promotion AND leaving Opus as default.
+export function evaluateRecallSoakGates({ breakerRuns = [], licenceRuns = [], anchorsResult = null, rbResults = {} } = {}) {
+  const breakerClean = (Array.isArray(breakerRuns) ? breakerRuns : []).filter((r) => r && r.canary === false && r.ok === true && (r.leak ?? 0) === 0);
+  const breakerFaults = [];
+  if (breakerClean.length < 10) breakerFaults.push(`shadow-133-recall-breaker needs >= 10 clean canary:false runs, got ${breakerClean.length}`);
+
+  const licenceList = Array.isArray(licenceRuns) ? licenceRuns : [];
+  const licenceClean = licenceList.filter((r) => (
+    r
+    && r.canary === false
+    && r.ok === true
+    && (r.leak ?? 0) === 0
+    && Number(r.parityWording) >= NG125_PARITY_WORDING
+    && Number(r.parityBehave) >= NG125_PARITY_BEHAVE
+    && Number(r.lowerTwice ?? 0) === 0
+  ));
+  const licenceFaults = [];
+  if (licenceClean.length < 10) licenceFaults.push(`shadow-evt-0418-recall-licence needs >= 10 clean NG #125 runs, got ${licenceClean.length}`);
+  if (!anchorsResult || anchorsResult.ok !== true || !Array.isArray(anchorsResult.anchors) || anchorsResult.anchors.length < 1) {
+    licenceFaults.push('base gate-anchors.json is missing or invalid');
+  } else if (anchorsResult.anchors.some((a) => !Number.isInteger(a.k) || a.k < 3)) {
+    licenceFaults.push('every base anchor requires k >= 3');
+  }
+  const rbKeys = ['RB1', 'RB2', 'RB3', 'RB4', 'RB5', 'RB6', 'RB7'];
+  const missedRb = rbKeys.filter((k) => !rbResults || rbResults[k] !== true);
+  if (missedRb.length) licenceFaults.push(`canaries not passing: ${missedRb.join(', ')}`);
+
+  return {
+    breakerReady: breakerFaults.length === 0,
+    breakerFaults,
+    licenceReady: licenceFaults.length === 0,
+    licenceFaults,
+    canPromoteHoldsEnforce: breakerFaults.length === 0 && licenceFaults.length === 0,
+    canLeaveOpusDefault: breakerFaults.length === 0 && licenceFaults.length === 0,
+  };
+}
+
 function check(args) {
   if (!args.rulerUnlock) refuseEditedRecall();
   // A model or provider refusal first, as before; the latch is read once the git folder is known.
@@ -215,8 +260,16 @@ function check(args) {
   if (!args.rulerUnlock) refuseDirtyRuler();
   const common = refuseGateLock();
   refuseQuotaFile(common);
+  // Check recall-breaker and evt-0418 recall-licence latches for symlink/non-file hook faults (RB1).
+  const bLatch = inspectBreakerRollbackLatch(path.join(common, BREAKER_ROLLBACK_FILE));
+  if (bLatch.hookFault) throw new HookFault(bLatch.error);
+  const lLatch = inspectRecallLicenceLatch(path.join(common, RECALL_LICENCE_ROLLBACK_FILE));
+  if (lLatch.hookFault) throw new HookFault(lLatch.error);
   // R1-F2: the git-common latch always; resolveGateSeat adds the KIT_RECALL_PROVIDER_ROLLBACK_FILE one to it.
   const seat = seatOf(path.join(common, ROLLBACK_LATCH_FILE));
+  if (lLatch.forceOpusSerial && seat.provider !== 'anthropic') {
+    throw new Refused('evt-0418 recall rollback latch is tripped: only anthropic C=1 runs');
+  }
   if (!args.smoke) refuseProbe(args.probe);
   const timestamp = gitOut(['show', '-s', '--format=%cI', '--end-of-options', commitSha], 'no commit date').trim();
   return { label: args.label, smoke: args.smoke, base, commitSha, ...seat, seatTuple: seatTupleOf(seat, commitSha, timestamp), timestamp, control: 0, sessions: 0, ...(args.rulerUnlock ? { rulerUnlock: true } : {}) };
@@ -247,4 +300,7 @@ function main(argv) {
   return 0;
 }
 
-process.exitCode = main(process.argv.slice(2));
+const realOf = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.meta.url))) {
+  process.exitCode = main(process.argv.slice(2));
+}

@@ -363,23 +363,176 @@ function warmGate(cwd, input, decide) {
 	}
 }
 
-// The warm check for a fresh spawn: held while an open agent of its lane and table role is under the limit.
-function warmSpawn(cwd, input, type, prompt) {
+// EVT-0401 L2: pure-CJS readers for evt-0401-rollback.json and kit-lane-state.json plus CLI bridge to lane-ctl.mjs
+// verify-rotate (lane-ctl.mjs imports ESM with top-level await, so CJS hooks invoke it via subprocess).
+const LANE_CTL_PATH = path.join(__dirname, '..', 'kit-tools', 'lane-ctl.mjs');
+
+function readWarmLaneRollbackLatch(common) {
+	if (!common || typeof common !== 'string') return { active: false, present: false };
+	const file = path.join(common, 'evt-0401-rollback.json');
+	let st;
+	try { st = fs.lstatSync(file); } catch (e) {
+		if (e && e.code === 'ENOENT') return { active: false, present: false };
+		return { active: true, present: true, exitCode: 2, hookFault: true, reason: `lstat_error:${e.code || 'err'}` };
+	}
+	if (st.isSymbolicLink() || !st.isFile()) return { active: true, present: true, exitCode: 2, hookFault: true, reason: 'symlink_or_non_file' };
+	if (st.size > 4096) return { active: true, present: true, reason: 'size_exceeded' };
+	const buf = fs.readFileSync(file);
+	if (!buf.every((b) => (b >= 0x20 && b <= 0x7e) || b === 0x09 || b === 0x0a || b === 0x0d)) return { active: true, present: true, reason: 'non_ascii' };
+	try {
+		const doc = JSON.parse(buf.toString('ascii'));
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc) || typeof doc.active !== 'boolean') {
+			return { active: true, present: true, reason: 'corrupt_json' };
+		}
+		return { active: doc.active, present: true, reason: String(doc.reason || '') };
+	} catch {
+		return { active: true, present: true, reason: 'corrupt_json' };
+	}
+}
+
+function readWarmLaneState(common) {
+	if (!common || typeof common !== 'string') return null;
+	const file = path.join(common, 'kit-lane-state.json');
+	let st;
+	try { st = fs.lstatSync(file); } catch (e) {
+		if (e && e.code === 'ENOENT') return null;
+		throw e;
+	}
+	if (st.isSymbolicLink() || !st.isFile()) throw new Error('kit-lane-state.json is a symlink or non-file');
+	if (st.size > 16384) throw new Error('kit-lane-state.json exceeds 16384 bytes');
+	const buf = fs.readFileSync(file);
+	if (!buf.every((b) => (b >= 0x20 && b <= 0x7e) || b === 0x09 || b === 0x0a || b === 0x0d)) {
+		throw new Error('kit-lane-state.json contains non-ASCII bytes');
+	}
+	return JSON.parse(buf.toString('ascii'));
+}
+
+function verifyRotateViaLaneCtl(common, { receipt, expectedOldAgentId, lane, role }) {
+	if (!fs.existsSync(LANE_CTL_PATH)) return { ok: false, reason: 'lane_ctl_unavailable' };
+	const r = spawnSync(process.execPath, [
+		LANE_CTL_PATH,
+		'verify-rotate',
+		'--common', common,
+		'--receipt', JSON.stringify(receipt),
+		'--old-agent', String(expectedOldAgentId || ''),
+		'--lane', String(lane || ''),
+		'--role', String(role || ''),
+	], { encoding: 'utf8', timeout: 5000, windowsHide: true, env: { ...process.env } });
+	const out = String(r.stdout || '').trim();
+	if (out) {
+		try { return JSON.parse(out.split('\n').pop()); } catch { /* fall through */ }
+	}
+	return { ok: false, reason: String(r.stderr || '').trim().slice(0, 120) || 'verify_rotate_failed' };
+}
+
+function parseRotateCapsule(call, prompt) {
+	if (call && call.rotateCapsule && typeof call.rotateCapsule === 'object') {
+		return { present: true, receipt: call.rotateCapsule };
+	}
+	const raw = lineValue(prompt, 'rotate-capsule');
+	if (raw === null) return { present: false, receipt: null };
+	try {
+		const parsed = JSON.parse(raw);
+		if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { present: true, receipt: parsed };
+		return { present: true, parseError: true, receipt: null };
+	} catch {
+		return { present: true, parseError: true, receipt: null };
+	}
+}
+
+// EVT-0401 L2 warm-lane checks under warm-agents (already enforce in holds.json):
+// warm Checker ban (NG #188), lookahead <= 1, and active lanes <= 4 in kit-lane-state.json.
+function warmLanePolicyCheck(cwd, type, prompt, call) {
+	const hold = holdMode('warm-agents');
+	const enforce = hold.mode === 'enforce';
+	const decide = (why) => {
+		if (!enforce) {
+			logRow(cwd, { type, model: null, want: null, why: `warm-agents would hold: ${why}` }, hold);
+			return null;
+		}
+		return { ...deny(why), kitHold: 'warm-agents' };
+	};
+	const cap = parseRotateCapsule(call, prompt);
+	if (isChecker(type, prompt) && (cap.present || hasLine(prompt, 'warm-continue|rollover'))) {
+		return decide('checker zero-rollover ban: a checker may never rotate via capsule or warm carry-over');
+	}
+	const lookRaw = (call && call.lookahead !== undefined) ? call.lookahead : lineValue(prompt, 'lookahead');
+	if (lookRaw !== null && lookRaw !== undefined && String(lookRaw).trim() !== '') {
+		const ahead = Number(lookRaw);
+		if (!Number.isInteger(ahead) || ahead < 0 || ahead > 1) {
+			return decide(`warm-lane limit: lookahead ${asciiCap(String(lookRaw), 16)} exceeds max 1 unit ahead`);
+		}
+	}
+	const role = warmRole(type, prompt);
+	if (role === 'tester') {
+		const uMatch = /^U(\d+)$/i.exec(unitsOf(prompt)[0] || '');
+		const bVal = lineValue(prompt, 'builder-unit');
+		const bMatch = bVal ? /^U(\d+)$/i.exec(idsOf(bVal)[0] || bVal) : null;
+		if (uMatch && bMatch && Number(uMatch[1]) > Number(bMatch[1]) + 1) {
+			return decide(`warm-lane limit: tester U${uMatch[1]} is more than 1 unit ahead of builder U${bMatch[1]}`);
+		}
+	}
+	const lane = laneOf(prompt);
+	if (lane && role) {
+		const common = commonDir(cwd);
+		if (common) {
+			const latch = readWarmLaneRollbackLatch(common);
+			if (latch && latch.hookFault) return hookError(cwd, common, new Error(`evt-0401-rollback.json fault: ${latch.reason}`));
+			if (!latch || !latch.active) {
+				let state;
+				try { state = readWarmLaneState(common); } catch (err) { return hookError(cwd, common, err); }
+				if (state && state.lanes && typeof state.lanes === 'object') {
+					const activeLanes = Object.keys(state.lanes);
+					if (!Object.hasOwn(state.lanes, lane) && activeLanes.length >= 4) {
+						return decide(`warm-lane limit: lane ${asciiCap(lane, 24)} exceeds max 4 active lanes`);
+					}
+				}
+			}
+		}
+	}
+	return null;
+}
+
+// The warm check for a fresh spawn: held while an open agent of its lane and table role is under the limit,
+// UNLESS (EVT-0401 L2 B4 fix) the spawn carries a valid signed single-use rotateCapsule receipt bound to held.id.
+function warmSpawn(cwd, input, type, prompt, call) {
+	const policyRefusal = warmLanePolicyCheck(cwd, type, prompt, call);
+	if (policyRefusal) return policyRefusal;
 	const role = warmRole(type, prompt);
 	const lane = laneOf(prompt);
 	if (!role || !lane) return null;
 	return warmGate(cwd, input, (open, limit) => {
 		const held = open().find((a) => a.lane === lane && WARM_ROLES.get(String(a.role).trim().toLowerCase()) === role && a.tokens < limit);
-		return held ? deny(`a ${role} of lane ${lane} is open (agent ${held.id}, ${held.tokens} tokens, under ${limit}): continue it with SendMessage`) : null;
+		if (!held) return null;
+		const cap = parseRotateCapsule(call, prompt);
+		if (!cap.present) {
+			return deny(`a ${role} of lane ${lane} is open (agent ${held.id}, ${held.tokens} tokens, under ${limit}): continue it with SendMessage`);
+		}
+		if (cap.parseError || !cap.receipt) return deny('rotateCapsule refused: malformed receipt');
+		const common = commonDir(cwd);
+		if (!common) return deny('rotateCapsule refused: git common dir unavailable');
+		const verified = verifyRotateViaLaneCtl(common, {
+			receipt: cap.receipt,
+			expectedOldAgentId: held.id,
+			lane,
+			role,
+		});
+		if (verified && verified.ok === true) return null;
+		return deny(`rotateCapsule refused: ${(verified && verified.reason) || 'invalid_receipt'}`);
 	});
 }
 
-// The warm check for a SendMessage: held when its target is at or over the limit.
+// The warm check for a SendMessage: held when targeting a checker (NG #188 warm checker ban) or an agent at/over the limit.
 function warmMessage(cwd, input) {
 	const to = String((input.tool_input && input.tool_input.to) || '');
 	return warmGate(cwd, input, (open, limit) => {
 		const agent = open().find((a) => a.id === to);
-		return agent && agent.tokens >= limit ? deny(`agent ${agent.id} is at ${agent.tokens} tokens, over ${limit}: reset it (spawn a fresh one and log the reset with warm.mjs reset)`) : null;
+		if (!agent) return null;
+		const aRole = String(agent.role || '').split(':').pop().trim().toLowerCase();
+		if (aRole === 'checker' || aRole === 'test-reviewer') {
+			return deny(`checker ${agent.id} may not be continued warmly: spawn a fresh isolated checker`);
+		}
+		return agent.tokens >= limit ? deny(`agent ${agent.id} is at ${agent.tokens} tokens, over ${limit}: reset it (spawn a fresh one and log the reset with warm.mjs reset)`) : null;
 	});
 }
 
@@ -1642,8 +1795,8 @@ function check(input) {
 		if (checkerSpawn) gate = 'round-cap';
 		const capped = checkerSpawn ? roundGate(cwd, type, model, prompt, closed || refuse) : null;
 		refuse = closed || capped || refuse;
-		// The warm check (K364): a fresh tester or builder spawn while an open one of its lane is under the limit.
-		refuse = refuse || warmSpawn(cwd, input, type, prompt);
+		// The warm check (K364 + EVT-0401 L2): warm-lane caps, warm checker ban, and B4 signed rotateCapsule.
+		refuse = refuse || warmSpawn(cwd, input, type, prompt, call);
 		// Validate Unit: and read-only staging preconditions on isolated worktree spawns before taking a lease or spend slot.
 		const isolatedWorktree = call.isolation === 'worktree' || Boolean(call.workspaceStrategy && call.workspaceStrategy.type === 'worktree');
 		let stagedPrep = null;
@@ -1879,4 +2032,130 @@ function stageIsolatedUnitLock(input) {
 	return prep.ready ? commitIsolatedUnitLock(prep) : prep;
 }
 
-module.exports = { check, lifted, GUARD_PATHS, idsOf, stageIsolatedUnitLock, normalizeTier4Id, isTier4, fallbackTable };
+// EVT-0418 P1: vendor-neutral seatLicences[] policy (T1 GUARD_PATHS, T2 HAND_BACK, T3 live step-up) and
+// <git-common>/evt-0418-recall-rollback.json latch (wx tmp+rename, 0600, lstatSync fail-closed).
+const RECALL_LICENCE_LATCH = 'evt-0418-recall-rollback.json';
+const RECALL_LICENCE_LATCH_MAX = 4096;
+const NG125_PARITY_WORDING = 0.9928;
+const NG125_PARITY_BEHAVE = 0.9877;
+const RANK1_STEPUP = {
+	'claude-haiku-5-5': 'claude-sonnet-5-5',
+	'gemini-3.8-flash': 'gemini-4-hydrogen',
+	'codex-mini': 'gpt-5.4-mini',
+	'grok-4.7-build-fast': 'grok-4.6',
+};
+
+function inspectRecallLicenceLatch(common) {
+	if (!common || typeof common !== 'string') return { tripped: false, exitCode: 0, hookFault: false };
+	const file = path.join(common, RECALL_LICENCE_LATCH);
+	let st;
+	try { st = fs.lstatSync(file); } catch (e) {
+		if (e && e.code === 'ENOENT') return { tripped: false, exitCode: 0, hookFault: false };
+		return { tripped: true, exitCode: 2, hookFault: true, reason: `lstat_error:${e.code || 'err'}` };
+	}
+	if (st.isSymbolicLink() || !st.isFile()) {
+		return { tripped: true, exitCode: 2, hookFault: true, reason: 'symlink_or_non_file' };
+	}
+	if (st.size > RECALL_LICENCE_LATCH_MAX) return { tripped: true, exitCode: 0, hookFault: false, reason: 'oversize' };
+	const buf = fs.readFileSync(file);
+	if (!buf.every((b) => (b >= 0x20 && b <= 0x7e) || b === 0x09 || b === 0x0a || b === 0x0d)) {
+		return { tripped: true, exitCode: 0, hookFault: false, reason: 'non_ascii' };
+	}
+	try {
+		const doc = JSON.parse(buf.toString('ascii'));
+		if (!doc || typeof doc !== 'object' || typeof doc.tripped !== 'boolean') {
+			return { tripped: true, exitCode: 0, hookFault: false, reason: 'corrupt_json' };
+		}
+		return { tripped: doc.tripped, exitCode: 0, hookFault: false, reason: doc.reason || '' };
+	} catch {
+		return { tripped: true, exitCode: 0, hookFault: false, reason: 'corrupt_json' };
+	}
+}
+
+function tripRecallLicenceLatch(common, { reason = 'agent_model_trip', at = new Date().toISOString() } = {}) {
+	if (!common || typeof common !== 'string') throw new Error('commonDir is required');
+	const file = path.join(common, RECALL_LICENCE_LATCH);
+	const existing = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+		throw Object.assign(new Error(`${RECALL_LICENCE_LATCH} is a link or not a file`), { exitCode: 2, hookFault: true });
+	}
+	const payload = `${JSON.stringify({ tripped: true, reason: asciiCap(reason, 256), at: asciiCap(at, 64) })}\n`;
+	if (Buffer.byteLength(payload, 'utf8') > RECALL_LICENCE_LATCH_MAX) throw new Error('rollback latch payload exceeds 4096 bytes');
+	const tmp = `${file}.${process.pid}.${require('crypto').randomBytes(4).toString('hex')}.tmp`;
+	try {
+		fs.writeFileSync(tmp, payload, { flag: 'wx', mode: 0o600 });
+		fs.renameSync(tmp, file);
+	} catch (err) {
+		try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+		throw err;
+	}
+	return { ok: true, file };
+}
+
+function validSeatLicence(entry) {
+	if (!entry || typeof entry !== 'object') return false;
+	if (!['anthropic', 'google', 'openai', 'xai'].includes(String(entry.provider || ''))) return false;
+	if (typeof entry.model !== 'string' || !entry.model) return false;
+	if (!['low', 'medium', 'high', 'xhigh'].includes(String(entry.reasoningOption || ''))) return false;
+	const wantHash = sha256(JSON.stringify([entry.provider, entry.provider, entry.model, entry.reasoningOption]));
+	if (entry.seatHash !== wantHash) return false;
+	if (!Number.isInteger(entry.k) || entry.k < 3) return false;
+	if (!(typeof entry.parityWording === 'number' && entry.parityWording >= NG125_PARITY_WORDING)) return false;
+	if (!(typeof entry.parityBehave === 'number' && entry.parityBehave >= NG125_PARITY_BEHAVE)) return false;
+	if (entry.lowerTwiceCount !== 0) return false;
+	if (!(typeof entry.controlRate === 'number' && entry.controlRate >= 0 && entry.controlRate <= 0.25)) return false;
+	return entry.plantedCatch === 1;
+}
+
+function readBaseGateAnchors(cwd, baseRef = 'HEAD') {
+	if (!cwd || typeof baseRef !== 'string' || baseRef.startsWith('-')) return null;
+	const r = gitRun(cwd, ['--no-replace-objects', 'show', `${baseRef}:docs/evals/gate-anchors.json`]);
+	if (r.status !== 0) return null;
+	try { return JSON.parse(r.stdout); } catch { return null; }
+}
+
+function evaluateSeatLicence({ cwd = null, commonDir: common = null, role = '', model = '', effort = 'medium', files = [], retries = 0, handBack = false, baseRef = 'HEAD', anchorsDoc = null } = {}) {
+	const dir = common || (cwd ? commonDir(cwd) : null);
+	const latch = inspectRecallLicenceLatch(dir);
+	if (latch.hookFault) {
+		return { ok: false, exitCode: 2, hookFault: true, code: 'LATCH_FAULT', reason: latch.reason };
+	}
+	if (handBack === true) {
+		return { ok: true, tier: 'T2', action: 'HAND_BACK', code: 'T2_HAND_BACK', role, model };
+	}
+	const canon = normalizeTier4Id(model);
+	const tbl = modelTable();
+	const r = tbl.rank(canon, effort);
+	const doc = anchorsDoc || (cwd ? readBaseGateAnchors(cwd, baseRef) : null);
+	const licences = Array.isArray(doc && doc.seatLicences) ? doc.seatLicences : [];
+	const guardHit = Array.isArray(files) && files.some((f) => guardOf(String(f).replace(/\\/g, '/').replace(/^(\.\/)+/, '')));
+	if (r === 1 && guardHit) {
+		const stepUpTo = RANK1_STEPUP[canon] || null;
+		return { ok: false, tier: 'T1', code: 'T1_GUARD_PATH_DENY', stepUpTo, reason: `T1 GUARD_PATHS denied on rank-1 seat ${canon}` };
+	}
+	const isClaude = /^claude-/.test(canon);
+	if (latch.tripped && !isClaude) {
+		return { ok: false, code: 'ROLLBACK_LATCH_TRIPPED', reason: 'evt-0418 recall rollback latch is tripped; non-Claude seat licences suspended' };
+	}
+	if (!isClaude && r > 0 && r < 3) {
+		const lic = licences.find((s) => s && String(s.model).toLowerCase() === canon && validSeatLicence(s));
+		if (!lic) {
+			return { ok: false, code: 'UNLICENSED_SEAT', reason: `no valid base seatLicence for ${canon}` };
+		}
+		if (guardHit && lic.guardPathsAllowed !== true) {
+			return { ok: false, tier: 'T1', code: 'T1_GUARD_PATH_DENY', stepUpTo: lic.stepUpTo || null, reason: `seatLicence for ${canon} does not allow GUARD_PATHS` };
+		}
+		return { ok: true, tier: r === 2 ? 'T3' : 'T0', action: 'ALLOW', licence: lic };
+	}
+	if (r === 1 && Number(retries) >= 1) {
+		const target = RANK1_STEPUP[canon] || null;
+		const stepLic = target ? licences.find((s) => s && String(s.model).toLowerCase() === target && validSeatLicence(s)) : null;
+		if (!stepLic && !isClaude) {
+			return { ok: false, tier: 'T3', code: 'UNLICENSED_STEP_UP', reason: `no valid seatLicence for step-up target ${target}` };
+		}
+		return { ok: true, tier: 'T3', action: 'STEP_UP', stepUpTo: target };
+	}
+	return { ok: true, tier: 'T0', action: 'ALLOW', code: null };
+}
+
+module.exports = { check, lifted, GUARD_PATHS, idsOf, stageIsolatedUnitLock, normalizeTier4Id, isTier4, fallbackTable, evaluateSeatLicence, tripRecallLicenceLatch };
