@@ -610,3 +610,52 @@ test('EVT-0369 M7 check #15 main-ci-parity is listed, report-only, and flags unl
 		assert.equal(res.ok, true, 'main-ci-parity is report-only and must not fail the overall audit');
 	});
 });
+
+// why: catches EVT-0421 Check #15 main-ci-parity failing to report missing git branch -f main across the 4 CI jobs or falsely warning when all 4 carry it
+test('EVT-0421 check #15 main-ci-parity reports missing git branch -f main across the 4 CI jobs and stays silent when present', async () => {
+	const mod = await import(pathToFileURL(AUDIT).href);
+	const jobs = ['unit-tests', 'test-check', 'windows-tests', 'slow-tests'];
+	const ciText = fs.readFileSync(path.join(fixture(), '.github', 'workflows', 'ci.yml'), 'utf8');
+	const hasRefParity = /git\s+branch\s+-f\s+main\b/.test(ciText);
+
+	if (!hasRefParity) {
+		const res = await mod.runAudit(fixture());
+		assert.equal(res.checks.find((c) => c.id === 'main-ci-parity')?.ok, true, 'main-ci-parity must remain report-only');
+		assert.deepEqual(res.faults.filter((f) => f.check === 'main-ci-parity'), [], 'main-ci-parity must emit warnings only');
+		const refWarns = (res.warnings || []).filter((w) => w.check === 'main-ci-parity' && /git branch -f main/.test(w.detail));
+		for (const job of jobs) {
+			assert.ok(refWarns.some((w) => w.detail.includes(job)), `main-ci-parity must report missing git branch -f main in ${job}: ${JSON.stringify(refWarns)}`);
+		}
+	} else {
+		const clean = await mod.runAudit(fixture());
+		assert.equal(clean.checks.find((c) => c.id === 'main-ci-parity')?.ok, true, 'main-ci-parity must remain report-only');
+		assert.deepEqual(clean.faults.filter((f) => f.check === 'main-ci-parity'), [], 'main-ci-parity must emit warnings only');
+		const cleanRefWarns = (clean.warnings || []).filter((w) => w.check === 'main-ci-parity' && /git branch -f main/.test(w.detail));
+		assert.deepEqual(cleanRefWarns, [], `present git branch -f main across all 4 jobs must not warn: ${JSON.stringify(cleanRefWarns)}`);
+
+		await overlaid({
+			'.github/workflows/ci.yml': (x) => x.replace(/git branch -f main[^\n]*/g, 'true # stripped ref parity'),
+		}, async (dir) => {
+			const res = await mod.runAudit(dir);
+			assert.equal(res.checks.find((c) => c.id === 'main-ci-parity')?.ok, true, 'main-ci-parity must remain report-only when ref parity is missing');
+			assert.deepEqual(res.faults.filter((f) => f.check === 'main-ci-parity'), []);
+			const refWarns = (res.warnings || []).filter((w) => w.check === 'main-ci-parity' && /git branch -f main/.test(w.detail));
+			for (const job of jobs) {
+				assert.ok(refWarns.some((w) => w.detail.includes(job)), `main-ci-parity must warn for missing git branch -f main in ${job}: ${JSON.stringify(refWarns)}`);
+			}
+		});
+
+		await overlaid({
+			'.github/workflows/ci.yml': (x) => {
+				const idx = x.lastIndexOf('git branch -f main');
+				assert.ok(idx >= 0, 'expected git branch -f main in ci.yml');
+				return `${x.slice(0, idx)}true # stripped slow-tests${x.slice(idx + 'git branch -f main'.length)}`;
+			},
+		}, async (dir) => {
+			const res = await mod.runAudit(dir);
+			const refWarns = (res.warnings || []).filter((w) => w.check === 'main-ci-parity' && /git branch -f main/.test(w.detail));
+			assert.equal(refWarns.length, 1, `expected exactly 1 ref-parity warning for slow-tests: ${JSON.stringify(refWarns)}`);
+			assert.ok(refWarns[0].detail.includes('slow-tests'), `expected slow-tests warning: ${JSON.stringify(refWarns)}`);
+		});
+	}
+});

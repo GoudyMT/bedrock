@@ -431,3 +431,125 @@ test('R2-F6 ci.yml M6 dry-run step runs name-check message/ident, build-record -
 		assert.match(dry, cmd, `M6 dry-run must include ${cmd}`);
 	}
 });
+
+// why: guards rule:ci-gate (EVT-0421: all 4 CI test jobs normalize refs/heads/main on PRs with GITHUB_ACTIONS, KIT_PR_REF_PARITY=0 rollback, and 40-hex GITHUB_SHA==HEAD^{commit} guards)
+test('EVT-0421 ci.yml adds guarded PR main ref parity across unit-tests, test-check, windows-tests, and slow-tests', async () => {
+	const { spawnSync } = await import('node:child_process');
+	const ci = read('.github/workflows/ci.yml').replace(/\r\n/g, '\n');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+
+	const scripts = [];
+	for (const name of ['unit-tests', 'test-check', 'windows-tests', 'slow-tests']) {
+		const j = job(ci, name);
+		assert.ok(j.includes('- name: PR main ref parity\n'), `${name}: missing PR main ref parity step`);
+		const s = step(j, 'PR main ref parity');
+		assert.match(s, /if:\s*github\.event_name == 'pull_request'/, `${name}: step must be PR-only`);
+		assert.match(s, /shell:\s*bash/, `${name}: step must specify shell: bash`);
+		assert.match(s, /KIT_PR_REF_PARITY:\s*\$\{\{\s*vars\.KIT_PR_REF_PARITY\s*\}\}/, `${name}: must bind KIT_PR_REF_PARITY from vars`);
+		assert.match(s, /GITHUB_ACTIONS/, `${name}: must guard on GITHUB_ACTIONS=='true'`);
+		assert.match(s, /HEAD\^\{commit\}/, `${name}: must verify GITHUB_SHA==HEAD^{commit}`);
+		assert.match(s, /git branch -f main "\$GITHUB_SHA"/, `${name}: must run git branch -f main "$GITHUB_SHA"`);
+		const lines = s.split('\n');
+		const at = lines.findIndex((l) => /^\s+run: \|$/.test(l));
+		assert.ok(at >= 0, `${name}: run block missing`);
+		const indent = lines[at].match(/^\s*/)[0].length + 2;
+		const block = [];
+		for (const l of lines.slice(at + 1)) {
+			if (l.trim() === '') { block.push(''); continue; }
+			if (l.length < indent || l.slice(0, indent).trim() !== '') break;
+			block.push(l.slice(indent));
+		}
+		scripts.push(block.join('\n').trim());
+	}
+	for (const sc of scripts.slice(1)) assert.equal(sc, scripts[0], 'all 4 jobs must run the exact same PR ref parity script');
+
+	// Behavioral proof of guards and rollback on a detached git repo with origin/main at base.
+	const dir = kitTemp.makeTemp('evt0421-guards-');
+	const g = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.hooksPath=.none', ...a], { cwd: dir, encoding: 'utf8' });
+	assert.equal(g('init', '-q', '-b', 'main').status, 0);
+	fs.writeFileSync(path.join(dir, 'a.txt'), 'base\n');
+	assert.equal(g('add', 'a.txt').status, 0);
+	assert.equal(g('commit', '-q', '-m', 'base').status, 0);
+	const baseSha = g('rev-parse', 'HEAD').stdout.trim();
+	assert.equal(g('update-ref', 'refs/remotes/origin/main', baseSha).status, 0);
+	fs.writeFileSync(path.join(dir, 'a.txt'), 'pr\n');
+	assert.equal(g('add', 'a.txt').status, 0);
+	assert.equal(g('commit', '-q', '-m', 'pr').status, 0);
+	const headSha = g('rev-parse', 'HEAD').stdout.trim();
+	assert.equal(g('checkout', '--quiet', '--detach', headSha).status, 0);
+	assert.equal(g('branch', '-D', 'main').status, 0);
+
+	const runGuard = (env) => spawnSync(bash, ['-c', scripts[0]], { cwd: dir, env: { ...process.env, ...env }, encoding: 'utf8' });
+	const hasMain = () => g('rev-parse', '--verify', '--quiet', 'refs/heads/main').status === 0;
+
+	// Non-CI skips cleanly with 0 refs created.
+	assert.equal(runGuard({ GITHUB_ACTIONS: '', GITHUB_SHA: headSha, KIT_PR_REF_PARITY: '' }).status, 0);
+	assert.equal(hasMain(), false, 'non-CI must not create refs/heads/main');
+
+	// Instant rollback KIT_PR_REF_PARITY=0 skips cleanly with 0 refs created.
+	assert.equal(runGuard({ GITHUB_ACTIONS: 'true', GITHUB_SHA: headSha, KIT_PR_REF_PARITY: '0' }).status, 0);
+	assert.equal(hasMain(), false, 'KIT_PR_REF_PARITY=0 must not create refs/heads/main');
+
+	// Malformed or mismatched GITHUB_SHA exits 1 with 0 refs created.
+	assert.equal(runGuard({ GITHUB_ACTIONS: 'true', GITHUB_SHA: 'not-40-hex', KIT_PR_REF_PARITY: '' }).status, 1);
+	assert.equal(hasMain(), false, 'malformed GITHUB_SHA must not create refs/heads/main');
+	assert.equal(runGuard({ GITHUB_ACTIONS: 'true', GITHUB_SHA: '0'.repeat(40), KIT_PR_REF_PARITY: '' }).status, 1);
+	assert.equal(hasMain(), false, 'mismatched GITHUB_SHA must not create refs/heads/main');
+
+	// Valid GitHub Actions PR run creates refs/heads/main == headSha, stays detached, leaves origin/main at baseSha.
+	const ok = runGuard({ GITHUB_ACTIONS: 'true', GITHUB_SHA: headSha, KIT_PR_REF_PARITY: '' });
+	assert.equal(ok.status, 0, `valid PR ref parity failed: ${ok.stdout}${ok.stderr}`);
+	assert.equal(g('rev-parse', '--verify', 'refs/heads/main').stdout.trim(), headSha);
+	assert.equal(g('rev-parse', '--abbrev-ref', 'HEAD').stdout.trim(), 'HEAD', 'runner must stay detached');
+	assert.equal(g('rev-parse', '--verify', 'refs/remotes/origin/main').stdout.trim(), baseSha, 'origin/main must remain at base');
+});
+
+// why: guards rule:ci-gate (EVT-0401 L4 R2-2: CI unit-check backstop and RETRO-G7 --tag-parity PR+push wiring in ci.yml)
+test('EVT-0401 and RETRO-G7 ci.yml wires unit-check backstop and --tag-parity on pull_request and push', () => {
+	const ci = read('.github/workflows/ci.yml').replace(/\r\n/g, '\n');
+
+	// EVT-0401 L4 R2-2: CI unit-check backstop in test-check (slice 0, base copy w/ grep fallback, --mode ci-unit-check, PR-copy twin).
+	const tc = job(ci, 'test-check');
+	assert.ok(tc.includes('- name: Unit check backstop\n'), 'test-check must include Unit check backstop step');
+	const uc = step(tc, 'Unit check backstop');
+	assert.match(uc, /if:\s*\$\{\{\s*!cancelled\(\)\s*\}\}/);
+	assert.match(uc, /BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/);
+	assert.match(uc, /PR_HEAD:\s*\$\{\{\s*github\.event\.pull_request\.head\.sha\s*\}\}/);
+	assert.match(uc, /\[\[ "\$SLICE" =~ \^\[0-9\]\+\$ \]\]/, 'Unit check backstop must validate SLICE as integer');
+	assert.match(uc, /\[ "\$SLICE" = "0" \] \|\| exit 0/, 'Unit check backstop must run once on slice 0');
+	assert.match(uc, /U="\$RUNNER_TEMP\/base\/user\/kit-tools\/unit-check\.mjs"/, 'Unit check backstop must load base copy first');
+	assert.match(uc, /grep -qs -- 'ci-unit-check' "\$U"/, 'Unit check backstop must fall back when base lacks ci-unit-check mode');
+	assert.match(uc, /node "\$U" "\$BASE_SHA\.\.\$PR_HEAD" --repo \. --mode ci-unit-check/);
+	for (const line of uc.split('\n').filter((l) => /\bnode\s/.test(l))) {
+		assert.doesNotMatch(line, /\|\|\s*(true|exit\s+0|echo|:)/, 'Unit check backstop node line must not soften failures');
+	}
+	assert.doesNotMatch(uc, /set\s+\+e/, 'Unit check backstop must keep errexit enabled');
+	assert.ok(tc.includes("- name: Unit check backstop, the PR's own copy\n"), 'test-check must include PR-copy twin for unit-check backstop');
+	const ucOwn = step(tc, "Unit check backstop, the PR's own copy");
+	assert.match(ucOwn, /node user\/kit-tools\/unit-check\.mjs "\$BASE_SHA\.\.\$PR_HEAD" --repo \. --mode ci-unit-check/);
+
+	// RETRO-G7: --tag-parity in static on both pull_request (base copy + grep -qs fallback) and push (--base HEAD~1).
+	const st = job(ci, 'static');
+	assert.ok(st.includes('- name: Tag parity\n'), 'static must include Tag parity step');
+	const tp = step(st, 'Tag parity');
+	assert.match(tp, /id:\s*tagparity/);
+	assert.match(tp, /if:\s*\$\{\{\s*!cancelled\(\)\s*\}\}/);
+	assert.match(tp, /B="\$RUNNER_TEMP\/base\/scripts\/build-record\.mjs"/);
+	assert.match(tp, /grep -qs -- '--tag-parity' "\$B"/, 'Tag parity PR path must use grep -qs fallback when base lacks --tag-parity');
+	assert.match(tp, /KIT_RECORD_ROOT=\. node "\$B" --tag-parity --base "\$PR_BASE"/, 'Tag parity PR path must run --tag-parity against PR_BASE');
+	assert.match(tp, /KIT_RECORD_ROOT=\. node scripts\/build-record\.mjs --tag-parity --base HEAD~1/, 'Tag parity push path must run --tag-parity --base HEAD~1');
+	for (const line of tp.split('\n').filter((l) => /\bnode\s/.test(l))) {
+		assert.doesNotMatch(line, /\|\|\s*(true|exit\s+0|echo|:)/, 'Tag parity node line must not soften failures');
+	}
+	assert.doesNotMatch(tp, /set\s+\+e/, 'Tag parity must keep errexit enabled');
+	assert.ok(st.indexOf('- name: Build is fresh\n') < st.indexOf('- name: Tag parity\n'), 'Tag parity runs after Build is fresh');
+	assert.ok(st.indexOf('- name: Tag parity\n') < st.indexOf("- name: Scrub, the PR's own copy\n"), 'Tag parity runs before PR-copy steps');
+	const faults = step(st, 'Base-copy faults');
+	assert.match(faults, /steps\.tagparity\.outcome == 'failure'/, 'Base-copy faults must include tagparity');
+	const dry = step(st, "Edited checks, the PR's own copy (dry-run)");
+	assert.match(dry, /build-record\.mjs --tag-parity --base "\$PR_BASE"/, 'M6 dry-run must cover --tag-parity edits');
+});
