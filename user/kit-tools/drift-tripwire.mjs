@@ -373,3 +373,37 @@ export class DriftTripwireGuard {
 		};
 	}
 }
+
+export const DRIFT_OBSERVATIONS_FILE = 'kit-drift-observations.jsonl';
+
+/**
+ * Read bounded ASCII JSONL drift observation rows written by call-cap.cjs under git-common.
+ */
+export function readDriftObservations(commonDir) {
+	if (!commonDir || typeof commonDir !== 'string') return [];
+	const filePath = path.join(commonDir, DRIFT_OBSERVATIONS_FILE);
+	let st;
+	try {
+		st = fs.lstatSync(filePath);
+	} catch (err) {
+		if (err && err.code === 'ENOENT') return [];
+		throw err;
+	}
+	if (st.isSymbolicLink() || !st.isFile()) {
+		const err = new Error(`${DRIFT_OBSERVATIONS_FILE} is a symlink or non-file`);
+		err.exitCode = 2;
+		err.hookFault = true;
+		throw err;
+	}
+	const raw = fs.readFileSync(filePath, 'utf8');
+	const rows = [];
+	for (const line of raw.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		try {
+			const obj = JSON.parse(trimmed);
+			if (obj && typeof obj === 'object') rows.push(obj);
+		} catch { /* skip malformed trailing row */ }
+	}
+	return rows;
+}

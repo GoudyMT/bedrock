@@ -3,12 +3,12 @@
 // with UUID ownership, creation grace window, monotonic disk epoch counter, interface-freeze flush requiring fresh
 // checker review, signed single-use rotate-capsule receipts (<=4096 B), commit-msg verifier, and fail-closed rollback
 // latch (<git-common>/evt-0401-rollback.json). Pure ASCII, Node built-ins only.
-import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readRedRunKey } from './contracts.mjs';
+import safeSpawn from './safe-spawn.cjs';
 import { verifyTwoPhaseRedReceipt } from './unit-check.mjs';
 
 export const MAX_LANES = 4;
@@ -822,7 +822,7 @@ function parseListMeta(listPath) {
 }
 
 function gitRevParse(cwd, rev) {
-	const r = spawnSync('git', ['-C', cwd, 'rev-parse', '--verify', rev], { encoding: 'utf8', timeout: 10000, windowsHide: true });
+	const r = safeSpawn.gitRead(cwd, ['rev-parse', '--verify', rev], { encoding: 'utf8', timeout: 10000 });
 	if (r.status !== 0) return '';
 	const sha = String(r.stdout || '').trim();
 	return SHA40_RE.test(sha) ? sha.toLowerCase() : '';

@@ -196,3 +196,13 @@ test('DriftTripwireGuard relativizes absolute paths against rootDir and round-tr
 	assert.equal(r3.dupRead, true);
 	assert.equal(r3.rotate, true);
 });
+
+test('readDriftObservations reads kit-drift-observations.jsonl rows and refuses symlinks', async () => {
+	const m = await load(['readDriftObservations', 'DRIFT_OBSERVATIONS_FILE']);
+	const dir = makeDir();
+	assert.deepEqual(m.readDriftObservations(dir), []);
+	fs.writeFileSync(path.join(dir, m.DRIFT_OBSERVATIONS_FILE), '{"mode":"observe","staleSha":true}\n');
+	const rows = m.readDriftObservations(dir);
+	assert.equal(rows.length, 1);
+	assert.equal(rows[0].staleSha, true);
+});

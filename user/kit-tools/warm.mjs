@@ -6,7 +6,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -702,7 +701,8 @@ function flagsOf(args) {
 
 // The absolute git common dir of cwd, or null outside a repo.
 function gitCommonDir(cwd) {
-	const r = spawnSync('git', ['-C', cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', timeout: 10000, windowsHide: true });
+	const safeSpawn = _require('./safe-spawn.cjs');
+	const r = safeSpawn.gitRead(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', timeout: 10000 });
 	const out = r.status === 0 ? String(r.stdout || '').trim() : '';
 	return out ? path.resolve(out) : null;
 }
