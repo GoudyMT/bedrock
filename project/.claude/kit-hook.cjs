@@ -62,6 +62,67 @@ function loopMode() {
 }
 
 const BLOCKED_PROMPT_RE = /^\/(?:ship|ship-local|steward|claude-approvals)(?:$|\s)|^\/mcp__[^\s]+|^\/(?!kit:)[A-Za-z0-9_.-]+:[^\s]+/i;
+const WARM_WORKER_ROLE_RE = /(^|:)(builder|tester|checker|test-reviewer|implementer|test-writer)$/i;
+
+function commonDirFs(startDir) {
+	let dir = path.resolve(String(startDir || process.cwd()));
+	for (;;) {
+		const dotGit = path.join(dir, '.git');
+		let st = null;
+		try { st = fs.statSync(dotGit); } catch { st = null; }
+		if (st && st.isDirectory()) return dotGit;
+		if (st && st.isFile()) {
+			try {
+				const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
+				if (!m) return null;
+				const gitDir = path.resolve(dir, m[1].trim());
+				try {
+					const c = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim();
+					if (c) return path.resolve(gitDir, c);
+				} catch { /* plain gitdir */ }
+				return gitDir;
+			} catch { return null; }
+		}
+		const up = path.dirname(dir);
+		if (up === dir) return null;
+		dir = up;
+	}
+}
+
+function warmLaneRollbackActive(projectDir) {
+	const common = commonDirFs(projectDir);
+	if (!common) return false;
+	const file = path.join(common, 'evt-0401-rollback.json');
+	let st;
+	try { st = fs.lstatSync(file); } catch (e) { return !(e && e.code === 'ENOENT'); }
+	if (st.isSymbolicLink() || !st.isFile() || st.size > 4096) return true;
+	let fd;
+	try {
+		fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+		const buf = fs.readFileSync(fd);
+		if (buf.length > 4096) return true;
+		for (let i = 0; i < buf.length; i += 1) {
+			const b = buf[i];
+			if ((b < 0x20 || b > 0x7e) && b !== 0x0a && b !== 0x0d && b !== 0x09) return true;
+		}
+		const doc = JSON.parse(buf.toString('utf8'));
+		return !doc || typeof doc !== 'object' || doc.active !== false;
+	} catch {
+		return true;
+	} finally {
+		if (fd !== undefined) {
+			try { fs.closeSync(fd); } catch { /* ignore */ }
+		}
+	}
+}
+
+function isWarmLaneWorker(input) {
+	if (!input || typeof input !== 'object') return false;
+	const role = String(input.agent_type || input.agentRole || process.env.KIT_AGENT_ROLE || '').trim();
+	const hasAgent = Boolean(input.agent_id || input.agentId);
+	const hasLane = Boolean(input.lane || input.warm_lane === true || process.env.KIT_WARM_LANE);
+	return Boolean(hasAgent || hasLane || WARM_WORKER_ROLE_RE.test(role));
+}
 
 function sessionStartNotices(kit, projectDir) {
 	const notices = [];
@@ -131,6 +192,23 @@ async function main() {
 			}));
 			return;
 		}
+	}
+	if (MODE === 'pre-compact' && isWarmLaneWorker(INPUT) && !warmLaneRollbackActive(INPUT.cwd || PROJECT)) {
+		// PreCompact /compact ban on warm-lane workers: emit a structured JSON block decision (some hosts treat
+		// PreCompact as non-blocking / fail-open, so both top-level block fields and hookSpecificOutput deny are sent).
+		const reason = 'Blocked: /compact is banned on warm-lane workers; rotate via <=4KB capsule instead.';
+		process.stdout.write(JSON.stringify({
+			decision: 'block',
+			continue: false,
+			reason,
+			stopReason: reason,
+			hookSpecificOutput: {
+				hookEventName: 'PreCompact',
+				permissionDecision: 'deny',
+				permissionDecisionReason: reason,
+			},
+		}));
+		return;
 	}
 	const packet = MODE === 'pre-compact' ? writePacket() : '';
 	const stampPath = path.join(HOME, 'kit-install.json');

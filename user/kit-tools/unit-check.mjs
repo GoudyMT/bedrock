@@ -20,8 +20,8 @@ const UNCHECKED = new Set(['chore', 'docs', 'build', 'ci']);
 const MIXED = 'mixed: the commit touches source and test files; split it';
 const NO_RED = 'no red commit before it';
 const NO_RED_TEST = 'test changed without a red test; use retest:';
-const USAGE = 'usage: node unit-check.mjs <base>..<head> [--repo <dir>] [--timeout <ms>] [--plan <plan.md> --unit <id>] [--workers <n>] [--mode hybrid-sharded|kit-only] [--ci-parity] (node:test projects only)\n';
-const MODES = new Set(['hybrid-sharded', 'kit-only']);
+const USAGE = 'usage: node unit-check.mjs <base>..<head> [--repo <dir>] [--timeout <ms>] [--plan <plan.md> --unit <id>] [--workers <n>] [--mode hybrid-sharded|kit-only|ci-unit-check] [--ci-parity] (node:test projects only)\n';
+const MODES = new Set(['hybrid-sharded', 'kit-only', 'ci-unit-check']);
 const MAX_WORKERS = Math.min(os.cpus().length, 8);
 // A node:test file of a tree: the files the full run takes, not the helpers that sit in a tests folder.
 const RUNNABLE = /\.(test|spec)\.(mjs|cjs|js)$/;
@@ -350,7 +350,7 @@ function parseArgs(argv) {
 				if (v === undefined || !/^\d+$/.test(v) || Number(v) < 1 || Number(v) > MAX_WORKERS) return { error: `--workers takes a whole number from 1 to ${MAX_WORKERS} (min of the cpus and 8), got ${JSON.stringify(v)}` };
 				out.workers = Number(v);
 			} else if (a === '--mode') {
-				if (!MODES.has(v)) return { error: `--mode is hybrid-sharded or kit-only, got ${JSON.stringify(v)}` };
+				if (!MODES.has(v)) return { error: `--mode is hybrid-sharded, kit-only or ci-unit-check, got ${JSON.stringify(v)}` };
 				out.mode = v;
 			} else {
 				if (v === undefined || (a === '--timeout' && !(/^\d+$/.test(v) && Number(v) > 0))) return null;
@@ -476,6 +476,131 @@ function runDirectly() {
 		return false;
 	}
 }
+// Two-Phase RED assertion re-prove receipt: runs rebased test files and requires every target test to fail on an
+// assertion (never pass, skip, or crash) before signing a receipt row in <git-common>/kit-two-phase-red.jsonl.
+const TWO_PHASE_RED_FILE = 'kit-two-phase-red.jsonl';
+const SHA40_RE = /^[0-9a-f]{40}$/i;
+
+function signTwoPhaseRow(row, key) {
+	const copy = { ...row };
+	delete copy.hmac;
+	const canonical = JSON.stringify(Object.fromEntries(Object.keys(copy).sort().map((k) => [k, copy[k]])));
+	return crypto.createHmac('sha256', key).update(canonical).digest('hex');
+}
+
+export function proveTwoPhaseRed({
+	repo = process.cwd(),
+	testFiles = [],
+	testNames = null,
+	baseSha = '',
+	headSha = '',
+	commonDir = null,
+	key = null,
+	timeout = 120000,
+} = {}) {
+	if (!Array.isArray(testFiles) || testFiles.length === 0) {
+		return { ok: false, faults: ['no test files provided for two-phase RED re-prove'] };
+	}
+	if (!SHA40_RE.test(String(baseSha)) || !SHA40_RE.test(String(headSha))) {
+		return { ok: false, faults: ['baseSha and headSha must be 40-hex commit SHAs'] };
+	}
+	const common = commonDir || (() => {
+		const g = gitRun(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+		return g.status === 0 ? g.stdout.trim() : null;
+	})();
+	const signingKey = key || readRedRunKey([repo]);
+	if (!common || !signingKey) {
+		return { ok: false, faults: ['cannot resolve git common dir or signing key'] };
+	}
+
+	const faults = [];
+	const assertions = [];
+	for (const rel of testFiles) {
+		const full = path.resolve(repo, rel);
+		const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', full], {
+			cwd: repo,
+			encoding: 'utf8',
+			timeout,
+			killSignal: 'SIGKILL',
+			maxBuffer: 1 << 26,
+			env: childEnv(),
+			windowsHide: true,
+		});
+		const states = parseTap(r.stdout);
+		const targets = Array.isArray(testNames) && testNames.length > 0
+			? testNames
+			: [...states.keys()].filter((n) => !isFileEntry(n, rel));
+		if (targets.length === 0) {
+			faults.push(`${rel}: no tests ran during two-phase RED re-prove`);
+			continue;
+		}
+		for (const name of targets) {
+			const st = states.get(name);
+			if (st === 'assertion') assertions.push(`${rel}:${name}`);
+			else faults.push(`${rel}: ${name}: expected assertion failure, got ${st || 'missing'}`);
+		}
+	}
+	if (faults.length > 0 || assertions.length === 0) {
+		return { ok: false, faults: faults.length ? faults : ['no assertion failures recorded'] };
+	}
+
+	const receiptPath = path.join(common, TWO_PHASE_RED_FILE);
+	try {
+		const st = fs.lstatSync(receiptPath);
+		if (st.isSymbolicLink() || !st.isFile()) {
+			return { ok: false, faults: [`${TWO_PHASE_RED_FILE} is a symlink or non-file`], exitCode: 2, hookFault: true };
+		}
+	} catch (e) {
+		if (!e || e.code !== 'ENOENT') return { ok: false, faults: [`cannot inspect ${TWO_PHASE_RED_FILE}`] };
+	}
+	const baseRow = {
+		kind: 'two-phase-red',
+		baseSha: String(baseSha).toLowerCase(),
+		headSha: String(headSha).toLowerCase(),
+		testFiles: testFiles.map((f) => String(f).replace(/\\/g, '/')),
+		assertions,
+		at: new Date().toISOString(),
+		alg: 'hmac-sha256',
+	};
+	const receipt = { ...baseRow, hmac: signTwoPhaseRow(baseRow, signingKey) };
+	fs.appendFileSync(receiptPath, `${JSON.stringify(receipt)}\n`, 'utf8');
+	return { ok: true, receipt };
+}
+
+export function verifyTwoPhaseRedReceipt(commonDir, { baseSha = '', headSha = '', key = null } = {}) {
+	if (!commonDir || !SHA40_RE.test(String(baseSha)) || !SHA40_RE.test(String(headSha))) {
+		return { ok: false, reason: 'invalid_args' };
+	}
+	const signingKey = key || readRedRunKey([path.dirname(commonDir), commonDir]);
+	if (!signingKey) return { ok: false, reason: 'missing_key' };
+	const receiptPath = path.join(commonDir, TWO_PHASE_RED_FILE);
+	let text;
+	try {
+		const st = fs.lstatSync(receiptPath);
+		if (st.isSymbolicLink() || !st.isFile()) {
+			return { ok: false, exitCode: 2, hookFault: true, reason: 'symlink_or_non_file' };
+		}
+		text = fs.readFileSync(receiptPath, 'utf8');
+	} catch (e) {
+		return { ok: false, reason: e && e.code === 'ENOENT' ? 'missing_receipt' : 'read_error' };
+	}
+	const wantBase = String(baseSha).toLowerCase();
+	const wantHead = String(headSha).toLowerCase();
+	for (const line of text.split('\n')) {
+		if (!line.trim()) continue;
+		let row;
+		try { row = JSON.parse(line); } catch { continue; }
+		if (!row || typeof row !== 'object' || row.kind !== 'two-phase-red') continue;
+		if (row.baseSha !== wantBase || row.headSha !== wantHead) continue;
+		if (typeof row.hmac !== 'string' || !/^[0-9a-f]{64}$/.test(row.hmac)) continue;
+		const expected = signTwoPhaseRow(row, signingKey);
+		if (crypto.timingSafeEqual(Buffer.from(row.hmac, 'hex'), Buffer.from(expected, 'hex'))) {
+			return { ok: true, receipt: row };
+		}
+	}
+	return { ok: false, reason: 'no_matching_receipt' };
+}
+
 if (runDirectly()) process.exitCode = await main(process.argv.slice(2));
 
 // The planted tags of a test's comment head: the "// planted: {file, was, to}" lines above its test( call, as scripts/test-check.mjs

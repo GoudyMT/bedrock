@@ -49,15 +49,92 @@ const gitAt = (dir, args) => spawnSync('git', ['-C', dir, '-c', 'core.fsmonitor=
 const git = (args) => gitAt(process.cwd(), args);
 
 // The file list's path in this worktree's git folder, written in full; 0 on success, 2 when git cannot name the path.
-function writeList(text) {
+// When lane binding options are passed, enforces 1 list per worktree and embeds # lane / # role / # epoch / # worktree
+// headers (keeping # red <sha> on line 1 for builders).
+function writeList(text, bind = null) {
 	const where = git(['rev-parse', '--path-format=absolute', '--git-path', LIST]);
 	if (where.status !== 0) {
 		console.error(`unit-lock: cannot find ${LIST}: ${String(where.stderr).trim()}`);
 		return 2;
 	}
-	fs.writeFileSync(where.stdout.trim(), text);
-	process.stdout.write(text);
+	const listFile = where.stdout.trim();
+	let finalText = text;
+	if (bind && bind.lane) {
+		if (!/^[A-Za-z0-9._-]{1,32}$/.test(bind.lane)) {
+			console.error(`unit-lock: invalid --lane ${JSON.stringify(bind.lane)}`);
+			return 2;
+		}
+		if (bind.epoch !== undefined && (!/^\d+$/.test(String(bind.epoch)) || Number(bind.epoch) < 0)) {
+			console.error(`unit-lock: invalid --epoch ${JSON.stringify(bind.epoch)}`);
+			return 2;
+		}
+		const top = git(['rev-parse', '--show-toplevel']);
+		if (top.status !== 0) {
+			console.error('unit-lock: not inside a git worktree');
+			return 2;
+		}
+		const root = path.resolve(top.stdout.trim());
+		// Enforce 1 list/WT: refuse rebinding an existing list to a different lane unless --force-rebind is given.
+		if (fs.existsSync(listFile) && !bind.forceRebind) {
+			const existing = fs.readFileSync(listFile, 'utf8');
+			const m = /^#\s*lane\s+(\S+)/m.exec(existing);
+			if (m && m[1] !== bind.lane) {
+				console.error(`unit-lock: worktree already bound to lane ${m[1]}; pass --force-rebind to switch to ${bind.lane}`);
+				return 1;
+			}
+		}
+		// Refuse binding two worktrees to the same lane and role at once.
+		const own = process.platform === 'win32' ? root.toLowerCase() : root;
+		const trees = gitAt(root, ['worktree', 'list', '--porcelain']).stdout.split(/\r?\n/).filter((l) => l.startsWith('worktree ')).map((l) => path.resolve(l.slice(9)));
+		for (const t of trees) {
+			if ((process.platform === 'win32' ? t.toLowerCase() : t) === own) continue;
+			const there = gitAt(t, ['rev-parse', '--path-format=absolute', '--git-path', LIST]);
+			if (there.status !== 0 || !fs.existsSync(there.stdout.trim())) continue;
+			const body = fs.readFileSync(there.stdout.trim(), 'utf8');
+			const lm = /^#\s*lane\s+(\S+)/m.exec(body);
+			const rm = /^#\s*role\s+(\S+)/m.exec(body);
+			if (lm && lm[1] === bind.lane && (!rm || rm[1] === bind.role)) {
+				console.error(`unit-lock: worktree ${t} already holds lane ${bind.lane} (${bind.role})`);
+				return 1;
+			}
+		}
+		let epochVal = bind.epoch !== undefined ? Number(bind.epoch) : 0;
+		if (bind.epoch === undefined) {
+			const common = commonDir();
+			if (common) {
+				try {
+					const st = JSON.parse(fs.readFileSync(path.join(common, 'kit-lane-state.json'), 'utf8'));
+					if (st && st.lanes && st.lanes[bind.lane] && Number.isInteger(st.lanes[bind.lane].epoch)) {
+						epochVal = st.lanes[bind.lane].epoch;
+					} else if (st && Number.isInteger(st.epoch)) {
+						epochVal = st.epoch;
+					}
+				} catch { /* default 0 */ }
+			}
+		}
+		const headers = [`# lane ${bind.lane}`, `# role ${bind.role}`, `# epoch ${epochVal}`, `# worktree ${root}`];
+		const lines = text.split('\n');
+		if (lines[0] && lines[0].startsWith('# red ')) {
+			finalText = [lines[0], ...headers, ...lines.slice(1)].join('\n');
+		} else {
+			finalText = [...headers, ...lines].join('\n');
+		}
+	}
+	fs.writeFileSync(listFile, finalText);
+	process.stdout.write(finalText);
 	return 0;
+}
+
+function stripBindFlags(argv) {
+	const rest = [];
+	const bind = {};
+	for (let i = 0; i < argv.length; i += 1) {
+		if (argv[i] === '--lane' && argv[i + 1] !== undefined) { bind.lane = argv[++i]; continue; }
+		if (argv[i] === '--epoch' && argv[i + 1] !== undefined) { bind.epoch = argv[++i]; continue; }
+		if (argv[i] === '--force-rebind') { bind.forceRebind = true; continue; }
+		rest.push(argv[i]);
+	}
+	return { rest, bind };
 }
 
 const cleanList = (list) => list.split(',').map((f) => f.trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '')).filter(Boolean);
@@ -378,8 +455,9 @@ function expand(argv) {
 function main(argv) {
 	if (argv.includes('--expand')) return expand(argv);
 	if (argv[0] === '--stage') return stage(argv.slice(1));
-	const r = listFor(argv);
-	return r.code !== undefined ? r.code : writeList(r.text);
+	const { rest, bind } = stripBindFlags(argv);
+	const r = listFor(rest);
+	return r.code !== undefined ? r.code : writeList(r.text, bind.lane ? { ...bind, role: r.role } : null);
 }
 
 // Run as a command, not when a test or another script imports this file.

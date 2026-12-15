@@ -113,6 +113,35 @@ function oneArg(args, names) {
  * Returns:
  *     { tool_name, tool_input, cwd, cid, agentId, agentRole, tool_use_id, outwardHold, denied }
  */
+// Resolve a conversation log under an Antigravity brain folder safely (symlink-checked, valid conversation ID).
+function resolveBrainTranscript(cid, { appDataDir = '', homeDir = os.homedir(), env = process.env } = {}) {
+  const id = String(cid || '');
+  if (!CONVERSATION_ID.test(id)) return '';
+  const base = String(appDataDir || (env && env.ANTIGRAVITY_APP_DATA) || path.join(homeDir, '.gemini', 'antigravity'));
+  if (!base) return '';
+  const brainDir = path.resolve(base, 'brain');
+  const logsDir = path.resolve(brainDir, id, '.system_generated', 'logs');
+  const rel = path.relative(brainDir, logsDir);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return '';
+  if (hasLink(brainDir) || hasLink(logsDir)) return '';
+  let entries;
+  try {
+    entries = fs.readdirSync(logsDir);
+  } catch {
+    return '';
+  }
+  const picked = entries.filter((n) => /\.jsonl$/i.test(n) && !/_full\.jsonl$/i.test(n)).sort()[0];
+  if (!picked) return '';
+  const candidate = path.join(logsDir, picked);
+  if (hasLink(candidate)) return '';
+  try {
+    const st = fs.lstatSync(candidate);
+    return st.isFile() && !st.isSymbolicLink() ? candidate : '';
+  } catch {
+    return '';
+  }
+}
+
 function normalizeInput(input, opts = {}) {
   const tc = input.toolCall || {};
   const name = String(tc.name || input.tool_name || '');
@@ -123,7 +152,10 @@ function normalizeInput(input, opts = {}) {
   const hasAgentField = Object.prototype.hasOwnProperty.call(input, 'agentId') || Object.prototype.hasOwnProperty.call(input, 'agent_id');
   const agentId = String(input.agentId || input.agent_id || '');
   const agentRole = String(process.env.KIT_AGENT_ROLE || input.agentRole || input.agent_type || input.subagent_type || '');
-  const transcriptPath = String(input.transcript_path || input.transcriptPath || '');
+  let transcriptPath = String(input.transcript_path || input.transcriptPath || '');
+  if (!transcriptPath && CONVERSATION_ID.test(cid) && (opts.appDataDir || process.env.ANTIGRAVITY_APP_DATA)) {
+    transcriptPath = resolveBrainTranscript(cid, { appDataDir: opts.appDataDir || process.env.ANTIGRAVITY_APP_DATA });
+  }
   const out = { tool_name: '', tool_input: {}, cwd, cid, hasAgentField, agentId, agentRole, transcriptPath, rawName: name, rawArgs: args, tool_use_id: String(tc.id || input.tool_use_id || ''), outwardHold: '', denied: '' };
   const bare = bareOf(name);
   if (name === 'run_command') {
@@ -740,6 +772,10 @@ function runGuards(n, opts) {
     const capInput = { ...claudeInput, agent_id: capId(n), agentId: capId(n) };
     const cap = userCheck(hooksDir, 'call-cap.cjs', capInput, opts.claudeHome);
     if (cap) answers.push(cap.hookSpecificOutput);
+  } else if (opts.leadHandoff === true || process.env.KIT_LEAD_HANDOFF === '1') {
+    const capInput = { ...claudeInput, lead_handoff: true };
+    const cap = userCheck(hooksDir, 'call-cap.cjs', capInput, opts.claudeHome);
+    if (cap) answers.push(cap.hookSpecificOutput);
   }
   if (WRITES.has(tool) || SHELLS.has(tool)) {
     const ci = user('ci-fix.cjs');
@@ -813,6 +849,27 @@ function checkAgyPlatformControls(n) {
   const bareRaw = bareOf(n.rawName || '');
   const given = n.rawArgs || {};
   const isAgent = isAgentCaller(n);
+  if (AGENT_CALLS.has(bareRaw)) {
+    const promptText = String((n.tool_input && n.tool_input.prompt) || '');
+    const rawLane = given.lane !== undefined ? Number(given.lane) : (() => {
+      const m = /^[ \t]*Lane:[ \t]*(\d+)\b/im.exec(promptText);
+      return m ? Number(m[1]) : NaN;
+    })();
+    if (Number.isFinite(rawLane) && rawLane > 4) {
+      return { immediate: deny(`Held: warm-lane index ${rawLane} exceeds the 4-lane cap.`) };
+    }
+    const rawAhead = given.lookahead !== undefined ? Number(given.lookahead) : (() => {
+      const m = /^[ \t]*Lookahead:[ \t]*(\d+)\b/im.exec(promptText);
+      return m ? Number(m[1]) : NaN;
+    })();
+    if (Number.isFinite(rawAhead) && rawAhead > 1) {
+      return { immediate: deny(`Held: warm-lane lookahead ${rawAhead} exceeds the 1-unit lookahead cap.`) };
+    }
+    const subRole = String(given.subagent_type || given.role || (n.tool_input && n.tool_input.subagent_type) || '').trim().toLowerCase();
+    if (/^(?:checker|test-reviewer|verifier)$/i.test(subRole) && (given.warmLane === true || Boolean(given.rotateCapsule))) {
+      return { immediate: deny('Held: checker and test-reviewer roles cannot run warm or roll over with a capsule.') };
+    }
+  }
   if (bareRaw === 'swarm') {
     const action = String(given.action || 'add').toLowerCase();
     if (action === 'status' || action === 'models') return { immediate: { decision: 'allow' } };
@@ -959,8 +1016,9 @@ function preToolUse(input, opts) {
     const why = [...merged.reasons.map((r) => grantWording(r, n, opts)), ...merged.notes].join(' | ');
     return deny(why || 'Held: refused.');
   }
-  if (merged.decision === 'allow') return { decision: 'allow' };
-  return { decision: CLEAN_ALLOW.has(n.tool_name) ? 'allow' : 'ask' };
+  if (merged.decision === 'allow') return merged.notes.length ? { decision: 'allow', reason: merged.notes.join(' | ') } : { decision: 'allow' };
+  const baseDecision = CLEAN_ALLOW.has(n.tool_name) ? 'allow' : 'ask';
+  return merged.notes.length ? { decision: baseDecision, reason: merged.notes.join(' | ') } : { decision: baseDecision };
 }
 
 // The cue: injected once per conversation and input (a repeat is not new), and never deduped without a valid id.
@@ -1047,7 +1105,8 @@ function stopEvent(input, opts) {
     const cap = require(file);
     if (typeof cap.flushSpend !== 'function') return {};
     const cwd = String(input.cwd || opts.projectDir || '');
-    cap.flushSpend({ cwd, session_id: cid, agent_id: capId({ agentId, cid }), agent_type: agentRole, transcript_path: String(input.transcript_path || input.transcriptPath || '') || undefined }, { flush: true });
+    const fallbackEventLog = path.resolve(__dirname, 'event-log.mjs');
+    cap.flushSpend({ cwd, session_id: cid, agent_id: capId({ agentId, cid }), agent_type: agentRole, transcript_path: String(input.transcript_path || input.transcriptPath || '') || undefined }, { flush: true, fallbackEventLog });
   } catch { /* a stop is never held by its spend flush */ }
   return {};
 }
@@ -1061,7 +1120,7 @@ function handle(input, opts = {}) {
   return {};
 }
 
-module.exports = { handle, normalizeInput, translateHookOutput };
+module.exports = { handle, normalizeInput, translateHookOutput, resolveBrainTranscript };
 
 if (require.main === module) {
   let out;

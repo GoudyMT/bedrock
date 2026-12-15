@@ -294,15 +294,157 @@ function commonDirFs(from) {
 	}
 }
 
+// Nested Try-1 (5500 outer / 3000 role / 2500 prompt) + Try-2 (3000 outer / 2400 role / 2200 prompt) = 8500 ms inside
+// a 10 s host (1500 ms margin). Smaller hosts shrink proportionally with positive margin and zero inversion.
+function budgetsFor(hostMs = 10000) {
+	const raw = hostMs === undefined || hostMs === null ? 10000 : Number(hostMs);
+	const h = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 10000;
+	if (h >= 10000) {
+		return {
+			hostMs: h,
+			totalMs: 8500,
+			hostMarginMs: h - 8500,
+			try1: { outerMs: 5500, innerMs: 3000, roleHookMs: 3000, promptHookMs: 2500 },
+			try2: { outerMs: 3000, innerMs: 2400, roleHookMs: 2400, promptHookMs: 2200 },
+		};
+	}
+	const scale = h / 10000;
+	const hostMarginMs = Math.max(1, Math.min(Math.max(1, Math.floor(h * 0.15)), Math.max(100, Math.round(1500 * scale))));
+	const totalMs = Math.max(6, h - hostMarginMs);
+	const try1Outer = Math.max(3, Math.floor(totalMs * (5500 / 8500)));
+	const try2Outer = Math.max(3, Math.min(try1Outer, totalMs - try1Outer));
+	const try1Role = Math.max(1, Math.min(try1Outer - 1, Math.floor(try1Outer * (3000 / 5500))));
+	const try1Prompt = Math.max(1, Math.min(try1Role, Math.floor(try1Outer * (2500 / 5500))));
+	const try2Role = Math.max(1, Math.min(try2Outer - 1, try1Role, Math.floor(try2Outer * (2400 / 3000))));
+	const try2Prompt = Math.max(1, Math.min(try2Role, try1Prompt, Math.floor(try2Outer * (2200 / 3000))));
+	return {
+		hostMs: h,
+		totalMs,
+		hostMarginMs,
+		try1: { outerMs: try1Outer, innerMs: try1Role, roleHookMs: try1Role, promptHookMs: try1Prompt },
+		try2: { outerMs: try2Outer, innerMs: try2Role, roleHookMs: try2Role, promptHookMs: try2Prompt },
+	};
+}
+
+function hasInversion(b) {
+	if (!b || typeof b !== 'object' || !b.try1 || !b.try2) return true;
+	const nums = [b.hostMs, b.totalMs, b.hostMarginMs, b.try1.outerMs, b.try1.innerMs, b.try2.outerMs, b.try2.innerMs];
+	if (!nums.every((n) => typeof n === 'number' && Number.isFinite(n))) return true;
+	if (b.hostMs <= 0 || b.totalMs <= 0 || b.hostMarginMs <= 0) return true;
+	if (b.totalMs + b.hostMarginMs > b.hostMs) return true;
+	if (b.try1.innerMs <= 0 || b.try2.innerMs <= 0) return true;
+	if (b.try1.innerMs >= b.try1.outerMs || b.try2.innerMs >= b.try2.outerMs) return true;
+	if (b.try2.innerMs > b.try1.innerMs || b.try2.outerMs > b.try1.outerMs) return true;
+	if (b.try1.outerMs + b.try2.outerMs > b.totalMs) return true;
+	return false;
+}
+
+const HARNESS_LATCH_FILE = 'harness-signals-rollback.json';
+const HARNESS_LATCH_MAX_BYTES = 4096;
+
+function isAsciiBuf(buf) {
+	for (let i = 0; i < buf.length; i += 1) {
+		const b = buf[i];
+		if (b >= 0x20 && b <= 0x7e) continue;
+		if (b === 0x0a || b === 0x0d || b === 0x09) continue;
+		return false;
+	}
+	return true;
+}
+
+// Fail-closed reader for <git-common>/harness-signals-rollback.json.
+function readHarnessSignalsRollback(commonDir) {
+	if (!commonDir || typeof commonDir !== 'string') return { active: false, present: false };
+	const file = path.join(commonDir, HARNESS_LATCH_FILE);
+	let st;
+	try { st = fs.lstatSync(file); } catch (e) {
+		if (e && e.code === 'ENOENT') return { active: false, present: false };
+		return { active: true, present: true, exitCode: 2, hookFault: true, reason: 'stat_error' };
+	}
+	if (st.isSymbolicLink() || !st.isFile()) {
+		return { active: true, present: true, exitCode: 2, hookFault: true, reason: 'symlink_or_non_file' };
+	}
+	if (st.size > HARNESS_LATCH_MAX_BYTES) return { active: true, present: true, reason: 'size_exceeded' };
+	let fd;
+	try {
+		fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+		const buf = fs.readFileSync(fd);
+		if (buf.length > HARNESS_LATCH_MAX_BYTES) return { active: true, present: true, reason: 'size_exceeded' };
+		if (!isAsciiBuf(buf)) return { active: true, present: true, reason: 'non_ascii' };
+		const doc = JSON.parse(buf.toString('utf8'));
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc) || typeof doc.active !== 'boolean') {
+			return { active: true, present: true, reason: 'corrupt_json' };
+		}
+		return doc.active
+			? { active: true, present: true, reason: String(doc.reason || 'rollback_active').slice(0, 256) }
+			: { active: false, present: true, reason: String(doc.reason || '') };
+	} catch (e) {
+		if (e && e.code === 'ELOOP') return { active: true, present: true, exitCode: 2, hookFault: true, reason: 'symlink_or_non_file' };
+		return { active: true, present: true, reason: 'corrupt_json' };
+	} finally {
+		if (fd !== undefined) {
+			try { fs.closeSync(fd); } catch { /* ignore */ }
+		}
+	}
+}
+
+// Worker elapsed-time signal (>=80% of KIT_WORKER_TIMEOUT_MIN): ships in silent observe mode by default (zero
+// advisory emission); opt-in advisory mode emits one cache-safe 1-shot additionalContext line per session.
+function evaluateElapsedSignal(input, {
+	env = process.env,
+	nowMs = Date.now(),
+	stateDir = null,
+	commonDir = null,
+	phase = null,
+} = {}) {
+	const common = commonDir || (input && input.cwd ? commonDirFs(input.cwd) : null);
+	const latch = common ? readHarnessSignalsRollback(common) : { active: false };
+	if (latch.active) {
+		return { observed: false, phase: 0, pct: 0, wouldWarn: false, emit: null, disabled: true, exitCode: latch.exitCode, hookFault: latch.hookFault };
+	}
+	const startMs = Number(env && env.KIT_WORKER_START_MS);
+	const timeoutMin = Number(env && env.KIT_WORKER_TIMEOUT_MIN);
+	if (!Number.isFinite(startMs) || startMs <= 0 || !Number.isFinite(timeoutMin) || timeoutMin <= 0) {
+		return { observed: false, phase: 1, pct: 0, wouldWarn: false, emit: null };
+	}
+	const totalMs = timeoutMin * 60000;
+	const elapsedMs = Math.max(0, Number(nowMs) - startMs);
+	const pct = Math.floor((elapsedMs * 100) / totalMs);
+	const wouldWarn = pct >= 80;
+	const activePhase = phase === 2 || String((env && env.KIT_HARNESS_SIGNALS_PHASE) || '') === '2' ? 2 : 1;
+	if (activePhase !== 2) {
+		return { observed: true, phase: 1, pct, wouldWarn, emit: null };
+	}
+	if (!wouldWarn) {
+		return { observed: true, phase: 2, pct, wouldWarn: false, emit: null };
+	}
+	const sid = String((input && (input.session_id || input.agent_id || input.agentId)) || startMs).replace(/[^\w.-]/g, '_');
+	const dir = stateDir || path.join(os.tmpdir(), 'kit-harness-signals');
+	const marker = path.join(dir, `elapsed-${sid}.mark`);
+	try {
+		if (hasLink(dir)) return { observed: true, phase: 2, pct, wouldWarn: true, emit: null };
+		fs.mkdirSync(dir, { recursive: true });
+		if (hasLink(marker)) return { observed: true, phase: 2, pct, wouldWarn: true, emit: null };
+		fs.writeFileSync(marker, '1\n', { flag: 'wx' });
+	} catch (e) {
+		if (e && e.code === 'EEXIST') return { observed: true, phase: 2, pct, wouldWarn: true, emit: null, deduped: true };
+		return { observed: true, phase: 2, pct, wouldWarn: true, emit: null };
+	}
+	const emit = `Worker elapsed budget reached ${pct}% of ${timeoutMin}m timeout: wrap up and hand back cleanly.`.slice(0, 160);
+	return { observed: true, phase: 2, pct, wouldWarn: true, emit };
+}
+
 function roleHooks(input, event, root = ROOT) {
 	const role = roleOf(input);
 	const own = role ? readRoles(root)[role] : null;
 	if (!own) return null;
 	const tool = String(input.tool_name || '');
 	const list = event === 'PreToolUse' ? (own.PreToolUse || []).filter(([m]) => { try { return new RegExp(`^(?:${m})$`).test(tool); } catch { return false; } }).map(([, f]) => f) : own.Stop || [];
+	const budget = budgetsFor();
+	const roleTimeout = hasInversion(budget) ? 3000 : budget.try1.roleHookMs;
 	for (const file of list) {
 		if (!/^[\w.-]+\.cjs$/.test(file)) continue;
-		const r = spawnSync(process.execPath, [path.join(root, 'kit-hooks', file)], { input: JSON.stringify(input), cwd: SAFE_CWD, encoding: 'utf8', timeout: 5000, env: childEnv(root) });
+		const r = spawnSync(process.execPath, [path.join(root, 'kit-hooks', file)], { input: JSON.stringify(input), cwd: SAFE_CWD, encoding: 'utf8', timeout: roleTimeout, env: childEnv(root) });
 		const why = String(r.stderr || '').trim() || `${file} held this.`;
 		if (r.error || r.signal || (r.status !== 0 && r.status !== 2)) {
 			const cause = r.error ? r.error.message : r.signal ? `killed by ${r.signal}` : `exit ${r.status}`;
@@ -684,7 +826,22 @@ function preTool(input, root = ROOT) {
 	try { const held = require(path.join(root, 'kit-tools', 'owner-grant.cjs')).runsGrantTool(input); if (held) return held; } catch { return deny('Held: the kit plugin\'s grant check could not load. Reinstall the kit plugin from its tag.'); }
 	const final = liftOwnerHold(answer, input, root);
 	const decision = final && final.hookSpecificOutput && final.hookSpecificOutput.permissionDecision;
-	if (decision !== 'deny' && decision !== 'ask') attestApprove(input, root);
+	if (decision !== 'deny' && decision !== 'ask') {
+		attestApprove(input, root);
+		const sig = evaluateElapsedSignal(input);
+		if (sig && sig.emit) {
+			const prevCtx = final && final.hookSpecificOutput && final.hookSpecificOutput.additionalContext;
+			const mergedCtx = [prevCtx, sig.emit].filter(Boolean).join(' | ');
+			return {
+				...(final || {}),
+				hookSpecificOutput: {
+					...(final && final.hookSpecificOutput ? final.hookSpecificOutput : {}),
+					hookEventName: 'PreToolUse',
+					additionalContext: mergedCtx,
+				},
+			};
+		}
+	}
 	return final;
 }
 
@@ -734,8 +891,10 @@ function prompt(input, raw, root = ROOT) {
 		return block('Never by a tool: the ship and steward commands are disabled (Claude Ship / approvals policy).');
 	}
 	const answers = [];
+	const budget = budgetsFor();
+	const promptTimeout = hasInversion(budget) ? 2500 : budget.try1.promptHookMs;
 	for (const [file, args] of [[path.join(root, 'kit-hooks', 'kit-gate.cjs'), []], [path.join(root, 'kit', 'project', '.claude', 'kit-hook.cjs'), ['prompt']]]) {
-		const r = spawnSync(process.execPath, [file, ...args], { input: raw, cwd: projectOf(input), encoding: 'utf8', timeout: 4000, env: { ...childEnv(root), CLAUDE_PROJECT_DIR: projectOf(input) } });
+		const r = spawnSync(process.execPath, [file, ...args], { input: raw, cwd: projectOf(input), encoding: 'utf8', timeout: promptTimeout, env: { ...childEnv(root), CLAUDE_PROJECT_DIR: projectOf(input) } });
 		const text = String(r.stdout || '').trim();
 		if (!text) continue;
 		if (blocks(text)) return r.stdout;
@@ -858,4 +1017,4 @@ if (require.main === module) {
 	else if (ackEligible && !heldOrObj) process.stdout.write(JSON.stringify({ kitAck: true }));
 }
 
-module.exports = { checkManifest, parseExactPluginNodeCall, reachesByV21, writesPlugin, roleHooks, liftOwnerHold, preTool, sessionStart, prompt, subagentStop, configChange, pluginConfigChange, validateHookOnFailure };
+module.exports = { checkManifest, parseExactPluginNodeCall, reachesByV21, writesPlugin, roleHooks, liftOwnerHold, preTool, sessionStart, prompt, subagentStop, configChange, pluginConfigChange, validateHookOnFailure, budgetsFor, hasInversion, readHarnessSignalsRollback, evaluateElapsedSignal };

@@ -70,10 +70,45 @@ function status(cwd) {
 	return `${list.stdout.toString().trim()}\n#${hash.digest('hex')}`;
 }
 
-// Every worktree of the repo, since a checker reads the builder's worktree, which may not be its own cwd.
-function trees(cwd) {
+// Resolve an optional target worktree for scoped checking (explicit input/env or active lane binding).
+function resolveTargetWorktree(input, cwd) {
+	const explicit = input.target_worktree || input.targetWorktree || process.env.KIT_TARGET_WORKTREE || '';
+	if (typeof explicit === 'string' && explicit.trim()) return path.resolve(cwd, explicit.trim());
+	if (input.lane) {
+		const common = commonDirFs(cwd);
+		if (common) {
+			try {
+				const st = fs.lstatSync(path.join(common, 'kit-lane-state.json'));
+				if (st.isFile() && !st.isSymbolicLink() && st.size <= 16384) {
+					const doc = JSON.parse(fs.readFileSync(path.join(common, 'kit-lane-state.json'), 'utf8'));
+					const wt = doc && doc.lanes && doc.lanes[input.lane] && doc.lanes[input.lane].worktree;
+					if (typeof wt === 'string' && wt.trim()) return path.resolve(wt.trim());
+				}
+			} catch { /* fallback to all worktrees */ }
+		}
+	}
+	return null;
+}
+
+function normPath(p) {
+	try {
+		const real = fs.realpathSync.native(path.resolve(p));
+		return process.platform === 'win32' ? real.toLowerCase() : real;
+	} catch {
+		const res = path.resolve(p);
+		return process.platform === 'win32' ? res.toLowerCase() : res;
+	}
+}
+
+// Every worktree of the repo, or only the target worktree when target-WT scoping is active.
+function trees(cwd, targetWt = null) {
 	const wt = safeSpawn.gitRead(cwd, ['worktree', 'list', '--porcelain'], { encoding: 'utf8' });
-	const list = wt.status === 0 ? [...wt.stdout.matchAll(/^worktree (.+)$/gm)].map((m) => m[1].trim()) : [cwd];
+	let list = wt.status === 0 ? [...wt.stdout.matchAll(/^worktree (.+)$/gm)].map((m) => m[1].trim()) : [cwd];
+	if (targetWt) {
+		const want = normPath(targetWt);
+		const matched = list.filter((t) => normPath(t) === want);
+		list = matched.length ? matched : [targetWt];
+	}
 	const out = {};
 	for (const t of list) {
 		const s = fs.existsSync(t) ? status(t) : '';
@@ -85,12 +120,13 @@ function trees(cwd) {
 
 function main(input) {
 	const cwd = input.cwd || process.cwd();
+	const targetWt = resolveTargetWorktree(input, cwd);
 	// Keyed by agent too: checkers started by one session share its session_id.
 	const key = `${input.session_id || 'none'}-${input.agent_id || 'main'}`.replace(/[^\w-]/g, '');
 	const snap = path.join(os.tmpdir(), `kit-clean-tree-${key}.json`);
 	if (input.hook_event_name === 'PreToolUse') {
 		if (fs.existsSync(snap)) return 0;
-		const now = trees(cwd);
+		const now = trees(cwd, targetWt);
 		if (now) fs.writeFileSync(snap, JSON.stringify(now));
 		return 0;
 	}
@@ -99,7 +135,7 @@ function main(input) {
 	fs.rmSync(snap, { force: true });
 	// The second stop attempt: the checker was already told, so it may finish.
 	if (input.stop_hook_active) return 0;
-	const now = trees(cwd);
+	const now = trees(cwd, targetWt);
 	if (!now) return 0;
 	const changed = Object.keys({ ...before, ...now }).filter((t) => before[t] !== now[t]);
 	if (!changed.length) return 0;
