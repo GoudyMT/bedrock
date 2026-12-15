@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
 import { runHook, gitTree } from './kit-helpers.mjs';
 
 const { dollars, reportDollars } = createRequire(import.meta.url)('../user/kit-hooks/prices.cjs');
@@ -671,4 +672,32 @@ test('call-cap adopts lock-core nested budgets, Checker 60K cap, live drift-trip
 	assert.equal(leadJson.permissionDecision, undefined, 'lead handoff advisory must never hard-block');
 	assert.match(String(leadJson.additionalContext || ''), /260,500|250,000|handoff/i);
 	assert.equal(fs.existsSync(path.join(repo, '.kit', 'lead-handoff-state.json')), true, 'lead handoff must write .kit/lead-handoff-state.json');
+});
+
+// why: catches evaluateDriftTripwire reading files from the main checkout (dirname of the common dir) instead of the linked worktree, and a Try-1 inner budget out of step with kit-start.cjs
+test('call-cap drift tripwire reads the linked worktree, and Try-1 inner budget is 3000 ms', async () => {
+	const cap = createRequire(import.meta.url)('../user/kit-hooks/call-cap.cjs');
+	assert.equal(cap.budgetsFor(10000).try1.innerMs, 3000, 'Try-1 inner budget must match kit-start.cjs (5500/3000)');
+	assert.equal(cap.hasInversion(cap.budgetsFor(6000)), false);
+
+	const repo = kitTemp.makeTemp('cap-drift-wt-');
+	const g = (cwd, ...a) => spawnSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' });
+	assert.equal(g(repo, 'init', '-q', '-b', 'main').status, 0);
+	fs.writeFileSync(path.join(repo, 'pinned.txt'), 'original\n');
+	assert.equal(g(repo, 'add', '.').status, 0);
+	assert.equal(g(repo, 'commit', '-q', '-m', 'chore: init').status, 0);
+	const wt = path.join(kitTemp.makeTemp('cap-drift-wt2-'), 'wt');
+	const added = g(repo, 'worktree', 'add', '-q', wt);
+	assert.equal(added.status, 0, added.stderr);
+	const common = g(wt, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.trim();
+
+	const driftMod = await import('../user/kit-tools/drift-tripwire.mjs');
+	driftMod.writeInvariantTable(path.join(common, 'INVARIANT_TABLE.json'), driftMod.buildInvariantTable(wt, ['pinned.txt']));
+	// Only the worktree copy drifts; the main checkout keeps the pinned bytes.
+	fs.writeFileSync(path.join(wt, 'pinned.txt'), 'mutated in worktree\n');
+	const sub = path.join(wt, 'sub');
+	fs.mkdirSync(sub);
+	const obs = cap.evaluateDriftTripwire({ cwd: sub, agent_id: 'b1', tool_name: 'Read', tool_input: { file_path: 'pinned.txt' } }, { mode: 'observe' });
+	assert.equal(obs.allow, true, 'observe mode must not hard-block');
+	assert.equal(obs.staleSha, true, `drift must be read from the worktree top, not the main checkout: ${JSON.stringify(obs)}`);
 });

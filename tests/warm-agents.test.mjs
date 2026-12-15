@@ -17,7 +17,7 @@ kitTemp.sessionRoot();
 const require = createRequire(import.meta.url);
 const HOOK_DIR = path.resolve('user/kit-hooks');
 const WARM = path.resolve('user/kit-tools/warm.mjs');
-const LIMIT = 150000;
+const LIMIT = 110000;
 
 function isolatedEnv(extra = {}) {
 	const home = kitTemp.makeTemp('warm-home-');
@@ -103,7 +103,7 @@ test('a fresh tester spawn is held while a tester of that lane is open and under
 	const dir = repo();
 	const [held, otherLane, noLane, builder] = checkInputs(dir, s, [spawn('tester', 'A'), spawn('tester', 'B'), spawn('tester', null), spawn('builder', 'A')]);
 	assert.ok(denied(held), `the fresh tester is held, got ${JSON.stringify(held)}`);
-	assert.match(reason(held), /a tester of lane A is open \(agent a1, 50000 tokens, under 150000\): continue it with SendMessage/); // pin: 1 (the lead acts on this hold)
+	assert.match(reason(held), /a tester of lane A is open \(agent a1, 50000 tokens, under 110000\): continue it with SendMessage/); // pin: 1 (the lead acts on this hold)
 	assert.equal(otherLane, null, 'another lane is not held');
 	assert.equal(noLane, null, 'a spawn with no Lane line is not held');
 	assert.equal(builder, null, 'a builder is not held by an open tester');
@@ -140,18 +140,18 @@ test('a SendMessage to an agent over the limit is held and says reset', () => {
 	const dir = repo();
 	const [over, under] = checkInputs(dir, s, [message('a2'), message('a1')]);
 	assert.ok(denied(over), `the message to the agent over the limit is held, got ${JSON.stringify(over)}`);
-	assert.match(reason(over), /agent a2 is at 200000 tokens, over 150000: reset it \(spawn a fresh one and log the reset with warm\.mjs reset\)/); // pin: 1 (the lead acts on this hold)
+	assert.match(reason(over), /agent a2 is at 200000 tokens, over 110000: reset it \(spawn a fresh one and log the reset with warm\.mjs reset\)/); // pin: 1 (the lead acts on this hold)
 	assert.equal(under, null, 'a message to an agent under the limit goes through');
 	const edge = session();
 	agent(edge, 'e2', { role: 'tester', lane: 'E', tokens: LIMIT });
 	agent(edge, 's1', { role: 'tester', lane: 'C', calls: [100000, 90000, 80000] });
 	const [atLimit, byLast] = checkInputs(dir, edge, [message('e2'), message('s1')]);
-	assert.ok(denied(atLimit), `a message to an agent at 150000 is refused, got ${JSON.stringify(atLimit)}`);
-	assert.match(reason(atLimit), /agent e2 is at 150000 tokens, over 150000/);
+	assert.ok(denied(atLimit), `a message to an agent at 110000 is refused, got ${JSON.stringify(atLimit)}`);
+	assert.match(reason(atLimit), /agent e2 is at 110000 tokens, over 110000/);
 	assert.equal(byLast, null, 'a streamed agent whose last call is 80000 is under the limit, whatever the sum');
 	const viaGuard = guardRun(dir, s, 'SendMessage', { to: 'a2', message: 'next unit' });
 	assert.equal(viaGuard.permissionDecision, 'deny', `guard.cjs routes SendMessage to agent-model.cjs, got ${JSON.stringify(viaGuard)}`);
-	assert.match(viaGuard.permissionDecisionReason || '', /agent a2 is at 200000 tokens, over 150000: reset it/);
+	assert.match(viaGuard.permissionDecisionReason || '', /agent a2 is at 200000 tokens, over 110000: reset it/);
 	assert.equal(guardRun(dir, s, 'SendMessage', { to: 'a1', message: 'next unit' }).permissionDecision, undefined, 'a message under the limit passes through guard.cjs');
 	const holds = JSON.parse(fs.readFileSync(path.join(HOOK_DIR, 'holds.json'), 'utf8')).holds;
 	assert.deepEqual(holds.filter((h) => h.id === 'warm-agents').map((h) => h.mode), ['enforce'], 'holds.json lists warm-agents in enforce mode');
@@ -1159,4 +1159,29 @@ test('warm.mjs keep-alive CLI subcommand returns keep-alive plan JSON', () => {
 	const out = JSON.parse(r.stdout.trim());
 	assert.equal(out.action, 'KEEP_WARM');
 	assert.ok(out.keeperPlan && typeof out.keeperPlan === 'object');
+});
+
+// why: catches keep-alive exiting 0 on a latch hook fault, giving non-Claude providers Claude --fork-session args, or accepting NaN flags
+test('warm.mjs keep-alive exits 2 on a latch fault or bad numeric flag, and a non-Claude provider gets no fork-session args', () => {
+	const run = (args) => spawnSync(process.execPath, [WARM, 'keep-alive', ...args], { encoding: 'utf8' });
+	const common = kitTemp.makeTemp('warm-keepalive-fault-');
+
+	// A latch that is a folder, not a file, is a hook fault: exit 2.
+	fs.mkdirSync(path.join(common, 'evt-0401-rollback.json'));
+	const fault = run(['--common', common, '--role', 'builder', '--tokens', '40000', '--remaining-units', '2']);
+	assert.equal(fault.status, 2, `latch hook fault must exit 2: ${fault.stdout}${fault.stderr}`);
+	fs.rmSync(path.join(common, 'evt-0401-rollback.json'), { recursive: true, force: true });
+
+	// Non-Claude provider with no --family: ACP transport, never Claude fork-session ping args.
+	const agy = run(['--common', common, '--provider', 'agy', '--role', 'builder', '--tokens', '40000', '--remaining-units', '2', '--idle-ms', '60000']);
+	assert.equal(agy.status, 0, agy.stdout + agy.stderr);
+	const agyOut = JSON.parse(agy.stdout.trim());
+	const agyArgs = (agyOut.keeperPlan && agyOut.keeperPlan.args) || [];
+	assert.equal(agyArgs.includes('--fork-session'), false, `non-Claude provider must not get --fork-session: ${agy.stdout}`);
+
+	// Numeric flags must be finite and >= 0.
+	for (const bad of [['--tokens', 'abc'], ['--idle-ms', '-5'], ['--pings', 'NaN'], ['--capsule-tokens', 'Infinity']]) {
+		const r = run(['--common', common, '--role', 'builder', ...bad]);
+		assert.equal(r.status, 2, `${bad.join(' ')} must exit 2: ${r.stdout}${r.stderr}`);
+	}
 });

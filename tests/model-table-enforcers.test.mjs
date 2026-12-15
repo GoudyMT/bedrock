@@ -583,6 +583,39 @@ test('U4 agent-model.cjs: EVT-0401 L2 (B4 rotateCapsule, lane<=4, lookahead<=1, 
 		fs.mkdirSync(path.join(linkCommon, 'evt-0418-recall-rollback.json'));
 		const rb1 = hook.evaluateSeatLicence({ commonDir: linkCommon, role: 'builder', model: 'gemini-4-hydrogen', effort: 'medium', anchorsDoc });
 		assert.deepEqual([rb1.ok, rb1.exitCode, rb1.hookFault], [false, 2, true], 'RB1: non-file evt-0418 latch is exit 2 hookFault');
+
+		// Seat licences honor lic.roles, the doc's minK / maxControlRate floors, and step a retried rank-1 seat up before ALLOW.
+		const cleanCommon = makeTemp('u4-am-lic-');
+		const roleMiss = hook.evaluateSeatLicence({ commonDir: cleanCommon, role: 'orchestrator', model: 'gemini-3.8-flash', effort: 'medium', anchorsDoc });
+		assert.equal(roleMiss.ok, false, `a licence whose roles omit the spawn role must not license it: ${JSON.stringify(roleMiss)}`);
+		assert.equal(roleMiss.code, 'UNLICENSED_SEAT');
+		const roleHit = hook.evaluateSeatLicence({ commonDir: cleanCommon, role: 'builder', model: 'gemini-3.8-flash', effort: 'medium', anchorsDoc });
+		assert.equal(roleHit.ok, true, JSON.stringify(roleHit));
+		const minKMiss = hook.evaluateSeatLicence({ commonDir: cleanCommon, role: 'builder', model: 'gemini-3.8-flash', effort: 'medium', anchorsDoc: { ...anchorsDoc, minK: 4 } });
+		assert.equal(minKMiss.code, 'UNLICENSED_SEAT', 'doc minK above a licence k voids it');
+		const ctlMiss = hook.evaluateSeatLicence({ commonDir: cleanCommon, role: 'builder', model: 'gemini-3.8-flash', effort: 'medium', anchorsDoc: { ...anchorsDoc, maxControlRate: 0.1 } });
+		assert.equal(ctlMiss.code, 'UNLICENSED_SEAT', 'doc maxControlRate below a licence controlRate voids it');
+		const retried = hook.evaluateSeatLicence({ commonDir: cleanCommon, role: 'builder', model: 'gemini-3.8-flash', effort: 'medium', retries: 1, anchorsDoc });
+		assert.equal(retried.action, 'STEP_UP', `a retried rank-1 non-Claude seat must step up, not ALLOW: ${JSON.stringify(retried)}`);
+		assert.equal(retried.stepUpTo, 'gemini-4-hydrogen');
+
+		// Warm limit for builder/tester is the 110K worker cap: an agent at 120K is no longer held open, and SendMessage to it is refused.
+		writeAgent('a2', 'builder', 'L2', 120000);
+		const past110 = hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'builder', prompt: 'Role: builder\nLane: L2\nBuild.' }, cwd: repo, transcript_path: transcript });
+		assert.equal(past110, null, `a builder past the 110K worker cap must not hold its lane: ${JSON.stringify(past110)}`);
+		const msg110 = hook.check({ tool_name: 'SendMessage', tool_input: { to: 'a2', message: 'next unit' }, cwd: repo, transcript_path: transcript });
+		assert.equal(denied(msg110), true, 'SendMessage to an agent past the 110K worker cap must be refused');
+		assert.match(whyOf(msg110), /110000/);
+
+		// EVT-0401 rollback latch active: cold mode refuses every lane-bearing spawn, a typed role or not.
+		const rbLatch = path.join(common, 'evt-0401-rollback.json');
+		fs.writeFileSync(rbLatch, `${JSON.stringify({ active: true, reason: 'soak_abort', at: new Date().toISOString() })}\n`);
+		const coldBuilder = hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'builder', prompt: 'Role: builder\nLane: L1\nBuild.' }, cwd: repo, transcript_path: transcript });
+		assert.equal(denied(coldBuilder), true, 'cold mode must refuse a lane-bearing builder spawn');
+		assert.match(whyOf(coldBuilder), /cold mode/i);
+		const coldGeneral = hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'general-purpose', prompt: 'Lane: L6\nScan the files.' }, cwd: repo, transcript_path: transcript });
+		assert.equal(denied(coldGeneral), true, 'cold mode must refuse a lane-bearing spawn with no warm role');
+		fs.rmSync(rbLatch, { force: true });
 	} finally {
 		if (prev.a === undefined) delete process.env.KIT_CLAUDE_HOME; else process.env.KIT_CLAUDE_HOME = prev.a;
 		if (prev.b === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = prev.b;

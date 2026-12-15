@@ -1002,6 +1002,12 @@ test('agy-adapter enforces L2 warm-lane bounds and supports opt-in Lead self-han
 	assert.equal(ahead2.decision, 'deny', `lookahead > 1 must be denied: ${JSON.stringify(ahead2)}`);
 	assert.match(String(ahead2.reason), /lookahead/i);
 
+	// Allow controls (R4-F1): lane 4 and lookahead 1 sit at the caps and are never refused by the cap checks.
+	const lane4 = callAgent({ task: 'Lane: 4\nBuild unit.', role: 'implementation', lane: 4 });
+	assert.doesNotMatch(String(lane4 && lane4.reason), /exceeds the 4-lane cap/, `lane 4 must pass the lane cap: ${JSON.stringify(lane4)}`);
+	const ahead1 = callAgent({ task: 'Lane: 1\nLookahead: 1\nWrite tests.', role: 'test', lane: 1, lookahead: 1 });
+	assert.doesNotMatch(String(ahead1 && ahead1.reason), /exceeds the 1-unit lookahead cap/, `lookahead 1 must pass the lookahead cap: ${JSON.stringify(ahead1)}`);
+
 	const warmChk = callAgent({ task: 'Lane: 1\nVerify unit.', role: 'review', subagent_type: 'checker', warmLane: true });
 	assert.equal(warmChk.decision, 'deny', `warm checker spawn must be denied: ${JSON.stringify(warmChk)}`);
 	assert.match(String(warmChk.reason), /checker/i);

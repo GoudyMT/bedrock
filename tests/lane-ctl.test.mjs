@@ -362,3 +362,65 @@ test('lane-ctl enforces provisional two-phase RED HMAC, required rotateCapsule b
 	const badProv = mod.verifyCommitMsg(msgFile, { cwd: dir, commonDir: common, baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40), key: secret });
 	assert.equal(badProv.exitCode, 1, 'bogus two-phase RED row must be rejected');
 });
+
+// why: catches checkInterfaceFreeze/recordFreshCheckerReview bumping the lane epoch past the unit-lock header, so flush -> review -> commit never unblocks
+test('lane-ctl flush -> fresh checker review -> commit unblocks, and cold mode still holds a flushed lane', async () => {
+	const mod = await import(pathToFileURL(MOD).href);
+	const { dir, common, g } = makeGitRepo('lane-unblock-');
+	const sha1 = crypto.createHash('sha256').update('v1').digest('hex');
+	const sha2 = crypto.createHash('sha256').update('v2').digest('hex');
+	const msgFile = path.join(dir, 'COMMIT_MSG');
+	fs.writeFileSync(msgFile, 'test: add sample test\n');
+	const latchPath = path.join(common, 'evt-0401-rollback.json');
+
+	// A checkout with no lane header passes even when the latch is a fault (a folder, not a file).
+	fs.mkdirSync(latchPath);
+	assert.equal(mod.verifyCommitMsg(msgFile, { cwd: dir, commonDir: common }).exitCode, 0, 'non-lane commit must not be blocked by a latch fault');
+	fs.rmSync(latchPath, { recursive: true, force: true });
+
+	const opened = mod.openLane(common, { lane: 'L1', worktree: dir, role: 'tester', files: ['tests/x.test.mjs'], lookahead: 1, deps: ['d'], pinnedInterfaces: { d: sha1 } });
+	assert.equal(opened.ok, true, JSON.stringify(opened));
+	const listPath = g('rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt').stdout.trim();
+	fs.writeFileSync(listPath, `# lane L1\n# role tester\n# epoch ${opened.epoch}\n# worktree ${dir}\ntests/x.test.mjs\n`);
+	assert.equal(mod.verifyCommitMsg(msgFile, { cwd: dir, commonDir: common }).exitCode, 0);
+
+	const flushed = mod.checkInterfaceFreeze(common, { lane: 'L1', currentInterfaces: { d: sha2 } });
+	assert.equal(flushed.flushed, true);
+	assert.equal(mod.readLaneState(common).lanes.L1.epoch, opened.epoch, 'flush must keep the lane epoch aligned with the unit-lock header');
+	assert.equal(mod.verifyCommitMsg(msgFile, { cwd: dir, commonDir: common }).exitCode, 1, 'flushed lane blocks');
+
+	// Cold mode (latch active) does not lift a flushed lane.
+	assert.equal(mod.tripRollbackLatch({ commonDir: common, reason: 'soak_abort' }).ok, true);
+	const cold = mod.verifyCommitMsg(msgFile, { cwd: dir, commonDir: common });
+	assert.equal(cold.exitCode, 1, `cold mode must still hold a flushed lane: ${JSON.stringify(cold)}`);
+	assert.equal(mod.resetRollbackLatch({ commonDir: common, env: {}, isTTY: true }).ok, true);
+
+	const rev = mod.recordFreshCheckerReview(common, { lane: 'L1', checkerAgentId: 'chk-fresh-1', commitSha: 'a'.repeat(40) });
+	assert.equal(rev.ok, true, JSON.stringify(rev));
+	assert.equal(mod.readLaneState(common).lanes.L1.epoch, opened.epoch, 'review must keep the lane epoch aligned');
+	const unblocked = mod.verifyCommitMsg(msgFile, { cwd: dir, commonDir: common });
+	assert.equal(unblocked.exitCode, 0, `commit must unblock after a fresh checker review: ${JSON.stringify(unblocked)}`);
+});
+
+// why: catches verifyAndConsumeRotateCapsule accepting a receipt past RECEIPT_TTL_MS
+test('lane-ctl rotateCapsule receipt expires past RECEIPT_TTL_MS', async () => {
+	const mod = await import(pathToFileURL(MOD).href);
+	const { dir, common } = makeGitRepo('lane-ttl-');
+	const secret = Buffer.from('abcdef0123456789abcdef0123456789', 'utf8');
+	assert.equal(mod.openLane(common, { lane: 'L1', worktree: dir, role: 'builder', files: ['src/a.js'] }).ok, true);
+	const issued = mod.issueRotateCapsule(common, { lane: 'L1', role: 'builder', oldAgentId: 'a1', capsule: 'cap1', secret });
+	assert.equal(issued.ok, true, JSON.stringify(issued));
+	const realNow = Date.now;
+	const later = realNow() + mod.RECEIPT_TTL_MS + 60000;
+	Date.now = () => later;
+	let res;
+	try {
+		res = mod.verifyAndConsumeRotateCapsule(common, { receipt: issued.receipt, expectedOldAgentId: 'a1', lane: 'L1', role: 'builder', secret });
+	} finally {
+		Date.now = realNow;
+	}
+	assert.equal(res.ok, false, 'expired receipt must be refused');
+	assert.equal(res.reason, 'expired_receipt');
+	const fresh = mod.issueRotateCapsule(common, { lane: 'L1', role: 'builder', oldAgentId: 'a2', capsule: 'cap2', secret });
+	assert.equal(mod.verifyAndConsumeRotateCapsule(common, { receipt: fresh.receipt, expectedOldAgentId: 'a2', lane: 'L1', role: 'builder', secret }).ok, true, 'a fresh receipt is consumed');
+});
