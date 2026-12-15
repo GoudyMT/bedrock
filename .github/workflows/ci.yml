@@ -58,21 +58,6 @@ jobs:
           git config --global user.email "kit-ci@users.noreply.github.com"
           git config --global init.defaultBranch main
 
-      # EVT-0421: give PR runners a local main ref at GITHUB_SHA (matching main pushes) while staying detached.
-      - name: PR main ref parity
-        if: github.event_name == 'pull_request'
-        shell: bash
-        env:
-          KIT_PR_REF_PARITY: ${{ vars.KIT_PR_REF_PARITY }}
-        run: |
-          if [ "${GITHUB_ACTIONS:-}" != "true" ]; then echo "not in GitHub Actions: skipping PR main ref parity"; exit 0; fi
-          if [ "${KIT_PR_REF_PARITY:-}" = "0" ]; then echo "KIT_PR_REF_PARITY=0: skipping PR main ref parity"; exit 0; fi
-          if [[ ! "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then echo "invalid GITHUB_SHA: ${GITHUB_SHA:-<empty>}" >&2; exit 1; fi
-          head_sha="$(git rev-parse --verify --quiet 'HEAD^{commit}')" || { echo "cannot resolve HEAD^{commit}" >&2; exit 1; }
-          head_sha="${head_sha%$'\r'}"
-          if [ "$GITHUB_SHA" != "$head_sha" ]; then echo "GITHUB_SHA ($GITHUB_SHA) != HEAD ($head_sha)" >&2; exit 1; fi
-          git branch -f main "$GITHUB_SHA"
-
       # K128 (build 17): the spawn check below judges this PR, so it runs the base commit's copy, unpacked before any of
       # the PR's code runs.
       - name: The base commit's scripts
@@ -98,6 +83,21 @@ jobs:
         run: |
           S="$RUNNER_TEMP/base/scripts/spawn-check.mjs"; [ -f "$S" ] || { echo "the base has no spawn-check.mjs: this PR's copy runs"; S=scripts/spawn-check.mjs; }
           node "$S" .
+
+      # EVT-0421: give PR runners a local main ref at GITHUB_SHA (matching main pushes) while staying detached.
+      - name: PR main ref parity
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          KIT_PR_REF_PARITY: ${{ vars.KIT_PR_REF_PARITY }}
+        run: |
+          if [ "${GITHUB_ACTIONS:-}" != "true" ]; then echo "not in GitHub Actions: skipping PR main ref parity"; exit 0; fi
+          if [ "${KIT_PR_REF_PARITY:-}" = "0" ]; then echo "KIT_PR_REF_PARITY=0: skipping PR main ref parity"; exit 0; fi
+          if [[ ! "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then echo "invalid GITHUB_SHA: ${GITHUB_SHA:-<empty>}" >&2; exit 1; fi
+          head_sha="$(git rev-parse --verify --quiet 'HEAD^{commit}')" || { echo "cannot resolve HEAD^{commit}" >&2; exit 1; }
+          head_sha="${head_sha%$'\r'}"
+          if [ "$GITHUB_SHA" != "$head_sha" ]; then echo "GITHUB_SHA ($GITHUB_SHA) != HEAD ($head_sha)" >&2; exit 1; fi
+          git branch -f main "$GITHUB_SHA"
 
       # Push to main: this runner's slice of every test, through the guarded runner, recording its part of the coverage map.
       # The map-merge job joins the parts into the whole map.
@@ -232,21 +232,6 @@ jobs:
           git config --global user.email "kit-ci@users.noreply.github.com"
           git config --global init.defaultBranch main
 
-      # EVT-0421: give PR runners a local main ref at GITHUB_SHA (matching main pushes) while staying detached.
-      - name: PR main ref parity
-        if: github.event_name == 'pull_request'
-        shell: bash
-        env:
-          KIT_PR_REF_PARITY: ${{ vars.KIT_PR_REF_PARITY }}
-        run: |
-          if [ "${GITHUB_ACTIONS:-}" != "true" ]; then echo "not in GitHub Actions: skipping PR main ref parity"; exit 0; fi
-          if [ "${KIT_PR_REF_PARITY:-}" = "0" ]; then echo "KIT_PR_REF_PARITY=0: skipping PR main ref parity"; exit 0; fi
-          if [[ ! "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then echo "invalid GITHUB_SHA: ${GITHUB_SHA:-<empty>}" >&2; exit 1; fi
-          head_sha="$(git rev-parse --verify --quiet 'HEAD^{commit}')" || { echo "cannot resolve HEAD^{commit}" >&2; exit 1; }
-          head_sha="${head_sha%$'\r'}"
-          if [ "$GITHUB_SHA" != "$head_sha" ]; then echo "GITHUB_SHA ($GITHUB_SHA) != HEAD ($head_sha)" >&2; exit 1; fi
-          git branch -f main "$GITHUB_SHA"
-
       # K128 (build 17): the test check runs the base commit's copy, unpacked before any of the PR's code runs. It runs
       # the PR's tests itself, which then share its machine: that limit is named in the build record. The workflow file
       # itself still comes from the PR; the ruleset that stops that is the owner's (K31).
@@ -264,22 +249,6 @@ jobs:
           # RETRO-G1: the base's parity settings travel with its scripts.
           if git cat-file -e "$BASE_SHA:kit.config.json" 2> /dev/null; then git archive "$BASE_SHA" kit.config.json | tar -x -C "$B"; fi
 
-      # EVT-0401 L4 R2-2: CI unit-check backstop verifies commit-range RED->GREEN discipline on every PR (slice 0).
-      # K128/E-3: base-copy judge runs before any step that executes PR code. It reads only git history, so it runs
-      # before the Test check, where PR tests could tamper with $RUNNER_TEMP/base/user/kit-tools/unit-check.mjs.
-      - name: Unit check backstop
-        if: ${{ !cancelled() }}
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          [[ "$SLICE" =~ ^[0-9]+$ ]] || { echo "the slice value is not an integer" >&2; exit 1; }
-          [ "$SLICE" = "0" ] || exit 0
-          U="$RUNNER_TEMP/base/user/kit-tools/unit-check.mjs"
-          grep -qs -- 'ci-unit-check' "$U" || { echo "the base has no ci-unit-check mode in unit-check.mjs: this PR's copy runs"; U=user/kit-tools/unit-check.mjs; }
-          node "$U" "$BASE_SHA..$PR_HEAD" --repo . --mode ci-unit-check
-
       - name: Test check
         id: check
         if: ${{ !cancelled() }}
@@ -293,6 +262,21 @@ jobs:
           if ! git diff --quiet "$BASE_SHA" HEAD -- VERSION; then record=(--record "docs/builds/$(tr -d '\r\n' < VERSION).json"); fi
           G="$RUNNER_TEMP/base"; [ -f "$G/scripts/test-check.mjs" ] || { echo "the base has no scripts/test-check.mjs: this PR's copy runs"; G=.; }
           node "$G/scripts/test-check.mjs" "$BASE_SHA" --strict --slice "$SLICE/$CHECK_N" --budget 120 "${record[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # EVT-0421: give PR runners a local main ref at GITHUB_SHA (matching main pushes) while staying detached.
+      - name: PR main ref parity
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          KIT_PR_REF_PARITY: ${{ vars.KIT_PR_REF_PARITY }}
+        run: |
+          if [ "${GITHUB_ACTIONS:-}" != "true" ]; then echo "not in GitHub Actions: skipping PR main ref parity"; exit 0; fi
+          if [ "${KIT_PR_REF_PARITY:-}" = "0" ]; then echo "KIT_PR_REF_PARITY=0: skipping PR main ref parity"; exit 0; fi
+          if [[ ! "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then echo "invalid GITHUB_SHA: ${GITHUB_SHA:-<empty>}" >&2; exit 1; fi
+          head_sha="$(git rev-parse --verify --quiet 'HEAD^{commit}')" || { echo "cannot resolve HEAD^{commit}" >&2; exit 1; }
+          head_sha="${head_sha%$'\r'}"
+          if [ "$GITHUB_SHA" != "$head_sha" ]; then echo "GITHUB_SHA ($GITHUB_SHA) != HEAD ($head_sha)" >&2; exit 1; fi
+          git branch -f main "$GITHUB_SHA"
 
       # E-3: the PR's own copy runs too, after the base's, since it runs the PR's code; a PR that weakens the check
       # cannot hide behind the base's copy. With no base copy the step above already ran this one.
@@ -954,6 +938,19 @@ jobs:
           if [ -n "$BASE_SHA" ] && git diff --name-only "$BASE_SHA" HEAD -- scripts | grep -qxFf <(printf '%s\n' "$deps"); then echo "this PR changes scripts/kit.mjs or a module it imports: the PR's own copy builds in the last steps"; exit 0; fi
           KIT_CHECK_ROOT=. node "$K" build
           git diff --exit-code
+
+      # EVT-0401 L4 R2-2: CI unit-check backstop verifies commit-range RED->GREEN discipline on every PR (base copy, 0 PR code in static).
+      - name: Unit check backstop
+        id: unitcheck
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          U="$RUNNER_TEMP/base/user/kit-tools/unit-check.mjs"
+          grep -qs -- 'ci-unit-check' "$U" || { echo "the base has no ci-unit-check mode in unit-check.mjs: this PR's copy runs"; U=user/kit-tools/unit-check.mjs; }
+          node "$U" "$BASE_SHA..$PR_HEAD" --repo . --mode ci-unit-check
 
       # N11: every workflow is linted, its expressions and its shell steps. The release file is pinned by its sha256, so
       # a replaced download fails here before it runs.
