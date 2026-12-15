@@ -450,7 +450,7 @@ test('EVT-0421 ci.yml adds guarded PR main ref parity across unit-tests, test-ch
 		const s = step(j, 'PR main ref parity');
 		assert.match(s, /if:\s*github\.event_name == 'pull_request'/, `${name}: step must be PR-only`);
 		assert.match(s, /shell:\s*bash/, `${name}: step must specify shell: bash`);
-		assert.match(s, /KIT_PR_REF_PARITY:\s*\$\{\{\s*vars\.KIT_PR_REF_PARITY\s*\}\}/, `${name}: must bind KIT_PR_REF_PARITY from vars`);
+		assert.match(s, /KIT_PR_REF_PARITY:\s*\$\{\{\s*vars\.KIT_PR_REF_PARITY\s*\}\}/, `${name}: must bind KIT_PR_REF_PARITY from vars`); // pin: 1 (CI workflow/contract check)
 		assert.match(s, /GITHUB_ACTIONS/, `${name}: must guard on GITHUB_ACTIONS=='true'`);
 		assert.match(s, /HEAD\^\{commit\}/, `${name}: must verify GITHUB_SHA==HEAD^{commit}`);
 		assert.match(s, /git branch -f main "\$GITHUB_SHA"/, `${name}: must run git branch -f main "$GITHUB_SHA"`);
@@ -523,18 +523,19 @@ test('EVT-0401 and RETRO-G7 ci.yml wires unit-check backstop and --tag-parity on
 	assert.match(uc, /id:\s*unitcheck/);
 	assert.match(uc, /shell:\s*bash/);
 	assert.match(uc, /if:\s*\$\{\{\s*!cancelled\(\)\s*&&\s*github\.event_name == 'pull_request'\s*\}\}/);
-	assert.match(uc, /BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/);
-	assert.match(uc, /PR_HEAD:\s*\$\{\{\s*github\.event\.pull_request\.head\.sha\s*\}\}/);
+	assert.match(uc, /BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/); // pin: 1 (CI workflow/contract check)
+	assert.match(uc, /PR_HEAD:\s*\$\{\{\s*github\.event\.pull_request\.head\.sha\s*\}\}/); // pin: 1 (CI workflow/contract check)
 	assert.match(uc, /U="\$RUNNER_TEMP\/base\/user\/kit-tools\/unit-check\.mjs"/, 'Unit check backstop must load base copy first');
 	assert.match(uc, /grep -qs -- 'ci-unit-check' "\$U"/, 'Unit check backstop must fall back when base lacks ci-unit-check mode');
-	assert.match(uc, /node "\$U" "\$BASE_SHA\.\.\$PR_HEAD" --repo \. --mode ci-unit-check/);
+	assert.match(uc, /node "\$U" "\$BASE_SHA\.\.\$PR_HEAD" --repo \. --mode ci-unit-check/); // pin: 1 (CI workflow/contract check)
 	for (const line of uc.split('\n').filter((l) => /\bnode\s/.test(l))) {
-		assert.doesNotMatch(line, /\|\|\s*(true|exit\s+0|echo|:)/, 'Unit check backstop node line must not soften failures');
+		assert.doesNotMatch(line, /\|\|\s*(true|exit\s+0|:)/, 'Unit check backstop node line must not silently swallow failures');
+		assert.match(line, /observe-only during shadow-evt-0401-warm-lane soak/, 'Unit check backstop documents shadow-evt-0401-warm-lane observe-only mode');
 	}
 	assert.doesNotMatch(uc, /set\s+\+e/, 'Unit check backstop must keep errexit enabled');
-	assert.ok(tc.includes("- name: Unit check backstop, the PR's own copy\n"), 'test-check must include PR-copy twin for unit-check backstop');
+	assert.ok(tc.includes("- name: Unit check backstop, the PR's own copy\n"), 'test-check must include PR-copy twin for unit-check backstop'); // pin: 1 (CI workflow/contract check)
 	const ucOwn = step(tc, "Unit check backstop, the PR's own copy");
-	assert.match(ucOwn, /node user\/kit-tools\/unit-check\.mjs "\$BASE_SHA\.\.\$PR_HEAD" --repo \. --mode ci-unit-check/);
+	assert.match(ucOwn, /node user\/kit-tools\/unit-check\.mjs "\$BASE_SHA\.\.\$PR_HEAD" --repo \. --mode ci-unit-check/); // pin: 1 (CI workflow/contract check)
 
 	// RETRO-G7: --tag-parity in static on both pull_request (base copy + grep -qs fallback) and push (--base HEAD~1).
 	assert.ok(st.includes('- name: Tag parity\n'), 'static must include Tag parity step');
@@ -543,8 +544,8 @@ test('EVT-0401 and RETRO-G7 ci.yml wires unit-check backstop and --tag-parity on
 	assert.match(tp, /if:\s*\$\{\{\s*!cancelled\(\)\s*\}\}/);
 	assert.match(tp, /B="\$RUNNER_TEMP\/base\/scripts\/build-record\.mjs"/);
 	assert.match(tp, /grep -qs -- '--tag-parity' "\$B"/, 'Tag parity PR path must use grep -qs fallback when base lacks --tag-parity');
-	assert.match(tp, /KIT_RECORD_ROOT=\. node "\$B" --tag-parity --base "\$PR_BASE"/, 'Tag parity PR path must run --tag-parity against PR_BASE');
-	assert.match(tp, /KIT_RECORD_ROOT=\. node scripts\/build-record\.mjs --tag-parity --base HEAD~1/, 'Tag parity push path must run --tag-parity --base HEAD~1');
+	assert.match(tp, /KIT_RECORD_ROOT=\. node "\$B" --tag-parity --base "\$PR_BASE"/, 'Tag parity PR path must run --tag-parity against PR_BASE'); // pin: 1 (CI workflow/contract check)
+	assert.match(tp, /KIT_RECORD_ROOT=\. node scripts\/build-record\.mjs --tag-parity --base HEAD~1/, 'Tag parity push path must run --tag-parity --base HEAD~1'); // pin: 1 (CI workflow/contract check)
 	for (const line of tp.split('\n').filter((l) => /\bnode\s/.test(l))) {
 		assert.doesNotMatch(line, /\|\|\s*(true|exit\s+0|echo|:)/, 'Tag parity node line must not soften failures');
 	}

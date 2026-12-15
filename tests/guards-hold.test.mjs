@@ -3403,7 +3403,7 @@ test('R2-F4 R2-F7 guard-outward refuses ANTIGRAVITY_AGENT clearing, KIT_CI_EARLY
 	assert.doesNotMatch(reason('Bash', 'grep -n GH_TOKEN .github/workflows/ci.yml'), /Never by a tool/, 'plain grep of GH_TOKEN passes');
 });
 
-// why: guards kit.role release-copy marker against tool forgery via git config, git -c, git clone -c/--config, and GIT_CONFIG_* env while allowing plain reads
+// why: catches kit.role release-copy marker against tool forgery via git config, git -c, git clone -c/--config, and GIT_CONFIG_* env while allowing plain reads
 test('guard-outward denies setting kit.role via git config, git -c, git clone -c/--config, or env while allowing plain reads', () => {
 	const held = [
 		'git config kit.role release',

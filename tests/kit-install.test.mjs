@@ -2053,7 +2053,7 @@ test('startup diet defaults to off, enforces RULER gate on stage2, honors diet34
   }
 });
 
-// why: guards release-copy install hygiene so installs onto a real config dir refuse dev source checkouts, require owner TTY on cold unmarked installs, apply narrow carveouts, and ignore any env override
+// why: catches release-copy install hygiene so installs onto a real config dir refuse dev source checkouts, require owner TTY on cold unmarked installs, apply narrow carveouts, and ignore any env override
 test('release-copy install guard checks source signals, directional move, TTY, carveouts, and ignores env override', async () => {
   const mod = await import('../scripts/kit.mjs');
   assert.equal(mod.RELEASE_COPY_GUARD_MODE, 'shadow', 'ships in code-constant shadow mode');

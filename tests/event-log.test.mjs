@@ -78,11 +78,15 @@ test('event-log.mjs serializes kit-events.lock with pid+token ownership, writes 
 	// A dead or corrupt holder is reclaimed past 1.5 s inside the 3 s wait (v1 waited 30 s).
 	const c9 = commonDir();
 	fs.writeFileSync(path.join(c9, 'kit-events.lock'), 'not json at all');
-	assert.equal(mod.withEventsLock(c9, () => 'got it'), 'got it', 'a fresh corrupt lock is reclaimed past 1.5 s');
+	let got9;
+	try { got9 = mod.withEventsLock(c9, () => 'got it'); } catch (e) { assert.fail(`fresh corrupt lock must reclaim inside 3 s: ${e.message}`); }
+	assert.equal(got9, 'got it', 'a fresh corrupt lock is reclaimed past 1.5 s');
 	assert.equal(fs.existsSync(path.join(c9, 'kit-events.lock')), false, 'the reclaimed corrupt lock is released after');
 	const c10 = commonDir();
 	fs.writeFileSync(path.join(c10, 'kit-events.lock'), JSON.stringify({ pid: Number(dead.stdout), token: 'gone-fresh', at: new Date().toISOString() }));
-	assert.equal(mod.withEventsLock(c10, () => 'got it'), 'got it', 'a fresh lock of a dead pid is reclaimed past 1.5 s');
+	let got10;
+	try { got10 = mod.withEventsLock(c10, () => 'got it'); } catch (e) { assert.fail(`fresh dead-pid lock must reclaim inside 3 s: ${e.message}`); }
+	assert.equal(got10, 'got it', 'a fresh lock of a dead pid is reclaimed past 1.5 s');
 	assert.equal(fs.existsSync(path.join(c10, 'kit-events.lock')), false, 'the reclaimed dead-pid lock is released after');
 	// A callback that throws, or an async one that rejects, still releases the lock, so the next caller gets it at once.
 	const c11 = commonDir();
@@ -300,7 +304,7 @@ test('recordSubagentSpend books spend over the $35 run cap with recordOverCap, a
 	assert.equal((await mod.recordSpawn(c2, { head: head('a'), usd: 1.5, source: 'api', run: 'run-lead' })).ok, false);
 });
 
-// why: guards SPOF-12 (event-log.mjs takes kit-events.lock through lock-core.cjs: a v2 lock of kind events while the callback runs)
+// why: catches SPOF-12 (event-log.mjs takes kit-events.lock through lock-core.cjs: a v2 lock of kind events while the callback runs)
 test('withEventsLock holds a v2 lock of kind events from lock-core.cjs for the callback and leaves nothing behind', async () => {
 	const mod = await load();
 	need(mod, ['withEventsLock']);
@@ -318,7 +322,7 @@ test('withEventsLock holds a v2 lock of kind events from lock-core.cjs for the c
 	assert.deepEqual(fs.readdirSync(c), [], 'released, with no temp, break or release file left');
 });
 
-// why: guards SPOF-12 (a dead holder is taken over past 1.5 s, not 30 s; a live holder past its 60 s lease is fenced; one inside its lease is waited for)
+// why: catches SPOF-12 (a dead holder is taken over past 1.5 s, not 30 s; a live holder past its 60 s lease is fenced; one inside its lease is waited for)
 test('withEventsLock takes over a dead holder 5 s old and a live one hung past 60 s, and keeps waiting for a live one inside its lease', async () => {
 	const { createRequire } = await import('node:module');
 	const CORE = path.resolve('user/kit-tools/lock-core.cjs');
@@ -349,7 +353,7 @@ test('withEventsLock takes over a dead holder 5 s old and a live one hung past 6
 	assert.equal(readJson(path.join(c4, 'kit-events.lock')).token, 'live-in-lease');
 });
 
-// why: guards SPOF-12 (a link at kit-events.lock is a hook fault, exit 2: no event, lease or spend is written through it)
+// why: catches SPOF-12 (a link at kit-events.lock is a hook fault, exit 2: no event, lease or spend is written through it)
 test('a symlink at kit-events.lock stops withEventsLock, appendEvent and recordSpawn with exitCode 2 and hookFault, and writes nothing through it', async () => {
 	const plantLink = (common, at) => {
 		const target = path.join(common, 'link-target');
@@ -383,7 +387,7 @@ test('a symlink at kit-events.lock stops withEventsLock, appendEvent and recordS
 	assert.equal(fs.existsSync(path.join(c, 'kit-spend-state.json')), false, 'no spend was written');
 });
 
-// why: guards SPOF-12 (the rollback latch puts event-log back on v1: 30 s for a dead holder, never a live one)
+// why: catches SPOF-12 (the rollback latch puts event-log back on v1: 30 s for a dead holder, never a live one)
 test('with spof12-lock-resilience-rollback.json active withEventsLock keeps the v1 30 s rule, and a folder in the latch place is a fault', async () => {
 	const { createRequire } = await import('node:module');
 	const CORE = path.resolve('user/kit-tools/lock-core.cjs');

@@ -639,7 +639,7 @@ test('kit-multi-install tests multi-target install and guards-outside standalone
 // install user must land it, the install record must hash it, and the CI install check must name it with the other guard
 // files a hook loads by path. A hook that loads a kit-tools file the check does not name could go silent on a real machine.
 
-// why: catches SPOF-12 install user not landing lock-core.cjs, or the install record not hashing it (every lock user would fail closed)
+// why: guards rule:outward-acts (install user must land lock-core.cjs and hash it in kit-install.json)
 test('SPOF-12 install user lands kit-tools/lock-core.cjs and the install record holds its hash', () => {
 	assert.ok(fs.existsSync(path.join(KIT, 'user', 'kit-tools', 'lock-core.cjs')), 'user/kit-tools/lock-core.cjs exists in the kit');
 	const { home } = installed();
@@ -658,7 +658,7 @@ test('SPOF-12 ci-install-check.mjs names kit-tools/lock-core.cjs among the guard
 	for (const keep of ['kit-tools/spof20-core.cjs', 'kit-hooks/judgment-guard.cjs', 'kit-tools/judgment-guard.mjs']) assert.ok(m[1].includes(`'${keep}'`), `${keep} stays in the landed list`);
 });
 
-// why: catches SPOF-12 a kit-tools file a pre-push hook loads by path that ci-install-check.mjs never checks (OTHER_GUARD parity between the hooks and the check)
+// why: guards rule:outward-acts (every kit-tools file a pre-push hook loads by path is checked as landed by ci-install-check.mjs)
 test('SPOF-12 every kit-tools file a pre-push hook loads by path is checked as landed, and OTHER_GUARD keeps its three-part rows', () => {
 	const LANDED_LOOP = /for \(const rel of \[([^\]]*)\]\) \{\s*say\(fs\.existsSync\(path\.join\(home, \.\.\.rel\.split\('\/'\)\)\), `install user landed \$\{rel\}`\)/;
 	const src = read('scripts', 'ci-install-check.mjs');

@@ -34,6 +34,7 @@ function plantLink(dir, at) {
 	return target;
 }
 
+// why: catches malformed, oversized, non-ASCII, or symlinked INVARIANT_TABLE.json bypassing validation
 test('INVARIANT_TABLE.json enforces schema, exact 64-hex sha256, <=4096B pure ASCII, and symlink deny', async () => {
 	const m = await load(['INVARIANT_MAX_BYTES', 'buildInvariantTable', 'writeInvariantTable', 'readInvariantTable']);
 	assert.equal(m.INVARIANT_MAX_BYTES, 4096);
@@ -90,6 +91,7 @@ test('INVARIANT_TABLE.json enforces schema, exact 64-hex sha256, <=4096B pure AS
 	}
 });
 
+// why: catches DriftTripwireGuard hard-blocking in shadow observe mode or allowing stale SHAs when enforced
 test('DriftTripwireGuard is observe-only during shadow soak and denies stale-SHA when enforced', async () => {
 	const m = await load(['DriftTripwireGuard', 'buildInvariantTable']);
 	const dir = makeDir();
@@ -120,6 +122,7 @@ test('DriftTripwireGuard is observe-only during shadow soak and denies stale-SHA
 	assert.notEqual(enfStale.expectedSha, enfStale.actualSha);
 });
 
+// why: catches DriftTripwireGuard missing duplicate reads within 15 turns or failing to signal rotate at 2 in 10 turns
 test('DriftTripwireGuard flags dup reads within <=15 turns and signals rotate at >=2 dup reads in 10 turns', async () => {
 	const m = await load(['DriftTripwireGuard', 'DUP_WINDOW_TURNS', 'ROTATE_THRESHOLD', 'ROTATE_WINDOW_TURNS']);
 	assert.equal(m.DUP_WINDOW_TURNS, 15);
@@ -151,6 +154,7 @@ test('DriftTripwireGuard flags dup reads within <=15 turns and signals rotate at
 	assert.equal(r4.rotate, false);
 });
 
+// why: catches evaluateToolCall dropping stale-SHA or duplicate-read tracking for live hook callers
 test('evaluateToolCall combines stale-SHA check and dup-read/rotate tracking for live hook callers', async () => {
 	const m = await load(['DriftTripwireGuard', 'buildInvariantTable']);
 	const dir = makeDir();
@@ -172,6 +176,7 @@ test('evaluateToolCall combines stale-SHA check and dup-read/rotate tracking for
 });
 
 
+// why: catches absolute paths failing to match relative pins or lost dup-read state across toState/fromState
 test('DriftTripwireGuard relativizes absolute paths against rootDir and round-trips state via toState/fromState', async () => {
 	const m = await load(['DriftTripwireGuard', 'buildInvariantTable']);
 	const dir = makeDir();
@@ -197,6 +202,7 @@ test('DriftTripwireGuard relativizes absolute paths against rootDir and round-tr
 	assert.equal(r3.rotate, true);
 });
 
+// why: catches readDriftObservations dropping JSONL rows or following symlinked observation logs
 test('readDriftObservations reads kit-drift-observations.jsonl rows and refuses symlinks', async () => {
 	const m = await load(['readDriftObservations', 'DRIFT_OBSERVATIONS_FILE']);
 	const dir = makeDir();

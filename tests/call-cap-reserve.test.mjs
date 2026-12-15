@@ -677,6 +677,7 @@ test('call-cap adopts lock-core nested budgets, Checker 60K cap, live drift-trip
 // why: catches evaluateDriftTripwire reading files from the main checkout (dirname of the common dir) instead of the linked worktree, and a Try-1 inner budget out of step with kit-start.cjs
 test('call-cap drift tripwire reads the linked worktree, and Try-1 inner budget is 3000 ms', async () => {
 	const cap = createRequire(import.meta.url)('../user/kit-hooks/call-cap.cjs');
+	assert.equal(typeof cap.budgetsFor, 'function', 'call-cap exports budgetsFor');
 	assert.equal(cap.budgetsFor(10000).try1.innerMs, 3000, 'Try-1 inner budget must match kit-start.cjs (5500/3000)');
 	assert.equal(cap.hasInversion(cap.budgetsFor(6000)), false);
 

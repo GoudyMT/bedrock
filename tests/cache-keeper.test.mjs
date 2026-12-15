@@ -34,6 +34,7 @@ function plantLink(dir, at) {
 	return target;
 }
 
+// why: catches wrong shadow-ladder context caps or broken C200K-to-C1M routing in cache-keeper
 test('shadow ladder defines 200/250K caps, CDX <= 200K damping-dependent, and C200K -> C1M routing', async () => {
 	const m = await load(['SHADOW_LADDER', 'ROLLBACK_TARGETS', 'resolveFamilyPolicy']);
 
@@ -63,6 +64,7 @@ test('shadow ladder defines 200/250K caps, CDX <= 200K damping-dependent, and C2
 	assert.equal(c200.hardCap, 250000);
 });
 
+// why: catches wrong C3 keeper state horizons, active-burst pings, or unzeroed DEAD_CUT buffers
 test('C3 keeper states: CHILD_OR_CI 2h, DIRTY_WORKDAY 0.85*BE, ACTIVE_BURST 0p, DEAD_CUT 0s/$0 with Uint8Array.fill(0)', async () => {
 	const m = await load(['CacheKeeper', 'KEEPER_STATES', 'CHILD_OR_CI_TTL_MS', 'DIRTY_WORKDAY_FACTOR']);
 	assert.equal(m.CHILD_OR_CI_TTL_MS, 2 * 60 * 60 * 1000);
@@ -98,6 +100,7 @@ test('C3 keeper states: CHILD_OR_CI 2h, DIRTY_WORKDAY 0.85*BE, ACTIVE_BURST 0p, 
 	assert.ok(keeper.buffer.every((b) => b === 0), 'DEAD_CUT must zero Uint8Array buffer with fill(0)');
 });
 
+// why: catches KEY_WAKE accepting missing snapshots or measuring cache TTL from shutoffMs instead of lastCacheWarmMs
 test('KEY_WAKE refuses missing snapshot and measures >5m from lastCacheWarmMs (not shutoffMs)', async () => {
 	const m = await load(['CacheKeeper', 'CACHE_TTL_MS']);
 	assert.equal(m.CACHE_TTL_MS, 5 * 60 * 1000);
@@ -127,6 +130,7 @@ test('KEY_WAKE refuses missing snapshot and measures >5m from lastCacheWarmMs (n
 	assert.equal(warm.writeCostUsd, 0);
 });
 
+// why: catches in-thread keeper pings or runaway ping counts exceeding the 9-ping cap
 test('Claude --fork-session ping uses ~50T and enforces <= 9 pings cap', async () => {
 	const m = await load(['CacheKeeper', 'MAX_CLAUDE_PINGS', 'PING_ESTIMATED_TOKENS', 'buildForkPingArgs']);
 	assert.equal(m.MAX_CLAUDE_PINGS, 9);
@@ -155,6 +159,7 @@ test('Claude --fork-session ping uses ~50T and enforces <= 9 pings cap', async (
 	assert.equal(tenth.reason, 'max_pings_reached');
 });
 
+// why: catches rollback latch failing open on bad files or symlinks or failing to revert golden-line caps
 test('g8-golden-rollback.json latch reverts to 150/185K, 200/235K, 1h, keeper OFF and fails closed on bad files/symlinks', async () => {
 	const m = await load(['readRollbackLatch', 'tripRollbackLatch', 'resetRollbackLatch', 'resolveFamilyPolicy', 'CacheKeeper']);
 	const common = commonDir();
@@ -225,6 +230,7 @@ test('g8-golden-rollback.json latch reverts to 150/185K, 200/235K, 1h, keeper OF
 	}
 });
 
+// why: catches kit.config.json missing goldenLine, warmLane, or recallShadow config or clobbering existing keys
 test('kit.config.json declares goldenLine shadow 200/250K, warmLane 110K cap, and recallShadow while keeping existing config', async () => {
 	const cfg = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
 	assert.equal(cfg.ownerName, 'Max');
@@ -256,6 +262,7 @@ test('kit.config.json declares goldenLine shadow 200/250K, warmLane 110K cap, an
 });
 
 
+// why: catches fork pings planned on non-Claude transports, past horizon, or without commonDir
 test('C200K routes to C1M without own caps, non-Claude transports deny fork pings, and horizon elapsed stops pings', async () => {
 	const m = await load(['SHADOW_LADDER', 'resolveFamilyPolicy', 'CacheKeeper']);
 	assert.equal(m.SHADOW_LADDER.C200K.softCap, undefined);

@@ -948,7 +948,7 @@ test('ci-fix.mjs gate-yes refuses the bare-line act when the state is for HEAD b
 // SPOF-12 (Warm-Lane U1): ci-fix.mjs takes <git common dir>/kit-fix-rounds.lock through lock-core.cjs (kind ci-fix). The refusal
 // wording, the exit codes and the one-line outputs the ci-fix hook and its tests read do not change (G3-1).
 
-// why: guards SPOF-12 (the diagnosis lock names its holder: a dead one is taken over past 1.5 s, a hung live one past 60 s, a live one in its lease is waited for)
+// why: catches SPOF-12 (the diagnosis lock names its holder: a dead one is taken over past 1.5 s, a hung live one past 60 s, a live one in its lease is waited for)
 test('ci-fix.mjs diagnose takes over a dead lock holder 5 s old and a hung live one, and refuses while a live holder is inside its lease', async () => {
 	const { createRequire } = await import('node:module');
 	const LOCK_CORE = path.join(KIT, 'user', 'kit-tools', 'lock-core.cjs');
@@ -976,13 +976,13 @@ test('ci-fix.mjs diagnose takes over a dead lock holder 5 s old and a hung live 
 	plantDiagLock(root, { token: 'live-in-lease' }, 200);
 	r = diagnoseOne(root);
 	assert.equal(r.status, 1, `a live holder inside its lease holds the diagnosis off: ${r.stdout}${r.stderr}`);
-	assert.match(r.stderr, /kit-fix-rounds\.lock is held by another diagnosis: nothing is diagnosed, try again/, 'the refusal keeps its wording');
+	assert.match(r.stderr, /kit-fix-rounds\.lock is held by another diagnosis: nothing is diagnosed, try again/, 'the refusal keeps its wording'); // pin: 1 (CI workflow/contract check)
 	assert.equal(JSON.parse(fs.readFileSync(diagLock(root), 'utf8')).token, 'live-in-lease', 'the live holder keeps its lock');
 	assert.deepEqual(cifixLines(root), [], 'and nothing was diagnosed');
 	assert.ok(logLines(root).some((l) => l.hook === 'ci-fix'), 'the refusal is logged by hook ci-fix');
 });
 
-// why: guards SPOF-12 (a link at kit-fix-rounds.lock is a hook fault, exit 2: the ledger and the cifix file are not written through it)
+// why: catches SPOF-12 (a link at kit-fix-rounds.lock is a hook fault, exit 2: the ledger and the cifix file are not written through it)
 test('ci-fix.mjs diagnose with a symlink at kit-fix-rounds.lock exits 2 and writes no ledger row and no diagnosis', () => {
 	const diagLock = (root) => path.join(root, '.git', 'kit-fix-rounds.lock');
 	const diagnoseOne = (root) => cifix(root, 'diagnose', '1', '--cause', 'code', '--fix', SIX, '--files', 'src/a.mjs');
@@ -1003,7 +1003,7 @@ test('ci-fix.mjs diagnose with a symlink at kit-fix-rounds.lock exits 2 and writ
 	assert.ok(process.platform === 'win32' ? fs.readdirSync(target).length === 0 : fs.readFileSync(target, 'utf8') === 'precious', 'the target was not written through');
 });
 
-// why: guards SPOF-12 (the rollback latch puts the diagnosis lock back on v1: a dead holder 5 s old is waited for)
+// why: catches SPOF-12 (the rollback latch puts the diagnosis lock back on v1: a dead holder 5 s old is waited for)
 test('with spof12-lock-resilience-rollback.json active ci-fix.mjs diagnose keeps the v1 30 s rule', async () => {
 	const { createRequire } = await import('node:module');
 	const LOCK_CORE = path.join(KIT, 'user', 'kit-tools', 'lock-core.cjs');

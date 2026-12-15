@@ -2099,7 +2099,7 @@ test('RETRO-G1 rejects docs/CLAUDE.local.md, code in item.evidence behind VERSIO
 	}
 });
 
-// why: guards PR Body v4 gates from 2.3.0 onward across build-record, pr-body-audit twins, and release-notes audit twins in code-constant shadow mode
+// why: catches PR Body v4 gates from 2.3.0 onward across build-record, pr-body-audit twins, and release-notes audit twins in code-constant shadow mode
 test('PR Body v4 gates enforce fresh visuals, folded receipts, gain coverage, public readability, patch exemptions, and twin parity', async () => {
 	const mod = await import('../scripts/build-record.mjs');
 	assert.equal(mod.PR_BODY_V4_GATE_MODE, 'shadow', 'ships in code-constant shadow mode');
