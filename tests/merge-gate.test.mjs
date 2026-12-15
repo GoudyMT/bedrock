@@ -1110,3 +1110,21 @@ test('EVT-0289 SPOF-10 workflow-guard lets the owner or a listed approver apply 
 	assert.equal(status('eve', ''), 1, 'an empty list admits no one else');
 	assert.equal(status('', 'bo ana'), 1, 'an empty sender does not pass');
 });
+
+// why: guards tag-parity allowlist ownership so any PR touching docs/untagged-allowlist.json requires manual owner merge
+test('merge-gate marks docs/untagged-allowlist.json as PROTECTED so auto-merge returns NO GO', () => {
+	assert.equal(PROTECTED.some((re) => re.test('docs/untagged-allowlist.json')), true, 'PROTECTED matches docs/untagged-allowlist.json');
+	assert.equal(PROTECTED.some((re) => re.test('Docs/Untagged-Allowlist.json')), true, 'PROTECTED matches case-insensitively');
+	const { work, config, state, run } = setup();
+	sh(work, 'checkout', '-q', '-b', 'feat/allowlist');
+	fs.mkdirSync(path.join(work, 'docs'), { recursive: true });
+	fs.writeFileSync(path.join(work, 'docs', 'untagged-allowlist.json'), '{}\n');
+	sh(work, 'add', 'docs/untagged-allowlist.json');
+	sh(work, 'commit', '-qm', 'chore: update untagged allowlist');
+	const head = sh(work, 'rev-parse', 'HEAD');
+	state.pr.headRefName = 'feat/allowlist';
+	state.pr.headRefOid = head;
+	const r = check({ pr: 7, cwd: work, config, run });
+	assert.equal(r.go, false, 'PR touching docs/untagged-allowlist.json must be NO GO');
+	assert.match(r.faults.join('\n'), /docs\/untagged-allowlist\.json/);
+});

@@ -980,3 +980,24 @@ test('S1 C1 owner-proof holds the guard latches in .git and OWNER-INTENT.md agai
 	want('allow', 'Bash', { command: 'cat .git/hub-judgment-rollback.json' }, 'control: a read of the latch');
 	assert.deepEqual(faults, []);
 });
+
+// why: guards docs/untagged-allowlist.json against tool writes so only the owner can edit reverted-release exemptions
+test('owner-proof denies tool writes to docs/untagged-allowlist.json while allowing plain reads and unrelated JSON deletes', () => {
+	const repo = kitTemp.makeTemp('proof-allowlist-');
+	fs.mkdirSync(path.join(repo, 'docs'), { recursive: true });
+	fs.mkdirSync(path.join(repo, 'reports'), { recursive: true });
+	const target = path.join(repo, 'docs', 'untagged-allowlist.json');
+	fs.writeFileSync(target, '{}\n');
+	const faults = [];
+	const want = (decision, tool, input, label) => { const got = run(tool, input, repo); if (got !== decision) faults.push(`${label}: ${got}`); };
+	want('deny', 'Write', { file_path: target, content: '{}' }, 'Write docs/untagged-allowlist.json');
+	want('deny', 'Edit', { file_path: target, old_string: '{}', new_string: '{"2.3.0":{}}' }, 'Edit docs/untagged-allowlist.json');
+	want('deny', 'Bash', { command: 'echo {} > docs/untagged-allowlist.json' }, 'Bash redirect docs/untagged-allowlist.json');
+	want('deny', 'Bash', { command: 'cd docs && echo {} > untagged-allowlist.json' }, 'Bash cd docs redirect');
+	want('deny', 'Bash', { command: 'rm docs/untagged-*.json' }, 'Bash wildcard in docs');
+	want('deny', 'PowerShell', { command: 'Set-Content docs\\untagged-allowlist.json "{}"' }, 'PowerShell Set-Content');
+	want('allow', 'Bash', { command: 'cat docs/untagged-allowlist.json' }, 'plain read cat');
+	want('allow', 'Bash', { command: 'git diff docs/untagged-allowlist.json' }, 'git diff read');
+	want('allow', 'Bash', { command: 'rm reports/*.json' }, 'unrelated JSON glob outside docs');
+	assert.deepEqual(faults, []);
+});

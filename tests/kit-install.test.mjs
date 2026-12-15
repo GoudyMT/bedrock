@@ -2052,3 +2052,117 @@ test('startup diet defaults to off, enforces RULER gate on stage2, honors diet34
     else process.env.KIT_STARTUP_DIET = prevDiet;
   }
 });
+
+// why: guards release-copy install hygiene so installs onto a real config dir refuse dev source checkouts, require owner TTY on cold unmarked installs, apply narrow carveouts, and ignore any env override
+test('release-copy install guard checks source signals, directional move, TTY, carveouts, and ignores env override', async () => {
+  const mod = await import('../scripts/kit.mjs');
+  assert.equal(mod.RELEASE_COPY_GUARD_MODE, 'shadow', 'ships in code-constant shadow mode');
+  assert.equal(typeof mod.checkReleaseCopy, 'function', 'exports checkReleaseCopy');
+
+  const tmpBase = kitTemp.makeTemp('g7-kit-');
+  const mkRepo = (name) => {
+    const dir = path.join(tmpBase, name);
+    fs.mkdirSync(dir, { recursive: true });
+    g(dir, 'init', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(dir, 'VERSION'), '2.3.0\n');
+    fs.writeFileSync(path.join(dir, 'kit.config.json'), JSON.stringify({ ownerName: 'Pat' }) + '\n');
+    g(dir, 'add', '.');
+    g(dir, 'commit', '-qm', 'init');
+    g(dir, 'tag', 'v2.3.0');
+    return dir;
+  };
+
+  // A fake non-tmp "real" Claude config dir (simulate via explicit realHomes / tmpRoot overrides on checkReleaseCopy).
+  const fakeUserHome = path.join(tmpBase, 'userhome');
+  const realClaude = path.join(fakeUserHome, '.claude');
+  const secondClaude = path.join(fakeUserHome, '.claude-work');
+  const ciProbes = path.join(fakeUserHome, 'kit-probes', 'run1');
+  const realTmp = path.join(tmpBase, 'systmp');
+  const tmpClaude = path.join(realTmp, 'test-claude');
+  for (const d of [realClaude, secondClaude, ciProbes, tmpClaude]) fs.mkdirSync(d, { recursive: true });
+
+  const baseOpts = {
+    home: realClaude,
+    target: 'user',
+    mode: 'enforce',
+    isTTY: true,
+    env: {},
+    userHomes: [fakeUserHome],
+    tmpRoot: realTmp,
+  };
+
+  // S1: on branch (attached main) -> refused in enforce mode for both user and project targets.
+  const onBranch = mkRepo('on-branch');
+  const rS1User = mod.checkReleaseCopy({ ...baseOpts, kit: onBranch, target: 'user' });
+  assert.equal(rS1User.blocked, true, 'S1 attached branch must block install user');
+  assert.ok(rS1User.signals.some((s) => s.startsWith('S1:')), `expected S1 signal, got ${rS1User.signals}`);
+  const rS1Proj = mod.checkReleaseCopy({ ...baseOpts, kit: onBranch, target: 'project' });
+  assert.equal(rS1Proj.blocked, true, 'S1 attached branch must block install project');
+
+  // Env override KIT_G7_MODE=shadow MUST be ignored in enforce mode.
+  const rEnvBypass = mod.checkReleaseCopy({ ...baseOpts, kit: onBranch, env: { KIT_G7_MODE: 'shadow' } });
+  assert.equal(rEnvBypass.blocked, true, 'KIT_G7_MODE=shadow env override must be ignored');
+
+  // Shadow mode records wouldBlock=true without blocking.
+  const rShadow = mod.checkReleaseCopy({ ...baseOpts, kit: onBranch, mode: 'shadow' });
+  assert.equal(rShadow.wouldBlock, true, 'shadow mode still detects wouldBlock');
+  assert.equal(rShadow.blocked, false, 'shadow mode does not block');
+
+  // Detached clean clone: C2 cold unmarked with owner TTY -> allowed; I7 non-TTY or agent env -> blocked.
+  const detached = mkRepo('detached');
+  g(detached, 'checkout', '-q', '--detach', 'v2.3.0');
+  assert.equal(mod.checkReleaseCopy({ ...baseOpts, kit: detached, isTTY: true, env: {} }).blocked, false, 'C2 cold unmarked with owner TTY allowed');
+  assert.equal(mod.checkReleaseCopy({ ...baseOpts, kit: detached, isTTY: false, env: {} }).blocked, true, 'I7 cold unmarked without TTY blocked');
+  assert.equal(mod.checkReleaseCopy({ ...baseOpts, kit: detached, isTTY: true, env: { CLAUDECODE: '1' } }).blocked, true, 'I7 cold unmarked with agent env blocked');
+
+  // S3 (>1 worktree), S4 (>1 branch), S5 (kit.role=source) -> all blocked even when detached with TTY.
+  const multiBr = mkRepo('multi-br');
+  g(multiBr, 'branch', 'feat/x');
+  g(multiBr, 'checkout', '-q', '--detach', 'v2.3.0');
+  const rS4 = mod.checkReleaseCopy({ ...baseOpts, kit: multiBr });
+  assert.equal(rS4.blocked, true, 'S4 multi-branch blocked');
+  assert.ok(rS4.signals.some((s) => s.startsWith('S4:')));
+
+  const multiWt = mkRepo('multi-wt');
+  const wt2 = path.join(tmpBase, 'multi-wt-linked');
+  g(multiWt, 'worktree', 'add', '-q', '--detach', wt2, 'v2.3.0');
+  g(multiWt, 'checkout', '-q', '--detach', 'v2.3.0');
+  const rS3 = mod.checkReleaseCopy({ ...baseOpts, kit: multiWt });
+  assert.equal(rS3.blocked, true, 'S3 multi-worktree blocked');
+  assert.ok(rS3.signals.some((s) => s.startsWith('S3:')));
+  const rS1Wt = mod.checkReleaseCopy({ ...baseOpts, kit: wt2 });
+  assert.equal(rS1Wt.blocked, true, 'S1 linked worktree blocked');
+
+  const roleSrc = mkRepo('role-src');
+  g(roleSrc, 'checkout', '-q', '--detach', 'v2.3.0');
+  g(roleSrc, 'config', 'kit.role', 'source');
+  const rS5 = mod.checkReleaseCopy({ ...baseOpts, kit: roleSrc });
+  assert.equal(rS5.blocked, true, 'S5 kit.role=source blocked');
+  assert.ok(rS5.signals.some((s) => s.startsWith('S5:')));
+
+  // Directional S2: same-path (C3) and repair (C7) allowed; moved unmarked (I3) blocked; moved w/ kit.role=release (C8) allowed.
+  fs.writeFileSync(path.join(realClaude, 'kit-install.json'), JSON.stringify({ version: '2.3.0', kitDir: detached.replace(/\\/g, '/') }) + '\n');
+  assert.equal(mod.checkReleaseCopy({ ...baseOpts, kit: detached, isTTY: false }).blocked, false, 'C3 same-path allowed');
+  assert.equal(mod.checkReleaseCopy({ ...baseOpts, kit: detached, isTTY: false, repairing: true }).blocked, false, 'C7 repair same-path allowed');
+  const movedUnmarked = mkRepo('moved-unmarked');
+  g(movedUnmarked, 'checkout', '-q', '--detach', 'v2.3.0');
+  const rI3 = mod.checkReleaseCopy({ ...baseOpts, kit: movedUnmarked, isTTY: true });
+  assert.equal(rI3.blocked, true, 'I3 moved unmarked kitDir blocked');
+  assert.ok(rI3.signals.some((s) => s.startsWith('S2:')));
+  g(movedUnmarked, 'config', 'kit.role', 'release');
+  assert.equal(mod.checkReleaseCopy({ ...baseOpts, kit: movedUnmarked, isTTY: false }).blocked, false, 'C8 moved with kit.role=release allowed');
+
+  // --from-source (C6 vs I8) and non-carved --unreleased (I9).
+  assert.equal(mod.checkReleaseCopy({ ...baseOpts, kit: onBranch, fromSource: true, isTTY: true, env: {} }).blocked, false, 'C6 --from-source with owner TTY allowed');
+  assert.equal(mod.checkReleaseCopy({ ...baseOpts, kit: onBranch, fromSource: true, isTTY: false, env: {} }).blocked, true, 'I8 --from-source without TTY blocked');
+  assert.equal(mod.checkReleaseCopy({ ...baseOpts, kit: detached, unreleased: true, isTTY: false, env: {} }).blocked, true, 'I9 non-carved --unreleased without TTY blocked');
+
+  // Carveouts: (a) tmpdir allowed; (b) strict GITHUB_ACTIONS==='true' + <home>/kit-probes + !CLAUDECODE && !AI_AGENT allowed;
+  // CI alone, 2nd config ~/.claude-work, or CLAUDECODE set are NOT carved out.
+  assert.equal(mod.checkReleaseCopy({ ...baseOpts, kit: onBranch, home: tmpClaude, isTTY: false }).carvedOut, 'tmpdir', 'carveout (a) tmpdir');
+  assert.equal(mod.checkReleaseCopy({ ...baseOpts, kit: onBranch, home: tmpClaude, isTTY: false }).blocked, false);
+  assert.equal(mod.checkReleaseCopy({ ...baseOpts, kit: onBranch, home: ciProbes, isTTY: false, env: { GITHUB_ACTIONS: 'true' } }).carvedOut, 'ci-probes', 'carveout (b) strict GITHUB_ACTIONS + kit-probes');
+  assert.equal(mod.checkReleaseCopy({ ...baseOpts, kit: onBranch, home: ciProbes, isTTY: false, env: { CI: 'true' } }).blocked, true, 'CI alone without GITHUB_ACTIONS=true is not carved out');
+  assert.equal(mod.checkReleaseCopy({ ...baseOpts, kit: onBranch, home: secondClaude, isTTY: false, env: { GITHUB_ACTIONS: 'true' } }).blocked, true, 'second config dir ~/.claude-work is not carved out');
+  assert.equal(mod.checkReleaseCopy({ ...baseOpts, kit: onBranch, home: ciProbes, isTTY: false, env: { GITHUB_ACTIONS: 'true', CLAUDECODE: '1' } }).blocked, true, 'CLAUDECODE disables CI carveout');
+});

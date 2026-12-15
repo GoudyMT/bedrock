@@ -64,3 +64,19 @@ test('the install check is skipped only when every changed file is one install n
 	assert.equal(lane(() => fs.writeFileSync(path.join(dir, 'VERSION'), '1.0.0\n')), true, 'an input outside any list');
 	assert.equal(installLane(dir, 'not-a-ref'), true, 'a base that is not a commit');
 });
+
+// why: guards install-safe allowlist scope so docs/untagged-allowlist.json skips the install lane while docs/builds/ stays gated
+test('docs/untagged-allowlist.json is install-safe while docs/builds/ still runs the install lane', () => {
+	const dir = kitTemp.makeTemp('lane-allowlist-');
+	sh(dir, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'docs', 'untagged-allowlist.json'), '{}\n');
+	fs.writeFileSync(path.join(dir, 'README.md'), '# Kit\n');
+	sh(dir, 'add', '.');
+	sh(dir, 'commit', '-qm', 'base');
+	const base = sh(dir, 'rev-parse', 'HEAD');
+	const lane = (fn) => { sh(dir, 'checkout', '-q', base); sh(dir, 'checkout', '-q', '-B', 'pr'); fn(); sh(dir, 'add', '-A'); sh(dir, 'commit', '-qm', 'c'); return installLane(dir, base); };
+	assert.equal(lane(() => fs.writeFileSync(path.join(dir, 'docs', 'untagged-allowlist.json'), '{"2.3.0":{"commit":"' + 'a'.repeat(40) + '","reason":"reverted release commit"}}\n')), false, 'docs/untagged-allowlist.json is install-safe');
+	assert.equal(lane(() => fs.writeFileSync(path.join(dir, 'docs', 'builds', '2.3.0.json'), '{}\n')), true, 'docs/builds/ is NOT install-safe');
+	assert.equal(lane(() => fs.writeFileSync(path.join(dir, 'README.md'), '# Updated\n')), false, 'existing INSTALL_SAFE entries remain safe');
+});

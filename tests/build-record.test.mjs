@@ -2098,3 +2098,214 @@ test('RETRO-G1 rejects docs/CLAUDE.local.md, code in item.evidence behind VERSIO
 		assert.match(found, /"none: metadata-only" is accepted only from 2\.2\.0 with buildRecordParity\.mode enforce and rollback false/); // pin: 1
 	}
 });
+
+// why: guards PR Body v4 gates from 2.3.0 onward across build-record, pr-body-audit twins, and release-notes audit twins in code-constant shadow mode
+test('PR Body v4 gates enforce fresh visuals, folded receipts, gain coverage, public readability, patch exemptions, and twin parity', async () => {
+	const mod = await import('../scripts/build-record.mjs');
+	assert.equal(mod.PR_BODY_V4_GATE_MODE, 'shadow', 'ships in code-constant shadow mode');
+	assert.equal(typeof mod.v4GateProblems, 'function', 'exports v4GateProblems');
+
+	// Twin parity checks.
+	assert.equal(
+		fs.readFileSync(path.resolve('project/.claude/pr-body-audit.mjs'), 'utf8'),
+		fs.readFileSync(path.resolve('user/kit-tools/audits/pr-body-audit.mjs'), 'utf8'),
+		'pr-body-audit.mjs twins stay byte-identical',
+	);
+	assert.equal(
+		fs.readFileSync(path.resolve('user/skills/release-notes/audit.mjs'), 'utf8'),
+		fs.readFileSync(path.resolve('project/.agents/skills/release-notes/audit.mjs'), 'utf8'),
+		'release-notes/audit.mjs twins stay byte-identical',
+	);
+
+	const sha40 = 'a'.repeat(40);
+	const makeV4Rec = (overrides = {}) => ({
+		version: '2.3.0',
+		date: '2026-12-14',
+		level: 'minor',
+		buildTitle: 'Warm Lane Flow',
+		brand: 'Bedrock',
+		area: 'Release flow',
+		title: 'feat: warm lane pipelining flow',
+		headline: 'Faster release validation with cleaner public summaries.',
+		lockedItems: ['item-alpha', 'item-beta'],
+		items: [
+			{ id: 'item-alpha', kind: 'added', reach: 'kit', text: 'Fresh visual checks catch reused diagrams before merge.', evidence: 'scripts/build-record.mjs', where: 'visuals', before: 'old images reused', after: 'fresh release images required', test: 'tests/build-record.test.mjs::a' },
+			{ id: 'item-beta', kind: 'changed', reach: 'projects', text: 'Public summaries stay readable without internal tracking codes.', evidence: 'project/.claude/pr-body-audit.mjs', test: 'tests/build-record.test.mjs::b' },
+		],
+		card: {
+			brief: 'Release checks now catch reused visuals and internal jargon early. Reviewers read clear outcomes while machine receipts stay folded below.',
+			areas: [
+				{
+					title: 'Fresh release visuals',
+					what: 'Checks reject recycled charts and require a new diagram per release.',
+					why: 'Reviewers should see the actual change for this release rather than stale pictures.',
+					before: 'Old diagrams could be reused across unrelated releases.',
+					after: 'Every release must ship its own fresh diagram in the diff.',
+					impact: 'Prevents stale charts from misleading reviewers.',
+					itemIds: ['item-alpha'],
+				},
+				{
+					title: 'Readable public summaries',
+					what: 'Keeps internal ticket codes out of human review sections and release notes.',
+					why: 'Public notes should explain real user outcomes in plain language.',
+					before: 'Internal tracking identifiers leaked into public summaries.',
+					after: 'Internal identifiers stay inside folded machine receipts only.',
+					impact: 'Makes release notes clear for every reader.',
+					itemIds: ['item-beta'],
+				},
+			],
+			metrics: [
+				{ name: 'Stale visual reuse', basis: 'modeled', before: 4, after: 0, unit: 'cases', source: 'release corpus check', itemIds: ['item-alpha'] },
+			],
+			noMetricItems: [
+				{ id: 'item-beta', category: 'guard', reason: 'Readability guard enforces plain public wording rather than a numeric speed gain.' },
+			],
+			visuals: [
+				{ alt: 'Chart: stale visual reuse 4 to 0 cases', src: `https://github.com/o/r/raw/${sha40}/docs/visuals/v2.3.0-flow.svg`, look: 'Shows stale reuse dropping to zero for the new release.' },
+			],
+		},
+		release: {
+			brand: 'Bedrock',
+			headline: 'Cleaner release verification with fresh visuals and plain public summaries.',
+			visualCaption: 'Fresh release charts replace recycled diagrams across the release flow.',
+			items: [
+				'Release verification now requires fresh diagrams added in the current pull request.',
+				'Public review sections and release notes stay free of internal tracking codes.',
+			],
+			safety: 'Run install user first, then install project in each repository. Roll back with kit.config.json cardFormat value.',
+		},
+		decisions: [{ decision: 'Folded receipts', why: 'keeps human review clean while preserving machine traceability' }],
+		verification: ['All checks passed in local verification.'],
+		sweep: {
+			tier: 'Feature',
+			commit: 'abc1234',
+			dimensions: ['Privacy', 'Supply chain', 'Legal', 'Code security', 'Gaps, scaling, test value', 'Alignment'].map((name) => ({ name, result: 'clean' })),
+			findings: { critical: 0, high: 0, medium: 0, low: 0 },
+			fixes: [],
+		},
+		tests: { before: 10, after: 12 },
+		...overrides,
+	});
+
+	// Build a real temp git repo for L1.1 diff and prior visual SHA-256 checks.
+	const dir = kitTemp.makeTemp('v4-gates-');
+	const git = (...a) => {
+		const r = spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim();
+	};
+	git('init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(dir, 'docs', 'visuals'), { recursive: true });
+	fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'kit.config.json'), JSON.stringify({ brand: 'Bedrock', cardFormat: 'dual', buildRecordParity: { mode: 'shadow', rollback: false } }) + '\n');
+	fs.writeFileSync(path.join(dir, 'VERSION'), '2.2.1\n');
+	fs.writeFileSync(path.join(dir, 'docs', 'visuals', 'readme-loop.svg'), '<svg>readme-loop</svg>\n');
+	fs.writeFileSync(path.join(dir, 'docs', 'visuals', 'v2.2.0-old.svg'), '<svg>old-v220</svg>\n');
+	git('add', '.');
+	git('commit', '-qm', 'base');
+	const baseSha = git('rev-parse', 'HEAD');
+
+	fs.writeFileSync(path.join(dir, 'VERSION'), '2.3.0\n');
+	fs.writeFileSync(path.join(dir, 'docs', 'visuals', 'v2.3.0-flow.svg'), '<svg>fresh-v230-flow</svg>\n');
+	fs.writeFileSync(path.join(dir, 'docs', 'visuals', 'v2.3.0-dup.svg'), '<svg>old-v220</svg>\n');
+	git('add', '.');
+	git('commit', '-qm', 'add v2.3.0 visuals');
+
+	// Clean 2.3.0 record passes v4GateProblems with 0 faults and renders folded Machine receipts (0 - Covers: above End Human Review).
+	const good = makeV4Rec();
+	assert.deepEqual(mod.v4GateProblems(good, { root: dir, base: baseSha }), [], 'valid 2.3.0 record has 0 v4 faults');
+	const rendered = mod.prBody(good, { root: dir });
+	const [aboveFold, belowFold] = rendered.split('**End Human Review**');
+	assert.doesNotMatch(aboveFold, /^- Covers:/m, 'no - Covers: above End Human Review');
+	assert.match(belowFold, /#### Machine receipts/, 'folded Catch-up record contains #### Machine receipts');
+	assert.match(belowFold, /- Covers: `item-alpha`/, 'Machine receipts lists covered item IDs');
+	assert.match(aboveFold, /- Impact: Prevents stale charts/, 'areas render - Impact: above fold');
+
+	// Patch semver (2.3.1) without card is exempt from L1.1..L1.3; 2.3.0 with level:"patch" is NOT exempt.
+	const patchNoCard = makeV4Rec({ version: '2.3.1', level: 'patch' });
+	delete patchNoCard.card;
+	delete patchNoCard.lockedItems;
+	assert.deepEqual(mod.v4GateProblems(patchNoCard, { root: dir, base: baseSha }), [], 'patch semver without card exempt from L1.1..L1.3');
+	const fakePatch230 = makeV4Rec({ version: '2.3.0', level: 'patch' });
+	delete fakePatch230.lockedItems;
+	assert.match(mod.v4GateProblems(fakePatch230, { root: dir, base: baseSha }).join('\n'), /lockedItems/i, '2.3.0 with level:patch is NOT patch-exempt');
+
+	// Patch semver (2.3.1) with internal ID in release notes STILL triggers L1.4!
+	const patchLeak = makeV4Rec({ version: '2.3.1', level: 'patch' });
+	delete patchLeak.card;
+	delete patchLeak.lockedItems;
+	patchLeak.release.items = ['Fixes regression tracked in EVT-0422 for release verification users.'];
+	assert.match(mod.v4GateProblems(patchLeak, { root: dir, base: baseSha }).join('\n'), /EVT-0422|internal/i, 'L1.4 bans internal IDs in patch release notes');
+
+	// L1.1: bans readme-* and prior visual SHA-256 duplicate; absent CI diff fails closed.
+	const badReadme = makeV4Rec();
+	badReadme.card.visuals = [{ alt: 'Chart: loop 1 to 2 cases', src: `https://github.com/o/r/raw/${sha40}/docs/visuals/readme-loop.svg`, look: 'Recycled readme chart.' }];
+	assert.match(mod.v4GateProblems(badReadme, { root: dir, base: baseSha }).join('\n'), /readme-|v2\.3\.0/i);
+	const badDupSha = makeV4Rec();
+	badDupSha.card.visuals = [{ alt: 'Chart: dup 1 to 2 cases', src: `https://github.com/o/r/raw/${sha40}/docs/visuals/v2.3.0-dup.svg`, look: 'Copied bytes of prior visual.' }];
+	assert.match(mod.v4GateProblems(badDupSha, { root: dir, base: baseSha }).join('\n'), /SHA-256|duplicate|prior/i);
+	assert.match(mod.v4GateProblems(good, { root: dir, base: undefined, env: { CI: 'true' } }).join('\n'), /diff|PR_BASE/i, 'absent CI diff fails closed');
+
+	// L1.3: >50% non-metric requires allNonMetricJustification; renders **Non-metric scope:** above + - No-metric: below.
+	const allNoMetric = makeV4Rec();
+	allNoMetric.card.metrics = [];
+	allNoMetric.card.noMetricItems = [
+		{ id: 'item-alpha', category: 'guard', reason: 'Guard stops stale visuals from being merged across releases.' },
+		{ id: 'item-beta', category: 'docs-only', reason: 'Readability policy ensures public notes explain outcomes clearly.' },
+	];
+	assert.match(mod.v4GateProblems(allNoMetric, { root: dir, base: baseSha }).join('\n'), /allNonMetricJustification/i);
+	allNoMetric.card.allNonMetricJustification = 'This release delivers safety guards and readability checks with no runtime benchmark target.';
+	assert.deepEqual(mod.v4GateProblems(allNoMetric, { root: dir, base: baseSha }), [], 'valid allNonMetricJustification passes');
+	const renderedNoMetric = mod.prBody(allNoMetric, { root: dir });
+	assert.match(renderedNoMetric.split('**End Human Review**')[0], /\*\*Non-metric scope:\*\*/, 'renders Non-metric scope above fold');
+	assert.match(renderedNoMetric.split('**End Human Review**')[1], /- No-metric:/, 'renders - No-metric: below fold');
+
+	// L1.4: bans internal IDs above fold (incl. HTML entity) and script paths in non-patch notes; allows IDs in JSON & folded Catch-up record.
+	const idLeak = makeV4Rec();
+	idLeak.card.areas[0].what = 'Implements RETRO-G7 fresh diagram checks for releases.';
+	assert.match(mod.v4GateProblems(idLeak, { root: dir, base: baseSha }).join('\n'), /RETRO-G7|internal/i);
+	const scriptLeak = makeV4Rec();
+	scriptLeak.release.items = ['Updated scripts/build-record.mjs to validate fresh diagrams in pull requests.'];
+	assert.match(mod.v4GateProblems(scriptLeak, { root: dir, base: baseSha }).join('\n'), /script path/i);
+	const jsonOnlyIds = makeV4Rec();
+	jsonOnlyIds.lockedItems = ['EVT-0422', 'RETRO-G7'];
+	jsonOnlyIds.items[0].id = 'EVT-0422';
+	jsonOnlyIds.items[1].id = 'RETRO-G7';
+	jsonOnlyIds.card.areas[0].itemIds = ['EVT-0422'];
+	jsonOnlyIds.card.areas[1].itemIds = ['RETRO-G7'];
+	jsonOnlyIds.card.metrics[0].itemIds = ['EVT-0422'];
+	jsonOnlyIds.card.noMetricItems[0].id = 'RETRO-G7';
+	assert.deepEqual(mod.v4GateProblems(jsonOnlyIds, { root: dir, base: baseSha }), [], 'internal IDs in JSON metadata and folded receipts pass with 0 FP');
+
+	// pr-body-audit.mjs: shadow exits 0 with SHADOW on internal ID leak above fold; --v4-enforce exits 1 with FAIL.
+	const bodyFile = path.join(dir, 'pr-body.md');
+	fs.writeFileSync(path.join(dir, 'docs', 'builds', '2.3.0.json'), JSON.stringify(idLeak, null, 2) + '\n');
+	fs.writeFileSync(bodyFile, mod.prBody(idLeak, { root: dir }));
+	const auditShadow = spawnSync(process.execPath, [path.resolve('project/.claude/pr-body-audit.mjs'), bodyFile, 'feat: warm lane pipelining flow'], {
+		cwd: dir, encoding: 'utf8', env: { ...process.env, PR_BASE: baseSha },
+	});
+	assert.equal(auditShadow.status, 0, `pr-body-audit shadow must exit 0:\n${auditShadow.stdout}${auditShadow.stderr}`);
+	assert.match(auditShadow.stdout, /SHADOW/, 'pr-body-audit shadow prints SHADOW observation');
+	const auditEnforce = spawnSync(process.execPath, [path.resolve('project/.claude/pr-body-audit.mjs'), '--v4-enforce', bodyFile, 'feat: warm lane pipelining flow'], {
+		cwd: dir, encoding: 'utf8', env: { ...process.env, PR_BASE: baseSha },
+	});
+	assert.equal(auditEnforce.status, 1, `pr-body-audit --v4-enforce must exit 1:\n${auditEnforce.stdout}`);
+	assert.match(auditEnforce.stdout, /FAIL.*internal|RETRO-G7/i);
+
+	// release-notes/audit.mjs: catches HTML-encoded internal ID in patch release notes in --v4-enforce, observes in shadow.
+	const notesFile = path.join(dir, 'notes-2.3.1.md');
+	fs.writeFileSync(notesFile, '# Bedrock v2.3.1\n\nFixes &#69;VT-0422 in release verification.\n');
+	const rnShadow = spawnSync(process.execPath, [path.resolve('user/skills/release-notes/audit.mjs'), notesFile, '2.3.1'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(rnShadow.status, 0, `release-notes audit shadow exits 0:\n${rnShadow.stdout}${rnShadow.stderr}`);
+	assert.match(rnShadow.stderr, /SHADOW/, 'release-notes audit shadow logs SHADOW on stderr');
+	const rnEnforce = spawnSync(process.execPath, [path.resolve('user/skills/release-notes/audit.mjs'), '--v4-enforce', notesFile, '2.3.1'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(rnEnforce.status, 1, `release-notes audit --v4-enforce exits 1 on encoded internal ID:\n${rnEnforce.stdout}`);
+	assert.match(rnEnforce.stdout, /internal/i);
+
+	// Rollback: CI ignores local rollback latch; cardFormat:"value" is the ONLY CI rollback.
+	const latchPath = path.join(dir, '.git', 'evt-0422-pr-body-v4-rollback.json');
+	fs.writeFileSync(latchPath, JSON.stringify({ rollback: true }) + '\n');
+	assert.equal(mod.v4GateProblems(idLeak, { root: dir, base: baseSha, env: {} }).length, 0, 'local latch rolls back outside CI');
+	assert.ok(mod.v4GateProblems(idLeak, { root: dir, base: baseSha, env: { CI: 'true' } }).length > 0, 'CI ignores local rollback latch');
+	assert.equal(mod.v4GateProblems({ ...idLeak, cardFormat: 'value' }, { root: dir, base: baseSha, env: { CI: 'true' } }).length, 0, 'cardFormat:value rolls back in CI');
+});
