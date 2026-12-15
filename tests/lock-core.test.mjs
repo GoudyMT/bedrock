@@ -554,3 +554,44 @@ test('four processes taking the lock 25 times each never overlap: the counter re
 	assert.equal(fs.readFileSync(counter, 'utf8'), '100', 'no increment was lost to an overlap');
 	assert.deepEqual(fs.readdirSync(common).sort(), ['counter.txt'], 'no lock, temp, break or release file is left');
 });
+
+// why: guards SPOF-12 (Windows AV EBUSY/EPERM on release renameSync retries cleanly, and EBUSY on final .rel unlink is best-effort so withLock never crashes after work committed)
+test('release retries transient EBUSY on renameSync and treats EBUSY on final .rel unlink as best-effort', () => {
+	const L = load();
+	const common = commonDir();
+	const h = L.acquireRealLock({ common, name: NAME, kind: 'events', waitMs: 500 });
+	let renameFails = 2;
+	const origRename = fs.renameSync;
+	const origUnlink = fs.unlinkSync;
+	let r;
+	try {
+		fs.renameSync = (src, dst) => {
+			if (src === h.file && renameFails > 0) {
+				renameFails--;
+				const err = new Error('busy');
+				err.code = 'EBUSY';
+				throw err;
+			}
+			return origRename(src, dst);
+		};
+		fs.unlinkSync = (target) => {
+			if (target === `${h.file}.rel`) {
+				const err = new Error('busy');
+				err.code = 'EBUSY';
+				throw err;
+			}
+			return origUnlink(target);
+		};
+		r = h.release();
+	} finally {
+		fs.renameSync = origRename;
+		fs.unlinkSync = origUnlink;
+	}
+	assert.equal(renameFails, 0, 'both transient EBUSY renames were retried');
+	assert.deepEqual(r, { released: true }, 'release succeeded cleanly despite transient rename EBUSY and .rel unlink EBUSY');
+	assert.equal(fs.existsSync(h.file), false, 'the lock file itself is gone');
+	// Next acquirer cleans up the leftover .rel file and succeeds.
+	const h2 = L.acquireRealLock({ common, name: NAME, kind: 'events', waitMs: 500 });
+	assert.deepEqual(h2.release(), { released: true });
+	assert.deepEqual(fs.readdirSync(common), [], 'leftover .rel is cleaned by subsequent lock lifecycle');
+});

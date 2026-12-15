@@ -25,6 +25,7 @@ const LINK_FALLBACK_CODES = new Set(['EXDEV', 'ENOTSUP', 'ENOSYS']);
 const AGENT_ENV = [
 	'CLAUDE_CODE_SESSION_ID',
 	'ANTIGRAVITY_CONVERSATION_ID',
+	'ANTIGRAVITY_AGENT',
 	'GROK_SESSION_ID',
 	'CLAUDECODE',
 	'AI_AGENT',
@@ -432,7 +433,16 @@ function acquireBreak(breakPath) {
 				}
 				const age = Date.now() - st.mtimeMs;
 				if (age > BREAK_TTL_MS || age < -FUTURE_MTIME_SKEW_MS) {
-					try { fs.unlinkSync(breakPath); } catch { /* raced */ }
+					const staleRel = `${breakPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.rel`;
+					try {
+						fs.renameSync(breakPath, staleRel);
+						const moved = lstatOrNull(staleRel);
+						if (!moved || moved.isSymbolicLink() || moved.dev !== st.dev || moved.ino !== st.ino) {
+							try { fs.renameSync(staleRel, breakPath); } catch { /* ignore */ }
+						} else {
+							try { fs.unlinkSync(staleRel); } catch { /* best-effort */ }
+						}
+					} catch { /* raced */ }
 					continue;
 				}
 				return null;
@@ -456,7 +466,16 @@ function releaseBreak(brk) {
 	try {
 		const doc = JSON.parse(res.buf.toString('utf8'));
 		if (doc && doc.pid === brk.pid && doc.token === brk.token) {
-			fs.unlinkSync(brk.path);
+			const relBrk = `${brk.path}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.rel`;
+			try {
+				fs.renameSync(brk.path, relBrk);
+				const post = readRegularFileSafe(relBrk, LOCK_MAX_BYTES);
+				if (post.stat && post.stat.dev === brk.dev && post.stat.ino === brk.ino) {
+					try { fs.unlinkSync(relBrk); } catch { /* best-effort */ }
+				} else {
+					try { fs.renameSync(relBrk, brk.path); } catch { /* ignore */ }
+				}
+			} catch { /* raced */ }
 		}
 	} catch { /* ignore */ }
 }
@@ -519,11 +538,19 @@ function releaseLockVerified(file, expected) {
 		if (relSt) {
 			try { fs.unlinkSync(relPath); } catch { /* ignore */ }
 		}
-		try {
-			fs.renameSync(file, relPath);
-		} catch (e) {
-			if (e && e.code === 'ENOENT') return { released: false, code: 'LOCK_FENCE_LOST' };
-			throw e;
+		const renameDeadline = Date.now() + 180;
+		for (;;) {
+			try {
+				fs.renameSync(file, relPath);
+				break;
+			} catch (e) {
+				if (e && e.code === 'ENOENT') return { released: false, code: 'LOCK_FENCE_LOST' };
+				if (e && RETRY_CODES.has(e.code) && Date.now() < renameDeadline) {
+					sleepMs(15);
+					continue;
+				}
+				throw e;
+			}
 		}
 		const post = verifyMatches(relPath, bound);
 		if (!post.ok) {
@@ -533,7 +560,11 @@ function releaseLockVerified(file, expected) {
 		try {
 			fs.unlinkSync(relPath);
 		} catch (e) {
-			if (!e || e.code !== 'ENOENT') throw e;
+			if (!e || e.code === 'ENOENT' || RETRY_CODES.has(e.code)) {
+				/* best-effort: next acquirer or breaker cleans stale .rel */
+			} else {
+				throw e;
+			}
 		}
 		return { released: true };
 	} finally {
@@ -566,11 +597,13 @@ function tryBreakStale(file, kind, policy, rolledBack, me) {
 				return false;
 			}
 			const moved = lstatOrNull(relPath);
-			if (moved && !moved.isSymbolicLink() && moved.isDirectory()) {
-				const ownerSt = lstatOrNull(path.join(relPath, 'owner'));
-				if (!ownerSt || !ownerSt.isSymbolicLink()) {
-					fs.rmSync(relPath, { recursive: true, force: true });
-				}
+			if (!moved || moved.isSymbolicLink() || !moved.isDirectory() || moved.dev !== again.stat.dev || moved.ino !== again.stat.ino) {
+				try { fs.renameSync(relPath, file); } catch { /* ignore */ }
+				return false;
+			}
+			const ownerSt = lstatOrNull(path.join(relPath, 'owner'));
+			if (!ownerSt || !ownerSt.isSymbolicLink()) {
+				fs.rmSync(relPath, { recursive: true, force: true });
 			}
 			return true;
 		}
@@ -659,6 +692,9 @@ function acquireRealLock({ common, name, kind, waitMs = 3000, token, pid } = {})
 	const lockObj = buildLock({ kind, token });
 	if (Number.isInteger(pid) && pid > 0) lockObj.pid = pid;
 	const payload = JSON.stringify(lockObj);
+	if (Buffer.byteLength(payload, 'utf8') > LOCK_MAX_BYTES) {
+		throw makeFault(`serialized v2 lock exceeds ${LOCK_MAX_BYTES} bytes`, 'LOCK_OVERSIZE');
+	}
 	const me = identity();
 	const wait = Math.max(0, Number(waitMs) || 0);
 	const deadline = Date.now() + wait;

@@ -268,7 +268,10 @@ function main() {
 	env.KIT_START_PROTOCOL = KIT_START_PROTOCOL;
 	// The launcher gets the mode after its own path (session-start, config-change, pre-tool, skill-shell).
 	const argv = [LAUNCHER, ...process.argv.slice(3)];
-	const budget = budgetsFor();
+	let budget = budgetsFor();
+	if (hasInversion(budget)) {
+		budget = { hostMs: 10000, totalMs: 8500, hostMarginMs: 1500, try1: { outerMs: 5500, innerMs: 3000 }, try2: { outerMs: 3000, innerMs: 2400 } };
+	}
 	const run = (node = process.execPath, timeout = budget.try1.outerMs) => spawnSync(node, argv, { input: body, encoding: 'utf8', env, cwd: path.dirname(process.execPath), windowsHide: true, timeout });
 	const startedAt = Date.now();
 	let r = run(process.execPath, budget.try1.outerMs);

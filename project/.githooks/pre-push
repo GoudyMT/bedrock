@@ -81,7 +81,7 @@ case "$up" in
   */kit-guard/*/run/*) [ -f "$up/../../../../kit-tools/lock-core.cjs" ] && lock_core="$up/../../../../kit-tools/lock-core.cjs" ;;
 esac
 if [ -z "$lock_core" ] && [ -f "$up/.claude/owner-yes.cjs" ]; then
-  lock_home=$(node -e 'try { const h = require(process.argv[1]).home(); if (h) process.stdout.write(h); } catch {}' "$up/.claude/owner-yes.cjs" 2>/dev/null) || lock_home=""
+  lock_home=$(node -e 'const fs=require("node:fs"),os=require("node:os"),path=require("node:path");try{const s=fs.readFileSync(process.argv[1],"utf8");const m=s.match(/const INSTALLED_HOME = "([^"]*)";/);const h=m&&m[1]&&!m[1].startsWith("{"+"{")?m[1]:path.join(os.userInfo().homedir,".claude");if(h)process.stdout.write(h);}catch{}' "$up/.claude/owner-yes.cjs" 2>/dev/null) || lock_home=""
   [ -n "$lock_home" ] && [ -f "$lock_home/kit-tools/lock-core.cjs" ] && lock_core="$lock_home/kit-tools/lock-core.cjs"
 fi
 lock_handle=""
