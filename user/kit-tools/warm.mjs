@@ -699,12 +699,34 @@ function flagsOf(args) {
 	return out;
 }
 
-// Logs one reset: appends {kind, agent, role, tokens, reason, at} to --log and prints the row. Exit 2 on a bad call.
+// Logs one reset or plans a warm-lane keep-alive via cache-keeper.mjs. Exit 2 on a bad call.
 function main(argv) {
+	if (argv[0] === 'keep-alive') {
+		const get = (f) => {
+			const i = argv.indexOf(f);
+			return i >= 0 && i + 1 < argv.length ? argv[i + 1] : undefined;
+		};
+		const res = planWarmLaneKeepAlive({
+			sessionId: get('--session') || 'warm-lane',
+			family: get('--family') || 'C1M',
+			provider: get('--provider') || 'claude',
+			commonDir: get('--common') || null,
+			role: get('--role') || 'builder',
+			ctxTokens: Number(get('--tokens') || 50000),
+			capsuleTokens: Number(get('--capsule-tokens') || 15900),
+			remainingTurns: Number(get('--remaining-turns') || 1),
+			remainingInLaneRoleUnits: Number(get('--remaining-units') || 1),
+			idleMs: Number(get('--idle-ms') || 0),
+			pingsSent: Number(get('--pings') || 0),
+		});
+		process.stdout.write(`${JSON.stringify(res)}\n`);
+		process.exitCode = res.keeperPlan && res.keeperPlan.exitCode ? res.keeperPlan.exitCode : 0;
+		return;
+	}
 	const flags = argv[0] === 'reset' ? flagsOf(argv.slice(1)) : null;
 	const tokens = flags ? Number(flags.tokens) : NaN;
 	if (!flags || !Number.isFinite(tokens)) {
-		process.stderr.write('usage: node user/kit-tools/warm.mjs reset --agent <id> --role <role> --tokens <n> --reason <text> --log <file>\n');
+		process.stderr.write('usage: node user/kit-tools/warm.mjs reset --agent <id> --role <role> --tokens <n> --reason <text> --log <file> | keep-alive [--common <dir>]\n');
 		process.exitCode = 2;
 		return;
 	}

@@ -308,3 +308,57 @@ test('lane-ctl evt-0401-rollback.json fails closed on symlink/corrupt/oversize/n
 	const cli = spawnSync(process.execPath, [MOD, 'commit-msg', msgFile], { cwd: dir, encoding: 'utf8' });
 	assert.equal(cli.status, 1, `CLI commit-msg must exit 1 on flushed lane: ${cli.stdout}${cli.stderr}`);
 });
+
+
+// why: verifies R1 P1 fixes: provisional commit-msg HMAC check, required rotateCapsule bindings + stale-epoch reject, unused receipt cap/supersede, and CLI subcommands
+test('lane-ctl enforces provisional two-phase RED HMAC, required rotateCapsule bindings/epoch, receipt cap, and CLI subcommands', async () => {
+	const mod = await import(pathToFileURL(MOD).href);
+	const { dir, common, g } = makeGitRepo('lane-r1-fixes-');
+	const secret = Buffer.from('abcdef0123456789abcdef0123456789', 'utf8');
+
+	// Unknown lane denied on issueRotateCapsule
+	assert.equal(mod.issueRotateCapsule(common, { lane: 'L9', role: 'builder', oldAgentId: 'a1', capsule: 'ok', secret }).reason, 'unknown_lane');
+
+	// Open lane via CLI
+	const cliOpen = spawnSync(process.execPath, [MOD, 'open', '--common', common, '--lane', 'L1', '--worktree', dir, '--role', 'builder', '--files', 'src/a.js'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(cliOpen.status, 0, cliOpen.stdout + cliOpen.stderr);
+	const opened = JSON.parse(cliOpen.stdout.trim());
+	assert.equal(opened.ok, true);
+
+	// Superseding same (lane, role, oldAgentId) replaces prior unused receipt; distinct bindings cap at MAX_UNUSED_RECEIPTS (8)
+	const r1 = mod.issueRotateCapsule(common, { lane: 'L1', role: 'builder', oldAgentId: 'a1', capsule: 'cap1', secret });
+	const r2 = mod.issueRotateCapsule(common, { lane: 'L1', role: 'builder', oldAgentId: 'a1', capsule: 'cap2', secret });
+	assert.equal(r1.ok, true);
+	assert.equal(r2.ok, true);
+	assert.equal(mod.verifyAndConsumeRotateCapsule(common, { receipt: r1.receipt, expectedOldAgentId: 'a1', lane: 'L1', role: 'builder', secret }).reason, 'unknown_receipt');
+
+	// Missing binding args rejected
+	assert.equal(mod.verifyAndConsumeRotateCapsule(common, { receipt: r2.receipt, secret }).reason, 'missing_binding_args');
+
+	// Fill up to 8 unused receipts across distinct oldAgentIds, 9th must be denied
+	for (let i = 2; i <= 8; i += 1) {
+		assert.equal(mod.issueRotateCapsule(common, { lane: 'L1', role: 'builder', oldAgentId: `a${i}`, capsule: `cap${i}`, secret }).ok, true);
+	}
+	const ninth = mod.issueRotateCapsule(common, { lane: 'L1', role: 'builder', oldAgentId: 'a9', capsule: 'cap9', secret });
+	assert.equal(ninth.ok, false);
+	assert.equal(ninth.reason, 'unused_receipt_cap_reached');
+
+	// Close & reopen lane bumps epoch -> old receipt rejected with stale_epoch
+	const cliClose = spawnSync(process.execPath, [MOD, 'close', '--common', common, '--lane', 'L1'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(cliClose.status, 0);
+	assert.equal(mod.openLane(common, { lane: 'L1', worktree: dir, role: 'builder', files: ['src/a.js'] }).ok, true);
+	assert.equal(mod.verifyAndConsumeRotateCapsule(common, { receipt: r2.receipt, expectedOldAgentId: 'a1', lane: 'L1', role: 'builder', secret }).reason, 'stale_epoch');
+
+	// Provisional lookahead test: commit must fail when kit-two-phase-red.jsonl only has a bogus row
+	const sha1 = crypto.createHash('sha256').update('v1').digest('hex');
+	assert.equal(mod.closeLane(common, { lane: 'L1' }).ok, true);
+	const prov = mod.openLane(common, { lane: 'L1', worktree: dir, role: 'tester', files: ['tests/p.test.mjs'], lookahead: 1, deps: ['d'], pinnedInterfaces: { d: sha1 }, provisional: true });
+	assert.equal(prov.ok, true);
+	const listPath = g('rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt').stdout.trim();
+	fs.writeFileSync(listPath, `# lane L1\n# role tester\n# epoch ${prov.epoch}\n# worktree ${dir}\ntests/p.test.mjs\n`);
+	fs.writeFileSync(path.join(common, 'kit-two-phase-red.jsonl'), '{"kind":"two-phase-red","baseSha":"0000000000000000000000000000000000000000","headSha":"1111111111111111111111111111111111111111","hmac":"0000000000000000000000000000000000000000000000000000000000000000"}\n');
+	const msgFile = path.join(dir, 'PROV_MSG');
+	fs.writeFileSync(msgFile, 'test: provisional lookahead test\n');
+	const badProv = mod.verifyCommitMsg(msgFile, { cwd: dir, commonDir: common, baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40), key: secret });
+	assert.equal(badProv.exitCode, 1, 'bogus two-phase RED row must be rejected');
+});

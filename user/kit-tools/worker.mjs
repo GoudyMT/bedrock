@@ -321,13 +321,17 @@ export function readWorkerEnvFault(tree, { commonDir = null, rollback = null } =
 		if (typeof doc.kind !== 'string' || !ENV_FAULT_KINDS.includes(doc.kind)) {
 			return { present: true, ok: false, reason: 'invalid_kind', fault: null };
 		}
-		if (typeof doc.detail !== 'string' || !doc.detail.trim()) {
+		if (typeof doc.detail !== 'string') {
+			return { present: true, ok: false, reason: 'invalid_detail', fault: null };
+		}
+		const cleanDetail = doc.detail.replace(/[^\x20-\x7e]/g, '?').trim().slice(0, 256);
+		if (!cleanDetail) {
 			return { present: true, ok: false, reason: 'invalid_detail', fault: null };
 		}
 		if (typeof doc.at !== 'string' || Number.isNaN(Date.parse(doc.at))) {
 			return { present: true, ok: false, reason: 'invalid_at', fault: null };
 		}
-		return { present: true, ok: true, fault: { kind: doc.kind, detail: doc.detail.trim(), at: doc.at } };
+		return { present: true, ok: true, fault: { kind: doc.kind, detail: cleanDetail, at: doc.at } };
 	} catch (e) {
 		if (e && e.code === 'ELOOP') return { present: true, ok: false, exitCode: 2, hookFault: true, reason: 'symlink_or_non_file', fault: null };
 		return { present: true, ok: false, reason: 'corrupt_json', fault: null };

@@ -3,17 +3,21 @@
 // with UUID ownership, creation grace window, monotonic disk epoch counter, interface-freeze flush requiring fresh
 // checker review, signed single-use rotate-capsule receipts (<=4096 B), commit-msg verifier, and fail-closed rollback
 // latch (<git-common>/evt-0401-rollback.json). Pure ASCII, Node built-ins only.
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readRedRunKey } from './contracts.mjs';
+import { verifyTwoPhaseRedReceipt } from './unit-check.mjs';
 
 export const MAX_LANES = 4;
 export const MAX_LOOKAHEAD = 1;
 export const STATE_MAX_BYTES = 16384;
 export const CAPSULE_MAX_BYTES = 4096;
 export const LATCH_MAX_BYTES = 4096;
+export const RECEIPT_TTL_MS = 30 * 60 * 1000;
+export const MAX_UNUSED_RECEIPTS = 8;
 export const LATCH_FILE = 'evt-0401-rollback.json';
 export const STATE_FILE = 'kit-lane-state.json';
 export const LOCK_FILE = 'kit-lane-state.lock';
@@ -677,16 +681,37 @@ export function issueRotateCapsule(commonDir, { lane, role, oldAgentId, capsule,
 
 	return withLaneLock(commonDir, () => {
 		const state = readLaneState(commonDir);
+		const laneEntry = state.lanes[laneId];
+		if (!laneEntry) return { ok: false, reason: 'unknown_lane' };
+
+		// Prune expired unused receipts and supersede older unused receipts for the same (lane, role, oldAgentId).
+		const nowMs = Date.now();
+		let unusedCount = 0;
+		for (const [rid, r] of Object.entries(state.receipts)) {
+			if (!r || r.used) continue;
+			const issuedMs = r.issuedAt ? Date.parse(r.issuedAt) : NaN;
+			const expired = Number.isFinite(issuedMs) && (nowMs - issuedMs > RECEIPT_TTL_MS);
+			const sameBinding = r.lane === laneId && r.role === cleanRole && r.oldAgentId === oldId;
+			if (expired || sameBinding) {
+				delete state.receipts[rid];
+				continue;
+			}
+			unusedCount += 1;
+		}
+		if (unusedCount >= MAX_UNUSED_RECEIPTS) {
+			return { ok: false, reason: 'unused_receipt_cap_reached' };
+		}
+
 		const id = `rc-${crypto.randomBytes(8).toString('hex')}`;
 		const base = {
 			id,
 			lane: laneId,
 			role: cleanRole,
 			oldAgentId: oldId,
-			epoch: state.epoch,
+			epoch: laneEntry.epoch,
 			capsuleSha256: crypto.createHash('sha256').update(capBuf).digest('hex'),
 			capsuleBytes: capBuf.length,
-			issuedAt: new Date().toISOString(),
+			issuedAt: new Date(nowMs).toISOString(),
 		};
 		const hmac = signReceipt(base, key);
 		const receipt = { ...base, alg: 'hmac-sha256', hmac };
@@ -695,8 +720,9 @@ export function issueRotateCapsule(commonDir, { lane, role, oldAgentId, capsule,
 			lane: laneId,
 			role: cleanRole,
 			oldAgentId: oldId,
-			epoch: state.epoch,
+			epoch: laneEntry.epoch,
 			capsuleSha256: base.capsuleSha256,
+			issuedAt: base.issuedAt,
 			used: false,
 		};
 		writeLaneState(commonDir, state);
@@ -710,15 +736,18 @@ export function verifyAndConsumeRotateCapsule(commonDir, { receipt, expectedOldA
 		return { ok: false, coldMode: true, reason: latch.reason || 'rollback_active', exitCode: latch.exitCode, hookFault: latch.hookFault };
 	}
 	if (!receipt || typeof receipt !== 'object') return { ok: false, reason: 'missing_receipt' };
-	const cleanRole = String(role || receipt.role || '').trim().toLowerCase();
-	if (!cleanRole || CHECKER_ROLE_RE.test(cleanRole)) return { ok: false, reason: 'checker_zero_rollover' };
+	const wantOld = String(expectedOldAgentId || '').trim();
+	const wantLane = String(lane || '').trim();
+	const cleanRole = String(role || '').trim().toLowerCase();
+	if (!wantOld || !wantLane || !cleanRole) return { ok: false, reason: 'missing_binding_args' };
+	if (CHECKER_ROLE_RE.test(cleanRole)) return { ok: false, reason: 'checker_zero_rollover' };
 	if (typeof receipt.hmac !== 'string' || !SHA64_RE.test(receipt.hmac)) return { ok: false, reason: 'invalid_hmac' };
 	if (!Number.isInteger(receipt.capsuleBytes) || receipt.capsuleBytes <= 0 || receipt.capsuleBytes > CAPSULE_MAX_BYTES) {
 		return { ok: false, reason: 'capsule_oversize' };
 	}
-	if (expectedOldAgentId && receipt.oldAgentId !== expectedOldAgentId) return { ok: false, reason: 'old_agent_mismatch' };
-	if (lane && receipt.lane !== lane) return { ok: false, reason: 'lane_mismatch' };
-	if (role && receipt.role !== cleanRole) return { ok: false, reason: 'role_mismatch' };
+	if (receipt.oldAgentId !== wantOld) return { ok: false, reason: 'old_agent_mismatch' };
+	if (receipt.lane !== wantLane) return { ok: false, reason: 'lane_mismatch' };
+	if (receipt.role !== cleanRole) return { ok: false, reason: 'role_mismatch' };
 	const key = resolveSigningKey(commonDir, secret);
 	if (!key) return { ok: false, reason: 'missing_signing_key' };
 	const expectedMac = signReceipt(receipt, key);
@@ -730,16 +759,21 @@ export function verifyAndConsumeRotateCapsule(commonDir, { receipt, expectedOldA
 
 	return withLaneLock(commonDir, () => {
 		const state = readLaneState(commonDir);
+		const laneEntry = state.lanes[receipt.lane];
+		if (!laneEntry) return { ok: false, reason: 'unknown_lane' };
 		const rec = state.receipts[receipt.id];
 		if (!rec) return { ok: false, reason: 'unknown_receipt' };
 		if (rec.used) return { ok: false, reason: 'reused_receipt' };
+		if (receipt.epoch !== laneEntry.epoch || rec.epoch !== laneEntry.epoch) {
+			return { ok: false, reason: 'stale_epoch' };
+		}
 		if (rec.oldAgentId !== receipt.oldAgentId || rec.lane !== receipt.lane || rec.role !== receipt.role || rec.capsuleSha256 !== receipt.capsuleSha256) {
 			return { ok: false, reason: 'receipt_binding_mismatch' };
 		}
 		rec.used = true;
 		rec.usedAt = new Date().toISOString();
 		writeLaneState(commonDir, state);
-		return { ok: true, id: receipt.id, lane: receipt.lane, role: receipt.role, epoch: state.epoch };
+		return { ok: true, id: receipt.id, lane: receipt.lane, role: receipt.role, epoch: laneEntry.epoch };
 	});
 }
 
@@ -779,8 +813,15 @@ function parseListMeta(listPath) {
 	return Object.keys(meta).length ? meta : null;
 }
 
+function gitRevParse(cwd, rev) {
+	const r = spawnSync('git', ['-C', cwd, 'rev-parse', '--verify', rev], { encoding: 'utf8', timeout: 10000, windowsHide: true });
+	if (r.status !== 0) return '';
+	const sha = String(r.stdout || '').trim();
+	return SHA40_RE.test(sha) ? sha.toLowerCase() : '';
+}
+
 // commit-msg verifier invoked by .githooks/commit-msg and project/.githooks/commit-msg twins.
-export function verifyCommitMsg(msgFile, { cwd = process.cwd(), commonDir = null } = {}) {
+export function verifyCommitMsg(msgFile, { cwd = process.cwd(), commonDir = null, baseSha = '', headSha = '', key = null } = {}) {
 	if (!msgFile || !fs.existsSync(msgFile)) {
 		return { exitCode: 2, reason: 'commit message file is missing' };
 	}
@@ -826,12 +867,21 @@ export function verifyCommitMsg(msgFile, { cwd = process.cwd(), commonDir = null
 		return { exitCode: 1, reason: 'warm-lane commits must not reference /compact' };
 	}
 	if (entry.provisional && /^test(?:\([^)]*\))?:/m.test(text)) {
-		const receiptFile = path.join(common, 'kit-two-phase-red.jsonl');
-		if (!fs.existsSync(receiptFile)) {
-			return { exitCode: 1, reason: `provisional lookahead test commit on lane ${meta.lane} requires two-phase RED re-prove receipt` };
+		const resolvedHead = SHA40_RE.test(String(headSha)) ? String(headSha).toLowerCase() : gitRevParse(cwd, 'HEAD');
+		const resolvedBase = SHA40_RE.test(String(baseSha))
+			? String(baseSha).toLowerCase()
+			: (SHA40_RE.test(String(entry.lastCheckerSha || '')) ? String(entry.lastCheckerSha).toLowerCase() : gitRevParse(cwd, 'HEAD~1'));
+		const vr = verifyTwoPhaseRedReceipt(common, { baseSha: resolvedBase, headSha: resolvedHead, key });
+		if (!vr.ok) {
+			return { exitCode: vr.exitCode || 1, reason: `provisional lookahead test commit on lane ${meta.lane} requires valid two-phase RED receipt (${vr.reason})` };
 		}
 	}
 	return { exitCode: 0 };
+}
+
+function flagVal(args, flag) {
+	const i = args.indexOf(flag);
+	return i >= 0 && i + 1 < args.length ? args[i + 1] : '';
 }
 
 function cli(argv) {
@@ -852,7 +902,70 @@ function cli(argv) {
 		process.stderr.write(`lane-ctl: not lifted: ${r.reason}\n`);
 		return r.exitCode || 1;
 	}
-	process.stderr.write('usage: node lane-ctl.mjs commit-msg <msg-file> | --reset-latch <common>\n');
+	const info = commonDirFs(process.cwd());
+	const common = flagVal(rest, '--common') || (info && info.common) || '';
+	if (cmd === 'open' && common) {
+		const filesRaw = flagVal(rest, '--files');
+		const depsRaw = flagVal(rest, '--deps');
+		const pinnedRaw = flagVal(rest, '--pinned');
+		const r = openLane(common, {
+			lane: flagVal(rest, '--lane'),
+			worktree: flagVal(rest, '--worktree') || process.cwd(),
+			role: flagVal(rest, '--role') || 'builder',
+			files: filesRaw ? filesRaw.split(',').filter(Boolean) : [],
+			lookahead: Number(flagVal(rest, '--lookahead') || 0),
+			deps: depsRaw ? depsRaw.split(',').filter(Boolean) : [],
+			pinnedInterfaces: pinnedRaw ? JSON.parse(pinnedRaw) : {},
+			provisional: rest.includes('--provisional'),
+		});
+		process.stdout.write(`${JSON.stringify(r)}\n`);
+		return r.ok ? 0 : (r.exitCode || 1);
+	}
+	if (cmd === 'close' && common) {
+		const r = closeLane(common, { lane: flagVal(rest, '--lane') });
+		process.stdout.write(`${JSON.stringify(r)}\n`);
+		return r.ok ? 0 : (r.exitCode || 1);
+	}
+	if (cmd === 'freeze-check' && common) {
+		const curRaw = flagVal(rest, '--current');
+		const r = checkInterfaceFreeze(common, {
+			lane: flagVal(rest, '--lane'),
+			currentInterfaces: curRaw ? JSON.parse(curRaw) : {},
+		});
+		process.stdout.write(`${JSON.stringify(r)}\n`);
+		return r.ok ? 0 : (r.exitCode || 1);
+	}
+	if (cmd === 'review' && common) {
+		const r = recordFreshCheckerReview(common, {
+			lane: flagVal(rest, '--lane'),
+			checkerAgentId: flagVal(rest, '--checker'),
+			commitSha: flagVal(rest, '--sha'),
+		});
+		process.stdout.write(`${JSON.stringify(r)}\n`);
+		return r.ok ? 0 : (r.exitCode || 1);
+	}
+	if (cmd === 'rotate' && common) {
+		const r = issueRotateCapsule(common, {
+			lane: flagVal(rest, '--lane'),
+			role: flagVal(rest, '--role'),
+			oldAgentId: flagVal(rest, '--old-agent'),
+			capsule: flagVal(rest, '--capsule'),
+		});
+		process.stdout.write(`${JSON.stringify(r)}\n`);
+		return r.ok ? 0 : (r.exitCode || 1);
+	}
+	if (cmd === 'verify-rotate' && common) {
+		const recRaw = flagVal(rest, '--receipt');
+		const r = verifyAndConsumeRotateCapsule(common, {
+			receipt: recRaw ? JSON.parse(recRaw) : null,
+			expectedOldAgentId: flagVal(rest, '--old-agent'),
+			lane: flagVal(rest, '--lane'),
+			role: flagVal(rest, '--role'),
+		});
+		process.stdout.write(`${JSON.stringify(r)}\n`);
+		return r.ok ? 0 : (r.exitCode || 1);
+	}
+	process.stderr.write('usage: node lane-ctl.mjs commit-msg <msg> | --reset-latch <common> | open | close | freeze-check | review | rotate | verify-rotate\n');
 	return 2;
 }
 

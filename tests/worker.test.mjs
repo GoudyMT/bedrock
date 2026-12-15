@@ -799,3 +799,26 @@ test('worker.mjs exports G1 timeout/budget env vars, parses G2 <=2KB regular-fil
 	assert.equal(disabled.disabled, true);
 	assert.equal(disabled.present, false);
 });
+
+
+// why: verifies worker-env-fault.json detail escapes control characters (e.g. JSON-escaped ESC) before reaching terminal output
+test('worker readWorkerEnvFault sanitizes JSON-decoded control characters in detail', async () => {
+	const osMod = await import('node:os');
+	const { readWorkerEnvFault } = await import('../user/kit-tools/worker.mjs');
+	const dir = fs.mkdtempSync(path.join(osMod.tmpdir(), 'worker-esc-'));
+	try {
+		fs.mkdirSync(path.join(dir, '.kit'), { recursive: true });
+		fs.writeFileSync(path.join(dir, '.kit', 'worker-env-fault.json'), JSON.stringify({
+			kind: 'missing_dep',
+			detail: '\u001b[2Jmissing tool\nline2',
+			at: new Date().toISOString(),
+		}));
+		const res = readWorkerEnvFault(dir);
+		assert.equal(res.ok, true);
+		assert.equal(res.fault.detail.includes('\u001b'), false, 'ESC control char must be sanitized');
+		assert.equal(res.fault.detail.includes('\n'), false, 'newline control char must be sanitized');
+		assert.match(res.fault.detail, /missing tool/);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});

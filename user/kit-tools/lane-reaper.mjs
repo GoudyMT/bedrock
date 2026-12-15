@@ -146,9 +146,20 @@ function runDirectly() {
 }
 
 if (runDirectly()) {
-	const idx = process.argv.indexOf('--common');
-	const commonDir = idx >= 0 ? process.argv[idx + 1] : null;
-	const latch = readRollbackLatch(commonDir);
-	process.stdout.write(`${JSON.stringify({ rollbackActive: latch.active, reason: latch.reason || '' })}\n`);
-	process.exitCode = latch.hookFault ? 2 : 0;
+	const get = (f) => {
+		const i = process.argv.indexOf(f);
+		return i >= 0 && i + 1 < process.argv.length ? process.argv[i + 1] : null;
+	};
+	const commonDir = get('--common');
+	const payloadRaw = get('--reap');
+	if (payloadRaw) {
+		const input = JSON.parse(payloadRaw);
+		const res = reapSession({ commonDir, ...input });
+		process.stdout.write(`${JSON.stringify(res)}\n`);
+		process.exitCode = res.hookFault ? 2 : 0;
+	} else {
+		const latch = readRollbackLatch(commonDir);
+		process.stdout.write(`${JSON.stringify({ rollbackActive: latch.active, reason: latch.reason || '' })}\n`);
+		process.exitCode = latch.hookFault ? 2 : 0;
+	}
 }

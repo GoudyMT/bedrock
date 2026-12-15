@@ -1150,3 +1150,13 @@ test('warm.mjs enforces 110K warm-lane cap, amended rolloverEligible, 3-branch K
 	assert.equal(rolled.action, 'DEAD_CUT');
 	assert.equal(rolled.coldMode, true);
 });
+
+
+// why: verifies warm.mjs keep-alive CLI subcommand invokes cache-keeper.mjs live path
+test('warm.mjs keep-alive CLI subcommand returns keep-alive plan JSON', () => {
+	const r = spawnSync(process.execPath, [path.resolve('user/kit-tools/warm.mjs'), 'keep-alive', '--role', 'builder', '--tokens', '40000', '--remaining-units', '1'], { encoding: 'utf8' });
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+	const out = JSON.parse(r.stdout.trim());
+	assert.equal(out.action, 'KEEP_WARM');
+	assert.ok(out.keeperPlan && typeof out.keeperPlan === 'object');
+});
