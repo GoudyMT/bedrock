@@ -59,7 +59,7 @@ export function readWarmLaneRollbackLatch(commonDir) {
 	}
 }
 
-const DEFAULT_CONTEXT_LIMITS = { worker: 110000, warm: 150000, lead: 250000, reviewerCloseout: 315000, calibrated: false };
+const DEFAULT_CONTEXT_LIMITS = { worker: 110000, warm: 110000, lead: 250000, reviewerCloseout: 315000, calibrated: false };
 const DEFAULT_WARM_LANE_LIMITS = { workerCap: 110000, workerWarn: 93500, checkerCap: 60000, maxLanes: 4, maxLookahead: 1, capsuleMaxBytes: 4096 };
 const CLAUDE_MAX_IDLE_MS = 40.5 * 60 * 1000;
 const AGY_MAX_IDLE_MS = 5 * 60 * 1000;

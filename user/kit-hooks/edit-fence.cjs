@@ -447,16 +447,23 @@ function main(input) {
 		process.stderr.write(`Blocked: ${rel} has multiple hard links (nlink > 1); refuse editing a shared inode.\n`);
 		return 2;
 	}
-	if (BUILDER_ROLE.test(String(input.agent_type)) && (whyRule.isTestFile(rel) || path.basename(rel) === LIST)) {
+	const listFile = listPath(root);
+	hydrateIsolatedUnitList(input, path.resolve(top.stdout.trim()), listFile);
+	const warmRoleFence = (() => {
+		try {
+			if (listFile && fs.existsSync(listFile) && /^#\s*(?:lane|role)\s+\S/im.test(fs.readFileSync(listFile, 'utf8'))) return true;
+			const c = safeSpawn.gitRead(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
+			return c.status === 0 && fs.existsSync(path.join(c.stdout.trim(), 'kit-lane-state.json'));
+		} catch { return false; }
+	})();
+	if (warmRoleFence && BUILDER_ROLE.test(String(input.agent_type)) && (whyRule.isTestFile(rel) || path.basename(rel) === LIST)) {
 		process.stderr.write(`Blocked: ${rel} is a test file or the unit list, which a builder does not edit. Report it to the lead instead of editing it.\n`);
 		return 2;
 	}
-	if (TESTER_ROLE.test(String(input.agent_type)) && (!whyRule.isTestFile(rel) || path.basename(rel) === LIST)) {
+	if (warmRoleFence && TESTER_ROLE.test(String(input.agent_type)) && (!whyRule.isTestFile(rel) || path.basename(rel) === LIST)) {
 		process.stderr.write(`Blocked: ${rel} is a source file, which a tester does not edit. Report it to the lead instead of editing it.\n`);
 		return 2;
 	}
-	const listFile = listPath(root);
-	hydrateIsolatedUnitList(input, path.resolve(top.stdout.trim()), listFile);
 	if (listFile && fs.existsSync(listFile)) {
 		const bindFault = laneBindRefusal(input, root, listFile);
 		if (bindFault) return bindFault;

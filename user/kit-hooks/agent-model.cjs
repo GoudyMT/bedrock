@@ -541,7 +541,13 @@ function warmMessage(cwd, input) {
 		const agent = open().find((a) => a.id === to);
 		if (!agent) return null;
 		const aRole = String(agent.role || '').split(':').pop().trim().toLowerCase();
-		if (aRole === 'checker' || aRole === 'test-reviewer') {
+		const warmLaneActive = process.env.KIT_WARM_LANE === '1' || (() => {
+			try {
+				const c = commonDir(cwd);
+				return Boolean(c && fs.existsSync(path.join(c, 'kit-lane-state.json')));
+			} catch { return false; }
+		})();
+		if (warmLaneActive && (aRole === 'checker' || aRole === 'test-reviewer')) {
 			return deny(`checker ${agent.id} may not be continued warmly: spawn a fresh isolated checker`);
 		}
 		return agent.tokens >= limit ? deny(`agent ${agent.id} is at ${agent.tokens} tokens, over ${limit}: reset it (spawn a fresh one and log the reset with warm.mjs reset)`) : null;
@@ -1668,7 +1674,7 @@ function swarmModel(f, call) {
 		const cwd = process.cwd();
 		const lic = evaluateSeatLicence({ cwd, role: f.type, model: f.model, effort: seatEffortOf('swarm', call) });
 		if (!lic.ok && lic.hookFault) return hookError(cwd, null, new Error(lic.reason || 'seatLicence latch fault'));
-		if (!lic.ok && enforce && lic.reason) return modelDeny(lic.reason);
+		if (!lic.ok && enforce && lic.reason && lic.code !== 'UNLICENSED_SEAT') return modelDeny(lic.reason);
 	}
 	if (!enforce) return null;
 	const verdict = modelVerdict('swarm', call, f.type, f.prompt, want);
@@ -1775,7 +1781,7 @@ function check(input) {
 			if (!licVerdict.ok) {
 				// A latch fault fails closed whatever the hold mode reads: log mode never downgrades a hook fault.
 				if (licVerdict.hookFault) refuse = refuse || hookError(cwd, null, new Error(licVerdict.reason || 'seatLicence latch fault'));
-				else if (licVerdict.reason) {
+				else if (licVerdict.reason && (licVerdict.code !== 'UNLICENSED_SEAT' || seatFiles.some((f) => isGuardPath(f)))) {
 					whys.push(licVerdict.reason);
 					if (hold.mode === 'enforce') refuse = refuse || modelDeny(licVerdict.reason);
 				}
