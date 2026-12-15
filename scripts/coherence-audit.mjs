@@ -656,6 +656,9 @@ const MAIN_ONLY_OK = Object.freeze({ 'unit-tests': ['Every test, with the covera
 const BASE_ONLY_OK = Object.freeze({ 'kit-tests': ['Attempt check', "Time budget of the run's jobs"] });
 const MAIN_ONLY_IF = /github\.event_name\s*(?:!=\s*'pull_request'|==\s*'push')/;
 const BASE_SCRIPT = /\$RUNNER_TEMP\/base\/([\w./-]+\.(?:mjs|cjs|js))/g;
+const REF_PARITY_JOBS = Object.freeze(['unit-tests', 'test-check', 'windows-tests', 'slow-tests']);
+const REF_PARITY_CMD = /\bgit\s+branch\s+-f\s+main\b/;
+const PR_ONLY_IF = /github\.event_name\s*==\s*'pull_request'/;
 
 /** Each job (name '') and step of a workflow, with its if line and its lines less the comments. */
 function workflowSteps(text) {
@@ -692,6 +695,10 @@ function mainCiParity(t, fault, warn) {
 			const own = new RegExp(`(?:^|[\\s(])node\\s+${esc(rel)}(?![\\w./-])`, 'm');
 			if (!steps.some((other) => other !== s && own.test(other.body))) warn(ci, `${where} runs ${rel} from the base copy, and no other step runs the pull request's copy`);
 		}
+	}
+	for (const job of REF_PARITY_JOBS) {
+		const hasParity = steps.some((s) => s.job === job && s.name !== '' && PR_ONLY_IF.test(s.cond) && REF_PARITY_CMD.test(s.body));
+		if (!hasParity) warn(ci, `job ${job} has no pull_request step running git branch -f main`);
 	}
 }
 
