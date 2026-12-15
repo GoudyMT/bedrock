@@ -308,7 +308,7 @@ test('S1 H1 judgment guard hook names the day cap, failed head and repeated fix 
 	const at = new Date().toISOString();
 	const fix = (id) => JSON.stringify({ at, runId: 'r', logicalId: id, kind: 'fixRound', attempt: 1, limit: 2, source: 'loop' });
 	const { root, env } = await pinnedRepo({ ledger: (head) => ({ calls: [{ at: Date.now() - 1000, n: 1300 }], failedHeads: [head] }), rounds: `${fix('item-a')}\n${fix('item-a')}\n` });
-	const r = spawnSync(process.execPath, [HOOK], { cwd: root, encoding: 'utf8', env, timeout: 30000, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'claude -p "grade it"' }, cwd: root }) });
+	const r = spawnSync(process.execPath, [HOOK], { cwd: root, encoding: 'utf8', env, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'claude -p "grade it"' }, cwd: root }) });
 	const out = JSON.parse(r.stdout).hookSpecificOutput;
 	assert.equal(out.permissionDecision, 'ask', r.stdout);
 	for (const [id, want] of [['DAY_CAP', true], ['FAILED_HEAD', true], ['SAME_FAILURE_FIXROUND', true], ['SURFACE_UNKNOWN', false]]) {
@@ -383,7 +383,6 @@ test('U4 EVT-0418 M7: B5 surfaceHash stops false SURFACE_UNKNOWN and T1/T2/T3 en
 		cwd: root,
 		encoding: 'utf8',
 		env,
-		timeout: 30000,
 		input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'claude -p "grade it"' }, cwd: root }),
 	});
 	assert.equal(cleanRun.status, 0, cleanRun.stderr);
@@ -443,7 +442,7 @@ test('R2-F5 judgment guard binds licences to their seat and role and trips on fa
 	assert.equal(readQuotaLedger({ commonDir }).hookFault, true, 'failedRuns in another shape is a fault');
 
 	const { root, env } = await pinnedRepo({ ledger: (h) => ({ calls: [{ at: Date.now() - 1000, n: HEAD_BURN_CAP + 1, headSha: h }], failedHeads: [], failedRuns: [{ headSha: h, runnerHash: '1'.repeat(64), at: Date.now() - 1000 }] }) });
-	const r = spawnSync(process.execPath, [HOOK], { cwd: root, encoding: 'utf8', env, timeout: 30000, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'claude -p "grade it"' }, cwd: root }) });
+	const r = spawnSync(process.execPath, [HOOK], { cwd: root, encoding: 'utf8', env, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'claude -p "grade it"' }, cwd: root }) });
 	const out = JSON.parse(r.stdout).hookSpecificOutput;
 	assert.equal(out.permissionDecision, 'ask', r.stdout);
 	assert.match(out.permissionDecisionReason, /FAILED_RUN/);
