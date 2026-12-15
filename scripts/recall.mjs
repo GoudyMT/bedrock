@@ -641,27 +641,6 @@ export function inspectBreakerRollbackLatch(file) {
   return { strictOneStrike: doc.tripped, tripped: doc.tripped, exitCode: 0, hookFault: false };
 }
 
-/** Intake #133 M7: write <git-common>/recall-breaker-rollback.json (wx tmp+rename, 0o600, symlink fail-closed). */
-export function tripBreakerRollbackLatch(commonDir, { reason = 'manual_trip', at = new Date().toISOString() } = {}) {
-  if (!commonDir || typeof commonDir !== 'string') throw new Error('commonDir is required');
-  const file = path.join(commonDir, BREAKER_ROLLBACK_FILE);
-  const existing = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
-    throw Object.assign(new Error(`${BREAKER_ROLLBACK_FILE} is a link or not a file`), { exitCode: 2, hookFault: true });
-  }
-  const payload = `${JSON.stringify({ tripped: true, reason: String(reason).replace(/[^\x20-\x7e]/g, '').slice(0, 256), at: String(at).replace(/[^\x20-\x7e]/g, '').slice(0, 64) })}\n`;
-  if (Buffer.byteLength(payload, 'utf8') > LATCH_MAX_BYTES) throw new Error('breaker latch payload exceeds 4096 bytes');
-  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  try {
-    fs.writeFileSync(tmp, payload, { flag: 'wx', mode: 0o600 });
-    fs.renameSync(tmp, file);
-  } catch (e) {
-    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
-    throw e;
-  }
-  return { ok: true, file };
-}
-
 /** Intake #133 M7: local-TTY-only reset of <git-common>/recall-breaker-rollback.json. */
 export function resetBreakerRollbackLatch({ commonDir, env = process.env, isTTY = false } = {}) {
   if (isTTY !== true) return { ok: false, detail: 'breaker latch reset requires a local TTY' };

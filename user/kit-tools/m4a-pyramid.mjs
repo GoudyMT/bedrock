@@ -8,7 +8,6 @@ import vm from 'node:vm';
 export const THRESHOLD_LINES = 250;
 export const THRESHOLD_BYTES = 8192;
 export const L0_MAX_LINES = 150;
-export const L0_DEFAULT_LINES = 100;
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
