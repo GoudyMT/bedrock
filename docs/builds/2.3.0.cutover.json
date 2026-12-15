@@ -1,0 +1,10 @@
+{
+  "version": "2.3.0",
+  "defaultFlips": [],
+  "deprecatedFlags": [],
+  "requiredCmdUpdates": [
+    "scripts/recall-arms.mjs USAGE now documents --provider, --no-kit, --cues-off, --out-dir, --concurrency, and --auto-default",
+    "scripts/build-record.mjs accepts --tag-parity for release tag hygiene"
+  ],
+  "noDefaultFlipReason": "All ten Warm-Lane Pipelining v2.3.0 capabilities ship in code-constant shadow or opt-in mode with git-common rollback latches; no existing user-facing default flips until shadow soaks graduate."
+}

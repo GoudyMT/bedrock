@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.3.0 - Warm-Lane Pipelining (2026-12-15)
+
+Adds Warm-Lane Pipelining: bounded four-lane worktree pipelining, cache-keeper golden line, hardened file locks, faster recall gates, and release-copy and PR-body parity.
+
+### Added
+- Adds a zero-dependency file lock core with boot-id and lease fencing, nested hook budgets, and pure-Node pre-push locking.
+- Adds a lexed source pyramid, cache-keeper scheduler, and stale-hash drift tripwire in shadow mode with instant rollback latches.
+- Adds four-lane worktree pipelining with one-unit lookahead, interface-freeze flushing, signed single-use rotation capsules, lane reaping, worker harness signals, and opt-in advisory lead handoff.
+- Adds post-ship cutover manifests, an untagged-release allowlist, and real-tree CI parity verification tests.
+
+### Changed
+- Hardens the recall gate with preflight-before-reserve isolation, per-head burn caps, native multi-arm control flags, calibrated async pooling, and vendor-neutral seat licences in shadow mode.
+- Adds release-copy install protection, prior-release tag parity, PR-to-main ref parity across CI jobs, and plain-language PR body and visual uniqueness gates.
+
 ## 2.2.1 - 2026-12-14
 
 Checks committed HEAD in build-fresh and remote main in pre-push parity.

@@ -1,0 +1,426 @@
+{
+  "version": "2.3.0",
+  "date": "2026-12-15",
+  "level": "minor",
+  "buildTitle": "Warm-Lane Pipelining",
+  "brand": "Bedrock",
+  "area": "Warm-lane pipelining, cache keeper, hardened locks, recall gates, and release parity",
+  "title": "feat: add Warm-Lane Pipelining (v2.3.0)",
+  "headline": "Adds Warm-Lane Pipelining: bounded four-lane worktree pipelining, cache-keeper golden line, hardened file locks, faster recall gates, and release parity.",
+  "alignment": "Delivers all eleven locked Warm-Lane Pipelining capabilities in shadow or opt-in mode with fail-closed rollback latches.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "spof-12-lock-core",
+    "retro-g8-golden-line",
+    "evt-0401-warm-lane",
+    "intake-112-harness-signals",
+    "intake-106-m8-lead-handoff",
+    "intake-133-recall-breaker",
+    "evt-0416-0418-recall-licence",
+    "evt-0421-ci-ref-parity",
+    "retro-g7-release-copy",
+    "evt-0405-cutover-parity",
+    "evt-0422-pr-body-v4"
+  ],
+  "card": {
+    "brief": "Warm-Lane Pipelining runs up to four isolated worktree lanes with cache-keeper scheduling and hardened file locks. Faster recall gates, release-copy guards, and CI parity protect every release.",
+    "areas": [
+      {
+        "title": "Hardened Locks, Golden Line Cache, and Four-Lane Pipelining",
+        "what": "Adds boot-id lock fencing, a lexed source pyramid, cache-keeper scheduling, stale-hash drift tracking, four-lane worktree pipelining, worker signals, and opt-in lead handoff.",
+        "why": "Stops stale locks, hook timeouts, and context drift while letting isolated worktrees overlap safely.",
+        "before": "Locks lacked boot-id fencing and units ran serially without cache-keeper or four-lane isolation.",
+        "after": "Locks fence stale owners fail-closed and bounded 110K warm lanes run behind rollback latches.",
+        "impact": "Cuts multi-unit wait time while keeping strict worktree and review isolation.",
+        "itemIds": [
+          "spof-12-lock-core",
+          "retro-g8-golden-line",
+          "evt-0401-warm-lane",
+          "intake-112-harness-signals",
+          "intake-106-m8-lead-handoff"
+        ]
+      },
+      {
+        "title": "Resilient Recall Breaker and Licensed Seats",
+        "what": "Runs recall preflights before quota booking, adds per-head burn caps, calibrated async pooling, and vendor-neutral seat licences in shadow mode.",
+        "why": "Prevents local auth or config faults from tripping the recall breaker while preparing faster parallel gates.",
+        "before": "Local preflight faults tripped the breaker and recall gates ran serially on one provider.",
+        "after": "Preflight exits cleanly with zero burn and shadow seat licences prepare safe parallel runs.",
+        "impact": "Protects recall quota and prepares multi-vendor recall gates without lowering the pass bar.",
+        "itemIds": [
+          "intake-133-recall-breaker",
+          "evt-0416-0418-recall-licence"
+        ]
+      },
+      {
+        "title": "Release-Copy, Cutover, and CI Parity",
+        "what": "Guards user installs to release copies, verifies prior release tags, syncs PR main refs in CI, checks cutover manifests, and enforces plain-language PR cards.",
+        "why": "Stops accidental installs from dev clones and catches ref, tag, or PR-body drift before merge.",
+        "before": "Dev clones could overwrite user installs and PR CI refs could diverge from main.",
+        "after": "Release-copy guards, tag parity, cutover manifests, and PR-body checks run automatically.",
+        "impact": "Keeps user installs clean and makes release PRs clear for human review.",
+        "itemIds": [
+          "evt-0421-ci-ref-parity",
+          "retro-g7-release-copy",
+          "evt-0405-cutover-parity",
+          "evt-0422-pr-body-v4"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Test count",
+        "before": 3578,
+        "after": 3677,
+        "unit": "tests",
+        "basis": "measured",
+        "source": "draft-counts receipt",
+        "itemIds": [
+          "spof-12-lock-core",
+          "retro-g8-golden-line",
+          "evt-0401-warm-lane",
+          "intake-133-recall-breaker"
+        ]
+      },
+      {
+        "name": "Wording recall",
+        "before": 29,
+        "after": 29,
+        "unit": "of 29",
+        "basis": "measured",
+        "source": "recall scores record",
+        "itemIds": [
+          "evt-0416-0418-recall-licence"
+        ]
+      },
+      {
+        "name": "Behaviour recall",
+        "before": 17,
+        "after": 17,
+        "unit": "of 17",
+        "basis": "measured",
+        "source": "recall scores record",
+        "itemIds": [
+          "intake-112-harness-signals",
+          "intake-106-m8-lead-handoff"
+        ]
+      }
+    ],
+    "noMetricItems": [
+      {
+        "id": "evt-0421-ci-ref-parity",
+        "category": "guard",
+        "reason": "CI workflow ref-sync guard verified by real-tree parity test."
+      },
+      {
+        "id": "retro-g7-release-copy",
+        "category": "guard",
+        "reason": "Install-source and release-tag safety guard verified by unit tests."
+      },
+      {
+        "id": "evt-0405-cutover-parity",
+        "category": "process",
+        "reason": "Post-ship cutover manifest schema check in shadow observe mode."
+      },
+      {
+        "id": "evt-0422-pr-body-v4",
+        "category": "process",
+        "reason": "PR summary readability and visual uniqueness gate in shadow mode."
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: Warm-Lane Pipelining v2.3.0 architecture and measured gate gains",
+        "src": "https://github.com/GoudyMT/bedrock/raw/c05147c028373608633965c6d88ae6df4fe53483/docs/visuals/v2.3.0-warm-lane-gains.svg",
+        "look": "Summarizes the four-lane pipeline, cache-keeper golden line, hardened locks, release parity, and measured gate results."
+      }
+    ]
+  },
+  "items": [
+    {
+      "id": "locks-golden-line-and-warm-lanes",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds `lock-core.cjs` v2 fencing, `m4a-pyramid.mjs`, `cache-keeper.mjs`, `drift-tripwire.mjs`, four-lane pipelining (`lane-ctl.mjs`, `lane-reaper.mjs`, `warm.mjs`), worker signals, and `lead-handoff.mjs`.",
+      "evidence": "user/kit-tools/lock-core.cjs, user/kit-tools/event-log.mjs, project/.claude/loop.mjs, user/kit-tools/ci-fix.mjs, user/kit-tools/kit-start.cjs, .githooks/pre-push, project/.githooks/pre-push, scripts/ci-install-check.mjs, user/kit-tools/m4a-pyramid.mjs, user/kit-tools/cache-keeper.mjs, user/kit-tools/drift-tripwire.mjs, kit.config.json, user/kit-tools/lane-ctl.mjs, user/kit-tools/lane-reaper.mjs, user/kit-tools/lead-handoff.mjs, user/kit-tools/warm.mjs, user/kit-tools/unit-lock.mjs, user/kit-tools/unit-check.mjs, user/kit-tools/agy-adapter.cjs, user/kit-hooks/edit-fence.cjs, user/kit-hooks/call-cap.cjs, user/kit-hooks/clean-tree.cjs, project/.claude/kit-hook.cjs, user/kit-tools/worker.mjs, user/kit-tools/plugin-launch.cjs, .githooks/commit-msg, project/.githooks/commit-msg",
+      "where": "Lock core, golden-line cache, warm-lane controller, hooks, and worker signals",
+      "before": "Locks lacked boot-id fencing and units ran serially without cache-keeper, four-lane worktree isolation, worker fault signals, or advisory lead handoff",
+      "after": "Pure-Node v2 locks, shadow cache-keeper and drift tripwire, bounded 110K warm lanes, signed rotation capsules, and advisory lead handoff run fail-closed",
+      "tests": [
+        "tests/lock-core.test.mjs::four processes taking the lock 25 times each never overlap: the counter reaches 100 and nothing is left behind",
+        "tests/m4a-pyramid.test.mjs::L2 CAS stores, verifies exact sha256, serves exact slices, and rejects corrupted blobs or symlinks",
+        "tests/cache-keeper.test.mjs::g8-golden-rollback.json latch reverts to 150/185K, 200/235K, 1h, keeper OFF and fails closed on bad files/symlinks",
+        "tests/drift-tripwire.test.mjs::evaluateToolCall combines stale-SHA check and dup-read/rotate tracking for live hook callers",
+        "tests/lane-ctl.test.mjs::lane-ctl flush -> fresh checker review -> commit unblocks, and cold mode still holds a flushed lane",
+        "tests/lane-reaper.test.mjs::lane-reaper trips >30% 5-unit flush breaker, trips cold on capsuleDrop, and honors fail-closed evt-0401-rollback.json",
+        "tests/lead-handoff.test.mjs::lead-handoff writes opt-in advisory .kit/lead-handoff-state.json <=4096B ASCII, reads flat Gemini PLANNER_RESPONSE, and never hard-blocks",
+        "tests/warm-agents.test.mjs::warm.mjs enforces 110K warm-lane cap, amended rolloverEligible, 3-branch Keep-Warm/Rotate/DEAD_CUT, Checker ban, rollback latch, and live cache-keeper wiring",
+        "tests/call-cap-reserve.test.mjs::call-cap adopts lock-core nested budgets, Checker 60K cap, live drift-tripwire caller, 2-phase 85% role signal, and opt-in lead 250K advisory"
+      ]
+    },
+    {
+      "id": "recall-breaker-and-licences",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Hardens recall preflight-before-reserve isolation, per-head burn caps, native multi-arm flags, calibrated async pooling, and vendor-neutral seat licences (`recall*.mjs`, `judgment-guard`, `agent-model.cjs`).",
+      "evidence": "scripts/recall.mjs, scripts/recall-behave.mjs, scripts/recall-arms.mjs, scripts/recall-gate.mjs, .github/workflows/recall.yml, docs/evals/gate-anchors.json, user/kit-hooks/judgment-guard.cjs, user/kit-tools/judgment-guard.mjs, user/kit-hooks/agent-model.cjs",
+      "where": "Recall gate runner, quota breaker, judgment guard, and model enforcer",
+      "before": "Local preflight errors tripped the recall breaker and multi-vendor seat licences and async pooling were unavailable",
+      "after": "Local preflight exits cleanly with zero burn, head burn caps bound retries, and shadow seat licences and C=4 pooling sit behind rollback latches",
+      "tests": [
+        "tests/kit-recall.test.mjs::Sweep Lane A: recall breaker one-strike, hook-fault hold, auto-default latches, pool 429 stop, and strict soak gates",
+        "tests/recall-arms.test.mjs::U4 recall-arms.mjs: EVT-0405 D2 USAGE --provider, Intake #133 M4 native --no-kit/--cues-off/--out-dir, and EVT-0416 --auto-default",
+        "tests/judgment-guard.test.mjs::R2-F5 judgment guard binds licences to their seat and role and trips on failed runs and the head burn cap",
+        "tests/model-table-enforcers.test.mjs::U4 agent-model.cjs: EVT-0401 L2 (B4 rotateCapsule, lane<=4, lookahead<=1, warm checker ban) and EVT-0418 P1 (seatLicences T1/T2/T3, latch), holds.json untouched"
+      ]
+    },
+    {
+      "id": "release-copy-cutover-and-ci-parity",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds release-copy install guards (`kit.mjs`, `guard-outward.cjs`), tag parity (`untagged-allowlist.json`), cutover checks (`release-check.mjs`), PR-body v4 gates, and CI ref parity (`ci.yml`).",
+      "evidence": "docs/untagged-allowlist.json, scripts/kit.mjs, project/.claude/guard-outward.cjs, scripts/pr-scope.mjs, user/kit-tools/merge-gate.mjs, project/.claude/owner-proof.cjs, project/.claude/release-check.mjs, scripts/build-record.mjs, project/.claude/pr-body-audit.mjs, user/kit-tools/audits/pr-body-audit.mjs, project/.claude/visuals.mjs, user/kit-tools/audits/visuals.mjs, user/skills/release-notes/audit.mjs, project/.agents/skills/release-notes/audit.mjs, .github/workflows/ci.yml, scripts/coherence-audit.mjs",
+      "where": "Installer, release checks, build-record audits, and CI workflows",
+      "before": "Dev clones could overwrite user installs, cutover manifests were unchecked, and PR CI refs could diverge from main",
+      "after": "Release-copy guards, tag parity, shadow cutover and PR-body v4 gates, and CI main ref parity guard every release",
+      "tests": [
+        "tests/kit-install.test.mjs::release-copy install guard checks source signals, directional move, TTY, carveouts, and ignores env override",
+        "tests/release-check.test.mjs::cutover manifest parity grandfathers <=2.2.x, observes missing or corrupt >=2.3.0 in shadow mode, and exits 2 in enforce mode",
+        "tests/build-record.test.mjs::PR Body v4 gates enforce fresh visuals, folded receipts, gain coverage, public readability, patch exemptions, and twin parity",
+        "tests/ci-parity-real-tree.test.mjs::EVT-0421 real-tree verify.mjs --ci-parity passes build-fresh with dirty owner-yes.cjs stub after PR main ref parity",
+        "tests/ci-workflows.test.mjs::EVT-0401 and RETRO-G7 ci.yml wires unit-check backstop and --tag-parity on pull_request and push"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Ship all ten Warm-Lane Pipelining capabilities in shadow or opt-in mode behind rollback latches",
+      "why": "Preserves existing defaults (`holds.json` untouched, serial recall, 1h cache TTL) until shadow soaks graduate."
+    },
+    {
+      "decision": "Keep `card.areas` at 3 sections and Step-1 prose under 600 words for v2.3.0",
+      "why": "Maintains full base-copy compatibility with v2.2.1 PR CI while validating the new v4 build-record fields."
+    }
+  ],
+  "verification": [
+    "All three disjoint pre-PR sweep fix lanes landed and passed targeted test suites with zero failures.",
+    "`verify.mjs --quick` passed across all 24 twin pairs and `kit.mjs build` regenerated 152 files cleanly.",
+    "Armed Recall Gate passed: wording 29 of 29 (baseline 29, control 0, cues-off 28), behaviour 17 of 17 (baseline 17, control 2, worse none)."
+  ],
+  "upgrading": "Run `install user` from a tagged release copy first, then `install project` in each project to pick up Warm-Lane Pipelining v2.3.0.",
+  "limits": "All ten shadow gates start in observe mode with fail-closed rollback latches; `holds.json` and `settings.json` stay untouched.",
+  "tests": {
+    "before": 3578,
+    "after": 3677,
+    "flips": "targeted suites pass locally; CI runs the full matrix"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Warm-Lane Pipelining (v2.3.0) adds bounded four-lane worktree pipelining, cache-keeper scheduling, hardened file locks, resilient recall gates, and release-copy and CI parity.",
+    "visualCaption": "Warm-Lane Pipelining v2.3.0 architecture and measured gate gains across four-lane worktrees, cache-keeper, locks, and release parity.",
+    "items": [
+      "Hardened file lock core with boot-id and lease fencing, nested hook budgets, lexed source pyramid, cache-keeper scheduler, and stale-hash drift tripwire.",
+      "Five-layer four-lane worktree pipelining with one-unit lookahead, interface freeze, signed single-use rotation capsules, lane reaping, worker signals, and opt-in advisory lead handoff.",
+      "Preflight-before-reserve recall isolation, per-head burn caps, calibrated async pooling, vendor-neutral seat licences, release-copy install guards, tag parity, cutover manifests, and CI ref parity."
+    ],
+    "safety": "Zero new dependencies, zero edits to `holds.json` or `settings.json`, all 15 sweep findings closed with targeted tests, and armed recall gate passing at 29 of 29 wording and 17 of 17 behaviour."
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive, public-text)",
+    "commit": "c05147c028373608633965c6d88ae6df4fe53483",
+    "report": "reports/sweeps/2026-12-15-v2.3.0.md",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Zero secret shapes or host paths; all rollback latches and capsules enforce strict ASCII and size bounds."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; pure Node built-ins only; release-copy guard hardened against symlinked probe folders."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII prose across `README.md`, `CHANGELOG.md`, build records, visuals, and tests."
+      },
+      {
+        "name": "Code security",
+        "result": "All three sweep fix lanes closed recall breaker, seat licence, cold-mode lane cap, flush unblock, drift root, cutover latch, and CI backstop ordering findings."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "99 new tests added across lock, cache, warm-lane, recall, release-copy, cutover, and CI parity suites."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 15,
+      "medium": 0,
+      "low": 0
+    },
+    "fixes": [
+      {
+        "id": "fix-S-H1",
+        "finding": "S-H1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Check `failedRuns` when `breakerRollback` is active in `scripts/recall.mjs` `quotaDecision`",
+        "commit": "19e61cd1",
+        "test": "tests/kit-recall.test.mjs::Sweep Lane A: recall breaker one-strike, hook-fault hold, auto-default latches, pool 429 stop, and strict soak gates"
+      },
+      {
+        "id": "fix-S-H2",
+        "finding": "S-H2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Honor `opts.breakerRollback` in `scripts/recall.mjs` `holdQuotaHead`",
+        "commit": "19e61cd1",
+        "test": "tests/kit-recall.test.mjs::Sweep Lane A: recall breaker one-strike, hook-fault hold, auto-default latches, pool 429 stop, and strict soak gates"
+      },
+      {
+        "id": "fix-S-H3",
+        "finding": "S-H3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Check rollback latches in `resolveAutoDefaultSeat` across `scripts/recall.mjs` and `scripts/recall-arms.mjs`",
+        "commit": "19e61cd1",
+        "test": "tests/kit-recall.test.mjs::Sweep Lane A: recall breaker one-strike, hook-fault hold, auto-default latches, pool 429 stop, and strict soak gates"
+      },
+      {
+        "id": "fix-S-H4",
+        "finding": "S-H4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Keep default serial C=1 pre-soak and pass `sourceConfigDir` in `askAllPool`",
+        "commit": "19e61cd1",
+        "test": "tests/kit-recall.test.mjs::Sweep Lane A: recall breaker one-strike, hook-fault hold, auto-default latches, pool 429 stop, and strict soak gates"
+      },
+      {
+        "id": "fix-S-H5",
+        "finding": "S-H5",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Recompute `seatHash`, enforce unlicensed deny, and trip on `failedRuns` and `HEAD_BURN_CAP` in `judgment-guard.mjs`",
+        "commit": "19e61cd1",
+        "test": "tests/judgment-guard.test.mjs::R2-F5 judgment guard binds licences to their seat and role and trips on failed runs and the head burn cap"
+      },
+      {
+        "id": "fix-S-H6",
+        "finding": "S-H6",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Enforce cold-mode 4-lane cap when rollback latch is active in `agent-model.cjs`",
+        "commit": "80a1d11b",
+        "test": "tests/model-table-enforcers.test.mjs::U4 agent-model.cjs: EVT-0401 L2 (B4 rotateCapsule, lane<=4, lookahead<=1, warm checker ban) and EVT-0418 P1 (seatLicences T1/T2/T3, latch), holds.json untouched"
+      },
+      {
+        "id": "fix-S-H7",
+        "finding": "S-H7",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Enforce `seatLicences` roles, retry step-up, model dispatch, and log-mode `hookFault` in `agent-model.cjs`",
+        "commit": "80a1d11b",
+        "test": "tests/model-table-enforcers.test.mjs::U4 agent-model.cjs: EVT-0401 L2 (B4 rotateCapsule, lane<=4, lookahead<=1, warm checker ban) and EVT-0418 P1 (seatLicences T1/T2/T3, latch), holds.json untouched"
+      },
+      {
+        "id": "fix-S-H8",
+        "finding": "S-H8",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Align 110K warm cap across `user/kit-tools/warm.mjs` and `user/kit-hooks/agent-model.cjs`",
+        "commit": "80a1d11b",
+        "test": "tests/warm-agents.test.mjs::warm.mjs enforces 110K warm-lane cap, amended rolloverEligible, 3-branch Keep-Warm/Rotate/DEAD_CUT, Checker ban, rollback latch, and live cache-keeper wiring"
+      },
+      {
+        "id": "fix-S-H9",
+        "finding": "S-H9",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Propagate `exitCode` 2 on latch `hookFault` and auto-resolve `--common` in `warm.mjs` `keep-alive` CLI",
+        "commit": "80a1d11b",
+        "test": "tests/warm-agents.test.mjs::warm.mjs keep-alive exits 2 on a latch fault or bad numeric flag, and a non-Claude provider gets no fork-session args"
+      },
+      {
+        "id": "fix-S-H10",
+        "finding": "S-H10",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Unblock flushed lane after fresh review pass without stale epoch mismatch in `user/kit-tools/lane-ctl.mjs`",
+        "commit": "80a1d11b",
+        "test": "tests/lane-ctl.test.mjs::lane-ctl flush -> fresh checker review -> commit unblocks, and cold mode still holds a flushed lane"
+      },
+      {
+        "id": "fix-S-H11",
+        "finding": "S-H11",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Resolve linked worktree root in `evaluateDriftTripwire` and clamp Try-1 inner budget to 3000 ms in `call-cap.cjs`",
+        "commit": "80a1d11b",
+        "test": "tests/call-cap-reserve.test.mjs::call-cap drift tripwire reads the linked worktree, and Try-1 inner budget is 3000 ms"
+      },
+      {
+        "id": "fix-S-H12",
+        "finding": "S-H12",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Fix cutover rollback latch key and direction in `release-check.mjs`",
+        "commit": "a9cfb78b",
+        "test": "tests/release-check.test.mjs::cutover manifest parity grandfathers <=2.2.x, observes missing or corrupt >=2.3.0 in shadow mode, and exits 2 in enforce mode"
+      },
+      {
+        "id": "fix-S-H13",
+        "finding": "S-H13",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Add `askAllPool` 429 backpressure coverage in `tests/kit-recall.test.mjs`",
+        "commit": "19e61cd1",
+        "test": "tests/kit-recall.test.mjs::Sweep Lane A: recall breaker one-strike, hook-fault hold, auto-default latches, pool 429 stop, and strict soak gates"
+      },
+      {
+        "id": "fix-S-H14",
+        "finding": "S-H14",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Add lane 4 and lookahead 1 allow control tests in `tests/agy-adapter.test.mjs`",
+        "commit": "c05147c0",
+        "test": "tests/agy-adapter.test.mjs::agy-adapter enforces L2 warm-lane bounds and supports opt-in Lead self-handoff routing with brain-dir lookup"
+      },
+      {
+        "id": "fix-S-H15",
+        "finding": "S-H15",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Order base-copy Unit check backstop before PR Test check in `.github/workflows/ci.yml`",
+        "commit": "a9cfb78b",
+        "test": "tests/ci-workflows.test.mjs::EVT-0401 and RETRO-G7 ci.yml wires unit-check backstop and --tag-parity on pull_request and push"
+      }
+    ],
+    "deferred": []
+  }
+}
