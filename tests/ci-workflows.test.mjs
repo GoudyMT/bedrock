@@ -28,7 +28,7 @@ test('every step that judges a PR runs the base commit\'s copy of its script, be
 	assert.match(ci, /^  static:$/m, 'ci.yml has the static job that holds the content checks');
 	const judged = [
 		[job(ci, 'test-check'), 'Test check'],
-		[job(ci, 'test-check'), 'Unit check backstop'],
+		[job(ci, 'static'), 'Unit check backstop'],
 		// Build 23: the spawn check holds every installed launch of a bare program name to node's own folder.
 		[job(ci, 'unit-tests'), 'Spawn check'],
 		[job(ci, 'windows-tests'), 'Test check, Windows part'],
@@ -513,16 +513,18 @@ test('EVT-0421 ci.yml adds guarded PR main ref parity across unit-tests, test-ch
 test('EVT-0401 and RETRO-G7 ci.yml wires unit-check backstop and --tag-parity on pull_request and push', () => {
 	const ci = read('.github/workflows/ci.yml').replace(/\r\n/g, '\n');
 
-	// EVT-0401 L4 R2-2: CI unit-check backstop in test-check (slice 0, base copy w/ grep fallback, --mode ci-unit-check, PR-copy twin).
+	// EVT-0401 L4 R2-2: CI unit-check backstop in static (base copy w/ grep fallback, 0 PR code) + PR-copy twin in test-check.
+	const st = job(ci, 'static');
 	const tc = job(ci, 'test-check');
-	assert.ok(tc.includes('- name: Unit check backstop\n'), 'test-check must include Unit check backstop step');
-	assert.ok(tc.indexOf('- name: Unit check backstop\n') < tc.indexOf('- name: Test check\n'), 'Unit check backstop must run before Test check executes PR code');
-	const uc = step(tc, 'Unit check backstop');
-	assert.match(uc, /if:\s*\$\{\{\s*!cancelled\(\)\s*\}\}/);
+	assert.ok(st.includes('- name: Unit check backstop\n'), 'static must include Unit check backstop step');
+	assert.ok(st.indexOf("- name: The base commit's scripts\n") < st.indexOf('- name: Unit check backstop\n'), 'Unit check backstop must run after base scripts unpack');
+	assert.ok(st.indexOf('- name: Unit check backstop\n') < st.indexOf('- name: Workflow lint\n'), 'Unit check backstop must run before Workflow lint');
+	const uc = step(st, 'Unit check backstop');
+	assert.match(uc, /id:\s*unitcheck/);
+	assert.match(uc, /shell:\s*bash/);
+	assert.match(uc, /if:\s*\$\{\{\s*!cancelled\(\)\s*&&\s*github\.event_name == 'pull_request'\s*\}\}/);
 	assert.match(uc, /BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/);
 	assert.match(uc, /PR_HEAD:\s*\$\{\{\s*github\.event\.pull_request\.head\.sha\s*\}\}/);
-	assert.match(uc, /\[\[ "\$SLICE" =~ \^\[0-9\]\+\$ \]\]/, 'Unit check backstop must validate SLICE as integer');
-	assert.match(uc, /\[ "\$SLICE" = "0" \] \|\| exit 0/, 'Unit check backstop must run once on slice 0');
 	assert.match(uc, /U="\$RUNNER_TEMP\/base\/user\/kit-tools\/unit-check\.mjs"/, 'Unit check backstop must load base copy first');
 	assert.match(uc, /grep -qs -- 'ci-unit-check' "\$U"/, 'Unit check backstop must fall back when base lacks ci-unit-check mode');
 	assert.match(uc, /node "\$U" "\$BASE_SHA\.\.\$PR_HEAD" --repo \. --mode ci-unit-check/);
@@ -535,7 +537,6 @@ test('EVT-0401 and RETRO-G7 ci.yml wires unit-check backstop and --tag-parity on
 	assert.match(ucOwn, /node user\/kit-tools\/unit-check\.mjs "\$BASE_SHA\.\.\$PR_HEAD" --repo \. --mode ci-unit-check/);
 
 	// RETRO-G7: --tag-parity in static on both pull_request (base copy + grep -qs fallback) and push (--base HEAD~1).
-	const st = job(ci, 'static');
 	assert.ok(st.includes('- name: Tag parity\n'), 'static must include Tag parity step');
 	const tp = step(st, 'Tag parity');
 	assert.match(tp, /id:\s*tagparity/);
