@@ -311,7 +311,10 @@ test('S1 H1 judgment guard hook names the day cap, failed head and repeated fix 
 	const r = spawnSync(process.execPath, [HOOK], { cwd: root, encoding: 'utf8', env, timeout: 30000, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'claude -p "grade it"' }, cwd: root }) });
 	const out = JSON.parse(r.stdout).hookSpecificOutput;
 	assert.equal(out.permissionDecision, 'ask', r.stdout);
-	for (const id of ['DAY_CAP', 'FAILED_HEAD', 'SAME_FAILURE_FIXROUND', 'SURFACE_UNKNOWN']) assert.match(out.permissionDecisionReason, new RegExp(id), id);
+	for (const [id, want] of [['DAY_CAP', true], ['FAILED_HEAD', true], ['SAME_FAILURE_FIXROUND', true], ['SURFACE_UNKNOWN', false]]) {
+		if (want) assert.match(out.permissionDecisionReason, new RegExp(id), id);
+		else assert.doesNotMatch(out.permissionDecisionReason, new RegExp(id), `B5: ${id} does not trip when surfaceHash is computed`);
+	}
 });
 
 // why: catches a paid run the hook never reads: from Monitor or the terminal tool, spelled with quotes or escapes, or
