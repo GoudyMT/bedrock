@@ -653,7 +653,7 @@ test('SPOF-20 visuals.mjs uses K214-safe browser lookup with KIT_BROWSER_BIN, no
 	assert.match(res.stdout, /no browser|browser refused|skipped PNG/i, `graceful note printed: ${res.stdout}`);
 });
 
-// why: guards release visual uniqueness (--release <ver>, v<ver>{-,/}*.{svg,png}, ban on readme-* and prior visuals by path+SHA-256) in shadow and enforce modes
+// why: catches release visual uniqueness (--release <ver>, v<ver>{-,/}*.{svg,png}, ban on readme-* and prior visuals by path+SHA-256) in shadow and enforce modes
 test('visuals.mjs enforces v<ver> release paths, bans readme-* and prior visual duplicates, and stays byte-identical with its twin', async () => {
 	const mod = await import('../project/.claude/visuals.mjs');
 	assert.equal(mod.PR_BODY_V4_GATE_MODE, 'shadow', 'visuals.mjs ships in code-constant shadow mode');

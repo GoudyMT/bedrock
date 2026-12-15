@@ -71,6 +71,7 @@ function plantLink(dir, at) {
 	return target;
 }
 
+// why: catches shouldPyramid failing to trigger above 250 lines or 8192 bytes
 test('shouldPyramid triggers above 250 lines or 8192 bytes', async () => {
 	const m = await load(['shouldPyramid', 'THRESHOLD_LINES', 'THRESHOLD_BYTES', 'L0_MAX_LINES']);
 	assert.equal(m.THRESHOLD_LINES, 250);
@@ -82,6 +83,7 @@ test('shouldPyramid triggers above 250 lines or 8192 bytes', async () => {
 	assert.equal(m.shouldPyramid('a'.repeat(8193)), true);
 });
 
+// why: catches lexSymbols mis-parsing strings, comments, or regexes or failing the slice parse gate
 test('lexed symbol extractor skips params, strings, comments, regexes with eofDepth 0 and 100% slice parse gate', async () => {
 	const m = await load(['lexSymbols', 'verifySliceParse', 'buildPyramid']);
 	const src = makeSampleModule(40);
@@ -98,6 +100,7 @@ test('lexed symbol extractor skips params, strings, comments, regexes with eofDe
 	assert.ok(!res.symbols.some((s) => s.name === 'fake'), 'must not extract symbols from comments');
 });
 
+// why: catches L0 extraction exceeding the 150-line cap in head or mid mode
 test('L0 extraction caps output to at most 150 lines in head and mid modes', async () => {
 	const m = await load(['extractL0']);
 	const src = makeSampleModule(50);
@@ -115,6 +118,7 @@ test('L0 extraction caps output to at most 150 lines in head and mid modes', asy
 	assert.ok(clamped.lineCount <= 150, 'L0 must never exceed 150 lines even when caller asks for more');
 });
 
+// why: catches L1 index bloating past target compression or emitting non-ASCII bytes
 test('L1 compressed index achieves high compression ratio and pure ASCII output', async () => {
 	const m = await load(['buildPyramid']);
 	const src = makeSampleModule(80);
@@ -129,6 +133,7 @@ test('L1 compressed index achieves high compression ratio and pure ASCII output'
 	assert.match(res.l1.text, /WidgetStore/);
 });
 
+// why: catches L2 CAS serving corrupted blobs, wrong slices, or following symlinked blob files
 test('L2 CAS stores, verifies exact sha256, serves exact slices, and rejects corrupted blobs or symlinks', async () => {
 	const m = await load(['createCas', 'buildPyramid']);
 	const dir = makeDir();
@@ -167,6 +172,7 @@ test('L2 CAS stores, verifies exact sha256, serves exact slices, and rejects cor
 	}
 });
 
+// why: catches unbalanced braces slipping past buildPyramid with eofDepth 0
 test('slice parse gate detects unbalanced braces or syntax errors', async () => {
 	const m = await load(['buildPyramid']);
 	const broken = 'export function bad(x) {\n\treturn x + ;\n';
@@ -175,6 +181,7 @@ test('slice parse gate detects unbalanced braces or syntax errors', async () => 
 });
 
 
+// why: catches balanced-brace syntax errors passing the slice gate or valid ESM kit-tools failing it
 test('slice parse gate rejects balanced-brace syntax errors and accepts ESM import.meta, top-level await, and real kit-tools', async () => {
 	const m = await load(['buildPyramid', 'lexSymbols']);
 	const broken = 'export function bad(x) {\n\treturn x + ;\n';

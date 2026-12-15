@@ -1119,7 +1119,7 @@ test('K523 release-check exits non-zero and never prints RELEASE COMPLETE on a p
 	assert.doesNotMatch(`${cli.stdout}${cli.stderr}`, /RELEASE COMPLETE/, 'partial CLI run must never print RELEASE COMPLETE');
 });
 
-// why: guards cutover manifest parity from 2.3.0 onward in code-constant shadow mode, grandfathering <=2.2.x and exiting 2 when enforced on missing or corrupt manifests
+// why: catches cutover manifest parity from 2.3.0 onward in code-constant shadow mode, grandfathering <=2.2.x and exiting 2 when enforced on missing or corrupt manifests
 test('cutover manifest parity grandfathers <=2.2.x, observes missing or corrupt >=2.3.0 in shadow mode, and exits 2 in enforce mode', async () => {
 	const mod = await import('../project/.claude/release-check.mjs');
 	assert.equal(mod.CUTOVER_PARITY_MODE, 'shadow', 'ships in code-constant shadow mode');

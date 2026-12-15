@@ -772,7 +772,7 @@ test('loop kit-events.lock serializes <= 512 B event rows and keeps horizon stdo
 });
 
 // SPOF-12 (Warm-Lane U1): the loop takes kit-events.lock through lock-core.cjs, as event-log.mjs does.
-// why: guards SPOF-12 (the loop shares the event log's lock rules: a dead holder past 1.5 s and a hung one past its 60 s lease are taken over, a live one inside its lease is waited for)
+// why: catches SPOF-12 (the loop shares the event log's lock rules: a dead holder past 1.5 s and a hung one past its 60 s lease are taken over, a live one inside its lease is waited for)
 test('loop start takes over a dead lock holder 5 s old and a hung live one 70 s old, and refuses while a live holder is inside its lease', async () => {
 	const { createRequire } = await import('node:module');
 	const CORE = path.resolve('user/kit-tools/lock-core.cjs');
@@ -812,7 +812,7 @@ test('loop start takes over a dead lock holder 5 s old and a hung live one 70 s 
 	assert.equal(fs.existsSync(path.join(r.dir, '.git', 'kit-loop.jsonl')), false, 'nothing was written without the lock');
 });
 
-// why: guards SPOF-12 (a link at kit-events.lock is a hook fault: the loop exits 2 and writes nothing through it)
+// why: catches SPOF-12 (a link at kit-events.lock is a hook fault: the loop exits 2 and writes nothing through it)
 test('loop start with a symlink at kit-events.lock exits 2, writes no row and leaves the link target alone', () => {
 	const CORE = path.resolve('user/kit-tools/lock-core.cjs');
 	const lockOf = (r) => path.join(r.dir, '.git', 'kit-events.lock');
@@ -836,7 +836,7 @@ test('loop start with a symlink at kit-events.lock exits 2, writes no row and le
 	assert.ok(process.platform === 'win32' ? fs.readdirSync(target).length === 0 : fs.readFileSync(target, 'utf8') === 'precious', 'the target was not written through');
 });
 
-// why: guards SPOF-12 (the rollback latch puts the loop back on v1: a dead holder 5 s old is waited for, one 40 s old taken over)
+// why: catches SPOF-12 (the rollback latch puts the loop back on v1: a dead holder 5 s old is waited for, one 40 s old taken over)
 test('with spof12-lock-resilience-rollback.json active the loop keeps the v1 30 s rule', async () => {
 	const { createRequire } = await import('node:module');
 	const CORE = path.resolve('user/kit-tools/lock-core.cjs');

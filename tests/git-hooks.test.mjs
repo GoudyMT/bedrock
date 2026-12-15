@@ -1621,7 +1621,7 @@ test('R4-F4 ci-node and ci-python templates run the base ci-test-integrity.mjs w
 // 15 s dead-holder window) in place of the mkdir lock with a find -mmin +10 and kill -0 takeover. The kit-source hook is
 // driven end to end below; the project twin is pinned on its source, since it must read the same lock the same way.
 
-// why: guards SPOF-12 (both pre-push hooks use lock-core.cjs for kit-push.lock and drop the mkdir, find -mmin and kill -0 takeover)
+// why: guards rule:outward-acts (both pre-push hooks use lock-core.cjs for kit-push.lock and drop mkdir, find -mmin and kill -0)
 test('SPOF-12 both pre-push hooks take kit-push.lock through lock-core.cjs and keep no shell mtime or kill -0 takeover', () => {
 	const PUSH_LOCK_HOOKS = ['.githooks/pre-push', 'project/.githooks/pre-push'];
 	for (const rel of PUSH_LOCK_HOOKS) {

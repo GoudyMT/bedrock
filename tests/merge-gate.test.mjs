@@ -1111,7 +1111,7 @@ test('EVT-0289 SPOF-10 workflow-guard lets the owner or a listed approver apply 
 	assert.equal(status('', 'bo ana'), 1, 'an empty sender does not pass');
 });
 
-// why: guards tag-parity allowlist ownership so any PR touching docs/untagged-allowlist.json requires manual owner merge
+// why: catches tag-parity allowlist ownership so any PR touching docs/untagged-allowlist.json requires manual owner merge
 test('merge-gate marks docs/untagged-allowlist.json as PROTECTED so auto-merge returns NO GO', () => {
 	assert.equal(PROTECTED.some((re) => re.test('docs/untagged-allowlist.json')), true, 'PROTECTED matches docs/untagged-allowlist.json');
 	assert.equal(PROTECTED.some((re) => re.test('Docs/Untagged-Allowlist.json')), true, 'PROTECTED matches case-insensitively');

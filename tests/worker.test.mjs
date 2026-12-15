@@ -801,11 +801,11 @@ test('worker.mjs exports G1 timeout/budget env vars, parses G2 <=2KB regular-fil
 });
 
 
-// why: verifies worker-env-fault.json detail escapes control characters (e.g. JSON-escaped ESC) before reaching terminal output
+// why: catches verifies worker-env-fault.json detail escapes control characters (e.g. JSON-escaped ESC) before reaching terminal output
 test('worker readWorkerEnvFault sanitizes JSON-decoded control characters in detail', async () => {
-	const osMod = await import('node:os');
 	const { readWorkerEnvFault } = await import('../user/kit-tools/worker.mjs');
-	const dir = fs.mkdtempSync(path.join(osMod.tmpdir(), 'worker-esc-'));
+	assert.equal(typeof readWorkerEnvFault, 'function', 'worker exports readWorkerEnvFault');
+	const dir = kitTemp.makeTemp('worker-esc-');
 	try {
 		fs.mkdirSync(path.join(dir, '.kit'), { recursive: true });
 		fs.writeFileSync(path.join(dir, '.kit', 'worker-env-fault.json'), JSON.stringify({

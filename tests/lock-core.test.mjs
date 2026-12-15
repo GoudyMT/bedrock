@@ -106,7 +106,7 @@ function withFsSpy(plan, run) {
 const codeErr = (code) => Object.assign(new Error(`${code}: injected`), { code });
 const isWx = (flag) => flag === 'wx' || flag === (fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
 
-// why: guards SPOF-12 (the lock core is zero-dependency CommonJS, pure ASCII, and names the numbers the brief locked)
+// why: catches SPOF-12 (the lock core is zero-dependency CommonJS, pure ASCII, and names the numbers the brief locked)
 test('lock-core.cjs is zero-dependency CommonJS with the locked constants and per-kind lease and dead-holder windows', () => {
 	const L = load(['kindPolicy', 'getOsBootId', 'identity', 'buildLock']);
 	const src = fs.readFileSync(CORE, 'utf8');
@@ -135,7 +135,7 @@ test('lock-core.cjs is zero-dependency CommonJS with the locked constants and pe
 	assert.ok(Math.abs(me.bootEpochMs - (Date.now() - os.uptime() * 1000)) < 120000, 'the boot time is now less the uptime');
 });
 
-// why: guards SPOF-12 (the v2 lock format contract kit-lock-v2.json: eleven fields, 512 bytes, printable ASCII, mode 0600)
+// why: catches SPOF-12 (the v2 lock format contract kit-lock-v2.json: eleven fields, 512 bytes, printable ASCII, mode 0600)
 test('a held lock is the v2 format: eleven fields, at most 512 bytes of printable ASCII, 0600, and it is gone after release', () => {
 	const L = load(['acquireRealLock']);
 	const common = commonDir();
@@ -165,7 +165,7 @@ test('a held lock is the v2 format: eleven fields, at most 512 bytes of printabl
 	assert.deepEqual(fs.readdirSync(common), [], 'release leaves nothing behind');
 });
 
-// why: guards SPOF-12 (withLock keeps the event log's contract: the value back, a promise held until it settles, release on a throw)
+// why: catches SPOF-12 (withLock keeps the event log's contract: the value back, a promise held until it settles, release on a throw)
 test('withLock returns the callback value, holds the lock until a promise settles, releases on a throw, and a second taker waits', async () => {
 	const L = load(['withLock']);
 	const common = commonDir();
@@ -190,7 +190,7 @@ test('withLock returns the callback value, holds the lock until a promise settle
 	held.release();
 });
 
-// why: guards SPOF-12 (the lock is linked into place whole: no empty file a reader can take for a stale lock; wx is the fallback)
+// why: catches SPOF-12 (the lock is linked into place whole: no empty file a reader can take for a stale lock; wx is the fallback)
 test('the lock is written to a temp file with wx 0600 and linked into place, with wx open as the fallback where link is not supported', () => {
 	const L = load(['acquireRealLock']);
 	withFsSpy({ openSync: () => null, linkSync: () => null }, (calls) => {
@@ -215,7 +215,7 @@ test('the lock is written to a temp file with wx 0600 and linked into place, wit
 	}
 });
 
-// why: guards SPOF-12 (a transient EPERM, EACCES or EBUSY, as Windows gives a delete-pending file, is retried; any other fault is thrown)
+// why: catches SPOF-12 (a transient EPERM, EACCES or EBUSY, as Windows gives a delete-pending file, is retried; any other fault is thrown)
 test('RETRY_CODES: a transient link failure is waited out, and an unknown fault is thrown at once', () => {
 	const L = load(['acquireRealLock']);
 	for (const code of ['EPERM', 'EACCES', 'EBUSY']) {
@@ -234,7 +234,7 @@ test('RETRY_CODES: a transient link failure is waited out, and an unknown fault 
 	});
 });
 
-// why: guards SPOF-12 (who may take a lock over: a live holder in its lease never; a dead, reused, rebooted or hung one, once its window has passed)
+// why: catches SPOF-12 (who may take a lock over: a live holder in its lease never; a dead, reused, rebooted or hung one, once its window has passed)
 test('a live holder is honoured until its lease ends; a dead, reused, rebooted or hung one is taken over after its window', () => {
 	const L = load(['acquireRealLock', 'buildLock', 'identity']);
 	const me = L.identity();
@@ -275,7 +275,7 @@ test('a live holder is honoured until its lease ends; a dead, reused, rebooted o
 	assert.deepEqual(faults, [], `who may take a lock over:\n${faults.join('\n')}`);
 });
 
-// why: guards SPOF-12 (a lock that cannot be read as a v2 or v1 lock is no live holder: reclaimed once 1.5 s old, never at once)
+// why: catches SPOF-12 (a lock that cannot be read as a v2 or v1 lock is no live holder: reclaimed once 1.5 s old, never at once)
 test('a corrupt, empty, non-ASCII, oversize or non-finite lock is taken over after 1.5 s and not before', () => {
 	const L = load(['acquireRealLock', 'buildLock']);
 	const faults = [];
@@ -299,7 +299,7 @@ test('a corrupt, empty, non-ASCII, oversize or non-finite lock is taken over aft
 	assert.deepEqual(faults, [], `unreadable locks:\n${faults.join('\n')}`);
 });
 
-// why: guards SPOF-12 (a file time set to the future must not pin a lock for good: atMs is used when it is sane, else the lock is no holder)
+// why: catches SPOF-12 (a file time set to the future must not pin a lock for good: atMs is used when it is sane, else the lock is no holder)
 test('a lock file dated an hour ahead cannot pin the lock: a sane atMs is used, with none the lock is taken over', () => {
 	const L = load(['acquireRealLock', 'buildLock']);
 	const faults = [];
@@ -320,7 +320,7 @@ test('a lock file dated an hour ahead cannot pin the lock: a sane atMs is used, 
 	assert.deepEqual(faults, [], `future file times:\n${faults.join('\n')}`);
 });
 
-// why: guards SPOF-12 (LOCK_FENCE_LOST: a holder that hung past its lease is fenced; it cannot delete or trust the lock that took its place)
+// why: catches SPOF-12 (LOCK_FENCE_LOST: a holder that hung past its lease is fenced; it cannot delete or trust the lock that took its place)
 test('a holder hung past its lease is fenced: the new holder keeps its lock, and the old one learns LOCK_FENCE_LOST', () => {
 	const L = load(['acquireRealLock']);
 	const common = commonDir();
@@ -345,7 +345,7 @@ test('a holder hung past its lease is fenced: the new holder keeps its lock, and
 	assert.equal(fs.existsSync(file), false);
 });
 
-// why: guards SPOF-12 (release is verified on (dev, ino, pid, token) and renamed before it is unlinked, so a lock that is not ours is never deleted)
+// why: catches SPOF-12 (release is verified on (dev, ino, pid, token) and renamed before it is unlinked, so a lock that is not ours is never deleted)
 test('release verifies pid, token and inode: a replaced lock is left alone, and a clean release leaves no .rel, .break or temp file', () => {
 	const L = load(['acquireRealLock']);
 	// The same pid and token in a new file (a lock deleted and written again): not the file this holder made.
@@ -374,7 +374,7 @@ test('release verifies pid, token and inode: a replaced lock is left alone, and 
 	assert.deepEqual(fs.readdirSync(common), []);
 });
 
-// why: guards SPOF-12 (a link in place of the lock, its .break file or its .rel file is a hook fault, exit 2: nothing is written or deleted through it)
+// why: catches SPOF-12 (a link in place of the lock, its .break file or its .rel file is a hook fault, exit 2: nothing is written or deleted through it)
 test('a symlink at the lock, at .break (while taking a stale lock over) or at .rel (while releasing) is a fault with exitCode 2 and hookFault', () => {
 	const L = load(['acquireRealLock', 'buildLock']);
 	// At the lock itself.
@@ -401,7 +401,7 @@ test('a symlink at the lock, at .break (while taking a stale lock over) or at .r
 	assert.ok(link.intact() && link.isLink(), 'the .rel link and its target are untouched');
 });
 
-// why: guards SPOF-12 (the .break lock serializes two takers of one stale lock, and a break lock left by a dead breaker ends after 2 s)
+// why: catches SPOF-12 (the .break lock serializes two takers of one stale lock, and a break lock left by a dead breaker ends after 2 s)
 test('a fresh .break holds a second taker off a stale lock, and a .break older than 2 s is cleared', () => {
 	const L = load(['acquireRealLock', 'buildLock']);
 	let common = commonDir();
@@ -421,7 +421,7 @@ test('a fresh .break holds a second taker off a stale lock, and a .break older t
 	assert.deepEqual(fs.readdirSync(common), [], 'and nothing else');
 });
 
-// why: guards SPOF-12 (R2 note b/a: the rollback latch file is read fail-closed, and a link or a folder in its place is a hookFault)
+// why: catches SPOF-12 (R2 note b/a: the rollback latch file is read fail-closed, and a link or a folder in its place is a hookFault)
 test('rollbackActive reads the latch: absent or inactive is off; active, corrupt, non-ASCII or oversize is on; a link or a folder is on with exitCode 2', () => {
 	const L = load(['rollbackActive']);
 	const faults = [];
@@ -448,7 +448,7 @@ test('rollbackActive reads the latch: absent or inactive is off; active, corrupt
 	assert.deepEqual(faults, [], `the latch:\n${faults.join('\n')}`);
 });
 
-// why: guards SPOF-12 (an active latch puts back v1 behaviour: a dead holder only after 30 s, a live one never; the link guard stays on)
+// why: catches SPOF-12 (an active latch puts back v1 behaviour: a dead holder only after 30 s, a live one never; the link guard stays on)
 test('with the latch active the lock behaves as v1 (30 s) and still refuses a link; a faulty latch is a hookFault', () => {
 	const L = load(['acquireRealLock', 'buildLock', 'tripRollbackLatch']);
 	const trip = (common) => assert.equal(L.tripRollbackLatch({ common, reason: 'test' }).ok, true);
@@ -531,7 +531,7 @@ test('node lock-core.cjs --reset-latch with no terminal refuses and leaves the l
 	assert.notEqual(none.status, 0, 'no arguments is a usage error');
 });
 
-// why: guards SPOF-12 (the lock serializes real processes: four of them add to one counter 25 times each and lose nothing)
+// why: catches SPOF-12 (the lock serializes real processes: four of them add to one counter 25 times each and lose nothing)
 test('four processes taking the lock 25 times each never overlap: the counter reaches 100 and nothing is left behind', async () => {
 	load();
 	const common = commonDir();
@@ -555,7 +555,7 @@ test('four processes taking the lock 25 times each never overlap: the counter re
 	assert.deepEqual(fs.readdirSync(common).sort(), ['counter.txt'], 'no lock, temp, break or release file is left');
 });
 
-// why: guards SPOF-12 (Windows AV EBUSY/EPERM on release renameSync retries cleanly, and EBUSY on final .rel unlink is best-effort so withLock never crashes after work committed)
+// why: catches SPOF-12 (Windows AV EBUSY/EPERM on release renameSync retries cleanly, and EBUSY on final .rel unlink is best-effort so withLock never crashes after work committed)
 test('release retries transient EBUSY on renameSync and treats EBUSY on final .rel unlink as best-effort', () => {
 	const L = load();
 	const common = commonDir();

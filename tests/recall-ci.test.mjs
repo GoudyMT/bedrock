@@ -149,7 +149,7 @@ test('U4 recall.yml: bounded concurrency 1..6 (default 4) via env, anthropic def
 	assert.match(on, /default: anthropic/, 'anthropic stays default until soak clears');
 	assert.match(wf, /KIT_RECALL_CONCURRENCY: \$\{\{ inputs\.concurrency \}\}/, 'concurrency passed through env');
 	assert.match(wf, /\[\[ "\$KIT_RECALL_CONCURRENCY" =~ \^\[1-6\]\$ \]\]/, 'shell validates concurrency in 1..6 (NG #201)');
-	assert.match(wf, /node base\/scripts\/recall\.mjs "cand-\$i" cand --concurrency "\$KIT_RECALL_CONCURRENCY"/, 'candidate job passes bounded concurrency');
-	assert.match(wf, /node base\/scripts\/recall\.mjs "base-\$i" released --concurrency "\$KIT_RECALL_CONCURRENCY"/, 'baseline job passes bounded concurrency');
-	assert.match(wf, /node base\/scripts\/recall\.mjs control-1 --no-kit --concurrency "\$KIT_RECALL_CONCURRENCY"/, 'control run passes bounded concurrency');
+	assert.match(wf, /node base\/scripts\/recall\.mjs "cand-\$i" cand --concurrency "\$KIT_RECALL_CONCURRENCY"/, 'candidate job passes bounded concurrency'); // pin: 1 (CI workflow/contract check)
+	assert.match(wf, /node base\/scripts\/recall\.mjs "base-\$i" released --concurrency "\$KIT_RECALL_CONCURRENCY"/, 'baseline job passes bounded concurrency'); // pin: 1 (CI workflow/contract check)
+	assert.match(wf, /node base\/scripts\/recall\.mjs control-1 --no-kit --concurrency "\$KIT_RECALL_CONCURRENCY"/, 'control run passes bounded concurrency'); // pin: 1 (CI workflow/contract check)
 });

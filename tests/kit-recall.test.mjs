@@ -2473,7 +2473,7 @@ test('U4 Intake #133 recall breaker M1..M7: preflight exit 4, HEAD_BURN_CAP=400,
     assert.equal(r.isStderrTransientError({ stderr: 'Not logged in / auth expired' }), false, 'auth failure is strike-1');
     assert.equal(r.isStderrTransientError({ stderr: 'usage: bad flag' }), false, 'usage failure is strike-1');
 
-    const now = Date.parse('2026-12-14T12:00:00.000Z');
+    const now = Date.now();
     const head = 'a'.repeat(40);
     const common = kitTemp.makeTemp('u4-m3-common-');
 
@@ -2512,7 +2512,7 @@ test('U4 Intake #133 recall breaker M1..M7: preflight exit 4, HEAD_BURN_CAP=400,
 
     // M6: reserveQuota + monotonic actualSpawnedCalls reconcile.
     const common = kitTemp.makeTemp('u4-m6-common-');
-    const now = Date.parse('2026-12-14T12:00:00.000Z');
+    const now = Date.now();
     const head = 'b'.repeat(40);
     const res = r.reserveQuota(common, { plannedCalls: 29, headSha: head, runId: 'run-m6-1', nowMs: now });
     assert.equal(res.ok, true);
@@ -2610,7 +2610,7 @@ test('U4 EVT-0416/0418 P1: gate-anchors seatLicences[], calibrated auto-default,
     assert.equal(postSoak.seat.reasoningOption, 'high');
 
     // Pre-reserve 429 cooldown fails over to gpt-5.4@high with 0 burn; all exhausted -> exit 4 PREFLIGHT_AUTH.
-    const now = Date.parse('2026-12-14T12:00:00.000Z');
+    const now = Date.now();
     const pre429 = r.handleRateLimit429({ provider: 'google', booked: false, spawnedCalls: 0, nowMs: now, cooldownState: {} });
     assert.equal(pre429.failoverAllowed, true);
     assert.equal(pre429.strikeOne, false);
@@ -2697,7 +2697,10 @@ test('U4 EVT-0416/0418 P1: gate-anchors seatLicences[], calibrated auto-default,
 test('Sweep Lane A: recall breaker one-strike, hook-fault hold, auto-default latches, pool 429 stop, and strict soak gates', async (t) => {
   const r = await import(pathToFileURL(path.resolve('scripts/recall.mjs')).href);
   const g = await import(pathToFileURL(path.resolve('scripts/recall-gate.mjs')).href);
-  const now = Date.parse('2026-12-15T12:00:00.000Z');
+  assert.equal(typeof r.inspectBreakerRollbackLatch, 'function', 'recall.mjs exports inspectBreakerRollbackLatch');
+  assert.equal(typeof r.resolveAutoDefaultSeat, 'function', 'recall.mjs exports resolveAutoDefaultSeat');
+  assert.equal(typeof r.askAllPool, 'function', 'recall.mjs exports askAllPool');
+  const now = Date.now();
   const head = 'd'.repeat(40);
 
   await t.test('R2-F1 quotaDecision holds a head with one active failed run when the breaker latch is tripped, whatever its runner hash', () => {

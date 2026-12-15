@@ -65,7 +65,7 @@ test('the install check is skipped only when every changed file is one install n
 	assert.equal(installLane(dir, 'not-a-ref'), true, 'a base that is not a commit');
 });
 
-// why: guards install-safe allowlist scope so docs/untagged-allowlist.json skips the install lane while docs/builds/ stays gated
+// why: guards rule:outward-acts (docs/untagged-allowlist.json is install-safe while docs/builds/ stays gated)
 test('docs/untagged-allowlist.json is install-safe while docs/builds/ still runs the install lane', () => {
 	const dir = kitTemp.makeTemp('lane-allowlist-');
 	sh(dir, 'init', '-q', '-b', 'main');

@@ -310,8 +310,9 @@ test('lane-ctl evt-0401-rollback.json fails closed on symlink/corrupt/oversize/n
 });
 
 
-// why: verifies R1 P1 fixes: provisional commit-msg HMAC check, required rotateCapsule bindings + stale-epoch reject, unused receipt cap/supersede, and CLI subcommands
+// why: catches verifies R1 P1 fixes: provisional commit-msg HMAC check, required rotateCapsule bindings + stale-epoch reject, unused receipt cap/supersede, and CLI subcommands
 test('lane-ctl enforces provisional two-phase RED HMAC, required rotateCapsule bindings/epoch, receipt cap, and CLI subcommands', async () => {
+	assert.ok(fs.existsSync(MOD), 'user/kit-tools/lane-ctl.mjs exists');
 	const mod = await import(pathToFileURL(MOD).href);
 	const { dir, common, g } = makeGitRepo('lane-r1-fixes-');
 	const secret = Buffer.from('abcdef0123456789abcdef0123456789', 'utf8');
@@ -365,6 +366,7 @@ test('lane-ctl enforces provisional two-phase RED HMAC, required rotateCapsule b
 
 // why: catches checkInterfaceFreeze/recordFreshCheckerReview bumping the lane epoch past the unit-lock header, so flush -> review -> commit never unblocks
 test('lane-ctl flush -> fresh checker review -> commit unblocks, and cold mode still holds a flushed lane', async () => {
+	assert.ok(fs.existsSync(MOD), 'user/kit-tools/lane-ctl.mjs exists');
 	const mod = await import(pathToFileURL(MOD).href);
 	const { dir, common, g } = makeGitRepo('lane-unblock-');
 	const sha1 = crypto.createHash('sha256').update('v1').digest('hex');
