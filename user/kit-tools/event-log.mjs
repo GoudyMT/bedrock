@@ -15,12 +15,12 @@ export const LOCK_TIMEOUT_MS = 3000;
 export const MAX_PER_HEAD = 20;
 export const MAX_PER_RUN = 64;
 export const MAX_USD_RUN = 35;
-const LOCK_BREAK_MS = 30000;
 const LOCK = 'kit-events.lock';
 const EVENTS = 'kit-events.jsonl';
 const LEASES = 'kit-leases.json';
 const SPEND = 'kit-spend-state.json';
 const RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const lockCore = createRequire(import.meta.url)('./lock-core.cjs');
 // A swarm call that only reads or renames starts no agent: it costs no spawn and writes no row.
 const SKIPPED_ACTIONS = new Set(['status', 'models', 'title', 'kill']);
 // The sign-ins whose spend is the subscription's, not a metered bill.
@@ -29,45 +29,8 @@ const SUB_SOURCES = new Set(['sub', 'oauth-tok']);
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const isoNow = () => new Date().toISOString();
 
-function pidAlive(pid) {
-	if (!Number.isInteger(pid) || pid <= 0) return false;
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (e) {
-		return e.code === 'EPERM';
-	}
-}
-
-// Breaks the lock only when its holder is gone (a dead pid) or it is corrupt, and then only past 30 s; a live holder's lock stays.
-function breakStale(file) {
-	let age;
-	try {
-		age = Date.now() - fs.statSync(file).mtimeMs;
-	} catch {
-		return;
-	}
-	if (age <= LOCK_BREAK_MS) return;
-	let holder = null;
-	try {
-		holder = JSON.parse(fs.readFileSync(file, 'utf8'));
-	} catch { /* a corrupt lock reads as no holder */ }
-	if (holder && typeof holder === 'object' && pidAlive(holder.pid)) return;
-	try {
-		fs.unlinkSync(file);
-	} catch { /* another process broke it first */ }
-}
-
-function releaseLock(file, mine) {
-	try {
-		const now = JSON.parse(fs.readFileSync(file, 'utf8'));
-		if (now.pid === mine.pid && now.token === mine.token) fs.unlinkSync(file);
-	} catch { /* gone, or no longer ours: leave it */ }
-}
-
 /**
- * Runs fn while <common>/kit-events.lock is held by this process. A holder that is gone or a corrupt lock older than 30 s is broken;
- * a live holder is waited for up to 3 s and never broken. The lock is removed only when its pid and token are still ours.
+ * Runs fn while <common>/kit-events.lock is held by this process via lock-core.cjs (kind 'events').
  *
  * Args:
  *     common: the git common folder
@@ -77,35 +40,7 @@ function releaseLock(file, mine) {
  *     fn's value (a promise when fn's is one)
  */
 export function withEventsLock(common, fn) {
-	const file = path.join(common, LOCK);
-	const mine = { pid: process.pid, token: crypto.randomBytes(8).toString('hex'), at: isoNow() };
-	const deadline = Date.now() + LOCK_TIMEOUT_MS;
-	for (;;) {
-		try {
-			const fd = fs.openSync(file, 'wx');
-			try {
-				fs.writeSync(fd, JSON.stringify(mine));
-			} finally {
-				fs.closeSync(fd);
-			}
-			break;
-		} catch (e) {
-			if (e.code !== 'EEXIST') throw e;
-			breakStale(file);
-			if (Date.now() >= deadline) throw new Error(`${LOCK} is held by another process; waited ${LOCK_TIMEOUT_MS} ms`);
-			sleep(20);
-		}
-	}
-	let out;
-	try {
-		out = fn();
-	} catch (e) {
-		releaseLock(file, mine);
-		throw e;
-	}
-	if (out && typeof out.then === 'function') return out.finally(() => releaseLock(file, mine));
-	releaseLock(file, mine);
-	return out;
+	return lockCore.withLock({ common, name: LOCK, kind: 'events', waitMs: LOCK_TIMEOUT_MS }, fn);
 }
 
 // Writes a file whole: a temp file in the same folder, then a rename over the target, retried where Windows holds the target.

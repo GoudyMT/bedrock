@@ -89,10 +89,22 @@ function pidAlive(pid) {
 	if (!Number.isInteger(pid) || pid <= 0) return false;
 	try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
+function loadLockCore() {
+	const req = createRequire(import.meta.url);
+	for (const candidate of [
+		path.join(yesReader.home(), 'kit-tools', 'lock-core.cjs'),
+		path.join(ROOT, 'user', 'kit-tools', 'lock-core.cjs'),
+		path.join(ROOT, '..', 'user', 'kit-tools', 'lock-core.cjs'),
+	]) {
+		if (fs.existsSync(candidate)) return req(candidate);
+	}
+	return null;
+}
 function breakStaleLock(file) {
-	let age;
-	try { age = Date.now() - fs.statSync(file).mtimeMs; } catch { return; }
-	if (age <= LOCK_BREAK_MS) return;
+	let st;
+	try { st = fs.lstatSync(file); } catch { return; }
+	if (st.isSymbolicLink() || !st.isFile()) return;
+	if (Date.now() - st.mtimeMs <= LOCK_BREAK_MS) return;
 	let holder = null;
 	try { holder = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* a corrupt lock is no holder */ }
 	if (holder && typeof holder === 'object' && pidAlive(holder.pid)) return;
@@ -106,12 +118,21 @@ function releaseLock(file, mine) {
 }
 function withEventsLock(fn) {
 	if (!GIT) return fn();
+	const core = loadLockCore();
+	if (core) return core.withLock({ common: GIT, name: LOCK_NAME, kind: 'events', waitMs: LOCK_TIMEOUT_MS }, fn);
 	const file = path.join(GIT, LOCK_NAME);
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (st && (st.isSymbolicLink() || !st.isFile())) {
+		const err = new Error(`${LOCK_NAME} is a symlink or non-file`);
+		err.exitCode = 2;
+		err.hookFault = true;
+		throw err;
+	}
 	const mine = { pid: process.pid, token: crypto.randomBytes(8).toString('hex'), at: new Date().toISOString() };
 	const deadline = Date.now() + LOCK_TIMEOUT_MS;
 	for (;;) {
 		try {
-			const fd = fs.openSync(file, 'wx');
+			const fd = fs.openSync(file, 'wx', 0o600);
 			try { fs.writeSync(fd, JSON.stringify(mine)); } finally { fs.closeSync(fd); }
 			break;
 		} catch (e) {
@@ -900,4 +921,9 @@ function main(argv) {
 	return 2;
 }
 
-process.exitCode = main(process.argv.slice(2));
+try {
+	process.exitCode = main(process.argv.slice(2));
+} catch (e) {
+	process.stderr.write(`loop: ${String((e && e.message) || e)}\n`);
+	process.exitCode = e && e.hookFault && e.exitCode === 2 ? 2 : 1;
+}

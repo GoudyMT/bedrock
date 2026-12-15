@@ -13,10 +13,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
 import crypto from 'node:crypto';
 import safeSpawn from './safe-spawn.cjs';
 import { RETRY_DIGEST_MAX_BYTES, validateRetryDigest } from './contracts.mjs';
 import { digest, FAILED, gitDirs, headSha, readCifix, readText, ghRun, popUpAnswer, popUpFresh, attempt2Acts } from './ci-digest.mjs';
+
+const lockCore = createRequire(import.meta.url)('./lock-core.cjs');
 
 const CAUSES = ['code', 'pin', 'env'];
 const TEST_FILE = /^tests\/.+\.test\.mjs$/;
@@ -40,8 +43,6 @@ const LOCK_FILE = 'kit-fix-rounds.lock';
 // <git common dir>/kit-effort-escalations.jsonl that agent-model.cjs counts toward the medium -> high unlock.
 const EFFORT_FILE = 'kit-effort-escalations.jsonl';
 const EFFORT_ROW_MAX = 512;
-// A lock older than this is a dead writer's; a live one holds it for a few milliseconds.
-const LOCK_STALE_MS = 30000;
 const LOCK_TRIES = 40;
 const LOCK_WAIT_MS = 50;
 
@@ -331,28 +332,15 @@ function effortLogFault(common) {
 	return st && (st.isSymbolicLink() || !st.isFile()) ? `${EFFORT_FILE} is a link or not a plain file` : null;
 }
 
-// Runs fn holding <git common dir>/kit-fix-rounds.lock (created exclusive, removed in finally). A lock older than LOCK_STALE_MS
-// is a dead writer's and is taken over; a live one is waited for a moment. Returns fn's value, or null when the lock stays held.
+// Runs fn holding <git common dir>/kit-fix-rounds.lock via lock-core.cjs (kind 'ci-fix').
+// Returns fn's value, or null when the lock stays held; propagates hookFault (exitCode 2) on symlink or latch faults.
 function withLedgerLock(common, fn) {
-	const lock = path.join(common, LOCK_FILE);
-	for (let i = 0; i < LOCK_TRIES; i++) {
-		try {
-			fs.closeSync(fs.openSync(lock, 'wx'));
-		} catch (e) {
-			if (e.code !== 'EEXIST') throw e;
-			try {
-				if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) { fs.unlinkSync(lock); continue; }
-			} catch { /* the holder just released it: try again */ }
-			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LOCK_WAIT_MS);
-			continue;
-		}
-		try {
-			return fn();
-		} finally {
-			try { fs.unlinkSync(lock); } catch { /* already gone */ }
-		}
+	try {
+		return lockCore.withLock({ common, name: LOCK_FILE, kind: 'ci-fix', waitMs: LOCK_TRIES * LOCK_WAIT_MS }, fn);
+	} catch (e) {
+		if (e && e.code === 'LOCK_HELD') return null;
+		throw e;
 	}
-	return null;
 }
 
 function cmdDiagnose(d, root, argv) {
@@ -392,48 +380,56 @@ function cmdDiagnose(d, root, argv) {
 	let ok = null;
 	let grant = '';
 	let line;
-	const locked = withLedgerLock(d.common, () => {
-		const ledger = readLedger(d.common);
-		if (ledger.fault) return refuse(root, `kit-fix-rounds: ${ledger.fault}`, `${ledger.fault}: the retry count cannot be trusted, so nothing is diagnosed`);
-		const effortFault = effortLogFault(d.common);
-		if (effortFault) return refuse(root, `kit-effort-escalations: ${effortFault}`, `${effortFault}: the measured failure cannot be kept, so nothing is diagnosed`);
-		const rounds = ciRounds(ledger.rows);
-		if (!rounds.has(thisRun) && rounds.size >= cap) return refuse(root, 'diagnose', `the CI-fix cap is ${cap} rounds and ${rounds.size} are used: a third red run is the owner's call`);
-		const earlier = cf.lines.filter((l) => l && l.key === item.key && l.run !== s.run);
-		if (earlier.length >= 2) return refuse(root, 'diagnose', `${item.key} was diagnosed twice before: a third attempt is the owner's call`);
-		attempt = earlier.length + 1;
-		grant = typeof flags.grant === 'string' ? flags.grant.trim() : '';
-		if (attempt === 2 && !grant) return refuse(root, 'diagnose', `${item.key} was diagnosed in an earlier run: attempt 2 needs --grant <id> (the owner's yes)`);
-		// The grant is the id of the owner's accepted pop-up quoting this item's key; a made-up id is no yes (F6). Its proof is written with it.
-		if (attempt === 2) {
-			ok = acceptedYes(root, attempt2Acts(item.key), cf.lines);
-			if (!ok || ok.id !== grant) return refuse(root, 'diagnose', `grant ${grant} is not an accepted pop-up from the owner quoting ${item.key}: ask first`);
-		}
-		line = { run: s.run, key: item.key, cause, fix, files, attempt, ...(grant ? { grant } : {}), ...(ok ? { proof: proofOf(ok) } : {}) };
-		if (!rounds.has(thisRun)) {
-			const row = ledgerRow(thisRun, item.key, rounds.size + 1, retryDigest(root, rounds.size + 1, fix, item, thisRun));
-			if (row === null) return refuse(root, 'diagnose', 'the ledger row cannot be kept inside 512 bytes: nothing is diagnosed');
-			try {
-				fs.appendFileSync(path.join(d.common, LEDGER_FILE), `${JSON.stringify(row)}
-`);
-			} catch (e) {
-				return refuse(root, 'kit-fix-rounds: write', `${LEDGER_FILE} could not be written: ${e.code || e.message}`);
+	let locked;
+	try {
+		locked = withLedgerLock(d.common, () => {
+			const ledger = readLedger(d.common);
+			if (ledger.fault) return refuse(root, `kit-fix-rounds: ${ledger.fault}`, `${ledger.fault}: the retry count cannot be trusted, so nothing is diagnosed`);
+			const effortFault = effortLogFault(d.common);
+			if (effortFault) return refuse(root, `kit-effort-escalations: ${effortFault}`, `${effortFault}: the measured failure cannot be kept, so nothing is diagnosed`);
+			const rounds = ciRounds(ledger.rows);
+			if (!rounds.has(thisRun) && rounds.size >= cap) return refuse(root, 'diagnose', `the CI-fix cap is ${cap} rounds and ${rounds.size} are used: a third red run is the owner's call`);
+			const earlier = cf.lines.filter((l) => l && l.key === item.key && l.run !== s.run);
+			if (earlier.length >= 2) return refuse(root, 'diagnose', `${item.key} was diagnosed twice before: a third attempt is the owner's call`);
+			attempt = earlier.length + 1;
+			grant = typeof flags.grant === 'string' ? flags.grant.trim() : '';
+			if (attempt === 2 && !grant) return refuse(root, 'diagnose', `${item.key} was diagnosed in an earlier run: attempt 2 needs --grant <id> (the owner's yes)`);
+			// The grant is the id of the owner's accepted pop-up quoting this item's key; a made-up id is no yes (F6). Its proof is written with it.
+			if (attempt === 2) {
+				ok = acceptedYes(root, attempt2Acts(item.key), cf.lines);
+				if (!ok || ok.id !== grant) return refuse(root, 'diagnose', `grant ${grant} is not an accepted pop-up from the owner quoting ${item.key}: ask first`);
 			}
-			// One red run is one measured failure: its row is written once, with the round's ledger row.
-			const effort = JSON.stringify({ at: new Date().toISOString(), headSha: head, role: 'builder', effort: 'medium', failureClass: 'ci-red', runId: thisRun });
-			// R2-F8: the hook or the loop may have written this run's row already; it is one failure, written once.
-			const effortFile = path.join(d.common, EFFORT_FILE);
-			const seen = fs.existsSync(effortFile) && fs.readFileSync(effortFile, 'latin1').split('\n').some((l) => { try { return String(JSON.parse(l).runId) === thisRun; } catch { return false; } });
-			if (!seen && /^[0-9a-f]{40}$/.test(head) && Buffer.byteLength(effort) <= EFFORT_ROW_MAX && /^[\x20-\x7e]+$/.test(effort)) {
+			line = { run: s.run, key: item.key, cause, fix, files, attempt, ...(grant ? { grant } : {}), ...(ok ? { proof: proofOf(ok) } : {}) };
+			if (!rounds.has(thisRun)) {
+				const row = ledgerRow(thisRun, item.key, rounds.size + 1, retryDigest(root, rounds.size + 1, fix, item, thisRun));
+				if (row === null) return refuse(root, 'diagnose', 'the ledger row cannot be kept inside 512 bytes: nothing is diagnosed');
 				try {
-					fs.appendFileSync(path.join(d.common, EFFORT_FILE), `${effort}\n`);
+					fs.appendFileSync(path.join(d.common, LEDGER_FILE), `${JSON.stringify(row)}\n`);
 				} catch (e) {
-					process.stderr.write(`ci-fix: note: the measured failure row was not written (${e.code || e.message})\n`);
+					return refuse(root, 'kit-fix-rounds: write', `${LEDGER_FILE} could not be written: ${e.code || e.message}`);
+				}
+				// One red run is one measured failure: its row is written once, with the round's ledger row.
+				const effort = JSON.stringify({ at: new Date().toISOString(), headSha: head, role: 'builder', effort: 'medium', failureClass: 'ci-red', runId: thisRun });
+				// R2-F8: the hook or the loop may have written this run's row already; it is one failure, written once.
+				const effortFile = path.join(d.common, EFFORT_FILE);
+				const seen = fs.existsSync(effortFile) && fs.readFileSync(effortFile, 'latin1').split('\n').some((l) => { try { return String(JSON.parse(l).runId) === thisRun; } catch { return false; } });
+				if (!seen && /^[0-9a-f]{40}$/.test(head) && Buffer.byteLength(effort) <= EFFORT_ROW_MAX && /^[\x20-\x7e]+$/.test(effort)) {
+					try {
+						fs.appendFileSync(path.join(d.common, EFFORT_FILE), `${effort}\n`);
+					} catch (e) {
+						process.stderr.write(`ci-fix: note: the measured failure row was not written (${e.code || e.message})\n`);
+					}
 				}
 			}
+			return 0;
+		});
+	} catch (e) {
+		if (e && e.hookFault && e.exitCode === 2) {
+			refuse(root, 'diagnose', e.message);
+			return 2;
 		}
-		return 0;
-	});
+		return refuse(root, 'diagnose', e && e.message ? e.message : String(e));
+	}
 	if (locked === null) return refuse(root, 'diagnose', `${LOCK_FILE} is held by another diagnosis: nothing is diagnosed, try again`);
 	if (locked !== 0) return locked;
 	fs.mkdirSync(path.dirname(cf.file), { recursive: true });

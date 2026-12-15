@@ -44,28 +44,34 @@ elif git config -z --get-regexp '^url\..*\.(push)?insteadof$' 2>/dev/null | KIT_
   echo "Push blocked: a url.insteadOf setting rewrites $2, so the hook cannot ask the real remote what it holds. Push to the remote's own URL with that setting out of the way." >&2
   exit 1
 fi
-# Two pushes on one yes would race: the lock holds from the yes check to the log line that spends it. A lock over 10
-# minutes old, whose owner (pid and nonce) is gone, is taken over; only its owner removes it.
-lock_me="$$ $(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
+# SPOF-12: pure-Node push lock via lock-core.cjs (kind push: 180 s lease, 15 s dead-holder window, dual-reading legacy kit-push.lock/owner).
+lock_core="$(dirname "$0")/../user/kit-tools/lock-core.cjs"
+lock_handle=""
 take_lock() {
-  l="$common/kit-push.lock"
-  if mkdir "$l" 2>/dev/null; then printf '%s\n' "$lock_me" > "$l/owner"; return 0; fi
-  if [ -n "$(find "$l" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
-    pid=$(cut -d' ' -f1 "$l/owner" 2>/dev/null)
-    case "$pid" in ''|*[!0-9]*) pid="" ;; esac
-    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
-      if mv "$l" "$l.stale.$$" 2>/dev/null && mkdir "$l" 2>/dev/null; then
-        rm -rf "$l.stale.$$"
-        printf '%s\n' "$lock_me" > "$l/owner"
-        return 0
-      fi
-    fi
+  if [ ! -f "$lock_core" ]; then
+    echo "Push blocked: the push lock helper (user/kit-tools/lock-core.cjs) is missing; reinstall the kit." >&2
+    return 1
+  fi
+  lock_pid=""
+  if [ -r "/proc/$$/winpid" ]; then
+    IFS= read -r lock_pid < "/proc/$$/winpid" 2>/dev/null || lock_pid=""
+  fi
+  [ -n "$lock_pid" ] || lock_pid="$$"
+  lock_handle=$(node "$lock_core" --acquire-push "$common" "kit-push.lock" "$lock_pid" "owner")
+  lock_rc=$?
+  if [ "$lock_rc" -eq 0 ]; then
+    return 0
+  fi
+  if [ "$lock_rc" -eq 2 ]; then
+    exit 2
   fi
   echo "Push blocked: another push on the owner's yes is running ($common/kit-push.lock). Wait for it; a stale lock is taken over." >&2
   return 1
 }
 drop_lock() {
-  [ "$(cat "$common/kit-push.lock/owner" 2>/dev/null)" = "$lock_me" ] && rm -rf "$common/kit-push.lock"
+  if [ -n "$lock_handle" ] && [ -f "$lock_core" ]; then
+    node "$lock_core" --release-push "$common" "kit-push.lock" "$lock_handle" 2>/dev/null || true
+  fi
 }
 # KIT_OWNER_PUSH is the owner's own marker (project/.githooks/pre-push holds it the same way): in a shell with an AI
 # marker it is refused, and with no session the owner types the ref's name at their own terminal; no terminal, no push.
