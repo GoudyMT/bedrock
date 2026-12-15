@@ -406,6 +406,7 @@ test('lane-ctl flush -> fresh checker review -> commit unblocks, and cold mode s
 
 // why: catches verifyAndConsumeRotateCapsule accepting a receipt past RECEIPT_TTL_MS
 test('lane-ctl rotateCapsule receipt expires past RECEIPT_TTL_MS', async () => {
+	assert.ok(fs.existsSync(MOD), 'user/kit-tools/lane-ctl.mjs exists');
 	const mod = await import(pathToFileURL(MOD).href);
 	const { dir, common } = makeGitRepo('lane-ttl-');
 	const secret = Buffer.from('abcdef0123456789abcdef0123456789', 'utf8');
