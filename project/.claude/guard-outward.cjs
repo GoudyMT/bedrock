@@ -1471,6 +1471,8 @@ const MARKERS = 'a command that clears the AI shell\'s markers';
 const ACCEPTS = 'a kit install that accepts a changed file, which only the owner does';
 // A yes record is the owner's own terminal act (K367): a shell or terminal-tool command that runs the writer is never a tool's.
 const RECORD_WRITE = 'a command that runs the yes-record writer owner-yes.cjs --record';
+// Only git hooks manage kit-hook-snag.json; tools never invoke snag-gate.cjs clear/record or write/delete the latch.
+const SNAG_TAMPER = 'a command that clears or tampers with the snag-gate latch';
 const SHELLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal'];
 // A command that may write a record: the writer named (or globbed) with --record, or the record's own shape (an act, an
 // owner/repo target, a 40-hex head) handed to any program, in the writer's order or with a #N or @tag target in any order.
@@ -1497,6 +1499,85 @@ const writesRecordOne = (t) => {
 	if (new RegExp(`(^|[\\s;|&(])${ACT_WORD}\\s+${REPO_WORD}(?:[#@]\\S*)?\\s+[0-9a-f]{40}(?![0-9a-f])`, 'i').test(s)) return true;
 	return new RegExp(`(^|[\\s;|&(])${ACT_WORD}(?=[\\s;|&)]|$)`, 'i').test(s) && new RegExp(`(^|[\\s;|&(=])${REPO_WORD}[#@]\\S+`).test(s) && /(^|[^0-9a-f])[0-9a-f]{40}(?![0-9a-f])/i.test(s);
 };
+const SNAG_SAFE_READERS = new Set([
+	'cat', 'head', 'tail', 'less', 'more', 'wc', 'ls', 'dir', 'stat', 'file', 'test', '[', '[[', 'readlink', 'realpath',
+	'get-content', 'gc', 'get-childitem', 'gci', 'get-item', 'gi', 'test-path', 'type',
+	'grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls',
+	'echo', 'printf', 'write-host', 'write-output',
+]);
+const SNAG_WRAPPERS = new Set(['env', 'command', 'sudo', 'nohup', 'time', 'nice', 'xargs']);
+const SNAG_FILE_RE = /kit-hook-snag(?:\.json|[*?[]|\b)/i;
+const SNAG_SCRIPT_RE = /snag-gate(?:\.cjs|[*?[])/i;
+const SNAG_MUTATE_ARG_RE = /^(?:clear|record)$/i;
+const SNAG_MUTATE_FN_RE = /\b(?:clearSnag|writeSnag)\b/i;
+const tampersSnagLatch = (t, tool) => variants(t, tool).some((v) => tampersSnagLatchOne(v, 0, tool));
+function tampersSnagLatchOne(text, depth = 0, tool = '') {
+	if (depth > MAX_DEPTH) return false;
+	const raw = String(text || '');
+	if (!/snag-gate|kit-hook-snag/i.test(raw.replace(/['"\\`^]/g, ''))) return false;
+	const psShell = tool === 'PowerShell';
+	const hasWriteRedir = />/.test(unquotedText(raw, psShell));
+	const segs = tokenize(joinContinuations(raw));
+	for (let s = 0; s < segs.length; s++) {
+		const all = segs[s];
+		if (hasWriteRedir && all.some((w) => w.redirect && SNAG_FILE_RE.test(w.value.replace(/['"]/g, '')))) return true;
+		const seg = all.filter((w) => !w.redirect);
+		const rawWords = seg.map((w) => w.value);
+		const words = rawWords.map((w) => w.toLowerCase());
+		let idx = 0;
+		for (;;) {
+			while (idx < words.length && /^[a-z_][a-z0-9_]*=/.test(words[idx])) idx++;
+			if (idx >= words.length) break;
+			const w = base(programName(words[idx]));
+			if (!SNAG_WRAPPERS.has(w)) break;
+			idx++;
+			while (idx < words.length && (words[idx].startsWith('-') || /^[a-z_][a-z0-9_]*=/.test(words[idx]))) idx++;
+		}
+		const prog = idx < words.length ? base(programName(words[idx])) : '';
+		const args = words.slice(idx + 1);
+		const rawArgs = rawWords.slice(idx + 1);
+		const segText = rawWords.slice(idx).join(' ');
+		const flatSeg = segText.replace(/['"]/g, '');
+		if (prog === 'git') {
+			const subAt = gitSubAt(words, idx + 1);
+			const sub = words[subAt] || '';
+			if (['commit', 'tag', 'log', 'grep', 'diff', 'show', 'status', 'blame', 'check-ignore'].includes(sub) && !/\$\(|`/.test(segText)) continue;
+		}
+		if (SNAG_SAFE_READERS.has(prog) && !segmentFed(all) && !/\$\(|`/.test(segText) && !(prog === 'printf' && args.some((w) => /^-v/.test(w)))) continue;
+		if (SNAG_SCRIPT_RE.test(flatSeg)) {
+			const scriptIdx = rawWords.findIndex((w, k) => k >= idx && SNAG_SCRIPT_RE.test(w.replace(/['"]/g, '')));
+			if (scriptIdx >= 0 && rawWords.slice(scriptIdx + 1).some((w) => SNAG_MUTATE_ARG_RE.test(w.replace(/['"]/g, '')))) return true;
+			if (/snag-gate(?:\.cjs|[*?[])[^\n;|&]*\b(?:clear|record)\b/i.test(flatSeg)) return true;
+			if (SNAG_MUTATE_FN_RE.test(flatSeg)) return true;
+		}
+		if (/snag-gate\b(?!\.test)/i.test(flatSeg) && SNAG_MUTATE_FN_RE.test(flatSeg)) return true;
+		if (SNAG_FILE_RE.test(flatSeg)) {
+			if (SNAG_SAFE_READERS.has(prog) && !/\$\(|`/.test(segText) && !(prog === 'printf' && args.some((w) => /^-v/.test(w)))) {
+				if (TEXT_PRINTERS.has(prog) && /^\|/.test(all.end || '') && rawArgs.some((a) => tampersSnagLatchOne(a, depth + 1, tool))) return true;
+				continue;
+			}
+			return true;
+		}
+		if (depth < MAX_DEPTH) {
+			const spCmd = startProcessCommand(segs, s);
+			if (spCmd && tampersSnagLatchOne(spCmd, depth + 1, tool)) return true;
+			for (const w of all) {
+				if (w.quoted && tampersSnagLatchOne(w.value, depth + 1, tool)) return true;
+			}
+		}
+	}
+	if (depth < MAX_DEPTH) {
+		for (const m of raw.matchAll(/`([^`]+)`/g)) {
+			if (tampersSnagLatchOne(m[1], depth + 1, tool)) return true;
+		}
+	}
+	return false;
+}
+function tampersSnagToolFile(input) {
+	if (!input || !/^(Edit|Write|MultiEdit|NotebookEdit)$/i.test(String(input.tool_name || ''))) return false;
+	const target = String((input.tool_input && (input.tool_input.file_path || input.tool_input.path || input.tool_input.notebook_path)) || '');
+	return /(?:^|[\\/])kit-hook-snag\.json$/i.test(target.trim());
+}
 // Any merge in a command, read by the tokenizer in every segment: gh or gh.exe with global options before pr merge, the
 // REST merge endpoint, and the GraphQL merge mutations (\u escapes decoded). Each needs the single-command head pin.
 const mergeIn = (t, tool) => variants(t, tool).some((v) => mergeOne(v, 0));
@@ -1525,7 +1606,7 @@ function mergeOne(text, depth) {
 	}
 	return false;
 }
-const BYPASS = new Set([RECORD_WRITE, 'git with its hooks skipped', 'git with its hooks moved', 'git with its kit.role changed', 'a write to main that runs no pre-push hook', MARKERS, ACCEPTS]);
+const BYPASS = new Set([RECORD_WRITE, SNAG_TAMPER, 'git with its hooks skipped', 'git with its hooks moved', 'git with its kit.role changed', 'a write to main that runs no pre-push hook', MARKERS, ACCEPTS]);
 // A command the guard cannot read is held, not called an outward act, and no yes runs it: the yes could not be matched
 // to what would run (C14).
 const HELD = new Set(['a command too long to read', 'the guard could not read this command']);
@@ -1862,6 +1943,7 @@ function check(input) {
 		const bypass = bypassIn(text, 0, input.tool_name) || (canon !== text && bypassIn(canon, 0, input.tool_name)) || (canon !== text && markersCleared(canon.replace(/[\\`^'"]/g, '')) && !markerOnlyNamed(canon) ? MARKERS : '');
 		if (bypass) reason = bypass;
 		else if (SHELLS.includes(input.tool_name) && (writesRecord(text, input.tool_name) || writesRecord(canon, input.tool_name))) reason = RECORD_WRITE;
+		else if ((SHELLS.includes(input.tool_name) && (tampersSnagLatch(text, input.tool_name) || tampersSnagLatch(canon, input.tool_name))) || (!SHELLS.includes(input.tool_name) && tampersSnagToolFile(input))) reason = SNAG_TAMPER;
 		else if (reason && (hookFreeMainWrite(text) || hookFreeMainWrite(canon) || pushOutsideProject(text, input))) reason = 'a write to main that runs no pre-push hook';
 		// A push or a PR is where a PR body goes out: name the skill that writes and audits it.
 		const command = String((input.tool_input && input.tool_input.command) ?? '');
@@ -1921,6 +2003,8 @@ function check(input) {
 		? neverText("clearing the AI shell's markers, or setting the owner's push marker KIT_OWNER_PUSH, is a gate bypass; the sweep approvals and install take a shell with no markers for the owner's own terminal, and the pre-push hook lets the owner's push marker past its bound. Run the command with the markers in place and no owner marker; anything else is the owner's own, in their own terminal")
 		: reason === RECORD_WRITE
 		? neverText('running the yes-record writer owner-yes.cjs --record; the owner writes a yes record by typing a name at their own terminal, never through a tool')
+		: reason === SNAG_TAMPER
+		? neverText('running snag-gate.cjs clear/record or modifying kit-hook-snag.json; only git hooks manage the snag latch, never a tool command')
 		: BYPASS.has(reason)
 		? neverText(`${reason === 'git with its hooks skipped' ? 'skipping the git hooks' : reason === 'git with its kit.role changed' ? 'setting git kit.role' : 'moving the git hooks path'} is a gate bypass; it switches off the checks the owner's yes relies on. Fix what the hook reports; a skip is the owner's own, in their own terminal`)
 		: verdict === 'allow' && viaRecord ? `Owner's yes given by a yes record from the owner's terminal, for this exact act and head, once: ${what}.`

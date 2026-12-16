@@ -203,17 +203,20 @@ function clearSnag(commonDir, worktreePath) {
 	return { ok: true, cleared: true, snag: wrote.snag };
 }
 
-// Rollback is owner-only via committed kit.config.json snagGate.mode="shadow" (dirty working-tree edits ignored when HEAD tracks kit.config.json).
+// Rollback is owner-only via committed kit.config.json snagGate.mode="shadow" pinned to default branch
+// (origin/main -> main -> HEAD; dirty working-tree edits ignored when any of those refs tracks kit.config.json).
 function readSnagMode(repoRoot) {
 	if (typeof repoRoot !== 'string' || !repoRoot.trim()) return 'enforce';
-	try {
-		const committed = gitAt(repoRoot, ['show', 'HEAD:kit.config.json']);
-		if (committed.status === 0 && committed.stdout) {
-			const cfg = JSON.parse(committed.stdout);
-			return cfg && cfg.snagGate && cfg.snagGate.mode === 'shadow' ? 'shadow' : 'enforce';
+	for (const spec of ['refs/remotes/origin/main:kit.config.json', 'refs/heads/main:kit.config.json', 'HEAD:kit.config.json']) {
+		const committed = gitAt(repoRoot, ['show', spec]);
+		if (committed.status === 0) {
+			try {
+				const cfg = JSON.parse(committed.stdout);
+				return cfg && cfg.snagGate && cfg.snagGate.mode === 'shadow' ? 'shadow' : 'enforce';
+			} catch {
+				return 'enforce';
+			}
 		}
-	} catch {
-		return 'enforce';
 	}
 	const file = path.join(repoRoot, 'kit.config.json');
 	try {
@@ -479,10 +482,35 @@ function parseCliFlags(argv) {
 	return out;
 }
 
+function verifyCliWt(wtArg) {
+	if (!wtArg) return null;
+	const cleanEnv = { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' };
+	delete cleanEnv.GIT_DIR;
+	delete cleanEnv.GIT_WORK_TREE;
+	const top = spawnSync('git', ['-C', process.cwd(), '-c', 'core.fsmonitor=false', 'rev-parse', '--show-toplevel'], {
+		encoding: 'utf8',
+		timeout: 5000,
+		windowsHide: true,
+		cwd: path.dirname(process.execPath),
+		env: cleanEnv,
+	});
+	if (top.status === 0 && top.stdout.trim()) {
+		if (normWtPath(top.stdout.trim()) !== normWtPath(wtArg)) {
+			return hookFault('--wt does not match current git worktree toplevel');
+		}
+	}
+	return null;
+}
+
 function runCli(argv) {
 	const args = parseCliFlags(argv);
 	const stdinText = args.refsStdin ? fs.readFileSync(0, 'utf8') : '';
 	if (args.cmd === 'clear') {
+		const wtErr = verifyCliWt(args.wt);
+		if (wtErr) {
+			process.stderr.write(`snag-gate: hookFault: ${wtErr.reason}\n`);
+			return 2;
+		}
 		const res = clearSnag(args.common, args.wt || process.cwd());
 		if (!res.ok) {
 			process.stderr.write(`snag-gate: hookFault: ${res.reason}\n`);
@@ -491,6 +519,11 @@ function runCli(argv) {
 		return 0;
 	}
 	if (args.cmd === 'record') {
+		const wtErr = verifyCliWt(args.wt);
+		if (wtErr) {
+			process.stderr.write(`snag-gate: hookFault: ${wtErr.reason}\n`);
+			return 2;
+		}
 		const wt = args.wt || process.cwd();
 		const refs = parseRefsText(stdinText);
 		const first = refs[0] || null;

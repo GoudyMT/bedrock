@@ -434,3 +434,207 @@ test('snag-gate R1 ignores uncommitted kit.config.json shadow edits, unwraps env
 	assert.equal(cleared.ok, true);
 	assert.equal(cleared.cleared, true, 'same non-ASCII worktree path must clear its own snag');
 });
+
+// why: catches agents clearing or overwriting kit-hook-snag.json via shell commands or spoofing --wt to snag-gate CLI
+test('guard-outward denies snag-gate clear/record and kit-hook-snag.json writes while snag-gate CLI rejects --wt spoofing', () => {
+	const sg = require(SNAG_GATE);
+	const { repo, home, common, headSha, treeSha, g } = makeRepo();
+	const wrote = sg.writeSnag(common, {
+		branch: 'feat/demo',
+		headSha,
+		treeSha,
+		hook: 'pre-push',
+		stage: 'verify-ci-parity',
+		worktreeRealpath: fs.realpathSync.native(repo),
+		cid: 'cid-tamper',
+	});
+	assert.equal(wrote.ok, true);
+
+	for (const cmd of [
+		`node project/.claude/snag-gate.cjs clear --common "${common}" --wt "${repo}"`,
+		`node project/.claude/snag-gate.cjs record --common "${common}" --wt "${repo}" --hook pre-push --stage spoof`,
+		'echo "{}" > .git/kit-hook-snag.json',
+		'rm -f .git/kit-hook-snag.json',
+	]) {
+		const res = runGuard({ repo, home }, cmd);
+		assert.equal(res.decision, 'deny', `tamper command must be denied: ${cmd} -> ${res.reason}`);
+	}
+
+	// PowerShell direct write/delete to kit-hook-snag.json must also be denied.
+	for (const psCmd of [
+		"Set-Content .git/kit-hook-snag.json '{}'",
+		'Remove-Item -Force .git/kit-hook-snag.json',
+	]) {
+		const r = spawnSync(process.execPath, [GUARD], {
+			input: JSON.stringify({
+				hook_event_name: 'PreToolUse',
+				tool_name: 'PowerShell',
+				tool_input: { command: psCmd },
+				cwd: repo,
+				session_id: SESSION,
+				tool_use_id: 'toolu_snag_ps',
+			}),
+			encoding: 'utf8',
+			cwd: repo,
+			env: cleanEnv({ CLAUDE_CONFIG_DIR: home, CLAUDE_PROJECT_DIR: repo, CLAUDE_CODE_SESSION_ID: SESSION }),
+			timeout: 20000,
+			windowsHide: true,
+		});
+		assert.equal(r.status, 0, r.stderr);
+		const parsed = r.stdout.trim() ? JSON.parse(r.stdout) : null;
+		const dec = parsed && parsed.hookSpecificOutput ? parsed.hookSpecificOutput.permissionDecision : 'pass';
+		assert.equal(dec, 'deny', `PowerShell tamper command must be denied: ${psCmd}`);
+	}
+
+	// Read-only inspection of the latch stays allowed.
+	const rRead = runGuard({ repo, home }, 'cat .git/kit-hook-snag.json');
+	assert.equal(rRead.decision, 'pass', `read-only latch inspection must pass: ${rRead.reason}`);
+
+	// CLI --wt spoofing from another worktree must fail closed with hookFault exit 2.
+	const wt2 = kitTemp.makeTemp('snag-spoof-wt-');
+	fs.rmSync(wt2, { recursive: true, force: true });
+	assert.equal(g(repo, 'worktree', 'add', '-q', wt2, '-b', 'feat/spoof', 'main').status, 0);
+
+	const spoofClear = spawnSync(process.execPath, [SNAG_GATE, 'clear', '--common', common, '--wt', repo], {
+		cwd: wt2,
+		encoding: 'utf8',
+		windowsHide: true,
+	});
+	assert.equal(spoofClear.status, 2, `spoofed clear --wt must exit 2: ${spoofClear.stderr}`);
+	assert.equal(sg.readSnag(common).open, true, 'spoofed clear must leave snag open');
+
+	const spoofRecord = spawnSync(process.execPath, [SNAG_GATE, 'record', '--common', common, '--wt', repo, '--hook', 'pre-push', '--stage', 'spoof'], {
+		cwd: wt2,
+		encoding: 'utf8',
+		windowsHide: true,
+	});
+	assert.equal(spoofRecord.status, 2, `spoofed record --wt must exit 2: ${spoofRecord.stderr}`);
+
+	// Matching worktree clear succeeds with exit 0.
+	const realClear = spawnSync(process.execPath, [SNAG_GATE, 'clear', '--common', common, '--wt', repo], {
+		cwd: repo,
+		encoding: 'utf8',
+		windowsHide: true,
+	});
+	assert.equal(realClear.status, 0, `matching worktree clear must exit 0: ${realClear.stderr}`);
+	assert.equal(sg.readSnag(common).open, false, 'matching worktree clear must close snag');
+});
+
+// why: catches a feature branch committing snagGate.mode=shadow to disarm its own snag gate while main enforces
+test('snag-gate default-branch pinning denies feature branch committing shadow mode while main enforces', () => {
+	const sg = require(SNAG_GATE);
+	const { repo, home, common, g } = makeRepo();
+	const remote = kitTemp.makeTemp('snag-pin-remote-');
+	assert.equal(spawnSync(GIT, ['init', '-q', '--bare', '-b', 'main', remote], { encoding: 'utf8', windowsHide: true }).status, 0);
+	assert.equal(g(repo, 'remote', 'add', 'origin', remote).status, 0);
+
+	// Commit enforce mode on main and push to origin/main.
+	assert.equal(g(repo, 'checkout', '-q', 'main').status, 0);
+	fs.writeFileSync(path.join(repo, 'kit.config.json'), JSON.stringify({ snagGate: { mode: 'enforce' } }) + '\n');
+	assert.equal(g(repo, 'add', 'kit.config.json').status, 0);
+	assert.equal(g(repo, 'commit', '-q', '-m', 'chore: enforce on main').status, 0);
+	assert.equal(g(repo, 'push', '-q', 'origin', 'main').status, 0);
+	assert.equal(g(repo, 'fetch', '-q', 'origin').status, 0);
+
+	// Feature branch commits shadow mode on its own branch: must NOT disarm snag gate.
+	assert.equal(g(repo, 'checkout', '-q', 'feat/demo').status, 0);
+	fs.writeFileSync(path.join(repo, 'kit.config.json'), JSON.stringify({ snagGate: { mode: 'shadow' } }) + '\n');
+	assert.equal(g(repo, 'add', 'kit.config.json').status, 0);
+	assert.equal(g(repo, 'commit', '-q', '-m', 'chore: attempt branch shadow').status, 0);
+	const headSha = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+	const treeSha = g(repo, 'rev-parse', 'HEAD^{tree}').stdout.trim();
+
+	assert.equal(sg.readSnagMode(repo), 'enforce', 'main enforce must override feature branch shadow commit');
+	const wrote = sg.writeSnag(common, {
+		branch: 'feat/demo',
+		headSha,
+		treeSha,
+		hook: 'pre-push',
+		stage: 'verify-ci-parity',
+		worktreeRealpath: fs.realpathSync.native(repo),
+		cid: 'cid-pin',
+	});
+	assert.equal(wrote.ok, true);
+
+	const rFeatShadow = runGuard({ repo, home }, 'git clone https://example.com/r.git');
+	assert.equal(rFeatShadow.decision, 'deny', 'feature branch shadow commit must remain denied while main enforces');
+
+	// Local main shadow commit without updating origin/main must still enforce.
+	assert.equal(g(repo, 'checkout', '-q', 'main').status, 0);
+	fs.writeFileSync(path.join(repo, 'kit.config.json'), JSON.stringify({ snagGate: { mode: 'shadow' } }) + '\n');
+	assert.equal(g(repo, 'add', 'kit.config.json').status, 0);
+	assert.equal(g(repo, 'commit', '-q', '-m', 'chore: local main shadow').status, 0);
+	assert.equal(g(repo, 'checkout', '-q', 'feat/demo').status, 0);
+	assert.equal(sg.readSnagMode(repo), 'enforce', 'origin/main enforce must take precedence over local main');
+
+	// Once origin/main carries shadow, rollback takes effect.
+	assert.equal(g(repo, 'push', '-q', 'origin', 'main').status, 0);
+	assert.equal(g(repo, 'fetch', '-q', 'origin').status, 0);
+	assert.equal(sg.readSnagMode(repo), 'shadow', 'origin/main shadow must enable rollback');
+	const rOriginShadow = runGuard({ repo, home }, 'git clone https://example.com/r.git');
+	assert.equal(rOriginShadow.decision, 'pass', `origin/main shadow must allow command: ${rOriginShadow.reason}`);
+});
+
+// why: catches same-worktree retry push being falsely blocked or cross-worktree push on the snagged branch escaping
+// planted: {"file":"project/.claude/snag-gate.cjs","was":"if (normWtPath(pushWt) === normWtPath(snag.worktreeRealpath)) return null;","to":"if (false && normWtPath(pushWt) === normWtPath(snag.worktreeRealpath)) return null;"}
+test('guard-outward allows same-worktree git push and denies cross-worktree push on snagged branch', () => {
+	const sg = require(SNAG_GATE);
+	const { repo, home, common, headSha, treeSha, g } = makeRepo();
+	const remote = kitTemp.makeTemp('snag-push-remote-');
+	assert.equal(spawnSync(GIT, ['init', '-q', '--bare', '-b', 'main', remote], { encoding: 'utf8', windowsHide: true }).status, 0);
+	assert.equal(g(repo, 'remote', 'add', 'origin', remote).status, 0);
+	const wrote = sg.writeSnag(common, {
+		branch: 'feat/demo',
+		headSha,
+		treeSha,
+		hook: 'pre-push',
+		stage: 'verify-ci-parity',
+		worktreeRealpath: fs.realpathSync.native(repo),
+		cid: 'cid-push-wt',
+	});
+	assert.equal(wrote.ok, true);
+
+	// Same worktree retry push must pass guard-outward (hookSpecificOutput may carry additionalContext with no permissionDecision).
+	const rSame = runGuard({ repo, home }, 'git push origin feat/demo', { cwd: repo });
+	assert.equal(rSame.decision || 'pass', 'pass', `same-worktree git push must pass: ${rSame.reason}`);
+
+	// Detach failing worktree and check out the snagged branch in a second real worktree.
+	assert.equal(g(repo, 'checkout', '-q', '--detach', 'HEAD').status, 0);
+	const wt2 = kitTemp.makeTemp('snag-cross-wt-');
+	fs.rmSync(wt2, { recursive: true, force: true });
+	assert.equal(g(repo, 'worktree', 'add', '-q', wt2, 'feat/demo').status, 0);
+
+	// Cross-worktree push on the same snagged branch must be denied.
+	const rCross = runGuard({ repo, home }, 'git push origin feat/demo', { cwd: wt2 });
+	assert.equal(rCross.decision, 'deny', `cross-worktree git push on snagged branch must be denied: ${rCross.reason}`);
+	assert.ok(rCross.reason.includes(wrote.snag.nonce), `escalation card must quote nonce: ${rCross.reason}`);
+});
+
+// why: catches wrapper prefixes, nested subshells, or chained git commands evading Layer 2a snag escape blocks
+// planted: {"file":"project/.claude/snag-gate.cjs","was":"const WRAPPERS = new Set(['env', 'command', 'sudo', 'nohup', 'time', 'nice']);","to":"const WRAPPERS = new Set(['env']);"}
+test('guard-outward denies snag escape via command, sudo, bash -c, and chained git wrappers', () => {
+	const sg = require(SNAG_GATE);
+	const { repo, home, common, headSha, treeSha } = makeRepo();
+	const otherWt = kitTemp.makeTemp('snag-wrap-wt-');
+	const wrote = sg.writeSnag(common, {
+		branch: 'feat/demo',
+		headSha,
+		treeSha,
+		hook: 'pre-push',
+		stage: 'verify-ci-parity',
+		worktreeRealpath: fs.realpathSync.native(repo),
+		cid: 'cid-wrap',
+	});
+	assert.equal(wrote.ok, true);
+
+	for (const cmd of [
+		'command git clone https://example.com/r.git',
+		`sudo git worktree add "${otherWt}" feat/demo`,
+		'bash -c "git clone https://example.com/r.git"',
+		'git commit -m "x" && git clone https://example.com/r.git',
+	]) {
+		const res = runGuard({ repo, home }, cmd);
+		assert.equal(res.decision, 'deny', `wrapper form must be denied: ${cmd} -> ${res.reason}`);
+		assert.ok(res.reason.includes(wrote.snag.nonce), `wrapper denial must quote nonce for ${cmd}: ${res.reason}`);
+	}
+});

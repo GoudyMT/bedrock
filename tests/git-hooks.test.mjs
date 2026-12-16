@@ -1892,6 +1892,84 @@ test('pre-push allows unrelated parallel branch push in another worktree and res
 	assert.match(projHook, /snag-gate\.cjs/, 'project/.githooks/pre-push must wire snag-gate.cjs');
 });
 
+// why: catches pre-push ignoring committed kit.config.json snagGate.mode=shadow on main or trusting dirty working-tree shadow edits
+test('pre-push respects committed kit.config.json snagGate shadow mode on main while blocking dirty shadow edit', async () => {
+	const { g, commitAll } = await import('./kit-helpers.mjs');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = g('.', '--exec-path').stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const dir = kitTemp.makeTemp('snag-shadow-hook-');
+	const remote = path.join(dir, 'origin.git');
+	const repo = path.join(dir, 'wt-main');
+	const wt2 = path.join(dir, 'wt-escape');
+	assert.equal(spawnSync('git', ['init', '-q', '--bare', '-b', 'main', remote], { encoding: 'utf8' }).status, 0);
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', repo], { encoding: 'utf8' }).status, 0);
+	g(repo, 'remote', 'add', 'origin', remote);
+	fs.mkdirSync(path.join(repo, '.githooks'), { recursive: true });
+	fs.mkdirSync(path.join(repo, 'user', 'kit-tools'), { recursive: true });
+	fs.writeFileSync(path.join(repo, 'kit.config.json'), JSON.stringify({ snagGate: { mode: 'enforce' } }) + '\n');
+	commitAll(repo, 'chore: init enforce config');
+	g(repo, 'push', '-q', 'origin', 'main');
+	g(repo, 'fetch', '-q', 'origin');
+	g(repo, 'checkout', '-q', '-b', 'feat/snag-shadow');
+	fs.writeFileSync(path.join(repo, 'payload.txt'), 'payload\n');
+	commitAll(repo, 'feat: payload');
+	const headSha = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+	const treeSha = g(repo, 'rev-parse', 'HEAD^{tree}').stdout.trim();
+
+	// Open a snag on wt-main.
+	const snagNonce = '1234567890abcdef';
+	fs.writeFileSync(path.join(repo, '.git', 'kit-hook-snag.json'), JSON.stringify({
+		branch: 'feat/snag-shadow',
+		headSha,
+		treeSha,
+		hook: 'pre-push',
+		stage: 'verify-ci-parity',
+		worktreeRealpath: fs.realpathSync.native(repo),
+		nonce: snagNonce,
+		cid: 'cid-shadow-hook',
+		status: 'open',
+	}) + '\n');
+
+	// Create second worktree on a new branch pointing to the snagged commit.
+	assert.equal(g(repo, 'worktree', 'add', '-q', wt2, '-b', 'feat/shadow-escape', headSha).status, 0);
+	fs.cpSync(path.resolve('project/.claude'), path.join(wt2, 'project', '.claude'), { recursive: true });
+	fs.cpSync(path.resolve('project/.claude'), path.join(wt2, '.claude'), { recursive: true });
+	fs.mkdirSync(path.join(wt2, '.githooks'), { recursive: true });
+	fs.mkdirSync(path.join(wt2, 'user', 'kit-tools'), { recursive: true });
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(wt2, 'user', 'kit-tools', f));
+	}
+	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(wt2, '.githooks', 'pre-push'));
+	const baseEnv = { ...process.env, KIT_LOAD_GUARD_OFF: '1' };
+	for (const k of ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH', 'BASE_SHA']) delete baseEnv[k];
+	const refLine = `refs/heads/feat/shadow-escape ${headSha} refs/heads/feat/shadow-escape ${'0'.repeat(40)}\n`;
+
+	// Dirty working-tree shadow edit must still be blocked while main enforces.
+	fs.writeFileSync(path.join(wt2, 'kit.config.json'), JSON.stringify({ snagGate: { mode: 'shadow' } }) + '\n');
+	const dirtyBlocked = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: wt2, encoding: 'utf8', input: refLine, env: baseEnv, timeout: 60000 });
+	assert.equal(dirtyBlocked.status, 1, `dirty shadow edit must still block cross-WT push: ${dirtyBlocked.stdout}${dirtyBlocked.stderr}`);
+	assert.ok(dirtyBlocked.stderr.includes(snagNonce), `blocked push must include snag nonce: ${dirtyBlocked.stderr}`);
+
+	// Restore dirty file and commit snagGate.mode="shadow" on main (pushed to origin/main).
+	fs.writeFileSync(path.join(wt2, 'kit.config.json'), JSON.stringify({ snagGate: { mode: 'enforce' } }) + '\n');
+	assert.equal(g(repo, 'checkout', '-q', 'main').status, 0);
+	fs.writeFileSync(path.join(repo, 'kit.config.json'), JSON.stringify({ snagGate: { mode: 'shadow' } }) + '\n');
+	commitAll(repo, 'chore: enable snagGate shadow mode on main');
+	g(repo, 'push', '-q', 'origin', 'main');
+	g(repo, 'fetch', '-q', 'origin');
+
+	// Committed shadow mode on main allows cross-worktree push in both kit and project pre-push hooks.
+	const kitShadowPass = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: wt2, encoding: 'utf8', input: refLine, env: baseEnv, timeout: 60000 });
+	assert.equal(kitShadowPass.status, 0, `committed main shadow mode must allow cross-WT push in kit pre-push: ${kitShadowPass.stdout}${kitShadowPass.stderr}`);
+
+	fs.copyFileSync(path.resolve('project/.githooks/pre-push'), path.join(wt2, '.githooks', 'pre-push'));
+	const projShadowPass = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: wt2, encoding: 'utf8', input: refLine, env: baseEnv, timeout: 60000 });
+	assert.equal(projShadowPass.status, 0, `committed main shadow mode must allow cross-WT push in project pre-push: ${projShadowPass.stdout}${projShadowPass.stderr}`);
+});
+
 // why: catches commit-msg or pre-push failing to emit build-stage events via appendEventBestEffort outside CI and test
 test('pre-push and commit-msg emit build-stage events via appendEventBestEffort outside test and CI environments', async () => {
 	const { g, commitAll } = await import('./kit-helpers.mjs');
