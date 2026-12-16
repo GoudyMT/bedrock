@@ -2165,3 +2165,149 @@ test('closeout verifies off-CI T3/Antigravity brain transcript and kit-grants pr
 		assert.ok(r.proof && typeof r.proof.session === 'string' && r.proof.id === r.grant && typeof r.proof.act === 'string' && Number.isFinite(r.proof.at), 'each 2.3.0.cifix.jsonl entry must carry matching proof');
 	}
 });
+
+// why: catches forged off-CI brain transcripts and mismatched, wrong-session, or expired kit-grants bypassing closeout provenance checks
+test('closeout rejects off-CI brain provenance and kit-grants negative cases (wrong act, wrong session, lone No, mismatched card/act, expired, in-repo env)', () => {
+	const req = createRequire(import.meta.url);
+	const ownerGrant = req(path.join(KIT, 'user', 'kit-tools', 'owner-grant.cjs'));
+	const REL = 'tests/provenance-hardening.test.mjs';
+	const withTimeout = [
+		"import { test } from './harness.mjs';",
+		"// why: catches timeout removal without valid provenance",
+		"test('provenance hardening case', () => {",
+		"\tconst opts = {",
+		"\t\ttimeout: 30000,",
+		"\t};",
+		"\tvoid opts;",
+		"});",
+		'',
+	].join('\n');
+	const withoutTimeout = withTimeout.replace('\t\ttimeout: 30000,\n', '');
+	const sid = 'aa1f5d92-d75e-41ea-bb7c-fd98ddad8501';
+	const otherSid = 'bb2f5d92-d75e-41ea-bb7c-fd98ddad8502';
+	const act = `ci-fix gate-yes ${REL}:timeout: 30000,`;
+	const wrongAct = `ci-fix gate-yes ${REL}:timeout: 60000,`;
+	const atMs = Date.now() - 60000;
+	const expiredMs = Date.now() - 2 * 60 * 60 * 1000;
+	const grantId = 'hub-gate-yes-sweep-neg-1';
+	const cifixRel = `docs/builds/${VERSION}.cifix.jsonl`;
+	const makeRepo = (grant, proofAt = atMs) => mk({
+		before: (at) => { write(at, REL, withTimeout); commit(at, 'add timeout test'); },
+		after: (at) => {
+			write(at, cifixRel, `${JSON.stringify({
+				key: `gate:${REL}:timeout: 30000,`,
+				cause: 'pin',
+				fix: 'Remove standalone timeout line with verified provenance proof',
+				attempt: 1,
+				grant,
+				proof: { session: sid, id: grant, act, at: proofAt },
+			})}\n`);
+			write(at, REL, withoutTimeout);
+			commit(at, 'remove timeout with grant');
+		},
+	});
+	const osHome = kitTemp.makeTemp('co-neg-home-');
+	const emptyClaude = kitTemp.makeTemp('co-neg-empty-claude-');
+	const baseEnv = { HOME: osHome, USERPROFILE: osHome, CLAUDE_CONFIG_DIR: emptyClaude, KIT_CLAUDE_HOME: '', CLAUDE_CODE_SESSION_ID: '', ANTIGRAVITY_CONVERSATION_ID: '', ANTIGRAVITY_APP_DATA: '', GITHUB_ACTIONS: '', PR_BASE: undefined };
+	const root = makeRepo(grantId);
+	const q = `Approve \`${act}\`?`;
+	const wrongQ = `Approve \`${wrongAct}\`?`;
+	const mkBrain = (targetSid, rows, parentDir = kitTemp.makeTemp('co-neg-brain-')) => {
+		const logsDir = path.join(parentDir, 'brain', targetSid, '.system_generated', 'logs');
+		fs.mkdirSync(logsDir, { recursive: true });
+		fs.writeFileSync(path.join(logsDir, 'transcript.jsonl'), `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+		return parentDir;
+	};
+
+	// Brain control: valid native ask_question + tool_result Yes passes.
+	const validAppData = mkBrain(sid, [
+		{ type: 'tool_call', id: grantId, name: 'ask_question', timestamp: new Date(atMs - 1000).toISOString(), args: { questions: [{ question: q, options: ['Yes', 'No'] }] } },
+		{ type: 'tool_result', call_id: grantId, name: 'ask_question', timestamp: new Date(atMs).toISOString(), answers: { [q]: 'Yes' } },
+	]);
+	assert.equal(checkIn(root, { ...baseEnv, ANTIGRAVITY_APP_DATA: validAppData }).status, 0, 'control valid brain transcript must pass');
+
+	// Brain negative 1: wrong act quoted in ask_question fails closed.
+	const wrongActAppData = mkBrain(sid, [
+		{ type: 'tool_call', id: grantId, name: 'ask_question', timestamp: new Date(atMs - 1000).toISOString(), args: { questions: [{ question: wrongQ, options: ['Yes', 'No'] }] } },
+		{ type: 'tool_result', call_id: grantId, name: 'ask_question', timestamp: new Date(atMs).toISOString(), answers: { [wrongQ]: 'Yes' } },
+	]);
+	const wrongActRes = checkIn(root, { ...baseEnv, ANTIGRAVITY_APP_DATA: wrongActAppData });
+	assert.equal(wrongActRes.status, 1, 'wrong act in brain transcript must fail');
+	assert.match(wrongActRes.stderr, /no owner-yes record/);
+
+	// Brain negative 2: wrong session id (transcript belongs to another conversation) fails closed.
+	const wrongSidAppData = mkBrain(otherSid, [
+		{ type: 'tool_call', id: grantId, name: 'ask_question', timestamp: new Date(atMs - 1000).toISOString(), args: { questions: [{ question: q, options: ['Yes', 'No'] }] } },
+		{ type: 'tool_result', call_id: grantId, name: 'ask_question', timestamp: new Date(atMs).toISOString(), answers: { [q]: 'Yes' } },
+	]);
+	const wrongSidRes = checkIn(root, { ...baseEnv, ANTIGRAVITY_APP_DATA: wrongSidAppData });
+	assert.equal(wrongSidRes.status, 1, 'wrong session brain transcript must fail');
+	assert.match(wrongSidRes.stderr, /no owner-yes record/);
+
+	// Brain negative 3: lone No answer (no prior Yes) fails closed.
+	const loneNoAppData = mkBrain(sid, [
+		{ type: 'tool_call', id: grantId, name: 'ask_question', timestamp: new Date(atMs - 1000).toISOString(), args: { questions: [{ question: q, options: ['Yes', 'No'] }] } },
+		{ type: 'tool_result', call_id: grantId, name: 'ask_question', timestamp: new Date(atMs).toISOString(), answers: { [q]: 'No' } },
+	]);
+	const loneNoRes = checkIn(root, { ...baseEnv, ANTIGRAVITY_APP_DATA: loneNoAppData });
+	assert.equal(loneNoRes.status, 1, 'lone No in brain transcript must fail');
+	assert.match(loneNoRes.stderr, /no owner-yes record/);
+
+	// Brain negative 4: self-answering single tool_result row without prior ask_question call fails closed.
+	const forgedRowAppData = mkBrain(sid, [
+		{ type: 'tool_result', id: grantId, call_id: grantId, name: 'ask_question', timestamp: new Date(atMs).toISOString(), args: { questions: [{ question: q, options: ['Yes', 'No'] }] }, answers: { [q]: 'Yes' } },
+	]);
+	const forgedRowRes = checkIn(root, { ...baseEnv, ANTIGRAVITY_APP_DATA: forgedRowAppData });
+	assert.equal(forgedRowRes.status, 1, 'self-answering tool_result row must fail');
+	assert.match(forgedRowRes.stderr, /no owner-yes record/);
+
+	// Brain negative 5: ANTIGRAVITY_APP_DATA pointing inside the repo under check fails closed.
+	const inRepoAppData = mkBrain(sid, [
+		{ type: 'tool_call', id: grantId, name: 'ask_question', timestamp: new Date(atMs - 1000).toISOString(), args: { questions: [{ question: q, options: ['Yes', 'No'] }] } },
+		{ type: 'tool_result', call_id: grantId, name: 'ask_question', timestamp: new Date(atMs).toISOString(), answers: { [q]: 'Yes' } },
+	], path.join(root, '.forged-appdata'));
+	const inRepoAppRes = checkIn(root, { ...baseEnv, ANTIGRAVITY_APP_DATA: inRepoAppData });
+	assert.equal(inRepoAppRes.status, 1, 'in-repo ANTIGRAVITY_APP_DATA must fail');
+	assert.match(inRepoAppRes.stderr, /no owner-yes record/);
+
+	// kit-grants control: valid fresh grant with matching card, act, and session passes.
+	const validGrantHome = kitTemp.makeTemp('co-neg-grant-ok-');
+	ownerGrant.writeGrant({ home: validGrantHome, session: sid, provider: 'antigravity', conversationId: sid, tool: 'Bash', act, card: grantId, now: atMs });
+	assert.equal(checkIn(root, { ...baseEnv, CLAUDE_CONFIG_DIR: validGrantHome }).status, 0, 'control valid kit-grants must pass');
+
+	// kit-grants negative 1: mismatched card fails closed.
+	const badCardHome = kitTemp.makeTemp('co-neg-grant-card-');
+	ownerGrant.writeGrant({ home: badCardHome, session: sid, provider: 'antigravity', conversationId: sid, tool: 'Bash', act, card: 'hub-gate-yes-other-card', now: atMs });
+	const badCardRes = checkIn(root, { ...baseEnv, CLAUDE_CONFIG_DIR: badCardHome });
+	assert.equal(badCardRes.status, 1, 'mismatched kit-grants card must fail');
+	assert.match(badCardRes.stderr, /no owner-yes record/);
+
+	// kit-grants negative 2: mismatched act fails closed.
+	const badActHome = kitTemp.makeTemp('co-neg-grant-act-');
+	ownerGrant.writeGrant({ home: badActHome, session: sid, provider: 'antigravity', conversationId: sid, tool: 'Bash', act: wrongAct, card: grantId, now: atMs });
+	const badActRes = checkIn(root, { ...baseEnv, CLAUDE_CONFIG_DIR: badActHome });
+	assert.equal(badActRes.status, 1, 'mismatched kit-grants act must fail');
+	assert.match(badActRes.stderr, /no owner-yes record/);
+
+	// kit-grants negative 3: wrong session fails closed.
+	const badSidHome = kitTemp.makeTemp('co-neg-grant-sid-');
+	ownerGrant.writeGrant({ home: badSidHome, session: otherSid, provider: 'antigravity', conversationId: otherSid, tool: 'Bash', act, card: grantId, now: atMs });
+	const badSidRes = checkIn(root, { ...baseEnv, CLAUDE_CONFIG_DIR: badSidHome });
+	assert.equal(badSidRes.status, 1, 'wrong-session kit-grants must fail');
+	assert.match(badSidRes.stderr, /no owner-yes record/);
+
+	// kit-grants negative 4: expired grant (> FRESH_MS) fails closed.
+	const expiredRoot = makeRepo(grantId, expiredMs);
+	const expiredHome = kitTemp.makeTemp('co-neg-grant-exp-');
+	ownerGrant.writeGrant({ home: expiredHome, session: sid, provider: 'antigravity', conversationId: sid, tool: 'Bash', act, card: grantId, now: expiredMs });
+	const expiredRes = checkIn(expiredRoot, { ...baseEnv, CLAUDE_CONFIG_DIR: expiredHome });
+	assert.equal(expiredRes.status, 1, 'expired kit-grants must fail');
+	assert.match(expiredRes.stderr, /no owner-yes record/);
+
+	// kit-grants negative 5: CLAUDE_CONFIG_DIR inside the repo under check fails closed.
+	const inRepoClaude = path.join(root, '.forged-claude');
+	ownerGrant.writeGrant({ home: inRepoClaude, session: sid, provider: 'antigravity', conversationId: sid, tool: 'Bash', act, card: grantId, now: atMs });
+	const inRepoClaudeRes = checkIn(root, { ...baseEnv, CLAUDE_CONFIG_DIR: inRepoClaude });
+	assert.equal(inRepoClaudeRes.status, 1, 'in-repo CLAUDE_CONFIG_DIR must fail');
+	assert.match(inRepoClaudeRes.stderr, /no owner-yes record/);
+});

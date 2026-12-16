@@ -468,20 +468,30 @@ const proofOk = (line, acts, grant) => {
 	return !!p && typeof p === 'object' && typeof p.session === 'string' && p.session !== '' && p.id === grant && acts.includes(p.act) && Number.isFinite(p.at);
 };
 const YES_LABEL = /^yes(\s*\(recommended\))?$/i;
+const ISO_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const squashText = (s) => String(s).replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').trim();
 const codeSpans = (q) => [...String(q || '').matchAll(/`([^`]+)`/g)].map((m) => squashText(m[1]));
 const kitGrantHash = (g) => crypto.createHash('sha256').update(JSON.stringify(['kit-grant/2', g.id, g.session, g.provider || '', g.conversationId || '', g.tool, g.act, g.card, g.at])).digest('hex');
 
+function isInsideRoot(candidate, root) {
+	if (!candidate || !root) return false;
+	const norm = (p) => {
+		const r = path.resolve(p);
+		return process.platform === 'win32' ? r.toLowerCase() : r;
+	};
+	const rel = path.relative(norm(root), norm(candidate));
+	return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
 // Locate a T3/Antigravity brain transcript for session id safely (symlink-checked via agy-adapter.cjs).
-function brainTranscriptFor(sid) {
+// Canonical account home roots are checked before ANTIGRAVITY_APP_DATA, and relative or in-repo env overrides are refused.
+function brainTranscriptFor(sid, root = '') {
 	if (!sid || typeof sid !== 'string') return '';
 	let resolveBrainTranscript;
 	try { ({ resolveBrainTranscript } = require('./agy-adapter.cjs')); } catch { return ''; }
 	if (typeof resolveBrainTranscript !== 'function') return '';
 	const homeDir = os.homedir();
-	const bases = [];
-	if (process.env.ANTIGRAVITY_APP_DATA) bases.push(process.env.ANTIGRAVITY_APP_DATA);
-	bases.push(path.join(homeDir, '.gemini', 'antigravity'));
+	const bases = [path.join(homeDir, '.gemini', 'antigravity')];
 	const t3Agy = path.join(homeDir, '.t3', 'userdata', 'providers', 'antigravity');
 	try {
 		const st = fs.lstatSync(t3Agy);
@@ -495,6 +505,8 @@ function brainTranscriptFor(sid) {
 			}
 		}
 	} catch { /* no T3 antigravity userdata */ }
+	const envAppData = process.env.ANTIGRAVITY_APP_DATA;
+	if (envAppData && path.isAbsolute(envAppData) && !isInsideRoot(envAppData, root)) bases.push(envAppData);
 	for (const appDataDir of bases) {
 		const found = resolveBrainTranscript(sid, { appDataDir, homeDir, env: process.env });
 		if (found) return found;
@@ -503,24 +515,30 @@ function brainTranscriptFor(sid) {
 }
 
 // Parse an Antigravity/T3 brain transcript JSONL for the latest answered ask_question / AskUserQuestion pop-up matching acts.
-function brainPopUpAnswer(file, acts) {
+function brainPopUpAnswer(file, acts, now = Date.now()) {
 	let lines;
 	let ownerYes;
 	try {
 		ownerYes = require('./owner-yes.cjs');
 		lines = ownerYes.tailLines(file);
 	} catch { return null; }
+	const freshMs = Number.isFinite(ownerYes.FRESH_MS) ? ownerYes.FRESH_MS : 60 * 60 * 1000;
+	const skewMs = Number.isFinite(ownerYes.SKEW_MS) ? ownerYes.SKEW_MS : 30 * 1000;
+	const parseIso = (ts) => (typeof ts === 'string' && ISO_TS.test(ts) ? Date.parse(ts) : NaN);
 	const want = acts.map((a) => ({ raw: a, norm: squashText(a) }));
 	const asked = new Map();
 	let best = null;
-	const recordAnswer = (callId, qs, answers, at) => {
+	const recordAnswer = (callId, entry, answers, at, allowYes) => {
+		const qs = entry && entry.questions;
 		if (!Array.isArray(qs) || !answers || typeof answers !== 'object' || !Number.isFinite(at)) return;
+		if (Number.isFinite(entry.at) && at < entry.at) return;
+		const withinWindow = now >= at - skewMs && now - at <= freshMs;
 		for (const [k, q] of qs.entries()) {
 			if (!q || typeof q.question !== 'string') continue;
 			const labels = (Array.isArray(q.options) ? q.options : []).map((o) => (typeof o === 'string' ? o : String((o && o.label) || '')));
 			const answer = Array.isArray(answers) ? String(answers[k] ?? '') : String(answers[q.question] ?? '');
 			const twin = qs.filter((x) => x && x.question === q.question).length > 1;
-			const isYes = !twin && YES_LABEL.test(answer) && labels.includes(answer) && labels.some((l) => /^no\b/i.test(l));
+			const isYes = allowYes && withinWindow && !twin && YES_LABEL.test(answer) && labels.includes(answer) && labels.some((l) => /^no\b/i.test(l));
 			const qActs = codeSpans(q.question);
 			const matched = want.find((w) => qActs.includes(w.norm));
 			if (!matched) continue;
@@ -533,31 +551,48 @@ function brainPopUpAnswer(file, acts) {
 		let e;
 		try { e = JSON.parse(raw); } catch { continue; }
 		if (!e || typeof e !== 'object' || e.isSidechain) continue;
-		// Antigravity/T3 native tool_call / tool_result rows.
+		// Antigravity/T3 native tool_call / tool_result rows: require a prior ask_question call, matching non-empty call_id, and ISO timestamp.
+		const isNativeAsk = (e.type === 'tool_call' || e.type === 'assistant' || e.role === 'assistant' || (e.toolCall && typeof e.toolCall === 'object')) && e.type !== 'tool_result' && e.role !== 'tool';
 		const topName = String(e.name || (e.toolCall && e.toolCall.name) || '');
-		const topCallId = e.id || e.call_id || e.callId || (e.toolCall && e.toolCall.id) || '';
+		const topCallId = e.id || (e.toolCall && e.toolCall.id) || '';
 		const topArgs = e.args || e.input || (e.toolCall && e.toolCall.args);
-		if ((topName === 'ask_question' || topName === 'AskUserQuestion') && topCallId && topArgs && topArgs.answers === undefined && Array.isArray(topArgs.questions)) {
-			asked.set(String(topCallId), topArgs.questions);
+		if (isNativeAsk && (topName === 'ask_question' || topName === 'AskUserQuestion') && typeof topCallId === 'string' && topCallId.trim() !== '' && topCallId === topCallId.trim() && topArgs && typeof topArgs === 'object' && topArgs.answers === undefined && Array.isArray(topArgs.questions) && topArgs.questions.length > 0) {
+			const askAt = parseIso(e.timestamp);
+			if (Number.isFinite(askAt) && !asked.has(topCallId)) {
+				asked.set(topCallId, { questions: topArgs.questions, at: askAt, native: true, answered: false });
+			}
 		}
 		const resCallId = e.call_id || e.callId || e.tool_use_id || '';
+		const resName = e.name || (e.toolCall && e.toolCall.name) || '';
 		const topAnswers = e.answers || (e.toolUseResult && e.toolUseResult.answers) || (e.response && e.response.answers);
-		if (resCallId && asked.has(String(resCallId)) && topAnswers && (e.type === 'tool_result' || e.type === 'user' || e.role === 'user')) {
-			const at = typeof e.timestamp === 'number' ? e.timestamp : Date.parse(e.timestamp);
-			recordAnswer(String(resCallId), asked.get(String(resCallId)), topAnswers, at);
+		if (e.type === 'tool_result' && typeof resCallId === 'string' && resCallId.trim() !== '' && asked.has(resCallId)) {
+			const entry = asked.get(resCallId);
+			if (entry.native && !entry.answered && (!resName || resName === 'ask_question' || resName === 'AskUserQuestion') && topAnswers && typeof topAnswers === 'object') {
+				const at = parseIso(e.timestamp);
+				if (Number.isFinite(at)) {
+					entry.answered = true;
+					const rejected = e.isError === true || Boolean(e.error) || e.rejected === true || e.decision === 'deny' || (e.permissionDecision !== undefined && !ownerYes.YES_RECORD(e));
+					recordAnswer(resCallId, entry, topAnswers, at, !rejected);
+				}
+			}
 		}
 		// Claude-compatible message.content blocks.
 		const blocks = e.message && Array.isArray(e.message.content) ? e.message.content : [];
 		for (const b of blocks) {
 			if (!b || typeof b !== 'object') continue;
-			if (b.type === 'tool_use' && (b.name === 'AskUserQuestion' || b.name === 'ask_question') && e.type === 'assistant' && b.input && b.input.answers === undefined && Array.isArray(b.input.questions)) {
-				asked.set(String(b.id), b.input.questions);
+			if (b.type === 'tool_use' && (b.name === 'AskUserQuestion' || b.name === 'ask_question') && e.type === 'assistant' && typeof b.id === 'string' && b.id.trim() !== '' && b.input && typeof b.input === 'object' && b.input.answers === undefined && Array.isArray(b.input.questions) && b.input.questions.length > 0) {
+				const askAt = e.timestamp !== undefined ? parseIso(e.timestamp) : NaN;
+				if (!asked.has(b.id)) asked.set(b.id, { questions: b.input.questions, at: askAt, native: false, answered: false });
 			}
-			if (b.type === 'tool_result' && e.type === 'user' && asked.has(String(b.tool_use_id))) {
+			if (b.type === 'tool_result' && e.type === 'user' && typeof b.tool_use_id === 'string' && asked.has(b.tool_use_id)) {
+				const entry = asked.get(b.tool_use_id);
 				const r = e.toolUseResult || {};
-				if (!ownerYes.YES_RECORD(e) || !r.answers) continue;
-				const at = typeof e.timestamp === 'number' ? e.timestamp : Date.parse(e.timestamp);
-				recordAnswer(String(b.tool_use_id), asked.get(String(b.tool_use_id)), r.answers, at);
+				if (entry.native || entry.answered || !ownerYes.YES_RECORD(e) || !r.answers || typeof r.answers !== 'object') continue;
+				const at = parseIso(e.timestamp);
+				if (Number.isFinite(at)) {
+					entry.answered = true;
+					recordAnswer(b.tool_use_id, entry, r.answers, at, true);
+				}
 			}
 		}
 	}
@@ -565,10 +600,15 @@ function brainPopUpAnswer(file, acts) {
 }
 
 // Verify a hash-checked T3/Antigravity owner grant file under <claudeHome>/kit-grants/ when ~/.claude/projects lacks a transcript.
-function kitGrantProof(sid, line, acts, grant) {
+function kitGrantProof(sid, line, acts, grant, root = '', now = Date.now()) {
 	let ownerYes;
 	try { ownerYes = require('./owner-yes.cjs'); } catch { return false; }
-	const dir = path.join(ownerYes.home(), 'kit-grants');
+	if (!ownerYes.CONVERSATION_ID.test(String(sid || ''))) return false;
+	const claudeHome = ownerYes.home();
+	if (!claudeHome || !path.isAbsolute(claudeHome) || isInsideRoot(claudeHome, root)) return false;
+	const freshMs = Number.isFinite(ownerYes.FRESH_MS) ? ownerYes.FRESH_MS : 60 * 60 * 1000;
+	const skewMs = Number.isFinite(ownerYes.SKEW_MS) ? ownerYes.SKEW_MS : 30 * 1000;
+	const dir = path.join(claudeHome, 'kit-grants');
 	try {
 		if (ownerYes.throughLink(dir) || !fs.lstatSync(dir).isDirectory()) return false;
 		const wantActs = acts.map(squashText);
@@ -579,13 +619,14 @@ function kitGrantProof(sid, line, acts, grant) {
 				const st = fs.lstatSync(file);
 				if (!st.isFile() || st.isSymbolicLink() || st.size > 64 * 1024) continue;
 				const g = JSON.parse(fs.readFileSync(file, 'utf8'));
-				if (!g || g.id !== name.slice(0, -5) || g.hash !== kitGrantHash(g) || typeof g.act !== 'string') continue;
+				if (!g || g.id !== name.slice(0, -5) || g.hash !== kitGrantHash(g) || typeof g.act !== 'string' || g.act.trim() === '' || typeof g.card !== 'string' || g.card.trim() === '' || typeof g.tool !== 'string' || g.tool.trim() === '') continue;
 				if (g.session !== sid && g.conversationId !== sid) continue;
 				if (g.id !== grant && g.card !== grant) continue;
 				const gAct = squashText(g.act);
 				if (gAct !== wantAct || !wantActs.includes(gAct)) continue;
+				if (typeof g.at !== 'string' || !ISO_TS.test(g.at)) continue;
 				const at = Date.parse(g.at);
-				if (Number.isFinite(at) && at === line.proof.at) return true;
+				if (Number.isFinite(at) && at === line.proof.at && now >= at - skewMs && now - at <= freshMs) return true;
 			} catch { /* skip unreadable grant file */ }
 		}
 	} catch { return false; }
@@ -602,13 +643,13 @@ const liveProof = (root, line, acts, grant) => {
 		if (!ans || !ans.yes || ans.id !== grant || ans.at !== line.proof.at || ans.act !== line.proof.act) return false;
 		return !revokedNow(root, line.proof, acts);
 	}
-	const brainFile = brainTranscriptFor(sid);
+	const brainFile = brainTranscriptFor(sid, root);
 	if (brainFile) {
 		const ans = brainPopUpAnswer(brainFile, acts);
 		if (!ans || !ans.yes || ans.id !== grant || ans.at !== line.proof.at || ans.act !== line.proof.act) return false;
 		return !revokedNow(root, line.proof, acts);
 	}
-	if (kitGrantProof(sid, line, acts, grant)) return !revokedNow(root, line.proof, acts);
+	if (kitGrantProof(sid, line, acts, grant, root)) return !revokedNow(root, line.proof, acts);
 	return process.env.GITHUB_ACTIONS === 'true';
 };
 // A newer answer in the current session's record that is not a Yes, to any spelling the grant accepts, revokes the proof
@@ -621,7 +662,7 @@ const revokedNow = (root, proof, acts) => {
 	}
 	const agyCur = process.env.ANTIGRAVITY_CONVERSATION_ID;
 	if (agyCur) {
-		const brainFile = brainTranscriptFor(agyCur);
+		const brainFile = brainTranscriptFor(agyCur, root);
 		if (brainFile) {
 			const later = brainPopUpAnswer(brainFile, acts);
 			if (later && !later.yes && later.at > proof.at) return true;

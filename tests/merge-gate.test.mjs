@@ -1270,3 +1270,49 @@ test('U5 EVT-0445 R1 merge-gate paginates PR timeline with --paginate --slurp so
 	assert.equal(res.go, false, 'stale draft-era kit-tests before page-2 ready_for_review must fail F1');
 	assert.match(res.faults.join('\n'), /draft-era|non-draft/i);
 });
+
+// why: guards rule:standing-grants - catches merge-gate F1 allowing converted-to-draft PRs or unreadable convert_to_draft timestamps
+test('U5 EVT-0445 F1 merge-gate enforces convert_to_draft ordering and rejects unreadable timestamps', async () => {
+	const gate = await import('../user/kit-tools/merge-gate.mjs');
+	const sha = 'c'.repeat(40);
+	const postReadyRun = { name: 'kit-tests', head_sha: sha, status: 'completed', conclusion: 'success', started_at: '2026-12-15T10:15:00Z', completed_at: '2026-12-15T10:20:00Z' };
+	const preReReadyRun = { name: 'kit-tests', head_sha: sha, status: 'completed', conclusion: 'success', started_at: '2026-12-15T10:08:00Z', completed_at: '2026-12-15T10:09:00Z' };
+
+	// (a) [ready_for_review, convert_to_draft] + post-ready success must fault.
+	const backToDraft = gate.nonDraftKitTestsFaults({
+		pr: 7,
+		headRefOid: sha,
+		required: ['kit-tests'],
+		checkRuns: [postReadyRun],
+		timeline: [
+			{ event: 'ready_for_review', created_at: '2026-12-15T10:10:00Z' },
+			{ event: 'convert_to_draft', created_at: '2026-12-15T10:12:00Z' },
+		],
+	});
+	assert.ok(backToDraft.length > 0, 'converted back to draft after ready_for_review must fault');
+	assert.match(backToDraft.join('\n'), /converted to draft/i);
+
+	// (b) [convert_to_draft, ready_for_review] + post-ready success passes; pre-ready run still faults.
+	const reReadyTimeline = [
+		{ event: 'convert_to_draft', created_at: '2026-12-15T10:05:00Z' },
+		{ event: 'ready_for_review', created_at: '2026-12-15T10:10:00Z' },
+	];
+	assert.deepEqual(
+		gate.nonDraftKitTestsFaults({ pr: 7, headRefOid: sha, required: ['kit-tests'], checkRuns: [postReadyRun], timeline: reReadyTimeline }),
+		[],
+		'post-ready kit-tests after convert_to_draft -> ready_for_review must pass',
+	);
+	const staleBeforeReReady = gate.nonDraftKitTestsFaults({ pr: 7, headRefOid: sha, required: ['kit-tests'], checkRuns: [preReReadyRun], timeline: reReadyTimeline });
+	assert.ok(staleBeforeReReady.length > 0, 'kit-tests predating the later ready_for_review must still fault');
+
+	// (c) convert_to_draft with unreadable timestamp must fault closed.
+	const badStamp = gate.nonDraftKitTestsFaults({
+		pr: 7,
+		headRefOid: sha,
+		required: ['kit-tests'],
+		checkRuns: [postReadyRun],
+		timeline: [{ event: 'convert_to_draft', created_at: 'not-a-timestamp' }],
+	});
+	assert.ok(badStamp.length > 0, 'unreadable convert_to_draft timestamp must fault');
+	assert.match(badStamp.join('\n'), /unreadable convert_to_draft timestamp/i);
+});
