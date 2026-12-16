@@ -243,3 +243,12 @@ test('U5 order-lint CLI passes on this repo with --root and --json, exits 1 on b
 	const badArg = spawnSync(process.execPath, [SCRIPT, '--bogus-flag'], { cwd: KIT, encoding: 'utf8' });
 	assert.equal(badArg.status, 2, 'unknown flag must exit 2');
 });
+
+// why: catches tampered shadow-evt-0445-order-flip.jsonl rows passing replay with a stale or forged rowSha256
+test('U5 order-lint R1 rejects tampered shadow row whose rowSha256 does not match computeRowSha256', () => {
+	const row = makeRow({ ciGreenAtRecall: true });
+	const tampered = { ...row, wastedMin: 99 };
+	const res = validateShadowRow(JSON.stringify(tampered));
+	assert.equal(res.ok, false, 'tampered rowSha256 must be rejected');
+	assert.match(res.faults.join('\n'), /rowSha256 mismatch/i);
+});

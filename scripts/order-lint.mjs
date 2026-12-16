@@ -370,6 +370,7 @@ export function validateShadowRow(rawLine) {
 	if (row.lint !== 'pass' && row.lint !== 'fail') faults.push('shadow row lint must be "pass" or "fail"');
 	if (typeof row.hookFault !== 'boolean') faults.push('shadow row missing boolean field hookFault');
 	if (typeof row.rowSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(row.rowSha256)) faults.push('shadow row rowSha256 must be 64-char lowercase hex');
+	else if (row.rowSha256 !== computeRowSha256(row)) faults.push('shadow row rowSha256 mismatch (tampered row)');
 	if (Object.hasOwn(row, 'head') && (typeof row.head !== 'string' || !/^[0-9a-f]{12,40}$/.test(row.head))) {
 		faults.push('shadow row head must be 12..40-char lowercase hex');
 	}

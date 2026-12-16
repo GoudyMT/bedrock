@@ -214,7 +214,7 @@ function judge({ pr, cwd, config = configDir(), run = realRun }) {
 	// require a completed non-draft kit-tests success on headRefOid.
 	if (required.includes('kit-tests')) {
 		const crRes = gh('api', `repos/${repo.full_name}/commits/${p.headRefOid}/check-runs?check_name=kit-tests&per_page=100`);
-		const tlRes = gh('api', `repos/${repo.full_name}/issues/${pr}/timeline?per_page=100`);
+		const tlRes = gh('api', `repos/${repo.full_name}/issues/${pr}/timeline?per_page=100`, '--paginate', '--slurp');
 		const is404 = (r) => r.status !== 0 && /HTTP 404/.test(r.stderr || '');
 		const explicitDraftInRollup = (p.statusCheckRollup || []).some((c) => (c.name || c.context) === 'kit-tests' && isDraftCheckRun(c));
 		if (crRes.status === 0 || tlRes.status === 0 || !is404(crRes) || !is404(tlRes) || explicitDraftInRollup) {

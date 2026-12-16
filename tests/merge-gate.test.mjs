@@ -1237,3 +1237,36 @@ test('U5 EVT-0445 F1 merge-gate check and arm block on stale draft-era kit-tests
 	const okRes = arm({ ...ok.opts, run: okRun });
 	assert.equal(okRes.armed, true, okRes.faults.join('\n'));
 });
+
+// why: catches merge-gate F1 missing ready_for_review on page 2 when a PR has more than 100 timeline events
+test('U5 EVT-0445 R1 merge-gate paginates PR timeline with --paginate --slurp so page-2 ready_for_review blocks stale draft-era kit-tests', () => {
+	const s = setup();
+	const page1 = Array.from({ length: 100 }, (_, i) => ({ event: 'commented', created_at: `2026-12-15T09:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}Z` }));
+	const page2 = [{ event: 'ready_for_review', created_at: '2026-12-15T10:10:00Z' }];
+	let sawPaginate = false;
+	let sawSlurp = false;
+	const baseRun = s.run;
+	const run = (cmd, args, cwd, env) => {
+		if (cmd === 'gh' && args[0] === 'api' && args[1] === `repos/o/r/commits/${s.sha}/check-runs?check_name=kit-tests&per_page=100`) {
+			return {
+				status: 0,
+				stdout: JSON.stringify({
+					total_count: 1,
+					check_runs: [{ name: 'kit-tests', head_sha: s.sha, status: 'completed', conclusion: 'success', started_at: '2026-12-15T10:00:00Z', completed_at: '2026-12-15T10:05:00Z' }],
+				}),
+				stderr: '',
+			};
+		}
+		if (cmd === 'gh' && args[0] === 'api' && args[1] === 'repos/o/r/issues/7/timeline?per_page=100') {
+			sawPaginate = args.includes('--paginate');
+			sawSlurp = args.includes('--slurp');
+			return { status: 0, stdout: JSON.stringify([page1, page2]), stderr: '' };
+		}
+		return baseRun(cmd, args, cwd, env);
+	};
+	const res = check({ ...s.opts, run });
+	assert.equal(sawPaginate, true, 'timeline gh api call must pass --paginate');
+	assert.equal(sawSlurp, true, 'timeline gh api call must pass --slurp');
+	assert.equal(res.go, false, 'stale draft-era kit-tests before page-2 ready_for_review must fail F1');
+	assert.match(res.faults.join('\n'), /draft-era|non-draft/i);
+});
