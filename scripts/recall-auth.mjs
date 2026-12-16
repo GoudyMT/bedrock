@@ -106,31 +106,6 @@ function isLinkAt(filePath) {
 	}
 }
 
-/** Reads recallAuth owner configuration from kit.config.json (rollback via recallAuth.mode="probe-file"). */
-export function readRecallAuthConfig(kitDir = KIT) {
-	const defaults = {
-		mode: 'shadow',
-		soakGate: 'shadow-evt-0436-v2-recall-isolation',
-		rollbackLatchPath: null,
-		vendors: [...VENDORS],
-		maxPreflightCalls: MAX_PREFLIGHT_CALLS,
-		cooldownMs: COOLDOWN_MS,
-	};
-	try {
-		const doc = JSON.parse(fs.readFileSync(path.join(path.resolve(kitDir), 'kit.config.json'), 'utf8'));
-		const raw = doc && typeof doc.recallAuth === 'object' && !Array.isArray(doc.recallAuth) ? doc.recallAuth : {};
-		const mode = ['shadow', 'probe-file', 'api'].includes(raw.mode) ? raw.mode : defaults.mode;
-		const vendors = Array.isArray(raw.vendors) && raw.vendors.every((v) => VENDORS.includes(v)) && raw.vendors.length ? raw.vendors : defaults.vendors;
-		const maxPreflightCalls = Number.isInteger(raw.maxPreflightCalls) && raw.maxPreflightCalls >= 1
-			? Math.min(MAX_PREFLIGHT_CALLS, raw.maxPreflightCalls)
-			: defaults.maxPreflightCalls;
-		const cooldownMs = Number.isInteger(raw.cooldownMs) && raw.cooldownMs > 0 ? raw.cooldownMs : defaults.cooldownMs;
-		return { ...defaults, mode, vendors, maxPreflightCalls, cooldownMs, rollbackLatchPath: null };
-	} catch {
-		return defaults;
-	}
-}
-
 /** Redacts all known secret literals and SECRET_VALUE matches from text. */
 export function redactSecrets(text, extraSecrets = []) {
 	let out = String(text ?? '');
