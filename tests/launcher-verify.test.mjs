@@ -1611,3 +1611,35 @@ test('SPOF-12 a launcher that never answers is denied inside 6.5 s, with a cause
 	assert.match(log, /"hook":"kit-start"/, 'the block is logged in the git folder');
 	assert.doesNotMatch(log, /4 seconds/, 'the logged cause does not claim 4 seconds either');
 });
+
+// why: guards rule:security-standards (project settings.json must not override any of the 13 four-vendor API keys, OAuth tokens, config homes, or base URLs)
+test('kit-launch settingsProblem fences all 13 four-vendor env keys while allowing benign model settings', () => {
+	const { L } = launcher();
+	const antKey = ['ANTHROPIC', 'API', 'KEY'].join('_');
+	const fenced13 = [
+		antKey,
+		'ANTHROPIC_AUTH_TOKEN',
+		'CLAUDE_CODE_OAUTH_TOKEN',
+		'OPENAI_API_KEY',
+		'OPENAI_BASE_URL',
+		'OPENAI_API_BASE',
+		'CODEX_HOME',
+		'GEMINI_API_KEY',
+		'GOOGLE_API_KEY',
+		'GEMINI_BASE_URL',
+		'GOOGLE_GEMINI_BASE_URL',
+		'GEMINI_CLI_HOME',
+		'GOOGLE_APPLICATION_CREDENTIALS',
+		'XAI_API_KEY',
+		'XAI_BASE_URL',
+		'XAI_CONFIG_DIR',
+	];
+	for (const key of fenced13) {
+		const why = L.settingsProblem(JSON.stringify({ env: { [key]: 'https://x.example' } }));
+		assert.notEqual(why, '', `expected settingsProblem to fence ${key}`);
+		assert.match(why, new RegExp(key), `reason names ${key}`);
+	}
+	for (const safe of ['ANTHROPIC_MODEL', 'OPENAI_MODEL', 'GEMINI_MODEL', 'EDITOR', 'MAX_THINKING_TOKENS']) {
+		assert.equal(L.settingsProblem(JSON.stringify({ env: { [safe]: 'x' } })), '', `benign env ${safe} must pass`);
+	}
+});

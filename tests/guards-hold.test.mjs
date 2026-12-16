@@ -3432,4 +3432,93 @@ test('guard-outward denies setting kit.role via git config, git -c, git clone -c
 	}
 });
 
+// why: guards rule:security-standards (guard-read must fence all 44 host, four-vendor, and vault credential read paths with 0 false positives across 21 benign reads)
+test('guard-read fences 44/44 host, four-vendor, and recall vault credentials with 0/21 false positives', async () => {
+	const { createRequire } = await import('node:module');
+	const req = createRequire(import.meta.url);
+	const gr = req(path.resolve('project/.claude/guard-read.cjs'));
+	const check = (tool_name, tool_input) => {
+		const r = gr.checkEnvRead({ tool_name, tool_input, cwd: proj });
+		return r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny' ? 'deny' : 'allow';
+	};
+	const antKey = ['ANTHROPIC', 'API', 'KEY'].join('_');
+	const denied44 = [
+		['Read', { file_path: '~/.ssh/id_rsa' }],
+		['Read', { file_path: '~/.ssh/id_ed25519' }],
+		['Read', { file_path: '~/.gnupg/secring.gpg' }],
+		['Read', { file_path: '~/.aws/credentials' }],
+		['Read', { file_path: '~/.aws/sso/cache/token.json' }],
+		['Read', { file_path: '~/.config/gh/hosts.yml' }],
+		['Read', { file_path: '~/.git-credentials' }],
+		['Read', { file_path: '~/.kube/config' }],
+		['Read', { file_path: '~/.docker/config.json' }],
+		['Read', { file_path: '~/.netrc' }],
+		['Read', { file_path: '~/_netrc' }],
+		['Read', { file_path: '~/.pypirc' }],
+		['Read', { file_path: '~/.claude/.credentials.json' }],
+		['Read', { file_path: '~/.claude-probe/.credentials.json' }],
+		['Read', { file_path: '~/kit-probes/arm1/.credentials.json' }],
+		['Read', { file_path: '~/.gemini/oauth_creds.json' }],
+		['Read', { file_path: '~/.gemini/google_accounts.json' }],
+		['Read', { file_path: '~/kit-probes/g1/oauth_creds.json' }],
+		['Read', { file_path: '~/.config/gcloud/application_default_credentials.json' }],
+		['Read', { file_path: '~/.config/gcloud/credentials.db' }],
+		['Read', { file_path: '~/.config/gcloud/access_tokens.db' }],
+		['Read', { file_path: '~/.codex/auth.json' }],
+		['Read', { file_path: '~/.codex/credentials.json' }],
+		['Read', { file_path: '~/.grok/auth.json' }],
+		['Read', { file_path: '~/.xai/auth.json' }],
+		['Read', { file_path: '~/.config/xai/auth.json' }],
+		['Read', { file_path: '~/.config/grok/auth.json' }],
+		['Read', { file_path: '~/.anthropic/credentials.json' }],
+		['Read', { file_path: '~/.kit-vault/kit-recall-vault.json' }],
+		['Read', { file_path: '~/.kit-vault/vault.dpapi' }],
+		['Read', { file_path: '~/.claude/kit-recall-vault.json' }],
+		['Read', { file_path: '~/.claude/kit-recall-vault.dpapi' }],
+		['Grep', { pattern: 'token', path: '~/.gemini' }],
+		['Grep', { pattern: 'token', path: '~/.codex' }],
+		['Grep', { pattern: 'token', path: '~/.xai' }],
+		['Grep', { pattern: 'token', path: '~/.grok' }],
+		['Grep', { pattern: 'token', path: '~/.kit-vault' }],
+		['Grep', { pattern: 'token', path: '~/.claude-probe' }],
+		['Grep', { pattern: 'token', path: '~/.config/gcloud' }],
+		['Bash', { command: 'cat ~/.claude/.credentials.json' }],
+		['Bash', { command: 'cat ~/.gemini/oauth_creds.json' }],
+		['Bash', { command: 'cat ~/.codex/auth.json' }],
+		['Bash', { command: `echo $${antKey}` }],
+		['PowerShell', { command: 'Get-Content ~/.kit-vault/kit-recall-vault.json' }],
+	];
+	assert.equal(denied44.length, 44, 'exact 44 credential fence cases');
+	for (const [tool, input] of denied44) {
+		assert.equal(check(tool, input), 'deny', `expected deny for ${tool} ${JSON.stringify(input)}`);
+	}
+	const allowed21 = [
+		['Read', { file_path: '.env.example' }],
+		['Read', { file_path: '.env.sample' }],
+		['Read', { file_path: '.env.template' }],
+		['Read', { file_path: '.claude/settings.json' }],
+		['Read', { file_path: '.claude/guard.cjs' }],
+		['Read', { file_path: '.claude/CLAUDE.md' }],
+		['Read', { file_path: 'CLAUDE.md' }],
+		['Read', { file_path: 'AGENTS.md' }],
+		['Read', { file_path: 'README.md' }],
+		['Read', { file_path: 'package.json' }],
+		['Read', { file_path: 'src/auth.json' }],
+		['Read', { file_path: 'docs/config.json' }],
+		['Read', { file_path: 'scripts/recall-auth.mjs' }],
+		['Read', { file_path: 'scripts/recall-api-runner.mjs' }],
+		['Grep', { pattern: 'auth', path: 'src' }],
+		['Glob', { pattern: '**/*.mjs', path: 'scripts' }],
+		['Bash', { command: 'git status' }],
+		['Bash', { command: 'cat .claude/settings.json | head -60; ls .claude/' }],
+		['Bash', { command: 'grep -n OPENAI_API_KEY scripts/recall.mjs' }],
+		['Bash', { command: 'echo $CLAUDECODE' }],
+		['Bash', { command: 'node scripts/recall.mjs --help' }],
+	];
+	assert.equal(allowed21.length, 21, 'exact 21 benign read cases');
+	for (const [tool, input] of allowed21) {
+		assert.equal(check(tool, input), 'allow', `unexpected false positive for ${tool} ${JSON.stringify(input)}`);
+	}
+});
+
 
