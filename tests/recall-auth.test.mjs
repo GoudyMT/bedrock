@@ -257,3 +257,89 @@ test('recall-auth scrubChildEnv removes all 4-vendor HTTP keys and tokens withou
 	}
 	assert.equal(input[antKey], fakeKey('anthropic'), 'input env is not mutated');
 });
+
+// why: catches Anthropic oidc, oauth, and setup-token credentials being sent in x-api-key instead of Bearer authorization header
+test('recall-auth authHeadersFor sends Anthropic Bearer for oidc, oauth, and setup-token and x-api-key for api-key', async () => {
+	const mod = await loadAuth();
+	assert.equal(typeof mod.authHeadersFor, 'function', 'recall-auth exports authHeadersFor');
+	const tok = fakeKey('anthropic');
+	for (const authClass of ['oidc', 'oauth', 'setup-token']) {
+		const h = mod.authHeadersFor('anthropic', { authClass, secret: tok });
+		assert.equal(h.authorization, `Bearer ${tok}`, `anthropic ${authClass} must use Bearer`);
+		assert.equal(h['anthropic-version'], '2023-06-01');
+		assert.equal(Object.hasOwn(h, 'x-api-key'), false, `anthropic ${authClass} must not send x-api-key`);
+	}
+	const apiH = mod.authHeadersFor('anthropic', { authClass: 'api-key', secret: tok });
+	assert.equal(apiH['x-api-key'], tok);
+	assert.equal(apiH['anthropic-version'], '2023-06-01');
+	assert.equal(Object.hasOwn(apiH, 'authorization'), false);
+
+	let seenHeaders = null;
+	const ping = await mod.pingVendor('anthropic', { authClass: 'oidc', secret: tok }, {
+		httpRequest: async ({ headers }) => { seenHeaders = headers; return { statusCode: 200, body: '{}' }; },
+	});
+	assert.equal(ping.ok, true);
+	assert.equal(seenHeaders.authorization, `Bearer ${tok}`);
+});
+
+// why: guards rule:security-standards (scrubChildEnv must strip all KIT_RECALL_OIDC_TOKEN_* and *_OIDC_TOKEN/*_OAUTH_TOKEN/*_IDENTITY_TOKEN variables)
+test('recall-auth scrubChildEnv strips KIT_RECALL_OIDC_TOKEN_* and OIDC/OAUTH/IDENTITY token env vars', async () => {
+	const mod = await loadAuth();
+	const oidcNames = [
+		'KIT_RECALL_OIDC_TOKEN_GOOGLE',
+		'KIT_RECALL_OIDC_TOKEN_OPENAI',
+		'KIT_RECALL_OIDC_TOKEN_XAI',
+		'KIT_RECALL_OIDC_TOKEN_ANTHROPIC',
+	];
+	for (const name of oidcNames) {
+		assert.equal(mod.CHILD_ENV_SECRET_KEYS.includes(name), true, `${name} must be in CHILD_ENV_SECRET_KEYS`);
+	}
+	const input = {
+		PATH: '/usr/bin',
+		KIT_RECALL_OIDC_TOKEN_GOOGLE: 'tok-g',
+		KIT_RECALL_OIDC_TOKEN_OPENAI: 'tok-o',
+		KIT_RECALL_OIDC_TOKEN_XAI: 'tok-x',
+		KIT_RECALL_OIDC_TOKEN_ANTHROPIC: 'tok-a',
+		KIT_RECALL_OIDC_TOKEN_CUSTOM: 'tok-c',
+		CUSTOM_OIDC_TOKEN: 'c-oidc',
+		CUSTOM_OAUTH_TOKEN: 'c-oauth',
+		CUSTOM_IDENTITY_TOKEN: 'c-id',
+		CUSTOM_IDENTITY_TOKEN_FILE: '/tmp/id-tok',
+	};
+	const { env, stripped } = mod.scrubChildEnv(input);
+	assert.equal(env.PATH, '/usr/bin');
+	for (const k of Object.keys(input).filter((x) => x !== 'PATH')) {
+		assert.equal(Object.hasOwn(env, k), false, `${k} must be stripped from child env`);
+		assert.equal(stripped.includes(k), true, `${k} must be listed in stripped`);
+	}
+});
+
+// planted: {"file":"scripts/recall-auth.mjs","was":"if (platform !== 'win32' && (st.mode & 0o077) !== 0) {","to":"if (false) {"}
+// why: guards rule:security-standards (inspectVaultFile must reject regular-file symlinks and loose POSIX 0600 permissions under platform linux)
+test('recall-auth inspectVaultFile rejects regular-file symlink and loose POSIX mode under platform linux', async () => {
+	const mod = await loadAuth();
+	const dir = kitTemp.makeTemp('recall-auth-sym-mode-');
+	const target = path.join(dir, 'real-vault.json');
+	fs.writeFileSync(target, '{}\n', { mode: 0o644 });
+	if (process.platform !== 'win32') fs.chmodSync(target, 0o644);
+
+	// Under platform:'linux', loose mode (0644 on POSIX, 0666 on Windows) fails closed with exit 2 hookFault.
+	const loose = mod.inspectVaultFile(target, { platform: 'linux' });
+	assert.deepEqual([loose.ok, loose.exitCode, loose.hookFault], [false, 2, true]);
+	assert.match(loose.fault, /0600/);
+
+	// Regular-file symlink (when OS permits creation) fails closed with exit 2 hookFault.
+	const fileLink = path.join(dir, 'file-symlink-vault.json');
+	let madeFileLink = false;
+	try {
+		fs.symlinkSync(target, fileLink, 'file');
+		madeFileLink = true;
+	} catch (e) {
+		if (e.code !== 'EPERM' && e.code !== 'EACCES') throw e;
+	}
+	if (madeFileLink) {
+		const sym = mod.inspectVaultFile(fileLink, { platform: 'linux' });
+		assert.deepEqual([sym.ok, sym.exitCode, sym.hookFault], [false, 2, true]);
+		assert.match(sym.fault, /symlink|junction/i);
+	}
+});

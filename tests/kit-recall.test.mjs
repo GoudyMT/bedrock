@@ -2849,3 +2849,71 @@ test('recall.mjs integrates head-CI C1 guard, build-stage hook emit, vendor cool
   assert.match(ciCheckSrc, /kit-recall-vault\.json/, 'GUARD_MATRIX covers recall vault read');
   assert.match(ciCheckSrc, /snag-gate/, 'ci-install-check covers snag-gate parity');
 });
+
+// why: catches invalid recall transport values, uncalibrated HTTPS failover under Opus default or rollback latches, and missing catch cleanup or exitCode 4 handling
+test('recall.mjs sweep fixes validate transport, constrain HTTPS failover order under Opus default and rollback latches, and preserve trusted KIT authMode', async () => {
+  const r = await import(pathToFileURL(path.resolve('scripts/recall.mjs')).href);
+  assert.equal(typeof r.resolveEffectiveTransport, 'function', 'recall.mjs exports resolveEffectiveTransport');
+  assert.equal(typeof r.resolveHttpsFailoverOrder, 'function', 'recall.mjs exports resolveHttpsFailoverOrder');
+
+  // Strict transport validation and api-mode default.
+  assert.equal(r.resolveEffectiveTransport({ authMode: 'api', env: {} }), 'https');
+  assert.equal(r.resolveEffectiveTransport({ authMode: 'shadow', env: {} }), 'cli');
+  assert.equal(r.resolveEffectiveTransport({ authMode: 'probe-file', transport: 'https', env: { KIT_RECALL_TRANSPORT: 'https' } }), 'cli');
+  assert.equal(r.resolveEffectiveTransport({ authMode: 'shadow', env: { KIT_RECALL_TRANSPORT: 'https' } }), 'https');
+  assert.throws(() => r.resolveEffectiveTransport({ authMode: 'shadow', env: { KIT_RECALL_TRANSPORT: 'bogus' } }), /KIT_RECALL_TRANSPORT/);
+  assert.throws(() => r.resolveEffectiveTransport({ authMode: 'api', transport: 'grpc', env: {} }), /invalid/);
+
+  // Failover order is constrained to ['anthropic'] under Opus default or tripped rollback latches.
+  const opusSeat = r.resolveGateSeat({ env: {} }).seat;
+  assert.deepEqual(r.resolveHttpsFailoverOrder({ seat: opusSeat, autoDef: null, env: {} }), ['anthropic']);
+  assert.deepEqual(r.resolveHttpsFailoverOrder({ seat: opusSeat, autoDef: { ok: true, autoDefault: false, seat: opusSeat }, env: {} }), ['anthropic']);
+
+  const dir = kitTemp.makeTemp('recall-sweep-latch-');
+  const spofLatch = path.join(dir, r.ROLLBACK_LATCH_FILE);
+  fs.writeFileSync(spofLatch, JSON.stringify({ tripped: true }));
+  const neonSeat = r.resolveGateSeat({ provider: 'google', env: {} }).seat;
+  assert.deepEqual(
+    r.resolveHttpsFailoverOrder({ seat: neonSeat, autoDef: { ok: true, autoDefault: true, seat: neonSeat }, env: { KIT_GATE_PROVIDER: 'google' }, rollbackPath: spofLatch }),
+    ['anthropic'],
+    'tripped SPOF-01 rollback latch constrains HTTPS failover to anthropic',
+  );
+
+  const licLatch = path.join(dir, r.RECALL_LICENCE_ROLLBACK_FILE);
+  fs.writeFileSync(licLatch, JSON.stringify({ tripped: true, reason: 'rollback' }));
+  assert.deepEqual(
+    r.resolveHttpsFailoverOrder({ seat: neonSeat, autoDef: { ok: true, autoDefault: true, seat: neonSeat }, env: { KIT_GATE_PROVIDER: 'google' }, licenceRollbackPath: licLatch }),
+    ['anthropic'],
+    'tripped licence rollback latch constrains HTTPS failover to anthropic',
+  );
+
+  // When not Opus default and latches clear, only calibrated/anchored providers (starting with seat.provider) are included.
+  const calibrated = r.resolveHttpsFailoverOrder({
+    seat: neonSeat,
+    autoDef: { ok: true, autoDefault: true, seat: neonSeat },
+    env: {},
+    baseRef: 'HEAD',
+    cwd: path.resolve('.'),
+    vendors: ['google', 'openai', 'xai', 'anthropic'],
+  });
+  assert.equal(calibrated[0], 'google');
+  assert.equal(calibrated.length >= 1, true);
+
+  // When anchors are absent (non-git cwd), falls back to [seat.provider] only.
+  const noAnchors = r.resolveHttpsFailoverOrder({
+    seat: neonSeat,
+    autoDef: { ok: true, autoDefault: true, seat: neonSeat },
+    env: {},
+    baseRef: 'HEAD',
+    cwd: dir,
+    vendors: ['google', 'openai', 'xai', 'anthropic'],
+  });
+  assert.deepEqual(noAnchors, ['google']);
+
+  // Structural guards in scripts/recall.mjs for trusted KIT authMode, throw-instead-of-hookFaultExit inside HTTPS try, exit 4 on GARBLED_RESPONSE, activeProvider cooldown, and failure-path shadow telemetry.
+  const src = fs.readFileSync(path.resolve('scripts/recall.mjs'), 'utf8');
+  assert.match(src, /readRecallAuthMode\(KIT\)/, 'recallAuth.mode must be read from trusted KIT, not caller kitDir');
+  assert.match(src, /e\.code === 'GARBLED_RESPONSE'/, 'catch must preserve exitCode=4 for GARBLED_RESPONSE');
+  assert.match(src, /recordVendorCooldown\(common, activeProvider\)/, 'catch must record 429 cooldown for activeProvider');
+  assert.match(src, /!isolationShadowEmitted/, 'catch must emit isolation shadow row on failure paths');
+});

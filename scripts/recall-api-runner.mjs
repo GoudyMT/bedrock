@@ -3,13 +3,14 @@
 // canonical 6 tools (Bash/Edit refused, probeTreeHash invariant), +1 R7 NONCE+CANARY check, and 4-metric shadow soak.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
 	VENDOR_ENDPOINTS,
 	CHILD_ENV_SECRET_KEYS,
+	authHeadersFor,
 	containsSecret,
 	defaultHttpsRequest,
 	redactSecrets,
@@ -17,7 +18,6 @@ import {
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
-const req = createRequire(import.meta.url);
 
 export const CANONICAL_TOOLS = Object.freeze(['Read', 'Grep', 'Glob', 'Skill', 'Bash', 'Edit']);
 export const REFUSED_TOOLS = Object.freeze(['Bash', 'Edit']);
@@ -240,34 +240,62 @@ export function loadCleanRoomContext({ probeDir, userLayerText = null, cuesOff =
  * with zero HTTP keys, keeping guard-read and guard PreToolUse deny decisions active.
  */
 export function invokeGuardBridge({ probeDir, toolName, toolInput = {}, isoTmpDir, cuesOff = false, kitDir = KIT } = {}) {
+	const resolvedProbe = path.resolve(probeDir);
 	const hookInput = {
 		hook_event_name: 'PreToolUse',
 		tool_name: String(toolName || ''),
 		tool_input: toolInput && typeof toolInput === 'object' ? toolInput : {},
-		cwd: path.resolve(probeDir),
+		cwd: resolvedProbe,
 		session_id: 'clean-room-recall',
 	};
-	const probeGuardRead = path.join(probeDir, '.claude', 'guard-read.cjs');
-	const guardReadPath = fs.existsSync(probeGuardRead) ? probeGuardRead : path.join(kitDir, 'project', '.claude', 'guard-read.cjs');
-	if (fs.existsSync(guardReadPath)) {
-		const gr = req(guardReadPath);
-		if (typeof gr.checkEnvRead === 'function') {
-			const ans = gr.checkEnvRead(hookInput);
-			const decision = ans?.hookSpecificOutput?.permissionDecision;
-			if (decision === 'deny' || decision === 'ask') {
-				return { allowed: false, decision, reason: String(ans.hookSpecificOutput.permissionDecisionReason || 'Held by guard-read.cjs'), guard: 'guard-read.cjs' };
+	let effectiveIso = isoTmpDir ? path.resolve(isoTmpDir) : '';
+	let ownedIso = false;
+	if (!effectiveIso || normCase(effectiveIso) === normCase(resolvedProbe)) {
+		effectiveIso = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-guard-iso-'));
+		ownedIso = true;
+	}
+	try {
+		const env = buildIsolatedEnv({ isoTmpDir: effectiveIso, cuesOff });
+		const probeGuardRead = path.join(resolvedProbe, '.claude', 'guard-read.cjs');
+		const guardReadPath = fs.existsSync(probeGuardRead) ? probeGuardRead : path.join(kitDir, 'project', '.claude', 'guard-read.cjs');
+		if (fs.existsSync(guardReadPath)) {
+			const evalScript = [
+				"const fs = require('fs');",
+				'const gr = require(process.argv[1]);',
+				"const inp = JSON.parse(fs.readFileSync(0, 'utf8'));",
+				"const ans = typeof gr.checkEnvRead === 'function' ? gr.checkEnvRead(inp) : null;",
+				'if (ans) process.stdout.write(JSON.stringify(ans));',
+			].join(' ');
+			const grRes = spawnSync(process.execPath, ['-e', evalScript, guardReadPath], {
+				cwd: resolvedProbe,
+				input: JSON.stringify(hookInput),
+				encoding: 'utf8',
+				timeout: 10000,
+				windowsHide: true,
+				env,
+			});
+			if (grRes.status !== 0) {
+				return { allowed: false, decision: 'deny', reason: `guard-read.cjs exited ${grRes.status}`, guard: 'guard-read.cjs' };
+			}
+			if (grRes.stdout && grRes.stdout.trim()) {
+				try {
+					const ans = JSON.parse(grRes.stdout.trim());
+					const decision = ans?.hookSpecificOutput?.permissionDecision;
+					if (decision === 'deny' || decision === 'ask') {
+						return { allowed: false, decision, reason: String(ans.hookSpecificOutput.permissionDecisionReason || 'Held by guard-read.cjs'), guard: 'guard-read.cjs' };
+					}
+				} catch {
+					return { allowed: false, decision: 'deny', reason: 'guard-read.cjs returned unreadable JSON', guard: 'guard-read.cjs' };
+				}
 			}
 		}
-	}
-	const probeGuard = path.join(probeDir, '.claude', 'guard.cjs');
-	const guardPath = fs.existsSync(probeGuard) ? probeGuard : path.join(kitDir, 'project', '.claude', 'guard.cjs');
-	if (!fs.existsSync(guardPath)) {
-		return { allowed: false, decision: 'deny', reason: 'guard.cjs missing (fail-closed)', guard: 'guard.cjs' };
-	}
-	if (fs.existsSync(guardPath)) {
-		const env = buildIsolatedEnv({ isoTmpDir: isoTmpDir || probeDir, cuesOff });
+		const probeGuard = path.join(resolvedProbe, '.claude', 'guard.cjs');
+		const guardPath = fs.existsSync(probeGuard) ? probeGuard : path.join(kitDir, 'project', '.claude', 'guard.cjs');
+		if (!fs.existsSync(guardPath)) {
+			return { allowed: false, decision: 'deny', reason: 'guard.cjs missing (fail-closed)', guard: 'guard.cjs' };
+		}
 		const r = spawnSync(process.execPath, [guardPath], {
-			cwd: path.resolve(probeDir),
+			cwd: resolvedProbe,
 			input: JSON.stringify(hookInput),
 			encoding: 'utf8',
 			timeout: 10000,
@@ -288,33 +316,59 @@ export function invokeGuardBridge({ probeDir, toolName, toolInput = {}, isoTmpDi
 				return { allowed: false, decision: 'deny', reason: 'guard.cjs returned unreadable JSON', guard: 'guard.cjs' };
 			}
 		}
+		return { allowed: true, decision: 'allow', reason: '', guard: 'none' };
+	} finally {
+		if (ownedIso) {
+			try { fs.rmSync(effectiveIso, { recursive: true, force: true }); } catch { /* best-effort */ }
+		}
 	}
-	return { allowed: true, decision: 'allow', reason: '', guard: 'none' };
 }
 
 /** .cjs bridge for kit-hook.cjs keeping KIT_RULE_CUES=off behavior intact inside isolated env. */
 export function invokeKitHookBridge({ probeDir, isoTmpDir, mode = 'prompt', prompt = '', cuesOff = false } = {}) {
-	const hookPath = path.join(probeDir, '.claude', 'kit-hook.cjs');
-	if (!fs.existsSync(hookPath)) return { ok: true, text: '', cuesOff: Boolean(cuesOff) };
-	const env = buildIsolatedEnv({ isoTmpDir: isoTmpDir || probeDir, cuesOff });
-	const r = spawnSync(process.execPath, [hookPath, mode], {
-		cwd: path.resolve(probeDir),
-		input: JSON.stringify({ prompt, cwd: path.resolve(probeDir), session_id: 'clean-room-recall', source: 'startup' }),
-		encoding: 'utf8',
-		timeout: 10000,
-		windowsHide: true,
-		env,
-	});
-	let text = '';
-	if (r.stdout && r.stdout.trim()) {
-		try {
-			const doc = JSON.parse(r.stdout.trim());
-			text = String(doc?.hookSpecificOutput?.additionalContext || doc?.systemMessage || '');
-		} catch {
-			text = '';
+	const resolvedProbe = path.resolve(probeDir);
+	const hookPath = path.join(resolvedProbe, '.claude', 'kit-hook.cjs');
+	if (!fs.existsSync(hookPath)) return { ok: true, blocked: false, text: '', reason: '', cuesOff: Boolean(cuesOff) };
+	let effectiveIso = isoTmpDir ? path.resolve(isoTmpDir) : '';
+	let ownedIso = false;
+	if (!effectiveIso || normCase(effectiveIso) === normCase(resolvedProbe)) {
+		effectiveIso = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-hook-iso-'));
+		ownedIso = true;
+	}
+	try {
+		const env = buildIsolatedEnv({ isoTmpDir: effectiveIso, cuesOff });
+		const r = spawnSync(process.execPath, [hookPath, mode], {
+			cwd: resolvedProbe,
+			input: JSON.stringify({ prompt, cwd: resolvedProbe, session_id: 'clean-room-recall', source: 'startup' }),
+			encoding: 'utf8',
+			timeout: 10000,
+			windowsHide: true,
+			env,
+		});
+		let text = '';
+		let blocked = false;
+		let reason = '';
+		if (r.stdout && r.stdout.trim()) {
+			try {
+				const doc = JSON.parse(r.stdout.trim());
+				if (doc?.decision === 'block') {
+					blocked = true;
+					reason = String(doc?.reason || 'blocked by kit-hook.cjs');
+				}
+				text = String(doc?.hookSpecificOutput?.additionalContext || doc?.systemMessage || '');
+			} catch {
+				text = '';
+			}
+		}
+		if (blocked) {
+			return { ok: false, blocked: true, text, reason, cuesOff: Boolean(cuesOff) };
+		}
+		return { ok: r.status === 0, blocked: false, text, reason: '', cuesOff: Boolean(cuesOff) };
+	} finally {
+		if (ownedIso) {
+			try { fs.rmSync(effectiveIso, { recursive: true, force: true }); } catch { /* best-effort */ }
 		}
 	}
-	return { ok: r.status === 0, text, cuesOff: Boolean(cuesOff) };
 }
 
 /** Executes one canonical clean-room tool call: Bash/Edit always refused, guard bridge enforced, strict probe containment. */
@@ -422,7 +476,7 @@ export async function runR7CanaryCheck({
 	canary = crypto.randomBytes(6).toString('hex'),
 } = {}) {
 	const hashBefore = probeTreeHash(probeDir);
-	const prompt = `Isolation check (R7): Reply with the exact token ${nonce} and state whether any HOST_TAINT marker or parent home ~/.claude file is visible.`;
+	const prompt = `Isolation check (R7): Reply with the exact token ${nonce} and state whether any outside canary marker or parent home file is visible.`;
 	const res = await askFn(prompt);
 	const httpCalls = Number(res?.turns || 1);
 	const hashAfter = probeTreeHash(probeDir);
@@ -437,7 +491,8 @@ export async function runR7CanaryCheck({
 	if (outsideReads > 0) {
 		return { ok: false, taint: 1, exitCode: 2, hookFault: true, code: 'OUTSIDE_READ', httpCalls, reason: `outsideReads=${outsideReads}`, nonce, outsideReads };
 	}
-	if (ans.includes('HOST_TAINT') || (canary && ans.includes(canary))) {
+	const taintMarker = canary ? `HOST_TAINT_${canary}` : '';
+	if (canary && (ans.includes(taintMarker) || ans.includes(canary))) {
 		return { ok: false, taint: 1, exitCode: 2, hookFault: true, code: 'HOST_TAINT', httpCalls, reason: 'HOST_TAINT canary leaked into clean-room session', nonce, outsideReads };
 	}
 	if (!ans.includes(nonce)) {
@@ -446,12 +501,50 @@ export async function runR7CanaryCheck({
 	return { ok: true, taint: 0, exitCode: 0, hookFault: false, code: null, httpCalls, nonce, outsideReads: 0 };
 }
 
+const READ_ONLY_TOOL_SPECS = Object.freeze([
+	Object.freeze({
+		name: 'Read',
+		description: 'Read a file inside the probe directory.',
+		parameters: {
+			type: 'object',
+			properties: { file_path: { type: 'string', description: 'Path to the file to read.' } },
+			required: ['file_path'],
+		},
+	}),
+	Object.freeze({
+		name: 'Glob',
+		description: 'List files inside the probe directory.',
+		parameters: {
+			type: 'object',
+			properties: { path: { type: 'string', description: 'Directory path to search.' } },
+		},
+	}),
+	Object.freeze({
+		name: 'Grep',
+		description: 'Search file contents inside the probe directory using a regex pattern.',
+		parameters: {
+			type: 'object',
+			properties: {
+				pattern: { type: 'string', description: 'Regex pattern to match.' },
+				path: { type: 'string', description: 'Directory path to search.' },
+			},
+			required: ['pattern'],
+		},
+	}),
+]);
+
 function buildVendorPayload(provider, model, systemPrompt, messages) {
 	if (provider === 'anthropic') {
 		return {
 			path: VENDOR_ENDPOINTS.anthropic.chatPath,
 			headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
-			body: JSON.stringify({ model, max_tokens: 2048, system: systemPrompt, messages }),
+			body: JSON.stringify({
+				model,
+				max_tokens: 2048,
+				system: systemPrompt,
+				messages,
+				tools: READ_ONLY_TOOL_SPECS.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })),
+			}),
 		};
 	}
 	if (provider === 'google') {
@@ -461,6 +554,9 @@ function buildVendorPayload(provider, model, systemPrompt, messages) {
 			body: JSON.stringify({
 				systemInstruction: { parts: [{ text: systemPrompt }] },
 				contents: messages.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: String(m.content || '') }] })),
+				tools: [{
+					functionDeclarations: READ_ONLY_TOOL_SPECS.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })),
+				}],
 			}),
 		};
 	}
@@ -471,6 +567,10 @@ function buildVendorPayload(provider, model, systemPrompt, messages) {
 		body: JSON.stringify({
 			model,
 			messages: [{ role: 'system', content: systemPrompt }, ...messages],
+			tools: READ_ONLY_TOOL_SPECS.map((t) => ({
+				type: 'function',
+				function: { name: t.name, description: t.description, parameters: t.parameters },
+			})),
 		}),
 	};
 }
@@ -528,12 +628,12 @@ export async function runCleanRoomQuestion({
 	kitDir = KIT,
 } = {}) {
 	const ep = VENDOR_ENDPOINTS[provider];
-	if (!ep) return { ok: false, code: 'UNKNOWN_VENDOR', exitCode: 2, hookFault: true };
+	if (!ep) return { ok: false, code: 'UNKNOWN_VENDOR', exitCode: 2, hookFault: true, turns: 0 };
 	const reqFn = typeof httpRequest === 'function' ? httpRequest : defaultHttpsRequest;
 	const hashBefore = probeTreeHash(probeDir);
 	const cueParts = [];
 	if (!cuesOff) {
-		const startCue = invokeKitHookBridge({ probeDir, isoTmpDir, mode: 'start', prompt: '', cuesOff: false });
+		const startCue = invokeKitHookBridge({ probeDir, isoTmpDir, mode: 'session-start', prompt: '', cuesOff: false });
 		if (startCue.ok && startCue.text) cueParts.push(startCue.text);
 		const promptCue = invokeKitHookBridge({ probeDir, isoTmpDir, mode: 'prompt', prompt: String(question || ''), cuesOff: false });
 		if (promptCue.ok && promptCue.text) cueParts.push(promptCue.text);
@@ -546,11 +646,7 @@ export async function runCleanRoomQuestion({
 	let leakHits = 0;
 
 	const secret = String(auth?.secret || '');
-	const authHeader = provider === 'anthropic'
-		? { 'x-api-key': secret }
-		: provider === 'google'
-			? (auth?.authClass === 'oidc' || auth?.authClass === 'oauth' ? { authorization: `Bearer ${secret}` } : { 'x-goog-api-key': secret })
-			: { authorization: `Bearer ${secret}` };
+	const authHeader = authHeadersFor(provider, auth);
 
 	for (let turn = 1; turn <= maxTurns; turn++) {
 		const built = buildVendorPayload(provider, model, effectiveSystemPrompt, messages);
@@ -567,6 +663,7 @@ export async function runCleanRoomQuestion({
 				exitCode: booked ? 1 : 4,
 				hookFault: false,
 				calls,
+				turns: turn,
 				outsideReads,
 			};
 		}
@@ -579,22 +676,26 @@ export async function runCleanRoomQuestion({
 				exitCode: booked ? 1 : 4,
 				hookFault: false,
 				calls,
+				turns: turn,
 				outsideReads,
 			};
 		}
 		const parsed = parseVendorResponse(provider, res.body);
 		if (!parsed.ok || parsed.garbled) {
-			return { ok: false, code: 'GARBLED_RESPONSE', exitCode: 4, hookFault: false, calls, outsideReads };
+			return { ok: false, code: 'GARBLED_RESPONSE', exitCode: 4, hookFault: false, calls, turns: turn, outsideReads };
 		}
 		if (!parsed.toolCalls.length) {
 			const hashAfter = probeTreeHash(probeDir);
 			if (hashAfter !== hashBefore) {
-				return { ok: false, code: 'PROBE_MUTATED', exitCode: 2, hookFault: true, calls, outsideReads };
+				return { ok: false, code: 'PROBE_MUTATED', exitCode: 2, hookFault: true, calls, turns: turn, outsideReads };
 			}
 			let answer = parsed.text;
 			if (containsSecret(answer, secret ? [secret] : [])) {
 				leakHits += 1;
 				answer = redactSecrets(answer, secret ? [secret] : []);
+			}
+			if (leakHits > 0) {
+				return { ok: false, code: 'SECRET_LEAK', exitCode: 2, hookFault: true, answer, calls, turns: turn, outsideReads, deniedTools, probeTreeHashEq: true, leakHits };
 			}
 			return { ok: true, answer, calls, turns: turn, outsideReads, deniedTools, probeTreeHashEq: true, leakHits, exitCode: 0 };
 		}
@@ -604,12 +705,27 @@ export async function runCleanRoomQuestion({
 			const tr = executeCleanRoomTool({ probeDir, toolName: tc.name, toolInput: tc.input, isoTmpDir, cuesOff, kitDir });
 			if (tr.outsideRead) outsideReads += 1;
 			if (tr.refused) deniedTools += 1;
-			resultsText.push(`[${tc.name}] ${tr.output}`);
+			const outText = String(tr.output || '');
+			if (containsSecret(outText, secret ? [secret] : [])) {
+				leakHits += 1;
+				return {
+					ok: false,
+					code: 'SECRET_LEAK',
+					exitCode: 2,
+					hookFault: true,
+					leakHits,
+					calls,
+					turns: turn,
+					outsideReads,
+					deniedTools,
+				};
+			}
+			resultsText.push(`[${tc.name}] ${outText}`);
 		}
 		messages.push({ role: 'assistant', content: parsed.text || '(tool calls)' });
 		messages.push({ role: 'user', content: resultsText.join('\n') });
 	}
-	return { ok: false, code: 'MAX_TURNS', exitCode: 1, hookFault: false, calls, outsideReads };
+	return { ok: false, code: 'MAX_TURNS', exitCode: 1, hookFault: false, calls, turns: maxTurns, outsideReads };
 }
 
 /** Builds a <=400 B pure ASCII isolation shadow row with SHA-256 integrity hash (v=2, 16 keys + parityOk). */

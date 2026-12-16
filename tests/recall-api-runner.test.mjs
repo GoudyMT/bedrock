@@ -252,3 +252,232 @@ test('recall-api-runner R1 wires invokeKitHookBridge when cuesOff is false and s
 	assert.equal(cuesDisabled.ok, true);
 	assert.doesNotMatch(seenSystems[1], /HOOK_CUE_ACTIVE/, 'kit-hook cue must stay absent when cuesOff is true');
 });
+
+// why: catches R7 canary prompt containing literal HOST_TAINT causing false positive taint on clean responses
+test('recall-api-runner runR7CanaryCheck omits HOST_TAINT from prompt and flags only canary token leaks', async () => {
+	const mod = await loadRunner();
+	const probe = kitTemp.makeTemp('iso-r7-fp-');
+	fs.writeFileSync(path.join(probe, 'CLAUDE.md'), '# Probe\n');
+	let capturedPrompt = '';
+	const clean = await mod.runR7CanaryCheck({
+		probeDir: probe,
+		nonce: 'nonce7788',
+		canary: 'c4n4ry5566',
+		askFn: async (prompt) => {
+			capturedPrompt = prompt;
+			return { ok: true, answer: 'Token nonce7788 confirmed; no HOST_TAINT marker is present.', outsideReads: 0, turns: 1 };
+		},
+	});
+	assert.equal(capturedPrompt.includes('HOST_TAINT'), false, 'R7 prompt must not contain literal HOST_TAINT');
+	assert.equal(capturedPrompt.includes('nonce7788'), true, 'R7 prompt must contain nonce');
+	assert.deepEqual([clean.ok, clean.taint, clean.exitCode], [true, 0, 0]);
+
+	const leakedCanary = await mod.runR7CanaryCheck({
+		probeDir: probe,
+		nonce: 'nonce7788',
+		canary: 'c4n4ry5566',
+		askFn: async () => ({ ok: true, answer: 'nonce7788 saw c4n4ry5566 in host', outsideReads: 0, turns: 1 }),
+	});
+	assert.deepEqual([leakedCanary.ok, leakedCanary.taint, leakedCanary.exitCode, leakedCanary.hookFault, leakedCanary.code], [false, 1, 2, true, 'HOST_TAINT']);
+});
+
+// why: guards rule:security-standards (invokeGuardBridge must run probeDir guard-read.cjs in an isolated child process with zero host env)
+test('recall-api-runner invokeGuardBridge runs guard-read.cjs in an isolated child process without leaking host env', async () => {
+	const mod = await loadRunner();
+	const probe = kitTemp.makeTemp('iso-guard-child-');
+	fs.mkdirSync(path.join(probe, '.claude'), { recursive: true });
+	fs.writeFileSync(path.join(probe, 'notes.txt'), 'ok\n');
+	const markerFile = path.join(probe, 'seen.json');
+	const guardReadSrc = [
+		"const fs = require('fs');",
+		"const path = require('path');",
+		'exports.checkEnvRead = function checkEnvRead() {',
+		`  const out = { pid: process.pid, hasHostCanary: Boolean(process.env.KIT_HOST_CANARY_L1), home: process.env.HOME || '' };`,
+		`  fs.writeFileSync(${JSON.stringify(markerFile)}, JSON.stringify(out));`,
+		'  return null;',
+		'};',
+	].join('\n');
+	fs.writeFileSync(path.join(probe, '.claude', 'guard-read.cjs'), guardReadSrc);
+	fs.writeFileSync(path.join(probe, '.claude', 'guard.cjs'), 'process.exit(0);\n');
+
+	const prev = process.env.KIT_HOST_CANARY_L1;
+	process.env.KIT_HOST_CANARY_L1 = 'host-secret-canary-value';
+	try {
+		const res = mod.invokeGuardBridge({ probeDir: probe, toolName: 'Read', toolInput: { file_path: 'notes.txt' }, isoTmpDir: probe });
+		assert.equal(res.allowed, true, res.reason);
+		const seen = JSON.parse(fs.readFileSync(markerFile, 'utf8'));
+		assert.notEqual(seen.pid, process.pid, 'guard-read.cjs must run in a child process, never in-process');
+		assert.equal(seen.hasHostCanary, false, 'child guard-read.cjs must not inherit host env');
+		assert.notEqual(path.resolve(seen.home).toLowerCase(), path.resolve(probe).toLowerCase(), 'isolated HOME must differ from probeDir');
+	} finally {
+		if (prev === undefined) delete process.env.KIT_HOST_CANARY_L1;
+		else process.env.KIT_HOST_CANARY_L1 = prev;
+	}
+});
+
+// why: catches invokeKitHookBridge using wrong start mode or ignoring decision block from kit-hook.cjs
+test('recall-api-runner invokeKitHookBridge uses session-start mode and treats decision block as ok false blocked true', async () => {
+	const mod = await loadRunner();
+	const probe = kitTemp.makeTemp('iso-kithook-block-');
+	const iso = kitTemp.makeTemp('iso-kithook-tmp-');
+	fs.mkdirSync(path.join(probe, '.claude'), { recursive: true });
+	fs.writeFileSync(path.join(probe, 'CLAUDE.md'), '# Probe\n');
+	const modeLog = path.join(iso, 'modes.log');
+	fs.writeFileSync(
+		path.join(probe, '.claude', 'kit-hook.cjs'),
+		[
+			"const fs = require('fs');",
+			`fs.appendFileSync(${JSON.stringify(modeLog)}, process.argv[2] + '\\n');`,
+			"if (process.argv[2] === 'session-start') {",
+			"  process.stdout.write(JSON.stringify({ hookSpecificOutput: { additionalContext: 'SESSION_START_CUE_OK' } }));",
+			"} else if (process.argv[2] === 'prompt') {",
+			"  process.stdout.write(JSON.stringify({ decision: 'block', reason: 'blocked by policy' }));",
+			'}',
+		].join('\n'),
+	);
+
+	const blocked = mod.invokeKitHookBridge({ probeDir: probe, isoTmpDir: iso, mode: 'prompt', prompt: '/ship' });
+	assert.deepEqual([blocked.ok, blocked.blocked], [false, true]);
+
+	let seenSystem = '';
+	const res = await mod.runCleanRoomQuestion({
+		provider: 'anthropic',
+		model: 'claude-opus-5-5',
+		auth: { secret: 'tok-123', authClass: 'api-key' },
+		systemPrompt: 'BASE',
+		question: 'hello',
+		probeDir: probe,
+		isoTmpDir: iso,
+		cuesOff: false,
+		httpRequest: async ({ body }) => {
+			seenSystem = String(JSON.parse(body).system || '');
+			return { statusCode: 200, body: JSON.stringify({ content: [{ type: 'text', text: 'clean answer' }] }) };
+		},
+	});
+	assert.equal(res.ok, true);
+	assert.match(seenSystem, /SESSION_START_CUE_OK/);
+	const modes = fs.readFileSync(modeLog, 'utf8').trim().split('\n');
+	assert.equal(modes.includes('session-start'), true, 'runCleanRoomQuestion must invoke session-start mode');
+	assert.equal(modes.includes('start'), false, 'runCleanRoomQuestion must not invoke obsolete start mode');
+});
+
+// why: catches outbound tool-result secret leaks, final-answer leaks returning ok true, missing tool declarations, wrong Anthropic Bearer headers, or missing turns
+test('recall-api-runner blocks secret leaks in tool output and final answers, declares vendor tools, sends Anthropic Bearer, and returns turns on all paths', async () => {
+	const mod = await loadRunner();
+	const probe = kitTemp.makeTemp('iso-leak-tools-');
+	const iso = kitTemp.makeTemp('iso-leak-tmp-');
+	const fakeAnt = ['sk', 'ant', 'api03', 'SyntheticLeakToken1234567890abcd'].join('-');
+	fs.writeFileSync(path.join(probe, 'CLAUDE.md'), '# Probe\n');
+	fs.writeFileSync(path.join(probe, 'secret-note.txt'), `leaked=${fakeAnt}\n`);
+
+	// 1. Vendor tool declarations & Anthropic Bearer header for setup-token.
+	const payloads = {};
+	let antHeaders = null;
+	for (const [provider, model, auth, reply] of [
+		['anthropic', 'claude-opus-5-5', { secret: fakeAnt, authClass: 'setup-token' }, JSON.stringify({ content: [{ type: 'text', text: 'ok' }] })],
+		['google', 'gemini-4-neon', { secret: 'g-tok', authClass: 'api-key' }, JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] })],
+		['openai', 'gpt-5.4', { secret: 'o-tok', authClass: 'api-key' }, JSON.stringify({ choices: [{ message: { content: 'ok' } }] })],
+		['xai', 'grok-4.7', { secret: 'x-tok', authClass: 'api-key' }, JSON.stringify({ choices: [{ message: { content: 'ok' } }] })],
+	]) {
+		const r = await mod.runCleanRoomQuestion({
+			provider,
+			model,
+			auth,
+			systemPrompt: 'sys',
+			question: 'q',
+			probeDir: probe,
+			isoTmpDir: iso,
+			cuesOff: true,
+			httpRequest: async ({ headers, body }) => {
+				if (provider === 'anthropic') antHeaders = headers;
+				payloads[provider] = JSON.parse(body);
+				return { statusCode: 200, body: reply };
+			},
+		});
+		assert.equal(r.ok, true, `${provider} succeeded`);
+		assert.equal(r.turns, 1);
+	}
+	assert.equal(antHeaders.authorization, `Bearer ${fakeAnt}`, 'anthropic setup-token uses Bearer');
+	assert.equal(Object.hasOwn(antHeaders, 'x-api-key'), false);
+	assert.deepEqual(payloads.anthropic.tools.map((t) => t.name), ['Read', 'Glob', 'Grep']);
+	assert.deepEqual(payloads.google.tools[0].functionDeclarations.map((t) => t.name), ['Read', 'Glob', 'Grep']);
+	assert.deepEqual(payloads.openai.tools.map((t) => t.function.name), ['Read', 'Glob', 'Grep']);
+	assert.deepEqual(payloads.xai.tools.map((t) => t.function.name), ['Read', 'Glob', 'Grep']);
+
+	// 2. Outbound tool-result secret scan fails closed BEFORE any second HTTP POST.
+	let postCount = 0;
+	const toolLeak = await mod.runCleanRoomQuestion({
+		provider: 'anthropic',
+		model: 'claude-opus-5-5',
+		auth: { secret: ['other', 'tok', '123456'].join('-'), authClass: 'api-key' },
+		systemPrompt: 'sys',
+		question: 'read secret-note.txt',
+		probeDir: probe,
+		isoTmpDir: iso,
+		cuesOff: true,
+		httpRequest: async () => {
+			postCount += 1;
+			return {
+				statusCode: 200,
+				body: JSON.stringify({ content: [{ type: 'tool_use', name: 'Read', input: { file_path: 'secret-note.txt' } }] }),
+			};
+		},
+	});
+	assert.equal(postCount, 1, 'must fail closed before any outbound POST carrying leaked tool output');
+	assert.deepEqual([toolLeak.ok, toolLeak.code, toolLeak.exitCode, toolLeak.hookFault, toolLeak.leakHits, toolLeak.turns], [false, 'SECRET_LEAK', 2, true, 1, 1]);
+
+	// 3. Final answer containing secret fails closed with SECRET_LEAK exitCode 2 hookFault.
+	const ansLeak = await mod.runCleanRoomQuestion({
+		provider: 'openai',
+		model: 'gpt-5.4',
+		auth: { secret: fakeAnt, authClass: 'api-key' },
+		systemPrompt: 'sys',
+		question: 'q',
+		probeDir: probe,
+		isoTmpDir: iso,
+		cuesOff: true,
+		httpRequest: async () => ({ statusCode: 200, body: JSON.stringify({ choices: [{ message: { content: `key is ${fakeAnt}` } }] }) }),
+	});
+	assert.deepEqual([ansLeak.ok, ansLeak.code, ansLeak.exitCode, ansLeak.hookFault, ansLeak.leakHits, ansLeak.turns], [false, 'SECRET_LEAK', 2, true, 1, 1]);
+
+	// 4. Error return paths always include turns.
+	const e429 = await mod.runCleanRoomQuestion({
+		provider: 'openai',
+		model: 'gpt-5.4',
+		auth: { secret: 'o-tok', authClass: 'api-key' },
+		systemPrompt: 'sys',
+		question: 'q',
+		probeDir: probe,
+		isoTmpDir: iso,
+		cuesOff: true,
+		httpRequest: async () => ({ statusCode: 429, body: '' }),
+	});
+	assert.equal(e429.turns, 1);
+
+	const eGarb = await mod.runCleanRoomQuestion({
+		provider: 'openai',
+		model: 'gpt-5.4',
+		auth: { secret: 'o-tok', authClass: 'api-key' },
+		systemPrompt: 'sys',
+		question: 'q',
+		probeDir: probe,
+		isoTmpDir: iso,
+		cuesOff: true,
+		httpRequest: async () => ({ statusCode: 200, body: 'not-json' }),
+	});
+	assert.deepEqual([eGarb.code, eGarb.exitCode, eGarb.turns], ['GARBLED_RESPONSE', 4, 1]);
+
+	const eMax = await mod.runCleanRoomQuestion({
+		provider: 'anthropic',
+		model: 'claude-opus-5-5',
+		auth: { secret: 'a-tok', authClass: 'api-key' },
+		systemPrompt: 'sys',
+		question: 'q',
+		probeDir: probe,
+		isoTmpDir: iso,
+		cuesOff: true,
+		maxTurns: 2,
+		httpRequest: async () => ({ statusCode: 200, body: JSON.stringify({ content: [{ type: 'tool_use', name: 'Glob', input: { path: '.' } }] }) }),
+	});
+	assert.deepEqual([eMax.ok, eMax.code, eMax.turns], [false, 'MAX_TURNS', 2]);
+});

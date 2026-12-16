@@ -252,3 +252,104 @@ test('U5 order-lint R1 rejects tampered shadow row whose rowSha256 does not matc
 	assert.equal(res.ok, false, 'tampered rowSha256 must be rejected');
 	assert.match(res.faults.join('\n'), /rowSha256 mismatch/i);
 });
+
+// why: catches cross-unit rowSha256 canonicalization mismatch between recall.mjs appendOrderShadowRow and order-lint.mjs replayShadowLog
+test('U5 order-lint replays shadow row emitted by recall.mjs checkHeadCiGreenForRecall with matching sorted-key rowSha256', async () => {
+	const { checkHeadCiGreenForRecall, RECALL_ORDER_SHADOW } = await import('../scripts/recall.mjs');
+	const commonDir = makeTemp('order-lint-cross-sha-');
+	const headSha = 'a'.repeat(40);
+	const res = checkHeadCiGreenForRecall({
+		headSha,
+		commonDir,
+		ciStatus: { green: true, conclusion: 'success' },
+		build: 'v231',
+		canary: false,
+		recordShadow: true,
+	});
+	assert.equal(res.ok, true, res.error || 'expected green check');
+	const logPath = path.join(commonDir, 'shadow', RECALL_ORDER_SHADOW);
+	const replay = replayShadowLog(logPath);
+	assert.equal(replay.ok, true, replay.faults.join('; '));
+	assert.equal(replay.rows, 1);
+	assert.equal(replay.nonCanary, 1);
+});
+
+// why: catches non-canary C1 refusal shadow rows with recallRuns===0 poisoning order-lint replay while keeping recallRuns>0 faults
+test('U5 order-lint replayShadowLog accepts non-canary C1 refusal with recallRuns===0 and rejects ciGreenAtRecall=false when recallRuns>0', async () => {
+	const { checkHeadCiGreenForRecall, RECALL_ORDER_SHADOW } = await import('../scripts/recall.mjs');
+	const commonDir = makeTemp('order-lint-c1-refusal-');
+	const headSha = 'b'.repeat(40);
+	const refused = checkHeadCiGreenForRecall({
+		headSha,
+		commonDir,
+		ciStatus: { green: false, conclusion: 'failure' },
+		build: 'v231',
+		canary: false,
+		recordShadow: true,
+	});
+	assert.deepEqual([refused.ok, refused.code], [false, 'CI_NOT_GREEN']);
+	const logPath = path.join(commonDir, 'shadow', RECALL_ORDER_SHADOW);
+	const cleanReplay = replayShadowLog(logPath);
+	assert.equal(cleanReplay.ok, true, cleanReplay.faults.join('; '));
+	assert.equal(cleanReplay.rows, 1);
+	assert.equal(cleanReplay.nonCanary, 1);
+
+	// A live recall run (recallRuns > 0) with ciGreenAtRecall=false still fails replay.
+	const violation = makeRow({ id: 'live-ran', canary: false, ciGreenAtRecall: false, recallRuns: 1 });
+	fs.appendFileSync(logPath, `${JSON.stringify(violation)}\n`);
+	const badReplay = replayShadowLog(logPath);
+	assert.equal(badReplay.ok, false, 'ciGreenAtRecall=false with recallRuns > 0 must fail replay');
+	assert.match(badReplay.faults.join('\n'), /ciGreenAtRecall=false/);
+});
+
+// planted: {"file":"scripts/order-lint.mjs","was":"if (!/export function nonDraftKitTestsFaults\\b/.test(src)) {","to":"if (false) {"}
+// planted: {"file":"scripts/order-lint.mjs","was":"if (/continue-on-error:\\s*true|set\\s+\\+e|\\|\\|\\s*(true|exit\\s+0|:)(\\s|$)/.test(recall)) {","to":"if (false) {"}
+// why: catches softened ci.yml recall or order-lint steps and missing merge-gate F1 guards bypassing order-lint checks
+test('U5 order-lint checkCiTrigger and checkMergeGateF1 reject softened CI steps and missing F1 merge-gate guards', () => {
+	const ciSrc = fs.readFileSync(path.join(KIT, '.github', 'workflows', 'ci.yml'), 'utf8');
+	const mgSrc = fs.readFileSync(path.join(KIT, 'user', 'kit-tools', 'merge-gate.mjs'), 'utf8');
+
+	// Negative checkCiTrigger: continue-on-error: true on recall step.
+	const softCi = makeTemp('order-lint-soft-ci-');
+	fs.mkdirSync(path.join(softCi, '.github', 'workflows'), { recursive: true });
+	fs.writeFileSync(
+		path.join(softCi, '.github', 'workflows', 'ci.yml'),
+		ciSrc.replace('- name: Rule changes carry a passing recall score\n', '- name: Rule changes carry a passing recall score\n        continue-on-error: true\n'),
+	);
+	const softRes = checkCiTrigger(softCi);
+	assert.equal(softRes.ok, false, 'continue-on-error on recall step must fail');
+	assert.match(softRes.faults.join('\n'), /continue-on-error/i);
+
+	// Negative checkCiTrigger: missing Order lint step.
+	const noOrderCi = makeTemp('order-lint-no-order-');
+	fs.mkdirSync(path.join(noOrderCi, '.github', 'workflows'), { recursive: true });
+	fs.writeFileSync(
+		path.join(noOrderCi, '.github', 'workflows', 'ci.yml'),
+		ciSrc.replace('- name: Order lint', '- name: Something else'),
+	);
+	const noOrderRes = checkCiTrigger(noOrderCi);
+	assert.equal(noOrderRes.ok, false, 'missing Order lint step must fail');
+	assert.match(noOrderRes.faults.join('\n'), /Order lint/i);
+
+	// Negative checkMergeGateF1: missing exported nonDraftKitTestsFaults, ready_for_review, and kit-tests check-runs lookup.
+	const badMg1 = makeTemp('order-lint-mg1-');
+	fs.mkdirSync(path.join(badMg1, 'user', 'kit-tools'), { recursive: true });
+	fs.writeFileSync(path.join(badMg1, 'user', 'kit-tools', 'merge-gate.mjs'), mgSrc.replace(/nonDraftKitTestsFaults/g, 'omittedFn'));
+	const mgRes1 = checkMergeGateF1(badMg1);
+	assert.equal(mgRes1.ok, false, 'missing nonDraftKitTestsFaults must fail');
+	assert.match(mgRes1.faults.join('\n'), /nonDraftKitTestsFaults/);
+
+	const badMg2 = makeTemp('order-lint-mg2-');
+	fs.mkdirSync(path.join(badMg2, 'user', 'kit-tools'), { recursive: true });
+	fs.writeFileSync(path.join(badMg2, 'user', 'kit-tools', 'merge-gate.mjs'), mgSrc.replace(/ready_for_review/g, 'omitted_event'));
+	const mgRes2 = checkMergeGateF1(badMg2);
+	assert.equal(mgRes2.ok, false, 'missing ready_for_review guard must fail');
+	assert.match(mgRes2.faults.join('\n'), /ready_for_review/);
+
+	const badMg3 = makeTemp('order-lint-mg3-');
+	fs.mkdirSync(path.join(badMg3, 'user', 'kit-tools'), { recursive: true });
+	fs.writeFileSync(path.join(badMg3, 'user', 'kit-tools', 'merge-gate.mjs'), mgSrc.replace(/check-runs\?check_name=kit-tests/g, 'omitted-lookup'));
+	const mgRes3 = checkMergeGateF1(badMg3);
+	assert.equal(mgRes3.ok, false, 'missing kit-tests check-runs lookup must fail');
+	assert.match(mgRes3.faults.join('\n'), /kit-tests/);
+});

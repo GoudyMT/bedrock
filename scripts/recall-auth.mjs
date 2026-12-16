@@ -75,6 +75,10 @@ export const CHILD_ENV_SECRET_KEYS = Object.freeze([
 	'XAI_OIDC_TOKEN',
 	'GROK_API_KEY',
 	'GROK_BASE_URL',
+	'KIT_RECALL_OIDC_TOKEN_GOOGLE',
+	'KIT_RECALL_OIDC_TOKEN_OPENAI',
+	'KIT_RECALL_OIDC_TOKEN_XAI',
+	'KIT_RECALL_OIDC_TOKEN_ANTHROPIC',
 ]);
 
 const OIDC_ENV_BY_VENDOR = Object.freeze({
@@ -140,7 +144,11 @@ export function scrubChildEnv(env = process.env) {
 	const stripped = [];
 	for (const k of Object.keys(out)) {
 		const up = k.toUpperCase();
-		if (drop.has(up) || /_(?:API_KEY|BASE_URL|API_BASE|AUTH_TOKEN)$/.test(up)) {
+		if (
+			drop.has(up)
+			|| /^KIT_RECALL_OIDC_TOKEN_/.test(up)
+			|| /_(?:API_KEY|BASE_URL|API_BASE|AUTH_TOKEN|OIDC_TOKEN|OAUTH_TOKEN|IDENTITY_TOKEN(?:_FILE)?)$/.test(up)
+		) {
 			delete out[k];
 			stripped.push(k);
 		}
@@ -395,13 +403,17 @@ export function defaultHttpsRequest({ method = 'GET', url, headers = {}, body = 
 	});
 }
 
-function authHeadersFor(provider, auth) {
+export function authHeadersFor(provider, auth) {
 	const secret = String(auth?.secret || '');
+	const authClass = String(auth?.authClass || '');
 	if (provider === 'anthropic') {
+		if (authClass === 'oidc' || authClass === 'oauth' || authClass === 'setup-token') {
+			return { authorization: `Bearer ${secret}`, 'anthropic-version': '2023-06-01' };
+		}
 		return { 'x-api-key': secret, 'anthropic-version': '2023-06-01' };
 	}
 	if (provider === 'google') {
-		if (auth?.authClass === 'oidc' || auth?.authClass === 'oauth') {
+		if (authClass === 'oidc' || authClass === 'oauth') {
 			return { authorization: `Bearer ${secret}` };
 		}
 		return { 'x-goog-api-key': secret };

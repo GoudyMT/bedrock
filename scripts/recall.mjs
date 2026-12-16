@@ -749,6 +749,65 @@ export function readRecallAuthMode(kitDir = KIT) {
   }
 }
 
+/** Resolves and strictly validates effective recall transport ('cli' or 'https'; defaults to 'https' when authMode === 'api'). */
+export function resolveEffectiveTransport({ authMode = 'shadow', transport = undefined, env = process.env } = {}) {
+  const rawEnv = env?.KIT_RECALL_TRANSPORT;
+  if (rawEnv !== undefined && rawEnv !== '' && rawEnv !== 'cli' && rawEnv !== 'https') {
+    throw new Error(`KIT_RECALL_TRANSPORT "${String(rawEnv).slice(0, 40)}" is invalid: expected cli or https`);
+  }
+  if (transport !== undefined && transport !== 'cli' && transport !== 'https') {
+    throw new Error(`transport "${String(transport).slice(0, 40)}" is invalid: expected cli or https`);
+  }
+  if (authMode === 'probe-file') return 'cli';
+  const chosen = transport || (rawEnv !== undefined && rawEnv !== '' ? rawEnv : null) || (authMode === 'api' ? 'https' : 'cli');
+  if (chosen !== 'cli' && chosen !== 'https') {
+    throw new Error(`effective transport "${String(chosen).slice(0, 40)}" is invalid: expected cli or https`);
+  }
+  return chosen;
+}
+
+/** Constrains HTTPS vendor failover order to ['anthropic'] under Opus default or rollback latches, else calibrated/anchored providers. */
+export function resolveHttpsFailoverOrder({
+  seat,
+  autoDef = null,
+  env = process.env,
+  rollbackPath = null,
+  licenceRollbackPath = null,
+  baseRef = 'HEAD',
+  cwd = KIT,
+  vendors = Object.keys(PROVIDER_ADAPTERS),
+} = {}) {
+  let anthropicOnly = false;
+  const latchFiles = [...new Set([].concat(rollbackPath ?? [], (env && env[ROLLBACK_ENV]) || []).filter((f) => typeof f === 'string' && f !== ''))];
+  for (const latchFile of latchFiles) {
+    const l1 = inspectRollbackLatch(latchFile);
+    if (l1.hookFault) throw Object.assign(new Error(l1.error), { exitCode: 2, hookFault: true });
+    anthropicOnly = anthropicOnly || l1.anthropicOnly;
+  }
+  let forceOpusSerial = false;
+  if (licenceRollbackPath) {
+    const l2 = inspectRecallLicenceLatch(licenceRollbackPath);
+    if (l2.hookFault) throw Object.assign(new Error(l2.error), { exitCode: 2, hookFault: true });
+    forceOpusSerial = l2.forceOpusSerial;
+  }
+  if (anthropicOnly || forceOpusSerial) return ['anthropic'];
+  const explicitSeat = Boolean(env?.KIT_GATE_PROVIDER || env?.KIT_GATE_MODEL);
+  const opusDefault = (autoDef && autoDef.autoDefault === false) || (!explicitSeat && !(autoDef && autoDef.autoDefault === true));
+  if (opusDefault) return ['anthropic'];
+  const primary = seat?.provider || 'anthropic';
+  const loaded = loadGateAnchors(baseRef, { cwd });
+  const anchored = new Set();
+  if (loaded.ok) {
+    for (const a of loaded.anchors) {
+      const got = resolveGateSeat({ provider: a?.provider, model: a?.model, effort: a?.reasoningOption, env: {} });
+      if (got.ok && a.seatHash === got.seat.seatHash && a.k >= 3) anchored.add(got.seat.provider);
+    }
+  }
+  const allowed = Array.isArray(vendors) ? vendors : Object.keys(PROVIDER_ADAPTERS);
+  const extras = allowed.filter((v) => v !== primary && anchored.has(v));
+  return [primary, ...extras];
+}
+
 /** Records a 15-minute 429 vendor cooldown in kit-recall-quota.json under the shared quota lock. */
 export function recordVendorCooldown(commonDir, provider, nowMs = Date.now()) {
   const until = nowMs + COOLDOWN_MS;
@@ -818,7 +877,9 @@ function appendOrderShadowRow(commonDir, { build = 'local', head = '', ciGreenAt
     canary: Boolean(canary),
     hookFault: false,
   };
-  const rowSha256 = crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex');
+  const canon = {};
+  for (const k of Object.keys(body).sort()) canon[k] = body[k];
+  const rowSha256 = crypto.createHash('sha256').update(JSON.stringify(canon)).digest('hex');
   const line = JSON.stringify({ ...body, rowSha256 });
   if (Buffer.byteLength(line, 'utf8') > 400 || /[^\x20-\x7e]/.test(line)) {
     return { ok: false, exitCode: 2, hookFault: true, error: `${RECALL_ORDER_SHADOW} row exceeds 400 B or is non-ASCII` };
@@ -1983,6 +2044,12 @@ async function main(argv) {
   let head = '';
   let runId = null;
   let rHash = null;
+  let seat = null;
+  let effectiveTransport = 'cli';
+  let httpsSelection = null;
+  let isolationShadowEmitted = false;
+  let totalLeakHits = 0;
+  let lastR7Taint = 0;
   const run = (cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', ...opts });
   try {
     // M1: all local preflights run BEFORE reserveQuota (!booked && spawnedCalls === 0 -> 0 burn).
@@ -1990,7 +2057,7 @@ async function main(argv) {
       ? resolveAutoDefaultSeat({ cwd: KIT, env: process.env, rollbackPath, licenceRollbackPath })
       : null;
     if (autoDef && autoDef.hookFault) hookFaultExit(autoDef.error);
-    const seat = autoDef && autoDef.ok ? { ok: true, seat: autoDef.seat } : resolveGateSeat({ env: process.env, rollbackPath });
+    seat = autoDef && autoDef.ok ? { ok: true, seat: autoDef.seat } : resolveGateSeat({ env: process.env, rollbackPath });
     if (!seat.ok && seat.hookFault) hookFaultExit(seat.error);
     if (!seat.ok) throw new Error(seat.error);
     let effectiveConcurrency = concurrency ?? (autoDef && autoDef.ok ? autoDef.concurrency : 1);
@@ -2005,8 +2072,8 @@ async function main(argv) {
       }
     }
     const home = armHome(process.env, seat.seat.provider);
-    const authMode = readRecallAuthMode(path.resolve(kitDir || KIT));
-    const effectiveTransport = authMode === 'probe-file' ? 'cli' : (transport || process.env.KIT_RECALL_TRANSPORT || 'cli');
+    const authMode = readRecallAuthMode(KIT);
+    effectiveTransport = resolveEffectiveTransport({ authMode, transport, env: process.env });
     try { checkGateHome(home); } catch (e) { throw Object.assign(e, { preflightLocal: noKit }); }
     if (effectiveTransport === 'cli') {
       if (!noKit) checkUserLayer(home);
@@ -2021,14 +2088,23 @@ async function main(argv) {
       throw new Error(`${label} is already saved in ${outDir}: give this run a new label`);
     }
     const text = fs.readFileSync(QUESTIONS, 'utf8');
-    let httpsSelection = null;
     if (effectiveTransport === 'https') {
       const authMod = await import('./recall-auth.mjs');
       const runnerMod = await import('./recall-api-runner.mjs');
       const preHead = common ? (spawnSync('git', ['rev-parse', 'HEAD'], { cwd: noKit ? KIT : kit, encoding: 'utf8' }).stdout || '').trim() : '';
       const existingCooldowns = common ? readVendorCooldowns(common) : {};
+      const failoverOrder = resolveHttpsFailoverOrder({
+        seat: seat.seat,
+        autoDef,
+        env: process.env,
+        rollbackPath,
+        licenceRollbackPath,
+        baseRef: 'HEAD',
+        cwd: KIT,
+        vendors: authMod.VENDORS,
+      });
       httpsSelection = await authMod.selectVendorWithFailover({
-        order: [seat.seat.provider, ...authMod.VENDORS.filter((v) => v !== seat.seat.provider)],
+        order: failoverOrder,
         env: process.env,
         vaultPath: authMod.defaultVaultPath(),
         probeDir: null,
@@ -2042,7 +2118,9 @@ async function main(argv) {
           if (until > Date.now() && !existingCooldowns[vp]) recordVendorCooldown(common, vp);
         }
       }
-      if (httpsSelection.hookFault) hookFaultExit(httpsSelection.error);
+      if (httpsSelection.hookFault) {
+        throw Object.assign(new Error(httpsSelection.error), { hookFault: true, exitCode: 2 });
+      }
       if (!httpsSelection.ok) {
         if (common) {
           runnerMod.appendIsolationShadowRow(common, {
@@ -2061,6 +2139,7 @@ async function main(argv) {
             canary: false,
             parityOk: false,
           });
+          isolationShadowEmitted = true;
         }
         process.stderr.write(`PREFLIGHT_PARKED: all recall vendors unavailable; parked with exit ${httpsSelection.exitCode}\n`);
         process.exit(httpsSelection.exitCode);
@@ -2124,11 +2203,21 @@ async function main(argv) {
           }),
         });
         spawnedCalls += Number(r7.httpCalls || 1);
+        lastR7Taint = Number(r7.taint || 0);
         if (!r7.ok) {
-          if (r7.hookFault) hookFaultExit(r7.reason);
+          if (r7.hookFault) {
+            throw Object.assign(new Error(`R7 isolation check failed: ${r7.reason}`), {
+              hookFault: true,
+              exitCode: 2,
+              code: r7.code,
+              taint: r7.taint,
+            });
+          }
           throw Object.assign(new Error(`R7 isolation check failed: ${r7.reason}`), {
             rateLimited: r7.code === 'POST_BOOK_429' || r7.code === 'PRE_BOOK_429',
             exitCode: r7.exitCode,
+            code: r7.code,
+            taint: r7.taint,
           });
         }
         const cli = `https-clean-room; provider ${sel.provider}, model ${activeModel}`;
@@ -2149,9 +2238,22 @@ async function main(argv) {
           });
           spawnedCalls += Number(ans.turns || 1);
           leakHits += Number(ans.leakHits || 0);
+          totalLeakHits = leakHits;
           if (!ans.ok) {
-            if (ans.hookFault) hookFaultExit(ans.code);
-            throw Object.assign(new Error(`question ${n}: ${ans.code}`), { rateLimited: ans.code === 'POST_BOOK_429', exitCode: ans.exitCode });
+            if (ans.hookFault) {
+              throw Object.assign(new Error(`question ${n}: ${ans.code}`), {
+                hookFault: true,
+                exitCode: 2,
+                code: ans.code,
+                leakHits: Number(ans.leakHits || 0),
+              });
+            }
+            throw Object.assign(new Error(`question ${n}: ${ans.code}`), {
+              rateLimited: ans.code === 'POST_BOOK_429' || ans.code === 'PRE_BOOK_429',
+              exitCode: ans.exitCode,
+              code: ans.code,
+              leakHits: Number(ans.leakHits || 0),
+            });
           }
           lines.push(`## ${n}. ${q}`, '', `Key: ${key}`, '', 'Answer:', '', ans.answer.split('\n').map((l) => '> ' + l).join('\n'), '', 'Score: _', '');
         }
@@ -2175,6 +2277,7 @@ async function main(argv) {
             canary: false,
             parityOk: false,
           });
+          isolationShadowEmitted = true;
         }
       } finally {
         try { fs.rmSync(isoTmpDir, { recursive: true, force: true }); } catch { /* best-effort */ }
@@ -2206,6 +2309,34 @@ async function main(argv) {
     if (booked && common && runId) {
       try { reconcileQuotaCalls(common, { runId, actualSpawnedCalls: spawnedCalls }); } catch { /* keep booking */ }
     }
+    const activeProvider = httpsSelection?.provider || seat?.seat?.provider || 'anthropic';
+    if (effectiveTransport === 'https' && common && !isolationShadowEmitted) {
+      try {
+        const runnerMod = await import('./recall-api-runner.mjs');
+        const failExitCode = e?.hookFault
+          ? 2
+          : (e?.code === 'GARBLED_RESPONSE'
+            ? PREFLIGHT_EXIT_CODE
+            : (Number.isInteger(e?.exitCode) ? e.exitCode : (booked ? 1 : PREFLIGHT_EXIT_CODE)));
+        runnerMod.appendIsolationShadowRow(common, {
+          runId: runId || `h-${process.pid}`,
+          provider: activeProvider,
+          transport: 'https',
+          authSource: httpsSelection?.auth?.authSource || 'none',
+          authClass: httpsSelection?.auth?.authClass || 'none',
+          hops: httpsSelection?.hops || 0,
+          taint: Number(e?.taint ?? lastR7Taint ?? 0),
+          preflightMs: httpsSelection?.preflightMs || 0,
+          exitCode: failExitCode,
+          booked,
+          strikes: booked ? 1 : 0,
+          leakHits: Math.max(totalLeakHits, Number(e?.leakHits || 0)),
+          canary: false,
+          parityOk: false,
+        });
+        isolationShadowEmitted = true;
+      } catch { /* best-effort telemetry on failure path */ }
+    }
     if (e && e.hookFault) {
       if (booked && common && head) {
         try {
@@ -2215,11 +2346,18 @@ async function main(argv) {
       hookFaultExit(e.message);
     }
     if (e && e.rateLimited) {
-      handleRateLimit429({ provider: 'anthropic', booked, spawnedCalls });
+      handleRateLimit429({ provider: activeProvider, booked, spawnedCalls });
+      if (common) {
+        try { recordVendorCooldown(common, activeProvider); } catch { /* best-effort */ }
+      }
     }
     const cls = classifyPreflightExit({ booked, spawnedCalls, error: e });
     if (cls.tripBreaker && common && head) {
       holdQuotaHead(common, head, { runnerHash: rHash, suite: 'wording', arm: noKit ? 'control' : label, stderr: String(e?.stderr || ''), signal: e?.signal || null, code: e?.code || null, breakerRollbackPath });
+    }
+    if (e && e.code === 'GARBLED_RESPONSE') {
+      process.stderr.write(`GARBLED_RESPONSE: ${String(e?.message || e)}\n`);
+      process.exit(PREFLIGHT_EXIT_CODE);
     }
     if (cls.exitCode === PREFLIGHT_EXIT_CODE && e && e.preflightLocal) {
       process.stderr.write(`PREFLIGHT_LOCAL: ${String(e?.message || e)}\n`);

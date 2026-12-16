@@ -439,7 +439,7 @@ export function replayShadowLog(logPath) {
 			canaries++;
 		} else {
 			nonCanary++;
-			if (v.row.ciGreenAtRecall === false) {
+			if (v.row.ciGreenAtRecall === false && Number(v.row.recallRuns || 0) > 0) {
 				faults.push(`shadow line ${i + 1}: non-canary row has ciGreenAtRecall=false (C1 / NG #239)`);
 			}
 			if (v.row.hookFault === true) {

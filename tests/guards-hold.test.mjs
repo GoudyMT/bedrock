@@ -3541,3 +3541,39 @@ test('guard-read R1 fences OIDC token env vars and PowerShell/Python env-read fo
 		assert.equal(res?.hookSpecificOutput?.permissionDecision, 'deny', `expected deny for: ${command}`);
 	}
 });
+
+// why: guards rule:security-standards (guard-read must block normalized and folded secret env reads, PowerShell env drive, os.getenv, quoted printenv, ANTHROPIC_AWS_API_KEY, and kit-probes paths)
+test('guard-read U4 sweep hardening denies env drive, os.getenv, quoted printenv, folded env reads, ANTHROPIC_AWS_API_KEY, and kit-probes', async () => {
+	const mod = await import('../project/.claude/guard-read.cjs');
+	const { checkEnvRead } = mod.default || mod;
+	const antAwsKey = ['ANTHROPIC', 'AWS', 'API', 'KEY'].join('_');
+	const shellDenied = [
+		['PowerShell', 'Get-Content env:OPENAI_API_KEY'],
+		['PowerShell', 'Get-Item env:\\XAI_API_KEY'],
+		['PowerShell', 'Write-Output ${env:OPENAI_API_KEY}'],
+		['Bash', "python -c \"import os; print(os.getenv('OPENAI_API_KEY'))\""],
+		['Bash', "printenv 'OPENAI_API_KEY'"],
+		['Bash', 'printenv "XAI_OIDC_TOKEN"'],
+		['Bash', `echo $${antAwsKey}`],
+		['Bash', `printenv ${antAwsKey}`],
+		['Bash', "node -e \"console.log(process.env['OPENAI_' + 'API_KEY'])\""],
+		['Bash', 'echo $OPEN""AI_API_KEY'],
+		['Bash', `python -c "import os; print(os.getenv('${['ANTHROPIC', 'AWS'].join('_')}_' + 'API_KEY'))"`],
+		['Bash', 'cat ~/kit-probes/codex/auth.json'],
+	];
+	for (const [tool_name, command] of shellDenied) {
+		const res = checkEnvRead({ tool_name, tool_input: { command }, cwd: proj });
+		assert.equal(res?.hookSpecificOutput?.permissionDecision, 'deny', `expected deny for ${tool_name}: ${command}`);
+	}
+	const pathDenied = [
+		['Read', { file_path: '~/kit-probes/codex/auth.json' }],
+		['Grep', { pattern: 'token', path: '~/kit-probes' }],
+	];
+	for (const [tool_name, tool_input] of pathDenied) {
+		const res = checkEnvRead({ tool_name, tool_input, cwd: proj });
+		assert.equal(res?.hookSpecificOutput?.permissionDecision, 'deny', `expected deny for ${tool_name} ${JSON.stringify(tool_input)}`);
+	}
+	// Controls: benign reads remain allowed.
+	assert.equal(checkEnvRead({ tool_name: 'Bash', tool_input: { command: 'grep -n OPENAI_API_KEY scripts/recall.mjs' }, cwd: proj }), null);
+	assert.equal(checkEnvRead({ tool_name: 'Read', tool_input: { file_path: 'scripts/recall-auth.mjs' }, cwd: proj }), null);
+});
