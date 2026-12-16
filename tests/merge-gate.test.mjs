@@ -1128,3 +1128,112 @@ test('merge-gate marks docs/untagged-allowlist.json as PROTECTED so auto-merge r
 	assert.equal(r.go, false, 'PR touching docs/untagged-allowlist.json must be NO GO');
 	assert.match(r.faults.join('\n'), /docs\/untagged-allowlist\.json/);
 });
+
+// why: guards rule:standing-grants - catches EVT-0445 F1 stale-green race where a draft-owed kit-tests pass on headRefOid is flipped Ready before non-draft CI finishes
+test('U5 EVT-0445 F1 merge-gate requires non-draft kit-tests success on headRefOid and refuses draft-era stale green (C3)', async () => {
+	const gate = await import('../user/kit-tools/merge-gate.mjs');
+	assert.equal(typeof gate.nonDraftKitTestsFaults, 'function', 'merge-gate.mjs must export nonDraftKitTestsFaults for F1');
+
+	const sha = 'a'.repeat(40);
+	const otherSha = 'b'.repeat(40);
+	const draftRun = { name: 'kit-tests', head_sha: sha, status: 'completed', conclusion: 'success', started_at: '2026-12-15T10:00:00Z', completed_at: '2026-12-15T10:05:00Z' };
+	const readyEvent = { event: 'ready_for_review', created_at: '2026-12-15T10:10:00Z' };
+	const postReadyRun = { name: 'kit-tests', head_sha: sha, status: 'completed', conclusion: 'success', started_at: '2026-12-15T10:11:00Z', completed_at: '2026-12-15T10:15:00Z' };
+
+	// C3 canary: only a draft-era kit-tests success predating ready_for_review -> NO GO.
+	const staleFaults = gate.nonDraftKitTestsFaults({ pr: 7, headRefOid: sha, required: ['kit-tests'], checkRuns: [draftRun], timeline: [readyEvent] });
+	assert.ok(staleFaults.length > 0, 'draft-era kit-tests predating ready_for_review must fail F1');
+	assert.match(staleFaults.join('\n'), /draft-era|non-draft/i);
+
+	// Wrong head_sha -> NO GO.
+	const wrongSha = gate.nonDraftKitTestsFaults({ pr: 7, headRefOid: sha, required: ['kit-tests'], checkRuns: [{ ...postReadyRun, head_sha: otherSha }], timeline: [readyEvent] });
+	assert.ok(wrongSha.length > 0, 'kit-tests on another head_sha must fail F1');
+
+	// In-progress non-draft kit-tests -> NO GO.
+	const pending = gate.nonDraftKitTestsFaults({ pr: 7, headRefOid: sha, required: ['kit-tests'], checkRuns: [{ ...postReadyRun, status: 'in_progress', conclusion: null }], timeline: [readyEvent] });
+	assert.ok(pending.length > 0, 'in-progress kit-tests must fail F1');
+
+	// Explicitly draft-tagged or draft-owed output check run -> NO GO even without timeline event.
+	const taggedDraft = gate.nonDraftKitTestsFaults({ pr: 7, headRefOid: sha, required: ['kit-tests'], checkRuns: [{ ...postReadyRun, output: { summary: 'recall receipt owed (draft)' } }], timeline: [] });
+	assert.ok(taggedDraft.length > 0, 'draft-owed check run output must fail F1');
+
+	// Non-draft kit-tests success started after ready_for_review on exact headRefOid -> PASS.
+	assert.deepEqual(gate.nonDraftKitTestsFaults({ pr: 7, headRefOid: sha, required: ['kit-tests'], checkRuns: [draftRun, postReadyRun], timeline: [readyEvent] }), []);
+
+	// PR opened ready (empty timeline) with completed success on headRefOid -> PASS.
+	assert.deepEqual(gate.nonDraftKitTestsFaults({ pr: 7, headRefOid: sha, required: ['kit-tests'], checkRuns: [postReadyRun], timeline: [] }), []);
+});
+
+// why: guards rule:standing-grants - catches merge-gate arm() arming auto-merge during webhook lag after Ready flip before non-draft kit-tests completes
+test('U5 EVT-0445 F1 merge-gate check and arm block on stale draft-era kit-tests and pass once non-draft kit-tests succeeds on headRefOid', () => {
+	const withCiApi = ({ checkRuns, timeline, timelineStatus = 0 }) => {
+		const s = setup();
+		s.state.pr.statusCheckRollup = checkRuns.map((c) => ({
+			__typename: 'CheckRun',
+			name: c.name,
+			status: String(c.status || '').toUpperCase(),
+			conclusion: String(c.conclusion || '').toUpperCase(),
+			startedAt: c.started_at,
+			completedAt: c.completed_at,
+		}));
+		const baseRun = s.run;
+		const run = (cmd, args, cwd, env) => {
+			if (cmd === 'gh' && args[0] === 'api' && args[1] === `repos/o/r/commits/${s.sha}/check-runs?check_name=kit-tests&per_page=100`) {
+				return { status: 0, stdout: JSON.stringify({ total_count: checkRuns.length, check_runs: checkRuns }), stderr: '' };
+			}
+			if (cmd === 'gh' && args[0] === 'api' && args[1] === 'repos/o/r/issues/7/timeline?per_page=100') {
+				return timelineStatus === 0
+					? { status: 0, stdout: JSON.stringify(timeline), stderr: '' }
+					: { status: timelineStatus, stdout: '', stderr: 'HTTP 500' };
+			}
+			return baseRun(cmd, args, cwd, env);
+		};
+		return { s, opts: { ...s.opts, run } };
+	};
+
+	const readyEv = [{ event: 'ready_for_review', created_at: '2026-12-15T10:10:00Z' }];
+
+	// Stale draft-era kit-tests predating ready_for_review -> NO GO, nothing armed.
+	const stale = withCiApi({
+		checkRuns: [{ name: 'kit-tests', head_sha: '', status: 'completed', conclusion: 'success', started_at: '2026-12-15T10:00:00Z', completed_at: '2026-12-15T10:05:00Z' }],
+		timeline: readyEv,
+	});
+	stale.s.state.pr.statusCheckRollup[0].headSha = stale.s.sha;
+	const staleRun = (cmd, args, cwd, env) => {
+		if (cmd === 'gh' && args[0] === 'api' && args[1] === `repos/o/r/commits/${stale.s.sha}/check-runs?check_name=kit-tests&per_page=100`) {
+			return { status: 0, stdout: JSON.stringify({ total_count: 1, check_runs: [{ name: 'kit-tests', head_sha: stale.s.sha, status: 'completed', conclusion: 'success', started_at: '2026-12-15T10:00:00Z', completed_at: '2026-12-15T10:05:00Z' }] }), stderr: '' };
+		}
+		return stale.opts.run(cmd, args, cwd, env);
+	};
+	const staleRes = arm({ ...stale.opts, run: staleRun });
+	assert.equal(staleRes.armed, false, 'stale draft-era kit-tests must not arm auto-merge');
+	assert.match(staleRes.faults.join('\n'), /draft-era|non-draft/i);
+	assert.equal(merges(stale.s).length, 0);
+
+	// Unreadable timeline fails closed -> NO GO.
+	const noTl = withCiApi({ checkRuns: [], timeline: [], timelineStatus: 1 });
+	const noTlRes = check(noTl.opts);
+	assert.equal(noTlRes.go, false, 'unreadable timeline must fail closed');
+	assert.match(noTlRes.faults.join('\n'), /timeline/i);
+
+	// Non-draft kit-tests success on exact headRefOid after ready_for_review -> GO and ARMED.
+	const ok = withCiApi({ checkRuns: [], timeline: readyEv });
+	const okRun = (cmd, args, cwd, env) => {
+		if (cmd === 'gh' && args[0] === 'api' && args[1] === `repos/o/r/commits/${ok.s.sha}/check-runs?check_name=kit-tests&per_page=100`) {
+			return {
+				status: 0,
+				stdout: JSON.stringify({
+					total_count: 2,
+					check_runs: [
+						{ name: 'kit-tests', head_sha: ok.s.sha, status: 'completed', conclusion: 'success', started_at: '2026-12-15T10:00:00Z', completed_at: '2026-12-15T10:05:00Z' },
+						{ name: 'kit-tests', head_sha: ok.s.sha, status: 'completed', conclusion: 'success', started_at: '2026-12-15T10:11:00Z', completed_at: '2026-12-15T10:16:00Z' },
+					],
+				}),
+				stderr: '',
+			};
+		}
+		return ok.opts.run(cmd, args, cwd, env);
+	};
+	const okRes = arm({ ...ok.opts, run: okRun });
+	assert.equal(okRes.armed, true, okRes.faults.join('\n'));
+});
