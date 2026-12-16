@@ -1001,3 +1001,28 @@ test('owner-proof denies tool writes to docs/untagged-allowlist.json while allow
 	want('allow', 'Bash', { command: 'rm reports/*.json' }, 'unrelated JSON glob outside docs');
 	assert.deepEqual(faults, []);
 });
+
+// why: catches owner-proof tails() splitting repo URLs ending in .git into a protected .git write false positive
+test('owner-proof allows git clone of URLs and paths ending in .git while still denying glued .git writes', () => {
+	const allow = [
+		['Bash', { command: 'git clone https://github.com/GoudyMT/bedrock.git /tmp/probe' }],
+		['Bash', { command: 'git clone https://github.com/GoudyMT/bedrock.git/ /tmp/probe' }],
+		['Bash', { command: 'git clone git@github.com:GoudyMT/bedrock.git /tmp/probe' }],
+		['Bash', { command: 'git clone ssh://git@github.com/GoudyMT/bedrock.git /tmp/probe' }],
+		['Bash', { command: 'git clone /tmp/bare/bedrock.git /tmp/probe' }],
+		['Bash', { command: 'git clone "https://github.com/GoudyMT/bedrock.git" /tmp/probe' }],
+		['PowerShell', { command: 'git clone https://github.com/GoudyMT/bedrock.git C:\\tmp\\probe' }],
+	];
+	for (const [tool, input] of allow) assert.equal(run(tool, input), 'allow', `${tool} ${JSON.stringify(input)}`);
+	const deny = [
+		['Bash', { command: 'git clone https://github.com/GoudyMT/bedrock.git .git' }],
+		['Bash', { command: 'sed -n 1w.git/hooks/pre-push notes.txt' }],
+		['Bash', { command: 'sed -n 1w.git notes.txt' }],
+		['Bash', { command: 'tar -xf x.tar -C.git' }],
+		['Bash', { command: 'cp --target-directory=.git a.txt' }],
+		['Bash', { command: 'mv pay/* .git' }],
+		['Bash', { command: 'echo x > .git/config' }],
+		['Bash', { command: "git clone -u 'cla$()ude mcp add x y' https://github.com/GoudyMT/bedrock.git /tmp/probe" }],
+	];
+	for (const [tool, input] of deny) assert.equal(run(tool, input), 'deny', `${tool} ${JSON.stringify(input)}`);
+});

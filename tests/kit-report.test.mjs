@@ -5,6 +5,7 @@
 import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import kitTemp from '../project/.claude/kit-temp.cjs';
@@ -323,4 +324,162 @@ test('H4 knownWords frees the word bedrock only for the kit repo on GitHub, and 
 	const src = fs.readFileSync(path.join(KIT, 'project', '.claude', 'report-scrub.mjs'), 'utf8');
 	assert.equal(/const COMMON = new Set\(\[[^\]]*bedrock/i.test(src), false, 'bedrock is not in COMMON');
 	assert.equal(/CLAUDE_CODE_USE_BEDROCK|_BEDROCK/.test(src), false, 'no AWS variable is a scrub term');
+});
+
+// why: catches kit-report release posting without fresh single-act exact-text consent, exact repo folder, spent tap, or uncertain guard
+test('release enforces latest single-act exact-text consent, exact repo folder, 60m TTL, spent tap, other Claude folder, and uncertain state', () => {
+	const { root, projectDir, home } = setup();
+	const repoSlug = (dir) => fs.realpathSync.native(dir).replace(/[^A-Za-z0-9]/g, '-');
+	const writeTap = (sid, folder, entries) => {
+		const dir = path.join(home, 'projects', folder);
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(path.join(dir, `${sid}.jsonl`), `${entries.map((e) => JSON.stringify(e)).join('\n')}\n`);
+	};
+	const mkPopUp = (id, question, answer, atMs) => {
+		const ts = new Date(atMs).toISOString();
+		const questions = [{ question, header: 'Confirm', multiSelect: false, options: [{ label: 'Yes', description: '' }, { label: 'No', description: '' }] }];
+		return [
+			{ type: 'assistant', isSidechain: false, timestamp: ts, message: { content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input: { questions } }] } },
+			{ type: 'user', isSidechain: false, timestamp: ts, permissionDecision: { decision: 'accept', source: 'user_temporary' }, toolUseResult: { questions, answers: { [question]: answer } }, message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'answered' }] } },
+		];
+	};
+	fs.writeFileSync(path.join(home, 'kit-report.json'), JSON.stringify({ repo: 'someone/kit-intake', issues: true }));
+	const now = Date.now();
+	const sentAt = new Date(now - 5 * 60 * 1000);
+	const res = send(['--title', 'The dash check holds a read beside env', ...ARGS.slice(2), '--note', 'Seen on real transcript.'], { home, projectDir, now: sentAt });
+	assert.equal(res.code, 0, res.out.join('\n'));
+	const id = idIn(res);
+	const act = `node .claude/kit-report.mjs release ${id}`;
+	const shownText = held({ home, projectDir }).out.filter((l) => !l.includes('to send it:')).join('\n');
+	const fullQ = `Send this report?\n${shownText}\nRun \`${act}\`?`;
+	const sid = '11111111-2222-4333-8444-555555555555';
+	const calls = [];
+	const call = (method, p, fields) => { calls.push({ method, p, fields }); return { ok: true, body: { number: 42 } }; };
+	// Set state.at in issues.jsonl to sentAt so relative timestamps are deterministic.
+	const issuesFile = path.join(home, 'kit-reports', 'issues.jsonl');
+	const issueRows = fs.readFileSync(issuesFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	issueRows[issueRows.length - 1].at = sentAt.toISOString();
+	fs.writeFileSync(issuesFile, `${issueRows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+
+	const savedCfg = process.env.CLAUDE_CONFIG_DIR;
+	const savedSid = process.env.CLAUDE_CODE_SESSION_ID;
+	process.env.CLAUDE_CONFIG_DIR = home;
+	process.env.CLAUDE_CODE_SESSION_ID = sid;
+	try {
+		// 1. Text never shown: question quotes act without the report text.
+		writeTap(sid, repoSlug(projectDir), mkPopUp('toolu_notext', `Run \`${act}\`?`, 'Yes', now - 60000));
+		assert.equal(release(id, { home, projectDir, sessionId: sid, now, call }).code, 1, 'text never shown must fail');
+		assert.equal(calls.length, 0);
+
+		// 2. Later No revokes an earlier Yes.
+		writeTap(sid, repoSlug(projectDir), [
+			...mkPopUp('toolu_y1', fullQ, 'Yes', now - 120000),
+			...mkPopUp('toolu_n1', fullQ, 'No', now - 60000),
+		]);
+		assert.equal(release(id, { home, projectDir, sessionId: sid, now, call }).code, 1, 'later No must revoke Yes');
+		assert.equal(calls.length, 0);
+
+		// 3. Stale Yes (29 days old) must be refused (60m TTL).
+		const oldSent = new Date(now - 30 * 24 * 60 * 60 * 1000);
+		issueRows[issueRows.length - 1].at = oldSent.toISOString();
+		fs.writeFileSync(issuesFile, `${issueRows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+		writeTap(sid, repoSlug(projectDir), mkPopUp('toolu_stale', fullQ, 'Yes', now - 29 * 24 * 60 * 60 * 1000));
+		assert.equal(release(id, { home, projectDir, sessionId: sid, now, call }).code, 1, '29-day-old Yes must fail');
+		assert.equal(calls.length, 0);
+		issueRows[issueRows.length - 1].at = sentAt.toISOString();
+		fs.writeFileSync(issuesFile, `${issueRows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+
+		// 4. Parent-folder session must be refused (exact repo folder only).
+		fs.rmSync(path.join(home, 'projects', repoSlug(projectDir)), { recursive: true, force: true });
+		writeTap(sid, repoSlug(path.dirname(projectDir)), mkPopUp('toolu_parent', fullQ, 'Yes', now - 60000));
+		assert.equal(release(id, { home, projectDir, sessionId: sid, now, call }).code, 1, 'parent-folder Yes must fail');
+		assert.equal(calls.length, 0);
+
+		// 5. Multi-act pop-up (two acts in one question) must be refused.
+		writeTap(sid, repoSlug(projectDir), mkPopUp('toolu_multi', `${fullQ} and \`node .claude/kit-report.mjs release R-20261120-deadbeef\``, 'Yes', now - 60000));
+		assert.equal(release(id, { home, projectDir, sessionId: sid, now, call }).code, 1, 'multi-act pop-up must fail');
+		assert.equal(calls.length, 0);
+
+		// 6. Other Claude folder in env must be refused.
+		writeTap(sid, repoSlug(projectDir), mkPopUp('toolu_good', fullQ, 'Yes', now - 60000));
+		const other = kitTemp.makeTemp('report-rel-other-');
+		assert.equal(release(id, { home, projectDir, sessionId: sid, now, env: { KIT_CLAUDE_HOME: other }, call }).code, 1, 'other Claude folder must fail');
+		assert.equal(calls.length, 0);
+
+		// 7. Unreadable held time must fail closed (unreadable time = No).
+		issueRows[issueRows.length - 1].at = 'not-a-date';
+		fs.writeFileSync(issuesFile, `${issueRows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+		assert.equal(release(id, { home, projectDir, sessionId: sid, now, call }).code, 1, 'unreadable state.at must fail');
+		assert.equal(calls.length, 0);
+		issueRows[issueRows.length - 1].at = sentAt.toISOString();
+		fs.writeFileSync(issuesFile, `${issueRows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+
+		// 8. Valid exact-text single-act fresh Yes: spends tap BEFORE POST, and forked session cannot replay it.
+		let spentBeforePost = false;
+		const checkSpentCall = (method, p, fields) => {
+			spentBeforePost = fs.existsSync(path.join(home, 'kit-yes-spent', 'toolu_good'));
+			return call(method, p, fields);
+		};
+		const ok = release(id, { home, projectDir, sessionId: sid, now, call: checkSpentCall });
+		assert.equal(ok.code, 0, ok.out.join('\n'));
+		assert.equal(spentBeforePost, true, 'tap must be spent before POST runs');
+		assert.equal(calls.length, 1);
+
+		// 9. Second report reusing the spent pop-up id (e.g. forked session) must be refused; lost reply marks uncertain and never re-sends.
+		const res2 = send(['--title', 'The dash check holds a read beside awk', ...ARGS.slice(2), '--note', 'Lost reply check.'], { home, projectDir, now: sentAt });
+		const id2 = idIn(res2);
+		const act2 = `node .claude/kit-report.mjs release ${id2}`;
+		const shown2 = held({ home, projectDir }).out.filter((l) => !l.includes('to send it:')).join('\n');
+		const fullQ2 = `Send this report?\n${shown2}\nRun \`${act2}\`?`;
+		const allRows = fs.readFileSync(issuesFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+		allRows[allRows.length - 1].at = sentAt.toISOString();
+		fs.writeFileSync(issuesFile, `${allRows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+		// Reuse already-spent pop-up id toolu_good from a forked session id.
+		const forkSid = '22222222-3333-4444-8555-666666666666';
+		writeTap(forkSid, repoSlug(projectDir), mkPopUp('toolu_good', fullQ2, 'Yes', now - 30000));
+		assert.equal(release(id2, { home, projectDir, sessionId: forkSid, now, call }).code, 1, 'spent tap replay from forked session must fail');
+		assert.equal(calls.length, 1);
+		// Fresh tap with lost reply: marks uncertain and refuses any retry even with a brand-new Yes tap.
+		writeTap(sid, repoSlug(projectDir), mkPopUp('toolu_lost1', fullQ2, 'Yes', now - 20000));
+		let lostCalls = 0;
+		const lostReply = () => { lostCalls++; return { ok: false, why: 'network reply lost' }; };
+		const rLost = release(id2, { home, projectDir, sessionId: sid, now, call: lostReply });
+		assert.equal(rLost.code, 1);
+		assert.match(rLost.out.join('\n'), /uncertain/i);
+		assert.equal(lostCalls, 1);
+		writeTap(sid, repoSlug(projectDir), mkPopUp('toolu_lost2', fullQ2, 'Yes', now - 10000));
+		const rRetry = release(id2, { home, projectDir, sessionId: sid, now, call: lostReply });
+		assert.equal(rRetry.code, 1);
+		assert.match(rRetry.out.join('\n'), /uncertain/i);
+		assert.equal(lostCalls, 1, 'uncertain report must never be re-sent');
+	} finally {
+		if (savedCfg === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = savedCfg;
+		if (savedSid === undefined) delete process.env.CLAUDE_CODE_SESSION_ID; else process.env.CLAUDE_CODE_SESSION_ID = savedSid;
+	}
+});
+
+// why: catches report-scrub knownWords skipping parent folders on another drive or outside home
+test('knownWords scrubs parent folders outside home on the same drive and on another drive while skipping temp', () => {
+	const { home } = setup();
+	const homeRoot = path.parse(path.resolve(os.homedir())).root;
+	const sameDriveOutside = path.join(homeRoot, 'VesperClient', 'KestrelDiv', 'portal');
+	const wordsSame = knownWords(sameDriveOutside, home);
+	assert.ok(wordsSame.includes('vesperclient'), `same-drive outside-home parent missing: ${wordsSame.join(', ')}`);
+	assert.ok(wordsSame.includes('kestreldiv'), `same-drive outside-home parent missing: ${wordsSame.join(', ')}`);
+	assert.ok(scrub({ ...CLEAN, note: 'vesperclient hit a hold' }, wordsSame).some((w) => /names this project/.test(w)));
+
+	if (process.platform === 'win32') {
+		const homeDrive = homeRoot.slice(0, 1).toUpperCase();
+		const otherDrive = homeDrive === 'Z' ? 'Y:\\' : 'Z:\\';
+		const crossDrive = path.join(otherDrive, 'NorthstarClient', 'SolsticeUnit', 'portal');
+		const wordsCross = knownWords(crossDrive, home);
+		assert.ok(wordsCross.includes('northstarclient'), `cross-drive parent missing: ${wordsCross.join(', ')}`);
+		assert.ok(wordsCross.includes('solsticeunit'), `cross-drive parent missing: ${wordsCross.join(', ')}`);
+		assert.ok(scrub({ ...CLEAN, title: 'NorthstarClient guard blocked' }, wordsCross).some((w) => /names this project/.test(w)));
+	} else {
+		const otherRoot = '/srv/NorthstarClient/SolsticeUnit/portal';
+		const wordsOther = knownWords(otherRoot, home);
+		assert.ok(wordsOther.includes('northstarclient'), `outside-home parent missing: ${wordsOther.join(', ')}`);
+		assert.ok(wordsOther.includes('solsticeunit'), `outside-home parent missing: ${wordsOther.join(', ')}`);
+	}
 });
