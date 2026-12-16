@@ -473,6 +473,7 @@
     "tests/kit-sweep-outcome.test.mjs",
     "tests/loop.test.mjs",
     "tests/map-merge-parity.test.mjs",
+    "tests/merge-gate-server.test.mjs",
     "tests/model-table.test.mjs",
     "tests/pin-check.test.mjs",
     "tests/plan-graph.test.mjs",
