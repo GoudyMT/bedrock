@@ -399,13 +399,23 @@ function dualProseWords(body) {
 		.join('\n');
 	return text.split(/\s+/).filter(Boolean).length;
 }
-// A bar is 10 cells, "#" filled to the after value's share of the larger of before and after. Measured numbers only.
+// Measured finite numbers carry a signed delta and direction (up or down) without ASCII bars.
 const barMetric = (m) => Boolean(m) && m.basis === 'measured' && typeof m.before === 'number' && typeof m.after === 'number' && Number.isFinite(m.before) && Number.isFinite(m.after);
-export function barOf(m) {
-	const top = Math.max(Math.abs(m.before), Math.abs(m.after));
-	const n = top === 0 ? 0 : Math.round((10 * Math.abs(m.after)) / top);
-	return `[${'#'.repeat(n)}${'.'.repeat(10 - n)}]`;
-}
+const isFlatMetric = (m) => {
+	if (!m || m.before === undefined || m.after === undefined) return false;
+	if (typeof m.before === 'number' && typeof m.after === 'number') return Number.isFinite(m.before) && Number.isFinite(m.after) && m.before === m.after;
+	if (typeof m.before === 'string' && typeof m.after === 'string') return m.before.trim().toLowerCase() === m.after.trim().toLowerCase();
+	return false;
+};
+const isRecallScoreMetric = (m) => {
+	if (!m || typeof m !== 'object') return false;
+	const name = String(m.name || '');
+	if (/\b(?:wording|behaviou?r)\s+recall\b/i.test(name)) return true;
+	if (!/\brecall\b/i.test(name)) return false;
+	if (/\b(?:latency|duration|time|seconds?|minutes?|ms|cost|tokens?|calls?|runs?)\b/i.test(`${name} ${m.unit ?? ''}`)) return false;
+	const ctx = `${name} ${m.unit ?? ''} ${m.before ?? ''} ${m.after ?? ''} ${m.source ?? ''}`;
+	return /\bof\s+\d+\b/i.test(ctx) || /recall-scores\.md/i.test(ctx) || /\b(?:pass(?:es|ed)?|scores?)\b/i.test(ctx);
+};
 export const NO_TEST = 'no test: no real input';
 export const TEST_KEY = /^tests\/[^:\s]+\.test\.mjs::\S/;
 // An item's test or tests entry: a string, exact, with no space around it and no glob, regex or group character in its
@@ -731,6 +741,7 @@ function cardProblems(rec, opts = {}) {
 	const need = (cond, what) => { if (!cond) out.push(what); };
 	const text = (v) => typeof v === 'string' && v.trim().length > 0;
 	const from21 = atLeast(rec, 2, 1);
+	const from23 = atLeast(rec, 2, 3);
 	if (rec.buildTitle !== undefined || from21) out.push(...buildTitleFaults(rec.buildTitle));
 	need(rec.cardFormat === undefined || ['value', 'dual'].includes(rec.cardFormat), `cardFormat "${rec.cardFormat}" is not value or dual`);
 	const cfgFormat = configCardFormat(root);
@@ -759,8 +770,12 @@ function cardProblems(rec, opts = {}) {
 			(Array.isArray(card.metrics) ? card.metrics : []).forEach((m, i) => {
 				need(m && typeof m === 'object' && text(m.name) && ['measured', 'modeled', 'code'].includes(m.basis) && text(m.source), `card metric ${i + 1} needs a name, a basis (measured, modeled or code) and a source`);
 				need(m && typeof m === 'object' && m.before !== undefined && m.after !== undefined, `card metric ${i + 1} needs a before and an after`);
-				// A measured metric is drawn as a bar, so its numbers are finite and its source names the receipt they came from.
+				// A measured metric carries finite numbers and a source naming the receipt they came from.
 				if (m && m.basis === 'measured') need([m.before, m.after].every((v) => typeof v === 'number' && Number.isFinite(v)) && text(m.source), `card metric ${i + 1} is measured: its before and after are finite numbers and its source names the receipt`);
+				if (from23) {
+					need(!isFlatMetric(m), `card metric ${i + 1} is flat (before equals after): omit unchanged metrics`);
+					need(!isRecallScoreMetric(m), `card metric ${i + 1} is a recall pass score: keep recall scores in Safety/Verification only`);
+				}
 				need(!m || m.unit === undefined || (typeof m.unit === 'string' && !/[\n|]/.test(m.unit)), `card metric ${i + 1} unit is not one plain word`);
 				need(!m || !text(m.name) || (m.name.length <= 60 && !/[\n|#]/.test(m.name)), `card metric ${i + 1} name is not one plain line within 60 characters`);
 			});
@@ -903,13 +918,13 @@ export function changelog(rec, opts = {}) {
 	return lines.join('\n');
 }
 
-// A metric line: a measured finite number carries its bar, change and direction; any other basis says what it is.
+// A metric line: a measured finite number carries its change and direction without ASCII bars; any other basis says what it is.
 const plainNumber = (n) => String(Number(n.toFixed(4)));
 function metricLine(m) {
 	const unit = m.unit ? ` ${m.unit}` : '';
 	if (!barMetric(m)) return `- **${m.name}:** ${m.before} to ${m.after}${unit} (${m.basis}: ${m.source})`;
 	const d = m.after - m.before;
-	return `- **${m.name}:** ${barOf(m)} ${m.before} to ${m.after}${unit} (${d > 0 ? '+' : ''}${plainNumber(d)}${unit}, ${d > 0 ? 'up' : d < 0 ? 'down' : 'flat'}; measured: ${m.source})`;
+	return `- **${m.name}:** ${m.before} to ${m.after}${unit} (${d > 0 ? '+' : ''}${plainNumber(d)}${unit}, ${d > 0 ? 'up' : 'down'}; measured: ${m.source})`;
 }
 
 // PR Body v4 (dual audience): the human half (title, two-sentence brief, Visuals, numbered sections, safety), the exact
@@ -922,7 +937,8 @@ function dualBody(rec, render, standard) {
 	const safety = (rec.release && rec.release.safety) || rec.upgrading || 'Run `install user` first, then `install project` in each project.';
 	const out = [`## ${rec.buildTitle} (v${rec.version})`, '', card.brief.trim(), '', '### Visuals', ''];
 	for (const v of card.visuals) out.push(`What to look at: ${v.look.trim()}`, '', `![${v.alt}](${v.src})`, '');
-	if ((card.metrics || []).length) out.push(...card.metrics.map(metricLine), '');
+	const shownMetrics = (Array.isArray(card.metrics) ? card.metrics : []).filter((m) => !isFlatMetric(m));
+	if (shownMetrics.length) out.push(...shownMetrics.map(metricLine), '');
 	card.areas.forEach((a, i) => {
 		const areaLines = [`### ${i + 1}. ${a.title.trim()}`, '', `- What: ${a.what.trim()}`, `- Why: ${a.why.trim()}`, `- Before: ${a.before.trim()}`, `- After: ${a.after.trim()}`];
 		if (typeof a.impact === 'string' && a.impact.trim()) areaLines.push(`- Impact: ${a.impact.trim()}`);
