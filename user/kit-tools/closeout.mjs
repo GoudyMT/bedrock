@@ -7,7 +7,9 @@
 // The root is --root, else KIT_RECORD_ROOT, else the repo top of the cwd. Problems go to stderr, one per line, and exit 1;
 // a clean check exits 0. A failing check appends one line {at, hook, cause} to <git common dir>/kit-guard-open.log.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import safeSpawn from './safe-spawn.cjs';
@@ -448,9 +450,12 @@ function problemsIn(root) {
 	if (head !== null) {
 		const owned = cf ? cf.lines : [];
 		for (const tip of tips) problems.push(...gateProblems(root, head, tip, owned, underSquash));
-		// The build's own PR_BASE is compared from as well: it holds files made after the sweep, which the usual start does
-		// not have, and a second comparison can only add problems.
-		for (const base of [prBase || squash || head, ...(own ? [named] : [])]) problems.push(...gateProblems(root, base, end, owned));
+		// Compare from head (excluding main's own changes when PR_BASE is set) so CI with PR_BASE and local runs without
+		// PR_BASE catch the same post-sweep gate loosenings, while still comparing from PR_BASE (or a branch PR_BASE).
+		const bases = squash !== null
+			? [[prBase || squash, null]]
+			: [[head, prBase], ...(prBase ? [[prBase, null]] : []), ...(own ? [[named, null]] : [])];
+		for (const [base, baseMain] of bases) problems.push(...gateProblems(root, base, end, owned, baseMain));
 	}
 	// Two tips of one tier may share a fault: it is told once.
 	return [...new Set(problems)];
@@ -462,23 +467,167 @@ const proofOk = (line, acts, grant) => {
 	const p = line.proof;
 	return !!p && typeof p === 'object' && typeof p.session === 'string' && p.session !== '' && p.id === grant && acts.includes(p.act) && Number.isFinite(p.at);
 };
-// The pop-up the proof names is re-read from proof.session: the answer must be the grant's accepted Yes, to the proof's act, at
-// the proof's time (K399 U22, 06:52Z ruling 4). A record that cannot be read fails, except in GitHub Actions (ruling 6), where
-// the proof is checked for consistency only: there is no pop-up record in CI, and the cifix record has one writer, ci-fix.mjs.
+const YES_LABEL = /^yes(\s*\(recommended\))?$/i;
+const squashText = (s) => String(s).replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').trim();
+const codeSpans = (q) => [...String(q || '').matchAll(/`([^`]+)`/g)].map((m) => squashText(m[1]));
+const kitGrantHash = (g) => crypto.createHash('sha256').update(JSON.stringify(['kit-grant/2', g.id, g.session, g.provider || '', g.conversationId || '', g.tool, g.act, g.card, g.at])).digest('hex');
+
+// Locate a T3/Antigravity brain transcript for session id safely (symlink-checked via agy-adapter.cjs).
+function brainTranscriptFor(sid) {
+	if (!sid || typeof sid !== 'string') return '';
+	let resolveBrainTranscript;
+	try { ({ resolveBrainTranscript } = require('./agy-adapter.cjs')); } catch { return ''; }
+	if (typeof resolveBrainTranscript !== 'function') return '';
+	const homeDir = os.homedir();
+	const bases = [];
+	if (process.env.ANTIGRAVITY_APP_DATA) bases.push(process.env.ANTIGRAVITY_APP_DATA);
+	bases.push(path.join(homeDir, '.gemini', 'antigravity'));
+	const t3Agy = path.join(homeDir, '.t3', 'userdata', 'providers', 'antigravity');
+	try {
+		const st = fs.lstatSync(t3Agy);
+		if (st.isDirectory() && !st.isSymbolicLink()) {
+			for (const entry of fs.readdirSync(t3Agy).sort()) {
+				const cand = path.join(t3Agy, entry, 'antigravity-acp');
+				try {
+					const cst = fs.lstatSync(cand);
+					if (cst.isDirectory() && !cst.isSymbolicLink()) bases.push(cand);
+				} catch { /* skip unreadable subdir */ }
+			}
+		}
+	} catch { /* no T3 antigravity userdata */ }
+	for (const appDataDir of bases) {
+		const found = resolveBrainTranscript(sid, { appDataDir, homeDir, env: process.env });
+		if (found) return found;
+	}
+	return '';
+}
+
+// Parse an Antigravity/T3 brain transcript JSONL for the latest answered ask_question / AskUserQuestion pop-up matching acts.
+function brainPopUpAnswer(file, acts) {
+	let lines;
+	let ownerYes;
+	try {
+		ownerYes = require('./owner-yes.cjs');
+		lines = ownerYes.tailLines(file);
+	} catch { return null; }
+	const want = acts.map((a) => ({ raw: a, norm: squashText(a) }));
+	const asked = new Map();
+	let best = null;
+	const recordAnswer = (callId, qs, answers, at) => {
+		if (!Array.isArray(qs) || !answers || typeof answers !== 'object' || !Number.isFinite(at)) return;
+		for (const [k, q] of qs.entries()) {
+			if (!q || typeof q.question !== 'string') continue;
+			const labels = (Array.isArray(q.options) ? q.options : []).map((o) => (typeof o === 'string' ? o : String((o && o.label) || '')));
+			const answer = Array.isArray(answers) ? String(answers[k] ?? '') : String(answers[q.question] ?? '');
+			const twin = qs.filter((x) => x && x.question === q.question).length > 1;
+			const isYes = !twin && YES_LABEL.test(answer) && labels.includes(answer) && labels.some((l) => /^no\b/i.test(l));
+			const qActs = codeSpans(q.question);
+			const matched = want.find((w) => qActs.includes(w.norm));
+			if (!matched) continue;
+			const id = qs.length > 1 ? `${callId}_q${k}` : String(callId);
+			if (!best || at >= best.at) best = { yes: isYes && qActs.length === 1, id, at, act: matched.raw };
+		}
+	};
+	for (const raw of lines) {
+		if (!raw) continue;
+		let e;
+		try { e = JSON.parse(raw); } catch { continue; }
+		if (!e || typeof e !== 'object' || e.isSidechain) continue;
+		// Antigravity/T3 native tool_call / tool_result rows.
+		const topName = String(e.name || (e.toolCall && e.toolCall.name) || '');
+		const topCallId = e.id || e.call_id || e.callId || (e.toolCall && e.toolCall.id) || '';
+		const topArgs = e.args || e.input || (e.toolCall && e.toolCall.args);
+		if ((topName === 'ask_question' || topName === 'AskUserQuestion') && topCallId && topArgs && topArgs.answers === undefined && Array.isArray(topArgs.questions)) {
+			asked.set(String(topCallId), topArgs.questions);
+		}
+		const resCallId = e.call_id || e.callId || e.tool_use_id || '';
+		const topAnswers = e.answers || (e.toolUseResult && e.toolUseResult.answers) || (e.response && e.response.answers);
+		if (resCallId && asked.has(String(resCallId)) && topAnswers && (e.type === 'tool_result' || e.type === 'user' || e.role === 'user')) {
+			const at = typeof e.timestamp === 'number' ? e.timestamp : Date.parse(e.timestamp);
+			recordAnswer(String(resCallId), asked.get(String(resCallId)), topAnswers, at);
+		}
+		// Claude-compatible message.content blocks.
+		const blocks = e.message && Array.isArray(e.message.content) ? e.message.content : [];
+		for (const b of blocks) {
+			if (!b || typeof b !== 'object') continue;
+			if (b.type === 'tool_use' && (b.name === 'AskUserQuestion' || b.name === 'ask_question') && e.type === 'assistant' && b.input && b.input.answers === undefined && Array.isArray(b.input.questions)) {
+				asked.set(String(b.id), b.input.questions);
+			}
+			if (b.type === 'tool_result' && e.type === 'user' && asked.has(String(b.tool_use_id))) {
+				const r = e.toolUseResult || {};
+				if (!ownerYes.YES_RECORD(e) || !r.answers) continue;
+				const at = typeof e.timestamp === 'number' ? e.timestamp : Date.parse(e.timestamp);
+				recordAnswer(String(b.tool_use_id), asked.get(String(b.tool_use_id)), r.answers, at);
+			}
+		}
+	}
+	return best;
+}
+
+// Verify a hash-checked T3/Antigravity owner grant file under <claudeHome>/kit-grants/ when ~/.claude/projects lacks a transcript.
+function kitGrantProof(sid, line, acts, grant) {
+	let ownerYes;
+	try { ownerYes = require('./owner-yes.cjs'); } catch { return false; }
+	const dir = path.join(ownerYes.home(), 'kit-grants');
+	try {
+		if (ownerYes.throughLink(dir) || !fs.lstatSync(dir).isDirectory()) return false;
+		const wantActs = acts.map(squashText);
+		const wantAct = squashText(line.proof.act);
+		for (const name of fs.readdirSync(dir).filter((n) => ownerYes.GRANT_FILE.test(n)).sort()) {
+			const file = path.join(dir, name);
+			try {
+				const st = fs.lstatSync(file);
+				if (!st.isFile() || st.isSymbolicLink() || st.size > 64 * 1024) continue;
+				const g = JSON.parse(fs.readFileSync(file, 'utf8'));
+				if (!g || g.id !== name.slice(0, -5) || g.hash !== kitGrantHash(g) || typeof g.act !== 'string') continue;
+				if (g.session !== sid && g.conversationId !== sid) continue;
+				if (g.id !== grant && g.card !== grant) continue;
+				const gAct = squashText(g.act);
+				if (gAct !== wantAct || !wantActs.includes(gAct)) continue;
+				const at = Date.parse(g.at);
+				if (Number.isFinite(at) && at === line.proof.at) return true;
+			} catch { /* skip unreadable grant file */ }
+		}
+	} catch { return false; }
+	return false;
+}
+
+// The pop-up the proof names is re-read from proof.session: first from Claude Code's ~/.claude/projects transcript, else
+// off-CI from T3/Antigravity brain transcript or hash-verified kit-grants provenance, else consistency-only in GitHub Actions
+// (K399 U22 ruling 4/6; v2.3.0 Step 6 F2).
 const liveProof = (root, line, acts, grant) => {
 	const sid = line.proof.session;
-	if (!popUpReadable(root, sid)) return process.env.GITHUB_ACTIONS === 'true';
-	const ans = popUpAnswer(acts, root, sid);
-	if (!ans || !ans.yes || ans.id !== grant || ans.at !== line.proof.at || ans.act !== line.proof.act) return false;
-	return !revokedNow(root, line.proof, acts);
+	if (popUpReadable(root, sid)) {
+		const ans = popUpAnswer(acts, root, sid);
+		if (!ans || !ans.yes || ans.id !== grant || ans.at !== line.proof.at || ans.act !== line.proof.act) return false;
+		return !revokedNow(root, line.proof, acts);
+	}
+	const brainFile = brainTranscriptFor(sid);
+	if (brainFile) {
+		const ans = brainPopUpAnswer(brainFile, acts);
+		if (!ans || !ans.yes || ans.id !== grant || ans.at !== line.proof.at || ans.act !== line.proof.act) return false;
+		return !revokedNow(root, line.proof, acts);
+	}
+	if (kitGrantProof(sid, line, acts, grant)) return !revokedNow(root, line.proof, acts);
+	return process.env.GITHUB_ACTIONS === 'true';
 };
 // A newer answer in the current session's record that is not a Yes, to any spelling the grant accepts, revokes the proof
 // (K399 U22, 06:52Z ruling 7; K445). No current session, or one whose record cannot be read, revokes nothing.
 const revokedNow = (root, proof, acts) => {
 	const cur = process.env.CLAUDE_CODE_SESSION_ID;
-	if (!cur || !popUpReadable(root, cur)) return false;
-	const later = popUpAnswer(acts, root, cur);
-	return !!later && !later.yes && later.at > proof.at;
+	if (cur && popUpReadable(root, cur)) {
+		const later = popUpAnswer(acts, root, cur);
+		if (later && !later.yes && later.at > proof.at) return true;
+	}
+	const agyCur = process.env.ANTIGRAVITY_CONVERSATION_ID;
+	if (agyCur) {
+		const brainFile = brainTranscriptFor(agyCur);
+		if (brainFile) {
+			const later = brainPopUpAnswer(brainFile, acts);
+			if (later && !later.yes && later.at > proof.at) return true;
+		}
+	}
+	return false;
 };
 // A sha that names a commit of this branch's history: a full sha that is an ancestor of HEAD (git merge-base through the safe call).
 const inHistory = (root, sha) => /^[0-9a-f]{40}$/i.test(String(sha)) && safeSpawn.gitRead(root, ['merge-base', '--is-ancestor', String(sha), 'HEAD'], { encoding: 'utf8' }).status === 0;

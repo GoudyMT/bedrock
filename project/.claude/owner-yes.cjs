@@ -391,13 +391,14 @@ function pushGrant(ref, sessionId, kind = '', common = '', repo = process.cwd(),
 // prints the act ("sweep yes <code>"), the lead quotes it in a pop-up, and the owner's tap is the yes.
 // keys: precomputed folder keys read as given (lowercase, no walk above, no realpath of a built path); faults: an array that
 // receives each read error other than ENOENT. Without them the folder and each one above it are read, as before.
-function sessionYeses(sessionId, repo, { all = false, keys: given, faults } = {}) {
+function sessionYeses(sessionId, repo, { all = false, keys: given, faults, exact = false, claudeHome } = {}) {
 	if (!/^[0-9a-f-]{36}$/i.test(String(sessionId || ''))) return [];
-	const root = path.join(home(), 'projects');
+	const base = INSTALLED_HOME.startsWith('{' + '{') && claudeHome ? claudeHome : home();
+	const root = path.join(base, 'projects');
 	const key = (p) => path.resolve(p).replace(/[^A-Za-z0-9]/g, '-').toLowerCase();
 	let real = repo;
 	try { real = fs.realpathSync.native(repo); } catch { /* as given */ }
-	const keys = Array.isArray(given) ? given.map((k) => String(k).toLowerCase()) : above(real).map(key);
+	const keys = Array.isArray(given) ? given.map((k) => String(k).toLowerCase()) : exact ? [key(real)] : above(real).map(key);
 	const fault = (e) => { if (Array.isArray(faults) && e && e.code !== 'ENOENT') faults.push(e.code || 'error'); };
 	let dirs = [];
 	try { dirs = fs.readdirSync(root).filter((d) => keys.includes(d.toLowerCase())); } catch (e) { fault(e); return []; }
@@ -412,15 +413,17 @@ function sessionYeses(sessionId, repo, { all = false, keys: given, faults } = {}
 // Every answer the owner gave to one act after a time (with act null, to any pop-up), oldest first, a No included:
 // { at, yes, answer }. For the loop's plan shadow (T7 slice 2), which counts a plan the owner answered No to as a
 // disagreement, and (K210) reads what a No said to match it against the risks the verdict named.
-function sessionAnswers(act, { since = 0, sessionId = process.env.CLAUDE_CODE_SESSION_ID, repo = process.cwd(), keys, faults } = {}) {
-	return sessionYeses(sessionId, repo, { all: true, keys, faults }).filter((y) => y.at > since && (act === null || y.acts.includes(squash(act)))).map((y) => ({ at: y.at, yes: y.yes, answer: y.answer })).sort((a, b) => a.at - b.at);
+function sessionAnswers(act, { since = 0, sessionId = process.env.CLAUDE_CODE_SESSION_ID, repo = process.cwd(), keys, faults, exact = false } = {}) {
+	if (typeof since !== 'number' || !Number.isFinite(since)) return [];
+	return sessionYeses(sessionId, repo, { all: true, keys, faults, exact }).filter((y) => y.at > since && (act === null || y.acts.includes(squash(act)))).map((y) => ({ at: y.at, yes: y.yes, answer: y.answer })).sort((a, b) => a.at - b.at);
 }
 // The owner's latest answer to one act after a time, as the guards read it: { at, yes, single, tap } or null. single is
 // whether the question quoted this act alone (the build 13 sweep: the loop took any Yes, the newest even after a No, and
 // a question quoting several acts as a Yes to each).
-function sessionLatest(act, { since = 0, sessionId = process.env.CLAUDE_CODE_SESSION_ID, repo = process.cwd(), keys, faults } = {}) {
+function sessionLatest(act, { since = 0, sessionId = process.env.CLAUDE_CODE_SESSION_ID, repo = process.cwd(), keys, faults, exact = false } = {}) {
+	if (typeof since !== 'number' || !Number.isFinite(since)) return null;
 	let best = null;
-	for (const y of sessionYeses(sessionId, repo, { all: true, keys, faults })) if (y.at > since && y.acts.includes(squash(act)) && (!best || y.at >= best.at)) best = { at: y.at, yes: y.yes, single: y.acts.length === 1, tap: `${sessionId}:${y.id}` };
+	for (const y of sessionYeses(sessionId, repo, { all: true, keys, faults, exact })) if (y.at > since && y.acts.includes(squash(act)) && (!best || y.at >= best.at)) best = { at: y.at, yes: y.yes, single: y.acts.length === 1, tap: `${sessionId}:${y.id}` };
 	return best;
 }
 // Whether this session's transcript is longer than the part the readers read, so an old answer may be out of sight.
@@ -435,10 +438,13 @@ function sessionCut(sessionId, repo) {
 	try { dirs = fs.readdirSync(root).filter((d) => keys.includes(d.toLowerCase())); } catch { return false; }
 	return dirs.some((d) => { try { return fs.statSync(path.join(root, d, `${sessionId}.jsonl`)).size > TAIL_BYTES; } catch { return false; } });
 }
-function sessionYes(act, { since = 0, sessionId = process.env.CLAUDE_CODE_SESSION_ID, repo = process.cwd() } = {}) {
+function sessionYes(act, { since = 0, sessionId = process.env.CLAUDE_CODE_SESSION_ID, repo = process.cwd(), now = Date.now(), keys, faults, exact = true, claudeHome } = {}) {
+	if (typeof since !== 'number' || !Number.isFinite(since) || typeof now !== 'number' || !Number.isFinite(now)) return null;
+	const target = squash(act);
 	let best = null;
-	for (const y of sessionYeses(sessionId, repo)) if (y.at > since && y.acts.includes(squash(act)) && (!best || y.at >= best.at)) best = { at: y.at, tap: `${sessionId}:${y.id}` };
-	return best;
+	for (const y of sessionYeses(sessionId, repo, { all: true, keys, faults, exact, claudeHome })) if (y.at > since && y.acts.includes(target) && (!best || y.at >= best.at)) best = y;
+	if (!best || !best.yes || best.acts.length !== 1 || now - best.at < 0 || now - best.at > FRESH_MS) return null;
+	return { at: best.at, tap: `${sessionId}:${best.id}`, id: best.id, text: best.text };
 }
 
 // M7 (additive): the owner's passkey tap, asked of the kit-approve.cjs in the Claude folder with no session transcript
@@ -837,4 +843,4 @@ if (require.main === module && process.argv[2] === '--push-spend') {
 	process.exitCode = shellSessions().some(({ sessionId, provider }) => pushSpend({ ids, sessionId, provider }).ok) ? 0 : 1;
 }
 
-module.exports = { YES_RECORD, yesCanary, home, ownerYes, actText, howToAsk, askText, yesText, neverText, heldText, pushGrant, grantsRef, sessionYes, passkeyApproval, passkeyApproved, sessionAnswers, sessionLatest, sessionCut, unquotedYes, sessionGap, tailLines, FRESH_MS, recordOf, parseAct, recordYes, logOpen, OUTWARD_TOOLS, MCP_PREFIX, GRANT_FILE, CONVERSATION_ID, SKEW_MS, throughLink, pushCheck, pushSpend };
+module.exports = { YES_RECORD, yesCanary, home, ownerYes, actText, howToAsk, askText, yesText, neverText, heldText, pushGrant, grantsRef, sessionYeses, sessionYes, passkeyApproval, passkeyApproved, sessionAnswers, sessionLatest, sessionCut, unquotedYes, sessionGap, tailLines, FRESH_MS, recordOf, parseAct, recordYes, logOpen, OUTWARD_TOOLS, MCP_PREFIX, GRANT_FILE, CONVERSATION_ID, SKEW_MS, throughLink, pushCheck, pushSpend };
