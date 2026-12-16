@@ -1,0 +1,21 @@
+{
+  "version": "2.3.1",
+  "head": "0ec3de4883a791a89ef1937ff3e5441b42645dd2",
+  "findings": [
+    { "id": "H1", "severity": "high", "security": false, "owner": false, "text": "Shadow row hash mismatch between scripts/recall.mjs and scripts/order-lint.mjs" },
+    { "id": "H2", "severity": "high", "security": false, "owner": false, "text": "C1 refusal row with recallRuns=0 flagged as permanent violation in scripts/order-lint.mjs" },
+    { "id": "H3", "severity": "high", "security": true, "owner": false, "text": "R7 prompt literal HOST_TAINT false-positives clean answers and hookFaultExit skipped finally in scripts/recall-api-runner.mjs" },
+    { "id": "H4", "severity": "high", "security": true, "owner": false, "text": "Transport validation, trusted KIT authMode, calibrated failover order, and turns/429/exit-4 handling in scripts/recall.mjs" },
+    { "id": "H5", "severity": "high", "security": true, "owner": false, "text": "Anthropic Bearer header for OIDC/OAuth/setup-token and KIT_RECALL_OIDC_TOKEN_* scrub in scripts/recall-auth.mjs" },
+    { "id": "H6", "severity": "high", "security": true, "owner": false, "text": "Isolated child guard-read, session-start kit-hook mode, outbound secret scan, and vendor tool schemas in scripts/recall-api-runner.mjs" },
+    { "id": "H7", "severity": "high", "security": true, "owner": false, "text": "Folded/quoted env reads, PowerShell env: drive, os.getenv, ANTHROPIC_AWS_API_KEY, and kit-probes in project/.claude/guard-read.cjs" },
+    { "id": "H8", "severity": "high", "security": false, "owner": false, "text": "Negative checkCiTrigger/checkMergeGateF1 tests and regular-file symlink/linux 0600 tests in tests/order-lint.test.mjs and tests/recall-auth.test.mjs" },
+    { "id": "H9", "severity": "high", "security": true, "owner": false, "text": "Guard-outward snag-gate clear/record and latch write denial plus CLI cwd/--wt check in project/.claude/snag-gate.cjs" },
+    { "id": "H10", "severity": "high", "security": true, "owner": false, "text": "Default-branch origin/main and main config pinning before HEAD in project/.claude/snag-gate.cjs" },
+    { "id": "H11", "severity": "high", "security": false, "owner": false, "text": "Remove hookFault mask from OTHER_GUARD and add real shadow, same-WT push, and wrapper tests" },
+    { "id": "H12", "severity": "high", "security": true, "owner": false, "text": "Canonical brain roots first, in-repo env override refusal, and strict native ask/answer and grant freshness in user/kit-tools/closeout.mjs" },
+    { "id": "H13", "severity": "high", "security": true, "owner": false, "text": "Live PR draft state check via gh api on draft-era workflow reruns in .github/workflows/ci.yml" },
+    { "id": "H14", "severity": "high", "security": false, "owner": false, "text": "Added convert_to_draft ordering and unreadable timestamp tests in tests/merge-gate.test.mjs" }
+  ],
+  "tickets": ["H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8", "H9", "H10", "H11", "H12", "H13", "H14"]
+}

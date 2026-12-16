@@ -1,0 +1,10 @@
+{
+  "version": "2.3.1",
+  "defaultFlips": [],
+  "deprecatedFlags": [],
+  "requiredCmdUpdates": [
+    "scripts/kit.mjs scrub now respects .gitignore and .git/info/exclude by default; pass --include-ignored for a full walk",
+    "user/kit-tools/board.mjs adds open --build-key <key> for silent daemon launch"
+  ],
+  "noDefaultFlipReason": "All v2.3.1 immediate-patch shadow gates (dashboard feed, git-aware scrub, clean-room HTTPS recall, draft-PR CI order, PR metrics cleanup, snag gate) ship without flipping prior user-facing defaults; existing CLI recall, board detached fallback, and historical build-record validation remain intact."
+}

@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.3.1 - 2026-12-16
+
+Hardens post-Warm-Lane Pipelining operations with a silent dashboard daemon feed, git-aware scrub, clean-room HTTPS recall, draft-PR CI before recall, live consent/scrub fixes, barless PR metrics, an armed-worktree snag gate, and v2.3.0 Step 6 rollovers.
+
+### Added
+- Adds silent Windows WMI dashboard launch, `build-stage` event kind, lock retry, 12-point stage hooks, and `snag-gate.cjs` cross-worktree push protection.
+
+### Changed
+- Makes `kit.mjs` `scrub()` git-aware with fail-closed fallback, adds `recall-api-runner.mjs` and `recall-auth.mjs` four-vendor spares in shadow mode, and flips draft-PR full CI ahead of recall with `order-lint.mjs` and `merge-gate.mjs` F1.
+
+### Fixed
+- Hardens `kit-report.mjs`, `owner-yes.cjs`, and `report-scrub.mjs` consent and scrubbing, drops ASCII bars and flat rows from `>= 2.3.0` PR cards, and closes v2.3.0 Step 6 rollovers.
+
 ## 2.3.0 - Warm-Lane Pipelining (2026-12-15)
 
 Adds Warm-Lane Pipelining: bounded four-lane worktree pipelining, cache-keeper golden line, hardened file locks, faster recall gates, and release parity.

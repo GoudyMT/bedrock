@@ -275,6 +275,7 @@
     "tests/kit-recall.test.mjs",
     "tests/kit-sweep-budget.test.mjs",
     "tests/mine-rules.test.mjs",
+    "tests/recall-api-runner.test.mjs",
     "tests/recall-arms.test.mjs",
     "tests/recall-behave.test.mjs",
     "tests/run-records-kept.test.mjs"
@@ -622,7 +623,9 @@
     "tests/link-scan.test.mjs",
     "tests/owner-proof.test.mjs",
     "tests/pre-grade.test.mjs",
+    "tests/recall-api-runner.test.mjs",
     "tests/recall-arms.test.mjs",
+    "tests/recall-auth.test.mjs",
     "tests/recall-behave.test.mjs",
     "tests/recall-ci.test.mjs",
     "tests/resume-packet.test.mjs",
