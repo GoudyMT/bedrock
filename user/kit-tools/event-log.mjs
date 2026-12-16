@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { EVENT_MAX_BYTES, MSG_MAX, activeLeases, leaseCap, validateEvent } from './contracts.mjs';
+import { BUILD_STAGE_MAX_BYTES, EVENT_MAX_BYTES, MSG_MAX, activeLeases, leaseCap, validateEvent } from './contracts.mjs';
 
 export const LEASE_TTL_MS = 15 * 60 * 1000;
 export const LOCK_TIMEOUT_MS = 3000;
@@ -20,6 +20,8 @@ const EVENTS = 'kit-events.jsonl';
 const LEASES = 'kit-leases.json';
 const SPEND = 'kit-spend-state.json';
 const RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
+const BEST_EFFORT_TRIES = 5;
 const lockCore = createRequire(import.meta.url)('./lock-core.cjs');
 // A swarm call that only reads or renames starts no agent: it costs no spawn and writes no row.
 const SKIPPED_ACTIONS = new Set(['status', 'models', 'title', 'kill']);
@@ -39,8 +41,36 @@ const isoNow = () => new Date().toISOString();
  * Returns:
  *     fn's value (a promise when fn's is one)
  */
-export function withEventsLock(common, fn) {
-	return lockCore.withLock({ common, name: LOCK, kind: 'events', waitMs: LOCK_TIMEOUT_MS }, fn);
+export function withEventsLock(common, fn, opts = {}) {
+	const waitMs = opts && Number.isFinite(opts.waitMs) && opts.waitMs >= 0 ? opts.waitMs : LOCK_TIMEOUT_MS;
+	const acquire = opts && typeof opts._withLock === 'function' ? opts._withLock : lockCore.withLock;
+	const deadline = Date.now() + waitMs;
+	for (let attempt = 0; ; attempt++) {
+		let ran = false;
+		const remaining = Math.max(0, deadline - Date.now());
+		try {
+			return acquire({ common, name: LOCK, kind: 'events', waitMs: remaining }, (handle) => {
+				ran = true;
+				return fn(handle);
+			});
+		} catch (e) {
+			if (ran || (e && e.hookFault) || !e || !RETRY_CODES.has(e.code) || Date.now() >= deadline) throw e;
+			const backoff = Math.min(100, 10 * (attempt + 1) + Math.floor(Math.random() * 15));
+			sleep(Math.min(backoff, Math.max(1, deadline - Date.now())));
+		}
+	}
+}
+
+function appendLineWithRetry(file, line) {
+	for (let i = 0; ; i++) {
+		try {
+			fs.appendFileSync(file, line);
+			return;
+		} catch (e) {
+			if (!e || !RETRY_CODES.has(e.code) || i >= 10) throw e;
+			sleep(15 * (i + 1));
+		}
+	}
 }
 
 // Writes a file whole: a temp file in the same folder, then a rename over the target, retried where Windows holds the target.
@@ -192,8 +222,58 @@ export function appendEvent(common, row) {
 	const full = { ...row, at: row && row.at !== undefined ? row.at : isoNow() };
 	const verdict = validateEvent(full);
 	if (!verdict.ok) throw new Error(`event refused: ${verdict.errors.join('; ')}`);
-	withEventsLock(common, () => fs.appendFileSync(path.join(common, EVENTS), `${JSON.stringify(full)}\n`));
+	withEventsLock(common, () => appendLineWithRetry(path.join(common, EVENTS), `${JSON.stringify(full)}\n`));
 	return full;
+}
+
+/**
+ * Best-effort event writer for mechanical build-stage hooks: never throws, skips CI/test/KIT_NO_DASHBOARD=1,
+ * enforces pure ASCII <= 400 B rows, and retries transient lock timeouts or Windows EPERM/EACCES/EBUSY up to 5 times.
+ *
+ * Args:
+ *     common: the git common folder
+ *     row: the event row object
+ *     opts: optional { env, tries, _append }
+ *
+ * Returns:
+ *     { ok: true, row }, { ok: false, skipped: true }, or { ok: false, reason }
+ */
+export function appendEventBestEffort(common, row, opts = {}) {
+	try {
+		const env = opts && typeof opts === 'object' && opts.env ? opts.env : process.env;
+		if (env.CI || env.GITHUB_ACTIONS || env.NODE_TEST_CONTEXT || env.KIT_NO_DASHBOARD === '1') {
+			return { ok: false, skipped: true };
+		}
+		if (typeof common !== 'string' || common === '') return { ok: false, reason: 'no common directory' };
+		if (!row || typeof row !== 'object' || Array.isArray(row)) return { ok: false, reason: 'event is not an object' };
+		const full = { ...row, at: row.at !== undefined ? row.at : isoNow() };
+		const verdict = validateEvent(full);
+		if (!verdict.ok) return { ok: false, reason: verdict.errors.join('; ') };
+		const line = JSON.stringify(full);
+		if (!PRINTABLE_ASCII.test(line)) return { ok: false, reason: 'event holds non-ASCII text' };
+		if (Buffer.byteLength(line) > BUILD_STAGE_MAX_BYTES) return { ok: false, reason: `event exceeds ${BUILD_STAGE_MAX_BYTES} bytes` };
+		const tries = opts && Number.isInteger(opts.tries) && opts.tries >= 1 ? opts.tries : BEST_EFFORT_TRIES;
+		const writeFn = opts && typeof opts._append === 'function' ? opts._append : appendEvent;
+		for (let i = 0; i < tries; i++) {
+			try {
+				const written = writeFn(common, full);
+				return { ok: true, row: written };
+			} catch (e) {
+				if (e && e.hookFault) return { ok: false, reason: String(e.message || e.code || 'hook fault') };
+				const retryable = Boolean(e && (
+					RETRY_CODES.has(e.code)
+					|| e.code === 'LOCK_HELD'
+					|| e.code === 'ETIMEDOUT'
+					|| /waited|timed?\s*out/i.test(String(e.message || ''))
+				));
+				if (!retryable || i + 1 >= tries) return { ok: false, reason: e ? String(e.message || e.code || 'write failed') : 'write failed' };
+				sleep(20 + Math.floor(Math.random() * 101));
+			}
+		}
+		return { ok: false, reason: 'write failed' };
+	} catch (e) {
+		return { ok: false, reason: e ? String(e.message || e.code || 'write failed') : 'write failed' };
+	}
 }
 
 /**
