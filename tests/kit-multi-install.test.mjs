@@ -679,3 +679,33 @@ test('SPOF-12 every kit-tools file a pre-push hook loads by path is checked as l
 	assert.ok(rows.length >= 3, `OTHER_GUARD keeps its rows (${rows.length})`);
 	for (const row of rows) assert.match(row, /^\t\t\t\[\/.*\/, \/.*\/, '[^']+'\],?$/, `each OTHER_GUARD row is a command pattern, a held-text pattern and a named reason: ${row}`);
 });
+
+// why: catches git-aware scrub breaking linked worktree .git pointer handling or .git/info/exclude armed hooks
+test('EVT-0441 scrub in a linked git worktree skips .git pointer and info-excluded armed hooks while catching tracked leaks', () => {
+	const root = kitTemp.makeTemp('scrub-wt-pin-');
+	const mainRepo = path.join(root, 'main');
+	const wt = path.join(root, 'wt');
+	const homePath = ['', 'home', 'pat', 'repo'].join('/');
+	fs.mkdirSync(mainRepo);
+	const run = (d, ...a) => {
+		const r = spawnSync('git', ['-C', d, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${a.join(' ')} failed: ${r.stderr}`);
+	};
+	run(mainRepo, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(mainRepo, 'sub'), { recursive: true });
+	fs.writeFileSync(path.join(mainRepo, 'sub', 'tracked.md'), `see ${homePath}\n`);
+	run(mainRepo, 'add', 'sub/tracked.md');
+	run(mainRepo, 'commit', '-q', '-m', 'init');
+	fs.mkdirSync(path.join(mainRepo, '.git', 'info'), { recursive: true });
+	fs.appendFileSync(path.join(mainRepo, '.git', 'info', 'exclude'), '\n.agents/hooks.json\n.claude/settings.local.json\n');
+	run(mainRepo, 'worktree', 'add', '-q', '-b', 'wt-pin', wt);
+	fs.mkdirSync(path.join(wt, '.agents'), { recursive: true });
+	fs.mkdirSync(path.join(wt, '.claude'), { recursive: true });
+	fs.writeFileSync(path.join(wt, '.agents', 'hooks.json'), `{"cmd":"${homePath}/hook.cjs"}\n`);
+	fs.writeFileSync(path.join(wt, '.claude', 'settings.local.json'), `{"dir":"${homePath}"}\n`);
+	assert.deepEqual(kit.scrub({ kit: wt }), [{ file: 'sub/tracked.md', line: 1, kind: 'path' }]);
+	assert.deepEqual(
+		kit.scrub({ kit: wt, includeIgnored: true }).map((h) => h.file).sort(),
+		['.agents/hooks.json', '.claude/settings.local.json', 'sub/tracked.md'],
+	);
+});

@@ -2166,3 +2166,373 @@ test('release-copy install guard checks source signals, directional move, TTY, c
   assert.equal(mod.checkReleaseCopy({ ...baseOpts, kit: onBranch, home: secondClaude, isTTY: false, env: { GITHUB_ACTIONS: 'true' } }).blocked, true, 'second config dir ~/.claude-work is not carved out');
   assert.equal(mod.checkReleaseCopy({ ...baseOpts, kit: onBranch, home: ciProbes, isTTY: false, env: { GITHUB_ACTIONS: 'true', CLAUDECODE: '1' } }).blocked, true, 'CLAUDECODE disables CI carveout');
 });
+
+// why: catches scrub flagging untracked local files ignored by .gitignore such as settings.local.json
+test('EVT-0441 c01: scrub skips untracked files ignored by .gitignore', () => {
+  const dir = makeTemp('scrub-c01-');
+  const homePath = ['', 'home', 'pat', 'repo'].join('/');
+  const run = (...a) => {
+    const r = g(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a);
+    assert.equal(r.status, 0, `git ${a.join(' ')} failed: ${r.stderr}`);
+  };
+  run('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(dir, '.gitignore'), '.claude/settings.local.json\n');
+  fs.writeFileSync(path.join(dir, 'README.md'), 'clean text\n');
+  run('add', '.gitignore', 'README.md');
+  run('commit', '-q', '-m', 'init');
+  fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), `{"dir":"${homePath}"}\n`);
+  assert.deepEqual(scrub({ kit: dir }), []);
+});
+
+// why: catches scrub skipping a tracked file containing a personal path under git-aware mode
+test('EVT-0441 c02: scrub flags tracked files with personal details while skipping .gitignore locals', () => {
+  const dir = makeTemp('scrub-c02-');
+  const homePath = ['', 'home', 'pat', 'repo'].join('/');
+  const run = (...a) => {
+    const r = g(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a);
+    assert.equal(r.status, 0, `git ${a.join(' ')} failed: ${r.stderr}`);
+  };
+  run('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(dir, '.gitignore'), '.claude/settings.local.json\n');
+  fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs', 'tracked-leak.md'), `see ${homePath}\n`);
+  run('add', '.gitignore', 'docs/tracked-leak.md');
+  run('commit', '-q', '-m', 'init');
+  fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), `{"dir":"${homePath}"}\n`);
+  assert.deepEqual(scrub({ kit: dir }), [{ file: 'docs/tracked-leak.md', line: 1, kind: 'path' }]);
+});
+
+// why: catches scrub flagging armed worktree hook files hidden only via common .git/info/exclude
+test('EVT-0441 c03: scrub respects .git/info/exclude in a linked git worktree', () => {
+  const root = makeTemp('scrub-c03-');
+  const mainRepo = path.join(root, 'main');
+  const wt = path.join(root, 'wt');
+  const homePath = ['', 'home', 'pat', 'repo'].join('/');
+  fs.mkdirSync(mainRepo);
+  const run = (d, ...a) => {
+    const r = g(d, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a);
+    assert.equal(r.status, 0, `git ${a.join(' ')} failed: ${r.stderr}`);
+  };
+  run(mainRepo, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(mainRepo, 'README.md'), 'clean\n');
+  run(mainRepo, 'add', 'README.md');
+  run(mainRepo, 'commit', '-q', '-m', 'init');
+  fs.mkdirSync(path.join(mainRepo, '.git', 'info'), { recursive: true });
+  fs.appendFileSync(path.join(mainRepo, '.git', 'info', 'exclude'), '\n.agents/hooks.json\n');
+  run(mainRepo, 'worktree', 'add', '-q', '-b', 'feat-c03', wt);
+  fs.mkdirSync(path.join(wt, '.agents'), { recursive: true });
+  fs.writeFileSync(path.join(wt, '.agents', 'hooks.json'), `{"cmd":"${homePath}/hook.cjs"}\n`);
+  assert.deepEqual(scrub({ kit: wt }), []);
+});
+
+// why: catches scrub missing untracked non-ignored files when ls-files omits --others
+test('EVT-0441 c04: scrub flags untracked non-ignored files while skipping ignored siblings', () => {
+  const dir = makeTemp('scrub-c04-');
+  const homePath = ['', 'home', 'pat', 'repo'].join('/');
+  const run = (...a) => {
+    const r = g(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a);
+    assert.equal(r.status, 0, `git ${a.join(' ')} failed: ${r.stderr}`);
+  };
+  run('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'ignored.txt\n');
+  run('add', '.gitignore');
+  run('commit', '-q', '-m', 'init');
+  fs.writeFileSync(path.join(dir, 'ignored.txt'), `see ${homePath}\n`);
+  fs.mkdirSync(path.join(dir, 'notes'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'notes', 'untracked-leak.md'), `see ${homePath}\n`);
+  assert.deepEqual(scrub({ kit: dir }), [{ file: 'notes/untracked-leak.md', line: 1, kind: 'path' }]);
+});
+
+// why: catches an adversarial PR hiding a tracked leak by adding its path to .gitignore
+test('EVT-0441 c05: scrub still scans tracked files newly added to .gitignore in a PR', () => {
+  const dir = makeTemp('scrub-c05-');
+  const homePath = ['', 'home', 'pat', 'repo'].join('/');
+  const run = (...a) => {
+    const r = g(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a);
+    assert.equal(r.status, 0, `git ${a.join(' ')} failed: ${r.stderr}`);
+  };
+  run('init', '-q', '-b', 'main');
+  fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs', 'secret.md'), `see ${homePath}\n`);
+  run('add', 'docs/secret.md');
+  run('commit', '-q', '-m', 'init');
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'docs/secret.md\nlocal-ignored.txt\n');
+  fs.writeFileSync(path.join(dir, 'local-ignored.txt'), `see ${homePath}\n`);
+  assert.deepEqual(scrub({ kit: dir }), [{ file: 'docs/secret.md', line: 1, kind: 'path' }]);
+});
+
+// why: catches git-aware scrub skipping force-staged or .git/info/exclude tracked files with leaks
+test('EVT-0441 c06: scrub scans force-staged and info-excluded tracked files while skipping untracked excludes', () => {
+  const dir = makeTemp('scrub-c06-');
+  const homePath = ['', 'home', 'pat', 'repo'].join('/');
+  const run = (...a) => {
+    const r = g(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a);
+    assert.equal(r.status, 0, `git ${a.join(' ')} failed: ${r.stderr}`);
+  };
+  run('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'forced.md\n');
+  fs.writeFileSync(path.join(dir, 'tracked-excl.md'), `see ${homePath}\n`);
+  run('add', '.gitignore', 'tracked-excl.md');
+  run('commit', '-q', '-m', 'init');
+  fs.mkdirSync(path.join(dir, '.git', 'info'), { recursive: true });
+  fs.appendFileSync(path.join(dir, '.git', 'info', 'exclude'), '\ntracked-excl.md\nlocal-excl.md\n');
+  fs.writeFileSync(path.join(dir, 'forced.md'), `see ${homePath}\n`);
+  run('add', '-f', 'forced.md');
+  fs.writeFileSync(path.join(dir, 'local-excl.md'), `see ${homePath}\n`);
+  assert.deepEqual(
+    scrub({ kit: dir }).map((h) => h.file),
+    ['forced.md', 'tracked-excl.md'],
+  );
+});
+
+// why: catches scrub dropping the git ls-tree HEAD union and missing unstaged HEAD blobs
+test('EVT-0441 c07: scrub scans HEAD-only blobs unstaged via git rm --cached and ignored in .gitignore', () => {
+  const dir = makeTemp('scrub-c07-');
+  const homePath = ['', 'home', 'pat', 'repo'].join('/');
+  const run = (...a) => {
+    const r = g(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a);
+    assert.equal(r.status, 0, `git ${a.join(' ')} failed: ${r.stderr}`);
+  };
+  run('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(dir, 'head-leak.md'), `see ${homePath}\n`);
+  run('add', 'head-leak.md');
+  run('commit', '-q', '-m', 'init');
+  run('rm', '--cached', 'head-leak.md');
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'head-leak.md\nuntracked-ign.md\n');
+  fs.writeFileSync(path.join(dir, 'untracked-ign.md'), `see ${homePath}\n`);
+  assert.deepEqual(scrub({ kit: dir }), [{ file: 'head-leak.md', line: 1, kind: 'path' }]);
+});
+
+// why: catches scrub throwing ENOENT on tracked files deleted from disk without staging
+test('EVT-0441 c08: scrub does not crash on a deleted tracked file still listed by git', () => {
+  const dir = makeTemp('scrub-c08-');
+  const homePath = ['', 'home', 'pat', 'repo'].join('/');
+  const run = (...a) => {
+    const r = g(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a);
+    assert.equal(r.status, 0, `git ${a.join(' ')} failed: ${r.stderr}`);
+  };
+  run('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'ign.txt\n');
+  fs.writeFileSync(path.join(dir, 'gone.md'), 'clean\n');
+  fs.writeFileSync(path.join(dir, 'keep.md'), `see ${homePath}\n`);
+  run('add', '.gitignore', 'gone.md', 'keep.md');
+  run('commit', '-q', '-m', 'init');
+  fs.unlinkSync(path.join(dir, 'gone.md'));
+  fs.writeFileSync(path.join(dir, 'ign.txt'), `see ${homePath}\n`);
+  let found;
+  assert.doesNotThrow(() => { found = scrub({ kit: dir }); });
+  assert.deepEqual(found, [{ file: 'keep.md', line: 1, kind: 'path' }]);
+});
+
+// why: catches git ls-files traversing a directory junction to read out-of-tree files
+test('EVT-0441 c09: scrub ignores directory junctions and symlinks pointing outside the kit root', () => {
+  const dir = makeTemp('scrub-c09-');
+  const outside = makeTemp('scrub-c09-out-');
+  const homePath = ['', 'home', 'pat', 'repo'].join('/');
+  const run = (...a) => {
+    const r = g(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a);
+    assert.equal(r.status, 0, `git ${a.join(' ')} failed: ${r.stderr}`);
+  };
+  run('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'ign.txt\n');
+  fs.writeFileSync(path.join(dir, 'in-repo.md'), `see ${homePath}\n`);
+  run('add', '.gitignore', 'in-repo.md');
+  run('commit', '-q', '-m', 'init');
+  fs.writeFileSync(path.join(outside, 'secret.txt'), `see ${homePath}\n`);
+  fs.symlinkSync(outside, path.join(dir, 'linked'), 'junction');
+  fs.writeFileSync(path.join(dir, 'ign.txt'), `see ${homePath}\n`);
+  let found;
+  assert.doesNotThrow(() => { found = scrub({ kit: dir }); });
+  assert.deepEqual(found, [{ file: 'in-repo.md', line: 1, kind: 'path' }]);
+});
+
+// why: catches scrub crashing or missing non-ASCII filenames when git lacks -z NUL output
+test('EVT-0441 c10: scrub handles non-ASCII filenames via -z without C-quoting crashes or misses', () => {
+  const dir = makeTemp('scrub-c10-');
+  const homePath = ['', 'home', 'pat', 'repo'].join('/');
+  const trackedName = 'caf\u00e9-leak.md';
+  const untrackedName = 'na\u00efve-leak.md';
+  const run = (...a) => {
+    const r = g(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a);
+    assert.equal(r.status, 0, `git ${a.join(' ')} failed: ${r.stderr}`);
+  };
+  run('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'ign.txt\n');
+  fs.writeFileSync(path.join(dir, trackedName), `see ${homePath}\n`);
+  run('add', '.gitignore', trackedName);
+  run('commit', '-q', '-m', 'init');
+  fs.writeFileSync(path.join(dir, untrackedName), `see ${homePath}\n`);
+  fs.writeFileSync(path.join(dir, 'ign.txt'), `see ${homePath}\n`);
+  let found;
+  assert.doesNotThrow(() => { found = scrub({ kit: dir }); });
+  assert.deepEqual(found.map((h) => h.file), [trackedName, untrackedName].sort());
+});
+
+// why: catches scrub failing open on git errors or honoring poisoned GIT_DIR or fsmonitor
+test('EVT-0441 c11: scrub fails closed to walkSafe on non-git, subfolder, corrupt git, strips GIT env, and uses NO_PROGRAMS', () => {
+  const homePath = ['', 'home', 'pat', 'repo'].join('/');
+  const runIn = (d, ...a) => {
+    const r = g(d, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a);
+    assert.equal(r.status, 0, `git ${a.join(' ')} failed: ${r.stderr}`);
+  };
+  // 1. Non-git dir fails closed to walkSafe.
+  const nonGit = makeTemp('scrub-c11-nongit-');
+  fs.writeFileSync(path.join(nonGit, 'leak.md'), `see ${homePath}\n`);
+  assert.deepEqual(scrub({ kit: nonGit }), [{ file: 'leak.md', line: 1, kind: 'path' }]);
+
+  // 2. Subfolder of a git repo (toplevel != root) fails closed to walkSafe.
+  const outer = makeTemp('scrub-c11-sub-');
+  runIn(outer, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(outer, '.gitignore'), 'sub/ign.md\n');
+  fs.mkdirSync(path.join(outer, 'sub'));
+  fs.writeFileSync(path.join(outer, 'sub', 'ign.md'), `see ${homePath}\n`);
+  runIn(outer, 'add', '.gitignore');
+  runIn(outer, 'commit', '-q', '-m', 'init');
+  assert.deepEqual(scrub({ kit: path.join(outer, 'sub') }), [{ file: 'ign.md', line: 1, kind: 'path' }]);
+
+  // 3. Unborn git repo (0 commits) still respects .gitignore.
+  const unborn = makeTemp('scrub-c11-unborn-');
+  runIn(unborn, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(unborn, '.gitignore'), 'ign.txt\n');
+  fs.writeFileSync(path.join(unborn, 'ign.txt'), `see ${homePath}\n`);
+  fs.writeFileSync(path.join(unborn, 'real.md'), `see ${homePath}\n`);
+  assert.deepEqual(scrub({ kit: unborn }), [{ file: 'real.md', line: 1, kind: 'path' }]);
+
+  // 4. Poisoned GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE are stripped; NO_PROGRAMS disables core.fsmonitor.
+  const fake = makeTemp('scrub-c11-fake-');
+  runIn(fake, 'init', '-q', '-b', 'main');
+  const real = makeTemp('scrub-c11-real-');
+  runIn(real, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(real, '.gitignore'), 'ign.txt\n');
+  fs.writeFileSync(path.join(real, 'tracked.md'), `see ${homePath}\n`);
+  runIn(real, 'add', '.gitignore', 'tracked.md');
+  runIn(real, 'commit', '-q', '-m', 'init');
+  fs.writeFileSync(path.join(real, 'ign.txt'), `see ${homePath}\n`);
+  const marker = path.join(makeTemp('scrub-c11-fsm-'), 'ran.txt');
+  runIn(real, 'config', 'core.fsmonitor', `node -e "require('fs').writeFileSync(${JSON.stringify(marker)},'1')"`);
+  const poisonedEnv = {
+    ...process.env,
+    GIT_DIR: path.join(fake, '.git'),
+    GIT_WORK_TREE: fake,
+    GIT_INDEX_FILE: path.join(fake, '.git', 'index'),
+  };
+  assert.deepEqual(scrub({ kit: real, env: poisonedEnv }), [{ file: 'tracked.md', line: 1, kind: 'path' }]);
+  assert.equal(fs.existsSync(marker), false, 'core.fsmonitor must not execute under NO_PROGRAMS');
+
+  // 5. Non-unborn repo with corrupt HEAD (ls-tree error) fails closed to walkSafe.
+  fs.writeFileSync(path.join(real, '.git', 'HEAD'), '0'.repeat(40) + '\n');
+  assert.deepEqual(
+    scrub({ kit: real }).map((h) => h.file),
+    ['ign.txt', 'tracked.md'],
+  );
+});
+
+// why: catches a hardcoded filename skip list hiding committed settings.local.json or hooks.json leaks
+test('EVT-0441 c12: scrub flags really committed settings.local.json and hooks.json with no hardcoded skip list', () => {
+  const dir = makeTemp('scrub-c12-');
+  const homePath = ['', 'home', 'pat', 'repo'].join('/');
+  const run = (...a) => {
+    const r = g(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a);
+    assert.equal(r.status, 0, `git ${a.join(' ')} failed: ${r.stderr}`);
+  };
+  run('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'untracked-ign.txt\n');
+  fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
+  fs.mkdirSync(path.join(dir, '.agents'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), `{"p":"${homePath}"}\n`);
+  fs.writeFileSync(path.join(dir, '.agents', 'hooks.json'), `{"p":"${homePath}"}\n`);
+  run('add', '-f', '.gitignore', '.claude/settings.local.json', '.agents/hooks.json');
+  run('commit', '-q', '-m', 'init');
+  fs.writeFileSync(path.join(dir, 'untracked-ign.txt'), `see ${homePath}\n`);
+  assert.deepEqual(
+    scrub({ kit: dir }).map((h) => h.file),
+    ['.agents/hooks.json', '.claude/settings.local.json'],
+  );
+});
+
+// why: catches broken --include-ignored debug walk, SCRUB_SKIP_DIRS drift, or invalid M3 shadow rows
+test('EVT-0441 c13: scrub supports --include-ignored full walk, keeps SCRUB_SKIP_DIRS, and writes <=400B ASCII M3 shadow rows', () => {
+  const dir = makeTemp('scrub-c13-');
+  const homePath = ['', 'home', 'pat', 'repo'].join('/');
+  const run = (...a) => {
+    const r = g(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a);
+    assert.equal(r.status, 0, `git ${a.join(' ')} failed: ${r.stderr}`);
+  };
+  run('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'ignored-dir/\n');
+  fs.mkdirSync(path.join(dir, 'vendor', 'third'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'vendor', 'third', 'README.md'), 'caf\u00e9 note\n');
+  fs.writeFileSync(path.join(dir, 'ok.md'), 'clean\n');
+  run('add', '.gitignore', 'vendor/third/README.md', 'ok.md');
+  run('commit', '-q', '-m', 'init');
+
+  fs.mkdirSync(path.join(dir, 'ignored-dir'), { recursive: true });
+  for (let i = 0; i < 7; i++) {
+    fs.writeFileSync(path.join(dir, 'ignored-dir', `very-long-ignored-file-name-number-${i}-padding.txt`), `see ${homePath}\n`);
+  }
+  fs.writeFileSync(path.join(dir, 'ignored-dir', 'caf\u00e9-extra.txt'), `see ${homePath}\n`);
+
+  const shadowDir = makeTemp('scrub-c13-shadow-');
+  const shadowPath = path.join(shadowDir, 'shadow-evt-0441-scrub-gitignore.jsonl');
+  assert.deepEqual(scrub({ kit: dir, shadowPath }), []);
+
+  // --include-ignored via API runs full walkSafe (flags all 8 ignored files, still skips vendor/).
+  const fullHits = scrub({ kit: dir, includeIgnored: true });
+  assert.equal(fullHits.length, 8, `expected 8 ignored hits, got ${fullHits.length}`);
+  assert.equal(fullHits.some((h) => h.file.startsWith('vendor/')), false, 'SCRUB_SKIP_DIRS vendor stays skipped');
+
+  // --include-ignored via CLI.
+  const cliClean = spawnSync(process.execPath, [path.resolve('scripts/kit.mjs'), 'scrub'], {
+    encoding: 'utf8',
+    env: { ...process.env, KIT_CHECK_ROOT: dir },
+    windowsHide: true,
+  });
+  assert.equal(cliClean.status, 0, `CLI scrub failed: ${cliClean.stdout} ${cliClean.stderr}`);
+  const cliFull = spawnSync(process.execPath, [path.resolve('scripts/kit.mjs'), 'scrub', '--include-ignored'], {
+    encoding: 'utf8',
+    env: { ...process.env, KIT_CHECK_ROOT: dir },
+    windowsHide: true,
+  });
+  assert.equal(cliFull.status, 1, 'CLI scrub --include-ignored must exit 1 on ignored leaks');
+  assert.match(cliFull.stdout, /8 hit\(s\)/);
+
+  // Verify M3 shadow row format contract.
+  assert.equal(fs.existsSync(shadowPath), true, 'shadow JSONL row written');
+  const lines1 = fs.readFileSync(shadowPath, 'utf8').trim().split('\n');
+  assert.equal(lines1.length, 1);
+  assert.ok(Buffer.byteLength(lines1[0], 'utf8') <= 400, `row exceeds 400B: ${Buffer.byteLength(lines1[0], 'utf8')}`);
+  assert.equal(/[^\x00-\x7F]/.test(lines1[0]), false, 'shadow row must be pure ASCII');
+  const row = JSON.parse(lines1[0]);
+  assert.deepEqual(
+    Object.keys(row).sort(),
+    ['at', 'canary', 'crash', 'delta', 'deltaCount', 'fp', 'hookFault', 'rowSha256', 'secMiss'],
+  );
+  assert.equal('evRef' in row, false, 'shadow row must not carry evRef');
+  assert.equal(row.canary, false);
+  assert.equal(row.fp, 0);
+  assert.equal(row.secMiss, 0);
+  assert.equal(row.crash, 0);
+  assert.equal(row.hookFault, 0);
+  assert.equal(row.deltaCount, 8);
+  assert.ok(Array.isArray(row.delta) && row.delta.length <= 5 && row.delta.length > 0, `delta capped <= 5: ${JSON.stringify(row.delta)}`);
+  const { rowSha256, ...body } = row;
+  assert.equal(rowSha256, crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex'));
+
+  // Canary miss check (canary:true on a clean repo records secMiss:1).
+  scrub({ kit: dir, shadowPath, canary: true });
+  const lines2 = fs.readFileSync(shadowPath, 'utf8').trim().split('\n');
+  assert.equal(lines2.length, 2);
+  const canaryRow = JSON.parse(lines2[1]);
+  assert.equal(canaryRow.canary, true);
+  assert.equal(canaryRow.secMiss, 1);
+
+  // Symlinked shadow parent dir must be refused without writing through it.
+  const outsideShadow = makeTemp('scrub-c13-shadow-out-');
+  const linkShadowDir = path.join(shadowDir, 'linked-shadow');
+  fs.symlinkSync(outsideShadow, linkShadowDir, 'junction');
+  const linkedTarget = path.join(linkShadowDir, 'shadow-evt-0441-scrub-gitignore.jsonl');
+  scrub({ kit: dir, shadowPath: linkedTarget });
+  assert.equal(fs.existsSync(path.join(outsideShadow, 'shadow-evt-0441-scrub-gitignore.jsonl')), false, 'must refuse writing shadow row through symlinked dir');
+});
