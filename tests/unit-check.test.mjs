@@ -1360,3 +1360,43 @@ test('unit-check supports Two-Phase RED assertion re-prove receipts and ci-unit-
 	const rebind = spawnSync(process.execPath, [LOCK_MOD, redSha, '--files', 'src/add.mjs', '--lane', 'L2', '--epoch', '4'], { cwd: lockDir, encoding: 'utf8' });
 	assert.equal(rebind.status, 1, `conflicting lane rebind on same WT must exit 1: ${rebind.stdout}${rebind.stderr}`);
 });
+
+// why: catches unit-check failing to emit build-stage outside CI/test or emitting rows under NODE_TEST_CONTEXT
+test('unit-check emits a build-stage event outside CI and test and is a no-op under NODE_TEST_CONTEXT', () => {
+	const dir = kitTemp.makeTemp('uc-emit-');
+	const g = (...a) => spawnSync('git', ['-C', dir, '-c', 'user.name=T', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' });
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'feat/uc-emit'], { cwd: dir, encoding: 'utf8' }).status, 0);
+	fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+	fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'src', 'add.mjs'), BASE_SRC);
+	fs.writeFileSync(path.join(dir, 'tests', 'add.test.mjs'), BASE_FILE);
+	assert.equal(g('add', '.').status, 0);
+	assert.equal(g('commit', '-q', '-m', 'chore: base').status, 0);
+	assert.equal(g('tag', 'base').status, 0);
+	fs.writeFileSync(path.join(dir, 'tests', 'add.test.mjs'), RED_FILE);
+	assert.equal(g('add', '.').status, 0);
+	assert.equal(g('commit', '-q', '-m', 'test: add case').status, 0);
+	fs.writeFileSync(path.join(dir, 'src', 'add.mjs'), GOOD_SRC);
+	assert.equal(g('add', '.').status, 0);
+	assert.equal(g('commit', '-q', '-m', 'fix: implement add').status, 0);
+
+	const eventsFile = path.join(dir, '.git', 'kit-events.jsonl');
+	const envTest = { ...process.env, NODE_TEST_CONTEXT: '1' };
+	delete envTest.CI;
+	delete envTest.GITHUB_ACTIONS;
+	delete envTest.KIT_NO_DASHBOARD;
+	const rSkip = spawnSync(process.execPath, [MODULE, 'base..HEAD', '--repo', dir], { encoding: 'utf8', env: envTest });
+	assert.equal(rSkip.status, 0, rSkip.stdout + rSkip.stderr);
+	assert.equal(fs.existsSync(eventsFile), false, 'unit-check must not write kit-events.jsonl under NODE_TEST_CONTEXT');
+
+	const envLive = { ...process.env };
+	for (const k of ['CI', 'GITHUB_ACTIONS', 'NODE_TEST_CONTEXT', 'KIT_NO_DASHBOARD']) delete envLive[k];
+	const rLive = spawnSync(process.execPath, [MODULE, 'base..HEAD', '--repo', dir], { encoding: 'utf8', env: envLive });
+	assert.equal(rLive.status, 0, rLive.stdout + rLive.stderr);
+	assert.equal(fs.existsSync(eventsFile), true, 'unit-check must emit build-stage event outside CI/test');
+	const rows = fs.readFileSync(eventsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	const row = rows.find((e) => e.kind === 'build-stage' && e.stage === 'unit-check');
+	assert.ok(row, 'must emit unit-check build-stage row');
+	assert.equal(row.buildKey, 'feat-uc-emit');
+	assert.equal(row.detail, 'pass');
+});

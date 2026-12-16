@@ -2359,3 +2359,56 @@ test('plan-check.mjs --preflight records skipLocalGate and ghMock flags in kit-p
 	assert.equal(mocked.skipLocalGate, true, 'combined run records skipLocalGate: true');
 	assert.equal(mocked.ghMock, true, '--gh-mock records ghMock: true');
 });
+
+// why: catches plan-check buildKeyOf producing slash-bearing or over-64-char keys that board.mjs --build-key rejects
+test('plan-check buildKeyOf normalizes slashes, double dots, and long branch names to valid board build keys', async () => {
+	const mod = await import('../user/kit-tools/plan-check.mjs');
+	const boardMod = await import('../user/kit-tools/board.mjs');
+	assert.equal(typeof mod.buildKeyOf, 'function', 'plan-check.mjs must export buildKeyOf');
+	const dir = kitTemp.makeTemp('plan-key-');
+	spawnSync('git', ['init', '-q', '-b', 'fix/v231-post-wlp..immediate-patch-' + 'x'.repeat(80)], { cwd: dir, encoding: 'utf8' });
+	const planFile = path.join(dir, 'plan.md');
+	fs.writeFileSync(planFile, '# Plan\n');
+	const key = mod.buildKeyOf(planFile);
+	assert.equal(boardMod.isValidBuildKey(key), true, `normalized buildKey must pass board.isValidBuildKey, got ${JSON.stringify(key)}`);
+	assert.doesNotMatch(key, /\//, `buildKey must not contain slashes: ${key}`);
+	assert.ok(key.length <= 64, `buildKey must be <= 64 chars, got ${key.length}`);
+});
+
+// why: catches plan-check failing to emit build-stage events via appendEventBestEffort outside CI/test or leaking rows under NODE_TEST_CONTEXT
+test('plan-check lock-rows and preflight emit build-stage events outside CI and test and skip inside NODE_TEST_CONTEXT', () => {
+	const dir = kitTemp.makeTemp('plan-emit-');
+	const g = (d, ...a) => spawnSync('git', ['-C', d, '-c', 'user.name=T', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' });
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'feat/emit-check'], { cwd: dir, encoding: 'utf8' }).status, 0);
+	fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'src', 'a.mjs'), 'export const a = 1;\n');
+	assert.equal(g(dir, 'add', 'src/a.mjs').status, 0);
+	assert.equal(g(dir, 'commit', '-q', '-m', 'chore: init').status, 0);
+	const sha = g(dir, 'rev-parse', 'HEAD').stdout.trim();
+	fs.writeFileSync(path.join(dir, '.git', 'kit-baseline-head.json'), JSON.stringify({ ok: true, baseSha: sha, baselineHeadSha: sha, checkedAt: '2026-12-03T00:00:00.000Z' }));
+	const planFile = path.join(dir, 'plan.md');
+	fs.writeFileSync(planFile, planText([unit('U1', { Files: '`src/a.mjs`', Runs: 'alone' })]));
+
+	// Under NODE_TEST_CONTEXT it must be a no-op (no kit-events.jsonl created)
+	const envTest = { ...process.env, NODE_TEST_CONTEXT: '1' };
+	delete envTest.CI;
+	delete envTest.GITHUB_ACTIONS;
+	delete envTest.KIT_NO_DASHBOARD;
+	const rSkip = spawnSync(process.execPath, [CHECK, planFile, '--preflight', '--base', sha, '--skip-local-gate'], { cwd: dir, encoding: 'utf8', env: envTest });
+	assert.equal(rSkip.status, 0, rSkip.stdout + rSkip.stderr);
+	const eventsFile = path.join(dir, '.git', 'kit-events.jsonl');
+	assert.equal(fs.existsSync(eventsFile), false, 'plan-check must not emit under NODE_TEST_CONTEXT');
+
+	// Outside CI/test it emits a valid build-stage row
+	fs.rmSync(path.join(dir, '.git', 'kit-preflight-lock.json'), { force: true });
+	const envLive = { ...process.env };
+	for (const k of ['CI', 'GITHUB_ACTIONS', 'NODE_TEST_CONTEXT', 'KIT_NO_DASHBOARD']) delete envLive[k];
+	const rLive = spawnSync(process.execPath, [CHECK, planFile, '--preflight', '--base', sha, '--skip-local-gate'], { cwd: dir, encoding: 'utf8', env: envLive });
+	assert.equal(rLive.status, 0, rLive.stdout + rLive.stderr);
+	assert.equal(fs.existsSync(eventsFile), true, 'plan-check preflight must emit kit-events.jsonl outside CI/test');
+	const rows = fs.readFileSync(eventsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	const stage = rows.find((r) => r.kind === 'build-stage');
+	assert.ok(stage, 'must emit a build-stage event');
+	assert.equal(stage.stage, 'S0');
+	assert.equal(stage.buildKey, 'feat-emit-check');
+});

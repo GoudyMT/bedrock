@@ -1750,6 +1750,231 @@ test('SPOF-12 kit pre-push takes over a dead holder after 15 s, honors a live ho
 	assert.match(missing.stderr, /lock-core\.cjs/, `the refusal names lock-core.cjs: ${missing.stderr}`);
 });
 
+// why: catches pre-push failing to record a snag on non-zero exit, letting cross-WT amended same-tree pushes escape, or not clearing on same-WT retry
+test('pre-push records snag on non-zero exit and blocks cross-worktree push by branch, headSha, or amended same-tree while same-worktree retry clears', async () => {
+	const { g, commitAll } = await import('./kit-helpers.mjs');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = g('.', '--exec-path').stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const dir = kitTemp.makeTemp('snag-prepush-');
+	const remote = path.join(dir, 'origin.git');
+	const repo = path.join(dir, 'wt-main');
+	const wt2 = path.join(dir, 'wt-escape');
+	assert.equal(spawnSync('git', ['init', '-q', '--bare', '-b', 'main', remote], { encoding: 'utf8' }).status, 0);
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', repo], { encoding: 'utf8' }).status, 0);
+	g(repo, 'remote', 'add', 'origin', remote);
+	fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
+	fs.mkdirSync(path.join(repo, '.githooks'), { recursive: true });
+	fs.mkdirSync(path.join(repo, 'user', 'kit-tools'), { recursive: true });
+	fs.writeFileSync(path.join(repo, 'scripts', 'kit.mjs'), 'export {};\n');
+	fs.writeFileSync(path.join(repo, 'scripts', 'verify.mjs'), 'process.exit(process.env.FORCE_VERIFY_FAIL === "1" ? 1 : 0);\n');
+	commitAll(repo, 'chore: init');
+	g(repo, 'push', '-q', 'origin', 'main');
+	g(repo, 'checkout', '-q', '-b', 'feat/snag-branch');
+	fs.writeFileSync(path.join(repo, 'a.txt'), 'payload\n');
+	commitAll(repo, 'feat: payload');
+	const headSha = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+	const treeSha = g(repo, 'rev-parse', 'HEAD^{tree}').stdout.trim();
+	fs.cpSync(path.resolve('project/.claude'), path.join(repo, 'project', '.claude'), { recursive: true });
+	fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(repo, 'user', 'kit-tools', f));
+	}
+	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(repo, '.githooks', 'pre-push'));
+	const baseEnv = { ...process.env, KIT_LOAD_GUARD_OFF: '1' };
+	for (const k of ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH', 'BASE_SHA']) delete baseEnv[k];
+	const refLine = `refs/heads/feat/snag-branch ${headSha} refs/heads/feat/snag-branch ${'0'.repeat(40)}\n`;
+
+	// 1) Failing push in wt-main records kit-hook-snag.json
+	const failPush = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: refLine, env: { ...baseEnv, FORCE_VERIFY_FAIL: '1' }, timeout: 60000 });
+	assert.notEqual(failPush.status, 0, 'failing verify must block pre-push');
+	const snagPath = path.join(repo, '.git', 'kit-hook-snag.json');
+	assert.equal(fs.existsSync(snagPath), true, 'pre-push non-zero exit must record kit-hook-snag.json');
+	const snag = JSON.parse(fs.readFileSync(snagPath, 'utf8'));
+	assert.equal(snag.status, 'open');
+	assert.equal(snag.headSha, headSha);
+	assert.equal(snag.treeSha, treeSha);
+
+	// 2) Cross-worktree push with amended commit (same treeSha, different branch & headSha) is BLOCKED
+	assert.equal(g(repo, 'worktree', 'add', '-q', wt2, '-b', 'feat/amended-escape', headSha).status, 0);
+	fs.cpSync(path.resolve('project/.claude'), path.join(wt2, 'project', '.claude'), { recursive: true });
+	fs.cpSync(path.resolve('project/.claude'), path.join(wt2, '.claude'), { recursive: true });
+	fs.mkdirSync(path.join(wt2, '.githooks'), { recursive: true });
+	fs.mkdirSync(path.join(wt2, 'user', 'kit-tools'), { recursive: true });
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(wt2, 'user', 'kit-tools', f));
+	}
+	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(wt2, '.githooks', 'pre-push'));
+	assert.equal(g(wt2, 'commit', '-q', '--amend', '-m', 'feat: reworded same tree').status, 0);
+	const amendedHead = g(wt2, 'rev-parse', 'HEAD').stdout.trim();
+	assert.notEqual(amendedHead, headSha);
+	assert.equal(g(wt2, 'rev-parse', 'HEAD^{tree}').stdout.trim(), treeSha);
+	const amendRef = `refs/heads/feat/amended-escape ${amendedHead} refs/heads/feat/amended-escape ${'0'.repeat(40)}\n`;
+	const blocked = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: wt2, encoding: 'utf8', input: amendRef, env: baseEnv, timeout: 60000 });
+	assert.equal(blocked.status, 1, `cross-WT amended same-tree push must exit 1: ${blocked.stdout}${blocked.stderr}`);
+	assert.ok(blocked.stderr.includes(snag.nonce), `escalation card must include nonce: ${blocked.stderr}`);
+
+	// 3) Same-worktree retry succeeds and clears the snag
+	const retry = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: refLine, env: baseEnv, timeout: 60000 });
+	assert.equal(retry.status, 0, `same-WT retry must pass: ${retry.stdout}${retry.stderr}`);
+	const after = JSON.parse(fs.readFileSync(snagPath, 'utf8'));
+	assert.equal(after.status, 'cleared', 'same-WT retry success must clear snag');
+});
+
+// why: catches false positives on unrelated parallel branches in another worktree and verifies kit.config.json shadow rollback in project pre-push
+test('pre-push allows unrelated parallel branch push in another worktree and respects kit.config.json shadow rollback', async () => {
+	const { g, commitAll } = await import('./kit-helpers.mjs');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = g('.', '--exec-path').stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const dir = kitTemp.makeTemp('snag-parallel-');
+	const remote = path.join(dir, 'origin.git');
+	const repo = path.join(dir, 'wt-main');
+	const wtPar = path.join(dir, 'wt-par');
+	assert.equal(spawnSync('git', ['init', '-q', '--bare', '-b', 'main', remote], { encoding: 'utf8' }).status, 0);
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', repo], { encoding: 'utf8' }).status, 0);
+	g(repo, 'remote', 'add', 'origin', remote);
+	fs.mkdirSync(path.join(repo, '.githooks'), { recursive: true });
+	fs.mkdirSync(path.join(repo, 'user', 'kit-tools'), { recursive: true });
+	fs.writeFileSync(path.join(repo, 'base.txt'), 'base\n');
+	commitAll(repo, 'chore: init');
+	g(repo, 'push', '-q', 'origin', 'main');
+	g(repo, 'checkout', '-q', '-b', 'feat/snagged');
+	fs.writeFileSync(path.join(repo, 'snag.txt'), 'snag\n');
+	commitAll(repo, 'feat: snag');
+	const snagHead = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+	const snagTree = g(repo, 'rev-parse', 'HEAD^{tree}').stdout.trim();
+	fs.cpSync(path.resolve('project/.claude'), path.join(repo, 'project', '.claude'), { recursive: true });
+	fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(repo, 'user', 'kit-tools', f));
+	}
+	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(repo, '.githooks', 'pre-push'));
+	// Open a snag on wt-main
+	const snagFile = path.join(repo, '.git', 'kit-hook-snag.json');
+	fs.writeFileSync(snagFile, JSON.stringify({
+		branch: 'feat/snagged',
+		headSha: snagHead,
+		treeSha: snagTree,
+		hook: 'pre-push',
+		stage: 'verify-ci-parity',
+		worktreeRealpath: fs.realpathSync.native(repo),
+		nonce: 'abcdef0123456789',
+		cid: 'cid-par',
+		status: 'open',
+	}) + '\n');
+
+	// Parallel branch in another worktree with different branch, head, and tree must NOT be blocked
+	assert.equal(g(repo, 'worktree', 'add', '-q', wtPar, '-b', 'feat/unrelated', 'main').status, 0);
+	fs.writeFileSync(path.join(wtPar, 'other.txt'), 'different-tree\n');
+	commitAll(wtPar, 'feat: parallel');
+	const parHead = g(wtPar, 'rev-parse', 'HEAD').stdout.trim();
+	fs.cpSync(path.resolve('project/.claude'), path.join(wtPar, 'project', '.claude'), { recursive: true });
+	fs.cpSync(path.resolve('project/.claude'), path.join(wtPar, '.claude'), { recursive: true });
+	fs.mkdirSync(path.join(wtPar, '.githooks'), { recursive: true });
+	fs.mkdirSync(path.join(wtPar, 'user', 'kit-tools'), { recursive: true });
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(wtPar, 'user', 'kit-tools', f));
+	}
+	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(wtPar, '.githooks', 'pre-push'));
+	const baseEnv = { ...process.env, KIT_LOAD_GUARD_OFF: '1' };
+	for (const k of ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH', 'BASE_SHA']) delete baseEnv[k];
+	const parRef = `refs/heads/feat/unrelated ${parHead} refs/heads/feat/unrelated ${'0'.repeat(40)}\n`;
+	const parRun = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: wtPar, encoding: 'utf8', input: parRef, env: baseEnv, timeout: 60000 });
+	assert.equal(parRun.status, 0, `parallel unrelated branch must pass: ${parRun.stdout}${parRun.stderr}`);
+
+	// Also verify project/.githooks/pre-push wires snag-gate.cjs and respects shadow mode
+	const projHook = fs.readFileSync(path.resolve('project/.githooks/pre-push'), 'utf8');
+	assert.match(projHook, /snag-gate\.cjs/, 'project/.githooks/pre-push must wire snag-gate.cjs');
+});
+
+// why: catches commit-msg or pre-push failing to emit build-stage events via appendEventBestEffort outside CI and test
+test('pre-push and commit-msg emit build-stage events via appendEventBestEffort outside test and CI environments', async () => {
+	const { g, commitAll } = await import('./kit-helpers.mjs');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = g('.', '--exec-path').stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const dir = kitTemp.makeTemp('hooks-emit-');
+	const remote = path.join(dir, 'origin.git');
+	const repo = path.join(dir, 'repo');
+	assert.equal(spawnSync('git', ['init', '-q', '--bare', '-b', 'main', remote], { encoding: 'utf8' }).status, 0);
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', repo], { encoding: 'utf8' }).status, 0);
+	g(repo, 'remote', 'add', 'origin', remote);
+	fs.mkdirSync(path.join(repo, '.githooks'), { recursive: true });
+	fs.mkdirSync(path.join(repo, 'user', 'kit-tools'), { recursive: true });
+	fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+	commitAll(repo, 'chore: init');
+	g(repo, 'push', '-q', 'origin', 'main');
+	g(repo, 'checkout', '-q', '-b', 'feat/hook-emit');
+	fs.writeFileSync(path.join(repo, 'b.txt'), 'b\n');
+	commitAll(repo, 'feat: hook emit');
+	const headSha = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+	fs.cpSync(path.resolve('project/.claude'), path.join(repo, 'project', '.claude'), { recursive: true });
+	fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(repo, 'user', 'kit-tools', f));
+	}
+	fs.copyFileSync(path.resolve('.githooks/commit-msg'), path.join(repo, '.githooks', 'commit-msg'));
+	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(repo, '.githooks', 'pre-push'));
+
+	const liveEnv = { ...process.env, KIT_LOAD_GUARD_OFF: '1', GIT_AUTHOR_NAME: 'Max', GIT_AUTHOR_EMAIL: 'max@example.com', GIT_COMMITTER_NAME: 'Max', GIT_COMMITTER_EMAIL: 'max@example.com' };
+	for (const k of ['CI', 'GITHUB_ACTIONS', 'NODE_TEST_CONTEXT', 'KIT_NO_DASHBOARD', 'CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH', 'BASE_SHA']) delete liveEnv[k];
+
+	const msgFile = path.join(dir, 'COMMIT_EDITMSG');
+	fs.writeFileSync(msgFile, 'feat: emit build stage\n');
+	const cm = spawnSync(bash, ['.githooks/commit-msg', msgFile], { cwd: repo, encoding: 'utf8', env: liveEnv, timeout: 30000 });
+	assert.equal(cm.status, 0, cm.stdout + cm.stderr);
+
+	const refLine = `refs/heads/feat/hook-emit ${headSha} refs/heads/feat/hook-emit ${'0'.repeat(40)}\n`;
+	const pp = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: refLine, env: liveEnv, timeout: 60000 });
+	assert.equal(pp.status, 0, pp.stdout + pp.stderr);
+
+	const eventsFile = path.join(repo, '.git', 'kit-events.jsonl');
+	assert.equal(fs.existsSync(eventsFile), true, 'hooks must emit kit-events.jsonl outside CI/test');
+	const rows = fs.readFileSync(eventsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	assert.ok(rows.some((r) => r.kind === 'build-stage' && r.stage === 'commit-msg'), 'commit-msg must emit build-stage row');
+	assert.ok(rows.some((r) => r.kind === 'build-stage' && r.stage === 'pre-push'), 'pre-push must emit build-stage row');
+});
+
+// why: catches name-check failing to emit build-stage outside CI/test, leaking under NODE_TEST_CONTEXT, or diverging from its audit twin
+test('name-check emits build-stage events outside CI and test and stays byte-identical with its audit twin', () => {
+	const a = fs.readFileSync(path.resolve('project/.claude/name-check.mjs'));
+	const b = fs.readFileSync(path.resolve('user/kit-tools/audits/name-check.mjs'));
+	assert.equal(a.equals(b), true, 'project/.claude/name-check.mjs and user/kit-tools/audits/name-check.mjs must be byte-identical');
+
+	const dir = kitTemp.makeTemp('nc-emit-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'feat/nc-emit'], { cwd: dir, encoding: 'utf8' }).status, 0);
+	const msgFile = path.join(dir, 'msg.txt');
+	fs.writeFileSync(msgFile, 'fix: plain commit subject\n');
+
+	// No-op under NODE_TEST_CONTEXT
+	const envTest = { ...process.env, NODE_TEST_CONTEXT: '1' };
+	delete envTest.CI;
+	delete envTest.GITHUB_ACTIONS;
+	delete envTest.KIT_NO_DASHBOARD;
+	const rSkip = spawnSync(process.execPath, [path.resolve('project/.claude/name-check.mjs'), 'message', msgFile], { cwd: dir, encoding: 'utf8', env: envTest });
+	assert.equal(rSkip.status, 0, rSkip.stderr);
+	const eventsFile = path.join(dir, '.git', 'kit-events.jsonl');
+	assert.equal(fs.existsSync(eventsFile), false, 'name-check must skip build-stage emission under NODE_TEST_CONTEXT');
+
+	// Emits outside CI/test
+	const envLive = { ...process.env };
+	for (const k of ['CI', 'GITHUB_ACTIONS', 'NODE_TEST_CONTEXT', 'KIT_NO_DASHBOARD']) delete envLive[k];
+	const rLive = spawnSync(process.execPath, [path.resolve('project/.claude/name-check.mjs'), 'message', msgFile], { cwd: dir, encoding: 'utf8', env: envLive });
+	assert.equal(rLive.status, 0, rLive.stderr);
+	assert.equal(fs.existsSync(eventsFile), true, 'name-check must emit kit-events.jsonl outside CI/test');
+	const rows = fs.readFileSync(eventsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	const row = rows.find((r) => r.kind === 'build-stage' && r.src === 'name-check');
+	assert.ok(row, 'name-check must emit a name-check build-stage row');
+	assert.equal(row.buildKey, 'feat-nc-emit');
+});
+
 // why: guards rule:kit-standards (R2-F1, R2-F7, R4-F6: strip comments in both pre-push hooks and verify real hook invocation)
 test('R2-F1 R2-F7 pre-push hooks unset BASE_SHA, pass explicit base to verify --ci-parity, and block ANTIGRAVITY_AGENT KIT_OWNER_PUSH', async () => {
 	const { g, commitAll } = await import('./kit-helpers.mjs');

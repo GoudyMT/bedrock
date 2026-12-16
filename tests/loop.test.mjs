@@ -1110,3 +1110,40 @@ test('loop.mjs start --scope invalid exits with usage error code 2', () => {
 	const res = loop(r, ['start', 'K-BAD', '--scope', 'invalid']);
 	assert.equal(res.status, 2, `invalid --scope must exit 2, got ${res.status}: ${res.stdout}${res.stderr}`);
 });
+
+// why: catches loop start --scope scoped failing to pass --wave0 with a normalized build key when --build-key is omitted or contains slashes
+test('loop start --scope scoped derives a normalized wave0 build key when --build-key is omitted or has slashes', () => {
+	const r = repo();
+	const stubDir = path.join(r.cfg, 'kit-tools');
+	fs.mkdirSync(stubDir, { recursive: true });
+	const marker = path.join(r.dir, 'board-argv.json');
+	fs.writeFileSync(path.join(stubDir, 'board.mjs'), `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)));\n`);
+	const res = loop(r, ['start', 'feat/my-build', '--scope', 'scoped']);
+	assert.equal(res.status, 0, res.stdout + res.stderr);
+	assert.equal(fs.existsSync(marker), true, 'scoped start without explicit --build-key must still invoke board.mjs');
+	const argv = JSON.parse(fs.readFileSync(marker, 'utf8'));
+	assert.ok(argv.includes('--wave0'), `must pass --wave0, got ${JSON.stringify(argv)}`);
+	const bkIdx = argv.indexOf('--build-key');
+	assert.ok(bkIdx >= 0 && /^[A-Za-z0-9._-]{1,64}$/.test(argv[bkIdx + 1]), `derived --build-key must be valid, got ${JSON.stringify(argv)}`);
+});
+
+// why: catches loop start failing to emit build-stage events via appendEventBestEffort outside CI and test
+test('loop start and done emit build-stage events via appendEventBestEffort outside CI and test', () => {
+	const r = repo();
+	const tools = path.join(r.cfg, 'kit-tools');
+	fs.mkdirSync(tools, { recursive: true });
+	for (const f of ['event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'lock-core.cjs', 'safe-spawn.cjs']) {
+		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(tools, f));
+	}
+	fs.writeFileSync(path.join(tools, 'board.mjs'), 'process.exit(0);\n');
+	const envLive = { ...process.env, CLAUDE_CONFIG_DIR: r.cfg, CLAUDE_CODE_SESSION_ID: OTHER };
+	for (const k of ['CI', 'GITHUB_ACTIONS', 'NODE_TEST_CONTEXT', 'KIT_NO_DASHBOARD']) delete envLive[k];
+	const res = spawnSync(process.execPath, [path.join(r.dir, '.claude', 'loop.mjs'), 'start', 'K-LIVE', '--scope', 'scoped', '--build-key', 'live-key'], { cwd: r.dir, encoding: 'utf8', env: envLive });
+	assert.equal(res.status, 0, res.stdout + res.stderr);
+	const eventsFile = path.join(r.dir, '.git', 'kit-events.jsonl');
+	assert.equal(fs.existsSync(eventsFile), true, 'loop start must emit kit-events.jsonl outside CI/test');
+	const rows = fs.readFileSync(eventsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	const s0 = rows.find((e) => e.kind === 'build-stage' && e.stage === 'S0');
+	assert.ok(s0, 'loop start must emit an S0 build-stage row');
+	assert.equal(s0.buildKey, 'live-key');
+});

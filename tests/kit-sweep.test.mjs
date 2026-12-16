@@ -2145,3 +2145,36 @@ process.stdout.write('\\n${MARK}' + JSON.stringify(out) + '\\n');
 	assert.equal(roundOne.res.status, 0, `control: an open high finding in round 1 is the work still to do: ${roundOne.res.stdout}`);
 	assert.equal(roundOne.logged, 1);
 });
+
+// why: catches approve.mjs failing to emit build-stage outside CI/test, leaking under NODE_TEST_CONTEXT, or diverging from its mirror twin
+test('approve emits a build-stage event outside CI and test, skips under NODE_TEST_CONTEXT, and stays byte-identical with its mirror twin', () => {
+	const srcA = fs.readFileSync(path.resolve('user/skills/pre-pr-sweep/approve.mjs'));
+	const srcB = fs.readFileSync(path.resolve('project/.agents/skills/pre-pr-sweep/approve.mjs'));
+	assert.equal(srcA.equals(srcB), true, 'approve.mjs and project/.agents mirror twin must be byte-identical');
+
+	const dir = sweepRepo();
+	fs.mkdirSync(path.join(dir, 'sweeps'), { recursive: true });
+	const f = path.join(dir, 'sweeps', 'contract.json');
+	fs.writeFileSync(f, JSON.stringify(featureContract()));
+
+	// Under NODE_TEST_CONTEXT, approve must not create kit-events.jsonl
+	const rSkip = approveIn(dir, [f], { NODE_TEST_CONTEXT: '1' });
+	assert.equal(rSkip.status, 0, rSkip.stdout + rSkip.stderr);
+	const eventsFile = path.join(dir, '.git', 'kit-events.jsonl');
+	assert.equal(fs.existsSync(eventsFile), false, 'approve.mjs must skip build-stage emission under NODE_TEST_CONTEXT');
+
+	// Outside CI/test, approve emits a build-stage row via appendEventBestEffort
+	const dir2 = sweepRepo();
+	fs.mkdirSync(path.join(dir2, 'sweeps'), { recursive: true });
+	const f2 = path.join(dir2, 'sweeps', 'contract.json');
+	fs.writeFileSync(f2, JSON.stringify(featureContract()));
+	const envLive = { ...process.env };
+	for (const k of ['CI', 'GITHUB_ACTIONS', 'NODE_TEST_CONTEXT', 'KIT_NO_DASHBOARD']) delete envLive[k];
+	const rLive = spawnSync(process.execPath, [path.resolve('user/skills/pre-pr-sweep/approve.mjs'), f2], { cwd: dir2, encoding: 'utf8', env: envLive });
+	assert.equal(rLive.status, 0, rLive.stdout + rLive.stderr);
+	const eventsFile2 = path.join(dir2, '.git', 'kit-events.jsonl');
+	assert.equal(fs.existsSync(eventsFile2), true, 'approve.mjs must emit kit-events.jsonl outside CI/test');
+	const rows = fs.readFileSync(eventsFile2, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	const row = rows.find((e) => e.kind === 'build-stage' && e.src === 'sweep');
+	assert.ok(row, 'approve.mjs must emit a sweep build-stage row');
+});
