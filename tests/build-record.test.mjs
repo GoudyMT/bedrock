@@ -1130,13 +1130,13 @@ test('U1 Intake #50 choice B: rec.visuals.itemIds binds a folded multi-image gal
 });
 
 // why: guards rule:post-merge-check (EVT-0335 title-first builds, Brand Rule 4r explicit brand, PR Body v4 dual audience and
-// Release Notes v2: a reader gets a plain title, a two-sentence brief, measured-only bars and a hard human/agent boundary,
+// Release Notes v2: a reader gets a plain title, a two-sentence brief, barless metric lines and a hard human/agent boundary,
 // and the brand is never guessed from a PR title)
 // Shapes pinned here that the spec leaves open:
 //   buildSlug(title) and resolveBrand(rec, { root, repo }) are exports of scripts/build-record.mjs
 //   card: { brief, areas: [{ title, what, why, before, after }], metrics: [{ name, before, after, unit, basis, source }], visuals: [{ alt, src, look }] }
 //   release: { brand, headline, visualCaption, items: [string], safety }
-//   a bar is "[" + 10 cells of "#" or "." + "]"; the PR H1 of a dual body is "## <buildTitle> (v<version>)"
+//   metric lines carry no ASCII bars; the PR H1 of a dual body is "## <buildTitle> (v<version>)"
 test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', async (t) => {
 	assert.match(fs.readFileSync(path.resolve('scripts/build-record.mjs'), 'utf8'), /export function buildTitleFaults/);
 	const br = await import('../scripts/build-record.mjs');
@@ -1265,11 +1265,12 @@ test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', 
 			for (const v of [area.what, area.why, area.before, area.after]) assert.ok(part.includes(v), `section ${i + 1} lost "${v}"`);
 		}
 		assert.doesNotMatch(body, /```mermaid/i);
-		assert.equal((body.match(BAR) || []).length, 1, 'only the one measured numeric metric gets a bar');
+		assert.equal((body.match(BAR) || []).length, 0, 'measured numeric metrics emit no ASCII bars');
+		assert.ok(body.includes('- **Stalled builds per week:** 4 to 1 builds (-3 builds, down; measured: ledger rows at abc1234)'), 'barless measured metric keeps delta, direction and receipt');
 		const twoMeasured = V4({ card: { ...rec.card, metrics: [...rec.card.metrics, { name: 'Refused spawns', before: 0, after: 3, unit: 'spawns', basis: 'measured', source: 'ledger' }] } });
-		assert.equal((prBody(twoMeasured).match(BAR) || []).length, 2, 'a second measured metric got no bar');
+		assert.equal((prBody(twoMeasured).match(BAR) || []).length, 0, 'a second measured metric emits no ASCII bar');
 		const notFinite = V4({ card: { ...rec.card, metrics: [{ name: 'Odd', before: Number.NaN, after: 2, unit: '', basis: 'measured', source: 'x' }, rec.card.metrics[1]] } });
-		assert.equal((prBody(notFinite).match(BAR) || []).length, 0, 'a non-finite or unmeasured metric got a bar');
+		assert.equal((prBody(notFinite).match(BAR) || []).length, 0, 'a non-finite or unmeasured metric emits no ASCII bar');
 		const safety = at('### Safety checks and rollback');
 		assert.ok(safety > at('### 2. Spend ledger'), 'Safety does not follow the numbered sections');
 		const nonEmpty = lines.map((l) => l.trim()).filter(Boolean);
@@ -1508,7 +1509,7 @@ test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', 
 			body.replace('### 2. Spend ledger', '- **Read time:** [*****.....] 47 to 90 s\n\n### 2. Spend ledger'),
 			body.replace('### 2. Spend ledger', '- **Read time:** [+++++-----] 47 to 90 s\n\n### 2. Spend ledger'),
 			body.replace('### 2. Spend ledger', '- **Read time:** [:::::.....] 47 to 90 s\n\n### 2. Spend ledger'),
-			body.replace('4 to 1 builds', '400 to 100 builds'),
+			body.replace('4 to 1 builds', '[###.......] 4 to 1 builds'),
 			body.replace('; measured: ledger rows at abc1234)', '; measured: ledger rows at abc1234)\n  and a second bar [###.......]'),
 		]) {
 			assert.notEqual(runAudit(full, dir, rec, badBar).status, 0, `BAR_LIKE passed:\n${badBar}`);
@@ -2330,4 +2331,164 @@ test('PR Body v4 gates enforce fresh visuals, folded receipts, gain coverage, pu
 	fs.writeFileSync(cfgPath, JSON.stringify({ cardFormat: 'value' }) + '\n');
 	assert.equal(mod.v4GateProblems(idLeak, { root: dir, base: baseSha, env: { CI: 'true' } }).length, 0, 'kit.config.json cardFormat:value rolls back in CI');
 	fs.unlinkSync(cfgPath);
+});
+
+const evt0452Record = (version, metrics) => {
+	const sha = 'c'.repeat(40);
+	return {
+		...record(),
+		version,
+		date: '2026-12-15',
+		level: 'patch',
+		area: 'Metrics',
+		title: 'fix: clean up pull request metrics',
+		buildTitle: 'PR Metrics Cleanup',
+		brand: 'Bedrock',
+		valueCard: true,
+		limits: 'One known limit.',
+		items: record().items.map((it) => ({ ...it, reach: 'projects' })),
+		card: {
+			brief: 'Pull request metrics drop ASCII bars and unchanged rows. Recall pass scores stay in safety checks only.',
+			areas: [
+				{
+					title: 'Barless PR metrics',
+					what: 'Drops ASCII bars and flat rows from pull request metric lines.',
+					why: 'Readers scan plain numbers and deltas without visual clutter.',
+					before: 'Metric lines carried ten-cell ASCII bars and zero-change rows.',
+					after: 'Metric lines show plain numbers, deltas, direction and receipts.',
+				},
+			],
+			...(metrics === undefined ? {} : { metrics }),
+			visuals: [
+				{
+					alt: 'Chart: pull request metric readability before and after',
+					src: `https://github.com/o/r/raw/${sha}/docs/visuals/fix/metrics/clean.png`,
+					look: 'Shows plain metric rows without ASCII bars.',
+				},
+			],
+		},
+		release: {
+			brand: 'Bedrock',
+			headline: 'Pull request metric rows now omit ASCII bars, unchanged numbers and recall pass scores.',
+			visualCaption: 'The chart shows barless metric lines after the cleanup.',
+			items: ['Pull request metric lines show plain numbers, deltas and receipts without ASCII bars.'],
+			safety: 'Upgrade with install user, then install project. Rollback is one revert of the merge commit.',
+		},
+	};
+};
+
+// why: guards rule:post-merge-check (EVT-0452 C1 drops ASCII bars from PR-body metric lines, removes unused barOf, and rejects injected bars in pr-body-audit while keeping [--dry-run] exempt)
+test('U7 EVT-0452 C1: barless metricLine, no barOf export, and pr-body-audit rejects ASCII bars while exempting [--dry-run]', async () => {
+	const mod = await import('../scripts/build-record.mjs');
+	assert.equal(mod.barOf, undefined, 'unused barOf export is removed');
+	const rec = evt0452Record('2.3.1', [
+		{ name: 'Recall gate latency', before: 42, after: 12, unit: 's', basis: 'measured', source: 'timing receipt' },
+		{ name: 'Read time', before: 47, after: 30, unit: 's', basis: 'modeled', source: 'reading model' },
+	]);
+	assert.deepEqual(problems(rec), []);
+	const body = prBody(rec);
+	assert.doesNotMatch(body, /\[[#.]{10}\]/, 'rendered PR body contains zero 10-cell ASCII bars');
+	assert.ok(body.includes('- **Recall gate latency:** 42 to 12 s (-30 s, down; measured: timing receipt)'), 'barless measured metric line matches spec');
+	const dir = kitTemp.makeTemp('evt0452-');
+	fs.writeFileSync(path.join(dir, 'VERSION'), `${rec.version}\n`);
+	fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'docs', 'builds', `${rec.version}.json`), `${JSON.stringify(rec, null, 2)}\n`);
+	const audit = (text) => {
+		const bf = path.join(dir, 'body.md');
+		fs.writeFileSync(bf, text);
+		return spawnSync(process.execPath, [path.resolve('project/.claude/pr-body-audit.mjs'), bf, rec.title], { cwd: dir, encoding: 'utf8' });
+	};
+	assert.equal(audit(body).status, 0, audit(body).stdout + audit(body).stderr);
+	assert.ok(body.includes('One known limit.'), 'rendered body contains limits line before replacement');
+	const withFlag = body.replace('One known limit.', 'One known limit (`scripts/kit.mjs [--dry-run]`).');
+	assert.equal(audit(withFlag).status, 0, audit(withFlag).stdout + audit(withFlag).stderr);
+	const withInjectedBar = body.replace('42 to 12 s', '[###.......] 42 to 12 s');
+	assert.notEqual(audit(withInjectedBar).status, 0, 'pr-body-audit rejects injected ASCII bar on measured metric');
+	assert.ok(
+		fs.readFileSync(path.resolve('project/.claude/pr-body-audit.mjs')).equals(
+			fs.readFileSync(path.resolve('user/kit-tools/audits/pr-body-audit.mjs')),
+		),
+		'pr-body-audit.mjs twin pair must remain byte-identical',
+	);
+	assert.ok(
+		fs.readFileSync(path.resolve('user/skills/pr-body/SKILL.md')).equals(
+			fs.readFileSync(path.resolve('project/.agents/skills/pr-body/SKILL.md')),
+		),
+		'pr-body SKILL.md twin pair must remain byte-identical',
+	);
+	assert.doesNotMatch(fs.readFileSync(path.resolve('user/skills/pr-body/SKILL.md'), 'utf8'), /\[###\.\.\.\.\.\.\.\]/, 'SKILL.md drops 10-cell bar doc');
+});
+
+// why: catches EVT-0452 C2 flat (before === after) metrics leaking into >= 2.3.0 PR bodies while preserving 2.1.0..2.2.1 historical compatibility
+test('U7 EVT-0452 C2: rejects and omits flat metrics on >= 2.3.0 while preserving 2.1.0..2.2.1 compatibility', () => {
+	const flatNum = evt0452Record('2.3.0', [
+		{ name: 'Warm latency', before: 12, after: 12, unit: 's', basis: 'measured', source: 'timing receipt' },
+	]);
+	assert.match(problems(flatNum).join('\n'), /flat|before equals after|unchanged/i, '2.3.0 rejects numeric flat metric');
+	const flatStr = evt0452Record('2.3.1', [
+		{ name: 'Spawn cap', before: 'none', after: ' None ', unit: '', basis: 'code', source: 'quota.mjs' },
+	]);
+	assert.match(problems(flatStr).join('\n'), /flat|before equals after|unchanged/i, '2.3.1 rejects trimmed case-insensitive string flat metric');
+	const mixed = evt0452Record('2.3.1', [
+		{ name: 'Warm latency', before: 12, after: 12, unit: 's', basis: 'measured', source: 'timing receipt' },
+		{ name: 'Cold latency', before: 42, after: 12, unit: 's', basis: 'measured', source: 'timing receipt' },
+	]);
+	const mixedBody = prBody(mixed);
+	assert.ok(!mixedBody.includes('Warm latency'), 'dualBody filters out flat metric rows');
+	assert.ok(!mixedBody.includes(', flat;'), 'metricLine never emits flat direction');
+	assert.ok(mixedBody.includes('Cold latency'), 'dualBody keeps changed metric rows');
+	for (const histVer of ['2.1.0', '2.2.1']) {
+		const hist = evt0452Record(histVer, [
+			{ name: 'Warm latency', before: 12, after: 12, unit: 's', basis: 'measured', source: 'timing receipt' },
+			{ name: 'Spawn cap', before: 'none', after: 'none', unit: '', basis: 'code', source: 'quota.mjs' },
+		]);
+		assert.deepEqual(problems(hist), [], `${histVer} historical record allows flat metrics`);
+	}
+});
+
+// why: guards rule:post-merge-check (EVT-0452 C3 keeps recall pass scores out of card.metrics on >= 2.3.0, allows non-score recall metrics, omits empty card.metrics, and preserves 2.1.0..2.2.1)
+test('U7 EVT-0452 C3: rejects recall pass scores in card.metrics on >= 2.3.0, allows Recall gate latency, omits empty metrics, and preserves 2.1.0..2.2.1', () => {
+	const badRecallMetrics = [
+		{ name: 'Wording recall', before: 28, after: 29, unit: 'of 29', basis: 'measured', source: 'recall-scores.md v231' },
+		{ name: 'Behaviour recall', before: 16, after: 17, unit: 'of 17', basis: 'measured', source: 'recall scores record' },
+		{ name: 'Behavior recall', before: 16, after: 17, unit: 'of 17', basis: 'measured', source: 'gate run' },
+		{ name: 'Recall gate', before: 28, after: 29, unit: 'of 29', basis: 'measured', source: 'gate run' },
+		{ name: 'Recall gate', before: 28, after: 29, unit: '', basis: 'measured', source: 'recall-scores.md' },
+		{ name: 'Recall pass rate', before: 27, after: 29, unit: '', basis: 'measured', source: 'gate run' },
+	];
+	for (const m of badRecallMetrics) {
+		const rec = evt0452Record('2.3.0', [m]);
+		assert.match(problems(rec).join('\n'), /recall/i, `2.3.0 rejects recall score metric: ${m.name} (${m.unit} / ${m.source})`);
+	}
+	const okRecallLatency = evt0452Record('2.3.1', [
+		{ name: 'Recall gate latency', before: 42, after: 12, unit: 's', basis: 'measured', source: 'timing receipt' },
+		{ name: 'Recall gate latency', before: 42, after: 12, unit: 's', basis: 'measured', source: 'docs/evals/results/recall-scores.md' },
+	]);
+	assert.deepEqual(problems(okRecallLatency), [], 'non-score Recall gate latency metric is allowed');
+	for (const emptyMetrics of [undefined, [], [{ name: 'Flat', before: 5, after: 5, unit: 's', basis: 'measured', source: 'r' }]]) {
+		const body = prBody(evt0452Record('2.3.1', emptyMetrics));
+		assert.doesNotMatch(body, /\n\n\n### 1\./, 'empty or filtered card.metrics omits metrics block and extra blank line');
+		if (emptyMetrics !== undefined && emptyMetrics.length === 0) {
+			assert.deepEqual(problems(evt0452Record('2.3.1', emptyMetrics)), [], 'empty card.metrics array passes');
+		}
+		if (emptyMetrics === undefined) {
+			assert.deepEqual(problems(evt0452Record('2.3.1', undefined)), [], 'undefined card.metrics passes');
+		}
+	}
+	for (const histVer of ['2.2.0', '2.2.1']) {
+		const hist = evt0452Record(histVer, [
+			{ name: 'Wording recall', before: 28, after: 29, unit: 'of 29', basis: 'measured', source: 'recall-scores.md v220r1' },
+		]);
+		assert.deepEqual(problems(hist), [], `${histVer} historical record allows Wording recall in card.metrics`);
+	}
+});
+
+// why: catches non-score Recall gate latency metrics being rejected when their source cites recall-scores.md
+test('U7 EVT-0452 R1: allows non-score Recall gate latency metric whose source cites recall-scores.md', () => {
+	const rec = evt0452Record('2.3.1', [
+		{ name: 'Recall gate latency', before: 42, after: 12, unit: 's', basis: 'measured', source: 'docs/evals/results/recall-scores.md' },
+	]);
+	assert.deepEqual(problems(rec), [], 'non-score latency metric citing recall-scores.md must pass');
+	const body = prBody(rec);
+	assert.ok(body.includes('One known limit.'), 'rendered PR body contains limits line');
 });
