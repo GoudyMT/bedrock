@@ -210,6 +210,38 @@ function judge({ pr, cwd, config = configDir(), run = realRun }) {
 	const running = (p.statusCheckRollup || []).filter((c) => (c.status ? c.status !== 'COMPLETED' : /^(PENDING|EXPECTED)$/.test(c.state || '')))
 		.filter((c) => !required.includes(c.name || c.context)).map(label);
 	if (running.length) faults.push(`checks are still running and none requires them: ${running.join(', ')}; wait, then run the gate again`);
+	// EVT-0445 F1: a draft-owed kit-tests green on headRefOid flipped Ready must never arm during webhook lag;
+	// require a completed non-draft kit-tests success on headRefOid.
+	if (required.includes('kit-tests')) {
+		const crRes = gh('api', `repos/${repo.full_name}/commits/${p.headRefOid}/check-runs?check_name=kit-tests&per_page=100`);
+		const tlRes = gh('api', `repos/${repo.full_name}/issues/${pr}/timeline?per_page=100`);
+		const is404 = (r) => r.status !== 0 && /HTTP 404/.test(r.stderr || '');
+		const explicitDraftInRollup = (p.statusCheckRollup || []).some((c) => (c.name || c.context) === 'kit-tests' && isDraftCheckRun(c));
+		if (crRes.status === 0 || tlRes.status === 0 || !is404(crRes) || !is404(tlRes) || explicitDraftInRollup) {
+			const crJson = json(crRes);
+			const tlJson = json(tlRes);
+			const checkRuns = crRes.status === 0
+				? (crJson && Array.isArray(crJson.check_runs) ? crJson.check_runs : 'malformed')
+				: (!is404(crRes) ? 'unreadable' : null);
+			const timeline = tlRes.status === 0
+				? (Array.isArray(tlJson) ? (tlJson.every(Array.isArray) ? tlJson.flat() : tlJson) : 'malformed')
+				: 'unreadable';
+			if (checkRuns === 'unreadable' || checkRuns === 'malformed') {
+				faults.push(`gh could not read kit-tests check-runs on ${p.headRefOid.slice(0, 12)} to verify non-draft CI (F1)`);
+			} else if (timeline === 'unreadable' || timeline === 'malformed') {
+				faults.push(`gh could not read PR ${pr} timeline to verify non-draft kit-tests on ${p.headRefOid.slice(0, 12)} (F1)`);
+			} else {
+				faults.push(...nonDraftKitTestsFaults({
+					pr,
+					headRefOid: p.headRefOid,
+					required,
+					checkRuns,
+					statusCheckRollup: p.statusCheckRollup,
+					timeline,
+				}));
+			}
+		}
+	}
 
 	// 5. The diff, from the merge base on the remote base branch.
 	const pinned = pinBase({ git, gh, repo: repo.full_name, base: p.baseRefName, cwd });
@@ -268,6 +300,78 @@ function judge({ pr, cwd, config = configDir(), run = realRun }) {
  */
 export function recordOwedState({ isDraft, missing = [] }) {
 	return isDraft === true ? { owed: [...missing], faults: [] } : { owed: [], faults: [...missing] };
+}
+
+function isDraftCheckRun(c) {
+	if (!c || typeof c !== 'object') return false;
+	if (c.draft === true || c.isDraft === true || c.prDraft === true) return true;
+	const out = [c.output?.title, c.output?.summary, c.output?.text].filter((v) => typeof v === 'string').join('\n');
+	return /recall receipt owed \(draft\)/i.test(out);
+}
+
+/**
+ * EVT-0445 F1: require a completed non-draft kit-tests success on headRefOid, refusing draft-era greens
+ * that predate the latest ready_for_review timeline event.
+ *
+ * Args:
+ *     opts: { pr, headRefOid, required, checkRuns, statusCheckRollup, timeline }
+ *
+ * Returns:
+ *     fault strings; empty when a non-draft kit-tests success on headRefOid is proved
+ */
+export function nonDraftKitTestsFaults({ pr, headRefOid, required = [], checkRuns = null, statusCheckRollup = null, timeline = null }) {
+	if (!required.includes('kit-tests')) return [];
+	const short = String(headRefOid || '').slice(0, 12) || 'unknown';
+	if (timeline !== null && !Array.isArray(timeline)) {
+		return [`PR ${pr} timeline is malformed: cannot verify non-draft kit-tests on ${short} (F1)`];
+	}
+	if (checkRuns !== null && !Array.isArray(checkRuns)) {
+		return [`PR ${pr} check-runs answer is malformed: cannot verify non-draft kit-tests on ${short} (F1)`];
+	}
+	let readyAtMs = null;
+	let draftAtMs = null;
+	for (const ev of timeline || []) {
+		if (!ev || typeof ev !== 'object') continue;
+		if (ev.event === 'ready_for_review') {
+			const ms = Date.parse(ev.created_at || '');
+			if (!Number.isFinite(ms)) return [`PR ${pr} timeline has an unreadable ready_for_review timestamp (F1)`];
+			if (readyAtMs === null || ms > readyAtMs) readyAtMs = ms;
+		} else if (ev.event === 'convert_to_draft') {
+			const ms = Date.parse(ev.created_at || '');
+			if (!Number.isFinite(ms)) return [`PR ${pr} timeline has an unreadable convert_to_draft timestamp (F1)`];
+			if (draftAtMs === null || ms > draftAtMs) draftAtMs = ms;
+		}
+	}
+	if (draftAtMs !== null && (readyAtMs === null || draftAtMs >= readyAtMs)) {
+		return [`PR ${pr} timeline shows it was converted to draft after its last ready_for_review: a non-draft kit-tests success on ${short} is required (F1)`];
+	}
+	const fromCheckRuns = Array.isArray(checkRuns);
+	const candidates = (fromCheckRuns ? checkRuns : (Array.isArray(statusCheckRollup) ? statusCheckRollup : []))
+		.filter((c) => c && (c.name || c.context) === 'kit-tests');
+	let sawDraftEraSuccess = false;
+	for (const c of candidates) {
+		const status = String(c.status || '').toUpperCase();
+		const conclusion = String(c.conclusion || c.state || '').toUpperCase();
+		if (status !== 'COMPLETED' || conclusion !== 'SUCCESS') continue;
+		const sha = c.head_sha ?? c.headSha;
+		if (fromCheckRuns ? sha !== headRefOid : (sha != null && sha !== headRefOid)) continue;
+		if (isDraftCheckRun(c)) {
+			sawDraftEraSuccess = true;
+			continue;
+		}
+		if (readyAtMs !== null) {
+			const startMs = Date.parse(c.started_at || c.startedAt || '');
+			if (!Number.isFinite(startMs) || startMs < readyAtMs) {
+				sawDraftEraSuccess = true;
+				continue;
+			}
+		}
+		return [];
+	}
+	if (sawDraftEraSuccess) {
+		return [`PR ${pr} has only a draft-era kit-tests success on ${short} (predating ready_for_review): wait for a non-draft kit-tests success on ${short} (F1)`];
+	}
+	return [`PR ${pr} has no non-draft kit-tests success on ${short}: wait for non-draft kit-tests to complete on ${short} (F1)`];
 }
 
 /**
