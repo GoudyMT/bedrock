@@ -601,3 +601,59 @@ test('flow-check.mjs holds no unused crypto import and keeps its rounds and red-
 	assert.match(src, /function rounds\(unit, dir\)/, 'the rounds check stays');
 	assert.match(src, /red-run\.key/, 'the proof key checks stay and still name red-run.key');
 });
+
+// why: catches unit-lock failing to emit a build-stage event via appendEventBestEffort outside CI and test
+test('unit-lock emits a build-stage event on lock write outside CI and test', () => {
+	const UNIT_LOCK = here('../user/kit-tools/unit-lock.mjs');
+	const dir = repo();
+	const g = (...a) => spawnSync('git', ['-C', dir, ...a], { env: env(), encoding: 'utf8' });
+	assert.equal(g('checkout', '-q', '-b', 'feat/lock-emit').status, 0);
+	put(dir, 'src/a.mjs', 'export const x = 1;\n');
+	assert.equal(g('add', 'src/a.mjs').status, 0);
+	assert.equal(g('commit', '-q', '-m', 'chore: init').status, 0);
+	const sha = g('rev-parse', 'HEAD').stdout.trim();
+	const liveEnv = env();
+	for (const k of ['CI', 'GITHUB_ACTIONS', 'NODE_TEST_CONTEXT', 'KIT_NO_DASHBOARD']) delete liveEnv[k];
+	const r = spawnSync(process.execPath, [UNIT_LOCK, sha, '--files', 'src/a.mjs'], { cwd: dir, env: liveEnv, encoding: 'utf8' });
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+	const eventsFile = path.join(dir, '.git', 'kit-events.jsonl');
+	assert.equal(fs.existsSync(eventsFile), true, 'unit-lock must emit kit-events.jsonl outside CI/test');
+	const rows = fs.readFileSync(eventsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	const row = rows.find((e) => e.kind === 'build-stage' && e.stage === 'unit-lock');
+	assert.ok(row, 'unit-lock must emit a unit-lock build-stage row');
+	assert.equal(row.buildKey, 'feat-lock-emit');
+});
+
+// why: catches flow-check close failing to emit a build-stage event via appendEventBestEffort outside CI and test
+test('flow-check close emits a build-stage event via appendEventBestEffort outside CI and test', async () => {
+	const src = fs.readFileSync(FLOW, 'utf8');
+	assert.match(src, /appendEventBestEffort/, 'flow-check.mjs must wire appendEventBestEffort');
+	const { recordNameOf } = await import('../user/kit-tools/contracts.mjs');
+	const dir = repo();
+	const liveEnv = env();
+	for (const k of ['CI', 'GITHUB_ACTIONS', 'NODE_TEST_CONTEXT', 'KIT_NO_DASHBOARD']) delete liveEnv[k];
+	const g = (...a) => spawnSync('git', ['-C', dir, ...a], { env: liveEnv, encoding: 'utf8' });
+	assert.equal(g('checkout', '-q', '-b', 'feat/flow-emit').status, 0);
+	put(dir, 'src/add.mjs', 'export const add = (a, b) => a;\n');
+	put(dir, 'tests/add.test.mjs', "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\ntest('base', () => { assert.equal(add(1, 0), 1); });\n");
+	assert.equal(g('add', '.').status, 0);
+	assert.equal(g('commit', '-q', '-m', 'chore: init').status, 0);
+	const base = g('rev-parse', 'HEAD').stdout.trim();
+	put(dir, 'tests/add.test.mjs', "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\ntest('base', () => { assert.equal(add(1, 0), 1); });\n// why: guards add\ntest('adds', () => { assert.equal(add(1, 2), 3); });\n");
+	assert.equal(g('add', '.').status, 0);
+	assert.equal(g('commit', '-q', '-m', 'test: add test').status, 0);
+	put(dir, 'src/add.mjs', 'export const add = (a, b) => a + b;\n');
+	assert.equal(g('add', '.').status, 0);
+	assert.equal(g('commit', '-q', '-m', 'fix: add impl').status, 0);
+	// Provide 32-byte red-run.key in temp CLAUDE_CONFIG_DIR/kit-guard/<record>/red-run.key so flow-check close can sign the receipt
+	const keyDir = path.join(liveEnv.CLAUDE_CONFIG_DIR, 'kit-guard', recordNameOf(fs.realpathSync.native(dir)));
+	fs.mkdirSync(keyDir, { recursive: true });
+	fs.writeFileSync(path.join(keyDir, 'red-run.key'), Buffer.alloc(32, 0x61));
+	const r = spawnSync(process.execPath, [FLOW, 'close', 'U1', '--base', base], { cwd: dir, env: liveEnv, encoding: 'utf8' });
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+	const eventsFile = path.join(dir, '.git', 'kit-events.jsonl');
+	const rows = fs.readFileSync(eventsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	const row = rows.find((e) => e.kind === 'build-stage' && e.stage === 'unit-close');
+	assert.ok(row, 'flow-check close must emit a build-stage unit-close row');
+	assert.equal(row.buildKey, 'feat-flow-emit');
+});

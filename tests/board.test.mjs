@@ -495,3 +495,187 @@ test('EVT-0289 SPOF-17 fallbackPort is stable per repo in 4718..4799, and ui mov
 		holder.close();
 	}
 });
+
+// why: catches hostile build-key or launch-config inputs reaching PowerShell WMI, string interpolation, schtasks, symlink config writes, or ignoring board.startMethod=detached rollback
+test('EVT-0434 board.mjs enforces strict build-key and board-launch-config.json contract, refuses 23 hostile inputs, uses constant WMI EncodedCommand with 0 schtasks, and honors board.startMethod=detached', async () => {
+	const mod = await load(BOARD);
+	for (const name of ['isValidBuildKey', 'validateLaunchConfig', 'writeLaunchConfig', 'wmiLaunchPlan', 'startMethodOf']) {
+		assert.equal(typeof mod[name], 'function', `board.mjs exports ${name}`);
+	}
+	assert.equal(mod.LAUNCH_CONFIG_FILE, 'board-launch-config.json');
+	assert.equal(mod.LAUNCH_CONFIG_MAX_BYTES, 2048);
+	assert.equal(typeof mod.WMI_ENCODED_COMMAND, 'string');
+	assert.ok(mod.WMI_ENCODED_COMMAND.length > 0);
+
+	// 23 distinct hostile build keys refused; valid keys accepted.
+	assert.equal(mod.isValidBuildKey('v231-patch_1.0'), true);
+	assert.equal(mod.isValidBuildKey('a'.repeat(64)), true);
+	const hostileKeys = [
+		'', 'a'.repeat(65), 'a b', 'a"b', "a'b", 'a`b', '$(calc)', 'a;b', 'a|b', 'a&b',
+		'a<b', 'a>b', 'a%b', 'a^b', 'a!b', 'a*b', 'a?b', 'a\nb', 'a\rb', 'a\x00b',
+		'a/b', '..', '__proto__',
+	];
+	assert.equal(hostileKeys.length, 23);
+	for (const bad of hostileKeys) {
+		assert.equal(mod.isValidBuildKey(bad), false, `hostile build-key accepted: ${JSON.stringify(bad)}`);
+	}
+
+	const root = project('B6');
+	const common = path.join(root, '.git');
+	const realExec = fs.realpathSync.native(process.execPath);
+	const realBoard = fs.realpathSync.native(BOARD);
+	const realRoot = fs.realpathSync.native(root);
+	const realCommon = fs.realpathSync.native(common);
+	const baseCfg = {
+		execPath: realExec,
+		boardScript: realBoard,
+		port: 4718,
+		buildKey: 'v231-patch',
+		repoRoot: realRoot,
+		commonDir: realCommon,
+	};
+	assert.equal(mod.validateLaunchConfig(baseCfg).ok, true, 'valid launch config passes');
+
+	for (const [label, bad] of [
+		['unpinned execPath', { ...baseCfg, execPath: path.join(realRoot, 'evil.exe') }],
+		['unpinned boardScript', { ...baseCfg, boardScript: path.join(realRoot, 'evil.mjs') }],
+		['port 0', { ...baseCfg, port: 0 }],
+		['port 65536', { ...baseCfg, port: 65536 }],
+		['hostile buildKey', { ...baseCfg, buildKey: 'x;calc' }],
+		['UNC repoRoot', { ...baseCfg, repoRoot: '\\\\host\\share\\repo' }],
+		['shell metachar in repoRoot', { ...baseCfg, repoRoot: `${realRoot};calc` }],
+		['non-ASCII repoRoot', { ...baseCfg, repoRoot: `${realRoot}-${String.fromCharCode(0xe9)}` }],
+		['extra field', { ...baseCfg, extra: '1' }],
+		['oversize > 2048 B', { ...baseCfg, repoRoot: `${realRoot}\\${'a'.repeat(2100)}` }],
+	]) {
+		assert.equal(mod.validateLaunchConfig(bad).ok, false, `${label} must be refused`);
+	}
+
+	// Regular file write in commonDir succeeds (<= 2048 B pure ASCII); symlink target is refused.
+	const wrote = mod.writeLaunchConfig(realCommon, baseCfg);
+	assert.equal(wrote.ok, true, `writeLaunchConfig failed: ${JSON.stringify(wrote.errors)}`);
+	const cfgPath = path.join(realCommon, 'board-launch-config.json');
+	const raw = fs.readFileSync(cfgPath, 'latin1');
+	assert.ok(raw.length <= 2048 && /^[\x20-\x7e\r\n]*$/.test(raw), 'board-launch-config.json is <= 2048 B pure ASCII');
+	assert.deepEqual(JSON.parse(raw), baseCfg);
+
+	const linkCommon = kitTemp.makeTemp('board-link-common-');
+	const outside = kitTemp.makeTemp('board-link-out-');
+	fs.symlinkSync(outside, path.join(linkCommon, 'board-launch-config.json'), 'junction');
+	const refusedLink = mod.writeLaunchConfig(linkCommon, { ...baseCfg, commonDir: fs.realpathSync.native(linkCommon) });
+	assert.equal(refusedLink.ok, false, 'symlink at board-launch-config.json must be refused');
+	assert.deepEqual(fs.readdirSync(outside), [], 'symlink target stayed untouched');
+
+	// Constant WMI -EncodedCommand, Win32_ProcessStartup ShowWindow=0, 0 schtasks, 0 Start-Process, 0 interpolation.
+	const decoded = Buffer.from(mod.WMI_ENCODED_COMMAND, 'base64').toString('utf16le');
+	assert.match(decoded, /Win32_ProcessStartup/);
+	assert.match(decoded, /ShowWindow\s*=\s*0/);
+	assert.match(decoded, /Win32_Process/);
+	assert.match(decoded, /KIT_BOARD_LAUNCH_CONFIG/);
+	assert.doesNotMatch(decoded, /schtasks|Start-Process|wmic|cmd\.exe/i);
+	const boardSrc = fs.readFileSync(BOARD, 'utf8');
+	assert.doesNotMatch(boardSrc, /schtasks/i, 'schtasks is banned in board.mjs');
+	assert.doesNotMatch(boardSrc, /Start-Process/i, 'Start-Process is banned in board.mjs');
+
+	const plan = mod.wmiLaunchPlan({ configFile: 'C:\\repo\\.git\\board-launch-config.json', platform: 'win32', env: { SystemRoot: 'C:\\Windows' } });
+	assert.ok(plan && plan.cmd === 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+	assert.ok(plan.args.includes('-NonInteractive') && plan.args.includes('-WindowStyle') && plan.args.includes('Hidden') && plan.args.includes('-EncodedCommand'));
+	assert.equal(plan.args[plan.args.indexOf('-EncodedCommand') + 1], mod.WMI_ENCODED_COMMAND);
+	assert.equal(plan.env.KIT_BOARD_LAUNCH_CONFIG, 'C:\\repo\\.git\\board-launch-config.json');
+	assert.equal(mod.wmiLaunchPlan({ configFile: '\\\\host\\share\\cfg.json', platform: 'win32', env: { SystemRoot: 'C:\\Windows' } }), null);
+	assert.equal(mod.wmiLaunchPlan({ configFile: 'C:\\repo\\.git\\board-launch-config.json', platform: 'linux', env: {} }), null);
+
+	// Rollback switch: board.startMethod = "detached".
+	assert.equal(mod.startMethodOf(root, 'win32'), 'wmi');
+	assert.equal(mod.startMethodOf(root, 'linux'), 'detached');
+	write(root, 'kit.config.json', config({ startMethod: 'detached' }));
+	assert.equal(mod.startMethodOf(root, 'win32'), 'detached');
+});
+
+// why: catches a second worktree spawning a duplicate dashboard daemon or board.mjs open failing to probe and emit Stage 0
+test('EVT-0434 board.mjs keys running() on commonDirOf across worktrees and supports hook #12 open --build-key', async () => {
+	const mod = await load(BOARD);
+	assert.equal(typeof mod.running, 'function', 'board.mjs exports running');
+	const root = project('B6');
+	write(root, 'kit.config.json', JSON.stringify({ dashboardSurface: 't3', board: { autoOpenBrowser: false, startMethod: 'detached' } }));
+	git(root, 'add', '.');
+	git(root, 'commit', '-qm', 'base');
+	const wt = path.join(kitTemp.makeTemp('board-wt2-'), 'wt');
+	git(root, 'worktree', 'add', '-q', '-b', 'wt-branch', wt);
+	const home = kitTemp.makeTemp('board-open-home-');
+	write(home, '.claude/kit-tools/visual-lock-approved.json', JSON.stringify({ visualLockApproved: true }));
+	const common = fs.realpathSync.native(path.join(root, '.git'));
+	const run = (dir, args, extra = {}) => cli(dir, args, { HOME: home, USERPROFILE: home, ...extra });
+
+	try {
+		const started = run(root, ['ensure', '--wave0', '--build-key', 'v231-wt']);
+		assert.equal(started.status, 0, started.stdout + started.stderr);
+		const fromMain = await mod.running(root, common);
+		const fromWt = await mod.running(wt, common);
+		assert.ok(fromMain && fromWt, 'running() answers from both worktrees');
+		assert.equal(fromWt.pid, fromMain.pid, 'second worktree sees the same server pid via commonDirOf');
+		assert.equal(fromWt.port, fromMain.port, 'second worktree sees the same server port via commonDirOf');
+
+		// Hook #12: board.mjs open --build-key B from second worktree reuses server and emits Stage 0 build-stage row.
+		const opened = run(wt, ['open', '--build-key', 'v231-wt'], { NODE_TEST_CONTEXT: '', CI: '', GITHUB_ACTIONS: '' });
+		assert.equal(opened.status, 0, opened.stdout + opened.stderr);
+		assert.equal(opened.stdout.trim(), fromMain.url, 'open prints the single loopback URL line');
+		assert.equal((await mod.running(wt, common)).pid, fromMain.pid, 'open spawned no duplicate server');
+		const events = fs.readFileSync(path.join(common, 'kit-events.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+		const stageRows = events.filter((e) => e.kind === 'build-stage' && e.buildKey === 'v231-wt');
+		assert.equal(stageRows.length, 1, 'open emitted one Stage 0 build-stage row when none existed');
+		assert.equal(stageRows[0].stage, 'S0');
+
+		// Hostile build-key refused by open CLI with exit 2.
+		const hostile = run(wt, ['open', '--build-key', 'bad;key']);
+		assert.equal(hostile.status, 2, 'hostile --build-key exits 2');
+	} finally {
+		run(root, ['stop']);
+	}
+});
+
+// why: catches empty or absent runs.jsonl showing no build yet instead of live card fallback from newest build-stage or unit-close row, or mutating runs.jsonl
+test('EVT-0434 board.mjs builds live card fallback from newest build-stage or unit-close when runs.jsonl is empty or absent without writing runs.jsonl', async () => {
+	const mod = await load(BOARD);
+	const root = kitTemp.makeTemp('board-live-');
+	git(root, 'init', '-q', '-b', 'main');
+	write(root, 'kit.config.json', config());
+	write(root, SPEC, '# locked\n');
+	const runsPath = path.join(root, 'docs', 'ledger', 'runs.jsonl');
+
+	// Case 1: absent runs.jsonl and no stage/unit-close events -> "Waiting for first Stage 0 event".
+	const emptySum = mod.buildSummary(root, { isKitRepo: true });
+	assert.equal(emptySum.latest, null);
+	assert.equal(emptySum.live, null);
+	const emptyHtml = mod.renderHtml(emptySum);
+	assert.ok(emptyHtml.includes('Waiting for first Stage 0 event'), 'empty dashboard shows Stage 0 wait message');
+	assert.ok(!emptyHtml.includes('no build yet'), 'no false-positive "no build yet"');
+	assert.equal(fs.existsSync(runsPath), false, 'runs.jsonl stays absent (read-only)');
+
+	// Case 2: absent runs.jsonl + build-stage row -> live card shows escaped buildKey, stage, detail.
+	const stageRow = { at: '2026-12-15T10:00:00.000Z', kind: 'build-stage', buildKey: 'v231<x>', stage: 'S0', detail: 'armed<y>' };
+	write(root, '.git/kit-events.jsonl', `${JSON.stringify(stageRow)}\n`);
+	const stageSum = mod.buildSummary(root, { isKitRepo: true });
+	assert.equal(stageSum.latest, null);
+	assert.equal(stageSum.live.kind, 'build-stage');
+	assert.equal(stageSum.live.stage, 'S0');
+	const stageHtml = mod.renderHtml(stageSum);
+	assert.ok(stageHtml.includes('v231&lt;x&gt;'), 'live buildKey is escaped and shown');
+	assert.ok(stageHtml.includes('armed&lt;y&gt;'), 'live detail is escaped and shown');
+	assert.ok(!stageHtml.includes('<x>') && !stageHtml.includes('<y>'), 'raw HTML escaped');
+	assert.ok(!stageHtml.includes('no build yet'), 'no "no build yet" when build-stage exists');
+	assert.equal(fs.existsSync(runsPath), false, 'runs.jsonl still absent (read-only)');
+
+	// Case 3: empty runs.jsonl + newer unit-close row -> live card advances to unit-close, runs.jsonl untouched.
+	write(root, 'docs/ledger/runs.jsonl', '');
+	const closeRow = { at: '2026-12-15T10:05:00.000Z', kind: 'unit-close', unit: 'U1', base: 'a'.repeat(40), head: '098dac3'.padEnd(40, '0'), testIntegrity: 0, unitCheck: 0 };
+	fs.appendFileSync(path.join(root, '.git', 'kit-events.jsonl'), `${JSON.stringify(closeRow)}\n`);
+	const closeSum = mod.buildSummary(root, { isKitRepo: true });
+	assert.equal(closeSum.latest, null);
+	assert.equal(closeSum.live.kind, 'unit-close');
+	assert.equal(closeSum.live.stage, 'unit-close U1');
+	const closeHtml = mod.renderHtml(closeSum);
+	assert.ok(closeHtml.includes('unit-close U1'), 'live card shows newest unit-close');
+	assert.ok(!closeHtml.includes('no build yet'), 'no "no build yet" when unit-close exists');
+	assert.equal(fs.readFileSync(runsPath, 'utf8'), '', 'empty runs.jsonl stays untouched (read-only)');
+});

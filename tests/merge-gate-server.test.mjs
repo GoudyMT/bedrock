@@ -266,14 +266,14 @@ test('U2 NEW-14 scripts/reliability-check.mjs checks PR and post-merge reliabili
 	assert.notEqual(check('pr').status, 0, 'a broken table never reads as nothing fired');
 });
 
-// why: catches contracts.mjs dropping an export the hooks load, a red-log row of the wrong shape passing, a seat tuple that changes with the clock or shows its model in the hash, or a broken .git read as a repo
+// why: guards rule:kit-standards (catches contracts.mjs dropping an export the hooks load, a red-log row of the wrong shape passing, a seat tuple that changes with the clock or shows its model in the hash, or a broken .git read as a repo)
 // planted: {"file":"user/kit-tools/contracts.mjs","was":"export const LEASE_HARD_CAP = 3;","to":"export const LEASE_HARD_CAP = 4;"}
 test('U2 contracts.mjs adds validateRedLogRow buildSeatTuple checkCommonDir preserving 17 exports and 6 consts', () => {
 	for (const name of ['validateRedLogRow', 'buildSeatTuple', 'checkCommonDir']) assert.equal(typeof contracts[name], 'function', `contracts.mjs exports ${name}`);
 	for (const name of ['modelFamilyOf', 'validateEvent', 'leaseEnd', 'activeLeases', 'leaseCap', 'validateLeases', 'validateFixRoundRow', 'validateCatalog', 'validateSeatTuple', 'validatePlanLockReceipt', 'shaIsAncestor', 'validatePreflightReceipt', 'classifyClaudeAuth', 'signProofRow', 'verifyProofRow', 'recordNameOf', 'readRedRunKey']) {
 		assert.equal(typeof contracts[name], 'function', `contracts.mjs keeps ${name}`);
 	}
-	assert.deepEqual([contracts.EVENT_MAX_BYTES, contracts.MSG_MAX, contracts.EVENT_KINDS.length, contracts.PROOF_ALG, contracts.LEASE_HARD_CAP], [512, 160, 19, 'hmac-sha256', 3]);
+	assert.deepEqual([contracts.EVENT_MAX_BYTES, contracts.MSG_MAX, contracts.EVENT_KINDS.length, contracts.PROOF_ALG, contracts.LEASE_HARD_CAP], [512, 160, 20, 'hmac-sha256', 3]);
 	assert.equal(contracts.AUTH_SOURCES.length, 8);
 	const key = crypto.randomBytes(32);
 	const sha = 'a'.repeat(40);

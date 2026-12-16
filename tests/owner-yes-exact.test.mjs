@@ -52,3 +52,65 @@ test('sessionLatest and sessionAnswers with keys read only the given folder key,
     if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = saved;
   }
 });
+
+// why: catches owner-yes missing sessionYeses export, walking parent folders in sessionYes, or accepting unreadable timestamps
+test('owner-yes exports sessionYeses, restricts sessionYes to exact repo folder with 60m latest single-act rules, and treats unreadable time as No', () => {
+  assert.equal(typeof ownerYes.sessionYeses, 'function', 'owner-yes.cjs must export sessionYeses');
+  const cfg = makeTemp('cfg-exact-');
+  const parent = makeTemp('parent-exact-');
+  const repo = path.join(parent, 'child-repo');
+  fs.mkdirSync(repo, { recursive: true });
+  const saved = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = cfg;
+  const slug = (p) => fs.realpathSync.native(p).replace(/[^A-Za-z0-9]/g, '-');
+  const mkEntry = (id, question, answer, atMs) => {
+    const ts = new Date(atMs).toISOString();
+    const questions = [{ question, header: 'Confirm', multiSelect: false, options: [{ label: 'Yes', description: '' }, { label: 'No', description: '' }] }];
+    return [
+      { type: 'assistant', isSidechain: false, timestamp: ts, message: { content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input: { questions } }] } },
+      { type: 'user', isSidechain: false, timestamp: ts, permissionDecision: { decision: 'accept', source: 'user_temporary' }, toolUseResult: { questions, answers: { [question]: answer } }, message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'answered' }] } },
+    ];
+  };
+  const writeLog = (folder, rows) => {
+    const dir = path.join(cfg, 'projects', folder);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${TAP_SID}.jsonl`), `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+  };
+  try {
+    const now = Date.now();
+    const act = 'node .claude/kit-report.mjs release R-20261215-abcdef01';
+    // Parent folder Yes must NOT satisfy exact sessionYeses or sessionYes.
+    writeLog(slug(parent), mkEntry('toolu_p1', `Run \`${act}\`?`, 'Yes', now - 10000));
+    assert.deepEqual(ownerYes.sessionYeses(TAP_SID, repo, { exact: true }), [], 'exact sessionYeses must not read parent folder');
+    assert.equal(ownerYes.sessionYes(act, { sessionId: TAP_SID, repo, now }), null, 'sessionYes must not read parent folder');
+
+    // Exact repo folder Yes passes when fresh, single-act, and latest.
+    writeLog(slug(repo), mkEntry('toolu_r1', `Run \`${act}\`?`, 'Yes', now - 10000));
+    const ok = ownerYes.sessionYes(act, { sessionId: TAP_SID, repo, now });
+    assert.ok(ok && ok.tap === `${TAP_SID}:toolu_r1`, 'sessionYes accepts fresh exact-repo Yes');
+
+    // Stale Yes (> 60m) must be refused.
+    assert.equal(ownerYes.sessionYes(act, { sessionId: TAP_SID, repo, now: now + ownerYes.FRESH_MS + 60000 }), null, 'stale Yes > 60m must return null');
+
+    // Unreadable since / now must return null / [] (unreadable time = No).
+    for (const bad of [Number.NaN, null, 'bad-time', Number.POSITIVE_INFINITY]) {
+      assert.equal(ownerYes.sessionYes(act, { sessionId: TAP_SID, repo, since: bad, now }), null, `unreadable since=${String(bad)} must return null`);
+      assert.equal(ownerYes.sessionLatest(act, { sessionId: TAP_SID, repo, since: bad }), null, `sessionLatest unreadable since=${String(bad)} must return null`);
+      assert.deepEqual(ownerYes.sessionAnswers(act, { sessionId: TAP_SID, repo, since: bad }), [], `sessionAnswers unreadable since=${String(bad)} must return []`);
+    }
+    assert.equal(ownerYes.sessionYes(act, { sessionId: TAP_SID, repo, now: Number.NaN }), null, 'unreadable now must return null');
+
+    // Later No revokes earlier Yes.
+    writeLog(slug(repo), [
+      ...mkEntry('toolu_r1', `Run \`${act}\`?`, 'Yes', now - 20000),
+      ...mkEntry('toolu_r2', `Run \`${act}\`?`, 'No', now - 5000),
+    ]);
+    assert.equal(ownerYes.sessionYes(act, { sessionId: TAP_SID, repo, now }), null, 'later No must revoke earlier Yes');
+
+    // Multi-act question must be refused.
+    writeLog(slug(repo), mkEntry('toolu_r3', `Run \`${act}\` and \`node .claude/kit-report.mjs release R-20261215-00000000\`?`, 'Yes', now - 5000));
+    assert.equal(ownerYes.sessionYes(act, { sessionId: TAP_SID, repo, now }), null, 'multi-act pop-up must return null');
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = saved;
+  }
+});

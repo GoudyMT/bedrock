@@ -1564,7 +1564,22 @@ function buildPlan(command, tool, start, source, rs) {
 	// A path glued to the end of a word (sed's 1w.claude/guard.cjs writes that file, the 1.28.0 mutation run) is read
 	// too: each tail of the word from a .claude, .git or .githooks part.
 	// An option that names what a program leaves out (--exclude=.git, --exclude-dir=.git) writes nothing there.
-	const tails = (word) => (/^--?[\w-]*exclude[\w-]*=/i.test(String(word)) ? [word] : [word, ...[...String(word).matchAll(/(?<=[^\\/.])(?=\.(claude|git|githooks|gitconfig)(?:[\\/]|$))/gi)].map((m) => String(word).slice(m.index))]);
+	// A bare-repo suffix (bedrock.git, https://.../bedrock.git/) is a repo name, not a glued .git path, unless glued
+	// to an option (-C.git, --dir=.git) or carrying a subpath inside .git/ (1w.git/hooks/pre-push).
+	const tails = (word) => {
+		const s = String(word);
+		if (/^--?[\w-]*exclude[\w-]*=/i.test(s)) return [word];
+		const out = [word];
+		for (const m of s.matchAll(/(?<=[^\\/.])(?=\.(claude|git|githooks|gitconfig)(?:[\\/]|$))/gi)) {
+			const tail = s.slice(m.index);
+			if (m[1].toLowerCase() === 'git' && /^\.git[\\/]*$/i.test(tail)) {
+				const seg = s.slice(0, m.index).split(/[\\/:=]/).pop();
+				if (seg && !seg.startsWith('-') && /[A-Za-z0-9_]$/.test(seg)) continue;
+			}
+			out.push(tail);
+		}
+		return out;
+	};
 	// Read once per word and folder: a long command asks of each word several times (the 1.28.0 measure run: 98 KB
 	// took 9 s under CI coverage).
 	const seen = new Map();

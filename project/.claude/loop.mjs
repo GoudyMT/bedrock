@@ -53,7 +53,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import safeSpawn from './safe-spawn.cjs';
 
 const yesReader = createRequire(import.meta.url)('./owner-yes.cjs');
@@ -421,9 +421,39 @@ function read() {
 // Build kickoff: start the Build Dashboard server once, when a run opens (never from a per-call hook). board.mjs holds
 // itself back under CI, a test run or a closed visual lock; a missing tool or a failed start never blocks the run.
 // A hotfix run stays light: no dashboard at all.
-function startDashboard({ scope, buildKey } = {}) {
+function normalizeBuildKey(raw, fallback = 'build') {
+	const slug = String(raw || '')
+		.replace(/[^A-Za-z0-9._-]+/g, '-')
+		.replace(/\.{2,}/g, '.')
+		.replace(/^-+/, '')
+		.slice(0, 64)
+		.replace(/-+$/, '');
+	if (slug && /^[A-Za-z0-9._-]{1,64}$/.test(slug) && !slug.includes('..') && !slug.startsWith('-') && !['__proto__', 'constructor', 'prototype'].includes(slug)) {
+		return slug;
+	}
+	return fallback;
+}
+
+let appendEventBestEffort = null;
+if (!process.env.CI && !process.env.GITHUB_ACTIONS && !process.env.NODE_TEST_CONTEXT && process.env.KIT_NO_DASHBOARD !== '1') {
+	try {
+		const elPath = [
+			path.join(yesReader.home(), 'kit-tools', 'event-log.mjs'),
+			path.join(ROOT, 'user', 'kit-tools', 'event-log.mjs'),
+			path.join(ROOT, '..', 'user', 'kit-tools', 'event-log.mjs'),
+		].find((x) => fs.existsSync(x));
+		if (elPath) ({ appendEventBestEffort } = await import(pathToFileURL(elPath).href));
+	} catch { /* best-effort only */ }
+}
+
+function emitLoopStage(stage, buildKey, src, detail) {
+	if (!appendEventBestEffort || !GIT) return;
+	appendEventBestEffort(GIT, { kind: 'build-stage', buildKey: normalizeBuildKey(buildKey), stage, src, detail });
+}
+
+function startDashboard({ scope, buildKey, item } = {}) {
 	if (scope === 'hotfix') return;
-	const how = scope === 'scoped' && buildKey ? ['--wave0', '--build-key', buildKey] : null;
+	const how = scope === 'scoped' ? ['--wave0', '--build-key', normalizeBuildKey(buildKey || item)] : null;
 	try {
 		const tool = [path.join(yesReader.home(), 'kit-tools', 'board.mjs'), path.join(ROOT, 'user', 'kit-tools', 'board.mjs')].find((x) => fs.existsSync(x));
 		if (tool) spawnSync(process.execPath, [tool, ...(how ? ['ensure', ...how] : ['ensure', '--auto']), '--root', ROOT], { stdio: ['ignore', 'inherit', 'inherit'], timeout: 15000, windowsHide: true });
@@ -726,7 +756,8 @@ function main(argv) {
 		}
 		write({ kind: 'start', item: String(item), run: sha(`${item}:${Date.now()}:${crypto.randomBytes(8).toString('hex')}`), bounds: b.hash, ...(tap ? { tap } : {}) });
 		s = read();
-		startDashboard({ scope, buildKey });
+		startDashboard({ scope, buildKey, item });
+		emitLoopStage('S0', buildKey || item, 'wave0', 'loop start');
 	}
 	if (cmd === 'chain' && (!rest[0] || rest[0].startsWith('--'))) { out('usage: node .claude/loop.mjs chain <handoff.md> [--open]'); return 2; }
 	if (b.why) { out(`${cmd === 'chain' ? 'STOP: ' : 'loop: '}${b.why}.`); return 1; }
@@ -855,6 +886,7 @@ function main(argv) {
 		const unaudited = step.step === b.shadow.step ? recordDesignAuditTelemetry('loop', s.run.item, step.step, s.run.id) : null;
 		if (unaudited) { out(`loop: refused: ${unaudited}. Nothing written.`); return 1; }
 		write({ kind: 'done', step: step.step, evidence: String(evidence), ...(tap ? { tap } : {}), ...(shadowed ? { shadow: shadowed } : {}) });
+		emitLoopStage(step.step, s.run.item, 'lead', 'loop done');
 		// A green CI ends the red streak in the shared ledger as it does in this log, or an old streak would cap a new one.
 		if (step.step === 'ci' && ledgerProblem() === null && ciStateGreen()) ledgerAppend(s, 'reset', 'ciFix', 1);
 		const next = nextStep(read(), b);

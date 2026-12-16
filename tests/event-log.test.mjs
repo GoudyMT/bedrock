@@ -418,3 +418,125 @@ test('with spof12-lock-resilience-rollback.json active withEventsLock keeps the 
 	try { mod.withEventsLock(c3, () => 'got it'); } catch (e) { err = e; }
 	assert.ok(err && err.exitCode === 2 && err.hookFault === true, `a folder at the latch is a fault with exitCode 2 and hookFault, got ${err && err.message}`);
 });
+
+// why: catches Windows delete-pending EPERM/EACCES/EBUSY lock errors dropping kit-events rows under concurrent writers
+test('EVT-0434 withEventsLock retries transient EPERM/EACCES/EBUSY inside 3 s deadline without retrying hookFault and preserves concurrent writes', async () => {
+	const mod = await load();
+	need(mod, ['withEventsLock', 'appendEvent', 'tailEvents']);
+	const c1 = commonDir();
+	const transient = ['EPERM', 'EACCES', 'EBUSY'];
+	let calls = 0;
+	let fnRuns = 0;
+	const res = mod.withEventsLock(c1, () => { fnRuns++; return 'recovered'; }, {
+		waitMs: 1000,
+		_withLock: (_opts, fn) => {
+			if (calls < transient.length) {
+				const err = new Error(`transient ${transient[calls]}`);
+				err.code = transient[calls++];
+				throw err;
+			}
+			calls++;
+			return fn({});
+		},
+	});
+	assert.equal(res, 'recovered', 'withEventsLock recovers after EPERM, EACCES, and EBUSY');
+	assert.equal(calls, 4, 'retried all 3 transient Windows codes before succeeding');
+	assert.equal(fnRuns, 1, 'callback ran exactly once');
+
+	let faultCalls = 0;
+	assert.throws(() => mod.withEventsLock(c1, () => 'never', {
+		waitMs: 500,
+		_withLock: () => {
+			faultCalls++;
+			const err = new Error('symlink fault');
+			err.code = 'EPERM';
+			err.hookFault = true;
+			err.exitCode = 2;
+			throw err;
+		},
+	}), /symlink fault/);
+	assert.equal(faultCalls, 1, 'hookFault is never retried');
+
+	assert.throws(() => mod.withEventsLock(c1, () => 'never', {
+		waitMs: 120,
+		_withLock: () => {
+			const err = new Error('stuck EPERM');
+			err.code = 'EPERM';
+			throw err;
+		},
+	}), /stuck EPERM/, 'persistent EPERM throws once the deadline expires');
+
+	// Concurrent multi-process event writes: 8 writers x 20 rows = 160 rows, 0 lost, 0 corrupt.
+	const c2 = commonDir();
+	const writer = (w) => new Promise((resolve) => {
+		const code = `const m = await import(${JSON.stringify(pathToFileURL(MOD).href)}); for (let i = 0; i < 20; i++) m.appendEvent(process.argv[1], { kind: 'build-stage', buildKey: 'stress', stage: 'S0', detail: 'w' + process.argv[2] + '-' + i });`;
+		const p = spawnChild(process.execPath, ['--input-type=module', '-e', code, c2, String(w)], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+		let err = '';
+		p.stderr.on('data', (d) => { err += d; });
+		p.on('close', (codeExit) => resolve({ code: codeExit, err }));
+	});
+	const results = await Promise.all(Array.from({ length: 8 }, (_, w) => writer(w)));
+	assert.deepEqual(results, Array.from({ length: 8 }, () => ({ code: 0, err: '' })), 'all 8 concurrent writers exited cleanly');
+	const lines = fs.readFileSync(path.join(c2, 'kit-events.jsonl'), 'utf8').split('\n').filter(Boolean);
+	assert.equal(lines.length, 160, '0 of 160 concurrent build-stage rows lost');
+	assert.equal(mod.tailEvents(c2, 0).rows.length, 160, '0 corrupt rows in kit-events.jsonl');
+});
+
+// why: catches appendEventBestEffort throwing, writing in CI/test/KIT_NO_DASHBOARD, or accepting >400 B or non-ASCII rows
+test('EVT-0434 appendEventBestEffort never throws, skips CI/test/KIT_NO_DASHBOARD, retries lock errors, and enforces <=400 B pure ASCII', async () => {
+	const mod = await load();
+	need(mod, ['appendEventBestEffort', 'tailEvents']);
+	const c = commonDir();
+	const row = { kind: 'build-stage', buildKey: 'v231-patch', stage: 'S0', detail: 'armed' };
+
+	// Under node --test, default process.env has NODE_TEST_CONTEXT set, so it skips without writing.
+	const defRes = mod.appendEventBestEffort(c, row);
+	assert.equal(defRes.skipped, true, 'skips by default inside NODE_TEST_CONTEXT');
+	for (const env of [{ CI: 'true' }, { GITHUB_ACTIONS: 'true' }, { NODE_TEST_CONTEXT: '1' }, { KIT_NO_DASHBOARD: '1' }]) {
+		const skipped = mod.appendEventBestEffort(c, row, { env });
+		assert.equal(skipped.skipped, true, `skips for ${JSON.stringify(env)}`);
+	}
+	assert.equal(fs.existsSync(path.join(c, 'kit-events.jsonl')), false, 'skipped calls create no event log');
+
+	// Clean env writes a valid <= 400 B pure ASCII row.
+	const ok = mod.appendEventBestEffort(c, row, { env: {} });
+	assert.equal(ok.ok, true, 'writes valid build-stage row under clean env');
+	const tailed = mod.tailEvents(c, 0).rows;
+	assert.equal(tailed.length, 1);
+	assert.equal(tailed[0].kind, 'build-stage');
+	assert.equal(tailed[0].buildKey, 'v231-patch');
+
+	// Never throws on invalid rows (>400 B, non-ASCII, unknown kind) or missing common dir.
+	for (const bad of [
+		{ kind: 'build-stage', buildKey: 'v231', stage: 'S0', detail: 'x'.repeat(400) },
+		{ kind: 'build-stage', buildKey: 'v231', stage: 'S0', detail: `bad ${String.fromCharCode(0x2014)}` },
+		{ kind: 'not-a-kind', buildKey: 'v231', stage: 'S0', detail: 'x' },
+		null,
+	]) {
+		const r = mod.appendEventBestEffort(c, bad, { env: {} });
+		assert.equal(r.ok, false, `refuses invalid row without throwing: ${JSON.stringify(bad)}`);
+	}
+	assert.equal(mod.appendEventBestEffort(path.join(c, 'missing', 'nested'), row, { env: {}, tries: 1 }).ok, false, 'missing dir returns ok false without throwing');
+	assert.equal(mod.tailEvents(c, 0).rows.length, 1, 'refused rows were not appended');
+
+	// Retries transient EPERM and LOCK_HELD errors up to 5 tries without throwing.
+	let tries = 0;
+	const retried = mod.appendEventBestEffort(c, row, {
+		env: {},
+		_append: (_common, full) => {
+			tries++;
+			if (tries === 1) { const e = new Error('busy'); e.code = 'EPERM'; throw e; }
+			if (tries === 2) { const e = new Error('held'); e.code = 'LOCK_HELD'; throw e; }
+			return full;
+		},
+	});
+	assert.equal(retried.ok, true, 'succeeds after transient EPERM and LOCK_HELD retries');
+	assert.equal(tries, 3);
+
+	const exhausted = mod.appendEventBestEffort(c, row, {
+		env: {},
+		tries: 2,
+		_append: () => { const e = new Error('still busy'); e.code = 'EBUSY'; throw e; },
+	});
+	assert.equal(exhausted.ok, false, 'returns ok false when retries exhaust without throwing');
+});

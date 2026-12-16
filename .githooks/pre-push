@@ -79,6 +79,40 @@ drop_lock() {
     node -e 'const fs=require("node:fs");try{const h=JSON.parse(process.argv[1]);if(h&&h.fallback&&h.file)fs.unlinkSync(h.file);}catch{}' "$lock_handle" 2>/dev/null || true
   fi
 }
+snag_gate="$(dirname "$0")/../.claude/snag-gate.cjs"
+[ -f "$snag_gate" ] || snag_gate="$(dirname "$0")/../project/.claude/snag-gate.cjs"
+event_log="$(dirname "$0")/../user/kit-tools/event-log.mjs"
+[ -f "$event_log" ] || event_log="$(dirname "$0")/../../user/kit-tools/event-log.mjs"
+wt_top=$(git rev-parse --show-toplevel 2>/dev/null) || wt_top="$PWD"
+snag_common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || snag_common=""
+snag_stage="push-gate"
+snag_blocked=0
+on_hook_exit() {
+  rc=$?
+  drop_lock
+  if [ -f "$snag_gate" ] && [ -n "$snag_common" ]; then
+    if [ "$rc" -eq 0 ]; then
+      node "$snag_gate" clear --common "$snag_common" --wt "$wt_top" 2>/dev/null || true
+    elif [ "$snag_blocked" -eq 0 ] && [ "$rc" -ne 2 ]; then
+      printf '%s\n' "$refs" | node "$snag_gate" record --common "$snag_common" --wt "$wt_top" --hook pre-push --stage "$snag_stage" --refs-stdin 2>/dev/null || true
+    fi
+  fi
+  if [ -f "$event_log" ] && [ -n "$snag_common" ] && [ -z "$CI$GITHUB_ACTIONS$NODE_TEST_CONTEXT" ] && [ "$KIT_NO_DASHBOARD" != "1" ]; then
+    ev_detail="pass"
+    [ "$rc" -ne 0 ] && ev_detail="fail:$snag_stage"
+    node --input-type=module -e 'import { pathToFileURL } from "node:url"; import { spawnSync } from "node:child_process"; const [el, c, wt, detail] = process.argv.slice(1); const b = spawnSync("git", ["-C", wt, "symbolic-ref", "--short", "HEAD"], { encoding: "utf8" }); const raw = b.status === 0 ? b.stdout.trim() : "build"; const buildKey = raw.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/\.{2,}/g, ".").replace(/^-+/, "").slice(0, 64).replace(/-+$/, "") || "build"; const h = spawnSync("git", ["-C", wt, "rev-parse", "--verify", "--quiet", "HEAD"], { encoding: "utf8" }); const head = h.status === 0 && /^[0-9a-f]{40}$/i.test(h.stdout.trim()) ? h.stdout.trim() : undefined; const { appendEventBestEffort } = await import(pathToFileURL(el).href); appendEventBestEffort(c, { kind: "build-stage", buildKey, stage: "pre-push", src: "pre-push", ...(head ? { head } : {}), detail });' "$event_log" "$snag_common" "$wt_top" "$ev_detail" 2>/dev/null || true
+  fi
+  exit "$rc"
+}
+trap on_hook_exit EXIT
+if [ -f "$snag_gate" ] && [ -n "$snag_common" ]; then
+  printf '%s\n' "$refs" | node "$snag_gate" check-push --common "$snag_common" --wt "$wt_top" --root "$wt_top" --refs-stdin
+  snag_rc=$?
+  if [ "$snag_rc" -ne 0 ]; then
+    snag_blocked=1
+    exit "$snag_rc"
+  fi
+fi
 # KIT_OWNER_PUSH is the owner's own marker (project/.githooks/pre-push holds it the same way): in a shell with an AI
 # marker it is refused, and with no session the owner types the ref's name at their own terminal; no terminal, no push.
 if [ "$KIT_OWNER_PUSH" = "1" ] && [ -n "$AI_AGENT$CLAUDECODE$ANTIGRAVITY_AGENT" ]; then
@@ -172,8 +206,7 @@ if [ "$KIT_OWNER_PUSH" = "1" ] && [ -z "$AI_AGENT$CLAUDECODE$ANTIGRAVITY_AGENT$C
 fi
 common=$(git rev-parse --git-common-dir) || { echo "Push blocked: the git folder cannot be read, so the owner's yes cannot be spent." >&2; exit 1; }
 if [ "$KIT_PUSH_APPROVED" = "1" ] || [ "$KIT_OWNER_PUSH" = "1" ] || [ -n "$grant_ids" ]; then
-  take_lock || exit 1
-  trap drop_lock EXIT
+  take_lock || { snag_blocked=1; exit 1; }
 fi
 if [ -n "$retests" ] && [ -z "$grant_ids" ] && [ "$owner_terminal" != 1 ]; then
   # F4 (owner ruling): the owner's own push lifts the hold when the owner tapped Yes on a pop-up quoting the push. It is
@@ -316,6 +349,7 @@ if is_sha40 "$ls_main" && GIT_NO_REPLACE_OBJECTS=1 git cat-file -e "${ls_main}^{
 else
   parity_base=$(git rev-parse -q --verify 'origin/main^{commit}' 2>/dev/null || git rev-parse -q --verify 'main^{commit}' 2>/dev/null || true)
 fi
+snag_stage="verify-ci-parity"
 if [ -f ./scripts/kit.mjs ] && [ -f ./scripts/verify.mjs ] && [ -n "$parity_base" ] &&
   printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then
   (unset BASE_SHA; node ./scripts/verify.mjs --ci-parity "$parity_base") || { echo "Push blocked: CI's tracked-tree checks fail here (node scripts/verify.mjs --ci-parity). Fix them, then push." >&2; exit 1; }

@@ -1,0 +1,358 @@
+{
+  "version": "2.3.1",
+  "date": "2026-12-16",
+  "level": "patch",
+  "buildTitle": "Post-WLP Immediate Patch",
+  "brand": "Bedrock",
+  "area": "Bedrock hardening",
+  "title": "fix: ship post-WLP immediate patch (v2.3.1)",
+  "headline": "Hardens dashboard, scrub, recall, CI order, consent, metrics, snag gate, and rollovers.",
+  "alignment": "Delivers all eight locked v2.3.1 immediate-patch scopes across 77 disjoint files with zero new dependencies and fail-closed guards.",
+  "items": [
+    {
+      "id": "dashboard-daemon-and-snag-gate",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds silent Windows WMI dashboard launch, `build-stage` event kind, lock retry, 12-point stage hooks, and `snag-gate.cjs` cross-worktree push protection.",
+      "evidence": "user/kit-tools/contracts.mjs, user/kit-tools/event-log.mjs, user/kit-tools/board.mjs, project/.claude/snag-gate.cjs, project/.claude/guard-outward.cjs, .githooks/pre-push, project/.githooks/pre-push, .githooks/commit-msg, project/.githooks/commit-msg, user/kit-tools/plan-check.mjs, project/.claude/loop.mjs, user/kit-tools/unit-lock.mjs, user/kit-tools/unit-check.mjs, user/kit-tools/flow-check.mjs, project/.claude/name-check.mjs, user/kit-tools/audits/name-check.mjs, user/skills/pre-pr-sweep/approve.mjs, project/.agents/skills/pre-pr-sweep/approve.mjs",
+      "where": "Dashboard daemon, event log, git hooks, and outward guard",
+      "before": "Dashboard launches flashed windows, event locks could fail on transient Windows EPERM, and failed pre-push hooks could be bypassed from another worktree",
+      "after": "Silent WMI launch, lock retries, mechanical build-stage events, and atomic snag-gate latches with default-branch pinning run fail-closed",
+      "tests": [
+        "tests/board.test.mjs::EVT-0434 board.mjs enforces strict build-key and board-launch-config.json contract, refuses 23 hostile inputs, uses constant WMI EncodedCommand with 0 schtasks, and honors board.startMethod=detached",
+        "tests/board.test.mjs::EVT-0434 board.mjs keys running() on commonDirOf across worktrees and supports hook #12 open --build-key",
+        "tests/board.test.mjs::EVT-0434 board.mjs builds live card fallback from newest build-stage or unit-close when runs.jsonl is empty or absent without writing runs.jsonl",
+        "tests/contracts.test.mjs::EVT-0434 contracts.mjs adds 20th build-stage kind at <=400 B pure ASCII without affecting build-totals",
+        "tests/event-log.test.mjs::EVT-0434 withEventsLock retries transient EPERM/EACCES/EBUSY inside 3 s deadline without retrying hookFault and preserves concurrent writes",
+        "tests/event-log.test.mjs::EVT-0434 appendEventBestEffort never throws, skips CI/test/KIT_NO_DASHBOARD, retries lock errors, and enforces <=400 B pure ASCII",
+        "tests/snag-gate.test.mjs::snag-gate writes and reads atomic kit-hook-snag.json and clears on same-worktree retry",
+        "tests/snag-gate.test.mjs::snag-gate fails closed with hookFault exit 2 on symlink, hardlink, corrupt JSON, oversized, or non-ASCII latch",
+        "tests/snag-gate.test.mjs::guard-outward denies git worktree add, git clone, and cross-worktree git -C push while snag is open",
+        "tests/snag-gate.test.mjs::guard-outward denies snag-gate clear/record and kit-hook-snag.json writes while snag-gate CLI rejects --wt spoofing",
+        "tests/snag-gate.test.mjs::snag-gate default-branch pinning denies feature branch committing shadow mode while main enforces",
+        "tests/snag-gate.test.mjs::snag-gate formats deterministic ASCII Owner Escalation Card within 600 bytes",
+        "tests/snag-gate.test.mjs::snag-gate matches cross-worktree push by branch, headSha, or treeSha while allowing unrelated parallel branches",
+        "tests/snag-gate.test.mjs::guard-outward allows commit messages containing clone and worktree add while snag is open",
+        "tests/snag-gate.test.mjs::guard-outward lifts snag block when owner-yes transcript holds matching nonce waiver or kit.config.json mode is shadow",
+        "tests/snag-gate.test.mjs::guard-outward fails closed when kit-hook-snag.json is corrupt or a symlink",
+        "tests/snag-gate.test.mjs::snag-gate R1 ignores uncommitted kit.config.json shadow edits, unwraps env/command prefixes, and matches non-ASCII worktree paths",
+        "tests/snag-gate.test.mjs::guard-outward allows same-worktree git push and denies cross-worktree push on snagged branch",
+        "tests/git-hooks.test.mjs::pre-push records snag on non-zero exit and blocks cross-worktree push by branch, headSha, or amended same-tree while same-worktree retry clears",
+        "tests/git-hooks.test.mjs::pre-push allows unrelated parallel branch push in another worktree and respects kit.config.json shadow rollback",
+        "tests/git-hooks.test.mjs::pre-push respects committed kit.config.json snagGate shadow mode on main while blocking dirty shadow edit",
+        "tests/git-hooks.test.mjs::pre-push and commit-msg emit build-stage events via appendEventBestEffort outside test and CI environments",
+        "tests/git-hooks.test.mjs::name-check emits build-stage events outside CI and test and stays byte-identical with its audit twin",
+        "tests/plan-check.test.mjs::plan-check buildKeyOf normalizes slashes, double dots, and long branch names to valid board build keys",
+        "tests/plan-check.test.mjs::plan-check lock-rows and preflight emit build-stage events outside CI and test and skip inside NODE_TEST_CONTEXT",
+        "tests/loop.test.mjs::loop start --scope scoped derives a normalized wave0 build key when --build-key is omitted or has slashes",
+        "tests/loop.test.mjs::loop start and done emit build-stage events via appendEventBestEffort outside CI and test",
+        "tests/flow-lock.test.mjs::unit-lock emits a build-stage event on lock write outside CI and test",
+        "tests/flow-lock.test.mjs::flow-check close emits a build-stage event via appendEventBestEffort outside CI and test",
+        "tests/unit-check.test.mjs::unit-check emits a build-stage event outside CI and test and is a no-op under NODE_TEST_CONTEXT",
+        "tests/kit-sweep.test.mjs::approve emits a build-stage event outside CI and test, skips under NODE_TEST_CONTEXT, and stays byte-identical with its mirror twin"
+      ]
+    },
+    {
+      "id": "git-aware-scrub-recall-isolation-and-ci-order",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Makes `kit.mjs` `scrub()` git-aware with fail-closed fallback, adds `recall-api-runner.mjs` and `recall-auth.mjs` four-vendor spares in shadow mode, and flips draft-PR full CI ahead of recall with `order-lint.mjs` and `merge-gate.mjs` F1.",
+      "evidence": "scripts/kit.mjs, scripts/recall-api-runner.mjs, scripts/recall-auth.mjs, scripts/recall.mjs, project/.claude/guard-read.cjs, user/kit-tools/kit-launch.cjs, project/.claude/secret-patterns.mjs, kit.config.json, scripts/ci-install-check.mjs, scripts/order-lint.mjs, .github/workflows/ci.yml, user/kit-tools/merge-gate.mjs",
+      "where": "Installer scrub, clean-room recall runner, credential fences, and CI/merge gates",
+      "before": "Scrub walked gitignored files, recall ran before draft-PR CI and lacked clean-room HTTPS spares, and merge-gate did not reject draft-era green checks",
+      "after": "Git-aware scrub skips untracked ignored files fail-closed, clean-room HTTPS recall and credential fences run in shadow mode, and draft-PR CI order is enforced end-to-end",
+      "tests": [
+        "tests/kit-install.test.mjs::EVT-0441 c01: scrub skips untracked files ignored by .gitignore",
+        "tests/kit-install.test.mjs::EVT-0441 c02: scrub flags tracked files with personal details while skipping .gitignore locals",
+        "tests/kit-install.test.mjs::EVT-0441 c03: scrub respects .git/info/exclude in a linked git worktree",
+        "tests/kit-install.test.mjs::EVT-0441 c04: scrub flags untracked non-ignored files while skipping ignored siblings",
+        "tests/kit-install.test.mjs::EVT-0441 c05: scrub still scans tracked files newly added to .gitignore in a PR",
+        "tests/kit-install.test.mjs::EVT-0441 c06: scrub scans force-staged and info-excluded tracked files while skipping untracked excludes",
+        "tests/kit-install.test.mjs::EVT-0441 c07: scrub scans HEAD-only blobs unstaged via git rm --cached and ignored in .gitignore",
+        "tests/kit-install.test.mjs::EVT-0441 c08: scrub does not crash on a deleted tracked file still listed by git",
+        "tests/kit-install.test.mjs::EVT-0441 c09: scrub ignores directory junctions and symlinks pointing outside the kit root",
+        "tests/kit-install.test.mjs::EVT-0441 c10: scrub handles non-ASCII filenames via -z without C-quoting crashes or misses",
+        "tests/kit-install.test.mjs::EVT-0441 c11: scrub fails closed to walkSafe on non-git, subfolder, corrupt git, strips GIT env, and uses NO_PROGRAMS",
+        "tests/kit-install.test.mjs::EVT-0441 c12: scrub flags really committed settings.local.json and hooks.json with no hardcoded skip list",
+        "tests/kit-install.test.mjs::EVT-0441 c13: scrub supports --include-ignored full walk, keeps SCRUB_SKIP_DIRS, and writes <=400B ASCII M3 shadow rows",
+        "tests/kit-multi-install.test.mjs::EVT-0441 scrub in a linked git worktree skips .git pointer and info-excluded armed hooks while catching tracked leaks",
+        "tests/recall-api-runner.test.mjs::recall-api-runner loads only realpath probe files and explicit K231 userLayerText with zero parent-walk",
+        "tests/recall-api-runner.test.mjs::recall-api-runner buildIsolatedEnv uses strict allowlist, redirects HOME/TEMP to isoTmpDir, and drops all vendor keys",
+        "tests/recall-api-runner.test.mjs::recall-api-runner refuses Bash and Edit, keeps probeTreeHash equal, denies outsideReads and vault/cred reads via .cjs bridge",
+        "tests/recall-api-runner.test.mjs::recall-api-runner enforces R7 NONCE+CANARY (K6 exit 2), post-book 429 strike-1 (K5 no switch), and garbled response exit 4 (K7)",
+        "tests/recall-api-runner.test.mjs::recall-api-runner writes <=400 B ASCII isolation shadow rows and evaluates all 4 root graduation metrics",
+        "tests/recall-api-runner.test.mjs::recall-api-runner R1 wires invokeKitHookBridge when cuesOff is false and suppresses cues when cuesOff is true",
+        "tests/recall-api-runner.test.mjs::recall-api-runner invokeGuardBridge runs guard-read.cjs in an isolated child process without leaking host env",
+        "tests/recall-api-runner.test.mjs::recall-api-runner invokeKitHookBridge uses session-start mode and treats decision block as ok false blocked true",
+        "tests/recall-api-runner.test.mjs::recall-api-runner blocks secret leaks in tool output and final answers, declares vendor tools, sends Anthropic Bearer, and returns turns on all paths",
+        "tests/recall-auth.test.mjs::recall-auth vault enforces lstatSync regular file, nlink=1, <=4KB, POSIX 0600, DPAPI roundtrip, and 30d age warning",
+        "tests/recall-auth.test.mjs::recall-auth resolves oidc-env -> vault-api-key -> vault-setup-token -> probe-file and honors probe-file rollback",
+        "tests/recall-auth.test.mjs::recall-auth pre-reserve failover handles K1 401 hop, K3 401+429 cooldown, <=5 ping cap, and K4 all-down recall-parked.json exit 4",
+        "tests/recall-auth.test.mjs::recall-auth scrubChildEnv removes all 4-vendor HTTP keys and tokens without mutating input",
+        "tests/recall-auth.test.mjs::recall-auth scrubChildEnv strips KIT_RECALL_OIDC_TOKEN_* and OIDC/OAUTH/IDENTITY token env vars",
+        "tests/kit-recall.test.mjs::recall.mjs integrates head-CI C1 guard, build-stage hook emit, vendor cooldown persistence, and recallAuth rollback config",
+        "tests/kit-recall.test.mjs::recall.mjs sweep fixes validate transport, constrain HTTPS failover order under Opus default and rollback latches, and preserve trusted KIT authMode",
+        "tests/guards-hold.test.mjs::guard-read fences 44/44 host, four-vendor, and recall vault credentials with 0/21 false positives",
+        "tests/guards-hold.test.mjs::guard-read R1 fences OIDC token env vars and PowerShell/Python env-read forms",
+        "tests/guards-hold.test.mjs::guard-read U4 sweep hardening denies env drive, os.getenv, quoted printenv, folded env reads, ANTHROPIC_AWS_API_KEY, and kit-probes",
+        "tests/launcher-verify.test.mjs::kit-launch settingsProblem fences all 13 four-vendor env keys while allowing benign model settings",
+        "tests/launcher-verify.test.mjs::kit-launch R1 settingsProblem fences OIDC token env keys and GROK_API_KEY",
+        "tests/kit-push-secrets.test.mjs::secret-patterns detects xai-*, ya29.*, and 1//* vendor tokens without false positives on ordinary paths",
+        "tests/order-lint.test.mjs::U5 order-lint validates ORDER_EDGES as a cycle-free DAG enforcing draft-pr -> full-ci-green -> recall -> receipt-push -> ready-for-review -> merge-gate",
+        "tests/order-lint.test.mjs::U5 order-lint verifies recall.mjs hash table and flags C2 hook edits after receipt while keeping release meta safe",
+        "tests/order-lint.test.mjs::U5 order-lint verifies ci.yml ready_for_review trigger, exact DRAFT==\"true\" recall guard, order-lint wire, and merge-gate F1",
+        "tests/order-lint.test.mjs::U5 order-lint validates <= 400 B pure ASCII shadow rows and flags ciGreenAtRecall=false in non-canary rows while permitting C1 canaries",
+        "tests/order-lint.test.mjs::U5 order-lint lstatSync refuses hardlink nlink!=1, directory junction, and file symlink on shadow log",
+        "tests/order-lint.test.mjs::U5 order-lint CLI passes on this repo with --root and --json, exits 1 on bad shadow log, and exits 2 on bad args",
+        "tests/order-lint.test.mjs::U5 order-lint R1 rejects tampered shadow row whose rowSha256 does not match computeRowSha256",
+        "tests/order-lint.test.mjs::U5 order-lint checkCiTrigger and checkMergeGateF1 reject softened CI steps and missing F1 merge-gate guards",
+        "tests/merge-gate.test.mjs::U5 EVT-0445 F1 merge-gate requires non-draft kit-tests success on headRefOid and refuses draft-era stale green (C3)",
+        "tests/merge-gate.test.mjs::U5 EVT-0445 F1 merge-gate check and arm block on stale draft-era kit-tests and pass once non-draft kit-tests succeeds on headRefOid",
+        "tests/merge-gate.test.mjs::U5 EVT-0445 R1 merge-gate paginates PR timeline with --paginate --slurp so page-2 ready_for_review blocks stale draft-era kit-tests",
+        "tests/merge-gate.test.mjs::U5 EVT-0445 F1 merge-gate enforces convert_to_draft ordering and rejects unreadable timestamps",
+        "tests/ci-workflows.test.mjs::U5 EVT-0445 ci.yml adds ready_for_review trigger, exact DRAFT==\"true\" recall-owed branch, and order-lint wiring"
+      ]
+    },
+    {
+      "id": "consent-scrub-pr-metrics-and-step6-rollovers",
+      "kind": "fixed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Hardens `kit-report.mjs`, `owner-yes.cjs`, and `report-scrub.mjs` consent and scrubbing, drops ASCII bars and flat rows from `>= 2.3.0` PR cards, and closes v2.3.0 Step 6 rollovers.",
+      "evidence": "project/.claude/kit-report.mjs, project/.claude/owner-yes.cjs, user/kit-tools/owner-yes.cjs, project/.claude/report-scrub.mjs, docs/builds/2.3.0.cifix.jsonl, user/kit-tools/closeout.mjs, project/.claude/owner-proof.cjs, scripts/build-record.mjs, project/.claude/pr-body-audit.mjs, user/kit-tools/audits/pr-body-audit.mjs, user/skills/pr-body/SKILL.md, project/.agents/skills/pr-body/SKILL.md",
+      "where": "Issue reporting consent, PR-body metrics, closeout provenance, and owner-proof",
+      "before": "Consent and parent-path scrub had edge cases, PR cards showed ASCII bars and flat recall rows, and v2.3.0 Step 6 carried three rollovers",
+      "after": "Consent enforces exact-repo single-act rules, PR cards render clean moved metrics, and closeout, owner-proof, and 2.3.0.cifix.jsonl pass cleanly",
+      "tests": [
+        "tests/kit-report.test.mjs::release enforces latest single-act exact-text consent, exact repo folder, 60m TTL, spent tap, other Claude folder, and uncertain state",
+        "tests/kit-report.test.mjs::knownWords scrubs parent folders outside home on the same drive and on another drive while skipping temp",
+        "tests/owner-yes-exact.test.mjs::owner-yes exports sessionYeses, restricts sessionYes to exact repo folder with 60m latest single-act rules, and treats unreadable time as No",
+        "tests/closeout.test.mjs::closeout checks gate removals after sweep head consistently whether PR_BASE is set or unset",
+        "tests/closeout.test.mjs::closeout verifies off-CI T3/Antigravity brain transcript and kit-grants provenance when ~/.claude/projects has no transcript",
+        "tests/closeout.test.mjs::closeout rejects off-CI brain provenance and kit-grants negative cases (wrong act, wrong session, lone No, mismatched card/act, expired, in-repo env)",
+        "tests/owner-proof.test.mjs::owner-proof allows git clone of URLs and paths ending in .git while still denying glued .git writes",
+        "tests/build-record.test.mjs::U7 EVT-0452 C1: barless metricLine, no barOf export, and pr-body-audit rejects ASCII bars while exempting [--dry-run]",
+        "tests/build-record.test.mjs::U7 EVT-0452 C2: rejects and omits flat metrics on >= 2.3.0 while preserving 2.1.0..2.2.1 compatibility",
+        "tests/build-record.test.mjs::U7 EVT-0452 C3: rejects recall pass scores in card.metrics on >= 2.3.0, allows Recall gate latency, omits empty metrics, and preserves 2.1.0..2.2.1",
+        "tests/build-record.test.mjs::U7 EVT-0452 R1: allows non-score Recall gate latency metric whose source cites recall-scores.md"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Keep zero runtime-writable rollback latches (rollbackLatchPath: null) across all six v2.3.1 patch shadows",
+      "why": "Rollbacks remain strictly owner-only via committed kit.config.json or git revert."
+    },
+    {
+      "decision": "Consolidate shared files (recall.mjs, pre-push, git-hooks.test.mjs) into single-owner units with zero cross-unit overlap",
+      "why": "Preserves strict disjoint file ownership across all 77 locked files in U1..U8."
+    }
+  ],
+  "verification": [
+    "All 14 confirmed pre-PR sweep high findings closed across three disjoint fix lanes (8fb52060, 5dc29a23, 0ec3de48).",
+    "`verify.mjs --quick`, `order-lint.mjs`, `test-integrity.mjs`, and `test-check.mjs --strict --static-only` (100 tests, 0 findings) passed cleanly.",
+    "Armed Recall Gate passed: wording 29 of 29 (baseline 29, control 0, cues-off 28.5, Q10 look-2 10 of 10, worse none), behaviour 17 of 17 (baseline 17, control 4, behaviour worse none)."
+  ],
+  "upgrading": "Run `install user` from the tagged `v2.3.1` release copy first, then `install project` in each project to pick up v2.3.1.",
+  "limits": "Clean-room HTTPS recall (`recallAuth.mode: shadow`) runs in observe mode until its four-metric shadow soak graduates; `holds.json` stays untouched.",
+  "tests": {
+    "before": 3678,
+    "after": 3775,
+    "flips": "targeted suites pass locally; CI runs the full 8-shard matrix"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Post-WLP Immediate Patch (v2.3.1) hardens dashboard launch, git-aware scrub, clean-room recall, draft-PR CI ordering, live report consent, PR-body metrics, armed-worktree snag protection, and v2.3.0 Step 6 rollovers.",
+    "items": [
+      "Silent Windows WMI dashboard launch, build-stage event kind, Windows lock retry, stage hooks, and atomic snag-gate cross-worktree push protection.",
+      "Git-aware scrub that skips local ignored files with fail-closed fallback, clean-room HTTPS recall with multi-vendor spares, and draft-PR CI before recall.",
+      "Hardened report consent and parent-path scrubbing, barless PR-body metrics, and closed v2.3.0 Step 6 rollovers for closeout provenance and owner-proof URL handling."
+    ],
+    "safety": "Adds zero new dependencies, keeps holds.json untouched, enforces fail-closed guards on symlinks and latches, and passes the armed recall gate on both wording and behaviour."
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive, public-text)",
+    "commit": "0ec3de4883a791a89ef1937ff3e5441b42645dd2",
+    "report": "reports/sweeps/2026-12-15-v2.3.1.md",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Guard-read fences, isolated child env, OIDC scrub, outbound secret scan, and cross-drive/parent report-scrub hardened and verified."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; pure Node built-ins only; DPAPI/0600 vault and lstat checks verified."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII prose across README.md, CHANGELOG.md, build records, skills, and tests; twin pairs byte-identical."
+      },
+      {
+        "name": "Code security",
+        "result": "All 14 sweep highs closed across three disjoint fix lanes (8fb52060, 5dc29a23, 0ec3de48)."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "97 net new tests (100 added/updated tests, 0 test-check findings) across all eight locked scopes."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 14,
+      "medium": 0,
+      "low": 0
+    },
+    "fixes": [
+      {
+        "id": "fix-H1",
+        "finding": "H1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Align shadow row hash calculation between `scripts/recall.mjs` and `scripts/order-lint.mjs`",
+        "commit": "0ec3de48",
+        "test": "tests/order-lint.test.mjs::U5 order-lint replays shadow row emitted by recall.mjs checkHeadCiGreenForRecall with matching sorted-key rowSha256"
+      },
+      {
+        "id": "fix-H2",
+        "finding": "H2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Accept non-canary C1 refusal rows with `recallRuns === 0` in `scripts/order-lint.mjs`",
+        "commit": "0ec3de48",
+        "test": "tests/order-lint.test.mjs::U5 order-lint replayShadowLog accepts non-canary C1 refusal with recallRuns===0 and rejects ciGreenAtRecall=false when recallRuns>0"
+      },
+      {
+        "id": "fix-H3",
+        "finding": "H3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Omit literal `HOST_TAINT` from R7 prompt and run `finally` cleanup on `hookFaultExit` in `scripts/recall-api-runner.mjs`",
+        "commit": "0ec3de48",
+        "test": "tests/recall-api-runner.test.mjs::recall-api-runner runR7CanaryCheck omits HOST_TAINT from prompt and flags only canary token leaks"
+      },
+      {
+        "id": "fix-H4",
+        "finding": "H4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Validate transport, trust KIT `authMode`, constrain failover order, and preserve turns/429/exit-4 in `scripts/recall.mjs`",
+        "commit": "0ec3de48",
+        "test": "tests/kit-recall.test.mjs::recall.mjs sweep fixes validate transport, constrain HTTPS failover order under Opus default and rollback latches, and preserve trusted KIT authMode"
+      },
+      {
+        "id": "fix-H5",
+        "finding": "H5",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Send Bearer header for OIDC/OAuth/setup-token and scrub `KIT_RECALL_OIDC_TOKEN_*` in `scripts/recall-auth.mjs`",
+        "commit": "0ec3de48",
+        "test": "tests/recall-auth.test.mjs::recall-auth authHeadersFor sends Anthropic Bearer for oidc, oauth, and setup-token and x-api-key for api-key"
+      },
+      {
+        "id": "fix-H6",
+        "finding": "H6",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Run isolated child `guard-read`, session-start `kit-hook` mode, outbound secret scan, and vendor tool schemas in `scripts/recall-api-runner.mjs`",
+        "commit": "0ec3de48",
+        "test": "tests/recall-api-runner.test.mjs::recall-api-runner blocks secret leaks in tool output and final answers, declares vendor tools, sends Anthropic Bearer, and returns turns on all paths"
+      },
+      {
+        "id": "fix-H7",
+        "finding": "H7",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Deny folded/quoted env reads, PowerShell `env:` drive, `os.getenv`, `ANTHROPIC_AWS_API_KEY`, and `kit-probes` in `guard-read.cjs`",
+        "commit": "0ec3de48",
+        "test": "tests/guards-hold.test.mjs::guard-read U4 sweep hardening denies env drive, os.getenv, quoted printenv, folded env reads, ANTHROPIC_AWS_API_KEY, and kit-probes"
+      },
+      {
+        "id": "fix-H8",
+        "finding": "H8",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Add negative `checkCiTrigger`/`checkMergeGateF1` and regular-file symlink/Linux `0600` tests",
+        "commit": "0ec3de48",
+        "test": "tests/recall-auth.test.mjs::recall-auth inspectVaultFile rejects regular-file symlink and loose POSIX mode under platform linux"
+      },
+      {
+        "id": "fix-H9",
+        "finding": "H9",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Deny `snag-gate` clear/record and latch writes in `guard-outward.cjs` and verify cwd matches `--wt` in `snag-gate.cjs`",
+        "commit": "8fb52060",
+        "test": "tests/snag-gate.test.mjs::guard-outward denies snag-gate clear/record and kit-hook-snag.json writes while snag-gate CLI rejects --wt spoofing"
+      },
+      {
+        "id": "fix-H10",
+        "finding": "H10",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Pin default-branch `origin/main` and `main` config before `HEAD` in `snag-gate.cjs`",
+        "commit": "8fb52060",
+        "test": "tests/snag-gate.test.mjs::snag-gate default-branch pinning denies feature branch committing shadow mode while main enforces"
+      },
+      {
+        "id": "fix-H11",
+        "finding": "H11",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Remove `hookFault` mask from `OTHER_GUARD` in `scripts/ci-install-check.mjs` and add wrapper/same-WT push tests",
+        "commit": "8fb52060",
+        "test": "tests/snag-gate.test.mjs::guard-outward denies snag escape via command, sudo, bash -c, and chained git wrappers"
+      },
+      {
+        "id": "fix-H12",
+        "finding": "H12",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Check canonical brain roots first, refuse in-repo env overrides, and enforce strict ask/answer and grant freshness in `user/kit-tools/closeout.mjs`",
+        "commit": "5dc29a23",
+        "test": "tests/closeout.test.mjs::closeout rejects off-CI brain provenance and kit-grants negative cases (wrong act, wrong session, lone No, mismatched card/act, expired, in-repo env)"
+      },
+      {
+        "id": "fix-H13",
+        "finding": "H13",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Check live PR draft state via `gh api` on draft-era workflow reruns in `.github/workflows/ci.yml`",
+        "commit": "5dc29a23",
+        "test": "tests/ci-workflows.test.mjs::U5 EVT-0445 ci.yml adds ready_for_review trigger, exact DRAFT==\"true\" recall-owed branch, and order-lint wiring"
+      },
+      {
+        "id": "fix-H14",
+        "finding": "H14",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Add `convert_to_draft` ordering and unreadable timestamp tests in `tests/merge-gate.test.mjs`",
+        "commit": "5dc29a23",
+        "test": "tests/merge-gate.test.mjs::U5 EVT-0445 F1 merge-gate enforces convert_to_draft ordering and rejects unreadable timestamps"
+      }
+    ],
+    "deferred": []
+  }
+}

@@ -133,8 +133,37 @@ export function idOf(record) {
 
 // K197: the Claude folder a session names (its own variables), when it is not the one the project was installed for.
 function otherFolder(home, env) {
-	const norm = (p) => { const r = path.resolve(p).replace(/[\\/]+$/, ''); return process.platform === 'win32' ? r.toLowerCase() : r; };
+	const norm = (p) => {
+		let r = path.resolve(p);
+		try { r = fs.realpathSync.native(r); } catch { /* as given */ }
+		r = r.replace(/[\\/]+$/, '');
+		return process.platform === 'win32' ? r.toLowerCase() : r;
+	};
 	return [env.CLAUDE_CONFIG_DIR, env.KIT_CLAUDE_HOME].find((d) => d && norm(d) !== norm(home)) || null;
+}
+
+const squash = (s) => String(s).replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').trim();
+const repoKey = (p) => {
+	let r = p;
+	try { r = fs.realpathSync.native(p); } catch { /* as given */ }
+	return path.resolve(r).replace(/[^A-Za-z0-9]/g, '-').toLowerCase();
+};
+
+// Spend one pop-up tap globally by pop-up id (wx create) before any POST leaves the PC, so a forked session cannot replay it.
+function spendTap(home, tapId, reportId) {
+	if (!tapId) return false;
+	const dir = path.join(home, 'kit-yes-spent');
+	const safe = String(tapId).replace(/[^A-Za-z0-9_-]/g, '_');
+	const file = path.join(dir, safe);
+	const plain = /_q\d+$/.test(String(tapId)) && path.join(dir, String(tapId).replace(/_q\d+$/, '').replace(/[^A-Za-z0-9_-]/g, '_'));
+	if (plain && fs.existsSync(plain)) return false;
+	try {
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(file, String(reportId), { flag: 'wx' });
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 /** send: scrub, then the PC inbox; with the issue route on, the report waits there for the owner's read. */
@@ -209,8 +238,10 @@ function locked(file, fn) {
 }
 
 /** release: the owner's act. One held report, re-scrubbed, as one issue on the intake repo and nowhere else. */
-export function release(id, { home, projectDir, sessionYes = yes.sessionYes, call = github } = {}) {
+export function release(id, { home, projectDir, sessionYes = yes.sessionYes, call = github, env = {}, now = Date.now(), sessionId } = {}) {
 	if (!ID.test(String(id))) return { code: 2, out: ['kit-report: release takes one report id (R-<date>-<hex>)'] };
+	const other = otherFolder(home, env);
+	if (other) return { code: 1, out: [`This session runs on another Claude folder (${other}) than this project was installed for (${home}); nothing was sent.`] };
 	const route = issueRoute(home);
 	if (!route) return { code: 1, out: ['The issue route is off: kit-report.json names no intake repo with "issues": true. The report stays in the PC inbox.'] };
 	return locked(path.join(places(home, projectDir).root, `release-${id}.lock`), () => {
@@ -221,14 +252,45 @@ export function release(id, { home, projectDir, sessionYes = yes.sessionYes, cal
 		// The id is a hash of the report's text, and the whole digest was kept when it was sent: a report changed after the
 		// owner read it is not the one the yes was for (the commit security reviews).
 		if (idOf(record) !== id || fullHash(record) !== state.sha256) return { code: 1, out: [`${id} no longer matches its own text, so it is not the report the owner read; nothing was sent.`] };
-		// The yes counts only from after the report was sent; without it the script prints the text to show (the sweep).
+		const since = Date.parse(state.at);
+		if (!Number.isFinite(since) || typeof now !== 'number' || !Number.isFinite(now)) return { code: 1, out: [`${id} has no readable held time; nothing was sent.`] };
+		// The yes counts only from after the report was sent, in this exact repo folder, fresh within 60m, latest answer,
+		// quoting one act alone, and showing the stored report text word for word.
 		const act = `node .claude/kit-report.mjs release ${id}`;
-		if (!sessionYes(act, { since: Date.parse(state.at) || 0 })) return { code: 1, out: [`The owner's read comes first: ask with the pop-up, showing this text word for word and quoting the act as \`${act}\`, one option "Yes" and one starting "No"; then run it again.`, ...shown(record)] };
+		const askPrompt = [`The owner's read comes first: ask with the pop-up, showing this text word for word and quoting the act as \`${act}\`, one option "Yes" and one starting "No"; then run it again.`, ...shown(record)];
+		const wantText = squash(shown(record).join('\n'));
+		const sid = sessionId || env.CLAUDE_CODE_SESSION_ID || process.env.CLAUDE_CODE_SESSION_ID;
+		const exactKeys = [repoKey(projectDir)];
+		let tapId = null;
+		if (sessionYes === yes.sessionYes) {
+			const target = squash(act);
+			let best = null;
+			for (const y of yes.sessionYeses(sid, projectDir, { all: true, keys: exactKeys, claudeHome: home })) {
+				if (y.at > since && y.acts.includes(target) && (!best || y.at >= best.at)) best = y;
+			}
+			if (!best || !best.yes || best.acts.length !== 1 || now - best.at < 0 || now - best.at > yes.FRESH_MS || !squash(best.text).includes(wantText)) {
+				return { code: 1, out: askPrompt };
+			}
+			tapId = best.id;
+		} else {
+			const got = sessionYes(act, { since, repo: projectDir, exact: true, keys: exactKeys, now, sessionId: sid });
+			if (!got) return { code: 1, out: askPrompt };
+			if (typeof got === 'object') {
+				if (got.yes === false) return { code: 1, out: askPrompt };
+				if (Array.isArray(got.acts) && got.acts.length !== 1) return { code: 1, out: askPrompt };
+				if (typeof got.at === 'number' && (!Number.isFinite(got.at) || now - got.at < 0 || now - got.at > yes.FRESH_MS)) return { code: 1, out: askPrompt };
+				if (typeof got.text === 'string' && !squash(got.text).includes(wantText)) return { code: 1, out: askPrompt };
+				tapId = got.id || (typeof got.tap === 'string' ? got.tap.split(':').pop() : null);
+			}
+		}
 		const why = scrub(record, knownWords(projectDir, home));
 		if (why.length) return { code: 1, out: ['Refused by the scrub; nothing was sent:', ...why.map((w) => `  ${w}`)] };
+		if (tapId && !spendTap(home, tapId, id)) return { code: 1, out: ['That owner yes tap was already spent; ask with a fresh pop-up showing this text word for word.', ...shown(record)] };
+		// Mark uncertain before POST so a lost reply or crash never causes a duplicate send.
+		append(places(home, projectDir).issues, { id, state: 'uncertain', at: new Date(now).toISOString() });
 		const r = call('POST', `/repos/${route.repo}/issues`, { title: `[${record.area}] ${record.title}`, body: JSON.stringify(record) });
-		if (!r.ok || !Number.isInteger(r.body && r.body.number)) return { code: 1, out: [`The issue was not filed: ${r.why || 'no issue number in the reply'}. ${id} stays held.`] };
-		append(places(home, projectDir).issues, { id, state: 'filed', number: r.body.number, at: new Date().toISOString() });
+		if (!r.ok || !Number.isInteger(r.body && r.body.number)) return { code: 1, out: [`The issue reply was not confirmed (${r.why || 'no issue number in the reply'}); ${id} is marked uncertain and will not be re-sent.`] };
+		append(places(home, projectDir).issues, { id, state: 'filed', number: r.body.number, at: new Date(now).toISOString() });
 		return { code: 0, out: [`Filed ${id} as issue ${r.body.number} on ${route.repo}.`] };
 	});
 }
@@ -264,7 +326,7 @@ export function status({ home, projectDir } = {}) {
 	const out = [];
 	for (const r of sent) {
 		const where = issues.get(r.id);
-		const route = where ? (where.state === 'filed' ? `, issue ${where.number}` : ', held for the owner\'s read') : '';
+		const route = where ? (where.state === 'filed' ? `, issue ${where.number}` : where.state === 'uncertain' ? ', issue uncertain' : ', held for the owner\'s read') : '';
 		out.push(`${r.id} [${r.area}] ${r.title}: ${closed[r.id] ? `closed in v${closed[r.id]}` : 'open'}${route}`);
 		if (closed[r.id] && !heard.has(r.id)) append(p.heard, { id: r.id, version: closed[r.id] });
 	}

@@ -557,3 +557,102 @@ test('EVT-0401 and RETRO-G7 ci.yml wires unit-check backstop and --tag-parity on
 	const dry = step(st, "Edited checks, the PR's own copy (dry-run)");
 	assert.match(dry, /build-record\.mjs --tag-parity --base "\$PR_BASE"/, 'M6 dry-run must cover --tag-parity edits');
 });
+
+// why: guards rule:ci-gate (catches ci.yml missing ready_for_review trigger, exact DRAFT=="true" recall-owed branch, K198/behaviour-scenarios fail-closed guards, or order-lint wiring)
+test('U5 EVT-0445 ci.yml adds ready_for_review trigger, exact DRAFT=="true" recall-owed branch, and order-lint wiring', async () => {
+	const { spawnSync } = await import('node:child_process');
+	const ci = read('.github/workflows/ci.yml').replace(/\r\n/g, '\n');
+
+	// 1. pull_request types must include ready_for_review alongside opened, synchronize, reopened.
+	const prTypes = /^on:\n  pull_request:\n    branches: \[main\]\n    types: \[([^\]]+)\]$/m.exec(ci);
+	assert.ok(prTypes, 'ci.yml pull_request types line must exist');
+	const types = prTypes[1].split(',').map((s) => s.trim());
+	for (const t of ['opened', 'synchronize', 'reopened', 'ready_for_review']) {
+		assert.ok(types.includes(t), `ci.yml pull_request types must include ${t}`);
+	}
+
+	// 2. Recall step wires DRAFT and order-lint is wired in static before PR-copy steps + Base-copy faults + dry-run.
+	const st = job(ci, 'static');
+	const recall = step(st, 'Rule changes carry a passing recall score');
+	assert.match(recall, /DRAFT:\s*\$\{\{\s*github\.event\.pull_request\.draft\s*\}\}/, 'recall step must bind DRAFT env'); // pin: 1
+	assert.match(recall, /recall receipt owed \(draft\)/, 'recall step must print recall receipt owed (draft)');
+	assert.match(recall, /owner-accepted/, 'recall step must never swallow K198 owner-accepted');
+	assert.match(recall, /behaviour-scenarios\\?\.json/, 'recall step must never swallow missing behaviour-scenarios.json');
+
+	assert.ok(st.includes('- name: Order lint\n'), 'static job must include Order lint step');
+	assert.ok(st.indexOf('- name: Order lint\n') < st.indexOf("- name: Scrub, the PR's own copy\n"), 'Order lint must run before PR-copy steps');
+	const ol = step(st, 'Order lint');
+	assert.match(ol, /O="\$RUNNER_TEMP\/base\/scripts\/order-lint\.mjs"/, 'Order lint must run base copy first');
+	assert.match(ol, /scripts\/order-lint\.mjs/, 'Order lint must fall back to PR copy when base lacks it');
+	assert.doesNotMatch(ol, /\|\|\s*(true|exit\s+0|:)|continue-on-error/, 'Order lint must not soften failures');
+	const faults = step(st, 'Base-copy faults');
+	assert.match(faults, /steps\.orderlint\.outcome == 'failure'/, 'Base-copy faults must include orderlint');
+	const dry = step(st, "Edited checks, the PR's own copy (dry-run)");
+	assert.match(dry, /scripts\/order-lint\.mjs/, 'M6 dry-run must cover order-lint.mjs');
+
+	// 3. Behavioral proof of recall step bash block under Git Bash / bash.
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const lines = recall.split('\n');
+	const at = lines.findIndex((l) => /^\s+run: \|$/.test(l));
+	assert.ok(at >= 0, 'recall step run block missing');
+	const indent = lines[at].match(/^\s*/)[0].length + 2;
+	const block = [];
+	for (const l of lines.slice(at + 1)) {
+		if (l.trim() === '') { block.push(''); continue; }
+		if (l.length < indent || l.slice(0, indent).trim() !== '') break;
+		block.push(l.slice(indent));
+	}
+	const script = block.join('\n');
+
+	const runCase = ({ gateExit, gateOut, draft, deleteSuite = false }) => {
+		const dir = kitTemp.makeTemp('evt0445-recall-');
+		const g = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.hooksPath=.none', ...a], { cwd: dir, encoding: 'utf8' });
+		assert.equal(g('init', '-q', '-b', 'main').status, 0);
+		fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+		fs.mkdirSync(path.join(dir, 'docs', 'evals'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'scripts', 'recall.mjs'), `console.log(${JSON.stringify(gateOut)}); process.exit(${gateExit});\n`);
+		fs.writeFileSync(path.join(dir, 'docs', 'evals', 'behaviour-scenarios.json'), '{"version":3,"pass":1,"scenarios":[]}\n');
+		assert.equal(g('add', '-A').status, 0);
+		assert.equal(g('commit', '-q', '-m', 'base').status, 0);
+		const baseSha = g('rev-parse', 'HEAD').stdout.trim();
+		assert.equal(g('update-ref', 'refs/remotes/origin/main', baseSha).status, 0);
+		if (deleteSuite) {
+			fs.rmSync(path.join(dir, 'docs', 'evals', 'behaviour-scenarios.json'));
+			assert.equal(g('add', '-A').status, 0);
+			assert.equal(g('commit', '-q', '-m', 'remove suite').status, 0);
+		}
+		const headSha = g('rev-parse', 'HEAD').stdout.trim();
+		return spawnSync(bash, ['-euo', 'pipefail', '-c', script], {
+			cwd: dir,
+			env: { ...process.env, PR_BASE: 'origin/main', PR_HEAD: headSha, DRAFT: draft },
+			encoding: 'utf8',
+		});
+	};
+
+	// Exact DRAFT="true" on normal missing-receipt fail prints gate output first, then owed line, and exits 0.
+	const draftOwed = runCase({ gateExit: 1, gateOut: 'Rule text or the ruler changed: record a recall run', draft: 'true' });
+	assert.equal(draftOwed.status, 0, `DRAFT=true must exit 0 on owed receipt: ${draftOwed.stdout}${draftOwed.stderr}`);
+	const idxGate = draftOwed.stdout.indexOf('Rule text or the ruler changed: record a recall run');
+	const idxOwed = draftOwed.stdout.indexOf('recall receipt owed (draft)');
+	assert.ok(idxGate >= 0 && idxOwed > idxGate, `gate output must print before owed message: ${draftOwed.stdout}`);
+
+	// Non-exact DRAFT values ("false", "", "TRUE", "1") must exit 1 (fail closed).
+	for (const badDraft of ['false', '', 'TRUE', '1']) {
+		const r = runCase({ gateExit: 1, gateOut: 'Rule text or the ruler changed: record a recall run', draft: badDraft });
+		assert.equal(r.status, 1, `DRAFT=${JSON.stringify(badDraft)} must fail closed`);
+	}
+
+	// K198 owner-accepted is NEVER swallowed even when DRAFT="true".
+	const k198 = runCase({ gateExit: 1, gateOut: 'the owner-accept override is gone (K198): no line may end in owner-accepted', draft: 'true' });
+	assert.equal(k198.status, 1, 'K198 owner-accepted must never be swallowed on draft');
+
+	// Missing behaviour-scenarios.json is NEVER swallowed even when DRAFT="true".
+	const noSuiteOut = runCase({ gateExit: 1, gateOut: 'this PR removes docs/evals/behaviour-scenarios.json, the behaviour suite the gate reads', draft: 'true' });
+	assert.equal(noSuiteOut.status, 1, 'missing behaviour-scenarios.json output must never be swallowed on draft');
+	const noSuiteTree = runCase({ gateExit: 1, gateOut: 'generic failure', draft: 'true', deleteSuite: true });
+	assert.equal(noSuiteTree.status, 1, 'deleted behaviour-scenarios.json at PR_HEAD must never be swallowed on draft');
+});

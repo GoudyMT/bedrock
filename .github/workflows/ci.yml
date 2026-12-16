@@ -8,7 +8,7 @@ name: CI
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
@@ -777,6 +777,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       base_faults: ${{ steps.faults.outputs.base_faults }}
     steps:
@@ -965,6 +966,8 @@ jobs:
 
       # Rule text is graded by the recall test, which needs a signed-in session and is run by hand; a PR that
       # changes the rules, the keys, the brief or the harness must record a median no lower than the released baseline or the keys' pass bar.
+      # EVT-0445: on a draft PR, a missing recall receipt exits 0 after printing the gate output so full CI runs before recall;
+      # ready_for_review re-runs CI with DRAFT=false, and K198 owner-accepted or missing behaviour-scenarios.json are never swallowed.
       - name: Rule changes carry a passing recall score
         id: recall
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
@@ -972,11 +975,30 @@ jobs:
         env:
           PR_BASE: origin/${{ github.base_ref }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         # The base branch's gate judges the PR, so a PR cannot loosen the check it is graded by. It sits beside the
         # PR's copy so it finds the repo the same way; it reads the ruler from the PR's head commit.
         run: |
           git show "$PR_BASE:scripts/recall.mjs" > scripts/recall-gate-base.mjs
-          node scripts/recall-gate-base.mjs gate "$PR_BASE" "$PR_HEAD"
+          rc=0
+          out="$(node scripts/recall-gate-base.mjs gate "$PR_BASE" "$PR_HEAD" 2>&1)" || rc=$?
+          printf '%s\n' "$out"
+          if [ "$rc" -eq 0 ]; then exit 0; fi
+          if printf '%s\n' "$out" | grep -qE 'owner-accepted|owner-accept override|behaviour-scenarios\.json'; then exit "$rc"; fi
+          if git cat-file -e "$PR_BASE:docs/evals/behaviour-scenarios.json" 2>/dev/null && ! git cat-file -e "$PR_HEAD:docs/evals/behaviour-scenarios.json" 2>/dev/null; then exit "$rc"; fi
+          if [ "${DRAFT:-}" = "true" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${PR_NUM:-}" ] && command -v gh >/dev/null 2>&1; then
+            live_draft=""
+            if live_draft="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUM" --jq .draft 2>/dev/null)"; then
+              if [ "$live_draft" = "false" ]; then DRAFT="false"; fi
+            fi
+          fi
+          if [ "${DRAFT:-}" = "true" ]; then
+            echo "recall receipt owed (draft)"
+            exit 0
+          fi
+          exit "$rc"
 
       - name: Reliability triggers
         id: reliability
@@ -1008,6 +1030,20 @@ jobs:
             KIT_RECORD_ROOT=. node "$B" --tag-parity --base "$PR_BASE"
           else
             KIT_RECORD_ROOT=. node scripts/build-record.mjs --tag-parity --base HEAD~1
+          fi
+
+      # EVT-0445: verify recall order edges, hash table, ci.yml trigger/draft branch, merge-gate F1, and shadow soak log integrity.
+      - name: Order lint
+        id: orderlint
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          O="$RUNNER_TEMP/base/scripts/order-lint.mjs"
+          if [ -f "$O" ]; then
+            node "$O" --root .
+          else
+            echo "the base has no order-lint.mjs: this PR's copy runs"
+            node scripts/order-lint.mjs --root .
           fi
 
       # E-3: the PR's own copies run here, after every step that judges by the base's copy (and after the lint), since
@@ -1081,6 +1117,7 @@ jobs:
           if edited scripts/spawn-check.mjs; then node scripts/spawn-check.mjs . || failed=1; fi
           if edited user/kit-tools/model-table.mjs; then node user/kit-tools/model-table.mjs check . || failed=1; fi
           if edited user/kit-tools/hold-check.mjs; then node user/kit-tools/hold-check.mjs . || failed=1; fi
+          if edited scripts/order-lint.mjs .github/workflows/ci.yml scripts/recall.mjs user/kit-tools/merge-gate.mjs; then node scripts/order-lint.mjs --root . || failed=1; fi
           exit "$failed"
 
       # K373: the base-copy steps of this job that failed, as one output: kit-tests names them in its report.
@@ -1103,6 +1140,7 @@ jobs:
           if [ "${{ steps.reliability.outcome == 'failure' }}" = "true" ]; then faults="$faults reliability"; fi
           if [ "${{ steps.tagparity.outcome == 'failure' }}" = "true" ]; then faults="$faults tagparity"; fi
           if [ "${{ steps.unitcheck.outcome == 'failure' }}" = "true" ]; then faults="$faults unitcheck"; fi
+          if [ "${{ steps.orderlint.outcome == 'failure' }}" = "true" ]; then faults="$faults orderlint"; fi
           echo "base_faults=${faults# }" >> "$GITHUB_OUTPUT"
 
   # The required check. It runs even when a job it needs fails, and fails then: a job skipped because a job it needs

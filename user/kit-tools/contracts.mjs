@@ -10,14 +10,19 @@ import { spawnSync } from 'node:child_process';
 import { MODEL_CATALOG, canonicalModelId, modelFamilyOf as catalogFamilyOf, rank as catalogRank } from './model-table.mjs';
 
 export const EVENT_MAX_BYTES = 512;
+export const BUILD_STAGE_MAX_BYTES = 400;
 export const MSG_MAX = 160;
-export const EVENT_KINDS = Object.freeze(['hook', 'spawn', 'handback', 'lease', 'ctx-knee', 'contract', 'static', 'verify', 'round', 'ask', 'drift', 'gate', 'calib', 'phase-handoff', 'phase-ack', 'auto-compact-airbag', 'plan-lock', 'fence-expand', 'unit-close']);
+export const EVENT_KINDS = Object.freeze(['hook', 'spawn', 'handback', 'lease', 'ctx-knee', 'contract', 'static', 'verify', 'round', 'ask', 'drift', 'gate', 'calib', 'phase-handoff', 'phase-ack', 'auto-compact-airbag', 'plan-lock', 'fence-expand', 'unit-close', 'build-stage']);
 export const AUTH_SOURCES = Object.freeze(['sub', 'oauth-tok', 'api', 'auth-tok', 'helper', 'wif', 'cloud', 'mixed']);
 export const PROOF_ALG = 'hmac-sha256';
 
 const SHA40 = /^[0-9a-f]{40}$/;
 const SHA64 = /^[0-9a-f]{64}$/;
 const HMAC64 = /^[0-9a-f]{64}$/;
+const PRINTABLE = /^[\x20-\x7e]*$/;
+const BUILD_STAGE_KEYS = Object.freeze(['at', 'kind', 'buildKey', 'build', 'stage', 'detail', 'src', 'head', 'msg']);
+const BUILD_STAGE_SRC = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+const BUILD_STAGE_HEAD = /^[0-9a-f]{7,40}$/i;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const result = (errors) => ({ ok: errors.length === 0, errors });
 const isoOk = (v) => typeof v === 'string' && v !== '' && !Number.isNaN(Date.parse(v));
@@ -65,7 +70,23 @@ export function validateEvent(row) {
 	if (!isoOk(row.at)) errors.push('at is not an ISO time');
 	if (row.msg !== undefined && (typeof row.msg !== 'string' || row.msg.length > MSG_MAX)) errors.push(`msg is longer than ${MSG_MAX} characters`);
 	if (hasLineBreak(row)) errors.push('a field holds a newline');
-	if (Buffer.byteLength(JSON.stringify(row)) > EVENT_MAX_BYTES) errors.push(`the row is over ${EVENT_MAX_BYTES} bytes`);
+	const line = JSON.stringify(row);
+	if (row.kind === 'build-stage') {
+		for (const k of Object.keys(row)) if (!BUILD_STAGE_KEYS.includes(k)) errors.push(`key ${k} is not a build-stage field`);
+		if (typeof row.stage !== 'string' || row.stage.trim() === '') errors.push('stage is not a non-empty string');
+		const hasBuildKey = row.buildKey !== undefined;
+		const hasBuild = row.build !== undefined;
+		if (!hasBuildKey && !hasBuild) errors.push('build-stage requires buildKey or build');
+		if (hasBuildKey && (typeof row.buildKey !== 'string' || row.buildKey.trim() === '')) errors.push('buildKey is not a non-empty string');
+		if (hasBuild && (typeof row.build !== 'string' || row.build.trim() === '')) errors.push('build is not a non-empty string');
+		if (row.detail !== undefined && typeof row.detail !== 'string') errors.push('detail is not a string');
+		if (row.src !== undefined && (typeof row.src !== 'string' || !BUILD_STAGE_SRC.test(row.src))) errors.push('src is not a valid stage source');
+		if (row.head !== undefined && (typeof row.head !== 'string' || !BUILD_STAGE_HEAD.test(row.head))) errors.push('head is not 7 to 40 hex');
+		if (!PRINTABLE.test(line)) errors.push('the build-stage row holds non-ASCII text');
+		if (Buffer.byteLength(line) > BUILD_STAGE_MAX_BYTES) errors.push(`the build-stage row is over ${BUILD_STAGE_MAX_BYTES} bytes`);
+	} else if (Buffer.byteLength(line) > EVENT_MAX_BYTES) {
+		errors.push(`the row is over ${EVENT_MAX_BYTES} bytes`);
+	}
 	return result(errors);
 }
 
@@ -148,7 +169,6 @@ export function validateLeases(obj, { nowMs = Date.now() } = {}) {
 // Intake #1 Row 4: the folded digest of one failed fix try, carried into the next brief so a retry does not repeat it.
 export const RETRY_DIGEST_MAX_BYTES = 200;
 const DIGEST_KEYS = ['attempt', 'diffSha', 'hyp', 'fail', 'loc', 'ref'];
-const PRINTABLE = /^[\x20-\x7e]*$/;
 
 /**
  * A retry digest { attempt, diffSha, hyp, fail, loc, ref }: one line of printable ASCII, at most 200 bytes as JSON, a

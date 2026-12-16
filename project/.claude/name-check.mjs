@@ -11,7 +11,10 @@
 //   node .claude/name-check.mjs ident            the commit git is making: its author and committer are not an AI tool
 //   node .claude/name-check.mjs range <base> <head>   no commit in base..head is titled "Merge ..." (a PR's history)
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const TYPES = ['feat', 'fix', 'refactor', 'test', 'docs', 'chore', 'security', 'perf', 'retest'];
 // T13 (the owner, 2026-11-10): one change per line; a longer subject packs a list that belongs in the PR body.
@@ -137,6 +140,30 @@ function range(base, head) {
 		.map(([sha, subject]) => `commit ${sha} is titled "${subject}": rebase the branch, or reword the merge as "type: subject"`);
 }
 
+async function emitStageBestEffort(kindMode, ok) {
+	const env = process.env;
+	if (env.CI || env.GITHUB_ACTIONS || env.NODE_TEST_CONTEXT || env.KIT_NO_DASHBOARD === '1') return;
+	if (!['message', 'branch', 'title'].includes(kindMode)) return;
+	try {
+		const here = path.dirname(fileURLToPath(import.meta.url));
+		const claudeHome = env.KIT_CLAUDE_HOME || env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+		const el = [
+			path.resolve(here, '..', 'event-log.mjs'),
+			path.resolve(here, '..', '..', 'user', 'kit-tools', 'event-log.mjs'),
+			path.resolve(claudeHome, 'kit-tools', 'event-log.mjs'),
+		].find((p) => fs.existsSync(p));
+		if (!el) return;
+		const { gitRead } = createRequire(import.meta.url)('./safe-spawn.cjs');
+		const c = gitRead(process.cwd(), ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
+		if (!c || c.status !== 0) return;
+		const b = gitRead(process.cwd(), ['symbolic-ref', '--short', 'HEAD'], { encoding: 'utf8' });
+		const raw = b && b.status === 0 ? b.stdout.trim() : 'build';
+		const buildKey = raw.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/\.{2,}/g, '.').replace(/^-+/, '').slice(0, 64).replace(/-+$/, '') || 'build';
+		const { appendEventBestEffort } = await import(pathToFileURL(el).href);
+		appendEventBestEffort(c.stdout.trim(), { kind: 'build-stage', buildKey, stage: 'name-check', src: 'name-check', detail: `${kindMode}:${ok ? 'pass' : 'fail'}` });
+	} catch { /* best-effort only */ }
+}
+
 const [mode, arg, arg2] = process.argv.slice(2);
 // A PR title is the squash subject that lands on main: a retest commit is judged in CI and listed for the owner's merge yes, so never a title.
 const titleFaults = (text) => [...message(text), ...(/^retest\b/.test(text) ? ['a PR title is the squash subject on main: use feat, fix or test, never retest'] : [])];
@@ -144,7 +171,10 @@ const faults = mode === 'ident' ? ident() : mode === 'message' ? message(fs.read
 if (!faults) {
 	console.error('Usage: node .claude/name-check.mjs message <file> | branch <name> | title <text> | repo <name> | ident | range <base> <head>');
 	process.exitCode = 2;
-} else if (faults.length) {
-	for (const f of faults) console.error(`name-check: ${f}`);
-	process.exitCode = 1;
+} else {
+	if (faults.length) {
+		for (const f of faults) console.error(`name-check: ${f}`);
+		process.exitCode = 1;
+	}
+	await emitStageBestEffort(mode, faults.length === 0);
 }

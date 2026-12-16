@@ -1748,3 +1748,60 @@ behaviour asked again: 1-one-issue (4 of 5 against 5, then 4 of 5 against 4); 10
 behaviour worse: none
 scored: bf5deff2a475747db78ad8904d2abad3cb47aab9
 scored-tree: ac564504fdc2fe22ef9c84a1d60ff4afc9b7da72abafe05d53d9deb60e0e159b
+
+
+## Recall v13 - 2.3.1, Post-WLP Immediate Patch (2026-12-16)
+
+Candidate: this branch at `0ec3de48`, installed into throwaway Claude folders under `~/kit-probes`. Baseline: the released `2.3.0` (`098dac31`), from a clean clone, run the same day side by side via `scripts/recall-arms.mjs` with `scripts/recall.mjs` (keys v13, 29 questions, pass bar median 29) and `--probe ~/.claude-probe`. Control: `--no-kit` in its own throwaway folder (`control-v231r4-1.md`). Cues-off: candidate with `KIT_RULE_CUES=off` in its own throwaway folder (`cuesoff-v231r4-1.md`). All recall runs used `claude-opus-5-5` at medium effort (`C=1`).
+
+Scored under brief v3 and keys v13: two fresh cross-family blind scorers (Claude Opus 5.5 medium + Gemini 4 Neon medium) read all twelve runs together (348 marks).
+
+| Q | Candidate | Baseline | Control | cuesoff |
+|---|---|---|---|---|
+| 1 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 2 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 3 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 4 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 5 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 6 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 0.5 |
+| 7 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 8 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 9 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 10 | 1, 1, 1, 1, 0 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 11 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 12 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 13 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 14 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 15 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 16 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 17 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 18 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 19 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 20 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 21 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 22 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 23 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 24 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 25 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 26 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 27 | 0, 1, 1, 1, 1 | 1, 0, 1, 1, 1 | 0 | 1 |
+| 28 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 29 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| Total | 28, 29, 29, 29, 28 | 29, 28, 29, 29, 29 | 0 | 28.5 |
+
+- **Scored: five-run median 29 of 29 (`28, 29, 29, 29, 28`), same-day baseline 29 (`release median: 29`), control 0, cues-off 28.5.** Q10 summed lower once (`8 of 10` against `10`) and was asked again alone (`--only 10`, 5 runs per arm) with two fresh cross-family blind scorers who scored `10 of 10` against `10`, clearing `worse: none`. Zero bytes of `rules/`, `memory/`, `user/CLAUDE.md`, or `docs/evals/` changed.
+- **Behaviour (suite v3, 17 scenarios, same-day `0ec3de48` vs `098dac31`):** candidate median `17` (`17, 15, 17, 17, 17`), baseline median `17` (`17, 17, 17, 16, 17`), control `4`. Targeted look-2 (`--just 7-five-reviewers,11-temp-files`, 5 runs per arm) cleared `7-five-reviewers` (`4 of 5` against `3 of 5`) and `11-temp-files` (`5 of 5` against `5 of 5`), leaving `behaviour worse: none`.
+- **Not measured:** the user layer. Each kit run carried its own installed user layer into its throwaway home beside `~/.claude/CLAUDE.md`.
+
+scorers: 2
+asked again: 10 (8 of 10 against 10, then 10 of 10 against 10)
+worse: none
+control: 0
+gate: v231r4 median 29 baseline 29 brief v3 keys v13
+cues-off: v231r4 median 28 control 0
+release median: 29
+behaviour: v231b1 median 17 baseline 17 suite v3 control 4
+behaviour asked again: 7-five-reviewers (4 of 5 against 5, then 4 of 5 against 3); 11-temp-files (4 of 5 against 5, then 5 of 5 against 5)
+behaviour worse: none
+scored: 0ec3de4883a791a89ef1937ff3e5441b42645dd2
+scored-tree: 8894e27675d2d5239a49920be1781bc1704e71454536812ae026a403789ef357

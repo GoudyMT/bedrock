@@ -74,11 +74,32 @@ export function knownWords(projectDir, home) {
 	out.push(git('config', 'user.name'), git('config', 'user.email'));
 	try { out.push(os.userInfo().username); } catch { /* no account name */ }
 	out.push(os.hostname());
-	// The folders between the home folder and the project (Clients/AcmeCorp/web names a client).
-	// Not under the system's temp folder, whose names are the machine's, not the project's.
-	const rel = path.relative(os.homedir(), path.resolve(projectDir));
-	const inTemp = !path.relative(os.tmpdir(), path.resolve(projectDir)).startsWith('..');
-	if (rel && !inTemp && !rel.startsWith('..') && !path.isAbsolute(rel)) out.push(...rel.split(/[\\/]+/).slice(0, -1));
+	// The folders above the project (Clients/AcmeCorp/web names a client), whether inside home, outside home on the
+	// same drive, or on another drive. Not under the system's temp folder, whose names are the machine's, not the project's.
+	const realOrResolve = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+	const inside = (base, target) => {
+		const r = path.relative(base, target);
+		return r === '' || (r !== '..' && !r.startsWith(`..${path.sep}`) && !r.startsWith('../') && !path.isAbsolute(r));
+	};
+	const resolved = path.resolve(projectDir);
+	const realProj = realOrResolve(projectDir);
+	const inTemp = inside(path.resolve(os.tmpdir()), resolved) || inside(realOrResolve(os.tmpdir()), realProj);
+	if (!inTemp) {
+		const homeDir = path.resolve(os.homedir());
+		const realHome = realOrResolve(os.homedir());
+		if (inside(homeDir, resolved)) {
+			const rel = path.relative(homeDir, resolved);
+			if (rel) out.push(...rel.split(/[\\/]+/).filter(Boolean).slice(0, -1));
+		} else if (inside(realHome, realProj)) {
+			const rel = path.relative(realHome, realProj);
+			if (rel) out.push(...rel.split(/[\\/]+/).filter(Boolean).slice(0, -1));
+		} else {
+			const root = path.parse(resolved).root;
+			const tail = resolved.slice(root.length).split(/[\\/]+/).filter(Boolean).slice(0, -1);
+			const unc = /^\\\\/.test(root) ? root.split(/[\\/]+/).filter(Boolean) : [];
+			out.push(...unc, ...tail);
+		}
+	}
 	try {
 		const own = JSON.parse(fs.readFileSync(path.join(home, 'kit-scrub-words.json'), 'utf8')).words;
 		if (Array.isArray(own)) ownWords.push(...own.map(String));

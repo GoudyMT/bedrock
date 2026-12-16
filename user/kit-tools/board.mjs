@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import safeSpawn from './safe-spawn.cjs';
 import { LEDGER_FILES, readLedger } from './ledger.mjs';
@@ -18,6 +18,34 @@ import { fenceExpandSummary } from './plan-drift.mjs';
 
 export const DASHBOARD_TITLE = 'Build Dashboard';
 export const FORBIDDEN_TELEMETRY_FILES = Object.freeze(['triage-spans.jsonl', 'b5b-shadow.jsonl']);
+export const BUILD_KEY_RE = /^[A-Za-z0-9._-]{1,64}$/;
+export const LAUNCH_CONFIG_FILE = 'board-launch-config.json';
+export const LAUNCH_CONFIG_MAX_BYTES = 2048;
+
+const FORBIDDEN_BUILD_KEYS = new Set(['.', '..', '__proto__', 'constructor', 'prototype']);
+const LAUNCH_CONFIG_KEYS = Object.freeze(['execPath', 'boardScript', 'port', 'buildKey', 'repoRoot', 'commonDir']);
+const UNSAFE_LAUNCH_CHARS = /["'`$%^&|<>;!*?\x00-\x1f\x7f]|[^\x20-\x7e]/;
+const PRINTABLE_ASCII_TEXT = /^[\x20-\x7e\r\n]*$/;
+const WMI_PS_SCRIPT = [
+	"$ErrorActionPreference = 'Stop'",
+	'$p = $env:KIT_BOARD_LAUNCH_CONFIG',
+	'if (-not $p -or -not (Test-Path -LiteralPath $p -PathType Leaf)) { exit 3 }',
+	'$it = Get-Item -LiteralPath $p -Force',
+	'if ($it.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 4 }',
+	'if ($it.Length -gt 2048) { exit 5 }',
+	'$c = Get-Content -LiteralPath $p -Raw -Encoding Ascii | ConvertFrom-Json',
+	'if (-not $c.execPath -or -not $c.boardScript -or -not $c.repoRoot -or -not $c.port) { exit 6 }',
+	'$port = [int]$c.port',
+	'if ($port -lt 1 -or $port -gt 65535) { exit 7 }',
+	'$cmd = \'"\' + $c.execPath + \'" "\' + $c.boardScript + \'" ui --root "\' + $c.repoRoot + \'" --port \' + $port',
+	"$sc = [System.Management.ManagementClass]'\\\\.\\root\\cimv2:Win32_ProcessStartup'",
+	'$si = $sc.CreateInstance()',
+	'$si.ShowWindow = 0',
+	"$r = ([System.Management.ManagementClass]'\\\\.\\root\\cimv2:Win32_Process').Create($cmd, $c.repoRoot, $si)",
+	'if ($r.ReturnValue -ne 0) { exit (10 + [int]$r.ReturnValue) }',
+	'Write-Output $r.ProcessId',
+].join('\n');
+export const WMI_ENCODED_COMMAND = Buffer.from(WMI_PS_SCRIPT, 'utf16le').toString('base64');
 
 const STATE_FILE = 'kit-dashboard.json';
 const DEFAULT_PORT = 4718;
@@ -156,6 +184,75 @@ function commonDirOf(root) {
 	return r.status === 0 ? path.resolve(root, r.stdout.trim()) : null;
 }
 
+function readEventRows(common) {
+	if (common === null) return [];
+	const file = path.join(common, 'kit-events.jsonl');
+	let st;
+	try { st = fs.lstatSync(file); } catch { return []; }
+	if (st.isSymbolicLink() || !st.isFile()) return [];
+	let text = '';
+	try { text = fs.readFileSync(file, 'utf8'); } catch { return []; }
+	const rows = [];
+	text.slice(0, text.lastIndexOf('\n') + 1).split('\n').forEach((line) => {
+		if (!line.trim()) return;
+		try {
+			const row = JSON.parse(line);
+			if (isObject(row)) rows.push(row);
+		} catch { /* corrupt row skipped */ }
+	});
+	return rows;
+}
+
+function liveStageFromEvents(common) {
+	const rows = readEventRows(common);
+	let best = null;
+	let bestTs = -Infinity;
+	for (const row of rows) {
+		if (row.kind !== 'build-stage' && row.kind !== 'unit-close') continue;
+		const parsed = typeof row.at === 'string' ? Date.parse(row.at) : Number.NaN;
+		const ts = Number.isNaN(parsed) ? bestTs : parsed;
+		if (best !== null && ts < bestTs) continue;
+		bestTs = ts;
+		if (row.kind === 'build-stage') {
+			const build = typeof row.buildKey === 'string' && row.buildKey ? row.buildKey : (typeof row.build === 'string' && row.build ? row.build : null);
+			best = {
+				kind: 'build-stage',
+				buildKey: build,
+				build,
+				stage: typeof row.stage === 'string' && row.stage ? row.stage : 'S0',
+				detail: typeof row.detail === 'string' ? row.detail : (typeof row.msg === 'string' ? row.msg : ''),
+				src: typeof row.src === 'string' ? row.src : null,
+				at: typeof row.at === 'string' ? row.at : null,
+			};
+		} else {
+			const build = typeof row.buildKey === 'string' && row.buildKey ? row.buildKey : (typeof row.build === 'string' && row.build ? row.build : (typeof row.unit === 'string' && row.unit ? row.unit : 'live'));
+			best = {
+				kind: 'unit-close',
+				buildKey: typeof row.buildKey === 'string' ? row.buildKey : (typeof row.build === 'string' ? row.build : null),
+				build,
+				unit: typeof row.unit === 'string' ? row.unit : null,
+				stage: typeof row.unit === 'string' && row.unit ? `unit-close ${row.unit}` : 'unit-close',
+				detail: typeof row.head === 'string' && row.head ? `head ${row.head.slice(0, 7)}` : '',
+				src: 'unit',
+				at: typeof row.at === 'string' ? row.at : null,
+			};
+		}
+	}
+	return best;
+}
+
+function hasBuildStage(common, buildKey) {
+	return readEventRows(common).some((row) => row.kind === 'build-stage' && (row.buildKey === buildKey || row.build === buildKey));
+}
+
+async function emitBuildStageBestEffort(common, row) {
+	try {
+		const mod = await import('./event-log.mjs');
+		if (typeof mod.appendEventBestEffort === 'function') return mod.appendEventBestEffort(common, row);
+	} catch { /* optional sibling */ }
+	return { ok: false, skipped: true };
+}
+
 /**
  * What the page shows, read from the committed ledgers and the fence-expand events.
  *
@@ -180,11 +277,13 @@ export function buildSummary(root, opts = {}) {
 	const listMoves = read('list-moves');
 	const asks = read('asks');
 	let drift = { plannedCount: 0, expandedCount: 0, expandedFiles: [] };
+	let live = null;
 	try {
 		const common = commonDirOf(root);
 		if (common !== null) {
 			const { plannedCount, expandedCount, expandedFiles } = fenceExpandSummary(common);
 			drift = { plannedCount, expandedCount, expandedFiles };
+			live = liveStageFromEvents(common);
 		}
 	} catch (e) {
 		needsYou.push(e.message);
@@ -197,6 +296,7 @@ export function buildSummary(root, opts = {}) {
 		streakTarget: config.cleanRunStreakTarget ?? DEFAULT_STREAK_TARGET,
 		runs,
 		latest: runs.length ? runs[runs.length - 1] : null,
+		live,
 		counts: { findings: total(findings), listMoves: total(listMoves), asks: total(asks) },
 		drift,
 		needsYou,
@@ -220,11 +320,14 @@ const shown = (value, unit = '') => (value === null || value === undefined ? 'no
 export function renderHtml(summary, opts = {}) {
 	const view = opts.viewMode ?? summary.view;
 	const latest = summary.latest || {};
+	const live = summary.live || null;
 	const both = (dev, simple) => `<span class="dev">${dev}</span><span class="simple">${simple}</span>`;
 	const card = (label, value, note) => `<section class="card"><h2>${label}</h2><p class="big">${esc(value)}</p><p class="note">${esc(note)}</p></section>`;
 	const pill = (label, value) => `<li>${label}: <b>${esc(value)}</b></li>`;
 	const spent = summary.latest ? `$${((latest.apiUsd || 0) + (latest.subEqUsd || 0)).toFixed(2)}` : 'not measured';
-	const clean = summary.latest ? (latest.cleanRun ? 'clean' : 'not clean') : 'no build yet';
+	const clean = summary.latest ? (latest.cleanRun ? 'clean' : 'not clean') : (live ? live.stage : 'Waiting for first Stage 0 event');
+	const cleanNote = summary.latest ? `Clean-run streak ${latest.streak ?? 0} of ${summary.streakTarget}` : (live ? (live.detail || `live (${live.kind})`) : `Clean-run streak 0 of ${summary.streakTarget}`);
+	const headerBuild = latest.build ?? (live ? (live.build || live.stage) : 'Waiting for first Stage 0 event');
 	const needs = summary.needsYou.length
 		? `<ol>${summary.needsYou.map((line) => `<li>${esc(line)}</li>`).join('')}</ol>`
 		: '<p class="quiet">&#10003; Nothing is waiting on you</p>';
@@ -255,10 +358,10 @@ body[data-view="developer"] .simple, body[data-view="simple"] .dev:not(button) {
 </style>
 </head>
 <body data-view="${view === 'simple' ? 'simple' : 'developer'}">
-<header><h1>${DASHBOARD_TITLE}</h1><span class="note">${esc(latest.build ?? 'no build yet')}</span><span><button type="button" data-set="simple">Simple</button> | <button type="button" data-set="developer">Dev</button></span></header>
+<header><h1>${DASHBOARD_TITLE}</h1><span class="note">${esc(headerBuild)}</span><span><button type="button" data-set="simple">Simple</button> | <button type="button" data-set="developer">Dev</button></span></header>
 <section class="box needs"><h2>Needs you</h2>${needs}</section>
 <div class="cards">
-${card(both('Accuracy', 'Quality'), clean, `Clean-run streak ${latest.streak ?? 0} of ${summary.streakTarget}`)}
+${card(both('Accuracy', 'Quality'), clean, cleanNote)}
 ${card('Time', 'not measured', 'elapsed against plan')}
 ${card(both('Cost', 'Spent'), spent, `tokens per turn: ${shown(latest.tokTurn)}`)}
 ${card(both('Drift', 'On Track'), summary.drift.expandedCount, 'files added to the plan')}
@@ -389,7 +492,6 @@ function openBrowser(url) {
 	});
 }
 
-const BUILD_KEY = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
 const BUILD_STATE = ['.kit', 'dashboard-state.json'];
 const BUILD_STATE_CAP = 16 * 1024;
 const BUILD_STATE_READ_MAX = 1024 * 1024;
@@ -398,6 +500,123 @@ const LOCK_STALE_MS = 5000;
 const SHADOW_ROW_MAX = 400;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const realOrResolved = (p) => {
+	const full = path.resolve(String(p));
+	try { return fs.realpathSync.native(full); } catch { return full; }
+};
+
+/** Strict build-key validator: /^[A-Za-z0-9._-]{1,64}$/, refusing prototype keys, traversal, and leading dash. */
+export function isValidBuildKey(key) {
+	if (typeof key !== 'string' || !BUILD_KEY_RE.test(key)) return false;
+	if (FORBIDDEN_BUILD_KEYS.has(key) || key.includes('..') || key.startsWith('-')) return false;
+	return true;
+}
+
+function isSafeLaunchPath(p, platform = process.platform) {
+	if (typeof p !== 'string' || p === '' || isUncPath(p) || UNSAFE_LAUNCH_CHARS.test(p)) return false;
+	if (p.split(/[\\/]/).includes('..')) return false;
+	if (/[\\/]$/.test(p)) return false;
+	return platform === 'win32' ? /^[A-Za-z]:[\\/]/.test(p) : p.startsWith('/');
+}
+
+/**
+ * Validates board-launch-config.json: pinned execPath and board.mjs, integer port 1..65535, strict buildKey,
+ * safe local paths, pure ASCII JSON <= 2048 B.
+ */
+export function validateLaunchConfig(cfg, opts = {}) {
+	if (!isObject(cfg)) return { ok: false, errors: ['launch config is not an object'], config: null };
+	const platform = opts.platform ?? process.platform;
+	const errors = [];
+	for (const k of Object.keys(cfg)) if (!LAUNCH_CONFIG_KEYS.includes(k)) errors.push(`unknown launch config key ${k}`);
+	const expectedExec = realOrResolved(opts.execPath ?? process.execPath);
+	const expectedBoard = realOrResolved(opts.boardScript ?? fileURLToPath(import.meta.url));
+	const samePath = (a, b) => normPath(realOrResolved(a)) === normPath(realOrResolved(b));
+	if (!isSafeLaunchPath(cfg.execPath, platform) || !samePath(cfg.execPath, expectedExec)) errors.push('execPath is not pinned to process.execPath');
+	if (!isSafeLaunchPath(cfg.boardScript, platform) || !samePath(cfg.boardScript, expectedBoard)) errors.push('boardScript is not pinned to resolved board.mjs');
+	if (!isValidPort(cfg.port)) errors.push('port must be an integer between 1 and 65535');
+	if (!isValidBuildKey(cfg.buildKey)) errors.push('buildKey failed strict validation');
+	if (!isSafeLaunchPath(cfg.repoRoot, platform)) errors.push('repoRoot is not a safe local path');
+	if (!isSafeLaunchPath(cfg.commonDir, platform)) errors.push('commonDir is not a safe local path');
+	const clean = {
+		execPath: cfg.execPath,
+		boardScript: cfg.boardScript,
+		port: cfg.port,
+		buildKey: cfg.buildKey,
+		repoRoot: cfg.repoRoot,
+		commonDir: cfg.commonDir,
+	};
+	const text = `${JSON.stringify(clean)}\n`;
+	if (!PRINTABLE_ASCII_TEXT.test(text)) errors.push('launch config holds non-ASCII text');
+	if (Buffer.byteLength(text, 'utf8') > LAUNCH_CONFIG_MAX_BYTES) errors.push(`launch config exceeds ${LAUNCH_CONFIG_MAX_BYTES} bytes`);
+	return { ok: errors.length === 0, errors, config: errors.length === 0 ? clean : null };
+}
+
+/** Writes board-launch-config.json atomically as a regular <= 2048 B ASCII file in commonDir, refusing symlinks. */
+export function writeLaunchConfig(common, cfg, opts = {}) {
+	const v = validateLaunchConfig(cfg, opts);
+	if (!v.ok) return { ok: false, errors: v.errors, file: null };
+	let dirSt;
+	try { dirSt = fs.lstatSync(common); } catch (e) { return { ok: false, errors: [`commonDir unreadable (${e.code || e.message})`], file: null }; }
+	if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) return { ok: false, errors: ['commonDir is not a plain folder'], file: null };
+	const file = path.join(common, LAUNCH_CONFIG_FILE);
+	const existing = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+		return { ok: false, errors: [`${LAUNCH_CONFIG_FILE} is a symlink or not a plain file`], file: null };
+	}
+	const text = `${JSON.stringify(v.config)}\n`;
+	const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+	try {
+		fs.writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 });
+		for (let i = 0; ; i++) {
+			try {
+				const before = fs.lstatSync(file, { throwIfNoEntry: false });
+				if (before && (before.isSymbolicLink() || !before.isFile())) {
+					fs.rmSync(tmp, { force: true });
+					return { ok: false, errors: [`${LAUNCH_CONFIG_FILE} is a symlink or not a plain file`], file: null };
+				}
+				fs.renameSync(tmp, file);
+				break;
+			} catch (e) {
+				if (i >= 10 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) {
+					fs.rmSync(tmp, { force: true });
+					return { ok: false, errors: [`cannot write ${LAUNCH_CONFIG_FILE} (${e.code || e.message})`], file: null };
+				}
+				sleepMs(15 * (i + 1));
+			}
+		}
+		const after = fs.lstatSync(file);
+		if (after.isSymbolicLink() || !after.isFile() || after.size > LAUNCH_CONFIG_MAX_BYTES) {
+			return { ok: false, errors: [`${LAUNCH_CONFIG_FILE} failed post-write verification`], file: null };
+		}
+		return { ok: true, errors: [], file, config: v.config };
+	} catch (e) {
+		fs.rmSync(tmp, { force: true });
+		return { ok: false, errors: [`cannot write ${LAUNCH_CONFIG_FILE} (${e.code || e.message})`], file: null };
+	}
+}
+
+/** Silent Windows WMI PowerShell launch plan using constant -EncodedCommand and JSON launch config path in env. */
+export function wmiLaunchPlan({ configFile, platform = process.platform, env = process.env } = {}) {
+	if (platform !== 'win32') return null;
+	if (!isSafeLaunchPath(configFile, 'win32')) return null;
+	const names = Object.keys(env || {});
+	const get = (name) => env[names.find((k) => k.toUpperCase() === name.toUpperCase())];
+	const system = get('SystemRoot') || get('windir');
+	if (!system || !isSafeLaunchPath(system, 'win32')) return null;
+	const clean = Object.fromEntries(names.filter((k) => BROWSER_ENV.test(k)).map((k) => [k, env[k]]));
+	clean.KIT_BOARD_LAUNCH_CONFIG = configFile;
+	return {
+		cmd: path.win32.join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+		args: ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', WMI_ENCODED_COMMAND],
+		env: clean,
+	};
+}
+
+/** Server start method: 'wmi' on Windows unless board.startMethod is 'detached', else 'detached'. */
+export function startMethodOf(root, platform = process.platform) {
+	if (platform !== 'win32') return 'detached';
+	return boardConfig(root).startMethod === 'detached' ? 'detached' : 'wmi';
+}
 
 /** Which surface shows the dashboard: kit.config.json dashboardSurface "t3" or "os", else "auto". */
 export function dashboardSurface(root) {
@@ -420,7 +639,7 @@ function readBuilds(root) {
 		if (st.isFile() && st.size <= BUILD_STATE_READ_MAX) doc = JSON.parse(fs.readFileSync(file, 'utf8'));
 	} catch { /* none */ }
 	const builds = isObject(doc) && isObject(doc.builds) ? Object.entries(doc.builds) : [];
-	return new Map(builds.filter(([key, entry]) => BUILD_KEY.test(key) && isObject(entry)));
+	return new Map(builds.filter(([key, entry]) => isValidBuildKey(key) && isObject(entry)));
 }
 
 // Writes the builds whole (temp file, then rename), dropping the oldest entries until the file is within the cap.
@@ -538,12 +757,23 @@ export function readShadowRows(file) {
 	return { rows, faults };
 }
 
-// The recorded server of this project, when it still answers as this project with the recorded process.
-async function running(root, common) {
+function sameProjectHealth(reply, realRoot, realCommon) {
+	if (!reply || reply.ok !== true) return false;
+	if (realCommon && typeof reply.commonDir === 'string' && reply.commonDir !== '') {
+		return normPath(reply.commonDir) === normPath(realCommon);
+	}
+	return typeof reply.root === 'string' && normPath(reply.root) === normPath(realRoot);
+}
+
+// The recorded server of this project, keyed on commonDirOf so sibling worktrees reuse one server.
+export async function running(root, common) {
+	if (common === null || common === undefined) return null;
 	const state = jsonAt(path.join(common, STATE_FILE));
 	if (!state || !Number.isInteger(state.port) || !Number.isInteger(state.pid)) return null;
 	const reply = await health(state.port);
-	return reply && reply.ok === true && reply.root === fs.realpathSync.native(root) && reply.pid === state.pid ? state : null;
+	const realRoot = realOrResolved(root);
+	const realCommon = realOrResolved(common);
+	return reply && reply.pid === state.pid && sameProjectHealth(reply, realRoot, realCommon) ? state : null;
 }
 
 /**
@@ -563,6 +793,7 @@ export function fallbackPort(root) {
 function serve(root, port, common) {
 	if (!isValidPort(port)) throw new Error('board: port must be an integer between 1 and 65535');
 	const realRoot = fs.realpathSync.native(root);
+	const realCommon = common !== null ? fs.realpathSync.native(common) : null;
 	let lastAsk = Date.now();
 	const server = http.createServer((req, res) => {
 		lastAsk = Date.now();
@@ -575,7 +806,7 @@ function serve(root, port, common) {
 		if (![`127.0.0.1:${bound}`, `localhost:${bound}`].includes(req.headers.host)) return send(403, 'text/plain', 'forbidden\n');
 		if (req.method !== 'GET') return send(405, 'text/plain', 'read only\n');
 		try {
-			if (req.url === '/api/health') return send(200, 'application/json', JSON.stringify({ ok: true, root: realRoot, pid: process.pid }));
+			if (req.url === '/api/health') return send(200, 'application/json', JSON.stringify({ ok: true, root: realRoot, commonDir: realCommon, pid: process.pid }));
 			if (req.url === '/') return send(200, 'text/html', renderHtml(buildSummary(root)));
 			if (req.url === '/report.csv') return send(200, 'text/csv', renderCsv(buildSummary(root)));
 			return send(404, 'text/plain', 'not found\n');
@@ -587,7 +818,7 @@ function serve(root, port, common) {
 	// A held port moves to the repo's own port, then to any free one (0); this repo's own server is never doubled.
 	const spare = [fallbackPort(realRoot), 0].filter((p) => p !== port);
 	server.on('error', async (e) => {
-		if (e.code === 'EADDRINUSE' && spare.length && (await health(port))?.root !== realRoot) {
+		if (e.code === 'EADDRINUSE' && spare.length && !sameProjectHealth(await health(port), realRoot, realCommon)) {
 			server.listen(spare.shift(), '127.0.0.1');
 			return;
 		}
@@ -599,7 +830,7 @@ function serve(root, port, common) {
 		const url = `http://127.0.0.1:${bound}/`;
 		if (common !== null) {
 			const tmp = path.join(common, `${STATE_FILE}.${process.pid}.tmp`);
-			fs.writeFileSync(tmp, `${JSON.stringify({ pid: process.pid, port: bound, url, root: realRoot })}\n`);
+			fs.writeFileSync(tmp, `${JSON.stringify({ pid: process.pid, port: bound, url, root: realRoot, commonDir: realCommon })}\n`);
 			fs.renameSync(tmp, path.join(common, STATE_FILE));
 		}
 		process.stdout.write(`${DASHBOARD_TITLE}: ${url}\n`);
@@ -627,19 +858,83 @@ function autoHeld(root) {
 	return lock.ok ? null : lock.reason;
 }
 
-// This project's server, started when none answers; null when none does in time.
-async function startServer(root, port, common) {
+function pidAlive(pid) {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	try { process.kill(pid, 0); return true; } catch (e) { return Boolean(e && e.code === 'EPERM'); }
+}
+
+// This project's server, started via WMI on Windows (falling back to detached), accepted only after /api/health answers ok.
+async function startServer(root, port, common, opts = {}) {
 	let state = await running(root, common);
-	if (state === null) {
-		fs.rmSync(path.join(common, STATE_FILE), { force: true });
-		spawn(process.execPath, [fileURLToPath(import.meta.url), 'ui', '--root', root, '--port', String(port)], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-		for (let waited = 0; state === null && waited < START_WAIT_MS; waited += 100) {
-			await new Promise((resolve) => setTimeout(resolve, 100));
-			state = await running(root, common);
+	if (state !== null) return { ...state, method: 'running' };
+	fs.rmSync(path.join(common, STATE_FILE), { force: true });
+	const method = startMethodOf(root);
+	if (method === 'wmi') {
+		const realRoot = realOrResolved(root);
+		const realCommon = realOrResolved(common);
+		const cfg = {
+			execPath: realOrResolved(process.execPath),
+			boardScript: realOrResolved(fileURLToPath(import.meta.url)),
+			port,
+			buildKey: opts.buildKey ?? 'default',
+			repoRoot: realRoot,
+			commonDir: realCommon,
+		};
+		const written = writeLaunchConfig(realCommon, cfg);
+		if (written.ok) {
+			const plan = wmiLaunchPlan({ configFile: written.file, platform: process.platform, env: process.env });
+			if (plan !== null) {
+				const r = spawnSync(plan.cmd, plan.args, { env: plan.env, cwd: path.dirname(process.execPath), windowsHide: true, timeout: 10000, encoding: 'utf8' });
+				if (r.status === 0) {
+					const wmiPid = Number(String(r.stdout || '').trim());
+					for (let waited = 0; state === null && waited < 3500; waited += 100) {
+						await new Promise((resolve) => setTimeout(resolve, 100));
+						state = await running(root, common);
+						if (state === null && Number.isInteger(wmiPid) && wmiPid > 0 && waited >= 200 && !pidAlive(wmiPid)) break;
+					}
+					if (state !== null) return { ...state, method: 'wmi' };
+				}
+			}
 		}
 	}
-	if (state === null) process.stderr.write(`board: no server answered on port ${port}; another project may hold it\n`);
-	return state;
+	spawn(process.execPath, [fileURLToPath(import.meta.url), 'ui', '--root', root, '--port', String(port)], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+	for (let waited = 0; state === null && waited < START_WAIT_MS; waited += 100) {
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		state = await running(root, common);
+	}
+	if (state === null) {
+		process.stderr.write(`board: no server answered on port ${port}; another project may hold it\n`);
+		return null;
+	}
+	return { ...state, method: 'detached' };
+}
+
+async function openDashboard(root, port, key) {
+	if (process.env.KIT_NO_DASHBOARD === '1') {
+		process.stdout.write('board: not started: KIT_NO_DASHBOARD is set\n');
+		return 0;
+	}
+	const lock = checkVisualLock(root);
+	const common = commonDirOf(root);
+	if (!lock.ok || common === null) {
+		process.stderr.write(`board: ${lock.ok ? 'the root is not a git repository' : lock.reason}\n`);
+		return 1;
+	}
+	let state = await startServer(root, port, common, { buildKey: key });
+	if (state === null) return 1;
+	const probed = await health(state.port);
+	if (!probed || probed.ok !== true) {
+		state = await startServer(root, port, common, { buildKey: key });
+		if (state === null || !(await health(state.port))?.ok) return 1;
+	}
+	if (!hasBuildStage(common, key)) {
+		await emitBuildStageBestEffort(common, { kind: 'build-stage', buildKey: key, stage: 'S0', src: 'open', detail: 'dashboard open' });
+	}
+	if (dashboardSurface(root) !== 't3' && boardConfig(root).autoOpenBrowser !== false) {
+		await openBrowser(state.url);
+	}
+	process.stdout.write(`${state.url}\n`);
+	return 0;
 }
 
 async function ensure(root, port, { auto, open }) {
@@ -675,8 +970,11 @@ async function ensureWave0(root, port, key, { open, reopen }) {
 	if (!lock.ok) return skip(lock.reason);
 	const common = commonDirOf(root);
 	if (common === null) return skip('the root is not a git repository');
-	const state = await startServer(root, port, common);
+	const state = await startServer(root, port, common, { buildKey: key });
 	if (state === null) return 1;
+	if (!hasBuildStage(common, key)) {
+		await emitBuildStageBestEffort(common, { kind: 'build-stage', buildKey: key, stage: 'S0', src: 'wave0', detail: 'wave0 ensure' });
+	}
 	const surface = dashboardSurface(root);
 	let entry = updateBuild(root, key, (e) => {
 		if (reopen) { e.openedAt = null; e.dismissedAt = null; }
@@ -688,7 +986,7 @@ async function ensureWave0(root, port, key, { open, reopen }) {
 		entry = updateBuild(root, key, (e) => { e.openedAt = new Date().toISOString(); }) || entry;
 	}
 	process.stdout.write(`${state.url}\n`);
-	process.stdout.write(`${JSON.stringify({ event: 'dashboard_ready', url: state.url, buildKey: key, dismissed: Boolean(entry?.dismissedAt), opened: Boolean(entry?.openedAt) })}\n`);
+	process.stdout.write(`${JSON.stringify({ event: 'dashboard_ready', url: state.url, buildKey: key, method: state.method, dismissed: Boolean(entry?.dismissedAt), opened: Boolean(entry?.openedAt) })}\n`);
 	return 0;
 }
 
@@ -750,12 +1048,13 @@ function main(argv) {
 	}
 	const records = ['mark-opened', 'dismiss'].includes(cmd);
 	const wave0 = flags.has('--wave0') || flags.has('--reopen');
-	if (!['summary', 'report', 'ensure', 'stop', 'ui', 'mark-opened', 'dismiss'].includes(cmd) || flags.has('unknown') || ((records || wave0) && buildKey === null)) {
-		process.stderr.write('usage: node user/kit-tools/board.mjs summary | report [--json | --csv] | ensure [--auto | --wave0 --build-key <id>] [--open] [--reopen] | mark-opened --build-key <id> | dismiss --build-key <id> | stop | ui  [--root <dir>] [--port <n>]\n');
+	const needsKey = records || wave0 || cmd === 'open';
+	if (!['summary', 'report', 'ensure', 'open', 'stop', 'ui', 'mark-opened', 'dismiss'].includes(cmd) || flags.has('unknown') || (needsKey && buildKey === null)) {
+		process.stderr.write('usage: node user/kit-tools/board.mjs summary | report [--json | --csv] | ensure [--auto | --wave0 --build-key <id>] [--open] [--reopen] | open --build-key <id> | mark-opened --build-key <id> | dismiss --build-key <id> | stop | ui  [--root <dir>] [--port <n>]\n');
 		return 2;
 	}
-	if (buildKey !== null && !BUILD_KEY.test(buildKey)) {
-		process.stderr.write('board: --build-key takes letters, digits, ".", "_", "-" and "/", starting with a letter or digit, at most 128\n');
+	if (buildKey !== null && !isValidBuildKey(buildKey)) {
+		process.stderr.write('board: --build-key takes 1 to 64 of letters, digits, ".", "_" and "-"\n');
 		return 2;
 	}
 	root = path.resolve(root);
@@ -768,6 +1067,7 @@ function main(argv) {
 	port = rawPort ?? DEFAULT_PORT;
 	const shows = { open: flags.has('--open'), reopen: flags.has('--reopen') };
 	if (cmd === 'ensure') return wave0 ? ensureWave0(root, port, buildKey, shows) : ensure(root, port, { auto: flags.has('--auto'), open: shows.open });
+	if (cmd === 'open') return openDashboard(root, port, buildKey);
 	if (cmd === 'stop') return stop(root);
 	if (cmd === 'ui') {
 		const lock = checkVisualLock(root);

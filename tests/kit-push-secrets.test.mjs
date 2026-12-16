@@ -149,3 +149,23 @@ test('a key in a file with a NUL byte is still a hit in the push scan and the CI
 	assert.notEqual(ci.status, 0, `the CI scan read the NUL file as clean: ${ci.out}`);
 	assert.match(ci.out, /secret-shaped hit/);
 });
+
+// why: guards rule:security-standards (4-vendor secret patterns must block xai API keys, Google ya29 OAuth access tokens, and Google 1// refresh tokens on commit and push)
+test('secret-patterns detects xai-*, ya29.*, and 1//* vendor tokens without false positives on ordinary paths', async () => {
+	const { SECRET_VALUE } = await import('../project/.claude/secret-patterns.mjs');
+	const hitOf = (text) => (SECRET_VALUE.find(([, re]) => re.test(text)) || [null])[0];
+	const xaiTok = ['xai', 'AbCdEfGhIjKlMnOpQrStUvWx012345'].join('-');
+	const ya29Tok = ['ya29', 'a0AfH6SMB_example_access_token_999'].join('.');
+	const refTok = ['1', '', '0gExampleGoogleRefreshToken12345678'].join('/');
+	assert.equal(hitOf(`const k = "${xaiTok}";`), 'xai api key');
+	assert.equal(hitOf(`token=${ya29Tok}`), 'google oauth access token');
+	assert.equal(hitOf(`refresh="${refTok}"`), 'google oauth refresh token');
+	for (const clean of ['https://example.com/v1//path', 'xai-short', 'ya29.short', 'const ratio = 1 / 2;']) {
+		assert.equal(hitOf(clean), null, `clean text must not trip secret-patterns: ${clean}`);
+	}
+	const { work, none } = repo();
+	assert.equal(record(work, FILE, `export const t = "${xaiTok}";\n`, none).status, 0);
+	const pushed = push(work, kitCopy());
+	assert.notEqual(pushed.status, 0, `push with xai token went through: ${pushed.out}`);
+	assert.match(pushed.err, /Push blocked: a secret-shaped/);
+});

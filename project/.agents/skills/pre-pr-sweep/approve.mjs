@@ -151,6 +151,10 @@ try { ({ check: checkRecord, findingAbove, namedBy } = await import(pathToFileUR
 // The signed red-run checks; with no module the rows cannot be verified, and redLogFaults refuses them.
 let proof = null;
 try { proof = await import(pathToFileURL(kitPath('kit-tools', 'contracts.mjs')).href); } catch (e) { if (IS_MIRROR || /^K539:/.test(e?.message)) throw e; }
+let appendEventBestEffort = null;
+if (!process.env.CI && !process.env.GITHUB_ACTIONS && !process.env.NODE_TEST_CONTEXT && process.env.KIT_NO_DASHBOARD !== '1') {
+	try { ({ appendEventBestEffort } = await import(pathToFileURL(kitPath('kit-tools', 'event-log.mjs')).href)); } catch { /* best-effort only */ }
+}
 // K315: the template slots a rules block must not still hold (one list, shared with install).
 const { slotsIn, adapterValueSlots } = await import(pathToFileURL(IS_MIRROR ? kitPath('skills', 'pre-pr-sweep', 'slots.mjs') : path.resolve(path.dirname(SELF), 'slots.mjs')).href);
 // E36 and E40: the model catalog's rank and family, the one table the whole kit reads (kit-tools sits beside the skills folder).
@@ -2669,10 +2673,18 @@ function main() {
 		console.log(`    Triage report for the owner: ${triage('a bug escaped a passed sweep', [reason], [`escapes logged so far: ${state().log.filter((e) => e.kind === 'escape').length}`])}`);
 		return 0;
 	}
-	if (has('--owner-yes')) return ownerYes();
+	const emitStage = (stage, rc) => {
+		if (!appendEventBestEffort || !LOG) return rc;
+		const b = git('symbolic-ref', '--short', 'HEAD');
+		const raw = b.status === 0 ? b.stdout.trim() : 'build';
+		const buildKey = raw.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/\.{2,}/g, '.').replace(/^-+/, '').slice(0, 64).replace(/-+$/, '') || 'build';
+		appendEventBestEffort(path.dirname(LOG), { kind: 'build-stage', buildKey, stage, src: 'sweep', detail: rc === 0 ? 'pass' : 'hold' });
+		return rc;
+	};
+	if (has('--owner-yes')) return emitStage('sweep-owner-yes', ownerYes());
 	if (has('--retry')) return retry();
-	if (has('--outcome')) return outcome();
-	return decide();
+	if (has('--outcome')) return emitStage('sweep-outcome', outcome());
+	return emitStage('sweep', decide());
 }
 
 // Run as a command, never when a test or another script imports the checks above: an import must not run main() or set the exit code.

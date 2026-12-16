@@ -160,6 +160,19 @@
     "soakGate": "shadow-evt-0418-recall-licence",
     "rollbackLatch": "evt-0418-recall-rollback.json"
   },
+  "recallAuth": {
+    "mode": "shadow",
+    "soakGate": "shadow-evt-0436-v2-recall-isolation",
+    "rollbackLatchPath": null,
+    "vendors": ["google", "openai", "xai", "anthropic"],
+    "maxPreflightCalls": 5,
+    "cooldownMs": 900000
+  },
+  "snagGate": {
+    "mode": "enforce",
+    "soakGate": "shadow-evt-0453-snag-gate",
+    "rollbackLatchPath": null
+  },
   "vendor": {
     "dir": "../kit-vendor",
     "plugins": [

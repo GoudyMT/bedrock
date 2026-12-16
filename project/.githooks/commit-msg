@@ -12,4 +12,15 @@ if [ -f "$lane_ctl" ]; then
 else
 	lane=0
 fi
-[ "$who" -eq 0 ] && [ "$what" -eq 0 ] && [ "$lane" -eq 0 ]
+[ "$who" -eq 0 ] && [ "$what" -eq 0 ] && [ "$lane" -eq 0 ]; rc=$?
+if [ -z "$CI$GITHUB_ACTIONS$NODE_TEST_CONTEXT" ] && [ "$KIT_NO_DASHBOARD" != "1" ]; then
+	el="$(dirname "$0")/../../user/kit-tools/event-log.mjs"
+	[ -f "$el" ] || el="${KIT_CLAUDE_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}/kit-tools/event-log.mjs"
+	common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=""
+	if [ -f "$el" ] && [ -n "$common" ]; then
+		ev_detail="pass"
+		[ "$rc" -ne 0 ] && ev_detail="fail"
+		node --input-type=module -e 'import { pathToFileURL } from "node:url"; import { spawnSync } from "node:child_process"; const [el, c, detail] = process.argv.slice(1); const b = spawnSync("git", ["symbolic-ref", "--short", "HEAD"], { encoding: "utf8" }); const raw = b.status === 0 ? b.stdout.trim() : "build"; const buildKey = raw.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/\.{2,}/g, ".").replace(/^-+/, "").slice(0, 64).replace(/-+$/, "") || "build"; const { appendEventBestEffort } = await import(pathToFileURL(el).href); appendEventBestEffort(c, { kind: "build-stage", buildKey, stage: "commit-msg", src: "commit-msg", detail });' "$el" "$common" "$ev_detail" 2>/dev/null || true
+	fi
+fi
+exit "$rc"

@@ -547,7 +547,7 @@ test('CI runs the recall gate on the PR\'s real diff', async () => {
   // The base branch's copy judges the PR (S18-3, R-S5).
   // pin: 1 (GitHub runs these lines)
   assert.match(step, /^\s+git show "\$PR_BASE:scripts\/recall\.mjs" > scripts\/recall-gate-base\.mjs$/m);
-  assert.match(step, /^\s+node scripts\/recall-gate-base\.mjs gate "\$PR_BASE" "\$PR_HEAD"$/m);
+  assert.match(step, /node scripts\/recall-gate-base\.mjs gate "\$PR_BASE" "\$PR_HEAD"/);
   assert.match(step, /^\s+if: \$\{\{ !cancelled\(\) && github\.event_name == 'pull_request' \}\}$/m);
   assert.match(step, /^\s+PR_BASE: origin\/\$\{\{ github\.base_ref \}\}$/m);
   // pin: 1 (GitHub reads this line)
@@ -2772,4 +2772,148 @@ test('Sweep Lane A: recall breaker one-strike, hook-fault hold, auto-default lat
     }
     assert.equal(gate([...clean(10), { canary: true, ok: false }], clean(10)).breakerReady, true, 'canary runs are judged by RB, not here');
   });
+});
+
+// why: guards rule:instruments-and-evals (consolidated recall.mjs must enforce C1 head-CI guard, emit build-stage hook #10 off CI/test, persist 15m vendor cooldowns, and honor recallAuth.mode rollback)
+test('recall.mjs integrates head-CI C1 guard, build-stage hook emit, vendor cooldown persistence, and recallAuth rollback config', async () => {
+  const r = await import(pathToFileURL(path.resolve('scripts/recall.mjs')).href);
+  assert.equal(typeof r.checkHeadCiGreenForRecall, 'function', 'recall.mjs exports checkHeadCiGreenForRecall');
+  assert.equal(typeof r.emitRecallBuildStage, 'function', 'recall.mjs exports emitRecallBuildStage');
+  assert.equal(typeof r.readRecallAuthMode, 'function', 'recall.mjs exports readRecallAuthMode');
+  assert.equal(typeof r.recordVendorCooldown, 'function', 'recall.mjs exports recordVendorCooldown');
+  assert.equal(typeof r.readVendorCooldowns, 'function', 'recall.mjs exports readVendorCooldowns');
+
+  // kit.config.json carries recallAuth.mode and snagGate.mode with zero agent-writable rollback latches.
+  const cfg = JSON.parse(fs.readFileSync(path.resolve('kit.config.json'), 'utf8'));
+  assert.equal(typeof cfg.recallAuth?.mode, 'string', 'kit.config.json defines recallAuth.mode');
+  assert.equal(cfg.recallAuth?.rollbackLatchPath, null, 'recallAuth has zero agent-writable rollback latches');
+  assert.equal(typeof cfg.snagGate?.mode, 'string', 'kit.config.json defines snagGate.mode');
+  assert.equal(r.readRecallAuthMode(path.resolve('.')), cfg.recallAuth.mode);
+
+  // Rollback via kit.config.json recallAuth.mode="probe-file".
+  const rbKit = kitTemp.makeTemp('recall-rb-kit-');
+  fs.writeFileSync(path.join(rbKit, 'kit.config.json'), JSON.stringify({ recallAuth: { mode: 'probe-file' } }));
+  assert.equal(r.readRecallAuthMode(rbKit), 'probe-file');
+
+  // 15m vendor cooldown persistence in kit-recall-quota.json.
+  const common = kitTemp.makeTemp('recall-u4-common-');
+  const now = 1700000000000;
+  r.recordVendorCooldown(common, 'openai', now);
+  const active = r.readVendorCooldowns(common, now + 60000);
+  assert.equal(active.openai, now + r.COOLDOWN_MS);
+  const expired = r.readVendorCooldowns(common, now + r.COOLDOWN_MS + 1);
+  assert.equal(Object.hasOwn(expired, 'openai'), false, 'expired cooldown is pruned');
+
+  // Build-stage hook #10: writes <=400 B ASCII row when active, skips in CI/test/KIT_NO_DASHBOARD=1.
+  const head = 'b'.repeat(40);
+  const skippedCi = await r.emitRecallBuildStage(common, { buildKey: 'v231', stage: 'recall', head, detail: 'start', env: { CI: '1' } });
+  assert.equal(skippedCi.skipped, true);
+  const skippedTest = await r.emitRecallBuildStage(common, { buildKey: 'v231', stage: 'recall', head, detail: 'start', env: { NODE_TEST_CONTEXT: '1' } });
+  assert.equal(skippedTest.skipped, true);
+  const skippedFlag = await r.emitRecallBuildStage(common, { buildKey: 'v231', stage: 'recall', head, detail: 'start', env: { KIT_NO_DASHBOARD: '1' } });
+  assert.equal(skippedFlag.skipped, true);
+  const emitted = await r.emitRecallBuildStage(common, { buildKey: 'v231', stage: 'recall', head, detail: 'start', env: {} });
+  assert.equal(emitted.ok, true);
+  const evLines = fs.readFileSync(path.join(common, 'kit-events.jsonl'), 'utf8').trim().split('\n');
+  assert.equal(evLines.length, 1);
+  assert.equal(JSON.parse(evLines[0]).kind, 'build-stage');
+
+  // C1 runtime guard: refuses recall start while head CI is not green, records shadow-evt-0445-order-flip.jsonl row <=400 B.
+  const red = r.checkHeadCiGreenForRecall({ headSha: head, commonDir: common, ciStatus: { green: false, conclusion: 'failure' }, build: 'v231', canary: true, recordShadow: true });
+  assert.deepEqual([red.ok, red.ciGreenAtRecall, red.code, red.exitCode], [false, false, 'CI_NOT_GREEN', 1]);
+  const green = r.checkHeadCiGreenForRecall({ headSha: head, commonDir: common, ciStatus: { green: true, conclusion: 'success' }, build: 'v231', canary: false, recordShadow: true });
+  assert.deepEqual([green.ok, green.ciGreenAtRecall, green.exitCode], [true, true, 0]);
+  const shadowFile = path.join(common, 'shadow', r.RECALL_ORDER_SHADOW);
+  const shadowRows = fs.readFileSync(shadowFile, 'utf8').trim().split('\n');
+  assert.equal(shadowRows.length, 2);
+  for (const rowText of shadowRows) {
+    assert.ok(Buffer.byteLength(rowText, 'utf8') <= 400, 'order shadow row <= 400 B');
+    assert.equal(/[^\x20-\x7e]/.test(rowText), false, 'order shadow row is pure ASCII');
+    const parsed = JSON.parse(rowText);
+    assert.match(parsed.rowSha256, /^[0-9a-f]{64}$/);
+  }
+  assert.equal(JSON.parse(shadowRows[0]).ciGreenAtRecall, false);
+  assert.equal(JSON.parse(shadowRows[1]).ciGreenAtRecall, true);
+
+  // Tampered symlink at shadow path fails closed with exit 2 hookFault.
+  const badCommon = kitTemp.makeTemp('recall-u4-badshadow-');
+  fs.mkdirSync(path.join(badCommon, 'shadow'), { recursive: true });
+  const targetDir = kitTemp.makeTemp('recall-u4-symtgt-');
+  fs.symlinkSync(targetDir, path.join(badCommon, 'shadow', r.RECALL_ORDER_SHADOW), 'junction');
+  const symRes = r.checkHeadCiGreenForRecall({ headSha: head, commonDir: badCommon, ciStatus: { green: true, conclusion: 'success' }, recordShadow: true });
+  assert.deepEqual([symRes.ok, symRes.exitCode, symRes.hookFault], [false, 2, true]);
+
+  // OTHER_GUARD parity in scripts/ci-install-check.mjs includes 4-vendor cred reads in GUARD_MATRIX and event-log.mjs in landed check.
+  const ciCheckSrc = fs.readFileSync(path.resolve('scripts/ci-install-check.mjs'), 'utf8');
+  assert.match(ciCheckSrc, /kit-tools\/event-log\.mjs/, 'ci-install-check checks kit-tools/event-log.mjs landed');
+  assert.match(ciCheckSrc, /kit-recall-vault\.json/, 'GUARD_MATRIX covers recall vault read');
+  assert.match(ciCheckSrc, /snag-gate/, 'ci-install-check covers snag-gate parity');
+});
+
+// why: catches invalid recall transport values, uncalibrated HTTPS failover under Opus default or rollback latches, and missing catch cleanup or exitCode 4 handling
+test('recall.mjs sweep fixes validate transport, constrain HTTPS failover order under Opus default and rollback latches, and preserve trusted KIT authMode', async () => {
+  const r = await import(pathToFileURL(path.resolve('scripts/recall.mjs')).href);
+  assert.equal(typeof r.resolveEffectiveTransport, 'function', 'recall.mjs exports resolveEffectiveTransport');
+  assert.equal(typeof r.resolveHttpsFailoverOrder, 'function', 'recall.mjs exports resolveHttpsFailoverOrder');
+
+  // Strict transport validation and api-mode default.
+  assert.equal(r.resolveEffectiveTransport({ authMode: 'api', env: {} }), 'https');
+  assert.equal(r.resolveEffectiveTransport({ authMode: 'shadow', env: {} }), 'cli');
+  assert.equal(r.resolveEffectiveTransport({ authMode: 'probe-file', transport: 'https', env: { KIT_RECALL_TRANSPORT: 'https' } }), 'cli');
+  assert.equal(r.resolveEffectiveTransport({ authMode: 'shadow', env: { KIT_RECALL_TRANSPORT: 'https' } }), 'https');
+  assert.throws(() => r.resolveEffectiveTransport({ authMode: 'shadow', env: { KIT_RECALL_TRANSPORT: 'bogus' } }), /KIT_RECALL_TRANSPORT/);
+  assert.throws(() => r.resolveEffectiveTransport({ authMode: 'api', transport: 'grpc', env: {} }), /invalid/);
+
+  // Failover order is constrained to ['anthropic'] under Opus default or tripped rollback latches.
+  const opusSeat = r.resolveGateSeat({ env: {} }).seat;
+  assert.deepEqual(r.resolveHttpsFailoverOrder({ seat: opusSeat, autoDef: null, env: {} }), ['anthropic']);
+  assert.deepEqual(r.resolveHttpsFailoverOrder({ seat: opusSeat, autoDef: { ok: true, autoDefault: false, seat: opusSeat }, env: {} }), ['anthropic']);
+
+  const dir = kitTemp.makeTemp('recall-sweep-latch-');
+  const spofLatch = path.join(dir, r.ROLLBACK_LATCH_FILE);
+  fs.writeFileSync(spofLatch, JSON.stringify({ tripped: true }));
+  const neonSeat = r.resolveGateSeat({ provider: 'google', env: {} }).seat;
+  assert.deepEqual(
+    r.resolveHttpsFailoverOrder({ seat: neonSeat, autoDef: { ok: true, autoDefault: true, seat: neonSeat }, env: { KIT_GATE_PROVIDER: 'google' }, rollbackPath: spofLatch }),
+    ['anthropic'],
+    'tripped SPOF-01 rollback latch constrains HTTPS failover to anthropic',
+  );
+
+  const licLatch = path.join(dir, r.RECALL_LICENCE_ROLLBACK_FILE);
+  fs.writeFileSync(licLatch, JSON.stringify({ tripped: true, reason: 'rollback' }));
+  assert.deepEqual(
+    r.resolveHttpsFailoverOrder({ seat: neonSeat, autoDef: { ok: true, autoDefault: true, seat: neonSeat }, env: { KIT_GATE_PROVIDER: 'google' }, licenceRollbackPath: licLatch }),
+    ['anthropic'],
+    'tripped licence rollback latch constrains HTTPS failover to anthropic',
+  );
+
+  // When not Opus default and latches clear, only calibrated/anchored providers (starting with seat.provider) are included.
+  const calibrated = r.resolveHttpsFailoverOrder({
+    seat: neonSeat,
+    autoDef: { ok: true, autoDefault: true, seat: neonSeat },
+    env: {},
+    baseRef: 'HEAD',
+    cwd: path.resolve('.'),
+    vendors: ['google', 'openai', 'xai', 'anthropic'],
+  });
+  assert.equal(calibrated[0], 'google');
+  assert.equal(calibrated.length >= 1, true);
+
+  // When anchors are absent (non-git cwd), falls back to [seat.provider] only.
+  const noAnchors = r.resolveHttpsFailoverOrder({
+    seat: neonSeat,
+    autoDef: { ok: true, autoDefault: true, seat: neonSeat },
+    env: {},
+    baseRef: 'HEAD',
+    cwd: dir,
+    vendors: ['google', 'openai', 'xai', 'anthropic'],
+  });
+  assert.deepEqual(noAnchors, ['google']);
+
+  // Structural guards in scripts/recall.mjs for trusted KIT authMode, throw-instead-of-hookFaultExit inside HTTPS try, exit 4 on GARBLED_RESPONSE, activeProvider cooldown, and failure-path shadow telemetry.
+  const src = fs.readFileSync(path.resolve('scripts/recall.mjs'), 'utf8');
+  assert.match(src, /readRecallAuthMode\(KIT\)/, 'recallAuth.mode must be read from trusted KIT, not caller kitDir');
+  assert.match(src, /e\.code === 'GARBLED_RESPONSE'/, 'catch must preserve exitCode=4 for GARBLED_RESPONSE');
+  assert.match(src, /recordVendorCooldown\(common, activeProvider\)/, 'catch must record 429 cooldown for activeProvider');
+  assert.match(src, /!isolationShadowEmitted/, 'catch must emit isolation shadow row on failure paths');
 });

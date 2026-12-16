@@ -581,20 +581,14 @@ if (DUAL) {
 	const safetyOk = /^- \S/m.test(safetySection.slice(safetySection.indexOf('\n') + 1));
 	row('human half: Visuals, numbered sections, Safety checks and rollback', shapeOk && unlabelled.length === 0 && safetyOk,
 		unlabelled.length ? `no What/Why/Before/After in ${unlabelled.join(', ')}` : !safetyOk ? 'empty Safety checks and rollback' : heads.join(' / '));
-	// A bar ([##########], 10 cells of # or .) only on a metric the build record marks measured, with finite numbers and a
-	// source, drawn to scale and naming its exact before-to-after values and receipt ("measured: <source>"). Non-path/non-flag
-	// code spans stay visible so a bar cannot hide in backticks, widened bar glyphs fail, and each bullet block is read whole.
-	const metrics = record && record.card && Array.isArray(record.card.metrics) ? record.card.metrics : [];
-	const barOf = (m) => { const top = Math.max(Math.abs(m.before), Math.abs(m.after)); const n = top === 0 ? 0 : Math.round((10 * Math.abs(m.after)) / top); return `[${'#'.repeat(n)}${'.'.repeat(10 - n)}]`; };
-	const finite = (m) => m && m.basis === 'measured' && [m.before, m.after].every((v) => typeof v === 'number' && Number.isFinite(v))
-		&& typeof m.source === 'string' && m.source.trim() !== '';
+	// No ASCII bars anywhere in PR-body prose. Non-path/non-flag code spans stay visible so a bar cannot hide in backticks,
+	// widened bar glyphs fail, and path/flag spans such as `[--dry-run]` stay exempt.
 	const pathOrFlagSpan = (s) => {
 		const inner = s.slice(1, -1);
 		return /\/|(?:^|[^\w.])\.[A-Za-z]|[\w-]+\.[A-Za-z]|(?:^|[\s[])-[A-Za-z0-9-]/.test(inner);
 	};
 	const keepBarSpans = (s) => s.replace(/`[^`]*`/g, (m) => (pathOrFlagSpan(m) ? ' ' : m));
 	const BAR_LIKE = /\[(?=[#.=\-|*+:~/_\\ ]*[#.=\-|*+:~/_\\])[#.=\-|*+:~/_\\ ]{3,}\]|\[[#.=\-|*+:~/_\\ ]*[#=|][#.=\-|*+:~/_\\ ]*\]/g;
-	const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 	const barBlocks = [];
 	for (let i = 0; i < proseLines.length; i++) {
 		if (/^ *- /.test(proseLines[i])) {
@@ -613,17 +607,9 @@ if (DUAL) {
 	const badBars = barBlocks.flatMap((blk) => {
 		const cleaned = keepBarSpans(blk.text);
 		const drawn = cleaned.match(BAR_LIKE) || [];
-		if (!drawn.length) return [];
-		const ok = blk.bullet && drawn.length === 1 && /^\[[#.]{10}\]$/.test(drawn[0])
-			&& metrics.some((m) => {
-				if (!finite(m)) return false;
-				const unit = typeof m.unit === 'string' && m.unit.trim() ? ` ${m.unit.trim()}` : '';
-				const moveRe = new RegExp(`${escRe(barOf(m))} ${escRe(`${m.before} to ${m.after}${unit}`)}(?=$|[\\s,;.)])`);
-				return cleaned.includes(`**${m.name.trim()}:**`) && moveRe.test(cleaned) && cleaned.includes(`measured: ${m.source.trim()}`);
-			});
-		return ok ? [] : [blk.line];
+		return drawn.length ? [blk.line] : [];
 	});
-	row('bars only on measured metrics, to scale, with a receipt', badBars.length === 0, badBars.length ? `lines ${badBars}` : 'none unmeasured');
+	row('no ASCII bars in PR body prose', badBars.length === 0, badBars.length ? `lines ${badBars}` : 'none');
 
 	// PR Body v4 Option B L1.2..L1.4 checks (>= 2.3.0; code-constant shadow mode unless --v4-enforce / graduated).
 	const dualVer = ((/^## [^\n]+ \(v(\d+\.\d+\.\d+)\)$/.exec(lines[0]) || [])[1]) || repoVersion;

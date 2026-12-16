@@ -49,6 +49,7 @@ import { KINDS } from './test-contract.mjs';
 import { gatePlanFaults, gradedFrom, checkRejectedIdeas, extractUnitRows, isGradedFile } from './gate-plan.mjs';
 import { resolvePool } from './model-table.mjs';
 import { validatePlanLockReceipt, validatePreflightReceipt, shaIsAncestor, verifyOutageReceipt, readRedRunKey, seniorLadderOf } from './contracts.mjs';
+import { appendEventBestEffort } from './event-log.mjs';
 import { triggersOf } from './horizon-trigger.mjs';
 
 const COLUMNS = ['Id', 'Files', 'Runs', 'Risk', 'Category', 'Tests', 'Tester'];
@@ -1245,12 +1246,21 @@ function unitLockParts(text) {
 	return { unitShas, layerSummary };
 }
 
-// The dashboard's name for this build: the branch, or the plan file's name on main or a detached HEAD.
-function buildKeyOf(plan) {
-	const slug = (s) => String(s).replace(/[^A-Za-z0-9._/-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 128);
+// The dashboard's name for this build: the branch, or the plan file's name on main or a detached HEAD,
+// normalized to match board.mjs strict --build-key regex /^[A-Za-z0-9._-]{1,64}$/.
+export function buildKeyOf(plan) {
+	const slug = (s) => String(s)
+		.replace(/[^A-Za-z0-9._-]+/g, '-')
+		.replace(/\.{2,}/g, '.')
+		.replace(/^-+/, '')
+		.slice(0, 64)
+		.replace(/-+$/, '');
+	const valid = (k) => Boolean(k) && /^[A-Za-z0-9._-]{1,64}$/.test(k) && !k.includes('..') && !k.startsWith('-') && !['__proto__', 'constructor', 'prototype'].includes(k);
 	const branch = branchOf(plan);
 	const named = branch && !/^(?:main|master)$/.test(branch) ? slug(branch) : '';
-	return named || slug(path.basename(plan).replace(/\.md$/i, '')) || 'build';
+	if (valid(named)) return named;
+	const fromFile = slug(path.basename(plan).replace(/\.md$/i, ''));
+	return valid(fromFile) ? fromFile : 'build';
 }
 
 // Wave 0 of a build of two or more units: the dashboard starts and its ready line is passed on. A one-unit fix, a CI or
@@ -1528,6 +1538,7 @@ function main(argv) {
 					throw new Unreadable(`cannot write ${PREFLIGHT_LOCK}: ${e.code || e.message}`);
 				}
 				process.stdout.write(`locked: preflight in ${path.join(pre.common, PREFLIGHT_LOCK)}\n`);
+				appendEventBestEffort(pre.common, { kind: 'build-stage', buildKey: buildKeyOf(args.plan), stage: 'S0', src: 'wave0', head: baseSha, detail: 'plan-check preflight' });
 			}
 			process.stdout.write(`preflight: ${found.length} fault(s)\n`);
 			return found.length ? 1 : 0;
@@ -1592,6 +1603,7 @@ function main(argv) {
 			// A plan that says "Score gate: none" holds graded writes from this lock on, until --unlock-gate removes it.
 			if (/^\s*(?:-\s+)?Score gate: none\b/m.test(text)) process.stdout.write(writeGateLock(args.plan));
 			process.stdout.write(startWave0Board(args.plan, plan.rowCount));
+			appendEventBestEffort(gateLockFiles(args.plan).common, { kind: 'build-stage', buildKey: buildKeyOf(args.plan), stage: 'S0', src: 'wave0', detail: 'plan-check lock-rows' });
 		} else if (args.lockRows) {
 			process.stdout.write('not locked: rows, the plan has faults\n');
 		}
