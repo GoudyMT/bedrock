@@ -90,8 +90,8 @@ test('NEW-13 K390a contracts.mjs validates 19-kind EVENT_KINDS at 512 B max, lea
 	need(mod, ['validateEvent', 'validateLeases', 'validateCatalog', 'validateFixRoundRow', 'validateSeatTuple']);
 	assert.equal(mod.EVENT_MAX_BYTES, 512);
 	const kinds = [...mod.EVENT_KINDS];
-	assert.equal(kinds.length, 19, 'EVENT_KINDS is a closed list of 19 kinds');
-	assert.equal(new Set(kinds).size, 19, 'no kind is listed twice');
+	assert.equal(kinds.length, 20, 'EVENT_KINDS is a closed list of 20 kinds');
+	assert.equal(new Set(kinds).size, 20, 'no kind is listed twice');
 	for (const k of ['phase-handoff', 'phase-ack', 'auto-compact-airbag', 'plan-lock', 'fence-expand', 'unit-close']) assert.ok(kinds.includes(k), `EVENT_KINDS names ${k}`);
 	assert.ok(kinds.every((k) => /^[a-z][a-z0-9-]*$/.test(k)), 'every kind is a lower-case word with hyphens');
 	assert.ok(!new RegExp(`node:${'sql'}ite`).test(fs.readFileSync(MOD, 'utf8')), 'contracts.mjs imports no sqlite module');
@@ -670,4 +670,44 @@ test('#38 contracts.mjs validates runs.jsonl <=512 B pure ASCII with additive no
 	const key = Buffer.alloc(32, 9);
 	const signed = mod.signProofRow({ kind: 'unit-close', unit: 'u3' }, key);
 	assert.equal(mod.verifyProofRow(signed, key), true);
+});
+
+// why: catches build-stage missing from 20-kind EVENT_KINDS, exceeding 400 B, holding non-ASCII, or breaking build-totals
+test('EVT-0434 contracts.mjs adds 20th build-stage kind at <=400 B pure ASCII without affecting build-totals', async () => {
+	const mod = await load();
+	assert.equal(mod.EVENT_KINDS.length, 20, 'EVENT_KINDS has 20 closed kinds');
+	assert.ok(mod.EVENT_KINDS.includes('build-stage'), 'EVENT_KINDS includes build-stage');
+	assert.equal(mod.BUILD_STAGE_MAX_BYTES, 400, 'contracts.mjs exports BUILD_STAGE_MAX_BYTES = 400');
+
+	const stageRow = { at: AT, kind: 'build-stage', buildKey: 'v231-patch', stage: 'S0', detail: 'armed' };
+	assert.equal(mod.validateEvent(stageRow).ok, true, 'valid build-stage row with {at, kind, buildKey, stage, detail} passes');
+
+	const specRow = { at: AT, kind: 'build-stage', build: 'v231-patch', stage: 'S0', src: 'wave0', head: '098dac3', msg: 'started' };
+	assert.equal(mod.validateEvent(specRow).ok, true, 'valid build-stage row with {at, kind, build, stage, src, head, msg} passes');
+
+	const baseLen = Buffer.byteLength(JSON.stringify({ at: AT, kind: 'build-stage', buildKey: 'v231', stage: 'S0', detail: '' }));
+	const exact400 = { at: AT, kind: 'build-stage', buildKey: 'v231', stage: 'S0', detail: 'x'.repeat(400 - baseLen) };
+	assert.equal(Buffer.byteLength(JSON.stringify(exact400)), 400);
+	assert.equal(mod.validateEvent(exact400).ok, true, 'exactly 400 B build-stage row passes');
+
+	const over400 = { at: AT, kind: 'build-stage', buildKey: 'v231', stage: 'S0', detail: 'x'.repeat(401 - baseLen) };
+	assert.equal(Buffer.byteLength(JSON.stringify(over400)), 401);
+	assert.equal(mod.validateEvent(over400).ok, false, '401 B build-stage row is denied');
+
+	assert.equal(mod.validateEvent({ ...stageRow, detail: `bad ${String.fromCharCode(0xe9)}` }).ok, false, 'non-ASCII build-stage row is denied');
+	assert.equal(mod.validateEvent({ ...stageRow, detail: 'line1\nline2' }).ok, false, 'newline in build-stage detail is denied');
+	assert.equal(mod.validateEvent({ at: AT, kind: 'build-stage', buildKey: 'v231' }).ok, false, 'missing stage is denied');
+	assert.equal(mod.validateEvent({ at: AT, kind: 'build-stage', stage: 'S0' }).ok, false, 'missing buildKey and build is denied');
+	assert.equal(mod.validateEvent({ ...stageRow, extraKey: 'nope' }).ok, false, 'unknown key on build-stage row is denied');
+	assert.equal(mod.validateEvent({ ...stageRow, kind: 'stage' }).ok, false, 'unknown kind stage is denied');
+
+	const totals = await import(pathToFileURL(path.resolve('user/kit-tools/build-totals.mjs')).href);
+	const baseEvents = [{ kind: 'unit-close', unit: 'U1', at: AT }];
+	const withStage = [...baseEvents, stageRow, specRow];
+	const opts = { build: 'v231', ver: '2.3.1', evRef: 'EVT-0434', ts: AT, priorStreak: 0 };
+	assert.deepEqual(
+		totals.computeTotals({ events: withStage, ...opts }),
+		totals.computeTotals({ events: baseEvents, ...opts }),
+		'build-totals.mjs output is unchanged by build-stage rows',
+	);
 });

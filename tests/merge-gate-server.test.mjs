@@ -273,7 +273,7 @@ test('U2 contracts.mjs adds validateRedLogRow buildSeatTuple checkCommonDir pres
 	for (const name of ['modelFamilyOf', 'validateEvent', 'leaseEnd', 'activeLeases', 'leaseCap', 'validateLeases', 'validateFixRoundRow', 'validateCatalog', 'validateSeatTuple', 'validatePlanLockReceipt', 'shaIsAncestor', 'validatePreflightReceipt', 'classifyClaudeAuth', 'signProofRow', 'verifyProofRow', 'recordNameOf', 'readRedRunKey']) {
 		assert.equal(typeof contracts[name], 'function', `contracts.mjs keeps ${name}`);
 	}
-	assert.deepEqual([contracts.EVENT_MAX_BYTES, contracts.MSG_MAX, contracts.EVENT_KINDS.length, contracts.PROOF_ALG, contracts.LEASE_HARD_CAP], [512, 160, 19, 'hmac-sha256', 3]);
+	assert.deepEqual([contracts.EVENT_MAX_BYTES, contracts.MSG_MAX, contracts.EVENT_KINDS.length, contracts.PROOF_ALG, contracts.LEASE_HARD_CAP], [512, 160, 20, 'hmac-sha256', 3]);
 	assert.equal(contracts.AUTH_SOURCES.length, 8);
 	const key = crypto.randomBytes(32);
 	const sha = 'a'.repeat(40);
