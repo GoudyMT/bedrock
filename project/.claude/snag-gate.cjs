@@ -117,6 +117,10 @@ function readSnag(commonDir) {
 	return { ok: true, snag: doc, open: doc.status === 'open' };
 }
 
+function normWtPath(p) {
+	return normPath(cleanAscii(realOrResolved(p), 512, '.'));
+}
+
 function writeSnag(commonDir, record) {
 	if (typeof commonDir !== 'string' || !commonDir.trim()) return hookFault('commonDir is missing');
 	let dirSt;
@@ -127,7 +131,12 @@ function writeSnag(commonDir, record) {
 	}
 	if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) return hookFault('commonDir is a symlink or not a directory');
 	const file = path.join(commonDir, SNAG_FILE);
-	const existing = fs.lstatSync(file, { throwIfNoEntry: false });
+	let existing;
+	try {
+		existing = fs.lstatSync(file, { throwIfNoEntry: false });
+	} catch (e) {
+		return hookFault(`cannot stat ${SNAG_FILE}: ${e.code || e.message}`);
+	}
 	if (existing && (existing.isSymbolicLink() || !existing.isFile() || existing.nlink !== 1)) {
 		return hookFault(`${SNAG_FILE} is a symlink, hardlink, or not a regular file`);
 	}
@@ -186,7 +195,7 @@ function clearSnag(commonDir, worktreePath) {
 	const cur = readSnag(commonDir);
 	if (!cur.ok) return cur;
 	if (!cur.open || !cur.snag) return { ok: true, cleared: false, snag: cur.snag };
-	if (normPath(worktreePath) !== normPath(cur.snag.worktreeRealpath)) {
+	if (normWtPath(worktreePath) !== normWtPath(cur.snag.worktreeRealpath)) {
 		return { ok: true, cleared: false, snag: cur.snag };
 	}
 	const wrote = writeSnag(commonDir, { ...cur.snag, status: 'cleared' });
@@ -194,9 +203,18 @@ function clearSnag(commonDir, worktreePath) {
 	return { ok: true, cleared: true, snag: wrote.snag };
 }
 
-// Rollback is owner-only via kit.config.json snagGate.mode="shadow" (zero agent-writable rollback latch).
+// Rollback is owner-only via committed kit.config.json snagGate.mode="shadow" (dirty working-tree edits ignored when HEAD tracks kit.config.json).
 function readSnagMode(repoRoot) {
 	if (typeof repoRoot !== 'string' || !repoRoot.trim()) return 'enforce';
+	try {
+		const committed = gitAt(repoRoot, ['show', 'HEAD:kit.config.json']);
+		if (committed.status === 0 && committed.stdout) {
+			const cfg = JSON.parse(committed.stdout);
+			return cfg && cfg.snagGate && cfg.snagGate.mode === 'shadow' ? 'shadow' : 'enforce';
+		}
+	} catch {
+		return 'enforce';
+	}
 	const file = path.join(repoRoot, 'kit.config.json');
 	try {
 		const st = fs.lstatSync(file, { throwIfNoEntry: false });
@@ -210,7 +228,7 @@ function readSnagMode(repoRoot) {
 
 function matchesSnagPush(snag, { worktreeRealpath, branch, headSha, treeSha } = {}) {
 	if (!snag || snag.status !== 'open') return false;
-	if (worktreeRealpath && normPath(worktreeRealpath) === normPath(snag.worktreeRealpath)) return false;
+	if (worktreeRealpath && normWtPath(worktreeRealpath) === normWtPath(snag.worktreeRealpath)) return false;
 	const b = branch ? String(branch).replace(/^refs\/heads\//, '') : '';
 	const sb = String(snag.branch || '').replace(/^refs\/heads\//, '');
 	const h = headSha ? String(headSha).toLowerCase() : '';
@@ -311,7 +329,15 @@ function detectSnagEscape(command, { cwd = process.cwd(), depth = 0 } = {}) {
 	let cdMoved = false;
 	for (const seg of splitShellSegments(command)) {
 		let idx = 0;
-		while (idx < seg.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(seg[idx])) idx++;
+		const WRAPPERS = new Set(['env', 'command', 'sudo', 'nohup', 'time', 'nice']);
+		for (;;) {
+			while (idx < seg.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(seg[idx])) idx++;
+			if (idx >= seg.length) break;
+			const w = baseProgram(seg[idx]);
+			if (!WRAPPERS.has(w)) break;
+			idx++;
+			while (idx < seg.length && (seg[idx].startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(seg[idx]))) idx++;
+		}
 		if (idx >= seg.length) continue;
 		const prog = baseProgram(seg[idx]);
 		if (['cd', 'chdir', 'pushd', 'set-location', 'sl', 'push-location'].includes(prog)) {
@@ -319,10 +345,10 @@ function detectSnagEscape(command, { cwd = process.cwd(), depth = 0 } = {}) {
 			if (dest) { curDir = path.resolve(curDir, dest); cdMoved = true; }
 			continue;
 		}
-		if (['bash', 'sh', 'zsh', 'dash', 'ksh', 'powershell', 'pwsh'].includes(prog)) {
+		if (['bash', 'sh', 'zsh', 'dash', 'ksh', 'powershell', 'pwsh', 'cmd'].includes(prog)) {
 			for (let k = idx + 1; k < seg.length; k++) {
 				const f = seg[k].toLowerCase();
-				if (['-c', '-lc', '-command', '-cmd'].includes(f) && seg[k + 1]) {
+				if (['-c', '-lc', '-command', '-cmd', '/c', '/k'].includes(f) && seg[k + 1]) {
 					const inner = detectSnagEscape(seg[k + 1], { cwd: curDir, depth: depth + 1 });
 					if (inner) return inner;
 				}
@@ -411,7 +437,7 @@ function checkGuardSnag({ command, canon, cwd, repoRoot, commonDir, sessionId, a
 	if (hit.kind === 'push') {
 		const ctx = repoContextOf(hit.targetDir);
 		const pushWt = ctx ? ctx.toplevel : hit.targetDir;
-		if (normPath(pushWt) === normPath(snag.worktreeRealpath)) return null;
+		if (normWtPath(pushWt) === normWtPath(snag.worktreeRealpath)) return null;
 		if (!hit.explicitOtherDir && ctx) {
 			const b = gitAt(ctx.toplevel, ['symbolic-ref', '--short', 'HEAD']);
 			const h = gitAt(ctx.toplevel, ['rev-parse', 'HEAD']);
@@ -485,6 +511,10 @@ function runCli(argv) {
 			const b = gitAt(wt, ['symbolic-ref', '--short', 'HEAD']);
 			branch = b.status === 0 ? b.stdout.trim() : 'HEAD';
 		}
+		const existingSnag = readSnag(args.common);
+		if (existingSnag.ok && existingSnag.open && existingSnag.snag && normWtPath(wt) !== normWtPath(existingSnag.snag.worktreeRealpath)) {
+			return 0;
+		}
 		const res = writeSnag(args.common, {
 			branch,
 			headSha,
@@ -510,7 +540,7 @@ function runCli(argv) {
 		}
 		if (!state.open || !state.snag) return 0;
 		if (readSnagMode(root) === 'shadow') return 0;
-		if (normPath(wt) === normPath(state.snag.worktreeRealpath)) return 0;
+		if (normWtPath(wt) === normWtPath(state.snag.worktreeRealpath)) return 0;
 		const candidates = parseRefsText(stdinText);
 		if (!candidates.length && (args.branch || args.head || args.tree)) {
 			candidates.push({ branch: args.branch || '', lsha: (args.head || '').toLowerCase(), treeSha: (args.tree || '').toLowerCase() });

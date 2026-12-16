@@ -218,7 +218,7 @@ function main(argv) {
 			// guard-read: 4-vendor credentials and recall vault files are fenced by design.
 			[/^cat\s+.*(?:\.credentials\.json|oauth_creds\.json|kit-recall-vault)/, /Held: host credential/, 'guard-read fences vendor credentials and recall vault files (by design)'],
 			// snag-gate: cross-worktree worktree add or clone while an armed snag is open is held by design.
-			[/^git\s+(?:worktree\s+add|clone)\b/, /Held: .*[Ss]nag/, 'snag-gate holds cross-worktree work while an armed snag is open (by design)'],
+			[/^git\s+(?:worktree\s+add|clone)\b/, /Held: .*[Ss]nag|SNAG GATE BLOCK|Snag gate hookFault/, 'snag-gate holds cross-worktree work while an armed snag is open (by design)'],
 		];
 		const stopped = [];
 		for (const command of PASS) {

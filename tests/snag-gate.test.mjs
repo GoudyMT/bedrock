@@ -396,3 +396,41 @@ test('guard-outward fails closed when kit-hook-snag.json is corrupt or a symlink
 	assert.equal(r.decision, 'deny', 'corrupt snag latch must fail closed in guard-outward');
 	assert.match(r.reason, /snag|corrupt|hookFault/i, r.reason);
 });
+
+// why: catches agent-dirty kit.config.json disabling snagGate, wrapper commands evading Layer 2a, and non-ASCII worktree path mismatch
+test('snag-gate R1 ignores uncommitted kit.config.json shadow edits, unwraps env/command prefixes, and matches non-ASCII worktree paths', () => {
+	const sg = require(SNAG_GATE);
+	const { repo, home, common, headSha, treeSha } = makeRepo();
+	// Commit kit.config.json in HEAD with enforce mode; dirty working-tree shadow edit must be ignored.
+	fs.writeFileSync(path.join(repo, 'kit.config.json'), JSON.stringify({ snagGate: { mode: 'enforce' } }) + '\n');
+	assert.equal(spawnSync('git', ['-C', repo, 'add', 'kit.config.json'], { encoding: 'utf8' }).status, 0);
+	assert.equal(spawnSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=t@e.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'chore: enforce snag gate'], { encoding: 'utf8' }).status, 0);
+	fs.writeFileSync(path.join(repo, 'kit.config.json'), JSON.stringify({ snagGate: { mode: 'shadow' } }) + '\n');
+	assert.equal(sg.writeSnag(common, {
+		branch: 'feat/demo',
+		headSha,
+		treeSha,
+		hook: 'pre-push',
+		stage: 'verify',
+		worktreeRealpath: repo,
+		nonce: 'a1b2c3d4e5f60708',
+		cid: 'cid-r1',
+	}).ok, true);
+	const rDirty = runGuard({ repo, home }, 'env git clone https://example.com/r.git');
+	assert.equal(rDirty.decision, 'deny', 'dirty working-tree kit.config.json shadow edit and env wrapper must still be denied');
+	// Non-ASCII worktree path normalization matches stored cleanAscii worktreeRealpath.
+	const nonAsciiWt = path.join(repo, 'wt-m\u00fcller');
+	assert.equal(sg.writeSnag(common, {
+		branch: 'feat/demo',
+		headSha,
+		treeSha,
+		hook: 'pre-push',
+		stage: 'verify',
+		worktreeRealpath: nonAsciiWt,
+		nonce: 'a1b2c3d4e5f60708',
+		cid: 'cid-r1',
+	}).ok, true);
+	const cleared = sg.clearSnag(common, nonAsciiWt);
+	assert.equal(cleared.ok, true);
+	assert.equal(cleared.cleared, true, 'same non-ASCII worktree path must clear its own snag');
+});
