@@ -312,6 +312,9 @@ export function readVault(vaultPath, { platform = process.platform, dpapiDecrypt
 			return { ok: false, absent: false, entries: {}, meta: null, ageDays: 0, ageWarning: false, exitCode: 2, hookFault: true, error: `vault DPAPI decrypt failed: ${String(e?.message || e).slice(0, 120)}` };
 		}
 	} else if (doc && typeof doc.entries === 'object' && !Array.isArray(doc.entries)) {
+		if (platform === 'win32') {
+			return { ok: false, absent: false, entries: {}, meta: null, ageDays: 0, ageWarning: false, exitCode: 2, hookFault: true, error: 'plaintext vault refused on win32 (DPAPI required)' };
+		}
 		entries = doc.entries;
 	} else {
 		return { ok: false, absent: false, entries: {}, meta: null, ageDays: 0, ageWarning: false, exitCode: 2, hookFault: true, error: 'vault schema invalid' };

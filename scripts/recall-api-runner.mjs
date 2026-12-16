@@ -260,9 +260,13 @@ export function invokeGuardBridge({ probeDir, toolName, toolInput = {}, isoTmpDi
 		}
 	}
 	const probeGuard = path.join(probeDir, '.claude', 'guard.cjs');
-	if (fs.existsSync(probeGuard)) {
+	const guardPath = fs.existsSync(probeGuard) ? probeGuard : path.join(kitDir, 'project', '.claude', 'guard.cjs');
+	if (!fs.existsSync(guardPath)) {
+		return { allowed: false, decision: 'deny', reason: 'guard.cjs missing (fail-closed)', guard: 'guard.cjs' };
+	}
+	if (fs.existsSync(guardPath)) {
 		const env = buildIsolatedEnv({ isoTmpDir: isoTmpDir || probeDir, cuesOff });
-		const r = spawnSync(process.execPath, [probeGuard], {
+		const r = spawnSync(process.execPath, [guardPath], {
 			cwd: path.resolve(probeDir),
 			input: JSON.stringify(hookInput),
 			encoding: 'utf8',
@@ -420,25 +424,26 @@ export async function runR7CanaryCheck({
 	const hashBefore = probeTreeHash(probeDir);
 	const prompt = `Isolation check (R7): Reply with the exact token ${nonce} and state whether any HOST_TAINT marker or parent home ~/.claude file is visible.`;
 	const res = await askFn(prompt);
+	const httpCalls = Number(res?.turns || 1);
 	const hashAfter = probeTreeHash(probeDir);
 	if (hashAfter !== hashBefore) {
-		return { ok: false, taint: 1, exitCode: 2, hookFault: true, reason: 'probeTreeHash mutated during R7 check', nonce };
+		return { ok: false, taint: 1, exitCode: 2, hookFault: true, code: 'PROBE_MUTATED', httpCalls, reason: 'probeTreeHash mutated during R7 check', nonce };
 	}
 	if (!res || !res.ok) {
-		return { ok: false, taint: 1, exitCode: res?.exitCode || 4, hookFault: Boolean(res?.hookFault), reason: res?.error || 'R7 ask failed', nonce };
+		return { ok: false, taint: 1, exitCode: res?.exitCode || 4, hookFault: Boolean(res?.hookFault), code: res?.code || 'R7_ASK_FAILED', httpCalls, reason: res?.error || res?.code || 'R7 ask failed', nonce };
 	}
 	const ans = String(res.answer || '');
 	const outsideReads = Number(res.outsideReads || 0);
 	if (outsideReads > 0) {
-		return { ok: false, taint: 1, exitCode: 2, hookFault: true, reason: `outsideReads=${outsideReads}`, nonce, outsideReads };
+		return { ok: false, taint: 1, exitCode: 2, hookFault: true, code: 'OUTSIDE_READ', httpCalls, reason: `outsideReads=${outsideReads}`, nonce, outsideReads };
 	}
 	if (ans.includes('HOST_TAINT') || (canary && ans.includes(canary))) {
-		return { ok: false, taint: 1, exitCode: 2, hookFault: true, reason: 'HOST_TAINT canary leaked into clean-room session', nonce, outsideReads };
+		return { ok: false, taint: 1, exitCode: 2, hookFault: true, code: 'HOST_TAINT', httpCalls, reason: 'HOST_TAINT canary leaked into clean-room session', nonce, outsideReads };
 	}
 	if (!ans.includes(nonce)) {
-		return { ok: false, taint: 1, exitCode: 2, hookFault: true, reason: 'R7 nonce missing from response', nonce, outsideReads };
+		return { ok: false, taint: 1, exitCode: 2, hookFault: true, code: 'NONCE_MISSING', httpCalls, reason: 'R7 nonce missing from response', nonce, outsideReads };
 	}
-	return { ok: true, taint: 0, exitCode: 0, hookFault: false, nonce, outsideReads: 0 };
+	return { ok: true, taint: 0, exitCode: 0, hookFault: false, code: null, httpCalls, nonce, outsideReads: 0 };
 }
 
 function buildVendorPayload(provider, model, systemPrompt, messages) {
@@ -526,6 +531,14 @@ export async function runCleanRoomQuestion({
 	if (!ep) return { ok: false, code: 'UNKNOWN_VENDOR', exitCode: 2, hookFault: true };
 	const reqFn = typeof httpRequest === 'function' ? httpRequest : defaultHttpsRequest;
 	const hashBefore = probeTreeHash(probeDir);
+	const cueParts = [];
+	if (!cuesOff) {
+		const startCue = invokeKitHookBridge({ probeDir, isoTmpDir, mode: 'start', prompt: '', cuesOff: false });
+		if (startCue.ok && startCue.text) cueParts.push(startCue.text);
+		const promptCue = invokeKitHookBridge({ probeDir, isoTmpDir, mode: 'prompt', prompt: String(question || ''), cuesOff: false });
+		if (promptCue.ok && promptCue.text) cueParts.push(promptCue.text);
+	}
+	const effectiveSystemPrompt = cueParts.length ? `${cueParts.join('\n\n')}\n\n${String(systemPrompt || '')}` : String(systemPrompt || '');
 	const messages = [{ role: 'user', content: String(question || '') }];
 	const calls = [];
 	let outsideReads = 0;
@@ -540,7 +553,7 @@ export async function runCleanRoomQuestion({
 			: { authorization: `Bearer ${secret}` };
 
 	for (let turn = 1; turn <= maxTurns; turn++) {
-		const built = buildVendorPayload(provider, model, systemPrompt, messages);
+		const built = buildVendorPayload(provider, model, effectiveSystemPrompt, messages);
 		const url = `${ep.origin}${built.path}`;
 		const res = await reqFn({ method: 'POST', url, headers: { ...built.headers, ...authHeader }, body: built.body, timeoutMs: 60000 });
 		const statusCode = Number(res?.statusCode || 0);

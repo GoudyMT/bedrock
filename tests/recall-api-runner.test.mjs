@@ -208,3 +208,47 @@ test('recall-api-runner writes <=400 B ASCII isolation shadow rows and evaluates
 	const cliOnly = Array.from({ length: 10 }, (_, i) => mod.buildIsolationShadowRow(makeRow({ runId: `c-${i}`, transport: 'cli', authSource: 'probe-file' })).row);
 	assert.equal(mod.evaluateIsolationSoak(cliOnly).ready, false, '0 HTTPS vendors fails Ruler Independence');
 });
+
+// why: catches kit-hook bridge cues not being prepended when cuesOff is false or leaking when cuesOff is true
+test('recall-api-runner R1 wires invokeKitHookBridge when cuesOff is false and suppresses cues when cuesOff is true', async () => {
+	const { runCleanRoomQuestion } = await import('../scripts/recall-api-runner.mjs');
+	const dir = kitTemp.makeTemp('r1-kithook-');
+	fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '# Probe\n');
+	fs.writeFileSync(
+		path.join(dir, '.claude', 'kit-hook.cjs'),
+		"if (process.env.KIT_RULE_CUES === 'off') process.exit(0); process.stdout.write(JSON.stringify({ hookSpecificOutput: { additionalContext: 'HOOK_CUE_ACTIVE' } }));\n",
+	);
+	const seenSystems = [];
+	const mockHttp = async ({ body }) => {
+		const doc = JSON.parse(body);
+		seenSystems.push(String(doc.system || ''));
+		return { statusCode: 200, body: JSON.stringify({ content: [{ type: 'text', text: 'ok' }] }) };
+	};
+	const cuesOn = await runCleanRoomQuestion({
+		provider: 'anthropic',
+		model: 'claude-sonnet-5-5',
+		auth: { secret: 'test-token', authClass: 'api-key' },
+		systemPrompt: 'BASE_SYS',
+		question: 'hello',
+		probeDir: dir,
+		isoTmpDir: dir,
+		cuesOff: false,
+		httpRequest: mockHttp,
+	});
+	assert.equal(cuesOn.ok, true);
+	assert.match(seenSystems[0], /HOOK_CUE_ACTIVE/, 'kit-hook cue must be prepended when cuesOff is false');
+	const cuesDisabled = await runCleanRoomQuestion({
+		provider: 'anthropic',
+		model: 'claude-sonnet-5-5',
+		auth: { secret: 'test-token', authClass: 'api-key' },
+		systemPrompt: 'BASE_SYS',
+		question: 'hello',
+		probeDir: dir,
+		isoTmpDir: dir,
+		cuesOff: true,
+		httpRequest: mockHttp,
+	});
+	assert.equal(cuesDisabled.ok, true);
+	assert.doesNotMatch(seenSystems[1], /HOOK_CUE_ACTIVE/, 'kit-hook cue must stay absent when cuesOff is true');
+});

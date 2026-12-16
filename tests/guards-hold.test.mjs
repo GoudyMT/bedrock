@@ -3522,3 +3522,22 @@ test('guard-read fences 44/44 host, four-vendor, and recall vault credentials wi
 });
 
 
+
+// why: catches OIDC token env vars and PowerShell/Python env-read forms bypassing guard-read SECRET_ENV_VAR_READ_RE
+test('guard-read R1 fences OIDC token env vars and PowerShell/Python env-read forms', async () => {
+	const mod = await import('../project/.claude/guard-read.cjs');
+	const { checkEnvRead } = mod.default || mod;
+	const cases = [
+		'echo $OPENAI_OIDC_TOKEN',
+		'echo $XAI_OIDC_TOKEN',
+		'echo $GOOGLE_OAUTH_ACCESS_TOKEN',
+		'echo $KIT_RECALL_OIDC_TOKEN_ANTHROPIC',
+		'echo $ANTHROPIC_IDENTITY_TOKEN',
+		"[Environment]::GetEnvironmentVariable('OPENAI_API_KEY')",
+		"python -c \"import os; print(os.environ['XAI_API_KEY'])\"",
+	];
+	for (const command of cases) {
+		const res = checkEnvRead({ tool_name: 'Bash', tool_input: { command }, cwd: process.cwd() });
+		assert.equal(res?.hookSpecificOutput?.permissionDecision, 'deny', `expected deny for: ${command}`);
+	}
+});

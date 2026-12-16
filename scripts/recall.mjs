@@ -852,11 +852,13 @@ export function checkHeadCiGreenForRecall({
     detail = ciStatus.conclusion ? `head CI conclusion=${ciStatus.conclusion}` : detail;
   } else {
     const exec = typeof run === 'function' ? run : ((cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 15000, windowsHide: true, ...opts }));
-    const r = exec('gh', ['api', `repos/{owner}/{repo}/commits/${headSha}/check-runs`], { cwd, env });
+    const r = exec('gh', ['api', `repos/{owner}/{repo}/commits/${headSha}/check-runs?per_page=100`, '--paginate', '--slurp'], { cwd, env });
     if (r && r.status === 0 && r.stdout) {
       try {
         const doc = JSON.parse(r.stdout);
-        const runs = Array.isArray(doc?.check_runs) ? doc.check_runs : [];
+        const runs = Array.isArray(doc)
+          ? doc.flatMap((page) => (Array.isArray(page?.check_runs) ? page.check_runs : []))
+          : (Array.isArray(doc?.check_runs) ? doc.check_runs : []);
         const completed = runs.filter((x) => x && x.status === 'completed');
         const hasKitTestsSuccess = completed.some((x) => /kit-tests/i.test(String(x.name || '')) && x.conclusion === 'success');
         const anyBad = runs.some((x) => x && (x.status !== 'completed' || (x.conclusion !== 'success' && x.conclusion !== 'skipped' && x.conclusion !== 'neutral')));
@@ -871,7 +873,7 @@ export function checkHeadCiGreenForRecall({
       detail = `unable to verify head CI for ${headSha.slice(0, 7)}`;
     }
   }
-  const shouldLog = Boolean(commonDir) && (recordShadow || !(env.CI || env.GITHUB_ACTIONS || env.NODE_TEST_CONTEXT));
+  const shouldLog = Boolean(commonDir) && (recordShadow || !(env.CI || env.GITHUB_ACTIONS));
   if (shouldLog) {
     const logged = appendOrderShadowRow(commonDir, { build, head: headSha.slice(0, 12), ciGreenAtRecall: green, canary });
     if (!logged.ok) return { ok: false, ciGreenAtRecall: green, code: 'SHADOW_FAULT', exitCode: logged.exitCode, hookFault: logged.hookFault, error: logged.error };
@@ -2005,9 +2007,9 @@ async function main(argv) {
     const home = armHome(process.env, seat.seat.provider);
     const authMode = readRecallAuthMode(path.resolve(kitDir || KIT));
     const effectiveTransport = authMode === 'probe-file' ? 'cli' : (transport || process.env.KIT_RECALL_TRANSPORT || 'cli');
+    try { checkGateHome(home); } catch (e) { throw Object.assign(e, { preflightLocal: noKit }); }
     if (effectiveTransport === 'cli') {
       if (!noKit) checkUserLayer(home);
-      try { checkGateHome(home); } catch (e) { throw Object.assign(e, { preflightLocal: noKit }); }
       checkHome(process.env);
     }
     const kit = path.resolve(kitDir || KIT);
@@ -2029,7 +2031,7 @@ async function main(argv) {
         order: [seat.seat.provider, ...authMod.VENDORS.filter((v) => v !== seat.seat.provider)],
         env: process.env,
         vaultPath: authMod.defaultVaultPath(),
-        probeDir: home,
+        probeDir: null,
         mode: authMode,
         cooldowns: existingCooldowns,
         headSha: preHead,
@@ -2071,7 +2073,7 @@ async function main(argv) {
         process.stderr.write(`PREFLIGHT_LOCAL: the kit HEAD is not a commit sha (${JSON.stringify(head.slice(0, 20))})\n`);
         process.exit(PREFLIGHT_EXIT_CODE);
       }
-      if (!noKit && !process.env.NODE_TEST_CONTEXT) {
+      if (!noKit) {
         const ciGuard = checkHeadCiGreenForRecall({ headSha: head, cwd: kit, commonDir: common, run, env: process.env, build: label });
         if (ciGuard.hookFault) hookFaultExit(ciGuard.error);
         if (!ciGuard.ok) throw new Error(ciGuard.error);
@@ -2080,7 +2082,7 @@ async function main(argv) {
       rHash = runnerTreeHash(KIT);
       const bLatch = inspectBreakerRollbackLatch(breakerRollbackPath);
       if (bLatch.hookFault) hookFaultExit(bLatch.error);
-      const planned = only ? only.length : questionCount(text, currentVersion(text));
+      const planned = (only ? only.length : questionCount(text, currentVersion(text))) + (effectiveTransport === 'https' ? 1 : 0);
       runId = `w-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
       let d;
       try {
@@ -2121,15 +2123,18 @@ async function main(argv) {
             kitDir: KIT,
           }),
         });
+        spawnedCalls += Number(r7.httpCalls || 1);
         if (!r7.ok) {
           if (r7.hookFault) hookFaultExit(r7.reason);
-          throw new Error(`R7 isolation check failed: ${r7.reason}`);
+          throw Object.assign(new Error(`R7 isolation check failed: ${r7.reason}`), {
+            rateLimited: r7.code === 'POST_BOOK_429' || r7.code === 'PRE_BOOK_429',
+            exitCode: r7.exitCode,
+          });
         }
         const cli = `https-clean-room; provider ${sel.provider}, model ${activeModel}`;
         const { qs, lines } = prepare({ projectDir, label, home, osHome: os.homedir(), text, when: new Date().toISOString(), cli, only, userLayer: layer.line, auth: sel.auth.authSource, noKit });
         let leakHits = 0;
         for (const { n, q, key } of qs) {
-          spawnedCalls += 1;
           const ans = await runnerMod.runCleanRoomQuestion({
             provider: sel.provider,
             model: activeModel,
@@ -2142,6 +2147,7 @@ async function main(argv) {
             booked,
             kitDir: KIT,
           });
+          spawnedCalls += Number(ans.turns || 1);
           leakHits += Number(ans.leakHits || 0);
           if (!ans.ok) {
             if (ans.hookFault) hookFaultExit(ans.code);
