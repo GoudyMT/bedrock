@@ -7,8 +7,12 @@ import { pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 
 kitTemp.sessionRoot();
-const RUNNER_URL = pathToFileURL(path.resolve('scripts/recall-api-runner.mjs')).href;
-const loadRunner = () => import(RUNNER_URL);
+const RUNNER_PATH = path.resolve('scripts/recall-api-runner.mjs');
+const RUNNER_URL = pathToFileURL(RUNNER_PATH).href;
+const loadRunner = () => {
+	assert.ok(fs.existsSync(RUNNER_PATH), 'scripts/recall-api-runner.mjs must exist');
+	return import(RUNNER_URL);
+};
 
 // why: guards rule:instruments-and-evals (clean-room context loader must never walk parent folders or ~/.claude and must reject symlink escapes)
 test('recall-api-runner loads only realpath probe files and explicit K231 userLayerText with zero parent-walk', async () => {

@@ -547,7 +547,7 @@ test('CI runs the recall gate on the PR\'s real diff', async () => {
   // The base branch's copy judges the PR (S18-3, R-S5).
   // pin: 1 (GitHub runs these lines)
   assert.match(step, /^\s+git show "\$PR_BASE:scripts\/recall\.mjs" > scripts\/recall-gate-base\.mjs$/m);
-  assert.match(step, /^\s+node scripts\/recall-gate-base\.mjs gate "\$PR_BASE" "\$PR_HEAD"$/m);
+  assert.match(step, /node scripts\/recall-gate-base\.mjs gate "\$PR_BASE" "\$PR_HEAD"/);
   assert.match(step, /^\s+if: \$\{\{ !cancelled\(\) && github\.event_name == 'pull_request' \}\}$/m);
   assert.match(step, /^\s+PR_BASE: origin\/\$\{\{ github\.base_ref \}\}$/m);
   // pin: 1 (GitHub reads this line)

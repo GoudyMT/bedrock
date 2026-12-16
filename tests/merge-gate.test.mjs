@@ -1132,6 +1132,7 @@ test('merge-gate marks docs/untagged-allowlist.json as PROTECTED so auto-merge r
 // why: guards rule:standing-grants - catches EVT-0445 F1 stale-green race where a draft-owed kit-tests pass on headRefOid is flipped Ready before non-draft CI finishes
 test('U5 EVT-0445 F1 merge-gate requires non-draft kit-tests success on headRefOid and refuses draft-era stale green (C3)', async () => {
 	const gate = await import('../user/kit-tools/merge-gate.mjs');
+	assert.equal(typeof gate.nonDraftKitTestsFaults, 'function', 'merge-gate exports nonDraftKitTestsFaults');
 	assert.equal(typeof gate.nonDraftKitTestsFaults, 'function', 'merge-gate.mjs must export nonDraftKitTestsFaults for F1');
 
 	const sha = 'a'.repeat(40);
@@ -1274,6 +1275,7 @@ test('U5 EVT-0445 R1 merge-gate paginates PR timeline with --paginate --slurp so
 // why: guards rule:standing-grants - catches merge-gate F1 allowing converted-to-draft PRs or unreadable convert_to_draft timestamps
 test('U5 EVT-0445 F1 merge-gate enforces convert_to_draft ordering and rejects unreadable timestamps', async () => {
 	const gate = await import('../user/kit-tools/merge-gate.mjs');
+	assert.equal(typeof gate.nonDraftKitTestsFaults, 'function', 'merge-gate exports nonDraftKitTestsFaults');
 	const sha = 'c'.repeat(40);
 	const postReadyRun = { name: 'kit-tests', head_sha: sha, status: 'completed', conclusion: 'success', started_at: '2026-12-15T10:15:00Z', completed_at: '2026-12-15T10:20:00Z' };
 	const preReReadyRun = { name: 'kit-tests', head_sha: sha, status: 'completed', conclusion: 'success', started_at: '2026-12-15T10:08:00Z', completed_at: '2026-12-15T10:09:00Z' };

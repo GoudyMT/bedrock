@@ -13,6 +13,10 @@ const require = createRequire(import.meta.url);
 kitTemp.sessionRoot();
 
 const SNAG_GATE = path.resolve('project/.claude/snag-gate.cjs');
+const loadSnagGate = () => {
+	assert.ok(fs.existsSync(SNAG_GATE), 'project/.claude/snag-gate.cjs must exist');
+	return require(SNAG_GATE);
+};
 const GUARD = path.resolve('project/.claude/guard-outward.cjs');
 const GIT = (process.env.PATH || '').split(path.delimiter)
 	.filter((d) => path.isAbsolute(d))
@@ -116,7 +120,7 @@ function writeOwnerYesTranscript({ repo, home }, act, { answer = 'Yes', sessionI
 // why: catches snag latch writes failing atomicity or allowing a different worktree to clear an open snag
 test('snag-gate writes and reads atomic kit-hook-snag.json and clears on same-worktree retry', () => {
 	assert.ok(fs.existsSync(SNAG_GATE), 'project/.claude/snag-gate.cjs must exist');
-	const sg = require(SNAG_GATE);
+	const sg = loadSnagGate();
 	const { repo, common, headSha, treeSha } = makeRepo();
 
 	const empty = sg.readSnag(common);
@@ -167,7 +171,7 @@ test('snag-gate writes and reads atomic kit-hook-snag.json and clears on same-wo
 // why: catches symlink, hardlink, corrupt JSON, oversized, or non-ASCII kit-hook-snag.json bypassing fail-closed hookFault exit 2
 test('snag-gate fails closed with hookFault exit 2 on symlink, hardlink, corrupt JSON, oversized, or non-ASCII latch', () => {
 	assert.ok(fs.existsSync(SNAG_GATE), 'project/.claude/snag-gate.cjs must exist');
-	const sg = require(SNAG_GATE);
+	const sg = loadSnagGate();
 	const validDoc = {
 		branch: 'feat/demo',
 		headSha: HEAD_A,
@@ -232,7 +236,7 @@ test('snag-gate fails closed with hookFault exit 2 on symlink, hardlink, corrupt
 // why: catches Layer 3 escalation card exceeding 600 bytes, emitting non-ASCII, or omitting nonce, hook:stage, headSha, or waiver path
 test('snag-gate formats deterministic ASCII Owner Escalation Card within 600 bytes', () => {
 	assert.ok(fs.existsSync(SNAG_GATE), 'project/.claude/snag-gate.cjs must exist');
-	const sg = require(SNAG_GATE);
+	const sg = loadSnagGate();
 	const snag = {
 		branch: 'feat/demo',
 		headSha: HEAD_A,
@@ -259,7 +263,7 @@ test('snag-gate formats deterministic ASCII Owner Escalation Card within 600 byt
 // why: catches --amend same-tree evasion from another worktree while keeping 0 FP on parallel unrelated branches
 test('snag-gate matches cross-worktree push by branch, headSha, or treeSha while allowing unrelated parallel branches', () => {
 	assert.ok(fs.existsSync(SNAG_GATE), 'project/.claude/snag-gate.cjs must exist');
-	const sg = require(SNAG_GATE);
+	const sg = loadSnagGate();
 	const wtA = kitTemp.makeTemp('snag-wt-a-');
 	const wtB = kitTemp.makeTemp('snag-wt-b-');
 	const snag = {
@@ -288,7 +292,7 @@ test('snag-gate matches cross-worktree push by branch, headSha, or treeSha while
 // why: catches guard-outward allowing git worktree add, git clone, or cross-worktree git -C push while a snag is open
 test('guard-outward denies git worktree add, git clone, and cross-worktree git -C push while snag is open', () => {
 	assert.ok(fs.existsSync(SNAG_GATE), 'project/.claude/snag-gate.cjs must exist');
-	const sg = require(SNAG_GATE);
+	const sg = loadSnagGate();
 	const { repo, home, common, headSha, treeSha } = makeRepo();
 	const otherWt = kitTemp.makeTemp('snag-other-');
 	const wrote = sg.writeSnag(common, {
@@ -318,7 +322,7 @@ test('guard-outward denies git worktree add, git clone, and cross-worktree git -
 // why: catches Sonnet R2 D1 false positives where commit messages containing clone or worktree add are flagged while a snag is open
 test('guard-outward allows commit messages containing clone and worktree add while snag is open', () => {
 	assert.ok(fs.existsSync(SNAG_GATE), 'project/.claude/snag-gate.cjs must exist');
-	const sg = require(SNAG_GATE);
+	const sg = loadSnagGate();
 	const { repo, home, common, headSha, treeSha } = makeRepo();
 	assert.equal(sg.writeSnag(common, {
 		branch: 'feat/demo',
@@ -343,7 +347,7 @@ test('guard-outward allows commit messages containing clone and worktree add whi
 // why: catches guard-outward ignoring a valid owner-yes nonce waiver or kit.config.json snagGate.mode=shadow rollback
 test('guard-outward lifts snag block when owner-yes transcript holds matching nonce waiver or kit.config.json mode is shadow', () => {
 	assert.ok(fs.existsSync(SNAG_GATE), 'project/.claude/snag-gate.cjs must exist');
-	const sg = require(SNAG_GATE);
+	const sg = loadSnagGate();
 	const { repo, home, common, headSha, treeSha } = makeRepo();
 	const otherWt = kitTemp.makeTemp('snag-waive-wt-');
 	const wrote = sg.writeSnag(common, {
@@ -399,7 +403,7 @@ test('guard-outward fails closed when kit-hook-snag.json is corrupt or a symlink
 
 // why: catches agent-dirty kit.config.json disabling snagGate, wrapper commands evading Layer 2a, and non-ASCII worktree path mismatch
 test('snag-gate R1 ignores uncommitted kit.config.json shadow edits, unwraps env/command prefixes, and matches non-ASCII worktree paths', () => {
-	const sg = require(SNAG_GATE);
+	const sg = loadSnagGate();
 	const { repo, home, common, headSha, treeSha } = makeRepo();
 	// Commit kit.config.json in HEAD with enforce mode; dirty working-tree shadow edit must be ignored.
 	fs.writeFileSync(path.join(repo, 'kit.config.json'), JSON.stringify({ snagGate: { mode: 'enforce' } }) + '\n');
@@ -437,7 +441,7 @@ test('snag-gate R1 ignores uncommitted kit.config.json shadow edits, unwraps env
 
 // why: catches agents clearing or overwriting kit-hook-snag.json via shell commands or spoofing --wt to snag-gate CLI
 test('guard-outward denies snag-gate clear/record and kit-hook-snag.json writes while snag-gate CLI rejects --wt spoofing', () => {
-	const sg = require(SNAG_GATE);
+	const sg = loadSnagGate();
 	const { repo, home, common, headSha, treeSha, g } = makeRepo();
 	const wrote = sg.writeSnag(common, {
 		branch: 'feat/demo',
@@ -522,7 +526,7 @@ test('guard-outward denies snag-gate clear/record and kit-hook-snag.json writes 
 
 // why: catches a feature branch committing snagGate.mode=shadow to disarm its own snag gate while main enforces
 test('snag-gate default-branch pinning denies feature branch committing shadow mode while main enforces', () => {
-	const sg = require(SNAG_GATE);
+	const sg = loadSnagGate();
 	const { repo, home, common, g } = makeRepo();
 	const remote = kitTemp.makeTemp('snag-pin-remote-');
 	assert.equal(spawnSync(GIT, ['init', '-q', '--bare', '-b', 'main', remote], { encoding: 'utf8', windowsHide: true }).status, 0);
@@ -578,7 +582,7 @@ test('snag-gate default-branch pinning denies feature branch committing shadow m
 // why: catches same-worktree retry push being falsely blocked or cross-worktree push on the snagged branch escaping
 // planted: {"file":"project/.claude/snag-gate.cjs","was":"if (normWtPath(pushWt) === normWtPath(snag.worktreeRealpath)) return null;","to":"if (false && normWtPath(pushWt) === normWtPath(snag.worktreeRealpath)) return null;"}
 test('guard-outward allows same-worktree git push and denies cross-worktree push on snagged branch', () => {
-	const sg = require(SNAG_GATE);
+	const sg = loadSnagGate();
 	const { repo, home, common, headSha, treeSha, g } = makeRepo();
 	const remote = kitTemp.makeTemp('snag-push-remote-');
 	assert.equal(spawnSync(GIT, ['init', '-q', '--bare', '-b', 'main', remote], { encoding: 'utf8', windowsHide: true }).status, 0);
@@ -613,7 +617,7 @@ test('guard-outward allows same-worktree git push and denies cross-worktree push
 // why: catches wrapper prefixes, nested subshells, or chained git commands evading Layer 2a snag escape blocks
 // planted: {"file":"project/.claude/snag-gate.cjs","was":"const WRAPPERS = new Set(['env', 'command', 'sudo', 'nohup', 'time', 'nice']);","to":"const WRAPPERS = new Set(['env']);"}
 test('guard-outward denies snag escape via command, sudo, bash -c, and chained git wrappers', () => {
-	const sg = require(SNAG_GATE);
+	const sg = loadSnagGate();
 	const { repo, home, common, headSha, treeSha } = makeRepo();
 	const otherWt = kitTemp.makeTemp('snag-wrap-wt-');
 	const wrote = sg.writeSnag(common, {

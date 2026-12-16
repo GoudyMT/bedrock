@@ -325,6 +325,7 @@ test('build-record notes prints the draft, and the upgrading and limits lines ar
 // why: guards rule:post-merge-check - release title is accepted under either brand and under no other name (H5)
 test('the release title is accepted under either brand and under no other name (H5)', async () => {
 	const br = await import('../scripts/build-record.mjs');
+	assert.equal(br.barOf, undefined, 'barOf removed in EVT-0452');
 	assert.equal(typeof br.releaseTitleAccepted, 'function', 'releaseTitleAccepted exported');
 	assert.deepEqual(br.RELEASE_BRANDS, ['Methodology Kit', 'Bedrock']);
 	assert.deepEqual(br.releaseTitles('1.2.0'), ['Methodology Kit v1.2.0', 'Bedrock v1.2.0']);
@@ -1140,6 +1141,7 @@ test('U1 Intake #50 choice B: rec.visuals.itemIds binds a folded multi-image gal
 test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', async (t) => {
 	assert.match(fs.readFileSync(path.resolve('scripts/build-record.mjs'), 'utf8'), /export function buildTitleFaults/);
 	const br = await import('../scripts/build-record.mjs');
+	assert.equal(br.barOf, undefined, 'barOf removed in EVT-0452');
 	const SHA = 'b'.repeat(40);
 	const chartUrl = `https://github.com/o/r/raw/${SHA}/docs/visuals/feat/quota/stalls.png`;
 	const BAR = /\[[#.]{10}\]/g;
@@ -1266,7 +1268,7 @@ test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', 
 		}
 		assert.doesNotMatch(body, /```mermaid/i);
 		assert.equal((body.match(BAR) || []).length, 0, 'measured numeric metrics emit no ASCII bars');
-		assert.ok(body.includes('- **Stalled builds per week:** 4 to 1 builds (-3 builds, down; measured: ledger rows at abc1234)'), 'barless measured metric keeps delta, direction and receipt');
+		assert.ok(body.includes('- **Stalled builds per week:** 4 to 1 builds (-3 builds, down; measured: ledger rows at abc1234)'), 'barless measured metric keeps delta, direction and receipt'); // pin: 1 (barless metric format spec)
 		const twoMeasured = V4({ card: { ...rec.card, metrics: [...rec.card.metrics, { name: 'Refused spawns', before: 0, after: 3, unit: 'spawns', basis: 'measured', source: 'ledger' }] } });
 		assert.equal((prBody(twoMeasured).match(BAR) || []).length, 0, 'a second measured metric emits no ASCII bar');
 		const notFinite = V4({ card: { ...rec.card, metrics: [{ name: 'Odd', before: Number.NaN, after: 2, unit: '', basis: 'measured', source: 'x' }, rec.card.metrics[1]] } });
@@ -2388,7 +2390,7 @@ test('U7 EVT-0452 C1: barless metricLine, no barOf export, and pr-body-audit rej
 	assert.deepEqual(problems(rec), []);
 	const body = prBody(rec);
 	assert.doesNotMatch(body, /\[[#.]{10}\]/, 'rendered PR body contains zero 10-cell ASCII bars');
-	assert.ok(body.includes('- **Recall gate latency:** 42 to 12 s (-30 s, down; measured: timing receipt)'), 'barless measured metric line matches spec');
+	assert.ok(body.includes('- **Recall gate latency:** 42 to 12 s (-30 s, down; measured: timing receipt)'), 'barless measured metric line matches spec'); // pin: 1 (barless metric format spec)
 	const dir = kitTemp.makeTemp('evt0452-');
 	fs.writeFileSync(path.join(dir, 'VERSION'), `${rec.version}\n`);
 	fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });

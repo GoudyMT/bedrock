@@ -558,7 +558,7 @@ test('EVT-0401 and RETRO-G7 ci.yml wires unit-check backstop and --tag-parity on
 	assert.match(dry, /build-record\.mjs --tag-parity --base "\$PR_BASE"/, 'M6 dry-run must cover --tag-parity edits');
 });
 
-// why: catches ci.yml missing ready_for_review trigger, exact DRAFT=="true" recall-owed branch, K198/behaviour-scenarios fail-closed guards, or order-lint wiring
+// why: guards rule:ci-gate (catches ci.yml missing ready_for_review trigger, exact DRAFT=="true" recall-owed branch, K198/behaviour-scenarios fail-closed guards, or order-lint wiring)
 test('U5 EVT-0445 ci.yml adds ready_for_review trigger, exact DRAFT=="true" recall-owed branch, and order-lint wiring', async () => {
 	const { spawnSync } = await import('node:child_process');
 	const ci = read('.github/workflows/ci.yml').replace(/\r\n/g, '\n');

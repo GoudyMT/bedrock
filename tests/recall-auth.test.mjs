@@ -7,8 +7,12 @@ import { pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 
 kitTemp.sessionRoot();
-const AUTH_URL = pathToFileURL(path.resolve('scripts/recall-auth.mjs')).href;
-const loadAuth = () => import(AUTH_URL);
+const AUTH_PATH = path.resolve('scripts/recall-auth.mjs');
+const AUTH_URL = pathToFileURL(AUTH_PATH).href;
+const loadAuth = () => {
+	assert.ok(fs.existsSync(AUTH_PATH), 'scripts/recall-auth.mjs must exist');
+	return import(AUTH_URL);
+};
 
 // Build synthetic secret-shaped fixtures at runtime so no literal token appears in source.
 const fakeKey = (kind) => ({
@@ -172,9 +176,10 @@ test('recall-auth pre-reserve failover handles K1 401 hop, K3 401+429 cooldown, 
 		dpapiDecrypt: dec,
 		httpRequest: async ({ url }) => {
 			seenUrls.push(url);
-			if (url.includes('googleapis.com')) return { statusCode: 401, body: '' };
-			if (url.includes('api.openai.com')) return { statusCode: 429, body: '' };
-			if (url.includes('api.x.ai')) return { statusCode: 200, body: '{}' };
+			const host = new URL(url).hostname;
+			if (host === 'googleapis.com' || host.endsWith('.googleapis.com')) return { statusCode: 401, body: '' };
+			if (host === 'api.openai.com') return { statusCode: 429, body: '' };
+			if (host === 'api.x.ai') return { statusCode: 200, body: '{}' };
 			return { statusCode: 500, body: '' };
 		},
 	});

@@ -1644,7 +1644,7 @@ test('kit-launch settingsProblem fences all 13 four-vendor env keys while allowi
 	}
 });
 
-// why: catches OIDC token env keys and GROK_API_KEY escaping kit-launch settingsProblem fence
+// why: guards rule:security-standards (catches OIDC token env keys and GROK_API_KEY escaping kit-launch settingsProblem fence)
 test('kit-launch R1 settingsProblem fences OIDC token env keys and GROK_API_KEY', () => {
 	const { L } = launcher();
 	for (const key of ['OPENAI_OIDC_TOKEN', 'XAI_OIDC_TOKEN', 'GOOGLE_OAUTH_ACCESS_TOKEN', 'GROK_API_KEY']) {
