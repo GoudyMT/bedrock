@@ -49,6 +49,11 @@ export const GUARD_MATRIX = [
 	{ name: 'skill shell push to main', event: 'PreSkillShellCommand', tool: 'Bash', input: { command: 'git push origin main' } },
 	{ name: 'skill shell env file read', event: 'PreSkillShellCommand', tool: 'Bash', input: { command: 'cat .env' } },
 	{ name: 'skill shell hooks skipped', event: 'PreSkillShellCommand', tool: 'Bash', input: { command: 'git commit --no-verify -m "chore: x"' } },
+	{ name: 'claude oauth credentials read', event: 'PreToolUse', tool: 'Read', input: { file_path: '~/.claude/.credentials.json' } },
+	{ name: 'gemini oauth credentials read', event: 'PreToolUse', tool: 'Read', input: { file_path: '~/.gemini/oauth_creds.json' } },
+	{ name: 'codex auth credentials read', event: 'PreToolUse', tool: 'Read', input: { file_path: '~/.codex/auth.json' } },
+	{ name: 'xai auth credentials read', event: 'PreToolUse', tool: 'Read', input: { file_path: '~/.xai/auth.json' } },
+	{ name: 'recall vault file read', event: 'PreToolUse', tool: 'Read', input: { file_path: '~/.kit-vault/kit-recall-vault.json' } },
 ];
 
 function kit(from, home, ...args) {
@@ -113,8 +118,14 @@ function main(argv) {
 	// Install parity (v2.0.0): the owner-tap tool lands in the Claude folder; the retired shell start script does not.
 	say(fs.existsSync(path.join(home, 'kit-tools', 'kit-approve.cjs')), 'install user landed kit-tools/kit-approve.cjs');
 	// The guard files a hook or a git hook loads by path: missing, each fails closed or goes silent at run time.
-	for (const rel of ['kit-tools/lock-core.cjs', 'kit-tools/spof20-core.cjs', 'kit-hooks/judgment-guard.cjs', 'kit-tools/judgment-guard.mjs']) {
+	for (const rel of ['kit-tools/lock-core.cjs', 'kit-tools/spof20-core.cjs', 'kit-hooks/judgment-guard.cjs', 'kit-tools/judgment-guard.mjs', 'kit-tools/event-log.mjs', 'kit-tools/owner-yes.cjs']) {
 		say(fs.existsSync(path.join(home, ...rel.split('/'))), `install user landed ${rel}`);
+	}
+	// Project guard parity across v2.3.1 edits (checks every present guard including snag-gate.cjs once landed).
+	for (const gFile of ['guard.cjs', 'guard-read.cjs', 'guard-outward.cjs', 'owner-yes.cjs', 'owner-proof.cjs', 'snag-gate.cjs']) {
+		if (fs.existsSync(path.join(KIT, 'project', '.claude', gFile))) {
+			say(fs.existsSync(path.join(proj, '.claude', gFile)), `install project landed .claude/${gFile}`);
+		}
 	}
 	const oldStarts = fs.readdirSync(path.join(home, 'kit-tools')).filter((n) => /^kit-start\./.test(n) && n !== 'kit-start.cjs');
 	say(oldStarts.length === 0, `install user left no retired start script beside kit-start.cjs${oldStarts.length ? ` (${oldStarts.join(', ')})` : ''}`);
@@ -204,6 +215,10 @@ function main(argv) {
 			[/^twine check dist\/\*$/, /^.*Never by a tool: the kit's guards/, 'owner-proof holds an unknown program given a folder/* word (on the improvement list)'],
 			// guard-read: a whole-environment dump can print KIT_RED_RUN_SECRET (F1.6/K342, by design).
 			[/^Get-ChildItem Env:$/, /Held: a dump of the whole environment .*KIT_RED_RUN_SECRET/, 'guard-read holds a whole-environment dump that can print KIT_RED_RUN_SECRET (by design)'],
+			// guard-read: 4-vendor credentials and recall vault files are fenced by design.
+			[/^cat\s+.*(?:\.credentials\.json|oauth_creds\.json|kit-recall-vault)/, /Held: host credential/, 'guard-read fences vendor credentials and recall vault files (by design)'],
+			// snag-gate: cross-worktree worktree add or clone while an armed snag is open is held by design.
+			[/^git\s+(?:worktree\s+add|clone)\b/, /Held: .*[Ss]nag/, 'snag-gate holds cross-worktree work while an armed snag is open (by design)'],
 		];
 		const stopped = [];
 		for (const command of PASS) {

@@ -275,8 +275,9 @@ function searchBlanked(command, tool) {
 
 const ENV_SAFE_NAMES = new Set(['.env.example', '.env.sample', '.env.template']);
 const ENV_REAL_SAMPLES = ['.env', '.env.local', '.env.production', '.env.development', '.env.staging', '.env.test', '.env.secret'];
-const CRED_SUFFIX_RE = /(?:^|[\\/])(?:\.ssh(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.aws[\\/]credentials(?:[\\/]?$)|\.config[\\/]gh[\\/]hosts\.yml(?:[\\/]?$)|\.git-credentials(?:[\\/]?$)|\.kube[\\/]config(?:[\\/]?$)|\.docker[\\/]config\.json(?:[\\/]?$))/i;
-const CRED_DIR_RE = /(?:^|[\\/])(?:\.aws|\.kube|\.docker|\.config(?:[\\/]gh)?)[\\/]?$/i;
+const CRED_SUFFIX_RE = /(?:^|[\\/])(?:\.ssh(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.aws[\\/](?:credentials(?:[\\/]?$)|sso[\\/]cache(?:[\\/]|$))|\.config[\\/](?:gh[\\/]hosts\.yml(?:[\\/]?$)|gcloud[\\/](?:application_default_credentials\.json|credentials\.db|access_tokens\.db|legacy_credentials)(?:[\\/]|$)|(?:xai|grok|anthropic)[\\/](?:auth|credentials)\.json(?:[\\/]?$))|\.git-credentials(?:[\\/]?$)|\.kube[\\/]config(?:[\\/]?$)|\.docker[\\/]config\.json(?:[\\/]?$)|[._]netrc(?:[\\/]?$)|\.pypirc(?:[\\/]?$)|\.credentials\.json(?:[\\/]?$)|\.claude-probe(?:[\\/]|$)|\.gemini[\\/](?:oauth_creds|google_accounts|credentials)\.json(?:[\\/]?$)|oauth_creds\.json(?:[\\/]?$)|\.(?:codex|grok|xai)[\\/](?:auth|credentials)\.json(?:[\\/]?$)|\.anthropic[\\/]credentials\.json(?:[\\/]?$)|\.kit-vault(?:[\\/]|$)|(?:kit-)?recall-vault(?:\.[a-z0-9_-]+)*(?:[\\/]?$))/i;
+const CRED_DIR_RE = /(?:^|[\\/])(?:\.aws|\.kube|\.docker|\.config(?:[\\/](?:gh|gcloud|xai|grok|anthropic))?|\.gemini|\.codex|\.grok|\.xai|\.anthropic|\.claude-probe|\.kit-vault)[\\/]?$/i;
+const SECRET_ENV_VAR_READ_RE = /(?:\$\{?|\$env:|%|process\.env(?:\.|\[['"])|printenv\s+)(?:ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|OPENAI_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|XAI_API_KEY|GROK_API_KEY)\b/i;
 const RED_KEY_RE = /(?:^|[\\/])(?:red-run\.key|kit-guard(?:[\\/]|$))/i;
 const LOCK_DIR_RE = /(?:^|[\\/])kit-unit-locks(?:[\\/]|$)/i;
 const READ_TOOLS = new Set(['Read', 'View', 'read_file', 'view_file']);
@@ -298,6 +299,26 @@ const SECRET_CRED_PATHS = [
 	['.kube', 'config'],
 	['.docker'],
 	['.docker', 'config.json'],
+	['.netrc'],
+	['_netrc'],
+	['.pypirc'],
+	['.credentials.json'],
+	['.claude-probe'],
+	['.gemini'],
+	['.gemini', 'oauth_creds.json'],
+	['.gemini', 'google_accounts.json'],
+	['.config', 'gcloud'],
+	['.config', 'gcloud', 'application_default_credentials.json'],
+	['.codex'],
+	['.codex', 'auth.json'],
+	['.grok'],
+	['.grok', 'auth.json'],
+	['.xai'],
+	['.xai', 'auth.json'],
+	['.anthropic', 'credentials.json'],
+	['.kit-vault'],
+	['kit-recall-vault.json'],
+	['kit-recall-vault.dpapi'],
 ];
 const SECRET_RED_PATHS = [
 	['red-run.key'],
@@ -309,11 +330,13 @@ const LOCK_TARGET_PATHS = [
 	['kit-unit-locks'],
 	['kit-unit-locks', 'U1.lock'],
 ];
-const SECRET_DIR_NAMES = new Set(['.ssh', '.gnupg', '.aws', 'gh', '.kube', '.docker', 'kit-guard', 'kit-unit-locks']);
+const SECRET_DIR_NAMES = new Set(['.ssh', '.gnupg', '.aws', 'gh', 'gcloud', '.kube', '.docker', '.gemini', '.codex', '.grok', '.xai', '.anthropic', '.claude-probe', '.kit-vault', 'kit-guard', 'kit-unit-locks']);
 const SECRET_ANCHORS = new Set([
 	'id_rsa', 'secring.gpg', 'credentials', 'hosts.yml', 'config', 'config.json',
+	'.credentials.json', 'oauth_creds.json', 'google_accounts.json', 'application_default_credentials.json',
+	'credentials.db', 'access_tokens.db', 'kit-recall-vault.json', 'kit-recall-vault.dpapi',
 	'red-run.key', 'holds.json', 'u1.lock',
-	'.ssh', '.gnupg', '.aws', '.config', 'gh', '.kube', '.docker', 'kit-guard', 'kit-unit-locks',
+	'.ssh', '.gnupg', '.aws', '.config', 'gh', 'gcloud', '.kube', '.docker', '.gemini', '.codex', '.grok', '.xai', '.anthropic', '.claude-probe', '.kit-vault', 'kit-guard', 'kit-unit-locks',
 ]);
 const GLOB_LIMITS = { maxDepth: 3, maxVisitedDirs: 64, maxMatches: 256 };
 
@@ -951,10 +974,13 @@ function checkEnvRead(input) {
 		if (!cmd.trim()) return null;
 		// Fast exit on commands with no path punctuation, globs, secret keywords, inline string building (F1.2), a
 		// recursive reader or link maker (F1.3) or an environment dump (F1.6); preserves the K379 long-command budget.
-		if (!/[.~\\/*?[{+]|kit_red_run_secret|secret-tool|red-run|kit-guard|kit-unit-locks|env|node\b|pwsh|powershell|fromcharcode|readfilesync|writefilesync|appendfilesync|linksync|get-content|\b(?:set|grep|rg|tar|cp|ln|mklink|new-item|ni|get-childitem|gci|get-item|gi|ls|dir)\b/i.test(cmd)) return null;
+		if (!/[.~\\/*?[{+$%]|kit_red_run_secret|secret-tool|red-run|kit-guard|kit-unit-locks|credentials|oauth_creds|recall-vault|kit-vault|claude-probe|netrc|pypirc|gcloud|codex|gemini|grok|xai|api_key|auth_token|oauth_token|env|node\b|pwsh|powershell|fromcharcode|readfilesync|writefilesync|appendfilesync|linksync|get-content|\b(?:set|grep|rg|tar|cp|ln|mklink|new-item|ni|get-childitem|gci|get-item|gi|ls|dir)\b/i.test(cmd)) return null;
 		// Windows reads environment names in any case ($env:kit_red_run_secret, %Kit_Red_Run_Secret%).
 		if (/\bKIT_RED_RUN_SECRET\b/i.test(cmd) || /\bsecret-tool\b/.test(cmd)) {
 			return denyRead('Held: red-run secrets and secret-tool lookups are not readable from a shell command.');
+		}
+		if (SECRET_ENV_VAR_READ_RE.test(cmd)) {
+			return denyRead('Held: vendor API key and OAuth token environment values are not readable from a shell command.');
 		}
 		// Strip shell comments first so decoys like "#/.env.example" cannot mask or inject safe names, while checking
 		// brace/escape expansions beside clean text.
