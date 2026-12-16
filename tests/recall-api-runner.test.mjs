@@ -215,7 +215,7 @@ test('recall-api-runner writes <=400 B ASCII isolation shadow rows and evaluates
 
 // why: catches kit-hook bridge cues not being prepended when cuesOff is false or leaking when cuesOff is true
 test('recall-api-runner R1 wires invokeKitHookBridge when cuesOff is false and suppresses cues when cuesOff is true', async () => {
-	const { runCleanRoomQuestion } = await import('../scripts/recall-api-runner.mjs');
+	const { runCleanRoomQuestion } = await loadRunner();
 	const dir = kitTemp.makeTemp('r1-kithook-');
 	fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
 	fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '# Probe\n');
