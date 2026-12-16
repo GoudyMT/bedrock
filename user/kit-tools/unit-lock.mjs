@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { appendEvent } from './event-log.mjs';
+import { appendEvent, appendEventBestEffort } from './event-log.mjs';
 
 const LIST = 'kit-unit-files.txt';
 const UNIT_NAME = /^[A-Za-z0-9._-]{1,64}$/;
@@ -122,6 +122,7 @@ function writeList(text, bind = null) {
 	}
 	fs.writeFileSync(listFile, finalText);
 	process.stdout.write(finalText);
+	emitUnitLockStage(bind && bind.role ? `lock ${bind.role}` : 'lock');
 	return 0;
 }
 
@@ -271,12 +272,24 @@ function stage(argv) {
 		fs.rmSync(tmp, { force: true });
 	}
 	process.stdout.write(r.text);
+	emitUnitLockStage(`stage ${unit}`);
 	return 0;
 }
 
 function commonDir() {
 	const g = git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
 	return g.status === 0 ? path.resolve(g.stdout.trim()) : null;
+}
+
+function emitUnitLockStage(detail) {
+	const common = commonDir();
+	if (!common) return;
+	const b = git(['symbolic-ref', '--short', 'HEAD']);
+	const raw = b.status === 0 ? b.stdout.trim() : 'build';
+	const buildKey = raw.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/\.{2,}/g, '.').replace(/^-+/, '').slice(0, 64).replace(/-+$/, '') || 'build';
+	const h = git(['rev-parse', '--verify', '--quiet', 'HEAD']);
+	const head = h.status === 0 && /^[0-9a-f]{40}$/i.test(h.stdout.trim()) ? h.stdout.trim() : undefined;
+	appendEventBestEffort(common, { kind: 'build-stage', buildKey, stage: 'unit-lock', src: 'unit', ...(head ? { head } : {}), detail: String(detail).slice(0, 64) });
 }
 
 // One row in kit-guard-open.log in the git common dir: why an action was blocked. A failure to write it is swallowed.

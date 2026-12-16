@@ -42,6 +42,8 @@ const GH_READ_SUBS = new Set(['view', 'list', 'status', 'checks', 'diff', 'watch
 
 const { plainText, joinContinuations, tokenize, canonical = (s) => s } = require('./guard-read.cjs');
 const { home, ownerYes, askText, yesText, neverText, heldText, parseAct, recordYes, logOpen } = require('./owner-yes.cjs');
+let snagGate = null;
+try { snagGate = require('./snag-gate.cjs'); } catch { /* absent in minimal standalone copies */ }
 
 // tokenize drops the quote marks, so a double-quoted span that holds $ or a backtick is marked with a private
 // character first (read with the tokenizer's own quote rule: the next same quote ends a span) and the mark is turned
@@ -1864,6 +1866,21 @@ function check(input) {
 		// A push or a PR is where a PR body goes out: name the skill that writes and audits it.
 		const command = String((input.tool_input && input.tool_input.command) ?? '');
 		if (/\bgit\b[\s\S]*\bpush\b|\bgh\s+pr\s+(create|edit)\b/.test(command)) prNote = 'Before a PR: its body comes from the pr-body skill, with its audit shown (rule:outward-acts).';
+		// Layer 2a mechanical snag gate: while an open snag latch exists in commonDir, deny git worktree add,
+		// git clone, and cross-worktree git -C push unless an owner-yes nonce waiver matches (or mode is shadow).
+		if (snagGate && SHELLS.includes(input.tool_name)) {
+			const snagHit = snagGate.checkGuardSnag({
+				command,
+				canon: canon !== text ? canon : '',
+				cwd: input.cwd,
+				repoRoot: process.env.CLAUDE_PROJECT_DIR || undefined,
+				sessionId: input.session_id || process.env.CLAUDE_CODE_SESSION_ID,
+				agentId: input.agent_id,
+			});
+			if (snagHit && snagHit.decision === 'deny') {
+				return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: snagHit.reason } };
+			}
+		}
 		// Inside the push bound a feature-branch push goes without a yes; anything else held needs the owner's
 		// own pop-up answer for this exact command (T1). A subagent's pop-up is no owner's, so it always hands back.
 		if (reason && boundedPush(input)) reason = uncheckedRepo(input) ? 'a push from a repo whose git hooks are not the kit\'s' : originMoved(input) ? 'a push that origin sends somewhere other than it fetches from' : '';

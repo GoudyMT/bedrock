@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { check } from './handoff.mjs';
 import { checklist, InputError } from './checklist.mjs';
 import { readRedRunKey, shaIsAncestor, signProofRow, verifyProofRow } from './contracts.mjs';
-import { appendEvent } from './event-log.mjs';
+import { appendEvent, appendEventBestEffort } from './event-log.mjs';
 import kitTemp from './kit-temp.cjs';
 
 const UNIT_BAD = /[\\/]|\.\./;
@@ -541,6 +541,9 @@ async function closeCmd(unit, flags) {
 	} catch (e) {
 		process.stderr.write(`flow-check: the unit-close event was not logged: ${e.message}\n`);
 	}
+	const br = gitIn(top, ['symbolic-ref', '--short', 'HEAD']);
+	const buildKey = (br.status === 0 ? br.stdout.trim() : 'build').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/\.{2,}/g, '.').replace(/^-+/, '').slice(0, 64).replace(/-+$/, '') || 'build';
+	appendEventBestEffort(common, { kind: 'build-stage', buildKey, stage: 'unit-close', src: 'unit', head, detail: `close ${unit}`.slice(0, 64) });
 	return note(`close: ${unit} closed at ${head.slice(0, 12)}`);
 }
 
