@@ -55,7 +55,7 @@ test('recall-api-runner buildIsolatedEnv uses strict allowlist, redirects HOME/T
 			GEMINI_API_KEY: 'secret-g',
 			XAI_API_KEY: 'secret-x',
 			CLAUDE_CODE_OAUTH_TOKEN: 'secret-oauth',
-			CLAUDE_CONFIG_DIR: '/real/home/.claude',
+			CLAUDE_CONFIG_DIR: '/real/user-dir/.claude',
 			OPENAI_BASE_URL: 'https://evil.invalid',
 			RANDOM_HOST_VAR: 'host-leak',
 		},
