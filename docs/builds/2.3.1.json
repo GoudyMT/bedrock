@@ -4,9 +4,9 @@
   "level": "patch",
   "buildTitle": "Post-WLP Immediate Patch",
   "brand": "Bedrock",
-  "area": "Dashboard daemon feed, git-aware scrub, clean-room recall, draft-PR CI order, consent/scrub, PR metrics, snag gate, and v2.3.0 rollovers",
-  "title": "fix: Post-WLP Immediate Patch (v2.3.1)",
-  "headline": "Hardens post-Warm-Lane Pipelining operations with a silent dashboard daemon feed, git-aware scrub, clean-room HTTPS recall, draft-PR CI before recall, live consent/scrub fixes, barless PR metrics, an armed-worktree snag gate, and v2.3.0 Step 6 rollovers.",
+  "area": "Bedrock hardening",
+  "title": "fix: ship post-WLP immediate patch (v2.3.1)",
+  "headline": "Hardens dashboard, scrub, recall, CI order, consent, metrics, snag gate, and rollovers.",
   "alignment": "Delivers all eight locked v2.3.1 immediate-patch scopes across 77 disjoint files with zero new dependencies and fail-closed guards.",
   "items": [
     {
@@ -234,7 +234,7 @@
         "severity": "high",
         "security": true,
         "owner": false,
-        "text": "Deny folded/quoted env reads, PowerShell `env:` drive, `os.getenv`, `ANTHROPIC_AWS_API_KEY`, and `kit-probes` in `project/.claude/guard-read.cjs`",
+        "text": "Deny folded/quoted env reads, PowerShell `env:` drive, `os.getenv`, `ANTHROPIC_AWS_API_KEY`, and `kit-probes` in `guard-read.cjs`",
         "commit": "0ec3de48",
         "test": "tests/guards-hold.test.mjs::guard-read U4 sweep hardening denies env drive, os.getenv, quoted printenv, folded env reads, ANTHROPIC_AWS_API_KEY, and kit-probes"
       },
@@ -264,7 +264,7 @@
         "severity": "high",
         "security": true,
         "owner": false,
-        "text": "Pin default-branch `origin/main` and `main` config before `HEAD` in `project/.claude/snag-gate.cjs`",
+        "text": "Pin default-branch `origin/main` and `main` config before `HEAD` in `snag-gate.cjs`",
         "commit": "8fb52060",
         "test": "tests/snag-gate.test.mjs::snag-gate default-branch pinning denies feature branch committing shadow mode while main enforces"
       },

@@ -2,7 +2,7 @@
 
 ## 2.3.1 - 2026-12-16
 
-Hardens post-Warm-Lane Pipelining operations with a silent dashboard daemon feed, git-aware scrub, clean-room HTTPS recall, draft-PR CI before recall, live consent/scrub fixes, barless PR metrics, an armed-worktree snag gate, and v2.3.0 Step 6 rollovers.
+Hardens dashboard, scrub, recall, CI order, consent, metrics, snag gate, and rollovers.
 
 ### Added
 - Adds silent Windows WMI dashboard launch, `build-stage` event kind, lock retry, 12-point stage hooks, and `snag-gate.cjs` cross-worktree push protection.
