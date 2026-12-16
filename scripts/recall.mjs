@@ -2074,9 +2074,11 @@ async function main(argv) {
     const home = armHome(process.env, seat.seat.provider);
     const authMode = readRecallAuthMode(KIT);
     effectiveTransport = resolveEffectiveTransport({ authMode, transport, env: process.env });
-    try { checkGateHome(home); } catch (e) { throw Object.assign(e, { preflightLocal: noKit }); }
     if (effectiveTransport === 'cli') {
       if (!noKit) checkUserLayer(home);
+    }
+    try { checkGateHome(home); } catch (e) { throw Object.assign(e, { preflightLocal: noKit }); }
+    if (effectiveTransport === 'cli') {
       checkHome(process.env);
     }
     const kit = path.resolve(kitDir || KIT);
@@ -2180,7 +2182,9 @@ async function main(argv) {
       const runnerMod = await import('./recall-api-runner.mjs');
       const sel = httpsSelection;
       const projectDir = probePath(os.homedir());
-      const isoTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-recall-iso-'));
+      const { createRequire } = await import('node:module');
+      const kitTemp = createRequire(import.meta.url)('../project/.claude/kit-temp.cjs');
+      const isoTmpDir = kitTemp.makeTemp('kit-recall-iso-');
       try {
         setupProbe({ dir: projectDir, kitDir: kit, noKit, released: !noKit && !kitTools.releaseState(kit).problems.length, run });
         const layer = armUserLayer({ home, kitDir: kit, noKit, osHome: os.homedir() });

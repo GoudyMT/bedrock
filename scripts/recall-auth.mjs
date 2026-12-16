@@ -153,6 +153,7 @@ export function scrubChildEnv(env = process.env) {
 			stripped.push(k);
 		}
 	}
+	out.KIT_MAP_OFF = '1';
 	return { env: out, stripped };
 }
 

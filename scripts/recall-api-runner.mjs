@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
@@ -15,6 +16,9 @@ import {
 	defaultHttpsRequest,
 	redactSecrets,
 } from './recall-auth.mjs';
+
+const require = createRequire(import.meta.url);
+const kitTemp = require('../project/.claude/kit-temp.cjs');
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
@@ -251,7 +255,7 @@ export function invokeGuardBridge({ probeDir, toolName, toolInput = {}, isoTmpDi
 	let effectiveIso = isoTmpDir ? path.resolve(isoTmpDir) : '';
 	let ownedIso = false;
 	if (!effectiveIso || normCase(effectiveIso) === normCase(resolvedProbe)) {
-		effectiveIso = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-guard-iso-'));
+		effectiveIso = kitTemp.makeTemp('kit-guard-iso-');
 		ownedIso = true;
 	}
 	try {
@@ -332,7 +336,7 @@ export function invokeKitHookBridge({ probeDir, isoTmpDir, mode = 'prompt', prom
 	let effectiveIso = isoTmpDir ? path.resolve(isoTmpDir) : '';
 	let ownedIso = false;
 	if (!effectiveIso || normCase(effectiveIso) === normCase(resolvedProbe)) {
-		effectiveIso = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-hook-iso-'));
+		effectiveIso = kitTemp.makeTemp('kit-hook-iso-');
 		ownedIso = true;
 	}
 	try {
@@ -747,14 +751,18 @@ export function buildIsolationShadowRow({
 	parityOk = false,
 } = {}) {
 	const clean = (s, n) => redactSecrets(String(s ?? '')).replace(/[^\x20-\x7e]/g, '?').slice(0, n);
+	const SOURCE_LABELS = ['oidc-env', 'vault-api-key', 'vault-setup-token', 'probe-file', 'none'];
+	const CLASS_LABELS = ['oidc', 'api-key', 'setup-token', 'oauth', 'none'];
+	const safeSource = SOURCE_LABELS.find((x) => x === String(authSource)) || 'other';
+	const safeClass = CLASS_LABELS.find((x) => x === String(authClass)) || 'other';
 	const body = {
 		v: 2,
 		at: clean(at, 32),
 		runId: clean(runId, 24),
 		provider: clean(provider, 16),
 		transport: clean(transport, 8),
-		authSource: clean(authSource, 20),
-		authClass: clean(authClass, 16),
+		authSource: safeSource,
+		authClass: safeClass,
 		hops: Math.max(0, Math.trunc(Number(hops) || 0)),
 		taint: Math.max(0, Math.trunc(Number(taint) || 0)),
 		preflightMs: Math.max(0, Math.trunc(Number(preflightMs) || 0)),
