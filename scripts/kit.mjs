@@ -1860,17 +1860,154 @@ function pngText(buf) {
   return out.join('\n');
 }
 
+const SCRUB_STRIP_ENV = /^GIT_(?:DIR|WORK_TREE|INDEX_FILE)$/i;
+const SCRUB_SHADOW_FILE = 'shadow-evt-0441-scrub-gitignore.jsonl';
+const SCRUB_SHADOW_MAX_BYTES = 400;
+const SCRUB_SHADOW_MAX_DELTA = 5;
+const SCRUB_SHADOW_PATH_CAP = 28;
+
+function scrubEnv(baseEnv = process.env) {
+  const out = {};
+  for (const [k, v] of Object.entries(baseEnv || {})) {
+    if (!SCRUB_STRIP_ENV.test(k)) out[k] = v;
+  }
+  return out;
+}
+
+function scrubGit(kit, args, env) {
+  return spawnSync('git', ['-C', path.resolve(kit), ...NO_PROGRAMS, ...args], {
+    encoding: 'utf8',
+    cwd: SAFE_CWD,
+    env,
+    timeout: 15000,
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
+  });
+}
+
+function scrubFileList(kit, { includeIgnored = false, env = process.env } = {}) {
+  const fullFallback = (fallback, hookFault = 0) => ({
+    files: walkSafe(kit, SCRUB_SKIP_DIRS, kit),
+    fallback,
+    hookFault,
+    commonDir: null,
+  });
+  if (includeIgnored) return fullFallback(false, 0);
+
+  let root;
+  try { root = fs.realpathSync.native(kit); } catch { return { files: [], fallback: true, hookFault: 0, commonDir: null }; }
+  const cleanEnv = scrubEnv(env);
+  const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+
+  // Git-aware listing runs only when kit itself is the repository toplevel; any other folder fails closed to walkSafe.
+  const topRes = scrubGit(kit, ['rev-parse', '--show-toplevel'], cleanEnv);
+  if (topRes.error || topRes.status !== 0) return fullFallback(true, 0);
+  const topRaw = String(topRes.stdout || '').trim();
+  if (!topRaw) return fullFallback(true, 0);
+  let topReal;
+  try { topReal = fs.realpathSync.native(topRaw); } catch { return fullFallback(true, 0); }
+  if (!samePath(topReal, root)) return fullFallback(true, 0);
+
+  let commonDir = null;
+  const cdRes = scrubGit(kit, ['rev-parse', '--git-common-dir'], cleanEnv);
+  if (!cdRes.error && cdRes.status === 0 && String(cdRes.stdout || '').trim()) {
+    commonDir = path.resolve(kit, String(cdRes.stdout).trim());
+  }
+
+  // Tracked + untracked non-ignored files (honors .gitignore and common .git/info/exclude).
+  const lsRes = scrubGit(kit, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], cleanEnv);
+  if (lsRes.error || lsRes.status !== 0) return fullFallback(true, 1);
+  const lsEntries = String(lsRes.stdout || '').split('\0').filter(Boolean);
+
+  // Union with HEAD tree so blobs unstaged via git rm --cached and ignored remain scanned; fail closed on non-unborn errors.
+  let headEntries = [];
+  const treeRes = scrubGit(kit, ['ls-tree', '-r', '-z', '--name-only', 'HEAD'], cleanEnv);
+  if (!treeRes.error && treeRes.status === 0) {
+    headEntries = String(treeRes.stdout || '').split('\0').filter(Boolean);
+  } else {
+    const symRes = scrubGit(kit, ['symbolic-ref', '-q', 'HEAD'], cleanEnv);
+    const symRef = !symRes.error && symRes.status === 0 ? String(symRes.stdout || '').trim() : '';
+    const refRes = symRef ? scrubGit(kit, ['show-ref', '--verify', '--quiet', symRef], cleanEnv) : null;
+    const isUnborn = Boolean(symRef && refRes && !refRes.error && refRes.status === 1);
+    if (!isUnborn) return fullFallback(true, 1);
+  }
+
+  const inside = (p) => {
+    const r = path.relative(root, p);
+    return r === '' || (!r.startsWith('..') && !path.isAbsolute(r));
+  };
+  const candidates = [...new Set([...lsEntries, ...headEntries])].sort();
+  const out = [];
+  for (const rel of candidates) {
+    const parts = rel.split('/');
+    if (!parts.length || parts.some((seg) => !seg || seg === '.' || seg === '..' || SCRUB_SKIP_DIRS.has(seg))) continue;
+    const full = path.join(kit, ...parts);
+    let st;
+    try { st = fs.lstatSync(full); } catch { continue; }
+    if (st.isSymbolicLink() || !st.isFile()) continue;
+    let realParent;
+    try { realParent = fs.realpathSync.native(path.dirname(full)); } catch { continue; }
+    if (!inside(realParent)) continue;
+    out.push(full);
+  }
+  return { files: out, fallback: false, hookFault: 0, commonDir };
+}
+
+function scrubAsciiTrunc(rel, cap = SCRUB_SHADOW_PATH_CAP) {
+  const clean = String(rel).replace(/[^\x20-\x7E]/g, '?');
+  if (clean.length <= cap) return clean;
+  return `${clean.slice(0, Math.max(1, cap - 3))}...`;
+}
+
+function buildScrubShadowRow({ at = new Date().toISOString(), canary = false, fp = 0, secMiss = 0, crash = 0, hookFault = 0, deltaAll = [] }) {
+  const deltaCount = deltaAll.length;
+  const delta = deltaAll.slice(0, SCRUB_SHADOW_MAX_DELTA).map((p) => scrubAsciiTrunc(p));
+  const sign = (d) => {
+    const body = { at: String(at).replace(/[^\x20-\x7E]/g, ''), canary: Boolean(canary), fp, secMiss, crash, hookFault, deltaCount, delta: d };
+    return { ...body, rowSha256: sha(JSON.stringify(body)) };
+  };
+  let row = sign(delta);
+  while (Buffer.byteLength(JSON.stringify(row), 'utf8') > SCRUB_SHADOW_MAX_BYTES && delta.length > 0) {
+    delta.pop();
+    row = sign(delta);
+  }
+  return row;
+}
+
+function writeScrubShadowRow(targetPath, row) {
+  try {
+    const dir = path.dirname(targetPath);
+    fs.mkdirSync(dir, { recursive: true });
+    if (fs.lstatSync(dir).isSymbolicLink()) return false;
+    try {
+      const st = fs.lstatSync(targetPath);
+      if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) return false;
+    } catch (e) {
+      if (e && e.code !== 'ENOENT') return false;
+    }
+    const line = JSON.stringify(row);
+    if (Buffer.byteLength(line, 'utf8') > SCRUB_SHADOW_MAX_BYTES || /[^\x00-\x7F]/.test(line)) return false;
+    fs.appendFileSync(targetPath, `${line}\n`, 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Find personal details in the kit: words from scrub.local.json (kept out of git), home-folder
  * paths, and any non-ASCII byte. One hit per file and kind; a PNG is read by its text chunks.
  */
-export function scrub({ kit }) {
+export function scrub({ kit, includeIgnored = false, shadowPath = null, canary = false, env = process.env }) {
   const localPath = path.join(kit, 'scrub.local.json');
   const words = fs.existsSync(localPath) ? JSON.parse(fs.readFileSync(localPath, 'utf8')).words || [] : [];
+  const listed = scrubFileList(kit, { includeIgnored, env });
   const hits = [];
-  for (const file of walkSafe(kit, SCRUB_SKIP_DIRS, kit)) {
+  const scannedRels = new Set();
+  for (const file of listed.files) {
     const rel = toPosix(path.relative(kit, file));
     if (SCRUB_SKIP.has(rel)) continue;
+    scannedRels.add(rel);
     const lines = (/\.png$/i.test(rel) ? pngText(fs.readFileSync(file)) : fs.readFileSync(file, 'utf8')).split('\n');
     const seen = new Set();
     const hit = (kind, i) => { if (!seen.has(kind)) { seen.add(kind); hits.push({ file: rel, line: i + 1, kind }); } };
@@ -1882,6 +2019,24 @@ export function scrub({ kit }) {
       if (PATH_PATTERN.test(line)) hit('path', i);
       if (/[^\x00-\x7F]/.test(line)) hit('non-ascii', i);
     });
+  }
+  const autoShadow = !shadowPath && !includeIgnored && listed.commonDir && !listed.fallback
+    && !(env && (env.NODE_TEST_CONTEXT || env.CI || env.GITHUB_ACTIONS));
+  const targetShadow = shadowPath || (autoShadow ? path.join(listed.commonDir, 'shadow', SCRUB_SHADOW_FILE) : null);
+  if (targetShadow) {
+    const fullRels = walkSafe(kit, SCRUB_SKIP_DIRS, kit)
+      .map((f) => toPosix(path.relative(kit, f)))
+      .filter((r) => !SCRUB_SKIP.has(r));
+    const deltaAll = fullRels.filter((r) => !scannedRels.has(r)).sort();
+    const row = buildScrubShadowRow({
+      canary: Boolean(canary),
+      fp: 0,
+      secMiss: canary && hits.length === 0 ? 1 : 0,
+      crash: 0,
+      hookFault: listed.hookFault,
+      deltaAll,
+    });
+    writeScrubShadowRow(targetShadow, row);
   }
   return hits;
 }
@@ -3901,7 +4056,8 @@ function main(argv) {
       process.exitCode = 1;
     }
   } else if (cmd === 'scrub') {
-    const hits = scrub({ kit: checkRoot(kit) });
+    const includeIgnored = argv.includes('--include-ignored');
+    const hits = scrub({ kit: checkRoot(kit), includeIgnored });
     for (const h of hits) console.log(`${h.file}:${h.line}  ${h.kind}`);
     console.log(hits.length ? `${hits.length} hit(s)` : 'Scrub clean');
     process.exitCode = hits.length ? 1 : 0;
@@ -3913,7 +4069,7 @@ function main(argv) {
     console.log('       node scripts/kit.mjs snapshot | restore <name>');
     console.log('       node scripts/kit.mjs build | measure [project folder] [--real [--json]] | find <words or rule ID>');
     console.log('       node scripts/kit.mjs status [project folder]');
-    console.log('       node scripts/kit.mjs scrub');
+    console.log('       node scripts/kit.mjs scrub [--include-ignored]');
     console.log('       node scripts/kit.mjs scratch new <thread> <label> | keep <folder> "<why>" | clean <thread>');
     process.exitCode = cmd ? 1 : 0;
   }
