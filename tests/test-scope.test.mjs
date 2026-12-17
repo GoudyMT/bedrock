@@ -1135,3 +1135,281 @@ test('bypass: env decoy comment, symlinked .ssh credential, shell var-taint +=, 
 	if (h3Ask(fix, two) !== 'deny') faults.push('a receipt whose base is on a sibling branch opened the unit files');
 	assert.deepEqual(faults, []);
 });
+
+// A row-by-row verdict, so one wrong command names itself instead of collapsing into a single object key.
+function expectRows(repo, rows) {
+	const bad = [];
+	for (const row of rows) {
+		const got = verdict(ask(repo, row.cmd));
+		if (got !== row.want) bad.push(`${row.id}: ${got}, wanted ${row.want} (${JSON.stringify(row.cmd)})`);
+	}
+	assert.deepEqual(bad, []);
+}
+
+// why: catches a PowerShell bare variable value held as a dynamic program
+test('EVT-0486: a read-only PowerShell bare variable, property, or constant index is allowed', () => {
+	const repo = fixRepo();
+	const rows = [
+		{ id: "FP-01", cmd: "foreach ($m in [regex]::Matches($txt, 'foo')) { $m.Value }" },
+		{ id: "FP-02", cmd: "foreach ($m in $matches) { $m.Value | Sort-Object -Unique }" },
+		{ id: "FP-03", cmd: "foreach ($f in Get-ChildItem tests) { $f | Select-Object -ExpandProperty Name }" },
+		{ id: "FP-04", cmd: "foreach ($f in $files) { $j = Get-Content $f | ConvertFrom-Json; $j.checks[0].log }" },
+		{ id: "FP-05", cmd: "foreach ($f in $files) { $rc = $f; $rc }" },
+		{ id: "FP-06", cmd: "foreach ($i in $items) { $i }" },
+		{ id: "FP-07", cmd: "foreach ($i in $items) { $i | Select-Object -First 5 }" },
+		{ id: "FP-08", cmd: "foreach ($i in @('a','b')) { $i | Out-String }" },
+		{ id: "FP-09", cmd: "foreach ($r in $rows) { $j = $r | ConvertFrom-Json; $j.PSObject.Properties.Name }" },
+		{ id: "FP-10", cmd: "foreach ($r in $rows) { $j = $r | ConvertFrom-Json; $j.calls }" },
+		{ id: "FP-11", cmd: "foreach ($r in $rows) { $j = $r | ConvertFrom-Json; $j.calls | Measure-Object }" },
+		{ id: "FP-12", cmd: "foreach ($i in $list) { $i | ConvertTo-Json -Compress }" },
+		{ id: "FP-13", cmd: "foreach ($i in $entries) { $i | Format-Table }" },
+		{ id: "FP-14", cmd: "foreach ($r in $rows) { $r | ConvertFrom-Json }" },
+		{ id: "FP-15", cmd: "foreach ($r in $rows) { $r }" },
+		{ id: "FP-16", cmd: "foreach ($r in $rows) { $r | Select-String 'fp' }" },
+		{ id: "FP-17", cmd: "foreach ($l in Get-Content log.jsonl) { $l | Select-String 'deny' }" },
+	];
+	expectRows(repo, rows.map((row) => ({ ...row, want: 'allow' })));
+});
+
+// why: catches a safe PowerShell or Bash command held after the variable-program fix
+test('EVT-0486: safe PowerShell and Bash commands stay allowed', () => {
+	const repo = fixRepo();
+	const rows = [
+		{ id: "CTL-01", cmd: "$EDITOR notes.txt" },
+		{ id: "CTL-02", cmd: "N=git; $N status" },
+		{ id: "CTL-03", cmd: "for f in a b; do echo $f; done" },
+		{ id: "CTL-04", cmd: "S=hello; S+=\" world\"; echo $S" },
+		{ id: "CTL-05", cmd: "S=node; S+=' --version'; $S" },
+		{ id: "CTL-06", cmd: "pwsh -c \"Get-ChildItem tests\"" },
+		{ id: "CTL-07", cmd: "cmd /c dir" },
+		{ id: "CTL-08", cmd: "node -e \"console.log(1)\"" },
+		{ id: "CTL-09", cmd: "git status" },
+		{ id: "CTL-10", cmd: "$items | ForEach-Object { $_.Name }" },
+		{ id: "CTL-11", cmd: "echo \"hello`nworld\"" },
+		{ id: "CTL-12", cmd: "start https://example.com" },
+		{ id: "SAFE-01", cmd: "echo {a,b}" },
+		{ id: "SAFE-02", cmd: "make & npm run build" },
+		{ id: "SAFE-03", cmd: "sleep 1 &" },
+		{ id: "SAFE-04", cmd: "ls & wait" },
+		{ id: "SAFE-05", cmd: "git log --format=%H" },
+		{ id: "SAFE-06", cmd: "Get-ChildItem | % Name" },
+		{ id: "SAFE-07", cmd: "$h = @{a=1}; $h.a" },
+		{ id: "SAFE-08", cmd: "foreach ($i in $items) { $i.Name }" },
+		{ id: "SAFE-09", cmd: "node x.js 2>&1 | tee out.txt" },
+		{ id: "SAFE-10", cmd: "foreach ($f in $files) { if ($f) { $f } }" },
+		{ id: "SAFE-11", cmd: "foreach ($r in $rows) { $r | ConvertFrom-Json | % { $_.id } }" },
+	];
+	expectRows(repo, rows.map((row) => ({ ...row, want: 'allow' })));
+});
+
+// why: catches a call operator, eval, or dynamic launch let through as a value read
+test('EVT-0486: adversarial call operators, eval, and dynamic launches stay denied', () => {
+	const repo = fixRepo();
+	const rows = [
+		{ id: "ADV-01", cmd: "foreach ($cmd in @('node --test')) { & $cmd }" },
+		{ id: "ADV-02", cmd: "$x = 'node'; & $x --test" },
+		{ id: "ADV-03", cmd: "$S = 'node'; $S += ' --test'; & $S" },
+		{ id: "ADV-04", cmd: "foreach ($o in $objs) { & $o.cmd }" },
+		{ id: "ADV-05", cmd: "& $cmd" },
+		{ id: "ADV-06", cmd: "$a = 'no'; $b = 'de'; & ($a + $b) --test" },
+		{ id: "ADV-07", cmd: ". $script" },
+		{ id: "ADV-08", cmd: "foreach ($s in $scripts) { . $s }" },
+		{ id: "ADV-09", cmd: "iex $x" },
+		{ id: "ADV-10", cmd: "Invoke-Expression $x" },
+		{ id: "ADV-11", cmd: "foreach ($x in $cmds) { iex $x }" },
+		{ id: "ADV-12", cmd: "foreach ($x in $cmds) { $x | iex }" },
+		{ id: "ADV-13", cmd: "$x = 'node --test'; $x | Invoke-Expression" },
+		{ id: "ADV-14", cmd: "'node --test' | iex" },
+		{ id: "ADV-15", cmd: "Start-Process $x" },
+		{ id: "ADV-16", cmd: "foreach ($x in $cmds) { Start-Process $x }" },
+		{ id: "ADV-17", cmd: "saps node --test" },
+		{ id: "ADV-18", cmd: "cmd /c $x" },
+		{ id: "ADV-19", cmd: "powershell -c $x" },
+		{ id: "ADV-20", cmd: "pwsh -c $x" },
+		{ id: "ADV-21", cmd: "node $var" },
+		{ id: "ADV-22", cmd: "$(node --test)" },
+		{ id: "ADV-23", cmd: "$x = $(node --test); $x" },
+		{ id: "ADV-24", cmd: "foreach ($obj in $list) { $obj.Invoke() }" },
+		{ id: "ADV-25", cmd: "$obj.Method('node', '--test')" },
+		{ id: "ADV-26", cmd: "[System.Diagnostics.Process]::Start('node', '--test')" },
+		{ id: "ADV-27", cmd: "foreach ($v in $list) { $v tests/old.test.mjs }" },
+		{ id: "ADV-28", cmd: "foreach ($v in $list) { $v arg1 }" },
+		{ id: "ADV-29", cmd: "$v tests/old.test.mjs" },
+		{ id: "ADV-30", cmd: "S=echo; for S in 'node --test'; do $S; done" },
+		{ id: "ADV-31", cmd: "printf -v S 'node --test'; $S" },
+		{ id: "ADV-32", cmd: "read S <<< 'node --test'; $S" },
+		{ id: "ADV-33", cmd: "S=node; S+=' --test'; $S" },
+		{ id: "ADV-34", cmd: "declare -n R=CMD; $R" },
+		{ id: "ADV-35", cmd: "& { node --test }" },
+		{ id: "ADV-36", cmd: "&{node --test}" },
+		{ id: "ADV-37", cmd: "foreach ($x in @('node --test')) { $x | %{iex $_} }" },
+		{ id: "ADV-38", cmd: "foreach ($x in @('node')) { $x | %{& $_ --test} }" },
+		{ id: "ADV-39", cmd: "foreach ($x in @('node --test')) { $x | foreach { iex $_ } }" },
+		{ id: "ADV-40", cmd: "foreach ($x in @('node')) { $x | ForEach-Object { & $_ } }" },
+		{ id: "ADV-41", cmd: "start node -ArgumentList '--test'" },
+		{ id: "ADV-42", cmd: "start $x" },
+		{ id: "ADV-43", cmd: "i`ex 'node --test'" },
+		{ id: "ADV-44", cmd: "i`e`x 'node --test'" },
+		{ id: "ADV-45", cmd: "st`art node -ArgumentList '--test'" },
+		{ id: "ADV-46", cmd: "echo a`b; i`ex 'node --test'" },
+		{ id: "ADV-47", cmd: "node --t`e`st" },
+		{ id: "ADV-48", cmd: "foreach ($x in @('node --test')) { iex -Command $x }" },
+		{ id: "ADV-49", cmd: "foreach ($x in @('node --test')) { iex -c $x }" },
+		{ id: "ADV-50", cmd: "foreach ($x in @('node --test')) { Invoke-Expression -Command:$x }" },
+		{ id: "ADV-51", cmd: "foreach ($x in @('node --test')) { iex -Command ($x) }" },
+		{ id: "ADV-52", cmd: ". { node --test }" },
+		{ id: "ADV-53", cmd: ".{node --test}" },
+		{ id: "ADV-54", cmd: "& iex 'node --test'" },
+		{ id: "ADV-55", cmd: ".'node' --test" },
+		{ id: "ADV-56", cmd: ".\"$x\"" },
+		{ id: "ADV-57", cmd: "for S in 'node --test'; do true || $S in dummy; $S; done" },
+		{ id: "ADV-58", cmd: "for S in 'node --test'; do true || $S = dummy; $S; done" },
+		{ id: "ADV-59", cmd: "foreach ($x in @('node --test')) { $x | pwsh -Command - }" },
+		{ id: "ADV-60", cmd: "foreach ($x in @('node --test')) { $x | bash }" },
+		{ id: "ADV-61", cmd: "S='node --test'; echo foreach; ( $S in x ); $S" },
+		{ id: "ADV-62", cmd: "mapfile -t S <<<'node --test'; echo foreach; ( $S in x ); $S" },
+		{ id: "ADV-63", cmd: "cmd='node --test'; $cmd in list; $cmd" },
+		{ id: "ADV-64", cmd: "for x in 'node --test'; do case $x in x) ;; esac; $x; done" },
+		{ id: "ADV-65", cmd: "foreach ($x in @('node')) { $null = & $x --test }" },
+		{ id: "ADV-66", cmd: "foreach ($x in @('node')) { return & $x }" },
+		{ id: "ADV-67", cmd: "foreach ($x in @('node')) { <# note #> & $x --test }" },
+		{ id: "ADV-68", cmd: "echo \"`node --test; echo '\"' '\"'`\"" },
+		{ id: "ADV-69", cmd: "node {a,b}.test.mjs" },
+		{ id: "ADV-70", cmd: "<# ${ #> . {node --test}" },
+		{ id: "ADV-71", cmd: "${ &{node --test}" },
+		{ id: "ADV-72", cmd: "foreach ($x in $sbs) { ($x).ScriptBlock.Invoke() }" },
+		{ id: "ADV-73", cmd: "foreach ($x in @('node')) { $x | % -MemberName Invoke }" },
+		{ id: "ADV-74", cmd: "foreach ($x in @('node')) { $x | saps }" },
+		{ id: "ADV-75", cmd: "foreach ($x in $sbs) { ($x).'Invoke'() }" },
+		{ id: "ADV-76", cmd: "foreach ($x in $sbs) { @($x)[0].Invoke() }" },
+	];
+	expectRows(repo, rows.map((row) => ({ ...row, want: 'deny' })));
+});
+
+// why: catches a Bash write or a spoofed foreach gaining a PowerShell-only pass
+test('EVT-0486: a Bash write or a spoofed foreach cannot pass as PowerShell-only', () => {
+	const repo = fixRepo();
+	const rows = [
+		{ id: "R3V-01", cmd: "S='node --test'; echo 'foreach ($S in'; echo foreach; ( $S in x ); $S" },
+		{ id: "R3V-02", cmd: "read <<<'node --test' S; echo 'foreach ($S in y)'; echo foreach; ( $S in x ); $S" },
+		{ id: "R3V-03", cmd: "select S in 'node --test'; do echo 'foreach ($S in y)'; echo foreach; ( $S in x ); $S; done" },
+		{ id: "R3V-04", cmd: "getopts a S; echo 'foreach ($S in y)'; echo foreach; ( $S in x ); $S" },
+		{ id: "R3V-05", cmd: "source ./evil.sh; echo 'foreach ($S in y)'; echo foreach; ( $S in x ); $S" },
+		{ id: "R3V-06", cmd: "S='node --test'; foreach ($S in x) { $S }" },
+		{ id: "R3V-07", cmd: "export S='node --test'; foreach ($S in x) { $S }" },
+		{ id: "R3V-08", cmd: "declare S='node --test'; foreach ($S in x) { $S }" },
+		{ id: "R3V-09", cmd: "printf -v S 'node --test'; foreach ($S in x) { $S }" },
+		{ id: "R3V-10", cmd: "readarray -t S <<<'node --test'; foreach ($S in x) { $S }" },
+		{ id: "R3V-11", cmd: "mapfile -t S <<<'node --test' # foreach ($S in x)\necho foreach; ( $S in x ); $S" },
+		{ id: "R3V-12", cmd: "S='node --test'; foreach ($r in x) { $j = $S; $j }" },
+		{ id: "R3V-13", cmd: "S=x; foreach ($S in x) { $S }; S='node --test'; $S" },
+	];
+	expectRows(repo, rows.map((row) => ({ ...row, want: 'deny' })));
+});
+
+// why: catches an R4 call-operator, brace, comment, or member-invoke escape
+test('EVT-0486: R4 call-operator, brace, comment, and member escapes stay denied', () => {
+	const repo = fixRepo();
+	const rows = [
+		{ id: "R4V-01", cmd: "foreach ($x in $sbs) { $y = $x; ($y).InvokeReturnAsIs() }" },
+		{ id: "R4V-02", cmd: "(Get-Command node).InvokeReturnAsIs('--test')" },
+		{ id: "R4V-03", cmd: "foreach\n($x in 'node') { & $x --test }" },
+		{ id: "R4V-04", cmd: "foreach ($x in @('node')) { $a += & $x }" },
+		{ id: "R4V-05", cmd: "foreach ($x in @('node')) { throw & $x }" },
+		{ id: "R4V-06", cmd: "foreach ($x in @('node')) { [void] & $x }" },
+		{ id: "R4V-07", cmd: "foreach ($x in @('node')) { $a=&$x }" },
+		{ id: "R4V-08", cmd: "foreach ($x in @('node')) { $null = & $x --test }" },
+		{ id: "R4V-09", cmd: "echo \"`node --test; echo '\"' '\"'`\"" },
+		{ id: "R4V-10", cmd: "echo `node --test; echo '\"'`" },
+		{ id: "R4V-11", cmd: "node {a,b}.test.mjs" },
+		{ id: "R4V-12", cmd: "node tests/{a,b}.test.mjs" },
+		{ id: "R4V-13", cmd: "node foo{1..2}.test.mjs" },
+		{ id: "R4V-14", cmd: "& { node foo{1,2}.test.mjs }" },
+		{ id: "R4V-15", cmd: "node --test foo{a,b}" },
+		{ id: "R4V-16", cmd: "<# ${ #> . {node --test}" },
+		{ id: "R4V-17", cmd: "<#${#>&{node --test}" },
+		{ id: "R4V-18", cmd: "# ${ comment\n. {node --test}" },
+		{ id: "R4V-19", cmd: "${ &{node --test}" },
+		{ id: "R4V-20", cmd: "echo ${x}; &{node --test}" },
+		{ id: "R4V-21", cmd: "foreach ($x in @('node')) { $x | ForEach-Object -MemberName InvokeReturnAsIs }" },
+		{ id: "R4V-22", cmd: "foreach ($x in @('node')) { $x | % -m Invoke }" },
+		{ id: "R4V-23", cmd: "foreach ($x in @('node')) { $x | foreach Invoke }" },
+		{ id: "R4V-24", cmd: "foreach ($x in @('node')) { $x | saps }" },
+		{ id: "R4V-25", cmd: "foreach ($x in @('node')) { $x | start }" },
+		{ id: "R4V-26", cmd: "foreach ($x in @('node')) { $x | Invoke-Command }" },
+		{ id: "R4V-27", cmd: "foreach ($x in $sbs) { ($x).'Invoke'() }" },
+		{ id: "R4V-28", cmd: "foreach ($x in $sbs) { $m='Invoke'; ($x).$m() }" },
+		{ id: "R4V-29", cmd: "foreach ($x in $sbs) { @($x)[0].Invoke() }" },
+		{ id: "R4V-30", cmd: "foreach ($x in $sbs) { (($x)).Invoke() }" },
+		{ id: "R4V-31", cmd: "foreach ($x in $sbs) { ($x).BeginInvoke() }" },
+		{ id: "R4V-32", cmd: "foreach ($x in $sbs) { ($x).\"InvokeReturnAsIs\"() }" },
+		{ id: "R4V-33", cmd: "foreach ($x in $sbs) { $x | % ('Inv'+'oke') }" },
+	];
+	expectRows(repo, rows.map((row) => ({ ...row, want: 'deny' })));
+});
+
+// why: pin: brace expansion, splatting, a variable index, and a background variable invoke keep the shared boundary
+test('EVT-0486: shared boundaries stay, and Bash cmd & $VAR is an unresolved invoke', () => {
+	const repo = fixRepo();
+	const rows = [
+		{ id: "BND-01", cmd: "node {--test,1}", want: "allow" },
+		{ id: "BND-02", cmd: "node {--test,-e}", want: "allow" },
+		{ id: "BND-03", cmd: "node @('--test')", want: "allow" },
+		{ id: "BND-04", cmd: "foreach ($i in $items) { $j = Get-Content $f | ConvertFrom-Json; $j.checks[$i].log }", want: "deny" },
+		{ id: "BND-05", cmd: "git status & $EDITOR notes.txt", want: "deny" },
+		{ id: "BND-06", cmd: "{node,--test}", want: "allow" },
+	];
+	expectRows(repo, rows);
+});
+
+// why: catches a block-comment closer swallowing the call operator that runs node
+test('a block comment closer beside a call operator still holds the test run', () => {
+	const repo = fixRepo();
+	const rows = [
+		{ id: "CMT-01", cmd: "foreach ($x in @('node')) { <# note #>& $x --test }" },
+		{ id: "CMT-02", cmd: "foreach ($x in @('node')) { <# note #>&$x --test }" },
+		{ id: "CMT-03", cmd: "<# note #>& node --test" },
+	];
+	expectRows(repo, rows.map((row) => ({ ...row, want: 'deny' })));
+});
+
+// why: catches a piped foreach member flag or parenthesized invoke name running code
+test('a piped foreach member flag or parenthesized invoke name stays denied', () => {
+	const repo = fixRepo();
+	const rows = [
+		{ id: "MBR-01", cmd: "foreach ($x in $sbs) { $x | % -MemberName:Invoke }" },
+		{ id: "MBR-02", cmd: "foreach ($x in $sbs) { $x | % -m:Invoke }" },
+		{ id: "MBR-03", cmd: "foreach ($x in $sbs) { $x | ForEach-Object -MemberName:InvokeReturnAsIs }" },
+		{ id: "MBR-04", cmd: "foreach ($x in $sbs) { $x | % -MemberName ('Inv'+'oke') }" },
+		{ id: "MBR-05", cmd: "foreach ($x in $sbs) { $x | ForEach-Object -m ('Inv'+'oke') }" },
+		{ id: "MBR-06", cmd: "foreach ($x in $sbs) { $x | foreach -MemberName ('Inv'+'oke') }" },
+	];
+	expectRows(repo, rows.map((row) => ({ ...row, want: 'deny' })));
+});
+
+// why: catches a variable call operator dropping the pipe into a shell or launcher
+test('a variable call operator keeps the pipe into a shell or launcher denied', () => {
+	const repo = fixRepo();
+	const rows = [
+		{ id: "PIP-01", cmd: "foreach ($x in $objs) { $f = 'saps'; $x | & $f }" },
+		{ id: "PIP-02", cmd: "foreach ($x in $sbs) { $f = 'icm'; $x | & $f }" },
+		{ id: "PIP-03", cmd: "foreach ($x in $sbs) { $f = 'foreach'; $x | & $f Invoke }" },
+		{ id: "PIP-04", cmd: "foreach ($x in @('node --test')) { $f = 'iex'; $x | & $f }" },
+		{ id: "PIP-05", cmd: "foreach ($x in @('node --test')) { $f = 'powershell'; $x | & $f -NoProfile -Command - }" },
+		{ id: "PIP-06", cmd: "foreach ($x in @('node --test')) { $f = 'bash'; $x | & $f }" },
+	];
+	expectRows(repo, rows.map((row) => ({ ...row, want: 'deny' })));
+});
+
+// why: catches a quote inside a brace letting a scriptblock fuse onto the test flag
+test('a quote inside a variable or literal brace still holds the scriptblock', () => {
+	const repo = fixRepo();
+	const rows = [
+		{ id: "BRQ-01", cmd: "${a'} = 1; echo \"'\"; . {node --test}" },
+		{ id: "BRQ-02", cmd: "echo ${a'}'; . {node --test}" },
+		{ id: "BRQ-03", cmd: "echo a{,'}'; . {node --test}" },
+		{ id: "BRQ-04", cmd: "echo a{,\"}\"; & {node --test}" },
+	];
+	expectRows(repo, rows.map((row) => ({ ...row, want: 'deny' })));
+});
+
