@@ -1442,8 +1442,37 @@ test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', 
 		const rOk = runAudit(lean, dir, rec, body);
 		assert.equal(rOk.status, 0, failed(rOk));
 		assert.equal((rOk.stdout.match(/AUDIT PASSED/g) || []).length, 1);
-		// A Lean v4 body keeps End/Start and the catch-up record, and does not delegate on those marks.
+		// A Lean body quoting boundary markers in inline code or a fenced block stays Lean (not DUAL).
 		const leanBody = [
+			'## Audits: tighten dual boundary checks',
+			'',
+			'Keep `**End Human Review**` and `<summary>Catch-up record</summary>` in code.',
+			'',
+			'```',
+			'**Start Agent Review**',
+			'```',
+			'',
+			'**Changes**',
+			'- Stop the lean audit delegate right after a dual body runs the full check.',
+			'',
+			'**Gates**',
+			'- [x] Failing-first unit test passes.',
+			'- [x] Targeted suite passes (no user-facing change; no version bump).',
+			'- [x] Fix-tier review clean: privacy, supply chain, legal, code security; no secrets or account information.',
+			'',
+			'**Notes** - None.',
+			'',
+		].join('\n');
+		const rLean = runAudit(lean, dir, { title: 'fix: tighten dual boundary checks' }, leanBody);
+		assert.equal(rLean.status, 0, failed(rLean));
+		assert.match(rLean.stdout, /PASS\s+Changes \/ Gates \/ Notes, in order/);
+	});
+
+	// Lean v4 (2.3.2+): End/Start and Catch-up record stay Lean and do not delegate to the full audit.
+	{
+		const dirV4 = kitTemp.makeTemp('lean-v4-nodual-');
+		fs.writeFileSync(path.join(dirV4, 'VERSION'), '2.3.2\n');
+		const leanV4Body = [
 			'## Audits: tighten dual boundary checks',
 			'<!-- pr-body:lean-v4 -->',
 			'',
@@ -1474,11 +1503,11 @@ test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', 
 			'</details>',
 			'',
 		].join('\n');
-		const rLean = runAudit(lean, dir, { title: 'fix: tighten dual boundary checks' }, leanBody);
-		assert.equal(rLean.status, 0, failed(rLean));
-		assert.match(rLean.stdout, /PASS\s+lean v4 marker on line 2/);
-		assert.doesNotMatch(rLean.stdout, /Changes \/ Gates \/ Notes/);
-	});
+		const rLeanV4 = runAudit(lean, dirV4, { title: 'fix: tighten dual boundary checks' }, leanV4Body);
+		assert.equal(rLeanV4.status, 0, failed(rLeanV4));
+		assert.match(rLeanV4.stdout, /PASS\s+lean v4 marker on line 2/);
+		assert.doesNotMatch(rLeanV4.stdout, /Changes \/ Gates \/ Notes/);
+	}
 
 	await t.test('H12 release-notes audit prefixes every V2 fault with line N: and keeps twins byte-identical', () => {
 		const rec = V4();
@@ -2623,7 +2652,7 @@ test('EVT-0485 C3 pr-body-audit and build-record emit shadow-evt-0452-pr-metrics
 	assert.equal(JSON.stringify(secretRow).includes(token), false);
 });
 
-// why: a notes skip must fail closed on a bad range, a loose version, or an older breaking footer, and the metrics shadow records the real result
+// why: catches a notes skip outside the release range or a metrics shadow missing pass or fail
 test('patch notes skip fails closed outside the release range and the metrics shadow records pass or fail', () => {
 	const git = (dir, args) => spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' });
 	const quiet = {

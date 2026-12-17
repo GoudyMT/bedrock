@@ -438,6 +438,7 @@ test('merge gate: the nearest covered commit counts, so a later re-sweep report 
 // why: guards rule:standing-grants
 test('merge gate: a branch cannot weaken the PR-body audit it is read by', () => {
 	const s = setup();
+	assert.equal(check(s.opts).go, true, 'valid lean v4 body passes before branch edits');
 	commitOnBranch(s, '.claude/pr-body-audit-lean.mjs', 'process.exit(0);\n');
 	fs.writeFileSync(path.join(s.work, 'reports/sweeps/sub.md'), report('feat/subtract', s.state.pr.headRefOid));
 	s.state.pr.body = `${BODY}\n**Changes**\n`;
@@ -734,6 +735,7 @@ test('merge gate: the audit is read from the kit\'s own layout on the base', () 
 	s.state.pr.headRefOid = sh(s.work, 'rev-parse', 'HEAD');
 	cleared(s.work, s.state.pr.headRefOid);
 	rewrite(s, report('feat/subtract', s.state.pr.headRefOid));
+	assert.equal(check(s.opts).go, true, 'valid lean v4 body passes before breaking it');
 	s.state.pr.body = `${BODY}\n**Changes**\n`;
 	assert.match(check(s.opts).faults.join('\n'), /live PR body fails pr-body-audit-lean/);
 });

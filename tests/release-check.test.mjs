@@ -10,7 +10,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import kitTemp from '../project/.claude/kit-temp.cjs';
-import { releaseCheck, argsOf, repoOf, patchNotesDecision, writeShadowFile } from '../project/.claude/release-check.mjs';
+import * as releaseCheckMod from '../project/.claude/release-check.mjs';
+const { releaseCheck, argsOf, repoOf } = releaseCheckMod;
 import { ciWait } from '../project/.claude/ci-wait.mjs';
 
 kitTemp.sessionRoot();
@@ -1307,8 +1308,9 @@ test('a pure fixed or changed 2.3.2 patch skips GitHub release notes and logs SK
 	assert.match(crlf.lines.join('\n'), /SKIP \(minor-patch-policy\)/, crlf.lines.join('\n'));
 	assert.equal(crlfRun.ok, true, crlf.lines.join('\n'));
 	const quietRec = { version: '2.3.2', level: 'patch', items: [{ kind: 'fixed' }, { kind: 'changed' }] };
+	assert.equal(typeof releaseCheckMod.patchNotesDecision, 'function', 'release-check exports patchNotesDecision');
 	for (const msg of ['Breaking-Change: drops the router', 'breaking change: drops the router', 'BREAKING  CHANGE: drops the router', 'BREAKING\tCHANGE: drops the router', `BREAKING${String.fromCharCode(0x1e)}CHANGE: drops the router`]) {
-		const decided = patchNotesDecision(quietRec, { commits: [`fix: tidy\n\n${msg}\n`] });
+		const decided = releaseCheckMod.patchNotesDecision(quietRec, { commits: [`fix: tidy\n\n${msg}\n`] });
 		assert.equal(decided.skip, false, msg);
 		assert.equal(decided.skipReason, 'breaking-commit', msg);
 	}
@@ -1317,7 +1319,7 @@ test('a pure fixed or changed 2.3.2 patch skips GitHub release notes and logs SK
 	}
 });
 
-// why: a quiet patch must not skip when the record, the log, or the release-notes flag says the notes are still required
+// why: catches a quiet patch skipping notes on a version conflict, a log error, or --release-notes
 test('release notes skip fails closed on a version conflict, a log error, and --release-notes', () => {
 	const prevBase = process.env.PR_BASE;
 	delete process.env.PR_BASE;
@@ -1430,7 +1432,8 @@ test('release notes skip fails closed on a version conflict, a log error, and --
 			if (typeof done === 'function') done();
 			return true;
 		};
-		try { writeShadowFile(file, fields); }
+		assert.equal(typeof releaseCheckMod.writeShadowFile, 'function', 'release-check exports writeShadowFile');
+		try { releaseCheckMod.writeShadowFile(file, fields); }
 		finally { process.stderr.write = orig; }
 		return chunks.join('');
 	};
