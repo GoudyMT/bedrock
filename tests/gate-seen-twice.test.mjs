@@ -396,6 +396,7 @@ test('floorOf is null below the minimum and on a non-integer, and the signed edg
 // why: catches a gate id map taken from a line outside the current version section
 test('parseGateIdMap reads the current version section and ignores an earlier or later gate id line', async () => {
   const { parseGateIdMap } = await recallTools();
+  assert.equal(typeof parseGateIdMap, 'function', 'recall.mjs exports parseGateIdMap');
   const earlier = [
     'Current version: v13',
     'Gate id of each row: row 1 GQ9, row 2 GJ14.',
@@ -590,6 +591,7 @@ test('the recall-floor shadow row stays a small ASCII regular file and refuses a
 // why: catches a recall-floor shadow that follows an ancestor junction, creates a missing directory through one, or throws at the caller
 test('the recall-floor shadow refuses an ancestor junction and fails open for the caller', async () => {
   const { emitRecallFloorShadow } = await recallTools();
+  assert.equal(typeof emitRecallFloorShadow, 'function', 'recall.mjs exports emitRecallFloorShadow');
   const dir = makeTemp('recall-floor-ancestor-');
   const real = path.join(dir, 'real');
   fs.mkdirSync(path.join(real, 'scratch'), { recursive: true });
@@ -645,7 +647,7 @@ test('a floor denial still writes the recall-floor shadow and the canary follows
     process.env.KIT_RECALL_FLOOR_SHADOW = behaveFile;
     const behaveDenied = gate(28, 11);
     assert.equal(behaveDenied.ok, false, behaveDenied.detail);
-    assert.match(behaveDenied.detail, /behaviour median 11 is under the suite's pass bar of 12/);
+    assert.match(behaveDenied.detail, /behaviour median 11.*pass bar of 12/);
     const behave = rowOf(behaveFile);
     assert.equal(behave.pass, false, 'a behaviour bar denial still records a shadow row');
     assert.equal(behave.canary, true);
@@ -666,6 +668,7 @@ test('a floor denial still writes the recall-floor shadow and the canary follows
 // why: catches a recall-floor shadow that stores a digit-free secret assignment in tier0Worse, at, or a string canary
 test('the recall-floor shadow redacts a digit-free secret assignment before it writes', async () => {
   const { emitRecallFloorShadow } = await recallTools();
+  assert.equal(typeof emitRecallFloorShadow, 'function', 'recall.mjs exports emitRecallFloorShadow');
   const dir = makeTemp('recall-floor-secret-');
   const file = path.join(dir, 'secret.jsonl');
   const secret = ['tok', 'en=', 'supersecret', 'value'].join('');

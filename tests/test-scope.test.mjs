@@ -1140,7 +1140,9 @@ test('bypass: env decoy comment, symlinked .ssh credential, shell var-taint +=, 
 function expectRows(repo, rows) {
 	const bad = [];
 	for (const row of rows) {
-		const got = verdict(ask(repo, row.cmd));
+		let res;
+		assert.doesNotThrow(() => { res = ask(repo, row.cmd); }, `${row.id}: hook.check must not throw`);
+		const got = verdict(res);
 		if (got !== row.want) bad.push(`${row.id}: ${got}, wanted ${row.want} (${JSON.stringify(row.cmd)})`);
 	}
 	assert.deepEqual(bad, []);
@@ -1287,6 +1289,7 @@ test('EVT-0486: adversarial call operators, eval, and dynamic launches stay deni
 });
 
 // why: catches a Bash write or a spoofed foreach gaining a PowerShell-only pass
+// planted: {"file":"user/kit-hooks/test-scope.cjs","was":"if (isPsForeachHdr && psForeachAdjacent(name) && !vars.bashTainted.has(name) && !vars.bashWritten.has(name) && !vars.opaqueWrite) vars.psOnly.add(name);","to":"vars.psOnly.add(name);"}
 test('EVT-0486: a Bash write or a spoofed foreach cannot pass as PowerShell-only', () => {
 	const repo = fixRepo();
 	const rows = [
@@ -1363,6 +1366,7 @@ test('EVT-0486: shared boundaries stay, and Bash cmd & $VAR is an unresolved inv
 });
 
 // why: catches a block-comment closer swallowing the call operator that runs node
+// planted: {"file":"user/kit-hooks/test-scope.cjs","was":"if (ch === '#' && text[i + 1] === '>') { cmt = null; i++; end(); continue; }","to":"if (ch === '#' && text[i + 1] === '>') { cmt = null; i += 2; end(); continue; }"}
 test('a block comment closer beside a call operator still holds the test run', () => {
 	const repo = fixRepo();
 	const rows = [
@@ -1374,6 +1378,7 @@ test('a block comment closer beside a call operator still holds the test run', (
 });
 
 // why: catches a piped foreach member flag or parenthesized invoke name running code
+// planted: {"file":"user/kit-hooks/test-scope.cjs","was":"if (p0m === '%' || p0m === 'foreach-object' || (p0m === 'foreach' && pipedIn)) {","to":"if (false) {"}
 test('a piped foreach member flag or parenthesized invoke name stays denied', () => {
 	const repo = fixRepo();
 	const rows = [
@@ -1388,6 +1393,7 @@ test('a piped foreach member flag or parenthesized invoke name stays denied', ()
 });
 
 // why: catches a variable call operator dropping the pipe into a shell or launcher
+// planted: {"file":"user/kit-hooks/test-scope.cjs","was":"if (pipedIn) expandedWords.pipedIn = true;","to":"if (false) expandedWords.pipedIn = true;"}
 test('a variable call operator keeps the pipe into a shell or launcher denied', () => {
 	const repo = fixRepo();
 	const rows = [
@@ -1454,7 +1460,8 @@ test('cyclic expansion, comment fusion, pipes, splats, xargs, and braces stay de
 	expectRows(repo, rows.map((row) => ({ ...row, want: 'deny' })));
 });
 
-// why: varBrace was never incremented, so the brace-decrement branch was dead
+// why: guards rule:ci-gate (dead varBrace counter stays removed from test-scope tokenizer)
+// planted: {"file":"user/kit-hooks/test-scope.cjs","was":"let litBrace = 0;","to":"let varBrace = 0; let litBrace = 0;"}
 test('varBrace dead code is removed from the test-scope tokenizer', () => {
 	const src = fs.readFileSync(HOOK, 'utf8');
 	assert.equal(src.includes('varBrace'), false);

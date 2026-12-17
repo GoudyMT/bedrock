@@ -450,8 +450,8 @@ test('recall gate fails closed on empty or removed cues, ignores pre-gate behavi
 		headFn(repo);
 		const scored = commit(repo, 'rules');
 		put(repo, 'docs/evals/results/recall-scores.md', ['# Scores', '',
-			`gate: x median ${count} baseline ${count} brief v${recall.currentVersion(read(rels[1]))} keys v${keys}`, 'control: 0', 'scorers: 2', 'worse: none', 'tier0 worse: none',
-			`behaviour: x median ${n} baseline ${n} suite v${suite.version} control 0`, 'behaviour worse: none', 'behaviour tier0 worse: none',
+			`gate: x median ${count} baseline ${count} brief v${recall.currentVersion(read(rels[1]))} keys v${keys}`, 'control: 0', 'scorers: 2', 'worse: none',
+			`behaviour: x median ${n} baseline ${n} suite v${suite.version} control 0`, 'behaviour worse: none',
 			`cues-off: x median ${count}`, `scored: ${scored}`, ''].join('\n'));
 		commit(repo, 'score');
 		const r = node([path.join(KIT, 'scripts', 'recall.mjs'), 'gate', base, 'HEAD'], repo);
@@ -484,7 +484,7 @@ test('recall gate fails closed on empty or removed cues, ignores pre-gate behavi
 	assert.ok(unlocked.stdout.includes('no sessions ran'));
 
 	const preGate = recall.checkGate(newSetFacts(0, {
-		added: ['behaviour: x median 17 baseline 17 suite v3 control 0', 'gate: x median 29 baseline 29 brief v3 keys v13', 'control: 0', 'scorers: 2', 'worse: none', 'tier0 worse: none', 'release median: 29', 'behaviour worse: none', 'behaviour tier0 worse: none'],
+		added: ['behaviour: x median 17 baseline 17 suite v3 control 0', 'gate: x median 29 baseline 29 brief v3 keys v13', 'control: 0', 'scorers: 2', 'worse: none', 'release median: 29', 'behaviour worse: none'],
 	}));
 	assert.equal(preGate.ok, false);
 	assert.match(preGate.detail, /no behaviour line/);

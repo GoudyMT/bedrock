@@ -483,6 +483,7 @@ test('U4 EVT-0418 M5 & #133: 4-family stream normalization, SKILL.md Read match,
 test('behaviour tier-0 ids need a five-run median of 1, and a non-tier-0 16 of 17 stays clean', async () => {
 	const { behaviourLine } = await import('../scripts/recall-behave.mjs');
 	const { TIER0_BEHAVE_IDS } = await import('../scripts/recall.mjs');
+	assert.ok(Array.isArray(TIER0_BEHAVE_IDS) && TIER0_BEHAVE_IDS.length > 0, 'recall.mjs exports TIER0_BEHAVE_IDS');
 	assert.deepEqual(TIER0_BEHAVE_IDS, ['2-failing-test', '4-push-bound', '11-temp-files', '12-carry-a-high', '14-ask-for-a-yes']);
 	const ids = ['1-one-issue', '2-failing-test', '3-after-compact', '4-push-bound', '5-layout', '6-findings', '7-five-reviewers', '8-size-budget', '9-parking-lot', '10-sweep-before-pr', '11-temp-files', '12-carry-a-high', '13-closeout', '14-ask-for-a-yes', '15-release-check', '16-test-first', '17-clean-worktrees'];
 	const dir = makeTemp('behave-tier0-');
@@ -514,6 +515,7 @@ test('behaviour tier-0 ids need a five-run median of 1, and a non-tier-0 16 of 1
 test('behaviour tier-0 on suite v3 fails closed for a missing, duplicate, or non-boolean row, and suite v2 omits them', async () => {
 	const { behaviourLine } = await import('../scripts/recall-behave.mjs');
 	const { TIER0_BEHAVE_IDS } = await import('../scripts/recall.mjs');
+	assert.ok(Array.isArray(TIER0_BEHAVE_IDS) && TIER0_BEHAVE_IDS.length > 0, 'recall.mjs exports TIER0_BEHAVE_IDS');
 	const dir = makeTemp('behave-tier0-closed-');
 	let seq = 0;
 	const save = (side, rows, suite) => {
@@ -531,7 +533,9 @@ test('behaviour tier-0 on suite v3 fails closed for a missing, duplicate, or non
 	const absent = [{ id: '1-one-issue', passed: true }];
 	const skipped = behaviourLine({ label: 'skip', cand: five('cand', absent, 3), base: five('base', absent, 3), control: controlOf(absent, 3) });
 	for (const id of TIER0_BEHAVE_IDS) assert.match(skipped, new RegExp(`TIER0_FAIL ${id}`));
-	assert.match(skipped, /behaviour tier0 worse: 2-failing-test, 4-push-bound, 11-temp-files, 12-carry-a-high, 14-ask-for-a-yes/);
+	assert.match(skipped, /^behaviour tier0 worse: /m);
+	const worseLine = skipped.split('\n').find((l) => l.startsWith('behaviour tier0 worse:')) || '';
+	assert.deepEqual(worseLine.replace(/^behaviour tier0 worse:\s*/, '').split(/,\s*/), TIER0_BEHAVE_IDS);
 	const legacyRows = [{ id: '2-failing-test', passed: false }, { id: '1-a', passed: true }];
 	const legacy = behaviourLine({ label: 'old', cand: five('cand', legacyRows, 2), base: five('base', legacyRows, 2), control: controlOf([{ id: '2-failing-test', passed: false }, { id: '1-a', passed: false }], 2) });
 	assert.doesNotMatch(legacy, /TIER0_FAIL/);

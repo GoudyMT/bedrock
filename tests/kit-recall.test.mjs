@@ -1212,7 +1212,7 @@ test('recall gate (K116): rule text changed after the scored commit, or no score
 test('recall gate: a graded file named in another case or with a tab still needs a recall run', () => {
   // Windows cannot name a file with a tab; CI's Linux runner checks that one.
   for (const rel of ['project/NOTE.MD', 'Memory/x.md', ...(process.platform === 'win32' ? [] : ['project/a\tb.md'])]) {
-    const r = judgedGateRepo();
+    const r = gateRepo();
     r.put(rel, 'unscored rule\n');
     r.git('add', '.'); r.git('commit', '-qm', 'rule only');
     const out = r.gate();
@@ -1261,7 +1261,7 @@ behaviour worse: none`);
 
 // why: guards rule:instruments-and-evals
 test('recall gate (B7): current keys with no Pass line cannot pass, since recall cannot run them', () => {
-  const r = judgedGateRepo({ keys: 'Current version: v4\n\n<!-- recall v4 -->\nno pass line\n\n' });
+  const r = gateRepo({ keys: 'Current version: v4\n\n<!-- recall v4 -->\nno pass line\n\n' });
   r.record('gate: a median 12 baseline 9 brief v1 keys v4 control 0');
   const out = r.gate();
   assert.equal(out.status, 1, out.stdout + out.stderr);
@@ -1282,7 +1282,7 @@ test('recall gate (S18-3): the ruler is read from the head commit, never the wor
 // why: guards rule:instruments-and-evals
 test('recall gate (S18-5): a scores file over 1 MiB on the base still sets the floor', () => {
   const big = '# Scores\n' + ('x'.repeat(100) + '\n').repeat(12000) + 'gate: old median 10 baseline 10 brief v1 keys v4\n';
-  const r = judgedGateRepo({ scores: big });
+  const r = gateRepo({ scores: big });
   r.record('gate: a median 10 baseline 9 brief v1 keys v4 control 0');
   const out = r.gate();
   assert.equal(out.status, 1, out.stdout + out.stderr);
@@ -1291,7 +1291,7 @@ test('recall gate (S18-5): a scores file over 1 MiB on the base still sets the f
 
 // why: guards rule:instruments-and-evals
 test('recall gate and kit.mjs (S18-2): run through a junction or link, they still run and fail as they should', { windows: true }, () => {
-  const r = judgedGateRepo();
+  const r = gateRepo();
   r.record('gate: a median 7 baseline 7 brief v1 keys v4 control 0');
   const link = path.join(r.dir, 'linked');
   fs.symlinkSync(path.join(r.dir, 'scripts'), link, 'junction');
@@ -1913,7 +1913,7 @@ test('recall C1: the graded-tree predicate, the hash, its refusals and the grade
 	{
 	  const { gradedTreeHash } = await recallTools();
 	  assert.equal(typeof gradedTreeHash, 'function', 'recall.mjs exports gradedTreeHash');
-	  const r = judgedGateRepo();
+	  const r = gateRepo();
 	  r.put('rules/core.md', 'rule one\n'); r.put('user/skills/x/SKILL.md', 'skill\n'); r.put('tests/a.test.mjs', 't1\n');
 	  r.git('add', '.'); r.git('commit', '-qm', 'files');
 	  const first = gradedTreeHash('HEAD', { cwd: r.dir });
@@ -1939,7 +1939,7 @@ test('recall C1: the graded-tree predicate, the hash, its refusals and the grade
 	{
 	  const { gradedTreeHash } = await recallTools();
 	  assert.equal(typeof gradedTreeHash, 'function', 'recall.mjs exports gradedTreeHash');
-	  const r = judgedGateRepo();
+	  const r = gateRepo();
 	  r.put('rules/core.md', 'x\n'); r.git('add', '.'); r.git('commit', '-qm', 'rule');
 	  for (const ref of ['-', '--all', '-x', 'no-such-ref', '']) assert.throws(() => gradedTreeHash(ref, { cwd: r.dir }), (e) => e instanceof Error && e.message.length > 0, `ref ${JSON.stringify(ref)}`);
 	  const none = makeTemp('graded-none-');
@@ -1948,7 +1948,7 @@ test('recall C1: the graded-tree predicate, the hash, its refusals and the grade
 	  assert.throws(() => gradedTreeHash('HEAD', { cwd: none }), /no graded file/i);
 	}
 	{
-	  const r = judgedGateRepo();
+	  const r = gateRepo();
 	  r.put('rules/core.md', 'x\n'); r.git('add', '.'); r.git('commit', '-qm', 'rule');
 	  const run = (...args) => spawnSync('node', [path.join(r.dir, 'scripts/recall.mjs'), 'graded-hash', ...args], { encoding: 'utf8', cwd: r.dir });
 	  const head = r.git('rev-parse', 'HEAD').trim();
@@ -3020,6 +3020,7 @@ test('wording tier-0 uses the normalized five-run median, and a null floor does 
 test('score maps gate ids from the kit argument once the keys are v13', async () => {
   const { score } = await import('../scripts/recall-score.mjs');
   const { parseGateIdMap } = await recallTools();
+  assert.equal(typeof parseGateIdMap, 'function', 'recall.mjs exports parseGateIdMap');
   const real = parseGateIdMap(read(path.resolve('docs/evals/recall-questions.md')));
   const without = Object.entries(real).filter(([id]) => id !== 'GJ14').sort((a, b) => a[1] - b[1]).map(([id, row]) => `row ${row} ${id}`).join(', ');
   const writeKit = (dir, questions) => {
