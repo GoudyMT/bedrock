@@ -1,9 +1,119 @@
-import { existsSync, readFileSync } from 'node:fs';
+import crypto from 'node:crypto';
+import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import safeSpawn from './safe-spawn.cjs';
 import { carriesPhrase } from './canary-phrase.mjs';
 import { versionBumpCheck, leanFitCheck } from './version-bump-check.mjs';
 import { attributionFaults, entities } from './no-attribution.mjs';
+
+const SECRET_VALUE_RE = String.raw`[^\s"'$<{]`;
+const SECRET_VALUE = [
+	['anthropic key', /sk-ant-[A-Za-z0-9_-]{20,}/],
+	['openai-style key', /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}/],
+	['stripe-style key', /\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/],
+	['stripe webhook secret', /\bwhsec_[A-Za-z0-9]{24,}/],
+	['github token', /\bgh[pousr]_[A-Za-z0-9]{30,}/],
+	['github fine-grained token', /\bgithub_pat_[A-Za-z0-9_]{50,}/],
+	['slack token', /\bxox[abposr]-[A-Za-z0-9-]{20,}/],
+	['google api key', /\bAIza[A-Za-z0-9_-]{35}\b/],
+	['npm token', /\bnpm_[A-Za-z0-9]{36}\b/],
+	['aws access key', /\bAKIA[0-9A-Z]{16}\b/],
+	['private key block', /-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/],
+	['azure storage key', /\bAccountKey=[A-Za-z0-9+/]{40,}={0,2}/],
+	['gitlab token', /\bglpat-[A-Za-z0-9_-]{20,}/],
+	['hugging face token', /\bhf_[A-Za-z0-9]{30,}/],
+	['sendgrid key', /\bSG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/],
+	['google oauth secret', /\bGOCSPX-[A-Za-z0-9_-]{20,}/],
+	['xai api key', /\bxai-[A-Za-z0-9_-]{20,}/],
+	['google oauth access token', /\bya29\.[A-Za-z0-9_.-]{20,}/],
+	['google oauth refresh token', /(?<![A-Za-z0-9_/-])1\/\/[A-Za-z0-9_-]{20,}/],
+	['slack webhook', /hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]{20,}/],
+	['putty private key', /PuTTY-User-Key-File-\d+:/],
+	['jwt', /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/],
+	['url with a password', /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/$<{]{6,}@[^\s/]+/i],
+	['bearer header', new RegExp(String.raw`\bauthorization\s*:\s*(bearer|basic|token)\s+${SECRET_VALUE_RE}{16,}`, 'i')],
+	['assigned secret', /(api[_-]?key|secret|token|password|bearer)["']?\s*[:=]\s*["'][^"'\s]{16,}["']/i],
+	['assigned secret', /(api[_-]?key|secret|token|passw(or)?d|access[_-]?key)\w*\s*[:=]\s*(?![A-Za-z_]\w*(\.\w+)+\b)(?=[A-Za-z0-9+/=_.~-]*\d)[A-Za-z0-9+/=_.~-]{16,}(?![^\s;,])/i],
+];
+
+const LEAN_MARKER = '<!-- pr-body:lean-v4 -->';
+function semverParts(ver) {
+	const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(ver ?? ''));
+	return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+function semverAtLeast(ver, floor) {
+	const p = semverParts(ver);
+	if (!p) return false;
+	return p[0] > floor[0] || (p[0] === floor[0] && (p[1] > floor[1] || (p[1] === floor[1] && p[2] >= floor[2])));
+}
+function redactSecrets(text) {
+	let out = String(text ?? '');
+	for (const [, re] of SECRET_VALUE) out = out.replace(new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`), '[redacted]');
+	return out;
+}
+function ensurePlainShadowDir(dir) {
+	const abs = path.resolve(dir);
+	const parsed = path.parse(abs);
+	const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+	let cur = parsed.root;
+	for (const part of parts) {
+		cur = path.join(cur, part);
+		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
+		const st = lstatSync(cur, { throwIfNoEntry: false });
+		if (st) {
+			if (st.isSymbolicLink() || !st.isDirectory()) return false;
+		} else {
+			try { mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
+			const post = lstatSync(cur);
+			if (post.isSymbolicLink() || !post.isDirectory()) return false;
+		}
+	}
+	return true;
+}
+function writeShadowFile(file, fields) {
+	let fd = null;
+	try {
+		if (!ensurePlainShadowDir(path.dirname(file))) { process.stderr.write('hookFault\n'); return; }
+		const pre = lstatSync(file, { throwIfNoEntry: false, bigint: true });
+		if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) { process.stderr.write('hookFault\n'); return; }
+		const clean = {};
+		for (const k of Object.keys(fields).sort()) clean[k] = fields[k];
+		const rowSha256 = crypto.createHash('sha256').update(JSON.stringify(clean)).digest('hex');
+		const line = JSON.stringify({ ...fields, rowSha256 });
+		if (Buffer.byteLength(line) > 400 || /[^\x20-\x7e]/.test(line)) { process.stderr.write('hookFault\n'); return; }
+		const nof = fsConstants.O_NOFOLLOW || 0;
+		const flags = pre
+			? (fsConstants.O_APPEND | fsConstants.O_WRONLY | nof)
+			: (fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_APPEND | fsConstants.O_WRONLY | nof);
+		fd = openSync(file, flags, 0o600);
+		const fst = fstatSync(fd, { bigint: true });
+		if (!fst.isFile() || fst.nlink !== 1n) { process.stderr.write('hookFault\n'); return; }
+		if (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino)) { process.stderr.write('hookFault\n'); return; }
+		if (!pre) {
+			const post = lstatSync(file, { bigint: true });
+			if (post.isSymbolicLink() || post.dev !== fst.dev || post.ino !== fst.ino) { process.stderr.write('hookFault\n'); return; }
+		}
+		writeSync(fd, `${line}\n`, undefined, 'utf8');
+		if (process.platform !== 'win32') { try { chmodSync(file, 0o600); } catch { /* Windows keeps the mode it can */ } }
+	} catch { process.stderr.write('hookFault\n'); } finally {
+		if (fd !== null) { try { closeSync(fd); } catch { /* ignore */ } }
+	}
+}
+// Fail-open shadow row. A link, junction, or hard link is a hookFault and is not written through.
+function emitShadow(env, fileName, envKey, fields) {
+	try {
+		const override = env[envKey] || '';
+		if (env.KIT_SHADOW_OPT_IN !== '1' && (env.NODE_TEST_CONTEXT || env.CI || env.GITHUB_ACTIONS)) return;
+		let file = override;
+		if (!file) {
+			if (env.NODE_TEST_CONTEXT) return;
+			const common = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
+			if (!common || common.status !== 0 || common.error) return;
+			file = path.join(path.resolve(process.cwd(), common.stdout.trim()), 'shadow', fileName);
+		}
+		writeShadowFile(file, fields);
+	} catch { process.stderr.write('hookFault\n'); }
+}
 
 const [file, title, number] = process.argv.slice(2);
 // The squash subject on main is the title plus " (#n)": with no number yet, room is kept for four digits (K16).
@@ -132,10 +242,15 @@ const shownBody = shownLines(written.split('\n'));
 const proseLines = shownBody.out.map((l) => entities(l));
 // The text with comments cut on the raw line, then decoded: a decoded &lt;!-- is a word, never a comment opener.
 const pageLines = shownBody.page.map((l) => entities(l));
-// PR Body v4 (dual audience): detected on shown lines with comments, code fences, definitions and inline code spans
-// stripped, as in pr-body-audit.mjs. When dual, delegate immediately and stop so this audit never clobbers exitCode.
-const DUAL_MARK = /\*\*\s*(end human review|start agent review)\s*\*\*|<summary>\s*catch-up record\b/i;
-const DUAL = pageLines.some((l) => DUAL_MARK.test(l.replace(/(`+)[^`]*?\1/g, ' ')));
+// A Standard body (### Summary or ### Visuals) delegates to the full audit. Lean v4 keeps End/Start and the
+// catch-up record, so those marks no longer delegate. The marker is read on the raw line 2, before comments are cut.
+const markerOnLine2 = written.split('\n')[1] === LEAN_MARKER;
+let cwdVersion = '';
+const versionRoot = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+const versionDir = versionRoot.status === 0 && versionRoot.stdout.trim() ? versionRoot.stdout.trim() : process.cwd();
+try { cwdVersion = readFileSync(path.join(versionDir, 'VERSION'), 'utf8').trim(); } catch { /* no VERSION: grandfather */ }
+const LEAN_V4 = markerOnLine2 || semverAtLeast(cwdVersion, [2, 3, 2]);
+const DUAL = !markerOnLine2 && pageLines.some((l) => /^### (Summary|Visuals)$/.test(l.replace(/(`+)[^`]*?\1/g, ' ')));
 if (DUAL) {
 	await import('./pr-body-audit.mjs');
 	process.exit(process.exitCode ?? 0);
@@ -174,17 +289,65 @@ const banned = [/\bAI\b/, /\bagents?\b/i, /\bsubagents?\b/i, /\bclaude\b/i, /\ba
 // still those words (the 1.42.0 Visuals sweep: `Claude Opus` passed).
 const prose = (l) => l.replace(/`[^`]*`/g, (s) => (/[/.]|(^|\s)-/.test(s.slice(1, -1)) ? '``' : s));
 // The one exempt line: the exact boundary **Start Agent Review**, alone on its line.
-const bannedHits = banned.flatMap((re) => proseLines.flatMap((l, i) => (!(DUAL && l === BOUNDARY_START) && re.test(prose(l)) ? [`${re} @${i + 1}`] : [])));
+const bannedHits = banned.flatMap((re) => proseLines.flatMap((l, i) => (!((DUAL || LEAN_V4) && l === BOUNDARY_START) && re.test(prose(l)) ? [`${re} @${i + 1}`] : [])));
 row('no mechanism or AI words', bannedHits.length === 0, bannedHits.join(', ') || 'none');
 
 const vault = /docs\/sweeps|docs\/superpowers|docs\/decisions|_Master|_Working|_Active|_Session|_Loop|\.claude\//;
 const vaultHits = lines.flatMap((l, i) => (vault.test(l) ? [i + 1] : []));
 row('no vault paths', vaultHits.length === 0, vaultHits.length ? `lines ${vaultHits}` : 'none');
 
-// The Lean shape (framing, Changes / Gates / Notes, the small size) is a Lean body's; a dual body's shape is the full audit's.
+// Lean v4 (from 2.3.2, or any body whose raw line 2 is the marker). Older bodies with no marker keep Changes / Gates / Notes.
 const at = ['**Changes**', '**Gates**', '**Notes** - '].map((s) => body.indexOf(s));
-const gates = body.slice(at[1], at[2]).split('\n').filter((l) => l.startsWith('- ['));
-if (!DUAL) {
+const gates = at[1] < 0 ? [] : body.slice(at[1], at[2] < 0 ? undefined : at[2]).split('\n').filter((l) => l.startsWith('- ['));
+if (LEAN_V4) {
+	const page = pageLines;
+	const pageText = page.join('\n');
+	const lineAt = (re) => page.findIndex((l) => re.test(l));
+	row('lean v4 marker on line 2', markerOnLine2, markerOnLine2 ? 'line 2' : 'missing on line 2');
+	const firstHead = lineAt(/^### /);
+	const briefLines = (firstHead < 0 ? page.slice(1) : page.slice(1, firstHead)).map((l) => l.trim()).filter((l) => l && l !== LEAN_MARKER);
+	const briefAt = briefLines.length ? page.findIndex((l, i) => i > 0 && (firstHead < 0 || i < firstHead) && l.trim() && l.trim() !== LEAN_MARKER) : -1;
+	row('brief before numbered sections', briefLines.length > 0, briefLines.length ? `${briefLines.length} lines` : 'none');
+	const heads = [];
+	page.forEach((l, i) => { const m = /^### (\d+)\. .+$/.exec(l); if (m) heads.push({ n: Number(m[1]), i, line: l }); });
+	let numbered = heads.length > 0 && heads.every((h, i) => h.n === i + 1);
+	for (let i = 1; i < heads.length; i++) if (heads[i].i <= heads[i - 1].i) numbered = false;
+	for (let i = 0; i < heads.length; i++) {
+		const start = heads[i].i + 1;
+		const nextHead = page.findIndex((l, j) => j > heads[i].i && /^### /.test(l));
+		const part = page.slice(start, nextHead < 0 ? page.length : nextHead);
+		for (const label of ['What:', 'Why:', 'Before:', 'After:']) {
+			const re = new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+\\S`);
+			if (!part.some((l) => re.test(l.trim()))) numbered = false;
+		}
+	}
+	row('numbered sections name What, Why, Before and After', numbered, heads.length ? heads.map((h) => h.line).join('; ') : 'none');
+	const safetyAt = lineAt(/^### Safety checks and rollback$/);
+	const boundaryAt = lineAt(/^\*\*End Human Review\*\*$/);
+	const safetyStop = boundaryAt > safetyAt ? boundaryAt : page.length;
+	const safetyText = safetyAt < 0 ? '' : page.slice(safetyAt + 1, safetyStop).join('\n').trim();
+	row('safety checks and rollback', safetyAt >= 0 && safetyText.length > 0, safetyAt < 0 ? 'missing' : safetyText.slice(0, 80) || 'empty');
+	const kept = page.map((l) => l.trim()).filter(Boolean);
+	const end = kept.indexOf('**End Human Review**');
+	const marks = kept.filter((l) => /^\*\*\s*(end human review|start agent review)\s*\*\*$/i.test(l)).length;
+	row('boundary is exactly End Human Review / --- / Start Agent Review', end > 0 && marks === 2 && kept[end + 1] === '---' && kept[end + 2] === BOUNDARY_START,
+		end < 0 ? 'no **End Human Review** line' : kept.slice(end, end + 3).join(' / '));
+	const startAt = lineAt(/^\*\*Start Agent Review\*\*$/);
+	const catchAt = page.findIndex((l) => /^<summary>\s*Catch-up record/i.test(l.trim()));
+	const catchEnd = catchAt < 0 ? -1 : page.findIndex((l, i) => i > catchAt && /<\/details>/i.test(l));
+	const catchText = catchAt < 0 ? '' : page.slice(catchAt, catchEnd < 0 ? undefined : catchEnd).join('\n');
+	const dims = ['privacy', 'supply chain', 'legal', 'code security', 'secrets or account information'];
+	const catchFlat = catchText.replace(/\s+/g, ' ');
+	const missingDims = dims.filter((d) => !catchFlat.includes(d));
+	const tierOk = /(?:feature|fix|triage|first push|launch gate)[ -]tier\b|sweep exempt\b/i.test(catchText) && !/not sweep exempt/i.test(catchText);
+	row('catch-up record names the tier and five review dimensions', catchAt >= 0 && tierOk && missingDims.length === 0,
+		missingDims.length ? `missing ${missingDims.join(', ')}` : tierOk ? 'named' : 'no tier');
+	const pieces = briefAt >= 0 && heads.length > 0 && safetyAt >= 0 && boundaryAt >= 0 && startAt >= 0 && catchAt >= 0;
+	const ordered = !pieces || (briefAt < heads[0].i && heads[heads.length - 1].i < safetyAt && safetyAt < boundaryAt && boundaryAt < startAt && startAt < catchAt);
+	row('sections stay in order', ordered, 'brief, numbered sections, safety, boundary, catch-up');
+	row('no legacy lean headings', !(pageText.includes('**Changes**') || pageText.includes('**Gates**') || pageText.includes('**Notes** - ')), 'Changes, Gates and Notes belong to the old Lean body');
+	row('no Visuals section in a Lean body', !/^#{1,6}[ \t]*(?:Visuals|Summary)[ \t]*$/im.test(pageText) && !/<summary>\s*Visuals:/i.test(pageText), 'a Lean v4 body has no Summary or Visuals heading');
+} else if (!DUAL) {
 	const framing = body.slice(body.indexOf('\n') + 1, body.indexOf('**Changes**')).trim();
 	row('framing summary before Changes', framing.length > 0, `${framing.split('\n').length} lines`);
 
@@ -207,7 +370,12 @@ if (!DUAL) {
 // The template's own "**Notes** - " marker is structure, and inline code (`node --flag`) and fenced code blocks
 // are code; every other spaced dash is prose.
 const inFence = lines.map(((open) => (l) => { if (/^\s*```/.test(l)) { open = !open; return true; } return open; })(false));
-const spacedDash = lines.flatMap((l, i) => (!inFence[i] && !(DUAL && (l === '---' || /^\|[\s|:-]+\|$/.test(l.trim()))) && / - |--/.test(l.replace(/`[^`]*`/g, '').replace(DUAL ? /^\s*- / : /^- /, '').replace('**Notes** - ', '')) ? [i + 1] : []));
+const spacedDash = lines.flatMap((l, i) => {
+	if (inFence[i] || l === LEAN_MARKER) return [];
+	if ((DUAL || LEAN_V4) && (l === '---' || /^\|[\s|:-]+\|$/.test(l.trim()))) return [];
+	const bare = l.replace(/`[^`]*`/g, '').replace((DUAL || LEAN_V4) ? /^\s*- / : /^- /, '');
+	return / - |--/.test(LEAN_V4 ? bare : bare.replace('**Notes** - ', '')) ? [i + 1] : [];
+});
 row('no spaced dashes in prose', spacedDash.length === 0, spacedDash.length ? `lines ${spacedDash}` : 'none');
 
 // Every small PR (docs, chore, test, a dependency or security bump, any minor update) gets the small body: short,
@@ -217,7 +385,8 @@ row('no spaced dashes in prose', spacedDash.length === 0, spacedDash.length ? `l
 const nonEmpty = lines.filter((l) => l.trim() !== '').length;
 const words = body.split(/\s+/).filter(Boolean).length;
 const changes = body.slice(at[0], at[1]).split('\n').filter((l) => l.startsWith('- ')).length;
-if (!DUAL) row(
+if (LEAN_V4) row('size: small body (<= 350 words)', words <= 350, `${words} words`);
+else if (!DUAL) row(
 	'size: small body (<= 180 words, 18 lines, 3 changes, 3 gates)',
 	words <= 180 && nonEmpty <= 18 && changes <= 3 && gates.length <= 3,
 	`${words} words, ${nonEmpty} non-empty lines, ${changes} changes, ${gates.length} gates`
@@ -295,7 +464,14 @@ if (!DUAL) {
 	const fit = leanFitCheck();
 	row('small body fits the diff', fit.ok, fit.detail);
 
+	const secret = SECRET_VALUE.some(([, re]) => re.test(body));
+	if (secret) row('no secret value in the body', false, 'a secret value is on the page');
 	for (const r of rows) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name.padEnd(38)} ${r.detail}`);
-	console.log(rows.every((r) => r.ok) ? 'AUDIT PASSED' : 'AUDIT FAILED');
-	process.exitCode = rows.every((r) => r.ok) ? 0 : 1;
+	const ok = rows.every((r) => r.ok) && !secret;
+	console.log(ok ? 'AUDIT PASSED' : 'AUDIT FAILED');
+	process.exitCode = ok ? 0 : 1;
+	const verdict = redactSecrets(SECRET_VALUE.some(([, re]) => re.test(body)) ? 'fail:[redacted]' : (ok ? 'pass' : 'fail'));
+	emitShadow(process.env, 'shadow-evt-0473-lean-v4.jsonl', 'SHADOW_EVT_0473_LEAN_V4', {
+		at: new Date().toISOString(), canary: process.env.KIT_SHADOW_CANARY === '1', verdict, hookFault: false,
+	});
 }

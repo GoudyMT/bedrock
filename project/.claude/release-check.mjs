@@ -25,6 +25,7 @@
 // copy has local changes (release-verify.mjs checks that when it moves the copy), and the user layer's install
 // (release-verify.mjs runs install and status).
 // Exit 0 every step done, 1 a step missing, 2 a usage error.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -60,10 +61,138 @@ const CUTOVER_MAX_BYTES = 8192;
 const CUTOVER_LATCH_FILE = 'evt-0405-cutover-rollback.json';
 const CUTOVER_LATCH_MAX_BYTES = 4096;
 
+function semverParts(ver) {
+	const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(ver ?? ''));
+	return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
 function semverAtLeast(ver, floor) {
-	const p = String(ver || '').replace(/^v/, '').split('.').map(Number);
-	if (p.length !== 3 || p.some((n) => !Number.isInteger(n) || n < 0)) return false;
+	const p = semverParts(ver);
+	if (!p) return false;
 	return p[0] > floor[0] || (p[0] === floor[0] && (p[1] > floor[1] || (p[1] === floor[1] && p[2] >= floor[2])));
+}
+function patchNotesDecision(rec, { commits = [], optIn = false, hookFault = false } = {}) {
+	const no = (skipReason) => ({ skip: false, skipReason, verdict: 'require' });
+	const parts = semverParts(rec && rec.version);
+	if (hookFault) return no('hookFault');
+	if (!rec || typeof rec !== 'object' || !parts) return no(rec ? 'bad-semver' : 'bad-record');
+	if (!semverAtLeast(rec.version, [2, 3, 2])) return no('grandfather');
+	if (parts[2] === 0) return no('zero-patch');
+	if (rec.level !== 'patch') return no('level');
+	if (optIn || rec.releaseNotes === true) return no('opt-in');
+	if (rec.majorImpact || rec.breaking) return no('breaking');
+	if (!Array.isArray(rec.items) || rec.items.length === 0) return no('empty-items');
+	for (const it of rec.items) if (!it || (it.kind !== 'fixed' && it.kind !== 'changed')) return no('kind');
+	const text = commits.map((c) => String(c)).join('\n');
+	if (/!:/.test(text) || /BREAKING[ -]CHANGE\b/.test(text)) return no('breaking-commit');
+	return { skip: true, skipReason: 'minor-patch-policy', verdict: 'skip' };
+}
+function ensurePlainShadowDir(dir) {
+	const abs = path.resolve(dir);
+	const parsed = path.parse(abs);
+	const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+	let cur = parsed.root;
+	for (const part of parts) {
+		cur = path.join(cur, part);
+		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
+		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+		if (st) {
+			if (st.isSymbolicLink() || !st.isDirectory()) return false;
+		} else {
+			try { fs.mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
+			const post = fs.lstatSync(cur);
+			if (post.isSymbolicLink() || !post.isDirectory()) return false;
+		}
+	}
+	return true;
+}
+function writeShadowFile(file, fields) {
+	let fd = null;
+	try {
+		if (!ensurePlainShadowDir(path.dirname(file))) { process.stderr.write('hookFault\n'); return; }
+		const pre = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+		if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) { process.stderr.write('hookFault\n'); return; }
+		const clean = {};
+		for (const k of Object.keys(fields).sort()) clean[k] = fields[k];
+		const rowSha256 = crypto.createHash('sha256').update(JSON.stringify(clean)).digest('hex');
+		const line = JSON.stringify({ ...fields, rowSha256 });
+		if (Buffer.byteLength(line) > 400 || /[^\x20-\x7e]/.test(line)) { process.stderr.write('hookFault\n'); return; }
+		const nof = fs.constants.O_NOFOLLOW || 0;
+		const flags = pre
+			? (fs.constants.O_APPEND | fs.constants.O_WRONLY | nof)
+			: (fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_APPEND | fs.constants.O_WRONLY | nof);
+		fd = fs.openSync(file, flags, 0o600);
+		const fst = fs.fstatSync(fd, { bigint: true });
+		if (!fst.isFile() || fst.nlink !== 1n) { process.stderr.write('hookFault\n'); return; }
+		if (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino)) { process.stderr.write('hookFault\n'); return; }
+		if (!pre) {
+			const post = fs.lstatSync(file, { bigint: true });
+			if (post.isSymbolicLink() || post.dev !== fst.dev || post.ino !== fst.ino) { process.stderr.write('hookFault\n'); return; }
+		}
+		fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
+		if (process.platform !== 'win32') { try { fs.chmodSync(file, 0o600); } catch { /* best-effort */ } }
+	} catch { process.stderr.write('hookFault\n'); } finally {
+		if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+	}
+}
+function emitPatchShadow(env, fields, repoDir = process.cwd()) {
+	try {
+		const override = env.SHADOW_EVT_0473_PATCH_NOTES || '';
+		if (env.NODE_TEST_CONTEXT && !override) return;
+		if (!override && env.KIT_SHADOW_OPT_IN !== '1' && (env.CI || env.GITHUB_ACTIONS)) return;
+		let file = override;
+		if (!file) {
+			const common = git(repoDir, 'rev-parse', '--git-common-dir');
+			if (!common || common.status !== 0 || common.error || !String(common.stdout || '').trim()) { process.stderr.write('hookFault\n'); return; }
+			file = path.join(path.resolve(repoDir, common.stdout.trim()), 'shadow', 'shadow-evt-0473-patch-notes.jsonl');
+		}
+		writeShadowFile(file, fields);
+	} catch { process.stderr.write('hookFault\n'); }
+}
+function releaseCommitRange(g, dir, ver) {
+	const failed = (r) => !r || r.status !== 0 || r.error;
+	const base = process.env.PR_BASE;
+	if (base) {
+		const shown = g(dir, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${base}^{commit}`);
+		if (failed(shown) || !String(shown.stdout || '').trim()) return { fault: true };
+		return { range: `${String(shown.stdout).trim()}..HEAD` };
+	}
+	const cur = semverParts(ver);
+	if (!cur) return { fault: true };
+	const tags = g(dir, 'tag', '--list', 'v*', '--sort=-v:refname');
+	if (failed(tags)) return { fault: true };
+	const before = (tv) => tv[0] < cur[0] || (tv[0] === cur[0] && (tv[1] < cur[1] || (tv[1] === cur[1] && tv[2] < cur[2])));
+	for (const tag of String(tags.stdout || '').replace(/\r/g, '').split('\n').map((s) => s.trim()).filter(Boolean)) {
+		const tv = semverParts(tag);
+		if (!tv || !before(tv)) continue;
+		const anc = g(dir, 'merge-base', '--is-ancestor', '--end-of-options', tag, 'HEAD');
+		if (!failed(anc)) return { range: `${tag}..HEAD` };
+	}
+	return { fault: true };
+}
+function readReleaseRecord(g, root, ver) {
+	const rel = `docs/builds/${ver}.json`;
+	const shown = g(root, 'show', '--end-of-options', `HEAD:${rel}`);
+	const headText = shown && shown.status === 0 && !shown.error ? shown.stdout : null;
+	let disk = null;
+	let fault = false;
+	try {
+		const st = fs.lstatSync(path.join(root, rel));
+		if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) fault = true;
+		else disk = fs.readFileSync(path.join(root, rel), 'utf8');
+	} catch (e) {
+		if (!e || e.code !== 'ENOENT') fault = true;
+	}
+	if (fault) return { rec: null, fault: true };
+	if (headText !== null && disk !== null && disk !== headText) return { rec: null, fault: true };
+	const text = disk !== null ? disk : headText;
+	if (text === null) return { rec: null, fault: false };
+	try {
+		const rec = JSON.parse(text);
+		if (String(rec && rec.version).replace(/^v/, '') !== ver) return { rec, fault: true };
+		return { rec, fault: false };
+	} catch {
+		return { rec: null, fault: true };
+	}
 }
 
 // The rollback latch as { fault, tripped }. Rollback is on when active === true or tripped === true; a latch where
@@ -267,7 +396,7 @@ function recordComplete(dir, tag, facts = {}) {
  * Returns:
  *     { ok, missing: [plain lines] }
  */
-export function releaseCheck({ tag, pr, project, repo, copy, installed, result, plugin, sha, workbench }, deps = {}) {
+export function releaseCheck({ tag, pr, project, repo, copy, installed, result, plugin, sha, workbench, releaseNotes }, deps = {}) {
 	const gh = deps.gh || ((args) => run('gh', args, GH_BUFFER));
 	const g = deps.git || git;
 	const log = deps.log || ((l) => process.stdout.write(`${l}\n`));
@@ -358,9 +487,28 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 	}
 	step(`tag ${tag} on the merge`, tagged);
 
+	let noteRec = null;
+	let noteFault = false;
+	if (recRoot) {
+		const read = readReleaseRecord(g, recRoot, ver);
+		noteRec = read.rec;
+		noteFault = read.fault;
+	}
+	const ranged = releaseCommitRange(g, project, ver);
+	let logFault = ranged.fault === true;
+	let noteCommits = [];
+	if (!logFault) {
+		const noteLog = g(project, 'log', '--format=%B%x1e', '--end-of-options', ranged.range);
+		if (!noteLog || noteLog.status !== 0 || noteLog.error) logFault = true;
+		else noteCommits = String(noteLog.stdout || '').split('\x1e');
+	}
+	noteFault = noteFault || logFault;
+	const noteDecision = patchNotesDecision(noteRec, { commits: noteCommits, optIn: Boolean(releaseNotes) || Boolean(noteRec && noteRec.releaseNotes), hookFault: noteFault });
+	emitPatchShadow(process.env, { at: new Date().toISOString(), canary: process.env.KIT_SHADOW_CANARY === '1', verdict: noteDecision.verdict, skipReason: noteDecision.skipReason, hookFault: noteFault }, project);
 	const rel = fetch('release', ['release', 'view', tag, '-R', slug, '--json', 'tagName,name,isDraft,body']);
 	let notes = null;
-	if (!rel) notes = big.has('release') ? TOO_BIG : `no published release notes for ${tag} (gh release view ${tag})`;
+	if (noteDecision.skip) log('SKIP (minor-patch-policy)');
+	else if (!rel) notes = big.has('release') ? TOO_BIG : `no published release notes for ${tag} (gh release view ${tag})`;
 	else if (rel.isDraft) notes = `the release notes for ${tag} are still a draft`;
 	else if (!String(rel.body || '').trim()) notes = `the release for ${tag} has no notes`;
 	else {
@@ -395,7 +543,7 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 		const liveParts = rel ? headOf(rel.body) : { head: null, rest: '' };
 		const wantV2 = wantParts.head && wantParts.head.startsWith('# ') && v2TitleOk(wantParts.head.slice(2)) ? wantParts.head.slice(2) : null;
 		const wantV1Ok = wantParts.head === null || BRANDS.some((b) => wantParts.head === `# ${b} v${ver}`);
-		step('release title and notes from the build record', uncommittedCloseout(g, recRoot, ver) || unboundVisual(recRoot, ver) || (!rel ? (big.has('release') ? TOO_BIG : 'no release to compare')
+		step('release title and notes from the build record', uncommittedCloseout(g, recRoot, ver) || unboundVisual(recRoot, ver) || (noteDecision.skip ? null : (!rel ? (big.has('release') ? TOO_BIG : 'no release to compare')
 			: want === null ? `the build record's notes could not be written (node scripts/build-record.mjs notes docs/builds/${ver}.json)`
 				: wantV2 ? (rel.name !== wantV2 ? `the release title is "${one(rel.name)}", not "${wantV2}"`
 					: liveParts.head !== `# ${wantV2}` ? `the live notes are not the ones the build record writes: live notes heading is "${one(liveParts.head || '(none)')}", not "# ${wantV2}"`
@@ -403,7 +551,7 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 				: !wantV1Ok ? `the build record's notes heading "${one(wantParts.head)}" is not a valid release heading`
 				: !brand ? `the release title is "${one(rel.name)}", not "${titles[0]}" or "${titles[1]}"`
 					: (wantParts.head !== null || liveParts.head !== null) && liveParts.head !== `# ${brand} v${ver}` ? `the live notes are not the ones the build record writes: live notes heading is "${one(liveParts.head || '(none)')}", not "# ${brand} v${ver}" (the title says ${brand})`
-					: norm(liveParts.rest) !== norm(wantParts.rest) ? `the live notes are not the ones the build record writes: publish what node scripts/build-record.mjs release docs/builds/${ver}.json writes` : null));
+					: norm(liveParts.rest) !== norm(wantParts.rest) ? `the live notes are not the ones the build record writes: publish what node scripts/build-record.mjs release docs/builds/${ver}.json writes` : null)));
 	}
 
 	const where = installed || project;
@@ -538,6 +686,7 @@ export function argsOf(argv) {
 	const o = { tag: argv[0] };
 	const FLAGS = ['--pr', '--repo', '--copy', '--installed', '--result', '--plugin', '--sha', '--workbench'];
 	for (let i = 1; i < argv.length; i++) {
+		if (argv[i] === '--release-notes') { o.releaseNotes = true; continue; }
 		if (!FLAGS.includes(argv[i])) return { why: `unknown argument ${one(argv[i])}` };
 		const v = argv[i + 1];
 		if (v === undefined || v.startsWith('--')) return { why: `${argv[i]} needs a value` };
@@ -559,7 +708,7 @@ if (isMain(import.meta.url, process.argv[1])) {
 		process.stdout.write(`MISSING --workbench <dir>: a kit release is checked with the workbench that holds ${both}.\n`);
 		process.exitCode = 1;
 	} else {
-		const r = releaseCheck({ tag: o.tag, pr: o.pr, repo: o.repo, project: process.cwd(), copy: o.copy && path.resolve(o.copy), installed: o.installed && path.resolve(o.installed), result: o.result && path.resolve(o.result), plugin: o.plugin && path.resolve(o.plugin), sha: o.sha, workbench: o.workbench && path.resolve(o.workbench) });
+		const r = releaseCheck({ tag: o.tag, pr: o.pr, repo: o.repo, project: process.cwd(), copy: o.copy && path.resolve(o.copy), installed: o.installed && path.resolve(o.installed), result: o.result && path.resolve(o.result), plugin: o.plugin && path.resolve(o.plugin), sha: o.sha, workbench: o.workbench && path.resolve(o.workbench), releaseNotes: o.releaseNotes === true });
 		process.exitCode = r.exitCode !== undefined ? r.exitCode : (r.ok ? 0 : 1);
 	}
 }

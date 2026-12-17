@@ -773,7 +773,7 @@ function pinBase({ git, gh, repo, base, cwd }) {
 function bodyFaults({ cwd, config, body, title, number = '', baseRef, git, run }) {
 	// Every title is type: subject since 1.25.0, so the body says its format, as CI's PR body job reads it: a Standard
 	// body has a "### Summary" section (the build 13 sweep: picked by its title, every Standard body met the Lean audit).
-	const name = /^### Summary$/m.test(body) ? 'pr-body-audit.mjs' : 'pr-body-audit-lean.mjs';
+	const name = /^### (Summary|Visuals)$/m.test(String(body).replace(/\r\n?/g, '\n')) ? 'pr-body-audit.mjs' : 'pr-body-audit-lean.mjs';
 	const found = baseAudit(git, baseRef, name, config);
 	if (!found) return [`${baseRef} has no ${name}, and no installed copy in ${path.join(config, 'kit-tools', 'audits')}: install the kit's user layer`];
 	try {
