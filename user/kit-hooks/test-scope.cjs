@@ -170,6 +170,10 @@ function commands(text, depth = 0) {
 	const subs = [];
 	let word = '';
 	let q = null;
+	let varBrace = 0;
+	let litBrace = 0;
+	let sbDepth = 0;
+	let cmt = null;
 	const end = () => { if (word) out[out.length - 1].push(word); word = ''; };
 	for (let i = 0; i < text.length; i++) {
 		const ch = text[i];
@@ -200,14 +204,28 @@ function commands(text, depth = 0) {
 			i = j - 1;
 			continue;
 		}
-		if (ch === '`') {
+		if (ch === '\x60') {
 			let j = i + 1;
-			for (; j < text.length && text[j] !== '`'; j++) {
-				if (text[j] === '\\' && j + 1 < text.length) j++;
+			let dqCount = 0;
+			for (; j < text.length && text[j] !== '\x60'; j++) {
+				if (text[j] === '\\' && j + 1 < text.length) { j++; continue; }
+				if (text[j] === "'") {
+					const k = text.indexOf("'", j + 1);
+					const b = text.indexOf('\x60', j + 1);
+					if (k > 0 && (b < 0 || k < b)) { j = k; continue; }
+				}
+				if (text[j] === '"') dqCount++;
 			}
-			subs.push(text.slice(i + 1, j));
-			word += text.slice(i, Math.min(j + 1, text.length));
-			i = j;
+			if (j < text.length) subs.push(text.slice(i + 1, j));
+			if (j < text.length && !(q === '"' && dqCount % 2 === 1)) {
+				word += text.slice(i, j + 1);
+				i = j;
+				continue;
+			}
+			if (text[i + 1] === '\r' && text[i + 2] === '\n') { i += 2; continue; }
+			if (text[i + 1] === '\n') { i++; continue; }
+			word += '\x60';
+			if (i + 1 < text.length) word += text[++i];
 			continue;
 		}
 		if (q) { if (ch === q) q = null; else word += ch; continue; }
@@ -216,7 +234,7 @@ function commands(text, depth = 0) {
 			word += text[++i];
 			continue;
 		}
-		if (ch === '"' || ch === "'") { q = ch; continue; }
+		if (ch === '"' || ch === "'") { if (word === '.' && !out[out.length - 1].length) end(); q = ch; continue; }
 		if (ch === ' ' || ch === '\t' || ch === '\r') { end(); continue; }
 		if (ch === '>' && text[i + 1] === '&' && /\d/.test(text[i + 2] || '')) {
 			word += `>&${text[i + 2]}`;
@@ -230,7 +248,94 @@ function commands(text, depth = 0) {
 			out.push([]);
 			continue;
 		}
-		if (';&|\n'.includes(ch)) { end(); if (out[out.length - 1].length) out.push([]); continue; }
+		if (!cmt && ch === '<' && text[i + 1] === '#') cmt = 'block';
+		else if (cmt === 'block' && ch === '#' && text[i + 1] === '>') cmt = null;
+		else if (!cmt && ch === '#' && word === '') cmt = 'line';
+		else if (cmt === 'line' && ch === '\n') cmt = null;
+		// A ${...} name is one token. A quote or backtick inside it must not open a quote or leave varBrace stuck,
+		// or the next scriptblock's } fuses onto --test. A quote in the name fails closed.
+		if (ch === '$' && text[i + 1] === '{') {
+			if (!cmt) {
+				let d = 1;
+				let j = i + 2;
+				let closed = false;
+				let risky = false;
+				for (; j < text.length && d > 0; j++) {
+					const c = text[j];
+					if (c === '\n') break;
+					if (c === '\x60') { risky = true; j++; continue; }
+					if (c === "'" || c === '"') { risky = true; continue; }
+					if (c === '{' && text[j - 1] !== '$') break;
+					if (c === '{') d++;
+					else if (c === '}') {
+						d--;
+						if (d === 0) { closed = true; j++; break; }
+					}
+				}
+				if (closed) {
+					if (risky) {
+						end();
+						if (out[out.length - 1].length) out.push([]);
+						out[out.length - 1].push(OPAQUE);
+						out.push([]);
+					} else {
+						word += text.slice(i, j);
+					}
+					i = j - 1;
+					continue;
+				}
+			}
+			word += '${';
+			i++;
+			continue;
+		}
+		if (ch === '}' && varBrace > 0) { varBrace--; word += '}'; continue; }
+		if (ch === '}' && litBrace > 0) { litBrace--; word += '}'; continue; }
+		if (ch === '{' && text[i + 1] === '}') { word += '{}'; i++; continue; }
+		if (ch === '{') {
+			const cur = out[out.length - 1];
+			const prev = word || (cur.length ? cur[cur.length - 1] : '');
+			const sbCtx = /^(?:[.&%?]|foreach-object|foreach|where-object|where|invoke-command|icm|start-job|sajb|-scriptblock|-process|-begin|-end|-filterscript)$/i.test(prev);
+			// Bash brace expansion (foo{1,2}.test.mjs, {a..c}) stays inside its word unless a scriptblock taker precedes it.
+			if (!sbCtx) {
+				let j = i + 1;
+				while (j < text.length && !/[\s;|&(){}'"`\x60]/.test(text[j])) j++;
+				if (text[j] === '}' && /,|\.\./.test(text.slice(i + 1, j))) { litBrace++; word += '{'; continue; }
+			}
+			end();
+			if (out[out.length - 1].length) out.push([]);
+			sbDepth++;
+			continue;
+		}
+		if (ch === '}') {
+			if (sbDepth > 0) { sbDepth--; end(); if (out[out.length - 1].length) out.push([]); continue; }
+			word += '}';
+			continue;
+		}
+		if (ch === '&') {
+			if (/[<>]$/.test(word) && !/#>$/.test(word)) { word += '&'; continue; }
+			end();
+			if (text[i + 1] === '&') { i++; if (out[out.length - 1].length) out.push([]); continue; }
+			if (text[i + 1] === '>') { word += '&>'; i++; continue; }
+			const cur = out[out.length - 1];
+			const atStart = !cur.length || (cur.length === 1 && /^(if|then|elif|else|while|until|do|!|\{)$/.test(cur[0]));
+			if (atStart) { cur.push('&'); continue; }
+			// PS call operator after '=', 'return', 'throw', a comment, etc.: a new command keeps '&' as its head.
+			// A Bash background '&' (only a separator or the end follows) stays a plain separator.
+			let k = i + 1;
+			while (k < text.length && (text[k] === ' ' || text[k] === '\t')) k++;
+			out.push(k >= text.length || '\r\n;)}|&'.includes(text[k]) ? [] : ['&']);
+			continue;
+		}
+		if (ch === '|') {
+			end();
+			const isOr = text[i + 1] === '|';
+			if (isOr) i++;
+			if (out[out.length - 1].length) out.push(Object.assign([], isOr ? {} : { pipedIn: true }));
+			else if (!isOr) out[out.length - 1].pipedIn = true;
+			continue;
+		}
+		if (';\n'.includes(ch)) { end(); if (out[out.length - 1].length) out.push([]); continue; }
 		word += ch;
 	}
 	end();
@@ -243,40 +348,72 @@ function commands(text, depth = 0) {
 		if (!c.length || (c.length === 1 && /^(fi|done|esac)$/.test(c[0]))) return [];
 		let at = 0;
 		while (at < c.length && /^[A-Za-z_]\w*=/.test(c[at])) at++;
+		if (raw.pipedIn) c.pipedIn = true;
+		if (at < c.length && (c[at] === '&' || c[at] === '.') && at + 1 < c.length) at++;
 		const head = c.slice(at);
 		if (!head.length) return [c];
 		const base = path.basename(posix(head[0])).replace(/\.(exe|cmd|bat)$/i, '').toLowerCase();
 		// A payload with a substitution is also asked as opaque: the hook cannot see what the substitution prints.
 		const opaque = (p) => (/\$\(|`/.test(p) ? [[OPAQUE, p]] : []);
-		if (/^(eval|invoke-expression|iex)$/.test(base) && head.length > 1) {
-			const payload = head.slice(1).join(' ');
-			return [...opaque(payload), ...commands(payload, depth + 1)];
+		const markExec = (list, isEval = false) => list.map((sub) => Object.assign(sub, isEval ? { execCtx: true, evalCtx: true } : { execCtx: true }));
+		if (/^(eval|invoke-expression|iex)$/.test(base)) {
+			let rest = head.slice(1);
+			if (base === 'eval') {
+				while (rest.length && rest[0] === '--') rest.shift();
+			} else {
+				const cleaned = [];
+				for (let j = 0; j < rest.length; j++) {
+					const tok = rest[j];
+					const ci = tok.indexOf(':');
+					if (ci > 1 && isPwshCmdFlag(tok.slice(0, ci))) {
+						const rhs = tok.slice(ci + 1);
+						if (rhs) cleaned.push(rhs);
+						continue;
+					}
+					if (isPwshCmdFlag(tok)) continue;
+					if (/^-(?:ea|erroraction|ev|errorvariable|ov|outvariable|ob|outbuffer|pv|pipelinevariable|wa|warningaction|wv|warningvariable|infa|informationaction|iv|informationvariable|pa|progressaction)(?::[\s\S]*)?$/i.test(tok)) {
+						if (!tok.includes(':')) j++;
+						continue;
+					}
+					if (/^-(?:verbose|debug|vb|db|whatif|confirm)(?::[\s\S]*)?$/i.test(tok)) continue;
+					cleaned.push(tok);
+				}
+				rest = cleaned;
+			}
+			if (!rest.length) return [[OPAQUE, base]];
+			const payload = rest.join(' ');
+			const extra = rest[0].startsWith('-') && rest.length > 1 ? markExec(commands(rest.slice(1).join(' '), depth + 1), true) : [];
+			return [...opaque(payload), ...markExec(commands(payload, depth + 1), true), ...extra];
 		}
 		if (/^(ba|z|da|k)?sh$/.test(base)) {
 			const k = head.findIndex((w, j) => j > 0 && /^-\w*c$/.test(w));
-			if (k > 0 && head[k + 1]) return [c.slice(0, at + k), ...opaque(head[k + 1]), ...commands(head[k + 1], depth + 1)];
+			if (k > 0 && head[k + 1] && head[k + 1] !== '-') return [c.slice(0, at + k), ...opaque(head[k + 1]), ...markExec(commands(head[k + 1], depth + 1))];
+			if (raw.pipedIn) return [[OPAQUE, base]];
 		}
 		if (/^(pwsh|powershell)$/.test(base)) {
 			const enc = head.findIndex((w, j) => j > 0 && isPwshEncFlag(w));
 			if (enc > 0 && head[enc + 1]) {
 				const decoded = decodePwshEncoded(head[enc + 1]);
-				if (decoded !== null) return [c.slice(0, at + enc), ...commands(decoded, depth + 1)];
+				if (decoded !== null) return [c.slice(0, at + enc), ...markExec(commands(decoded, depth + 1))];
 			}
 			const k = head.findIndex((w, j) => j > 0 && isPwshCmdFlag(w));
 			if (k > 0 && head.length > k + 1) {
 				const payload = head.slice(k + 1).join(' ');
-				return [c.slice(0, at + k), ...opaque(payload), ...commands(payload, depth + 1)];
+				if (payload.trim() === '-' && raw.pipedIn) return [[OPAQUE, base]];
+				return [c.slice(0, at + k), ...opaque(payload), ...markExec(commands(payload, depth + 1))];
 			}
+			if (raw.pipedIn) return [[OPAQUE, base]];
 		}
 		if (base === 'cmd') {
 			const k = head.findIndex((w, j) => j > 0 && /^\/[ck]$/i.test(w));
-			if (k > 0 && head.length > k + 1) return [c.slice(0, at + k), ...commands(head.slice(k + 1).join(' '), depth + 1)];
+			if (k > 0 && head.length > k + 1) return [c.slice(0, at + k), ...markExec(commands(head.slice(k + 1).join(' '), depth + 1))];
 			// A glued switch (cmd /c"node --test") leaves its payload in the same word as the switch.
 			const g = head.findIndex((w, j) => j > 0 && /^\/[ck]./i.test(w));
 			if (g > 0) {
 				const payload = [head[g].slice(2), ...head.slice(g + 1)].join(' ').trim();
-				if (payload) return [c.slice(0, at + g), ...commands(payload, depth + 1)];
+				if (payload) return [c.slice(0, at + g), ...markExec(commands(payload, depth + 1))];
 			}
+			if (raw.pipedIn) return [[OPAQUE, base]];
 		}
 		if (base === 'find') {
 			const extra = [];
@@ -387,10 +524,25 @@ function measureFault(rest) {
  * What one simple command runs, as a test run: null when it is not one; else { what, files, namedOne? } where files is
  * the list of test paths it names (empty: the whole suite), or { what, never } for a run that is always asked.
  */
-function testRun(words, vars = null) {
+const PS_INVOKE_MEMBER = /^(?:\w*invoke\w*|start|eval|exec\w*|run\w*|call|createscriptblock|invokescript|getsteppablepipeline|addscript|addcommand|newscriptblock)$/i;
+const PS_PURE_VALUE_EXPR = /^\$[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[(?:\d+|'[^'\r\n]*')\])*$/;
+function testRun(words, vars = null, opts = null) {
 	let w = words.slice();
+	const execCtx = Boolean(words && words.execCtx);
+	const evalCtx = Boolean(words && words.evalCtx);
+	const nextIsParen = Boolean(opts && opts.nextIsParen);
+	const memberAfterParen = Boolean(opts && opts.memberAfterParen);
+	const pipedIn = Boolean(words && words.pipedIn);
+	let calledViaOp = false;
 	if (w[0] === OPAQUE) return { what: 'eval or shell command with command substitution', never: true };
 	while (w.length && /^[A-Za-z_]\w*=/.test(w[0])) w.shift();
+	if (w[0] === '&' || w[0] === '.') {
+		if (w.length === 1) {
+			return nextIsParen ? { what: `${w[0]} (...) dynamic invocation`, never: true } : null;
+		}
+		calledViaOp = true;
+		w.shift();
+	}
 	for (;;) {
 		if (!w.length) return null;
 		const p0 = path.basename(posix(w[0])).replace(/\.(exe|cmd|bat)$/i, '').toLowerCase();
@@ -416,21 +568,87 @@ function testRun(words, vars = null) {
 	}
 	if (!w.length) return null;
 
+	// Fail-closed on backtick-escaped or backtick-substituted program names (e.g. i`ex, st`art).
+	if (/`/.test(w[0])) {
+		return { what: `${w[0]} (backtick-escaped or substituted program)`, never: true };
+	}
+	// Fail-closed when eval/iex/Invoke-Expression carries any tainted or unresolved variable anywhere in its tokens.
+	if (evalCtx && w.some((tok) => /[$`%!]/.test(tok) && (hasTaintedVar(tok, vars) || expandVarToken(tok, vars) === null))) {
+		return { what: `${w.join(' ')} (dynamic eval/iex variable)`, never: true };
+	}
+	// Fail-closed on static .NET method calls like [System.Diagnostics.Process]::Start(...).
+	if (/^\[[^\]]+\]::[A-Za-z_]\w*$/.test(w[0])) {
+		return { what: `${w[0]} (static .NET invocation)`, never: true };
+	}
+	// Fail-closed on chained dynamic invocation methods like (Get-Command node).Invoke(...), [0].Invoke(...), or .'Invoke'().
+	if (nextIsParen && /^(?:\[[^\]]*\])*(?:\.[A-Za-z_]\w*)+$/.test(w[0]) && PS_INVOKE_MEMBER.test(w[0].slice(w[0].lastIndexOf('.') + 1))) {
+		return { what: `${w[0]}(...) (chained method invocation)`, never: true };
+	}
+	if (nextIsParen && w[0].startsWith('.') && /[$`'"%!]/.test(w[0])) {
+		return { what: `${w[0]}(...) (dynamic member invocation)`, never: true };
+	}
+	if (calledViaOp && nextIsParen && PS_INVOKE_MEMBER.test(w[0])) {
+		return { what: `${w[0]}(...) (quoted member invocation)`, never: true };
+	}
+	// Fail-closed on ForEach-Object member invocation: $x | % Invoke, -MemberName:Invoke, or % -MemberName ('Inv'+'oke').
+	const p0m = path.basename(posix(w[0])).toLowerCase();
+	if (p0m === '%' || p0m === 'foreach-object' || (p0m === 'foreach' && pipedIn)) {
+		const rest = w.slice(1);
+		const memberArg = (a) => {
+			if (/[$`]/.test(a)) return true;
+			if (a.startsWith('-')) {
+				const ci = a.indexOf(':');
+				return ci >= 0 && PS_INVOKE_MEMBER.test(a.slice(ci + 1));
+			}
+			return PS_INVOKE_MEMBER.test(a);
+		};
+		if ((nextIsParen && rest.every((a) => a.startsWith('-'))) || rest.some(memberArg)) {
+			return { what: `${w[0]} ${rest.join(' ')} (member invocation)`, never: true };
+		}
+	}
 	// Fail-closed on variable programs that resolve to or resemble a test runner.
 	if (/[$`%!]/.test(w[0])) {
+		if (nextIsParen && w[0].startsWith('$')) {
+			return { what: `${w[0]}(...) (method invocation)`, never: true };
+		}
+		const varNames = extractVarNames(w[0]);
+		const isPsPureValue = (
+			!calledViaOp &&
+			!execCtx &&
+			!nextIsParen &&
+			!memberAfterParen &&
+			w.length === 1 &&
+			PS_PURE_VALUE_EXPR.test(w[0]) &&
+			vars && vars.psOnly &&
+			varNames.length > 0 &&
+			varNames.every((n) => vars.psOnly.has(n))
+		);
 		if (hasTaintedVar(w[0], vars)) {
+			if (isPsPureValue) return null;
 			return { what: `${w[0]} (tainted variable program)`, never: true };
 		}
 		const expanded = expandVarToken(w[0], vars);
 		if (expanded !== null) {
 			const parts = expanded.trim().split(/\s+/).filter(Boolean);
+			const resolvedProg = path.basename(posix(parts[0] || '')).replace(/\.(exe|cmd|bat)$/i, '').toLowerCase();
+			if (parts.length && (pipedIn || calledViaOp) && /^(?:iex|invoke-expression|eval|pwsh|powershell|cmd|(?:ba|z|da|k)?sh)$/.test(resolvedProg)) {
+				return { what: `${w[0]} (${resolvedProg} piped or call-operator shell)`, never: true };
+			}
 			const nextVars = vars ? new Map(vars) : null;
 			if (nextVars) {
 				if (vars.tainted) nextVars.tainted = vars.tainted;
-				for (const n of extractVarNames(w[0])) nextVars.delete(n);
+				if (vars.psOnly) nextVars.psOnly = vars.psOnly;
+				for (const n of varNames) nextVars.delete(n);
 			}
-			const resolved = parts.length ? testRun([...parts, ...w.slice(1)], nextVars) : null;
+			const expandedWords = [...parts, ...w.slice(1)];
+			if (pipedIn) expandedWords.pipedIn = true;
+			if (execCtx) expandedWords.execCtx = true;
+			if (evalCtx) expandedWords.evalCtx = true;
+			const resolved = parts.length ? testRun(expandedWords, nextVars, opts) : null;
 			return resolved ? { what: `${w[0]} (${resolved.what})`, never: true } : null;
+		}
+		if (calledViaOp || execCtx) {
+			return { what: `${w[0]} (unresolved dynamic invocation)`, never: true };
 		}
 		if (/^%[^%]+%$|^![^!]+!$/.test(w[0])) return { what: `${w[0]} (unresolved cmd variable)`, never: true };
 		const tail = path.basename(posix(w[0]));
@@ -458,6 +676,18 @@ function testRun(words, vars = null) {
 	}
 	// A powershell that reaches here still holds an encoded command the unwrap could not read: asked, never run.
 	if ((prog === 'powershell' || prog === 'pwsh') && args.some((a) => isPwshEncFlag(a))) return { what: `${prog} encoded command`, never: true };
+	if ((prog === 'powershell' || prog === 'pwsh') && nextIsParen && args.some((a) => isPwshCmdFlag(a))) return { what: `${prog} -c (...) dynamic command`, never: true };
+	if (/^(start-process|saps|start)$/.test(prog)) {
+		const spBare = (a) => a.replace(/^-[A-Za-z_][A-Za-z0-9_-]*:/, '');
+		if (pipedIn || nextIsParen || args.some((a) => /[$`%!]/.test(a) || /^(node|npm|pnpm|yarn|bun|npx|pnpx|bunx|pwsh|powershell|cmd|bash|sh|zsh|dash|ksh|wsl|vitest|jest|mocha|pytest|python|python3|py|cargo|go|deno|tsx|dotnet)$/i.test(path.basename(posix(spBare(a))).replace(/\.(exe|cmd|bat)$/i, '')) || /--test\b/i.test(spBare(a)) || TEST_FILE.test(posix(spBare(a))))) {
+			return { what: `${prog} (dynamic process launch)`, never: true };
+		}
+	}
+	if (/^(invoke-command|icm)$/.test(prog)) {
+		if (pipedIn || nextIsParen || args.some((a) => /[$`%!]/.test(a) || TEST_FILE.test(posix(a)))) {
+			return { what: `${prog} (dynamic invocation)`, never: true };
+		}
+	}
 	const files = (list) => list.filter((a, k) => !a.startsWith('-') && !(k > 0 && VALUED.test(list[k - 1])) && !a.includes('=') && !/^(?:\d*[<>]|&>)/.test(a) && !(k > 0 && REDIRECT.test(list[k - 1]))).map((a) => gitBashPath(a, process.platform));
 	const finish = (r) => (r && r.files && r.files.some((f) => f.includes('{}')) ? { what: `${r.what} via find -exec`, never: true } : r);
 
@@ -946,21 +1176,80 @@ function denyScope(what, changed) {
 	};
 }
 
+function stripPsBackticks(text) {
+	let out = '';
+	let q = null;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (q === "'") { if (ch === "'") q = null; out += ch; continue; }
+		if (q === '"' && ch === '\\' && i + 1 < text.length) { out += ch + text[++i]; continue; }
+		if (ch === '`') {
+			if (text[i + 1] === '\r' && text[i + 2] === '\n') { i += 2; continue; }
+			if (text[i + 1] === '\n') { i++; continue; }
+			if (i + 1 < text.length) {
+				const nx = text[++i];
+				out += (nx === '"' || nx === "'" || nx === ';') ? `\\${nx}` : nx;
+			}
+			continue;
+		}
+		if (q === '"') { if (ch === '"') q = null; out += ch; continue; }
+		if (ch === '"' || ch === "'") { q = ch; out += ch; continue; }
+		out += ch;
+	}
+	return out;
+}
+function stripQuotesAndComments(text) {
+	let out = '';
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (ch === "'") { const j = text.indexOf("'", i + 1); out += "''"; if (j < 0) break; i = j; continue; }
+		if (ch === '"') {
+			let j = i + 1;
+			for (; j < text.length && text[j] !== '"'; j++) { if ((text[j] === '\\' || text[j] === '`') && j + 1 < text.length) j++; }
+			out += '""';
+			if (j >= text.length) break;
+			i = j;
+			continue;
+		}
+		if (ch === '<' && text[i + 1] === '#') { const j = text.indexOf('#>', i + 2); if (j < 0) break; i = j + 1; out += ' '; continue; }
+		if (ch === '#' && (i === 0 || /[\s;{}|&(]/.test(text[i - 1]))) { const j = text.indexOf('\n', i); if (j < 0) break; i = j - 1; continue; }
+		out += ch;
+	}
+	return out;
+}
 function check(input) {
 	if (process.env.CI) return null;
 	const command = input && input.tool_input && input.tool_input.command;
 	if (typeof command !== 'string') return null;
 	const cwd = String(input.cwd || process.cwd());
+	const runs = [];
+	const scan = (src) => {
 	let here = cwd;
 	const dirStack = [];
 	const vars = new Map();
 	vars.tainted = new Set();
-	const setVar = (name, op, rawVal) => {
-		let val = String(rawVal || '');
-		const refs = extractVarNames(val);
-		if (refs.some((n) => vars.tainted.has(n))) {
+	vars.psOnly = new Set();
+	vars.bashTainted = new Set();
+	vars.bashWritten = new Set();
+	vars.opaqueWrite = false;
+	const srcBare = stripQuotesAndComments(src);
+	const psForeachAdjacent = (name) => new RegExp(/(?:^|[\n;{}|&(])[ \t]*(?::[A-Za-z_]\w*[ \t]+)?foreach[ \t]*\([ \t]*\$/.source + name + /[ \t]+in(?![\w-])/.source, 'i').test(srcBare);
+	const setVar = (name, op, rawVal, isPs = false) => {
+		if (!isPs) { vars.bashWritten.add(name); vars.psOnly.delete(name); }
+		if (isPs && vars.bashTainted.has(name)) {
 			vars.tainted.add(name);
 			vars.delete(name);
+			vars.psOnly.delete(name);
+			return;
+		}
+		let val = String(rawVal || '');
+		const refs = extractVarNames(val);
+		const taintedRefs = refs.filter((n) => vars.tainted.has(n));
+		if (taintedRefs.length) {
+			vars.tainted.add(name);
+			vars.delete(name);
+			if (isPs && !vars.bashWritten.has(name) && !vars.opaqueWrite && taintedRefs.every((n) => vars.psOnly.has(n))) vars.psOnly.add(name);
+			else { vars.psOnly.delete(name); if (!isPs) vars.bashTainted.add(name); }
 			return;
 		}
 		if (refs.length) {
@@ -971,12 +1260,14 @@ function check(input) {
 		}
 		if (op === '+=') {
 			if (vars.tainted.has(name)) {
+				if (!isPs) { vars.psOnly.delete(name); vars.bashTainted.add(name); }
 				vars.delete(name);
 				return;
 			}
 			vars.set(name, (vars.get(name) || '') + val);
 		} else {
 			vars.tainted.delete(name);
+			vars.psOnly.delete(name);
 			vars.set(name, val);
 		}
 	};
@@ -985,8 +1276,27 @@ function check(input) {
 			? tokens.filter((_, idx) => idx % 2 === 0).join('')
 			: tokens.join(' ')
 	);
-	const runs = [];
-	for (const words of commands(command)) {
+	const cmdList = commands(src);
+	for (let idx = 0; idx < cmdList.length; idx++) {
+		const words = cmdList[idx];
+		{
+			// Record every Bash write site (prefix/plain NAME=, read, mapfile, readarray, declare family, export, printf -v, for, select, getopts)
+			// so no name a Bash write touched can later be marked PowerShell-only; source/. of a file may write any name.
+			let a = 0;
+			while (a < words.length && /^[A-Za-z_]\w*\+?=/.test(words[a])) { const n = /^[A-Za-z_]\w*/.exec(words[a])[0]; vars.bashWritten.add(n); vars.psOnly.delete(n); a++; }
+			const cw = String(words[a] || '').toLowerCase();
+			if (/^(read|mapfile|readarray|declare|local|typeset|readonly|export|printf|for|select|getopts)$/.test(cw)) {
+				if (cw === 'mapfile' || cw === 'readarray') { vars.bashWritten.add('MAPFILE'); vars.psOnly.delete('MAPFILE'); }
+				for (let k = a + 1; k < words.length; k++) {
+					const t = words[k];
+					if (/^(?:\d*(?:<<<|<<-?|<>|>>|>\||<&|>&|<|>)|&>>?)$/.test(t)) { k++; continue; }
+					if (/^(?:\d*[<>]|&>)/.test(t)) continue;
+					const m = /^-v([A-Za-z_]\w*)/.exec(t) || /^([A-Za-z_]\w*)(?:\[[^\]]*\])?(?:\+?=[\s\S]*)?$/.exec(t);
+					if (m) { vars.bashWritten.add(m[1]); vars.psOnly.delete(m[1]); }
+				}
+			}
+			if ((cw === 'source' || cw === '.') && words.length > a + 1) vars.opaqueWrite = true;
+		}
 		if (words.length === 1 && words[0] === '(') { dirStack.push(here); continue; }
 		if (words.length === 1 && words[0] === ')') { if (dirStack.length) here = dirStack.pop(); continue; }
 		if (/^(cd|pushd|popd|Set-Location|sl)$/i.test(words[0])) {
@@ -1002,13 +1312,13 @@ function check(input) {
 		}
 		if (/^\$(?:env:)?[A-Za-z_]\w*$/i.test(words[0]) && (words[1] === '=' || words[1] === '+=')) {
 			const name = words[0].replace(/^\$(?:env:)?/i, '');
-			setVar(name, words[1], psRhs(words.slice(2)));
+			setVar(name, words[1], psRhs(words.slice(2)), true);
 			continue;
 		}
 		const psGlue = /^\$(?:env:)?([A-Za-z_]\w*)(\+?=)([\s\S]*)$/i.exec(words[0]);
 		if (psGlue) {
 			const rest = psGlue[3] ? [psGlue[3], ...words.slice(1)] : words.slice(1);
-			setVar(psGlue[1], psGlue[2], psRhs(rest));
+			setVar(psGlue[1], psGlue[2], psRhs(rest), true);
 			continue;
 		}
 		if (/^export$/i.test(words[0]) && words.length > 1) {
@@ -1028,10 +1338,12 @@ function check(input) {
 				}
 				const m = /^([A-Za-z_]\w*)(\+?=)([\s\S]*)$/.exec(w);
 				if (m) {
-					if (isNameref) { vars.tainted.add(m[1]); vars.delete(m[1]); }
+					if (isNameref) { vars.tainted.add(m[1]); vars.bashTainted.add(m[1]); vars.psOnly.delete(m[1]); vars.delete(m[1]); }
 					else setVar(m[1], m[2], m[3]);
 				} else if (/^[A-Za-z_]\w*$/.test(w) && (isNameref || words[0].toLowerCase() === 'local')) {
 					vars.tainted.add(w);
+					vars.bashTainted.add(w);
+					vars.psOnly.delete(w);
 					vars.delete(w);
 				}
 			}
@@ -1040,12 +1352,20 @@ function check(input) {
 		if (/^for$/i.test(words[0]) && /^[A-Za-z_]\w*$/.test(words[1] || '')) {
 			vars.delete(words[1]);
 			vars.tainted.add(words[1]);
+			vars.bashTainted.add(words[1]);
+			vars.psOnly.delete(words[1]);
 			continue;
 		}
+		// PS foreach header: 'foreach' must be the LAST word of the command two back, '(' alone between, the raw text
+		// (quotes and comments blanked) must hold 'foreach (' adjacent with no separator, and no earlier Bash write.
+		const prevCmd = idx >= 2 ? cmdList[idx - 2] : null;
+		const isPsForeachHdr = Boolean(prevCmd) && prevCmd.length > 0 && /^foreach$/i.test(prevCmd[prevCmd.length - 1]) && cmdList[idx - 1].length === 1 && cmdList[idx - 1][0] === '(';
 		if (/^\$[A-Za-z_]\w*$/.test(words[0]) && /^in$/i.test(words[1] || '')) {
 			const name = words[0].slice(1);
 			vars.delete(name);
 			vars.tainted.add(name);
+			if (isPsForeachHdr && psForeachAdjacent(name) && !vars.bashTainted.has(name) && !vars.bashWritten.has(name) && !vars.opaqueWrite) vars.psOnly.add(name);
+			else vars.psOnly.delete(name);
 			continue;
 		}
 		// Skip leading KEY=VAL prefixes before checking printf -v or read.
@@ -1056,11 +1376,11 @@ function check(input) {
 			for (let k = cmdAt + 1; k < words.length; k++) {
 				if (words[k] === '-v' && words[k + 1]) {
 					const vn = words[k + 1].replace(/\[.*$/, '');
-					if (/^[A-Za-z_]\w*$/.test(vn)) { vars.delete(vn); vars.tainted.add(vn); }
+					if (/^[A-Za-z_]\w*$/.test(vn)) { vars.delete(vn); vars.tainted.add(vn); vars.bashTainted.add(vn); vars.psOnly.delete(vn); }
 					break;
 				}
 				const vm = /^-v([A-Za-z_]\w*)(?:\[|$)/.exec(words[k]);
-				if (vm) { vars.delete(vm[1]); vars.tainted.add(vm[1]); break; }
+				if (vm) { vars.delete(vm[1]); vars.tainted.add(vm[1]); vars.bashTainted.add(vm[1]); vars.psOnly.delete(vm[1]); break; }
 			}
 			continue;
 		}
@@ -1071,7 +1391,7 @@ function check(input) {
 				if (/^-[dinNptu]$/.test(w)) { k++; continue; }
 				if (w.startsWith('-')) continue;
 				const vn = w.replace(/\[.*$/, '');
-				if (/^[A-Za-z_]\w*$/.test(vn)) { vars.delete(vn); vars.tainted.add(vn); }
+				if (/^[A-Za-z_]\w*$/.test(vn)) { vars.delete(vn); vars.tainted.add(vn); vars.bashTainted.add(vn); vars.psOnly.delete(vn); }
 			}
 			continue;
 		}
@@ -1084,8 +1404,18 @@ function check(input) {
 			if (eq > 0) setVar(joined.slice(0, eq).trim().replace(/^"/, ''), '=', joined.slice(eq + 1).replace(/"$/, ''));
 			continue;
 		}
-		const r = testRun(words, vars);
+		const nextIsParen = idx + 1 < cmdList.length && cmdList[idx + 1].length === 1 && cmdList[idx + 1][0] === '(';
+		let nx = idx + 1;
+		while (nx < cmdList.length && cmdList[nx].length === 1 && cmdList[nx][0] === ')') nx++;
+		const memberAfterParen = nx > idx + 1 && nx < cmdList.length && /^[.[]/.test(String(cmdList[nx][0] || ''));
+		const r = testRun(words, vars, { nextIsParen, memberAfterParen });
 		if (r) runs.push({ ...r, from: here });
+	}
+	};
+	scan(command);
+	if (command.includes('`')) {
+		const unescaped = stripPsBackticks(command);
+		if (unescaped !== command) scan(unescaped);
 	}
 	if (!runs.length) return null;
 
