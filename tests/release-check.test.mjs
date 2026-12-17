@@ -8,8 +8,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import kitTemp from '../project/.claude/kit-temp.cjs';
-import { releaseCheck, argsOf, repoOf } from '../project/.claude/release-check.mjs';
+import { releaseCheck, argsOf, repoOf, patchNotesDecision, writeShadowFile } from '../project/.claude/release-check.mjs';
 import { ciWait } from '../project/.claude/ci-wait.mjs';
 
 kitTemp.sessionRoot();
@@ -1214,6 +1215,9 @@ test('cutover manifest parity grandfathers <=2.2.x, observes missing or corrupt 
 
 // why: catches a pure fixed or changed 2.3.2 patch still demanding GitHub release notes
 test('a pure fixed or changed 2.3.2 patch skips GitHub release notes and logs SKIP (minor-patch-policy)', () => {
+	const prevBase = process.env.PR_BASE;
+	delete process.env.PR_BASE;
+	try {
 	const rec = {
 		version: '2.3.2', level: 'patch', date: '2026-12-16', area: 'Notes', title: 'fix: skip notes on a quiet patch',
 		headline: 'A quiet patch.', buildTitle: 'Quiet Patch',
@@ -1226,7 +1230,8 @@ test('a pure fixed or changed 2.3.2 patch skips GitHub release notes and logs SK
 		sh(t.work, 'tag', 'v2.3.2');
 		fs.mkdirSync(path.join(t.project, 'docs', 'builds'), { recursive: true });
 		fs.writeFileSync(path.join(t.project, 'docs', 'builds', '2.3.2.json'), JSON.stringify({ ...rec, ...over }));
-		if (commit) sh(t.work, 'commit', '--allow-empty', '-qm', commit);
+		sh(t.project, 'commit', '--allow-empty', '-qm', 'fix: quiet');
+		if (commit) sh(t.project, 'commit', '--allow-empty', '-qm', commit);
 		t.opts.tag = 'v2.3.2';
 		t.facts.release = null;
 		const shadow = path.join(t.project, 'shadow-evt-0473-patch-notes.jsonl');
@@ -1250,7 +1255,10 @@ test('a pure fixed or changed 2.3.2 patch skips GitHub release notes and logs SK
 	assert.equal(row.skipReason, 'minor-patch-policy');
 	assert.equal(row.hookFault, false);
 	assert.equal(row.rollbackLatchPath, undefined);
-	assert.match(row.rowSha256, /^[0-9a-f]{64}$/);
+	const { rowSha256, ...rest } = row;
+	const ordered = {};
+	for (const k of Object.keys(rest).sort()) ordered[k] = rest[k];
+	assert.equal(rowSha256, crypto.createHash('sha256').update(JSON.stringify(ordered)).digest('hex'));
 	assert.ok(Buffer.byteLength(JSON.stringify(row)) <= 400);
 	const kept = arm({ items: [{ id: 'S1', kind: 'security', text: 'A token was logged.', evidence: 'tests/s.test.mjs', reach: 'kit' }] }, null);
 	assert.doesNotMatch(kept.lines, /SKIP \(minor-patch-policy\)/);
@@ -1276,10 +1284,44 @@ test('a pure fixed or changed 2.3.2 patch skips GitHub release notes and logs SK
 	const hyphenRun = releaseCheck(hyphen.opts, hyphen.deps);
 	assert.doesNotMatch(hyphen.lines.join('\n'), /SKIP \(minor-patch-policy\)/);
 	assert.match(hyphenRun.missing.join('\n'), /release notes/);
+	const empty = setup();
+	fs.mkdirSync(path.join(empty.project, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(empty.project, 'docs', 'builds', '2.3.2.json'), JSON.stringify(rec));
+	empty.opts.tag = 'v2.3.2';
+	empty.facts.release = null;
+	const emptyRun = releaseCheck(empty.opts, empty.deps);
+	assert.doesNotMatch(empty.lines.join('\n'), /SKIP \(minor-patch-policy\)/);
+	assert.equal(emptyRun.ok, false);
+	assert.match(emptyRun.missing.join('\n'), /release notes/);
+	const crlf = setup();
+	sh(crlf.work, 'tag', 'v2.3.2');
+	const pretty = `${JSON.stringify(rec, null, 2)}\n`;
+	fs.mkdirSync(path.join(crlf.project, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(crlf.project, 'docs', 'builds', '2.3.2.json'), pretty);
+	sh(crlf.project, 'add', 'docs/builds/2.3.2.json');
+	sh(crlf.project, 'commit', '-qm', 'fix: quiet');
+	fs.writeFileSync(path.join(crlf.project, 'docs', 'builds', '2.3.2.json'), pretty.replace(/\n/g, '\r\n'));
+	crlf.opts.tag = 'v2.3.2';
+	crlf.facts.release = null;
+	const crlfRun = releaseCheck(crlf.opts, crlf.deps);
+	assert.match(crlf.lines.join('\n'), /SKIP \(minor-patch-policy\)/, crlf.lines.join('\n'));
+	assert.equal(crlfRun.ok, true, crlf.lines.join('\n'));
+	const quietRec = { version: '2.3.2', level: 'patch', items: [{ kind: 'fixed' }, { kind: 'changed' }] };
+	for (const msg of ['Breaking-Change: drops the router', 'breaking change: drops the router', 'BREAKING  CHANGE: drops the router', 'BREAKING\tCHANGE: drops the router', `BREAKING${String.fromCharCode(0x1e)}CHANGE: drops the router`]) {
+		const decided = patchNotesDecision(quietRec, { commits: [`fix: tidy\n\n${msg}\n`] });
+		assert.equal(decided.skip, false, msg);
+		assert.equal(decided.skipReason, 'breaking-commit', msg);
+	}
+	} finally {
+		if (prevBase === undefined) delete process.env.PR_BASE; else process.env.PR_BASE = prevBase;
+	}
 });
 
 // why: a quiet patch must not skip when the record, the log, or the release-notes flag says the notes are still required
 test('release notes skip fails closed on a version conflict, a log error, and --release-notes', () => {
+	const prevBase = process.env.PR_BASE;
+	delete process.env.PR_BASE;
+	try {
 	const flagged = argsOf(['v2.3.2', '--pr', '5', '--release-notes']);
 	assert.equal(flagged.why, undefined);
 	assert.equal(flagged.releaseNotes, true);
@@ -1296,25 +1338,34 @@ test('release notes skip fails closed on a version conflict, a log error, and --
 		const t = setup();
 		fs.mkdirSync(path.join(t.project, 'docs', 'builds'), { recursive: true });
 		fs.writeFileSync(path.join(t.project, 'docs', 'builds', '2.3.2.json'), JSON.stringify({ ...rec, ...over }));
+		sh(t.project, 'commit', '--allow-empty', '-qm', 'fix: quiet');
 		t.opts.tag = 'v2.3.2';
 		t.facts.release = null;
 		return t;
 	};
 	const mismatch = plant({ version: '9.9.9' });
-	releaseCheck(mismatch.opts, mismatch.deps);
+	const mismatchRun = releaseCheck(mismatch.opts, mismatch.deps);
 	assert.doesNotMatch(mismatch.lines.join('\n'), /SKIP \(minor-patch-policy\)/, mismatch.lines.join('\n'));
+	assert.equal(mismatchRun.ok, false);
+	assert.match(mismatchRun.missing.join('\n'), /release notes/);
 	const loose = plant({ version: '2.3.2 ' });
-	releaseCheck(loose.opts, loose.deps);
+	const looseRun = releaseCheck(loose.opts, loose.deps);
 	assert.doesNotMatch(loose.lines.join('\n'), /SKIP \(minor-patch-policy\)/);
+	assert.equal(looseRun.ok, false);
+	assert.match(looseRun.missing.join('\n'), /release notes/);
 	const conflict = plant({});
 	sh(conflict.project, 'add', 'docs/builds/2.3.2.json');
 	sh(conflict.project, 'commit', '-qm', 'fix: record');
 	fs.writeFileSync(path.join(conflict.project, 'docs', 'builds', '2.3.2.json'), JSON.stringify({ ...rec, headline: 'A different quiet patch.' }));
-	releaseCheck(conflict.opts, conflict.deps);
+	const conflictRun = releaseCheck(conflict.opts, conflict.deps);
 	assert.doesNotMatch(conflict.lines.join('\n'), /SKIP \(minor-patch-policy\)/, conflict.lines.join('\n'));
+	assert.equal(conflictRun.ok, false);
+	assert.match(conflictRun.missing.join('\n'), /release notes/);
 	const opted = plant({});
-	releaseCheck({ ...opted.opts, releaseNotes: true }, opted.deps);
+	const optedRun = releaseCheck({ ...opted.opts, releaseNotes: true }, opted.deps);
 	assert.doesNotMatch(opted.lines.join('\n'), /SKIP \(minor-patch-policy\)/);
+	assert.equal(optedRun.ok, false);
+	assert.match(optedRun.missing.join('\n'), /release notes/);
 	const overflow = plant({});
 	overflow.deps.git = (dir, ...args) => args[0] === 'log' ? { status: null, error: { code: 'ENOBUFS' }, stdout: '' } : spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
 	const overflowRun = releaseCheck(overflow.opts, overflow.deps);
@@ -1339,11 +1390,63 @@ test('release notes skip fails closed on a version conflict, a log error, and --
 	assert.deepEqual(fs.readdirSync(path.join(real, 'scratch')), []);
 	const plain = setup();
 	const prevTest = process.env.NODE_TEST_CONTEXT;
+	const prevCi = process.env.CI;
+	const prevGha = process.env.GITHUB_ACTIONS;
+	const prevOptPlain = process.env.KIT_SHADOW_OPT_IN;
+	const prevShadowPlain = process.env.SHADOW_EVT_0473_PATCH_NOTES;
 	delete process.env.NODE_TEST_CONTEXT;
 	delete process.env.SHADOW_EVT_0473_PATCH_NOTES;
-	try { releaseCheck(plain.opts, plain.deps); }
-	finally { if (prevTest === undefined) delete process.env.NODE_TEST_CONTEXT; else process.env.NODE_TEST_CONTEXT = prevTest; }
+	delete process.env.KIT_SHADOW_OPT_IN;
+	delete process.env.GITHUB_ACTIONS;
 	const common = sh(plain.project, 'rev-parse', '--git-common-dir');
-	assert.equal(fs.existsSync(path.resolve(plain.project, common, 'shadow', 'shadow-evt-0473-patch-notes.jsonl')), true);
+	const shadowFile = path.resolve(plain.project, common, 'shadow', 'shadow-evt-0473-patch-notes.jsonl');
+	try {
+		process.env.CI = '1';
+		releaseCheck(plain.opts, plain.deps);
+		assert.equal(fs.existsSync(shadowFile), false);
+		delete process.env.CI;
+		delete process.env.GITHUB_ACTIONS;
+		releaseCheck(plain.opts, plain.deps);
+		assert.equal(fs.existsSync(shadowFile), true);
+	} finally {
+		if (prevTest === undefined) delete process.env.NODE_TEST_CONTEXT; else process.env.NODE_TEST_CONTEXT = prevTest;
+		if (prevCi === undefined) delete process.env.CI; else process.env.CI = prevCi;
+		if (prevGha === undefined) delete process.env.GITHUB_ACTIONS; else process.env.GITHUB_ACTIONS = prevGha;
+		if (prevOptPlain === undefined) delete process.env.KIT_SHADOW_OPT_IN; else process.env.KIT_SHADOW_OPT_IN = prevOptPlain;
+		if (prevShadowPlain === undefined) delete process.env.SHADOW_EVT_0473_PATCH_NOTES; else process.env.SHADOW_EVT_0473_PATCH_NOTES = prevShadowPlain;
+	}
+	const hold = kitTemp.makeTemp('rc-shadow-hold-');
+	const kept = path.join(hold, 'kept.jsonl');
+	fs.writeFileSync(kept, 'kept\n');
+	const hard = path.join(hold, 'hard.jsonl');
+	fs.linkSync(kept, hard);
+	const rowFields = { at: '2026-12-16T00:00:00.000Z', canary: false, verdict: 'skip', skipReason: 'minor-patch-policy', hookFault: false };
+	const captureFault = (file, fields) => {
+		const chunks = [];
+		const orig = process.stderr.write;
+		process.stderr.write = (chunk, enc, cb) => {
+			chunks.push(Buffer.isBuffer(chunk) ? chunk.toString() : String(chunk));
+			const done = typeof enc === 'function' ? enc : cb;
+			if (typeof done === 'function') done();
+			return true;
+		};
+		try { writeShadowFile(file, fields); }
+		finally { process.stderr.write = orig; }
+		return chunks.join('');
+	};
+	assert.match(captureFault(hard, rowFields), /hookFault/);
+	assert.equal(fs.readFileSync(kept, 'utf8'), 'kept\n');
+	assert.equal(fs.readFileSync(hard, 'utf8'), 'kept\n');
+	const marked = path.join(hold, 'marked.jsonl');
+	fs.writeFileSync(marked, 'kept\n');
+	assert.match(captureFault(marked, { ...rowFields, skipReason: 'caf\u00e9' }), /hookFault/);
+	assert.equal(fs.readFileSync(marked, 'utf8'), 'kept\n');
+	const wide = path.join(hold, 'wide.jsonl');
+	fs.writeFileSync(wide, 'kept\n');
+	assert.match(captureFault(wide, { ...rowFields, skipReason: 'x'.repeat(500) }), /hookFault/);
+	assert.equal(fs.readFileSync(wide, 'utf8'), 'kept\n');
+	} finally {
+		if (prevBase === undefined) delete process.env.PR_BASE; else process.env.PR_BASE = prevBase;
+	}
 });
 

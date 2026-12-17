@@ -676,6 +676,11 @@ test('the lean PR-body audit fails each real slip on its own row, and only that 
     ['351 words', padWords(351), title, ['size: small body (<= 350 words)']],
     ['a Summary heading', sub('### 1. Staged selection', '### Summary\n\n### 1. Staged selection'), title, ['no Visuals section in a Lean body']],
     ['a Visuals heading', sub('### 1. Staged selection', '### Visuals\n\n### 1. Staged selection'), title, ['no Visuals section in a Lean body']],
+    ['a Summary heading with a closing hash', sub('### 1. Staged selection', '### Summary #\n\n### 1. Staged selection'), title, ['no Visuals section in a Lean body']],
+    ['an indented Visuals heading', sub('### 1. Staged selection', ' ### Visuals\n\n### 1. Staged selection'), title, ['no Visuals section in a Lean body']],
+    ['a quoted Summary heading', sub('### 1. Staged selection', '> ### Summary\n\n### 1. Staged selection'), title, ['no Visuals section in a Lean body']],
+    ['an HTML Summary heading', sub('### 1. Staged selection', '<h3>Summary</h3>\n\n### 1. Staged selection'), title, ['no Visuals section in a Lean body']],
+    ['a Visuals summary element', sub('### 1. Staged selection', '<summary>Visuals: chart</summary>\n\n### 1. Staged selection'), title, ['no Visuals section in a Lean body']],
   ];
   for (const word of ['AI', 'agent', 'agents', 'subagent', 'Claude', 'anthropic', 'swarm', 'Opus', 'sonnet', 'builder', 'checkers']) {
     cases.push([`the word ${word}`, sub('the app does not change.', `the ${word} does not change.`), title, ['no mechanism or AI words']]);

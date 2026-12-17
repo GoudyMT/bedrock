@@ -393,6 +393,29 @@ test('floorOf is null below the minimum and on a non-integer, and the signed edg
   assert.deepEqual(parseGateIdMap('Gate id of each row: row 1 GQ1, row 2 GQ2.'), { GQ1: 1, GQ2: 2 });
 });
 
+// why: catches a gate id map taken from a line outside the current version section
+test('parseGateIdMap reads the current version section and ignores an earlier or later gate id line', async () => {
+  const { parseGateIdMap } = await recallTools();
+  const earlier = [
+    'Current version: v13',
+    'Gate id of each row: row 1 GQ9, row 2 GJ14.',
+    '## v13 (current)',
+    'Gate id of each row: row 1 GQ1, row 2 GQ2.',
+    '## v12 (older)',
+    'Gate id of each row: row 1 AA1, row 2 AA2.',
+  ].join('\n');
+  assert.deepEqual(parseGateIdMap(earlier), { GQ1: 1, GQ2: 2 }, 'the current section wins over a preamble line');
+  const laterOnly = [
+    'Current version: v13',
+    '## v13 (current)',
+    'Pass: median 28 of 29.',
+    '## v12 (older)',
+    'Gate id of each row: row 1 AA1, row 2 AA2.',
+  ].join('\n');
+  assert.equal(parseGateIdMap(laterOnly), null, 'a gate id line in an older section is not the current map');
+  assert.deepEqual(parseGateIdMap('Current version: v13\nGate id of each row: row 1 GQ1, row 2 GQ2.'), { GQ1: 1, GQ2: 2 }, 'a version header with no section heading still reads the file');
+});
+
 // why: catches a count under the minimum that still clears the floor because a null floorOf is replaced with the minimum
 test('checkGate fails closed when floorOf is null for a count under the minimum', async () => {
   const { checkGate, FLOOR } = await recallTools();
@@ -460,6 +483,23 @@ test('the gate fails a missing or non-none tier-0 line, and a non-integer set si
   assert.match(tied.detail, /control 9 is not under the baseline 9/);
 });
 
+// why: catches a trailing tier0 worse none that hides an earlier miss and a TIER0_FAIL line the gate never reads
+test('a trailing tier0 worse none does not hide an earlier miss or a TIER0_FAIL line', async () => {
+  const { checkGate, FLOOR } = await recallTools();
+  const passLines = ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0', 'gate: b22 median 28 baseline 29 brief v3 keys v13', 'behaviour: b22 median 16 baseline 17 suite v3 control 0', 'behaviour worse: none', 'behaviour tier0 worse: none'];
+  const facts = (added) => checkGate({ changed: ['rules/core.md'], added, brief: 3, keys: 13, bar: 29, floor: FLOOR, count: 29, behaviour: { suite: 3, bar: 17, count: 17 } });
+  const masked = facts(['tier0 worse: GJ14', ...passLines]);
+  assert.equal(masked.ok, false, masked.detail);
+  assert.match(masked.detail, /tier0 worse: GJ14/);
+  const maskedBehave = facts(['behaviour tier0 worse: 2-failing-test', ...passLines]);
+  assert.equal(maskedBehave.ok, false, maskedBehave.detail);
+  assert.match(maskedBehave.detail, /behaviour tier0 worse: 2-failing-test/);
+  const failLine = facts([...passLines, 'TIER0_FAIL GJ14']);
+  assert.equal(failLine.ok, false, failLine.detail);
+  assert.match(failLine.detail, /TIER0_FAIL GJ14/);
+  assert.equal(facts(passLines).ok, true, facts(passLines).detail);
+});
+
 // why: catches a recall-floor shadow row that follows a symlink or a hard link, grows past 400 bytes, leaves ASCII, or carries an event reference or a rollback latch
 test('the recall-floor shadow row stays a small ASCII regular file and refuses a link', async () => {
   const { emitRecallFloorShadow, RECALL_FLOOR_SHADOW, checkGate, FLOOR } = await recallTools();
@@ -504,19 +544,29 @@ test('the recall-floor shadow row stays a small ASCII regular file and refuses a
   assert.equal(fs.existsSync(dirty), false);
   const huge = emitRecallFloorShadow({ env: { NODE_TEST_CONTEXT: '1', KIT_RECALL_FLOOR_SHADOW: dirty }, canary: 'C'.repeat(500), pass: true, wordingFloor: 28, behaveFloor: 16, tier0Worse: 'none', at: '2026-12-16T12:00:00.000Z' });
   assert.equal(huge.hookFault, true);
+  assert.equal(fs.existsSync(dirty), false, 'an oversized canary is not written');
   const link = path.join(dir, 'link.jsonl');
   const target = path.join(dir, 'target.jsonl');
   fs.writeFileSync(target, '');
   let linkedPath = false;
+  let junctionDir = null;
   try { fs.symlinkSync(target, link, 'file'); linkedPath = true; } catch { /* a file symlink needs privilege on Windows */ }
   if (!linkedPath) {
-    const junctionDir = path.join(dir, 'target-dir');
+    junctionDir = path.join(dir, 'target-dir');
     fs.mkdirSync(junctionDir);
     fs.symlinkSync(junctionDir, link, 'junction');
   }
   const linked = emitRecallFloorShadow({ env: { NODE_TEST_CONTEXT: '1', KIT_RECALL_FLOOR_SHADOW: link }, pass: true, wordingFloor: 28, behaveFloor: 16, tier0Worse: 'none', at: '2026-12-16T12:00:00.000Z' });
   assert.equal(linked.hookFault, true);
-  assert.equal(fs.readFileSync(target, 'utf8'), '', 'a symlink is not written through');
+  if (linkedPath) assert.equal(fs.readFileSync(target, 'utf8'), '', 'a file symlink is not written through');
+  else assert.deepEqual(fs.readdirSync(junctionDir), [], 'a junction directory is not written through');
+  const ancReal = path.join(dir, 'anc-real');
+  fs.mkdirSync(ancReal);
+  const ancLink = path.join(dir, 'anc-link');
+  fs.symlinkSync(ancReal, ancLink, process.platform === 'win32' ? 'junction' : 'dir');
+  const anc = emitRecallFloorShadow({ env: { NODE_TEST_CONTEXT: '1', KIT_RECALL_FLOOR_SHADOW: path.join(ancLink, 'sub', 'recall.jsonl') }, pass: true, wordingFloor: 28, behaveFloor: 16, tier0Worse: 'none', at: '2026-12-16T12:00:00.000Z' });
+  assert.equal(anc.hookFault, true, anc.error);
+  assert.deepEqual(fs.readdirSync(ancReal), [], 'an ancestor junction is not written through');
   const hard = path.join(dir, 'hard.jsonl');
   const twin = path.join(dir, 'hard-twin.jsonl');
   fs.writeFileSync(hard, 'keep\n');
@@ -568,4 +618,84 @@ test('the recall-floor shadow refuses an ancestor junction and fails open for th
   const made = emitRecallFloorShadow({ env: { ...env, KIT_RECALL_FLOOR_SHADOW: nested }, ...row });
   assert.equal(made.ok, true, made.error);
   assert.equal(fs.existsSync(nested), true, 'a plain missing directory is still created');
+});
+
+// why: catches a floor denial that returns before the shadow row is written, and a canary left false while KIT_SHADOW_CANARY is set
+test('a floor denial still writes the recall-floor shadow and the canary follows KIT_SHADOW_CANARY', async () => {
+  const { checkGate, FLOOR } = await recallTools();
+  const dir = makeTemp('recall-floor-deny-');
+  const wordingFile = path.join(dir, 'wording.jsonl');
+  const behaveFile = path.join(dir, 'behave.jsonl');
+  const passFile = path.join(dir, 'pass.jsonl');
+  const prevShadow = process.env.KIT_RECALL_FLOOR_SHADOW;
+  const prevCanary = process.env.KIT_SHADOW_CANARY;
+  const added = (median, behaveMedian) => ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0', `gate: b22 median ${median} baseline 29 brief v3 keys v13`, `behaviour: b22 median ${behaveMedian} baseline 17 suite v3 control 0`, 'behaviour worse: none', 'behaviour tier0 worse: none'];
+  const gate = (median, behaveMedian) => checkGate({ changed: ['rules/core.md'], added: added(median, behaveMedian), brief: 3, keys: 13, bar: 29, floor: FLOOR, count: 29, behaviour: { suite: 3, bar: 12, count: 17 } });
+  const rowOf = (file) => JSON.parse(fs.readFileSync(file, 'utf8').trim().split('\n').pop());
+  process.env.KIT_SHADOW_CANARY = '1';
+  try {
+    process.env.KIT_RECALL_FLOOR_SHADOW = wordingFile;
+    const denied = gate(27, 16);
+    assert.equal(denied.ok, false, denied.detail);
+    assert.match(denied.detail, /under the floor of 28/);
+    const wording = rowOf(wordingFile);
+    assert.equal(wording.pass, false, 'a wording floor denial still records a shadow row');
+    assert.equal(wording.canary, true, 'KIT_SHADOW_CANARY=1 sets canary on a floor denial');
+    assert.equal(wording.wordingFloor, 28);
+    process.env.KIT_RECALL_FLOOR_SHADOW = behaveFile;
+    const behaveDenied = gate(28, 11);
+    assert.equal(behaveDenied.ok, false, behaveDenied.detail);
+    assert.match(behaveDenied.detail, /behaviour median 11 is under the suite's pass bar of 12/);
+    const behave = rowOf(behaveFile);
+    assert.equal(behave.pass, false, 'a behaviour bar denial still records a shadow row');
+    assert.equal(behave.canary, true);
+    process.env.KIT_RECALL_FLOOR_SHADOW = passFile;
+    const passed = gate(28, 16);
+    assert.equal(passed.ok, true, passed.detail);
+    const okRow = rowOf(passFile);
+    assert.equal(okRow.pass, true);
+    assert.equal(okRow.canary, true, 'KIT_SHADOW_CANARY=1 sets canary on a pass');
+  } finally {
+    if (prevShadow === undefined) delete process.env.KIT_RECALL_FLOOR_SHADOW;
+    else process.env.KIT_RECALL_FLOOR_SHADOW = prevShadow;
+    if (prevCanary === undefined) delete process.env.KIT_SHADOW_CANARY;
+    else process.env.KIT_SHADOW_CANARY = prevCanary;
+  }
+});
+
+// why: catches a recall-floor shadow that stores a digit-free secret assignment in tier0Worse, at, or a string canary
+test('the recall-floor shadow redacts a digit-free secret assignment before it writes', async () => {
+  const { emitRecallFloorShadow } = await recallTools();
+  const dir = makeTemp('recall-floor-secret-');
+  const file = path.join(dir, 'secret.jsonl');
+  const secret = ['tok', 'en=', 'supersecret', 'value'].join('');
+  const wrote = emitRecallFloorShadow({
+    env: { NODE_TEST_CONTEXT: '1', KIT_RECALL_FLOOR_SHADOW: file },
+    canary: secret,
+    wordingFloor: 28,
+    behaveFloor: 16,
+    tier0Worse: secret,
+    pass: true,
+    at: `2026-12-16T12:00:00.000Z ${secret}`,
+  });
+  assert.equal(wrote.ok, true, wrote.error);
+  const raw = fs.readFileSync(file, 'utf8');
+  assert.equal(raw.includes('supersecretvalue'), false, 'the secret value is not stored');
+  assert.match(raw, /\[REDACTED\]/);
+  const row = JSON.parse(raw);
+  assert.equal(row.tier0Worse.includes('supersecretvalue'), false);
+  assert.equal(String(row.canary).includes('supersecretvalue'), false);
+  assert.equal(row.at.includes('supersecretvalue'), false);
+  const dottedFile = path.join(dir, 'dotted.jsonl');
+  const dotted = emitRecallFloorShadow({
+    env: { NODE_TEST_CONTEXT: '1', KIT_RECALL_FLOOR_SHADOW: dottedFile },
+    canary: false,
+    wordingFloor: 28,
+    behaveFloor: 16,
+    tier0Worse: 'token=process.env.SUPERSECRETNAME',
+    pass: true,
+    at: '2026-12-16T12:00:00.000Z',
+  });
+  assert.equal(dotted.ok, true, dotted.error);
+  assert.match(fs.readFileSync(dottedFile, 'utf8'), /process\.env\.SUPERSECRETNAME/, 'a dotted identifier is not a secret assignment');
 });

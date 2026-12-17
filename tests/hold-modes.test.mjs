@@ -1188,6 +1188,11 @@ test('EVT-0485 C2 agent-model emits fail-open c4-portability-shadow.jsonl and ef
 	assert.equal(fs.existsSync(path.join(fakeHome, '.t3', 'scratch', 'c4-portability-shadow.jsonl')), false, 'no-op under NODE_TEST_CONTEXT');
 	assert.equal(fs.existsSync(path.join(fakeHome, '.t3', 'scratch', 'effort-default-medium-shadow.jsonl')), false, 'no-op under NODE_TEST_CONTEXT');
 
+	// KIT_SHADOW_LOG_PATH is not a fallback: C4 and effort rows stay on their own env vars.
+	const sharedShadow = path.join(scratch, 'shared-shadow.jsonl');
+	assert.equal(runSpawn({ KIT_SHADOW_LOG_PATH: sharedShadow, KIT_C4_SHADOW_PATH: '', KIT_EFFORT_SHADOW_PATH: '' }), null);
+	assert.equal(fs.existsSync(sharedShadow), false, 'KIT_SHADOW_LOG_PATH does not receive C4 or effort rows');
+
 	// Explicit override writes live-build-soak rows to both C2 shadow logs.
 	assert.equal(runSpawn({ KIT_C4_SHADOW_PATH: c4Path, KIT_EFFORT_SHADOW_PATH: effPath }), null);
 	for (const [label, file, extraKey] of [['c4', c4Path, 'model'], ['effort', effPath, 'effort']]) {

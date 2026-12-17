@@ -725,10 +725,20 @@ test('plugin-launch liftOwnerHold lifts only a lone main-session test-scope hold
 
 // why: catches kit-approve shadow-101 and evt-0485 telemetry emitters breaking fail-open, following symlinks or hardlinks, leaking secrets, or violating R3
 test('EVT-0485 C3 kit-approve.cjs emits fail-open kit-approve-shadow.jsonl and shadow-evt-0485-shadow-telemetry.jsonl honoring R3 and Tier-0 invariants', () => {
+	const canon = (v) => {
+		if (v === null || typeof v === 'boolean' || typeof v === 'string') return JSON.stringify(v);
+		if (typeof v === 'number') {
+			if (!Number.isFinite(v)) throw new Error('canon: not a finite number');
+			return JSON.stringify(v);
+		}
+		if (Array.isArray(v)) return `[${v.map(canon).join(',')}]`;
+		if (v && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}`;
+		throw new Error('canon: not plain data');
+	};
 	const sha = (obj) => {
 		const copy = { ...obj };
 		delete copy.rowSha256;
-		return crypto.createHash('sha256').update(T.canon(copy)).digest('hex');
+		return crypto.createHash('sha256').update(canon(copy)).digest('hex');
 	};
 	const src = fs.readFileSync(SRC, 'utf8');
 	assert.equal(src.includes('kit-approve-shadow.jsonl'), true, 'kit-approve.cjs must reference kit-approve-shadow.jsonl');

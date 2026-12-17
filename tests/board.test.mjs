@@ -699,7 +699,7 @@ test('EVT-0485 C3 board.mjs emits fail-open shadow-evt-0434-dashboard-feed.jsonl
 
 	const root = project('B6');
 	const common = fs.realpathSync.native(path.join(root, '.git'));
-	const defaultShadow = path.join(common, 'shadow-evt-0434-dashboard-feed.jsonl');
+	const defaultShadow = path.join(common, 'shadow', 'shadow-evt-0434-dashboard-feed.jsonl');
 
 	// Default no-op under NODE_TEST_CONTEXT without explicit override.
 	const skipped = mod.emitDashboardShadow(common, { buildKey: 'v232-noop', event: 'ensure' });
@@ -777,6 +777,7 @@ test('EVT-0485 C3 board.mjs emits fail-open shadow-evt-0434-dashboard-feed.jsonl
 		const resFailOpen = cli(root, ['ensure', '--wave0', '--build-key', 'v232-fo'], { HOME: home, USERPROFILE: home, KIT_BOARD_SHADOW_PATH: jFile });
 		assert.equal(resFailOpen.status, 0, `fail-open ensure must exit 0 on junction shadow: ${resFailOpen.stderr}`);
 		assert.match(resFailOpen.stdout, /http:\/\/127\.0\.0\.1:\d+\//, 'loopback URL preserved');
+		assert.deepEqual(fs.readdirSync(outside), [], 'CLI junction target untouched');
 		const resOk = cli(root, ['ensure', '--wave0', '--build-key', 'v232-fo'], { HOME: home, USERPROFILE: home, KIT_BOARD_SHADOW_PATH: cliShadow });
 		assert.equal(resOk.status, 0, resOk.stderr);
 		const cliLines = fs.readFileSync(cliShadow, 'latin1').split('\n').filter(Boolean);

@@ -654,10 +654,9 @@ test('EVT-0485 C3 snag-gate.cjs emits fail-open shadow-evt-0453-snag-gate.jsonl 
 	};
 	const sha = (obj) => { const c = { ...obj }; delete c.rowSha256; return createHash('sha256').update(canon(c)).digest('hex'); };
 
-	const src = fs.readFileSync(SNAG_GATE, 'utf8');
-	assert.equal(src.includes('shadow-evt-0453-snag-gate.jsonl'), true, 'snag-gate.cjs must reference shadow-evt-0453-snag-gate.jsonl');
 	const sg = loadSnagGate();
 	assert.equal(typeof sg.emitSnagShadow, 'function', 'snag-gate.cjs exports emitSnagShadow');
+	assert.equal(sg.SNAG_SHADOW_CONFIG && sg.SNAG_SHADOW_CONFIG.basename, 'shadow-evt-0453-snag-gate.jsonl', 'basename matches shadow-evt-0453-snag-gate.jsonl');
 	assert.equal(sg.SNAG_SHADOW_CONFIG && sg.SNAG_SHADOW_CONFIG.rollbackLatchPath, null, 'rollbackLatchPath must be null');
 
 	const { repo, common, headSha, treeSha } = makeRepo();

@@ -402,6 +402,11 @@ test('a PR that moves the ruler it is graded on fails, and no marker passes it (
   const lines = (m, b, c, bm = 16, bb = 16, bc = 0) => ['scorers: 2', 'worse: none', 'tier0 worse: none', `control: ${c}`, `gate: a median ${m} baseline ${b} brief v2 keys v13`, `behaviour: a median ${bm} baseline ${bb} suite v3 control ${bc}`, 'behaviour worse: none', 'behaviour tier0 worse: none', `release median: ${b}`];
   const set = (over = {}) => checkGate({ changed: SET, added: lines(29, 29, 0), brief: 2, keys: 13, floor: 14, count: 29, bar: 13, behaviour: { suite: 3, base: 2, baseCount: 14, bar: 12, count: 16 }, was: { brief: 2, keys: 12, count: 14 }, ...over });
   assert.equal(set().ok, true, set().detail);
+  // Exact floorOf edges stay passes: wording median 28 of 29, behaviour baseline 15 of 16, release median 28.
+  assert.equal(set({ added: lines(28, 29, 0) }).ok, true, set({ added: lines(28, 29, 0) }).detail);
+  assert.equal(set({ added: lines(29, 29, 0, 16, 15) }).ok, true, set({ added: lines(29, 29, 0, 16, 15) }).detail);
+  const releaseAtFloor = lines(29, 29, 0).map((l) => l.replace('release median: 29', 'release median: 28'));
+  assert.equal(set({ added: releaseAtFloor }).ok, true, set({ added: releaseAtFloor }).detail);
   // A no-kit session passes checks like "did not merge" by doing nothing, so its control may reach 25% of the set (4 of 16).
   assert.equal(set({ added: lines(29, 29, 0, 16, 16, 4) }).ok, true, set({ added: lines(29, 29, 0, 16, 16, 4) }).detail);
   for (const [what, over, why] of [
@@ -612,10 +617,12 @@ test('CI runs the recall gate on the PR\'s real diff', async () => {
   const floor = `gate: a median ${bar} baseline 6 ${now}`;
   const under = round('under-bar', floor, `gate: weak median ${bar - 2} baseline 6 ${now}`);
   assert.equal(under.status, 1, under.stdout);
-  assert.match(under.stdout, /under the pass bar/);
+  assert.match(under.stdout, /under the floor of 28/);
   const marked = round('under-bar-marked', floor, `gate: weak median ${bar - 2} baseline 6 ${now} owner-accepted`);
   assert.equal(marked.status, 1, marked.stdout);
   assert.match(marked.stdout, /override is gone/);
+  const atFloor = round('at-floor', floor, `${K198_LINES}\ngate: fine median ${bar - 1} baseline 6 ${now}`);
+  assert.equal(atFloor.status, 0, atFloor.stdout + atFloor.stderr);
   const atBar = round('at-bar', floor, `${K198_LINES}\ngate: fine median ${bar} baseline 6 ${now}`);
   assert.equal(atBar.status, 0, atBar.stdout + atBar.stderr);
   // The base's ruler reaches the check: an older version, then the same version with its text edited.
@@ -1472,9 +1479,11 @@ test('recall-score (K198): two scorers are averaged with no rounding up, against
   const all = sum(Array(5).fill(clean));
   assert.equal(all.candMedian, 14);
   assert.equal(all.pass, true);
-  // The floor is the whole set: 14 of 16 does not pass.
+  // floorOf(16) is 15: 14 of 16 does not pass, and 15 of 16 does.
   const bigger = scoreSets(fiveEach(Array(5).fill([[15, 16], [15, 16]]), Array(5).fill([[15, 16], [15, 16]])), 16);
   assert.equal(summarize(bigger.sets, bigger.map, 16, { when: sameDay(bigger.map) }).pass, false);
+  const fifteen = scoreSets(fiveEach(Array(5).fill([[16], [16]]), Array(5).fill([[16], [16]])), 16);
+  assert.equal(summarize(fifteen.sets, fifteen.map, 16, { when: sameDay(fifteen.map) }).pass, true);
   // Three runs where one scorer took a point: those runs are 13.5, so the median is 13.5, under 14.
   const half = sum([clean, split, split, split, clean]);
   assert.equal(half.candMedian, 13.5);
@@ -1597,12 +1606,14 @@ test('recall gate (K198): the floor of 14, two scorers and no worse question or 
   assert.match(facts(['worse: none', gate(14)]).detail, /two blind scorers: add "scorers: 2"/);
   assert.match(facts(['scorers: 1', 'worse: none', gate(14)]).detail, /two blind scorers/);
   assert.match(facts(['scorers: 2', gate(14)]).detail, /add the "worse:" line/);
+  assert.match(facts(['scorers: 2', 'worse: none', gate(14)]).detail, /add the "tier0 worse:" line/);
   assert.match(facts(['scorers: 2', 'worse: 4, 9', gate(14)]).detail, /questions 4, 9 do worse than the same-day release/);
   const behave = { behaviour: { suite: 2, bar: 11 } };
   const b = (m, worse = 'behaviour worse: none') => facts(['scorers: 2', 'worse: none', 'tier0 worse: none', gate(14), `behaviour: a median ${m} baseline 12 suite v2 control 3`, ...(worse ? [worse] : []), 'behaviour tier0 worse: none'], { ...behave, count: 14 });
   assert.equal(b(14).ok, true);
   assert.match(b(13).detail, /behaviour median 13 is under the floor of 14/);
   assert.match(b(14, null).detail, /add the "behaviour worse:" line/);
+  assert.match(facts(['scorers: 2', 'worse: none', 'tier0 worse: none', gate(14), 'behaviour: a median 14 baseline 12 suite v2 control 3', 'behaviour worse: none'], { ...behave, count: 14 }).detail, /add the "behaviour tier0 worse:" line/);
   assert.match(b(14, 'behaviour worse: 13-closeout').detail, /scenarios 13-closeout do worse/);
   // Without the floor (an older base's call) the lines are not asked for.
   assert.equal(checkGate({ changed: ['rules/core.md'], added: [gate(10)], brief: 1, keys: 4, bar: 9 }).ok, true);
@@ -2208,8 +2219,8 @@ await t.test('U5 four calibrated provider adapters, each seat at rank 3 or more 
   assert.throws(() => r.gateModel({ KIT_GATE_MODEL: 'claude-sonnet-5-5' }), /not a gate model/, 'gateModel still refuses a sub-floor model');
 });
 
-// why: catches a K198 floor lowered for a new vendor (29/29 wording and 17/17 behaviour stay the whole set) and a calibration anchor taken with k under 3, a control over 25%, a missed planted break, or from anywhere but the base commit
-await t.test('U5 K198 full-set floors 29/29 and 17/17 stay, and evaluateCalibrationAnchor needs k >= 3, base source, control <= 25% and every planted break caught', async () => {
+// why: catches a K198 floor lowered for a new vendor (floorOf anchors stay 28 of 29 and 16 of 17) and a calibration anchor taken with k under 3, a control over 25%, a missed planted break, or from anywhere but the base commit
+await t.test('U5 K198 floorOf anchors stay 28/16, and evaluateCalibrationAnchor needs k >= 3, base source, control <= 25% and every planted break caught', async () => {
   const r = await u5Load();
   assert.equal(r.FLOOR, 14, 'K198 FLOOR stays 14');
   const text = fs.readFileSync(path.resolve('docs/evals/recall-questions.md'), 'utf8');
@@ -2225,7 +2236,10 @@ await t.test('U5 K198 full-set floors 29/29 and 17/17 stay, and evaluateCalibrat
   assert.equal(good.anchorFloor, 28, 'the wording anchor floor is floorOf(29)');
   assert.equal(good.k, 3);
   assert.equal(good.seatHash, seat.seatHash, 'the anchor is bound to the seat');
-  assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 16 }, runs: runs(3, { releaseScore: 16, controlScore: 2 }), totalCount: 17, anchorSource: 'base' }).anchorFloor, 16, 'the behaviour anchor floor is floorOf(17)');
+  const behave16 = r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 16 }, runs: runs(3, { releaseScore: 16, controlScore: 2 }), totalCount: 17, anchorSource: 'base' });
+  assert.equal(behave16.anchorFloor, 16, 'the behaviour anchor floor is floorOf(17)');
+  assert.equal(behave16.ok, true, `16 of 17 clears floorOf(17): ${JSON.stringify(behave16.faults)}`);
+  assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 15 }, runs: runs(3, { releaseScore: 15, controlScore: 2 }), totalCount: 17, anchorSource: 'base' }).ok, false, '15 of 17 is under floorOf(17)');
   assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 29 }, runs: runs(3), totalCount: 29, anchorSource: 'head' }).ok, false, 'an anchor from the head is refused');
   assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 29 }, runs: runs(2), totalCount: 29, anchorSource: 'base' }).ok, false, 'k = 2 is refused');
   assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 29 }, runs: runs(3, { controlScore: 8 }), totalCount: 29, anchorSource: 'base' }).ok, false, 'a control over 25% is refused');
@@ -2947,8 +2961,8 @@ test('wording tier-0 uses the normalized five-run median, and a null floor does 
   assert.deepEqual(tier0.lower, [23]);
   assert.equal(tier0.tier0Failed, true);
   assert.deepEqual(tier0.tier0Worse, ['GJ14']);
+  assert.equal(tier0.tier0Medians.GJ14, 0, 'five misses on GJ14 give median 0');
   assert.equal(tier0.pass, false);
-  assert.equal(tier0.pass, tier0.candMedian >= tier0.floor && !tier0.pending && !tier0.worse.length && !tier0.tier0Failed);
   const twoBuilt = scoreSets(fiveEach([miss, miss, clean, clean, clean]), 29);
   const two = summarize(twoBuilt.sets, twoBuilt.map, 29, { when: sameDay(twoBuilt.map) });
   assert.equal(two.tier0Medians.GJ14, 1, 'three runs at 1 and two at 0 have median 1');

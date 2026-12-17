@@ -176,7 +176,7 @@ const V2_DELTA = {
   'post-merge-check': [2, 'fd03ae3cf678'], 'pr-body': [2, 'd07a5b7622d4'], 'pre-commit': [1, 'd0d856a7b366'],
   'pre-compact-scan': [1, 'dabcc0d2f82b'], 'pre-pr-deep-sweep': [3, '1e27a4b3b90d'], 'pre-push-op-test': [2, '2cc19c353da9'],
   'preview-test': [1, 'd33835a8b2c0'], 'probe-scope': [2, '378ec6d700f8'], 'project-adapter': [3, '7458ebc41b64'],
-  'recovery-protocol': [2, '33b63e5b4f45'], 'release-notes': [1, '49fefa905ae5'], 'rules/core.md': [2, '2cb59ef3cb96'],
+  'recovery-protocol': [2, '33b63e5b4f45'], 'release-notes': [2, '0d56ae15949f'], 'rules/core.md': [2, '2cb59ef3cb96'],
   'session-workflow': [2, '98758fd8777c'], 'simplicity-lens': [2, '92fc79e8b11d'], 'size-budgets': [1, 'f577c5dbbe5f'],
   'snag-response': [2, '941e6491bf9d'], 'status-files-rot-silently': [2, '253142ccfafc'], 'sub-agent-verification': [9, '2b08ec531f07'],
   'success-charter': [2, 'bee7517c375e'], 'swarm-contract': [2, 'b070402173cb'], 'test-and-review-cadence': [10, 'c8aac664f56d'],
@@ -430,7 +430,7 @@ test('the PR body audits read a dash inside inline code as code, and still catch
   assert.match(h1(lean('by hand.').replace('## Math: add', '## add')), /^FAIL/);
   assert.match(h1(lean('by hand.')), /^PASS/);
   const yml = read(path.resolve('.github/workflows/pr-body.yml'));
-  assert.match(yml, /tr -d '\\r'/);
+  assert.match(yml, /\\r\\n\?\/g/);
   assert.match(yml, /grep -Eq '\^### \(Summary\|Visuals\)\$'/);
   const std =(line) => `## Math: subtract\n\nFraming.\n\n### Summary\n\n${line}\n`;
   assert.match(dashes('pr-body-audit.mjs', std('Run `node --test` to check.'), 'Math: subtract'), /^PASS/);
