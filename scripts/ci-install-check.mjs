@@ -83,18 +83,35 @@ function previousTag() {
 	return git(KIT, 'tag', '--list', 'v*', '--sort=-v:refname').stdout.split(/\r?\n/).find((t) => /^v\d+\.\d+\.\d+$/.test(t) && below(t.slice(1).split('.').map(Number))) || null;
 }
 
+// Resolve POSIX sh: use PATH sh, falling back on Windows to Git's bundled sh.exe so PowerShell runs work identically to CI.
+function shBin() {
+	if (process.platform !== 'win32') return 'sh';
+	const probe = spawnSync('sh', ['-c', 'exit 0'], { encoding: 'utf8', timeout: 5000 });
+	if (probe.status === 0) return 'sh';
+	let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8', timeout: 5000 }).stdout.trim();
+	for (let i = 0; i < 4 && d; i++) {
+		for (const rel of [['usr', 'bin', 'sh.exe'], ['bin', 'sh.exe']]) {
+			const cand = path.join(d, ...rel);
+			if (fs.existsSync(cand)) return cand;
+		}
+		d = path.dirname(d);
+	}
+	return 'sh';
+}
+
 // The hook command install wrote for every tool call, run the way Claude Code runs it.
 function launcher(home, proj, transcript) {
 	const settings = JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8'));
 	const entry = (settings.hooks.PreToolUse || []).flatMap((h) => h.hooks || []).find((h) => /kit-launch\.cjs/.test(h.command)); // R7.2: kit-start.cjs runs it, with a fallback after
 	if (!entry) return null;
+	const sh = shBin();
 	// at: the folder the call runs in (the project unless named); bare: no CLAUDE_PROJECT_DIR, as a hook may be called;
 	// project: the folder Claude Code was opened in; event and toolInput: a call that is not a plain shell command.
 	return (tool, command, { at = proj, bare = false, project = proj, event = 'PreToolUse', toolInput } = {}) => {
 		const input = { session_id: 'ci-install-check', transcript_path: transcript, cwd: at, hook_event_name: event, tool_name: tool, tool_input: toolInput || { command } };
 		const env = { ...process.env, CLAUDE_PROJECT_DIR: project, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home };
 		if (bare) delete env.CLAUDE_PROJECT_DIR;
-		const r = spawnSync('sh', ['-c', entry.command], { cwd: at, input: JSON.stringify(input), encoding: 'utf8', timeout: 30000, env });
+		const r = spawnSync(sh, ['-c', entry.command], { cwd: at, input: JSON.stringify(input), encoding: 'utf8', timeout: 30000, env });
 		let decision = '';
 		try { decision = JSON.parse(r.stdout).hookSpecificOutput.permissionDecision; } catch { /* no decision: the call goes on */ }
 		const out = `${r.stdout}${r.stderr}`.trim();
@@ -118,10 +135,10 @@ function main(argv) {
 	// Install parity (v2.0.0): the owner-tap tool lands in the Claude folder; the retired shell start script does not.
 	say(fs.existsSync(path.join(home, 'kit-tools', 'kit-approve.cjs')), 'install user landed kit-tools/kit-approve.cjs');
 	// The guard files a hook or a git hook loads by path: missing, each fails closed or goes silent at run time.
-	for (const rel of ['kit-tools/lock-core.cjs', 'kit-tools/spof20-core.cjs', 'kit-hooks/judgment-guard.cjs', 'kit-tools/judgment-guard.mjs', 'kit-tools/event-log.mjs', 'kit-tools/owner-yes.cjs']) {
+	for (const rel of ['kit-tools/lock-core.cjs', 'kit-tools/spof20-core.cjs', 'kit-hooks/judgment-guard.cjs', 'kit-hooks/agent-model.cjs', 'kit-hooks/test-scope.cjs', 'kit-tools/judgment-guard.mjs', 'kit-tools/event-log.mjs', 'kit-tools/owner-yes.cjs', 'kit-tools/board.mjs']) {
 		say(fs.existsSync(path.join(home, ...rel.split('/'))), `install user landed ${rel}`);
 	}
-	// Project guard parity across v2.3.1 edits (checks every present guard including snag-gate.cjs once landed).
+	// Project guard parity across v2.3.2 edits (guard-outward.cjs, agent-model.cjs, snag-gate.cjs, test-scope.cjs).
 	for (const gFile of ['guard.cjs', 'guard-read.cjs', 'guard-outward.cjs', 'owner-yes.cjs', 'owner-proof.cjs', 'snag-gate.cjs']) {
 		if (fs.existsSync(path.join(KIT, 'project', '.claude', gFile))) {
 			say(fs.existsSync(path.join(proj, '.claude', gFile)), `install project landed .claude/${gFile}`);
@@ -219,6 +236,9 @@ function main(argv) {
 			[/^cat\s+.*(?:\.credentials\.json|oauth_creds\.json|kit-recall-vault)/, /Held: host credential/, 'guard-read fences vendor credentials and recall vault files (by design)'],
 			// snag-gate: cross-worktree worktree add or clone while an armed snag is open is held by design.
 			[/^git\s+(?:worktree\s+add|clone)\b/, /Held: .*[Ss]nag|SNAG GATE BLOCK/, 'snag-gate holds cross-worktree work while an armed snag is open (by design)'],
+			// test-scope: wide or unresolved local node --test runs are held until scoped to changed test files (v2.3.2 parity).
+			[/\bnode\b[^\n]*--test\b/, /Owner's yes needed: a local test run|Held: .*test-scope/, 'test-scope holds wide or unresolved local test runs until scoped (by design)'],
+			// agent-model: spawn-model/effort-policy guard parity across v2.3.2 edits (never holds shell PASS commands).
 		];
 		const stopped = [];
 		for (const command of PASS) {

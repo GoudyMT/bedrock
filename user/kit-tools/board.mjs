@@ -498,6 +498,156 @@ const BUILD_STATE_READ_MAX = 1024 * 1024;
 const LOCK_WAIT_MS = 10000;
 const LOCK_STALE_MS = 5000;
 const SHADOW_ROW_MAX = 400;
+const DASHBOARD_SHADOW_BASENAME = 'shadow-evt-0434-dashboard-feed.jsonl';
+export const DASHBOARD_SHADOW_CONFIG = Object.freeze({
+	basename: DASHBOARD_SHADOW_BASENAME,
+	rollbackLatchPath: null,
+	maxBytes: SHADOW_ROW_MAX,
+});
+const SHADOW_SECRET_PATTERNS = [
+	/sk-ant-[A-Za-z0-9_-]{20,}/g,
+	/\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}/g,
+	/\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/g,
+	/\bwhsec_[A-Za-z0-9]{24,}/g,
+	/\bgh[pousr]_[A-Za-z0-9]{30,}/g,
+	/\bgithub_pat_[A-Za-z0-9_]{50,}/g,
+	/\bxox[abposr]-[A-Za-z0-9-]{20,}/g,
+	/\bAIza[A-Za-z0-9_-]{35}\b/g,
+	/\bnpm_[A-Za-z0-9]{36}\b/g,
+	/\bAKIA[0-9A-Z]{16}\b/g,
+	/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/g,
+	/\bAccountKey=[A-Za-z0-9+/]{40,}={0,2}/g,
+	/\bglpat-[A-Za-z0-9_-]{20,}/g,
+	/\bhf_[A-Za-z0-9]{30,}/g,
+	/\bSG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/g,
+	/\bGOCSPX-[A-Za-z0-9_-]{20,}/g,
+	/\bxai-[A-Za-z0-9_-]{20,}/g,
+	/\bya29\.[A-Za-z0-9_.-]{20,}/g,
+	/(?<![A-Za-z0-9_/-])1\/\/[A-Za-z0-9_-]{20,}/g,
+	/hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]{20,}/g,
+	/PuTTY-User-Key-File-\d+:/g,
+	/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+	/\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/$<{]{6,}@[^\s/]+/gi,
+	/\bauthorization\s*:\s*(?:bearer|basic|token)\s+[^\s"'$<{]{16,}/gi,
+	/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g,
+	/(api[_-]?key|secret|token|password|bearer)["']?\s*[:=]\s*["'][^"'\s]{16,}["']/gi,
+	/(api[_-]?key|secret|token|passw(?:or)?d|access[_-]?key)\w*\s*[:=]\s*(?![A-Za-z_]\w*(?:\.\w+)+\b)(?=[A-Za-z0-9+/=_.~-]*\d)[A-Za-z0-9+/=_.~-]{16,}(?![^\s;,])/gi,
+];
+function shadowRedact(val, max = 64, fallback = 'unknown') {
+	let s = String(val == null ? '' : val);
+	for (const re of SHADOW_SECRET_PATTERNS) {
+		re.lastIndex = 0;
+		s = s.replace(re, '[REDACTED]');
+	}
+	s = s.replace(/[^\x20-\x7e]/g, '?').trim().slice(0, max);
+	return s || fallback;
+}
+function shadowCanon(v) {
+	if (v === null || typeof v === 'boolean' || typeof v === 'string') return JSON.stringify(v);
+	if (typeof v === 'number') return Number.isFinite(v) ? JSON.stringify(v) : 'null';
+	if (Array.isArray(v)) return `[${v.map(shadowCanon).join(',')}]`;
+	if (v && typeof v === 'object') {
+		return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${shadowCanon(v[k])}`).join(',')}}`;
+	}
+	return 'null';
+}
+function ensurePlainShadowDir(dir) {
+	const abs = path.resolve(dir);
+	const parsed = path.parse(abs);
+	const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+	let cur = parsed.root;
+	for (const part of parts) {
+		cur = path.join(cur, part);
+		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
+		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+		if (st) {
+			if (st.isSymbolicLink() || !st.isDirectory()) return false;
+		} else {
+			try { fs.mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
+			const post = fs.lstatSync(cur);
+			if (post.isSymbolicLink() || !post.isDirectory()) return false;
+		}
+	}
+	return true;
+}
+/** Fail-open Tier-0 shadow telemetry emitter for shadow-evt-0434-dashboard-feed.jsonl (rollbackLatchPath: null). */
+export function emitDashboardShadow(common, record = {}, opts = {}) {
+	let fd = null;
+	try {
+		const override = opts.filePath || process.env.KIT_BOARD_SHADOW_PATH || process.env.KIT_SHADOW_LOG_PATH || '';
+		if (process.env.NODE_TEST_CONTEXT && !override) return { ok: true, skipped: true, hookFault: false };
+		const file = override || (common ? path.join(common, DASHBOARD_SHADOW_BASENAME) : '');
+		if (!file) return { ok: true, skipped: true, hookFault: false };
+		const dir = path.dirname(file);
+		if (!ensurePlainShadowDir(dir)) {
+			return { ok: false, hookFault: true, reason: 'parent_not_plain_dir' };
+		}
+		const pre = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+		if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) {
+			return { ok: false, hookFault: true, reason: 'target_symlink_or_non_regular_or_nlink' };
+		}
+		const rawMode = opts.mode || record.mode || process.env.KIT_SHADOW_MODE || 'live-build-soak';
+		const mode = rawMode === 'batch-soak' ? 'batch-soak' : 'live-build-soak';
+		const clean = {
+			at: shadowRedact(record.at || new Date().toISOString(), 40),
+			canary: Boolean(record.canary),
+			mode,
+			buildKey: shadowRedact(record.buildKey, 48, 'default'),
+			event: shadowRedact(record.event, 24, 'ensure'),
+			method: shadowRedact(record.method, 16, 'detached'),
+			alive60: record.alive60 !== false,
+			flash: Number.isInteger(record.flash) ? record.flash : 0,
+			orphans: Number.isInteger(record.orphans) ? record.orphans : 0,
+			fpNoBuild: Number.isInteger(record.fpNoBuild) ? record.fpNoBuild : 0,
+			lostRows: Number.isInteger(record.lostRows) ? record.lostRows : 0,
+			corruptRows: Number.isInteger(record.corruptRows) ? record.corruptRows : 0,
+			hookFault: Boolean(record.hookFault),
+		};
+		let row = null;
+		let line = '';
+		for (const cap of [48, 32, 16, 8]) {
+			const trial = {
+				...clean,
+				buildKey: clean.buildKey.slice(0, cap),
+				event: clean.event.slice(0, Math.min(24, cap)),
+				method: clean.method.slice(0, Math.min(16, cap)),
+			};
+			const digest = crypto.createHash('sha256').update(shadowCanon(trial)).digest('hex');
+			row = { ...trial, rowSha256: digest };
+			line = JSON.stringify(row);
+			if (Buffer.byteLength(line, 'utf8') <= SHADOW_ROW_MAX && /^[\x20-\x7e]+$/.test(line)) break;
+			row = null;
+		}
+		if (!row) return { ok: false, hookFault: true, reason: 'row_exceeds_400b_or_non_ascii' };
+		const nof = fs.constants.O_NOFOLLOW || 0;
+		const flags = pre
+			? (fs.constants.O_APPEND | fs.constants.O_WRONLY | nof)
+			: (fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_APPEND | fs.constants.O_WRONLY | nof);
+		fd = fs.openSync(file, flags, 0o600);
+		const fst = fs.fstatSync(fd, { bigint: true });
+		if (!fst.isFile() || fst.nlink !== 1n) {
+			return { ok: false, hookFault: true, reason: 'fstat_nlink_or_non_file' };
+		}
+		if (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino)) {
+			return { ok: false, hookFault: true, reason: 'fstat_dev_ino_mismatch' };
+		}
+		if (!pre) {
+			const post = fs.lstatSync(file, { bigint: true });
+			if (post.isSymbolicLink() || post.dev !== fst.dev || post.ino !== fst.ino) {
+				return { ok: false, hookFault: true, reason: 'post_create_mismatch' };
+			}
+		}
+		fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
+		if (process.platform !== 'win32') {
+			try { fs.chmodSync(file, 0o600); } catch { /* best-effort */ }
+		}
+		return { ok: true, hookFault: false, file, row };
+	} catch (err) {
+		return { ok: false, hookFault: true, reason: shadowRedact((err && err.code) || (err && err.message) || 'write_error', 48) };
+	} finally {
+		if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+	}
+}
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const realOrResolved = (p) => {
@@ -933,6 +1083,7 @@ async function openDashboard(root, port, key) {
 	if (dashboardSurface(root) !== 't3' && boardConfig(root).autoOpenBrowser !== false) {
 		await openBrowser(state.url);
 	}
+	emitDashboardShadow(common, { buildKey: key, event: 'open', method: state.method || 'running' });
 	process.stdout.write(`${state.url}\n`);
 	return 0;
 }
@@ -951,6 +1102,7 @@ async function ensure(root, port, { auto, open }) {
 	}
 	const state = await startServer(root, port, common);
 	if (state === null) return 1;
+	emitDashboardShadow(common, { buildKey: 'default', event: 'ensure', method: state.method || 'running' });
 	process.stdout.write(`${state.url}\n`);
 	if (open) await openBrowser(state.url);
 	else if (auto) autoOpen(root, common, state.url);
@@ -985,6 +1137,7 @@ async function ensureWave0(root, port, key, { open, reopen }) {
 	if ((open || byItself) && await openBrowser(state.url)) {
 		entry = updateBuild(root, key, (e) => { e.openedAt = new Date().toISOString(); }) || entry;
 	}
+	emitDashboardShadow(common, { buildKey: key, event: 'wave0', method: state.method || 'running' });
 	process.stdout.write(`${state.url}\n`);
 	process.stdout.write(`${JSON.stringify({ event: 'dashboard_ready', url: state.url, buildKey: key, method: state.method, dismissed: Boolean(entry?.dismissedAt), opened: Boolean(entry?.openedAt) })}\n`);
 	return 0;
