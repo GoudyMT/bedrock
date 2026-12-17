@@ -1212,3 +1212,138 @@ test('cutover manifest parity grandfathers <=2.2.x, observes missing or corrupt 
 	assert.match(String(mod.cutoverManifestFault(sDrift.work, '2.3.0')), /differ|HEAD|disk/i, 'disk cutover manifest differing from HEAD faults');
 });
 
+// why: catches a pure fixed or changed 2.3.2 patch still demanding GitHub release notes
+test('a pure fixed or changed 2.3.2 patch skips GitHub release notes and logs SKIP (minor-patch-policy)', () => {
+	const rec = {
+		version: '2.3.2', level: 'patch', date: '2026-12-16', area: 'Notes', title: 'fix: skip notes on a quiet patch',
+		headline: 'A quiet patch.', buildTitle: 'Quiet Patch',
+		items: [{ id: 'F1', kind: 'fixed', text: 'The row stays.', evidence: 'tests/x.test.mjs', reach: 'kit' }],
+		decisions: [{ decision: 'Skip notes', why: 'nothing new for a user to read' }],
+		verification: ['The notes step logs the skip.'],
+	};
+	const arm = (over, commit) => {
+		const t = setup();
+		sh(t.work, 'tag', 'v2.3.2');
+		fs.mkdirSync(path.join(t.project, 'docs', 'builds'), { recursive: true });
+		fs.writeFileSync(path.join(t.project, 'docs', 'builds', '2.3.2.json'), JSON.stringify({ ...rec, ...over }));
+		if (commit) sh(t.work, 'commit', '--allow-empty', '-qm', commit);
+		t.opts.tag = 'v2.3.2';
+		t.facts.release = null;
+		const shadow = path.join(t.project, 'shadow-evt-0473-patch-notes.jsonl');
+		const prev = { opt: process.env.KIT_SHADOW_OPT_IN, file: process.env.SHADOW_EVT_0473_PATCH_NOTES };
+		process.env.KIT_SHADOW_OPT_IN = '1';
+		process.env.SHADOW_EVT_0473_PATCH_NOTES = shadow;
+		try {
+			const r = releaseCheck(t.opts, t.deps);
+			return { r, lines: t.lines.join('\n'), shadow };
+		} finally {
+			if (prev.opt === undefined) delete process.env.KIT_SHADOW_OPT_IN; else process.env.KIT_SHADOW_OPT_IN = prev.opt;
+			if (prev.file === undefined) delete process.env.SHADOW_EVT_0473_PATCH_NOTES; else process.env.SHADOW_EVT_0473_PATCH_NOTES = prev.file;
+		}
+	};
+	const skipped = arm({}, null);
+	assert.match(skipped.lines, /SKIP \(minor-patch-policy\)/, skipped.lines);
+	assert.equal(skipped.r.ok, true, skipped.lines);
+	assert.doesNotMatch(skipped.r.missing.join('\n'), /release notes/);
+	const row = JSON.parse(fs.readFileSync(skipped.shadow, 'utf8').trim());
+	assert.equal(row.verdict, 'skip');
+	assert.equal(row.skipReason, 'minor-patch-policy');
+	assert.equal(row.hookFault, false);
+	assert.equal(row.rollbackLatchPath, undefined);
+	assert.match(row.rowSha256, /^[0-9a-f]{64}$/);
+	assert.ok(Buffer.byteLength(JSON.stringify(row)) <= 400);
+	const kept = arm({ items: [{ id: 'S1', kind: 'security', text: 'A token was logged.', evidence: 'tests/s.test.mjs', reach: 'kit' }] }, null);
+	assert.doesNotMatch(kept.lines, /SKIP \(minor-patch-policy\)/);
+	assert.match(kept.r.missing.join('\n'), /release notes/);
+	const foot = setup();
+	sh(foot.work, 'tag', 'v2.3.2');
+	fs.mkdirSync(path.join(foot.project, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(foot.project, 'docs', 'builds', '2.3.2.json'), JSON.stringify(rec));
+	const msg = path.join(foot.project, 'MSG');
+	fs.writeFileSync(msg, 'fix: tidy the row\n\nBREAKING CHANGE: the row shape\n');
+	sh(foot.project, 'commit', '--allow-empty', '-qF', msg);
+	foot.opts.tag = 'v2.3.2';
+	foot.facts.release = null;
+	const broke = releaseCheck(foot.opts, foot.deps);
+	assert.doesNotMatch(foot.lines.join('\n'), /SKIP \(minor-patch-policy\)/, foot.lines.join('\n'));
+	assert.match(broke.missing.join('\n'), /release notes/);
+	const hyphen = setup();
+	sh(hyphen.project, 'commit', '--allow-empty', '-qm', 'fix: tidy\n\nBREAKING-CHANGE: the row shape');
+	fs.mkdirSync(path.join(hyphen.project, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(hyphen.project, 'docs', 'builds', '2.3.2.json'), JSON.stringify(rec));
+	hyphen.opts.tag = 'v2.3.2';
+	hyphen.facts.release = null;
+	const hyphenRun = releaseCheck(hyphen.opts, hyphen.deps);
+	assert.doesNotMatch(hyphen.lines.join('\n'), /SKIP \(minor-patch-policy\)/);
+	assert.match(hyphenRun.missing.join('\n'), /release notes/);
+});
+
+// why: a quiet patch must not skip when the record, the log, or the release-notes flag says the notes are still required
+test('release notes skip fails closed on a version conflict, a log error, and --release-notes', () => {
+	const flagged = argsOf(['v2.3.2', '--pr', '5', '--release-notes']);
+	assert.equal(flagged.why, undefined);
+	assert.equal(flagged.releaseNotes, true);
+	assert.equal(flagged.pr, '5');
+	assert.equal(argsOf(['v2.3.2', '--release-notes', '--pr', '9']).pr, '9');
+	const rec = {
+		version: '2.3.2', level: 'patch', date: '2026-12-16', area: 'Notes', title: 'fix: skip notes on a quiet patch',
+		headline: 'A quiet patch.', buildTitle: 'Quiet Patch',
+		items: [{ id: 'F1', kind: 'fixed', text: 'The row stays.', evidence: 'tests/x.test.mjs', reach: 'kit' }],
+		decisions: [{ decision: 'Skip notes', why: 'nothing new for a user to read' }],
+		verification: ['The notes step logs the skip.'],
+	};
+	const plant = (over) => {
+		const t = setup();
+		fs.mkdirSync(path.join(t.project, 'docs', 'builds'), { recursive: true });
+		fs.writeFileSync(path.join(t.project, 'docs', 'builds', '2.3.2.json'), JSON.stringify({ ...rec, ...over }));
+		t.opts.tag = 'v2.3.2';
+		t.facts.release = null;
+		return t;
+	};
+	const mismatch = plant({ version: '9.9.9' });
+	releaseCheck(mismatch.opts, mismatch.deps);
+	assert.doesNotMatch(mismatch.lines.join('\n'), /SKIP \(minor-patch-policy\)/, mismatch.lines.join('\n'));
+	const loose = plant({ version: '2.3.2 ' });
+	releaseCheck(loose.opts, loose.deps);
+	assert.doesNotMatch(loose.lines.join('\n'), /SKIP \(minor-patch-policy\)/);
+	const conflict = plant({});
+	sh(conflict.project, 'add', 'docs/builds/2.3.2.json');
+	sh(conflict.project, 'commit', '-qm', 'fix: record');
+	fs.writeFileSync(path.join(conflict.project, 'docs', 'builds', '2.3.2.json'), JSON.stringify({ ...rec, headline: 'A different quiet patch.' }));
+	releaseCheck(conflict.opts, conflict.deps);
+	assert.doesNotMatch(conflict.lines.join('\n'), /SKIP \(minor-patch-policy\)/, conflict.lines.join('\n'));
+	const opted = plant({});
+	releaseCheck({ ...opted.opts, releaseNotes: true }, opted.deps);
+	assert.doesNotMatch(opted.lines.join('\n'), /SKIP \(minor-patch-policy\)/);
+	const overflow = plant({});
+	overflow.deps.git = (dir, ...args) => args[0] === 'log' ? { status: null, error: { code: 'ENOBUFS' }, stdout: '' } : spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+	const overflowRun = releaseCheck(overflow.opts, overflow.deps);
+	assert.doesNotMatch(overflow.lines.join('\n'), /SKIP \(minor-patch-policy\)/);
+	assert.match(overflowRun.missing.join('\n'), /release notes/);
+	const real = kitTemp.makeTemp('rc-shadow-real-');
+	fs.mkdirSync(path.join(real, 'scratch'));
+	const linkHome = kitTemp.makeTemp('rc-shadow-link-');
+	const link = path.join(linkHome, 'anc');
+	fs.symlinkSync(real, link, 'junction');
+	const through = path.join(link, 'scratch', 'notes.jsonl');
+	const joined = plant({});
+	const prevShadow = process.env.SHADOW_EVT_0473_PATCH_NOTES;
+	const prevOpt = process.env.KIT_SHADOW_OPT_IN;
+	process.env.SHADOW_EVT_0473_PATCH_NOTES = through;
+	process.env.KIT_SHADOW_OPT_IN = '1';
+	try { releaseCheck(joined.opts, joined.deps); }
+	finally {
+		if (prevShadow === undefined) delete process.env.SHADOW_EVT_0473_PATCH_NOTES; else process.env.SHADOW_EVT_0473_PATCH_NOTES = prevShadow;
+		if (prevOpt === undefined) delete process.env.KIT_SHADOW_OPT_IN; else process.env.KIT_SHADOW_OPT_IN = prevOpt;
+	}
+	assert.deepEqual(fs.readdirSync(path.join(real, 'scratch')), []);
+	const plain = setup();
+	const prevTest = process.env.NODE_TEST_CONTEXT;
+	delete process.env.NODE_TEST_CONTEXT;
+	delete process.env.SHADOW_EVT_0473_PATCH_NOTES;
+	try { releaseCheck(plain.opts, plain.deps); }
+	finally { if (prevTest === undefined) delete process.env.NODE_TEST_CONTEXT; else process.env.NODE_TEST_CONTEXT = prevTest; }
+	const common = sh(plain.project, 'rev-parse', '--git-common-dir');
+	assert.equal(fs.existsSync(path.resolve(plain.project, common, 'shadow', 'shadow-evt-0473-patch-notes.jsonl')), true);
+});
+
