@@ -1793,6 +1793,11 @@ function check(input) {
 			if (threads.text && hold.mode === 'enforce') refuse = refuse || modelDeny(threads.text);
 		}
 		for (const why of whys) logRow(cwd, { type, model, want: want === undefined ? null : want, why }, hold);
+		// EVT-0485 C2: fail-open production shadow row for C4 agent-model portability (never alters primary verdict).
+		const shadowRole = spawnTool ? (effortRoleOf(type, prompt, swarmSpawn) || String(type || 'unknown')) : '';
+		if (spawnTool) {
+			emitC4PortabilityShadow({ role: shadowRole, model: model || want || 'default', wouldDeny: Boolean(verdict.text || whys.length), ok: !refuse, canary: false });
+		}
 		// Effort Default = Medium (NG #127): the effort-policy hold, its own mode. Log mode writes a wouldDeny row and lets the
 		// spawn run; enforce refuses in at most 128 bytes of ASCII. A bad escalation log is a hook error under enforce.
 		if (spawnTool) {
@@ -1814,6 +1819,9 @@ function check(input) {
 				logRow(cwd, { type, model, want: null, why: asciiCap(effortWhy, 200), ...(enforceEffort ? {} : { wouldDeny: true }) }, effortHold);
 				if (enforceEffort) refuse = refuse || deny(asciiCap(effortWhy));
 			}
+			// EVT-0485 C2: fail-open production shadow row for effort-default-medium (never alters primary verdict).
+			const effVal = seatEffortOf(tool, call) || roleEffort(shadowRole) || 'medium';
+			emitEffortPolicyShadow({ role: shadowRole, effort: effVal, wouldDeny: Boolean(effortWhy || effortErr), ok: !effortErr, hookFault: Boolean(effortErr), canary: false });
 			gate = 'agent-model';
 		}
 		// The list gate: a tester, writer or builder spawn waits for kit-unit-files.txt in the worktree its brief names. Isolated
@@ -2230,4 +2238,183 @@ function evaluateSeatLicence({ cwd = null, commonDir: common = null, role = '', 
 	return { ok: true, tier: 'T0', action: 'ALLOW', code: null };
 }
 
-module.exports = { check, lifted, GUARD_PATHS, idsOf, stageIsolatedUnitLock, normalizeTier4Id, isTier4, fallbackTable, evaluateSeatLicence, tripRecallLicenceLatch };
+// EVT-0485 C2: Tier-0 fail-open shadow telemetry emitters for c4-portability-shadow.jsonl and
+// effort-default-medium-shadow.jsonl (zero agent-writable rollback latches: rollbackLatchPath: null).
+const C4_SHADOW_BASENAME = 'c4-portability-shadow.jsonl';
+const EFFORT_SHADOW_BASENAME = 'effort-default-medium-shadow.jsonl';
+const SHADOW_ROW_MAX = 400;
+const SHADOW_CONFIG = Object.freeze({
+	c4Basename: C4_SHADOW_BASENAME,
+	effortBasename: EFFORT_SHADOW_BASENAME,
+	rollbackLatchPath: null,
+	maxBytes: SHADOW_ROW_MAX,
+});
+const SHADOW_SECRET_PATTERNS = [
+	/sk-ant-[A-Za-z0-9_-]{20,}/g,
+	/\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}/g,
+	/\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/g,
+	/\bwhsec_[A-Za-z0-9]{24,}/g,
+	/\bgh[pousr]_[A-Za-z0-9]{30,}/g,
+	/\bgithub_pat_[A-Za-z0-9_]{50,}/g,
+	/\bxox[abposr]-[A-Za-z0-9-]{20,}/g,
+	/\bAIza[A-Za-z0-9_-]{35}\b/g,
+	/\bnpm_[A-Za-z0-9]{36}\b/g,
+	/\bAKIA[0-9A-Z]{16}\b/g,
+	/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/g,
+	/\bAccountKey=[A-Za-z0-9+/]{40,}={0,2}/g,
+	/\bglpat-[A-Za-z0-9_-]{20,}/g,
+	/\bhf_[A-Za-z0-9]{30,}/g,
+	/\bSG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/g,
+	/\bGOCSPX-[A-Za-z0-9_-]{20,}/g,
+	/\bxai-[A-Za-z0-9_-]{20,}/g,
+	/\bya29\.[A-Za-z0-9_.-]{20,}/g,
+	/(?<![A-Za-z0-9_/-])1\/\/[A-Za-z0-9_-]{20,}/g,
+	/hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]{20,}/g,
+	/PuTTY-User-Key-File-\d+:/g,
+	/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+	/\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/$<{]{6,}@[^\s/]+/gi,
+	/\bauthorization\s*:\s*(?:bearer|basic|token)\s+[^\s"'$<{]{16,}/gi,
+	/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g,
+	/(api[_-]?key|secret|token|password|bearer)["']?\s*[:=]\s*["'][^"'\s]{16,}["']/gi,
+	/(api[_-]?key|secret|token|passw(?:or)?d|access[_-]?key)\w*\s*[:=]\s*(?![A-Za-z_]\w*(?:\.\w+)+\b)[A-Za-z0-9+/=_.~-]{16,}(?![^\s;,])/gi,
+];
+function shadowRedact(val, max = 96, fallback = 'unknown') {
+	let s = String(val == null ? '' : val);
+	for (const re of SHADOW_SECRET_PATTERNS) {
+		re.lastIndex = 0;
+		s = s.replace(re, '[REDACTED]');
+	}
+	s = s.replace(/[^\x20-\x7e]/g, '?').trim().slice(0, max);
+	return s || fallback;
+}
+function shadowCanon(v) {
+	if (v === null || typeof v === 'boolean' || typeof v === 'string') return JSON.stringify(v);
+	if (typeof v === 'number') return Number.isFinite(v) ? JSON.stringify(v) : 'null';
+	if (Array.isArray(v)) return `[${v.map(shadowCanon).join(',')}]`;
+	if (v && typeof v === 'object') {
+		return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${shadowCanon(v[k])}`).join(',')}}`;
+	}
+	return 'null';
+}
+function shadowModeOf(explicit) {
+	const raw = explicit || process.env.KIT_SHADOW_MODE || 'live-build-soak';
+	return raw === 'batch-soak' ? 'batch-soak' : 'live-build-soak';
+}
+function ensurePlainShadowDir(dir) {
+	const abs = path.resolve(dir);
+	const parsed = path.parse(abs);
+	const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+	let cur = parsed.root;
+	for (const part of parts) {
+		cur = path.join(cur, part);
+		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
+		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+		if (st) {
+			if (st.isSymbolicLink() || !st.isDirectory()) return false;
+		} else {
+			try { fs.mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
+			const post = fs.lstatSync(cur);
+			if (post.isSymbolicLink() || !post.isDirectory()) return false;
+		}
+	}
+	return true;
+}
+function appendShadowJsonl(file, payload, shrinkKeys) {
+	let fd = null;
+	try {
+		const dir = path.dirname(file);
+		if (!ensurePlainShadowDir(dir)) {
+			return { ok: false, hookFault: true, reason: 'parent_not_plain_dir' };
+		}
+		const pre = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+		if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) {
+			return { ok: false, hookFault: true, reason: 'target_symlink_or_non_regular_or_nlink' };
+		}
+		const clean = { ...payload };
+		delete clean.evRef;
+		delete clean.rowSha256;
+		let row = null;
+		let line = '';
+		for (const cap of [64, 40, 24, 12]) {
+			const trial = { ...clean };
+			for (const k of shrinkKeys) {
+				if (typeof trial[k] === 'string' && trial[k].length > cap) trial[k] = trial[k].slice(0, cap);
+			}
+			const digest = sha256(shadowCanon(trial));
+			row = { ...trial, rowSha256: digest };
+			line = JSON.stringify(row);
+			if (Buffer.byteLength(line, 'utf8') <= SHADOW_ROW_MAX && /^[\x20-\x7e]+$/.test(line)) break;
+			row = null;
+		}
+		if (!row) return { ok: false, hookFault: true, reason: 'row_exceeds_400b_or_non_ascii' };
+		const nof = fs.constants.O_NOFOLLOW || 0;
+		const flags = pre
+			? (fs.constants.O_APPEND | fs.constants.O_WRONLY | nof)
+			: (fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_APPEND | fs.constants.O_WRONLY | nof);
+		fd = fs.openSync(file, flags, 0o600);
+		const fst = fs.fstatSync(fd, { bigint: true });
+		if (!fst.isFile() || fst.nlink !== 1n) {
+			return { ok: false, hookFault: true, reason: 'fstat_nlink_or_non_file' };
+		}
+		if (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino)) {
+			return { ok: false, hookFault: true, reason: 'fstat_dev_ino_mismatch' };
+		}
+		if (!pre) {
+			const post = fs.lstatSync(file, { bigint: true });
+			if (post.isSymbolicLink() || post.dev !== fst.dev || post.ino !== fst.ino) {
+				return { ok: false, hookFault: true, reason: 'post_create_mismatch' };
+			}
+		}
+		fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
+		if (process.platform !== 'win32') {
+			try { fs.chmodSync(file, 0o600); } catch { /* best-effort */ }
+		}
+		return { ok: true, hookFault: false, file, row };
+	} catch (err) {
+		return { ok: false, hookFault: true, reason: shadowRedact((err && err.code) || (err && err.message) || 'write_error', 64) };
+	} finally {
+		if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+	}
+}
+function emitC4PortabilityShadow(record = {}, opts = {}) {
+	try {
+		const override = opts.filePath || process.env.KIT_C4_SHADOW_PATH || '';
+		if (process.env.NODE_TEST_CONTEXT && !override) return { ok: true, skipped: true, hookFault: false };
+		const file = override || path.join(os.homedir(), '.t3', 'scratch', C4_SHADOW_BASENAME);
+		const payload = {
+			at: shadowRedact(record.at || new Date().toISOString(), 40),
+			canary: Boolean(record.canary),
+			role: shadowRedact(record.role, 64, 'unknown'),
+			model: shadowRedact(record.model, 64, 'default'),
+			mode: shadowModeOf(opts.mode || record.mode),
+			ok: record.ok !== false,
+			wouldDeny: Boolean(record.wouldDeny),
+			hookFault: Boolean(record.hookFault),
+		};
+		return appendShadowJsonl(file, payload, ['role', 'model']);
+	} catch {
+		return { ok: false, hookFault: true, reason: 'emit_error' };
+	}
+}
+function emitEffortPolicyShadow(record = {}, opts = {}) {
+	try {
+		const override = opts.filePath || process.env.KIT_EFFORT_SHADOW_PATH || '';
+		if (process.env.NODE_TEST_CONTEXT && !override) return { ok: true, skipped: true, hookFault: false };
+		const file = override || path.join(os.homedir(), '.t3', 'scratch', EFFORT_SHADOW_BASENAME);
+		const payload = {
+			at: shadowRedact(record.at || new Date().toISOString(), 40),
+			canary: Boolean(record.canary),
+			role: shadowRedact(record.role, 64, 'unknown'),
+			effort: shadowRedact(record.effort, 32, 'medium'),
+			mode: shadowModeOf(opts.mode || record.mode),
+			ok: record.ok !== false,
+			wouldDeny: Boolean(record.wouldDeny),
+			hookFault: Boolean(record.hookFault),
+		};
+		return appendShadowJsonl(file, payload, ['role', 'effort']);
+	} catch {
+		return { ok: false, hookFault: true, reason: 'emit_error' };
+	}
+}
+
+module.exports = { check, lifted, GUARD_PATHS, idsOf, stageIsolatedUnitLock, normalizeTier4Id, isTier4, fallbackTable, evaluateSeatLicence, tripRecallLicenceLatch, emitC4PortabilityShadow, emitEffortPolicyShadow, SHADOW_CONFIG };

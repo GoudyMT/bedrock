@@ -1911,7 +1911,7 @@ function outwardTextFault(input) {
 	let body = '';
 	try { body = fs.readFileSync(path.resolve(cwd, file), 'utf8'); } catch { return `the body file ${JSON.stringify(file)} cannot be read, so it cannot be audited`; }
 	// The Lean shape (Changes / Gates / Notes) gets the Lean audit; anything else is held to the Standard one.
-	const audit = /^\*\*Changes\*\*/m.test(body) ? 'pr-body-audit-lean.mjs' : 'pr-body-audit.mjs';
+	const audit = /^### (Summary|Visuals)$/m.test(body.replace(/\r\n?/g, '\n')) ? 'pr-body-audit.mjs' : 'pr-body-audit-lean.mjs';
 	const number = m[2] === 'edit' ? (args.find((w) => /^\d+$/.test(w)) || '') : '';
 	const r = node(kitFile(audit), path.resolve(cwd, file), title, ...(number ? [number] : []));
 	if (r.status !== 0) {

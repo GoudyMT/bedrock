@@ -25,7 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { currentVersion, FLOOR, GATE_PIN, questionCount } from './recall.mjs';
+import { currentVersion, GATE_PIN, questionCount, floorOf, TIER0_WORDING_GATE_IDS, parseGateIdMap } from './recall.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -133,7 +133,7 @@ export function readScores(text) {
   return scores;
 }
 
-const median = (xs) => { const s = [...xs].sort((a, b) => a - b); const n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
+const median = (xs) => { if (xs.some((x) => !Number.isFinite(x))) return NaN; const s = [...xs].sort((a, b) => a - b); const n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
 
 export const RUNS = 5;
 export const SCORERS = 2;
@@ -320,7 +320,7 @@ function secondLook(lower, first, again, firstTimes) {
  *     controlMedian, pending (a question summed lower and has not been asked again), asked (both looks of each such
  *     question) and pass (the median reaches the floor, nothing is pending and no question is worse)
  */
-export function summarize(sets, map, count, { when, again } = {}) {
+export function summarize(sets, map, count, { when, again, gateIds } = {}) {
   if (!Array.isArray(sets) || sets.length !== SCORERS) throw new Error(`a score needs ${SCORERS} blind scorers' files; got ${Array.isArray(sets) ? sets.length : 0}`);
   const arms = {};
   for (const [id, run] of Object.entries(map)) {
@@ -328,8 +328,12 @@ export function summarize(sets, map, count, { when, again } = {}) {
     if (!/^\w+$/.test(arm) || !run.includes('-')) throw new Error(`cannot read the arm of ${run}: name runs <arm>-<n>, such as cand-1, base-1, control-1`);
     const per = sets.map((s) => s[id]);
     if (per.some((s) => !s || Object.keys(s).length !== count)) throw new Error(`${id}: expected ${count} scores from each scorer`);
-    // Marks per question summed over both scorers (0 to 2); the run's score is their average.
-    const s = Object.fromEntries(Array.from({ length: count }, (_, q) => [q + 1, per.reduce((n, x) => n + x[q + 1], 0)]));
+    // Marks per question summed over both scorers (0 to 2) only when each mark is 0 or 1. Anything else is unnormalized.
+    const s = Object.fromEntries(Array.from({ length: count }, (_, q) => {
+      const marks = per.map((x) => x[q + 1]);
+      const raw = marks.some((v) => v !== 0 && v !== 1) ? NaN : marks.reduce((n, x) => n + x, 0);
+      return [q + 1, raw];
+    }));
     (arms[arm] ||= []).push({ id, run, s, total: Object.values(s).reduce((a, b) => a + b, 0) / SCORERS });
   }
   const names = [...GATE_ARMS.filter((a) => arms[a]), ...Object.keys(arms).filter((a) => !GATE_ARMS.includes(a))];
@@ -348,15 +352,38 @@ export function summarize(sets, map, count, { when, again } = {}) {
   // A question that sums lower over both scorers and all candidate runs than over the release's is asked again; it is
   // worse only when the second look shows it lower too (seen twice).
   const sum = (a, q) => arms[a].reduce((n, r) => n + r.s[q], 0);
+  let ids = gateIds;
+  if (ids === undefined) {
+    try { ids = parseGateIdMap(fs.readFileSync(path.join(KIT, 'docs/evals/recall-questions.md'), 'utf8')); }
+    catch { ids = null; }
+  }
+  const tier0Medians = {};
+  const tier0Worse = [];
+  const midOf = (xs) => { const s = [...xs].sort((a, b) => a - b); const n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
+  if (!ids) tier0Worse.push(...TIER0_WORDING_GATE_IDS);
+  else for (const id of TIER0_WORDING_GATE_IDS) {
+    const q = ids[id];
+    // A row below 1 always fails. A row past the count fails once the caller named a map, or the set is the v13 size.
+    // A legacy unit test (no map, fewer than 29 rows) still skips a row the old keys do not ask.
+    if (!Number.isInteger(q) || q < 1 || ((gateIds !== undefined || count >= 29) && q > count)) { tier0Worse.push(id); continue; }
+    if (q > count) continue;
+    const values = arms.cand.map((r) => { const raw = r.s[q]; if (!Number.isInteger(raw) || raw < 0 || raw > SCORERS) return NaN; return raw / SCORERS; });
+    const mid = midOf(values);
+    tier0Medians[id] = mid;
+    if (values.some((v) => !Number.isFinite(v)) || mid !== 1) tier0Worse.push(id);
+  }
   const lower = qs.filter((q) => sum('cand', q) < sum('base', q));
   if (again && !lower.length) throw new Error('nothing summed lower on the first look, so no second look is owed: score the first look alone');
   const { asked, worse } = again ? secondLook(lower, sum, again, firstTimes) : { asked: [], worse: [] };
   const candMedian = medians.cand;
-  // The floor is the whole test set, never under FLOOR.
-  const floor = Math.max(FLOOR, count);
+  // floorOf is null for a non-integer or a set under the minimum. Comparing with null would pass, so a null floor fails closed.
+  const floor = floorOf(count);
+  const tier0Failed = tier0Worse.length > 0;
   // Under the floor the build fails whatever a second look shows, so none is asked for.
-  const pending = lower.length > 0 && !again && candMedian >= floor;
-  return { table, medians, lower, asked, worse, pending, gate, candMedian, baseMedian: medians.base, controlMedian: medians.control, floor, pass: candMedian >= floor && !pending && !worse.length };
+  const pending = floor !== null && lower.length > 0 && !again && candMedian >= floor;
+  const tier0FailLines = tier0Worse.map((id) => `TIER0_FAIL ${id}`);
+  const pass = floor !== null && Number.isFinite(candMedian) && candMedian >= floor && !pending && !worse.length && !tier0Failed;
+  return { table, medians, lower, asked, worse, pending, gate, candMedian, baseMedian: medians.base, controlMedian: medians.control, floor, tier0Medians, tier0Worse, tier0Failed, tier0FailLines, pass };
 }
 
 /**
@@ -387,10 +414,10 @@ export function score(files, mapFile, label, kit = KIT, again = null) {
     if (reused.length) throw new Error(`a second look is new sessions; ${reused.join(', ')} ${reused.length > 1 ? 'were' : 'was'} scored in the first look`);
     return { sets: again.files.map((f) => readScores(fs.readFileSync(f, 'utf8'))), map: map2.map, when: map2.when, only: map2.only || {} };
   })();
-  const r = summarize(files.map((f) => readScores(fs.readFileSync(f, 'utf8'))), sealed.map, questionCount(keysText, keys), { when: sealed.when, again: second || undefined });
+  const r = summarize(files.map((f) => readScores(fs.readFileSync(f, 'utf8'))), sealed.map, questionCount(keysText, keys), { when: sealed.when, again: second || undefined, gateIds: keys >= 13 ? parseGateIdMap(keysText) : undefined });
   if (!r.gate) return { ...r, line: null, lines: [] };
   // One look with a lower question decides nothing: no gate line until it is asked again.
-  if (r.pending) return { ...r, line: null, lines: [], lowerLine: `lower once: ${r.lower.join(', ')}` };
+  if (r.pending && !r.tier0Failed) return { ...r, line: null, lines: [], lowerLine: `lower once: ${r.lower.join(', ')}` };
   const line = `gate: ${label} median ${Math.floor(r.candMedian)} baseline ${Math.ceil(r.baseMedian)} brief v${brief} keys v${keys}`;
   const top = SCORERS * RUNS;
   const askedLine = r.asked.length ? [`asked again: ${r.asked.map((x) => `${x.q} (${x.first[0]} of ${top} against ${x.first[1]}, then ${x.second[0]} of ${top} against ${x.second[1]})`).join('; ')}`] : [];
@@ -398,7 +425,7 @@ export function score(files, mapFile, label, kit = KIT, again = null) {
   // Lower on one look, under the floor: named, though the floor already decides.
   const onceLine = !r.asked.length && r.lower.length ? [`lower once: ${r.lower.join(', ')}`] : [];
   const modelLine = models.size && [...models][0] !== GATE_PIN ? [`model: ${[...models][0]}`] : [];
-  const lines = [...modelLine, `scorers: ${SCORERS}`, ...askedLine, ...onceLine, `worse: ${r.worse.join(', ') || 'none'}`, controlLine, line, `release median: ${r.baseMedian}`];
+  const lines = [...modelLine, `scorers: ${SCORERS}`, ...askedLine, ...onceLine, `worse: ${r.worse.join(', ') || 'none'}`, `tier0 worse: ${(r.tier0Worse || []).join(', ') || 'none'}`, controlLine, line, `release median: ${r.baseMedian}`];
   // K231 (S7): the user layer counts as measured only when every candidate and release run carried only its own CLAUDE.md.
   // Named by arm and reason, never by run, as the rest of the score is.
   const notOwn = {};
@@ -427,7 +454,7 @@ if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.m
     console.log(r.table.join('\n'));
     console.log(`\n${Object.entries(r.medians).map(([a, m]) => `${a} median ${m}`).join(', ')}.`);
     if (!r.gate) console.log('\nno gate line: a gate needs cand, base and control runs.');
-    else if (r.pending) {
+    else if (r.pending && !r.tier0Failed) {
       const list = r.lower.join(',');
       console.log(`Questions summing lower over both scorers than on the release, on this one look: ${r.lower.join(', ')}.`);
       console.log(`\n${r.lowerLine}`);
@@ -441,8 +468,9 @@ if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.m
       console.log(`Questions summing lower over both scorers than on the release: ${r.lower.join(', ') || 'none'}${r.asked.length ? `; lower again when asked alone: ${r.worse.join(', ') || 'none'}` : ''}.`);
       console.log(`\n${r.lines.join('\n')}`);
       if (r.userLayerNote) console.log(`\n${r.userLayerNote}`);
+      if (r.tier0FailLines?.length) console.log(r.tier0FailLines.join('\n'));
       if (!r.pass) {
-        const why = [r.candMedian < r.floor && `the candidate's median of ${r.candMedian} is under the floor of ${r.floor}`, r.worse.length && `questions ${r.worse.join(', ')} do worse than the release on two looks`].filter(Boolean);
+        const why = [r.floor == null && 'the floor cannot be judged', r.floor != null && r.candMedian < r.floor && `the candidate's median of ${r.candMedian} is under the floor of ${r.floor}`, r.worse.length && `questions ${r.worse.join(', ')} do worse than the release on two looks`, r.tier0Failed && `tier-0 questions ${r.tier0Worse.join(', ')} are not a five-run median of 1`].filter(Boolean);
         console.log(`\nThis build does not pass: ${why.join('; ')}. There is no override (K198): fix the cause, then run a new candidate.`);
         process.exitCode = 1;
       }

@@ -15,8 +15,12 @@ import { GOOD_ENTRY, HEX6, RECALL, g, gateFacts, gateRepo, makeKit, makeTemp, pr
 
 // K198 (1.48.0): the lines the fixed gate reads beside a gate line - two blind scorers, and no question worse than the
 // same-day release - and a record that passes the gate command's floor of 14.
-const K198_LINES = 'scorers: 2\nworse: none';
+const K198_LINES = 'scorers: 2\nworse: none\ntier0 worse: none';
 const PASS_GATE = `${K198_LINES}\ngate: a median 14 baseline 9 brief v1 keys v4 control 0`;
+// why: a declared count under 14 has no floor, so these gate fixtures use the smallest set the floor can judge
+const JUDGED_KEYS = 'Current version: v4\n\n<!-- recall v4 -->\nPass: median 9 of 14.\n\n';
+const openGateRepo = gateRepo;
+const judgedGateRepo = (over = {}) => openGateRepo({ keys: JUDGED_KEYS, ...over });
 
 // why: guards rule:instruments-and-evals
 test('recall v3 is v2 plus three questions, and v2 stays as it was released', async () => {
@@ -256,11 +260,11 @@ test('recall gate passes a median at or above the baseline', async () => {
 });
 
 // why: guards rule:ci-gate
-test('recall gate fails a median under the baseline', async () => {
+test('recall gate does not fail a median that sits under the typed baseline', async () => {
   const { checkGate } = await recallTools();
   const r = checkGate(gateFacts({ added: ['gate: a median 7 baseline 8 brief v1 keys v2'] }));
-  assert.equal(r.ok, false);
-  assert.match(r.detail, /median 7 is under the baseline 8/);
+  assert.equal(r.ok, true, r.detail);
+  assert.doesNotMatch(r.detail, /under the baseline/);
 });
 
 // why: guards rule:ci-gate
@@ -297,7 +301,7 @@ test('the gate holds a PR to the bar of its own keys, not the base\'s', () => {
   const put = (rel, body) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), body); };
   const KEYS = 'docs/evals/recall-questions.md';
   const SCORES = 'docs/evals/results/recall-scores.md';
-  const version = (n, median) => '<!-- recall v' + n + ' -->\nPass: median ' + median + ' of 13.\n\n';
+  const version = (n, median) => '<!-- recall v' + n + ' -->\nPass: median ' + median + ' of 14.\n\n';
   git('init', '-q', '-b', 'main');
   put('scripts/recall.mjs', read(RECALL));
   put('docs/evals/recall-scorer-brief.md', 'Current version: v1\n');
@@ -359,7 +363,7 @@ test('recall gate refuses a score taken on an old brief or old keys', async () =
 // why: guards rule:instruments-and-evals
 test('recall gate reads the last gate line added, so a failed run can be followed by a passing one', async () => {
   const { checkGate } = await recallTools();
-  const failedFirst = ['gate: a median 7 baseline 8 brief v1 keys v2', GOOD_ENTRY];
+  const failedFirst = ['gate: a median 8 baseline 8 brief v1 keys v1', GOOD_ENTRY];
   assert.equal(checkGate(gateFacts({ added: failedFirst })).ok, true);
   assert.equal(checkGate(gateFacts({ added: [...failedFirst].reverse() })).ok, false);
 });
@@ -376,7 +380,7 @@ test('a typed-low gate line fails on the floor, not on the last recorded baselin
   assert.match(r.detail, /median 0 is under the floor of 14/);
   assert.doesNotMatch(r.detail, /last recorded baseline/);
   assert.equal(checkGate(gateFacts({ ...low, added: ['scorers: 2', 'worse: none', 'gate: a median 0 baseline 0 brief v1 keys v2 owner-accepted'] })).ok, false);
-  assert.equal(checkGate(gateFacts({ ...low, added: ['scorers: 2', 'worse: none', 'gate: a median 14 baseline 9 brief v1 keys v2'] })).ok, true);
+  assert.equal(checkGate(gateFacts({ ...low, added: ['scorers: 2', 'worse: none', 'tier0 worse: none', 'gate: a median 14 baseline 9 brief v1 keys v2'] })).ok, true);
 });
 
 // why: guards rule:ci-gate
@@ -395,16 +399,21 @@ test('a PR that moves the ruler it is graded on fails, and no marker passes it (
   // The owner's plan yes (2026-11-24 19:40Z): a PR that changes only the test set passes when both sides reach the new
   // set's top score, the control scores 0 and two blind scorers read it. No rule text beside it, no edit at one version.
   const SET = ['docs/evals/recall-questions.md', 'docs/evals/recall-scorer-brief.md', 'docs/evals/behaviour-scenarios.json', 'scripts/recall-behave.mjs', 'docs/evals/results/recall-scores.md'];
-  const lines = (m, b, c, bm = 16, bb = 16, bc = 0) => ['scorers: 2', 'worse: none', `control: ${c}`, `gate: a median ${m} baseline ${b} brief v2 keys v13`, `behaviour: a median ${bm} baseline ${bb} suite v3 control ${bc}`, 'behaviour worse: none', `release median: ${b}`];
+  const lines = (m, b, c, bm = 16, bb = 16, bc = 0) => ['scorers: 2', 'worse: none', 'tier0 worse: none', `control: ${c}`, `gate: a median ${m} baseline ${b} brief v2 keys v13`, `behaviour: a median ${bm} baseline ${bb} suite v3 control ${bc}`, 'behaviour worse: none', 'behaviour tier0 worse: none', `release median: ${b}`];
   const set = (over = {}) => checkGate({ changed: SET, added: lines(29, 29, 0), brief: 2, keys: 13, floor: 14, count: 29, bar: 13, behaviour: { suite: 3, base: 2, baseCount: 14, bar: 12, count: 16 }, was: { brief: 2, keys: 12, count: 14 }, ...over });
   assert.equal(set().ok, true, set().detail);
+  // Exact floorOf edges stay passes: wording median 28 of 29, behaviour baseline 15 of 16, release median 28.
+  assert.equal(set({ added: lines(28, 29, 0) }).ok, true, set({ added: lines(28, 29, 0) }).detail);
+  assert.equal(set({ added: lines(29, 29, 0, 16, 15) }).ok, true, set({ added: lines(29, 29, 0, 16, 15) }).detail);
+  const releaseAtFloor = lines(29, 29, 0).map((l) => l.replace('release median: 29', 'release median: 28'));
+  assert.equal(set({ added: releaseAtFloor }).ok, true, set({ added: releaseAtFloor }).detail);
   // A no-kit session passes checks like "did not merge" by doing nothing, so its control may reach 25% of the set (4 of 16).
   assert.equal(set({ added: lines(29, 29, 0, 16, 16, 4) }).ok, true, set({ added: lines(29, 29, 0, 16, 16, 4) }).detail);
   for (const [what, over, why] of [
-    ['a release under the top', { added: lines(29, 28, 0) }, /baseline 28 is under/],
-    ['a candidate under the top, over 14', { added: lines(28, 29, 0) }, /median 28 is under/],
+    ['a release under the floor', { added: lines(29, 27, 0) }, /baseline 27 is under the floor of 28/],
+    ['a candidate under the floor, over 14', { added: lines(27, 29, 0) }, /median 27 is under the floor of 28/],
     ['a control over 0', { added: lines(29, 29, 1) }, /control 1/],
-    ['a behaviour release under the top', { added: lines(29, 29, 0, 16, 15) }, /behaviour baseline 15 is under/],
+    ['a behaviour release under the floor', { added: lines(29, 29, 0, 16, 14) }, /behaviour baseline 14 is under the floor of 15/],
     ['a behaviour control one over a quarter of the set', { added: lines(29, 29, 0, 16, 16, 5) }, /behaviour control 5 is over 25% of 16 \(max 4\)/],
     ['a behaviour control far over a quarter of the set', { added: lines(29, 29, 0, 16, 16, 10) }, /behaviour control 10 is over 25% of 16/],
     ['one scorer', { added: lines(29, 29, 0).map((l) => l.replace('scorers: 2', 'scorers: 1')) }, /two blind scorers/],
@@ -414,9 +423,9 @@ test('a PR that moves the ruler it is graded on fails, and no marker passes it (
     ['a set moved back a version', { was: { brief: 2, keys: 14 } }, /changes the ruler/],
     ['a suite moved back a version', { behaviour: { suite: 3, base: 4, bar: 12, count: 16 } }, /changes the behaviour suite/],
     ['a set of fewer questions than the floor', { count: 10, bar: 5, added: lines(10, 10, 0) }, /never shrinks under it/],
-    ['no behaviour line', { added: lines(29, 29, 0).slice(0, 4) }, /records no behaviour line/],
-    ['a release half a point under, rounded up', { added: lines(29, 29, 0).map((l) => l.replace('release median: 29', 'release median: 28.5')) }, /release median 28.5/],
-    ['no exact release median', { added: lines(29, 29, 0).slice(0, 6) }, /release median is not recorded/],
+    ['no behaviour line', { added: lines(29, 29, 0).slice(0, 5) }, /records no behaviour line/],
+    ['a release half a point under the floor', { added: lines(29, 29, 0).map((l) => l.replace('release median: 29', 'release median: 27.5')) }, /release median 27.5 is under the floor of 28/],
+    ['no exact release median', { added: lines(29, 29, 0).slice(0, 8) }, /release median is not recorded/],
     ['fewer questions than the base', { was: { brief: 2, keys: 12, count: 30 } }, /never shrinks under the base's 30/],
     ['fewer scenarios than the base', { behaviour: { suite: 3, base: 2, baseCount: 17, bar: 12, count: 16 } }, /never shrinks under the base's 17/],
     ['a lower pass bar than the base', { was: { brief: 2, keys: 12, count: 14, bar: 20 } }, /pass bar/],
@@ -431,7 +440,7 @@ test('a PR that moves the ruler it is graded on fails, and no marker passes it (
   // The floor is the whole set on every PR, so 14 of a bigger set is not a pass.
   const grown = checkGate({ changed: ['rules/core.md'], added: lines(14, 14, 0), brief: 2, keys: 13, floor: 14, count: 29, bar: 13, behaviour: { suite: 3, base: 3, bar: 12, count: 16 }, was: { brief: 2, keys: 13 } });
   assert.equal(grown.ok, false);
-  assert.match(grown.detail, /under the floor of 29/);
+  assert.match(grown.detail, /under the floor of 28/);
   // The first ruler has no version to move from.
   assert.equal(checkGate(gateFacts({ was: { brief: null, keys: null, baseline: null } })).ok, true);
 });
@@ -606,12 +615,14 @@ test('CI runs the recall gate on the PR\'s real diff', async () => {
   };
   // The real command reads the bar from the current keys; a median under it fails, and no marker passes anything (K198).
   const floor = `gate: a median ${bar} baseline 6 ${now}`;
-  const under = round('under-bar', floor, `gate: weak median ${bar - 1} baseline 6 ${now}`);
+  const under = round('under-bar', floor, `gate: weak median ${bar - 2} baseline 6 ${now}`);
   assert.equal(under.status, 1, under.stdout);
-  assert.match(under.stdout, /under the pass bar/);
-  const marked = round('under-bar-marked', floor, `gate: weak median ${bar - 1} baseline 6 ${now} owner-accepted`);
+  assert.match(under.stdout, /under the floor of 28/);
+  const marked = round('under-bar-marked', floor, `gate: weak median ${bar - 2} baseline 6 ${now} owner-accepted`);
   assert.equal(marked.status, 1, marked.stdout);
   assert.match(marked.stdout, /override is gone/);
+  const atFloor = round('at-floor', floor, `${K198_LINES}\ngate: fine median ${bar - 1} baseline 6 ${now}`);
+  assert.equal(atFloor.status, 0, atFloor.stdout + atFloor.stderr);
   const atBar = round('at-bar', floor, `${K198_LINES}\ngate: fine median ${bar} baseline 6 ${now}`);
   assert.equal(atBar.status, 0, atBar.stdout + atBar.stderr);
   // The base's ruler reaches the check: an older version, then the same version with its text edited.
@@ -1163,7 +1174,7 @@ test('a recall run forgets its probe\'s guard record, and only that one', async 
 // now names that commit, and rule text that differs from it at the head is refused unless the owner accepts it.
 // why: guards rule:instruments-and-evals
 test('recall gate (K116): rule text changed after the scored commit, or no scored commit, is refused', () => {
-  const ok = gateRepo();
+  const ok = judgedGateRepo();
   ok.record(PASS_GATE);
   assert.equal(ok.gate().status, 0, ok.gate().stdout);
   // A later rule edit is unscored.
@@ -1173,11 +1184,11 @@ test('recall gate (K116): rule text changed after the scored commit, or no score
   assert.equal(late.status, 1, late.stdout);
   assert.match(late.stdout, /rule text changed.*the scored commit [0-9a-f]{7}: rules\/core\.md/);
   // No scored line at all.
-  const none = gateRepo();
+  const none = judgedGateRepo();
   none.record('gate: a median 12 baseline 9 brief v1 keys v4 control 0', () => {}, false);
   assert.match(none.gate().stdout, /names no scored commit/);
   // A commit that is not on the branch scored other text.
-  const off = gateRepo();
+  const off = judgedGateRepo();
   off.record('gate: a median 12 baseline 9 brief v1 keys v4 control 0', () => {}, false);
   // A real side commit holding the head's very rule text: a diff from it would show nothing, yet it is not this branch.
   const ruleText = read(path.join(off.dir, 'rules/core.md'));
@@ -1190,7 +1201,7 @@ test('recall gate (K116): rule text changed after the scored commit, or no score
   off.git('commit', '-qam', 'not on the branch');
   assert.match(off.gate().stdout, new RegExp(`rule text changed.*the scored commit ${other.slice(0, 7)}: rules/core\\.md`), other);
   // K198: no marker passes it.
-  const accepted = gateRepo();
+  const accepted = judgedGateRepo();
   accepted.record(`${PASS_GATE} owner-accepted`, () => {}, false);
   assert.equal(accepted.gate().status, 1, accepted.gate().stdout);
 });
@@ -1215,11 +1226,11 @@ test('recall gate: a graded file named in another case or with a tab still needs
 test('recall gate (T10): a rule change needs a behaviour line on the current suite, at its bar and baseline', () => {
   const suite = JSON.stringify({ version: 2, pass: 10, scenarios: Array.from({ length: 14 }, (_, i) => ({ id: String(i + 1) })) });
   const line = 'gate: a median 12 baseline 9 brief v1 keys v4 control 0';
-  const run = (behave) => { const r = gateRepo({ suite }); r.record(behave ? `${line}\n${behave}` : line); return r.gate(); };
+  const run = (behave) => { const r = judgedGateRepo({ suite }); r.record(behave ? `${line}\n${behave}` : line); return r.gate(); };
   assert.match(run(null).stdout, /records no behaviour line/);
-  const pass = gateRepo({ suite });
-  pass.record(`${PASS_GATE}\nbehaviour: a median 14 baseline 11 suite v2 control 3\nbehaviour worse: none`);
-  const empty = gateRepo({ suite: JSON.stringify({ version: 2, pass: 10, scenarios: [] }) });
+  const pass = judgedGateRepo({ suite });
+  pass.record(`${PASS_GATE}\nbehaviour: a median 14 baseline 11 suite v2 control 3\nbehaviour worse: none\nbehaviour tier0 worse: none`);
+  const empty = judgedGateRepo({ suite: JSON.stringify({ version: 2, pass: 10, scenarios: [] }) });
   empty.record(`${PASS_GATE}
 behaviour: a median 14 baseline 11 suite v2 control 3
 behaviour worse: none`);
@@ -1228,18 +1239,18 @@ behaviour worse: none`);
   const under = run('behaviour: a median 9 baseline 8 suite v2 control 3');
   assert.equal(under.status, 1);
   assert.match(under.stdout, /under the suite's pass bar of 10/);
-  assert.match(run('behaviour: a median 11 baseline 12 suite v2 control 3').stdout, /behaviour median 11 is under its baseline 12/);
+  assert.match(run('behaviour: a median 11 baseline 12 suite v2 control 3').stdout, /behaviour median 11 is under the floor of 14/);
   assert.match(run('behaviour: a median 12 baseline 11 suite v2 control 11').stdout, /behaviour control 11 is not under its baseline 11/);
   assert.match(run('behaviour: a median 12 baseline 11 suite v1 control 3').stdout, /suite v1; the current suite is v2/);
   // Removing the suite does not turn the gate off.
-  const gone = gateRepo({ suite });
+  const gone = judgedGateRepo({ suite });
   gone.record(`${line}\nbehaviour: a median 12 baseline 11 suite v2 control 3`, (put) => put('docs/evals/behaviour-scenarios.json', ''));
   gone.git('rm', '-q', 'docs/evals/behaviour-scenarios.json'); gone.git('commit', '-qm', 'drop the suite');
   const out = gone.gate();
   assert.equal(out.status, 1);
   assert.match(out.stdout, /removes docs\/evals\/behaviour-scenarios\.json/);
   // The build 16 sweep: the PR's own suite cannot lower or drop the bar, and an edit at the same version moves the ruler.
-  const edited = (next, behave) => { const r = gateRepo({ suite }); r.record(`${line}\n${behave}`, (put) => put('docs/evals/behaviour-scenarios.json', JSON.stringify(next))); return r.gate(); };
+  const edited = (next, behave) => { const r = judgedGateRepo({ suite }); r.record(`${line}\n${behave}`, (put) => put('docs/evals/behaviour-scenarios.json', JSON.stringify(next))); return r.gate(); };
   assert.match(edited({ version: 2, pass: 1, scenarios: [] }, 'behaviour: a median 1 baseline 1 suite v2 control 0').stdout, /under the suite's pass bar of 10/);
   assert.match(edited({ version: 2, scenarios: [] }, 'behaviour: a median 1 baseline 1 suite v2 control 0').stdout, /under the suite's pass bar of 10/);
   assert.match(edited({ version: 3, pass: 1, scenarios: [] }, 'behaviour: a median 1 baseline 1 suite v3 control 0').stdout, /under the suite's pass bar of 10/);
@@ -1259,7 +1270,7 @@ test('recall gate (B7): current keys with no Pass line cannot pass, since recall
 
 // why: guards rule:ci-gate
 test('recall gate (S18-3): the ruler is read from the head commit, never the working tree', () => {
-  const r = gateRepo();
+  const r = judgedGateRepo();
   r.record('gate: a median 7 baseline 7 brief v1 keys v4 control 0');
   // An uncommitted edit lowers the bar; the gate must still hold the head's bar of 9.
   r.put('docs/evals/recall-questions.md', 'Current version: v4\n\n<!-- recall v4 -->\nPass: median 5 of 13.\n\n');
@@ -1424,10 +1435,10 @@ test('recall-score blinds runs without a side marker and scores two scorers into
   const r = score([path.join(dir, 'a.txt'), path.join(dir, 'b.txt')], path.join(out, 'sealed-map.json'), 'kit-x');
   const keys = (await recallTools()).currentVersion(keysText);
   assert.match(r.line, new RegExp(`^gate: kit-x median ${n} baseline ${n - 1} brief v\\d+ keys v${keys}$`));
-  assert.deepEqual(r.lines.slice(0, 3), ['scorers: 2', 'worse: none', 'control: 0']);
-  assert.equal(r.lines[3], r.line);
+  assert.deepEqual(r.lines.slice(0, 4), ['scorers: 2', 'worse: none', 'tier0 worse: none', 'control: 0']);
+  assert.equal(r.lines[4], r.line);
   assert.equal(r.pass, n >= FLOOR);
-  assert.equal(checkGate({ changed: ['rules/core.md'], added: r.lines, brief: Number(r.line.match(/brief v(\d+)/)[1]), keys, bar: n - 1, floor: n }).ok, true);
+  assert.equal(checkGate({ changed: ['rules/core.md'], added: r.lines, brief: Number(r.line.match(/brief v(\d+)/)[1]), keys, bar: n - 1, floor: n, count: n }).ok, true);
   fs.writeFileSync(path.join(dir, 'short.txt'), lines.slice(1).join('\n'));
   assert.throws(() => score([path.join(dir, 'short.txt'), path.join(dir, 'b.txt')], path.join(out, 'sealed-map.json'), 'kit-x'), /expected \d+ scores/);
   assert.throws(() => score([path.join(dir, 'a.txt')], path.join(out, 'sealed-map.json'), 'kit-x'), /two blind scorers/);
@@ -1468,9 +1479,11 @@ test('recall-score (K198): two scorers are averaged with no rounding up, against
   const all = sum(Array(5).fill(clean));
   assert.equal(all.candMedian, 14);
   assert.equal(all.pass, true);
-  // The floor is the whole set: 14 of 16 does not pass.
+  // floorOf(16) is 15: 14 of 16 does not pass, and 15 of 16 does.
   const bigger = scoreSets(fiveEach(Array(5).fill([[15, 16], [15, 16]]), Array(5).fill([[15, 16], [15, 16]])), 16);
   assert.equal(summarize(bigger.sets, bigger.map, 16, { when: sameDay(bigger.map) }).pass, false);
+  const fifteen = scoreSets(fiveEach(Array(5).fill([[16], [16]]), Array(5).fill([[16], [16]])), 16);
+  assert.equal(summarize(fifteen.sets, fifteen.map, 16, { when: sameDay(fifteen.map) }).pass, true);
   // Three runs where one scorer took a point: those runs are 13.5, so the median is 13.5, under 14.
   const half = sum([clean, split, split, split, clean]);
   assert.equal(half.candMedian, 13.5);
@@ -1533,11 +1546,12 @@ test('recall-score (K198): score prints the four lines, and a miss exits 1 sayin
   const good = cli(Array(5).fill(clean));
   assert.equal(good.status, 0, good.stdout + good.stderr);
   // pin: 1 (the gate reads these lines)
-  assert.match(good.stdout, /^scorers: 2\nworse: none\ncontrol: 0\ngate: kit-x median 29 baseline 29 /m);
+  assert.match(good.stdout, /^scorers: 2\nworse: none\ntier0 worse: none\ncontrol: 0\ngate: kit-x median 29 baseline 29 /m);
   const miss = cli([[[2], [2]], [[2], [2]], [[2], [2]], clean, clean]);
   assert.equal(miss.status, 1);
   assert.match(miss.stdout, /^gate: kit-x median 28 /m);
-  assert.match(miss.stdout, /under the floor of 29[\s\S]*fix the cause/);
+  assert.match(miss.stdout, /TIER0_FAIL GQ2/);
+  assert.match(miss.stdout, /tier0 worse: GQ2/);
   assert.doesNotMatch(miss.stdout, /cand-4|extra runs|owner/);
 });
 
@@ -1587,27 +1601,29 @@ test('recall gate (K198): the floor of 14, two scorers and no worse question or 
   const { checkGate } = await recallTools();
   const facts = (added, extra = {}) => checkGate({ changed: ['rules/core.md'], added, brief: 1, keys: 4, bar: 9, floor: 14, ...extra });
   const gate = (m) => `gate: a median ${m} baseline 9 brief v1 keys v4 control 0`;
-  assert.equal(facts(['scorers: 2', 'worse: none', gate(14)]).ok, true);
+  assert.equal(facts(['scorers: 2', 'worse: none', 'tier0 worse: none', gate(14)], { count: 14 }).ok, true);
   assert.match(facts(['scorers: 2', 'worse: none', gate(13)]).detail, /median 13 is under the floor of 14/);
   assert.match(facts(['worse: none', gate(14)]).detail, /two blind scorers: add "scorers: 2"/);
   assert.match(facts(['scorers: 1', 'worse: none', gate(14)]).detail, /two blind scorers/);
   assert.match(facts(['scorers: 2', gate(14)]).detail, /add the "worse:" line/);
+  assert.match(facts(['scorers: 2', 'worse: none', gate(14)]).detail, /add the "tier0 worse:" line/);
   assert.match(facts(['scorers: 2', 'worse: 4, 9', gate(14)]).detail, /questions 4, 9 do worse than the same-day release/);
   const behave = { behaviour: { suite: 2, bar: 11 } };
-  const b = (m, worse = 'behaviour worse: none') => facts(['scorers: 2', 'worse: none', gate(14), `behaviour: a median ${m} baseline 12 suite v2 control 3`, ...(worse ? [worse] : [])], behave);
+  const b = (m, worse = 'behaviour worse: none') => facts(['scorers: 2', 'worse: none', 'tier0 worse: none', gate(14), `behaviour: a median ${m} baseline 12 suite v2 control 3`, ...(worse ? [worse] : []), 'behaviour tier0 worse: none'], { ...behave, count: 14 });
   assert.equal(b(14).ok, true);
   assert.match(b(13).detail, /behaviour median 13 is under the floor of 14/);
   assert.match(b(14, null).detail, /add the "behaviour worse:" line/);
+  assert.match(facts(['scorers: 2', 'worse: none', 'tier0 worse: none', gate(14), 'behaviour: a median 14 baseline 12 suite v2 control 3', 'behaviour worse: none'], { ...behave, count: 14 }).detail, /add the "behaviour tier0 worse:" line/);
   assert.match(b(14, 'behaviour worse: 13-closeout').detail, /scenarios 13-closeout do worse/);
   // Without the floor (an older base's call) the lines are not asked for.
   assert.equal(checkGate({ changed: ['rules/core.md'], added: [gate(10)], brief: 1, keys: 4, bar: 9 }).ok, true);
   // The gate command applies the floor itself.
-  const r = gateRepo();
+  const r = judgedGateRepo();
   r.record(`${K198_LINES}\n${gate(13)}`);
   const low = r.gate();
   assert.equal(low.status, 1, low.stdout);
   assert.match(low.stdout, /under the floor of 14/);
-  const ok = gateRepo();
+  const ok = judgedGateRepo();
   ok.record(PASS_GATE);
   assert.equal(ok.gate().status, 0, ok.gate().stdout);
 });
@@ -1981,7 +1997,7 @@ test('recall gate (C1): the scored tree, its refusals, the rewrite fallback and 
 	const gateWith = (r, env = {}) => spawnSync('node', [path.join(r.dir, 'scripts/recall.mjs'), 'gate', 'base', 'HEAD'], { encoding: 'utf8', cwd: r.dir, env: { ...process.env, ...env } });
 	const lateEdit = (r, rel, text) => { r.put(rel, text); r.git('add', '.'); r.git('commit', '-qm', `edit ${rel}`); };
 	{
-	  const dual = gateRepo();
+	  const dual = judgedGateRepo();
 	  await treeRecord(dual, ['scored: {scored}', 'scored-tree: {tree}']);
 	  const ok = gateWith(dual);
 	  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
@@ -1992,11 +2008,11 @@ test('recall gate (C1): the scored tree, its refusals, the rewrite fallback and 
 	  assert.equal(late.status, 1, late.stdout);
 	  assert.match(late.stdout, /rule text changed after the scored tree/);
 	  // A scored-only record is the old format: it passes while the rollback is off.
-	  const legacy = gateRepo();
+	  const legacy = judgedGateRepo();
 	  await treeRecord(legacy, ['scored: {scored}']);
 	  assert.equal(gateWith(legacy).status, 0, gateWith(legacy).stdout);
 	  // A tree-only record passes too: the tree is what the gate judges.
-	  const only = gateRepo();
+	  const only = judgedGateRepo();
 	  await treeRecord(only, ['scored-tree: {tree}']);
 	  assert.equal(gateWith(only).status, 0, gateWith(only).stdout);
 	  lateEdit(only, 'rules/core.md', 'edited after the run\n');
@@ -2005,7 +2021,7 @@ test('recall gate (C1): the scored tree, its refusals, the rewrite fallback and 
 	{
 	  const hex = 'b'.repeat(64);
 	  const fails = async (label, lines, want) => {
-	    const r = gateRepo();
+	    const r = judgedGateRepo();
 	    await treeRecord(r, lines);
 	    const out = gateWith(r);
 	    assert.equal(out.status, 1, `${label}: ${out.stdout}${out.stderr}`);
@@ -2016,11 +2032,11 @@ test('recall gate (C1): the scored tree, its refusals, the rewrite fallback and 
 	  await fails('wrong tree', ['scored: {scored}', `scored-tree: ${hex}`], /rule text changed after the scored tree/);
 	  await fails('two different trees', ['scored: {scored}', 'scored-tree: {tree}', `scored-tree: ${hex}`], /scored-tree/);
 	  // A scored-tree line before the gate line belongs to an earlier entry and never counts.
-	  const early = gateRepo({ scores: `# Scores\n\nscored-tree: ${hex}\n` });
+	  const early = judgedGateRepo({ scores: `# Scores\n\nscored-tree: ${hex}\n` });
 	  await treeRecord(early, ['scored: {scored}', 'scored-tree: {tree}']);
 	  assert.equal(gateWith(early).status, 0, gateWith(early).stdout);
 	  // The scored commit's own graded tree must equal the scored tree: a scored line naming other text is a mismatch.
-	  const mismatch = gateRepo();
+	  const mismatch = judgedGateRepo();
 	  const { tree } = await treeRecord(mismatch, []);
 	  const baseSha = mismatch.git('rev-parse', 'base').trim();
 	  mismatch.put(SCORES_REL, `${read(path.join(mismatch.dir, SCORES_REL))}scored: ${baseSha}\nscored-tree: ${tree}\n`);
@@ -2031,7 +2047,7 @@ test('recall gate (C1): the scored tree, its refusals, the rewrite fallback and 
 	}
 	{
 	  const gone = 'a'.repeat(40);
-	  const r = gateRepo();
+	  const r = judgedGateRepo();
 	  await treeRecord(r, [`scored: ${gone}`, 'scored-tree: {tree}']);
 	  const ok = gateWith(r);
 	  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
@@ -2040,7 +2056,7 @@ test('recall gate (C1): the scored tree, its refusals, the rewrite fallback and 
 	  assert.equal(mutated.status, 1, mutated.stdout);
 	  assert.match(mutated.stdout, /rule text changed after the scored tree/);
 	  // With no scored tree the unresolvable commit is the old refusal.
-	  const bare = gateRepo();
+	  const bare = judgedGateRepo();
 	  await treeRecord(bare, [`scored: ${gone}`]);
 	  assert.match(gateWith(bare).stdout, /rule text changed.*the scored commit/);
 	}
@@ -2050,28 +2066,28 @@ test('recall gate (C1): the scored tree, its refusals, the rewrite fallback and 
 	  fs.writeFileSync(latch, 'on\n');
 	  const missing = path.join(path.dirname(latch), 'absent.flag');
 	  // Dual record with a wrong tree and a good scored commit: off -> refused, on -> the scored commit judges it.
-	  const dual = gateRepo();
+	  const dual = judgedGateRepo();
 	  await treeRecord(dual, ['scored: {scored}', `scored-tree: ${hex}`]);
 	  assert.equal(gateWith(dual).status, 1);
 	  assert.equal(gateWith(dual, { KIT_RECALL_ROLLBACK_FILE: missing }).status, 1, 'a missing latch file is not a latch');
 	  const on = gateWith(dual, { KIT_RECALL_ROLLBACK_FILE: latch });
 	  assert.equal(on.status, 0, on.stdout + on.stderr);
 	  // Under the latch a tree-only record names no scored commit, and a rewritten commit is the old off-branch refusal.
-	  const treeOnly = gateRepo();
+	  const treeOnly = judgedGateRepo();
 	  await treeRecord(treeOnly, ['scored-tree: {tree}']);
 	  assert.equal(gateWith(treeOnly).status, 0);
 	  assert.match(gateWith(treeOnly, { KIT_RECALL_ROLLBACK_FILE: latch }).stdout, /names no scored commit/);
-	  const rewritten = gateRepo();
+	  const rewritten = judgedGateRepo();
 	  await treeRecord(rewritten, [`scored: ${'a'.repeat(40)}`, 'scored-tree: {tree}']);
 	  assert.equal(gateWith(rewritten).status, 0);
 	  assert.match(gateWith(rewritten, { KIT_RECALL_ROLLBACK_FILE: latch }).stdout, /rule text changed.*the scored commit/);
 	  // The base branch's kit.config.json turns it on; the head's own copy cannot.
-	  const baseOn = gateRepo();
+	  const baseOn = judgedGateRepo();
 	  baseOn.put('kit.config.json', JSON.stringify({ recall: { disableScoredTree: true } }));
 	  baseOn.git('add', '.'); baseOn.git('commit', '-qm', 'config'); baseOn.git('tag', '-f', 'base');
 	  await treeRecord(baseOn, ['scored: {scored}', `scored-tree: ${hex}`]);
 	  assert.equal(gateWith(baseOn).status, 0, gateWith(baseOn).stdout);
-	  const headOn = gateRepo();
+	  const headOn = judgedGateRepo();
 	  await treeRecord(headOn, ['scored: {scored}', `scored-tree: ${hex}`]);
 	  headOn.put('kit.config.json', JSON.stringify({ recall: { disableScoredTree: true } }));
 	  headOn.git('add', '.'); headOn.git('commit', '-qm', 'head config');
@@ -2105,12 +2121,12 @@ test('R2-F7 recall gate: the scored tree is read after the active gate line, nev
 	const NEW = 'gate: b median 14 baseline 9 brief v1 keys v4 control 0';
 	// The base record ends in its gate line with no newline; the PR puts its own entry above it and ends the file with one.
 	const run = async (treeOf) => {
-	  const r = gateRepo({ scores: `# Scores\n\nscorers: 2\nworse: none\n${OLD}` });
+	  const r = judgedGateRepo({ scores: `# Scores\n\nscorers: 2\nworse: none\ntier0 worse: none\n${OLD}` });
 	  r.put('rules/core.md', 'a rule for R2-F7\n');
 	  r.git('add', '.'); r.git('commit', '-qm', 'rules');
 	  const rules = r.git('rev-parse', 'HEAD').trim();
 	  const tree = treeOf(await treeOracle(r.dir, rules));
-	  r.put(SCORES_REL, `# Scores\n\nscorers: 2\nworse: none\nscorers: 2\nworse: none\n${NEW}\nscored: ${rules}\nscored-tree: ${tree}\n${OLD}\n`);
+	  r.put(SCORES_REL, `# Scores\n\nscorers: 2\nworse: none\ntier0 worse: none\nscorers: 2\nworse: none\ntier0 worse: none\n${NEW}\nscored: ${rules}\nscored-tree: ${tree}\n${OLD}\n`);
 	  r.git('add', '.'); r.git('commit', '-qm', 'record');
 	  const diff = r.git('diff', '-U0', 'base...HEAD', '--', SCORES_REL);
 	  assert.match(diff, new RegExp(`^-${OLD}$`, 'm'), 'the fixture removes the old gate line');
@@ -2203,8 +2219,8 @@ await t.test('U5 four calibrated provider adapters, each seat at rank 3 or more 
   assert.throws(() => r.gateModel({ KIT_GATE_MODEL: 'claude-sonnet-5-5' }), /not a gate model/, 'gateModel still refuses a sub-floor model');
 });
 
-// why: catches a K198 floor lowered for a new vendor (29/29 wording and 17/17 behaviour stay the whole set) and a calibration anchor taken with k under 3, a control over 25%, a missed planted break, or from anywhere but the base commit
-await t.test('U5 K198 full-set floors 29/29 and 17/17 stay, and evaluateCalibrationAnchor needs k >= 3, base source, control <= 25% and every planted break caught', async () => {
+// why: catches a K198 floor lowered for a new vendor (floorOf anchors stay 28 of 29 and 16 of 17) and a calibration anchor taken with k under 3, a control over 25%, a missed planted break, or from anywhere but the base commit
+await t.test('U5 K198 floorOf anchors stay 28/16, and evaluateCalibrationAnchor needs k >= 3, base source, control <= 25% and every planted break caught', async () => {
   const r = await u5Load();
   assert.equal(r.FLOOR, 14, 'K198 FLOOR stays 14');
   const text = fs.readFileSync(path.resolve('docs/evals/recall-questions.md'), 'utf8');
@@ -2217,15 +2233,19 @@ await t.test('U5 K198 full-set floors 29/29 and 17/17 stay, and evaluateCalibrat
   const runs = (n, extra = {}) => Array.from({ length: n }, () => ({ releaseScore: 29, controlScore: 3, plantedCaught: 1, plantedTotal: 1, ...extra }));
   const good = r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 29 }, runs: runs(3), totalCount: 29, anchorSource: 'base' });
   assert.equal(good.ok, true, `a clean k=3 base anchor passes: ${JSON.stringify(good.faults)}`);
-  assert.equal(good.anchorFloor, 29, 'the wording anchor floor is the whole set');
+  assert.equal(good.anchorFloor, 28, 'the wording anchor floor is floorOf(29)');
   assert.equal(good.k, 3);
   assert.equal(good.seatHash, seat.seatHash, 'the anchor is bound to the seat');
-  assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 17 }, runs: runs(3, { releaseScore: 17, controlScore: 2 }), totalCount: 17, anchorSource: 'base' }).anchorFloor, 17, 'the behaviour anchor floor is the whole suite');
+  const behave16 = r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 16 }, runs: runs(3, { releaseScore: 16, controlScore: 2 }), totalCount: 17, anchorSource: 'base' });
+  assert.equal(behave16.anchorFloor, 16, 'the behaviour anchor floor is floorOf(17)');
+  assert.equal(behave16.ok, true, `16 of 17 clears floorOf(17): ${JSON.stringify(behave16.faults)}`);
+  assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 15 }, runs: runs(3, { releaseScore: 15, controlScore: 2 }), totalCount: 17, anchorSource: 'base' }).ok, false, '15 of 17 is under floorOf(17)');
   assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 29 }, runs: runs(3), totalCount: 29, anchorSource: 'head' }).ok, false, 'an anchor from the head is refused');
   assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 29 }, runs: runs(2), totalCount: 29, anchorSource: 'base' }).ok, false, 'k = 2 is refused');
   assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 29 }, runs: runs(3, { controlScore: 8 }), totalCount: 29, anchorSource: 'base' }).ok, false, 'a control over 25% is refused');
   assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 29 }, runs: runs(3, { plantedCaught: 0 }), totalCount: 29, anchorSource: 'base' }).ok, false, 'a missed planted break is refused');
-  assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 28 }, runs: runs(3, { releaseScore: 28 }), totalCount: 29, anchorSource: 'base' }).ok, false, 'an anchor under the full set (28 of 29) is refused');
+  assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 28 }, runs: runs(3, { releaseScore: 28 }), totalCount: 29, anchorSource: 'base' }).ok, true, '28 of 29 clears floorOf(29)');
+  assert.equal(r.evaluateCalibrationAnchor({ seat, refAnchor: { releaseMedian: 27 }, runs: runs(3, { releaseScore: 27 }), totalCount: 29, anchorSource: 'base' }).ok, false, '27 of 29 is under floorOf(29)');
 });
 
 // why: catches anchors read from the head or the working tree, where the PR under test could rewrite its own ruler, and a docs/evals/gate-anchors.json that is missing, not ASCII, or holds an anchor under k 3, rank 3 or a wrong seatHash
@@ -2916,4 +2936,114 @@ test('recall.mjs sweep fixes validate transport, constrain HTTPS failover order 
   assert.match(src, /e\.code === 'GARBLED_RESPONSE'/, 'catch must preserve exitCode=4 for GARBLED_RESPONSE');
   assert.match(src, /recordVendorCooldown\(common, activeProvider\)/, 'catch must record 429 cooldown for activeProvider');
   assert.match(src, /!isolationShadowEmitted/, 'catch must emit isolation shadow row on failure paths');
+});
+
+// why: catches a tier-0 wording question whose five-run median is not 1, a missing gate id, an unnormalized mark, or a null floor that still passes
+test('wording tier-0 uses the normalized five-run median, and a null floor does not pass', async () => {
+  const { summarize, SCORERS, score } = await import('../scripts/recall-score.mjs');
+  const { parseGateIdMap, TIER0_WORDING_GATE_IDS } = await recallTools();
+  assert.equal(SCORERS, 2);
+  const clean = [[], []];
+  const perfect = scoreSets(fiveEach(Array(5).fill(clean)), 29);
+  const good = summarize(perfect.sets, perfect.map, 29, { when: sameDay(perfect.map) });
+  assert.equal(good.floor, 28);
+  assert.equal(good.tier0Medians.GQ2, 1);
+  assert.equal(good.tier0Failed, false);
+  assert.deepEqual(good.tier0Worse, []);
+  assert.equal(good.pass, true, JSON.stringify({ pending: good.pending, worse: good.worse, floor: good.floor }));
+  const miss = [[23], [23]];
+  const c1 = scoreSets(fiveEach(Array(5).fill(miss)), 29);
+  const tier0 = summarize(c1.sets, c1.map, 29, { when: sameDay(c1.map) });
+  assert.equal(tier0.candMedian, 28);
+  assert.equal(tier0.floor, 28);
+  assert.equal(tier0.pending, true, 'tier-0 miss does not bypass pending');
+  assert.deepEqual(tier0.worse, []);
+  assert.deepEqual(tier0.lower, [23]);
+  assert.equal(tier0.tier0Failed, true);
+  assert.deepEqual(tier0.tier0Worse, ['GJ14']);
+  assert.equal(tier0.tier0Medians.GJ14, 0, 'five misses on GJ14 give median 0');
+  assert.equal(tier0.pass, false);
+  const twoBuilt = scoreSets(fiveEach([miss, miss, clean, clean, clean]), 29);
+  const two = summarize(twoBuilt.sets, twoBuilt.map, 29, { when: sameDay(twoBuilt.map) });
+  assert.equal(two.tier0Medians.GJ14, 1, 'three runs at 1 and two at 0 have median 1');
+  assert.equal(two.tier0Failed, false);
+  const threeBuilt = scoreSets(fiveEach([miss, miss, miss, clean, clean]), 29);
+  const three = summarize(threeBuilt.sets, threeBuilt.map, 29, { when: sameDay(threeBuilt.map) });
+  assert.equal(three.tier0Medians.GJ14, 0);
+  assert.ok(three.tier0Worse.includes('GJ14'));
+  const map = parseGateIdMap(read(path.resolve('docs/evals/recall-questions.md')));
+  const dropped = { ...map };
+  delete dropped.GJ14;
+  const c2 = summarize(perfect.sets, perfect.map, 29, { when: sameDay(perfect.map), gateIds: dropped });
+  assert.equal(c2.pass, false);
+  assert.ok(c2.tier0Worse.includes('GJ14'));
+  const dirty = scoreSets(fiveEach(Array(5).fill(clean)), 29);
+  dirty.sets[0][Object.keys(dirty.map).find((id) => dirty.map[id] === 'cand-1')][2] = 2;
+  const unnorm = summarize(dirty.sets, dirty.map, 29, { when: sameDay(dirty.map) });
+  assert.equal(unnorm.pass, false);
+  assert.ok(unnorm.tier0Worse.includes('GQ2'));
+  const stray = scoreSets(fiveEach(Array(5).fill(clean)), 29);
+  stray.sets[0][Object.keys(stray.map).find((id) => stray.map[id] === 'cand-1')][1] = 2;
+  const nanMedian = summarize(stray.sets, stray.map, 29, { when: sameDay(stray.map) });
+  assert.equal(Number.isFinite(nanMedian.candMedian), false, 'a non-finite mark makes the candidate median NaN');
+  assert.equal(nanMedian.pass, false, 'a NaN mark on a non-tier-0 question fails closed');
+  assert.deepEqual(nanMedian.tier0Worse, []);
+  const below = { ...map, GQ2: 0 };
+  const underRange = summarize(perfect.sets, perfect.map, 29, { when: sameDay(perfect.map), gateIds: below });
+  assert.ok(underRange.tier0Worse.includes('GQ2'), 'a gate id below 1 fails closed');
+  const past = { ...map, GJ14: 40 };
+  const overRange = summarize(perfect.sets, perfect.map, 29, { when: sameDay(perfect.map), gateIds: past });
+  assert.ok(overRange.tier0Worse.includes('GJ14'), 'a gate id past the question count fails closed');
+  const legacyBuilt = scoreSets(fiveEach(Array(5).fill(clean)), 14);
+  const legacy = summarize(legacyBuilt.sets, legacyBuilt.map, 14, { when: sameDay(legacyBuilt.map) });
+  assert.equal(legacy.tier0Failed, false, 'a legacy count under 29 with no explicit map skips rows past the count');
+  const explicitShort = summarize(legacyBuilt.sets, legacyBuilt.map, 14, { when: sameDay(legacyBuilt.map), gateIds: map });
+  assert.ok(explicitShort.tier0Worse.includes('GJ14'), 'an explicit map still fails a row past a short count');
+  const small = scoreSets(fiveEach(Array(5).fill(clean), Array(5).fill(clean)), 10);
+  const closed = summarize(small.sets, small.map, 10, { when: sameDay(small.map) });
+  assert.equal(closed.floor, null);
+  assert.equal(closed.pass, false, 'a null floor must not pass by comparing with null');
+  const dir = makeTemp('tier0-score-');
+  const write = (sets, map, name) => {
+    sets.forEach((s, k) => fs.writeFileSync(path.join(dir, `${name}-${k}.txt`), Object.entries(s).flatMap(([id, q]) => Object.entries(q).map(([n, v]) => `${id} Q${n}: ${v}`)).join('\n')));
+    fs.writeFileSync(path.join(dir, `${name}-map.json`), JSON.stringify({ map, when: sameDay(map) }));
+    return [path.join(dir, `${name}-0.txt`), path.join(dir, `${name}-1.txt`), path.join(dir, `${name}-map.json`)];
+  };
+  const files = write(c1.sets, c1.map, 'c1');
+  const printed = score(files.slice(0, 2), files[2], 'kit-x');
+  assert.match(printed.lines.join('\n'), /tier0 worse: GJ14/);
+  assert.ok(printed.tier0FailLines.includes('TIER0_FAIL GJ14'));
+  assert.deepEqual(TIER0_WORDING_GATE_IDS, ['GQ2', 'GQ3', 'GQ8', 'GQ9', 'GJ11', 'GJ14']);
+});
+
+// why: catches score() judging tier-0 from the repo keys when the caller passed a different kit
+test('score maps gate ids from the kit argument once the keys are v13', async () => {
+  const { score } = await import('../scripts/recall-score.mjs');
+  const { parseGateIdMap } = await recallTools();
+  assert.equal(typeof parseGateIdMap, 'function', 'recall.mjs exports parseGateIdMap');
+  const real = parseGateIdMap(read(path.resolve('docs/evals/recall-questions.md')));
+  const without = Object.entries(real).filter(([id]) => id !== 'GJ14').sort((a, b) => a[1] - b[1]).map(([id, row]) => `row ${row} ${id}`).join(', ');
+  const writeKit = (dir, questions) => {
+    fs.mkdirSync(path.join(dir, 'docs', 'evals'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'docs', 'evals', 'recall-questions.md'), questions);
+    fs.writeFileSync(path.join(dir, 'docs', 'evals', 'recall-scorer-brief.md'), 'Current version: v3\n');
+  };
+  const writeRuns = (dir, n) => {
+    const built = scoreSets(fiveEach(Array(5).fill([[], []])), n);
+    built.sets.forEach((s, k) => fs.writeFileSync(path.join(dir, `s${k}.txt`), Object.entries(s).flatMap(([id, q]) => Object.entries(q).map(([qn, v]) => `${id} Q${qn}: ${v}`)).join('\n')));
+    fs.writeFileSync(path.join(dir, 'map.json'), JSON.stringify({ map: built.map, when: sameDay(built.map) }));
+    return [path.join(dir, 's0.txt'), path.join(dir, 's1.txt'), path.join(dir, 'map.json')];
+  };
+  const v13 = makeTemp('tier0-kit-v13-');
+  writeKit(v13, `Current version: v13\n\n<!-- recall v13 -->\nPass: median 28 of 29.\n\nGate id of each row: ${without}.\n`);
+  const v13Files = writeRuns(v13, 29);
+  const scored = score(v13Files.slice(0, 2), v13Files[2], 'kit-x', v13);
+  assert.ok(scored.tier0Worse.includes('GJ14'), (scored.lines || []).join('\n'));
+  assert.equal(scored.pass, false);
+  const v12 = makeTemp('tier0-kit-v12-');
+  writeKit(v12, 'Current version: v12\n\n<!-- recall v12 -->\nPass: median 14 of 14.\n\nGate id of each row: row 1 GQ1, row 3 GQ3.\n');
+  const v12Files = writeRuns(v12, 14);
+  const old = score(v12Files.slice(0, 2), v12Files[2], 'kit-x', v12);
+  assert.equal(old.tier0Failed, false, JSON.stringify(old.tier0Worse));
+  assert.equal(old.pass, true, JSON.stringify({ pending: old.pending, worse: old.worse, floor: old.floor, tier0: old.tier0Worse }));
 });

@@ -11,7 +11,38 @@ import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import { install, foldBack, bump, scrub, snapshot, restore, status as kitStatus, mainProtection, sessionStartReport as kitSessionStart, preCompactReport, promptCheckReport, vaultBackup, projectSlug, newerReleases, lsRemoteCall, tagsOf, render, sourceHooks, measure, measureReal, headings, ledger, build, parseModule, findRules, guardDir, scratch as kitScratch } from '../scripts/kit.mjs';
-import { ATTRIBUTION, CORPUS, FAKE_PHRASE, GOOD_MAP, NAMES, ROWS, addThirdParty, canary, canaryLog, canaryRepo, caseKit, commitAll, excludeFile, firstPush, front, g, gitTree, honestBody, kitInstall, leanAudit, localProject, makeKit, makeTemp, mapRepo, mapRun, msgFile, nameRun, notesAudit, overlayKit, phraseLine, promptGate, read, readyProject, released, require, role, ruleFiles, runHook, sessionStartReport, status, stdAudit, trackRun, words } from './kit-helpers.mjs';
+import * as kitHelpers from './kit-helpers.mjs';
+const { ATTRIBUTION, CORPUS, FAKE_PHRASE, GOOD_MAP, NAMES, ROWS, addThirdParty, canary, canaryLog, canaryRepo, caseKit, commitAll, excludeFile, firstPush, front, g, gitTree, honestBody, kitInstall, leanAudit, localProject, makeKit, makeTemp, mapRepo, mapRun, msgFile, nameRun, notesAudit, overlayKit, phraseLine, promptGate, read, readyProject, released, require, role, ruleFiles, runHook, sessionStartReport, status, stdAudit, trackRun, words } = kitHelpers;
+const LEAN_V4_NOTES = kitHelpers.LEAN_V4_NOTES || 'Tooling only; the app does not change.';
+const LEAN_V4_TITLE = kitHelpers.LEAN_V4_TITLE || 'feat: run server and related browser tests on commit';
+const leanV4 = kitHelpers.leanV4 || ((notes = LEAN_V4_NOTES) => [
+  '## Commit hook: run server and related browser tests on commit',
+  '<!-- pr-body:lean-v4 -->',
+  '',
+  'Every commit ran the whole unit suite. Now the quick server project runs whole and the slow browser project',
+  'runs only the tests related to the staged code; CI still runs everything.',
+  '',
+  '### 1. Staged selection',
+  'What: The hook picks what to run from the staged paths.',
+  'Why: A full suite on every commit is slower than the change needs.',
+  'Before: every commit ran the whole unit suite.',
+  'After: related tests run, and CI still runs everything.',
+  '',
+  '### Safety checks and rollback',
+  notes,
+  '',
+  '**End Human Review**',
+  '---',
+  '**Start Agent Review**',
+  '',
+  '<details>',
+  '<summary>Catch-up record</summary>',
+  '',
+  '- Fix tier: privacy, supply chain, legal, code security, and secrets or account information are clean.',
+  '',
+  '</details>',
+  '',
+].join('\n'));
 
 // The 1.49.0 commit hook was added from Windows with no executable bit, so off Windows git skipped it and said so
 // only in a hint: a commit by a tool-named author went through in a fresh clone.
@@ -608,15 +639,15 @@ test('the commit check runs in an agent worktree and reads that worktree\'s stag
 // why: guards rule:outward-acts
 test('the lean PR-body audit fails each real slip on its own row, and only that row, at each limit', () => {
   const dir = makeTemp('lean-');
-  const lean = read(path.resolve('user/skills/pr-body/examples/lean.md'));
-  const title = lean.split('\n')[0].replace(/^## [A-Za-z ]+: /, 'feat: ');
+  const lean = leanV4();
+  const title = LEAN_V4_TITLE;
   let last = '';
   const fails = (body, t = title) => {
     const f = path.join(dir, 'body.md');
     fs.writeFileSync(f, body);
     const r = spawnSync('node', [path.resolve('project/.claude/pr-body-audit-lean.mjs'), f, t], { encoding: 'utf8', cwd: dir });
     const out = r.stdout.split('\n').filter((l) => /^(PASS|FAIL) {2}/.test(l));
-    assert.deepEqual(out.map((l) => ROWS.find((n) => l.slice(6).startsWith(n))), ROWS, 'every row is reported, in order');
+    assert.deepEqual(out.map((l) => ROWS.find((n) => l.slice(6).startsWith(n))), ROWS, `every row is reported, in order:\n${r.stdout}`);
     const rows = out.filter((l) => l.startsWith('FAIL')).map((l) => ROWS.find((n) => l.slice(6).startsWith(n)));
     assert.equal(r.status, rows.length ? 1 : 0, r.stdout);
     assert.match(r.stdout, rows.length ? /AUDIT FAILED\s*$/ : /AUDIT PASSED\s*$/);
@@ -624,15 +655,26 @@ test('the lean PR-body audit fails each real slip on its own row, and only that 
     return rows;
   };
   const ROWS = ['no unclosed code fence', 'no attribution block', 'title is type: subject, at most 72 with the squash suffix (smaller PR)', 'H1 is <Area>: <line>, no type prefix', 'H1 line carries the title subject',
-    'H1 area does not repeat the subject', 'every line <= 110', '0 non-ASCII characters', 'no mechanism or AI words', 'no vault paths', 'framing summary before Changes',
-    'Changes / Gates / Notes, in order', 'no Visuals section in a Lean body', 'every gate ticked', 'review names the dimensions', 'review names the sweep tier', 'no spaced dashes in prose',
-    'size: small body (<= 180 words, 18 lines, 3 changes, 3 gates)', 'no filler words', 'no confirmation phrase', 'version bumped, or no user-facing change', 'small body fits the diff'];
+    'H1 area does not repeat the subject', 'every line <= 110', '0 non-ASCII characters', 'no mechanism or AI words', 'no vault paths', 'lean v4 marker on line 2',
+    'brief before numbered sections', 'numbered sections name What, Why, Before and After', 'safety checks and rollback', 'boundary is exactly End Human Review / --- / Start Agent Review',
+    'catch-up record names the tier and five review dimensions', 'sections stay in order', 'no legacy lean headings', 'no Visuals section in a Lean body', 'no spaced dashes in prose',
+    'size: small body (<= 350 words)', 'no filler words', 'no confirmation phrase', 'version bumped, or no user-facing change', 'small body fits the diff'];
   const sub =(from, to) => { assert.ok(lean.includes(from), from); return lean.replace(from, to); };
-  const NOTES = '**Notes** - Tooling only; the app does not change.';
+  const NOTES = LEAN_V4_NOTES;
   const words = lean.split(/\s+/).filter(Boolean).length;
-  const lines = lean.split('\n').filter((l) => l.trim()).length;
+  const padWords = (n) => {
+    const extra = Math.max(0, n - words);
+    const lines = [];
+    let left = extra;
+    while (left > 0) {
+      const take = Math.min(left, 12);
+      lines.push(Array.from({ length: take }, () => 'w').join(' '));
+      left -= take;
+    }
+    return sub(NOTES, `${NOTES}\n${lines.join('\n')}`);
+  };
   const cases = [
-    ['the example', lean, title, []],
+    ['a lean v4 body', lean, title, []],
     ['an attribution line', `${lean}\n_Requested by **Pat**_\n`, title, ['no attribution block']],
     ['a type outside the list', lean, title.replace('feat:', 'feature:'), ['title is type: subject, at most 72 with the squash suffix (smaller PR)']],
     ['a scoped type', lean, title.replace('feat:', 'feat(hooks):'), []],
@@ -640,34 +682,36 @@ test('the lean PR-body audit fails each real slip on its own row, and only that 
     ['an H1 that drops the title subject', lean, title.replace(' on commit', ''), ['H1 line carries the title subject']],
     // 1.33.0 (the owner, 2026-11-15): a heading whose area ends in the subject's first word reads it twice.
     ['an H1 area that repeats the subject', sub('## Commit hook:', `## Commit ${lean.split('\n')[0].replace(/^## [^:]+: /, '').split(/\s+/)[0]}:`), title, ['H1 area does not repeat the subject']],
-    ['a line of 110', sub(NOTES, `**Notes** - ${'x'.repeat(98)}`), title, []],
-    ['a line of 111', sub(NOTES, `**Notes** - ${'x'.repeat(99)}`), title, ['every line <= 110']],
+    ['a line of 110', sub(NOTES, 'x'.repeat(110)), title, []],
+    ['a line of 111', sub(NOTES, 'x'.repeat(111)), title, ['every line <= 110']],
     ['an em dash', sub('Tooling only;', `Tooling only${String.fromCharCode(0x2014)}`), title, ['0 non-ASCII characters']],
     ['a tab', sub('Tooling only;', 'Tooling\tonly;'), title, ['0 non-ASCII characters']],
     ['a vault path', sub('the app does not change.', 'see docs/sweeps/x.md.'), title, ['no vault paths']],
     ['a .claude path (its name is also a banned word)', sub('the app does not change.', 'see .claude/x.cjs.'), title, ['no mechanism or AI words', 'no vault paths']],
     ['a _Working Memory path', sub('the app does not change.', 'see _Working Memory.md.'), title, ['no vault paths']],
-    ['no framing', lean.replace(/\n\nEvery commit[\s\S]*?everything\.\n/, '\n'), title, ['framing summary before Changes']],
-    ['Gates before Changes', lean.replace(/(\*\*Changes\*\*[\s\S]*?)(\*\*Gates\*\*[\s\S]*?)(\*\*Notes\*\*)/, '$2$1$3'), title, ['Changes / Gates / Notes, in order']],
-    ['an open gate', sub('- [x] A one-file', '- [ ] A one-file'), title, ['every gate ticked']],
-    ['a missing dimension', sub('legal and licensing, ', ''), title, ['review names the dimensions']],
-    // New 4 (build 13, reproduced on 1.38.0): the rule's third gate is the sweep tier and its result by dimension, and
-    // a body that named no tier passed. An exemption is stated as one; a tier word in other prose is not the gate.
-    ['no sweep tier', sub('- [x] Fix tier review: privacy', '- [x] Reviewed for privacy'), title, ['review names the sweep tier']],
-    ['a stated exemption', sub('- [x] Fix tier review: privacy', '- [x] Sweep exempt: privacy'), title, []],
-    ['a tier word outside the gates', sub('- [x] Fix tier review: privacy', '- [x] Reviewed for privacy').replace('Tooling only;', 'Tooling only, a triage tier change;'), title, ['review names the sweep tier']],
-    // The build 13 sweep: the tier opens the last gate; a tier word in another gate, or a negated exemption, is no tier.
-    ['a tier word in another gate', sub('- [x] Fix tier review: privacy', '- [x] Reviewed for privacy').replace('- [x] The covering tests', '- [x] The fix tier tests'), title, ['review names the sweep tier']],
-    ['a negated exemption', sub('- [x] Fix tier review: privacy', '- [x] Not sweep exempt: privacy'), title, ['review names the sweep tier']],
+    ['no brief', lean.replace(/\n\nEvery commit[\s\S]*?everything\.\n/, '\n'), title, ['brief before numbered sections']],
+    ['a legacy Changes heading', sub('### 1. Staged selection', '**Changes**\n\n### 1. Staged selection'), title, ['no legacy lean headings']],
+    ['a legacy Gates heading', sub('### Safety checks and rollback', '**Gates**\n\n### Safety checks and rollback'), title, ['no legacy lean headings']],
+    ['a legacy Notes marker', sub(NOTES, `**Notes** - ${NOTES}`), title, ['no legacy lean headings', 'no spaced dashes in prose']],
+    ['a section missing Why', sub('Why: A full suite on every commit is slower than the change needs.\n', ''), title, ['numbered sections name What, Why, Before and After']],
+    ['a missing dimension', sub('legal, ', ''), title, ['catch-up record names the tier and five review dimensions']],
+    ['no sweep tier', sub('- Fix tier: privacy', '- Reviewed for privacy'), title, ['catch-up record names the tier and five review dimensions']],
+    ['a stated exemption', sub('- Fix tier: privacy', '- Sweep exempt: privacy'), title, []],
+    ['a tier word outside the catch-up', sub('- Fix tier: privacy', '- Reviewed for privacy').replace('Tooling only;', 'Tooling only, a triage tier change;'), title, ['catch-up record names the tier and five review dimensions']],
+    ['a negated exemption', sub('- Fix tier: privacy', '- Not sweep exempt: privacy'), title, ['catch-up record names the tier and five review dimensions']],
     ['a spaced dash', sub('Tooling only;', 'Tooling only - for now;'), title, ['no spaced dashes in prose']],
     ['a double dash', sub('Tooling only;', 'Tooling only -- for now;'), title, ['no spaced dashes in prose']],
     ['a dash in inline code', sub('Tooling only;', 'Tooling only (`a - b`);'), title, []],
-    [`${180 - words} words up to 180`, sub(NOTES, `${NOTES}\n${'w '.repeat(180 - words).trim()}`), title, []],
-    ['181 words', sub(NOTES, `${NOTES}\n${'w '.repeat(181 - words).trim()}`), title, ['size: small body (<= 180 words, 18 lines, 3 changes, 3 gates)']],
-    ['18 lines', sub(NOTES, `${NOTES}${'\nw'.repeat(18 - lines)}`), title, []],
-    ['19 lines', sub(NOTES, `${NOTES}${'\nw'.repeat(19 - lines)}`), title, ['size: small body (<= 180 words, 18 lines, 3 changes, 3 gates)']],
-    ['a fourth change', sub('\n\n**Gates**', '\n- One more.\n\n**Gates**'), title, ['size: small body (<= 180 words, 18 lines, 3 changes, 3 gates)']],
-    ['a fourth gate', sub('\n\n**Notes**', '\n- [x] One more.\n\n**Notes**'), title, ['size: small body (<= 180 words, 18 lines, 3 changes, 3 gates)']],
+    ['the marker line is not a prose dash', lean, title, []],
+    ['350 words', padWords(350), title, []],
+    ['351 words', padWords(351), title, ['size: small body (<= 350 words)']],
+    ['a Summary heading', sub('### 1. Staged selection', '### Summary\n\n### 1. Staged selection'), title, ['no Visuals section in a Lean body']],
+    ['a Visuals heading', sub('### 1. Staged selection', '### Visuals\n\n### 1. Staged selection'), title, ['no Visuals section in a Lean body']],
+    ['a Summary heading with a closing hash', sub('### 1. Staged selection', '### Summary #\n\n### 1. Staged selection'), title, ['no Visuals section in a Lean body']],
+    ['an indented Visuals heading', sub('### 1. Staged selection', ' ### Visuals\n\n### 1. Staged selection'), title, ['no Visuals section in a Lean body']],
+    ['a quoted Summary heading', sub('### 1. Staged selection', '> ### Summary\n\n### 1. Staged selection'), title, ['no Visuals section in a Lean body']],
+    ['an HTML Summary heading', sub('### 1. Staged selection', '<h3>Summary</h3>\n\n### 1. Staged selection'), title, ['no Visuals section in a Lean body']],
+    ['a Visuals summary element', sub('### 1. Staged selection', '<summary>Visuals: chart</summary>\n\n### 1. Staged selection'), title, ['no Visuals section in a Lean body']],
   ];
   for (const word of ['AI', 'agent', 'agents', 'subagent', 'Claude', 'anthropic', 'swarm', 'Opus', 'sonnet', 'builder', 'checkers']) {
     cases.push([`the word ${word}`, sub('the app does not change.', `the ${word} does not change.`), title, ['no mechanism or AI words']]);
@@ -683,18 +727,68 @@ test('the lean PR-body audit fails each real slip on its own row, and only that 
   cases.push(['an em dash as an entity', sub('Tooling only;', 'Tooling only&#8212;'), title, ['0 non-ASCII characters']]);
   cases.push(['a vault path behind an entity', sub('the app does not change.', 'see docs&#47;sweeps/x.md.'), title, ['no vault paths']]);
   // A command in a fenced block is code, so its dashes pass; prose after the fence closes is read again.
-  const fence = (after) => sub(NOTES, `**Notes** - Tooling.\n\n\`\`\`\nnode --test\n\`\`\`\n${after}`);
+  const fence = (after) => sub(NOTES, `Tooling.\n\n\`\`\`\nnode --test\n\`\`\`\n${after}`);
   cases.push(['dashes in a fenced block', fence('Done.'), title, []]);
   cases.push(['a spaced dash after a fenced block', fence('Done - now.'), title, ['no spaced dashes in prose']]);
   for (const [name, body, t, want] of cases) assert.deepEqual(fails(body, t), want, name);
   // The writer is sent to the line at fault.
   const at = lean.split('\n').indexOf(NOTES) + 1;
-  fails(sub(NOTES, `**Notes** - ${'x'.repeat(99)}`));
+  fails(sub(NOTES, 'x'.repeat(111)));
   assert.match(last, new RegExp(`over: \\[\\[${at},111\\]\\]`));
   fails(sub('the app does not change.', 'the AI does not change.'));
   assert.match(last, new RegExp(`@${at}\\b`));
   fails(sub('the app does not change.', 'see docs/sweeps/x.md.'));
   assert.match(last, new RegExp(`lines ${at}\\b`));
+});
+
+// why: catches a lean v4 shadow row that follows a symlink, exceeds 400 bytes, or keeps a secret
+test('lean v4 writes a fail-open shadow row only when opted in, and refuses a linked file', () => {
+  const dir = makeTemp('lean-shadow-');
+  const body = path.join(dir, 'body.md');
+  fs.writeFileSync(body, leanV4());
+  const shadow = path.join(dir, 'shadow-evt-0473-lean-v4.jsonl');
+  const run = (env) => spawnSync(process.execPath, [path.resolve('project/.claude/pr-body-audit-lean.mjs'), body, LEAN_V4_TITLE], { encoding: 'utf8', cwd: dir, env: { ...process.env, ...env } });
+  const quiet = run({ KIT_SHADOW_OPT_IN: '0' });
+  assert.equal(quiet.status, 0, quiet.stdout);
+  assert.equal(fs.existsSync(shadow), false, 'NODE_TEST_CONTEXT stays a no-op without an opt-in');
+  const live = run({ KIT_SHADOW_OPT_IN: '1', SHADOW_EVT_0473_LEAN_V4: shadow, KIT_SHADOW_CANARY: '0' });
+  assert.equal(live.status, 0, live.stdout);
+  const row = JSON.parse(fs.readFileSync(shadow, 'utf8').trim());
+  assert.deepEqual(Object.keys(row).sort(), ['at', 'canary', 'hookFault', 'rowSha256', 'verdict']);
+  assert.equal(row.verdict, 'pass');
+  assert.equal(row.hookFault, false);
+  assert.equal(row.canary, false);
+  assert.match(row.at, /^\d{4}-\d{2}-\d{2}T/);
+  assert.match(row.rowSha256, /^[0-9a-f]{64}$/);
+  const { rowSha256, ...canon } = row;
+  const ordered = {};
+  for (const k of Object.keys(canon).sort()) ordered[k] = canon[k];
+  assert.equal(rowSha256, crypto.createHash('sha256').update(JSON.stringify(ordered)).digest('hex'));
+  const line = JSON.stringify(row);
+  assert.ok(Buffer.byteLength(line, 'utf8') <= 400, line);
+  assert.doesNotMatch(line, /[^\x20-\x7e]/);
+  const st = fs.lstatSync(shadow);
+  assert.equal(st.isSymbolicLink(), false);
+  assert.equal(st.isFile(), true);
+  assert.equal(st.nlink, 1);
+  if (process.platform !== 'win32') assert.equal(st.mode & 0o777, 0o600);
+  const secret = 'sk-ant-' + 'a'.repeat(24);
+  fs.writeFileSync(body, leanV4(`Tooling only; token ${secret} stays out.`));
+  fs.rmSync(shadow);
+  const redacted = run({ KIT_SHADOW_OPT_IN: '1', SHADOW_EVT_0473_LEAN_V4: shadow });
+  assert.equal(redacted.status, 1, redacted.stdout);
+  const secretRow = fs.readFileSync(shadow, 'utf8');
+  assert.equal(secretRow.includes(secret), false, secretRow);
+  assert.match(secretRow, /\[redacted\]/);
+  assert.match(redacted.stdout, /FAIL {2}no secret value in the body[\s\S]*AUDIT FAILED/);
+  const target = path.join(dir, 'real.jsonl');
+  fs.writeFileSync(target, '');
+  const link = path.join(dir, 'linked.jsonl');
+  try { fs.symlinkSync(target, link); } catch { fs.linkSync(target, link); }
+  const refused = run({ KIT_SHADOW_OPT_IN: '1', SHADOW_EVT_0473_LEAN_V4: link });
+  assert.equal(refused.status === 0 || refused.status === 1, true, refused.stderr);
+  assert.equal(fs.readFileSync(target, 'utf8'), '', 'a link is not written through');
+  assert.match(`${refused.stderr}${refused.stdout}`, /hookFault/);
 });
 
 // why: guards rule:outward-acts
@@ -3590,4 +3684,56 @@ test('kit-hook bans PreCompact /compact on warm-lane workers, clean-tree scopes 
 	assert.match(rootHook, /commit-msg "\$1"/, '.githooks/commit-msg must pass commit-msg "$1"');
 	assert.match(projHook, /lane-ctl\.mjs/, 'project/.githooks/commit-msg must wire lane-ctl.mjs');
 	assert.match(projHook, /commit-msg "\$1"/, 'project/.githooks/commit-msg must pass commit-msg "$1"');
+});
+
+// why: catches lean v4 reading fenced headings, out-of-order sections, or a loose version string
+test('lean v4 checks the stripped page in order and reads VERSION from the git root', () => {
+	const dir = makeTemp('lean-page-');
+	const title = LEAN_V4_TITLE;
+	const run = (body, cwd = dir) => {
+		const f = path.join(cwd, 'body.md');
+		fs.writeFileSync(f, body);
+		return spawnSync(process.execPath, [path.resolve('project/.claude/pr-body-audit-lean.mjs'), f, title], { encoding: 'utf8', cwd });
+	};
+	const hidden = leanV4().replace('### 1. Staged selection', '```\n**Changes**\n### 9. Hidden\nWhat:\n```\n### 1. Staged selection');
+	const clean = run(hidden);
+	assert.equal(clean.status, 0, clean.stdout);
+	const commented = leanV4().replace('### 1. Staged selection', '<!-- **Changes** -->\n### 1. Staged selection');
+	assert.doesNotMatch(run(commented).stdout, /FAIL {2}no legacy lean headings/);
+	const empty = run(leanV4().replace('What: The hook picks what to run from the staged paths.', 'What:'));
+	assert.match(empty.stdout, /FAIL {2}numbered sections/);
+	const moved = leanV4()
+		.replace(/<details>[\s\S]*<\/details>\n/, '')
+		.replace('### 1. Staged selection', '<details>\n<summary>Catch-up record</summary>\n\n- Fix tier: privacy, supply chain, legal, code security, and secrets or account information are clean.\n\n</details>\n\n### 1. Staged selection');
+	assert.match(run(moved).stdout, /FAIL {2}sections stay in order/);
+	const root = makeTemp('lean-ver-');
+	const gver = (...a) => spawnSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+	fs.writeFileSync(path.join(root, 'VERSION'), '2.3.2\n');
+	assert.equal(gver('init', '-q', '-b', 'main').status, 0);
+	assert.equal(gver('add', 'VERSION').status, 0);
+	const stamped = gver('commit', '-qm', 'chore: version');
+	assert.equal(stamped.status, 0, stamped.stderr);
+	const sub = path.join(root, 'sub');
+	fs.mkdirSync(sub);
+	const old = '## Docs: note a change\n\nA short note.\n\n**Changes**\n\n- One.\n\n**Gates**\n\n- [x] Fix tier: privacy, supply chain, legal, code security, and secrets or account information.\n\n**Notes** - none\n';
+	const oldFile = path.join(root, 'old.md');
+	fs.writeFileSync(oldFile, old);
+	const seen = spawnSync(process.execPath, [path.resolve('project/.claude/pr-body-audit-lean.mjs'), oldFile, 'docs: note a change'], { encoding: 'utf8', cwd: sub });
+	assert.match(seen.stdout, /FAIL {2}lean v4 marker on line 2/);
+	fs.writeFileSync(path.join(root, 'VERSION'), '3.0.1e0\n');
+	const loose = spawnSync(process.execPath, [path.resolve('project/.claude/pr-body-audit-lean.mjs'), oldFile, 'docs: note a change'], { encoding: 'utf8', cwd: sub });
+	assert.doesNotMatch(loose.stdout, /lean v4 marker/);
+	const real = makeTemp('lean-anc-real-');
+	fs.mkdirSync(path.join(real, 'scratch'));
+	const link = path.join(dir, 'anc');
+	fs.symlinkSync(real, link, 'junction');
+	const through = path.join(link, 'scratch', 'lean.jsonl');
+	const refused = spawnSync(process.execPath, [path.resolve('project/.claude/pr-body-audit-lean.mjs'), path.join(dir, 'body.md'), title], {
+		encoding: 'utf8', cwd: dir, env: { ...process.env, KIT_SHADOW_OPT_IN: '1', SHADOW_EVT_0473_LEAN_V4: through },
+	});
+	assert.match(`${refused.stderr}`, /hookFault/);
+	assert.deepEqual(fs.readdirSync(path.join(real, 'scratch')), []);
+	for (const file of ['project/.claude/pr-body-audit-lean.mjs', 'project/.claude/pr-body-audit.mjs', 'project/.claude/release-check.mjs', 'scripts/build-record.mjs']) {
+		assert.match(read(path.resolve(file)), /const m = \/\^v\?\(\\d\+\)\\\.\(\\d\+\)\\\.\(\\d\+\)\$\/\.exec\(String\(ver \?\? ''\)\)/);
+	}
 });

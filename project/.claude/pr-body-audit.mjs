@@ -1,10 +1,104 @@
-import { existsSync, lstatSync, openSync, fstatSync, readSync, closeSync, readFileSync, constants as fsConstants } from 'node:fs';
+import crypto from 'node:crypto';
+import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import safeSpawn from './safe-spawn.cjs';
 import { carriesPhrase } from './canary-phrase.mjs';
 import { versionBumpCheck } from './version-bump-check.mjs';
 import { attributionFaults, entities } from './no-attribution.mjs';
 import { checkSection, locateAll, claimedMoves, CHART_LINE, SHOT_LINE, SCREEN_LINE, PRIVATE, repoOf } from './visuals.mjs';
+
+const SECRET_VALUE_RE = String.raw`[^\s"'$<{]`;
+const SECRET_VALUE = [
+	['anthropic key', /sk-ant-[A-Za-z0-9_-]{20,}/],
+	['openai-style key', /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}/],
+	['stripe-style key', /\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/],
+	['stripe webhook secret', /\bwhsec_[A-Za-z0-9]{24,}/],
+	['github token', /\bgh[pousr]_[A-Za-z0-9]{30,}/],
+	['github fine-grained token', /\bgithub_pat_[A-Za-z0-9_]{50,}/],
+	['slack token', /\bxox[abposr]-[A-Za-z0-9-]{20,}/],
+	['google api key', /\bAIza[A-Za-z0-9_-]{35}\b/],
+	['npm token', /\bnpm_[A-Za-z0-9]{36}\b/],
+	['aws access key', /\bAKIA[0-9A-Z]{16}\b/],
+	['private key block', /-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/],
+	['azure storage key', /\bAccountKey=[A-Za-z0-9+/]{40,}={0,2}/],
+	['gitlab token', /\bglpat-[A-Za-z0-9_-]{20,}/],
+	['hugging face token', /\bhf_[A-Za-z0-9]{30,}/],
+	['sendgrid key', /\bSG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/],
+	['google oauth secret', /\bGOCSPX-[A-Za-z0-9_-]{20,}/],
+	['xai api key', /\bxai-[A-Za-z0-9_-]{20,}/],
+	['google oauth access token', /\bya29\.[A-Za-z0-9_.-]{20,}/],
+	['google oauth refresh token', /(?<![A-Za-z0-9_/-])1\/\/[A-Za-z0-9_-]{20,}/],
+	['slack webhook', /hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]{20,}/],
+	['putty private key', /PuTTY-User-Key-File-\d+:/],
+	['jwt', /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/],
+	['url with a password', /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/$<{]{6,}@[^\s/]+/i],
+	['bearer header', new RegExp(String.raw`\bauthorization\s*:\s*(bearer|basic|token)\s+${SECRET_VALUE_RE}{16,}`, 'i')],
+	['assigned secret', /(api[_-]?key|secret|token|password|bearer)["']?\s*[:=]\s*["'][^"'\s]{16,}["']/i],
+	['assigned secret', /(api[_-]?key|secret|token|passw(or)?d|access[_-]?key)\w*\s*[:=]\s*(?![A-Za-z_]\w*(\.\w+)+\b)(?=[A-Za-z0-9+/=_.~-]*\d)[A-Za-z0-9+/=_.~-]{16,}(?![^\s;,])/i],
+];
+
+function ensurePlainShadowDir(dir) {
+	const abs = path.resolve(dir);
+	const parsed = path.parse(abs);
+	const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+	let cur = parsed.root;
+	for (const part of parts) {
+		cur = path.join(cur, part);
+		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
+		const st = lstatSync(cur, { throwIfNoEntry: false });
+		if (st) {
+			if (st.isSymbolicLink() || !st.isDirectory()) return false;
+		} else {
+			try { mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
+			const post = lstatSync(cur);
+			if (post.isSymbolicLink() || !post.isDirectory()) return false;
+		}
+	}
+	return true;
+}
+function writeShadowFile(file, fields) {
+	let fd = null;
+	try {
+		if (!ensurePlainShadowDir(path.dirname(file))) { process.stderr.write('hookFault\n'); return; }
+		const pre = lstatSync(file, { throwIfNoEntry: false, bigint: true });
+		if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) { process.stderr.write('hookFault\n'); return; }
+		const clean = {};
+		for (const k of Object.keys(fields).sort()) clean[k] = fields[k];
+		const rowSha256 = crypto.createHash('sha256').update(JSON.stringify(clean)).digest('hex');
+		const line = JSON.stringify({ ...fields, rowSha256 });
+		if (Buffer.byteLength(line) > 400 || /[^\x20-\x7e]/.test(line)) { process.stderr.write('hookFault\n'); return; }
+		const nof = fsConstants.O_NOFOLLOW || 0;
+		const flags = pre
+			? (fsConstants.O_APPEND | fsConstants.O_WRONLY | nof)
+			: (fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_APPEND | fsConstants.O_WRONLY | nof);
+		fd = openSync(file, flags, 0o600);
+		const fst = fstatSync(fd, { bigint: true });
+		if (!fst.isFile() || fst.nlink !== 1n) { process.stderr.write('hookFault\n'); return; }
+		if (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino)) { process.stderr.write('hookFault\n'); return; }
+		if (!pre) {
+			const post = lstatSync(file, { bigint: true });
+			if (post.isSymbolicLink() || post.dev !== fst.dev || post.ino !== fst.ino) { process.stderr.write('hookFault\n'); return; }
+		}
+		writeSync(fd, `${line}\n`, undefined, 'utf8');
+		if (process.platform !== 'win32') { try { chmodSync(file, 0o600); } catch { /* Windows */ } }
+	} catch { process.stderr.write('hookFault\n'); } finally {
+		if (fd !== null) { try { closeSync(fd); } catch { /* ignore */ } }
+	}
+}
+function emitEvt0452(env, fields) {
+	try {
+		const override = env.SHADOW_EVT_0452_PR_METRICS || '';
+		if (env.NODE_TEST_CONTEXT && !override) return;
+		if (!override && env.KIT_SHADOW_OPT_IN !== '1' && (env.CI || env.GITHUB_ACTIONS)) return;
+		let file = override;
+		if (!file) {
+			const common = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
+			if (!common || common.status !== 0 || common.error || !String(common.stdout || '').trim()) { process.stderr.write('hookFault\n'); return; }
+			file = path.join(path.resolve(process.cwd(), common.stdout.trim()), 'shadow', 'shadow-evt-0452-pr-metrics-cleanup.jsonl');
+		}
+		writeShadowFile(file, fields);
+	} catch { process.stderr.write('hookFault\n'); }
+}
 
 // PR Body v4 Option B L1.1..L1.4 gates (from 2.3.0): code-constant shadow/observe mode until soak graduation.
 const PR_BODY_V4_GATE_MODE = 'shadow';
@@ -24,8 +118,8 @@ const HOLLOW_WHY_RE = /^(?:because\s+(?:it\s+is\s+)?(?:needed|required|better)|p
 const SCRIPT_PATH_RE = /(?:scripts|project\/\.claude|user\/kit-tools|user\/kit-hooks|user\/skills)\/[\w./-]+\.(?:mjs|cjs|js)\b|\b[\w-]+\.(?:mjs|cjs)\b/i;
 
 function semverParts(ver) {
-	const p = String(ver || '').replace(/^v/, '').split('.').map(Number);
-	return p.length === 3 && p.every((n) => Number.isInteger(n) && n >= 0) ? p : null;
+	const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(ver ?? ''));
+	return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
 }
 function semverAtLeast(ver, floor) {
 	const p = semverParts(ver);
@@ -108,6 +202,7 @@ const lines = body.split('\n');
 const BOUNDARY_START = '**Start Agent Review**';
 const rows = [];
 const row = (name, ok, detail) => rows.push({ name, ok, detail });
+row('no lean v4 marker in a Standard body', !written.includes('<!-- pr-body:lean-v4 -->'), written.includes('<!-- pr-body:lean-v4 -->') ? 'the marker belongs on a Lean body' : 'none');
 const v4Row = (name, ok, detail) => rows.push({ name, ok: ok || !v4EnforceFlag, shadow: !ok && !v4EnforceFlag, detail });
 
 // The body as the page shows it: a fenced block (0-3 spaces, backticks or tildes), an indented code block after a blank
@@ -702,3 +797,5 @@ for (const r of rows) console.log(`${r.shadow ? 'SHADOW' : r.ok ? 'PASS' : 'FAIL
 const passed = rows.every((r) => r.ok);
 console.log(passed ? 'AUDIT PASSED' : 'AUDIT FAILED');
 process.exitCode = passed ? 0 : 1;
+const verdict = SECRET_VALUE.some(([, re]) => re.test(body)) ? 'fail:[redacted]' : (passed ? 'pass' : 'fail');
+emitEvt0452(process.env, { at: new Date().toISOString(), canary: process.env.KIT_SHADOW_CANARY === '1', verdict, hookFault: false });

@@ -1,18 +1,25 @@
 ## Commit hook: run server and related browser tests on commit
+<!-- pr-body:lean-v4 -->
 
 Every commit ran the whole unit suite. Now the quick server project runs whole and the slow browser project
 runs only the tests related to the staged code; CI still runs everything.
 
-**Changes**
-- The hook picks what to run from the staged paths; a config, workflow, lockfile, any file outside the
-  source folders, or any deletion still runs everything.
-- Each step keeps the old deadline, so a slow run still fails loudly.
-- Each selection rule has a test that fails when the rule is removed.
+### 1. Staged selection
+What: The hook picks what to run from the staged paths.
+Why: A full suite on every commit is slower than the change needs.
+Before: every commit ran the whole unit suite.
+After: related tests run, and CI still runs everything.
 
-**Gates**
-- [x] The covering tests 18/18 green; CI green on the head.
-- [x] A one-file commit took 38 s, down from about 2 to 3 minutes.
-- [x] Fix tier review: privacy, supply chain, legal and licensing, and code security; no secrets or account
-  information; the gaps the review found (tests that read source as text, deletions) are fixed.
+### Safety checks and rollback
+Tooling only; the app does not change.
 
-**Notes** - Tooling only; the app does not change.
+**End Human Review**
+---
+**Start Agent Review**
+
+<details>
+<summary>Catch-up record</summary>
+
+- Fix tier: privacy, supply chain, legal, code security, and secrets or account information are clean.
+
+</details>
