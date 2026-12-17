@@ -24,7 +24,7 @@ const sh = (cwd, ...a) => {
 	return r.stdout.trim();
 };
 const TITLE = 'feat: add a subtract function';
-const BODY = '## Math: add a subtract function\n\nThe math module can now subtract.\n\n**Changes**\n- New `sub(a, b)` export.\n\n**Gates**\n- [x] The test passes.\n- [x] Full local gate green.\n- [x] Triage tier: privacy, supply chain, legal, code security; no secrets or account information.\n\n**Notes** - none.\n';
+const BODY = '## Math: add a subtract function\n<!-- pr-body:lean-v4 -->\n\nThe math module can now subtract.\n\n### 1. Subtract\nWhat: New sub(a, b) export.\nWhy: Callers need a subtract.\nBefore: only add existed.\nAfter: sub(a, b) returns the difference.\n\n### Safety checks and rollback\nNo user-facing change. Rollback is one revert of the merge commit.\n\n**End Human Review**\n---\n**Start Agent Review**\n\n<details>\n<summary>Catch-up record</summary>\n\n- Triage tier: privacy, supply chain, legal, code security, and secrets or account information are clean.\n\n</details>\n';
 const report = (branch, sha, extra = '') => `# Sweep: subtract\n\n- **Tier:** feature\n- **Date:** 2026-11-05\n- **Branch:** ${branch} at ${sha.slice(0, 7)}\n- **Covers:** ${sha}\n- **Layers:** plan 0, CI 0, sweep 0, escaped 0\n\n## Result\nPrivacy: clean. Supply chain: clean. Legal: clean. Security: clean. Gaps and scaling: clean.\nVersion goal alignment: YES\n${extra}`;
 
 // approve.mjs's log: each line chained to the one before, in the repo's git folder.
@@ -319,7 +319,7 @@ const CASES = [
 	['a report with no Covers line', (s) => fs.writeFileSync(path.join(s.work, 'reports/sweeps/sub.md'), report('feat/subtract', s.sha).replace(/- \*\*Covers:.*\n/, '')), /Covers/],
 	['code changed after the sweep', (s) => commitOnBranch(s, 'math.txt', 'add\nsub\nmul\n'), /never reviewed: math\.txt/],
 	['a sweep report that fails its audit', (s) => fs.writeFileSync(path.join(s.work, 'reports/sweeps/sub.md'), report('feat/subtract', s.sha, '\n| ID | Severity | Finding |\n|---|---|---|\n| S1 | high | leaks a token | DEFERRED |\n')), /fails its audit/],
-	['a body that fails its audit', (s) => { s.state.pr.body = BODY.replace('- [x] The test', '- [ ] The test'); }, /live PR body fails/],
+	['a body that fails its audit', (s) => { s.state.pr.body = `${BODY}\n**Changes**\n`; }, /live PR body fails/],
 	// 1.22.0: the 1.21.0 and 1.21.1 carry-overs, each a way the gate could arm what it should not.
 	['a read that leaves out the draft field', (s) => { delete s.state.pr.isDraft; }, /draft/],
 	['a read that leaves out the fork field', (s) => { delete s.state.pr.isCrossRepository; }, /another repository/],
@@ -440,7 +440,7 @@ test('merge gate: a branch cannot weaken the PR-body audit it is read by', () =>
 	const s = setup();
 	commitOnBranch(s, '.claude/pr-body-audit-lean.mjs', 'process.exit(0);\n');
 	fs.writeFileSync(path.join(s.work, 'reports/sweeps/sub.md'), report('feat/subtract', s.state.pr.headRefOid));
-	s.state.pr.body = BODY.replace('- [x] The test', '- [ ] The test');
+	s.state.pr.body = `${BODY}\n**Changes**\n`;
 	const r = check(s.opts);
 	assert.ok(r.faults.some((f) => /live PR body fails/.test(f)), r.faults.join('\n'));
 });
@@ -476,6 +476,10 @@ test('live body audit (I21): a published PR body is read back and audited by the
 	const std = live({ kind: 'pr', id: 7, cwd: s.work, config: s.config, run: s.run });
 	assert.match(std.faults.join('\n'), /pr-body-audit\.mjs/);
 	assert.doesNotMatch(std.faults.join('\n'), /pr-body-audit-lean\.mjs/);
+	s.state.pr.body = '## Math: add a subtract function\r\n\r\n### Visuals\r\n\r\nx\r\n';
+	const visuals = live({ kind: 'pr', id: 7, cwd: s.work, config: s.config, run: s.run });
+	assert.match(visuals.faults.join('\n'), /pr-body-audit\.mjs/, visuals.faults.join('\n'));
+	assert.doesNotMatch(visuals.faults.join('\n'), /pr-body-audit-lean\.mjs/);
 });
 
 // why: guards rule:standing-grants
@@ -702,7 +706,7 @@ test('merge gate: with no audit on the base it reads the installed user layer, a
 	for (const f of fs.readdirSync(path.join(KIT, 'user/kit-tools/audits'))) fs.copyFileSync(path.join(KIT, 'user/kit-tools/audits', f), path.join(audits, f));
 	const r = check(s.opts);
 	assert.equal(r.go, true, r.faults.join('\n'));
-	s.state.pr.body = BODY.replace('- [x] The test', '- [ ] The test');
+	s.state.pr.body = `${BODY}\n**Changes**\n`;
 	assert.match(check(s.opts).faults.join('\n'), /live PR body fails/, 'the installed audit really ran');
 	assert.equal(live({ kind: 'pr', id: 7, cwd: s.work, config: s.config, run: s.run }).ok, false);
 });
@@ -730,7 +734,7 @@ test('merge gate: the audit is read from the kit\'s own layout on the base', () 
 	s.state.pr.headRefOid = sh(s.work, 'rev-parse', 'HEAD');
 	cleared(s.work, s.state.pr.headRefOid);
 	rewrite(s, report('feat/subtract', s.state.pr.headRefOid));
-	s.state.pr.body = BODY.replace('- [x] The test', '- [ ] The test');
+	s.state.pr.body = `${BODY}\n**Changes**\n`;
 	assert.match(check(s.opts).faults.join('\n'), /live PR body fails pr-body-audit-lean/);
 });
 // why: guards rule:standing-grants

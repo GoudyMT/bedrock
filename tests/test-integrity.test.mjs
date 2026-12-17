@@ -437,13 +437,37 @@ test('the PR body check fails a body that leaves out a retest: commit of the PR 
 	const hidden = run(`${honestBody().trimEnd()}\n\n<!-- retest: ${short} retest: tighten the add case -->\n<!-- retest: ${second.slice(0, 7)} retest: tighten it again -->\n`);
 	assert.equal(hidden.code, 1, hidden.out);
 	assert.match(hidden.out, /^FAIL +every retest/m, 'the retest row is what fails, not the comment markers');
-	// The lean format (the small PR's body) holds the same list.
-	// The example is trimmed by one change line so that the body listing both retests stays inside the audit's own
-	// 180-word and 18-line caps, which the retest lines count toward like any other line.
-	const leanFull = fs.readFileSync(path.resolve('user/skills/pr-body/examples/lean.md'), 'utf8');
-	const lean = leanFull.replace(/^- Each step keeps the old deadline[^\n]*\n/m, '');
-	assert.notEqual(lean, leanFull, 'the example line to trim is there');
-	const leanTitle = lean.split('\n')[0].replace(/^## /, '').replace(/^[A-Za-z ]+: /, 'feat: ');
+	// The lean v4 body holds the same list. The retest lines count toward the 350-word cap like any other line.
+	const lean = [
+		'## Commit hook: run server and related browser tests on commit',
+		'<!-- pr-body:lean-v4 -->',
+		'',
+		'Every commit ran the whole unit suite. Now the quick server project runs whole',
+		'and the slow browser project runs only the related tests.',
+		'',
+		'### 1. Staged selection',
+		'What: The hook picks what to run from the staged paths.',
+		'Why: A full suite on every commit is slower than the change needs.',
+		'Before: every commit ran the whole unit suite.',
+		'After: related tests run, and CI still runs everything.',
+		'',
+		'### Safety checks and rollback',
+		'No user-facing change. Rollback is one revert of the merge commit.',
+		'',
+		'**End Human Review**',
+		'---',
+		'**Start Agent Review**',
+		'',
+		'<details>',
+		'<summary>Catch-up record</summary>',
+		'',
+		'- Fix tier: privacy, supply chain, legal, code security, and secrets or account information are clean.',
+		'',
+		'</details>',
+		'',
+	].join('\n');
+	assert.match(lean, /^<!-- pr-body:lean-v4 -->$/m);
+	const leanTitle = 'feat: run server and related browser tests on commit';
 	const runLean = (text) => {
 		const f = path.join(dir, 'lean-body.md');
 		fs.writeFileSync(f, text);

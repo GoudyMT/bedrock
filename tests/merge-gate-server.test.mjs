@@ -68,7 +68,7 @@ const same = (a, b) => {
 };
 
 const TITLE = 'feat: add a subtract function';
-const BODY = '## Math: add a subtract function\n\nThe math module can now subtract.\n\n**Changes**\n- New `sub(a, b)` export.\n\n**Gates**\n- [x] The test passes.\n- [x] Full local gate green.\n- [x] Triage tier: privacy, supply chain, legal, code security; no secrets or account information.\n\n**Notes** - none.\n';
+const BODY = '## Math: add a subtract function\n<!-- pr-body:lean-v4 -->\n\nThe math module can now subtract.\n\n### 1. Subtract\nWhat: New sub(a, b) export.\nWhy: Callers need a subtract.\nBefore: only add existed.\nAfter: sub(a, b) returns the difference.\n\n### Safety checks and rollback\nNo user-facing change. Rollback is one revert of the merge commit.\n\n**End Human Review**\n---\n**Start Agent Review**\n\n<details>\n<summary>Catch-up record</summary>\n\n- Triage tier: privacy, supply chain, legal, code security, and secrets or account information are clean.\n\n</details>\n';
 const report = (sha, extra = '') => `# Sweep: subtract\n\n- **Tier:** feature\n- **Date:** 2026-11-05\n- **Branch:** feat/subtract at ${sha.slice(0, 7)}\n- **Covers:** ${sha}\n- **Layers:** plan 0, CI 0, sweep 0, escaped 0\n\n## Result\nPrivacy: clean. Supply chain: clean. Legal: clean. Security: clean. Gaps and scaling: clean.\nVersion goal alignment: YES\n${extra}`;
 const findingRow = (where, state) => `\n## Findings\n\n| ID | Severity | Where | Claim | Disposition |\n|---|---|---|---|---|\n| S1 | medium | ${where} | sub drops its second argument | ${state} |\n`;
 const writeReport = (s, text) => put(s.work, { 'reports/sweeps/sub.md': text });

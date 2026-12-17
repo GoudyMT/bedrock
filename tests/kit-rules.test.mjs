@@ -413,7 +413,7 @@ test('the ADR audit passes a full record and names each missing part', () => {
 // why: guards rule:post-merge-check (a prose dash fails the PR body audit, code does not)
 test('the PR body audits read a dash inside inline code as code, and still catch a prose dash', () => {
   const dir = makeTemp('prdash-');
-  const lean = (notes) => `## Math: add a subtract function\n\nThe math module can now subtract.\n\n**Changes**\n- New \`sub(a, b)\` export.\n\n**Gates**\n- [x] The test passes.\n- [x] Full local gate green.\n- [x] Sweep exempt by dimension: privacy, supply chain, legal, code security; no secrets or account information.\n\n**Notes** - ${notes}\n`;
+  const lean = (notes) => `## Math: add a subtract function\n<!-- pr-body:lean-v4 -->\n\nThe math module can now subtract. ${notes}\n\n### 1. Subtract\nWhat: New \`sub(a, b)\` export.\nWhy: Callers need a subtract.\nBefore: only add existed.\nAfter: sub(a, b) returns the difference.\n\n### Safety checks and rollback\nNo user-facing change. Rollback is one revert of the merge commit.\n\n**End Human Review**\n---\n**Start Agent Review**\n\n<details>\n<summary>Catch-up record</summary>\n\n- Sweep exempt: privacy, supply chain, legal, code security, and secrets or account information are clean.\n\n</details>\n`;
   const dashes = (script, text, title) => {
     const f = path.join(dir, 'b.md');
     fs.writeFileSync(f, text);
@@ -422,13 +422,16 @@ test('the PR body audits read a dash inside inline code as code, and still catch
   assert.match(dashes('pr-body-audit-lean.mjs', lean('run it with `node --experimental-default-type=module math.test.js`.'), 'feat: add a subtract function'), /^PASS/);
   assert.match(dashes('pr-body-audit-lean.mjs', lean('it runs -- for now -- by hand.'), 'feat: add a subtract function'), /^FAIL/);
   // M28, from the 1.23.0 mutation check: a prose dash before a fenced block is still prose, and the fence is code.
-  const fenced = lean('it runs -- for now -- by hand.').replace('**Notes**', '```\nnode --test\n```\n\n**Notes**');
+  const fenced = lean('it runs -- for now -- by hand.\n\n```\nnode --test\n```');
   assert.match(dashes('pr-body-audit-lean.mjs', fenced, 'feat: add a subtract function'), /^FAIL.*lines \d+$/);
-  assert.match(dashes('pr-body-audit-lean.mjs', lean('it runs by hand.').replace('**Notes**', '```\nnode --test -- x\n```\n\n**Notes**'), 'feat: add a subtract function'), /^PASS/);
+  assert.match(dashes('pr-body-audit-lean.mjs', lean('it runs by hand.\n\n```\nnode --test -- x\n```'), 'feat: add a subtract function'), /^PASS/);
   // And an H1 with neither an area nor a type prefix fails its row.
   const h1 = (text) => { const f = path.join(dir, 'h.md'); fs.writeFileSync(f, text); return spawnSync('node', [path.resolve('project/.claude/pr-body-audit-lean.mjs'), f, 'feat: add a subtract function'], { encoding: 'utf8' }).stdout.split('\n').find((l) => l.includes('H1 is <Area>')); };
   assert.match(h1(lean('by hand.').replace('## Math: add', '## add')), /^FAIL/);
   assert.match(h1(lean('by hand.')), /^PASS/);
+  const yml = read(path.resolve('.github/workflows/pr-body.yml'));
+  assert.match(yml, /tr -d '\\r'/);
+  assert.match(yml, /grep -Eq '\^### \(Summary\|Visuals\)\$'/);
   const std =(line) => `## Math: subtract\n\nFraming.\n\n### Summary\n\n${line}\n`;
   assert.match(dashes('pr-body-audit.mjs', std('Run `node --test` to check.'), 'Math: subtract'), /^PASS/);
   assert.match(dashes('pr-body-audit.mjs', std('It runs -- for now -- by hand.'), 'Math: subtract'), /^FAIL/);

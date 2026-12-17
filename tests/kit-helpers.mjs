@@ -688,6 +688,70 @@ export const promptGate = (script, input, env) => {
 // sits. The corpus came from a separate writer who never saw the check; "unclear" cases fail closed.
 export const ATTRIBUTION = '<!-- claude-projects-attribution: {"github_login":"someone"} -->\n_Requested by **Pat**_\n\n';
 export const CORPUS = JSON.parse(read(path.resolve('tests/attribution-corpus.json')));
+// Lean v4 (EVT-0473): line 2 is the raw marker, then a brief, numbered What/Why/Before/After,
+// safety, the End/Start boundary, and a catch-up record. The marker is the only line allowed to hold "--".
+export const LEAN_V4_NOTES = 'Tooling only; the app does not change.';
+export const LEAN_V4_TITLE = 'feat: run server and related browser tests on commit';
+export function leanV4(notes = LEAN_V4_NOTES) {
+	return [
+		'## Commit hook: run server and related browser tests on commit',
+		'<!-- pr-body:lean-v4 -->',
+		'',
+		'Every commit ran the whole unit suite. Now the quick server project runs whole and the slow browser project',
+		'runs only the tests related to the staged code; CI still runs everything.',
+		'',
+		'### 1. Staged selection',
+		'What: The hook picks what to run from the staged paths.',
+		'Why: A full suite on every commit is slower than the change needs.',
+		'Before: every commit ran the whole unit suite.',
+		'After: related tests run, and CI still runs everything.',
+		'',
+		'### Safety checks and rollback',
+		notes,
+		'',
+		'**End Human Review**',
+		'---',
+		'**Start Agent Review**',
+		'',
+		'<details>',
+		'<summary>Catch-up record</summary>',
+		'',
+		'- Fix tier: privacy, supply chain, legal, code security, and secrets or account information are clean.',
+		'',
+		'</details>',
+		'',
+	].join('\n');
+}
+// A Math lean v4 body whose H1 subject is "add a subtract function", for the merge gate and the dash audit.
+export function leanMath(brief = 'The math module can now subtract.') {
+	return [
+		'## Math: add a subtract function',
+		'<!-- pr-body:lean-v4 -->',
+		'',
+		brief,
+		'',
+		'### 1. Subtract',
+		'What: New sub(a, b) export.',
+		'Why: Callers need a subtract.',
+		'Before: only add existed.',
+		'After: sub(a, b) returns the difference.',
+		'',
+		'### Safety checks and rollback',
+		'No user-facing change. Rollback is one revert of the merge commit.',
+		'',
+		'**End Human Review**',
+		'---',
+		'**Start Agent Review**',
+		'',
+		'<details>',
+		'<summary>Catch-up record</summary>',
+		'',
+		'- Triage tier: privacy, supply chain, legal, code security, and secrets or account information are clean.',
+		'',
+		'</details>',
+		'',
+	].join('\n');
+}
 export const leanAudit = (dir, text) => {
   const lean = read(path.resolve('user/skills/pr-body/examples/lean.md'));
   const f = path.join(dir, 'lean.md');
