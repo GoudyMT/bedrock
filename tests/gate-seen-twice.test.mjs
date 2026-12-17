@@ -537,3 +537,35 @@ test('the recall-floor shadow row stays a small ASCII regular file and refuses a
   }
 });
 
+// why: catches a recall-floor shadow that follows an ancestor junction, creates a missing directory through one, or throws at the caller
+test('the recall-floor shadow refuses an ancestor junction and fails open for the caller', async () => {
+  const { emitRecallFloorShadow } = await recallTools();
+  const dir = makeTemp('recall-floor-ancestor-');
+  const real = path.join(dir, 'real');
+  fs.mkdirSync(path.join(real, 'scratch'), { recursive: true });
+  const link = path.join(dir, 'link');
+  fs.symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir');
+  const row = { pass: true, wordingFloor: 28, behaveFloor: 16, tier0Worse: 'none', at: '2026-12-16T12:00:00.000Z' };
+  const env = { NODE_TEST_CONTEXT: '1' };
+  const existing = emitRecallFloorShadow({ env: { ...env, KIT_RECALL_FLOOR_SHADOW: path.join(link, 'scratch', 'row.jsonl') }, ...row });
+  assert.equal(existing.ok, false);
+  assert.equal(existing.hookFault, true, existing.error);
+  assert.deepEqual(fs.readdirSync(path.join(real, 'scratch')), [], 'an existing directory behind an ancestor junction is not written');
+  const missing = emitRecallFloorShadow({ env: { ...env, KIT_RECALL_FLOOR_SHADOW: path.join(link, 'brand-new', 'row.jsonl') }, ...row });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.hookFault, true, missing.error);
+  assert.equal(fs.existsSync(path.join(real, 'brand-new')), false, 'a missing directory is not created through an ancestor junction');
+  const blocker = path.join(dir, 'blocker');
+  fs.writeFileSync(blocker, 'x');
+  let direct;
+  assert.doesNotThrow(() => {
+    direct = emitRecallFloorShadow({ env: { ...env, KIT_RECALL_FLOOR_SHADOW: path.join(blocker, 'row.jsonl') }, ...row });
+  }, 'a direct caller stays fail-open when the parent is not a directory');
+  assert.equal(direct.ok, false);
+  assert.equal(direct.hookFault, true);
+  assert.equal(direct.rollbackLatchPath, null);
+  const nested = path.join(dir, 'fresh', 'row.jsonl');
+  const made = emitRecallFloorShadow({ env: { ...env, KIT_RECALL_FLOOR_SHADOW: nested }, ...row });
+  assert.equal(made.ok, true, made.error);
+  assert.equal(fs.existsSync(nested), true, 'a plain missing directory is still created');
+});
