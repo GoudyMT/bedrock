@@ -531,7 +531,7 @@ const SHADOW_SECRET_PATTERNS = [
 	/\bauthorization\s*:\s*(?:bearer|basic|token)\s+[^\s"'$<{]{16,}/gi,
 	/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g,
 	/(api[_-]?key|secret|token|password|bearer)["']?\s*[:=]\s*["'][^"'\s]{16,}["']/gi,
-	/(api[_-]?key|secret|token|passw(?:or)?d|access[_-]?key)\w*\s*[:=]\s*(?![A-Za-z_]\w*(?:\.\w+)+\b)(?=[A-Za-z0-9+/=_.~-]*\d)[A-Za-z0-9+/=_.~-]{16,}(?![^\s;,])/gi,
+	/(api[_-]?key|secret|token|passw(?:or)?d|access[_-]?key)\w*\s*[:=]\s*(?![A-Za-z_]\w*(?:\.\w+)+\b)[A-Za-z0-9+/=_.~-]{16,}(?![^\s;,])/gi,
 ];
 function shadowRedact(val, max = 64, fallback = 'unknown') {
 	let s = String(val == null ? '' : val);
@@ -574,9 +574,9 @@ function ensurePlainShadowDir(dir) {
 export function emitDashboardShadow(common, record = {}, opts = {}) {
 	let fd = null;
 	try {
-		const override = opts.filePath || process.env.KIT_BOARD_SHADOW_PATH || process.env.KIT_SHADOW_LOG_PATH || '';
+		const override = opts.filePath || process.env.KIT_BOARD_SHADOW_PATH || '';
 		if (process.env.NODE_TEST_CONTEXT && !override) return { ok: true, skipped: true, hookFault: false };
-		const file = override || (common ? path.join(common, DASHBOARD_SHADOW_BASENAME) : '');
+		const file = override || (common ? path.join(common, 'shadow', DASHBOARD_SHADOW_BASENAME) : '');
 		if (!file) return { ok: true, skipped: true, hookFault: false };
 		const dir = path.dirname(file);
 		if (!ensurePlainShadowDir(dir)) {
@@ -1071,11 +1071,17 @@ async function openDashboard(root, port, key) {
 		return 1;
 	}
 	let state = await startServer(root, port, common, { buildKey: key });
-	if (state === null) return 1;
+	if (state === null) {
+		emitDashboardShadow(common, { buildKey: key, event: 'open', method: 'failed', alive60: false, hookFault: true });
+		return 1;
+	}
 	const probed = await health(state.port);
 	if (!probed || probed.ok !== true) {
 		state = await startServer(root, port, common, { buildKey: key });
-		if (state === null || !(await health(state.port))?.ok) return 1;
+		if (state === null || !(await health(state.port))?.ok) {
+			emitDashboardShadow(common, { buildKey: key, event: 'open', method: 'failed', alive60: false, hookFault: true });
+			return 1;
+		}
 	}
 	if (!hasBuildStage(common, key)) {
 		await emitBuildStageBestEffort(common, { kind: 'build-stage', buildKey: key, stage: 'S0', src: 'open', detail: 'dashboard open' });
@@ -1101,7 +1107,10 @@ async function ensure(root, port, { auto, open }) {
 		return 1;
 	}
 	const state = await startServer(root, port, common);
-	if (state === null) return 1;
+	if (state === null) {
+		emitDashboardShadow(common, { buildKey: 'default', event: 'ensure', method: 'failed', alive60: false, hookFault: true });
+		return 1;
+	}
 	emitDashboardShadow(common, { buildKey: 'default', event: 'ensure', method: state.method || 'running' });
 	process.stdout.write(`${state.url}\n`);
 	if (open) await openBrowser(state.url);
@@ -1123,7 +1132,10 @@ async function ensureWave0(root, port, key, { open, reopen }) {
 	const common = commonDirOf(root);
 	if (common === null) return skip('the root is not a git repository');
 	const state = await startServer(root, port, common, { buildKey: key });
-	if (state === null) return 1;
+	if (state === null) {
+		emitDashboardShadow(common, { buildKey: key, event: 'wave0', method: 'failed', alive60: false, hookFault: true });
+		return 1;
+	}
 	if (!hasBuildStage(common, key)) {
 		await emitBuildStageBestEffort(common, { kind: 'build-stage', buildKey: key, stage: 'S0', src: 'wave0', detail: 'wave0 ensure' });
 	}

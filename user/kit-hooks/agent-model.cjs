@@ -1794,10 +1794,9 @@ function check(input) {
 		}
 		for (const why of whys) logRow(cwd, { type, model, want: want === undefined ? null : want, why }, hold);
 		// EVT-0485 C2: fail-open production shadow row for C4 agent-model portability (never alters primary verdict).
+		const shadowRole = spawnTool ? (effortRoleOf(type, prompt, swarmSpawn) || String(type || 'unknown')) : '';
 		if (spawnTool) {
-			const c4Bare = String(type || '').split(':').pop().trim().toLowerCase();
-			const c4Role = GENERAL_TYPES.has(c4Bare) ? (roleOf(prompt) || c4Bare || 'unknown') : (c4Bare || 'unknown');
-			emitC4PortabilityShadow({ role: c4Role, model: model || want || 'default', wouldDeny: Boolean(verdict.text || whys.length), ok: true, canary: false });
+			emitC4PortabilityShadow({ role: shadowRole, model: model || want || 'default', wouldDeny: Boolean(verdict.text || whys.length), ok: !refuse, canary: false });
 		}
 		// Effort Default = Medium (NG #127): the effort-policy hold, its own mode. Log mode writes a wouldDeny row and lets the
 		// spawn run; enforce refuses in at most 128 bytes of ASCII. A bad escalation log is a hook error under enforce.
@@ -1821,9 +1820,8 @@ function check(input) {
 				if (enforceEffort) refuse = refuse || deny(asciiCap(effortWhy));
 			}
 			// EVT-0485 C2: fail-open production shadow row for effort-default-medium (never alters primary verdict).
-			const effRole = effortRoleOf(type, prompt, swarmSpawn) || String(type || 'unknown');
-			const effVal = seatEffortOf(tool, call) || roleEffort(effRole) || 'medium';
-			emitEffortPolicyShadow({ role: effRole, effort: effVal, wouldDeny: Boolean(effortWhy || effortErr), ok: !effortErr, hookFault: Boolean(effortErr), canary: false });
+			const effVal = seatEffortOf(tool, call) || roleEffort(shadowRole) || 'medium';
+			emitEffortPolicyShadow({ role: shadowRole, effort: effVal, wouldDeny: Boolean(effortWhy || effortErr), ok: !effortErr, hookFault: Boolean(effortErr), canary: false });
 			gate = 'agent-model';
 		}
 		// The list gate: a tester, writer or builder spawn waits for kit-unit-files.txt in the worktree its brief names. Isolated
@@ -2278,7 +2276,7 @@ const SHADOW_SECRET_PATTERNS = [
 	/\bauthorization\s*:\s*(?:bearer|basic|token)\s+[^\s"'$<{]{16,}/gi,
 	/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g,
 	/(api[_-]?key|secret|token|password|bearer)["']?\s*[:=]\s*["'][^"'\s]{16,}["']/gi,
-	/(api[_-]?key|secret|token|passw(?:or)?d|access[_-]?key)\w*\s*[:=]\s*(?![A-Za-z_]\w*(?:\.\w+)+\b)(?=[A-Za-z0-9+/=_.~-]*\d)[A-Za-z0-9+/=_.~-]{16,}(?![^\s;,])/gi,
+	/(api[_-]?key|secret|token|passw(?:or)?d|access[_-]?key)\w*\s*[:=]\s*(?![A-Za-z_]\w*(?:\.\w+)+\b)[A-Za-z0-9+/=_.~-]{16,}(?![^\s;,])/gi,
 ];
 function shadowRedact(val, max = 96, fallback = 'unknown') {
 	let s = String(val == null ? '' : val);
@@ -2380,7 +2378,7 @@ function appendShadowJsonl(file, payload, shrinkKeys) {
 }
 function emitC4PortabilityShadow(record = {}, opts = {}) {
 	try {
-		const override = opts.filePath || process.env.KIT_C4_SHADOW_PATH || process.env.KIT_SHADOW_LOG_PATH || '';
+		const override = opts.filePath || process.env.KIT_C4_SHADOW_PATH || '';
 		if (process.env.NODE_TEST_CONTEXT && !override) return { ok: true, skipped: true, hookFault: false };
 		const file = override || path.join(os.homedir(), '.t3', 'scratch', C4_SHADOW_BASENAME);
 		const payload = {
@@ -2400,7 +2398,7 @@ function emitC4PortabilityShadow(record = {}, opts = {}) {
 }
 function emitEffortPolicyShadow(record = {}, opts = {}) {
 	try {
-		const override = opts.filePath || process.env.KIT_EFFORT_SHADOW_PATH || process.env.KIT_SHADOW_LOG_PATH || '';
+		const override = opts.filePath || process.env.KIT_EFFORT_SHADOW_PATH || '';
 		if (process.env.NODE_TEST_CONTEXT && !override) return { ok: true, skipped: true, hookFault: false };
 		const file = override || path.join(os.homedir(), '.t3', 'scratch', EFFORT_SHADOW_BASENAME);
 		const payload = {

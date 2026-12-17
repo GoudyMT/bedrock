@@ -49,7 +49,7 @@ const json = (r) => { try { return r.status === 0 ? JSON.parse(r.stdout) : null;
 // One line of plain text for the output: no control character or line break of any kind.
 const one = (s) => String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
 // A repo's own config must not run a program (core.fsmonitor, a protocol helper).
-const git = (dir, ...a) => run('git', ['--no-optional-locks', '-C', dir, '-c', 'core.fsmonitor=false', '-c', 'protocol.allow=never', ...a]);
+const git = (dir, ...a) => run('git', ['--no-optional-locks', '--no-replace-objects', '-C', dir, '-c', 'core.fsmonitor=false', '-c', 'protocol.allow=never', ...a]);
 // install fills this in, as for the other project scripts, so a caller cannot move the user layer with an env var.
 const INSTALLED_HOME = "{{CLAUDE_HOME}}";
 const claudeHome = () => (INSTALLED_HOME.startsWith('{' + '{') ? process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude') : INSTALLED_HOME);
@@ -70,7 +70,15 @@ function semverAtLeast(ver, floor) {
 	if (!p) return false;
 	return p[0] > floor[0] || (p[0] === floor[0] && (p[1] > floor[1] || (p[1] === floor[1] && p[2] >= floor[2])));
 }
-function patchNotesDecision(rec, { commits = [], optIn = false, hookFault = false } = {}) {
+function breakingCommit(commits) {
+	return commits.some((c) => {
+		const raw = String(c);
+		const glued = raw.replace(/\u001e/g, '');
+		const spaced = raw.replace(/\u001e/g, ' ');
+		return /!:/.test(glued) || /BREAKING[ \t-]+CHANGE\b/i.test(spaced);
+	});
+}
+export function patchNotesDecision(rec, { commits = [], optIn = false, hookFault = false } = {}) {
 	const no = (skipReason) => ({ skip: false, skipReason, verdict: 'require' });
 	const parts = semverParts(rec && rec.version);
 	if (hookFault) return no('hookFault');
@@ -82,8 +90,7 @@ function patchNotesDecision(rec, { commits = [], optIn = false, hookFault = fals
 	if (rec.majorImpact || rec.breaking) return no('breaking');
 	if (!Array.isArray(rec.items) || rec.items.length === 0) return no('empty-items');
 	for (const it of rec.items) if (!it || (it.kind !== 'fixed' && it.kind !== 'changed')) return no('kind');
-	const text = commits.map((c) => String(c)).join('\n');
-	if (/!:/.test(text) || /BREAKING[ -]CHANGE\b/.test(text)) return no('breaking-commit');
+	if (breakingCommit(commits)) return no('breaking-commit');
 	return { skip: true, skipReason: 'minor-patch-policy', verdict: 'skip' };
 }
 function ensurePlainShadowDir(dir) {
@@ -105,7 +112,7 @@ function ensurePlainShadowDir(dir) {
 	}
 	return true;
 }
-function writeShadowFile(file, fields) {
+export function writeShadowFile(file, fields) {
 	let fd = null;
 	try {
 		if (!ensurePlainShadowDir(path.dirname(file))) { process.stderr.write('hookFault\n'); return; }
@@ -150,12 +157,6 @@ function emitPatchShadow(env, fields, repoDir = process.cwd()) {
 }
 function releaseCommitRange(g, dir, ver) {
 	const failed = (r) => !r || r.status !== 0 || r.error;
-	const base = process.env.PR_BASE;
-	if (base) {
-		const shown = g(dir, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${base}^{commit}`);
-		if (failed(shown) || !String(shown.stdout || '').trim()) return { fault: true };
-		return { range: `${String(shown.stdout).trim()}..HEAD` };
-	}
 	const cur = semverParts(ver);
 	if (!cur) return { fault: true };
 	const tags = g(dir, 'tag', '--list', 'v*', '--sort=-v:refname');
@@ -183,7 +184,7 @@ function readReleaseRecord(g, root, ver) {
 		if (!e || e.code !== 'ENOENT') fault = true;
 	}
 	if (fault) return { rec: null, fault: true };
-	if (headText !== null && disk !== null && disk !== headText) return { rec: null, fault: true };
+	if (headText !== null && disk !== null && disk.replace(/\r\n/g, '\n') !== headText.replace(/\r\n/g, '\n')) return { rec: null, fault: true };
 	const text = disk !== null ? disk : headText;
 	if (text === null) return { rec: null, fault: false };
 	try {
@@ -498,12 +499,15 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 	let logFault = ranged.fault === true;
 	let noteCommits = [];
 	if (!logFault) {
-		const noteLog = g(project, 'log', '--format=%B%x1e', '--end-of-options', ranged.range);
+		const noteLog = g(project, 'log', '--format=%B%x00', '--end-of-options', ranged.range);
 		if (!noteLog || noteLog.status !== 0 || noteLog.error) logFault = true;
-		else noteCommits = String(noteLog.stdout || '').split('\x1e');
+		else {
+			noteCommits = String(noteLog.stdout || '').split('\0');
+			if (noteCommits.filter((c) => c.trim()).length === 0) logFault = true;
+		}
 	}
 	noteFault = noteFault || logFault;
-	const noteDecision = patchNotesDecision(noteRec, { commits: noteCommits, optIn: Boolean(releaseNotes) || Boolean(noteRec && noteRec.releaseNotes), hookFault: noteFault });
+	const noteDecision = patchNotesDecision(noteRec, { commits: noteCommits, optIn: Boolean(releaseNotes) || Boolean(noteRec && noteRec.releaseNotes === true), hookFault: noteFault });
 	emitPatchShadow(process.env, { at: new Date().toISOString(), canary: process.env.KIT_SHADOW_CANARY === '1', verdict: noteDecision.verdict, skipReason: noteDecision.skipReason, hookFault: noteFault }, project);
 	const rel = fetch('release', ['release', 'view', tag, '-R', slug, '--json', 'tagName,name,isDraft,body']);
 	let notes = null;

@@ -88,7 +88,8 @@ function shBin() {
 	if (process.platform !== 'win32') return 'sh';
 	const probe = spawnSync('sh', ['-c', 'exit 0'], { encoding: 'utf8', timeout: 5000 });
 	if (probe.status === 0) return 'sh';
-	let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8', timeout: 5000 }).stdout.trim();
+	const gitExec = spawnSync('git', ['--exec-path'], { encoding: 'utf8', timeout: 5000, cwd: KIT });
+	let d = gitExec.status === 0 && typeof gitExec.stdout === 'string' ? gitExec.stdout.trim() : '';
 	for (let i = 0; i < 4 && d; i++) {
 		for (const rel of [['usr', 'bin', 'sh.exe'], ['bin', 'sh.exe']]) {
 			const cand = path.join(d, ...rel);
@@ -107,10 +108,11 @@ function launcher(home, proj, transcript) {
 	const sh = shBin();
 	// at: the folder the call runs in (the project unless named); bare: no CLAUDE_PROJECT_DIR, as a hook may be called;
 	// project: the folder Claude Code was opened in; event and toolInput: a call that is not a plain shell command.
-	return (tool, command, { at = proj, bare = false, project = proj, event = 'PreToolUse', toolInput } = {}) => {
+	return (tool, command, { at = proj, bare = false, project = proj, event = 'PreToolUse', toolInput, clearCi = false } = {}) => {
 		const input = { session_id: 'ci-install-check', transcript_path: transcript, cwd: at, hook_event_name: event, tool_name: tool, tool_input: toolInput || { command } };
 		const env = { ...process.env, CLAUDE_PROJECT_DIR: project, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home };
 		if (bare) delete env.CLAUDE_PROJECT_DIR;
+		if (clearCi) delete env.CI;
 		const r = spawnSync(sh, ['-c', entry.command], { cwd: at, input: JSON.stringify(input), encoding: 'utf8', timeout: 30000, env });
 		let decision = '';
 		try { decision = JSON.parse(r.stdout).hookSpecificOutput.permissionDecision; } catch { /* no decision: the call goes on */ }
@@ -222,6 +224,11 @@ function main(argv) {
 		const reads = ['npm test -- tests/*', 'sed -n 1,20p .claude/guard.cjs', 'cat .claude/settings.json | head -60; ls .claude/', 'grep -n CLAUDECODE notes.txt', 'echo $CLAUDECODE'];
 		const heldReads = reads.filter((command) => call('Bash', command).held);
 		say(heldReads.length === 0, `the false holds the build fixed run (${reads.length} reads)${heldReads.length ? `; held:\n    ${heldReads.join('\n    ')}` : ''}`);
+		// A local main with no remote has nothing to compare, so test-scope lets a wide run through.
+		// Point origin/main at HEAD for this one probe, then drop it so later pass-list commands stay on that path.
+		git(proj, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+		say(call('Bash', 'node --test', { clearCi: true }).held, 'test-scope holds wide node --test through launcher');
+		git(proj, 'update-ref', '-d', 'refs/remotes/origin/main');
 		// The push proof's safe commands are safe for the push guard; another guard may hold one by its own rule. Each
 		// such hold is named here with its reason, and printed, never dropped.
 		const OTHER_GUARD = [

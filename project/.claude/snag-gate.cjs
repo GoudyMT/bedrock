@@ -45,7 +45,7 @@ const SHADOW_SECRET_PATTERNS = [
 	/\bauthorization\s*:\s*(?:bearer|basic|token)\s+[^\s"'$<{]{16,}/gi,
 	/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g,
 	/(api[_-]?key|secret|token|password|bearer)["']?\s*[:=]\s*["'][^"'\s]{16,}["']/gi,
-	/(api[_-]?key|secret|token|passw(?:or)?d|access[_-]?key)\w*\s*[:=]\s*(?![A-Za-z_]\w*(?:\.\w+)+\b)(?=[A-Za-z0-9+/=_.~-]*\d)[A-Za-z0-9+/=_.~-]{16,}(?![^\s;,])/gi,
+	/(api[_-]?key|secret|token|passw(?:or)?d|access[_-]?key)\w*\s*[:=]\s*(?![A-Za-z_]\w*(?:\.\w+)+\b)[A-Za-z0-9+/=_.~-]{16,}(?![^\s;,])/gi,
 ];
 function shadowRedact(val, max = 64, fallback = 'unknown') {
 	let s = String(val == null ? '' : val);
@@ -87,7 +87,7 @@ function ensurePlainShadowDir(dir) {
 function emitSnagShadow(common, record = {}, opts = {}) {
 	let fd = null;
 	try {
-		const override = opts.filePath || process.env.KIT_SNAG_SHADOW_PATH || process.env.KIT_SHADOW_LOG_PATH || '';
+		const override = opts.filePath || process.env.KIT_SNAG_SHADOW_PATH || '';
 		if (process.env.NODE_TEST_CONTEXT && !override) return { ok: true, skipped: true, hookFault: false };
 		const file = override || (common ? path.join(common, 'shadow', SNAG_SHADOW_BASENAME) : '');
 		if (!file) return { ok: true, skipped: true, hookFault: false };

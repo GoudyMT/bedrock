@@ -99,7 +99,7 @@ After: <what a person meets now>.
 <details>
 <summary>Catch-up record</summary>
 
-- <Fix tier or Sweep exempt>: privacy, supply chain, legal, code security, and secrets or account information are clean.
+- <Fix tier>: privacy, supply chain, legal, code security, and secrets or account information are clean.
 
 </details>
 ```

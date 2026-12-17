@@ -55,11 +55,9 @@ jobs:
           # The base the audit reads the project's settings and the canary phrase from (the build 17 sweep).
           PR_BASE: origin/${{ github.base_ref }}
         run: |
-          node -e "require('fs').writeFileSync(process.env.RUNNER_TEMP + '/pr-body.md', process.env.PR_BODY || '')"
           # Every title is type: subject now (1.25.0). A Standard body has a Summary or Visuals heading.
-          # CRLF from a Windows writer must not hide the heading (tr drops CR before grep).
-          tr -d '\r' < "$RUNNER_TEMP/pr-body.md" > "$RUNNER_TEMP/pr-body.lf"
-          mv "$RUNNER_TEMP/pr-body.lf" "$RUNNER_TEMP/pr-body.md"
+          # CRLF, or a bare CR, from a Windows writer must not hide the heading (both become LF before grep).
+          node -e "const fs=require('fs'); const p=process.env.RUNNER_TEMP+'/pr-body.md'; fs.writeFileSync(p, String(process.env.PR_BODY||'').replace(/\r\n?/g,'\n'))"
           if grep -Eq '^### (Summary|Visuals)$' "$RUNNER_TEMP/pr-body.md"; then
             A=pr-body-audit.mjs
           else
@@ -87,8 +85,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_BASE: origin/${{ github.base_ref }}
         run: |
-          tr -d '\r' < "$RUNNER_TEMP/pr-body.md" > "$RUNNER_TEMP/pr-body.lf"
-          mv "$RUNNER_TEMP/pr-body.lf" "$RUNNER_TEMP/pr-body.md"
+          node -e "const fs=require('fs'); const p=process.env.RUNNER_TEMP+'/pr-body.md'; fs.writeFileSync(p, String(fs.readFileSync(p,'utf8')).replace(/\r\n?/g,'\n'))"
           if grep -Eq '^### (Summary|Visuals)$' "$RUNNER_TEMP/pr-body.md"; then A=pr-body-audit.mjs; else A=pr-body-audit-lean.mjs; fi
           [ -f "project/.claude/$A" ] || { echo "the PR has no $A: nothing of its own to run"; exit 0; }
           node "project/.claude/$A" "$RUNNER_TEMP/pr-body.md" "$PR_TITLE" "$PR_NUMBER"

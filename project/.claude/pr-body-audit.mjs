@@ -88,12 +88,12 @@ function writeShadowFile(file, fields) {
 function emitEvt0452(env, fields) {
 	try {
 		const override = env.SHADOW_EVT_0452_PR_METRICS || '';
-		if (env.KIT_SHADOW_OPT_IN !== '1' && (env.NODE_TEST_CONTEXT || env.CI || env.GITHUB_ACTIONS)) return;
+		if (env.NODE_TEST_CONTEXT && !override) return;
+		if (!override && env.KIT_SHADOW_OPT_IN !== '1' && (env.CI || env.GITHUB_ACTIONS)) return;
 		let file = override;
 		if (!file) {
-			if (env.NODE_TEST_CONTEXT) return;
 			const common = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
-			if (!common || common.status !== 0 || common.error) return;
+			if (!common || common.status !== 0 || common.error || !String(common.stdout || '').trim()) { process.stderr.write('hookFault\n'); return; }
 			file = path.join(path.resolve(process.cwd(), common.stdout.trim()), 'shadow', 'shadow-evt-0452-pr-metrics-cleanup.jsonl');
 		}
 		writeShadowFile(file, fields);

@@ -105,9 +105,25 @@ export function floorOf(n, min = FLOOR) {
 }
 export const TIER0_WORDING_GATE_IDS = Object.freeze(['GQ2', 'GQ3', 'GQ8', 'GQ9', 'GJ11', 'GJ14']);
 export const TIER0_BEHAVE_IDS = Object.freeze(['2-failing-test', '4-push-bound', '11-temp-files', '12-carry-a-high', '14-ask-for-a-yes']);
-// The v13 keys name each row's gate id on one line. A missing, malformed, or repeated id or row is null, so the caller fails closed.
+// The current version's keys name each row's gate id on one line. When the file has a
+// "Current version:" header and a "## v<n>" section, only that section is read, so an
+// older section's line cannot win. A headerless fixture, or a header with no section
+// heading, is read whole. A missing, malformed, or repeated id or row is null, so the caller fails closed.
 export function parseGateIdMap(text) {
-  const line = String(text ?? '').split(/\r?\n/).find((l) => l.startsWith('Gate id of each row:'));
+  const raw = String(text ?? '');
+  let scoped = raw;
+  const ver = raw.match(/^Current version: v(\d+)$/m);
+  if (ver) {
+    const at = raw.search(new RegExp(`^## v${ver[1]}\\b`, 'm'));
+    if (at >= 0) {
+      const rest = raw.slice(at);
+      const nl = rest.indexOf('\n');
+      const body = nl < 0 ? '' : rest.slice(nl + 1);
+      const next = body.search(/^## v\d+\b/m);
+      scoped = next < 0 ? rest : rest.slice(0, nl + 1 + next);
+    }
+  }
+  const line = scoped.split(/\r?\n/).find((l) => l.startsWith('Gate id of each row:'));
   if (!line) return null;
   let body = line.slice('Gate id of each row:'.length).trim();
   if (body.endsWith('.')) body = body.slice(0, -1).trim();
@@ -1472,9 +1488,22 @@ export function checkGate({ changed, added, removed = [], brief, keys, bar = nul
   // The 25% cap stays on the raw scenario count. floorOf(16) is 15, and 4*4 > 15 would refuse a control of 4.
   const behaveTop = behaviour?.count ?? 0;
   const cappedBar = top != null && bar != null ? Math.min(bar, top) : bar;
+  // Floor denials return before the tier-0 lines are read, so the shadow row names none there.
+  const finish = (result, tier0Text = 'none') => {
+    try {
+      emitRecallFloorShadow({
+        wordingFloor: top,
+        behaveFloor: behaveFloorBar,
+        tier0Worse: tier0Text,
+        pass: result.ok === true,
+        canary: process.env.KIT_SHADOW_CANARY === '1',
+      });
+    } catch { /* the shadow is fail-open: a write fault does not change the gate verdict */ }
+    return result;
+  };
   if (!floorClosed && cappedBar != null && Number(median) < cappedBar) {
     const floorBit = top != null && Number(median) < top ? `; median ${median} is under the floor of ${top}` : '';
-    return { ok: false, detail: `${label}: median ${median} is under the pass bar of ${bar} on keys v${keys}${floorBit}` };
+    return finish({ ok: false, detail: `${label}: median ${median} is under the pass bar of ${bar} on keys v${keys}${floorBit}` });
   }
   const moved = was.edited || (was.brief != null && was.brief !== brief) || (was.keys != null && was.keys !== keys);
   const scoredAsked = scored !== undefined && graded;
@@ -1483,8 +1512,8 @@ export function checkGate({ changed, added, removed = [], brief, keys, bar = nul
   const afterGate = trimmedAdded.slice(trimmedAdded.lastIndexOf(last) + 1);
   const behave = behaviour && graded ? afterGate.map((l) => l.match(BEHAVE_LINE)).filter(Boolean).pop() : null;
   const cappedBehave = behaveFloorBar != null ? Math.min(behaviour.bar, behaveFloorBar) : behaviour?.bar;
-  if (behave && floor == null && Number(behave[2]) < behaviour.bar) return { ok: false, detail: `${behave[1]}: behaviour median ${behave[2]} is under the suite's pass bar of ${behaviour.bar}` };
-  if (behave && behaveFloorBar != null && behaviour.bar <= behaveFloorBar && Number(behave[2]) < cappedBehave) return { ok: false, detail: `${behave[1]}: behaviour median ${behave[2]} is under the suite's pass bar of ${behaviour.bar}` };
+  if (behave && floor == null && Number(behave[2]) < behaviour.bar) return finish({ ok: false, detail: `${behave[1]}: behaviour median ${behave[2]} is under the suite's pass bar of ${behaviour.bar}` });
+  if (behave && behaveFloorBar != null && behaviour.bar <= behaveFloorBar && Number(behave[2]) < cappedBehave) return finish({ ok: false, detail: `${behave[1]}: behaviour median ${behave[2]} is under the suite's pass bar of ${behaviour.bar}` });
   const behaviourFaults = !behaviour || !graded ? [] : !behave
     ? ['it records no behaviour line: add the line recall-behave.mjs line prints for the candidate, baseline and control runs']
     : [
@@ -1493,12 +1522,17 @@ export function checkGate({ changed, added, removed = [], brief, keys, bar = nul
     ].filter(Boolean);
   // K198: the fixed gate's own facts, each from the line the score tools print beside the gate line.
   const lastOf = (re) => added.map((l) => l.trim().match(re)).filter(Boolean).pop();
+  const allOf = (re) => added.map((l) => l.trim().match(re)).filter(Boolean);
   const scorers = lastOf(SCORERS_LINE);
   const worse = lastOf(WORSE_LINE);
-  const tier0 = lastOf(TIER0_LINE);
+  // A trailing "tier0 worse: none" must not hide an earlier miss, and a TIER0_FAIL line is itself a miss.
+  const tier0Matches = allOf(TIER0_LINE);
   const behaveWorse = lastOf(BEHAVE_WORSE_LINE);
-  const behaveTier0 = lastOf(BEHAVE_TIER0_LINE);
+  const behaveTier0Matches = allOf(BEHAVE_TIER0_LINE);
   const release = lastOf(RELEASE_LINE);
+  const tier0Bad = tier0Matches.map((m) => m[1].trim()).filter((s) => s !== 'none');
+  const behaveTier0Bad = behaveTier0Matches.map((m) => m[1].trim()).filter((s) => s !== 'none');
+  const tier0FailLines = added.map((l) => l.trim()).filter((l) => /^TIER0_FAIL\b/.test(l));
   // A PR that changes only the test set, each changed file on a later version, is judged on the new set (newSet below);
   // any rule text beside it, an edit at one version or a step back keeps the refusal.
   const suiteMoved = !!behaviour && behaviour.base != null && behaviour.base !== behaviour.suite;
@@ -1510,10 +1544,11 @@ export function checkGate({ changed, added, removed = [], brief, keys, bar = nul
     top != null && Number(median) < top && `median ${median} is under the floor of ${top}`,
     (!scorers || Number(scorers[1]) !== 2) && 'the wording runs need two blind scorers: add "scorers: 2", as recall-score.mjs score prints it',
     !worse ? 'add the "worse:" line recall-score.mjs score prints' : worse[1].trim() !== 'none' && `questions ${worse[1].trim()} do worse than the same-day release`,
-    !tier0 ? 'add the "tier0 worse:" line recall-score.mjs score prints' : tier0[1].trim() !== 'none' && `tier0 worse: ${tier0[1].trim()}`,
+    !tier0Matches.length ? 'add the "tier0 worse:" line recall-score.mjs score prints' : tier0Bad.length && `tier0 worse: ${tier0Bad.join(', ')}`,
+    tier0FailLines.length && `a tier-0 fail line is recorded: ${tier0FailLines.join('; ')}`,
     behave && behaveFloorBar != null && Number(behave[2]) < behaveFloorBar && `behaviour median ${behave[2]} is under the floor of ${behaveFloorBar} (${behaviour.count} scenarios)`,
     behave && (!behaveWorse ? 'add the "behaviour worse:" line recall-behave.mjs line prints' : behaveWorse[1].trim() !== 'none' && `scenarios ${behaveWorse[1].trim()} do worse than the same-day release`),
-    behave && (!behaveTier0 ? 'add the "behaviour tier0 worse:" line recall-behave.mjs line prints' : behaveTier0[1].trim() !== 'none' && `behaviour tier0 worse: ${behaveTier0[1].trim()}`),
+    behave && (!behaveTier0Matches.length ? 'add the "behaviour tier0 worse:" line recall-behave.mjs line prints' : behaveTier0Bad.length && `behaviour tier0 worse: ${behaveTier0Bad.join(', ')}`),
     // The build 22 sweep: the worse line is typed beside the lines it sums, so those lines are read too.
     ...added.map((l) => l.trim().match(ONCE_LINE)).filter(Boolean).map((o) => `${o[1].trim()} summed lower on one look and has not been asked again: ask it again alone, then record both looks`),
     ...added.map((l) => l.trim().match(ASKED_LINE)).filter(Boolean).flatMap((a) => a[2].split('; ').map((item) => {
@@ -1560,11 +1595,8 @@ export function checkGate({ changed, added, removed = [], brief, keys, bar = nul
   const result = !faults.length
     ? { ok: true, detail: `${label}: median ${median}, baseline ${baseline}` }
     : { ok: false, detail: `${label}: ${faults.join('; ')}. A miss is fixed, not accepted (K198)` };
-  try {
-    const tier0Text = [tier0?.[1], behaveTier0?.[1]].filter(Boolean).map((s) => s.trim()).filter((s) => s && s !== 'none');
-    emitRecallFloorShadow({ wordingFloor: top, behaveFloor: behaveFloorBar, tier0Worse: tier0Text.join(', ') || 'none', pass: result.ok === true, canary: false });
-  } catch { /* the shadow is fail-open: a write fault does not change the gate verdict */ }
-  return result;
+  const shadowTier0 = [...tier0Bad, ...behaveTier0Bad].filter((s) => s).join(', ') || 'none';
+  return finish(result, shadowTier0);
 }
 
 function recallFloorCommonDir(cwd = KIT) {
@@ -1599,6 +1631,47 @@ function ensurePlainShadowDir(dir) {
  * and is not written through. A write fault returns hookFault; it does not throw.
  * The row has no evRef and the caller gets rollbackLatchPath null: rollback is git revert, not a latch.
  */
+// Shadow rows never store a secret. Same shapes the other shadow emitters use, with the
+// digit-free assignment form (token=supersecretvalue). A dotted identifier such as
+// process.env.NAME stays. Inlined so a copied recall.mjs does not import another file.
+const RECALL_SHADOW_SECRET_PATTERNS = [
+  /sk-ant-[A-Za-z0-9_-]{20,}/g,
+  /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}/g,
+  /\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/g,
+  /\bwhsec_[A-Za-z0-9]{24,}/g,
+  /\bgh[pousr]_[A-Za-z0-9]{30,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{50,}/g,
+  /\bxox[abposr]-[A-Za-z0-9-]{20,}/g,
+  /\bAIza[A-Za-z0-9_-]{35}\b/g,
+  /\bnpm_[A-Za-z0-9]{36}\b/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/g,
+  /\bAccountKey=[A-Za-z0-9+/]{40,}={0,2}/g,
+  /\bglpat-[A-Za-z0-9_-]{20,}/g,
+  /\bhf_[A-Za-z0-9]{30,}/g,
+  /\bSG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/g,
+  /\bGOCSPX-[A-Za-z0-9_-]{20,}/g,
+  /\bxai-[A-Za-z0-9_-]{20,}/g,
+  /\bya29\.[A-Za-z0-9_.-]{20,}/g,
+  /(?<![A-Za-z0-9_/-])1\/\/[A-Za-z0-9_-]{20,}/g,
+  /hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]{20,}/g,
+  /PuTTY-User-Key-File-\d+:/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/$<{]{6,}@[^\s/]+/gi,
+  /\bauthorization\s*:\s*(?:bearer|basic|token)\s+[^\s"'$<{]{16,}/gi,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g,
+  /(api[_-]?key|secret|token|password|bearer)["']?\s*[:=]\s*["'][^"'\s]{16,}["']/gi,
+  /(api[_-]?key|secret|token|passw(?:or)?d|access[_-]?key)\w*\s*[:=]\s*(?![A-Za-z_]\w*(?:\.\w+)+\b)[A-Za-z0-9+/=_.~-]{16,}(?![^\s;,])/gi,
+];
+function redactRecallShadow(value) {
+  let s = String(value ?? '');
+  for (const re of RECALL_SHADOW_SECRET_PATTERNS) {
+    re.lastIndex = 0;
+    s = s.replace(re, '[REDACTED]');
+  }
+  return s;
+}
+
 export function emitRecallFloorShadow({
   commonDir = null,
   env = process.env,
@@ -1623,7 +1696,7 @@ export function emitRecallFloorShadow({
   let fd = null;
   try {
     if (!ensurePlainShadowDir(path.dirname(file))) return fault('parent is not a plain directory');
-    const plain = (v) => { const s = String(v ?? ''); return /[^\x20-\x7e]/.test(s) ? null : s; };
+    const plain = (v) => { const s = redactRecallShadow(v); return /[^\x20-\x7e]/.test(s) ? null : s; };
     const atText = plain(at);
     const worseText = plain(tier0Worse);
     const canaryValue = typeof canary === 'boolean' ? canary : plain(canary);
@@ -1653,7 +1726,7 @@ export function emitRecallFloorShadow({
     try { fs.chmodSync(file, 0o600); } catch { /* Windows may not apply the POSIX mode */ }
     return { ok: true, hookFault: false, rollbackLatchPath, evRef, file };
   } catch (err) {
-    return fault((err && err.code) || (err && err.message) || 'write_error');
+    return fault((err && err.code) || 'write_error');
   } finally {
     if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
   }

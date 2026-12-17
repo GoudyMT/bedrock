@@ -170,7 +170,6 @@ function commands(text, depth = 0) {
 	const subs = [];
 	let word = '';
 	let q = null;
-	let varBrace = 0;
 	let litBrace = 0;
 	let sbDepth = 0;
 	let cmt = null;
@@ -248,11 +247,14 @@ function commands(text, depth = 0) {
 			out.push([]);
 			continue;
 		}
-		if (!cmt && ch === '<' && text[i + 1] === '#') cmt = 'block';
-		else if (cmt === 'block' && ch === '#' && text[i + 1] === '>') cmt = null;
-		else if (!cmt && ch === '#' && word === '') cmt = 'line';
+		if (!cmt && ch === '<' && text[i + 1] === '#') { end(); cmt = 'block'; i++; continue; }
+		if (cmt === 'block') {
+			if (ch === '#' && text[i + 1] === '>') { cmt = null; i++; end(); continue; }
+			continue;
+		}
+		if (!cmt && ch === '#' && word === '') cmt = 'line';
 		else if (cmt === 'line' && ch === '\n') cmt = null;
-		// A ${...} name is one token. A quote or backtick inside it must not open a quote or leave varBrace stuck,
+		// A ${...} name is one token. A quote or backtick inside it must not open a quote,
 		// or the next scriptblock's } fuses onto --test. A quote in the name fails closed.
 		if (ch === '$' && text[i + 1] === '{') {
 			if (!cmt) {
@@ -289,7 +291,6 @@ function commands(text, depth = 0) {
 			i++;
 			continue;
 		}
-		if (ch === '}' && varBrace > 0) { varBrace--; word += '}'; continue; }
 		if (ch === '}' && litBrace > 0) { litBrace--; word += '}'; continue; }
 		if (ch === '{' && text[i + 1] === '}') { word += '{}'; i++; continue; }
 		if (ch === '{') {
@@ -526,7 +527,38 @@ function measureFault(rest) {
  */
 const PS_INVOKE_MEMBER = /^(?:\w*invoke\w*|start|eval|exec\w*|run\w*|call|createscriptblock|invokescript|getsteppablepipeline|addscript|addcommand|newscriptblock)$/i;
 const PS_PURE_VALUE_EXPR = /^\$[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[(?:\d+|'[^'\r\n]*')\])*$/;
-function testRun(words, vars = null, opts = null) {
+const RUNNER_SHELL = /^(?:node|npm|pnpm|yarn|bun|npx|pnpx|bunx|pwsh|powershell|cmd|bash|sh|zsh|dash|ksh|vitest|jest|mocha|pytest|python|python3|py|cargo|go|deno|tsx|dotnet)$/i;
+const BRACE_ARG = /^(?:--test|-e|--eval|-p|--print|--run|test)$/;
+const BRACE_CAP = 32;
+const PS_SPLAT = /^@[A-Za-z_]\w*$/;
+
+// One bash brace group, at most BRACE_CAP alternatives. Null when the word is not a {a,b} or {n..m} expansion.
+function braceExpand(token) {
+	const m = /\{([^{}]*)\}/.exec(String(token));
+	if (!m || m[1] === '') return null;
+	const body = m[1];
+	const prefix = String(token).slice(0, m.index);
+	const suffix = String(token).slice(m.index + m[0].length);
+	let alts = null;
+	let overflow = false;
+	if (body.includes(',')) {
+		alts = body.split(',');
+		overflow = alts.length > BRACE_CAP;
+		if (overflow) alts = alts.slice(0, BRACE_CAP);
+	} else {
+		const range = /^(-?\d+)\.\.(-?\d+)$/.exec(body);
+		if (!range) return null;
+		const from = Number(range[1]);
+		const to = Number(range[2]);
+		const step = from <= to ? 1 : -1;
+		overflow = Math.abs(to - from) + 1 > BRACE_CAP;
+		alts = [];
+		for (let n = from; alts.length < BRACE_CAP && (step > 0 ? n <= to : n >= to); n += step) alts.push(String(n));
+	}
+	return { items: alts.map((alt) => prefix + alt + suffix), overflow };
+}
+function testRun(words, vars = null, opts = null, depth = 0) {
+	if (depth > 12) return { what: 'cyclic variable expansion', never: true };
 	let w = words.slice();
 	const execCtx = Boolean(words && words.execCtx);
 	const evalCtx = Boolean(words && words.evalCtx);
@@ -559,7 +591,10 @@ function testRun(words, vars = null, opts = null) {
 		if (p0 === 'xargs') {
 			w.shift();
 			while (w.length && w[0].startsWith('-')) w.splice(0, XARGS_VALUED.test(w[0]) ? 2 : 1);
-			const inner = testRun(w, vars);
+			if (w.length && RUNNER_SHELL.test(path.basename(posix(w[0])).replace(/\.(exe|cmd|bat)$/i, ''))) {
+				return { what: `xargs ${w[0]}`, never: true };
+			}
+			const inner = testRun(w, vars, null, depth);
 			return inner ? { what: `xargs ${inner.what}`, never: true } : null;
 		}
 		if (!/^(env|npx|pnpx|bunx|exec|time|nice|command|nohup)$/.test(p0)) break;
@@ -634,17 +669,29 @@ function testRun(words, vars = null, opts = null) {
 			if (parts.length && (pipedIn || calledViaOp) && /^(?:iex|invoke-expression|eval|pwsh|powershell|cmd|(?:ba|z|da|k)?sh)$/.test(resolvedProg)) {
 				return { what: `${w[0]} (${resolvedProg} piped or call-operator shell)`, never: true };
 			}
+			const varLower = new Set(varNames.map((n) => n.toLowerCase()));
+			const chain = (opts && opts.varChain) || new Set();
+			// Deleting every case stops the overflow before depth 12, so a value that names this chain is the cycle.
+			const expandedNames = extractVarNames(expanded);
+			if (expandedNames.some((n) => varLower.has(n.toLowerCase()) || chain.has(n.toLowerCase()))) {
+				return { what: 'cyclic variable expansion', never: true };
+			}
 			const nextVars = vars ? new Map(vars) : null;
 			if (nextVars) {
 				if (vars.tainted) nextVars.tainted = vars.tainted;
 				if (vars.psOnly) nextVars.psOnly = vars.psOnly;
-				for (const n of varNames) nextVars.delete(n);
+				for (const key of [...nextVars.keys()]) {
+					if (varLower.has(String(key).toLowerCase())) nextVars.delete(key);
+				}
 			}
+			const nextChain = new Set(chain);
+			for (const n of varLower) nextChain.add(n);
+			const nextOpts = Object.assign({}, opts, { varChain: nextChain });
 			const expandedWords = [...parts, ...w.slice(1)];
 			if (pipedIn) expandedWords.pipedIn = true;
 			if (execCtx) expandedWords.execCtx = true;
 			if (evalCtx) expandedWords.evalCtx = true;
-			const resolved = parts.length ? testRun(expandedWords, nextVars, opts) : null;
+			const resolved = parts.length ? testRun(expandedWords, nextVars, nextOpts, depth + 1) : null;
 			return resolved ? { what: `${w[0]} (${resolved.what})`, never: true } : null;
 		}
 		if (calledViaOp || execCtx) {
@@ -679,13 +726,32 @@ function testRun(words, vars = null, opts = null) {
 	if ((prog === 'powershell' || prog === 'pwsh') && nextIsParen && args.some((a) => isPwshCmdFlag(a))) return { what: `${prog} -c (...) dynamic command`, never: true };
 	if (/^(start-process|saps|start)$/.test(prog)) {
 		const spBare = (a) => a.replace(/^-[A-Za-z_][A-Za-z0-9_-]*:/, '');
-		if (pipedIn || nextIsParen || args.some((a) => /[$`%!]/.test(a) || /^(node|npm|pnpm|yarn|bun|npx|pnpx|bunx|pwsh|powershell|cmd|bash|sh|zsh|dash|ksh|wsl|vitest|jest|mocha|pytest|python|python3|py|cargo|go|deno|tsx|dotnet)$/i.test(path.basename(posix(spBare(a))).replace(/\.(exe|cmd|bat)$/i, '')) || /--test\b/i.test(spBare(a)) || TEST_FILE.test(posix(spBare(a))))) {
+		const spHit = (part) => /^(node|npm|pnpm|yarn|bun|npx|pnpx|bunx|pwsh|powershell|cmd|bash|sh|zsh|dash|ksh|wsl|vitest|jest|mocha|pytest|python|python3|py|cargo|go|deno|tsx|dotnet)$/i.test(path.basename(posix(part)).replace(/\.(exe|cmd|bat)$/i, '')) || /--test\b/i.test(part) || TEST_FILE.test(posix(part));
+		if (pipedIn || nextIsParen || args.some((a) => /[$`%!]/.test(a) || PS_SPLAT.test(a) || spBare(a).split(',').some((part) => spHit(part)))) {
 			return { what: `${prog} (dynamic process launch)`, never: true };
 		}
 	}
 	if (/^(invoke-command|icm)$/.test(prog)) {
-		if (pipedIn || nextIsParen || args.some((a) => /[$`%!]/.test(a) || TEST_FILE.test(posix(a)))) {
+		if (pipedIn || nextIsParen || args.some((a) => /[$`%!]/.test(a) || PS_SPLAT.test(a) || TEST_FILE.test(posix(a)))) {
 			return { what: `${prog} (dynamic invocation)`, never: true };
+		}
+	}
+	if (RUNNER_SHELL.test(prog) && nextIsParen && (w[w.length - 1] === '@' || args[args.length - 1] === '@')) {
+		return { what: `${prog} @(...) splat`, never: true };
+	}
+	if (/[{}]/.test(w[0])) {
+		const heads = braceExpand(w[0]);
+		if (heads && (heads.overflow || heads.items.some((h) => RUNNER_SHELL.test(path.basename(posix(h)).replace(/\.(exe|cmd|bat)$/i, ''))))) {
+			return { what: `${w[0]} (brace expansion)`, never: true };
+		}
+	}
+	if (/^(?:node|npm|pnpm|yarn|bun)$/.test(prog)) {
+		for (const a of args) {
+			if (!a.includes('{')) continue;
+			const alts = braceExpand(a);
+			if (alts && (alts.overflow || alts.items.some((item) => BRACE_ARG.test(item) || TEST_FILE.test(posix(item))))) {
+				return { what: `${prog} ${a} (brace expansion)`, never: true };
+			}
 		}
 	}
 	const files = (list) => list.filter((a, k) => !a.startsWith('-') && !(k > 0 && VALUED.test(list[k - 1])) && !a.includes('=') && !/^(?:\d*[<>]|&>)/.test(a) && !(k > 0 && REDIRECT.test(list[k - 1]))).map((a) => gitBashPath(a, process.platform));
@@ -747,6 +813,9 @@ function testRun(words, vars = null, opts = null) {
 			return finish({ what: 'test-run.mjs', files: files(rest) });
 		}
 		// A test file run as a script, or preloaded with -r, --require or --import, is a test run too: each one counts.
+		if (pipedIn && scriptAt < 0 && inlineCode === null && !hasTestFlag && !args.some((a) => /^(-v|--version|-h|--help)$/.test(a))) {
+			return { what: 'piped stdin into node', never: true };
+		}
 		const named = [script, ...preloadTargets(nodeOpts), ...(script ? files(args.slice(scriptAt + 1)) : [])].filter((f) => f && TEST_FILE.test(posix(f)));
 		const testFiles = [...new Set(named)];
 		return testFiles.length ? finish({ what: 'node', files: testFiles }) : null;
@@ -1412,14 +1481,14 @@ function check(input) {
 		if (r) runs.push({ ...r, from: here });
 	}
 	};
-	scan(command);
-	if (command.includes('`')) {
-		const unescaped = stripPsBackticks(command);
-		if (unescaped !== command) scan(unescaped);
-	}
-	if (!runs.length) return null;
-
 	try {
+		scan(command);
+		if (command.includes('`')) {
+			const unescaped = stripPsBackticks(command);
+			if (unescaped !== command) scan(unescaped);
+		}
+		if (!runs.length) return null;
+
 		let top = git(cwd, 'rev-parse', '--show-toplevel');
 		if (top.status !== 0) {
 			const probes = [];

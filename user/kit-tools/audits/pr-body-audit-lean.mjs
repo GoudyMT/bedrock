@@ -46,11 +46,6 @@ function semverAtLeast(ver, floor) {
 	if (!p) return false;
 	return p[0] > floor[0] || (p[0] === floor[0] && (p[1] > floor[1] || (p[1] === floor[1] && p[2] >= floor[2])));
 }
-function redactSecrets(text) {
-	let out = String(text ?? '');
-	for (const [, re] of SECRET_VALUE) out = out.replace(new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`), '[redacted]');
-	return out;
-}
 function ensurePlainShadowDir(dir) {
 	const abs = path.resolve(dir);
 	const parsed = path.parse(abs);
@@ -103,12 +98,12 @@ function writeShadowFile(file, fields) {
 function emitShadow(env, fileName, envKey, fields) {
 	try {
 		const override = env[envKey] || '';
-		if (env.KIT_SHADOW_OPT_IN !== '1' && (env.NODE_TEST_CONTEXT || env.CI || env.GITHUB_ACTIONS)) return;
+		if (env.NODE_TEST_CONTEXT && !override) return;
+		if (!override && env.KIT_SHADOW_OPT_IN !== '1' && (env.CI || env.GITHUB_ACTIONS)) return;
 		let file = override;
 		if (!file) {
-			if (env.NODE_TEST_CONTEXT) return;
 			const common = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
-			if (!common || common.status !== 0 || common.error) return;
+			if (!common || common.status !== 0 || common.error || !String(common.stdout || '').trim()) { process.stderr.write('hookFault\n'); return; }
 			file = path.join(path.resolve(process.cwd(), common.stdout.trim()), 'shadow', fileName);
 		}
 		writeShadowFile(file, fields);
@@ -248,7 +243,15 @@ const markerOnLine2 = written.split('\n')[1] === LEAN_MARKER;
 let cwdVersion = '';
 const versionRoot = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
 const versionDir = versionRoot.status === 0 && versionRoot.stdout.trim() ? versionRoot.stdout.trim() : process.cwd();
-try { cwdVersion = readFileSync(path.join(versionDir, 'VERSION'), 'utf8').trim(); } catch { /* no VERSION: grandfather */ }
+try { cwdVersion = readFileSync(path.join(versionDir, 'VERSION'), 'utf8').trim(); } catch (e) {
+	// A missing VERSION grandfathers pre-2.3.2 bodies. Any other read error fails closed.
+	if (!e || e.code !== 'ENOENT') {
+		process.stderr.write('hookFault\n');
+		console.log('AUDIT FAILED');
+		process.exitCode = 1;
+		process.exit(1);
+	}
+}
 const LEAN_V4 = markerOnLine2 || semverAtLeast(cwdVersion, [2, 3, 2]);
 const DUAL = !markerOnLine2 && pageLines.some((l) => /^### (Summary|Visuals)$/.test(l.replace(/(`+)[^`]*?\1/g, ' ')));
 if (DUAL) {
@@ -346,7 +349,7 @@ if (LEAN_V4) {
 	const ordered = !pieces || (briefAt < heads[0].i && heads[heads.length - 1].i < safetyAt && safetyAt < boundaryAt && boundaryAt < startAt && startAt < catchAt);
 	row('sections stay in order', ordered, 'brief, numbered sections, safety, boundary, catch-up');
 	row('no legacy lean headings', !(pageText.includes('**Changes**') || pageText.includes('**Gates**') || pageText.includes('**Notes** - ')), 'Changes, Gates and Notes belong to the old Lean body');
-	row('no Visuals section in a Lean body', !/^#{1,6}[ \t]*(?:Visuals|Summary)[ \t]*$/im.test(pageText) && !/<summary>\s*Visuals:/i.test(pageText), 'a Lean v4 body has no Summary or Visuals heading');
+	row('no Visuals section in a Lean body', !/^[ \t]*>?[ \t]{0,3}#{1,6}[ \t]+(?:Visuals|Summary)(?:[ \t]+#+)?[ \t]*$/im.test(pageText) && !/<h[1-6]\b[^>]*>\s*(?:Visuals|Summary)\s*<\/h[1-6]>/i.test(pageText) && !/<summary>\s*Visuals:/i.test(pageText), 'a Lean v4 body has no Summary or Visuals heading');
 } else if (!DUAL) {
 	const framing = body.slice(body.indexOf('\n') + 1, body.indexOf('**Changes**')).trim();
 	row('framing summary before Changes', framing.length > 0, `${framing.split('\n').length} lines`);
@@ -470,7 +473,7 @@ if (!DUAL) {
 	const ok = rows.every((r) => r.ok) && !secret;
 	console.log(ok ? 'AUDIT PASSED' : 'AUDIT FAILED');
 	process.exitCode = ok ? 0 : 1;
-	const verdict = redactSecrets(SECRET_VALUE.some(([, re]) => re.test(body)) ? 'fail:[redacted]' : (ok ? 'pass' : 'fail'));
+	const verdict = SECRET_VALUE.some(([, re]) => re.test(body)) ? 'fail:[redacted]' : (ok ? 'pass' : 'fail');
 	emitShadow(process.env, 'shadow-evt-0473-lean-v4.jsonl', 'SHADOW_EVT_0473_LEAN_V4', {
 		at: new Date().toISOString(), canary: process.env.KIT_SHADOW_CANARY === '1', verdict, hookFault: false,
 	});
