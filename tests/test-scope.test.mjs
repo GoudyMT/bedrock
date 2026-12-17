@@ -1435,3 +1435,27 @@ test('a Start-Process colon path or dotnet launch stays denied', () => {
 	];
 	expectRows(repo, rows.map((row) => ({ ...row, want: 'deny' })));
 });
+
+// why: catches cyclic variable expansion, a fused block comment, piped node, splats, xargs, and brace bypasses
+test('cyclic expansion, comment fusion, pipes, splats, xargs, and braces stay denied', () => {
+	const repo = fixRepo();
+	const rows = [
+		{ id: "CYC-01", cmd: "Foo=$foo; $foo" },
+		{ id: "CYC-02", cmd: "A=$b; B=$a; $a" },
+		{ id: "CMTF-01", cmd: "<#x#>node --test" },
+		{ id: "PIPN-01", cmd: "foreach ($i in @('spawnSync node --test')) { $i | node }" },
+		{ id: "SPLAT-01", cmd: "Start-Process @a" },
+		{ id: "COMMA-01", cmd: "Start-Process -FilePath corepack -ArgumentList 'npm','test'" },
+		{ id: "XARGS-01", cmd: "printf '%s\\n' --test | xargs node" },
+		{ id: "ARR-01", cmd: "npm @('test')" },
+		{ id: "ARR-02", cmd: "node -e @('1')" },
+		{ id: "BRACE-01", cmd: "node --{test,test}" },
+	];
+	expectRows(repo, rows.map((row) => ({ ...row, want: 'deny' })));
+});
+
+// why: varBrace was never incremented, so the brace-decrement branch was dead
+test('varBrace dead code is removed from the test-scope tokenizer', () => {
+	const src = fs.readFileSync(HOOK, 'utf8');
+	assert.equal(src.includes('varBrace'), false);
+});
