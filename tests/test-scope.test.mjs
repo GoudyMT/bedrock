@@ -1413,3 +1413,25 @@ test('a quote inside a variable or literal brace still holds the scriptblock', (
 	expectRows(repo, rows.map((row) => ({ ...row, want: 'deny' })));
 });
 
+// why: catches a quoted or indexed method invoke running a command outside the closure
+test('a quoted or indexed method invoke stays denied', () => {
+	const repo = fixRepo();
+	const rows = [
+		{ id: "QIN-01", cmd: "(Get-Command node).'Invoke'('--test')" },
+		{ id: "QIN-02", cmd: "(Get-Command node).\"InvokeReturnAsIs\"('--test')" },
+		{ id: "QIN-03", cmd: "(Get-Command node)[0].Invoke('--test')" },
+		{ id: "QIN-04", cmd: "$fn = (Get-Command node); ($fn).'Invoke'('--test')" },
+	];
+	expectRows(repo, rows.map((row) => ({ ...row, want: 'deny' })));
+});
+
+// why: catches a Start-Process colon path or dotnet launching a test runner
+test('a Start-Process colon path or dotnet launch stays denied', () => {
+	const repo = fixRepo();
+	const rows = [
+		{ id: "SPS-01", cmd: "Start-Process -FilePath:npm -ArgumentList:test" },
+		{ id: "SPS-02", cmd: "Start-Process -FilePath:pwsh -ArgumentList:'-c','npm test'" },
+		{ id: "SPS-03", cmd: "Start-Process dotnet test" },
+	];
+	expectRows(repo, rows.map((row) => ({ ...row, want: 'deny' })));
+});
