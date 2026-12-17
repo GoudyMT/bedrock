@@ -1348,16 +1348,16 @@ test('EVT-0486: R4 call-operator, brace, comment, and member escapes stay denied
 	expectRows(repo, rows.map((row) => ({ ...row, want: 'deny' })));
 });
 
-// why: pin: brace expansion, splatting, a variable index, and a background variable invoke keep the shared boundary
+// why: pin: brace expansion and @() splats deny live bypasses; a variable index and a background variable invoke stay denied
 test('EVT-0486: shared boundaries stay, and Bash cmd & $VAR is an unresolved invoke', () => {
 	const repo = fixRepo();
 	const rows = [
-		{ id: "BND-01", cmd: "node {--test,1}", want: "allow" },
-		{ id: "BND-02", cmd: "node {--test,-e}", want: "allow" },
-		{ id: "BND-03", cmd: "node @('--test')", want: "allow" },
+		{ id: "BND-01", cmd: "node {--test,1}", want: "deny" },
+		{ id: "BND-02", cmd: "node {--test,-e}", want: "deny" },
+		{ id: "BND-03", cmd: "node @('--test')", want: "deny" },
 		{ id: "BND-04", cmd: "foreach ($i in $items) { $j = Get-Content $f | ConvertFrom-Json; $j.checks[$i].log }", want: "deny" },
 		{ id: "BND-05", cmd: "git status & $EDITOR notes.txt", want: "deny" },
-		{ id: "BND-06", cmd: "{node,--test}", want: "allow" },
+		{ id: "BND-06", cmd: "{node,--test}", want: "deny" },
 	];
 	expectRows(repo, rows);
 });
