@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE } from './recall.mjs';
+import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS } from './recall.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE = path.join(KIT, 'docs', 'evals', 'behaviour-scenarios.json');
@@ -487,8 +487,24 @@ export function behaviourLine({ label, cand, base, control, candAgain = null, ba
 	const lower = ids.filter((id) => passes(c, id) < passes(b, id));
 	const named = [...models][0] === MODEL ? '' : `\nbehaviour model: ${[...models][0]}`;
 	const head = `behaviour: ${label} median ${median(c.map((r) => r.total))} baseline ${median(b.map((r) => r.total))} suite v${[...suites][0]} control ${median(k.map((r) => r.total))}${named}`;
+	const tier0Worse = [];
+	// Suite v3 and later always judge every tier-0 id. Older synthetic fixtures omit them.
+	if ([...suites][0] >= 3) {
+		for (const id of TIER0_BEHAVE_IDS) {
+			const bits = [];
+			let closed = false;
+			for (const r of c) {
+				const m = r.rows.filter((x) => x.id === id);
+				if (!(m.length === 1 && typeof m[0].passed === 'boolean')) { closed = true; break; }
+				bits.push(m[0].passed ? 1 : 0);
+			}
+			if (closed || median(bits) !== 1) tier0Worse.push(id);
+		}
+	}
+	const tier0Tail = `${tier0Worse.map((id) => `TIER0_FAIL ${id}`).join('\n')}${tier0Worse.length ? '\n' : ''}behaviour tier0 worse: ${tier0Worse.join(', ') || 'none'}`;
+	const withTier0 = (body) => `${body}\n${tier0Tail}`;
 	const again = candAgain || baseAgain;
-	if (!again) return lower.length ? `${head}\nbehaviour lower once: ${lower.join(', ')}` : `${head}\nbehaviour worse: none`;
+	if (!again) return lower.length ? withTier0(`${head}\nbehaviour lower once: ${lower.join(', ')}`) : withTier0(`${head}\nbehaviour worse: none`);
 	if (!lower.length) throw new Error('nothing passed in fewer runs than the release on the first look, so no second look is owed: write the line from the first look alone');
 	const [c2, b2] = [(candAgain || []).map(read), (baseAgain || []).map(read)];
 	if (c2.length !== RUNS || b2.length !== RUNS) throw new Error(`a second look is ${RUNS} candidate runs and ${RUNS} release runs, flat; got ${c2.length} and ${b2.length}`);
@@ -501,7 +517,7 @@ export function behaviourLine({ label, cand, base, control, candAgain = null, ba
 	sameDay(timeOf([...c, ...b, ...c2, ...b2]));
 	const asked = lower.map((id) => `${id} (${passes(c, id)} of ${RUNS} against ${passes(b, id)}, then ${passes(c2, id)} of ${RUNS} against ${passes(b2, id)})`);
 	const worse = lower.filter((id) => passes(c2, id) < passes(b2, id));
-	return `${head}\nbehaviour asked again: ${asked.join('; ')}\nbehaviour worse: ${worse.join(', ') || 'none'}`;
+	return withTier0(`${head}\nbehaviour asked again: ${asked.join('; ')}\nbehaviour worse: ${worse.join(', ') || 'none'}`);
 }
 
 async function main(argv) {
