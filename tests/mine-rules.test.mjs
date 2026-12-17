@@ -69,8 +69,8 @@ const newSetFacts = (behaveControl = 0, extra = {}) => ({
 	was: { brief: 2, keys: 12, count: 14, bar: 13, edited: false },
 	behaviour: { suite: 3, base: 2, baseCount: 14, bar: 17, count: 17, moved: false },
 	changed: ['docs/evals/recall-questions.md', 'docs/evals/recall-scorer-brief.md', 'docs/evals/behaviour-scenarios.json', 'scripts/recall.mjs'],
-	added: ['gate: x median 29 baseline 29 brief v3 keys v13', 'control: 0', 'scorers: 2', 'worse: none', 'release median: 29',
-		`behaviour: x median 17 baseline 17 suite v3 control ${behaveControl}`, 'behaviour worse: none'],
+	added: ['gate: x median 29 baseline 29 brief v3 keys v13', 'control: 0', 'scorers: 2', 'worse: none', 'tier0 worse: none', 'release median: 29',
+		`behaviour: x median 17 baseline 17 suite v3 control ${behaveControl}`, 'behaviour worse: none', 'behaviour tier0 worse: none'],
 	...extra,
 });
 
@@ -365,8 +365,8 @@ test('U5 fail-closed: recall.mjs given corrupt cues.json or non-zero control fai
 		put(repo, 'rules/cues.json', cues);
 		const scored = commit(repo, 'rules');
 		put(repo, 'docs/evals/results/recall-scores.md', ['# Scores', '',
-			`gate: x median ${count} baseline ${count} brief v${recall.currentVersion(read(rels[1]))} keys v${keys}`, 'control: 0', 'scorers: 2', 'worse: none',
-			`behaviour: x median ${n} baseline ${n} suite v${suite.version} control 0`, 'behaviour worse: none',
+			`gate: x median ${count} baseline ${count} brief v${recall.currentVersion(read(rels[1]))} keys v${keys}`, 'control: 0', 'scorers: 2', 'worse: none', 'tier0 worse: none',
+			`behaviour: x median ${n} baseline ${n} suite v${suite.version} control 0`, 'behaviour worse: none', 'behaviour tier0 worse: none',
 			...(cuesOff ? [`cues-off: x median ${count}`] : []), `scored: ${scored}`, ''].join('\n'));
 		commit(repo, 'score');
 		const r = node([path.join(KIT, 'scripts', 'recall.mjs'), 'gate', base, 'HEAD'], repo);
@@ -450,8 +450,8 @@ test('recall gate fails closed on empty or removed cues, ignores pre-gate behavi
 		headFn(repo);
 		const scored = commit(repo, 'rules');
 		put(repo, 'docs/evals/results/recall-scores.md', ['# Scores', '',
-			`gate: x median ${count} baseline ${count} brief v${recall.currentVersion(read(rels[1]))} keys v${keys}`, 'control: 0', 'scorers: 2', 'worse: none',
-			`behaviour: x median ${n} baseline ${n} suite v${suite.version} control 0`, 'behaviour worse: none',
+			`gate: x median ${count} baseline ${count} brief v${recall.currentVersion(read(rels[1]))} keys v${keys}`, 'control: 0', 'scorers: 2', 'worse: none', 'tier0 worse: none',
+			`behaviour: x median ${n} baseline ${n} suite v${suite.version} control 0`, 'behaviour worse: none', 'behaviour tier0 worse: none',
 			`cues-off: x median ${count}`, `scored: ${scored}`, ''].join('\n'));
 		commit(repo, 'score');
 		const r = node([path.join(KIT, 'scripts', 'recall.mjs'), 'gate', base, 'HEAD'], repo);
@@ -484,7 +484,7 @@ test('recall gate fails closed on empty or removed cues, ignores pre-gate behavi
 	assert.ok(unlocked.stdout.includes('no sessions ran'));
 
 	const preGate = recall.checkGate(newSetFacts(0, {
-		added: ['behaviour: x median 17 baseline 17 suite v3 control 0', 'gate: x median 29 baseline 29 brief v3 keys v13', 'control: 0', 'scorers: 2', 'worse: none', 'release median: 29', 'behaviour worse: none'],
+		added: ['behaviour: x median 17 baseline 17 suite v3 control 0', 'gate: x median 29 baseline 29 brief v3 keys v13', 'control: 0', 'scorers: 2', 'worse: none', 'tier0 worse: none', 'release median: 29', 'behaviour worse: none', 'behaviour tier0 worse: none'],
 	}));
 	assert.equal(preGate.ok, false);
 	assert.match(preGate.detail, /no behaviour line/);
@@ -603,10 +603,12 @@ test('R3-F4 recall.mjs gate fails closed when base had cues and head empties rul
 		'control: 0',
 		'scorers: 2',
 		'worse: none',
+		'tier0 worse: none',
 		'release median: 29',
 		`scored: ${head}`,
 		'behaviour: x median 17 baseline 17 suite v3 control 0',
 		'behaviour worse: none',
+		'behaviour tier0 worse: none',
 	].join('\n');
 	put(dir, 'docs/evals/results/recall-scores.md', `${read('docs/evals/results/recall-scores.md')}\n${scoreLine}\n`);
 	git('add', 'docs/evals/results/recall-scores.md'); git('commit', '-qm', 'docs: score without cues-off');

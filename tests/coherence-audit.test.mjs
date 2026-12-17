@@ -156,8 +156,8 @@ test('U5 bypass: recall.mjs caps empirical behaviour control at <= 25% (max 4/17
 		was: { brief: 2, keys: 12, count: 14, bar: 13, edited: false },
 		behaviour: { suite: 3, base: 2, baseCount: 14, bar: 17, count: 17, moved: false },
 		changed: ['docs/evals/recall-questions.md', 'docs/evals/behaviour-scenarios.json'],
-		added: ['gate: x median 29 baseline 29 brief v3 keys v13', 'control: 0', 'scorers: 2', 'worse: none', 'release median: 29',
-			'behaviour: x median 17 baseline 17 suite v3 control 0', `behaviour: x median 17 baseline 17 suite v3 control ${control}`, 'behaviour worse: none'],
+		added: ['gate: x median 29 baseline 29 brief v3 keys v13', 'control: 0', 'scorers: 2', 'worse: none', 'tier0 worse: none', 'release median: 29',
+			'behaviour: x median 17 baseline 17 suite v3 control 0', `behaviour: x median 17 baseline 17 suite v3 control ${control}`, 'behaviour worse: none', 'behaviour tier0 worse: none'],
 	});
 	assert.equal(facts(0).ok, true);
 	assert.equal(facts(4).ok, true);
