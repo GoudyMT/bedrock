@@ -1289,7 +1289,7 @@ test('EVT-0486: adversarial call operators, eval, and dynamic launches stay deni
 });
 
 // why: catches a Bash write or a spoofed foreach gaining a PowerShell-only pass
-// planted: {"file":"user/kit-hooks/test-scope.cjs","was":"if (isPsForeachHdr && psForeachAdjacent(name) && !vars.bashTainted.has(name) && !vars.bashWritten.has(name) && !vars.opaqueWrite) vars.psOnly.add(name);","to":"vars.psOnly.add(name);"}
+// planted: {"file":"user/kit-hooks/test-scope.cjs","was":"if (isPsForeachHdr && psForeachAdjacent(name) && !vars.bashTainted.has(name) && !vars.bashWritten.has(name) && !vars.opaqueWrite) vars.psOnly.add(name);","to":"if (true) vars.psOnly.add(name);"}
 test('EVT-0486: a Bash write or a spoofed foreach cannot pass as PowerShell-only', () => {
 	const repo = fixRepo();
 	const rows = [
@@ -1366,7 +1366,7 @@ test('EVT-0486: shared boundaries stay, and Bash cmd & $VAR is an unresolved inv
 });
 
 // why: catches a block-comment closer swallowing the call operator that runs node
-// planted: {"file":"user/kit-hooks/test-scope.cjs","was":"if (ch === '#' && text[i + 1] === '>') { cmt = null; i++; end(); continue; }","to":"if (ch === '#' && text[i + 1] === '>') { cmt = null; i += 2; end(); continue; }"}
+// planted: {"file":"user/kit-hooks/test-scope.cjs","was":"if (ch === '#' && text[i + 1] === '>') { cmt = null; i++; end(); continue; }","to":"if (ch === '#' && text[i + 1] === '>') { i++; end(); continue; }"}
 test('a block comment closer beside a call operator still holds the test run', () => {
 	const repo = fixRepo();
 	const rows = [
