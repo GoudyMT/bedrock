@@ -642,3 +642,122 @@ test('guard-outward denies snag escape via command, sudo, bash -c, and chained g
 		assert.ok(res.reason.includes(wrote.snag.nonce), `wrapper denial must quote nonce for ${cmd}: ${res.reason}`);
 	}
 });
+
+// why: catches snag-gate evt-0453 shadow emitter breaking fail-open verdicts, following symlinks or hardlinks, leaking secrets, or exceeding 400 ASCII bytes
+test('EVT-0485 C3 snag-gate.cjs emits fail-open shadow-evt-0453-snag-gate.jsonl with Tier-0 lstat, redaction, 400B ASCII, rowSha256, and rollbackLatchPath null', async () => {
+	const { createHash } = await import('node:crypto');
+	const canon = (v) => {
+		if (v === null || typeof v === 'boolean' || typeof v === 'string') return JSON.stringify(v);
+		if (typeof v === 'number') return Number.isFinite(v) ? JSON.stringify(v) : 'null';
+		if (Array.isArray(v)) return `[${v.map(canon).join(',')}]`;
+		return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}`;
+	};
+	const sha = (obj) => { const c = { ...obj }; delete c.rowSha256; return createHash('sha256').update(canon(c)).digest('hex'); };
+
+	const src = fs.readFileSync(SNAG_GATE, 'utf8');
+	assert.equal(src.includes('shadow-evt-0453-snag-gate.jsonl'), true, 'snag-gate.cjs must reference shadow-evt-0453-snag-gate.jsonl');
+	const sg = loadSnagGate();
+	assert.equal(typeof sg.emitSnagShadow, 'function', 'snag-gate.cjs exports emitSnagShadow');
+	assert.equal(sg.SNAG_SHADOW_CONFIG && sg.SNAG_SHADOW_CONFIG.rollbackLatchPath, null, 'rollbackLatchPath must be null');
+
+	const { repo, common, headSha, treeSha } = makeRepo();
+	const wrote = sg.writeSnag(common, {
+		branch: 'feat/demo',
+		headSha,
+		treeSha,
+		hook: 'pre-push',
+		stage: 'verify-ci-parity',
+		worktreeRealpath: fs.realpathSync.native(repo),
+		cid: 'cid-shadow',
+	});
+	assert.equal(wrote.ok, true);
+
+	// Default no-op under NODE_TEST_CONTEXT without explicit override.
+	const defaultShadow = path.join(common, 'shadow', 'shadow-evt-0453-snag-gate.jsonl');
+	const denyDefault = sg.checkGuardSnag({ command: 'git clone https://example.com/r.git', cwd: repo, repoRoot: repo, commonDir: common });
+	assert.equal(denyDefault && denyDefault.decision, 'deny');
+	assert.equal(fs.existsSync(defaultShadow), false, 'no default shadow file written in NODE_TEST_CONTEXT');
+
+	// Explicit override emits valid <=400B ASCII row with rowSha256 and mode distinction.
+	const outDir = kitTemp.makeTemp('snag-shadow-');
+	const shadowFile = path.join(outDir, 'shadow-evt-0453-snag-gate.jsonl');
+	const prevPath = process.env.KIT_SNAG_SHADOW_PATH;
+	const prevMode = process.env.KIT_SHADOW_MODE;
+	try {
+		process.env.KIT_SNAG_SHADOW_PATH = shadowFile;
+		delete process.env.KIT_SHADOW_MODE;
+		const d1 = sg.checkGuardSnag({ command: 'git clone https://example.com/r.git', cwd: repo, repoRoot: repo, commonDir: common });
+		assert.equal(d1 && d1.decision, 'deny');
+		process.env.KIT_SHADOW_MODE = 'batch-soak';
+		const d2 = sg.checkGuardSnag({ command: 'git clone https://example.com/r.git', cwd: repo, repoRoot: repo, commonDir: common });
+		assert.equal(d2 && d2.decision, 'deny');
+	} finally {
+		if (prevPath === undefined) delete process.env.KIT_SNAG_SHADOW_PATH; else process.env.KIT_SNAG_SHADOW_PATH = prevPath;
+		if (prevMode === undefined) delete process.env.KIT_SHADOW_MODE; else process.env.KIT_SHADOW_MODE = prevMode;
+	}
+	const lines = fs.readFileSync(shadowFile, 'latin1').split('\n').filter(Boolean);
+	assert.equal(lines.length, 2);
+	for (const line of lines) {
+		assert.ok(line.length <= 400, 'row <= 400 bytes');
+		assert.match(line, /^[\x20-\x7e]+$/, 'pure ASCII row');
+		const row = JSON.parse(line);
+		assert.equal(row.canary, false);
+		assert.equal(row.escapes, 0);
+		assert.equal(row.fp, 0);
+		assert.equal(row.hookFault, false);
+		assert.equal(row.rowSha256, sha(row), 'rowSha256 matches canonical payload');
+		assert.equal(Object.hasOwn(row, 'evRef'), false);
+	}
+	assert.equal(JSON.parse(lines[0]).mode, 'live-build-soak');
+	assert.equal(JSON.parse(lines[1]).mode, 'batch-soak');
+	if (process.platform !== 'win32') assert.equal(fs.statSync(shadowFile).mode & 0o777, 0o600);
+
+	// Junction refusal + hardlink nlink!==1 refusal + fail-open checkGuardSnag.
+	const outside = kitTemp.makeTemp('snag-shadow-out-');
+	const jFile = path.join(outDir, 'junction.jsonl');
+	fs.symlinkSync(outside, jFile, 'junction');
+	const jRes = sg.emitSnagShadow(common, { action: 'guard', decision: 'deny' }, { filePath: jFile });
+	assert.equal(jRes.ok, false);
+	assert.equal(jRes.hookFault, true, 'junction refused with hookFault');
+	assert.deepEqual(fs.readdirSync(outside), [], 'junction target untouched');
+
+	const ancReal = kitTemp.makeTemp('snag-anc-real-');
+	fs.mkdirSync(path.join(ancReal, 'scratch'));
+	const ancLink = path.join(outDir, 'anc-link');
+	fs.symlinkSync(ancReal, ancLink, 'junction');
+	assert.equal(sg.emitSnagShadow(common, { action: 'guard', decision: 'deny' }, { filePath: path.join(ancLink, 'scratch', 'snag.jsonl') }).hookFault, true, 'ancestor junction refused');
+	assert.equal(sg.emitSnagShadow(common, { action: 'guard', decision: 'deny' }, { filePath: path.join(ancLink, 'brand-new', 'snag.jsonl') }).hookFault, true, 'missing subdir under ancestor junction refused');
+	assert.deepEqual(fs.readdirSync(path.join(ancReal, 'scratch')), [], 'ancestor junction existing subdir untouched');
+	assert.equal(fs.existsSync(path.join(ancReal, 'brand-new')), false, 'ancestor junction missing subdir not created');
+
+	try {
+		process.env.KIT_SNAG_SHADOW_PATH = jFile;
+		const dFailOpen = sg.checkGuardSnag({ command: 'git clone https://example.com/r.git', cwd: repo, repoRoot: repo, commonDir: common });
+		assert.equal(dFailOpen && dFailOpen.decision, 'deny', 'checkGuardSnag verdict preserved fail-open on shadow junction');
+		assert.equal(dFailOpen.hookFault, false, 'shadow write refusal does not turn deny into hookFault');
+	} finally {
+		if (prevPath === undefined) delete process.env.KIT_SNAG_SHADOW_PATH; else process.env.KIT_SNAG_SHADOW_PATH = prevPath;
+	}
+
+	const hlBase = path.join(outDir, 'hl-base.jsonl');
+	const hlAlias = path.join(outDir, 'hl-alias.jsonl');
+	fs.writeFileSync(hlBase, '');
+	fs.linkSync(hlBase, hlAlias);
+	const hlRes = sg.emitSnagShadow(common, { action: 'guard', decision: 'deny' }, { filePath: hlBase });
+	assert.equal(hlRes.ok, false);
+	assert.equal(hlRes.hookFault, true, 'hardlink nlink!==1 refused with hookFault');
+	assert.equal(fs.readFileSync(hlBase, 'utf8'), '', 'hardlink untouched');
+
+	// Secret redaction + non-ASCII + >400B cap.
+	const redFile = path.join(outDir, 'redacted.jsonl');
+	const sk = ['sk', 'ant', 'E'.repeat(24)].join('-');
+	const pem = ['-----BEGIN ', 'PRIVATE KEY-----'].join('');
+	const redRes = sg.emitSnagShadow(common, { action: `${sk}-${String.fromCharCode(0xe9)}-${'a'.repeat(300)}`, decision: `${pem}-${'b'.repeat(200)}` }, { filePath: redFile });
+	assert.equal(redRes.ok, true);
+	const redLine = fs.readFileSync(redFile, 'latin1').trim();
+	assert.ok(redLine.length <= 400);
+	assert.match(redLine, /^[\x20-\x7e]+$/);
+	assert.equal(redLine.includes(sk), false, 'Anthropic key redacted');
+	assert.equal(redLine.includes(pem), false, 'PEM header redacted');
+	assert.equal(JSON.parse(redLine).rowSha256, sha(JSON.parse(redLine)), 'rowSha256 valid after redaction');
+});

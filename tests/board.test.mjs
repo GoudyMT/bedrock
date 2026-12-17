@@ -679,3 +679,111 @@ test('EVT-0434 board.mjs builds live card fallback from newest build-stage or un
 	assert.ok(!closeHtml.includes('no build yet'), 'no "no build yet" when unit-close exists');
 	assert.equal(fs.readFileSync(runsPath, 'utf8'), '', 'empty runs.jsonl stays untouched (read-only)');
 });
+
+// why: catches board.mjs evt-0434 shadow emitter breaking fail-open, following symlinks or hardlinks, leaking secrets, or exceeding 400 ASCII bytes
+test('EVT-0485 C3 board.mjs emits fail-open shadow-evt-0434-dashboard-feed.jsonl with Tier-0 lstat, redaction, 400B ASCII, rowSha256, and rollbackLatchPath null', async () => {
+	const { createHash } = await import('node:crypto');
+	const canon = (v) => {
+		if (v === null || typeof v === 'boolean' || typeof v === 'string') return JSON.stringify(v);
+		if (typeof v === 'number') return Number.isFinite(v) ? JSON.stringify(v) : 'null';
+		if (Array.isArray(v)) return `[${v.map(canon).join(',')}]`;
+		return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}`;
+	};
+	const sha = (obj) => { const c = { ...obj }; delete c.rowSha256; return createHash('sha256').update(canon(c)).digest('hex'); };
+
+	const boardSrc = fs.readFileSync(BOARD, 'utf8');
+	assert.equal(boardSrc.includes('shadow-evt-0434-dashboard-feed.jsonl'), true, 'board.mjs must reference shadow-evt-0434-dashboard-feed.jsonl');
+	const mod = await load(BOARD);
+	assert.equal(typeof mod.emitDashboardShadow, 'function', 'board.mjs exports emitDashboardShadow');
+	assert.equal(mod.DASHBOARD_SHADOW_CONFIG && mod.DASHBOARD_SHADOW_CONFIG.rollbackLatchPath, null, 'rollbackLatchPath must be null');
+
+	const root = project('B6');
+	const common = fs.realpathSync.native(path.join(root, '.git'));
+	const defaultShadow = path.join(common, 'shadow-evt-0434-dashboard-feed.jsonl');
+
+	// Default no-op under NODE_TEST_CONTEXT without explicit override.
+	const skipped = mod.emitDashboardShadow(common, { buildKey: 'v232-noop', event: 'ensure' });
+	assert.equal(skipped.skipped, true, 'default no-op under NODE_TEST_CONTEXT');
+	assert.equal(fs.existsSync(defaultShadow), false, 'no default shadow file written in test context');
+
+	// Explicit override writes valid <=400B pure ASCII row with rowSha256 and distinct modes.
+	const outDir = kitTemp.makeTemp('board-shadow-');
+	const shadowFile = path.join(outDir, 'shadow-evt-0434-dashboard-feed.jsonl');
+	const w1 = mod.emitDashboardShadow(common, { buildKey: 'v232-patch', event: 'ensure', method: 'detached' }, { filePath: shadowFile });
+	assert.equal(w1.ok, true, 'live-build-soak shadow write succeeds');
+	const w2 = mod.emitDashboardShadow(common, { buildKey: 'v232-patch', event: 'ensure', method: 'detached', mode: 'batch-soak' }, { filePath: shadowFile });
+	assert.equal(w2.ok, true, 'batch-soak shadow write succeeds');
+	const lines = fs.readFileSync(shadowFile, 'latin1').split('\n').filter(Boolean);
+	assert.equal(lines.length, 2);
+	for (const line of lines) {
+		assert.ok(line.length <= 400, 'row <= 400 bytes');
+		assert.match(line, /^[\x20-\x7e]+$/, 'pure ASCII row');
+		const row = JSON.parse(line);
+		assert.equal(row.canary, false);
+		assert.equal(row.hookFault, false);
+		assert.equal(row.rowSha256, sha(row), 'rowSha256 matches canonical payload');
+		assert.equal(Object.hasOwn(row, 'evRef'), false);
+	}
+	assert.equal(JSON.parse(lines[0]).mode, 'live-build-soak');
+	assert.equal(JSON.parse(lines[1]).mode, 'batch-soak');
+	if (process.platform !== 'win32') assert.equal(fs.statSync(shadowFile).mode & 0o777, 0o600);
+
+	// Junction refusal and hardlink nlink!==1 refusal (both record hookFault and never write).
+	const outside = kitTemp.makeTemp('board-shadow-out-');
+	const jFile = path.join(outDir, 'junction.jsonl');
+	fs.symlinkSync(outside, jFile, 'junction');
+	const jRes = mod.emitDashboardShadow(common, { buildKey: 'v232', event: 'ensure' }, { filePath: jFile });
+	assert.equal(jRes.ok, false);
+	assert.equal(jRes.hookFault, true, 'junction refused with hookFault');
+	assert.deepEqual(fs.readdirSync(outside), [], 'junction target untouched');
+
+	const ancReal = kitTemp.makeTemp('board-anc-real-');
+	fs.mkdirSync(path.join(ancReal, 'scratch'));
+	const ancLink = path.join(outDir, 'anc-link');
+	fs.symlinkSync(ancReal, ancLink, 'junction');
+	assert.equal(mod.emitDashboardShadow(common, { buildKey: 'v232', event: 'ensure' }, { filePath: path.join(ancLink, 'scratch', 'dash.jsonl') }).hookFault, true, 'ancestor junction refused');
+	assert.equal(mod.emitDashboardShadow(common, { buildKey: 'v232', event: 'ensure' }, { filePath: path.join(ancLink, 'brand-new', 'dash.jsonl') }).hookFault, true, 'missing subdir under ancestor junction refused');
+	assert.deepEqual(fs.readdirSync(path.join(ancReal, 'scratch')), [], 'ancestor junction existing subdir untouched');
+	assert.equal(fs.existsSync(path.join(ancReal, 'brand-new')), false, 'ancestor junction missing subdir not created');
+
+	const hlBase = path.join(outDir, 'hl-base.jsonl');
+	const hlAlias = path.join(outDir, 'hl-alias.jsonl');
+	fs.writeFileSync(hlBase, '');
+	fs.linkSync(hlBase, hlAlias);
+	const hlRes = mod.emitDashboardShadow(common, { buildKey: 'v232', event: 'ensure' }, { filePath: hlBase });
+	assert.equal(hlRes.ok, false);
+	assert.equal(hlRes.hookFault, true, 'hardlink nlink!==1 refused with hookFault');
+	assert.equal(fs.readFileSync(hlBase, 'utf8'), '', 'hardlink untouched');
+
+	// Secret redaction + non-ASCII + >400B cap.
+	const redFile = path.join(outDir, 'redacted.jsonl');
+	const tok = ['ghp', 'D'.repeat(36)].join('_');
+	const aws = ['AK', 'IA', '1234567890ABCDEF'].join('');
+	const redRes = mod.emitDashboardShadow(common, { buildKey: `${tok}-${String.fromCharCode(0xe9)}-${'x'.repeat(300)}`, event: `${aws}-${'y'.repeat(200)}` }, { filePath: redFile });
+	assert.equal(redRes.ok, true);
+	const redLine = fs.readFileSync(redFile, 'latin1').trim();
+	assert.ok(redLine.length <= 400, 'redacted row <= 400B');
+	assert.match(redLine, /^[\x20-\x7e]+$/, 'redacted row pure ASCII');
+	assert.equal(redLine.includes(tok), false, 'GitHub token redacted');
+	assert.equal(redLine.includes(aws), false, 'AWS key redacted');
+	assert.equal(JSON.parse(redLine).rowSha256, sha(JSON.parse(redLine)), 'rowSha256 valid after redaction');
+
+	// Fail-open CLI ensure --wave0 with junction shadow path still succeeds and serves 127.0.0.1 loopback.
+	write(root, 'kit.config.json', JSON.stringify({ dashboardSurface: 't3', board: { autoOpenBrowser: false, startMethod: 'detached' } }));
+	const home = kitTemp.makeTemp('board-shadow-home-');
+	write(home, '.claude/kit-tools/visual-lock-approved.json', JSON.stringify({ visualLockApproved: true }));
+	const cliShadow = path.join(outDir, 'cli-shadow.jsonl');
+	try {
+		const resFailOpen = cli(root, ['ensure', '--wave0', '--build-key', 'v232-fo'], { HOME: home, USERPROFILE: home, KIT_BOARD_SHADOW_PATH: jFile });
+		assert.equal(resFailOpen.status, 0, `fail-open ensure must exit 0 on junction shadow: ${resFailOpen.stderr}`);
+		assert.match(resFailOpen.stdout, /http:\/\/127\.0\.0\.1:\d+\//, 'loopback URL preserved');
+		const resOk = cli(root, ['ensure', '--wave0', '--build-key', 'v232-fo'], { HOME: home, USERPROFILE: home, KIT_BOARD_SHADOW_PATH: cliShadow });
+		assert.equal(resOk.status, 0, resOk.stderr);
+		const cliLines = fs.readFileSync(cliShadow, 'latin1').split('\n').filter(Boolean);
+		assert.ok(cliLines.length >= 1, 'CLI ensure emitted shadow row');
+		const cliRow = JSON.parse(cliLines[0]);
+		assert.equal(cliRow.rowSha256, sha(cliRow), 'CLI shadow rowSha256 valid');
+	} finally {
+		cli(root, ['stop'], { HOME: home, USERPROFILE: home });
+	}
+});
