@@ -16,6 +16,7 @@ import {
 	defaultHttpsRequest,
 	redactSecrets,
 } from './recall-auth.mjs';
+import { emitRecallSpendRow } from './recall.mjs';
 
 const require = createRequire(import.meta.url);
 const kitTemp = require('../project/.claude/kit-temp.cjs');
@@ -579,7 +580,56 @@ function buildVendorPayload(provider, model, systemPrompt, messages) {
 	};
 }
 
-function parseVendorResponse(provider, rawBody) {
+/**
+ * W13: Extracts Google/Neon usageMetadata token counts with char/4 fallback when usageMetadata is absent.
+ */
+export function extractGoogleUsage(doc, { promptText = '', outputText = '' } = {}) {
+	const meta = doc && typeof doc === 'object' ? doc.usageMetadata : null;
+	if (meta && typeof meta === 'object' && (Number.isFinite(Number(meta.promptTokenCount)) || Number.isFinite(Number(meta.candidatesTokenCount)))) {
+		return {
+			inputTokens: Math.max(0, Math.trunc(Number(meta.promptTokenCount) || 0)),
+			outputTokens: Math.max(0, Math.trunc(Number(meta.candidatesTokenCount) || 0)),
+			cacheReadTokens: Math.max(0, Math.trunc(Number(meta.cachedContentTokenCount) || 0)),
+			cacheWriteTokens: 0,
+			tokenSource: 'usageMetadata',
+		};
+	}
+	return {
+		inputTokens: Math.ceil(String(promptText || '').length / 4),
+		outputTokens: Math.ceil(String(outputText || '').length / 4),
+		cacheReadTokens: 0,
+		cacheWriteTokens: 0,
+		tokenSource: 'char4-fallback',
+	};
+}
+
+function extractAnthropicUsage(doc) {
+	const u = doc && typeof doc === 'object' ? doc.usage : null;
+	if (!u || typeof u !== 'object') return null;
+	if (!Number.isFinite(Number(u.input_tokens)) && !Number.isFinite(Number(u.output_tokens))) return null;
+	return {
+		inputTokens: Math.max(0, Math.trunc(Number(u.input_tokens) || 0)),
+		outputTokens: Math.max(0, Math.trunc(Number(u.output_tokens) || 0)),
+		cacheReadTokens: Math.max(0, Math.trunc(Number(u.cache_read_input_tokens) || 0)),
+		cacheWriteTokens: Math.max(0, Math.trunc(Number(u.cache_creation_input_tokens) || 0)),
+		tokenSource: 'usage',
+	};
+}
+
+function extractOpenAIUsage(doc) {
+	const u = doc && typeof doc === 'object' ? doc.usage : null;
+	if (!u || typeof u !== 'object') return null;
+	if (!Number.isFinite(Number(u.prompt_tokens)) && !Number.isFinite(Number(u.completion_tokens))) return null;
+	return {
+		inputTokens: Math.max(0, Math.trunc(Number(u.prompt_tokens) || 0)),
+		outputTokens: Math.max(0, Math.trunc(Number(u.completion_tokens) || 0)),
+		cacheReadTokens: Math.max(0, Math.trunc(Number(u.prompt_tokens_details?.cached_tokens) || 0)),
+		cacheWriteTokens: 0,
+		tokenSource: 'usage',
+	};
+}
+
+function parseVendorResponse(provider, rawBody, promptText = '') {
 	let doc;
 	try {
 		doc = JSON.parse(String(rawBody || ''));
@@ -591,14 +641,16 @@ function parseVendorResponse(provider, rawBody) {
 		if (!Array.isArray(doc.content)) return { ok: false, garbled: true };
 		const text = doc.content.filter((b) => b && b.type === 'text').map((b) => String(b.text || '')).join('\n').trim();
 		const toolCalls = doc.content.filter((b) => b && b.type === 'tool_use').map((b) => ({ name: b.name, input: b.input || {} }));
-		return { ok: Boolean(text || toolCalls.length), text, toolCalls, garbled: !(text || toolCalls.length) };
+		const usage = extractAnthropicUsage(doc);
+		return { ok: Boolean(text || toolCalls.length), text, toolCalls, garbled: !(text || toolCalls.length), ...(usage ? { usage } : {}) };
 	}
 	if (provider === 'google') {
 		const parts = doc.candidates?.[0]?.content?.parts;
 		if (!Array.isArray(parts)) return { ok: false, garbled: true };
 		const text = parts.filter((p) => typeof p?.text === 'string').map((p) => p.text).join('\n').trim();
 		const toolCalls = parts.filter((p) => p?.functionCall).map((p) => ({ name: p.functionCall.name, input: p.functionCall.args || {} }));
-		return { ok: Boolean(text || toolCalls.length), text, toolCalls, garbled: !(text || toolCalls.length) };
+		const usage = extractGoogleUsage(doc, { promptText, outputText: text });
+		return { ok: Boolean(text || toolCalls.length), text, toolCalls, garbled: !(text || toolCalls.length), usage };
 	}
 	const msg = doc.choices?.[0]?.message;
 	if (!msg || typeof msg !== 'object') return { ok: false, garbled: true };
@@ -610,7 +662,8 @@ function parseVendorResponse(provider, rawBody) {
 			return { name: tc?.function?.name || '', input: args || {} };
 		})
 		: [];
-	return { ok: Boolean(text || toolCalls.length), text, toolCalls, garbled: !(text || toolCalls.length) };
+	const usage = extractOpenAIUsage(doc);
+	return { ok: Boolean(text || toolCalls.length), text, toolCalls, garbled: !(text || toolCalls.length), ...(usage ? { usage } : {}) };
 }
 
 /**
@@ -630,6 +683,9 @@ export async function runCleanRoomQuestion({
 	maxTurns = 12,
 	httpRequest = null,
 	kitDir = KIT,
+	spendFile = null,
+	sessionId = null,
+	arm = 'cand',
 } = {}) {
 	const ep = VENDOR_ENDPOINTS[provider];
 	if (!ep) return { ok: false, code: 'UNKNOWN_VENDOR', exitCode: 2, hookFault: true, turns: 0 };
@@ -651,6 +707,46 @@ export async function runCleanRoomQuestion({
 
 	const secret = String(auth?.secret || '');
 	const authHeader = authHeadersFor(provider, auth);
+	const totalUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, hasUsage: false, tokenSource: null };
+	const addUsage = (u) => {
+		if (!u) return;
+		totalUsage.hasUsage = true;
+		totalUsage.inputTokens += Math.max(0, Math.trunc(Number(u.inputTokens) || 0));
+		totalUsage.outputTokens += Math.max(0, Math.trunc(Number(u.outputTokens) || 0));
+		totalUsage.cacheReadTokens += Math.max(0, Math.trunc(Number(u.cacheReadTokens) || 0));
+		totalUsage.cacheWriteTokens += Math.max(0, Math.trunc(Number(u.cacheWriteTokens) || 0));
+		if (u.tokenSource === 'char4-fallback') totalUsage.tokenSource = 'char4-fallback';
+		else if (!totalUsage.tokenSource) totalUsage.tokenSource = u.tokenSource || 'usage';
+	};
+	const currentUsage = (outputText = '') => {
+		if (totalUsage.hasUsage) {
+			return {
+				inputTokens: totalUsage.inputTokens,
+				outputTokens: totalUsage.outputTokens,
+				cacheReadTokens: totalUsage.cacheReadTokens,
+				cacheWriteTokens: totalUsage.cacheWriteTokens,
+				tokenSource: totalUsage.tokenSource || 'usage',
+			};
+		}
+		return provider === 'google' ? extractGoogleUsage({}, { promptText: `${effectiveSystemPrompt}\n${question}`, outputText }) : null;
+	};
+	const emitSpendIfNeeded = (outputText = '') => {
+		const usage = totalUsage.hasUsage ? currentUsage(outputText) : null;
+		if (spendFile && usage && (usage.inputTokens > 0 || usage.outputTokens > 0 || usage.cacheReadTokens > 0 || usage.cacheWriteTokens > 0)) {
+			emitRecallSpendRow({
+				sessionId: sessionId || `api-${process.pid}-${crypto.randomBytes(4).toString('hex')}`,
+				provider,
+				model,
+				arm,
+				inputTokens: usage.inputTokens,
+				outputTokens: usage.outputTokens,
+				cacheReadTokens: usage.cacheReadTokens,
+				cacheWriteTokens: usage.cacheWriteTokens,
+				source: 'api-runner',
+			}, { file: spendFile });
+		}
+		return usage;
+	};
 
 	for (let turn = 1; turn <= maxTurns; turn++) {
 		const built = buildVendorPayload(provider, model, effectiveSystemPrompt, messages);
@@ -658,6 +754,7 @@ export async function runCleanRoomQuestion({
 		const res = await reqFn({ method: 'POST', url, headers: { ...built.headers, ...authHeader }, body: built.body, timeoutMs: 60000 });
 		const statusCode = Number(res?.statusCode || 0);
 		if (statusCode === 429) {
+			emitSpendIfNeeded();
 			// K5 / NG #203: post-book 429 is strike-1 with zero mid-run vendor switch.
 			return {
 				ok: false,
@@ -672,6 +769,7 @@ export async function runCleanRoomQuestion({
 			};
 		}
 		if (statusCode < 200 || statusCode >= 300) {
+			emitSpendIfNeeded();
 			return {
 				ok: false,
 				code: `HTTP_${statusCode}`,
@@ -684,13 +782,16 @@ export async function runCleanRoomQuestion({
 				outsideReads,
 			};
 		}
-		const parsed = parseVendorResponse(provider, res.body);
+		const parsed = parseVendorResponse(provider, res.body, `${effectiveSystemPrompt}\n${question}`);
 		if (!parsed.ok || parsed.garbled) {
+			emitSpendIfNeeded();
 			return { ok: false, code: 'GARBLED_RESPONSE', exitCode: 4, hookFault: false, calls, turns: turn, outsideReads };
 		}
+		if (parsed.usage) addUsage(parsed.usage);
 		if (!parsed.toolCalls.length) {
 			const hashAfter = probeTreeHash(probeDir);
 			if (hashAfter !== hashBefore) {
+				emitSpendIfNeeded(parsed.text);
 				return { ok: false, code: 'PROBE_MUTATED', exitCode: 2, hookFault: true, calls, turns: turn, outsideReads };
 			}
 			let answer = parsed.text;
@@ -699,9 +800,11 @@ export async function runCleanRoomQuestion({
 				answer = redactSecrets(answer, secret ? [secret] : []);
 			}
 			if (leakHits > 0) {
+				emitSpendIfNeeded(answer);
 				return { ok: false, code: 'SECRET_LEAK', exitCode: 2, hookFault: true, answer, calls, turns: turn, outsideReads, deniedTools, probeTreeHashEq: true, leakHits };
 			}
-			return { ok: true, answer, calls, turns: turn, outsideReads, deniedTools, probeTreeHashEq: true, leakHits, exitCode: 0 };
+			const usage = emitSpendIfNeeded(answer) || currentUsage(answer);
+			return { ok: true, answer, calls, turns: turn, outsideReads, deniedTools, probeTreeHashEq: true, leakHits, exitCode: 0, ...(usage ? { usage } : {}) };
 		}
 		const resultsText = [];
 		for (const tc of parsed.toolCalls) {
@@ -712,6 +815,7 @@ export async function runCleanRoomQuestion({
 			const outText = String(tr.output || '');
 			if (containsSecret(outText, secret ? [secret] : [])) {
 				leakHits += 1;
+				emitSpendIfNeeded();
 				return {
 					ok: false,
 					code: 'SECRET_LEAK',
@@ -729,6 +833,7 @@ export async function runCleanRoomQuestion({
 		messages.push({ role: 'assistant', content: parsed.text || '(tool calls)' });
 		messages.push({ role: 'user', content: resultsText.join('\n') });
 	}
+	emitSpendIfNeeded();
 	return { ok: false, code: 'MAX_TURNS', exitCode: 1, hookFault: false, calls, turns: maxTurns, outsideReads };
 }
 

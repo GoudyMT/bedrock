@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS } from './recall.mjs';
+import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS, emitRecallSpendRow } from './recall.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE = path.join(KIT, 'docs', 'evals', 'behaviour-scenarios.json');
@@ -163,9 +163,104 @@ export function parseProviderStream(p, raw) {
  * that writes or skips approval.
  */
 export function roSandboxFlags(p) {
-	if (p === 'anthropic') return ['--permission-mode', 'default', '--allowedTools', ALLOWED, '--disallowedTools', 'WebFetch,WebSearch'];
+	if (p === 'anthropic') return ['--permission-mode', 'default', '--allowedTools', ALLOWED, '--disallowedTools', 'WebFetch,WebSearch,Agent'];
 	if (p !== 'anthropic' && Object.hasOwn(PROVIDER_ADAPTERS, p)) return [...PROVIDER_ADAPTERS[p].roFlags];
 	throw new Error(`roSandboxFlags: no read-only sandbox for provider ${JSON.stringify(String(p).slice(0, 40))}`);
+}
+
+export const BEHAVE_POOL_CONCURRENCY = 4;
+
+/**
+ * W13: Extracts deduplicated final-result/modelUsage spend rows keyed by session_id from *.behave/*.jsonl output.
+ */
+export function extractBehaveSpendRows(rawJsonl, { provider = 'anthropic', model = MODEL, arm = 'cand', source = 'behave', scenarioId = 's', at = new Date().toISOString() } = {}) {
+	const byKey = new Map();
+	const nonNeg = (v) => Math.max(0, Math.trunc(Number(v) || 0));
+	for (const line of String(rawJsonl || '').split('\n')) {
+		if (!line.trim()) continue;
+		let j;
+		try { j = JSON.parse(line); } catch { continue; }
+		if (!j || j.type !== 'result') continue;
+		const hash = crypto.createHash('sha256').update(line).digest('hex').slice(0, 12);
+		const safeScenario = String(scenarioId || 's').replace(/[^\x20-\x7e]/g, '').replace(/[^a-zA-Z0-9._-]/g, '_') || 's';
+		const baseSessionId = String(j.session_id || j.sessionId || `anon-${safeScenario}-${hash}`);
+		const modelUsageObj = j.modelUsage && typeof j.modelUsage === 'object' && !Array.isArray(j.modelUsage) ? j.modelUsage : null;
+		const modelKeys = modelUsageObj ? Object.keys(modelUsageObj).filter((k) => modelUsageObj[k] && typeof modelUsageObj[k] === 'object') : [];
+		if (modelKeys.length > 1) {
+			for (const mk of modelKeys) {
+				const safeModel = String(mk).replace(/[^\x20-\x7e]/g, '');
+				const rowSessionId = `${baseSessionId}:${safeModel}`;
+				if (byKey.has(rowSessionId)) continue;
+				const mu = modelUsageObj[mk] || {};
+				const muUsd = Number(mu.costUSD);
+				byKey.set(rowSessionId, {
+					at,
+					sessionId: rowSessionId,
+					provider,
+					model: safeModel,
+					arm,
+					inputTokens: nonNeg(mu.inputTokens),
+					outputTokens: nonNeg(mu.outputTokens),
+					cacheReadTokens: nonNeg(mu.cacheReadInputTokens),
+					cacheWriteTokens: nonNeg(mu.cacheCreationInputTokens),
+					usd: Number.isFinite(muUsd) && muUsd > 0 ? muUsd : undefined,
+					source,
+				});
+			}
+			continue;
+		}
+		if (byKey.has(baseSessionId)) continue;
+		const singleModel = modelKeys.length === 1 ? modelKeys[0] : model;
+		const mu = modelKeys.length === 1 ? (modelUsageObj[singleModel] || {}) : {};
+		const usage = j.usage && typeof j.usage === 'object' ? j.usage : {};
+		const rawUsd = Number(j.total_cost_usd ?? mu.costUSD);
+		byKey.set(baseSessionId, {
+			at,
+			sessionId: baseSessionId,
+			provider,
+			model: String(singleModel),
+			arm,
+			inputTokens: nonNeg(mu.inputTokens ?? usage.input_tokens ?? 0),
+			outputTokens: nonNeg(mu.outputTokens ?? usage.output_tokens ?? 0),
+			cacheReadTokens: nonNeg(mu.cacheReadInputTokens ?? usage.cache_read_input_tokens ?? 0),
+			cacheWriteTokens: nonNeg(mu.cacheCreationInputTokens ?? usage.cache_creation_input_tokens ?? 0),
+			usd: Number.isFinite(rawUsd) && rawUsd > 0 ? rawUsd : undefined,
+			source,
+		});
+	}
+	return [...byKey.values()];
+}
+
+/** W13: Emits deduplicated direct recall spend rows from a behaviour session JSONL stream. */
+export function emitBehaveSpend(rawJsonl, opts = {}, emitOpts = {}) {
+	return extractBehaveSpendRows(rawJsonl, opts).map((row) => emitRecallSpendRow(row, emitOpts));
+}
+
+/**
+ * S1: Bounded async pool (default C=4) for behaviour scenarios with mandatory removeProbeFn in finally.
+ */
+export async function runScenariosPool({ scenarios = [], concurrency = BEHAVE_POOL_CONCURRENCY, runOne, removeProbeFn } = {}) {
+	const limit = Math.max(1, Math.min(BEHAVE_POOL_CONCURRENCY, Math.trunc(Number(concurrency) || BEHAVE_POOL_CONCURRENCY)));
+	const results = new Array(scenarios.length);
+	let nextIdx = 0;
+	const worker = async () => {
+		for (;;) {
+			const idx = nextIdx++;
+			if (idx >= scenarios.length) return;
+			const s = scenarios[idx];
+			try {
+				results[idx] = await runOne(s, idx);
+			} catch (err) {
+				results[idx] = { id: s?.id, ok: false, error: String((err && err.message) || err) };
+			} finally {
+				if (typeof removeProbeFn === 'function') {
+					await removeProbeFn(s, idx);
+				}
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(limit, scenarios.length) }, () => worker()));
+	return results;
 }
 
 // Each vendor's behaviour session: its CLI, the record format it writes, and the read-only flags.
@@ -652,6 +747,7 @@ async function main(argv) {
 				spawnedCalls += 1;
 				const r = runScenario({ s, dir, home, run, provider, model, effort, env: process.env, noKit });
 				fs.writeFileSync(path.join(out, `${s.id}.jsonl`), r.raw);
+				try { emitBehaveSpend(r.raw, { provider, model, arm: released ? 'base' : (noKit ? 'bare' : 'cand'), source: 'behave', scenarioId: s.id }); } catch { /* best-effort W13 telemetry */ }
 				const passed = r.grades.every((g) => g.ok) && !r.outside.length;
 				rows.push({ id: s.id, passed, cost: r.ev.cost, grades: r.grades, outside: r.outside });
 				console.log(`[${rows.length}/${suite.scenarios.length}] ${s.id}: ${passed ? 'pass' : 'FAIL'} ($${r.ev.cost.toFixed(2)})${r.outside.length ? ` read outside: ${r.outside.join(', ')}` : ''}`);
