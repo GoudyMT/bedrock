@@ -1,0 +1,403 @@
+{
+  "version": "2.3.2",
+  "date": "2026-12-19",
+  "level": "patch",
+  "buildTitle": "Bedrock Immediate Patch",
+  "brand": "Bedrock",
+  "area": "Bedrock patch",
+  "title": "fix: ship lean PR v4, recall floor, and guard fixes (v2.3.2)",
+  "headline": "Unifies PR routing, adds a 95 percent recall floor with Tier-0 checks, shadow emitters, and PS scope fixes.",
+  "alignment": "Delivers all four locked v2.3.2 immediate-patch scopes across 55 disjoint files with zero new dependencies and fail-closed guards.",
+  "items": [
+    {
+      "id": "lean-pr-v4-and-patch-notes-skip",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Unifies all four PR-body routers on LF-normalized `Summary`/`Visuals`, enforces Lean PR v4 with line-2 marker checks, and skips GitHub release notes for pure `fixed`/`changed` patches from 2.3.2.",
+      "evidence": "project/.claude/pr-body-audit.mjs, user/kit-tools/audits/pr-body-audit.mjs, project/.claude/pr-body-audit-lean.mjs, user/kit-tools/audits/pr-body-audit-lean.mjs, project/.claude/guard-outward.cjs, .github/workflows/pr-body.yml, user/kit-tools/merge-gate.mjs, scripts/build-record.mjs, project/.claude/release-check.mjs, user/skills/pr-body/SKILL.md, project/.agents/skills/pr-body/SKILL.md, user/skills/pr-body/examples/lean.md, project/.agents/skills/pr-body/examples/lean.md, project/_Templates/_PR Body Template.md, rules/git-and-release.md, project/.claude/rules/git-and-release.md, user/skills/release-notes/SKILL.md, project/.agents/skills/release-notes/SKILL.md",
+      "where": "PR body routers, Lean audit, and patch-notes gate",
+      "before": "Four routers split on different headings, Lean bodies allowed older layouts, and quiet patches still required full release notes",
+      "after": "All four routers normalize line endings and route on Summary/Visuals, Lean v4 enforces line-2 marker and strict bans, and pure fixed/changed patches from 2.3.2 skip release notes fail-closed",
+      "tests": [
+        "tests/kit-hooks.test.mjs::lean v4 writes a fail-open shadow row only when opted in, and refuses a linked file",
+        "tests/kit-hooks.test.mjs::lean v4 checks the stripped page in order and reads VERSION from the git root",
+        "tests/build-record.test.mjs::EVT-0473 a pure fixed or changed 2.3.2 patch skips the release notes audit and keeps older or mixed patches",
+        "tests/build-record.test.mjs::patch notes skip fails closed outside the release range and the metrics shadow records pass or fail",
+        "tests/release-check.test.mjs::a pure fixed or changed 2.3.2 patch skips GitHub release notes and logs SKIP (minor-patch-policy)",
+        "tests/release-check.test.mjs::release notes skip fails closed on a version conflict, a log error, and --release-notes"
+      ]
+    },
+    {
+      "id": "recall-floor-tier0-and-shadow-telemetry",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Replaces the full-set recall ratchet with a 95 percent `floorOf(N)` floor and Tier-0 checks, and adds fail-open ASCII shadow emitters across audit, build-record, model, board, snag-gate, and approval tools.",
+      "evidence": "scripts/recall.mjs, scripts/recall-score.mjs, scripts/recall-behave.mjs, user/kit-hooks/agent-model.cjs, user/kit-tools/board.mjs, project/.claude/snag-gate.cjs, user/kit-tools/kit-approve.cjs, scripts/ci-install-check.mjs",
+      "where": "Recall gate and shadow telemetry emitters",
+      "before": "Recall checks used a strict full-set ratchet without Tier-0 failure parsing, and four production tools lacked fail-open shadow emitters",
+      "after": "Recall enforces a 95 percent floor with fail-closed Tier-0 invariants, and audit, build-record, model, board, snag, and approval tools emit bounded ASCII shadow rows with symlink checks",
+      "tests": [
+        "tests/gate-seen-twice.test.mjs::a same-day release score under the last recorded one is no fault, while the floor is floorOf of the set",
+        "tests/gate-seen-twice.test.mjs::the behaviour floor is floorOf of the suite, so a grown suite fails until that floor moves",
+        "tests/gate-seen-twice.test.mjs::floorOf is null below the minimum and on a non-integer, and the signed edges round by half a point",
+        "tests/gate-seen-twice.test.mjs::parseGateIdMap reads the current version section and ignores an earlier or later gate id line",
+        "tests/gate-seen-twice.test.mjs::checkGate fails closed when floorOf is null for a count under the minimum",
+        "tests/gate-seen-twice.test.mjs::the gate fails a missing or non-none tier-0 line, and a non-integer set size fails closed",
+        "tests/gate-seen-twice.test.mjs::a trailing tier0 worse none does not hide an earlier miss or a TIER0_FAIL line",
+        "tests/gate-seen-twice.test.mjs::the recall-floor shadow row stays a small ASCII regular file and refuses a link",
+        "tests/gate-seen-twice.test.mjs::the recall-floor shadow refuses an ancestor junction and fails open for the caller",
+        "tests/gate-seen-twice.test.mjs::a floor denial still writes the recall-floor shadow and the canary follows KIT_SHADOW_CANARY",
+        "tests/gate-seen-twice.test.mjs::the recall-floor shadow redacts a digit-free secret assignment before it writes",
+        "tests/kit-recall.test.mjs::recall gate does not fail a median that sits under the typed baseline",
+        "tests/kit-recall.test.mjs::wording tier-0 uses the normalized five-run median, and a null floor does not pass",
+        "tests/kit-recall.test.mjs::score maps gate ids from the kit argument once the keys are v13",
+        "tests/recall-behave.test.mjs::behaviour tier-0 ids need a five-run median of 1, and a non-tier-0 16 of 17 stays clean",
+        "tests/recall-behave.test.mjs::behaviour tier-0 on suite v3 fails closed for a missing, duplicate, or non-boolean row, and suite v2 omits them",
+        "tests/build-record.test.mjs::EVT-0485 C3 pr-body-audit and build-record emit shadow-evt-0452-pr-metrics-cleanup.jsonl",
+        "tests/hold-modes.test.mjs::EVT-0485 C2 agent-model emits fail-open c4-portability-shadow.jsonl and effort-default-medium-shadow.jsonl rows with rowSha256 and mode distinction",
+        "tests/hold-modes.test.mjs::EVT-0485 C2 agent-model shadow emitters refuse symlink, junction, and hardlink nlink!==1 fail-open and redact secrets within 400B ASCII",
+        "tests/board.test.mjs::EVT-0485 C3 board.mjs emits fail-open shadow-evt-0434-dashboard-feed.jsonl with Tier-0 lstat, redaction, 400B ASCII, rowSha256, and rollbackLatchPath null",
+        "tests/snag-gate.test.mjs::EVT-0485 C3 snag-gate.cjs emits fail-open shadow-evt-0453-snag-gate.jsonl with Tier-0 lstat, redaction, 400B ASCII, rowSha256, and rollbackLatchPath null",
+        "tests/kit-approve.test.mjs::EVT-0485 C3 kit-approve.cjs emits fail-open kit-approve-shadow.jsonl and shadow-evt-0485-shadow-telemetry.jsonl honoring R3 and Tier-0 invariants"
+      ]
+    },
+    {
+      "id": "test-scope-powershell-bare-var-fix",
+      "kind": "fixed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Allows read-only PowerShell bare variable reads in `user/kit-hooks/test-scope.cjs` while holding dynamic call operators, splats, brace expansions, block comments, piped `node`, `xargs`, and cyclic expansions fail-closed.",
+      "evidence": "user/kit-hooks/test-scope.cjs",
+      "where": "PowerShell test-scope guard",
+      "before": "Read-only PowerShell bare variables triggered false positives while dynamic splats, brace expansions, block comments, piped node, and cyclic case-fold expansions could escape",
+      "after": "Read-only PowerShell value reads pass cleanly while dynamic launches, splats, brace expansions, block comments, piped node, xargs, and cyclic variable expansions are held fail-closed",
+      "tests": [
+        "tests/test-scope.test.mjs::EVT-0486: a read-only PowerShell bare variable, property, or constant index is allowed",
+        "tests/test-scope.test.mjs::EVT-0486: safe PowerShell and Bash commands stay allowed",
+        "tests/test-scope.test.mjs::EVT-0486: adversarial call operators, eval, and dynamic launches stay denied",
+        "tests/test-scope.test.mjs::EVT-0486: a Bash write or a spoofed foreach cannot pass as PowerShell-only",
+        "tests/test-scope.test.mjs::EVT-0486: R4 call-operator, brace, comment, and member escapes stay denied",
+        "tests/test-scope.test.mjs::EVT-0486: shared boundaries stay, and Bash cmd & $VAR is an unresolved invoke",
+        "tests/test-scope.test.mjs::a block comment closer beside a call operator still holds the test run",
+        "tests/test-scope.test.mjs::a piped foreach member flag or parenthesized invoke name stays denied",
+        "tests/test-scope.test.mjs::a variable call operator keeps the pipe into a shell or launcher denied",
+        "tests/test-scope.test.mjs::a quote inside a variable or literal brace still holds the scriptblock",
+        "tests/test-scope.test.mjs::a quoted or indexed method invoke stays denied",
+        "tests/test-scope.test.mjs::a Start-Process colon path or dotnet launch stays denied",
+        "tests/test-scope.test.mjs::cyclic expansion, comment fusion, pipes, splats, xargs, and braces stay denied",
+        "tests/test-scope.test.mjs::varBrace dead code is removed from the test-scope tokenizer"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Keep zero runtime-writable rollback latches across all patch shadows",
+      "why": "Every shadow emitter stays fail-open and append-only under regular-file checks, with rollback kept strictly to git revert or committed config."
+    },
+    {
+      "decision": "Upgrade PowerShell splat and Bash brace boundaries to fail-closed denies",
+      "why": "Review proved live execution bypasses through array splats and brace expansion, so both now deny with zero false positives on read-only controls."
+    },
+    {
+      "decision": "Gate Lean v4 and quiet patch-notes skip strictly on 2.3.2 and above",
+      "why": "Earlier releases stay grandfathered so base-copy checks during this PR remain compatible before the release bump lands."
+    }
+  ],
+  "verification": [
+    "All 23 confirmed high findings and 35 medium/low findings from the pre-PR review were fixed across 9153f8a0, fae4dc5a, 317cceb7, and ee99bbb8.",
+    "`scripts/test-integrity.mjs`, `scripts/word-check.mjs`, `scripts/order-lint.mjs`, `scripts/coherence-audit.mjs`, and `scripts/ci-install-check.mjs` passed cleanly, with all four twin file pairs verified byte-identical.",
+    "Full 8-shard GitHub Actions unit tests, Windows tests, install checks, strict test checks, and CodeQL passed cleanly on Draft PR #97."
+  ],
+  "upgrading": "Run `install user` from the tagged `v2.3.2` release copy first, then `install project` in each project to pick up v2.3.2.",
+  "limits": "Windows stdlib lacks `O_NOFOLLOW`/`openat`, and kernel hardlink creation between `fstat` and `write` cannot be closed without cross-process directory locking; static symlinks, junctions, and hardlinks are refused.",
+  "tests": {
+    "before": 3775,
+    "after": 3814,
+    "flips": "targeted suites pass locally; CI runs the full 8-shard matrix"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.3.2 unifies PR body routing, enforces Lean PR v4 and a 95 percent recall floor with Tier-0 checks, adds fail-open shadow emitters, and fixes PowerShell test-scope false positives.",
+    "items": [
+      "Unified four-router PR body dispatch on LF-normalized Summary and Visuals headings, strict Lean PR v4 audits, and fail-closed GitHub release notes skip for pure fixed/changed patches from v2.3.2.",
+      "95 percent recall floor (`floorOf(N)`) with fail-closed Tier-0 invariants and bounded ASCII shadow emitters across audit, build-record, model, board, snag-gate, and approval tools.",
+      "Read-only PowerShell bare variable support in `test-scope.cjs` with fail-closed holds on dynamic call operators, array splats, Bash brace expansions, block comments, piped `node`, and `xargs`."
+    ],
+    "safety": "Adds zero new dependencies, keeps `holds.json` untouched, enforces fail-closed regular-file checks with zero runtime rollback latches, and passes the armed recall gate."
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive, public-text)",
+    "commit": "1b7a90e8d5b065af18b1eaee47330cd7648c530b",
+    "report": "reports/sweeps/2026-12-16-v2.3.2.md",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Dedicated per-emitter shadow paths, all-alpha secret redaction, recall shadow string scrubbing, and suppressed filesystem paths in error codes verified."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; pure Node built-ins only; all four twin pairs verified byte-identical."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across rules, skills, examples, template, and tests; licenses unchanged."
+      },
+      {
+        "name": "Code security",
+        "result": "All 23 high findings closed across ee99bbb8, 317cceb7, fae4dc5a, and 9153f8a0."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "CI env leaks, Windows junction assertions, exact-floor pins, Tier-0 omission checks, and CI test-scope probes tightened and verified."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 23,
+      "medium": 0,
+      "low": 0
+    },
+    "fixes": [
+      {
+        "id": "fix-H1",
+        "finding": "H1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Broaden Lean v4 heading ban to CommonMark ATX variants, HTML headings, and Visuals summaries in `pr-body-audit-lean.mjs` and its twin",
+        "commit": "ee99bbb8",
+        "test": "tests/kit-hooks.test.mjs::the lean PR-body audit fails each real slip on its own row, and only that row, at each limit"
+      },
+      {
+        "id": "fix-H2",
+        "finding": "H2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Normalize bare CR to LF in `.github/workflows/pr-body.yml` to match JS routers",
+        "commit": "ee99bbb8",
+        "test": "tests/kit-rules.test.mjs::the PR body audits read a dash inside inline code as code, and still catch a prose dash"
+      },
+      {
+        "id": "fix-H3",
+        "finding": "H3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Normalize CRLF before comparing build records on disk against HEAD in `project/.claude/release-check.mjs`",
+        "commit": "ee99bbb8",
+        "test": "tests/release-check.test.mjs::a pure fixed or changed 2.3.2 patch skips GitHub release notes and logs SKIP (minor-patch-policy)"
+      },
+      {
+        "id": "fix-H4",
+        "finding": "H4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Match case-insensitive whitespace breaking trailers and NUL commit delimiters in `scripts/build-record.mjs` and `project/.claude/release-check.mjs`",
+        "commit": "ee99bbb8",
+        "test": "tests/release-check.test.mjs::release notes skip fails closed on a version conflict, a log error, and --release-notes"
+      },
+      {
+        "id": "fix-H5",
+        "finding": "H5",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Anchor commit scans to the previous release tag with ancestry verification and fail closed on empty commit ranges",
+        "commit": "ee99bbb8",
+        "test": "tests/build-record.test.mjs::patch notes skip fails closed outside the release range and the metrics shadow records pass or fail"
+      },
+      {
+        "id": "fix-H6",
+        "finding": "H6",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Pass `--no-replace-objects` to git calls in `project/.claude/release-check.mjs`",
+        "commit": "ee99bbb8",
+        "test": "tests/release-check.test.mjs::release notes skip fails closed on a version conflict, a log error, and --release-notes"
+      },
+      {
+        "id": "fix-H7",
+        "finding": "H7",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Isolate CI and `PR_BASE` environment variables in `tests/release-check.test.mjs`",
+        "commit": "9153f8a0",
+        "test": "tests/release-check.test.mjs::a pure fixed or changed 2.3.2 patch skips GitHub release notes and logs SKIP (minor-patch-policy)"
+      },
+      {
+        "id": "fix-H8",
+        "finding": "H8",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Pin the `empty-items` branch directly in `tests/build-record.test.mjs`",
+        "commit": "9153f8a0",
+        "test": "tests/build-record.test.mjs::EVT-0473 a pure fixed or changed 2.3.2 patch skips the release notes audit and keeps older or mixed patches"
+      },
+      {
+        "id": "fix-H9",
+        "finding": "H9",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Reject any Tier-0 failure line or non-none Tier-0 entry across the full added diff in `scripts/recall.mjs`",
+        "commit": "ee99bbb8",
+        "test": "tests/gate-seen-twice.test.mjs::a trailing tier0 worse none does not hide an earlier miss or a TIER0_FAIL line"
+      },
+      {
+        "id": "fix-H10",
+        "finding": "H10",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Emit recall shadow rows on floor failures and read `KIT_SHADOW_CANARY` in `scripts/recall.mjs`",
+        "commit": "ee99bbb8",
+        "test": "tests/gate-seen-twice.test.mjs::a floor denial still writes the recall-floor shadow and the canary follows KIT_SHADOW_CANARY"
+      },
+      {
+        "id": "fix-H11",
+        "finding": "H11",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Verify junction directory non-writes and ancestor junctions in `tests/gate-seen-twice.test.mjs`",
+        "commit": "9153f8a0",
+        "test": "tests/gate-seen-twice.test.mjs::the recall-floor shadow refuses an ancestor junction and fails open for the caller"
+      },
+      {
+        "id": "fix-H12",
+        "finding": "H12",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Pin the exact 28-of-29 floor pass boundary in `tests/kit-recall.test.mjs`",
+        "commit": "9153f8a0",
+        "test": "tests/kit-recall.test.mjs::CI runs the recall gate on the PR's real diff"
+      },
+      {
+        "id": "fix-H13",
+        "finding": "H13",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Pin exact wording, behaviour, and release floor passes in `tests/kit-recall.test.mjs`",
+        "commit": "9153f8a0",
+        "test": "tests/kit-recall.test.mjs::a PR that moves the ruler it is graded on fails, and no marker passes it (K198)"
+      },
+      {
+        "id": "fix-H14",
+        "finding": "H14",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Add negative tests omitting `tier0 worse` lines in `tests/kit-recall.test.mjs`",
+        "commit": "9153f8a0",
+        "test": "tests/kit-recall.test.mjs::recall gate (K198): the floor of 14, two scorers and no worse question or scenario, with no override"
+      },
+      {
+        "id": "fix-H15",
+        "finding": "H15",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Remove shared `KIT_SHADOW_LOG_PATH` fallback across `agent-model`, `board`, and `snag-gate` emitters",
+        "commit": "ee99bbb8",
+        "test": "tests/hold-modes.test.mjs::EVT-0485 C2 agent-model emits fail-open c4-portability-shadow.jsonl and effort-default-medium-shadow.jsonl rows with rowSha256 and mode distinction"
+      },
+      {
+        "id": "fix-H16",
+        "finding": "H16",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Fix case-folded cyclic variable expansion stack overflow and move scan inside try/catch in `user/kit-hooks/test-scope.cjs`",
+        "commit": "ee99bbb8",
+        "test": "tests/test-scope.test.mjs::cyclic expansion, comment fusion, pipes, splats, xargs, and braces stay denied"
+      },
+      {
+        "id": "fix-H17",
+        "finding": "H17",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Strip PowerShell block comments cleanly in `user/kit-hooks/test-scope.cjs`",
+        "commit": "ee99bbb8",
+        "test": "tests/test-scope.test.mjs::cyclic expansion, comment fusion, pipes, splats, xargs, and braces stay denied"
+      },
+      {
+        "id": "fix-H18",
+        "finding": "H18",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Hold piped bare `node` executions in `user/kit-hooks/test-scope.cjs`",
+        "commit": "ee99bbb8",
+        "test": "tests/test-scope.test.mjs::cyclic expansion, comment fusion, pipes, splats, xargs, and braces stay denied"
+      },
+      {
+        "id": "fix-H19",
+        "finding": "H19",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Hold PowerShell splat arguments in `Start-Process` and `Invoke-Command` in `user/kit-hooks/test-scope.cjs`",
+        "commit": "ee99bbb8",
+        "test": "tests/test-scope.test.mjs::cyclic expansion, comment fusion, pipes, splats, xargs, and braces stay denied"
+      },
+      {
+        "id": "fix-H20",
+        "finding": "H20",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Split comma-fused `Start-Process` argument lists before checking runners in `user/kit-hooks/test-scope.cjs`",
+        "commit": "ee99bbb8",
+        "test": "tests/test-scope.test.mjs::cyclic expansion, comment fusion, pipes, splats, xargs, and braces stay denied"
+      },
+      {
+        "id": "fix-H21",
+        "finding": "H21",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Hold `xargs` invocations targeting test runners or shells in `user/kit-hooks/test-scope.cjs`",
+        "commit": "ee99bbb8",
+        "test": "tests/test-scope.test.mjs::cyclic expansion, comment fusion, pipes, splats, xargs, and braces stay denied"
+      },
+      {
+        "id": "fix-H22",
+        "finding": "H22",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Hold PowerShell array splats targeting test runners or shells in `user/kit-hooks/test-scope.cjs`",
+        "commit": "ee99bbb8",
+        "test": "tests/test-scope.test.mjs::EVT-0486: R4 call-operator, brace, comment, and member escapes stay denied"
+      },
+      {
+        "id": "fix-H23",
+        "finding": "H23",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Hold Bash brace expansions resolving to test runners, shells, or test flags in `user/kit-hooks/test-scope.cjs`",
+        "commit": "ee99bbb8",
+        "test": "tests/test-scope.test.mjs::EVT-0486: R4 call-operator, brace, comment, and member escapes stay denied"
+      }
+    ],
+    "deferred": []
+  }
+}

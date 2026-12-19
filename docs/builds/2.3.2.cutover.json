@@ -1,0 +1,10 @@
+{
+  "version": "2.3.2",
+  "defaultFlips": [],
+  "deprecatedFlags": [],
+  "requiredCmdUpdates": [
+    "Small PR bodies from v2.3.2 use Lean PR v4 with <!-- pr-body:lean-v4 --> on line 2; all four PR routers dispatch on LF-normalized ### Summary or ### Visuals",
+    "Pure fixed/changed patches from v2.3.2 skip GitHub release notes unless --release-notes, releaseNotes: true, majorImpact, breaking, or a breaking commit trailer is present"
+  ],
+  "noDefaultFlipReason": "All v2.3.2 immediate-patch changes keep prior user-facing defaults intact: <= 2.3.1 release records remain grandfathered, all four patch shadow telemetry emitters run fail-open with rollbackLatchPath null, and the >= 95 percent recall floor with Tier-0 invariant takes effect post-merge."
+}
