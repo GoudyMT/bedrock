@@ -297,12 +297,38 @@ test('the Standard PR audit takes a checked Visuals section after Review, and re
 	assert.match(std(`${body.trimEnd()}\n\n${vis}\n${wall}\n`).stdout, /FAIL +(size|Visuals)/);
 	assert.match(std(body.replace('### Summary', `![x](https://tracker.example/p.gif) ${'and this sentence keeps going '.repeat(8)}\n\n### Summary`)).stdout, /FAIL +every prose line <= 110/);
 	// A Lean body never carries one: the number goes in its gate line.
-	const lean = fs.readFileSync(path.resolve('user/skills/pr-body/examples/lean.md'), 'utf8');
-	const leanTitle = lean.split('\n')[0].replace(/^## /, '').replace(/^[A-Za-z ]+: /, 'feat: ');
+	const lean = [
+		'## Commit hook: run server and related browser tests on commit',
+		'<!-- pr-body:lean-v4 -->',
+		'',
+		'Every commit ran the whole unit suite. Now the quick server project runs only the related tests.',
+		'',
+		'### 1. Staged selection',
+		'What: The hook picks what to run from the staged paths.',
+		'Why: A full suite on every commit is slower than the change needs.',
+		'Before: every commit ran the whole unit suite.',
+		'After: related tests run, and CI still runs everything.',
+		'',
+		'### Safety checks and rollback',
+		'No user-facing change. Rollback is one revert of the merge commit.',
+		'',
+		'**End Human Review**',
+		'---',
+		'**Start Agent Review**',
+		'',
+		'<details>',
+		'<summary>Catch-up record</summary>',
+		'',
+		'- Fix tier: privacy, supply chain, legal, code security, and secrets or account information are clean.',
+		'',
+		'</details>',
+		'',
+	].join('\n');
+	const leanTitle = 'feat: run server and related browser tests on commit';
 	const leanAudit = (text) => audit('project/.claude/pr-body-audit-lean.mjs', text, leanTitle);
 	assert.equal(leanAudit(lean).status, 0, leanAudit(lean).stdout);
-	for (const extra of [vis, '<details>\n<summary> Visuals: x</summary>\n\nOne.\n</details>\n', '#### Visuals\n\nOne.\n']) {
-		assert.match(leanAudit(`${lean.trimEnd()}\n\n${extra}`).stdout, /FAIL +no Visuals section in a Lean body/, extra.slice(0, 30));
+	for (const extra of [vis, '<details>\n<summary> Visuals: x</summary>\n\nOne.\n</details>\n', '#### Visuals\n\nOne.\n', '### Summary\n\nOne.\n', '### Visuals\n\nOne.\n']) {
+		assert.match(leanAudit(`${lean.trimEnd()}\n\n${extra}`).stdout, /FAIL +no Visuals section in a Lean body/, extra.slice(0, 40));
 	}
 });
 

@@ -23,6 +23,7 @@
 // From 2.2.0 check also holds the record to the release notes audit, to those two counts (CI needs PR_BASE and PR_HEAD),
 // and to kit.config.json buildRecordParity, which alone lets an item or a fix row say "none: metadata-only".
 // With no record named, the one for the version in VERSION is read.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -132,8 +133,8 @@ const SCRIPT_PATH_RE = /(?:scripts|project\/\.claude|user\/kit-tools|user\/kit-h
 const HOLLOW_WHY_RE = /^(?:because\s+(?:it\s+is\s+)?(?:needed|required|better)|per\s+spec|see\s+above|fixes?\s+(?:the\s+)?issue|improves?\s+things?|tbd|todo)\.?$/i;
 
 function semverParts(ver) {
-	const p = String(ver || '').replace(/^v/, '').split('.').map(Number);
-	return p.length === 3 && p.every((n) => Number.isInteger(n) && n >= 0) ? p : null;
+	const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(ver ?? ''));
+	return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
 }
 function semverAtLeast(ver, floor) {
 	const p = semverParts(ver);
@@ -143,6 +144,92 @@ function semverAtLeast(ver, floor) {
 function isPatchSemver(ver) {
 	const p = semverParts(ver);
 	return Boolean(p && p[2] > 0);
+}
+function breakingCommit(commits) {
+	return commits.some((c) => {
+		const raw = String(c);
+		const glued = raw.replace(/\u001e/g, '');
+		const spaced = raw.replace(/\u001e/g, ' ');
+		return /!:/.test(glued) || /BREAKING[ \t-]+CHANGE\b/i.test(spaced);
+	});
+}
+/** Whether a >= 2.3.2 patch of only fixed/changed items may skip GitHub release notes. Fail-closed otherwise. */
+export function patchNotesSkip(rec, { commits = [], optIn = false, hookFault = false } = {}) {
+	const no = (skipReason) => ({ skip: false, skipReason, verdict: 'require' });
+	if (hookFault) return no('hookFault');
+	if (!rec || typeof rec !== 'object') return no('bad-record');
+	if (!semverParts(rec.version)) return no('bad-semver');
+	if (!semverAtLeast(rec.version, [2, 3, 2])) return no('grandfather');
+	if (!isPatchSemver(rec.version)) return no('zero-patch');
+	if (rec.level !== 'patch') return no('level');
+	if (optIn || rec.releaseNotes === true) return no('opt-in');
+	if (rec.majorImpact || rec.breaking) return no('breaking');
+	if (!Array.isArray(rec.items) || rec.items.length === 0) return no('empty-items');
+	for (const it of rec.items) if (!it || (it.kind !== 'fixed' && it.kind !== 'changed')) return no('kind');
+	if (breakingCommit(commits)) return no('breaking-commit');
+	return { skip: true, skipReason: 'minor-patch-policy', verdict: 'skip' };
+}
+function ensurePlainShadowDir(dir) {
+	const abs = path.resolve(dir);
+	const parsed = path.parse(abs);
+	const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+	let cur = parsed.root;
+	for (const part of parts) {
+		cur = path.join(cur, part);
+		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
+		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+		if (st) {
+			if (st.isSymbolicLink() || !st.isDirectory()) return false;
+		} else {
+			try { fs.mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
+			const post = fs.lstatSync(cur);
+			if (post.isSymbolicLink() || !post.isDirectory()) return false;
+		}
+	}
+	return true;
+}
+function writeShadowFile(file, fields) {
+	let fd = null;
+	try {
+		if (!ensurePlainShadowDir(path.dirname(file))) { process.stderr.write('hookFault\n'); return; }
+		const pre = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+		if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) { process.stderr.write('hookFault\n'); return; }
+		const clean = {};
+		for (const k of Object.keys(fields).sort()) clean[k] = fields[k];
+		const rowSha256 = crypto.createHash('sha256').update(JSON.stringify(clean)).digest('hex');
+		const line = JSON.stringify({ ...fields, rowSha256 });
+		if (Buffer.byteLength(line) > 400 || /[^\x20-\x7e]/.test(line)) { process.stderr.write('hookFault\n'); return; }
+		const nof = fs.constants.O_NOFOLLOW || 0;
+		const flags = pre
+			? (fs.constants.O_APPEND | fs.constants.O_WRONLY | nof)
+			: (fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_APPEND | fs.constants.O_WRONLY | nof);
+		fd = fs.openSync(file, flags, 0o600);
+		const fst = fs.fstatSync(fd, { bigint: true });
+		if (!fst.isFile() || fst.nlink !== 1n) { process.stderr.write('hookFault\n'); return; }
+		if (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino)) { process.stderr.write('hookFault\n'); return; }
+		if (!pre) {
+			const post = fs.lstatSync(file, { bigint: true });
+			if (post.isSymbolicLink() || post.dev !== fst.dev || post.ino !== fst.ino) { process.stderr.write('hookFault\n'); return; }
+		}
+		fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
+		if (process.platform !== 'win32') { try { fs.chmodSync(file, 0o600); } catch { /* best-effort */ } }
+	} catch { process.stderr.write('hookFault\n'); } finally {
+		if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+	}
+}
+function emitShadowRow(env, fileName, envKey, fields, root = process.cwd()) {
+	try {
+		const override = env[envKey] || '';
+		if (env.NODE_TEST_CONTEXT && !override) return;
+		if (!override && env.KIT_SHADOW_OPT_IN !== '1' && (env.CI || env.GITHUB_ACTIONS)) return;
+		let file = override;
+		if (!file) {
+			const common = safeSpawn.gitRead(root, ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
+			if (!common || common.status !== 0 || common.error || !String(common.stdout || '').trim()) { process.stderr.write('hookFault\n'); return; }
+			file = path.join(path.resolve(root, common.stdout.trim()), 'shadow', fileName);
+		}
+		writeShadowFile(file, fields);
+	} catch { process.stderr.write('hookFault\n'); }
 }
 function decodeEntities(text) {
 	const map = { nbsp: ' ', lt: '<', gt: '>', amp: '&', quot: '"' };
@@ -1142,27 +1229,70 @@ function metaOnlyDiffProblems(root, rec, { mergeBase, head }) {
 	return out;
 }
 
+// The commits since the previous v* tag before this version. PR_BASE is used only when no earlier tag
+// exists, and only when that base is an ancestor of HEAD. An unreadable range, a failed log, an empty
+// log, or a full-history log is a hook fault, and the notes stay required.
+function releaseCommitRange(root, version, base) {
+	const git = (args) => safeSpawn.gitRead(root, ['--no-replace-objects', ...args], { encoding: 'utf8' });
+	const failed = (r) => !r || r.status !== 0 || r.error;
+	const cur = semverParts(version);
+	if (!cur) return { fault: true };
+	const tags = git(['tag', '--list', 'v*', '--sort=-v:refname']);
+	if (failed(tags)) return { fault: true };
+	const before = (tv) => tv[0] < cur[0] || (tv[0] === cur[0] && (tv[1] < cur[1] || (tv[1] === cur[1] && tv[2] < cur[2])));
+	for (const tag of String(tags.stdout || '').replace(/\r/g, '').split('\n').map((s) => s.trim()).filter(Boolean)) {
+		const tv = semverParts(tag);
+		if (!tv || !before(tv)) continue;
+		const anc = git(['merge-base', '--is-ancestor', '--end-of-options', tag, 'HEAD']);
+		if (!failed(anc)) return { range: `${tag}..HEAD` };
+	}
+	if (base) {
+		const shown = git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${base}^{commit}`]);
+		if (failed(shown) || !String(shown.stdout || '').trim()) return { fault: true };
+		const sha = String(shown.stdout).trim();
+		const anc = git(['merge-base', '--is-ancestor', '--end-of-options', sha, 'HEAD']);
+		if (failed(anc)) return { fault: true };
+		return { range: `${sha}..HEAD` };
+	}
+	return { fault: true };
+}
 // The published notes of a 2.2.0 or later record pass the release notes audit, run over the record's own notes draft.
 // A draft that cannot be written or audited is a problem, never a pass.
-function notesAuditProblems(root, rec) {
+function notesAuditProblems(root, rec, { base = process.env.PR_BASE, optIn = false } = {}) {
+	const ranged = releaseCommitRange(root, rec && rec.version, base);
+	let hookFault = ranged.fault === true;
+	let commits = [];
+	if (!hookFault) {
+		const git = safeSpawn.gitRead(root, ['--no-replace-objects', 'log', '--format=%B%x00', '--end-of-options', ranged.range], { encoding: 'utf8' });
+		if (!git || git.status !== 0 || git.error) hookFault = true;
+		else {
+			commits = String(git.stdout || '').split('\0');
+			if (commits.filter((c) => c.trim()).length === 0) hookFault = true;
+		}
+	}
+	const decision = patchNotesSkip(rec, { commits, optIn: optIn || Boolean(rec && rec.releaseNotes === true), hookFault });
+	emitShadowRow(process.env, 'shadow-evt-0473-patch-notes.jsonl', 'SHADOW_EVT_0473_PATCH_NOTES', {
+		at: new Date().toISOString(), canary: process.env.KIT_SHADOW_CANARY === '1', verdict: decision.verdict, skipReason: decision.skipReason, hookFault,
+	}, root);
+	if (decision.skip) return { lines: [], hookFault };
 	const audit = path.join(ROOT, 'user/skills/release-notes/audit.mjs');
 	const dir = kitTemp.makeTemp('notes-audit-');
 	try {
 		const file = path.join(dir, 'notes.md');
 		fs.writeFileSync(file, notes(rec, { root, repo: originRepo(root) }));
 		const r = spawnSync(process.execPath, [audit, file, rec.version], { cwd: root, encoding: 'utf8', windowsHide: true });
-		if (r.status === 0) return [];
+		if (r.status === 0) return { lines: [], hookFault };
 		const lines = String(r.stdout || '').split('\n').filter(Boolean);
-		return (lines.length ? lines : [`exit ${r.status}: ${String(r.stderr || '').trim().split('\n').pop()}`]).map((l) => `release notes audit: ${l}`);
+		return { lines: (lines.length ? lines : [`exit ${r.status}: ${String(r.stderr || '').trim().split('\n').pop()}`]).map((l) => `release notes audit: ${l}`), hookFault };
 	} catch (e) {
-		return [`release notes audit could not run: ${String(e.message).split('\n')[0]}`];
+		return { lines: [`release notes audit could not run: ${String(e.message).split('\n')[0]}`], hookFault };
 	} finally {
 		kitTemp.removeTemp(dir);
 	}
 }
 
 // The 2.2.0 checks of check: the parity settings, the two test counts, the metadata-only files and the notes audit.
-function retroProblems(root, rec, { base, inRepo }) {
+function retroProblems(root, rec, { base, inRepo, releaseNotes = false }) {
 	const claimed = claimsMetaOnly(rec);
 	const hasMetaOnly = claimed.items.length > 0 || claimed.fixes.length > 0;
 	const out = [...parityState(root, base, { requireBase: hasMetaOnly }).faults];
@@ -1177,7 +1307,9 @@ function retroProblems(root, rec, { base, inRepo }) {
 			out.push(...metaOnlyDiffProblems(root, rec, c));
 		}
 	} else out.push('the tests cannot be counted outside a git repository');
-	out.push(...notesAuditProblems(root, rec));
+	const audited = notesAuditProblems(root, rec, { base, optIn: releaseNotes });
+	out.push(...audited.lines);
+	out.notesHookFault = audited.hookFault === true;
 	return out;
 }
 
@@ -1188,13 +1320,13 @@ function retroProblems(root, rec, { base, inRepo }) {
  *     file: the record's path, or none for docs/builds/<version>.json
  *     opts.closeout: run the closeout check (K369); the CLI turns it on for check only
  * Returns:
- *     {at, rec, problems}
+ *     {at, rec, problems, notesHookFault}
  */
-export function checkRepo(root, file, { closeout = true, base = process.env.PR_BASE, onV4Shadow } = {}) {
+export function checkRepo(root, file, { closeout = true, base = process.env.PR_BASE, onV4Shadow, releaseNotes = false } = {}) {
 	const version = fs.readFileSync(path.join(root, 'VERSION'), 'utf8').trim();
 	const at = file ? path.resolve(file) : path.join(root, 'docs', 'builds', `${version}.json`);
 	let rec;
-	try { rec = JSON.parse(fs.readFileSync(at, 'utf8')); } catch (e) { return { at, rec: null, problems: [`cannot read ${path.relative(root, at)}: ${e.message.split('\n')[0]}`] }; }
+	try { rec = JSON.parse(fs.readFileSync(at, 'utf8')); } catch (e) { return { at, rec: null, problems: [`cannot read ${path.relative(root, at)}: ${e.message.split('\n')[0]}`], notesHookFault: false }; }
 	const found = problems(rec, { root, repo: originRepo(root), base, onV4Shadow });
 	if (rec.version !== version) found.push(`the record is for ${rec.version}, VERSION says ${version}`);
 	// The build 14 sweep: a row's severity and flags are typed, so a guard fix typed medium shipped with no test. In a
@@ -1229,7 +1361,12 @@ export function checkRepo(root, file, { closeout = true, base = process.env.PR_B
 		const code = f.test === META_ONLY ? files.filter((p) => !metaOnlyAllowed(p)) : [];
 		if (code.length) found.push(`fix ${f.id} says ${META_ONLY}, but its commit changes ${code.slice(0, 5).join(', ')}, which is not in META_ONLY_ALLOW`);
 	}
-	if (atLeast(rec, 2, 2)) found.push(...retroProblems(root, rec, { base, inRepo }));
+	let notesHookFault = false;
+	if (atLeast(rec, 2, 2)) {
+		const retro = retroProblems(root, rec, { base, inRepo, releaseNotes });
+		notesHookFault = retro.notesHookFault === true;
+		found.push(...retro);
+	}
 	// K516: a file path an item names as its evidence must be one the build changed (base..HEAD), or the item cites work
 	// this build did not do. A path the repo does not track, or text that is no path, is not read. Without a base (a
 	// local run outside a pull request) nothing is compared.
@@ -1277,7 +1414,7 @@ export function checkRepo(root, file, { closeout = true, base = process.env.PR_B
 	const log = fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8').replace(/\r\n/g, '\n');
 	const top = (log.split(/^(?=## \d)/m).find((part) => part.startsWith('## ')) || '').trimEnd();
 	if (!found.length && top !== changelog(rec, { root }).trimEnd()) found.push(`the top CHANGELOG.md entry is not the one the record writes (run: node scripts/build-record.mjs changelog)`);
-	return { at, rec, problems: found };
+	return { at, rec, problems: found, notesHookFault };
 }
 
 /**
@@ -1480,7 +1617,7 @@ function parityMain(args) {
 		const found = staticParity(root, env);
 		if (found.length) { process.stderr.write(`${found.map((l) => `build-record --parity: ${l}`).join('\n')}\n`); code = code || 1; }
 		if (opt.body === undefined) return code;
-		const lean = !/^### Summary$/m.test(fs.readFileSync(opt.body, 'utf8'));
+		const lean = !/^### (Summary|Visuals)$/m.test(fs.readFileSync(opt.body, 'utf8').replace(/\r\n?/g, '\n'));
 		const audit = lean ? 'pr-body-audit-lean.mjs' : 'pr-body-audit.mjs';
 		const baseAudit = path.join(copy, 'project', '.claude', audit);
 		const auditCode = run(fs.existsSync(baseAudit) ? baseAudit : path.join(root, 'project', '.claude', audit), [opt.body, opt.title || '', opt.number || '']);
@@ -1806,10 +1943,13 @@ if (RUN_DIRECTLY && process.argv[2] === '--tag-parity') {
 } else if (RUN_DIRECTLY && process.argv[2] === '--draft-tests') {
 	process.exitCode = draftTestsMain(process.argv.slice(3));
 } else if (RUN_DIRECTLY) {
-	const [cmd, file] = process.argv.slice(2);
+	const rawArgs = process.argv.slice(2);
+	const releaseNotes = rawArgs.includes('--release-notes');
+	const cmdArgs = rawArgs.filter((a) => a !== '--release-notes');
+	const [cmd, file] = cmdArgs;
 	const root = process.env.KIT_RECORD_ROOT ? path.resolve(process.env.KIT_RECORD_ROOT) : ROOT;
 	const emitV4Shadow = (hits) => { for (const h of hits) process.stderr.write(`SHADOW ${h}\n`); };
-	const r = checkRepo(root, cmd === 'body' ? undefined : file, { closeout: cmd === 'check', onV4Shadow: (cmd === 'check' || cmd === 'body') ? emitV4Shadow : undefined });
+	const r = checkRepo(root, cmd === 'body' ? undefined : file, { closeout: cmd === 'check', releaseNotes, onV4Shadow: (cmd === 'check' || cmd === 'body') ? emitV4Shadow : undefined });
 	// Brand Rule 4r: the CLI reads kit.config.json and origin for the brand; never the PR title.
 	const ctx = { root, repo: originRepo(root) };
 	if (cmd === 'body') {
@@ -1840,7 +1980,7 @@ if (RUN_DIRECTLY && process.argv[2] === '--tag-parity') {
 	} else if (cmd === 'release' && r.rec && !problems(r.rec, ctx).length) {
 		// Build 20: the notes file and the one publish line, title included, so neither is typed by hand; the changelog
 		// output is for CHANGELOG.md only (v1.45.0 went out with it as its notes).
-		const out = path.resolve(process.argv[4] || path.join(root, 'reports', `release-v${r.rec.version}.md`));
+		const out = path.resolve(cmdArgs[2] || path.join(root, 'reports', `release-v${r.rec.version}.md`));
 		fs.mkdirSync(path.dirname(out), { recursive: true });
 		fs.writeFileSync(out, notes(r.rec, ctx));
 		process.stdout.write(`gh release create v${r.rec.version} --title "${releaseTitle(r.rec, ctx)}" --notes-file "${out}"\n`);
@@ -1850,4 +1990,7 @@ if (RUN_DIRECTLY && process.argv[2] === '--tag-parity') {
 		process.stderr.write(r.rec ? `${problems(r.rec, ctx).join('\n')}\n` : 'usage: node scripts/build-record.mjs check | changelog | pr | notes [<record>] | release [<record>] [<file>] | --from-plan <plan.md> --records <folder>\n');
 		process.exitCode = r.rec ? 1 : 2;
 	}
+	emitShadowRow(process.env, 'shadow-evt-0452-pr-metrics-cleanup.jsonl', 'SHADOW_EVT_0452_PR_METRICS', {
+		at: new Date().toISOString(), canary: process.env.KIT_SHADOW_CANARY === '1', verdict: process.exitCode ? 'fail' : 'pass', hookFault: r.notesHookFault === true,
+	}, root);
 }

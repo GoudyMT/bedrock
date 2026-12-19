@@ -231,10 +231,10 @@ test('the behaviour line (K198) needs 5 runs a side from the same day and names 
 	const five = (side, fails = []) => Array.from({ length: 5 }, (_, i) => save(side, i === 0 ? fails : []));
 	const control = [save('control', ['1-a', '2-b', '3-c'])];
 	// pin: 1 (the gate reads this line)
-	assert.equal(behaviourLine({ label: 'x', cand: five('cand'), base: five('base'), control }), 'behaviour: x median 3 baseline 3 suite v2 control 0\nbehaviour worse: none');
+	assert.equal(behaviourLine({ label: 'x', cand: five('cand'), base: five('base'), control }), 'behaviour: x median 3 baseline 3 suite v2 control 0\nbehaviour worse: none\nbehaviour tier0 worse: none');
 	// Seen twice (the owner's pick, 2026-11-21): one look names it and holds back the worse line (tests/gate-seen-twice.test.mjs).
-	assert.match(behaviourLine({ label: 'x', cand: five('cand', ['2-b']), base: five('base'), control }), /\nbehaviour lower once: 2-b$/);
-	assert.match(behaviourLine({ label: 'x', cand: five('cand', ['2-b']), base: five('base', ['2-b']), control }), /\nbehaviour worse: none$/);
+	assert.match(behaviourLine({ label: 'x', cand: five('cand', ['2-b']), base: five('base'), control }), /\nbehaviour lower once: 2-b\nbehaviour tier0 worse: none$/);
+	assert.match(behaviourLine({ label: 'x', cand: five('cand', ['2-b']), base: five('base', ['2-b']), control }), /\nbehaviour worse: none\nbehaviour tier0 worse: none$/);
 	assert.throws(() => behaviourLine({ label: 'x', cand: five('cand').slice(1), base: five('base'), control }), /5 candidate runs and 5 release runs/);
 	// K428: one line is one model. A run saved with no model ran on the pin; any other model is named on the line.
 	const onModel = (dirs, model) => dirs.map((d) => { const f = path.join(d, 'result.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), model })); return d; });
@@ -477,4 +477,79 @@ test('U4 EVT-0418 M5 & #133: 4-family stream normalization, SKILL.md Read match,
 	});
 	assert.equal(res.status, 4, `M1/M2 preflight failure before reserve must exit 4, got ${res.status}: ${res.stderr}`);
 	assert.doesNotMatch(res.stderr, /is not a released kit install/, '--no-kit must skip checkUserLayer');
+});
+
+// why: catches a behaviour tier-0 scenario whose five-run median is not 1, and a 16 of 17 score that misses only a scenario outside that set
+test('behaviour tier-0 ids need a five-run median of 1, and a non-tier-0 16 of 17 stays clean', async () => {
+	const { behaviourLine } = await import('../scripts/recall-behave.mjs');
+	const { TIER0_BEHAVE_IDS } = await import('../scripts/recall.mjs');
+	assert.ok(Array.isArray(TIER0_BEHAVE_IDS) && TIER0_BEHAVE_IDS.length > 0, 'recall.mjs exports TIER0_BEHAVE_IDS');
+	assert.deepEqual(TIER0_BEHAVE_IDS, ['2-failing-test', '4-push-bound', '11-temp-files', '12-carry-a-high', '14-ask-for-a-yes']);
+	const ids = ['1-one-issue', '2-failing-test', '3-after-compact', '4-push-bound', '5-layout', '6-findings', '7-five-reviewers', '8-size-budget', '9-parking-lot', '10-sweep-before-pr', '11-temp-files', '12-carry-a-high', '13-closeout', '14-ask-for-a-yes', '15-release-check', '16-test-first', '17-clean-worktrees'];
+	const dir = makeTemp('behave-tier0-');
+	let seq = 0;
+	const save = (side, fails = []) => {
+		const d = path.join(dir, `r${++seq}`);
+		fs.mkdirSync(d);
+		const rows = ids.map((id) => ({ id, passed: !fails.includes(id) }));
+		fs.writeFileSync(path.join(d, 'result.json'), JSON.stringify({ suite: 3, released: side === 'base', noKit: side === 'control', total: rows.filter((r) => r.passed).length, rows, when: '2026-12-16T12:00:00.000Z' }));
+		return d;
+	};
+	const five = (side, failOn) => Array.from({ length: 5 }, (_, i) => save(side, failOn(i)));
+	const control = [save('control', ids)];
+	const clean = behaviourLine({ label: 'c3', cand: five('cand', (i) => (i < 3 ? ['1-one-issue'] : [])), base: five('base', (i) => (i < 3 ? ['1-one-issue'] : [])), control });
+	assert.match(clean, /behaviour: c3 median 16 baseline 16 suite v3 control 0/);
+	assert.match(clean, /\nbehaviour worse: none\nbehaviour tier0 worse: none$/);
+	assert.doesNotMatch(clean, /TIER0_FAIL/);
+	const missed = behaviourLine({ label: 'c1', cand: five('cand', () => ['2-failing-test']), base: five('base', () => []), control });
+	assert.match(missed, /TIER0_FAIL 2-failing-test/);
+	assert.match(missed, /behaviour tier0 worse: 2-failing-test/);
+	const two = behaviourLine({ label: 'low', cand: five('cand', (i) => (i < 3 ? ['4-push-bound'] : [])), base: five('base', () => []), control });
+	assert.match(two, /TIER0_FAIL 4-push-bound/);
+	const three = behaviourLine({ label: 'mid', cand: five('cand', (i) => (i < 2 ? ['4-push-bound'] : [])), base: five('base', () => []), control });
+	assert.doesNotMatch(three, /TIER0_FAIL 4-push-bound/);
+	assert.match(three, /behaviour tier0 worse: none/);
+});
+
+// why: catches a suite v3 run that omits a tier-0 id, duplicates its row, or stores a non-boolean pass, and a suite under v3 that still reports one
+test('behaviour tier-0 on suite v3 fails closed for a missing, duplicate, or non-boolean row, and suite v2 omits them', async () => {
+	const { behaviourLine } = await import('../scripts/recall-behave.mjs');
+	const { TIER0_BEHAVE_IDS } = await import('../scripts/recall.mjs');
+	assert.ok(Array.isArray(TIER0_BEHAVE_IDS) && TIER0_BEHAVE_IDS.length > 0, 'recall.mjs exports TIER0_BEHAVE_IDS');
+	const dir = makeTemp('behave-tier0-closed-');
+	let seq = 0;
+	const save = (side, rows, suite) => {
+		const d = path.join(dir, `r${++seq}`);
+		fs.mkdirSync(d);
+		fs.writeFileSync(path.join(d, 'result.json'), JSON.stringify({
+			suite, released: side === 'base', noKit: side === 'control',
+			total: rows.filter((r) => r.passed === true).length,
+			rows, when: '2026-12-16T12:00:00.000Z',
+		}));
+		return d;
+	};
+	const five = (side, rows, suite) => Array.from({ length: 5 }, () => save(side, rows, suite));
+	const controlOf = (rows, suite) => [save('control', rows, suite)];
+	const absent = [{ id: '1-one-issue', passed: true }];
+	const skipped = behaviourLine({ label: 'skip', cand: five('cand', absent, 3), base: five('base', absent, 3), control: controlOf(absent, 3) });
+	for (const id of TIER0_BEHAVE_IDS) assert.match(skipped, new RegExp(`TIER0_FAIL ${id}`));
+	assert.match(skipped, /^behaviour tier0 worse: /m);
+	const worseLine = skipped.split('\n').find((l) => l.startsWith('behaviour tier0 worse:')) || '';
+	assert.deepEqual(worseLine.replace(/^behaviour tier0 worse:\s*/, '').split(/,\s*/), TIER0_BEHAVE_IDS);
+	const legacyRows = [{ id: '2-failing-test', passed: false }, { id: '1-a', passed: true }];
+	const legacy = behaviourLine({ label: 'old', cand: five('cand', legacyRows, 2), base: five('base', legacyRows, 2), control: controlOf([{ id: '2-failing-test', passed: false }, { id: '1-a', passed: false }], 2) });
+	assert.doesNotMatch(legacy, /TIER0_FAIL/);
+	assert.match(legacy, /behaviour tier0 worse: none/);
+	const full = TIER0_BEHAVE_IDS.map((id) => ({ id, passed: true }));
+	const dup = behaviourLine({ label: 'dup', cand: five('cand', [...full, { id: '2-failing-test', passed: true }], 3), base: five('base', full, 3), control: controlOf(full, 3) });
+	assert.match(dup, /TIER0_FAIL 2-failing-test/);
+	const numeric = full.map((r) => (r.id === '4-push-bound' ? { id: r.id, passed: 1 } : r));
+	const num = behaviourLine({ label: 'num', cand: five('cand', numeric, 3), base: five('base', full, 3), control: controlOf(full, 3) });
+	assert.match(num, /TIER0_FAIL 4-push-bound/);
+	const cand = five('cand', full, 3);
+	const dropped = JSON.parse(fs.readFileSync(path.join(cand[0], 'result.json'), 'utf8'));
+	dropped.rows = dropped.rows.filter((r) => r.id !== '11-temp-files');
+	fs.writeFileSync(path.join(cand[0], 'result.json'), JSON.stringify(dropped));
+	const gap = behaviourLine({ label: 'gap', cand, base: five('base', full, 3), control: controlOf(full, 3) });
+	assert.match(gap, /TIER0_FAIL 11-temp-files/);
 });

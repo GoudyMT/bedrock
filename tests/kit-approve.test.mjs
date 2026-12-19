@@ -722,3 +722,120 @@ test('plugin-launch liftOwnerHold lifts only a lone main-session test-scope hold
 		assert.equal(PL.liftOwnerHold(lone, sub, w.home, w.home), lone, `subagent ${JSON.stringify(sub)} is never lifted`);
 	}
 });
+
+// why: catches kit-approve shadow-101 and evt-0485 telemetry emitters breaking fail-open, following symlinks or hardlinks, leaking secrets, or violating R3
+test('EVT-0485 C3 kit-approve.cjs emits fail-open kit-approve-shadow.jsonl and shadow-evt-0485-shadow-telemetry.jsonl honoring R3 and Tier-0 invariants', () => {
+	const canon = (v) => {
+		if (v === null || typeof v === 'boolean' || typeof v === 'string') return JSON.stringify(v);
+		if (typeof v === 'number') {
+			if (!Number.isFinite(v)) throw new Error('canon: not a finite number');
+			return JSON.stringify(v);
+		}
+		if (Array.isArray(v)) return `[${v.map(canon).join(',')}]`;
+		if (v && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}`;
+		throw new Error('canon: not plain data');
+	};
+	const sha = (obj) => {
+		const copy = { ...obj };
+		delete copy.rowSha256;
+		return crypto.createHash('sha256').update(canon(copy)).digest('hex');
+	};
+	const src = fs.readFileSync(SRC, 'utf8');
+	assert.equal(src.includes('kit-approve-shadow.jsonl'), true, 'kit-approve.cjs must reference kit-approve-shadow.jsonl');
+	assert.equal(src.includes('shadow-evt-0485-shadow-telemetry.jsonl'), true, 'kit-approve.cjs must reference shadow-evt-0485-shadow-telemetry.jsonl');
+	assert.equal(/process\.env\.KIT_|process\.env\[/.test(src), false, 'R3: still reads no KIT_ or bracketed env var');
+	assert.equal(typeof T.emitApproveShadow, 'function', 'testing exports emitApproveShadow');
+	assert.equal(typeof T.emitShadowTelemetry, 'function', 'testing exports emitShadowTelemetry');
+	assert.equal(T.SHADOW_CONFIG && T.SHADOW_CONFIG.rollbackLatchPath, null, 'rollbackLatchPath must be null');
+
+	const outDir = kitTemp.makeTemp('ka-shadow-');
+	const shadowFile = path.join(outDir, 'kit-approve-shadow.jsonl');
+	const telemetryFile = path.join(outDir, 'shadow-evt-0485-shadow-telemetry.jsonl');
+
+	// Production approver emits fail-open rows on submit() and approvalOf() when shadow paths are configured.
+	const w = world({ deps: { shadowLogPath: shadowFile, telemetryLogPath: telemetryFile } });
+	const r = w.ask();
+	assert.equal(approve(w, r).ok, true);
+	assert.equal(w.ap.isApproved(w.action()), true);
+
+	const sLines = fs.readFileSync(shadowFile, 'latin1').split('\n').filter(Boolean);
+	assert.ok(sLines.length >= 2, `expected >=2 kit-approve-shadow rows, got ${sLines.length}`);
+	for (const line of sLines) {
+		assert.ok(line.length <= 400, 'shadow row <= 400 bytes');
+		assert.match(line, /^[\x20-\x7e]+$/, 'shadow row pure ASCII');
+		const row = JSON.parse(line);
+		assert.equal(row.canary, false);
+		assert.equal(row.mode, 'live-build-soak');
+		assert.equal(row.hookFault, false);
+		assert.equal(row.rowSha256, sha(row), 'shadow rowSha256 matches canonical payload');
+		assert.equal(Object.hasOwn(row, 'evRef'), false);
+	}
+	assert.equal(JSON.parse(sLines[0]).decision, 'allow');
+	assert.equal(JSON.parse(sLines[0]).verified, true);
+	if (process.platform !== 'win32') assert.equal(fs.statSync(shadowFile).mode & 0o777, 0o600);
+
+	const tLines = fs.readFileSync(telemetryFile, 'latin1').split('\n').filter(Boolean);
+	assert.ok(tLines.length >= 1, 'expected >=1 shadow-evt-0485-shadow-telemetry row');
+	const tRow = JSON.parse(tLines[0]);
+	assert.ok(tLines[0].length <= 400 && /^[\x20-\x7e]+$/.test(tLines[0]));
+	assert.equal(tRow.canary, false);
+	assert.equal(tRow.shadowId, 'shadow-101-m7-approve');
+	assert.equal(tRow.mode, 'live-build-soak');
+	assert.equal(tRow.hookFault, false);
+	assert.equal(tRow.rowSha256, sha(tRow), 'telemetry rowSha256 matches canonical payload');
+
+	// Distinct batch-soak mode never rewritten as live-build-soak.
+	const batchRes = T.emitShadowTelemetry({ shadowId: 'shadow-101-m7-approve', mode: 'batch-soak', canary: false, ok: true, fp: 0 }, { filePath: telemetryFile });
+	assert.equal(batchRes.ok, true);
+	const tSecond = JSON.parse(fs.readFileSync(telemetryFile, 'latin1').trim().split('\n').pop());
+	assert.equal(tSecond.mode, 'batch-soak', 'batch-soak mode preserved distinctly');
+	assert.equal(tSecond.rowSha256, sha(tSecond));
+
+	// Default no-op under NODE_TEST_CONTEXT without explicit filePath.
+	assert.equal(T.emitApproveShadow({ decision: 'allow', verified: true }).skipped, true, 'default no-op in NODE_TEST_CONTEXT');
+	assert.equal(T.emitShadowTelemetry({ shadowId: 'shadow-101-m7-approve' }).skipped, true, 'default telemetry no-op in NODE_TEST_CONTEXT');
+
+	// Junction and hardlink (nlink !== 1) refusal + fail-open submit()/approvalOf().
+	const outside = kitTemp.makeTemp('ka-shadow-out-');
+	const jFile = path.join(outDir, 'junction.jsonl');
+	fs.symlinkSync(outside, jFile, 'junction');
+	assert.equal(T.emitApproveShadow({ decision: 'allow', verified: true }, { filePath: jFile }).hookFault, true, 'junction refused');
+	assert.equal(T.emitShadowTelemetry({ shadowId: 'shadow-101-m7-approve' }, { filePath: jFile }).hookFault, true, 'telemetry junction refused');
+	assert.deepEqual(fs.readdirSync(outside), [], 'junction target untouched');
+
+	const ancReal = kitTemp.makeTemp('ka-anc-real-');
+	fs.mkdirSync(path.join(ancReal, 'scratch'));
+	const ancLink = path.join(outDir, 'anc-link');
+	fs.symlinkSync(ancReal, ancLink, 'junction');
+	assert.equal(T.emitApproveShadow({ decision: 'allow', verified: true }, { filePath: path.join(ancLink, 'scratch', 'ka.jsonl') }).hookFault, true, 'ancestor junction refused');
+	assert.equal(T.emitShadowTelemetry({ shadowId: 'shadow-101-m7-approve' }, { filePath: path.join(ancLink, 'brand-new', 'tel.jsonl') }).hookFault, true, 'missing subdir under ancestor junction refused');
+	assert.deepEqual(fs.readdirSync(path.join(ancReal, 'scratch')), [], 'ancestor junction existing subdir untouched');
+	assert.equal(fs.existsSync(path.join(ancReal, 'brand-new')), false, 'ancestor junction missing subdir not created');
+
+	const wFailOpen = world({ deps: { shadowLogPath: jFile, telemetryLogPath: jFile } });
+	const rFo = wFailOpen.ask();
+	assert.equal(approve(wFailOpen, rFo).ok, true, 'submit() succeeds fail-open when shadow path is a junction');
+	assert.equal(wFailOpen.ap.isApproved(wFailOpen.action()), true, 'isApproved() succeeds fail-open when shadow path is a junction');
+
+	const hlBase = path.join(outDir, 'hl-base.jsonl');
+	const hlAlias = path.join(outDir, 'hl-alias.jsonl');
+	fs.writeFileSync(hlBase, '');
+	fs.linkSync(hlBase, hlAlias);
+	const hlRes = T.emitApproveShadow({ decision: 'allow', verified: true }, { filePath: hlBase });
+	assert.equal(hlRes.ok, false);
+	assert.equal(hlRes.hookFault, true, 'hardlink nlink!==1 refused with hookFault');
+	assert.equal(fs.readFileSync(hlBase, 'utf8'), '', 'hardlink untouched');
+
+	// Secret redaction + non-ASCII + >400B cap.
+	const redFile = path.join(outDir, 'redacted.jsonl');
+	const bearer = ['Authorization: Bearer ', 'Z'.repeat(24)].join('');
+	const oa = ['sk', 'proj', 'Y'.repeat(36)].join('-');
+	const redRes = T.emitApproveShadow({ action: `${bearer}-${String.fromCharCode(0xe9)}-${'a'.repeat(300)}`, kind: `${oa}-${'b'.repeat(200)}`, decision: 'allow', verified: true }, { filePath: redFile });
+	assert.equal(redRes.ok, true);
+	const redLine = fs.readFileSync(redFile, 'latin1').trim();
+	assert.ok(redLine.length <= 400);
+	assert.match(redLine, /^[\x20-\x7e]+$/);
+	assert.equal(redLine.includes(bearer), false, 'Bearer header redacted');
+	assert.equal(redLine.includes(oa), false, 'OpenAI key redacted');
+	assert.equal(JSON.parse(redLine).rowSha256, sha(JSON.parse(redLine)), 'rowSha256 valid after redaction');
+});

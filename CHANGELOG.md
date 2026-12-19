@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.3.2 - 2026-12-19
+
+Unifies PR routing, adds a 95 percent recall floor with Tier-0 checks, shadow emitters, and PS scope fixes.
+
+### Changed
+- Unifies all four PR-body routers on LF-normalized `Summary`/`Visuals`, enforces Lean PR v4 with line-2 marker checks, and skips GitHub release notes for pure `fixed`/`changed` patches from 2.3.2.
+- Replaces the full-set recall ratchet with a 95 percent `floorOf(N)` floor and Tier-0 checks, and adds fail-open ASCII shadow emitters across audit, build-record, model, board, snag-gate, and approval tools.
+
+### Fixed
+- Allows read-only PowerShell bare variable reads in `user/kit-hooks/test-scope.cjs` while holding dynamic call operators, splats, brace expansions, block comments, piped `node`, `xargs`, and cyclic expansions fail-closed.
+
 ## 2.3.1 - 2026-12-16
 
 Hardens dashboard, scrub, recall, CI order, consent, metrics, snag gate, and rollovers.

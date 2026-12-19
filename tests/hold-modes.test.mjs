@@ -1146,3 +1146,158 @@ test('agent-model check() denies closed, replay, and nokey staging refusals and 
 	assert.equal(fs.existsSync(stagedS1), true, 'spendGate denial must not unlink staged list');
 	assert.equal(fs.existsSync(path.join(locks, `${sha256(pS1)}.json`)), false, 'spendGate denial must not write lock JSON');
 });
+
+// why: catches agent-model C2 shadow emitters missing schema fields, wrong rowSha256, mode conflation, or polluting logs in NODE_TEST_CONTEXT
+test('EVT-0485 C2 agent-model emits fail-open c4-portability-shadow.jsonl and effort-default-medium-shadow.jsonl rows with rowSha256 and mode distinction', async () => {
+	const { createHash } = await import('node:crypto');
+	const canon = (v) => {
+		if (v === null || typeof v === 'boolean' || typeof v === 'string') return JSON.stringify(v);
+		if (typeof v === 'number') return Number.isFinite(v) ? JSON.stringify(v) : 'null';
+		if (Array.isArray(v)) return `[${v.map(canon).join(',')}]`;
+		return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}`;
+	};
+	const sha = (obj) => {
+		const copy = { ...obj };
+		delete copy.rowSha256;
+		return createHash('sha256').update(canon(copy)).digest('hex');
+	};
+	const src = fs.readFileSync(AGENT_MODEL, 'utf8');
+	assert.equal(src.includes('c4-portability-shadow.jsonl'), true, 'agent-model.cjs must reference c4-portability-shadow.jsonl');
+	assert.equal(src.includes('effort-default-medium-shadow.jsonl'), true, 'agent-model.cjs must reference effort-default-medium-shadow.jsonl');
+	const mod = require(AGENT_MODEL);
+	assert.equal(typeof mod.emitC4PortabilityShadow, 'function', 'agent-model.cjs exports emitC4PortabilityShadow');
+	assert.equal(typeof mod.emitEffortPolicyShadow, 'function', 'agent-model.cjs exports emitEffortPolicyShadow');
+	assert.equal(mod.SHADOW_CONFIG && mod.SHADOW_CONFIG.rollbackLatchPath, null, 'rollbackLatchPath must be null');
+
+	const dir = repo();
+	const real = fs.realpathSync.native(dir);
+	fs.writeFileSync(path.join(real, '.git', 'kit-unit-files.txt'), 'src/a.mjs\n');
+	const scratch = kitTemp.makeTemp('c2-shadow-');
+	const c4Path = path.join(scratch, 'c4-portability-shadow.jsonl');
+	const effPath = path.join(scratch, 'effort-default-medium-shadow.jsonl');
+	const runSpawn = (extraEnv = {}) => {
+		const script = "const m = require(process.env.KIT_M); process.stdout.write(JSON.stringify(m.check({ tool_name: 'Agent', cwd: process.env.KIT_D, tool_input: { subagent_type: 'builder', model: 'claude-sonnet-5-5', effort: 'medium', prompt: 'Role: builder\\nUnit: U3\\nBuild.' } })));";
+		const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_M: AGENT_MODEL, KIT_D: real, NODE_TEST_CONTEXT: '1', ...extraEnv }), encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout);
+	};
+
+	// Default no-op under NODE_TEST_CONTEXT without explicit override: does not pollute HOME/.t3/scratch.
+	const fakeHome = kitTemp.makeTemp('c2-noop-home-');
+	assert.equal(runSpawn({ HOME: fakeHome, USERPROFILE: fakeHome }), null);
+	assert.equal(fs.existsSync(path.join(fakeHome, '.t3', 'scratch', 'c4-portability-shadow.jsonl')), false, 'no-op under NODE_TEST_CONTEXT');
+	assert.equal(fs.existsSync(path.join(fakeHome, '.t3', 'scratch', 'effort-default-medium-shadow.jsonl')), false, 'no-op under NODE_TEST_CONTEXT');
+
+	// KIT_SHADOW_LOG_PATH is not a fallback: C4 and effort rows stay on their own env vars.
+	const sharedShadow = path.join(scratch, 'shared-shadow.jsonl');
+	assert.equal(runSpawn({ KIT_SHADOW_LOG_PATH: sharedShadow, KIT_C4_SHADOW_PATH: '', KIT_EFFORT_SHADOW_PATH: '' }), null);
+	assert.equal(fs.existsSync(sharedShadow), false, 'KIT_SHADOW_LOG_PATH does not receive C4 or effort rows');
+
+	// Explicit override writes live-build-soak rows to both C2 shadow logs.
+	assert.equal(runSpawn({ KIT_C4_SHADOW_PATH: c4Path, KIT_EFFORT_SHADOW_PATH: effPath }), null);
+	for (const [label, file, extraKey] of [['c4', c4Path, 'model'], ['effort', effPath, 'effort']]) {
+		const lines = fs.readFileSync(file, 'latin1').split('\n').filter(Boolean);
+		assert.equal(lines.length, 1, `${label}: expected 1 shadow row`);
+		assert.ok(lines[0].length <= 400, `${label}: row <= 400 bytes`);
+		assert.match(lines[0], /^[\x20-\x7e]+$/, `${label}: pure ASCII`);
+		const row = JSON.parse(lines[0]);
+		assert.equal(typeof row.at, 'string', `${label}: at`);
+		assert.equal(row.canary, false, `${label}: canary`);
+		assert.equal(typeof row.role, 'string', `${label}: role`);
+		assert.equal(typeof row[extraKey], 'string', `${label}: ${extraKey}`);
+		assert.equal(row.mode, 'live-build-soak', `${label}: default mode is live-build-soak`);
+		assert.equal(row.hookFault, false, `${label}: hookFault`);
+		assert.equal(row.rowSha256, sha(row), `${label}: rowSha256 matches canonical payload`);
+		assert.equal(Object.hasOwn(row, 'evRef'), false, `${label}: no evRef`);
+		if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600, `${label}: 0o600 mode`);
+	}
+
+	// batch-soak mode stays distinct and is never emitted as live-build-soak.
+	assert.equal(runSpawn({ KIT_C4_SHADOW_PATH: c4Path, KIT_EFFORT_SHADOW_PATH: effPath, KIT_SHADOW_MODE: 'batch-soak' }), null);
+	const c4Second = JSON.parse(fs.readFileSync(c4Path, 'utf8').trim().split('\n')[1]);
+	const effSecond = JSON.parse(fs.readFileSync(effPath, 'utf8').trim().split('\n')[1]);
+	assert.equal(c4Second.mode, 'batch-soak', 'c4 batch-soak mode preserved');
+	assert.equal(effSecond.mode, 'batch-soak', 'effort batch-soak mode preserved');
+});
+
+// why: catches C2 shadow emitters following symlinks or hardlinks, throwing instead of failing open, or leaking secrets and non-ASCII past 400 bytes
+test('EVT-0485 C2 agent-model shadow emitters refuse symlink, junction, and hardlink nlink!==1 fail-open and redact secrets within 400B ASCII', async () => {
+	const { createHash } = await import('node:crypto');
+	const canon = (v) => {
+		if (v === null || typeof v === 'boolean' || typeof v === 'string') return JSON.stringify(v);
+		if (typeof v === 'number') return Number.isFinite(v) ? JSON.stringify(v) : 'null';
+		if (Array.isArray(v)) return `[${v.map(canon).join(',')}]`;
+		return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}`;
+	};
+	const sha = (obj) => { const c = { ...obj }; delete c.rowSha256; return createHash('sha256').update(canon(c)).digest('hex'); };
+	const mod = require(AGENT_MODEL);
+	assert.equal(typeof mod.emitC4PortabilityShadow, 'function', 'agent-model.cjs exports emitC4PortabilityShadow');
+	assert.equal(typeof mod.emitEffortPolicyShadow, 'function', 'agent-model.cjs exports emitEffortPolicyShadow');
+
+	// Junction refusal + fail-open in check().
+	const dir = repo();
+	const real = fs.realpathSync.native(dir);
+	fs.writeFileSync(path.join(real, '.git', 'kit-unit-files.txt'), 'src/a.mjs\n');
+	const linkDir = kitTemp.makeTemp('c2-link-');
+	const outside = kitTemp.makeTemp('c2-out-');
+	const jC4 = path.join(linkDir, 'c4-portability-shadow.jsonl');
+	const jEff = path.join(linkDir, 'effort-default-medium-shadow.jsonl');
+	fs.symlinkSync(outside, jC4, 'junction');
+	fs.symlinkSync(outside, jEff, 'junction');
+	assert.equal(mod.emitC4PortabilityShadow({ role: 'builder', model: 'claude-sonnet-5-5' }, { filePath: jC4 }).hookFault, true, 'c4 refuses junction');
+	assert.equal(mod.emitEffortPolicyShadow({ role: 'builder', effort: 'medium' }, { filePath: jEff }).hookFault, true, 'effort refuses junction');
+	assert.deepEqual(fs.readdirSync(outside), [], 'junction target stays untouched');
+
+	// Ancestor junction refusal (both existing subdir and missing subdir through junction).
+	const ancReal = kitTemp.makeTemp('c2-anc-real-');
+	fs.mkdirSync(path.join(ancReal, 'scratch'));
+	const ancLink = path.join(linkDir, 'anc-link');
+	fs.symlinkSync(ancReal, ancLink, 'junction');
+	assert.equal(mod.emitC4PortabilityShadow({ role: 'builder', model: 'claude-sonnet-5-5' }, { filePath: path.join(ancLink, 'scratch', 'c4.jsonl') }).hookFault, true, 'c4 refuses ancestor junction');
+	assert.equal(mod.emitEffortPolicyShadow({ role: 'builder', effort: 'medium' }, { filePath: path.join(ancLink, 'brand-new', 'eff.jsonl') }).hookFault, true, 'effort refuses missing leaf under ancestor junction');
+	assert.deepEqual(fs.readdirSync(path.join(ancReal, 'scratch')), [], 'ancestor junction existing subdir untouched');
+	assert.equal(fs.existsSync(path.join(ancReal, 'brand-new')), false, 'ancestor junction missing subdir not created');
+
+	const script = "const m = require(process.env.KIT_M); process.stdout.write(JSON.stringify(m.check({ tool_name: 'Agent', cwd: process.env.KIT_D, tool_input: { subagent_type: 'builder', model: 'claude-sonnet-5-5', effort: 'medium', prompt: 'Role: builder\\nUnit: U3\\nBuild.' } })));";
+	const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_M: AGENT_MODEL, KIT_D: real, KIT_C4_SHADOW_PATH: jC4, KIT_EFFORT_SHADOW_PATH: jEff }), encoding: 'utf8' });
+	assert.equal(r.status, 0, `fail-open check() must not crash on junction: ${r.stderr}`);
+	assert.equal(JSON.parse(r.stdout), null, 'primary verdict preserved fail-open');
+
+	// Hardlink (nlink !== 1) refusal.
+	const hlDir = kitTemp.makeTemp('c2-hl-');
+	const hlBase = path.join(hlDir, 'base.jsonl');
+	const hlAlias = path.join(hlDir, 'alias.jsonl');
+	fs.writeFileSync(hlBase, '');
+	fs.linkSync(hlBase, hlAlias);
+	assert.equal(fs.lstatSync(hlBase).nlink, 2);
+	const hlRes = mod.emitC4PortabilityShadow({ role: 'builder', model: 'claude-sonnet-5-5' }, { filePath: hlBase });
+	assert.equal(hlRes.ok, false, 'hardlink refused');
+	assert.equal(hlRes.hookFault, true, 'hardlink sets hookFault');
+	assert.equal(fs.readFileSync(hlBase, 'utf8'), '', 'hardlink file untouched');
+
+	// Secret redaction + non-ASCII + >400B cap.
+	const redPath = path.join(hlDir, 'redacted.jsonl');
+	const secrets = [
+		['sk', 'ant', 'A'.repeat(24)].join('-'),
+		['ghp', 'B'.repeat(36)].join('_'),
+		['AK', 'IA', '1234567890ABCDEF'].join(''),
+		['AI', 'za', 'C'.repeat(35)].join(''),
+		['xoxb', '1234567890', 'abcdefghijklmno'].join('-'),
+		['-----BEGIN ', 'PRIVATE KEY-----'].join(''),
+		['postgres://user', 'supersecret99@db.local/app'].join(':'),
+		['eyJ', 'a'.repeat(12), '.eyJ', 'b'.repeat(12), '.', 'c'.repeat(12)].join(''),
+	];
+	for (const sec of secrets) {
+		const res = mod.emitC4PortabilityShadow({ role: `builder-${String.fromCharCode(0xe9)}-${'z'.repeat(260)}`, model: `${sec}-${'m'.repeat(260)}` }, { filePath: redPath });
+		assert.equal(res.ok, true, `redacted write ok for ${sec.slice(0, 6)}`);
+	}
+	const rawLines = fs.readFileSync(redPath, 'latin1').split('\n').filter(Boolean);
+	assert.equal(rawLines.length, secrets.length);
+	for (let i = 0; i < rawLines.length; i++) {
+		assert.ok(rawLines[i].length <= 400, `row ${i} <= 400 bytes`);
+		assert.match(rawLines[i], /^[\x20-\x7e]+$/, `row ${i} pure ASCII`);
+		assert.equal(rawLines[i].includes(secrets[i]), false, `row ${i} must redact secret`);
+		const row = JSON.parse(rawLines[i]);
+		assert.equal(row.rowSha256, sha(row), `row ${i} rowSha256 valid after redaction and truncation`);
+	}
+});

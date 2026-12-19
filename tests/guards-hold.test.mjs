@@ -18,9 +18,12 @@ const cfg = kitTemp.makeTemp('cfg-');
 fs.mkdirSync(path.join(cfg, 'kit-tools', 'audits'), { recursive: true });
 for (const f of fs.readdirSync(path.resolve('user/kit-tools/audits'))) fs.copyFileSync(path.resolve('user/kit-tools/audits', f), path.join(cfg, 'kit-tools', 'audits', f));
 const AUDIT_FILES = ['pr-body-audit.mjs', 'pr-body-audit-lean.mjs', 'canary-phrase.mjs', 'version-bump-check.mjs', 'no-attribution.mjs', 'name-check.mjs', 'visuals.mjs', 'safe-spawn.cjs'].filter((f) => f !== 'safe-spawn.cjs' || fs.existsSync(path.resolve('project/.claude', f))); // the helper is missing only on a base from before build 23
-const GOOD_BODY = ['## Grants: a clean grant row', '', 'Adds one grant row, so a green PR here merges itself.', '', '**Changes**',
-	'- The settings grant merge on green, read from main.', '', '**Gates**', '- [x] The grant counts only once it is on main.',
-	'- [x] Settings only; CI green on the head.', '- [x] Triage tier review: privacy, supply chain, legal, and code security; no secrets or account information.', '', '**Notes** - Settings only.', ''].join('\n');
+const GOOD_BODY = ['## Grants: a clean grant row', '<!-- pr-body:lean-v4 -->', '', 'Adds one grant row, so a green PR here merges itself.', '',
+	'### 1. Grant', 'What: The settings grant merge on green, read from main.', 'Why: A green PR can merge itself.',
+	'Before: the grant was not on main.', 'After: the grant counts only once it is on main.', '',
+	'### Safety checks and rollback', 'No user-facing change. Rollback is one revert of the merge commit.', '',
+	'**End Human Review**', '---', '**Start Agent Review**', '', '<details>', '<summary>Catch-up record</summary>', '',
+	'- Triage tier: privacy, supply chain, legal, code security, and secrets or account information are clean.', '', '</details>', ''].join('\n');
 const proj = kitTemp.makeTemp('proj-');
 fs.mkdirSync(path.join(proj, '.claude'));
 fs.mkdirSync(path.join(proj, '.githooks'));
@@ -1340,7 +1343,10 @@ test('PR text and repo names are checked where they are written, and a failing o
 		assert.match(r, why, command);
 	};
 	// The probe PR as it went out: a body typed by hand, never audited.
-	held('gh pr create --title "chore: grant merge through the gate" --body-file typed.md', /fails its audit \(pr-body-audit\.mjs\)[\s\S]*H1 is <Area>: <line>/);
+	held('gh pr create --title "chore: grant merge through the gate" --body-file typed.md', /fails its audit \(pr-body-audit-lean\.mjs\)[\s\S]*H1 is <Area>: <line>/);
+	fs.writeFileSync(path.join(repo, 'both.md'), '## Math: subtract\r\n\r\n**Changes**\r\n- x\r\n\r\n### Summary\r\n\r\nx\r\n');
+	held('gh pr create --title "feat: subtract numbers" --body-file both.md', /fails its audit \(pr-body-audit\.mjs\)/);
+	assert.doesNotMatch(run('gh pr create --title "feat: subtract numbers" --body-file both.md'), /pr-body-audit-lean/);
 	held('gh pr create --title "chore: grant merge through the gate" --body "Throwaway probe"', /typed into the command/);
 	held('gh pr create --title "chore: a clean grant row" --fill', /gh writes itself/);
 	held('gh pr create --body-file good.md', /--title and --body-file/);

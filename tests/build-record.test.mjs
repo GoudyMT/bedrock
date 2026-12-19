@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import { problems, changelog, prBody, notes, checkRepo, releaseTitle } from '../scripts/build-record.mjs';
 
@@ -1467,6 +1468,47 @@ test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', 
 		assert.match(rLean.stdout, /PASS\s+Changes \/ Gates \/ Notes, in order/);
 	});
 
+	// Lean v4 (2.3.2+): End/Start and Catch-up record stay Lean and do not delegate to the full audit.
+	{
+		const dirV4 = kitTemp.makeTemp('lean-v4-nodual-');
+		fs.writeFileSync(path.join(dirV4, 'VERSION'), '2.3.2\n');
+		const leanV4Body = [
+			'## Audits: tighten dual boundary checks',
+			'<!-- pr-body:lean-v4 -->',
+			'',
+			'Keep `**End Human Review**` and `<summary>Catch-up record</summary>` in code.',
+			'',
+			'```',
+			'**Start Agent Review**',
+			'```',
+			'',
+			'### 1. Boundary',
+			'What: Stop the lean audit delegate right after a dual body runs the full check.',
+			'Why: A lean body that quotes the boundary is still lean.',
+			'Before: the quote was read as a dual body.',
+			'After: only a Summary or Visuals heading delegates.',
+			'',
+			'### Safety checks and rollback',
+			'No user-facing change. Rollback is one revert of the merge commit.',
+			'',
+			'**End Human Review**',
+			'---',
+			'**Start Agent Review**',
+			'',
+			'<details>',
+			'<summary>Catch-up record</summary>',
+			'',
+			'- Fix tier: privacy, supply chain, legal, code security, and secrets or account information are clean.',
+			'',
+			'</details>',
+			'',
+		].join('\n');
+		const rLeanV4 = runAudit(lean, dirV4, { title: 'fix: tighten dual boundary checks' }, leanV4Body);
+		assert.equal(rLeanV4.status, 0, failed(rLeanV4));
+		assert.match(rLeanV4.stdout, /PASS\s+lean v4 marker on line 2/);
+		assert.doesNotMatch(rLeanV4.stdout, /Changes \/ Gates \/ Notes/);
+	}
+
 	await t.test('H12 release-notes audit prefixes every V2 fault with line N: and keeps twins byte-identical', () => {
 		const rec = V4();
 		const text = notes(rec);
@@ -2493,4 +2535,194 @@ test('U7 EVT-0452 R1: allows non-score Recall gate latency metric whose source c
 	assert.deepEqual(problems(rec), [], 'non-score latency metric citing recall-scores.md must pass');
 	const body = prBody(rec);
 	assert.ok(body.includes('One known limit.'), 'rendered PR body contains limits line');
+});
+
+// why: catches a pure fixed or changed patch at 2.3.2 still being forced through GitHub release notes
+test('EVT-0473 a pure fixed or changed 2.3.2 patch skips the release notes audit and keeps older or mixed patches', async () => {
+	const write = (rec) => {
+		const dir = kitTemp.makeTemp('patch-notes-');
+		fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'VERSION'), `${rec.version}\n`);
+		fs.writeFileSync(path.join(dir, 'kit.config.json'), `${JSON.stringify({ buildRecordParity: { mode: 'enforce', rollback: false }, brand: 'Bedrock' })}\n`);
+		fs.writeFileSync(path.join(dir, 'docs', 'builds', `${rec.version}.json`), JSON.stringify(rec));
+		fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `# Changelog\n\n${changelog(rec)}\n`);
+		return dir;
+	};
+	const base = (over) => ({
+		...record(),
+		version: '2.3.2',
+		level: 'patch',
+		buildTitle: 'Quiet Patch',
+		headline: 'TBD placeholder headline that fails release-notes audit.',
+		items: [
+			{ id: 'F1', kind: 'fixed', text: 'The row no longer drops.', evidence: 'tests/x.test.mjs', where: 'tests', before: 'dropped', after: 'kept' },
+			{ id: 'C1', kind: 'changed', text: 'The note is shorter.', evidence: 'tests/y.test.mjs' },
+		],
+		...over,
+	});
+	const git = (dir, args) => spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' });
+	const outOf = (rec) => {
+		const dir = write(rec);
+		assert.equal(git(dir, ['init', '-q', '-b', 'main']).status, 0);
+		assert.equal(git(dir, ['commit', '--allow-empty', '-qm', 'fix: base']).status, 0);
+		assert.equal(git(dir, ['tag', 'v2.3.1']).status, 0);
+		assert.equal(git(dir, ['commit', '--allow-empty', '-qm', 'fix: quiet']).status, 0);
+		const r = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'check'], { cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: dir, PR_BASE: '' } });
+		return `${r.stdout}${r.stderr}`;
+	};
+	assert.doesNotMatch(outOf(base()), /release notes audit/);
+	assert.match(outOf(base({ version: '2.3.1' })), /release notes audit/);
+	assert.match(outOf(base({ version: '2.4.0', level: 'minor' })), /release notes audit/);
+	assert.match(outOf(base({ items: [{ id: 'S1', kind: 'security', text: 'A token was logged.', evidence: 'tests/s.test.mjs' }] })), /release notes audit/);
+	assert.match(outOf(base({ items: [{ id: 'A1', kind: 'added', text: 'A new row.', evidence: 'tests/a.test.mjs' }] })), /release notes audit/);
+	assert.match(outOf(base({ items: [{ id: 'R1', kind: 'removed', text: 'An old row.', evidence: 'tests/r.test.mjs' }] })), /release notes audit/);
+	assert.match(outOf(base({ releaseNotes: true })), /release notes audit/);
+	assert.match(outOf(base({ items: [] })), /release notes audit/);
+	const br = await import('../scripts/build-record.mjs');
+	assert.equal(typeof br.patchNotesSkip, 'function');
+	const pure = br.patchNotesSkip(base(), { commits: ['fix: tidy the row\n\nReviewed-by: Ada\n'] });
+	assert.equal(pure.skip, true);
+	assert.equal(pure.skipReason, 'minor-patch-policy');
+	assert.equal(br.patchNotesSkip(base(), { commits: ['fix: tidy the row\n\nBREAKING CHANGE: the row shape\n'] }).skip, false);
+	assert.equal(br.patchNotesSkip(base(), { commits: ['fix: tidy the row\n\nBREAKING-CHANGE: the row shape\n'] }).skip, false);
+	for (const msg of ['Breaking-Change: drops the router', 'breaking change: drops the router', 'BREAKING  CHANGE: drops the router', 'BREAKING\tCHANGE: drops the router', `BREAKING${String.fromCharCode(0x1e)}CHANGE: drops the router`]) {
+		assert.equal(br.patchNotesSkip(base(), { commits: [`fix: tidy\n\n${msg}\n`] }).skip, false, msg);
+	}
+	for (const bad of ['2.3.0x2', '2.3.2 ', '3.0.1e0', '3..2']) {
+		assert.equal(br.patchNotesSkip(base({ version: bad }), { commits: ['fix: tidy'] }).skip, false, bad);
+	}
+	assert.equal(br.patchNotesSkip(base(), { commits: ['fix!: tidy the row\n'] }).skip, false);
+	assert.equal(br.patchNotesSkip(base({ version: '2.3.1' }), { commits: ['fix: tidy'] }).skip, false);
+	assert.equal(br.patchNotesSkip(base({ version: 'nope' }), { commits: [] }).skip, false);
+	assert.equal(br.patchNotesSkip(null, {}).skip, false);
+	assert.equal(br.patchNotesSkip(base(), { hookFault: true }).skip, false);
+	assert.equal(br.patchNotesSkip(base(), { optIn: true }).skip, false);
+	assert.equal(br.patchNotesSkip(base({ level: 'minor' }), { commits: ['fix: tidy'] }).skip, false);
+	assert.equal(br.patchNotesSkip(base({ majorImpact: true }), { commits: ['fix: tidy'] }).skip, false);
+	assert.equal(br.patchNotesSkip(base({ breaking: true }), { commits: ['fix: tidy'] }).skip, false);
+	assert.deepEqual(br.patchNotesSkip(base({ items: [] }), { commits: ['fix: tidy'] }), { skip: false, skipReason: 'empty-items', verdict: 'require' });
+	const atHead = () => {
+		const dir = write(base());
+		assert.equal(git(dir, ['init', '-q', '-b', 'main']).status, 0);
+		assert.equal(git(dir, ['commit', '--allow-empty', '-qm', 'fix: base']).status, 0);
+		assert.equal(git(dir, ['tag', 'v2.3.1']).status, 0);
+		const r = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'check'], { cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: dir, PR_BASE: 'HEAD' } });
+		return `${r.stdout}${r.stderr}`;
+	};
+	assert.match(atHead(), /release notes audit/);
+});
+
+// why: catches the evt-0452 shadow row being written through a link or skipped when the audit runs for real
+test('EVT-0485 C3 pr-body-audit and build-record emit shadow-evt-0452-pr-metrics-cleanup.jsonl', () => {
+	const dir = kitTemp.makeTemp('evt-0452-shadow-');
+	const shadow = path.join(dir, 'shadow-evt-0452-pr-metrics-cleanup.jsonl');
+	const body = path.join(dir, 'body.md');
+	fs.writeFileSync(body, '## Math: subtract\n\n### Summary\n\nOne change.\n');
+	const env = { ...process.env, KIT_SHADOW_OPT_IN: '1', SHADOW_EVT_0452_PR_METRICS: shadow };
+	const audit = spawnSync(process.execPath, [path.resolve('project/.claude/pr-body-audit.mjs'), body, 'feat: subtract'], { cwd: dir, encoding: 'utf8', env });
+	assert.equal(fs.existsSync(shadow), true, audit.stdout + audit.stderr);
+	const row = JSON.parse(fs.readFileSync(shadow, 'utf8').trim().split('\n').pop());
+	assert.equal(row.hookFault, false);
+	const rawLine = fs.readFileSync(shadow, 'utf8').trim().split('\n').pop();
+	const { rowSha256, ...rest } = row;
+	const ordered = {};
+	for (const k of Object.keys(rest).sort()) ordered[k] = rest[k];
+	assert.equal(rowSha256, crypto.createHash('sha256').update(JSON.stringify(ordered)).digest('hex'));
+	assert.ok(Buffer.byteLength(rawLine) <= 400);
+	assert.equal(row.rollbackLatchPath, undefined);
+	const st = fs.lstatSync(shadow);
+	assert.equal(st.nlink, 1);
+	assert.equal(st.isSymbolicLink(), false);
+	if (process.platform !== 'win32') assert.equal(st.mode & 0o777, 0o600);
+	const target = path.join(dir, 'target.jsonl');
+	fs.writeFileSync(target, 'kept\n');
+	const link = path.join(dir, 'link.jsonl');
+	try { fs.symlinkSync(target, link); } catch { fs.linkSync(target, link); }
+	spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'check'], { cwd: dir, encoding: 'utf8', env: { ...env, KIT_RECORD_ROOT: dir, SHADOW_EVT_0452_PR_METRICS: link } });
+	assert.equal(fs.readFileSync(target, 'utf8'), 'kept\n');
+	const marker = 'UNIQUEBODYMARKER';
+	const token = `sk-ant-${'b'.repeat(24)}`;
+	fs.writeFileSync(body, `## Math: ${marker}\n\n${token}\n`);
+	fs.rmSync(shadow, { force: true });
+	const leaked = spawnSync(process.execPath, [path.resolve('project/.claude/pr-body-audit.mjs'), body, 'feat: subtract'], { cwd: dir, encoding: 'utf8', env });
+	assert.equal(fs.existsSync(shadow), true, leaked.stdout + leaked.stderr);
+	const secretRow = JSON.parse(fs.readFileSync(shadow, 'utf8').trim().split('\n').pop());
+	assert.equal(secretRow.verdict, 'fail:[redacted]');
+	assert.equal(JSON.stringify(secretRow).includes(marker), false);
+	assert.equal(JSON.stringify(secretRow).includes(token), false);
+});
+
+// why: catches a notes skip outside the release range or a metrics shadow missing pass or fail
+test('patch notes skip fails closed outside the release range and the metrics shadow records pass or fail', () => {
+	const git = (dir, args) => spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' });
+	const quiet = {
+		...record(),
+		version: '2.3.2',
+		level: 'patch',
+		buildTitle: 'Quiet Patch',
+		headline: 'TBD placeholder headline that fails release-notes audit.',
+		items: [
+			{ id: 'F1', kind: 'fixed', text: 'The row no longer drops.', evidence: 'tests/x.test.mjs', where: 'tests', before: 'dropped', after: 'kept' },
+		],
+	};
+	const lay = (rec) => {
+		const dir = kitTemp.makeTemp('patch-range-');
+		fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'VERSION'), `${rec.version}\n`);
+		fs.writeFileSync(path.join(dir, 'kit.config.json'), `${JSON.stringify({ buildRecordParity: { mode: 'enforce', rollback: false }, brand: 'Bedrock' })}\n`);
+		fs.writeFileSync(path.join(dir, 'docs', 'builds', `${rec.version}.json`), JSON.stringify(rec));
+		fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `# Changelog\n\n${changelog(rec)}\n`);
+		return dir;
+	};
+	const check = (dir, args = ['check']) => spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: dir, PR_BASE: '' } });
+	const bare = lay(quiet);
+	const bareOut = check(bare);
+	assert.match(`${bareOut.stdout}${bareOut.stderr}`, /release notes audit/);
+	const untagged = lay(quiet);
+	assert.equal(git(untagged, ['init', '-q', '-b', 'main']).status, 0);
+	assert.equal(git(untagged, ['commit', '--allow-empty', '-qm', 'fix: base']).status, 0);
+	const untaggedOut = check(untagged);
+	assert.match(`${untaggedOut.stdout}${untaggedOut.stderr}`, /release notes audit/);
+	const ranged = lay(quiet);
+	assert.equal(git(ranged, ['init', '-q', '-b', 'main']).status, 0);
+	assert.equal(git(ranged, ['commit', '--allow-empty', '-qm', 'fix: old\n\nBREAKING CHANGE: the old row']).status, 0);
+	assert.equal(git(ranged, ['tag', 'v2.3.1']).status, 0);
+	assert.equal(git(ranged, ['commit', '--allow-empty', '-qm', 'fix: quiet']).status, 0);
+	const skipped = check(ranged);
+	assert.doesNotMatch(`${skipped.stdout}${skipped.stderr}`, /release notes audit/, `${skipped.stdout}${skipped.stderr}`);
+	assert.equal(git(ranged, ['commit', '--allow-empty', '-qm', 'fix: later\n\nBREAKING-CHANGE: the new row']).status, 0);
+	const later = check(ranged);
+	assert.match(`${later.stdout}${later.stderr}`, /release notes audit/);
+	const opted = lay(quiet);
+	assert.equal(git(opted, ['init', '-q', '-b', 'main']).status, 0);
+	assert.equal(git(opted, ['commit', '--allow-empty', '-qm', 'fix: base']).status, 0);
+	assert.equal(git(opted, ['tag', 'v2.3.1']).status, 0);
+	const forced = check(opted, ['check', '--release-notes']);
+	assert.match(`${forced.stdout}${forced.stderr}`, /release notes audit/, `${forced.stdout}${forced.stderr}`);
+	assert.doesNotMatch(`${forced.stdout}${forced.stderr}`, /unknown argument|--release-notes/);
+	const shadowDir = kitTemp.makeTemp('evt-0452-outcome-');
+	const shadow = path.join(shadowDir, 'shadow-evt-0452-pr-metrics-cleanup.jsonl');
+	const outcome = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'check'], {
+		cwd: bare, encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: bare, KIT_SHADOW_OPT_IN: '1', SHADOW_EVT_0452_PR_METRICS: shadow, PR_BASE: '' },
+	});
+	assert.notEqual(outcome.status, 0);
+	const row = JSON.parse(fs.readFileSync(shadow, 'utf8').trim().split('\n').pop());
+	assert.equal(row.verdict, 'fail');
+	assert.equal(row.hookFault, true);
+	assert.notEqual(row.verdict, 'check');
+	const real = kitTemp.makeTemp('shadow-anc-real-');
+	fs.mkdirSync(path.join(real, 'scratch'));
+	const linkHome = kitTemp.makeTemp('shadow-anc-link-');
+	const link = path.join(linkHome, 'anc');
+	fs.symlinkSync(real, link, 'junction');
+	const through = path.join(link, 'scratch', 'row.jsonl');
+	spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'check'], {
+		cwd: bare, encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: bare, KIT_SHADOW_OPT_IN: '1', SHADOW_EVT_0452_PR_METRICS: through, PR_BASE: '' },
+	});
+	assert.deepEqual(fs.readdirSync(path.join(real, 'scratch')), []);
+	const fresh = path.join(link, 'brand-new', 'row.jsonl');
+	spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'check'], {
+		cwd: bare, encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: bare, KIT_SHADOW_OPT_IN: '1', SHADOW_EVT_0452_PR_METRICS: fresh, PR_BASE: '' },
+	});
+	assert.equal(fs.existsSync(path.join(real, 'brand-new')), false);
 });

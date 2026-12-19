@@ -73,23 +73,33 @@ carries one.
 
 ---
 
-## Lean (chore / docs / small / non-behavioural)
+## Lean v4 (chore / docs / small / non-behavioural)
 
-> **A small body for every small PR.** A 1-2 sentence framing, at most 3 changes (what and why, never a file list), 3 gates (the proof; the tests run and CI's run as ONE line; the sweep tier (the pre-pr-sweep skill) with the review dimensions), notes of one sentence or none. Ceilings: <!-- PROJECT ADAPTER A16: e.g. at most 180 words and 18 non-empty lines --> `<words>` words, `<lines>` non-empty lines. A dependency bump names only the figures it can move (audit, budgets) in the gate line. Audit: `<lean audit command> <body> "<title>"`.
+> **A small body for every small PR.** Line 2 is the marker. Then a short brief, numbered sections, safety, the boundary, and a catch-up record. Ceilings: <!-- PROJECT ADAPTER A16: e.g. at most 350 words and 110 characters a line --> `<words>` words, `<chars>` a line. Audit: `<lean audit command> <body> "<title>"`.
 
 ```md
 ## <Area>: <one line of what changed>
+<!-- pr-body:lean-v4 -->
 
-<1-2 sentence summary.>
+<1-2 sentence brief.>
 
-**Changes**
-- <change and why>.
-- <change and why>.
+### 1. <section>
+What: <what changed>.
+Why: <why>.
+Before: <what a person met before>.
+After: <what a person meets now>.
 
-**Gates**
-- [x] <the proof the change is safe: the specific test / acceptance>
-- [x] <the covering tests, and CI's run on the push (rule:ci-gate), one line>
-- [x] <Triage tier review (or Fix tier, or "Sweep exempt" for no code and no public text): the result by dimension>
+### Safety checks and rollback
+<No user-facing change, or the one-step revert.>
 
-**Notes** - <one-line rationale, or omit.>
+**End Human Review**
+---
+**Start Agent Review**
+
+<details>
+<summary>Catch-up record</summary>
+
+- <Fix tier>: privacy, supply chain, legal, code security, and secrets or account information are clean.
+
+</details>
 ```

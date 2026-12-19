@@ -1,0 +1,33 @@
+{
+  "version": "2.3.2",
+  "head": "1b7a90e8d5b065af18b1eaee47330cd7648c530b",
+  "findings": [
+    { "id": "H1", "severity": "high", "security": true, "owner": false, "text": "Broaden Lean v4 heading ban to CommonMark ATX variants, HTML headings, and Visuals summaries in pr-body-audit-lean.mjs and its twin" },
+    { "id": "H2", "severity": "high", "security": true, "owner": false, "text": "Normalize bare CR to LF in .github/workflows/pr-body.yml to match JS routers" },
+    { "id": "H3", "severity": "high", "security": true, "owner": false, "text": "Normalize CRLF before comparing build records on disk against HEAD in project/.claude/release-check.mjs" },
+    { "id": "H4", "severity": "high", "security": true, "owner": false, "text": "Match case-insensitive whitespace breaking trailers and NUL commit delimiters in scripts/build-record.mjs and project/.claude/release-check.mjs" },
+    { "id": "H5", "severity": "high", "security": true, "owner": false, "text": "Anchor commit scans to the previous release tag with ancestry verification and fail closed on empty commit ranges" },
+    { "id": "H6", "severity": "high", "security": true, "owner": false, "text": "Pass --no-replace-objects to git calls in project/.claude/release-check.mjs" },
+    { "id": "H7", "severity": "high", "security": false, "owner": false, "text": "Isolate CI and PR_BASE environment variables in tests/release-check.test.mjs" },
+    { "id": "H8", "severity": "high", "security": false, "owner": false, "text": "Pin the empty-items branch directly in tests/build-record.test.mjs" },
+    { "id": "H9", "severity": "high", "security": true, "owner": false, "text": "Reject any Tier-0 failure line or non-none Tier-0 entry across the full added diff in scripts/recall.mjs" },
+    { "id": "H10", "severity": "high", "security": true, "owner": false, "text": "Emit recall shadow rows on floor failures and read KIT_SHADOW_CANARY in scripts/recall.mjs" },
+    { "id": "H11", "severity": "high", "security": false, "owner": false, "text": "Verify junction directory non-writes and ancestor junctions in tests/gate-seen-twice.test.mjs" },
+    { "id": "H12", "severity": "high", "security": false, "owner": false, "text": "Pin the exact 28-of-29 floor pass boundary in tests/kit-recall.test.mjs" },
+    { "id": "H13", "severity": "high", "security": false, "owner": false, "text": "Pin exact wording, behaviour, and release floor passes in tests/kit-recall.test.mjs" },
+    { "id": "H14", "severity": "high", "security": false, "owner": false, "text": "Add negative tests omitting tier0 worse lines in tests/kit-recall.test.mjs" },
+    { "id": "H15", "severity": "high", "security": true, "owner": false, "text": "Remove shared KIT_SHADOW_LOG_PATH fallback across agent-model, board, and snag-gate emitters" },
+    { "id": "H16", "severity": "high", "security": true, "owner": false, "text": "Fix case-folded cyclic variable expansion stack overflow and move scan inside try/catch in user/kit-hooks/test-scope.cjs" },
+    { "id": "H17", "severity": "high", "security": true, "owner": false, "text": "Strip PowerShell block comments cleanly in user/kit-hooks/test-scope.cjs" },
+    { "id": "H18", "severity": "high", "security": true, "owner": false, "text": "Hold piped bare node executions in user/kit-hooks/test-scope.cjs" },
+    { "id": "H19", "severity": "high", "security": true, "owner": false, "text": "Hold PowerShell splat arguments in Start-Process and Invoke-Command in user/kit-hooks/test-scope.cjs" },
+    { "id": "H20", "severity": "high", "security": true, "owner": false, "text": "Split comma-fused Start-Process argument lists before checking runners in user/kit-hooks/test-scope.cjs" },
+    { "id": "H21", "severity": "high", "security": true, "owner": false, "text": "Hold xargs invocations targeting test runners or shells in user/kit-hooks/test-scope.cjs" },
+    { "id": "H22", "severity": "high", "security": true, "owner": false, "text": "Hold PowerShell array splats targeting test runners or shells in user/kit-hooks/test-scope.cjs" },
+    { "id": "H23", "severity": "high", "security": true, "owner": false, "text": "Hold Bash brace expansions resolving to test runners, shells, or test flags in user/kit-hooks/test-scope.cjs" }
+  ],
+  "tickets": [
+    "H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8", "H9", "H10", "H11", "H12",
+    "H13", "H14", "H15", "H16", "H17", "H18", "H19", "H20", "H21", "H22", "H23"
+  ]
+}
