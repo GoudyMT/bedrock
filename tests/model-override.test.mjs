@@ -85,6 +85,22 @@ test('install project refuses an override naming an older generation of the floo
 	assert.equal(n.status, 0, `a newer-generation override was refused: ${n.stderr}`);
 });
 
+// why: catches EVT-0527 gemini-helium Tier-2 seat check and R2-F4 exempt-step refusal drifting in model-override.mjs twin
+test('installed model-override check accepts antigravity/gemini-helium at tier-2 floor and refuses it on exempt steps', () => {
+	const ctx = tableKit();
+	assert.equal(installProject(ctx).status, 0, 'the clean install failed');
+	writeOverride(ctx.proj, { steps: { 'sweep-breadth': { model: 'antigravity/gemini-helium' } } });
+	const rOk = runCheck(ctx.proj);
+	assert.equal(rOk.status, 0, `gemini-helium at sonnet tier-2 floor was refused: ${rOk.stderr}`);
+	for (const exemptStep of ['checker', 'reviewer', 'orchestrator', 'recall-gate', 'behaviour-gate', 'sweep-lens', 'lead', 'scorers', 'closeout']) {
+		writeOverride(ctx.proj, { steps: { [exemptStep]: { model: 'antigravity/gemini-helium' } } });
+		const rBad = runCheck(ctx.proj);
+		assert.equal(rBad.status, 1, `${exemptStep}: exit ${rBad.status}: ${rBad.stderr}`);
+		assert.match(rBad.stderr + rBad.stdout, new RegExp(exemptStep));
+		assert.match(rBad.stderr + rBad.stdout, /Tier-2-offload-exempt/i);
+	}
+});
+
 // why: guards rule:agent-role-table (a sonnet floor on sweep-breadth is lowered to haiku by a project and installed)
 test('install project refuses a haiku override on the sonnet-floored sweep-breadth step, naming it', () => {
 	const ctx = tableKit();

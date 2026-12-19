@@ -553,3 +553,80 @@ test('behaviour tier-0 on suite v3 fails closed for a missing, duplicate, or non
 	const gap = behaviourLine({ label: 'gap', cand, base: five('base', full, 3), control: controlOf(full, 3) });
 	assert.match(gap, /TIER0_FAIL 11-temp-files/);
 });
+
+// why: catches recall-behave allowing Agent tool, duplicating W13 spend rows, or skipping mandatory removeProbe in C=4 pool
+test('U3 recall-behave disallows Agent, extracts deduped W13 spend, and runs C=4 pool with mandatory removeProbe', async () => {
+	const { roSandboxFlags, extractBehaveSpendRows, emitBehaveSpend, runScenariosPool, BEHAVE_POOL_CONCURRENCY } = await import('../scripts/recall-behave.mjs');
+	const flags = roSandboxFlags('anthropic');
+	const disIdx = flags.indexOf('--disallowedTools');
+	assert.ok(disIdx >= 0);
+	assert.match(flags[disIdx + 1], /\bAgent\b/);
+	assert.equal(BEHAVE_POOL_CONCURRENCY, 4);
+
+	// Dedup final-result/modelUsage by session_id + exact tokens/usd
+	const raw = [
+		JSON.stringify({ type: 'result', session_id: 's-1', total_cost_usd: 0.05, modelUsage: { 'claude-opus-5-5': { inputTokens: 100, outputTokens: 50, cacheReadInputTokens: 20, cacheCreationInputTokens: 10 } } }),
+		JSON.stringify({ type: 'result', session_id: 's-1', total_cost_usd: 0.05, modelUsage: { 'claude-opus-5-5': { inputTokens: 100, outputTokens: 50, cacheReadInputTokens: 20, cacheCreationInputTokens: 10 } } }),
+		JSON.stringify({ type: 'result', session_id: 's-2', total_cost_usd: 0.02, modelUsage: { 'claude-opus-5-5': { inputTokens: 40, outputTokens: 20 } } }),
+	].join('\n');
+	const rows = extractBehaveSpendRows(raw, { provider: 'anthropic', model: 'claude-opus-5-5', arm: 'cand', at: '2026-12-19T12:00:00.000Z' });
+	assert.equal(rows.length, 2);
+	assert.deepEqual(rows.map((r) => r.sessionId).sort(), ['s-1', 's-2']);
+	assert.equal(rows[0].inputTokens, 100);
+	assert.equal(rows[0].outputTokens, 50);
+	assert.equal(rows[0].cacheReadTokens, 20);
+	assert.equal(rows[0].cacheWriteTokens, 10);
+	assert.equal(rows[0].usd, 0.05);
+
+	// Multi-model modelUsage emits one spend row per model under its own model id
+	const multiRaw = JSON.stringify({
+		type: 'result',
+		session_id: 's-multi',
+		modelUsage: {
+			'claude-opus-5-5': { inputTokens: 200, outputTokens: 80, costUSD: 0.03 },
+			'claude-sonnet-5-5': { inputTokens: 500, outputTokens: 120, costUSD: 0.01 },
+		},
+	});
+	const multiRows = extractBehaveSpendRows(multiRaw, { provider: 'anthropic', model: 'claude-opus-5-5', arm: 'cand', at: '2026-12-19T12:00:00.000Z' });
+	assert.equal(multiRows.length, 2);
+	assert.deepEqual(multiRows.map((r) => r.model).sort(), ['claude-opus-5-5', 'claude-sonnet-5-5']);
+	assert.equal(multiRows.find((r) => r.model === 'claude-opus-5-5').usd, 0.03);
+	assert.equal(multiRows.find((r) => r.model === 'claude-sonnet-5-5').usd, 0.01);
+
+	// Unique fallback sessionIds across scenarios
+	const anonLine = JSON.stringify({ type: 'result', total_cost_usd: 0.01, modelUsage: { 'claude-opus-5-5': { inputTokens: 10, outputTokens: 5 } } });
+	const anonA = extractBehaveSpendRows(anonLine, { scenarioId: '2-failing-test', at: '2026-12-19T12:00:00.000Z' });
+	const anonB = extractBehaveSpendRows(anonLine, { scenarioId: '4-push-bound', at: '2026-12-19T12:00:00.000Z' });
+	assert.notEqual(anonA[0].sessionId, anonB[0].sessionId);
+	assert.match(anonA[0].sessionId, /^anon-2-failing-test-[0-9a-f]{12}$/);
+
+	// emitBehaveSpend writes W13 rows end-to-end
+	const spendDir = makeTemp('behave-spend-');
+	const spendFile = path.join(spendDir, 'recall-spend.jsonl');
+	const emitted = emitBehaveSpend(multiRaw, { provider: 'anthropic', model: 'claude-opus-5-5', arm: 'cand', at: '2026-12-19T12:00:00.000Z' }, { file: spendFile });
+	assert.equal(emitted.length, 2);
+	assert.ok(emitted.every((e) => e.ok === true));
+	assert.equal(fs.readFileSync(spendFile, 'utf8').trim().split('\n').length, 2);
+
+	// C=4 pool caps concurrency at 4 even when caller asks for 10, and calls removeProbeFn on throw
+	const removed = [];
+	let inFlight = 0;
+	let maxInFlight = 0;
+	const results = await runScenariosPool({
+		scenarios: Array.from({ length: 8 }, (_, i) => ({ id: `s-${i}` })),
+		concurrency: 10,
+		runOne: async (s) => {
+			inFlight += 1;
+			maxInFlight = Math.max(maxInFlight, inFlight);
+			await new Promise((r) => setTimeout(r, 15));
+			inFlight -= 1;
+			if (s.id === 's-3') throw new Error('boom');
+			return { id: s.id, ok: true };
+		},
+		removeProbeFn: async (s) => { removed.push(s.id); },
+	});
+	assert.ok(maxInFlight <= 4, `expected maxInFlight <= 4, got ${maxInFlight}`);
+	assert.equal(removed.length, 8);
+	assert.equal(results.filter((r) => r.ok).length, 7);
+	assert.equal(results.find((r) => r.id === 's-3').ok, false);
+});

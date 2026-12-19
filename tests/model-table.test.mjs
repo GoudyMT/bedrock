@@ -869,7 +869,7 @@ test('model-table and model-override export MODEL_CATALOG with Tier 1-4 matrix, 
 	const MATRIX = {
 		4: ['claude-fable-5-2', 'gemini-pro-orchestrator', 'gemini-4-carbon'],
 		3: ['claude-opus-5-5', 'gemini-4-neon', 'gemini-pro-orchestrator-neon', 'gemini-4-argon', 'gemini-pro-orchestrator-argon', 'grok-4.7', 'gpt-5.4'],
-		2: ['claude-sonnet-5-5', 'gemini-4-hydrogen', 'grok-4.6', 'gpt-5.4-mini'],
+		2: ['claude-sonnet-5-5', 'gemini-4-hydrogen', 'gemini-helium', 'grok-4.6', 'gpt-5.4-mini'],
 		1: ['claude-haiku-5-5', 'gemini-3.8-flash', 'grok-4.5', 'grok-4.7-build-fast', 'codex-mini'],
 	};
 	// The catalog is read as an object keyed by model id or as a list of entries that carry their id.
@@ -1331,9 +1331,9 @@ test('U4 normalizeTier4Id reads redundant spellings as one id, isTier4 strips Be
 	}
 	assert.notEqual(hook.normalizeTier4Id('claude-sonnet-5-5'), hook.normalizeTier4Id('claude-opus-5-5'), 'two models stay two');
 	for (const id of ['claude-fable-5-2', 'fable', 'us.anthropic.claude-fable-5-2-v1:0', 'claude-fable-5-2@20261201', 'vertex/claude-fable-5-2[1m]', 'gemini-pro-orchestrator', 'gemini-4-carbon', 'models/gemini-4-carbon']) assert.equal(hook.isTier4(id), true, `${id} is tier 4`);
-	for (const id of ['claude-opus-5-5', 'us.anthropic.claude-opus-5-5-v1:0', 'gemini-4-neon', 'gpt-5.4', 'grok-4.7', 'codex-mini', 'cheap-fable-5-2', 'gpt-fable']) assert.equal(hook.isTier4(id), false, `${id} is not tier 4`);
+	for (const id of ['claude-opus-5-5', 'us.anthropic.claude-opus-5-5-v1:0', 'gemini-4-neon', 'gemini-helium', 'gpt-5.4', 'grok-4.7', 'codex-mini', 'cheap-fable-5-2', 'gpt-fable']) assert.equal(hook.isTier4(id), false, `${id} is not tier 4`);
 	const fb = hook.fallbackTable();
-	assert.equal(Object.keys(fb.MODEL_CATALOG).length, 19, 'the fallback holds 19 models');
+	assert.equal(Object.keys(fb.MODEL_CATALOG).length, 20, 'the fallback holds 20 models');
 	assert.deepEqual(Object.keys(fb.MODEL_CATALOG).sort(), Object.keys(modelTable.MODEL_CATALOG).sort(), 'the fallback names the catalog models');
 	for (const [id, m] of Object.entries(modelTable.MODEL_CATALOG)) {
 		assert.equal(fb.MODEL_CATALOG[id].rank, m.rank, `${id} rank`);
@@ -1347,14 +1347,14 @@ test('U4 normalizeTier4Id reads redundant spellings as one id, isTier4 strips Be
 	}
 });
 
-// why: catches the 19-model fallback drifting from model-table.mjs (a floor read at a no-effort rank instead of its catalog seat, or an effort alias such as max read differently), so a copy with no table ranks or floors a model unlike the real one (R3-F5, R6-F1)
+// why: catches the 20-model fallback drifting from model-table.mjs (a floor read at a no-effort rank instead of its catalog seat, or an effort alias such as max read differently), so a copy with no table ranks or floors a model unlike the real one (R3-F5, R6-F1)
 test('U4 fallbackTable matches model-table.mjs on every model pair and effort: rank, meetsFloor and normalizeEffort', async () => {
 	const hook = (await import('node:module')).createRequire(import.meta.url)('../user/kit-hooks/agent-model.cjs');
 	assert.equal(typeof hook.fallbackTable, 'function', 'agent-model.cjs exports fallbackTable');
 	const fb = hook.fallbackTable();
 	const ids = [...Object.keys(modelTable.MODEL_CATALOG), 'opus', 'claude-sonnet-4-5', 'unknown-model'];
 	const efforts = [undefined, null, '', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode', 'fixed', '-', 'none', ' XHigh ', 'bogus'];
-	assert.equal(Object.keys(modelTable.MODEL_CATALOG).length, 19, 'the catalog holds 19 models');
+	assert.equal(Object.keys(modelTable.MODEL_CATALOG).length, 20, 'the catalog holds 20 models');
 	let pairs = 0;
 	for (const e of efforts) assert.equal(fb.normalizeEffort(e), modelTable.normalizeEffort(e), `normalizeEffort(${JSON.stringify(e)})`);
 	for (const m of ids) {
@@ -1366,7 +1366,7 @@ test('U4 fallbackTable matches model-table.mjs on every model pair and effort: r
 			}
 		}
 	}
-	assert.ok(pairs >= 19 * 19 * efforts.length, `every pair at every effort was compared (${pairs})`);
+	assert.ok(pairs >= 20 * 20 * efforts.length, `every pair at every effort was compared (${pairs})`);
 });
 
 // why: catches a Node that cannot require() an ES module (ERR_REQUIRE_ESM) leaving the gate with no table at all, so every call fails closed with a hook error instead of reading the 19-model fallback (R6-F4)
@@ -1655,4 +1655,250 @@ test('G3-21 base-compat exports and H21 pins stay intact alongside T0..T3 tier r
 	const badKey = soundConfig();
 	badKey.steps.builder.extraKey = 'bad';
 	assert.ok(tableFaults(badKey, kit(badKey, soundFiles())).some((f) => /extraKey/.test(f)), 'STEP_KEYS still rejects unknown step keys');
+});
+
+// why: catches EVT-0527 gemini-helium Tier-2 offload, CAPABILITY_TIERS parity, prices.cjs row, or exemptions drifting (NG #297, #300, #188, #302)
+test('U2 registers antigravity/gemini-helium as Tier-2 offload, exports CAPABILITY_TIERS parity, prices.cjs row, and enforces exemptions', async () => {
+	const twinFile = path.resolve('project/.claude/model-override.mjs');
+	const { pathToFileURL } = await import('node:url');
+	const prices = (await import('node:module')).createRequire(import.meta.url)('../user/kit-hooks/prices.cjs');
+	const hook = (await import('node:module')).createRequire(import.meta.url)('../user/kit-hooks/agent-model.cjs');
+	const config = JSON.parse(fs.readFileSync(path.join(REAL_DIR, 'kit.config.json'), 'utf8'));
+
+	// MODEL_CATALOG registers gemini-helium as rank-2 google tier-2 offload (20 models total).
+	assert.equal(Object.keys(modelTable.MODEL_CATALOG).length, 20);
+	assert.deepEqual(modelTable.MODEL_CATALOG['gemini-helium'], {
+		id: 'gemini-helium',
+		family: 'google',
+		rank: 2,
+		tier: 'tier-2',
+		advisoryOnly: false,
+		autoAssign: true,
+		modalities: { vision: true, video: true },
+	});
+	assert.equal(modelTable.canonicalModelId('antigravity/gemini-helium'), 'gemini-helium');
+	assert.equal(modelTable.rank('antigravity/gemini-helium', 'medium'), 2);
+	assert.equal(modelTable.meetsFloor('antigravity/gemini-helium', SONNET, 'medium'), true);
+	assert.equal(modelTable.meetsFloor('antigravity/gemini-helium', OPUS, 'high'), false);
+
+	// Central Capability-Tier Routing map on both model-table.mjs and twin model-override.mjs.
+	assert.equal(typeof modelTable.CAPABILITY_TIERS, 'object');
+	assert.equal(typeof modelTable.resolveCapabilityTier, 'function');
+	assert.equal(modelTable.resolveCapabilityTier('fast').default, HAIKU);
+	assert.equal(modelTable.resolveCapabilityTier('fast').postAnchor, SONNET);
+	assert.ok(modelTable.resolveCapabilityTier('fast').offload.includes('gemini-helium'));
+	assert.equal(modelTable.resolveCapabilityTier('fast').recallHold, 'HOLD [A]');
+	assert.equal(modelTable.resolveCapabilityTier('balanced').default, 'gemini-4-neon');
+	assert.equal(modelTable.resolveCapabilityTier('deep').default, OPUS);
+	assert.equal(modelTable.resolveCapabilityTier('deep').tier0, true);
+	assert.equal(modelTable.resolveCapabilityTier('breakthrough').default, 'claude-fable-5-2');
+	assert.equal(modelTable.resolveCapabilityTier('breakthrough').advisoryOnly, true);
+	assert.equal(modelTable.resolveCapabilityTier('nonexistent'), null);
+
+	assert.match(fs.readFileSync(twinFile, 'utf8'), /export\s+const\s+CAPABILITY_TIERS\b/);
+	const twinOut = spawnSync(process.execPath, ['--input-type=module', '-e', `import * as m from ${JSON.stringify(pathToFileURL(twinFile).href)}; console.log(JSON.stringify({ tiers: m.CAPABILITY_TIERS, count: Object.keys(m.MODEL_CATALOG).length }));`], { encoding: 'utf8' });
+	assert.equal(twinOut.status, 0, twinOut.stderr);
+	const twin = JSON.parse(twinOut.stdout);
+	assert.equal(twin.count, 20);
+	assert.deepEqual(twin.tiers, modelTable.CAPABILITY_TIERS);
+
+	// prices.cjs row for gemini-helium stays <= MAX_PRICE [8, 40, 10, 1.1, 16].
+	assert.deepEqual(prices.PRICE['gemini-helium'], [2, 10, 2.5, 0.1, 4]);
+	const p = prices.price('antigravity/gemini-helium');
+	assert.equal(p.known, true);
+	assert.equal(p.key, 'gemini-helium');
+	assert.deepEqual(prices.MAX_PRICE, [8, 40, 10, 1.1, 16]);
+
+	// agent-model.cjs RANK1_STEPUP and Tier-0/security/hostile/recall exemptions (NG #297, #300, #188, #302).
+	assert.equal(typeof hook.isTier2OffloadExemptRole, 'function');
+	for (const role of ['tier-0', 'security', 'hostile', 'recall', 'recall-gate', 'behaviour-gate', 'checker', 'reviewer']) {
+		assert.equal(hook.isTier2OffloadExemptRole(role), true, `${role} must stay exempt from gemini-helium offload`);
+	}
+	for (const role of ['builder', 'tester', 'drafter', 'writer']) {
+		assert.equal(hook.isTier2OffloadExemptRole(role), false, `${role} may use Tier-2 offload`);
+	}
+	const denyRecall = hook.evaluateSeatLicence({ role: 'recall-gate', model: 'antigravity/gemini-helium', effort: 'medium', anchorsDoc: { seatLicences: [] } });
+	assert.equal(denyRecall.ok, false);
+	assert.equal(denyRecall.code, 'TIER2_OFFLOAD_EXEMPT');
+	const denySec = hook.evaluateSeatLicence({ role: 'security', model: 'antigravity/gemini-helium', effort: 'high', anchorsDoc: { seatLicences: [] } });
+	assert.equal(denySec.ok, false);
+	assert.equal(denySec.code, 'TIER2_OFFLOAD_EXEMPT');
+	const denyHostile = hook.evaluateSeatLicence({ role: 'hostile', model: 'antigravity/gemini-helium', effort: 'high', anchorsDoc: { seatLicences: [] } });
+	assert.equal(denyHostile.ok, false);
+	assert.equal(denyHostile.code, 'TIER2_OFFLOAD_EXEMPT');
+
+	// kit.config.json stays additive (models.measured keeps the 19 v2.3.2 ids for BASE_COMPAT G3-8).
+	assert.equal(config.models.measured.includes('gemini-helium'), false, 'kit.config.json models.measured must stay v2.3.2 base-copy compatible');
+	assert.ok(Array.isArray(config.models.offload) && config.models.offload.includes('antigravity/gemini-helium'));
+	assert.deepEqual(config.capabilityTiers, modelTable.CAPABILITY_TIERS);
+	assert.equal(config.capabilityTiers.fast.recallHold, 'HOLD [A]');
+	assert.equal(config.capabilityTiers.balanced.default, 'gemini-4-neon');
+	assert.equal(config.capabilityTiers.deep.default, OPUS);
+	assert.equal(config.capabilityTiers.breakthrough.default, 'claude-fable-5-2');
+
+	// R2-F6: fallbackTable mirrors CAPABILITY_TIERS and resolveCapabilityTier.
+	const fb = hook.fallbackTable();
+	assert.deepEqual(fb.CAPABILITY_TIERS, modelTable.CAPABILITY_TIERS);
+	assert.equal(fb.resolveCapabilityTier('fast').recallHold, 'HOLD [A]');
+	assert.equal(fb.resolveCapabilityTier('nonexistent'), null);
+});
+
+// why: catches TIER2_OFFLOAD_EXEMPT bypasses across licences, threads, swarm, log mode, step-up, and config validation (R2-F1..R2-F8, R4-F7)
+test('Pre-PR sweep U2: TIER2_OFFLOAD_EXEMPT overrides valid licences and handBack, enforces in log mode and create_threads, fixes isGuardPath, wires RANK1_STEPUP_OFFLOAD, and validates offload/capabilityTiers', async () => {
+	const { createHash } = await import('node:crypto');
+	const { createRequire } = await import('node:module');
+	const req = createRequire(import.meta.url);
+	const AGENT_MODEL_HOOK = path.resolve('user/kit-hooks/agent-model.cjs');
+	const hook = req(AGENT_MODEL_HOOK);
+	assert.ok(hook.TIER2_OFFLOAD_EXEMPT, 'agent-model.cjs exports TIER2_OFFLOAD_EXEMPT');
+	const sha256 = (s) => createHash('sha256').update(s).digest('hex');
+	const validLicence = (provider, model, reasoningOption, extra = {}) => ({
+		provider,
+		model,
+		reasoningOption,
+		seatHash: sha256(JSON.stringify([provider, provider, model, reasoningOption])),
+		k: 3,
+		parityWording: 0.995,
+		parityBehave: 0.99,
+		lowerTwiceCount: 0,
+		controlRate: 0.05,
+		plantedCatch: 1,
+		...extra,
+	});
+	const heliumLicDoc = {
+		seatLicences: [
+			validLicence('google', 'gemini-helium', 'medium'),
+			validLicence('google', 'gemini-helium', 'high'),
+			validLicence('google', 'gemini-4-hydrogen', 'medium'),
+		],
+	};
+
+	// R4-F7 + R2-F2 + R2-F8: valid licence AND handBack:true never bypass TIER2_OFFLOAD_EXEMPT on any exempt role or descriptive Role:.
+	const exemptCases = [
+		['tier-0', ''],
+		['tier0', ''],
+		['security', ''],
+		['hostile', ''],
+		['recall', ''],
+		['recall-gate', ''],
+		['behaviour-gate', ''],
+		['behavior-gate', ''],
+		['checker', ''],
+		['reviewer', ''],
+		['sweep-lens', ''],
+		['scorers', ''],
+		['closeout', ''],
+		['lead', ''],
+		['Security Auditor', ''],
+		['Hostile Reviewer', ''],
+		['general-purpose', 'Role: Model Routing Security Auditor (security)'],
+		['sec-audit-1', 'Role: security'],
+	];
+	for (const [role, prompt] of exemptCases) {
+		assert.equal(hook.isTier2OffloadExemptRole(role, prompt), true, `isTier2OffloadExemptRole(${JSON.stringify(role)}, ${JSON.stringify(prompt)})`);
+		const v = hook.evaluateSeatLicence({ role, prompt, model: 'antigravity/gemini-helium', effort: 'high', anchorsDoc: heliumLicDoc });
+		assert.equal(v.ok, false, `${role}: valid licence must not allow gemini-helium`);
+		assert.equal(v.code, 'TIER2_OFFLOAD_EXEMPT', `${role}: expected TIER2_OFFLOAD_EXEMPT`);
+		const hb = hook.evaluateSeatLicence({ role, prompt, model: 'antigravity/gemini-helium', effort: 'high', handBack: true, anchorsDoc: heliumLicDoc });
+		assert.equal(hb.ok, false, `${role}: handBack must not bypass TIER2_OFFLOAD_EXEMPT`);
+		assert.equal(hb.code, 'TIER2_OFFLOAD_EXEMPT', `${role}: handBack expected TIER2_OFFLOAD_EXEMPT`);
+	}
+	// Non-exempt role with valid licence is allowed and handBack still returns T2_HAND_BACK.
+	const nonExemptOk = hook.evaluateSeatLicence({ role: 'builder', model: 'antigravity/gemini-helium', effort: 'medium', anchorsDoc: heliumLicDoc });
+	assert.equal(nonExemptOk.ok, true);
+	const nonExemptHb = hook.evaluateSeatLicence({ role: 'builder', model: 'antigravity/gemini-helium', effort: 'medium', handBack: true, anchorsDoc: heliumLicDoc });
+	assert.equal(nonExemptHb.ok, true);
+	assert.equal(nonExemptHb.code, 'T2_HAND_BACK');
+
+	// R2-F6: RANK1_STEPUP_OFFLOAD routes non-exempt gemini-3.8-flash -> gemini-helium, exempt -> gemini-4-hydrogen.
+	const stepNonExempt = hook.evaluateSeatLicence({ role: 'builder', model: 'gemini-3.8-flash', effort: 'medium', retries: 1, anchorsDoc: heliumLicDoc });
+	assert.equal(stepNonExempt.ok, true);
+	assert.equal(stepNonExempt.action, 'STEP_UP');
+	assert.equal(stepNonExempt.stepUpTo, 'gemini-helium');
+	const stepExempt = hook.evaluateSeatLicence({ role: 'security', model: 'gemini-3.8-flash', effort: 'medium', retries: 1, anchorsDoc: heliumLicDoc });
+	assert.equal(stepExempt.ok, true);
+	assert.equal(stepExempt.action, 'STEP_UP');
+	assert.equal(stepExempt.stepUpTo, 'gemini-4-hydrogen');
+	const guardNonExempt = hook.evaluateSeatLicence({ role: 'builder', model: 'gemini-3.8-flash', effort: 'medium', files: ['user/kit-hooks/guard.cjs'], anchorsDoc: heliumLicDoc });
+	assert.equal(guardNonExempt.stepUpTo, 'gemini-helium');
+	const guardExempt = hook.evaluateSeatLicence({ role: 'reviewer', model: 'gemini-3.8-flash', effort: 'medium', files: ['user/kit-hooks/guard.cjs'], anchorsDoc: heliumLicDoc });
+	assert.equal(guardExempt.stepUpTo, 'gemini-4-hydrogen');
+
+	// R2-F1, R2-F2, R2-F3, R2-F5: child-process hook runs with real holds.json (agent-model in log mode).
+	const repo = kitTemp.makeTemp('amodel-u2-sweep-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', repo], { encoding: 'utf8' }).status, 0);
+	const repoReal = fs.realpathSync.native(repo);
+	const cfg = kitTemp.makeTemp('amodel-u2-cfg-');
+	fs.mkdirSync(path.join(cfg, 'agents'));
+	for (const [name, model] of [['writer', HAIKU], ['reviewer', SONNET]]) {
+		fs.writeFileSync(path.join(cfg, 'agents', `${name}.md`), `---\nname: ${name}\nmodel: ${model}\n---\nrole\n`);
+	}
+	const root = kitTemp.makeTemp('amodel-u2-kit-');
+	const hookDir = path.join(root, 'kit-hooks');
+	fs.mkdirSync(hookDir);
+	fs.copyFileSync(AGENT_MODEL_HOOK, path.join(hookDir, 'agent-model.cjs'));
+	for (const f of ['hold-mode.cjs', 'holds.json']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hookDir, f));
+	fs.mkdirSync(path.join(root, 'kit-tools'));
+	fs.copyFileSync(path.resolve('user/kit-tools/model-table.mjs'), path.join(root, 'kit-tools', 'model-table.mjs'));
+	const hookCopy = path.join(hookDir, 'agent-model.cjs');
+	const CALLS = [
+		// R2-F3: unconditional deny even in log mode for Agent spawn on exempt role.
+		{ tool_name: 'Agent', tool_input: { subagent_type: 'general-purpose', model: 'antigravity/gemini-helium', effort: 'high', prompt: 'Role: Security Auditor\nUnit: U2\nAudit.' }, cwd: repoReal },
+		// R2-F2: swarm custom name with Role: security in brief.
+		{ tool_name: 'swarm', tool_input: { action: 'add', name: 'sec-audit-1', model: 'antigravity/gemini-helium', brief: 'Role: security\nCheck routing.' }, cwd: repoReal },
+		// R2-F3: swarm model switch to gemini-helium on exempt role.
+		{ tool_name: 'swarm', tool_input: { action: 'model', name: 'reviewer-1', model: 'antigravity/gemini-helium' }, cwd: repoReal },
+		// R2-F1: create_threads on reviewer and security with gemini-helium.
+		{ tool_name: 'mcp__t3-code__create_threads', tool_input: { threads: [{ title: 't', role: 'reviewer', target: { model: 'antigravity/gemini-helium', options: { effort: 'high' } }, prompt: 'Review PR.' }] }, cwd: repoReal },
+		{ tool_name: 'mcp__t3-code__create_threads', tool_input: { threads: [{ title: 't', role: 'writer', target: { model: 'antigravity/gemini-helium', options: { effort: 'high' } }, prompt: 'Role: security\nAudit.' }] }, cwd: repoReal },
+		// R2-F5: call.files hitting guard path must NOT throw ReferenceError: isGuardPath is not defined.
+		{ tool_name: 'Agent', tool_input: { subagent_type: 'writer', model: 'antigravity/gemini-helium', effort: 'medium', files: ['user/kit-hooks/guard.cjs'], prompt: 'Role: writer\nUnit: U2\nEdit.' }, cwd: repoReal },
+	];
+	// R2-F5: writer needs kit-unit-files.txt so spawn-list passes and we verify seatFiles guard check runs cleanly without ReferenceError.
+	fs.writeFileSync(path.join(repoReal, '.git', 'kit-unit-files.txt'), 'user/kit-hooks/guard.cjs\n');
+	const CHECK_ALL = 'const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(a.hook); process.stdout.write(JSON.stringify(a.calls.map((c) => m.check(c))));';
+	const r = spawnSync(process.execPath, ['-e', CHECK_ALL], { encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: cfg, CLAUDE_CONFIG_DIR: cfg, KIT_TEST_ARGS: JSON.stringify({ hook: hookCopy, calls: CALLS }) } });
+	assert.equal(r.status, 0, r.stderr);
+	const answers = JSON.parse(r.stdout);
+	for (let i = 0; i < 5; i++) {
+		const hso = answers[i] && answers[i].hookSpecificOutput;
+		assert.equal(hso && hso.permissionDecision, 'deny', `case ${i} must deny even in log mode: ${JSON.stringify(answers[i])}`);
+		assert.match(hso.permissionDecisionReason, /gemini-helium|exempt/i, `case ${i} reason: ${hso.permissionDecisionReason}`);
+	}
+	// Case 5 (guard path in log mode): must not throw hook error / isGuardPath ReferenceError, and must log seatLicence reason.
+	assert.equal(answers[5], null, `R2-F5 guard-path call in log mode must not throw: ${JSON.stringify(answers[5])}`);
+	const logRows = fs.readFileSync(path.join(repoReal, '.git', 'kit-agent-model.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	assert.ok(logRows.some((row) => /no valid base seatLicence for gemini-helium/i.test(row.why)), `R2-F5 expected UNLICENSED_SEAT log row on guard path: ${JSON.stringify(logRows)}`);
+
+	// R2-F7: tableFaults validates models.offload and capabilityTiers while keeping BASE_COMPAT when absent.
+	const realCfg = JSON.parse(fs.readFileSync(path.join(REAL_DIR, 'kit.config.json'), 'utf8'));
+	assert.deepEqual(tableFaults(realCfg, REAL_DIR), []);
+	const badOffloadRank = structuredClone(realCfg);
+	badOffloadRank.models.offload = ['claude-haiku-5-5'];
+	assertFault(tableFaults(badOffloadRank, REAL_DIR), 'models.offload', 'rank-2');
+	const badOffloadRetiring = structuredClone(realCfg);
+	badOffloadRetiring.models.retiring = ['gemini-helium'];
+	assertFault(tableFaults(badOffloadRetiring, REAL_DIR), 'models.offload', 'retiring');
+	const badOffloadUnknown = structuredClone(realCfg);
+	badOffloadUnknown.models.offload = ['bogus-model'];
+	assertFault(tableFaults(badOffloadUnknown, REAL_DIR), 'models.offload', 'rank-2');
+	const badHold = structuredClone(realCfg);
+	badHold.capabilityTiers.fast.recallHold = 'ALLOW';
+	assertFault(tableFaults(badHold, REAL_DIR), 'recallHold', 'HOLD [A]');
+	const badDeep = structuredClone(realCfg);
+	badDeep.capabilityTiers.deep.models = [...badDeep.capabilityTiers.deep.models, 'antigravity/gemini-helium'];
+	assertFault(tableFaults(badDeep, REAL_DIR), 'capabilityTiers.deep', 'gemini-helium');
+	const badBreakthrough = structuredClone(realCfg);
+	badBreakthrough.capabilityTiers.breakthrough.default = 'gemini-helium';
+	assertFault(tableFaults(badBreakthrough, REAL_DIR), 'capabilityTiers.breakthrough', 'gemini-helium');
+	const badParity = structuredClone(realCfg);
+	badParity.capabilityTiers.balanced.default = 'gpt-5.4';
+	assertFault(tableFaults(badParity, REAL_DIR), 'capabilityTiers', 'CAPABILITY_TIERS');
+
+	// R2-F8: routeThinkingTier disallows gemini-helium on T3 tasks.
+	const t3Helium = modelTable.routeThinkingTier({ tier: 'T3', task: 'security-audit', model: 'antigravity/gemini-helium', floor: SONNET });
+	assert.equal(t3Helium.allowed, false);
+	assert.match(t3Helium.reason, /T3|offload/i);
+	const t1Helium = modelTable.routeThinkingTier({ tier: 'T1', model: 'antigravity/gemini-helium', floor: SONNET });
+	assert.equal(t1Helium.allowed, true);
 });
