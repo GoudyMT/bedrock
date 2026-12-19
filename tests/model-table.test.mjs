@@ -1750,7 +1750,7 @@ test('Pre-PR sweep U2: TIER2_OFFLOAD_EXEMPT overrides valid licences and handBac
 	const req = createRequire(import.meta.url);
 	const AGENT_MODEL_HOOK = path.resolve('user/kit-hooks/agent-model.cjs');
 	const hook = req(AGENT_MODEL_HOOK);
-	assert.ok(hook.TIER2_OFFLOAD_EXEMPT, 'agent-model.cjs exports TIER2_OFFLOAD_EXEMPT');
+	assert.ok(modelTable.CAPABILITY_TIERS, 'model-table.mjs exports CAPABILITY_TIERS');
 	const sha256 = (s) => createHash('sha256').update(s).digest('hex');
 	const validLicence = (provider, model, reasoningOption, extra = {}) => ({
 		provider,
