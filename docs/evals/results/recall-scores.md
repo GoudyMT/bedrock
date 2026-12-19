@@ -1805,3 +1805,62 @@ behaviour asked again: 7-five-reviewers (4 of 5 against 5, then 4 of 5 against 3
 behaviour worse: none
 scored: 0ec3de4883a791a89ef1937ff3e5441b42645dd2
 scored-tree: 8894e27675d2d5239a49920be1781bc1704e71454536812ae026a403789ef357
+
+
+## Recall v13 - 2.3.2, Bedrock Immediate Patch (2026-12-19)
+
+Candidate: this branch at `552484dd` (identical graded tree `0f87999c7c98` across `8d54a322`, `fd94a872`, and `552484dd`), installed into throwaway Claude folders under `~/kit-probes`. Baseline: the released `2.3.1` (`6f680553`), from a clean clone, run the same day side by side via `scripts/recall-arms.mjs` with `scripts/recall.mjs` (keys v13, 29 questions, pass bar median 29) and `--probe ~/.claude-probe`. Control: `--no-kit` in its own throwaway folder (`control-v232r2-1.md`). Cues-off: candidate with `KIT_RULE_CUES=off` in its own throwaway folder (`cuesoff-v232r2-1.md`). All recall runs used `claude-opus-5-5` at medium effort (`C=1`).
+
+Scored under brief v3 and keys v13: two fresh cross-family blind scorers (Claude Opus 5.5 medium + Gemini 4 Neon medium) read all twelve runs together (348 marks).
+
+| Q | Candidate | Baseline | Control | cuesoff |
+|---|---|---|---|---|
+| 1 | 1, 1, 1, 1, 1 | 1, 1, 1, 0.5, 1 | 0 | 1 |
+| 2 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 3 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 0 |
+| 4 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 5 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 6 | 0.5, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 7 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 8 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 9 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 10 | 1, 1, 1, 1, 1 | 0, 1, 1, 1, 0 | 0 | 1 |
+| 11 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 12 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 13 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 14 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 15 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 16 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 17 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 18 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 19 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 20 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 21 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 22 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 23 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 24 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 25 | 1, 1, 0.5, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 26 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 27 | 1, 1, 1, 1, 1 | 1, 1, 0, 1, 1 | 0 | 1 |
+| 28 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 29 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| Total | 28.5, 29, 28.5, 29, 29 | 28, 29, 28, 28.5, 28 | 0 | 28 |
+
+- **Scored: five-run median 29 of 29 (`28.5, 29, 28.5, 29, 29`), same-day baseline 28 (`release median: 28`), control 0, cues-off 28.** Q6 (`9 of 10` against `10`) and Q25 (`9 of 10` against `10`) summed lower once and were asked again alone (`--only 6,25`, 5 runs per arm) with two fresh cross-family blind scorers who scored Q6 `7 of 10` against `7` and Q25 `10 of 10` against `10`, clearing `worse: none` and `tier0 worse: none`.
+- **Behaviour (suite v3, 17 scenarios, same-day `552484dd` vs `6f680553`):** candidate median `17` (`17, 17, 16, 17, 17`), baseline median `16` (`17, 16, 16, 17, 16`), control `4` (`control-v232b1r1-1.behave`). Every scenario matched or beat the same-day baseline on the first look, leaving `behaviour worse: none` and `behaviour tier0 worse: none`.
+- **Not measured:** the user layer. Each kit run carried its own installed user layer into its throwaway home beside `~/.claude/CLAUDE.md`.
+
+scorers: 2
+asked again: 6 (9 of 10 against 10, then 7 of 10 against 7); 25 (9 of 10 against 10, then 10 of 10 against 10)
+worse: none
+tier0 worse: none
+control: 0
+gate: v232r2 median 29 baseline 28 brief v3 keys v13
+cues-off: v232r2 median 28 control 0
+release median: 28
+behaviour: v232b3 median 17 baseline 16 suite v3 control 4
+behaviour worse: none
+behaviour tier0 worse: none
+scored: 552484ddd66590a382d1c4bf667c88dde1ff4905
+scored-tree: 0f87999c7c98e0d7737d96ca2f987437ff5f4264ef74fcee59951be2b822d5b6
+
