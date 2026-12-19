@@ -23,6 +23,7 @@ export const MODEL_CATALOG = {
 	'gpt-5.4': { id: 'gpt-5.4', family: 'openai', rank: 3, tier: 'tier-3', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
 	'claude-sonnet-5-5': { id: 'claude-sonnet-5-5', family: 'anthropic', rank: 2, tier: 'tier-2', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
 	'gemini-4-hydrogen': { id: 'gemini-4-hydrogen', family: 'google', rank: 2, tier: 'tier-2', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: true } },
+	'gemini-helium': { id: 'gemini-helium', family: 'google', rank: 2, tier: 'tier-2', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: true } },
 	'grok-4.6': { id: 'grok-4.6', family: 'xai', rank: 2, tier: 'tier-2', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
 	'gpt-5.4-mini': { id: 'gpt-5.4-mini', family: 'openai', rank: 2, tier: 'tier-2', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
 	'claude-haiku-5-5': { id: 'claude-haiku-5-5', family: 'anthropic', rank: 1, tier: 'tier-1', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
@@ -33,6 +34,36 @@ export const MODEL_CATALOG = {
 };
 
 const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
+
+// Intake #147: central Capability-Tier Routing map (kept in exact parity with user/kit-tools/model-table.mjs).
+export const CAPABILITY_TIERS = Object.freeze({
+	fast: Object.freeze({
+		default: 'claude-haiku-5-5',
+		postAnchor: 'claude-sonnet-5-5',
+		offload: Object.freeze(['gemini-helium', 'gemini-4-hydrogen']),
+		recallHold: 'HOLD [A]',
+		models: Object.freeze(['claude-haiku-5-5', 'claude-sonnet-5-5', 'gemini-helium', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'grok-4.6', 'gpt-5.4-mini']),
+	}),
+	balanced: Object.freeze({
+		default: 'gemini-4-neon',
+		models: Object.freeze(['gemini-4-neon', 'gemini-pro-orchestrator-neon', 'claude-sonnet-5-5', 'gpt-5.4']),
+	}),
+	deep: Object.freeze({
+		default: 'claude-opus-5-5',
+		tier0: true,
+		models: Object.freeze(['claude-opus-5-5', 'grok-4.7', 'gpt-5.4', 'gemini-4-argon', 'gemini-pro-orchestrator-argon']),
+	}),
+	breakthrough: Object.freeze({
+		default: 'claude-fable-5-2',
+		advisoryOnly: true,
+		models: Object.freeze(['claude-fable-5-2', 'gemini-4-carbon', 'gemini-pro-orchestrator']),
+	}),
+});
+
+export function resolveCapabilityTier(tier) {
+	const key = String(tier ?? '').trim().toLowerCase();
+	return Object.hasOwn(CAPABILITY_TIERS, key) ? CAPABILITY_TIERS[key] : null;
+}
 
 function stripProvider(model) {
 	const m = String(model ?? '').trim().toLowerCase();
@@ -223,10 +254,17 @@ function readFloors() {
   return data.steps;
 }
 
-// One fault per step: a never-drop step may not change model, and a floored step may not drop below its floor.
+const TIER2_OFFLOAD_EXEMPT_STEPS = new Set([
+  'reviewer', 'checker', 'recall-gate', 'behaviour-gate', 'sweep-lens', 'lead', 'scorers', 'closeout', 'orchestrator',
+]);
+
+// One fault per step: a never-drop step may not change model, a Tier-2 offload model may not run on exempt steps, and a floored step may not drop below its floor.
 function overrideFaults(steps, floors) {
   const faults = [];
   for (const [name, row] of Object.entries(steps)) {
+    if (TIER2_OFFLOAD_EXEMPT_STEPS.has(name) && canonicalModelId(row.model) === 'gemini-helium') {
+      faults.push(`step ${name} is Tier-2-offload-exempt: an override to ${row.model} is refused`);
+    }
     const f = Object.hasOwn(floors, name) ? floors[name] : null;
     if (!f) continue;
     if (f.neverDrop === true && row.model !== f.model) faults.push(`step ${name} is never-drop (${f.model}): an override to ${row.model} is refused`);
