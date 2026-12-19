@@ -151,7 +151,7 @@
     }
   ],
   "verification": [
-    "All confirmed findings from the 7-role cross-family pre-PR sweep (05f1afb61a17681d) were closed across d24b9120, 35c0b984, 0e060fc4, 6e0364fa, and 86ec53f5.",
+    "Retest commits: retest: 6e0364f update hook, model, and recall parity tests; retest: 86ec53f fix model-table export check and owner-proof why line.",
     "`scripts/test-integrity.mjs`, `scripts/word-check.mjs`, `scripts/order-lint.mjs`, `scripts/coherence-audit.mjs`, and `scripts/ci-install-check.mjs` passed cleanly with zero base-copy compatibility breaks.",
     "Draft PR #98 full 8-shard GitHub Actions unit tests, Windows tests, install checks, strict test checks, and CodeQL passed cleanly."
   ],
