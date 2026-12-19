@@ -140,6 +140,9 @@ const USER = [
 	// S1 C2 (NG #126): a paid model run started from a shell is held to the judgment guard, in the mode its hold names
 	// (hold-mode.cjs, read by the hook). Only a call whose text, quotes and escapes dropped, names a paid CLI starts it.
 	['judgment-guard.cjs', (t, input) => SHELLS.includes(t) && PAID_HINT.test(JSON.stringify((input && input.tool_input) || {}).replace(/["'`^\\]/g, ''))],
+	// W12 (Intake #145): process-tier shell linter (malformed syntax and missing relative node scripts).
+	// Placed at the END of USER so tier-0 security hooks always run first and merge before shell-lint.
+	['shell-lint.cjs', (t) => SHELLS.includes(t)],
 ];
 const PAID_HINT = /claude|agy|codex|grok|gemini|worker\.mjs/i;
 
@@ -894,6 +897,12 @@ function answers(called) {
 		if (!reads(tool, input)) continue;
 		if (tamperedUserFiles.has(file)) continue;
 		if (file === 'sweep-guard.cjs' && refused()) continue;
+		// F1 (W12): skip shell-lint when the owner's yes covers the command so a rerun never burns yes or re-prompts.
+		if (file === 'shell-lint.cjs' && !isSubagentCaller(called, input)) {
+			try {
+				if (require(path.join(__dirname, 'owner-yes.cjs')).ownerYes(input)) continue;
+			} catch { /* if owner-yes cannot check, shell-lint still runs normally */ }
+		}
 		const where = path.join(hooksDir, file);
 		if (!fs.existsSync(where)) continue;
 		try {

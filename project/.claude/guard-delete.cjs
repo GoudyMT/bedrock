@@ -858,7 +858,7 @@ function check(input) {
 		hookSpecificOutput: {
 			hookEventName: 'PreToolUse',
 			permissionDecision: verdict,
-			permissionDecisionReason: verdict === 'allow' ? yesText(what) : askText(what, input),
+			permissionDecisionReason: verdict === 'allow' ? yesText(what) : `${askText(what, input)}\nSafe alt: keep deletes inside this repo or session temp folder, or run a dry-run first.`,
 		},
 	};
 }

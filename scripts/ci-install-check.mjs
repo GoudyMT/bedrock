@@ -137,7 +137,7 @@ function main(argv) {
 	// Install parity (v2.0.0): the owner-tap tool lands in the Claude folder; the retired shell start script does not.
 	say(fs.existsSync(path.join(home, 'kit-tools', 'kit-approve.cjs')), 'install user landed kit-tools/kit-approve.cjs');
 	// The guard files a hook or a git hook loads by path: missing, each fails closed or goes silent at run time.
-	for (const rel of ['kit-tools/lock-core.cjs', 'kit-tools/spof20-core.cjs', 'kit-hooks/judgment-guard.cjs', 'kit-hooks/agent-model.cjs', 'kit-hooks/test-scope.cjs', 'kit-tools/judgment-guard.mjs', 'kit-tools/event-log.mjs', 'kit-tools/owner-yes.cjs', 'kit-tools/board.mjs']) {
+	for (const rel of ['kit-tools/lock-core.cjs', 'kit-tools/spof20-core.cjs', 'kit-hooks/judgment-guard.cjs', 'kit-hooks/agent-model.cjs', 'kit-hooks/test-scope.cjs', 'kit-hooks/shell-lint.cjs', 'kit-tools/judgment-guard.mjs', 'kit-tools/event-log.mjs', 'kit-tools/owner-yes.cjs', 'kit-tools/board.mjs']) {
 		say(fs.existsSync(path.join(home, ...rel.split('/'))), `install user landed ${rel}`);
 	}
 	// Project guard parity across v2.3.2 edits (guard-outward.cjs, agent-model.cjs, snag-gate.cjs, test-scope.cjs).
@@ -231,6 +231,14 @@ function main(argv) {
 		git(proj, 'update-ref', '-d', 'refs/remotes/origin/main');
 		// The push proof's safe commands are safe for the push guard; another guard may hold one by its own rule. Each
 		// such hold is named here with its reason, and printed, never dropped.
+		const denyReasonOf = (out) => {
+			try {
+				const parsed = JSON.parse(out);
+				const r = parsed && parsed.hookSpecificOutput && parsed.hookSpecificOutput.permissionDecisionReason;
+				if (typeof r === 'string') return r;
+			} catch { /* non-JSON stderr */ }
+			return out;
+		};
 		const OTHER_GUARD = [
 			// task-gate: a commit waits until the session has read the commit rules; this session has read nothing.
 			[/^git commit\b/, /Held: before git commit, read /, 'task-gate holds a commit until the session reads its rules (by design)'],
@@ -245,13 +253,16 @@ function main(argv) {
 			[/^git\s+(?:worktree\s+add|clone)\b/, /Held: .*[Ss]nag|SNAG GATE BLOCK/, 'snag-gate holds cross-worktree work while an armed snag is open (by design)'],
 			// test-scope: wide or unresolved local node --test runs are held until scoped to changed test files (v2.3.2 parity).
 			[/\bnode\b[^\n]*--test\b/, /Owner's yes needed: a local test run|Held: .*test-scope/, 'test-scope holds wide or unresolved local test runs until scoped (by design)'],
+			// shell-lint: only excuse when every ' | '-merged deny reason comes from shell-lint (never mask a Tier-0 denial).
+			[/./, /^Blocked \(shell-lint\):(?:(?! \| (?!Blocked \(shell-lint\):))[\s\S])*$/, 'shell-lint holds malformed shell syntax or missing relative node script paths (by design)'],
 			// agent-model: spawn-model/effort-policy guard parity across v2.3.2 edits (never holds shell PASS commands).
 		];
 		const stopped = [];
 		for (const command of PASS) {
 			const r = call('PowerShell', command);
 			if (!r.held) continue;
-			const named = OTHER_GUARD.find(([cmd, why]) => cmd.test(command) && why.test(r.out));
+			const reason = denyReasonOf(r.out).trim();
+			const named = OTHER_GUARD.find(([cmd, why]) => cmd.test(command) && (why.test(reason) || why.test(r.out)));
 			if (named) console.log(`NOTE  ${command}: held by ${named[2]}`);
 			else stopped.push(`${command}\n        ${r.out.split('\n')[0].slice(0, 200)}`);
 		}

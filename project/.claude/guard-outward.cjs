@@ -1969,7 +1969,7 @@ function check(input) {
 		// PR text and repo names are held before any yes or bound is weighed: a failing one goes out with neither.
 		if (/^gh (pr (create|new|edit)|repo (create|rename))$/.test(reason) || (reason === 'gh api with a write method' && /\/pulls\b/.test(command))) {
 			const fault = outwardTextFault(input);
-			if (fault) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: heldText(fault) } };
+			if (fault) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `${heldText(fault)}\nSafe alt: fix the PR body file or title and re-run its audit before retrying.` } };
 		}
 		if (reason === 'gh pr create' && boundedPr(input)) reason = '';
 		if (reason && !BYPASS.has(reason) && !HELD.has(reason) && !input.agent_id) {
@@ -1996,19 +1996,19 @@ function check(input) {
 	const act = !plain ? '' : input.tool_name === 'PowerShell' ? `$env:KIT_PUSH_APPROVED='1'; ${command.trim()}` : `KIT_PUSH_APPROVED=1 ${command.trim()}`;
 	const lead = /a push to (main|master) is outside/.test(what) ? "Only if this is a new repo's first push" : 'To run it';
 	const text = HELD.has(reason)
-		? heldText(`${reason === 'a command too long to read' ? 'the command is too long for the guard to read' : 'the guard could not read this command'}, so it does not run. Shorten or split it; anything else is the owner's own, in their own terminal`)
+		? `${heldText(`${reason === 'a command too long to read' ? 'the command is too long for the guard to read' : 'the guard could not read this command'}, so it does not run. Shorten or split it; anything else is the owner's own, in their own terminal`)}\nSafe alt: shorten or split the command, or run it in your own terminal.`
 		: reason === 'a write to main that runs no pre-push hook'
-		? neverText("a write to main, master or the default branch that runs no pre-push hook; main takes a PR, and a tool pushes there only as a new repo's first push, by git push. Open a PR instead")
+		? `${neverText("a write to main, master or the default branch that runs no pre-push hook; main takes a PR, and a tool pushes there only as a new repo's first push, by git push. Open a PR instead")}\nSafe alt: push a feature branch and open a PR.`
 		: reason === MARKERS
-		? neverText("clearing the AI shell's markers, or setting the owner's push marker KIT_OWNER_PUSH, is a gate bypass; the sweep approvals and install take a shell with no markers for the owner's own terminal, and the pre-push hook lets the owner's push marker past its bound. Run the command with the markers in place and no owner marker; anything else is the owner's own, in their own terminal")
+		? `${neverText("clearing the AI shell's markers, or setting the owner's push marker KIT_OWNER_PUSH, is a gate bypass; the sweep approvals and install take a shell with no markers for the owner's own terminal, and the pre-push hook lets the owner's push marker past its bound. Run the command with the markers in place and no owner marker; anything else is the owner's own, in their own terminal")}\nSafe alt: keep AI shell markers set and drop KIT_OWNER_PUSH.`
 		: reason === RECORD_WRITE
-		? neverText('running the yes-record writer owner-yes.cjs --record; the owner writes a yes record by typing a name at their own terminal, never through a tool')
+		? `${neverText('running the yes-record writer owner-yes.cjs --record; the owner writes a yes record by typing a name at their own terminal, never through a tool')}\nSafe alt: owner runs owner-yes.cjs --record in their own terminal.`
 		: reason === SNAG_TAMPER
-		? neverText('running snag-gate.cjs clear/record or modifying kit-hook-snag.json; only git hooks manage the snag latch, never a tool command')
+		? `${neverText('running snag-gate.cjs clear/record or modifying kit-hook-snag.json; only git hooks manage the snag latch, never a tool command')}\nSafe alt: let git hooks manage kit-hook-snag.json, or ask the owner.`
 		: BYPASS.has(reason)
-		? neverText(`${reason === 'git with its hooks skipped' ? 'skipping the git hooks' : reason === 'git with its kit.role changed' ? 'setting git kit.role' : 'moving the git hooks path'} is a gate bypass; it switches off the checks the owner's yes relies on. Fix what the hook reports; a skip is the owner's own, in their own terminal`)
+		? `${neverText(`${reason === 'git with its hooks skipped' ? 'skipping the git hooks' : reason === 'git with its kit.role changed' ? 'setting git kit.role' : 'moving the git hooks path'} is a gate bypass; it switches off the checks the owner's yes relies on. Fix what the hook reports; a skip is the owner's own, in their own terminal`)}\nSafe alt: fix what the git hook reports instead of skipping hooks.`
 		: verdict === 'allow' && viaRecord ? `Owner's yes given by a yes record from the owner's terminal, for this exact act and head, once: ${what}.`
-		: verdict === 'allow' ? yesText(what) : askText(what, input, act, lead);
+		: verdict === 'allow' ? yesText(what) : `${askText(what, input, act, lead)}\n${input.agent_id ? 'Safe alt: name it in your report to the lead.' : "Safe alt: run on a feature branch, or use AskUserQuestion for owner's yes."}`;
 	const output = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: verdict, permissionDecisionReason: text } };
 	// The reason is shown to the user; added context is what reaches Claude.
 	if (prNote) output.hookSpecificOutput.additionalContext = prNote;
