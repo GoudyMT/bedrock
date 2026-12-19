@@ -1,0 +1,259 @@
+{
+  "version": "2.3.3",
+  "date": "2026-12-19",
+  "level": "patch",
+  "buildTitle": "Guard Hints and Recall",
+  "brand": "Bedrock",
+  "area": "Hook hints, shell linter, capability-tier routing, and recall guardrails",
+  "title": "feat: hook hints, shell linter, tier map & recall split (v2.3.3)",
+  "headline": "Adds actionable hook hints, a process-tier shell linter, central capability-tier routing with Gemini Helium Tier-2 offload, and recall gate guardrails with direct spend tracking.",
+  "alignment": "Delivers all three locked immediate-patch scopes across 42 disjoint files with zero new dependencies, fail-closed guards, and strict security-role exemptions.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "card": {
+    "brief": "Bedrock v2.3.3 adds safe-alternative hook hints, a log-mode shell linter, and a 20-model capability-tier map with Gemini Helium offload. It also adds tree-hashed recall caps, fail-closed diff-scoping, and direct spend logs.",
+    "areas": [
+      {
+        "title": "Actionable Hook Hints and Shell Linter",
+        "what": "Appends short safe-alternative hints to core guard denials without altering predicates, and adds a process-tier shell linter in log mode to catch malformed syntax and missing script paths early.",
+        "why": "Clear recovery hints cut wasted retries on blocked commands while keeping every security check untouched and fail-closed.",
+        "before": "Guard denials gave minimal recovery guidance and malformed shell commands ran until the shell failed.",
+        "after": "Core guards include concise safe alternatives within strict byte limits and the shell linter flags bad syntax in log mode after security hooks.",
+        "impact": "Reduces command retry loops while keeping zero regression in security guard coverage."
+      },
+      {
+        "title": "Capability-Tier Map and Gemini Helium Offload",
+        "what": "Registers Gemini Helium as a Tier-2 offload model and resolves fast, balanced, deep, and breakthrough tiers from one central 20-model routing table with pricing parity.",
+        "why": "Centralizing tier resolution removes scattered model strings and lets routine Tier-2 work offload safely while keeping security, hostile, and recall roles exempt.",
+        "before": "Model lists held 19 entries without a unified capability-tier map or Gemini Helium offload option.",
+        "after": "A single 20-model table drives capability-tier routing and Tier-2 offload while enforcing strict exemptions for high-trust roles.",
+        "impact": "Protects top-tier quota on routine work without weakening security or recall model floors."
+      },
+      {
+        "title": "Recall Guardrails, Soak Gate, and Spend Telemetry",
+        "what": "Keys recall burn caps and single-sweep locks on the graded tree hash, wires 24-hour base cache reuse, adds fail-closed diff-scoping, gates 50/50 split planning on a 10-run soak, and emits deduped spend rows.",
+        "why": "Prevents empty-commit cap bypasses, cuts redundant recall cost safely, and tracks exact spend outside throwaway worktrees.",
+        "before": "Burn caps keyed on commit hashes, base reuse stayed unwired, and recall spend lacked a dedicated deduplicated log.",
+        "after": "Tree-hashed caps, surgical reruns, fail-closed diff-scoping, soak-gated split planning, and regular-file direct spend logs run cleanly.",
+        "impact": "Hardens recall cost controls and prepares post-soak 50/50 split runs with zero mixed-model comparisons."
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Test count",
+        "before": 3814,
+        "after": 3833,
+        "unit": "tests",
+        "basis": "measured",
+        "source": "draft-counts receipt"
+      },
+      {
+        "name": "Model catalog entries",
+        "before": 19,
+        "after": 20,
+        "unit": "models",
+        "basis": "measured",
+        "source": "model table parity tests"
+      },
+      {
+        "name": "Hook tier entries",
+        "before": 27,
+        "after": 28,
+        "unit": "hooks",
+        "basis": "measured",
+        "source": "hook-tiers parity tests"
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: Bedrock v2.3.3 Guard Hints and Recall overview across hook hints, 20-model tier map, and recall guardrails",
+        "src": "https://github.com/GoudyMT/bedrock/raw/d28b148b8e1a8222c04e907c16c946f61842fac0/docs/visuals/v2.3.3-patch-overview.svg",
+        "look": "Summarizes the hook hints, shell linter, 20-model capability-tier map, and recall guardrails shipped in v2.3.3."
+      }
+    ]
+  },
+  "items": [
+    {
+      "id": "hook-hints-shell-lint-and-holds-gate",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds `user/kit-hooks/shell-lint.cjs` in `project/.claude/guard.cjs` (log mode in `holds.json`), central `CAPABILITY_TIERS` with `antigravity/gemini-helium` Tier-2 offload, direct recall spend rows, and soak-gated 50/50 split planning.",
+      "evidence": "user/kit-hooks/shell-lint.cjs, project/.claude/guard.cjs, user/kit-hooks/holds.json, scripts/ci-install-check.mjs, user/kit-tools/model-table.mjs, project/.claude/model-override.mjs, user/kit-hooks/agent-model.cjs, kit.config.json, user/kit-hooks/prices.cjs, scripts/recall.mjs, scripts/recall-score.mjs, scripts/recall-behave.mjs, scripts/recall-api-runner.mjs, scripts/recall-gate.mjs",
+      "where": "Shell linter, capability-tier routing, and recall spend/split modules",
+      "before": "No process-tier shell linter existed, the model catalog held 19 entries without a central capability-tier map or Gemini Helium offload, and recall runs lacked direct spend logging and soak-gated 50/50 split planning",
+      "after": "shell-lint.cjs runs last in USER in log mode, a 20-model central capability-tier map routes Tier-2 offload with strict security/recall exemptions, and recall scripts emit deduped spend rows with soak-gated Arm 4-Split planning",
+      "tests": [
+        "tests/shell-lint.test.mjs::W12 shell-lint blocks malformed syntax and missing node ./x paths with <=128 B pure ASCII hints and no updatedInput",
+        "tests/shell-lint.test.mjs::C3_W12_ORDERING: shell-lint is last in USER, merges after tier-0 with |, skips for owner-approved lead, and denies subagent",
+        "tests/shell-lint.test.mjs::C5_HOLDS_GATE_FAIL_CLOSED: holds.json keeps agent-model/effort-policy at log, hold-mode fails closed, and validateShadowRow rejects bad rows",
+        "tests/model-table.test.mjs::U2 registers antigravity/gemini-helium as Tier-2 offload, exports CAPABILITY_TIERS parity, prices.cjs row, and enforces exemptions",
+        "tests/model-override.test.mjs::installed model-override check accepts antigravity/gemini-helium at tier-2 floor and refuses it on exempt steps",
+        "tests/recall-spend.test.mjs::W13 buildRecallSpendRow produces <=400 B pure ASCII row with rowSha256 and prices.cjs usd",
+        "tests/recall-spend.test.mjs::S2->S3 recall-gate evaluateRecallSoakGates gates 3N+2O on 10 clean neon-split runs + planted regressions and rollback file"
+      ]
+    },
+    {
+      "id": "actionable-hook-hints-and-recall-guardrails",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Appends `\\nSafe alt: ...` hints to core guard hooks with zero predicate drift, and updates recall scripts with tree-hashed burn caps, 24h base reuse, surgical reruns, fail-closed diff-scoping, and `C=4` async pooling.",
+      "evidence": "project/.claude/owner-proof.cjs, project/.claude/guard-delete.cjs, user/kit-hooks/edit-fence.cjs, project/.claude/guard-outward.cjs, scripts/recall.mjs, scripts/recall-score.mjs, scripts/recall-behave.mjs, scripts/recall-api-runner.mjs",
+      "where": "Core guard hooks and recall runners",
+      "before": "Guard denials lacked safe-alternative hints, recall burn caps keyed on headSha, base cache reuse was unwired, and recall-behave ran serially without nested tool disallow",
+      "after": "Core guard hooks append Safe alt hints with zero predicate drift, and recall runners enforce gradedTreeHash burn caps, <=24h base reuse, surgical reruns, nested tool disallow, mandatory removeProbe, C=4 pooling, and fail-closed diff-scoping",
+      "tests": [
+        "tests/owner-proof.test.mjs::owner-proof appends Safe alt hints while preserving Never by a tool prefix",
+        "tests/guards-hold.test.mjs::guard-delete and guard-outward append Safe alt hints while preserving denial prefixes",
+        "tests/kit-hooks.test.mjs::edit-fence denials stay <=128 B pure ASCII and include Safe alt hint",
+        "tests/shell-lint.test.mjs::C1_TIER0_PARITY: shipped built hooks preserve denial prefixes, Safe alt hints, subagent guidance, and 128 B non-ASCII clamping",
+        "tests/kit-recall.test.mjs::S0/S1/S3 gradedTreeHash burn cap, 1-sweep lock, fail-closed diff-scoping, and Arm 4-Split",
+        "tests/recall-spend.test.mjs::S0 recall-score resolveBaseReuse enforces <=24h TTL and 1/1 daily + 1/2 same-day only (NO 1/3)",
+        "tests/recall-behave.test.mjs::U3 recall-behave disallows Agent, extracts deduped W13 spend, and runs C=4 pool with mandatory removeProbe",
+        "tests/recall-api-runner.test.mjs::U3 recall-api-runner extracts Google usageMetadata with char/4 fallback and emits W13 spend row",
+        "tests/gate-seen-twice.test.mjs::U3 recall-score baseCacheTtl never exceeds 24h and emitScoreSpend writes W13 row"
+      ]
+    },
+    {
+      "id": "sweep-hardening-parser-exemptions-and-spend-dedup",
+      "kind": "fixed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Hardens `shell-lint.cjs` parser controls for benign Bash/PowerShell forms and lead/worker co-display, enforces `TIER2_OFFLOAD_EXEMPT` overrides across all offload paths, and deduplicates recall spend rows by `sessionId`.",
+      "evidence": "user/kit-hooks/shell-lint.cjs, project/.claude/guard.cjs, user/kit-hooks/agent-model.cjs, user/kit-tools/model-table.mjs, scripts/recall.mjs, scripts/recall-behave.mjs, scripts/recall-gate.mjs",
+      "where": "Shell linter parser, Tier-2 exemption enforcement, and recall spend deduplication",
+      "before": "Edge-case shell quotes, licence/handBack bypasses, and duplicate or symlinked spend rows could slip past initial checks",
+      "after": "Benign shell forms stay allowed with zero false positives, Tier-2 exemptions override all offload paths fail-closed, and recall spend rows deduplicate by sessionId under strict regular-file checks",
+      "tests": [
+        "tests/shell-lint.test.mjs::W12 shell-lint allows benign F2 controls and parser edge cases (fpDelta === 0)",
+        "tests/model-table.test.mjs::Pre-PR sweep U2: TIER2_OFFLOAD_EXEMPT overrides valid licences and handBack, enforces in log mode and create_threads, fixes isGuardPath, wires RANK1_STEPUP_OFFLOAD, and validates offload/capabilityTiers",
+        "tests/recall-spend.test.mjs::W13 emitRecallSpendRow denies secret, non-ASCII, >400 B, symlink, hardlink, and duplicate sessionId"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Keep shell-lint.cjs at mode log in holds.json alongside model and effort policies",
+      "why": "Graduating hooks from log to enforce requires clean soak evidence and explicit owner confirmation without regressing live sessions."
+    },
+    {
+      "decision": "Keep Tier-0, security, hostile, and recall roles strictly exempt from Gemini Helium Tier-2 offload",
+      "why": "Offloading routine Tier-2 work saves top-tier quota while preserving strict model floors on every high-trust verification role."
+    },
+    {
+      "decision": "Gate Arm 4-Split 50/50 recall behind a 10-run planted-regression soak",
+      "why": "Interim recall remains full deep-tier 5/5 until 10 clean soak runs prove parity, zero leaks, and planted-regression catch agreement."
+    }
+  ],
+  "verification": [
+    "All confirmed findings from the 7-role cross-family pre-PR sweep (05f1afb61a17681d) were closed across d24b9120, 35c0b984, 0e060fc4, 6e0364fa, and 86ec53f5.",
+    "`scripts/test-integrity.mjs`, `scripts/word-check.mjs`, `scripts/order-lint.mjs`, `scripts/coherence-audit.mjs`, and `scripts/ci-install-check.mjs` passed cleanly with zero base-copy compatibility breaks.",
+    "Draft PR #98 full 8-shard GitHub Actions unit tests, Windows tests, install checks, strict test checks, and CodeQL passed cleanly."
+  ],
+  "upgrading": "Run `install user` from the tagged `v2.3.3` release copy first, then `install project` in each project to pick up v2.3.3.",
+  "limits": "Windows lacks `O_NOFOLLOW`/`openat`, so regular-file and hardlink checks guard against static symlinks, junctions, and hardlinks on direct spend logs; 50/50 split recall remains inactive until the 10-run soak completes.",
+  "tests": {
+    "before": 3814,
+    "after": 3833,
+    "flips": "targeted suites pass locally; CI runs the full 8-shard matrix"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.3.3 adds actionable hook hints, a log-mode shell linter, central capability-tier routing with Gemini Helium offload, and hardened recall guardrails.",
+    "items": [
+      "Safe-alternative hints on core guard denials with zero predicate drift, plus a process-tier shell linter in log mode.",
+      "Central 20-model capability-tier routing with Gemini Helium Tier-2 offload and strict security and recall exemptions.",
+      "Tree-hashed recall burn caps, 24-hour base reuse, fail-closed diff-scoping, soak-gated 50/50 split planning, and deduped spend telemetry."
+    ],
+    "safety": "Zero new dependencies, log-mode shell linting, strict high-trust offload exemptions, regular-file spend logs, and an armed recall gate.",
+    "visualCaption": "Overview of Bedrock v2.3.3 hook hints, shell linter, 20-model capability-tier map, and recall guardrails."
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive)",
+    "commit": "d28b148b8e1a8222c04e907c16c946f61842fac0",
+    "report": "reports/sweeps/2026-12-19-v2.3.3.md",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Direct recall spend rows redact secrets, enforce 400 B pure ASCII regular-file checks, and refuse symlinks, junctions, and hardlinks."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; pure Node built-ins only; v2.3.2 base-copy compatibility verified."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across hooks, scripts, docs, and tests; licenses unchanged."
+      },
+      {
+        "name": "Code security",
+        "result": "All high security findings from the 7-role cross-family sweep closed across d24b9120, 35c0b984, 0e060fc4, and 6e0364fa."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "All 5 benign shell controls, Tier-2 exemption overrides, tree-hashed burn caps, soak gates, and spend deduplication pinned by unit tests."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 4,
+      "medium": 0,
+      "low": 0
+    },
+    "fixes": [
+      {
+        "id": "fix-H1",
+        "finding": "H1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Enforce TIER2_OFFLOAD_EXEMPT over valid licences, handBack, log mode, and create_threads in the model-policy hook",
+        "commit": "35c0b984",
+        "test": "tests/model-table.test.mjs::Pre-PR sweep U2: TIER2_OFFLOAD_EXEMPT overrides valid licences and handBack, enforces in log mode and create_threads, fixes isGuardPath, wires RANK1_STEPUP_OFFLOAD, and validates offload/capabilityTiers"
+      },
+      {
+        "id": "fix-H2",
+        "finding": "H2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Fix `isGuardPath` matching, wire `RANK1_STEPUP_OFFLOAD`, and validate offload and `CAPABILITY_TIERS` parity across `model-table.mjs` and `model-override.mjs`",
+        "commit": "35c0b984",
+        "test": "tests/model-table.test.mjs::U2 registers antigravity/gemini-helium as Tier-2 offload, exports CAPABILITY_TIERS parity, prices.cjs row, and enforces exemptions"
+      },
+      {
+        "id": "fix-H3",
+        "finding": "H3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Harden `shell-lint.cjs` parser edge cases, `guard.cjs` owner-yes skip for lead vs worker, and `edit-fence.cjs` 128 B pure ASCII clamping",
+        "commit": "d24b9120",
+        "test": "tests/shell-lint.test.mjs::C1_TIER0_PARITY: shipped built hooks preserve denial prefixes, Safe alt hints, subagent guidance, and 128 B non-ASCII clamping"
+      },
+      {
+        "id": "fix-H4",
+        "finding": "H4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Harden `gradedTreeHash` 1-sweep lock, fail-closed diff-scoping, 10-run soak graduation, and `sessionId`-deduped `recall-spend.jsonl` regular-file checks",
+        "commit": "0e060fc4",
+        "test": "tests/recall-spend.test.mjs::W13 emitRecallSpendRow denies secret, non-ASCII, >400 B, symlink, hardlink, and duplicate sessionId"
+      }
+    ],
+    "deferred": [
+      "`scripts/kit.mjs:1127` legacy single-vendor `rank()` in `modelOverrideGate` (outside locked scope; tracked for follow-up)",
+      "`user/skills/pre-pr-sweep/approve.mjs:821-826` rank-2 `gemini-helium` on non-`TOP_ONLY` sweep roles (outside locked scope; tracked for follow-up)"
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "version": "2.3.3",
+  "defaultFlips": [],
+  "deprecatedFlags": [],
+  "requiredCmdUpdates": [
+    "Install user from the tagged v2.3.3 release copy to bundle shell-lint.cjs, updated hook hints, and the 20-model capability-tier table",
+    "Direct recall spend rows write fail-open to ~/.kit-telemetry/recall-spend.jsonl with sessionId deduplication and regular-file checks"
+  ],
+  "noDefaultFlipReason": "All v2.3.3 changes keep prior user-facing defaults intact: shell-lint starts in log mode in holds.json, agent-model and effort-policy remain at log mode, gemini-helium offload keeps Tier-0, security, hostile, and recall roles strictly exempt, and Arm 4-Split 50/50 recall remains gated on the 10-run planted-regression soak with interim Opus 5/5."
+}
