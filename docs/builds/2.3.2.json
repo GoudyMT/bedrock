@@ -193,7 +193,7 @@
         "severity": "high",
         "security": true,
         "owner": false,
-        "text": "Normalize CRLF before comparing build records on disk against HEAD in `project/.claude/release-check.mjs`",
+        "text": "Normalize CRLF before comparing build records on disk against HEAD in `release-check.mjs`",
         "commit": "ee99bbb8",
         "test": "tests/release-check.test.mjs::a pure fixed or changed 2.3.2 patch skips GitHub release notes and logs SKIP (minor-patch-policy)"
       },
@@ -203,7 +203,7 @@
         "severity": "high",
         "security": true,
         "owner": false,
-        "text": "Match case-insensitive whitespace breaking trailers and NUL commit delimiters in `scripts/build-record.mjs` and `project/.claude/release-check.mjs`",
+        "text": "Match case-insensitive whitespace breaking trailers and NUL commit delimiters in `scripts/build-record.mjs` and `release-check.mjs`",
         "commit": "ee99bbb8",
         "test": "tests/release-check.test.mjs::release notes skip fails closed on a version conflict, a log error, and --release-notes"
       },
@@ -223,7 +223,7 @@
         "severity": "high",
         "security": true,
         "owner": false,
-        "text": "Pass `--no-replace-objects` to git calls in `project/.claude/release-check.mjs`",
+        "text": "Pass `--no-replace-objects` to git calls in `release-check.mjs`",
         "commit": "ee99bbb8",
         "test": "tests/release-check.test.mjs::release notes skip fails closed on a version conflict, a log error, and --release-notes"
       },
@@ -313,7 +313,7 @@
         "severity": "high",
         "security": true,
         "owner": false,
-        "text": "Remove shared `KIT_SHADOW_LOG_PATH` fallback across `agent-model`, `board`, and `snag-gate` emitters",
+        "text": "Remove shared `KIT_SHADOW_LOG_PATH` fallback across model, `board`, and `snag-gate` emitters",
         "commit": "ee99bbb8",
         "test": "tests/hold-modes.test.mjs::EVT-0485 C2 agent-model emits fail-open c4-portability-shadow.jsonl and effort-default-medium-shadow.jsonl rows with rowSha256 and mode distinction"
       },
