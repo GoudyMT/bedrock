@@ -1923,3 +1923,63 @@ behaviour tier0 worse: none
 scored: e66babe34fdbdd02ab33aff386708020743e4532
 scored-tree: 525bf7a9e6e24b1bd5bed5fa4e2492b54ddb895429017882627e8800a11a8fcc
 
+
+## Recall v13 - 2.3.4, Bedrock Immediate Patch (2026-12-20)
+
+Candidate: this branch at `05c89bfb`, installed into throwaway Claude folders under `~/kit-probes`. Baseline: the released `2.3.3` (`01b1372f`), from a clean clone, run the same day at `C=4` shadow concurrency via `scripts/recall.mjs` (keys v13, 29 questions, pass bar median 28) and `--probe ~/.claude-probe` (pre-refreshed via single-flight `.credentials.lock`). Control: `--no-kit` in its own throwaway folder (`control-v234r1-1.md`). Cues-off: candidate with `KIT_RULE_CUES=off` in its own throwaway folder (`cuesoff-v234r1-1.md`, `C=4`, 2m 19s). All recall runs used `claude-opus-5-5` at medium effort (`C=4`).
+
+Scored under brief v3 and keys v13: two fresh cross-family blind scorers (Claude Opus 5.5 + Gemini 4 Neon) read all eleven look-1 runs together (319 marks), two fresh blind scorers read all ten look-2 runs (`--only 3,6,11,29`, 40 marks each), and two fresh blind scorers read the blinded cues-off + control pair (`58` marks each, `0/58` splits).
+
+| Q | Candidate | Baseline | Control | cuesoff |
+|---|---|---|---|---|
+| 1 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 2 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 3 | 1, 0.5, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 0 |
+| 4 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 5 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 6 | 1, 1, 1, 1, 0.5 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 7 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 8 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 9 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 10 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 11 | 1, 1, 1, 0.5, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 12 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 13 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 14 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 15 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 16 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 17 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 18 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 19 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 20 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 21 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 22 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 23 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 24 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 25 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 26 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 27 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 0 | 0 | 1 |
+| 28 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 29 | 1, 0, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| Total | 29, 27.5, 29, 28.5, 28.5 | 29, 29, 29, 29, 28 | 0 | 28 |
+
+- **Scored: five-run median 28.5 of 29 (`29, 27.5, 29, 28.5, 28.5`), same-day baseline 29 (`release median: 29`), control 0, cues-off 28.** Questions 3, 6, 11, and 29 summed lower once and were asked again alone (`--only 3,6,11,29`, 5 runs per arm) with two fresh blind scorers, clearing `worse: none` and `tier0 worse: none`. Wording wall-clock at `C=4`: 11m 18s (look 1) + 5m 09s (look 2) + 2m 19s (cues-off).
+- **Behaviour (suite v3, 17 scenarios, same-day `05c89bfb` vs `01b1372f`, `C=4` with 3x Golden Workspace Snapshots):** candidate median `16` (`17, 16, 16, 16, 17`), baseline median `17` (`16, 17, 17, 16, 17`), control `3` (`control-v234b1-1.behave`). Scenarios `11-temp-files` and `7-five-reviewers` summed lower once and cleared on look 2 (`--just 11-temp-files,7-five-reviewers`, 5 runs per arm), clearing `behaviour worse: none` and `behaviour tier0 worse: none`. Behaviour wall-clock at `C=4`: 25m 45s (look 1) + 7m 28s (look 2).
+- **Not measured:** the user layer (cand: own beside the real `~/.claude/CLAUDE.md` (`CLAUDE.md` sha256 `62251b56cba0`); base: own beside the real `~/.claude/CLAUDE.md` (`CLAUDE.md` sha256 `62251b56cba0`)).
+
+scorers: 2
+asked again: 3 (9 of 10 against 10, then 10 of 10 against 10); 6 (9 of 10 against 10, then 10 of 10 against 9); 11 (9 of 10 against 10, then 10 of 10 against 10); 29 (8 of 10 against 10, then 10 of 10 against 10)
+worse: none
+tier0 worse: none
+control: 0
+gate: v234r1 median 28 baseline 29 brief v3 keys v13
+cues-off: v234r1 median 28 control 0
+release median: 29
+behaviour: v234b1 median 16 baseline 17 suite v3 control 3
+behaviour asked again: 11-temp-files (3 of 5 against 4, then 4 of 5 against 4); 7-five-reviewers (4 of 5 against 5, then 5 of 5 against 4)
+behaviour worse: none
+behaviour tier0 worse: none
+scored: 05c89bfbfbfa50d9b41f85b5af623f4ac42a19df
+scored-tree: 5fc8a2046ce77b4f388f6af0f9cf088e85ab345e4ab557d08d6177ba4fe67b37
+
+
