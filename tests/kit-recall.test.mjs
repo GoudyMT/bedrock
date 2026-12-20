@@ -2467,12 +2467,13 @@ test('U4 Intake #133 recall breaker M1..M7: preflight exit 4, HEAD_BURN_CAP=400,
       cli: 'claude',
       noKit: false,
     }), /is not a released kit install/);
-    // M2 boundary: exit 4 strictly when !booked && spawnedCalls === 0.
+    // M2 + NG #308 boundary: exit 4 when !booked && spawnedCalls === 0, or 0-spawn, or auth expiry; post-spawn non-auth failure trips breaker.
     const pre = r.classifyPreflightExit({ booked: false, spawnedCalls: 0, error: new Error('not logged in') });
     assert.deepEqual([pre.code, pre.exitCode, pre.tripBreaker], ['PREFLIGHT_LOCAL', 4, false]);
-    const postBook = r.classifyPreflightExit({ booked: true, spawnedCalls: 0, error: new Error('not logged in') });
-    assert.notEqual(postBook.exitCode, 4);
-    assert.equal(postBook.tripBreaker, true);
+    const postBookZeroSpawn = r.classifyPreflightExit({ booked: true, spawnedCalls: 0, error: new Error('local setup fail') });
+    assert.equal(postBookZeroSpawn.code, 'PREFLIGHT_LOCAL');
+    assert.equal(postBookZeroSpawn.exitCode, 4);
+    assert.equal(postBookZeroSpawn.tripBreaker, false);
     const postSpawn = r.classifyPreflightExit({ booked: false, spawnedCalls: 1, error: new Error('ETIMEDOUT') });
     assert.notEqual(postSpawn.exitCode, 4);
     assert.equal(postSpawn.tripBreaker, true);
@@ -2527,7 +2528,7 @@ test('U4 Intake #133 recall breaker M1..M7: preflight exit 4, HEAD_BURN_CAP=400,
     assert.equal(parsed.resume, true);
     assert.equal(path.resolve(parsed.outDir), path.resolve(outDir));
     assert.equal(parsed.concurrency, 4);
-    assert.throws(() => r.parseRunArgs(['cand-1', '--concurrency', '7']), /concurrency/i, 'NG #201: C > 6 refused');
+    assert.throws(() => r.parseRunArgs(['cand-1', '--concurrency', '9']), /concurrency/i, 'Intake #150: C > 8 refused');
     assert.throws(() => r.parseRunArgs(['cand-1', '--concurrency', '0']), /concurrency/i, 'C < 1 refused');
 
     // M6: reserveQuota + monotonic actualSpawnedCalls reconcile.
@@ -2698,7 +2699,7 @@ test('U4 EVT-0416/0418 P1: gate-anchors seatLicences[], calibrated auto-default,
     assert.ok(seenDirs.size >= 2, 'slots use distinct isolated config dirs');
     assert.match(lines[0], /^## 1\. Question 1$/);
     assert.match(lines[50], /^## 6\. Question 6$/);
-    await assert.rejects(() => r.askAllPool({ qs, projectDir: kitTemp.makeTemp('u4-pool-bad-'), concurrency: 7, runAsync: async () => ({ status: 0, stdout: 'x', stderr: '' }) }), /concurrency/i, 'NG #201: C > 6 rejected');
+    await assert.rejects(() => r.askAllPool({ qs, projectDir: kitTemp.makeTemp('u4-pool-bad-'), concurrency: 9, runAsync: async () => ({ status: 0, stdout: 'x', stderr: '' }) }), /concurrency/i, 'Intake #150: C > 8 rejected');
 
     // Dual soak gate check in recall-gate.mjs.
     const { dir, base } = seededAnchorsRepo();
