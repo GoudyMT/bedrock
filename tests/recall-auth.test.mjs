@@ -422,3 +422,14 @@ test('U1 recall-auth singleFlightRefreshCredentials serializes <60m refresh, wri
 	});
 	assert.deepEqual([noExt.ok, noExt.code, noExt.exitCode, noExt.strikes], [false, 'PREFLIGHT_LOCAL', 4, 0]);
 });
+
+// why: catches V235 agy.exe cutover regression where google probe auth falls back to oauth_creds.json instead of agy login --status
+test('V235 U1 recall-auth google probe uses agy login --status and rejects oauth_creds.json', async () => {
+	const mod = await loadAuth();
+	const dir = kitTemp.makeTemp('recall-auth-agy-');
+	fs.writeFileSync(path.join(dir, 'oauth_creds.json'), JSON.stringify({ access_token: 'tok', refresh_token: 'rt' }));
+	const bad = mod.readProbeExpiry(dir, 'google', { spawn: () => ({ status: 1, stdout: '', stderr: 'not logged in' }) });
+	assert.deepEqual([bad.ok, bad.code, bad.exitCode, bad.strikes], [false, 'PREFLIGHT_LOCAL', 4, 0]);
+	const good = mod.readProbeExpiry(dir, 'google', { spawn: () => ({ status: 0, stdout: 'ok', stderr: '' }) });
+	assert.deepEqual([good.ok, good.exitCode, good.loginFile, good.needsRefresh], [true, 0, null, false]);
+});

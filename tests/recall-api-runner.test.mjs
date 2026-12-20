@@ -612,3 +612,20 @@ test('U3 recall-api-runner extracts Google usageMetadata with char/4 fallback an
 	assert.ok(fbRow.inputTokens > 0 && fbRow.outputTokens > 0);
 	assert.match(fbRow.rowSha256, /^[0-9a-f]{64}$/);
 });
+
+// why: guards rule:security-standards - recall-api-runner FORBIDDEN_ENV_PREFIXES scrubs ANTIGRAVITY_* and AGY_* alongside GEMINI_HOME and GEMINI_CLI_HOME
+test('V235 U1 recall-api-runner FORBIDDEN_ENV_PREFIXES scrubs ANTIGRAVITY_* and AGY_* alongside GEMINI_CLI_HOME', async () => {
+	const mod = await loadRunner();
+	assert.ok(Array.isArray(mod.FORBIDDEN_ENV_PREFIXES), 'exports FORBIDDEN_ENV_PREFIXES');
+	assert.ok(mod.FORBIDDEN_ENV_PREFIXES.includes('ANTIGRAVITY_'));
+	assert.ok(mod.FORBIDDEN_ENV_PREFIXES.includes('AGY_'));
+	const iso = kitTemp.makeTemp('recall-api-agy-env-');
+	const out = mod.buildIsolatedEnv({
+		isoTmpDir: iso,
+		baseEnv: { PATH: 'p', ANTIGRAVITY_AGENT: '1', AGY_TEST_VAR: 'tok', GEMINI_HOME: 'g', GEMINI_CLI_HOME: 'gc' },
+	});
+	assert.equal(Object.hasOwn(out, 'ANTIGRAVITY_AGENT'), false);
+	assert.equal(Object.hasOwn(out, 'AGY_TEST_VAR'), false);
+	assert.equal(Object.hasOwn(out, 'GEMINI_HOME'), false);
+	assert.equal(Object.hasOwn(out, 'GEMINI_CLI_HOME'), false);
+});

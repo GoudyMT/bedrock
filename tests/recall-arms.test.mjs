@@ -424,6 +424,7 @@ assert.equal(typeof (await import(U5_ARMS_URL)).recallArmEnvForProvider, 'functi
 const U5_PROVIDERS = ['anthropic', 'google', 'openai', 'xai'];
 const U5_KEYS = ['ANTHROPIC' + '_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY'];
 const u5Env = () => ({ PATH: 'p', ...Object.fromEntries(U5_KEYS.map((k) => [k, `fixture-${k.toLowerCase()}`])), CLAUDE_CODE_OAUTH_TOKEN: 'fixture-oauth', CLAUDE_CONFIG_DIR: 'fixture-claude-dir', KIT_CLAUDE_HOME: 'fixture-claude-dir' });
+assert.equal((await import(U5_ARMS_URL)).recallArmEnvForProvider('google', u5Env(), { configDir: 'fixture-arm-config' }).configEnv, null, 'google (agy.exe) uses configEnv: null');
 
 // why: catches an arm env builder that knows only Claude, leaves a stored API key of any vendor in an arm, or hands the Claude OAuth token or config folder to another vendor's CLI
 await t.test('U5 recallArmEnvForProvider builds each vendor\'s arm env with its own config folder, strips every API key, and keeps the Claude OAuth token and folder from other vendors', async () => {
@@ -438,9 +439,19 @@ await t.test('U5 recallArmEnvForProvider builds each vendor\'s arm env with its 
 	const legacy = m.recallArmEnv({}, 'cand');
 	for (const k of ['CLAUDE_CODE_PROMPT_CACHE_TTL', 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', 'CLAUDE_CODE_DISABLE_MCP_TASKS', 'BASH_MAX_OUTPUT_LENGTH', 'CLAUDE_CODE_EXPERIMENTAL_CODE_MODE']) assert.equal(claude.env[k], legacy[k], `anthropic keeps ${k} as recallArmEnv sets it`);
 	for (const p of U5_PROVIDERS) {
-		const got = m.recallArmEnvForProvider(p, u5Env(), { configDir: dir });
+		const got = m.recallArmEnvForProvider(p, { ...u5Env(), USERPROFILE: 'fixture-owner-home', HOME: 'fixture-owner-home' }, { configDir: dir });
 		for (const k of U5_KEYS) assert.equal(Object.hasOwn(got.env, k), false, `${p}: ${k} is stripped from the arm`);
-		assert.equal(got.env[got.configEnv], dir, `${p}: its own config folder is set`);
+		if (p === 'google') {
+			assert.equal(got.loginFile, null, 'google (agy.exe) has loginFile: null');
+			assert.equal(got.configEnv, null, 'google (agy.exe) has configEnv: null so otherHomes never strips USERPROFILE/HOME');
+			assert.equal(got.env.USERPROFILE, dir, 'google isolates USERPROFILE to armHome');
+			assert.equal(got.env.HOME, dir, 'google isolates HOME to armHome');
+			assert.equal(got.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true', 'google keeps AGY_CLI_DISABLE_AUTO_UPDATE=true');
+		} else {
+			assert.equal(got.env[got.configEnv], dir, `${p}: its own config folder is set`);
+			assert.equal(got.env.USERPROFILE, 'fixture-owner-home', `${p}: preserves USERPROFILE (R2-b)`);
+			assert.equal(got.env.HOME, 'fixture-owner-home', `${p}: preserves HOME (R2-b)`);
+		}
 		if (p === 'anthropic') continue;
 		assert.notEqual(got.loginFile, '.credentials.json', `${p}: never signs in from the Claude .credentials.json`);
 		assert.notEqual(got.configEnv, 'CLAUDE_CONFIG_DIR', `${p}: its own config variable`);

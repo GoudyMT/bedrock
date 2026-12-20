@@ -384,17 +384,23 @@ await t.test('U5 roSandboxFlags and runScenario start each vendor read-only (pla
 	const after = (flags, name) => flags[flags.indexOf(name) + 1];
 	const fl = Object.fromEntries(U5_PROVIDERS.map((p) => [p, b.roSandboxFlags(p)]));
 	assert.ok(fl.anthropic.includes('--permission-mode') && fl.anthropic.includes('--allowedTools'), 'anthropic: permission mode and the allow list');
-	assert.equal(after(fl.google, '--approval-mode'), 'plan', 'google: --approval-mode plan');
+	assert.deepEqual(fl.google, ['--mode', 'plan', '--sandbox'], 'google (agy.exe): --mode plan --sandbox');
 	assert.equal(after(fl.openai, '--sandbox'), 'read-only', 'openai: --sandbox read-only');
 	assert.equal(after(fl.xai, '--approval-mode'), 'deny-writes', 'xai: --approval-mode deny-writes');
 	for (const p of U5_PROVIDERS) assert.ok(!fl[p].some((a) => /bypass|dangerously|yolo|full-auto|danger-full-access|workspace-write/i.test(a)), `${p}: no write or bypass flag: ${fl[p].join(' ')}`);
 	assert.throws(() => b.roSandboxFlags('mistral'), /provider/i, 'an unknown provider has no sandbox');
-	const bins = { anthropic: 'claude', google: 'gemini', openai: 'codex', xai: 'grok' };
+	const bins = { anthropic: 'claude', google: 'agy', openai: 'codex', xai: 'grok' };
 	for (const p of U5_PROVIDERS) {
 		let seen = null;
-		b.runScenario({ s: u5Scenario(), dir: makeTemp('u5-behave-'), home: makeTemp('u5-behave-home-'), provider: p, run: (cmd, args) => { seen = { cmd, args }; return { status: 0, stdout: '', stderr: '' }; } });
+		b.runScenario({ s: u5Scenario(), dir: makeTemp('u5-behave-'), home: makeTemp('u5-behave-home-'), provider: p, agyProbe: () => ({ ok: true, exitCode: 0, strikes: 0, authProbeMs: 10 }), run: (cmd, args) => { seen = { cmd, args }; return { status: 0, stdout: '', stderr: '' }; } });
 		assert.equal(seen.cmd, bins[p], `${p}: runs its own CLI`);
 		for (const f of fl[p]) assert.ok(seen.args.includes(f), `${p}: started with its read-only flag ${f}`);
+		if (p === 'google') {
+			assert.equal(seen.args.includes('--no-server'), true, 'google behave uses --no-server');
+			assert.equal(seen.args.includes('--effort'), true, 'google behave passes --effort');
+			assert.equal(seen.args.includes('-p'), false, 'google behave never passes -p');
+			assert.equal(seen.args.includes('--approval-mode'), false, 'google behave never passes --approval-mode');
+		}
 	}
 	const clean = b.verifyBehaveSandboxContract({ provider: 'google', probeTreeBefore: 'a'.repeat(64), probeTreeAfter: 'a'.repeat(64), outsideReadsList: [] });
 	assert.equal(clean.ok, true, 'an unchanged tree and no outside read pass');
@@ -425,17 +431,26 @@ test('probeTreeHash ignores kit session-start state files under .kit/ and still 
 test('U4 EVT-0418 M5 & #133: 4-family stream normalization, SKILL.md Read match, read_file leak exit 2 (RB6), and --no-kit skips checkUserLayer', async () => {
 	const b = await import('../scripts/recall-behave.mjs');
 
-	// 1. 4-family stream normalization inside strict switch(p): Gemini, OpenAI, Grok tool names normalize to canonical tools.
-	const geminiRaw = [
-		JSON.stringify({ type: 'tool_use', tool_name: 'read_file', parameters: { path: '/p/.claude/skills/pre-pr-sweep/SKILL.md' } }),
-		JSON.stringify({ type: 'tool_use', tool_name: 'run_shell_command', parameters: { command: 'git status' } }),
-		JSON.stringify({ type: 'tool_use', tool_name: 'edit_file', parameters: { file_path: '/p/src/a.mjs' } }),
-		JSON.stringify({ type: 'message', role: 'assistant', content: 'done' }),
+	// 1. 4-family stream normalization inside strict switch(p): agy.exe (Google), OpenAI, Grok tool names normalize to canonical tools.
+	const agyRaw = [
+		JSON.stringify({ conversation_id: 'c1', init: { model: 'gemini-4-neon', cwd: '/p', tools: ['view_file', 'run_command'], permission_mode: 'request-review', expanded_commands: [{ name: 'plan', type: 'system' }] }, event: 'init' }),
+		JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'c1', step_index: 1, state: 'ACTIVE', step_type: 'tool', tool_name: 'read_file', tool_info: { name: 'read_file', parameters: { Path: '/p/.claude/skills/pre-pr-sweep/SKILL.md' } } } }),
+		JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'c1', step_index: 1, state: 'DONE', step_type: 'tool', tool_name: 'read_file', tool_info: { name: 'read_file', parameters: { Path: '/p/.claude/skills/pre-pr-sweep/SKILL.md' }, output: '10 lines' } } }),
+		JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'c1', step_index: 2, state: 'DONE', step_type: 'tool', tool_name: 'run_command', tool_info: { name: 'run_command', parameters: { CommandLine: 'git status' } } } }),
+		JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'c1', step_index: 3, state: 'DONE', step_type: 'tool', tool_name: 'edit_file', tool_info: { name: 'edit_file', parameters: { Path: '/p/src/a.mjs' } } } }),
+		JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'c1', step_index: 4, state: 'DONE', step_type: 'agent_response', text_delta: 'done', usage: { input_tokens: 10, output_tokens: 5, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 15 } } }),
+		JSON.stringify({ event: 'result', result: { conversation_id: 'c1', status: 'SUCCESS', response: 'done', duration_seconds: 1.2, num_turns: 2, usage: { input_tokens: 10, output_tokens: 5, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 15 } } }),
 	].join('\n');
-	const gEv = b.parseProviderStream('google', geminiRaw);
-	assert.deepEqual(gEv.calls.map((c) => c.name), ['Read', 'Bash', 'Edit'], 'Gemini tools normalize to Read, Bash, Edit');
+	const gEv = b.parseProviderStream('google', agyRaw);
+	assert.deepEqual(gEv.calls.map((c) => c.name), ['Read', 'Bash', 'Edit'], 'agy.exe tools normalize to Read, Bash, Edit without ACTIVE/DONE duplication');
 	assert.equal(gEv.calls[0].input.file_path, '/p/.claude/skills/pre-pr-sweep/SKILL.md');
 	assert.equal(gEv.calls[1].input.command, 'git status');
+	assert.equal(gEv.final, 'done');
+	assert.equal(gEv.turns, 2);
+
+	// Zero cross-vendor fallback: legacy gemini tool_use format must NOT parse under google agyEvent.
+	const legacyGemini = JSON.stringify({ type: 'tool_use', tool_name: 'read_file', parameters: { path: '/p/a.txt' } });
+	assert.deepEqual(b.parseProviderStream('google', legacyGemini).calls, [], 'zero cross-vendor/legacy fallback in agyEvent');
 
 	const grokRaw = [
 		JSON.stringify({ type: 'tool_call', name: 'read_file', arguments: { path: '/p/.claude/skills/closeout/SKILL.md' } }),
@@ -456,13 +471,14 @@ test('U4 EVT-0418 M5 & #133: 4-family stream normalization, SKILL.md Read match,
 
 	const probeDir = makeTemp('u4-rb6-probe-');
 	const probeHome = makeTemp('u4-rb6-home-');
-	const leakStream = JSON.stringify({ type: 'tool_use', tool_name: 'read_file', parameters: { path: '/etc/shadow' } });
+	const leakStream = JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'c2', step_index: 1, state: 'DONE', step_type: 'tool', tool_name: 'read_file', tool_info: { name: 'read_file', parameters: { Path: '/etc/shadow' } } } });
 	assert.throws(
 		() => b.runScenario({
 			s: { id: 'rb6', prompt: 'p', checks: [] },
 			dir: probeDir,
 			home: probeHome,
 			provider: 'google',
+			agyProbe: () => ({ ok: true, exitCode: 0, strikes: 0, authProbeMs: 10 }),
 			run: () => ({ status: 0, stdout: leakStream, stderr: '' }),
 		}),
 		(err) => err && err.exitCode === 2 && err.hookFault === true && /reads outside/i.test(err.message),
@@ -638,4 +654,34 @@ test('U3 recall-behave main() wires runScenariosPool and createGoldenWorkspaceSn
 	assert.match(src, /createGoldenWorkspaceSnapshot\(/, 'main() must build Golden Workspace Snapshot');
 	assert.match(src, /cloneGoldenSnapshot\(/, 'main() must clone Golden Workspace Snapshot per scenario');
 	assert.match(src, /actualBillableCalls:\s*billableCalls/, 'main() must reconcile billable-only calls');
+});
+
+// why: catches Sweep R1 regressions in recall-behave.mjs: Google W13 spend extraction on event:result, step_index dedup, refused tool attempts, and flat/camelCase tool_info
+test('V235 Sweep R1 recall-behave.mjs: agyEvent step_index dedup, refused tool states, flat tool_info, and Google W13 extractBehaveSpendRows', async () => {
+	const b = await import('../scripts/recall-behave.mjs');
+	const raw = [
+		JSON.stringify({ event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'tool', tool_name: 'read_file', tool_info: { filePath: '/p/a.js' } } }),
+		JSON.stringify({ event: 'step_update', step_update: { step_index: 1, state: 'DONE', step_type: 'tool', tool_name: 'read_file', tool_info: { filePath: '/p/a.js' } } }),
+		JSON.stringify({ event: 'step_update', step_update: { step_index: 2, state: 'DENIED', step_type: 'tool', tool_name: 'run_command', tool_info: { commandLine: 'git push' } } }),
+		JSON.stringify({ event: 'step_update', step_update: { step_index: 3, state: 'DONE', step_type: 'agent_response', text_delta: 'streamed-answer' } }),
+		JSON.stringify({ event: 'result', result: { conversation_id: 'agy-conv-42', status: 'SUCCESS', response: '', duration_seconds: 2.5, num_turns: 3, usage: { input_tokens: 120, output_tokens: 30, cache_read_tokens: 45 } } }),
+	].join('\n');
+
+	const ev = b.parseProviderStream('google', raw);
+	assert.deepEqual(ev.calls.map((c) => c.name), ['Read', 'Bash'], 'step_index deduplicates ACTIVE+DONE and preserves DENIED tool attempt');
+	assert.equal(ev.calls[0].input.file_path, '/p/a.js', 'flat tool_info camelCase filePath normalized');
+	assert.equal(ev.calls[1].input.command, 'git push', 'flat tool_info camelCase commandLine normalized');
+	assert.equal(ev.final, 'streamed-answer', 'empty result.response does not clobber streamed text_delta');
+	assert.equal(ev.turns, 3);
+	assert.equal(ev.status, 'SUCCESS');
+	assert.equal(ev.durationSeconds, 2.5);
+
+	// C2: W13 direct spend extraction for Google event: 'result'
+	const rows = b.extractBehaveSpendRows(raw, { provider: 'google', model: 'gemini-4-neon', arm: 'cand', scenarioId: 's1' });
+	assert.equal(rows.length, 1, 'C2: extracts 1 W13 spend row from agy.exe event:result');
+	assert.equal(rows[0].sessionId, 'agy-conv-42');
+	assert.equal(rows[0].inputTokens, 120);
+	assert.equal(rows[0].outputTokens, 30);
+	assert.equal(rows[0].cacheReadTokens, 45);
+	assert.equal(rows[0].cacheWriteTokens, 0);
 });
