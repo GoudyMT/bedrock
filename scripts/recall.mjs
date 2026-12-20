@@ -2468,6 +2468,7 @@ async function main(argv) {
   let booked = false;
   let spawnedCalls = 0;
   let billableCalls = 0;
+  let effectiveConcurrency = 1;
   let head = '';
   let runId = null;
   let rHash = null;
@@ -2489,7 +2490,7 @@ async function main(argv) {
     seat = autoDef && autoDef.ok ? { ok: true, seat: autoDef.seat } : resolveGateSeat({ env: process.env, rollbackPath });
     if (!seat.ok && seat.hookFault) hookFaultExit(seat.error);
     if (!seat.ok) throw new Error(seat.error);
-    let effectiveConcurrency = concurrency ?? (autoDef && autoDef.ok ? autoDef.concurrency : 1);
+    effectiveConcurrency = concurrency ?? (autoDef && autoDef.ok ? autoDef.concurrency : 1);
     if (licenceRollbackPath) {
       const licLatch = inspectRecallLicenceLatch(licenceRollbackPath);
       if (licLatch.hookFault) hookFaultExit(licLatch.error);

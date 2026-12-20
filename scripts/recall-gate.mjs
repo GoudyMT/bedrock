@@ -21,8 +21,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveGateSeat, seatHashOf, readQuota, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, tripRecallLicenceLatch, NG125_PARITY_WORDING, NG125_PARITY_BEHAVE } from './recall.mjs';
-import { containsSecret } from './recall-auth.mjs';
 import safeSpawn from '../user/kit-tools/safe-spawn.cjs';
+
+// Standalone secret-pattern guard so recall-gate.mjs works when copied alone without recall-auth.mjs.
+const POOL_SOAK_SECRET_PATTERNS = [
+  /sk-ant-[A-Za-z0-9_-]{20,}/,
+  /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}/,
+  /\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/,
+  /\bwhsec_[A-Za-z0-9]{24,}/,
+  /\bgh[pousr]_[A-Za-z0-9]{30,}/,
+  /\bgithub_pat_[A-Za-z0-9_]{50,}/,
+  /\bxox[abposr]-[A-Za-z0-9-]{20,}/,
+  /\bAIza[A-Za-z0-9_-]{35}\b/,
+];
+const containsSecret = (text) => POOL_SOAK_SECRET_PATTERNS.some((re) => re.test(String(text || '')));
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RECALL = path.join(KIT, 'scripts', 'recall.mjs');
