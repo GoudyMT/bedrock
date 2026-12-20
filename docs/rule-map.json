@@ -151,6 +151,7 @@
    "guards": [],
    "scripts": [],
    "tests": [
+    "tests/agents-cold-start.test.mjs",
     "tests/kit-hooks.test.mjs",
     "tests/kit-rules.test.mjs"
    ],
@@ -279,6 +280,7 @@
     "tests/recall-arms.test.mjs",
     "tests/recall-behave-snapshots.test.mjs",
     "tests/recall-behave.test.mjs",
+    "tests/recall-downshift-shadow.test.mjs",
     "tests/recall-pool-ledger.test.mjs",
     "tests/run-records-kept.test.mjs"
    ],
@@ -288,6 +290,7 @@
    "guards": [],
    "scripts": [],
    "tests": [
+    "tests/agents-cold-start.test.mjs",
     "tests/ask-dont-guess.test.mjs",
     "tests/release-check.test.mjs"
    ],
@@ -454,6 +457,7 @@
     "scripts/kit.mjs"
    ],
    "tests": [
+    "tests/agents-cold-start.test.mjs",
     "tests/board.test.mjs",
     "tests/ci-workflows.test.mjs",
     "tests/coherence-audit.test.mjs",
@@ -633,6 +637,7 @@
     "tests/recall-auth.test.mjs",
     "tests/recall-behave.test.mjs",
     "tests/recall-ci.test.mjs",
+    "tests/recall-downshift-shadow.test.mjs",
     "tests/recall-pool-soak.test.mjs",
     "tests/resume-packet.test.mjs",
     "tests/spof20-core.test.mjs",
