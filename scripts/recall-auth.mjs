@@ -25,6 +25,9 @@ export const COOLDOWN_MS = 15 * 60 * 1000;
 export const CREDENTIALS_LOCK_FILE = '.credentials.lock';
 export const PRE_REFRESH_WINDOW_MS = 60 * 60 * 1000;
 export const CREDENTIALS_LOCK_STALE_MS = 2 * 60 * 1000;
+export const AGY_CUTOVER_SHADOW_FILE = 'shadow-intake-151-agy-cutover.jsonl';
+export const AGY_CUTOVER_ROW_MAX_BYTES = 400;
+export const AGY_CUTOVER_ROLLBACK_LATCH_PATH = null;
 
 // Pinned canonical HTTPS endpoints per vendor: no Docker, no local proxy, no 4-vendor *_BASE_URL env overrides.
 export const VENDOR_ENDPOINTS = Object.freeze({
@@ -93,10 +96,54 @@ const OIDC_ENV_BY_VENDOR = Object.freeze({
 
 const PROBE_FILE_BY_VENDOR = Object.freeze({
 	anthropic: Object.freeze({ file: '.credentials.json', read: (j) => j?.claudeAiOauth?.accessToken || j?.claudeAiOauth?.refreshToken || '' }),
-	google: Object.freeze({ file: 'oauth_creds.json', read: (j) => j?.access_token || j?.refresh_token || '' }),
+	google: Object.freeze({ file: null, read: () => '' }),
 	openai: Object.freeze({ file: 'auth.json', read: (j) => j?.tokens?.access_token || j?.tokens?.refresh_token || j?.OPENAI_API_KEY || '' }),
 	xai: Object.freeze({ file: 'auth.json', read: (j) => j?.access_token || j?.refresh_token || j?.refreshToken || j?.api_key || '' }),
 });
+
+/**
+ * Preflights agy.exe login status (~50ms, exit 0/1) before spawning any print/stream-json run (NG #310).
+ * Exit 0 -> ok; exit 1 / ENOENT / error -> PREFLIGHT_LOCAL exit 4, 0 burn/strikes.
+ */
+export function probeAgyLoginStatus({ env = process.env, spawn = spawnSync, agyBin = 'agy', timeoutMs = 10000 } = {}) {
+	const started = Date.now();
+	const runEnv = { ...(env || {}), NoDefaultCurrentDirectoryInExePath: '1' };
+	const res = spawn(agyBin, ['login', '--status'], {
+		cwd: SAFE_CWD,
+		env: runEnv,
+		encoding: 'utf8',
+		timeout: timeoutMs,
+		windowsHide: true,
+	});
+	const authProbeMs = Math.max(0, Date.now() - started);
+	const stdout = String(res?.stdout || '');
+	const stderr = String(res?.stderr || '');
+	if (!res?.error && res?.status === 0) {
+		return {
+			ok: true,
+			authenticated: true,
+			exitCode: 0,
+			hookFault: false,
+			strikes: 0,
+			authProbeMs,
+			stdout,
+			stderr,
+		};
+	}
+	const detail = res?.error ? `${res.error.code || res.error.message}` : `exit ${res?.status ?? 'null'}`;
+	return {
+		ok: false,
+		authenticated: false,
+		exitCode: 4,
+		hookFault: false,
+		strikes: 0,
+		code: 'PREFLIGHT_LOCAL',
+		authProbeMs,
+		stdout,
+		stderr,
+		error: `agy login --status failed (${detail})`,
+	};
+}
 
 function isLinkAt(filePath) {
 	try {
@@ -315,7 +362,9 @@ export function readVault(vaultPath, { platform = process.platform, dpapiDecrypt
 function readProbeFileSecret(provider, probeDir) {
 	if (typeof probeDir !== 'string' || !probeDir.trim()) return { ok: false, absent: true };
 	const spec = PROBE_FILE_BY_VENDOR[provider];
-	if (!spec) return { ok: false, absent: true };
+	if (!spec || !spec.file) {
+		return { ok: false, absent: true, code: 'PREFLIGHT_LOCAL', error: `${provider} uses CLI login probe instead of a probe login file` };
+	}
 	const file = path.join(probeDir, spec.file);
 	let st;
 	try {
@@ -631,9 +680,9 @@ const PROBE_EXPIRY_BY_VENDOR = Object.freeze({
 		refreshOf: (j) => j?.claudeAiOauth?.refreshToken,
 	}),
 	google: Object.freeze({
-		file: 'oauth_creds.json',
-		expiresAtOf: (j) => j?.expiry_date ?? j?.expires_at,
-		refreshOf: (j) => j?.refresh_token,
+		file: null,
+		expiresAtOf: () => null,
+		refreshOf: () => null,
 	}),
 	openai: Object.freeze({
 		file: 'auth.json',
@@ -678,14 +727,62 @@ function inspectRegularSingleLink(filePath, label) {
  * Reads probe credentials expiry and refresh token status for one vendor.
  * Fails closed (exitCode 2, hookFault true) on symlinks, junctions, non-files, or hard links.
  */
-export function readProbeExpiry(probeDir, provider = 'anthropic', { nowMs = Date.now(), refreshWindowMs = PRE_REFRESH_WINDOW_MS } = {}) {
+export function readProbeExpiry(probeDir, provider = 'anthropic', { nowMs = Date.now(), refreshWindowMs = PRE_REFRESH_WINDOW_MS, env = process.env, spawn = spawnSync, agyBin = 'agy' } = {}) {
 	if (!VENDORS.includes(provider)) {
 		return { ok: false, exitCode: 2, hookFault: true, strikes: 0, error: `unknown recall vendor "${String(provider).slice(0, 32)}"` };
+	}
+	const spec = PROBE_EXPIRY_BY_VENDOR[provider];
+	if (!spec || !spec.file) {
+		const probeEnv = { ...(env || {}) };
+		const rawForce = Object.entries(probeEnv).find(([k]) => k.toUpperCase() === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE')?.[1];
+		const keepForce = ['1', 'true'].includes(String(rawForce || '').trim().toLowerCase());
+		for (const k of Object.keys(probeEnv)) {
+			const up = k.toUpperCase();
+			if (up.startsWith('ANTIGRAVITY_') || up.startsWith('AGY_') || up === 'GEMINI_HOME' || up === 'GEMINI_CLI_HOME' || up.startsWith('CLOUDSDK_')) {
+				delete probeEnv[k];
+			}
+		}
+		probeEnv.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
+		if (keepForce) probeEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = 'true';
+		if (typeof probeDir === 'string' && probeDir.trim()) {
+			for (const k of Object.keys(probeEnv)) {
+				const up = k.toUpperCase();
+				if (up === 'USERPROFILE' || up === 'HOME') delete probeEnv[k];
+			}
+			probeEnv.USERPROFILE = probeDir;
+			probeEnv.HOME = probeDir;
+		}
+		const probe = probeAgyLoginStatus({ env: probeEnv, spawn, agyBin });
+		if (!probe.ok) {
+			return {
+				ok: false,
+				absent: true,
+				exitCode: 4,
+				hookFault: false,
+				strikes: 0,
+				code: 'PREFLIGHT_LOCAL',
+				authProbeMs: probe.authProbeMs,
+				error: probe.error,
+			};
+		}
+		return {
+			ok: true,
+			provider,
+			credPath: null,
+			loginFile: null,
+			expiresAt: null,
+			remainingMs: null,
+			needsRefresh: false,
+			hasRefreshToken: false,
+			authProbeMs: probe.authProbeMs,
+			exitCode: 0,
+			hookFault: false,
+			strikes: 0,
+		};
 	}
 	if (typeof probeDir !== 'string' || !probeDir.trim()) {
 		return { ok: false, exitCode: 4, hookFault: false, strikes: 0, code: 'PREFLIGHT_LOCAL', error: 'probe directory is empty' };
 	}
-	const spec = PROBE_EXPIRY_BY_VENDOR[provider];
 	const credPath = path.join(probeDir, spec.file);
 	const check = inspectRegularSingleLink(credPath, spec.file);
 	if (!check.ok) return { ok: false, exitCode: check.exitCode, hookFault: check.hookFault, strikes: 0, error: check.error };
@@ -780,9 +877,26 @@ export async function singleFlightRefreshCredentials(probeDir, {
 	refreshFn = null,
 	waitMs = 25,
 	maxWaitMs = 15000,
+	env = process.env,
+	spawn = spawnSync,
+	agyBin = 'agy',
 } = {}) {
-	const initial = readProbeExpiry(probeDir, provider, { nowMs, refreshWindowMs });
+	const initial = readProbeExpiry(probeDir, provider, { nowMs, refreshWindowMs, env, spawn, agyBin });
 	if (!initial.ok) return initial;
+
+	if (initial.loginFile === null && !initial.needsRefresh) {
+		return {
+			ok: true,
+			refreshed: false,
+			waited: false,
+			exitCode: 0,
+			hookFault: false,
+			strikes: 0,
+			expiresAt: initial.expiresAt,
+			remainingMs: initial.remainingMs,
+			authProbeMs: initial.authProbeMs,
+		};
+	}
 
 	const lockPath = path.join(probeDir, CREDENTIALS_LOCK_FILE);
 	const lockCheck = inspectRegularSingleLink(lockPath, CREDENTIALS_LOCK_FILE);
@@ -939,5 +1053,114 @@ export async function singleFlightRefreshCredentials(probeDir, {
 			const cur = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
 			if (cur && cur.nonce === lockNonce) fs.unlinkSync(lockPath);
 		} catch { /* gone or not ours */ }
+	}
+}
+
+function ensurePlainAgyShadowDir(dir) {
+	const abs = path.resolve(dir);
+	const parsed = path.parse(abs);
+	const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+	let cur = parsed.root;
+	for (const part of parts) {
+		cur = path.join(cur, part);
+		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
+		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+		if (st) {
+			if (st.isSymbolicLink() || !st.isDirectory()) return { ok: false, error: `shadow ancestor is not a regular directory: ${cur}` };
+		} else {
+			try { fs.mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') return { ok: false, error: e?.message || 'mkdir failed' }; }
+			const post = fs.lstatSync(cur, { throwIfNoEntry: false });
+			if (!post || post.isSymbolicLink() || !post.isDirectory()) return { ok: false, error: `shadow ancestor is not a regular directory: ${cur}` };
+		}
+	}
+	return { ok: true };
+}
+
+/**
+ * Appends one pure-ASCII, <=400B row to shadow-intake-151-agy-cutover.jsonl with rowSha256.
+ * Fails closed on symlinks/junctions/hard-links (nlink !== 1), non-ASCII, secrets, or >400B.
+ */
+export function appendAgyCutoverShadowRow(shadowPath, row = {}) {
+	if (typeof shadowPath !== 'string' || !shadowPath.trim()) {
+		return { ok: false, exitCode: 2, hookFault: true, error: 'shadowPath is required' };
+	}
+	if (row && Object.hasOwn(row, 'rollbackLatchPath') && row.rollbackLatchPath !== null) {
+		return { ok: false, exitCode: 2, hookFault: true, error: 'rollbackLatchPath must be null' };
+	}
+	if (row && Object.hasOwn(row, 'w13Coverage')) {
+		if (typeof row.w13Coverage !== 'number' || !Number.isFinite(row.w13Coverage) || row.w13Coverage < 0 || row.w13Coverage > 1) {
+			return { ok: false, exitCode: 2, hookFault: true, error: 'w13Coverage must be a finite number in [0, 1]' };
+		}
+	}
+	const target = path.resolve(shadowPath);
+	const body = {
+		at: typeof row.at === 'string' && row.at ? row.at : new Date().toISOString(),
+		runId: String(row.runId ?? ''),
+		cliVersion: String(row.cliVersion ?? '1.6.1'),
+		authProbeMs: Math.max(0, Math.round(Number(row.authProbeMs) || 0)),
+		keyringIsolated: Boolean(row.keyringIsolated),
+		toolInfoObserved: Boolean(row.toolInfoObserved),
+		races: Math.max(0, Math.round(Number(row.races) || 0)),
+		leaks: Math.max(0, Math.round(Number(row.leaks) || 0)),
+		w13Coverage: typeof row.w13Coverage === 'number' ? row.w13Coverage : 0,
+	};
+	const rowSha256 = crypto.createHash('sha256').update(JSON.stringify(body), 'utf8').digest('hex');
+	const full = { ...body, rowSha256 };
+	const line = JSON.stringify(full);
+	if (!/^[\x20-\x7e]+$/.test(line)) {
+		return { ok: false, exitCode: 2, hookFault: true, error: 'soak row contains non-ASCII characters' };
+	}
+	const bytes = Buffer.byteLength(line, 'utf8');
+	if (bytes > AGY_CUTOVER_ROW_MAX_BYTES) {
+		return { ok: false, exitCode: 2, hookFault: true, error: `soak row exceeds ${AGY_CUTOVER_ROW_MAX_BYTES} bytes (${bytes})` };
+	}
+	if (containsSecret(line)) {
+		return { ok: false, exitCode: 2, hookFault: true, error: 'soak row contains secret-shaped value' };
+	}
+	const dirCheck = ensurePlainAgyShadowDir(path.dirname(target));
+	if (!dirCheck.ok) {
+		return { ok: false, exitCode: 2, hookFault: true, error: dirCheck.error };
+	}
+	const nof = process.platform === 'win32' ? 0 : (fs.constants.O_NOFOLLOW || 0);
+	let fd = null;
+	try {
+		for (let attempt = 0; attempt < 3; attempt += 1) {
+			const pre = fs.lstatSync(target, { throwIfNoEntry: false, bigint: true });
+			if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) {
+				return { ok: false, exitCode: 2, hookFault: true, error: 'soak log must be a single-link regular file' };
+			}
+			const flags = pre
+				? (fs.constants.O_APPEND | fs.constants.O_WRONLY | nof)
+				: (fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_APPEND | fs.constants.O_WRONLY | nof);
+			try {
+				fd = fs.openSync(target, flags, 0o600);
+			} catch (e) {
+				if (!pre && e && e.code === 'EEXIST' && attempt < 2) continue;
+				throw e;
+			}
+			const fst = fs.fstatSync(fd, { bigint: true });
+			if (!fst.isFile() || fst.nlink !== 1n) {
+				return { ok: false, exitCode: 2, hookFault: true, error: 'soak log fd is not a single-link regular file' };
+			}
+			if (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino)) {
+				return { ok: false, exitCode: 2, hookFault: true, error: 'soak log changed during open' };
+			}
+			if (!pre) {
+				const post = fs.lstatSync(target, { bigint: true });
+				if (post.isSymbolicLink() || post.dev !== fst.dev || post.ino !== fst.ino) {
+					return { ok: false, exitCode: 2, hookFault: true, error: 'soak log swapped during create' };
+				}
+			}
+			if (process.platform !== 'win32') {
+				try { fs.fchmodSync(fd, 0o600); } catch { /* ignore */ }
+			}
+			fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
+			return { ok: true, bytes, rowSha256, path: target };
+		}
+		return { ok: false, exitCode: 2, hookFault: true, error: 'soak log open contention' };
+	} catch (e) {
+		return { ok: false, exitCode: 2, hookFault: true, error: e?.message || 'soak log write failed' };
+	} finally {
+		if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
 	}
 }

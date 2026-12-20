@@ -186,9 +186,9 @@ export const PROVIDER_ADAPTERS = Object.freeze({
     askArgs: (model, effort, ro) => ['-p', '--model', model, '--effort', effort, '--setting-sources', 'project', '--strict-mcp-config', ...ro, '--max-turns', MAX_TURNS, '--no-session-persistence'],
   }),
   google: Object.freeze({
-    provider: 'google', cliBin: 'gemini', configEnv: 'GEMINI_CLI_HOME', defaultModel: 'gemini-4-neon', defaultEffort: 'high', keyVars: Object.freeze(['GEMINI_API_KEY', 'GOOGLE_API_KEY']),
-    promptCacheEnv: Object.freeze({}), roFlags: Object.freeze(['--approval-mode', 'plan']),
-    askArgs: (model, _effort, ro) => ['--model', model, ...ro],
+    provider: 'google', cliBin: 'agy', configEnv: null, defaultModel: 'gemini-4-neon', defaultEffort: 'high', keyVars: Object.freeze(['GEMINI_API_KEY', 'GOOGLE_API_KEY']),
+    promptCacheEnv: Object.freeze({ AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }), roFlags: Object.freeze(['--mode', 'plan', '--sandbox']),
+    askArgs: (model, effort, ro) => ['--no-server', '--model', model, '--effort', effort, '--output-format', 'text', '--disable-slash-commands', ...ro],
   }),
   openai: Object.freeze({
     provider: 'openai', cliBin: 'codex', configEnv: 'CODEX_HOME', defaultModel: 'gpt-5.4', defaultEffort: 'high', keyVars: Object.freeze(['OPENAI_API_KEY']),
@@ -385,7 +385,7 @@ const QUOTA_MAX_BYTES = 4 * 1024 * 1024;
 const DAY = 24 * 60 * 60 * 1000;
 const TRANSIENT_STDERR_RE = /\b(ETIMEDOUT|ECONNRESET|EPIPE|EAI_AGAIN)\b/i;
 const STRIKE1_STDERR_RE = /\b(429|too many requests|rate.?limit|not logged in|unauthorized|authentication|usage:|ENOENT|sandbox)\b/i;
-const VENDOR_LOGIN_FILES = Object.freeze({ anthropic: '.credentials.json', google: 'oauth_creds.json', openai: 'auth.json', xai: 'auth.json' });
+const VENDOR_LOGIN_FILES = Object.freeze({ anthropic: '.credentials.json', google: null, openai: 'auth.json', xai: 'auth.json' });
 
 /** SHA-256 of scripts/recall*.mjs in kitDir so harness fixes unblock a head while same-harness failures 1-strike. */
 export function runnerTreeHash(kitDir = KIT) {
@@ -604,7 +604,7 @@ export function quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash = 
 
 // The variables an agent session, a CI runner or another vendor's CLI sets (the judgment guard's and spof20-core's lists,
 // as plain literals: CI runs this file alone). A TTY alone is no proof of the owner: an agent's shell can hold one.
-const AGENT_ENV = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CURSOR_AGENT', 'GEMINI_CLI', 'CI', 'GITHUB_ACTIONS', 'GITLAB_CI', 'TF_BUILD'];
+const AGENT_ENV = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_LS_ADDRESS', 'ANTIGRAVITY_ROOT_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CURSOR_AGENT', 'GEMINI_CLI', 'CI', 'GITHUB_ACTIONS', 'GITLAB_CI', 'TF_BUILD'];
 
 /** The owner's reset of a held head: only at a local terminal, never in CI, Actions or an agent's shell. */
 export function resetQuotaBreaker({ ledger, headSha, isTTY = false, env = process.env } = {}) {
@@ -1261,14 +1261,47 @@ export function readCues(file) {
  */
 export function scrubRecallEnv(env = process.env, { noKit = false, provider = 'anthropic' } = {}) {
   const copy = { ...env };
-  if (noKit) return { env: copy, auth: 'control', stripped: [] };
-  if (env.KIT_ALLOW_API_KEY_BILLING === '1') return { env: copy, auth: 'api-key', stripped: [] };
+  const stripped = [];
+  // R2-c: always scrub ANTIGRAVITY_*, AGY_* (keeping AGY_CLI_DISABLE_AUTO_UPDATE=true and opt-in AGY_CLI_FORCE_FILE_TOKEN_STORAGE
+  // on Google), GEMINI_HOME, GEMINI_CLI_HOME, and CLOUDSDK_* (except CI ADC auth) even on direct/noKit runs.
+  const ciGoogleAdc = provider === 'google' && Boolean(copy.GITHUB_ACTIONS) && copy.AGY_ADC_AUTH === '1';
+  const rawForceFile = Object.entries(copy).find(([k]) => k.toUpperCase() === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE')?.[1];
+  const keepForceFile = provider === 'google' && ['1', 'true'].includes(String(rawForceFile || '').trim().toLowerCase());
+  const alwaysDropExact = new Set([
+    'GEMINI_HOME',
+    'GEMINI_CLI_HOME',
+    'KIT_AGY_HOME',
+    ...(provider === 'google' ? ['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'KIT_CLAUDE_HOME'] : []),
+  ]);
+  for (const k of Object.keys(copy)) {
+    const up = k.toUpperCase();
+    if (provider === 'google' && up === 'AGY_CLI_DISABLE_AUTO_UPDATE') continue;
+    if (keepForceFile && up === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE') continue;
+    const isGoogleScrub = up.startsWith('ANTIGRAVITY_')
+      || up.startsWith('AGY_')
+      || (!ciGoogleAdc && up.startsWith('CLOUDSDK_'))
+      || alwaysDropExact.has(up);
+    if (isGoogleScrub) {
+      delete copy[k];
+      stripped.push(k);
+    }
+  }
+  if (provider === 'google') {
+    for (const k of Object.keys(copy)) {
+      const up = k.toUpperCase();
+      if (up === 'AGY_CLI_DISABLE_AUTO_UPDATE' || up === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE') delete copy[k];
+    }
+    copy.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
+    if (keepForceFile) copy.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = 'true';
+  }
+  if (noKit) return { env: copy, auth: 'control', stripped };
+  if (env.KIT_ALLOW_API_KEY_BILLING === '1') return { env: copy, auth: 'api-key', stripped };
   // U5: each vendor's CLI bills its own key names the same way, so a non-Claude seat drops its own vendor's.
   const keyVars = provider === 'anthropic' ? KEY_VARS : PROVIDER_ADAPTERS[provider]?.keyVars ?? KEY_VARS;
   // Windows reads a variable name in any case, so every spelling goes.
-  const stripped = Object.keys(copy).filter((k) => keyVars.includes(k.toUpperCase()));
-  for (const k of stripped) delete copy[k];
-  return { env: copy, auth: stripped.length || copy.CLAUDE_CODE_OAUTH_TOKEN ? 'oauth' : 'unknown', stripped };
+  const keyStripped = Object.keys(copy).filter((k) => keyVars.includes(k.toUpperCase()));
+  for (const k of keyStripped) { delete copy[k]; stripped.push(k); }
+  return { env: copy, auth: keyStripped.length || copy.CLAUDE_CODE_OAUTH_TOKEN ? 'oauth' : 'unknown', stripped };
 }
 
 /** The version a keys or brief file is on, from its "Current version: v<n>" line. */
@@ -2105,14 +2138,51 @@ export function prepare({ projectDir, label, home, osHome, text, when, cli, only
   return { qs: only ? qs.filter((x) => only.includes(x.n)) : qs, lines: runHeader({ label, keys, facts, when, cli, only, userLayer, auth }) };
 }
 
+function probeAgyLoginLocal({ env = process.env, agyBin = 'agy', timeoutMs = 10000 } = {}) {
+  const started = Date.now();
+  const res = spawnSync(agyBin, ['login', '--status'], {
+    cwd: path.dirname(process.execPath),
+    env: { ...(env || {}), NoDefaultCurrentDirectoryInExePath: '1' },
+    encoding: 'utf8',
+    timeout: timeoutMs,
+    windowsHide: true,
+  });
+  const authProbeMs = Math.max(0, Date.now() - started);
+  if (!res?.error && res?.status === 0) return { ok: true, exitCode: 0, strikes: 0, authProbeMs };
+  const detail = res?.error ? `${res.error.code || res.error.message}` : `exit ${res?.status ?? 'null'}`;
+  return { ok: false, exitCode: PREFLIGHT_EXIT_CODE, code: 'PREFLIGHT_LOCAL', strikes: 0, authProbeMs, error: `agy login --status failed (${detail})` };
+}
+
 /** Ask each question in a fresh session in the probe folder, and return the answers as run-file lines. */
-export function askAll({ qs, projectDir, run, model = RECALL_MODEL, env = process.env, noKit = false, provider = 'anthropic', effort = GATE_MODEL_EFFORTS[model] ?? RECALL_EFFORT, onSpawn = null, onBillable = null, onAnswer = null, resumeAnswers = null }) {
+export function askAll({ qs, projectDir, run, model = RECALL_MODEL, env = process.env, noKit = false, provider = 'anthropic', effort = GATE_MODEL_EFFORTS[model] ?? RECALL_EFFORT, onSpawn = null, onBillable = null, onAnswer = null, resumeAnswers = null, agyProbe = null }) {
   const adapter = PROVIDER_ADAPTERS[provider];
   if (!adapter) throw new Error(`provider "${String(provider).slice(0, 40)}" has no recall adapter`);
   const lines = [];
   // Each question is one short session, so the five minute prompt cache is the cheaper one (the anthropic adapter pins it
   // over any value the caller's environment holds).
   const sessionEnv = { ...scrubRecallEnv(env, { noKit, provider }).env, ...adapter.promptCacheEnv };
+  // C1: isolate agy USERPROFILE/HOME on the agy child env when KIT_AGY_HOME is passed, keeping Node os.homedir() intact.
+  if (provider === 'google' && env && env.KIT_AGY_HOME) {
+    for (const k of Object.keys(sessionEnv)) {
+      const up = k.toUpperCase();
+      if (up === 'USERPROFILE' || up === 'HOME') delete sessionEnv[k];
+    }
+    sessionEnv.USERPROFILE = env.KIT_AGY_HOME;
+    sessionEnv.HOME = env.KIT_AGY_HOME;
+  }
+  // NG #310: ban unprobed agy print spawns; preflight agy login --status -> PREFLIGHT_LOCAL exit 4, 0 burn/strikes.
+  if (provider === 'google') {
+    const probe = typeof agyProbe === 'function' ? agyProbe({ env: sessionEnv }) : probeAgyLoginLocal({ env: sessionEnv });
+    if (!probe || !probe.ok) {
+      throw Object.assign(new Error(probe?.error || 'agy login --status failed'), {
+        preflightLocal: true,
+        exitCode: PREFLIGHT_EXIT_CODE,
+        code: 'PREFLIGHT_LOCAL',
+        billable: false,
+        strikes: 0,
+      });
+    }
+  }
   const saved = resumeAnswers && typeof resumeAnswers === 'object' ? resumeAnswers : {};
   for (const { n, q, key } of qs) {
     let answer = typeof saved[n] === 'string' && saved[n] ? saved[n] : '';
@@ -2135,6 +2205,9 @@ export function askAll({ qs, projectDir, run, model = RECALL_MODEL, env = proces
         }
         // A failed session is not an answer: stop rather than save a run that would score as a wrong answer.
         if (/Not logged in/i.test(answer)) {
+          if (provider === 'google') {
+            throw Object.assign(new Error(`question ${n}: no answer: ${adapter.cliBin} CLI is not logged in. Run agy login and retry.`), { stderr: String(r.stderr || ''), authExpired: true, preflightLocal: true, exitCode: PREFLIGHT_EXIT_CODE });
+          }
           const folder = (process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')).split(path.sep).join('/');
           throw Object.assign(new Error(`question ${n}: no answer: Claude Code is not logged in for the config folder ${folder}. Run claude, then /login, with CLAUDE_CONFIG_DIR set to that folder, and run recall again.`), { stderr: String(r.stderr || ''), authExpired: true, preflightLocal: true, exitCode: PREFLIGHT_EXIT_CODE });
         }
@@ -2164,6 +2237,7 @@ export async function askAllPool({
   qs,
   projectDir,
   runAsync = null,
+  execAsync: execAsyncOpt = null,
   worker = null,
   model = RECALL_MODEL,
   env = process.env,
@@ -2180,6 +2254,14 @@ export async function askAllPool({
   onAnswer = null,
   onAimdStep = null,
   resumeAnswers = null,
+  agyProbe = null,
+  shadowPath = null,
+  runId = null,
+  cliVersion = '1.6.1',
+  leaks = 0,
+  races = 0,
+  w13Coverage = 0,
+  toolInfoObserved = false,
 } = {}) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > POOL_CONCURRENCY_MAX) {
     throw new Error(`askAllPool: concurrency must be an integer 1..${POOL_CONCURRENCY_MAX}, got ${concurrency}`);
@@ -2190,7 +2272,22 @@ export async function askAllPool({
   const adapter = PROVIDER_ADAPTERS[effProvider];
   if (!adapter) throw new Error(`provider "${String(effProvider).slice(0, 40)}" has no recall adapter`);
   const baseEnv = { ...scrubRecallEnv(env, { noKit, provider: effProvider }).env, ...adapter.promptCacheEnv };
-  const execAsync = worker?.execute || runAsync || ((cmd, args, opts) => new Promise((resolve) => {
+  let agyAuthProbeMs = 0;
+  // NG #310: ban unprobed agy print spawns; preflight agy login --status -> PREFLIGHT_LOCAL exit 4, 0 burn/strikes.
+  if (effProvider === 'google') {
+    const probe = typeof agyProbe === 'function' ? agyProbe({ env: baseEnv }) : probeAgyLoginLocal({ env: baseEnv });
+    if (!probe || !probe.ok) {
+      throw Object.assign(new Error(probe?.error || 'agy login --status failed'), {
+        preflightLocal: true,
+        exitCode: PREFLIGHT_EXIT_CODE,
+        code: 'PREFLIGHT_LOCAL',
+        billable: false,
+        strikes: 0,
+      });
+    }
+    agyAuthProbeMs = Number(probe.authProbeMs) || 0;
+  }
+  const execAsync = worker?.execute || runAsync || execAsyncOpt || ((cmd, args, opts) => new Promise((resolve) => {
     const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
@@ -2211,7 +2308,8 @@ export async function askAllPool({
     throw Object.assign(new Error('askAllPool: bare os.tmpdir() is refused for probe slots (use ~/kit-probes/)'), { preflightLocal: true, exitCode: PREFLIGHT_EXIT_CODE });
   }
   const slotRoot = sourceConfigDir ? path.join(probesRoot, `kit-pool-${process.pid}-${crypto.randomBytes(4).toString('hex')}`) : null;
-  const loginFile = VENDOR_LOGIN_FILES[effProvider] || '.credentials.json';
+  // R2-a: never fall back to Claude .credentials.json when VENDOR_LOGIN_FILES[effProvider] is null (google/agy).
+  const loginFile = Object.hasOwn(VENDOR_LOGIN_FILES, effProvider) ? VENDOR_LOGIN_FILES[effProvider] : '.credentials.json';
   const slotDirs = [];
   const saved = resumeAnswers && typeof resumeAnswers === 'object' ? resumeAnswers : {};
   const answers = new Array(qs.length);
@@ -2234,11 +2332,17 @@ export async function askAllPool({
       for (let i = 0; i < concurrency; i++) {
         const sdir = path.join(slotRoot, `slot-${i}`);
         if (hasKitInstall) {
-          fs.cpSync(sourceConfigDir, sdir, { recursive: true });
+          const excludedGoogleFiles = new Set(['.credentials.json', '.credentials.lock', 'auth.json', 'oauth_creds.json']);
+          fs.cpSync(sourceConfigDir, sdir, {
+            recursive: true,
+            filter: (src) => !(effProvider === 'google' && excludedGoogleFiles.has(path.basename(src))),
+          });
         } else {
           fs.mkdirSync(sdir, { mode: 0o700 });
-          const srcLogin = path.join(sourceConfigDir, loginFile);
-          if (fs.existsSync(srcLogin)) fs.copyFileSync(srcLogin, path.join(sdir, loginFile));
+          if (loginFile) {
+            const srcLogin = path.join(sourceConfigDir, loginFile);
+            if (fs.existsSync(srcLogin)) fs.copyFileSync(srcLogin, path.join(sdir, loginFile));
+          }
         }
         slotDirs.push(sdir);
       }
@@ -2246,8 +2350,39 @@ export async function askAllPool({
     const runSlot = async (slotId) => {
       const slotEnv = { ...baseEnv };
       if (slotDirs[slotId]) {
-        slotEnv[adapter.configEnv] = slotDirs[slotId];
+        if (effProvider === 'google') {
+          for (const k of Object.keys(slotEnv)) {
+            const up = k.toUpperCase();
+            if (up === 'USERPROFILE' || up === 'HOME') delete slotEnv[k];
+          }
+          slotEnv.USERPROFILE = slotDirs[slotId];
+          slotEnv.HOME = slotDirs[slotId];
+        } else if (adapter.configEnv) {
+          slotEnv[adapter.configEnv] = slotDirs[slotId];
+        }
         if (effProvider === 'anthropic') slotEnv.KIT_CLAUDE_HOME = slotDirs[slotId];
+      } else if (effProvider === 'google' && env && env.KIT_AGY_HOME) {
+        for (const k of Object.keys(slotEnv)) {
+          const up = k.toUpperCase();
+          if (up === 'USERPROFILE' || up === 'HOME') delete slotEnv[k];
+        }
+        slotEnv.USERPROFILE = env.KIT_AGY_HOME;
+        slotEnv.HOME = env.KIT_AGY_HOME;
+      }
+      // NG #310 (M5): probe each Google slot with its actual isolated slotEnv before spawning inside that slot.
+      if (effProvider === 'google' && slotDirs[slotId]) {
+        const slotProbe = typeof agyProbe === 'function' ? agyProbe({ env: slotEnv }) : probeAgyLoginLocal({ env: slotEnv });
+        if (!slotProbe || !slotProbe.ok) {
+          const err = Object.assign(new Error(slotProbe?.error || 'agy login --status failed for slot'), {
+            preflightLocal: true,
+            exitCode: PREFLIGHT_EXIT_CODE,
+            code: 'PREFLIGHT_LOCAL',
+            billable: false,
+            strikes: 0,
+          });
+          if (!firstErr) firstErr = err;
+          return;
+        }
       }
       for (;;) {
         if (firstErr) return;
@@ -2314,6 +2449,24 @@ export async function askAllPool({
       const { n, q, key } = qs[i];
       const answer = answers[i] || '';
       lines.push(`## ${n}. ${q}`, '', `Key: ${key}`, '', 'Answer:', '', answer.split('\n').map((l) => '> ' + l).join('\n'), '', 'Score: _', '');
+    }
+    if (effProvider === 'google' && shadowPath) {
+      const { appendAgyCutoverShadowRow } = await import('./recall-auth.mjs');
+      const rawForce = Object.entries(baseEnv).find(([k]) => k.toUpperCase() === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE')?.[1];
+      const keyringIso = ['1', 'true'].includes(String(rawForce || '').trim().toLowerCase());
+      const res = appendAgyCutoverShadowRow(shadowPath, {
+        runId: runId || `agy-${Date.now()}`,
+        cliVersion: String(cliVersion || '1.6.1'),
+        authProbeMs: agyAuthProbeMs,
+        keyringIsolated: keyringIso,
+        toolInfoObserved: Boolean(toolInfoObserved),
+        races: Math.max(0, Math.round(Number(races) || 0)),
+        leaks: Math.max(0, Math.round(Number(leaks) || 0)),
+        w13Coverage: typeof w13Coverage === 'number' && Number.isFinite(w13Coverage) ? w13Coverage : 0,
+      });
+      if (!res || !res.ok) {
+        throw Object.assign(new Error(`agy cutover soak row failed: ${res?.error || 'unknown error'}`), { exitCode: 2, hookFault: true });
+      }
     }
     return lines;
   } finally {
@@ -2447,7 +2600,10 @@ function quotaResetCli(argv = []) {
  * stands in.
  */
 export function armHome(env, provider = 'anthropic') {
-  const own = provider !== 'anthropic' ? env[PROVIDER_ADAPTERS[provider]?.configEnv] : undefined;
+  const cfgEnv = PROVIDER_ADAPTERS[provider]?.configEnv;
+  const own = provider === 'google'
+    ? (env.KIT_AGY_HOME || env.USERPROFILE || env.HOME)
+    : (provider !== 'anthropic' && cfgEnv ? env[cfgEnv] : undefined);
   return env.KIT_CLAUDE_HOME || env.CLAUDE_CONFIG_DIR || own || path.join(os.homedir(), '.claude');
 }
 
@@ -2760,6 +2916,9 @@ async function main(argv) {
         const cli = `${(run(PROVIDER_ADAPTERS[provider].cliBin, ['--version'], {}).stdout || 'unknown').trim()}; model ${model}, effort ${effort}`;
         const { qs, lines } = prepare({ projectDir, label, home, osHome: os.homedir(), text, when: new Date().toISOString(), cli, only, userLayer: layer.line, auth: scrubRecallEnv(process.env, { noKit, provider }).auth, noKit });
         const orderedQs = orderQuestionsTier0First(qs, parseGateIdMap(text));
+        const agyShadowPath = (provider === 'google' && common)
+          ? path.join(common, 'shadow', 'shadow-intake-151-agy-cutover.jsonl')
+          : null;
         const poolLines = await askAllPool({
           qs: orderedQs,
           projectDir,
@@ -2771,6 +2930,12 @@ async function main(argv) {
           concurrency: effectiveConcurrency,
           sourceConfigDir: home,
           requireKitInstall: !noKit,
+          shadowPath: agyShadowPath,
+          runId: runId || label,
+          leaks: totalLeakHits,
+          races: 0,
+          w13Coverage: 0,
+          toolInfoObserved: false,
           onSpawn: () => { spawnedCalls += 1; },
           onBillable: () => { billableCalls += 1; },
           onAimdStep: (lim) => { aimdMinObserved = Math.min(aimdMinObserved, lim); },

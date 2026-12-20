@@ -205,6 +205,17 @@
     "maxPreflightCalls": 5,
     "cooldownMs": 900000
   },
+  "recallAgy": {
+    "mode": "shadow",
+    "cliBin": "agy",
+    "cliVersion": "1.6.1",
+    "roFlags": ["--mode", "plan", "--sandbox"],
+    "soakGate": "shadow-intake-151-agy-cutover",
+    "soakMinRuns": 5,
+    "soakRowMaxBytes": 400,
+    "rollbackFile": "evt-0418-recall-rollback.json",
+    "rollbackLatchPath": null
+  },
   "snagGate": {
     "mode": "enforce",
     "soakGate": "shadow-evt-0453-snag-gate",

@@ -82,7 +82,8 @@ jobs:
       GOOGLE_SERVICE_ACCOUNT: ${{ vars.GOOGLE_SERVICE_ACCOUNT }}
       GOOGLE_CLOUD_PROJECT: ${{ vars.GOOGLE_CLOUD_PROJECT }}
       GOOGLE_CLOUD_LOCATION: ${{ vars.GOOGLE_CLOUD_LOCATION }}
-      GEMINI_CLI_VERSION: ${{ vars.GEMINI_CLI_VERSION }}
+      AGY_CLI_TARBALL_URL: ${{ vars.AGY_CLI_TARBALL_URL }}
+      AGY_CLI_SHA256: ${{ vars.AGY_CLI_SHA256 }}
       OPENAI_OIDC_EXCHANGE_URL: ${{ vars.OPENAI_OIDC_EXCHANGE_URL }}
       CODEX_CLI_VERSION: ${{ vars.CODEX_CLI_VERSION }}
       XAI_OIDC_EXCHANGE_URL: ${{ vars.XAI_OIDC_EXCHANGE_URL }}
@@ -103,7 +104,7 @@ jobs:
           [[ "$KIT_RECALL_CONCURRENCY" =~ ^[1-6]$ ]] || { echo "Concurrency must be 1..6: $KIT_RECALL_CONCURRENCY"; exit 1; }
           case "$KIT_GATE_PROVIDER" in
             anthropic) ;;
-            google) [[ -n "$GOOGLE_WORKLOAD_IDENTITY_PROVIDER" && -n "$GOOGLE_SERVICE_ACCOUNT" && "$GEMINI_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Google is not set up: workload identity provider, service account and a pinned Gemini CLI version"; exit 1; } ;;
+            google) [[ -n "$GOOGLE_WORKLOAD_IDENTITY_PROVIDER" && -n "$GOOGLE_SERVICE_ACCOUNT" && "$AGY_CLI_TARBALL_URL" == https://* && "$AGY_CLI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "Google is not set up: workload identity provider, service account, and a pinned https:// AGY_CLI_TARBALL_URL + 64-hex AGY_CLI_SHA256"; exit 1; } ;;
             openai) [[ "$OPENAI_OIDC_EXCHANGE_URL" == https://* && "$CODEX_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "OpenAI is off: set an https:// OPENAI_OIDC_EXCHANGE_URL and a pinned Codex CLI version"; exit 1; } ;;
             xai) [[ "$XAI_OIDC_EXCHANGE_URL" == https://* ]] || { echo "xAI is off: set an https:// XAI_OIDC_EXCHANGE_URL"; exit 1; } ;;
             *) echo "Not a provider: $KIT_GATE_PROVIDER"; exit 1 ;;
@@ -167,7 +168,7 @@ jobs:
           echo "ANTHROPIC_IDENTITY_TOKEN_FILE=$token_file" >> "$GITHUB_ENV"
 
       # Google: workload identity federation. The GitHub token is the subject token of an external_account ADC file the
-      # Gemini CLI reads through GOOGLE_APPLICATION_CREDENTIALS; it is renewed every 4 minutes, as above.
+      # agy CLI reads through GOOGLE_APPLICATION_CREDENTIALS (verify AGY_ADC_AUTH=1 before live CI runs); renewed every 4 minutes.
       - name: Google workload identity
         if: inputs.provider == 'google' && vars.GOOGLE_WORKLOAD_IDENTITY_PROVIDER != ''
         shell: bash
@@ -183,8 +184,16 @@ jobs:
           chmod 600 "$adc"
           echo "GOOGLE_APPLICATION_CREDENTIALS=$adc" >> "$GITHUB_ENV"
           echo "GOOGLE_GENAI_USE_VERTEXAI=true" >> "$GITHUB_ENV"
-          npm install --global --ignore-scripts "@google/gemini-cli@$GEMINI_CLI_VERSION"
-          gemini --version
+          # Verify CI AGY_ADC_AUTH=1 support before enabling live Google CI runs.
+          [[ "$AGY_CLI_TARBALL_URL" == https://* && "$AGY_CLI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "The agy CLI needs a pinned https:// tarball and its 64-hex SHA-256"; exit 1; }
+          tgz="$RUNNER_TEMP/agy-cli.tgz"
+          agy_dir="$RUNNER_TEMP/agy-bin"
+          mkdir -p "$agy_dir"
+          curl -sSfL --proto '=https' --proto-redir '=https' "$AGY_CLI_TARBALL_URL" -o "$tgz"
+          echo "$AGY_CLI_SHA256  $tgz" | sha256sum -c -
+          tar -xzf "$tgz" -C "$agy_dir"
+          echo "$agy_dir" >> "$GITHUB_PATH"
+          test -f "$agy_dir/agy" && test ! -L "$agy_dir/agy" && test -x "$agy_dir/agy" && "$agy_dir/agy" --version
 
       # OpenAI: off unless the owner set an https:// broker. The broker swaps the GitHub token for the auth.json the pinned
       # Codex CLI reads, written inside the token folder (V21-N3).
@@ -256,7 +265,8 @@ jobs:
       GOOGLE_SERVICE_ACCOUNT: ${{ vars.GOOGLE_SERVICE_ACCOUNT }}
       GOOGLE_CLOUD_PROJECT: ${{ vars.GOOGLE_CLOUD_PROJECT }}
       GOOGLE_CLOUD_LOCATION: ${{ vars.GOOGLE_CLOUD_LOCATION }}
-      GEMINI_CLI_VERSION: ${{ vars.GEMINI_CLI_VERSION }}
+      AGY_CLI_TARBALL_URL: ${{ vars.AGY_CLI_TARBALL_URL }}
+      AGY_CLI_SHA256: ${{ vars.AGY_CLI_SHA256 }}
       OPENAI_OIDC_EXCHANGE_URL: ${{ vars.OPENAI_OIDC_EXCHANGE_URL }}
       CODEX_CLI_VERSION: ${{ vars.CODEX_CLI_VERSION }}
       XAI_OIDC_EXCHANGE_URL: ${{ vars.XAI_OIDC_EXCHANGE_URL }}
@@ -277,7 +287,7 @@ jobs:
           [[ "$KIT_RECALL_CONCURRENCY" =~ ^[1-6]$ ]] || { echo "Concurrency must be 1..6: $KIT_RECALL_CONCURRENCY"; exit 1; }
           case "$KIT_GATE_PROVIDER" in
             anthropic) ;;
-            google) [[ -n "$GOOGLE_WORKLOAD_IDENTITY_PROVIDER" && -n "$GOOGLE_SERVICE_ACCOUNT" && "$GEMINI_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Google is not set up: workload identity provider, service account and a pinned Gemini CLI version"; exit 1; } ;;
+            google) [[ -n "$GOOGLE_WORKLOAD_IDENTITY_PROVIDER" && -n "$GOOGLE_SERVICE_ACCOUNT" && "$AGY_CLI_TARBALL_URL" == https://* && "$AGY_CLI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "Google is not set up: workload identity provider, service account, and a pinned https:// AGY_CLI_TARBALL_URL + 64-hex AGY_CLI_SHA256"; exit 1; } ;;
             openai) [[ "$OPENAI_OIDC_EXCHANGE_URL" == https://* && "$CODEX_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "OpenAI is off: set an https:// OPENAI_OIDC_EXCHANGE_URL and a pinned Codex CLI version"; exit 1; } ;;
             xai) [[ "$XAI_OIDC_EXCHANGE_URL" == https://* ]] || { echo "xAI is off: set an https:// XAI_OIDC_EXCHANGE_URL"; exit 1; } ;;
             *) echo "Not a provider: $KIT_GATE_PROVIDER"; exit 1 ;;
@@ -348,8 +358,16 @@ jobs:
           chmod 600 "$adc"
           echo "GOOGLE_APPLICATION_CREDENTIALS=$adc" >> "$GITHUB_ENV"
           echo "GOOGLE_GENAI_USE_VERTEXAI=true" >> "$GITHUB_ENV"
-          npm install --global --ignore-scripts "@google/gemini-cli@$GEMINI_CLI_VERSION"
-          gemini --version
+          # Verify CI AGY_ADC_AUTH=1 support before enabling live Google CI runs.
+          [[ "$AGY_CLI_TARBALL_URL" == https://* && "$AGY_CLI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "The agy CLI needs a pinned https:// tarball and its 64-hex SHA-256"; exit 1; }
+          tgz="$RUNNER_TEMP/agy-cli.tgz"
+          agy_dir="$RUNNER_TEMP/agy-bin"
+          mkdir -p "$agy_dir"
+          curl -sSfL --proto '=https' --proto-redir '=https' "$AGY_CLI_TARBALL_URL" -o "$tgz"
+          echo "$AGY_CLI_SHA256  $tgz" | sha256sum -c -
+          tar -xzf "$tgz" -C "$agy_dir"
+          echo "$agy_dir" >> "$GITHUB_PATH"
+          test -f "$agy_dir/agy" && test ! -L "$agy_dir/agy" && test -x "$agy_dir/agy" && "$agy_dir/agy" --version
 
       # OpenAI: off unless the owner set an https:// broker (see the candidate job).
       - name: OpenAI token broker
