@@ -1,0 +1,273 @@
+{
+  "version": "2.3.5",
+  "date": "2026-12-20",
+  "level": "patch",
+  "buildTitle": "Google Recall CLI Cutover",
+  "brand": "Bedrock",
+  "area": "Google recall CLI cutover from gemini to agy.exe v1.6.1",
+  "title": "fix: cut over Google recall CLI to agy.exe v1.6.1 (v2.3.5)",
+  "headline": "Cuts over the Google recall CLI arm from retired gemini to agy.exe v1.6.1 across auth probing, arm isolation, wording and behaviour adapters, and pinned CI workflow wiring.",
+  "alignment": "Delivers Google Recall CLI Cutover across 23 disjoint files with zero new dependencies, fail-closed auth and soak guards, and zero cross-vendor stream fallback.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "card": {
+    "brief": "Bedrock v2.3.5 cuts over Google recall from retired gemini to agy.exe v1.6.1. It adds login status preflight, hardened arm isolation, agyEvent parsing with W13 spend, and pinned SHA-256 CI.",
+    "areas": [
+      {
+        "title": "Auth Preflight, Arm Isolation, and Env Scrub",
+        "what": "Replaces Google OAuth login checks with an agy login status preflight (exit 4, zero strikes), isolates Google arms via KIT_AGY_HOME, filters credentials out of Google slots, and hardens cutover soak logging.",
+        "why": "The retired gemini CLI and oauth_creds.json no longer work, and unguarded null login files or unscrubbed Antigravity env vars could copy other-vendor credentials or leak host IDE state into Google runs.",
+        "before": "Google recall expected oauth_creds.json, used GEMINI_CLI_HOME, and lacked ANTIGRAVITY_* and AGY_* env scrubbing and agy soak logging.",
+        "after": "Google recall probes agy login status before every spawn, scrubs Antigravity, AGY, Gemini, Cloud SDK, and other-vendor vars on all paths, keeps non-Google home vars intact, and writes verified soak rows.",
+        "impact": "Eliminates broken gemini spawns, prevents cross-vendor credential leaks, and records fail-closed cutover telemetry with null script-writable rollback latches."
+      },
+      {
+        "title": "Wording and Behaviour agy.exe Adapters",
+        "what": "Switches Google adapters in recall.mjs and recall-behave.mjs to cliBin agy with plan and sandbox flags and piped stdin, adds agyEvent with step_index dedupe, and extracts Google W13 spend rows.",
+        "why": "agy.exe rejects approval-mode flags and collides on print flags, and emits init, step_update, and result envelopes with ACTIVE and DONE updates rather than legacy gemini tool_use lines.",
+        "before": "recall.mjs spawned retired gemini with approval-mode flags, and recall-behave.mjs parsed legacy gemini tool_use events without Google W13 spend extraction.",
+        "after": "Both adapters spawn agy.exe via piped stdin in plan and sandbox mode, parse agyEvent strictly with zero cross-vendor fallback, and extract W13 spend rows from event:result.",
+        "impact": "Unblocks live Neon wording and behaviour runs on agy.exe v1.6.1 with accurate tool grading and W13 spend coverage."
+      },
+      {
+        "title": "Pinned SHA-256 CI Recall Workflow",
+        "what": "Drops @google/gemini-cli from recall.yml, gates Google CI on https AGY_CLI_TARBALL_URL with redirect pinning, 64-hex SHA-256 verification, and strict non-symlink binary checks while keeping $HOME/.gemini denied.",
+        "why": "Installing the retired npm package fails in CI, and unverified downloads or ambient PATH fallbacks weaken supply-chain guarantees.",
+        "before": "recall.yml installed @google/gemini-cli via npm and ran the retired gemini version check.",
+        "after": "recall.yml downloads a pinned https tarball with redirect pinning, verifies sha256sum before extracting, checks the extracted non-symlink binary directly, and retains the $HOME/.gemini bwrap deny.",
+        "impact": "Hardens Google CI recall supply-chain checks with zero new dependencies."
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Test count",
+        "before": 3850,
+        "after": 3864,
+        "unit": "tests",
+        "basis": "measured",
+        "source": "draft-counts receipt"
+      },
+      {
+        "name": "Retired gemini spawns",
+        "before": 2,
+        "after": 0,
+        "unit": "paths",
+        "basis": "measured",
+        "source": "recall-agy-cutover and recall-ci tests"
+      },
+      {
+        "name": "Preflight auth strikes on unauthenticated agy",
+        "before": 1,
+        "after": 0,
+        "unit": "strikes",
+        "basis": "measured",
+        "source": "recall-agy-cutover tests"
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: Bedrock v2.3.5 Google Recall CLI Cutover overview across auth preflight, adapters, and pinned CI",
+        "src": "https://github.com/GoudyMT/bedrock/raw/6507a5bc00596ac46b8e20d74bd076e342de375d/docs/visuals/v2.3.5-patch-overview.svg",
+        "look": "Summarizes the agy.exe v1.6.1 auth preflight, arm isolation, wording and behaviour adapters, and SHA-256 pinned CI workflow in v2.3.5."
+      }
+    ]
+  },
+  "items": [
+    {
+      "id": "agy-auth-probe-and-arm-isolation",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Replaces Google recall auth with agy login status preflight (exit 4, zero strikes), KIT_AGY_HOME arm isolation with null loginFile/configEnv, recallAgy soak config, and Antigravity/AGY env scrubbing.",
+      "evidence": "scripts/recall-auth.mjs, scripts/recall-arms.mjs, scripts/recall-api-runner.mjs, kit.config.json",
+      "where": "Google recall auth, arm isolation, env scrub, and soak config",
+      "before": "Google recall expected retired oauth_creds.json, used GEMINI_CLI_HOME, lacked ANTIGRAVITY_* and AGY_* env scrubbing, and had no agy cutover soak logger",
+      "after": "Google recall probes agy login status before spawns, isolates arms via KIT_AGY_HOME without touching non-Google arms, scrubs Antigravity/AGY/Gemini/Cloud SDK vars, and writes verified soak rows",
+      "tests": [
+        "tests/recall-agy-cutover.test.mjs::V235 U1 probeAgyLoginStatus returns ok on exit 0 and PREFLIGHT_LOCAL exit 4 with 0 strikes on exit 1 or ENOENT",
+        "tests/recall-agy-cutover.test.mjs::V235 U1 Google recall-auth rejects oauth_creds.json and .credentials.json and delegates readProbeExpiry to agy login --status",
+        "tests/recall-agy-cutover.test.mjs::V235 U1 recallArmEnvForProvider enforces R2-b non-Google USERPROFILE/HOME preservation and R2-c Google env scrub + keyring toggle",
+        "tests/recall-agy-cutover.test.mjs::V235 U1 probeLoginFault and createKitProbeSlot handle google loginFile:null cleanly without path.join(probe, null)",
+        "tests/recall-agy-cutover.test.mjs::V235 U1 recall-api-runner scrubs ANTIGRAVITY_*, AGY_*, GEMINI_HOME, and GEMINI_CLI_HOME",
+        "tests/recall-agy-cutover.test.mjs::V235 U1 kit.config.json recallAgy config and appendAgyCutoverShadowRow enforce format and fail-closed security contracts",
+        "tests/recall-auth.test.mjs::V235 U1 recall-auth google probe uses agy login --status and rejects oauth_creds.json",
+        "tests/recall-api-runner.test.mjs::V235 U1 recall-api-runner FORBIDDEN_ENV_PREFIXES scrubs ANTIGRAVITY_* and AGY_* alongside GEMINI_CLI_HOME"
+      ]
+    },
+    {
+      "id": "agy-recall-and-behave-adapters",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Cuts over `scripts/recall.mjs` and `scripts/recall-behave.mjs` Google adapters to `cliBin: 'agy'` in plan and sandbox mode via piped stdin, adds `agyEvent` with `step_index` dedupe, and extracts Google W13 spend.",
+      "evidence": "scripts/recall.mjs, scripts/recall-behave.mjs",
+      "where": "Wording and behaviour recall Google adapters",
+      "before": "recall.mjs spawned retired gemini with approval-mode flags, and recall-behave.mjs parsed legacy gemini tool_use events without Google W13 spend extraction",
+      "after": "Both adapters spawn agy.exe via piped stdin in plan and sandbox mode, parse agyEvent strictly with step_index dedupe and zero cross-vendor fallback, and extract Google W13 spend rows",
+      "tests": [
+        "tests/kit-recall.test.mjs::V235 U2 recall.mjs Google adapter uses agy.exe, guards null loginFile in slots (R2-a), extends AGENT_ENV, and enforces NG #310 preflight",
+        "tests/recall-behave.test.mjs::V235 Sweep R1 recall-behave.mjs: agyEvent step_index dedup, refused tool states, flat tool_info, and Google W13 extractBehaveSpendRows"
+      ]
+    },
+    {
+      "id": "agy-ci-tarball-and-isolation-fixes",
+      "kind": "fixed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Updates `.github/workflows/recall.yml` to a SHA-256 pinned `agy` tarball with redirect pinning and strict binary checks while keeping `$HOME/.gemini` denied, filters credentials from Google slots, and preserves `os.homedir()`.",
+      "evidence": ".github/workflows/recall.yml, scripts/recall-arms.mjs, scripts/recall.mjs, scripts/recall-auth.mjs",
+      "where": "CI recall workflow and Google arm/slot hardening",
+      "before": "recall.yml installed retired @google/gemini-cli; Google cpSync slots copied .credentials.json; USERPROFILE override shifted Node os.homedir()",
+      "after": "recall.yml verifies a pinned https tarball with sha256sum and strict agy_dir binary checks; Google cpSync excludes vendor login files; KIT_AGY_HOME keeps Node os.homedir() intact",
+      "tests": [
+        "tests/recall-ci.test.mjs::V235 U3 recall.yml cuts Google CI over from @google/gemini-cli to SHA-256 pinned agy tarball and keeps $HOME/.gemini deny",
+        "tests/recall-ci.test.mjs::V235 Sweep R1 recall.yml: --proto-redir https and strict agy_dir binary check in both jobs",
+        "tests/recall-agy-cutover.test.mjs::V235 Sweep R1 fixes: Google cpSync excludes credentials, mixed-case env dedup, readProbeExpiry isolation, and shadow row bounds",
+        "tests/kit-recall.test.mjs::V235 Sweep R1 recall.mjs: R2-a cpSync filter, R2-c scrubRecallEnv, KIT_AGY_HOME armHome, slot preflight, and real soak telemetry"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Pass Google arm folder via KIT_AGY_HOME and isolate USERPROFILE/HOME only on agy spawns",
+      "why": "Keeps Node os.homedir() on the owner home for checkGateHome and W13 spend while isolating agy."
+    },
+    {
+      "decision": "Keep Google loginFile and configEnv null and filter credentials on cpSync",
+      "why": "Preserves non-Google USERPROFILE/HOME and keeps other-vendor credentials out of Google slots."
+    },
+    {
+      "decision": "Keep rollbackLatchPath strictly null on shadow-intake-151-agy-cutover",
+      "why": "Zero script-writable rollback latches ensures rollback stays strictly under owner control via evt-0418-recall-rollback.json or git revert."
+    }
+  ],
+  "verification": [
+    "retest: b960251 update recall and CI test suites for agy cutover",
+    "retest: b68980d assert appendAgyCutoverShadowRow export before call"
+  ],
+  "upgrading": "Run `install user` from the tagged `v2.3.5` release copy first, then `install project` in each project to pick up v2.3.5.",
+  "limits": "Windows lacks `O_NOFOLLOW`/`openat`, so regular-file and hardlink checks guard soak logs; live Google CI runs require configuring AGY_CLI_TARBALL_URL, AGY_CLI_SHA256, and verifying AGY_ADC_AUTH=1.",
+  "tests": {
+    "before": 3850,
+    "after": 3864,
+    "flips": "targeted suites pass locally; CI runs the full 8-shard matrix"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.3.5 cuts over the Google recall CLI arm from retired gemini to agy.exe v1.6.1.",
+    "items": [
+      "Replaces Google recall OAuth file checks with agy login status preflight (exit 4, zero strikes), KIT_AGY_HOME arm isolation, credential-filtered cpSync slots, and O_NOFOLLOW soak logging.",
+      "Cuts over recall.mjs and recall-behave.mjs Google adapters to agy.exe in plan and sandbox mode via piped stdin, strict agyEvent stream-json parsing with step_index dedupe, and Google W13 spend extraction.",
+      "Updates recall.yml to a pinned https tarball with redirect pinning, SHA-256 verification, and strict non-symlink binary checks while retaining $HOME/.gemini bwrap deny."
+    ],
+    "safety": "Zero new dependencies, null script-writable rollback latches, credential-filtered Google slots, full ANTIGRAVITY_*/AGY_* env scrubbing, and O_NOFOLLOW/fstatSync soak logging.",
+    "visualCaption": "Overview of Bedrock v2.3.5 Google recall CLI cutover to agy.exe v1.6.1 across auth preflight, adapters, and pinned CI."
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive)",
+    "commit": "b68980de6e077b86fbad6f658eaccdbf3d87c65e",
+    "report": "reports/sweeps/2026-12-20-v2.3.5.md",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Soak logs redact secrets, enforce 400 B pure ASCII regular-file checks with O_NOFOLLOW, fstatSync, and SHA-256 verification; Google slots exclude all vendor login files and scrub ANTIGRAVITY_*/AGY_* and other-vendor vars."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; CI downloads agy tarball only over https with redirect pinning, 64-hex SHA-256 verification, and non-symlink binary check."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across scripts, docs, visuals, and tests; licenses unchanged."
+      },
+      {
+        "name": "Code security",
+        "result": "All critical and high findings from the multi-family Aligned-2R sweep closed in 853799c6 and verified PASS in Round 2 with 0 blocking defects."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "Auth preflight, arm isolation, cpSync credential filter, agyEvent step_index dedupe, Google W13 spend extraction, and pinned CI checks pinned by 14 new tests."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 2,
+      "high": 4,
+      "medium": 0,
+      "low": 0
+    },
+    "fixes": [
+      {
+        "id": "fix-C1",
+        "finding": "C1",
+        "severity": "critical",
+        "security": true,
+        "owner": false,
+        "text": "Keep Node os.homedir() on true owner home via KIT_AGY_HOME while isolating USERPROFILE/HOME on agy child spawns",
+        "commit": "853799c6",
+        "test": "tests/kit-recall.test.mjs::V235 Sweep R1 recall.mjs: R2-a cpSync filter, R2-c scrubRecallEnv, KIT_AGY_HOME armHome, slot preflight, and real soak telemetry"
+      },
+      {
+        "id": "fix-C2",
+        "finding": "C2",
+        "severity": "critical",
+        "security": false,
+        "owner": false,
+        "text": "Extract W13 direct spend rows from agy.exe event:result lines in extractBehaveSpendRows",
+        "commit": "853799c6",
+        "test": "tests/recall-behave.test.mjs::V235 Sweep R1 recall-behave.mjs: agyEvent step_index dedup, refused tool states, flat tool_info, and Google W13 extractBehaveSpendRows"
+      },
+      {
+        "id": "fix-H1",
+        "finding": "H1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Wire real soak telemetry and shadowPath in askAllPool and fail closed on appendAgyCutoverShadowRow errors",
+        "commit": "853799c6",
+        "test": "tests/kit-recall.test.mjs::V235 Sweep R1 recall.mjs: R2-a cpSync filter, R2-c scrubRecallEnv, KIT_AGY_HOME armHome, slot preflight, and real soak telemetry"
+      },
+      {
+        "id": "fix-H2",
+        "finding": "H2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Filter .credentials.json, .credentials.lock, auth.json, and oauth_creds.json out of Google cpSync slots",
+        "commit": "853799c6",
+        "test": "tests/recall-agy-cutover.test.mjs::V235 Sweep R1 fixes: Google cpSync excludes credentials, mixed-case env dedup, readProbeExpiry isolation, and shadow row bounds"
+      },
+      {
+        "id": "fix-H3",
+        "finding": "H3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Scrub ANTIGRAVITY_*, AGY_*, GEMINI_HOME, GEMINI_CLI_HOME, CLOUDSDK_*, and other-vendor vars in scrubRecallEnv on direct and noKit runs",
+        "commit": "853799c6",
+        "test": "tests/kit-recall.test.mjs::V235 Sweep R1 recall.mjs: R2-a cpSync filter, R2-c scrubRecallEnv, KIT_AGY_HOME armHome, slot preflight, and real soak telemetry"
+      },
+      {
+        "id": "fix-H4",
+        "finding": "H4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Harden agyEvent step_index dedupe, refused tool states, flat tool_info, and appendAgyCutoverShadowRow O_NOFOLLOW/fstatSync checks",
+        "commit": "853799c6",
+        "test": "tests/recall-behave.test.mjs::V235 Sweep R1 recall-behave.mjs: agyEvent step_index dedup, refused tool states, flat tool_info, and Google W13 extractBehaveSpendRows"
+      }
+    ],
+    "deferred": [
+      "Text-mode wording pool passes w13Coverage: 0 until direct CLI spend is added (behaviour pool emits W13 spend via extractBehaveSpendRows)",
+      "Direct unit test for internal non-exported startArm helper in recall-arms.mjs"
+    ]
+  }
+}
