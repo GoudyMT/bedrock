@@ -96,7 +96,7 @@ test('U3 P2: runScenariosPool supports C=8 post-soak, AIMD 8->4->2->1 on 429, mo
 	assert.deepEqual(aimdSteps, [4], 'AIMD steps down 8 -> 4 on 429');
 });
 
-// why: guards NG #307 (P4 behave Tier-0-first scheduling, fail-side-only exact curtailment 3<16 or t0_fails>=3 with 0% div, and auto --just fluke rerun)
+// why: guards rule:instruments-and-evals (NG #307 P4 behave Tier-0-first scheduling, fail-side-only exact curtailment 3<16 or t0_fails>=3 with 0% div, and auto --just fluke rerun)
 test('U3 P4: orderScenariosTier0First, fail-side-only curtailment (3<16 or t0_fails>=3), and planAutoJustRerun', () => {
 	const scenarios = [
 		{ id: '1-one-issue' },
@@ -125,7 +125,7 @@ test('U3 P4: orderScenariosTier0First, fail-side-only curtailment (3<16 or t0_fa
 	assert.equal(planAutoJustRerun({ lower: ['1-one-issue'], tier0Failed: false, candMedian: 15, floor: 16 }).needed, false);
 });
 
-// why: guards NG #308 (P6 runScenario rejects Full stop:/Blocked: non-answers exit 4 with 0 booking and tags Not logged in as authExpired)
+// why: guards rule:instruments-and-evals (NG #308 P6 runScenario rejects Full stop:/Blocked: non-answers exit 4 with 0 booking and tags Not logged in as authExpired)
 test('U3 P6: runScenario rejects Full stop:/Blocked: non-answers with PREFLIGHT_LOCAL exit 4 and marks auth expiry', () => {
 	const dir = kitTemp.makeTemp('u3-p6-dir-');
 	const home = kitTemp.makeTemp('u3-p6-home-');

@@ -2438,6 +2438,7 @@ test('U4 Intake #133 recall breaker M1..M7: preflight exit 4, HEAD_BURN_CAP=400,
     assert.ok(name in r, `recall.mjs must export ${name}`);
   }
   assert.equal(r.HEAD_BURN_CAP, 400, 'HEAD_BURN_CAP is 400 per head per 24h');
+  assert.equal(r.POOL_CONCURRENCY_MAX, 8, 'Intake #150 raises POOL_CONCURRENCY_MAX to 8');
   assert.equal(r.BREAKER_ROLLBACK_FILE, 'recall-breaker-rollback.json');
   assert.equal(r.PREFLIGHT_EXIT_CODE, 4);
 
@@ -2572,6 +2573,7 @@ test('U4 EVT-0416/0418 P1: gate-anchors seatLicences[], calibrated auto-default,
   }
   assert.equal(typeof g.evaluateRecallSoakGates, 'function', 'recall-gate.mjs must export evaluateRecallSoakGates');
   assert.equal(typeof g.tripLicenceRollback, 'function', 'recall-gate.mjs must export tripLicenceRollback');
+  assert.equal(r.POOL_CONCURRENCY_MAX, 8, 'Intake #150 raises POOL_CONCURRENCY_MAX to 8');
 
   // Seed a temp git repo with the current docs/evals/gate-anchors.json so <base> blob reads work pre-commit and post-commit.
   const seededAnchorsRepo = () => {

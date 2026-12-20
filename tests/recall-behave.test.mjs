@@ -631,7 +631,7 @@ test('U3 recall-behave disallows Agent, extracts deduped W13 spend, and runs C=4
 	assert.equal(results.find((r) => r.id === 's-3').ok, false);
 });
 
-// why: catches recall-behave main() leaving runScenariosPool unwired or dropping Golden Workspace Snapshot imports
+// why: guards rule:instruments-and-evals (recall-behave main() wires runScenariosPool, Golden Workspace Snapshot, and billable-only reconcile)
 test('U3 recall-behave main() wires runScenariosPool and createGoldenWorkspaceSnapshot', () => {
 	const src = fs.readFileSync(new URL('../scripts/recall-behave.mjs', import.meta.url), 'utf8');
 	assert.match(src, /await runScenariosPool\(/, 'main() must wire runScenariosPool');

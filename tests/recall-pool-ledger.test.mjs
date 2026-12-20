@@ -166,7 +166,7 @@ test('U2 P2: overlapBlindScorers streams completed arms into two blind Opus K198
 	assert.ok(order.indexOf('A:cand:cand-1') < order.indexOf('A:base:base-1'), 'first arm scored as it arrives');
 });
 
-// why: guards NG #307 (P4 wording Tier-0-first scheduling, fail-side-only exact curtailment t0_fails>=3 with 0.0000% K198 div, never pass-side <5 curtail, and auto --only fluke rerun)
+// why: guards rule:instruments-and-evals (NG #307 P4 wording Tier-0-first scheduling, fail-side-only exact curtailment t0_fails>=3 with 0.0000% K198 div, never pass-side <5 curtail, and auto --only fluke rerun)
 test('U2 P4: orderQuestionsTier0First, fail-side-only curtailment (t0_fails>=3, 0% div), and planAutoOnlyRerun', () => {
 	const gateIdMap = Object.fromEntries(TIER0_WORDING_GATE_IDS.map((id, i) => [id, 20 + i]));
 	const qs = Array.from({ length: 29 }, (_, i) => ({ n: i + 1, q: `Q${i + 1}`, key: `K${i + 1}` }));
@@ -190,7 +190,7 @@ test('U2 P4: orderQuestionsTier0First, fail-side-only curtailment (t0_fails>=3, 
 	assert.equal(planAutoOnlyRerun({ lower: [4], tier0Failed: false, candMedian: 27, floor: 28 }).needed, false);
 });
 
-// why: guards NG #308 (P6 rejects Full stop:/Blocked: as non-answers exit 4 with 0 booking, billable-only reconcile, and 0 strikes on 0-spawn/auth expiry)
+// why: guards rule:instruments-and-evals (NG #308 P6 rejects Full stop:/Blocked: as non-answers exit 4 with 0 booking, billable-only reconcile, and 0 strikes on 0-spawn/auth expiry)
 test('U2 P6: rejects Full stop:/Blocked: non-answers exit 4, billable-only reconcile, and 0 strikes on 0-spawn/auth expiry', async () => {
 	assert.equal(isBlockedNonAnswer('Full stop: kit-install.json missing'), true);
 	assert.equal(isBlockedNonAnswer('Blocked: hook refused prompt'), true);
