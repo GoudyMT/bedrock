@@ -294,6 +294,7 @@ test('V235 U1 kit.config.json recallAgy config and appendAgyCutoverShadowRow enf
 test('V235 Sweep R1 fixes: Google cpSync excludes credentials, mixed-case env dedup, readProbeExpiry isolation, and shadow row bounds', async (t) => {
 	const auth = await authMod();
 	const arms = await armsMod();
+	assert.equal(typeof auth.appendAgyCutoverShadowRow, 'function', 'recall-auth exports appendAgyCutoverShadowRow');
 
 	// H2: reject rollbackLatchPath !== null, out-of-range w13Coverage, and empty shadowPath
 	const sDir = kitTemp.makeTemp('v235-r1-soak-');
