@@ -626,6 +626,7 @@
     "tests/link-scan.test.mjs",
     "tests/owner-proof.test.mjs",
     "tests/pre-grade.test.mjs",
+    "tests/recall-agy-cutover.test.mjs",
     "tests/recall-api-runner.test.mjs",
     "tests/recall-arms.test.mjs",
     "tests/recall-auth.test.mjs",

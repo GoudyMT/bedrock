@@ -42,10 +42,13 @@ export const ENV_ALLOWLIST = Object.freeze([
 	'NO_COLOR',
 ]);
 
+export const FORBIDDEN_ENV_PREFIXES = Object.freeze(['ANTIGRAVITY_', 'AGY_', 'CLOUDSDK_']);
+
 const FORBIDDEN_ENV_KEYS = new Set([
 	...CHILD_ENV_SECRET_KEYS.map((k) => k.toUpperCase()),
 	'CLAUDE_CONFIG_DIR',
 	'KIT_CLAUDE_HOME',
+	'GEMINI_HOME',
 	'GEMINI_CLI_HOME',
 	'CODEX_HOME',
 	'XAI_CONFIG_DIR',
@@ -113,8 +116,9 @@ export function buildIsolatedEnv({ isoTmpDir, baseEnv = process.env, cuesOff = f
 		if (typeof v === 'string') lookup.set(k.toUpperCase(), v);
 	}
 	for (const allowed of ENV_ALLOWLIST) {
-		const val = lookup.get(allowed.toUpperCase());
-		if (val !== undefined && !FORBIDDEN_ENV_KEYS.has(allowed.toUpperCase())) {
+		const up = allowed.toUpperCase();
+		const val = lookup.get(up);
+		if (val !== undefined && !FORBIDDEN_ENV_KEYS.has(up) && !FORBIDDEN_ENV_PREFIXES.some((p) => up.startsWith(p))) {
 			out[allowed] = val;
 		}
 	}

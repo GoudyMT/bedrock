@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.3.5 - Google Recall CLI Cutover (2026-12-20)
+
+Cuts over the Google recall CLI arm from retired gemini to agy.exe v1.6.1 across auth probing, arm isolation, wording and behaviour adapters, and pinned CI workflow wiring.
+
+### Changed
+- Replaces Google recall auth with agy login status preflight (exit 4, zero strikes), KIT_AGY_HOME arm isolation with null loginFile/configEnv, recallAgy soak config, and Antigravity/AGY env scrubbing.
+- Cuts over `scripts/recall.mjs` and `scripts/recall-behave.mjs` Google adapters to `cliBin: 'agy'` in plan and sandbox mode via piped stdin, adds `agyEvent` with `step_index` dedupe, and extracts Google W13 spend.
+
+### Fixed
+- Updates `.github/workflows/recall.yml` to a SHA-256 pinned `agy` tarball with redirect pinning and strict binary checks while keeping `$HOME/.gemini` denied, filters credentials from Google slots, and preserves `os.homedir()`.
+
 ## 2.3.4 - Recall Wall-Clock (2026-12-20)
 
 Adds single-flight recall credential refresh, flat worker pooling with AIMD backoff, 3x Golden Workspace Snapshots, fail-side-only curtailment, and billable-only quota reconciliation.

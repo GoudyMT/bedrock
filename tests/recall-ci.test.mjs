@@ -153,3 +153,24 @@ test('U4 recall.yml: bounded concurrency 1..6 (default 4) via env, anthropic def
 	assert.match(wf, /node base\/scripts\/recall\.mjs "base-\$i" released --concurrency "\$KIT_RECALL_CONCURRENCY"/, 'baseline job passes bounded concurrency'); // pin: 1 (CI workflow/contract check)
 	assert.match(wf, /node base\/scripts\/recall\.mjs control-1 --no-kit --concurrency "\$KIT_RECALL_CONCURRENCY"/, 'control run passes bounded concurrency'); // pin: 1 (CI workflow/contract check)
 });
+
+// why: guards rule:security-standards - recall.yml cuts Google CI over from @google/gemini-cli to SHA-256 pinned agy tarball (NG #309) and keeps $HOME/.gemini deny
+test('V235 U3 recall.yml cuts Google CI over from @google/gemini-cli to SHA-256 pinned agy tarball and keeps $HOME/.gemini deny', () => {
+	const wf = fs.readFileSync(path.resolve('.github/workflows/recall.yml'), 'utf8');
+	assert.doesNotMatch(wf, /@google\/gemini-cli/, 'NG #309: zero @google/gemini-cli installs in recall.yml');
+	assert.doesNotMatch(wf, /\bgemini --version\b/, 'NG #309: zero gemini --version spawns in recall.yml');
+	assert.doesNotMatch(wf, /GEMINI_CLI_VERSION/, 'NG #309: retired GEMINI_CLI_VERSION removed');
+	assert.match(wf, /AGY_CLI_TARBALL_URL: \$\{\{ vars\.AGY_CLI_TARBALL_URL \}\}/, 'AGY_CLI_TARBALL_URL wired from repo vars'); // pin: 1
+	assert.match(wf, /AGY_CLI_SHA256: \$\{\{ vars\.AGY_CLI_SHA256 \}\}/, 'AGY_CLI_SHA256 wired from repo vars'); // pin: 1
+	assert.match(wf, /\[\[ "\$AGY_CLI_TARBALL_URL" == https:\/\/\* && "\$AGY_CLI_SHA256" =~ \^\[0-9a-f\]\{64\}\$ \]\]/, 'Google CI requires https AGY_CLI_TARBALL_URL and 64-hex AGY_CLI_SHA256'); // pin: 1
+	assert.match(wf, /agy"? --version/, 'Google CI verifies agy --version before running');
+	assert.ok(wf.includes('"$HOME/.gemini"'), 'scorer bwrap deny list retains "$HOME/.gemini"');
+});
+
+// why: guards rule:security-standards - recall.yml Google tarball download enforces --proto-redir '=https' and strict "$agy_dir/agy" --version without ambient PATH fallback in both candidate and baseline jobs
+test('V235 Sweep R1 recall.yml: --proto-redir https and strict agy_dir binary check in both jobs', () => {
+	const wf = fs.readFileSync(path.resolve('.github/workflows/recall.yml'), 'utf8');
+	assert.equal((wf.match(/--proto '=https' --proto-redir '=https' "\$AGY_CLI_TARBALL_URL"/g) || []).length, 2, 'both candidate and baseline enforce --proto-redir =https'); // pin: 1
+	assert.equal((wf.match(/test -f "\$agy_dir\/agy" && test ! -L "\$agy_dir\/agy" && test -x "\$agy_dir\/agy" && "\$agy_dir\/agy" --version/g) || []).length, 2, 'both jobs verify regular non-symlink executable agy_dir/agy'); // pin: 1
+	assert.doesNotMatch(wf, /\|\|\s*agy --version/, 'no fallback to ambient agy on PATH');
+});

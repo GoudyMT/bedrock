@@ -1,0 +1,15 @@
+{
+  "version": "2.3.5",
+  "defaultFlips": [
+    "Google recall CLI arm cut over from retired gemini (@google/gemini-cli) to agy.exe v1.6.1 (--mode plan --sandbox, piped stdin without -p)"
+  ],
+  "deprecatedFlags": [
+    "--approval-mode on Google recall arm (replaced by --mode plan --sandbox; xAI keeps --approval-mode deny-writes)",
+    "GEMINI_CLI_VERSION in .github/workflows/recall.yml (replaced by AGY_CLI_TARBALL_URL + AGY_CLI_SHA256)"
+  ],
+  "requiredCmdUpdates": [
+    "Install user from the tagged v2.3.5 release copy to pick up the agy.exe v1.6.1 recall adapter and recallAgy config",
+    "Verify agy login --status from a normal Windows shell and configure AGY_CLI_TARBALL_URL + AGY_CLI_SHA256 before live Google CI runs"
+  ],
+  "noDefaultFlipReason": ""
+}

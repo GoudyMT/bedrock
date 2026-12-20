@@ -3166,3 +3166,157 @@ test('S0/S1/S3 gradedTreeHash burn cap, 1-sweep lock, fail-closed diff-scoping, 
   assert.equal(mixedScores.ok, false);
   assert.equal(mixedScores.mixedModelComparisons, 2);
 });
+
+// why: catches recall.mjs Google adapter regressing to gemini, copying Claude .credentials.json into null-login slots (R2-a), or skipping NG #310 preflight
+test('V235 U2 recall.mjs Google adapter uses agy.exe, guards null loginFile in slots (R2-a), extends AGENT_ENV, and enforces NG #310 preflight', async () => {
+  const m = await import('../scripts/recall.mjs');
+  const g = m.PROVIDER_ADAPTERS.google;
+  assert.equal(g.cliBin, 'agy', 'NG #309: Google cliBin must be agy');
+  assert.equal(g.configEnv, null, 'R2-a/R2-b: Google configEnv must be null');
+  assert.deepEqual(g.roFlags, ['--mode', 'plan', '--sandbox'], 'NG #310: Google roFlags must be --mode plan --sandbox');
+  const ask = g.askArgs('gemini-4-neon', 'high', g.roFlags);
+  assert.deepEqual(ask, ['--no-server', '--model', 'gemini-4-neon', '--effort', 'high', '--output-format', 'text', '--disable-slash-commands', '--mode', 'plan', '--sandbox']);
+  assert.equal(ask.includes('-p'), false, 'NG #310: no -p flag collision');
+  assert.equal(ask.includes('--approval-mode'), false, 'NG #310: no --approval-mode on agy');
+  assert.equal(ask.includes('--dangerously-skip-permissions'), false, 'NG #310: no --dangerously-skip-permissions');
+
+  // xAI adapter must stay untouched.
+  assert.deepEqual(m.PROVIDER_ADAPTERS.xai.roFlags, ['--approval-mode', 'deny-writes']);
+
+  // armHome resolves USERPROFILE/HOME for google.
+  assert.equal(m.armHome({ USERPROFILE: 'C:\\arm-g', HOME: 'C:\\arm-g' }, 'google'), 'C:\\arm-g');
+
+  // AGENT_ENV blocks resetQuotaBreaker when ANTIGRAVITY_AGENT / ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_ROOT_CONVERSATION_ID are set.
+  for (const k of ['ANTIGRAVITY_AGENT', 'ANTIGRAVITY_LS_ADDRESS', 'ANTIGRAVITY_ROOT_CONVERSATION_ID']) {
+    const r = m.resetQuotaBreaker({ ledger: { calls: [], failedHeads: [] }, headSha: 'a'.repeat(40), isTTY: true, env: { [k]: '1' } });
+    assert.equal(r.ok, false, `AGENT_ENV must block ${k}`);
+  }
+
+  // NG #310: askAll with provider:'google' must preflight agyProbe before spawning; failure exits 4 PREFLIGHT_LOCAL with 0 spawns and 0 billable.
+  let spawns = 0;
+  let billable = 0;
+  assert.throws(
+    () => m.askAll({
+      qs: [{ n: 1, q: 'hello', key: 'k' }],
+      projectDir: makeTemp('v235-ask-'),
+      provider: 'google',
+      model: 'gemini-4-neon',
+      effort: 'high',
+      run: () => { spawns += 1; return { status: 0, stdout: 'ans', stderr: '' }; },
+      agyProbe: () => ({ ok: false, exitCode: 4, code: 'PREFLIGHT_LOCAL', strikes: 0, error: 'not signed in' }),
+      onBillable: () => { billable += 1; },
+    }),
+    (err) => err && err.exitCode === 4 && err.code === 'PREFLIGHT_LOCAL',
+  );
+  assert.equal(spawns, 0, 'unprobed agy print spawn must not execute');
+  assert.equal(billable, 0, 'failed preflight must incur 0 billable calls');
+
+  // R2-a: askAllPool for google must NEVER copy Claude .credentials.json into slot dirs, and must set USERPROFILE/HOME.
+  const srcCfg = makeTemp('v235-pool-src-');
+  const probesBase = makeTemp('v235-pool-root-');
+  fs.writeFileSync(path.join(srcCfg, '.credentials.json'), '{"claudeAiOauth":{"accessToken":"fixture"}}');
+  let capturedEnv = null;
+  let slotHadClaudeCred = null;
+  const poolRes = await m.askAllPool({
+    qs: [{ n: 1, q: 'ping', key: 'k' }],
+    projectDir: makeTemp('v235-pool-proj-'),
+    provider: 'google',
+    model: 'gemini-4-neon',
+    effort: 'high',
+    concurrency: 1,
+    sourceConfigDir: srcCfg,
+    probesBaseDir: probesBase,
+    requireKitInstall: false,
+    noKit: true,
+    jitterRangeMs: [0, 0],
+    agyProbe: () => ({ ok: true, exitCode: 0, strikes: 0, authProbeMs: 12 }),
+    execAsync: async (bin, args, opts) => {
+      capturedEnv = opts.env;
+      slotHadClaudeCred = fs.existsSync(path.join(opts.env.USERPROFILE, '.credentials.json'));
+      assert.equal(bin, 'agy');
+      assert.equal(args.includes('--no-server'), true);
+      return { status: 0, stdout: 'pong', stderr: '' };
+    },
+  });
+  assert.equal(poolRes.length > 0, true);
+  assert.equal(slotHadClaudeCred, false, 'R2-a: Google slot must NEVER copy Claude .credentials.json');
+  assert.equal(Object.hasOwn(capturedEnv, 'null'), false, 'R2-a: slotEnv must never set env["null"]');
+  assert.equal(capturedEnv.USERPROFILE, capturedEnv.HOME, 'R2-a: Google slot isolates USERPROFILE and HOME');
+});
+
+// why: catches Sweep R1 regressions in recall.mjs: R2-a cpSync credential filter, R2-c scrubRecallEnv on direct/noKit runs, KIT_AGY_HOME armHome, per-slot preflight, and real soak telemetry
+test('V235 Sweep R1 recall.mjs: R2-a cpSync filter, R2-c scrubRecallEnv, KIT_AGY_HOME armHome, slot preflight, and real soak telemetry', async (t) => {
+  const m = await import('../scripts/recall.mjs');
+
+  // H4 / Opus H3: scrubRecallEnv strips ANTIGRAVITY_*, AGY_*, GEMINI_*, CLOUDSDK_*, and Claude vars even when noKit: true
+  const scrubbed = m.scrubRecallEnv({
+    PATH: 'p',
+    ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9999',
+    AGY_CUSTOM: 'x',
+    GEMINI_HOME: 'g1',
+    GEMINI_CLI_HOME: 'g2',
+    CLOUDSDK_CORE_PROJECT: 'proj',
+    CLAUDE_CODE_OAUTH_TOKEN: 'fixture-oat',
+    CLAUDE_CONFIG_DIR: 'fixture-claude',
+    KIT_CLAUDE_HOME: 'fixture-kit-claude',
+    KIT_AGY_HOME: 'fixture-agy-home',
+  }, { noKit: true, provider: 'google' });
+  for (const k of ['ANTIGRAVITY_LS_ADDRESS', 'AGY_CUSTOM', 'GEMINI_HOME', 'GEMINI_CLI_HOME', 'CLOUDSDK_CORE_PROJECT', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'KIT_CLAUDE_HOME', 'KIT_AGY_HOME']) {
+    assert.equal(Object.hasOwn(scrubbed.env, k), false, `scrubRecallEnv must strip ${k} on google`);
+  }
+  assert.equal(scrubbed.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
+
+  // C1: armHome reads KIT_AGY_HOME without overriding Node os.homedir()
+  assert.equal(m.armHome({ KIT_AGY_HOME: 'fixture-agy-arm', USERPROFILE: 'fixture-real-home' }, 'google'), 'fixture-agy-arm');
+
+  // H2 / H1 / M5: askAllPool with noKit: false (hasKitInstall: true) excludes .credentials.json, probes slot env, and records real leaks > 0 in shadowPath
+  const srcCfg = makeTemp('v235-r1-kit-src-');
+  const probesBase = makeTemp('v235-r1-probes-');
+  const projDir = makeTemp('v235-r1-proj-');
+  const shadowDir = makeTemp('v235-r1-shadow-');
+  t.after(() => {
+    fs.rmSync(srcCfg, { recursive: true, force: true });
+    fs.rmSync(probesBase, { recursive: true, force: true });
+    fs.rmSync(projDir, { recursive: true, force: true });
+    fs.rmSync(shadowDir, { recursive: true, force: true });
+  });
+  fs.writeFileSync(path.join(srcCfg, 'kit-install.json'), JSON.stringify({ kit: '2.3.5' }));
+  fs.writeFileSync(path.join(srcCfg, '.credentials.json'), JSON.stringify({ claudeAiOauth: { refreshToken: 'fixture-rt' } }));
+  const shadowFile = path.join(shadowDir, 'shadow-intake-151-agy-cutover.jsonl');
+  const probedHomes = [];
+  let slotHadCreds = true;
+  await m.askAllPool({
+    qs: [{ n: 1, q: 'ping', key: 'k' }],
+    projectDir: projDir,
+    provider: 'google',
+    model: 'gemini-4-neon',
+    effort: 'medium',
+    concurrency: 1,
+    sourceConfigDir: srcCfg,
+    probesBaseDir: probesBase,
+    requireKitInstall: true,
+    noKit: false,
+    jitterRangeMs: [0, 0],
+    shadowPath: shadowFile,
+    runId: 'r1-leak-check',
+    leaks: 2,
+    races: 1,
+    w13Coverage: 0,
+    toolInfoObserved: false,
+    agyProbe: ({ env }) => {
+      probedHomes.push(env.USERPROFILE || '');
+      return { ok: true, exitCode: 0, strikes: 0, authProbeMs: 11 };
+    },
+    execAsync: async (_bin, _args, opts) => {
+      slotHadCreds = fs.existsSync(path.join(opts.env.USERPROFILE, '.credentials.json'));
+      return { status: 0, stdout: 'pong', stderr: '' };
+    },
+  });
+  assert.equal(slotHadCreds, false, 'R2-a: Google hasKitInstall slot must never copy .credentials.json');
+  assert.ok(probedHomes.length >= 2, 'M5: preflight probes both base and isolated slot env');
+  const row = JSON.parse(fs.readFileSync(shadowFile, 'utf8').trim());
+  assert.equal(row.leaks, 2, 'H1: soak row records real leaks count');
+  assert.equal(row.races, 1, 'H1: soak row records real races count');
+  assert.equal(row.toolInfoObserved, false, 'H1: wording recall does not fabricate toolInfoObserved: true');
+  assert.equal(row.w13Coverage, 0, 'H1: soak row records real w13Coverage');
+});

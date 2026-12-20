@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { install, releaseState } from './kit.mjs';
 import { POOL_CONCURRENCY_MAX, resolveAutoDefaultSeat, ROLLBACK_LATCH_FILE, RECALL_LICENCE_ROLLBACK_FILE } from './recall.mjs';
-import { singleFlightRefreshCredentials } from './recall-auth.mjs';
+import { singleFlightRefreshCredentials, probeAgyLoginStatus } from './recall-auth.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // A program named by its bare name starts from node's own folder, so a same-named file left in a folder never runs.
@@ -139,12 +139,15 @@ const parseArgs = parseArmsArgs;
 // refreshOf reads the refresh token out of that vendor's login file.
 const VENDOR_LOGIN = Object.freeze({
   anthropic: Object.freeze({ loginFile: LOGIN_FILE, configEnv: 'CLAUDE_CONFIG_DIR', refreshOf: (j) => j?.claudeAiOauth?.refreshToken }),
-  google: Object.freeze({ loginFile: 'oauth_creds.json', configEnv: 'GEMINI_CLI_HOME', refreshOf: (j) => j?.refresh_token }),
+  google: Object.freeze({ loginFile: null, configEnv: null, refreshOf: null }),
   openai: Object.freeze({ loginFile: 'auth.json', configEnv: 'CODEX_HOME', refreshOf: (j) => j?.tokens?.refresh_token }),
   xai: Object.freeze({ loginFile: 'auth.json', configEnv: 'XAI_CONFIG_DIR', refreshOf: (j) => j?.refresh_token ?? j?.refreshToken }),
 });
 const API_KEY_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY'];
 const CLAUDE_LOGIN_VARS = ['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'KIT_CLAUDE_HOME'];
+const GOOGLE_SCRUB_VARS = ['GEMINI_HOME', 'GEMINI_CLI_HOME'];
+const GOOGLE_SCRUB_PREFIXES = ['ANTIGRAVITY_', 'AGY_'];
+const PROTECTED_HOME_ENVS = new Set(['USERPROFILE', 'HOME']);
 // Federated and ambient sign-ins (OIDC token files, Google ADC, gcloud's own config, a token broker, the GitHub Actions OIDC
 // request pair): an arm signs in from its own copied login file alone, so none of these reaches any arm, the anthropic one
 // included. A run that held them could mint or reuse another vendor's token, or its own outside the arm's folder.
@@ -170,17 +173,49 @@ function vendorOf(provider) {
  * Returns:
  *     { env, loginFile, configEnv, stripped }
  */
-export function recallArmEnvForProvider(provider, env, { configDir } = {}) {
+export function recallArmEnvForProvider(provider, env, { configDir, forceFileTokenStorage = false } = {}) {
   const vendor = vendorOf(provider);
   const base = provider === 'anthropic' ? recallArmEnv(env, 'arm') : { ...(env || {}) };
-  const otherHomes = Object.entries(VENDOR_LOGIN).filter(([p]) => p !== provider).map(([, v]) => v.configEnv);
+  // R2-b: exclude null configEnv and USERPROFILE/HOME from otherHomes so non-Google arms never lose USERPROFILE/HOME.
+  const otherHomes = Object.entries(VENDOR_LOGIN)
+    .filter(([p, v]) => p !== provider && v.configEnv && !PROTECTED_HOME_ENVS.has(v.configEnv.toUpperCase()))
+    .map(([, v]) => v.configEnv);
   // The owner's billing opt-in (KIT_ALLOW_API_KEY_BILLING=1, as recallArmEnv reads it) keeps the arm vendor's own keys only.
   const own = (env || {}).KIT_ALLOW_API_KEY_BILLING === '1' ? OWN_KEY_VARS[provider] : [];
-  const drop = new Set([...API_KEY_VARS.filter((k) => !own.includes(k)), ...otherHomes, ...FEDERATED_VARS, ...(provider === 'anthropic' ? [] : CLAUDE_LOGIN_VARS)]);
+  const drop = new Set([
+    ...API_KEY_VARS.filter((k) => !own.includes(k)),
+    ...otherHomes,
+    ...FEDERATED_VARS,
+    ...GOOGLE_SCRUB_VARS,
+    ...(provider === 'anthropic' ? [] : CLAUDE_LOGIN_VARS),
+  ]);
+  const rawFileStorage = Object.entries(env || {}).find(([k]) => k.toUpperCase() === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE')?.[1];
+  const keepFileTokenStorage = provider === 'google'
+    && (forceFileTokenStorage === true || ['1', 'true'].includes(String(rawFileStorage || '').trim().toLowerCase()));
   // Windows reads a variable name in any case, so every spelling goes.
-  const stripped = Object.keys(base).filter((k) => drop.has(k.toUpperCase()) || FEDERATED_PREFIXES.some((p) => k.toUpperCase().startsWith(p)));
+  const stripped = Object.keys(base).filter((k) => {
+    const up = k.toUpperCase();
+    if (provider === 'google' && up === 'AGY_CLI_DISABLE_AUTO_UPDATE') return false;
+    if (keepFileTokenStorage && up === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE') return false;
+    return drop.has(up)
+      || FEDERATED_PREFIXES.some((p) => up.startsWith(p))
+      || GOOGLE_SCRUB_PREFIXES.some((p) => up.startsWith(p));
+  });
   for (const k of stripped) delete base[k];
-  if (configDir) {
+  if (provider === 'google') {
+    for (const k of Object.keys(base)) {
+      const up = k.toUpperCase();
+      if (up === 'AGY_CLI_DISABLE_AUTO_UPDATE' || up === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE' || (configDir && (up === 'USERPROFILE' || up === 'HOME'))) {
+        delete base[k];
+      }
+    }
+    base.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
+    if (keepFileTokenStorage) base.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = 'true';
+    if (configDir) {
+      base.USERPROFILE = configDir;
+      base.HOME = configDir;
+    }
+  } else if (configDir && vendor.configEnv) {
     base[vendor.configEnv] = configDir;
     if (provider === 'anthropic') base.KIT_CLAUDE_HOME = configDir;
   }
@@ -190,8 +225,13 @@ export function recallArmEnvForProvider(provider, env, { configDir } = {}) {
 // The probe login is read, never written. Each arm's own copy renews an expired access token from the refresh token, so a
 // login without one is the fault: its access token lapses partway through a run and nothing can renew it. Each vendor's
 // login is its own file: a Claude .credentials.json is never another vendor's sign-in.
-export function probeLoginFault(probe, provider = 'anthropic') {
+export function probeLoginFault(probe, provider = 'anthropic', opts = {}) {
   const vendor = vendorOf(provider);
+  if (vendor.loginFile === null) {
+    const iso = recallArmEnvForProvider(provider, opts.env || process.env, { configDir: probe });
+    const res = probeAgyLoginStatus({ env: iso.env, spawn: opts.spawn, agyBin: opts.agyBin });
+    return res.ok ? null : (res.error || 'agy login --status failed');
+  }
   let text;
   try {
     text = fs.readFileSync(path.join(probe, vendor.loginFile), 'utf8');
@@ -232,15 +272,18 @@ export function createKitProbeSlot({
   if (samePath(root, os.tmpdir())) {
     throw new Error('kit probe slot refused: bare os.tmpdir() is not allowed (use ~/kit-probes/)');
   }
-  const srcLogin = path.join(path.resolve(probeDir), vendor.loginFile);
-  let st;
-  try {
-    st = fs.lstatSync(srcLogin);
-  } catch (e) {
-    throw new Error(`kit probe slot refused: login file missing (${e?.code || 'error'})`);
-  }
-  if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) {
-    throw new Error(`kit probe slot refused: ${vendor.loginFile} is a symlink, non-file, or hard-linked`);
+  let srcLogin = null;
+  if (vendor.loginFile !== null) {
+    srcLogin = path.join(path.resolve(probeDir), vendor.loginFile);
+    let st;
+    try {
+      st = fs.lstatSync(srcLogin);
+    } catch (e) {
+      throw new Error(`kit probe slot refused: login file missing (${e?.code || 'error'})`);
+    }
+    if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) {
+      throw new Error(`kit probe slot refused: ${vendor.loginFile} is a symlink, non-file, or hard-linked`);
+    }
   }
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const safePrefix = String(prefix || 'slot').replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 32) || 'slot';
@@ -253,7 +296,11 @@ export function createKitProbeSlot({
       if (!fs.existsSync(srcStamp)) {
         throw new Error(`kit probe slot refused: installedSourceDir missing ${KIT_INSTALL_STAMP}`);
       }
-      fs.cpSync(path.resolve(installedSourceDir), slotDir, { recursive: true });
+      const excludedGoogleFiles = new Set(['.credentials.json', '.credentials.lock', 'auth.json', 'oauth_creds.json']);
+      fs.cpSync(path.resolve(installedSourceDir), slotDir, {
+        recursive: true,
+        filter: (src) => !(vendor.loginFile === null && excludedGoogleFiles.has(path.basename(src))),
+      });
     } else {
       fs.mkdirSync(slotDir, { mode: 0o700 });
       if (typeof installFn === 'function') {
@@ -263,8 +310,11 @@ export function createKitProbeSlot({
         install({ kit: kitDir, home: slotDir, target: 'user', release: { release: !rel.problems.length, describe: rel.describe, dirty: rel.dirty, tree: rel.tree } });
       }
     }
-    const loginPath = path.join(slotDir, vendor.loginFile);
-    fs.copyFileSync(srcLogin, loginPath);
+    let loginPath = null;
+    if (vendor.loginFile !== null && srcLogin) {
+      loginPath = path.join(slotDir, vendor.loginFile);
+      fs.copyFileSync(srcLogin, loginPath);
+    }
     const kitInstallPath = path.join(slotDir, KIT_INSTALL_STAMP);
     if (!noKit && !fs.existsSync(kitInstallPath)) {
       throw new Error(`kit probe slot refused: ${KIT_INSTALL_STAMP} missing after slot setup`);
@@ -406,6 +456,15 @@ function startArm(arm) {
     KIT_GATE_PROVIDER: arm.provider,
     ...(arm.cuesOff ? { KIT_RULE_CUES: 'off' } : {}),
   };
+  if (arm.provider === 'google') {
+    // Keep the Node runner's os.homedir() on the true owner home (so checkGateHome/defaultRecallSpendPath work)
+    // and pass the isolated Google arm folder via KIT_AGY_HOME; recall.mjs/recall-behave.mjs set USERPROFILE/HOME on agy spawns.
+    env.KIT_AGY_HOME = arm.configDir;
+    if (process.env.USERPROFILE) env.USERPROFILE = process.env.USERPROFILE;
+    else delete env.USERPROFILE;
+    if (process.env.HOME) env.HOME = process.env.HOME;
+    else delete env.HOME;
+  }
   const childArgs = [arm.script, arm.name, ...(arm.noKit ? ['--no-kit'] : [arm.kit])];
   if (arm.outDir) childArgs.push('--out-dir', arm.outDir);
   if (arm.concurrency) childArgs.push('--concurrency', String(arm.concurrency));
@@ -474,7 +533,10 @@ async function main(argv) {
   }
   const fault = probeLoginFault(args.probe, provider);
   if (fault) {
-    console.error(`arms: ${fault}: ${provider === 'anthropic' ? LOGIN_STEP : `sign in to the ${provider} CLI with ${VENDOR_LOGIN[provider].configEnv} set to`} ${shown(args.probe)}`);
+    const how = provider === 'anthropic'
+      ? LOGIN_STEP
+      : (VENDOR_LOGIN[provider].configEnv ? `sign in to the ${provider} CLI with ${VENDOR_LOGIN[provider].configEnv} set to` : `sign in to the ${provider} CLI (agy login) for`);
+    console.error(`arms: ${fault}: ${how} ${shown(args.probe)}`);
     return EXIT_FAILED;
   }
   // Intake #150 P1: run single-flight .credentials.lock pre-refresh BEFORE copying per-arm credentials.
@@ -533,11 +595,11 @@ async function main(argv) {
       if (arm.noKit) {
         // Intake #133 M4: control arm uses cleanControlConfig and skips user-layer install.
         cleanControlConfig(arm.configDir);
-        fs.copyFileSync(path.join(args.probe, loginFile), path.join(arm.configDir, loginFile));
+        if (loginFile) fs.copyFileSync(path.join(args.probe, loginFile), path.join(arm.configDir, loginFile));
         continue;
       }
       fs.mkdirSync(arm.configDir, { mode: 0o700 });
-      fs.copyFileSync(path.join(args.probe, loginFile), path.join(arm.configDir, loginFile));
+      if (loginFile) fs.copyFileSync(path.join(args.probe, loginFile), path.join(arm.configDir, loginFile));
       // The arm's user layer comes from its own kit, stamped as the CLI stamps it (a release, or an unreleased build in
       // this throwaway folder), so recall.mjs's checkUserLayer accepts it: a stamp with no release flag is refused.
       const rel = releaseState(arm.kit);

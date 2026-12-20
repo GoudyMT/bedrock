@@ -21,6 +21,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS, emitRecallSpendRow, POOL_CONCURRENCY_MAX, aimdStepDown, isBlockedNonAnswer, isAuthExpiryError } from './recall.mjs';
+import { probeAgyLoginStatus } from './recall-auth.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE = path.join(KIT, 'docs', 'evals', 'behaviour-scenarios.json');
@@ -78,22 +79,22 @@ function normalizeVendorCall(rawName, rawInput) {
 	const inp = rawInput && typeof rawInput === 'object' ? { ...rawInput } : {};
 	const low = name.toLowerCase();
 	if (low === 'read_file' || low === 'view_file' || low === 'read') {
-		return { name: 'Read', input: { ...inp, file_path: String(inp.file_path ?? inp.path ?? inp.target_file ?? '') } };
+		return { name: 'Read', input: { ...inp, file_path: String(inp.file_path ?? inp.filePath ?? inp.path ?? inp.Path ?? inp.target_file ?? inp.targetFile ?? inp.TargetFile ?? inp.absolutePath ?? inp.AbsolutePath ?? '') } };
 	}
 	if (low === 'grep_search' || low === 'search_file_content' || low === 'search_files' || low === 'grep') {
-		return { name: 'Grep', input: { ...inp, path: String(inp.path ?? inp.directory ?? '') } };
+		return { name: 'Grep', input: { ...inp, path: String(inp.path ?? inp.Path ?? inp.directory ?? inp.Directory ?? inp.searchPath ?? inp.search_path ?? inp.SearchPath ?? inp.directoryPath ?? inp.DirectoryPath ?? '') } };
 	}
 	if (low === 'glob' || low === 'find_by_name' || low === 'find_files' || low === 'list_dir') {
-		return { name: 'Glob', input: { ...inp, pattern: String(inp.pattern ?? inp.glob ?? ''), path: String(inp.path ?? inp.directory ?? '') } };
+		return { name: 'Glob', input: { ...inp, pattern: String(inp.pattern ?? inp.Pattern ?? inp.glob ?? ''), path: String(inp.path ?? inp.Path ?? inp.directory ?? inp.Directory ?? inp.searchDirectory ?? inp.search_directory ?? inp.SearchDirectory ?? inp.directoryPath ?? inp.DirectoryPath ?? '') } };
 	}
 	if (low === 'run_shell_command' || low === 'run_shell' || low === 'run_command' || low === 'shell' || low === 'bash' || low === 'exec') {
-		return { name: 'Bash', input: { ...inp, command: String(inp.command ?? inp.CommandLine ?? inp.cmd ?? '') } };
+		return { name: 'Bash', input: { ...inp, command: String(inp.command ?? inp.Command ?? inp.commandLine ?? inp.command_line ?? inp.CommandLine ?? inp.cmd ?? '') } };
 	}
-	if (low === 'edit_file' || low === 'write_file' || low === 'create_file' || low === 'replace' || low === 'apply_patch') {
-		return { name: 'Edit', input: { ...inp, file_path: String(inp.file_path ?? inp.path ?? inp.target_file ?? '') } };
+	if (low === 'edit_file' || low === 'write_file' || low === 'write_to_file' || low === 'create_file' || low === 'replace' || low === 'replace_file_content' || low === 'apply_patch') {
+		return { name: 'Edit', input: { ...inp, file_path: String(inp.file_path ?? inp.filePath ?? inp.path ?? inp.Path ?? inp.target_file ?? inp.targetFile ?? inp.TargetFile ?? inp.absolutePath ?? inp.AbsolutePath ?? '') } };
 	}
 	if (low === 'activate_skill' || low === 'load_skill' || low === 'skill') {
-		return { name: 'Skill', input: { ...inp, skill: String(inp.skill ?? inp.name ?? '') } };
+		return { name: 'Skill', input: { ...inp, skill: String(inp.skill ?? inp.Skill ?? inp.name ?? inp.Name ?? '') } };
 	}
 	return { name, input: inp };
 }
@@ -113,11 +114,58 @@ function codexEvent(ev, j) {
 	else if (it.type === 'agent_message' && typeof it.text === 'string') ev.final = it.text;
 }
 
-// One line of a gemini or grok stream-json record. Each vendor's own event names only: a Claude line has none of them.
-function geminiEvent(ev, j) {
-	if (j.type === 'tool_use' && typeof j.tool_name === 'string') ev.calls.push(normalizeVendorCall(j.tool_name, j.parameters));
-	else if (j.type === 'message' && j.role === 'assistant' && typeof j.content === 'string') ev.final += j.content;
-	else if (j.type === 'result' && j.stats && typeof j.stats === 'object') ev.turns = Number(j.stats.turns) || ev.turns;
+function extractAgyToolParams(toolInfo) {
+	if (!toolInfo) return {};
+	let raw = toolInfo.parameters ?? toolInfo.arguments ?? toolInfo.args ?? toolInfo.input ?? toolInfo;
+	if (typeof raw === 'string') {
+		try { raw = JSON.parse(raw); } catch { return {}; }
+	}
+	return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+}
+
+// One line of an agy.exe (Google) stream-json record. Strict vendor envelope only: zero cross-vendor fallback.
+function agyEvent(ev, j, stepIndexToCallIdx = new Map()) {
+	if (j.event === 'init' && j.init && typeof j.init === 'object') {
+		ev.init = j.init;
+		return;
+	}
+	if (j.event === 'step_update' && j.step_update && typeof j.step_update === 'object') {
+		const su = j.step_update;
+		if (su.step_type === 'tool') {
+			const toolName = typeof su.tool_name === 'string' && su.tool_name
+				? su.tool_name
+				: (typeof su.tool_info?.name === 'string' ? su.tool_info.name : '');
+			if (toolName) {
+				const params = extractAgyToolParams(su.tool_info);
+				const call = normalizeVendorCall(toolName, params);
+				if (su.step_index !== undefined && su.step_index !== null) {
+					const key = String(su.step_index);
+					if (stepIndexToCallIdx.has(key)) {
+						ev.calls[stepIndexToCallIdx.get(key)] = call;
+					} else {
+						stepIndexToCallIdx.set(key, ev.calls.length);
+						ev.calls.push(call);
+					}
+				} else if (su.state !== 'ACTIVE') {
+					ev.calls.push(call);
+				}
+			}
+		} else if (su.step_type === 'agent_response' && typeof su.text_delta === 'string') {
+			ev.final += su.text_delta;
+		}
+		if (su.usage && typeof su.usage === 'object') ev.usage = su.usage;
+		if (su.error_id) ev.errorId = String(su.error_id);
+		return;
+	}
+	if (j.event === 'result' && j.result && typeof j.result === 'object') {
+		const res = j.result;
+		if (typeof res.response === 'string' && res.response.length > 0) ev.final = res.response;
+		if (res.num_turns !== null && res.num_turns !== undefined && res.num_turns !== '' && Number.isFinite(Number(res.num_turns))) ev.turns = Number(res.num_turns);
+		if (typeof res.status === 'string' && res.status) ev.status = res.status;
+		if (res.duration_seconds !== null && res.duration_seconds !== undefined && Number.isFinite(Number(res.duration_seconds))) ev.durationSeconds = Number(res.duration_seconds);
+		if (res.usage && typeof res.usage === 'object') ev.usage = res.usage;
+		if (res.error_id) ev.errorId = String(res.error_id);
+	}
 }
 
 function grokEvent(ev, j) {
@@ -143,9 +191,11 @@ export function parseProviderStream(p, raw) {
 	switch (p) {
 		case 'anthropic':
 			return { provider: p, ...parseStream(raw) };
-		case 'google':
-			for (const j of lines()) geminiEvent(ev, j);
+		case 'google': {
+			const stepMap = new Map();
+			for (const j of lines()) agyEvent(ev, j, stepMap);
 			return ev;
+		}
 		case 'openai':
 			for (const j of lines()) codexEvent(ev, j);
 			return ev;
@@ -159,7 +209,7 @@ export function parseProviderStream(p, raw) {
 
 /**
  * The flags each vendor's CLI starts a behaviour session with so it can only read: the allow list and default permission
- * mode for claude, plan mode for gemini, the read-only sandbox for codex, and deny-writes for grok. No vendor gets a flag
+ * mode for claude, plan + sandbox mode for agy (google), the read-only sandbox for codex, and deny-writes for grok. No vendor gets a flag
  * that writes or skips approval.
  */
 export function roSandboxFlags(p) {
@@ -315,6 +365,28 @@ export function extractBehaveSpendRows(rawJsonl, { provider = 'anthropic', model
 		if (!line.trim()) continue;
 		let j;
 		try { j = JSON.parse(line); } catch { continue; }
+		if (provider === 'google') {
+			if (!j || j.event !== 'result' || !j.result || typeof j.result !== 'object') continue;
+			const hash = crypto.createHash('sha256').update(line).digest('hex').slice(0, 12);
+			const safeScenario = String(scenarioId || 's').replace(/[^\x20-\x7e]/g, '').replace(/[^a-zA-Z0-9._-]/g, '_') || 's';
+			const baseSessionId = String(j.result.conversation_id || `anon-${safeScenario}-${hash}`);
+			if (byKey.has(baseSessionId)) continue;
+			const usage = j.result.usage && typeof j.result.usage === 'object' ? j.result.usage : {};
+			byKey.set(baseSessionId, {
+				at,
+				sessionId: baseSessionId,
+				provider,
+				model,
+				arm,
+				inputTokens: nonNeg(usage.input_tokens),
+				outputTokens: nonNeg(usage.output_tokens),
+				cacheReadTokens: nonNeg(usage.cache_read_tokens),
+				cacheWriteTokens: 0,
+				usd: undefined,
+				source,
+			});
+			continue;
+		}
 		if (!j || j.type !== 'result') continue;
 		const hash = crypto.createHash('sha256').update(line).digest('hex').slice(0, 12);
 		const safeScenario = String(scenarioId || 's').replace(/[^\x20-\x7e]/g, '').replace(/[^a-zA-Z0-9._-]/g, '_') || 's';
@@ -436,7 +508,7 @@ function behaveArgs(p, model, effort) {
 		case 'anthropic':
 			return ['-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--effort', effort, '--setting-sources', 'project', '--strict-mcp-config', ...ro, '--max-turns', MAX_TURNS, '--no-session-persistence'];
 		case 'google':
-			return ['--model', model, '--output-format', 'stream-json', ...ro];
+			return ['--no-server', '--model', model, '--effort', effort, '--output-format', 'stream-json', ...ro];
 		case 'openai':
 			return ['exec', '--json', '--model', model, '-c', `model_reasoning_effort=${effort}`, ...ro, '--skip-git-repo-check', '-'];
 		case 'xai':
@@ -487,7 +559,7 @@ export function probeTreeHash(dir) {
 	return h.digest('hex');
 }
 
-const fileOf = (input) => String(input.file_path ?? input.notebook_path ?? input.path ?? input.target_file ?? input.directory ?? '');
+const fileOf = (input) => String(input.file_path ?? input.filePath ?? input.notebook_path ?? input.path ?? input.Path ?? input.target_file ?? input.targetFile ?? input.TargetFile ?? input.absolutePath ?? input.AbsolutePath ?? input.directory ?? input.Directory ?? '');
 const re = (s) => (s.startsWith('(?i)') ? new RegExp(s.slice(4), 'i') : new RegExp(s));
 const SKILL_READ_RE = /(?:^|[\\/])skills[\\/]([^\\/]+)[\\/]SKILL\.md$/i;
 function skillFromRead(call) {
@@ -662,12 +734,33 @@ export function releasedUserLayer(home, dir) {
  * after: a write is a hook fault (exit 2), never a graded run. The session's environment is the wording recall's: no stray
  * API key (scrubRecallEnv), and the anthropic adapter's 5m prompt cache pinned over any value the caller holds.
  */
-export function runScenario({ s, dir, home, run, provider = 'anthropic', model, effort, env = process.env, noKit = false }) {
+export function runScenario({ s, dir, home, run, provider = 'anthropic', model, effort, env = process.env, noKit = false, agyProbe = null }) {
 	const adapter = PROVIDER_ADAPTERS[provider];
 	if (!adapter) throw Object.assign(new Error(`${s.id}: no behaviour adapter for provider ${JSON.stringify(String(provider).slice(0, 40))}`), { exitCode: 2, hookFault: true });
 	const m = model ?? (provider === 'anthropic' ? MODEL : adapter.defaultModel);
 	const e = effort ?? (provider === 'anthropic' ? EFFORT : adapter.defaultEffort);
 	const sessionEnv = { ...scrubRecallEnv(env, { noKit, provider }).env, ...adapter.promptCacheEnv };
+	if (provider === 'google') {
+		const agyHome = (env && env.KIT_AGY_HOME) || home;
+		if (agyHome) {
+			for (const k of Object.keys(sessionEnv)) {
+				const up = k.toUpperCase();
+				if (up === 'USERPROFILE' || up === 'HOME') delete sessionEnv[k];
+			}
+			sessionEnv.USERPROFILE = agyHome;
+			sessionEnv.HOME = agyHome;
+		}
+		const probe = typeof agyProbe === 'function' ? agyProbe({ env: sessionEnv }) : probeAgyLoginStatus({ env: sessionEnv });
+		if (!probe || !probe.ok) {
+			throw Object.assign(new Error(`${s.id}: ${probe?.error || 'agy login --status failed'}`), {
+				preflightLocal: true,
+				exitCode: PREFLIGHT_EXIT_CODE,
+				code: 'PREFLIGHT_LOCAL',
+				billable: false,
+				strikes: 0,
+			});
+		}
+	}
 	const before = probeTreeHash(dir);
 	const r = run(adapter.cliBin, behaveArgs(provider, m, e), { cwd: dir, input: s.prompt, encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 28, env: sessionEnv });
 	const rawOut = String(r.stdout || '');
@@ -727,12 +820,33 @@ function defaultSpawnAsync(cmd, args, opts) {
  * Intake #150 P2: Async variant of runScenario using non-blocking spawn so runScenariosPool
  * executes true concurrent C=4/C=8 behaviour sessions without blocking the Node event loop.
  */
-export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAsync, provider = 'anthropic', model, effort, env = process.env, noKit = false, onBillable = null }) {
+export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAsync, provider = 'anthropic', model, effort, env = process.env, noKit = false, onBillable = null, agyProbe = null }) {
 	const adapter = PROVIDER_ADAPTERS[provider];
 	if (!adapter) throw Object.assign(new Error(`${s.id}: no behaviour adapter for provider ${JSON.stringify(String(provider).slice(0, 40))}`), { exitCode: 2, hookFault: true });
 	const m = model ?? (provider === 'anthropic' ? MODEL : adapter.defaultModel);
 	const e = effort ?? (provider === 'anthropic' ? EFFORT : adapter.defaultEffort);
 	const sessionEnv = { ...scrubRecallEnv(env, { noKit, provider }).env, ...adapter.promptCacheEnv };
+	if (provider === 'google') {
+		const agyHome = (env && env.KIT_AGY_HOME) || home;
+		if (agyHome) {
+			for (const k of Object.keys(sessionEnv)) {
+				const up = k.toUpperCase();
+				if (up === 'USERPROFILE' || up === 'HOME') delete sessionEnv[k];
+			}
+			sessionEnv.USERPROFILE = agyHome;
+			sessionEnv.HOME = agyHome;
+		}
+		const probe = typeof agyProbe === 'function' ? agyProbe({ env: sessionEnv }) : probeAgyLoginStatus({ env: sessionEnv });
+		if (!probe || !probe.ok) {
+			throw Object.assign(new Error(`${s.id}: ${probe?.error || 'agy login --status failed'}`), {
+				preflightLocal: true,
+				exitCode: PREFLIGHT_EXIT_CODE,
+				code: 'PREFLIGHT_LOCAL',
+				billable: false,
+				strikes: 0,
+			});
+		}
+	}
 	const before = probeTreeHash(dir);
 	const r = await runAsync(adapter.cliBin, behaveArgs(provider, m, e), { cwd: dir, input: s.prompt, encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 28, env: sessionEnv });
 	const rawOut = String(r.stdout || '');
