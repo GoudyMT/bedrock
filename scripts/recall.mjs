@@ -91,6 +91,15 @@ export const SCORED_TREE_LINE = /^scored-tree: ([0-9a-f]{64})$/;
 export const TEXT_GRADED = new RegExp(`(?:${GRADED.source})|^(?:project/\\.claude/[^/]+\\.cjs$|project/\\.claude/settings\\.json$|user/kit-hooks/)`, 'i');
 export const HARNESS_GRADED = /^(?:user\/agents\/|user\/skills\/)/i;
 export const BEHAVE_GRADED_TREE = new RegExp(`(?:${TEXT_GRADED.source})|(?:${HARNESS_GRADED.source})`, 'i');
+const ANTHROPIC_BEHAVE_EXTRA = /^(?:project\/|user\/|rules\/|AGENTS\.md$|CLAUDE\.md$|kit\.config\.json$|scripts\/recall-behave\.mjs$)/i;
+/** Scoped behaviour-suite trigger beside GRADED (superset of live GRADED; never alters GRADED itself). */
+export function needsAnthropicBehave(changed = []) {
+  if (!Array.isArray(changed) || !changed.length) return false;
+  return changed.some((raw) => {
+    const f = String(raw || '').replace(/\\/g, '/').replace(/^\.\//, '');
+    return BEHAVE_GRADED_TREE.test(f) || ANTHROPIC_BEHAVE_EXTRA.test(f);
+  });
+}
 const CONTROL_FROM = 4;
 // K198 (Max's fixed gate, 2026-11-20): every graded PR needs a median of 14 or more on both suites, two blind scorers
 // on the wording runs, and no question or scenario worse than the release measured the same day. There is no owner
@@ -2966,7 +2975,7 @@ async function main(argv) {
       out = recallRun({ label, kitDir, noKit, home, osHome: os.homedir(), env: process.env, text, when: new Date().toISOString(), outDir, run, kitTools, only, rollbackPath, resume, onSpawn: () => { spawnedCalls += 1; }, onBillable: () => { billableCalls += 1; } });
     }
     if (booked && common && runId) reconcileQuotaCalls(common, { runId, actualBillableCalls: billableCalls, actualSpawnedCalls: spawnedCalls });
-    if (booked && common && head && fullSweep && treeHash) {
+    if (booked && common && head && fullSweep && treeHash && !noKit) {
       try { recordSweep(common, { gradedTreeHash: treeHash, runId, arm: label, completedArms: 1 }); } catch { /* best-effort sweep lock */ }
     }
     console.log(`saved ${out}`);

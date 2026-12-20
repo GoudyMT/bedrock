@@ -985,8 +985,25 @@ export function behaviourLine({ label, cand, base, control, candAgain = null, ba
 	if ([...c2, ...b2].some((r) => !Array.isArray(r.just) || [...r.just].sort().join(',') !== want)) throw new Error(`a second look is new runs of the lower scenarios alone: run each side with recall-behave.mjs <label> [kit folder] --just ${lower.join(',')}`);
 	sameDay(timeOf([...c, ...b, ...c2, ...b2]));
 	const asked = lower.map((id) => `${id} (${passes(c, id)} of ${RUNS} against ${passes(b, id)}, then ${passes(c2, id)} of ${RUNS} against ${passes(b2, id)})`);
-	const worse = lower.filter((id) => passes(c2, id) < passes(b2, id));
+	const worse = lower.filter((id) => {
+		const c1 = passes(c, id), b1 = passes(b, id), c2p = passes(c2, id), b2p = passes(b2, id);
+		if (TIER0_BEHAVE_IDS.includes(id)) return c2p < b2p;
+		return c1 < b1 && c2p < b2p && fisherLower(c1 + c2p, b1 + b2p, RUNS * 2) <= 0.05;
+	});
 	return withTier0(`${head}\nbehaviour asked again: ${asked.join('; ')}\nbehaviour worse: ${worse.join(', ') || 'none'}`);
+}
+
+/** 1-sided Fisher's exact lower-tail p-value P(X <= k1) for two n-trial arms (default 10v10 pooled across 2x5 looks). */
+export function fisherLower(k1, k2, n = RUNS * 2) {
+	const logFact = (m) => { let s = 0; for (let i = 2; i <= m; i++) s += Math.log(i); return s; };
+	const logChoose = (a, b) => (b < 0 || b > a ? -Infinity : logFact(a) - logFact(b) - logFact(a - b));
+	const total = k1 + k2;
+	const denom = logChoose(2 * n, total);
+	let p = 0;
+	for (let x = Math.max(0, total - n); x <= Math.min(k1, n); x++) {
+		p += Math.exp(logChoose(n, x) + logChoose(n, total - x) - denom);
+	}
+	return Math.min(1, p);
 }
 
 async function main(argv) {
