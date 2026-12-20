@@ -1106,9 +1106,17 @@ export function checkHeadCiGreenForRecall({
     if (r && r.status === 0 && r.stdout) {
       try {
         const doc = JSON.parse(r.stdout);
-        const runs = Array.isArray(doc)
+        const allRuns = Array.isArray(doc)
           ? doc.flatMap((page) => (Array.isArray(page?.check_runs) ? page.check_runs : []))
           : (Array.isArray(doc?.check_runs) ? doc.check_runs : []);
+        // Deduplicate by check name, keeping the latest run (so superseded/cancelled runs do not mask a newer success).
+        const latestByName = new Map();
+        for (const x of allRuns) {
+          if (!x || !x.name) continue;
+          const prev = latestByName.get(x.name);
+          if (!prev || Number(x.id || 0) >= Number(prev.id || 0)) latestByName.set(x.name, x);
+        }
+        const runs = [...latestByName.values()];
         const completed = runs.filter((x) => x && x.status === 'completed');
         const hasKitTestsSuccess = completed.some((x) => /kit-tests/i.test(String(x.name || '')) && x.conclusion === 'success');
         const anyBad = runs.some((x) => x && (x.status !== 'completed' || (x.conclusion !== 'success' && x.conclusion !== 'skipped' && x.conclusion !== 'neutral')));
