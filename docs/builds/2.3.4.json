@@ -151,7 +151,7 @@
   "verification": [
     "retest: a024e82 raise pool concurrency cap to 8 and exempt 0-spawn/auth strikes",
     "retest: ef494ef align why rule refs and top-level concurrency assertions",
-    "retest: 6d621ba assert export presence before invoking new helpers"
+    "retest: 6d621ba assert exports before invoke; 640b965f use Date.now() in quota test"
   ],
   "upgrading": "Run `install user` from the tagged `v2.3.4` release copy first, then `install project` in each project to pick up v2.3.4.",
   "limits": "Windows lacks `O_NOFOLLOW`/`openat`, so regular-file and hardlink checks guard soak logs; C=8 graduation stays off until the 10-run soak clears with owner approval.",
