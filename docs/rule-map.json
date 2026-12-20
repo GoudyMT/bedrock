@@ -589,6 +589,7 @@
     "user/skills/preview-test/audit.mjs"
    ],
    "tests": [
+    "tests/agents-cold-start.test.mjs",
     "tests/preview-test-audit.test.mjs"
    ],
    "workflows": []
@@ -786,6 +787,7 @@
     "user/skills/closeout/audit.mjs"
    ],
    "tests": [
+    "tests/agents-cold-start.test.mjs",
     "tests/kit-install.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/resume-packet.test.mjs"
