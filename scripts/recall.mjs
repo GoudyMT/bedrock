@@ -3172,5 +3172,5 @@ if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.m
   else if (args[0] === 'graded-hash') process.exitCode = gradedHashCli(args.slice(1));
   else if (args[0] === 'quota-reset') process.exitCode = quotaResetCli(args.slice(1));
   else if (args[0] === 'reset-breaker-latch' || args[0] === 'reset-licence-latch') process.exitCode = resetLatchCli(args[0]);
-  else await main(args);
+  else main(args).catch((e) => { console.error(e?.stack || e?.message || e); process.exitCode = e?.exitCode || 1; });
 }
