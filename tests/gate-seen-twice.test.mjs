@@ -737,3 +737,29 @@ test('U3 recall-score baseCacheTtl never exceeds 24h and emitScoreSpend writes W
   assert.ok(row.usd > 0, `expected usd > 0, got ${row.usd}`);
   assert.match(row.rowSha256, /^[0-9a-f]{64}$/);
 });
+
+// why: catches evaluateRecallSoakGates omitting shadow-intake-150-recall-pool evaluation or exposing a non-null poolRollbackLatchPath
+test('U1 evaluateRecallSoakGates integrates shadow-intake-150-recall-pool with rollbackLatchPath:null', async () => {
+  const { evaluateRecallSoakGates } = await import('../scripts/recall-gate.mjs');
+  const cleanPool = Array.from({ length: 10 }, (_, i) => ({
+    runId: `p-${i}`,
+    canary: false,
+    races: 0,
+    blockedPrompts: 0,
+    phantomCalls: 0,
+    leaks: 0,
+    w13Coverage: 1,
+    bytes: 220,
+    pureAscii: true,
+    rowSha256: 'a'.repeat(64),
+    nlink: 1,
+  }));
+  const res = evaluateRecallSoakGates({
+    poolRuns: cleanPool,
+    poolCanaries: { C1: true, C2: true, C3: true, C4: true, C5: true },
+    ownerApproved: true,
+  });
+  assert.equal(res.poolReady, true);
+  assert.equal(res.poolConcurrency, 8);
+  assert.equal(res.poolRollbackLatchPath, null);
+});

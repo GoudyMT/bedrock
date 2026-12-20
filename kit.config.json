@@ -181,10 +181,21 @@
     "defaultModel": "claude-opus-5-5",
     "calibratedAutoDefault": ["gemini-4-neon@high", "gpt-5.4@high", "grok-4.7@xhigh", "claude-opus-5-5@medium"],
     "poolConcurrency": 4,
-    "maxConcurrency": 6,
+    "maxConcurrency": 8,
     "cooldownMs": 900000,
     "soakGate": "shadow-evt-0418-recall-licence",
     "rollbackLatch": "evt-0418-recall-rollback.json"
+  },
+  "recallPool": {
+    "mode": "shadow",
+    "soakGate": "shadow-intake-150-recall-pool",
+    "soakMinRuns": 10,
+    "shadowConcurrency": 4,
+    "graduatedConcurrency": 8,
+    "aimdSteps": [8, 4, 2, 1],
+    "canaries": ["C1", "C2", "C3", "C4", "C5"],
+    "rollbackFile": "evt-0418-recall-rollback.json",
+    "rollbackLatchPath": null
   },
   "recallAuth": {
     "mode": "shadow",

@@ -17,9 +17,11 @@
 // The repo checked is the one that holds the current folder.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveGateSeat, seatHashOf, readQuota, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, tripRecallLicenceLatch, NG125_PARITY_WORDING, NG125_PARITY_BEHAVE } from './recall.mjs';
+import { containsSecret } from './recall-auth.mjs';
 import safeSpawn from '../user/kit-tools/safe-spawn.cjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -213,8 +215,227 @@ export function tripLicenceRollback(commonDir, { reason = 'recall_gate_trip', at
 }
 
 export const NEON_SPLIT_SOAK_FILE = 'shadow-intake-147-neon-50-50-recall';
+export const RECALL_POOL_SOAK_FILE = 'shadow-intake-150-recall-pool';
+export const RECALL_POOL_SOAK_MIN_RUNS = 10;
+export const RECALL_POOL_SHADOW_CONCURRENCY = 4;
+export const RECALL_POOL_GRADUATED_CONCURRENCY = 8;
+export const RECALL_POOL_CANARIES = Object.freeze(['C1', 'C2', 'C3', 'C4', 'C5']);
+export const RECALL_POOL_ROW_MAX_BYTES = 400;
 export const ROLLBACK_FILE_MAX_BYTES = 1024;
 export const ROLLBACK_LATCH_MAX_BYTES = 4096;
+
+function isPlainDirChain(dir) {
+  const full = path.resolve(dir);
+  const parts = [];
+  let cur = full;
+  while (true) {
+    parts.unshift(cur);
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  for (const p of parts) {
+    let st;
+    try {
+      st = fs.lstatSync(p);
+    } catch (e) {
+      if (e && e.code === 'ENOENT') continue;
+      return false;
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+  }
+  return true;
+}
+
+/**
+ * Intake #150 Step 1: Emits one shadow-intake-150-recall-pool.jsonl row.
+ * Format: {at, runId, canary, concurrency, aimdMin, races, blockedPrompts, phantomCalls, leaks, w13Coverage, rowSha256}
+ * Enforces <= 400 B pure ASCII, regular file lstatSync nlink === 1, 0o600 POSIX mode, zero secrets, rollbackLatchPath: null.
+ */
+export function emitRecallPoolSoakRow({
+  at = new Date().toISOString(),
+  runId = '',
+  canary = false,
+  concurrency = RECALL_POOL_SHADOW_CONCURRENCY,
+  aimdMin = RECALL_POOL_SHADOW_CONCURRENCY,
+  races = 0,
+  blockedPrompts = 0,
+  phantomCalls = 0,
+  leaks = 0,
+  w13Coverage = 1,
+} = {}, { file = null, commonDir = null, env = process.env } = {}) {
+  const rollbackLatchPath = null;
+  const opted = Boolean(file) || Boolean(env?.KIT_RECALL_POOL_SOAK_FILE) || env?.KIT_RECALL_POOL_SOAK_EMIT === '1';
+  if (env?.NODE_TEST_CONTEXT && !opted) {
+    return { ok: true, skipped: true, hookFault: false, rollbackLatchPath };
+  }
+  const target = file || env?.KIT_RECALL_POOL_SOAK_FILE || (commonDir
+    ? path.join(commonDir, 'shadow', `${RECALL_POOL_SOAK_FILE}.jsonl`)
+    : path.join(os.homedir(), '.t3', 'scratch', 'shadow', `${RECALL_POOL_SOAK_FILE}.jsonl`));
+  const fault = (error) => ({ ok: false, hookFault: true, rollbackLatchPath, error, file: target });
+  if (!isPlainDirChain(path.dirname(target))) {
+    return fault('shadow parent contains symlink/junction or non-directory');
+  }
+  const body = {
+    at: String(at),
+    runId: String(runId),
+    canary: Boolean(canary),
+    concurrency: Number(concurrency),
+    aimdMin: Number(aimdMin),
+    races: Number(races),
+    blockedPrompts: Number(blockedPrompts),
+    phantomCalls: Number(phantomCalls),
+    leaks: Number(leaks),
+    w13Coverage: Number(w13Coverage),
+  };
+  for (const k of ['concurrency', 'aimdMin', 'races', 'blockedPrompts', 'phantomCalls', 'leaks', 'w13Coverage']) {
+    if (!Number.isFinite(body[k]) || body[k] < 0) return fault(`invalid numeric field ${k}`);
+  }
+  const rowSha256 = crypto.createHash('sha256').update(JSON.stringify(body), 'utf8').digest('hex');
+  const row = { ...body, rowSha256 };
+  const line = `${JSON.stringify(row)}\n`;
+  if (/[^\x20-\x7e\n]/.test(line)) return fault('shadow-intake-150-recall-pool row is not pure ASCII');
+  const bytes = Buffer.byteLength(line, 'utf8');
+  if (bytes > RECALL_POOL_ROW_MAX_BYTES) return fault(`shadow-intake-150-recall-pool row ${bytes} B exceeds ${RECALL_POOL_ROW_MAX_BYTES} B`);
+  if (containsSecret(line)) return fault('shadow-intake-150-recall-pool row contains a secret pattern');
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    let st = null;
+    try { st = fs.lstatSync(target); } catch (e) {
+      if (!e || e.code !== 'ENOENT') return fault(`cannot stat shadow file: ${e?.code || 'error'}`);
+    }
+    if (st && (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1)) {
+      return fault('shadow-intake-150-recall-pool.jsonl is a symlink, non-file, or hard-linked');
+    }
+    const openFlags = fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_WRONLY | (process.platform !== 'win32' && fs.constants.O_NOFOLLOW ? fs.constants.O_NOFOLLOW : 0);
+    const fd = fs.openSync(target, openFlags, 0o600);
+    try {
+      const fst = fs.fstatSync(fd);
+      if (!fst.isFile() || fst.nlink !== 1) return fault('shadow-intake-150-recall-pool.jsonl nlink !== 1');
+      fs.writeSync(fd, line, undefined, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (process.platform !== 'win32') {
+      try { fs.chmodSync(target, 0o600); } catch { /* ignore */ }
+    }
+    return { ok: true, skipped: false, hookFault: false, rollbackLatchPath, file: target, bytes, row };
+  } catch (e) {
+    return fault(`shadow write failed: ${e?.code || e?.message || 'error'}`);
+  }
+}
+
+/**
+ * Intake #150 Step 1: Reads shadow-intake-150-recall-pool.jsonl from disk, verifying lstatSync
+ * regular file nlink===1, pure ASCII, <= 400 B per line, and recomputing SHA-256 rowSha256.
+ */
+export function readRecallPoolSoakRows(file) {
+  let st;
+  try { st = fs.lstatSync(file); } catch (e) {
+    if (e && e.code === 'ENOENT') return { ok: true, absent: true, rows: [], hookFault: false, rollbackLatchPath: null };
+    return { ok: false, absent: false, rows: [], hookFault: true, rollbackLatchPath: null, error: `cannot stat soak file: ${e?.code || 'error'}` };
+  }
+  if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) {
+    return { ok: false, absent: false, rows: [], hookFault: true, rollbackLatchPath: null, error: `${RECALL_POOL_SOAK_FILE}.jsonl is a symlink, non-file, or hard-linked` };
+  }
+  const raw = fs.readFileSync(file, 'utf8');
+  const rows = [];
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) continue;
+    const pureAscii = !/[^\x20-\x7e]/.test(line);
+    const bytes = Buffer.byteLength(`${line}\n`, 'utf8');
+    let parsed;
+    try { parsed = JSON.parse(line); } catch {
+      rows.push({ canary: false, races: 1, blockedPrompts: 0, phantomCalls: 0, leaks: 0, w13Coverage: 0, bytes, pureAscii, rowSha256: '', nlink: st.nlink });
+      continue;
+    }
+    rows.push({ ...parsed, bytes, pureAscii, nlink: st.nlink });
+  }
+  return { ok: true, absent: false, rows, hookFault: false, rollbackLatchPath: null };
+}
+
+function verifyPoolRowSha256(r) {
+  const hash = String(r?.rowSha256 || '');
+  if (!/^[0-9a-f]{64}$/.test(hash)) return false;
+  // When full row body fields are present, recompute and verify canonical SHA-256.
+  if (typeof r.at === 'string' && r.concurrency !== undefined && r.aimdMin !== undefined) {
+    const body = {
+      at: String(r.at),
+      runId: String(r.runId ?? ''),
+      canary: Boolean(r.canary),
+      concurrency: Number(r.concurrency),
+      aimdMin: Number(r.aimdMin),
+      races: Number(r.races),
+      blockedPrompts: Number(r.blockedPrompts),
+      phantomCalls: Number(r.phantomCalls),
+      leaks: Number(r.leaks),
+      w13Coverage: Number(r.w13Coverage),
+    };
+    const expected = crypto.createHash('sha256').update(JSON.stringify(body), 'utf8').digest('hex');
+    return expected === hash;
+  }
+  return true;
+}
+
+/**
+ * Intake #150 Step 1: Evaluates the 10-run shadow-intake-150-recall-pool graduation soak.
+ * C=4 in shadow -> C=8 ONLY when n >= 10 clean runs (0 race, 0 blockedPrompts, 0 phantomCalls, 0 leaks,
+ * 100% W13, <= 400 B ASCII, valid rowSha256, nlink === 1) + C1..C5 canaries + ownerApproved.
+ * Fail-closed rollback via <git-common>/evt-0418-recall-rollback.json forces Opus C=1; rollbackLatchPath is always null.
+ */
+export function evaluateRecallPoolSoak({ poolRuns = [], canaryResults = {}, commonDir = null, ownerApproved = false } = {}) {
+  const seen = new Set();
+  const real = [];
+  for (const r of Array.isArray(poolRuns) ? poolRuns : []) {
+    if (!r || r.canary !== false) continue;
+    if (r.runId !== undefined && r.runId !== null && r.runId !== '') {
+      const key = String(r.runId);
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    real.push(r);
+  }
+  const clean = real.filter((r) => (
+    r.races === 0
+    && r.blockedPrompts === 0
+    && r.phantomCalls === 0
+    && r.leaks === 0
+    && Number(r.w13Coverage) === 1
+    && Number.isFinite(Number(r.bytes)) && Number(r.bytes) > 0 && Number(r.bytes) <= RECALL_POOL_ROW_MAX_BYTES
+    && r.pureAscii === true
+    && verifyPoolRowSha256(r)
+    && Number(r.nlink) === 1
+  ));
+  const poolFaults = [];
+  if (clean.length < RECALL_POOL_SOAK_MIN_RUNS) {
+    poolFaults.push(`${RECALL_POOL_SOAK_FILE} needs >= ${RECALL_POOL_SOAK_MIN_RUNS} clean runs, got ${clean.length}`);
+  }
+  if (clean.length < real.length) {
+    poolFaults.push(`${RECALL_POOL_SOAK_FILE} has ${real.length - clean.length} dirty run(s)`);
+  }
+  const missedCanaries = RECALL_POOL_CANARIES.filter((k) => !canaryResults || canaryResults[k] !== true);
+  if (missedCanaries.length) {
+    poolFaults.push(`${RECALL_POOL_SOAK_FILE} canaries not passing: ${missedCanaries.join(', ')}`);
+  }
+  const rollback = commonDir ? readRollbackFile(commonDir) : null;
+  const rollbackActive = Boolean(rollback && (rollback.active || rollback.hookFault));
+  if (rollbackActive) {
+    poolFaults.push(`rollback active or faulted: ${rollback.error || rollback.reason || RECALL_LICENCE_ROLLBACK_FILE}`);
+  }
+  const poolReady = poolFaults.length === 0;
+  const poolConcurrency = rollbackActive
+    ? 1
+    : (poolReady && ownerApproved === true ? RECALL_POOL_GRADUATED_CONCURRENCY : RECALL_POOL_SHADOW_CONCURRENCY);
+  return {
+    poolReady,
+    poolFaults,
+    poolConcurrency,
+    rollbackActive,
+    rollbackLatchPath: null,
+    cleanRuns: clean.length,
+    totalRealRuns: real.length,
+  };
+}
 
 /**
  * S2/S3: Validates <git-common>/evt-0418-recall-rollback.json in either:
@@ -262,7 +483,7 @@ export function readRollbackFile(commonDir) {
 // Gate (c) shadow-intake-147-neon-50-50-recall (n >= 10 clean, 0 leaks, parity >= 0.995/0.990, lowerTwice === 0,
 // 100% W13, >= 2 planted Tier-0 + >= 2 planted non-Tier-0 @ >= 95% Opus agreement, <= 400 B ASCII + rowSha256, nlink === 1)
 // gates the 3N+2O Tier-0 split; interim stays Opus 5/5 (5O-interim).
-export function evaluateRecallSoakGates({ breakerRuns = [], licenceRuns = [], anchorsResult = null, rbResults = {}, neonSplitRuns = [], plantedRegressions = null, commonDir = null } = {}) {
+export function evaluateRecallSoakGates({ breakerRuns = [], licenceRuns = [], anchorsResult = null, rbResults = {}, neonSplitRuns = [], plantedRegressions = null, poolRuns = [], poolCanaries = {}, ownerApproved = false, commonDir = null } = {}) {
   // R16-F5: every canary:false run counts, not only the clean ones: one dirty run (not ok, a leak, a missing leak count)
   // fails the gate, on top of the >= 10 clean runs.
   const dedupeByRunId = (runs) => {
@@ -330,6 +551,7 @@ export function evaluateRecallSoakGates({ breakerRuns = [], licenceRuns = [], an
     neonSplitFaults.push(`rollback active or faulted: ${rollback.error || rollback.reason || RECALL_LICENCE_ROLLBACK_FILE}`);
   }
   const neonSplitReady = neonSplitFaults.length === 0;
+  const poolEval = evaluateRecallPoolSoak({ poolRuns, canaryResults: poolCanaries, commonDir, ownerApproved });
 
   return {
     breakerReady: breakerFaults.length === 0,
@@ -339,6 +561,10 @@ export function evaluateRecallSoakGates({ breakerRuns = [], licenceRuns = [], an
     neonSplitReady,
     neonSplitFaults,
     tier0SplitMode: neonSplitReady ? '3N+2O' : '5O-interim',
+    poolReady: poolEval.poolReady,
+    poolFaults: poolEval.poolFaults,
+    poolConcurrency: poolEval.poolConcurrency,
+    poolRollbackLatchPath: null,
     rollbackLatchPath: rollback && (rollback.active || rollback.hookFault) ? rollback.file : null,
     canPromoteHoldsEnforce: breakerFaults.length === 0 && licenceFaults.length === 0,
     canLeaveOpusDefault: breakerFaults.length === 0 && licenceFaults.length === 0,
