@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.3.4 - Recall Wall-Clock (2026-12-20)
+
+Adds single-flight recall credential refresh, flat worker pooling with AIMD backoff, 3x Golden Workspace Snapshots, fail-side-only curtailment, and billable-only quota reconciliation.
+
+### Added
+- Adds single-flight `.credentials.lock` refresh, `~/kit-probes/` `cpSync` slots, 3x Golden Workspace Snapshots with `kit-guard` propagation, overlapped blind scorers, and the `shadow-intake-150-recall-pool` soak gate.
+
+### Changed
+- Raises `POOL_CONCURRENCY_MAX` to 8 (soak-gated to `C=4` in shadow), wires async `runScenariosPool` with `AIMD` `8->4->2->1` backoff, schedules Tier-0 items first with fail-side curtailment, and adds `--only`/`--just` planners.
+
+### Fixed
+- Fixes `SECOND_SWEEP_LOCK` to engage after 6 arms, exempts release base arms from `HEAD_BURN_CAP`, rejects blocked banners as non-answers (exit 4), reconciles billable-only quota with 0 strikes on 0-spawn/auth expiry, and fixes ESM await.
+
 ## 2.3.3 - Guard Hints and Recall (2026-12-19)
 
 Adds actionable hook hints, a process-tier shell linter, central capability-tier routing with Gemini Helium Tier-2 offload, and recall gate guardrails with direct spend tracking.

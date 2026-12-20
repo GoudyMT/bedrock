@@ -22,6 +22,9 @@ export const PARKED_FILE = 'recall-parked.json';
 export const MAX_PREFLIGHT_CALLS = 5;
 export const VAULT_WARN_AGE_DAYS = 30;
 export const COOLDOWN_MS = 15 * 60 * 1000;
+export const CREDENTIALS_LOCK_FILE = '.credentials.lock';
+export const PRE_REFRESH_WINDOW_MS = 60 * 60 * 1000;
+export const CREDENTIALS_LOCK_STALE_MS = 2 * 60 * 1000;
 
 // Pinned canonical HTTPS endpoints per vendor: no Docker, no local proxy, no 4-vendor *_BASE_URL env overrides.
 export const VENDOR_ENDPOINTS = Object.freeze({
@@ -619,4 +622,322 @@ export async function selectVendorWithFailover({
 
 export function defaultVaultPath(homeDir = os.homedir()) {
 	return path.join(homeDir, '.kit-vault', 'kit-recall-vault.json');
+}
+
+const PROBE_EXPIRY_BY_VENDOR = Object.freeze({
+	anthropic: Object.freeze({
+		file: '.credentials.json',
+		expiresAtOf: (j) => j?.claudeAiOauth?.expiresAt,
+		refreshOf: (j) => j?.claudeAiOauth?.refreshToken,
+	}),
+	google: Object.freeze({
+		file: 'oauth_creds.json',
+		expiresAtOf: (j) => j?.expiry_date ?? j?.expires_at,
+		refreshOf: (j) => j?.refresh_token,
+	}),
+	openai: Object.freeze({
+		file: 'auth.json',
+		expiresAtOf: (j) => j?.tokens?.expires_at ?? j?.expires_at,
+		refreshOf: (j) => j?.tokens?.refresh_token,
+	}),
+	xai: Object.freeze({
+		file: 'auth.json',
+		expiresAtOf: (j) => j?.expires_at ?? j?.expiresAt,
+		refreshOf: (j) => j?.refresh_token ?? j?.refreshToken,
+	}),
+});
+
+function normalizeExpiryMs(raw) {
+	if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+		return raw < 1e12 ? raw * 1000 : raw;
+	}
+	if (typeof raw === 'string' && raw.trim()) {
+		const n = Number(raw);
+		if (Number.isFinite(n) && n > 0) return n < 1e12 ? n * 1000 : n;
+		const parsed = Date.parse(raw);
+		if (Number.isFinite(parsed) && parsed > 0) return parsed;
+	}
+	return null;
+}
+
+function inspectRegularSingleLink(filePath, label) {
+	let st;
+	try {
+		st = fs.lstatSync(filePath);
+	} catch (e) {
+		if (e && e.code === 'ENOENT') return { ok: true, absent: true, hookFault: false, exitCode: 0 };
+		return { ok: false, absent: false, hookFault: true, exitCode: 2, error: `${label} cannot be stat'd (${e?.code || 'error'})` };
+	}
+	if (st.isSymbolicLink() || isLinkAt(filePath) || !st.isFile() || st.nlink !== 1) {
+		return { ok: false, absent: false, hookFault: true, exitCode: 2, error: `${label} is a symlink, junction, non-file, or hard-linked` };
+	}
+	return { ok: true, absent: false, hookFault: false, exitCode: 0, st };
+}
+
+/**
+ * Reads probe credentials expiry and refresh token status for one vendor.
+ * Fails closed (exitCode 2, hookFault true) on symlinks, junctions, non-files, or hard links.
+ */
+export function readProbeExpiry(probeDir, provider = 'anthropic', { nowMs = Date.now(), refreshWindowMs = PRE_REFRESH_WINDOW_MS } = {}) {
+	if (!VENDORS.includes(provider)) {
+		return { ok: false, exitCode: 2, hookFault: true, strikes: 0, error: `unknown recall vendor "${String(provider).slice(0, 32)}"` };
+	}
+	if (typeof probeDir !== 'string' || !probeDir.trim()) {
+		return { ok: false, exitCode: 4, hookFault: false, strikes: 0, code: 'PREFLIGHT_LOCAL', error: 'probe directory is empty' };
+	}
+	const spec = PROBE_EXPIRY_BY_VENDOR[provider];
+	const credPath = path.join(probeDir, spec.file);
+	const check = inspectRegularSingleLink(credPath, spec.file);
+	if (!check.ok) return { ok: false, exitCode: check.exitCode, hookFault: check.hookFault, strikes: 0, error: check.error };
+	if (check.absent) {
+		return { ok: false, absent: true, exitCode: 4, hookFault: false, strikes: 0, code: 'PREFLIGHT_LOCAL', error: `probe login ${spec.file} missing` };
+	}
+	let doc;
+	try {
+		doc = JSON.parse(fs.readFileSync(credPath, 'utf8'));
+	} catch {
+		return { ok: false, exitCode: 4, hookFault: false, strikes: 0, code: 'PREFLIGHT_LOCAL', error: `probe login ${spec.file} is unreadable JSON` };
+	}
+	const expiresAt = normalizeExpiryMs(spec.expiresAtOf(doc));
+	const refreshToken = spec.refreshOf(doc);
+	const hasRefreshToken = typeof refreshToken === 'string' && refreshToken.trim() !== '';
+	const remainingMs = expiresAt !== null ? expiresAt - nowMs : null;
+	const needsRefresh = remainingMs === null || remainingMs < refreshWindowMs;
+	return {
+		ok: true,
+		provider,
+		credPath,
+		loginFile: spec.file,
+		expiresAt,
+		remainingMs,
+		needsRefresh,
+		hasRefreshToken,
+		doc,
+		exitCode: 0,
+		hookFault: false,
+		strikes: 0,
+	};
+}
+
+function atomicWriteCredentials(credPath, doc) {
+	const check = inspectRegularSingleLink(credPath, path.basename(credPath));
+	if (!check.ok) {
+		throw Object.assign(new Error(check.error), { exitCode: check.exitCode, hookFault: check.hookFault });
+	}
+	const payload = `${JSON.stringify(doc, null, 2)}\n`;
+	const tmp = `${credPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+	try {
+		fs.writeFileSync(tmp, payload, { flag: 'wx', mode: 0o600 });
+		if (process.platform !== 'win32') {
+			try { fs.chmodSync(tmp, 0o600); } catch { /* ignore */ }
+		}
+		fs.renameSync(tmp, credPath);
+	} catch (e) {
+		try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+		throw e;
+	}
+}
+
+function defaultCliRefresh(probeDir, provider) {
+	if (provider !== 'anthropic') {
+		return { ok: false, error: `no default C=1 pre-refresh runner for ${provider}` };
+	}
+	const { env } = scrubChildEnv(process.env);
+	env.CLAUDE_CONFIG_DIR = probeDir;
+	env.KIT_CLAUDE_HOME = probeDir;
+	const r = spawnSync('claude', ['-p', 'Reply with OK only.', '--max-turns', '1'], {
+		cwd: SAFE_CWD,
+		env,
+		encoding: 'utf8',
+		windowsHide: true,
+		timeout: 30000,
+	});
+	if (r.error || r.status !== 0) {
+		return { ok: false, error: redactSecrets(String(r.stderr || r.error?.message || `exit ${r.status}`).slice(0, 160)) };
+	}
+	try {
+		const updated = JSON.parse(fs.readFileSync(path.join(probeDir, '.credentials.json'), 'utf8'));
+		return { ok: true, credentials: updated };
+	} catch {
+		return { ok: false, error: 'post-refresh .credentials.json unreadable' };
+	}
+}
+
+const waitAsync = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Single-flight `.credentials.lock` pre-fan-out refresh (Intake #150 P1, NG #238/#306).
+ * When credentials expire in < 60m, acquires an exclusive `.credentials.lock`, performs a C=1 refresh,
+ * and atomically writes the refreshed credentials back to probe `.credentials.json` so parallel arms/slots
+ * never race on a single-use refreshToken. On refresh failure, returns PREFLIGHT_LOCAL (exitCode 4, 0 strikes).
+ * Refuses symlinked/hard-linked lock or credentials files with exitCode 2 hookFault.
+ */
+export async function singleFlightRefreshCredentials(probeDir, {
+	provider = 'anthropic',
+	nowMs = Date.now(),
+	refreshWindowMs = PRE_REFRESH_WINDOW_MS,
+	staleLockMs = CREDENTIALS_LOCK_STALE_MS,
+	refreshFn = null,
+	waitMs = 25,
+	maxWaitMs = 15000,
+} = {}) {
+	const initial = readProbeExpiry(probeDir, provider, { nowMs, refreshWindowMs });
+	if (!initial.ok) return initial;
+
+	const lockPath = path.join(probeDir, CREDENTIALS_LOCK_FILE);
+	const lockCheck = inspectRegularSingleLink(lockPath, CREDENTIALS_LOCK_FILE);
+	if (!lockCheck.ok) {
+		return { ok: false, refreshed: false, exitCode: 2, hookFault: true, strikes: 0, error: lockCheck.error };
+	}
+
+	if (!initial.needsRefresh) {
+		return {
+			ok: true,
+			refreshed: false,
+			waited: false,
+			exitCode: 0,
+			hookFault: false,
+			strikes: 0,
+			expiresAt: initial.expiresAt,
+			remainingMs: initial.remainingMs,
+		};
+	}
+
+	let lockFd = null;
+	let waited = false;
+	const lockNonce = crypto.randomBytes(12).toString('hex');
+	const deadline = Date.now() + Math.max(100, Number(maxWaitMs) || 15000);
+	while (lockFd === null) {
+		const recheckLock = inspectRegularSingleLink(lockPath, CREDENTIALS_LOCK_FILE);
+		if (!recheckLock.ok) {
+			return { ok: false, refreshed: false, exitCode: 2, hookFault: true, strikes: 0, error: recheckLock.error };
+		}
+		try {
+			const fd = fs.openSync(lockPath, 'wx', 0o600);
+			try {
+				const meta = `${JSON.stringify({ pid: process.pid, nonce: lockNonce, provider, at: new Date().toISOString() })}\n`;
+				fs.writeSync(fd, meta);
+				lockFd = fd;
+			} catch (writeErr) {
+				try { fs.closeSync(fd); } catch { /* ignore */ }
+				try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
+				throw writeErr;
+			}
+		} catch (e) {
+			if (!e || e.code !== 'EEXIST') {
+				return { ok: false, refreshed: false, exitCode: 2, hookFault: true, strikes: 0, error: `cannot acquire ${CREDENTIALS_LOCK_FILE}: ${e?.code || 'error'}` };
+			}
+			// Check for stale lock from a crashed process; use atomic tombstone rename to prevent TOCTOU unlink race.
+			try {
+				const st = fs.lstatSync(lockPath);
+				if (st.isSymbolicLink() || isLinkAt(lockPath) || !st.isFile() || st.nlink !== 1) {
+					return { ok: false, refreshed: false, exitCode: 2, hookFault: true, strikes: 0, error: `${CREDENTIALS_LOCK_FILE} is a symlink, junction, non-file, or hard-linked` };
+				}
+				if (Date.now() - st.mtimeMs > staleLockMs) {
+					const tombstone = `${lockPath}.stale.${crypto.randomBytes(4).toString('hex')}`;
+					try {
+						fs.renameSync(lockPath, tombstone);
+						try { fs.unlinkSync(tombstone); } catch { /* ignore */ }
+					} catch { /* another waiter raced rename or lock was refreshed */ }
+					continue;
+				}
+			} catch { /* lock disappeared */ }
+			if (Date.now() >= deadline) {
+				return { ok: false, refreshed: false, code: 'PREFLIGHT_LOCAL', exitCode: 4, hookFault: false, strikes: 0, error: `timed out waiting for ${CREDENTIALS_LOCK_FILE}` };
+			}
+			waited = true;
+			await waitAsync(waitMs);
+		}
+	}
+
+	try {
+		// Re-read after acquiring the lock: another flight may have already refreshed the token.
+		const afterAcquire = readProbeExpiry(probeDir, provider, { nowMs, refreshWindowMs });
+		if (!afterAcquire.ok) return afterAcquire;
+		if (!afterAcquire.needsRefresh) {
+			return {
+				ok: true,
+				refreshed: false,
+				waited,
+				exitCode: 0,
+				hookFault: false,
+				strikes: 0,
+				expiresAt: afterAcquire.expiresAt,
+				remainingMs: afterAcquire.remainingMs,
+			};
+		}
+		if (!afterAcquire.hasRefreshToken) {
+			return {
+				ok: false,
+				refreshed: false,
+				waited,
+				code: 'PREFLIGHT_LOCAL',
+				exitCode: 4,
+				hookFault: false,
+				strikes: 0,
+				error: `probe login ${afterAcquire.loginFile} has no refresh token`,
+			};
+		}
+
+		const runner = typeof refreshFn === 'function' ? refreshFn : () => defaultCliRefresh(probeDir, provider);
+		let res;
+		try {
+			res = await runner({ probeDir, provider, credentials: afterAcquire.doc });
+		} catch (e) {
+			return {
+				ok: false,
+				refreshed: false,
+				waited,
+				code: 'PREFLIGHT_LOCAL',
+				exitCode: 4,
+				hookFault: false,
+				strikes: 0,
+				error: redactSecrets(String(e?.message || e).slice(0, 160)),
+			};
+		}
+		if (!res || res.ok !== true || !res.credentials || typeof res.credentials !== 'object') {
+			return {
+				ok: false,
+				refreshed: false,
+				waited,
+				code: 'PREFLIGHT_LOCAL',
+				exitCode: 4,
+				hookFault: false,
+				strikes: 0,
+				error: redactSecrets(String(res?.error || 'single-flight credential refresh failed').slice(0, 160)),
+			};
+		}
+		atomicWriteCredentials(afterAcquire.credPath, res.credentials);
+		const verified = readProbeExpiry(probeDir, provider, { nowMs, refreshWindowMs });
+		if (!verified.ok) return verified;
+		if (verified.needsRefresh) {
+			return {
+				ok: false,
+				refreshed: false,
+				waited,
+				code: 'PREFLIGHT_LOCAL',
+				exitCode: 4,
+				hookFault: false,
+				strikes: 0,
+				error: 'single-flight refresh did not extend token expiry past the 60m window',
+			};
+		}
+		return {
+			ok: true,
+			refreshed: true,
+			waited,
+			exitCode: 0,
+			hookFault: false,
+			strikes: 0,
+			expiresAt: verified.expiresAt,
+			remainingMs: verified.remainingMs,
+		};
+	} finally {
+		try { fs.closeSync(lockFd); } catch { /* ignore */ }
+		// Only unlink if the lock file still carries our nonce (never unlink another waiter's live lock).
+		try {
+			const cur = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+			if (cur && cur.nonce === lockNonce) fs.unlinkSync(lockPath);
+		} catch { /* gone or not ours */ }
+	}
 }

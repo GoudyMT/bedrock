@@ -371,7 +371,11 @@ const RECALL_ISOLATION_SHADOW = 'shadow-evt-0436-v2-recall-isolation.jsonl';
 export const RECALL_ORDER_SHADOW = 'shadow-evt-0445-order-flip.jsonl';
 export const PREFLIGHT_EXIT_CODE = 4;
 export const POOL_CONCURRENCY_DEFAULT = 4;
-export const POOL_CONCURRENCY_MAX = 6;
+export const POOL_CONCURRENCY_MAX = 8;
+export const SWEEP_MIN_ARMS = 6;
+export const AIMD_STEPS = Object.freeze([8, 4, 2, 1]);
+export const NON_ANSWER_PREFIX_RE = /^(?:Full stop:|Blocked:)\s/i;
+export const AUTH_EXPIRY_RE = /\b(not logged in|invalid_grant|token expired|oauth.*expir|refresh.?token.*invalid|401\s+unauthorized|oauth.*unauthorized)\b/i;
 export const COOLDOWN_MS = 15 * 60 * 1000;
 export const AUTO_DEFAULT_ORDER = Object.freeze(['gemini-4-neon@high', 'gpt-5.4@high', 'grok-4.7@xhigh', 'claude-opus-5-5@medium']);
 export const NG125_PARITY_WORDING = 0.9928;
@@ -413,13 +417,86 @@ export function isStderrTransientError(err, stderrFallback = '') {
   return TRANSIENT_STDERR_RE.test(stderr);
 }
 
+/** Intake #150 P2: AIMD step-down on HTTP 429 (8 -> 4 -> 2 -> 1). */
+export function aimdStepDown(current) {
+  const cur = Math.max(1, Math.trunc(Number(current) || 1));
+  for (const step of AIMD_STEPS) {
+    if (step < cur) return step;
+  }
+  return 1;
+}
+
+/** Intake #150 P2: Model-agnostic worker interface for pool execution (Opus -> Sonnet -> Hydrogen -> Haiku ready). */
+export function createPoolWorker({ provider = 'anthropic', model = RECALL_MODEL, effort = RECALL_EFFORT, execute } = {}) {
+  if (typeof execute !== 'function') throw new Error('createPoolWorker: execute function is required');
+  return Object.freeze({ provider, model, effort, execute });
+}
+
+/** Intake #150 P6: Rejects local hook/preflight block banners as non-answers (0 Opus calls, exit 4). */
+export function isBlockedNonAnswer(text) {
+  return NON_ANSWER_PREFIX_RE.test(String(text || '').trim());
+}
+
+/** Intake #150 P6 (NG #308): Identifies auth-expiry failures that must never strike holdQuotaHead. */
+export function isAuthExpiryError(error) {
+  if (!error) return false;
+  if (typeof error === 'object' && error.authExpired === true) return true;
+  const msg = typeof error === 'string' ? error : `${error.message || ''} ${error.stderr || ''}`;
+  return AUTH_EXPIRY_RE.test(msg);
+}
+
+/** Intake #150 P4: Schedules Tier-0 wording questions first while preserving relative order of all other questions. */
+export function orderQuestionsTier0First(qs, gateIdMap = null) {
+  if (!Array.isArray(qs) || !qs.length || !gateIdMap || typeof gateIdMap !== 'object') return Array.isArray(qs) ? [...qs] : [];
+  const t0Nums = new Set(TIER0_WORDING_GATE_IDS.map((id) => gateIdMap[id]).filter((n) => Number.isInteger(n) && n >= 1));
+  if (!t0Nums.size) return [...qs];
+  const first = [];
+  const rest = [];
+  for (const item of qs) {
+    if (t0Nums.has(item?.n)) first.push(item);
+    else rest.push(item);
+  }
+  return [...first, ...rest];
+}
+
 /**
- * Intake #133 M2: PREFLIGHT_LOCAL exit 4 applies strictly when !booked && spawnedCalls === 0.
- * Once booked or any call spawned, failures route to the breaker (KIT_SIBLING_ABORT is ignored).
+ * Intake #150 P4 (NG #307): Fail-side-only exact curtailment for wording gate.
+ * Curtails ONLY when tier0FailCount >= 3 (5-run median guaranteed < 1, 0.0000% K198 divergence).
+ * NEVER curtails pass-side (< 5 runs or K=3).
  */
-export function classifyPreflightExit({ booked = false, spawnedCalls = 0, error = null } = {}) {
+export function shouldCurtailWordingFailSide({ tier0FailCount = 0 } = {}) {
+  const fails = Math.max(0, Math.trunc(Number(tier0FailCount) || 0));
+  if (fails >= 3) {
+    return { curtail: true, reason: `t0_fails=${fails} >= 3`, passSideAllowed: false, k198Divergence: 0 };
+  }
+  return { curtail: false, reason: null, passSideAllowed: false, k198Divergence: 0 };
+}
+
+/** Intake #150 P4: Plans targeted --only rerun for single-run wording flukes without rerunning clean items. */
+export function planAutoOnlyRerun({ lower = [], tier0Failed = false, candMedian = 0, floor = FLOOR } = {}) {
+  const items = (Array.isArray(lower) ? lower : []).filter((n) => Number.isInteger(n) && n >= 1);
+  if (!items.length || tier0Failed || Number(candMedian) < Number(floor)) {
+    return { needed: false, only: [], flag: null };
+  }
+  return { needed: true, only: items, flag: `--only ${items.join(',')}` };
+}
+
+/**
+ * Intake #133 M2 + Intake #150 P6 (NG #308): PREFLIGHT_LOCAL exit 4 applies when:
+ * - !booked && spawnedCalls === 0
+ * - spawnedCalls === 0 (0-spawn never strikes holdQuotaHead)
+ * - error.blockedPrompt === true (non-answer banner, 0 billable Opus calls)
+ * - auth-expiry error (never strikes holdQuotaHead)
+ */
+export function classifyPreflightExit({ booked = false, spawnedCalls = 0, billableCalls = null, error = null } = {}) {
   if (error && error.hookFault) return { code: 'HOOK_FAULT', exitCode: 2, tripBreaker: false };
-  if (!booked && Number(spawnedCalls) === 0) {
+  if (error && error.blockedPrompt) {
+    return { code: 'PREFLIGHT_LOCAL', exitCode: PREFLIGHT_EXIT_CODE, tripBreaker: false };
+  }
+  if (isAuthExpiryError(error)) {
+    return { code: 'PREFLIGHT_LOCAL', exitCode: PREFLIGHT_EXIT_CODE, tripBreaker: false };
+  }
+  if (Number(spawnedCalls) === 0 || (billableCalls !== null && Number(billableCalls) === 0 && !booked)) {
     return { code: 'PREFLIGHT_LOCAL', exitCode: PREFLIGHT_EXIT_CODE, tripBreaker: false };
   }
   return { code: 'POST_RESERVE_FAIL', exitCode: 1, tripBreaker: true };
@@ -474,17 +551,20 @@ export function readQuota(commonDir) {
  * Returns:
  *     { ok, code, used, planned, cap, detail }
  */
-export function quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash = null, runnerHash = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false, secondSweepApproved = false, fullSweep = true, isTTY = false, env = process.env } = {}) {
+export function quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash = null, runnerHash = null, arm = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false, secondSweepApproved = false, fullSweep = true, isTTY = false, env = process.env } = {}) {
   const planned = Number(plannedCalls);
+  const isBaseArm = arm === 'base' || /^base-/i.test(String(arm || ''));
   const recentCalls = (ledger?.calls || []).filter((c) => c.at > nowMs - DAY && c.at <= nowMs);
   const used = recentCalls.reduce((n, c) => n + c.n, 0);
-  const headUsed = headSha ? recentCalls.filter((c) => c.headSha === headSha).reduce((n, c) => n + c.n, 0) : 0;
+  // Intake #150 P0: base-arm calls never burn candidate HEAD_BURN_CAP (400); they still count against DAY_CAP.
+  const candRecentCalls = recentCalls.filter((c) => c.arm !== 'base' && !/^base-/i.test(String(c.arm || '')));
+  const headUsed = headSha ? candRecentCalls.filter((c) => c.headSha === headSha).reduce((n, c) => n + c.n, 0) : 0;
   // S0 (NG #301): key HEAD_BURN_CAP on gradedTreeHash when supplied so empty-commit headSha bumps cannot bypass it.
   const treeUsed = gradedTreeHash
-    ? recentCalls.filter((c) => c.gradedTreeHash === gradedTreeHash).reduce((n, c) => n + c.n, 0)
+    ? candRecentCalls.filter((c) => c.gradedTreeHash === gradedTreeHash).reduce((n, c) => n + c.n, 0)
     : 0;
   const effectiveBurnUsed = gradedTreeHash ? Math.max(headUsed, treeUsed) : headUsed;
-  const base = { used, headUsed, treeUsed, planned, cap: DAY_CAP, headCap: HEAD_BURN_CAP, allowSeniorProbe: !!allowSeniorProbe };
+  const base = { used, headUsed, treeUsed, planned, cap: DAY_CAP, headCap: HEAD_BURN_CAP, allowSeniorProbe: !!allowSeniorProbe, baseArmExempt: isBaseArm };
   if (!(Number.isInteger(planned) && planned >= 0)) return { ...base, ok: false, code: 'PLANNED', detail: 'the planned call count is not a whole number' };
   if ((ledger?.failedHeads || []).includes(headSha)) return { ...base, ok: false, code: 'BREAKER', detail: `a run on ${String(headSha).slice(0, 7)} failed: the owner resets it at a local terminal (node scripts/recall.mjs quota-reset)` };
   if (headSha) {
@@ -502,12 +582,16 @@ export function quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash = 
       return { ...base, ok: false, code: 'BREAKER', detail: `a run on (${String(headSha).slice(0, 7)}, ${String(runnerHash).slice(0, 8)}) already failed: fix the harness or reset via quota-reset` };
     }
   }
-  if ((gradedTreeHash || headSha) && effectiveBurnUsed + planned > HEAD_BURN_CAP) {
+  if (!isBaseArm && (gradedTreeHash || headSha) && effectiveBurnUsed + planned > HEAD_BURN_CAP) {
     const labelRef = gradedTreeHash ? `tree ${String(gradedTreeHash).slice(0, 8)}` : String(headSha).slice(0, 7);
     return { ...base, ok: false, code: 'HEAD_BURN_CAP', detail: `${effectiveBurnUsed} calls on ${labelRef} in the last 24h plus ${planned} planned exceeds HEAD_BURN_CAP (${HEAD_BURN_CAP})` };
   }
-  // S0 (NG #301): 1-sweep lock on gradedTreeHash; any 2nd full sweep requires owner local-TTY confirmation.
-  if (fullSweep && gradedTreeHash && Array.isArray(ledger?.sweeps) && ledger.sweeps.some((s) => s && s.gradedTreeHash === gradedTreeHash)) {
+  // S0 (NG #301) + Intake #150 P0 (NG #308): 1-sweep lock engages ONLY after a completed full 6-arm sweep, never after 1 arm.
+  const completedSweep = Array.isArray(ledger?.sweeps) && ledger.sweeps.some((s) => (
+    s && s.gradedTreeHash === gradedTreeHash
+    && (s.completedArms === undefined || Number(s.completedArms) >= SWEEP_MIN_ARMS)
+  ));
+  if (fullSweep && gradedTreeHash && completedSweep) {
     const hasAgent = AGENT_ENV.some((k) => Object.keys(env || {}).some((n) => n.toUpperCase() === k && env[n]));
     const ownerOk = isTTY === true && secondSweepApproved === true && !hasAgent;
     if (!ownerOk) {
@@ -634,30 +718,57 @@ export function recordQuota(commonDir, change, nowMs = Date.now()) {
  * Returns:
  *     quotaDecision's result; the calls are booked only when ok
  */
-export function reserveQuota(commonDir, { plannedCalls, headSha, gradedTreeHash = null, runnerHash = null, runId = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false, secondSweepApproved = false, fullSweep = true, isTTY = false, env = process.env } = {}) {
+export function reserveQuota(commonDir, { plannedCalls, headSha, gradedTreeHash = null, runnerHash = null, runId = null, arm = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false, secondSweepApproved = false, fullSweep = true, isTTY = false, env = process.env } = {}) {
   let decision = null;
   recordQuota(commonDir, (ledger) => {
-    decision = quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash, runnerHash, nowMs, allowSeniorProbe, breakerRollback, secondSweepApproved, fullSweep, isTTY, env });
+    decision = quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash, runnerHash, arm, nowMs, allowSeniorProbe, breakerRollback, secondSweepApproved, fullSweep, isTTY, env });
     if (!decision.ok) return null;
-    const entry = { at: nowMs, n: Number(plannedCalls), ...(headSha ? { headSha } : {}), ...(gradedTreeHash ? { gradedTreeHash } : {}), ...(runId ? { runId } : {}) };
+    const entry = { at: nowMs, n: Number(plannedCalls), ...(headSha ? { headSha } : {}), ...(gradedTreeHash ? { gradedTreeHash } : {}), ...(runId ? { runId } : {}), ...(arm ? { arm } : {}) };
     return { ...ledger, calls: [...ledger.calls, entry] };
   });
   return { ...decision, ...(runId ? { runId } : {}) };
 }
 
-/** Records a completed sweep for a gradedTreeHash so the 1-sweep lock applies across empty commits. */
-export function recordSweep(commonDir, { gradedTreeHash, runId = null, nowMs = Date.now() } = {}) {
+/**
+ * Intake #150 P0 (NG #308): Records a completed full 6-arm sweep for a gradedTreeHash.
+ * A single arm (completedArms < 6) updates sweepProgress without triggering SECOND_SWEEP_LOCK;
+ * SECOND_SWEEP_LOCK engages ONLY once >= SWEEP_MIN_ARMS (6) arms complete.
+ */
+export function recordSweep(commonDir, { gradedTreeHash, runId = null, arm = null, completedArms = null, nowMs = Date.now() } = {}) {
   if (!commonDir || !/^[0-9a-f]{64}$/.test(String(gradedTreeHash || ''))) return null;
   return recordQuota(commonDir, (ledger) => {
     const sweeps = Array.isArray(ledger.sweeps) ? ledger.sweeps : [];
-    return { ...ledger, sweeps: [...sweeps, { gradedTreeHash, at: nowMs, ...(runId ? { runId } : {}) }] };
+    const progress = ledger.sweepProgress && typeof ledger.sweepProgress === 'object' && !Array.isArray(ledger.sweepProgress)
+      ? { ...ledger.sweepProgress }
+      : {};
+    const explicitCount = completedArms !== null && completedArms !== undefined ? Math.max(0, Math.trunc(Number(completedArms) || 0)) : null;
+    if (explicitCount !== null && explicitCount >= SWEEP_MIN_ARMS) {
+      return { ...ledger, sweeps: [...sweeps, { gradedTreeHash, at: nowMs, completedArms: explicitCount, ...(runId ? { runId } : {}) }] };
+    }
+    if (explicitCount === null && !arm) {
+      // Legacy direct call with no arm/completedArms: still requires full 6-arm sweep semantics.
+      return { ...ledger, sweeps: [...sweeps, { gradedTreeHash, at: nowMs, completedArms: SWEEP_MIN_ARMS, ...(runId ? { runId } : {}) }] };
+    }
+    const armKey = String(arm || runId || `arm-${nowMs}`);
+    const prior = Array.isArray(progress[gradedTreeHash]) ? progress[gradedTreeHash] : [];
+    const nextArms = prior.includes(armKey) ? prior : [...prior, armKey];
+    progress[gradedTreeHash] = nextArms;
+    if (nextArms.length >= SWEEP_MIN_ARMS) {
+      return {
+        ...ledger,
+        sweepProgress: progress,
+        sweeps: [...sweeps, { gradedTreeHash, at: nowMs, completedArms: nextArms.length, ...(runId ? { runId } : {}) }],
+      };
+    }
+    return { ...ledger, sweepProgress: progress };
   }, nowMs);
 }
 
-/** Intake #133 M6: reconciles a booked run entry to monotonic actualSpawnedCalls on caught exit (SIGKILL keeps booking). */
-export function reconcileQuotaCalls(commonDir, { runId, actualSpawnedCalls, nowMs = Date.now() } = {}) {
+/** Intake #133 M6 + Intake #150 P6: reconciles a booked run entry to billable-only calls (never booking 0-Opus phantoms). */
+export function reconcileQuotaCalls(commonDir, { runId, actualBillableCalls = undefined, actualSpawnedCalls = 0, nowMs = Date.now() } = {}) {
   if (!commonDir || !runId) return null;
-  const actual = Math.max(0, Math.trunc(Number(actualSpawnedCalls) || 0));
+  const rawCount = actualBillableCalls !== undefined && actualBillableCalls !== null ? actualBillableCalls : actualSpawnedCalls;
+  const actual = Math.max(0, Math.trunc(Number(rawCount) || 0));
   return recordQuota(commonDir, (ledger) => {
     let changed = false;
     const calls = ledger.calls.map((c) => {
@@ -682,7 +793,11 @@ export function holdQuotaHead(commonDir, headSha, opts = null) {
     recordQuota(commonDir, (ledger) => ({ ...ledger, failedHeads: [...ledger.failedHeads, headSha] }));
     return { tripped: true, bareLocked: true };
   }
-  const { runnerHash = null, suite = 'wording', arm = 'cand', stderr = '', signal = null, code = null, nowMs = Date.now(), breakerRollbackPath = null, breakerRollback = false } = opts;
+  const { runnerHash = null, suite = 'wording', arm = 'cand', stderr = '', signal = null, code = null, spawnedCalls = null, authExpired = false, blockedPrompt = false, nowMs = Date.now(), breakerRollbackPath = null, breakerRollback = false } = opts;
+  // Intake #150 P6 (NG #308): 0-spawn, blocked-prompt non-answers, and auth-expiry failures never strike holdQuotaHead.
+  if (spawnedCalls === 0 || authExpired === true || blockedPrompt === true || isAuthExpiryError(stderr)) {
+    return { tripped: false, bareLocked: false, retryAllowed: false, exempt: 'zero-spawn-or-auth-expiry' };
+  }
   // R2-F2: a caller that passes breakerRollback (the hook-fault path) bare-locks the head, latch or no latch.
   let strictOneStrike = Boolean(breakerRollback);
   if (breakerRollbackPath) {
@@ -991,9 +1106,17 @@ export function checkHeadCiGreenForRecall({
     if (r && r.status === 0 && r.stdout) {
       try {
         const doc = JSON.parse(r.stdout);
-        const runs = Array.isArray(doc)
+        const allRuns = Array.isArray(doc)
           ? doc.flatMap((page) => (Array.isArray(page?.check_runs) ? page.check_runs : []))
           : (Array.isArray(doc?.check_runs) ? doc.check_runs : []);
+        // Deduplicate by check name, keeping the latest run (so superseded/cancelled runs do not mask a newer success).
+        const latestByName = new Map();
+        for (const x of allRuns) {
+          if (!x || !x.name) continue;
+          const prev = latestByName.get(x.name);
+          if (!prev || Number(x.id || 0) >= Number(prev.id || 0)) latestByName.set(x.name, x);
+        }
+        const runs = [...latestByName.values()];
         const completed = runs.filter((x) => x && x.status === 'completed');
         const hasKitTestsSuccess = completed.some((x) => /kit-tests/i.test(String(x.name || '')) && x.conclusion === 'success');
         const anyBad = runs.some((x) => x && (x.status !== 'completed' || (x.conclusion !== 'success' && x.conclusion !== 'skipped' && x.conclusion !== 'neutral')));
@@ -1213,7 +1336,7 @@ export function installFacts({ projectDir, home, osHome = os.homedir() }) {
 
 /** The run's arguments, or a refusal. The old "<folder> <label>" call fails here: a label is one plain word. */
 export function parseRunArgs(argv) {
-  const usage = 'usage: node scripts/recall.mjs <label> [kit folder] [--only <n,...>] [--resume] [--out-dir <dir>] [--concurrency <1..6>] [--allow-senior-probe] | <label> --no-kit';
+  const usage = 'usage: node scripts/recall.mjs <label> [kit folder] [--only <n,...>] [--resume] [--out-dir <dir>] [--concurrency <1..8>] [--allow-senior-probe] | <label> --no-kit';
   const list = [...argv];
   // --allow-senior-probe (Pillar 5): a probe run on a senior seat, counted against the shared day cap like any run.
   const takeFlag = (flag) => {
@@ -1241,7 +1364,7 @@ export function parseRunArgs(argv) {
   const concRaw = takeValue('--concurrency');
   let concurrency;
   if (concRaw !== undefined) {
-    if (!/^\d+$/.test(concRaw)) throw new Error('concurrency must be an integer between 1 and 6');
+    if (!/^\d+$/.test(concRaw)) throw new Error(`concurrency must be an integer between 1 and ${POOL_CONCURRENCY_MAX}`);
     const c = Number(concRaw);
     if (c < 1 || c > POOL_CONCURRENCY_MAX) throw new Error(`concurrency ${c} is outside allowed bounds 1..${POOL_CONCURRENCY_MAX}`);
     concurrency = c;
@@ -1983,7 +2106,7 @@ export function prepare({ projectDir, label, home, osHome, text, when, cli, only
 }
 
 /** Ask each question in a fresh session in the probe folder, and return the answers as run-file lines. */
-export function askAll({ qs, projectDir, run, model = RECALL_MODEL, env = process.env, noKit = false, provider = 'anthropic', effort = GATE_MODEL_EFFORTS[model] ?? RECALL_EFFORT, onSpawn = null, onAnswer = null, resumeAnswers = null }) {
+export function askAll({ qs, projectDir, run, model = RECALL_MODEL, env = process.env, noKit = false, provider = 'anthropic', effort = GATE_MODEL_EFFORTS[model] ?? RECALL_EFFORT, onSpawn = null, onBillable = null, onAnswer = null, resumeAnswers = null }) {
   const adapter = PROVIDER_ADAPTERS[provider];
   if (!adapter) throw new Error(`provider "${String(provider).slice(0, 40)}" has no recall adapter`);
   const lines = [];
@@ -1999,11 +2122,24 @@ export function askAll({ qs, projectDir, run, model = RECALL_MODEL, env = proces
         if (typeof onSpawn === 'function') onSpawn();
         r = run(adapter.cliBin, adapter.askArgs(model, effort, adapter.roFlags), { cwd: projectDir, input: q, encoding: 'utf8', timeout: 600000, env: sessionEnv });
         answer = (r.stdout || '').trim();
+        // Intake #150 P6 (NG #308): reject "Full stop:" / "Blocked:" local hook banners as non-answers (exit 4, 0 booking).
+        if (isBlockedNonAnswer(answer)) {
+          throw Object.assign(new Error(`question ${n}: blocked non-answer rejected: ${answer.slice(0, 120)}`), {
+            preflightLocal: true,
+            exitCode: PREFLIGHT_EXIT_CODE,
+            code: 'PREFLIGHT_LOCAL',
+            blockedPrompt: true,
+            billable: false,
+            stderr: String(r.stderr || ''),
+          });
+        }
         // A failed session is not an answer: stop rather than save a run that would score as a wrong answer.
         if (/Not logged in/i.test(answer)) {
           const folder = (process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')).split(path.sep).join('/');
-          throw Object.assign(new Error(`question ${n}: no answer: Claude Code is not logged in for the config folder ${folder}. Run claude, then /login, with CLAUDE_CONFIG_DIR set to that folder, and run recall again.`), { stderr: String(r.stderr || '') });
+          throw Object.assign(new Error(`question ${n}: no answer: Claude Code is not logged in for the config folder ${folder}. Run claude, then /login, with CLAUDE_CONFIG_DIR set to that folder, and run recall again.`), { stderr: String(r.stderr || ''), authExpired: true, preflightLocal: true, exitCode: PREFLIGHT_EXIT_CODE });
         }
+        // Any non-blocked, logged-in invocation reached the model and is billable (including max-turns retries / non-zero exits).
+        if (typeof onBillable === 'function') onBillable();
         if (r.status === 0 && answer) break;
         const stderrText = String(r.stderr || '').trim();
         const errText = (answer || stderrText).trim();
@@ -2020,13 +2156,15 @@ export function askAll({ qs, projectDir, run, model = RECALL_MODEL, env = proces
 }
 
 /**
- * EVT-0416/0418 P1: bounded async pool (default C=4, cap <= 6) with isolated per-slot config dirs (0 OAuth refresh races),
- * jitter (150-350ms), and 429 backpressure stepping down concurrency (4->2->1).
+ * EVT-0416/0418 P1 + Intake #150 P1/P2/P6: flat M/G/C bounded async pool (C=4 shadow, max C=8) with
+ * ~/kit-probes/ cpSync user-kit installed slot dirs (carrying kit-install.json + .credentials.json),
+ * AIMD 8->4->2->1 backpressure on HTTP 429, model-agnostic worker interface, and non-answer rejection.
  */
 export async function askAllPool({
   qs,
   projectDir,
   runAsync = null,
+  worker = null,
   model = RECALL_MODEL,
   env = process.env,
   noKit = false,
@@ -2035,17 +2173,24 @@ export async function askAllPool({
   concurrency = POOL_CONCURRENCY_DEFAULT,
   jitterRangeMs = [150, 350],
   sourceConfigDir = null,
+  probesBaseDir = null,
+  requireKitInstall = false,
   onSpawn = null,
+  onBillable = null,
   onAnswer = null,
+  onAimdStep = null,
   resumeAnswers = null,
 } = {}) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > POOL_CONCURRENCY_MAX) {
     throw new Error(`askAllPool: concurrency must be an integer 1..${POOL_CONCURRENCY_MAX}, got ${concurrency}`);
   }
-  const adapter = PROVIDER_ADAPTERS[provider];
-  if (!adapter) throw new Error(`provider "${String(provider).slice(0, 40)}" has no recall adapter`);
-  const baseEnv = { ...scrubRecallEnv(env, { noKit, provider }).env, ...adapter.promptCacheEnv };
-  const execAsync = runAsync || ((cmd, args, opts) => new Promise((resolve) => {
+  const effProvider = worker?.provider || provider;
+  const effModel = worker?.model || model;
+  const effEffort = worker?.effort || effort;
+  const adapter = PROVIDER_ADAPTERS[effProvider];
+  if (!adapter) throw new Error(`provider "${String(effProvider).slice(0, 40)}" has no recall adapter`);
+  const baseEnv = { ...scrubRecallEnv(env, { noKit, provider: effProvider }).env, ...adapter.promptCacheEnv };
+  const execAsync = worker?.execute || runAsync || ((cmd, args, opts) => new Promise((resolve) => {
     const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
@@ -2056,19 +2201,18 @@ export async function askAllPool({
     child.on('close', (status, signal) => { clearTimeout(timer); resolve({ status, stdout, stderr, signal }); });
     if (opts.input !== undefined) child.stdin.end(opts.input);
   }));
-  const slotRoot = sourceConfigDir ? path.join(os.tmpdir(), `kit-pool-${process.pid}-${crypto.randomBytes(4).toString('hex')}`) : null;
-  const loginFile = VENDOR_LOGIN_FILES[provider] || '.credentials.json';
-  const slotDirs = [];
-  if (slotRoot) {
-    fs.mkdirSync(slotRoot, { recursive: true, mode: 0o700 });
-    for (let i = 0; i < concurrency; i++) {
-      const sdir = path.join(slotRoot, `slot-${i}`);
-      fs.mkdirSync(sdir, { mode: 0o700 });
-      const srcLogin = path.join(sourceConfigDir, loginFile);
-      if (fs.existsSync(srcLogin)) fs.copyFileSync(srcLogin, path.join(sdir, loginFile));
-      slotDirs.push(sdir);
-    }
+  // Intake #150 P1 (NG #306): use ~/kit-probes/ cpSync user-kit installed slot dirs; refuse bare os.tmpdir().
+  const probesRoot = path.resolve(probesBaseDir || path.join(os.homedir(), 'kit-probes'));
+  const tmpNorm = path.resolve(os.tmpdir());
+  const isBareTmp = process.platform === 'win32'
+    ? probesRoot.toLowerCase() === tmpNorm.toLowerCase()
+    : probesRoot === tmpNorm;
+  if (isBareTmp) {
+    throw Object.assign(new Error('askAllPool: bare os.tmpdir() is refused for probe slots (use ~/kit-probes/)'), { preflightLocal: true, exitCode: PREFLIGHT_EXIT_CODE });
   }
+  const slotRoot = sourceConfigDir ? path.join(probesRoot, `kit-pool-${process.pid}-${crypto.randomBytes(4).toString('hex')}`) : null;
+  const loginFile = VENDOR_LOGIN_FILES[effProvider] || '.credentials.json';
+  const slotDirs = [];
   const saved = resumeAnswers && typeof resumeAnswers === 'object' ? resumeAnswers : {};
   const answers = new Array(qs.length);
   let nextIdx = 0;
@@ -2081,11 +2225,29 @@ export async function askAllPool({
     return ms > 0 ? new Promise((res) => setTimeout(res, ms)) : Promise.resolve();
   };
   try {
+    if (slotRoot) {
+      const hasKitInstall = !noKit && fs.existsSync(path.join(sourceConfigDir, 'kit-install.json'));
+      if (requireKitInstall && !noKit && !hasKitInstall) {
+        throw Object.assign(new Error(`askAllPool: sourceConfigDir ${sourceConfigDir} is missing kit-install.json`), { preflightLocal: true, exitCode: PREFLIGHT_EXIT_CODE });
+      }
+      fs.mkdirSync(slotRoot, { recursive: true, mode: 0o700 });
+      for (let i = 0; i < concurrency; i++) {
+        const sdir = path.join(slotRoot, `slot-${i}`);
+        if (hasKitInstall) {
+          fs.cpSync(sourceConfigDir, sdir, { recursive: true });
+        } else {
+          fs.mkdirSync(sdir, { mode: 0o700 });
+          const srcLogin = path.join(sourceConfigDir, loginFile);
+          if (fs.existsSync(srcLogin)) fs.copyFileSync(srcLogin, path.join(sdir, loginFile));
+        }
+        slotDirs.push(sdir);
+      }
+    }
     const runSlot = async (slotId) => {
       const slotEnv = { ...baseEnv };
       if (slotDirs[slotId]) {
         slotEnv[adapter.configEnv] = slotDirs[slotId];
-        if (provider === 'anthropic') slotEnv.KIT_CLAUDE_HOME = slotDirs[slotId];
+        if (effProvider === 'anthropic') slotEnv.KIT_CLAUDE_HOME = slotDirs[slotId];
       }
       for (;;) {
         if (firstErr) return;
@@ -2108,16 +2270,28 @@ export async function askAllPool({
           let answer = '';
           for (let attempt = 0; attempt <= MAX_TURNS_RETRIES; attempt++) {
             if (typeof onSpawn === 'function') onSpawn();
-            const r = await execAsync(adapter.cliBin, adapter.askArgs(model, effort, adapter.roFlags), { cwd: projectDir, input: q, encoding: 'utf8', timeout: 600000, env: slotEnv });
+            const r = await execAsync(adapter.cliBin, adapter.askArgs(effModel, effEffort, adapter.roFlags), { cwd: projectDir, input: q, encoding: 'utf8', timeout: 600000, env: slotEnv });
             answer = (r.stdout || '').trim();
             const stderrText = String(r.stderr || '').trim();
+            if (isBlockedNonAnswer(answer)) {
+              throw Object.assign(new Error(`question ${n}: blocked non-answer rejected: ${answer.slice(0, 120)}`), {
+                preflightLocal: true,
+                exitCode: PREFLIGHT_EXIT_CODE,
+                code: 'PREFLIGHT_LOCAL',
+                blockedPrompt: true,
+                billable: false,
+                stderr: stderrText,
+              });
+            }
             if (/\b429\b|too many requests|rate.?limit/i.test(stderrText)) {
-              activeLimit = Math.max(1, Math.floor(activeLimit / 2));
-              throw Object.assign(new Error(`question ${n}: HTTP 429 rate limit`), { stderr: stderrText, rateLimited: true });
+              activeLimit = aimdStepDown(activeLimit);
+              if (typeof onAimdStep === 'function') onAimdStep(activeLimit);
+              throw Object.assign(new Error(`question ${n}: HTTP 429 rate limit`), { stderr: stderrText, rateLimited: true, aimdLimit: activeLimit });
             }
             if (/Not logged in/i.test(answer)) {
-              throw Object.assign(new Error(`question ${n}: no answer: CLI is not logged in`), { stderr: stderrText });
+              throw Object.assign(new Error(`question ${n}: no answer: CLI is not logged in`), { stderr: stderrText, authExpired: true, preflightLocal: true, exitCode: PREFLIGHT_EXIT_CODE });
             }
+            if (typeof onBillable === 'function') onBillable();
             if (r.status === 0 && answer) break;
             const errText = (answer || stderrText).trim();
             if (attempt < MAX_TURNS_RETRIES && /Reached max turns/i.test(errText)) continue;
@@ -2159,7 +2333,7 @@ export async function askAllPool({
  * Returns:
  *     the path of the saved run
  */
-export function recallRun({ label, kitDir, noKit, home, osHome, env, text, when, outDir, run, kitTools, only = null, rollbackPath, resume = false, onSpawn = null }) {
+export function recallRun({ label, kitDir, noKit, home, osHome, env, text, when, outDir, run, kitTools, only = null, rollbackPath, resume = false, onSpawn = null, onBillable = null }) {
   // The build 22 sweep: a saved run is paid for; a rerun or a second look takes a new label.
   if (fs.existsSync(path.join(outDir, `${label}.md`))) throw new Error(`${label} is already saved in ${outDir}: give this run a new label (a second look: cand-<x>-<n>, base-<x>-<n>)`);
   // Intake #133 M1: control arm (--no-kit) skips checkUserLayer; kit arms keep strict checkUserLayer.
@@ -2217,7 +2391,7 @@ export function recallRun({ label, kitDir, noKit, home, osHome, env, text, when,
     carryUserLayer(projectDir, layer);
     const cli = `${(run(PROVIDER_ADAPTERS[provider].cliBin, ['--version'], {}).stdout || 'unknown').trim()}; model ${model}, effort ${effort}`;
     const { qs, lines } = prepare({ projectDir, label, home, osHome, text, when, cli, only, userLayer: layer.line, auth: scrubRecallEnv(env, { noKit, provider }).auth, noKit });
-    lines.push(...askAll({ qs, projectDir, run, model, env, noKit, provider, effort, onSpawn, onAnswer: resume ? saveCkpt : null, resumeAnswers: resume ? resumeAnswers : null }));
+    lines.push(...askAll({ qs, projectDir, run, model, env, noKit, provider, effort, onSpawn, onBillable, onAnswer: resume ? saveCkpt : null, resumeAnswers: resume ? resumeAnswers : null }));
     fs.mkdirSync(outDir, { recursive: true });
     const out = path.join(outDir, `${label}.md`);
     fs.writeFileSync(out, lines.join('\n'));
@@ -2301,6 +2475,8 @@ async function main(argv) {
   const licenceRollbackPath = common ? path.join(common, RECALL_LICENCE_ROLLBACK_FILE) : undefined;
   let booked = false;
   let spawnedCalls = 0;
+  let billableCalls = 0;
+  let effectiveConcurrency = 1;
   let head = '';
   let runId = null;
   let rHash = null;
@@ -2322,7 +2498,7 @@ async function main(argv) {
     seat = autoDef && autoDef.ok ? { ok: true, seat: autoDef.seat } : resolveGateSeat({ env: process.env, rollbackPath });
     if (!seat.ok && seat.hookFault) hookFaultExit(seat.error);
     if (!seat.ok) throw new Error(seat.error);
-    let effectiveConcurrency = concurrency ?? (autoDef && autoDef.ok ? autoDef.concurrency : 1);
+    effectiveConcurrency = concurrency ?? (autoDef && autoDef.ok ? autoDef.concurrency : 1);
     if (licenceRollbackPath) {
       const licLatch = inspectRecallLicenceLatch(licenceRollbackPath);
       if (licLatch.hookFault) hookFaultExit(licLatch.error);
@@ -2409,6 +2585,9 @@ async function main(argv) {
         process.exit(httpsSelection.exitCode);
       }
     }
+    // Loaded here so the gate command runs only this file's code.
+    const kitTools = await import('./kit.mjs');
+    const isReleasedBaseKit = !noKit && path.resolve(kit) !== path.resolve(KIT) && !kitTools.releaseState(kit).problems.length;
     if (common) {
       head = (spawnSync('git', ['rev-parse', 'HEAD'], { cwd: noKit ? KIT : kit, encoding: 'utf8' }).stdout || '').trim();
       // R15-F2: an unreadable head would book and key the breaker on '': refuse before any reserve.
@@ -2426,18 +2605,19 @@ async function main(argv) {
       const bLatch = inspectBreakerRollbackLatch(breakerRollbackPath);
       if (bLatch.hookFault) hookFaultExit(bLatch.error);
       const totalQ = questionCount(text, currentVersion(text));
-      fullSweep = !noKit && (!only || only.length >= totalQ);
+      fullSweep = !only || only.length >= totalQ;
       const planned = (only ? only.length : totalQ) + (effectiveTransport === 'https' ? 1 : 0);
       try {
         treeHash = gradedTreeHash(head, { cwd: noKit ? KIT : kit });
       } catch (e) {
-        if (fullSweep) throw new Error(`graded tree hash failed for full sweep (fail-closed): ${e.message}`);
+        if (fullSweep && !noKit) throw new Error(`graded tree hash failed for full sweep (fail-closed): ${e.message}`);
         treeHash = null;
       }
       runId = `w-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+      const runArm = noKit ? 'control' : (isReleasedBaseKit ? 'base' : 'cand');
       let d;
       try {
-        d = reserveQuota(common, { plannedCalls: planned, headSha: head, gradedTreeHash: treeHash, runnerHash: rHash, runId, nowMs: Date.now(), allowSeniorProbe, breakerRollback: bLatch.strictOneStrike, secondSweepApproved: secondSweep, fullSweep, isTTY: !!(process.stdin.isTTY && process.stdout.isTTY), env: process.env });
+        d = reserveQuota(common, { plannedCalls: planned, headSha: head, gradedTreeHash: treeHash, runnerHash: rHash, runId, arm: runArm, nowMs: Date.now(), allowSeniorProbe, breakerRollback: bLatch.strictOneStrike, secondSweepApproved: secondSweep, fullSweep: fullSweep && !noKit, isTTY: !!(process.stdin.isTTY && process.stdout.isTTY), env: process.env });
       } catch (e) {
         if (e.hookFault) hookFaultExit(e.message);
         throw e;
@@ -2445,9 +2625,20 @@ async function main(argv) {
       if (!d.ok) throw new Error(`the shared quota ledger refuses this run: ${d.detail}`);
       booked = true;
     }
-    // Loaded here so the gate command runs only this file's code.
-    const kitTools = await import('./kit.mjs');
+    // Cap live concurrency to evaluateRecallPoolSoak (C=1 rollback, C=4 shadow, C=8 ONLY post-soak + owner yes).
+    let poolCap = POOL_CONCURRENCY_DEFAULT;
+    try {
+      const gateMod = await import('./recall-gate.mjs');
+      const cfg = JSON.parse(fs.readFileSync(path.join(KIT, 'kit.config.json'), 'utf8'));
+      const soakName = cfg?.recallPool?.soakGate || gateMod.RECALL_POOL_SOAK_FILE;
+      const soakFile = common ? path.join(common, 'shadow', `${soakName}.jsonl`) : null;
+      const readRes = soakFile ? gateMod.readRecallPoolSoakRows(soakFile) : { ok: true, rows: [] };
+      const poolEval = gateMod.evaluateRecallPoolSoak({ poolRuns: readRes.rows || [], commonDir: common, ownerApproved: false });
+      poolCap = poolEval.poolConcurrency;
+    } catch { poolCap = POOL_CONCURRENCY_DEFAULT; }
+    effectiveConcurrency = Math.min(effectiveConcurrency, poolCap);
     let out;
+    let aimdMinObserved = effectiveConcurrency;
     if (effectiveTransport === 'https' && httpsSelection) {
       const runnerMod = await import('./recall-api-runner.mjs');
       const sel = httpsSelection;
@@ -2477,6 +2668,7 @@ async function main(argv) {
           }),
         });
         spawnedCalls += Number(r7.httpCalls || 1);
+        billableCalls += Number(r7.httpCalls || 1);
         lastR7Taint = Number(r7.taint || 0);
         if (!r7.ok) {
           if (r7.hookFault) {
@@ -2511,6 +2703,7 @@ async function main(argv) {
             kitDir: KIT,
           });
           spawnedCalls += Number(ans.turns || 1);
+          billableCalls += Number(ans.turns || 1);
           leakHits += Number(ans.leakHits || 0);
           totalLeakHits = leakHits;
           if (!ans.ok) {
@@ -2566,25 +2759,72 @@ async function main(argv) {
         const { provider, model, reasoningOption: effort } = seat.seat;
         const cli = `${(run(PROVIDER_ADAPTERS[provider].cliBin, ['--version'], {}).stdout || 'unknown').trim()}; model ${model}, effort ${effort}`;
         const { qs, lines } = prepare({ projectDir, label, home, osHome: os.homedir(), text, when: new Date().toISOString(), cli, only, userLayer: layer.line, auth: scrubRecallEnv(process.env, { noKit, provider }).auth, noKit });
-        const poolLines = await askAllPool({ qs, projectDir, model, env: process.env, noKit, provider, effort, concurrency: effectiveConcurrency, sourceConfigDir: home, onSpawn: () => { spawnedCalls += 1; } });
+        const orderedQs = orderQuestionsTier0First(qs, parseGateIdMap(text));
+        const poolLines = await askAllPool({
+          qs: orderedQs,
+          projectDir,
+          model,
+          env: process.env,
+          noKit,
+          provider,
+          effort,
+          concurrency: effectiveConcurrency,
+          sourceConfigDir: home,
+          requireKitInstall: !noKit,
+          onSpawn: () => { spawnedCalls += 1; },
+          onBillable: () => { billableCalls += 1; },
+          onAimdStep: (lim) => { aimdMinObserved = Math.min(aimdMinObserved, lim); },
+        });
         lines.push(...poolLines);
         fs.mkdirSync(outDir, { recursive: true });
         out = path.join(outDir, `${label}.md`);
         fs.writeFileSync(out, lines.join('\n'));
+        try {
+          const gateMod = await import('./recall-gate.mjs');
+          const emitRes = gateMod.emitRecallPoolSoakRow({
+            runId: runId || label,
+            canary: process.env.KIT_SHADOW_CANARY === '1',
+            concurrency: effectiveConcurrency,
+            aimdMin: aimdMinObserved,
+            races: 0,
+            blockedPrompts: 0,
+            phantomCalls: Math.max(0, spawnedCalls - billableCalls),
+            leaks: totalLeakHits,
+            w13Coverage: 1,
+          }, { commonDir: common, env: process.env });
+          if (emitRes && emitRes.hookFault) process.stderr.write(`recall-pool-soak fault: ${emitRes.error}\n`);
+        } catch { /* fail-open shadow telemetry */ }
       } finally {
         removeProbe({ dir: projectDir, home, slug: kitTools.projectSlug(projectDir), osHome: os.homedir(), forget: kitTools.forget });
       }
     } else {
-      out = recallRun({ label, kitDir, noKit, home, osHome: os.homedir(), env: process.env, text, when: new Date().toISOString(), outDir, run, kitTools, only, rollbackPath, resume, onSpawn: () => { spawnedCalls += 1; } });
+      out = recallRun({ label, kitDir, noKit, home, osHome: os.homedir(), env: process.env, text, when: new Date().toISOString(), outDir, run, kitTools, only, rollbackPath, resume, onSpawn: () => { spawnedCalls += 1; }, onBillable: () => { billableCalls += 1; } });
     }
-    if (booked && common && runId) reconcileQuotaCalls(common, { runId, actualSpawnedCalls: spawnedCalls });
+    if (booked && common && runId) reconcileQuotaCalls(common, { runId, actualBillableCalls: billableCalls, actualSpawnedCalls: spawnedCalls });
     if (booked && common && head && fullSweep && treeHash) {
-      try { recordSweep(common, { gradedTreeHash: treeHash, runId }); } catch { /* best-effort sweep lock */ }
+      try { recordSweep(common, { gradedTreeHash: treeHash, runId, arm: label, completedArms: 1 }); } catch { /* best-effort sweep lock */ }
     }
     console.log(`saved ${out}`);
   } catch (e) {
     if (booked && common && runId) {
-      try { reconcileQuotaCalls(common, { runId, actualSpawnedCalls: spawnedCalls }); } catch { /* keep booking */ }
+      try { reconcileQuotaCalls(common, { runId, actualBillableCalls: billableCalls, actualSpawnedCalls: spawnedCalls }); } catch { /* keep booking */ }
+    }
+    if (effectiveConcurrency > 1 && common) {
+      try {
+        const gateMod = await import('./recall-gate.mjs');
+        const emitRes = gateMod.emitRecallPoolSoakRow({
+          runId: runId || label,
+          canary: process.env.KIT_SHADOW_CANARY === '1',
+          concurrency: effectiveConcurrency,
+          aimdMin: Number(e?.aimdLimit || effectiveConcurrency),
+          races: e?.authExpired ? 1 : 0,
+          blockedPrompts: e?.blockedPrompt ? 1 : 0,
+          phantomCalls: Math.max(0, spawnedCalls - billableCalls),
+          leaks: Math.max(totalLeakHits, Number(e?.leakHits || 0)),
+          w13Coverage: 0,
+        }, { commonDir: common, env: process.env });
+        if (emitRes && emitRes.hookFault) process.stderr.write(`recall-pool-soak fault: ${emitRes.error}\n`);
+      } catch { /* best-effort failure telemetry */ }
     }
     const activeProvider = httpsSelection?.provider || seat?.seat?.provider || 'anthropic';
     if (effectiveTransport === 'https' && common && !isolationShadowEmitted) {
@@ -2628,9 +2868,9 @@ async function main(argv) {
         try { recordVendorCooldown(common, activeProvider); } catch { /* best-effort */ }
       }
     }
-    const cls = classifyPreflightExit({ booked, spawnedCalls, error: e });
+    const cls = classifyPreflightExit({ booked, spawnedCalls, billableCalls, error: e });
     if (cls.tripBreaker && common && head) {
-      holdQuotaHead(common, head, { runnerHash: rHash, suite: 'wording', arm: noKit ? 'control' : label, stderr: String(e?.stderr || ''), signal: e?.signal || null, code: e?.code || null, breakerRollbackPath });
+      holdQuotaHead(common, head, { runnerHash: rHash, suite: 'wording', arm: noKit ? 'control' : label, stderr: String(e?.stderr || ''), signal: e?.signal || null, code: e?.code || null, spawnedCalls, authExpired: Boolean(e?.authExpired), blockedPrompt: Boolean(e?.blockedPrompt), breakerRollbackPath });
     }
     if (e && e.code === 'GARBLED_RESPONSE') {
       process.stderr.write(`GARBLED_RESPONSE: ${String(e?.message || e)}\n`);
@@ -2940,5 +3180,5 @@ if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.m
   else if (args[0] === 'graded-hash') process.exitCode = gradedHashCli(args.slice(1));
   else if (args[0] === 'quota-reset') process.exitCode = quotaResetCli(args.slice(1));
   else if (args[0] === 'reset-breaker-latch' || args[0] === 'reset-licence-latch') process.exitCode = resetLatchCli(args[0]);
-  else await main(args);
+  else main(args).catch((e) => { console.error(e?.stack || e?.message || e); process.exitCode = e?.exitCode || 1; });
 }

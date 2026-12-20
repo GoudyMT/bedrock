@@ -1,0 +1,13 @@
+{
+  "version": "2.3.4",
+  "head": "757332c780e7c35a84c5de2a35d77d0dad433105",
+  "findings": [
+    { "id": "H1", "severity": "high", "security": true, "owner": false, "text": "Count HTTPS turns in billableCalls so paid HTTPS runs never reconcile to zero quota" },
+    { "id": "H2", "severity": "high", "security": true, "owner": false, "text": "Propagate kit-guard records on Golden Workspace Snapshot clones and delete snapshot before forget cleanup" },
+    { "id": "H3", "severity": "high", "security": true, "owner": false, "text": "Abort runScenariosPool immediately on fatal hookFault/auth/blocked errors and prioritize fatal error reporting" },
+    { "id": "H4", "severity": "high", "security": true, "owner": false, "text": "Harden stale .credentials.lock tombstone rename, nonce ownership, post-refresh expiry check, and SHA-256 soak verification" }
+  ],
+  "tickets": [
+    "H1", "H2", "H3", "H4"
+  ]
+}

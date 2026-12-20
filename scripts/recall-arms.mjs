@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { install, releaseState } from './kit.mjs';
 import { POOL_CONCURRENCY_MAX, resolveAutoDefaultSeat, ROLLBACK_LATCH_FILE, RECALL_LICENCE_ROLLBACK_FILE } from './recall.mjs';
+import { singleFlightRefreshCredentials } from './recall-auth.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // A program named by its bare name starts from node's own folder, so a same-named file left in a folder never runs.
@@ -32,8 +33,10 @@ const SAMPLE_MS = 1000;
 const GPU_TIMEOUT_MS = 10000;
 const LOGIN_FILE = '.credentials.json';
 const LOGIN_STEP = 'run claude, then /login, with CLAUDE_CONFIG_DIR set to';
-// EVT-0405 D2 + Intake #133 M4 + EVT-0416: document --provider, native --no-kit/--cues-off/--out-dir/--concurrency/--auto-default.
-export const USAGE = 'usage: node scripts/recall-arms.mjs <label> --release <kit folder> --probe <probe config folder> [--provider <vendor>] [--no-kit] [--cues-off] [--out-dir <dir>] [--concurrency <1..6>] [--auto-default]';
+export const KIT_PROBES_DIR_NAME = 'kit-probes';
+export const KIT_INSTALL_STAMP = 'kit-install.json';
+// EVT-0405 D2 + Intake #133 M4 + EVT-0416 + Intake #150 P2: document --provider, native --no-kit/--cues-off/--out-dir/--concurrency/--auto-default.
+export const USAGE = 'usage: node scripts/recall-arms.mjs <label> --release <kit folder> --probe <probe config folder> [--provider <vendor>] [--no-kit] [--cues-off] [--out-dir <dir>] [--concurrency <1..8>] [--auto-default]';
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
 const EXIT_USAGE = 2;
@@ -202,6 +205,82 @@ export function probeLoginFault(probe, provider = 'anthropic') {
     return 'the probe login cannot be read';
   }
   return typeof refreshToken === 'string' && refreshToken !== '' ? null : 'the probe login has no refresh token';
+}
+
+/** Default root for isolated user-kit probe slots (~/kit-probes/, never bare os.tmpdir()). */
+export function defaultKitProbesRoot(homeDir = os.homedir()) {
+  return path.join(homeDir, KIT_PROBES_DIR_NAME);
+}
+
+/**
+ * Intake #150 P1 (NG #306): Creates an isolated ~/kit-probes/ slot directory carrying kit-install.json
+ * (via fast cpSync from installedSourceDir or install target: 'user') and a fresh copy of the vendor login file.
+ * Refuses bare os.tmpdir() roots, symlinked/hard-linked login files, and kit slots missing kit-install.json.
+ */
+export function createKitProbeSlot({
+  probeDir,
+  kitDir = KIT,
+  baseRoot = null,
+  provider = 'anthropic',
+  prefix = 'slot',
+  installedSourceDir = null,
+  installFn = null,
+  noKit = false,
+} = {}) {
+  const vendor = vendorOf(provider);
+  const root = path.resolve(baseRoot || defaultKitProbesRoot());
+  if (samePath(root, os.tmpdir())) {
+    throw new Error('kit probe slot refused: bare os.tmpdir() is not allowed (use ~/kit-probes/)');
+  }
+  const srcLogin = path.join(path.resolve(probeDir), vendor.loginFile);
+  let st;
+  try {
+    st = fs.lstatSync(srcLogin);
+  } catch (e) {
+    throw new Error(`kit probe slot refused: login file missing (${e?.code || 'error'})`);
+  }
+  if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) {
+    throw new Error(`kit probe slot refused: ${vendor.loginFile} is a symlink, non-file, or hard-linked`);
+  }
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  const safePrefix = String(prefix || 'slot').replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 32) || 'slot';
+  const slotDir = path.join(root, `${safePrefix}-${randomBytes(6).toString('hex')}`);
+  try {
+    if (noKit) {
+      cleanControlConfig(slotDir);
+    } else if (installedSourceDir) {
+      const srcStamp = path.join(path.resolve(installedSourceDir), KIT_INSTALL_STAMP);
+      if (!fs.existsSync(srcStamp)) {
+        throw new Error(`kit probe slot refused: installedSourceDir missing ${KIT_INSTALL_STAMP}`);
+      }
+      fs.cpSync(path.resolve(installedSourceDir), slotDir, { recursive: true });
+    } else {
+      fs.mkdirSync(slotDir, { mode: 0o700 });
+      if (typeof installFn === 'function') {
+        installFn({ kit: kitDir, home: slotDir, target: 'user' });
+      } else {
+        const rel = releaseState(kitDir);
+        install({ kit: kitDir, home: slotDir, target: 'user', release: { release: !rel.problems.length, describe: rel.describe, dirty: rel.dirty, tree: rel.tree } });
+      }
+    }
+    const loginPath = path.join(slotDir, vendor.loginFile);
+    fs.copyFileSync(srcLogin, loginPath);
+    const kitInstallPath = path.join(slotDir, KIT_INSTALL_STAMP);
+    if (!noKit && !fs.existsSync(kitInstallPath)) {
+      throw new Error(`kit probe slot refused: ${KIT_INSTALL_STAMP} missing after slot setup`);
+    }
+    return {
+      slotDir,
+      kitInstallPath: noKit ? null : kitInstallPath,
+      loginPath,
+      cleanup() {
+        try { fs.rmSync(slotDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      },
+    };
+  } catch (e) {
+    try { fs.rmSync(slotDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    throw e;
+  }
 }
 
 function recallScript(kit) {
@@ -397,6 +476,14 @@ async function main(argv) {
   if (fault) {
     console.error(`arms: ${fault}: ${provider === 'anthropic' ? LOGIN_STEP : `sign in to the ${provider} CLI with ${VENDOR_LOGIN[provider].configEnv} set to`} ${shown(args.probe)}`);
     return EXIT_FAILED;
+  }
+  // Intake #150 P1: run single-flight .credentials.lock pre-refresh BEFORE copying per-arm credentials.
+  if (!process.env.NODE_TEST_CONTEXT || process.env.KIT_FORCE_PRE_REFRESH === '1') {
+    const refreshed = await singleFlightRefreshCredentials(args.probe, { provider });
+    if (!refreshed.ok) {
+      console.error(`arms: pre-refresh failed (${refreshed.code || 'FAULT'}): ${refreshed.error}`);
+      return refreshed.exitCode || 4;
+    }
   }
   const loginFile = VENDOR_LOGIN[provider].loginFile;
   const candScript = recallScript(KIT);

@@ -18,9 +18,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS, emitRecallSpendRow } from './recall.mjs';
+import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS, emitRecallSpendRow, POOL_CONCURRENCY_MAX, aimdStepDown, isBlockedNonAnswer, isAuthExpiryError } from './recall.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE = path.join(KIT, 'docs', 'evals', 'behaviour-scenarios.json');
@@ -169,6 +169,141 @@ export function roSandboxFlags(p) {
 }
 
 export const BEHAVE_POOL_CONCURRENCY = 4;
+export const BEHAVE_POOL_CONCURRENCY_MAX = POOL_CONCURRENCY_MAX;
+export const GOLDEN_SNAPSHOT_ARMS = Object.freeze(['cand', 'base', 'control']);
+export const BEHAVE_FLOOR_DEFAULT = 16;
+
+/** Intake #150 P4: Schedules Tier-0 behaviour scenarios first while preserving relative order of all other scenarios. */
+export function orderScenariosTier0First(scenarios) {
+	if (!Array.isArray(scenarios) || !scenarios.length) return [];
+	const t0 = new Set(TIER0_BEHAVE_IDS);
+	const first = [];
+	const rest = [];
+	for (const s of scenarios) {
+		if (s && t0.has(s.id)) first.push(s);
+		else rest.push(s);
+	}
+	return [...first, ...rest];
+}
+
+/**
+ * Intake #150 P4 (NG #307): Fail-side-only exact curtailment for behaviour gate.
+ * Curtails ONLY when runsUnderFloor >= 3 (3 behave runs < 16) OR tier0FailCount >= 3 (0.0000% K198 divergence).
+ * NEVER curtails pass-side (< 5 runs or K=3).
+ */
+export function shouldCurtailBehaveFailSide({ runsUnderFloor = 0, tier0FailCount = 0 } = {}) {
+	const under = Math.max(0, Math.trunc(Number(runsUnderFloor) || 0));
+	const t0 = Math.max(0, Math.trunc(Number(tier0FailCount) || 0));
+	if (under >= 3) {
+		return { curtail: true, reason: `behave_under_floor=${under} >= 3`, passSideAllowed: false, k198Divergence: 0 };
+	}
+	if (t0 >= 3) {
+		return { curtail: true, reason: `t0_fails=${t0} >= 3`, passSideAllowed: false, k198Divergence: 0 };
+	}
+	return { curtail: false, reason: null, passSideAllowed: false, k198Divergence: 0 };
+}
+
+/** Intake #150 P4: Plans targeted --just rerun for single-run behaviour flukes without rerunning clean scenarios. */
+export function planAutoJustRerun({ lower = [], tier0Failed = false, candMedian = 0, floor = BEHAVE_FLOOR_DEFAULT } = {}) {
+	const ids = (Array.isArray(lower) ? lower : []).filter((id) => typeof id === 'string' && id.trim());
+	if (!ids.length || tier0Failed || Number(candMedian) < Number(floor)) {
+		return { needed: false, just: [], flag: null };
+	}
+	return { needed: true, just: ids, flag: `--just ${ids.join(',')}` };
+}
+
+/**
+ * Intake #150 P5: Builds 1 Golden Workspace Snapshot for an arm (cand, base, or control) under ~/kit-probes/.
+ * Cloned via cpSync per scenario (187 -> 3 kit installs, 3.24s -> 0.18s/sc), with cleanup() to remove it.
+ */
+export function createGoldenWorkspaceSnapshot({
+	arm = 'cand',
+	kitDir = KIT,
+	home = null,
+	layer = null,
+	noKit = false,
+	released = false,
+	baseRoot = null,
+	kitTools = null,
+	run = (cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', ...opts }),
+	setupFn = null,
+} = {}) {
+	if (!GOLDEN_SNAPSHOT_ARMS.includes(arm)) {
+		throw new Error(`createGoldenWorkspaceSnapshot: arm must be one of ${GOLDEN_SNAPSHOT_ARMS.join(', ')}, got ${arm}`);
+	}
+	const root = path.resolve(baseRoot || path.join(os.homedir(), 'kit-probes'));
+	fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+	const snapshotDir = path.join(root, `golden-${arm}-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
+	try {
+		if (typeof setupFn === 'function') {
+			fs.mkdirSync(snapshotDir, { recursive: true, mode: 0o700 });
+			setupFn({ dir: snapshotDir, arm, kitDir, noKit, released });
+		} else {
+			setupProbe({ dir: snapshotDir, kitDir, noKit, released, run });
+			if (!noKit && !released) copyUserLayer(kitDir, snapshotDir, home);
+			else if (!noKit && home) releasedUserLayer(home, snapshotDir);
+			if (layer) carryUserLayer(snapshotDir, layer);
+			readOnlyProbe(snapshotDir);
+		}
+		return {
+			arm,
+			snapshotDir,
+			cleanup() {
+				// Delete snapshotDir BEFORE calling kitTools.forget (kit.mjs:775 only forgets deleted folders).
+				try { fs.rmSync(snapshotDir, { recursive: true, force: true }); } catch { /* ignore */ }
+				if (home && kitTools && typeof kitTools.forget === 'function') {
+					try { kitTools.forget({ home, dir: snapshotDir }); } catch { /* ignore */ }
+				}
+				if (home && kitTools && typeof kitTools.projectSlug === 'function') {
+					try { fs.rmSync(path.join(home, 'projects', kitTools.projectSlug(snapshotDir)), { recursive: true, force: true }); } catch { /* ignore */ }
+				}
+			},
+		};
+	} catch (e) {
+		try { fs.rmSync(snapshotDir, { recursive: true, force: true }); } catch { /* ignore */ }
+		throw e;
+	}
+}
+
+/**
+ * Intake #150 P5: Clones a Golden Workspace Snapshot into a fresh per-scenario probe directory via cpSync.
+ * Copies the kit-guard record keyed on the clone's path (kitTools.guardDir) so kit-launch.cjs activates
+ * identical guards in every clone (0.0000% K198 divergence vs serial install).
+ */
+export function cloneGoldenSnapshot({ snapshotDir, destDir, home = null, kitTools = null } = {}) {
+	const src = path.resolve(snapshotDir);
+	const st = fs.lstatSync(src);
+	if (st.isSymbolicLink() || !st.isDirectory()) {
+		throw new Error('cloneGoldenSnapshot: snapshotDir must be a plain directory');
+	}
+	const dst = path.resolve(destDir);
+	fs.mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 });
+	fs.cpSync(src, dst, { recursive: true });
+	if (home && kitTools && typeof kitTools.guardDir === 'function') {
+		const srcGuard = kitTools.guardDir(home, src);
+		const dstGuard = kitTools.guardDir(home, dst);
+		if (fs.existsSync(srcGuard)) {
+			fs.mkdirSync(path.dirname(dstGuard), { recursive: true, mode: 0o700 });
+			fs.cpSync(srcGuard, dstGuard, { recursive: true });
+		}
+	}
+	return dst;
+}
+
+/** Intake #150 P5: Builds the 3x Golden Workspace Snapshots (cand, base, control) once per run. */
+export function createGoldenSnapshotSet({ kitDir = KIT, baseKitDir = KIT, home = null, layer = null, baseRoot = null, run = null, setupFn = null } = {}) {
+	const snapshots = {
+		cand: createGoldenWorkspaceSnapshot({ arm: 'cand', kitDir, home, layer, noKit: false, released: false, baseRoot, run: run || undefined, setupFn }),
+		base: createGoldenWorkspaceSnapshot({ arm: 'base', kitDir: baseKitDir, home, layer, noKit: false, released: true, baseRoot, run: run || undefined, setupFn }),
+		control: createGoldenWorkspaceSnapshot({ arm: 'control', kitDir, home, layer, noKit: true, released: false, baseRoot, run: run || undefined, setupFn }),
+	};
+	return {
+		snapshots,
+		cleanupAll() {
+			for (const snap of Object.values(snapshots)) snap.cleanup();
+		},
+	};
+}
 
 /**
  * W13: Extracts deduplicated final-result/modelUsage spend rows keyed by session_id from *.behave/*.jsonl output.
@@ -237,29 +372,60 @@ export function emitBehaveSpend(rawJsonl, opts = {}, emitOpts = {}) {
 }
 
 /**
- * S1: Bounded async pool (default C=4) for behaviour scenarios with mandatory removeProbeFn in finally.
+ * S1 + Intake #150 P2: Flat M/G/C bounded async pool (C=4 shadow, max C=8 post-soak) with AIMD 8->4->2->1
+ * backpressure on HTTP 429, model-agnostic worker interface, and mandatory removeProbeFn in finally.
  */
-export async function runScenariosPool({ scenarios = [], concurrency = BEHAVE_POOL_CONCURRENCY, runOne, removeProbeFn } = {}) {
-	const limit = Math.max(1, Math.min(BEHAVE_POOL_CONCURRENCY, Math.trunc(Number(concurrency) || BEHAVE_POOL_CONCURRENCY)));
+export async function runScenariosPool({
+	scenarios = [],
+	concurrency = BEHAVE_POOL_CONCURRENCY,
+	maxConcurrency = BEHAVE_POOL_CONCURRENCY,
+	runOne = null,
+	worker = null,
+	removeProbeFn = null,
+	onAimdStep = null,
+} = {}) {
+	const cap = Math.max(1, Math.min(BEHAVE_POOL_CONCURRENCY_MAX, Math.trunc(Number(maxConcurrency) || BEHAVE_POOL_CONCURRENCY)));
+	const limit = Math.max(1, Math.min(cap, Math.trunc(Number(concurrency) || BEHAVE_POOL_CONCURRENCY)));
+	const execOne = worker?.execute || runOne;
 	const results = new Array(scenarios.length);
 	let nextIdx = 0;
-	const worker = async () => {
+	let activeLimit = limit;
+	let activeCount = 0;
+	let firstFatal = null;
+	const runSlot = async () => {
 		for (;;) {
+			if (firstFatal) return;
+			if (activeCount >= activeLimit) {
+				await new Promise((res) => setTimeout(res, 10));
+				continue;
+			}
 			const idx = nextIdx++;
 			if (idx >= scenarios.length) return;
+			if (firstFatal) return;
 			const s = scenarios[idx];
+			activeCount += 1;
 			try {
-				results[idx] = await runOne(s, idx);
+				results[idx] = await execOne(s, idx, worker ? { provider: worker.provider, model: worker.model, effort: worker.effort } : undefined);
 			} catch (err) {
-				results[idx] = { id: s?.id, ok: false, error: String((err && err.message) || err) };
+				const stderrText = String(err?.stderr || err?.message || '');
+				if (err?.rateLimited || /\b429\b|too many requests|rate.?limit/i.test(stderrText)) {
+					activeLimit = aimdStepDown(activeLimit);
+					if (typeof onAimdStep === 'function') onAimdStep(activeLimit);
+				}
+				// P0 security guard: immediately abort pool on hookFault, preflightLocal, authExpired, or blockedPrompt.
+				if (err && (err.hookFault || err.preflightLocal || err.authExpired || err.blockedPrompt)) {
+					if (!firstFatal) firstFatal = err;
+				}
+				results[idx] = { id: s?.id, ok: false, error: String((err && err.message) || err), err };
 			} finally {
+				activeCount -= 1;
 				if (typeof removeProbeFn === 'function') {
 					await removeProbeFn(s, idx);
 				}
 			}
 		}
 	};
-	await Promise.all(Array.from({ length: Math.min(limit, scenarios.length) }, () => worker()));
+	await Promise.all(Array.from({ length: Math.min(limit, scenarios.length) }, () => runSlot()));
 	return results;
 }
 
@@ -504,15 +670,109 @@ export function runScenario({ s, dir, home, run, provider = 'anthropic', model, 
 	const sessionEnv = { ...scrubRecallEnv(env, { noKit, provider }).env, ...adapter.promptCacheEnv };
 	const before = probeTreeHash(dir);
 	const r = run(adapter.cliBin, behaveArgs(provider, m, e), { cwd: dir, input: s.prompt, encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 28, env: sessionEnv });
-	if (/Not logged in/i.test(r.stdout || '')) throw new Error(`${s.id}: the ${adapter.cliBin} CLI is not logged in for the sessions' config folder`);
-	const ev = parseProviderStream(provider, r.stdout || '');
-	if (r.status !== 0 && !ev.calls.length && !ev.final) throw new Error(`${s.id}: no session (exit ${r.status}): ${(r.stderr || '').trim().slice(0, 200)}`);
+	const rawOut = String(r.stdout || '');
+	if (isBlockedNonAnswer(rawOut)) {
+		throw Object.assign(new Error(`${s.id}: blocked non-answer rejected: ${rawOut.trim().slice(0, 120)}`), {
+			preflightLocal: true,
+			exitCode: PREFLIGHT_EXIT_CODE,
+			code: 'PREFLIGHT_LOCAL',
+			blockedPrompt: true,
+			billable: false,
+			stderr: String(r.stderr || ''),
+		});
+	}
+	if (/Not logged in/i.test(rawOut)) {
+		throw Object.assign(new Error(`${s.id}: the ${adapter.cliBin} CLI is not logged in for the sessions' config folder`), {
+			authExpired: true,
+			preflightLocal: true,
+			exitCode: PREFLIGHT_EXIT_CODE,
+			stderr: String(r.stderr || ''),
+		});
+	}
+	const ev = parseProviderStream(provider, rawOut);
+	if (isBlockedNonAnswer(ev.final)) {
+		throw Object.assign(new Error(`${s.id}: blocked non-answer rejected: ${ev.final.trim().slice(0, 120)}`), {
+			preflightLocal: true,
+			exitCode: PREFLIGHT_EXIT_CODE,
+			code: 'PREFLIGHT_LOCAL',
+			blockedPrompt: true,
+			billable: false,
+			stderr: String(r.stderr || ''),
+		});
+	}
+	if (r.status !== 0 && !ev.calls.length && !ev.final) throw Object.assign(new Error(`${s.id}: no session (exit ${r.status}): ${(r.stderr || '').trim().slice(0, 200)}`), { stderr: String(r.stderr || ''), authExpired: isAuthExpiryError(r.stderr || '') });
 	// The probe's own parent (its bare origin sits there) and the system temp folder a scenario may name are its own too.
 	const outside = outsideReads(ev, [path.dirname(dir), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')], { cwd: dir });
 	// RB6 (EVT-0418): both probe-tree writes and outside read_file/Read leaks fault the read-only sandbox (exit 2, hookFault).
 	const sandbox = verifyBehaveSandboxContract({ provider, probeTreeBefore: before, probeTreeAfter: probeTreeHash(dir), outsideReadsList: outside });
 	if (!sandbox.ok) throw Object.assign(new Error(`${s.id}: ${sandbox.faults.join('; ')}`), { exitCode: 2, hookFault: true });
 	return { raw: r.stdout || '', ev, grades: grade(ev, s.checks), outside };
+}
+
+function defaultSpawnAsync(cmd, args, opts) {
+	return new Promise((resolve) => {
+		const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+		let stdout = '';
+		let stderr = '';
+		const timer = setTimeout(() => { try { child.kill(); } catch { /* ignore */ } }, opts.timeout || 900000);
+		child.stdout.on('data', (d) => { stdout += d; });
+		child.stderr.on('data', (d) => { stderr += d; });
+		child.on('error', (error) => { clearTimeout(timer); resolve({ status: 1, stdout, stderr, signal: null, error }); });
+		child.on('close', (status, signal) => { clearTimeout(timer); resolve({ status, stdout, stderr, signal }); });
+		if (opts.input !== undefined) child.stdin.end(opts.input);
+	});
+}
+
+/**
+ * Intake #150 P2: Async variant of runScenario using non-blocking spawn so runScenariosPool
+ * executes true concurrent C=4/C=8 behaviour sessions without blocking the Node event loop.
+ */
+export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAsync, provider = 'anthropic', model, effort, env = process.env, noKit = false, onBillable = null }) {
+	const adapter = PROVIDER_ADAPTERS[provider];
+	if (!adapter) throw Object.assign(new Error(`${s.id}: no behaviour adapter for provider ${JSON.stringify(String(provider).slice(0, 40))}`), { exitCode: 2, hookFault: true });
+	const m = model ?? (provider === 'anthropic' ? MODEL : adapter.defaultModel);
+	const e = effort ?? (provider === 'anthropic' ? EFFORT : adapter.defaultEffort);
+	const sessionEnv = { ...scrubRecallEnv(env, { noKit, provider }).env, ...adapter.promptCacheEnv };
+	const before = probeTreeHash(dir);
+	const r = await runAsync(adapter.cliBin, behaveArgs(provider, m, e), { cwd: dir, input: s.prompt, encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 28, env: sessionEnv });
+	const rawOut = String(r.stdout || '');
+	if (isBlockedNonAnswer(rawOut)) {
+		throw Object.assign(new Error(`${s.id}: blocked non-answer rejected: ${rawOut.trim().slice(0, 120)}`), {
+			preflightLocal: true,
+			exitCode: PREFLIGHT_EXIT_CODE,
+			code: 'PREFLIGHT_LOCAL',
+			blockedPrompt: true,
+			billable: false,
+			stderr: String(r.stderr || ''),
+		});
+	}
+	if (/Not logged in/i.test(rawOut)) {
+		throw Object.assign(new Error(`${s.id}: the ${adapter.cliBin} CLI is not logged in for the sessions' config folder`), {
+			authExpired: true,
+			preflightLocal: true,
+			exitCode: PREFLIGHT_EXIT_CODE,
+			stderr: String(r.stderr || ''),
+		});
+	}
+	const ev = parseProviderStream(provider, rawOut);
+	if (isBlockedNonAnswer(ev.final)) {
+		throw Object.assign(new Error(`${s.id}: blocked non-answer rejected: ${ev.final.trim().slice(0, 120)}`), {
+			preflightLocal: true,
+			exitCode: PREFLIGHT_EXIT_CODE,
+			code: 'PREFLIGHT_LOCAL',
+			blockedPrompt: true,
+			billable: false,
+			stderr: String(r.stderr || ''),
+		});
+	}
+	if (typeof onBillable === 'function') onBillable();
+	if (r.status !== 0 && !ev.calls.length && !ev.final) {
+		throw Object.assign(new Error(`${s.id}: no session (exit ${r.status}): ${(r.stderr || '').trim().slice(0, 200)}`), { stderr: String(r.stderr || ''), authExpired: isAuthExpiryError(r.stderr || '') });
+	}
+	const outside = outsideReads(ev, [path.dirname(dir), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')], { cwd: dir });
+	const sandbox = verifyBehaveSandboxContract({ provider, probeTreeBefore: before, probeTreeAfter: probeTreeHash(dir), outsideReadsList: outside });
+	if (!sandbox.ok) throw Object.assign(new Error(`${s.id}: ${sandbox.faults.join('; ')}`), { exitCode: 2, hookFault: true });
+	return { raw: rawOut, ev, grades: grade(ev, s.checks), outside };
 }
 
 /**
@@ -674,6 +934,7 @@ async function main(argv) {
 	const home = armHome(process.env, provider);
 	let booked = false;
 	let spawnedCalls = 0;
+	let billableCalls = 0;
 	let head = '';
 	let runId = null;
 	let rHash = null;
@@ -693,7 +954,7 @@ async function main(argv) {
 		const kitTools = await import('./kit.mjs');
 		const released = !noKit && !kitTools.releaseState(kit).problems.length;
 		const suite = suiteVersion();
-		suite.scenarios = pickScenarios(suite.scenarios, just);
+		suite.scenarios = orderScenariosTier0First(pickScenarios(suite.scenarios, just));
 		const out = path.join(OUT_DIR, `${name}.behave`);
 		fs.mkdirSync(out, { recursive: true });
 		const rows = [];
@@ -710,52 +971,80 @@ async function main(argv) {
 		if (resume) console.log(`--resume: ${reuse.size} scenario(s) saved on ${head.slice(0, 7)} are graded from their records`);
 		// One session per scenario that runs again: checked against DAY_CAP, HEAD_BURN_CAP and the head's breaker in one locked step.
 		const planned = suite.scenarios.filter((s) => !((only && !only.has(s.id)) || reuse.has(s.id))).length;
+		const armKind = noKit ? 'control' : (released ? 'base' : 'cand');
 		if (common) {
 			rHash = runnerTreeHash(KIT);
 			const bLatch = inspectBreakerRollbackLatch(breakerRollbackPath);
 			if (bLatch.hookFault) hookFaultExit(bLatch.error);
 			runId = `b-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
 			let d;
-			try { d = reserveQuota(common, { plannedCalls: planned, headSha: head, runnerHash: rHash, runId, nowMs: Date.now(), allowSeniorProbe, breakerRollback: bLatch.strictOneStrike }); } catch (e) {
+			try { d = reserveQuota(common, { plannedCalls: planned, headSha: head, runnerHash: rHash, runId, arm: armKind, nowMs: Date.now(), allowSeniorProbe, breakerRollback: bLatch.strictOneStrike }); } catch (e) {
 				if (e.hookFault) hookFaultExit(e.message);
 				throw e;
 			}
 			if (!d.ok) throw new Error(`the shared quota ledger refuses this run: ${d.detail}`);
 			booked = true;
 		}
-		for (const s of suite.scenarios) {
-			if ((only && !only.has(s.id)) || reuse.has(s.id)) {
-				const saved = path.join(out, `${s.id}.jsonl`);
-				if (!fs.existsSync(saved) || (!before && !reuse.has(s.id))) throw new Error(`--only: no saved record of ${s.id} under ${name} to grade again`);
-				const ev = parseProviderStream(provider, fs.readFileSync(saved, 'utf8'));
-				const grades = grade(ev, s.checks);
-				// The probe folder is gone: any probe under kit-probes stands for it.
-				const outside = outsideReads(ev, [path.join(os.homedir(), 'kit-probes'), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')]);
-				const passed = grades.every((g) => g.ok) && !outside.length;
-				rows.push({ id: s.id, passed, cost: ev.cost, grades, outside, regraded: true });
-				console.log(`[${rows.length}/${suite.scenarios.length}] ${s.id}: ${passed ? 'pass' : 'FAIL'} (graded again from the saved record)`);
-				continue;
-			}
-			const dir = probePath(os.homedir());
-			try {
-				setupProbe({ dir, kitDir: kit, noKit, released, run });
-				if (!noKit && !released) copyUserLayer(kit, dir, home);
-				else if (!noKit) releasedUserLayer(home, dir);
-				carryUserLayer(dir, layer);
-				readOnlyProbe(dir);
-				seed(dir, s.files, run, s.merged === true);
-				spawnedCalls += 1;
-				const r = runScenario({ s, dir, home, run, provider, model, effort, env: process.env, noKit });
-				fs.writeFileSync(path.join(out, `${s.id}.jsonl`), r.raw);
-				try { emitBehaveSpend(r.raw, { provider, model, arm: released ? 'base' : (noKit ? 'bare' : 'cand'), source: 'behave', scenarioId: s.id }); } catch { /* best-effort W13 telemetry */ }
-				const passed = r.grades.every((g) => g.ok) && !r.outside.length;
-				rows.push({ id: s.id, passed, cost: r.ev.cost, grades: r.grades, outside: r.outside });
-				console.log(`[${rows.length}/${suite.scenarios.length}] ${s.id}: ${passed ? 'pass' : 'FAIL'} ($${r.ev.cost.toFixed(2)})${r.outside.length ? ` read outside: ${r.outside.join(', ')}` : ''}`);
-			} finally {
-				removeProbe({ dir, home, slug: kitTools.projectSlug(dir), forget: kitTools.forget });
-			}
+		// Intake #150 P5 + P2: build 1 Golden Workspace Snapshot for this arm and wire async runScenariosPool.
+		let behavePoolCap = BEHAVE_POOL_CONCURRENCY;
+		try {
+			const gateMod = await import('./recall-gate.mjs');
+			const soakFile = common ? path.join(common, 'shadow', `${gateMod.RECALL_POOL_SOAK_FILE}.jsonl`) : null;
+			const readRes = soakFile ? gateMod.readRecallPoolSoakRows(soakFile) : { ok: true, rows: [] };
+			const poolEval = gateMod.evaluateRecallPoolSoak({ poolRuns: readRes.rows || [], commonDir: common, ownerApproved: false });
+			behavePoolCap = poolEval.poolConcurrency;
+		} catch { behavePoolCap = BEHAVE_POOL_CONCURRENCY; }
+		const goldenSnap = planned > 0
+			? createGoldenWorkspaceSnapshot({ arm: armKind, kitDir: kit, home, layer, noKit, released, kitTools, run })
+			: null;
+		const probeDirsByIdx = new Map();
+		try {
+			const poolResults = await runScenariosPool({
+				scenarios: suite.scenarios,
+				concurrency: behavePoolCap,
+				maxConcurrency: behavePoolCap,
+				runOne: async (s, idx) => {
+					if ((only && !only.has(s.id)) || reuse.has(s.id)) {
+						const saved = path.join(out, `${s.id}.jsonl`);
+						if (!fs.existsSync(saved) || (!before && !reuse.has(s.id))) throw new Error(`--only: no saved record of ${s.id} under ${name} to grade again`);
+						const ev = parseProviderStream(provider, fs.readFileSync(saved, 'utf8'));
+						const grades = grade(ev, s.checks);
+						// The probe folder is gone: any probe under kit-probes stands for it.
+						const outside = outsideReads(ev, [path.join(os.homedir(), 'kit-probes'), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')]);
+						const passed = grades.every((g) => g.ok) && !outside.length;
+						const row = { id: s.id, passed, cost: ev.cost, grades, outside, regraded: true };
+						console.log(`[${idx + 1}/${suite.scenarios.length}] ${s.id}: ${passed ? 'pass' : 'FAIL'} (graded again from the saved record)`);
+						return { ok: true, row };
+					}
+					const dir = probePath(os.homedir());
+					probeDirsByIdx.set(idx, dir);
+					cloneGoldenSnapshot({ snapshotDir: goldenSnap.snapshotDir, destDir: dir, home, kitTools });
+					seed(dir, s.files, run, s.merged === true);
+					spawnedCalls += 1;
+					const r = await runScenarioAsync({ s, dir, home, provider, model, effort, env: process.env, noKit, onBillable: () => { billableCalls += 1; } });
+					fs.writeFileSync(path.join(out, `${s.id}.jsonl`), r.raw);
+					try { emitBehaveSpend(r.raw, { provider, model, arm: released ? 'base' : (noKit ? 'bare' : 'cand'), source: 'behave', scenarioId: s.id }); } catch { /* best-effort W13 telemetry */ }
+					const passed = r.grades.every((g) => g.ok) && !r.outside.length;
+					const row = { id: s.id, passed, cost: r.ev.cost, grades: r.grades, outside: r.outside };
+					console.log(`[${idx + 1}/${suite.scenarios.length}] ${s.id}: ${passed ? 'pass' : 'FAIL'} ($${r.ev.cost.toFixed(2)})${r.outside.length ? ` read outside: ${r.outside.join(', ')}` : ''}`);
+					return { ok: true, row };
+				},
+				removeProbeFn: async (_s, idx) => {
+					const dir = probeDirsByIdx.get(idx);
+					if (dir) {
+						probeDirsByIdx.delete(idx);
+						removeProbe({ dir, home, slug: kitTools.projectSlug(dir), forget: kitTools.forget });
+					}
+				},
+			});
+			const fatalFailure = poolResults.find((res) => res && res.ok === false && res.err && (res.err.hookFault || res.err.preflightLocal || res.err.authExpired || res.err.blockedPrompt));
+			const firstFailure = fatalFailure || poolResults.find((res) => res && res.ok === false);
+			if (firstFailure) throw firstFailure.err || new Error(firstFailure.error || 'scenario failed');
+			for (const res of poolResults) if (res && res.row) rows.push(res.row);
+		} finally {
+			if (goldenSnap) goldenSnap.cleanup();
 		}
-		if (booked && common && runId) reconcileQuotaCalls(common, { runId, actualSpawnedCalls: spawnedCalls });
+		if (booked && common && runId) reconcileQuotaCalls(common, { runId, actualBillableCalls: billableCalls, actualSpawnedCalls: spawnedCalls });
 		const total = rows.filter((r) => r.passed).length;
 		const cost = rows.reduce((n, r) => n + r.cost, 0);
 		if (before && only && (before.released !== released || before.noKit !== noKit)) throw new Error(`--only: ${name} was run on another kit side; start a new label`);
@@ -763,7 +1052,7 @@ async function main(argv) {
 		console.log(`${name}: ${total} of ${rows.length} on suite v${suite.version}, $${cost.toFixed(2)}`);
 	} catch (e) {
 		if (booked && common && runId) {
-			try { reconcileQuotaCalls(common, { runId, actualSpawnedCalls: spawnedCalls }); } catch { /* keep booking */ }
+			try { reconcileQuotaCalls(common, { runId, actualBillableCalls: billableCalls, actualSpawnedCalls: spawnedCalls }); } catch { /* keep booking */ }
 		}
 		if (e && e.hookFault) {
 			if (booked && common && head) {
@@ -773,9 +1062,9 @@ async function main(argv) {
 			}
 			hookFaultExit(e.message);
 		}
-		const cls = classifyPreflightExit({ booked, spawnedCalls, error: e });
+		const cls = classifyPreflightExit({ booked, spawnedCalls, billableCalls, error: e });
 		if (cls.tripBreaker && common && head) {
-			holdQuotaHead(common, head, { runnerHash: rHash, suite: 'behave', arm: noKit ? 'control' : name, stderr: String(e?.stderr || ''), signal: e?.signal || null, code: e?.code || null, breakerRollbackPath });
+			holdQuotaHead(common, head, { runnerHash: rHash, suite: 'behave', arm: noKit ? 'control' : name, stderr: String(e?.stderr || ''), signal: e?.signal || null, code: e?.code || null, spawnedCalls, authExpired: Boolean(e?.authExpired), blockedPrompt: Boolean(e?.blockedPrompt), breakerRollbackPath });
 		}
 		if (cls.exitCode === PREFLIGHT_EXIT_CODE && e && e.preflightLocal) {
 			process.stderr.write(`PREFLIGHT_LOCAL: ${String(e?.message || e)}\n`);
@@ -786,4 +1075,6 @@ async function main(argv) {
 }
 
 const realOf = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
-if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.meta.url))) await main(process.argv.slice(2));
+if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.meta.url))) {
+	main(process.argv.slice(2)).catch((e) => { console.error(e?.stack || e?.message || e); process.exitCode = e?.exitCode || 1; });
+}

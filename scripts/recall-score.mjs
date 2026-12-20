@@ -184,6 +184,48 @@ export function emitScoreSpend(fields, opts = {}) {
   return emitRecallSpendRow({ source: 'recall-score', arm: 'scorer', ...fields }, opts);
 }
 
+/**
+ * Intake #150 P2: Model-agnostic blind scorer worker interface (keeps Opus K198 default intact).
+ */
+export function createBlindScorerWorker({ provider = 'anthropic', model = SCORER_MODEL, effort = 'medium', execute } = {}) {
+  if (typeof execute !== 'function') throw new Error('createBlindScorerWorker: execute function is required');
+  return Object.freeze({ provider, model, effort, execute });
+}
+
+/**
+ * Intake #150 P2: Overlapped blind scorers -- streams each completed arm into blind Opus K198
+ * scorers immediately as arms finish instead of waiting for all arms to complete.
+ */
+export async function overlapBlindScorers({ armStream, scorers, concurrency = SCORERS, onScored = null } = {}) {
+  if (!Array.isArray(scorers) || scorers.length !== SCORERS) {
+    throw new Error(`overlapBlindScorers: requires ${SCORERS} blind scorers; got ${Array.isArray(scorers) ? scorers.length : 0}`);
+  }
+  const limit = Math.max(1, Math.trunc(Number(concurrency) || SCORERS));
+  const pending = new Set();
+  const scored = [];
+  const dispatch = async (item) => {
+    const marks = await Promise.all(scorers.map((w, idx) => w.execute({ ...item, scorerIndex: idx, model: w.model, provider: w.provider, effort: w.effort })));
+    const entry = { arm: item.arm, runId: item.runId, marks, models: scorers.map((w) => w.model) };
+    scored.push(entry);
+    if (typeof onScored === 'function') onScored(entry);
+    return entry;
+  };
+  try {
+    for await (const item of armStream) {
+      const p = dispatch(item).finally(() => pending.delete(p));
+      pending.add(p);
+      if (pending.size >= limit) {
+        await Promise.race(pending);
+      }
+    }
+    await Promise.all(pending);
+  } catch (err) {
+    await Promise.allSettled(pending);
+    throw err;
+  }
+  return { scored, totalArms: scored.length, overlapped: true };
+}
+
 // V21-N1 (Carbon R2): the scorer runs inside bwrap. It sees the system folders and its desk, read-only, in its own pid and
 // mount namespaces, with a fresh /proc and no host environment. Its sign-in is passed as an open descriptor that bwrap copies
 // into the sandbox, so no token folder, sealed map, raw run, workspace or vendor CLI home is ever on a path it can read.

@@ -348,3 +348,77 @@ test('recall-auth inspectVaultFile rejects regular-file symlink and loose POSIX 
 		assert.match(sym.fault, /symlink|junction/i);
 	}
 });
+
+// why: guards rule:security-standards (Intake #150 P1 single-flight .credentials.lock refresh prevents parallel OAuth races, writes back atomically, exits 4 with 0 strikes on failure, and rejects hard-linked lock files)
+test('U1 recall-auth singleFlightRefreshCredentials serializes <60m refresh, writes back atomically, and fails closed on link or refresh error', async () => {
+	const mod = await loadAuth();
+	assert.equal(typeof mod.singleFlightRefreshCredentials, 'function');
+	const probeDir = kitTemp.makeTemp('recall-auth-sf-');
+	const credPath = path.join(probeDir, '.credentials.json');
+	const now = 1797681600000;
+	// Expiring in 15m (< 60m window).
+	fs.writeFileSync(credPath, JSON.stringify({
+		claudeAiOauth: { accessToken: 'old-access', refreshToken: 'old-refresh', expiresAt: now + 15 * 60 * 1000 },
+	}));
+
+	let refreshCalls = 0;
+	const refreshFn = async () => {
+		refreshCalls += 1;
+		await new Promise((r) => setTimeout(r, 40));
+		return {
+			ok: true,
+			credentials: {
+				claudeAiOauth: { accessToken: 'new-access', refreshToken: 'new-refresh', expiresAt: now + 4 * 60 * 60 * 1000 },
+			},
+		};
+	};
+	// Two concurrent callers share the single-flight lock; only one refreshes.
+	const [r1, r2] = await Promise.all([
+		mod.singleFlightRefreshCredentials(probeDir, { provider: 'anthropic', nowMs: now, refreshFn }),
+		mod.singleFlightRefreshCredentials(probeDir, { provider: 'anthropic', nowMs: now, refreshFn }),
+	]);
+	assert.equal(r1.ok, true);
+	assert.equal(r2.ok, true);
+	assert.equal(refreshCalls, 1, 'single-flight lock ensures exactly 1 refresh across concurrent callers');
+	assert.equal(r1.strikes, 0);
+	assert.equal(r2.strikes, 0);
+	const saved = JSON.parse(fs.readFileSync(credPath, 'utf8'));
+	assert.equal(saved.claudeAiOauth.refreshToken, 'new-refresh', 'atomic write-back persists rotated refreshToken');
+	assert.equal(fs.existsSync(path.join(probeDir, mod.CREDENTIALS_LOCK_FILE)), false, 'lock file cleaned up');
+
+	// Refresh failure returns PREFLIGHT_LOCAL exitCode 4 with 0 strikes.
+	const failDir = kitTemp.makeTemp('recall-auth-sf-fail-');
+	fs.writeFileSync(path.join(failDir, '.credentials.json'), JSON.stringify({
+		claudeAiOauth: { accessToken: 'old', refreshToken: 'rt', expiresAt: now + 5 * 60 * 1000 },
+	}));
+	const failed = await mod.singleFlightRefreshCredentials(failDir, {
+		provider: 'anthropic',
+		nowMs: now,
+		refreshFn: async () => ({ ok: false, error: 'oauth endpoint unreachable' }),
+	});
+	assert.deepEqual([failed.ok, failed.code, failed.exitCode, failed.strikes], [false, 'PREFLIGHT_LOCAL', 4, 0]);
+
+	// Hard-linked .credentials.lock is refused fail-closed (exitCode 2, hookFault true).
+	const hlDir = kitTemp.makeTemp('recall-auth-sf-hl-');
+	const hlCred = path.join(hlDir, '.credentials.json');
+	const hlTarget = path.join(hlDir, 'target.txt');
+	fs.writeFileSync(hlCred, JSON.stringify({
+		claudeAiOauth: { accessToken: 'old', refreshToken: 'rt', expiresAt: now + 5 * 60 * 1000 },
+	}));
+	fs.writeFileSync(hlTarget, 'x');
+	fs.linkSync(hlTarget, path.join(hlDir, mod.CREDENTIALS_LOCK_FILE));
+	const hlRes = await mod.singleFlightRefreshCredentials(hlDir, { provider: 'anthropic', nowMs: now, refreshFn });
+	assert.deepEqual([hlRes.ok, hlRes.exitCode, hlRes.hookFault, hlRes.strikes], [false, 2, true, 0]);
+
+	// R1 P1: refresh that fails to extend expiry past 60m window returns PREFLIGHT_LOCAL exit 4.
+	const noExtDir = kitTemp.makeTemp('recall-auth-sf-noext-');
+	fs.writeFileSync(path.join(noExtDir, '.credentials.json'), JSON.stringify({
+		claudeAiOauth: { accessToken: 'old', refreshToken: 'rt', expiresAt: now + 10 * 60 * 1000 },
+	}));
+	const noExt = await mod.singleFlightRefreshCredentials(noExtDir, {
+		provider: 'anthropic',
+		nowMs: now,
+		refreshFn: async () => ({ ok: true, credentials: { claudeAiOauth: { accessToken: 'same', refreshToken: 'rt', expiresAt: now + 10 * 60 * 1000 } } }),
+	});
+	assert.deepEqual([noExt.ok, noExt.code, noExt.exitCode, noExt.strikes], [false, 'PREFLIGHT_LOCAL', 4, 0]);
+});

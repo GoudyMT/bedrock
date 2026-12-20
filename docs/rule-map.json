@@ -277,7 +277,9 @@
     "tests/mine-rules.test.mjs",
     "tests/recall-api-runner.test.mjs",
     "tests/recall-arms.test.mjs",
+    "tests/recall-behave-snapshots.test.mjs",
     "tests/recall-behave.test.mjs",
+    "tests/recall-pool-ledger.test.mjs",
     "tests/run-records-kept.test.mjs"
    ],
    "workflows": []
@@ -629,6 +631,7 @@
     "tests/recall-auth.test.mjs",
     "tests/recall-behave.test.mjs",
     "tests/recall-ci.test.mjs",
+    "tests/recall-pool-soak.test.mjs",
     "tests/resume-packet.test.mjs",
     "tests/spof20-core.test.mjs",
     "tests/sweep-s2-hardening.test.mjs",

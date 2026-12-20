@@ -489,7 +489,7 @@ test('U4 recall-arms.mjs: EVT-0405 D2 USAGE --provider, Intake #133 M4 native --
 	assert.equal(parsed.cuesOff, true);
 	assert.equal(parsed.concurrency, 4);
 	assert.equal(path.resolve(parsed.outDir), path.resolve(outDir));
-	assert.equal(m.parseArmsArgs(['lbl1', '--release', '/tmp/rel', '--probe', '/tmp/prb', '--concurrency', '7']), null, 'NG #201: C > 6 refused');
+	assert.equal(m.parseArmsArgs(['lbl1', '--release', '/tmp/rel', '--probe', '/tmp/prb', '--concurrency', '9']), null, 'Intake #150: C > POOL_CONCURRENCY_MAX refused');
 	const autoParsed = m.parseArmsArgs(['lbl1', '--release', '/tmp/rel', '--probe', '/tmp/prb', '--auto-default']);
 	assert.ok(autoParsed && autoParsed.autoDefault === true, 'EVT-0416 --auto-default flag accepted');
 
@@ -527,4 +527,47 @@ fs.writeFileSync(path.join(process.env.STUB_DIR, name + '.m4.json'), JSON.string
 	assert.ok(cuesOff, 'native --cues-off arm ran');
 	assert.equal(cuesOff.cues, 'off', 'cues-off arm sets KIT_RULE_CUES=off');
 	assert.ok(cuesOff.argv.includes('--out-dir'), 'arms forward --out-dir to persist outside temp');
+});
+
+// why: guards rule:security-standards (Intake #150 P1 createKitProbeSlot must clone kit-install.json + login under ~/kit-probes/, refuse bare os.tmpdir(), and refuse slots missing kit-install.json)
+test('U1 recall-arms createKitProbeSlot clones user-kit slot under kit-probes and refuses bare tmpdir or missing kit-install.json', async () => {
+	const m = await import(new URL('../scripts/recall-arms.mjs', import.meta.url).href);
+	assert.equal(typeof m.createKitProbeSlot, 'function', 'recall-arms exports createKitProbeSlot');
+	const root = kitTemp.makeTemp('u1-slot-');
+	const probe = path.join(root, 'probe');
+	const template = path.join(root, 'installed-template');
+	const probesBase = path.join(root, 'kit-probes');
+	fs.mkdirSync(probe, { recursive: true });
+	fs.mkdirSync(template, { recursive: true });
+	fs.writeFileSync(path.join(probe, '.credentials.json'), login(Date.now() + 2 * HOUR));
+	fs.writeFileSync(path.join(template, 'kit-install.json'), JSON.stringify({ version: '2.3.4' }));
+
+	const slot = m.createKitProbeSlot({
+		probeDir: probe,
+		baseRoot: probesBase,
+		installedSourceDir: template,
+		prefix: 'wording',
+	});
+	assert.ok(fs.existsSync(slot.kitInstallPath), 'slot carries kit-install.json');
+	assert.ok(fs.existsSync(slot.loginPath), 'slot carries copied .credentials.json');
+	slot.cleanup();
+	assert.equal(fs.existsSync(slot.slotDir), false, 'cleanup removes slot dir');
+	assert.equal(fs.existsSync(path.join(probe, '.credentials.json')), true, 'probe login untouched');
+
+	// Refuse bare os.tmpdir().
+	const os = await import('node:os');
+	assert.throws(() => m.createKitProbeSlot({
+		probeDir: probe,
+		baseRoot: os.tmpdir(),
+		installedSourceDir: template,
+	}), /bare os\.tmpdir/i);
+
+	// Refuse installedSourceDir missing kit-install.json.
+	const emptyTemplate = path.join(root, 'empty-template');
+	fs.mkdirSync(emptyTemplate, { recursive: true });
+	assert.throws(() => m.createKitProbeSlot({
+		probeDir: probe,
+		baseRoot: probesBase,
+		installedSourceDir: emptyTemplate,
+	}), /kit-install\.json/i);
 });
