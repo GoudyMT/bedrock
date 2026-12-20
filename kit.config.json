@@ -4,6 +4,14 @@
   "cardFormat": "value",
   "dashboardSurface": "auto",
   "buildRecordParity": { "mode": "shadow", "rollback": false },
+  "shadow-intake-152-model-downshift": {
+    "mode": "shadow",
+    "rollbackLatchPath": null,
+    "activeSwap": false,
+    "fallbackModel": "claude-opus-5-5",
+    "fallbackConcurrency": 1,
+    "soakFile": "shadow/shadow-intake-152-model-downshift.jsonl"
+  },
   "effortPolicy": {
     "default": "medium",
     "classes": {
