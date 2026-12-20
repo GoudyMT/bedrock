@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.3.6 - Recall Gate Rule Fixes (2026-12-20)
+
+Sharpens cold-start non-negotiable rules, fixes behaviour recall noise and sweep accounting, and adds a shadow-only recall downshift pilot harness without changing the live Tier-1 default.
+
+### Changed
+- Sharpens Non-Negotiable items #1, #5, #8, #9, and #11, adds compact-ritual and dual-horizon rule notes, rebuilds tracked outputs via `kit.mjs build`, and updates size-baseline to 21283 B.
+- Adds `scripts/recall-downshift-shadow.mjs` and registers `shadow-intake-152-model-downshift` in `kit.config.json` (`mode: "shadow"`, `activeSwap: false`, `rollbackLatchPath: null`) with fail-closed rollback to Tier-1 at C=1.
+
+### Fixed
+- Widens 2 behaviour grader regexes, adds Fisher exact 10v10 non-Tier-0 gating in `scripts/recall-behave.mjs`, scopes `needsAnthropicBehave` and `recordSweep` in `scripts/recall.mjs`, and stubs arms login tests.
+
 ## 2.3.5 - Google Recall CLI Cutover (2026-12-20)
 
 Cuts over the Google recall CLI arm from retired gemini to agy.exe v1.6.1 across auth probing, arm isolation, wording and behaviour adapters, and pinned CI workflow wiring.

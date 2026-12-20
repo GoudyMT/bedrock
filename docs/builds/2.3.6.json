@@ -1,0 +1,224 @@
+{
+  "version": "2.3.6",
+  "date": "2026-12-20",
+  "level": "patch",
+  "buildTitle": "Recall Gate Rule Fixes",
+  "brand": "Bedrock",
+  "area": "Cold-start rule sharpening, behaviour recall gate fixes, and Phase 0 shadow downshift harness",
+  "title": "fix: cold-start rules, recall fixes and #152 shadow (v2.3.6)",
+  "headline": "Sharpens cold-start non-negotiable rules, fixes behaviour recall noise and sweep accounting, and adds a shadow-only recall downshift pilot harness without changing the live Tier-1 default.",
+  "alignment": "Delivers Recall Gate Rule Fixes across 30 disjoint locked files with zero live Tier-1 swaps, fail-closed shadow logging, and full kit.mjs build byte parity.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "card": {
+    "brief": "Bedrock v2.3.6 sharpens cold-start rules and fixes behaviour recall false positives. It also adds a Phase 0 shadow recall downshift harness while keeping the live Tier-1 default untouched.",
+    "areas": [
+      {
+        "title": "Cold-Start Non-Negotiable Rules and Build Parity",
+        "what": "Sharpens Non-Negotiable items #1, #5, #8, #9, and #11, links compact-ritual in rules/core.md, clarifies current vs end-state fit, and rebuilds tracked outputs via kit.mjs build.",
+        "why": "Cold-start sessions occasionally skipped state dumps, bulk-override stops, or wireframe approval under direct prompts, and outputs must stay byte-exact under 22000 B.",
+        "before": "Rules #1, #5, #8, and #11 lacked explicit bulk-override stop, dump-before-edit, 5 Whys with temporary instrumentation, and UI/layout stop clauses (20105 B).",
+        "after": "All 12 Non-Negotiable items carry unique numbering and sharpened clauses; kit.mjs build regenerates the main rule file (21283 B), standards, and 3 role-rule skills byte-for-byte.",
+        "impact": "Tightens cold-start rule recall across wording and behaviour checks while preserving build parity and size budgets."
+      },
+      {
+        "title": "Behaviour Grader Regexes and Recall-Gate Fixes",
+        "what": "Widens 2 behaviour grader regexes, gates non-Tier-0 on Fisher exact 10v10 (p <= 0.05), scopes needsAnthropicBehave, excludes control runs from recordSweep, and stubs arms login probes.",
+        "why": "Normal 4/5 vs 5/5 noise caused a 32.6 percent false-positive rate on non-Tier-0 scenarios, control runs locked cand-5, and unstubbed agy probes failed on signed-in hosts.",
+        "before": "Any lower-twice non-Tier-0 count failed the gate, control runs incremented sweep counts, behave ran on unrelated diffs, and probeLoginFault invoked live agy on PATH.",
+        "after": "Non-Tier-0 requires pooled Fisher p <= 0.05 (0.7 percent modeled FP rate), Tier-0 stays strict, recordSweep skips control runs, behave scopes diffs, and probeLoginFault is hermetic.",
+        "impact": "Eliminates spurious recall gate failures and cand-5 sweep locks without weakening Tier-0 safety."
+      },
+      {
+        "title": "Phase 0 Shadow Recall Downshift Harness",
+        "what": "Adds scripts/recall-downshift-shadow.mjs and registers shadow-intake-152-model-downshift in kit.config.json with mode shadow, activeSwap false, and rollbackLatchPath null.",
+        "why": "Evaluating Tier-2 and Hydrogen recall parity requires deterministic agreement metrics and tamper-resistant JSONL logs before any live default change.",
+        "before": "No replay harness existed to score Tier-2 or Hydrogen transcripts against saved Tier-1 runs under fail-closed graduation bars.",
+        "after": "The shadow harness computes kappa, AC1, false-negative delta, and planted catch rates, enforces 400 B pure-ASCII nlink===1 rows with SHA-256 hashes, and fails closed to Tier-1 at C=1.",
+        "impact": "Enables safe Phase 0 replay and 10-run soak validation while keeping the live Tier-1 default untouched ($0 live swap)."
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Test count",
+        "before": 3864,
+        "after": 3872,
+        "unit": "tests",
+        "basis": "measured",
+        "source": "draft-counts receipt"
+      },
+      {
+        "name": "Non-Tier-0 false-positive rate",
+        "before": 32.6,
+        "after": 0.7,
+        "unit": "percent",
+        "basis": "modeled",
+        "source": "Fisher 10v10 simulation"
+      },
+      {
+        "name": "C=4 simulated wall-clock",
+        "before": 180,
+        "after": 51.5,
+        "unit": "minutes",
+        "basis": "modeled",
+        "source": "C=4 shadow pool projection"
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: Bedrock v2.3.6 Recall Gate Rule Fixes overview",
+        "src": "https://github.com/GoudyMT/bedrock/raw/a0e55c3ae5d931da743ea9ccc1513240fe0627a1/docs/visuals/v2.3.6-patch-overview.svg",
+        "look": "Summarizes cold-start rule tightening, Fisher 10v10 recall-gate fixes, and the Phase 0 shadow downshift harness in v2.3.6."
+      }
+    ]
+  },
+  "items": [
+    {
+      "id": "cold-start-rules-and-build-parity",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Sharpens Non-Negotiable items #1, #5, #8, #9, and #11, adds compact-ritual and dual-horizon rule notes, rebuilds tracked outputs via `kit.mjs build`, and updates size-baseline to 21283 B.",
+      "evidence": "rules/_parts/agents-head.md, rules/core.md, rules/evidence-and-failures.md, project/AGENTS.md, project/.kit/size-baseline.json",
+      "where": "Cold-start non-negotiable rules and kit.mjs build outputs",
+      "before": "Rules #1, #5, #8, and #11 lacked explicit bulk-override stop, dump-before-edit, 5 Whys with temporary instrumentation, and UI/layout stop clauses",
+      "after": "All 12 Non-Negotiable items carry unique numbering and sharpened clauses with byte-exact kit.mjs build parity across rules, standards, and 3 role-rule skills",
+      "tests": [
+        "tests/agents-cold-start.test.mjs::U1 Non-Negotiable #1..#12 unique numbering and sharpened cold-start clauses",
+        "tests/agents-cold-start.test.mjs::U1 core.md compact-ritual pointer and evidence-and-failures.md dual-horizon parenthetical",
+        "tests/agents-cold-start.test.mjs::U1 kit.mjs build byte parity for tracked outputs"
+      ]
+    },
+    {
+      "id": "behave-grader-and-recall-gate-fixes",
+      "kind": "fixed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Widens 2 behaviour grader regexes, adds Fisher exact 10v10 non-Tier-0 gating in `scripts/recall-behave.mjs`, scopes `needsAnthropicBehave` and `recordSweep` in `scripts/recall.mjs`, and stubs arms login tests.",
+      "evidence": "docs/evals/behaviour-scenarios.json, scripts/recall-behave.mjs, scripts/recall.mjs, tests/recall-arms.test.mjs",
+      "where": "Behaviour grader regexes, Fisher exact gating, sweep accounting, and arms test isolation",
+      "before": "Non-Tier-0 4/5 vs 5/5 noise failed the gate, control runs counted toward 6-arm sweep locks, behave ran on non-matching diffs, and probeLoginFault called real agy on PATH",
+      "after": "Non-Tier-0 uses pooled Fisher p <= 0.05 with Tier-0 unchanged, recordSweep skips control runs, needsAnthropicBehave scopes diffs, and probeLoginFault uses an injected stub",
+      "tests": [
+        "tests/kit-recall.test.mjs::U2 EVT-0547: needsAnthropicBehave 24-case scope table and recordSweep && !noKit cand-5 lock",
+        "tests/recall-behave.test.mjs::U2 EVT-0547: fisherLower 10v10 non-Tier-0 noise tolerance, Tier-0 unchanged, and widened grader regexes"
+      ]
+    },
+    {
+      "id": "phase0-recall-downshift-shadow-harness",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds `scripts/recall-downshift-shadow.mjs` and registers `shadow-intake-152-model-downshift` in `kit.config.json` (`mode: \"shadow\"`, `activeSwap: false`, `rollbackLatchPath: null`) with fail-closed rollback to Tier-1 at C=1.",
+      "evidence": "scripts/recall-downshift-shadow.mjs, kit.config.json",
+      "where": "Phase 0 recall downshift shadow harness and config",
+      "before": "No replay harness existed to evaluate Tier-2 or Hydrogen parity against saved Tier-1 recall transcripts under fail-closed graduation bars",
+      "after": "Shadow harness computes kappa, AC1, false-negative delta, and planted catch rates, writes verified 400 B pure-ASCII nlink===1 JSONL rows, and keeps live Tier-1 C=1 default untouched",
+      "tests": [
+        "tests/recall-downshift-shadow.test.mjs::U3 kit.config.json registers shadow-intake-152-model-downshift as shadow-only with null rollbackLatchPath",
+        "tests/recall-downshift-shadow.test.mjs::U3 recall-downshift-shadow.mjs enforces graduation bars and fail-closed rollback to Opus C=1",
+        "tests/recall-downshift-shadow.test.mjs::U3 appendShadowRow enforces <=400B pure ASCII, rowSha256, nlink===1, and refuses symlinks/secrets/latches"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Apply 1-sided Fisher exact 10v10 only to non-Tier-0 behaviour scenarios while keeping Tier-0 strict",
+      "why": "Cuts normal 4/5 vs 5/5 noise false positives from 32.6 percent to 0.7 percent without loosening any Tier-0 safety scenario."
+    },
+    {
+      "decision": "Ship recall downshift as a Phase 0 shadow harness (rollbackLatchPath null, activeSwap false)",
+      "why": "Keeps the live Tier-1 default untouched until replay, 10-run soak, and an explicit owner lock pass all graduation bars."
+    },
+    {
+      "decision": "Exclude control runs from recordSweep arm counts",
+      "why": "Prevents the control arm from consuming 1 of 6 sweep slots and prematurely locking cand-5 while keeping genuine second-sweep locks intact."
+    }
+  ],
+  "verification": [
+    "retest: e641e0e update existing test pins for rules, Fisher and arms stub",
+    "retest: 2ae188b ensure new cold-start and shadow tests fail by assertion on base"
+  ],
+  "upgrading": "Run `install user` from the tagged `v2.3.6` release copy first, then `install project` in each project to pick up v2.3.6.",
+  "limits": "Live Tier-1 default stays at C=1; shadow replay and 10-run soak run post-merge before any owner-locked cutover; Windows guards shadow logs with lstatSync and nlink===1.",
+  "tests": {
+    "before": 3864,
+    "after": 3872,
+    "flips": "targeted suites pass locally; CI runs the full 8-shard matrix"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.3.6 sharpens cold-start rules, fixes behaviour recall noise and sweep accounting, and adds a Phase 0 shadow recall downshift harness.",
+    "items": [
+      "Sharpens Non-Negotiable cold-start rules (#1, #5, #8, #9, #11), links compact-ritual in rules/core.md, clarifies current-version vs end-state fit, and rebuilds all tracked outputs with byte parity.",
+      "Widens 2 behaviour grader regexes, gates non-Tier-0 regressions with Fisher exact 10v10 while keeping Tier-0 strict, scopes needsAnthropicBehave, excludes control runs from recordSweep, and stubs arms login tests.",
+      "Adds scripts/recall-downshift-shadow.mjs and shadow-only kit.config.json registration (activeSwap: false, rollbackLatchPath: null) while leaving the live Tier-1 C=1 default untouched."
+    ],
+    "safety": "Zero new dependencies, zero live Tier-1 model swaps, null script-writable rollback latches, strict Tier-0 preservation, and lstatSync/nlink===1 SHA-256 verified shadow JSONL rows.",
+    "visualCaption": "Overview of Bedrock v2.3.6 cold-start rule tightening, Fisher 10v10 recall-gate fixes, and Phase 0 shadow downshift harness."
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive)",
+    "commit": "a0e55c3ae5d931da743ea9ccc1513240fe0627a1",
+    "report": "reports/sweeps/2026-12-20-v2.3.6.md",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Shadow downshift logs enforce 400 B pure-ASCII regular-file checks (lstatSync, nlink===1, 0o600), reject secret shapes, and prohibit script-writable rollback latches."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; pure Node built-ins only across recall-downshift-shadow.mjs and recall gate fixes."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across scripts, docs, visuals, and tests; licenses unchanged."
+      },
+      {
+        "name": "Code security",
+        "result": "All Round 1 multi-family sweep findings resolved and verified PASS in Round 2 with 0 blocking defects and 0 regressions."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "Cold-start rule uniqueness, build parity, Fisher 10v10 gating, 24-case behave scope table, control-arm sweep exclusion, hermetic arms login probe, and shadow graduation bars pinned by 8 new tests."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 2,
+      "medium": 0,
+      "low": 0
+    },
+    "fixes": [
+      {
+        "id": "fix-H1",
+        "finding": "H1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Harden shadow JSONL writer with lstatSync nlink===1, finite metric validation, secret refusal, and fail-closed NaN graduation checks",
+        "commit": "b38f9ad1",
+        "test": "tests/recall-downshift-shadow.test.mjs::U3 appendShadowRow enforces <=400B pure ASCII, rowSha256, nlink===1, and refuses symlinks/secrets/latches"
+      },
+      {
+        "id": "fix-H2",
+        "finding": "H2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Exclude Tier-0 scenario IDs from Fisher relaxation and require c2p < b2p alongside pooled Fisher p <= 0.05",
+        "commit": "cc7ac222",
+        "test": "tests/recall-behave.test.mjs::U2 EVT-0547: fisherLower 10v10 non-Tier-0 noise tolerance, Tier-0 unchanged, and widened grader regexes"
+      }
+    ],
+    "deferred": []
+  }
+}

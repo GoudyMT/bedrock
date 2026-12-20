@@ -1,0 +1,9 @@
+{
+  "version": "2.3.6",
+  "defaultFlips": [],
+  "deprecatedFlags": [],
+  "requiredCmdUpdates": [
+    "Run install user from the tagged v2.3.6 release copy first, then install project in each project to pick up sharpened cold-start rules and recall-gate fixes"
+  ],
+  "noDefaultFlipReason": "Tier-1 remains the live recall default at C=1; the recall downshift harness ships strictly in Phase 0 shadow mode (activeSwap: false, rollbackLatchPath: null) pending replay, 10-run soak, and owner lock."
+}
