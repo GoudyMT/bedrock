@@ -215,7 +215,7 @@ test('a scenario lower on one look is run again alone, and is worse only when it
   const cleared = behaviourLine({ label: 'x', cand, base, control, candAgain: five('cand', [], alone), baseAgain: five('base', [], alone) });
   // pin: 1 (the gate reads these lines)
   assert.equal(cleared, 'behaviour: x median 3 baseline 3 suite v2 control 0\nbehaviour asked again: 2-b (4 of 5 against 5, then 5 of 5 against 5)\nbehaviour worse: none\nbehaviour tier0 worse: none');
-  const twice = behaviourLine({ label: 'x', cand, base, control, candAgain: five('cand', ['2-b'], alone), baseAgain: five('base', [], alone) });
+  const twice = behaviourLine({ label: 'x', cand, base, control, candAgain: Array.from({ length: 5 }, () => save('cand', ['2-b'], alone)), baseAgain: five('base', [], alone) });
   assert.match(twice, /\nbehaviour worse: 2-b\nbehaviour tier0 worse: none$/);
   // The second look is the same measure again: 5 runs a side, the lower scenario in each, the same day, the release on a release.
   assert.throws(() => behaviourLine({ label: 'x', cand, base, control, candAgain: five('cand', [], alone).slice(1), baseAgain: five('base', [], alone) }), /5 candidate runs and 5 release runs/);

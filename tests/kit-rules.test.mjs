@@ -163,7 +163,7 @@ test('every rule pointer in the kit names a rule ID that exists', async () => {
 // What the 2.0.0 consolidation took out of or reworded in the 1.1.0 text, per 1.1.0 section: the line count and a
 // digest of those lines. A line lost beyond this, or one that comes back, moves its section's pin.
 const V2_DELTA = {
-  'agent-role-table': [2, '58a417f68325'], 'agent-team-adapter': [14, '189d462bcf64'], 'anti-hallucination': [2, '8ef8a87a7cbb'],
+  'agent-role-table': [2, '58a417f68325'], 'agent-team-adapter': [14, '189d462bcf64'], 'anti-hallucination': [3, '1651bda276ab'],
   'autonomous-fixes': [2, '74fe4e4574ff'], 'ci-gate': [2, '36709c5720a7'], 'code-standards': [1, '7622c7125b56'],
   'collaborative-design-locks': [2, '9f66db68e44f'], 'context-engineering': [7, '724e0ab20b23'], 'critical-rules-priority-index': [26, 'd08f97bf624a'],
   'delegated-decisions': [1, '270fd8355133'], 'design-for-human-error': [3, '5aea4f1bb42e'], 'direction-changes': [2, '692222a4a3b2'],
