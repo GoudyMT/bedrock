@@ -163,6 +163,9 @@ test('U3 P6: runScenario rejects Full stop:/Blocked: non-answers with PREFLIGHT_
 
 // why: catches R1 P0 regressions (cloneGoldenSnapshot dropping kit-guard record, snapshot cleanup skipping forget, runScenariosPool continuing after hookFault, or sync-blocking runScenarioAsync)
 test('U3 R1 P0: cloneGoldenSnapshot copies guardDir, cleanup forgets snapshot, pool aborts on hookFault, and runScenarioAsync runs concurrently', async () => {
+	assert.equal(typeof createGoldenWorkspaceSnapshot, 'function', 'recall-behave.mjs must export createGoldenWorkspaceSnapshot');
+	assert.equal(typeof cloneGoldenSnapshot, 'function', 'recall-behave.mjs must export cloneGoldenSnapshot');
+	assert.equal(typeof runScenarioAsync, 'function', 'recall-behave.mjs must export runScenarioAsync');
 	const root = kitTemp.makeTemp('u3-r1-p0-');
 	const home = path.join(root, 'home');
 	const probesBase = path.join(root, 'kit-probes');

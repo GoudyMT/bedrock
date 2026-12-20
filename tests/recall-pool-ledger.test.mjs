@@ -192,6 +192,8 @@ test('U2 P4: orderQuestionsTier0First, fail-side-only curtailment (t0_fails>=3, 
 
 // why: guards rule:instruments-and-evals (NG #308 P6 rejects Full stop:/Blocked: as non-answers exit 4 with 0 booking, billable-only reconcile, and 0 strikes on 0-spawn/auth expiry)
 test('U2 P6: rejects Full stop:/Blocked: non-answers exit 4, billable-only reconcile, and 0 strikes on 0-spawn/auth expiry', async () => {
+	assert.equal(typeof isBlockedNonAnswer, 'function', 'recall.mjs must export isBlockedNonAnswer');
+	assert.equal(typeof isAuthExpiryError, 'function', 'recall.mjs must export isAuthExpiryError');
 	assert.equal(isBlockedNonAnswer('Full stop: kit-install.json missing'), true);
 	assert.equal(isBlockedNonAnswer('Blocked: hook refused prompt'), true);
 	assert.equal(isBlockedNonAnswer('Normal answer about Full stop: inside text'), false);

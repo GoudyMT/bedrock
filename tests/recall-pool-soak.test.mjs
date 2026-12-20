@@ -116,6 +116,8 @@ test('U1 emitRecallPoolSoakRow enforces <=400B ASCII, rowSha256, nlink===1, zero
 
 // why: catches recall pool graduating C=4 -> C=8 before 10 clean runs + C1..C5 + Owner approval, or ignoring evt-0418-recall-rollback.json
 test('U1 evaluateRecallPoolSoak gates C=4->C=8 on n>=10 clean + C1..C5 + ownerApproved and rolls back to C=1', () => {
+	assert.equal(typeof evaluateRecallPoolSoak, 'function', 'recall-gate.mjs must export evaluateRecallPoolSoak');
+	assert.equal(typeof readRecallPoolSoakRows, 'function', 'recall-gate.mjs must export readRecallPoolSoakRows');
 	const nineRuns = Array.from({ length: 9 }, (_, i) => makeCleanRun(i + 1));
 	const underMin = evaluateRecallPoolSoak({ poolRuns: nineRuns, canaryResults: ALL_CANARIES, ownerApproved: true });
 	assert.equal(underMin.poolReady, false);
