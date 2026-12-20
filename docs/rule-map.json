@@ -277,7 +277,9 @@
     "tests/mine-rules.test.mjs",
     "tests/recall-api-runner.test.mjs",
     "tests/recall-arms.test.mjs",
+    "tests/recall-behave-snapshots.test.mjs",
     "tests/recall-behave.test.mjs",
+    "tests/recall-pool-ledger.test.mjs",
     "tests/run-records-kept.test.mjs"
    ],
    "workflows": []
