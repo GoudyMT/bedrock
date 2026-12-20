@@ -1,0 +1,15 @@
+{
+  "version": "2.3.5",
+  "head": "b68980de6e077b86fbad6f658eaccdbf3d87c65e",
+  "findings": [
+    { "id": "C1", "severity": "critical", "security": true, "owner": false, "text": "Keep Node os.homedir() on true owner home via KIT_AGY_HOME while isolating USERPROFILE/HOME on agy child spawns" },
+    { "id": "C2", "severity": "critical", "security": false, "owner": false, "text": "Extract W13 direct spend rows from agy.exe event:result lines in extractBehaveSpendRows" },
+    { "id": "H1", "severity": "high", "security": true, "owner": false, "text": "Wire real soak telemetry and shadowPath in askAllPool and fail closed on appendAgyCutoverShadowRow errors" },
+    { "id": "H2", "severity": "high", "security": true, "owner": false, "text": "Filter .credentials.json, .credentials.lock, auth.json, and oauth_creds.json out of Google cpSync slots" },
+    { "id": "H3", "severity": "high", "security": true, "owner": false, "text": "Scrub ANTIGRAVITY_*, AGY_*, GEMINI_HOME, GEMINI_CLI_HOME, CLOUDSDK_*, and Claude vars in scrubRecallEnv on direct and noKit runs" },
+    { "id": "H4", "severity": "high", "security": true, "owner": false, "text": "Harden agyEvent step_index dedupe, refused tool states, flat tool_info, and appendAgyCutoverShadowRow O_NOFOLLOW/fstatSync checks" }
+  ],
+  "tickets": [
+    "C1", "C2", "H1", "H2", "H3", "H4"
+  ]
+}

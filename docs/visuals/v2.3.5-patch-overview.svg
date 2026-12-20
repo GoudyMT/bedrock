@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="440" viewBox="0 0 920 440" role="img" aria-label="Bedrock v2.3.5 Patch Overview">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="accent1" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#0ea5e9"/>
+    </linearGradient>
+    <linearGradient id="accent2" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="accent3" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#a78bfa"/>
+      <stop offset="100%" stop-color="#8b5cf6"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="920" height="440" rx="14" fill="url(#bg)"/>
+  <text x="36" y="48" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="700">Bedrock v2.3.5 - Google Recall CLI Cutover (agy.exe v1.6.1)</text>
+  <text x="36" y="74" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="14">Zero new dependencies | agy login --status preflight | Strict agyEvent parser | Pinned SHA-256 CI</text>
+
+  <rect x="36" y="96" width="268" height="92" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
+  <rect x="36" y="96" width="268" height="5" rx="2" fill="url(#accent1)"/>
+  <text x="54" y="128" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">MEASURED TESTS</text>
+  <text x="54" y="164" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="28" font-weight="700">3850 -&gt; 3864</text>
+  <text x="234" y="164" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">+14</text>
+
+  <rect x="326" y="96" width="268" height="92" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
+  <rect x="326" y="96" width="268" height="5" rx="2" fill="url(#accent2)"/>
+  <text x="344" y="128" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">GOOGLE RECALL CLI</text>
+  <text x="344" y="164" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="26" font-weight="700">gemini -&gt; agy</text>
+  <text x="520" y="164" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">v1.6.1</text>
+
+  <rect x="616" y="96" width="268" height="92" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
+  <rect x="616" y="96" width="268" height="5" rx="2" fill="url(#accent3)"/>
+  <text x="634" y="128" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">AUTH PREFLIGHT</text>
+  <text x="634" y="164" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="26" font-weight="700">0 strikes</text>
+  <text x="760" y="164" fill="#a78bfa" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">exit 4 local</text>
+
+  <rect x="36" y="214" width="268" height="190" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
+  <text x="54" y="246" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">1. Auth &amp; Env Isolation</text>
+  <text x="54" y="276" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- agy login --status preflight</text>
+  <text x="54" y="300" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- KIT_AGY_HOME + slot isolation</text>
+  <text x="54" y="324" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- Scrub ANTIGRAVITY_*/AGY_*</text>
+  <text x="54" y="348" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- O_NOFOLLOW shadow soak log</text>
+  <text x="54" y="378" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">Zero Claude cred copies into Google</text>
+
+  <rect x="326" y="214" width="268" height="190" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
+  <text x="344" y="246" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">2. Recall &amp; Behave Adapters</text>
+  <text x="344" y="276" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- --mode plan --sandbox roFlags</text>
+  <text x="344" y="300" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- Piped stdin (zero -p collision)</text>
+  <text x="344" y="324" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- agyEvent step_index dedupe</text>
+  <text x="344" y="348" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- Google W13 spend extraction</text>
+  <text x="344" y="378" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">Zero cross-vendor stream fallback</text>
+
+  <rect x="616" y="214" width="268" height="190" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
+  <text x="634" y="246" fill="#a78bfa" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">3. Pinned CI Workflow</text>
+  <text x="634" y="276" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- Drop @google/gemini-cli</text>
+  <text x="634" y="300" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- https + proto-redir tarball</text>
+  <text x="634" y="324" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- 64-hex sha256sum -c gate</text>
+  <text x="634" y="348" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- Keep $HOME/.gemini bwrap deny</text>
+  <text x="634" y="378" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">Strict non-symlink agy_dir/agy</text>
+</svg>
