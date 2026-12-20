@@ -104,6 +104,7 @@ test('U1 core.md compact-ritual pointer and evidence-and-failures.md dual-horizo
 // why: guards rule:kit-standards - enforces byte-exact kit.mjs build parity for project/AGENTS.md, evidence-and-failures.md, and generated role-rule skills
 test('U1 kit.mjs build byte parity for tracked outputs', () => {
   const out = build({ kit: ROOT });
+  assert.match(out.get('project/AGENTS.md') || '', /5 Whys/, 'rebuilt project/AGENTS.md must carry the new 5 Whys clause');
   for (const rel of [
     'project/AGENTS.md',
     'project/standards/evidence-and-failures.md',

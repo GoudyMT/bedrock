@@ -20,7 +20,9 @@ test('U3 kit.config.json registers shadow-intake-152-model-downshift as shadow-o
 
 // why: guards rule:instruments-and-evals - catches graduation bar bypasses, NaN fail-open, and rollback regressions to Opus C=1
 test('U3 recall-downshift-shadow.mjs enforces graduation bars and fail-closed rollback to Opus C=1', async () => {
-  const m = await import('../scripts/recall-downshift-shadow.mjs');
+  const modUrl = new URL('../scripts/recall-downshift-shadow.mjs', import.meta.url);
+  assert.ok(fs.existsSync(modUrl), 'scripts/recall-downshift-shadow.mjs must exist');
+  const m = await import(modUrl);
   assert.equal(typeof m.computeAgreement, 'function');
   assert.equal(typeof m.evaluateGraduation, 'function');
   assert.equal(typeof m.replayTranscripts, 'function');
@@ -97,7 +99,9 @@ test('U3 recall-downshift-shadow.mjs enforces graduation bars and fail-closed ro
 
 // why: guards rule:security-standards - enforces <=400B pure ASCII, rowSha256, nlink===1, and refuses symlinks/secrets/latches in shadow JSONL
 test('U3 appendShadowRow enforces <=400B pure ASCII, rowSha256, nlink===1, and refuses symlinks/secrets/latches', async () => {
-  const m = await import('../scripts/recall-downshift-shadow.mjs');
+  const modUrl = new URL('../scripts/recall-downshift-shadow.mjs', import.meta.url);
+  assert.ok(fs.existsSync(modUrl), 'scripts/recall-downshift-shadow.mjs must exist');
+  const m = await import(modUrl);
   const tmp = kitTemp.makeTemp('u3-downshift-');
   try {
     const outPath = path.join(tmp, 'shadow', 'shadow-intake-152-model-downshift.jsonl');
