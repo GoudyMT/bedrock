@@ -1,0 +1,250 @@
+{
+  "version": "2.3.4",
+  "date": "2026-12-20",
+  "level": "patch",
+  "buildTitle": "Recall Wall-Clock",
+  "brand": "Bedrock",
+  "area": "Recall pooling, auth lock, workspace snapshots, and billable ledger",
+  "title": "fix: recall wall-clock pool, auth lock & snapshots (v2.3.4)",
+  "headline": "Adds single-flight recall credential refresh, flat worker pooling with AIMD backoff, 3x Golden Workspace Snapshots, fail-side-only curtailment, and billable-only quota reconciliation.",
+  "alignment": "Delivers Recall Wall-Clock Step 1 across 24 disjoint files with zero new dependencies, fail-closed auth and soak guards, and zero scoring divergence.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "card": {
+    "brief": "Bedrock v2.3.4 removes recall wall-clock stalls and phantom quota charges. It adds a single-flight auth lock, isolated kit-probes slots, flat worker pooling, 3x Golden Snapshots, and billable-only quota reconciliation.",
+    "areas": [
+      {
+        "title": "Single-Flight Auth Lock and Pool Soak Gate",
+        "what": "Adds a single-flight .credentials.lock pre-fan-out refresh with atomic tombstone recovery, ~/kit-probes/ cpSync user-kit slot helpers, and a 10-run shadow-intake-150-recall-pool graduation gate.",
+        "why": "Parallel arms previously copied expiring single-use refresh tokens and bare temp slots lacked kit-install.json, causing token races and local prompt blocks.",
+        "before": "Parallel arms raced on expiring OAuth refresh tokens and pooled slots ran in bare temp folders without kit-install.json.",
+        "after": "One locked pre-refresh rotates expiring tokens before fan-out, every kit slot carries kit-install.json, and concurrency stays at C=4 in shadow until 10 clean soak runs and owner approval.",
+        "impact": "Eliminates OAuth refresh races and local prompt blocks while keeping rollback fail-closed with null script-writable latches."
+      },
+      {
+        "title": "6-Arm Sweep Lock, Flat Pool, and Overlapped Scorers",
+        "what": "Fixes SECOND_SWEEP_LOCK to lock after 6 arms, exempts release base arms from candidate HEAD_BURN_CAP, raises POOL_CONCURRENCY_MAX to 8 with AIMD backoff, and adds overlapped blind scorers.",
+        "why": "A single-arm sweep lock blocked run 2 of 5 on the first sweep, base runs burned candidate quota caps, and serial scoring waited for all arms to finish.",
+        "before": "Completing one arm locked the next arm via SECOND_SWEEP_LOCK, base runs consumed candidate burn cap, and scoring waited for full sweep completion.",
+        "after": "Sweeps track all 6 arms before locking, release base arms stay exempt from candidate burn caps, and completed arms stream into blind scorers with Tier-0-first fail-side-only curtailment.",
+        "impact": "Unblocks full 5-run sweeps, protects candidate quota caps, and cuts wall-clock time with zero scoring divergence."
+      },
+      {
+        "title": "Golden Workspace Snapshots and Billable-Only Ledger",
+        "what": "Builds 3x Golden Workspace Snapshots cloned via cpSync with per-clone kit-guard propagation, wires async runScenariosPool with fatal abort, and reconciles quota to billable-only calls.",
+        "why": "Reinstalling the kit 187 times wasted minutes of cold start, synchronous spawns serialized the pool, and blocked hook banners booked phantom calls and tripped breakers.",
+        "before": "Behaviour runs ran kit install 187 times serially, saved blocked hook banners as answers, and struck the breaker on zero-spawn or auth-expiry faults.",
+        "after": "Three golden snapshots clone per scenario with full guard parity, async pool workers abort immediately on fatal faults, and non-answers exit 4 with zero quota booking and zero breaker strikes.",
+        "impact": "Cuts behaviour setup overhead from 187 installs to 3 and keeps the shared quota ledger accurate."
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Test count",
+        "before": 3833,
+        "after": 3850,
+        "unit": "tests",
+        "basis": "measured",
+        "source": "draft-counts receipt"
+      },
+      {
+        "name": "Pool concurrency ceiling",
+        "before": 6,
+        "after": 8,
+        "unit": "slots",
+        "basis": "measured",
+        "source": "recall-pool-ledger parity tests"
+      },
+      {
+        "name": "Behaviour kit installs per sweep",
+        "before": 187,
+        "after": 3,
+        "unit": "installs",
+        "basis": "measured",
+        "source": "recall-behave-snapshots tests"
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: Bedrock v2.3.4 Recall Wall-Clock overview across auth lock, flat pool, golden snapshots, and billable ledger",
+        "src": "https://github.com/GoudyMT/bedrock/raw/757332c780e7c35a84c5de2a35d77d0dad433105/docs/visuals/v2.3.4-patch-overview.svg",
+        "look": "Summarizes the single-flight auth lock, soak-gated C=4 to C=8 pool, 3x Golden Workspace Snapshots, and billable-only quota ledger shipped in v2.3.4."
+      }
+    ]
+  },
+  "items": [
+    {
+      "id": "recall-auth-lock-slots-and-pool-soak-gate",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds single-flight `.credentials.lock` refresh, `~/kit-probes/` `cpSync` slots, 3x Golden Workspace Snapshots with `kit-guard` propagation, overlapped blind scorers, and the `shadow-intake-150-recall-pool` soak gate.",
+      "evidence": "scripts/recall-auth.mjs, scripts/recall-arms.mjs, scripts/recall-gate.mjs, kit.config.json, scripts/recall-score.mjs, scripts/recall-behave.mjs",
+      "where": "Recall auth, arm slots, soak gate, scorer, and behaviour snapshots",
+      "before": "Parallel arms raced on expiring OAuth refresh tokens, pooled slots ran in bare temp directories without kit-install.json, behaviour runs reinstalled the kit 187 times, and no pool soak gate existed",
+      "after": "Single-flight .credentials.lock rotates expiring tokens before fan-out, ~/kit-probes/ cpSync slots carry kit-install.json, 3x Golden Workspace Snapshots propagate kit-guard records, and a 10-run soak gates C=4 to C=8 graduation",
+      "tests": [
+        "tests/recall-auth.test.mjs::U1 recall-auth singleFlightRefreshCredentials serializes <60m refresh, writes back atomically, and fails closed on link or refresh error",
+        "tests/recall-arms.test.mjs::U1 recall-arms createKitProbeSlot clones user-kit slot under kit-probes and refuses bare tmpdir or missing kit-install.json",
+        "tests/recall-pool-soak.test.mjs::U1 evaluateRecallPoolSoak gates C=4->C=8 on n>=10 clean + C1..C5 + ownerApproved and rolls back to C=1",
+        "tests/recall-behave-snapshots.test.mjs::U3 P5: 3x Golden Workspace Snapshots (cand/base/control) clone cleanly via cpSync with zero cross-scenario bleed and cleanup"
+      ]
+    },
+    {
+      "id": "flat-pool-aimd-and-fail-side-curtailment",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Raises `POOL_CONCURRENCY_MAX` to 8 (soak-gated to `C=4` in shadow), wires async `runScenariosPool` with `AIMD` `8->4->2->1` backoff, schedules Tier-0 items first with fail-side curtailment, and adds `--only`/`--just` planners.",
+      "evidence": "scripts/recall.mjs, scripts/recall-score.mjs, scripts/recall-behave.mjs, kit.config.json",
+      "where": "Wording and behaviour recall pools",
+      "before": "Pool ceiling sat at 6, recall-behave ran synchronously in main(), and no Tier-0-first fail-side curtailment or overlapped scorer streaming existed",
+      "after": "Wording and behaviour pools run asynchronously with AIMD 8->4->2->1 backoff, Tier-0-first ordering, fail-side-only exact curtailment, and overlapped blind scorer streaming",
+      "tests": [
+        "tests/recall-pool-ledger.test.mjs::U2 P1/P2: flat M/G/C pool C=8, AIMD 8->4->2->1, ~/kit-probes/ cpSync slots carrying kit-install.json, and model-agnostic worker",
+        "tests/recall-pool-ledger.test.mjs::U2 P4: orderQuestionsTier0First, fail-side-only curtailment (t0_fails>=3, 0% div), and planAutoOnlyRerun",
+        "tests/recall-behave-snapshots.test.mjs::U3 P2: runScenariosPool supports C=8 post-soak, AIMD 8->4->2->1 on 429, model-agnostic worker, and mandatory removeProbeFn"
+      ]
+    },
+    {
+      "id": "six-arm-sweep-lock-and-billable-ledger",
+      "kind": "fixed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Fixes `SECOND_SWEEP_LOCK` to engage after 6 arms, exempts release base arms from `HEAD_BURN_CAP`, rejects blocked banners as non-answers (exit 4), reconciles billable-only quota with 0 strikes on 0-spawn/auth expiry, and fixes ESM await.",
+      "evidence": "scripts/recall.mjs, scripts/recall-behave.mjs, scripts/recall-gate.mjs",
+      "where": "Shared quota ledger, sweep lock, and error handling",
+      "before": "Completing 1 arm locked cand-2 via SECOND_SWEEP_LOCK, base arms burned candidate HEAD_BURN_CAP, blocked hook banners booked phantom calls and struck the breaker, and top-level await deadlocked on circular import",
+      "after": "SECOND_SWEEP_LOCK tracks 6 distinct arms, release base arms stay exempt from candidate burn cap, blocked banners exit 4 with 0 booking and 0 strikes, and main() runs without top-level await deadlock",
+      "tests": [
+        "tests/recall-pool-ledger.test.mjs::U2 P0: SECOND_SWEEP_LOCK engages only after 6 completed arms and base arms are exempt from HEAD_BURN_CAP",
+        "tests/recall-pool-ledger.test.mjs::U2 P6: rejects Full stop:/Blocked: non-answers exit 4, billable-only reconcile, and 0 strikes on 0-spawn/auth expiry",
+        "tests/recall-behave-snapshots.test.mjs::U3 R1 P0: cloneGoldenSnapshot copies guardDir, cleanup forgets snapshot, pool aborts on hookFault, and runScenarioAsync runs concurrently"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Keep recallPool concurrency at C=4 in shadow until 10 clean soak runs",
+      "why": "Graduating to C=8 requires 10 clean soak runs with zero races, blocks, phantom calls, or leaks plus owner yes."
+    },
+    {
+      "decision": "Allow fail-side-only exact curtailment and forbid pass-side curtailment",
+      "why": "Curtailing only after 3 Tier-0 or floor failures preserves 0.0000% scoring divergence while keeping full 5-run medians on every passing candidate."
+    },
+    {
+      "decision": "Keep rollbackLatchPath strictly null on the pool soak gate",
+      "why": "Zero script-writable rollback latches ensures rollback stays strictly under owner control via evt-0418-recall-rollback.json or git revert."
+    }
+  ],
+  "verification": [
+    "Retest commits: retest: a024e82 raise pool concurrency cap to 8 and exempt 0-spawn/auth strikes; retest: ef494ef align why rule refs and top-level concurrency assertions.",
+    "`scripts/test-integrity.mjs`, `scripts/word-check.mjs`, `scripts/order-lint.mjs`, `scripts/coherence-audit.mjs`, and `scripts/verify.mjs --ci-parity` passed cleanly.",
+    "Draft PR #99 full 8-shard GitHub Actions unit tests, Windows tests, install checks, strict test checks, and CodeQL passed cleanly."
+  ],
+  "upgrading": "Run `install user` from the tagged `v2.3.4` release copy first, then `install project` in each project to pick up v2.3.4.",
+  "limits": "Windows lacks `O_NOFOLLOW`/`openat`, so regular-file and hardlink checks guard soak logs; C=8 graduation stays off until the 10-run soak clears with owner approval.",
+  "tests": {
+    "before": 3833,
+    "after": 3850,
+    "flips": "targeted suites pass locally; CI runs the full 8-shard matrix"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.3.4 adds single-flight recall auth locks, flat worker pooling with AIMD backoff, 3x Golden Workspace Snapshots, and billable-only quota reconciliation.",
+    "items": [
+      "Single-flight .credentials.lock pre-fan-out refresh with atomic tombstone recovery, ~/kit-probes/ cpSync user-kit slots, and a 10-run shadow-intake-150-recall-pool soak gate.",
+      "6-arm SECOND_SWEEP_LOCK fix, release base-arm HEAD_BURN_CAP exemption, C=4/8 flat worker pool with AIMD 8->4->2->1 backoff, and overlapped blind scorers.",
+      "3x Golden Workspace Snapshots with per-clone kit-guard propagation, async behaviour pooling with fatal abort, and billable-only quota reconciliation with zero strikes on 0-spawn or auth expiry."
+    ],
+    "safety": "Zero new dependencies, null script-writable rollback latches, regular-file soak logs with SHA-256 verification, and fail-closed auth and guard propagation.",
+    "visualCaption": "Overview of Bedrock v2.3.4 single-flight auth lock, soak-gated worker pool, 3x Golden Workspace Snapshots, and billable-only quota ledger."
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive)",
+    "commit": "757332c780e7c35a84c5de2a35d77d0dad433105",
+    "report": "reports/sweeps/2026-12-20-v2.3.4.md",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Soak logs redact secrets, enforce 400 B pure ASCII regular-file checks with SHA-256 verification, and refuse symlinks, junctions, and hardlinks; child envs never carry OAuth tokens."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; pure Node built-ins only; standalone recall-gate compatibility verified."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across scripts, docs, visuals, and tests; licenses unchanged."
+      },
+      {
+        "name": "Code security",
+        "result": "All high security findings from the multi-family Aligned-2R sweep closed across a47d1d94, fca3c87f, and e18e421d."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "Single-flight refresh, 6-arm sweep lock, AIMD backoff, golden snapshot guard propagation, and billable-only reconciliation pinned by 17 new tests."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 4,
+      "medium": 0,
+      "low": 0
+    },
+    "fixes": [
+      {
+        "id": "fix-H1",
+        "finding": "H1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Count HTTPS turns in billableCalls so paid HTTPS runs never reconcile to zero quota",
+        "commit": "a47d1d94",
+        "test": "tests/recall-pool-ledger.test.mjs::U2 P6: rejects Full stop:/Blocked: non-answers exit 4, billable-only reconcile, and 0 strikes on 0-spawn/auth expiry"
+      },
+      {
+        "id": "fix-H2",
+        "finding": "H2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Propagate kit-guard records on Golden Workspace Snapshot clones and delete snapshot before forget cleanup",
+        "commit": "a47d1d94",
+        "test": "tests/recall-behave-snapshots.test.mjs::U3 R1 P0: cloneGoldenSnapshot copies guardDir, cleanup forgets snapshot, pool aborts on hookFault, and runScenarioAsync runs concurrently"
+      },
+      {
+        "id": "fix-H3",
+        "finding": "H3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Abort runScenariosPool immediately on fatal hookFault/auth/blocked errors and prioritize fatal error reporting",
+        "commit": "a47d1d94",
+        "test": "tests/recall-behave-snapshots.test.mjs::U3 R1 P0: cloneGoldenSnapshot copies guardDir, cleanup forgets snapshot, pool aborts on hookFault, and runScenarioAsync runs concurrently"
+      },
+      {
+        "id": "fix-H4",
+        "finding": "H4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Harden stale .credentials.lock tombstone rename, nonce ownership, post-refresh expiry check, and SHA-256 soak verification",
+        "commit": "a47d1d94",
+        "test": "tests/recall-pool-soak.test.mjs::U1 evaluateRecallPoolSoak gates C=4->C=8 on n>=10 clean + C1..C5 + ownerApproved and rolls back to C=1"
+      }
+    ],
+    "deferred": [
+      "verifyPoolRowSha256 fallback when synthetic test rows omit the `at` field (low risk; both production callers pass `ownerApproved: false`)",
+      "Step 2 orchestrator library exports (`overlapBlindScorers`, `shouldCurtail*`, `planAuto*`) reserved for Step 2 wiring"
+    ]
+  }
+}

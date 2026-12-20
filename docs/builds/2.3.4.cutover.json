@@ -1,0 +1,10 @@
+{
+  "version": "2.3.4",
+  "defaultFlips": [],
+  "deprecatedFlags": [],
+  "requiredCmdUpdates": [
+    "Install user from the tagged v2.3.4 release copy to pick up the updated recallPool config and single-flight auth lock",
+    "Run the 10-run shadow-intake-150-recall-pool soak at C=4 shadow concurrency before any owner-approved graduation to C=8"
+  ],
+  "noDefaultFlipReason": "All v2.3.4 changes keep prior user-facing defaults intact: recallPool starts in shadow mode at C=4 concurrency (graduating to C=8 only after 10 clean soak runs, C1..C5 canaries, and explicit owner approval), rollbackLatchPath remains null, and recall scoring keeps deep-tier 5/5 defaults with zero pass-side curtailment."
+}
