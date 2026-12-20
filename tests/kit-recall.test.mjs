@@ -3320,3 +3320,76 @@ test('V235 Sweep R1 recall.mjs: R2-a cpSync filter, R2-c scrubRecallEnv, KIT_AGY
   assert.equal(row.toolInfoObserved, false, 'H1: wording recall does not fabricate toolInfoObserved: true');
   assert.equal(row.w13Coverage, 0, 'H1: soak row records real w13Coverage');
 });
+
+// why: guards rule:instruments-and-evals - catches EVT-0547 regressions in needsAnthropicBehave 24-case scope table and recordSweep && !noKit cand-5 lock
+test('U2 EVT-0547: needsAnthropicBehave 24-case scope table and recordSweep && !noKit cand-5 lock', async () => {
+  const m = await import('../scripts/recall.mjs');
+  assert.equal(typeof m.needsAnthropicBehave, 'function', 'recall.mjs exports needsAnthropicBehave');
+
+  const allowCases = [
+    ['rules/core.md'],
+    ['rules\\_parts\\agents-head.md'],
+    ['project/AGENTS.md'],
+    ['project\\standards\\evidence-and-failures.md'],
+    ['user/skills/closeout/SKILL.md'],
+    ['user/agents/checker.md'],
+    ['AGENTS.md'],
+    ['agents.md'],
+    ['CLAUDE.md'],
+    ['kit.config.json'],
+    ['scripts/recall-behave.mjs'],
+    ['scripts/recall.mjs'],
+  ];
+  for (const diff of allowCases) {
+    assert.equal(m.needsAnthropicBehave(diff), true, `allow case must trigger behave: ${JSON.stringify(diff)}`);
+  }
+
+  const denyCases = [
+    [],
+    ['docs/rules-notes.md'],
+    ['subdir/AGENTS.md'],
+    ['subdir/CLAUDE.md'],
+    ['tests/kit-recall.test.mjs'],
+    ['.github/workflows/ci.yml'],
+    ['README.md'],
+    ['CHANGELOG.md'],
+    ['VERSION'],
+    ['docs/builds/2.3.6.json'],
+    ['docs/visuals/v2.3.6-patch-overview.svg'],
+    ['scripts/build-record.mjs'],
+  ];
+  for (const diff of denyCases) {
+    assert.equal(m.needsAnthropicBehave(diff), false, `deny case must skip behave: ${JSON.stringify(diff)}`);
+  }
+
+  // Non-GRADED diff still passes checkGate without altering GRADED
+  const gateRes = m.checkGate({ changed: ['docs/rules-notes.md'], added: [], brief: 1, keys: 1 });
+  assert.equal(gateRes.ok, true, 'non-GRADED diff stays unblocked in checkGate');
+
+  // recordSweep && !noKit: control arm excluded from SWEEP_MIN_ARMS (6), cand-5 stays unlocked, genuine 2nd sweep after 6 kit arms still locks
+  const src = fs.readFileSync(new URL('../scripts/recall.mjs', import.meta.url), 'utf8');
+  assert.match(src, /if\s*\(booked\s*&&\s*common\s*&&\s*head\s*&&\s*fullSweep\s*&&\s*treeHash\s*&&\s*!noKit\)/, 'recordSweep must guard with && !noKit');
+
+  const common = makeTemp('evt0547-sweep-');
+  const treeHash = 'a'.repeat(64);
+  const arms = [
+    { arm: 'control', noKit: true },
+    { arm: 'cues-off', noKit: false },
+    { arm: 'cand-1', noKit: false },
+    { arm: 'cand-2', noKit: false },
+    { arm: 'cand-3', noKit: false },
+    { arm: 'cand-4', noKit: false },
+  ];
+  for (const a of arms) {
+    if (!a.noKit) m.recordSweep(common, { gradedTreeHash: treeHash, runId: `r-${a.arm}`, arm: a.arm, completedArms: 1 });
+  }
+  // 5 kit arms recorded (control skipped): cand-5 (6th kit arm) is NOT blocked by SECOND_SWEEP_LOCK
+  const before6 = m.reserveQuota(common, { plannedCalls: 1, headSha: 'b'.repeat(40), gradedTreeHash: treeHash, fullSweep: true, arm: 'cand-5' });
+  assert.equal(before6.ok, true, '5 kit arms + 1 skipped control must NOT lock cand-5');
+
+  // 6th kit arm completes the first sweep; a genuine 2nd sweep after 6 kit arms STILL locks
+  m.recordSweep(common, { gradedTreeHash: treeHash, runId: 'r-cand-5', arm: 'cand-5', completedArms: 1 });
+  const after6 = m.reserveQuota(common, { plannedCalls: 1, headSha: 'b'.repeat(40), gradedTreeHash: treeHash, fullSweep: true, arm: 'cand-6' });
+  assert.equal(after6.ok, false, 'genuine 2nd sweep after 6 kit arms must still lock');
+  assert.equal(after6.code, 'SECOND_SWEEP_LOCK', 'lock code must be SECOND_SWEEP_LOCK');
+});
