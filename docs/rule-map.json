@@ -629,6 +629,7 @@
     "tests/recall-auth.test.mjs",
     "tests/recall-behave.test.mjs",
     "tests/recall-ci.test.mjs",
+    "tests/recall-pool-soak.test.mjs",
     "tests/resume-packet.test.mjs",
     "tests/spof20-core.test.mjs",
     "tests/sweep-s2-hardening.test.mjs",

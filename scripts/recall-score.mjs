@@ -193,7 +193,7 @@ export function createBlindScorerWorker({ provider = 'anthropic', model = SCORER
 }
 
 /**
- * Intake #150 P2: Overlapped blind scorers — streams each completed arm into blind Opus K198
+ * Intake #150 P2: Overlapped blind scorers -- streams each completed arm into blind Opus K198
  * scorers immediately as arms finish instead of waiting for all arms to complete.
  */
 export async function overlapBlindScorers({ armStream, scorers, concurrency = SCORERS, onScored = null } = {}) {
