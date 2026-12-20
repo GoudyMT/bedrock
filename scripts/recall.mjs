@@ -474,12 +474,17 @@ export function readQuota(commonDir) {
  * Returns:
  *     { ok, code, used, planned, cap, detail }
  */
-export function quotaDecision({ ledger, plannedCalls, headSha, runnerHash = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false } = {}) {
+export function quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash = null, runnerHash = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false, secondSweepApproved = false, fullSweep = true, isTTY = false, env = process.env } = {}) {
   const planned = Number(plannedCalls);
   const recentCalls = (ledger?.calls || []).filter((c) => c.at > nowMs - DAY && c.at <= nowMs);
   const used = recentCalls.reduce((n, c) => n + c.n, 0);
   const headUsed = headSha ? recentCalls.filter((c) => c.headSha === headSha).reduce((n, c) => n + c.n, 0) : 0;
-  const base = { used, headUsed, planned, cap: DAY_CAP, headCap: HEAD_BURN_CAP, allowSeniorProbe: !!allowSeniorProbe };
+  // S0 (NG #301): key HEAD_BURN_CAP on gradedTreeHash when supplied so empty-commit headSha bumps cannot bypass it.
+  const treeUsed = gradedTreeHash
+    ? recentCalls.filter((c) => c.gradedTreeHash === gradedTreeHash).reduce((n, c) => n + c.n, 0)
+    : 0;
+  const effectiveBurnUsed = gradedTreeHash ? Math.max(headUsed, treeUsed) : headUsed;
+  const base = { used, headUsed, treeUsed, planned, cap: DAY_CAP, headCap: HEAD_BURN_CAP, allowSeniorProbe: !!allowSeniorProbe };
   if (!(Number.isInteger(planned) && planned >= 0)) return { ...base, ok: false, code: 'PLANNED', detail: 'the planned call count is not a whole number' };
   if ((ledger?.failedHeads || []).includes(headSha)) return { ...base, ok: false, code: 'BREAKER', detail: `a run on ${String(headSha).slice(0, 7)} failed: the owner resets it at a local terminal (node scripts/recall.mjs quota-reset)` };
   if (headSha) {
@@ -497,8 +502,17 @@ export function quotaDecision({ ledger, plannedCalls, headSha, runnerHash = null
       return { ...base, ok: false, code: 'BREAKER', detail: `a run on (${String(headSha).slice(0, 7)}, ${String(runnerHash).slice(0, 8)}) already failed: fix the harness or reset via quota-reset` };
     }
   }
-  if (headSha && headUsed + planned > HEAD_BURN_CAP) {
-    return { ...base, ok: false, code: 'HEAD_BURN_CAP', detail: `${headUsed} calls on ${String(headSha).slice(0, 7)} in the last 24h plus ${planned} planned exceeds HEAD_BURN_CAP (${HEAD_BURN_CAP})` };
+  if ((gradedTreeHash || headSha) && effectiveBurnUsed + planned > HEAD_BURN_CAP) {
+    const labelRef = gradedTreeHash ? `tree ${String(gradedTreeHash).slice(0, 8)}` : String(headSha).slice(0, 7);
+    return { ...base, ok: false, code: 'HEAD_BURN_CAP', detail: `${effectiveBurnUsed} calls on ${labelRef} in the last 24h plus ${planned} planned exceeds HEAD_BURN_CAP (${HEAD_BURN_CAP})` };
+  }
+  // S0 (NG #301): 1-sweep lock on gradedTreeHash; any 2nd full sweep requires owner local-TTY confirmation.
+  if (fullSweep && gradedTreeHash && Array.isArray(ledger?.sweeps) && ledger.sweeps.some((s) => s && s.gradedTreeHash === gradedTreeHash)) {
+    const hasAgent = AGENT_ENV.some((k) => Object.keys(env || {}).some((n) => n.toUpperCase() === k && env[n]));
+    const ownerOk = isTTY === true && secondSweepApproved === true && !hasAgent;
+    if (!ownerOk) {
+      return { ...base, ok: false, code: 'SECOND_SWEEP_LOCK', detail: `tree ${String(gradedTreeHash).slice(0, 8)} already had 1 full sweep: owner local-TTY approval is required for a 2nd sweep` };
+    }
   }
   if (used + planned > DAY_CAP) return { ...base, ok: false, code: 'DAY_CAP', detail: `${used} calls in the last 24 hours and ${planned} planned is over the cap of ${DAY_CAP}` };
   return { ...base, ok: true, code: null, detail: `${used} + ${planned} of ${DAY_CAP} calls` };
@@ -522,6 +536,7 @@ export function resetQuotaBreaker({ ledger, headSha, isTTY = false, env = proces
       failedHeads: (ledger?.failedHeads || []).filter((h) => h !== headSha),
       ...(Array.isArray(ledger?.failedRuns) ? { failedRuns: ledger.failedRuns.filter((f) => f && f.headSha !== headSha) } : {}),
       ...(Array.isArray(ledger?.transientRetries) ? { transientRetries: ledger.transientRetries.filter((t) => t && t.headSha !== headSha) } : {}),
+      ...(Array.isArray(ledger?.sweeps) ? { sweeps: [] } : {}),
     },
   };
 }
@@ -619,15 +634,24 @@ export function recordQuota(commonDir, change, nowMs = Date.now()) {
  * Returns:
  *     quotaDecision's result; the calls are booked only when ok
  */
-export function reserveQuota(commonDir, { plannedCalls, headSha, runnerHash = null, runId = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false } = {}) {
+export function reserveQuota(commonDir, { plannedCalls, headSha, gradedTreeHash = null, runnerHash = null, runId = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false, secondSweepApproved = false, fullSweep = true, isTTY = false, env = process.env } = {}) {
   let decision = null;
   recordQuota(commonDir, (ledger) => {
-    decision = quotaDecision({ ledger, plannedCalls, headSha, runnerHash, nowMs, allowSeniorProbe, breakerRollback });
+    decision = quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash, runnerHash, nowMs, allowSeniorProbe, breakerRollback, secondSweepApproved, fullSweep, isTTY, env });
     if (!decision.ok) return null;
-    const entry = { at: nowMs, n: Number(plannedCalls), ...(headSha ? { headSha } : {}), ...(runId ? { runId } : {}) };
+    const entry = { at: nowMs, n: Number(plannedCalls), ...(headSha ? { headSha } : {}), ...(gradedTreeHash ? { gradedTreeHash } : {}), ...(runId ? { runId } : {}) };
     return { ...ledger, calls: [...ledger.calls, entry] };
   });
   return { ...decision, ...(runId ? { runId } : {}) };
+}
+
+/** Records a completed sweep for a gradedTreeHash so the 1-sweep lock applies across empty commits. */
+export function recordSweep(commonDir, { gradedTreeHash, runId = null, nowMs = Date.now() } = {}) {
+  if (!commonDir || !/^[0-9a-f]{64}$/.test(String(gradedTreeHash || ''))) return null;
+  return recordQuota(commonDir, (ledger) => {
+    const sweeps = Array.isArray(ledger.sweeps) ? ledger.sweeps : [];
+    return { ...ledger, sweeps: [...sweeps, { gradedTreeHash, at: nowMs, ...(runId ? { runId } : {}) }] };
+  }, nowMs);
 }
 
 /** Intake #133 M6: reconciles a booked run entry to monotonic actualSpawnedCalls on caught exit (SIGKILL keeps booking). */
@@ -1207,6 +1231,7 @@ export function parseRunArgs(argv) {
     return v;
   };
   const allowSeniorProbe = takeFlag('--allow-senior-probe');
+  const secondSweep = takeFlag('--second-sweep');
   const resume = takeFlag('--resume');
   const outDirRaw = takeValue('--out-dir');
   const transportRaw = takeValue('--transport');
@@ -1236,6 +1261,7 @@ export function parseRunArgs(argv) {
     noKit,
     ...(only ? { only } : {}),
     ...(allowSeniorProbe ? { allowSeniorProbe } : {}),
+    ...(secondSweep ? { secondSweep } : {}),
     ...(resume ? { resume } : {}),
     ...(outDirRaw !== undefined ? { outDir: path.resolve(outDirRaw) } : {}),
     ...(transportRaw !== undefined ? { transport: transportRaw } : {}),
@@ -2265,7 +2291,7 @@ function resetLatchCli(kind) {
 }
 
 async function main(argv) {
-  const { label, kitDir, noKit, only, allowSeniorProbe, resume = false, outDir = OUT_DIR, concurrency, transport } = parseRunArgs(argv);
+  const { label, kitDir, noKit, only, allowSeniorProbe, secondSweep = false, resume = false, outDir = OUT_DIR, concurrency, transport } = parseRunArgs(argv);
   refuseOverCap(kitDir, noKit);
   // Pillar 5 + Intake #133 M1/M2/M3/M6/M7 + EVT-0418 latches in the git common folder.
   const common = gitCommonDir(KIT);
@@ -2278,6 +2304,8 @@ async function main(argv) {
   let head = '';
   let runId = null;
   let rHash = null;
+  let treeHash = null;
+  let fullSweep = false;
   let seat = null;
   let effectiveTransport = 'cli';
   let httpsSelection = null;
@@ -2397,11 +2425,19 @@ async function main(argv) {
       rHash = runnerTreeHash(KIT);
       const bLatch = inspectBreakerRollbackLatch(breakerRollbackPath);
       if (bLatch.hookFault) hookFaultExit(bLatch.error);
-      const planned = (only ? only.length : questionCount(text, currentVersion(text))) + (effectiveTransport === 'https' ? 1 : 0);
+      const totalQ = questionCount(text, currentVersion(text));
+      fullSweep = !noKit && (!only || only.length >= totalQ);
+      const planned = (only ? only.length : totalQ) + (effectiveTransport === 'https' ? 1 : 0);
+      try {
+        treeHash = gradedTreeHash(head, { cwd: noKit ? KIT : kit });
+      } catch (e) {
+        if (fullSweep) throw new Error(`graded tree hash failed for full sweep (fail-closed): ${e.message}`);
+        treeHash = null;
+      }
       runId = `w-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
       let d;
       try {
-        d = reserveQuota(common, { plannedCalls: planned, headSha: head, runnerHash: rHash, runId, nowMs: Date.now(), allowSeniorProbe, breakerRollback: bLatch.strictOneStrike });
+        d = reserveQuota(common, { plannedCalls: planned, headSha: head, gradedTreeHash: treeHash, runnerHash: rHash, runId, nowMs: Date.now(), allowSeniorProbe, breakerRollback: bLatch.strictOneStrike, secondSweepApproved: secondSweep, fullSweep, isTTY: !!(process.stdin.isTTY && process.stdout.isTTY), env: process.env });
       } catch (e) {
         if (e.hookFault) hookFaultExit(e.message);
         throw e;
@@ -2542,6 +2578,9 @@ async function main(argv) {
       out = recallRun({ label, kitDir, noKit, home, osHome: os.homedir(), env: process.env, text, when: new Date().toISOString(), outDir, run, kitTools, only, rollbackPath, resume, onSpawn: () => { spawnedCalls += 1; } });
     }
     if (booked && common && runId) reconcileQuotaCalls(common, { runId, actualSpawnedCalls: spawnedCalls });
+    if (booked && common && head && fullSweep && treeHash) {
+      try { recordSweep(common, { gradedTreeHash: treeHash, runId }); } catch { /* best-effort sweep lock */ }
+    }
     console.log(`saved ${out}`);
   } catch (e) {
     if (booked && common && runId) {
@@ -2606,6 +2645,294 @@ async function main(argv) {
 }
 
 // Paths compared after links: run through a junction, the script must still run, not exit 0 having done nothing (S18-2).
+// --- S0..S3 / W13 direct recall spend, fail-closed diff-scoping, and Arm 4-Split 50/50 Neon/Opus ---
+export const RECALL_SPEND_DIR = '.kit-telemetry';
+export const RECALL_SPEND_FILE = 'recall-spend.jsonl';
+export const RECALL_SPEND_MAX_BYTES = 400;
+export const CORE_UNSCOPED_RE = /(?:^|[\\/])(?:core\.md|AGENTS\.md|cues\.json|scripts[\\/]recall[^\\/]*\.mjs)$/i;
+
+export function defaultRecallSpendPath(homeDir = os.homedir()) {
+  return path.join(homeDir, RECALL_SPEND_DIR, RECALL_SPEND_FILE);
+}
+
+// Synchronous read-only loader for user/kit-hooks/prices.cjs via static createRequire(import.meta.url).
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+function computeSpendUsdSync({ model, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }) {
+  try {
+    const prices = require('../user/kit-hooks/prices.cjs');
+    if (prices && typeof prices.dollars === 'function') {
+      const val = prices.dollars({
+        input_tokens: inputTokens,
+        output_tokens: outputTokens,
+        cache_read_input_tokens: cacheReadTokens,
+        cache_creation_input_tokens: cacheWriteTokens,
+      }, model);
+      if (Number.isFinite(val)) return { ok: true, usd: Number(val.toFixed(6)) };
+    }
+  } catch { /* fall through to explicit error */ }
+  return { ok: false, reason: 'prices-unavailable' };
+}
+
+function hasRecallSecretValue(value) {
+  const s = String(value ?? '');
+  for (const re of RECALL_SHADOW_SECRET_PATTERNS) {
+    re.lastIndex = 0;
+    if (re.test(s)) return true;
+  }
+  return false;
+}
+
+/**
+ * Builds and validates one W13 direct recall spend row (<= 400 B pure ASCII + rowSha256, zero secrets).
+ * Survives deleted worktrees and recall-arms.mjs clones when written to ~/.kit-telemetry/recall-spend.jsonl.
+ */
+export function buildRecallSpendRow({
+  at = new Date().toISOString(),
+  sessionId = '',
+  provider = 'anthropic',
+  model = RECALL_MODEL,
+  arm = 'cand',
+  inputTokens = 0,
+  outputTokens = 0,
+  cacheReadTokens = 0,
+  cacheWriteTokens = 0,
+  usd = undefined,
+  source = 'recall',
+} = {}) {
+  const nonNegInt = (v) => Math.max(0, Math.trunc(Number(v) || 0));
+  const inTok = nonNegInt(inputTokens);
+  const outTok = nonNegInt(outputTokens);
+  const crTok = nonNegInt(cacheReadTokens);
+  const cwTok = nonNegInt(cacheWriteTokens);
+  const fields = { at: String(at ?? ''), sessionId: String(sessionId ?? ''), provider: String(provider ?? ''), model: String(model ?? ''), arm: String(arm ?? ''), source: String(source ?? '') };
+  for (const [k, v] of Object.entries(fields)) {
+    if (!v && k === 'sessionId') return { ok: false, hookFault: false, error: 'missing sessionId' };
+    if (/[^\x20-\x7e]/.test(v)) return { ok: false, hookFault: false, error: `non-ASCII in ${k}` };
+    if (hasRecallSecretValue(v)) return { ok: false, hookFault: true, error: `secret value denied in ${k}` };
+  }
+  let finalUsd;
+  if (usd === undefined) {
+    const priced = computeSpendUsdSync({ model: fields.model, inputTokens: inTok, outputTokens: outTok, cacheReadTokens: crTok, cacheWriteTokens: cwTok });
+    if (!priced.ok) return { ok: false, hookFault: false, reason: priced.reason, error: priced.reason };
+    finalUsd = priced.usd;
+  } else {
+    finalUsd = Math.max(0, Number((Number(usd) || 0).toFixed(6)));
+  }
+  const body = {
+    at: fields.at,
+    sessionId: fields.sessionId,
+    provider: fields.provider,
+    model: fields.model,
+    arm: fields.arm,
+    inputTokens: inTok,
+    outputTokens: outTok,
+    cacheReadTokens: crTok,
+    cacheWriteTokens: cwTok,
+    usd: finalUsd,
+    source: fields.source,
+  };
+  const canon = {};
+  for (const k of Object.keys(body).sort()) canon[k] = body[k];
+  const rowSha256 = crypto.createHash('sha256').update(JSON.stringify(canon)).digest('hex');
+  const row = { ...body, rowSha256 };
+  const line = JSON.stringify(row);
+  const bytes = Buffer.byteLength(line, 'utf8');
+  if (/[^\x20-\x7e]/.test(line)) return { ok: false, hookFault: false, error: 'spend row is not pure ASCII' };
+  if (bytes > RECALL_SPEND_MAX_BYTES) return { ok: false, hookFault: false, error: `spend row ${bytes} B exceeds ${RECALL_SPEND_MAX_BYTES} B` };
+  return { ok: true, row, line, bytes };
+}
+
+function withSpendLock(lockFile, fn) {
+  const mine = { pid: process.pid, token: crypto.randomBytes(8).toString('hex'), at: new Date().toISOString() };
+  const alive = (pid) => { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+  const deadline = Date.now() + QUOTA_LOCK_TIMEOUT_MS;
+  for (;;) {
+    try {
+      const fd = fs.openSync(lockFile, 'wx', 0o600);
+      try { fs.writeSync(fd, JSON.stringify(mine)); } finally { fs.closeSync(fd); }
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw Object.assign(new Error(`spend lock cannot be taken (${e.code || 'error'})`), { exitCode: 2, hookFault: true });
+      const st = (() => { try { return fs.lstatSync(lockFile); } catch { return null; } })();
+      if (st && !st.isFile()) throw Object.assign(new Error('spend lock is not a plain file'), { exitCode: 2, hookFault: true });
+      if (st && Date.now() - st.mtimeMs > QUOTA_LOCK_BREAK_MS) {
+        let holder = null;
+        try { holder = JSON.parse(fs.readFileSync(lockFile, 'utf8')); } catch { /* corrupt lock */ }
+        if (!(holder && alive(holder.pid))) { try { fs.unlinkSync(lockFile); } catch { /* raced */ } continue; }
+      }
+      if (Date.now() >= deadline) throw new Error(`spend lock is held by another run; waited ${QUOTA_LOCK_TIMEOUT_MS} ms`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+  try { return fn(); } finally {
+    try { const now = JSON.parse(fs.readFileSync(lockFile, 'utf8')); if (now.pid === mine.pid && now.token === mine.token) fs.unlinkSync(lockFile); } catch { /* gone */ }
+  }
+}
+
+/**
+ * Appends one W13 direct recall spend row to ~/.kit-telemetry/recall-spend.jsonl (or opts.file).
+ * Enforces regular file (lstatSync, nlink === 1, no symlink), 0o600, pure ASCII, <= 400 B, no secret, and sessionId dedup.
+ */
+export function emitRecallSpendRow(fields, { file = null, homeDir = os.homedir() } = {}) {
+  const target = file || defaultRecallSpendPath(homeDir);
+  const built = buildRecallSpendRow(fields);
+  if (!built.ok) return { ...built, file: target };
+  try {
+    if (!ensurePlainShadowDir(path.dirname(target))) {
+      return { ok: false, hookFault: true, error: 'spend parent dir is not a plain directory', file: target };
+    }
+    return withSpendLock(`${target}.lock`, () => {
+      const nof = fs.constants.O_NOFOLLOW || 0;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const pre = fs.lstatSync(target, { throwIfNoEntry: false, bigint: true });
+        if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) {
+          return { ok: false, hookFault: true, error: 'recall-spend.jsonl is a symlink, non-file, or hard-linked (nlink !== 1)', file: target };
+        }
+        if (pre) {
+          const rfd = fs.openSync(target, fs.constants.O_RDONLY | nof);
+          let existing = '';
+          try {
+            const rst = fs.fstatSync(rfd, { bigint: true });
+            if (!rst.isFile() || rst.nlink !== 1n || rst.dev !== pre.dev || rst.ino !== pre.ino) {
+              return { ok: false, hookFault: true, error: 'recall-spend.jsonl changed identity before read', file: target };
+            }
+            existing = fs.readFileSync(rfd, 'utf8');
+          } finally {
+            fs.closeSync(rfd);
+          }
+          for (const raw of existing.split('\n')) {
+            if (!raw.trim()) continue;
+            try {
+              const parsed = JSON.parse(raw);
+              if (parsed && parsed.sessionId === built.row.sessionId) {
+                return { ok: false, duplicate: true, deduped: true, hookFault: false, error: `duplicate sessionId: ${built.row.sessionId}`, file: target };
+              }
+            } catch { /* ignore malformed historical line */ }
+          }
+        }
+        const flags = pre
+          ? (fs.constants.O_APPEND | fs.constants.O_WRONLY | nof)
+          : (fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_APPEND | fs.constants.O_WRONLY | nof);
+        let fd;
+        try {
+          fd = fs.openSync(target, flags, 0o600);
+        } catch (openErr) {
+          if (!pre && openErr && openErr.code === 'EEXIST') continue;
+          throw openErr;
+        }
+        try {
+          const fst = fs.fstatSync(fd, { bigint: true });
+          if (!fst.isFile() || fst.nlink !== 1n) {
+            return { ok: false, hookFault: true, error: 'recall-spend.jsonl fstat non-file or nlink !== 1', file: target };
+          }
+          if (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino)) {
+            return { ok: false, hookFault: true, error: 'recall-spend.jsonl changed identity before write', file: target };
+          }
+          fs.writeSync(fd, `${built.line}\n`, undefined, 'utf8');
+        } finally {
+          fs.closeSync(fd);
+        }
+        try { fs.chmodSync(target, 0o600); } catch { /* Windows ACL best-effort */ }
+        return { ok: true, deduped: false, duplicate: false, file: target, ...built };
+      }
+      return { ok: false, hookFault: true, error: 'recall-spend.jsonl creation raced after retries', file: target };
+    });
+  } catch (err) {
+    return { ok: false, hookFault: true, error: String((err && err.code) || (err && err.message) || err), file: target };
+  }
+}
+
+/**
+ * S1: Fail-closed diff-scoping for recall runs.
+ * Returns 7/17 behave (5 Tier-0 + 2 diff) and 8/29 wording (6 Tier-0 + 2 diff) on mapped non-runner patches.
+ * Fails closed to full 17/17 + 29/29 on core.md, AGENTS.md, cues.json, scripts/recall*.mjs, empty diff, or unmapped files.
+ */
+export function scopeDiffRecall({
+  changedFiles = [],
+  diffMap = null,
+  behaveIds = [],
+  wordingIds = [],
+  tier0BehaveCount = 5,
+  tier0WordingCount = 6,
+} = {}) {
+  const full = (reason) => ({ scoped: false, reason, behave: [...behaveIds], wording: [...wordingIds] });
+  if (!Array.isArray(changedFiles) || !changedFiles.length) return full('empty_diff');
+  if (!diffMap || typeof diffMap !== 'object') return full('missing_diff_map');
+  const diffBehave = [];
+  const diffWording = [];
+  for (const raw of changedFiles) {
+    const f = String(raw || '').replace(/\\/g, '/');
+    if (!f || CORE_UNSCOPED_RE.test(f) || /(?:^|\/)docs\/evals\/behaviour-scenarios\.json$/i.test(f) || HARNESS_GRADED.test(f) || /^(?:project\/\.claude\/|user\/kit-hooks\/)/i.test(f)) return full(`sensitive_file:${f}`);
+    if (!Object.hasOwn(diffMap, f)) return full(`unmapped_file:${f}`);
+    const entry = diffMap[f];
+    if (!entry || typeof entry !== 'object') return full(`invalid_map:${f}`);
+    for (const id of (entry.behave || [])) if (!diffBehave.includes(id)) diffBehave.push(id);
+    for (const id of (entry.wording || [])) if (!diffWording.includes(id)) diffWording.push(id);
+  }
+  const matchedT0b = TIER0_BEHAVE_IDS.filter((id) => behaveIds.includes(id));
+  const matchedT0w = TIER0_WORDING_GATE_IDS.filter((id) => wordingIds.includes(id));
+  const t0b = matchedT0b.length ? matchedT0b : behaveIds.slice(0, tier0BehaveCount);
+  const t0w = matchedT0w.length ? matchedT0w : wordingIds.slice(0, tier0WordingCount);
+  const allExtraB = diffBehave.filter((id) => !t0b.includes(id));
+  const allExtraW = diffWording.filter((id) => !t0w.includes(id));
+  if (allExtraB.length > 2 || allExtraW.length > 2) return full('too_many_mapped_extras');
+  const extraB = [...allExtraB];
+  const extraW = [...allExtraW];
+  for (const id of behaveIds) { if (extraB.length >= 2) break; if (!t0b.includes(id) && !extraB.includes(id)) extraB.push(id); }
+  for (const id of wordingIds) { if (extraW.length >= 2) break; if (!t0w.includes(id) && !extraW.includes(id)) extraW.push(id); }
+  return { scoped: true, reason: 'mapped_non_runner_diff', behave: [...t0b, ...extraB], wording: [...t0w, ...extraW] };
+}
+
+/**
+ * S3: Arm 4-Split 50/50 Neon/Opus full 5/5 planner.
+ * Forces full-Opus sentinel on interim (pre-soak), rollback, minor release, or 1-in-5 builds.
+ * Never allows mixed-model line comparisons or K198 bend; both controls carry 17b/29w.
+ */
+export function planArm4Split({
+  totalRuns = 5,
+  buildIndex = 0,
+  isMinorRelease = false,
+  soakReady = false,
+  rollbackActive = false,
+} = {}) {
+  const n = Math.max(1, Math.trunc(Number(totalRuns) || 5));
+  const idx = Math.max(0, Math.trunc(Number(buildIndex) || 0));
+  const sentinel = isMinorRelease === true || (idx > 0 && idx % 5 === 0);
+  const forceOpus = !soakReady || rollbackActive === true || sentinel;
+  return {
+    totalRuns: n,
+    neonRuns: forceOpus ? 0 : Math.ceil(n / 2),
+    opusRuns: forceOpus ? n : Math.floor(n / 2),
+    parityRotation: idx % 2,
+    sentinel,
+    rollbackActive: Boolean(rollbackActive),
+    candVsBaseSameModel: true,
+    mixedModelComparisons: 0,
+    k198Bend: 0,
+    bothControls: { opus: { behave: 17, wording: 29 }, neon: { behave: 17, wording: 29 } },
+  };
+}
+
+/**
+ * S3: Validates Arm 4-Split paired score comparisons: strictly own-model cand vs base,
+ * 0 mixed-model line comparisons, and per-scenario cand < base tracking.
+ */
+export function validateArm4SplitScores({ neonPairs = [], opusPairs = [] } = {}) {
+  const faults = [];
+  const lower = [];
+  for (const [armName, pairs] of [['neon', neonPairs], ['opus', opusPairs]]) {
+    for (const p of (Array.isArray(pairs) ? pairs : [])) {
+      if (!p || typeof p.candModel !== 'string' || typeof p.baseModel !== 'string' || p.candModel !== p.baseModel) {
+        faults.push(`${armName}:${p?.id || '?'}: mixed-model comparison (${p?.candModel} vs ${p?.baseModel})`);
+        continue;
+      }
+      if (Number(p.cand) < Number(p.base)) lower.push({ arm: armName, id: p.id, cand: Number(p.cand), base: Number(p.base) });
+    }
+  }
+  return { ok: faults.length === 0, mixedModelComparisons: faults.length, faults, lower };
+}
+
 const realOf = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.meta.url))) {
   const args = process.argv.slice(2);

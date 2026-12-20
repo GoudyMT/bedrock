@@ -3583,3 +3583,19 @@ test('guard-read U4 sweep hardening denies env drive, os.getenv, quoted printenv
 	assert.equal(checkEnvRead({ tool_name: 'Bash', tool_input: { command: 'grep -n OPENAI_API_KEY scripts/recall.mjs' }, cwd: proj }), null);
 	assert.equal(checkEnvRead({ tool_name: 'Read', tool_input: { file_path: 'scripts/recall-auth.mjs' }, cwd: proj }), null);
 });
+
+// why: catches W6 hook hints missing or altering prefixes on guard-delete and guard-outward denials
+test('guard-delete and guard-outward append Safe alt hints while preserving denial prefixes', async () => {
+	const { createRequire } = await import('node:module');
+	const req = createRequire(import.meta.url);
+	const gdMod = req(path.resolve('project/.claude/guard-delete.cjs'));
+	const goMod = req(path.resolve('project/.claude/guard-outward.cjs'));
+	const gd = gdMod.check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'rm -rf ../other' }, cwd: process.cwd() });
+	assert.equal(gd?.hookSpecificOutput?.permissionDecision, 'deny');
+	assert.match(gd.hookSpecificOutput.permissionDecisionReason, /^Owner's yes needed: /);
+	assert.match(gd.hookSpecificOutput.permissionDecisionReason, /\nSafe alt: /);
+	const go = goMod.check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push origin main' }, cwd: process.cwd() });
+	assert.equal(go?.hookSpecificOutput?.permissionDecision, 'deny');
+	assert.match(go.hookSpecificOutput.permissionDecisionReason, /^Owner's yes needed: /);
+	assert.match(go.hookSpecificOutput.permissionDecisionReason, /\nSafe alt: /);
+});

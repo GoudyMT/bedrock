@@ -1,0 +1,13 @@
+{
+  "version": "2.3.3",
+  "head": "d28b148b8e1a8222c04e907c16c946f61842fac0",
+  "findings": [
+    { "id": "H1", "severity": "high", "security": true, "owner": false, "text": "Enforce TIER2_OFFLOAD_EXEMPT over valid licences, handBack, log mode, and create_threads in the model-policy hook" },
+    { "id": "H2", "severity": "high", "security": true, "owner": false, "text": "Fix isGuardPath matching, wire RANK1_STEPUP_OFFLOAD, and validate offload and capabilityTiers parity across model-table.mjs and model-override.mjs" },
+    { "id": "H3", "severity": "high", "security": true, "owner": false, "text": "Harden shell-lint.cjs parser edge cases, guard.cjs owner-yes skip for lead vs worker, and edit-fence 128 B pure ASCII clamping" },
+    { "id": "H4", "severity": "high", "security": true, "owner": false, "text": "Harden gradedTreeHash 1-sweep lock, fail-closed diff-scoping, 10-run soak graduation, and sessionId-deduped recall-spend.jsonl regular-file checks" }
+  ],
+  "tickets": [
+    "H1", "H2", "H3", "H4"
+  ]
+}

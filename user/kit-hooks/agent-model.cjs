@@ -965,14 +965,14 @@ function readLockJson(file) {
 const posixPath = (p) => String(p).replace(/\\/g, '/');
 
 // Item F (#113 C4): the model gate reads the kit's model table (../kit-tools/model-table.mjs) so a role runs on any of the four
-// families. A copy of this file with no model-table.mjs beside it (the kit's tests copy this file alone) reads the 19-model
+// families. A copy of this file with no model-table.mjs beside it (the kit's tests copy this file alone) reads the 20-model
 // fallback below, the catalog's ids and ranks; any other load error (a table that is there but broken) is thrown, so the gate
 // answers as the agent-model hold (gate = 'agent-model').
 const FALLBACK_MODELS = {
 	'claude-fable-5-2': [4, 'anthropic'], 'gemini-pro-orchestrator': [4, 'google'], 'gemini-4-carbon': [4, 'google'],
 	'claude-opus-5-5': [3, 'anthropic'], 'gemini-4-neon': [3, 'google'], 'gemini-pro-orchestrator-neon': [3, 'google'],
 	'gemini-4-argon': [3, 'google'], 'gemini-pro-orchestrator-argon': [3, 'google'], 'grok-4.7': [3, 'xai'], 'gpt-5.4': [3, 'openai'],
-	'claude-sonnet-5-5': [2, 'anthropic'], 'gemini-4-hydrogen': [2, 'google'], 'grok-4.6': [2, 'xai'], 'gpt-5.4-mini': [2, 'openai'],
+	'claude-sonnet-5-5': [2, 'anthropic'], 'gemini-4-hydrogen': [2, 'google'], 'gemini-helium': [2, 'google'], 'grok-4.6': [2, 'xai'], 'gpt-5.4-mini': [2, 'openai'],
 	'claude-haiku-5-5': [1, 'anthropic'], 'gemini-3.8-flash': [1, 'google'], 'grok-4.5': [1, 'xai'], 'grok-4.7-build-fast': [1, 'xai'], 'codex-mini': [1, 'openai'],
 };
 // A bare family name is its current model; an older Claude id ranks under its family, as model-table.mjs reads it.
@@ -1025,7 +1025,34 @@ function fallbackTable() {
 		for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
 		return true;
 	};
-	return { MODEL_CATALOG, rank, meetsFloor, normalizeEffort };
+	const CAPABILITY_TIERS = Object.freeze({
+		fast: Object.freeze({
+			default: 'claude-haiku-5-5',
+			postAnchor: 'claude-sonnet-5-5',
+			offload: Object.freeze(['gemini-helium', 'gemini-4-hydrogen']),
+			recallHold: 'HOLD [A]',
+			models: Object.freeze(['claude-haiku-5-5', 'claude-sonnet-5-5', 'gemini-helium', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'grok-4.6', 'gpt-5.4-mini']),
+		}),
+		balanced: Object.freeze({
+			default: 'gemini-4-neon',
+			models: Object.freeze(['gemini-4-neon', 'gemini-pro-orchestrator-neon', 'claude-sonnet-5-5', 'gpt-5.4']),
+		}),
+		deep: Object.freeze({
+			default: 'claude-opus-5-5',
+			tier0: true,
+			models: Object.freeze(['claude-opus-5-5', 'grok-4.7', 'gpt-5.4', 'gemini-4-argon', 'gemini-pro-orchestrator-argon']),
+		}),
+		breakthrough: Object.freeze({
+			default: 'claude-fable-5-2',
+			advisoryOnly: true,
+			models: Object.freeze(['claude-fable-5-2', 'gemini-4-carbon', 'gemini-pro-orchestrator']),
+		}),
+	});
+	const resolveCapabilityTier = (tier) => {
+		const key = String(tier == null ? '' : tier).trim().toLowerCase();
+		return Object.hasOwn(CAPABILITY_TIERS, key) ? CAPABILITY_TIERS[key] : null;
+	};
+	return { MODEL_CATALOG, CAPABILITY_TIERS, resolveCapabilityTier, rank, meetsFloor, normalizeEffort };
 }
 let tableCache = null;
 function modelTable() {
@@ -1327,11 +1354,13 @@ function modelVerdict(tool, call, type, prompt, want) {
 // modelSelection, options) are merged, so a model at the top and another in a thread are two slots that conflict. A threads
 // value that is no list, or an element that is no object, fails closed.
 const isThreadsCall = (tool, call) => /(?:^|_)create_threads$/.test(String(tool)) || Object.hasOwn(call, 'threads');
-function threadsVerdict(tool, call) {
+function threadsVerdict(tool, call, cwd = process.cwd()) {
 	const whys = [];
 	let text = null;
+	let hardDeny = null;
+	let hookFault = null;
 	const flag = (why, say) => { whys.push(asciiCap(why, 200)); text = text || say || why; };
-	if (!Array.isArray(call.threads)) { flag('malformed threads', 'malformed threads: threads is one list of thread objects'); return { whys, text }; }
+	if (!Array.isArray(call.threads)) { flag('malformed threads', 'malformed threads: threads is one list of thread objects'); return { whys, text, hardDeny, hookFault }; }
 	const base = { ...call };
 	delete base.threads;
 	call.threads.forEach((thread, i) => {
@@ -1362,8 +1391,32 @@ function threadsVerdict(tool, call) {
 		const verdict = modelVerdict(tool, merged, f.type, prompt, roleModel(f.type));
 		for (const why of verdict.whys) whys.push(asciiCap(`thread ${n}: ${why}`, 200));
 		if (verdict.text) text = text || `thread ${n}: ${verdict.text}`;
+		const tModels = modelSlots(merged).canon;
+		const tFiles = Array.isArray(merged.files) ? merged.files.filter((x) => typeof x === 'string') : [];
+		const tEff = seatEffortOf(tool, merged);
+		const tBareType = String(f.type || '').split(':').pop().trim().toLowerCase();
+		const tRole = GENERAL_TYPES.has(tBareType) ? (roleOf(prompt) || tBareType) : tBareType;
+		const tExtra = [lineValue(prompt, 'role'), merged.Role, merged.role, merged.name].filter(Boolean).join(' ');
+		for (const tid of tModels) {
+			if (/^claude-/i.test(tid)) continue;
+			const lic = evaluateSeatLicence({ cwd, role: tRole, extraText: tExtra, prompt, model: tid, effort: tEff, files: tFiles });
+			if (!lic.ok) {
+				if (lic.hookFault) {
+					const msg = asciiCap(`thread ${n}: ${lic.reason || 'seatLicence latch fault'}`, 200);
+					whys.push(msg);
+					hookFault = hookFault || msg;
+				} else if (lic.code === 'TIER2_OFFLOAD_EXEMPT') {
+					const msg = asciiCap(`thread ${n}: ${lic.reason}`, 200);
+					whys.push(msg);
+					hardDeny = hardDeny || `thread ${n}: ${lic.reason}`;
+				} else if (lic.reason && (lic.code !== 'UNLICENSED_SEAT' || tFiles.some((fp) => Boolean(guardOf(String(fp).replace(/\\/g, '/').replace(/^(\.\/)+/, '')))))) {
+					whys.push(asciiCap(`thread ${n}: ${lic.reason}`, 200));
+					text = text || `thread ${n}: ${lic.reason}`;
+				}
+			}
+		}
 	});
-	return { whys, text };
+	return { whys, text, hardDeny, hookFault };
 }
 
 // Effort-policy check per thread for create_threads calls: merges top-level options into each thread as threadsVerdict does.
@@ -1666,14 +1719,15 @@ function swarmActOf(tool, call, prompt = '') {
 
 // A swarm model switch is read as the role's spawn: the tier rule and the role-family rule, under the agent-model hold's enforce
 // mode. It starts no agent, so no spawn gate or counter runs.
-function swarmModel(f, call) {
+function swarmModel(f, call, cwd = process.cwd()) {
 	const want = roleModel(f.type);
 	const enforce = holdMode('agent-model').mode === 'enforce';
-	// The seat licence binds a swarm model switch as it binds a spawn; a latch fault refuses whatever the hold mode.
+	// The seat licence binds a swarm model switch as it binds a spawn; a latch fault or Tier-2 offload exemption refuses whatever the hold mode.
 	if (f.model && !/^claude-/i.test(normalizeTier4Id(f.model))) {
-		const cwd = process.cwd();
-		const lic = evaluateSeatLicence({ cwd, role: f.type, model: f.model, effort: seatEffortOf('swarm', call) });
+		const seatExtra = [lineValue(f.prompt, 'role'), call.Role, call.role, call.name].filter(Boolean).join(' ');
+		const lic = evaluateSeatLicence({ cwd, role: f.type, extraText: seatExtra, prompt: f.prompt, model: f.model, effort: seatEffortOf('swarm', call) });
 		if (!lic.ok && lic.hookFault) return hookError(cwd, null, new Error(lic.reason || 'seatLicence latch fault'));
+		if (!lic.ok && lic.code === 'TIER2_OFFLOAD_EXEMPT') return modelDeny(lic.reason);
 		if (!lic.ok && enforce && lic.reason && lic.code !== 'UNLICENSED_SEAT') return modelDeny(lic.reason);
 	}
 	if (!enforce) return null;
@@ -1716,7 +1770,7 @@ function check(input) {
 		if (SWARM_PASS.has(swarmAct)) return null;
 		if (swarmAct === 'model') {
 			gate = 'agent-model';
-			return swarmModel(fields, call);
+			return swarmModel(fields, call, cwd);
 		}
 		const swarmSpawn = SWARM_SPAWN.has(swarmAct);
 		const spawnTool = !!input && (isSpawnTool(tool) || swarmSpawn);
@@ -1777,19 +1831,26 @@ function check(input) {
 			const seatFiles = Array.isArray(call.files) ? call.files.filter((x) => typeof x === 'string') : [];
 			const bareType = String(type || '').split(':').pop().trim().toLowerCase();
 			const seatRole = GENERAL_TYPES.has(bareType) ? (roleOf(prompt) || bareType) : bareType;
-			const licVerdict = evaluateSeatLicence({ cwd, role: seatRole, model, effort: seatEff, files: seatFiles });
+			const seatExtra = [lineValue(prompt, 'role'), call.Role, call.role, call.name].filter(Boolean).join(' ');
+			const licVerdict = evaluateSeatLicence({ cwd, role: seatRole, extraText: seatExtra, prompt, model, effort: seatEff, files: seatFiles });
 			if (!licVerdict.ok) {
 				// A latch fault fails closed whatever the hold mode reads: log mode never downgrades a hook fault.
 				if (licVerdict.hookFault) refuse = refuse || hookError(cwd, null, new Error(licVerdict.reason || 'seatLicence latch fault'));
-				else if (licVerdict.reason && (licVerdict.code !== 'UNLICENSED_SEAT' || seatFiles.some((f) => isGuardPath(f)))) {
+				// Tier-2 offload exemption is a Tier-0 security boundary: deny unconditionally even in log mode.
+				else if (licVerdict.code === 'TIER2_OFFLOAD_EXEMPT') {
+					whys.push(licVerdict.reason);
+					refuse = refuse || modelDeny(licVerdict.reason);
+				} else if (licVerdict.reason && (licVerdict.code !== 'UNLICENSED_SEAT' || seatFiles.some((f) => Boolean(guardOf(String(f).replace(/\\/g, '/').replace(/^(\.\/)+/, '')))))) {
 					whys.push(licVerdict.reason);
 					if (hold.mode === 'enforce') refuse = refuse || modelDeny(licVerdict.reason);
 				}
 			}
 		}
 		if (isThreadsCall(tool, call)) {
-			const threads = threadsVerdict(tool, call);
+			const threads = threadsVerdict(tool, call, cwd);
 			whys.push(...threads.whys);
+			if (threads.hookFault) refuse = refuse || hookError(cwd, null, new Error(threads.hookFault));
+			if (threads.hardDeny) refuse = refuse || modelDeny(threads.hardDeny);
 			if (threads.text && hold.mode === 'enforce') refuse = refuse || modelDeny(threads.text);
 		}
 		for (const why of whys) logRow(cwd, { type, model, want: want === undefined ? null : want, why }, hold);
@@ -2104,6 +2165,21 @@ const RANK1_STEPUP = {
 	'codex-mini': 'gpt-5.4-mini',
 	'grok-4.7-build-fast': 'grok-4.6',
 };
+// EVT-0527: antigravity/gemini-helium joins the Tier-2 offload chain; Tier-0, security, hostile, and recall roles stay exempt (NG #297, #300, #188, #302).
+const RANK1_STEPUP_OFFLOAD = Object.freeze({
+	'gemini-3.8-flash': Object.freeze(['gemini-helium', 'gemini-4-hydrogen']),
+});
+const TIER2_OFFLOAD_EXEMPT_ROLES = Object.freeze([
+	'tier-0', 'security', 'hostile', 'recall', 'recall-gate', 'behaviour-gate', 'checker', 'reviewer', 'sweep-lens', 'scorers', 'closeout', 'lead',
+]);
+const TIER2_OFFLOAD_EXEMPT_RE = /(?<![a-z0-9])(?:tier-?0|security|hostile|recall(?:-gate)?|behaviou?r-gate|checker|reviewer|sweep-lens|scorers|closeout|lead)(?![a-z0-9])/i;
+function isTier2OffloadExemptRole(role, extraText = '') {
+	const r = String(role || '').split(':').pop().trim().toLowerCase();
+	if (r && (TIER2_OFFLOAD_EXEMPT_ROLES.includes(r) || TIER2_OFFLOAD_EXEMPT_RE.test(r))) return true;
+	const extra = String(extraText || '').trim();
+	if (extra && TIER2_OFFLOAD_EXEMPT_RE.test(extra)) return true;
+	return false;
+}
 
 function inspectRecallLicenceLatch(common) {
 	if (!common || typeof common !== 'string') return { tripped: false, exitCode: 0, hookFault: false };
@@ -2188,28 +2264,41 @@ function readBaseGateAnchors(cwd, baseRef) {
 	try { return JSON.parse(r.stdout); } catch { return null; }
 }
 
-function evaluateSeatLicence({ cwd = null, commonDir: common = null, role = '', model = '', effort = 'medium', files = [], retries = 0, handBack = false, baseRef = undefined, anchorsDoc = null } = {}) {
+function evaluateSeatLicence({ cwd = null, commonDir: common = null, role = '', extraText = '', prompt = '', model = '', effort = 'medium', files = [], retries = 0, handBack = false, baseRef = undefined, anchorsDoc = null } = {}) {
 	const dir = common || (cwd ? commonDir(cwd) : null);
 	const latch = inspectRecallLicenceLatch(dir);
 	if (latch.hookFault) {
 		return { ok: false, exitCode: 2, hookFault: true, code: 'LATCH_FAULT', reason: latch.reason };
 	}
+	const canon = normalizeTier4Id(model);
+	// A licence that lists roles covers only those roles: the spawn's canonical role (plugin prefix dropped) must be one of them.
+	const canonRole = String(role || '').split(':').pop().trim().toLowerCase();
+	const roleExtra = extraText || (prompt ? (lineValue(prompt, 'role') || '') : '');
+	if (canon === 'gemini-helium' && isTier2OffloadExemptRole(canonRole, roleExtra)) {
+		return { ok: false, tier: 'T0', code: 'TIER2_OFFLOAD_EXEMPT', reason: `gemini-helium Tier-2 offload is exempt for role ${canonRole || 'unknown'} (NG #297, #300, #188, #302)` };
+	}
 	if (handBack === true) {
 		return { ok: true, tier: 'T2', action: 'HAND_BACK', code: 'T2_HAND_BACK', role, model };
 	}
-	const canon = normalizeTier4Id(model);
 	const eff = String(effort || 'medium').toLowerCase();
 	const tbl = modelTable();
 	const r = tbl.rank(canon, eff);
 	const doc = anchorsDoc || (cwd ? readBaseGateAnchors(cwd, baseRef) : null);
 	const licences = Array.isArray(doc && doc.seatLicences) ? doc.seatLicences : [];
-	// A licence that lists roles covers only those roles: the spawn's canonical role (plugin prefix dropped) must be one of them.
-	const canonRole = String(role || '').split(':').pop().trim().toLowerCase();
 	const roleOk = (s) => !Array.isArray(s.roles) || s.roles.map((x) => String(x).trim().toLowerCase()).includes(canonRole);
 	const matchLicence = (m, e) => licences.find((s) => s && String(s.model).toLowerCase() === m && String(s.reasoningOption || '').toLowerCase() === e && validSeatLicence(s, doc) && roleOk(s));
+	const stepUpCandidates = (m) => {
+		const offload = Object.hasOwn(RANK1_STEPUP_OFFLOAD, m) ? [...RANK1_STEPUP_OFFLOAD[m]] : [];
+		const base = RANK1_STEPUP[m] || null;
+		const list = isTier2OffloadExemptRole(canonRole, roleExtra)
+			? offload.filter((c) => c !== 'gemini-helium')
+			: offload;
+		if (base && !list.includes(base)) list.push(base);
+		return list;
+	};
 	const guardHit = Array.isArray(files) && files.some((f) => guardOf(String(f).replace(/\\/g, '/').replace(/^(\.\/)+/, '')));
 	if (r === 1 && guardHit) {
-		const stepUpTo = RANK1_STEPUP[canon] || null;
+		const stepUpTo = stepUpCandidates(canon)[0] || null;
 		return { ok: false, tier: 'T1', code: 'T1_GUARD_PATH_DENY', stepUpTo, reason: `T1 GUARD_PATHS denied on rank-1 seat ${canon}` };
 	}
 	const isClaude = /^claude-/.test(canon);
@@ -2218,12 +2307,13 @@ function evaluateSeatLicence({ cwd = null, commonDir: common = null, role = '', 
 	}
 	// A rank-1 seat that already failed once steps up before any licence can ALLOW it again on the same seat.
 	if (r === 1 && Number(retries) >= 1) {
-		const target = RANK1_STEPUP[canon] || null;
-		const stepLic = target ? licences.find((s) => s && String(s.model).toLowerCase() === target && validSeatLicence(s, doc) && roleOk(s)) : null;
-		if (!stepLic && !isClaude) {
+		const candidates = stepUpCandidates(canon);
+		const target = candidates[0] || null;
+		const licTarget = candidates.find((cand) => licences.some((s) => s && String(s.model).toLowerCase() === cand && validSeatLicence(s, doc) && roleOk(s))) || null;
+		if (!licTarget && !isClaude) {
 			return { ok: false, tier: 'T3', code: 'UNLICENSED_STEP_UP', reason: `no valid seatLicence for step-up target ${target}` };
 		}
-		return { ok: true, tier: 'T3', action: 'STEP_UP', stepUpTo: target };
+		return { ok: true, tier: 'T3', action: 'STEP_UP', stepUpTo: licTarget || target };
 	}
 	if (!isClaude && r < 3) {
 		const lic = matchLicence(canon, eff);
@@ -2417,4 +2507,4 @@ function emitEffortPolicyShadow(record = {}, opts = {}) {
 	}
 }
 
-module.exports = { check, lifted, GUARD_PATHS, idsOf, stageIsolatedUnitLock, normalizeTier4Id, isTier4, fallbackTable, evaluateSeatLicence, tripRecallLicenceLatch, emitC4PortabilityShadow, emitEffortPolicyShadow, SHADOW_CONFIG };
+module.exports = { check, lifted, GUARD_PATHS, idsOf, stageIsolatedUnitLock, normalizeTier4Id, isTier4, fallbackTable, evaluateSeatLicence, tripRecallLicenceLatch, emitC4PortabilityShadow, emitEffortPolicyShadow, SHADOW_CONFIG, isTier2OffloadExemptRole, TIER2_OFFLOAD_EXEMPT_ROLES, RANK1_STEPUP_OFFLOAD };

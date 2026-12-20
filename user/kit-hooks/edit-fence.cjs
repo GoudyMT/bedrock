@@ -154,14 +154,14 @@ function laneBindRefusal(input, root, listFile) {
 // A refusal in at most 128 bytes: what, where, the fix and the next step. A long path keeps its end.
 const MAX_DENY = 128;
 function refuse(head, at, tail) {
-	let shown = String(at);
-	const room = MAX_DENY - Buffer.byteLength(head + tail) - 3;
+	let shown = String(at).replace(/[^\x20-\x7e]/g, '?');
+	const room = MAX_DENY - 1 - Buffer.byteLength(head + tail) - 3;
 	if (Buffer.byteLength(shown) > room + 3) shown = `...${Buffer.from(shown).subarray(-Math.max(room, 8)).toString('utf8').replace(/^\uFFFD+/, '')}`;
 	process.stderr.write(`${head}${shown}${tail}\n`);
 	return 2;
 }
-const noList = (type) => refuse('Blocked: ', String(type).slice(0, 40), ' has no file list. Lead: write kit-unit-files.txt (unit-lock.mjs). Report it and stop.');
-const offList = (rel) => refuse('Blocked: ', rel, " is not in this unit's file list. Report it to the lead (kit-unit-files.txt).");
+const noList = (type) => refuse('Blocked: ', String(type).slice(0, 40), ' has no file list.\nSafe alt: report to lead and stop.');
+const offList = (rel) => refuse('Blocked: ', rel, " is not in this unit's file list.\nSafe alt: report to lead.");
 
 // The Lead's own folders outside any worktree: its auto-memory and the T3 scratch folder.
 function leadFolder(target) {
@@ -400,7 +400,7 @@ function hasHardLinks(filePath) {
 // A shell call that writes: every target is one the fence can read, in this worktree and on the list.
 function writingCall(input, rootTop, listFile, targets) {
 	if (!listFile || !fs.existsSync(listFile)) return noList(input.agent_type);
-	if (targets.blind.length) return refuse('Blocked: ', String(input.tool_name), ' writes a target the fence cannot read. Name the file plainly, or use Edit.');
+	if (targets.blind.length) return refuse('Blocked: ', String(input.tool_name), ' writes a target it cannot read.\nSafe alt: name file or use Edit.');
 	const root = real(rootTop);
 	const bindFault = laneBindRefusal(input, root, listFile);
 	if (bindFault) return bindFault;

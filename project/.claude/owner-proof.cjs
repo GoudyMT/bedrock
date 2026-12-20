@@ -89,14 +89,14 @@ function gitReads(words) {
 }
 const slash = (p) => p.split('\\').join('/').toLowerCase();
 const deny = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
-const REASON = 'Never by a tool: the session transcripts and kit-owner.json hold the owner\'s answers, so they are protected files. Read them; Claude Code and the owner write them.';
-const GLOB_REASON = 'Never by a tool: this for loop reads its glob where the guard cannot follow it (a folder change first and a body that writes, IFS, or an unquoted name a file splits). Quote "$f", or run the loop from the folder, or one command per file.';
-const DASH_REASON = 'Never by a tool: a wildcard here matches a file whose name starts with a dash, which the shell hands on as an option (sed -i edits in place). Rename that file, or name the files you mean.';
-const DASH_UNSURE = 'Never by a tool: part of this command is more than the guard reads as bash does (a folder change it cannot follow, a here-document, an extended pattern, a glob option, or text run as shell), so it cannot rule out a wildcard matching a file whose name starts with a dash. Run the wildcard from a plainly named folder, or name the files you mean.';
+const REASON = 'Never by a tool: the session transcripts and kit-owner.json hold the owner\'s answers, so they are protected files. Read them; Claude Code and the owner write them.\nSafe alt: read transcripts instead of writing them.';
+const GLOB_REASON = 'Never by a tool: this for loop reads its glob where the guard cannot follow it (a folder change first and a body that writes, IFS, or an unquoted name a file splits). Quote "$f", or run the loop from the folder, or one command per file.\nSafe alt: quote "$f" or run one command per file.';
+const DASH_REASON = 'Never by a tool: a wildcard here matches a file whose name starts with a dash, which the shell hands on as an option (sed -i edits in place). Rename that file, or name the files you mean.\nSafe alt: name the files explicitly without a wildcard.';
+const DASH_UNSURE = 'Never by a tool: part of this command is more than the guard reads as bash does (a folder change it cannot follow, a here-document, an extended pattern, a glob option, or text run as shell), so it cannot rule out a wildcard matching a file whose name starts with a dash. Run the wildcard from a plainly named folder, or name the files you mean.\nSafe alt: run the wildcard from a plain folder or name files explicitly.';
 // K158 (build 21): the read itself is plain, but another command beside it (one the guard cannot read as plain, a
 // definition, a substitution) may change what it runs, so it is held; on 1.46.1 this named the guard files instead.
-const BESIDE_REASON = 'Never by a tool: this names a protected file beside another command the guard cannot read as plain (a program it does not know, a definition, a substitution), which may change what the read runs. Run the read as a command of its own.';
-const GUARD_REASON = 'Never by a tool: the kit\'s guards, the git hooks and .git/config are protected files, written only by kit.mjs install; the report channel\'s kit-report.json and kit-scrub-words.json are the owner\'s, and kit-reports/ is written by kit-report.mjs. Read them, or ask the owner to reinstall the kit or change their own file.';
+const BESIDE_REASON = 'Never by a tool: this names a protected file beside another command the guard cannot read as plain (a program it does not know, a definition, a substitution), which may change what the read runs. Run the read as a command of its own.\nSafe alt: run the read as its own separate command.';
+const GUARD_REASON = 'Never by a tool: the kit\'s guards, the git hooks and .git/config are protected files, written only by kit.mjs install; the report channel\'s kit-report.json and kit-scrub-words.json are the owner\'s, and kit-reports/ is written by kit-report.mjs. Read them, or ask the owner to reinstall the kit or change their own file.\nSafe alt: read the file, or ask the owner to run kit.mjs install.';
 const SETTINGS_REASON = 'a write to a settings file, the bounds file, .mcp.json, .claude.json or an agent, skill, command or plugin file, or a claude mcp or plugin change or a session flag that loads them, which wire the guards, the loop and the code a session starts';
 // S1 (the build 23a sweep): claude mcp add (add-json, add-from-claude-desktop, remove) has Claude Code write the MCP
 // servers a session starts into .claude.json or .mcp.json itself, and --mcp-config starts a session with the servers a
@@ -791,7 +791,7 @@ function settingsShape(p) {
 // The folder list (E3) is the owner's to write, in their own editor: as a settings file one yes could delete it, and
 // every folder on it lost its hold (K34; the plan check showed a record of it outside the project had the same one-tap
 // way round, through install).
-const LIST_REASON = 'Never by a tool: the folder list (.claude/protected-folders.json) names the folders no tool writes, so no tool writes, moves or deletes the list. Read it; the owner changes it in their own editor.';
+const LIST_REASON = 'Never by a tool: the folder list (.claude/protected-folders.json) names the folders no tool writes, so no tool writes, moves or deletes the list. Read it; the owner changes it in their own editor.\nSafe alt: read the list, or ask the owner to edit it directly.';
 function listShape(p) {
 	for (let i = 0; i + 1 < p.length; i++) if (fits(p[i], '.claude') && p.length === i + 2 && fits(p[i + 1], 'protected-folders.json')) return true;
 	return false;
@@ -811,7 +811,7 @@ function placed(word, cwd) {
 // the guards are. A consumer project keeps its own, so each is held only under a folder that is the kit's source.
 const KIT_LEAF = /^(package(-lock)?\.json|\.npmrc|(ts|js)config(\..+)?\.json)$/;
 const KIT_FOLDERS = ['.agents', '.grok'];
-const KIT_REASON = 'Never by a tool: in the kit\'s own repository package.json, the tsconfig and jsconfig files, types/, .agents/ and .grok/ decide what its checks and agent hosts run, so they are protected files. Read them; the owner changes them in their own editor.';
+const KIT_REASON = 'Never by a tool: in the kit\'s own repository package.json, the tsconfig and jsconfig files, types/, .agents/ and .grok/ decide what its checks and agent hosts run, so they are protected files. Read them; the owner changes them in their own editor.\nSafe alt: read the file, or ask the owner to edit it directly.';
 const kitSeen = new Map();
 function kitRootAbove(abs) {
 	for (let d = abs; ; d = path.dirname(d)) {
@@ -2003,7 +2003,7 @@ function commonDirOf(dir) {
 // E3 (rule:project-adapter A2): folders the project lists in .claude/protected-folders.json ({ "folders": [...] }) are
 // never written by a tool, by an edit tool or a shell; reads stay open. The list is the owner's to write (never by
 // a tool, K34), and one that cannot be read holds every write tool and shell call until the owner fixes it.
-const FOLDERS_REASON = 'Never by a tool: this project lists that folder in .claude/protected-folders.json, so no tool writes there. Read it; a change there is made where that folder is worked on.';
+const FOLDERS_REASON = 'Never by a tool: this project lists that folder in .claude/protected-folders.json, so no tool writes there. Read it; a change there is made where that folder is worked on.\nSafe alt: read files there, or edit from that folder directly.';
 function listedFolders(cwd) {
 	const env = process.env.CLAUDE_PROJECT_DIR;
 	const fold = (p) => slash(path.resolve(p));
@@ -2051,7 +2051,7 @@ function answer(input) {
 	const folders = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal'].includes(input.tool_name) ? listedFolders(cwd) : [];
 	if (folders === null) return deny('Held: .claude/protected-folders.json cannot be read, so no write tool or shell call runs. The owner fixes it in their own editor.');
 	// The settings take the owner's pop-up yes for this exact act; a subagent never has one.
-	const settings = () => (!input.agent_id && ownerYes(input) ? null : deny(askText(SETTINGS_REASON, input)));
+	const settings = () => (!input.agent_id && ownerYes(input) ? null : deny(`${askText(SETTINGS_REASON, input)}\n${input.agent_id ? 'Safe alt: name it in your report to the lead.' : 'Safe alt: ask the owner with AskUserQuestion or edit outside tool calls.'}`));
 	if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(input.tool_name)) {
 		const file = t.file_path || t.notebook_path;
 		if (!file) return null;
@@ -2106,7 +2106,7 @@ function answer(input) {
 		if (mcpCommand(t.command, input.tool_name === 'PowerShell')) return settings();
 		if (unlockGateCommand(t.command)) {
 			if (input.agent_id) return deny('Never by a subagent: plan-check --unlock-gate clears the branch gate and requires the lead with the owner\'s yes.');
-			return ownerYes(input) ? null : deny(askText('running plan-check --unlock-gate to unlock the branch gate', input));
+			return ownerYes(input) ? null : deny(`${askText('running plan-check --unlock-gate to unlock the branch gate', input)}\nSafe alt: ask the owner with AskUserQuestion to unlock the branch gate.`);
 		}
 	}
 	return null;

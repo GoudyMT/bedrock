@@ -702,3 +702,38 @@ test('the recall-floor shadow redacts a digit-free secret assignment before it w
   assert.equal(dotted.ok, true, dotted.error);
   assert.match(fs.readFileSync(dottedFile, 'utf8'), /process\.env\.SUPERSECRETNAME/, 'a dotted identifier is not a secret assignment');
 });
+
+// why: catches recall-score baseCacheTtl exceeding 24h or emitScoreSpend failing to emit a W13 row
+test('U3 recall-score baseCacheTtl never exceeds 24h and emitScoreSpend writes W13 row', async () => {
+  const { baseCacheTtl, baseCacheHit, DAY_MS, emitScoreSpend } = await import('../scripts/recall-score.mjs');
+  assert.equal(baseCacheTtl(0), DAY_MS);
+  assert.equal(baseCacheTtl(3600000), DAY_MS - 3600000);
+  assert.equal(baseCacheTtl(DAY_MS + 1), 0);
+  assert.equal(baseCacheTtl(-1), 0);
+  const pinnedNow = 1797681600000;
+  assert.equal(baseCacheHit({ entry: { baseSha: 'a'.repeat(40), seatHash: 'b'.repeat(64), whenMs: pinnedNow }, baseSha: 'a'.repeat(40), seatHash: 'b'.repeat(64), cycleMs: 1000, nowMs: pinnedNow }), true);
+  assert.equal(typeof emitScoreSpend, 'function');
+  const dir = makeTemp('score-spend-');
+  const file = path.join(dir, 'recall-spend.jsonl');
+  const res = emitScoreSpend({
+    at: '2026-12-19T12:00:00.000Z',
+    sessionId: 'score-s1',
+    provider: 'anthropic',
+    model: 'claude-opus-5-5',
+    arm: 'scorer',
+    inputTokens: 200,
+    outputTokens: 100,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+  }, { file });
+  assert.equal(res.ok, true, res.error);
+  const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+  assert.equal(lines.length, 1);
+  const row = JSON.parse(lines[0]);
+  assert.equal(row.source, 'recall-score');
+  assert.equal(row.arm, 'scorer');
+  assert.equal(row.inputTokens, 200);
+  assert.equal(row.outputTokens, 100);
+  assert.ok(row.usd > 0, `expected usd > 0, got ${row.usd}`);
+  assert.match(row.rowSha256, /^[0-9a-f]{64}$/);
+});

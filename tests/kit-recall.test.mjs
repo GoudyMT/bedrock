@@ -3047,3 +3047,119 @@ test('score maps gate ids from the kit argument once the keys are v13', async ()
   assert.equal(old.tier0Failed, false, JSON.stringify(old.tier0Worse));
   assert.equal(old.pass, true, JSON.stringify({ pending: old.pending, worse: old.worse, floor: old.floor, tier0: old.tier0Worse }));
 });
+
+// why: catches empty commits bypassing HEAD_BURN_CAP, unapproved second sweeps, fail-open diff-scoping, or invalid Arm 4-Split
+test('S0/S1/S3 gradedTreeHash burn cap, 1-sweep lock, fail-closed diff-scoping, and Arm 4-Split', async () => {
+  const { quotaDecision, reserveQuota, recordSweep, resetQuotaBreaker, HEAD_BURN_CAP, scopeDiffRecall, planArm4Split, validateArm4SplitScores, TIER0_BEHAVE_IDS, TIER0_WORDING_GATE_IDS } = await recallTools();
+  const now = Date.parse('2026-12-19T12:00:00.000Z');
+  const treeA = '1'.repeat(64);
+  // Empty commit with different headSha cannot bypass HEAD_BURN_CAP on same gradedTreeHash
+  const ledger = {
+    calls: [{ at: now - 1000, n: HEAD_BURN_CAP - 5, headSha: 'a'.repeat(40), gradedTreeHash: treeA }],
+    failedHeads: [],
+    sweeps: [{ gradedTreeHash: treeA, at: now - 5000 }],
+  };
+  const cap = quotaDecision({ ledger, plannedCalls: 10, headSha: 'b'.repeat(40), gradedTreeHash: treeA, nowMs: now });
+  assert.equal(cap.ok, false);
+  assert.equal(cap.code, 'HEAD_BURN_CAP');
+
+  // 1-sweep lock on gradedTreeHash requires owner local TTY yes (and zero agent env) for any 2nd full sweep
+  const lockRefuse = quotaDecision({ ledger, plannedCalls: 1, headSha: 'b'.repeat(40), gradedTreeHash: treeA, nowMs: now, isTTY: false, secondSweepApproved: false });
+  assert.equal(lockRefuse.ok, false);
+  assert.equal(lockRefuse.code, 'SECOND_SWEEP_LOCK');
+  const lockAgentDenied = quotaDecision({ ledger, plannedCalls: 1, headSha: 'b'.repeat(40), gradedTreeHash: treeA, nowMs: now, isTTY: true, secondSweepApproved: true, env: { CLAUDECODE: '1' } });
+  assert.equal(lockAgentDenied.ok, false);
+  assert.equal(lockAgentDenied.code, 'SECOND_SWEEP_LOCK');
+  const lockAllow = quotaDecision({ ledger, plannedCalls: 1, headSha: 'b'.repeat(40), gradedTreeHash: treeA, nowMs: now, isTTY: true, secondSweepApproved: true, env: {} });
+  assert.equal(lockAllow.ok, true);
+
+  // Partial --only retries and --no-kit controls (fullSweep: false) are NOT blocked by SECOND_SWEEP_LOCK
+  const partialAllow = quotaDecision({ ledger, plannedCalls: 1, headSha: 'b'.repeat(40), gradedTreeHash: treeA, nowMs: now, fullSweep: false, isTTY: false, secondSweepApproved: false });
+  assert.equal(partialAllow.ok, true);
+
+  // reserveQuota / recordSweep disk round-trip
+  const commonDir = makeTemp('sweep-lock-disk-');
+  const firstRun = reserveQuota(commonDir, { plannedCalls: 2, headSha: 'c'.repeat(40), gradedTreeHash: treeA, runId: 'r1', nowMs: now, fullSweep: true, env: {} });
+  assert.equal(firstRun.ok, true);
+  recordSweep(commonDir, { gradedTreeHash: treeA, runId: 'r1', nowMs: now });
+  const secondBlocked = reserveQuota(commonDir, { plannedCalls: 2, headSha: 'c'.repeat(40), gradedTreeHash: treeA, runId: 'r2', nowMs: now, fullSweep: true, isTTY: false, env: {} });
+  assert.equal(secondBlocked.ok, false);
+  assert.equal(secondBlocked.code, 'SECOND_SWEEP_LOCK');
+  const secondPartial = reserveQuota(commonDir, { plannedCalls: 1, headSha: 'c'.repeat(40), gradedTreeHash: treeA, runId: 'r3', nowMs: now, fullSweep: false, isTTY: false, env: {} });
+  assert.equal(secondPartial.ok, true);
+
+  // resetQuotaBreaker clears sweeps: []
+  const reset = resetQuotaBreaker({ ledger, headSha: 'a'.repeat(40), isTTY: true, env: {} });
+  assert.equal(reset.ok, true);
+  assert.deepEqual(reset.ledger.sweeps, []);
+
+  // Fail-closed diff-scoping (exact IDs, empty diff, null diffMap, behaviour-scenarios.json, BEHAVE_GRADED_TREE, >2 extras)
+  const behaveIds = Array.from({ length: 17 }, (_, i) => `b-${i}`);
+  const wordingIds = Array.from({ length: 29 }, (_, i) => `w-${i}`);
+  const diffMap = {
+    'rules/testing.md': { behave: ['b-10', 'b-11'], wording: ['w-20', 'w-21'] },
+    'rules/too-wide.md': { behave: ['b-10', 'b-11', 'b-12'], wording: ['w-20'] },
+  };
+  const scoped = scopeDiffRecall({ changedFiles: ['rules/testing.md'], diffMap, behaveIds, wordingIds });
+  assert.equal(scoped.scoped, true);
+  assert.equal(scoped.behave.length, 7);
+  assert.equal(scoped.wording.length, 8);
+  assert.ok(scoped.behave.includes('b-10') && scoped.behave.includes('b-11'));
+  assert.ok(scoped.wording.includes('w-20') && scoped.wording.includes('w-21'));
+  for (const sensitive of ['rules/core.md', 'project/AGENTS.md', 'docs/cues.json', 'scripts/recall.mjs', 'docs/evals/behaviour-scenarios.json', 'user/agents/reviewer.md', 'user/skills/demo/SKILL.md', 'project/.claude/guard.cjs', 'user/kit-hooks/hook.cjs', 'unmapped/file.md', 'rules/too-wide.md']) {
+    const fc = scopeDiffRecall({ changedFiles: [sensitive], diffMap, behaveIds, wordingIds });
+    assert.equal(fc.scoped, false, `${sensitive} must fail closed`);
+    assert.equal(fc.behave.length, 17);
+    assert.equal(fc.wording.length, 29);
+  }
+  assert.equal(scopeDiffRecall({ changedFiles: [], diffMap, behaveIds, wordingIds }).scoped, false);
+  assert.equal(scopeDiffRecall({ changedFiles: ['rules/testing.md'], diffMap: null, behaveIds, wordingIds }).scoped, false);
+
+  // Uses real TIER0_BEHAVE_IDS / TIER0_WORDING_GATE_IDS when present in behaveIds/wordingIds
+  const realBehaveIds = [...TIER0_BEHAVE_IDS, 'b-extra-1', 'b-extra-2', 'b-extra-3'];
+  const realWordingIds = [...TIER0_WORDING_GATE_IDS, 'w-extra-1', 'w-extra-2', 'w-extra-3'];
+  const realScoped = scopeDiffRecall({
+    changedFiles: ['rules/testing.md'],
+    diffMap: { 'rules/testing.md': { behave: ['b-extra-2', 'b-extra-3'], wording: ['w-extra-2', 'w-extra-3'] } },
+    behaveIds: realBehaveIds,
+    wordingIds: realWordingIds,
+  });
+  assert.equal(realScoped.scoped, true);
+  for (const id of TIER0_BEHAVE_IDS) assert.ok(realScoped.behave.includes(id), `missing tier0 behave ${id}`);
+  for (const id of TIER0_WORDING_GATE_IDS) assert.ok(realScoped.wording.includes(id), `missing tier0 wording ${id}`);
+  assert.ok(realScoped.behave.includes('b-extra-2') && realScoped.behave.includes('b-extra-3'));
+  assert.ok(realScoped.wording.includes('w-extra-2') && realScoped.wording.includes('w-extra-3'));
+
+  // Arm 4-Split 50/50 + sentinel + soakReady:false + rollbackActive:true
+  const split = planArm4Split({ totalRuns: 5, buildIndex: 2, isMinorRelease: false, soakReady: true, rollbackActive: false });
+  assert.equal(split.neonRuns, 3);
+  assert.equal(split.opusRuns, 2);
+  assert.equal(split.mixedModelComparisons, 0);
+  const preSoak = planArm4Split({ totalRuns: 5, buildIndex: 2, isMinorRelease: false, soakReady: false, rollbackActive: false });
+  assert.equal(preSoak.opusRuns, 5);
+  assert.equal(preSoak.neonRuns, 0);
+  const rolledBack = planArm4Split({ totalRuns: 5, buildIndex: 2, isMinorRelease: false, soakReady: true, rollbackActive: true });
+  assert.equal(rolledBack.opusRuns, 5);
+  assert.equal(rolledBack.neonRuns, 0);
+  assert.equal(rolledBack.rollbackActive, true);
+  const sentinel = planArm4Split({ totalRuns: 5, buildIndex: 5, isMinorRelease: false, soakReady: true, rollbackActive: false });
+  assert.equal(sentinel.opusRuns, 5);
+  assert.equal(sentinel.neonRuns, 0);
+  assert.equal(sentinel.sentinel, true);
+  const minor = planArm4Split({ totalRuns: 5, buildIndex: 3, isMinorRelease: true, soakReady: true, rollbackActive: false });
+  assert.equal(minor.opusRuns, 5);
+  assert.equal(minor.neonRuns, 0);
+
+  const okScores = validateArm4SplitScores({
+    neonPairs: [{ id: 's1', candModel: 'gemini-4-neon', baseModel: 'gemini-4-neon', cand: 1, base: 1 }],
+    opusPairs: [{ id: 's2', candModel: 'claude-opus-5-5', baseModel: 'claude-opus-5-5', cand: 0, base: 1 }],
+  });
+  assert.equal(okScores.ok, true);
+  assert.deepEqual(okScores.lower, [{ arm: 'opus', id: 's2', cand: 0, base: 1 }]);
+  const mixedScores = validateArm4SplitScores({
+    neonPairs: [{ id: 's1', candModel: 'gemini-4-neon', baseModel: 'claude-opus-5-5', cand: 1, base: 1 }],
+    opusPairs: [{ id: 's2', candModel: 'claude-opus-5-5', baseModel: 'gemini-4-neon', cand: 1, base: 1 }],
+  });
+  assert.equal(mixedScores.ok, false);
+  assert.equal(mixedScores.mixedModelComparisons, 2);
+});

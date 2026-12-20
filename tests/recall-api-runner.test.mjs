@@ -485,3 +485,130 @@ test('recall-api-runner blocks secret leaks in tool output and final answers, de
 	});
 	assert.deepEqual([eMax.ok, eMax.code, eMax.turns], [false, 'MAX_TURNS', 2]);
 });
+
+// why: catches Google usageMetadata extraction or char/4 fallback breaking W13 recall spend emission
+test('U3 recall-api-runner extracts Google usageMetadata with char/4 fallback and emits W13 spend row', async () => {
+	const mod = await import('../scripts/recall-api-runner.mjs');
+	assert.equal(typeof mod.extractGoogleUsage, 'function');
+	const meta = mod.extractGoogleUsage(
+		{ usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 45, cachedContentTokenCount: 30 } },
+		{ promptText: 'ignored', outputText: 'ignored' },
+	);
+	assert.equal(meta.inputTokens, 120);
+	assert.equal(meta.outputTokens, 45);
+	assert.equal(meta.cacheReadTokens, 30);
+	assert.equal(meta.tokenSource, 'usageMetadata');
+
+	const fb = mod.extractGoogleUsage({}, { promptText: '12345678', outputText: '12345' });
+	assert.equal(fb.inputTokens, 2);
+	assert.equal(fb.outputTokens, 2);
+	assert.equal(fb.tokenSource, 'char4-fallback');
+
+	const probe = kitTemp.makeTemp('api-w13-probe-');
+	const iso = kitTemp.makeTemp('api-w13-iso-');
+	const spendDir = kitTemp.makeTemp('api-w13-spend-');
+	const spendFile = path.join(spendDir, 'recall-spend.jsonl');
+	const res = await mod.runCleanRoomQuestion({
+		provider: 'google',
+		model: 'gemini-4-neon',
+		auth: { secret: 'g-tok', authClass: 'api-key' },
+		systemPrompt: 'sys',
+		question: 'hello world',
+		probeDir: probe,
+		isoTmpDir: iso,
+		cuesOff: true,
+		spendFile,
+		sessionId: 'api-sess-1',
+		arm: 'cand',
+		httpRequest: async () => ({
+			statusCode: 200,
+			body: JSON.stringify({
+				candidates: [{ content: { parts: [{ text: 'ok answer' }] } }],
+				usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 10, cachedContentTokenCount: 5 },
+			}),
+		}),
+	});
+	assert.equal(res.ok, true);
+	assert.equal(res.usage.inputTokens, 50);
+	const lines = fs.readFileSync(spendFile, 'utf8').trim().split('\n');
+	assert.equal(lines.length, 1);
+	const row = JSON.parse(lines[0]);
+	assert.equal(row.sessionId, 'api-sess-1');
+	assert.equal(row.provider, 'google');
+	assert.equal(row.model, 'gemini-4-neon');
+	assert.equal(row.arm, 'cand');
+	assert.equal(row.source, 'api-runner');
+	assert.equal(row.inputTokens, 50);
+	assert.equal(row.outputTokens, 10);
+	assert.equal(row.cacheReadTokens, 5);
+	assert.equal(row.cacheWriteTokens, 0);
+	assert.ok(row.usd > 0, `expected usd > 0, got ${row.usd}`);
+	assert.match(row.rowSha256, /^[0-9a-f]{64}$/);
+
+	// Multi-turn usage summation across ALL turns + char4-fallback end-to-end
+	let turnCall = 0;
+	const multiRes = await mod.runCleanRoomQuestion({
+		provider: 'google',
+		model: 'gemini-4-neon',
+		auth: { secret: 'g-tok', authClass: 'api-key' },
+		systemPrompt: 'sys',
+		question: 'hello world',
+		probeDir: probe,
+		isoTmpDir: iso,
+		cuesOff: true,
+		spendFile,
+		sessionId: 'api-sess-multi',
+		arm: 'base',
+		httpRequest: async () => {
+			turnCall += 1;
+			if (turnCall === 1) {
+				return {
+					statusCode: 200,
+					body: JSON.stringify({
+						candidates: [{ content: { parts: [{ functionCall: { name: 'Glob', args: { path: '.' } } }] } }],
+						usageMetadata: { promptTokenCount: 30, candidatesTokenCount: 12, cachedContentTokenCount: 4 },
+					}),
+				};
+			}
+			return {
+				statusCode: 200,
+				body: JSON.stringify({
+					candidates: [{ content: { parts: [{ text: 'done answer' }] } }],
+					usageMetadata: { promptTokenCount: 40, candidatesTokenCount: 8, cachedContentTokenCount: 6 },
+				}),
+			};
+		},
+	});
+	assert.equal(multiRes.ok, true);
+	assert.equal(multiRes.turns, 2);
+	assert.equal(multiRes.usage.inputTokens, 70);
+	assert.equal(multiRes.usage.outputTokens, 20);
+	assert.equal(multiRes.usage.cacheReadTokens, 10);
+
+	// char4-fallback end-to-end when usageMetadata is absent
+	const fbRes = await mod.runCleanRoomQuestion({
+		provider: 'google',
+		model: 'gemini-4-neon',
+		auth: { secret: 'g-tok', authClass: 'api-key' },
+		systemPrompt: '12345678',
+		question: 'abcd',
+		probeDir: probe,
+		isoTmpDir: iso,
+		cuesOff: true,
+		spendFile,
+		sessionId: 'api-sess-fb',
+		arm: 'cand',
+		httpRequest: async () => ({
+			statusCode: 200,
+			body: JSON.stringify({
+				candidates: [{ content: { parts: [{ text: '12345' }] } }],
+			}),
+		}),
+	});
+	assert.equal(fbRes.ok, true);
+	assert.equal(fbRes.usage.tokenSource, 'char4-fallback');
+	const fbRow = fs.readFileSync(spendFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).find((r) => r.sessionId === 'api-sess-fb');
+	assert.ok(fbRow, 'char4-fallback row must be written to spendFile');
+	assert.ok(fbRow.inputTokens > 0 && fbRow.outputTokens > 0);
+	assert.match(fbRow.rowSha256, /^[0-9a-f]{64}$/);
+});

@@ -20,6 +20,7 @@ export const MODEL_CATALOG = {
 	'gpt-5.4': { id: 'gpt-5.4', family: 'openai', rank: 3, tier: 'tier-3', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
 	'claude-sonnet-5-5': { id: 'claude-sonnet-5-5', family: 'anthropic', rank: 2, tier: 'tier-2', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
 	'gemini-4-hydrogen': { id: 'gemini-4-hydrogen', family: 'google', rank: 2, tier: 'tier-2', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: true } },
+	'gemini-helium': { id: 'gemini-helium', family: 'google', rank: 2, tier: 'tier-2', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: true } },
 	'grok-4.6': { id: 'grok-4.6', family: 'xai', rank: 2, tier: 'tier-2', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
 	'gpt-5.4-mini': { id: 'gpt-5.4-mini', family: 'openai', rank: 2, tier: 'tier-2', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
 	'claude-haiku-5-5': { id: 'claude-haiku-5-5', family: 'anthropic', rank: 1, tier: 'tier-1', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
@@ -30,6 +31,37 @@ export const MODEL_CATALOG = {
 };
 
 const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
+
+// Intake #147: central Capability-Tier Routing map. One map resolves fast/balanced/deep/breakthrough without scattering
+// model versions across callers. Recall seats stay HOLD [A] for Sonnet/Haiku/Helium.
+export const CAPABILITY_TIERS = Object.freeze({
+	fast: Object.freeze({
+		default: 'claude-haiku-5-5',
+		postAnchor: 'claude-sonnet-5-5',
+		offload: Object.freeze(['gemini-helium', 'gemini-4-hydrogen']),
+		recallHold: 'HOLD [A]',
+		models: Object.freeze(['claude-haiku-5-5', 'claude-sonnet-5-5', 'gemini-helium', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'grok-4.6', 'gpt-5.4-mini']),
+	}),
+	balanced: Object.freeze({
+		default: 'gemini-4-neon',
+		models: Object.freeze(['gemini-4-neon', 'gemini-pro-orchestrator-neon', 'claude-sonnet-5-5', 'gpt-5.4']),
+	}),
+	deep: Object.freeze({
+		default: 'claude-opus-5-5',
+		tier0: true,
+		models: Object.freeze(['claude-opus-5-5', 'grok-4.7', 'gpt-5.4', 'gemini-4-argon', 'gemini-pro-orchestrator-argon']),
+	}),
+	breakthrough: Object.freeze({
+		default: 'claude-fable-5-2',
+		advisoryOnly: true,
+		models: Object.freeze(['claude-fable-5-2', 'gemini-4-carbon', 'gemini-pro-orchestrator']),
+	}),
+});
+
+export function resolveCapabilityTier(tier) {
+	const key = String(tier ?? '').trim().toLowerCase();
+	return Object.hasOwn(CAPABILITY_TIERS, key) ? CAPABILITY_TIERS[key] : null;
+}
 
 function stripProvider(model) {
 	const m = String(model ?? '').trim().toLowerCase();
@@ -199,6 +231,15 @@ export function routeThinkingTier({ tier, task, model, floor, stage, rulerApprov
 	const row = THINKING_TIERS[used];
 	const drop = stage === 'stage2' && row.stage2 !== undefined;
 	const effort = drop && rulerApproved === true ? row.stage2 : row.effort;
+	if (used === 'T3' && canonicalModelId(model) === 'gemini-helium') {
+		return {
+			allowed: false,
+			effort,
+			tier: used,
+			requiresRuler: drop && rulerApproved !== true,
+			reason: `model ${model} is a Tier-2 offload model and is disallowed on T3 tasks`,
+		};
+	}
 	const allowed = floor === undefined ? rank(model, effort) > 0 : meetsFloor(model, floor, effort);
 	return {
 		allowed,
@@ -437,6 +478,38 @@ export function tableFaults(config, dir) {
 	if (measured) {
 		for (const m of measured) if (typeof m !== 'string' || rank(m) === 0) faults.push(`models.measured names ${JSON.stringify(m)}, which is no known model family`);
 	}
+	if (models && Object.hasOwn(models, 'offload')) {
+		if (!Array.isArray(models.offload)) {
+			faults.push('models.offload is not a list of model ids');
+		} else {
+			const retiringCanon = new Set(retiring.filter((x) => typeof x === 'string').map((x) => canonicalModelId(x)));
+			for (const m of models.offload) {
+				const id = typeof m === 'string' ? canonicalModelId(m) : '';
+				const entry = id && Object.hasOwn(MODEL_CATALOG, id) ? MODEL_CATALOG[id] : null;
+				if (!entry || entry.rank !== 2) faults.push(`models.offload names ${JSON.stringify(m)}, which is not a known rank-2 model id`);
+				else if (retiring.includes(m) || retiringCanon.has(id)) faults.push(`models.offload names ${JSON.stringify(m)}, which is retiring in models.retiring`);
+			}
+		}
+	}
+	if (Object.hasOwn(config, 'capabilityTiers')) {
+		const ct = config.capabilityTiers;
+		if (!ct || typeof ct !== 'object' || Array.isArray(ct)) {
+			faults.push('capabilityTiers is not an object');
+		} else {
+			if (!ct.fast || ct.fast.recallHold !== 'HOLD [A]') {
+				faults.push('capabilityTiers.fast.recallHold must be HOLD [A]');
+			}
+			for (const tierName of ['deep', 'breakthrough']) {
+				const t = ct[tierName];
+				if (t && (canonicalModelId(t.default) === 'gemini-helium' || (Array.isArray(t.models) && t.models.some((m) => canonicalModelId(m) === 'gemini-helium')))) {
+					faults.push(`capabilityTiers.${tierName} must not include gemini-helium`);
+				}
+			}
+			if (canonJson(ct) !== canonJson(CAPABILITY_TIERS)) {
+				faults.push('capabilityTiers differs from model-table.mjs CAPABILITY_TIERS');
+			}
+		}
+	}
 	const modelFault = (where, model) => {
 		if (!measured) return;
 		if (retiring.includes(model)) faults.push(where(`model ${model} is retiring in models.retiring`));
@@ -589,6 +662,12 @@ export function skillFaults(config, dir) {
 		if (readText(dir, rel) === null) faults.push(`role ${role}: the rules skill file ${rel} is missing`);
 	}
 	return faults;
+}
+
+function canonJson(v) {
+	if (v === null || typeof v !== 'object') return JSON.stringify(v);
+	if (Array.isArray(v)) return `[${v.map(canonJson).join(',')}]`;
+	return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonJson(v[k])}`).join(',')}}`;
 }
 
 function nonEmpty(v) {

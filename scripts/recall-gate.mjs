@@ -212,20 +212,79 @@ export function tripLicenceRollback(commonDir, { reason = 'recall_gate_trip', at
   return tripRecallLicenceLatch(commonDir, { reason, at });
 }
 
-// EVT-0418 P1 + Intake #133 M7: dual soak gate evaluator.
+export const NEON_SPLIT_SOAK_FILE = 'shadow-intake-147-neon-50-50-recall';
+export const ROLLBACK_FILE_MAX_BYTES = 1024;
+export const ROLLBACK_LATCH_MAX_BYTES = 4096;
+
+/**
+ * S2/S3: Validates <git-common>/evt-0418-recall-rollback.json in either:
+ * - owner rollback schema: { reason, createdAt, ownerConfirmed: true } (<= 1024 B pure ASCII)
+ * - machine latch schema: { tripped: true, reason, at } (<= 4096 B pure ASCII)
+ * Regular file (not symlink, nlink === 1) -> forces Opus C=1.
+ */
+export function readRollbackFile(commonDir) {
+  const file = path.join(commonDir, RECALL_LICENCE_ROLLBACK_FILE);
+  let st = null;
+  try { st = fs.lstatSync(file); } catch (e) {
+    if (e && e.code === 'ENOENT') return { active: false, forceOpusSerial: false, hookFault: false, file };
+    return { active: false, forceOpusSerial: false, hookFault: true, error: `rollback stat failed: ${e?.code || 'error'}`, file };
+  }
+  if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) {
+    return { active: true, forceOpusSerial: true, hookFault: true, error: `${RECALL_LICENCE_ROLLBACK_FILE} is a symlink, non-file, or hard-linked`, file };
+  }
+  if (st.size > ROLLBACK_LATCH_MAX_BYTES) {
+    return { active: true, forceOpusSerial: true, hookFault: true, error: `${RECALL_LICENCE_ROLLBACK_FILE} exceeds ${ROLLBACK_LATCH_MAX_BYTES} B`, file };
+  }
+  const raw = fs.readFileSync(file, 'utf8');
+  if (/[^\x20-\x7e\r\n]/.test(raw)) {
+    return { active: true, forceOpusSerial: true, hookFault: true, error: `${RECALL_LICENCE_ROLLBACK_FILE} is not pure ASCII`, file };
+  }
+  let doc;
+  try { doc = JSON.parse(raw); } catch {
+    return { active: true, forceOpusSerial: true, hookFault: true, error: `${RECALL_LICENCE_ROLLBACK_FILE} is not valid JSON`, file };
+  }
+  if (doc && typeof doc.reason === 'string' && typeof doc.createdAt === 'string' && doc.ownerConfirmed === true) {
+    if (st.size > ROLLBACK_FILE_MAX_BYTES) {
+      return { active: true, forceOpusSerial: true, hookFault: true, error: `${RECALL_LICENCE_ROLLBACK_FILE} exceeds ${ROLLBACK_FILE_MAX_BYTES} B`, file };
+    }
+    return { active: true, forceOpusSerial: true, hookFault: false, reason: doc.reason, createdAt: doc.createdAt, ownerConfirmed: true, schema: 'owner', file };
+  }
+  if (doc && doc.tripped === true && typeof doc.reason === 'string' && typeof doc.at === 'string') {
+    return { active: true, forceOpusSerial: true, hookFault: false, tripped: true, reason: doc.reason, at: doc.at, schema: 'latch', file };
+  }
+  return { active: true, forceOpusSerial: true, hookFault: false, error: `${RECALL_LICENCE_ROLLBACK_FILE} missing required fields`, file };
+}
+
+// EVT-0418 P1 + Intake #133 M7 + S2->S3 Neon 50/50 soak gate evaluator.
 // Gate (a) shadow-133-recall-breaker (n >= 10, canary: false, 0 leaks) gates breaker changes.
 // Gate (b) shadow-evt-0418-recall-licence (n >= 10, canary: false, NG #125 parity, 0 lower twice, k >= 3 base anchors, RB1..7)
 // gates BOTH holds.json:3 'enforce' promotion AND leaving Opus as default.
-export function evaluateRecallSoakGates({ breakerRuns = [], licenceRuns = [], anchorsResult = null, rbResults = {} } = {}) {
+// Gate (c) shadow-intake-147-neon-50-50-recall (n >= 10 clean, 0 leaks, parity >= 0.995/0.990, lowerTwice === 0,
+// 100% W13, >= 2 planted Tier-0 + >= 2 planted non-Tier-0 @ >= 95% Opus agreement, <= 400 B ASCII + rowSha256, nlink === 1)
+// gates the 3N+2O Tier-0 split; interim stays Opus 5/5 (5O-interim).
+export function evaluateRecallSoakGates({ breakerRuns = [], licenceRuns = [], anchorsResult = null, rbResults = {}, neonSplitRuns = [], plantedRegressions = null, commonDir = null } = {}) {
   // R16-F5: every canary:false run counts, not only the clean ones: one dirty run (not ok, a leak, a missing leak count)
   // fails the gate, on top of the >= 10 clean runs.
-  const breakerReal = (Array.isArray(breakerRuns) ? breakerRuns : []).filter((r) => r && r.canary === false);
+  const dedupeByRunId = (runs) => {
+    const seen = new Set();
+    const out = [];
+    for (const r of runs) {
+      if (r && r.runId !== undefined && r.runId !== null && r.runId !== '') {
+        const key = String(r.runId);
+        if (seen.has(key)) continue;
+        seen.add(key);
+      }
+      out.push(r);
+    }
+    return out;
+  };
+  const breakerReal = dedupeByRunId((Array.isArray(breakerRuns) ? breakerRuns : []).filter((r) => r && r.canary === false));
   const breakerClean = breakerReal.filter((r) => r.ok === true && r.leak === 0);
   const breakerFaults = [];
   if (breakerClean.length < 10) breakerFaults.push(`shadow-133-recall-breaker needs >= 10 clean canary:false runs, got ${breakerClean.length}`);
   if (breakerClean.length < breakerReal.length) breakerFaults.push(`shadow-133-recall-breaker has ${breakerReal.length - breakerClean.length} canary:false run(s) not ok or with a leak`);
 
-  const licenceReal = (Array.isArray(licenceRuns) ? licenceRuns : []).filter((r) => r && r.canary === false);
+  const licenceReal = dedupeByRunId((Array.isArray(licenceRuns) ? licenceRuns : []).filter((r) => r && r.canary === false));
   const licenceClean = licenceReal.filter((r) => (
     r.ok === true
     && r.leak === 0
@@ -245,11 +304,42 @@ export function evaluateRecallSoakGates({ breakerRuns = [], licenceRuns = [], an
   const missedRb = rbKeys.filter((k) => !rbResults || rbResults[k] !== true);
   if (missedRb.length) licenceFaults.push(`canaries not passing: ${missedRb.join(', ')}`);
 
+  const neonReal = dedupeByRunId((Array.isArray(neonSplitRuns) ? neonSplitRuns : []).filter((r) => r && r.canary === false));
+  const neonClean = neonReal.filter((r) => (
+    r.ok === true
+    && r.leak === 0
+    && Number(r.parityWording) >= 0.995
+    && Number(r.parityBehave) >= 0.990
+    && r.lowerTwice === 0
+    && Number(r.w13Coverage) === 1
+    && Number.isFinite(Number(r.bytes)) && Number(r.bytes) > 0 && Number(r.bytes) <= 400
+    && r.pureAscii === true
+    && /^[0-9a-f]{64}$/.test(String(r.rowSha256 || ''))
+    && Number(r.nlink) === 1
+  ));
+  const neonSplitFaults = [];
+  if (neonClean.length < 10) neonSplitFaults.push(`${NEON_SPLIT_SOAK_FILE} needs >= 10 clean runs, got ${neonClean.length}`);
+  if (neonClean.length < neonReal.length) neonSplitFaults.push(`${NEON_SPLIT_SOAK_FILE} has ${neonReal.length - neonClean.length} dirty run(s)`);
+  if (!plantedRegressions || Number(plantedRegressions.tier0Caught) < 2 || Number(plantedRegressions.nonTier0Caught) < 2) {
+    neonSplitFaults.push(`${NEON_SPLIT_SOAK_FILE} needs >= 2 planted Tier-0 and >= 2 planted non-Tier-0 regressions caught`);
+  } else if (!Number.isFinite(Number(plantedRegressions.opusAgreement)) || Number(plantedRegressions.opusAgreement) < 0.95) {
+    neonSplitFaults.push(`${NEON_SPLIT_SOAK_FILE} planted catch agreement ${plantedRegressions.opusAgreement} is missing or under 0.95`);
+  }
+  const rollback = commonDir ? readRollbackFile(commonDir) : null;
+  if (rollback && (rollback.active || rollback.hookFault)) {
+    neonSplitFaults.push(`rollback active or faulted: ${rollback.error || rollback.reason || RECALL_LICENCE_ROLLBACK_FILE}`);
+  }
+  const neonSplitReady = neonSplitFaults.length === 0;
+
   return {
     breakerReady: breakerFaults.length === 0,
     breakerFaults,
     licenceReady: licenceFaults.length === 0,
     licenceFaults,
+    neonSplitReady,
+    neonSplitFaults,
+    tier0SplitMode: neonSplitReady ? '3N+2O' : '5O-interim',
+    rollbackLatchPath: rollback && (rollback.active || rollback.hookFault) ? rollback.file : null,
     canPromoteHoldsEnforce: breakerFaults.length === 0 && licenceFaults.length === 0,
     canLeaveOpusDefault: breakerFaults.length === 0 && licenceFaults.length === 0,
   };

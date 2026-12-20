@@ -1026,3 +1026,12 @@ test('owner-proof allows git clone of URLs and paths ending in .git while still 
 	];
 	for (const [tool, input] of deny) assert.equal(run(tool, input), 'deny', `${tool} ${JSON.stringify(input)}`);
 });
+
+// why: guards rule:outward-acts (W6 owner-proof denials append Safe alt hints while preserving Never by a tool prefix)
+test('owner-proof appends Safe alt hints while preserving Never by a tool prefix', () => {
+	const out = require(HOOK).check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'echo x > .claude/guard.cjs' }, cwd: process.cwd() });
+	assert.equal(out?.hookSpecificOutput?.permissionDecision, 'deny');
+	const reason = out.hookSpecificOutput.permissionDecisionReason;
+	assert.match(reason, /^Never by a tool: /);
+	assert.match(reason, /\nSafe alt: /);
+});

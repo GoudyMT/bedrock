@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.3.3 - Guard Hints and Recall (2026-12-19)
+
+Adds actionable hook hints, a process-tier shell linter, central capability-tier routing with Gemini Helium Tier-2 offload, and recall gate guardrails with direct spend tracking.
+
+### Added
+- Adds `user/kit-hooks/shell-lint.cjs` in `project/.claude/guard.cjs` (log mode in `holds.json`), central `CAPABILITY_TIERS` with `antigravity/gemini-helium` Tier-2 offload, direct recall spend rows, and soak-gated 50/50 split planning.
+
+### Changed
+- Appends `\nSafe alt: ...` hints to core guard hooks with zero predicate drift, and updates recall scripts with tree-hashed burn caps, 24h base reuse, surgical reruns, fail-closed diff-scoping, and `C=4` async pooling.
+
+### Fixed
+- Hardens `shell-lint.cjs` parser controls for benign Bash/PowerShell forms and lead/worker co-display, enforces `TIER2_OFFLOAD_EXEMPT` overrides across all offload paths, and deduplicates recall spend rows by `sessionId`.
+
 ## 2.3.2 - 2026-12-19
 
 Unifies PR routing, adds a 95 percent recall floor with Tier-0 checks, shadow emitters, and PS scope fixes.

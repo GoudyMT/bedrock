@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="440" viewBox="0 0 920 440" role="img" aria-label="Bedrock v2.3.3 Patch Overview">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="accent1" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#0ea5e9"/>
+    </linearGradient>
+    <linearGradient id="accent2" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="accent3" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#a78bfa"/>
+      <stop offset="100%" stop-color="#8b5cf6"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="920" height="440" rx="14" fill="url(#bg)"/>
+  <text x="36" y="48" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="700">Bedrock v2.3.3 - Guard Hints, Tier Map &amp; Recall Guardrails</text>
+  <text x="36" y="74" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="14">Zero new dependencies | Fail-closed guards | Strict high-trust exemptions</text>
+
+  <rect x="36" y="96" width="268" height="92" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
+  <rect x="36" y="96" width="268" height="5" rx="2" fill="url(#accent1)"/>
+  <text x="54" y="128" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">MEASURED TESTS</text>
+  <text x="54" y="164" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="28" font-weight="700">3814 -&gt; 3833</text>
+  <text x="234" y="164" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">+19</text>
+
+  <rect x="326" y="96" width="268" height="92" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
+  <rect x="326" y="96" width="268" height="5" rx="2" fill="url(#accent2)"/>
+  <text x="344" y="128" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">MODEL CATALOG</text>
+  <text x="344" y="164" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="28" font-weight="700">19 -&gt; 20</text>
+  <text x="484" y="164" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">+Helium T2</text>
+
+  <rect x="616" y="96" width="268" height="92" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
+  <rect x="616" y="96" width="268" height="5" rx="2" fill="url(#accent3)"/>
+  <text x="634" y="128" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">HOOK TIERS</text>
+  <text x="634" y="164" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="28" font-weight="700">27 -&gt; 28</text>
+  <text x="772" y="164" fill="#a78bfa" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">+shell-lint</text>
+
+  <rect x="36" y="212" width="268" height="192" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="1.2"/>
+  <text x="54" y="244" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">1. Hook Hints &amp; Shell Linter</text>
+  <text x="54" y="274" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- Safe alt hints on core guards</text>
+  <text x="54" y="300" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- Zero predicate or prefix drift</text>
+  <text x="54" y="326" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- Process-tier shell linter (log)</text>
+  <text x="54" y="352" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- 128 B pure ASCII clamp</text>
+  <text x="54" y="382" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">Security hooks always run first</text>
+
+  <rect x="326" y="212" width="268" height="192" rx="10" fill="#0f172a" stroke="#34d399" stroke-width="1.2"/>
+  <text x="344" y="244" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">2. Capability-Tier Routing</text>
+  <text x="344" y="274" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- Single 20-model tier map</text>
+  <text x="344" y="300" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- Gemini Helium Tier-2 offload</text>
+  <text x="344" y="326" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- Security &amp; recall exempt</text>
+  <text x="344" y="352" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- Pricing table parity added</text>
+  <text x="344" y="382" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">v2.3.2 base-copy compatible</text>
+
+  <rect x="616" y="212" width="268" height="192" rx="10" fill="#0f172a" stroke="#a78bfa" stroke-width="1.2"/>
+  <text x="634" y="244" fill="#a78bfa" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">3. Recall &amp; Spend Guardrails</text>
+  <text x="634" y="274" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- Tree-hashed burn caps &amp; lock</text>
+  <text x="634" y="300" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- 24h base cache &amp; diff-scoping</text>
+  <text x="634" y="326" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- 10-run soak gates 50/50 split</text>
+  <text x="634" y="352" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="13">- Deduped direct spend telemetry</text>
+  <text x="634" y="382" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">Zero mixed-model comparisons</text>
+</svg>

@@ -25,7 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { currentVersion, GATE_PIN, questionCount, floorOf, TIER0_WORDING_GATE_IDS, parseGateIdMap } from './recall.mjs';
+import { currentVersion, GATE_PIN, questionCount, floorOf, TIER0_WORDING_GATE_IDS, parseGateIdMap, emitRecallSpendRow } from './recall.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -164,6 +164,24 @@ export function baseCacheHit({ entry, baseSha, seatHash, nowMs = Date.now(), cyc
   if (entry.baseSha !== baseSha || entry.seatHash !== seatHash) return false;
   const age = nowMs - Number(entry.whenMs);
   return Number.isFinite(age) && age >= 0 && age <= baseCacheTtl(cycleMs);
+}
+
+/**
+ * S0: Enforces 1/1 daily and 1/2 same-day 2nd build base cache reuse ONLY (NO 1/3),
+ * with baseCacheTtl strictly capped at <= 24h (DAY_MS).
+ */
+export function resolveBaseReuse({ entry, baseSha, seatHash, nowMs = Date.now(), cycleMs = 0, priorUses = 0 } = {}) {
+  const uses = Math.max(0, Math.trunc(Number(priorUses) || 0));
+  if (uses >= 2) return { hit: false, useIndex: uses + 1, ttlMs: baseCacheTtl(cycleMs), reason: 'base cache 1/2 same-day reuse limit reached (no 1/3)' };
+  const ttlMs = baseCacheTtl(cycleMs);
+  if (ttlMs <= 0 || ttlMs > DAY_MS) return { hit: false, useIndex: uses + 1, ttlMs, reason: 'base cache TTL out of bounds' };
+  const hit = baseCacheHit({ entry, baseSha, seatHash, nowMs, cycleMs });
+  return { hit, useIndex: uses + 1, ttlMs, reason: hit ? 'hit' : 'miss_or_stale' };
+}
+
+/** W13: Emit a direct recall spend row from blind scoring sessions. */
+export function emitScoreSpend(fields, opts = {}) {
+  return emitRecallSpendRow({ source: 'recall-score', arm: 'scorer', ...fields }, opts);
 }
 
 // V21-N1 (Carbon R2): the scorer runs inside bwrap. It sees the system folders and its desk, read-only, in its own pid and

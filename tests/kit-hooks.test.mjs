@@ -3737,3 +3737,18 @@ test('lean v4 checks the stripped page in order and reads VERSION from the git r
 		assert.match(read(path.resolve(file)), /const m = \/\^v\?\(\\d\+\)\\\.\(\\d\+\)\\\.\(\\d\+\)\$\/\.exec\(String\(ver \?\? ''\)\)/);
 	}
 });
+
+// why: guards rule:agent-role-table (W6 edit-fence denials stay <=128 B pure ASCII with Safe alt hint)
+test('edit-fence denials stay <=128 B pure ASCII and include Safe alt hint', () => {
+	const cwd = makeTemp('ef-hint-repo-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd, encoding: 'utf8' }).status, 0);
+	const r = spawnSync(process.execPath, [path.resolve('user/kit-hooks/edit-fence.cjs')], {
+		input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Edit', agent_type: 'builder', tool_input: { file_path: path.join(cwd, 'x.js'), old_string: 'a', new_string: 'b' }, cwd }),
+		encoding: 'utf8',
+	});
+	assert.equal(r.status, 2, r.stderr);
+	assert.match(r.stderr, /^Blocked: /);
+	assert.match(r.stderr, /\nSafe alt: /);
+	assert.match(r.stderr, /^[\x09\x0a\x0d\x20-\x7e]*$/);
+	assert.ok(Buffer.byteLength(r.stderr, 'utf8') <= 128, `stderr too long: ${Buffer.byteLength(r.stderr, 'utf8')} B`);
+});

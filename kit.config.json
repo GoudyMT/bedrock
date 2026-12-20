@@ -118,7 +118,33 @@
       "gpt-5.4-mini",
       "codex-mini"
     ],
+    "offload": [
+      "antigravity/gemini-helium"
+    ],
     "retiring": []
+  },
+  "capabilityTiers": {
+    "fast": {
+      "default": "claude-haiku-5-5",
+      "postAnchor": "claude-sonnet-5-5",
+      "offload": ["gemini-helium", "gemini-4-hydrogen"],
+      "recallHold": "HOLD [A]",
+      "models": ["claude-haiku-5-5", "claude-sonnet-5-5", "gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "grok-4.6", "gpt-5.4-mini"]
+    },
+    "balanced": {
+      "default": "gemini-4-neon",
+      "models": ["gemini-4-neon", "gemini-pro-orchestrator-neon", "claude-sonnet-5-5", "gpt-5.4"]
+    },
+    "deep": {
+      "default": "claude-opus-5-5",
+      "tier0": true,
+      "models": ["claude-opus-5-5", "grok-4.7", "gpt-5.4", "gemini-4-argon", "gemini-pro-orchestrator-argon"]
+    },
+    "breakthrough": {
+      "default": "claude-fable-5-2",
+      "advisoryOnly": true,
+      "models": ["claude-fable-5-2", "gemini-4-carbon", "gemini-pro-orchestrator"]
+    }
   },
   "contextLimits": { "worker": 110000, "warm": 150000, "lead": 250000, "reviewerCloseout": 315000, "calibrated": false },
   "caps": { "module": 14000, "skill": 14000, "agentsMd": 22000, "sessionStart": 45500, "realLoad": 80000, "ledgerRowBytes": 512, "ledgerMaxBytes": 65536, "ledgerKeepRecent": 10 },
