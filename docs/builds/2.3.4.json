@@ -88,7 +88,10 @@
       "tests": [
         "tests/recall-auth.test.mjs::U1 recall-auth singleFlightRefreshCredentials serializes <60m refresh, writes back atomically, and fails closed on link or refresh error",
         "tests/recall-arms.test.mjs::U1 recall-arms createKitProbeSlot clones user-kit slot under kit-probes and refuses bare tmpdir or missing kit-install.json",
+        "tests/recall-pool-soak.test.mjs::U1 kit.config.json pins recallShadow.maxConcurrency=8 and shadow-intake-150-recall-pool with rollbackLatchPath:null",
+        "tests/recall-pool-soak.test.mjs::U1 emitRecallPoolSoakRow enforces <=400B ASCII, rowSha256, nlink===1, zero secrets, and symlink refusal",
         "tests/recall-pool-soak.test.mjs::U1 evaluateRecallPoolSoak gates C=4->C=8 on n>=10 clean + C1..C5 + ownerApproved and rolls back to C=1",
+        "tests/gate-seen-twice.test.mjs::U1 evaluateRecallSoakGates integrates shadow-intake-150-recall-pool with rollbackLatchPath:null",
         "tests/recall-behave-snapshots.test.mjs::U3 P5: 3x Golden Workspace Snapshots (cand/base/control) clone cleanly via cpSync with zero cross-scenario bleed and cleanup"
       ]
     },
@@ -105,8 +108,11 @@
       "after": "Wording and behaviour pools run asynchronously with AIMD 8->4->2->1 backoff, Tier-0-first ordering, fail-side-only exact curtailment, and overlapped blind scorer streaming",
       "tests": [
         "tests/recall-pool-ledger.test.mjs::U2 P1/P2: flat M/G/C pool C=8, AIMD 8->4->2->1, ~/kit-probes/ cpSync slots carrying kit-install.json, and model-agnostic worker",
+        "tests/recall-pool-ledger.test.mjs::U2 P2: overlapBlindScorers streams completed arms into two blind Opus K198 scorers via model-agnostic worker",
         "tests/recall-pool-ledger.test.mjs::U2 P4: orderQuestionsTier0First, fail-side-only curtailment (t0_fails>=3, 0% div), and planAutoOnlyRerun",
-        "tests/recall-behave-snapshots.test.mjs::U3 P2: runScenariosPool supports C=8 post-soak, AIMD 8->4->2->1 on 429, model-agnostic worker, and mandatory removeProbeFn"
+        "tests/recall-behave-snapshots.test.mjs::U3 P2: runScenariosPool supports C=8 post-soak, AIMD 8->4->2->1 on 429, model-agnostic worker, and mandatory removeProbeFn",
+        "tests/recall-behave-snapshots.test.mjs::U3 P4: orderScenariosTier0First, fail-side-only curtailment (3<16 or t0_fails>=3), and planAutoJustRerun",
+        "tests/recall-behave.test.mjs::U3 recall-behave main() wires runScenariosPool and createGoldenWorkspaceSnapshot"
       ]
     },
     {
@@ -123,6 +129,7 @@
       "tests": [
         "tests/recall-pool-ledger.test.mjs::U2 P0: SECOND_SWEEP_LOCK engages only after 6 completed arms and base arms are exempt from HEAD_BURN_CAP",
         "tests/recall-pool-ledger.test.mjs::U2 P6: rejects Full stop:/Blocked: non-answers exit 4, billable-only reconcile, and 0 strikes on 0-spawn/auth expiry",
+        "tests/recall-behave-snapshots.test.mjs::U3 P6: runScenario rejects Full stop:/Blocked: non-answers with PREFLIGHT_LOCAL exit 4 and marks auth expiry",
         "tests/recall-behave-snapshots.test.mjs::U3 R1 P0: cloneGoldenSnapshot copies guardDir, cleanup forgets snapshot, pool aborts on hookFault, and runScenarioAsync runs concurrently"
       ]
     }
@@ -142,9 +149,9 @@
     }
   ],
   "verification": [
-    "Retest commits: retest: a024e82 raise pool concurrency cap to 8 and exempt 0-spawn/auth strikes; retest: ef494ef align why rule refs and top-level concurrency assertions.",
-    "`scripts/test-integrity.mjs`, `scripts/word-check.mjs`, `scripts/order-lint.mjs`, `scripts/coherence-audit.mjs`, and `scripts/verify.mjs --ci-parity` passed cleanly.",
-    "Draft PR #99 full 8-shard GitHub Actions unit tests, Windows tests, install checks, strict test checks, and CodeQL passed cleanly."
+    "retest: a024e82 raise pool concurrency cap to 8 and exempt 0-spawn/auth strikes",
+    "retest: ef494ef align why rule refs and top-level concurrency assertions",
+    "retest: 6d621ba assert export presence before invoking new helpers"
   ],
   "upgrading": "Run `install user` from the tagged `v2.3.4` release copy first, then `install project` in each project to pick up v2.3.4.",
   "limits": "Windows lacks `O_NOFOLLOW`/`openat`, so regular-file and hardlink checks guard soak logs; C=8 graduation stays off until the 10-run soak clears with owner approval.",
