@@ -38,7 +38,7 @@ test('U2 P0: SECOND_SWEEP_LOCK engages only after 6 completed arms and base arms
 	const commonDir = kitTemp.makeTemp('u2-p0-sweep-');
 	const treeHash = 'a'.repeat(64);
 	const headSha = 'b'.repeat(40);
-	const now = 1797681600000;
+	const now = Date.now();
 
 	// Recording 1..5 arms must NOT engage SECOND_SWEEP_LOCK (fixes cand-1 blocking cand-2).
 	for (let i = 1; i <= 5; i++) {
@@ -229,7 +229,7 @@ test('U2 P6: rejects Full stop:/Blocked: non-answers exit 4, billable-only recon
 
 	// Billable-only reconcileQuotaCalls never books 0-Opus phantom calls.
 	const common = kitTemp.makeTemp('u2-p6-ledger-');
-	const now = 1797681600000;
+	const now = Date.now();
 	const head = 'd'.repeat(40);
 	reserveQuota(common, { plannedCalls: 29, headSha: head, runId: 'phantom-1', nowMs: now });
 	reconcileQuotaCalls(common, { runId: 'phantom-1', actualBillableCalls: 0, actualSpawnedCalls: 5, nowMs: now + 100 });
