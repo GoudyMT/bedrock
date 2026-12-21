@@ -643,37 +643,131 @@ export function recordNameOf(dir) {
 	return `${full.replace(/[^A-Za-z0-9]/g, '-').slice(0, 100)}-${sha256Hex(full).slice(0, 10)}`;
 }
 
+function isLinkPath(p) {
+	try {
+		if (fs.lstatSync(p).isSymbolicLink()) return true;
+		fs.readlinkSync(p);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+export function hasSymlinkAncestor(targetPath, stopAt = null) {
+	const abs = path.resolve(targetPath);
+	const stop = stopAt ? path.resolve(stopAt) : null;
+	let cur = abs;
+	while (true) {
+		if (isLinkPath(cur)) return true;
+		if (stop && cur.toLowerCase() === stop.toLowerCase()) break;
+		const parent = path.dirname(cur);
+		if (parent === cur) break;
+		cur = parent;
+	}
+	return false;
+}
+
 function regularFile(file) {
 	const st = fs.lstatSync(file, { throwIfNoEntry: false });
-	return st !== undefined && !st.isSymbolicLink() && st.isFile();
+	return st !== undefined && !st.isSymbolicLink() && st.isFile() && st.nlink === 1;
 }
 
 /**
  * The 32-byte red-run proof key kept outside the repo, under <claude home>/kit-guard/<record>/red-run.key; null when it is
- * missing, a link, not a plain file, or not 32 bytes.
+ * missing, a link, hardlinked, behind a symlink/junction ancestor, not a plain file, or not 32 bytes.
  *
  * Args:
  *     dirs: folders of the project (its top, its real path) the record is named after
+ *     opts: optional { claudeHome, pinHome } to pin claudeHome and ignore env overrides
  *
  * Returns:
  *     A Buffer, or null
  */
-export function readRedRunKey(dirs) {
-	const home = process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+export function readRedRunKey(dirs, opts = {}) {
+	const pinned = opts && typeof opts.claudeHome === 'string' && opts.claudeHome !== '';
+	const home = pinned
+		? opts.claudeHome
+		: (opts && opts.pinHome
+			? path.join(os.homedir(), '.claude')
+			: (process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')));
+	if (!path.isAbsolute(home) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(home)) return null;
+	const absHome = path.resolve(home);
+	const guardDir = path.join(absHome, 'kit-guard');
+	if (isLinkPath(absHome) || isLinkPath(guardDir)) return null;
 	const names = new Set();
 	for (const d of [].concat(dirs)) {
+		if (typeof d !== 'string' || d === '') continue;
 		names.add(recordNameOf(d));
 		try { names.add(recordNameOf(fs.realpathSync.native(d))); } catch { /* a folder that is gone names no record */ }
 	}
 	for (const name of names) {
-		const file = path.join(home, 'kit-guard', name, 'red-run.key');
+		const recDir = path.join(guardDir, name);
+		const file = path.join(recDir, 'red-run.key');
 		try {
+			if (isLinkPath(recDir) || isLinkPath(file)) continue;
 			if (!regularFile(file)) continue;
 			const buf = fs.readFileSync(file);
 			if (buf.length === 32) return buf;
 		} catch { /* an unreadable key is no key */ }
 	}
 	return null;
+}
+
+// #21 HMAC+kid shim for memory cards, indexes, and outcome rows.
+export const MEMORY_OUTCOME_MAX_BYTES = 512;
+export const MEMORY_OUTCOME_KINDS = Object.freeze(['mem:hit', 'mem:miss', 'mem:inject', 'mem:ack', 'mem:outcome']);
+
+export function signMemoryRow(row, key, kid = 'k1') {
+	if (!isObject(row)) throw new TypeError('memory row must be an object');
+	if (!key || !(Buffer.isBuffer(key) || typeof key === 'string')) throw new TypeError('memory signing key is required');
+	const stamped = { ...row, alg: PROOF_ALG, kid: String(kid || 'k1') };
+	delete stamped.hmac;
+	return { ...stamped, hmac: receiptMac(stamped, key) };
+}
+
+export function verifyMemoryRow(row, keyOrRing) {
+	try {
+		if (!isObject(row) || row.alg !== PROOF_ALG || typeof row.hmac !== 'string' || !HMAC64.test(row.hmac)) return false;
+		if (keyOrRing === null || keyOrRing === undefined) return false;
+		let key = null;
+		if (Buffer.isBuffer(keyOrRing) || typeof keyOrRing === 'string') {
+			key = keyOrRing;
+		} else if (keyOrRing instanceof Map) {
+			if (typeof row.kid !== 'string' || !keyOrRing.has(row.kid)) return false;
+			key = keyOrRing.get(row.kid);
+		} else if (isObject(keyOrRing)) {
+			if (typeof row.kid !== 'string' || !Object.hasOwn(keyOrRing, row.kid)) return false;
+			key = keyOrRing[row.kid];
+		}
+		if (!key || !(Buffer.isBuffer(key) || typeof key === 'string')) return false;
+		return crypto.timingSafeEqual(Buffer.from(row.hmac, 'hex'), Buffer.from(receiptMac(row, key), 'hex'));
+	} catch {
+		return false;
+	}
+}
+
+export function validateMemoryOutcomeRow(row) {
+	if (!isObject(row)) return result(['memory outcome row is not an object']);
+	const errors = [];
+	if (!isoOk(row.at)) errors.push('at is not an ISO time');
+	if (!MEMORY_OUTCOME_KINDS.includes(row.kind)) errors.push(`kind ${JSON.stringify(row.kind)} is not a memory outcome kind`);
+	if (typeof row.sessionId !== 'string' || row.sessionId.trim() === '') errors.push('sessionId is not a non-empty string');
+	if (row.cardId !== undefined && typeof row.cardId !== 'string') errors.push('cardId is not a string');
+	if (row.stage !== undefined && typeof row.stage !== 'string') errors.push('stage is not a string');
+	if (row.outcome !== undefined && typeof row.outcome !== 'string') errors.push('outcome is not a string');
+	if (row.bytes !== undefined && !(Number.isFinite(row.bytes) && row.bytes >= 0)) errors.push('bytes is not a non-negative number');
+	if (hasLineBreak(row)) errors.push('a field holds a newline');
+	const line = JSON.stringify(row);
+	if (!PRINTABLE.test(line)) errors.push('memory outcome row holds non-ASCII text');
+	if (Buffer.byteLength(line, 'utf8') > MEMORY_OUTCOME_MAX_BYTES) errors.push(`memory outcome row exceeds ${MEMORY_OUTCOME_MAX_BYTES} bytes`);
+	return result(errors);
+}
+
+export function verifyMemoryOutcomeRow(row, keyOrRing) {
+	const shape = validateMemoryOutcomeRow(row);
+	if (!shape.ok) return shape;
+	if (!verifyMemoryRow(row, keyOrRing)) return result(['memory outcome row hmac does not verify']);
+	return result([]);
 }
 
 const RED_STATE = 'assertion-fail';
@@ -714,17 +808,20 @@ export function validateRedLogRow(row) {
  * Returns:
  *     { provider, model, modelFamily, reasoningOption, commitSha, timestamp, seatHash }
  */
-export function buildSeatTuple({ provider, model, reasoningOption, commitSha, timestamp = new Date().toISOString() } = {}) {
-	const [from, id, effort] = [provider, model, reasoningOption].map((v) => String(v ?? ''));
-	return {
-		provider: from,
+export function buildSeatTuple({ provider, model, reasoningOption, commitSha, timestamp = new Date().toISOString(), from } = {}) {
+	const [prov, id, effort] = [provider, model, reasoningOption].map((v) => String(v ?? ''));
+	const tuple = {
+		provider: prov,
 		model: id,
 		modelFamily: modelFamilyOf(id),
+		rank: catalogRank(id, effort || undefined),
 		reasoningOption: effort,
 		commitSha: String(commitSha ?? ''),
 		timestamp: String(timestamp),
-		seatHash: sha256Hex(JSON.stringify([from, id, effort])),
+		seatHash: sha256Hex(JSON.stringify([prov, id, effort])),
 	};
+	if (from === 'hook' || from === 'launcher') tuple.from = from;
+	return tuple;
 }
 
 /**

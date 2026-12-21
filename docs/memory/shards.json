@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "shards": [
+    {
+      "name": "kit",
+      "globs": ["user/kit-tools/**", "user/kit-hooks/**", "user/skills/**", "rules/**", "standards/**"],
+      "excludeGlobs": ["standards/project-adapter.md"]
+    },
+    {
+      "name": "scripts",
+      "globs": ["scripts/**", ".githooks/**"],
+      "excludeGlobs": []
+    },
+    {
+      "name": "tests",
+      "globs": ["tests/**"],
+      "excludeGlobs": []
+    },
+    {
+      "name": "docs",
+      "globs": ["docs/**"],
+      "excludeGlobs": ["docs/memory/archive*.jsonl"]
+    },
+    {
+      "name": "project",
+      "globs": ["project/**", "standards/project-adapter.md", "**"],
+      "excludeGlobs": []
+    }
+  ]
+}
