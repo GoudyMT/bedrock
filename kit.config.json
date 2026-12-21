@@ -1,9 +1,22 @@
 {
   "ownerName": "Max",
   "pluginRepo": "GoudyMT/kit-plugin",
-  "cardFormat": "value",
+  "cardFormat": "dual",
   "dashboardSurface": "auto",
   "buildRecordParity": { "mode": "shadow", "rollback": false },
+  "recall": {
+    "dayCap": 10000,
+    "tripLatchPath": "kit-recall-trip-latch.json",
+    "soakGate": "shadow-intake-156-recall-day-cap",
+    "rollbackLatchPath": null
+  },
+  "memoryCurator": { "mode": "shadow", "soakGate": "shadow-evt-0461-curator-graduation", "rollbackLatchPath": null },
+  "memoryPacks": { "mode": "shadow", "soakGate": "shadow-evt-0461-p3-domain-lang-packs", "rollbackLatchPath": null },
+  "dualCardGate": { "mode": "enforce", "soakGate": "shadow-intake-149-dual-card-gate", "rollbackLatchPath": null },
+  "opticalLens": { "mode": "shadow", "soakGate": "shadow-intake-153-pr-optical-lens", "rollbackLatchPath": null },
+  "shiftLeft": { "mode": "shadow", "soakGate": "shadow-intake-154-shift-left", "rollbackLatchPath": null },
+  "testIntegrityHook": "enforce",
+  "testIntegrityGate": { "mode": "shadow", "soakGate": "shadow-intake-155-test-integrity-gate", "rollbackLatchPath": null },
   "shadow-intake-152-model-downshift": {
     "mode": "shadow",
     "rollbackLatchPath": null,

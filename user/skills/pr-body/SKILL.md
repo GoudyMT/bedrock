@@ -11,8 +11,8 @@ template and audit scripts win over anything here.
 ## Steps
 
 1. **Read the sources first** (rule:post-merge-check, "Every outward piece starts from its format"): the project's
-   `_Templates/_PR Body Template.md`, the two latest merged PR bodies of the same size
-   (`gh pr list --state merged --limit 6`, then `gh pr view <n> --json title,body`), and the examples below.
+   `_Templates/_PR Body Template.md` and the examples below. Never copy a legacy Value Card from prior merged PRs:
+   generate Dual Card v4 via `node scripts/build-record.mjs pr` (or Lean v4 for chores and docs).
 2. **Pick the format by stakes:** Standard for a feature, sub-project or any PR with design decisions or new
    behaviour; Lean for a chore, docs, config, a bump or a one-line change that does not change behaviour. When
    unsure, Standard.
@@ -57,6 +57,7 @@ Formats in `_Templates/_PR Body Template.md`: **Standard** for features, design 
   - **Gallery:** with 2 or more images, `visuals.itemIds` binds each to a record item and the gallery sits in a fold.
   - **Fail-closed bans:** a 40-hex commit SHA, the repo's own origin, `.png` only, no `<img>` tag, no private data, at most 6 images.
   Why: a visual a reader can check is the claim; a number with no effect named cannot be weighed.
+- **PR Optical Lens (standard for recall, wall-clock, model-downshift, and concurrency PRs):** triggered by compound terms (`recall gate`, `recall wall-clock`, `model downshift`, `shadow concurrency`, `optical lens`) or `<!-- optical-lens: required -->` for novel phrasing. Use commit-pinned pure-ASCII `.svg` + Markdown tables on GitHub (never Mermaid or HTML/JS); use `html_render` only in T3 chat. Tag every tier and metric with `[CP]` (measured) or `[A]` (modeled/projected; unverified `C>=8` tiers must carry `[A]`, never `[CP]`). Keep internal IDs below `**End Human Review**` and use tier labels on GitHub. Roll back locally with `.kit/optical-lens-rollback.json`.
 - **Never inflate a small PR.** The audit runs with every body and cannot see content drift: a budget raise states the final old -> new and its basis; a proof gate claims only what ran. After a trim, reread for flow. <!-- PROJECT ADAPTER A16 -->
 
 **Every outward piece starts from its format:** a PR body, release notes, doc, README or post starts from its template, its rule and the two latest pieces of its kind, and runs its audit; the hand-off names the sources. Prose the owner publishes as themselves avoids AI tells: dash-free (no em dash, no double hyphen), no neat triads or stock phrases. Probes too. The guard holds PR text that fails the audit or name check. Why: writing from memory drifts.
