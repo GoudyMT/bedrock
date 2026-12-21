@@ -135,16 +135,18 @@ test('ci-fix deliverCiFixMemory delivers active cards <= 900 B, +0 B cold, and f
 	);
 });
 
-// why: catches approve.mjs Ring 1 sweep delivery exceeding 1200 B or leaking when killed
-test('approve.mjs deliverSweepMemory delivers review-stage cards <= 1200 B and obeys kill switch', () => {
+// why: catches approve.mjs Ring 1 sweep delivery exceeding 1200 B, bypassing F2 baseSha boundary, or leaking when killed
+test('approve.mjs deliverSweepMemory delivers review-stage cards <= 1200 B, enforces baseSha, and obeys kill switch', () => {
 	const dir = makeGitRepo('ring1-approve-');
 	const claudeHome = kitTemp.makeTemp('ring1-approve-home-');
 	const commonDir = path.join(dir, '.git');
+	const initialHead = git(dir, 'rev-parse', 'HEAD').stdout.trim();
 
-	const cold = deliverSweepMemory({ root: dir, commonDir, files: ['src/app.js'], claudeHome });
+	const cold = deliverSweepMemory({ root: dir, commonDir, baseSha: initialHead, files: ['src/app.js'], claudeHome });
 	assert.equal(cold.bytes, 0);
 	assert.equal(cold.text, '');
 
+	// Uncommitted working-tree card with baseSha: null must NEVER be delivered (F2 trust boundary).
 	seedCard(dir, {
 		id: 'mem-sweep-1',
 		kind: 'trap',
@@ -154,11 +156,19 @@ test('approve.mjs deliverSweepMemory delivers review-stage cards <= 1200 B and o
 		sev: 1.5,
 		trust: 1.0,
 	});
-	const hit = deliverSweepMemory({ root: dir, commonDir, files: ['src/app.js'], claudeHome });
+	const noBase = deliverSweepMemory({ root: dir, commonDir, baseSha: null, files: ['src/app.js'], claudeHome });
+	assert.equal(noBase.bytes, 0);
+	assert.equal(noBase.text, '');
+
+	// Once committed on baseSha, review-stage delivery succeeds within 1200 B.
+	git(dir, 'add', 'docs/memory/cards.jsonl');
+	git(dir, 'commit', '-q', '-m', 'chore: seed sweep memory card');
+	const baseSha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+	const hit = deliverSweepMemory({ root: dir, commonDir, baseSha, files: ['src/app.js'], claudeHome });
 	assert.ok(hit.bytes > 0 && hit.bytes <= 1200);
 	assert.match(hit.text, /mem-sweep-1/);
 
 	writeKillState({ repoRoot: dir, claudeHome, flag: '--hard', reason: 'sweep-kill' });
-	const suppressed = deliverSweepMemory({ root: dir, commonDir, files: ['src/app.js'], claudeHome });
+	const suppressed = deliverSweepMemory({ root: dir, commonDir, baseSha, files: ['src/app.js'], claudeHome });
 	assert.equal(suppressed.bytes, 0);
 });
