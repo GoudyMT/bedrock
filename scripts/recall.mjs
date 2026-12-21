@@ -367,11 +367,19 @@ export function loadGateAnchors(baseRef, { cwd } = {}) {
   return { ok: true, source: 'base', baseSha: sha, anchors, seatLicences, anchorSha256: crypto.createHash('sha256').update(bytes).digest('hex'), floors: doc.floors, minK: doc.minK, maxControlRate: doc.maxControlRate };
 }
 
-// Pillar 5 + Intake #133 M1..M7 + EVT-0416/0418 P1: shared quota ledger, 24h head burn cap, stderr-only transient retries,
-// (headSha, runnerTreeHash) keying, bounded async pool, pre-reserve-only 15m 429 failover, and fail-closed rollback latches.
-export const DAY_CAP = 1200;
+// Pillar 5 + Intake #133 M1..M7 + EVT-0416/0418 P1 + Intake #156 Option B-Revised:
+// shared quota ledger, 24h head burn cap, config dayCap [400, 12000] (default 10000, fail-closed 1200),
+// persistent Trip-Latch on ANY 400/DAY_CAP trip, stderr-only transient retries, (headSha, runnerTreeHash) keying,
+// bounded async pool, pre-reserve-only 15m 429 failover, and fail-closed rollback latches.
+export const LEGACY_DAY_CAP = 1200;
+export const DAY_CAP = 10000;
+export const DAY_CAP_MIN = 400;
+export const DAY_CAP_MAX = 12000;
 export const HEAD_BURN_CAP = 400;
 export const QUOTA_FILE = 'kit-recall-quota.json';
+export const TRIP_LATCH_FILE = 'kit-recall-trip-latch.json';
+export const CI_GREEN_CACHE_FILE = 'kit-recall-ci-green.json';
+export const RECALL_DAY_CAP_SHADOW = 'shadow-intake-156-recall-day-cap.jsonl';
 export const ROLLBACK_LATCH_FILE = 'spof01-recall-neutral-rollback.json';
 export const BREAKER_ROLLBACK_FILE = 'recall-breaker-rollback.json';
 export const RECALL_LICENCE_ROLLBACK_FILE = 'evt-0418-recall-rollback.json';
@@ -550,17 +558,240 @@ export function readQuota(commonDir) {
   return { ok: true, ledger: { ...doc, calls, failedHeads }, file };
 }
 
+const CONFIG_MAX_BYTES = 65536;
+
+/**
+ * Intake #156 Option B-Revised: reads recall.dayCap from kitDir/kit.config.json.
+ * Bounds [400, 12000], missing config/field defaults to DAY_CAP (10000), corrupt/symlink/out-of-range
+ * fails closed to LEGACY_DAY_CAP (1200). Zero environment-variable bypass.
+ * Trip-Latch filename is immutable (TRIP_LATCH_FILE) so in-tree config edits cannot relocate or disarm it.
+ */
+export function readRecallCapConfig(kitDir = KIT) {
+  const cfgFile = path.join(path.resolve(kitDir || KIT), 'kit.config.json');
+  let st;
+  try {
+    st = fs.lstatSync(cfgFile, { bigint: true });
+  } catch (e) {
+    if (e && e.code === 'ENOENT') {
+      return { dayCap: DAY_CAP, tripLatchPath: TRIP_LATCH_FILE, failClosed: false, reason: 'missing_config_default' };
+    }
+    return { dayCap: LEGACY_DAY_CAP, tripLatchPath: TRIP_LATCH_FILE, failClosed: true, reason: 'config_unreadable' };
+  }
+  let linked = st.isSymbolicLink();
+  if (!linked) { try { fs.readlinkSync(cfgFile); linked = true; } catch { /* plain file */ } }
+  if (linked || !st.isFile() || st.nlink !== 1n || Number(st.size) > CONFIG_MAX_BYTES) {
+    return { dayCap: LEGACY_DAY_CAP, tripLatchPath: TRIP_LATCH_FILE, failClosed: true, reason: 'config_not_plain_file' };
+  }
+  let doc;
+  try {
+    doc = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+  } catch {
+    return { dayCap: LEGACY_DAY_CAP, tripLatchPath: TRIP_LATCH_FILE, failClosed: true, reason: 'config_corrupt_json' };
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    return { dayCap: LEGACY_DAY_CAP, tripLatchPath: TRIP_LATCH_FILE, failClosed: true, reason: 'config_not_object' };
+  }
+  if (!Object.hasOwn(doc, 'recall') || doc.recall === undefined) {
+    return { dayCap: DAY_CAP, tripLatchPath: TRIP_LATCH_FILE, failClosed: false, reason: 'missing_recall_default' };
+  }
+  if (!doc.recall || typeof doc.recall !== 'object' || Array.isArray(doc.recall)) {
+    return { dayCap: LEGACY_DAY_CAP, tripLatchPath: TRIP_LATCH_FILE, failClosed: true, reason: 'recall_section_invalid' };
+  }
+  if (!Object.hasOwn(doc.recall, 'dayCap') || doc.recall.dayCap === undefined) {
+    return { dayCap: DAY_CAP, tripLatchPath: TRIP_LATCH_FILE, failClosed: false, reason: 'missing_dayCap_default' };
+  }
+  const cap = doc.recall.dayCap;
+  if (!Number.isInteger(cap) || cap < DAY_CAP_MIN || cap > DAY_CAP_MAX) {
+    return { dayCap: LEGACY_DAY_CAP, tripLatchPath: TRIP_LATCH_FILE, failClosed: true, reason: 'dayCap_out_of_bounds' };
+  }
+  return { dayCap: cap, tripLatchPath: TRIP_LATCH_FILE, failClosed: false, reason: 'configured' };
+}
+
+/** Intake #156 Option B-Revised: resolves effective DAY_CAP integer (default 10000, bounds [400, 12000], fail-closed 1200). */
+export function resolveDayCap(kitDir = KIT) {
+  return readRecallCapConfig(kitDir).dayCap;
+}
+
+/** Resolves the immutable persistent Trip-Latch file path inside commonDir (never relocatable via in-tree config). */
+export function tripLatchFileFor(commonDir) {
+  return path.join(commonDir, TRIP_LATCH_FILE);
+}
+
+/**
+ * Intake #156 Option B-Revised: inspects the persistent recall Trip-Latch.
+ * Symlink/non-file/hardlink/oversize -> exitCode 2, hookFault: true.
+ * Corrupt/tripped/lifted without fixed|planned proof -> tripped: true (fail-closed).
+ */
+export function inspectTripLatch(file) {
+  if (!file) return { tripped: false, code: null, reason: '', exitCode: 0, hookFault: false, doc: null };
+  let st;
+  try {
+    st = fs.lstatSync(file, { bigint: true });
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return { tripped: false, code: null, reason: '', exitCode: 0, hookFault: false, doc: null };
+    return { tripped: true, code: 'TRIP_LATCH_FAULT', reason: `${path.basename(file)} cannot be read`, exitCode: 2, hookFault: true, error: `${path.basename(file)} cannot be read (${e?.code || 'error'})`, doc: null };
+  }
+  let linked = st.isSymbolicLink();
+  if (!linked) { try { fs.readlinkSync(file); linked = true; } catch { /* plain file */ } }
+  if (linked || !st.isFile() || st.nlink !== 1n || Number(st.size) > LATCH_MAX_BYTES) {
+    return { tripped: true, code: 'TRIP_LATCH_FAULT', reason: `${path.basename(file)} is a link, non-file, hard-linked, or oversize`, exitCode: 2, hookFault: true, error: `${path.basename(file)} is a link, non-file, hard-linked, or oversize`, doc: null };
+  }
+  const text = fs.readFileSync(file, 'utf8');
+  if (/[^\x09\x0a\x0d\x20-\x7e]/.test(text)) {
+    return { tripped: true, code: 'TRIP_LATCH_CORRUPT', reason: 'trip latch contains non-ASCII bytes', exitCode: 0, hookFault: false, doc: null };
+  }
+  let doc;
+  try { doc = JSON.parse(text); } catch {
+    return { tripped: true, code: 'TRIP_LATCH_CORRUPT', reason: 'trip latch is not valid JSON', exitCode: 0, hookFault: false, doc: null };
+  }
+  if (!doc || typeof doc !== 'object' || typeof doc.tripped !== 'boolean') {
+    return { tripped: true, code: 'TRIP_LATCH_CORRUPT', reason: 'trip latch missing boolean tripped field', exitCode: 0, hookFault: false, doc: null };
+  }
+  if (doc.tripped === true) {
+    return { tripped: true, code: String(doc.code || 'TRIP_LATCH'), reason: String(doc.reason || ''), at: String(doc.at || ''), headSha: doc.headSha || null, exitCode: 0, hookFault: false, doc };
+  }
+  const validLift = (doc.resolution === 'fixed' || doc.resolution === 'planned') && typeof doc.note === 'string' && doc.note.trim().length >= 4 && typeof doc.liftedAt === 'string' && doc.liftedAt.length > 0;
+  if (!validLift) {
+    return { tripped: true, code: 'TRIP_LATCH_UNVERIFIED_LIFT', reason: 'trip latch lifted without fixed/planned resolution', exitCode: 0, hookFault: false, doc };
+  }
+  return { tripped: false, code: null, reason: '', resolution: doc.resolution, exitCode: 0, hookFault: false, doc };
+}
+
+/**
+ * Intake #156 Option B-Revised: atomically writes the persistent Trip-Latch on ANY HEAD_BURN_CAP (400) or DAY_CAP trip.
+ */
+export function writeTripLatch(commonDir, { code = 'DAY_CAP', reason = '', headSha = null, gradedTreeHash = null, used = 0, planned = 0, cap = DAY_CAP, at = new Date().toISOString(), kitDir = KIT } = {}) {
+  const file = tripLatchFileFor(commonDir, kitDir);
+  const existing = inspectTripLatch(file);
+  if (existing.hookFault) throw Object.assign(new Error(existing.error), { exitCode: 2, hookFault: true });
+  const clean = (s, n) => String(s || '').replace(/[^\x20-\x7e]/g, '?').slice(0, n);
+  const payload = `${JSON.stringify({
+    tripped: true,
+    code: clean(code, 32),
+    reason: clean(reason, 256),
+    at: clean(at, 64),
+    ...(headSha ? { headSha: clean(headSha, 64) } : {}),
+    ...(gradedTreeHash ? { gradedTreeHash: clean(gradedTreeHash, 64) } : {}),
+    used: Math.max(0, Math.trunc(Number(used) || 0)),
+    planned: Math.max(0, Math.trunc(Number(planned) || 0)),
+    cap: Math.max(0, Math.trunc(Number(cap) || 0)),
+    rollbackLatchPath: null,
+  })}\n`;
+  if (Buffer.byteLength(payload, 'utf8') > LATCH_MAX_BYTES) {
+    throw new Error('trip latch payload exceeds 4096 bytes');
+  }
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, payload, { flag: 'wx', mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    throw e;
+  }
+  return { ok: true, file };
+}
+
+/**
+ * Intake #156 Option B-Revised (NG #327): Owner-only local-TTY lift of the persistent Trip-Latch,
+ * requiring explicit resolution ('fixed' or 'planned') and a non-empty ASCII note.
+ */
+export function liftTripLatch({ commonDir, resolution = '', note = '', isTTY = false, env = process.env, kitDir = KIT, at = new Date().toISOString() } = {}) {
+  if (isTTY !== true) return { ok: false, detail: 'trip latch lift requires a local TTY' };
+  if (env.CI || env.GITHUB_ACTIONS) return { ok: false, detail: 'CI never lifts the recall trip latch' };
+  const agent = AGENT_ENV.find((k) => Object.keys(env || {}).some((n) => n.toUpperCase() === k && env[n]));
+  if (agent) return { ok: false, detail: `agent session (${agent}) never lifts the recall trip latch` };
+  if (resolution !== 'fixed' && resolution !== 'planned') {
+    return { ok: false, detail: 'trip latch lift requires resolution "fixed" or "planned"' };
+  }
+  const cleanNote = String(note || '').trim();
+  if (cleanNote.length < 4 || /[^\x20-\x7e]/.test(cleanNote)) {
+    return { ok: false, detail: 'trip latch lift requires an ASCII note (>= 4 chars) recording what was fixed or planned' };
+  }
+  const file = tripLatchFileFor(commonDir, kitDir);
+  const existing = inspectTripLatch(file);
+  if (existing.hookFault) return { ok: false, exitCode: 2, hookFault: true, detail: existing.error };
+  const payload = `${JSON.stringify({
+    tripped: false,
+    resolution,
+    note: cleanNote.slice(0, 256),
+    liftedAt: String(at).replace(/[^\x20-\x7e]/g, '?').slice(0, 64),
+    ...(existing.doc && existing.doc.code ? { priorCode: String(existing.doc.code).slice(0, 32) } : {}),
+    rollbackLatchPath: null,
+  })}\n`;
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, payload, { flag: 'wx', mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    throw e;
+  }
+  return { ok: true, file, resolution };
+}
+
+/**
+ * Intake #156: Emits one shadow-intake-156-recall-day-cap row (<= 400 B pure ASCII, rowSha256, lstatSync nlink===1, 0o600, rollbackLatchPath: null).
+ */
+export function emitRecallDayCapShadowRow({ commonDir, dayCap = DAY_CAP, used = 0, planned = 0, tripCode = null, latchTripped = false, model = RECALL_MODEL, at = new Date().toISOString() } = {}) {
+  if (!commonDir) return { ok: false, hookFault: false, error: 'missing commonDir' };
+  const clean = (s, n) => String(s || '').replace(/[^\x20-\x7e]/g, '?').slice(0, n);
+  const est = computeSpendUsdSync({ model, inputTokens: Math.max(0, Number(planned) || 0) * 4000, outputTokens: Math.max(0, Number(planned) || 0) * 600, cacheReadTokens: 0, cacheWriteTokens: 0 });
+  const body = {
+    at: clean(at, 40),
+    dayCap: Math.max(0, Math.trunc(Number(dayCap) || DAY_CAP)),
+    used: Math.max(0, Math.trunc(Number(used) || 0)),
+    planned: Math.max(0, Math.trunc(Number(planned) || 0)),
+    tripCode: tripCode ? clean(tripCode, 24) : null,
+    latchTripped: Boolean(latchTripped),
+    model: clean(model, 40),
+    estUsd: est.ok ? est.usd : null,
+    rollbackLatchPath: null,
+  };
+  const canon = {};
+  for (const k of Object.keys(body).sort()) canon[k] = body[k];
+  const rowSha256 = crypto.createHash('sha256').update(JSON.stringify(canon)).digest('hex');
+  const line = JSON.stringify({ ...body, rowSha256 });
+  const bytes = Buffer.byteLength(line, 'utf8');
+  if (bytes > 400 || /[^\x20-\x7e]/.test(line)) {
+    return { ok: false, exitCode: 2, hookFault: true, bytes, error: `${RECALL_DAY_CAP_SHADOW} row exceeds 400 B or is non-ASCII` };
+  }
+  const dir = path.join(commonDir, 'shadow');
+  if (!ensurePlainShadowDir(dir)) return { ok: false, exitCode: 2, hookFault: true, bytes, error: 'shadow dir is not a plain directory' };
+  const file = path.join(dir, RECALL_DAY_CAP_SHADOW);
+  const pre = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+  if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) {
+    return { ok: false, exitCode: 2, hookFault: true, bytes, error: `${RECALL_DAY_CAP_SHADOW} is a link, non-file, or hard-linked` };
+  }
+  const nof = fs.constants.O_NOFOLLOW || 0;
+  const flags = pre
+    ? (fs.constants.O_APPEND | fs.constants.O_WRONLY | nof)
+    : (fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_APPEND | fs.constants.O_WRONLY | nof);
+  const fd = fs.openSync(file, flags, 0o600);
+  try {
+    const fst = fs.fstatSync(fd, { bigint: true });
+    if (!fst.isFile() || fst.nlink !== 1n) return { ok: false, exitCode: 2, hookFault: true, bytes, error: `${RECALL_DAY_CAP_SHADOW} fstat failed` };
+    fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+  try { fs.chmodSync(file, 0o600); } catch { /* Windows best-effort */ }
+  return { ok: true, file, bytes, rowSha256 };
+}
+
 /**
  * Whether a run may start: the calls of the last 24 hours plus the planned ones stay within DAY_CAP, and the head has no
  * failed run. --allow-senior-probe runs within the cap like any run; it never lifts it.
  *
  * Args:
- *     facts: { ledger, plannedCalls, headSha, nowMs, allowSeniorProbe }
+ *     facts: { ledger, plannedCalls, headSha, nowMs, allowSeniorProbe, dayCap, tripLatch }
  *
  * Returns:
  *     { ok, code, used, planned, cap, detail }
  */
-export function quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash = null, runnerHash = null, arm = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false, secondSweepApproved = false, fullSweep = true, isTTY = false, env = process.env } = {}) {
+export function quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash = null, runnerHash = null, arm = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false, secondSweepApproved = false, fullSweep = true, isTTY = false, env = process.env, dayCap = undefined, tripLatch = null } = {}) {
+  const effectiveDayCap = dayCap === undefined
+    ? DAY_CAP
+    : (Number.isInteger(dayCap) && dayCap >= DAY_CAP_MIN && dayCap <= DAY_CAP_MAX ? dayCap : LEGACY_DAY_CAP);
   const planned = Number(plannedCalls);
   const isBaseArm = arm === 'base' || /^base-/i.test(String(arm || ''));
   const recentCalls = (ledger?.calls || []).filter((c) => c.at > nowMs - DAY && c.at <= nowMs);
@@ -573,7 +804,10 @@ export function quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash = 
     ? candRecentCalls.filter((c) => c.gradedTreeHash === gradedTreeHash).reduce((n, c) => n + c.n, 0)
     : 0;
   const effectiveBurnUsed = gradedTreeHash ? Math.max(headUsed, treeUsed) : headUsed;
-  const base = { used, headUsed, treeUsed, planned, cap: DAY_CAP, headCap: HEAD_BURN_CAP, allowSeniorProbe: !!allowSeniorProbe, baseArmExempt: isBaseArm };
+  const base = { used, headUsed, treeUsed, planned, cap: effectiveDayCap, headCap: HEAD_BURN_CAP, allowSeniorProbe: !!allowSeniorProbe, baseArmExempt: isBaseArm };
+  if (tripLatch && tripLatch.tripped === true) {
+    return { ...base, ok: false, code: 'TRIP_LATCH', detail: `persistent recall trip latch is active (${tripLatch.code || 'TRIP_LATCH'}): owner must lift with fixed/planned proof via node scripts/recall.mjs lift-trip-latch` };
+  }
   if (!(Number.isInteger(planned) && planned >= 0)) return { ...base, ok: false, code: 'PLANNED', detail: 'the planned call count is not a whole number' };
   if ((ledger?.failedHeads || []).includes(headSha)) return { ...base, ok: false, code: 'BREAKER', detail: `a run on ${String(headSha).slice(0, 7)} failed: the owner resets it at a local terminal (node scripts/recall.mjs quota-reset)` };
   if (headSha) {
@@ -607,8 +841,8 @@ export function quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash = 
       return { ...base, ok: false, code: 'SECOND_SWEEP_LOCK', detail: `tree ${String(gradedTreeHash).slice(0, 8)} already had 1 full sweep: owner local-TTY approval is required for a 2nd sweep` };
     }
   }
-  if (used + planned > DAY_CAP) return { ...base, ok: false, code: 'DAY_CAP', detail: `${used} calls in the last 24 hours and ${planned} planned is over the cap of ${DAY_CAP}` };
-  return { ...base, ok: true, code: null, detail: `${used} + ${planned} of ${DAY_CAP} calls` };
+  if (used + planned > effectiveDayCap) return { ...base, ok: false, code: 'DAY_CAP', detail: `${used} calls in the last 24 hours and ${planned} planned is over the cap of ${effectiveDayCap}` };
+  return { ...base, ok: true, code: null, detail: `${used} + ${planned} of ${effectiveDayCap} calls` };
 }
 
 // The variables an agent session, a CI runner or another vendor's CLI sets (the judgment guard's and spof20-core's lists,
@@ -727,14 +961,43 @@ export function recordQuota(commonDir, change, nowMs = Date.now()) {
  * Returns:
  *     quotaDecision's result; the calls are booked only when ok
  */
-export function reserveQuota(commonDir, { plannedCalls, headSha, gradedTreeHash = null, runnerHash = null, runId = null, arm = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false, secondSweepApproved = false, fullSweep = true, isTTY = false, env = process.env } = {}) {
+export function reserveQuota(commonDir, { plannedCalls, headSha, gradedTreeHash = null, runnerHash = null, runId = null, arm = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false, secondSweepApproved = false, fullSweep = true, isTTY = false, env = process.env, kitDir = KIT, dayCap = null } = {}) {
+  const effectiveDayCap = dayCap !== null && dayCap !== undefined ? dayCap : resolveDayCap(kitDir);
   let decision = null;
   recordQuota(commonDir, (ledger) => {
-    decision = quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash, runnerHash, arm, nowMs, allowSeniorProbe, breakerRollback, secondSweepApproved, fullSweep, isTTY, env });
+    const tripLatch = inspectTripLatch(tripLatchFileFor(commonDir));
+    if (tripLatch.hookFault) throw Object.assign(new Error(tripLatch.error), { exitCode: 2, hookFault: true });
+    decision = quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash, runnerHash, arm, nowMs, allowSeniorProbe, breakerRollback, secondSweepApproved, fullSweep, isTTY, env, dayCap: effectiveDayCap, tripLatch });
+    // Intake #156 (NG #326): ANY HEAD_BURN_CAP (400) or DAY_CAP trip writes the persistent Trip-Latch under the quota lock.
+    if (!decision.ok && (decision.code === 'HEAD_BURN_CAP' || decision.code === 'DAY_CAP')) {
+      writeTripLatch(commonDir, {
+        code: decision.code,
+        reason: decision.detail,
+        headSha,
+        gradedTreeHash,
+        used: decision.code === 'DAY_CAP' ? decision.used : Math.max(decision.headUsed || 0, decision.treeUsed || 0),
+        planned: decision.planned,
+        cap: decision.code === 'DAY_CAP' ? effectiveDayCap : HEAD_BURN_CAP,
+        at: new Date(nowMs).toISOString(),
+      });
+    }
     if (!decision.ok) return null;
     const entry = { at: nowMs, n: Number(plannedCalls), ...(headSha ? { headSha } : {}), ...(gradedTreeHash ? { gradedTreeHash } : {}), ...(runId ? { runId } : {}), ...(arm ? { arm } : {}) };
     return { ...ledger, calls: [...ledger.calls, entry] };
   });
+  try {
+    if (decision) {
+      emitRecallDayCapShadowRow({
+        commonDir,
+        dayCap: effectiveDayCap,
+        used: decision.used,
+        planned: decision.planned,
+        tripCode: decision.ok ? null : decision.code,
+        latchTripped: !decision.ok && (decision.code === 'TRIP_LATCH' || decision.code === 'HEAD_BURN_CAP' || decision.code === 'DAY_CAP'),
+        at: new Date(nowMs).toISOString(),
+      });
+    }
+  } catch { /* fail-open shadow telemetry */ }
   return { ...decision, ...(runId ? { runId } : {}) };
 }
 
@@ -1086,12 +1349,54 @@ function appendOrderShadowRow(commonDir, { build = 'local', head = '', ciGreenAt
   return { ok: true, file };
 }
 
+function readCiGreenCache(commonDir) {
+  if (!commonDir) return { ok: true, doc: null, hookFault: false };
+  const file = path.join(commonDir, CI_GREEN_CACHE_FILE);
+  let st;
+  try {
+    st = fs.lstatSync(file, { bigint: true });
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return { ok: true, doc: null, hookFault: false };
+    return { ok: false, doc: null, exitCode: 2, hookFault: true, error: `${CI_GREEN_CACHE_FILE} cannot be read` };
+  }
+  let linked = st.isSymbolicLink();
+  if (!linked) { try { fs.readlinkSync(file); linked = true; } catch { /* plain file */ } }
+  if (linked || !st.isFile() || st.nlink !== 1n || Number(st.size) > LATCH_MAX_BYTES) {
+    return { ok: false, doc: null, exitCode: 2, hookFault: true, error: `${CI_GREEN_CACHE_FILE} is a link, non-file, hard-linked, or oversize` };
+  }
+  try {
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return { ok: true, doc: doc && typeof doc === 'object' ? doc : null, hookFault: false };
+  } catch {
+    return { ok: true, doc: null, hookFault: false };
+  }
+}
+
+function writeCiGreenCache(commonDir, { gradedTreeHash, headSha, nowMs }) {
+  if (!commonDir || !/^[0-9a-f]{64}$/.test(String(gradedTreeHash || ''))) return;
+  const file = path.join(commonDir, CI_GREEN_CACHE_FILE);
+  const existing = readCiGreenCache(commonDir);
+  if (existing.hookFault) throw Object.assign(new Error(existing.error), { exitCode: 2, hookFault: true });
+  const payload = `${JSON.stringify({ gradedTreeHash, headSha, at: nowMs })}\n`;
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, payload, { flag: 'wx', mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    throw e;
+  }
+}
+
 /**
  * Runtime C1 guard: refuses recall start while head CI is not green, recording ciGreenAtRecall
  * into <commonDir>/shadow/shadow-evt-0445-order-flip.jsonl (lstatSync nlink===1, <=400 B pure ASCII).
+ * Intake #150 P3: keys green CI cache on gradedTreeHash (<=24h) so doc-only U4 headSha bumps
+ * overlap candidate recall without redundant CI wait, while any gradedTreeHash change fails closed.
  */
 export function checkHeadCiGreenForRecall({
   headSha = '',
+  gradedTreeHash = null,
   cwd = KIT,
   commonDir = null,
   run = null,
@@ -1100,11 +1405,13 @@ export function checkHeadCiGreenForRecall({
   build = 'local',
   canary = false,
   recordShadow = false,
+  nowMs = Date.now(),
 } = {}) {
   if (!isHeadSha(headSha)) {
     return { ok: false, ciGreenAtRecall: false, code: 'BAD_HEAD', exitCode: 1, hookFault: false, error: 'Refused (C1): recall headSha is not a valid commit sha' };
   }
   let green = false;
+  let reusedGreenTree = false;
   let detail = 'head CI is not green';
   if (ciStatus && typeof ciStatus === 'object') {
     green = ciStatus.green === true;
@@ -1140,6 +1447,24 @@ export function checkHeadCiGreenForRecall({
       detail = `unable to verify head CI for ${headSha.slice(0, 7)}`;
     }
   }
+  const hasTreeHash = typeof gradedTreeHash === 'string' && /^[0-9a-f]{64}$/.test(gradedTreeHash);
+  if (green && hasTreeHash && commonDir) {
+    try {
+      writeCiGreenCache(commonDir, { gradedTreeHash, headSha, nowMs });
+    } catch (e) {
+      if (e && e.hookFault) return { ok: false, ciGreenAtRecall: false, code: 'CI_CACHE_FAULT', exitCode: 2, hookFault: true, error: e.message };
+    }
+  } else if (!green && hasTreeHash && commonDir) {
+    const cached = readCiGreenCache(commonDir);
+    if (cached.hookFault) {
+      return { ok: false, ciGreenAtRecall: false, code: 'CI_CACHE_FAULT', exitCode: 2, hookFault: true, error: cached.error };
+    }
+    const age = cached.doc ? nowMs - Number(cached.doc.at) : NaN;
+    if (cached.doc && cached.doc.gradedTreeHash === gradedTreeHash && Number.isFinite(age) && age >= 0 && age <= DAY) {
+      green = true;
+      reusedGreenTree = true;
+    }
+  }
   const shouldLog = Boolean(commonDir) && (recordShadow || !(env.CI || env.GITHUB_ACTIONS));
   if (shouldLog) {
     const logged = appendOrderShadowRow(commonDir, { build, head: headSha.slice(0, 12), ciGreenAtRecall: green, canary });
@@ -1149,13 +1474,14 @@ export function checkHeadCiGreenForRecall({
     return {
       ok: false,
       ciGreenAtRecall: false,
+      reusedGreenTree: false,
       code: 'CI_NOT_GREEN',
       exitCode: 1,
       hookFault: false,
       error: `Refused (C1): ${detail}; wait for full draft PR CI green before starting recall.`,
     };
   }
-  return { ok: true, ciGreenAtRecall: true, code: null, exitCode: 0, hookFault: false };
+  return { ok: true, ciGreenAtRecall: true, reusedGreenTree, ...(reusedGreenTree ? { matchedGradedTreeHash: gradedTreeHash } : {}), code: null, exitCode: 0, hookFault: false };
 }
 
 /**
@@ -2629,6 +2955,24 @@ function resetLatchCli(kind) {
   return 0;
 }
 
+function liftTripLatchCli(argv = []) {
+  const common = gitCommonDir(KIT);
+  if (!common) { console.error('lift-trip-latch: not in a git checkout'); return 1; }
+  let resolution = '';
+  let note = '';
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--resolution' && argv[i + 1]) resolution = argv[++i];
+    else if (argv[i] === '--note' && argv[i + 1]) note = argv[++i];
+    else { console.error('usage: node scripts/recall.mjs lift-trip-latch --resolution fixed|planned --note "<reason>"'); return 1; }
+  }
+  const isTTY = !!(process.stdin.isTTY && process.stdout.isTTY);
+  const res = liftTripLatch({ commonDir: common, resolution, note, isTTY, env: process.env, kitDir: KIT });
+  if (res.hookFault) hookFaultExit(res.detail);
+  if (!res.ok) { console.error(`lift-trip-latch: ${res.detail}`); return 1; }
+  console.log(`lift-trip-latch: lifted (${res.resolution})`);
+  return 0;
+}
+
 async function main(argv) {
   const { label, kitDir, noKit, only, allowSeniorProbe, secondSweep = false, resume = false, outDir = OUT_DIR, concurrency, transport } = parseRunArgs(argv);
   refuseOverCap(kitDir, noKit);
@@ -2760,15 +3104,6 @@ async function main(argv) {
         process.stderr.write(`PREFLIGHT_LOCAL: the kit HEAD is not a commit sha (${JSON.stringify(head.slice(0, 20))})\n`);
         process.exit(PREFLIGHT_EXIT_CODE);
       }
-      if (!noKit) {
-        const ciGuard = checkHeadCiGreenForRecall({ headSha: head, cwd: kit, commonDir: common, run, env: process.env, build: label });
-        if (ciGuard.hookFault) hookFaultExit(ciGuard.error);
-        if (!ciGuard.ok) throw new Error(ciGuard.error);
-      }
-      await emitRecallBuildStage(common, { buildKey: label, stage: 'recall', head, detail: `start ${seat.seat.model}` });
-      rHash = runnerTreeHash(KIT);
-      const bLatch = inspectBreakerRollbackLatch(breakerRollbackPath);
-      if (bLatch.hookFault) hookFaultExit(bLatch.error);
       const totalQ = questionCount(text, currentVersion(text));
       fullSweep = !only || only.length >= totalQ;
       const planned = (only ? only.length : totalQ) + (effectiveTransport === 'https' ? 1 : 0);
@@ -2778,11 +3113,20 @@ async function main(argv) {
         if (fullSweep && !noKit) throw new Error(`graded tree hash failed for full sweep (fail-closed): ${e.message}`);
         treeHash = null;
       }
+      if (!noKit) {
+        const ciGuard = checkHeadCiGreenForRecall({ headSha: head, gradedTreeHash: treeHash, cwd: kit, commonDir: common, run, env: process.env, build: label });
+        if (ciGuard.hookFault) hookFaultExit(ciGuard.error);
+        if (!ciGuard.ok) throw new Error(ciGuard.error);
+      }
+      await emitRecallBuildStage(common, { buildKey: label, stage: 'recall', head, detail: `start ${seat.seat.model}` });
+      rHash = runnerTreeHash(KIT);
+      const bLatch = inspectBreakerRollbackLatch(breakerRollbackPath);
+      if (bLatch.hookFault) hookFaultExit(bLatch.error);
       runId = `w-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
       const runArm = noKit ? 'control' : (isReleasedBaseKit ? 'base' : 'cand');
       let d;
       try {
-        d = reserveQuota(common, { plannedCalls: planned, headSha: head, gradedTreeHash: treeHash, runnerHash: rHash, runId, arm: runArm, nowMs: Date.now(), allowSeniorProbe, breakerRollback: bLatch.strictOneStrike, secondSweepApproved: secondSweep, fullSweep: fullSweep && !noKit, isTTY: !!(process.stdin.isTTY && process.stdout.isTTY), env: process.env });
+        d = reserveQuota(common, { plannedCalls: planned, headSha: head, gradedTreeHash: treeHash, runnerHash: rHash, runId, arm: runArm, nowMs: Date.now(), allowSeniorProbe, breakerRollback: bLatch.strictOneStrike, secondSweepApproved: secondSweep, fullSweep: fullSweep && !noKit, isTTY: !!(process.stdin.isTTY && process.stdout.isTTY), env: process.env, kitDir: KIT });
       } catch (e) {
         if (e.hookFault) hookFaultExit(e.message);
         throw e;
@@ -3353,6 +3697,7 @@ if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.m
   if (args[0] === 'gate') gate(args.slice(1));
   else if (args[0] === 'graded-hash') process.exitCode = gradedHashCli(args.slice(1));
   else if (args[0] === 'quota-reset') process.exitCode = quotaResetCli(args.slice(1));
+  else if (args[0] === 'lift-trip-latch') process.exitCode = liftTripLatchCli(args.slice(1));
   else if (args[0] === 'reset-breaker-latch' || args[0] === 'reset-licence-latch') process.exitCode = resetLatchCli(args[0]);
   else main(args).catch((e) => { console.error(e?.stack || e?.message || e); process.exitCode = e?.exitCode || 1; });
 }

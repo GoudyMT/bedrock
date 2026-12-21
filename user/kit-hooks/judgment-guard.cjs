@@ -55,10 +55,12 @@ async function judge(input) {
   const cwd = input.cwd || (Array.isArray(input.workspacePaths) && input.workspacePaths[0]) || process.cwd();
   const repo = guard.findRepo(cwd);
   const latch = guard.readHubLatch({ commonDir: repo.commonDir });
+  const tripLatch = guard.readTripLatch({ commonDir: repo.commonDir });
+  const dayCap = guard.resolveDayCap({ repoRoot: repo.root });
   const ledger = guard.readQuotaLedger({ commonDir: repo.commonDir });
   const rounds = guard.readFixRounds({ commonDir: repo.commonDir });
-  if (latch.hookFault || ledger.hookFault || rounds.hookFault) {
-    return ['deny', 'Held: the judgment guard latch, quota ledger or fix-round ledger in the git common folder is not a readable plain file. Report it to the owner.'];
+  if (latch.hookFault || tripLatch.hookFault || ledger.hookFault || rounds.hookFault) {
+    return ['deny', 'Held: the judgment guard latch, trip latch, quota ledger or fix-round ledger in the git common folder is not a readable plain file. Report it to the owner.'];
   }
   if (latch.mode === 'advisory') return ['allow', ''];
   const intent = guard.readIntent({ file: path.join(repo.root || cwd, 'OWNER-INTENT.md') });
@@ -68,12 +70,14 @@ async function judge(input) {
   const surfaceHash = typeof guard.computeSurfaceHash === 'function'
     ? guard.computeSurfaceHash({ command, headSha, root: repo.root || cwd })
     : null;
-  // S1 H1: a shell run is paid, and the ledger's day spend, failed heads and fix rounds are the facts it is judged on.
+  // S1 H1 + Intake #156: judge on daySpend vs resolved dayCap, persistent Trip-Latch, failed heads, and fix rounds.
   const trips = guard.tripsFor({
     paid: true,
     headSha,
     surfaceHash,
     daySpend: guard.daySpendOf(ledger.calls),
+    dayCap,
+    tripLatchTripped: tripLatch.tripped,
     failedHeads: ledger.failedHeads,
     failedRuns: ledger.failedRuns,
     calls: ledger.calls,
@@ -81,6 +85,7 @@ async function judge(input) {
   });
   const out = guard.decide({ premium: true, trips, cap: { ok: intent.ok, acked: intent.ok, code: intent.code }, target: 'paid run' });
   if (out.verdict === 'AUTO') return ['allow', ''];
+  if (out.verdict === 'HOLD') return ['deny', `Held: recall Trip-Latch is active until Owner lifts with fixed/planned proof. ${JSON.stringify(out.card || {})}`];
   return ['ask', `Owner's yes needed for this paid run. ${JSON.stringify(out.card || {})}`];
 }
 

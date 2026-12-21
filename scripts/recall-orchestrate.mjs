@@ -1,0 +1,459 @@
+#!/usr/bin/env node
+// Intake #150 Step 2 Golden Path (P3 + P7): 1-command model-agnostic recall orchestrator (0 taps).
+// Wires Stage-0 base+control pre-warm (resolveBaseReuse <= 24h, 1/1 and 1/2 only) and Post-Draft-CI
+// candidate overlap keyed on gradedTreeHash, enforcing K198 (5 runs, 2 blind scorers, fail-side-only
+// exact curtailment) and Intake #156 persistent Trip-Latch.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  POOL_CONCURRENCY_DEFAULT,
+  POOL_CONCURRENCY_MAX,
+  aimdStepDown,
+  checkHeadCiGreenForRecall,
+  createPoolWorker,
+  inspectTripLatch,
+  reserveQuota,
+  resolveDayCap,
+  shouldCurtailWordingFailSide,
+  tripLatchFileFor,
+} from './recall.mjs';
+import {
+  RUNS,
+  SCORERS,
+  createBlindScorerWorker,
+  overlapBlindScorers,
+  planStage0BaseReuse,
+  writeBaseCacheEntry,
+} from './recall-score.mjs';
+
+const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const STAGE0_BASE_CTRL_CALLS = 276;
+export const RECALL_POOL_SHADOW_FILE = 'shadow-intake-150-recall-pool.jsonl';
+const SHADOW_MAX_BYTES = 400;
+
+function ensurePlainDir(dir) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = fs.lstatSync(dir);
+  return !st.isSymbolicLink() && st.isDirectory();
+}
+
+/**
+ * Emits one shadow-intake-150-recall-pool row (<= 400 B pure ASCII, rowSha256, lstatSync nlink===1, 0o600, rollbackLatchPath: null).
+ */
+export function emitPoolOrchestrateShadowRow({
+  commonDir,
+  runId = '',
+  provider = 'anthropic',
+  model = 'claude-sonnet-5-5',
+  concurrency = POOL_CONCURRENCY_DEFAULT,
+  stage0Reused = false,
+  ciTreeReused = false,
+  candRuns = RUNS,
+  curtailed = false,
+  at = new Date().toISOString(),
+} = {}) {
+  if (!commonDir) return { ok: false, hookFault: false, error: 'missing commonDir' };
+  const clean = (s, max) => String(s || '').replace(/[^\x20-\x7e]/g, '?').slice(0, max);
+  const body = {
+    at: clean(at, 40),
+    runId: clean(runId || `orch-${process.pid}`, 48),
+    provider: clean(provider, 24),
+    model: clean(model, 40),
+    concurrency: Math.max(1, Math.min(POOL_CONCURRENCY_MAX, Math.trunc(Number(concurrency) || POOL_CONCURRENCY_DEFAULT))),
+    stage0Reused: Boolean(stage0Reused),
+    ciTreeReused: Boolean(ciTreeReused),
+    candRuns: Math.max(0, Math.trunc(Number(candRuns) || 0)),
+    curtailed: Boolean(curtailed),
+    taps: 0,
+    rollbackLatchPath: null,
+  };
+  const canon = {};
+  for (const k of Object.keys(body).sort()) canon[k] = body[k];
+  const rowSha256 = crypto.createHash('sha256').update(JSON.stringify(canon)).digest('hex');
+  const line = JSON.stringify({ ...body, rowSha256 });
+  const bytes = Buffer.byteLength(line, 'utf8');
+  if (bytes > SHADOW_MAX_BYTES || /[^\x20-\x7e]/.test(line)) {
+    return { ok: false, hookFault: true, exitCode: 2, bytes, error: `${RECALL_POOL_SHADOW_FILE} row exceeds ${SHADOW_MAX_BYTES} B or is non-ASCII` };
+  }
+  const shadowDir = path.join(commonDir, 'shadow');
+  if (!ensurePlainDir(shadowDir)) {
+    return { ok: false, hookFault: true, exitCode: 2, bytes, error: 'shadow dir is not a plain directory' };
+  }
+  const file = path.join(shadowDir, RECALL_POOL_SHADOW_FILE);
+  const pre = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+  if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) {
+    return { ok: false, hookFault: true, exitCode: 2, bytes, error: `${RECALL_POOL_SHADOW_FILE} is a link, non-file, or hard-linked` };
+  }
+  const nof = fs.constants.O_NOFOLLOW || 0;
+  const flags = pre
+    ? (fs.constants.O_APPEND | fs.constants.O_WRONLY | nof)
+    : (fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_APPEND | fs.constants.O_WRONLY | nof);
+  const fd = fs.openSync(file, flags, 0o600);
+  try {
+    const fst = fs.fstatSync(fd, { bigint: true });
+    if (!fst.isFile() || fst.nlink !== 1n) {
+      return { ok: false, hookFault: true, exitCode: 2, bytes, error: `${RECALL_POOL_SHADOW_FILE} fstat failed` };
+    }
+    fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+  try { fs.chmodSync(file, 0o600); } catch { /* Windows best-effort */ }
+  return { ok: true, file, bytes, rowSha256 };
+}
+
+const STAGE0_LOCK_TIMEOUT_MS = 10000;
+const STAGE0_LOCK_BREAK_MS = 30000;
+
+async function withBaseCacheLock(commonDir, fn) {
+  if (!commonDir) return fn();
+  const file = path.join(commonDir, 'kit-recall-base-cache.lock');
+  const mine = { pid: process.pid, token: crypto.randomBytes(8).toString('hex') };
+  const deadline = Date.now() + STAGE0_LOCK_TIMEOUT_MS;
+  for (;;) {
+    try {
+      const fd = fs.openSync(file, 'wx', 0o600);
+      try { fs.writeSync(fd, JSON.stringify(mine)); } finally { fs.closeSync(fd); }
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw Object.assign(new Error(`base cache lock cannot be taken (${e.code || 'error'})`), { exitCode: 2, hookFault: true });
+      const st = (() => { try { return fs.lstatSync(file); } catch { return null; } })();
+      if (st && !st.isFile()) throw Object.assign(new Error('base cache lock is not a plain file'), { exitCode: 2, hookFault: true });
+      if (st && Date.now() - st.mtimeMs > STAGE0_LOCK_BREAK_MS) {
+        try { fs.unlinkSync(file); } catch { /* raced */ }
+        continue;
+      }
+      if (Date.now() >= deadline) throw new Error('base cache lock timed out');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+  try { return await fn(); } finally {
+    try {
+      const now = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (now.pid === mine.pid && now.token === mine.token) fs.unlinkSync(file);
+    } catch { /* gone */ }
+  }
+}
+
+/**
+ * Intake #150 P3: Stage-0 base+control pre-warm using resolveBaseReuse (<=24h, 1/1 and 1/2 only, no 1/3).
+ * Uses an exclusive lock around cache read-modify-write and meters cache misses through reserveQuota.
+ */
+export async function runStage0Prewarm({
+  commonDir,
+  kitDir = KIT,
+  baseSha,
+  headSha = null,
+  gradedTreeHash = null,
+  seatHash,
+  nowMs = Date.now(),
+  cycleMs = 0,
+  dayCap = null,
+  executeBaseControl = null,
+  cacheFile = null,
+} = {}) {
+  try {
+    return await withBaseCacheLock(commonDir, async () => {
+      const plan = planStage0BaseReuse({ commonDir, baseSha, seatHash, nowMs, cycleMs, file: cacheFile });
+      if (!plan.ok) {
+        return { ok: false, reused: false, skippedCalls: 0, exitCode: plan.exitCode, hookFault: plan.hookFault, error: plan.error };
+      }
+      if (plan.hit) {
+        const nextEntry = {
+          ...plan.entry,
+          uses: (Number(plan.entry?.uses) || 0) + 1,
+          lastUsedMs: nowMs,
+        };
+        writeBaseCacheEntry(commonDir, nextEntry, { file: cacheFile });
+        return {
+          ok: true,
+          reused: true,
+          skippedCalls: Number(plan.entry?.calls) || STAGE0_BASE_CTRL_CALLS,
+          useIndex: plan.reuse.useIndex,
+          entry: nextEntry,
+        };
+      }
+      if (typeof executeBaseControl !== 'function') {
+        return { ok: false, reused: false, skippedCalls: 0, error: 'executeBaseControl callback required on Stage-0 cache miss' };
+      }
+      if (commonDir) {
+        const quota = reserveQuota(commonDir, {
+          plannedCalls: STAGE0_BASE_CTRL_CALLS,
+          headSha: headSha || baseSha,
+          gradedTreeHash,
+          arm: 'base',
+          fullSweep: false,
+          nowMs,
+          kitDir,
+          dayCap,
+        });
+        if (!quota.ok) {
+          return { ok: false, reused: false, skippedCalls: 0, code: quota.code, exitCode: 1, hookFault: false, error: quota.detail };
+        }
+      }
+      const result = await executeBaseControl({ baseSha, seatHash, nowMs });
+      // Count the creating build as use 1 so 1 same-day reuse = 2/2 and a 3rd build misses (no 1/3).
+      const freshEntry = {
+        baseSha,
+        seatHash,
+        whenMs: nowMs,
+        uses: 1,
+        calls: Number(result?.calls) || STAGE0_BASE_CTRL_CALLS,
+        baseRuns: Array.isArray(result?.baseRuns) ? result.baseRuns : [],
+        controlRuns: Array.isArray(result?.controlRuns) ? result.controlRuns : [],
+      };
+      writeBaseCacheEntry(commonDir, freshEntry, { file: cacheFile });
+      return {
+        ok: true,
+        reused: false,
+        skippedCalls: 0,
+        useIndex: 1,
+        entry: freshEntry,
+      };
+    });
+  } catch (e) {
+    if (e && e.hookFault) {
+      return { ok: false, reused: false, skippedCalls: 0, exitCode: e.exitCode || 2, hookFault: true, error: e.message };
+    }
+    throw e;
+  }
+}
+
+/**
+ * Intake #150 P3 + P7 + Intake #156: 1-command model-agnostic recall orchestration (0 taps).
+ * Enforces K198 5-run bar (no pass-side curtailment), persistent Trip-Latch, Stage-0 base+control reuse,
+ * gradedTreeHash-keyed C1 CI guard, AIMD pool step-down on 429, and overlapped blind scorers.
+ */
+export async function orchestrateRecall({
+  commonDir,
+  kitDir = KIT,
+  baseSha,
+  headSha,
+  gradedTreeHash,
+  seatHash,
+  provider = 'anthropic',
+  model = 'claude-sonnet-5-5',
+  effort = 'medium',
+  concurrency = POOL_CONCURRENCY_DEFAULT,
+  candRunCount = RUNS,
+  plannedCallsPerRun = 29,
+  nowMs = Date.now(),
+  cycleMs = 0,
+  ciStatus = null,
+  ciRun = null,
+  executeBaseControl = null,
+  executeCandArm = null,
+  scorers = null,
+  runId = null,
+} = {}) {
+  // NG #307: never allow pass-side < 5-run curtailment.
+  if (!Number.isInteger(candRunCount) || candRunCount < RUNS) {
+    throw new Error(`orchestrateRecall: K198 requires at least ${RUNS} runs on pass side (got ${candRunCount})`);
+  }
+  if (scorers !== null && (!Array.isArray(scorers) || scorers.length !== SCORERS)) {
+    throw new Error(`orchestrateRecall: scorers must be null or an array of exactly ${SCORERS} blind scorers`);
+  }
+
+  // Intake #156: block immediately if persistent Trip-Latch is tripped or faulted.
+  if (commonDir) {
+    const latch = inspectTripLatch(tripLatchFileFor(commonDir));
+    if (latch.hookFault) {
+      return { ok: false, code: 'TRIP_LATCH_FAULT', exitCode: 2, hookFault: true, error: latch.error, taps: 0 };
+    }
+    if (latch.tripped) {
+      return { ok: false, code: 'TRIP_LATCH', exitCode: 1, hookFault: false, error: latch.reason || 'recall trip latch is active', taps: 0 };
+    }
+  }
+
+  const dayCap = resolveDayCap(kitDir);
+
+  // Post-Draft-CI C1 guard keyed on gradedTreeHash so doc-only U4 commits do not invalidate green CI.
+  const ci = checkHeadCiGreenForRecall({
+    headSha,
+    gradedTreeHash,
+    cwd: kitDir,
+    commonDir,
+    run: ciRun,
+    ciStatus,
+    nowMs,
+  });
+  if (!ci.ok) {
+    return { ok: false, code: ci.code || 'CI_NOT_GREEN', exitCode: ci.exitCode || 1, hookFault: Boolean(ci.hookFault), error: ci.error, taps: 0 };
+  }
+
+  // Stage-0 base+control pre-warm (<= 24h reuse for 1/1 and 1/2 only).
+  let stage0 = { ok: true, reused: false, skippedCalls: 0 };
+  if (baseSha && seatHash && commonDir) {
+    stage0 = await runStage0Prewarm({ commonDir, kitDir, baseSha, headSha, gradedTreeHash, seatHash, nowMs, cycleMs, dayCap, executeBaseControl });
+    if (!stage0.ok) {
+      return { ok: false, code: stage0.code || 'STAGE0_FAIL', exitCode: stage0.exitCode || 1, hookFault: Boolean(stage0.hookFault), error: stage0.error, taps: 0 };
+    }
+  }
+
+  if (typeof executeCandArm !== 'function') {
+    throw new Error('orchestrateRecall: executeCandArm callback is required');
+  }
+
+  // Meter planned candidate calls through reserveQuota (enforcing HEAD_BURN_CAP=400, DAY_CAP, and Trip-Latch).
+  const perRunCalls = Math.max(1, Math.trunc(Number(plannedCallsPerRun) || 29));
+  if (commonDir) {
+    try {
+      const q = reserveQuota(commonDir, {
+        plannedCalls: candRunCount * perRunCalls,
+        headSha,
+        gradedTreeHash,
+        arm: 'cand',
+        fullSweep: true,
+        nowMs,
+        kitDir,
+        dayCap,
+      });
+      if (!q.ok) {
+        return { ok: false, code: q.code, exitCode: 1, hookFault: false, error: q.detail, taps: 0 };
+      }
+    } catch (e) {
+      if (e && e.hookFault) return { ok: false, code: 'QUOTA_FAULT', exitCode: 2, hookFault: true, error: e.message, taps: 0 };
+      throw e;
+    }
+  }
+
+  const worker = createPoolWorker({ provider, model, effort, execute: executeCandArm });
+  let limit = Math.max(1, Math.min(POOL_CONCURRENCY_MAX, Math.trunc(Number(concurrency) || POOL_CONCURRENCY_DEFAULT)));
+  const candRuns = [];
+  let tier0FailCount = 0;
+  let curtailed = false;
+  let curtailReason = null;
+
+  // Execute candidate runs with AIMD 429 step-down (metering retries via reserveQuota) and fail-side-only exact curtailment (t0_fails >= 3).
+  for (let i = 0; i < candRunCount; i += limit) {
+    if (curtailed) break;
+    const batch = [];
+    for (let j = i; j < Math.min(candRunCount, i + limit); j += 1) {
+      batch.push(
+        worker.execute({ runIndex: j, provider: worker.provider, model: worker.model, effort: worker.effort, headSha, gradedTreeHash })
+          .catch((err) => {
+            if (err && err.rateLimited) {
+              limit = aimdStepDown(limit);
+              if (commonDir) {
+                let rq;
+                try {
+                  rq = reserveQuota(commonDir, {
+                    plannedCalls: perRunCalls,
+                    headSha,
+                    gradedTreeHash,
+                    arm: 'cand',
+                    fullSweep: false,
+                    nowMs,
+                    kitDir,
+                    dayCap,
+                  });
+                } catch (e) {
+                  if (e && e.hookFault) throw Object.assign(new Error(e.message), { retryResult: { ok: false, code: 'QUOTA_FAULT', exitCode: 2, hookFault: true, error: e.message, taps: 0 } });
+                  throw e;
+                }
+                if (!rq.ok) throw Object.assign(new Error(rq.detail), { retryResult: { ok: false, code: rq.code, exitCode: 1, hookFault: false, error: rq.detail, taps: 0 } });
+              }
+              return worker.execute({ runIndex: j, provider: worker.provider, model: worker.model, effort: worker.effort, headSha, gradedTreeHash });
+            }
+            throw err;
+          }),
+      );
+    }
+    let done;
+    try {
+      done = await Promise.all(batch);
+    } catch (err) {
+      if (err && err.retryResult) return err.retryResult;
+      throw err;
+    }
+    for (const item of done) {
+      candRuns.push(item);
+      if (Number(item?.tier0Fails || 0) > 0) tier0FailCount += 1;
+      const check = shouldCurtailWordingFailSide({ tier0FailCount });
+      if (check.curtail) {
+        curtailed = true;
+        curtailReason = check.reason;
+        break;
+      }
+    }
+  }
+
+  let scoring = null;
+  if (Array.isArray(scorers) && candRuns.length > 0) {
+    const wrapped = scorers.map((s) => createBlindScorerWorker(s));
+    async function* armStream() {
+      for (const item of candRuns) yield item;
+    }
+    scoring = await overlapBlindScorers({ armStream: armStream(), scorers: wrapped, concurrency: SCORERS });
+  }
+
+  const shadowRow = commonDir
+    ? emitPoolOrchestrateShadowRow({
+      commonDir,
+      runId: runId || `orch-${headSha.slice(0, 8)}`,
+      provider,
+      model,
+      concurrency: limit,
+      stage0Reused: stage0.reused,
+      ciTreeReused: Boolean(ci.reusedGreenTree),
+      candRuns: candRuns.length,
+      curtailed,
+    })
+    : { ok: true, bytes: 0 };
+
+  return {
+    ok: true,
+    dayCap,
+    stage0,
+    ci,
+    candRuns,
+    curtailed,
+    curtailReason,
+    scoring,
+    effectiveConcurrency: limit,
+    taps: 0,
+    shadowRow,
+  };
+}
+
+export function parseOrchestrateArgs(argv = []) {
+  const out = { mode: 'all', provider: 'anthropic', model: 'claude-sonnet-5-5', effort: 'medium', concurrency: POOL_CONCURRENCY_DEFAULT, dryRun: false, json: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--stage0') out.mode = 'stage0';
+    else if (a === '--cand') out.mode = 'cand';
+    else if (a === '--all') out.mode = 'all';
+    else if (a === '--dry-run') out.dryRun = true;
+    else if (a === '--json') out.json = true;
+    else if (a === '--provider' && argv[i + 1]) out.provider = argv[++i];
+    else if (a === '--model' && argv[i + 1]) out.model = argv[++i];
+    else if (a === '--effort' && argv[i + 1]) out.effort = argv[++i];
+    else if (a === '--concurrency' && argv[i + 1]) out.concurrency = Number(argv[++i]);
+    else throw new Error(`unknown argument: ${a}`);
+  }
+  return out;
+}
+
+const realOf = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.meta.url))) {
+  try {
+    const opts = parseOrchestrateArgs(process.argv.slice(2));
+    const plan = {
+      ok: true,
+      mode: opts.mode,
+      provider: opts.provider,
+      model: opts.model,
+      effort: opts.effort,
+      concurrency: Math.max(1, Math.min(POOL_CONCURRENCY_MAX, Math.trunc(Number(opts.concurrency) || POOL_CONCURRENCY_DEFAULT))),
+      dayCap: resolveDayCap(KIT),
+      taps: 0,
+      dryRun: opts.dryRun,
+    };
+    console.log(opts.json ? JSON.stringify(plan) : `recall-orchestrate: mode=${plan.mode} seat=${plan.provider}/${plan.model}@${plan.effort} C=${plan.concurrency} dayCap=${plan.dayCap}`);
+  } catch (e) {
+    console.error(`recall-orchestrate: ${e?.message || e}`);
+    process.exitCode = 2;
+  }
+}

@@ -141,6 +141,8 @@ export const SCORERS = 2;
 // calibration and the owner's lock first (NG #125).
 export const SCORER_MODEL = 'claude-opus-5-5';
 export const DAY_MS = 24 * 60 * 60 * 1000;
+export const BASE_CACHE_FILE = 'kit-recall-base-cache.json';
+const BASE_CACHE_MAX_BYTES = 65536;
 
 /**
  * Pillar 4: how long a base arm's runs may be reused. The release must be measured the same day as the candidate (K198),
@@ -177,6 +179,77 @@ export function resolveBaseReuse({ entry, baseSha, seatHash, nowMs = Date.now(),
   if (ttlMs <= 0 || ttlMs > DAY_MS) return { hit: false, useIndex: uses + 1, ttlMs, reason: 'base cache TTL out of bounds' };
   const hit = baseCacheHit({ entry, baseSha, seatHash, nowMs, cycleMs });
   return { hit, useIndex: uses + 1, ttlMs, reason: hit ? 'hit' : 'miss_or_stale' };
+}
+
+function baseCacheHash(entry) {
+  const body = { ...entry };
+  delete body.rowSha256;
+  const canon = {};
+  for (const k of Object.keys(body).sort()) canon[k] = body[k];
+  return crypto.createHash('sha256').update(JSON.stringify(canon)).digest('hex');
+}
+
+/** Intake #150 P3: reads the Stage-0 base+control cache entry from <commonDir>/kit-recall-base-cache.json (fail-closed on link/non-file/hash tamper). */
+export function readBaseCacheEntry(commonDir, { file = null } = {}) {
+  const target = file || (commonDir ? path.join(commonDir, BASE_CACHE_FILE) : null);
+  if (!target) return { ok: true, entry: null, exitCode: 0, hookFault: false };
+  let st;
+  try {
+    st = fs.lstatSync(target, { bigint: true });
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return { ok: true, entry: null, exitCode: 0, hookFault: false, file: target };
+    return { ok: false, entry: null, exitCode: 2, hookFault: true, error: `${BASE_CACHE_FILE} cannot be read (${e?.code || 'error'})`, file: target };
+  }
+  let linked = st.isSymbolicLink();
+  if (!linked) { try { fs.readlinkSync(target); linked = true; } catch { /* plain file */ } }
+  if (linked || !st.isFile() || st.nlink !== 1n || Number(st.size) > BASE_CACHE_MAX_BYTES) {
+    return { ok: false, entry: null, exitCode: 2, hookFault: true, error: `${BASE_CACHE_FILE} is a link, non-file, hard-linked, or oversize`, file: target };
+  }
+  let doc;
+  try {
+    doc = JSON.parse(fs.readFileSync(target, 'utf8'));
+  } catch {
+    return { ok: false, entry: null, exitCode: 1, hookFault: false, error: `${BASE_CACHE_FILE} is not valid JSON`, file: target };
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    return { ok: false, entry: null, exitCode: 1, hookFault: false, error: `${BASE_CACHE_FILE} is not a JSON object`, file: target };
+  }
+  if (typeof doc.rowSha256 !== 'string' || doc.rowSha256 !== baseCacheHash(doc)) {
+    return { ok: false, entry: null, exitCode: 2, hookFault: true, error: `${BASE_CACHE_FILE} integrity hash mismatch`, file: target };
+  }
+  return { ok: true, entry: doc, exitCode: 0, hookFault: false, file: target };
+}
+
+/** Intake #150 P3: atomically persists the Stage-0 base+control cache entry with rowSha256 (wx tmp+rename, 0600, lstatSync nlink===1). */
+export function writeBaseCacheEntry(commonDir, entry, { file = null } = {}) {
+  const target = file || (commonDir ? path.join(commonDir, BASE_CACHE_FILE) : null);
+  if (!target) throw new Error('writeBaseCacheEntry: commonDir or file is required');
+  const existing = readBaseCacheEntry(commonDir, { file: target });
+  if (existing.hookFault) throw Object.assign(new Error(existing.error), { exitCode: 2, hookFault: true });
+  const signed = { ...entry, rowSha256: baseCacheHash(entry) };
+  const payload = `${JSON.stringify(signed)}\n`;
+  if (Buffer.byteLength(payload, 'utf8') > BASE_CACHE_MAX_BYTES) {
+    throw new Error(`${BASE_CACHE_FILE} payload exceeds ${BASE_CACHE_MAX_BYTES} bytes`);
+  }
+  const tmp = `${target}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, payload, { flag: 'wx', mode: 0o600 });
+    fs.renameSync(tmp, target);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    throw e;
+  }
+  return { ok: true, file: target, entry: signed };
+}
+
+/** Intake #150 P3: resolves Stage-0 base+control reuse against the persisted cache (<=24h, 1/1 and 1/2 only, no 1/3). */
+export function planStage0BaseReuse({ commonDir, baseSha, seatHash, nowMs = Date.now(), cycleMs = 0, file = null } = {}) {
+  const loaded = readBaseCacheEntry(commonDir, { file });
+  if (!loaded.ok) return { ok: false, hit: false, entry: null, reuse: null, exitCode: loaded.exitCode, hookFault: loaded.hookFault, error: loaded.error };
+  const entry = loaded.entry;
+  const priorUses = entry && entry.baseSha === baseSha && entry.seatHash === seatHash ? (Number(entry.uses) || 0) : 0;
+  const reuse = resolveBaseReuse({ entry, baseSha, seatHash, nowMs, cycleMs, priorUses });
+  return { ok: true, hit: reuse.hit, entry, reuse, exitCode: 0, hookFault: false, file: loaded.file };
 }
 
 /** W13: Emit a direct recall spend row from blind scoring sessions. */
