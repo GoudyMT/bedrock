@@ -227,8 +227,9 @@ const DIMENSIONS = Array.isArray(project.dimensions) && project.dimensions.lengt
 const AUDIT_LINE = typeof project.auditLine === 'string' && project.auditLine ? project.auditLine : null;
 const CLEAN = ['secrets or account information in the diff', ...(Array.isArray(project.verifiedClean) ? project.verifiedClean : [])];
 // Read as the page shows it: an entity (&#65;I) is the character it stands for.
-// A CRLF body reads as the LF body GitHub shows; trailing ASCII spaces and blank lines are trimmed without touching tabs, NBSP or BOM.
-const written = readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').replace(/[ \n]+$/, '');
+// A CRLF body reads as the LF body GitHub shows; trailing ASCII spaces and blank lines are trimmed in O(n) without touching tabs, NBSP or BOM.
+const trimTail = (s) => { let e = s.length; while (e > 0 && (s[e - 1] === ' ' || s[e - 1] === '\n')) e--; return s.slice(0, e); };
+const written = trimTail(readFileSync(file, 'utf8').replace(/\r\n?/g, '\n'));
 const body = entities(written);
 const lines = body.split('\n');
 const BOUNDARY_START = '**Start Agent Review**';
@@ -483,7 +484,7 @@ function extractCatchUp(text) {
 	const rest = text.slice(at + mark.length);
 	const open = /^\n?<details>\n<summary>Catch-up record<\/summary>\n\n([\s\S]*)$/.exec(rest);
 	if (!open) return null;
-	const tail = open[1].replace(/[ \n]+$/, '');
+	const tail = trimTail(open[1]);
 	const tailLines = tail.split('\n');
 	if (!tailLines.length || tailLines[tailLines.length - 1] !== '</details>') return null;
 	let depth = 1;

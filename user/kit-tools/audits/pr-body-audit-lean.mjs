@@ -114,8 +114,9 @@ const [file, title, number] = process.argv.slice(2);
 // The squash subject on main is the title plus " (#n)": with no number yet, room is kept for four digits (K16).
 const squash = title.length + (/^\d+$/.test(number || '') ? number.length + 4 : 8);
 // Read as the page shows it: an entity (&#65;I) is the character it stands for.
-// A CRLF body reads as the LF body GitHub shows; trailing ASCII spaces and blank lines are trimmed without touching tabs, NBSP or BOM.
-const written = readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').replace(/[ \n]+$/, '');
+// A CRLF body reads as the LF body GitHub shows; trailing ASCII spaces and blank lines are trimmed in O(n) without touching tabs, NBSP or BOM.
+const trimTail = (s) => { let e = s.length; while (e > 0 && (s[e - 1] === ' ' || s[e - 1] === '\n')) e--; return s.slice(0, e); };
+const written = trimTail(readFileSync(file, 'utf8').replace(/\r\n?/g, '\n'));
 const body = entities(written);
 const lines = body.split('\n');
 const rows = [];
