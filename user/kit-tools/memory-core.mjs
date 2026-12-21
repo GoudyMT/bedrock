@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hasSymlinkAncestor, readRedRunKey, signMemoryRow, validateMemoryOutcomeRow, verifyMemoryRow } from './contracts.mjs';
 import { lexSymbols } from './m4a-pyramid.mjs';
+import { isMemoryKilled } from './memory-kill.mjs';
 import safeSpawn from './safe-spawn.cjs';
 
 export const CARD_MAX_BYTES = 768;
@@ -403,6 +404,9 @@ export function loadShelf({
 		}
 		if (l2Raw === null) {
 			const blob = readGitBlob(root, baseSha, L2_REL_PATH);
+			// #169 cliff: the base-branch cards.jsonl is one file held to L2_MAX_BYTES (256 KB). At the seed's average of about
+			// 354 bytes a card, 739 cards fit and the 740th does not, so the shelf stops loading at once, with this error, and
+			// never loads a truncated L2. Sharding past the cliff is a later build (memory-shards.mjs holds the index only).
 			if (Buffer.byteLength(blob, 'utf8') > L2_MAX_BYTES) {
 				throw new MemorySecurityError('L2 base-branch cards.jsonl exceeds 256 KB', 'L2_OVERSIZE');
 			}
@@ -610,7 +614,10 @@ export function formatDelivery(ranked, {
 }
 
 // P2 C2: mem:miss is LOG-ONLY telemetry (never auto-patches card files).
-export function recordMemMiss({ commonDir, key, sessionId, files = [], stage = 'cli', kid = 'k1' } = {}) {
+// #172 Stage 1: a miss row carries b:0 (a miss is not a baseline failure, so evaluateT2's #95 gate can promote it) and a
+// short cue, so the proposal it becomes says what was missed. The cue shrinks until the signed row fits 512 bytes.
+export const MEM_MISS_CUE_MAX = 80;
+export function recordMemMiss({ commonDir, key, sessionId, files = [], cue, stage = 'cli', kid = 'k1' } = {}) {
 	const absCommon = path.resolve(commonDir);
 	const dir = path.join(absCommon, 'kit-memory');
 	if (hasSymlinkAncestor(dir, absCommon)) {
@@ -623,18 +630,97 @@ export function recordMemMiss({ commonDir, key, sessionId, files = [], stage = '
 	const safeSession = cleanAscii(sessionId, 64) || 'unknown';
 	const safeStage = cleanAscii(stage, 32) || 'cli';
 	const safeFiles = files.slice(0, 4).map((f) => cleanAscii(normRel(f), 48)).filter(Boolean);
-	const baseRow = {
-		at: new Date().toISOString(),
-		kind: 'mem:miss',
-		sessionId: safeSession,
-		stage: safeStage,
-		files: safeFiles,
+	const at = new Date().toISOString();
+	const buildRow = (rowCue) => {
+		const baseRow = {
+			at,
+			kind: 'mem:miss',
+			sessionId: safeSession,
+			stage: safeStage,
+			files: safeFiles,
+			b: 0,
+			...(rowCue ? { cue: rowCue } : {}),
+		};
+		return key ? signMemoryRow(baseRow, key, kid) : baseRow;
 	};
-	const row = key ? signMemoryRow(baseRow, key, kid) : baseRow;
-	const check = validateMemoryOutcomeRow(row);
+	let safeCue = cleanAscii(cue, MEM_MISS_CUE_MAX) || (safeFiles.length ? cleanAscii(`No card matched: ${safeFiles.join(', ')}`, MEM_MISS_CUE_MAX) : '');
+	let row = buildRow(safeCue);
+	let check = validateMemoryOutcomeRow(row);
+	while (!check.ok && safeCue) {
+		safeCue = safeCue.slice(0, Math.max(0, safeCue.length - 8)).trim();
+		row = buildRow(safeCue);
+		check = validateMemoryOutcomeRow(row);
+	}
 	if (!check.ok) {
 		throw new MemorySecurityError(`invalid mem:miss row: ${check.errors.join('; ')}`, 'INVALID_MEM_MISS');
 	}
 	fs.appendFileSync(logPath, `${JSON.stringify(row)}\n`, { encoding: 'utf8', mode: 0o600 });
 	return { ok: true, patched: false, logPath, row };
+}
+
+// #172 Stage 1, the $0 deterministic NREM pass: no model, no network, no write. It reads the shelf and queues the card
+// pairs a later REM stage (Stage 2, a no-tool model call, v2.5.0) could compare: two cards of different classes that name
+// the same file may say opposite things about it. The queue is capped at the 5 edges a Stage 2 run may take.
+export const NREM_MAX_PAIRS = 5;
+
+/**
+ * Pair cards of different classes that share at least one file.
+ *
+ * Args:
+ *     cards: shelf cards (each with id, class and files)
+ *     opts.maxPairs: the most pairs to return (default NREM_MAX_PAIRS)
+ *
+ * Returns:
+ *     [{ a, b, aClass, bClass, files }] with a < b, most shared files first, then by id: the same cards in any order
+ *     give the same queue
+ */
+export function pairCrossClassCards(cards, { maxPairs = NREM_MAX_PAIRS } = {}) {
+	if (!Array.isArray(cards)) return [];
+	const byFile = new Map();
+	for (const c of cards) {
+		if (!isObject(c) || typeof c.id !== 'string' || !Array.isArray(c.files)) continue;
+		const cls = String(c.class || c.id);
+		for (const f of new Set(c.files.map(normRel).filter(Boolean))) {
+			if (!byFile.has(f)) byFile.set(f, new Map());
+			byFile.get(f).set(c.id, cls);
+		}
+	}
+	const pairs = new Map();
+	const byText = (x, y) => (x < y ? -1 : (x > y ? 1 : 0));
+	for (const [file, ids] of byFile) {
+		const list = [...ids.entries()].sort((x, y) => byText(x[0], y[0]));
+		for (let i = 0; i < list.length; i += 1) {
+			for (let j = i + 1; j < list.length; j += 1) {
+				if (list[i][1] === list[j][1]) continue;
+				const key = `${list[i][0]}\u0000${list[j][0]}`;
+				if (!pairs.has(key)) pairs.set(key, { a: list[i][0], b: list[j][0], aClass: list[i][1], bClass: list[j][1], files: [] });
+				pairs.get(key).files.push(file);
+			}
+		}
+	}
+	const queue = [...pairs.values()].map((p) => ({ ...p, files: p.files.sort(byText) }));
+	queue.sort((x, y) => (y.files.length - x.files.length) || byText(x.a, y.a) || byText(x.b, y.b));
+	return queue.slice(0, Math.max(0, maxPairs));
+}
+
+/**
+ * Run the $0 NREM pass. The kill switch is read first: a soft or hard kill returns an empty queue before the shelf is
+ * touched, and a kill-switch fault (a deleted or tampered file) propagates as an exit-2 MemorySecurityError.
+ *
+ * Args:
+ *     cards: cards to pair (default: the shelf loadShelf builds from the remaining options)
+ *     killOpts: options for isMemoryKilled (repoRoot, claudeHome, killPath, stopAt)
+ *     maxPairs: queue cap (default NREM_MAX_PAIRS)
+ *     ...shelfOpts: repoRoot, commonDir, baseSha, key, passed to loadShelf
+ *
+ * Returns:
+ *     { ok, killed, queue, llmCalls: 0, costUsd: 0, llmSkipped } where llmSkipped is true when nothing is queued
+ */
+export function runNremStage1({ cards = null, killOpts = {}, maxPairs = NREM_MAX_PAIRS, ...shelfOpts } = {}) {
+	if (isMemoryKilled(killOpts)) {
+		return { ok: true, killed: true, queue: [], llmCalls: 0, costUsd: 0, llmSkipped: true };
+	}
+	const list = Array.isArray(cards) ? cards : loadShelf(shelfOpts).cards;
+	const queue = pairCrossClassCards(list, { maxPairs });
+	return { ok: true, killed: false, queue, llmCalls: 0, costUsd: 0, llmSkipped: queue.length === 0 };
 }

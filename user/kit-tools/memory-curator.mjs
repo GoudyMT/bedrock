@@ -14,6 +14,7 @@ import {
 	serializeCardRow,
 	validateCardRow,
 } from './memory-core.mjs';
+import { SECRET_VALUE } from './secret-patterns.mjs';
 
 export const CURATOR_SHADOW_ID = 'shadow-evt-0461-curator-graduation';
 export const GRADUATION_MIN_RUNS = 10;
@@ -69,6 +70,8 @@ const CURATED_ALLOWLIST = Object.freeze([
 	'sev', 'trust', 'b', 'module', 'adrPath', 'adrRef',
 	'adrQuote', 'symPin', 'testPin',
 ]);
+// Fields curateCandidate already runs through scanTextField (which holds the credential scan) or that are numbers.
+const TEXT_SCANNED_KEYS = new Set(['id', 'kind', 'class', 'cue', 'do', 'note', 'adrQuote', 'module', 'sev', 'trust', 'b']);
 const CURATED_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
 const SIGN_OVERHEAD_BYTES = 110;
 
@@ -98,6 +101,36 @@ export function stripInvisible(text) {
 	return nfkc.replace(INVISIBLE_RE, '');
 }
 
+/**
+ * Credential-shape scan (#174, Tier-0, active from the first release: no env switch, no rollback latch).
+ * Reads the same shape list the commit and push scans use, after the invisible-Unicode strip, so a key hidden behind a
+ * zero-width mark is still found. The reason is generic: the matched value is never returned or logged.
+ *
+ * Args:
+ *     text: the string to scan
+ *     fieldName: the prefix of the reason ("cue" gives "cue_secret_detected"; "combined" is for joined fields)
+ *
+ * Returns:
+ *     null when no credential shape is found, else "<fieldName>_secret_detected"
+ */
+export function findSecretShape(text, fieldName = 'text') {
+	if (typeof text !== 'string' || text === '') return null;
+	const cleaned = stripInvisible(text);
+	for (const [, re] of SECRET_VALUE) {
+		if (re.test(cleaned)) return `${fieldName}_secret_detected`;
+	}
+	return null;
+}
+
+// Every string inside a value (arrays and nested objects), depth-capped so a hostile cyclic object cannot hang the scan.
+function stringLeaves(value, out = [], depth = 0) {
+	if (typeof value === 'string') out.push(value);
+	else if (depth > 4) return out;
+	else if (Array.isArray(value)) for (const v of value) stringLeaves(v, out, depth + 1);
+	else if (isObject(value)) for (const v of Object.values(value)) stringLeaves(v, out, depth + 1);
+	return out;
+}
+
 export function scanTextField(value, fieldName = 'text') {
 	if (typeof value !== 'string') {
 		return { ok: false, reason: `${fieldName}_not_string` };
@@ -108,6 +141,10 @@ export function scanTextField(value, fieldName = 'text') {
 	const cleaned = stripInvisible(value).trim();
 	if (cleaned === '') {
 		return { ok: false, reason: `${fieldName}_empty` };
+	}
+	const secret = findSecretShape(cleaned, fieldName);
+	if (secret) {
+		return { ok: false, reason: secret };
 	}
 	if (PROMPT_INJECTION_RE.test(cleaned)) {
 		return { ok: false, reason: `${fieldName}_prompt_injection` };
@@ -220,6 +257,24 @@ export function curateCandidate(candidate, { requireBaselineZero = true } = {}) 
 		const mScan = scanTextField(candidate.module, 'module');
 		if (!mScan.ok) return { ok: false, reason: mScan.reason, card: null };
 		sanitized.module = mScan.cleaned;
+	}
+
+	// #174: the allowlisted fields the text scans above never see (files, syms, tags, pins...) get the credential scan too.
+	// SECRET_FILE is not applied to files or cue: a card that warns about a .env file must stay writable.
+	for (const key of CURATED_ALLOWLIST) {
+		if (!Object.hasOwn(sanitized, key) || TEXT_SCANNED_KEYS.has(key)) continue;
+		for (const leaf of stringLeaves(sanitized[key])) {
+			const hit = findSecretShape(leaf, key);
+			if (hit) return { ok: false, reason: hit, card: null };
+		}
+	}
+	// A secret split across two fields shows up only once they are joined, with no gap and with a space (EVT-0461 R2).
+	const parts = [];
+	for (const key of CURATED_ALLOWLIST) {
+		if (Object.hasOwn(sanitized, key)) stringLeaves(sanitized[key], parts);
+	}
+	if (findSecretShape(parts.join(''), 'combined') || findSecretShape(parts.join(' '), 'combined')) {
+		return { ok: false, reason: 'combined_secret_detected', card: null };
 	}
 
 	const check = validateCardRow(sanitized);
@@ -337,6 +392,11 @@ export function writeCuratedCard({ l3Path, card, key, kid = 'k1', stopAt = null,
 	}
 	if (Buffer.byteLength(line, 'utf8') > CARD_MAX_BYTES) {
 		return { ok: false, reason: 'card_oversize', quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
+	}
+	// R1: the credential scan of the final serialized row, right before the atomic write. It sees what the per-field scans
+	// cannot (the signing kid, a key name), and it is the last check before bytes reach disk.
+	if (findSecretShape(line, 'serialized')) {
+		return { ok: false, reason: 'serialized_secret_detected', quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
 	}
 	const prefix = existing.completeLines.length > 0
 		? `${existing.completeLines.map((e) => e.rawLine).join('\n')}\n`

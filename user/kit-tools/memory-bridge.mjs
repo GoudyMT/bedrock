@@ -8,7 +8,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { hasSymlinkAncestor, signMemoryRow, verifyMemoryRow } from './contracts.mjs';
 import { assertSafeRegularFile, L2_MAX_BYTES, MemorySecurityError } from './memory-core.mjs';
-import { scanTextField, stripInvisible } from './memory-curator.mjs';
+import { findSecretShape, scanTextField, stripInvisible } from './memory-curator.mjs';
 
 export const BRIDGE_SHADOW_ID = 'shadow-evt-0461-p2-self-improvement-bridge';
 export const GRADUATION_MIN_RUNS = 10;
@@ -44,30 +44,41 @@ function isPlainObject(v) {
 	return proto === Object.prototype || proto === null;
 }
 
-function scanPayloadFields(obj, prefix = '') {
+// A failed field scan is a credential (#174) or a carve-out. A credential error names neither the value nor the field:
+// a payload key can itself be the secret, so the field path stays out of the message.
+function failField(reason) {
+	if (/_secret_detected$/.test(reason)) {
+		return new MemorySecurityError('proposal failed credential scan: secret_detected', 'PROPOSAL_SECRET_DETECTED');
+	}
+	return new MemorySecurityError(`proposal field failed carve-out scan: ${reason}`, 'PROPOSAL_CARVE_OUT');
+}
+
+function scanPayloadFields(obj, prefix = '', leaves = []) {
 	for (const key of Object.keys(obj)) {
 		const val = obj[key];
 		const field = prefix ? `${prefix}.${key}` : key;
 		if (typeof val === 'string') {
 			const res = scanTextField(val, field);
-			if (!res.ok) {
-				throw new MemorySecurityError(`proposal field failed carve-out scan: ${res.reason}`, 'PROPOSAL_CARVE_OUT');
-			}
+			if (!res.ok) throw failField(res.reason);
+			leaves.push(val);
 		} else if (Array.isArray(val)) {
 			for (let i = 0; i < val.length; i += 1) {
 				const elem = val[i];
 				if (typeof elem === 'string') {
 					const res = scanTextField(elem, `${field}[${i}]`);
-					if (!res.ok) {
-						throw new MemorySecurityError(`proposal field failed carve-out scan: ${res.reason}`, 'PROPOSAL_CARVE_OUT');
-					}
+					if (!res.ok) throw failField(res.reason);
+					leaves.push(elem);
 				} else if (isPlainObject(elem)) {
-					scanPayloadFields(elem, `${field}[${i}]`);
+					scanPayloadFields(elem, `${field}[${i}]`, leaves);
 				}
 			}
 		} else if (isPlainObject(val)) {
-			scanPayloadFields(val, field);
+			scanPayloadFields(val, field, leaves);
 		}
+	}
+	// Only the outermost call joins: a secret split across two fields shows up once they are joined (EVT-0461 R2).
+	if (prefix === '' && (findSecretShape(leaves.join(''), 'combined') || findSecretShape(leaves.join(' '), 'combined'))) {
+		throw failField('combined_secret_detected');
 	}
 }
 
@@ -174,6 +185,12 @@ export function createProposalWriter(commonDir) {
 		}
 		if (fs.lstatSync(targetPath, { throwIfNoEntry: false })) {
 			throw new MemorySecurityError(`proposal already exists (no-clobber): ${fileName}`, 'PROPOSAL_EXISTS');
+		}
+
+		// R1: the credential scan of the final serialized JSON, right before the atomic write. It sees what the field scans
+		// cannot (an object key name), and it is the last check before bytes reach disk.
+		if (findSecretShape(json, 'serialized')) {
+			throw failField('serialized_secret_detected');
 		}
 
 		const tmpName = `.tmp-${crypto.randomBytes(12).toString('hex')}.json`;
