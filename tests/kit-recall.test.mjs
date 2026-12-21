@@ -1004,7 +1004,8 @@ test('every recall session runs in the probe folder with the question as its inp
   assert.equal(typeof gateModel, 'function', 'recall.mjs exports gateModel');
   assert.equal(gateModel({}), 'claude-opus-5-5');
   assert.doesNotThrow(() => assert.equal(gateModel({ KIT_GATE_MODEL: 'claude-fable-5-2' }), 'claude-fable-5-2'), 'gateModel allows claude-fable-5-2');
-  for (const odd of ['sonnet', 'claude-haiku-5-5', ' claude-sonnet-5-5', '', 'claude-sonnet-5-5', ' claude-fable-5-2', 'fable']) assert.throws(() => gateModel({ KIT_GATE_MODEL: odd }), /KIT_GATE_MODEL/, JSON.stringify(odd));
+  assert.equal(gateModel({ KIT_GATE_MODEL: 'claude-sonnet-5-5' }), 'claude-sonnet-5-5', 'Intake #170: Sonnet 5.5 is a gate model under the owner floor lock');
+  for (const odd of ['sonnet', 'claude-haiku-5-5', ' claude-sonnet-5-5', '', 'claude-sonnet-5-6', ' claude-fable-5-2', 'fable']) assert.throws(() => gateModel({ KIT_GATE_MODEL: odd }), /KIT_GATE_MODEL/, JSON.stringify(odd));
   const named = [];
   askAll({ qs, projectDir: dir, model: 'claude-fable-5-2', run: (cmd, args) => { named.push(args[args.indexOf('--model') + 1]); return { status: 0, stdout: 'answer\n' }; } });
   assert.deepEqual(named, ['claude-fable-5-2', 'claude-fable-5-2']);
@@ -2187,7 +2188,8 @@ await t.test('U5 four calibrated provider adapters, each seat at rank 3 or more 
   assert.ok(r.GATE_MODEL_EFFORTS && typeof r.GATE_MODEL_EFFORTS === 'object', 'recall.mjs exports GATE_MODEL_EFFORTS');
   const seen = new Set();
   for (const [model, effort] of Object.entries(r.GATE_MODEL_EFFORTS)) {
-    assert.ok(rank(model, effort) >= 3, `${model}@${effort} is under rank 3`);
+    // Intake #170: the staple pair (Sonnet 5.5, Hydrogen) are rank 2 seats, admitted by the owner's lowered gate floor; every other seat stays rank 3.
+    assert.ok(rank(model, effort) >= (['claude-sonnet-5-5', 'gemini-4-hydrogen'].includes(model) ? 2 : 3), `${model}@${effort} is under its gate rank`);
     seen.add(contracts.modelFamilyOf(model));
   }
   assert.deepEqual([...seen].sort(), U5_FAMILIES, 'the gate models cover all four families');
@@ -2209,14 +2211,14 @@ await t.test('U5 four calibrated provider adapters, each seat at rank 3 or more 
   assert.equal(grok.ok, true, 'grok-4.7 with no effort takes its declared gate effort');
   assert.equal(grok.seat.reasoningOption, 'xhigh');
   assert.equal(r.resolveGateSeat({ model: 'grok-4.7', effort: 'medium', env: {} }).ok, false, 'grok-4.7 at medium is rank 2: refused');
-  assert.equal(r.resolveGateSeat({ model: 'claude-sonnet-5-5', env: {} }).ok, false, 'a sub-floor Claude model is refused');
+  assert.equal(r.resolveGateSeat({ model: 'claude-haiku-5-5', env: {} }).ok, false, 'a sub-floor Claude model is refused (Sonnet 5.5 is the owner-locked floor since Intake #170)');
   assert.equal(r.resolveGateSeat({ provider: 'google', model: 'claude-opus-5-5', env: {} }).ok, false, 'a provider and another vendor\'s model are refused');
   const unknown = r.resolveGateSeat({ provider: 'mistral', env: {} });
   assert.deepEqual([unknown.ok, unknown.exitCode, unknown.hookFault], [false, 2, true], 'an unknown provider is a hook fault, exit 2');
   const viaEnv = r.resolveGateSeat({ env: { KIT_GATE_PROVIDER: 'openai' } });
   assert.equal(viaEnv.ok && viaEnv.seat.provider, 'openai', 'KIT_GATE_PROVIDER picks the provider');
   assert.equal(r.gateModel({ KIT_GATE_MODEL: 'gpt-5.4' }), 'gpt-5.4', 'gateModel takes a senior non-Claude gate model');
-  assert.throws(() => r.gateModel({ KIT_GATE_MODEL: 'claude-sonnet-5-5' }), /not a gate model/, 'gateModel still refuses a sub-floor model');
+  assert.throws(() => r.gateModel({ KIT_GATE_MODEL: 'claude-haiku-5-5' }), /not a gate model/, 'gateModel still refuses a sub-floor model');
 });
 
 // why: catches a K198 floor lowered for a new vendor (floorOf anchors stay 28 of 29 and 16 of 17) and a calibration anchor taken with k under 3, a control over 25%, a missed planted break, or from anywhere but the base commit
@@ -3174,9 +3176,11 @@ test('V235 U2 recall.mjs Google adapter uses agy.exe, guards null loginFile in s
   const g = m.PROVIDER_ADAPTERS.google;
   assert.equal(g.cliBin, 'agy', 'NG #309: Google cliBin must be agy');
   assert.equal(g.configEnv, null, 'R2-a/R2-b: Google configEnv must be null');
-  assert.deepEqual(g.roFlags, ['--mode', 'plan', '--sandbox'], 'NG #310: Google roFlags must be --mode plan --sandbox');
+  const roSettings = path.resolve('scripts', 'agy-ro-settings.json');
+  assert.deepEqual(g.roFlags, ['--sandbox', '--settings', roSettings], 'Intake #170 (NG #360): Google roFlags are --sandbox --settings <file>, never --mode plan beside --disable-slash-commands');
   const ask = g.askArgs('gemini-4-neon', 'high', g.roFlags);
-  assert.deepEqual(ask, ['--no-server', '--model', 'gemini-4-neon', '--effort', 'high', '--output-format', 'text', '--disable-slash-commands', '--mode', 'plan', '--sandbox']);
+  assert.deepEqual(ask, ['--no-server', '--model', 'gemini-4-neon', '--effort', 'high', '--output-format', 'text', '--disable-slash-commands', '--sandbox', '--settings', roSettings]);
+  assert.equal(ask.includes('--mode'), false, 'NG #360: no --mode on agy');
   assert.equal(ask.includes('-p'), false, 'NG #310: no -p flag collision');
   assert.equal(ask.includes('--approval-mode'), false, 'NG #310: no --approval-mode on agy');
   assert.equal(ask.includes('--dangerously-skip-permissions'), false, 'NG #310: no --dangerously-skip-permissions');
@@ -3459,4 +3463,125 @@ test('U10 Intake #156 Option B-Revised: resolveDayCap bounds, fail-closed 1200, 
   const sh = m.emitRecallDayCapShadowRow({ commonDir: common, dayCap: 10000, used: 535, planned: 259, model: 'claude-sonnet-5-5' });
   assert.equal(sh.ok, true);
   assert.ok(sh.bytes <= 400);
+});
+
+// ---- Intake #170 (AGY-HEADLESS-RECALL): --sandbox --settings, the read-only settings file, and the Sonnet 5.5 / Hydrogen staple seats ----
+const I170_SETTINGS = path.resolve('scripts', 'agy-ro-settings.json');
+const I170_GOOD = { agentMode: '', permissions: { deny: ['command(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'] } };
+
+// why: catches the shipped read-only settings file drifting from the proven contract (empty agentMode, the five deny rules, no allow), or growing past 4 KB, non-ASCII or hard-linked
+test('#170: scripts/agy-ro-settings.json is the proven read-only contract: plain file, one link, <= 4096 B, pure ASCII, five deny rules, no allow', () => {
+  assert.ok(fs.existsSync(I170_SETTINGS), 'scripts/agy-ro-settings.json exists');
+  const st = fs.lstatSync(I170_SETTINGS);
+  assert.equal(st.isFile() && !st.isSymbolicLink(), true);
+  assert.equal(st.nlink, 1);
+  assert.ok(st.size <= 4096, `size ${st.size}`);
+  const bytes = fs.readFileSync(I170_SETTINGS);
+  assert.equal(bytes.every((b) => b === 9 || b === 10 || b === 13 || (b >= 32 && b <= 126)), true, 'pure ASCII');
+  assert.deepEqual(JSON.parse(bytes.toString('utf8')), I170_GOOD);
+});
+
+// why: catches a settings file that is linked, oversize, non-ASCII, allows anything, drops a deny rule or sets a mode, passing the preflight instead of faulting with exit 2 before any session
+test('#170: inspectAgyRoSettings passes the contract and fails closed (hookFault, exit 2) on every violation', async () => {
+  const m = await import('../scripts/recall.mjs');
+  assert.equal(typeof m.inspectAgyRoSettings, 'function', 'recall.mjs exports inspectAgyRoSettings');
+  const dir = makeTemp('i170-settings-');
+  let n = 0;
+  const put = (doc, raw = null) => { const f = path.join(dir, `s${n++}.json`); fs.writeFileSync(f, raw ?? JSON.stringify(doc)); return f; };
+  const faulted = (f) => { const r = m.inspectAgyRoSettings(f); return [r.ok, r.hookFault, r.exitCode]; };
+  assert.deepEqual(faulted(put(I170_GOOD)), [true, false, 0]);
+  assert.deepEqual(faulted(put({ ...I170_GOOD, permissions: { ...I170_GOOD.permissions, allow: [] } })), [true, false, 0], 'an empty allow list is allowed');
+  assert.deepEqual(m.inspectAgyRoSettings(I170_SETTINGS).ok, true, 'the shipped file passes');
+  const bad = {
+    missing: path.join(dir, 'no-such.json'),
+    notJson: put(null, '{not json'),
+    notObject: put(null, '[]'),
+    allow: put({ ...I170_GOOD, permissions: { ...I170_GOOD.permissions, allow: ['read_file(*)'] } }),
+    mode: put({ ...I170_GOOD, agentMode: 'auto' }),
+    noMcpDeny: put({ ...I170_GOOD, permissions: { deny: I170_GOOD.permissions.deny.filter((d) => d !== 'mcp(*)') } }),
+    skip: put({ ...I170_GOOD, note: '--dangerously-skip-permissions' }),
+    nonAscii: put({ ...I170_GOOD, note: 'caf\u00e9' }),
+    oversize: put({ ...I170_GOOD, pad: 'x'.repeat(4200) }),
+  };
+  for (const [why, f] of Object.entries(bad)) assert.deepEqual(faulted(f), [false, true, 2], `faults: ${why}`);
+  const hard = path.join(dir, 'hard.json');
+  fs.linkSync(put(I170_GOOD), hard);
+  assert.deepEqual(faulted(hard), [false, true, 2], 'faults: a hard link (nlink 2)');
+  const target = put(I170_GOOD);
+  const link = path.join(dir, 'link.json');
+  let linked = true;
+  try { fs.symlinkSync(target, link, 'file'); } catch { linked = false; }
+  if (linked) assert.deepEqual(faulted(link), [false, true, 2], 'faults: a symlink');
+  assert.doesNotThrow(() => m.assertAgyRoSettings(), 'the shipped file passes the preflight');
+  assert.throws(() => m.assertAgyRoSettings(bad.allow), (e) => e.exitCode === 2 && e.hookFault === true);
+});
+
+// why: catches Sonnet 5.5 or Gemini 4 Hydrogen (the cross-family staple pair) being refused as NOT_GATE_MODEL, a Claude 5.6 id creeping into the gate files, or the Opus floor staying on the gate steps
+test('#170: the staple pair resolves as gate seats, the gate floor is Sonnet 5.5, and no Claude 5.6 id is in the gate files', async () => {
+  const m = await import('../scripts/recall.mjs');
+  assert.equal(m.GATE_MODEL_EFFORTS['claude-sonnet-5-5'], 'medium');
+  assert.equal(m.GATE_MODEL_EFFORTS['gemini-4-hydrogen'], 'medium');
+  const sonnet = m.resolveGateSeat({ model: 'claude-sonnet-5-5', env: {} });
+  assert.deepEqual([sonnet.ok, sonnet.seat?.provider, sonnet.seat?.reasoningOption], [true, 'anthropic', 'medium']);
+  const hydrogen = m.resolveGateSeat({ model: 'gemini-4-hydrogen', env: {} });
+  assert.deepEqual([hydrogen.ok, hydrogen.seat?.provider, hydrogen.seat?.reasoningOption], [true, 'google', 'medium']);
+  assert.equal(m.gateModel({ KIT_GATE_MODEL: 'claude-sonnet-5-5' }), 'claude-sonnet-5-5');
+  const cfg = JSON.parse(fs.readFileSync('kit.config.json', 'utf8'));
+  for (const step of ['recall-gate', 'behaviour-gate']) {
+    assert.equal(cfg.steps[step].floor, 'claude-sonnet-5-5', `${step} floor`);
+    assert.equal(cfg.steps[step].enforcer, 'const-list:scripts/recall.mjs#GATE_MODELS', `${step} enforcer`);
+  }
+  assert.deepEqual(cfg.recallAgy.roFlags, ['--sandbox', '--settings', 'scripts/agy-ro-settings.json']);
+  for (const f of ['scripts/recall.mjs', 'scripts/recall-behave.mjs', 'scripts/agy-ro-settings.json', 'kit.config.json', 'docs/evals/gate-anchors.json']) {
+    assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /claude-(?:opus|sonnet|haiku|fable)-5-6/, `${f} names no Claude 5.6`);
+  }
+});
+
+// why: catches a new shadow soak that an agent could roll back (a latch path), or one missing its soak name and minimum runs
+test('#170/#171: the V241-PATCH breaker shadow config is shadow-only with no rollback latch', () => {
+  const cfg = JSON.parse(fs.readFileSync('kit.config.json', 'utf8'));
+  assert.deepEqual(cfg.recallBreaker, { mode: 'shadow', soakGate: 'shadow-133-recall-breaker', soakMinRuns: 10, rollbackLatchPath: null });
+  assert.equal(cfg.recallAgy.rollbackLatchPath, null);
+});
+
+// why: guards NG #363 (no fake anchors): a seat anchor for the staple pair needs real k >= 3 runs with run ids, and until they exist the file says so rather than carrying invented scores
+test('#170: gate-anchors.json holds no invented anchor for the staple pair, and names what is still awaiting live calibration', () => {
+  const doc = JSON.parse(fs.readFileSync('docs/evals/gate-anchors.json', 'utf8'));
+  for (const a of doc.anchors.filter((x) => ['claude-sonnet-5-5', 'gemini-4-hydrogen'].includes(x.model))) {
+    assert.ok(a.k >= 3 && Array.isArray(a.evidence) && a.evidence.length >= 3 && a.evidence.every((e) => typeof e === 'string' && e.length > 0), `${a.model}: an anchor needs k >= 3 and run ids`);
+  }
+  const pending = doc.pendingCalibration;
+  assert.ok(Array.isArray(pending), 'pendingCalibration lists the seats awaiting live runs');
+  for (const model of ['claude-sonnet-5-5', 'gemini-4-hydrogen']) {
+    const p = pending.find((x) => x.model === model);
+    const anchored = doc.anchors.some((x) => x.model === model);
+    assert.ok(p || anchored, `${model} is anchored or listed as pending`);
+    if (p) {
+      assert.equal(p.reasoningOption, 'medium');
+      assert.equal(p.status, 'awaiting-live-k3-runs');
+      for (const k of ['releaseMedian', 'behaviourReleaseMedian', 'controlRate', 'plantedCatch', 'seatHash', 'evidence']) assert.equal(Object.hasOwn(p, k), false, `no invented ${k}`);
+    }
+  }
+});
+
+// why: catches #166 limit #2: a pooled google run probing the live home (no file-backed sign-in) and stopping at exit 4 before any session, when KIT_AGY_HOME names the arm's folder
+test('#170 (#166 limit #2): askAllPool probes agy login in KIT_AGY_HOME, not the live home', async () => {
+  const m = await import('../scripts/recall.mjs');
+  const agyHome = makeTemp('i170-agyhome-');
+  const seen = [];
+  const lines = await m.askAllPool({
+    qs: [],
+    projectDir: makeTemp('i170-pool-'),
+    provider: 'google',
+    model: 'gemini-4-hydrogen',
+    effort: 'medium',
+    env: { PATH: process.env.PATH ?? '', KIT_AGY_HOME: agyHome },
+    concurrency: 1,
+    jitterRangeMs: [0, 0],
+    agyProbe: ({ env }) => { seen.push({ USERPROFILE: env.USERPROFILE, HOME: env.HOME }); return { ok: true, exitCode: 0, strikes: 0, authProbeMs: 1 }; },
+    runAsync: async () => ({ status: 0, stdout: 'x', stderr: '' }),
+  });
+  assert.deepEqual(lines, []);
+  assert.ok(seen.length >= 1, 'the pool preflight probed');
+  assert.deepEqual(seen[0], { USERPROFILE: agyHome, HOME: agyHome }, 'the first (pool) probe runs in the arm folder');
 });
