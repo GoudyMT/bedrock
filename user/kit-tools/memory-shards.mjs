@@ -30,7 +30,7 @@ const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 function globToRegExp(glob) {
 	const escaped = String(glob || '')
 		.replace(/\\/g, '/')
-		.replace(/[.+^${}()|[\]]/g, '\\$&')
+		.replace(/[.+^${}()|[\]\\]/g, '\\$&')
 		.replace(/\*\*\//g, '__GLOBSTARSLASH__')
 		.replace(/\*\*/g, '__GLOBSTAR__')
 		.replace(/\*/g, '[^/]*')

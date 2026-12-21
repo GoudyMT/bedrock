@@ -156,7 +156,8 @@ const isPlainNonEmptyObject = (v) => Boolean(v && typeof v === 'object' && !Arra
 const cardFormatOf = (rec, { root } = {}) => {
 	const cfgFmt = configCardFormat(root);
 	if (semverAtLeast(rec && rec.version, [2, 3, 4])) return cfgFmt === 'value' ? 'value' : 'dual';
-	return rec.cardFormat !== undefined ? rec.cardFormat : cfgFmt;
+	if (rec && rec.cardFormat !== undefined) return rec.cardFormat;
+	return isPlainNonEmptyObject(rec && rec.card) ? cfgFmt : 'value';
 };
 const dualOn = (rec, opts = {}) => cardFormatOf(rec, opts) !== 'value' && isPlainNonEmptyObject(rec.card) && atLeast(rec, 2, 1);
 export const DUAL_PROSE_MAX = 600;

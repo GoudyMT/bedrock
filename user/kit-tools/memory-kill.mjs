@@ -9,6 +9,7 @@ import path from 'node:path';
 import { hasSymlinkAncestor, readRedRunKey, recordNameOf, signMemoryRow, verifyMemoryRow } from './contracts.mjs';
 import { assertSafeRegularFile, MemorySecurityError, renameWithRetry } from './memory-core.mjs';
 import safeSpawn from './safe-spawn.cjs';
+import kitTemp from './kit-temp.cjs';
 
 export const KILL_MAX_BYTES = 4096;
 export const KILL_MODES = Object.freeze(['off', 'soft', 'hard']);
@@ -357,7 +358,7 @@ export function isMemoryKilled(opts = {}) {
  * Day-1 kill-switch canary drill executed in an isolated temporary directory.
  */
 export function runKillCanaryDrill() {
-	const drillDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-kill-canary-'));
+	const drillDir = kitTemp.makeTemp('kit-kill-canary-');
 	const killPath = path.join(drillDir, 'memory-kill.json');
 	const checks = [];
 	const record = (name, ok) => checks.push({ name, ok: Boolean(ok) });
