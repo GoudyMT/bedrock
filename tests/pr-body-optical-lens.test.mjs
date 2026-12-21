@@ -752,7 +752,7 @@ test('pr-body SKILL.md documents Flowers First and >= 2 bespoke visuals in porta
 // why: guards rule:post-merge-check (each Owner-TTY twin stays byte-identical with its user copy once the terminal patch is applied)
 const U9_TWINS = [
 	['user/kit-tools/audits/pr-body-audit.mjs', 'project/.claude/pr-body-audit.mjs', 'FLOWERS_FIRST_GATE_MODE'],
-	['user/kit-tools/audits/pr-body-audit-lean.mjs', 'project/.claude/pr-body-audit-lean.mjs', '.replace(/[ \\n]+$/, \'\')'],
+	['user/kit-tools/audits/pr-body-audit-lean.mjs', 'project/.claude/pr-body-audit-lean.mjs', 'trimTail('],
 	['user/skills/pr-body/SKILL.md', 'project/.agents/skills/pr-body/SKILL.md', 'Flowers First'],
 ];
 for (const [userPath, projPath, marker] of U9_TWINS) {
