@@ -5,7 +5,7 @@ import safeSpawn from './safe-spawn.cjs';
 import { carriesPhrase } from './canary-phrase.mjs';
 import { versionBumpCheck } from './version-bump-check.mjs';
 import { attributionFaults, entities } from './no-attribution.mjs';
-import { checkSection, locateAll, claimedMoves, CHART_LINE, SHOT_LINE, SCREEN_LINE, PRIVATE, repoOf } from './visuals.mjs';
+import { BESPOKE_FROM, checkSection, locateAll, claimedMoves, CHART_LINE, SHOT_LINE, SCREEN_LINE, PRIVATE, repoOf } from './visuals.mjs';
 
 const SECRET_VALUE_RE = String.raw`[^\s"'$<{]`;
 const SECRET_VALUE = [
@@ -129,6 +129,11 @@ function emitEvt0452(env, fields) {
 const PR_BODY_V4_GATE_MODE = 'shadow';
 const V4_ROLLBACK_FILE = 'evt-0422-pr-body-v4-rollback.json';
 const V4_ROLLBACK_MAX_BYTES = 4096;
+// L1.6 Flowers First / Dirt & Grass Below (from 2.4.1; 2.4.0 and earlier grandfathered): warn-only shadow soak
+// (n >= 10, no agent-writable rollback latch, no env bypass; owner rollback via git revert or cardFormat "value").
+const FLOWERS_FIRST_GATE_MODE = 'shadow';
+const FLOWERS_SOAK = { id: 'shadow-intake-168-pr-visuals-bespoke', minRuns: 10, rollbackLatchPath: null };
+const PLUMBING_RE = /\b(?:tests?|test count|coverage|shadow allowlist|allowlist rows?|day caps?|files? changed|lines? changed|lint(?:ing)?|refactor(?:s|ed|ing)?|renamed?|dependenc(?:y|ies)|version bumps?|ci|internal)\b/i;
 const INTERNAL_ID_PATTERNS = [
 	/\bEVT-\d+\b/i,
 	/\bRETRO-G\d+\b/i,
@@ -196,7 +201,8 @@ function v4RollbackState(repoRoot) {
 const rawCliArgs = process.argv.slice(2);
 const v4EnforceFlag = rawCliArgs.includes('--v4-enforce') || PR_BODY_V4_GATE_MODE === 'enforce';
 const opticalLensEnforceFlag = rawCliArgs.includes('--optical-lens-enforce');
-const [file, title, number] = rawCliArgs.filter((a) => a !== '--v4-enforce' && a !== '--optical-lens-enforce');
+const flowersEnforceFlag = rawCliArgs.includes('--flowers-enforce') || FLOWERS_FIRST_GATE_MODE === 'enforce';
+const [file, title, number] = rawCliArgs.filter((a) => a !== '--v4-enforce' && a !== '--optical-lens-enforce' && a !== '--flowers-enforce');
 // The squash subject on main is the title plus " (#n)": with no number yet, room is kept for four digits (K16).
 const squash = title.length + (/^\d+$/.test(number || '') ? number.length + 4 : 8);
 
@@ -221,8 +227,8 @@ const DIMENSIONS = Array.isArray(project.dimensions) && project.dimensions.lengt
 const AUDIT_LINE = typeof project.auditLine === 'string' && project.auditLine ? project.auditLine : null;
 const CLEAN = ['secrets or account information in the diff', ...(Array.isArray(project.verifiedClean) ? project.verifiedClean : [])];
 // Read as the page shows it: an entity (&#65;I) is the character it stands for.
-// A CRLF body reads as the LF body GitHub shows.
-const written = readFileSync(file, 'utf8').replace(/\r\n?/g, '\n');
+// A CRLF body reads as the LF body GitHub shows; trailing ASCII spaces and blank lines are trimmed without touching tabs, NBSP or BOM.
+const written = readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').replace(/[ \n]+$/, '');
 const body = entities(written);
 const lines = body.split('\n');
 const BOUNDARY_START = '**Start Agent Review**';
@@ -230,6 +236,7 @@ const rows = [];
 const row = (name, ok, detail) => rows.push({ name, ok, detail });
 row('no lean v4 marker in a Standard body', !written.includes('<!-- pr-body:lean-v4 -->'), written.includes('<!-- pr-body:lean-v4 -->') ? 'the marker belongs on a Lean body' : 'none');
 const v4Row = (name, ok, detail) => rows.push({ name, ok: ok || !v4EnforceFlag, shadow: !ok && !v4EnforceFlag, detail });
+const flowersRow = (name, ok, detail) => rows.push({ name, ok: ok || !flowersEnforceFlag, shadow: !ok && !flowersEnforceFlag, detail });
 
 // The body as the page shows it: a fenced block (0-3 spaces, backticks or tildes), an indented code block after a blank
 // line and a [ref]: definition are blanked, line for line, so a line number still points at the body. This runs before
@@ -476,7 +483,7 @@ function extractCatchUp(text) {
 	const rest = text.slice(at + mark.length);
 	const open = /^\n?<details>\n<summary>Catch-up record<\/summary>\n\n([\s\S]*)$/.exec(rest);
 	if (!open) return null;
-	const tail = open[1].replace(/\n$/, '');
+	const tail = open[1].replace(/[ \n]+$/, '');
 	const tailLines = tail.split('\n');
 	if (!tailLines.length || tailLines[tailLines.length - 1] !== '</details>') return null;
 	let depth = 1;
@@ -516,21 +523,64 @@ if (DUAL) {
 	const v4Latch = v4RollbackState(root);
 	if (v4Latch.fault) row('v4 rollback latch is valid', false, v4Latch.fault);
 	const v4Active = semverAtLeast(bodyVer, [2, 3, 0]) && cfgFormat !== 'value' && !v4Latch.rolled;
+	// #168 L1.5/L1.6 (from 2.4.1) enforces rollbackLatchPath: null: evt-0422's local rollback latch only rolls back
+	// #160 (v4Active L1.1..L1.4), never L1.5 bespoke visuals or L1.6 Flowers First.
+	const bespokeActive = semverAtLeast(bodyVer, BESPOKE_FROM) && cfgFormat !== 'value';
 	const faults = checkSection(body.replace(/\r\n/g, '\n'), '###', {
 		require: true,
 		repo: originRepo,
 		record,
 		pictures: true,
 		look: true,
-		version: v4Active ? bodyVer : undefined,
-		root: v4Active ? root : null,
+		version: (v4Active || bespokeActive) ? bodyVer : undefined,
+		root: (v4Active || bespokeActive) ? root : null,
 		base: v4Active ? base : null,
 		v4Mode: v4Active ? (v4EnforceFlag ? 'enforce' : 'shadow') : 'shadow',
-		onShadow: (hits) => v4VisShadows.push(...hits),
+		onShadow: v4Active ? (hits) => v4VisShadows.push(...hits) : undefined,
 	});
-	if (visualsSections.some((s) => s.fold)) faults.push('Visuals: a dual body shows its Visuals open, never folded');
+	if (visualsSections.some((s) => s.fold) && !faults.some((f) => /never folded/.test(f))) {
+		faults.push('Visuals: a dual body shows its Visuals open, never folded');
+	}
 	row('Visuals: pinned pictures, each with What to look at', faults.length === 0, faults.join('; ') || `${visualsSections.length} section`);
 	if (v4Active && v4VisShadows.length) v4Row('Visuals (v4 L1.1): fresh release visuals', false, v4VisShadows.join('; '));
+	if (bespokeActive && visualsSections[0]) {
+		const stems = (s) => new Set((String(s || '').toLowerCase().match(/[a-z]{4,}/g) || []).map((w) => w.slice(0, 5)));
+		const h1Name = (/^## ([^\n]+) \(v\d+\.\d+\.\d+\)$/.exec(lines[0]) || [])[1] || '';
+		const titleStems = stems(h1Name);
+		const titleHit = h1Name.toLowerCase().match(PLUMBING_RE);
+		const exemptHeadline = (label) => {
+			if (record && (record.plumbingIsHeadline === true || (record.card && record.card.plumbingIsHeadline === true))) return true;
+			if ([...stems(label)].some((w) => titleStems.has(w))) return true;
+			const labelHit = String(label || '').toLowerCase().match(PLUMBING_RE);
+			return Boolean(titleHit && labelHit && titleHit[0].slice(0, 3) === labelHit[0].slice(0, 3));
+		};
+		const isPlumbing = (label) => PLUMBING_RE.test(label) && !exemptHeadline(label);
+		const visLines = visualsSections[0].body.split('\n');
+		const supportIdx = visLines.findIndex((l) => /^\*\*Supporting metrics:\*\*\s*$/i.test(l.trim()));
+		const headlineLines = supportIdx < 0 ? visLines : visLines.slice(0, supportIdx);
+		const headlineMetrics = [];
+		for (const ln of headlineLines) {
+			const m = /^\s*-\s+\*\*([^*\n]+?)\*\*/.exec(ln);
+			if (m) headlineMetrics.push(m[1].replace(/:$/, '').trim());
+		}
+		const l16Faults = [];
+		if (headlineMetrics.length > 0) {
+			if (headlineMetrics.every(isPlumbing)) {
+				l16Faults.push('L1.6 Flowers First: headline metrics hold only plumbing counters; lead with a user-facing outcome and move supporting counters under **Supporting metrics:**');
+			} else {
+				if (isPlumbing(headlineMetrics[0])) {
+					l16Faults.push(`L1.6 Flowers First: slot 0 metric ("${headlineMetrics[0]}") is plumbing; lead with a user-facing outcome and move plumbing under **Supporting metrics:**`);
+				}
+				for (const name of headlineMetrics.slice(1)) {
+					if (isPlumbing(name)) {
+						l16Faults.push(`L1.6 Dirt & Grass Below: metric "${name}" is plumbing; move it under **Supporting metrics:**`);
+					}
+				}
+			}
+		}
+		flowersRow('Visuals (L1.6): Flowers First headline metrics', l16Faults.length === 0, l16Faults.join('; ') || 'ok');
+		emitAuditShadow(FLOWERS_SOAK.id, 'SHADOW_INTAKE_168_BESPOKE', { ok: l16Faults.length === 0, faults: l16Faults.length });
+	}
 } else {
 	const visualsFaults = checkSection(body.replace(/\r\n/g, '\n'), '###', { repo: originRepo, record });
 	row('Visuals: numbers, chart and why lines check out', visualsFaults.length === 0, visualsFaults.join('; ') || (visualsSections.length ? 'checked' : 'no section'));
@@ -716,9 +766,10 @@ if (DUAL) {
 	row('Catch-up record fold follows the boundary and closes the body', CATCH_UP !== null, CATCH_UP !== null ? 'found' : 'no immediate balanced fold closing the body');
 	row('no "Why it matters:" label', !/why it matters:/i.test(body), 'the brief says it in two sentences');
 	row('no Mermaid block', !/^ {0,3}(```|~~~)\s*mermaid/im.test(body), 'pictures are pinned images');
-	// The human half: Visuals, then ### 1. to ### N. (What, Why, Before, After), then non-empty Safety checks and rollback.
+	// The human half: Visuals, then ### 1. to ### N. (What, Why, Before, After), optional ### Supporting changes, then non-empty Safety checks and rollback.
 	const heads = human.split('\n').filter((l) => l.startsWith('### ')).map((l) => l.slice(4));
-	const numbered = heads.slice(1, -1);
+	const midHeads = heads.slice(1, -1);
+	const numbered = midHeads.length > 1 && midHeads[midHeads.length - 1] === 'Supporting changes' ? midHeads.slice(0, -1) : midHeads;
 	const shapeOk = heads[0] === 'Visuals' && heads[heads.length - 1] === 'Safety checks and rollback' && numbered.length >= 1
 		&& numbered.every((h, i) => h.startsWith(`${i + 1}. `) && h.length > `${i + 1}. `.length);
 	const parts = human.split(/\n(?=### )/).filter((p) => /^### \d+\. /.test(p));
@@ -825,7 +876,8 @@ if (DUAL) {
 
 			// L1.3: >50% non-metric scope requires **Non-metric scope:** above and - No-metric: below.
 			if (record && record.card && Array.isArray(record.lockedItems) && record.lockedItems.length) {
-				const metricIds = new Set((record.card.metrics || []).filter((m) => m && ['measured', 'modeled'].includes(m.basis)).flatMap((m) => Array.isArray(m.itemIds) ? m.itemIds : []));
+				const allMetrics = [...(record.card.metrics || []), ...(record.card.supportingMetrics || [])];
+				const metricIds = new Set(allMetrics.filter((m) => m && ['measured', 'modeled'].includes(m.basis)).flatMap((m) => Array.isArray(m.itemIds) ? m.itemIds : []));
 				const noMetricIds = new Set((record.card.noMetricItems || []).map((x) => x && x.id).filter(Boolean));
 				const nonMetricOnly = record.lockedItems.filter((id) => noMetricIds.has(id) && !metricIds.has(id)).length;
 				if (nonMetricOnly > record.lockedItems.length / 2) {
