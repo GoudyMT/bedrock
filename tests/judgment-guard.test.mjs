@@ -522,3 +522,89 @@ test('U10 Intake #156 judgment-guard DAY_CAP parity, Trip-Latch hook blocking, o
 	const outFault = JSON.parse(rFault.stdout).hookSpecificOutput;
 	assert.equal(outFault.permissionDecision, 'deny', rFault.stdout);
 });
+
+// why: catches the owner's advisory rollback of the spend gates doubling as a way past a tripped recall Trip-Latch, in the tool or the hook
+test('advisory hub rollback cannot bypass or downgrade a tripped Trip-Latch', async () => {
+	const { TRIP_LATCH, tripsFor, decide, readHubLatch, readTripLatch } = await load('TRIP_LATCH', 'tripsFor', 'decide', 'readHubLatch', 'readTripLatch');
+
+	// The two latches are read on their own: an advisory hub latch says nothing about the trip.
+	const commonDir = temp('judge-advisory-');
+	fs.writeFileSync(path.join(commonDir, LATCH), '{"tripped":true}');
+	fs.writeFileSync(path.join(commonDir, TRIP_LATCH), JSON.stringify({ tripped: true, code: 'DAY_CAP', reason: 'exceeded dayCap' }));
+	assert.equal(readHubLatch({ commonDir }).mode, 'advisory');
+	assert.deepEqual([readTripLatch({ commonDir }).tripped, readTripLatch({ commonDir }).code], [true, 'DAY_CAP']);
+	const trips = tripsFor({ ...QUIET, tripLatchTripped: true });
+	assert.ok(trips.includes('TRIP_LATCH'));
+	const held = decide({ kind: 'outbound', premium: true, trips, cap: CAP_OK, target: 'recall', price: 537 });
+	assert.deepEqual([held.verdict, held.exitCode], ['HOLD', 2], 'a tripped latch holds even with an acked intent');
+
+	// The CLI: advisory turns an ask into a notice, and only while the Trip-Latch is clear.
+	const root = repo();
+	const gitDir = path.join(root, '.git');
+	const cli = (...extra) => {
+		const r = spawnSync(process.execPath, [TOOL, '--target', 'recall', '--step', 'one', '--planned', '1', '--surface', 's1', '--head', 'h1', '--intent', path.join(root, 'no-such-intent.md'), '--json', ...extra], { cwd: root, encoding: 'utf8', env: cleanEnv(), timeout: 60000 });
+		return { status: r.status, report: r.stdout.trim() ? JSON.parse(r.stdout) : null, raw: `${r.stdout}${r.stderr}` };
+	};
+	fs.writeFileSync(path.join(gitDir, LATCH), '{"tripped":true}');
+	const notice = cli('--kind', 'outbound');
+	assert.equal(notice.status, 0, notice.raw);
+	assert.deepEqual([notice.report.verdict, notice.report.would, notice.report.mode], ['NOTICE', 'ASK', 'advisory'], 'advisory alone downgrades an ask');
+
+	fs.writeFileSync(path.join(gitDir, TRIP_LATCH), JSON.stringify({ tripped: true, code: 'DAY_CAP', reason: 'exceeded dayCap' }));
+	for (const args of [['--kind', 'outbound'], ['--kind', 'ruling'], ['--premium']]) {
+		const r = cli(...args);
+		assert.equal(r.status, 2, `${args.join(' ')}: ${r.raw}`);
+		assert.equal(r.report.verdict, 'HOLD', args.join(' '));
+		assert.ok(r.report.trips.includes('TRIP_LATCH'), args.join(' '));
+		assert.equal(r.report.mode, 'advisory', 'the latch is read as advisory and still does not lift the hold');
+		assert.equal('would' in r.report, false, 'a hold is never rewritten as a notice');
+	}
+	assert.equal(cli().status, 0, 'cheap work is never blocked by the trip');
+
+	// A lift with no fixed or planned proof stays tripped; a proven lift hands the decision back to the advisory rollback.
+	fs.writeFileSync(path.join(gitDir, TRIP_LATCH), JSON.stringify({ tripped: false, resolution: 'ignored', note: 'none', liftedAt: new Date().toISOString() }));
+	assert.equal(cli('--kind', 'outbound').status, 2, 'an unverified lift still holds');
+	fs.writeFileSync(path.join(gitDir, TRIP_LATCH), JSON.stringify({ tripped: false, resolution: 'planned', note: 'planned multi-build release day', liftedAt: new Date().toISOString() }));
+	const lifted = cli('--kind', 'outbound');
+	assert.equal(lifted.status, 0, lifted.raw);
+	assert.equal(lifted.report.verdict, 'NOTICE');
+
+	// The hook: advisory lets a failed head pass, but never a tripped Trip-Latch.
+	const { root: hookRoot, env } = await pinnedRepo({ ledger: (head) => ({ calls: [], failedHeads: [head] }) });
+	const hookGit = path.join(hookRoot, '.git');
+	const paid = () => spawnSync(process.execPath, [HOOK], { cwd: hookRoot, encoding: 'utf8', env, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'claude -p "grade it"' }, cwd: hookRoot }) });
+	assert.equal(JSON.parse(paid().stdout).hookSpecificOutput.permissionDecision, 'ask', 'control: a failed head asks with no rollback');
+	fs.writeFileSync(path.join(hookGit, LATCH), '{"tripped":true}');
+	const advisoryOnly = paid();
+	assert.deepEqual([advisoryOnly.status, advisoryOnly.stdout.trim()], [0, ''], 'advisory alone lets the paid run pass');
+	fs.writeFileSync(path.join(hookGit, TRIP_LATCH), JSON.stringify({ tripped: true, code: 'HEAD_BURN_CAP', reason: 'over 400' }));
+	const stillHeld = paid();
+	const out = JSON.parse(stillHeld.stdout).hookSpecificOutput;
+	assert.equal(out.permissionDecision, 'deny', stillHeld.stdout);
+	assert.match(out.permissionDecisionReason, /TRIP_LATCH/);
+});
+
+// why: catches the dollar estimate drifting from the one price table: a wrong rate, a cache column leaking in, or an unknown model priced cheap
+test('judgment guard estimates run dollars exactly from the shared price table', async () => {
+	const { estimateRunUsd, GATE_COST } = await load('estimateRunUsd', 'GATE_COST');
+	const usd = (over) => estimateRunUsd(over).usd;
+
+	// 4000 input and 600 output tokens a call: 1000 calls is 4M in and 0.6M out.
+	assert.equal(usd({ calls: 1000, model: 'claude-sonnet-5-5' }), 14, '4M x $2 + 0.6M x $10');
+	assert.equal(usd({ calls: 1000, model: 'claude-opus-5-5' }), 28, '4M x $4 + 0.6M x $20');
+	assert.equal(usd({ calls: 1000, model: 'claude-haiku-5-5' }), 0.7, '4M x $0.1 + 0.6M x $0.5');
+	assert.equal(usd({ calls: 1000, model: 'claude-fable-5-2' }), 56, '4M x $8 + 0.6M x $40');
+	assert.equal(usd({ calls: 535 }), 7.49, 'the default model is sonnet-5-5');
+	assert.equal(usd({ calls: GATE_COST.recall.hi }), 7.518, 'a whole recall gate at its table price');
+	assert.equal(usd({ calls: 2000, inputTokensPerCall: 1000, outputTokensPerCall: 0 }), 4, 'custom token counts');
+
+	// The model id is read whole: an alias and a run suffix are the same model; an unknown id is priced at the dearest column.
+	assert.equal(usd({ calls: 1000, model: 'sonnet' }), 14);
+	assert.equal(usd({ calls: 1000, model: 'claude-sonnet-5-5-medium' }), 14);
+	assert.equal(usd({ calls: 1000, model: 'mystery-model-9' }), 56, 'unknown: $8 in and $40 out, never cheaper than the dearest');
+	assert.ok(usd({ calls: 1000, model: 'mystery-model-9' }) >= usd({ calls: 1000, model: 'claude-opus-5-5' }));
+
+	// No calls, a negative count or junk is zero dollars, never negative or NaN.
+	for (const calls of [0, -5, 'x', undefined]) assert.equal(usd({ calls }), 0, `calls ${calls}`);
+	assert.deepEqual(estimateRunUsd({ calls: 10, model: 'claude-sonnet-5-5' }), { ok: true, usd: 0.14, model: 'claude-sonnet-5-5' }, '40k in x $2 + 6k out x $10');
+});

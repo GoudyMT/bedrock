@@ -24,12 +24,62 @@ function makeTempKit(extra = {}) {
 function runAudit(dir, bodyText, title = 'feat: update memory retrieval', extraArgs = [], env = {}) {
 	const bodyFile = path.join(dir, 'pr-body.md');
 	fs.writeFileSync(bodyFile, bodyText);
+	const merged = { ...process.env, ...env };
+	for (const [k, v] of Object.entries(env)) if (v === undefined) delete merged[k];
 	const r = spawnSync(process.execPath, [AUDIT, bodyFile, title, ...extraArgs], {
 		cwd: dir,
-		env: { ...process.env, ...env },
+		env: merged,
 		encoding: 'utf8',
 	});
 	return { code: r.status, out: `${r.stdout}${r.stderr}` };
+}
+
+function initRepo(dir) {
+	const r = spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(r.status, 0, r.stderr);
+	return path.join(dir, '.git');
+}
+
+const NO_CI = { CI: undefined, GITHUB_ACTIONS: undefined };
+const lensRow = (out) => /^(PASS|FAIL|SHADOW)\s+PR optical lens checks\s+(.*)$/m.exec(out);
+
+function dualBody(extraSummary = '') {
+	return [
+		'## Memory Retrieval (v2.4.0)',
+		'',
+		'First plain sentence here. Second plain sentence here.',
+		'',
+		'### Visuals',
+		'What to look at: overview chart.',
+		'',
+		'### 1. Core change',
+		'- What: updated recall orchestration cleanly.',
+		'- Why: cuts wait time without lowering the quality bar.',
+		'- Before: sequential checks took too long.',
+		'- After: parallel checks finish faster.',
+		'- Impact: faster feedback on every build.',
+		'',
+		'### Safety checks and rollback',
+		'- Revert this PR to roll back.',
+		'',
+		'**End Human Review**',
+		'---',
+		'**Start Agent Review**',
+		'',
+		'<details>',
+		'<summary>Catch-up record</summary>',
+		'',
+		'### Summary',
+		`- Done.${extraSummary}`,
+		'### Design decisions',
+		'- Done.',
+		'### Verification',
+		'- Done.',
+		'### Review',
+		'- Done.',
+		'</details>',
+		'',
+	].join('\n');
 }
 
 test('kit.config.json flips cardFormat to dual and configures recall dayCap and shadows', () => {
@@ -159,11 +209,102 @@ test('pr-body-audit optical lens uses precision compound trigger, catch-all comm
 	assert.equal(row.rollbackLatchPath, null);
 	assert.match(row.rowSha256, /^[0-9a-f]{64}$/);
 
-	// Rollback via .kit/optical-lens-rollback.json disables optical-lens gate without affecting v4
+	// Owner rollback via <git-common-dir>/optical-lens-rollback.json disables optical lens locally
+	const common = initRepo(dir);
+	fs.writeFileSync(path.join(common, 'optical-lens-rollback.json'), JSON.stringify({ rollback: true }));
+	const rolled = runAudit(dir, badLensBody, 'feat: recall wall-clock speedup', ['--optical-lens-enforce'], NO_CI);
+	assert.doesNotMatch(rolled.out, /PR optical lens checks/i);
+});
+
+// why: catches a rollback latch a pull request controls: only the owner's git common folder file may switch the lens off, and CI never reads it
+test('pr-body-audit optical lens rollback reads only the git common folder file and is ignored in CI', () => {
+	const dir = makeTempKit();
+	const common = initRepo(dir);
+	const badLensBody = dualBody().replace('### Summary\n- Done.', '### Summary\n- Done.\n\n| Tier | Value | Tag |\n|---|---|---|\n| C=8 | 24.4m | [CP] |');
+	const title = 'feat: recall wall-clock speedup';
+	const enforce = ['--optical-lens-enforce'];
+
+	const armed = runAudit(dir, badLensBody, title, enforce, NO_CI);
+	assert.match(armed.out, /^FAIL\s+PR optical lens checks/m, armed.out);
+
+	// The working-tree switch a PR could commit is no longer read.
 	fs.mkdirSync(path.join(dir, '.kit'), { recursive: true });
 	fs.writeFileSync(path.join(dir, '.kit', 'optical-lens-rollback.json'), JSON.stringify({ rollback: true }));
-	const rolled = runAudit(dir, badLensBody, 'feat: recall wall-clock speedup', ['--optical-lens-enforce']);
+	const treeLatch = runAudit(dir, badLensBody, title, enforce, NO_CI);
+	assert.match(treeLatch.out, /^FAIL\s+PR optical lens checks/m, `the .kit file must not roll back the lens: ${treeLatch.out}`);
+
+	// The git common folder file rolls the lens back locally.
+	const latchFile = path.join(common, 'optical-lens-rollback.json');
+	fs.writeFileSync(latchFile, JSON.stringify({ rollback: true }));
+	const rolled = runAudit(dir, badLensBody, title, enforce, NO_CI);
+	assert.equal(lensRow(rolled.out), null, `rolled back: ${rolled.out}`);
 	assert.doesNotMatch(rolled.out, /optical lens/i);
+
+	// CI and GITHUB_ACTIONS each ignore the latch, so the lens still fails there.
+	for (const env of [{ CI: 'true', GITHUB_ACTIONS: undefined }, { CI: undefined, GITHUB_ACTIONS: 'true' }]) {
+		const inCi = runAudit(dir, badLensBody, title, enforce, env);
+		assert.equal(inCi.code, 1, inCi.out);
+		assert.match(inCi.out, /^FAIL\s+PR optical lens checks/m, `${JSON.stringify(env)}: ${inCi.out}`);
+	}
+
+	// A latch that says rollback: false keeps the lens on, and a corrupt one is a named fault, never a silent off.
+	fs.writeFileSync(latchFile, JSON.stringify({ rollback: false }));
+	assert.match(runAudit(dir, badLensBody, title, enforce, NO_CI).out, /^FAIL\s+PR optical lens checks/m);
+	fs.writeFileSync(latchFile, '{not json');
+	const corrupt = runAudit(dir, badLensBody, title, enforce, NO_CI);
+	assert.equal(corrupt.code, 1, corrupt.out);
+	assert.match(corrupt.out, /^FAIL\s+optical lens rollback latch is valid/m);
+});
+
+// why: catches the lens failing a clean body, failing open on a shadow run, or missing a trigger or a bad row spelled a way the page still shows
+test('pr-body-audit optical lens passes a clean enforce body, warns in shadow by default, and reads numeric, tilde and entity spellings', () => {
+	const dir = makeTempKit();
+	initRepo(dir);
+	const title = 'feat: recall wall-clock speedup';
+	const enforce = ['--optical-lens-enforce'];
+	const badRow = '| C=10 | 31.0m | [CP] |';
+	const tableOf = (row) => `\n\n| Tier | Value | Tag |\n|---|---|---|\n${row}`;
+	const withRow = (row) => dualBody(tableOf(row));
+
+	// A verified row ([CP] on C=4, [A] on C=10) passes under --optical-lens-enforce.
+	const clean = runAudit(dir, withRow('| C=4 | 6.1m | [CP] |\n| C=10 | 31.0m | [A] |'), title, enforce, NO_CI);
+	const cleanRow = lensRow(clean.out);
+	assert.ok(cleanRow, clean.out);
+	assert.equal(cleanRow[1], 'PASS', clean.out);
+	assert.match(cleanRow[2], /\bok\b/);
+
+	// Without the enforce flag a bad row only warns: the row is a SHADOW and the lens adds no failure of its own.
+	const shadow = runAudit(dir, withRow(badRow), title, [], NO_CI);
+	const shadowRow = lensRow(shadow.out);
+	assert.ok(shadowRow, shadow.out);
+	assert.equal(shadowRow[1], 'SHADOW', shadow.out);
+	assert.match(shadowRow[2], /C>=8/);
+	assert.doesNotMatch(shadow.out, /^FAIL\s+PR optical lens checks/m);
+
+	// A numeric C=10 [CP] row trips under enforce.
+	const numeric = runAudit(dir, withRow(badRow), title, enforce, NO_CI);
+	assert.equal(numeric.code, 1, numeric.out);
+	assert.equal(lensRow(numeric.out)[1], 'FAIL', numeric.out);
+	assert.match(numeric.out, /unverified tier \(C>=8\) must carry \[A\], never \[CP\]/);
+
+	// A tilde-fenced mermaid block trips under enforce; a backtick one too.
+	for (const fence of ['~~~', '```']) {
+		const body = dualBody(`\n\n${fence}mermaid\ngraph TD\n${fence}`);
+		const res = runAudit(dir, body, title, enforce, NO_CI);
+		assert.equal(lensRow(res.out)?.[1], 'FAIL', `${fence}: ${res.out}`);
+		assert.match(res.out, /Mermaid diagram banned/, fence);
+	}
+
+	// Entity-encoded spellings are read as the page shows them: the trigger, the fence and the tag row.
+	const generic = 'feat: update memory retrieval';
+	const encodedTrigger = runAudit(dir, dualBody(tableOf(badRow)).replace('updated recall orchestration', 'updated recall&#32;wall-clock'), generic, enforce, NO_CI);
+	assert.equal(lensRow(encodedTrigger.out)?.[1], 'FAIL', `an encoded trigger still arms the lens: ${encodedTrigger.out}`);
+	const encodedFence = runAudit(dir, dualBody('\n\n&#126;&#126;&#126;mermaid\ngraph TD\n&#126;&#126;&#126;'), title, enforce, NO_CI);
+	assert.equal(lensRow(encodedFence.out)?.[1], 'FAIL', encodedFence.out);
+	assert.match(encodedFence.out, /Mermaid diagram banned/);
+	const encodedRow = runAudit(dir, withRow('| C&#61;10 | 31.0m | &#91;CP&#93; |'), title, enforce, NO_CI);
+	assert.equal(lensRow(encodedRow.out)?.[1], 'FAIL', encodedRow.out);
+	assert.match(encodedRow.out, /never \[CP\]/);
 });
 
 test('pr-body SKILL.md stays under 14000 bytes and documents Dual Card v4 and PR Optical Lens', () => {

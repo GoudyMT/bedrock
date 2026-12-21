@@ -1,11 +1,13 @@
 // Ring 3 1-process pre-commit memory check, --no-verify backstop, and S5 Q(u) receipt verification.
 import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import * as verify from '../scripts/verify.mjs';
+import { recordNameOf, signMemoryRow, verifyMemoryRow } from '../user/kit-tools/contracts.mjs';
 import { writeKillState } from '../user/kit-tools/memory-kill.mjs';
 
 kitTemp.sessionRoot();
@@ -176,4 +178,173 @@ test('memoryPreCommitCheck ack matches for 8 staged files, fails closed on bad b
 	assert.equal(qStrict.ok, false);
 	assert.equal(qStrict.exitCode, 2);
 	assert.equal(qStrict.hookFault, true);
+});
+
+const makeHome = (label) => fs.realpathSync.native(kitTemp.makeTemp(label));
+
+// The launcher keeps a 32-byte red-run key per project outside the repo; with it present every mem:ack row must verify.
+function installKey(dir, home) {
+	const key = crypto.randomBytes(32);
+	const recDir = path.join(home, 'kit-guard', recordNameOf(dir));
+	fs.mkdirSync(recDir, { recursive: true });
+	fs.writeFileSync(path.join(recDir, 'red-run.key'), key, { mode: 0o600 });
+	return key;
+}
+
+const receiptsFile = (dir) => path.join(dir, '.git', 'kit-memory', 'receipts.jsonl');
+const readReceipts = (dir) => fs.readFileSync(receiptsFile(dir), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+const stageDb = (dir, n) => {
+	fs.writeFileSync(path.join(dir, 'src', 'db.mjs'), `export const q = ${n};\n`);
+	git(dir, ['add', 'src/db.mjs']);
+};
+const FAULT_SHAPE = { exitCode: 2, hookFault: true, bytes: 0 };
+
+// why: guards the signed receipt path: a real HMAC mem:ack is written, verified, and honored on re-run
+test('memoryPreCommitCheck writes and honors a validly signed mem:ack receipt, and a new blob needs a new ack', () => {
+	const { dir, baseSha } = makeRepoWithTrap();
+	const home = makeHome('u6-home-signed-');
+	const key = installKey(dir, home);
+	stageDb(dir, 2);
+
+	const r1 = verify.memoryPreCommitCheck({ root: dir, baseSha, staged: true, ack: ['trap-u6-p2'], claudeHome: home });
+	assert.equal(r1.ok, true);
+	assert.equal(r1.exitCode, 0);
+	const rows = readReceipts(dir);
+	assert.equal(rows.length, 1);
+	assert.equal(rows[0].kind, 'mem:ack');
+	assert.equal(rows[0].cardId, 'trap-u6-p2');
+	assert.equal(rows[0].stage, 'preCommit');
+	assert.match(rows[0].outcome, /^[0-9a-f]{64}$/);
+	assert.equal(verifyMemoryRow(rows[0], key), true, 'the written ack must carry a valid HMAC');
+
+	const r2 = verify.memoryPreCommitCheck({ root: dir, baseSha, staged: true, claudeHome: home });
+	assert.equal(r2.ok, true, 'a signed ack for the same blob passes without re-acking');
+	assert.equal(r2.exitCode, 0);
+	assert.equal(r2.hookFault, false);
+	assert.equal(r2.late, false);
+	assert.deepEqual(r2.matched.map((m) => m.id), ['trap-u6-p2']);
+	assert.equal(readReceipts(dir).length, 1, 'honoring an ack must not append another row');
+
+	const q = verify.verifyQualityReceipts(dir, { claudeHome: home, requireKey: true });
+	assert.equal(q.ok, true);
+	assert.equal(q.hmacVerified, true);
+	assert.equal(q.checked, 1);
+
+	stageDb(dir, 3);
+	const r3 = verify.memoryPreCommitCheck({ root: dir, baseSha, staged: true, claudeHome: home });
+	assert.equal(r3.exitCode, 1, 'a valid signed ack for an older blob does not cover the new blob');
+	assert.equal(r3.late, true);
+});
+
+// why: guards fail-closed on a hand-edited, unsigned, or foreign-key mem:ack row, which would otherwise fake an ack
+test('memoryPreCommitCheck fails closed exit 2 on a forged, edited, unsigned, or foreign-key mem:ack row', () => {
+	const { dir, baseSha } = makeRepoWithTrap();
+	const home = makeHome('u6-home-forged-');
+	installKey(dir, home);
+	stageDb(dir, 2);
+	assert.equal(verify.memoryPreCommitCheck({ root: dir, baseSha, staged: true, ack: ['trap-u6-p2'], claudeHome: home }).exitCode, 0);
+	const original = fs.readFileSync(receiptsFile(dir), 'utf8');
+	const row = JSON.parse(original.trim());
+	const { hmac, alg, kid, ...unsignedBody } = row;
+	assert.ok(hmac && alg && kid);
+
+	const variants = {
+		'replaced hmac': { ...row, hmac: 'f'.repeat(64) },
+		'cardId edited after signing': { ...row, cardId: 'other-card' },
+		'outcome edited after signing': { ...row, outcome: '0'.repeat(64) },
+		'unsigned row': unsignedBody,
+		'signed with another key': signMemoryRow(unsignedBody, crypto.randomBytes(32), 'k1'),
+	};
+	for (const [label, forged] of Object.entries(variants)) {
+		fs.writeFileSync(receiptsFile(dir), `${JSON.stringify(forged)}\n`);
+		const res = verify.memoryPreCommitCheck({ root: dir, baseSha, staged: true, claudeHome: home });
+		assert.equal(res.ok, false, label);
+		assert.equal(res.exitCode, FAULT_SHAPE.exitCode, label);
+		assert.equal(res.hookFault, FAULT_SHAPE.hookFault, label);
+		assert.equal(res.bytes, FAULT_SHAPE.bytes, label);
+		assert.deepEqual(res.matched, [], label);
+		assert.match(res.error, /mem:ack row failed verification/, label);
+
+		const q = verify.verifyQualityReceipts(dir, { claudeHome: home });
+		assert.equal(q.ok, false, `${label}: CI re-verification must also fail`);
+		assert.equal(q.exitCode, 2, label);
+		assert.equal(q.hookFault, true, label);
+	}
+
+	fs.writeFileSync(receiptsFile(dir), original);
+	const restored = verify.memoryPreCommitCheck({ root: dir, baseSha, staged: true, claudeHome: home });
+	assert.equal(restored.ok, true, 'the genuine row verifies again once restored');
+});
+
+// why: guards the --no-verify backstop honoring a real ack, refusing a stale one, and taking a post-hoc ack
+test('memoryPreCommitCheck backstop passes an acked --no-verify commit, takes a post-hoc ack, and refuses a stale ack', () => {
+	const { dir, baseSha } = makeRepoWithTrap();
+	const home = makeHome('u6-home-bs-acked-');
+	const key = installKey(dir, home);
+
+	// Acked at the hook, then committed with --no-verify: the same blob is acked, so the backstop passes.
+	stageDb(dir, 42);
+	assert.equal(verify.memoryPreCommitCheck({ root: dir, baseSha, staged: true, ack: ['trap-u6-p2'], claudeHome: home }).exitCode, 0);
+	git(dir, ['commit', '-q', '--no-verify', '-m', 'bypass hook, acked']);
+	const pass = verify.memoryPreCommitCheck({ root: dir, baseSha, staged: false, claudeHome: home });
+	assert.equal(pass.ok, true);
+	assert.equal(pass.exitCode, 0);
+	assert.equal(pass.late, false);
+	assert.deepEqual(pass.matched.map((m) => m.id), ['trap-u6-p2']);
+	assert.deepEqual(pass.unacked, []);
+
+	// A later --no-verify commit changes the blob: the old ack is stale and the edit is flagged late.
+	stageDb(dir, 43);
+	git(dir, ['commit', '-q', '--no-verify', '-m', 'bypass hook again']);
+	const stale = verify.memoryPreCommitCheck({ root: dir, baseSha, staged: false, claudeHome: home });
+	assert.equal(stale.exitCode, 1);
+	assert.equal(stale.late, true);
+	assert.deepEqual(stale.unacked.map((m) => m.id), ['trap-u6-p2']);
+
+	// A post-hoc backstop ack covers the committed blob, is signed, and is labeled backstop.
+	const acked = verify.memoryPreCommitCheck({ root: dir, baseSha, staged: false, ack: ['trap-u6-p2'], claudeHome: home });
+	assert.equal(acked.exitCode, 0);
+	const last = readReceipts(dir).at(-1);
+	assert.equal(last.stage, 'backstop');
+	assert.equal(verifyMemoryRow(last, key), true);
+	assert.equal(verify.memoryPreCommitCheck({ root: dir, baseSha, staged: false, claudeHome: home }).exitCode, 0);
+});
+
+// why: guards hard kill disabling delivery and backstop, and a lowered or deleted kill record failing closed instead of open
+test('memoryPreCommitCheck hard kill returns 0 B for hook and backstop, and a rolled-back or deleted kill record fails closed exit 2', () => {
+	const { dir, baseSha } = makeRepoWithTrap();
+	const home = makeHome('u6-home-hard-');
+	stageDb(dir, 7);
+	assert.equal(verify.memoryPreCommitCheck({ root: dir, baseSha, staged: true, claudeHome: home }).exitCode, 1, 'control: the trap blocks before the kill');
+
+	const state = writeKillState({ repoRoot: dir, claudeHome: home, mode: 'hard', reason: 'canary drill' });
+	assert.equal(state.mode, 'hard');
+	assert.equal(state.killed, true);
+	const hook = verify.memoryPreCommitCheck({ root: dir, baseSha, staged: true, claudeHome: home });
+	assert.equal(hook.exitCode, 0);
+	assert.equal(hook.killed, true);
+	assert.equal(hook.hookFault, false);
+	assert.equal(hook.bytes, 0);
+	assert.deepEqual(hook.matched, []);
+
+	git(dir, ['commit', '-q', '--no-verify', '-m', 'bypass under hard kill']);
+	const backstop = verify.memoryPreCommitCheck({ root: dir, baseSha, staged: false, claudeHome: home });
+	assert.equal(backstop.exitCode, 0);
+	assert.equal(backstop.killed, true);
+	assert.equal(backstop.bytes, 0);
+
+	// Editing the record down to off at epoch 0 is a rollback against the epoch sentinel: fault, never fail-open.
+	const original = fs.readFileSync(state.path, 'utf8');
+	fs.writeFileSync(state.path, `${JSON.stringify({ ...JSON.parse(original), mode: 'off', epoch: 0 })}\n`);
+	const rolledBack = verify.memoryPreCommitCheck({ root: dir, baseSha, staged: false, claudeHome: home });
+	assert.equal(rolledBack.exitCode, 2);
+	assert.equal(rolledBack.hookFault, true);
+	assert.match(rolledBack.error, /rollback/i);
+
+	// Deleting the record while the sentinel says killed is also a fault.
+	fs.rmSync(state.path, { force: true });
+	const deleted = verify.memoryPreCommitCheck({ root: dir, baseSha, staged: false, claudeHome: home });
+	assert.equal(deleted.exitCode, 2);
+	assert.equal(deleted.hookFault, true);
+	assert.match(deleted.error, /deleted/i);
 });

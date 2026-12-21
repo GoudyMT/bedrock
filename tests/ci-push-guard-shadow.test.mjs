@@ -30,10 +30,7 @@ test('ci-push-guard shadow mode warns without blocking while enforce mode blocks
 });
 
 test('ci-push-guard shadow emitter writes pure-ASCII <=400B rows with rowSha256 and rejects hardlinks', () => {
-	if (typeof ciPushGuard.emitCiPushGuardShadow !== 'function') {
-		assert.equal(Boolean(process.env.CI), false, 'CI requires Owner-terminal u12 patch applied to project/.claude/ci-push-guard.mjs');
-		return;
-	}
+	assert.equal(typeof ciPushGuard.emitCiPushGuardShadow, 'function', 'ci-push-guard.mjs exports emitCiPushGuardShadow');
 	assert.equal(ciPushGuard.CI_PUSH_GUARD_SHADOW_BASENAME, 'ci-full-matrix-batch-shadow.jsonl');
 
 	const dir = kitTemp.makeTemp('u12-ci-push-shadow-');
@@ -76,4 +73,51 @@ test('ci-push-guard shadow emitter writes pure-ASCII <=400B rows with rowSha256 
 	} finally {
 		if (prev !== undefined) process.env.KIT_CI_PUSH_SHADOW_PATH = prev;
 	}
+});
+
+// why: catches the guard's verdict seam drifting: shadow must warn and allow, enforce must hold, and the row the hook emits from that verdict must say so
+test('evaluatePushGuard verdicts feed the shadow row: shadow warns and allows, enforce holds, idle and failed gh never hold', () => {
+	const refUpdates = [{ lref: 'refs/heads/feat/test', lsha: SHA_A, rref: 'refs/heads/feat/test', rsha: SHA_B }];
+	const prList = JSON.stringify([{ number: 42, state: 'OPEN', isDraft: false, headRefName: 'feat/test' }]);
+	const ghWith = (runs) => (args) => (args[0] === 'pr' ? { status: 0, stdout: prList, stderr: '' } : { status: 0, stdout: JSON.stringify(runs), stderr: '' });
+	const running = ghWith([{ databaseId: 1, status: 'in_progress', conclusion: null }, { databaseId: 2, status: 'completed', conclusion: 'success' }]);
+
+	const shadow = ciPushGuard.evaluatePushGuard({ refUpdates, gh: running, mode: 'shadow' });
+	assert.deepEqual([shadow.allow, shadow.warn, shadow.ghCalls, shadow.agentBypassBlocked], [true, true, 2, false]);
+	assert.match(shadow.reason, /^shadow: PR 42: 1 CI run\(s\) still running on b{12}/);
+
+	const enforce = ciPushGuard.evaluatePushGuard({ refUpdates, gh: running, mode: 'enforce' });
+	assert.deepEqual([enforce.allow, enforce.warn], [false, false]);
+	assert.doesNotMatch(enforce.reason, /^shadow:/);
+	const unset = ciPushGuard.evaluatePushGuard({ refUpdates, gh: running });
+	assert.equal(unset.allow, false, 'no mode means enforce');
+
+	const idle = ciPushGuard.evaluatePushGuard({ refUpdates, gh: ghWith([{ databaseId: 1, status: 'completed', conclusion: 'success' }]), mode: 'shadow' });
+	assert.deepEqual([idle.allow, idle.warn, idle.reason], [true, false, '']);
+
+	const ghDown = ciPushGuard.evaluatePushGuard({ refUpdates, gh: () => ({ status: 1, stdout: '', stderr: 'offline' }), mode: 'enforce' });
+	assert.deepEqual([ghDown.allow, ghDown.warn], [true, true], 'gh unreachable: the push goes with a warning');
+
+	const ownerKey = ['KIT', 'OWNER', 'PUSH'].join('_');
+	const aiOwnerPush = ciPushGuard.evaluatePushGuard({ refUpdates, gh: running, env: { [ownerKey]: '1', CLAUDECODE: '1' }, isTTY: true, mode: 'shadow' });
+	assert.deepEqual([aiOwnerPush.allow, aiOwnerPush.agentBypassBlocked], [false, true], 'an AI shell never uses the owner bypass, even in shadow');
+
+	// The emitted row mirrors the verdict, as the hook maps it.
+	const dir = kitTemp.makeTemp('ci-push-seam-');
+	const logFile = path.join(dir, ciPushGuard.CI_PUSH_GUARD_SHADOW_BASENAME);
+	const emitted = ciPushGuard.emitCiPushGuardShadow({
+		mode: 'shadow',
+		allow: shadow.allow,
+		wouldBlock: !shadow.allow || (shadow.warn && shadow.reason.startsWith('shadow:')),
+		warn: shadow.warn,
+		ghCalls: shadow.ghCalls,
+		agentBypassBlocked: shadow.agentBypassBlocked,
+		ok: true,
+		canary: false,
+		hookFault: false,
+	}, { filePath: logFile });
+	assert.equal(emitted.ok, true);
+	const row = JSON.parse(fs.readFileSync(logFile, 'utf8').trim());
+	assert.deepEqual([row.mode, row.allow, row.wouldBlock, row.warn, row.ghCalls], ['shadow', true, true, true, 2]);
+	assert.equal('agentBypassBlocked' in row, false, 'only a blocked bypass is recorded');
 });

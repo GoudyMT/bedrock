@@ -186,3 +186,142 @@ test('U1 B-Offset index enforces HMAC, kitBaseSha8 naming, L1 >64 exemption, dri
 	assert.equal(archRes.blockedIds.length, 3);
 	assert.ok(fs.existsSync(path.join(archiveDir, 'archive.jsonl')));
 });
+
+function writeSignedFixture(m, { name = 'kit', rowCount = 3, baseSha = 'a'.repeat(40), kitBaseSha8 = '12345678', withShard = true } = {}) {
+	const dir = makeDir();
+	const shardsDir = path.join(dir, 'shards');
+	fs.mkdirSync(shardsDir, { recursive: true });
+	const shardFile = path.join(shardsDir, `${name}.jsonl`);
+	const rows = Array.from({ length: rowCount }, (_, i) => ({
+		id: `row-${i}`, kind: 'trap', class: `cls-${i}`, cue: `Cue number ${i}`, files: ['a/b.mjs'], sev: 1, trust: 1,
+	}));
+	fs.writeFileSync(shardFile, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+	const key = crypto.randomBytes(32);
+	const index = m.buildKeyIndex({ shards: withShard ? [{ name, filePath: shardFile }] : [], l1Cards: [], baseSha, kitBaseSha8 });
+	const indexPath = m.writeBOffsetIndex({ commonDir: dir, index, key });
+	return { dir, shardsDir, shardFile, key, index, indexPath, baseSha, kitBaseSha8 };
+}
+
+const failsClosed = (code) => (err) => err && err.exitCode === 2 && err.hookFault === true && (code === undefined || err.code === code);
+
+// why: catches an index that verifies under the wrong key or after its body was edited without re-signing
+test('readBOffsetIndex fails closed on a wrong key and on a tampered index body', async () => {
+	const m = await loadShards();
+	const fx = writeSignedFixture(m);
+	assert.equal(m.readBOffsetIndex({ indexPath: fx.indexPath, key: fx.key, shardsDir: fx.shardsDir }).ok, true);
+
+	assert.throws(
+		() => m.readBOffsetIndex({ indexPath: fx.indexPath, key: crypto.randomBytes(32), shardsDir: fx.shardsDir }),
+		failsClosed('INDEX_HMAC_TAMPER'),
+		'wrong key must fail closed',
+	);
+	assert.throws(
+		() => m.readBOffsetIndex({ indexPath: fx.indexPath, key: null, shardsDir: fx.shardsDir }),
+		failsClosed('NULL_KEY'),
+		'missing key must fail closed',
+	);
+
+	const doc = JSON.parse(fs.readFileSync(fx.indexPath, 'utf8'));
+	doc.keys['file:evil.mjs'] = [{ shard: 'kit', offset: 0, length: 10, id: 'row-0', layer: 'L2', security: false }];
+	fs.writeFileSync(fx.indexPath, JSON.stringify(doc));
+	assert.throws(
+		() => m.readBOffsetIndex({ indexPath: fx.indexPath, key: fx.key, shardsDir: fx.shardsDir }),
+		failsClosed('INDEX_HMAC_TAMPER'),
+		'edited index body must fail closed',
+	);
+
+	fs.writeFileSync(fx.indexPath, '{not json');
+	assert.throws(
+		() => m.readBOffsetIndex({ indexPath: fx.indexPath, key: fx.key, shardsDir: fx.shardsDir }),
+		failsClosed('CORRUPT_INDEX'),
+	);
+});
+
+// why: catches an mtime/size shortcut that trusts a shard whose bytes changed but whose stat did not
+test('readBOffsetIndex detects same-size, same-mtime shard drift by hashing content', async () => {
+	const m = await loadShards();
+	const fx = writeSignedFixture(m);
+	const before = fs.statSync(fx.shardFile);
+	const original = fs.readFileSync(fx.shardFile, 'utf8');
+	const mutated = original.replace('Cue number 1', 'Cue number 9');
+	assert.equal(mutated.length, original.length, 'fixture edit must keep the byte size');
+	assert.notEqual(mutated, original);
+	fs.writeFileSync(fx.shardFile, mutated);
+	fs.utimesSync(fx.shardFile, before.atime, before.mtime);
+	assert.equal(fs.statSync(fx.shardFile).size, before.size);
+
+	assert.throws(
+		() => m.readBOffsetIndex({ indexPath: fx.indexPath, key: fx.key, shardsDir: fx.shardsDir }),
+		failsClosed('SHARD_SHA_DRIFT'),
+	);
+});
+
+// why: catches a validly signed index for a different base commit or kit base being accepted
+test('readBOffsetIndex rejects an expectedBaseSha or expectedKitBaseSha8 mismatch with INDEX_BASE_MISMATCH', async () => {
+	const m = await loadShards();
+	const fx = writeSignedFixture(m);
+	const args = { indexPath: fx.indexPath, key: fx.key, shardsDir: fx.shardsDir };
+
+	assert.equal(m.readBOffsetIndex({ ...args, expectedBaseSha: fx.baseSha, expectedKitBaseSha8: fx.kitBaseSha8 }).ok, true);
+	assert.throws(() => m.readBOffsetIndex({ ...args, expectedBaseSha: 'b'.repeat(40) }), failsClosed('INDEX_BASE_MISMATCH'));
+	assert.throws(() => m.readBOffsetIndex({ ...args, expectedBaseSha: 'not-a-sha' }), failsClosed('INDEX_BASE_MISMATCH'));
+	assert.throws(() => m.readBOffsetIndex({ ...args, expectedKitBaseSha8: '87654321' }), failsClosed('INDEX_KIT_BASE_MISMATCH'));
+});
+
+// why: catches an index that names no shard passing as valid, which would skip every shard drift check
+test('readBOffsetIndex rejects an index with empty shards unless allowEmptyShards is true', async () => {
+	const m = await loadShards();
+	const fx = writeSignedFixture(m, { withShard: false });
+	const args = { indexPath: fx.indexPath, key: fx.key, shardsDir: fx.shardsDir };
+	assert.deepEqual(fx.index.shards, {});
+	assert.throws(() => m.readBOffsetIndex(args), failsClosed('EMPTY_INDEX_SHARDS'));
+	assert.throws(() => m.readBOffsetIndex({ ...args, allowEmptyShards: 'yes' }), failsClosed('EMPTY_INDEX_SHARDS'), 'only strict true opts in');
+	assert.equal(m.readBOffsetIndex({ ...args, allowEmptyShards: true }).ok, true);
+});
+
+// why: catches planShardSplit splitting too early, on too small a cluster, or on single-segment paths
+test('planShardSplit negative cases: under threshold, small cluster, shallow paths, and non-array input', async () => {
+	const m = await loadShards();
+	const mk = (n, files) => Array.from({ length: n }, (_, i) => ({ id: `c-${i}`, kind: 'trap', class: `c-${i}`, cue: 'x', files: files(i), sev: 1, trust: 1 }));
+
+	const under = m.planShardSplit('project', mk(30, (i) => [`src/billing/m-${i}.mjs`]), { currentBytes: 209714 });
+	assert.deepEqual(under, { shouldSplit: false, targetShard: null, parts: null }, 'one byte under 80% must not split');
+	const atLimit = m.planShardSplit('project', mk(30, (i) => [`src/billing/m-${i}.mjs`]), { currentBytes: 209715 });
+	assert.equal(atLimit.shouldSplit, true, 'exactly 80% splits');
+
+	const smallCluster = m.planShardSplit('project', mk(24, (i) => [`src/billing/m-${i}.mjs`]), { currentBytes: 215000 });
+	assert.equal(smallCluster.shouldSplit, true);
+	assert.equal(smallCluster.targetShard, null, '24 clustered cards are below the 25 minimum, so no cluster shard');
+	assert.ok(Array.isArray(smallCluster.parts) && smallCluster.parts[0].name === 'project_part-1');
+
+	const shallow = m.planShardSplit('project', mk(30, (i) => [`m-${i}.mjs`]), { currentBytes: 215000 });
+	assert.equal(shallow.targetShard, null, 'single-segment paths never form a cluster');
+	assert.ok(Array.isArray(shallow.parts));
+
+	for (const bad of [null, undefined, 'nope', {}]) {
+		assert.deepEqual(m.planShardSplit('project', bad), { shouldSplit: false, targetShard: null, parts: null }, `non-array ${String(bad)} must not split`);
+	}
+});
+
+// why: catches `**/foo` failing to match a root-level foo, and the exclude and case rules of shard globs
+test('inShard globs: **/foo matches root-level and nested foo but not lookalikes', async () => {
+	const m = await loadShards();
+	const shard = { name: 'g', globs: ['**/foo'] };
+	assert.equal(m.inShard('foo', shard), true, 'root-level foo');
+	assert.equal(m.inShard('./foo', shard), true, 'dot-slash root-level foo');
+	assert.equal(m.inShard('a/foo', shard), true);
+	assert.equal(m.inShard('a/b/foo', shard), true);
+	assert.equal(m.inShard('foobar', shard), false);
+	assert.equal(m.inShard('a/xfoo', shard), false);
+	assert.equal(m.inShard('a/foo/bar', shard), false);
+
+	assert.equal(m.inShard('README.md', { globs: ['**/*.md'] }), true, 'root-level markdown');
+	assert.equal(m.inShard('docs/a.md', { globs: ['**/*.md'], excludeGlobs: ['docs/**'] }), false, 'exclude wins over include');
+	assert.equal(m.inShard('a.md', { globs: [] }), false, 'empty globs match nothing');
+
+	if (process.platform === 'win32') {
+		assert.equal(m.inShard('A/FOO', shard), true, 'Windows globs compare case-insensitively');
+	} else {
+		assert.equal(m.inShard('A/FOO', shard), false);
+	}
+});
