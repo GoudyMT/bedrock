@@ -174,7 +174,7 @@ const roleOf = (prompt) => { const v = lineValue(prompt, 'role'); const m = v ==
 
 // The guard paths (R2): the same list as GUARD_PATHS in user/kit-tools/tester-model.mjs. This file loads alone from the
 // Claude folder, so it cannot import that module; the flow-lock test holds this export equal to tester-model.mjs's.
-const GUARD_PATHS = ['kit-hooks/', '.githooks/', 'guard*.cjs', 'settings.json', 'approve.mjs', 'merge-gate.mjs'];
+const GUARD_PATHS = ['kit-hooks/', '.githooks/', 'guard*.cjs', 'settings.json', 'approve.mjs', 'merge-gate.mjs', 'memory-base.jsonl'];
 const globRe = (glob) => new RegExp(`^${glob.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`);
 // The first guard path a file matches (a folder anywhere in the path, a glob on the file name, or an exact name), or undefined.
 function guardOf(file) {
@@ -1285,6 +1285,9 @@ const asObj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : null
 const slotValues = (call) => { const t = asObj(call.target); const ms = asObj(call.modelSelection); return [call.model, call.Model, t && t.model, ms && ms.model]; };
 // The non-empty model slots as written, read with no table, so the spawn fields (and lifted) never load it.
 const rawModels = (call) => slotValues(call).filter((v) => typeof v === 'string' && v.trim() !== '').map((v) => v.trim());
+// The models a create_threads call names in its threads (each thread's own slots), for the log rows: a call with no model at
+// the top still names the models it starts.
+const threadModels = (call) => (Array.isArray(call.threads) ? call.threads.flatMap((t) => { const o = asObj(t); return o ? rawModels(o) : []; }) : []);
 function modelSlots(call) {
 	const ids = [];
 	let blank = false;
@@ -1808,6 +1811,7 @@ function check(input) {
 		const fields = fieldsOf(tool, call);
 		const type = fields.type;
 		const model = fields.model;
+		const logModel = model || threadModels(call)[0] || null;
 		// The swarm tool (or a call the adapter tagged with a swarm action): status, models, title and kill start nothing and pass; a
 		// model switch meets the tier and role-family rules and nothing else; add and fork start agents and meet every spawn gate.
 		const swarmAct = swarmActOf(tool, call, fields.prompt);
@@ -1903,7 +1907,7 @@ function check(input) {
 			if (threads.hardDeny) refuse = refuse || modelDeny(threads.hardDeny);
 			if (threads.text && hold.mode === 'enforce') refuse = refuse || modelDeny(threads.text);
 		}
-		for (const why of whys) logRow(cwd, { type, model, want: want === undefined ? null : want, why }, hold);
+		for (const why of whys) logRow(cwd, { type, model: logModel, want: want === undefined ? null : want, why }, hold);
 		// EVT-0485 C2: fail-open production shadow row for C4 agent-model portability (never alters primary verdict).
 		const shadowRole = spawnTool ? (effortRoleOf(type, prompt, swarmSpawn) || String(type || 'unknown')) : '';
 		if (spawnTool) {
@@ -1925,9 +1929,9 @@ function check(input) {
 			}
 			if (effortErr) {
 				if (enforceEffort) refuse = refuse || hookError(cwd, null, new Error(`effort-policy: ${effortErr.message}`));
-				else logRow(cwd, { type, model, want: null, why: asciiCap(`effort-policy hook error: ${effortErr.message}`, 200), wouldDeny: true }, effortHold);
+				else logRow(cwd, { type, model: logModel, want: null, why: asciiCap(`effort-policy hook error: ${effortErr.message}`, 200), wouldDeny: true }, effortHold);
 			} else if (effortWhy) {
-				logRow(cwd, { type, model, want: null, why: asciiCap(effortWhy, 200), ...(enforceEffort ? {} : { wouldDeny: true }) }, effortHold);
+				logRow(cwd, { type, model: logModel, want: null, why: asciiCap(effortWhy, 200), ...(enforceEffort ? {} : { wouldDeny: true }) }, effortHold);
 				if (enforceEffort) refuse = refuse || deny(asciiCap(effortWhy));
 			}
 			// EVT-0485 C2: fail-open production shadow row for effort-default-medium (never alters primary verdict).
@@ -2018,7 +2022,10 @@ function check(input) {
 				if (mem && mem.bytes > 0) {
 					return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `Memory cards:\n${mem.text}` } };
 				}
-			} catch { /* fail-open on delivery helper error */ }
+			} catch (memErr) {
+				// A security fault of the memory store (a forged row, a link, a bad key) fails closed; any other delivery error passes.
+				if (memErr && (memErr.hookFault || memErr.exitCode === 2)) return hookError(cwd, null, memErr);
+			}
 		}
 	} catch (err) {
 		if (checkerSpawn || pending.row) return hookError(cwd, null, err);

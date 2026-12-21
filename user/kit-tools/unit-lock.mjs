@@ -310,6 +310,17 @@ export function buildLauncherSeatTuple({ provider = '', model = '', reasoningOpt
 	});
 }
 
+// The commit the shelf is trusted from: the merge-base of HEAD with the default branch (the remote's first), or '' when
+// there is none, so the shelf is never read from the working tree or from the branch's own commits.
+function trustedBase(root) {
+	for (const ref of ['origin/main', 'main', 'origin/master', 'master']) {
+		const r = gitAt(root, ['merge-base', 'HEAD', ref]);
+		const sha = r.status === 0 ? r.stdout.trim() : '';
+		if (/^[0-9a-f]{40}$/i.test(sha)) return sha;
+	}
+	return '';
+}
+
 export function fastUnitCheck({ repoRoot = process.cwd(), commonDir: optCommon = null, claudeHome = null, seenIds = null, sessionBytesUsed = 0 } = {}) {
 	const root = path.resolve(repoRoot);
 	const common = optCommon ? path.resolve(optCommon) : (() => {
@@ -332,14 +343,17 @@ export function fastUnitCheck({ repoRoot = process.cwd(), commonDir: optCommon =
 		? st.stdout.split(/\r?\n/).filter(Boolean).map((l) => l.slice(3).trim().replace(/^"(.*)"$/, '$1').replace(/\\/g, '/'))
 		: [];
 	const outside = lockedSet.size > 0
-		? changed.filter((f) => !lockedSet.has(f) && !f.startsWith('docs/memory/'))
+		? changed.filter((f) => !lockedSet.has(f))
 		: [];
 
 	let memory = { text: '', bytes: 0, delivered: [] };
 	if (locked.length > 0 && !isMemoryKilled({ repoRoot: root, claudeHome })) {
-		const shelf = loadShelf({ repoRoot: root, commonDir: common });
-		const ranked = rankCards(shelf.cards, { files: locked });
-		memory = formatDelivery(ranked, { stage: 'cli', seenIds, sessionBytesUsed });
+		const baseSha = trustedBase(root);
+		if (baseSha) {
+			const shelf = loadShelf({ repoRoot: root, commonDir: common, baseSha });
+			const ranked = rankCards(shelf.cards, { files: locked });
+			memory = formatDelivery(ranked, { stage: 'cli', seenIds, sessionBytesUsed });
+		}
 	}
 	return { ok: outside.length === 0, locked, changed, outside, memory };
 }

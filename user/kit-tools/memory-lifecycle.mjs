@@ -23,6 +23,7 @@ export const QUOTA_SPILL_SCORE = 10.5;
 
 export const NORTH_STAR_MAX_PER_MODULE = 3;
 export const NORTH_STAR_MAX_TOTAL = 20;
+const NORTH_STAR_ROOT_MODULE = '__root__';
 export const NORTH_STAR_PARA_MIN_BYTES = 24;
 export const NORTH_STAR_PARA_MAX_BYTES = 400;
 export const MUTE_HEADROOM_BYTES = 16;
@@ -64,11 +65,29 @@ function renderCardBlock(card) {
 	return line;
 }
 
+// Which signed outcome rows may back which lifecycle event: a mem:miss row (or any other kind) never saves or revives a card.
+const EVIDENCE_KINDS = Object.freeze(['mem:outcome', 'mem:ack']);
+const EVIDENCE_OUTCOMES = Object.freeze({
+	verified_save: Object.freeze(['verified_save']),
+	revive: Object.freeze(['verified_save']),
+	verified_failure: Object.freeze(['verified_failure']),
+});
+const ALL_EVIDENCE_OUTCOMES = Object.freeze([...new Set(Object.values(EVIDENCE_OUTCOMES).flat())]);
+
 /**
- * Anti-Goodhart evidence check: requires a valid HMAC-signed evRef matching sessionId
- * (and cardId when evRef.cardId is present) and rejects duplicate sessions when seenSessions is supplied.
+ * Anti-Goodhart evidence check: requires a valid HMAC-signed evRef that names the same session, the same card
+ * (evRef.cardId must equal the card under change), a mem:outcome or mem:ack row, and the outcome the event type needs;
+ * rejects duplicate sessions when seenSessions is supplied.
+ *
+ * Args:
+ *     event: lifecycle event carrying sessionId and a signed evRef
+ *     keyOrRing: HMAC key, Map or object ring of keys by kid
+ *     opts: { seenSessions, cardId, eventType } - cardId defaults to event.cardId, eventType to event.type
+ *
+ * Returns:
+ *     { ok, reason }
  */
-export function verifyEvidenceEvent(event, keyOrRing, { seenSessions = null, cardId = null } = {}) {
+export function verifyEvidenceEvent(event, keyOrRing, { seenSessions = null, cardId = null, eventType = null } = {}) {
 	if (!isObject(event)) return { ok: false, reason: 'event_not_object' };
 	if (typeof event.sessionId !== 'string' || event.sessionId.trim() === '') {
 		return { ok: false, reason: 'missing_session_id' };
@@ -85,14 +104,26 @@ export function verifyEvidenceEvent(event, keyOrRing, { seenSessions = null, car
 	if (event.evRef.sessionId !== event.sessionId) {
 		return { ok: false, reason: 'session_id_mismatch' };
 	}
-	if (event.evRef.cardId !== undefined) {
-		if (typeof event.evRef.cardId !== 'string' || event.evRef.cardId.trim() === '') {
-			return { ok: false, reason: 'invalid_ev_ref_card_id' };
-		}
-		const expectedCardId = cardId ?? event.cardId;
-		if (expectedCardId !== undefined && event.evRef.cardId !== expectedCardId) {
-			return { ok: false, reason: 'ev_ref_card_id_mismatch' };
-		}
+	if (event.evRef.cardId === undefined) {
+		return { ok: false, reason: 'missing_ev_ref_card_id' };
+	}
+	if (typeof event.evRef.cardId !== 'string' || event.evRef.cardId.trim() === '') {
+		return { ok: false, reason: 'invalid_ev_ref_card_id' };
+	}
+	const expectedCardId = cardId ?? event.cardId;
+	if (typeof expectedCardId !== 'string' || expectedCardId === '') {
+		return { ok: false, reason: 'missing_expected_card_id' };
+	}
+	if (event.evRef.cardId !== expectedCardId) {
+		return { ok: false, reason: 'ev_ref_card_id_mismatch' };
+	}
+	if (!EVIDENCE_KINDS.includes(event.evRef.kind)) {
+		return { ok: false, reason: 'ev_ref_kind_mismatch' };
+	}
+	const type = eventType ?? event.type;
+	const allowedOutcomes = Object.hasOwn(EVIDENCE_OUTCOMES, type) ? EVIDENCE_OUTCOMES[type] : ALL_EVIDENCE_OUTCOMES;
+	if (typeof event.evRef.outcome !== 'string' || !allowedOutcomes.includes(event.evRef.outcome)) {
+		return { ok: false, reason: 'ev_ref_outcome_mismatch' };
 	}
 	if (seenSessions && seenSessions.has(event.sessionId)) {
 		return { ok: false, reason: 'duplicate_session' };
@@ -440,28 +471,51 @@ export function mergeRecipes(a, b) {
 	return { ok: true, reason: null, merged };
 }
 
-function stripFencedCodeBlocks(text) {
+// The text a reader of the rendered ADR sees: fenced code blocks and HTML comments removed in one pass, so a
+// "Status: accepted" line or a quotable paragraph hidden in either can never count. A fence marker inside a comment,
+// or a comment marker inside a fence, is plain text of that block and changes nothing.
+function visibleAdrText(text) {
 	const lines = String(text ?? '').replace(/\r\n/g, '\n').split('\n');
 	const out = [];
 	let inFence = false;
 	let fenceChar = '';
 	let fenceLen = 0;
+	let inComment = false;
 	for (const line of lines) {
-		const m = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
-		if (m) {
-			const marker = m[1];
-			if (!inFence) {
-				inFence = true;
-				fenceChar = marker[0];
-				fenceLen = marker.length;
-			} else if (marker[0] === fenceChar && marker.length >= fenceLen) {
-				inFence = false;
-				fenceChar = '';
-				fenceLen = 0;
+		if (!inComment) {
+			const m = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+			if (m) {
+				const marker = m[1];
+				if (!inFence) {
+					inFence = true;
+					fenceChar = marker[0];
+					fenceLen = marker.length;
+				} else if (marker[0] === fenceChar && marker.length >= fenceLen) {
+					inFence = false;
+					fenceChar = '';
+					fenceLen = 0;
+				}
+				continue;
 			}
-			continue;
 		}
-		if (!inFence) out.push(line);
+		if (inFence) continue;
+		let rest = line;
+		let kept = '';
+		while (rest.length > 0) {
+			if (inComment) {
+				const close = rest.indexOf('-->');
+				if (close === -1) { rest = ''; break; }
+				rest = rest.slice(close + 3);
+				inComment = false;
+			} else {
+				const open = rest.indexOf('<!--');
+				if (open === -1) { kept += rest; rest = ''; break; }
+				kept += rest.slice(0, open);
+				rest = rest.slice(open + 4);
+				inComment = true;
+			}
+		}
+		out.push(kept);
 	}
 	return out.join('\n');
 }
@@ -528,14 +582,19 @@ export function validateNorthStarDecision(card, { repoRoot, baseSha, existingDec
 		};
 	}
 
-	if (!ACCEPTED_STATUS_RE.test(stripFencedCodeBlocks(adrText))) {
+	const visibleText = visibleAdrText(adrText);
+	if (!ACCEPTED_STATUS_RE.test(visibleText)) {
 		return { ok: false, c3Exempt: false, decayMode: 'trap', reason: 'adr_not_accepted' };
 	}
 
+	// The card's delivered text is cue || do, so a differing cue would smuggle unvetted text past the do === adrQuote check.
 	const doText = typeof card.do === 'string' ? card.do : '';
 	const quoteText = typeof card.adrQuote === 'string' ? card.adrQuote : '';
 	if (doText === '' || doText !== quoteText) {
 		return { ok: false, c3Exempt: false, decayMode: 'trap', reason: 'do_quote_mismatch' };
+	}
+	if (card.cue !== undefined && card.cue !== quoteText) {
+		return { ok: false, c3Exempt: false, decayMode: 'trap', reason: 'cue_quote_mismatch' };
 	}
 
 	const scrub = scanTextField(quoteText, 'adrQuote');
@@ -549,7 +608,7 @@ export function validateNorthStarDecision(card, { repoRoot, baseSha, existingDec
 	}
 
 	// Whole-paragraph match prevents partial or wrapped-line spoofing.
-	const paragraphs = adrText.replace(/\r\n/g, '\n').split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+	const paragraphs = visibleText.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
 	if (!paragraphs.includes(quoteText.trim())) {
 		return { ok: false, c3Exempt: false, decayMode: 'trap', reason: 'quote_not_whole_paragraph' };
 	}
@@ -558,12 +617,12 @@ export function validateNorthStarDecision(card, { repoRoot, baseSha, existingDec
 	if (others.length >= NORTH_STAR_MAX_TOTAL) {
 		return { ok: false, c3Exempt: false, decayMode: 'trap', reason: 'total_cap_exceeded' };
 	}
-	const modName = String(card.module || '');
-	if (modName) {
-		const modCount = others.filter((d) => String(d.module || '') === modName).length;
-		if (modCount >= NORTH_STAR_MAX_PER_MODULE) {
-			return { ok: false, c3Exempt: false, decayMode: 'trap', reason: 'module_cap_exceeded' };
-		}
+	// A decision with no module shares one sentinel bucket, so omitting module never escapes the per-module cap.
+	const moduleBucket = (d) => String(d?.module || '') || NORTH_STAR_ROOT_MODULE;
+	const modName = moduleBucket(card);
+	const modCount = others.filter((d) => moduleBucket(d) === modName).length;
+	if (modCount >= NORTH_STAR_MAX_PER_MODULE) {
+		return { ok: false, c3Exempt: false, decayMode: 'trap', reason: 'module_cap_exceeded' };
 	}
 
 	const cardBytes = Buffer.byteLength(JSON.stringify(card), 'utf8');

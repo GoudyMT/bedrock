@@ -718,8 +718,9 @@ function main(argv) {
 	let out = decide({ kind, premium, trips, cap, target, price: price.price });
 	const hookFault = latch.hookFault || tripLatch.hookFault || ledger.hookFault || rounds.hookFault;
 	if (out.gated && hookFault) out = { gated: true, verdict: 'HOLD', exitCode: 2 };
-	// A tripped latch is the owner's rollback: the guard still says what it would do, and blocks nothing.
-	else if (out.gated && latch.mode === 'advisory') out = { ...out, would: out.verdict, verdict: 'NOTICE', exitCode: 0 };
+	// An advisory hub latch is the owner's rollback: the guard still says what it would do, and blocks nothing. A tripped
+	// Trip-Latch is never downgraded by it.
+	else if (out.gated && latch.mode === 'advisory' && !tripLatch.tripped) out = { ...out, would: out.verdict, verdict: 'NOTICE', exitCode: 0 };
 	const estimatedUsd = estimateRunUsd({ calls: price.price });
 	const report = { ...out, trips, price: price.price, priceCode: price.code, estimatedUsd: estimatedUsd.ok ? estimatedUsd.usd : null, mode: latch.mode, hookFault, intentCode: intent.code };
 	if (a['--json']) console.log(JSON.stringify(report));

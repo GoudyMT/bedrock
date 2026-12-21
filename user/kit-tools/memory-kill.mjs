@@ -6,11 +6,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { hasSymlinkAncestor, recordNameOf } from './contracts.mjs';
-import { assertSafeRegularFile, MemorySecurityError } from './memory-core.mjs';
+import { hasSymlinkAncestor, readRedRunKey, recordNameOf, signMemoryRow, verifyMemoryRow } from './contracts.mjs';
+import { assertSafeRegularFile, MemorySecurityError, renameWithRetry } from './memory-core.mjs';
+import safeSpawn from './safe-spawn.cjs';
 
 export const KILL_MAX_BYTES = 4096;
 export const KILL_MODES = Object.freeze(['off', 'soft', 'hard']);
+// An epoch past the cap is never legitimate, and one write may not jump further than the step cap: a record at
+// Number.MAX_SAFE_INTEGER would leave no epoch above it, so no later transition could ever be written.
+export const KILL_MAX_EPOCH = 2147483647;
+export const KILL_MAX_EPOCH_JUMP = 1024;
 
 const PRINTABLE_ASCII_TEXT = /^[\x20-\x7e\r\n\t]*$/;
 const OPEN_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
@@ -37,7 +42,7 @@ function writeAtomic(filePath, content) {
 	fs.mkdirSync(dir, { recursive: true });
 	const tmp = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
 	fs.writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
-	fs.renameSync(tmp, filePath);
+	renameWithRetry(tmp, filePath);
 }
 
 function readSafeJsonNoFollow(filePath, stopAt) {
@@ -102,7 +107,7 @@ function validateKillDoc(doc, label = 'memory-kill.json') {
 	if (!KILL_MODES.includes(doc.mode)) {
 		throw new MemorySecurityError(`${label} has invalid mode: ${JSON.stringify(doc.mode)}`, 'INVALID_KILL_MODE');
 	}
-	if (!Number.isSafeInteger(doc.epoch) || doc.epoch < 0) {
+	if (!Number.isSafeInteger(doc.epoch) || doc.epoch < 0 || doc.epoch > KILL_MAX_EPOCH) {
 		throw new MemorySecurityError(`${label} has invalid epoch: ${JSON.stringify(doc.epoch)}`, 'INVALID_KILL_EPOCH');
 	}
 	if (label === 'memory-kill.json') {
@@ -125,6 +130,32 @@ function resolveClaudeHome(claudeHome) {
 	return path.resolve(home);
 }
 
+// The main checkout of the repo at root, taken from `git rev-parse --git-common-dir`, so the main checkout, every linked
+// worktree, and every subfolder of either name one record. Null when root is not in a git repo.
+function mainCheckoutOf(root) {
+	try {
+		const r = safeSpawn.gitRead(root, ['rev-parse', '--git-common-dir'], { encoding: 'utf8', timeout: 5000 });
+		if (r.error || r.status !== 0) return null;
+		const out = String(r.stdout || '').trim();
+		if (!out) return null;
+		const common = path.resolve(root, out);
+		return path.basename(common) === '.git' ? path.dirname(common) : common;
+	} catch {
+		return null;
+	}
+}
+
+// Folders whose record names are read, canonical (main checkout) first so a new write lands in the shared record.
+// The folder given is kept too, so a record written under its own name by an older build still counts.
+function killDirsFor({ repoRoot = null } = {}) {
+	const root = path.resolve(repoRoot || process.cwd());
+	const dirs = [];
+	const main = mainCheckoutOf(root);
+	if (main) dirs.push(main);
+	dirs.push(root);
+	return [...new Set(dirs)];
+}
+
 function resolveKillPaths({ killPath = null, claudeHome = null, repoRoot = null, recordName = null } = {}) {
 	if (killPath) return [path.resolve(killPath)];
 	const absHome = resolveClaudeHome(claudeHome);
@@ -132,13 +163,39 @@ function resolveKillPaths({ killPath = null, claudeHome = null, repoRoot = null,
 	if (recordName) {
 		names.add(recordName);
 	} else {
-		const root = repoRoot || process.cwd();
-		names.add(recordNameOf(root));
-		try {
-			names.add(recordNameOf(fs.realpathSync.native(root)));
-		} catch { /* folder may not exist yet */ }
+		for (const dir of killDirsFor({ repoRoot })) {
+			names.add(recordNameOf(dir));
+			try {
+				names.add(recordNameOf(fs.realpathSync.native(dir)));
+			} catch { /* folder may not exist yet */ }
+		}
 	}
 	return [...names].map((rec) => path.join(absHome, 'kit-guard', rec, 'memory-kill.json'));
+}
+
+// The signing key: one passed in, else (for a repo-derived record) the red-run key the launcher keeps for the project.
+// A record at an explicit killPath or recordName has no project to look a key up for, so it is signed only with a key given.
+function resolveKillKey(opts) {
+	if (opts.key !== undefined && opts.key !== null) return opts.key;
+	if (opts.killPath || opts.recordName) return null;
+	try {
+		return readRedRunKey(killDirsFor(opts), opts.claudeHome ? { claudeHome: String(opts.claudeHome) } : {});
+	} catch {
+		return null;
+	}
+}
+
+// With a key in hand every record must carry a valid signature, so a hand-edited file cannot lower the state.
+// allowUnsigned lets the writer read an older unsigned record in order to replace it with a signed one.
+function verifyKillSignature(res, key, allowUnsigned, label) {
+	if (!res.exists || !key) return;
+	if (typeof res.value.hmac !== 'string') {
+		if (allowUnsigned) return;
+		throw new MemorySecurityError(`${label} is unsigned but a signing key is present`, 'KILL_UNSIGNED');
+	}
+	if (!verifyMemoryRow(res.value, key)) {
+		throw new MemorySecurityError(`${label} HMAC verification failed`, 'KILL_HMAC_TAMPER');
+	}
 }
 
 export function resolveKillPath(opts = {}) {
@@ -151,11 +208,13 @@ export function resolveKillPath(opts = {}) {
 	return paths[0];
 }
 
-function readSingleKillState(killPath, stopAt) {
+function readSingleKillState(killPath, stopAt, key = null, allowUnsigned = false) {
 	const sentinelPath = sentinelPathFor(killPath);
 
 	const docRes = readSafeJsonNoFollow(killPath, stopAt);
 	const sentinelRes = readSafeJsonNoFollow(sentinelPath, stopAt);
+	verifyKillSignature(docRes, key, allowUnsigned, 'memory-kill.json');
+	verifyKillSignature(sentinelRes, key, allowUnsigned, 'memory-kill.epoch.json');
 	const doc = docRes.exists ? docRes.value : null;
 	const sentinel = sentinelRes.exists ? sentinelRes.value : null;
 
@@ -210,16 +269,18 @@ function readSingleKillState(killPath, stopAt) {
 const MODE_SEVERITY = Object.freeze({ off: 0, soft: 1, hard: 2 });
 
 /**
- * Read and verify the Carbon kill-switch state. Checks both repoRoot and realpathSync.native(repoRoot)
- * record names so subfolder/8.3 paths never fail-open as off. Fails closed with exitCode=2 on
- * symlink/junction/hardlink, oversize, corrupt/non-object JSON, epoch rollback, or deletion while killed-*.
+ * Read and verify the Carbon kill-switch state. Checks the record names of the git main checkout, of repoRoot, and of
+ * their realpathSync.native forms, so a linked worktree, a subfolder, or an 8.3 path never fails open as off.
+ * Fails closed with exitCode=2 on symlink/junction/hardlink, oversize, corrupt/non-object JSON, a bad or missing
+ * signature when a key is present, epoch rollback, or deletion while killed-*.
  */
 export function readKillState(opts = {}) {
 	const paths = resolveKillPaths(opts);
 	const stopAt = opts.stopAt || null;
+	const key = resolveKillKey(opts);
 	let best = null;
 	for (const p of paths) {
-		const state = readSingleKillState(p, stopAt);
+		const state = readSingleKillState(p, stopAt, key, opts.allowUnsigned === true);
 		if (
 			best === null
 			|| state.epoch > best.epoch
@@ -239,11 +300,18 @@ export function writeKillState(opts = {}) {
 	const stopAt = opts.stopAt || null;
 	const mode = normalizeMode(opts.mode, opts.flag);
 
-	const prev = readKillState(opts);
+	const key = resolveKillKey(opts);
+	const prev = readKillState({ ...opts, allowUnsigned: true });
 	const nextEpoch = opts.epoch !== undefined ? opts.epoch : prev.epoch + 1;
 
-	if (!Number.isSafeInteger(nextEpoch) || nextEpoch < 0) {
+	if (!Number.isSafeInteger(nextEpoch) || nextEpoch < 0 || nextEpoch > KILL_MAX_EPOCH) {
 		throw new MemorySecurityError(`invalid kill epoch: ${JSON.stringify(nextEpoch)}`, 'INVALID_KILL_EPOCH');
+	}
+	if (nextEpoch - prev.epoch > KILL_MAX_EPOCH_JUMP) {
+		throw new MemorySecurityError(
+			`kill epoch jump rejected (${prev.epoch} -> ${nextEpoch}, max step ${KILL_MAX_EPOCH_JUMP})`,
+			'KILL_EPOCH_JUMP',
+		);
 	}
 	if (nextEpoch < prev.epoch) {
 		throw new MemorySecurityError(`kill epoch rollback rejected (${nextEpoch} < ${prev.epoch})`, 'KILL_EPOCH_ROLLBACK');
@@ -258,12 +326,15 @@ export function writeKillState(opts = {}) {
 	const at = opts.at && !Number.isNaN(Date.parse(opts.at)) ? String(opts.at) : new Date().toISOString();
 	const reason = String(opts.reason ?? '').replace(/[^\x20-\x7e]/g, '').trim();
 	const doc = { mode, epoch: nextEpoch, reason, at };
-	const payload = `${JSON.stringify(doc)}\n`;
+	const kid = opts.kid || 'k1';
+	const stamped = key ? signMemoryRow(doc, key, kid) : doc;
+	const payload = `${JSON.stringify(stamped)}\n`;
 	if (Buffer.byteLength(payload, 'utf8') > KILL_MAX_BYTES) {
 		throw new MemorySecurityError(`kill state payload exceeds ${KILL_MAX_BYTES} bytes`, 'FILE_OVERSIZE');
 	}
 
-	const sentinelPayload = `${JSON.stringify({ mode, epoch: nextEpoch, at })}\n`;
+	const sentinel = { mode, epoch: nextEpoch, at };
+	const sentinelPayload = `${JSON.stringify(key ? signMemoryRow(sentinel, key, kid) : sentinel)}\n`;
 	writeAtomic(killPath, payload);
 	writeAtomic(sentinelPathFor(killPath), sentinelPayload);
 

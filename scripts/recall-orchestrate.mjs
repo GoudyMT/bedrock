@@ -33,16 +33,41 @@ export const STAGE0_BASE_CTRL_CALLS = 276;
 export const RECALL_POOL_SHADOW_FILE = 'shadow-intake-150-recall-pool.jsonl';
 const SHADOW_MAX_BYTES = 400;
 
+// Every folder on the way down must be a real folder: a link or junction in any ancestor is refused, so a shadow row is
+// never written through one.
 function ensurePlainDir(dir) {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const st = fs.lstatSync(dir);
-  return !st.isSymbolicLink() && st.isDirectory();
+  const abs = path.resolve(dir);
+  const parsed = path.parse(abs);
+  const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+  let cur = parsed.root;
+  for (const part of parts) {
+    cur = path.join(cur, part);
+    if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
+    const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+    if (st) {
+      if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    } else {
+      try { fs.mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
+      const post = fs.lstatSync(cur);
+      if (post.isSymbolicLink() || !post.isDirectory()) return false;
+    }
+  }
+  return true;
 }
 
 /**
  * Emits one shadow-intake-150-recall-pool row (<= 400 B pure ASCII, rowSha256, lstatSync nlink===1, 0o600, rollbackLatchPath: null).
+ * Fail-open: any fault comes back as { ok: false, hookFault: true } and never throws into the orchestrator.
  */
-export function emitPoolOrchestrateShadowRow({
+export function emitPoolOrchestrateShadowRow(opts = {}) {
+  try {
+    return writePoolOrchestrateShadowRow(opts);
+  } catch (e) {
+    return { ok: false, hookFault: true, exitCode: 2, error: `${RECALL_POOL_SHADOW_FILE} could not be written (${(e && e.code) || 'error'})` };
+  }
+}
+
+function writePoolOrchestrateShadowRow({
   commonDir,
   runId = '',
   provider = 'anthropic',
@@ -96,6 +121,15 @@ export function emitPoolOrchestrateShadowRow({
     if (!fst.isFile() || fst.nlink !== 1n) {
       return { ok: false, hookFault: true, exitCode: 2, bytes, error: `${RECALL_POOL_SHADOW_FILE} fstat failed` };
     }
+    if (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino)) {
+      return { ok: false, hookFault: true, exitCode: 2, bytes, error: `${RECALL_POOL_SHADOW_FILE} changed between stat and open` };
+    }
+    if (!pre) {
+      const post = fs.lstatSync(file, { bigint: true });
+      if (post.isSymbolicLink() || post.dev !== fst.dev || post.ino !== fst.ino) {
+        return { ok: false, hookFault: true, exitCode: 2, bytes, error: `${RECALL_POOL_SHADOW_FILE} changed between create and open` };
+      }
+    }
     fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
   } finally {
     fs.closeSync(fd);
@@ -106,6 +140,11 @@ export function emitPoolOrchestrateShadowRow({
 
 const STAGE0_LOCK_TIMEOUT_MS = 10000;
 const STAGE0_LOCK_BREAK_MS = 30000;
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return Boolean(e) && e.code === 'EPERM'; }
+}
 
 async function withBaseCacheLock(commonDir, fn) {
   if (!commonDir) return fn();
@@ -122,8 +161,13 @@ async function withBaseCacheLock(commonDir, fn) {
       const st = (() => { try { return fs.lstatSync(file); } catch { return null; } })();
       if (st && !st.isFile()) throw Object.assign(new Error('base cache lock is not a plain file'), { exitCode: 2, hookFault: true });
       if (st && Date.now() - st.mtimeMs > STAGE0_LOCK_BREAK_MS) {
-        try { fs.unlinkSync(file); } catch { /* raced */ }
-        continue;
+        // Stale by age is not dead: a slow holder that still runs keeps its lock. A corrupt lock names no holder.
+        let holder = null;
+        try { holder = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* a corrupt lock is no holder */ }
+        if (!(holder && pidAlive(holder.pid))) {
+          try { fs.unlinkSync(file); } catch { /* raced */ }
+          continue;
+        }
       }
       if (Date.now() >= deadline) throw new Error('base cache lock timed out');
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);

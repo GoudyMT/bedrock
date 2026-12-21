@@ -62,7 +62,9 @@ async function judge(input) {
   if (latch.hookFault || tripLatch.hookFault || ledger.hookFault || rounds.hookFault) {
     return ['deny', 'Held: the judgment guard latch, trip latch, quota ledger or fix-round ledger in the git common folder is not a readable plain file. Report it to the owner.'];
   }
-  if (latch.mode === 'advisory') return ['allow', ''];
+  // A tripped Trip-Latch holds the run even while the hub latch is advisory: advisory is the owner's rollback of the
+  // spend gates, never of a recall trip.
+  if (latch.mode === 'advisory' && !tripLatch.tripped) return ['allow', ''];
   const intent = guard.readIntent({ file: path.join(repo.root || cwd, 'OWNER-INTENT.md') });
   const command = commandOf(input);
   const headSha = repo.gitDir ? guard.headOf({ gitDir: repo.gitDir, commonDir: repo.commonDir }) : null;

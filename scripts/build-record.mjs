@@ -83,6 +83,33 @@ export function buildTitleFaults(title) {
 	if (!/^[a-z][a-z0-9-]{1,31}$/.test(buildSlug(t))) out.push(`buildTitle slug "${buildSlug(t)}" is not a letter then 1 to 31 letters, digits or hyphens`);
 	return out;
 }
+// A plain, single-link regular file read through O_NOFOLLOW and compared with its lstat. Throws (code ENOENT when absent,
+// EUNSAFE for a link, a multi-link file, a non-file or one over the cap) so each caller can fail closed.
+const READ_PLAIN_MAX_VERSION = 64;
+const READ_PLAIN_MAX_CONFIG = 65536;
+function readPlainText(file, maxBytes) {
+	const unsafe = (msg) => Object.assign(new Error(msg), { code: 'EUNSAFE' });
+	const pre = fs.lstatSync(file, { bigint: true });
+	if (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n) throw unsafe('not a plain single-link file');
+	if (pre.size > BigInt(maxBytes)) throw unsafe('file is over the size cap');
+	let fd = null;
+	try {
+		fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+		const fst = fs.fstatSync(fd, { bigint: true });
+		if (!fst.isFile() || fst.nlink !== 1n || fst.size > BigInt(maxBytes) || fst.dev !== pre.dev || fst.ino !== pre.ino) throw unsafe('file changed or is not plain');
+		const size = Number(fst.size);
+		const buf = Buffer.alloc(size);
+		let off = 0;
+		while (off < size) {
+			const n = fs.readSync(fd, buf, off, size - off, off);
+			if (n <= 0) break;
+			off += n;
+		}
+		return buf.subarray(0, off).toString('utf8');
+	} finally {
+		if (fd !== null) fs.closeSync(fd);
+	}
+}
 // Brand Rule 4r: the brand is read from the record (release.brand, then brand), then kit.config.json, then the kit's own
 // repos; never guessed from a PR title. None found is a refusal, so no release goes out under a guessed name.
 export const KIT_BRAND = 'Bedrock';
@@ -92,7 +119,7 @@ export function resolveBrand(rec, { root, repo } = {}) {
 	for (const b of [rec && rec.release && rec.release.brand, rec && rec.brand]) if (typeof b === 'string' && b.trim()) return b.trim();
 	if (root) {
 		try {
-			const cfg = JSON.parse(fs.readFileSync(path.join(root, 'kit.config.json'), 'utf8'));
+			const cfg = JSON.parse(readPlainText(path.join(root, 'kit.config.json'), READ_PLAIN_MAX_CONFIG));
 			if (cfg && typeof cfg.brand === 'string' && cfg.brand.trim()) return cfg.brand.trim();
 		} catch { /* no config brand */ }
 	}
@@ -109,7 +136,7 @@ function readConfigCardFormat(root) {
 	const cfgPath = path.join(root, 'kit.config.json');
 	let raw;
 	try {
-		raw = fs.readFileSync(cfgPath, 'utf8');
+		raw = readPlainText(cfgPath, READ_PLAIN_MAX_CONFIG);
 	} catch (e) {
 		if (e && e.code === 'ENOENT') return { format: undefined, fault: null };
 		return { format: undefined, fault: `hookFault: cannot read kit.config.json (${e.code || e.message})` };
@@ -606,7 +633,7 @@ function rollbackState(root) {
 function parityState(root, base, { requireBase = false } = {}) {
 	const faults = [];
 	let head = null;
-	try { head = parityOf(fs.readFileSync(path.join(root, 'kit.config.json'), 'utf8')); } catch { /* named below */ }
+	try { head = parityOf(readPlainText(path.join(root, 'kit.config.json'), READ_PLAIN_MAX_CONFIG)); } catch { /* named below */ }
 	if (!head) faults.push('kit.config.json has no whole buildRecordParity (mode shadow or enforce, rollback true or false)');
 	let trusted = head;
 	if (base) {
@@ -1353,7 +1380,15 @@ function retroProblems(root, rec, { base, inRepo, releaseNotes = false }) {
  *     {at, rec, problems, notesHookFault}
  */
 export function checkRepo(root, file, { closeout = true, base = process.env.PR_BASE, onV4Shadow, releaseNotes = false } = {}) {
-	const version = fs.readFileSync(path.join(root, 'VERSION'), 'utf8').trim();
+	let version;
+	try {
+		version = readPlainText(path.join(root, 'VERSION'), READ_PLAIN_MAX_VERSION).trim();
+	} catch (e) {
+		return { at: path.join(root, 'VERSION'), rec: null, problems: [`hookFault: cannot read VERSION (${(e && (e.code || e.message)) || 'unreadable'})`], notesHookFault: false };
+	}
+	if (!/^\d+\.\d+\.\d+$/.test(version)) {
+		return { at: path.join(root, 'VERSION'), rec: null, problems: ['hookFault: VERSION is not a plain x.y.z version'], notesHookFault: false };
+	}
 	const at = file ? path.resolve(file) : path.join(root, 'docs', 'builds', `${version}.json`);
 	let rec;
 	try { rec = JSON.parse(fs.readFileSync(at, 'utf8')); } catch (e) { return { at, rec: null, problems: [`cannot read ${path.relative(root, at)}: ${e.message.split('\n')[0]}`], notesHookFault: false }; }

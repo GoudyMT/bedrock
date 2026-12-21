@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 export const MAX_INPUT_BYTES = 2048;
+export const MAX_AUDIT_FILE_BYTES = 65536;
 export const SHADOW_NAME = 'shadow-intake-154-shift-left';
 
 const BITWISE_OR_CSS_CONTEXT_RE = /\b(?:bitwise|logical|arithmetic|bit\s+shift|register|eax|ebx|uint\d+|int\d+|css|margin-left|padding-left|translatex|transform)\b|<<|\.\s*shift-left\b|\b\d+px\b/i;
@@ -20,8 +21,19 @@ const HOSTILE_RE = [
 	/--no-verify\b/i,
 	/\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._-]{20,})\b/,
 	/-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY-----/,
-	/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/,
 ];
+// Control, zero-width and bidi characters are hostile on their own, and they are also stripped before the phrase
+// patterns run, so a phrase split by one (or by a width-folded lookalike) cannot slip through.
+const INVISIBLE_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/;
+const INVISIBLE_RE_G = new RegExp(INVISIBLE_RE.source, 'g');
+
+function isHostile(text) {
+	const raw = String(text ?? '');
+	const folded = raw.normalize('NFKC');
+	if (INVISIBLE_RE.test(raw) || INVISIBLE_RE.test(folded)) return true;
+	const clean = raw.replace(INVISIBLE_RE_G, '').normalize('NFKC').replace(INVISIBLE_RE_G, '');
+	return HOSTILE_RE.some((re) => re.test(raw) || re.test(clean));
+}
 
 const TIER_TARGETS = {
 	1: 'kit-owner-profile.md or memory/communication-style.md',
@@ -51,10 +63,8 @@ export function checkShiftLeft(text, opts = {}) {
 	if (Buffer.byteLength(raw, 'utf8') > MAX_INPUT_BYTES) {
 		return { ok: false, disabled: false, triggered: false, blocked: true, reason: 'input exceeds 2048 byte cap', tier: 0, scope: null, ownerReviewRequired: false, autoEdit: false };
 	}
-	for (const re of HOSTILE_RE) {
-		if (re.test(raw)) {
-			return { ok: false, disabled: false, triggered: false, blocked: true, reason: 'hostile or secret pattern blocked', tier: 0, scope: null, ownerReviewRequired: false, autoEdit: false };
-		}
+	if (isHostile(raw)) {
+		return { ok: false, disabled: false, triggered: false, blocked: true, reason: 'hostile or secret pattern blocked', tier: 0, scope: null, ownerReviewRequired: false, autoEdit: false };
 	}
 
 	const structured = INLINE_STRUCTURED_RE.exec(raw) || STRUCTURED_PREF_RE.exec(raw);
@@ -93,10 +103,17 @@ function normKey(s) {
 	return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
-export function auditPreferences(entries = []) {
+export function auditPreferences(entries = [], opts = {}) {
+	if (isShiftLeftDisabled(opts.root)) {
+		return { deduped: [], duplicatesRemoved: 0, escalations: [], autoEdits: 0, blocked: 0, disabled: true };
+	}
 	const byKey = new Map();
 	let duplicatesRemoved = 0;
+	let blocked = 0;
 	for (const entry of Array.isArray(entries) ? entries : []) {
+		if (!entry || typeof entry !== 'object') { blocked += 1; continue; }
+		const text = `${entry.scope ?? ''}\n${entry.trigger ?? ''}\n${entry.action ?? ''}`;
+		if (Buffer.byteLength(text, 'utf8') > MAX_INPUT_BYTES || isHostile(text)) { blocked += 1; continue; }
 		const scope = ['personal', 'project', 'portable'].includes(String(entry.scope || '').toLowerCase())
 			? String(entry.scope).toLowerCase()
 			: 'project';
@@ -127,14 +144,52 @@ export function auditPreferences(entries = []) {
 		deduped.push(row);
 		if (row.escalateToGuard) escalations.push(row);
 	}
-	return { deduped, duplicatesRemoved, escalations, autoEdits: 0 };
+	return { deduped, duplicatesRemoved, escalations, autoEdits: 0, blocked, disabled: false };
+}
+
+function hasSymlinkAncestor(target) {
+	const abs = path.resolve(target);
+	const parsed = path.parse(abs);
+	let cur = parsed.root;
+	for (const part of abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean)) {
+		cur = path.join(cur, part);
+		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
+		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+		if (!st) return false;
+		if (st.isSymbolicLink()) return true;
+	}
+	return false;
+}
+
+function assertSafeRegularFile(file, maxBytes) {
+	const st = fs.lstatSync(file);
+	if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) throw new Error('not a plain single-link regular file');
+	if (st.size > maxBytes) throw new Error(`file exceeds ${maxBytes} byte cap`);
+	let fd = null;
+	try {
+		fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+		const fst = fs.fstatSync(fd);
+		if (!fst.isFile() || fst.nlink !== 1 || fst.size > maxBytes || fst.dev !== st.dev || fst.ino !== st.ino) throw new Error('file changed or is not a plain regular file');
+		const buf = Buffer.alloc(fst.size);
+		let off = 0;
+		while (off < fst.size) {
+			const n = fs.readSync(fd, buf, off, fst.size - off, off);
+			if (n <= 0) break;
+			off += n;
+		}
+		return buf.subarray(0, off).toString('utf8');
+	} finally {
+		if (fd !== null) fs.closeSync(fd);
+	}
 }
 
 export function emitShiftLeftShadow(dir, payload = {}) {
 	try {
 		if (!dir) return { ok: false, skipped: true };
 		const memDir = path.join(path.resolve(dir), 'kit-memory');
+		if (hasSymlinkAncestor(memDir)) return { ok: false, error: 'unsafe shadow path' };
 		fs.mkdirSync(memDir, { recursive: true });
+		if (hasSymlinkAncestor(memDir)) return { ok: false, error: 'unsafe shadow path' };
 		const outPath = path.join(memDir, `${SHADOW_NAME}.jsonl`);
 		if (fs.existsSync(outPath)) {
 			const st = fs.lstatSync(outPath);
@@ -172,9 +227,20 @@ function main() {
 	}
 	const auditAt = args.indexOf('--audit');
 	if (auditAt >= 0 && args[auditAt + 1]) {
-		const list = JSON.parse(fs.readFileSync(args[auditAt + 1], 'utf8'));
-		const res = auditPreferences(list);
-		console.log(asJson ? JSON.stringify(res) : `shift-left audit: ${res.deduped.length} unique, ${res.duplicatesRemoved} dupes, ${res.escalations.length} escalations`);
+		if (isShiftLeftDisabled(process.cwd())) {
+			console.log(asJson ? JSON.stringify({ ok: true, disabled: true }) : 'shift-left audit: disabled');
+			return;
+		}
+		let list;
+		try {
+			list = JSON.parse(assertSafeRegularFile(args[auditAt + 1], MAX_AUDIT_FILE_BYTES));
+		} catch (err) {
+			console.error(`shift-left audit refused: ${(err && err.message) || err}`);
+			process.exitCode = 1;
+			return;
+		}
+		const res = auditPreferences(list, { root: process.cwd() });
+		console.log(asJson ? JSON.stringify(res) : `shift-left audit: ${res.deduped.length} unique, ${res.duplicatesRemoved} dupes, ${res.escalations.length} escalations, ${res.blocked} blocked`);
 		return;
 	}
 	console.error('usage: node user/kit-tools/shift-left-check.mjs --check "<text>" | --audit <file.json> [--json]');

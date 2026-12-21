@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { hasSymlinkAncestor, signMemoryRow, verifyMemoryRow } from './contracts.mjs';
-import { assertSafeRegularFile, MemorySecurityError, serializeCardRow, validateCardRow } from './memory-core.mjs';
+import { assertSafeRegularFile, MemorySecurityError, renameWithRetry, serializeCardRow, validateCardRow } from './memory-core.mjs';
 
 export const SHARD_MAX_BYTES = 262144; // 256 KB
 export const OVERFLOW_RATIO = 0.8;
@@ -23,17 +23,25 @@ const FENCED_PATH_RE = /^(?:\/(?:opt|srv|var|cygdrive)\/|\/mnt\/[a-zA-Z]\/|smb:\
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
 const SHA40 = /^[0-9a-f]{40}$/;
 const SHA8 = /^[0-9a-f]{8}$/;
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
+// `**/` matches zero or more leading directories, so `**/foo` matches a root-level `foo`. Windows paths compare
+// case-insensitively, so a shard glob cannot be dodged by changing the case of a path there.
 function globToRegExp(glob) {
 	const escaped = String(glob || '')
 		.replace(/\\/g, '/')
 		.replace(/[.+^${}()|[\]]/g, '\\$&')
+		.replace(/\*\*\//g, '__GLOBSTARSLASH__')
 		.replace(/\*\*/g, '__GLOBSTAR__')
 		.replace(/\*/g, '[^/]*')
 		.replace(/\?/g, '[^/]')
+		.replace(/__GLOBSTARSLASH__/g, '(?:.*/)?')
 		.replace(/__GLOBSTAR__/g, '.*');
-	return new RegExp(`^${escaped}$`);
+	return new RegExp(`^${escaped}$`, process.platform === 'win32' ? 'i' : '');
 }
+
+// In-process memo of shard files already hashed against their signed blob SHA: path -> { size, mtimeMs, ino, sha }.
+const VERIFIED_SHARD_STATS = new Map();
 
 export function loadShardsConfig(configPath) {
 	const abs = path.resolve(configPath);
@@ -70,7 +78,11 @@ export function classifySubject(inputPath, shardsConfig) {
 	const raw = String(inputPath || '');
 	const preStrip = raw.replace(INVISIBLE_RE, '');
 	const nfkc = preStrip.normalize('NFKC');
-	const cleaned = nfkc.replace(INVISIBLE_RE, '').trim();
+	const unTrimmed = nfkc.replace(INVISIBLE_RE, '');
+	if (CONTROL_CHAR_RE.test(unTrimmed)) {
+		return { fenced: true, shard: null, normalized: unTrimmed.replace(/[\x00-\x1f\x7f]/g, ''), reason: 'control_char_fenced' };
+	}
+	const cleaned = unTrimmed.trim();
 
 	if (!cleaned || FENCED_PATH_RE.test(cleaned)) {
 		return { fenced: true, shard: null, normalized: cleaned, reason: 'path_fenced' };
@@ -200,7 +212,12 @@ export function buildKeyIndex({ shards = [], l1Cards = [], baseSha, kitBaseSha8 
 		}
 	}
 
+	const seenNames = new Set();
 	for (const s of shards) {
+		if (seenNames.has(s.name)) {
+			throw new MemorySecurityError(`duplicate shard name in index build: ${s.name}`, 'DUPLICATE_SHARD_NAME');
+		}
+		seenNames.add(s.name);
 		const st = assertSafeRegularFile(s.filePath, { maxBytes: SHARD_MAX_BYTES });
 		if (!st) continue;
 		const buf = fs.readFileSync(s.filePath);
@@ -282,17 +299,40 @@ export function writeBOffsetIndex({ commonDir, index, key, kid = 'k1' } = {}) {
 	}
 	const tmp = `${outPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
 	fs.writeFileSync(tmp, payload, { encoding: 'utf8', mode: 0o600 });
-	fs.renameSync(tmp, outPath);
+	renameWithRetry(tmp, outPath);
 	return outPath;
 }
 
-export function readBOffsetIndex({ indexPath, key, shardsDir = null } = {}) {
+/**
+ * Read and verify a signed B-Offset index.
+ *
+ * Args:
+ *     indexPath: path of base-index.<baseSha>.<kitBaseSha8>.json
+ *     key: HMAC key or key ring
+ *     shardsDir: folder holding the shard files the index names
+ *     expectedBaseSha: when given, the index must have been built for exactly this base commit
+ *     expectedKitBaseSha8: when given, the index must carry exactly this kit base id
+ *     allowEmptyShards: an index naming no shard is rejected unless this is true
+ *     stopAt: folder at which the symlink-ancestor walk stops (a system root such as macOS /var or /tmp may be a link)
+ *
+ * Returns:
+ *     { ok: true, index }
+ */
+export function readBOffsetIndex({
+	indexPath,
+	key,
+	shardsDir = null,
+	expectedBaseSha = null,
+	expectedKitBaseSha8 = null,
+	allowEmptyShards = false,
+	stopAt = null,
+} = {}) {
 	if (!key) throw new MemorySecurityError('signing key required to verify B-Offset index', 'NULL_KEY');
 	const abs = path.resolve(indexPath);
-	if (hasSymlinkAncestor(abs)) {
+	if (hasSymlinkAncestor(abs, stopAt)) {
 		throw new MemorySecurityError(`index path traverses symlink/junction: ${abs}`, 'SYMLINK_REJECTED');
 	}
-	const st = assertSafeRegularFile(abs, { maxBytes: INDEX_MAX_BYTES });
+	const st = assertSafeRegularFile(abs, { maxBytes: INDEX_MAX_BYTES, stopAt });
 	if (!st) throw new MemorySecurityError(`missing B-Offset index: ${abs}`, 'MISSING_INDEX');
 	let doc;
 	try {
@@ -303,26 +343,48 @@ export function readBOffsetIndex({ indexPath, key, shardsDir = null } = {}) {
 	if (!verifyMemoryRow(doc, key)) {
 		throw new MemorySecurityError('B-Offset index HMAC verification failed', 'INDEX_HMAC_TAMPER');
 	}
-	// Fable R2 F3: verify every L2 shard exists, <= 256 KB, and matches blob SHA-256 unconditionally.
-	if (doc.shards && typeof doc.shards === 'object' && Object.keys(doc.shards).length > 0) {
+	// The signature only proves the index was written by us; it must also be the index for the base commit the caller is on.
+	if (expectedBaseSha !== null && expectedBaseSha !== undefined) {
+		if (!SHA40.test(String(expectedBaseSha)) || String(doc.baseSha || '') !== String(expectedBaseSha)) {
+			throw new MemorySecurityError('B-Offset index baseSha does not match the expected base commit', 'INDEX_BASE_MISMATCH');
+		}
+	}
+	if (expectedKitBaseSha8 !== null && expectedKitBaseSha8 !== undefined) {
+		if (!SHA8.test(String(expectedKitBaseSha8)) || String(doc.kitBaseSha8 || '') !== String(expectedKitBaseSha8)) {
+			throw new MemorySecurityError('B-Offset index kitBaseSha8 does not match the expected kit base', 'INDEX_KIT_BASE_MISMATCH');
+		}
+	}
+	const shardEntries = doc.shards && typeof doc.shards === 'object' && !Array.isArray(doc.shards) ? Object.entries(doc.shards) : [];
+	if (shardEntries.length === 0 && allowEmptyShards !== true) {
+		throw new MemorySecurityError('B-Offset index names no shards', 'EMPTY_INDEX_SHARDS');
+	}
+	// Fable R2 F3: verify every L2 shard exists, <= 256 KB, and matches blob SHA-256. A shard whose size, mtime and inode
+	// match a file this process already hashed against the same SHA is not hashed again.
+	if (shardEntries.length > 0) {
 		if (!shardsDir) {
 			throw new MemorySecurityError('shardsDir is required to verify B-Offset index shards', 'MISSING_SHARDS_DIR');
 		}
 		const absShardsDir = path.resolve(shardsDir);
-		for (const [name, meta] of Object.entries(doc.shards)) {
+		for (const [name, meta] of shardEntries) {
 			const safeFile = path.basename(String(meta?.file || ''));
 			if (!safeFile || safeFile !== meta.file) {
 				throw new MemorySecurityError(`invalid shard filename in index: ${name}`, 'INVALID_SHARD_NAME');
 			}
 			const shardPath = path.join(absShardsDir, safeFile);
-			const sst = assertSafeRegularFile(shardPath, { maxBytes: SHARD_MAX_BYTES });
+			const sst = assertSafeRegularFile(shardPath, { maxBytes: SHARD_MAX_BYTES, stopAt });
 			if (!sst) {
 				throw new MemorySecurityError(`indexed shard missing: ${name}`, 'MISSING_SHARD');
 			}
+			const memo = VERIFIED_SHARD_STATS.get(shardPath);
+			if (memo && memo.sha === meta.blobSha256 && memo.size === sst.size && memo.mtimeMs === sst.mtimeMs && memo.ino === sst.ino) {
+				continue;
+			}
 			const actualSha = sha256Buf(fs.readFileSync(shardPath));
 			if (actualSha !== meta.blobSha256) {
+				VERIFIED_SHARD_STATS.delete(shardPath);
 				throw new MemorySecurityError(`shard ${name} blob SHA drift detected`, 'SHARD_SHA_DRIFT');
 			}
+			VERIFIED_SHARD_STATS.set(shardPath, { sha: actualSha, size: sst.size, mtimeMs: sst.mtimeMs, ino: sst.ino });
 		}
 	}
 	return { ok: true, index: doc };
@@ -348,8 +410,11 @@ export function lookupBOffsetIndex(index, { files = [], syms = [], fps = [] } = 
 }
 
 // Cold archive: append-only archive.jsonl -> archive-NNN.jsonl <= 256 KB; protects live high-sev/security/decision.
-export function archiveColdCards({ archiveDir, cards = [] } = {}) {
+export function archiveColdCards({ archiveDir, cards = [], stopAt = null } = {}) {
 	const dir = path.resolve(archiveDir);
+	if (hasSymlinkAncestor(dir, stopAt)) {
+		throw new MemorySecurityError(`archive dir traverses symlink/junction: ${dir}`, 'SYMLINK_REJECTED');
+	}
 	fs.mkdirSync(dir, { recursive: true });
 	const archivedIds = [];
 	const blockedIds = [];
@@ -367,16 +432,23 @@ export function archiveColdCards({ archiveDir, cards = [] } = {}) {
 		eligible.push(c);
 	}
 
+	// Lines are buffered per part file and each file is appended once, after every card serialized cleanly. A part file
+	// that is already over the cap (or would go over) is skipped for the next part instead of aborting the whole run.
 	let targetPath = path.join(dir, 'archive.jsonl');
 	let partNum = 0;
+	const pending = new Map();
 	const pickTarget = (addBytes) => {
 		while (true) {
 			const candidate = partNum === 0
 				? path.join(dir, 'archive.jsonl')
 				: path.join(dir, `archive-${String(partNum).padStart(3, '0')}.jsonl`);
-			const st = assertSafeRegularFile(candidate, { maxBytes: ARCHIVE_MAX_BYTES, stopAt: dir });
-			const curSize = st ? st.size : 0;
-			if (curSize + addBytes <= ARCHIVE_MAX_BYTES) return candidate;
+			let entry = pending.get(candidate);
+			if (!entry) {
+				const st = assertSafeRegularFile(candidate, { maxBytes: Number.MAX_SAFE_INTEGER, stopAt: dir });
+				entry = { size: st ? st.size : 0, lines: [] };
+				pending.set(candidate, entry);
+			}
+			if (entry.size + addBytes <= ARCHIVE_MAX_BYTES) return { candidate, entry };
 			partNum += 1;
 		}
 	};
@@ -384,9 +456,14 @@ export function archiveColdCards({ archiveDir, cards = [] } = {}) {
 	for (const c of eligible) {
 		const line = `${serializeCardRow(c)}\n`;
 		const lineBytes = Buffer.byteLength(line, 'utf8');
-		targetPath = pickTarget(lineBytes);
-		fs.appendFileSync(targetPath, line, { encoding: 'utf8', mode: 0o600 });
+		const { candidate, entry } = pickTarget(lineBytes);
+		entry.lines.push(line);
+		entry.size += lineBytes;
+		targetPath = candidate;
 		archivedIds.push(c.id);
+	}
+	for (const [file, entry] of pending) {
+		if (entry.lines.length > 0) fs.appendFileSync(file, entry.lines.join(''), { encoding: 'utf8', mode: 0o600 });
 	}
 
 	return { ok: true, archivedIds, blockedIds, archivePath: targetPath };

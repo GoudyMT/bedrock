@@ -129,7 +129,8 @@ function findGit() {
 }
 
 const ENV = {};
-for (const [k, v] of Object.entries(process.env)) if (!/^GIT_/i.test(k)) ENV[k] = v;
+// GIT_INDEX_FILE stays: git commit -a and git commit -- <path> stage into a temporary index, and the staged check must read that one.
+for (const [k, v] of Object.entries(process.env)) if (!/^GIT_/i.test(k) || /^GIT_INDEX_FILE$/i.test(k)) ENV[k] = v;
 Object.assign(ENV, { GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0', GIT_ATTR_SOURCE: EMPTY_TREE, NoDefaultCurrentDirectoryInExePath: '1' });
 const NO_PROGRAMS = ['-c', 'core.fsmonitor=false', '-c', 'core.attributesFile=', '-c', 'core.quotePath=false', '-c', 'protocol.allow=never'];
 let GIT = null;
@@ -614,7 +615,7 @@ function run(base) {
 	}
 	// A path a retest: commit names is exempt from the line rule above, never from this: the branch's net change to it.
 	if (named.size) weaken(head.slice(0, SHORT), mb.stdout.trim(), head, [...named].filter(isTest).sort(), ' (the whole branch against the base)');
-	return { findings, retests };
+	return { findings, retests, baseSha };
 }
 
 function judgeStagedPath(hasHead, p) {
@@ -671,30 +672,53 @@ function readSubject(msgFile) {
 	return '';
 }
 
-function isHookShadowMode() {
+// The shadow switch is read from a committed kit.config.json (the base of a push, HEAD of a commit), never the working
+// tree: the change under judgement cannot switch off its own check. No commit to read, or any failure, means blocking.
+function isHookShadowMode(rev) {
 	try {
-		const topRes = gitRaw(['rev-parse', '--show-toplevel']);
-		const root = topRes.status === 0 && topRes.stdout.trim() ? topRes.stdout.trim() : WORK;
-		const cfgPath = path.join(root, 'kit.config.json');
-		if (!fs.existsSync(cfgPath)) return false;
-		const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+		if (!rev) return false;
+		const raw = text(rev, 'kit.config.json');
+		if (!raw) return false;
+		const cfg = JSON.parse(raw);
 		return Boolean(cfg && cfg.testIntegrityHook === 'shadow');
 	} catch {
 		return false;
 	}
 }
 
+// A merge in progress is judged on its own side only: a test path the branch's side (HEAD) changed since the merge-base of
+// the parents may not be dropped or weakened by the merge. A path the branch did not touch comes from the other side.
+function judgeStagedMerge(mergeHeads) {
+	const mbase = gitRaw(['merge-base', '--octopus', 'HEAD', ...mergeHeads]);
+	if (mbase.status !== 0 && mbase.status !== 1) throw new CannotRun('no merge base for the merge in progress');
+	const anc = mbase.status === 0 ? mbase.stdout.trim().split('\n')[0] : null;
+	const files = git(['diff', '--cached', '--no-renames', '--name-only', '-z', 'HEAD']).split('\0').filter(Boolean).sort().filter(isTest);
+	const findings = [];
+	for (const f of files) {
+		if (anc && entry('HEAD', f) === entry(anc, f)) continue;
+		const why = judgeStagedPath(true, f);
+		if (why) findings.push(`staged ${f}: ${why} (merge in progress)`);
+	}
+	return findings;
+}
+
 function runStaged(msgFile) {
 	GIT = findGit();
 	if (!GIT) throw new CannotRun('git was not found on PATH (only absolute PATH folders outside this checkout count)');
+	const headRes = gitRaw(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
+	const hasHead = headRes.status === 0 && Boolean(headRes.stdout.trim());
+	const rev = hasHead ? 'HEAD' : null;
 	const mh = gitRaw(['rev-parse', '--git-path', 'MERGE_HEAD']);
 	if (mh.status === 0 && mh.stdout.trim()) {
 		const mhPath = path.resolve(WORK, mh.stdout.trim());
-		if (fs.existsSync(mhPath)) return { findings: [], retests: [] };
+		if (fs.existsSync(mhPath)) {
+			let heads;
+			try { heads = fs.readFileSync(mhPath, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean); } catch (e) { throw new CannotRun(`cannot read MERGE_HEAD: ${e.message}`); }
+			if (!hasHead || !heads.length || !heads.every((h) => /^[0-9a-f]{40,64}$/.test(h))) throw new CannotRun('MERGE_HEAD cannot be read');
+			return { findings: judgeStagedMerge(heads), retests: [], rev };
+		}
 	}
 	const subject = readSubject(msgFile);
-	const headRes = gitRaw(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
-	const hasHead = headRes.status === 0 && Boolean(headRes.stdout.trim());
 	const files = git(['diff', '--cached', '--no-renames', '--name-only', '-z', hasHead ? 'HEAD' : EMPTY_TREE]).split('\0').filter(Boolean).sort();
 	const testFiles = files.filter(isTest);
 	const findings = [];
@@ -704,14 +728,14 @@ function runStaged(msgFile) {
 		if (hasHead && testFiles.length) {
 			for (const [p, why] of weakenedStaged('HEAD', testFiles)) findings.push(`staged ${p}: WEAKENED_ASSERTION: ${why}`);
 		}
-		return { findings, retests: [] };
+		return { findings, retests: [], rev };
 	}
-	if (!testFiles.length) return { findings: [], retests: [] };
+	if (!testFiles.length) return { findings: [], retests: [], rev };
 	for (const f of testFiles) {
 		const why = judgeStagedPath(hasHead, f);
 		if (why) findings.push(`staged ${f}: ${why}`);
 	}
-	return { findings, retests: [] };
+	return { findings, retests: [], rev };
 }
 
 try {
@@ -721,9 +745,9 @@ try {
 	if (stagedAt >= 0) {
 		const msgFile = args[stagedAt + 1];
 		if (!msgFile) throw new CannotRun('--staged needs a commit message file');
-		const { findings } = runStaged(msgFile);
+		const { findings, rev } = runStaged(msgFile);
 		if (findings.length) {
-			if (isHookShadowMode()) {
+			if (isHookShadowMode(rev)) {
 				console.log(`test-integrity: shadow (${findings.length} finding(s), not blocking)`);
 			} else {
 				for (const f of findings) console.log(`FAIL  ${clean(f)}`);
@@ -737,13 +761,13 @@ try {
 		if (at >= 0 && !file) throw new CannotRun('--retests needs a file');
 		const base = args.filter((a, i) => a !== '--hook' && (at < 0 || (i !== at && i !== at + 1)))[0];
 		if (!base) throw new CannotRun('usage: node scripts/test-integrity.mjs <base-sha> [--retests <file>] | --staged <msg-file>');
-		const { findings, retests } = run(base);
+		const { findings, retests, baseSha } = run(base);
 		if (file) fs.writeFileSync(file, `${JSON.stringify(retests, null, 2)}\n`);
 		const summary = process.env.GITHUB_STEP_SUMMARY;
 		if (summary && retests.length) fs.appendFileSync(summary, `${retests.map((r) => label(r)).join('\n')}\n`);
 		for (const r of retests) console.log(label(r));
 		if (findings.length) {
-			if (hookMode && isHookShadowMode()) {
+			if (hookMode && isHookShadowMode(baseSha)) {
 				console.log(`test-integrity: shadow (${findings.length} finding(s), not blocking)`);
 			} else {
 				for (const f of findings) console.log(`FAIL  ${clean(f)}`);

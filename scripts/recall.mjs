@@ -638,14 +638,14 @@ export function inspectTripLatch(file) {
   }
   const text = fs.readFileSync(file, 'utf8');
   if (/[^\x09\x0a\x0d\x20-\x7e]/.test(text)) {
-    return { tripped: true, code: 'TRIP_LATCH_CORRUPT', reason: 'trip latch contains non-ASCII bytes', exitCode: 0, hookFault: false, doc: null };
+    return { tripped: true, code: 'TRIP_LATCH_CORRUPT', reason: 'trip latch contains non-ASCII bytes', exitCode: 2, hookFault: true, error: `${path.basename(file)} contains non-ASCII bytes`, doc: null };
   }
   let doc;
   try { doc = JSON.parse(text); } catch {
-    return { tripped: true, code: 'TRIP_LATCH_CORRUPT', reason: 'trip latch is not valid JSON', exitCode: 0, hookFault: false, doc: null };
+    return { tripped: true, code: 'TRIP_LATCH_CORRUPT', reason: 'trip latch is not valid JSON', exitCode: 2, hookFault: true, error: `${path.basename(file)} is not valid JSON`, doc: null };
   }
   if (!doc || typeof doc !== 'object' || typeof doc.tripped !== 'boolean') {
-    return { tripped: true, code: 'TRIP_LATCH_CORRUPT', reason: 'trip latch missing boolean tripped field', exitCode: 0, hookFault: false, doc: null };
+    return { tripped: true, code: 'TRIP_LATCH_CORRUPT', reason: 'trip latch missing boolean tripped field', exitCode: 2, hookFault: true, error: `${path.basename(file)} has no boolean tripped field`, doc: null };
   }
   if (doc.tripped === true) {
     return { tripped: true, code: String(doc.code || 'TRIP_LATCH'), reason: String(doc.reason || ''), at: String(doc.at || ''), headSha: doc.headSha || null, exitCode: 0, hookFault: false, doc };
@@ -734,6 +734,14 @@ export function liftTripLatch({ commonDir, resolution = '', note = '', isTTY = f
  */
 export function emitRecallDayCapShadowRow({ commonDir, dayCap = DAY_CAP, used = 0, planned = 0, tripCode = null, latchTripped = false, model = RECALL_MODEL, at = new Date().toISOString() } = {}) {
   if (!commonDir) return { ok: false, hookFault: false, error: 'missing commonDir' };
+  try {
+    return writeRecallDayCapShadowRow({ commonDir, dayCap, used, planned, tripCode, latchTripped, model, at });
+  } catch (e) {
+    return { ok: false, exitCode: 2, hookFault: true, error: `${RECALL_DAY_CAP_SHADOW} could not be written (${(e && e.code) || 'error'})` };
+  }
+}
+
+function writeRecallDayCapShadowRow({ commonDir, dayCap, used, planned, tripCode, latchTripped, model, at }) {
   const clean = (s, n) => String(s || '').replace(/[^\x20-\x7e]/g, '?').slice(0, n);
   const est = computeSpendUsdSync({ model, inputTokens: Math.max(0, Number(planned) || 0) * 4000, outputTokens: Math.max(0, Number(planned) || 0) * 600, cacheReadTokens: 0, cacheWriteTokens: 0 });
   const body = {
@@ -770,6 +778,11 @@ export function emitRecallDayCapShadowRow({ commonDir, dayCap = DAY_CAP, used = 
   try {
     const fst = fs.fstatSync(fd, { bigint: true });
     if (!fst.isFile() || fst.nlink !== 1n) return { ok: false, exitCode: 2, hookFault: true, bytes, error: `${RECALL_DAY_CAP_SHADOW} fstat failed` };
+    if (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino)) return { ok: false, exitCode: 2, hookFault: true, bytes, error: `${RECALL_DAY_CAP_SHADOW} changed between stat and open` };
+    if (!pre) {
+      const post = fs.lstatSync(file, { bigint: true });
+      if (post.isSymbolicLink() || post.dev !== fst.dev || post.ino !== fst.ino) return { ok: false, exitCode: 2, hookFault: true, bytes, error: `${RECALL_DAY_CAP_SHADOW} changed between create and open` };
+    }
     fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
   } finally {
     fs.closeSync(fd);
@@ -1311,17 +1324,25 @@ export async function emitRecallBuildStage(commonDir, { buildKey = 'recall', sta
   }
 }
 
-function appendOrderShadowRow(commonDir, { build = 'local', head = '', ciGreenAtRecall = false, canary = false } = {}) {
+function appendOrderShadowRow(commonDir, opts = {}) {
+  try {
+    return writeOrderShadowRow(commonDir, opts);
+  } catch (e) {
+    return { ok: false, exitCode: 2, hookFault: true, error: `${RECALL_ORDER_SHADOW} could not be written (${(e && e.code) || 'error'})` };
+  }
+}
+
+function writeOrderShadowRow(commonDir, { build = 'local', head = '', ciGreenAtRecall = false, canary = false } = {}) {
   const shadowDir = path.join(commonDir, 'shadow');
   const file = path.join(shadowDir, RECALL_ORDER_SHADOW);
-  fs.mkdirSync(shadowDir, { recursive: true });
+  if (!ensurePlainShadowDir(shadowDir)) return { ok: false, exitCode: 2, hookFault: true, error: 'shadow dir is not a plain directory' };
   let st = null;
-  try { st = fs.lstatSync(file); } catch (e) {
+  try { st = fs.lstatSync(file, { bigint: true }); } catch (e) {
     if (!e || e.code !== 'ENOENT') return { ok: false, exitCode: 2, hookFault: true, error: `order shadow stat failed (${e?.code || 'error'})` };
   }
   let linked = Boolean(st && st.isSymbolicLink());
   if (st && !linked) { try { fs.readlinkSync(file); linked = true; } catch { /* not a link */ } }
-  if (st && (linked || !st.isFile() || st.nlink !== 1)) {
+  if (st && (linked || !st.isFile() || st.nlink !== 1n)) {
     return { ok: false, exitCode: 2, hookFault: true, error: `${RECALL_ORDER_SHADOW} is a symlink, junction, non-file, or hard-linked` };
   }
   const clean = (s, n) => String(s ?? '').replace(/[^\x20-\x7e]/g, '?').slice(0, n);
@@ -1345,8 +1366,29 @@ function appendOrderShadowRow(commonDir, { build = 'local', head = '', ciGreenAt
   if (Buffer.byteLength(line, 'utf8') > 400 || /[^\x20-\x7e]/.test(line)) {
     return { ok: false, exitCode: 2, hookFault: true, error: `${RECALL_ORDER_SHADOW} row exceeds 400 B or is non-ASCII` };
   }
-  fs.appendFileSync(file, `${line}\n`, { mode: 0o600 });
+  const nof = fs.constants.O_NOFOLLOW || 0;
+  const flags = st
+    ? (fs.constants.O_APPEND | fs.constants.O_WRONLY | nof)
+    : (fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_APPEND | fs.constants.O_WRONLY | nof);
+  const fd = fs.openSync(file, flags, 0o600);
+  try {
+    const fst = fs.fstatSync(fd, { bigint: true });
+    if (!fst.isFile() || fst.nlink !== 1n) return { ok: false, exitCode: 2, hookFault: true, error: `${RECALL_ORDER_SHADOW} fstat failed` };
+    if (st && (fst.dev !== st.dev || fst.ino !== st.ino)) return { ok: false, exitCode: 2, hookFault: true, error: `${RECALL_ORDER_SHADOW} changed between stat and open` };
+    if (!st) {
+      const post = fs.lstatSync(file, { bigint: true });
+      if (post.isSymbolicLink() || post.dev !== fst.dev || post.ino !== fst.ino) return { ok: false, exitCode: 2, hookFault: true, error: `${RECALL_ORDER_SHADOW} changed between create and open` };
+    }
+    fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
   return { ok: true, file };
+}
+
+// The cache row is bound to its own fields: a hand-written or edited file does not match and is never trusted.
+function ciGreenRowSha(doc) {
+  return crypto.createHash('sha256').update(JSON.stringify({ at: doc.at, gradedTreeHash: doc.gradedTreeHash, headSha: doc.headSha })).digest('hex');
 }
 
 function readCiGreenCache(commonDir) {
@@ -1366,7 +1408,8 @@ function readCiGreenCache(commonDir) {
   }
   try {
     const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return { ok: true, doc: doc && typeof doc === 'object' ? doc : null, hookFault: false };
+    const bound = doc && typeof doc === 'object' && typeof doc.rowSha256 === 'string' && doc.rowSha256 === ciGreenRowSha(doc);
+    return { ok: true, doc: bound ? doc : null, hookFault: false };
   } catch {
     return { ok: true, doc: null, hookFault: false };
   }
@@ -1377,7 +1420,8 @@ function writeCiGreenCache(commonDir, { gradedTreeHash, headSha, nowMs }) {
   const file = path.join(commonDir, CI_GREEN_CACHE_FILE);
   const existing = readCiGreenCache(commonDir);
   if (existing.hookFault) throw Object.assign(new Error(existing.error), { exitCode: 2, hookFault: true });
-  const payload = `${JSON.stringify({ gradedTreeHash, headSha, at: nowMs })}\n`;
+  const row = { gradedTreeHash, headSha, at: nowMs };
+  const payload = `${JSON.stringify({ ...row, rowSha256: ciGreenRowSha(row) })}\n`;
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
     fs.writeFileSync(tmp, payload, { flag: 'wx', mode: 0o600 });
@@ -1413,8 +1457,12 @@ export function checkHeadCiGreenForRecall({
   let green = false;
   let reusedGreenTree = false;
   let detail = 'head CI is not green';
+  // A check that finished red is an answer, not a gap: the cached green tree never overrides it.
+  const RED_CONCLUSIONS = new Set(['failure', 'cancelled', 'timed_out']);
+  let explicitRed = false;
   if (ciStatus && typeof ciStatus === 'object') {
     green = ciStatus.green === true;
+    explicitRed = RED_CONCLUSIONS.has(String(ciStatus.conclusion || '').toLowerCase());
     detail = ciStatus.conclusion ? `head CI conclusion=${ciStatus.conclusion}` : detail;
   } else {
     const exec = typeof run === 'function' ? run : ((cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 15000, windowsHide: true, ...opts }));
@@ -1437,6 +1485,7 @@ export function checkHeadCiGreenForRecall({
         const hasKitTestsSuccess = completed.some((x) => /kit-tests/i.test(String(x.name || '')) && x.conclusion === 'success');
         const anyBad = runs.some((x) => x && (x.status !== 'completed' || (x.conclusion !== 'success' && x.conclusion !== 'skipped' && x.conclusion !== 'neutral')));
         green = hasKitTestsSuccess && !anyBad;
+        explicitRed = runs.some((x) => x && RED_CONCLUSIONS.has(String(x.conclusion || '').toLowerCase()));
         if (!green) detail = `head CI checks not green for ${headSha.slice(0, 7)}`;
       } catch {
         green = false;
@@ -1454,7 +1503,7 @@ export function checkHeadCiGreenForRecall({
     } catch (e) {
       if (e && e.hookFault) return { ok: false, ciGreenAtRecall: false, code: 'CI_CACHE_FAULT', exitCode: 2, hookFault: true, error: e.message };
     }
-  } else if (!green && hasTreeHash && commonDir) {
+  } else if (!green && !explicitRed && hasTreeHash && commonDir) {
     const cached = readCiGreenCache(commonDir);
     if (cached.hookFault) {
       return { ok: false, ciGreenAtRecall: false, code: 'CI_CACHE_FAULT', exitCode: 2, hookFault: true, error: cached.error };

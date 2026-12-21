@@ -319,6 +319,31 @@ function ciParity(root, given, asJson) {
 
 const RECEIPTS_MAX_BYTES = 1048576;
 
+// Before an append would near the size cap (which makes the file unreadable, a fault for every later check), the oldest
+// rows are dropped, byte for byte, so the newest rows and their signatures stay as written. The file is replaced whole.
+function compactReceipts(file, incomingBytes) {
+	let size;
+	try { size = fs.statSync(file).size; } catch (e) { if (e.code === 'ENOENT') return; throw e; }
+	if (size + incomingBytes <= RECEIPTS_MAX_BYTES * 0.75) return;
+	const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter((l) => l.trim());
+	const kept = [];
+	let total = incomingBytes;
+	for (let i = lines.length - 1; i >= 0; i -= 1) {
+		const n = Buffer.byteLength(lines[i]) + 1;
+		if (total + n > RECEIPTS_MAX_BYTES * 0.5) break;
+		kept.unshift(lines[i]);
+		total += n;
+	}
+	const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+	try {
+		fs.writeFileSync(tmp, kept.length ? `${kept.join('\n')}\n` : '', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+		fs.renameSync(tmp, file);
+	} catch (e) {
+		try { fs.unlinkSync(tmp); } catch { /* no temp file was made */ }
+		throw e;
+	}
+}
+
 function resolveTrustedBase(root, baseRef) {
 	if (/^[0-9a-f]{40}$/i.test(String(baseRef || ''))) return String(baseRef);
 	if (baseRef) {
@@ -429,11 +454,11 @@ export function memoryPreCommitCheck({ root, baseSha = null, staged = true, ack 
 		const diffArgs = staged
 			? ['diff', '--cached', '--name-only', '--diff-filter=ACMR']
 			: ['diff', '--name-only', '--diff-filter=ACMR', `${resolvedBase}...HEAD`];
-		const diffRes = read(root, diffArgs);
+		const diffRes = read(root, [...diffArgs, '-z']);
 		if (diffRes.status !== 0) {
 			return { ok: false, killed: false, exitCode: 2, hookFault: true, bytes: 0, text: '', matched: [], late: false, error: String(diffRes.stderr || 'git diff failed').trim() };
 		}
-		const files = diffRes.stdout.split(/\r?\n/).map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean);
+		const files = diffRes.stdout.split('\0').filter(Boolean);
 		if (files.length === 0) {
 			return { ok: true, killed: false, exitCode: 0, hookFault: false, bytes: 0, text: '', matched: [], late: false };
 		}
@@ -444,27 +469,41 @@ export function memoryPreCommitCheck({ root, baseSha = null, staged = true, ack 
 			return { ok: true, killed: false, exitCode: 0, hookFault: false, bytes: 0, text: '', matched: [], late: false };
 		}
 		const delivery = formatDelivery(ranked, { stage: 'preCommit' });
+		// One listing of the index (or of HEAD) gives every blob id at once; a per-file lookup would spawn git once per file.
+		const listing = staged ? read(root, ['ls-files', '--stage', '-z']) : read(root, ['ls-tree', '-r', '-z', '--full-tree', 'HEAD']);
+		if (listing.status !== 0) {
+			return { ok: false, killed: false, exitCode: 2, hookFault: true, bytes: 0, text: '', matched: [], late: false, error: String(listing.stderr || 'git blob listing failed').trim() };
+		}
+		const wanted = new Set(files);
 		const blobMap = {};
-		for (const f of files) {
-			const spec = staged ? `:${f}` : `HEAD:${f}`;
-			const b = read(root, ['rev-parse', '--verify', '--quiet', spec]);
-			if (b.status === 0 && b.stdout.trim()) blobMap[f] = b.stdout.trim();
+		for (const entry of listing.stdout.split('\0')) {
+			const m = staged ? /^\d+ ([0-9a-f]+) 0\t([\s\S]+)$/.exec(entry) : /^\d+ \w+ ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
+			if (m && wanted.has(m[2])) blobMap[m[2]] = m[1];
 		}
 		const blobRaw = Object.keys(blobMap).sort().map((f) => `${f}:${blobMap[f]}`).join('\n');
 		const blobHash = crypto.createHash('sha256').update(blobRaw).digest('hex');
 		const ackSet = new Set((Array.isArray(ack) ? ack : []).map((s) => String(s).trim()).filter(Boolean));
 		const matched = ranked.map((r) => ({ id: r.card.id, sev: r.card.sev ?? 1, score: r.score }));
 
-		// Inspect existing receipts for current blob acks vs stale prior blob acks (late:true).
+		// Inspect existing receipts for current blob acks vs stale prior blob acks (late:true). With the signing key here, an
+		// ack row that is malformed or whose HMAC does not verify is a forgery: the check fails closed (exit 2).
+		const key = readRedRunKey([root, common.commonDir], { claudeHome: claudeHome || undefined });
 		const ackedForBlob = new Set();
 		const ackedPriorBlob = new Set();
-		for (const row of loaded.rows) {
-			if (row.kind !== 'mem:ack' || typeof row.cardId !== 'string') continue;
+		for (let i = 0; i < loaded.rows.length; i += 1) {
+			const row = loaded.rows[i];
+			if (row.kind !== 'mem:ack') continue;
+			if (key) {
+				const shape = validateMemoryOutcomeRow(row);
+				if (!shape.ok || !verifyMemoryRow(row, key)) {
+					return { ok: false, killed: false, exitCode: 2, hookFault: true, bytes: 0, text: '', matched: [], late: false, error: `receipts.jsonl row ${i}: mem:ack row failed verification${shape.ok ? ' (hmac)' : `: ${shape.errors.join('; ')}`}` };
+				}
+			}
+			if (typeof row.cardId !== 'string') continue;
 			if (row.outcome === blobHash) ackedForBlob.add(row.cardId);
 			else ackedPriorBlob.add(row.cardId);
 		}
 		let late = false;
-		const key = readRedRunKey([root, common.commonDir], { claudeHome: claudeHome || undefined });
 		const memDir = path.join(path.resolve(common.commonDir), 'kit-memory');
 		const receiptsPath = path.join(memDir, 'receipts.jsonl');
 		const unacked = [];
@@ -482,7 +521,9 @@ export function memoryPreCommitCheck({ root, baseSha = null, staged = true, ack 
 					bytes: delivery.bytes,
 				};
 				const row = key ? signMemoryRow(baseRow, key, 'k1') : baseRow;
-				fs.appendFileSync(receiptsPath, `${JSON.stringify(row)}\n`, { encoding: 'utf8', mode: 0o600 });
+				const rowLine = `${JSON.stringify(row)}\n`;
+				compactReceipts(receiptsPath, Buffer.byteLength(rowLine));
+				fs.appendFileSync(receiptsPath, rowLine, { encoding: 'utf8', mode: 0o600 });
 				ackedForBlob.add(m.id);
 				continue;
 			}

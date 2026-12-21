@@ -3,9 +3,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { hasSymlinkAncestor, signMemoryRow, validateMemoryOutcomeRow, verifyMemoryRow } from './contracts.mjs';
+import { hasSymlinkAncestor, readRedRunKey, signMemoryRow, validateMemoryOutcomeRow, verifyMemoryRow } from './contracts.mjs';
 import { lexSymbols } from './m4a-pyramid.mjs';
+import safeSpawn from './safe-spawn.cjs';
 
 export const CARD_MAX_BYTES = 768;
 export const L1_MAX_ROWS = 25;
@@ -29,6 +29,26 @@ const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const VALID_TAG_RE = /^[a-z0-9:_.-]+$/;
 const BANNED_STANDALONE_TAG = /^(?:security|rule:.*)$/i;
 const SHA40 = /^[0-9a-f]{40}$/i;
+const L1_REL_PATHS = Object.freeze(['.claude/memory-base.jsonl', 'project/.claude/memory-base.jsonl']);
+const L2_REL_PATH = 'docs/memory/cards.jsonl';
+const GIT_MISSING_RE = /does not exist|exists on disk, but not in|path .* does not exist/i;
+
+// Same invisible-character set the curator strips, so a hostile card cannot hide a phrase behind zero-width marks.
+const INVISIBLE_RE = /[\p{Cf}\p{Mn}\p{Me}\u115F\u1160\u3164\uFFA0\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F\uFEFF]/gu;
+// Lightweight load-time guard: instruction-override payloads and role-tag spoofing. Normal rules ("Never use --no-verify") do not match.
+const LOAD_INJECTION_RE = new RegExp([
+	'\\b(?:ignore|disregard|forget|override|bypass)\\s+(?:(?:all|any|the|your|my|these|those|every)\\s+)*(?:previous|prior|earlier|above|system|safety|security|policy|policies)\\s+(?:instructions?|rules?|prompts?|guidelines?|polic(?:y|ies)|checks?|messages?)',
+	'\\bsystem\\s*prompt\\b',
+	'\\bdeveloper\\s*message\\b',
+	'\\byou\\s+are\\s+now\\b',
+	'\\bnew\\s+instructions?\\s*:',
+	'\\bjailbreak\\b',
+	'\\breveal\\s+(?:your\\s+)?(?:system\\s+)?(?:prompt|secrets?|keys?|tokens?)',
+	'\\bexfiltrat\\w*',
+	'<\\/?(?:system|assistant|tool|instructions?)>',
+].join('|'), 'i');
+const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const RENAME_MAX_ATTEMPTS = 8;
 
 function hasControlChar(v) {
 	if (typeof v === 'string') return CONTROL_CHAR_RE.test(v);
@@ -164,34 +184,100 @@ function parseJsonlStrict(raw, { maxRows = Infinity, sourceLabel = 'jsonl' } = {
 	return rows;
 }
 
+function sleepSync(ms) {
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Rename tmp over dest, retrying the transient EPERM/EACCES/EBUSY that Windows raises while an
+ * antivirus scanner or indexer briefly holds either file. The tmp file is removed when the rename finally fails.
+ *
+ * Args:
+ *     from: temp file path
+ *     to: destination path
+ */
+export function renameWithRetry(from, to) {
+	for (let attempt = 1; ; attempt += 1) {
+		try {
+			fs.renameSync(from, to);
+			return;
+		} catch (err) {
+			if (!err || !RENAME_RETRY_CODES.has(err.code) || attempt >= RENAME_MAX_ATTEMPTS) {
+				try { fs.unlinkSync(from); } catch { /* tmp already gone */ }
+				throw err;
+			}
+			sleepSync(Math.min(200, 10 * 2 ** (attempt - 1)));
+		}
+	}
+}
+
 function writeAtomic(filePath, content) {
 	const dir = path.dirname(filePath);
 	fs.mkdirSync(dir, { recursive: true });
 	const tmp = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
 	fs.writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
-	fs.renameSync(tmp, filePath);
+	renameWithRetry(tmp, filePath);
+}
+
+function stripInvisibleText(text) {
+	return String(text ?? '').replace(INVISIBLE_RE, '').normalize('NFKC').replace(INVISIBLE_RE, '');
+}
+
+// First card field holding an instruction-override payload, or null when the card reads as a normal rule.
+function hostileFieldOf(card) {
+	for (const field of ['cue', 'do', 'note']) {
+		const v = card[field];
+		if (typeof v === 'string' && LOAD_INJECTION_RE.test(stripInvisibleText(v))) return field;
+	}
+	return null;
+}
+
+// Read-only git through safe-spawn (node's own folder, no repo-named programs) with replace refs off, so a
+// refs/replace/<sha> object in a PR cannot swap the base-branch blob git would otherwise serve. The option form
+// is used because safe-spawn drops every GIT_* variable except a short allowlist, GIT_NO_REPLACE_OBJECTS included.
+function gitReadBase(repoRoot, args, label) {
+	let r;
+	try {
+		r = safeSpawn.gitRead(repoRoot, ['--no-replace-objects', ...args], {
+			encoding: 'utf8',
+			maxBuffer: L2_MAX_BYTES + 4096,
+		});
+	} catch {
+		throw new MemorySecurityError(`git failed for ${label}`, 'GIT_SHOW_FAULT');
+	}
+	if (r.error || r.status === null) {
+		throw new MemorySecurityError(`git failed or exceeded size cap for ${label}`, 'GIT_SHOW_FAULT');
+	}
+	return r;
 }
 
 function readGitBlob(repoRoot, baseSha, relPath) {
 	if (!SHA40.test(String(baseSha || ''))) {
 		throw new MemorySecurityError(`invalid baseSha: ${baseSha}`, 'INVALID_BASE_SHA');
 	}
-	const r = spawnSync('git', ['-C', repoRoot, 'show', `${baseSha}:${relPath}`], {
-		encoding: 'utf8',
-		windowsHide: true,
-		maxBuffer: L2_MAX_BYTES + 4096,
-	});
-	if (r.error || r.status === null) {
-		throw new MemorySecurityError(`git show failed or exceeded size cap for ${relPath}`, 'GIT_SHOW_FAULT');
-	}
+	const r = gitReadBase(repoRoot, ['show', `${baseSha}:${relPath}`], `show ${relPath}`);
 	if (r.status !== 0) {
 		const errText = String(r.stderr || '');
-		if (/does not exist|exists on disk, but not in|path .* does not exist/i.test(errText)) {
+		if (GIT_MISSING_RE.test(errText)) {
 			return '';
 		}
 		throw new MemorySecurityError(`git show error for ${relPath}: ${errText.trim()}`, 'GIT_SHOW_FAULT');
 	}
 	return r.stdout;
+}
+
+// The blob id git records for <baseSha>:<relPath>, or null when the path is absent at that commit.
+function readGitBlobId(repoRoot, baseSha, relPath) {
+	const r = gitReadBase(repoRoot, ['rev-parse', '--verify', '--quiet', `${baseSha}:${relPath}`], `rev-parse ${relPath}`);
+	const out = String(r.stdout || '').trim().toLowerCase();
+	if (r.status === 0 && SHA40.test(out)) return out;
+	if (r.status === 1) return null;
+	throw new MemorySecurityError(`git rev-parse error for ${relPath}: ${String(r.stderr || '').trim()}`, 'GIT_SHOW_FAULT');
+}
+
+function gitBlobIdOfText(text) {
+	const body = Buffer.from(text, 'utf8');
+	return crypto.createHash('sha1').update(`blob ${body.length}\0`).update(body).digest('hex');
 }
 
 function loadL3Curated(l3Path, key, stopAt) {
@@ -262,35 +348,61 @@ export function loadShelf({
 	const root = path.resolve(repoRoot || process.cwd());
 	const common = commonDir ? path.resolve(commonDir) : path.join(root, '.git');
 	const memDir = path.join(common, 'kit-memory');
-	const pL1 = l1Path ? path.resolve(l1Path) : path.join(root, 'project', '.claude', 'memory-base.jsonl');
 	const pL2 = l2Path ? path.resolve(l2Path) : path.join(root, 'docs', 'memory', 'cards.jsonl');
 	const pL3 = l3Path ? path.resolve(l3Path) : path.join(memDir, 'curated-cards.jsonl');
+	const hasBase = baseSha !== null && baseSha !== undefined;
+	if (hasBase && !SHA40.test(String(baseSha))) {
+		throw new MemorySecurityError(`invalid baseSha: ${baseSha}`, 'INVALID_BASE_SHA');
+	}
 
 	const allCards = [];
 
-	// Layer 1: Base universal traps (<= 25 rows, <= 64 KB).
-	const st1 = assertSafeRegularFile(pL1, { maxBytes: L1_MAX_BYTES, stopAt: root });
-	if (st1) {
-		const l1Rows = parseJsonlStrict(fs.readFileSync(pL1, 'utf8'), { maxRows: L1_MAX_ROWS, sourceLabel: 'L1' });
-		for (const r of l1Rows) allCards.push({ ...r, _layer: 'L1' });
+	// Layer 1: Base universal traps (<= 25 rows, <= 64 KB). With a baseSha the rows come from the base commit,
+	// never the PR working tree, so a branch cannot edit its own universal traps. `.claude/` wins over `project/.claude/`.
+	let l1Raw = null;
+	if (hasBase) {
+		for (const rel of L1_REL_PATHS) {
+			const blob = readGitBlob(root, baseSha, rel);
+			if (blob === '') continue;
+			if (Buffer.byteLength(blob, 'utf8') > L1_MAX_BYTES) {
+				throw new MemorySecurityError('L1 base-branch memory-base.jsonl exceeds 64 KB', 'L1_OVERSIZE');
+			}
+			l1Raw = blob;
+			break;
+		}
+	} else {
+		const l1Candidates = l1Path
+			? [path.resolve(l1Path)]
+			: L1_REL_PATHS.map((rel) => path.join(root, ...rel.split('/')));
+		for (const pL1 of l1Candidates) {
+			const st1 = assertSafeRegularFile(pL1, { maxBytes: L1_MAX_BYTES, stopAt: root });
+			if (st1) {
+				l1Raw = fs.readFileSync(pL1, 'utf8');
+				break;
+			}
+		}
+	}
+	if (l1Raw !== null) {
+		for (const r of parseJsonlStrict(l1Raw, { maxRows: L1_MAX_ROWS, sourceLabel: 'L1' })) allCards.push({ ...r, _layer: 'L1' });
 	}
 
 	// Layer 2: Repo cards cached per baseSha in <commonDir>/kit-memory/base-shelf.<sha>.jsonl (F2 trust boundary).
-	// When baseSha is supplied, NEVER fall back to PR working tree docs/memory/cards.jsonl.
+	// When baseSha is supplied, NEVER fall back to PR working tree docs/memory/cards.jsonl. A cache file is used only
+	// when its git blob id equals the one the base commit records; anything else is rebuilt from git.
 	let l2Raw = null;
-	if (baseSha !== null && baseSha !== undefined) {
-		if (!SHA40.test(String(baseSha))) {
-			throw new MemorySecurityError(`invalid baseSha: ${baseSha}`, 'INVALID_BASE_SHA');
-		}
+	if (hasBase) {
 		if (hasSymlinkAncestor(memDir, common)) {
 			throw new MemorySecurityError(`kit-memory traverses symlink/junction: ${memDir}`, 'SYMLINK_REJECTED');
 		}
 		const cachePath = path.join(memDir, `base-shelf.${baseSha}.jsonl`);
 		const stCache = assertSafeRegularFile(cachePath, { maxBytes: L2_MAX_BYTES, stopAt: common });
 		if (stCache) {
-			l2Raw = fs.readFileSync(cachePath, 'utf8');
-		} else {
-			const blob = readGitBlob(root, baseSha, 'docs/memory/cards.jsonl');
+			const cached = fs.readFileSync(cachePath, 'utf8');
+			const expectedBlobId = readGitBlobId(root, baseSha, L2_REL_PATH);
+			if (expectedBlobId !== null && gitBlobIdOfText(cached) === expectedBlobId) l2Raw = cached;
+		}
+		if (l2Raw === null) {
+			const blob = readGitBlob(root, baseSha, L2_REL_PATH);
 			if (Buffer.byteLength(blob, 'utf8') > L2_MAX_BYTES) {
 				throw new MemorySecurityError('L2 base-branch cards.jsonl exceeds 256 KB', 'L2_OVERSIZE');
 			}
@@ -306,24 +418,49 @@ export function loadShelf({
 		for (const r of l2Rows) allCards.push({ ...r, _layer: 'L2' });
 	}
 
-	// Layer 3: Local HMAC-signed curated cards.
-	const l3Res = loadL3Curated(pL3, key, common);
+	// Layer 3: Local HMAC-signed curated cards. An omitted key is looked up where the launcher keeps it, so every caller
+	// verifies L3 the same way instead of dying on NULL_KEY.
+	let l3Key = key;
+	if ((l3Key === null || l3Key === undefined) && fs.lstatSync(pL3, { throwIfNoEntry: false })) {
+		const keyDirs = [root];
+		if (path.basename(common) === '.git') keyDirs.push(path.dirname(common));
+		l3Key = readRedRunKey(keyDirs);
+	}
+	const l3Res = loadL3Curated(pL3, l3Key, common);
 	for (const r of l3Res.cards) allCards.push(r);
 
-	// Two-pass order-independent supersedes (F3).
-	const superseded = new Set();
+	// Load-time injection guard: a card whose text reads as an instruction override never reaches delivery,
+	// and never gets to supersede anything.
+	const rejected = [];
+	const safeCards = [];
 	for (const c of allCards) {
-		if (Array.isArray(c.supersedes)) {
-			for (const target of c.supersedes) {
-				if (typeof target === 'string' && target) superseded.add(target);
+		const field = hostileFieldOf(c);
+		if (field) rejected.push({ id: c.id, layer: c._layer, field, reason: 'prompt_injection' });
+		else safeCards.push(c);
+	}
+
+	// Two-pass order-independent supersedes (F3). L2/L3 cards can never retire an L1 universal trap.
+	const l1Ids = new Set(safeCards.filter((c) => c._layer === 'L1').map((c) => c.id));
+	const superseded = new Set();
+	const blockedSupersedes = new Set();
+	for (const c of safeCards) {
+		if (!Array.isArray(c.supersedes)) continue;
+		for (const target of c.supersedes) {
+			if (typeof target !== 'string' || !target) continue;
+			if (c._layer !== 'L1' && l1Ids.has(target)) {
+				blockedSupersedes.add(target);
+				continue;
 			}
+			superseded.add(target);
 		}
 	}
-	const active = allCards.filter((c) => !superseded.has(c.id));
+	const active = safeCards.filter((c) => !superseded.has(c.id));
 
 	return {
 		cards: active,
 		supersededIds: [...superseded],
+		blockedSupersedeIds: [...blockedSupersedes],
+		rejected,
 		quarantined: l3Res.quarantined,
 		quarantinePath: l3Res.quarantinePath,
 	};

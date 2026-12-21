@@ -177,13 +177,26 @@ function readState(d) {
 	return s;
 }
 
+// The commit the shelf is trusted from: the merge-base of HEAD with the default branch (the remote's first), or '' when
+// there is none, so the shelf is never read from the working tree or from the branch's own commits.
+function trustedBase(root) {
+	for (const ref of ['origin/main', 'main', 'origin/master', 'master']) {
+		const r = spawnSync('git', ['-C', root, '-c', 'core.fsmonitor=false', 'merge-base', 'HEAD', ref], { encoding: 'utf8', timeout: 60000, windowsHide: true, cwd: path.dirname(process.execPath), env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' } });
+		const sha = r.status === 0 ? r.stdout.trim() : '';
+		if (/^[0-9a-f]{40}$/i.test(sha)) return sha;
+	}
+	return '';
+}
+
 // Stage-1 active memory delivery for ci-fix CLI (<= 900 B, +0 B on cold/miss, 0 B when killed, exit 2 on tamper).
 export function deliverCiFixMemory({ root, commonDir, files = [], fps = [], text = '', claudeHome = null, seenIds = null, sessionBytesUsed = 0 } = {}) {
 	if (!root) return { text: '', bytes: 0, delivered: [] };
 	if (isMemoryKilled({ repoRoot: root, claudeHome })) {
 		return { text: '', bytes: 0, delivered: [] };
 	}
-	const shelf = loadShelf({ repoRoot: root, commonDir });
+	const baseSha = trustedBase(root);
+	if (!baseSha) return { text: '', bytes: 0, delivered: [] };
+	const shelf = loadShelf({ repoRoot: root, commonDir, baseSha });
 	const ranked = rankCards(shelf.cards, { files, fps, text });
 	return formatDelivery(ranked, { stage: 'cli', seenIds, sessionBytesUsed });
 }

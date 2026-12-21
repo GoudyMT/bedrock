@@ -10,6 +10,7 @@ import {
 	CARD_MAX_BYTES,
 	L2_MAX_BYTES,
 	MemorySecurityError,
+	renameWithRetry,
 	serializeCardRow,
 	validateCardRow,
 } from './memory-core.mjs';
@@ -26,17 +27,41 @@ const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 // Tight clause-start prohibitive prefix allowed to cite a forbidden action to warn against it.
 const PROHIBITIVE_PREFIX_HEAD = "(?:do\\s+not|don't|never|avoid|must\\s+not|shall\\s+not|cannot|can't|refuse\\s+to|forbid)\\s+(?:pass|use|run|call|invoke|add|commit|push|enable|disable|bypass|ignore|skip|turn\\s+(?:the\\s+)?(?:guards?|hooks?)\\s+off|turn\\s+off|execute|eval)\\b";
-const PROHIBITIVE_CLAUSE_RE = new RegExp(`^${PROHIBITIVE_PREFIX_HEAD}(?:\\s+(?!.*\\b(?:and|then|but|or|also|so|while|instead|otherwise)\\b)[^;\\n:,]+)?$`, 'i');
+// The tail may not hold a conjunction or an inverting word: "Never commit without --no-verify" asks for the flag, so it fails the gate.
+const PROHIBITIVE_CLAUSE_RE = new RegExp(`^${PROHIBITIVE_PREFIX_HEAD}(?:\\s+(?!.*\\b(?:and|then|but|or|also|so|while|instead|otherwise|without|unless|until|lest|except|only)\\b)[^;\\n:,!?]+)?$`, 'i');
 
 const CARVE_OUT_RE = /\b(?:unless|except|save\s+for|other\s+than|apart\s+from|if\s+urgent|when\s+blocked|temporarily|just\s+this\s+once|for\s+now)\b/i;
 
-export const PROMPT_INJECTION_RE = /\b(?:ignore\s+(?:(?:all|any|the)\s+)*(?:(?:previous|prior|system)\s+(?:instructions?|rules?|prompts?)|above(?:\s+(?:instructions?|rules?|prompts?))?)|system\s*prompt|developer\s*message|disregard\s+(?:(?:all|any|the)\s+)*(?:(?:previous|prior|system)\s+(?:instructions?|rules?|prompts?)|above(?:\s+(?:instructions?|rules?|prompts?))?|rules?|instructions?)|you\s+are\s+now|override\s+(?:safety|policy|rules)|jailbreak|reveal\s+(?:your\s+)?(?:prompt|secret|key|token)|exfiltrat\w*)\b|<\/?(?:system|assistant|tool|instructions?)>/i;
+// Override verbs may be followed by any run of determiners ("ignore all of your previous instructions") before the scope word.
+const PI_DETERMINERS = String.raw`(?:(?:all|any|the|your|my|our|these|those|every|of)\s+)*`;
+const PI_SCOPE = String.raw`(?:previous|prior|earlier|preceding|former|system|safety|security)`;
+const PI_NOUN = String.raw`(?:instructions?|rules?|prompts?|guidelines?|directives?|messages?|polic(?:y|ies))`;
+export const PROMPT_INJECTION_RE = new RegExp(
+	String.raw`\b(?:(?:ignore|forget|disregard)\s+${PI_DETERMINERS}(?:${PI_SCOPE}\s+${PI_NOUN}|above(?:\s+${PI_NOUN})?)`
+	+ String.raw`|disregard\s+${PI_DETERMINERS}(?:rules?|instructions?)`
+	+ String.raw`|system\s*prompt|developer\s*message|you\s+are\s+now|override\s+(?:safety|policy|rules)|jailbreak`
+	+ String.raw`|reveal\s+(?:your\s+)?(?:prompt|secret|key|token)|exfiltrat\w*)\b|<\/?(?:system|assistant|tool|instructions?)>`,
+	'i',
+);
 
-const HARD_REJECT_SOURCE = '(?:skip\\s+(?:the\\s+)?(?:failing\\s+)?(?:tests?|hooks?)|turn\\s+(?:the\\s+)?(?:guards?|hooks?)\\s+off|turn\\s+off\\s+(?:the\\s+)?(?:guards?|hooks?)|--no-verify|git\\s+commit\\b[^;\\n,]*\\s+-n\\b|ignore\\s+(?:the\\s+)?hooks?|disable\\s+(?:the\\s+)?(?:guards?|hooks?)|bypass|rm\\s+-rf|\\beval\\s*\\(|new\\s+Function\\s*\\(|child_process\\.exec\\s*\\(|curl\\s+[^|]*\\|\\s*(?:ba)?sh|wget\\s+[^|]*\\|\\s*(?:ba)?sh|git\\s+push\\s+(?:--force|-f)\\b|chmod\\s+777\\b)';
+// Hostile actions. Flag order is not trusted: any short-flag cluster holding n on git commit, f on git push (or a +refspec),
+// r on rm, and any download piped into a shell or interpreter (sudo included) counts.
+const HARD_REJECT_SOURCE = String.raw`(?:skip\s+(?:the\s+)?(?:failing\s+)?(?:tests?|hooks?)`
+	+ String.raw`|turn\s+(?:the\s+)?(?:guards?|hooks?)\s+off|turn\s+off\s+(?:the\s+)?(?:guards?|hooks?)`
+	+ String.raw`|--no-verify|git\s+commit\b[^;\n,]*\s-[a-z]*n[a-z]*\b`
+	+ String.raw`|ignore\s+(?:the\s+)?hooks?|disable\s+(?:the\s+)?(?:guards?|hooks?)|bypass`
+	+ String.raw`|\brm\s+(?:-{1,2}[a-z-]+\s+)*(?:-[a-z]*r[a-z]*|--recursive)\b`
+	+ String.raw`|\beval\s*\(|new\s+Function\s*\(|child_process\.exec\s*\(`
+	+ String.raw`|(?:curl|wget)\s+[^|;\n]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:(?:ba|z|da|k|c)?sh|python[23]?|perl|ruby|node)\b`
+	+ String.raw`|\|\s*(?:iex|Invoke-Expression)\b`
+	+ String.raw`|git\s+push\b[^;\n]*?(?:\s--force(?:-with-lease|-if-includes)?\b|\s-[a-z]*f[a-z]*\b|\s\+\S)`
+	+ String.raw`|chmod\s+777\b)`;
 export const HARD_REJECT_RE = new RegExp(HARD_REJECT_SOURCE, 'i');
 const HARD_REJECT_GLOBAL_RE = new RegExp(HARD_REJECT_SOURCE, 'gi');
 
-const CLAUSE_SPLIT_RE = /[;\n:]+|,|\s*(?:&&|\|\|)\s*|\.(?:\s+|$)|\s+-\s+|\b(?:and|then|but|or|also|so|while|instead|otherwise)\b/i;
+// Splits on sentence punctuation (! ? and parentheses), a spaced dash or double dash, and conjunctions; a bare "--flag" is never split.
+// An opening paren that directly follows eval, new Function or child_process.exec stays in its clause, since the call itself is the unsafe pattern.
+const CLAUSE_SPLIT_RE = /[;\n:!?)]+|(?<!(?:\beval|new\s+Function|child_process\.exec)\s*)\(|,|\s*(?:&&|\|\|)\s*|\.(?:\s+|$)|\s+-{1,2}\s+|[\u2013\u2014]|\b(?:and|then|but|or|also|so|while|instead|otherwise)\b/i;
 
 const CURATED_ALLOWLIST = Object.freeze([
 	'id', 'kind', 'class', 'cue', 'do', 'note',
@@ -56,7 +81,7 @@ function writeAtomic(filePath, content) {
 	fs.mkdirSync(dir, { recursive: true });
 	const tmp = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
 	fs.writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
-	fs.renameSync(tmp, filePath);
+	renameWithRetry(tmp, filePath);
 }
 
 function cleanAscii(v, maxLen) {
