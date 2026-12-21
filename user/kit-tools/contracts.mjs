@@ -693,7 +693,7 @@ export function readRedRunKey(dirs, opts = {}) {
 	if (!path.isAbsolute(home) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(home)) return null;
 	const absHome = path.resolve(home);
 	const guardDir = path.join(absHome, 'kit-guard');
-	if (isLinkPath(absHome) || isLinkPath(guardDir)) return null;
+	if (hasSymlinkAncestor(guardDir)) return null;
 	const names = new Set();
 	for (const d of [].concat(dirs)) {
 		if (typeof d !== 'string' || d === '') continue;
@@ -704,7 +704,7 @@ export function readRedRunKey(dirs, opts = {}) {
 		const recDir = path.join(guardDir, name);
 		const file = path.join(recDir, 'red-run.key');
 		try {
-			if (isLinkPath(recDir) || isLinkPath(file)) continue;
+			if (isLinkPath(recDir) || isLinkPath(file)) return null;
 			if (!regularFile(file)) continue;
 			const buf = fs.readFileSync(file);
 			if (buf.length === 32) return buf;

@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { hasSymlinkAncestor, signMemoryRow, verifyMemoryRow } from './contracts.mjs';
-import { assertSafeRegularFile, MemorySecurityError, serializeCardRow } from './memory-core.mjs';
+import { assertSafeRegularFile, MemorySecurityError, serializeCardRow, validateCardRow } from './memory-core.mjs';
 
 export const SHARD_MAX_BYTES = 262144; // 256 KB
 export const OVERFLOW_RATIO = 0.8;
@@ -19,8 +19,10 @@ export const ARCHIVE_MAX_BYTES = 262144; // 256 KB
 
 // Double invisible strip regex (Format/Nonspacing/Enclosing marks, Hangul fillers, ZWSP, variation selectors, BOM).
 const INVISIBLE_RE = /[\p{Cf}\p{Mn}\p{Me}\u115F\u1160\u3164\uFFA0\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F\uFEFF]/gu;
-const FENCED_PATH_RE = /^(?:\/(?:opt|srv|var|cygdrive)\/|\/mnt\/[a-zA-Z]\/|smb:\/\/|file:\/\/|~\/|\\\\|\/\/|[a-zA-Z]:[\\/])/i;
+const FENCED_PATH_RE = /^(?:\/(?:opt|srv|var|cygdrive)\/|\/mnt\/[a-zA-Z]\/|smb:\/\/|file:\/\/|~(?:[\\/]|$)|\\\\|\/\/|[a-zA-Z]:)/i;
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
+const SHA40 = /^[0-9a-f]{40}$/;
+const SHA8 = /^[0-9a-f]{8}$/;
 
 function globToRegExp(glob) {
 	const escaped = String(glob || '')
@@ -41,7 +43,12 @@ export function loadShardsConfig(configPath) {
 	if (!PRINTABLE_ASCII.test(raw.replace(/[\r\n\t]/g, ''))) {
 		throw new MemorySecurityError('shards.json must be pure ASCII', 'NON_ASCII_SHARDS');
 	}
-	const parsed = JSON.parse(raw);
+	let parsed;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		throw new MemorySecurityError('corrupt shards.json', 'CORRUPT_SHARDS_CONFIG');
+	}
 	if (!parsed || !Array.isArray(parsed.shards)) {
 		throw new MemorySecurityError('shards.json missing shards array', 'INVALID_SHARDS_CONFIG');
 	}
@@ -68,14 +75,19 @@ export function classifySubject(inputPath, shardsConfig) {
 	if (!cleaned || FENCED_PATH_RE.test(cleaned)) {
 		return { fenced: true, shard: null, normalized: cleaned, reason: 'path_fenced' };
 	}
-	const slashNorm = cleaned.replace(/\\/g, '/').replace(/^\.\//, '');
-	if (slashNorm.startsWith('/') || /(?:^|\/)\.\.(?:\/|$)/.test(slashNorm)) {
+	const slashRaw = cleaned.replace(/\\/g, '/').replace(/^\.\//, '');
+	if (slashRaw.startsWith('/') || /(?:^|\/)\.\.(?:\/|$)/.test(slashRaw)) {
+		return { fenced: true, shard: null, normalized: slashRaw, reason: 'traversal_fenced' };
+	}
+	const slashNorm = path.posix.normalize(slashRaw).replace(/^\.\//, '');
+	if (!slashNorm || slashNorm === '.' || slashNorm.startsWith('/') || slashNorm.startsWith('..')) {
 		return { fenced: true, shard: null, normalized: slashNorm, reason: 'traversal_fenced' };
 	}
+	const isProjectAdapter = slashNorm.toLowerCase() === 'standards/project-adapter.md';
 
 	const shards = Array.isArray(shardsConfig?.shards) ? shardsConfig.shards : [];
 	for (const s of shards) {
-		if (s.name === 'kit' && slashNorm === 'standards/project-adapter.md') continue;
+		if (s.name === 'kit' && isProjectAdapter) continue;
 		if (inShard(slashNorm, s)) {
 			return { fenced: false, shard: s.name, normalized: slashNorm, reason: null };
 		}
@@ -208,7 +220,16 @@ export function buildKeyIndex({ shards = [], l1Cards = [], baseSha, kitBaseSha8 
 			const lineBytes = Buffer.byteLength(rawLine, 'utf8');
 			const clean = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
 			if (clean !== '') {
-				const card = JSON.parse(clean);
+				let card;
+				try {
+					card = JSON.parse(clean);
+				} catch {
+					throw new MemorySecurityError(`corrupt JSON in shard ${s.name}`, 'CORRUPT_SHARD');
+				}
+				const vc = validateCardRow(card);
+				if (!vc.ok) {
+					throw new MemorySecurityError(`invalid card in shard ${s.name}: ${vc.errors.join('; ')}`, 'INVALID_SHARD_CARD');
+				}
 				const posting = {
 					shard: s.name,
 					offset,
@@ -241,9 +262,18 @@ export function buildKeyIndex({ shards = [], l1Cards = [], baseSha, kitBaseSha8 
 
 export function writeBOffsetIndex({ commonDir, index, key, kid = 'k1' } = {}) {
 	if (!key) throw new MemorySecurityError('signing key required for B-Offset index', 'NULL_KEY');
-	const memDir = path.join(path.resolve(commonDir), 'kit-memory');
+	const baseSha = String(index?.baseSha || '');
+	const kitBaseSha8 = String(index?.kitBaseSha8 || '');
+	if (!SHA40.test(baseSha) || !SHA8.test(kitBaseSha8)) {
+		throw new MemorySecurityError('invalid baseSha or kitBaseSha8 for B-Offset index filename', 'INVALID_INDEX_NAME');
+	}
+	const absCommon = path.resolve(commonDir);
+	const memDir = path.join(absCommon, 'kit-memory');
+	if (hasSymlinkAncestor(memDir, absCommon)) {
+		throw new MemorySecurityError(`kit-memory traverses symlink/junction: ${memDir}`, 'SYMLINK_REJECTED');
+	}
 	fs.mkdirSync(memDir, { recursive: true });
-	const fileName = `base-index.${index.baseSha}.${index.kitBaseSha8}.json`;
+	const fileName = `base-index.${baseSha}.${kitBaseSha8}.json`;
 	const outPath = path.join(memDir, fileName);
 	const signed = signMemoryRow(index, key, kid);
 	const payload = JSON.stringify(signed);
@@ -273,20 +303,25 @@ export function readBOffsetIndex({ indexPath, key, shardsDir = null } = {}) {
 	if (!verifyMemoryRow(doc, key)) {
 		throw new MemorySecurityError('B-Offset index HMAC verification failed', 'INDEX_HMAC_TAMPER');
 	}
-	// Fable R2 F3: verify every L2 shard exists, <= 256 KB, and recheck blob SHA-256 on mtime/ino/size drift (or always).
-	if (shardsDir && doc.shards && typeof doc.shards === 'object') {
+	// Fable R2 F3: verify every L2 shard exists, <= 256 KB, and matches blob SHA-256 unconditionally.
+	if (doc.shards && typeof doc.shards === 'object' && Object.keys(doc.shards).length > 0) {
+		if (!shardsDir) {
+			throw new MemorySecurityError('shardsDir is required to verify B-Offset index shards', 'MISSING_SHARDS_DIR');
+		}
+		const absShardsDir = path.resolve(shardsDir);
 		for (const [name, meta] of Object.entries(doc.shards)) {
-			const shardPath = path.join(path.resolve(shardsDir), meta.file);
+			const safeFile = path.basename(String(meta?.file || ''));
+			if (!safeFile || safeFile !== meta.file) {
+				throw new MemorySecurityError(`invalid shard filename in index: ${name}`, 'INVALID_SHARD_NAME');
+			}
+			const shardPath = path.join(absShardsDir, safeFile);
 			const sst = assertSafeRegularFile(shardPath, { maxBytes: SHARD_MAX_BYTES });
 			if (!sst) {
 				throw new MemorySecurityError(`indexed shard missing: ${name}`, 'MISSING_SHARD');
 			}
-			const drifted = sst.mtimeMs !== meta.mtimeMs || sst.ino !== meta.ino || sst.size !== meta.size;
-			if (drifted || true) {
-				const actualSha = sha256Buf(fs.readFileSync(shardPath));
-				if (actualSha !== meta.blobSha256) {
-					throw new MemorySecurityError(`shard ${name} blob SHA drift detected`, 'SHARD_SHA_DRIFT');
-				}
+			const actualSha = sha256Buf(fs.readFileSync(shardPath));
+			if (actualSha !== meta.blobSha256) {
+				throw new MemorySecurityError(`shard ${name} blob SHA drift detected`, 'SHARD_SHA_DRIFT');
 			}
 		}
 	}

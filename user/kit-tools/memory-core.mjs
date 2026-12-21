@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { hasSymlinkAncestor, signMemoryRow, verifyMemoryRow } from './contracts.mjs';
+import { hasSymlinkAncestor, signMemoryRow, validateMemoryOutcomeRow, verifyMemoryRow } from './contracts.mjs';
 import { lexSymbols } from './m4a-pyramid.mjs';
 
 export const CARD_MAX_BYTES = 768;
@@ -25,8 +25,17 @@ export const STAGE_CAPS = Object.freeze({
 
 const CARD_KINDS = new Set(['trap', 'recipe', 'decision']);
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const VALID_TAG_RE = /^[a-z0-9:_.-]+$/;
 const BANNED_STANDALONE_TAG = /^(?:security|rule:.*)$/i;
 const SHA40 = /^[0-9a-f]{40}$/i;
+
+function hasControlChar(v) {
+	if (typeof v === 'string') return CONTROL_CHAR_RE.test(v);
+	if (Array.isArray(v)) return v.some(hasControlChar);
+	if (isObject(v)) return Object.values(v).some(hasControlChar);
+	return false;
+}
 
 export class MemorySecurityError extends Error {
 	constructor(message, code = 'MEMORY_SECURITY_FAULT') {
@@ -102,8 +111,9 @@ export function validateCardRow(card) {
 	if (typeof card.class !== 'string' || card.class.trim() === '') errors.push('class is required');
 	const cueText = typeof card.cue === 'string' ? card.cue : (typeof card.do === 'string' ? card.do : '');
 	if (cueText.trim() === '') errors.push('cue or do is required');
-	if (card.sev !== undefined && !(Number.isFinite(card.sev) && card.sev > 0)) errors.push('sev must be > 0');
-	if (card.trust !== undefined && !(Number.isFinite(card.trust) && card.trust >= 0)) errors.push('trust must be >= 0');
+	if (card.sev !== undefined && !(Number.isFinite(card.sev) && card.sev > 0 && card.sev <= 10)) errors.push('sev must be in (0, 10]');
+	if (card.trust !== undefined && !(Number.isFinite(card.trust) && card.trust >= 0 && card.trust <= 2)) errors.push('trust must be in [0, 2]');
+	if (hasControlChar(card)) errors.push('card contains control characters');
 	const line = JSON.stringify(card);
 	if (/[\r\n]/.test(line)) errors.push('card row contains newline');
 	if (!PRINTABLE_ASCII.test(line)) errors.push('card row must be pure ASCII');
@@ -163,13 +173,24 @@ function writeAtomic(filePath, content) {
 }
 
 function readGitBlob(repoRoot, baseSha, relPath) {
-	if (!SHA40.test(String(baseSha || ''))) return null;
+	if (!SHA40.test(String(baseSha || ''))) {
+		throw new MemorySecurityError(`invalid baseSha: ${baseSha}`, 'INVALID_BASE_SHA');
+	}
 	const r = spawnSync('git', ['-C', repoRoot, 'show', `${baseSha}:${relPath}`], {
 		encoding: 'utf8',
 		windowsHide: true,
-		maxBuffer: L2_MAX_BYTES * 2,
+		maxBuffer: L2_MAX_BYTES + 4096,
 	});
-	if (r.status !== 0) return null;
+	if (r.error || r.status === null) {
+		throw new MemorySecurityError(`git show failed or exceeded size cap for ${relPath}`, 'GIT_SHOW_FAULT');
+	}
+	if (r.status !== 0) {
+		const errText = String(r.stderr || '');
+		if (/does not exist|exists on disk, but not in|path .* does not exist/i.test(errText)) {
+			return '';
+		}
+		throw new MemorySecurityError(`git show error for ${relPath}: ${errText.trim()}`, 'GIT_SHOW_FAULT');
+	}
 	return r.stdout;
 }
 
@@ -255,24 +276,28 @@ export function loadShelf({
 	}
 
 	// Layer 2: Repo cards cached per baseSha in <commonDir>/kit-memory/base-shelf.<sha>.jsonl (F2 trust boundary).
+	// When baseSha is supplied, NEVER fall back to PR working tree docs/memory/cards.jsonl.
 	let l2Raw = null;
-	if (baseSha && SHA40.test(baseSha)) {
+	if (baseSha !== null && baseSha !== undefined) {
+		if (!SHA40.test(String(baseSha))) {
+			throw new MemorySecurityError(`invalid baseSha: ${baseSha}`, 'INVALID_BASE_SHA');
+		}
+		if (hasSymlinkAncestor(memDir, common)) {
+			throw new MemorySecurityError(`kit-memory traverses symlink/junction: ${memDir}`, 'SYMLINK_REJECTED');
+		}
 		const cachePath = path.join(memDir, `base-shelf.${baseSha}.jsonl`);
 		const stCache = assertSafeRegularFile(cachePath, { maxBytes: L2_MAX_BYTES, stopAt: common });
 		if (stCache) {
 			l2Raw = fs.readFileSync(cachePath, 'utf8');
 		} else {
 			const blob = readGitBlob(root, baseSha, 'docs/memory/cards.jsonl');
-			if (blob !== null) {
-				if (Buffer.byteLength(blob, 'utf8') > L2_MAX_BYTES) {
-					throw new MemorySecurityError('L2 base-branch cards.jsonl exceeds 256 KB', 'L2_OVERSIZE');
-				}
-				writeAtomic(cachePath, blob);
-				l2Raw = blob;
+			if (Buffer.byteLength(blob, 'utf8') > L2_MAX_BYTES) {
+				throw new MemorySecurityError('L2 base-branch cards.jsonl exceeds 256 KB', 'L2_OVERSIZE');
 			}
+			if (blob !== '') writeAtomic(cachePath, blob);
+			l2Raw = blob;
 		}
-	}
-	if (l2Raw === null) {
+	} else {
 		const st2 = assertSafeRegularFile(pL2, { maxBytes: L2_MAX_BYTES, stopAt: root });
 		if (st2) l2Raw = fs.readFileSync(pL2, 'utf8');
 	}
@@ -321,7 +346,8 @@ export function rankCards(cards, query = {}, opts = {}) {
 	const qSyms = new Set((query.syms || []).map(String));
 	const qFps = new Set((query.fps || []).map(String));
 	const qTwins = new Set((query.twins || []).map(normRel));
-	const qTags = new Set((query.tags || []).map((t) => String(t).toLowerCase()).filter((t) => !BANNED_STANDALONE_TAG.test(t)));
+	const normTag = (t) => String(t ?? '').trim().toLowerCase();
+	const qTags = new Set((query.tags || []).map(normTag).filter((t) => VALID_TAG_RE.test(t) && !BANNED_STANDALONE_TAG.test(t)));
 	const qDirs = new Set((query.dirs || []).map(normRel));
 	const qText = typeof query.text === 'string' ? query.text : '';
 	const sourcesByFile = opts.sourcesByFile || null;
@@ -342,7 +368,7 @@ export function rankCards(cards, query = {}, opts = {}) {
 		const cTwins = (card.twins || []).map(normRel);
 		const cSyms = (card.syms || []).map(String);
 		const cDirs = (card.dirs || []).map(normRel);
-		const cTags = (card.tags || []).map((t) => String(t).toLowerCase()).filter((t) => !BANNED_STANDALONE_TAG.test(t));
+		const cTags = (card.tags || []).map(normTag).filter((t) => VALID_TAG_RE.test(t) && !BANNED_STANDALONE_TAG.test(t));
 
 		const fpHit = cFps.some((x) => qFps.has(x)) ? 1 : 0;
 		const fileHit = cFiles.some((x) => qFiles.has(x)) ? 1 : 0;
@@ -371,7 +397,12 @@ export function rankCards(cards, query = {}, opts = {}) {
 		scored.push({ card, score: rawScore });
 	}
 
-	scored.sort((a, b) => (b.score - a.score) || String(a.card.id).localeCompare(String(b.card.id)));
+	scored.sort((a, b) => {
+		if (b.score !== a.score) return b.score - a.score;
+		const idA = String(a.card.id);
+		const idB = String(b.card.id);
+		return idA < idB ? -1 : (idA > idB ? 1 : 0);
+	});
 
 	// 1 card per class, deterministic tie-break by id.
 	const seenClass = new Set();
@@ -390,9 +421,10 @@ export function selectCards(cards, query = {}, opts = {}) {
 }
 
 function renderCardBlock(card) {
-	const cue = String(card.cue || card.do || '').replace(/[\r\n]+/g, ' ').trim();
-	const note = card.note ? String(card.note).replace(/[\r\n]+/g, ' ').trim() : '';
-	let line = `[${card.id}|${card.kind}] ${cue}`;
+	const clean = (s) => String(s || '').replace(CONTROL_CHAR_RE, ' ').replace(/\s+/g, ' ').trim();
+	const cue = clean(card.cue || card.do || '');
+	const note = card.note ? clean(card.note) : '';
+	let line = `[${clean(card.id)}|${clean(card.kind)}] ${cue}`;
 	if (note) line += ` -- ${note}`;
 	if (Buffer.byteLength(line, 'utf8') > INJECT_CARD_MAX_BYTES) {
 		line = `${line.slice(0, INJECT_CARD_MAX_BYTES - 3)}...`;
@@ -409,8 +441,10 @@ export function formatDelivery(ranked, {
 	if (!Array.isArray(ranked) || ranked.length === 0) {
 		return { text: '', bytes: 0, delivered: [] };
 	}
-	const stageCap = STAGE_CAPS[stage] || STAGE_CAPS.cli;
-	const remainingSession = Math.max(0, sessionCap - sessionBytesUsed);
+	const stageCap = Object.hasOwn(STAGE_CAPS, stage) ? STAGE_CAPS[stage] : STAGE_CAPS.cli;
+	const safeCap = Number.isFinite(sessionCap) && sessionCap >= 0 ? sessionCap : SESSION_CAP_BYTES;
+	const safeUsed = Number.isFinite(sessionBytesUsed) && sessionBytesUsed >= 0 ? sessionBytesUsed : safeCap;
+	const remainingSession = Math.max(0, safeCap - safeUsed);
 	const budget = Math.min(stageCap, remainingSession);
 	if (budget <= 0) return { text: '', bytes: 0, delivered: [] };
 
@@ -440,18 +474,30 @@ export function formatDelivery(ranked, {
 
 // P2 C2: mem:miss is LOG-ONLY telemetry (never auto-patches card files).
 export function recordMemMiss({ commonDir, key, sessionId, files = [], stage = 'cli', kid = 'k1' } = {}) {
-	const dir = path.join(path.resolve(commonDir), 'kit-memory');
+	const absCommon = path.resolve(commonDir);
+	const dir = path.join(absCommon, 'kit-memory');
+	if (hasSymlinkAncestor(dir, absCommon)) {
+		throw new MemorySecurityError(`kit-memory traverses symlink/junction: ${dir}`, 'SYMLINK_REJECTED');
+	}
 	fs.mkdirSync(dir, { recursive: true });
 	const logPath = path.join(dir, 'mem-miss.jsonl');
-	assertSafeRegularFile(logPath, { maxBytes: L2_MAX_BYTES * 4, stopAt: path.resolve(commonDir) });
+	assertSafeRegularFile(logPath, { maxBytes: L2_MAX_BYTES * 4, stopAt: absCommon });
+	const cleanAscii = (v, maxLen) => String(v || '').replace(/[^\x20-\x7e]/g, '').trim().slice(0, maxLen);
+	const safeSession = cleanAscii(sessionId, 64) || 'unknown';
+	const safeStage = cleanAscii(stage, 32) || 'cli';
+	const safeFiles = files.slice(0, 4).map((f) => cleanAscii(normRel(f), 48)).filter(Boolean);
 	const baseRow = {
 		at: new Date().toISOString(),
 		kind: 'mem:miss',
-		sessionId: String(sessionId || 'unknown'),
-		stage: String(stage || 'cli'),
-		files: files.slice(0, 8).map(normRel),
+		sessionId: safeSession,
+		stage: safeStage,
+		files: safeFiles,
 	};
 	const row = key ? signMemoryRow(baseRow, key, kid) : baseRow;
+	const check = validateMemoryOutcomeRow(row);
+	if (!check.ok) {
+		throw new MemorySecurityError(`invalid mem:miss row: ${check.errors.join('; ')}`, 'INVALID_MEM_MISS');
+	}
 	fs.appendFileSync(logPath, `${JSON.stringify(row)}\n`, { encoding: 'utf8', mode: 0o600 });
 	return { ok: true, patched: false, logPath, row };
 }
