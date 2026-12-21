@@ -11,6 +11,7 @@
 //                       [--allow-api-key] [--telemetry-json <file>]
 // Prints "ran: ..." (exit code of the worker, once it answered and its result is a success) or "stopped: <why>" (exit 1); a refusal before the start exits 2.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
@@ -223,8 +224,108 @@ export function workerEnv(env, configDir, { job, tree, allowApiKey, startMs, tim
 export const ENV_FAULT_KINDS = Object.freeze(['missing_dep', 'bad_cred', 'tool_silent_fail', 'broken_task']);
 export const ENV_FAULT_MAX_BYTES = 2048;
 export const HARNESS_SIGNALS_LATCH = 'harness-signals-rollback.json';
+export const HARNESS_SIGNALS_SHADOW_BASENAME = 'harness-signals-shadow.jsonl';
 const HARNESS_LATCH_MAX_BYTES = 4096;
+const HARNESS_SHADOW_ROW_MAX = 400;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
+
+function harnessShadowRedact(s, max = 64, fallback = '') {
+	const cleaned = String(s == null ? '' : s).replace(/[^\x20-\x7e]/g, ' ').replace(/\s+/g, ' ').trim();
+	return (cleaned || fallback).slice(0, max);
+}
+function harnessShadowCanon(v) {
+	if (v === null || typeof v === 'boolean' || typeof v === 'string') return JSON.stringify(v);
+	if (typeof v === 'number') return Number.isFinite(v) ? JSON.stringify(v) : 'null';
+	if (Array.isArray(v)) return `[${v.map(harnessShadowCanon).join(',')}]`;
+	if (v && typeof v === 'object') {
+		return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${harnessShadowCanon(v[k])}`).join(',')}}`;
+	}
+	return 'null';
+}
+function ensurePlainHarnessShadowDir(dir) {
+	const abs = path.resolve(dir);
+	const parsed = path.parse(abs);
+	const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+	let cur = parsed.root;
+	for (const part of parts) {
+		cur = path.join(cur, part);
+		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
+		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+		if (st) {
+			if (st.isSymbolicLink() || !st.isDirectory()) return false;
+		} else {
+			try { fs.mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
+			const post = fs.lstatSync(cur);
+			if (post.isSymbolicLink() || !post.isDirectory()) return false;
+		}
+	}
+	return true;
+}
+function isHarnessShadowTestIsolated() {
+	if (process.env.NODE_TEST_CONTEXT || process.env.KIT_TEST_ARGS || process.env.KIT_TEST_RUN === '1' || process.env.NODE_ENV === 'test' || process.env.CI) return true;
+	const tmp = path.resolve(os.tmpdir()).toLowerCase();
+	const cfg = String(process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || '');
+	if (cfg && path.resolve(cfg).toLowerCase().startsWith(tmp)) return true;
+	return false;
+}
+export function emitHarnessSignalsShadow(record = {}, opts = {}) {
+	let fd = null;
+	try {
+		const override = opts.filePath || process.env.KIT_HARNESS_SIGNALS_SHADOW_PATH || '';
+		if (!override && isHarnessShadowTestIsolated()) return { ok: true, skipped: true, hookFault: false };
+		const file = override || path.join(os.homedir(), '.t3', 'scratch', HARNESS_SIGNALS_SHADOW_BASENAME);
+		if (!ensurePlainHarnessShadowDir(path.dirname(file))) {
+			return { ok: false, hookFault: true, reason: 'parent_not_plain_dir' };
+		}
+		const pre = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+		if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) {
+			return { ok: false, hookFault: true, reason: 'target_symlink_or_non_regular_or_nlink' };
+		}
+		const clean = {
+			at: harnessShadowRedact(record.at || new Date().toISOString(), 40),
+			source: harnessShadowRedact(record.source || 'worker', 24, 'worker'),
+			ok: record.ok !== false,
+			wouldWarn: Boolean(record.wouldWarn),
+			canary: Boolean(record.canary),
+			rollbackActive: Boolean(record.rollbackActive),
+		};
+		if (record.envFaultKind) clean.envFaultKind = harnessShadowRedact(record.envFaultKind, 32);
+		if (Number.isFinite(Number(record.exitCode))) clean.exitCode = Math.trunc(Number(record.exitCode));
+		if (record.probe) clean.probe = harnessShadowRedact(record.probe, 48);
+		let row = null;
+		let line = '';
+		for (const cap of [48, 32, 16]) {
+			const trial = { ...clean };
+			for (const k of ['envFaultKind', 'probe', 'source']) {
+				if (typeof trial[k] === 'string' && trial[k].length > cap) trial[k] = trial[k].slice(0, cap);
+			}
+			const digest = crypto.createHash('sha256').update(harnessShadowCanon(trial)).digest('hex');
+			row = { ...trial, rowSha256: digest };
+			line = JSON.stringify(row);
+			if (Buffer.byteLength(line, 'utf8') <= HARNESS_SHADOW_ROW_MAX && /^[\x20-\x7e]+$/.test(line)) break;
+			row = null;
+		}
+		if (!row) return { ok: false, hookFault: true, reason: 'row_exceeds_400b_or_non_ascii' };
+		const flags = pre
+			? (fs.constants.O_APPEND | fs.constants.O_WRONLY | O_NOFOLLOW)
+			: (fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_APPEND | fs.constants.O_WRONLY | O_NOFOLLOW);
+		fd = fs.openSync(file, flags, 0o600);
+		const fst = fs.fstatSync(fd, { bigint: true });
+		if (!fst.isFile() || fst.nlink !== 1n) return { ok: false, hookFault: true, reason: 'fstat_nlink_or_non_file' };
+		if (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino)) return { ok: false, hookFault: true, reason: 'fstat_dev_ino_mismatch' };
+		if (!pre) {
+			const post = fs.lstatSync(file, { bigint: true });
+			if (post.isSymbolicLink() || post.dev !== fst.dev || post.ino !== fst.ino) return { ok: false, hookFault: true, reason: 'post_create_mismatch' };
+		}
+		fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
+		if (process.platform !== 'win32') { try { fs.chmodSync(file, 0o600); } catch { /* best-effort */ } }
+		return { ok: true, hookFault: false, file, row };
+	} catch (err) {
+		return { ok: false, hookFault: true, reason: harnessShadowRedact((err && err.code) || (err && err.message) || 'write_error', 64) };
+	} finally {
+		if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+	}
+}
 
 function isAsciiBuf(buf) {
 	for (let i = 0; i < buf.length; i += 1) {
@@ -1010,6 +1111,17 @@ export async function main(argv, { env = process.env, run = realRun, start = rea
 		// A write that fails is reported on stderr only: the run's result and stdout stay what they were.
 		try { writeTelemetry(telemetry, { exitCode, ...touched(run, tree, startSha), costUsd: outcome?.total_cost_usd ?? null, ...(envFault.present && envFault.ok ? { envFault: envFault.fault } : {}), ...counts.totals() }); } catch (e) { console.error(`telemetry not written: ${e.message}`); }
 	}
+	try {
+		emitHarnessSignalsShadow({
+			source: 'worker',
+			ok: !signalsLatch.hookFault && (!envFault.present || envFault.ok),
+			wouldWarn: Boolean(envFault.present),
+			envFaultKind: envFault.present && envFault.ok ? envFault.fault.kind : '',
+			exitCode,
+			rollbackActive: Boolean(signalsLatch.active),
+			canary: false,
+		});
+	} catch { /* fail-open shadow telemetry */ }
 	if (stopWhy) { print(`stopped: ${stopWhy} (worktree ${tree}, log ${log})`); return exitCode; }
 	print(`ran: exit ${code ?? signal}, worktree ${tree}, log ${log}`);
 	return exitCode;

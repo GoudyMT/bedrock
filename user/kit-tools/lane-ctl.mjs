@@ -5,6 +5,7 @@
 // latch (<git-common>/evt-0401-rollback.json). Pure ASCII, Node built-ins only.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readRedRunKey } from './contracts.mjs';
@@ -19,10 +20,12 @@ export const LATCH_MAX_BYTES = 4096;
 export const RECEIPT_TTL_MS = 30 * 60 * 1000;
 export const MAX_UNUSED_RECEIPTS = 8;
 export const LATCH_FILE = 'evt-0401-rollback.json';
+export const EVT_0401_SHADOW_BASENAME = 'evt-0401-warm-lane-shadow.jsonl';
 export const STATE_FILE = 'kit-lane-state.json';
 export const LOCK_FILE = 'kit-lane-state.lock';
 export const DEFAULT_LOCK_GRACE_MS = 1500;
 export const DEFAULT_LOCK_STALE_MS = 15000;
+const EVT_0401_SHADOW_ROW_MAX = 400;
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const RETRY_CODES = new Set(['EEXIST', 'EPERM', 'EACCES', 'EBUSY']);
@@ -78,6 +81,98 @@ function isPrintableAsciiBuffer(buf) {
 
 function cleanAscii(text, maxLen = 256) {
 	return String(text || '').replace(/[^\x20-\x7e]/g, '?').slice(0, maxLen);
+}
+
+function evt0401ShadowCanon(v) {
+	if (v === null || typeof v === 'boolean' || typeof v === 'string') return JSON.stringify(v);
+	if (typeof v === 'number') return Number.isFinite(v) ? JSON.stringify(v) : 'null';
+	if (Array.isArray(v)) return `[${v.map(evt0401ShadowCanon).join(',')}]`;
+	if (v && typeof v === 'object') {
+		return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${evt0401ShadowCanon(v[k])}`).join(',')}}`;
+	}
+	return 'null';
+}
+function ensurePlainEvt0401ShadowDir(dir) {
+	const abs = path.resolve(dir);
+	const parsed = path.parse(abs);
+	const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+	let cur = parsed.root;
+	for (const part of parts) {
+		cur = path.join(cur, part);
+		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
+		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+		if (st) {
+			if (st.isSymbolicLink() || !st.isDirectory()) return false;
+		} else {
+			try { fs.mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
+			const post = fs.lstatSync(cur);
+			if (post.isSymbolicLink() || !post.isDirectory()) return false;
+		}
+	}
+	return true;
+}
+function isEvt0401ShadowTestIsolated() {
+	if (process.env.NODE_TEST_CONTEXT || process.env.KIT_TEST_ARGS || process.env.KIT_TEST_RUN === '1' || process.env.NODE_ENV === 'test' || process.env.CI) return true;
+	const tmp = path.resolve(os.tmpdir()).toLowerCase();
+	const cfg = String(process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || '');
+	if (cfg && path.resolve(cfg).toLowerCase().startsWith(tmp)) return true;
+	return false;
+}
+export function emitEvt0401Shadow(record = {}, opts = {}) {
+	let fd = null;
+	try {
+		const override = opts.filePath || process.env.KIT_EVT_0401_SHADOW_PATH || '';
+		if (!override && isEvt0401ShadowTestIsolated()) return { ok: true, skipped: true, hookFault: false };
+		const file = override || path.join(os.homedir(), '.t3', 'scratch', EVT_0401_SHADOW_BASENAME);
+		if (!ensurePlainEvt0401ShadowDir(path.dirname(file))) return { ok: false, hookFault: true, reason: 'parent_not_plain_dir' };
+		const pre = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+		if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) {
+			return { ok: false, hookFault: true, reason: 'target_symlink_or_non_regular_or_nlink' };
+		}
+		const clean = {
+			at: cleanAscii(record.at || new Date().toISOString(), 40),
+			source: cleanAscii(record.source || 'lane-ctl', 24) || 'lane-ctl',
+			op: cleanAscii(record.op || 'unknown', 24) || 'unknown',
+			ok: record.ok !== false,
+			canary: Boolean(record.canary),
+			hookFault: Boolean(record.hookFault),
+		};
+		if (record.lane) clean.lane = cleanAscii(record.lane, 32);
+		if (record.role) clean.role = cleanAscii(record.role, 32);
+		if (record.probe) clean.probe = cleanAscii(record.probe, 48);
+		let row = null;
+		let line = '';
+		for (const cap of [48, 32, 16]) {
+			const trial = { ...clean };
+			for (const k of ['probe', 'lane', 'role', 'op', 'source']) {
+				if (typeof trial[k] === 'string' && trial[k].length > cap) trial[k] = trial[k].slice(0, cap);
+			}
+			const digest = crypto.createHash('sha256').update(evt0401ShadowCanon(trial)).digest('hex');
+			row = { ...trial, rowSha256: digest };
+			line = JSON.stringify(row);
+			if (Buffer.byteLength(line, 'utf8') <= EVT_0401_SHADOW_ROW_MAX && /^[\x20-\x7e]+$/.test(line)) break;
+			row = null;
+		}
+		if (!row) return { ok: false, hookFault: true, reason: 'row_exceeds_400b_or_non_ascii' };
+		const flags = pre
+			? (fs.constants.O_APPEND | fs.constants.O_WRONLY | O_NOFOLLOW)
+			: (fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_APPEND | fs.constants.O_WRONLY | O_NOFOLLOW);
+		fd = fs.openSync(file, flags, 0o600);
+		const fst = fs.fstatSync(fd, { bigint: true });
+		if (!fst.isFile() || fst.nlink !== 1n) return { ok: false, hookFault: true, reason: 'fstat_nlink_or_non_file' };
+		if (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino)) return { ok: false, hookFault: true, reason: 'fstat_dev_ino_mismatch' };
+		if (!pre) {
+			const post = fs.lstatSync(file, { bigint: true });
+			if (post.isSymbolicLink() || post.dev !== fst.dev || post.ino !== fst.ino) return { ok: false, hookFault: true, reason: 'post_create_mismatch' };
+		}
+		fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
+		if (process.platform !== 'win32') { try { fs.chmodSync(file, 0o600); } catch { /* best-effort */ } }
+		return { ok: true, hookFault: false, file, row };
+	} catch (err) {
+		return { ok: false, hookFault: true, reason: cleanAscii((err && err.code) || (err && err.message) || 'write_error', 64) };
+	} finally {
+		if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+	}
 }
 
 function normRelPath(p) {
@@ -902,6 +997,7 @@ function cli(argv) {
 	const [cmd, ...rest] = argv;
 	if (cmd === 'commit-msg' && rest[0]) {
 		const r = verifyCommitMsg(rest[0], { cwd: process.cwd() });
+		try { emitEvt0401Shadow({ source: 'lane-ctl', op: 'commit-msg', ok: r.exitCode === 0, canary: false, hookFault: Boolean(r.hookFault) }); } catch { /* fail-open */ }
 		if (r.exitCode !== 0 && r.reason) {
 			process.stderr.write(`lane-ctl: commit blocked: ${r.reason}\n`);
 		}
@@ -922,60 +1018,75 @@ function cli(argv) {
 		const filesRaw = flagVal(rest, '--files');
 		const depsRaw = flagVal(rest, '--deps');
 		const pinnedRaw = flagVal(rest, '--pinned');
+		const lane = flagVal(rest, '--lane');
+		const role = flagVal(rest, '--role') || 'builder';
 		const r = openLane(common, {
-			lane: flagVal(rest, '--lane'),
+			lane,
 			worktree: flagVal(rest, '--worktree') || process.cwd(),
-			role: flagVal(rest, '--role') || 'builder',
+			role,
 			files: filesRaw ? filesRaw.split(',').filter(Boolean) : [],
 			lookahead: Number(flagVal(rest, '--lookahead') || 0),
 			deps: depsRaw ? depsRaw.split(',').filter(Boolean) : [],
 			pinnedInterfaces: pinnedRaw ? JSON.parse(pinnedRaw) : {},
 			provisional: rest.includes('--provisional'),
 		});
+		try { emitEvt0401Shadow({ source: 'lane-ctl', op: 'open', lane, role, ok: Boolean(r.ok), canary: false, hookFault: Boolean(r.hookFault) }); } catch { /* fail-open */ }
 		process.stdout.write(`${JSON.stringify(r)}\n`);
 		return r.ok ? 0 : (r.exitCode || 1);
 	}
 	if (cmd === 'close' && common) {
-		const r = closeLane(common, { lane: flagVal(rest, '--lane') });
+		const lane = flagVal(rest, '--lane');
+		const r = closeLane(common, { lane });
+		try { emitEvt0401Shadow({ source: 'lane-ctl', op: 'close', lane, ok: Boolean(r.ok), canary: false, hookFault: Boolean(r.hookFault) }); } catch { /* fail-open */ }
 		process.stdout.write(`${JSON.stringify(r)}\n`);
 		return r.ok ? 0 : (r.exitCode || 1);
 	}
 	if (cmd === 'freeze-check' && common) {
 		const curRaw = flagVal(rest, '--current');
+		const lane = flagVal(rest, '--lane');
 		const r = checkInterfaceFreeze(common, {
-			lane: flagVal(rest, '--lane'),
+			lane,
 			currentInterfaces: curRaw ? JSON.parse(curRaw) : {},
 		});
+		try { emitEvt0401Shadow({ source: 'lane-ctl', op: 'freeze-check', lane, ok: Boolean(r.ok), canary: false, hookFault: Boolean(r.hookFault) }); } catch { /* fail-open */ }
 		process.stdout.write(`${JSON.stringify(r)}\n`);
 		return r.ok ? 0 : (r.exitCode || 1);
 	}
 	if (cmd === 'review' && common) {
+		const lane = flagVal(rest, '--lane');
 		const r = recordFreshCheckerReview(common, {
-			lane: flagVal(rest, '--lane'),
+			lane,
 			checkerAgentId: flagVal(rest, '--checker'),
 			commitSha: flagVal(rest, '--sha'),
 		});
+		try { emitEvt0401Shadow({ source: 'lane-ctl', op: 'review', lane, ok: Boolean(r.ok), canary: false, hookFault: Boolean(r.hookFault) }); } catch { /* fail-open */ }
 		process.stdout.write(`${JSON.stringify(r)}\n`);
 		return r.ok ? 0 : (r.exitCode || 1);
 	}
 	if (cmd === 'rotate' && common) {
+		const lane = flagVal(rest, '--lane');
+		const role = flagVal(rest, '--role');
 		const r = issueRotateCapsule(common, {
-			lane: flagVal(rest, '--lane'),
-			role: flagVal(rest, '--role'),
+			lane,
+			role,
 			oldAgentId: flagVal(rest, '--old-agent'),
 			capsule: flagVal(rest, '--capsule'),
 		});
+		try { emitEvt0401Shadow({ source: 'lane-ctl', op: 'rotate', lane, role, ok: Boolean(r.ok), canary: false, hookFault: Boolean(r.hookFault) }); } catch { /* fail-open */ }
 		process.stdout.write(`${JSON.stringify(r)}\n`);
 		return r.ok ? 0 : (r.exitCode || 1);
 	}
 	if (cmd === 'verify-rotate' && common) {
 		const recRaw = flagVal(rest, '--receipt');
+		const lane = flagVal(rest, '--lane');
+		const role = flagVal(rest, '--role');
 		const r = verifyAndConsumeRotateCapsule(common, {
 			receipt: recRaw ? JSON.parse(recRaw) : null,
 			expectedOldAgentId: flagVal(rest, '--old-agent'),
-			lane: flagVal(rest, '--lane'),
-			role: flagVal(rest, '--role'),
+			lane,
+			role,
 		});
+		try { emitEvt0401Shadow({ source: 'lane-ctl', op: 'verify-rotate', lane, role, ok: Boolean(r.ok), canary: false, hookFault: Boolean(r.hookFault) }); } catch { /* fail-open */ }
 		process.stdout.write(`${JSON.stringify(r)}\n`);
 		return r.ok ? 0 : (r.exitCode || 1);
 	}

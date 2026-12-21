@@ -37,7 +37,141 @@ const DRIFT_PATH = path.join(__dirname, '..', 'kit-tools', 'drift-tripwire.mjs')
 const LEAD_HANDOFF_PATH = path.join(__dirname, '..', 'kit-tools', 'lead-handoff.mjs');
 const HARNESS_LATCH_FILE = 'harness-signals-rollback.json';
 const HARNESS_LATCH_MAX_BYTES = 4096;
+const HARNESS_SIGNALS_SHADOW_BASENAME = 'harness-signals-shadow.jsonl';
+const C5_SUBAGENT_CAPS_SHADOW_BASENAME = 'c5-subagent-caps-shadow.jsonl';
+const SHADOW_ROW_MAX = 400;
 const CHECKER_CONTEXT_CAP = 60000;
+
+function shadowRedact(s, max = 64, fallback = '') {
+	const cleaned = String(s == null ? '' : s).replace(/[^\x20-\x7e]/g, ' ').replace(/\s+/g, ' ').trim();
+	return (cleaned || fallback).slice(0, max);
+}
+function shadowCanon(v) {
+	if (v === null || typeof v === 'boolean' || typeof v === 'string') return JSON.stringify(v);
+	if (typeof v === 'number') return Number.isFinite(v) ? JSON.stringify(v) : 'null';
+	if (Array.isArray(v)) return `[${v.map(shadowCanon).join(',')}]`;
+	if (v && typeof v === 'object') {
+		return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${shadowCanon(v[k])}`).join(',')}}`;
+	}
+	return 'null';
+}
+function ensurePlainShadowDir(dir) {
+	const abs = path.resolve(dir);
+	const parsed = path.parse(abs);
+	const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+	let cur = parsed.root;
+	for (const part of parts) {
+		cur = path.join(cur, part);
+		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
+		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+		if (st) {
+			if (st.isSymbolicLink() || !st.isDirectory()) return false;
+		} else {
+			try { fs.mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
+			const post = fs.lstatSync(cur);
+			if (post.isSymbolicLink() || !post.isDirectory()) return false;
+		}
+	}
+	return true;
+}
+function isShadowTestIsolated() {
+	if (process.env.NODE_TEST_CONTEXT || process.env.KIT_TEST_ARGS || process.env.KIT_TEST_RUN === '1' || process.env.NODE_ENV === 'test' || process.env.CI) return true;
+	const tmp = path.resolve(os.tmpdir()).toLowerCase();
+	const cfg = String(process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || '');
+	if (cfg && path.resolve(cfg).toLowerCase().startsWith(tmp)) return true;
+	if (path.resolve(__dirname).toLowerCase().startsWith(tmp)) return true;
+	return false;
+}
+function appendShadowJsonl(file, payload, shrinkKeys = []) {
+	let fd = null;
+	try {
+		if (!ensurePlainShadowDir(path.dirname(file))) return { ok: false, hookFault: true, reason: 'parent_not_plain_dir' };
+		const pre = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+		if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) {
+			return { ok: false, hookFault: true, reason: 'target_symlink_or_non_regular_or_nlink' };
+		}
+		const clean = { ...payload };
+		delete clean.evRef;
+		delete clean.rowSha256;
+		let row = null;
+		let line = '';
+		for (const cap of [48, 32, 16]) {
+			const trial = { ...clean };
+			for (const k of shrinkKeys) {
+				if (typeof trial[k] === 'string' && trial[k].length > cap) trial[k] = trial[k].slice(0, cap);
+			}
+			const digest = crypto.createHash('sha256').update(shadowCanon(trial)).digest('hex');
+			row = { ...trial, rowSha256: digest };
+			line = JSON.stringify(row);
+			if (Buffer.byteLength(line, 'utf8') <= SHADOW_ROW_MAX && /^[\x20-\x7e]+$/.test(line)) break;
+			row = null;
+		}
+		if (!row) return { ok: false, hookFault: true, reason: 'row_exceeds_400b_or_non_ascii' };
+		const nof = fs.constants.O_NOFOLLOW || 0;
+		const flags = pre
+			? (fs.constants.O_APPEND | fs.constants.O_WRONLY | nof)
+			: (fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_APPEND | fs.constants.O_WRONLY | nof);
+		fd = fs.openSync(file, flags, 0o600);
+		const fst = fs.fstatSync(fd, { bigint: true });
+		if (!fst.isFile() || fst.nlink !== 1n) return { ok: false, hookFault: true, reason: 'fstat_nlink_or_non_file' };
+		if (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino)) return { ok: false, hookFault: true, reason: 'fstat_dev_ino_mismatch' };
+		if (!pre) {
+			const post = fs.lstatSync(file, { bigint: true });
+			if (post.isSymbolicLink() || post.dev !== fst.dev || post.ino !== fst.ino) return { ok: false, hookFault: true, reason: 'post_create_mismatch' };
+		}
+		fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
+		if (process.platform !== 'win32') { try { fs.chmodSync(file, 0o600); } catch { /* best-effort */ } }
+		return { ok: true, hookFault: false, file, row };
+	} catch (err) {
+		return { ok: false, hookFault: true, reason: shadowRedact((err && err.code) || (err && err.message) || 'write_error', 64) };
+	} finally {
+		if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+	}
+}
+function emitHarnessSignalsShadow(record = {}, opts = {}) {
+	try {
+		const override = opts.filePath || process.env.KIT_HARNESS_SIGNALS_SHADOW_PATH || '';
+		if (!override && isShadowTestIsolated()) return { ok: true, skipped: true, hookFault: false };
+		const file = override || path.join(os.homedir(), '.t3', 'scratch', HARNESS_SIGNALS_SHADOW_BASENAME);
+		const payload = {
+			at: shadowRedact(record.at || new Date().toISOString(), 40),
+			source: shadowRedact(record.source || 'call-cap', 24, 'call-cap'),
+			role: shadowRedact(record.role, 32, 'unknown'),
+			ok: record.ok !== false,
+			wouldWarn: Boolean(record.wouldWarn),
+			canary: Boolean(record.canary),
+		};
+		if (Number.isFinite(Number(record.pct))) payload.pct = Math.trunc(Number(record.pct));
+		if (Number.isFinite(Number(record.phase))) payload.phase = Math.trunc(Number(record.phase));
+		if (record.probe) payload.probe = shadowRedact(record.probe, 48);
+		return appendShadowJsonl(file, payload, ['role', 'probe', 'source']);
+	} catch {
+		return { ok: false, hookFault: true, reason: 'emit_error' };
+	}
+}
+function emitC5SubagentCapsShadow(record = {}, opts = {}) {
+	try {
+		const override = opts.filePath || process.env.KIT_C5_SHADOW_PATH || '';
+		if (!override && isShadowTestIsolated()) return { ok: true, skipped: true, hookFault: false };
+		const file = override || path.join(os.homedir(), '.t3', 'scratch', C5_SUBAGENT_CAPS_SHADOW_BASENAME);
+		const payload = {
+			at: shadowRedact(record.at || new Date().toISOString(), 40),
+			source: shadowRedact(record.source || 'role-cap', 24, 'role-cap'),
+			role: shadowRedact(record.role, 32, 'unknown'),
+			ok: record.ok !== false,
+			wouldDeny: Boolean(record.wouldDeny),
+			canary: Boolean(record.canary),
+		};
+		if (Number.isFinite(Number(record.calls))) payload.calls = Math.trunc(Number(record.calls));
+		if (Number.isFinite(Number(record.limCalls))) payload.limCalls = Math.trunc(Number(record.limCalls));
+		if (Number.isFinite(Number(record.spent))) payload.spent = Number(Number(record.spent).toFixed(4));
+		if (Number.isFinite(Number(record.limDollars))) payload.limDollars = Number(Number(record.limDollars).toFixed(2));
+		if (record.probe) payload.probe = shadowRedact(record.probe, 48);
+		return appendShadowJsonl(file, payload, ['role', 'probe', 'source']);
+	} catch {
+		return { ok: false, hookFault: true, reason: 'emit_error' };
+	}
+}
 
 // Nested Try-1 (5500/3000) + Try-2 (3000/2400) = 8500 ms inside a 10 s host (1500 ms margin).
 // Smaller hosts shrink proportionally while preserving positive hostMarginMs and inner < outer invariants.
@@ -862,10 +996,12 @@ function roleMeter(input, type, alreadyLoggedOpen = false) {
 	}
 	const { calls } = readCalls(file, input);
 	if (calls.size >= lim.calls) {
+		try { emitC5SubagentCapsShadow({ source: 'role-cap', role: roleName, calls: calls.size, limCalls: lim.calls, wouldDeny: true, ok: true, canary: false }); } catch { /* fail-open */ }
 		return deny(clip(`Role call ceiling reached for ${roleLabel(roleName)} (${calls.size} of ${lim.calls} calls). Only SubagentHandback still works: hand back your findings now.`));
 	}
 	const spent = [...calls.values()].reduce((t, u) => t + dollars(u, priceModel(u.model)), 0);
 	if (spent >= lim.dollars) {
+		try { emitC5SubagentCapsShadow({ source: 'role-cap', role: roleName, calls: calls.size, limCalls: lim.calls, spent, limDollars: lim.dollars, wouldDeny: true, ok: true, canary: false }); } catch { /* fail-open */ }
 		return deny(clip(`Role dollar ceiling reached for ${roleLabel(roleName)} ($${spent.toFixed(2)} of $${lim.dollars.toFixed(2)}). Only SubagentHandback still works: hand back your findings now.`));
 	}
 	// Role >=85% advisory signal: silent observe by default (0 B allow stdout); opt-in advisory mode emits 1-shot warn.
@@ -874,6 +1010,7 @@ function roleMeter(input, type, alreadyLoggedOpen = false) {
 	const maxPct = Math.max(callPct, dollarPct);
 	if (maxPct >= 85) {
 		const activePhase = input._harnessSignalsPhase === 2 || String(process.env.KIT_HARNESS_SIGNALS_PHASE || '') === '2' ? 2 : 1;
+		try { emitHarnessSignalsShadow({ source: 'call-cap', role: roleName, pct: maxPct, phase: activePhase, wouldWarn: true, ok: true, canary: false }); } catch { /* fail-open */ }
 		if (activePhase === 2) {
 			const common = input.cwd ? commonDirFs(String(input.cwd)) : null;
 			const latch = common ? readHarnessSignalsRollback(common) : { active: false };
@@ -896,6 +1033,9 @@ function roleMeter(input, type, alreadyLoggedOpen = false) {
 				}
 			}
 		}
+	}
+	if (calls.size === 1 || maxPct >= 50) {
+		try { emitC5SubagentCapsShadow({ source: 'role-cap', role: roleName, calls: calls.size, limCalls: lim.calls, spent, limDollars: lim.dollars, wouldDeny: false, ok: true, canary: false }); } catch { /* fail-open */ }
 	}
 	return null;
 }
@@ -1032,7 +1172,9 @@ function flushSpend(input, { flush = false, fallbackEventLog = '' } = {}) {
 			return { skipped: 'no-event-log' };
 		}
 	}
-	return log.recordSubagentSpend(common, { tx, usd: spent, source: 'sub', flush });
+	const booked = log.recordSubagentSpend(common, { tx, usd: spent, source: 'sub', flush });
+	try { emitC5SubagentCapsShadow({ source: 'flush', role: String(input.agentRole || process.env.KIT_AGENT_ROLE || 'subagent'), spent, wouldDeny: false, ok: true, canary: false }); } catch { /* fail-open */ }
+	return booked;
 }
 
 // Anything unexpected lets the call through, except a crash on an agent's call: that one answers by the hook's tier
@@ -1055,4 +1197,4 @@ if (require.main === module) {
 	if (out) process.stdout.write(JSON.stringify(out));
 }
 
-module.exports = { check: safeCheck, isSubagentInput, flushSpend, contextRotMeter, budgetsFor, hasInversion, readHarnessSignalsRollback, evaluateDriftTripwire };
+module.exports = { check: safeCheck, isSubagentInput, flushSpend, contextRotMeter, budgetsFor, hasInversion, readHarnessSignalsRollback, evaluateDriftTripwire, HARNESS_SIGNALS_SHADOW_BASENAME, C5_SUBAGENT_CAPS_SHADOW_BASENAME, emitHarnessSignalsShadow, emitC5SubagentCapsShadow };
