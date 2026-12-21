@@ -36,12 +36,18 @@ const PACK_CARD_ALLOWLIST = new Set([
 // Secret, email, URL, local path, and attribution-name scrubbing patterns.
 const URL_RE = /https?:\/\/[^\s"'<>)]+/gi;
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-const SECRET_TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,})\b/g;
+const JWT_RE = /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
+const SECRET_TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,})\b/g;
 const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 const KV_SECRET_RE = /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret|password)\s*[:=]\s*['"]?[A-Za-z0-9._~+/=-]{6,}['"]?/gi;
 const WIN_USER_PATH_RE = /[A-Za-z]:\\Users\\[^\s"'<>|\\/:]+(?:\\[^\s"'<>|]+)*/gi;
+const WIN_USER_ROOT_RE = /[A-Za-z]:\\Users\\[^\\]+(?:\\[^\s"',;)]+)*/gi;
 const WIN_USER_SLASH_PATH_RE = /[A-Za-z]:\/Users\/[^\s"'<>|/:]+(?:\/[^\s"'<>|]+)*/gi;
+const WIN_PATH_RE = /[A-Za-z]:\\[^\s"',;)]+/g;
+const UNC_PATH_RE = /\\\\[^\s]+/g;
 const POSIX_USER_PATH_RE = /\/(?:Users|home)\/[^\s"'<>/:]+(?:\/[^\s"'<>]+)*/g;
+const ROOT_PATH_RE = /\/root\/[^\s"',;)]*/g;
+const TILDE_PATH_RE = /~\/[^\s"',;)]*/g;
 const ATTR_NAME_RE = /\b(author|owner|maintainer|written\s+by|owned\s+by|reviewed\s+by|contact)\s*[: ]\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b/g;
 
 function escapeRegex(s) {
@@ -66,32 +72,49 @@ function writeAtomic(filePath, content) {
 }
 
 /**
- * Scrub secrets, API keys, tokens, emails, URLs, local user paths, and personal names from text.
+ * Scrub secrets, API keys, tokens, JWTs, emails, URLs, local paths, and personal names from text.
+ * Strips invisible Unicode and non-ASCII bytes FIRST to prevent secret-stitching bypasses,
+ * then runs scrub regexes to a fixed point (up to 3 passes).
  */
 export function scrubPackText(text, knownNames = []) {
-	let out = stripInvisible(String(text ?? ''));
-	for (const name of Array.isArray(knownNames) ? knownNames : []) {
-		const trimmed = String(name || '').trim();
-		if (trimmed.length < 2) continue;
-		out = out.replace(new RegExp(escapeRegex(trimmed), 'gi'), '[REDACTED_NAME]');
+	let out = stripInvisible(String(text ?? '')).replace(/[\r\n\t]+/g, ' ').replace(/[^\x20-\x7e]/g, '');
+	const nameRegexes = (Array.isArray(knownNames) ? knownNames : [])
+		.map((n) => String(n || '').trim())
+		.filter((n) => n.length >= 2)
+		.map((n) => new RegExp(escapeRegex(n), 'gi'));
+
+	for (let pass = 0; pass < 3; pass += 1) {
+		const prev = out;
+		for (const re of nameRegexes) {
+			out = out.replace(re, '[REDACTED_NAME]');
+		}
+		out = out.replace(URL_RE, '[REDACTED_URL]');
+		out = out.replace(EMAIL_RE, '[REDACTED_EMAIL]');
+		out = out.replace(JWT_RE, '[REDACTED_SECRET]');
+		out = out.replace(SECRET_TOKEN_RE, '[REDACTED_SECRET]');
+		out = out.replace(BEARER_RE, '[REDACTED_SECRET]');
+		out = out.replace(KV_SECRET_RE, '[REDACTED_SECRET]');
+		out = out.replace(WIN_USER_ROOT_RE, '[REDACTED_PATH]');
+		out = out.replace(WIN_USER_PATH_RE, '[REDACTED_PATH]');
+		out = out.replace(WIN_USER_SLASH_PATH_RE, '[REDACTED_PATH]');
+		out = out.replace(WIN_PATH_RE, '[REDACTED_PATH]');
+		out = out.replace(UNC_PATH_RE, '[REDACTED_PATH]');
+		out = out.replace(POSIX_USER_PATH_RE, '[REDACTED_PATH]');
+		out = out.replace(ROOT_PATH_RE, '[REDACTED_PATH]');
+		out = out.replace(TILDE_PATH_RE, '[REDACTED_PATH]');
+		out = out.replace(ATTR_NAME_RE, (_, label) => `${label} [REDACTED_NAME]`);
+		out = out.replace(/\s{2,}/g, ' ').trim();
+		if (out === prev) break;
 	}
-	out = out.replace(URL_RE, '[REDACTED_URL]');
-	out = out.replace(EMAIL_RE, '[REDACTED_EMAIL]');
-	out = out.replace(SECRET_TOKEN_RE, '[REDACTED_SECRET]');
-	out = out.replace(BEARER_RE, '[REDACTED_SECRET]');
-	out = out.replace(KV_SECRET_RE, '[REDACTED_SECRET]');
-	out = out.replace(WIN_USER_PATH_RE, '[REDACTED_PATH]');
-	out = out.replace(WIN_USER_SLASH_PATH_RE, '[REDACTED_PATH]');
-	out = out.replace(POSIX_USER_PATH_RE, '[REDACTED_PATH]');
-	out = out.replace(ATTR_NAME_RE, (_, label) => `${label} [REDACTED_NAME]`);
-	out = out.replace(/[\r\n\t]+/g, ' ').replace(/[^\x20-\x7e]/g, '').replace(/\s{2,}/g, ' ').trim();
 	return out;
 }
 
 function sanitizeCardForPack(card, { domain, lang, knownNames }) {
 	if (!card || typeof card !== 'object' || Array.isArray(card)) return null;
+	if (typeof card.id !== 'string') return null;
 	const id = cleanAscii(card.id, 64);
 	if (!CARD_ID_RE.test(id)) return null;
+	if (scrubPackText(card.id, knownNames) !== card.id) return null;
 	if (!VALID_KINDS.has(card.kind)) return null;
 	const cls = scrubPackText(card.class, knownNames).slice(0, 64);
 	if (!cls) return null;

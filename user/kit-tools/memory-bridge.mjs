@@ -5,6 +5,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { hasSymlinkAncestor, signMemoryRow, verifyMemoryRow } from './contracts.mjs';
 import { assertSafeRegularFile, L2_MAX_BYTES, MemorySecurityError } from './memory-core.mjs';
 import { scanTextField, stripInvisible } from './memory-curator.mjs';
@@ -38,7 +39,36 @@ const CAND_ALLOWLIST = new Set([
 ]);
 
 function isPlainObject(v) {
-	return v !== null && typeof v === 'object' && !Array.isArray(v) && !Buffer.isBuffer(v);
+	if (v === null || typeof v !== 'object' || Array.isArray(v) || Buffer.isBuffer(v)) return false;
+	const proto = Object.getPrototypeOf(v);
+	return proto === Object.prototype || proto === null;
+}
+
+function scanPayloadFields(obj, prefix = '') {
+	for (const key of Object.keys(obj)) {
+		const val = obj[key];
+		const field = prefix ? `${prefix}.${key}` : key;
+		if (typeof val === 'string') {
+			const res = scanTextField(val, field);
+			if (!res.ok) {
+				throw new MemorySecurityError(`proposal field failed carve-out scan: ${res.reason}`, 'PROPOSAL_CARVE_OUT');
+			}
+		} else if (Array.isArray(val)) {
+			for (let i = 0; i < val.length; i += 1) {
+				const elem = val[i];
+				if (typeof elem === 'string') {
+					const res = scanTextField(elem, `${field}[${i}]`);
+					if (!res.ok) {
+						throw new MemorySecurityError(`proposal field failed carve-out scan: ${res.reason}`, 'PROPOSAL_CARVE_OUT');
+					}
+				} else if (isPlainObject(elem)) {
+					scanPayloadFields(elem, `${field}[${i}]`);
+				}
+			}
+		} else if (isPlainObject(val)) {
+			scanPayloadFields(val, field);
+		}
+	}
 }
 
 function cleanAscii(v, maxLen) {
@@ -112,9 +142,22 @@ export function createProposalWriter(commonDir) {
 		if (!isPlainObject(payload)) {
 			throw new MemorySecurityError('proposal payload must be a plain object', 'INVALID_PROPOSAL_PAYLOAD');
 		}
+		const proto = Object.getPrototypeOf(payload);
+		if (proto !== Object.prototype && proto !== null) {
+			throw new MemorySecurityError('proposal payload must have a plain prototype', 'INVALID_PROPOSAL_PAYLOAD');
+		}
 
-		const json = `${JSON.stringify(payload)}\n`;
-		const body = json.slice(0, -1);
+		let rawJson;
+		try {
+			rawJson = JSON.stringify(payload);
+		} catch {
+			throw new MemorySecurityError('proposal payload is not JSON-serializable', 'INVALID_PROPOSAL_PAYLOAD');
+		}
+		if (typeof rawJson !== 'string' || rawJson.length === 0) {
+			throw new MemorySecurityError('proposal payload serialized to empty/invalid JSON', 'INVALID_PROPOSAL_PAYLOAD');
+		}
+		const json = `${rawJson}\n`;
+		const body = rawJson;
 		if (!PRINTABLE_ASCII.test(body)) {
 			throw new MemorySecurityError('proposal payload must be pure printable ASCII', 'NON_ASCII_PROPOSAL');
 		}
@@ -122,6 +165,7 @@ export function createProposalWriter(commonDir) {
 		if (bytes > PROPOSAL_MAX_BYTES) {
 			throw new MemorySecurityError(`proposal exceeds ${PROPOSAL_MAX_BYTES} bytes`, 'PROPOSAL_OVERSIZE');
 		}
+		scanPayloadFields(payload);
 
 		ensurePropDirSafe();
 		const targetPath = path.join(PROP_DIR, fileName);
@@ -222,7 +266,8 @@ export function validateCandSchema(cand) {
 function readQuantifierAt(pattern, idx) {
 	const ch = pattern[idx];
 	if (ch === '+' || ch === '*' || ch === '?') {
-		return { len: 1, repeating: ch === '+' || ch === '*' };
+		const isUnbounded = ch === '+' || ch === '*';
+		return { len: 1, repeating: isUnbounded, unbounded: isUnbounded };
 	}
 	if (ch === '{') {
 		let j = idx + 1;
@@ -231,28 +276,18 @@ function readQuantifierAt(pattern, idx) {
 			const body = pattern.slice(idx + 1, j);
 			const parts = body.split(',');
 			const min = Number(parts[0]);
-			const max = parts.length === 2 ? (parts[1] === '' ? Infinity : Number(parts[1])) : min;
-			return { len: j - idx + 1, repeating: max > 1 };
+			const isUnbounded = parts.length === 2 && parts[1] === '';
+			const max = parts.length === 2 ? (isUnbounded ? Infinity : Number(parts[1])) : min;
+			return { len: j - idx + 1, repeating: max > 1, unbounded: isUnbounded };
 		}
 	}
 	return null;
 }
 
-function hasOverlappingAlternation(branches) {
-	if (branches.length < 2) return false;
-	const seen = new Set();
-	for (const b of branches) {
-		const trimmed = b.trim();
-		if (trimmed === '' || trimmed === '.') return true;
-		if (seen.has(trimmed)) return true;
-		seen.add(trimmed);
-	}
-	return false;
-}
-
 /**
  * Reject regex patterns with ReDoS risk: length > 200, backreferences, stacked quantifiers,
- * nested quantifiers such as (a+)+ or (.+)*, overlapping quantified alternations, or invalid syntax.
+ * nested quantifiers such as (a+)+ or (.+)*, any repeating group containing alternation,
+ * more than 2 unbounded quantifiers in total, or invalid syntax.
  */
 export function checkRedosRisk(pattern) {
 	if (typeof pattern !== 'string' || pattern.length === 0) {
@@ -265,8 +300,9 @@ export function checkRedosRisk(pattern) {
 		return { ok: false, reason: 't1:redos-backreference' };
 	}
 
-	const stack = [{ hasQuantifier: false, branches: [''] }];
+	const stack = [{ hasQuantifier: false, hasAlt: false, branches: [''] }];
 	let inClass = false;
+	let unboundedCount = 0;
 	let i = 0;
 
 	while (i < pattern.length) {
@@ -292,7 +328,7 @@ export function checkRedosRisk(pattern) {
 			continue;
 		}
 		if (ch === '(') {
-			stack.push({ hasQuantifier: false, branches: [''] });
+			stack.push({ hasQuantifier: false, hasAlt: false, branches: [''] });
 			if (pattern[i + 1] === '?') {
 				const next = pattern[i + 2];
 				if (next === ':') {
@@ -319,10 +355,16 @@ export function checkRedosRisk(pattern) {
 			const parent = stack[stack.length - 1];
 			const q = readQuantifierAt(pattern, i + 1);
 			if (q) {
+				if (q.unbounded) {
+					unboundedCount += 1;
+					if (unboundedCount > 2) {
+						return { ok: false, reason: 't1:redos-too-many-quantifiers' };
+					}
+				}
 				if (frame.hasQuantifier && q.repeating) {
 					return { ok: false, reason: 't1:redos-nested-quantifier' };
 				}
-				if (q.repeating && hasOverlappingAlternation(frame.branches)) {
+				if (q.repeating && (frame.hasAlt || frame.branches.length > 1)) {
 					return { ok: false, reason: 't1:redos-quantifier-alt' };
 				}
 				const qAfter = readQuantifierAt(pattern, i + 1 + q.len);
@@ -332,22 +374,36 @@ export function checkRedosRisk(pattern) {
 				if (q.repeating || frame.hasQuantifier) {
 					parent.hasQuantifier = true;
 				}
+				if (frame.hasAlt || frame.branches.length > 1) {
+					parent.hasAlt = true;
+				}
 				i += 1 + q.len;
 				continue;
 			}
 			if (frame.hasQuantifier) {
 				parent.hasQuantifier = true;
 			}
+			if (frame.hasAlt || frame.branches.length > 1) {
+				parent.hasAlt = true;
+			}
 			i += 1;
 			continue;
 		}
 		if (ch === '|') {
-			stack[stack.length - 1].branches.push('');
+			const top = stack[stack.length - 1];
+			top.hasAlt = true;
+			top.branches.push('');
 			i += 1;
 			continue;
 		}
 		const q = readQuantifierAt(pattern, i);
 		if (q) {
+			if (q.unbounded) {
+				unboundedCount += 1;
+				if (unboundedCount > 2) {
+					return { ok: false, reason: 't1:redos-too-many-quantifiers' };
+				}
+			}
 			const top = stack[stack.length - 1];
 			if (q.repeating) top.hasQuantifier = true;
 			const nextIdx = i + q.len;
@@ -375,18 +431,37 @@ export function checkRedosRisk(pattern) {
 	return { ok: true, reason: null };
 }
 
+function execRegexWithTimeout(re, sample) {
+	try {
+		return { ok: true, matched: Boolean(vm.runInNewContext('re.test(s)', { re, s: sample }, { timeout: 50 })) };
+	} catch (err) {
+		if (err && (err.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT' || /Script execution timed out/i.test(String(err.message || '')))) {
+			return { ok: false, reason: 't1:redos-timeout' };
+		}
+		return { ok: false, reason: 't1:invalid-regex' };
+	}
+}
+
 /**
  * Paired redSample/greenSample verification for T1 patterns.
- * Rejects ReDoS patterns and returns t1:sample-mismatch if regex fails to match redSample or matches greenSample.
+ * Rejects ReDoS patterns, executes regex with a 50ms VM timeout, and returns t1:sample-mismatch
+ * if regex fails to match redSample or matches greenSample.
  */
 export function checkT1Pattern(pattern, redSample, greenSample) {
-	const risk = checkRedosRisk(pattern);
-	if (!risk.ok) return risk;
 	if (typeof redSample !== 'string' || redSample === '' || typeof greenSample !== 'string' || greenSample === '') {
 		return { ok: false, reason: 't1:sample-mismatch' };
 	}
+	if (redSample.length > CAND_MAX_STRING_LEN || greenSample.length > CAND_MAX_STRING_LEN) {
+		return { ok: false, reason: 't1:sample-too-long' };
+	}
+	const risk = checkRedosRisk(pattern);
+	if (!risk.ok) return risk;
 	const re = new RegExp(pattern);
-	if (!re.test(redSample) || re.test(greenSample)) {
+	const redRes = execRegexWithTimeout(re, redSample);
+	if (!redRes.ok) return redRes;
+	const greenRes = execRegexWithTimeout(re, greenSample);
+	if (!greenRes.ok) return greenRes;
+	if (!redRes.matched || greenRes.matched) {
 		return { ok: false, reason: 't1:sample-mismatch' };
 	}
 	return { ok: true, reason: null };
@@ -397,6 +472,14 @@ function scanCandidateText(cand) {
 		if (cand[field] === undefined) continue;
 		const res = scanTextField(cand[field], field);
 		if (!res.ok) return res;
+	}
+	for (const arrField of ['tags', 'files', 'syms', 'projects']) {
+		const arr = cand[arrField];
+		if (!Array.isArray(arr)) continue;
+		for (let i = 0; i < arr.length; i += 1) {
+			const res = scanTextField(arr[i], `${arrField}[${i}]`);
+			if (!res.ok) return res;
+		}
 	}
 	return { ok: true, reason: null };
 }
@@ -424,11 +507,6 @@ export function evaluateT1(failures = []) {
 	for (const [key, items] of [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
 		if (items.length < 2) continue;
 		const first = items[0];
-		const patCheck = checkT1Pattern(first.pattern, first.redSample, first.greenSample);
-		if (!patCheck.ok) {
-			rejected.push({ key, trigger: 'T1', reason: patCheck.reason });
-			continue;
-		}
 		const cand = {
 			id: `t1-${cleanAscii(key, 48) || 'rule'}`,
 			trigger: 'T1',
@@ -445,6 +523,11 @@ export function evaluateT1(failures = []) {
 		const schema = validateCandSchema(cand);
 		if (!schema.ok) {
 			rejected.push({ key, trigger: 'T1', reason: schema.errors.join('; ') });
+			continue;
+		}
+		const patCheck = checkT1Pattern(first.pattern, first.redSample, first.greenSample);
+		if (!patCheck.ok) {
+			rejected.push({ key, trigger: 'T1', reason: patCheck.reason });
 			continue;
 		}
 		const scan = scanCandidateText(cand);

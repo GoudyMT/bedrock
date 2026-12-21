@@ -63,30 +63,34 @@ export function splitCorpus(prs) {
 	return { discovery: recent.slice(0, -HELDOUT_LIMIT), heldout: recent.slice(-HELDOUT_LIMIT) };
 }
 
-/** Count merged/squash PR commits strictly from the git repository (ignores caller overrides). */
+/** Count merged/squash PR commits strictly from the git repository (ignores caller overrides). Returns null on git error. */
 function countRepoPrsFromGit(repoRoot) {
-	const dir = path.resolve(repoRoot);
-	const r = spawnSync('git', ['-C', dir, '-c', 'core.fsmonitor=false', 'log', '--format=%s'], {
-		encoding: 'utf8',
-		timeout: 30000,
-		windowsHide: true,
-		cwd: path.dirname(process.execPath),
-		env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' },
-	});
-	if (r.error || r.status !== 0) {
-		throw new Error(`cannot count repository PRs from git: ${String(r.stderr || r.error?.message || r.status).trim()}`);
-	}
-	const prNums = new Set();
-	for (const subject of String(r.stdout || '').split('\n')) {
-		const mergeMatch = /^Merge pull request #(\d+)\b/i.exec(subject.trim());
-		if (mergeMatch) {
-			prNums.add(mergeMatch[1]);
-			continue;
+	try {
+		const dir = path.resolve(repoRoot);
+		const r = spawnSync('git', ['-C', dir, '-c', 'core.fsmonitor=false', 'log', '--format=%s'], {
+			encoding: 'utf8',
+			timeout: 30000,
+			windowsHide: true,
+			cwd: path.dirname(process.execPath),
+			env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' },
+		});
+		if (r.error || r.status !== 0) {
+			return null;
 		}
-		const squashMatch = /\(#(\d+)\)\s*$/.exec(subject.trim());
-		if (squashMatch) prNums.add(squashMatch[1]);
+		const prNums = new Set();
+		for (const subject of String(r.stdout || '').split('\n')) {
+			const mergeMatch = /^Merge pull request #(\d+)\b/i.exec(subject.trim());
+			if (mergeMatch) {
+				prNums.add(mergeMatch[1]);
+				continue;
+			}
+			const squashMatch = /\(#(\d+)\)\s*$/.exec(subject.trim());
+			if (squashMatch) prNums.add(squashMatch[1]);
+		}
+		return prNums.size;
+	} catch {
+		return null;
 	}
-	return prNums.size;
 }
 
 function readSessionEvidence(repoRoot, opts = {}) {
@@ -114,6 +118,18 @@ function readSessionEvidence(repoRoot, opts = {}) {
  */
 export async function mineSessionWindowFallback(repoRoot = KIT, opts = {}) {
 	const repoPrs = countRepoPrsFromGit(repoRoot);
+	if (repoPrs === null) {
+		return {
+			ok: true,
+			usedFallback: false,
+			reason: 'git_count_failed',
+			repoPrs: null,
+			threshold: SESSION_FALLBACK_MIN_PRS,
+			proposals: [],
+			rejectedFiltered: 0,
+			disprovers: DISPROVER_MODELS,
+		};
+	}
 	if (repoPrs >= SESSION_FALLBACK_MIN_PRS) {
 		return {
 			ok: true,

@@ -23,8 +23,10 @@ function isPositiveRow(row) {
 }
 
 function isHitAt12(row) {
-	if (row.hitAt12 === true || row.hit === true) return true;
-	return Number.isInteger(row.rank) && row.rank >= 1 && row.rank <= 2;
+	if (typeof row.rank === 'number') {
+		return Number.isInteger(row.rank) && row.rank >= 1 && row.rank <= 2;
+	}
+	return row.hitAt12 === true || row.hit === true;
 }
 
 /**
@@ -33,7 +35,7 @@ function isHitAt12(row) {
 export function computeStratifiedTpr(rows = [], { withholdRate = WITHHOLD_RATE } = {}) {
 	assertZeroWithhold(withholdRate);
 	const list = Array.isArray(rows) ? rows : [];
-	const strata = {};
+	const strata = Object.create(null);
 	let totalPos = 0;
 	let totalHits = 0;
 
@@ -151,7 +153,10 @@ export function runPairedReplay(pairs = [], { k = 3, withholdRate = WITHHOLD_RAT
 		if (!pair || typeof pair !== 'object') continue;
 		const withRes = majorityPass(pair.withMemory, k);
 		const withoutRes = majorityPass(pair.withoutMemory, k);
-		if (!withRes.complete || !withoutRes.complete) insufficientK += 1;
+		if (!withRes.complete || !withoutRes.complete) {
+			insufficientK += 1;
+			continue;
+		}
 		if (withRes.pass) withPassCount += 1;
 		if (withoutRes.pass) withoutPassCount += 1;
 		if (withRes.pass && withoutRes.pass) cells.bothPass += 1;
@@ -192,6 +197,16 @@ function inferProvider(provider, model) {
 	return 'unknown';
 }
 
+const ALLOWED_TOKEN_TYPES = new Set(['input', 'output', 'cacheRead', 'cacheWrite', 'cache_read', 'cache_write']);
+const TOKEN_TYPE_ALIAS = Object.freeze({
+	input: 'input',
+	output: 'output',
+	cacheRead: 'cacheRead',
+	cacheWrite: 'cacheWrite',
+	cache_read: 'cacheRead',
+	cache_write: 'cacheWrite',
+});
+
 /**
  * Vendor-neutral ECPCU calculation backed by user/kit-hooks/prices.cjs.
  * Returns { ok: false, reason: 'openai_na_inverted_pricing', vendorNeutral: true } for OpenAI.
@@ -224,6 +239,15 @@ export function computeEcpcu({
 			vendorNeutral: true,
 		};
 	}
+	if (typeof tokenType !== 'string' || !ALLOWED_TOKEN_TYPES.has(tokenType)) {
+		return {
+			ok: false,
+			reason: 'invalid_token_type',
+			provider: prov,
+			model: modelId,
+			vendorNeutral: true,
+		};
+	}
 	if (!Number.isFinite(savedTokens) || savedTokens < 0 || !Number.isFinite(overheadTokens) || overheadTokens < 0) {
 		return {
 			ok: false,
@@ -233,7 +257,8 @@ export function computeEcpcu({
 			vendorNeutral: true,
 		};
 	}
-	const rate = Object.hasOwn(p, tokenType) ? p[tokenType] : p.input;
+	const priceField = TOKEN_TYPE_ALIAS[tokenType];
+	const rate = p[priceField];
 	const netSavedTokens = savedTokens - overheadTokens;
 	const savedDollars = (savedTokens * rate) / 1e6;
 	const overheadDollars = (overheadTokens * rate) / 1e6;
@@ -245,7 +270,7 @@ export function computeEcpcu({
 		provider: prov,
 		model: modelId,
 		priceKey: p.key,
-		tokenType: Object.hasOwn(p, tokenType) ? tokenType : 'input',
+		tokenType: priceField,
 		savedTokens,
 		overheadTokens,
 		netSavedTokens,
