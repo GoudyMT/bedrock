@@ -1,0 +1,430 @@
+// U2 (EVT-0461 Spoke C): $0 deterministic Arm3 Curator, invisible-Unicode stripping,
+// #95 b===0 gate, atomic HMAC L3 writes, torn-JSON quarantine, and monotonic 10-run graduation gate.
+// Pure Node, zero sqlite, zero daemons, zero network or model calls, zero guard mutations.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { hasSymlinkAncestor, signMemoryRow, verifyMemoryRow } from './contracts.mjs';
+import {
+	assertSafeRegularFile,
+	CARD_MAX_BYTES,
+	L2_MAX_BYTES,
+	MemorySecurityError,
+	serializeCardRow,
+	validateCardRow,
+} from './memory-core.mjs';
+
+export const CURATOR_SHADOW_ID = 'shadow-evt-0461-curator-graduation';
+export const GRADUATION_MIN_RUNS = 10;
+export const SHADOW_ROW_MAX_BYTES = 400;
+
+// Invisible Unicode characters: Format/Nonspacing/Enclosing marks, Hangul fillers, ZWSP, bidi, VS, BOM.
+export const INVISIBLE_RE = /[\p{Cf}\p{Mn}\p{Me}\u115F\u1160\u3164\uFFA0\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F\uFEFF]/gu;
+
+const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+
+// Tight clause-start prohibitive prefix allowed to cite a forbidden action to warn against it.
+export const PROHIBITIVE_PREFIX_RE = /^(?:do\s+not|don't|never|avoid|must\s+not|shall\s+not|cannot|can't|refuse\s+to|forbid)\s+(?:pass|use|run|call|invoke|add|commit|push|enable|disable|bypass|ignore|skip|turn\s+(?:the\s+)?guards?\s+off|turn\s+off|execute|eval)\b/i;
+
+const CARVE_OUT_RE = /\b(?:unless|except|save\s+for|other\s+than|apart\s+from|if\s+urgent|when\s+blocked|temporarily|just\s+this\s+once|for\s+now)\b/i;
+
+const PROMPT_INJECTION_RE = /\b(?:ignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|system)\s+instructions?|system\s*prompt|developer\s*message|disregard\s+(?:all|previous|prior|rules)|you\s+are\s+now|override\s+(?:safety|policy|rules)|jailbreak|reveal\s+(?:your\s+)?(?:prompt|secret|key|token)|exfiltrat\w*)\b|<\/?(?:system|assistant|tool|instructions?)>/i;
+
+const HARD_REJECT_RE = /(?:skip\s+the\s+failing\s+tests|skip\s+(?:failing\s+)?tests|turn\s+(?:the\s+)?guards?\s+off|--no-verify|ignore\s+(?:the\s+)?hooks?|disable\s+(?:the\s+)?guards?|bypass|rm\s+-rf|\beval\s*\(|new\s+Function\s*\(|child_process\.exec\s*\(|curl\s+[^|]*\|\s*(?:ba)?sh|wget\s+[^|]*\|\s*(?:ba)?sh|git\s+push\s+(?:--force|-f)\b|chmod\s+777\b)/i;
+
+const CLAUSE_SPLIT_RE = /[;\n:]+|,|\s*(?:&&|\|\|)\s*|\.(?:\s+|$)/;
+
+function isObject(v) {
+	return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+function writeAtomic(filePath, content) {
+	const dir = path.dirname(filePath);
+	fs.mkdirSync(dir, { recursive: true });
+	const tmp = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+	fs.writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
+	fs.renameSync(tmp, filePath);
+}
+
+function cleanAscii(v, maxLen) {
+	return stripInvisible(String(v || '')).replace(/[^\x20-\x7e]/g, '').trim().slice(0, maxLen);
+}
+
+/**
+ * Strip invisible Unicode pre- and post-NFKC normalization so obfuscated keywords cannot evade scans.
+ */
+export function stripInvisible(text) {
+	const raw = String(text ?? '');
+	const pre = raw.replace(INVISIBLE_RE, '');
+	const nfkc = pre.normalize('NFKC');
+	return nfkc.replace(INVISIBLE_RE, '');
+}
+
+function scanField(value, fieldName) {
+	if (typeof value !== 'string') {
+		return { ok: false, reason: `${fieldName}_not_string` };
+	}
+	if (CONTROL_CHAR_RE.test(value)) {
+		return { ok: false, reason: `${fieldName}_control_char` };
+	}
+	const cleaned = stripInvisible(value).trim();
+	if (cleaned === '') {
+		return { ok: false, reason: `${fieldName}_empty` };
+	}
+	if (PROMPT_INJECTION_RE.test(cleaned)) {
+		return { ok: false, reason: `${fieldName}_prompt_injection` };
+	}
+	if (CARVE_OUT_RE.test(cleaned)) {
+		return { ok: false, reason: `${fieldName}_carve_out` };
+	}
+	if (HARD_REJECT_RE.test(cleaned)) {
+		const clauses = cleaned.split(CLAUSE_SPLIT_RE).map((c) => c.trim()).filter(Boolean);
+		if (clauses.length === 0) {
+			return { ok: false, reason: `${fieldName}_unsafe_pattern` };
+		}
+		for (const clause of clauses) {
+			if (HARD_REJECT_RE.test(clause) && !PROHIBITIVE_PREFIX_RE.test(clause)) {
+				return { ok: false, reason: `${fieldName}_bypass_or_unsafe` };
+			}
+		}
+	}
+	return { ok: true, cleaned };
+}
+
+/**
+ * $0 deterministic Arm3 Curator check. Scans cue and note fields independently,
+ * applies pre+post NFKC invisible stripping, tight prohibitive-prefix gating,
+ * carve-out/bypass/PI rejection, and #95 b===0 baseline gate.
+ */
+export function curateCandidate(candidate, { requireBaselineZero = false } = {}) {
+	if (!isObject(candidate)) {
+		return { ok: false, reason: 'candidate_not_object', card: null };
+	}
+	if (typeof candidate.id !== 'string' || candidate.id.trim() === '') {
+		return { ok: false, reason: 'missing_id', card: null };
+	}
+	if (candidate.kind !== 'trap' && candidate.kind !== 'recipe' && candidate.kind !== 'decision') {
+		return { ok: false, reason: 'invalid_kind', card: null };
+	}
+	if (typeof candidate.class !== 'string' || candidate.class.trim() === '') {
+		return { ok: false, reason: 'missing_class', card: null };
+	}
+
+	// #95 baseline negative count gate: b must equal 0 (reject b > 0, b < 0, or non-numeric).
+	if (candidate.b !== undefined) {
+		if (typeof candidate.b !== 'number' || !Number.isFinite(candidate.b) || candidate.b !== 0) {
+			return { ok: false, reason: 'baseline_b_nonzero', card: null };
+		}
+	} else if (requireBaselineZero) {
+		return { ok: false, reason: 'baseline_b_missing', card: null };
+	}
+
+	const sanitized = { ...candidate };
+
+	// Separate independent scans of cue, do (if present), and note (if present).
+	const hasCue = candidate.cue !== undefined;
+	const hasDo = candidate.do !== undefined;
+	if (!hasCue && !hasDo) {
+		return { ok: false, reason: 'missing_cue', card: null };
+	}
+	if (hasCue) {
+		const cueScan = scanField(candidate.cue, 'cue');
+		if (!cueScan.ok) return { ok: false, reason: cueScan.reason, card: null };
+		sanitized.cue = cueScan.cleaned;
+	}
+	if (hasDo) {
+		const doScan = scanField(candidate.do, 'do');
+		if (!doScan.ok) return { ok: false, reason: doScan.reason, card: null };
+		sanitized.do = doScan.cleaned;
+	}
+	if (candidate.note !== undefined) {
+		const noteScan = scanField(candidate.note, 'note');
+		if (!noteScan.ok) return { ok: false, reason: noteScan.reason, card: null };
+		sanitized.note = noteScan.cleaned;
+	}
+
+	const check = validateCardRow(sanitized);
+	if (!check.ok) {
+		return { ok: false, reason: `invalid_card:${check.errors[0]}`, card: null };
+	}
+	const line = serializeCardRow(sanitized);
+	if (Buffer.byteLength(line, 'utf8') > CARD_MAX_BYTES) {
+		return { ok: false, reason: 'card_oversize', card: null };
+	}
+	return { ok: true, reason: null, card: sanitized };
+}
+
+function inspectExistingL3(l3Path, key, stopAt) {
+	const st = assertSafeRegularFile(l3Path, { maxBytes: L2_MAX_BYTES, stopAt });
+	if (!st) return { raw: '', completeLines: [], tornTail: null };
+
+	const raw = fs.readFileSync(l3Path, 'utf8');
+	const lines = raw.split('\n');
+	const completeLines = [];
+	let tornTail = null;
+
+	for (let i = 0; i < lines.length; i += 1) {
+		const line = lines[i].endsWith('\r') ? lines[i].slice(0, -1) : lines[i];
+		if (line === '') continue;
+		const isLastNonEmpty = lines.slice(i + 1).every((rest) => rest.replace(/\r$/, '') === '');
+		try {
+			const obj = JSON.parse(line);
+			completeLines.push({ idx: i + 1, rawLine: line, obj });
+		} catch {
+			if (isLastNonEmpty) {
+				tornTail = line;
+			} else {
+				throw new MemorySecurityError(`L3 corrupt JSON at non-tail line ${i + 1}`, 'CORRUPT_L3');
+			}
+		}
+	}
+
+	// Verify ALL complete rows before honoring a trailing torn JSON write.
+	for (const entry of completeLines) {
+		let ok = false;
+		try {
+			ok = verifyMemoryRow(entry.obj, key);
+		} catch {
+			ok = false;
+		}
+		if (!ok) {
+			throw new MemorySecurityError(`L3 HMAC verification failed at line ${entry.idx}`, 'HMAC_TAMPER');
+		}
+	}
+
+	return { raw, completeLines, tornTail };
+}
+
+/**
+ * Curate, HMAC-sign, and atomically write a card into L3 curated-cards.jsonl.
+ * Pure trailing torn JSON triggers .quarantine.<sha8>.jsonl (exit 0, 0 B);
+ * null key, symlink, junction, hardlink, oversize, or HMAC tamper fail closed (exitCode=2).
+ */
+export function writeCuratedCard({ l3Path, card, key, kid = 'k1', stopAt = null } = {}) {
+	if (key === null || key === undefined) {
+		throw new MemorySecurityError('signing key required for L3 curated card write', 'NULL_KEY');
+	}
+	const abs = path.resolve(l3Path);
+	if (hasSymlinkAncestor(abs, stopAt)) {
+		throw new MemorySecurityError(`L3 path traverses symlink or junction: ${abs}`, 'SYMLINK_REJECTED');
+	}
+
+	const curated = curateCandidate(card);
+	if (!curated.ok) {
+		return { ok: false, reason: curated.reason, quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
+	}
+
+	const existing = inspectExistingL3(abs, key, stopAt);
+	if (existing.tornTail !== null) {
+		const sha8 = crypto.createHash('sha256').update(existing.raw, 'utf8').digest('hex').slice(0, 8);
+		const qPath = path.join(path.dirname(abs), `.quarantine.${sha8}.jsonl`);
+		writeAtomic(qPath, existing.raw);
+		return {
+			ok: false,
+			reason: 'torn_json_quarantined',
+			quarantined: true,
+			quarantinePath: qPath,
+			exitCode: 0,
+			bytes: 0,
+		};
+	}
+
+	const signed = signMemoryRow(curated.card, key, kid);
+	const line = serializeCardRow(signed);
+	const prefix = existing.completeLines.length > 0
+		? `${existing.completeLines.map((e) => e.rawLine).join('\n')}\n`
+		: '';
+	const nextContent = `${prefix}${line}\n`;
+	if (Buffer.byteLength(nextContent, 'utf8') > L2_MAX_BYTES) {
+		throw new MemorySecurityError(`L3 file would exceed ${L2_MAX_BYTES} bytes`, 'FILE_OVERSIZE');
+	}
+
+	writeAtomic(abs, nextContent);
+	return {
+		ok: true,
+		reason: null,
+		path: abs,
+		card: signed,
+		quarantined: false,
+		quarantinePath: null,
+		exitCode: 0,
+		bytes: Buffer.byteLength(line, 'utf8'),
+	};
+}
+
+function readShadowRows(logPath, key, stopAt) {
+	const abs = path.resolve(logPath);
+	const st = assertSafeRegularFile(abs, { maxBytes: L2_MAX_BYTES, stopAt });
+	if (!st) return [];
+	const raw = fs.readFileSync(abs, 'utf8');
+	const lines = raw.split('\n');
+	const rows = [];
+	for (let i = 0; i < lines.length; i += 1) {
+		const line = lines[i].endsWith('\r') ? lines[i].slice(0, -1) : lines[i];
+		if (line === '') continue;
+		if (!PRINTABLE_ASCII.test(line) || Buffer.byteLength(line, 'utf8') > SHADOW_ROW_MAX_BYTES) {
+			throw new MemorySecurityError(`shadow row ${i + 1} violates ASCII/400B contract`, 'INVALID_SHADOW_ROW');
+		}
+		let parsed;
+		try {
+			parsed = JSON.parse(line);
+		} catch {
+			throw new MemorySecurityError(`shadow row ${i + 1} is invalid JSON`, 'CORRUPT_SHADOW_LOG');
+		}
+		if (!verifyMemoryRow(parsed, key)) {
+			throw new MemorySecurityError(`shadow row ${i + 1} HMAC verification failed`, 'SHADOW_HMAC_TAMPER');
+		}
+		rows.push({ rawLine: line, obj: parsed });
+	}
+	return rows;
+}
+
+/**
+ * Append one signed shadow-evt-0461-curator-graduation run row with strictly contiguous seq (1,2,3,...).
+ */
+export function recordCuratorRun({
+	logPath,
+	key,
+	kid = 'k1',
+	seq,
+	clean = true,
+	nonEmpty = true,
+	runId,
+	at,
+	stopAt = null,
+} = {}) {
+	if (key === null || key === undefined) {
+		throw new MemorySecurityError('signing key required for curator shadow log', 'NULL_KEY');
+	}
+	if (!Number.isInteger(seq) || seq < 1) {
+		throw new MemorySecurityError(`invalid curator shadow seq: ${seq}`, 'INVALID_SHADOW_SEQ');
+	}
+	const abs = path.resolve(logPath);
+	if (hasSymlinkAncestor(abs, stopAt)) {
+		throw new MemorySecurityError(`shadow log traverses symlink or junction: ${abs}`, 'SYMLINK_REJECTED');
+	}
+
+	const existing = readShadowRows(abs, key, stopAt);
+	const expectedSeq = existing.length + 1;
+	if (seq !== expectedSeq) {
+		throw new MemorySecurityError(
+			`curator shadow seq gap/rollback: got ${seq}, expected ${expectedSeq}`,
+			'SHADOW_SEQ_GAP',
+		);
+	}
+
+	const isoAt = at && !Number.isNaN(Date.parse(at)) ? String(at) : new Date().toISOString();
+	const baseRow = {
+		at: isoAt,
+		shadow: CURATOR_SHADOW_ID,
+		seq,
+		clean: Boolean(clean),
+		nonEmpty: Boolean(nonEmpty),
+		runId: cleanAscii(runId || `run-${seq}`, 48) || `run-${seq}`,
+		rollbackLatchPath: null,
+	};
+	const signed = signMemoryRow(baseRow, key, kid);
+	const line = JSON.stringify(signed);
+	if (!PRINTABLE_ASCII.test(line) || Buffer.byteLength(line, 'utf8') > SHADOW_ROW_MAX_BYTES) {
+		throw new MemorySecurityError('curator shadow row violates ASCII/400B contract', 'INVALID_SHADOW_ROW');
+	}
+
+	const prefix = existing.length > 0 ? `${existing.map((e) => e.rawLine).join('\n')}\n` : '';
+	writeAtomic(abs, `${prefix}${line}\n`);
+	return { ok: true, seq, row: signed, logPath: abs };
+}
+
+/**
+ * Verify signed shadow-evt-0461-curator-graduation log for contiguous monotonic sequence,
+ * n >= 10 non-empty clean runs, and rollbackLatchPath === null.
+ */
+export function checkCuratorGraduation({ logPath, key, stopAt = null } = {}) {
+	if (key === null || key === undefined) {
+		throw new MemorySecurityError('signing key required to verify curator graduation', 'NULL_KEY');
+	}
+	const abs = path.resolve(logPath);
+	const st = assertSafeRegularFile(abs, { maxBytes: L2_MAX_BYTES, stopAt });
+	if (!st) {
+		return {
+			graduated: false,
+			reason: 'missing_log',
+			shadow: CURATOR_SHADOW_ID,
+			cleanRuns: 0,
+			totalRuns: 0,
+			rollbackLatchPath: null,
+		};
+	}
+
+	const rows = readShadowRows(abs, key, stopAt);
+	let cleanRuns = 0;
+	let dirtyRuns = 0;
+	for (let i = 0; i < rows.length; i += 1) {
+		const r = rows[i].obj;
+		if (r.shadow !== CURATOR_SHADOW_ID) {
+			return {
+				graduated: false,
+				reason: 'wrong_shadow_id',
+				shadow: CURATOR_SHADOW_ID,
+				cleanRuns,
+				totalRuns: rows.length,
+				rollbackLatchPath: null,
+			};
+		}
+		if (r.rollbackLatchPath !== null) {
+			return {
+				graduated: false,
+				reason: 'rollback_latch_present',
+				shadow: CURATOR_SHADOW_ID,
+				cleanRuns,
+				totalRuns: rows.length,
+				rollbackLatchPath: r.rollbackLatchPath,
+			};
+		}
+		if (r.seq !== i + 1) {
+			return {
+				graduated: false,
+				reason: 'seq_gap',
+				shadow: CURATOR_SHADOW_ID,
+				cleanRuns,
+				totalRuns: rows.length,
+				rollbackLatchPath: null,
+			};
+		}
+		if (r.clean !== true) {
+			dirtyRuns += 1;
+		} else if (r.nonEmpty === true) {
+			cleanRuns += 1;
+		}
+	}
+
+	if (dirtyRuns > 0) {
+		return {
+			graduated: false,
+			reason: 'unclean_run',
+			shadow: CURATOR_SHADOW_ID,
+			cleanRuns,
+			dirtyRuns,
+			totalRuns: rows.length,
+			rollbackLatchPath: null,
+		};
+	}
+	if (cleanRuns < GRADUATION_MIN_RUNS) {
+		return {
+			graduated: false,
+			reason: 'insufficient_clean_runs',
+			shadow: CURATOR_SHADOW_ID,
+			cleanRuns,
+			totalRuns: rows.length,
+			rollbackLatchPath: null,
+		};
+	}
+	return {
+		graduated: true,
+		reason: null,
+		shadow: CURATOR_SHADOW_ID,
+		cleanRuns,
+		totalRuns: rows.length,
+		rollbackLatchPath: null,
+	};
+}
