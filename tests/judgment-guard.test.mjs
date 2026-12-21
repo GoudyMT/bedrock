@@ -304,10 +304,10 @@ const pinnedRepo = async ({ ledger, rounds } = {}) => {
 
 // why: catches a shell-started paid run judged without the ledger facts, so a spent day or a failed head goes unasked
 test('S1 H1 judgment guard hook names the day cap, failed head and repeated fix round on a paid shell run', async () => {
-	await load();
+	const { DAY_CAP } = await load('DAY_CAP');
 	const at = new Date().toISOString();
 	const fix = (id) => JSON.stringify({ at, runId: 'r', logicalId: id, kind: 'fixRound', attempt: 1, limit: 2, source: 'loop' });
-	const { root, env } = await pinnedRepo({ ledger: (head) => ({ calls: [{ at: Date.now() - 1000, n: 1300 }], failedHeads: [head] }), rounds: `${fix('item-a')}\n${fix('item-a')}\n` });
+	const { root, env } = await pinnedRepo({ ledger: (head) => ({ calls: [{ at: Date.now() - 1000, n: DAY_CAP + 1 }], failedHeads: [head] }), rounds: `${fix('item-a')}\n${fix('item-a')}\n` });
 	const r = spawnSync(process.execPath, [HOOK], { cwd: root, encoding: 'utf8', env, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'claude -p "grade it"' }, cwd: root }) });
 	const out = JSON.parse(r.stdout).hookSpecificOutput;
 	assert.equal(out.permissionDecision, 'ask', r.stdout);
@@ -447,4 +447,78 @@ test('R2-F5 judgment guard binds licences to their seat and role and trips on fa
 	assert.equal(out.permissionDecision, 'ask', r.stdout);
 	assert.match(out.permissionDecisionReason, /FAILED_RUN/);
 	assert.match(out.permissionDecisionReason, /HEAD_BURN_CAP/);
+});
+
+// why: guards rule:instruments-and-evals - Intake #156 Option B-Revised: judgment-guard.mjs and judgment-guard.cjs enforce DAY_CAP [400, 12000] (fail-closed 1200), persistent Trip-Latch parity, oversize/symlink exit 2 hookFault, and unified prices.cjs USD math
+test('U10 Intake #156 judgment-guard DAY_CAP parity, Trip-Latch hook blocking, oversize/symlink fault, and prices.cjs math', async () => {
+	const { DAY_CAP, LEGACY_DAY_CAP, DAY_CAP_MIN, DAY_CAP_MAX, TRIP_LATCH, resolveDayCap, readTripLatch, estimateRunUsd, tripsFor } = await load(
+		'DAY_CAP', 'LEGACY_DAY_CAP', 'DAY_CAP_MIN', 'DAY_CAP_MAX', 'TRIP_LATCH', 'resolveDayCap', 'readTripLatch', 'estimateRunUsd', 'tripsFor',
+	);
+	assert.deepEqual([DAY_CAP, LEGACY_DAY_CAP, DAY_CAP_MIN, DAY_CAP_MAX], [10000, 1200, 400, 12000]);
+
+	// Config bounds + fail-closed 1200
+	const cfgRoot = temp('judge-cfg-');
+	assert.equal(resolveDayCap({ repoRoot: cfgRoot }), 10000, 'missing kit.config.json defaults to 10000');
+	fs.writeFileSync(path.join(cfgRoot, 'kit.config.json'), JSON.stringify({ recall: { dayCap: 5000 } }));
+	assert.equal(resolveDayCap({ repoRoot: cfgRoot }), 5000);
+	fs.writeFileSync(path.join(cfgRoot, 'kit.config.json'), JSON.stringify({ recall: { dayCap: 15000 } }));
+	assert.equal(resolveDayCap({ repoRoot: cfgRoot }), 1200, 'out-of-range fails closed to 1200');
+	fs.writeFileSync(path.join(cfgRoot, 'kit.config.json'), '{bad json');
+	assert.equal(resolveDayCap({ repoRoot: cfgRoot }), 1200, 'corrupt config fails closed to 1200');
+
+	// Unified prices.cjs USD estimate
+	const est = estimateRunUsd({ calls: 535, model: 'claude-sonnet-5-5' });
+	assert.equal(est.ok, true);
+	assert.ok(est.usd > 0);
+
+	// Trip-Latch read + oversize fault + unverified lift stays tripped
+	const commonDir = temp('judge-trip-');
+	assert.equal(readTripLatch({ commonDir }).tripped, false);
+	fs.writeFileSync(path.join(commonDir, TRIP_LATCH), JSON.stringify({ tripped: true, code: 'HEAD_BURN_CAP', reason: 'over 400' }));
+	assert.equal(readTripLatch({ commonDir }).tripped, true);
+	assert.ok(tripsFor({ ...QUIET, tripLatchTripped: true }).includes('TRIP_LATCH'));
+
+	// Lifted without fixed/planned stays tripped
+	fs.writeFileSync(path.join(commonDir, TRIP_LATCH), JSON.stringify({ tripped: false, resolution: 'ignored', note: 'none', liftedAt: new Date().toISOString() }));
+	assert.equal(readTripLatch({ commonDir }).tripped, true);
+
+	// Lifted with valid 'planned' proof clears
+	fs.writeFileSync(path.join(commonDir, TRIP_LATCH), JSON.stringify({ tripped: false, resolution: 'planned', note: 'planned multi-build release day', liftedAt: new Date().toISOString() }));
+	assert.equal(readTripLatch({ commonDir }).tripped, false);
+
+	// Oversize (> 4096 B) -> exitCode 2, hookFault: true
+	const bigDir = temp('judge-trip-big-');
+	fs.writeFileSync(path.join(bigDir, TRIP_LATCH), 'a'.repeat(5000));
+	const bigRes = readTripLatch({ commonDir: bigDir });
+	assert.deepEqual([bigRes.tripped, bigRes.exitCode, bigRes.hookFault], [true, 2, true]);
+
+	// Symlink (when OS allows) -> exitCode 2, hookFault: true
+	const symDir = temp('judge-trip-sym-');
+	const realTarget = path.join(symDir, 'real.json');
+	fs.writeFileSync(realTarget, JSON.stringify({ tripped: false, resolution: 'fixed', note: 'fixed bug', liftedAt: new Date().toISOString() }));
+	let linked = false;
+	try { fs.symlinkSync(realTarget, path.join(symDir, TRIP_LATCH)); linked = true; } catch { /* Windows non-admin symlink skip */ }
+	if (linked) {
+		const symRes = readTripLatch({ commonDir: symDir });
+		assert.deepEqual([symRes.tripped, symRes.exitCode, symRes.hookFault], [true, 2, true]);
+	}
+
+	// .cjs PreToolUse hook denies paid shell run when Trip-Latch is active (cannot be tapped through), and denies on oversize fault
+	const { root, env } = await pinnedRepo();
+	fs.writeFileSync(path.join(root, '.git', TRIP_LATCH), JSON.stringify({ tripped: true, code: 'DAY_CAP', reason: 'exceeded dayCap' }));
+	const rTrip = spawnSync(process.execPath, [HOOK], { cwd: root, encoding: 'utf8', env, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'claude -p "grade it"' }, cwd: root }) });
+	const outTrip = JSON.parse(rTrip.stdout).hookSpecificOutput;
+	assert.equal(outTrip.permissionDecision, 'deny', rTrip.stdout);
+	assert.match(outTrip.permissionDecisionReason, /TRIP_LATCH/);
+
+	// R1 P1-1: in-tree kit.config.json cannot relocate or disarm the Trip-Latch
+	fs.writeFileSync(path.join(root, 'kit.config.json'), JSON.stringify({ recall: { dayCap: 10000, tripLatchPath: 'nonexistent.json' } }));
+	const rReloc = spawnSync(process.execPath, [HOOK], { cwd: root, encoding: 'utf8', env, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'claude -p "grade it"' }, cwd: root }) });
+	const outReloc = JSON.parse(rReloc.stdout).hookSpecificOutput;
+	assert.equal(outReloc.permissionDecision, 'deny', 'in-tree tripLatchPath must not disarm Trip-Latch');
+
+	fs.writeFileSync(path.join(root, '.git', TRIP_LATCH), 'z'.repeat(5000));
+	const rFault = spawnSync(process.execPath, [HOOK], { cwd: root, encoding: 'utf8', env, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'claude -p "grade it"' }, cwd: root }) });
+	const outFault = JSON.parse(rFault.stdout).hookSpecificOutput;
+	assert.equal(outFault.permissionDecision, 'deny', rFault.stdout);
 });
