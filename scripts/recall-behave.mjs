@@ -402,12 +402,18 @@ export function scanProbeAncestors({ probeRoot = path.join(os.homedir(), 'kit-pr
 		chain.push(root);
 	}
 	const flag = (p, reason) => findings.push({ path: p, reason });
-	try {
-		if (fs.lstatSync(root).isSymbolicLink()) flag(root, 'link');
-	} catch (e) {
-		if (e?.code !== 'ENOENT' && e?.code !== 'ENOTDIR') flag(root, 'unreadable');
-	}
 	for (const dir of chain) {
+		try {
+			if (fs.lstatSync(dir).isSymbolicLink()) {
+				flag(dir, 'link');
+				continue;
+			}
+		} catch (e) {
+			if (e?.code !== 'ENOENT' && e?.code !== 'ENOTDIR') {
+				flag(dir, 'unreadable');
+				continue;
+			}
+		}
 		for (const name of ANCESTOR_FILES) {
 			const p = path.join(dir, name);
 			try {
@@ -1271,8 +1277,7 @@ async function main(argv) {
 					probeDirsByIdx.set(idx, dir);
 					cloneGoldenSnapshot({ snapshotDir: goldenSnap.snapshotDir, destDir: dir, home, kitTools, layer });
 					seed(dir, s.files, run, s.merged === true);
-					spawnedCalls += 1;
-					const r = await runScenarioAsync({ s, dir, home, provider, model, effort, env: process.env, noKit, onBillable: () => { billableCalls += 1; }, onSpawn: () => { if (booked && common && runId) { try { recordQuotaSpawn(common, runId); } catch { /* a missed count never stops a paid run */ } } } });
+					const r = await runScenarioAsync({ s, dir, home, provider, model, effort, env: process.env, noKit, onBillable: () => { billableCalls += 1; }, onSpawn: () => { spawnedCalls += 1; if (booked && common && runId) { try { recordQuotaSpawn(common, runId); } catch { /* a missed count never stops a paid run */ } } } });
 					fs.writeFileSync(path.join(out, `${s.id}.jsonl`), r.raw);
 					try { emitBehaveSpend(r.raw, { provider, model, arm: released ? 'base' : (noKit ? 'bare' : 'cand'), source: 'behave', scenarioId: s.id }); } catch { /* best-effort W13 telemetry */ }
 					const passed = r.grades.every((g) => g.ok) && !r.outside.length;

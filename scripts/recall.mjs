@@ -3215,6 +3215,9 @@ async function main(argv) {
     if (effectiveTransport === 'cli' && seat.seat.provider === 'anthropic') {
       try { checkSessionHome(home, run); } catch (e) { throw Object.assign(e, { preflightLocal: true }); }
     }
+    if (effectiveTransport === 'cli' && seat.seat.provider === 'google') {
+      assertAgyRoSettings();
+    }
     if (fs.existsSync(path.join(outDir, `${label}.md`))) {
       throw new Error(`${label} is already saved in ${outDir}: give this run a new label`);
     }
