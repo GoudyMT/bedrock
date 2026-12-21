@@ -164,7 +164,7 @@ export function curateCandidate(candidate, { requireBaselineZero = true } = {}) 
 		return { ok: false, reason: 'baseline_b_missing', card: null };
 	}
 
-	// Build curated card strictly from allowlist — NEVER spread {...candidate}.
+	// Build curated card strictly from allowlist - NEVER spread {...candidate}.
 	const sanitized = {
 		id: idScan.cleaned,
 		kind: candidate.kind,

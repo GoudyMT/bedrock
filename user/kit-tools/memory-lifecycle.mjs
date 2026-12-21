@@ -2,8 +2,10 @@
 // Stage-Routed Quotas, Negation-Aware Recipe Merge, and Base-Branch ADR North Stars.
 // Pure Node, zero sqlite, zero daemons, fail-closed exitCode=2 (hookFault=true) on FS/TTY tamper.
 import crypto from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { verifyMemoryRow } from './contracts.mjs';
+const require = createRequire(import.meta.url);
+const safeSpawn = require('./audits/safe-spawn.cjs');
 import {
 	assertSafeRegularFile,
 	CARD_MAX_BYTES,
@@ -186,7 +188,7 @@ export function applyLifecycleEvent(card, event, opts = {}) {
 	const session = sessionNum !== null ? sessionNum : 0;
 
 	// C3-exempt North Stars backed by validated base-branch ADRs ignore utility decay.
-	// NEVER trust card.adrPinned — require caller-validated opts.northStar.c3Exempt === true.
+	// NEVER trust card.adrPinned - require caller-validated opts.northStar.c3Exempt === true.
 	if (next.kind === 'decision' && opts.northStar && opts.northStar.c3Exempt === true && event.type === 'verified_failure') {
 		return { ok: true, exempted: true, reason: 'adr_north_star_exempt', card: next };
 	}
@@ -528,9 +530,8 @@ function readAdrFromBase(repoRoot, baseSha, adrPath) {
 	if (!norm || FENCED_PATH_RE.test(norm) || /(?:^|\/)\.\.(?:\/|$)/.test(norm) || !ADR_PATH_RE.test(norm)) {
 		throw new MemorySecurityError(`unsafe ADR path rejected: ${adrPath}`, 'UNSAFE_ADR_PATH');
 	}
-	const r = spawnSync('git', ['-C', repoRoot, 'show', `${baseSha}:${norm}`], {
+	const r = safeSpawn.gitRead(repoRoot, ['--no-replace-objects', 'show', `${baseSha}:${norm}`], {
 		encoding: 'utf8',
-		windowsHide: true,
 		timeout: 5000,
 		maxBuffer: L2_MAX_BYTES + 4096,
 	});

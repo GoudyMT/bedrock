@@ -687,6 +687,7 @@
     "tests/kit-recall.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/map-merge-parity.test.mjs",
+    "tests/memory-bridge.test.mjs",
     "tests/mine-rules.test.mjs",
     "tests/model-override.test.mjs",
     "tests/model-table-enforcers.test.mjs",
