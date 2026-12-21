@@ -1,8 +1,8 @@
 # Changelog
 
-## 2.4.0 - Memory & Retrieval (2026-12-21)
+## 2.4.0 - Smart Memory & Retrieval (2026-12-21)
 
-Adds a pure-Node three-layer memory brain with active Day-1 delivery, mechanical test-integrity hooks, Dual Card and Optical Lens PR gates, shift-left preferences, bounded recall day caps, and five repo shadow emitters.
+Adds Smart Memory & Retrieval so sessions surface project traps and architecture decisions right when needed with zero cold-start bloat, alongside local test-integrity defense, Dual Card PR clarity, and bounded recall verification.
 
 ### Added
 - Adds the pure-Node three-layer memory brain, sharded index, Arm3 curator, kill-switch, ADR North Star lifecycle, proposal bridge, pack export, replay eval, and active Ring 1-3 delivery.

@@ -2,12 +2,12 @@
   "version": "2.4.0",
   "date": "2026-12-21",
   "level": "minor",
-  "buildTitle": "Memory & Retrieval",
+  "buildTitle": "Smart Memory & Retrieval",
   "brand": "Bedrock",
-  "area": "Pure-Node memory brain, mechanical test-integrity hooks, Dual Card PR gate, recall wall-clock orchestration, and shadow telemetry",
-  "title": "feat: memory and retrieval (v2.4.0)",
-  "headline": "Adds a pure-Node three-layer memory brain with active Day-1 delivery, mechanical test-integrity hooks, Dual Card and Optical Lens PR gates, shift-left preferences, bounded recall day caps, and five repo shadow emitters.",
-  "alignment": "Delivers Memory & Retrieval with zero cold-start rule bloat, zero new dependencies, fail-closed security boundaries, and verified multi-family sweep fixes.",
+  "area": "Smart Memory & Retrieval: right-time project memory, local test-integrity defense, Dual Card PR clarity, and bounded recall verification",
+  "title": "feat: smart memory and retrieval (v2.4.0)",
+  "headline": "Adds Smart Memory & Retrieval so sessions surface project traps and architecture decisions right when needed with zero cold-start bloat, alongside local test-integrity defense, Dual Card PR clarity, and bounded recall verification.",
+  "alignment": "Delivers Smart Memory & Retrieval with zero cold-start rule bloat, 29 of 29 wording and 17 of 17 behavioral recall accuracy, fail-closed defense, and zero new dependencies.",
   "cardFormat": "dual",
   "valueCard": true,
   "foldDetails": true,
@@ -23,15 +23,15 @@
     "shadow-telemetry-emitters"
   ],
   "card": {
-    "brief": "Bedrock v2.4.0 ships a pure-Node memory brain that delivers project traps and decisions with zero cold-start bloat. It also adds staged test-integrity hooks, Dual Card PR gates, bounded recall caps, and five shadow emitters.",
+    "brief": "Bedrock v2.4.0 delivers Smart Memory & Retrieval so project traps and architecture decisions surface right when needed with zero cold-start bloat. It also adds local test-integrity hooks, Dual Card PR gates, and bounded recall caps.",
     "areas": [
       {
-        "title": "Pure-Node Memory Brain and Active Delivery",
-        "what": "Adds a three-layer memory shelf, sharded index, deterministic curator, Carbon kill-switch, guarded decay with ADR North Stars, and active Ring 1-3 delivery.",
-        "why": "Sessions repeated known repo traps and lost architecture context across handoffs, while always-loaded rule files could not grow without hurting cold-start recall.",
-        "before": "Known traps and past architecture decisions lived only in long prose docs or chat history with no bounded, verified retrieval at edit or commit time.",
-        "after": "Relevant traps and decisions surface automatically within strict byte budgets (+0 B cold start, 0 B on miss, p95 <= 300 ms pre-commit) using pure Node and zero daemons.",
-        "impact": "Cuts repeat mistakes across sessions while keeping always-loaded rule size unchanged and every write path fail-closed.",
+        "title": "Right-Time Smart Memory with Zero Cold-Start Bloat",
+        "what": "Adds a pure-Node three-layer memory shelf, sharded lookup index, deterministic curator, instant kill-switch, architecture decision lifecycles, and active delivery at edit, review, and commit time.",
+        "why": "Sessions kept repeating known repo traps and losing architecture context across handoffs, while growing always-loaded rule files hurts cold-start cost and recall accuracy.",
+        "before": "Known traps and architecture decisions sat buried in long docs or old chat logs with no fast, verified delivery when a session touched a sensitive file.",
+        "after": "Relevant traps and base-branch architecture decisions surface automatically within tight byte budgets (+0 B cold start, 0 B on miss, p95 <= 300 ms pre-commit) using pure Node and zero daemons.",
+        "impact": "Cuts repeat mistakes and token waste across sessions while keeping cold-start rule size flat and every write path fail-closed.",
         "itemIds": [
           "memory-brain-core-and-shards",
           "memory-curator-kill-and-lifecycle",
@@ -40,12 +40,12 @@
         ]
       },
       {
-        "title": "Mechanical Gates, Shift-Left Preferences, and PR Clarity",
-        "what": "Enforces staged test-integrity in local git hooks, adds a four-tier shift-left preference ladder, flips Dual Card PR validation on, and adds Optical Lens audits.",
-        "why": "Silent test edits, repeated manual preference corrections, and dense PR bodies slowed human review and let regressions slip to CI.",
-        "before": "Test integrity ran only in CI, preferences had no structured capture ladder, and PR bodies could fall back to legacy single-audience cards.",
-        "after": "Local hooks catch unauthorized test edits before push, closeout audits repeated preferences into owner-reviewed drafts, and PR audits enforce clear Dual Card and visual standards.",
-        "impact": "Catches test and review issues earlier on the local machine while keeping human review concise and consistent.",
+        "title": "Local Defense, Preferences, and Clearer PR Reviews",
+        "what": "Enforces staged test-integrity checks in local git hooks, adds a four-tier preference capture ladder, enables Dual Card PR validation by default, and adds visual clarity audits.",
+        "why": "Unintended test edits, repeated manual corrections, and dense PR descriptions slowed human review and let regressions reach CI.",
+        "before": "Test integrity ran only in CI, repeated preferences had no structured capture path, and PR bodies could fall back to single-audience walls of text.",
+        "after": "Local hooks catch unauthorized test edits before push, closeout turns repeated preferences into owner-reviewed drafts, and PR checks enforce Dual Card and visual clarity standards.",
+        "impact": "Stops test and review regressions locally before push while giving reviewers concise, value-first PR cards.",
         "itemIds": [
           "staged-test-integrity-gate",
           "shift-left-preferences",
@@ -53,12 +53,12 @@
         ]
       },
       {
-        "title": "Recall Wall-Clock, Trip-Latch, and Shadow Telemetry",
-        "what": "Wires Stage-0 base reuse and recall orchestration, moves daily caps to bounded config with a persistent trip-latch, and wires five repo shadow emitters.",
-        "why": "Recall runs needed faster parallel execution with hard spend stops, and five pending shadow telemetry streams needed uniform fail-open emitters.",
-        "before": "Recall runs lacked a single orchestrator and persistent trip-latch, portability shadow logs mixed test runs into live telemetry, and five shadow emitters stayed on the allowlist.",
-        "after": "Recall orchestration reuses fresh base caches behind a fail-closed trip-latch, test runs stay isolated from live shadow logs, and all five repo shadow emitters write verified ASCII rows.",
-        "impact": "Speeds up release verification while protecting spend caps and burning the pending shadow emitter allowlist down to zero.",
+        "title": "Faster Bounded Recall Verification and Shadow Telemetry",
+        "what": "Adds parallel recall orchestration with fresh baseline reuse, config-bounded daily recall caps with a persistent trip-latch, and five uniform shadow telemetry emitters.",
+        "why": "Recall verification needed faster turnaround with hard spend protection, and five pending telemetry streams needed consistent fail-open logging.",
+        "before": "Recall runs lacked unified orchestration and a persistent trip-latch, test runs could mix into portability telemetry, and five shadow emitters stayed pending.",
+        "after": "Recall verification reuses fresh baseline caches behind a fail-closed trip-latch, test runs stay isolated from live logs, and all five shadow emitters write verified ASCII rows.",
+        "impact": "Speeds up release verification while enforcing hard spend limits and clearing the pending shadow emitter allowlist to zero.",
         "itemIds": [
           "recall-wallclock-and-day-cap",
           "shadow-telemetry-emitters"
@@ -67,7 +67,7 @@
     ],
     "metrics": [
       {
-        "name": "Test count",
+        "name": "Test suite coverage",
         "before": 3872,
         "after": 3996,
         "unit": "tests",
@@ -108,9 +108,24 @@
     ],
     "visuals": [
       {
-        "alt": "Chart: Bedrock v2.4.0 Memory and Retrieval overview",
-        "src": "https://github.com/GoudyMT/bedrock/raw/84a52da98d19b1fd568aacf96209c9a2d1480773/docs/visuals/v2.4.0-memory-retrieval-overview.svg",
-        "look": "Summarizes measured test growth, pre-commit latency budget, zero cold-start overhead, and the three capability pillars shipped in v2.4.0."
+        "alt": "Chart: How Smart Memory finds rules at the right time",
+        "src": "https://github.com/GoudyMT/bedrock/raw/617741c6b793e2d82067fd47561e508e40025781/docs/visuals/v2.4.0-smart-memory-01-how-agents-find.png",
+        "look": "Shows how Smart Memory loads project traps and architecture decisions only when a matching file is touched, keeping cold-start rule size flat."
+      },
+      {
+        "alt": "Chart: Measured cost, accuracy, and recall gains",
+        "src": "https://github.com/GoudyMT/bedrock/raw/617741c6b793e2d82067fd47561e508e40025781/docs/visuals/v2.4.0-smart-memory-02-measured-gains.png",
+        "look": "Shows zero cold-start bloat, 29 of 29 wording recall, 17 of 17 behavioral recall, and sub-300 ms pre-commit delivery."
+      },
+      {
+        "alt": "Chart: Smart Memory value breakdown",
+        "src": "https://github.com/GoudyMT/bedrock/raw/617741c6b793e2d82067fd47561e508e40025781/docs/visuals/v2.4.0-smart-memory-03-value-breakdown.png",
+        "look": "Breaks down right-time retrieval, local test-integrity defense, Dual Card PR clarity, and bounded recall verification."
+      },
+      {
+        "alt": "Screenshot: Smart Memory in action",
+        "src": "https://github.com/GoudyMT/bedrock/raw/617741c6b793e2d82067fd47561e508e40025781/docs/visuals/v2.4.0-smart-memory-04-in-action-showcase.png",
+        "look": "Walks through a real project trap lookup from edit to pre-commit acknowledgement using pure Node and zero daemons."
       }
     ]
   },
@@ -291,9 +306,9 @@
     }
   ],
   "verification": [
-    "retest: bc183ed, retest: 549a11a, retest: 8885e3b, retest: f937186, retest: 4ce5d6e (unit test alignments)",
-    "retest: d245a08, retest: dc70b57, retest: 7e27949, retest: ac94eb8, retest: 1d030b1 (sweep hardening)",
-    "retest: ea0e1fd, retest: ab09435, retest: 1395681 (CI matrix why-lines and pre-push test alignment)"
+    "retest: bc183ed, retest: 549a11a, retest: 8885e3b, retest: f937186, retest: 4ce5d6e (unit tests)",
+    "retest: d245a08, retest: dc70b57, retest: 7e27949, retest: ac94eb8, retest: 1d030b1, retest: ea0e1fd",
+    "retest: ab09435, retest: 1395681, retest: 440f4e5, retest: 55d0849, retest: c7e6b62, retest: f4feadc"
   ],
   "upgrading": "Run `install user` from the tagged `v2.4.0` release copy first, then `install project` in each project to pick up v2.4.0 memory delivery, test-integrity hooks, and updated skills.",
   "limits": "Curator auto-promotion, domain packs, Optical Lens, shift-left audit, and the five newly wired shadow emitters stay in shadow mode with null rollbackLatchPath until soak graduation and owner lock.",
@@ -304,14 +319,14 @@
   },
   "release": {
     "brand": "Bedrock",
-    "headline": "Bedrock v2.4.0 adds a pure-Node memory brain, local test-integrity hooks, Dual Card and Optical Lens PR gates, bounded recall caps, and five shadow emitters.",
+    "headline": "Bedrock v2.4.0 ships Smart Memory & Retrieval: traps and architecture decisions surface right when needed with zero cold-start bloat.",
     "items": [
-      "Adds a three-layer pure-Node memory brain with sharded indexing, deterministic curation, kill-switch, ADR lifecycles, and active Ring 1-3 delivery at zero cold-start growth.",
-      "Adds local staged test-integrity hooks, a four-tier shift-left preference ladder, default-on Dual Card PR validation, and warn-only Optical Lens visual checks.",
-      "Adds Stage-0 recall base caching, bounded recall day caps with a persistent trip-latch, portability log isolation, and five repo shadow emitters."
+      "Surfaces project traps and architecture decisions at edit, review, and pre-commit time with zero cold-start bloat or daemons.",
+      "Blocks unintended test edits locally, captures repeated preferences, and enables Dual Card PR clarity.",
+      "Adds fresh baseline recall caching, config-bounded daily caps with a trip-latch, and five shadow emitters."
     ],
-    "safety": "Zero new dependencies, zero SQLite or daemons, zero script-writable rollback latches, single-link file checks, base-commit trust boundaries, and 15/15 sweep fixes.",
-    "visualCaption": "Overview of Bedrock v2.4.0 Memory & Retrieval capabilities and test growth."
+    "safety": "Zero new dependencies, pure Node, fail-closed trust boundaries, 29/29 wording and 17/17 behavioral recall pass, and 15/15 sweep fixes.",
+    "visualCaption": "Four-panel walkthrough: right-time lookup, measured gains, value breakdown, and live showcase."
   },
   "sweep": {
     "tier": "Feature (security-sensitive, public-text)",
