@@ -346,9 +346,10 @@ try {
 if (versionFault) row('VERSION file is readable', false, versionFault);
 if (rootCfgFault) row('kit.config.json is valid JSON', false, rootCfgFault);
 const h1VerEarly = /^## [^\n]+ \(v(\d+\.\d+\.\d+)\)$/.exec(written.split('\n')[0] || '');
-const effectiveVer = (h1VerEarly && h1VerEarly[1]) || repoVersion;
+const gateVer234 = semverAtLeast(repoVersion, [2, 3, 4]) || semverAtLeast(h1VerEarly && h1VerEarly[1], [2, 3, 4]);
+const effectiveVer = (semverAtLeast(repoVersion, [2, 3, 4]) ? repoVersion : (h1VerEarly && h1VerEarly[1])) || repoVersion;
 const isLeanBody = written.includes('<!-- pr-body:lean-v4 -->');
-if (!isLeanBody && semverAtLeast(effectiveVer, [2, 3, 4]) && rootCfgFormat !== 'value' && !DUAL) {
+if (!isLeanBody && gateVer234 && rootCfgFormat !== 'value' && !DUAL) {
 	row('PR Body v4 dual card required for >= 2.3.4', false, `body uses legacy Value Card for v${effectiveVer} (set kit.config.json cardFormat "value" to opt out)`);
 }
 let record = null;
@@ -860,7 +861,7 @@ if (!opticalLensRolledBack(root) && (OPTICAL_LENS_TRIGGER_RE.test(`${title}\n${w
 	else rows.push({ name: 'PR optical lens checks', ok: true, shadow: !lensOk, detail: lensFaults.join('; ') || 'ok' });
 	emitAuditShadow('shadow-intake-153-pr-optical-lens', 'KIT_OPTICAL_LENS_SHADOW', { ok: lensOk, faults: lensFaults.length });
 }
-if (!isLeanBody && semverAtLeast(effectiveVer, [2, 3, 4])) {
+if (!isLeanBody && gateVer234) {
 	emitAuditShadow('shadow-intake-149-dual-card-gate', 'KIT_DUAL_CARD_SHADOW', { ok: DUAL || rootCfgFormat === 'value', dual: DUAL });
 }
 

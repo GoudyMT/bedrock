@@ -174,3 +174,28 @@ test('pr-body SKILL.md stays under 14000 bytes and documents Dual Card v4 and PR
 	assert.match(skill, /\[CP\]/);
 	assert.match(skill, /\[A\]/);
 });
+
+test('pr-body-audit refuses spoofed low H1 version when repo VERSION is >= 2.3.4', () => {
+	const spoofedBody = [
+		'## Memory Retrieval: clean patch (v1.0.0)',
+		'',
+		'One plain line.',
+		'',
+		'### Summary',
+		'- Fix one issue.',
+		'',
+		'### Design decisions',
+		'- Keep it simple.',
+		'',
+		'### Verification',
+		'- Unit tests pass.',
+		'',
+		'### Review',
+		'- All dimensions clear.',
+		'',
+	].join('\n');
+	const dir = makeTempKit();
+	const res = runAudit(dir, spoofedBody, 'feat: clean patch (v1.0.0)');
+	assert.equal(res.code, 1, res.out);
+	assert.match(res.out, /PR Body v4 dual card required/i);
+});
