@@ -1,0 +1,11 @@
+{
+  "version": "2.3.6",
+  "head": "a0e55c3ae5d931da743ea9ccc1513240fe0627a1",
+  "findings": [
+    { "id": "H1", "severity": "high", "security": true, "owner": false, "text": "Harden shadow JSONL writer with lstatSync nlink===1, finite metric validation, secret refusal, and fail-closed NaN graduation checks" },
+    { "id": "H2", "severity": "high", "security": false, "owner": false, "text": "Exclude Tier-0 scenario IDs from Fisher relaxation and require c2p < b2p alongside pooled Fisher p <= 0.05" }
+  ],
+  "tickets": [
+    "H1", "H2"
+  ]
+}

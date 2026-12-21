@@ -469,8 +469,9 @@ await t.test('U5 probeLoginFault reads each vendor\'s own login file and never t
 	fs.writeFileSync(path.join(probe, '.credentials.json'), login(Date.now() + HOUR));
 	assert.equal(m.probeLoginFault(probe, 'anthropic'), null, 'a Claude login with a refresh token passes for anthropic');
 	assert.equal(m.probeLoginFault(probe), null, 'anthropic stays the default provider');
+	const stubUnauth = { spawn: () => ({ status: 1, stdout: '', stderr: 'not logged in' }), agyBin: 'agy' };
 	for (const p of ['google', 'openai', 'xai']) {
-		const fault = m.probeLoginFault(probe, p);
+		const fault = m.probeLoginFault(probe, p, stubUnauth);
 		assert.equal(typeof fault, 'string', `${p}: a Claude .credentials.json alone is not its login`);
 	}
 	const bare = kitTemp.makeTemp('u5-arms-bare-');
