@@ -56,6 +56,31 @@ function ensurePlainShadowDir(dir) {
 	}
 	return true;
 }
+// A plain, single-link regular file, read through O_NOFOLLOW and compared with its lstat. Throws (code ENOENT when
+// absent, EUNSAFE for a link, a multi-link file, a non-file or one over the cap) so the caller can fail closed.
+function readPlainFile(file, maxBytes) {
+	const unsafe = (msg) => Object.assign(new Error(msg), { code: 'EUNSAFE' });
+	const pre = lstatSync(file, { bigint: true });
+	if (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n) throw unsafe('not a plain single-link file');
+	if (pre.size > BigInt(maxBytes)) throw unsafe('file is over the size cap');
+	let fd = null;
+	try {
+		fd = openSync(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
+		const fst = fstatSync(fd, { bigint: true });
+		if (!fst.isFile() || fst.nlink !== 1n || fst.size > BigInt(maxBytes) || fst.dev !== pre.dev || fst.ino !== pre.ino) throw unsafe('file changed or is not plain');
+		const size = Number(fst.size);
+		const buf = Buffer.alloc(size);
+		let off = 0;
+		while (off < size) {
+			const n = readSync(fd, buf, off, size - off, off);
+			if (n <= 0) break;
+			off += n;
+		}
+		return buf.subarray(0, off).toString('utf8');
+	} finally {
+		if (fd !== null) closeSync(fd);
+	}
+}
 function writeShadowFile(file, fields) {
 	let fd = null;
 	try {
@@ -170,7 +195,8 @@ function v4RollbackState(repoRoot) {
 
 const rawCliArgs = process.argv.slice(2);
 const v4EnforceFlag = rawCliArgs.includes('--v4-enforce') || PR_BODY_V4_GATE_MODE === 'enforce';
-const [file, title, number] = rawCliArgs.filter((a) => a !== '--v4-enforce');
+const opticalLensEnforceFlag = rawCliArgs.includes('--optical-lens-enforce');
+const [file, title, number] = rawCliArgs.filter((a) => a !== '--v4-enforce' && a !== '--optical-lens-enforce');
 // The squash subject on main is the title plus " (#n)": with no number yet, room is kept for four digits (K16).
 const squash = title.length + (/^\d+$/.test(number || '') ? number.length + 4 : 8);
 
@@ -326,7 +352,35 @@ const pageLines = shownBody.page.map((l) => entities(l));
 const DUAL_MARK = /\*\*\s*(end human review|start agent review)\s*\*\*|<summary>\s*catch-up record\b/i;
 const DUAL = pageLines.some((l) => DUAL_MARK.test(l.replace(/(`+)[^`]*?\1/g, ' ')));
 let repoVersion = '';
-try { repoVersion = readFileSync(path.join(root, 'VERSION'), 'utf8').trim(); } catch { /* no VERSION */ }
+let versionFault = null;
+try {
+	repoVersion = readPlainFile(path.join(root, 'VERSION'), 64).trim();
+	if (!/^\d+\.\d+\.\d+$/.test(repoVersion)) {
+		repoVersion = '';
+		versionFault = 'hookFault: VERSION is not a plain x.y.z version';
+	}
+} catch (e) {
+	if (e && e.code !== 'ENOENT') versionFault = `hookFault: cannot read VERSION (${e.code || e.message})`;
+}
+let rootCfgFormat = undefined;
+let rootCfgFault = null;
+try {
+	const rawCfg = readPlainFile(path.join(root, 'kit.config.json'), 65536);
+	const parsedCfg = JSON.parse(rawCfg);
+	if (!parsedCfg || typeof parsedCfg !== 'object' || Array.isArray(parsedCfg)) rootCfgFault = 'hookFault: kit.config.json is not an object';
+	else rootCfgFormat = parsedCfg.cardFormat;
+} catch (e) {
+	if (e && e.code !== 'ENOENT') rootCfgFault = `hookFault: unreadable or corrupt kit.config.json (${e.code || e.message})`;
+}
+if (versionFault) row('VERSION file is readable', false, versionFault);
+if (rootCfgFault) row('kit.config.json is valid JSON', false, rootCfgFault);
+const h1VerEarly = /^## [^\n]+ \(v(\d+\.\d+\.\d+)\)$/.exec(written.split('\n')[0] || '');
+const gateVer234 = semverAtLeast(repoVersion, [2, 3, 4]) || semverAtLeast(h1VerEarly && h1VerEarly[1], [2, 3, 4]);
+const effectiveVer = (semverAtLeast(repoVersion, [2, 3, 4]) ? repoVersion : (h1VerEarly && h1VerEarly[1])) || repoVersion;
+const isLeanBody = written.includes('<!-- pr-body:lean-v4 -->');
+if (!isLeanBody && gateVer234 && rootCfgFormat !== 'value' && !DUAL) {
+	row('PR Body v4 dual card required for >= 2.3.4', false, `body uses legacy Value Card for v${effectiveVer} (set kit.config.json cardFormat "value" to opt out)`);
+}
 let record = null;
 if (/^[\w.+-]+$/.test(repoVersion)) {
 	try { record = JSON.parse(readFileSync(path.join(root, 'docs', 'builds', `${repoVersion}.json`), 'utf8')); } catch { /* no record */ }
@@ -458,8 +512,7 @@ if (DUAL) {
 	const v4VisShadows = [];
 	const h1VerMatch = /^## [^\n]+ \(v(\d+\.\d+\.\d+)\)$/.exec(lines[0]);
 	const bodyVer = (h1VerMatch && h1VerMatch[1]) || repoVersion;
-	let cfgFormat = undefined;
-	try { cfgFormat = JSON.parse(readFileSync(path.join(root, 'kit.config.json'), 'utf8')).cardFormat; } catch { /* none */ }
+	const cfgFormat = rootCfgFormat;
 	const v4Latch = v4RollbackState(root);
 	if (v4Latch.fault) row('v4 rollback latch is valid', false, v4Latch.fault);
 	const v4Active = semverAtLeast(bodyVer, [2, 3, 0]) && cfgFormat !== 'value' && !v4Latch.rolled;
@@ -708,8 +761,7 @@ if (DUAL) {
 
 	// PR Body v4 Option B L1.2..L1.4 checks (>= 2.3.0; code-constant shadow mode unless --v4-enforce / graduated).
 	const dualVer = ((/^## [^\n]+ \(v(\d+\.\d+\.\d+)\)$/.exec(lines[0]) || [])[1]) || repoVersion;
-	let dualCfgFmt = undefined;
-	try { dualCfgFmt = JSON.parse(readFileSync(path.join(root, 'kit.config.json'), 'utf8')).cardFormat; } catch { /* none */ }
+	const dualCfgFmt = rootCfgFormat;
 	const dualLatch = v4RollbackState(root);
 	if (semverAtLeast(dualVer, [2, 3, 0]) && dualCfgFmt !== 'value' && !dualLatch.rolled) {
 		const patchVer = isPatchSemver(dualVer);
@@ -784,6 +836,73 @@ if (DUAL) {
 			}
 		}
 	}
+}
+
+// Optical lens precision compound trigger + catch-all comment + owner rollback (.kit/optical-lens-rollback.json).
+const OPTICAL_LENS_TRIGGER_RE = /\b(?:recall\s+gate|recall\s+wall-?clock|model\s+downshift|shadow\s+concurrency|optical\s+lens|pr-optical-lens)\b/i;
+const OPTICAL_LENS_CATCHALL_RE = /<!--\s*optical-lens:\s*required\s*-->/i;
+const OPTICAL_LENS_ROLLBACK_FILE = 'optical-lens-rollback.json';
+const OPTICAL_LENS_MERMAID_RE = /^ {0,3}(`{3,}|~{3,})\s*mermaid\b/im;
+const OPTICAL_LENS_TIER_RE = /\bC\s*(?:>=?|\u2265|=)\s*(\d+)\b/gi;
+// The owner's local rollback switch lives in the git common folder only, never in the working tree a pull request
+// controls, and CI never reads it. A link, an oversize file or corrupt JSON keeps the lens on and is named as a fault.
+function opticalLensRollbackState(repoRoot) {
+	if (process.env.CI || process.env.GITHUB_ACTIONS) return { rolled: false, fault: null };
+	const common = safeSpawn.gitRead(repoRoot, ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
+	if (!common || common.status !== 0 || common.error || !String(common.stdout || '').trim()) return { rolled: false, fault: null };
+	const at = path.join(path.resolve(repoRoot, common.stdout.trim()), OPTICAL_LENS_ROLLBACK_FILE);
+	const bad = { rolled: false, fault: `${OPTICAL_LENS_ROLLBACK_FILE} in the git common folder is not a plain ASCII file of 4096 bytes or less holding {"rollback": true or false}` };
+	let text;
+	try {
+		text = readPlainFile(at, 4096);
+	} catch (e) {
+		return e && e.code === 'ENOENT' ? { rolled: false, fault: null } : bad;
+	}
+	try {
+		if (!/^[\x09\x0a\x0d\x20-\x7e]*$/.test(text)) return bad;
+		const parsed = JSON.parse(text);
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.rollback !== 'boolean') return bad;
+		return { rolled: parsed.rollback, fault: null };
+	} catch {
+		return bad;
+	}
+}
+function emitAuditShadow(shadowName, envKey, payload) {
+	try {
+		const override = process.env[envKey] || '';
+		if (process.env.NODE_TEST_CONTEXT && !override) return;
+		let file = override;
+		if (!file) {
+			const common = safeSpawn.gitRead(root, ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
+			if (!common || common.status !== 0 || !String(common.stdout || '').trim()) return;
+			const dir = path.join(path.resolve(root, common.stdout.trim()), 'shadow');
+			if (!ensurePlainShadowDir(dir)) return;
+			file = path.join(dir, `${shadowName}.jsonl`);
+		}
+		writeShadowFile(file, { shadow: shadowName, at: new Date().toISOString(), rollbackLatchPath: null, ...payload });
+	} catch { /* fail-open shadow telemetry */ }
+}
+
+const opticalLatch = opticalLensRollbackState(root);
+if (opticalLatch.fault) row('optical lens rollback latch is valid', false, opticalLatch.fault);
+// The body as the page and the reader see it: entities decoded, so &#96;&#96;&#96;mermaid or &lt;script is read as written.
+const lensText = `${body}\n${pageLines.join('\n')}`;
+if (!opticalLatch.rolled && (OPTICAL_LENS_TRIGGER_RE.test(`${title}\n${written}\n${body}`) || OPTICAL_LENS_CATCHALL_RE.test(written) || OPTICAL_LENS_CATCHALL_RE.test(body))) {
+	const lensFaults = [];
+	if (OPTICAL_LENS_MERMAID_RE.test(body)) lensFaults.push('Mermaid diagram banned in GitHub PR optical lens (use commit-pinned .svg)');
+	if (/<script\b/i.test(lensText) || /<script\b/i.test(written)) lensFaults.push('HTML/JS script tag banned in GitHub PR optical lens');
+	for (const ln of body.split('\n')) {
+		if (!/^\|/.test(ln.trim()) || !/\[CP\]/.test(ln)) continue;
+		const tiers = [...ln.matchAll(OPTICAL_LENS_TIER_RE)].map((m) => Number(m[1]));
+		if (tiers.some((c) => c >= 8)) lensFaults.push('unverified tier (C>=8) must carry [A], never [CP]');
+	}
+	const lensOk = lensFaults.length === 0;
+	if (opticalLensEnforceFlag) row('PR optical lens checks', lensOk, lensFaults.join('; ') || 'ok');
+	else rows.push({ name: 'PR optical lens checks', ok: true, shadow: !lensOk, detail: lensFaults.join('; ') || 'ok' });
+	emitAuditShadow('shadow-intake-153-pr-optical-lens', 'KIT_OPTICAL_LENS_SHADOW', { ok: lensOk, faults: lensFaults.length });
+}
+if (!isLeanBody && gateVer234) {
+	emitAuditShadow('shadow-intake-149-dual-card-gate', 'KIT_DUAL_CARD_SHADOW', { ok: DUAL || rootCfgFormat === 'value', dual: DUAL });
 }
 
 // The agents' confirmation phrase never goes out (rule:agent-canary).

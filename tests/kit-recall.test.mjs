@@ -2353,9 +2353,10 @@ await t.test('U5 Pillar 4 same-day base cache: TTL <= 24h - cycle, never over DA
 });
 
 // why: catches Pillar 5 quota accounting that lets a gate overrun the shared day cap, bypasses it by --allow-senior-probe, retries a head that already failed once, lets a non-TTY (CI, an agent) reset the breaker, or reads a linked or non-file ledger or latch instead of failing closed with exit 2 and hookFault
-await t.test('U5 Pillar 5 shared <git-common>/kit-recall-quota.json: DAY_CAP 1200, one-fail headSha breaker, local-TTY reset, reconciled --allow-senior-probe, and the rollback latch', async () => {
+await t.test('U5 Pillar 5 shared <git-common>/kit-recall-quota.json: DAY_CAP 10000 (legacy 1200), one-fail headSha breaker, local-TTY reset, reconciled --allow-senior-probe, and the rollback latch', async () => {
   const r = await u5Load();
-  assert.equal(r.DAY_CAP, 1200, 'DAY_CAP = 1200');
+  assert.equal(r.DAY_CAP, 10000, 'DAY_CAP = 10000 (Intake #156 Opt B-Revised)');
+  assert.equal(r.LEGACY_DAY_CAP, 1200, 'LEGACY_DAY_CAP = 1200 fail-closed fallback');
   assert.equal(r.QUOTA_FILE, 'kit-recall-quota.json');
   assert.equal(r.ROLLBACK_LATCH_FILE, 'spof01-recall-neutral-rollback.json');
   for (const name of ['readQuota', 'quotaDecision', 'resetQuotaBreaker', 'inspectRollbackLatch']) assert.equal(typeof r[name], 'function', `recall.mjs exports ${name}`);
@@ -2365,7 +2366,7 @@ await t.test('U5 Pillar 5 shared <git-common>/kit-recall-quota.json: DAY_CAP 120
   const hour = 60 * 60 * 1000;
   const head = 'e'.repeat(40);
   const ledger = { calls: [{ at: now - hour, n: 1000 }, { at: now - 25 * hour, n: 900 }], failedHeads: [] };
-  const decide = (over = {}) => r.quotaDecision({ ledger, plannedCalls: 200, headSha: head, nowMs: now, ...over });
+  const decide = (over = {}) => r.quotaDecision({ ledger, plannedCalls: 200, headSha: head, nowMs: now, dayCap: r.LEGACY_DAY_CAP, ...over });
   assert.equal(decide().ok, true, '1000 used + 200 planned = 1200: at the cap passes; the 25h-old calls fall out');
   assert.equal(decide({ plannedCalls: 201 }).ok, false, 'one over the cap is refused');
   assert.equal(decide({ plannedCalls: 201, allowSeniorProbe: true }).ok, false, '--allow-senior-probe never lifts the cap');
@@ -3392,4 +3393,70 @@ test('U2 EVT-0547: needsAnthropicBehave 24-case scope table and recordSweep && !
   const after6 = m.reserveQuota(common, { plannedCalls: 1, headSha: 'b'.repeat(40), gradedTreeHash: treeHash, fullSweep: true, arm: 'cand-6' });
   assert.equal(after6.ok, false, 'genuine 2nd sweep after 6 kit arms must still lock');
   assert.equal(after6.code, 'SECOND_SWEEP_LOCK', 'lock code must be SECOND_SWEEP_LOCK');
+});
+
+// why: guards rule:instruments-and-evals - Intake #156 Option B-Revised: DAY_CAP [400, 12000] default 10000, fail-closed 1200 on corrupt/out-of-range, zero env bypass, persistent Trip-Latch on ANY 400 or DAY_CAP trip, and Owner-only lift requiring fixed/planned proof
+test('U10 Intake #156 Option B-Revised: resolveDayCap bounds, fail-closed 1200, persistent Trip-Latch, Owner-only lift, and shadow row', async () => {
+  const m = await import(new URL('../scripts/recall.mjs', import.meta.url).href);
+  assert.equal(m.HEAD_BURN_CAP, 400);
+  assert.equal(m.LEGACY_DAY_CAP, 1200);
+  assert.equal(m.DAY_CAP, 10000);
+  assert.equal(m.DAY_CAP_MIN, 400);
+  assert.equal(m.DAY_CAP_MAX, 12000);
+
+  // Missing kit.config.json -> defaults to 10000
+  const emptyKit = makeTemp('u10-empty-kit-');
+  assert.equal(m.resolveDayCap(emptyKit), 10000);
+
+  // Valid configured bounds [400, 12000]
+  const validKit = makeTemp('u10-valid-kit-');
+  fs.writeFileSync(path.join(validKit, 'kit.config.json'), JSON.stringify({ recall: { dayCap: 3600 } }));
+  assert.equal(m.resolveDayCap(validKit), 3600);
+  fs.writeFileSync(path.join(validKit, 'kit.config.json'), JSON.stringify({ recall: { dayCap: 12000 } }));
+  assert.equal(m.resolveDayCap(validKit), 12000);
+
+  // Out-of-range or corrupt -> fail-closed 1200
+  fs.writeFileSync(path.join(validKit, 'kit.config.json'), JSON.stringify({ recall: { dayCap: 12001 } }));
+  assert.equal(m.resolveDayCap(validKit), 1200);
+  fs.writeFileSync(path.join(validKit, 'kit.config.json'), JSON.stringify({ recall: { dayCap: 399 } }));
+  assert.equal(m.resolveDayCap(validKit), 1200);
+  fs.writeFileSync(path.join(validKit, 'kit.config.json'), '{not-json');
+  assert.equal(m.resolveDayCap(validKit), 1200);
+
+  // Persistent Trip-Latch written automatically on HEAD_BURN_CAP (400) trip and blocks subsequent calls
+  const common = makeTemp('u10-trip-common-');
+  const head = 'c'.repeat(40);
+  const now = Date.parse('2026-12-20T12:00:00Z');
+  fs.writeFileSync(path.join(common, 'kit-recall-quota.json'), JSON.stringify({ calls: [{ at: now - 1000, n: 395, headSha: head }], failedHeads: [] }));
+  const trip1 = m.reserveQuota(common, { plannedCalls: 10, headSha: head, nowMs: now, kitDir: emptyKit });
+  assert.equal(trip1.ok, false);
+  assert.equal(trip1.code, 'HEAD_BURN_CAP');
+
+  // Even a different head is now blocked by TRIP_LATCH until Owner lifts
+  const blocked = m.reserveQuota(common, { plannedCalls: 1, headSha: 'd'.repeat(40), nowMs: now + 1000, kitDir: emptyKit });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.code, 'TRIP_LATCH');
+
+  // Agent / non-TTY / invalid resolution cannot lift Trip-Latch
+  assert.equal(m.liftTripLatch({ commonDir: common, resolution: 'fixed', note: 'fixed runaway loop', isTTY: false, env: {}, kitDir: emptyKit }).ok, false);
+  assert.equal(m.liftTripLatch({ commonDir: common, resolution: 'fixed', note: 'fixed runaway loop', isTTY: true, env: { CLAUDECODE: '1' }, kitDir: emptyKit }).ok, false);
+  assert.equal(m.liftTripLatch({ commonDir: common, resolution: 'waived', note: 'fixed runaway loop', isTTY: true, env: {}, kitDir: emptyKit }).ok, false);
+  assert.equal(m.liftTripLatch({ commonDir: common, resolution: 'fixed', note: 'ok', isTTY: true, env: {}, kitDir: emptyKit }).ok, false);
+
+  // Owner at local TTY with 'fixed' + note lifts Trip-Latch cleanly
+  const lifted = m.liftTripLatch({ commonDir: common, resolution: 'fixed', note: 'fixed runaway loop root cause', isTTY: true, env: {}, kitDir: emptyKit });
+  assert.equal(lifted.ok, true);
+  const afterLift = m.reserveQuota(common, { plannedCalls: 1, headSha: 'd'.repeat(40), nowMs: now + 2000, kitDir: emptyKit });
+  assert.equal(afterLift.ok, true);
+
+  // Oversize Trip-Latch fails closed with exitCode 2, hookFault: true
+  const badCommon = makeTemp('u10-trip-bad-');
+  fs.writeFileSync(path.join(badCommon, m.TRIP_LATCH_FILE), 'x'.repeat(5000));
+  const faulted = m.inspectTripLatch(path.join(badCommon, m.TRIP_LATCH_FILE));
+  assert.deepEqual([faulted.tripped, faulted.exitCode, faulted.hookFault], [true, 2, true]);
+
+  // Shadow row contract (<= 400 B pure ASCII, rowSha256, rollbackLatchPath: null)
+  const sh = m.emitRecallDayCapShadowRow({ commonDir: common, dayCap: 10000, used: 535, planned: 259, model: 'claude-sonnet-5-5' });
+  assert.equal(sh.ok, true);
+  assert.ok(sh.bytes <= 400);
 });

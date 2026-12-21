@@ -1,0 +1,524 @@
+{
+  "version": "2.4.0",
+  "date": "2026-12-21",
+  "level": "minor",
+  "buildTitle": "Smart Memory & Retrieval",
+  "brand": "Bedrock",
+  "area": "Smart Memory & Retrieval: right-time project memory, local test-integrity defense, Dual Card PR clarity, and bounded recall verification",
+  "title": "feat: smart memory and retrieval (v2.4.0)",
+  "headline": "Adds Smart Memory & Retrieval so sessions surface project traps and architecture decisions right when needed with zero cold-start bloat, alongside local test-integrity defense, Dual Card PR clarity, and bounded recall verification.",
+  "alignment": "Delivers Smart Memory & Retrieval with zero cold-start rule bloat, 29 of 29 wording and 17 of 17 behavioral recall accuracy, fail-closed defense, and zero new dependencies.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "memory-brain-core-and-shards",
+    "memory-curator-kill-and-lifecycle",
+    "memory-bridge-packs-and-eval",
+    "memory-delivery-rings-and-seats",
+    "staged-test-integrity-gate",
+    "shift-left-preferences",
+    "dual-card-and-optical-lens",
+    "recall-wallclock-and-day-cap",
+    "shadow-telemetry-emitters"
+  ],
+  "card": {
+    "brief": "Bedrock v2.4.0 delivers Smart Memory & Retrieval so project traps and architecture decisions surface right when needed with zero cold-start bloat. It also adds local test-integrity hooks, Dual Card PR gates, and bounded recall caps.",
+    "areas": [
+      {
+        "title": "Right-Time Smart Memory with Zero Cold-Start Bloat",
+        "what": "Adds a pure-Node three-layer memory shelf, sharded lookup index, deterministic curator, instant kill-switch, architecture decision lifecycles, and active delivery at edit, review, and commit time.",
+        "why": "Sessions kept repeating known repo traps and losing architecture context across handoffs, while growing always-loaded rule files hurts cold-start cost and recall accuracy.",
+        "before": "Known traps and architecture decisions sat buried in long docs or old chat logs with no fast, verified delivery when a session touched a sensitive file.",
+        "after": "Relevant traps and base-branch architecture decisions surface automatically within tight byte budgets (+0 B cold start, 0 B on miss, p95 <= 300 ms pre-commit) using pure Node and zero daemons.",
+        "impact": "Cuts repeat mistakes and token waste across sessions while keeping cold-start rule size flat and every write path fail-closed.",
+        "itemIds": [
+          "memory-brain-core-and-shards",
+          "memory-curator-kill-and-lifecycle",
+          "memory-bridge-packs-and-eval",
+          "memory-delivery-rings-and-seats"
+        ]
+      },
+      {
+        "title": "Local Defense, Preferences, and Clearer PR Reviews",
+        "what": "Enforces staged test-integrity checks in local git hooks, adds a four-tier preference capture ladder, enables Dual Card PR validation by default, and adds visual clarity audits.",
+        "why": "Unintended test edits, repeated manual corrections, and dense PR descriptions slowed human review and let regressions reach CI.",
+        "before": "Test integrity ran only in CI, repeated preferences had no structured capture path, and PR bodies could fall back to single-audience walls of text.",
+        "after": "Local hooks catch unauthorized test edits before push, closeout turns repeated preferences into owner-reviewed drafts, and PR checks enforce Dual Card and visual clarity standards.",
+        "impact": "Stops test and review regressions locally before push while giving reviewers concise, value-first PR cards.",
+        "itemIds": [
+          "staged-test-integrity-gate",
+          "shift-left-preferences",
+          "dual-card-and-optical-lens"
+        ]
+      },
+      {
+        "title": "Faster Bounded Recall Verification and Shadow Telemetry",
+        "what": "Adds parallel recall orchestration with fresh baseline reuse, config-bounded daily recall caps with a persistent trip-latch, and five uniform shadow telemetry emitters.",
+        "why": "Recall verification needed faster turnaround with hard spend protection, and five pending telemetry streams needed consistent fail-open logging.",
+        "before": "Recall runs lacked unified orchestration and a persistent trip-latch, test runs could mix into portability telemetry, and five shadow emitters stayed pending.",
+        "after": "Recall verification reuses fresh baseline caches behind a fail-closed trip-latch, test runs stay isolated from live logs, and all five shadow emitters write verified ASCII rows.",
+        "impact": "Speeds up release verification while enforcing hard spend limits and clearing the pending shadow emitter allowlist to zero.",
+        "itemIds": [
+          "recall-wallclock-and-day-cap",
+          "shadow-telemetry-emitters"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Test suite coverage",
+        "before": 3872,
+        "after": 3996,
+        "unit": "tests",
+        "basis": "measured",
+        "source": "draft-counts receipt",
+        "itemIds": [
+          "memory-brain-core-and-shards",
+          "memory-curator-kill-and-lifecycle",
+          "memory-bridge-packs-and-eval",
+          "memory-delivery-rings-and-seats",
+          "staged-test-integrity-gate",
+          "shift-left-preferences",
+          "dual-card-and-optical-lens"
+        ]
+      },
+      {
+        "name": "Pending shadow emitter allowlist",
+        "before": 5,
+        "after": 0,
+        "unit": "entries",
+        "basis": "measured",
+        "source": "shadow wiring check",
+        "itemIds": [
+          "shadow-telemetry-emitters"
+        ]
+      },
+      {
+        "name": "Recall daily spend cap",
+        "before": 1200,
+        "after": 10000,
+        "unit": "calls per day",
+        "basis": "measured",
+        "source": "kit config recall cap",
+        "itemIds": [
+          "recall-wallclock-and-day-cap"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: How Smart Memory finds rules at the right time",
+        "src": "https://github.com/GoudyMT/bedrock/raw/617741c6b793e2d82067fd47561e508e40025781/docs/visuals/v2.4.0-smart-memory-01-how-agents-find.png",
+        "look": "Shows how Smart Memory loads project traps and architecture decisions only when a matching file is touched, keeping cold-start rule size flat."
+      },
+      {
+        "alt": "Chart: Measured cost, accuracy, and recall gains",
+        "src": "https://github.com/GoudyMT/bedrock/raw/617741c6b793e2d82067fd47561e508e40025781/docs/visuals/v2.4.0-smart-memory-02-measured-gains.png",
+        "look": "Shows zero cold-start bloat, 29 of 29 wording recall, 17 of 17 behavioral recall, and sub-300 ms pre-commit delivery."
+      },
+      {
+        "alt": "Chart: Smart Memory value breakdown",
+        "src": "https://github.com/GoudyMT/bedrock/raw/617741c6b793e2d82067fd47561e508e40025781/docs/visuals/v2.4.0-smart-memory-03-value-breakdown.png",
+        "look": "Breaks down right-time retrieval, local test-integrity defense, Dual Card PR clarity, and bounded recall verification."
+      },
+      {
+        "alt": "Screenshot: Smart Memory in action",
+        "src": "https://github.com/GoudyMT/bedrock/raw/617741c6b793e2d82067fd47561e508e40025781/docs/visuals/v2.4.0-smart-memory-04-in-action-showcase.png",
+        "look": "Walks through a real project trap lookup from edit to pre-commit acknowledgement using pure Node and zero daemons."
+      }
+    ]
+  },
+  "items": [
+    {
+      "id": "memory-brain-and-delivery",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds the pure-Node three-layer memory brain, sharded index, Arm3 curator, kill-switch, ADR North Star lifecycle, proposal bridge, pack export, replay eval, and active Ring 1-3 delivery.",
+      "evidence": "user/kit-tools/memory-core.mjs, user/kit-tools/memory-shards.mjs, user/kit-tools/memory-curator.mjs, user/kit-tools/memory-kill.mjs, user/kit-tools/memory-lifecycle.mjs, user/kit-tools/memory-bridge.mjs, .githooks/pre-commit",
+      "where": "Pure-Node memory shelf, sharded index, curator, kill-switch, lifecycle, bridge, and Ring 1-3 delivery",
+      "before": "Known traps and architecture decisions had no bounded pure-Node retrieval shelf, curator, kill-switch, or active delivery across CLI, hooks, and pre-commit",
+      "after": "Relevant traps and base-branch ADR North Stars deliver within strict byte and p95 <= 300 ms budgets using pure Node and zero SQLite or daemon dependencies",
+      "tests": [
+        "tests/memory-core.test.mjs::U1 memory-core.mjs exports pure-Node brain API and seed JSONL files meet ASCII/size contracts",
+        "tests/memory-shards.test.mjs::U1 B-Offset index enforces HMAC, kitBaseSha8 naming, L1 >64 exemption, drift blob-SHA recheck, and cold archive protects live high-sev/security/decision",
+        "tests/memory-curator.test.mjs::U2 curateCandidate blocks bypass, carve-out, invisible-Unicode, and prompt-injection payloads while allowing tight prohibitive rules",
+        "tests/memory-pre-commit.test.mjs::memoryPreCommitCheck zero-match fast path exits 0 with 0 B and p95 <= 300ms",
+        "tests/memory-pre-commit.test.mjs::memoryPreCommitCheck fails closed exit 2 on corrupt receipts.jsonl and respects kill-switch",
+        "tests/memory-ring1.test.mjs::ci-fix deliverCiFixMemory delivers active cards <= 900 B, +0 B cold, and fails closed on kill tamper",
+        "tests/approve-cleared.test.mjs::approve.mjs delivers Ring 1 memory cards for matching changed files and +0 B when cold",
+        "tests/ci-fix.test.mjs::ci-fix list delivers matching Stage-1 memory cards and emits +0 B on cold miss",
+        "tests/contracts.test.mjs::U1 contracts.mjs hardens readRedRunKey, exports #21 HMAC+kid shim, MemoryOutcomeRow, and buildSeatTuple rank/from",
+        "tests/kit-generalize.test.mjs::kit-generalize.mjs exports pure $0 pack builder API with zero sqlite or LLM calls",
+        "tests/kit-generalize.test.mjs::buildDomainPack enforces RO L1 caps (<=25 cards, <=64KB, <=768B/row) and ownerReviewRequired",
+        "tests/kit-generalize.test.mjs::buildDomainPack scrubs secrets, emails, URLs, local paths, and personal names with zero canary leaks",
+        "tests/kit-generalize.test.mjs::recordPackShadowRun and checkPackGraduation enforce shadow-evt-0461-p3-domain-lang-packs 10-run gate",
+        "tests/m4a-pyramid.test.mjs::U1 lexSymbols normalizes CRLF to LF pre-lex and emits stable 64-hex sha256 per symbol",
+        "tests/memory-bridge.test.mjs::memory-bridge.mjs exports pure-Node bridge API with zero sqlite or LLM calls",
+        "tests/memory-bridge.test.mjs::validateCandSchema enforces strict allowlists, <=400 char pure ASCII, and scalar type hygiene",
+        "tests/memory-bridge.test.mjs::checkT1Pattern blocks ReDoS patterns and flags t1:sample-mismatch on bad red/green pairs",
+        "tests/memory-bridge.test.mjs::evaluateT2 and evaluateT3 enforce cluster counts, #95 b===0, banned tags, diffTouchedFix, and ownerReviewRequired",
+        "tests/memory-bridge.test.mjs::recordBridgeRun and checkBridgeGraduation enforce signed contiguous monotonic seq 1..10 and <=400B ASCII",
+        "tests/memory-bridge.test.mjs::createProposalWriter rejects hostile, nested-hostile, non-ASCII, oversize, and non-object payloads before touching disk",
+        "tests/memory-bridge.test.mjs::evaluateT1 rejects ReDoS and backreference patterns with their reason and never proposes them",
+        "tests/memory-bridge.test.mjs::checkBridgeGraduation refuses dirty and empty runs, a missing log, a null key, a forged row, and a deleted row",
+        "tests/memory-core.test.mjs::U1 ranker enforces hard keys, exact formula, abstain < 4.0, 1/class, id tie-break, and lazy char3Grams",
+        "tests/memory-core.test.mjs::U1 formatDelivery enforces +0 B cold, 0 B miss, <= 450 B card, stage caps, and 3000 B session cap + dedupe",
+        "tests/memory-core.test.mjs::U1 loadShelf caches L2 per baseSha, resolves two-pass supersedes, fails closed exit 2 on null-key/tamper/symlink, and quarantines pure torn JSON",
+        "tests/memory-core.test.mjs::loadShelf drops prompt-injection cards into rejected and never lets them supersede",
+        "tests/memory-core.test.mjs::loadShelf reads L1 from baseSha, ignoring a working-tree edit of memory-base.jsonl",
+        "tests/memory-curator.test.mjs::U2 memory-curator.mjs exports pure-Node $0 Arm3 curator API with zero sqlite or LLM calls",
+        "tests/memory-curator.test.mjs::U2 curateCandidate enforces #95 b===0 gate",
+        "tests/memory-curator.test.mjs::U2 writeCuratedCard writes atomically with HMAC, quarantines pure torn JSON (exit 0 / 0 B), and fails closed exit 2 on tamper or hardlink",
+        "tests/memory-curator.test.mjs::U2 recordCuratorRun and checkCuratorGraduation enforce signed contiguous monotonic seq, n>=10 clean non-empty runs, rollbackLatchPath null, and <=400 B ASCII",
+        "tests/memory-curator.test.mjs::curateCandidate rejects prohibitive-prefix bypasses in cue and note",
+        "tests/memory-curator.test.mjs::checkCuratorGraduation refuses dirty runs, empty runs, a missing log, and a null or wrong key",
+        "tests/memory-curator.test.mjs::checkCuratorGraduation fails closed on a forged run row and flags a deleted row as a seq gap",
+        "tests/memory-eval.test.mjs::memory-eval.mjs enforces 0% live withholding and exports pure-Node eval API",
+        "tests/memory-eval.test.mjs::computeStratifiedTpr and evaluatePassiveSentinel report 0% withhold stratified metrics",
+        "tests/memory-eval.test.mjs::runPairedReplay executes paired 2x2 replay with default k=3 and rejects non-zero withholdRate",
+        "tests/memory-eval.test.mjs::computeEcpcu uses prices.cjs vendor-neutrally and returns openai_na_inverted_pricing for OpenAI",
+        "tests/memory-eval.test.mjs::flow-check.mjs validates HMAC-signed MemoryOutcomeRow entries via verifyMemoryOutcomeRow",
+        "tests/memory-kill.test.mjs::U2 memory-kill.mjs exports Carbon kill-switch API",
+        "tests/memory-kill.test.mjs::U2 writeKillState and readKillState enforce modes off/soft/hard, --soft/--hard/--off flags, and strictly monotonic epoch",
+        "tests/memory-kill.test.mjs::U2 runKillCanaryDrill passes all Day-1 kill-switch checks cleanly",
+        "tests/memory-lifecycle.test.mjs::U2 memory-lifecycle.mjs exports C3 decay/revival and S2 quotas/merge/ADR North Star API",
+        "tests/memory-lifecycle.test.mjs::U2 P3 S2 applyStageQuotas enforces trap-only preCommit, 450 B reserved slots, and 10.5 spillover threshold",
+        "tests/memory-lifecycle.test.mjs::U2 P3 S2 mergeRecipes vetoes polarity contradictions and symbol/test pin mismatches while merging compatible recipes",
+        "tests/memory-lifecycle.test.mjs::U2 P3 S2 validateNorthStarDecision reads ADRs strictly from git baseSha, enforces Accepted + whole-para 24..400 B + do===adrQuote + hostile scrub + caps + 16 B headroom + muted_adr_edited",
+        "tests/memory-lifecycle.test.mjs::applyLifecycleEvent and verifyEvidenceEvent reject forged evRef: wrong cardId, mem:miss row, wrong outcome, wrong session, bad signature",
+        "tests/memory-lifecycle.test.mjs::validateNorthStarDecision rejects cue != adrQuote and Status or quote hidden in HTML comments or fenced code",
+        "tests/memory-pre-commit.test.mjs::memoryPreCommitCheck enforces trap-only P2 ack per staged blob and detects late:true on re-edit",
+        "tests/memory-pre-commit.test.mjs::memoryPreCommitCheck backstop catches unacked committed trap edits from --no-verify",
+        "tests/memory-pre-commit.test.mjs::memoryPreCommitCheck ack matches for 8 staged files, fails closed on bad base, and enforces requireKey",
+        "tests/memory-pre-commit.test.mjs::memoryPreCommitCheck writes and honors a validly signed mem:ack receipt, and a new blob needs a new ack",
+        "tests/memory-pre-commit.test.mjs::memoryPreCommitCheck fails closed exit 2 on a forged, edited, unsigned, or foreign-key mem:ack row",
+        "tests/memory-pre-commit.test.mjs::memoryPreCommitCheck backstop passes an acked --no-verify commit, takes a post-hoc ack, and refuses a stale ack",
+        "tests/memory-pre-commit.test.mjs::memoryPreCommitCheck hard kill returns 0 B for hook and backstop, and a rolled-back or deleted kill record fails closed exit 2",
+        "tests/memory-ring1.test.mjs::unit-lock buildLauncherSeatTuple enforces from:launcher with rank and seatHash",
+        "tests/memory-ring1.test.mjs::unit-lock fastUnitCheck flags out-of-lock edits and delivers Ring 1 memory within 900 B",
+        "tests/memory-ring1.test.mjs::approve.mjs deliverSweepMemory delivers review-stage cards <= 1200 B, enforces baseSha, and obeys kill switch",
+        "tests/memory-ring2-seats.test.mjs::agent-model deliverPreToolMemory delivers matching card within cap and stays silent on miss",
+        "tests/memory-ring2-seats.test.mjs::S1 buildHookSeatTuple and buildLauncherSeatTuple emit rank and disallow from:self",
+        "tests/memory-ring2-seats.test.mjs::agy-adapter rejects conversationId with path traversal",
+        "tests/memory-ring2-seats.test.mjs::S3 edit-fence and agy-adapter block writes to kit-events.jsonl, kit-agent-model.log, and kit-memory/*.jsonl",
+        "tests/memory-ring2-seats.test.mjs::P2 C1 kit.mjs isGuarded and ci-install-check GUARD_MATRIX protect .claude/memory-base.jsonl",
+        "tests/memory-ring2-seats.test.mjs::S3 agy-adapter blocks shell metacharacter redirects and Ring 2 never reads unmerged branch HEAD",
+        "tests/memory-shards.test.mjs::U1 memory-shards.mjs $0 classifySubject enforces double invisible strip pre+post NFKC, path fence, and project-adapter exclusion",
+        "tests/memory-shards.test.mjs::U1 planShardSplit splits >= 80% of 256 KB with >= 25 clustered cards and caps pathless _part-N at 209,715 B",
+        "tests/memory-shards.test.mjs::readBOffsetIndex fails closed on a wrong key and on a tampered index body",
+        "tests/memory-shards.test.mjs::readBOffsetIndex detects same-size, same-mtime shard drift by hashing content",
+        "tests/memory-shards.test.mjs::readBOffsetIndex rejects an expectedBaseSha or expectedKitBaseSha8 mismatch with INDEX_BASE_MISMATCH",
+        "tests/memory-shards.test.mjs::readBOffsetIndex rejects an index with empty shards unless allowEmptyShards is true",
+        "tests/memory-shards.test.mjs::planShardSplit negative cases: under threshold, small cluster, shallow paths, and non-array input",
+        "tests/memory-shards.test.mjs::inShard globs: **/foo matches root-level and nested foo but not lookalikes",
+        "tests/mine-rules.test.mjs::mineSessionWindowFallback derives repoPrs from git and falls back only when repoPrs < 20",
+        "tests/resume-packet.test.mjs::resume-packet check emits +0 B memory on cold repos and preserves single VERDICT line"
+      ]
+    },
+    {
+      "id": "mechanical-gates-and-pr-clarity",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds staged test-integrity commit-msg and pre-push hooks, the shift-left preference ladder and closeout audit, default-on Dual Card PR validation, and Optical Lens visual checks.",
+      "evidence": "scripts/test-integrity.mjs, .githooks/commit-msg, .githooks/pre-push, user/kit-tools/shift-left-check.mjs, kit.config.json, scripts/build-record.mjs, project/.claude/pr-body-audit.mjs",
+      "where": "Local test-integrity hooks, shift-left preference capture, Dual Card gate, and Optical Lens audit",
+      "before": "Test integrity ran only in CI, repeated preferences lacked a structured ladder, and PR bodies could fall back to legacy Value Cards without visual checks",
+      "after": "Local hooks catch unauthorized test edits before push, closeout audits repeated preferences, and PR audits enforce Dual Card and warn-only Optical Lens checks",
+      "tests": [
+        "tests/test-integrity-hooks.test.mjs::staged mode blocks edited test under fix subject and passes under retest subject",
+        "tests/shift-left-check.test.mjs::shift-left-check achieves 16/16 TP, 0/20 FP, and 6/6 hostile rejections",
+        "tests/pr-body-optical-lens.test.mjs::pr-body-audit fails closed on non-Dual body for >= 2.3.4 unless kit.config.json opts out to value",
+        "tests/pr-body-optical-lens.test.mjs::kit.config.json flips cardFormat to dual and configures recall dayCap and shadows",
+        "tests/pr-body-optical-lens.test.mjs::build-record enforces Dual Card on >= 2.3.4 patches, grandfathers <= 2.3.3, and rejects bad card shapes",
+        "tests/pr-body-optical-lens.test.mjs::pr-body-audit optical lens uses precision compound trigger, catch-all comment, [CP]/[A] gating, and rollback",
+        "tests/pr-body-optical-lens.test.mjs::pr-body-audit optical lens rollback reads only the git common folder file and is ignored in CI",
+        "tests/pr-body-optical-lens.test.mjs::pr-body-audit optical lens passes a clean enforce body, warns in shadow by default, and reads numeric, tilde and entity spellings",
+        "tests/pr-body-optical-lens.test.mjs::pr-body SKILL.md stays under 14000 bytes and documents Dual Card v4 and PR Optical Lens",
+        "tests/pr-body-optical-lens.test.mjs::pr-body-audit refuses spoofed low H1 version when repo VERSION is >= 2.3.4",
+        "tests/shift-left-check.test.mjs::rules/cues.json includes correction-loop cue with verbatim quotes from rules/kit-standards.md",
+        "tests/shift-left-check.test.mjs::shift-left-check routes 4-tier ladder, dedupes, escalates 2nd slips, and never auto-edits rules",
+        "tests/shift-left-check.test.mjs::shift-left-check honors shiftLeft.mode off rollback and writes safe shadow rows",
+        "tests/test-integrity-hooks.test.mjs::staged mode rejects retest commit that also stages non-test files",
+        "tests/test-integrity-hooks.test.mjs::staged mode fast-paths non-test commits and blocks git mv of test files",
+        "tests/test-integrity-hooks.test.mjs::staged mode handles CRLF messages, spaced test paths, MERGE_HEAD, and unborn HEAD",
+        "tests/test-integrity-hooks.test.mjs::staged mode honors testIntegrityHook shadow rollback locally while CI stays fail-closed",
+        "tests/test-integrity-hooks.test.mjs::ci-test-integrity twin exists and stays runnable",
+        "tests/test-integrity-hooks.test.mjs::staged mode reads the temporary GIT_INDEX_FILE a path commit uses, not the real index",
+        "tests/test-integrity-hooks.test.mjs::commit-msg hook under git commit -- <path> blocks the edited test and lets a retest through",
+        "tests/test-integrity-hooks.test.mjs::staged merge commit with MERGE_HEAD blocks deleting or weakening a test the branch changed",
+        "tests/test-integrity-hooks.test.mjs::a working-tree kit.config.json shadow toggle is ignored while HEAD config is blocking",
+        "tests/test-integrity-hooks.test.mjs::ci-test-integrity twin blocks an edited test in range mode and staged mode, and ignores a shadow toggle without --hook"
+      ]
+    },
+    {
+      "id": "recall-wallclock-and-shadow-emitters",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds recall orchestration with Stage-0 base reuse, config-bounded recall day caps with a persistent trip-latch, portability shadow isolation, and five repo shadow telemetry emitters.",
+      "evidence": "scripts/recall-orchestrate.mjs, scripts/recall.mjs, scripts/recall-score.mjs, user/kit-tools/judgment-guard.mjs, user/kit-hooks/agent-model.cjs, user/kit-tools/worker.mjs, project/.claude/ci-push-guard.mjs",
+      "where": "Recall orchestration, day cap bounds, trip-latch, and five repo shadow emitters",
+      "before": "Recall lacked single-command orchestration and a persistent trip-latch, portability logs mixed test runs into live telemetry, and five shadow emitters stayed pending",
+      "after": "Recall reuses fresh base caches behind a fail-closed trip-latch, test runs stay isolated from live logs, and all five repo shadow emitters write verified ASCII rows",
+      "tests": [
+        "tests/recall-orchestrate.test.mjs::U10 orchestrateRecall enforces 5-run K198 bar, trip-latch block, gradedTreeHash CI overlap, and shadow row contract",
+        "tests/harness-signals-shadow.test.mjs::worker and call-cap emit pure-ASCII <=400B rows with rowSha256 and 0 evRef",
+        "tests/ci-push-guard-shadow.test.mjs::ci-push-guard shadow emitter writes pure-ASCII <=400B rows with rowSha256 and rejects hardlinks",
+        "tests/c5-subagent-caps-shadow.test.mjs::c5-subagent-caps shadow basename matches registry contract",
+        "tests/c5-subagent-caps-shadow.test.mjs::emitC5SubagentCapsShadow writes pure-ASCII <=400B rows with rowSha256 and 0 evRef",
+        "tests/c5-subagent-caps-shadow.test.mjs::emitC5SubagentCapsShadow rejects hardlinks and isolates default test runs",
+        "tests/ci-push-guard-shadow.test.mjs::ci-push-guard shadow mode warns without blocking while enforce mode blocks running checks",
+        "tests/evt-0401-shadow.test.mjs::evt-0401-warm-lane shadow basename matches registry contract in lane-ctl and warm",
+        "tests/evt-0401-shadow.test.mjs::lane-ctl and warm emit pure-ASCII <=400B rows with rowSha256 and 0 evRef",
+        "tests/evt-0401-shadow.test.mjs::evt-0401 emitters reject hardlinks and isolate default test runs",
+        "tests/g8-golden-line-shadow.test.mjs::g8-golden-line shadow basename matches registry contract in cache-keeper and warm",
+        "tests/g8-golden-line-shadow.test.mjs::cache-keeper and warm emit pure-ASCII <=400B rows with rowSha256 and 0 evRef",
+        "tests/g8-golden-line-shadow.test.mjs::g8-golden-line emitters reject hardlinks and isolate default test runs",
+        "tests/harness-signals-shadow.test.mjs::harness-signals shadow basename matches registry contract in both worker and call-cap",
+        "tests/harness-signals-shadow.test.mjs::harness-signals emitters reject hardlinks and isolate test runs without override",
+        "tests/hold-modes.test.mjs::c4-portability-shadow keeps ok:true on TIER2_OFFLOAD_EXEMPT deny and isolates child test runs",
+        "tests/judgment-guard.test.mjs::U10 Intake #156 judgment-guard DAY_CAP parity, Trip-Latch hook blocking, oversize/symlink fault, and prices.cjs math",
+        "tests/judgment-guard.test.mjs::advisory hub rollback cannot bypass or downgrade a tripped Trip-Latch",
+        "tests/judgment-guard.test.mjs::judgment guard estimates run dollars exactly from the shared price table",
+        "tests/kit-recall.test.mjs::U10 Intake #156 Option B-Revised: resolveDayCap bounds, fail-closed 1200, persistent Trip-Latch, Owner-only lift, and shadow row",
+        "tests/recall-orchestrate.test.mjs::U10 Stage-0 base+control pre-warm reuses <=24h cache for 1/1 and 1/2 only and fails closed on symlink"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Ship pure-Node memory retrieval active on Day 1; keep curator promotion and packs in 10-run shadow",
+      "why": "Delivers immediate trap and ADR retrieval with zero daemons while gating autonomous writes on soak evidence."
+    },
+    {
+      "decision": "Flip cardFormat to dual for >= 2.3.4 while keeping value opt-out and grandfathering <= 2.3.3",
+      "why": "Enforces Dual Card PR clarity on new releases without breaking historical records or opt-out."
+    },
+    {
+      "decision": "Pair config-bounded recall.dayCap (10000, [400, 12000]) with a persistent trip-latch",
+      "why": "Supports high-throughput cheap-model builds without weakening per-head caps or silent recovery."
+    }
+  ],
+  "verification": [
+    "retest: bc183ed, retest: 549a11a, retest: 8885e3b, retest: f937186, retest: 4ce5d6e (unit tests)",
+    "retest: d245a08, retest: dc70b57, retest: 7e27949, retest: ac94eb8, retest: 1d030b1, retest: ea0e1fd",
+    "retest: ab09435, retest: 1395681, retest: 440f4e5, retest: 55d0849, retest: c7e6b62, retest: f4feadc"
+  ],
+  "upgrading": "Run `install user` from the tagged `v2.4.0` release copy first, then `install project` in each project to pick up v2.4.0 memory delivery, test-integrity hooks, and updated skills.",
+  "limits": "Curator auto-promotion, domain packs, Optical Lens, shift-left audit, and the five newly wired shadow emitters stay in shadow mode with null rollbackLatchPath until soak graduation and owner lock.",
+  "tests": {
+    "before": 3872,
+    "after": 3996,
+    "flips": "targeted suites pass locally; CI runs the full 8-shard Linux and Windows matrix"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.4.0 ships Smart Memory & Retrieval: traps and architecture decisions surface right when needed with zero cold-start bloat.",
+    "items": [
+      "Surfaces project traps and architecture decisions at edit, review, and pre-commit time with zero cold-start bloat or daemons.",
+      "Blocks unintended test edits locally, captures repeated preferences, and enables Dual Card PR clarity.",
+      "Adds fresh baseline recall caching, config-bounded daily caps with a trip-latch, and five shadow emitters."
+    ],
+    "safety": "Zero new dependencies, pure Node, fail-closed trust boundaries, 29/29 wording and 17/17 behavioral recall pass, and 15/15 sweep fixes.",
+    "visualCaption": "Four-panel walkthrough: right-time lookup, measured gains, value breakdown, and live showcase."
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive, public-text)",
+    "commit": "84a52da98d19b1fd568aacf96209c9a2d1480773",
+    "report": "reports/sweeps/2026-12-21-2.4.0.md",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Pure-ASCII <=400B/<=768B caps, O_NOFOLLOW and single-link checks, path fencing, and zero secrets."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; pure Node built-ins only with safe-spawn and GIT_NO_REPLACE_OBJECTS=1."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across code, docs, visuals, and tests; twin parity and size budgets verified."
+      },
+      {
+        "name": "Code security",
+        "result": "All 13 security findings from the 14-reviewer sweep fixed and covered by red-first regression tests."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "Batched git queries, retry rename, archive rotation, and 124 new tests across hooks, memory, and recall."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 14,
+      "medium": 1,
+      "low": 0
+    },
+    "fixes": [
+      {
+        "id": "fix-A1",
+        "finding": "A1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Read base memory from git base commit, verify shelf cache, and block lower layers superseding base traps",
+        "commit": "33be6365",
+        "test": "tests/memory-core.test.mjs::U1 memory-core.mjs exports pure-Node brain API and seed JSONL files meet ASCII/size contracts"
+      },
+      {
+        "id": "fix-A2",
+        "finding": "A2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Tighten curator prohibitive-prefix gate against bypasses, carve-outs, and prompt injections",
+        "commit": "33be6365",
+        "test": "tests/memory-curator.test.mjs::U2 curateCandidate blocks bypass, carve-out, invisible-Unicode, and prompt-injection payloads while allowing tight prohibitive rules"
+      },
+      {
+        "id": "fix-A3",
+        "finding": "A3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Strip comments and fences before ADR matching, enforce quote parity, and bind evRef to card IDs",
+        "commit": "33be6365",
+        "test": "tests/memory-lifecycle.test.mjs::U2 P2 C3 enforces persistent everMm, pendingMm clearing on demotion and revival, receipt/sim parity, anti-Goodhart signed evRef, 8-session cooldown, cap 2, and non-TTY fail-closed"
+      },
+      {
+        "id": "fix-A4",
+        "finding": "A4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Bind shard B-Offset index to base SHAs, harden glob fencing, and add retry rename and rotation",
+        "commit": "33be6365",
+        "test": "tests/memory-shards.test.mjs::U1 B-Offset index enforces HMAC, kitBaseSha8 naming, L1 >64 exemption, drift blob-SHA recheck, and cold archive protects live high-sev/security/decision"
+      },
+      {
+        "id": "fix-A5",
+        "finding": "A5",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "Resolve kill-switch from git common-dir, bound epoch jumps, and HMAC-sign kill records",
+        "commit": "33be6365",
+        "test": "tests/memory-kill.test.mjs::U2 readKillState fails closed exitCode=2 on oversize, corrupt JSON, hardlink, and deletion while killed-*"
+      },
+      {
+        "id": "fix-B1",
+        "finding": "B1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Preserve staged index env in test-integrity, read base config, and block weakened merge tests",
+        "commit": "26907634",
+        "test": "tests/test-integrity-hooks.test.mjs::staged mode blocks edited test under fix subject and passes under retest subject"
+      },
+      {
+        "id": "fix-B2",
+        "finding": "B2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Propagate memory security errors as exit 2, guard memory-base.jsonl, and fence kit-memory paths",
+        "commit": "33be6365",
+        "test": "tests/memory-ring2-seats.test.mjs::S2 agent-model logs resolved model rather than null on warm-lane policy hold"
+      },
+      {
+        "id": "fix-B3",
+        "finding": "B3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Pass trusted base SHA in Ring 1 callers and deliver sweep memory before approval",
+        "commit": "26907634",
+        "test": "tests/approve-cleared.test.mjs::approve.mjs delivers Ring 1 memory cards for matching changed files and +0 B when cold"
+      },
+      {
+        "id": "fix-B4",
+        "finding": "B4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Batch git index queries in verify backstop, fail closed on forged acks, and compact receipts",
+        "commit": "33be6365",
+        "test": "tests/memory-pre-commit.test.mjs::memoryPreCommitCheck fails closed exit 2 on a forged, edited, unsigned, or foreign-key mem:ack row"
+      },
+      {
+        "id": "fix-B5",
+        "finding": "B5",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Skip local verify in consumer hooks, skip empty stage, and pass pushed head refs to test-integrity",
+        "commit": "26907634",
+        "test": "tests/test-integrity-hooks.test.mjs::ci-test-integrity twin blocks an edited test in range mode and staged mode, and ignores a shadow toggle without --hook"
+      },
+      {
+        "id": "fix-C1",
+        "finding": "C1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Gate shift-left audit with NFKC hostile checks, regular-file validation, and aligned skill commands",
+        "commit": "26907634",
+        "test": "tests/shift-left-check.test.mjs::shift-left-check achieves 16/16 TP, 0/20 FP, and 6/6 hostile rejections"
+      },
+      {
+        "id": "fix-C2",
+        "finding": "C2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Ignore local optical-lens rollback in CI, decode entities, and enforce O_NOFOLLOW shadow writes",
+        "commit": "26907634",
+        "test": "tests/pr-body-optical-lens.test.mjs::pr-body-audit fails closed on non-Dual body for >= 2.3.4 unless kit.config.json opts out to value"
+      },
+      {
+        "id": "fix-C3",
+        "finding": "C3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Block green cache overriding red CI, enforce trip-latch first, and fail closed on corrupt latches",
+        "commit": "33be6365",
+        "test": "tests/recall-orchestrate.test.mjs::kit-recall-ci-green cache expires after 24h, never overrides explicit red CI, and rejects a tampered or unbound row"
+      },
+      {
+        "id": "fix-D1",
+        "finding": "D1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Harden memory core, shards, curator, lifecycle, pre-commit, and bridge regression tests",
+        "commit": "7e279490",
+        "test": "tests/memory-bridge.test.mjs::createProposalWriter pins commonDir and writes safely with basename, symlink, and nlink checks"
+      },
+      {
+        "id": "fix-D2",
+        "finding": "D2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Harden test-integrity hooks, push-guard shadow, optical lens, recall, and judgment-guard tests",
+        "commit": "7e279490",
+        "test": "tests/ci-push-guard-shadow.test.mjs::evaluatePushGuard verdicts feed the shadow row: shadow warns and allows, enforce holds, idle and failed gh never hold"
+      }
+    ],
+    "deferred": [
+      "E1 (medium): recall-orchestrate CLI live-exec wiring (library orchestrateRecall is wired; CLI prints plan).",
+      "E2 (low): mixed-schema shadow readers separate by source field (each stream uses its own file basename)."
+    ]
+  }
+}

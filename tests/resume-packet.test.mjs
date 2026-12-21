@@ -688,3 +688,15 @@ test('resume-packet check --delta emits a pure-ASCII delta-slice boot payload <=
 	assert.equal(missing.status, 0, missing.stderr);
 	assert.match(verdict(missing.stdout), /^VERDICT: full reading:/, 'missing packet must fail closed');
 });
+
+// why: catches resume-packet check leaking memory headers on cold repos or breaking single VERDICT invariant
+test('resume-packet check emits +0 B memory on cold repos and preserves single VERDICT line', () => {
+	const dir = project();
+	const w = run(dir, 'write');
+	assert.equal(w.status, 0, w.stderr);
+	const c = run(dir, 'check');
+	assert.equal(c.status, 0, c.stderr);
+	assert.doesNotMatch(c.stdout, /^## Memory$/m, 'cold repo must emit zero Memory section');
+	// pin: 1 (resume-packet VERDICT output format is machine-parsed by session hooks)
+	assert.equal(verdict(c.stdout), 'VERDICT: read _Active Plan.md, docs/plans/export step.md');
+});

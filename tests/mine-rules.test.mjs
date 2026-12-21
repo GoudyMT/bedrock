@@ -286,7 +286,7 @@ test('U5 scripts/eval-incidents.mjs and scripts/mine-rules.mjs mine incidents an
 	assert.equal(cli('--check', '--nope').status, 2);
 
 	const mine = await import(pathToFileURL(MINE).href);
-	assert.deepEqual(mine.DISPROVER_MODELS, ['claude-haiku-5-5', 'gemini-3.8-flash', 'grok-4.5']);
+	assert.deepEqual(mine.DISPROVER_MODELS, ['claude-haiku-5-5', 'gemini-3.8-flash', 'gpt-5.4-mini']);
 	assert.ok(Object.isFrozen(mine.DISPROVER_MODELS));
 	assert.deepEqual([mine.DISCOVERY_LIMIT, mine.HELDOUT_LIMIT], [35, 15]);
 	const configured = JSON.parse(read('kit.config.json')).steps['mine-rules'].model;
@@ -668,4 +668,46 @@ await t.test('U5 run-scorer is offered with --sandbox bwrap and refuses any othe
 	assert.notEqual(none.status, 0, 'a scorer with no bwrap is refused');
 	assert.match(`${none.stdout}${none.stderr}`, /bwrap/, 'the refusal names bwrap');
 });
+});
+
+// why: catches mine-rules trusting caller-supplied empty prs[] override instead of counting repo PRs from git history
+test('mineSessionWindowFallback derives repoPrs from git and falls back only when repoPrs < 20', async () => {
+	const mine = await import(pathToFileURL(MINE).href);
+	assert.equal(typeof mine.mineSessionWindowFallback, 'function', 'scripts/mine-rules.mjs must export mineSessionWindowFallback');
+	assert.equal(mine.SESSION_FALLBACK_MIN_PRS, 20);
+	assert.deepEqual(mine.DISPROVER_MODELS, ['claude-haiku-5-5', 'gemini-3.8-flash', 'gpt-5.4-mini']);
+
+	// Small repo with only 2 merged PR commits falls back to session window mining.
+	const smallRepo = kitTemp.makeTemp('mine-small-');
+	git(smallRepo, 'init', '-q', '-b', 'main');
+	put(smallRepo, 'kit.config.json', JSON.stringify({ steps: { 'mine-rules': { model: 'claude-haiku-5-5' } } }));
+	put(smallRepo, 'a.txt', '1\n');
+	commit(smallRepo, 'feat: first change (#1)');
+	put(smallRepo, 'b.txt', '2\n');
+	commit(smallRepo, 'fix: second change (#2)');
+
+	const sessions = [
+		{ id: 's1', rule: 'crlf-check', kind: 'finding' },
+		{ id: 's2', rule: 'crlf-check', kind: 'finding' },
+		{ id: 's3', rule: 'one-time', kind: 'finding' },
+	];
+	const fb = await mine.mineSessionWindowFallback(smallRepo, { prs: [], sessions, rejected: [] });
+	assert.equal(fb.ok, true);
+	assert.equal(fb.repoPrs, 2);
+	assert.equal(fb.usedFallback, true);
+	assert.deepEqual(fb.proposals.map((p) => p.key), ['crlf-check']);
+
+	// Repo with >= 20 PR commits must NOT fall back even if caller passes prs: [].
+	const bigRepo = kitTemp.makeTemp('mine-big-');
+	git(bigRepo, 'init', '-q', '-b', 'main');
+	put(bigRepo, 'kit.config.json', JSON.stringify({ steps: { 'mine-rules': { model: 'claude-haiku-5-5' } } }));
+	for (let i = 1; i <= 21; i += 1) {
+		put(bigRepo, `f${i}.txt`, `${i}\n`);
+		commit(bigRepo, `feat: pr ${i} (#${i})`);
+	}
+	const noFb = await mine.mineSessionWindowFallback(bigRepo, { prs: [], sessions, rejected: [] });
+	assert.equal(noFb.ok, true);
+	assert.equal(noFb.repoPrs, 21);
+	assert.equal(noFb.usedFallback, false);
+	assert.deepEqual(noFb.proposals, []);
 });

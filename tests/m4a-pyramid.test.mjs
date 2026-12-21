@@ -218,3 +218,33 @@ test('slice parse gate rejects balanced-brace syntax errors and accepts ESM impo
 		assert.equal(p.parseGate.ok, true, `${rel} parseGate failed: ${JSON.stringify(p.parseGate.failures)}`);
 	}
 });
+
+// why: catches CRLF vs LF symbol SHA drift or unrelated churn mutating a symbol's 64-hex SHA in lexSymbols
+test('U1 lexSymbols normalizes CRLF to LF pre-lex and emits stable 64-hex sha256 per symbol', async () => {
+	const m = await load(['lexSymbols']);
+	const lfSrc = [
+		'export function alpha(x) {',
+		'\treturn x + 1;',
+		'}',
+		'',
+		'export function beta(y) {',
+		'\treturn y * 2;',
+		'}',
+		'',
+	].join('\n');
+	const crlfSrc = lfSrc.replace(/\n/g, '\r\n');
+	const churnSrc = '// unrelated header comment\nconst UNRELATED = 99;\n\n' + lfSrc;
+
+	const lf = m.lexSymbols(lfSrc);
+	const crlf = m.lexSymbols(crlfSrc);
+	const churn = m.lexSymbols(churnSrc);
+
+	const sym = (res, name) => res.symbols.find((s) => s.name === name);
+	const aLf = sym(lf, 'alpha');
+	const aCrlf = sym(crlf, 'alpha');
+	const aChurn = sym(churn, 'alpha');
+
+	assert.ok(aLf && /^[0-9a-f]{64}$/.test(aLf.sha256), 'lexSymbols must emit 64-hex sha256 on each symbol');
+	assert.equal(aCrlf.sha256, aLf.sha256, 'CRLF and LF must produce identical symbol sha256');
+	assert.equal(aChurn.sha256, aLf.sha256, 'unrelated churn outside alpha must not change alpha sha256');
+});

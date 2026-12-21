@@ -25,7 +25,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = process.cwd();
 const KIT = path.join(ROOT, '.kit');
@@ -113,6 +113,34 @@ function lessons(text) {
 // Intake #1: ten open lessons crowded the Resume Point and the owner's pending pick out of the 2 KB packet. The section is
 // held to 600 bytes as rendered: whole lessons from the top of the file, then one note naming the file for a read.
 const LESSONS_MAX = 600;
+async function loadRing1Memory(files) {
+	if (!Array.isArray(files) || files.length === 0) return { text: '', bytes: 0, delivered: [] };
+	const candidates = [
+		path.join(ROOT, 'user', 'kit-tools'),
+		...(process.env.KIT_CLAUDE_HOME ? [path.join(process.env.KIT_CLAUDE_HOME, 'kit-tools')] : []),
+		...(process.env.CLAUDE_CONFIG_DIR ? [path.join(process.env.CLAUDE_CONFIG_DIR, 'kit-tools')] : []),
+	];
+	let toolsDir = null;
+	for (const d of candidates) {
+		if (fs.existsSync(path.join(d, 'memory-core.mjs')) && fs.existsSync(path.join(d, 'memory-kill.mjs'))) {
+			toolsDir = d;
+			break;
+		}
+	}
+	if (!toolsDir) return { text: '', bytes: 0, delivered: [] };
+	const memCore = await import(pathToFileURL(path.join(toolsDir, 'memory-core.mjs')).href);
+	const memKill = await import(pathToFileURL(path.join(toolsDir, 'memory-kill.mjs')).href);
+	if (memKill.isMemoryKilled({ repoRoot: ROOT })) return { text: '', bytes: 0, delivered: [] };
+	let baseSha = '';
+	for (const ref of ['origin/main', 'main', 'origin/master', 'master']) {
+		const sha = git('--no-replace-objects', 'merge-base', 'HEAD', ref);
+		if (sha && /^[0-9a-f]{40}$/i.test(sha)) { baseSha = sha; break; }
+	}
+	if (!baseSha) return { text: '', bytes: 0, delivered: [] };
+	const shelf = memCore.loadShelf({ repoRoot: ROOT, baseSha });
+	const ranked = memCore.rankCards(shelf.cards, { files });
+	return memCore.formatDelivery(ranked, { stage: 'cli' });
+}
 function capLessons(groups) {
 	if (groups === null) return { lines: null, cut: false };
 	if (groups.length === 0) return { lines: ['- none open'], cut: false };
@@ -370,7 +398,7 @@ function delta(lines, readList, fresh) {
 	console.log(`${body}${tail}`);
 }
 
-function check(deltaOnly = false) {
+async function check(deltaOnly = false) {
 	let text;
 	try {
 		if (!kitDir({ create: false })) return full('No resume packet at .kit/resume-packet.md (no closeout or compact has written one).');
@@ -417,6 +445,10 @@ function check(deltaOnly = false) {
 		const moved = [...Object.entries(state).filter(([, v]) => v !== 'same').map(([f, v]) => `${v} ${f}`), ...out.filter((l) => /^git \w+: CHANGED/.test(l))];
 		return delta([...moved, `Resume: ${firstBulletText(s['Resume Point'], 'none')}`, `Git: ${g.branch} @ ${g.head}`], readList, Boolean(saved.closed));
 	}
+	const mem = await loadRing1Memory(readList);
+	if (mem.bytes > 0) {
+		out.push('', '## Memory', ...mem.text.split(/\r?\n/).map(quote));
+	}
 	const fresh = saved.closed ? 'This packet is closed. Start fresh on the next task.\n\n' : '';
 	console.log(`${fresh}${out.join('\n')}\n\n${ORIENT}\nVERDICT: read ${readList.length ? readList.join(', ') : 'nothing more'}`);
 }
@@ -434,12 +466,15 @@ if (isDirectRun) {
 		const at = rest.indexOf('--session');
 		const id = at >= 0 && rest[at + 1] && !rest[at + 1].startsWith('--') ? rest[at + 1] : '';
 		if (cmd === 'write') write(String(id).replace(/[^\w.-]/g, '').slice(0, 64), rest.includes('--closed'));
-		else if (cmd === 'check') check(rest.includes('--delta'));
+		else if (cmd === 'check') await check(rest.includes('--delta'));
 		else console.log('usage: node .claude/resume-packet.mjs write [--session <id>] [--closed] | check [--delta]');
 	} catch (e) {
 		// A check that throws still ends in a verdict: the full reading.
-		if (cmd === 'check') full(`The check could not run (${String(e.message).slice(0, 120)}).`);
+		if (e && e.exitCode === 2 && e.hookFault) {
+			console.error(`resume-packet: memory security fault: ${e.message}`);
+			process.exitCode = 2;
+		} else if (cmd === 'check') full(`The check could not run (${String(e.message).slice(0, 120)}).`);
 		else console.log(`resume packet not written: ${String(e.message).slice(0, 120)}`);
 	}
-	process.exitCode = 0;
+	if (process.exitCode === undefined) process.exitCode = 0;
 }

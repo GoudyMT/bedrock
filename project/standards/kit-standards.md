@@ -6,6 +6,8 @@
 
 On an owner correction: **acknowledge** (don't defend); **capture** a specific actionable rule in its rule module the same session (memory gets a pointer, Kit Standards #3); **sharpen** it if the mistake repeats; **re-read** the section before working in that area. Memory: one file per subject, a line or two per entry, under 3 KB each, one index line per file. Why: a correction living only in chat is re-made next session.
 
+**Shift-left preference protocol:** when the owner says "shift left", "from now on", "make this standard", or "remember I prefer", capture `[personal|project|portable] <trigger> -> <do/never>` on the 4-tier ladder: (1) **Personal** -> `kit-owner-profile.md` (in the active config folder) or `memory/communication-style.md`; (2) **Project** -> `standards/project-adapter.md` or `_Loop Learnings.md`; (3) **Portable** -> draft for `rules/` or a skill via `fold-back` (`ownerReviewRequired: true`, never autonomous rule or skill edits); (4) **2nd repeat** -> mechanical guard (Kit Standards #6, never more prose; a new skill is strictly the 3rd manual step). Why: routing each preference to its right tier stops repeated corrections without bloating cold-boot context.
+
 ## Kit Standards (How the Methodology Improves) {#kit-standards}
 
 The methodology kit is the baseline every project starts from. These rules keep it current, small and enforced. Each is checked by a machine where one can check it; the check is named. Text the owner wrote or approved word for word (Hard Rule 14 among it) stays word for word, and only the owner edits it; Hard Rule 14 is pinned by a test, and other owner text gets its pin when it is touched.

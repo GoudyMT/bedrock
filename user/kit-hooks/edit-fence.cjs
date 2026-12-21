@@ -65,6 +65,8 @@ const SHELL_TOOL = /^(Bash|PowerShell)$/;
 // U4 (build 24): the unit list's name. A builder edits neither a test file (why-rule.cjs's isTestFile) nor the list,
 // whatever list there is.
 const LIST = 'kit-unit-files.txt';
+const TELEMETRY_MEMORY_FENCE_RE = /(?:^|[\\/])(?:\.git[\\/])?(?:kit-events\.jsonl|kit-agent-model\.log|kit-memory[\\/][^\\/]+\.jsonl)$/i;
+const isTelemetryMemoryPath = (p) => TELEMETRY_MEMORY_FENCE_RE.test(String(p || '').replace(/\\/g, '/'));
 
 // The real path, through any symlink or junction: git reports the worktree's real path, so the target must be
 // compared the same way. A file not yet written resolves through its nearest existing folder.
@@ -408,6 +410,9 @@ function writingCall(input, rootTop, listFile, targets) {
 	for (const abs of targets.writes) {
 		const target = real(abs);
 		const rel = path.relative(root, target);
+		if (isTelemetryMemoryPath(abs) || isTelemetryMemoryPath(target) || isTelemetryMemoryPath(rel)) {
+			return refuse('Blocked: ', rel || target, ' is a kit telemetry/memory file and cannot be edited directly.');
+		}
 		if (outsideOf(rel)) return refuse('Blocked: write outside your worktree: ', target, ". Write only your unit's files.");
 		if (hasHardLinks(abs) || (target !== abs && hasHardLinks(target))) return refuse('Blocked: ', rel, ' has multiple hard links (nlink > 1); refuse editing a shared inode.');
 		if (BUILDER_ROLE.test(String(input.agent_type)) && (whyRule.isTestFile(rel) || path.basename(rel) === LIST)) return refuse('Blocked: ', rel, ' is a test file or the unit list; a builder reports it to the lead.');
@@ -439,6 +444,10 @@ function main(input) {
 	const abs = path.resolve(cwd, file);
 	const target = real(abs);
 	const rel = path.relative(root, target);
+	if (isTelemetryMemoryPath(abs) || isTelemetryMemoryPath(target) || isTelemetryMemoryPath(rel)) {
+		process.stderr.write(`Blocked: ${rel || target} is a kit telemetry/memory file and cannot be edited directly.\n`);
+		return 2;
+	}
 	if (rel.startsWith('..') || path.isAbsolute(rel)) {
 		process.stderr.write(`Blocked: ${target} is outside this builder's worktree (${root}). Edit only files of your unit, in your worktree.\n`);
 		return 2;

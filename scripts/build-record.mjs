@@ -83,6 +83,33 @@ export function buildTitleFaults(title) {
 	if (!/^[a-z][a-z0-9-]{1,31}$/.test(buildSlug(t))) out.push(`buildTitle slug "${buildSlug(t)}" is not a letter then 1 to 31 letters, digits or hyphens`);
 	return out;
 }
+// A plain, single-link regular file read through O_NOFOLLOW and compared with its lstat. Throws (code ENOENT when absent,
+// EUNSAFE for a link, a multi-link file, a non-file or one over the cap) so each caller can fail closed.
+const READ_PLAIN_MAX_VERSION = 64;
+const READ_PLAIN_MAX_CONFIG = 65536;
+function readPlainText(file, maxBytes) {
+	const unsafe = (msg) => Object.assign(new Error(msg), { code: 'EUNSAFE' });
+	const pre = fs.lstatSync(file, { bigint: true });
+	if (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n) throw unsafe('not a plain single-link file');
+	if (pre.size > BigInt(maxBytes)) throw unsafe('file is over the size cap');
+	let fd = null;
+	try {
+		fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+		const fst = fs.fstatSync(fd, { bigint: true });
+		if (!fst.isFile() || fst.nlink !== 1n || fst.size > BigInt(maxBytes) || fst.dev !== pre.dev || fst.ino !== pre.ino) throw unsafe('file changed or is not plain');
+		const size = Number(fst.size);
+		const buf = Buffer.alloc(size);
+		let off = 0;
+		while (off < size) {
+			const n = fs.readSync(fd, buf, off, size - off, off);
+			if (n <= 0) break;
+			off += n;
+		}
+		return buf.subarray(0, off).toString('utf8');
+	} finally {
+		if (fd !== null) fs.closeSync(fd);
+	}
+}
 // Brand Rule 4r: the brand is read from the record (release.brand, then brand), then kit.config.json, then the kit's own
 // repos; never guessed from a PR title. None found is a refusal, so no release goes out under a guessed name.
 export const KIT_BRAND = 'Bedrock';
@@ -92,7 +119,7 @@ export function resolveBrand(rec, { root, repo } = {}) {
 	for (const b of [rec && rec.release && rec.release.brand, rec && rec.brand]) if (typeof b === 'string' && b.trim()) return b.trim();
 	if (root) {
 		try {
-			const cfg = JSON.parse(fs.readFileSync(path.join(root, 'kit.config.json'), 'utf8'));
+			const cfg = JSON.parse(readPlainText(path.join(root, 'kit.config.json'), READ_PLAIN_MAX_CONFIG));
 			if (cfg && typeof cfg.brand === 'string' && cfg.brand.trim()) return cfg.brand.trim();
 		} catch { /* no config brand */ }
 	}
@@ -104,15 +131,35 @@ export function resolveBrand(rec, { root, repo } = {}) {
 // and pr-body-audit.mjs, which require the Value Card PR body and untitled "## <ver> - <date>" CHANGELOG H2. Keeping
 // cardFormat "value" in kit.config.json while 2.1.0 lands the v4/v2 readers satisfies both copies; flipping cardFormat to
 // "dual" once 2.1.0 is on main turns PR Body v4 and titled CHANGELOG H2 on together.
-function configCardFormat(root) {
-	if (!root) return undefined;
+function readConfigCardFormat(root) {
+	if (!root) return { format: undefined, fault: null };
+	const cfgPath = path.join(root, 'kit.config.json');
+	let raw;
 	try {
-		const cfg = JSON.parse(fs.readFileSync(path.join(root, 'kit.config.json'), 'utf8'));
-		return cfg && typeof cfg === 'object' ? cfg.cardFormat : undefined;
-	} catch { return undefined; }
+		raw = readPlainText(cfgPath, READ_PLAIN_MAX_CONFIG);
+	} catch (e) {
+		if (e && e.code === 'ENOENT') return { format: undefined, fault: null };
+		return { format: undefined, fault: `hookFault: cannot read kit.config.json (${e.code || e.message})` };
+	}
+	try {
+		const cfg = JSON.parse(raw);
+		if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return { format: undefined, fault: 'hookFault: kit.config.json is not a JSON object' };
+		return { format: cfg.cardFormat, fault: null };
+	} catch {
+		return { format: undefined, fault: 'hookFault: kit.config.json is corrupt JSON' };
+	}
 }
-const cardFormatOf = (rec, { root } = {}) => (rec.cardFormat !== undefined ? rec.cardFormat : configCardFormat(root));
-const dualOn = (rec, opts = {}) => cardFormatOf(rec, opts) !== 'value' && Boolean(rec.card) && atLeast(rec, 2, 1);
+function configCardFormat(root) {
+	return readConfigCardFormat(root).format;
+}
+const isPlainNonEmptyObject = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length > 0);
+const cardFormatOf = (rec, { root } = {}) => {
+	const cfgFmt = configCardFormat(root);
+	if (semverAtLeast(rec && rec.version, [2, 3, 4])) return cfgFmt === 'value' ? 'value' : 'dual';
+	if (rec && rec.cardFormat !== undefined) return rec.cardFormat;
+	return isPlainNonEmptyObject(rec && rec.card) ? cfgFmt : 'value';
+};
+const dualOn = (rec, opts = {}) => cardFormatOf(rec, opts) !== 'value' && isPlainNonEmptyObject(rec.card) && atLeast(rec, 2, 1);
 export const DUAL_PROSE_MAX = 600;
 // PR Body v4 gates (from 2.3.0): code-constant shadow/observe mode until soak graduation; no env bypass.
 export const PR_BODY_V4_GATE_MODE = 'shadow';
@@ -303,8 +350,13 @@ function v4RollbackState(root, env = process.env) {
  */
 export function v4GateProblems(rec, opts = {}) {
 	const { root = null, base = undefined, env = process.env } = opts;
-	if (!rec || typeof rec !== 'object' || !semverAtLeast(rec.version, [2, 3, 0])) return [];
-	if (configCardFormat(root) === 'value') return [];
+	if (!rec || typeof rec !== 'object') return [];
+	if (!semverParts(rec.version)) return ['hookFault: invalid semver version in build record'];
+	if (!semverAtLeast(rec.version, [2, 3, 0])) return [];
+	const cfgRead = readConfigCardFormat(root);
+	if (cfgRead.fault) return [cfgRead.fault];
+	if (cfgRead.format !== undefined && !['value', 'dual'].includes(cfgRead.format)) return [`hookFault: invalid kit.config.json cardFormat "${cfgRead.format}"`];
+	if (cfgRead.format === 'value') return [];
 	const latch = v4RollbackState(root, env);
 	if (latch.fault) return [latch.fault];
 	if (latch.rolled) return [];
@@ -312,7 +364,8 @@ export function v4GateProblems(rec, opts = {}) {
 	const out = [];
 	const text = (v) => typeof v === 'string' && v.trim().length > 0;
 	const patch = isPatchSemver(rec.version);
-	const hasCard = Boolean(rec.card && typeof rec.card === 'object');
+	const from234 = semverAtLeast(rec.version, [2, 3, 4]);
+	const hasCard = isPlainNonEmptyObject(rec.card);
 
 	// L1.4 release notes internal-ID ban & plain outcomes (internal-ID ban covers patches too).
 	if (rec.release && typeof rec.release === 'object') {
@@ -333,11 +386,13 @@ export function v4GateProblems(rec, opts = {}) {
 		}
 	}
 
-	// Patch semver without card is exempt from L1.1..L1.3.
-	if (patch && !hasCard) return out;
+	// Patch semver <= 2.3.3 without card is grandfathered; >= 2.3.4 requires a non-empty plain-object card.
+	if (patch && !hasCard && !from234) return out;
 
 	if (!hasCard) {
-		out.push('L1.2 non-patch release >= 2.3.0 requires card (or kit.config.json cardFormat "value")');
+		out.push(from234
+			? 'L1.2 release >= 2.3.4 requires a non-empty card object (or kit.config.json cardFormat "value")'
+			: 'L1.2 non-patch release >= 2.3.0 requires card (or kit.config.json cardFormat "value")');
 		return out;
 	}
 	const card = rec.card;
@@ -579,7 +634,7 @@ function rollbackState(root) {
 function parityState(root, base, { requireBase = false } = {}) {
 	const faults = [];
 	let head = null;
-	try { head = parityOf(fs.readFileSync(path.join(root, 'kit.config.json'), 'utf8')); } catch { /* named below */ }
+	try { head = parityOf(readPlainText(path.join(root, 'kit.config.json'), READ_PLAIN_MAX_CONFIG)); } catch { /* named below */ }
 	if (!head) faults.push('kit.config.json has no whole buildRecordParity (mode shadow or enforce, rollback true or false)');
 	let trusted = head;
 	if (base) {
@@ -831,7 +886,9 @@ function cardProblems(rec, opts = {}) {
 	const from23 = atLeast(rec, 2, 3);
 	if (rec.buildTitle !== undefined || from21) out.push(...buildTitleFaults(rec.buildTitle));
 	need(rec.cardFormat === undefined || ['value', 'dual'].includes(rec.cardFormat), `cardFormat "${rec.cardFormat}" is not value or dual`);
-	const cfgFormat = configCardFormat(root);
+	const cfgRead = readConfigCardFormat(root);
+	if (cfgRead.fault) out.push(cfgRead.fault);
+	const cfgFormat = cfgRead.format;
 	need(cfgFormat === undefined || ['value', 'dual'].includes(cfgFormat), `kit.config.json cardFormat "${cfgFormat}" is not value or dual`);
 	const format = cardFormatOf(rec, { root });
 	for (const [where, b] of [['release.brand', rec.release && rec.release.brand], ['brand', rec.brand]]) need(b === undefined || brandOk(b), `${where} is not a plain brand name (ASCII, up to 40 characters, no colon)`);
@@ -839,9 +896,10 @@ function cardProblems(rec, opts = {}) {
 		try { resolveBrand(rec, { root, repo }); } catch { out.push('brand is missing: set release.brand or brand (or kit.config.json brand); it is never read from the PR title'); }
 	}
 	const card = rec.card;
-	if (card !== undefined || (from21 && format !== 'value')) {
-		need(card && typeof card === 'object', 'card is missing: brief, areas, metrics and visuals (or cardFormat "value")');
-		if (card && typeof card === 'object') {
+	const from234 = semverAtLeast(rec.version, [2, 3, 4]);
+	if (card !== undefined || (from234 && cfgFormat !== 'value') || (from21 && format !== 'value')) {
+		need(isPlainNonEmptyObject(card), 'card is missing: brief, areas, metrics and visuals (or cardFormat "value")');
+		if (isPlainNonEmptyObject(card)) {
 			need(text(card.brief) && card.brief.length <= 240 && (card.brief.match(/[.!?](\s|$)/g) || []).length === 2, 'card brief is not two plain sentences within 240 characters');
 			need(!/why it matters:/i.test(String(card.brief || '')), 'card brief carries a "Why it matters:" label');
 			const maxAreas = dualMaxAreas(rec);
@@ -1323,7 +1381,15 @@ function retroProblems(root, rec, { base, inRepo, releaseNotes = false }) {
  *     {at, rec, problems, notesHookFault}
  */
 export function checkRepo(root, file, { closeout = true, base = process.env.PR_BASE, onV4Shadow, releaseNotes = false } = {}) {
-	const version = fs.readFileSync(path.join(root, 'VERSION'), 'utf8').trim();
+	let version;
+	try {
+		version = readPlainText(path.join(root, 'VERSION'), READ_PLAIN_MAX_VERSION).trim();
+	} catch (e) {
+		return { at: path.join(root, 'VERSION'), rec: null, problems: [`hookFault: cannot read VERSION (${(e && (e.code || e.message)) || 'unreadable'})`], notesHookFault: false };
+	}
+	if (!/^\d+\.\d+\.\d+$/.test(version)) {
+		return { at: path.join(root, 'VERSION'), rec: null, problems: ['hookFault: VERSION is not a plain x.y.z version'], notesHookFault: false };
+	}
 	const at = file ? path.resolve(file) : path.join(root, 'docs', 'builds', `${version}.json`);
 	let rec;
 	try { rec = JSON.parse(fs.readFileSync(at, 'utf8')); } catch (e) { return { at, rec: null, problems: [`cannot read ${path.relative(root, at)}: ${e.message.split('\n')[0]}`], notesHookFault: false }; }

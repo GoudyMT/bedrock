@@ -147,7 +147,12 @@ function normalizeInput(input, opts = {}) {
   const name = String(tc.name || input.tool_name || '');
   const args = tc.args || input.tool_input || {};
   const cwd = input.cwd || (Array.isArray(input.workspacePaths) && input.workspacePaths[0]) || process.cwd();
-  const cid = String(input.conversationId || input.session_id || '');
+  const rawCid = String(input.conversationId || input.session_id || '').trim();
+  const cidTraversal = /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rawCid);
+  // A conversation id names a folder under the brain and the lead markers, so only the id shape is read: a short, odd or
+  // path-like one is refused, never trimmed into a different id.
+  const cidInvalid = !cidTraversal && rawCid !== '' && !CONVERSATION_ID.test(rawCid);
+  const cid = cidTraversal || cidInvalid ? '' : rawCid;
   // A call that carries an agent field at all is not read as the lead's, and an empty one never hides the other.
   const hasAgentField = Object.prototype.hasOwnProperty.call(input, 'agentId') || Object.prototype.hasOwnProperty.call(input, 'agent_id');
   const agentId = String(input.agentId || input.agent_id || '');
@@ -156,7 +161,7 @@ function normalizeInput(input, opts = {}) {
   if (!transcriptPath && CONVERSATION_ID.test(cid) && (opts.appDataDir || process.env.ANTIGRAVITY_APP_DATA)) {
     transcriptPath = resolveBrainTranscript(cid, { appDataDir: opts.appDataDir || process.env.ANTIGRAVITY_APP_DATA });
   }
-  const out = { tool_name: '', tool_input: {}, cwd, cid, hasAgentField, agentId, agentRole, transcriptPath, rawName: name, rawArgs: args, tool_use_id: String(tc.id || input.tool_use_id || ''), outwardHold: '', denied: '' };
+  const out = { tool_name: '', tool_input: {}, cwd, cid, hasAgentField, agentId, agentRole, transcriptPath, rawName: name, rawArgs: args, tool_use_id: String(tc.id || input.tool_use_id || ''), outwardHold: '', denied: cidTraversal ? 'Held: invalid conversationId containing path traversal.' : (cidInvalid ? 'Held: invalid conversationId.' : '') };
   const bare = bareOf(name);
   if (name === 'run_command') {
     const command = oneArg(args, COMMAND_NAMES);
@@ -966,6 +971,13 @@ function preToolUse(input, opts) {
   }
   const shellText = SHELLS.has(n.tool_name) ? String(n.tool_input.command || '') : '';
   if (HOLDS_PATH.test(shellText) && HOLDS_WRITE.test(shellText)) return deny('Held: the holds record is the kit\'s own; no session writes it.');
+  const MEMORY_TELEMETRY_FENCE_RE = /(?:^|[\\/\s'"<>;&|()`])(?:\.git[\\/])?(?:kit-events\.jsonl|kit-agent-model\.log|kit-memory(?=$|[\\/\s'"<>;&|()`]))(?:$|[\\/\s'"<>;&|()`])/i;
+  if (WRITES.has(n.tool_name) && MEMORY_TELEMETRY_FENCE_RE.test(String(n.tool_input.file_path || n.tool_input.notebook_path || n.tool_input.path || ''))) {
+    return deny('Held: kit telemetry and memory logs cannot be modified directly.');
+  }
+  if (SHELLS.has(n.tool_name) && MEMORY_TELEMETRY_FENCE_RE.test(shellText) && !isPlainShellRead(shellText)) {
+    return deny('Held: kit telemetry and memory logs cannot be modified directly.');
+  }
   if (n.tool_name === 'Read' && isSensitive(n.tool_input.file_path, n.cwd)) return deny('Held: sensitive credential read refused.');
   if (EDIT_FENCE_TOOLS.has(n.tool_name)) {
     let whyChanged;
@@ -1096,7 +1108,8 @@ function stopEvent(input, opts) {
     const hasAgentField = Object.hasOwn(input, 'agentId') || Object.hasOwn(input, 'agent_id');
     const agentId = String(input.agentId || input.agent_id || '');
     const agentRole = String(process.env.KIT_AGENT_ROLE || input.agentRole || input.agent_type || '');
-    const cid = String(input.conversationId || input.session_id || '');
+    const cid = String(input.conversationId || input.session_id || '').trim();
+    if (cid !== '' && !CONVERSATION_ID.test(cid)) return {};
     if (!isAgentCaller({ hasAgentField, agentId, agentRole })) return {};
     if (hookFault(opts.claudeHome, 'call-cap.cjs')) return {};
     const hooksDir = opts.claudeHome ? path.join(opts.claudeHome, 'kit-hooks') : path.resolve(__dirname, '..', 'kit-hooks');
@@ -1120,7 +1133,12 @@ function handle(input, opts = {}) {
   return {};
 }
 
-module.exports = { handle, normalizeInput, translateHookOutput, resolveBrainTranscript };
+function buildLauncherSeatTuple({ provider = '', model = '', reasoningOption = '', commitSha = '', timestamp } = {}) {
+  const contracts = require('./contracts.mjs');
+  return contracts.buildSeatTuple({ provider, model, reasoningOption, commitSha, timestamp, from: 'launcher' });
+}
+
+module.exports = { handle, preToolUse, normalizeInput, translateHookOutput, resolveBrainTranscript, buildLauncherSeatTuple };
 
 if (require.main === module) {
   let out;

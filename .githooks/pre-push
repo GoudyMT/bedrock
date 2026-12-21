@@ -208,6 +208,7 @@ common=$(git rev-parse --git-common-dir) || { echo "Push blocked: the git folder
 if [ "$KIT_PUSH_APPROVED" = "1" ] || [ "$KIT_OWNER_PUSH" = "1" ] || [ -n "$grant_ids" ]; then
   take_lock || { snag_blocked=1; exit 1; }
 fi
+owned=0
 if [ -n "$retests" ] && [ -z "$grant_ids" ] && [ "$owner_terminal" != 1 ]; then
   # F4 (owner ruling): the owner's own push lifts the hold when the owner tapped Yes on a pop-up quoting the push. It is
   # read as project/.githooks/pre-push reads it: the same owner-yes.cjs, one check per ref, with the kind it reads.
@@ -348,6 +349,23 @@ if is_sha40 "$ls_main" && GIT_NO_REPLACE_OBJECTS=1 git cat-file -e "${ls_main}^{
   parity_base=$ls_main
 else
   parity_base=$(git rev-parse -q --verify 'origin/main^{commit}' 2>/dev/null || git rev-parse -q --verify 'main^{commit}' 2>/dev/null || true)
+fi
+snag_stage="test-integrity"
+ti="$(dirname "$0")/../scripts/test-integrity.mjs"
+[ -f "$ti" ] || ti="./scripts/test-integrity.mjs"
+if [ -f "$ti" ] && [ -n "$parity_base" ] && [ -z "$grant_ids" ] && [ "$owner_terminal" != 1 ] && [ "$owned" != 1 ]; then
+  while read -r lref lsha rref rsha extra; do
+    case "$lsha" in *[!0]*) ;; *) continue ;; esac
+    git merge-base "$parity_base" "$lsha" >/dev/null 2>&1 || continue
+    node "$ti" "$parity_base" --head "$lsha" --hook || { echo "Push blocked: test integrity check failed (node scripts/test-integrity.mjs $parity_base --head $lsha). Fix or reword to retest:, then push." >&2; exit 1; }
+  done <<EOF
+$refs
+EOF
+fi
+snag_stage="memory-backstop"
+if [ -f ./scripts/verify.mjs ] && [ -n "$parity_base" ] &&
+  printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then
+  node ./scripts/verify.mjs --memory-backstop "$parity_base" || { echo "Push blocked: unacknowledged high-severity memory trap(s) found (node scripts/verify.mjs --memory-backstop $parity_base)." >&2; exit 1; }
 fi
 snag_stage="verify-ci-parity"
 if [ -f ./scripts/kit.mjs ] && [ -f ./scripts/verify.mjs ] && [ -n "$parity_base" ] &&

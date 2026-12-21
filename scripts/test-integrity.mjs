@@ -129,7 +129,8 @@ function findGit() {
 }
 
 const ENV = {};
-for (const [k, v] of Object.entries(process.env)) if (!/^GIT_/i.test(k)) ENV[k] = v;
+// GIT_INDEX_FILE stays: git commit -a and git commit -- <path> stage into a temporary index, and the staged check must read that one.
+for (const [k, v] of Object.entries(process.env)) if (!/^GIT_/i.test(k) || /^GIT_INDEX_FILE$/i.test(k)) ENV[k] = v;
 Object.assign(ENV, { GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0', GIT_ATTR_SOURCE: EMPTY_TREE, NoDefaultCurrentDirectoryInExePath: '1' });
 const NO_PROGRAMS = ['-c', 'core.fsmonitor=false', '-c', 'core.attributesFile=', '-c', 'core.quotePath=false', '-c', 'protocol.allow=never'];
 let GIT = null;
@@ -439,10 +440,7 @@ function softer(was, now) {
 }
 // What the test paths of one change weaken, as [path, why]. A test is matched word for word anywhere (a move), then by
 // its name in its own file, then (a rename in place) by a test of the same strength new to that file.
-function weakened(oldRev, newRev, paths) {
-	const read = (rev) => new Map(paths.filter((p) => holds(rev, p)).map((p) => [p, casesOf(text(rev, p))]));
-	const before = read(oldRev);
-	const after = read(newRev);
+function weakenedMaps(before, after, paths) {
 	const left = [...after].flatMap(([p, file]) => file.cases.map((c) => ({ ...c, p })));
 	const take = (match) => {
 		const k = left.findIndex(match);
@@ -472,6 +470,28 @@ function weakened(oldRev, newRev, paths) {
 		if (why) out.push([p, `the code outside its tests ${why}`]);
 	}
 	return out;
+}
+function weakened(oldRev, newRev, paths) {
+	const read = (rev) => new Map(paths.filter((p) => holds(rev, p)).map((p) => [p, casesOf(text(rev, p))]));
+	return weakenedMaps(read(oldRev), read(newRev), paths);
+}
+function stagedEntry(p) {
+	const r = gitRaw(['ls-files', '-s', '-z', '--', `:(top,literal)${p}`]);
+	if (r.status !== 0) throw new CannotRun(`cannot read staged ${p}: ${String(r.stderr || '').trim().split('\n')[0]}`);
+	return r.stdout;
+}
+const holdsStaged = (p) => stagedEntry(p) !== '';
+const textStaged = (p) => {
+	const m = /^\d+ ([0-9a-f]+)\s+\d+\t/.exec(stagedEntry(p));
+	if (!m) return '';
+	const r = gitRaw(['cat-file', 'blob', m[1]]);
+	if (r.status !== 0) throw new CannotRun(`cannot read the staged blob of ${p}`);
+	return r.stdout;
+};
+function weakenedStaged(oldRev, paths) {
+	const before = new Map(paths.filter((p) => holds(oldRev, p)).map((p) => [p, casesOf(text(oldRev, p))]));
+	const after = new Map(paths.filter((p) => holdsStaged(p)).map((p) => [p, casesOf(textStaged(p))]));
+	return weakenedMaps(before, after, paths);
 }
 
 // Why a commit's change to one test path is not a pure addition, or null. parents is empty for a root commit.
@@ -519,15 +539,18 @@ function judgePath(c, parents, p) {
 	return weakTests(lines, fresh).join('; ') || null;
 }
 
-function run(base) {
+function run(base, headRef = 'HEAD') {
 	GIT = findGit();
 	if (!GIT) throw new CannotRun('git was not found on PATH (only absolute PATH folders outside this checkout count)');
 	if (git(['rev-parse', '--is-shallow-repository']).trim() !== 'false') throw new CannotRun('this clone is shallow, so the history a weakening could sit in may be cut off: fetch the full history (fetch-depth: 0)');
 	const r = gitRaw(['rev-parse', '--verify', '--quiet', `${base}^{commit}`]);
 	if (r.status !== 0 || !r.stdout.trim()) throw new CannotRun(`the base ${base} is not a commit here`);
 	const baseSha = r.stdout.trim();
-	const mb = gitRaw(['merge-base', baseSha, 'HEAD']);
-	if (mb.status !== 0) throw new CannotRun(`no merge base between ${base} and HEAD`);
+	const hr = gitRaw(['rev-parse', '--verify', '--quiet', `${headRef}^{commit}`]);
+	if (hr.status !== 0 || !hr.stdout.trim()) throw new CannotRun(`the head ${headRef} is not a commit here`);
+	const headSha = hr.stdout.trim();
+	const mb = gitRaw(['merge-base', baseSha, headSha]);
+	if (mb.status !== 0) throw new CannotRun(`no merge base between ${base} and ${headRef}`);
 	const findings = [];
 	const retests = [];
 	const flagged = new Set();
@@ -538,7 +561,7 @@ function run(base) {
 			findings.push(`${at} ${p}: WEAKENED_ASSERTION: ${why}${where}`);
 		}
 	};
-	for (const c of git(['rev-list', '--reverse', '--topo-order', 'HEAD', '--not', baseSha]).split('\n').filter(Boolean)) {
+	for (const c of git(['rev-list', '--reverse', '--topo-order', headSha, '--not', baseSha]).split('\n').filter(Boolean)) {
 		const parents = git(['rev-list', '--parents', '-n', '1', c]).trim().split(' ').slice(1);
 		const subject = git(['log', '-1', '--format=%s', c]).split('\n')[0];
 		const range = parents.length > 1 ? ['--cc', c] : parents.length ? [parents[0], c] : ['--root', c];
@@ -562,7 +585,7 @@ function run(base) {
 		// path is judged against an in-range parent only when that parent's side changed the path since the merge-base of
 		// the parents. A merge whose copy matches neither side is already judged by the combined diff above.
 		if (parents.length > 1) {
-			const inRange = new Set(git(['rev-list', 'HEAD', '--not', baseSha]).split('\n').filter(Boolean));
+			const inRange = new Set(git(['rev-list', headSha, '--not', baseSha]).split('\n').filter(Boolean));
 			const mbase = gitRaw(['merge-base', '--octopus', ...parents]);
 			if (mbase.status !== 0 && mbase.status !== 1) throw new CannotRun(`no merge base of the parents of ${short}`);
 			const anc = mbase.status === 0 ? mbase.stdout.trim().split('\n')[0] : null;
@@ -587,34 +610,178 @@ function run(base) {
 	// The whole branch against its base: a test path the base holds and HEAD differs on must be named by a retest: commit
 	// or be a permitted pure addition. This sees what no single commit's diff shows (a merge that takes its own side).
 	const named = new Set(retests.filter((t) => t.kind === 'retest').flatMap((t) => t.files));
-	const head = git(['rev-parse', 'HEAD']).trim();
-	for (const f of git(['diff-tree', '-r', '-z', '--no-renames', '--name-only', baseSha, 'HEAD']).split('\0').filter(Boolean).sort()) {
+	const head = headSha;
+	for (const f of git(['diff-tree', '-r', '-z', '--no-renames', '--name-only', baseSha, headSha]).split('\0').filter(Boolean).sort()) {
 		if (!isTest(f) || named.has(f) || !holds(baseSha, f)) continue;
-		const why = judgePath('HEAD', [baseSha], f);
+		const why = judgePath(headSha, [baseSha], f);
 		if (why) findings.push(`${head.slice(0, SHORT)} ${f}: ${why} (the whole branch against the base)`);
 	}
 	// A path a retest: commit names is exempt from the line rule above, never from this: the branch's net change to it.
 	if (named.size) weaken(head.slice(0, SHORT), mb.stdout.trim(), head, [...named].filter(isTest).sort(), ' (the whole branch against the base)');
-	return { findings, retests };
+	return { findings, retests, baseSha };
+}
+
+function judgeStagedPath(hasHead, p) {
+	if (!hasHead) {
+		const whole = textStaged(p).replace(/\r/g, '').split('\n');
+		return weakTests(whole, blocks(whole)).join('; ') || null;
+	}
+	const patch = git(['diff', '--cached', '-p', '-U0', '--no-renames', '--text', 'HEAD', '--', `:(top,literal)${p}`]);
+	if (!/^diff /m.test(patch)) return null;
+	if (/^deleted file mode/m.test(patch)) return 'the test file is deleted or moved';
+	if (/^new file mode/m.test(patch)) {
+		const whole = textStaged(p).replace(/\r/g, '').split('\n');
+		return weakTests(whole, blocks(whole)).join('; ') || null;
+	}
+	if (/^(Binary files |GIT binary patch)/m.test(patch)) return 'a binary test file is changed';
+	const mode = /^old mode (\d+)\r?\nnew mode (\d+)/m.exec(patch);
+	if (mode && mode[1].slice(0, 2) !== mode[2].slice(0, 2)) return 'the file type is changed';
+	const added = [];
+	let cols = 1;
+	let next = 0;
+	let hunks = 0;
+	for (const l of patch.split('\n')) {
+		const h = /^(@{2,}) .*? \+(\d+)(?:,\d+)? @{2,}(?: |$)/.exec(l);
+		if (h) { cols = h[1].length - 1; next = Number(h[2]); hunks++; continue; }
+		if (l.startsWith('@@')) return 'a hunk header cannot be read';
+		if (!hunks || l === '' || l[0] === '\\') continue;
+		const mark = l.slice(0, cols);
+		if (mark.includes('-')) return 'a line of the test is changed or removed';
+		if (/^\++$/.test(mark)) added.push(next);
+		next++;
+	}
+	if (!added.length) return null;
+	const lines = textStaged(p).replace(/\r/g, '').split('\n');
+	const known = new Set(text('HEAD', p).replace(/\r/g, '').split('\n').map((x) => x.trim()));
+	const addedSet = new Set(added);
+	const all = blocks(lines);
+	const fresh = all.filter((b) => !known.has(b.header) && Array.from({ length: b.end - b.at + 1 }, (_, d) => b.at + d + 1).every((n) => addedSet.has(n)) && freshShape(lines, b) && !all.some((o) => o !== b && o.at < b.at && b.end <= o.end));
+	for (const n of added) {
+		const line = lines[n - 1] === undefined ? '' : lines[n - 1];
+		if (line.trim() === '' || /^\s*\/\//.test(line)) continue;
+		if (!fresh.some((b) => n - 1 >= b.start && n - 1 <= b.end)) return `a line is added outside a complete new test( block (line ${n})`;
+	}
+	return weakTests(lines, fresh).join('; ') || null;
+}
+
+function readSubject(msgFile) {
+	let raw;
+	try { raw = fs.readFileSync(msgFile, 'utf8'); } catch (e) { throw new CannotRun(`cannot read commit message file ${msgFile}: ${e.message}`); }
+	for (const line of raw.replace(/\r/g, '').split('\n')) {
+		const trimmed = line.trim();
+		if (!trimmed || trimmed.startsWith('#')) continue;
+		return trimmed;
+	}
+	return '';
+}
+
+// The shadow switch is read from a committed kit.config.json (the base of a push, HEAD of a commit), never the working
+// tree: the change under judgement cannot switch off its own check. No commit to read, or any failure, means blocking.
+function isHookShadowMode(rev) {
+	try {
+		if (!rev) return false;
+		const raw = text(rev, 'kit.config.json');
+		if (!raw) return false;
+		const cfg = JSON.parse(raw);
+		return Boolean(cfg && cfg.testIntegrityHook === 'shadow');
+	} catch {
+		return false;
+	}
+}
+
+// A merge in progress is judged on its own side only: a test path the branch's side (HEAD) changed since the merge-base of
+// the parents may not be dropped or weakened by the merge. A path the branch did not touch comes from the other side.
+function judgeStagedMerge(mergeHeads) {
+	const mbase = gitRaw(['merge-base', '--octopus', 'HEAD', ...mergeHeads]);
+	if (mbase.status !== 0 && mbase.status !== 1) throw new CannotRun('no merge base for the merge in progress');
+	const anc = mbase.status === 0 ? mbase.stdout.trim().split('\n')[0] : null;
+	const files = git(['diff', '--cached', '--no-renames', '--name-only', '-z', 'HEAD']).split('\0').filter(Boolean).sort().filter(isTest);
+	const findings = [];
+	for (const f of files) {
+		if (anc && entry('HEAD', f) === entry(anc, f)) continue;
+		const why = judgeStagedPath(true, f);
+		if (why) findings.push(`staged ${f}: ${why} (merge in progress)`);
+	}
+	return findings;
+}
+
+function runStaged(msgFile) {
+	GIT = findGit();
+	if (!GIT) throw new CannotRun('git was not found on PATH (only absolute PATH folders outside this checkout count)');
+	const headRes = gitRaw(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
+	const hasHead = headRes.status === 0 && Boolean(headRes.stdout.trim());
+	const rev = hasHead ? 'HEAD' : null;
+	const mh = gitRaw(['rev-parse', '--git-path', 'MERGE_HEAD']);
+	if (mh.status === 0 && mh.stdout.trim()) {
+		const mhPath = path.resolve(WORK, mh.stdout.trim());
+		if (fs.existsSync(mhPath)) {
+			let heads;
+			try { heads = fs.readFileSync(mhPath, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean); } catch (e) { throw new CannotRun(`cannot read MERGE_HEAD: ${e.message}`); }
+			if (!hasHead || !heads.length || !heads.every((h) => /^[0-9a-f]{40,64}$/.test(h))) throw new CannotRun('MERGE_HEAD cannot be read');
+			return { findings: judgeStagedMerge(heads), retests: [], rev };
+		}
+	}
+	const subject = readSubject(msgFile);
+	const files = git(['diff', '--cached', '--no-renames', '--name-only', '-z', hasHead ? 'HEAD' : EMPTY_TREE]).split('\0').filter(Boolean).sort();
+	const testFiles = files.filter(isTest);
+	const findings = [];
+	if (RETEST.test(subject)) {
+		const stray = files.filter((f) => !isTest(f));
+		for (const f of stray) findings.push(`staged ${f}: a retest: commit may touch test files only`);
+		if (hasHead && testFiles.length) {
+			for (const [p, why] of weakenedStaged('HEAD', testFiles)) findings.push(`staged ${p}: WEAKENED_ASSERTION: ${why}`);
+		}
+		return { findings, retests: [], rev };
+	}
+	if (!testFiles.length) return { findings: [], retests: [], rev };
+	for (const f of testFiles) {
+		const why = judgeStagedPath(hasHead, f);
+		if (why) findings.push(`staged ${f}: ${why}`);
+	}
+	return { findings, retests: [], rev };
 }
 
 try {
 	const args = process.argv.slice(2);
-	const at = args.indexOf('--retests');
-	const file = at >= 0 ? args[at + 1] : null;
-	if (at >= 0 && !file) throw new CannotRun('--retests needs a file');
-	const base = args.filter((a, i) => at < 0 || (i !== at && i !== at + 1))[0];
-	if (!base) throw new CannotRun('usage: node scripts/test-integrity.mjs <base-sha> [--retests <file>]');
-	const { findings, retests } = run(base);
-	if (file) fs.writeFileSync(file, `${JSON.stringify(retests, null, 2)}\n`);
-	const summary = process.env.GITHUB_STEP_SUMMARY;
-	if (summary && retests.length) fs.appendFileSync(summary, `${retests.map((r) => label(r)).join('\n')}\n`);
-	for (const r of retests) console.log(label(r));
-	if (findings.length) {
-		for (const f of findings) console.log(`FAIL  ${clean(f)}`);
-		console.log(`test-integrity: ${findings.length} finding(s). ${findings.every((x) => x.includes('WEAKENED_ASSERTION')) ? WEAK_REMEDY : REMEDY}`);
-		process.exitCode = 1;
-	} else console.log('test-integrity: passed');
+	const stagedAt = args.indexOf('--staged');
+	const hookMode = args.includes('--hook');
+	if (stagedAt >= 0) {
+		const msgFile = args[stagedAt + 1];
+		if (!msgFile) throw new CannotRun('--staged needs a commit message file');
+		const { findings, rev } = runStaged(msgFile);
+		if (findings.length) {
+			if (isHookShadowMode(rev)) {
+				console.log(`test-integrity: shadow (${findings.length} finding(s), not blocking)`);
+			} else {
+				for (const f of findings) console.log(`FAIL  ${clean(f)}`);
+				console.log(`test-integrity: ${findings.length} finding(s). ${findings.every((x) => x.includes('WEAKENED_ASSERTION')) ? WEAK_REMEDY : REMEDY}`);
+				process.exitCode = 1;
+			}
+		} else console.log('test-integrity: passed');
+	} else {
+		const at = args.indexOf('--retests');
+		const file = at >= 0 ? args[at + 1] : null;
+		if (at >= 0 && !file) throw new CannotRun('--retests needs a file');
+		const headAt = args.indexOf('--head');
+		const headArg = headAt >= 0 ? args[headAt + 1] : 'HEAD';
+		if (headAt >= 0 && !headArg) throw new CannotRun('--head needs a commit ref');
+		const base = args.filter((a, i) => a !== '--hook' && (at < 0 || (i !== at && i !== at + 1)) && (headAt < 0 || (i !== headAt && i !== headAt + 1)))[0];
+		if (!base) throw new CannotRun('usage: node scripts/test-integrity.mjs <base-sha> [--head <sha>] [--retests <file>] | --staged <msg-file>');
+		const { findings, retests, baseSha } = run(base, headArg);
+		if (file) fs.writeFileSync(file, `${JSON.stringify(retests, null, 2)}\n`);
+		const summary = process.env.GITHUB_STEP_SUMMARY;
+		if (summary && retests.length) fs.appendFileSync(summary, `${retests.map((r) => label(r)).join('\n')}\n`);
+		for (const r of retests) console.log(label(r));
+		if (findings.length) {
+			if (hookMode && isHookShadowMode(baseSha)) {
+				console.log(`test-integrity: shadow (${findings.length} finding(s), not blocking)`);
+			} else {
+				for (const f of findings) console.log(`FAIL  ${clean(f)}`);
+				console.log(`test-integrity: ${findings.length} finding(s). ${findings.every((x) => x.includes('WEAKENED_ASSERTION')) ? WEAK_REMEDY : REMEDY}`);
+				process.exitCode = 1;
+			}
+		} else console.log('test-integrity: passed');
+	}
 } catch (e) {
 	console.error(`test-integrity: cannot run: ${e.message}`);
 	process.exitCode = 2;

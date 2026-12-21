@@ -1,0 +1,24 @@
+{
+  "version": "2.4.0",
+  "head": "84a52da98d19b1fd568aacf96209c9a2d1480773",
+  "findings": [
+    { "id": "A1", "severity": "high", "security": true, "owner": false, "text": "Read base memory from git base commit, verify shelf cache with GIT_NO_REPLACE_OBJECTS, block lower layers superseding base traps, and scan rendered fields" },
+    { "id": "A2", "severity": "high", "security": true, "owner": false, "text": "Tighten curator prohibitive-prefix gate against bypasses, carve-outs, punctuation splits, and prompt-injection payloads" },
+    { "id": "A3", "severity": "high", "security": true, "owner": false, "text": "Strip comments and code fences before ADR status and quote matching, enforce North Star quote parity, and bind evidence refs to card IDs" },
+    { "id": "A4", "severity": "high", "security": true, "owner": false, "text": "Bind shard B-Offset index to base and kit SHAs, harden glob and control-char fencing, and add retry-aware atomic rename and archive rotation" },
+    { "id": "A5", "severity": "medium", "security": true, "owner": false, "text": "Resolve kill-switch record from git common-dir, bound epoch jumps, and HMAC-sign kill documents and sentinels" },
+    { "id": "B1", "severity": "high", "security": true, "owner": false, "text": "Preserve GIT_INDEX_FILE in staged test-integrity checks, read hook config from base commit, block weakened tests on merge, and accept pushed head refs" },
+    { "id": "B2", "severity": "high", "security": true, "owner": false, "text": "Propagate memory security errors as fail-closed exit 2, guard memory-base.jsonl, eliminate null model logs, and fence kit-memory paths" },
+    { "id": "B3", "severity": "high", "security": true, "owner": false, "text": "Pass trusted base commit SHA through Ring 1 memory callers, remove docs/memory exemption, and deliver sweep memory before approval" },
+    { "id": "B4", "severity": "high", "security": true, "owner": false, "text": "Batch git index queries in verify backstop, fail closed on forged memory ack HMACs, and compact receipts before the 1 MB cap" },
+    { "id": "B5", "severity": "high", "security": true, "owner": false, "text": "Prevent consumer repo hooks from running local verify, skip empty staged lists, pass pushed head refs to test-integrity, and add memory backstop parity" },
+    { "id": "C1", "severity": "high", "security": true, "owner": false, "text": "Gate shift-left audit with disabled mode, NFKC hostile pattern checks, regular-file validation, and aligned closeout skill commands" },
+    { "id": "C2", "severity": "high", "security": true, "owner": false, "text": "Ignore local optical-lens rollback in CI, decode entities in visual checks, enforce O_NOFOLLOW shadow writes, and tighten VERSION/config validation" },
+    { "id": "C3", "severity": "high", "security": true, "owner": false, "text": "Prevent cached green CI from overriding explicit red CI, enforce trip-latch before advisory downgrade, and fail closed on corrupt latch files" },
+    { "id": "D1", "severity": "high", "security": false, "owner": false, "text": "Harden memory core, shards, curator, lifecycle, pre-commit, and bridge regression test suites" },
+    { "id": "D2", "severity": "high", "security": false, "owner": false, "text": "Harden test-integrity hooks, push-guard shadow, optical lens, recall orchestrator, and judgment-guard test suites" }
+  ],
+  "tickets": [
+    "A1", "A2", "A3", "A4", "A5", "B1", "B2", "B3", "B4", "B5", "C1", "C2", "C3", "D1", "D2"
+  ]
+}

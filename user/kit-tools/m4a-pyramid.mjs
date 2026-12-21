@@ -74,7 +74,7 @@ function canStartRegex(prevKind, prevWord) {
 // Lex JavaScript source to track brace depth, skipping strings, comments, template literals, and regexes.
 // Extracts col-0 top-level declarations with exact line ranges and skips parameter lists cleanly.
 export function lexSymbols(source) {
-	const src = String(source || '');
+	const src = String(source || '').replace(/\r\n?/g, '\n');
 	const lineStarts = computeLineStarts(src);
 	const len = src.length;
 
@@ -352,6 +352,7 @@ export function lexSymbols(source) {
 		const startLine = offsetToLine(lineStarts, decl.startOffset);
 		const endLine = offsetToLine(lineStarts, Math.max(decl.startOffset, endOffset - 1));
 		const headerLine = (lines[startLine - 1] || '').trim();
+		const slice = src.slice(decl.startOffset, endOffset);
 		symbols.push({
 			name: decl.name,
 			kind: decl.kind,
@@ -359,6 +360,7 @@ export function lexSymbols(source) {
 			endLine,
 			byteStart: decl.startOffset,
 			byteEnd: endOffset,
+			sha256: crypto.createHash('sha256').update(slice, 'utf8').digest('hex'),
 			signature: cleanAscii(headerLine.slice(0, 96)),
 		});
 	}
@@ -408,7 +410,7 @@ function findDeclEnd(src, startOffset, nextStart, depthAtIndex, parenAtIndex, no
 
 // Verify that an extracted symbol slice parses cleanly as JavaScript (including ESM import.meta & top-level await).
 export function verifySliceParse(sliceText, filename = 'slice.mjs') {
-	const raw = String(sliceText || '').trim();
+	const raw = String(sliceText || '').replace(/\r\n?/g, '\n').trim();
 	if (!raw) return { ok: false, error: 'empty_slice' };
 	// Normalize leading ESM export keyword and import.meta, then wrap in async function body so top-level await parses.
 	const normalized = raw

@@ -763,7 +763,7 @@ function guardShape(p) {
 		const last = rest[rest.length - 1];
 		// A wildcard may name any guard the shell finds there (owner-pro* is owner-proof.cjs): it fails closed (S23-1, the
 		// mutation check showed only guard.cjs was matched).
-		if (CODE.test(last) || /[*?[]/.test(last)) return true;
+		if (CODE.test(last) || fits(last, 'memory-base.jsonl') || /[*?[]/.test(last)) return true;
 	}
 	return false;
 }

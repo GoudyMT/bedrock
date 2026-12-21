@@ -14,14 +14,16 @@
 // Exit: 0 mined, 1 an unreadable or inconsistent input, 2 bad arguments.
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../project/.claude/cli.mjs';
 import { buildSeatTuple } from '../user/kit-tools/contracts.mjs';
 
 // One small model of each of three families tries to disprove a proposal.
-export const DISPROVER_MODELS = Object.freeze(['claude-haiku-5-5', 'gemini-3.8-flash', 'grok-4.5']);
+export const DISPROVER_MODELS = Object.freeze(['claude-haiku-5-5', 'gemini-3.8-flash', 'gpt-5.4-mini']);
 export const DISCOVERY_LIMIT = 35;
 export const HELDOUT_LIMIT = 15;
+export const SESSION_FALLBACK_MIN_PRS = 20;
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MIN_OCCURRENCES = 2;
@@ -61,6 +63,118 @@ export function splitCorpus(prs) {
 	return { discovery: recent.slice(0, -HELDOUT_LIMIT), heldout: recent.slice(-HELDOUT_LIMIT) };
 }
 
+/** Count merged/squash PR commits strictly from the git repository (ignores caller overrides). Returns null on git error. */
+function countRepoPrsFromGit(repoRoot) {
+	try {
+		const dir = path.resolve(repoRoot);
+		const r = spawnSync('git', ['-C', dir, '-c', 'core.fsmonitor=false', 'log', '--format=%s'], {
+			encoding: 'utf8',
+			timeout: 30000,
+			windowsHide: true,
+			cwd: path.dirname(process.execPath),
+			env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' },
+		});
+		if (r.error || r.status !== 0) {
+			return null;
+		}
+		const prNums = new Set();
+		for (const subject of String(r.stdout || '').split('\n')) {
+			const mergeMatch = /^Merge pull request #(\d+)\b/i.exec(subject.trim());
+			if (mergeMatch) {
+				prNums.add(mergeMatch[1]);
+				continue;
+			}
+			const squashMatch = /\(#(\d+)\)\s*$/.exec(subject.trim());
+			if (squashMatch) prNums.add(squashMatch[1]);
+		}
+		return prNums.size;
+	} catch {
+		return null;
+	}
+}
+
+function readSessionEvidence(repoRoot, opts = {}) {
+	if (Array.isArray(opts.sessions)) return opts.sessions;
+	const evidence = [];
+	const candidates = [];
+	if (typeof opts.sessionDir === 'string' && opts.sessionDir) {
+		candidates.push(path.resolve(opts.sessionDir));
+	}
+	if (candidates.length === 0) return evidence;
+	for (const dir of candidates) {
+		if (!fs.existsSync(dir)) continue;
+		for (const entry of fs.readdirSync(dir).sort()) {
+			if (!entry.endsWith('.jsonl')) continue;
+			const raw = fs.readFileSync(path.join(dir, entry), 'utf8');
+			evidence.push(...rows(raw, entry, (r) => r && typeof r === 'object'));
+		}
+	}
+	return evidence;
+}
+
+/**
+ * Fallback session-window miner used when the git repository has fewer than SESSION_FALLBACK_MIN_PRS (20) PRs.
+ * Always derives repoPrs strictly from git history and never trusts a caller-supplied prs override.
+ */
+export async function mineSessionWindowFallback(repoRoot = KIT, opts = {}) {
+	const repoPrs = countRepoPrsFromGit(repoRoot);
+	if (repoPrs === null) {
+		return {
+			ok: true,
+			usedFallback: false,
+			reason: 'git_count_failed',
+			repoPrs: null,
+			threshold: SESSION_FALLBACK_MIN_PRS,
+			proposals: [],
+			rejectedFiltered: 0,
+			disprovers: DISPROVER_MODELS,
+		};
+	}
+	if (repoPrs >= SESSION_FALLBACK_MIN_PRS) {
+		return {
+			ok: true,
+			usedFallback: false,
+			reason: 'sufficient_prs',
+			repoPrs,
+			threshold: SESSION_FALLBACK_MIN_PRS,
+			proposals: [],
+			rejectedFiltered: 0,
+			disprovers: DISPROVER_MODELS,
+		};
+	}
+	const sessions = readSessionEvidence(repoRoot, opts);
+	const rejected = Array.isArray(opts.rejected) ? opts.rejected : [];
+	const answered = new Set(rejected.flatMap((r) => [r.id, r.title]));
+	const grouped = new Map();
+	for (let i = 0; i < sessions.length; i += 1) {
+		const row = sessions[i];
+		if (!row || typeof row !== 'object') continue;
+		if (row.rollup === true || row.kind === 'rollup') continue;
+		const key = row.rule || row.category || 'unassigned';
+		const id = named(row.id) ? row.id : `session-${i + 1}`;
+		if (!grouped.has(key)) grouped.set(key, new Set());
+		grouped.get(key).add(id);
+	}
+	const repeated = [...grouped.keys()].sort().filter((key) => grouped.get(key).size >= MIN_OCCURRENCES);
+	const proposals = repeated.filter((key) => !answered.has(key)).map((key) => ({
+		key,
+		discoveryHits: grouped.get(key).size,
+		heldoutHits: 0,
+		findings: [...grouped.get(key)].sort(),
+		source: 'session-window',
+	}));
+	return {
+		ok: true,
+		usedFallback: true,
+		reason: 'prs_below_threshold',
+		repoPrs,
+		threshold: SESSION_FALLBACK_MIN_PRS,
+		proposals,
+		rejectedFiltered: repeated.length - proposals.length,
+		disprovers: DISPROVER_MODELS,
+	};
+}
+
 /**
  * Rule proposals from findings.
  *
@@ -71,8 +185,26 @@ export function splitCorpus(prs) {
  *     { ok, proposals: [{ key, discoveryHits, heldoutHits, findings }], discoveryCount, heldoutCount, skippedRollups,
  *       rejectedFiltered, configuredModel, disprovers, seatTuple }, the same for the same rows in any order
  */
-export async function mineProposals({ prs, findings, rejected, root = KIT, seat }) {
+export async function mineProposals({ prs, findings, rejected, root = KIT, seat, sessions, sessionDir }) {
 	const model = configuredModel(root);
+	if (Array.isArray(prs) && prs.length < SESSION_FALLBACK_MIN_PRS && fs.existsSync(path.join(root, '.git'))) {
+		const fb = await mineSessionWindowFallback(root, { sessions: sessions ?? findings, sessionDir, rejected });
+		if (fb.usedFallback) {
+			return {
+				ok: true,
+				proposals: fb.proposals,
+				discoveryCount: 0,
+				heldoutCount: 0,
+				skippedRollups: 0,
+				rejectedFiltered: fb.rejectedFiltered,
+				configuredModel: model,
+				disprovers: DISPROVER_MODELS,
+				seatTuple: buildSeatTuple({ ...seat, commitSha: '' }),
+				usedFallback: true,
+				repoPrs: fb.repoPrs,
+			};
+		}
+	}
 	const { discovery, heldout } = splitCorpus(prs);
 	const searched = new Set(discovery.map((p) => p.number));
 	const held = new Set(heldout.map((p) => p.number));

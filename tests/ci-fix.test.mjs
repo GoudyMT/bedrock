@@ -1889,3 +1889,28 @@ test('ci-fix holds push advice on list and refuses fix when kit-ci-state.json ha
 	assert.match(`${fix.stdout}${fix.stderr}`, /settle|not ended|provisional|wait/i, `fix refusal must explain unsettled state: ${fix.stdout}${fix.stderr}`);
 });
 
+// why: catches ci-fix list failing to deliver active Stage-1 memory cards for failing files
+test('ci-fix list delivers matching Stage-1 memory cards and emits +0 B on cold miss', () => {
+	const root = mkRepo();
+	const cold = cifix(root, 'list');
+	assert.equal(cold.status, 0, cold.stderr);
+	assert.doesNotMatch(cold.stdout, /^memory:/m, 'cold repo emits zero memory lines');
+
+	const cardsFile = path.join(root, 'docs', 'memory', 'cards.jsonl');
+	fs.mkdirSync(path.dirname(cardsFile), { recursive: true });
+	fs.writeFileSync(cardsFile, `${JSON.stringify({
+		id: 'mem-cifix-list-1',
+		kind: 'trap',
+		class: 'cifix-list-trap',
+		fps: ['unit-tests (0)::fails thing'],
+		cue: 'Check fixture state before diagnosing failing unit-tests item.',
+		sev: 1.5,
+		trust: 1.0,
+	})}\n`);
+	git(root, 'add', 'docs/memory/cards.jsonl');
+	git(root, 'commit', '-q', '-m', 'chore: seed memory card');
+	const hit = cifix(root, 'list');
+	assert.equal(hit.status, 0, hit.stderr);
+	assert.match(hit.stdout, /mem-cifix-list-1/, `list must include matching Stage-1 card: ${hit.stdout}`);
+});
+

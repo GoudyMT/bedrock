@@ -665,7 +665,7 @@ function addMissingLimits(dest, want, dryRun, keep, offeredBefore = []) {
   }
   return { changed: true, offered };
 }
-export const isGuarded = (key) => /^\.claude\/[^/]+\.(cjs|mjs)$/.test(key) || /^\.githooks\/[^/]+$/.test(key);
+export const isGuarded = (key) => /^\.claude\/[^/]+\.(cjs|mjs)$/.test(key) || key === '.claude/memory-base.jsonl' || /^\.githooks\/[^/]+$/.test(key);
 // K120 (1.42.0): in the Claude folder the kit's tools and hooks (the guard launcher among them) are its guard files: a
 // changed one is put back, never kept or merged.
 // The 1.42.0 sweep: every script the kit runs from there, a PowerShell one and a skill's own scripts included.

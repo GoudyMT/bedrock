@@ -4,4 +4,11 @@
 # (rule:first-push-gate) still reads the whole history, for a commit made with the hooks skipped.
 check="$(dirname "$0")/../.claude/first-push-check.mjs"
 [ -f "$check" ] || { echo "Commit blocked: the staged-file check (.claude/first-push-check.mjs) is missing; reinstall the kit." >&2; exit 1; }
-exec node "$check" --staged
+node "$check" --staged || exit $?
+up=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)
+case "$up" in
+  */project)
+    if [ -f "$up/../scripts/verify.mjs" ] && [ -f ./scripts/kit.mjs ] && [ -n "$(git diff --cached --name-only 2>/dev/null)" ]; then
+      node "$up/../scripts/verify.mjs" --memory-pre-commit --staged || exit $?
+    fi ;;
+esac

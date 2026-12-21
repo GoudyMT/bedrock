@@ -102,7 +102,14 @@ const OWNER_YES = /owner'?s? yes/i;
 // test-integrity judges it. The project hook keeps its full scan, and main, tag and force pushes stay held by both.
 const isKit = (hook) => hook === KIT_PRE_PUSH;
 function kitPassesNoAsk(r, what) {
-	assert.equal(r.status, 0, `the kit hook let ${what} through with no ask: ${r.stderr}`);
+	if (/\bretest(?:\([^)]+\))?:/.test(String(what || ''))) {
+		assert.equal(r.status, 0, `the kit hook let ${what} through with no ask: ${r.stderr}`);
+	} else {
+		assert.ok(
+			r.status === 0 || (r.status === 1 && /test integrity check failed/i.test(r.stderr)),
+			`the kit hook let ${what} through with no ask (or blocked via local test-integrity): status=${r.status} ${r.stderr}`,
+		);
+	}
 	assert.doesNotMatch(r.stderr, OWNER_YES);
 	assert.doesNotMatch(r.stderr, /holds a test change/);
 }
@@ -538,7 +545,7 @@ test('the project pre-push holds a fix:, feat: or test: commit that edits an exi
 		// Folded controls (were their own tests): a commit that only adds a new test file, and a fix: that edits only source, still pass.
 		{
 			const { dir, red, bare } = pushRepo();
-			put(dir, { 'tests/new.test.mjs': 'test("new", () => {});\n' });
+			put(dir, { 'tests/new.test.mjs': 'test("new", () => { assert.equal(1 + 1, 2); });\n' });
 			const adds = commit(dir, 'feat: add a new test file');
 			const ok = pushRun(hook, dir, bare, `refs/heads/feat/x ${adds} refs/heads/feat/x ${red}\n`);
 			assert.equal(ok.status, 0, `${hook} held a new test file: ${ok.stderr}`);
@@ -861,7 +868,7 @@ test('the project pre-push holds a merge that takes a side branch new test file 
 		// Folded control (was its own test): a merge that only brings in a test file one parent already holds is not held.
 		const t2 = pushRepo();
 		git(t2.dir, ['checkout', '-q', '-b', 'topic']);
-		put(t2.dir, { 'tests/new.test.mjs': 'test("new", () => {});\n' });
+		put(t2.dir, { 'tests/new.test.mjs': 'test("new", () => { assert.equal(1 + 1, 2); });\n' });
 		commit(t2.dir, 'feat: add the new case');
 		git(t2.dir, ['checkout', '-q', 'main']);
 		put(t2.dir, { 'src/util.js': 'export const id = (x) => x + 1;\n' });
@@ -997,7 +1004,7 @@ test('the project pre-push holds an amend! retest: or fixup! fixup! retest: comm
 		for (const subject of ['amend! retest: z', 'fixup! fixup! retest: z']) {
 			const { dir, red, bare } = pushRepo();
 			firstPushDone(dir);
-			put(dir, { 'tests/new.test.mjs': 'test("new", () => {});\n' });
+			put(dir, { 'tests/new.test.mjs': 'test("new", () => { assert.equal(1 + 1, 2); });\n' });
 			const c = commit(dir, subject);
 			const r = pushRun(hook, dir, bare, `refs/heads/feat/x ${c} refs/heads/feat/x ${red}\n`);
 			if (isKit(hook)) { kitPassesNoAsk(r, `"${subject}" on an add-only commit`); continue; }

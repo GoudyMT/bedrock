@@ -711,3 +711,81 @@ test('EVT-0434 contracts.mjs adds 20th build-stage kind at <=400 B pure ASCII wi
 		'build-totals.mjs output is unchanged by build-stage rows',
 	);
 });
+
+// why: catches U1 contracts.mjs readRedRunKey pinned claudeHome + ancestor-junction check, #21 HMAC+kid shim, MemoryOutcomeRow, and buildSeatTuple rank/from
+test('U1 contracts.mjs hardens readRedRunKey, exports #21 HMAC+kid shim, MemoryOutcomeRow, and buildSeatTuple rank/from', async () => {
+	const mod = await load();
+	need(mod, ['readRedRunKey', 'signMemoryRow', 'verifyMemoryRow', 'validateMemoryOutcomeRow', 'verifyMemoryOutcomeRow', 'buildSeatTuple']);
+
+	// 1. readRedRunKey: pinned claudeHome ignores env hijack + rejects symlink/junction ancestors and hardlinks.
+	const homeReal = fs.realpathSync.native(kitTemp.makeTemp('u1-khome-real-'));
+	const homeFake = fs.realpathSync.native(kitTemp.makeTemp('u1-khome-fake-'));
+	const repoDir = fs.realpathSync.native(kitTemp.makeTemp('u1-krepo-'));
+	const recName = mod.recordNameOf(repoDir);
+	const keyReal = crypto.randomBytes(32);
+	const keyFake = crypto.randomBytes(32);
+	fs.mkdirSync(path.join(homeReal, 'kit-guard', recName), { recursive: true });
+	fs.mkdirSync(path.join(homeFake, 'kit-guard', recName), { recursive: true });
+	fs.writeFileSync(path.join(homeReal, 'kit-guard', recName, 'red-run.key'), keyReal);
+	fs.writeFileSync(path.join(homeFake, 'kit-guard', recName, 'red-run.key'), keyFake);
+
+	const prevKitHome = process.env.KIT_CLAUDE_HOME;
+	try {
+		process.env.KIT_CLAUDE_HOME = homeFake;
+		const pinned = mod.readRedRunKey([repoDir], { claudeHome: homeReal });
+		assert.ok(Buffer.isBuffer(pinned) && pinned.equals(keyReal), 'pinned claudeHome must ignore KIT_CLAUDE_HOME hijack');
+	} finally {
+		if (prevKitHome === undefined) delete process.env.KIT_CLAUDE_HOME;
+		else process.env.KIT_CLAUDE_HOME = prevKitHome;
+	}
+
+	// Hardlink to red-run.key must be rejected (nlink !== 1).
+	const hlHome = fs.realpathSync.native(kitTemp.makeTemp('u1-khome-hl-'));
+	const hlRecDir = path.join(hlHome, 'kit-guard', recName);
+	fs.mkdirSync(hlRecDir, { recursive: true });
+	const hlKeyPath = path.join(hlRecDir, 'red-run.key');
+	fs.linkSync(path.join(homeReal, 'kit-guard', recName, 'red-run.key'), hlKeyPath);
+	assert.equal(mod.readRedRunKey([repoDir], { claudeHome: hlHome }), null, 'hardlinked red-run.key must return null');
+
+	// Ancestor junction/symlink on kit-guard must be rejected.
+	const jHome = fs.realpathSync.native(kitTemp.makeTemp('u1-khome-junc-'));
+	try {
+		fs.symlinkSync(path.join(homeReal, 'kit-guard'), path.join(jHome, 'kit-guard'), process.platform === 'win32' ? 'junction' : 'dir');
+		assert.equal(mod.readRedRunKey([repoDir], { claudeHome: jHome }), null, 'ancestor junction on kit-guard must return null');
+	} catch (e) {
+		if (e.code !== 'EPERM' && e.code !== 'EACCES') throw e;
+	}
+
+	// 2. #21 HMAC+kid shim: signMemoryRow / verifyMemoryRow with single key and keyring + null-key fail-closed.
+	const signed = mod.signMemoryRow({ id: 'c1', cue: 'test' }, keyReal, 'k1');
+	assert.equal(signed.alg, 'hmac-sha256');
+	assert.equal(signed.kid, 'k1');
+	assert.equal(mod.verifyMemoryRow(signed, keyReal), true);
+	assert.equal(mod.verifyMemoryRow(signed, { k1: keyReal, k2: keyFake }), true);
+	assert.equal(mod.verifyMemoryRow(signed, { k2: keyFake }), false, 'unknown kid must fail');
+	assert.equal(mod.verifyMemoryRow(signed, null), false, 'null key must fail closed');
+	assert.equal(mod.verifyMemoryRow({ ...signed, cue: 'tampered' }, keyReal), false);
+
+	// 3. MemoryOutcomeRow validator + verifier.
+	const outcomeRow = mod.signMemoryRow({
+		at: AT,
+		kind: 'mem:hit',
+		sessionId: 'sess-1',
+		cardId: 'card-001',
+		stage: 'cli',
+		bytes: 180,
+	}, keyReal, 'k1');
+	assert.equal(mod.validateMemoryOutcomeRow(outcomeRow).ok, true);
+	assert.equal(mod.verifyMemoryOutcomeRow(outcomeRow, keyReal).ok, true);
+	assert.equal(mod.validateMemoryOutcomeRow({ ...outcomeRow, kind: 'mem:bogus' }).ok, false);
+	assert.equal(mod.verifyMemoryOutcomeRow(outcomeRow, null).ok, false);
+
+	// 4. buildSeatTuple: adds rank + from ('hook'|'launcher'), rejects/drops 'self'.
+	const tHook = mod.buildSeatTuple({ provider: 'antigravity', model: 'gemini-4-neon', reasoningOption: 'medium', commitSha: 'a'.repeat(40), from: 'hook' });
+	assert.equal(typeof tHook.rank, 'number');
+	assert.equal(tHook.from, 'hook');
+	const tLauncher = mod.buildSeatTuple({ provider: 'claude', model: 'claude-sonnet-5-5', reasoningOption: 'medium', commitSha: 'a'.repeat(40), from: 'launcher' });
+	assert.equal(tLauncher.from, 'launcher');
+	const tSelf = mod.buildSeatTuple({ provider: 'claude', model: 'claude-sonnet-5-5', reasoningOption: 'medium', commitSha: 'a'.repeat(40), from: 'self' });
+	assert.notEqual(tSelf.from, 'self', 'buildSeatTuple must drop from:self');
+});

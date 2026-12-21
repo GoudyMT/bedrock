@@ -124,3 +124,37 @@ test('a decision with an unreadable head and no owner yes writes no row, and the
   assert.equal(rowsFor(f).length, 1, `a second run over the same line wrote another row: ${read(guardLog)}`);
   assert.equal(rowsFor(noYes).length, 0, 'still no row for the line with no yes');
 });
+
+// why: catches approve.mjs omitting Ring 1 memory cards on matching changed files or leaking bytes when cold
+test('approve.mjs delivers Ring 1 memory cards for matching changed files and +0 B when cold', () => {
+  const dir = sweepRepo();
+  const cold = approveRun(featureContract(), dir);
+  assert.equal(cold.status, 0, cold.stdout + cold.stderr);
+  assert.doesNotMatch(cold.stdout, /^Memory cards:/m, 'cold repo emits no Memory cards block');
+
+  // Seed a matching card on the base branch (main) so loadShelf(baseSha) reads it cleanly.
+  const dir2 = sweepRepo();
+  const branch = g(dir2, 'branch', '--show-current').stdout.trim();
+  const changed = g(dir2, 'diff', '--name-only', 'main...HEAD').stdout.trim().split('\n').filter(Boolean);
+  assert.ok(changed.length > 0, 'sweepRepo must have at least one changed file');
+  g(dir2, 'checkout', '-q', 'main');
+  const cardsPath = path.join(dir2, 'docs', 'memory', 'cards.jsonl');
+  fs.mkdirSync(path.dirname(cardsPath), { recursive: true });
+  fs.writeFileSync(cardsPath, `${JSON.stringify({
+    id: 'mem-approve-ring1',
+    kind: 'trap',
+    class: 'approve-ring1-trap',
+    files: [changed[0]],
+    cue: 'Review changed file invariants before approving sweep.',
+    sev: 1.5,
+    trust: 1.0,
+  })}\n`);
+  g(dir2, 'add', 'docs/memory/cards.jsonl');
+  g(dir2, 'commit', '-q', '-m', 'chore: seed memory card on main');
+  g(dir2, 'checkout', '-q', branch);
+  g(dir2, 'merge', '-q', 'main', '-m', 'chore: sync main');
+  const hit = approveRun(featureContract(), dir2);
+  assert.equal(hit.status, 0, hit.stdout + hit.stderr);
+  assert.match(hit.stdout, /Memory cards:/, hit.stdout);
+  assert.match(hit.stdout, /mem-approve-ring1/, hit.stdout);
+});

@@ -11,17 +11,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
+const require = createRequire(import.meta.url);
 const LATCH = 'hub-judgment-rollback.json';
 const LEDGER = 'kit-recall-quota.json';
 const FIX_ROUNDS = 'kit-fix-rounds.jsonl';
 const INTENT = 'OWNER-INTENT.md';
+export const TRIP_LATCH = 'kit-recall-trip-latch.json';
 const LATCH_MAX = 4096;
+const CONFIG_MAX = 65536;
 const INTENT_MAX = 1536;
 const LEDGER_MAX = 4 * 1024 * 1024;
-// The day cap of scripts/recall.mjs (DAY_CAP): model calls in any 24 hours, kept here as this file imports no kit code.
-export const DAY_CAP = 1200;
+// Intake #156 Option B-Revised: mirrors scripts/recall.mjs DAY_CAP bounds [400, 12000], default 10000, fail-closed 1200.
+export const LEGACY_DAY_CAP = 1200;
+export const DAY_CAP = 10000;
+export const DAY_CAP_MIN = 400;
+export const DAY_CAP_MAX = 12000;
 // The per-head burn cap of scripts/recall.mjs (HEAD_BURN_CAP): model calls on one head in any 24 hours.
 export const HEAD_BURN_CAP = 400;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -177,8 +184,13 @@ export function loopKey({ headSha, surfaceHash, target } = {}) {
  */
 export function tripsFor(facts = {}) {
 	const out = [];
+	const effectiveDayCap = facts.dayCap === undefined
+		? DAY_CAP
+		: (Number.isInteger(facts.dayCap) && facts.dayCap >= DAY_CAP_MIN && facts.dayCap <= DAY_CAP_MAX ? facts.dayCap : LEGACY_DAY_CAP);
+	// Intake #156: persistent Trip-Latch blocks all paid runs until Owner lifts with fixed/planned proof.
+	if (facts.tripLatchTripped === true) out.push('TRIP_LATCH');
 	// S1 H1: the shared ledger's own stops, read here as recall.mjs reads them: the day cap and a head whose run failed.
-	if (Number.isFinite(facts.daySpend) && facts.daySpend + (Number(facts.planned) || 0) > DAY_CAP) out.push('DAY_CAP');
+	if (Number.isFinite(facts.daySpend) && facts.daySpend + (Number(facts.planned) || 0) > effectiveDayCap) out.push('DAY_CAP');
 	if (typeof facts.headSha === 'string' && facts.headSha && (facts.failedHeads || []).includes(facts.headSha)) out.push('FAILED_HEAD');
 	// R2-F5: recall.mjs also holds a head on an active 24h failed run and on its per-head burn cap; the guard reads both.
 	if (typeof facts.headSha === 'string' && facts.headSha) {
@@ -307,6 +319,7 @@ export function decide({ kind = 'work', premium = false, trips = [], cap = {}, t
 	}
 	const gated = Boolean(premium) || kind === 'ruling' || kind === 'outbound';
 	if (!gated) return { gated, verdict: trips.length ? 'NOTICE' : 'AUTO', exitCode: 0 };
+	if (trips.includes('TRIP_LATCH')) return { gated, verdict: 'HOLD', exitCode: 2, card: buildAskCard({ target, trips, price }) };
 	if (cap.ok !== true) return { gated, verdict: 'ASK', exitCode: 3, card: driftCard(cap.code || 'INTENT_UNKNOWN') };
 	if (cap.acked !== true) return { gated, verdict: 'HOLD', exitCode: 2 };
 	if (trips.length) return { gated, verdict: 'ASK', exitCode: 3, card: buildAskCard({ target, trips, price }) };
@@ -433,12 +446,89 @@ function commonFile(commonDir, name, max) {
 	}
 	const file = path.join(commonDir, name);
 	try {
-		const st = fs.lstatSync(file);
-		if (st.isSymbolicLink() || !st.isFile() || st.size > max) return { fault: true };
-		return { data: JSON.parse(fs.readFileSync(file, 'utf8')) };
+		const st = fs.lstatSync(file, { bigint: true });
+		let linked = st.isSymbolicLink();
+		if (!linked) { try { fs.readlinkSync(file); linked = true; } catch { /* plain file */ } }
+		if (linked || !st.isFile() || st.nlink !== 1n || Number(st.size) > max) return { fault: true };
+		return { text: fs.readFileSync(file, 'utf8'), data: null };
 	} catch (e) {
 		return e.code === 'ENOENT' ? { absent: true } : { fault: true };
 	}
+}
+
+function parseCommonJson(commonDir, name, max) {
+	const got = commonFile(commonDir, name, max);
+	if (got.absent || got.fault) return got;
+	try { return { text: got.text, data: JSON.parse(got.text) }; } catch { return { fault: true }; }
+}
+
+/**
+ * Intake #156 Option B-Revised: resolves recall.dayCap from repoRoot/kit.config.json (bounds [400, 12000],
+ * missing config defaults to 10000, corrupt/symlink/out-of-range fails closed to LEGACY_DAY_CAP = 1200, zero env bypass).
+ */
+export function resolveDayCap({ repoRoot } = {}) {
+	if (!repoRoot) return DAY_CAP;
+	const cfgFile = path.join(path.resolve(repoRoot), 'kit.config.json');
+	let st;
+	try { st = fs.lstatSync(cfgFile, { bigint: true }); } catch (e) { return e && e.code === 'ENOENT' ? DAY_CAP : LEGACY_DAY_CAP; }
+	let linked = st.isSymbolicLink();
+	if (!linked) { try { fs.readlinkSync(cfgFile); linked = true; } catch { /* plain file */ } }
+	if (linked || !st.isFile() || st.nlink !== 1n || Number(st.size) > CONFIG_MAX) return LEGACY_DAY_CAP;
+	let doc;
+	try { doc = JSON.parse(fs.readFileSync(cfgFile, 'utf8')); } catch { return LEGACY_DAY_CAP; }
+	if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return LEGACY_DAY_CAP;
+	if (!Object.hasOwn(doc, 'recall') || doc.recall === undefined) return DAY_CAP;
+	if (!doc.recall || typeof doc.recall !== 'object' || Array.isArray(doc.recall)) return LEGACY_DAY_CAP;
+	if (!Object.hasOwn(doc.recall, 'dayCap') || doc.recall.dayCap === undefined) return DAY_CAP;
+	const cap = doc.recall.dayCap;
+	if (!Number.isInteger(cap) || cap < DAY_CAP_MIN || cap > DAY_CAP_MAX) return LEGACY_DAY_CAP;
+	return cap;
+}
+
+/**
+ * Intake #156 Option B-Revised: reads the immutable persistent recall Trip-Latch from <commonDir>/kit-recall-trip-latch.json.
+ * In-tree kit.config.json cannot relocate or disarm the latch.
+ * Symlink, hardlink, non-file, or oversize > 4096 B fails closed with exitCode 2 and hookFault: true.
+ * Tripped or lifted without fixed/planned resolution stays tripped.
+ */
+export function readTripLatch({ commonDir } = {}) {
+	const got = commonFile(commonDir, TRIP_LATCH, LATCH_MAX);
+	if (got.absent) return { tripped: false, code: null, reason: '', exitCode: 0, hookFault: false };
+	if (got.fault) return { tripped: true, code: 'TRIP_LATCH_FAULT', reason: 'trip latch is a link, non-file, hard-linked, or oversize', exitCode: 2, hookFault: true };
+	if (/[^\x09\x0a\x0d\x20-\x7e]/.test(got.text)) return { tripped: true, code: 'TRIP_LATCH_CORRUPT', reason: 'trip latch contains non-ASCII bytes', exitCode: 2, hookFault: true };
+	let data;
+	try { data = JSON.parse(got.text); } catch { return { tripped: true, code: 'TRIP_LATCH_CORRUPT', reason: 'trip latch is not valid JSON', exitCode: 2, hookFault: true }; }
+	if (!data || typeof data !== 'object' || typeof data.tripped !== 'boolean') {
+		return { tripped: true, code: 'TRIP_LATCH_CORRUPT', reason: 'trip latch missing boolean tripped field', exitCode: 2, hookFault: true };
+	}
+	if (data.tripped === true) {
+		return { tripped: true, code: String(data.code || 'TRIP_LATCH'), reason: String(data.reason || ''), exitCode: 0, hookFault: false };
+	}
+	const validLift = (data.resolution === 'fixed' || data.resolution === 'planned') && typeof data.note === 'string' && data.note.trim().length >= 4 && typeof data.liftedAt === 'string' && data.liftedAt.length > 0;
+	if (!validLift) {
+		return { tripped: true, code: 'TRIP_LATCH_UNVERIFIED_LIFT', reason: 'trip latch lifted without fixed/planned resolution', exitCode: 0, hookFault: false };
+	}
+	return { tripped: false, code: null, reason: '', resolution: data.resolution, exitCode: 0, hookFault: false };
+}
+
+/**
+ * Intake #156 Sonnet R1 polish: unified USD estimation via user/kit-hooks/prices.cjs.
+ */
+export function estimateRunUsd({ calls = 0, model = 'claude-sonnet-5-5', inputTokensPerCall = 4000, outputTokensPerCall = 600 } = {}) {
+	const count = Math.max(0, Math.trunc(Number(calls) || 0));
+	try {
+		const prices = require('../kit-hooks/prices.cjs');
+		if (prices && typeof prices.dollars === 'function') {
+			const val = prices.dollars({
+				input_tokens: count * Math.max(0, Math.trunc(Number(inputTokensPerCall) || 0)),
+				output_tokens: count * Math.max(0, Math.trunc(Number(outputTokensPerCall) || 0)),
+				cache_read_input_tokens: 0,
+				cache_creation_input_tokens: 0,
+			}, model);
+			if (Number.isFinite(val)) return { ok: true, usd: Number(val.toFixed(6)), model };
+		}
+	} catch { /* prices.cjs absent in standalone copy */ }
+	return { ok: false, usd: null, model };
 }
 
 /**
@@ -451,7 +541,7 @@ function commonFile(commonDir, name, max) {
  *     { mode: 'enforce'|'advisory'|'hold', exitCode, hookFault }; a link, folder or bad content holds
  */
 export function readHubLatch({ commonDir } = {}) {
-	const got = commonFile(commonDir, LATCH, LATCH_MAX);
+	const got = parseCommonJson(commonDir, LATCH, LATCH_MAX);
 	if (got.absent) return { mode: 'enforce', exitCode: 0, hookFault: false };
 	if (got.fault || !got.data || typeof got.data.tripped !== 'boolean') return { mode: 'hold', exitCode: 2, hookFault: true };
 	return { mode: got.data.tripped ? 'advisory' : 'enforce', exitCode: 0, hookFault: false };
@@ -469,7 +559,7 @@ export function readHubLatch({ commonDir } = {}) {
  */
 export function readQuotaLedger({ commonDir } = {}) {
 	const empty = { data: null, rows: [], calls: [], failedHeads: [], failedRuns: [] };
-	const got = commonFile(commonDir, LEDGER, LEDGER_MAX);
+	const got = parseCommonJson(commonDir, LEDGER, LEDGER_MAX);
 	if (got.absent) return { ok: true, ...empty, exitCode: 0, hookFault: false };
 	if (got.fault || !got.data || typeof got.data !== 'object') return { ok: false, ...empty, exitCode: 2, hookFault: true };
 	const data = got.data;
@@ -603,6 +693,8 @@ function main(argv) {
 	const premium = Boolean(a['--premium']);
 	const target = a['--target'];
 	const latch = readHubLatch({ commonDir: repo.commonDir });
+	const tripLatch = readTripLatch({ commonDir: repo.commonDir, repoRoot: repo.root });
+	const dayCap = resolveDayCap({ repoRoot: repo.root });
 	const ledger = readQuotaLedger({ commonDir: repo.commonDir });
 	const rounds = readFixRounds({ commonDir: repo.commonDir });
 	const intent = readIntent({ file });
@@ -615,6 +707,8 @@ function main(argv) {
 		runs: ledger.rows,
 		fixrounds: rounds.fixrounds,
 		daySpend: premium ? daySpendOf(ledger.calls) : undefined,
+		dayCap,
+		tripLatchTripped: tripLatch.tripped,
 		planned: price.price,
 		failedHeads: ledger.failedHeads,
 		failedRuns: ledger.failedRuns,
@@ -622,11 +716,13 @@ function main(argv) {
 	});
 	const cap = { ok: intent.ok, acked: intent.ok && a['--ack'] === intent.pin, code: intent.code };
 	let out = decide({ kind, premium, trips, cap, target, price: price.price });
-	const hookFault = latch.hookFault || ledger.hookFault || rounds.hookFault;
+	const hookFault = latch.hookFault || tripLatch.hookFault || ledger.hookFault || rounds.hookFault;
 	if (out.gated && hookFault) out = { gated: true, verdict: 'HOLD', exitCode: 2 };
-	// A tripped latch is the owner's rollback: the guard still says what it would do, and blocks nothing.
-	else if (out.gated && latch.mode === 'advisory') out = { ...out, would: out.verdict, verdict: 'NOTICE', exitCode: 0 };
-	const report = { ...out, trips, price: price.price, priceCode: price.code, mode: latch.mode, hookFault, intentCode: intent.code };
+	// An advisory hub latch is the owner's rollback: the guard still says what it would do, and blocks nothing. A tripped
+	// Trip-Latch is never downgraded by it.
+	else if (out.gated && latch.mode === 'advisory' && !tripLatch.tripped) out = { ...out, would: out.verdict, verdict: 'NOTICE', exitCode: 0 };
+	const estimatedUsd = estimateRunUsd({ calls: price.price });
+	const report = { ...out, trips, price: price.price, priceCode: price.code, estimatedUsd: estimatedUsd.ok ? estimatedUsd.usd : null, mode: latch.mode, hookFault, intentCode: intent.code };
 	if (a['--json']) console.log(JSON.stringify(report));
 	else {
 		console.log(`judgment-guard: ${report.verdict}${trips.length ? ` (${trips.join(', ')})` : ''}${hookFault ? ' [latch or ledger fault]' : ''}`);

@@ -19,6 +19,7 @@
 //        warns when base...HEAD changes an agent role or a skill flag without its docs (shadow exits 0)
 //
 // Exit: 0 pass, 1 finding, 2 could not run.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -26,7 +27,9 @@ import { fileURLToPath } from 'node:url';
 import safeSpawn from '../user/kit-tools/safe-spawn.cjs';
 import kitTemp from '../user/kit-tools/kit-temp.cjs';
 import { isMain } from '../project/.claude/cli.mjs';
-import { buildSeatTuple, checkCommonDir } from '../user/kit-tools/contracts.mjs';
+import { buildSeatTuple, checkCommonDir, hasSymlinkAncestor, readRedRunKey, signMemoryRow, validateMemoryOutcomeRow, verifyMemoryRow } from '../user/kit-tools/contracts.mjs';
+import { assertSafeRegularFile, formatDelivery, loadShelf, rankCards } from '../user/kit-tools/memory-core.mjs';
+import { isMemoryKilled } from '../user/kit-tools/memory-kill.mjs';
 import { rank } from '../user/kit-tools/model-table.mjs';
 import { docFreshnessDiff } from './doc-freshness.mjs';
 
@@ -314,6 +317,226 @@ function ciParity(root, given, asJson) {
 	return failed.length ? 1 : 0;
 }
 
+const RECEIPTS_MAX_BYTES = 1048576;
+
+// Before an append would near the size cap (which makes the file unreadable, a fault for every later check), the oldest
+// rows are dropped, byte for byte, so the newest rows and their signatures stay as written. The file is replaced whole.
+function compactReceipts(file, incomingBytes) {
+	let size;
+	try { size = fs.statSync(file).size; } catch (e) { if (e.code === 'ENOENT') return; throw e; }
+	if (size + incomingBytes <= RECEIPTS_MAX_BYTES * 0.75) return;
+	const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter((l) => l.trim());
+	const kept = [];
+	let total = incomingBytes;
+	for (let i = lines.length - 1; i >= 0; i -= 1) {
+		const n = Buffer.byteLength(lines[i]) + 1;
+		if (total + n > RECEIPTS_MAX_BYTES * 0.5) break;
+		kept.unshift(lines[i]);
+		total += n;
+	}
+	const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+	try {
+		fs.writeFileSync(tmp, kept.length ? `${kept.join('\n')}\n` : '', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+		fs.renameSync(tmp, file);
+	} catch (e) {
+		try { fs.unlinkSync(tmp); } catch { /* no temp file was made */ }
+		throw e;
+	}
+}
+
+function resolveTrustedBase(root, baseRef) {
+	if (/^[0-9a-f]{40}$/i.test(String(baseRef || ''))) return String(baseRef);
+	if (baseRef) {
+		const r = read(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${baseRef}^{commit}`]);
+		if (r.status === 0 && /^[0-9a-f]{40}$/i.test(r.stdout.trim())) return r.stdout.trim();
+		return null;
+	}
+	const sym = read(root, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']);
+	const candidates = [];
+	if (sym.status === 0 && sym.stdout.trim()) candidates.push(sym.stdout.trim());
+	candidates.push('origin/main', 'origin/master', 'main', 'master');
+	for (const ref of candidates) {
+		const r = read(root, ['merge-base', 'HEAD', ref]);
+		const sha = r.status === 0 ? r.stdout.trim() : '';
+		if (/^[0-9a-f]{40}$/i.test(sha)) return sha;
+	}
+	return null;
+}
+
+function readReceiptsFile(commonDir) {
+	const dir = path.join(path.resolve(commonDir), 'kit-memory');
+	if (hasSymlinkAncestor(dir, commonDir)) {
+		return { ok: false, hookFault: true, error: `kit-memory traverses symlink/junction: ${dir}`, rows: [] };
+	}
+	const file = path.join(dir, 'receipts.jsonl');
+	try {
+		const st = assertSafeRegularFile(file, { maxBytes: RECEIPTS_MAX_BYTES, stopAt: commonDir });
+		if (!st) return { ok: true, hookFault: false, file, rows: [] };
+	} catch (err) {
+		return { ok: false, hookFault: true, file, error: String((err && err.message) || err), rows: [] };
+	}
+	let raw;
+	try {
+		raw = fs.readFileSync(file, 'utf8');
+	} catch (err) {
+		return { ok: false, hookFault: true, file, error: String((err && err.message) || err), rows: [] };
+	}
+	const rows = [];
+	for (const line of raw.split(/\r?\n/)) {
+		if (!line.trim()) continue;
+		let parsed;
+		try {
+			parsed = JSON.parse(line);
+		} catch {
+			return { ok: false, hookFault: true, file, error: 'corrupt JSONL line in receipts.jsonl', rows: [] };
+		}
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+			return { ok: false, hookFault: true, file, error: 'non-object row in receipts.jsonl', rows: [] };
+		}
+		rows.push(parsed);
+	}
+	return { ok: true, hookFault: false, file, rows };
+}
+
+/**
+ * S5 CI Q(u) re-verification of <commonDir>/kit-memory/receipts.jsonl.
+ * When local red-run.key is present (or requireKey is true), every row's HMAC is verified fail-closed (exitCode 2).
+ * In CI without a local red-run.key and requireKey=false, schema/shape validation runs and hmacVerified is false.
+ */
+export function verifyQualityReceipts(root, { claudeHome = null, requireKey = false } = {}) {
+	const common = checkCommonDir(root);
+	if (!common.ok) return { ok: false, exitCode: 2, hookFault: true, checked: 0, hmacVerified: false, errors: common.errors };
+	const loaded = readReceiptsFile(common.commonDir);
+	if (!loaded.ok) return { ok: false, exitCode: 2, hookFault: true, checked: 0, hmacVerified: false, errors: [loaded.error] };
+	const key = readRedRunKey([root, common.commonDir], { claudeHome: claudeHome || undefined });
+	if (requireKey && loaded.rows.length > 0 && !key) {
+		return { ok: false, exitCode: 2, hookFault: true, checked: loaded.rows.length, hmacVerified: false, errors: ['red-run.key missing; cannot verify receipt HMACs'] };
+	}
+	const errors = [];
+	for (let i = 0; i < loaded.rows.length; i += 1) {
+		const row = loaded.rows[i];
+		const shape = validateMemoryOutcomeRow(row);
+		if (!shape.ok) {
+			errors.push(`row ${i}: ${shape.errors.join('; ')}`);
+			continue;
+		}
+		if (key) {
+			if (!row.hmac || !verifyMemoryRow(row, key)) {
+				errors.push(`row ${i}: hmac verification failed`);
+			}
+		}
+	}
+	if (errors.length > 0) return { ok: false, exitCode: 2, hookFault: true, checked: loaded.rows.length, hmacVerified: Boolean(key), errors };
+	return { ok: true, exitCode: 0, hookFault: false, checked: loaded.rows.length, hmacVerified: Boolean(key), errors: [] };
+}
+
+/** Ring 3 1-process pre-commit memory check & --no-verify CI backstop. */
+export function memoryPreCommitCheck({ root, baseSha = null, staged = true, ack = [], claudeHome = null, sessionId = 'pre-commit' } = {}) {
+	try {
+		if (isMemoryKilled({ repoRoot: root, claudeHome })) {
+			return { ok: true, killed: true, exitCode: 0, hookFault: false, bytes: 0, text: '', matched: [], late: false };
+		}
+		const common = checkCommonDir(root);
+		if (!common.ok) {
+			return { ok: false, killed: false, exitCode: 2, hookFault: true, bytes: 0, text: '', matched: [], late: false, error: common.errors.join('; ') };
+		}
+		const loaded = readReceiptsFile(common.commonDir);
+		if (!loaded.ok) {
+			return { ok: false, killed: false, exitCode: 2, hookFault: true, bytes: 0, text: '', matched: [], late: false, error: loaded.error };
+		}
+		const resolvedBase = resolveTrustedBase(root, baseSha);
+		if (!resolvedBase) {
+			if (baseSha || !staged) {
+				return { ok: false, killed: false, exitCode: 2, hookFault: true, bytes: 0, text: '', matched: [], late: false, error: 'trusted base commit could not be resolved' };
+			}
+			return { ok: true, killed: false, exitCode: 0, hookFault: false, bytes: 0, text: '', matched: [], late: false };
+		}
+		const diffArgs = staged
+			? ['diff', '--cached', '--name-only', '--diff-filter=ACMR']
+			: ['diff', '--name-only', '--diff-filter=ACMR', `${resolvedBase}...HEAD`];
+		const diffRes = read(root, [...diffArgs, '-z']);
+		if (diffRes.status !== 0) {
+			return { ok: false, killed: false, exitCode: 2, hookFault: true, bytes: 0, text: '', matched: [], late: false, error: String(diffRes.stderr || 'git diff failed').trim() };
+		}
+		const files = diffRes.stdout.split('\0').filter(Boolean);
+		if (files.length === 0) {
+			return { ok: true, killed: false, exitCode: 0, hookFault: false, bytes: 0, text: '', matched: [], late: false };
+		}
+		const shelf = loadShelf({ repoRoot: root, commonDir: common.commonDir, baseSha: resolvedBase });
+		const trapsOnly = shelf.cards.filter((c) => c && c.kind === 'trap');
+		const ranked = rankCards(trapsOnly, { files });
+		if (ranked.length === 0) {
+			return { ok: true, killed: false, exitCode: 0, hookFault: false, bytes: 0, text: '', matched: [], late: false };
+		}
+		const delivery = formatDelivery(ranked, { stage: 'preCommit' });
+		// One listing of the index (or of HEAD) gives every blob id at once; a per-file lookup would spawn git once per file.
+		const listing = staged ? read(root, ['ls-files', '--stage', '-z']) : read(root, ['ls-tree', '-r', '-z', '--full-tree', 'HEAD']);
+		if (listing.status !== 0) {
+			return { ok: false, killed: false, exitCode: 2, hookFault: true, bytes: 0, text: '', matched: [], late: false, error: String(listing.stderr || 'git blob listing failed').trim() };
+		}
+		const wanted = new Set(files);
+		const blobMap = {};
+		for (const entry of listing.stdout.split('\0')) {
+			const m = staged ? /^\d+ ([0-9a-f]+) 0\t([\s\S]+)$/.exec(entry) : /^\d+ \w+ ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
+			if (m && wanted.has(m[2])) blobMap[m[2]] = m[1];
+		}
+		const blobRaw = Object.keys(blobMap).sort().map((f) => `${f}:${blobMap[f]}`).join('\n');
+		const blobHash = crypto.createHash('sha256').update(blobRaw).digest('hex');
+		const ackSet = new Set((Array.isArray(ack) ? ack : []).map((s) => String(s).trim()).filter(Boolean));
+		const matched = ranked.map((r) => ({ id: r.card.id, sev: r.card.sev ?? 1, score: r.score }));
+
+		// Inspect existing receipts for current blob acks vs stale prior blob acks (late:true). With the signing key here, an
+		// ack row that is malformed or whose HMAC does not verify is a forgery: the check fails closed (exit 2).
+		const key = readRedRunKey([root, common.commonDir], { claudeHome: claudeHome || undefined });
+		const ackedForBlob = new Set();
+		const ackedPriorBlob = new Set();
+		for (let i = 0; i < loaded.rows.length; i += 1) {
+			const row = loaded.rows[i];
+			if (row.kind !== 'mem:ack') continue;
+			if (key) {
+				const shape = validateMemoryOutcomeRow(row);
+				if (!shape.ok || !verifyMemoryRow(row, key)) {
+					return { ok: false, killed: false, exitCode: 2, hookFault: true, bytes: 0, text: '', matched: [], late: false, error: `receipts.jsonl row ${i}: mem:ack row failed verification${shape.ok ? ' (hmac)' : `: ${shape.errors.join('; ')}`}` };
+				}
+			}
+			if (typeof row.cardId !== 'string') continue;
+			if (row.outcome === blobHash) ackedForBlob.add(row.cardId);
+			else ackedPriorBlob.add(row.cardId);
+		}
+		let late = false;
+		const memDir = path.join(path.resolve(common.commonDir), 'kit-memory');
+		const receiptsPath = path.join(memDir, 'receipts.jsonl');
+		const unacked = [];
+		for (const m of matched) {
+			if (ackedForBlob.has(m.id)) continue;
+			if (ackSet.has(m.id)) {
+				fs.mkdirSync(memDir, { recursive: true });
+				const baseRow = {
+					at: new Date().toISOString(),
+					kind: 'mem:ack',
+					sessionId: String(sessionId || 'pre-commit').slice(0, 48),
+					cardId: m.id,
+					stage: staged ? 'preCommit' : 'backstop',
+					outcome: blobHash,
+					bytes: delivery.bytes,
+				};
+				const row = key ? signMemoryRow(baseRow, key, 'k1') : baseRow;
+				const rowLine = `${JSON.stringify(row)}\n`;
+				compactReceipts(receiptsPath, Buffer.byteLength(rowLine));
+				fs.appendFileSync(receiptsPath, rowLine, { encoding: 'utf8', mode: 0o600 });
+				ackedForBlob.add(m.id);
+				continue;
+			}
+			if (ackedPriorBlob.has(m.id)) late = true;
+			if (m.sev >= 5) unacked.push(m);
+		}
+		const exitCode = unacked.length > 0 ? 1 : 0;
+		return { ok: exitCode === 0, killed: false, exitCode, hookFault: false, bytes: delivery.bytes, text: delivery.text, matched, unacked, late };
+	} catch (err) {
+		return { ok: false, killed: false, exitCode: 2, hookFault: true, bytes: 0, text: '', matched: [], late: false, error: String((err && err.message) || err) };
+	}
+}
+
 function main(args) {
 	const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 	const asJson = args.includes('--json');
@@ -344,6 +567,25 @@ function main(args) {
 			console.log(`doc-freshness (${out.mode}): ${out.exitCode ? `FAULT ${out.code}` : `${out.warnings.length} warning(s)`}`);
 		}
 		return out.exitCode;
+	}
+	if (args.includes('--memory-pre-commit') || args.includes('--memory-backstop')) {
+		const staged = args.includes('--staged') || args.includes('--memory-pre-commit') && !args.includes('--memory-backstop');
+		const baseArg = args.includes('--memory-backstop') ? opt('--memory-backstop') : opt('--base');
+		const acks = [];
+		for (let i = 0; i < args.length; i += 1) {
+			if (args[i] === '--ack' && args[i + 1]) acks.push(args[i + 1]);
+		}
+		const res = memoryPreCommitCheck({ root, baseSha: baseArg && !baseArg.startsWith('-') ? baseArg : null, staged, ack: acks });
+		if (asJson) console.log(JSON.stringify(res));
+		else if (res.hookFault) process.stderr.write(`memory pre-commit fault: ${res.error}\n`);
+		else if (res.exitCode === 1) process.stderr.write(`Memory pre-commit traps (re-run with --ack <id>):\n${res.text}\n`);
+		return res.exitCode;
+	}
+	if (args.includes('--verify-q')) {
+		const res = verifyQualityReceipts(root, { requireKey: args.includes('--require-key') });
+		if (asJson) console.log(JSON.stringify(res));
+		else console.log(`verify --verify-q: ${res.ok ? 'pass' : 'FAIL'} (${res.checked} receipt(s))`);
+		return res.exitCode;
 	}
 	if (args.includes('--quick')) {
 		const out = quick(root);

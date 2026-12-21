@@ -3,6 +3,7 @@
 //   node user/kit-tools/warm.mjs reset --agent <id> --role <role> --tokens <n> --reason <text> --log <file>
 // The size is read the way call-cap.cjs reads a transcript: each assistant message id once (its last line), and the last
 // message in order sets the size, as input + cache read + cache creation + output tokens.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +12,136 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const _require = createRequire(import.meta.url);
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
+export const G8_GOLDEN_LINE_SHADOW_BASENAME = 'g8-golden-line-shadow.jsonl';
+export const EVT_0401_SHADOW_BASENAME = 'evt-0401-warm-lane-shadow.jsonl';
+const WARM_SHADOW_ROW_MAX = 400;
+
+function warmShadowRedact(s, max = 64, fallback = '') {
+	const cleaned = String(s == null ? '' : s).replace(/[^\x20-\x7e]/g, ' ').replace(/\s+/g, ' ').trim();
+	return (cleaned || fallback).slice(0, max);
+}
+function warmShadowCanon(v) {
+	if (v === null || typeof v === 'boolean' || typeof v === 'string') return JSON.stringify(v);
+	if (typeof v === 'number') return Number.isFinite(v) ? JSON.stringify(v) : 'null';
+	if (Array.isArray(v)) return `[${v.map(warmShadowCanon).join(',')}]`;
+	if (v && typeof v === 'object') {
+		return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${warmShadowCanon(v[k])}`).join(',')}}`;
+	}
+	return 'null';
+}
+function ensurePlainWarmShadowDir(dir) {
+	const abs = path.resolve(dir);
+	const parsed = path.parse(abs);
+	const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+	let cur = parsed.root;
+	for (const part of parts) {
+		cur = path.join(cur, part);
+		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
+		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+		if (st) {
+			if (st.isSymbolicLink() || !st.isDirectory()) return false;
+		} else {
+			try { fs.mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
+			const post = fs.lstatSync(cur);
+			if (post.isSymbolicLink() || !post.isDirectory()) return false;
+		}
+	}
+	return true;
+}
+function isWarmShadowTestIsolated() {
+	if (process.env.NODE_TEST_CONTEXT || process.env.KIT_TEST_ARGS || process.env.KIT_TEST_RUN === '1' || process.env.NODE_ENV === 'test' || process.env.CI) return true;
+	const tmp = path.resolve(os.tmpdir()).toLowerCase();
+	const cfg = String(process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || '');
+	if (cfg && path.resolve(cfg).toLowerCase().startsWith(tmp)) return true;
+	return false;
+}
+function appendWarmShadowJsonl(file, payload, shrinkKeys = []) {
+	let fd = null;
+	try {
+		if (!ensurePlainWarmShadowDir(path.dirname(file))) return { ok: false, hookFault: true, reason: 'parent_not_plain_dir' };
+		const pre = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+		if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) {
+			return { ok: false, hookFault: true, reason: 'target_symlink_or_non_regular_or_nlink' };
+		}
+		const clean = { ...payload };
+		delete clean.evRef;
+		delete clean.rowSha256;
+		let row = null;
+		let line = '';
+		for (const cap of [48, 32, 16]) {
+			const trial = { ...clean };
+			for (const k of shrinkKeys) {
+				if (typeof trial[k] === 'string' && trial[k].length > cap) trial[k] = trial[k].slice(0, cap);
+			}
+			const digest = crypto.createHash('sha256').update(warmShadowCanon(trial)).digest('hex');
+			row = { ...trial, rowSha256: digest };
+			line = JSON.stringify(row);
+			if (Buffer.byteLength(line, 'utf8') <= WARM_SHADOW_ROW_MAX && /^[\x20-\x7e]+$/.test(line)) break;
+			row = null;
+		}
+		if (!row) return { ok: false, hookFault: true, reason: 'row_exceeds_400b_or_non_ascii' };
+		const flags = pre
+			? (fs.constants.O_APPEND | fs.constants.O_WRONLY | O_NOFOLLOW)
+			: (fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_APPEND | fs.constants.O_WRONLY | O_NOFOLLOW);
+		fd = fs.openSync(file, flags, 0o600);
+		const fst = fs.fstatSync(fd, { bigint: true });
+		if (!fst.isFile() || fst.nlink !== 1n) return { ok: false, hookFault: true, reason: 'fstat_nlink_or_non_file' };
+		if (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino)) return { ok: false, hookFault: true, reason: 'fstat_dev_ino_mismatch' };
+		if (!pre) {
+			const post = fs.lstatSync(file, { bigint: true });
+			if (post.isSymbolicLink() || post.dev !== fst.dev || post.ino !== fst.ino) return { ok: false, hookFault: true, reason: 'post_create_mismatch' };
+		}
+		fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
+		if (process.platform !== 'win32') { try { fs.chmodSync(file, 0o600); } catch { /* best-effort */ } }
+		return { ok: true, hookFault: false, file, row };
+	} catch (err) {
+		return { ok: false, hookFault: true, reason: warmShadowRedact((err && err.code) || (err && err.message) || 'write_error', 64) };
+	} finally {
+		if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+	}
+}
+export function emitG8GoldenLineShadow(record = {}, opts = {}) {
+	try {
+		const override = opts.filePath || process.env.KIT_G8_SHADOW_PATH || '';
+		if (!override && isWarmShadowTestIsolated()) return { ok: true, skipped: true, hookFault: false };
+		const file = override || path.join(os.homedir(), '.t3', 'scratch', G8_GOLDEN_LINE_SHADOW_BASENAME);
+		const payload = {
+			at: warmShadowRedact(record.at || new Date().toISOString(), 40),
+			source: warmShadowRedact(record.source || 'warm', 24, 'warm'),
+			family: warmShadowRedact(record.family || 'C1M', 16, 'C1M'),
+			state: warmShadowRedact(record.state || 'ACTIVE_BURST', 24, 'ACTIVE_BURST'),
+			ok: record.ok !== false,
+			canary: Boolean(record.canary),
+			rollbackActive: Boolean(record.rollbackActive),
+		};
+		if (Number.isFinite(Number(record.pingCount))) payload.pingCount = Math.trunc(Number(record.pingCount));
+		if (record.probe) payload.probe = warmShadowRedact(record.probe, 48);
+		return appendWarmShadowJsonl(file, payload, ['probe', 'source', 'state']);
+	} catch {
+		return { ok: false, hookFault: true, reason: 'emit_error' };
+	}
+}
+export function emitEvt0401Shadow(record = {}, opts = {}) {
+	try {
+		const override = opts.filePath || process.env.KIT_EVT_0401_SHADOW_PATH || '';
+		if (!override && isWarmShadowTestIsolated()) return { ok: true, skipped: true, hookFault: false };
+		const file = override || path.join(os.homedir(), '.t3', 'scratch', EVT_0401_SHADOW_BASENAME);
+		const payload = {
+			at: warmShadowRedact(record.at || new Date().toISOString(), 40),
+			source: warmShadowRedact(record.source || 'warm', 24, 'warm'),
+			op: warmShadowRedact(record.op || 'unknown', 24, 'unknown'),
+			ok: record.ok !== false,
+			canary: Boolean(record.canary),
+			hookFault: Boolean(record.hookFault),
+		};
+		if (record.role) payload.role = warmShadowRedact(record.role, 32);
+		if (Number.isFinite(Number(record.tokens))) payload.tokens = Math.trunc(Number(record.tokens));
+		if (record.probe) payload.probe = warmShadowRedact(record.probe, 48);
+		return appendWarmShadowJsonl(file, payload, ['probe', 'role', 'op', 'source']);
+	} catch {
+		return { ok: false, hookFault: true, reason: 'emit_error' };
+	}
+}
 
 function isAsciiBuf(buf) {
 	for (let i = 0; i < buf.length; i += 1) {
@@ -746,8 +877,30 @@ function main(argv) {
 			idleMs: nums['--idle-ms'],
 			pingsSent: nums['--pings'],
 		});
+		const exitCode = res.exitCode || (res.keeperPlan && res.keeperPlan.exitCode) || 0;
+		const hookFault = Boolean(res.hookFault || (res.keeperPlan && res.keeperPlan.hookFault));
+		try {
+			emitG8GoldenLineShadow({
+				source: 'warm',
+				family,
+				state: String((res.keeperPlan && res.keeperPlan.state) || (res.allow ? 'KEEP_ALIVE' : (res.reason || 'SKIP'))),
+				pingCount: nums['--pings'],
+				ok: !hookFault && exitCode === 0,
+				canary: false,
+				rollbackActive: Boolean(res.rollbackActive || (res.keeperPlan && res.keeperPlan.reason === 'rollback_active')),
+			});
+			emitEvt0401Shadow({
+				source: 'warm',
+				op: 'keep-alive',
+				role: get('--role') || 'builder',
+				tokens: nums['--tokens'],
+				ok: !hookFault && exitCode === 0,
+				canary: false,
+				hookFault,
+			});
+		} catch { /* fail-open shadow telemetry */ }
 		process.stdout.write(`${JSON.stringify(res)}\n`);
-		process.exitCode = res.exitCode || (res.keeperPlan && res.keeperPlan.exitCode) || 0;
+		process.exitCode = exitCode;
 		return;
 	}
 	const flags = argv[0] === 'reset' ? flagsOf(argv.slice(1)) : null;
@@ -759,6 +912,17 @@ function main(argv) {
 	}
 	const row = { kind: 'reset', agent: flags.agent, role: flags.role, tokens, reason: flags.reason, at: new Date().toISOString() };
 	fs.appendFileSync(flags.log, `${JSON.stringify(row)}\n`);
+	try {
+		emitEvt0401Shadow({
+			source: 'warm',
+			op: 'reset',
+			role: flags.role,
+			tokens,
+			ok: true,
+			canary: false,
+			hookFault: false,
+		});
+	} catch { /* fail-open shadow telemetry */ }
 	process.stdout.write(`${JSON.stringify(row)}\n`);
 }
 

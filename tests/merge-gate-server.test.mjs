@@ -287,7 +287,7 @@ test('U2 contracts.mjs adds validateRedLogRow buildSeatTuple checkCommonDir pres
 	}
 	const seat = (extra = {}) => contracts.buildSeatTuple({ provider: 'anthropic', model: 'claude-opus-5-5', reasoningOption: 'high', commitSha: sha, timestamp: '2026-12-01T00:00:00.000Z', ...extra });
 	const one = seat();
-	assert.deepEqual(Object.keys(one).sort(), ['commitSha', 'model', 'modelFamily', 'provider', 'reasoningOption', 'seatHash', 'timestamp']);
+	assert.deepEqual(Object.keys(one).sort(), ['commitSha', 'model', 'modelFamily', 'provider', 'rank', 'reasoningOption', 'seatHash', 'timestamp']);
 	assert.deepEqual([one.provider, one.model, one.modelFamily, one.reasoningOption, one.commitSha, one.timestamp], ['anthropic', 'claude-opus-5-5', 'anthropic', 'high', sha, '2026-12-01T00:00:00.000Z']);
 	assert.match(one.seatHash, /^[0-9a-f]{12,64}$/);
 	assert.equal(seat({ timestamp: '2026-12-02T00:00:00.000Z', commitSha: 'b'.repeat(40) }).seatHash, one.seatHash, 'the same seat keeps its hash');

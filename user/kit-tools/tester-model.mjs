@@ -14,7 +14,7 @@ import { filesOf } from './test-budget.mjs';
 
 // R2: the guard, hook and gate paths, one data list. A name ending in "/" matches a folder anywhere in a path, a name
 // with "*" matches a file name by glob, any other name matches a file name exactly.
-export const GUARD_PATHS = ['kit-hooks/', '.githooks/', 'guard*.cjs', 'settings.json', 'approve.mjs', 'merge-gate.mjs'];
+export const GUARD_PATHS = ['kit-hooks/', '.githooks/', 'guard*.cjs', 'settings.json', 'approve.mjs', 'merge-gate.mjs', 'memory-base.jsonl'];
 
 const DEFAULT = 'haiku';
 const SONNET = 'sonnet';

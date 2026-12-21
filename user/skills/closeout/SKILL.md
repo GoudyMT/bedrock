@@ -12,7 +12,7 @@ It starts on its own only as rule:compact-ritual says.
 
 ## Steps
 
-1. **Capture** every style, format or workflow correction from this session where it lasts (rule:compact-ritual).
+1. **Capture** every style, format or workflow correction from this session where it lasts (rule:compact-ritual). Write the session preferences as a JSON list of `{scope, trigger, action, count}` and run `node user/kit-tools/shift-left-check.mjs --audit <file.json>` to dedupe entries (a symlinked, multi-link or oversize file and any hostile entry is refused; `KIT_RULE_CUES=off` or `shiftLeft.mode: off` disables it), route portable items as review drafts (`ownerReviewRequired: true`, never autonomous rule or skill edits), and escalate any 2nd repeat to a mechanical guard (rule:correction-loop).
 2. **Run the scan** (the "Pre-Compact Scan" in [references/handoff-template.md](references/handoff-template.md)), step by step, each shown pass or fail. Its temp-file step deletes only inside the
    session's folder and lists anything else it made for the owner. Probe folders the thread made with
    `node <kit>/scripts/kit.mjs scratch new <thread> <label>` go with `scratch clean <thread>`, no ask: each to the

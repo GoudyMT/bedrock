@@ -151,6 +151,25 @@ try { ({ check: checkRecord, findingAbove, namedBy } = await import(pathToFileUR
 // The signed red-run checks; with no module the rows cannot be verified, and redLogFaults refuses them.
 let proof = null;
 try { proof = await import(pathToFileURL(kitPath('kit-tools', 'contracts.mjs')).href); } catch (e) { if (IS_MIRROR || /^K539:/.test(e?.message)) throw e; }
+let memoryCore = null;
+let memoryKill = null;
+try { memoryCore = await import(pathToFileURL(kitPath('kit-tools', 'memory-core.mjs')).href); } catch (e) { if (IS_MIRROR || /^K539:/.test(e?.message)) throw e; }
+try { memoryKill = await import(pathToFileURL(kitPath('kit-tools', 'memory-kill.mjs')).href); } catch (e) { if (IS_MIRROR || /^K539:/.test(e?.message)) throw e; }
+
+export function deliverSweepMemory({ root, commonDir, baseSha = null, files = [], claudeHome = null, seenIds = null, sessionBytesUsed = 0 } = {}) {
+	if (!memoryCore || !memoryKill || !root || !Array.isArray(files) || files.length === 0) {
+		return { text: '', bytes: 0, delivered: [] };
+	}
+	if (!/^[0-9a-f]{40}$/i.test(String(baseSha || ''))) {
+		return { text: '', bytes: 0, delivered: [] };
+	}
+	if (memoryKill.isMemoryKilled({ repoRoot: root, claudeHome })) {
+		return { text: '', bytes: 0, delivered: [] };
+	}
+	const shelf = memoryCore.loadShelf({ repoRoot: root, commonDir, baseSha });
+	const ranked = memoryCore.rankCards(shelf.cards, { files });
+	return memoryCore.formatDelivery(ranked, { stage: 'review', seenIds, sessionBytesUsed });
+}
 let appendEventBestEffort = null;
 if (!process.env.CI && !process.env.GITHUB_ACTIONS && !process.env.NODE_TEST_CONTEXT && process.env.KIT_NO_DASHBOARD !== '1') {
 	try { ({ appendEventBestEffort } = await import(pathToFileURL(kitPath('kit-tools', 'event-log.mjs')).href)); } catch { /* best-effort only */ }
@@ -596,6 +615,7 @@ function diffFacts() {
 		noHome: Boolean(want) && !home,
 		head: git('rev-parse', 'HEAD').stdout.trim(),
 		dirty,
+		all,
 		changed: all.length,
 		deps: all.filter((f) => DEP_FILE.test(f)).some((f) => depsChanged(base, f)),
 		tests: all.some((f) => TEST_FILE.test(f)),
@@ -1442,6 +1462,25 @@ function decide() {
 	// K182: the reviewer count and the dollars, said before the owner's yes and in the start notice.
 	const spendLine = ceilingUnit === 'dollars' ? `${runRoles.length} reviewers; about $${expected.toFixed(2)} at the median past pace, at most $${ceilings.reduce((t, x) => t + x, 0).toFixed(2)} (their dollar ceilings)` : null;
 	const entry = { kind: 'decision', contract: contractFile, branch: currentBranch(), hash: sha(raw), tier: c.tier, agents: runRoles.length, budget: runTotal, modifiers: Array.isArray(c.modifiers) ? c.modifiers : [], calls: runRoles.map((r) => r.calls), budgets: runBudgets, ceilings, ceilingFrom, ceilingUnit, ...(split.roleOf ? { roleOf: split.roleOf } : {}), sliceHash: sliceHash(split.roles), patches: facts ? branchPatches(facts.base) : [], models: runRoles.map(roleModel), decision: fix.length ? 'fix' : why.length ? 'owner' : 'approved', reasons: [...fix, ...why], base: facts && facts.mergeBase, lines: facts && facts.lines, roles: runRoles.map((r) => r.role || r.kind), head };
+	// The memory cards are read before the approval is logged: a tampered shelf refuses the sweep with no APPROVED row behind it.
+	let mem = null;
+	if (entry.decision === 'approved') {
+		try {
+			mem = deliverSweepMemory({
+				root: toplevel(),
+				commonDir: LOG ? path.dirname(LOG) : null,
+				baseSha: facts && facts.mergeBase,
+				files: facts && Array.isArray(facts.all) ? facts.all : [],
+			});
+		} catch (e) {
+			if (e && e.exitCode === 2 && e.hookFault) {
+				logOpen(`memory security fault: ${e.message}`);
+				console.log(`REFUSED - memory security fault: ${e.message}`);
+				return 2;
+			}
+			throw e;
+		}
+	}
 	write(entry);
 	if (fix.length) {
 		console.log('FIX THE CONTRACT - Claude\'s to fix and rerun; nothing here goes to the owner (rule:swarm-contract):');
@@ -1472,6 +1511,7 @@ function decide() {
 	console.log(notice(run, need, extras, cap, first, runBudgets, runTotal, facts, entry.hash, ceilings, ceilingFrom, ceilingUnit, spendLine));
 	console.log(`Briefs, one per role; pass each as that reviewer's prompt, as written: ${writeBriefs(run, entry.hash, ceilings, facts, ceilingUnit).join(', ')}`);
 	for (const l of carryLine) console.log(l);
+	if (mem && mem.bytes > 0) console.log(`Memory cards:\n${mem.text}`);
 	return 0;
 }
 

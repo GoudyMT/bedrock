@@ -1140,6 +1140,7 @@ test('U1 Intake #50 choice B: rec.visuals.itemIds binds a folded multi-image gal
 //   release: { brand, headline, visualCaption, items: [string], safety }
 //   metric lines carry no ASCII bars; the PR H1 of a dual body is "## <buildTitle> (v<version>)"
 test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', async (t) => {
+	assert.equal(JSON.parse(fs.readFileSync(path.resolve('kit.config.json'), 'utf8')).cardFormat, 'dual', 'kit.config.json uses cardFormat "dual" for PR Body v4');
 	assert.match(fs.readFileSync(path.resolve('scripts/build-record.mjs'), 'utf8'), /export function buildTitleFaults/);
 	const br = await import('../scripts/build-record.mjs');
 	assert.equal(br.barOf, undefined, 'barOf removed in EVT-0452');
@@ -1390,9 +1391,9 @@ test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', 
 		for (const word of ['## Upgrading & safety', 'buildTitle', 'brand']) assert.ok(rn.includes(word), `release-notes SKILL.md does not teach ${word}`);
 	});
 
-	await t.test('H9 BASE_COMPAT: kit.config.json keeps cardFormat value, changelog omits buildTitle under value, and origin/main checks pass', () => {
+	await t.test('H9 BASE_COMPAT: kit.config.json uses cardFormat dual, changelog omits buildTitle under value, and origin/main checks pass', () => {
 		const cfg = JSON.parse(fs.readFileSync(path.resolve('kit.config.json'), 'utf8'));
-		assert.equal(cfg.cardFormat, 'value', 'kit.config.json keeps cardFormat "value" for the 2.0.x -> 2.1.0 cutover');
+		assert.equal(cfg.cardFormat, 'dual', 'kit.config.json uses cardFormat "dual" for PR Body v4');
 		const rec = V4();
 		assert.equal(changelog(rec).split('\n')[0], '## 2.1.0 - Quota Freedom (2026-12-13)');
 		assert.equal(changelog(V4({ cardFormat: 'value' })).split('\n')[0], '## 2.1.0 - 2026-12-13');
