@@ -131,6 +131,8 @@
         "tests/memory-shards.test.mjs::U1 B-Offset index enforces HMAC, kitBaseSha8 naming, L1 >64 exemption, drift blob-SHA recheck, and cold archive protects live high-sev/security/decision",
         "tests/memory-curator.test.mjs::U2 curateCandidate blocks bypass, carve-out, invisible-Unicode, and prompt-injection payloads while allowing tight prohibitive rules",
         "tests/memory-pre-commit.test.mjs::memoryPreCommitCheck zero-match fast path exits 0 with 0 B and p95 <= 300ms",
+        "tests/memory-pre-commit.test.mjs::memoryPreCommitCheck fails closed exit 2 on corrupt receipts.jsonl and respects kill-switch",
+        "tests/memory-ring1.test.mjs::ci-fix deliverCiFixMemory delivers active cards <= 900 B, +0 B cold, and fails closed on kill tamper",
         "tests/approve-cleared.test.mjs::approve.mjs delivers Ring 1 memory cards for matching changed files and +0 B when cold",
         "tests/ci-fix.test.mjs::ci-fix list delivers matching Stage-1 memory cards and emits +0 B on cold miss",
         "tests/contracts.test.mjs::U1 contracts.mjs hardens readRedRunKey, exports #21 HMAC+kid shim, MemoryOutcomeRow, and buildSeatTuple rank/from",
@@ -426,7 +428,7 @@
         "owner": false,
         "text": "Pass trusted base SHA in Ring 1 callers and deliver sweep memory before approval",
         "commit": "26907634",
-        "test": "tests/memory-ring1.test.mjs::ci-fix deliverCiFixMemory delivers active cards <= 900 B, +0 B cold, and fails closed on kill tamper"
+        "test": "tests/approve-cleared.test.mjs::approve.mjs delivers Ring 1 memory cards for matching changed files and +0 B when cold"
       },
       {
         "id": "fix-B4",
@@ -436,7 +438,7 @@
         "owner": false,
         "text": "Batch git index queries in verify backstop, fail closed on forged acks, and compact receipts",
         "commit": "33be6365",
-        "test": "tests/memory-pre-commit.test.mjs::memoryPreCommitCheck fails closed exit 2 on corrupt receipts.jsonl and respects kill-switch"
+        "test": "tests/memory-pre-commit.test.mjs::memoryPreCommitCheck fails closed exit 2 on a forged, edited, unsigned, or foreign-key mem:ack row"
       },
       {
         "id": "fix-B5",
@@ -446,7 +448,7 @@
         "owner": false,
         "text": "Skip local verify in consumer hooks, skip empty stage, and pass pushed head refs to test-integrity",
         "commit": "26907634",
-        "test": "tests/memory-pre-commit.test.mjs::memoryPreCommitCheck zero-match fast path exits 0 with 0 B and p95 <= 300ms"
+        "test": "tests/test-integrity-hooks.test.mjs::ci-test-integrity twin blocks an edited test in range mode and staged mode, and ignores a shadow toggle without --hook"
       },
       {
         "id": "fix-C1",
