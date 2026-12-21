@@ -12,3 +12,6 @@ node "$scan" --staged || { echo "Commit blocked: a secret-shaped file or value i
 if [ -f scripts/comment-label-check.mjs ]; then
   node scripts/comment-label-check.mjs --staged || { echo "Commit blocked: a staged comment carries a build marker." >&2; exit 1; }
 fi
+if [ -f scripts/verify.mjs ]; then
+  node scripts/verify.mjs --memory-pre-commit --staged || exit $?
+fi

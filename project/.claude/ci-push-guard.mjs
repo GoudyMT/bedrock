@@ -6,7 +6,9 @@
 // Usage (from the pre-push hook, with its ref lines on stdin):
 //   node .claude/ci-push-guard.mjs <remote> <url> [--mode shadow]
 // Exit 0 the push may go, 1 held.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { isMain } from './cli.mjs';
@@ -18,6 +20,107 @@ const AI_MARKERS = ['AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT', 'CLAUDE_CODE_
 const GITHUB_HOSTS = new Set(['github.com', 'ssh.github.com']);
 const SLUG_RE = /^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/[A-Za-z0-9._-]+?)(?:\.git)?\/?$/;
 const AUTH_CONFIG_ERR = /\b(auth|login|logged in|token|credential|config|unauthorized|forbidden|401|403|gh_token|gh_host|gh_config_dir)\b/i;
+export const CI_PUSH_GUARD_SHADOW_BASENAME = 'ci-full-matrix-batch-shadow.jsonl';
+const CI_PUSH_SHADOW_ROW_MAX = 400;
+const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
+
+function ciPushShadowRedact(s, max = 64, fallback = '') {
+	const cleaned = String(s == null ? '' : s).replace(/[^\x20-\x7e]/g, ' ').replace(/\s+/g, ' ').trim();
+	return (cleaned || fallback).slice(0, max);
+}
+function ciPushShadowCanon(v) {
+	if (v === null || typeof v === 'boolean' || typeof v === 'string') return JSON.stringify(v);
+	if (typeof v === 'number') return Number.isFinite(v) ? JSON.stringify(v) : 'null';
+	if (Array.isArray(v)) return `[${v.map(ciPushShadowCanon).join(',')}]`;
+	if (v && typeof v === 'object') {
+		return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${ciPushShadowCanon(v[k])}`).join(',')}}`;
+	}
+	return 'null';
+}
+function ensurePlainCiPushShadowDir(dir) {
+	const abs = path.resolve(dir);
+	const parsed = path.parse(abs);
+	const parts = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+	let cur = parsed.root;
+	for (const part of parts) {
+		cur = path.join(cur, part);
+		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
+		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+		if (st) {
+			if (st.isSymbolicLink() || !st.isDirectory()) return false;
+		} else {
+			try { fs.mkdirSync(cur, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
+			const post = fs.lstatSync(cur);
+			if (post.isSymbolicLink() || !post.isDirectory()) return false;
+		}
+	}
+	return true;
+}
+function isCiPushShadowTestIsolated() {
+	if (process.env.NODE_TEST_CONTEXT || process.env.KIT_TEST_ARGS || process.env.KIT_TEST_RUN === '1' || process.env.NODE_ENV === 'test' || process.env.CI) return true;
+	const tmp = path.resolve(os.tmpdir()).toLowerCase();
+	const cfg = String(process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || '');
+	if (cfg && path.resolve(cfg).toLowerCase().startsWith(tmp)) return true;
+	return false;
+}
+export function emitCiPushGuardShadow(record = {}, opts = {}) {
+	let fd = null;
+	try {
+		const override = opts.filePath || process.env.KIT_CI_PUSH_SHADOW_PATH || '';
+		if (!override && isCiPushShadowTestIsolated()) return { ok: true, skipped: true, hookFault: false };
+		const file = override || path.join(os.homedir(), '.t3', 'scratch', CI_PUSH_GUARD_SHADOW_BASENAME);
+		if (!ensurePlainCiPushShadowDir(path.dirname(file))) return { ok: false, hookFault: true, reason: 'parent_not_plain_dir' };
+		const pre = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+		if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) {
+			return { ok: false, hookFault: true, reason: 'target_symlink_or_non_regular_or_nlink' };
+		}
+		const clean = {
+			at: ciPushShadowRedact(record.at || new Date().toISOString(), 40),
+			mode: ciPushShadowRedact(record.mode || 'enforce', 16, 'enforce'),
+			allow: Boolean(record.allow),
+			wouldBlock: Boolean(record.wouldBlock),
+			warn: Boolean(record.warn),
+			ok: record.ok !== false,
+			canary: Boolean(record.canary),
+			hookFault: Boolean(record.hookFault),
+		};
+		if (Number.isFinite(Number(record.ghCalls))) clean.ghCalls = Math.trunc(Number(record.ghCalls));
+		if (record.agentBypassBlocked) clean.agentBypassBlocked = true;
+		if (record.probe) clean.probe = ciPushShadowRedact(record.probe, 48);
+		let row = null;
+		let line = '';
+		for (const cap of [48, 32, 16]) {
+			const trial = { ...clean };
+			for (const k of ['probe', 'mode']) {
+				if (typeof trial[k] === 'string' && trial[k].length > cap) trial[k] = trial[k].slice(0, cap);
+			}
+			const digest = crypto.createHash('sha256').update(ciPushShadowCanon(trial)).digest('hex');
+			row = { ...trial, rowSha256: digest };
+			line = JSON.stringify(row);
+			if (Buffer.byteLength(line, 'utf8') <= CI_PUSH_SHADOW_ROW_MAX && /^[\x20-\x7e]+$/.test(line)) break;
+			row = null;
+		}
+		if (!row) return { ok: false, hookFault: true, reason: 'row_exceeds_400b_or_non_ascii' };
+		const flags = pre
+			? (fs.constants.O_APPEND | fs.constants.O_WRONLY | O_NOFOLLOW)
+			: (fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_APPEND | fs.constants.O_WRONLY | O_NOFOLLOW);
+		fd = fs.openSync(file, flags, 0o600);
+		const fst = fs.fstatSync(fd, { bigint: true });
+		if (!fst.isFile() || fst.nlink !== 1n) return { ok: false, hookFault: true, reason: 'fstat_nlink_or_non_file' };
+		if (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino)) return { ok: false, hookFault: true, reason: 'fstat_dev_ino_mismatch' };
+		if (!pre) {
+			const post = fs.lstatSync(file, { bigint: true });
+			if (post.isSymbolicLink() || post.dev !== fst.dev || post.ino !== fst.ino) return { ok: false, hookFault: true, reason: 'post_create_mismatch' };
+		}
+		fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
+		if (process.platform !== 'win32') { try { fs.chmodSync(file, 0o600); } catch { /* best-effort */ } }
+		return { ok: true, hookFault: false, file, row };
+	} catch (err) {
+		return { ok: false, hookFault: true, reason: ciPushShadowRedact((err && err.code) || (err && err.message) || 'write_error', 64) };
+	} finally {
+		if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+	}
+}
 
 /**
  * Normalize a GitHub remote URL (HTTPS, SSH, or SCP-like) to "owner/repo", or null for non-GitHub URLs.
@@ -142,6 +245,19 @@ function main(argv) {
 	// gh starts from node's own folder, so a gh.exe planted in the project is not the one found first on Windows.
 	const gh = (a) => spawnSync('gh', [...a, '-R', slug], { cwd: path.dirname(process.execPath), env: ghEnv, encoding: 'utf8', timeout: 20000, maxBuffer: 8 * 1024 * 1024 });
 	const res = evaluatePushGuard({ refUpdates, gh, env: process.env, isTTY: Boolean(process.stderr.isTTY || process.stdout.isTTY), mode });
+	try {
+		emitCiPushGuardShadow({
+			mode: mode || 'enforce',
+			allow: Boolean(res.allow),
+			wouldBlock: !res.allow || (mode === 'shadow' && Boolean(res.warn) && String(res.reason || '').startsWith('shadow:')),
+			warn: Boolean(res.warn),
+			ghCalls: res.ghCalls,
+			agentBypassBlocked: Boolean(res.agentBypassBlocked),
+			ok: true,
+			canary: false,
+			hookFault: false,
+		});
+	} catch { /* fail-open shadow telemetry */ }
 	if (!res.allow) {
 		process.stderr.write(`Push blocked: ${res.reason}.\n`);
 		return 1;

@@ -721,6 +721,14 @@ EOF
     fi
   fi
 fi
+if [ "$has_base_integrity" = 1 ] && is_sha40 "$base_sha" &&
+  printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then
+  ci_ti="$(dirname "$0")/../.claude/ci-test-integrity.mjs"
+  if [ -f "$ci_ti" ]; then
+    snag_stage="test-integrity"
+    node "$ci_ti" "$base_sha" --hook || { echo "Push blocked: test integrity check failed (node .claude/ci-test-integrity.mjs $base_sha). Fix or reword to retest:, then push." >&2; exit 1; }
+  fi
+fi
 retests=""
 if [ "$has_base_integrity" = 1 ]; then
   held=$(printf '%s\n' "$refs" | node "$scan_tests" "$2" --protected); scan_rc=$?

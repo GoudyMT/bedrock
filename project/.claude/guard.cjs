@@ -680,6 +680,18 @@ function checkPlatformControls(called, input, out) {
 
 // The contract's answer in the hook shape; each hold writes its row to the open log, naming the held file.
 const CONTRACT_SENSITIVE_RE = /\bkit-(?:red-runs(?:\.jsonl)?|handback-reds(?:\.jsonl)?|unit-close(?:\.jsonl)?|planted-runs(?:\.jsonl)?|unit-locks|red-[a-z0-9_.-]+)\b/i;
+const MEMORY_TELEMETRY_FENCE_RE = /(?:^|[\\/\s'"<>;&|()`])(?:\.git[\\/])?(?:kit-events\.jsonl|kit-agent-model\.log|kit-memory[\\/][^\\/\s'"<>;&|()`]+\.jsonl)(?:$|[\\/\s'"<>;&|()`])/i;
+function isTelemetryMemoryWrite(call) {
+	if (!call) return false;
+	const t = String(call.tool_name || '');
+	const ci = call.tool_input || {};
+	if (WRITES.includes(t)) return MEMORY_TELEMETRY_FENCE_RE.test(String(ci.file_path || ci.notebook_path || ci.TargetFile || ci.Path || ''));
+	if (SHELLS.includes(t)) {
+		const cmd = String(ci.command ?? '');
+		return (MEMORY_TELEMETRY_FENCE_RE.test(cmd) || MEMORY_TELEMETRY_FENCE_RE.test(foldedCommand(cmd))) && !isPlainShellRead(cmd, t);
+	}
+	return false;
+}
 function isSensitiveContractWrite(call) {
 	if (!call) return false;
 	const t = String(call.tool_name || '');
@@ -748,6 +760,9 @@ function answers(called) {
 		out.push(['guard-read.cjs', refuse(`Held: the kit guard guard-read.cjs could not run (${String(e && e.message).slice(0, 120)}). The owner reinstalls the kit with install project.`)]);
 	}
 	checkPlatformControls(called, input, out);
+	if (isTelemetryMemoryWrite(input) || isTelemetryMemoryWrite(called)) {
+		out.push(['guard.cjs', refuse('Never by a tool: kit telemetry and memory logs cannot be modified directly.')]);
+	}
 	if (empty) out.push(['guard.cjs', refuse('Held: this agent call or message sends no text, so the kit cannot check what it hands on. Put the words in its prompt or message.')]);
 	// K284: a tool that acts outside this machine waits for the owner's yes, as an outward shell command does. Each such
 	// name holds an underscore, so no other call loads the reader for it.

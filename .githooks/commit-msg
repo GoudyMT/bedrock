@@ -13,7 +13,13 @@ if [ -f "$lane_ctl" ]; then
 else
 	lane=0
 fi
-[ "$who" -eq 0 ] && [ "$what" -eq 0 ] && [ "$lane" -eq 0 ]; rc=$?
+ti="$(dirname "$0")/../scripts/test-integrity.mjs"
+if [ -f "$ti" ]; then
+	node "$ti" --staged "$1"; integrity=$?
+else
+	integrity=0
+fi
+[ "$who" -eq 0 ] && [ "$what" -eq 0 ] && [ "$lane" -eq 0 ] && [ "$integrity" -eq 0 ]; rc=$?
 if [ -z "$CI$GITHUB_ACTIONS$NODE_TEST_CONTEXT" ] && [ "$KIT_NO_DASHBOARD" != "1" ]; then
 	el="$(dirname "$0")/../user/kit-tools/event-log.mjs"
 	[ -f "$el" ] || el="${KIT_CLAUDE_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}/kit-tools/event-log.mjs"

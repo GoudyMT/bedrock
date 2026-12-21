@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readFileSync, writeSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import safeSpawn from './safe-spawn.cjs';
 import { carriesPhrase } from './canary-phrase.mjs';
@@ -170,7 +170,8 @@ function v4RollbackState(repoRoot) {
 
 const rawCliArgs = process.argv.slice(2);
 const v4EnforceFlag = rawCliArgs.includes('--v4-enforce') || PR_BODY_V4_GATE_MODE === 'enforce';
-const [file, title, number] = rawCliArgs.filter((a) => a !== '--v4-enforce');
+const opticalLensEnforceFlag = rawCliArgs.includes('--optical-lens-enforce');
+const [file, title, number] = rawCliArgs.filter((a) => a !== '--v4-enforce' && a !== '--optical-lens-enforce');
 // The squash subject on main is the title plus " (#n)": with no number yet, room is kept for four digits (K16).
 const squash = title.length + (/^\d+$/.test(number || '') ? number.length + 4 : 8);
 
@@ -326,7 +327,31 @@ const pageLines = shownBody.page.map((l) => entities(l));
 const DUAL_MARK = /\*\*\s*(end human review|start agent review)\s*\*\*|<summary>\s*catch-up record\b/i;
 const DUAL = pageLines.some((l) => DUAL_MARK.test(l.replace(/(`+)[^`]*?\1/g, ' ')));
 let repoVersion = '';
-try { repoVersion = readFileSync(path.join(root, 'VERSION'), 'utf8').trim(); } catch { /* no VERSION */ }
+let versionFault = null;
+try {
+	repoVersion = readFileSync(path.join(root, 'VERSION'), 'utf8').trim();
+} catch (e) {
+	if (e && e.code !== 'ENOENT') versionFault = `hookFault: cannot read VERSION (${e.code || e.message})`;
+}
+let rootCfgFormat = undefined;
+let rootCfgFault = null;
+try {
+	const rawCfg = readFileSync(path.join(root, 'kit.config.json'), 'utf8');
+	const parsedCfg = JSON.parse(rawCfg);
+	if (!parsedCfg || typeof parsedCfg !== 'object' || Array.isArray(parsedCfg)) rootCfgFault = 'hookFault: kit.config.json is not an object';
+	else rootCfgFormat = parsedCfg.cardFormat;
+} catch (e) {
+	if (e && e.code !== 'ENOENT') rootCfgFault = `hookFault: unreadable or corrupt kit.config.json (${e.code || e.message})`;
+}
+if (versionFault) row('VERSION file is readable', false, versionFault);
+if (rootCfgFault) row('kit.config.json is valid JSON', false, rootCfgFault);
+const h1VerEarly = /^## [^\n]+ \(v(\d+\.\d+\.\d+)\)$/.exec(written.split('\n')[0] || '');
+const gateVer234 = semverAtLeast(repoVersion, [2, 3, 4]) || semverAtLeast(h1VerEarly && h1VerEarly[1], [2, 3, 4]);
+const effectiveVer = (semverAtLeast(repoVersion, [2, 3, 4]) ? repoVersion : (h1VerEarly && h1VerEarly[1])) || repoVersion;
+const isLeanBody = written.includes('<!-- pr-body:lean-v4 -->');
+if (!isLeanBody && gateVer234 && rootCfgFormat !== 'value' && !DUAL) {
+	row('PR Body v4 dual card required for >= 2.3.4', false, `body uses legacy Value Card for v${effectiveVer} (set kit.config.json cardFormat "value" to opt out)`);
+}
 let record = null;
 if (/^[\w.+-]+$/.test(repoVersion)) {
 	try { record = JSON.parse(readFileSync(path.join(root, 'docs', 'builds', `${repoVersion}.json`), 'utf8')); } catch { /* no record */ }
@@ -784,6 +809,60 @@ if (DUAL) {
 			}
 		}
 	}
+}
+
+// Optical lens precision compound trigger + catch-all comment + owner rollback (.kit/optical-lens-rollback.json).
+const OPTICAL_LENS_TRIGGER_RE = /\b(?:recall\s+gate|recall\s+wall-?clock|model\s+downshift|shadow\s+concurrency|optical\s+lens|pr-optical-lens)\b/i;
+const OPTICAL_LENS_CATCHALL_RE = /<!--\s*optical-lens:\s*required\s*-->/i;
+function opticalLensRolledBack(repoRoot) {
+	try {
+		const rb = path.join(repoRoot, '.kit', 'optical-lens-rollback.json');
+		const st = lstatSync(rb, { throwIfNoEntry: false });
+		if (!st || st.isSymbolicLink() || !st.isFile() || st.size > 4096) return false;
+		const parsed = JSON.parse(readFileSync(rb, 'utf8'));
+		return Boolean(parsed && parsed.rollback === true);
+	} catch {
+		return false;
+	}
+}
+function emitAuditShadow(shadowName, envKey, payload) {
+	try {
+		const override = process.env[envKey] || '';
+		if (process.env.NODE_TEST_CONTEXT && !override) return;
+		let file = override;
+		if (!file) {
+			const common = safeSpawn.gitRead(root, ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
+			if (!common || common.status !== 0 || !String(common.stdout || '').trim()) return;
+			const dir = path.join(path.resolve(root, common.stdout.trim()), 'shadow');
+			mkdirSync(dir, { recursive: true });
+			file = path.join(dir, `${shadowName}.jsonl`);
+		}
+		const pre = lstatSync(file, { throwIfNoEntry: false });
+		if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1)) return;
+		const baseRow = { shadow: shadowName, at: new Date().toISOString(), rollbackLatchPath: null, ...payload };
+		const rowSha256 = crypto.createHash('sha256').update(JSON.stringify(baseRow)).digest('hex');
+		const line = JSON.stringify({ ...baseRow, rowSha256 });
+		if (Buffer.byteLength(line, 'utf8') > 400 || /[^\x20-\x7e]/.test(line)) return;
+		appendFileSync(file, `${line}\n`, { encoding: 'utf8', mode: 0o600 });
+	} catch { /* fail-open shadow telemetry */ }
+}
+
+if (!opticalLensRolledBack(root) && (OPTICAL_LENS_TRIGGER_RE.test(`${title}\n${written}`) || OPTICAL_LENS_CATCHALL_RE.test(written))) {
+	const lensFaults = [];
+	if (/```mermaid\b/i.test(written)) lensFaults.push('Mermaid diagram banned in GitHub PR optical lens (use commit-pinned .svg)');
+	if (/<script\b/i.test(written)) lensFaults.push('HTML/JS script tag banned in GitHub PR optical lens');
+	for (const ln of written.split('\n')) {
+		if (/^\|/.test(ln.trim()) && /\bC\s*(?:>=?\s*(?:8|12|16|32)|=\s*(?:8|12|16|32))\b/i.test(ln) && /\[CP\]/.test(ln)) {
+			lensFaults.push('unverified tier (C>=8) must carry [A], never [CP]');
+		}
+	}
+	const lensOk = lensFaults.length === 0;
+	if (opticalLensEnforceFlag) row('PR optical lens checks', lensOk, lensFaults.join('; ') || 'ok');
+	else rows.push({ name: 'PR optical lens checks', ok: true, shadow: !lensOk, detail: lensFaults.join('; ') || 'ok' });
+	emitAuditShadow('shadow-intake-153-pr-optical-lens', 'KIT_OPTICAL_LENS_SHADOW', { ok: lensOk, faults: lensFaults.length });
+}
+if (!isLeanBody && gateVer234) {
+	emitAuditShadow('shadow-intake-149-dual-card-gate', 'KIT_DUAL_CARD_SHADOW', { ok: DUAL || rootCfgFormat === 'value', dual: DUAL });
 }
 
 // The agents' confirmation phrase never goes out (rule:agent-canary).

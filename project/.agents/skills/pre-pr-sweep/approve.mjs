@@ -151,6 +151,25 @@ try { ({ check: checkRecord, findingAbove, namedBy } = await import(pathToFileUR
 // The signed red-run checks; with no module the rows cannot be verified, and redLogFaults refuses them.
 let proof = null;
 try { proof = await import(pathToFileURL(kitPath('kit-tools', 'contracts.mjs')).href); } catch (e) { if (IS_MIRROR || /^K539:/.test(e?.message)) throw e; }
+let memoryCore = null;
+let memoryKill = null;
+try { memoryCore = await import(pathToFileURL(kitPath('kit-tools', 'memory-core.mjs')).href); } catch (e) { if (IS_MIRROR || /^K539:/.test(e?.message)) throw e; }
+try { memoryKill = await import(pathToFileURL(kitPath('kit-tools', 'memory-kill.mjs')).href); } catch (e) { if (IS_MIRROR || /^K539:/.test(e?.message)) throw e; }
+
+export function deliverSweepMemory({ root, commonDir, baseSha = null, files = [], claudeHome = null, seenIds = null, sessionBytesUsed = 0 } = {}) {
+	if (!memoryCore || !memoryKill || !root || !Array.isArray(files) || files.length === 0) {
+		return { text: '', bytes: 0, delivered: [] };
+	}
+	if (!/^[0-9a-f]{40}$/i.test(String(baseSha || ''))) {
+		return { text: '', bytes: 0, delivered: [] };
+	}
+	if (memoryKill.isMemoryKilled({ repoRoot: root, claudeHome })) {
+		return { text: '', bytes: 0, delivered: [] };
+	}
+	const shelf = memoryCore.loadShelf({ repoRoot: root, commonDir, baseSha });
+	const ranked = memoryCore.rankCards(shelf.cards, { files });
+	return memoryCore.formatDelivery(ranked, { stage: 'review', seenIds, sessionBytesUsed });
+}
 let appendEventBestEffort = null;
 if (!process.env.CI && !process.env.GITHUB_ACTIONS && !process.env.NODE_TEST_CONTEXT && process.env.KIT_NO_DASHBOARD !== '1') {
 	try { ({ appendEventBestEffort } = await import(pathToFileURL(kitPath('kit-tools', 'event-log.mjs')).href)); } catch { /* best-effort only */ }
@@ -596,6 +615,7 @@ function diffFacts() {
 		noHome: Boolean(want) && !home,
 		head: git('rev-parse', 'HEAD').stdout.trim(),
 		dirty,
+		all,
 		changed: all.length,
 		deps: all.filter((f) => DEP_FILE.test(f)).some((f) => depsChanged(base, f)),
 		tests: all.some((f) => TEST_FILE.test(f)),
@@ -1472,6 +1492,22 @@ function decide() {
 	console.log(notice(run, need, extras, cap, first, runBudgets, runTotal, facts, entry.hash, ceilings, ceilingFrom, ceilingUnit, spendLine));
 	console.log(`Briefs, one per role; pass each as that reviewer's prompt, as written: ${writeBriefs(run, entry.hash, ceilings, facts, ceilingUnit).join(', ')}`);
 	for (const l of carryLine) console.log(l);
+	try {
+		const mem = deliverSweepMemory({
+			root: toplevel(),
+			commonDir: LOG ? path.dirname(LOG) : null,
+			baseSha: facts && facts.mergeBase,
+			files: facts && Array.isArray(facts.all) ? facts.all : [],
+		});
+		if (mem.bytes > 0) console.log(`Memory cards:\n${mem.text}`);
+	} catch (e) {
+		if (e && e.exitCode === 2 && e.hookFault) {
+			logOpen(`memory security fault: ${e.message}`);
+			console.log(`REFUSED - memory security fault: ${e.message}`);
+			return 2;
+		}
+		throw e;
+	}
 	return 0;
 }
 
