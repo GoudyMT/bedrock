@@ -14,11 +14,13 @@ const callCap = require('../user/kit-hooks/call-cap.cjs');
 
 kitTemp.sessionRoot();
 
+// why: catches regression in harness-signals shadow basename matches registry contract in both worker and call-cap
 test('harness-signals shadow basename matches registry contract in both worker and call-cap', () => {
 	assert.equal(HARNESS_SIGNALS_SHADOW_BASENAME, 'harness-signals-shadow.jsonl');
 	assert.equal(callCap.HARNESS_SIGNALS_SHADOW_BASENAME, 'harness-signals-shadow.jsonl');
 });
 
+// why: catches regression in worker and call-cap emit pure-ASCII <=400B rows with rowSha256 and 0 evRef
 test('worker and call-cap emit pure-ASCII <=400B rows with rowSha256 and 0 evRef', () => {
 	const dir = kitTemp.makeTemp('u12-harness-shadow-');
 	const logFile = path.join(dir, 'harness-signals-shadow.jsonl');
@@ -62,6 +64,7 @@ test('worker and call-cap emit pure-ASCII <=400B rows with rowSha256 and 0 evRef
 	}
 });
 
+// why: catches regression in harness-signals emitters reject hardlinks and isolate test runs without override
 test('harness-signals emitters reject hardlinks and isolate test runs without override', () => {
 	const dir = kitTemp.makeTemp('u12-harness-hardlink-');
 	const target = path.join(dir, 'target.jsonl');

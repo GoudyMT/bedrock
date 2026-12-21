@@ -16,11 +16,13 @@ import {
 
 kitTemp.sessionRoot();
 
+// why: catches regression in g8-golden-line shadow basename matches registry contract in cache-keeper and warm
 test('g8-golden-line shadow basename matches registry contract in cache-keeper and warm', () => {
 	assert.equal(G8_GOLDEN_LINE_SHADOW_BASENAME, 'g8-golden-line-shadow.jsonl');
 	assert.equal(WARM_G8_BASENAME, 'g8-golden-line-shadow.jsonl');
 });
 
+// why: catches regression in cache-keeper and warm emit pure-ASCII <=400B rows with rowSha256 and 0 evRef
 test('cache-keeper and warm emit pure-ASCII <=400B rows with rowSha256 and 0 evRef', () => {
 	const dir = kitTemp.makeTemp('u12-g8-shadow-');
 	const logFile = path.join(dir, 'g8-golden-line-shadow.jsonl');
@@ -67,6 +69,7 @@ test('cache-keeper and warm emit pure-ASCII <=400B rows with rowSha256 and 0 evR
 	}
 });
 
+// why: catches regression in g8-golden-line emitters reject hardlinks and isolate default test runs
 test('g8-golden-line emitters reject hardlinks and isolate default test runs', () => {
 	const dir = kitTemp.makeTemp('u12-g8-hardlink-');
 	const target = path.join(dir, 'target.jsonl');

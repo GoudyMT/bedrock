@@ -15,11 +15,13 @@ import {
 
 kitTemp.sessionRoot();
 
+// why: catches regression in evt-0401-warm-lane shadow basename matches registry contract in lane-ctl and warm
 test('evt-0401-warm-lane shadow basename matches registry contract in lane-ctl and warm', () => {
 	assert.equal(EVT_0401_SHADOW_BASENAME, 'evt-0401-warm-lane-shadow.jsonl');
 	assert.equal(WARM_EVT_0401_BASENAME, 'evt-0401-warm-lane-shadow.jsonl');
 });
 
+// why: catches regression in lane-ctl and warm emit pure-ASCII <=400B rows with rowSha256 and 0 evRef
 test('lane-ctl and warm emit pure-ASCII <=400B rows with rowSha256 and 0 evRef', () => {
 	const dir = kitTemp.makeTemp('u12-evt0401-shadow-');
 	const logFile = path.join(dir, 'evt-0401-warm-lane-shadow.jsonl');
@@ -80,6 +82,7 @@ test('lane-ctl and warm emit pure-ASCII <=400B rows with rowSha256 and 0 evRef',
 	}
 });
 
+// why: catches regression in evt-0401 emitters reject hardlinks and isolate default test runs
 test('evt-0401 emitters reject hardlinks and isolate default test runs', () => {
 	const dir = kitTemp.makeTemp('u12-evt0401-hardlink-');
 	const target = path.join(dir, 'target.jsonl');

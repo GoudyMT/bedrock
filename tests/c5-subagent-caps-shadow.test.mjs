@@ -10,10 +10,12 @@ const callCap = require('../user/kit-hooks/call-cap.cjs');
 
 kitTemp.sessionRoot();
 
+// why: catches regression in c5-subagent-caps shadow basename matches registry contract
 test('c5-subagent-caps shadow basename matches registry contract', () => {
 	assert.equal(callCap.C5_SUBAGENT_CAPS_SHADOW_BASENAME, 'c5-subagent-caps-shadow.jsonl');
 });
 
+// why: catches regression in emitC5SubagentCapsShadow writes pure-ASCII <=400B rows with rowSha256 and 0 evRef
 test('emitC5SubagentCapsShadow writes pure-ASCII <=400B rows with rowSha256 and 0 evRef', () => {
 	const dir = kitTemp.makeTemp('u12-c5-shadow-');
 	const logFile = path.join(dir, 'c5-subagent-caps-shadow.jsonl');
@@ -45,6 +47,7 @@ test('emitC5SubagentCapsShadow writes pure-ASCII <=400B rows with rowSha256 and 
 	assert.equal('evRef' in row, false);
 });
 
+// why: catches regression in emitC5SubagentCapsShadow rejects hardlinks and isolates default test runs
 test('emitC5SubagentCapsShadow rejects hardlinks and isolates default test runs', () => {
 	const dir = kitTemp.makeTemp('u12-c5-hardlink-');
 	const target = path.join(dir, 'target.jsonl');
