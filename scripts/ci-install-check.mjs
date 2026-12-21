@@ -138,7 +138,7 @@ function main(argv) {
 	// Install parity (v2.0.0): the owner-tap tool lands in the Claude folder; the retired shell start script does not.
 	say(fs.existsSync(path.join(home, 'kit-tools', 'kit-approve.cjs')), 'install user landed kit-tools/kit-approve.cjs');
 	// The guard files a hook or a git hook loads by path: missing, each fails closed or goes silent at run time.
-	for (const rel of ['kit-tools/lock-core.cjs', 'kit-tools/spof20-core.cjs', 'kit-hooks/judgment-guard.cjs', 'kit-hooks/agent-model.cjs', 'kit-hooks/test-scope.cjs', 'kit-hooks/shell-lint.cjs', 'kit-tools/judgment-guard.mjs', 'kit-tools/event-log.mjs', 'kit-tools/owner-yes.cjs', 'kit-tools/board.mjs', 'kit-tools/memory-core.mjs', 'kit-tools/memory-kill.mjs']) {
+	for (const rel of ['kit-tools/lock-core.cjs', 'kit-tools/spof20-core.cjs', 'kit-hooks/judgment-guard.cjs', 'kit-hooks/agent-model.cjs', 'kit-hooks/edit-fence.cjs', 'kit-hooks/test-scope.cjs', 'kit-hooks/shell-lint.cjs', 'kit-tools/judgment-guard.mjs', 'kit-tools/event-log.mjs', 'kit-tools/owner-yes.cjs', 'kit-tools/board.mjs', 'kit-tools/memory-core.mjs', 'kit-tools/memory-kill.mjs', 'kit-tools/recovery-rail.mjs']) {
 		say(fs.existsSync(path.join(home, ...rel.split('/'))), `install user landed ${rel}`);
 	}
 	// Project guard parity across edits.
@@ -252,8 +252,10 @@ function main(argv) {
 			[/^cat\s+.*(?:\.credentials\.json|oauth_creds\.json|kit-recall-vault)/, /Held: host credential/, 'guard-read fences vendor credentials and recall vault files (by design)'],
 			// snag-gate: cross-worktree worktree add or clone while an armed snag is open is held by design.
 			[/^git\s+(?:worktree\s+add|clone)\b/, /Held: .*[Ss]nag|SNAG GATE BLOCK/, 'snag-gate holds cross-worktree work while an armed snag is open (by design)'],
-			// test-scope: wide or unresolved local node --test runs are held until scoped to changed test files (v2.3.2 parity).
+			// test-scope: wide or unresolved local node --test runs are held until scoped to changed test files or Top-2 --test-name-pattern recovery rail (v2.4.1 parity).
 			[/\bnode\b[^\n]*--test\b/, /Owner's yes needed: a local test run|Held: .*test-scope/, 'test-scope holds wide or unresolved local test runs until scoped (by design)'],
+			// edit-fence: direct writes to kit-memory/, scratch/*.jsonl, lead-keys.json, rail-kill, or kit-recovery-receipt.json are fenced (CLI-only, v2.4.1 parity).
+			[/(?:kit-memory(?:[\\/]|$)|lead-keys\.json|rail-kill|kit-recovery-receipt\.json)/, /Blocked: .*kit telemetry\/memory file/, 'edit-fence holds direct writes to kit-memory, lead-keys, rail-kill, and recovery receipts (by design)'],
 			// shell-lint: only excuse when every ' | '-merged deny reason comes from shell-lint (never mask a Tier-0 denial).
 			[/./, /^Blocked \(shell-lint\):(?:(?! \| (?!Blocked \(shell-lint\):))[\s\S])*$/, 'shell-lint holds malformed shell syntax or missing relative node script paths (by design)'],
 			// agent-model: spawn-model/effort-policy guard parity across v2.3.2 edits (never holds shell PASS commands).

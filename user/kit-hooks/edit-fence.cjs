@@ -65,7 +65,7 @@ const SHELL_TOOL = /^(Bash|PowerShell)$/;
 // U4 (build 24): the unit list's name. A builder edits neither a test file (why-rule.cjs's isTestFile) nor the list,
 // whatever list there is.
 const LIST = 'kit-unit-files.txt';
-const TELEMETRY_MEMORY_FENCE_RE = /(?:^|[\\/])(?:\.git[\\/])?(?:kit-events\.jsonl|kit-agent-model\.log|kit-memory[\\/][^\\/]+\.jsonl)$/i;
+const TELEMETRY_MEMORY_FENCE_RE = /(?:^|[\\/])(?:\.git[\\/])?(?:kit-events\.jsonl$|kit-agent-model\.log$|kit-memory(?:[\\/]|$)|(?:kit-guard[\\/][^\\/]+[\\/])?(?:lead-keys\.json|rail-kill(?:\.json)?)$|(?:lead-keys\.json|rail-kill(?:\.json)?|kit-recovery-receipt\.json)$)/i;
 const isTelemetryMemoryPath = (p) => TELEMETRY_MEMORY_FENCE_RE.test(String(p || '').replace(/\\/g, '/'));
 
 // The real path, through any symlink or junction: git reports the worktree's real path, so the target must be
@@ -357,9 +357,18 @@ function whyRefusal(tool, input, rel, abs, root) {
 	return 2;
 }
 
-// A listed role's shell call runs only with a list, and only writes the list's files in its own worktree.
+// A shell call runs telemetry/memory fence for every role (including Lead), and listed roles also require a unit file list.
 function shellCall(input, cwd) {
-	if (!SHELL_TOOL.test(String(input.tool_name)) || !LISTED_ROLE.test(String(input.agent_type))) return 0;
+	if (!SHELL_TOOL.test(String(input.tool_name))) return 0;
+	const command = input.tool_input && input.tool_input.command;
+	const targets = typeof command === 'string' ? whyRule.shellWriteTargets(command, cwd) : { writes: [], blind: [] };
+	for (const abs of targets.writes) {
+		const target = real(abs);
+		if (isTelemetryMemoryPath(abs) || isTelemetryMemoryPath(target)) {
+			return refuse('Blocked: ', target, ' is a kit telemetry/memory file and cannot be edited directly.');
+		}
+	}
+	if (!LISTED_ROLE.test(String(input.agent_type))) return 0;
 	const top = safeSpawn.gitRead(cwd, ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
 	if (top.status !== 0) {
 		// The same answer the Edit path gives: no git top level means no worktree to hold the list against.
@@ -370,8 +379,6 @@ function shellCall(input, cwd) {
 	const gitPath = safeSpawn.gitRead(rootTop, ['rev-parse', '--path-format=absolute', '--git-path', LIST], { encoding: 'utf8' });
 	const listFile = gitPath.status === 0 ? gitPath.stdout.trim() : '';
 	hydrateIsolatedUnitList(input, rootTop, listFile);
-	const command = input.tool_input && input.tool_input.command;
-	const targets = typeof command === 'string' ? whyRule.shellWriteTargets(command, cwd) : { writes: [], blind: [] };
 	// K547: for a builder or tester a target only the shell knows (a variable, a substitution) is as unreadable as a blind
 	// one, and a command that runs a script the installer did not record is refused, so a dynamic write cannot hide.
 	// An unrecorded script run is refused for every listed role, a writer included, whether or not a target is dynamic.
@@ -427,9 +434,17 @@ function main(input) {
 	const cwd = input.cwd || process.cwd();
 	// A shell call names no file: what it writes is read from its command.
 	if (!file) return shellCall(input, cwd);
+	const abs = path.resolve(cwd, file);
+	const target = real(abs);
+	// Fence kit telemetry/memory files (including kit-memory/*, scratch/*.jsonl, lead-keys.json, rail-kill, recovery receipt)
+	// BEFORE the Lead folder allowlist so Lead cannot bypass via ~/.t3/scratch or ~/.claude/projects/*/memory (#169 R1 F1).
+	if (isTelemetryMemoryPath(abs) || isTelemetryMemoryPath(target)) {
+		process.stderr.write(`Blocked: ${target} is a kit telemetry/memory file and cannot be edited directly.\n`);
+		return 2;
+	}
 	// Only the top-level Lead, never a subagent, writes its memory and scratch folders outside the worktree.
 	const isLead = !input.agent_id && !LISTED_ROLE.test(String(input.agent_type));
-	if (isLead && leadFolder(real(path.resolve(cwd, file)))) return 0;
+	if (isLead && leadFolder(target)) return 0;
 	// git from node's own folder, never the worktree (build 23).
 	const top = safeSpawn.gitRead(cwd, ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
 	if (top.status !== 0) {
@@ -441,10 +456,8 @@ function main(input) {
 		return 0;
 	}
 	const root = real(path.resolve(top.stdout.trim()));
-	const abs = path.resolve(cwd, file);
-	const target = real(abs);
 	const rel = path.relative(root, target);
-	if (isTelemetryMemoryPath(abs) || isTelemetryMemoryPath(target) || isTelemetryMemoryPath(rel)) {
+	if (isTelemetryMemoryPath(rel)) {
 		process.stderr.write(`Blocked: ${rel || target} is a kit telemetry/memory file and cannot be edited directly.\n`);
 		return 2;
 	}

@@ -324,8 +324,32 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 	const movedFrom = (f, name, body) => {
 		if (!baseTests) {
 			baseTests = new Map();
-			const listed = git(root, 'ls-tree', '-r', '--name-only', baseSha, '--', 'tests').stdout.split('\n').filter((x) => TEST_FILE.test(x));
-			for (const g of listed) { const t = git(root, 'show', `${baseSha}:${g}`).stdout; baseText.set(g, t); baseTests.set(g, tests(t)); }
+			// Batch-read all base test blobs in a single cat-file --batch call so --static-only stays fast on large repos (#169).
+			const listed = git(root, 'ls-tree', '-r', '-z', baseSha, '--', 'tests');
+			const rows = (listed.status === 0 ? listed.stdout : '').split('\0')
+				.map((row) => /^100(?:644|755) blob ([0-9a-f]+)\t([\s\S]+)$/.exec(row))
+				.filter((m) => m && TEST_FILE.test(m[2]));
+			if (rows.length) {
+				const batch = spawnSync('git', ['--no-replace-objects', 'cat-file', '--batch'], {
+					cwd: root,
+					input: rows.map((m) => `${m[1]}\n`).join(''),
+					maxBuffer: 128 * 1024 * 1024,
+					windowsHide: true,
+				});
+				if (batch.status === 0 && Buffer.isBuffer(batch.stdout)) {
+					let at = 0;
+					for (const [, , g] of rows) {
+						const eol = batch.stdout.indexOf(10, at);
+						if (eol < 0) break;
+						const size = Number(batch.stdout.toString('latin1', at, eol).split(' ')[2]);
+						if (!Number.isInteger(size) || size < 0 || eol + 1 + size > batch.stdout.length) break;
+						const t = batch.stdout.subarray(eol + 1, eol + 1 + size).toString('utf8');
+						baseText.set(g, t);
+						baseTests.set(g, tests(t));
+						at = eol + 2 + size;
+					}
+				}
+			}
 		}
 		const text = fs.readFileSync(path.join(root, f), 'utf8');
 		const mine = outside(text, tests(text));
@@ -688,13 +712,14 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 	if (record && ledger.length) lines.push(`Fix ledger: ${record.length} fix(es)`, ...ledger);
 	// K24 (the owner, 2026-11-17): strict fails on a real finding; a test the time budget left unmeasured is named only.
 	const real = findings.filter((f) => !/the time budget ran out$/.test(f.text));
-	return { code: strict && real.length ? 1 : 0, text: lines.join('\n'), findings };
+	return { code: strict && real.length ? 1 : 0, text: lines.join('\n'), findings, staticOnly: Boolean(staticOnly), baseSha };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
 	const args = process.argv.slice(2);
+	const asJson = args.includes('--json');
 	const base = args.find((a, k) => !a.startsWith('--') && !['--slice', '--budget', '--record'].includes(args[k - 1]));
-	if (!base) { process.stderr.write('usage: node scripts/test-check.mjs <base> [--strict] [--static-only]\n'); process.exitCode = 2; }
+	if (!base) { process.stderr.write('usage: node scripts/test-check.mjs <base> [--strict] [--static-only] [--json]\n'); process.exitCode = 2; }
 	else {
 		const top = git(process.cwd(), 'rev-parse', '--show-toplevel').stdout.trim();
 		const at = args.indexOf('--slice');
@@ -731,7 +756,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
 		} finally {
 			cliStaticOnly = false;
 		}
-		process.stdout.write(r.text + '\n');
+		if (asJson) process.stdout.write(JSON.stringify({ ok: r.code === 0, code: r.code, staticOnly: Boolean(r.staticOnly), baseSha: r.baseSha || null, findings: r.findings || [], text: r.text }) + '\n');
+		else process.stdout.write(r.text + '\n');
 		process.exitCode = r.code;
 	}
 }

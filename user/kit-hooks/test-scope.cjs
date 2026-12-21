@@ -799,7 +799,12 @@ function testRun(words, vars = null, opts = null, depth = 0) {
 			return finish({ what: 'node --test', files: files(args.filter((a) => a !== '--test')), namedOne });
 		}
 		const base = script ? path.basename(posix(script)) : '';
-		if (/^(test-check|mutation-check|ci-install-check)\.mjs$/.test(base)) return { what: `${base} (a CI-only check)`, never: true };
+		if (base === 'test-check.mjs') {
+			const rest = args.slice(args.indexOf(script) + 1);
+			if (rest.includes('--static-only') && !rest.includes('--windows')) return null;
+			return { what: `${base} (a CI-only check)`, never: true };
+		}
+		if (/^(mutation-check|ci-install-check)\.mjs$/.test(base)) return { what: `${base} (a CI-only check)`, never: true };
 		if (base === 'test-run.mjs') {
 			const rest = args.slice(args.indexOf(script) + 1);
 			if (rest.includes('--measure')) {
@@ -1191,6 +1196,55 @@ function loadGateState(realRoot, root, rootBranch, cwd) {
 	}
 
 	return { unitFiles, receiptFiles, lockError };
+}
+
+function canonJson(v) {
+	if (Array.isArray(v)) return `[${v.map((x) => (x === undefined ? 'null' : canonJson(x))).join(',')}]`;
+	if (v !== null && typeof v === 'object') {
+		return `{${Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonJson(v[k])}`).join(',')}}`;
+	}
+	return JSON.stringify(v === undefined ? null : v);
+}
+
+/**
+ * Load verified Top-2 recovery rail suites from per-worktree kit-recovery-receipt.json (#169).
+ * Requires regular non-symlink file (nlink === 1, <= 1536 B pure ASCII), valid HMAC with red-run.key,
+ * live HEAD/treeSha match, and non-expired TTL. Returns empty Set on any failure (fail-closed).
+ */
+function loadRecoveryTop2(realRoot, root, cwd) {
+	const top2 = new Set();
+	try {
+		const gp = git(realRoot, 'rev-parse', '--path-format=absolute', '--git-path', 'kit-recovery-receipt.json');
+		if (gp.status !== 0 || !gp.stdout.trim()) return top2;
+		const file = path.resolve(gp.stdout.trim());
+		const st = fs.lstatSync(file, { throwIfNoEntry: false });
+		if (!st || st.isSymbolicLink() || !st.isFile() || st.nlink !== 1 || st.size > 1536) return top2;
+		const raw = fs.readFileSync(file, 'utf8');
+		if (!/^[\x20-\x7e\r\n]+$/.test(raw)) return top2;
+		const doc = JSON.parse(raw);
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return top2;
+		if (doc.alg !== 'hmac-sha256' || typeof doc.hmac !== 'string' || !/^[0-9a-f]{64}$/i.test(doc.hmac)) return top2;
+		const expMs = typeof doc.expiresAt === 'string' ? Date.parse(doc.expiresAt) : Number.NaN;
+		if (Number.isNaN(expMs) || expMs <= Date.now()) return top2;
+		const keyBuf = readRedRunKey(realRoot, root, cwd);
+		if (!keyBuf) return top2;
+		const body = { ...doc };
+		delete body.hmac;
+		const expected = crypto.createHmac('sha256', keyBuf).update(canonJson(body), 'utf8').digest();
+		const got = Buffer.from(doc.hmac, 'hex');
+		if (got.length !== expected.length || !crypto.timingSafeEqual(got, expected)) return top2;
+		const headRes = git(realRoot, 'rev-parse', '--verify', '--quiet', 'HEAD');
+		const treeRes = git(realRoot, 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}');
+		if (headRes.status !== 0 || treeRes.status !== 0) return top2;
+		if (doc.headSha !== headRes.stdout.trim() || doc.treeSha !== treeRes.stdout.trim()) return top2;
+		if (!Array.isArray(doc.top2) || doc.top2.length > MAX_FIX_FILES) return top2;
+		for (const f of doc.top2) {
+			if (typeof f === 'string' && f && !f.includes('..') && !path.isAbsolute(f)) {
+				top2.add(posix(f).replace(/^\.\//, ''));
+			}
+		}
+	} catch { /* fail closed: empty set */ }
+	return top2;
 }
 
 function nextFolder(here, words) {
@@ -1597,7 +1651,8 @@ function check(input) {
 			const fix = getChanged();
 			if (!fix) continue;
 			const gate = loadGateState(realRoot, root, rootBranch, cwd);
-			const allowedFile = (f) => fix.has(f) || gate.unitFiles.has(f) || gate.receiptFiles.has(f);
+			const recoveryTop2 = r.namedOne ? loadRecoveryTop2(realRoot, root, cwd) : new Set();
+			const allowedFile = (f) => fix.has(f) || gate.unitFiles.has(f) || gate.receiptFiles.has(f) || recoveryTop2.has(f);
 			const countsToCap = (f) => !gate.unitFiles.has(f) && !gate.receiptFiles.has(f);
 
 			let what = null;
@@ -1610,15 +1665,22 @@ function check(input) {
 				const isDir = (f) => { try { return fs.statSync(path.resolve(realFrom, f)).isDirectory(); } catch { return false; } };
 				const plain = r.files.map((f) => (f.startsWith('dir:') ? f.slice(4) : f));
 
-				// Single named test via --test-name-pattern on one real test file inside the repo (reproducing a CI failure).
-				if (r.namedOne && r.files.length === 1 && !r.files[0].startsWith('dir:') && !isDir(plain[0])) {
-					const realTarget = safeReal(path.resolve(realFrom, plain[0]));
-					if (realTarget && isInsideOrEqual(realTarget, realRoot)) {
-						const relTarget = posix(path.relative(realRoot, realTarget));
-						const extra = reaches(relTarget);
-						if (extra.every(allowedFile)) {
-							if (countsToCap(relTarget)) totalRepoFiles.add(relTarget);
-							for (const x of extra) if (countsToCap(x)) totalRepoFiles.add(x);
+				// Named test(s) via --test-name-pattern: 1 real repo test file always allowed (CI repro),
+				// or up to MAX_FIX_FILES (Top-2) when every named suite is authorized by a live HMAC-verified kit-recovery-receipt.json (#169).
+				const allPlainFiles = r.files.every((f, idx) => !f.startsWith('dir:') && !isDir(plain[idx]));
+				if (r.namedOne && allPlainFiles && r.files.length >= 1 && r.files.length <= MAX_FIX_FILES) {
+					const resolvedRels = [];
+					let allInside = true;
+					for (const p of plain) {
+						const realTarget = safeReal(path.resolve(realFrom, p));
+						if (!realTarget || !isInsideOrEqual(realTarget, realRoot)) { allInside = false; break; }
+						resolvedRels.push(posix(path.relative(realRoot, realTarget)));
+					}
+					const multiAuthorized = resolvedRels.length === 1 || (recoveryTop2.size > 0 && resolvedRels.every((f) => recoveryTop2.has(f)));
+					if (allInside && multiAuthorized) {
+						const extras = resolvedRels.flatMap(reaches);
+						if (extras.every(allowedFile)) {
+							for (const f of [...resolvedRels, ...extras]) if (countsToCap(f)) totalRepoFiles.add(f);
 							if (totalRepoFiles.size > MAX_FIX_FILES) {
 								what = `${r.what} runs ${totalRepoFiles.size} test files (at most ${MAX_FIX_FILES} per fix)`;
 							}
