@@ -177,6 +177,197 @@ export function visualUniquenessFaults({ visualPaths = [], version, root = null,
 	return faults;
 }
 
+// L1.5 bespoke visuals (from 2.4.1; 2.4.0 and earlier are grandfathered): a release shows 2 to 6 pictures, each drawn for
+// its change. Two pictures of one layout, a layout an earlier release used, and the lazy 3-box template (the same tiles
+// with new words) are refused. Layouts compare on a canonical skeleton: text, title and desc dropped, every shape
+// quantized to 8 px, and the whole drawing moved to its own origin, so re-wording or shifting a copy changes nothing.
+// No environment variable or file switches this off; the owner reverts the change.
+export const BESPOKE_FROM = [2, 4, 1];
+export const BESPOKE_MIN = 2;
+export const BESPOKE_MAX = 6;
+export const SKELETON_JACCARD_MAX = 0.85;
+const QUANT = 8;
+const CONNECTOR_TAGS = new Set(['path', 'line', 'circle', 'ellipse', 'polyline', 'polygon']);
+
+const attrOf = (tag, name) => {
+	const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag);
+	return m ? (m[1] ?? m[2]) : null;
+};
+const numOf = (tag, name, dflt = null) => {
+	const v = attrOf(tag, name);
+	if (v === null) return dflt;
+	return /^\s*-?\d+(?:\.\d+)?(?:px)?\s*$/.test(v) ? parseFloat(v) : NaN;
+};
+
+// The shapes of one SVG with no words: rects and connectors, each in its own numbers; the background rect is left out.
+function svgShapes(svgText) {
+	const src = String(svgText || '').replace(/<!--[\s\S]*?-->/g, '').replace(/<(title|desc|text|defs|style|metadata)\b[\s\S]*?<\/\1\s*>/gi, ' ');
+	const root = /<svg\b[^>]*>/i.exec(src);
+	let cw = root ? numOf(root[0], 'width', NaN) : NaN;
+	let ch = root ? numOf(root[0], 'height', NaN) : NaN;
+	const vb = root && attrOf(root[0], 'viewBox');
+	if (vb) { const p = vb.trim().split(/[\s,]+/).map(Number); if (p.length === 4 && p.every(Number.isFinite)) { cw = p[2]; ch = p[3]; } }
+	const rects = [];
+	const connectors = [];
+	for (const m of src.matchAll(/<(rect|circle|ellipse|line|path|polyline|polygon)\b[^>]*>/gi)) {
+		const tag = m[0];
+		const kind = m[1].toLowerCase();
+		if (kind === 'rect') {
+			const [x, y, w, h] = [numOf(tag, 'x', 0), numOf(tag, 'y', 0), numOf(tag, 'width'), numOf(tag, 'height')];
+			if (![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0) continue;
+			if (Number.isFinite(cw) && Number.isFinite(ch) && w >= cw * 0.9 && h >= ch * 0.9) continue;
+			rects.push({ x, y, w, h });
+		} else if (kind === 'circle' || kind === 'ellipse') {
+			const [cx, cy] = [numOf(tag, 'cx', 0), numOf(tag, 'cy', 0)];
+			const [rx, ry] = kind === 'circle' ? [numOf(tag, 'r'), numOf(tag, 'r')] : [numOf(tag, 'rx'), numOf(tag, 'ry')];
+			if ([cx, cy, rx, ry].every(Number.isFinite)) connectors.push({ kind, x: cx - rx, y: cy - ry, w: rx * 2, h: ry * 2, sig: '' });
+		} else if (kind === 'line') {
+			const [x1, y1, x2, y2] = ['x1', 'y1', 'x2', 'y2'].map((n) => numOf(tag, n, 0));
+			if ([x1, y1, x2, y2].every(Number.isFinite)) connectors.push({ kind, x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), sig: '' });
+		} else {
+			const d = attrOf(tag, kind === 'path' ? 'd' : 'points') || '';
+			const nums = (d.match(/-?\d+(?:\.\d+)?/g) || []).map(Number);
+			const xs = nums.filter((_, i) => i % 2 === 0);
+			const ys = nums.filter((_, i) => i % 2 === 1);
+			if (!xs.length || !ys.length) continue;
+			const letters = kind === 'path' ? (d.match(/[a-zA-Z]/g) || []).join('') : '';
+			connectors.push({ kind, x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys), sig: letters });
+		}
+	}
+	return { rects, connectors };
+}
+
+/**
+ * The canonical skeleton of one SVG: a set of tokens, one per shape, in 8 px steps and relative to the drawing's own
+ * top-left corner. Words, titles and descriptions are not in it, and moving the whole drawing does not change it.
+ *
+ * Args:
+ *     svgText: the SVG source
+ *
+ * Returns:
+ *     Set of shape tokens (empty when nothing could be read)
+ */
+export function svgSkeleton(svgText) {
+	const { rects, connectors } = svgShapes(svgText);
+	const all = [...rects.map((r) => ({ ...r, kind: 'rect', sig: '' })), ...connectors];
+	const out = new Set();
+	if (!all.length) return out;
+	const ox = Math.min(...all.map((s) => s.x));
+	const oy = Math.min(...all.map((s) => s.y));
+	const q = (v) => Math.round(v / QUANT);
+	for (const s of all) out.add(`${s.kind}:${s.sig}:${q(s.x - ox)}:${q(s.y - oy)}:${q(s.w)}:${q(s.h)}`);
+	return out;
+}
+
+/**
+ * How alike two drawings are: shared skeleton tokens over all tokens (1 is the same layout). A drawing too small to
+ * have a layout (under 3 shapes) is never alike another.
+ *
+ * Args:
+ *     a: SVG source or a skeleton Set
+ *     b: SVG source or a skeleton Set
+ *
+ * Returns:
+ *     A number from 0 to 1
+ */
+export function skeletonJaccard(a, b) {
+	const [sa, sb] = [a, b].map((x) => (x instanceof Set ? x : svgSkeleton(x)));
+	if (sa.size < 3 || sb.size < 3) return 0;
+	let both = 0;
+	for (const t of sa) if (sb.has(t)) both++;
+	return both / (sa.size + sb.size - both);
+}
+
+/**
+ * The lazy box grid: 3 or more boxes of one size and no connector, so the picture is a template with new words. A
+ * bar chart (bars differ in size), a flow (boxes joined by arrows or lines) and a strip of KPI tiles over a drawn chart
+ * (2 or more data bars of different sizes besides the tiles) are not.
+ *
+ * Args:
+ *     svgText: the SVG source
+ *
+ * Returns:
+ *     null when the picture is drawn; else the reason it is refused
+ */
+export function lazyBoxGridFault(svgText) {
+	const { rects, connectors } = svgShapes(svgText);
+	if (connectors.length) return null;
+	const q = (v) => Math.round(v / QUANT);
+	const boxes = rects.filter((r) => r.w >= 48 && r.h >= 32);
+	const groups = new Map();
+	for (const b of boxes) { const k = `${q(b.w)}x${q(b.h)}`; groups.set(k, (groups.get(k) || []).concat(b)); }
+	const [key, tiles] = [...groups].sort((x, y) => y[1].length - x[1].length)[0] || [null, []];
+	if (tiles.length < 3) return null;
+	if (new Set(boxes.map((b) => q(b.w))).size > 2) return null;
+	// Data bars: rects that are neither a tile nor a thin accent strip, in 2 or more different sizes.
+	const bars = rects.filter((r) => `${q(r.w)}x${q(r.h)}` !== key && r.w > QUANT && r.h > QUANT);
+	if (new Set(bars.map((r) => `${q(r.w)}x${q(r.h)}`)).size >= 2) return null;
+	return `${tiles.length} equal boxes (${key.replace('x', ' by ')} steps of ${QUANT} px) and no connector: a 3-box template, not a picture drawn for this change`;
+}
+
+const visualRel = (p) => {
+	const m = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/raw\/[0-9a-f]{40}\/(docs\/visuals\/.+)$/i.exec(String(p || '').trim());
+	const raw = m ? m[1] : String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
+	return raw.startsWith('docs/visuals/') ? raw : `docs/visuals/${raw.replace(/^\/+/, '')}`;
+};
+
+/**
+ * L1.5: 2 to 6 pictures, each drawn for this release (from 2.4.1). Counts every pinned picture; reads the SVG ones.
+ *
+ * Args:
+ *     visualPaths: the pinned pictures, as paths under docs/visuals or their raw URLs
+ *     version: the release version; 2.4.0 and earlier return no fault
+ *     root: the repo folder the SVGs and the prior release layouts are read from (null: none read)
+ *     svgs: SVG sources by path, used before root (tests, or a body whose files are not checked out)
+ *     priorSvgs: prior release SVG sources by path, used besides the ones read from root
+ *
+ * Returns:
+ *     Faults, each starting "Visuals: L1.5"
+ */
+export function bespokeVisualFaults({ visualPaths = [], version, root = null, svgs = {}, priorSvgs = {} } = {}) {
+	const ver = String(version || '').replace(/^v/, '');
+	if (!semverAtLeast(ver, BESPOKE_FROM)) return [];
+	const faults = [];
+	const rels = visualPaths.map(visualRel);
+	if (rels.length < BESPOKE_MIN) faults.push(`Visuals: L1.5 at least ${BESPOKE_MIN} pictures drawn for this release (${rels.length} pinned): a walkthrough and a before and after`);
+	if (rels.length > BESPOKE_MAX) faults.push(`Visuals: L1.5 ${rels.length} pictures, over ${BESPOKE_MAX}`);
+	const load = (rel) => {
+		if (typeof svgs[rel] === 'string') return svgs[rel];
+		if (!root || !/\.svg$/i.test(rel)) return null;
+		try { return fs.readFileSync(path.join(root, rel), 'utf8'); } catch { return null; }
+	};
+	const own = rels.filter((r) => /\.svg$/i.test(r)).map((rel) => ({ rel, text: load(rel) })).filter((s) => s.text !== null);
+	for (const s of own) {
+		const lazy = lazyBoxGridFault(s.text);
+		if (lazy) faults.push(`Visuals: L1.5 ${s.rel} is ${lazy}`);
+	}
+	for (let i = 0; i < own.length; i++) for (let j = i + 1; j < own.length; j++) {
+		const j2 = skeletonJaccard(own[i].text, own[j].text);
+		if (j2 >= SKELETON_JACCARD_MAX) faults.push(`Visuals: L1.5 ${own[i].rel} and ${own[j].rel} are the same layout (skeleton ${j2.toFixed(3)} >= ${SKELETON_JACCARD_MAX})`);
+	}
+	const prior = new Map(Object.entries(priorSvgs));
+	if (root) {
+		const walk = (dir) => {
+			let entries = [];
+			try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+			for (const e of entries) {
+				const full = path.join(dir, e.name);
+				if (e.isDirectory()) { walk(full); continue; }
+				if (!/\.svg$/i.test(e.name)) continue;
+				const rel = path.relative(root, full).split(path.sep).join('/');
+				if (rels.some((r) => r.toLowerCase() === rel.toLowerCase()) || prior.has(rel)) continue;
+				try { prior.set(rel, fs.readFileSync(full, 'utf8')); } catch { /* skip */ }
+			}
+		};
+		walk(path.join(root, 'docs', 'visuals'));
+	}
+	for (const s of own) for (const [rel, text] of prior) {
+		const j2 = skeletonJaccard(s.text, text);
+		if (j2 >= SKELETON_JACCARD_MAX) { faults.push(`Visuals: L1.5 ${s.rel} repeats the layout of ${rel} (skeleton ${j2.toFixed(3)} >= ${SKELETON_JACCARD_MAX})`); break; }
+	}
+	return faults;
+}
+
 export const IMPACTS = ['cost', 'time', 'room'];
 const MAX_ROWS = 6;
 const MAX_SCREENS = 6;
@@ -644,6 +835,11 @@ function pictureFaults(found, lines, opts) {
 			if (v4Mode === 'enforce') faults.push(...uniq);
 			else if (typeof opts.onShadow === 'function') opts.onShadow(uniq);
 		}
+	}
+	// L1.5 (from 2.4.1): this is the one place a picture section is counted, folded or open, so the PR audit's "open,
+	// never folded" fault is the only one a folded pair gets (the gallery-fold rule above belongs to the older table shape).
+	if (pictures && opts.version && semverAtLeast(opts.version, BESPOKE_FROM)) {
+		faults.push(...bespokeVisualFaults({ visualPaths: picUrls, version: opts.version, root: opts.root || null }));
 	}
 	return faults;
 }
