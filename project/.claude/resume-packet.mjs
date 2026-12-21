@@ -133,8 +133,8 @@ async function loadRing1Memory(files) {
 	if (memKill.isMemoryKilled({ repoRoot: ROOT })) return { text: '', bytes: 0, delivered: [] };
 	let baseSha = '';
 	for (const ref of ['origin/main', 'main', 'origin/master', 'master']) {
-		const r = spawnSync('git', ['-C', ROOT, '--no-replace-objects', 'merge-base', 'HEAD', ref], { encoding: 'utf8', windowsHide: true });
-		if (r.status === 0 && /^[0-9a-f]{40}$/i.test((r.stdout || '').trim())) { baseSha = r.stdout.trim(); break; }
+		const sha = git('--no-replace-objects', 'merge-base', 'HEAD', ref);
+		if (sha && /^[0-9a-f]{40}$/i.test(sha)) { baseSha = sha; break; }
 	}
 	if (!baseSha) return { text: '', bytes: 0, delivered: [] };
 	const shelf = memCore.loadShelf({ repoRoot: ROOT, baseSha });
