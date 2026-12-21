@@ -286,7 +286,7 @@ test('U5 scripts/eval-incidents.mjs and scripts/mine-rules.mjs mine incidents an
 	assert.equal(cli('--check', '--nope').status, 2);
 
 	const mine = await import(pathToFileURL(MINE).href);
-	assert.deepEqual(mine.DISPROVER_MODELS, ['claude-haiku-5-5', 'gemini-3.8-flash', 'grok-4.5']);
+	assert.deepEqual(mine.DISPROVER_MODELS, ['claude-haiku-5-5', 'gemini-3.8-flash', 'gpt-5.4-mini']);
 	assert.ok(Object.isFrozen(mine.DISPROVER_MODELS));
 	assert.deepEqual([mine.DISCOVERY_LIMIT, mine.HELDOUT_LIMIT], [35, 15]);
 	const configured = JSON.parse(read('kit.config.json')).steps['mine-rules'].model;
