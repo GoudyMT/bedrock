@@ -3544,7 +3544,7 @@ test('#170/#171: the V241-PATCH breaker shadow config is shadow-only with no rol
   assert.equal(cfg.recallAgy.rollbackLatchPath, null);
 });
 
-// why: guards NG #363 (no fake anchors): a seat anchor for the staple pair needs real k >= 3 runs with run ids, and until they exist the file says so rather than carrying invented scores
+// why: catches NG #363 (no fake anchors): a seat anchor for the staple pair needs real k >= 3 runs with run ids, and until they exist the file says so rather than carrying invented scores
 test('#170: gate-anchors.json holds no invented anchor for the staple pair, and names what is still awaiting live calibration', () => {
   const doc = JSON.parse(fs.readFileSync('docs/evals/gate-anchors.json', 'utf8'));
   for (const a of doc.anchors.filter((x) => ['claude-sonnet-5-5', 'gemini-4-hydrogen'].includes(x.model))) {
