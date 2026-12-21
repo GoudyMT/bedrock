@@ -173,7 +173,7 @@ const V2_DELTA = {
   'instruments-and-evals': [1, '170b07a396ec'], 'kit-standards': [2, '22c7be23f789'], 'loop-workflow-mode': [1, 'a38484f087f9'],
   'milestone-sweep': [5, 'ab2377b9ae6d'], 'multi-agent-discipline': [2, '4d316234c147'], 'outward-acts': [3, '168d5e2f9800'],
   'owners-rules': [5, 'c0e920f95718'], 'patterns-and-dispatch': [6, '55de9fb0cfc0'], 'post-compact-orientation': [2, '83506a05fd3a'],
-  'post-merge-check': [2, 'fd03ae3cf678'], 'pr-body': [2, 'd07a5b7622d4'], 'pre-commit': [1, 'd0d856a7b366'],
+  'post-merge-check': [2, 'fd03ae3cf678'], 'pr-body': [3, '3f438d994633'], 'pre-commit': [1, 'd0d856a7b366'],
   'pre-compact-scan': [1, 'dabcc0d2f82b'], 'pre-pr-deep-sweep': [3, '1e27a4b3b90d'], 'pre-push-op-test': [2, '2cc19c353da9'],
   'preview-test': [1, 'd33835a8b2c0'], 'probe-scope': [2, '378ec6d700f8'], 'project-adapter': [3, '7458ebc41b64'],
   'recovery-protocol': [2, '33b63e5b4f45'], 'release-notes': [2, '0d56ae15949f'], 'rules/core.md': [2, '2cb59ef3cb96'],

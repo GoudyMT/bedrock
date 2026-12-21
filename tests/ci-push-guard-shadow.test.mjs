@@ -10,6 +10,7 @@ kitTemp.sessionRoot();
 const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
 
+// why: catches regression in ci-push-guard shadow mode warns without blocking while enforce mode blocks running checks
 test('ci-push-guard shadow mode warns without blocking while enforce mode blocks running checks', () => {
 	const gh = (args) => {
 		if (args[0] === 'pr') {
@@ -29,6 +30,7 @@ test('ci-push-guard shadow mode warns without blocking while enforce mode blocks
 	assert.equal(enforceRes.ghCalls, 2);
 });
 
+// why: catches regression in ci-push-guard shadow emitter writes pure-ASCII <=400B rows with rowSha256 and rejects hardlinks
 test('ci-push-guard shadow emitter writes pure-ASCII <=400B rows with rowSha256 and rejects hardlinks', () => {
 	assert.equal(typeof ciPushGuard.emitCiPushGuardShadow, 'function', 'ci-push-guard.mjs exports emitCiPushGuardShadow');
 	assert.equal(ciPushGuard.CI_PUSH_GUARD_SHADOW_BASENAME, 'ci-full-matrix-batch-shadow.jsonl');

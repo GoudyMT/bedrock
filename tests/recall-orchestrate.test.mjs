@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const kitTemp = require('../project/.claude/kit-temp.cjs');
+kitTemp.sessionRoot();
 
 const ORCH_MOD = new URL('../scripts/recall-orchestrate.mjs', import.meta.url).href;
 const RECALL_MOD = new URL('../scripts/recall.mjs', import.meta.url).href;

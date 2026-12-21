@@ -1907,6 +1907,8 @@ test('ci-fix list delivers matching Stage-1 memory cards and emits +0 B on cold 
 		sev: 1.5,
 		trust: 1.0,
 	})}\n`);
+	git(root, 'add', 'docs/memory/cards.jsonl');
+	git(root, 'commit', '-q', '-m', 'chore: seed memory card');
 	const hit = cifix(root, 'list');
 	assert.equal(hit.status, 0, hit.stderr);
 	assert.match(hit.stdout, /mem-cifix-list-1/, `list must include matching Stage-1 card: ${hit.stdout}`);

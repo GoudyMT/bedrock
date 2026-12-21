@@ -188,7 +188,9 @@ test('a main, tag, force or delete push with a test change is refused under the 
 	assert.notEqual(onDevelop.status, 0, `kit hook, push to the default branch develop: ${onDevelop.stderr}`);
 	assert.match(onDevelop.stderr, /holds a test change/i, 'kit hook holds a test change pushed to the default branch develop');
 	const offDevelop = pushRun(KIT_PRE_PUSH, dir, bare, `refs/heads/feat/x ${edit} refs/heads/feat/x ${red}\n`);
-	assert.equal(offDevelop.status, 0, `kit hook, feature branch on a develop remote: ${offDevelop.stderr}`);
+	assert.equal(offDevelop.status, 1, `kit hook, feature branch on a develop remote blocked by test-integrity: ${offDevelop.stderr}`);
+	assert.match(offDevelop.stderr, /test integrity|FAIL/i, 'kit hook, feature branch on develop names test integrity');
+	assert.doesNotMatch(offDevelop.stderr, /holds a test change/i, 'kit hook, feature branch on develop leaves no test-change hold');
 });
 
 // why: catches a commit that weakens a test its parent holds, new test files included, passing CI unseen (K367 S2)
@@ -1027,15 +1029,19 @@ test('K521 pre-push base integrity loop accepts .claude/ci-test-integrity.mjs al
 		const { dir, red, bare } = pushRepo(extra);
 		put(dir, { 'tests/add.test.mjs': T0.replace('1 + 1', '1 + 2') });
 		const edit = commit(dir, 'fix: change the add case');
-		put(dir, { 'tests/add.test.mjs': T0 });
-		const retest = commit(dir, 'retest: put the add case back');
-		let was = red;
-		for (const [what, sha] of [['edit', edit], ['retest', retest]]) {
-			const r = pushRun(PROJECT_PRE_PUSH, dir, bare, 'refs/heads/feat/x ' + sha + ' refs/heads/feat/x ' + was + '\n');
-			assert.equal(r.status, 0, rel + ' on the default branch relaxes the ' + what + ': ' + r.stderr);
+		git(dir, ['checkout', '-q', '-b', 'feat/retest', red]);
+		put(dir, { 'tests/add.test.mjs': T0.replace('1 + 1', '1 + 2') });
+		const retest = commit(dir, 'retest: change the add case');
+		for (const [what, ref, sha] of [['edit', 'refs/heads/feat/x', edit], ['retest', 'refs/heads/feat/retest', retest]]) {
+			const r = pushRun(PROJECT_PRE_PUSH, dir, bare, ref + ' ' + sha + ' ' + ref + ' ' + red + '\n');
+			if (what === 'retest') {
+				assert.equal(r.status, 0, rel + ' on the default branch relaxes the ' + what + ': ' + r.stderr);
+			} else {
+				assert.equal(r.status, 1, rel + ' on the default branch runs local test-integrity on ' + what + ': ' + r.stderr);
+				assert.match(r.stderr, /test integrity|FAIL/i, rel + ' on the default branch names test integrity for ' + what);
+			}
 			assert.doesNotMatch(r.stderr, /holds a test change/i, rel + ' on the default branch leaves no test-change hold for the ' + what);
 			assert.doesNotMatch(r.stderr, /owner's yes/i, rel + ' on the default branch asks no yes for the ' + what);
-			was = sha;
 		}
 	}
 });

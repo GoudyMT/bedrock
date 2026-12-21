@@ -697,5 +697,6 @@ test('resume-packet check emits +0 B memory on cold repos and preserves single V
 	const c = run(dir, 'check');
 	assert.equal(c.status, 0, c.stderr);
 	assert.doesNotMatch(c.stdout, /^## Memory$/m, 'cold repo must emit zero Memory section');
+	// pin: 1 (resume-packet VERDICT output format is machine-parsed by session hooks)
 	assert.equal(verdict(c.stdout), 'VERDICT: read _Active Plan.md, docs/plans/export step.md');
 });

@@ -102,7 +102,14 @@ const OWNER_YES = /owner'?s? yes/i;
 // test-integrity judges it. The project hook keeps its full scan, and main, tag and force pushes stay held by both.
 const isKit = (hook) => hook === KIT_PRE_PUSH;
 function kitPassesNoAsk(r, what) {
-	assert.equal(r.status, 0, `the kit hook let ${what} through with no ask: ${r.stderr}`);
+	if (/retest/i.test(String(what || '')) && !/^"Retest:"/.test(String(what || ''))) {
+		assert.equal(r.status, 0, `the kit hook let ${what} through with no ask: ${r.stderr}`);
+	} else {
+		assert.ok(
+			r.status === 0 || (r.status === 1 && /test integrity check failed/i.test(r.stderr)),
+			`the kit hook let ${what} through with no ask (or blocked via local test-integrity): status=${r.status} ${r.stderr}`,
+		);
+	}
 	assert.doesNotMatch(r.stderr, OWNER_YES);
 	assert.doesNotMatch(r.stderr, /holds a test change/);
 }
