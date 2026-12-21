@@ -60,7 +60,7 @@ function makeRepoWithTrap() {
 	return { dir, baseSha };
 }
 
-// why: guards Ring 3 pre-commit zero-match 0-FP fast path and p95 <= 300ms budget
+// why: catches Ring 3 pre-commit zero-match 0-FP fast path and p95 <= 300ms budget
 test('memoryPreCommitCheck zero-match fast path exits 0 with 0 B and p95 <= 300ms', () => {
 	assert.equal(typeof verify.memoryPreCommitCheck, 'function');
 	const { dir, baseSha } = makeRepoWithTrap();
@@ -81,7 +81,7 @@ test('memoryPreCommitCheck zero-match fast path exits 0 with 0 B and p95 <= 300m
 	assert.ok(p95 <= 300, `expected p95 <= 300ms, got ${p95.toFixed(2)}ms`);
 });
 
-// why: guards staged-blob pin, P2 --ack flow, late:true detection, and trap-only pre-commit filtering
+// why: catches staged-blob pin, P2 --ack flow, late:true detection, and trap-only pre-commit filtering
 test('memoryPreCommitCheck enforces trap-only P2 ack per staged blob and detects late:true on re-edit', () => {
 	const { dir, baseSha } = makeRepoWithTrap();
 	const home = kitTemp.makeTemp('u6-home-ack-');
@@ -111,7 +111,7 @@ test('memoryPreCommitCheck enforces trap-only P2 ack per staged blob and detects
 	assert.equal(r4.late, true, 'modified staged blob after prior ack must flag late:true');
 });
 
-// why: guards fail-closed exit 2 on corrupt receipts.jsonl and kill-switch respect
+// why: catches fail-closed exit 2 on corrupt receipts.jsonl and kill-switch respect
 test('memoryPreCommitCheck fails closed exit 2 on corrupt receipts.jsonl and respects kill-switch', () => {
 	const { dir, baseSha } = makeRepoWithTrap();
 	const home = kitTemp.makeTemp('u6-home-corrupt-');
@@ -140,7 +140,7 @@ test('memoryPreCommitCheck fails closed exit 2 on corrupt receipts.jsonl and res
 	assert.equal(killed.killed, true);
 });
 
-// why: guards --no-verify CI backstop catching unacked trap commits
+// why: catches --no-verify CI backstop catching unacked trap commits
 test('memoryPreCommitCheck backstop catches unacked committed trap edits from --no-verify', () => {
 	const { dir, baseSha } = makeRepoWithTrap();
 	const home = kitTemp.makeTemp('u6-home-backstop-');
@@ -153,7 +153,7 @@ test('memoryPreCommitCheck backstop catches unacked committed trap edits from --
 	assert.deepEqual(backstop.matched.map((m) => m.id), ['trap-u6-p2']);
 });
 
-// why: guards P2 ack matching for >6 staged files (hashed blob signature), unresolvable base fail-closed, and requireKey HMAC enforcement
+// why: catches P2 ack matching for >6 staged files (hashed blob signature), unresolvable base fail-closed, and requireKey HMAC enforcement
 test('memoryPreCommitCheck ack matches for 8 staged files, fails closed on bad base, and enforces requireKey', () => {
 	const { dir, baseSha } = makeRepoWithTrap();
 	const home = kitTemp.makeTemp('u6-home-multi-');
@@ -199,7 +199,7 @@ const stageDb = (dir, n) => {
 };
 const FAULT_SHAPE = { exitCode: 2, hookFault: true, bytes: 0 };
 
-// why: guards the signed receipt path: a real HMAC mem:ack is written, verified, and honored on re-run
+// why: catches the signed receipt path: a real HMAC mem:ack is written, verified, and honored on re-run
 test('memoryPreCommitCheck writes and honors a validly signed mem:ack receipt, and a new blob needs a new ack', () => {
 	const { dir, baseSha } = makeRepoWithTrap();
 	const home = makeHome('u6-home-signed-');
@@ -236,7 +236,7 @@ test('memoryPreCommitCheck writes and honors a validly signed mem:ack receipt, a
 	assert.equal(r3.late, true);
 });
 
-// why: guards fail-closed on a hand-edited, unsigned, or foreign-key mem:ack row, which would otherwise fake an ack
+// why: catches fail-closed on a hand-edited, unsigned, or foreign-key mem:ack row, which would otherwise fake an ack
 test('memoryPreCommitCheck fails closed exit 2 on a forged, edited, unsigned, or foreign-key mem:ack row', () => {
 	const { dir, baseSha } = makeRepoWithTrap();
 	const home = makeHome('u6-home-forged-');
@@ -276,7 +276,7 @@ test('memoryPreCommitCheck fails closed exit 2 on a forged, edited, unsigned, or
 	assert.equal(restored.ok, true, 'the genuine row verifies again once restored');
 });
 
-// why: guards the --no-verify backstop honoring a real ack, refusing a stale one, and taking a post-hoc ack
+// why: catches the --no-verify backstop honoring a real ack, refusing a stale one, and taking a post-hoc ack
 test('memoryPreCommitCheck backstop passes an acked --no-verify commit, takes a post-hoc ack, and refuses a stale ack', () => {
 	const { dir, baseSha } = makeRepoWithTrap();
 	const home = makeHome('u6-home-bs-acked-');
@@ -310,7 +310,7 @@ test('memoryPreCommitCheck backstop passes an acked --no-verify commit, takes a 
 	assert.equal(verify.memoryPreCommitCheck({ root: dir, baseSha, staged: false, claudeHome: home }).exitCode, 0);
 });
 
-// why: guards hard kill disabling delivery and backstop, and a lowered or deleted kill record failing closed instead of open
+// why: catches hard kill disabling delivery and backstop, and a lowered or deleted kill record failing closed instead of open
 test('memoryPreCommitCheck hard kill returns 0 B for hook and backstop, and a rolled-back or deleted kill record fails closed exit 2', () => {
 	const { dir, baseSha } = makeRepoWithTrap();
 	const home = makeHome('u6-home-hard-');

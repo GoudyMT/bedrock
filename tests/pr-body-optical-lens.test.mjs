@@ -82,6 +82,7 @@ function dualBody(extraSummary = '') {
 	].join('\n');
 }
 
+// why: catches regression in kit.config.json flips cardFormat to dual and configures recall dayCap and shadows
 test('kit.config.json flips cardFormat to dual and configures recall dayCap and shadows', () => {
 	const cfg = JSON.parse(fs.readFileSync(path.resolve('kit.config.json'), 'utf8'));
 	assert.equal(cfg.cardFormat, 'dual');
@@ -92,6 +93,7 @@ test('kit.config.json flips cardFormat to dual and configures recall dayCap and 
 	assert.equal(cfg.opticalLens.rollbackLatchPath, null);
 });
 
+// why: catches regression in build-record enforces Dual Card on >= 2.3.4 patches, grandfathers <= 2.3.3, and rejects bad card shapes
 test('build-record enforces Dual Card on >= 2.3.4 patches, grandfathers <= 2.3.3, and rejects bad card shapes', () => {
 	const dir = makeTempKit();
 	const baseRec = {
@@ -123,6 +125,7 @@ test('build-record enforces Dual Card on >= 2.3.4 patches, grandfathers <= 2.3.3
 	assert.ok(fault.some((x) => /hookFault/i.test(x)), `expected hookFault: ${fault.join('; ')}`);
 });
 
+// why: catches regression in pr-body-audit fails closed on non-Dual body for >= 2.3.4 unless kit.config.json opts out to value
 test('pr-body-audit fails closed on non-Dual body for >= 2.3.4 unless kit.config.json opts out to value', () => {
 	const valueBody = [
 		'## Memory Retrieval: clean patch',
@@ -154,6 +157,7 @@ test('pr-body-audit fails closed on non-Dual body for >= 2.3.4 unless kit.config
 	assert.doesNotMatch(allowed.out, /PR Body v4 dual card required/i);
 });
 
+// why: catches regression in pr-body-audit optical lens uses precision compound trigger, catch-all comment, [CP]/[A] gating, and rollback
 test('pr-body-audit optical lens uses precision compound trigger, catch-all comment, [CP]/[A] gating, and rollback', () => {
 	const dir = makeTempKit();
 	const baseDual = [
@@ -307,6 +311,7 @@ test('pr-body-audit optical lens passes a clean enforce body, warns in shadow by
 	assert.match(encodedRow.out, /never \[CP\]/);
 });
 
+// why: catches regression in pr-body SKILL.md stays under 14000 bytes and documents Dual Card v4 and PR Optical Lens
 test('pr-body SKILL.md stays under 14000 bytes and documents Dual Card v4 and PR Optical Lens', () => {
 	const skill = fs.readFileSync(path.resolve('user/skills/pr-body/SKILL.md'), 'utf8');
 	assert.ok(Buffer.byteLength(skill, 'utf8') < 14000, 'pr-body SKILL.md under 14000 B');
@@ -316,6 +321,7 @@ test('pr-body SKILL.md stays under 14000 bytes and documents Dual Card v4 and PR
 	assert.match(skill, /\[A\]/);
 });
 
+// why: catches regression in pr-body-audit refuses spoofed low H1 version when repo VERSION is >= 2.3.4
 test('pr-body-audit refuses spoofed low H1 version when repo VERSION is >= 2.3.4', () => {
 	const spoofedBody = [
 		'## Memory Retrieval: clean patch (v1.0.0)',

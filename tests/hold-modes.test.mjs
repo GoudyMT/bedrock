@@ -1302,7 +1302,7 @@ test('EVT-0485 C2 agent-model shadow emitters refuse symlink, junction, and hard
 	}
 });
 
-// why: guards c4-portability-shadow telemetry so Tier-0 denials in log mode stay ok:true and child test runs never pollute live scratch
+// why: catches c4-portability-shadow telemetry so Tier-0 denials in log mode stay ok:true and child test runs never pollute live scratch
 test('c4-portability-shadow keeps ok:true on TIER2_OFFLOAD_EXEMPT deny and isolates child test runs', () => {
 	const dir = repo();
 	const cfg = kitTemp.makeTemp('c4-iso-cfg-');

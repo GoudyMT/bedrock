@@ -6,6 +6,7 @@ import kitTemp from '../project/.claude/kit-temp.cjs';
 
 kitTemp.sessionRoot();
 
+// why: catches regression in rules/cues.json includes correction-loop cue with verbatim quotes from rules/kit-standards.md
 test('rules/cues.json includes correction-loop cue with verbatim quotes from rules/kit-standards.md', () => {
 	const cues = JSON.parse(fs.readFileSync(path.resolve('rules/cues.json'), 'utf8'));
 	const standards = fs.readFileSync(path.resolve('rules/kit-standards.md'), 'utf8');
@@ -24,6 +25,7 @@ test('rules/cues.json includes correction-loop cue with verbatim quotes from rul
 	}
 });
 
+// why: catches regression in shift-left-check achieves 16/16 TP, 0/20 FP, and 6/6 hostile rejections
 test('shift-left-check achieves 16/16 TP, 0/20 FP, and 6/6 hostile rejections', async () => {
 	const mod = await import('../user/kit-tools/shift-left-check.mjs');
 	const positives = [
@@ -92,6 +94,7 @@ test('shift-left-check achieves 16/16 TP, 0/20 FP, and 6/6 hostile rejections', 
 	}
 });
 
+// why: catches regression in shift-left-check routes 4-tier ladder, dedupes, escalates 2nd slips, and never auto-edits rules
 test('shift-left-check routes 4-tier ladder, dedupes, escalates 2nd slips, and never auto-edits rules', async () => {
 	const mod = await import('../user/kit-tools/shift-left-check.mjs');
 	const t1 = mod.checkShiftLeft('shift left [personal] replies -> keep under 25 words');
@@ -121,6 +124,7 @@ test('shift-left-check routes 4-tier ladder, dedupes, escalates 2nd slips, and n
 	assert.ok(audit.deduped.every((d) => d.tier === 4 || d.scope !== 'portable' || d.ownerReviewRequired === true));
 });
 
+// why: catches regression in shift-left-check honors shiftLeft.mode off rollback and writes safe shadow rows
 test('shift-left-check honors shiftLeft.mode off rollback and writes safe shadow rows', async () => {
 	const mod = await import('../user/kit-tools/shift-left-check.mjs');
 	const dir = kitTemp.makeTemp('shift-left-off-');

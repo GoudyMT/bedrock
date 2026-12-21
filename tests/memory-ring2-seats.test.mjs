@@ -50,7 +50,7 @@ function makeMemoryRepo() {
 	return { dir, baseSha };
 }
 
-// why: guards Ring 2 PreToolUse delivery cap, miss silence, and kill-switch respect
+// why: catches Ring 2 PreToolUse delivery cap, miss silence, and kill-switch respect
 test('agent-model deliverPreToolMemory delivers matching card within cap and stays silent on miss', () => {
 	assert.equal(typeof agentModel.deliverPreToolMemory, 'function');
 	const { dir, baseSha } = makeMemoryRepo();
@@ -63,7 +63,7 @@ test('agent-model deliverPreToolMemory delivers matching card within cap and sta
 	assert.equal(miss.text, '');
 });
 
-// why: guards S1 seat tuple construction in agent-model (from:hook) and agy-adapter (from:launcher)
+// why: catches S1 seat tuple construction in agent-model (from:hook) and agy-adapter (from:launcher)
 test('S1 buildHookSeatTuple and buildLauncherSeatTuple emit rank and disallow from:self', () => {
 	assert.equal(typeof agentModel.buildHookSeatTuple, 'function');
 	assert.equal(typeof agyAdapter.buildLauncherSeatTuple, 'function');
@@ -78,7 +78,7 @@ test('S1 buildHookSeatTuple and buildLauncherSeatTuple emit rank and disallow fr
 	assert.notEqual(launcherSeat.from, 'self');
 });
 
-// why: guards S2 non-null model logging in warmLanePolicyCheck
+// why: catches S2 non-null model logging in warmLanePolicyCheck
 test('S2 agent-model logs resolved model rather than null on warm-lane policy hold', () => {
 	const dir = kitTemp.makeTemp('u5-s2-repo-');
 	git(dir, ['init', '-q', '-b', 'main']);
@@ -106,7 +106,7 @@ test('S2 agent-model logs resolved model rather than null on warm-lane policy ho
 	assert.equal(warmRow.model, 'claude-sonnet-5-5');
 });
 
-// why: guards agy-adapter cid normalization and ../ path traversal rejection
+// why: catches agy-adapter cid normalization and ../ path traversal rejection
 test('agy-adapter rejects conversationId with path traversal', () => {
 	const res = agyAdapter.preToolUse({
 		conversationId: '../../evil',
@@ -117,7 +117,7 @@ test('agy-adapter rejects conversationId with path traversal', () => {
 	assert.match(String(res.reason || ''), /traversal|conversationId/i);
 });
 
-// why: guards S3 fence against direct writes to kit-events.jsonl, kit-agent-model.log, and kit-memory/*.jsonl
+// why: catches S3 fence against direct writes to kit-events.jsonl, kit-agent-model.log, and kit-memory/*.jsonl
 test('S3 edit-fence and agy-adapter block writes to kit-events.jsonl, kit-agent-model.log, and kit-memory/*.jsonl', () => {
 	const { dir } = makeMemoryRepo();
 	for (const rel of ['.git/kit-events.jsonl', '.git/kit-agent-model.log', '.git/kit-memory/curated-cards.jsonl']) {
@@ -141,13 +141,13 @@ test('S3 edit-fence and agy-adapter block writes to kit-events.jsonl, kit-agent-
 	}
 });
 
-// why: guards P2 C1 protection of .claude/memory-base.jsonl in kit.mjs and ci-install-check.mjs
+// why: catches P2 C1 protection of .claude/memory-base.jsonl in kit.mjs and ci-install-check.mjs
 test('P2 C1 kit.mjs isGuarded and ci-install-check GUARD_MATRIX protect .claude/memory-base.jsonl', () => {
 	assert.equal(isGuarded('.claude/memory-base.jsonl'), true);
 	assert.ok(GUARD_MATRIX.some((g) => /memory-base\.jsonl/.test(JSON.stringify(g))), 'GUARD_MATRIX must include memory-base.jsonl');
 });
 
-// why: guards S3 shell fence against metacharacter boundary bypasses and F2 trust boundary on unmerged feature branches
+// why: catches S3 shell fence against metacharacter boundary bypasses and F2 trust boundary on unmerged feature branches
 test('S3 agy-adapter blocks shell metacharacter redirects and Ring 2 never reads unmerged branch HEAD', () => {
 	const { dir } = makeMemoryRepo();
 	const home = kitTemp.makeTemp('u5-r2-fix-');

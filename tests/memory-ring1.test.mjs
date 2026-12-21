@@ -31,6 +31,8 @@ function seedCard(dir, card) {
 	const p = path.join(dir, 'docs', 'memory', 'cards.jsonl');
 	fs.mkdirSync(path.dirname(p), { recursive: true });
 	fs.writeFileSync(p, `${JSON.stringify(card)}\n`);
+	git(dir, 'add', 'docs/memory/cards.jsonl');
+	git(dir, 'commit', '-q', '-m', 'chore: seed memory card');
 }
 
 // why: catches unit-lock --stage missing launcher seat tuple or allowing from:'self'

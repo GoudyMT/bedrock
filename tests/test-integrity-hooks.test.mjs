@@ -68,6 +68,7 @@ function runStaged(script, dir, msgText, env = {}) {
 	return { code: r.status, out: `${r.stdout}${r.stderr}` };
 }
 
+// why: catches regression in staged mode blocks edited test under fix subject and passes under retest subject
 test('staged mode blocks edited test under fix subject and passes under retest subject', () => {
 	const dir = makeRepo();
 	put(dir, { 'tests/add.test.mjs': T0.replace('1 + 1, 2', '1 + 2, 3') });
@@ -80,6 +81,7 @@ test('staged mode blocks edited test under fix subject and passes under retest s
 	assert.equal(allowed.code, 0, allowed.out);
 });
 
+// why: catches regression in staged mode rejects retest commit that also stages non-test files
 test('staged mode rejects retest commit that also stages non-test files', () => {
 	const dir = makeRepo();
 	put(dir, { 'tests/add.test.mjs': T0.replace('1 + 1, 2', '1 + 2, 3'), 'src/add.js': `${SRC0}// edit\n` });
@@ -89,6 +91,7 @@ test('staged mode rejects retest commit that also stages non-test files', () => 
 	assert.match(r.out, /src\/add\.js/);
 });
 
+// why: catches regression in staged mode fast-paths non-test commits and blocks git mv of test files
 test('staged mode fast-paths non-test commits and blocks git mv of test files', () => {
 	const dir = makeRepo();
 	put(dir, { 'src/add.js': `${SRC0}// clean\n` });
@@ -102,6 +105,7 @@ test('staged mode fast-paths non-test commits and blocks git mv of test files', 
 	assert.match(moved.out, /deleted or moved/);
 });
 
+// why: catches regression in staged mode handles CRLF messages, spaced test paths, MERGE_HEAD, and unborn HEAD
 test('staged mode handles CRLF messages, spaced test paths, MERGE_HEAD, and unborn HEAD', () => {
 	// Spaced path + CRLF message
 	const dir = makeRepo({ 'tests/my spaced.test.mjs': T0.replace(/\n/g, '\r\n') });
@@ -128,6 +132,7 @@ test('staged mode handles CRLF messages, spaced test paths, MERGE_HEAD, and unbo
 	assert.match(weak.out, /constant/);
 });
 
+// why: catches regression in staged mode honors testIntegrityHook shadow rollback locally while CI stays fail-closed
 test('staged mode honors testIntegrityHook shadow rollback locally while CI stays fail-closed', () => {
 	const dir = makeRepo({ 'kit.config.json': JSON.stringify({ testIntegrityHook: 'shadow' }) + '\n' });
 	put(dir, { 'tests/add.test.mjs': T0.replace('1 + 1, 2', '1 + 2, 3') });
@@ -146,6 +151,7 @@ test('staged mode honors testIntegrityHook shadow rollback locally while CI stay
 	assert.equal(hook.status, 0, `${hook.stdout}${hook.stderr}`);
 });
 
+// why: catches regression in ci-test-integrity twin exists and stays runnable
 test('ci-test-integrity twin exists and stays runnable', () => {
 	assert.equal(fs.existsSync(CI_TI), true);
 	const dir = makeRepo();
