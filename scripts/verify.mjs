@@ -391,7 +391,18 @@ function ciParity(root, given, asJson, opts = {}) {
 
 function deltaParity(root, given, asJson, opts = {}) {
 	const base = parityBase(root, given);
-	const results = deltaParityChecks(root, null, base, opts);
+	let results;
+	if (isKitTree(root)) {
+		const dir = fs.realpathSync.native(kitTemp.makeTemp('kit-delta-parity-'));
+		try {
+			unpackBase(root, base, dir, ['scripts', 'project']);
+			results = deltaParityChecks(root, dir, base, opts);
+		} finally {
+			kitTemp.removeTemp(dir);
+		}
+	} else {
+		results = deltaParityChecks(root, null, base, opts);
+	}
 	const failed = results.filter((r) => r.status === 'fail');
 	if (asJson) console.log(JSON.stringify({ ok: failed.length === 0, base, checks: results }));
 	else {

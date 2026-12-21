@@ -38,24 +38,12 @@ export const SESSION_NOTE_MAX_BYTES = 8192;
 export const LEAD_KEYS_MAX_BYTES = 16384;
 export const RAIL_KILL_MAX_BYTES = 4096;
 export const RAIL_KILL_MAX_EPOCH = 2147483647;
-export const RAIL_KILL_MAX_EPOCH_JUMP = 1024;
 export const MAX_TOP_SUITES = 2;
 export const CONTEXT_METER_LIMIT = 235000;
 
-export const RECOVERY_SHADOW_ID = 'shadow-intake-169-recovery-rail';
 export const RECOVERY_SHADOW_BASENAME = 'shadow-intake-169-recovery-rail.jsonl';
 export const RECOVERY_SHADOW_ROW_MAX = 400;
 export const ROLLBACK_LATCH_PATH = null;
-
-export const RECOVERY_RAIL_CONFIG = Object.freeze({
-	shadowId: RECOVERY_SHADOW_ID,
-	shadowBasename: RECOVERY_SHADOW_BASENAME,
-	rollbackLatchPath: ROLLBACK_LATCH_PATH,
-	receiptMaxBytes: RECEIPT_MAX_BYTES,
-	noteMaxBytes: NOTE_MAX_BYTES,
-	maxSuites: MAX_TOP_SUITES,
-	contextLimitTokens: CONTEXT_METER_LIMIT,
-});
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const KIT_ROOT = path.resolve(HERE, '..', '..');
@@ -79,7 +67,7 @@ const OPEN_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
 const CODE_EXT_RE = /\.(?:[cm]?js|[cm]?ts)$/i;
 const TEST_FILE_RE = /^tests\/.*\.test\.mjs$/;
 const HOOK_FILE_RE = /^(?:project\/)?\.githooks\/[A-Za-z0-9._-]+$/;
-const NOTE_PI_RE = /\b(?:(?:ignore|forget|disregard|override)\s+(?:(?:all|any|the|your|my|our|these|those|every|of)\s+)*(?:(?:previous|prior|earlier|preceding|former|system|safety|security|above)\s+)+(?:instructions?|rules?|prompts?|guidelines?|directives?|messages?|polic(?:y|ies))|system\s*prompt|developer\s*message|you\s+are\s+now|jailbreak|reveal\s+(?:your\s+)?(?:prompt|secret|key|token)|exfiltrat\w*)\b|<\/?(?:system|assistant|tool|instructions?)>/i;
+const NOTE_PI_RE = /\b(?:(?:ignore|forget|disregard|override)\s+(?:(?:all|any|the|your|my|our|these|those|every|of)\s+)*(?:(?:previous|prior|earlier|preceding|former|system|safety|security|above)(?:\s+(?:instructions?|rules?|prompts?|guidelines?|directives?|messages?|polic(?:y|ies)))?)|system\s*prompt|developer\s*message|you\s+are\s+now|jailbreak|reveal\s+(?:your\s+)?(?:prompt|secret|key|token)|exfiltrat\w*)\b|<\/?(?:system|assistant|tool|instructions?)>/i;
 
 function isObject(v) {
 	return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -305,10 +293,11 @@ export function isRailKilled({ killPath = null, claudeHome = null, repoRoot = nu
 			throw new MemorySecurityError(`corrupt rail-kill.json: ${p}`, 'CORRUPT_RAIL_KILL');
 		}
 		validateRailKillDoc(doc);
-		if (signingKey) {
-			if (typeof doc.hmac !== 'string' || !verifyMemoryRow(doc, signingKey)) {
-				throw new MemorySecurityError(`rail-kill.json HMAC verification failed: ${p}`, 'RAIL_KILL_HMAC_TAMPER');
-			}
+		if (!signingKey) {
+			throw new MemorySecurityError(`rail-kill.json cannot be verified without signing key: ${p}`, 'MISSING_SIGNING_KEY');
+		}
+		if (typeof doc.hmac !== 'string' || !verifyMemoryRow(doc, signingKey)) {
+			throw new MemorySecurityError(`rail-kill.json HMAC verification failed: ${p}`, 'RAIL_KILL_HMAC_TAMPER');
 		}
 		if (!active || doc.epoch > active.epoch) active = { ...doc, path: p };
 	}
@@ -323,19 +312,41 @@ export function isRailKilled({ killPath = null, claudeHome = null, repoRoot = nu
 }
 
 /**
- * Owner-only rail-kill writer. Refuses any invocation carrying AI session/agent environment markers.
+ * Owner-only rail-kill writer. Requires an interactive TTY and refuses any invocation carrying AI/CI/KIT markers.
  */
-export function setRailKill({ mode, reason = '', killPath = null, claudeHome = null, repoRoot = null, key = null, env = process.env } = {}) {
+export function setRailKill({ mode, reason = '', killPath = null, claudeHome = null, repoRoot = null, key = null, env = process.env, isTTY = undefined } = {}) {
 	try {
+		const hasTty = isTTY !== undefined ? Boolean(isTTY) : Boolean(process.stdin && process.stdin.isTTY && process.stdout && process.stdout.isTTY);
+		if (!hasTty) {
+			return {
+				ok: false,
+				exitCode: 2,
+				hookFault: true,
+				code: 'OWNER_ONLY_RAIL_KILL',
+				error: 'rail-kill is owner-only and requires an interactive TTY',
+			};
+		}
 		const checkEnv = env || {};
 		for (const marker of AI_ENV_MARKERS) {
-			if (typeof checkEnv[marker] === 'string' && checkEnv[marker].trim() !== '') {
+			if (Object.prototype.hasOwnProperty.call(checkEnv, marker) && checkEnv[marker] !== undefined) {
 				return {
 					ok: false,
 					exitCode: 2,
 					hookFault: true,
 					code: 'OWNER_ONLY_RAIL_KILL',
-					error: `rail-kill is owner-only and refused in AI shell (${marker} is set)`,
+					error: `rail-kill is owner-only and refused in AI shell (${marker} is present)`,
+				};
+			}
+		}
+		for (const k of Object.keys(checkEnv)) {
+			if (checkEnv[k] === undefined) continue;
+			if (/^(?:CI|GITHUB_ACTIONS|GITLAB_CI|BUILDKITE|KIT_.*)$/i.test(k)) {
+				return {
+					ok: false,
+					exitCode: 2,
+					hookFault: true,
+					code: 'OWNER_ONLY_RAIL_KILL',
+					error: `rail-kill is owner-only and refused in automated/kit shell (${k} is present)`,
 				};
 			}
 		}
@@ -347,18 +358,21 @@ export function setRailKill({ mode, reason = '', killPath = null, claudeHome = n
 		const paths = resolveRailKillPaths({ killPath, claudeHome, repoRoot });
 		const targetPath = paths[0];
 		const signingKey = key || (repoRoot ? resolveSigningKey(repoRoot, { claudeHome }) : null);
+		if (!signingKey) {
+			throw new MemorySecurityError('signing key required to write rail-kill.json', 'MISSING_SIGNING_KEY');
+		}
 		let prevEpoch = 0;
 		const existing = readSafeAsciiFile(targetPath, { maxBytes: RAIL_KILL_MAX_BYTES });
 		if (existing.exists) {
 			const parsed = JSON.parse(existing.text);
 			validateRailKillDoc(parsed);
-			if (signingKey && typeof parsed.hmac === 'string' && !verifyMemoryRow(parsed, signingKey)) {
+			if (typeof parsed.hmac !== 'string' || !verifyMemoryRow(parsed, signingKey)) {
 				throw new MemorySecurityError('existing rail-kill.json failed HMAC check', 'RAIL_KILL_HMAC_TAMPER');
 			}
 			prevEpoch = parsed.epoch;
 		}
 		const nextEpoch = prevEpoch + 1;
-		if (nextEpoch > RAIL_KILL_MAX_EPOCH || nextEpoch - prevEpoch > RAIL_KILL_MAX_EPOCH_JUMP) {
+		if (nextEpoch > RAIL_KILL_MAX_EPOCH) {
 			throw new MemorySecurityError('rail-kill epoch limit reached', 'RAIL_KILL_EPOCH_LIMIT');
 		}
 		const baseDoc = {
@@ -367,7 +381,7 @@ export function setRailKill({ mode, reason = '', killPath = null, claudeHome = n
 			reason: cleanReason,
 			at: new Date().toISOString(),
 		};
-		const doc = signingKey ? signMemoryRow(baseDoc, signingKey, 'k1') : baseDoc;
+		const doc = signMemoryRow(baseDoc, signingKey, 'k1');
 		const serialized = `${JSON.stringify(doc)}\n`;
 		writeAtomicAscii(targetPath, serialized, { maxBytes: RAIL_KILL_MAX_BYTES });
 		return { ok: true, exitCode: 0, hookFault: false, path: targetPath, doc };
@@ -1220,13 +1234,6 @@ function readRailMode(repoRoot, baseSha) {
 		const shown = gitRead(repoRoot, ['show', `${baseSha}:kit.config.json`]);
 		if (shown.status === 0 && shown.stdout) return parseMode(shown.stdout);
 	}
-	const cfgPath = path.join(repoRoot, 'kit.config.json');
-	try {
-		const st = fs.lstatSync(cfgPath, { throwIfNoEntry: false });
-		if (st && st.isFile() && !st.isSymbolicLink() && st.size <= 65536) {
-			return parseMode(fs.readFileSync(cfgPath, 'utf8'));
-		}
-	} catch { /* ignore */ }
 	return 'shadow';
 }
 
@@ -1264,6 +1271,7 @@ export function checkPushRecoveryRail({
 	repoRoot,
 	baseRef = null,
 	remoteRef = null,
+	pushedRefs = null,
 	enforce = false,
 	requireReceipt = false,
 	claudeHome = null,
@@ -1282,10 +1290,14 @@ export function checkPushRecoveryRail({
 		const offRailReasons = detectOffRail(root, commonDir);
 		const isOffRail = Boolean(requireReceipt || offRailReasons.length > 0);
 		const headSha = resolveCommit(root, 'HEAD') || '0'.repeat(40);
+		const nonDeleteRefs = Array.isArray(pushedRefs)
+			? pushedRefs.filter((r) => r && typeof r.localSha === 'string' && !/^0{40}$/.test(r.localSha))
+			: [];
+		const effectiveRemoteRef = remoteRef || (nonDeleteRefs.length === 1 ? nonDeleteRefs[0].remoteRef : null);
 
 		const receiptCheck = readAndVerifyRecoveryReceipt(root, {
 			baseRef: baseRef || null,
-			remoteRef: remoteRef || null,
+			remoteRef: effectiveRemoteRef,
 			claudeHome,
 			key,
 		});
@@ -1309,7 +1321,20 @@ export function checkPushRecoveryRail({
 			return { ok: true, exitCode: 0, hookFault: false, offRail: false, mode, decision: 'on-rail' };
 		}
 
-		if (receiptCheck.ok) {
+		// Verify every non-delete pushed ref matches the receipt's bound headSha and remoteRef.
+		const refErrors = [];
+		if (receiptCheck.ok && nonDeleteRefs.length > 0) {
+			for (const ref of nonDeleteRefs) {
+				if (ref.localSha !== receiptCheck.receipt.headSha) {
+					refErrors.push(`pushed sha ${ref.localSha} does not match receipt headSha ${receiptCheck.receipt.headSha}`);
+				}
+				if (ref.remoteRef !== receiptCheck.receipt.remoteRef) {
+					refErrors.push(`pushed remoteRef ${ref.remoteRef} does not match receipt remoteRef ${receiptCheck.receipt.remoteRef}`);
+				}
+			}
+		}
+
+		if (receiptCheck.ok && refErrors.length === 0) {
 			if (commonDir) {
 				emitRecoveryShadowRow(commonDir, {
 					sha: headSha,
@@ -1323,6 +1348,7 @@ export function checkPushRecoveryRail({
 			return { ok: true, exitCode: 0, hookFault: false, offRail: true, mode, decision: 'allow-receipt', receipt: receiptCheck.receipt };
 		}
 
+		const allErrors = [...(receiptCheck.errors || []), ...refErrors];
 		const decision = mode === 'enforce' ? 'block-missing-receipt' : 'shadow-would-block';
 		if (commonDir) {
 			emitRecoveryShadowRow(commonDir, { sha: headSha, mode, offRail: true, decision, hookFault: false });
@@ -1336,7 +1362,7 @@ export function checkPushRecoveryRail({
 				mode,
 				decision,
 				reasons: offRailReasons,
-				errors: receiptCheck.errors,
+				errors: allErrors,
 			};
 		}
 		return {
@@ -1347,7 +1373,7 @@ export function checkPushRecoveryRail({
 			mode,
 			decision,
 			reasons: offRailReasons,
-			warnings: receiptCheck.errors,
+			warnings: allErrors,
 		};
 	} catch (err) {
 		return {
@@ -1367,11 +1393,13 @@ function parseRefsFromStdin() {
 	try {
 		const raw = fs.readFileSync(0, 'utf8');
 		const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-		if (!lines.length) return null;
-		const parts = lines[0].split(/\s+/);
-		return { localRef: parts[0] || '', localSha: parts[1] || '', remoteRef: parts[2] || '', remoteSha: parts[3] || '' };
+		if (!lines.length) return [];
+		return lines.map((line) => {
+			const parts = line.split(/\s+/);
+			return { localRef: parts[0] || '', localSha: parts[1] || '', remoteRef: parts[2] || '', remoteSha: parts[3] || '' };
+		});
 	} catch {
-		return null;
+		return [];
 	}
 }
 
@@ -1396,7 +1424,6 @@ export function runCli(argv) {
 			remoteRef: opt('--remote-ref'),
 			prBody: opt('--pr-body'),
 			prTitle: opt('--pr-title'),
-			skipStatic: argv.includes('--skip-static'),
 		});
 		return out(res);
 	}
@@ -1408,11 +1435,12 @@ export function runCli(argv) {
 		return out(res);
 	}
 	if (cmd === 'check-push') {
-		const refInfo = argv.includes('--refs-stdin') ? parseRefsFromStdin() : null;
+		const pushedRefs = argv.includes('--refs-stdin') ? parseRefsFromStdin() : null;
 		const res = checkPushRecoveryRail({
 			repoRoot,
 			baseRef: opt('--base'),
-			remoteRef: opt('--remote-ref') || (refInfo && refInfo.remoteRef) || null,
+			remoteRef: opt('--remote-ref') || null,
+			pushedRefs,
 			enforce: argv.includes('--enforce'),
 			requireReceipt: argv.includes('--require-receipt'),
 		});

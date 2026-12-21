@@ -65,7 +65,7 @@ const SHELL_TOOL = /^(Bash|PowerShell)$/;
 // U4 (build 24): the unit list's name. A builder edits neither a test file (why-rule.cjs's isTestFile) nor the list,
 // whatever list there is.
 const LIST = 'kit-unit-files.txt';
-const TELEMETRY_MEMORY_FENCE_RE = /(?:^|[\\/])(?:\.git[\\/])?(?:kit-events\.jsonl$|kit-agent-model\.log$|kit-memory(?:[\\/]|$)|(?:kit-guard[\\/][^\\/]+[\\/])?(?:lead-keys\.json|rail-kill(?:\.json)?)$|(?:lead-keys\.json|rail-kill(?:\.json)?|kit-recovery-receipt\.json)$)/i;
+const TELEMETRY_MEMORY_FENCE_RE = /(?:^|[\\/])(?:\.git[\\/])?(?:kit-events\.jsonl$|kit-agent-model\.log$|kit-memory(?:[\\/]|$)|(?:kit-guard[\\/][^\\/]+[\\/])?(?:lead-keys\.json|rail-kill(?:\.json)?)$|(?:lead-keys\.json|rail-kill(?:\.json)?|kit-recovery-receipt\.json|kit-off-rail\.json|kit-hook-snag\.json|kit-fix-rounds\.jsonl)$)/i;
 const isTelemetryMemoryPath = (p) => TELEMETRY_MEMORY_FENCE_RE.test(String(p || '').replace(/\\/g, '/'));
 
 // The real path, through any symlink or junction: git reports the worktree's real path, so the target must be
