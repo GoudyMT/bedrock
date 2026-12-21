@@ -968,11 +968,12 @@ function preToolUse(input, opts) {
   }
   const shellText = SHELLS.has(n.tool_name) ? String(n.tool_input.command || '') : '';
   if (HOLDS_PATH.test(shellText) && HOLDS_WRITE.test(shellText)) return deny('Held: the holds record is the kit\'s own; no session writes it.');
-  const MEMORY_TELEMETRY_FENCE_RE = /(?:^|[\\/\s'"])(?:\.git[\\/])?(?:kit-events\.jsonl|kit-agent-model\.log|kit-memory[\\/][^\\/\s'"]+\.jsonl)(?:$|[\\/\s'"])/i;
+  const MEMORY_TELEMETRY_FENCE_RE = /(?:^|[\\/\s'"<>;&|()`])(?:\.git[\\/])?(?:kit-events\.jsonl|kit-agent-model\.log|kit-memory[\\/][^\\/\s'"<>;&|()`]+\.jsonl)(?:$|[\\/\s'"<>;&|()`])/i;
+  const MEMORY_SHELL_WRITE_RE = /(?:>|>>|\b(?:rm|mv|cp|tee|sed|touch|truncate|dd|chmod|chown|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item|Clear-Content|sc|ac|del|ri|mi|cpi)\b)/i;
   if ((n.tool_name === 'Edit' || n.tool_name === 'Write') && MEMORY_TELEMETRY_FENCE_RE.test(String(n.tool_input.file_path || ''))) {
     return deny('Held: kit telemetry and memory logs cannot be modified directly.');
   }
-  if (SHELLS.has(n.tool_name) && MEMORY_TELEMETRY_FENCE_RE.test(shellText) && HOLDS_WRITE.test(shellText)) {
+  if (SHELLS.has(n.tool_name) && MEMORY_TELEMETRY_FENCE_RE.test(shellText) && (HOLDS_WRITE.test(shellText) || MEMORY_SHELL_WRITE_RE.test(shellText))) {
     return deny('Held: kit telemetry and memory logs cannot be modified directly.');
   }
   if (n.tool_name === 'Read' && isSensitive(n.tool_input.file_path, n.cwd)) return deny('Held: sensitive credential read refused.');

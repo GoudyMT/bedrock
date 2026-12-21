@@ -85,6 +85,22 @@ function commonDir(cwd) {
 	return gitLine(cwd, ['--path-format=absolute', '--git-common-dir']);
 }
 
+// Trusted base-branch commit for L2 memory shelf (F2 trust boundary: never read unmerged PR/builder branch HEAD).
+function trustedBaseSha(cwd) {
+	for (const ref of ['origin/main', 'origin/master', 'main', 'master']) {
+		const r = spawnSync('git', ['-C', cwd, '-c', 'core.fsmonitor=false', 'merge-base', 'HEAD', ref], {
+			encoding: 'utf8',
+			timeout: 3000,
+			windowsHide: true,
+			cwd: path.dirname(process.execPath),
+			env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' },
+		});
+		const sha = r.status === 0 ? r.stdout.trim() : '';
+		if (/^[0-9a-f]{40}$/i.test(sha)) return sha;
+	}
+	return null;
+}
+
 // Ring 2 PreToolUse memory delivery (stage=preTool, <=600B, +0B cold / 0B miss, kill-switch respected).
 function deliverPreToolMemory({ cwd, baseSha = null, files = [], stage = 'preTool', claudeHome = null, seenIds = null, sessionBytesUsed = 0 } = {}) {
 	if (!cwd || !Array.isArray(files) || files.length === 0) return { text: '', bytes: 0, delivered: [] };
@@ -98,7 +114,7 @@ function deliverPreToolMemory({ cwd, baseSha = null, files = [], stage = 'preToo
 	}
 	const root = gitLine(cwd, ['--show-toplevel']) || cwd;
 	const common = commonDir(cwd);
-	const resolvedBase = /^[0-9a-f]{40}$/i.test(String(baseSha || '')) ? String(baseSha) : gitLine(cwd, ['HEAD']);
+	const resolvedBase = /^[0-9a-f]{40}$/i.test(String(baseSha || '')) ? String(baseSha) : trustedBaseSha(cwd);
 	if (!resolvedBase || !/^[0-9a-f]{40}$/i.test(resolvedBase)) return { text: '', bytes: 0, delivered: [] };
 	if (memoryKill.isMemoryKilled({ repoRoot: root, claudeHome })) return { text: '', bytes: 0, delivered: [] };
 	const shelf = memoryCore.loadShelf({ repoRoot: root, commonDir: common, baseSha: resolvedBase });

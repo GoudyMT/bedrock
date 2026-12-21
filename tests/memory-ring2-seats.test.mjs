@@ -146,3 +146,42 @@ test('P2 C1 kit.mjs isGuarded and ci-install-check GUARD_MATRIX protect .claude/
 	assert.equal(isGuarded('.claude/memory-base.jsonl'), true);
 	assert.ok(GUARD_MATRIX.some((g) => /memory-base\.jsonl/.test(JSON.stringify(g))), 'GUARD_MATRIX must include memory-base.jsonl');
 });
+
+// why: guards S3 shell fence against metacharacter boundary bypasses and F2 trust boundary on unmerged feature branches
+test('S3 agy-adapter blocks shell metacharacter redirects and Ring 2 never reads unmerged branch HEAD', () => {
+	const { dir } = makeMemoryRepo();
+	const home = kitTemp.makeTemp('u5-r2-fix-');
+	const bypassCmds = [
+		'echo x > kit-events.jsonl; true',
+		'(echo x > kit-events.jsonl)',
+		'echo x>kit-events.jsonl',
+		'echo x >> kit-memory/a.jsonl;ls',
+		'echo x > kit-agent-model.log|cat',
+		'mv a.tmp kit-events.jsonl;',
+	];
+	for (const cmd of bypassCmds) {
+		const res = agyAdapter.preToolUse({
+			conversationId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+			cwd: dir,
+			toolCall: { name: 'run_command', args: { CommandLine: cmd } },
+		}, { claudeHome: home, platform: 'linux' });
+		assert.equal(res.decision, 'deny', `agy-adapter must block shell bypass: ${cmd}`);
+	}
+	// F2 trust boundary: commit a new card on a feature branch; deliverPreToolMemory without explicit baseSha must NOT read it.
+	git(dir, ['checkout', '-q', '-b', 'feat/untrusted-card']);
+	const branchCard = {
+		id: 'trap-untrusted-branch',
+		kind: 'trap',
+		class: 'branch-only',
+		files: ['src/branch.mjs'],
+		cue: 'Untrusted card from PR branch must never be injected.',
+		sev: 5,
+		trust: 1,
+	};
+	fs.appendFileSync(path.join(dir, 'docs', 'memory', 'cards.jsonl'), `${JSON.stringify(branchCard)}\n`);
+	fs.writeFileSync(path.join(dir, 'src', 'branch.mjs'), 'export const b = 1;\n');
+	git(dir, ['add', '-A']);
+	git(dir, ['commit', '-q', '-m', 'branch card']);
+	const res = agentModel.deliverPreToolMemory({ cwd: dir, files: ['src/branch.mjs'], claudeHome: home });
+	assert.equal(res.bytes, 0, 'Ring 2 must not inject cards committed only on feature branch');
+});
