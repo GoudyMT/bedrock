@@ -17,6 +17,8 @@ import { createRequire } from 'node:module';
 import crypto from 'node:crypto';
 import safeSpawn from './safe-spawn.cjs';
 import { RETRY_DIGEST_MAX_BYTES, validateRetryDigest } from './contracts.mjs';
+import { formatDelivery, loadShelf, rankCards } from './memory-core.mjs';
+import { isMemoryKilled } from './memory-kill.mjs';
 import { digest, FAILED, gitDirs, headSha, readCifix, readText, ghRun, popUpAnswer, popUpFresh, attempt2Acts } from './ci-digest.mjs';
 
 const lockCore = createRequire(import.meta.url)('./lock-core.cjs');
@@ -175,6 +177,17 @@ function readState(d) {
 	return s;
 }
 
+// Stage-1 active memory delivery for ci-fix CLI (<= 900 B, +0 B on cold/miss, 0 B when killed, exit 2 on tamper).
+export function deliverCiFixMemory({ root, commonDir, files = [], fps = [], text = '', claudeHome = null, seenIds = null, sessionBytesUsed = 0 } = {}) {
+	if (!root) return { text: '', bytes: 0, delivered: [] };
+	if (isMemoryKilled({ repoRoot: root, claudeHome })) {
+		return { text: '', bytes: 0, delivered: [] };
+	}
+	const shelf = loadShelf({ repoRoot: root, commonDir });
+	const ranked = rankCards(shelf.cards, { files, fps, text });
+	return formatDelivery(ranked, { stage: 'cli', seenIds, sessionBytesUsed });
+}
+
 function cmdList(d, root) {
 	let s;
 	try {
@@ -198,6 +211,20 @@ function cmdList(d, root) {
 			else if (r.kind === 'ciFix' && r.digest) rounds.push(r.digest);
 		}
 		for (const g of rounds) out.push(`prior attempt ${g.attempt}: diff ${g.diffSha} at ${g.loc}; failed: ${g.fail}; tried: ${g.hyp} (${g.ref})`);
+	}
+	if (s.failed.length > 0) {
+		const failFiles = [...new Set(s.failed.map((it) => normFile(it.file || '')).filter(Boolean))];
+		const failFps = [...new Set(s.failed.map((it) => String(it.key || it.name || '')).filter(Boolean))];
+		try {
+			const mem = deliverCiFixMemory({ root, commonDir: d.common, files: failFiles, fps: failFps });
+			if (mem.bytes > 0) out.push(`memory:\n${mem.text}`);
+		} catch (e) {
+			if (e && e.exitCode === 2 && e.hookFault) {
+				refuse(root, 'list-memory', e.message);
+				return 2;
+			}
+			throw e;
+		}
 	}
 	process.stdout.write(`${out.join('\n')}\n`);
 	return 0;
@@ -437,6 +464,16 @@ function cmdDiagnose(d, root, argv) {
 	process.stdout.write(`${item.name}: ${cause}, ${fix}\n`);
 	// An early diagnosis is wanted; a push before the matrix ends restarts it (U6).
 	if (s.settled === false) process.stdout.write('wait for settle before pushing: the run has not ended; do not push yet\n');
+	try {
+		const mem = deliverCiFixMemory({ root, commonDir: d.common, files, fps: [item.key], text: fix });
+		if (mem.bytes > 0) process.stdout.write(`memory:\n${mem.text}\n`);
+	} catch (e) {
+		if (e && e.exitCode === 2 && e.hookFault) {
+			refuse(root, 'diagnose-memory', e.message);
+			return 2;
+		}
+		throw e;
+	}
 	return 0;
 }
 

@@ -17,6 +17,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { appendEvent, appendEventBestEffort } from './event-log.mjs';
+import { buildSeatTuple } from './contracts.mjs';
+import { formatDelivery, loadShelf, rankCards } from './memory-core.mjs';
+import { isMemoryKilled } from './memory-kill.mjs';
 
 const LIST = 'kit-unit-files.txt';
 const UNIT_NAME = /^[A-Za-z0-9._-]{1,64}$/;
@@ -288,8 +291,57 @@ function emitUnitLockStage(detail) {
 	const raw = b.status === 0 ? b.stdout.trim() : 'build';
 	const buildKey = raw.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/\.{2,}/g, '.').replace(/^-+/, '').slice(0, 64).replace(/-+$/, '') || 'build';
 	const h = git(['rev-parse', '--verify', '--quiet', 'HEAD']);
-	const head = h.status === 0 && /^[0-9a-f]{40}$/i.test(h.stdout.trim()) ? h.stdout.trim() : undefined;
-	appendEventBestEffort(common, { kind: 'build-stage', buildKey, stage: 'unit-lock', src: 'unit', ...(head ? { head } : {}), detail: String(detail).slice(0, 64) });
+	const head = h.status === 0 && /^[0-9a-f]{40}$/i.test(h.stdout.trim()) ? h.stdout.trim() : '';
+	const prov = process.env.KIT_SEAT_PROVIDER || '';
+	const mod = process.env.KIT_SEAT_MODEL || '';
+	const eff = process.env.KIT_SEAT_EFFORT || '';
+	const seat = (prov || mod) ? buildLauncherSeatTuple({ provider: prov, model: mod, reasoningOption: eff, commitSha: head }) : null;
+	appendEventBestEffort(common, { kind: 'build-stage', buildKey, stage: 'unit-lock', src: 'unit', ...(head ? { head } : {}), ...(seat ? { seat } : {}), detail: String(detail).slice(0, 64) });
+}
+
+export function buildLauncherSeatTuple({ provider = '', model = '', reasoningOption = '', commitSha = '', timestamp } = {}) {
+	return buildSeatTuple({
+		provider,
+		model,
+		reasoningOption,
+		commitSha,
+		...(timestamp !== undefined ? { timestamp } : {}),
+		from: 'launcher',
+	});
+}
+
+export function fastUnitCheck({ repoRoot = process.cwd(), commonDir: optCommon = null, claudeHome = null, seenIds = null, sessionBytesUsed = 0 } = {}) {
+	const root = path.resolve(repoRoot);
+	const common = optCommon ? path.resolve(optCommon) : (() => {
+		const g = gitAt(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+		return g.status === 0 ? path.resolve(g.stdout.trim()) : path.join(root, '.git');
+	})();
+	const where = gitAt(root, ['rev-parse', '--path-format=absolute', '--git-path', LIST]);
+	const listFile = where.status === 0 ? where.stdout.trim() : null;
+	const locked = [];
+	if (listFile && fs.existsSync(listFile)) {
+		for (const rawLine of fs.readFileSync(listFile, 'utf8').split(/\r?\n/)) {
+			const line = rawLine.trim();
+			if (!line || line.startsWith('#')) continue;
+			locked.push(line.replace(/\\/g, '/').replace(/^(\.\/)+/, ''));
+		}
+	}
+	const lockedSet = new Set(locked);
+	const st = gitAt(root, ['status', '--porcelain', '--untracked-files=all']);
+	const changed = st.status === 0
+		? st.stdout.split(/\r?\n/).filter(Boolean).map((l) => l.slice(3).trim().replace(/^"(.*)"$/, '$1').replace(/\\/g, '/'))
+		: [];
+	const outside = lockedSet.size > 0
+		? changed.filter((f) => !lockedSet.has(f) && !f.startsWith('docs/memory/'))
+		: [];
+
+	let memory = { text: '', bytes: 0, delivered: [] };
+	if (locked.length > 0 && !isMemoryKilled({ repoRoot: root, claudeHome })) {
+		const shelf = loadShelf({ repoRoot: root, commonDir: common });
+		const ranked = rankCards(shelf.cards, { files: locked });
+		memory = formatDelivery(ranked, { stage: 'cli', seenIds, sessionBytesUsed });
+	}
+	return { ok: outside.length === 0, locked, changed, outside, memory };
 }
 
 // One row in kit-guard-open.log in the git common dir: why an action was blocked. A failure to write it is swallowed.
@@ -466,6 +518,23 @@ function expand(argv) {
 }
 
 function main(argv) {
+	if (argv[0] === '--unit-check' || argv[0] === 'unit-check') {
+		try {
+			const res = fastUnitCheck({ repoRoot: process.cwd() });
+			if (res.memory.bytes > 0) process.stdout.write(`${res.memory.text}\n`);
+			if (!res.ok) {
+				for (const f of res.outside) console.error(`unit-lock: ${f} is outside the unit lock`);
+				return 1;
+			}
+			return 0;
+		} catch (err) {
+			if (err && err.exitCode === 2 && err.hookFault) {
+				console.error(`unit-lock: memory security fault: ${err.message}`);
+				return 2;
+			}
+			throw err;
+		}
+	}
 	if (argv.includes('--expand')) return expand(argv);
 	if (argv[0] === '--stage') return stage(argv.slice(1));
 	const { rest, bind } = stripBindFlags(argv);
