@@ -352,9 +352,13 @@ fi
 snag_stage="test-integrity"
 ti="$(dirname "$0")/../scripts/test-integrity.mjs"
 [ -f "$ti" ] || ti="./scripts/test-integrity.mjs"
-if [ -f "$ti" ] && [ -n "$parity_base" ] &&
-  printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then
-  node "$ti" "$parity_base" --hook || { echo "Push blocked: test integrity check failed (node scripts/test-integrity.mjs $parity_base). Fix or reword to retest:, then push." >&2; exit 1; }
+if [ -f "$ti" ] && [ -n "$parity_base" ]; then
+  while read -r lref lsha rref rsha extra; do
+    case "$lsha" in *[!0]*) ;; *) continue ;; esac
+    node "$ti" "$parity_base" --head "$lsha" --hook || { echo "Push blocked: test integrity check failed (node scripts/test-integrity.mjs $parity_base --head $lsha). Fix or reword to retest:, then push." >&2; exit 1; }
+  done <<EOF
+$refs
+EOF
 fi
 snag_stage="memory-backstop"
 if [ -f ./scripts/verify.mjs ] && [ -n "$parity_base" ] &&

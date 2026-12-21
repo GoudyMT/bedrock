@@ -182,7 +182,7 @@ function findGit() {
 }
 
 const ENV = {};
-for (const [k, v] of Object.entries(process.env)) if (!/^GIT_/i.test(k)) ENV[k] = v;
+for (const [k, v] of Object.entries(process.env)) if (!/^GIT_/i.test(k) || /^GIT_INDEX_FILE$/i.test(k)) ENV[k] = v;
 Object.assign(ENV, { GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0', GIT_ATTR_SOURCE: EMPTY_TREE, NoDefaultCurrentDirectoryInExePath: '1' });
 const NO_PROGRAMS = ['-c', 'core.fsmonitor=false', '-c', 'core.attributesFile=', '-c', 'core.quotePath=false', '-c', 'protocol.allow=never'];
 let GIT = null;
@@ -586,15 +586,18 @@ function judgePath(c, parents, p) {
 	return weakTests(lines, fresh).join('; ') || null;
 }
 
-function run(base) {
+function run(base, headRef = 'HEAD') {
 	GIT = findGit();
 	if (!GIT) throw new CannotRun('git was not found on PATH (only absolute PATH folders outside this checkout count)');
 	if (git(['rev-parse', '--is-shallow-repository']).trim() !== 'false') throw new CannotRun('this clone is shallow, so the history a weakening could sit in may be cut off: fetch the full history (fetch-depth: 0)');
 	const r = gitRaw(['rev-parse', '--verify', '--quiet', `${base}^{commit}`]);
 	if (r.status !== 0 || !r.stdout.trim()) throw new CannotRun(`the base ${base} is not a commit here`);
 	const baseSha = r.stdout.trim();
-	const mb = gitRaw(['merge-base', baseSha, 'HEAD']);
-	if (mb.status !== 0) throw new CannotRun(`no merge base between ${base} and HEAD`);
+	const hr = gitRaw(['rev-parse', '--verify', '--quiet', `${headRef}^{commit}`]);
+	if (hr.status !== 0 || !hr.stdout.trim()) throw new CannotRun(`the head ${headRef} is not a commit here`);
+	const headSha = hr.stdout.trim();
+	const mb = gitRaw(['merge-base', baseSha, headSha]);
+	if (mb.status !== 0) throw new CannotRun(`no merge base between ${base} and ${headRef}`);
 	const findings = [];
 	const retests = [];
 	const flagged = new Set();
@@ -605,7 +608,7 @@ function run(base) {
 			findings.push(`${at} ${p}: WEAKENED_ASSERTION: ${why}${where}`);
 		}
 	};
-	for (const c of git(['rev-list', '--reverse', '--topo-order', 'HEAD', '--not', baseSha]).split('\n').filter(Boolean)) {
+	for (const c of git(['rev-list', '--reverse', '--topo-order', headSha, '--not', baseSha]).split('\n').filter(Boolean)) {
 		const parents = git(['rev-list', '--parents', '-n', '1', c]).trim().split(' ').slice(1);
 		const subject = git(['log', '-1', '--format=%s', c]).split('\n')[0];
 		const range = parents.length > 1 ? ['--cc', c] : parents.length ? [parents[0], c] : ['--root', c];
@@ -629,7 +632,7 @@ function run(base) {
 		// path is judged against an in-range parent only when that parent's side changed the path since the merge-base of
 		// the parents. A merge whose copy matches neither side is already judged by the combined diff above.
 		if (parents.length > 1) {
-			const inRange = new Set(git(['rev-list', 'HEAD', '--not', baseSha]).split('\n').filter(Boolean));
+			const inRange = new Set(git(['rev-list', headSha, '--not', baseSha]).split('\n').filter(Boolean));
 			const mbase = gitRaw(['merge-base', '--octopus', ...parents]);
 			if (mbase.status !== 0 && mbase.status !== 1) throw new CannotRun(`no merge base of the parents of ${short}`);
 			const anc = mbase.status === 0 ? mbase.stdout.trim().split('\n')[0] : null;
@@ -654,14 +657,14 @@ function run(base) {
 	// The whole branch against its base: a test path the base holds and HEAD differs on must be named by a retest: commit
 	// or be a permitted pure addition. This sees what no single commit's diff shows (a merge that takes its own side).
 	const named = new Set(retests.filter((t) => t.kind === 'retest').flatMap((t) => t.files));
-	const head = git(['rev-parse', 'HEAD']).trim();
-	for (const f of git(['diff-tree', '-r', '-z', '--no-renames', '--name-only', baseSha, 'HEAD']).split('\0').filter(Boolean).sort()) {
+	const head = headSha;
+	for (const f of git(['diff-tree', '-r', '-z', '--no-renames', '--name-only', baseSha, headSha]).split('\0').filter(Boolean).sort()) {
 		if (!isTest(f) || named.has(f) || !holds(baseSha, f)) continue;
-		const why = judgePath('HEAD', [baseSha], f);
+		const why = judgePath(headSha, [baseSha], f);
 		if (why) findings.push(`${head.slice(0, SHORT)} ${f}: ${why} (the whole branch against the base)`);
 	}
 	if (named.size) weaken(head.slice(0, SHORT), mb.stdout.trim(), head, [...named].filter(isTest).sort(), ' (the whole branch against the base)');
-	return { findings, retests };
+	return { findings, retests, baseSha };
 }
 
 function judgeStagedPath(hasHead, p) {
@@ -718,30 +721,51 @@ function readSubject(msgFile) {
 	return '';
 }
 
-function isHookShadowMode() {
+function isHookShadowMode(rev) {
 	try {
-		const topRes = gitRaw(['rev-parse', '--show-toplevel']);
-		const root = topRes.status === 0 && topRes.stdout.trim() ? topRes.stdout.trim() : WORK;
-		const cfgPath = path.join(root, 'kit.config.json');
-		if (!fs.existsSync(cfgPath)) return false;
-		const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+		if (!rev) return false;
+		const raw = text(rev, 'kit.config.json');
+		if (!raw) return false;
+		const cfg = JSON.parse(raw);
 		return Boolean(cfg && cfg.testIntegrityHook === 'shadow');
 	} catch {
 		return false;
 	}
 }
 
+// A merge in progress is judged on its own side only: a test path the branch's side (HEAD) changed since the merge-base of
+// the parents may not be dropped or weakened by the merge. A path the branch did not touch comes from the other side.
+function judgeStagedMerge(mergeHeads) {
+	const mbase = gitRaw(['merge-base', '--octopus', 'HEAD', ...mergeHeads]);
+	if (mbase.status !== 0 && mbase.status !== 1) throw new CannotRun('no merge base for the merge in progress');
+	const anc = mbase.status === 0 ? mbase.stdout.trim().split('\n')[0] : null;
+	const files = git(['diff', '--cached', '--no-renames', '--name-only', '-z', 'HEAD']).split('\0').filter(Boolean).sort().filter(isTest);
+	const findings = [];
+	for (const f of files) {
+		if (anc && entry('HEAD', f) === entry(anc, f)) continue;
+		const why = judgeStagedPath(true, f);
+		if (why) findings.push(`staged ${f}: ${why} (merge in progress)`);
+	}
+	return findings;
+}
+
 function runStaged(msgFile) {
 	GIT = findGit();
 	if (!GIT) throw new CannotRun('git was not found on PATH (only absolute PATH folders outside this checkout count)');
+	const headRes = gitRaw(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
+	const hasHead = headRes.status === 0 && Boolean(headRes.stdout.trim());
+	const rev = hasHead ? 'HEAD' : null;
 	const mh = gitRaw(['rev-parse', '--git-path', 'MERGE_HEAD']);
 	if (mh.status === 0 && mh.stdout.trim()) {
 		const mhPath = path.resolve(WORK, mh.stdout.trim());
-		if (fs.existsSync(mhPath)) return { findings: [], retests: [] };
+		if (fs.existsSync(mhPath)) {
+			let heads;
+			try { heads = fs.readFileSync(mhPath, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean); } catch (e) { throw new CannotRun(`cannot read MERGE_HEAD: ${e.message}`); }
+			if (!hasHead || !heads.length || !heads.every((h) => /^[0-9a-f]{40,64}$/.test(h))) throw new CannotRun('MERGE_HEAD cannot be read');
+			return { findings: judgeStagedMerge(heads), retests: [], rev };
+		}
 	}
 	const subject = readSubject(msgFile);
-	const headRes = gitRaw(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
-	const hasHead = headRes.status === 0 && Boolean(headRes.stdout.trim());
 	const files = git(['diff', '--cached', '--no-renames', '--name-only', '-z', hasHead ? 'HEAD' : EMPTY_TREE]).split('\0').filter(Boolean).sort();
 	const testFiles = files.filter(isTest);
 	const findings = [];
@@ -751,14 +775,14 @@ function runStaged(msgFile) {
 		if (hasHead && testFiles.length) {
 			for (const [p, why] of weakenedStaged('HEAD', testFiles)) findings.push(`staged ${p}: WEAKENED_ASSERTION: ${why}`);
 		}
-		return { findings, retests: [] };
+		return { findings, retests: [], rev };
 	}
-	if (!testFiles.length) return { findings: [], retests: [] };
+	if (!testFiles.length) return { findings: [], retests: [], rev };
 	for (const f of testFiles) {
 		const why = judgeStagedPath(hasHead, f);
 		if (why) findings.push(`staged ${f}: ${why}`);
 	}
-	return { findings, retests: [] };
+	return { findings, retests: [], rev };
 }
 
 
@@ -770,9 +794,9 @@ function main() {
 		if (stagedAt >= 0) {
 			const msgFile = args[stagedAt + 1];
 			if (!msgFile) throw new CannotRun('--staged needs a commit message file');
-			const { findings } = runStaged(msgFile);
+			const { findings, rev } = runStaged(msgFile);
 			if (findings.length) {
-				if (isHookShadowMode()) {
+				if (isHookShadowMode(rev)) {
 					console.log(`test-integrity: shadow (${findings.length} finding(s), not blocking)`);
 				} else {
 					for (const f of findings) console.log(`FAIL  ${clean(f)}`);
@@ -784,15 +808,18 @@ function main() {
 			const at = args.indexOf('--retests');
 			const file = at >= 0 ? args[at + 1] : null;
 			if (at >= 0 && !file) throw new CannotRun('--retests needs a file');
-			const base = args.filter((a, i) => a !== '--hook' && (at < 0 || (i !== at && i !== at + 1)))[0];
-			if (!base) throw new CannotRun('usage: node .claude/ci-test-integrity.mjs <base-sha> [--retests <file>] | --staged <msg-file>');
-			const { findings, retests } = run(base);
+			const headAt = args.indexOf('--head');
+			const headArg = headAt >= 0 ? args[headAt + 1] : 'HEAD';
+			if (headAt >= 0 && !headArg) throw new CannotRun('--head needs a commit ref');
+			const base = args.filter((a, i) => a !== '--hook' && (at < 0 || (i !== at && i !== at + 1)) && (headAt < 0 || (i !== headAt && i !== headAt + 1)))[0];
+			if (!base) throw new CannotRun('usage: node .claude/ci-test-integrity.mjs <base-sha> [--head <sha>] [--retests <file>] | --staged <msg-file>');
+			const { findings, retests, baseSha } = run(base, headArg);
 			if (file) fs.writeFileSync(file, `${JSON.stringify(retests, null, 2)}\n`);
 			const summary = process.env.GITHUB_STEP_SUMMARY;
 			if (summary && retests.length) fs.appendFileSync(summary, `${retests.map((r) => label(r)).join('\n')}\n`);
 			for (const r of retests) console.log(label(r));
 			if (findings.length) {
-				if (hookMode && isHookShadowMode()) {
+				if (hookMode && isHookShadowMode(baseSha)) {
 					console.log(`test-integrity: shadow (${findings.length} finding(s), not blocking)`);
 				} else {
 					for (const f of findings) console.log(`FAIL  ${clean(f)}`);

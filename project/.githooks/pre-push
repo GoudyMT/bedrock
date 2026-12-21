@@ -721,12 +721,16 @@ EOF
     fi
   fi
 fi
-if [ "$has_base_integrity" = 1 ] && is_sha40 "$base_sha" &&
-  printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then
+if [ "$has_base_integrity" = 1 ] && is_sha40 "$base_sha"; then
   ci_ti="$(dirname "$0")/../.claude/ci-test-integrity.mjs"
   if [ -f "$ci_ti" ]; then
     snag_stage="test-integrity"
-    node "$ci_ti" "$base_sha" --hook || { echo "Push blocked: test integrity check failed (node .claude/ci-test-integrity.mjs $base_sha). Fix or reword to retest:, then push." >&2; exit 1; }
+    while read -r lref lsha rref rsha extra; do
+      case "$lsha" in *[!0]*) ;; *) continue ;; esac
+      node "$ci_ti" "$base_sha" --head "$lsha" --hook || { echo "Push blocked: test integrity check failed (node .claude/ci-test-integrity.mjs $base_sha --head $lsha). Fix or reword to retest:, then push." >&2; exit 1; }
+    done <<EOF
+$refs
+EOF
   fi
 fi
 retests=""
@@ -1035,6 +1039,11 @@ case "$up" in
       parity_base=$ls_main
     else
       parity_base=$(git rev-parse -q --verify 'origin/main^{commit}' 2>/dev/null || git rev-parse -q --verify 'main^{commit}' 2>/dev/null || true)
+    fi
+    snag_stage="memory-backstop"
+    if [ -f "$up/../scripts/verify.mjs" ] && [ -f ./scripts/kit.mjs ] && [ -f ./scripts/verify.mjs ] && [ -n "$parity_base" ] &&
+      printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then
+      node ./scripts/verify.mjs --memory-backstop "$parity_base" || { echo "Push blocked: unacknowledged high-severity memory trap(s) found (node scripts/verify.mjs --memory-backstop $parity_base)." >&2; exit 1; }
     fi
     snag_stage="verify-ci-parity"
     if [ -f "$up/../scripts/verify.mjs" ] && [ -f ./scripts/kit.mjs ] && [ -f ./scripts/verify.mjs ] && [ -n "$parity_base" ] &&

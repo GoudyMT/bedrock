@@ -131,7 +131,13 @@ async function loadRing1Memory(files) {
 	const memCore = await import(pathToFileURL(path.join(toolsDir, 'memory-core.mjs')).href);
 	const memKill = await import(pathToFileURL(path.join(toolsDir, 'memory-kill.mjs')).href);
 	if (memKill.isMemoryKilled({ repoRoot: ROOT })) return { text: '', bytes: 0, delivered: [] };
-	const shelf = memCore.loadShelf({ repoRoot: ROOT });
+	let baseSha = '';
+	for (const ref of ['origin/main', 'main', 'origin/master', 'master']) {
+		const r = spawnSync('git', ['-C', ROOT, '--no-replace-objects', 'merge-base', 'HEAD', ref], { encoding: 'utf8', windowsHide: true });
+		if (r.status === 0 && /^[0-9a-f]{40}$/i.test((r.stdout || '').trim())) { baseSha = r.stdout.trim(); break; }
+	}
+	if (!baseSha) return { text: '', bytes: 0, delivered: [] };
+	const shelf = memCore.loadShelf({ repoRoot: ROOT, baseSha });
 	const ranked = memCore.rankCards(shelf.cards, { files });
 	return memCore.formatDelivery(ranked, { stage: 'cli' });
 }

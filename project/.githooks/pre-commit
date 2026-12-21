@@ -5,6 +5,10 @@
 check="$(dirname "$0")/../.claude/first-push-check.mjs"
 [ -f "$check" ] || { echo "Commit blocked: the staged-file check (.claude/first-push-check.mjs) is missing; reinstall the kit." >&2; exit 1; }
 node "$check" --staged || exit $?
-if [ -f scripts/verify.mjs ]; then
-  node scripts/verify.mjs --memory-pre-commit --staged || exit $?
-fi
+up=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)
+case "$up" in
+  */project)
+    if [ -f "$up/../scripts/verify.mjs" ] && [ -f ./scripts/kit.mjs ] && [ -n "$(git diff --cached --name-only 2>/dev/null)" ]; then
+      node "$up/../scripts/verify.mjs" --memory-pre-commit --staged || exit $?
+    fi ;;
+esac
