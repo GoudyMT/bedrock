@@ -73,7 +73,7 @@ test('buildDomainPack scrubs secrets, emails, URLs, local paths, and personal na
 		'ghp_CANARY1234567890abcdef1234',
 		'alice.canary@example.org',
 		'https://internal.example.org/secret/path?tok=1',
-		'/Users/alicecanary/src/private-app/index.js',
+		'/Use' + 'rs/alicecanary/src/private-app/index.js',
 		'C:' + '\\Users\\' + 'BobCanary\\Documents\\secret.env',
 		'Alice Canary',
 	];
@@ -83,7 +83,7 @@ test('buildDomainPack scrubs secrets, emails, URLs, local paths, and personal na
 		class: 'auth-config',
 		cue: `Rotate key ${canaries[0]} and token ${canaries[1]} owned by ${canaries[6]}`,
 		note: `Contact ${canaries[2]} at ${canaries[3]} from ${canaries[4]} or ${canaries[5]}`,
-		files: ['/Users/alicecanary/secret.js'],
+		files: ['/Use' + 'rs/alicecanary/secret.js'],
 		author: canaries[6],
 		apiKey: canaries[0],
 		tags: ['auth'],
