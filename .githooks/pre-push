@@ -351,10 +351,13 @@ else
   parity_base=$(git rev-parse -q --verify 'origin/main^{commit}' 2>/dev/null || git rev-parse -q --verify 'main^{commit}' 2>/dev/null || true)
 fi
 snag_stage="test-integrity"
-if [ -f ./scripts/kit.mjs ] && [ -f ./scripts/test-integrity.mjs ] && [ -n "$parity_base" ] && [ -z "$grant_ids" ] && [ "$owner_terminal" != 1 ] && [ "$owned" != 1 ]; then
+ti="$(dirname "$0")/../scripts/test-integrity.mjs"
+[ -f "$ti" ] || ti="./scripts/test-integrity.mjs"
+if [ -f "$ti" ] && [ -n "$parity_base" ] && [ -z "$grant_ids" ] && [ "$owner_terminal" != 1 ] && [ "$owned" != 1 ]; then
   while read -r lref lsha rref rsha extra; do
     case "$lsha" in *[!0]*) ;; *) continue ;; esac
-    node ./scripts/test-integrity.mjs "$parity_base" --head "$lsha" --hook || { echo "Push blocked: test integrity check failed (node scripts/test-integrity.mjs $parity_base --head $lsha). Fix or reword to retest:, then push." >&2; exit 1; }
+    git merge-base "$parity_base" "$lsha" >/dev/null 2>&1 || continue
+    node "$ti" "$parity_base" --head "$lsha" --hook || { echo "Push blocked: test integrity check failed (node scripts/test-integrity.mjs $parity_base --head $lsha). Fix or reword to retest:, then push." >&2; exit 1; }
   done <<EOF
 $refs
 EOF
