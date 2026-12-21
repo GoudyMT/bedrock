@@ -79,7 +79,7 @@ function pushRun(hook, dir, bare, input) {
 	return spawnSync('sh', [hook, 'origin', bare], { cwd: dir, env: isolatedEnv(NO_MARKERS), input, encoding: 'utf8' });
 }
 
-// why: guards rule:test-integrity - a feature-branch push that edits, deletes or retests a test passes both pre-push hooks with no ask
+// why: guards rule:test-integrity - feature-branch pushes hold invalid test edits locally while valid retest commits pass with no ask
 test('a feature-branch push that edits, deletes or retests a test passes both pre-push hooks with no ask', () => {
 	const featCommits = (dir, red) => {
 		git(dir, ['checkout', '-q', '-b', 'feat/x', red]);
@@ -87,42 +87,57 @@ test('a feature-branch push that edits, deletes or retests a test passes both pr
 		const edit = commit(dir, 'fix: change the add case');
 		fs.rmSync(path.join(dir, 'tests', 'add.test.mjs'));
 		const del = commit(dir, 'fix: drop the add test file');
-		put(dir, { 'tests/add.test.mjs': T0 });
-		const retest = commit(dir, 'retest: put the add case back');
-		return [['edit', edit], ['delete', del], ['retest', retest]];
+		git(dir, ['checkout', '-q', '-b', 'feat/retest', red]);
+		put(dir, { 'tests/add.test.mjs': T0.replace('1 + 1, 2', '1 + 2, 3') });
+		const retest = commit(dir, 'retest: update the add case expectation');
+		return [
+			['edit', 'refs/heads/feat/x', edit, red],
+			['delete', 'refs/heads/feat/x', del, edit],
+			['retest', 'refs/heads/feat/retest', retest, red],
+		];
 	};
 	for (const [label, hook] of [['project hook', PROJECT_PRE_PUSH], ['kit hook', KIT_PRE_PUSH]]) {
 		const { dir, red, bare } = pushRepo();
-		let was = red;
-		for (const [what, sha] of featCommits(dir, red)) {
-			const r = pushRun(hook, dir, bare, `refs/heads/feat/x ${sha} refs/heads/feat/x ${was}\n`);
-			// K439: kit hook relaxes on feature branches; plain project hook without CI test-integrity on main holds every test change.
+		for (const [what, ref, sha, was] of featCommits(dir, red)) {
+			git(dir, ['checkout', '-q', sha]);
+			const r = pushRun(hook, dir, bare, `${ref} ${sha} ${ref} ${was}\n`);
+			// Kit hook runs test-integrity locally: invalid fix commits are blocked, valid retest commits pass with no ask.
+			// Plain project hook without CI test-integrity on main holds every test change for the owner's yes.
 			if (hook === KIT_PRE_PUSH) {
-				assert.equal(r.status, 0, `${label} ${what}: ${r.stderr}`);
-				assert.doesNotMatch(r.stderr, /owner'?s? yes/i, `${label} ${what} asks no yes`);
-				assert.doesNotMatch(r.stderr, /test change|test-change/i, `${label} ${what} names no test hold`);
+				if (what === 'retest') {
+					assert.equal(r.status, 0, `${label} ${what}: ${r.stderr}`);
+					assert.doesNotMatch(r.stderr, /owner'?s? yes/i, `${label} ${what} asks no yes`);
+					assert.doesNotMatch(r.stderr, /test change|test-change/i, `${label} ${what} names no test hold`);
+				} else {
+					assert.equal(r.status, 1, `${label} ${what} is blocked by test-integrity: ${r.stderr}`);
+					assert.match(r.stderr, /test integrity|FAIL/i, `${label} ${what} names test integrity`);
+					assert.doesNotMatch(r.stderr, /owner'?s? yes/i, `${label} ${what} asks no yes`);
+				}
 			} else {
 				assert.notEqual(r.status, 0, `${label} ${what} is held: ${r.stderr}`);
 				assert.match(r.stderr, /holds a test change/i, `${label} ${what} keeps its test-change hold text`);
 				assert.match(r.stderr, /owner'?s? yes/i, `${label} ${what} asks the owner's yes`);
 			}
-			was = sha;
 		}
 	}
-	// K439 + K529: project hook relaxes feature-branch test edits when origin main enforces test integrity (workflow-invoked .claude/test-integrity.mjs or pinned kit-policy.yml).
+	// Project hook with CI test-integrity on main runs ci-test-integrity locally: invalid fix commits fail, valid retest passes with no ask.
 	for (const [caseName, extra] of [
 		['project hook + workflow-invoked .claude/test-integrity.mjs', { '.claude/test-integrity.mjs': '// ci test-integrity\n', '.github/workflows/ci.yml': 'on:\n  pull_request:\njobs:\n  integrity:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node .claude/test-integrity.mjs "$BASE_SHA"\n' }],
-		// H2: the kit's own repo answers to either slug while the rename keeps both (the hook's pin pattern is case exact).
 		...['working-methodology', 'bedrock'].map((slug) => [`project hook + pinned kit-policy.yml (${slug})`, { '.github/workflows/ci.yml': `on:\n  pull_request:\njobs:\n  policy:\n    uses: GoudyMT/${slug}/.github/workflows/kit-policy.yml@0123456789abcdef0123456789abcdef01234567\n` }]),
 	]) {
 		const { dir, red, bare } = pushRepo(extra);
-		let was = red;
-		for (const [what, sha] of featCommits(dir, red)) {
-			const r = pushRun(PROJECT_PRE_PUSH, dir, bare, `refs/heads/feat/x ${sha} refs/heads/feat/x ${was}\n`);
-			assert.equal(r.status, 0, `${caseName} ${what}: ${r.stderr}`);
-			assert.doesNotMatch(r.stderr, /owner'?s? yes/i, `${caseName} ${what} asks no yes`);
-			assert.doesNotMatch(r.stderr, /test change|test-change/i, `${caseName} ${what} names no test hold`);
-			was = sha;
+		for (const [what, ref, sha, was] of featCommits(dir, red)) {
+			git(dir, ['checkout', '-q', sha]);
+			const r = pushRun(PROJECT_PRE_PUSH, dir, bare, `${ref} ${sha} ${ref} ${was}\n`);
+			if (what === 'retest') {
+				assert.equal(r.status, 0, `${caseName} ${what}: ${r.stderr}`);
+				assert.doesNotMatch(r.stderr, /owner'?s? yes/i, `${caseName} ${what} asks no yes`);
+				assert.doesNotMatch(r.stderr, /test change|test-change/i, `${caseName} ${what} names no test hold`);
+			} else {
+				assert.equal(r.status, 1, `${caseName} ${what} is blocked by test-integrity: ${r.stderr}`);
+				assert.match(r.stderr, /test integrity|FAIL/i, `${caseName} ${what} names test integrity`);
+				assert.doesNotMatch(r.stderr, /owner'?s? yes/i, `${caseName} ${what} asks no yes`);
+			}
 		}
 	}
 });
