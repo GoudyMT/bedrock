@@ -160,6 +160,9 @@ export function deliverSweepMemory({ root, commonDir, baseSha = null, files = []
 	if (!memoryCore || !memoryKill || !root || !Array.isArray(files) || files.length === 0) {
 		return { text: '', bytes: 0, delivered: [] };
 	}
+	if (!/^[0-9a-f]{40}$/i.test(String(baseSha || ''))) {
+		return { text: '', bytes: 0, delivered: [] };
+	}
 	if (memoryKill.isMemoryKilled({ repoRoot: root, claudeHome })) {
 		return { text: '', bytes: 0, delivered: [] };
 	}
