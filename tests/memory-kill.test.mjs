@@ -17,7 +17,7 @@ async function loadKill() {
 
 const makeDir = () => fs.realpathSync.native(kitTemp.makeTemp('mem-kill-'));
 
-// why: catches missing kill-switch API exports or banned dependencies
+// why: guards rule:security-standards (catches missing kill-switch API exports or banned dependencies)
 test('U2 memory-kill.mjs exports Carbon kill-switch API', async () => {
 	const mod = await loadKill();
 	for (const fn of ['readKillState', 'writeKillState', 'isMemoryKilled', 'runKillCanaryDrill']) {

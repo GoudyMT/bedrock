@@ -82,7 +82,7 @@ function dualBody(extraSummary = '') {
 	].join('\n');
 }
 
-// why: catches regression in kit.config.json flips cardFormat to dual and configures recall dayCap and shadows
+// why: guards rule:kit-standards (catches regression in kit.config.json flips cardFormat to dual and configures recall dayCap and shadows)
 test('kit.config.json flips cardFormat to dual and configures recall dayCap and shadows', () => {
 	const cfg = JSON.parse(fs.readFileSync(path.resolve('kit.config.json'), 'utf8'));
 	assert.equal(cfg.cardFormat, 'dual');

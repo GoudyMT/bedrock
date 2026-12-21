@@ -19,7 +19,7 @@ const loadGen = async () => {
 
 const makeDir = () => fs.realpathSync.native(kitTemp.makeTemp('kit-gen-'));
 
-// why: catches missing exports or banned sqlite/LLM dependencies in kit-generalize.mjs
+// why: guards rule:kit-standards (catches missing exports or banned sqlite/LLM dependencies in kit-generalize.mjs)
 test('kit-generalize.mjs exports pure $0 pack builder API with zero sqlite or LLM calls', async () => {
 	const mod = await loadGen();
 	for (const name of ['buildDomainPack', 'scrubPackText', 'recordPackShadowRun', 'checkPackGraduation']) {

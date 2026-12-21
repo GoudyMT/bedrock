@@ -31,7 +31,7 @@ const git = (cwd, ...a) => {
 };
 const sha256 = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
 
-// why: catches missing P2 C3 / P3 S2 exports or banned sqlite dependency
+// why: guards rule:kit-standards (catches missing P2 C3 / P3 S2 exports or banned sqlite dependency)
 test('U2 memory-lifecycle.mjs exports C3 decay/revival and S2 quotas/merge/ADR North Star API', async () => {
 	const mod = await loadLifecycle();
 	for (const fn of [
