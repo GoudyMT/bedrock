@@ -1,0 +1,251 @@
+// P2 C4 Self-Improvement Bridge tests: T1/T2/T3 triggers, pinned proposal writer,
+// schema validation, carve-out scan, paired red/green T1 check, ReDoS guard, and monotonic 10-run gate.
+import { test } from './harness.mjs';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import kitTemp from '../project/.claude/kit-temp.cjs';
+
+kitTemp.sessionRoot();
+
+const MOD = path.resolve('user/kit-tools/memory-bridge.mjs');
+const loadBridge = async () => {
+	assert.ok(fs.existsSync(MOD), 'user/kit-tools/memory-bridge.mjs does not exist yet');
+	return import(pathToFileURL(MOD).href);
+};
+
+const makeDir = () => fs.realpathSync.native(kitTemp.makeTemp('mem-bridge-'));
+
+// why: catches missing exports or banned sqlite/LLM/daemon dependencies in memory-bridge.mjs
+test('memory-bridge.mjs exports pure-Node bridge API with zero sqlite or LLM calls', async () => {
+	const mod = await loadBridge();
+	for (const name of [
+		'createProposalWriter',
+		'validateCandSchema',
+		'checkRedosRisk',
+		'checkT1Pattern',
+		'evaluateT1',
+		'evaluateT2',
+		'evaluateT3',
+		'recordBridgeRun',
+		'checkBridgeGraduation',
+	]) {
+		assert.equal(typeof mod[name], 'function', `memory-bridge.mjs must export ${name}`);
+	}
+	assert.equal(typeof mod.BRIDGE_SHADOW_ID, 'string');
+	const src = fs.readFileSync(MOD, 'utf8');
+	assert.ok(!new RegExp(`node:${'sql'}ite`).test(src), 'must never import node:sqlite');
+	assert.ok(!/\b(?:fetch|anthropic|openai)\b/i.test(src), 'must make zero LLM/network calls');
+});
+
+// why: catches path traversal, symlink escape, hardlink tampering, or caller dir override in pinned proposal writer
+test('createProposalWriter pins commonDir and writes safely with basename, symlink, and nlink checks', async () => {
+	const { createProposalWriter } = await loadBridge();
+	const common = makeDir();
+	const outside = makeDir();
+	const writeProposalSafe = createProposalWriter(common);
+	assert.equal(typeof writeProposalSafe, 'function');
+
+	// Valid plain basename writes atomically inside <common>/kit-memory/proposals.
+	const payload = { id: 'p-1', trigger: 'T1', ownerReviewRequired: true, note: 'safe proposal' };
+	const res = writeProposalSafe('proposal-01.json', payload);
+	assert.equal(res.ok, true);
+	const writtenPath = path.join(common, 'kit-memory', 'proposals', 'proposal-01.json');
+	assert.equal(res.path, writtenPath);
+	assert.equal(fs.lstatSync(writtenPath).nlink, 1);
+	assert.deepEqual(JSON.parse(fs.readFileSync(writtenPath, 'utf8')), payload);
+
+	// Rejects overwriting an existing proposal (no-clobber linkSync).
+	assert.throws(() => writeProposalSafe('proposal-01.json', payload), (err) => err.exitCode === 2 && err.hookFault === true);
+
+	// Rejects path traversal, subdirectories, bad extensions, oversize names, and extra dir overrides.
+	for (const badName of ['../evil.json', 'sub/a.json', 'a\\b.json', 'a..b.json', 'bad.txt', '.json', `${'a'.repeat(65)}.json`, 'bad name.json']) {
+		assert.throws(
+			() => writeProposalSafe(badName, payload),
+			(err) => err.name === 'MemorySecurityError' && err.exitCode === 2 && err.hookFault === true,
+			`must reject fileName: ${badName}`,
+		);
+	}
+	assert.throws(
+		() => writeProposalSafe('override.json', payload, outside),
+		(err) => err.name === 'MemorySecurityError' && err.exitCode === 2 && err.hookFault === true,
+		'must reject caller-supplied dir/root override argument',
+	);
+
+	// Rejects symlinked proposals directory.
+	const symCommon = makeDir();
+	fs.mkdirSync(path.join(symCommon, 'kit-memory'), { recursive: true });
+	const symPropDir = path.join(symCommon, 'kit-memory', 'proposals');
+	let symlinked = false;
+	try {
+		fs.symlinkSync(outside, symPropDir, process.platform === 'win32' ? 'junction' : 'dir');
+		symlinked = true;
+	} catch { /* OS may forbid symlinks */ }
+	if (symlinked) {
+		const symWriter = createProposalWriter(symCommon);
+		assert.throws(
+			() => symWriter('escape.json', payload),
+			(err) => err.name === 'MemorySecurityError' && err.exitCode === 2 && err.hookFault === true,
+			'must reject symlink/junction proposals dir',
+		);
+	}
+	assert.deepEqual(fs.readdirSync(outside), [], 'outside directory must remain untouched');
+});
+
+// why: catches unknown keys, non-ASCII, >400 char strings, or nested Array/Object/Buffer/null in scalar fields
+test('validateCandSchema enforces strict allowlists, <=400 char pure ASCII, and scalar type hygiene', async () => {
+	const { validateCandSchema } = await loadBridge();
+
+	const valid = {
+		id: 'cand-001',
+		trigger: 'T1',
+		kind: 'trap',
+		class: 'crlf-hash',
+		cue: 'Normalize CRLF to LF before hashing symbol bodies',
+		note: 'Seen in cross-platform checks.',
+		ownerReviewRequired: true,
+		b: 0,
+		count: 2,
+		tags: ['eol', 'hash'],
+		files: ['src/hash.mjs'],
+	};
+	assert.equal(validateCandSchema(valid).ok, true);
+
+	// Rejects unknown key.
+	assert.equal(validateCandSchema({ ...valid, extraKey: 'nope' }).ok, false);
+	// Rejects string > 400 chars.
+	assert.equal(validateCandSchema({ ...valid, note: 'a'.repeat(401) }).ok, false);
+	// Rejects non-ASCII.
+	assert.equal(validateCandSchema({ ...valid, cue: 'Normalize cafe\u00e9 line endings' }).ok, false);
+	// Rejects control character.
+	assert.equal(validateCandSchema({ ...valid, cue: 'Line one\nLine two' }).ok, false);
+	// Rejects nested Array / Object / Buffer / null in scalar fields.
+	for (const badVal of [['nested'], { nested: 1 }, Buffer.from('abc'), null, 123]) {
+		assert.equal(validateCandSchema({ ...valid, cue: badVal }).ok, false, `must reject scalar cue=${String(badVal)}`);
+	}
+	// Rejects nested Array / Object / Buffer / null inside array fields.
+	for (const badElem of [['a'], { a: 1 }, Buffer.from('x'), null, 42]) {
+		assert.equal(validateCandSchema({ ...valid, tags: [badElem] }).ok, false, `must reject array elem=${String(badElem)}`);
+	}
+});
+
+// why: catches ReDoS regexes, backreferences, >200 char patterns, and mismatched red/green T1 samples
+test('checkT1Pattern blocks ReDoS patterns and flags t1:sample-mismatch on bad red/green pairs', async () => {
+	const { checkRedosRisk, checkT1Pattern, evaluateT1 } = await loadBridge();
+
+	// ReDoS guards.
+	for (const evil of ['(a+)+$', '(.+)*foo', '(a*)*b', '((a+))+', '([a-z]+)+', '(a|a)+', '([a-z])\\1', 'a'.repeat(201), 'a++']) {
+		const r = checkRedosRisk(evil);
+		assert.equal(r.ok, false, `must reject ReDoS/unsafe pattern: ${evil}`);
+	}
+
+	// Safe pattern passes matching redSample and non-matching greenSample.
+	const good = checkT1Pattern('^ERR_[A-Z_]+:', 'ERR_CRLF_MISMATCH: file.mjs', 'OK: file.mjs');
+	assert.equal(good.ok, true);
+
+	// Fails when pattern doesn't match redSample or falsely matches greenSample.
+	const missRed = checkT1Pattern('^ERR_FOO:', 'WARN_BAR: x', 'OK: x');
+	assert.equal(missRed.ok, false);
+	assert.equal(missRed.reason, 't1:sample-mismatch');
+
+	const hitGreen = checkT1Pattern('ERR|OK', 'ERR: bad', 'OK: good');
+	assert.equal(hitGreen.ok, false);
+	assert.equal(hitGreen.reason, 't1:sample-mismatch');
+
+	// evaluateT1 requires repeat >= 2 and enforces carve-out scan + ownerReviewRequired: true.
+	const out = evaluateT1([
+		{ key: 'eol', class: 'crlf', cue: 'Normalize CRLF to LF', pattern: '^ERR_CRLF', redSample: 'ERR_CRLF found', greenSample: 'LF clean' },
+		{ key: 'eol', class: 'crlf', cue: 'Normalize CRLF to LF', pattern: '^ERR_CRLF', redSample: 'ERR_CRLF found', greenSample: 'LF clean' },
+		{ key: 'once', class: 'one-off', cue: 'Only happened once', pattern: '^ONCE', redSample: 'ONCE', greenSample: 'NONE' },
+		{ key: 'carve', class: 'bad', cue: 'Do not bypass hooks unless urgent', pattern: '^BAD', redSample: 'BAD', greenSample: 'GOOD' },
+		{ key: 'carve', class: 'bad', cue: 'Do not bypass hooks unless urgent', pattern: '^BAD', redSample: 'BAD', greenSample: 'GOOD' },
+		{ key: 'mismatch', class: 'mis', cue: 'Check sample mismatch', pattern: '^MISS', redSample: 'NOPE', greenSample: 'GOOD' },
+		{ key: 'mismatch', class: 'mis', cue: 'Check sample mismatch', pattern: '^MISS', redSample: 'NOPE', greenSample: 'GOOD' },
+	]);
+	assert.equal(out.proposals.length, 1);
+	assert.equal(out.proposals[0].trigger, 'T1');
+	assert.equal(out.proposals[0].ownerReviewRequired, true);
+	assert.ok(out.rejected.some((r) => r.key === 'carve' && /carve_out/i.test(r.reason)));
+	assert.ok(out.rejected.some((r) => r.key === 'mismatch' && r.reason === 't1:sample-mismatch'));
+});
+
+// why: catches T2 accepting non-zero #95 b or banned standalone tags, or T3 emitting without >=3 verified saves or diffTouchedFix
+test('evaluateT2 and evaluateT3 enforce cluster counts, #95 b===0, banned tags, diffTouchedFix, and ownerReviewRequired', async () => {
+	const { evaluateT2, evaluateT3 } = await loadBridge();
+
+	const t2 = evaluateT2([
+		{ kind: 'mem:miss', cluster: 'eol-miss', class: 'crlf', cue: 'Normalize CRLF before pin check', b: 0, tags: ['crlf'] },
+		{ kind: 'mem:miss', cluster: 'eol-miss', class: 'crlf', cue: 'Normalize CRLF before pin check', b: 0, tags: ['crlf'] },
+		{ kind: 'mem:miss', cluster: 'bad-b', class: 'b-fail', cue: 'Has nonzero baseline failures', b: 1, tags: ['b-check'] },
+		{ kind: 'mem:miss', cluster: 'bad-b', class: 'b-fail', cue: 'Has nonzero baseline failures', b: 1, tags: ['b-check'] },
+		{ kind: 'mem:miss', cluster: 'banned', class: 'sec-tag', cue: 'Uses banned standalone security tag', b: 0, tags: ['security'] },
+		{ kind: 'mem:miss', cluster: 'banned', class: 'sec-tag', cue: 'Uses banned standalone security tag', b: 0, tags: ['rule:ci-gate'] },
+		{ kind: 'mem:miss', cluster: 'single', class: 'one', cue: 'Single miss must not trigger', b: 0, tags: ['one'] },
+	]);
+	assert.equal(t2.proposals.length, 1);
+	assert.equal(t2.proposals[0].trigger, 'T2');
+	assert.equal(t2.proposals[0].ownerReviewRequired, true);
+	assert.ok(t2.rejected.some((r) => r.cluster === 'bad-b' && /baseline_b/i.test(r.reason)));
+	assert.ok(t2.rejected.some((r) => r.cluster === 'banned' && /banned_tag/i.test(r.reason)));
+
+	const t3 = evaluateT3([
+		{ key: 'repo-fix', class: 'cross-a', cue: 'Validate absolute paths before rename', project: 'repo-a', verified: true, diffTouchedFix: true, ownerReviewRequired: false },
+		{ key: 'repo-fix', class: 'cross-a', cue: 'Validate absolute paths before rename', project: 'repo-b', verified: true, diffTouchedFix: true },
+		{ key: 'repo-fix', class: 'cross-a', cue: 'Validate absolute paths before rename', project: 'repo-c', verified: true, diffTouchedFix: true },
+		{ key: 'no-diff', class: 'cross-b', cue: 'Missing diffTouchedFix must reject', project: 'repo-a', verified: true, diffTouchedFix: false },
+		{ key: 'no-diff', class: 'cross-b', cue: 'Missing diffTouchedFix must reject', project: 'repo-b', verified: true, diffTouchedFix: false },
+		{ key: 'no-diff', class: 'cross-b', cue: 'Missing diffTouchedFix must reject', project: 'repo-c', verified: true, diffTouchedFix: false },
+		{ key: 'two-only', class: 'cross-c', cue: 'Only two projects must not promote', project: 'repo-a', verified: true, diffTouchedFix: true },
+		{ key: 'two-only', class: 'cross-c', cue: 'Only two projects must not promote', project: 'repo-b', verified: true, diffTouchedFix: true },
+	]);
+	assert.equal(t3.proposals.length, 1);
+	assert.equal(t3.proposals[0].trigger, 'T3');
+	assert.equal(t3.proposals[0].diffTouchedFix, true);
+	assert.equal(t3.proposals[0].ownerReviewRequired, true);
+	assert.ok(t3.rejected.some((r) => r.key === 'no-diff' && /diffTouchedFix/i.test(r.reason)));
+});
+
+// why: catches non-contiguous seq gaps, oversize rows, rollbackLatchPath, or HMAC tamper in bridge 10-run graduation gate
+test('recordBridgeRun and checkBridgeGraduation enforce signed contiguous monotonic seq 1..10 and <=400B ASCII', async () => {
+	const { recordBridgeRun, checkBridgeGraduation, BRIDGE_SHADOW_ID, SHADOW_ROW_MAX_BYTES } = await loadBridge();
+	const dir = makeDir();
+	const logPath = path.join(dir, 'bridge-shadow.jsonl');
+	const key = crypto.randomBytes(32);
+
+	// Gap in seq fails closed.
+	assert.throws(
+		() => recordBridgeRun({ logPath, key, seq: 2 }),
+		(err) => err.name === 'MemorySecurityError' && err.exitCode === 2 && err.hookFault === true,
+	);
+
+	for (let i = 1; i <= 9; i += 1) {
+		const r = recordBridgeRun({ logPath, key, seq: i, clean: true, nonEmpty: true, runId: `b-${i}` });
+		assert.equal(r.ok, true);
+		const line = JSON.stringify(r.row);
+		assert.ok(Buffer.byteLength(line, 'utf8') <= SHADOW_ROW_MAX_BYTES);
+		assert.ok(/^[\x20-\x7e]*$/.test(line));
+		assert.equal(r.row.rollbackLatchPath, null);
+		assert.equal(r.row.shadow, BRIDGE_SHADOW_ID);
+	}
+	assert.equal(checkBridgeGraduation({ logPath, key }).graduated, false);
+
+	recordBridgeRun({ logPath, key, seq: 10, clean: true, nonEmpty: true, runId: 'b-10' });
+	const grad = checkBridgeGraduation({ logPath, key });
+	assert.equal(grad.graduated, true);
+	assert.equal(grad.cleanRuns, 10);
+	assert.equal(grad.rollbackLatchPath, null);
+
+	// Duplicate/rollback seq rejected.
+	assert.throws(
+		() => recordBridgeRun({ logPath, key, seq: 10 }),
+		(err) => err.name === 'MemorySecurityError' && err.exitCode === 2,
+	);
+
+	// Wrong key fails closed on graduation check.
+	assert.throws(
+		() => checkBridgeGraduation({ logPath, key: crypto.randomBytes(32) }),
+		(err) => err.name === 'MemorySecurityError' && err.exitCode === 2,
+	);
+});
