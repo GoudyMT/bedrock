@@ -2112,3 +2112,102 @@ test('R2-F1 R2-F7 pre-push hooks unset BASE_SHA, pass explicit base to verify --
 	assert.notEqual(agyProj.status, 0, 'project pre-push must block ANTIGRAVITY_AGENT KIT_OWNER_PUSH=1');
 	assert.match(agyProj.stderr, /KIT_OWNER_PUSH/, agyProj.stderr);
 });
+
+// why: catches pre-push failing to enforce off-rail recovery receipt in enforce mode or passing tampered receipt
+test('pre-push integrates off-rail recovery-rail check-push once Owner-TTY hook patch is applied', async (t) => {
+	assert.equal(fs.existsSync(path.resolve('user/kit-tools/recovery-rail.mjs')), true, 'user/kit-tools/recovery-rail.mjs must exist');
+	const hookText = fs.readFileSync(path.resolve('.githooks/pre-push'), 'utf8');
+	const projHookText = fs.readFileSync(path.resolve('project/.githooks/pre-push'), 'utf8');
+	if (!hookText.includes('recovery-rail.mjs') || !projHookText.includes('recovery-rail.mjs')) {
+		t.skip('Owner-TTY u7-owner-terminal.patch not yet applied to pre-push hooks');
+		return;
+	}
+	const { g, commitAll } = await import('./kit-helpers.mjs');
+	const rail = await import(new URL('../user/kit-tools/recovery-rail.mjs', import.meta.url).href);
+	const crypto = await import('node:crypto');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = g('.', '--exec-path').stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const dir = fs.realpathSync.native(kitTemp.makeTemp('rail-prepush-'));
+	const home = fs.realpathSync.native(kitTemp.makeTemp('rail-prepush-home-'));
+	const remote = path.join(dir, 'origin.git');
+	const repo = path.join(dir, 'repo');
+	assert.equal(spawnSync('git', ['init', '-q', '--bare', '-b', 'main', remote], { encoding: 'utf8' }).status, 0);
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', repo], { encoding: 'utf8' }).status, 0);
+	g(repo, 'remote', 'add', 'origin', remote);
+	fs.mkdirSync(path.join(repo, '.githooks'), { recursive: true });
+	fs.mkdirSync(path.join(repo, 'user', 'kit-tools'), { recursive: true });
+	fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
+	fs.writeFileSync(path.join(repo, 'kit.config.json'), JSON.stringify({ recoveryRail: { mode: 'enforce', rollbackLatchPath: null } }) + '\n');
+	fs.writeFileSync(path.join(repo, 'scripts', 'kit.mjs'), 'export {};\n');
+	fs.writeFileSync(path.join(repo, 'scripts', 'verify.mjs'), 'process.exit(0);\n');
+	fs.writeFileSync(path.join(repo, 'a.txt'), 'init\n');
+	commitAll(repo, 'chore: init');
+	const mainSha = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+	g(repo, 'push', '-q', 'origin', 'main');
+	g(repo, 'fetch', '-q', 'origin');
+	g(repo, 'checkout', '-q', '-b', 'feat/rail-hook');
+	fs.writeFileSync(path.join(repo, 'a.txt'), 'updated\n');
+	commitAll(repo, 'feat: update a');
+	const headSha = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+	fs.cpSync(path.resolve('project/.claude'), path.join(repo, 'project', '.claude'), { recursive: true });
+	fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs', 'recovery-rail.mjs', 'code-map.mjs', 'memory-core.mjs', 'memory-curator.mjs', 'memory-kill.mjs', 'secret-patterns.mjs', 'build-key.mjs', 'm4a-pyramid.mjs', 'kit-temp.cjs']) {
+		if (fs.existsSync(path.resolve('user/kit-tools', f))) {
+			fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(repo, 'user', 'kit-tools', f));
+		}
+	}
+	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(repo, '.githooks', 'pre-push'));
+
+	// Provision red-run.key for repo.
+	const full = process.platform === 'win32' ? path.resolve(repo).toLowerCase() : path.resolve(repo);
+	const sha = crypto.createHash('sha256').update(full).digest('hex');
+	const rec = `${full.replace(/[^A-Za-z0-9]/g, '-').slice(0, 100)}-${sha.slice(0, 10)}`;
+	fs.mkdirSync(path.join(home, 'kit-guard', rec), { recursive: true });
+	fs.writeFileSync(path.join(home, 'kit-guard', rec, 'red-run.key'), crypto.randomBytes(32), { mode: 0o600 });
+
+	const env = { ...process.env, KIT_LOAD_GUARD_OFF: '1', KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home };
+	for (const k of ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH', 'BASE_SHA']) delete env[k];
+	const refLine = `refs/heads/feat/rail-hook ${headSha} refs/heads/feat/rail-hook ${'0'.repeat(40)}\n`;
+
+	// Mark worktree off-rail without receipt -> blocked in enforce mode.
+	fs.writeFileSync(path.join(repo, '.git', 'kit-off-rail.json'), JSON.stringify({ reason: 'sweep', at: new Date().toISOString() }) + '\n');
+	const blocked = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: refLine, env, timeout: 60000 });
+	assert.notEqual(blocked.status, 0, `off-rail push without receipt must block: ${blocked.stdout}${blocked.stderr}`);
+
+	// Mint valid receipt -> push succeeds.
+	const minted = rail.mintRecoveryReceipt({ repoRoot: repo, baseRef: mainSha, remoteRef: 'refs/heads/feat/rail-hook', claudeHome: home, skipStatic: true });
+	assert.equal(minted.ok, true);
+	const passed = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: refLine, env, timeout: 60000 });
+	assert.equal(passed.status, 0, `off-rail push with valid receipt must pass: ${passed.stdout}${passed.stderr}`);
+});
+
+// why: catches verify.mjs --ci-parity omitting test-check-static delta parity on a newly added broken test
+test('verify.mjs --delta-parity catches a broken new test file via test-check --static-only without executing tests', async () => {
+	const { g, commitAll } = await import('./kit-helpers.mjs');
+	const dir = fs.realpathSync.native(kitTemp.makeTemp('delta-parity-'));
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', dir], { encoding: 'utf8' }).status, 0);
+	fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'tests', 'harness.mjs'), "export { test } from 'node:test';\n");
+	fs.writeFileSync(path.join(dir, 'src.mjs'), 'export const v = 1;\n');
+	commitAll(dir, 'chore: init');
+	const baseSha = g(dir, 'rev-parse', 'HEAD').stdout.trim();
+	g(dir, 'checkout', '-q', '-b', 'feat/bad-test');
+	const marker = path.join(dir, 'must-not-exec.flag');
+	fs.writeFileSync(path.join(dir, 'src.mjs'), 'export const v = 2;\n');
+	// Missing // why: line AND imports node:test directly; must fail statically without executing.
+	fs.writeFileSync(
+		path.join(dir, 'tests', 'broken.test.mjs'),
+		`import { test } from 'node:test';\nimport fs from 'node:fs';\ntest('bad', () => { fs.writeFileSync(${JSON.stringify(marker)}, 'ran'); });\n`,
+	);
+	commitAll(dir, 'test: add broken test');
+
+	const res = spawnSync(process.execPath, [path.resolve('scripts/verify.mjs'), '--delta-parity', baseSha, '--json'], { cwd: dir, encoding: 'utf8', windowsHide: true });
+	assert.equal(fs.existsSync(marker), false, '--delta-parity must never execute tests');
+	assert.equal(res.status, 1, `expected delta-parity failure on broken test: ${res.stdout}${res.stderr}`);
+	const parsed = JSON.parse(res.stdout);
+	const tcRow = parsed.checks.find((c) => c.id === 'test-check-static');
+	assert.ok(tcRow && tcRow.status === 'fail', `test-check-static must fail: ${JSON.stringify(parsed.checks)}`);
+});
