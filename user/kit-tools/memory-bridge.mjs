@@ -8,7 +8,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { hasSymlinkAncestor, signMemoryRow, verifyMemoryRow } from './contracts.mjs';
 import { assertSafeRegularFile, L2_MAX_BYTES, MemorySecurityError } from './memory-core.mjs';
-import { findSecretShape, scanTextField, stripInvisible } from './memory-curator.mjs';
+import { findSecretShape, hasCombinedSecret, scanTextField, stripInvisible } from './memory-curator.mjs';
 
 export const BRIDGE_SHADOW_ID = 'shadow-evt-0461-p2-self-improvement-bridge';
 export const GRADUATION_MIN_RUNS = 10;
@@ -81,14 +81,7 @@ function scanPayloadFields(obj, prefix = '', leaves = [], keyLeaves = [], seen =
 		scanPayloadValue(val, field, leaves, keyLeaves, seen);
 	}
 	// Only the outermost call joins: a secret split across two fields shows up once they are joined (EVT-0461 R2).
-	if (
-		prefix === '' && (
-			findSecretShape(leaves.join(''), 'combined') ||
-			findSecretShape(leaves.join(' '), 'combined') ||
-			findSecretShape(keyLeaves.join(''), 'combined') ||
-			findSecretShape(keyLeaves.join(' '), 'combined')
-		)
-	) {
+	if (prefix === '' && (hasCombinedSecret(leaves) || hasCombinedSecret(keyLeaves))) {
 		throw failField('combined_secret_detected');
 	}
 }

@@ -122,27 +122,45 @@ export function findSecretShape(text, fieldName = 'text') {
 	return null;
 }
 
-// Every string inside a value (arrays, nested objects, and object keys), cycle-guarded so hostile cyclic objects cannot hang.
-// Values are collected first, then keys, so object keys never split adjacent value leaves in combined scans.
-function stringLeaves(value, out = [], seen = new Set(), keyOut = null) {
-	const isRoot = keyOut === null;
-	const keys = isRoot ? [] : keyOut;
+// Every string inside a value (arrays and nested objects) collected separately from object keys,
+// cycle-guarded so hostile cyclic objects cannot hang and keys never split adjacent value leaves.
+function collectLeaves(value, valOut = [], keyOut = [], seen = new Set()) {
 	if (typeof value === 'string') {
-		out.push(value);
-		return out;
+		valOut.push(value);
+		return;
 	}
-	if (!value || typeof value !== 'object' || seen.has(value)) return out;
+	if (!value || typeof value !== 'object' || seen.has(value)) return;
 	seen.add(value);
 	if (Array.isArray(value)) {
-		for (const v of value) stringLeaves(v, out, seen, keys);
+		for (const v of value) collectLeaves(v, valOut, keyOut, seen);
 	} else if (isObject(value)) {
 		for (const [k, v] of Object.entries(value)) {
-			keys.push(k);
-			stringLeaves(v, out, seen, keys);
+			keyOut.push(k);
+			collectLeaves(v, valOut, keyOut, seen);
 		}
 	}
-	if (isRoot && keys.length > 0) out.push(...keys);
-	return out;
+}
+
+export function hasCombinedSecret(leaves) {
+	if (!Array.isArray(leaves) || leaves.length === 0) return false;
+	if (findSecretShape(leaves.join(''), 'combined') || findSecretShape(leaves.join(' '), 'combined')) {
+		return true;
+	}
+	// Also check contiguous 2..4-leaf windows so unrelated adjacent word-char fields cannot break \b anchors.
+	const n = leaves.length;
+	for (let i = 0; i < n; i += 1) {
+		let accNoSpace = leaves[i];
+		let accSpace = leaves[i];
+		const maxEnd = Math.min(n, i + 4);
+		for (let j = i + 1; j < maxEnd; j += 1) {
+			accNoSpace += leaves[j];
+			accSpace += ` ${leaves[j]}`;
+			if (findSecretShape(accNoSpace, 'combined') || findSecretShape(accSpace, 'combined')) {
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 export function scanTextField(value, fieldName = 'text') {
@@ -277,17 +295,25 @@ export function curateCandidate(candidate, { requireBaselineZero = true } = {}) 
 	// SECRET_FILE is not applied to files or cue: a card that warns about a .env file must stay writable.
 	for (const key of CURATED_ALLOWLIST) {
 		if (!Object.hasOwn(sanitized, key) || TEXT_SCANNED_KEYS.has(key)) continue;
-		for (const leaf of stringLeaves(sanitized[key])) {
+		const fieldVals = [];
+		const fieldKeys = [];
+		collectLeaves(sanitized[key], fieldVals, fieldKeys);
+		for (const leaf of fieldVals) {
 			const hit = findSecretShape(leaf, key);
+			if (hit) return { ok: false, reason: hit, card: null };
+		}
+		for (const kLeaf of fieldKeys) {
+			const hit = findSecretShape(kLeaf, key);
 			if (hit) return { ok: false, reason: hit, card: null };
 		}
 	}
 	// A secret split across two fields shows up only once they are joined, with no gap and with a space (EVT-0461 R2).
-	const parts = [];
+	const valParts = [];
+	const keyParts = [];
 	for (const key of CURATED_ALLOWLIST) {
-		if (Object.hasOwn(sanitized, key)) stringLeaves(sanitized[key], parts);
+		if (Object.hasOwn(sanitized, key)) collectLeaves(sanitized[key], valParts, keyParts);
 	}
-	if (findSecretShape(parts.join(''), 'combined') || findSecretShape(parts.join(' '), 'combined')) {
+	if (hasCombinedSecret(valParts) || hasCombinedSecret(keyParts)) {
 		return { ok: false, reason: 'combined_secret_detected', card: null };
 	}
 
