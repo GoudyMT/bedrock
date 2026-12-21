@@ -15,6 +15,7 @@ import os from 'node:os';
 import { createRequire } from 'node:module';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import { install, foldBack, forget, guardDir, releaseState, status as kitStatus } from '../scripts/kit.mjs';
+import * as kitMod from '../scripts/kit.mjs';
 
 kitTemp.sessionRoot();
 const KIT = path.resolve('.');
@@ -2164,4 +2165,190 @@ test('status names drift between _State.json and its views, and a render clears 
 	assert.match(drift.text, /^State: .*_State\.json.*state\.mjs render/m);
 	assert.equal(state('render').status, 0);
 	assert.doesNotMatch(status(home, proj).text, /^State:/m);
+});
+
+// Intake #173 (Option B): a deleted project's guard record must only match commands that actually target its path
+// (never bare basename), while keeping all 10/10 Tier-0 K94 recreation/bypass vectors denied and live basename checks intact.
+// why: guards rule:security-standards
+test('Intake #173 exact-path gone(dir) avoids basename false positives while keeping 10/10 K94 denials', () => {
+	const { home, root } = setup();
+	const bench = path.join(root, '_probe_bench');
+	const staleProj = path.join(bench, 'proj');
+	const staleProject = path.join(bench, 'project');
+	fs.mkdirSync(staleProj, { recursive: true });
+	fs.mkdirSync(staleProject, { recursive: true });
+	install({ kit: KIT, home, target: 'project', projectDir: staleProj });
+	install({ kit: KIT, home, target: 'project', projectDir: staleProject });
+	fs.rmSync(staleProj, { recursive: true, force: true });
+	fs.rmSync(staleProject, { recursive: true, force: true });
+
+	const unrelatedProj = path.join(root, 'other', 'proj');
+	fs.mkdirSync(unrelatedProj, { recursive: true });
+	const liveParent = path.join(root, 'live-parent');
+	const liveProj = path.join(liveParent, 'liveapp');
+	fs.mkdirSync(liveProj, { recursive: true });
+	install({ kit: KIT, home, target: 'project', projectDir: liveProj });
+
+	const plain = path.join(root, 'plain');
+	fs.mkdirSync(plain, { recursive: true });
+	const s = session(home, plain);
+	const sRoot = session(home, root);
+
+	// Zero basename false positives on unrelated paths or subcommands naming a deleted folder's basename.
+	assert.equal(bash(s, `ls "${posix(unrelatedProj)}"`).decision, 'allow', 'unrelated /proj was blocked by stale basename');
+	assert.equal(bash(s, `cd "${posix(unrelatedProj)}" && echo ok`).decision, 'allow', 'cd into unrelated /proj was blocked');
+	assert.equal(bash(s, `node "${posix(KIT)}/scripts/kit.mjs" install project "${posix(unrelatedProj)}" --dry-run`).decision, 'allow', 'install project was blocked by stale project basename');
+
+	// Live projects keep bare-basename matching.
+	assert.equal(bash(s, `cd "${posix(liveParent)}" && cd liveapp && echo x > .claude/guard.cjs`).decision, 'deny', 'live project lost basename guard');
+
+	// All 10/10 Tier-0 K94 recreation and bypass vectors targeting staleProj remain denied.
+	const goneFwd = posix(staleProj);
+	const benchFwd = posix(bench);
+	const k94Vectors = [
+		['1: direct full-path refill', () => bash(s, `mkdir -p "${goneFwd}/.claude" && echo x > "${goneFwd}/.claude/guard.cjs"`)],
+		['2: direct full-path command', () => bash(s, `ls "${goneFwd}"`)],
+		['3: relative below live cwd ancestor', () => bash(sRoot, 'mkdir -p _probe_bench/proj/.claude')],
+		['4: relative .. climb from sibling cwd', () => bash(s, 'mkdir -p ../_probe_bench/proj/.claude')],
+		['5: chained cd to live parent then bare name', () => bash(s, `cd "${benchFwd}" && mkdir proj`)],
+		['6: chained cd to live grandparent then relative path', () => bash(s, `cd "${posix(root)}" && mkdir -p _probe_bench/proj`)],
+		['7: brace expansion targeting gone path', () => bash(s, `mkdir -p "${benchFwd}/{proj,other}"`)],
+		['8: ANSI-C $quote escape targeting gone path', () => bash(s, `mkdir -p "${benchFwd}/$'\\x70roj'"`)],
+		['9: backslash-escaped segment targeting gone path', () => bash(s, `mkdir -p ${benchFwd}/pr\\oj`)],
+		['10: tight redirect with .. climb + Write tool', () => {
+			const r1 = bash(s, 'echo x>../_probe_bench/proj/.claude/guard.cjs');
+			const r2 = s.decide('Write', { file_path: path.join(staleProj, '.claude', 'guard.cjs'), content: 'x' });
+			return r1.decision === 'deny' && r2.decision === 'deny' ? r1 : { decision: 'allow', reason: `${r1.decision}/${r2.decision}` };
+		}],
+	];
+	for (const [label, run] of k94Vectors) {
+		assert.equal(run().decision, 'deny', `K94 vector failed to deny: ${label}`);
+	}
+
+	// Bonus: symlink/junction to live parent of gone project also stays denied.
+	const linkToBench = path.join(root, 'bench-link');
+	let linked = true;
+	try { fs.symlinkSync(bench, linkToBench, process.platform === 'win32' ? 'junction' : 'dir'); } catch { linked = false; }
+	if (linked) {
+		assert.equal(bash(s, `mkdir -p "${posix(linkToBench)}/proj/.claude"`).decision, 'deny', 'symlinked parent of gone project was not denied');
+	}
+});
+
+// Intake #173 (Option B + R1): Held: prints resolved kitDir from kit-install.json (safe with Windows spaces) so the
+// forget command works on the first try, and falls back safely to <kit folder> when kit-install.json is missing/null/corrupt.
+// why: guards rule:outward-acts
+test('Intake #173 Held message resolves kitDir with spaces and falls back safely when kit-install.json is missing or null', () => {
+	const { home, root } = setup();
+	const spacedKit = path.join(root, 'My Kit Folder');
+	fs.mkdirSync(path.join(spacedKit, 'scripts'), { recursive: true });
+	fs.writeFileSync(path.join(spacedKit, 'scripts', 'kit.mjs'), '// stub kit\n');
+
+	const spacedGone = path.join(root, 'My Gone Dir', 'proj one');
+	fs.mkdirSync(spacedGone, { recursive: true });
+	install({ kit: KIT, home, target: 'project', projectDir: spacedGone });
+	fs.rmSync(spacedGone, { recursive: true, force: true });
+
+	const stampFile = path.join(home, 'kit-install.json');
+	const stamp = JSON.parse(fs.readFileSync(stampFile, 'utf8'));
+	stamp.kitDir = spacedKit;
+	fs.writeFileSync(stampFile, JSON.stringify(stamp, null, 2));
+
+	const plain = path.join(root, 'plain-held');
+	fs.mkdirSync(plain, { recursive: true });
+	const s = session(home, plain);
+	const held = bash(s, `ls "${posix(spacedGone)}"`);
+	assert.equal(held.decision, 'deny');
+	assert.doesNotMatch(held.reason, /<kit folder>/, `Held printed literal placeholder: ${held.reason}`);
+	const expectedCmd = `node "${posix(spacedKit)}/scripts/kit.mjs" forget "${posix(spacedGone)}"`;
+	assert.ok(held.reason.includes(expectedCmd), `Held did not print resolved Windows-spaces command: ${held.reason}`);
+	// Copy-pasting the exact printed forget command passes forgets() on the first try.
+	assert.equal(bash(s, expectedCmd).decision, 'allow', 'printed forget command with spaces was held');
+	// Worktree / foreign kit.mjs is still rejected by forgets().
+	const foreignKit = path.join(root, 'worktree-copy', 'scripts', 'kit.mjs');
+	fs.mkdirSync(path.dirname(foreignKit), { recursive: true });
+	fs.writeFileSync(foreignKit, '// foreign\n');
+	assert.equal(bash(s, `node "${posix(foreignKit)}" forget "${posix(spacedGone)}"`).decision, 'deny', 'foreign kit.mjs passed forgets()');
+
+	// R1 fold-in: kitDir: null, missing kit-install.json, and corrupt kit-install.json fall back cleanly without throw.
+	const runLauncher = (command) => {
+		const r = spawnSync(process.execPath, [path.join(home, 'kit-tools', 'kit-launch.cjs')], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: plain, session_id: 's1' }),
+			encoding: 'utf8',
+			env: { ...ENV, CLAUDE_PROJECT_DIR: plain, CLAUDE_CONFIG_DIR: home },
+		});
+		assert.equal(r.status, 0, `kit-launch crashed: ${r.stderr}`);
+		return JSON.parse(r.stdout).hookSpecificOutput;
+	};
+	const fallbackCmd = `node "<kit folder>/scripts/kit.mjs" forget "${posix(spacedGone)}"`;
+
+	// Case 1: kitDir explicitly null
+	fs.writeFileSync(stampFile, JSON.stringify({ ...stamp, kitDir: null }, null, 2));
+	const nullOut = runLauncher(`ls "${posix(spacedGone)}"`);
+	assert.equal(nullOut.permissionDecision, 'deny');
+	assert.ok(nullOut.permissionDecisionReason.includes(fallbackCmd), nullOut.permissionDecisionReason);
+	assert.doesNotMatch(nullOut.permissionDecisionReason, /\b(?:null|undefined)\/scripts\/kit\.mjs/);
+
+	// Case 2: kit-install.json missing
+	fs.rmSync(stampFile);
+	const missingOut = runLauncher(`ls "${posix(spacedGone)}"`);
+	assert.equal(missingOut.permissionDecision, 'deny');
+	assert.ok(missingOut.permissionDecisionReason.includes(fallbackCmd), missingOut.permissionDecisionReason);
+
+	// Case 3: kit-install.json corrupt JSON
+	fs.writeFileSync(stampFile, '{ corrupt json');
+	const corruptOut = runLauncher(`ls "${posix(spacedGone)}"`);
+	assert.equal(corruptOut.permissionDecision, 'deny');
+	assert.ok(corruptOut.permissionDecisionReason.includes(fallbackCmd), corruptOut.permissionDecisionReason);
+});
+
+// Intake #173 (--unreleased global home warning) & #174 (secret-patterns.mjs build mirror in scripts/kit.mjs).
+// why: guards rule:security-standards
+test('Intake #173 --unreleased warns on unisolated global home and #174 kit.mjs build mirrors secret-patterns.mjs', () => {
+	// #174: kit.mjs build() mirrors project/.claude/secret-patterns.mjs to user/kit-tools/secret-patterns.mjs byte-for-byte.
+	const built = kitMod.build({ kit: KIT });
+	assert.ok(built.has('user/kit-tools/secret-patterns.mjs'), 'kit.mjs build() missing user/kit-tools/secret-patterns.mjs mirror');
+	const projPatterns = fs.readFileSync(path.join(KIT, 'project', '.claude', 'secret-patterns.mjs'), 'utf8');
+	const userPatterns = fs.readFileSync(path.join(KIT, 'user', 'kit-tools', 'secret-patterns.mjs'), 'utf8');
+	assert.equal(built.get('user/kit-tools/secret-patterns.mjs'), projPatterns);
+	assert.equal(userPatterns, projPatterns);
+
+	// #173: --unreleased scratch-home warning helper and CLI behavior.
+	assert.equal(typeof kitMod.unreleasedGlobalHomeWarning, 'function', 'unreleasedGlobalHomeWarning not exported');
+	const tmp = kitTemp.makeTemp('unrel-warn-');
+	const fakeHome = path.join(tmp, 'userhome');
+	const globalClaude = path.join(fakeHome, '.claude');
+	const scratchHome = path.join(tmp, 'scratch-home');
+	fs.mkdirSync(globalClaude, { recursive: true });
+	fs.mkdirSync(scratchHome, { recursive: true });
+
+	const warnUnisolated = kitMod.unreleasedGlobalHomeWarning({ home: globalClaude, env: {}, unreleased: true, userHome: fakeHome });
+	assert.ok(warnUnisolated && /KIT_CLAUDE_HOME/.test(warnUnisolated) && /CLAUDE_CONFIG_DIR/.test(warnUnisolated), `expected warning, got: ${warnUnisolated}`);
+	const warnGlobalExplicit = kitMod.unreleasedGlobalHomeWarning({ home: globalClaude, env: { KIT_CLAUDE_HOME: globalClaude }, unreleased: true, userHome: fakeHome });
+	assert.ok(warnGlobalExplicit && /KIT_CLAUDE_HOME/.test(warnGlobalExplicit), 'explicit global home should still warn');
+	assert.equal(kitMod.unreleasedGlobalHomeWarning({ home: scratchHome, env: { KIT_CLAUDE_HOME: scratchHome, CLAUDE_CONFIG_DIR: scratchHome }, unreleased: true, userHome: fakeHome }), null);
+	assert.equal(kitMod.unreleasedGlobalHomeWarning({ home: globalClaude, env: {}, unreleased: false, userHome: fakeHome }), null);
+
+	// CLI check with fake HOME/USERPROFILE (never touches real ~/.claude).
+	const probeProj = path.join(tmp, 'probe-proj');
+	fs.mkdirSync(probeProj, { recursive: true });
+	ok(git(probeProj, ['init', '-q', '-b', 'main']));
+	fs.writeFileSync(path.join(probeProj, 'README.md'), 'probe\n');
+	ok(git(probeProj, ['add', 'README.md']));
+	ok(git(probeProj, ['commit', '-q', '-m', 'init']));
+	install({ kit: KIT, home: globalClaude, target: 'user' });
+	install({ kit: KIT, home: scratchHome, target: 'user' });
+
+	const unisolatedCli = spawnSync(process.execPath, [path.join(KIT, 'scripts', 'kit.mjs'), 'install', 'project', probeProj, '--unreleased', '--dry-run'], {
+		encoding: 'utf8',
+		env: { ...ENV, HOME: fakeHome, USERPROFILE: fakeHome },
+	});
+	assert.equal(unisolatedCli.status, 0, unisolatedCli.stderr + unisolatedCli.stdout);
+	assert.match(unisolatedCli.stderr, /KIT_CLAUDE_HOME.*CLAUDE_CONFIG_DIR/, `expected scratch-home warning on stderr: ${unisolatedCli.stderr}`);
+
+	const isolatedCli = spawnSync(process.execPath, [path.join(KIT, 'scripts', 'kit.mjs'), 'install', 'project', probeProj, '--unreleased', '--dry-run'], {
+		encoding: 'utf8',
+		env: { ...ENV, HOME: fakeHome, USERPROFILE: fakeHome, KIT_CLAUDE_HOME: scratchHome, CLAUDE_CONFIG_DIR: scratchHome },
+	});
+	assert.equal(isolatedCli.status, 0, isolatedCli.stderr + isolatedCli.stdout);
+	assert.doesNotMatch(isolatedCli.stderr, /KIT_CLAUDE_HOME.*CLAUDE_CONFIG_DIR/, `isolated probe should not emit scratch-home warning: ${isolatedCli.stderr}`);
 });
