@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import safeSpawn from './safe-spawn.cjs';
 import { fileURLToPath } from 'node:url';
 
 export const MAX_FILE_BYTES = 512 * 1024;
@@ -48,14 +48,6 @@ function sha256Hex(str) {
 function gitBlobSha(buf) {
 	const header = Buffer.from(`blob ${buf.length}\0`, 'utf8');
 	return crypto.createHash('sha1').update(header).update(buf).digest('hex');
-}
-
-function isAscii(str) {
-	for (let i = 0; i < str.length; i++) {
-		const c = str.charCodeAt(i);
-		if (c > 0x7e || (c < 0x20 && c !== 0x0a && c !== 0x0d && c !== 0x09)) return false;
-	}
-	return true;
 }
 
 function toAscii(str) {
@@ -1280,8 +1272,7 @@ export function parseFile(relPath, src, repoFilesSet = new Set()) {
 // ============================================================================
 
 function runGit(cwd, args, opts = {}) {
-	const r = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false', ...args], {
-		cwd,
+	const r = safeSpawn.gitRead(cwd, ['-c', 'core.quotePath=false', ...args], {
 		encoding: opts.buffer ? null : 'utf8',
 		maxBuffer: 16 * 1024 * 1024,
 	});
