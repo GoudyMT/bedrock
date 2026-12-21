@@ -316,7 +316,31 @@ test('recovery-rail enforces composite-keyed HMAC lead-keys and owner-only rail-
 	assert.equal(tampered.ok, false);
 	assert.equal(tampered.hookFault, true);
 
-	// Owner-only rail-kill rejects AI markers, accepts owner terminal, and ignores env bypasses.
+	// Owner-only rail-kill rejects AI markers (even empty string), CI markers, non-TTY, and missing signing key; ignores env bypasses.
+	const noTtyAttempt = rail.setRailKill({
+		mode: 'hard',
+		reason: 'no tty',
+		repoRoot: root,
+		claudeHome: home,
+		key,
+		env: {},
+		isTTY: false,
+	});
+	assert.equal(noTtyAttempt.ok, false);
+	assert.equal(noTtyAttempt.code, 'OWNER_ONLY_RAIL_KILL');
+
+	const emptyMarkerAttempt = rail.setRailKill({
+		mode: 'hard',
+		reason: 'empty claude marker',
+		repoRoot: root,
+		claudeHome: home,
+		key,
+		env: { CLAUDECODE: '' },
+		isTTY: true,
+	});
+	assert.equal(emptyMarkerAttempt.ok, false);
+	assert.equal(emptyMarkerAttempt.code, 'OWNER_ONLY_RAIL_KILL');
+
 	const aiAttempt = rail.setRailKill({
 		mode: 'hard',
 		reason: 'agent attempt',
@@ -324,6 +348,7 @@ test('recovery-rail enforces composite-keyed HMAC lead-keys and owner-only rail-
 		claudeHome: home,
 		key,
 		env: { AI_AGENT: '1' },
+		isTTY: true,
 	});
 	assert.equal(aiAttempt.ok, false);
 	assert.equal(aiAttempt.code, 'OWNER_ONLY_RAIL_KILL');
@@ -345,9 +370,12 @@ test('recovery-rail enforces composite-keyed HMAC lead-keys and owner-only rail-
 		claudeHome: home,
 		key,
 		env: {},
+		isTTY: true,
 	});
 	assert.equal(ownerSet.ok, true);
 	assert.equal(rail.isRailKilled({ repoRoot: root, claudeHome: home, key }).killed, true);
+	// Fail-closed if kill file exists and signing key is missing.
+	assert.throws(() => rail.isRailKilled({ repoRoot: null, claudeHome: home, key: null, killPath: ownerSet.path }), /MISSING_SIGNING_KEY|signing key/i);
 
 	const ownerClear = rail.setRailKill({
 		mode: 'off',
@@ -356,6 +384,7 @@ test('recovery-rail enforces composite-keyed HMAC lead-keys and owner-only rail-
 		claudeHome: home,
 		key,
 		env: {},
+		isTTY: true,
 	});
 	assert.equal(ownerClear.ok, true);
 	assert.equal(rail.isRailKilled({ repoRoot: root, claudeHome: home, key }).killed, false);
@@ -379,6 +408,9 @@ test('edit-fence blocks kit-memory nested paths, lead-keys, rail-kill, and close
 		path.join(root, '.git', 'kit-memory', 'lead-keys.json'),
 		path.join(root, '.git', 'kit-memory', 'rail-kill'),
 		path.join(root, '.git', 'kit-recovery-receipt.json'),
+		path.join(root, '.git', 'kit-off-rail.json'),
+		path.join(root, '.git', 'kit-hook-snag.json'),
+		path.join(root, '.git', 'kit-fix-rounds.jsonl'),
 		// Lead :430 bypass path under ~/.t3/scratch targeting kit-memory / lead-keys / rail-kill
 		path.join(os.homedir(), '.t3', 'scratch', 'kit-memory', 'scratch', 'leak.jsonl'),
 		path.join(os.homedir(), '.t3', 'scratch', 'lead-keys.json'),
@@ -485,4 +517,64 @@ test('verify.mjs delta parity runs test-check --static-only, build-record, and p
 	assert.ok(ogMatch, 'OTHER_GUARD must exist in ci-install-check.mjs');
 	assert.match(ogMatch[1], /edit-fence/, 'OTHER_GUARD must include edit-fence parity row');
 	assert.match(ogMatch[1], /test-scope/, 'OTHER_GUARD must include test-scope parity row');
+});
+
+// why: catches pushedRefs bypassing receipt headSha/remoteRef binding on older-sha or multi-ref pushes
+test('checkPushRecoveryRail binds every non-delete pushed ref to receipt headSha and remoteRef', async () => {
+	const rail = await import(new URL('../user/kit-tools/recovery-rail.mjs', import.meta.url).href);
+	const { root, home, baseSha, headSha, key } = makeFixtureRepo();
+	const minted = rail.mintRecoveryReceipt({
+		repoRoot: root,
+		baseRef: baseSha,
+		remoteRef: 'refs/heads/feat/rail-test',
+		claudeHome: home,
+		skipStatic: true,
+	});
+	assert.equal(minted.ok, true);
+
+	// Exact match + delete ref passes.
+	const ok = rail.checkPushRecoveryRail({
+		repoRoot: root,
+		baseRef: baseSha,
+		pushedRefs: [
+			{ localRef: 'refs/heads/feat/rail-test', localSha: headSha, remoteRef: 'refs/heads/feat/rail-test', remoteSha: baseSha },
+			{ localRef: '(delete)', localSha: '0'.repeat(40), remoteRef: 'refs/heads/old', remoteSha: baseSha },
+		],
+		enforce: true,
+		requireReceipt: true,
+		claudeHome: home,
+		key,
+	});
+	assert.equal(ok.ok, true, `matching ref + delete must pass: ${JSON.stringify(ok)}`);
+
+	// Pushing an older SHA with a HEAD receipt must be blocked.
+	const olderSha = rail.checkPushRecoveryRail({
+		repoRoot: root,
+		baseRef: baseSha,
+		pushedRefs: [
+			{ localRef: 'refs/heads/feat/rail-test', localSha: baseSha, remoteRef: 'refs/heads/feat/rail-test', remoteSha: '0'.repeat(40) },
+		],
+		enforce: true,
+		requireReceipt: true,
+		claudeHome: home,
+		key,
+	});
+	assert.equal(olderSha.ok, false);
+	assert.equal(olderSha.exitCode, 1);
+
+	// Multi-ref push with a second mismatched ref must be blocked.
+	const multiBad = rail.checkPushRecoveryRail({
+		repoRoot: root,
+		baseRef: baseSha,
+		pushedRefs: [
+			{ localRef: 'refs/heads/feat/rail-test', localSha: headSha, remoteRef: 'refs/heads/feat/rail-test', remoteSha: baseSha },
+			{ localRef: 'refs/heads/other', localSha: headSha, remoteRef: 'refs/heads/other', remoteSha: '0'.repeat(40) },
+		],
+		enforce: true,
+		requireReceipt: true,
+		claudeHome: home,
+		key,
+	});
+	assert.equal(multiBad.ok, false);
+	assert.equal(multiBad.exitCode, 1);
 });
