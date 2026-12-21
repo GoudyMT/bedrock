@@ -122,12 +122,26 @@ export function findSecretShape(text, fieldName = 'text') {
 	return null;
 }
 
-// Every string inside a value (arrays and nested objects), depth-capped so a hostile cyclic object cannot hang the scan.
-function stringLeaves(value, out = [], depth = 0) {
-	if (typeof value === 'string') out.push(value);
-	else if (depth > 4) return out;
-	else if (Array.isArray(value)) for (const v of value) stringLeaves(v, out, depth + 1);
-	else if (isObject(value)) for (const v of Object.values(value)) stringLeaves(v, out, depth + 1);
+// Every string inside a value (arrays, nested objects, and object keys), cycle-guarded so hostile cyclic objects cannot hang.
+// Values are collected first, then keys, so object keys never split adjacent value leaves in combined scans.
+function stringLeaves(value, out = [], seen = new Set(), keyOut = null) {
+	const isRoot = keyOut === null;
+	const keys = isRoot ? [] : keyOut;
+	if (typeof value === 'string') {
+		out.push(value);
+		return out;
+	}
+	if (!value || typeof value !== 'object' || seen.has(value)) return out;
+	seen.add(value);
+	if (Array.isArray(value)) {
+		for (const v of value) stringLeaves(v, out, seen, keys);
+	} else if (isObject(value)) {
+		for (const [k, v] of Object.entries(value)) {
+			keys.push(k);
+			stringLeaves(v, out, seen, keys);
+		}
+	}
+	if (isRoot && keys.length > 0) out.push(...keys);
 	return out;
 }
 
@@ -295,6 +309,9 @@ export function curateCandidate(candidate, { requireBaselineZero = true } = {}) 
 	}
 	if (Buffer.byteLength(line, 'utf8') + SIGN_OVERHEAD_BYTES > CARD_MAX_BYTES) {
 		return { ok: false, reason: 'card_oversize', card: null };
+	}
+	if (findSecretShape(line, 'serialized')) {
+		return { ok: false, reason: 'serialized_secret_detected', card: null };
 	}
 	return { ok: true, reason: null, card: sanitized };
 }

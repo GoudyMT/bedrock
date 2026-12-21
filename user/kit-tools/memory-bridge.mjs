@@ -47,37 +47,48 @@ function isPlainObject(v) {
 // A failed field scan is a credential (#174) or a carve-out. A credential error names neither the value nor the field:
 // a payload key can itself be the secret, so the field path stays out of the message.
 function failField(reason) {
-	if (/_secret_detected$/.test(reason)) {
+	if (/_secret_detected$/.test(reason) || findSecretShape(reason, 'field')) {
 		return new MemorySecurityError('proposal failed credential scan: secret_detected', 'PROPOSAL_SECRET_DETECTED');
 	}
 	return new MemorySecurityError(`proposal field failed carve-out scan: ${reason}`, 'PROPOSAL_CARVE_OUT');
 }
 
-function scanPayloadFields(obj, prefix = '', leaves = []) {
+function scanPayloadValue(val, field, leaves, keyLeaves, seen) {
+	if (typeof val === 'string') {
+		const res = scanTextField(val, field);
+		if (!res.ok) throw failField(res.reason);
+		leaves.push(val);
+	} else if (Array.isArray(val)) {
+		if (seen.has(val)) return;
+		seen.add(val);
+		for (let i = 0; i < val.length; i += 1) {
+			scanPayloadValue(val[i], `${field}[${i}]`, leaves, keyLeaves, seen);
+		}
+	} else if (isPlainObject(val)) {
+		if (seen.has(val)) return;
+		seen.add(val);
+		scanPayloadFields(val, field, leaves, keyLeaves, seen);
+	}
+}
+
+function scanPayloadFields(obj, prefix = '', leaves = [], keyLeaves = [], seen = new Set()) {
+	seen.add(obj);
 	for (const key of Object.keys(obj)) {
+		if (findSecretShape(key, 'key')) throw failField('key_secret_detected');
+		keyLeaves.push(key);
 		const val = obj[key];
 		const field = prefix ? `${prefix}.${key}` : key;
-		if (typeof val === 'string') {
-			const res = scanTextField(val, field);
-			if (!res.ok) throw failField(res.reason);
-			leaves.push(val);
-		} else if (Array.isArray(val)) {
-			for (let i = 0; i < val.length; i += 1) {
-				const elem = val[i];
-				if (typeof elem === 'string') {
-					const res = scanTextField(elem, `${field}[${i}]`);
-					if (!res.ok) throw failField(res.reason);
-					leaves.push(elem);
-				} else if (isPlainObject(elem)) {
-					scanPayloadFields(elem, `${field}[${i}]`, leaves);
-				}
-			}
-		} else if (isPlainObject(val)) {
-			scanPayloadFields(val, field, leaves);
-		}
+		scanPayloadValue(val, field, leaves, keyLeaves, seen);
 	}
 	// Only the outermost call joins: a secret split across two fields shows up once they are joined (EVT-0461 R2).
-	if (prefix === '' && (findSecretShape(leaves.join(''), 'combined') || findSecretShape(leaves.join(' '), 'combined'))) {
+	if (
+		prefix === '' && (
+			findSecretShape(leaves.join(''), 'combined') ||
+			findSecretShape(leaves.join(' '), 'combined') ||
+			findSecretShape(keyLeaves.join(''), 'combined') ||
+			findSecretShape(keyLeaves.join(' '), 'combined')
+		)
+	) {
 		throw failField('combined_secret_detected');
 	}
 }
