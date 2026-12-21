@@ -6,6 +6,10 @@
   "maxControlRate": 0.25,
   "defaultSeat": "claude-opus-5-5@medium",
   "autoDefaultOrder": ["gemini-4-neon@high", "gpt-5.4@high", "grok-4.7@xhigh", "claude-opus-5-5@medium"],
+  "pendingCalibration": [
+    { "provider": "anthropic", "model": "claude-sonnet-5-5", "reasoningOption": "medium", "status": "awaiting-live-k3-runs" },
+    { "provider": "google", "model": "gemini-4-hydrogen", "reasoningOption": "medium", "status": "awaiting-live-k3-runs" }
+  ],
   "anchors": [
     {
       "provider": "anthropic",

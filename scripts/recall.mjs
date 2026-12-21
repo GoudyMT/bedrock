@@ -51,7 +51,7 @@ const RECALL_EFFORT = 'medium';
 // K428 (the owner's pick, 2026-11-24): the model a gate's sessions run on. The pin is the default; KIT_GATE_MODEL names
 // another for a whole gate, and every run's record carries it. Only these spellings run: a typo must not move the ruler.
 // Both are at or over the gate's floor in kit.config.json, and plain literals so the model table check can read them.
-const GATE_MODELS = ['claude-opus-5-5', 'claude-fable-5-2'];
+const GATE_MODELS = ['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5']; // #170: Sonnet 5.5 joins under the owner's floor lock
 export const GATE_PIN = RECALL_MODEL;
 export function gateModel(env = process.env) {
   if (env.KIT_GATE_MODEL === undefined) return RECALL_MODEL;
@@ -174,7 +174,7 @@ const KEY_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
 // gate model only at an effort where it holds rank 3 or more (model-table.mjs rank). Plain literals and no import: CI runs
 // the base branch's copy of this file alone for the gate command. GATE_MODELS above stays the Claude list the model table
 // check reads; a cross-vendor seat is named here with its effort.
-export const GATE_MODEL_EFFORTS = Object.freeze({ 'claude-opus-5-5': 'medium', 'claude-fable-5-2': 'medium', 'gemini-4-neon': 'high', 'gemini-4-carbon': 'high', 'gpt-5.4': 'high', 'grok-4.7': 'xhigh' });
+export const GATE_MODEL_EFFORTS = Object.freeze({ 'claude-opus-5-5': 'medium', 'claude-fable-5-2': 'medium', 'claude-sonnet-5-5': 'medium', 'gemini-4-neon': 'high', 'gemini-4-hydrogen': 'medium', 'gemini-4-carbon': 'high', 'gpt-5.4': 'high', 'grok-4.7': 'xhigh' });
 // The efforts a gate model may run at and keep its rank-3 seat; grok-4.7 is senior at xhigh alone.
 const SEAT_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 const SENIOR_EFFORTS = Object.freeze({ 'grok-4.7': ['xhigh'] });
@@ -196,7 +196,9 @@ export const PROVIDER_ADAPTERS = Object.freeze({
   }),
   google: Object.freeze({
     provider: 'google', cliBin: 'agy', configEnv: null, defaultModel: 'gemini-4-neon', defaultEffort: 'high', keyVars: Object.freeze(['GEMINI_API_KEY', 'GOOGLE_API_KEY']),
-    promptCacheEnv: Object.freeze({ AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }), roFlags: Object.freeze(['--mode', 'plan', '--sandbox']),
+    // Intake #170 (NG #360, NG #361): --mode plan does nothing beside --disable-slash-commands, and headless agy cannot answer a
+    // "command" permission prompt. --sandbox plus a settings FILE (never inline JSON on Windows) denies the write and run tools.
+    promptCacheEnv: Object.freeze({ AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }), roFlags: Object.freeze(['--sandbox', '--settings', path.join(KIT, 'scripts', 'agy-ro-settings.json')]),
     askArgs: (model, effort, ro) => ['--no-server', '--model', model, '--effort', effort, '--output-format', 'text', '--disable-slash-commands', ...ro],
   }),
   openai: Object.freeze({
@@ -210,6 +212,51 @@ export const PROVIDER_ADAPTERS = Object.freeze({
     askArgs: (model, effort, ro) => ['-p', '--model', model, '--reasoning-effort', effort, ...ro],
   }),
 });
+
+// Intake #170: the read-only settings file an agy session starts with. The contract is checked before any session, so a
+// swapped, linked, widened or oversize file is a hook fault (exit 2) and never a paid run on a looser sandbox.
+export const AGY_RO_SETTINGS = path.join(KIT, 'scripts', 'agy-ro-settings.json');
+const AGY_RO_DENY = Object.freeze(['command(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)']);
+const AGY_RO_MAX_BYTES = 4096;
+
+/**
+ * Whether the agy read-only settings file meets its format contract: a plain file with one link, 4096 bytes or less, pure
+ * ASCII, agentMode empty, every deny rule present, and an empty or absent allow list. No bypass flag text.
+ *
+ * Args:
+ *     file: the settings file (default scripts/agy-ro-settings.json)
+ *
+ * Returns:
+ *     { ok: true, exitCode: 0, hookFault: false } or { ok: false, exitCode: 2, hookFault: true, error }
+ */
+export function inspectAgyRoSettings(file = AGY_RO_SETTINGS) {
+  const fault = (why) => ({ ok: false, exitCode: 2, hookFault: true, error: `agy read-only settings: ${why}` });
+  let st;
+  try { st = fs.lstatSync(file, { bigint: true }); } catch (e) { return fault(`cannot read ${path.basename(String(file))} (${e.code || 'error'})`); }
+  if (st.isSymbolicLink() || !st.isFile()) return fault('not a plain file');
+  if (st.nlink !== 1n) return fault('more than one link to the file');
+  if (Number(st.size) > AGY_RO_MAX_BYTES) return fault(`over ${AGY_RO_MAX_BYTES} bytes`);
+  let bytes;
+  try { bytes = fs.readFileSync(file); } catch (e) { return fault(`cannot read (${e.code || 'error'})`); }
+  if (bytes.some((b) => !(b === 9 || b === 10 || b === 13 || (b >= 32 && b <= 126)))) return fault('not pure ASCII');
+  const text = bytes.toString('utf8');
+  if (/--dangerously-skip-permissions/.test(text)) return fault('names a permission bypass flag');
+  let doc;
+  try { doc = JSON.parse(text); } catch { return fault('not JSON'); }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return fault('not a JSON object');
+  if (doc.agentMode !== '') return fault('agentMode is not empty');
+  const perms = doc.permissions;
+  if (!perms || typeof perms !== 'object' || Array.isArray(perms)) return fault('no permissions object');
+  if (perms.allow !== undefined && !(Array.isArray(perms.allow) && perms.allow.length === 0)) return fault('permissions.allow is not empty');
+  if (!Array.isArray(perms.deny) || AGY_RO_DENY.some((rule) => !perms.deny.includes(rule))) return fault('a required deny rule is missing');
+  return { ok: true, exitCode: 0, hookFault: false };
+}
+
+/** Throws a hook fault (exitCode 2) when the agy read-only settings file breaks its contract; a no-op when it holds. */
+export function assertAgyRoSettings(file = AGY_RO_SETTINGS) {
+  const r = inspectAgyRoSettings(file);
+  if (!r.ok) throw Object.assign(new Error(r.error), { exitCode: r.exitCode, hookFault: true });
+}
 
 /** Whether a string is a full git commit sha (SHA-1 or SHA-256), the only head the quota ledger books against. */
 export function isHeadSha(s) {
@@ -913,11 +960,11 @@ function writeQuota(commonDir, ledger, nowMs = Date.now()) {
 const QUOTA_LOCK = 'kit-recall-quota.lock';
 const QUOTA_LOCK_BREAK_MS = 30000;
 const QUOTA_LOCK_TIMEOUT_MS = 10000;
-function withQuotaLock(commonDir, fn) {
+function withQuotaLock(commonDir, fn, timeoutMs = QUOTA_LOCK_TIMEOUT_MS) {
   const file = path.join(commonDir, QUOTA_LOCK);
   const mine = { pid: process.pid, token: crypto.randomBytes(8).toString('hex'), at: new Date().toISOString() };
   const alive = (pid) => { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-  const deadline = Date.now() + QUOTA_LOCK_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
   for (;;) {
     try {
       const fd = fs.openSync(file, 'wx', 0o600);
@@ -933,7 +980,7 @@ function withQuotaLock(commonDir, fn) {
         try { holder = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* a corrupt lock is no holder */ }
         if (!(holder && alive(holder.pid))) { try { fs.unlinkSync(file); } catch { /* another run broke it first */ } continue; }
       }
-      if (Date.now() >= deadline) throw new Error(`${QUOTA_LOCK} is held by another run; waited ${QUOTA_LOCK_TIMEOUT_MS} ms`);
+      if (Date.now() >= deadline) throw Object.assign(new Error(`${QUOTA_LOCK} is held by another run; waited ${timeoutMs} ms`), { lockTimeout: true });
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
     }
   }
@@ -953,14 +1000,80 @@ function withQuotaLock(commonDir, fn) {
  * Returns:
  *     the ledger as it now stands; throws { exitCode, hookFault } when the ledger cannot be read
  */
-export function recordQuota(commonDir, change, nowMs = Date.now()) {
+export function recordQuota(commonDir, change, nowMs = Date.now(), { lockTimeoutMs = QUOTA_LOCK_TIMEOUT_MS } = {}) {
   return withQuotaLock(commonDir, () => {
     const q = readQuota(commonDir);
     if (!q.ok) throw Object.assign(new Error(`the shared quota ledger: ${q.error}`), { exitCode: q.exitCode, hookFault: q.hookFault });
     const next = change(q.ledger);
     if (next) writeQuota(commonDir, next, nowMs);
     return next || q.ledger;
+  }, lockTimeoutMs);
+}
+
+// Intake #171 C3: a booking made by a run that was killed (SIGKILL, TerminateProcess) is never reconciled, and its planned
+// calls stay as phantom burn that can trip HEAD_BURN_CAP and the trip-latch for a head nobody ran. A booking is pruned to what
+// that run really spawned only when every sign says nothing else could be running or miscounted: the owner pid is gone
+// (ESRCH, never EPERM: a pid that exists but is not ours is alive), the booking is at least 5 s old, it was never reconciled,
+// its spawn count is a whole number from a clean count, and it carries a pid at all (older bookings are left as they are).
+const DEAD_PRUNE_MIN_AGE_MS = 5000;
+function ownerPidGone(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; }
+}
+function pruneDeadReservations(ledger, nowMs) {
+  let changed = false;
+  const calls = ledger.calls.map((c) => {
+    if (!c || c.reconciledAt !== null || c.spawnedCountDirty !== false) return c;
+    if (!(Number.isInteger(c.spawnedCount) && c.spawnedCount >= 0)) return c;
+    if (!(Number.isFinite(c.at) && nowMs - c.at >= DEAD_PRUNE_MIN_AGE_MS)) return c;
+    if (!ownerPidGone(c.pid)) return c;
+    changed = true;
+    return { ...c, n: Math.min(c.n, c.spawnedCount), reconciledAt: nowMs, reconcileReason: 'dead_pid_prune' };
   });
+  return changed ? { ...ledger, calls } : ledger;
+}
+
+// A spawn the ledger could not record (lock timeout): the next successful write marks its booking's count suspect.
+const MISSED_SPAWN_RUNS = new Set();
+
+/**
+ * Intake #171 C3: counts one session spawn on this run's booking, under the quota lock, so a later crash leaves a true
+ * spawnedCount for the prune. A lock timeout warns and never throws (a recording miss must not stop a paid run); the booking
+ * is then marked spawnedCountDirty, so a crash after it is never pruned (no burn-cap evasion by a lost count).
+ *
+ * Args:
+ *     commonDir: the git common folder
+ *     runId: the booking's runId
+ *     opts: { lockTimeoutMs, warn }
+ *
+ * Returns:
+ *     { ok: true, spawnedCount } or { ok: false, dirty, reason }
+ */
+export function recordQuotaSpawn(commonDir, runId, { lockTimeoutMs = QUOTA_LOCK_TIMEOUT_MS, warn = (m) => process.stderr.write(`${m}\n`) } = {}) {
+  if (!commonDir || !runId) return { ok: false, dirty: false, reason: 'no run' };
+  let count = null;
+  try {
+    recordQuota(commonDir, (ledger) => {
+      let hit = false;
+      const calls = ledger.calls.map((c) => {
+        if (!hit && c && c.runId === runId && !c.reconciledAt && Number.isInteger(c.spawnedCount)) {
+          hit = true;
+          count = c.spawnedCount + 1;
+          return { ...c, spawnedCount: count, ...(MISSED_SPAWN_RUNS.has(runId) ? { spawnedCountDirty: true } : {}) };
+        }
+        return c;
+      });
+      return hit ? { ...ledger, calls } : null;
+    }, Date.now(), { lockTimeoutMs });
+  } catch (e) {
+    if (e && e.lockTimeout) {
+      MISSED_SPAWN_RUNS.add(runId);
+      warn(`recall: a spawn was not counted on the quota ledger (${QUOTA_LOCK} busy); a crash after this run will not be pruned`);
+      return { ok: false, dirty: true, reason: 'lock timeout' };
+    }
+    throw e;
+  }
+  return count === null ? { ok: false, dirty: false, reason: 'no open booking' } : { ok: true, spawnedCount: count };
 }
 
 /**
@@ -977,9 +1090,12 @@ export function recordQuota(commonDir, change, nowMs = Date.now()) {
 export function reserveQuota(commonDir, { plannedCalls, headSha, gradedTreeHash = null, runnerHash = null, runId = null, arm = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false, secondSweepApproved = false, fullSweep = true, isTTY = false, env = process.env, kitDir = KIT, dayCap = null } = {}) {
   const effectiveDayCap = dayCap !== null && dayCap !== undefined ? dayCap : resolveDayCap(kitDir);
   let decision = null;
-  recordQuota(commonDir, (ledger) => {
+  recordQuota(commonDir, (stored) => {
     const tripLatch = inspectTripLatch(tripLatchFileFor(commonDir));
     if (tripLatch.hookFault) throw Object.assign(new Error(tripLatch.error), { exitCode: 2, hookFault: true });
+    // Intake #171 C3: bookings of killed runs are reduced to what they spawned before this run is judged against the caps.
+    const ledger = pruneDeadReservations(stored, nowMs);
+    const pruned = ledger !== stored;
     decision = quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash, runnerHash, arm, nowMs, allowSeniorProbe, breakerRollback, secondSweepApproved, fullSweep, isTTY, env, dayCap: effectiveDayCap, tripLatch });
     // Intake #156 (NG #326): ANY HEAD_BURN_CAP (400) or DAY_CAP trip writes the persistent Trip-Latch under the quota lock.
     if (!decision.ok && (decision.code === 'HEAD_BURN_CAP' || decision.code === 'DAY_CAP')) {
@@ -994,8 +1110,9 @@ export function reserveQuota(commonDir, { plannedCalls, headSha, gradedTreeHash 
         at: new Date(nowMs).toISOString(),
       });
     }
-    if (!decision.ok) return null;
-    const entry = { at: nowMs, n: Number(plannedCalls), ...(headSha ? { headSha } : {}), ...(gradedTreeHash ? { gradedTreeHash } : {}), ...(runId ? { runId } : {}), ...(arm ? { arm } : {}) };
+    if (!decision.ok) return pruned ? ledger : null;
+    // Intake #171 C3: the owner pid and a spawn count, so a killed run's booking can be told from a live one and pruned.
+    const entry = { at: nowMs, n: Number(plannedCalls), ...(headSha ? { headSha } : {}), ...(gradedTreeHash ? { gradedTreeHash } : {}), ...(runId ? { runId } : {}), ...(arm ? { arm } : {}), pid: process.pid, spawnedCount: 0, spawnedCountDirty: false, reconciledAt: null };
     return { ...ledger, calls: [...ledger.calls, entry] };
   });
   try {
@@ -1078,7 +1195,10 @@ export function holdQuotaHead(commonDir, headSha, opts = null) {
     recordQuota(commonDir, (ledger) => ({ ...ledger, failedHeads: [...ledger.failedHeads, headSha] }));
     return { tripped: true, bareLocked: true };
   }
-  const { runnerHash = null, suite = 'wording', arm = 'cand', stderr = '', signal = null, code = null, spawnedCalls = null, authExpired = false, blockedPrompt = false, nowMs = Date.now(), breakerRollbackPath = null, breakerRollback = false } = opts;
+  const { runnerHash = null, suite = 'wording', arm = 'cand', stderr = '', signal = null, code = null, spawnedCalls = null, authExpired = false, blockedPrompt = false, nowMs = Date.now(), breakerRollbackPath = null, breakerRollback = false, isNoKitControl = false } = opts;
+  // Intake #171 C2 (NG #365): the --no-kit arm runs on no kit and so says nothing about the candidate head; a fault there
+  // never locks the head. Only the caller's boolean decides: no arm label ever does, so a kit-armed run cannot borrow it.
+  if (isNoKitControl === true) return { tripped: false, bareLocked: false, retryAllowed: false, exempt: 'no-kit-arm' };
   // Intake #150 P6 (NG #308): 0-spawn, blocked-prompt non-answers, and auth-expiry failures never strike holdQuotaHead.
   if (spawnedCalls === 0 || authExpired === true || blockedPrompt === true || isAuthExpiryError(stderr)) {
     return { tripped: false, bareLocked: false, retryAllowed: false, exempt: 'zero-spawn-or-auth-expiry' };
@@ -2556,6 +2676,7 @@ export function askAll({ qs, projectDir, run, model = RECALL_MODEL, env = proces
   }
   // NG #310: ban unprobed agy print spawns; preflight agy login --status -> PREFLIGHT_LOCAL exit 4, 0 burn/strikes.
   if (provider === 'google') {
+    assertAgyRoSettings();
     const probe = typeof agyProbe === 'function' ? agyProbe({ env: sessionEnv }) : probeAgyLoginLocal({ env: sessionEnv });
     if (!probe || !probe.ok) {
       throw Object.assign(new Error(probe?.error || 'agy login --status failed'), {
@@ -2659,7 +2780,19 @@ export async function askAllPool({
   let agyAuthProbeMs = 0;
   // NG #310: ban unprobed agy print spawns; preflight agy login --status -> PREFLIGHT_LOCAL exit 4, 0 burn/strikes.
   if (effProvider === 'google') {
-    const probe = typeof agyProbe === 'function' ? agyProbe({ env: baseEnv }) : probeAgyLoginLocal({ env: baseEnv });
+    assertAgyRoSettings();
+    // #166 limit #2: a pooled run probes the sign-in in the arm's own folder (KIT_AGY_HOME) when one is named, as every
+    // other agy spawn here does, so a file-backed probe is not refused for a login it never looked at.
+    const poolProbeEnv = { ...baseEnv };
+    if (env && env.KIT_AGY_HOME) {
+      for (const k of Object.keys(poolProbeEnv)) {
+        const up = k.toUpperCase();
+        if (up === 'USERPROFILE' || up === 'HOME') delete poolProbeEnv[k];
+      }
+      poolProbeEnv.USERPROFILE = env.KIT_AGY_HOME;
+      poolProbeEnv.HOME = env.KIT_AGY_HOME;
+    }
+    const probe = typeof agyProbe === 'function' ? agyProbe({ env: poolProbeEnv }) : probeAgyLoginLocal({ env: poolProbeEnv });
     if (!probe || !probe.ok) {
       throw Object.assign(new Error(probe?.error || 'agy login --status failed'), {
         preflightLocal: true,
@@ -3338,7 +3471,7 @@ async function main(argv) {
           races: 0,
           w13Coverage: 0,
           toolInfoObserved: false,
-          onSpawn: () => { spawnedCalls += 1; },
+          onSpawn: () => { spawnedCalls += 1; if (booked && common && runId) { try { recordQuotaSpawn(common, runId); } catch { /* a missed count never stops a paid run */ } } },
           onBillable: () => { billableCalls += 1; },
           onAimdStep: (lim) => { aimdMinObserved = Math.min(aimdMinObserved, lim); },
         });
@@ -3365,7 +3498,7 @@ async function main(argv) {
         removeProbe({ dir: projectDir, home, slug: kitTools.projectSlug(projectDir), osHome: os.homedir(), forget: kitTools.forget });
       }
     } else {
-      out = recallRun({ label, kitDir, noKit, home, osHome: os.homedir(), env: process.env, text, when: new Date().toISOString(), outDir, run, kitTools, only, rollbackPath, resume, onSpawn: () => { spawnedCalls += 1; }, onBillable: () => { billableCalls += 1; } });
+      out = recallRun({ label, kitDir, noKit, home, osHome: os.homedir(), env: process.env, text, when: new Date().toISOString(), outDir, run, kitTools, only, rollbackPath, resume, onSpawn: () => { spawnedCalls += 1; if (booked && common && runId) { try { recordQuotaSpawn(common, runId); } catch { /* a missed count never stops a paid run */ } } }, onBillable: () => { billableCalls += 1; } });
     }
     if (booked && common && runId) reconcileQuotaCalls(common, { runId, actualBillableCalls: billableCalls, actualSpawnedCalls: spawnedCalls });
     if (booked && common && head && fullSweep && treeHash && !noKit) {
@@ -3422,9 +3555,9 @@ async function main(argv) {
       } catch { /* best-effort telemetry on failure path */ }
     }
     if (e && e.hookFault) {
-      if (booked && common && head) {
+      if (!noKit && booked && common && head) {
         try {
-          holdQuotaHead(common, head, { runnerHash: rHash, suite: 'wording', arm: noKit ? 'control' : label, stderr: '', breakerRollback: true, breakerRollbackPath });
+          holdQuotaHead(common, head, { runnerHash: rHash, suite: 'wording', arm: label, isNoKitControl: Boolean(noKit), stderr: '', breakerRollback: true, breakerRollbackPath });
         } catch { /* hold best-effort before hookFault exit */ }
       }
       hookFaultExit(e.message);
@@ -3436,8 +3569,8 @@ async function main(argv) {
       }
     }
     const cls = classifyPreflightExit({ booked, spawnedCalls, billableCalls, error: e });
-    if (cls.tripBreaker && common && head) {
-      holdQuotaHead(common, head, { runnerHash: rHash, suite: 'wording', arm: noKit ? 'control' : label, stderr: String(e?.stderr || ''), signal: e?.signal || null, code: e?.code || null, spawnedCalls, authExpired: Boolean(e?.authExpired), blockedPrompt: Boolean(e?.blockedPrompt), breakerRollbackPath });
+    if (!noKit && cls.tripBreaker && common && head) {
+      holdQuotaHead(common, head, { runnerHash: rHash, suite: 'wording', arm: label, isNoKitControl: Boolean(noKit), stderr: String(e?.stderr || ''), signal: e?.signal || null, code: e?.code || null, spawnedCalls, authExpired: Boolean(e?.authExpired), blockedPrompt: Boolean(e?.blockedPrompt), breakerRollbackPath });
     }
     if (e && e.code === 'GARBLED_RESPONSE') {
       process.stderr.write(`GARBLED_RESPONSE: ${String(e?.message || e)}\n`);

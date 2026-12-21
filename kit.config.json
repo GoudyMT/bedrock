@@ -103,8 +103,8 @@
     "checker": { "model": "claude-opus-5-5", "effort": "high", "enforcer": "role:checker", "floor": "claude-opus-5-5" },
     "sweep-breadth": { "model": "claude-sonnet-5-5", "effort": "high", "enforcer": "const:user/skills/pre-pr-sweep/approve.mjs#DEFAULT_MODEL", "floor": "claude-sonnet-5-5" },
     "sweep-lens": { "model": "claude-opus-5-5", "effort": "high", "enforcer": "const:user/skills/pre-pr-sweep/approve.mjs#TOP_DEFAULT", "floor": "claude-opus-5-5" },
-    "recall-gate": { "model": "claude-opus-5-5", "effort": "fixed", "enforcer": "const-list:scripts/recall.mjs#GATE_MODELS", "floor": "claude-opus-5-5" },
-    "behaviour-gate": { "model": "claude-opus-5-5", "effort": "fixed", "enforcer": "const-list:scripts/recall.mjs#GATE_MODELS", "floor": "claude-opus-5-5" },
+    "recall-gate": { "model": "claude-opus-5-5", "effort": "fixed", "enforcer": "const-list:scripts/recall.mjs#GATE_MODELS", "floor": "claude-sonnet-5-5" },
+    "behaviour-gate": { "model": "claude-opus-5-5", "effort": "fixed", "enforcer": "const-list:scripts/recall.mjs#GATE_MODELS", "floor": "claude-sonnet-5-5" },
     "mine-rules": { "model": "claude-haiku-5-5", "effort": "low", "enforcer": "script:scripts/mine-rules.mjs" },
     "scorers": { "model": "claude-opus-5-5", "effort": "medium", "enforcer": "lead", "floor": "claude-opus-5-5" },
     "scanner": { "model": "claude-haiku-5-5", "effort": "low", "enforcer": "role:scanner" },
@@ -230,11 +230,17 @@
     "mode": "shadow",
     "cliBin": "agy",
     "cliVersion": "1.6.1",
-    "roFlags": ["--mode", "plan", "--sandbox"],
+    "roFlags": ["--sandbox", "--settings", "scripts/agy-ro-settings.json"],
     "soakGate": "shadow-intake-151-agy-cutover",
     "soakMinRuns": 5,
     "soakRowMaxBytes": 400,
     "rollbackFile": "evt-0418-recall-rollback.json",
+    "rollbackLatchPath": null
+  },
+  "recallBreaker": {
+    "mode": "shadow",
+    "soakGate": "shadow-133-recall-breaker",
+    "soakMinRuns": 10,
     "rollbackLatchPath": null
   },
   "snagGate": {

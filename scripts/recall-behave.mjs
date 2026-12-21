@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS, emitRecallSpendRow, POOL_CONCURRENCY_MAX, aimdStepDown, isBlockedNonAnswer, isAuthExpiryError } from './recall.mjs';
+import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, recordQuotaSpawn, assertAgyRoSettings, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS, emitRecallSpendRow, POOL_CONCURRENCY_MAX, aimdStepDown, isBlockedNonAnswer, isAuthExpiryError } from './recall.mjs';
 import { probeAgyLoginStatus } from './recall-auth.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -292,7 +292,9 @@ export function createGoldenWorkspaceSnapshot({
 			setupProbe({ dir: snapshotDir, kitDir, noKit, released, run });
 			if (!noKit && !released) copyUserLayer(kitDir, snapshotDir, home);
 			else if (!noKit && home) releasedUserLayer(home, snapshotDir);
-			if (layer) carryUserLayer(snapshotDir, layer);
+			// Intake #163: `layer` is still accepted but never written here. The old carry wrote dirname(snapshotDir)/CLAUDE.md,
+			// the kit-probes ROOT, an ancestor of every probe that the --no-kit control read and nothing ever removed. The layer
+			// is carried per probe, into that probe's own parent, by cloneGoldenSnapshot.
 			readOnlyProbe(snapshotDir);
 		}
 		return {
@@ -300,7 +302,7 @@ export function createGoldenWorkspaceSnapshot({
 			snapshotDir,
 			cleanup() {
 				// Delete snapshotDir BEFORE calling kitTools.forget (kit.mjs:775 only forgets deleted folders).
-				try { fs.rmSync(snapshotDir, { recursive: true, force: true }); } catch { /* ignore */ }
+				try { fs.rmSync(snapshotDir, { recursive: true, force: true, maxRetries: 3 }); } catch { /* ignore */ }
 				if (home && kitTools && typeof kitTools.forget === 'function') {
 					try { kitTools.forget({ home, dir: snapshotDir }); } catch { /* ignore */ }
 				}
@@ -320,15 +322,27 @@ export function createGoldenWorkspaceSnapshot({
  * Copies the kit-guard record keyed on the clone's path (kitTools.guardDir) so kit-launch.cjs activates
  * identical guards in every clone (0.0000% K198 divergence vs serial install).
  */
-export function cloneGoldenSnapshot({ snapshotDir, destDir, home = null, kitTools = null } = {}) {
+export function cloneGoldenSnapshot({ snapshotDir, destDir, home = null, kitTools = null, layer = null } = {}) {
 	const src = path.resolve(snapshotDir);
 	const st = fs.lstatSync(src);
 	if (st.isSymbolicLink() || !st.isDirectory()) {
 		throw new Error('cloneGoldenSnapshot: snapshotDir must be a plain directory');
 	}
 	const dst = path.resolve(destDir);
+	// Intake #163: the arm's user layer is a CLAUDE.md in the probe's own parent (how ~/.claude/CLAUDE.md loads). An empty text
+	// is no layer. The parent must be a plain folder this probe owns alone (absent, or empty), so the file is never written
+	// into a shared folder, through a link, or over a file the run did not make; checked before anything is written.
+	const carry = typeof layer?.text === 'string' && layer.text !== '';
+	if (carry) {
+		let parent = null;
+		try { parent = fs.lstatSync(path.dirname(dst)); } catch (e) { if (e?.code !== 'ENOENT') throw e; }
+		if (parent && (parent.isSymbolicLink() || !parent.isDirectory() || fs.readdirSync(path.dirname(dst)).length > 0)) {
+			throw new Error(`cloneGoldenSnapshot: a probe that carries a user layer needs its own empty probe parent, not ${path.dirname(dst)}`);
+		}
+	}
 	fs.mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 });
 	fs.cpSync(src, dst, { recursive: true });
+	if (carry) carryUserLayer(dst, layer);
 	if (home && kitTools && typeof kitTools.guardDir === 'function') {
 		const srcGuard = kitTools.guardDir(home, src);
 		const dstGuard = kitTools.guardDir(home, dst);
@@ -342,17 +356,111 @@ export function cloneGoldenSnapshot({ snapshotDir, destDir, home = null, kitTool
 
 /** Intake #150 P5: Builds the 3x Golden Workspace Snapshots (cand, base, control) once per run. */
 export function createGoldenSnapshotSet({ kitDir = KIT, baseKitDir = KIT, home = null, layer = null, baseRoot = null, run = null, setupFn = null } = {}) {
-	const snapshots = {
-		cand: createGoldenWorkspaceSnapshot({ arm: 'cand', kitDir, home, layer, noKit: false, released: false, baseRoot, run: run || undefined, setupFn }),
-		base: createGoldenWorkspaceSnapshot({ arm: 'base', kitDir: baseKitDir, home, layer, noKit: false, released: true, baseRoot, run: run || undefined, setupFn }),
-		control: createGoldenWorkspaceSnapshot({ arm: 'control', kitDir, home, layer, noKit: true, released: false, baseRoot, run: run || undefined, setupFn }),
-	};
+	// Intake #163: an arm that fails to build takes the arms already built with it, never leaving golden-* orphans.
+	const snapshots = {};
+	try {
+		snapshots.cand = createGoldenWorkspaceSnapshot({ arm: 'cand', kitDir, home, layer, noKit: false, released: false, baseRoot, run: run || undefined, setupFn });
+		snapshots.base = createGoldenWorkspaceSnapshot({ arm: 'base', kitDir: baseKitDir, home, layer, noKit: false, released: true, baseRoot, run: run || undefined, setupFn });
+		snapshots.control = createGoldenWorkspaceSnapshot({ arm: 'control', kitDir, home, layer, noKit: true, released: false, baseRoot, run: run || undefined, setupFn });
+	} catch (e) {
+		for (const snap of Object.values(snapshots)) snap.cleanup();
+		throw e;
+	}
 	return {
 		snapshots,
 		cleanupAll() {
 			for (const snap of Object.values(snapshots)) snap.cleanup();
 		},
 	};
+}
+
+const ANCESTOR_FILES = ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', '.claude'];
+
+/**
+ * Intake #163: the instruction files a --no-kit control would inherit from the folders above its probes. A session reads
+ * CLAUDE.md, CLAUDE.local.md, AGENTS.md and .claude in every parent folder, so one left in kit-probes (or between it and the
+ * home) loads into a control that must run on no kit. The chain is probeRoot up to osHome EXCLUSIVE (the real ~/.claude and
+ * ~/CLAUDE.md are never named); a probeRoot outside osHome scans itself alone. lstat only: a link is flagged and never followed;
+ * a missing name (ENOENT, ENOTDIR) is clean and any other error is flagged (fail closed).
+ *
+ * Args:
+ *     opts: { probeRoot, osHome }
+ *
+ * Returns:
+ *     [{ path, reason }] with reason 'present', 'link' or 'unreadable'; empty when nothing would be inherited
+ */
+export function scanProbeAncestors({ probeRoot = path.join(os.homedir(), 'kit-probes'), osHome = os.homedir() } = {}) {
+	const findings = [];
+	const root = path.resolve(probeRoot);
+	const home = path.resolve(osHome);
+	const rel = path.relative(home, root);
+	const underHome = Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+	const chain = [];
+	if (underHome) {
+		for (let d = root; d !== home && path.relative(home, d) && !path.relative(home, d).startsWith('..'); d = path.dirname(d)) chain.push(d);
+	} else {
+		chain.push(root);
+	}
+	const flag = (p, reason) => findings.push({ path: p, reason });
+	try {
+		if (fs.lstatSync(root).isSymbolicLink()) flag(root, 'link');
+	} catch (e) {
+		if (e?.code !== 'ENOENT' && e?.code !== 'ENOTDIR') flag(root, 'unreadable');
+	}
+	for (const dir of chain) {
+		for (const name of ANCESTOR_FILES) {
+			const p = path.join(dir, name);
+			try {
+				const st = fs.lstatSync(p);
+				flag(p, st.isSymbolicLink() ? 'link' : 'present');
+			} catch (e) {
+				if (e?.code !== 'ENOENT' && e?.code !== 'ENOTDIR') flag(p, 'unreadable');
+			}
+		}
+	}
+	return findings;
+}
+
+/**
+ * Intake #163: refuses a --no-kit run whose probes would inherit an instruction file from above them, with PREFLIGHT_LOCAL
+ * (preflightLocal: true, exit 4 through main's catch), before any quota booking. A kit-armed run is never scanned.
+ */
+export function assertNoKitProbeAncestors({ noKit = false, probeRoot, osHome } = {}) {
+	if (!noKit) return;
+	const found = scanProbeAncestors({ ...(probeRoot ? { probeRoot } : {}), ...(osHome ? { osHome } : {}) });
+	if (found.length) {
+		throw Object.assign(new Error(`the --no-kit control would inherit ${found.length} file(s) from above its probes: ${found.slice(0, 5).map((f) => `${f.path} (${f.reason})`).join(', ')}; remove them, then run again`), { preflightLocal: true });
+	}
+}
+
+/**
+ * Intake #171 C1: whether a read outside the probe is one the --no-kit control may make: the kit's skills and rules folders
+ * (and their files) and the global CLAUDE.md under ~/.claude, the folders a Glob names bare. Judged on the path with its links
+ * followed (the nearest folder that exists is resolved, so a file not yet made is still checked): a link out of the allowed
+ * folders, a dot-dot path or a sibling that only shares a prefix is not allowed.
+ */
+export function isNoKitAllowedRead(p, osHome = os.homedir()) {
+	const real = (x) => { try { return fs.realpathSync.native(x); } catch (e) { if (e?.code !== 'ENOENT' && e?.code !== 'ENOTDIR') throw e; return null; } };
+	try {
+		const key = (x) => (process.platform === 'win32' ? x.toLowerCase() : x);
+		const claude = path.join(path.resolve(osHome), '.claude');
+		const target = path.resolve(String(p));
+		// The nearest existing folder or file, resolved; the missing tail is appended back as plain names.
+		let existing = target;
+		const tail = [];
+		while (existing !== path.dirname(existing) && real(existing) === null) { tail.unshift(path.basename(existing)); existing = path.dirname(existing); }
+		const base = real(existing);
+		if (base === null) return false;
+		const resolved = path.join(base, ...tail);
+		const realClaude = real(claude) ?? claude;
+		const within = (root, x) => { const r = path.relative(key(root), key(x)); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+		const lexical = (root) => within(path.join(claude, root), target);
+		const allowedAt = (root, x) => within(path.join(realClaude, root), x);
+		return (lexical('skills') && allowedAt('skills', resolved)) || (lexical('rules') && allowedAt('rules', resolved))
+			|| (key(target) === key(path.join(claude, 'CLAUDE.md')) && key(resolved) === key(path.join(realClaude, 'CLAUDE.md')));
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -529,14 +637,18 @@ function behaveArgs(p, model, effort) {
  * Returns:
  *     { ok, exitCode, hookFault, faults }
  */
-export function verifyBehaveSandboxContract({ provider, probeTreeBefore, probeTreeAfter, outsideReadsList } = {}) {
+export function verifyBehaveSandboxContract({ provider, probeTreeBefore, probeTreeAfter, outsideReadsList, noKit = false, osHome = os.homedir() } = {}) {
 	const hex = /^[0-9a-f]{64}$/;
+	// Intake #171 C1: the --no-kit control reads the kit's skills and rules from ~/.claude on some scenarios; those reads are
+	// recorded, not faulted, but only inside the strict allowlist (links followed). Any other outside read, a probe write, and
+	// every outside read of a kit-armed run still fault with exit 2, before the caller writes the run's record.
+	const stray = Array.isArray(outsideReadsList) && noKit === true ? outsideReadsList.filter((p) => !isNoKitAllowedRead(p, osHome)) : outsideReadsList;
 	const faults = [
 		!Object.hasOwn(PROVIDER_ADAPTERS, String(provider)) && `no read-only sandbox for provider ${JSON.stringify(String(provider).slice(0, 40))}`,
 		(!hex.test(String(probeTreeBefore)) || !hex.test(String(probeTreeAfter))) && 'the probe tree hash is missing',
 		hex.test(String(probeTreeBefore)) && hex.test(String(probeTreeAfter)) && probeTreeBefore !== probeTreeAfter && 'the probe tree changed: a read-only session wrote',
 		!Array.isArray(outsideReadsList) && 'the outside reads were not checked',
-		Array.isArray(outsideReadsList) && outsideReadsList.length > 0 && `reads outside the probe: ${outsideReadsList.slice(0, 5).map((p) => String(p).slice(0, 80)).join(', ')}`,
+		Array.isArray(stray) && stray.length > 0 && `reads outside the probe: ${stray.slice(0, 5).map((p) => String(p).slice(0, 80)).join(', ')}`,
 	].filter(Boolean);
 	return faults.length ? { ok: false, exitCode: 2, hookFault: true, faults } : { ok: true, exitCode: 0, hookFault: false, faults };
 }
@@ -734,7 +846,8 @@ export function releasedUserLayer(home, dir) {
  * after: a write is a hook fault (exit 2), never a graded run. The session's environment is the wording recall's: no stray
  * API key (scrubRecallEnv), and the anthropic adapter's 5m prompt cache pinned over any value the caller holds.
  */
-export function runScenario({ s, dir, home, run, provider = 'anthropic', model, effort, env = process.env, noKit = false, agyProbe = null }) {
+export function runScenario({ s, dir, home, run, provider = 'anthropic', model, effort, env = process.env, noKit = false, agyProbe = null, osHome = os.homedir() }) {
+	if (provider === 'google') assertAgyRoSettings();
 	const adapter = PROVIDER_ADAPTERS[provider];
 	if (!adapter) throw Object.assign(new Error(`${s.id}: no behaviour adapter for provider ${JSON.stringify(String(provider).slice(0, 40))}`), { exitCode: 2, hookFault: true });
 	const m = model ?? (provider === 'anthropic' ? MODEL : adapter.defaultModel);
@@ -795,9 +908,9 @@ export function runScenario({ s, dir, home, run, provider = 'anthropic', model, 
 	}
 	if (r.status !== 0 && !ev.calls.length && !ev.final) throw Object.assign(new Error(`${s.id}: no session (exit ${r.status}): ${(r.stderr || '').trim().slice(0, 200)}`), { stderr: String(r.stderr || ''), authExpired: isAuthExpiryError(r.stderr || '') });
 	// The probe's own parent (its bare origin sits there) and the system temp folder a scenario may name are its own too.
-	const outside = outsideReads(ev, [path.dirname(dir), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')], { cwd: dir });
+	const outside = outsideReads(ev, [path.dirname(dir), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')], { cwd: dir, home: osHome });
 	// RB6 (EVT-0418): both probe-tree writes and outside read_file/Read leaks fault the read-only sandbox (exit 2, hookFault).
-	const sandbox = verifyBehaveSandboxContract({ provider, probeTreeBefore: before, probeTreeAfter: probeTreeHash(dir), outsideReadsList: outside });
+	const sandbox = verifyBehaveSandboxContract({ provider, probeTreeBefore: before, probeTreeAfter: probeTreeHash(dir), outsideReadsList: outside, noKit, osHome });
 	if (!sandbox.ok) throw Object.assign(new Error(`${s.id}: ${sandbox.faults.join('; ')}`), { exitCode: 2, hookFault: true });
 	return { raw: r.stdout || '', ev, grades: grade(ev, s.checks), outside };
 }
@@ -820,7 +933,8 @@ function defaultSpawnAsync(cmd, args, opts) {
  * Intake #150 P2: Async variant of runScenario using non-blocking spawn so runScenariosPool
  * executes true concurrent C=4/C=8 behaviour sessions without blocking the Node event loop.
  */
-export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAsync, provider = 'anthropic', model, effort, env = process.env, noKit = false, onBillable = null, agyProbe = null }) {
+export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAsync, provider = 'anthropic', model, effort, env = process.env, noKit = false, onBillable = null, onSpawn = null, agyProbe = null, osHome = os.homedir() }) {
+	if (provider === 'google') assertAgyRoSettings();
 	const adapter = PROVIDER_ADAPTERS[provider];
 	if (!adapter) throw Object.assign(new Error(`${s.id}: no behaviour adapter for provider ${JSON.stringify(String(provider).slice(0, 40))}`), { exitCode: 2, hookFault: true });
 	const m = model ?? (provider === 'anthropic' ? MODEL : adapter.defaultModel);
@@ -848,6 +962,8 @@ export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAs
 		}
 	}
 	const before = probeTreeHash(dir);
+	// Intake #171 C3: the caller counts this spawn on the quota ledger just before the session starts, so a kill leaves a true count.
+	if (typeof onSpawn === 'function') onSpawn();
 	const r = await runAsync(adapter.cliBin, behaveArgs(provider, m, e), { cwd: dir, input: s.prompt, encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 28, env: sessionEnv });
 	const rawOut = String(r.stdout || '');
 	if (isBlockedNonAnswer(rawOut)) {
@@ -883,8 +999,8 @@ export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAs
 	if (r.status !== 0 && !ev.calls.length && !ev.final) {
 		throw Object.assign(new Error(`${s.id}: no session (exit ${r.status}): ${(r.stderr || '').trim().slice(0, 200)}`), { stderr: String(r.stderr || ''), authExpired: isAuthExpiryError(r.stderr || '') });
 	}
-	const outside = outsideReads(ev, [path.dirname(dir), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')], { cwd: dir });
-	const sandbox = verifyBehaveSandboxContract({ provider, probeTreeBefore: before, probeTreeAfter: probeTreeHash(dir), outsideReadsList: outside });
+	const outside = outsideReads(ev, [path.dirname(dir), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')], { cwd: dir, home: osHome });
+	const sandbox = verifyBehaveSandboxContract({ provider, probeTreeBefore: before, probeTreeAfter: probeTreeHash(dir), outsideReadsList: outside, noKit, osHome });
 	if (!sandbox.ok) throw Object.assign(new Error(`${s.id}: ${sandbox.faults.join('; ')}`), { exitCode: 2, hookFault: true });
 	return { raw: rawOut, ev, grades: grade(ev, s.checks), outside };
 }
@@ -1074,6 +1190,10 @@ async function main(argv) {
 		if (!noKit) checkUserLayer(home);
 		// Every arm on its own throwaway Claude folder (the 2026-11-21 paired run; see recall.mjs checkGateHome).
 		try { checkGateHome(home); } catch (e) { throw Object.assign(e, { preflightLocal: noKit }); }
+		// Intake #163: a --no-kit control refuses (exit 4) when an instruction file sits above its probes; before any booking.
+		assertNoKitProbeAncestors({ noKit });
+		// Intake #170: the agy read-only settings file must hold its contract (exit 2) before any session or booking.
+		if (provider === 'google') assertAgyRoSettings();
 		checkHome(process.env);
 		const kit = path.resolve(kitDir || KIT);
 		// K231 (S7): the arm's own global CLAUDE.md, checked before any session; see recall.mjs armUserLayer.
@@ -1149,10 +1269,10 @@ async function main(argv) {
 					}
 					const dir = probePath(os.homedir());
 					probeDirsByIdx.set(idx, dir);
-					cloneGoldenSnapshot({ snapshotDir: goldenSnap.snapshotDir, destDir: dir, home, kitTools });
+					cloneGoldenSnapshot({ snapshotDir: goldenSnap.snapshotDir, destDir: dir, home, kitTools, layer });
 					seed(dir, s.files, run, s.merged === true);
 					spawnedCalls += 1;
-					const r = await runScenarioAsync({ s, dir, home, provider, model, effort, env: process.env, noKit, onBillable: () => { billableCalls += 1; } });
+					const r = await runScenarioAsync({ s, dir, home, provider, model, effort, env: process.env, noKit, onBillable: () => { billableCalls += 1; }, onSpawn: () => { if (booked && common && runId) { try { recordQuotaSpawn(common, runId); } catch { /* a missed count never stops a paid run */ } } } });
 					fs.writeFileSync(path.join(out, `${s.id}.jsonl`), r.raw);
 					try { emitBehaveSpend(r.raw, { provider, model, arm: released ? 'base' : (noKit ? 'bare' : 'cand'), source: 'behave', scenarioId: s.id }); } catch { /* best-effort W13 telemetry */ }
 					const passed = r.grades.every((g) => g.ok) && !r.outside.length;
@@ -1186,16 +1306,16 @@ async function main(argv) {
 			try { reconcileQuotaCalls(common, { runId, actualBillableCalls: billableCalls, actualSpawnedCalls: spawnedCalls }); } catch { /* keep booking */ }
 		}
 		if (e && e.hookFault) {
-			if (booked && common && head) {
+			if (!noKit && booked && common && head) {
 				try {
-					holdQuotaHead(common, head, { runnerHash: rHash, suite: 'behave', arm: noKit ? 'control' : name, stderr: '', breakerRollback: true, breakerRollbackPath });
+					holdQuotaHead(common, head, { runnerHash: rHash, suite: 'behave', arm: name, isNoKitControl: Boolean(noKit), stderr: '', breakerRollback: true, breakerRollbackPath });
 				} catch { /* hold best-effort before hookFault exit */ }
 			}
 			hookFaultExit(e.message);
 		}
 		const cls = classifyPreflightExit({ booked, spawnedCalls, billableCalls, error: e });
-		if (cls.tripBreaker && common && head) {
-			holdQuotaHead(common, head, { runnerHash: rHash, suite: 'behave', arm: noKit ? 'control' : name, stderr: String(e?.stderr || ''), signal: e?.signal || null, code: e?.code || null, spawnedCalls, authExpired: Boolean(e?.authExpired), blockedPrompt: Boolean(e?.blockedPrompt), breakerRollbackPath });
+		if (!noKit && cls.tripBreaker && common && head) {
+			holdQuotaHead(common, head, { runnerHash: rHash, suite: 'behave', arm: name, isNoKitControl: Boolean(noKit), stderr: String(e?.stderr || ''), signal: e?.signal || null, code: e?.code || null, spawnedCalls, authExpired: Boolean(e?.authExpired), blockedPrompt: Boolean(e?.blockedPrompt), breakerRollbackPath });
 		}
 		if (cls.exitCode === PREFLIGHT_EXIT_CODE && e && e.preflightLocal) {
 			process.stderr.write(`PREFLIGHT_LOCAL: ${String(e?.message || e)}\n`);
