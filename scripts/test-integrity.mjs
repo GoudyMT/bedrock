@@ -439,10 +439,7 @@ function softer(was, now) {
 }
 // What the test paths of one change weaken, as [path, why]. A test is matched word for word anywhere (a move), then by
 // its name in its own file, then (a rename in place) by a test of the same strength new to that file.
-function weakened(oldRev, newRev, paths) {
-	const read = (rev) => new Map(paths.filter((p) => holds(rev, p)).map((p) => [p, casesOf(text(rev, p))]));
-	const before = read(oldRev);
-	const after = read(newRev);
+function weakenedMaps(before, after, paths) {
 	const left = [...after].flatMap(([p, file]) => file.cases.map((c) => ({ ...c, p })));
 	const take = (match) => {
 		const k = left.findIndex(match);
@@ -472,6 +469,28 @@ function weakened(oldRev, newRev, paths) {
 		if (why) out.push([p, `the code outside its tests ${why}`]);
 	}
 	return out;
+}
+function weakened(oldRev, newRev, paths) {
+	const read = (rev) => new Map(paths.filter((p) => holds(rev, p)).map((p) => [p, casesOf(text(rev, p))]));
+	return weakenedMaps(read(oldRev), read(newRev), paths);
+}
+function stagedEntry(p) {
+	const r = gitRaw(['ls-files', '-s', '-z', '--', `:(top,literal)${p}`]);
+	if (r.status !== 0) throw new CannotRun(`cannot read staged ${p}: ${String(r.stderr || '').trim().split('\n')[0]}`);
+	return r.stdout;
+}
+const holdsStaged = (p) => stagedEntry(p) !== '';
+const textStaged = (p) => {
+	const m = /^\d+ ([0-9a-f]+)\s+\d+\t/.exec(stagedEntry(p));
+	if (!m) return '';
+	const r = gitRaw(['cat-file', 'blob', m[1]]);
+	if (r.status !== 0) throw new CannotRun(`cannot read the staged blob of ${p}`);
+	return r.stdout;
+};
+function weakenedStaged(oldRev, paths) {
+	const before = new Map(paths.filter((p) => holds(oldRev, p)).map((p) => [p, casesOf(text(oldRev, p))]));
+	const after = new Map(paths.filter((p) => holdsStaged(p)).map((p) => [p, casesOf(textStaged(p))]));
+	return weakenedMaps(before, after, paths);
 }
 
 // Why a commit's change to one test path is not a pure addition, or null. parents is empty for a root commit.
@@ -598,23 +617,141 @@ function run(base) {
 	return { findings, retests };
 }
 
+function judgeStagedPath(hasHead, p) {
+	if (!hasHead) {
+		const whole = textStaged(p).replace(/\r/g, '').split('\n');
+		return weakTests(whole, blocks(whole)).join('; ') || null;
+	}
+	const patch = git(['diff', '--cached', '-p', '-U0', '--no-renames', '--text', 'HEAD', '--', `:(top,literal)${p}`]);
+	if (!/^diff /m.test(patch)) return null;
+	if (/^deleted file mode/m.test(patch)) return 'the test file is deleted or moved';
+	if (/^new file mode/m.test(patch)) {
+		const whole = textStaged(p).replace(/\r/g, '').split('\n');
+		return weakTests(whole, blocks(whole)).join('; ') || null;
+	}
+	if (/^(Binary files |GIT binary patch)/m.test(patch)) return 'a binary test file is changed';
+	const mode = /^old mode (\d+)\r?\nnew mode (\d+)/m.exec(patch);
+	if (mode && mode[1].slice(0, 2) !== mode[2].slice(0, 2)) return 'the file type is changed';
+	const added = [];
+	let cols = 1;
+	let next = 0;
+	let hunks = 0;
+	for (const l of patch.split('\n')) {
+		const h = /^(@{2,}) .*? \+(\d+)(?:,\d+)? @{2,}(?: |$)/.exec(l);
+		if (h) { cols = h[1].length - 1; next = Number(h[2]); hunks++; continue; }
+		if (l.startsWith('@@')) return 'a hunk header cannot be read';
+		if (!hunks || l === '' || l[0] === '\\') continue;
+		const mark = l.slice(0, cols);
+		if (mark.includes('-')) return 'a line of the test is changed or removed';
+		if (/^\++$/.test(mark)) added.push(next);
+		next++;
+	}
+	if (!added.length) return null;
+	const lines = textStaged(p).replace(/\r/g, '').split('\n');
+	const known = new Set(text('HEAD', p).replace(/\r/g, '').split('\n').map((x) => x.trim()));
+	const addedSet = new Set(added);
+	const all = blocks(lines);
+	const fresh = all.filter((b) => !known.has(b.header) && Array.from({ length: b.end - b.at + 1 }, (_, d) => b.at + d + 1).every((n) => addedSet.has(n)) && freshShape(lines, b) && !all.some((o) => o !== b && o.at < b.at && b.end <= o.end));
+	for (const n of added) {
+		const line = lines[n - 1] === undefined ? '' : lines[n - 1];
+		if (line.trim() === '' || /^\s*\/\//.test(line)) continue;
+		if (!fresh.some((b) => n - 1 >= b.start && n - 1 <= b.end)) return `a line is added outside a complete new test( block (line ${n})`;
+	}
+	return weakTests(lines, fresh).join('; ') || null;
+}
+
+function readSubject(msgFile) {
+	let raw;
+	try { raw = fs.readFileSync(msgFile, 'utf8'); } catch (e) { throw new CannotRun(`cannot read commit message file ${msgFile}: ${e.message}`); }
+	for (const line of raw.replace(/\r/g, '').split('\n')) {
+		const trimmed = line.trim();
+		if (!trimmed || trimmed.startsWith('#')) continue;
+		return trimmed;
+	}
+	return '';
+}
+
+function isHookShadowMode() {
+	try {
+		const topRes = gitRaw(['rev-parse', '--show-toplevel']);
+		const root = topRes.status === 0 && topRes.stdout.trim() ? topRes.stdout.trim() : WORK;
+		const cfgPath = path.join(root, 'kit.config.json');
+		if (!fs.existsSync(cfgPath)) return false;
+		const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+		return Boolean(cfg && cfg.testIntegrityHook === 'shadow');
+	} catch {
+		return false;
+	}
+}
+
+function runStaged(msgFile) {
+	GIT = findGit();
+	if (!GIT) throw new CannotRun('git was not found on PATH (only absolute PATH folders outside this checkout count)');
+	const mh = gitRaw(['rev-parse', '--git-path', 'MERGE_HEAD']);
+	if (mh.status === 0 && mh.stdout.trim()) {
+		const mhPath = path.resolve(WORK, mh.stdout.trim());
+		if (fs.existsSync(mhPath)) return { findings: [], retests: [] };
+	}
+	const subject = readSubject(msgFile);
+	const headRes = gitRaw(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
+	const hasHead = headRes.status === 0 && Boolean(headRes.stdout.trim());
+	const files = git(['diff', '--cached', '--no-renames', '--name-only', '-z', hasHead ? 'HEAD' : EMPTY_TREE]).split('\0').filter(Boolean).sort();
+	const testFiles = files.filter(isTest);
+	const findings = [];
+	if (RETEST.test(subject)) {
+		const stray = files.filter((f) => !isTest(f));
+		for (const f of stray) findings.push(`staged ${f}: a retest: commit may touch test files only`);
+		if (hasHead && testFiles.length) {
+			for (const [p, why] of weakenedStaged('HEAD', testFiles)) findings.push(`staged ${p}: WEAKENED_ASSERTION: ${why}`);
+		}
+		return { findings, retests: [] };
+	}
+	if (!testFiles.length) return { findings: [], retests: [] };
+	for (const f of testFiles) {
+		const why = judgeStagedPath(hasHead, f);
+		if (why) findings.push(`staged ${f}: ${why}`);
+	}
+	return { findings, retests: [] };
+}
+
 try {
 	const args = process.argv.slice(2);
-	const at = args.indexOf('--retests');
-	const file = at >= 0 ? args[at + 1] : null;
-	if (at >= 0 && !file) throw new CannotRun('--retests needs a file');
-	const base = args.filter((a, i) => at < 0 || (i !== at && i !== at + 1))[0];
-	if (!base) throw new CannotRun('usage: node scripts/test-integrity.mjs <base-sha> [--retests <file>]');
-	const { findings, retests } = run(base);
-	if (file) fs.writeFileSync(file, `${JSON.stringify(retests, null, 2)}\n`);
-	const summary = process.env.GITHUB_STEP_SUMMARY;
-	if (summary && retests.length) fs.appendFileSync(summary, `${retests.map((r) => label(r)).join('\n')}\n`);
-	for (const r of retests) console.log(label(r));
-	if (findings.length) {
-		for (const f of findings) console.log(`FAIL  ${clean(f)}`);
-		console.log(`test-integrity: ${findings.length} finding(s). ${findings.every((x) => x.includes('WEAKENED_ASSERTION')) ? WEAK_REMEDY : REMEDY}`);
-		process.exitCode = 1;
-	} else console.log('test-integrity: passed');
+	const stagedAt = args.indexOf('--staged');
+	const hookMode = args.includes('--hook');
+	if (stagedAt >= 0) {
+		const msgFile = args[stagedAt + 1];
+		if (!msgFile) throw new CannotRun('--staged needs a commit message file');
+		const { findings } = runStaged(msgFile);
+		if (findings.length) {
+			if (isHookShadowMode()) {
+				console.log(`test-integrity: shadow (${findings.length} finding(s), not blocking)`);
+			} else {
+				for (const f of findings) console.log(`FAIL  ${clean(f)}`);
+				console.log(`test-integrity: ${findings.length} finding(s). ${findings.every((x) => x.includes('WEAKENED_ASSERTION')) ? WEAK_REMEDY : REMEDY}`);
+				process.exitCode = 1;
+			}
+		} else console.log('test-integrity: passed');
+	} else {
+		const at = args.indexOf('--retests');
+		const file = at >= 0 ? args[at + 1] : null;
+		if (at >= 0 && !file) throw new CannotRun('--retests needs a file');
+		const base = args.filter((a, i) => a !== '--hook' && (at < 0 || (i !== at && i !== at + 1)))[0];
+		if (!base) throw new CannotRun('usage: node scripts/test-integrity.mjs <base-sha> [--retests <file>] | --staged <msg-file>');
+		const { findings, retests } = run(base);
+		if (file) fs.writeFileSync(file, `${JSON.stringify(retests, null, 2)}\n`);
+		const summary = process.env.GITHUB_STEP_SUMMARY;
+		if (summary && retests.length) fs.appendFileSync(summary, `${retests.map((r) => label(r)).join('\n')}\n`);
+		for (const r of retests) console.log(label(r));
+		if (findings.length) {
+			if (hookMode && isHookShadowMode()) {
+				console.log(`test-integrity: shadow (${findings.length} finding(s), not blocking)`);
+			} else {
+				for (const f of findings) console.log(`FAIL  ${clean(f)}`);
+				console.log(`test-integrity: ${findings.length} finding(s). ${findings.every((x) => x.includes('WEAKENED_ASSERTION')) ? WEAK_REMEDY : REMEDY}`);
+				process.exitCode = 1;
+			}
+		} else console.log('test-integrity: passed');
+	}
 } catch (e) {
 	console.error(`test-integrity: cannot run: ${e.message}`);
 	process.exitCode = 2;
