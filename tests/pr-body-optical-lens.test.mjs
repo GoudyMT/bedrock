@@ -4,10 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import kitTemp from '../project/.claude/kit-temp.cjs';
-import { problems, v4GateProblems } from '../scripts/build-record.mjs';
+import * as buildRecord from '../scripts/build-record.mjs';
+const { problems, v4GateProblems } = buildRecord;
 
 kitTemp.sessionRoot();
 const AUDIT = path.resolve('user/kit-tools/audits/pr-body-audit.mjs');
+const LEAN_AUDIT = path.resolve('user/kit-tools/audits/pr-body-audit-lean.mjs');
 
 function makeTempKit(extra = {}) {
 	const dir = kitTemp.makeTemp('u9-lens-');
@@ -346,3 +348,417 @@ test('pr-body-audit refuses spoofed low H1 version when repo VERSION is >= 2.3.4
 	assert.equal(res.code, 1, res.out);
 	assert.match(res.out, /PR Body v4 dual card required/i);
 });
+
+const PIN_SHA = 'a'.repeat(40);
+const SVG_FLOW = '<svg xmlns="http://www.w3.org/2000/svg" width="920" height="440" viewBox="0 0 920 440"><rect width="920" height="440"/><rect x="40" y="60" width="180" height="70"/><rect x="300" y="60" width="260" height="110"/><path d="M 220 95 L 300 115"/><circle cx="430" cy="300" r="40"/></svg>';
+const SVG_BARS = '<svg xmlns="http://www.w3.org/2000/svg" width="920" height="440" viewBox="0 0 920 440"><rect width="920" height="440"/><rect x="80" y="280" width="80" height="120"/><rect x="200" y="200" width="80" height="200"/><rect x="320" y="250" width="80" height="150"/></svg>';
+
+function validDualBody({ version = '2.4.0', title = 'Memory Retrieval', visuals = null, metricsLines = [], supportingLines = [], foldVisuals = false } = {}) {
+	const vis = visuals || [`What to look at: overview chart.\n\n![Chart: overview](https://github.com/o/r/raw/${PIN_SHA}/docs/visuals/v${version}-a.svg)`];
+	const visInner = [
+		...vis,
+		...(metricsLines.length ? ['', ...metricsLines] : []),
+		...(supportingLines.length ? ['', '**Supporting metrics:**', '', ...supportingLines] : []),
+	].join('\n');
+	const visBlock = foldVisuals
+		? `<details>\n<summary>Visuals: overview</summary>\n\n${visInner}\n</details>`
+		: `### Visuals\n\n${visInner}`;
+	return [
+		`## ${title} (v${version})`,
+		'',
+		'First plain sentence here. Second plain sentence here.',
+		'',
+		visBlock,
+		'',
+		'### 1. Core change',
+		'- What: updated startup scheduling cleanly.',
+		'- Why: cuts wait time without lowering the quality bar.',
+		'- Before: sequential checks took too long.',
+		'- After: parallel checks finish faster.',
+		'- Impact: faster feedback on every build.',
+		'',
+		'### Safety checks and rollback',
+		'- Revert this PR to roll back.',
+		'',
+		'**End Human Review**',
+		'',
+		'---',
+		'',
+		'**Start Agent Review**',
+		'',
+		'<details>',
+		'<summary>Catch-up record</summary>',
+		'',
+		'### Summary',
+		'',
+		'| Where | Before | After |',
+		'|---|---|---|',
+		'| Startup flow | sequential checks | parallel checks |',
+		'',
+		'### Design decisions',
+		'',
+		'- **Parallelism:** cuts wait time cleanly.',
+		'',
+		'### Verification',
+		'',
+		'- Unit tests pass.',
+		'',
+		'### Review',
+		'',
+		'Fix review of `1234567890ab`.',
+		'',
+		'| Dimension | Result |',
+		'|---|---|',
+		'| Code security | clean |',
+		'',
+		'- **High and critical findings:** none.',
+		'- **Deferred:** none.',
+		'- **Accepted risks:** none.',
+		'- **Secrets:** no secrets or account information in the diff.',
+		'',
+		'Version alignment: YES. No user-facing version bump is due here.',
+		'</details>',
+	].join('\n');
+}
+
+function validLeanBody() {
+	return [
+		'## Memory: tighten recall checks',
+		'<!-- pr-body:lean-v4 -->',
+		'',
+		'Tightens recall check validation for local runs.',
+		'',
+		'### 1. Validation update',
+		'What: normalizes trailing blank lines before checking the fold.',
+		'Why: avoids false failures on Windows exports.',
+		'Before: extra blank lines broke the fold check.',
+		'After: trailing ASCII spaces and newlines are normalized.',
+		'',
+		'### Safety checks and rollback',
+		'- Revert this PR to roll back.',
+		'',
+		'**End Human Review**',
+		'',
+		'---',
+		'',
+		'**Start Agent Review**',
+		'',
+		'<details>',
+		'<summary>Catch-up record</summary>',
+		'',
+		'Fix tier review clean across privacy, supply chain, legal, and code security.',
+		'No secrets or account information in the diff.',
+		'</details>',
+	].join('\n');
+}
+
+function runLeanAudit(dir, bodyText, title = 'fix: tighten recall checks', env = {}) {
+	const bodyFile = path.join(dir, 'lean-body.md');
+	fs.writeFileSync(bodyFile, bodyText);
+	const merged = { ...process.env, ...env };
+	for (const [k, v] of Object.entries(env)) if (v === undefined) delete merged[k];
+	const r = spawnSync(process.execPath, [LEAN_AUDIT, bodyFile, title], {
+		cwd: dir,
+		env: merged,
+		encoding: 'utf8',
+	});
+	return { code: r.status, out: `${r.stdout}${r.stderr}` };
+}
+
+function recordV241(overrides = {}) {
+	const base = {
+		version: '2.4.1',
+		date: '2026-12-21',
+		level: 'patch',
+		area: 'Startup',
+		title: 'fix: speed up cold starts',
+		headline: 'Cold starts finish in under half a second.',
+		brand: 'Bedrock',
+		buildTitle: 'Faster Cold Starts',
+		items: [{
+			id: 'i1',
+			kind: 'fixed',
+			reach: 'projects',
+			text: 'Cold starts finish in under half a second.',
+			where: 'Cold start',
+			before: '2.0 s wait on cold start',
+			after: '0.4 s wait on cold start',
+			evidence: 'measured locally',
+		}],
+		decisions: [{ decision: 'Reuse index', why: 'Avoids re-reading unchanged files on launch.' }],
+		verification: ['Startup checks pass.'],
+		tests: { before: 100, after: 105 },
+		sweep: {
+			tier: 'Fix',
+			commit: '1234567890ab',
+			dimensions: [{ name: 'Code security', result: 'clean' }],
+			findings: { critical: 0, high: 0, medium: 0, low: 0 },
+			fixes: [],
+		},
+		card: {
+			brief: 'Cold starts now finish in under half a second. Unchanged files are skipped automatically.',
+			areas: [{
+				title: 'Faster cold launch',
+				what: 'Caches file metadata across clean runs.',
+				why: 'Cuts startup latency on every fresh session cleanly.',
+				before: 'every launch scanned all files from scratch',
+				after: 'clean runs reuse the cached index immediately',
+				impact: 'saves over a second on every start',
+			}],
+			metrics: [{ name: 'Cold start latency', before: 2.0, after: 0.4, unit: 's', basis: 'measured', source: 'local run' }],
+			visuals: [
+				{ alt: 'Chart: cold start flow', src: `https://github.com/o/r/raw/${PIN_SHA}/docs/visuals/v2.4.1-flow.svg`, look: 'Flow from cache hit to ready state.' },
+				{ alt: 'Chart: cold start timing', src: `https://github.com/o/r/raw/${PIN_SHA}/docs/visuals/v2.4.1-bars.svg`, look: 'Before and after timing bars.' },
+			],
+		},
+		release: {
+			brand: 'Bedrock',
+			headline: 'Cold starts now finish in under half a second.',
+			visualCaption: 'Cold starts drop from two seconds to under half a second.',
+			items: ['Cold starts finish in under half a second on a fresh session.'],
+			safety: 'Revert this release to restore the prior startup path.',
+		},
+	};
+	return {
+		...base,
+		...overrides,
+		card: overrides.card ? { ...base.card, ...overrides.card } : base.card,
+		release: overrides.release ? { ...base.release, ...overrides.release } : base.release,
+	};
+}
+
+// why: catches regression in #175 trailing ASCII [ \n]+$ normalization across LF, CRLF, CR, and trailing spaces (9/9 positive matrix)
+test('pr-body-audit and Lean accept 9/9 trailing LF, CRLF, CR, blank-line, and ASCII-space endings', () => {
+	const dir = makeTempKit();
+	const base = validDualBody({ version: '2.4.0' });
+	const endings = [
+		['no trailing newline', ''],
+		['single LF', '\n'],
+		['double LF', '\n\n'],
+		['triple LF', '\n\n\n'],
+		['single CRLF', '\r\n'],
+		['double CRLF', '\r\n\r\n'],
+		['double CR', '\r\r'],
+		['trailing ASCII spaces + LF', '   \n'],
+		['mixed ASCII spaces + double CRLF', '  \r\n  \r\n'],
+	];
+	assert.equal(endings.length, 9);
+	for (const [label, tail] of endings) {
+		const raw = label.includes('CRLF') ? base.replace(/\n/g, '\r\n') + tail : label.includes('CR') ? base.replace(/\n/g, '\r') + tail : base + tail;
+		const res = runAudit(dir, raw, 'fix: speed up memory retrieval');
+		assert.equal(res.code, 0, `${label} failed:\n${res.out}`);
+		assert.match(res.out, /AUDIT PASSED/, label);
+	}
+	const leanBase = validLeanBody();
+	for (const [label, tail] of [['double CRLF', '\r\n\r\n'], ['triple LF', '\n\n\n'], ['ASCII spaces + CRLF', '   \r\n']]) {
+		const raw = label.includes('CRLF') ? leanBase.replace(/\n/g, '\r\n') + tail : leanBase + tail;
+		const res = runLeanAudit(dir, raw);
+		assert.equal(res.code, 0, `Lean ${label} failed:\n${res.out}`);
+		assert.match(res.out, /AUDIT PASSED/, `Lean ${label}`);
+	}
+});
+
+// why: catches regression in #175 adversarial negative matrix (15/15 rejected; strictly NOT .trimEnd() so \t, NBSP, and BOM stay rejected)
+test('pr-body-audit and Lean reject 15/15 adversarial defects including trailing tab, NBSP, and BOM', () => {
+	const dir = makeTempKit();
+	const base = validDualBody({ version: '2.4.0' });
+	const leanBase = validLeanBody();
+	const stdNegatives = [
+		['1 broken fold (missing </details>)', base.replace(/\n<\/details>$/, '')],
+		['2 missing Catch-up record', base.slice(0, base.indexOf('<details>'))],
+		['3 trailing prose after </details>', `${base}\nTrailing prose line.\n`],
+		['4 extra fold after Catch-up record', `${base}\n<details>\n<summary>Extra</summary>\n\nExtra.\n</details>\n`],
+		['5 legacy Value Card on >= 2.3.4', '## Memory: update\n\nOne line.\n\n### Summary\n\n| Where | Before | After |\n|---|---|---|\n| a | b | c |\n\n### Design decisions\n- d\n\n### Verification\n- v\n\n### Review\n- r\n'],
+		['6 lean marker in Standard body', base.replace('## Memory Retrieval (v2.4.0)', '## Memory Retrieval (v2.4.0)\n<!-- pr-body:lean-v4 -->')],
+		['7 trailing NBSP \\u00A0', `${base}\u00A0\n`],
+		['8 trailing BOM \\uFEFF', `${base}\uFEFF\n`],
+		['9 trailing TAB \\t', `${base}\t\n`],
+		['10 unclosed code fence', base.replace('- Unit tests pass.', '- Unit tests pass.\n```text\nunclosed')],
+		['11 optical lens C=8 [CP]', base.replace('| Startup flow | sequential checks | parallel checks |', '| Startup flow | sequential checks | parallel checks |\n| C=8 | 24.4m | [CP] |'), 'feat: recall wall-clock speedup', ['--optical-lens-enforce']],
+		['12 missing Visuals section', base.replace(/### Visuals[\s\S]*?(?=### 1\.)/, '')],
+	];
+	for (const [label, text, title = 'fix: speed up memory retrieval', args = []] of stdNegatives) {
+		const res = runAudit(dir, text, title, args, NO_CI);
+		assert.equal(res.code, 1, `Standard negative "${label}" unexpectedly passed:\n${res.out}`);
+	}
+	const leanNegatives = [
+		['13 bad line-2 marker in Lean', leanBase.replace('<!-- pr-body:lean-v4 -->', 'not a marker')],
+		['14 legacy Lean headings on >= 2.3.2', '## Memory: tighten recall checks\n\nFraming line.\n\n**Changes**\n- One.\n\n**Gates**\n- [x] Fix tier clean across privacy, supply chain, legal, code security, secrets or account information.\n\n**Notes** - none.\n'],
+		['15a Lean trailing TAB \\t', `${leanBase}\t\n`],
+		['15b Lean trailing NBSP \\u00A0', `${leanBase}\u00A0\n`],
+		['15c Lean trailing BOM \\uFEFF', `${leanBase}\uFEFF\n`],
+	];
+	for (const [label, text] of leanNegatives) {
+		const res = runLeanAudit(dir, text);
+		assert.equal(res.code, 1, `Lean negative "${label}" unexpectedly passed:\n${res.out}`);
+	}
+	assert.equal(stdNegatives.length + 3, 15, '12 Standard + 3 Lean classes = 15/15 negative gates');
+});
+
+// why: catches regression in #168 build-record L1.5/L1.6 Flowers-First, supportingMetrics, 2-metric slot-0 fix, and plumbingIsHeadline
+test('build-record enforces >= 2.4.1 L1.5 visuals, L1.6 Flowers-First, 2-metric slot-0 fix, supportingMetrics, and plumbingIsHeadline', () => {
+	assert.equal(typeof buildRecord.flowersFirstProblems, 'function', 'build-record exports flowersFirstProblems');
+	assert.equal(typeof buildRecord.plumbingIsHeadline, 'function', 'build-record exports plumbingIsHeadline');
+	const dir = makeTempKit({ VERSION: '2.4.1\n' });
+	const svgs = {
+		'docs/visuals/v2.4.1-flow.svg': SVG_FLOW,
+		'docs/visuals/v2.4.1-bars.svg': SVG_BARS,
+	};
+
+	// L1.5: 2.4.1 requires >= 2 bespoke visuals; 2.4.0 is grandfathered.
+	const oneVis = recordV241({ card: { visuals: [recordV241().card.visuals[0]] } });
+	assert.ok(problems(oneVis, { root: dir, svgs }).some((p) => /L1\.5.*at least 2/.test(p)), '1 visual on 2.4.1 fails L1.5');
+	assert.deepEqual(problems(recordV241(), { root: dir, svgs }), [], '2 bespoke visuals on 2.4.1 pass');
+	const grand240 = recordV241({ version: '2.4.0', card: { visuals: [recordV241().card.visuals[0]] } });
+	assert.ok(!problems(grand240, { root: dir, svgs }).some((p) => /L1\.5/.test(p)), '2.4.0 is grandfathered from L1.5');
+
+	// L1.6: plumbing-only metrics caught; 2-metric slot-0 plumbing caught; Dirt & Grass Below passes.
+	const plumbingOnly = recordV241({
+		card: { metrics: [{ name: 'Test count', before: 100, after: 105, basis: 'measured', source: 'ci' }] },
+	});
+	assert.ok(buildRecord.flowersFirstProblems(plumbingOnly, { root: dir }).some((p) => /L1\.6.*Flowers First/i.test(p)), 'plumbing-only caught');
+	const slot0TwoMetrics = recordV241({
+		card: {
+			metrics: [
+				{ name: 'Test count', before: 100, after: 105, basis: 'measured', source: 'ci' },
+				{ name: 'Cold start latency', before: 2.0, after: 0.4, unit: 's', basis: 'measured', source: 'local run' },
+			],
+		},
+	});
+	const slot0Hits = buildRecord.flowersFirstProblems(slot0TwoMetrics, { root: dir });
+	assert.ok(slot0Hits.some((p) => /L1\.6.*slot 0|metrics\[0\]/i.test(p)), `2-metric slot-0 plumbing must be caught: ${slot0Hits.join('; ')}`);
+	// Shadow mode default does not fail problems(); flowersMode: 'enforce' does.
+	const shadowSeen = [];
+	assert.deepEqual(problems(slot0TwoMetrics, { root: dir, svgs, onFlowersShadow: (h) => shadowSeen.push(...h) }), []);
+	assert.ok(shadowSeen.length > 0, 'shadow callback notified');
+	assert.ok(problems(slot0TwoMetrics, { root: dir, svgs, flowersMode: 'enforce' }).some((p) => /L1\.6/i.test(p)));
+
+	// Flowers First + Dirt & Grass Below (card.supportingMetrics + release.supportingItems) passes and renders cleanly.
+	const cleanFlowers = recordV241({
+		card: {
+			supportingMetrics: [
+				{ name: 'Test count', before: 100, after: 105, basis: 'measured', source: 'ci' },
+				{ name: 'Shadow allowlist rows', before: 3, after: 4, basis: 'code', source: 'config' },
+			],
+		},
+		release: {
+			supportingItems: ['Shadow allowlist rows and test coverage were expanded for safety.'],
+		},
+	});
+	assert.deepEqual(buildRecord.flowersFirstProblems(cleanFlowers, { root: dir }), []);
+	assert.deepEqual(problems(cleanFlowers, { root: dir, svgs, flowersMode: 'enforce' }), []);
+	const renderedPr = buildRecord.prBody(cleanFlowers, { root: dir });
+	assert.match(renderedPr, /\*\*Supporting metrics:\*\*/);
+	assert.match(renderedPr, /\*\*Test count:\*\*/);
+	const renderedNotes = buildRecord.notes(cleanFlowers, { root: dir });
+	assert.match(renderedNotes, /### Supporting changes/);
+	assert.match(renderedNotes, /Shadow allowlist rows/);
+
+	// plumbingIsHeadline flag + title-stem overlap exempt legitimate plumbing builds; <= 2.4.0 grandfathered.
+	const explicitFlag = recordV241({
+		plumbingIsHeadline: true,
+		card: { metrics: [{ name: 'Shadow allowlist rows', before: 3, after: 4, basis: 'code', source: 'config' }] },
+	});
+	assert.deepEqual(buildRecord.flowersFirstProblems(explicitFlag, { root: dir }), [], 'explicit plumbingIsHeadline exempts');
+	const titleOverlap = recordV241({
+		buildTitle: 'Day Cap Limits',
+		card: { metrics: [{ name: 'Day cap', before: 5000, after: 10000, basis: 'code', source: 'config' }] },
+	});
+	assert.deepEqual(buildRecord.flowersFirstProblems(titleOverlap, { root: dir }), [], 'title overlap exempts');
+	assert.deepEqual(buildRecord.flowersFirstProblems({ ...plumbingOnly, version: '2.4.0' }, { root: dir }), [], '2.4.0 grandfathered');
+});
+
+// why: catches regression in #168 pr-body-audit L1.5/L1.6, fold-conflict dedup, and #160 shadow-evt-0422 coordination
+test('pr-body-audit applies L1.5/L1.6 for >= 2.4.1, avoids double fold fault, and keeps L1.5 active across evt-0422 rollback', () => {
+	const dir = makeTempKit({
+		VERSION: '2.4.1\n',
+		'docs/visuals/v2.4.1-flow.svg': SVG_FLOW,
+		'docs/visuals/v2.4.1-bars.svg': SVG_BARS,
+	});
+	const common = initRepo(dir);
+	const twoVis = [
+		`What to look at: flow.\n\n![Chart: flow](https://github.com/o/r/raw/${PIN_SHA}/docs/visuals/v2.4.1-flow.svg)`,
+		'',
+		`What to look at: timing.\n\n![Chart: timing](https://github.com/o/r/raw/${PIN_SHA}/docs/visuals/v2.4.1-bars.svg)`,
+	];
+
+	// Fold-conflict fix: a folded Visuals section in a dual body reports exactly one fold fault, never two.
+	const foldedBody = validDualBody({ version: '2.4.1', visuals: twoVis, foldVisuals: true });
+	const foldedRes = runAudit(dir, foldedBody, 'fix: speed up cold starts', [], NO_CI);
+	assert.equal(foldedRes.code, 1, foldedRes.out);
+	const foldHits = foldedRes.out.match(/never folded/g) || [];
+	assert.equal(foldHits.length, 1, `expected exactly 1 fold fault, got ${foldHits.length}:\n${foldedRes.out}`);
+
+	// #160 shadow-evt-0422 coordination: evt-0422 rollback latch cannot switch off #168 L1.5 (rollbackLatchPath: null).
+	fs.writeFileSync(path.join(common, 'evt-0422-pr-body-v4-rollback.json'), JSON.stringify({ rollback: true }));
+	const oneVisBody = validDualBody({ version: '2.4.1' });
+	const underRollback = runAudit(dir, oneVisBody, 'fix: speed up cold starts', [], NO_CI);
+	assert.equal(underRollback.code, 1, `L1.5 must still fail under evt-0422 rollback:\n${underRollback.out}`);
+	assert.match(underRollback.out, /L1\.5.*at least 2/);
+	fs.unlinkSync(path.join(common, 'evt-0422-pr-body-v4-rollback.json'));
+
+	// L1.6 Flowers-First on 2-metric slot-0 plumbing: warns SHADOW by default, emits shadow row, fails with --flowers-enforce.
+	const slot0Body = validDualBody({
+		version: '2.4.1',
+		visuals: twoVis,
+		metricsLines: [
+			'- **Test count:** 100 to 105 (+5, up; measured: ci)',
+			'- **Cold start latency:** 2 to 0.4 s (-1.6 s, down; measured: local run)',
+		],
+	});
+	const shadowFile = path.join(dir, 'flowers-shadow.jsonl');
+	const shadowRes = runAudit(dir, slot0Body, 'fix: speed up cold starts', [], { ...NO_CI, SHADOW_INTAKE_168_BESPOKE: shadowFile });
+	assert.equal(shadowRes.code, 0, `L1.6 shadow must stay exit 0:\n${shadowRes.out}`);
+	assert.match(shadowRes.out, /^SHADOW\s+Visuals \(L1\.6\)/m, shadowRes.out);
+	assert.ok(fs.existsSync(shadowFile), 'L1.6 shadow row written');
+	const shadowRow = JSON.parse(fs.readFileSync(shadowFile, 'utf8').trim());
+	assert.equal(shadowRow.shadow, 'shadow-intake-168-pr-visuals-bespoke');
+	assert.equal(shadowRow.rollbackLatchPath, null);
+	assert.match(shadowRow.rowSha256, /^[0-9a-f]{64}$/);
+
+	const enforceRes = runAudit(dir, slot0Body, 'fix: speed up cold starts', ['--flowers-enforce'], NO_CI);
+	assert.equal(enforceRes.code, 1, enforceRes.out);
+	assert.match(enforceRes.out, /^FAIL\s+Visuals \(L1\.6\)/m, enforceRes.out);
+
+	// Flowers First + **Supporting metrics:** passes --flowers-enforce.
+	const cleanBody = validDualBody({
+		version: '2.4.1',
+		visuals: twoVis,
+		metricsLines: ['- **Cold start latency:** 2 to 0.4 s (-1.6 s, down; measured: local run)'],
+		supportingLines: ['- **Test count:** 100 to 105 (+5, up; measured: ci)'],
+	});
+	const cleanRes = runAudit(dir, cleanBody, 'fix: speed up cold starts', ['--flowers-enforce'], NO_CI);
+	assert.equal(cleanRes.code, 0, cleanRes.out);
+	assert.match(cleanRes.out, /^PASS\s+Visuals \(L1\.6\)/m, cleanRes.out);
+});
+
+// why: doc claim: pr-body SKILL.md states Flowers First, Dirt and Grass Below, and >= 2 bespoke visuals in portable vocabulary
+test('pr-body SKILL.md documents Flowers First and >= 2 bespoke visuals in portable vocabulary', () => {
+	const skill = fs.readFileSync(path.resolve('user/skills/pr-body/SKILL.md'), 'utf8');
+	assert.ok(Buffer.byteLength(skill, 'utf8') < 14000, 'pr-body SKILL.md under 14000 B');
+	const flowersLine = skill.split('\n').find((l) => /Flowers First/.test(l));
+	assert.ok(flowersLine, 'Flowers First rule line present');
+	assert.match(flowersLine, /Dirt & Grass Below/);
+	assert.match(flowersLine, /2\.4\.1/);
+	assert.match(flowersLine, /Supporting metrics|supportingMetrics/);
+	assert.doesNotMatch(flowersLine, /Bedrock|Method-Kit|kit\.config|\.kit\//, 'portable non-Bedrock vocabulary');
+	const bespokeLine = skill.split('\n').find((l) => /Bespoke visuals/i.test(l));
+	assert.ok(bespokeLine, 'Bespoke visuals rule line present');
+	assert.match(bespokeLine, /2 to 6|at least 2/);
+	assert.doesNotMatch(bespokeLine, /Bedrock|Method-Kit|kit\.config|\.kit\//, 'portable non-Bedrock vocabulary');
+	assert.doesNotMatch(skill, /[^\x09\x0a\x0d\x20-\x7e]/, 'pure ASCII');
+});
+
+// why: guards rule:post-merge-check (each Owner-TTY twin stays byte-identical with its user copy once the terminal patch is applied)
+const U9_TWINS = [
+	['user/kit-tools/audits/pr-body-audit.mjs', 'project/.claude/pr-body-audit.mjs', 'FLOWERS_FIRST_GATE_MODE'],
+	['user/kit-tools/audits/pr-body-audit-lean.mjs', 'project/.claude/pr-body-audit-lean.mjs', '.replace(/[ \\n]+$/, \'\')'],
+	['user/skills/pr-body/SKILL.md', 'project/.agents/skills/pr-body/SKILL.md', 'Flowers First'],
+];
+for (const [userPath, projPath, marker] of U9_TWINS) {
+	const patched = fs.readFileSync(path.resolve(projPath), 'utf8').includes(marker);
+	// why: guards rule:post-merge-check (Owner-TTY twin matches its user twin byte-for-byte post-patch)
+	test(`twin parity: ${projPath} matches ${userPath}`, { skip: patched ? false : 'skipped: needs the owner-terminal patch applied' }, () => {
+		assert.equal(fs.readFileSync(path.resolve(projPath), 'utf8'), fs.readFileSync(path.resolve(userPath), 'utf8'), 'twins are byte-identical');
+	});
+}
