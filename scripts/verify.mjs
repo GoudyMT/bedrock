@@ -19,6 +19,7 @@
 //        warns when base...HEAD changes an agent role or a skill flag without its docs (shadow exits 0)
 //
 // Exit: 0 pass, 1 finding, 2 could not run.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -325,7 +326,11 @@ function resolveTrustedBase(root, baseRef) {
 		if (r.status === 0 && /^[0-9a-f]{40}$/i.test(r.stdout.trim())) return r.stdout.trim();
 		return null;
 	}
-	for (const ref of ['origin/main', 'origin/master', 'main', 'master']) {
+	const sym = read(root, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']);
+	const candidates = [];
+	if (sym.status === 0 && sym.stdout.trim()) candidates.push(sym.stdout.trim());
+	candidates.push('origin/main', 'origin/master', 'main', 'master');
+	for (const ref of candidates) {
 		const r = read(root, ['merge-base', 'HEAD', ref]);
 		const sha = r.status === 0 ? r.stdout.trim() : '';
 		if (/^[0-9a-f]{40}$/i.test(sha)) return sha;
@@ -345,7 +350,12 @@ function readReceiptsFile(commonDir) {
 	} catch (err) {
 		return { ok: false, hookFault: true, file, error: String((err && err.message) || err), rows: [] };
 	}
-	const raw = fs.readFileSync(file, 'utf8');
+	let raw;
+	try {
+		raw = fs.readFileSync(file, 'utf8');
+	} catch (err) {
+		return { ok: false, hookFault: true, file, error: String((err && err.message) || err), rows: [] };
+	}
 	const rows = [];
 	for (const line of raw.split(/\r?\n/)) {
 		if (!line.trim()) continue;
@@ -363,13 +373,20 @@ function readReceiptsFile(commonDir) {
 	return { ok: true, hookFault: false, file, rows };
 }
 
-/** S5 CI Q(u) re-verification of <commonDir>/kit-memory/receipts.jsonl. */
-export function verifyQualityReceipts(root, { claudeHome = null } = {}) {
+/**
+ * S5 CI Q(u) re-verification of <commonDir>/kit-memory/receipts.jsonl.
+ * When local red-run.key is present (or requireKey is true), every row's HMAC is verified fail-closed (exitCode 2).
+ * In CI without a local red-run.key and requireKey=false, schema/shape validation runs and hmacVerified is false.
+ */
+export function verifyQualityReceipts(root, { claudeHome = null, requireKey = false } = {}) {
 	const common = checkCommonDir(root);
-	if (!common.ok) return { ok: false, exitCode: 2, hookFault: true, checked: 0, errors: common.errors };
+	if (!common.ok) return { ok: false, exitCode: 2, hookFault: true, checked: 0, hmacVerified: false, errors: common.errors };
 	const loaded = readReceiptsFile(common.commonDir);
-	if (!loaded.ok) return { ok: false, exitCode: 2, hookFault: true, checked: 0, errors: [loaded.error] };
+	if (!loaded.ok) return { ok: false, exitCode: 2, hookFault: true, checked: 0, hmacVerified: false, errors: [loaded.error] };
 	const key = readRedRunKey([root, common.commonDir], { claudeHome: claudeHome || undefined });
+	if (requireKey && loaded.rows.length > 0 && !key) {
+		return { ok: false, exitCode: 2, hookFault: true, checked: loaded.rows.length, hmacVerified: false, errors: ['red-run.key missing; cannot verify receipt HMACs'] };
+	}
 	const errors = [];
 	for (let i = 0; i < loaded.rows.length; i += 1) {
 		const row = loaded.rows[i];
@@ -378,12 +395,14 @@ export function verifyQualityReceipts(root, { claudeHome = null } = {}) {
 			errors.push(`row ${i}: ${shape.errors.join('; ')}`);
 			continue;
 		}
-		if (row.hmac && key && !verifyMemoryRow(row, key)) {
-			errors.push(`row ${i}: hmac verification failed`);
+		if (key) {
+			if (!row.hmac || !verifyMemoryRow(row, key)) {
+				errors.push(`row ${i}: hmac verification failed`);
+			}
 		}
 	}
-	if (errors.length > 0) return { ok: false, exitCode: 2, hookFault: true, checked: loaded.rows.length, errors };
-	return { ok: true, exitCode: 0, hookFault: false, checked: loaded.rows.length, errors: [] };
+	if (errors.length > 0) return { ok: false, exitCode: 2, hookFault: true, checked: loaded.rows.length, hmacVerified: Boolean(key), errors };
+	return { ok: true, exitCode: 0, hookFault: false, checked: loaded.rows.length, hmacVerified: Boolean(key), errors: [] };
 }
 
 /** Ring 3 1-process pre-commit memory check & --no-verify CI backstop. */
@@ -402,6 +421,9 @@ export function memoryPreCommitCheck({ root, baseSha = null, staged = true, ack 
 		}
 		const resolvedBase = resolveTrustedBase(root, baseSha);
 		if (!resolvedBase) {
+			if (baseSha || !staged) {
+				return { ok: false, killed: false, exitCode: 2, hookFault: true, bytes: 0, text: '', matched: [], late: false, error: 'trusted base commit could not be resolved' };
+			}
 			return { ok: true, killed: false, exitCode: 0, hookFault: false, bytes: 0, text: '', matched: [], late: false };
 		}
 		const diffArgs = staged
@@ -428,7 +450,8 @@ export function memoryPreCommitCheck({ root, baseSha = null, staged = true, ack 
 			const b = read(root, ['rev-parse', '--verify', '--quiet', spec]);
 			if (b.status === 0 && b.stdout.trim()) blobMap[f] = b.stdout.trim();
 		}
-		const blobSig = Object.keys(blobMap).sort().map((f) => `${f}:${blobMap[f].slice(0, 12)}`).join(',');
+		const blobRaw = Object.keys(blobMap).sort().map((f) => `${f}:${blobMap[f]}`).join('\n');
+		const blobHash = crypto.createHash('sha256').update(blobRaw).digest('hex');
 		const ackSet = new Set((Array.isArray(ack) ? ack : []).map((s) => String(s).trim()).filter(Boolean));
 		const matched = ranked.map((r) => ({ id: r.card.id, sev: r.card.sev ?? 1, score: r.score }));
 
@@ -437,7 +460,7 @@ export function memoryPreCommitCheck({ root, baseSha = null, staged = true, ack 
 		const ackedPriorBlob = new Set();
 		for (const row of loaded.rows) {
 			if (row.kind !== 'mem:ack' || typeof row.cardId !== 'string') continue;
-			if (row.outcome === blobSig) ackedForBlob.add(row.cardId);
+			if (row.outcome === blobHash) ackedForBlob.add(row.cardId);
 			else ackedPriorBlob.add(row.cardId);
 		}
 		let late = false;
@@ -455,7 +478,7 @@ export function memoryPreCommitCheck({ root, baseSha = null, staged = true, ack 
 					sessionId: String(sessionId || 'pre-commit').slice(0, 48),
 					cardId: m.id,
 					stage: staged ? 'preCommit' : 'backstop',
-					outcome: blobSig.slice(0, 160),
+					outcome: blobHash,
 					bytes: delivery.bytes,
 				};
 				const row = key ? signMemoryRow(baseRow, key, 'k1') : baseRow;
@@ -518,7 +541,7 @@ function main(args) {
 		return res.exitCode;
 	}
 	if (args.includes('--verify-q')) {
-		const res = verifyQualityReceipts(root);
+		const res = verifyQualityReceipts(root, { requireKey: args.includes('--require-key') });
 		if (asJson) console.log(JSON.stringify(res));
 		else console.log(`verify --verify-q: ${res.ok ? 'pass' : 'FAIL'} (${res.checked} receipt(s))`);
 		return res.exitCode;

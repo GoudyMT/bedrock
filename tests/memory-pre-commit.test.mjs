@@ -150,3 +150,30 @@ test('memoryPreCommitCheck backstop catches unacked committed trap edits from --
 	assert.equal(backstop.exitCode, 1);
 	assert.deepEqual(backstop.matched.map((m) => m.id), ['trap-u6-p2']);
 });
+
+// why: guards P2 ack matching for >6 staged files (hashed blob signature), unresolvable base fail-closed, and requireKey HMAC enforcement
+test('memoryPreCommitCheck ack matches for 8 staged files, fails closed on bad base, and enforces requireKey', () => {
+	const { dir, baseSha } = makeRepoWithTrap();
+	const home = kitTemp.makeTemp('u6-home-multi-');
+	const badBase = verify.memoryPreCommitCheck({ root: dir, baseSha: 'nonexistent-ref', staged: false, claudeHome: home });
+	assert.equal(badBase.exitCode, 2);
+	assert.equal(badBase.hookFault, true);
+	fs.writeFileSync(path.join(dir, 'src', 'db.mjs'), 'export const q = 100;\n');
+	for (let i = 0; i < 7; i += 1) {
+		fs.writeFileSync(path.join(dir, 'src', `long-module-filename-number-${i}.mjs`), `export const v = ${i};\n`);
+	}
+	git(dir, ['add', '-A']);
+	const r1 = verify.memoryPreCommitCheck({ root: dir, baseSha, staged: true, claudeHome: home });
+	assert.equal(r1.exitCode, 1);
+	const r2 = verify.memoryPreCommitCheck({ root: dir, baseSha, staged: true, ack: ['trap-u6-p2'], claudeHome: home });
+	assert.equal(r2.exitCode, 0);
+	const r3 = verify.memoryPreCommitCheck({ root: dir, baseSha, staged: true, claudeHome: home });
+	assert.equal(r3.exitCode, 0, 're-run after ack with 8 staged files must pass without false late');
+	assert.equal(r3.late, false);
+
+	// requireKey fails closed when local red-run.key is absent.
+	const qStrict = verify.verifyQualityReceipts(dir, { claudeHome: home, requireKey: true });
+	assert.equal(qStrict.ok, false);
+	assert.equal(qStrict.exitCode, 2);
+	assert.equal(qStrict.hookFault, true);
+});
