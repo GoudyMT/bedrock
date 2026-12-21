@@ -1523,4 +1523,92 @@ test('fail-closed: unreadable red-run.key, unwritable fence-expand event log, or
 	assert.match(logged(keyed.dir), /red-run\.key/, 'the unreadable key is logged');
 });
 
+// #162 M5: the first lock of a build starts the dashboard. A copy of the tools folder holds a stub board.mjs that records how it
+// was started, so no real server or browser is ever involved.
+function boardRig() {
+	const tools = path.join(kitTemp.makeTemp('lock-board-'), 'kit-tools');
+	fs.cpSync(path.resolve('user/kit-tools'), tools, { recursive: true });
+	const mark = path.join(path.dirname(tools), 'board-started.jsonl');
+	const stub = (body = '') => fs.writeFileSync(path.join(tools, 'board.mjs'),
+		`import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(mark)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), pid: process.pid }) + '\\n');\n${body}\n`);
+	stub();
+	const env = (extra = {}) => isolatedEnv({ NODE_TEST_CONTEXT: '', CI: '', GITHUB_ACTIONS: '', KIT_NO_DASHBOARD: '', KIT_UNIT_LOCK_NO_BOARD: '', ...extra });
+	const run = (dir, red, extraArgs = [], extra = {}) => spawnSync(process.execPath, [path.join(tools, 'unit-lock.mjs'), red, '--files', 'src/add.js', ...extraArgs], { cwd: dir, env: env(extra), encoding: 'utf8', timeout: 60000 });
+	const started = async (wait = 4000) => {
+		for (let waited = 0; waited < wait; waited += 100) {
+			if (fs.existsSync(mark)) return fs.readFileSync(mark, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		}
+		return [];
+	};
+	return { tools, mark, stub, run, started };
+}
+
+// why: catches a one-unit fix or a build run from a worktree never getting a dashboard, and a start that blocks or changes the lock
+test('U2 #162 M5 the first lock starts board.mjs ensure --wave0 detached with the shared build key, and prints only the list', async () => {
+	const rig = boardRig();
+	const { dir, red } = redRepo();
+	git(dir, ['checkout', '-q', '-b', 'feat-first']);
+	rig.stub('await new Promise((r) => setTimeout(r, 6000));');
+	const t0 = Date.now();
+	const r = rig.run(dir, red);
+	const took = Date.now() - t0;
+	assert.equal(r.status, 0, r.stderr);
+	assert.equal(r.stdout, `# red ${red}\nsrc/add.js\n`, 'stdout is the list and nothing else (NG #339)');
+	assert.equal(r.stderr, '', 'no stderr noise');
+	assert.ok(took < 5500, `the lock did not wait for the board (${took} ms)`);
+	const rows = await rig.started();
+	assert.equal(rows.length, 1, 'one board start');
+	const a = rows[0].argv;
+	assert.deepEqual(a.slice(0, 2), ['ensure', '--wave0']);
+	assert.equal(a[a.indexOf('--build-key') + 1], 'feat-first');
+	assert.equal(fs.realpathSync(a[a.indexOf('--root') + 1]), fs.realpathSync(dir));
+});
+
+// why: catches a board that cannot start (missing, crashing, silent) failing or slowing the lock
+test('U2 #162 M5 the board start is fail-open: a missing or crashing board.mjs leaves the lock clean', () => {
+	const rig = boardRig();
+	const { dir, red } = redRepo();
+	fs.rmSync(path.join(rig.tools, 'board.mjs'));
+	const missing = rig.run(dir, red);
+	assert.equal(missing.status, 0, missing.stderr);
+	assert.equal(missing.stdout, `# red ${red}\nsrc/add.js\n`);
+	assert.equal(missing.stderr, '');
+	rig.stub('process.exit(7);');
+	const crash = rig.run(dir, red);
+	assert.equal(crash.status, 0, crash.stderr);
+	assert.equal(crash.stdout, `# red ${red}\nsrc/add.js\n`);
+	assert.equal(crash.stderr, '');
+});
+
+// why: catches an off switch that still starts a server, and a second lock of the same build opening a second board
+test('U2 #162 M5 KIT_NO_DASHBOARD, KIT_UNIT_LOCK_NO_BOARD, --no-board, CI, a test run and an opened build start no board', async () => {
+	const rig = boardRig();
+	const { dir, red } = redRepo();
+	const off = [
+		[[], { KIT_NO_DASHBOARD: '1' }],
+		[[], { KIT_UNIT_LOCK_NO_BOARD: '1' }],
+		[['--no-board'], {}],
+		[[], { CI: 'true' }],
+		[[], { GITHUB_ACTIONS: 'true' }],
+		[[], { NODE_TEST_CONTEXT: 'child-v8' }],
+	];
+	for (const [args, extra] of off) {
+		const r = rig.run(dir, red, args, extra);
+		assert.equal(r.status, 0, `${args} ${JSON.stringify(extra)}: ${r.stderr}`);
+		assert.equal(r.stdout, `# red ${red}\nsrc/add.js\n`);
+	}
+	await new Promise((resolve) => setTimeout(resolve, 800));
+	assert.equal(fs.existsSync(rig.mark), false, 'no off switch started a board');
+
+	// A build whose page was already opened (any worktree) starts no second board.
+	const common = path.join(dir, '.git');
+	git(dir, ['checkout', '-q', '-b', 'feat-open']);
+	const branch = git(dir, ['symbolic-ref', '--short', 'HEAD']);
+	fs.writeFileSync(path.join(common, 'kit-dashboard-builds.json'), `${JSON.stringify({ version: 1, builds: { [branch]: { anchor: null, openedAt: '2026-01-01T00:00:00.000Z', openReason: 'auto', dismissedAt: null, updatedAt: '2026-01-01T00:00:00.000Z' } }, updatedAt: '2026-01-01T00:00:00.000Z' })}\n`);
+	assert.equal(rig.run(dir, red).status, 0);
+	await new Promise((resolve) => setTimeout(resolve, 800));
+	assert.equal(fs.existsSync(rig.mark), false, 'an opened build started no board');
+});
+
 
