@@ -100,15 +100,15 @@ test('U1 memory-core.mjs exports pure-Node brain API and seed JSONL files meet A
 test('U1 ranker enforces hard keys, exact formula, abstain < 4.0, 1/class, id tie-break, and lazy char3Grams', async () => {
 	const core = await loadCore();
 	const cards = [
-		makeCard({ id: 'c-bare-dir', class: 'dir-only', files: ['other/a.mjs'], syms: [], fps: [], twins: [], tags: ['security', 'rule:K001'], dirs: ['user/kit-tools'], sev: 3, trust: 1 }),
+		makeCard({ id: 'c-bare-dir', class: 'dir-only', files: ['other/a.mjs'], syms: [], fps: [], twins: [], tags: ['security', 'rule:K1'], dirs: ['user/kit-tools'], sev: 3, trust: 1 }),
 		makeCard({ id: 'c-low-score', class: 'low', files: [], syms: [], fps: [], twins: [], tags: ['windows-crlf'], dirs: [], sev: 1.0, trust: 1.0 }),
 		makeCard({ id: 'c-tie-b', class: 'dup-cls', files: ['user/kit-tools/m4a-pyramid.mjs'], syms: [], fps: [], twins: [], tags: [], dirs: [], sev: 1.0, trust: 1.0 }),
 		makeCard({ id: 'c-tie-a', class: 'dup-cls', files: ['user/kit-tools/m4a-pyramid.mjs'], syms: [], fps: [], twins: [], tags: [], dirs: [], sev: 1.0, trust: 1.0 }),
 		makeCard({ id: 'c-fp-hit', class: 'fp-cls', files: ['x.mjs'], syms: [], fps: ['fp:crlf-sha-mismatch'], twins: [], tags: [], dirs: [], sev: 1.0, trust: 1.0 }),
 	];
 
-	// Clean negative: bare dir + banned tags ('security', 'rule:K001') must yield 0 hits and 0 bytes.
-	const neg = core.rankCards(cards, { files: ['user/kit-tools/unrelated.mjs'], dirs: ['user/kit-tools'], tags: ['security', 'rule:K001'] });
+	// Clean negative: bare dir + banned tags ('security', 'rule:K1') must yield 0 hits and 0 bytes.
+	const neg = core.rankCards(cards, { files: ['user/kit-tools/unrelated.mjs'], dirs: ['user/kit-tools'], tags: ['security', 'rule:K1'] });
 	assert.equal(neg.length, 0, 'bare dir and standalone security/rule:* tags must not trigger hard key');
 	const negFmt = core.formatDelivery(neg, { stage: 'cli' });
 	assert.equal(negFmt.text, '');
