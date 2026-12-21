@@ -316,8 +316,8 @@ function emitUnitLockStage(detail) {
 	const common = commonDir();
 	if (!common) return;
 	const b = git(['symbolic-ref', '--short', 'HEAD']);
-	const raw = b.status === 0 ? b.stdout.trim() : 'build';
-	const buildKey = raw.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/\.{2,}/g, '.').replace(/^-+/, '').slice(0, 64).replace(/-+$/, '') || 'build';
+	const branch = b.status === 0 ? b.stdout.trim() : '';
+	const buildKey = resolveBuildKey({ root: process.cwd(), branch, fallback: 'build', common }).key;
 	const h = git(['rev-parse', '--verify', '--quiet', 'HEAD']);
 	const head = h.status === 0 && /^[0-9a-f]{40}$/i.test(h.stdout.trim()) ? h.stdout.trim() : '';
 	const prov = process.env.KIT_SEAT_PROVIDER || '';

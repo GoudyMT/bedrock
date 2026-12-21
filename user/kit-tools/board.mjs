@@ -1171,13 +1171,13 @@ async function ensureWave0(root, port, key, { open, reopen }) {
 		const claim = open ? { claimed: true, reason: '' } : claimOpen(common, key, 'auto', { anchor: head });
 		if (!claim.claimed) openReason = claim.reason;
 		else {
-			if (open) claimOpen(common, key, 'flag', { anchor: head });
+			const flagClaim = open ? claimOpen(common, key, 'flag', { anchor: head }) : null;
 			const tried = await tryOpen(state.url);
 			if (tried.ok) {
 				entry = updateBuild(root, key, (e) => { e.openedAt = new Date().toISOString(); }) || entry;
 				openReason = open ? 'opened_flag' : 'opened_auto';
 			} else {
-				if (!open) releaseOpen(common, key);
+				if (!open || flagClaim?.claimed) releaseOpen(common, key);
 				openReason = tried.reason;
 			}
 		}

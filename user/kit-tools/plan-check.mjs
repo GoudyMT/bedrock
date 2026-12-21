@@ -1543,7 +1543,8 @@ function main(argv) {
 					throw new Unreadable(`cannot write ${PREFLIGHT_LOCK}: ${e.code || e.message}`);
 				}
 				process.stdout.write(`locked: preflight in ${path.join(pre.common, PREFLIGHT_LOCK)}\n`);
-				appendEventBestEffort(pre.common, { kind: 'build-stage', buildKey: buildKeyOf(args.plan), stage: 'S0', src: 'wave0', head: baseSha, detail: 'plan-check preflight' });
+				const sharedKey = pre.common ? resolveBuildKey({ root: repoRootOf(args.plan), branch: branchOf(args.plan), fallback: buildKeyOf(args.plan), common: pre.common }).key : buildKeyOf(args.plan);
+				appendEventBestEffort(pre.common, { kind: 'build-stage', buildKey: sharedKey, stage: 'S0', src: 'wave0', head: baseSha, detail: 'plan-check preflight' });
 			}
 			process.stdout.write(`preflight: ${found.length} fault(s)\n`);
 			return found.length ? 1 : 0;
@@ -1608,7 +1609,9 @@ function main(argv) {
 			// A plan that says "Score gate: none" holds graded writes from this lock on, until --unlock-gate removes it.
 			if (/^\s*(?:-\s+)?Score gate: none\b/m.test(text)) process.stdout.write(writeGateLock(args.plan));
 			process.stdout.write(startWave0Board(args.plan, plan.rowCount));
-			appendEventBestEffort(gateLockFiles(args.plan).common, { kind: 'build-stage', buildKey: buildKeyOf(args.plan), stage: 'S0', src: 'wave0', detail: 'plan-check lock-rows' });
+			const lockCommon = gateLockFiles(args.plan).common;
+			const sharedKey = lockCommon ? resolveBuildKey({ root: repoRootOf(args.plan), branch: branchOf(args.plan), fallback: buildKeyOf(args.plan), common: lockCommon }).key : buildKeyOf(args.plan);
+			appendEventBestEffort(lockCommon, { kind: 'build-stage', buildKey: sharedKey, stage: 'S0', src: 'wave0', detail: 'plan-check lock-rows' });
 		} else if (args.lockRows) {
 			process.stdout.write('not locked: rows, the plan has faults\n');
 		}
