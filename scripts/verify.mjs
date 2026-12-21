@@ -395,7 +395,7 @@ function deltaParity(root, given, asJson, opts = {}) {
 	if (isKitTree(root)) {
 		const dir = fs.realpathSync.native(kitTemp.makeTemp('kit-delta-parity-'));
 		try {
-			unpackBase(root, base, dir, ['scripts', 'project']);
+			unpackBase(root, base, dir, ['scripts', 'project', 'user']);
 			results = deltaParityChecks(root, dir, base, opts);
 		} finally {
 			kitTemp.removeTemp(dir);
