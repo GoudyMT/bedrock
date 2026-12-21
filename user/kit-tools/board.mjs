@@ -10,9 +10,10 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { execFile, spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import safeSpawn from './safe-spawn.cjs';
+import { claimOpen, releaseOpen, readSharedBuilds, updateSharedBuild } from './build-key.mjs';
 import { LEDGER_FILES, readLedger } from './ledger.mjs';
 import { fenceExpandSummary } from './plan-drift.mjs';
 
@@ -431,7 +432,7 @@ function loopRuns(common) {
 
 const LOOPBACK_URL = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/$/;
 // What a browser needs to start. Everything else stays behind, so no token, key or database address reaches it.
-const BROWSER_ENV = /^(?:PATH|PATHEXT|HOME|USER|LOGNAME|USERPROFILE|HOMEDRIVE|HOMEPATH|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|LANG|LC_[A-Z_]+|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_[A-Z_]+|DBUS_SESSION_BUS_ADDRESS|WSL_DISTRO_NAME|WSL_INTEROP)$/i;
+const BROWSER_ENV = /^(?:PATH|PATHEXT|HOME|USER|LOGNAME|USERPROFILE|HOMEDRIVE|HOMEPATH|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|LANG|LC_[A-Z_]+|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_[A-Z_]+|DBUS_SESSION_BUS_ADDRESS|WSL_DISTRO_NAME|WSL_INTEROP)$/i;
 
 /** True for a path that starts like a network share, in any mix of the two slashes. */
 export function isUncPath(p) {
@@ -459,7 +460,9 @@ export function launchPlan({ url, platform, env = {} }) {
 	const get = (name) => env[names.find((k) => k.toUpperCase() === name.toUpperCase())];
 	if (env.CI || env.GITHUB_ACTIONS || env.NODE_TEST_CONTEXT || env.KIT_NO_DASHBOARD === '1') return null;
 	const display = Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
-	if ((env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY) && !display) return null;
+	// A Windows desktop never has DISPLAY: its own console or remote-desktop session, or the T3 Code desktop host, is the proof.
+	const desktop = platform === 'win32' && (/^(?:Console|RDP-Tcp#\d+)$/i.test(String(get('SESSIONNAME') ?? '')) || Boolean(get('T3CODE_DESKTOP_HOST_SCOPE')));
+	if ((env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY) && !display && !desktop) return null;
 	const clean = Object.fromEntries(names.filter((k) => BROWSER_ENV.test(k)).map((k) => [k, env[k]]));
 	if (platform === 'win32') {
 		// The system's own rundll32 by its full path, never one found by name in a project folder.
@@ -468,29 +471,30 @@ export function launchPlan({ url, platform, env = {} }) {
 		return { cmd: path.win32.join(system, 'System32', 'rundll32.exe'), args: ['url.dll,FileProtocolHandler', url], env: clean };
 	}
 	if (platform === 'darwin') return { cmd: '/usr/bin/open', args: [url], env: clean };
-	if (env.WSL_DISTRO_NAME) return { cmd: 'wslview', args: [url], env: clean };
+	// wslview runs a Windows program, so it needs WSL's interop; without it only a display can open a page.
+	if (env.WSL_DISTRO_NAME && env.WSL_INTEROP) return { cmd: 'wslview', args: [url], env: clean };
 	return display ? { cmd: 'xdg-open', args: [url], env: clean } : null;
 }
 
-// Opens the page in the default browser with no shell, from node's own folder. True when the program started. Its pipes
-// are closed at once, so a browser that stays open never keeps this command waiting.
-function openBrowser(url) {
+// Opens the page in the default browser: one detached spawn with no shell and no pipes, from node's own folder. The result
+// is { ok, reason }: ok when the program started, else why not ("no_launch_plan" or "spawn_error").
+function tryOpen(url) {
 	const plan = launchPlan({ url, platform: process.platform, env: process.env });
-	if (plan === null) return Promise.resolve(false);
+	if (plan === null) return Promise.resolve({ ok: false, reason: 'no_launch_plan' });
 	return new Promise((resolve) => {
 		try {
-			const child = execFile(plan.cmd, plan.args, { env: plan.env, cwd: path.dirname(process.execPath), windowsHide: true }, () => {});
-			child.once('error', () => resolve(false));
+			const child = spawn(plan.cmd, plan.args, { env: plan.env, cwd: path.dirname(process.execPath), detached: true, stdio: 'ignore', windowsHide: true });
+			child.once('error', () => resolve({ ok: false, reason: 'spawn_error' }));
 			child.once('spawn', () => {
-				for (const pipe of [child.stdin, child.stdout, child.stderr]) pipe?.destroy();
 				child.unref();
-				resolve(true);
+				resolve({ ok: true, reason: '' });
 			});
 		} catch {
-			resolve(false);
+			resolve({ ok: false, reason: 'spawn_error' });
 		}
 	});
 }
+const openBrowser = async (url) => (await tryOpen(url)).ok;
 
 const BUILD_STATE = ['.kit', 'dashboard-state.json'];
 const BUILD_STATE_CAP = 16 * 1024;
@@ -967,12 +971,16 @@ function serve(root, port, common) {
 	});
 	// A held port moves to the repo's own port, then to any free one (0); this repo's own server is never doubled.
 	const spare = [fallbackPort(realRoot), 0].filter((p) => p !== port);
+	// The port just tried is the one rechecked: a start that moved on must not look at the first port again, or two starts
+	// can leave two servers.
+	let tried = port;
 	server.on('error', async (e) => {
-		if (e.code === 'EADDRINUSE' && spare.length && !sameProjectHealth(await health(port), realRoot, realCommon)) {
-			server.listen(spare.shift(), '127.0.0.1');
+		if (e.code === 'EADDRINUSE' && spare.length && !sameProjectHealth(await health(tried), realRoot, realCommon)) {
+			tried = spare.shift();
+			server.listen(tried, '127.0.0.1');
 			return;
 		}
-		process.stderr.write(`board: cannot listen on 127.0.0.1:${port}: ${e.code || e.message}; set another board.port or --port\n`);
+		process.stderr.write(`board: cannot listen on 127.0.0.1:${tried}: ${e.code || e.message}; set another board.port or --port\n`);
 		process.exitCode = 1;
 	});
 	server.once('listening', () => {
@@ -1144,15 +1152,48 @@ async function ensureWave0(root, port, key, { open, reopen }) {
 		if (reopen) { e.openedAt = null; e.dismissedAt = null; }
 		Object.assign(e, { port: state.port, pid: state.pid, surface });
 	});
-	// A state that cannot be written opens nothing by itself, or the page would come back on every wave.
-	const byItself = entry !== null && surface !== 't3' && boardConfig(root).autoOpenBrowser !== false && !entry.dismissedAt && !entry.openedAt;
-	if ((open || byItself) && await openBrowser(state.url)) {
-		entry = updateBuild(root, key, (e) => { e.openedAt = new Date().toISOString(); }) || entry;
+	const head = headShaOf(root);
+	if (reopen) updateSharedBuild(common, key, (e) => { e.openedAt = null; e.openReason = null; e.dismissedAt = null; if (!e.anchor && head) e.anchor = head; });
+	const shared = readSharedBuilds(common).builds[key] || null;
+	// Why the page is not opened by this start, or '' when it is tried. The latch is shared by every worktree of the repo
+	// (<git common>/kit-dashboard-builds.json), so one build opens one page. A state that cannot be written opens nothing by
+	// itself, or the page would come back on every wave.
+	let openReason = '';
+	if (!open) {
+		if (surface === 't3') openReason = 'surface_t3';
+		else if (boardConfig(root).autoOpenBrowser === false) openReason = 'auto_open_off';
+		else if (entry === null) openReason = 'state_unwritable';
+		else if (entry.dismissedAt || shared?.dismissedAt) openReason = 'dismissed';
+		else if (entry.openedAt || shared?.openedAt) openReason = 'already_opened';
 	}
+	if (openReason === '') {
+		// The claim is made under the lock before the browser starts, and given back when the start fails.
+		const claim = open ? { claimed: true, reason: '' } : claimOpen(common, key, 'auto', { anchor: head });
+		if (!claim.claimed) openReason = claim.reason;
+		else {
+			if (open) claimOpen(common, key, 'flag', { anchor: head });
+			const tried = await tryOpen(state.url);
+			if (tried.ok) {
+				entry = updateBuild(root, key, (e) => { e.openedAt = new Date().toISOString(); }) || entry;
+				openReason = open ? 'opened_flag' : 'opened_auto';
+			} else {
+				if (!open) releaseOpen(common, key);
+				openReason = tried.reason;
+			}
+		}
+	}
+	const nowShared = readSharedBuilds(common).builds[key] || null;
 	emitDashboardShadow(common, { buildKey: key, event: 'wave0', method: state.method || 'running' });
 	process.stdout.write(`${state.url}\n`);
-	process.stdout.write(`${JSON.stringify({ event: 'dashboard_ready', url: state.url, buildKey: key, method: state.method, dismissed: Boolean(entry?.dismissedAt), opened: Boolean(entry?.openedAt) })}\n`);
+	process.stdout.write(`${JSON.stringify({ event: 'dashboard_ready', url: state.url, buildKey: key, method: state.method, dismissed: Boolean(entry?.dismissedAt || nowShared?.dismissedAt), opened: Boolean(entry?.openedAt || nowShared?.openedAt), openReason })}\n`);
 	return 0;
+}
+
+// The commit HEAD is at, as a 40-hex sha, or null.
+function headShaOf(root) {
+	const r = safeSpawn.gitRead(root, ['rev-parse', '--verify', '--quiet', 'HEAD'], { encoding: 'utf8' });
+	const sha = r.status === 0 ? r.stdout.trim() : '';
+	return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
 }
 
 // mark-opened and dismiss record what the surface did with this build's page.
@@ -1162,6 +1203,9 @@ function record(root, key, cmd) {
 		process.stderr.write(`board: ${BUILD_STATE.join('/')} cannot be written (a link, not a plain file, or a held lock)\n`);
 		return 1;
 	}
+	// The same fact goes to the file every worktree shares; a build another worktree opened or dismissed stays so here.
+	const common = commonDirOf(root);
+	if (common !== null) updateSharedBuild(common, key, (e) => { e[field] = new Date().toISOString(); if (field === 'openedAt' && !e.openReason) e.openReason = 'marked'; });
 	process.stdout.write(`board: ${cmd} recorded for ${key}\n`);
 	return 0;
 }

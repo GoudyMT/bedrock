@@ -50,6 +50,7 @@ import { gatePlanFaults, gradedFrom, checkRejectedIdeas, extractUnitRows, isGrad
 import { resolvePool } from './model-table.mjs';
 import { validatePlanLockReceipt, validatePreflightReceipt, shaIsAncestor, verifyOutageReceipt, readRedRunKey, seniorLadderOf } from './contracts.mjs';
 import { appendEventBestEffort } from './event-log.mjs';
+import { resolveBuildKey } from './build-key.mjs';
 import { triggersOf } from './horizon-trigger.mjs';
 
 const COLUMNS = ['Id', 'Files', 'Runs', 'Risk', 'Category', 'Tests', 'Tester'];
@@ -1270,7 +1271,11 @@ function startWave0Board(plan, unitCount) {
 	if (unitCount < 2 || env.CI || env.GITHUB_ACTIONS || env.NODE_TEST_CONTEXT || env.KIT_NO_DASHBOARD === '1') return '';
 	try {
 		const board = fileURLToPath(new URL('./board.mjs', import.meta.url));
-		const r = spawnSync(process.execPath, [board, 'ensure', '--wave0', '--build-key', buildKeyOf(plan), '--root', repoRootOf(plan)], { encoding: 'utf8', timeout: BOARD_MS, windowsHide: true });
+		// #162: the key every tool shares for this build (any worktree, any branch of it), so one build opens one page.
+		const root = repoRootOf(plan);
+		const common = gateLockFiles(plan).common;
+		const key = common ? resolveBuildKey({ root, branch: branchOf(plan), fallback: buildKeyOf(plan), common }).key : buildKeyOf(plan);
+		const r = spawnSync(process.execPath, [board, 'ensure', '--wave0', '--build-key', key, '--root', root], { encoding: 'utf8', timeout: BOARD_MS, windowsHide: true });
 		return r.status === 0 ? r.stdout : '';
 	} catch {
 		return '';

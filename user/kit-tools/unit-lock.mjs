@@ -14,9 +14,10 @@
 // <git common dir>/kit-unit-locks/staged-<role>-<unit>.txt instead, whole or not at all, and leaves the default list alone.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { appendEvent, appendEventBestEffort } from './event-log.mjs';
+import { readSharedBuilds, resolveBuildKey } from './build-key.mjs';
 import { buildSeatTuple } from './contracts.mjs';
 import { formatDelivery, loadShelf, rankCards } from './memory-core.mjs';
 import { isMemoryKilled } from './memory-kill.mjs';
@@ -126,13 +127,40 @@ function writeList(text, bind = null) {
 	fs.writeFileSync(listFile, finalText);
 	process.stdout.write(finalText);
 	emitUnitLockStage(bind && bind.role ? `lock ${bind.role}` : 'lock');
+	startBoardWave0();
 	return 0;
+}
+
+// --no-board on the command line: this lock starts no dashboard.
+let noBoard = false;
+
+// #162 M5: the first lock of a build starts the dashboard (board.mjs ensure --wave0), also for a one-unit fix that plan-check
+// skips. It is detached with no pipes and fail-open: nothing here changes the lock's output or exit code (NG #339). KIT_NO_DASHBOARD=1,
+// KIT_UNIT_LOCK_NO_BOARD=1, --no-board, a CI run and a test run start nothing; a build whose page is already open starts nothing more.
+function startBoardWave0() {
+	try {
+		const env = process.env;
+		if (noBoard || env.CI || env.GITHUB_ACTIONS || env.NODE_TEST_CONTEXT || env.KIT_NO_DASHBOARD === '1' || env.KIT_UNIT_LOCK_NO_BOARD === '1') return;
+		const top = git(['rev-parse', '--show-toplevel']);
+		const common = commonDir();
+		if (top.status !== 0 || !common) return;
+		const root = path.resolve(top.stdout.trim());
+		const b = git(['symbolic-ref', '--quiet', '--short', 'HEAD']);
+		const { key } = resolveBuildKey({ root, branch: b.status === 0 ? b.stdout.trim() : null, fallback: 'build', common });
+		if (readSharedBuilds(common).builds[key]?.openedAt) return;
+		const board = fileURLToPath(new URL('./board.mjs', import.meta.url));
+		if (!fs.existsSync(board)) return;
+		const child = spawn(process.execPath, [board, 'ensure', '--wave0', '--build-key', key, '--root', root], { cwd: root, detached: true, stdio: 'ignore', windowsHide: true });
+		child.on('error', () => {});
+		child.unref();
+	} catch { /* fail-open: a dashboard that cannot start never touches the lock */ }
 }
 
 function stripBindFlags(argv) {
 	const rest = [];
 	const bind = {};
 	for (let i = 0; i < argv.length; i += 1) {
+		if (argv[i] === '--no-board') { noBoard = true; continue; }
 		if (argv[i] === '--lane' && argv[i + 1] !== undefined) { bind.lane = argv[++i]; continue; }
 		if (argv[i] === '--epoch' && argv[i + 1] !== undefined) { bind.epoch = argv[++i]; continue; }
 		if (argv[i] === '--force-rebind') { bind.forceRebind = true; continue; }
