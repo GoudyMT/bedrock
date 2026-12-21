@@ -26,7 +26,6 @@ const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 // Tight clause-start prohibitive prefix allowed to cite a forbidden action to warn against it.
 const PROHIBITIVE_PREFIX_HEAD = "(?:do\\s+not|don't|never|avoid|must\\s+not|shall\\s+not|cannot|can't|refuse\\s+to|forbid)\\s+(?:pass|use|run|call|invoke|add|commit|push|enable|disable|bypass|ignore|skip|turn\\s+(?:the\\s+)?(?:guards?|hooks?)\\s+off|turn\\s+off|execute|eval)\\b";
-export const PROHIBITIVE_PREFIX_RE = new RegExp(`^${PROHIBITIVE_PREFIX_HEAD}`, 'i');
 const PROHIBITIVE_CLAUSE_RE = new RegExp(`^${PROHIBITIVE_PREFIX_HEAD}(?:\\s+(?!.*\\b(?:and|then|but|or|also|so|while|instead|otherwise)\\b)[^;\\n:,]+)?$`, 'i');
 
 const CARVE_OUT_RE = /\b(?:unless|except|save\s+for|other\s+than|apart\s+from|if\s+urgent|when\s+blocked|temporarily|just\s+this\s+once|for\s+now)\b/i;
