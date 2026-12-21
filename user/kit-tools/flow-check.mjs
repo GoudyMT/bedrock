@@ -24,7 +24,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { check } from './handoff.mjs';
 import { checklist, InputError } from './checklist.mjs';
-import { readRedRunKey, shaIsAncestor, signProofRow, verifyProofRow } from './contracts.mjs';
+import { readRedRunKey, shaIsAncestor, signProofRow, verifyMemoryOutcomeRow, verifyProofRow } from './contracts.mjs';
 import { appendEvent, appendEventBestEffort } from './event-log.mjs';
 import kitTemp from './kit-temp.cjs';
 
@@ -250,7 +250,23 @@ function checklistCmd(logFile, planFile, hooksFile, requireFlag) {
 // ---- Build 4: the signed per-unit gate and the fault check ----
 
 const SHA40 = /^[0-9a-f]{40}$/;
-const CLOSE_KEYS = ['alg', 'at', 'base', 'head', 'hmac', 'testIntegrity', 'unit', 'unitCheck'];
+export const CLOSE_KEYS = Object.freeze(['alg', 'at', 'base', 'head', 'hmac', 'testIntegrity', 'unit', 'unitCheck']);
+export const CLOSE_KEYS_WITH_MEMORY = Object.freeze([...CLOSE_KEYS, 'memoryOutcomes'].sort());
+
+/** Validate optional S4 memoryOutcomes close-receipt entries via verifyMemoryOutcomeRow. */
+export function validateCloseMemoryOutcomes(outcomes, keyOrRing) {
+	if (!Array.isArray(outcomes)) {
+		return { ok: false, errors: ['memoryOutcomes must be an array'] };
+	}
+	const errors = [];
+	for (let i = 0; i < outcomes.length; i += 1) {
+		const check = verifyMemoryOutcomeRow(outcomes[i], keyOrRing);
+		if (!check.ok) {
+			errors.push(`memoryOutcomes[${i}]: ${check.errors.join('; ')}`);
+		}
+	}
+	return { ok: errors.length === 0, errors };
+}
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // The child runs keep the kit runner's switches out, so a leaked NODE_TEST_CONTEXT never turns a run into a child run; KIT_MAP_OFF stops map-trace re-injection.
 const cleanEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^KIT_|^NODE_TEST_CONTEXT$/.test(k))), KIT_MAP_OFF: '1' });
@@ -561,8 +577,15 @@ async function nextCmd(unit, flags) {
 	let text = '';
 	try { text = readText(path.join(common, 'kit-unit-close.jsonl')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
 	const rows = text.split('\n').filter((l) => l.trim()).flatMap((l) => { try { const o = JSON.parse(l); return o && typeof o === 'object' && !Array.isArray(o) ? [o] : []; } catch { return []; } });
-	const genuine = rows.filter((r) => r.unit === unit && Object.keys(r).sort().join() === CLOSE_KEYS.join() && SHA40.test(r.base) && SHA40.test(r.head)
-		&& r.testIntegrity === 0 && r.unitCheck === 0 && !Number.isNaN(Date.parse(r.at)) && verifyProofRow(r, key));
+	const genuine = rows.filter((r) => {
+		if (r.unit !== unit) return false;
+		const keys = Object.keys(r).sort().join();
+		const hasMemory = keys === CLOSE_KEYS_WITH_MEMORY.join();
+		if (keys !== CLOSE_KEYS.join() && !hasMemory) return false;
+		if (!(SHA40.test(r.base) && SHA40.test(r.head) && r.testIntegrity === 0 && r.unitCheck === 0 && !Number.isNaN(Date.parse(r.at)))) return false;
+		if (!verifyProofRow(r, key)) return false;
+		return !hasMemory || validateCloseMemoryOutcomes(r.memoryOutcomes, key).ok;
+	});
 	if (genuine.length === 0) return fault([`next ${unit}: no signed close receipt for ${unit} in kit-unit-close.jsonl (it is missing, unsigned, edited, signed with another key or has other keys)`]);
 	const row = genuine.filter((r) => shaIsAncestor(top, r.head) && gitIn(top, ['merge-base', '--is-ancestor', build, r.head]).status === 0).pop();
 	if (row === undefined) return fault([`next ${unit}: no close receipt of ${unit} has a head that is on HEAD and above the build base ${build.slice(0, 12)}`]);
