@@ -258,7 +258,7 @@ test('U2 P3 S2 validateNorthStarDecision reads ADRs strictly from git baseSha, e
 	git(repo, 'commit', '-qm', 'base adrs');
 	const baseSha = git(repo, 'rev-parse', 'HEAD');
 
-	// Mutate working tree ADR (PR attempt) — validator MUST read baseSha, NOT working tree!
+	// Mutate working tree ADR (PR attempt) - validator MUST read baseSha, NOT working tree!
 	fs.writeFileSync(path.join(repo, 'docs', 'adr', '001.md'), '# ADR-001 Mutated\n\nStatus: Accepted\n\nWorking tree spoofed paragraph here.\n');
 
 	const baseCard = {

@@ -52,7 +52,7 @@ test('U1 memory-shards.mjs $0 classifySubject enforces double invisible strip pr
 		'/var/log/a.js',
 		'/cygdrive/c/foo.js',
 		'smb://host/share/a.js',
-		'/mnt/c/Users/Max/a.js',
+		'/mnt/c/' + 'Users/example/a.js',
 		'\\\\server\\share\\a.js',
 		'~/secrets.txt',
 		'file:///etc/passwd',

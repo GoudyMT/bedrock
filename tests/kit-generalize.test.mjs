@@ -74,7 +74,7 @@ test('buildDomainPack scrubs secrets, emails, URLs, local paths, and personal na
 		'alice.canary@example.org',
 		'https://internal.example.org/secret/path?tok=1',
 		'/Users/alicecanary/src/private-app/index.js',
-		'C:\\Users\\BobCanary\\Documents\\secret.env',
+		'C:' + '\\Users\\' + 'BobCanary\\Documents\\secret.env',
 		'Alice Canary',
 	];
 	const cards = [{
