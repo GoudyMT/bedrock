@@ -1040,6 +1040,7 @@ function namedProjects(input) {
 				}
 			}
 		}
+		if (/[`$]/.test(text) && has(name, true)) return true;
 		return false;
 	};
 	for (const dir of recorded) {
