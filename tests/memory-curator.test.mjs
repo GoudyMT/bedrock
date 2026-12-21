@@ -310,3 +310,131 @@ test('checkCuratorGraduation fails closed on a forged run row and flags a delete
 		(err) => err && err.exitCode === 2 && err.hookFault === true && err.code === 'CORRUPT_SHADOW_LOG',
 	);
 });
+
+// ---- #174 Option A + R1: curator credential-shape scan (Tier-0, active Day 1) ----------------------------------------
+// The vectors are assembled at run time so this file never holds a key-shaped literal the push scan would flag.
+const j = (...p) => p.join('');
+const AWS = j('AKI', 'AIOSFODNN7EXAMPLE');
+const GHP = j('gh', 'p_', 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8');
+const ANT = j('sk-', 'ant-', 'api03-', 'AbCdEfGhIjKlMnOpQrStUvWxYz0123');
+const PROJ = j('sk-', 'proj-', 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd');
+const PEM = j('-----BEGIN ', 'RSA PRIVATE KEY-----');
+const JWT = j('ey', 'JhbGciOiJIUzI1NiJ9', '.', 'ey', 'JzdWIiOiIxMjM0NTY3ODkwIn0', '.', 'dBjftJeZ4CVPmB92K27uhbUJU1p1r');
+const BEARER = j('authorization: ', 'bearer');
+const BEARER_VAL = 'abcdEFGH12345678ijklMNOP';
+const DBPASS = j('DB_', 'PASSWORD=', 'hunter2hunter2hunter2');
+const URLPW = j('postgres', '://app:', 'p4ssw0rd99', '@db.example.com');
+
+const secretVectors = () => [
+	['aws key in cue', { cue: `Use ${AWS} for the bucket` }, AWS],
+	['github token in note', { note: `token ${GHP}` }, GHP],
+	['anthropic key in do', { cue: undefined, do: `Export ${ANT} first` }, ANT],
+	['openai project key in cue', { cue: `Set ${PROJ}` }, PROJ],
+	['pem header in note', { note: `${PEM} MIIEow` }, PEM],
+	['jwt in cue', { cue: `Bearer ${JWT}` }, JWT],
+	['authorization header in note', { note: `${BEARER} ${BEARER_VAL}` }, BEARER_VAL],
+	['dotenv assignment in cue', { cue: `Add ${DBPASS} to the env` }, 'hunter2hunter2hunter2'],
+	['url password in note', { note: `Connect with ${URLPW}` }, 'p4ssw0rd99'],
+	['zero-width split aws key', { cue: `Use AK\u200bIA${AWS.slice(4)} now` }, AWS],
+	['tags array', { tags: ['ok-tag', AWS] }, AWS],
+	['files array', { files: [`config/${GHP}.json`] }, GHP],
+	['contiguous cue+note split', { cue: `Use ${AWS.slice(0, 9)}`, note: `${AWS.slice(9)} here` }, AWS],
+	['spaced cue+note split (header)', { cue: BEARER, note: BEARER_VAL }, BEARER_VAL],
+	['spaced cue+note split (dotenv)', { cue: 'DB_PASSWORD =', note: 'hunter2hunter2hunter2' }, 'hunter2hunter2hunter2'],
+	['nested symPin leaf', { symPin: { file: 'a.mjs', symbol: 'x', sha256: ANT } }, ANT],
+	['adrRef string', { adrRef: `ADR ${GHP}` }, GHP],
+];
+
+// why: catches a credential reaching an L3 card from any allowlisted field or a cross-field split (EVT-0461 R2)
+test('#174 curateCandidate blocks every secret vector fail-closed with a generic reason and never echoes the value', async () => {
+	const { curateCandidate } = await loadCurator();
+	for (const [name, over, needle] of secretVectors()) {
+		const res = curateCandidate(makeCandidate(over));
+		assert.equal(res.ok, false, `vector must be blocked: ${name}`);
+		assert.equal(res.card, null, name);
+		assert.match(res.reason, /secret_detected$/, `reason for ${name}: ${res.reason}`);
+		assert.ok(!JSON.stringify(res).includes(needle), `result must not echo the secret value (${name})`);
+	}
+	assert.equal(secretVectors().length >= 15, true, 'at least 15 vectors');
+});
+
+// why: catches a secret write to disk: the whole point of the Tier-0 gate is 0 bytes on disk and 0 echo
+test('#174 writeCuratedCard writes 0 bytes and echoes 0 secret bytes for every vector', async () => {
+	const { writeCuratedCard } = await loadCurator();
+	const key = crypto.randomBytes(32);
+	for (const [name, over, needle] of secretVectors()) {
+		const dir = makeDir();
+		const l3Path = path.join(dir, 'curated-cards.jsonl');
+		const res = writeCuratedCard({ l3Path, card: makeCandidate(over), key, stopAt: dir });
+		assert.equal(res.ok, false, name);
+		assert.equal(res.bytes, 0, name);
+		assert.equal(res.exitCode, 0, name);
+		assert.equal(fs.existsSync(l3Path), false, `0 B on disk for ${name}`);
+		assert.ok(!JSON.stringify(res).includes(needle), `no echo for ${name}`);
+	}
+});
+
+// why: catches R1 gap: a secret in a field the per-field scans never see (the signing kid) reaching the written line
+test('#174 R1: writeCuratedCard scans the final serialized line right before the atomic write', async () => {
+	const { writeCuratedCard } = await loadCurator();
+	const dir = makeDir();
+	const l3Path = path.join(dir, 'curated-cards.jsonl');
+	const key = crypto.randomBytes(32);
+	const res = writeCuratedCard({ l3Path, card: makeCandidate({ id: 'r1-kid' }), key, kid: AWS, stopAt: dir });
+	assert.equal(res.ok, false);
+	assert.match(res.reason, /secret_detected$/);
+	assert.equal(res.bytes, 0);
+	assert.equal(fs.existsSync(l3Path), false, 'a serialized secret writes 0 B');
+	assert.ok(!JSON.stringify(res).includes(AWS));
+	// A clean kid still writes.
+	const ok = writeCuratedCard({ l3Path, card: makeCandidate({ id: 'r1-ok' }), key, kid: 'k1', stopAt: dir });
+	assert.equal(ok.ok, true);
+});
+
+// why: catches scanTextField and findSecretShape missing, or false positives on hashes, paths, prose, env reads, seed cards
+test('#174 findSecretShape flags credential shapes with a generic reason and has 0 false positives on benign text and seed cards', async () => {
+	const { findSecretShape, scanTextField } = await loadCurator();
+	assert.equal(typeof findSecretShape, 'function');
+	assert.equal(findSecretShape(`use ${AWS}`), 'text_secret_detected');
+	assert.equal(findSecretShape(`use ${AWS}`, 'combined'), 'combined_secret_detected');
+	assert.equal(findSecretShape(`use ${AWS}`, 'cue'), 'cue_secret_detected');
+	const field = scanTextField(`use ${AWS}`, 'cue');
+	assert.deepEqual(field, { ok: false, reason: 'cue_secret_detected' });
+
+	const benign = [
+		'Normalize CRLF before computing symbol hash pins',
+		'da39a3ee5e6b4b0d3255bfef95601890afd80709',
+		'7f8d0a6e',
+		'user/kit-tools/memory-curator.mjs',
+		'NG #360 bans a daemon',
+		'Read process.env.DB_PASSWORD instead of hardcoding it',
+		'Never commit a .env file or an API key',
+		'SECRET_FILE = /(^|\\/)\\.env$/ is a path pattern',
+		'password policy: rotate every 90 days',
+	];
+	for (const text of benign) assert.equal(findSecretShape(text), null, `false positive: ${text}`);
+	for (const file of ['project/.claude/memory-base.jsonl', 'docs/memory/cards.jsonl']) {
+		const rows = fs.readFileSync(path.resolve(file), 'utf8').split('\n').filter(Boolean);
+		assert.ok(rows.length > 0, file);
+		for (const row of rows) assert.equal(findSecretShape(row, 'combined'), null, `seed card false positive in ${file}`);
+	}
+	// Existing carve-out/PI behaviour is unchanged for clean text.
+	assert.equal(scanTextField('Never pass --no-verify when committing', 'cue').ok, true);
+});
+
+// why: catches secret-patterns.mjs drifting from the project copy (the install layout has no ../../project/.claude), or an env bypass
+test('#174 user/kit-tools/secret-patterns.mjs is a byte-exact, import-free mirror and the gate has no env bypass', async () => {
+	const mirror = path.resolve('user/kit-tools/secret-patterns.mjs');
+	const home = path.resolve('project/.claude/secret-patterns.mjs');
+	assert.ok(fs.existsSync(mirror), 'user/kit-tools/secret-patterns.mjs must exist');
+	assert.ok(fs.readFileSync(mirror).equals(fs.readFileSync(home)), 'byte-for-byte parity with project/.claude/secret-patterns.mjs');
+	const src = fs.readFileSync(mirror, 'utf8');
+	assert.doesNotMatch(src, /^\s*import\s/m, 'pure ESM, 0 imports');
+	const mod = await import(pathToFileURL(mirror).href);
+	assert.ok(Array.isArray(mod.SECRET_VALUE) && mod.SECRET_VALUE.length > 0);
+	assert.ok(mod.SECRET_FILE instanceof RegExp);
+	const curator = fs.readFileSync(MOD, 'utf8');
+	assert.doesNotMatch(curator, /process\.env/, 'Tier-0 gate: 0 env bypass');
+	assert.doesNotMatch(curator, /rollbackLatchPath:\s*['"]/, 'no agent-writable rollback latch');
+	assert.match(curator, /from '\.\/secret-patterns\.mjs'/, 'the curator reads the install-layout mirror');
+});

@@ -207,6 +207,67 @@ test('evaluateT2 and evaluateT3 enforce cluster counts, #95 b===0, banned tags, 
 	assert.ok(t3.rejected.some((r) => r.key === 'no-diff' && /diffTouchedFix/i.test(r.reason)));
 });
 
+// why: catches #172 Stage 1 regression: real recordMemMiss rows (no cue, no b) were all rejected by evaluateT2 (0/3)
+test('#172 S1 recordMemMiss rows lift evaluateT2 from 0/3 to 3/3 proposals, signed or unsigned', async () => {
+	const { evaluateT2 } = await loadBridge();
+	const core = await import(pathToFileURL(path.resolve('user/kit-tools/memory-core.mjs')).href);
+	for (const key of [null, crypto.randomBytes(32)]) {
+		const commonDir = makeDir();
+		for (const file of ['src/a.mjs', 'src/b.mjs', 'src/c.mjs']) {
+			for (let i = 0; i < 2; i += 1) core.recordMemMiss({ commonDir, key, sessionId: `s-${i}`, files: [file], stage: 'cli' });
+		}
+		const rows = fs.readFileSync(path.join(commonDir, 'kit-memory', 'mem-miss.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+		assert.equal(rows.length, 6);
+		const out = evaluateT2(rows);
+		assert.equal(out.proposals.length, 3, `3/3 proposals, got ${JSON.stringify(out.rejected)}`);
+		assert.equal(out.rejected.length, 0);
+		for (const p of out.proposals) {
+			assert.equal(p.b, 0);
+			assert.equal(p.ownerReviewRequired, true);
+			assert.equal(typeof p.cue, 'string');
+			assert.ok(p.cue.length > 0);
+		}
+	}
+});
+
+const sj = (...p) => p.join('');
+const B_AWS = sj('AKI', 'AIOSFODNN7EXAMPLE');
+const B_HDR = sj('authorization: ', 'bearer');
+const B_HDR_VAL = 'abcdEFGH12345678ijklMNOP';
+
+// why: catches #174 secrets reaching a P2 proposal file: single field, cross-field split, spaced split, or a key name (R1)
+test('#174 writeProposalSafe blocks single, split, spaced and serialized-key secrets with 0 B on disk and 0 echo', async () => {
+	const { createProposalWriter } = await loadBridge();
+	const common = makeDir();
+	const write = createProposalWriter(common);
+	const propDir = path.join(common, 'kit-memory', 'proposals');
+	const cases = [
+		['single', { id: 'p-1', cue: `Use ${B_AWS} here` }, B_AWS],
+		['split', { id: 'p-2', cue: `Use ${B_AWS.slice(0, 9)}`, note: `${B_AWS.slice(9)} here` }, B_AWS],
+		['spaced', { id: 'p-3', cue: B_HDR, note: B_HDR_VAL }, B_HDR_VAL],
+		['nested', { id: 'p-4', nested: { deep: [`x ${B_AWS}`] } }, B_AWS],
+		['key name (R1 serialized scan)', { id: 'p-5', [B_AWS]: 1 }, B_AWS],
+	];
+	for (const [name, payload, needle] of cases) {
+		let caught = null;
+		try {
+			write(`${name.replace(/[^a-z]/g, '')}.json`, payload);
+		} catch (err) {
+			caught = err;
+		}
+		assert.ok(caught, `${name} must be blocked`);
+		assert.equal(caught.exitCode, 2, name);
+		assert.equal(caught.hookFault, true, name);
+		assert.equal(caught.code, 'PROPOSAL_SECRET_DETECTED', name);
+		assert.match(caught.message, /secret_detected/, name);
+		assert.ok(!caught.message.includes(needle), `no echo in message for ${name}`);
+	}
+	const left = fs.existsSync(propDir) ? fs.readdirSync(propDir) : [];
+	assert.deepEqual(left, [], 'a blocked secret leaves 0 files and 0 temp files on disk');
+	// A clean proposal still writes.
+	assert.equal(write('clean.json', { id: 'p-ok', cue: 'Normalize CRLF', ownerReviewRequired: true }).ok, true);
+});
+
 // why: catches non-contiguous seq gaps, oversize rows, rollbackLatchPath, or HMAC tamper in bridge 10-run graduation gate
 test('recordBridgeRun and checkBridgeGraduation enforce signed contiguous monotonic seq 1..10 and <=400B ASCII', async () => {
 	const { recordBridgeRun, checkBridgeGraduation, BRIDGE_SHADOW_ID, SHADOW_ROW_MAX_BYTES } = await loadBridge();

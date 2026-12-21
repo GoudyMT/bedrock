@@ -302,3 +302,150 @@ test('loadShelf reads L1 from baseSha, ignoring a working-tree edit of memory-ba
 		(err) => err && err.exitCode === 2 && err.code === 'INVALID_BASE_SHA',
 	);
 });
+
+// why: catches #172 S1 recordMemMiss rows that evaluateT2 can never promote (no b:0, no cue) or that overflow 512 B
+test('#172 S1 recordMemMiss writes b:0 and a bounded cue, and stays a valid signed <=512 B outcome row at max field sizes', async () => {
+	const core = await loadCore();
+	const contracts = await loadContracts();
+	const commonDir = makeDir();
+	const key = crypto.randomBytes(32);
+
+	const plain = core.recordMemMiss({ commonDir, key: null, sessionId: 's1', files: ['src/a.mjs'], stage: 'cli' });
+	assert.equal(plain.row.b, 0);
+	assert.equal(typeof plain.row.cue, 'string');
+	assert.ok(plain.row.cue.length > 0 && plain.row.cue.includes('src/a.mjs'), 'default cue names the files with no card');
+
+	const explicit = core.recordMemMiss({ commonDir, key, sessionId: 's2', files: ['src/a.mjs'], cue: 'Normalize CRLF first', stage: 'cli' });
+	assert.equal(explicit.row.cue, 'Normalize CRLF first');
+	assert.equal(explicit.row.b, 0);
+	assert.equal(contracts.verifyMemoryRow(explicit.row, key), true);
+
+	// Worst case: 4 long paths, long session, long stage, long cue: the cue shrinks to fit, the call never throws.
+	const files = Array.from({ length: 4 }, (_, i) => `${'d'.repeat(20)}/${'f'.repeat(30)}${i}.mjs`);
+	const big = core.recordMemMiss({ commonDir, key, sessionId: 's'.repeat(80), files, cue: 'c'.repeat(300), stage: 'x'.repeat(40) });
+	assert.ok(Buffer.byteLength(JSON.stringify(big.row), 'utf8') <= contracts.MEMORY_OUTCOME_MAX_BYTES);
+	assert.equal(contracts.validateMemoryOutcomeRow(big.row).ok, true);
+	assert.equal(contracts.verifyMemoryRow(big.row, key), true);
+	assert.equal(big.row.b, 0);
+	assert.ok(big.row.cue === undefined || big.row.cue.length <= 80, 'the cue is dropped before the row can overflow');
+
+	// No files and no cue: still a valid row with b:0 and no invented cue.
+	const bare = core.recordMemMiss({ commonDir, key: null, sessionId: 's3', files: [] });
+	assert.equal(bare.row.b, 0);
+	assert.equal(bare.row.cue, undefined);
+});
+
+function nremCards() {
+	const mk = (id, cls, files) => ({ id, kind: 'trap', class: cls, cue: `Cue for ${id}`, files });
+	return [
+		mk('c-a', 'cls-x', ['src/one.mjs', 'src/two.mjs']),
+		mk('c-b', 'cls-y', ['src/two.mjs']),
+		mk('c-c', 'cls-x', ['src/two.mjs']), // same class as c-a: never paired with it
+		mk('c-d', 'cls-z', ['src/other.mjs']),
+		mk('c-e', 'cls-w', []),
+	];
+}
+
+// why: catches #172 S1 NREM pairing the wrong cards: same-class pairs, no shared file, duplicates, unstable order, no cap
+test('#172 S1 pairCrossClassCards pairs only different-class cards that share a file, deterministically and capped', async () => {
+	const core = await loadCore();
+	assert.equal(typeof core.pairCrossClassCards, 'function');
+	const pairs = core.pairCrossClassCards(nremCards());
+	assert.deepEqual(pairs.map((p) => [p.a, p.b]), [['c-a', 'c-b'], ['c-b', 'c-c']]);
+	for (const p of pairs) assert.deepEqual(p.files, ['src/two.mjs']);
+	assert.deepEqual(core.pairCrossClassCards([...nremCards()].reverse()), pairs, 'input order never changes the queue');
+	assert.deepEqual(core.pairCrossClassCards([]), []);
+	assert.deepEqual(core.pairCrossClassCards(null), []);
+
+	const many = Array.from({ length: 12 }, (_, i) => ({ id: `m-${String(i).padStart(2, '0')}`, kind: 'trap', class: `cls-${i}`, cue: 'x', files: ['src/same.mjs'] }));
+	assert.equal(core.pairCrossClassCards(many).length, 5, 'default cap is 5 edges per run');
+	assert.equal(core.pairCrossClassCards(many, { maxPairs: 2 }).length, 2);
+});
+
+// why: catches #172 S1 NREM running while killed, calling a model, or paying anything on an empty queue
+test('#172 S1 runNremStage1 checks isMemoryKilled first, skips the LLM at $0 on an empty queue, and never calls a model', async () => {
+	const core = await loadCore();
+	const kill = await import(pathToFileURL(path.resolve('user/kit-tools/memory-kill.mjs')).href);
+	assert.equal(typeof core.runNremStage1, 'function');
+	const dir = makeDir();
+	const killPath = path.join(dir, 'memory-kill.json');
+
+	// Not killed: pairs the cards it is given, 0 LLM calls, $0.
+	const live = core.runNremStage1({ cards: nremCards(), killOpts: { killPath, stopAt: dir } });
+	assert.equal(live.killed, false);
+	assert.equal(live.queue.length, 2);
+	assert.equal(live.llmCalls, 0);
+	assert.equal(live.costUsd, 0);
+	assert.equal(live.llmSkipped, false);
+
+	// Empty queue: skips the LLM and still costs $0.
+	const idle = core.runNremStage1({ cards: [{ id: 'solo', kind: 'trap', class: 'c', cue: 'x', files: ['a.mjs'] }], killOpts: { killPath, stopAt: dir } });
+	assert.deepEqual(idle.queue, []);
+	assert.equal(idle.llmSkipped, true);
+	assert.equal(idle.llmCalls, 0);
+	assert.equal(idle.costUsd, 0);
+
+	// Killed: returns before it touches the shelf (an invalid baseSha would throw if the shelf were loaded).
+	kill.writeKillState({ killPath, flag: '--hard', epoch: 1, reason: 'nrem drill', stopAt: dir });
+	const dead = core.runNremStage1({ repoRoot: dir, baseSha: 'not-a-sha', killOpts: { killPath, stopAt: dir } });
+	assert.equal(dead.killed, true);
+	assert.deepEqual(dead.queue, []);
+	assert.equal(dead.llmCalls, 0);
+
+	// A deleted kill file while killed fails closed (exit 2), never opens.
+	fs.unlinkSync(killPath);
+	assert.throws(
+		() => core.runNremStage1({ cards: nremCards(), killOpts: { killPath, stopAt: dir } }),
+		(err) => err && err.exitCode === 2 && err.hookFault === true && err.code === 'KILL_FILE_DELETED',
+	);
+
+	const src = fs.readFileSync(MOD, 'utf8');
+	assert.ok(!/\b(?:fetch|anthropic|openai)\b/i.test(src.replace(/\/\/.*$/gm, '')), 'memory-core makes 0 LLM or network calls');
+	assert.ok(!new RegExp(`node:${'sql'}ite`).test(src));
+});
+
+// why: catches #172 S1 NREM reading the working tree instead of the base commit shelf (L1/L2/L3 via loadShelf)
+test('#172 S1 runNremStage1 pairs cards loaded from the base-commit shelf', async () => {
+	const core = await loadCore();
+	const repo = makeDir();
+	git(repo, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(repo, 'docs', 'memory'), { recursive: true });
+	const cards = [
+		makeCard({ id: 'l2-a', class: 'cls-a', cue: 'Cue a', files: ['src/shared.mjs'], tags: ['t-a'], fps: ['fp:a'] }),
+		makeCard({ id: 'l2-b', class: 'cls-b', cue: 'Cue b', files: ['src/shared.mjs'], tags: ['t-b'], fps: ['fp:b'] }),
+		makeCard({ id: 'l2-c', class: 'cls-c', cue: 'Cue c', files: ['src/alone.mjs'], tags: ['t-c'], fps: ['fp:c'] }),
+	];
+	fs.writeFileSync(path.join(repo, 'docs', 'memory', 'cards.jsonl'), `${cards.map((c) => JSON.stringify(c)).join('\n')}\n`);
+	git(repo, 'add', '-A');
+	git(repo, 'commit', '-qm', 'seed');
+	const baseSha = git(repo, 'rev-parse', 'HEAD');
+	const commonDir = path.join(repo, '.git');
+	const killPath = path.join(repo, 'memory-kill.json');
+	const out = core.runNremStage1({ repoRoot: repo, commonDir, baseSha, key: null, killOpts: { killPath, stopAt: repo } });
+	assert.equal(out.killed, false);
+	assert.deepEqual(out.queue.map((p) => [p.a, p.b]), [['l2-a', 'l2-b']]);
+	assert.equal(out.costUsd, 0);
+});
+
+// why: catches #169 L2_OVERSIZE cliff regressions: a base cards.jsonl past 256 KB must fail closed, not load truncated
+test('#169 loadShelf fails closed with L2_OVERSIZE when the base-commit L2 blob passes the 256 KB cap', async () => {
+	const core = await loadCore();
+	const repo = makeDir();
+	git(repo, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(repo, 'docs', 'memory'), { recursive: true });
+	const rows = [];
+	let bytes = 0;
+	for (let i = 0; bytes <= core.L2_MAX_BYTES; i += 1) {
+		const line = JSON.stringify(makeCard({ id: `big-${i}`, class: `cls-${i}`, cue: `Cue ${i}`, note: 'n'.repeat(250) }));
+		rows.push(line);
+		bytes += Buffer.byteLength(line, 'utf8') + 1;
+	}
+	fs.writeFileSync(path.join(repo, 'docs', 'memory', 'cards.jsonl'), `${rows.join('\n')}\n`);
+	git(repo, 'add', '-A');
+	git(repo, 'commit', '-qm', 'seed');
+	const baseSha = git(repo, 'rev-parse', 'HEAD');
+	assert.throws(
+		() => core.loadShelf({ repoRoot: repo, commonDir: path.join(repo, '.git'), baseSha, key: null }),
+		(err) => err && err.exitCode === 2 && err.code === 'L2_OVERSIZE',
+	);
+});
