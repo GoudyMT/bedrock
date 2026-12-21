@@ -15,6 +15,7 @@ const SCORE_MOD = new URL('../scripts/recall-score.mjs', import.meta.url).href;
 
 // why: catches Stage-0 base+control pre-warm failing to reuse <=24h base cache (1/1 and 1/2 only, no 1/3) or leaking symlinks
 test('U10 Stage-0 base+control pre-warm reuses <=24h cache for 1/1 and 1/2 only and fails closed on symlink', async () => {
+  assert.ok(fs.existsSync(path.resolve('scripts/recall-orchestrate.mjs')), 'recall-orchestrate.mjs exists');
   const orch = await import(ORCH_MOD);
   const score = await import(SCORE_MOD);
   const commonDir = kitTemp.makeTemp('u10-stage0-');
@@ -94,6 +95,7 @@ test('U10 Stage-0 base+control pre-warm reuses <=24h cache for 1/1 and 1/2 only 
 
 // why: catches orchestrator allowing pass-side <5 run curtailment, running while trip latch is tripped, or emitting malformed shadow rows
 test('U10 orchestrateRecall enforces 5-run K198 bar, trip-latch block, gradedTreeHash CI overlap, and shadow row contract', async () => {
+  assert.ok(fs.existsSync(path.resolve('scripts/recall-orchestrate.mjs')), 'recall-orchestrate.mjs exists');
   const orch = await import(ORCH_MOD);
   const recall = await import(RECALL_MOD);
   const commonDir = kitTemp.makeTemp('u10-orch-');

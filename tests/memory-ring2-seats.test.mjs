@@ -108,6 +108,7 @@ test('S2 agent-model logs resolved model rather than null on warm-lane policy ho
 
 // why: catches agy-adapter cid normalization and ../ path traversal rejection
 test('agy-adapter rejects conversationId with path traversal', () => {
+	assert.equal(typeof agyAdapter.preToolUse, 'function');
 	const res = agyAdapter.preToolUse({
 		conversationId: '../../evil',
 		cwd: process.cwd(),
@@ -119,6 +120,7 @@ test('agy-adapter rejects conversationId with path traversal', () => {
 
 // why: catches S3 fence against direct writes to kit-events.jsonl, kit-agent-model.log, and kit-memory/*.jsonl
 test('S3 edit-fence and agy-adapter block writes to kit-events.jsonl, kit-agent-model.log, and kit-memory/*.jsonl', () => {
+	assert.equal(typeof agyAdapter.preToolUse, 'function');
 	const { dir } = makeMemoryRepo();
 	for (const rel of ['.git/kit-events.jsonl', '.git/kit-agent-model.log', '.git/kit-memory/curated-cards.jsonl']) {
 		const r = spawnSync(process.execPath, [EDIT_FENCE], {
@@ -149,6 +151,7 @@ test('P2 C1 kit.mjs isGuarded and ci-install-check GUARD_MATRIX protect .claude/
 
 // why: catches S3 shell fence against metacharacter boundary bypasses and F2 trust boundary on unmerged feature branches
 test('S3 agy-adapter blocks shell metacharacter redirects and Ring 2 never reads unmerged branch HEAD', () => {
+	assert.equal(typeof agyAdapter.preToolUse, 'function');
 	const { dir } = makeMemoryRepo();
 	const home = kitTemp.makeTemp('u5-r2-fix-');
 	const bypassCmds = [

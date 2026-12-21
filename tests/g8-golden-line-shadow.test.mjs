@@ -16,7 +16,7 @@ import {
 
 kitTemp.sessionRoot();
 
-// why: catches regression in g8-golden-line shadow basename matches registry contract in cache-keeper and warm
+// why: pin: g8-golden-line shadow basename matches registry contract in cache-keeper and warm
 test('g8-golden-line shadow basename matches registry contract in cache-keeper and warm', () => {
 	assert.equal(G8_GOLDEN_LINE_SHADOW_BASENAME, 'g8-golden-line-shadow.jsonl');
 	assert.equal(WARM_G8_BASENAME, 'g8-golden-line-shadow.jsonl');

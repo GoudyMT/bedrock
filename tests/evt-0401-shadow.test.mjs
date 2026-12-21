@@ -15,7 +15,7 @@ import {
 
 kitTemp.sessionRoot();
 
-// why: catches regression in evt-0401-warm-lane shadow basename matches registry contract in lane-ctl and warm
+// why: pin: evt-0401-warm-lane shadow basename matches registry contract in lane-ctl and warm
 test('evt-0401-warm-lane shadow basename matches registry contract in lane-ctl and warm', () => {
 	assert.equal(EVT_0401_SHADOW_BASENAME, 'evt-0401-warm-lane-shadow.jsonl');
 	assert.equal(WARM_EVT_0401_BASENAME, 'evt-0401-warm-lane-shadow.jsonl');

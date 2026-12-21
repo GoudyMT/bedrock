@@ -40,7 +40,7 @@ function makeCandidate(over = {}) {
 	};
 }
 
-// why: catches missing exports, banned LLM/sqlite/daemon imports, or non-deterministic curator logic
+// why: pin: memory-curator.mjs exports pure-Node Arm3 curator API with zero sqlite or LLM calls
 test('U2 memory-curator.mjs exports pure-Node $0 Arm3 curator API with zero sqlite or LLM calls', async () => {
 	const mod = await loadCurator();
 	for (const fn of [

@@ -10,7 +10,8 @@ kitTemp.sessionRoot();
 const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
 
-// why: catches regression in ci-push-guard shadow mode warns without blocking while enforce mode blocks running checks
+// why: guard proof: ci-push-guard shadow mode warns without blocking while enforce mode blocks running checks
+// planted: {"file": "project/.claude/ci-push-guard.mjs", "was": "if (held) return mode === 'shadow' ? out(true, true, `shadow: ${held}`) : out(false, false, held);", "to": "if (held) return out(true, false, held);"}
 test('ci-push-guard shadow mode warns without blocking while enforce mode blocks running checks', () => {
 	const gh = (args) => {
 		if (args[0] === 'pr') {
@@ -105,6 +106,8 @@ test('evaluatePushGuard verdicts feed the shadow row: shadow warns and allows, e
 	assert.deepEqual([aiOwnerPush.allow, aiOwnerPush.agentBypassBlocked], [false, true], 'an AI shell never uses the owner bypass, even in shadow');
 
 	// The emitted row mirrors the verdict, as the hook maps it.
+	assert.equal(typeof ciPushGuard.CI_PUSH_GUARD_SHADOW_BASENAME, 'string');
+	assert.equal(typeof ciPushGuard.emitCiPushGuardShadow, 'function');
 	const dir = kitTemp.makeTemp('ci-push-seam-');
 	const logFile = path.join(dir, ciPushGuard.CI_PUSH_GUARD_SHADOW_BASENAME);
 	const emitted = ciPushGuard.emitCiPushGuardShadow({

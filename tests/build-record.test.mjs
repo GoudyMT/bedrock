@@ -1140,6 +1140,7 @@ test('U1 Intake #50 choice B: rec.visuals.itemIds binds a folded multi-image gal
 //   release: { brand, headline, visualCaption, items: [string], safety }
 //   metric lines carry no ASCII bars; the PR H1 of a dual body is "## <buildTitle> (v<version>)"
 test('U6: PR Body v4, Release Notes v2, EVT-0335 title-first & explicit brand', async (t) => {
+	assert.equal(JSON.parse(fs.readFileSync(path.resolve('kit.config.json'), 'utf8')).cardFormat, 'dual', 'kit.config.json uses cardFormat "dual" for PR Body v4');
 	assert.match(fs.readFileSync(path.resolve('scripts/build-record.mjs'), 'utf8'), /export function buildTitleFaults/);
 	const br = await import('../scripts/build-record.mjs');
 	assert.equal(br.barOf, undefined, 'barOf removed in EVT-0452');

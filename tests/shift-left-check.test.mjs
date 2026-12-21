@@ -6,7 +6,7 @@ import kitTemp from '../project/.claude/kit-temp.cjs';
 
 kitTemp.sessionRoot();
 
-// why: catches regression in rules/cues.json includes correction-loop cue with verbatim quotes from rules/kit-standards.md
+// why: doc claim: rules/cues.json includes correction-loop cue with verbatim quotes from rules/kit-standards.md
 test('rules/cues.json includes correction-loop cue with verbatim quotes from rules/kit-standards.md', () => {
 	const cues = JSON.parse(fs.readFileSync(path.resolve('rules/cues.json'), 'utf8'));
 	const standards = fs.readFileSync(path.resolve('rules/kit-standards.md'), 'utf8');
@@ -27,6 +27,7 @@ test('rules/cues.json includes correction-loop cue with verbatim quotes from rul
 
 // why: catches regression in shift-left-check achieves 16/16 TP, 0/20 FP, and 6/6 hostile rejections
 test('shift-left-check achieves 16/16 TP, 0/20 FP, and 6/6 hostile rejections', async () => {
+	assert.ok(fs.existsSync(path.resolve('user/kit-tools/shift-left-check.mjs')), 'shift-left-check.mjs exists');
 	const mod = await import('../user/kit-tools/shift-left-check.mjs');
 	const positives = [
 		'shift left: always run unit tests before commit',
@@ -96,6 +97,7 @@ test('shift-left-check achieves 16/16 TP, 0/20 FP, and 6/6 hostile rejections', 
 
 // why: catches regression in shift-left-check routes 4-tier ladder, dedupes, escalates 2nd slips, and never auto-edits rules
 test('shift-left-check routes 4-tier ladder, dedupes, escalates 2nd slips, and never auto-edits rules', async () => {
+	assert.ok(fs.existsSync(path.resolve('user/kit-tools/shift-left-check.mjs')), 'shift-left-check.mjs exists');
 	const mod = await import('../user/kit-tools/shift-left-check.mjs');
 	const t1 = mod.checkShiftLeft('shift left [personal] replies -> keep under 25 words');
 	assert.equal(t1.tier, 1);
@@ -126,6 +128,7 @@ test('shift-left-check routes 4-tier ladder, dedupes, escalates 2nd slips, and n
 
 // why: catches regression in shift-left-check honors shiftLeft.mode off rollback and writes safe shadow rows
 test('shift-left-check honors shiftLeft.mode off rollback and writes safe shadow rows', async () => {
+	assert.ok(fs.existsSync(path.resolve('user/kit-tools/shift-left-check.mjs')), 'shift-left-check.mjs exists');
 	const mod = await import('../user/kit-tools/shift-left-check.mjs');
 	const dir = kitTemp.makeTemp('shift-left-off-');
 	fs.writeFileSync(path.join(dir, 'kit.config.json'), JSON.stringify({ shiftLeft: { mode: 'off' } }));

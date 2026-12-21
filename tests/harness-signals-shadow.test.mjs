@@ -14,7 +14,7 @@ const callCap = require('../user/kit-hooks/call-cap.cjs');
 
 kitTemp.sessionRoot();
 
-// why: catches regression in harness-signals shadow basename matches registry contract in both worker and call-cap
+// why: pin: harness-signals shadow basename matches registry contract in both worker and call-cap
 test('harness-signals shadow basename matches registry contract in both worker and call-cap', () => {
 	assert.equal(HARNESS_SIGNALS_SHADOW_BASENAME, 'harness-signals-shadow.jsonl');
 	assert.equal(callCap.HARNESS_SIGNALS_SHADOW_BASENAME, 'harness-signals-shadow.jsonl');

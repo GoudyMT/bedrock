@@ -311,7 +311,7 @@ test('pr-body-audit optical lens passes a clean enforce body, warns in shadow by
 	assert.match(encodedRow.out, /never \[CP\]/);
 });
 
-// why: catches regression in pr-body SKILL.md stays under 14000 bytes and documents Dual Card v4 and PR Optical Lens
+// why: doc claim: pr-body SKILL.md stays under 14000 bytes and documents Dual Card v4 and PR Optical Lens
 test('pr-body SKILL.md stays under 14000 bytes and documents Dual Card v4 and PR Optical Lens', () => {
 	const skill = fs.readFileSync(path.resolve('user/skills/pr-body/SKILL.md'), 'utf8');
 	assert.ok(Buffer.byteLength(skill, 'utf8') < 14000, 'pr-body SKILL.md under 14000 B');
