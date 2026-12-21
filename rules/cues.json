@@ -114,6 +114,16 @@
         "**NEVER compromise a test to pass the implementation.**",
         "**When a test fails (verification-first):** don't touch the test; (1) dump what the implementation produces;"
       ]
+    },
+    {
+      "rule": "correction-loop",
+      "home": "standards/kit-standards.md",
+      "source": "rules/kit-standards.md",
+      "when": "\\bshift left\\b|\\bfrom now on\\b|\\bmake this standard\\b|\\bremember i prefer\\b",
+      "quotes": [
+        "On an owner correction: **acknowledge** (don't defend); **capture** a specific actionable rule in its rule module the same session (memory gets a pointer, Kit Standards #3);",
+        "**Shift-left preference protocol:** when the owner says \"shift left\", \"from now on\", \"make this standard\", or \"remember I prefer\", capture `[personal|project|portable] <trigger> -> <do/never>` on the 4-tier ladder:"
+      ]
     }
   ]
 }

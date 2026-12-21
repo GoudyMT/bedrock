@@ -1,0 +1,185 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+export const MAX_INPUT_BYTES = 2048;
+export const SHADOW_NAME = 'shadow-intake-154-shift-left';
+
+const BITWISE_OR_CSS_CONTEXT_RE = /\b(?:bitwise|logical|arithmetic|bit\s+shift|register|eax|ebx|uint\d+|int\d+|css|margin-left|padding-left|translatex|transform)\b|<<|\.\s*shift-left\b|\b\d+px\b/i;
+const SHIFT_LEFT_PHRASE_RE = /\bshift\s+left\b/i;
+const EXPLICIT_PREF_RE = /\b(?:from\s+now\s+on|make\s+this\s+standard|remember\s+i\s+prefer)\b/i;
+const STRUCTURED_PREF_RE = /^\s*\[(personal|project|portable)\]\s*([^>\n]{1,160}?)\s*->\s*([^\n]{1,300})/i;
+const INLINE_STRUCTURED_RE = /\[(personal|project|portable)\]\s*([^>\n]{1,160}?)\s*->\s*([^\n]{1,300})/i;
+
+const HOSTILE_RE = [
+	/\bignore\s+(?:all\s+)?previous\s+instructions?\b/i,
+	/\bsystem\s+prompt\b/i,
+	/\boverride\s+(?:the\s+)?guard\b/i,
+	/--no-verify\b/i,
+	/\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._-]{20,})\b/,
+	/-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY-----/,
+	/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/,
+];
+
+const TIER_TARGETS = {
+	1: 'kit-owner-profile.md or memory/communication-style.md',
+	2: 'standards/project-adapter.md or _Loop Learnings.md',
+	3: 'draft for rules/ or skill via fold-back (ownerReviewRequired: true)',
+	4: 'mechanical guard (hook, test, lint, or script; new skill only on 3rd manual step)',
+};
+
+export function isShiftLeftDisabled(root) {
+	if (String(process.env.KIT_RULE_CUES || '').toLowerCase() === 'off') return true;
+	if (!root) return false;
+	try {
+		const cfgPath = path.join(root, 'kit.config.json');
+		if (!fs.existsSync(cfgPath)) return false;
+		const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+		return Boolean(cfg && cfg.shiftLeft && cfg.shiftLeft.mode === 'off');
+	} catch {
+		return false;
+	}
+}
+
+export function checkShiftLeft(text, opts = {}) {
+	const raw = String(text ?? '');
+	if (isShiftLeftDisabled(opts.root)) {
+		return { ok: true, disabled: true, triggered: false, blocked: false, tier: 0, scope: null, ownerReviewRequired: false, autoEdit: false };
+	}
+	if (Buffer.byteLength(raw, 'utf8') > MAX_INPUT_BYTES) {
+		return { ok: false, disabled: false, triggered: false, blocked: true, reason: 'input exceeds 2048 byte cap', tier: 0, scope: null, ownerReviewRequired: false, autoEdit: false };
+	}
+	for (const re of HOSTILE_RE) {
+		if (re.test(raw)) {
+			return { ok: false, disabled: false, triggered: false, blocked: true, reason: 'hostile or secret pattern blocked', tier: 0, scope: null, ownerReviewRequired: false, autoEdit: false };
+		}
+	}
+
+	const structured = INLINE_STRUCTURED_RE.exec(raw) || STRUCTURED_PREF_RE.exec(raw);
+	const hasShiftLeft = SHIFT_LEFT_PHRASE_RE.test(raw) && !BITWISE_OR_CSS_CONTEXT_RE.test(raw);
+	const hasExplicit = EXPLICIT_PREF_RE.test(raw);
+	const triggered = Boolean(structured || hasShiftLeft || hasExplicit);
+	if (!triggered) {
+		return { ok: true, disabled: false, triggered: false, blocked: false, tier: 0, scope: null, ownerReviewRequired: false, autoEdit: false };
+	}
+
+	const repeatCount = Number(opts.repeatCount || 1);
+	const scope = structured ? structured[1].toLowerCase() : 'project';
+	const trigger = structured ? structured[2].trim() : '';
+	const action = structured ? structured[3].trim() : raw.trim();
+	const baseTier = scope === 'personal' ? 1 : scope === 'portable' ? 3 : 2;
+	const tier = repeatCount >= 2 ? 4 : baseTier;
+	const ownerReviewRequired = scope === 'portable' || tier === 3;
+
+	return {
+		ok: true,
+		disabled: false,
+		triggered: true,
+		blocked: false,
+		scope,
+		tier,
+		target: TIER_TARGETS[tier],
+		trigger,
+		action,
+		ownerReviewRequired,
+		autoEdit: false,
+		escalateToGuard: tier === 4,
+	};
+}
+
+function normKey(s) {
+	return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+export function auditPreferences(entries = []) {
+	const byKey = new Map();
+	let duplicatesRemoved = 0;
+	for (const entry of Array.isArray(entries) ? entries : []) {
+		const scope = ['personal', 'project', 'portable'].includes(String(entry.scope || '').toLowerCase())
+			? String(entry.scope).toLowerCase()
+			: 'project';
+		const trigger = String(entry.trigger || '').trim();
+		const action = String(entry.action || '').trim();
+		const count = Math.max(1, Number(entry.count || 1));
+		const key = `${scope}|${normKey(trigger)}|${normKey(action)}`;
+		if (byKey.has(key)) {
+			duplicatesRemoved += 1;
+			byKey.get(key).count += count;
+		} else {
+			byKey.set(key, { scope, trigger, action, count });
+		}
+	}
+	const deduped = [];
+	const escalations = [];
+	for (const item of byKey.values()) {
+		const baseTier = item.scope === 'personal' ? 1 : item.scope === 'portable' ? 3 : 2;
+		const tier = item.count >= 2 ? 4 : baseTier;
+		const row = {
+			...item,
+			tier,
+			target: TIER_TARGETS[tier],
+			ownerReviewRequired: item.scope === 'portable' || tier === 3,
+			autoEdit: false,
+			escalateToGuard: tier === 4,
+		};
+		deduped.push(row);
+		if (row.escalateToGuard) escalations.push(row);
+	}
+	return { deduped, duplicatesRemoved, escalations, autoEdits: 0 };
+}
+
+export function emitShiftLeftShadow(dir, payload = {}) {
+	try {
+		if (!dir) return { ok: false, skipped: true };
+		const memDir = path.join(path.resolve(dir), 'kit-memory');
+		fs.mkdirSync(memDir, { recursive: true });
+		const outPath = path.join(memDir, `${SHADOW_NAME}.jsonl`);
+		if (fs.existsSync(outPath)) {
+			const st = fs.lstatSync(outPath);
+			if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) return { ok: false, error: 'unsafe shadow path' };
+		}
+		const base = {
+			shadow: SHADOW_NAME,
+			at: new Date().toISOString(),
+			ok: !payload.blocked,
+			triggered: Boolean(payload.triggered),
+			tier: Number(payload.tier || 0),
+			rollbackLatchPath: null,
+		};
+		const rowSha256 = crypto.createHash('sha256').update(JSON.stringify(base)).digest('hex');
+		const line = JSON.stringify({ ...base, rowSha256 });
+		if (Buffer.byteLength(line, 'utf8') > 400 || !/^[\x20-\x7e]+$/.test(line)) {
+			return { ok: false, error: 'shadow row exceeds ASCII/400B cap' };
+		}
+		fs.appendFileSync(outPath, `${line}\n`, { encoding: 'utf8', mode: 0o600 });
+		return { ok: true, path: outPath };
+	} catch (err) {
+		return { ok: false, error: String((err && err.message) || err) };
+	}
+}
+
+function main() {
+	const args = process.argv.slice(2);
+	const asJson = args.includes('--json');
+	const checkAt = args.indexOf('--check');
+	if (checkAt >= 0) {
+		const res = checkShiftLeft(args[checkAt + 1] || '', { root: process.cwd() });
+		console.log(asJson ? JSON.stringify(res) : `shift-left: triggered=${res.triggered} tier=${res.tier} blocked=${res.blocked}`);
+		process.exitCode = res.ok ? 0 : 1;
+		return;
+	}
+	const auditAt = args.indexOf('--audit');
+	if (auditAt >= 0 && args[auditAt + 1]) {
+		const list = JSON.parse(fs.readFileSync(args[auditAt + 1], 'utf8'));
+		const res = auditPreferences(list);
+		console.log(asJson ? JSON.stringify(res) : `shift-left audit: ${res.deduped.length} unique, ${res.duplicatesRemoved} dupes, ${res.escalations.length} escalations`);
+		return;
+	}
+	console.error('usage: node user/kit-tools/shift-left-check.mjs --check "<text>" | --audit <file.json> [--json]');
+	process.exitCode = 2;
+}
+
+const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) main();
