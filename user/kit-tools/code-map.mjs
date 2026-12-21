@@ -1280,7 +1280,7 @@ export function parseFile(relPath, src, repoFilesSet = new Set()) {
 // ============================================================================
 
 function runGit(cwd, args, opts = {}) {
-	const r = spawnSync('git', args, {
+	const r = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false', ...args], {
 		cwd,
 		encoding: opts.buffer ? null : 'utf8',
 		maxBuffer: 16 * 1024 * 1024,
@@ -1623,41 +1623,61 @@ export function buildCodeMap(rootDir, opts = {}) {
 			cacheStats.packPath = cacheRes.packPath;
 		}
 
-		// List tracked code files at HEAD
-		const headListOut = runGit(gitInfo.repoRoot, ['ls-tree', '-r', '--name-only', 'HEAD']) || '';
-		const headFiles = headListOut
-			.split(/\r?\n/)
-			.filter((f) => f && CODE_EXTS.has(path.posix.extname(f)) && !SECRET_FILE.test(f));
+		// List tracked code files and their HEAD blob SHAs (NUL-delimited for non-ASCII safety)
+		const headTreeOut = runGit(gitInfo.repoRoot, ['ls-tree', '-r', '-z', 'HEAD']) || '';
+		const headFiles = [];
+		const headBlobShas = new Map();
+		for (const rec of headTreeOut.split('\0')) {
+			if (!rec) continue;
+			const tab = rec.indexOf('\t');
+			if (tab === -1) continue;
+			const meta = rec.slice(0, tab).split(' ');
+			const blobSha = meta[2] || null;
+			const rel = rec.slice(tab + 1);
+			if (!rel || !CODE_EXTS.has(path.posix.extname(rel)) || SECRET_FILE.test(rel)) continue;
+			headFiles.push(rel);
+			if (blobSha) headBlobShas.set(rel, blobSha);
+		}
 
-		// List untracked code files
-		const untrackedOut = runGit(gitInfo.repoRoot, ['ls-files', '--others', '--exclude-standard']) || '';
+		// List untracked code files (NUL-delimited)
+		const untrackedOut = runGit(gitInfo.repoRoot, ['ls-files', '--others', '--exclude-standard', '-z']) || '';
 		const untrackedFiles = untrackedOut
-			.split(/\r?\n/)
+			.split('\0')
 			.filter((f) => f && CODE_EXTS.has(path.posix.extname(f)) && !SECRET_FILE.test(f));
 
 		const allRepoFiles = new Set([...headFiles, ...untrackedFiles]);
 		const indexMap = readGitIndex(gitInfo.gitDir);
 
-		// Determine modified files vs HEAD via git status --porcelain or index stat
+		// Determine modified files vs HEAD via git status --porcelain -z -uno
 		const dirtySet = new Set();
-		const statusOut = runGit(gitInfo.repoRoot, ['status', '--porcelain', '-uno']) || '';
-		for (const line of statusOut.split(/\r?\n/)) {
-			if (line.length < 4) continue;
-			let rel = line.slice(3).trim();
-			if (rel.includes(' -> ')) rel = rel.split(' -> ').pop();
-			if (rel.startsWith('"') && rel.endsWith('"')) rel = rel.slice(1, -1);
-			dirtySet.add(rel);
+		const statusOut = runGit(gitInfo.repoRoot, ['status', '--porcelain', '-z', '-uno']) || '';
+		const statusTokens = statusOut.split('\0');
+		for (let i = 0; i < statusTokens.length; i++) {
+			const tok = statusTokens[i];
+			if (tok.length < 4) continue;
+			const xy = tok.slice(0, 2);
+			const rel = tok.slice(3);
+			if (rel) dirtySet.add(rel);
+			if (xy[0] === 'R' || xy[0] === 'C' || xy[1] === 'R' || xy[1] === 'C') {
+				i++; // skip orig path token in -z porcelain format
+			}
 		}
 
 		const cleanShards = cacheRes.status === 'hit' ? { ...cacheRes.shards } : {};
 		let needWritePack = cacheRes.status !== 'hit' && !cacheRes.dirUnsafe;
 
 		for (const rel of headFiles) {
-			const cached = cleanShards[rel];
+			const expectedBlobSha = headBlobShas.get(rel) || null;
+			let cached = cleanShards[rel] || null;
+			if (cached && cached.blobSha && expectedBlobSha && cached.blobSha !== expectedBlobSha) {
+				cached = null;
+				delete cleanShards[rel];
+				needWritePack = !cacheRes.dirUnsafe;
+			}
 			const isDirty = dirtySet.has(rel);
 
 			// Clean-HEAD shard
-			let cleanShard = cached || null;
+			let cleanShard = cached;
 			if (!cleanShard) {
 				if (!isDirty) {
 					const st = safeStat(gitInfo.repoRoot, rel);
