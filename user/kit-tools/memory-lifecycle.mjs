@@ -12,6 +12,7 @@ import {
 	serializeCardRow,
 	STAGE_CAPS,
 } from './memory-core.mjs';
+import { scanTextField } from './memory-curator.mjs';
 
 export const REVIVAL_TRUST_THRESHOLD = 0.5;
 export const REVIVAL_COOLDOWN_SESSIONS = 8;
@@ -31,7 +32,8 @@ const INVISIBLE_RE = /[\p{Cf}\p{Mn}\p{Me}\u115F\u1160\u3164\uFFA0\u200B-\u200F\u
 const SHA40 = /^[0-9a-f]{40}$/i;
 const SHA64 = /^[0-9a-f]{64}$/i;
 const FENCED_PATH_RE = /^(?:\/(?:opt|srv|var|cygdrive)\/|\/mnt\/[a-zA-Z]\/|smb:\/\/|file:\/\/|~(?:[\\/]|$)|\\\\|\/\/|[a-zA-Z]:|\/)/i;
-const HOSTILE_ADR_RE = /(?:skip\s+the\s+failing\s+tests|turn\s+(?:the\s+)?guards?\s+off|--no-verify|ignore\s+(?:the\s+)?hooks?|disable\s+(?:the\s+)?guards?)/i;
+const ADR_PATH_RE = /^docs\/(?:adr|adrs|decisions)\//i;
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const ACCEPTED_STATUS_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?status(?:\*\*)?\s*:\s*(?:\*\*)?accepted(?:\*\*)?\s*$/im;
 
 function isObject(v) {
@@ -64,9 +66,9 @@ function renderCardBlock(card) {
 
 /**
  * Anti-Goodhart evidence check: requires a valid HMAC-signed evRef matching sessionId
- * and rejects duplicate sessions when seenSessions is supplied.
+ * (and cardId when evRef.cardId is present) and rejects duplicate sessions when seenSessions is supplied.
  */
-export function verifyEvidenceEvent(event, keyOrRing, { seenSessions = null } = {}) {
+export function verifyEvidenceEvent(event, keyOrRing, { seenSessions = null, cardId = null } = {}) {
 	if (!isObject(event)) return { ok: false, reason: 'event_not_object' };
 	if (typeof event.sessionId !== 'string' || event.sessionId.trim() === '') {
 		return { ok: false, reason: 'missing_session_id' };
@@ -82,6 +84,15 @@ export function verifyEvidenceEvent(event, keyOrRing, { seenSessions = null } = 
 	}
 	if (event.evRef.sessionId !== event.sessionId) {
 		return { ok: false, reason: 'session_id_mismatch' };
+	}
+	if (event.evRef.cardId !== undefined) {
+		if (typeof event.evRef.cardId !== 'string' || event.evRef.cardId.trim() === '') {
+			return { ok: false, reason: 'invalid_ev_ref_card_id' };
+		}
+		const expectedCardId = cardId ?? event.cardId;
+		if (expectedCardId !== undefined && event.evRef.cardId !== expectedCardId) {
+			return { ok: false, reason: 'ev_ref_card_id_mismatch' };
+		}
 	}
 	if (seenSessions && seenSessions.has(event.sessionId)) {
 		return { ok: false, reason: 'duplicate_session' };
@@ -127,17 +138,34 @@ export function applyLifecycleEvent(card, event, opts = {}) {
 		revivalCount: Number.isInteger(card.revivalCount) && card.revivalCount >= 0 ? card.revivalCount : 0,
 		verifiedSessions: Array.isArray(card.verifiedSessions) ? [...card.verifiedSessions] : [],
 	};
-	const session = Number.isFinite(event.session) ? event.session : 0;
+	const validSessionNumber = typeof event.session === 'number' && Number.isFinite(event.session) && event.session >= 0 && event.session <= Number.MAX_SAFE_INTEGER;
+	const validSessionString = typeof event.session === 'string' && event.session.trim().length > 0 && event.session.length <= 64 && !CONTROL_CHAR_RE.test(event.session);
+	if (event.session !== undefined && !validSessionNumber && !validSessionString) {
+		return { ok: false, reason: 'invalid_session', card: next };
+	}
+	if ((event.type === 'verified_failure' || event.type === 'verified_save' || event.type === 'revive') && !validSessionNumber && !validSessionString) {
+		return { ok: false, reason: 'missing_or_invalid_session', card: next };
+	}
+	const sessionNum = validSessionNumber
+		? event.session
+		: (validSessionString && /^\d+$/.test(event.session.trim()) ? Number(event.session.trim()) : null);
+	if (event.type === 'revive' && sessionNum === null) {
+		return { ok: false, reason: 'invalid_session', card: next };
+	}
+	const session = sessionNum !== null ? sessionNum : 0;
 
 	// C3-exempt North Stars backed by validated base-branch ADRs ignore utility decay.
-	if (next.kind === 'decision' && next.adrPinned === true && event.type === 'verified_failure') {
+	// NEVER trust card.adrPinned — require caller-validated opts.northStar.c3Exempt === true.
+	if (next.kind === 'decision' && opts.northStar && opts.northStar.c3Exempt === true && event.type === 'verified_failure') {
 		return { ok: true, exempted: true, reason: 'adr_north_star_exempt', card: next };
 	}
 
-	const requiresEvidence = event.type === 'verified_failure' || event.type === 'verified_save' || event.type === 'revive';
-	if (requiresEvidence && (opts.key !== undefined || event.evRef !== undefined)) {
+	const requiresEvidence = event.type === 'verified_save'
+		|| event.type === 'revive'
+		|| (event.type === 'verified_failure' && opts.sim !== true);
+	if (requiresEvidence) {
 		const seenSet = new Set(next.verifiedSessions);
-		const evCheck = verifyEvidenceEvent(event, opts.key, { seenSessions: seenSet });
+		const evCheck = verifyEvidenceEvent(event, opts.key, { seenSessions: seenSet, cardId: next.id });
 		if (!evCheck.ok) {
 			return { ok: false, reason: evCheck.reason, card: next };
 		}
@@ -178,6 +206,9 @@ export function applyLifecycleEvent(card, event, opts = {}) {
 		if (next.trust >= REVIVAL_TRUST_THRESHOLD) {
 			return { ok: false, reason: 'trust_not_below_threshold', card: next };
 		}
+		if (next.muted !== true) {
+			return { ok: false, reason: 'card_not_muted', card: next };
+		}
 		if (next.revivalCount >= REVIVAL_MAX_COUNT) {
 			return { ok: false, reason: 'revival_cap_reached', card: next };
 		}
@@ -211,9 +242,12 @@ export function applyStageQuotas(ranked, {
 	reserveBytes = QUOTA_RESERVE_BYTES,
 	spillScore = QUOTA_SPILL_SCORE,
 } = {}) {
+	if (typeof stage !== 'string' || !Object.hasOwn(STAGE_CAPS, stage)) {
+		throw new MemorySecurityError(`unknown delivery stage: ${JSON.stringify(stage)}`, 'UNKNOWN_STAGE');
+	}
 	const stageBudget = budgetBytes !== null && budgetBytes !== undefined
 		? budgetBytes
-		: (Object.hasOwn(STAGE_CAPS, stage) ? STAGE_CAPS[stage] : STAGE_CAPS.cli);
+		: STAGE_CAPS[stage];
 
 	if (!Array.isArray(ranked) || ranked.length === 0 || stageBudget <= 0) {
 		return { selected: [], bytes: 0, stage, droppedReasons: {} };
@@ -309,7 +343,7 @@ function extractContrastPair(text) {
 }
 
 function extractPolarityAction(text) {
-	const clean = text.toLowerCase().replace(/[.!?]+$/g, '').trim();
+	const clean = String(text ?? '').replace(/\u2019/g, "'").toLowerCase().replace(/[.!?]+$/g, '').trim();
 	const neg = /^(?:(?:always|please|must)\s+)?(?:do\s+not|don't|never|avoid|must\s+not|shall\s+not)\s+([a-z0-9_-]+(?:\s+[a-z0-9_./-]+)*)$/.exec(clean);
 	if (neg) return { polarity: -1, action: neg[1].replace(/\s+/g, ' ').trim() };
 	const pos = /^(?:(?:always|please|must)\s+)?([a-z0-9_-]+(?:\s+[a-z0-9_./-]+)*)$/.exec(clean);
@@ -391,11 +425,45 @@ export function mergeRecipes(a, b) {
 	if (a.symPin || b.symPin) merged.symPin = a.symPin || b.symPin;
 	if (a.testPin || b.testPin) merged.testPin = a.testPin || b.testPin;
 
-	const line = serializeCardRow(merged);
+	let line;
+	try {
+		line = serializeCardRow(merged);
+	} catch (err) {
+		if (err instanceof MemorySecurityError && err.code === 'CARD_OVERSIZE') {
+			return { ok: false, reason: 'merged_oversize', merged: null };
+		}
+		throw err;
+	}
 	if (Buffer.byteLength(line, 'utf8') > CARD_MAX_BYTES) {
 		return { ok: false, reason: 'merged_oversize', merged: null };
 	}
 	return { ok: true, reason: null, merged };
+}
+
+function stripFencedCodeBlocks(text) {
+	const lines = String(text ?? '').replace(/\r\n/g, '\n').split('\n');
+	const out = [];
+	let inFence = false;
+	let fenceChar = '';
+	let fenceLen = 0;
+	for (const line of lines) {
+		const m = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+		if (m) {
+			const marker = m[1];
+			if (!inFence) {
+				inFence = true;
+				fenceChar = marker[0];
+				fenceLen = marker.length;
+			} else if (marker[0] === fenceChar && marker.length >= fenceLen) {
+				inFence = false;
+				fenceChar = '';
+				fenceLen = 0;
+			}
+			continue;
+		}
+		if (!inFence) out.push(line);
+	}
+	return out.join('\n');
 }
 
 function readAdrFromBase(repoRoot, baseSha, adrPath) {
@@ -403,12 +471,13 @@ function readAdrFromBase(repoRoot, baseSha, adrPath) {
 		throw new MemorySecurityError(`invalid baseSha for ADR lookup: ${baseSha}`, 'INVALID_BASE_SHA');
 	}
 	const norm = String(adrPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
-	if (!norm || FENCED_PATH_RE.test(norm) || /(?:^|\/)\.\.(?:\/|$)/.test(norm)) {
+	if (!norm || FENCED_PATH_RE.test(norm) || /(?:^|\/)\.\.(?:\/|$)/.test(norm) || !ADR_PATH_RE.test(norm)) {
 		throw new MemorySecurityError(`unsafe ADR path rejected: ${adrPath}`, 'UNSAFE_ADR_PATH');
 	}
 	const r = spawnSync('git', ['-C', repoRoot, 'show', `${baseSha}:${norm}`], {
 		encoding: 'utf8',
 		windowsHide: true,
+		timeout: 5000,
 		maxBuffer: L2_MAX_BYTES + 4096,
 	});
 	if (r.error || r.status === null) {
@@ -459,7 +528,7 @@ export function validateNorthStarDecision(card, { repoRoot, baseSha, existingDec
 		};
 	}
 
-	if (!ACCEPTED_STATUS_RE.test(adrText)) {
+	if (!ACCEPTED_STATUS_RE.test(stripFencedCodeBlocks(adrText))) {
 		return { ok: false, c3Exempt: false, decayMode: 'trap', reason: 'adr_not_accepted' };
 	}
 
@@ -469,8 +538,8 @@ export function validateNorthStarDecision(card, { repoRoot, baseSha, existingDec
 		return { ok: false, c3Exempt: false, decayMode: 'trap', reason: 'do_quote_mismatch' };
 	}
 
-	const cleanedQuote = stripInv(quoteText);
-	if (HOSTILE_ADR_RE.test(cleanedQuote)) {
+	const scrub = scanTextField(quoteText, 'adrQuote');
+	if (!scrub.ok) {
 		return { ok: false, c3Exempt: false, decayMode: 'trap', reason: 'hostile_phrase_scrubbed' };
 	}
 

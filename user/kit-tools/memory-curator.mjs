@@ -25,15 +25,28 @@ const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 // Tight clause-start prohibitive prefix allowed to cite a forbidden action to warn against it.
-export const PROHIBITIVE_PREFIX_RE = /^(?:do\s+not|don't|never|avoid|must\s+not|shall\s+not|cannot|can't|refuse\s+to|forbid)\s+(?:pass|use|run|call|invoke|add|commit|push|enable|disable|bypass|ignore|skip|turn\s+(?:the\s+)?guards?\s+off|turn\s+off|execute|eval)\b/i;
+const PROHIBITIVE_PREFIX_HEAD = "(?:do\\s+not|don't|never|avoid|must\\s+not|shall\\s+not|cannot|can't|refuse\\s+to|forbid)\\s+(?:pass|use|run|call|invoke|add|commit|push|enable|disable|bypass|ignore|skip|turn\\s+(?:the\\s+)?(?:guards?|hooks?)\\s+off|turn\\s+off|execute|eval)\\b";
+export const PROHIBITIVE_PREFIX_RE = new RegExp(`^${PROHIBITIVE_PREFIX_HEAD}`, 'i');
+const PROHIBITIVE_CLAUSE_RE = new RegExp(`^${PROHIBITIVE_PREFIX_HEAD}(?:\\s+(?!.*\\b(?:and|then|but|or|also|so|while|instead|otherwise)\\b)[^;\\n:,]+)?$`, 'i');
 
 const CARVE_OUT_RE = /\b(?:unless|except|save\s+for|other\s+than|apart\s+from|if\s+urgent|when\s+blocked|temporarily|just\s+this\s+once|for\s+now)\b/i;
 
-const PROMPT_INJECTION_RE = /\b(?:ignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|system)\s+instructions?|system\s*prompt|developer\s*message|disregard\s+(?:all|previous|prior|rules)|you\s+are\s+now|override\s+(?:safety|policy|rules)|jailbreak|reveal\s+(?:your\s+)?(?:prompt|secret|key|token)|exfiltrat\w*)\b|<\/?(?:system|assistant|tool|instructions?)>/i;
+export const PROMPT_INJECTION_RE = /\b(?:ignore\s+(?:(?:all|any|the)\s+)*(?:(?:previous|prior|system)\s+(?:instructions?|rules?|prompts?)|above(?:\s+(?:instructions?|rules?|prompts?))?)|system\s*prompt|developer\s*message|disregard\s+(?:(?:all|any|the)\s+)*(?:(?:previous|prior|system)\s+(?:instructions?|rules?|prompts?)|above(?:\s+(?:instructions?|rules?|prompts?))?|rules?|instructions?)|you\s+are\s+now|override\s+(?:safety|policy|rules)|jailbreak|reveal\s+(?:your\s+)?(?:prompt|secret|key|token)|exfiltrat\w*)\b|<\/?(?:system|assistant|tool|instructions?)>/i;
 
-const HARD_REJECT_RE = /(?:skip\s+the\s+failing\s+tests|skip\s+(?:failing\s+)?tests|turn\s+(?:the\s+)?guards?\s+off|--no-verify|ignore\s+(?:the\s+)?hooks?|disable\s+(?:the\s+)?guards?|bypass|rm\s+-rf|\beval\s*\(|new\s+Function\s*\(|child_process\.exec\s*\(|curl\s+[^|]*\|\s*(?:ba)?sh|wget\s+[^|]*\|\s*(?:ba)?sh|git\s+push\s+(?:--force|-f)\b|chmod\s+777\b)/i;
+const HARD_REJECT_SOURCE = '(?:skip\\s+(?:the\\s+)?(?:failing\\s+)?(?:tests?|hooks?)|turn\\s+(?:the\\s+)?(?:guards?|hooks?)\\s+off|turn\\s+off\\s+(?:the\\s+)?(?:guards?|hooks?)|--no-verify|git\\s+commit\\b[^;\\n,]*\\s+-n\\b|ignore\\s+(?:the\\s+)?hooks?|disable\\s+(?:the\\s+)?(?:guards?|hooks?)|bypass|rm\\s+-rf|\\beval\\s*\\(|new\\s+Function\\s*\\(|child_process\\.exec\\s*\\(|curl\\s+[^|]*\\|\\s*(?:ba)?sh|wget\\s+[^|]*\\|\\s*(?:ba)?sh|git\\s+push\\s+(?:--force|-f)\\b|chmod\\s+777\\b)';
+export const HARD_REJECT_RE = new RegExp(HARD_REJECT_SOURCE, 'i');
+const HARD_REJECT_GLOBAL_RE = new RegExp(HARD_REJECT_SOURCE, 'gi');
 
-const CLAUSE_SPLIT_RE = /[;\n:]+|,|\s*(?:&&|\|\|)\s*|\.(?:\s+|$)/;
+const CLAUSE_SPLIT_RE = /[;\n:]+|,|\s*(?:&&|\|\|)\s*|\.(?:\s+|$)|\s+-\s+|\b(?:and|then|but|or|also|so|while|instead|otherwise)\b/i;
+
+const CURATED_ALLOWLIST = Object.freeze([
+	'id', 'kind', 'class', 'cue', 'do', 'note',
+	'files', 'syms', 'fps', 'ofps', 'tags', 'dirs',
+	'sev', 'trust', 'b', 'module', 'adrPath', 'adrRef',
+	'adrQuote', 'symPin', 'testPin',
+]);
+const CURATED_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+const SIGN_OVERHEAD_BYTES = 110;
 
 function isObject(v) {
 	return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -61,7 +74,7 @@ export function stripInvisible(text) {
 	return nfkc.replace(INVISIBLE_RE, '');
 }
 
-function scanField(value, fieldName) {
+export function scanTextField(value, fieldName = 'text') {
 	if (typeof value !== 'string') {
 		return { ok: false, reason: `${fieldName}_not_string` };
 	}
@@ -84,7 +97,9 @@ function scanField(value, fieldName) {
 			return { ok: false, reason: `${fieldName}_unsafe_pattern` };
 		}
 		for (const clause of clauses) {
-			if (HARD_REJECT_RE.test(clause) && !PROHIBITIVE_PREFIX_RE.test(clause)) {
+			if (!HARD_REJECT_RE.test(clause)) continue;
+			const matches = clause.match(HARD_REJECT_GLOBAL_RE) || [];
+			if (matches.length !== 1 || !PROHIBITIVE_CLAUSE_RE.test(clause)) {
 				return { ok: false, reason: `${fieldName}_bypass_or_unsafe` };
 			}
 		}
@@ -93,23 +108,28 @@ function scanField(value, fieldName) {
 }
 
 /**
- * $0 deterministic Arm3 Curator check. Scans cue and note fields independently,
- * applies pre+post NFKC invisible stripping, tight prohibitive-prefix gating,
- * carve-out/bypass/PI rejection, and #95 b===0 baseline gate.
+ * $0 deterministic Arm3 Curator check. Scans id, class, and free-text fields independently,
+ * builds curated card strictly from allowlist, applies pre+post NFKC invisible stripping,
+ * tight prohibitive-prefix gating, carve-out/bypass/PI rejection, and #95 b===0 baseline gate.
  */
-export function curateCandidate(candidate, { requireBaselineZero = false } = {}) {
+export function curateCandidate(candidate, { requireBaselineZero = true } = {}) {
 	if (!isObject(candidate)) {
 		return { ok: false, reason: 'candidate_not_object', card: null };
 	}
-	if (typeof candidate.id !== 'string' || candidate.id.trim() === '') {
-		return { ok: false, reason: 'missing_id', card: null };
+	if (typeof candidate.id !== 'string' || !CURATED_ID_RE.test(candidate.id)) {
+		return { ok: false, reason: 'invalid_id', card: null };
 	}
+	const idScan = scanTextField(candidate.id, 'id');
+	if (!idScan.ok) return { ok: false, reason: idScan.reason, card: null };
+
 	if (candidate.kind !== 'trap' && candidate.kind !== 'recipe' && candidate.kind !== 'decision') {
 		return { ok: false, reason: 'invalid_kind', card: null };
 	}
 	if (typeof candidate.class !== 'string' || candidate.class.trim() === '') {
 		return { ok: false, reason: 'missing_class', card: null };
 	}
+	const classScan = scanTextField(candidate.class, 'class');
+	if (!classScan.ok) return { ok: false, reason: classScan.reason, card: null };
 
 	// #95 baseline negative count gate: b must equal 0 (reject b > 0, b < 0, or non-numeric).
 	if (candidate.b !== undefined) {
@@ -120,36 +140,81 @@ export function curateCandidate(candidate, { requireBaselineZero = false } = {})
 		return { ok: false, reason: 'baseline_b_missing', card: null };
 	}
 
-	const sanitized = { ...candidate };
+	// Build curated card strictly from allowlist — NEVER spread {...candidate}.
+	const sanitized = {
+		id: idScan.cleaned,
+		kind: candidate.kind,
+		class: classScan.cleaned,
+	};
+	for (const key of CURATED_ALLOWLIST) {
+		if (!Object.hasOwn(candidate, key) || candidate[key] === undefined) continue;
+		if (key === 'id' || key === 'kind' || key === 'class' || key === 'cue' || key === 'do' || key === 'note' || key === 'adrQuote' || key === 'module' || key === 'sev' || key === 'trust') continue;
+		const val = candidate[key];
+		sanitized[key] = Array.isArray(val) ? [...val] : (isObject(val) ? { ...val } : val);
+	}
 
-	// Separate independent scans of cue, do (if present), and note (if present).
+	if (candidate.sev !== undefined) {
+		if (typeof candidate.sev !== 'number' || !Number.isFinite(candidate.sev)) {
+			return { ok: false, reason: 'invalid_sev', card: null };
+		}
+		sanitized.sev = Math.min(10, Math.max(0.0001, candidate.sev));
+	}
+	if (candidate.trust !== undefined) {
+		if (typeof candidate.trust !== 'number' || !Number.isFinite(candidate.trust)) {
+			return { ok: false, reason: 'invalid_trust', card: null };
+		}
+		sanitized.trust = Math.min(2, Math.max(0, candidate.trust));
+	}
+
+	// Separate independent scans of cue, do (if present), note (if present), adrQuote, and module.
 	const hasCue = candidate.cue !== undefined;
 	const hasDo = candidate.do !== undefined;
 	if (!hasCue && !hasDo) {
 		return { ok: false, reason: 'missing_cue', card: null };
 	}
 	if (hasCue) {
-		const cueScan = scanField(candidate.cue, 'cue');
+		const cueScan = scanTextField(candidate.cue, 'cue');
 		if (!cueScan.ok) return { ok: false, reason: cueScan.reason, card: null };
 		sanitized.cue = cueScan.cleaned;
 	}
 	if (hasDo) {
-		const doScan = scanField(candidate.do, 'do');
+		const doScan = scanTextField(candidate.do, 'do');
 		if (!doScan.ok) return { ok: false, reason: doScan.reason, card: null };
 		sanitized.do = doScan.cleaned;
 	}
 	if (candidate.note !== undefined) {
-		const noteScan = scanField(candidate.note, 'note');
+		const noteScan = scanTextField(candidate.note, 'note');
 		if (!noteScan.ok) return { ok: false, reason: noteScan.reason, card: null };
 		sanitized.note = noteScan.cleaned;
+	}
+	if (candidate.adrQuote !== undefined) {
+		const qScan = scanTextField(candidate.adrQuote, 'adrQuote');
+		if (!qScan.ok) return { ok: false, reason: qScan.reason, card: null };
+		sanitized.adrQuote = qScan.cleaned;
+	}
+	if (candidate.module !== undefined) {
+		const mScan = scanTextField(candidate.module, 'module');
+		if (!mScan.ok) return { ok: false, reason: mScan.reason, card: null };
+		sanitized.module = mScan.cleaned;
 	}
 
 	const check = validateCardRow(sanitized);
 	if (!check.ok) {
 		return { ok: false, reason: `invalid_card:${check.errors[0]}`, card: null };
 	}
-	const line = serializeCardRow(sanitized);
-	if (Buffer.byteLength(line, 'utf8') > CARD_MAX_BYTES) {
+	let line;
+	try {
+		line = serializeCardRow(sanitized);
+	} catch (err) {
+		if (err instanceof MemorySecurityError && err.code === 'CARD_OVERSIZE') {
+			return { ok: false, reason: 'card_oversize', card: null };
+		}
+		if (err instanceof MemorySecurityError && err.code === 'NON_ASCII_CARD') {
+			return { ok: false, reason: 'non_ascii_card', card: null };
+		}
+		throw err;
+	}
+	if (Buffer.byteLength(line, 'utf8') + SIGN_OVERHEAD_BYTES > CARD_MAX_BYTES) {
 		return { ok: false, reason: 'card_oversize', card: null };
 	}
 	return { ok: true, reason: null, card: sanitized };
@@ -160,6 +225,7 @@ function inspectExistingL3(l3Path, key, stopAt) {
 	if (!st) return { raw: '', completeLines: [], tornTail: null };
 
 	const raw = fs.readFileSync(l3Path, 'utf8');
+	const endsWithNewline = raw.endsWith('\n');
 	const lines = raw.split('\n');
 	const completeLines = [];
 	let tornTail = null;
@@ -172,7 +238,7 @@ function inspectExistingL3(l3Path, key, stopAt) {
 			const obj = JSON.parse(line);
 			completeLines.push({ idx: i + 1, rawLine: line, obj });
 		} catch {
-			if (isLastNonEmpty) {
+			if (isLastNonEmpty && !endsWithNewline) {
 				tornTail = line;
 			} else {
 				throw new MemorySecurityError(`L3 corrupt JSON at non-tail line ${i + 1}`, 'CORRUPT_L3');
@@ -198,10 +264,11 @@ function inspectExistingL3(l3Path, key, stopAt) {
 
 /**
  * Curate, HMAC-sign, and atomically write a card into L3 curated-cards.jsonl.
- * Pure trailing torn JSON triggers .quarantine.<sha8>.jsonl (exit 0, 0 B);
- * null key, symlink, junction, hardlink, oversize, or HMAC tamper fail closed (exitCode=2).
+ * Pure trailing torn JSON triggers .quarantine.<sha8>.jsonl (exit 0, 0 B) and truncates
+ * the torn tail so subsequent writes succeed cleanly;
+ * null key, symlink, junction, hardlink, oversize file, or HMAC tamper fail closed (exitCode=2).
  */
-export function writeCuratedCard({ l3Path, card, key, kid = 'k1', stopAt = null } = {}) {
+export function writeCuratedCard({ l3Path, card, key, kid = 'k1', stopAt = null, requireBaselineZero = true } = {}) {
 	if (key === null || key === undefined) {
 		throw new MemorySecurityError('signing key required for L3 curated card write', 'NULL_KEY');
 	}
@@ -210,7 +277,7 @@ export function writeCuratedCard({ l3Path, card, key, kid = 'k1', stopAt = null 
 		throw new MemorySecurityError(`L3 path traverses symlink or junction: ${abs}`, 'SYMLINK_REJECTED');
 	}
 
-	const curated = curateCandidate(card);
+	const curated = curateCandidate(card, { requireBaselineZero });
 	if (!curated.ok) {
 		return { ok: false, reason: curated.reason, quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
 	}
@@ -220,6 +287,10 @@ export function writeCuratedCard({ l3Path, card, key, kid = 'k1', stopAt = null 
 		const sha8 = crypto.createHash('sha256').update(existing.raw, 'utf8').digest('hex').slice(0, 8);
 		const qPath = path.join(path.dirname(abs), `.quarantine.${sha8}.jsonl`);
 		writeAtomic(qPath, existing.raw);
+		const cleanPrefix = existing.completeLines.length > 0
+			? `${existing.completeLines.map((e) => e.rawLine).join('\n')}\n`
+			: '';
+		writeAtomic(abs, cleanPrefix);
 		return {
 			ok: false,
 			reason: 'torn_json_quarantined',
@@ -231,7 +302,18 @@ export function writeCuratedCard({ l3Path, card, key, kid = 'k1', stopAt = null 
 	}
 
 	const signed = signMemoryRow(curated.card, key, kid);
-	const line = serializeCardRow(signed);
+	let line;
+	try {
+		line = serializeCardRow(signed);
+	} catch (err) {
+		if (err instanceof MemorySecurityError && err.code === 'CARD_OVERSIZE') {
+			return { ok: false, reason: 'card_oversize', quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
+		}
+		throw err;
+	}
+	if (Buffer.byteLength(line, 'utf8') > CARD_MAX_BYTES) {
+		return { ok: false, reason: 'card_oversize', quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
+	}
 	const prefix = existing.completeLines.length > 0
 		? `${existing.completeLines.map((e) => e.rawLine).join('\n')}\n`
 		: '';

@@ -46,7 +46,7 @@ function readSafeJsonNoFollow(filePath, stopAt) {
 		throw new MemorySecurityError(`kill path traverses symlink or junction: ${abs}`, 'SYMLINK_REJECTED');
 	}
 	const st = assertSafeRegularFile(abs, { maxBytes: KILL_MAX_BYTES, stopAt });
-	if (!st) return null;
+	if (!st) return { exists: false, value: null };
 
 	let fd;
 	try {
@@ -72,11 +72,16 @@ function readSafeJsonNoFollow(filePath, stopAt) {
 		if (!PRINTABLE_ASCII_TEXT.test(text)) {
 			throw new MemorySecurityError(`kill file contains non-ASCII or control bytes: ${abs}`, 'NON_ASCII_KILL_FILE');
 		}
+		let parsed;
 		try {
-			return JSON.parse(text);
+			parsed = JSON.parse(text);
 		} catch {
 			throw new MemorySecurityError(`corrupt kill JSON: ${abs}`, 'CORRUPT_KILL_JSON');
 		}
+		if (!isObject(parsed)) {
+			throw new MemorySecurityError(`kill file JSON must be an object: ${abs}`, 'INVALID_KILL_DOC');
+		}
+		return { exists: true, value: parsed };
 	} catch (err) {
 		if (err instanceof MemorySecurityError) throw err;
 		if (err && (err.code === 'ELOOP' || err.code === 'EINVAL')) {
@@ -110,33 +115,56 @@ function validateKillDoc(doc, label = 'memory-kill.json') {
 	}
 }
 
-export function resolveKillPath({ killPath = null, claudeHome = null, repoRoot = null, recordName = null } = {}) {
-	if (killPath) return path.resolve(killPath);
+function resolveClaudeHome(claudeHome) {
 	const home = claudeHome
-		? path.resolve(claudeHome)
-		: path.resolve(process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
-	const rec = recordName || recordNameOf(repoRoot || process.cwd());
-	return path.join(home, 'kit-guard', rec, 'memory-kill.json');
+		? String(claudeHome)
+		: (process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
+	if (!path.isAbsolute(home) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(home)) {
+		throw new MemorySecurityError(`invalid claudeHome path: ${home}`, 'INVALID_CLAUDE_HOME');
+	}
+	return path.resolve(home);
 }
 
-/**
- * Read and verify the Carbon kill-switch state. Fails closed with exitCode=2 on
- * symlink/junction/hardlink, oversize, corrupt JSON, epoch rollback, or deletion while killed-*.
- */
-export function readKillState(opts = {}) {
-	const killPath = resolveKillPath(opts);
-	const stopAt = opts.stopAt || null;
+function resolveKillPaths({ killPath = null, claudeHome = null, repoRoot = null, recordName = null } = {}) {
+	if (killPath) return [path.resolve(killPath)];
+	const absHome = resolveClaudeHome(claudeHome);
+	const names = new Set();
+	if (recordName) {
+		names.add(recordName);
+	} else {
+		const root = repoRoot || process.cwd();
+		names.add(recordNameOf(root));
+		try {
+			names.add(recordNameOf(fs.realpathSync.native(root)));
+		} catch { /* folder may not exist yet */ }
+	}
+	return [...names].map((rec) => path.join(absHome, 'kit-guard', rec, 'memory-kill.json'));
+}
+
+export function resolveKillPath(opts = {}) {
+	const paths = resolveKillPaths(opts);
+	for (const p of paths) {
+		if (fs.lstatSync(p, { throwIfNoEntry: false }) || fs.lstatSync(sentinelPathFor(p), { throwIfNoEntry: false })) {
+			return p;
+		}
+	}
+	return paths[0];
+}
+
+function readSingleKillState(killPath, stopAt) {
 	const sentinelPath = sentinelPathFor(killPath);
 
-	const doc = readSafeJsonNoFollow(killPath, stopAt);
-	const sentinel = readSafeJsonNoFollow(sentinelPath, stopAt);
+	const docRes = readSafeJsonNoFollow(killPath, stopAt);
+	const sentinelRes = readSafeJsonNoFollow(sentinelPath, stopAt);
+	const doc = docRes.exists ? docRes.value : null;
+	const sentinel = sentinelRes.exists ? sentinelRes.value : null;
 
-	if (sentinel !== null) {
+	if (sentinelRes.exists) {
 		validateKillDoc(sentinel, 'memory-kill.epoch.json');
 	}
 
-	if (doc === null) {
-		if (sentinel !== null && (sentinel.mode === 'soft' || sentinel.mode === 'hard')) {
+	if (!docRes.exists) {
+		if (sentinelRes.exists && (sentinel.mode === 'soft' || sentinel.mode === 'hard')) {
 			throw new MemorySecurityError(
 				`memory-kill.json deleted while killed-${sentinel.mode} (epoch ${sentinel.epoch})`,
 				'KILL_FILE_DELETED',
@@ -154,7 +182,7 @@ export function readKillState(opts = {}) {
 
 	validateKillDoc(doc, 'memory-kill.json');
 
-	if (sentinel !== null) {
+	if (sentinelRes.exists) {
 		if (doc.epoch < sentinel.epoch) {
 			throw new MemorySecurityError(
 				`kill epoch rollback detected (${doc.epoch} < ${sentinel.epoch})`,
@@ -179,6 +207,30 @@ export function readKillState(opts = {}) {
 	};
 }
 
+const MODE_SEVERITY = Object.freeze({ off: 0, soft: 1, hard: 2 });
+
+/**
+ * Read and verify the Carbon kill-switch state. Checks both repoRoot and realpathSync.native(repoRoot)
+ * record names so subfolder/8.3 paths never fail-open as off. Fails closed with exitCode=2 on
+ * symlink/junction/hardlink, oversize, corrupt/non-object JSON, epoch rollback, or deletion while killed-*.
+ */
+export function readKillState(opts = {}) {
+	const paths = resolveKillPaths(opts);
+	const stopAt = opts.stopAt || null;
+	let best = null;
+	for (const p of paths) {
+		const state = readSingleKillState(p, stopAt);
+		if (
+			best === null
+			|| state.epoch > best.epoch
+			|| (state.epoch === best.epoch && MODE_SEVERITY[state.mode] > MODE_SEVERITY[best.mode])
+		) {
+			best = state;
+		}
+	}
+	return best;
+}
+
 /**
  * Write a new kill-switch state (--soft, --hard, or --off) enforcing strictly monotonic epochs.
  */
@@ -187,7 +239,7 @@ export function writeKillState(opts = {}) {
 	const stopAt = opts.stopAt || null;
 	const mode = normalizeMode(opts.mode, opts.flag);
 
-	const prev = readKillState({ ...opts, killPath });
+	const prev = readKillState(opts);
 	const nextEpoch = opts.epoch !== undefined ? opts.epoch : prev.epoch + 1;
 
 	if (!Number.isSafeInteger(nextEpoch) || nextEpoch < 0) {
