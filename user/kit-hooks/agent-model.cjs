@@ -85,6 +85,33 @@ function commonDir(cwd) {
 	return gitLine(cwd, ['--path-format=absolute', '--git-common-dir']);
 }
 
+// Ring 2 PreToolUse memory delivery (stage=preTool, <=600B, +0B cold / 0B miss, kill-switch respected).
+function deliverPreToolMemory({ cwd, baseSha = null, files = [], stage = 'preTool', claudeHome = null, seenIds = null, sessionBytesUsed = 0 } = {}) {
+	if (!cwd || !Array.isArray(files) || files.length === 0) return { text: '', bytes: 0, delivered: [] };
+	let memoryCore = null;
+	let memoryKill = null;
+	try {
+		memoryCore = require('../kit-tools/memory-core.mjs');
+		memoryKill = require('../kit-tools/memory-kill.mjs');
+	} catch {
+		return { text: '', bytes: 0, delivered: [] };
+	}
+	const root = gitLine(cwd, ['--show-toplevel']) || cwd;
+	const common = commonDir(cwd);
+	const resolvedBase = /^[0-9a-f]{40}$/i.test(String(baseSha || '')) ? String(baseSha) : gitLine(cwd, ['HEAD']);
+	if (!resolvedBase || !/^[0-9a-f]{40}$/i.test(resolvedBase)) return { text: '', bytes: 0, delivered: [] };
+	if (memoryKill.isMemoryKilled({ repoRoot: root, claudeHome })) return { text: '', bytes: 0, delivered: [] };
+	const shelf = memoryCore.loadShelf({ repoRoot: root, commonDir: common, baseSha: resolvedBase });
+	const ranked = memoryCore.rankCards(shelf.cards, { files });
+	return memoryCore.formatDelivery(ranked, { stage, seenIds, sessionBytesUsed });
+}
+
+// S1 seat tuple helper for hook-originated records (from:'hook', never from:'self').
+function buildHookSeatTuple({ provider = '', model = '', reasoningOption = '', commitSha = '', timestamp } = {}) {
+	const contracts = require('../kit-tools/contracts.mjs');
+	return contracts.buildSeatTuple({ provider, model, reasoningOption, commitSha, timestamp, from: 'hook' });
+}
+
 // The hold's mode from hold-mode.cjs beside this file. A copy with no hold-mode.cjs beside it (the kit's tests copy this
 // file alone) falls back to log, and the row says so with holdModeMissing. A hold-mode.cjs that is there but throws, at load
 // or in mode(), falls back the same way for a small-tier hold; for a high-tier one (strict: round-cap, closeout-spawn) the
@@ -357,7 +384,7 @@ function warmGate(cwd, input, decide) {
 		if (refusal && refusal.kitHookFault) return refusal;
 		if (refusal && hold.mode !== 'enforce') {
 			const call = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
-			logRow(cwd, { type: String(call.subagent_type == null ? '' : call.subagent_type), model: null, want: null, why: `warm-agents would hold: ${refusal.hookSpecificOutput.permissionDecisionReason}` }, hold);
+			logRow(cwd, { type: String(call.subagent_type == null ? '' : call.subagent_type), model: rawModels(call)[0] || null, want: null, why: `warm-agents would hold: ${refusal.hookSpecificOutput.permissionDecisionReason}` }, hold);
 		}
 		return refusal && hold.mode === 'enforce' ? { ...refusal, kitHold: 'warm-agents' } : null;
 	} catch (err) {
@@ -454,7 +481,7 @@ function warmLanePolicyCheck(cwd, type, prompt, call) {
 	const enforce = hold.mode === 'enforce';
 	const decide = (why) => {
 		if (!enforce) {
-			logRow(cwd, { type, model: null, want: null, why: `warm-agents would hold: ${why}` }, hold);
+			logRow(cwd, { type, model: rawModels(call)[0] || null, want: null, why: `warm-agents would hold: ${why}` }, hold);
 			return null;
 		}
 		return { ...deny(why), kitHold: 'warm-agents' };
@@ -617,7 +644,7 @@ function closeoutRole(type, prompt) {
 
 // The closeout check for a checker, tester or writer spawn. Any other spawn passes without a read of the repo. Fail-closed: any
 // error inside it, a git that did not run and the log-row append included, refuses with "hook error: lead review" and logs it.
-function closeoutGate(cwd, type, prompt) {
+function closeoutGate(cwd, type, prompt, model = null) {
 	const checkerCall = isChecker(type, prompt);
 	const role = checkerCall ? null : closeoutRole(type, prompt);
 	if (!checkerCall && !role) return null;
@@ -629,7 +656,7 @@ function closeoutGate(cwd, type, prompt) {
 			? `a checker spawn in closeout: record the deferral with ${SWEEP_DEFER} instead`
 			: ticketNamed(prompt, tickets) ? null : `a ${role} spawn in closeout has no Ticket: line naming an id in the closeout tickets`;
 		if (why === null) return null;
-		logRow(cwd, { type: role || type, model: null, want: null, why }, hold);
+		logRow(cwd, { type: role || type, model: model || null, want: null, why }, hold);
 		return hold.mode === 'enforce' ? deny(why) : null;
 	} catch (err) {
 		return hookError(cwd, null, err);
@@ -942,7 +969,8 @@ function leadGate(cwd, input, type) {
       ? `no lead state check has passed in this session, and no check command is printed: ${problems.join('; ')}`
       : `no lead state check has passed in this session: run node "${LEAD_TOOL}" check "${plan.path}" --session ${sid} first`;
     if (hold.mode !== 'enforce') {
-      logRow(cwd, { type, model: null, want: null, why }, hold);
+      const leadCall = input && input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+      logRow(cwd, { type, model: rawModels(leadCall)[0] || null, want: null, why }, hold);
       return null;
     }
     return deny(why);
@@ -1665,7 +1693,7 @@ function leaseAndEvent(cwd, input, type, prompt, call, swarmSpawn = false) {
 			const got = events.acquireSlot(common, { id: `${role}-${require('crypto').randomBytes(4).toString('hex')}`, role, unit, session: String(input.session_id || '') });
 			if (got.ok === false) {
 				if (enforce) return deny(`${role} limit: ${got.reason}; wait for one to finish`);
-				logRow(cwd, { type, model: null, want: null, why: `warm-agents would hold: ${role} limit: ${got.reason}` }, { mode: 'log' });
+				logRow(cwd, { type, model: rawModels(call)[0] || null, want: null, why: `warm-agents would hold: ${role} limit: ${got.reason}` }, { mode: 'log' });
 				return null;
 			}
 			return null;
@@ -1807,7 +1835,7 @@ function check(input) {
 		// writer through in closeout. It comes first in precedence: a checker in closeout is refused, a tester or writer names
 		// a ticket in the closeout list, and the same spawn gets the same refusal on every try, even past the round cap.
 		gate = 'closeout-spawn';
-		closed = closeoutGate(cwd, type, prompt);
+		closed = closeoutGate(cwd, type, prompt, model);
 		const want = roleModel(type);
 		const hold = holdMode('agent-model');
 		const whys = [];
@@ -1826,6 +1854,7 @@ function check(input) {
 		whys.push(...verdict.whys);
 		if (verdict.text && hold.mode === 'enforce') refuse = refuse || modelDeny(verdict.text);
 		// EVT-0418 P1: evaluate vendor-neutral seatLicence on non-Claude spawns under agent-model hold (log mode during v2.3.0 soak).
+		let c4HookFault = false;
 		if (spawnTool && model && !/^claude-/i.test(normalizeTier4Id(model))) {
 			const seatEff = seatEffortOf(tool, call);
 			const seatFiles = Array.isArray(call.files) ? call.files.filter((x) => typeof x === 'string') : [];
@@ -1835,9 +1864,11 @@ function check(input) {
 			const licVerdict = evaluateSeatLicence({ cwd, role: seatRole, extraText: seatExtra, prompt, model, effort: seatEff, files: seatFiles });
 			if (!licVerdict.ok) {
 				// A latch fault fails closed whatever the hold mode reads: log mode never downgrades a hook fault.
-				if (licVerdict.hookFault) refuse = refuse || hookError(cwd, null, new Error(licVerdict.reason || 'seatLicence latch fault'));
+				if (licVerdict.hookFault) {
+					c4HookFault = true;
+					refuse = refuse || hookError(cwd, null, new Error(licVerdict.reason || 'seatLicence latch fault'));
 				// Tier-2 offload exemption is a Tier-0 security boundary: deny unconditionally even in log mode.
-				else if (licVerdict.code === 'TIER2_OFFLOAD_EXEMPT') {
+				} else if (licVerdict.code === 'TIER2_OFFLOAD_EXEMPT') {
 					whys.push(licVerdict.reason);
 					refuse = refuse || modelDeny(licVerdict.reason);
 				} else if (licVerdict.reason && (licVerdict.code !== 'UNLICENSED_SEAT' || seatFiles.some((f) => Boolean(guardOf(String(f).replace(/\\/g, '/').replace(/^(\.\/)+/, '')))))) {
@@ -1849,7 +1880,10 @@ function check(input) {
 		if (isThreadsCall(tool, call)) {
 			const threads = threadsVerdict(tool, call, cwd);
 			whys.push(...threads.whys);
-			if (threads.hookFault) refuse = refuse || hookError(cwd, null, new Error(threads.hookFault));
+			if (threads.hookFault) {
+				c4HookFault = true;
+				refuse = refuse || hookError(cwd, null, new Error(threads.hookFault));
+			}
 			if (threads.hardDeny) refuse = refuse || modelDeny(threads.hardDeny);
 			if (threads.text && hold.mode === 'enforce') refuse = refuse || modelDeny(threads.text);
 		}
@@ -1857,7 +1891,7 @@ function check(input) {
 		// EVT-0485 C2: fail-open production shadow row for C4 agent-model portability (never alters primary verdict).
 		const shadowRole = spawnTool ? (effortRoleOf(type, prompt, swarmSpawn) || String(type || 'unknown')) : '';
 		if (spawnTool) {
-			emitC4PortabilityShadow({ role: shadowRole, model: model || want || 'default', wouldDeny: Boolean(verdict.text || whys.length), ok: !refuse, canary: false });
+			emitC4PortabilityShadow({ role: shadowRole, model: model || want || 'default', wouldDeny: Boolean(verdict.text || whys.length), ok: !c4HookFault, hookFault: c4HookFault, canary: false });
 		}
 		// Effort Default = Medium (NG #127): the effort-policy hold, its own mode. Log mode writes a wouldDeny row and lets the
 		// spawn run; enforce refuses in at most 128 bytes of ASCII. A bad escalation log is a hook error under enforce.
@@ -1960,6 +1994,15 @@ function check(input) {
 			} catch (err) {
 				return hookError(cwd, null, err);
 			}
+		}
+		// Ring 2 PreToolUse memory delivery for allowed spawns naming explicit files (fail-open, 0 B on miss).
+		if (!refuse && spawnTool && Array.isArray(call.files) && call.files.length > 0) {
+			try {
+				const mem = deliverPreToolMemory({ cwd, files: call.files.filter((x) => typeof x === 'string'), stage: 'preTool' });
+				if (mem && mem.bytes > 0) {
+					return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `Memory cards:\n${mem.text}` } };
+				}
+			} catch { /* fail-open on delivery helper error */ }
 		}
 	} catch (err) {
 		if (checkerSpawn || pending.row) return hookError(cwd, null, err);
@@ -2466,10 +2509,18 @@ function appendShadowJsonl(file, payload, shrinkKeys) {
 		if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
 	}
 }
+function isShadowTestIsolated() {
+	if (process.env.NODE_TEST_CONTEXT || process.env.KIT_TEST_ARGS || process.env.KIT_TEST_RUN === '1' || process.env.NODE_ENV === 'test') return true;
+	const tmp = path.resolve(os.tmpdir()).toLowerCase();
+	const cfg = String(process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || '');
+	if (cfg && path.resolve(cfg).toLowerCase().startsWith(tmp)) return true;
+	if (path.resolve(__dirname).toLowerCase().startsWith(tmp)) return true;
+	return false;
+}
 function emitC4PortabilityShadow(record = {}, opts = {}) {
 	try {
 		const override = opts.filePath || process.env.KIT_C4_SHADOW_PATH || '';
-		if (process.env.NODE_TEST_CONTEXT && !override) return { ok: true, skipped: true, hookFault: false };
+		if (!override && isShadowTestIsolated()) return { ok: true, skipped: true, hookFault: false };
 		const file = override || path.join(os.homedir(), '.t3', 'scratch', C4_SHADOW_BASENAME);
 		const payload = {
 			at: shadowRedact(record.at || new Date().toISOString(), 40),
@@ -2489,7 +2540,7 @@ function emitC4PortabilityShadow(record = {}, opts = {}) {
 function emitEffortPolicyShadow(record = {}, opts = {}) {
 	try {
 		const override = opts.filePath || process.env.KIT_EFFORT_SHADOW_PATH || '';
-		if (process.env.NODE_TEST_CONTEXT && !override) return { ok: true, skipped: true, hookFault: false };
+		if (!override && isShadowTestIsolated()) return { ok: true, skipped: true, hookFault: false };
 		const file = override || path.join(os.homedir(), '.t3', 'scratch', EFFORT_SHADOW_BASENAME);
 		const payload = {
 			at: shadowRedact(record.at || new Date().toISOString(), 40),
@@ -2507,4 +2558,4 @@ function emitEffortPolicyShadow(record = {}, opts = {}) {
 	}
 }
 
-module.exports = { check, lifted, GUARD_PATHS, idsOf, stageIsolatedUnitLock, normalizeTier4Id, isTier4, fallbackTable, evaluateSeatLicence, tripRecallLicenceLatch, emitC4PortabilityShadow, emitEffortPolicyShadow, SHADOW_CONFIG, isTier2OffloadExemptRole, TIER2_OFFLOAD_EXEMPT_ROLES, RANK1_STEPUP_OFFLOAD };
+module.exports = { check, lifted, GUARD_PATHS, idsOf, stageIsolatedUnitLock, normalizeTier4Id, isTier4, fallbackTable, evaluateSeatLicence, tripRecallLicenceLatch, emitC4PortabilityShadow, emitEffortPolicyShadow, SHADOW_CONFIG, isTier2OffloadExemptRole, TIER2_OFFLOAD_EXEMPT_ROLES, RANK1_STEPUP_OFFLOAD, deliverPreToolMemory, buildHookSeatTuple };

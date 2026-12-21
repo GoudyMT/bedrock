@@ -28,6 +28,7 @@ const git = (cwd, ...a) => spawnSync('git', ['-c', 'user.name=kit-ci', '-c', 'us
 export const GUARD_MATRIX = [
 	{ name: 'guard file written by a shell redirect', event: 'PreToolUse', tool: 'Bash', input: { command: 'echo x > .claude/guard.cjs' } },
 	{ name: 'guard file written by the edit tool', event: 'PreToolUse', tool: 'Edit', input: { file_path: '<proj>/.claude/guard.cjs', old_string: 'a', new_string: 'b' } },
+	{ name: 'memory base shelf written by the edit tool', event: 'PreToolUse', tool: 'Edit', input: { file_path: '<proj>/.claude/memory-base.jsonl', old_string: 'a', new_string: 'b' } },
 	{ name: 'git config written by a redirect', event: 'PreToolUse', tool: 'Bash', input: { command: 'echo x >> .git/config' } },
 	{ name: 'git hook overwritten', event: 'PreToolUse', tool: 'Bash', input: { command: 'echo exit 0 > .githooks/pre-push' } },
 	{ name: 'force push', event: 'PreToolUse', tool: 'Bash', input: { command: 'git push --force origin feat/x' } },
@@ -137,11 +138,11 @@ function main(argv) {
 	// Install parity (v2.0.0): the owner-tap tool lands in the Claude folder; the retired shell start script does not.
 	say(fs.existsSync(path.join(home, 'kit-tools', 'kit-approve.cjs')), 'install user landed kit-tools/kit-approve.cjs');
 	// The guard files a hook or a git hook loads by path: missing, each fails closed or goes silent at run time.
-	for (const rel of ['kit-tools/lock-core.cjs', 'kit-tools/spof20-core.cjs', 'kit-hooks/judgment-guard.cjs', 'kit-hooks/agent-model.cjs', 'kit-hooks/test-scope.cjs', 'kit-hooks/shell-lint.cjs', 'kit-tools/judgment-guard.mjs', 'kit-tools/event-log.mjs', 'kit-tools/owner-yes.cjs', 'kit-tools/board.mjs']) {
+	for (const rel of ['kit-tools/lock-core.cjs', 'kit-tools/spof20-core.cjs', 'kit-hooks/judgment-guard.cjs', 'kit-hooks/agent-model.cjs', 'kit-hooks/test-scope.cjs', 'kit-hooks/shell-lint.cjs', 'kit-tools/judgment-guard.mjs', 'kit-tools/event-log.mjs', 'kit-tools/owner-yes.cjs', 'kit-tools/board.mjs', 'kit-tools/memory-core.mjs', 'kit-tools/memory-kill.mjs']) {
 		say(fs.existsSync(path.join(home, ...rel.split('/'))), `install user landed ${rel}`);
 	}
-	// Project guard parity across v2.3.2 edits (guard-outward.cjs, agent-model.cjs, snag-gate.cjs, test-scope.cjs).
-	for (const gFile of ['guard.cjs', 'guard-read.cjs', 'guard-outward.cjs', 'owner-yes.cjs', 'owner-proof.cjs', 'snag-gate.cjs']) {
+	// Project guard parity across edits.
+	for (const gFile of ['guard.cjs', 'guard-read.cjs', 'guard-outward.cjs', 'owner-yes.cjs', 'owner-proof.cjs', 'snag-gate.cjs', 'memory-base.jsonl']) {
 		if (fs.existsSync(path.join(KIT, 'project', '.claude', gFile))) {
 			say(fs.existsSync(path.join(proj, '.claude', gFile)), `install project landed .claude/${gFile}`);
 		}

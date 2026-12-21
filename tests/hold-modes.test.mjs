@@ -1301,3 +1301,44 @@ test('EVT-0485 C2 agent-model shadow emitters refuse symlink, junction, and hard
 		assert.equal(row.rowSha256, sha(row), `row ${i} rowSha256 valid after redaction and truncation`);
 	}
 });
+
+// why: guards c4-portability-shadow telemetry so Tier-0 denials in log mode stay ok:true and child test runs never pollute live scratch
+test('c4-portability-shadow keeps ok:true on TIER2_OFFLOAD_EXEMPT deny and isolates child test runs', () => {
+	const dir = repo();
+	const cfg = kitTemp.makeTemp('c4-iso-cfg-');
+	const hookDir = path.join(cfg, 'kit-hooks');
+	fs.mkdirSync(hookDir, { recursive: true });
+	fs.copyFileSync(AGENT_MODEL, path.join(hookDir, 'agent-model.cjs'));
+	fs.copyFileSync(HOLD_MODE, path.join(hookDir, 'hold-mode.cjs'));
+	fs.copyFileSync(REAL_HOLDS, path.join(hookDir, 'holds.json'));
+	fs.mkdirSync(path.join(cfg, 'kit-tools'), { recursive: true });
+	fs.copyFileSync(path.resolve('user/kit-tools/model-table.mjs'), path.join(cfg, 'kit-tools', 'model-table.mjs'));
+	const shadowFile = path.join(cfg, 'c4-shadow.jsonl');
+
+	// Case 1: explicit override path captures TIER2_OFFLOAD_EXEMPT deny in log mode with ok:true, hookFault:false, wouldDeny:true.
+	const r1 = spawnSync(process.execPath, ['-e', `
+		const m = require(${JSON.stringify(path.join(hookDir, 'agent-model.cjs'))});
+		const out = m.check({ tool_name: 'Agent', cwd: ${JSON.stringify(dir)}, tool_input: { subagent_type: 'general-purpose', model: 'antigravity/gemini-helium', effort: 'high', prompt: 'Role: security\\nAudit.' } });
+		process.stdout.write(JSON.stringify(out));
+	`], { encoding: 'utf8', env: { ...isolatedEnv({ KIT_CLAUDE_HOME: cfg, CLAUDE_CONFIG_DIR: cfg, KIT_C4_SHADOW_PATH: shadowFile }), NODE_TEST_CONTEXT: '' } });
+	assert.equal(r1.status, 0, r1.stderr);
+	const ans = JSON.parse(r1.stdout);
+	assert.equal(ans && ans.hookSpecificOutput && ans.hookSpecificOutput.permissionDecision, 'deny');
+	const rows = fs.readFileSync(shadowFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	assert.equal(rows.length, 1);
+	assert.equal(rows[0].ok, true, 'legitimate Tier-0 deny must emit ok:true');
+	assert.equal(rows[0].hookFault, false, 'legitimate Tier-0 deny must emit hookFault:false');
+	assert.equal(rows[0].wouldDeny, true);
+
+	// Case 2: child process without NODE_TEST_CONTEXT and without override does not write to HOME/.t3/scratch when running from temp config.
+	const fakeHome = kitTemp.makeTemp('c4-fake-home-');
+	const env2 = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, KIT_CLAUDE_HOME: cfg, CLAUDE_CONFIG_DIR: cfg };
+	delete env2.NODE_TEST_CONTEXT;
+	delete env2.KIT_C4_SHADOW_PATH;
+	const r2 = spawnSync(process.execPath, ['-e', `
+		const m = require(${JSON.stringify(path.join(hookDir, 'agent-model.cjs'))});
+		m.check({ tool_name: 'Agent', cwd: ${JSON.stringify(dir)}, tool_input: { subagent_type: 'general-purpose', model: 'antigravity/gemini-helium', effort: 'high', prompt: 'Role: security\\nAudit.' } });
+	`], { encoding: 'utf8', env: env2 });
+	assert.equal(r2.status, 0, r2.stderr);
+	assert.equal(fs.existsSync(path.join(fakeHome, '.t3', 'scratch', 'c4-portability-shadow.jsonl')), false, 'child test run must not pollute ~/.t3/scratch');
+});
