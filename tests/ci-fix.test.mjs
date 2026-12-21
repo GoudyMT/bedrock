@@ -1902,8 +1902,8 @@ test('ci-fix list delivers matching Stage-1 memory cards and emits +0 B on cold 
 		id: 'mem-cifix-list-1',
 		kind: 'trap',
 		class: 'cifix-list-trap',
-		files: ['tests/a.test.mjs'],
-		cue: 'Check fixture state before diagnosing tests/a.test.mjs.',
+		fps: ['unit-tests (0)::fails thing'],
+		cue: 'Check fixture state before diagnosing failing unit-tests item.',
 		sev: 1.5,
 		trust: 1.0,
 	})}\n`);

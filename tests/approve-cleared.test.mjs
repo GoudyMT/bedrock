@@ -132,10 +132,12 @@ test('approve.mjs delivers Ring 1 memory cards for matching changed files and +0
   assert.equal(cold.status, 0, cold.stdout + cold.stderr);
   assert.doesNotMatch(cold.stdout, /^Memory cards:/m, 'cold repo emits no Memory cards block');
 
-  // Seed a matching card on the base branch so loadShelf(baseSha) reads it.
+  // Seed a matching card on the base branch (main) so loadShelf(baseSha) reads it cleanly.
   const dir2 = sweepRepo();
+  const branch = g(dir2, 'branch', '--show-current').stdout.trim();
   const changed = g(dir2, 'diff', '--name-only', 'main...HEAD').stdout.trim().split('\n').filter(Boolean);
   assert.ok(changed.length > 0, 'sweepRepo must have at least one changed file');
+  g(dir2, 'checkout', '-q', 'main');
   const cardsPath = path.join(dir2, 'docs', 'memory', 'cards.jsonl');
   fs.mkdirSync(path.dirname(cardsPath), { recursive: true });
   fs.writeFileSync(cardsPath, `${JSON.stringify({
@@ -147,6 +149,10 @@ test('approve.mjs delivers Ring 1 memory cards for matching changed files and +0
     sev: 1.5,
     trust: 1.0,
   })}\n`);
+  g(dir2, 'add', 'docs/memory/cards.jsonl');
+  g(dir2, 'commit', '-q', '-m', 'chore: seed memory card on main');
+  g(dir2, 'checkout', '-q', branch);
+  g(dir2, 'merge', '-q', 'main', '-m', 'chore: sync main');
   const hit = approveRun(featureContract(), dir2);
   assert.equal(hit.status, 0, hit.stdout + hit.stderr);
   assert.match(hit.stdout, /Memory cards:/, hit.stdout);
