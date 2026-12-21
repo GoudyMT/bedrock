@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.4.0 - Memory & Retrieval (2026-12-21)
+
+Adds a pure-Node three-layer memory brain with active Day-1 delivery, mechanical test-integrity hooks, Dual Card and Optical Lens PR gates, shift-left preferences, bounded recall day caps, and five repo shadow emitters.
+
+### Added
+- Adds the pure-Node three-layer memory brain, sharded index, Arm3 curator, kill-switch, ADR North Star lifecycle, proposal bridge, pack export, replay eval, and active Ring 1-3 delivery.
+
+### Changed
+- Adds staged test-integrity commit-msg and pre-push hooks, the shift-left preference ladder and closeout audit, default-on Dual Card PR validation, and Optical Lens visual checks.
+- Adds recall orchestration with Stage-0 base reuse, config-bounded recall day caps with a persistent trip-latch, portability shadow isolation, and five repo shadow telemetry emitters.
+
 ## 2.3.6 - Recall Gate Rule Fixes (2026-12-20)
 
 Sharpens cold-start non-negotiable rules, fixes behaviour recall noise and sweep accounting, and adds a shadow-only recall downshift pilot harness without changing the live Tier-1 default.

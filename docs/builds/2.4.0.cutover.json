@@ -1,0 +1,13 @@
+{
+  "version": "2.4.0",
+  "defaultFlips": [
+    "kit.config.json cardFormat flips from value to dual, enforcing the Dual Card PR body on releases >= 2.3.4 unless explicitly opted out to value",
+    "Pure-Node memory read-delivery (Rings 1-3) and single-process pre-commit check ship active on Day 1 behind owner-reviewed seed cards and a Carbon kill-switch",
+    "Recall daily spend cap moves to kit.config.json recall.dayCap (10000, bounded to [400, 12000], fail-closed 1200 on corrupt config) paired with a persistent trip-latch",
+    "Release recall verification flips off Opus to a vendor-neutral non-Opus seat (gemini-4-neon) with zero Opus or Carbon recall runs"
+  ],
+  "deprecatedFlags": [],
+  "requiredCmdUpdates": [
+    "Run install user from the tagged v2.4.0 release copy first, then install project in each project to pick up memory hooks, test-integrity hooks, and updated skills"
+  ]
+}
