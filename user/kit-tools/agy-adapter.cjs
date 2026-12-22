@@ -1068,13 +1068,40 @@ function writeLeadMarker(cid, opts) {
   fs.writeFileSync(marker, '', { flag: 'w' });
 }
 
-function sessionStart(input, opts) {
+/**
+ * Pure SessionStart tool-path line builder (Intake #185 prod parity + #189 provider-socket prep).
+ * Returns '' (0 B) when opts.noKit is truthy or provider is empty. Never emits a '~' shorthand path.
+ *
+ * Args:
+ *     provider: non-empty provider identifier (no hardcoded provider literal branching)
+ *     opts: { claudeHome, toolsDir, homeDir, noKit }
+ *
+ * Returns:
+ *     pure ASCII SessionStart tools line, or ''
+ */
+function buildSessionStartLine(provider, opts = {}) {
+  if (opts && opts.noKit) return '';
+  const prov = typeof provider === 'string' ? provider.trim() : '';
+  if (!prov) return '';
+  const rawDir = (opts && (opts.toolsDir || opts.claudeHome)) || path.resolve(__dirname, '..');
+  const expanded = /^~(?:[\\/]|$)/.test(String(rawDir))
+    ? path.join((opts && opts.homeDir) || os.homedir(), String(rawDir).slice(1))
+    : String(rawDir);
+  const base = posixOf(path.resolve(expanded)).replace(/\/+$/, '');
+  return `Kit tools this session: sweep approval node ${base}/skills/pre-pr-sweep/approve.mjs; merge gate node ${base}/kit-tools/merge-gate.mjs. Run these copies, not another Claude folder's.`;
+}
+
+function sessionStart(input, opts = {}) {
   const cid = String(input.conversationId || input.session_id || '');
   if (CONVERSATION_ID.test(cid)) {
     writeLeadMarker(cid, opts);
     leads.add(cid);
   }
-  return { injectSteps: [{ systemMessage: { systemMessage: ORIENT_TEXT } }] };
+  if (opts && opts.noKit) return {};
+  const provider = (opts && opts.provider) || LEAD_PROVIDER;
+  const toolsLine = buildSessionStartLine(provider, opts);
+  const msg = toolsLine ? `${ORIENT_TEXT}\n${toolsLine}` : ORIENT_TEXT;
+  return { injectSteps: [{ systemMessage: { systemMessage: msg } }] };
 }
 
 /**
@@ -1138,7 +1165,7 @@ function buildLauncherSeatTuple({ provider = '', model = '', reasoningOption = '
   return contracts.buildSeatTuple({ provider, model, reasoningOption, commitSha, timestamp, from: 'launcher' });
 }
 
-module.exports = { handle, preToolUse, normalizeInput, translateHookOutput, resolveBrainTranscript, buildLauncherSeatTuple };
+module.exports = { handle, preToolUse, normalizeInput, translateHookOutput, resolveBrainTranscript, buildLauncherSeatTuple, buildSessionStartLine };
 
 if (require.main === module) {
   let out;

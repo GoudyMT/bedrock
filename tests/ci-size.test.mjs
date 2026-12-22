@@ -239,3 +239,28 @@ test('K356: map-merge --out writes the merged CI parts to the named file, which 
 	assert.equal(plainRun.status, 0, `no --out: exit ${plainRun.status}, ${plainRun.stderr}`);
 	assert.equal(Object.keys(JSON.parse(fs.readFileSync(whole, 'utf8')).tests).length, 2);
 });
+
+// why: catches ci-size.mjs losing why-rule.cjs tests() import or ci.yml omitting whole directories from the base tar
+test('ci-size reads tests() from why-rule.cjs directly and ci.yml tars whole base directories', () => {
+	const src = fs.readFileSync(SCRIPT, 'utf8');
+	assert.match(src, /why-rule\.cjs/);
+	assert.doesNotMatch(src, /import\([^)]*'test-check\.mjs'/);
+
+	// Copy only ci-size.mjs and user/kit-hooks/why-rule.cjs into an isolated tree and verify --base works.
+	const iso = kitTemp.makeTemp('ci-size-iso-');
+	fs.mkdirSync(path.join(iso, 'scripts'), { recursive: true });
+	fs.mkdirSync(path.join(iso, 'user', 'kit-hooks'), { recursive: true });
+	fs.copyFileSync(SCRIPT, path.join(iso, 'scripts', 'ci-size.mjs'));
+	fs.copyFileSync(path.resolve('user/kit-hooks/why-rule.cjs'), path.join(iso, 'user', 'kit-hooks', 'why-rule.cjs'));
+	const repo = repoOf(null, plain(101));
+	const m = map([['tests/a.test.mjs::one', 1000]]);
+	const out = path.join(m.dir, 'iso-out.txt');
+	const r = spawnSync(process.execPath, [path.join(iso, 'scripts', 'ci-size.mjs'), '--map', m.file, '--base', repo.base, '--github-output', out], { cwd: repo.dir, encoding: 'utf8' });
+	assert.equal(r.status, 0, `isolated ci-size failed: ${r.stderr}`);
+	const lines = fs.readFileSync(out, 'utf8').split('\n').filter(Boolean);
+	assert.ok(lines.includes('check={"slice":[0,1]}'), `isolated output: ${JSON.stringify(lines)}`);
+
+	// Verify ci.yml archives whole directories for the sizing base unpack.
+	const yml = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8');
+	assert.match(yml, /git archive "\$BASE_SHA" scripts project\/\.claude user\/kit-hooks user\/kit-tools/);
+});

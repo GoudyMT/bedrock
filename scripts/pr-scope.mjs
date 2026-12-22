@@ -16,6 +16,15 @@ import { pathToFileURL } from 'node:url';
 // A .gitattributes in any folder: one can make git show that folder's files as binary, with no line numbers to select by
 // (the build 14 sweep).
 export const RISKY = /^(\.github\/|tests\/\.map\.json$|scripts\/test-run\.mjs$|scripts\/pr-scope\.mjs$|tests\/harness\.mjs$|tests\/map-trace\.cjs$|package(-lock)?\.json$|kit\.config\.json$|project\/\.claude\/kit-temp\.cjs$)|(^|\/)\.gitattributes$/;
+export const TEST_RE = /^tests\/.*\.test\.mjs$/;
+
+/** C5b: classify a changed path as CODE or TEST; RISKY paths always classify as CODE before TEST_RE runs. */
+export function classifyFile(file) {
+	const rel = String(file || '').replace(/\\/g, '/');
+	if (RISKY.test(rel)) return 'CODE';
+	if (TEST_RE.test(rel)) return 'TEST';
+	return 'CODE';
+}
 
 export function scope(root, base) {
 	const git = (...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8' });
@@ -33,9 +42,10 @@ export function scope(root, base) {
 	return { scope: 'changed', why: 'the tests the change reaches, by the map' };
 }
 
-// The only files install never reads: a PR that changes nothing else skips the install check (the owner's pick
-// 2026-11-12). Every other file runs it, so a rename out of a list, a quoted name or a new input fails closed (K8).
-export const INSTALL_SAFE = /^(tests\/|reports\/|docs\/plans\/|docs\/untagged-allowlist\.json$|README\.md$|TRIALS\.md$)/;
+// Owner-locked allowlist of files install does not read plus untagged test-harness paths (the owner's pick 2026-11-12):
+// a PR that changes nothing else skips the install check. Every other file runs it, so a rename out of a list, a quoted
+// name or a new input fails closed (K8).
+export const INSTALL_SAFE = /^(tests\/|reports\/|docs\/plans\/|docs\/evals\/|docs\/untagged-allowlist\.json$|scripts\/recall[^/]*\.mjs$|scripts\/agy-ro-settings\.json$|README\.md$|TRIALS\.md$)/;
 
 /** Whether a PR owes the install check: true unless every changed file is in INSTALL_SAFE, or the diff is unreadable. */
 export function installLane(root, base) {

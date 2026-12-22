@@ -2412,3 +2412,158 @@ test('plan-check lock-rows and preflight emit build-stage events outside CI and 
 	assert.equal(stage.stage, 'S0');
 	assert.equal(stage.buildKey, 'feat-emit-check');
 });
+
+// why: catches R2 P1 portable C7 reader accepting an unsigned, forged, oversized, non-ASCII, hard-linked or unbound-run release row for a v2.4.2+ prior release, and the post-tag C7 freeze to a 5 file hotfix
+test('plan-check --preflight reads a v2.4.2+ prior release only from an HMAC-signed row bound to a green release-tag-install.yml run on the tag commit, and freezes a failed post-tag C7 to a 5 file hotfix', async () => {
+	const { createHmac, randomBytes } = await import('node:crypto');
+	const PRIOR = '2.4.2';
+	const WORKFLOW = '.github/workflows/release-tag-install.yml';
+	const g = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const dir = kitTemp.makeTemp('plan-check-c7-');
+	const put = (rel, text) => {
+		fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+		fs.writeFileSync(path.join(dir, rel), text);
+	};
+	g(dir, 'init', '-q', '-b', 'main');
+	put('src/keep.mjs', 'export const keep = 1;\n');
+	put(`docs/builds/${PRIOR}.json`, `${JSON.stringify({ version: PRIOR, sweep: { deferred: [] } })}\n`);
+	g(dir, 'add', '-A');
+	g(dir, 'commit', '-q', '-m', 'release');
+	const sha = g(dir, 'rev-parse', 'HEAD');
+	g(dir, 'tag', `v${PRIOR}`);
+	put('.git/kit-baseline-head.json', JSON.stringify({ ok: true, baseSha: sha, baselineHeadSha: sha, checkedAt: '2026-12-03T00:00:00.000Z' }));
+	const keyFile = path.join(dir, '.git', 'kit-guard', 'hmac.key');
+	const logFile = path.join(dir, '.git', 'kit-release-checks.jsonl');
+	const key = randomBytes(32);
+	fs.mkdirSync(path.dirname(keyFile), { recursive: true });
+	fs.writeFileSync(keyFile, key, { mode: 0o600 });
+	const FIELDS = ['at', 'tag', 'sha', 'ciRunId', 'carvedOut', 'wouldBlock', 'full'];
+	const row = (over = {}) => ({ at: '2026-12-22T00:00:00.000Z', tag: `v${PRIOR}`, sha, ciRunId: '4242', carvedOut: null, wouldBlock: false, full: true, ...over });
+	const sign = (r, k = key) => { const body = {}; for (const f of FIELDS) body[f] = r[f]; return JSON.stringify({ ...body, hmac: createHmac('sha256', k).update(JSON.stringify(body)).digest('hex') }); };
+	const rows = (...lines) => fs.writeFileSync(logFile, `${lines.join('\n')}\n`);
+	const run = (over = {}) => ({ id: 4242, path: WORKFLOW, head_sha: sha, status: 'completed', conclusion: 'success', event: 'push', ...over });
+	const gh = (ciRun = run()) => put('gh.json', JSON.stringify({ [`v${PRIOR}`]: { published: true, draft: false, mergeCommitSha: sha, ciRun } }));
+	const lockPath = path.join(dir, '.git', 'kit-preflight-lock.json');
+	const pre = (text) => {
+		put('plan.md', text);
+		fs.rmSync(lockPath, { force: true });
+		return spawnSync(process.execPath, [CHECK, path.join(dir, 'plan.md'), '--preflight', '--base', sha, '--skip-local-gate', '--prior-version', PRIOR, '--gh-mock', path.join(dir, 'gh.json')], { cwd: dir, encoding: 'utf8', timeout: 60000, windowsHide: true });
+	};
+	const one = planText([unit('U1', { Files: '`src/keep.mjs`', Runs: 'parallel' })]);
+	const refused = (label, res, re) => {
+		assert.equal(res.status, 1, `${label} passed: ${out(res)}`);
+		assert.match(out(res), re, `${label}: ${out(res)}`);
+		assert.equal(fs.existsSync(lockPath), false, `${label} wrote a lock`);
+	};
+
+	rows(sign(row()));
+	gh();
+	const ok = pre(one);
+	assert.equal(ok.status, 0, out(ok));
+	assert.deepEqual(JSON.parse(fs.readFileSync(lockPath, 'utf8')).priorRelease, { version: PRIOR, tag: `v${PRIOR}`, ok: true });
+
+	// An unsigned row, in the old shape, never counts for a v2.4.2+ release.
+	rows(JSON.stringify({ at: '2026-12-22T00:00:00.000Z', tag: `v${PRIOR}`, version: PRIOR, full: true }));
+	refused('an unsigned row', pre(one), /no signed complete release check row/);
+	// A forged row: right shape, wrong key.
+	rows(sign(row(), randomBytes(32)));
+	refused('a row signed with another key', pre(one), /bad HMAC/);
+	// A row edited after it was signed.
+	rows(sign(row()).replace('4242', '4243'));
+	refused('an edited row', pre(one), /bad HMAC/);
+	// A row of another commit than the tag's.
+	rows(sign(row({ sha: 'a'.repeat(40) })));
+	refused('a row of another commit', pre(one), /not the tag's commit/);
+	// A line over 400 bytes, or not plain ASCII, anywhere in the log stops the reader.
+	rows(sign(row()), JSON.stringify({ pad: 'x'.repeat(420) }));
+	refused('a line over 400 bytes', pre(one), /over 400 bytes or not plain ASCII/);
+	rows(sign(row()), JSON.stringify({ note: 'caf\u00e9' }));
+	refused('a non-ASCII line', pre(one), /over 400 bytes or not plain ASCII/);
+	// carvedOut or wouldBlock set means the install check did not pass: the row does not count.
+	rows(sign(row({ wouldBlock: true })));
+	refused('a row with wouldBlock', pre(one), /no signed complete release check row/);
+	rows(sign(row({ carvedOut: 'tmpdir' })));
+	refused('a carved-out row', pre(one), /no signed complete release check row/);
+	// A hard link to the log (nlink 2) is a second name for it.
+	rows(sign(row()));
+	fs.linkSync(logFile, path.join(dir, 'second-name.jsonl'));
+	refused('a hard-linked log', pre(one), /more than one name/);
+	fs.rmSync(path.join(dir, 'second-name.jsonl'));
+	// The key must be a plain file with one name, and present.
+	fs.linkSync(keyFile, path.join(dir, 'second-key'));
+	refused('a hard-linked key', pre(one), /hmac\.key is missing or not a plain/);
+	fs.rmSync(path.join(dir, 'second-key'));
+	fs.rmSync(keyFile);
+	refused('a missing key', pre(one), /hmac\.key is missing or not a plain/);
+	fs.writeFileSync(keyFile, key, { mode: 0o600 });
+	assert.equal(pre(one).status, 0, 'the restored key and row pass again');
+
+	// The run must be release-tag-install.yml, on the tag commit, finished and green, and the row's own run id.
+	gh(run({ path: '.github/workflows/ci.yml' }));
+	refused('another workflow', pre(one), /not a run of release-tag-install\.yml/);
+	gh(run({ head_sha: 'b'.repeat(40) }));
+	refused('a run of another commit', pre(one), /did not run on the tag's commit/);
+	gh(run({ id: 9999 }));
+	refused('another run id', pre(one), /is not the run GitHub returned/);
+	gh(run({ status: 'in_progress', conclusion: null }));
+	refused('an unfinished run', pre(one), /not finished/);
+	gh(null);
+	refused('an unreadable run', pre(one), /could not be read from GitHub/);
+
+	// A failed post-tag C7 freezes the next plan: a plan of more than 5 files is refused; a hotfix of 5 or fewer goes on, with a note.
+	gh(run({ conclusion: 'failure' }));
+	const many = (n) => planText(Array.from({ length: n }, (_, i) => unit(`U${i + 1}`, { Files: `\`src/new${i + 1}.mjs\` (new)`, Runs: 'parallel' })));
+	refused('a failed C7 and a 6 file plan', pre(many(6)), /post-tag C7 failed.*next plan is frozen.*at most 5 files/);
+	const hotfix = pre(many(5));
+	assert.equal(hotfix.status, 0, out(hotfix));
+	assert.match(out(hotfix), /note: hotfix lane: .*post-tag C7 failed/);
+	// The hotfix lane lets the plan on but never records the prior release as ok (R1 P1-3).
+	assert.deepEqual(JSON.parse(fs.readFileSync(lockPath, 'utf8')).priorRelease, { version: PRIOR, tag: `v${PRIOR}`, ok: false, hotfix: true, c7Failed: true });
+	// A tampered row is never a hotfix lane, however small the plan.
+	rows(sign(row(), randomBytes(32)));
+	refused('a forged row in a 1 file plan', pre(one), /bad HMAC/);
+
+	// R1 P1-1: no signed row at all (release-check writes none for a failed install) still reaches the hotfix lane when the
+	// newest completed release-tag-install.yml run on the tag's commit failed. The mock's ciRuns is the runs list GitHub returns.
+	const ghRuns = (ciRuns) => put('gh.json', JSON.stringify({ [`v${PRIOR}`]: { published: true, draft: false, mergeCommitSha: sha, ciRuns } }));
+	fs.rmSync(logFile, { force: true });
+	ghRuns([run({ id: 5000, conclusion: 'failure' })]);
+	refused('no row, a failed run and a 6 file plan', pre(many(6)), /post-tag C7 failed.*next plan is frozen.*at most 5 files/);
+	const noRowHotfix = pre(many(5));
+	assert.equal(noRowHotfix.status, 0, out(noRowHotfix));
+	assert.match(out(noRowHotfix), /note: hotfix lane: .*post-tag C7 failed/);
+	assert.deepEqual(JSON.parse(fs.readFileSync(lockPath, 'utf8')).priorRelease, { version: PRIOR, tag: `v${PRIOR}`, ok: false, hotfix: true, c7Failed: true });
+	// Only the newest completed run counts, and only a run of the right workflow on the right commit.
+	ghRuns([run({ id: 5000, conclusion: 'failure' }), run({ id: 5001, conclusion: 'success' })]);
+	refused('no row, a newer green run', pre(one), /no signed complete release check row/);
+	ghRuns([run({ id: 5000, conclusion: 'failure', path: '.github/workflows/ci.yml' }), run({ id: 5002, conclusion: 'failure', head_sha: 'b'.repeat(40) })]);
+	refused('no row, failed runs of another workflow or commit', pre(one), /no signed complete release check row/);
+	// Tampering never reaches the hotfix lane, even with a failed run on the commit and a 1 file plan.
+	ghRuns([run({ id: 5000, conclusion: 'failure' })]);
+	rows(sign(row(), randomBytes(32)));
+	refused('a forged row beside a failed run', pre(one), /bad HMAC/);
+	rows(sign(row()), JSON.stringify({ pad: 'x'.repeat(420) }));
+	refused('an oversized line beside a failed run', pre(one), /over 400 bytes or not plain ASCII/);
+
+	// R1 P2-3 edge cases: a key over 4096 bytes, a symlinked key or log, and CRLF line endings.
+	gh();
+	rows(sign(row()));
+	fs.writeFileSync(keyFile, randomBytes(5000), { mode: 0o600 });
+	refused('a key over 4096 bytes', pre(one), /hmac\.key is missing or not a plain/);
+	fs.writeFileSync(keyFile, key, { mode: 0o600 });
+	fs.writeFileSync(logFile, `${sign(row())}\r\n`);
+	assert.equal(pre(one).status, 0, 'a CRLF line ending is read as the row');
+	const tryLink = (target, at) => { try { fs.symlinkSync(target, at); return true; } catch { return false; } };
+	fs.rmSync(logFile);
+	fs.writeFileSync(path.join(dir, 'real-log.jsonl'), `${sign(row())}\n`);
+	if (tryLink(path.join(dir, 'real-log.jsonl'), logFile)) refused('a symlinked log', pre(one), /is a link, not a plain file/);
+	fs.rmSync(logFile, { force: true });
+	rows(sign(row()));
+	fs.rmSync(keyFile);
+	fs.writeFileSync(path.join(dir, 'real.key'), key, { mode: 0o600 });
+	if (tryLink(path.join(dir, 'real.key'), keyFile)) refused('a symlinked key', pre(one), /hmac\.key is missing or not a plain/);
+});

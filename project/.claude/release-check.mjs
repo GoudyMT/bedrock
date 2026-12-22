@@ -372,17 +372,150 @@ function notesOf(root, ver, scriptRoot = root) {
 	return r.status === 0 ? r.stdout : null;
 }
 
+// R2 P1 (v2.4.2) portable C7. A release from 2.4.2 on is logged as one HMAC-signed row, bound to the GitHub run of
+// release-tag-install.yml on the tag's commit. The key lives in the guard-held folder beside the log, which no tool
+// writes (owner-proof.cjs); every reader (state.mjs, plan-check.mjs) holds the same rules and fails closed. No env
+// override and no latch: the version floor is a code constant, as CUTOVER_PARITY_MODE is.
+export const C7_WORKFLOW = 'release-tag-install.yml';
+export const C7_FLOOR = [2, 4, 2];
+export const C7_ROW_MAX = 400;
+export const C7_FIELDS = ['at', 'tag', 'sha', 'ciRunId', 'carvedOut', 'wouldBlock', 'full'];
+const C7_KEY_REL = 'kit-guard/hmac.key';
+export const c7Required = (tag) => semverAtLeast(String(tag ?? '').replace(/^v/, ''), C7_FLOOR);
+
+/** A key file's bytes, or null (fail closed): a plain file with one name, 0600 off Windows, 32 to 4096 bytes. */
+function c7KeyFile(file) {
+	try {
+		const pre = fs.lstatSync(file, { bigint: true });
+		if (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n) return null;
+		if (process.platform !== 'win32' && (Number(pre.mode) & 0o077) !== 0) return null;
+		const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+		try {
+			const fst = fs.fstatSync(fd, { bigint: true });
+			if (!fst.isFile() || fst.nlink !== 1n || fst.dev !== pre.dev || fst.ino !== pre.ino || fst.size < 32n || fst.size > 4096n) return null;
+			const buf = Buffer.alloc(Number(fst.size));
+			fs.readSync(fd, buf, 0, buf.length, 0);
+			return buf;
+		} finally { fs.closeSync(fd); }
+	} catch { return null; }
+}
+
+/** The HMAC key's bytes under <home>/kit-guard, or null (fail closed): a plain file under a plain folder. */
+function c7Key(home) {
+	try {
+		const folder = fs.lstatSync(path.join(home, 'kit-guard'));
+		if (folder.isSymbolicLink() || !folder.isDirectory()) return null;
+	} catch { return null; }
+	return c7KeyFile(path.join(home, 'kit-guard', 'hmac.key'));
+}
+
+// The signing helpers are module-private (R1 P1-2): an importer cannot sign a row with a key of its choosing.
+// HMAC proves a row's integrity (it was written by a holder of the key, unchanged). It is not the authority that the
+// install passed: plan-check.mjs asks GitHub for the release-tag-install.yml run, and that run is the gate.
+/** The HMAC-SHA256 (hex) of a row's seven fields, in their fixed order. */
+function c7Sign(row, key) {
+	const body = {};
+	for (const k of C7_FIELDS) body[k] = row[k];
+	return crypto.createHmac('sha256', key).update(JSON.stringify(body)).digest('hex');
+}
+
+/** One signed row as a line (no newline), or null when it is over 400 bytes or not plain ASCII. */
+function c7Line(row, key) {
+	const body = {};
+	for (const k of C7_FIELDS) body[k] = row[k];
+	const line = JSON.stringify({ ...body, hmac: c7Sign(body, key) });
+	return Buffer.byteLength(line) > C7_ROW_MAX || /[^\x20-\x7e]/.test(line) ? null : line;
+}
+
+const C7_LOG_READ_MAX = 8 * 1024 * 1024;
+
+// True when the log holds a signed row (a line with an hmac field), false when it holds none, null when it cannot be
+// read safely (fail closed).
+function c7LogHasSignedRow(file) {
+	const pre = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+	if (!pre) return false;
+	if (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n || pre.size > BigInt(C7_LOG_READ_MAX)) return null;
+	return /"hmac"\s*:/.test(fs.readFileSync(file, 'utf8'));
+}
+
+// First-release key bootstrap (R1 P0-1). Runs only inside recordComplete's C7 branch, after every step passed, so a
+// failed or partial check never mints a key. A missing key beside signed rows is never replaced: that would let a
+// deleted key re-sign history, so it fails closed. On Windows the key inherits the ACL of .git (the owner's profile
+// folder); mode bits do nothing there, so the O_EXCL create and the lstat checks are the guards.
+function c7Bootstrap(home) {
+	const folder = path.join(home, 'kit-guard');
+	try { fs.mkdirSync(folder, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') return null; }
+	const st = fs.lstatSync(folder);
+	if (st.isSymbolicLink() || !st.isDirectory()) { process.stderr.write('C7 row not written: kit-guard is a link or not a folder\n'); return null; }
+	const file = path.join(folder, 'hmac.key');
+	if (fs.lstatSync(file, { throwIfNoEntry: false })) return c7Key(home);
+	const signed = c7LogHasSignedRow(path.join(home, 'kit-release-checks.jsonl'));
+	if (signed !== false) { process.stderr.write(signed === null ? 'C7 row not written: the log cannot be read safely, so no key is made\n' : 'C7 row not written: the log holds signed rows but the HMAC key is missing; it is not replaced\n'); return null; }
+	let fd = null;
+	try {
+		fd = fs.openSync(file, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW || 0), process.platform === 'win32' ? undefined : 0o600);
+		fs.writeSync(fd, crypto.randomBytes(32));
+		fs.fsyncSync(fd);
+	} catch (e) {
+		if (e && e.code === 'EEXIST') return c7Key(home);
+		if (fd !== null) { try { fs.closeSync(fd); } catch { /* none */ } fd = null; try { fs.unlinkSync(file); } catch { /* none */ } }
+		return null;
+	} finally { if (fd !== null) fs.closeSync(fd); }
+	return c7Key(home);
+}
+
+// Appends one line to the log: a plain file with one name, opened without following a link.
+function c7Append(file, line) {
+	const pre = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+	if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) { process.stderr.write('C7 row not written: the log is a link or has more than one name\n'); return; }
+	let fd = null;
+	try {
+		fd = fs.openSync(file, fs.constants.O_CREAT | fs.constants.O_APPEND | fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW || 0), 0o600);
+		const fst = fs.fstatSync(fd, { bigint: true });
+		if (!fst.isFile() || fst.nlink !== 1n || (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino))) { process.stderr.write('C7 row not written: the log changed while it was opened\n'); return; }
+		fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
+	} finally { if (fd !== null) fs.closeSync(fd); }
+}
+
 /**
  * Adds one line for a complete release check to <project>/.git/kit-release-checks.jsonl, the fixed place the done mark
  * reads (state.mjs), with no git call; a linked worktree writes into the common folder commonDirFs proves, else none.
  */
-function recordComplete(dir, tag, facts = {}) {
+function recordComplete(dir, tag, facts = {}, seam = {}) {
 	try {
 		// The project's own .git folder first, as the done mark reads it. Only a linked worktree (its .git a file) takes the
 		// common folder, and only as commonDirFs proves it; a link or junction .git gets none.
 		const own = path.join(dir, '.git');
 		const home = fs.lstatSync(own).isDirectory() ? own : commonDirFs(dir, dir);
 		if (!home) return;
+		// R2 P1 (v2.4.2): a release from 2.4.2 on is logged as one signed row, bound to the tag-install run that proved it.
+		if (c7Required(tag)) {
+			const sha = String(facts.sha || '');
+			const ciRunId = String(facts.ciRunId || '');
+			if (!/^[0-9a-f]{40}$/.test(sha) || !/^\d{1,15}$/.test(ciRunId)) { process.stderr.write('C7 row not written: no tag sha or tag-install run id\n'); return; }
+			// R1 P1-2: when gh or git was injected (a test), the real key is never read or made. Only an explicit key file
+			// (seam.keyFile) or an os.tmpdir()-confined test bootstrap (seam.allowTempBootstrap) may sign, so a mocked
+			// GitHub answer cannot yield a row signed by a real project's key.
+			const inTmp = (p) => {
+				try {
+					const norm = (x) => (process.platform === 'win32' ? x.toLowerCase() : x);
+					const root = norm(fs.realpathSync.native(os.tmpdir()));
+					const target = norm(fs.realpathSync.native(p));
+					return target === root || target.startsWith(root + path.sep);
+				} catch { return false; }
+			};
+			let key;
+			if (seam.injected) {
+				if (seam.keyFile) key = c7KeyFile(seam.keyFile);
+				else if (seam.allowTempBootstrap === true && inTmp(dir)) key = c7Key(home) || c7Bootstrap(home);
+				else key = null;
+			} else key = c7Key(home) || c7Bootstrap(home);
+			if (!key) { process.stderr.write(`C7 row not written: no usable HMAC key at ${C7_KEY_REL} (a plain 0600 file with one name)\n`); return; }
+			const line = c7Line({ at: new Date().toISOString(), tag: String(tag), sha, ciRunId, carvedOut: null, wouldBlock: false, full: facts.full === true }, key);
+			if (line === null) { process.stderr.write('C7 row not written: the row is over 400 bytes or not ASCII\n'); return; }
+			c7Append(path.join(home, 'kit-release-checks.jsonl'), line);
+			return;
+		}
 		fs.appendFileSync(path.join(home, 'kit-release-checks.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), tag: String(tag), version: String(tag).replace(/^v/, ''), repo: facts.repo ?? null, steps: facts.steps ?? null, copy: Boolean(facts.copy), installed: Boolean(facts.installed), result: Boolean(facts.result), record: Boolean(facts.record), plugin: Boolean(facts.plugin), pluginSha: Boolean(facts.pluginSha), full: facts.full === true })}\n`);
 	} catch { /* the done mark asks for it, and names it */ }
 }
@@ -429,7 +562,8 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 	// A committed record counts too, so deleting it from disk without a commit cannot switch the step off (K408).
 	const hasRecord = (d) => fs.existsSync(path.join(d, 'docs', 'builds', `${ver}.json`)) || g(d, 'cat-file', '-e', `HEAD:docs/builds/${ver}.json`).status === 0;
 	const recRoot = [copy, project].find((d) => d && hasRecord(d));
-	const steps = 5 + (copy ? 1 : 0) + (installed ? 1 : 0) + (result ? 1 : 0) + (recRoot ? 1 : 0) + (plugin ? 1 : 0) + (plugin && copy ? 1 : 0) + (plugin && sha ? 1 : 0) + (workbench ? 1 : 0);
+	const c7Req = c7Required(tag);
+	const steps = 5 + (c7Req ? 1 : 0) + (copy ? 1 : 0) + (installed ? 1 : 0) + (result ? 1 : 0) + (recRoot ? 1 : 0) + (plugin ? 1 : 0) + (plugin && copy ? 1 : 0) + (plugin && sha ? 1 : 0) + (workbench ? 1 : 0);
 	const missing = [];
 	let n = 0;
 	const step = (title, why) => {
@@ -487,6 +621,24 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 		else tagged = m && m.tree === atTag.tree ? null : `tag ${tag} does not hold the merge commit's files (${atTag.sha.slice(0, 12)} against ${merge.slice(0, 12)})`;
 	}
 	step(`tag ${tag} on the merge`, tagged);
+
+	// R2 P1: from 2.4.2 the tag's own install is proved by a green run of release-tag-install.yml on the tag's commit; its
+	// id goes into the signed row. The workflow fails unless carvedOut is null and wouldBlock is false, so a green run is
+	// that proof. Read by workflow path, so a run of another workflow never counts.
+	let c7Run = null;
+	if (c7Req) {
+		let why = null;
+		if (!atTag) why = `no tag ${tag} on GitHub, so no ${C7_WORKFLOW} run can be bound`;
+		else {
+			const got = fetch('c7', ['api', `repos/${slug}/actions/workflows/${C7_WORKFLOW}/runs?head_sha=${atTag.sha}&event=push&status=completed&per_page=30`]);
+			const runs = got && Array.isArray(got.workflow_runs) ? got.workflow_runs : null;
+			const good = (runs || []).filter((r) => r && r.path === `.github/workflows/${C7_WORKFLOW}` && r.head_sha === atTag.sha && r.status === 'completed' && r.conclusion === 'success' && /^\d{1,15}$/.test(String(r.id)));
+			if (!runs) why = big.has('c7') ? TOO_BIG : `the ${C7_WORKFLOW} runs could not be read from GitHub`;
+			else if (!good.length) why = `no green ${C7_WORKFLOW} run on ${tag}'s commit ${atTag.sha.slice(0, 12)}: the tagged install did not pass, or has not run`;
+			else c7Run = String(good.map((r) => Number(r.id)).sort((a, b) => b - a)[0]);
+		}
+		step(`tagged install verified by ${C7_WORKFLOW}`, why);
+	}
 
 	let noteRec = null;
 	let noteFault = false;
@@ -665,7 +817,7 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 		}
 	}
 	// K523: the row names which steps ran. The kit's own repo (any case of the slug) is full only when all 12 steps ran; any other repo is full.
-	const kitSteps = steps - (workbench ? 1 : 0);
+	const kitSteps = steps - (workbench ? 1 : 0) - (c7Req ? 1 : 0);
 	const full = KIT_REPOS.has(slug.toLowerCase()) ? kitSteps === 12 : true;
 	if (!missing.length && full) {
 		log(`RELEASE COMPLETE: every step of ${tag} is done.`);
@@ -677,7 +829,7 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 	// The build 20 sweep: a text file anyone can write is no proof, so a complete check is also written to a log in the
 	// project's git folder, which no tool writes (owner-proof.cjs), and a row is marked done only with it.
 	if (!missing.length) {
-		(deps.record || recordComplete)(installed || project, tag, { repo: slug, steps, copy, installed, result, record: recRoot, plugin, pluginSha: plugin && sha, full });
+		(deps.record || recordComplete)(installed || project, tag, { repo: slug, steps, copy, installed, result, record: recRoot, plugin, pluginSha: plugin && sha, full, sha: atTag && atTag.sha, ciRunId: c7Run }, { injected: Boolean(deps.gh || deps.git), keyFile: deps.keyFile, allowTempBootstrap: deps.allowTempBootstrap === true });
 	}
 	const out = { ok: missing.length === 0 && full, missing, full };
 	if (cutoverShadow) out.cutoverShadow = cutoverShadow;

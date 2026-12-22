@@ -1,0 +1,82 @@
+# R2 P1 (v2.4.2) portable C7: the tagged install check, run by GitHub on every release tag.
+#
+# release-check.mjs binds a release to this workflow's green run on the tag's commit (the run id goes into the signed row
+# of kit-release-checks.jsonl; state.mjs and plan-check.mjs read it back), so the proof does not depend on the owner's PC.
+# It installs the tag's own files into a scratch Claude folder (CLAUDE_CONFIG_DIR=$HOME/.claude-c7-verify) and fails unless
+# the release-copy guard says carvedOut === null and wouldBlock === false: the folder is a real, non-carved one and the
+# guard would not have blocked it. It never passes --unreleased, and it holds no latch or env bypass (rollbackLatchPath: null).
+# It is held to 90 seconds from day one: the job ends red when it runs longer.
+# Trust note: readers bind a run by its workflow path (.github/workflows/release-tag-install.yml) and head_sha. That path
+# is only as honest as this file at the tag's commit; it relies on protected main (this file changes only by reviewed PR)
+# and on the check that the tag sits on a merge commit of main (plan-check.mjs compares the tag's tree with its merge).
+name: Release tag install
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-tag-install-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Tagged install verified
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Start the 90 second clock
+        shell: bash
+        run: echo "C7_T0=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Release copy guard says carvedOut null and wouldBlock false
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CLAUDE_CONFIG_DIR="$HOME/.claude-c7-verify"
+          echo "CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR" >> "$GITHUB_ENV"
+          mkdir -p "$CLAUDE_CONFIG_DIR"
+          # The guard reads the checkout's own git config for the role of a release copy: this checkout is one.
+          git config --local kit.role release
+          # The tag must be the one this run is for: HEAD is exactly the tagged commit.
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/${GITHUB_REF_NAME}^{commit}")"
+          node --input-type=module -e '
+            import { checkReleaseCopy } from "./scripts/kit.mjs";
+            const r = checkReleaseCopy({ kit: process.cwd(), home: process.env.CLAUDE_CONFIG_DIR, target: "user", mode: "enforce" });
+            console.log(JSON.stringify({ carvedOut: r.carvedOut, wouldBlock: r.wouldBlock, signals: r.signals, reasons: r.reasons }));
+            if (r.carvedOut !== null || r.wouldBlock !== false) { console.error("C7 FAIL: carvedOut must be null and wouldBlock false"); process.exit(1); }
+          '
+
+      - name: Install the tagged release
+        shell: bash
+        run: |
+          set -euo pipefail
+          export KIT_CLAUDE_HOME="$CLAUDE_CONFIG_DIR"
+          node scripts/kit.mjs install user
+          PROJ="$HOME/c7-verify-project"
+          mkdir -p "$PROJ"
+          git -C "$PROJ" init -q
+          node scripts/kit.mjs install project "$PROJ"
+
+      - name: Held to 90 seconds
+        shell: bash
+        run: |
+          set -euo pipefail
+          ELAPSED=$(( $(date +%s) - C7_T0 ))
+          echo "the tagged install check took $ELAPSED s"
+          test "$ELAPSED" -lt 90 || { echo "C7 FAIL: the tagged install check must finish within 90 seconds"; exit 1; }

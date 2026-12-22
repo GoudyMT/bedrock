@@ -238,6 +238,14 @@
     "rollbackFile": "evt-0418-recall-rollback.json",
     "rollbackLatchPath": null
   },
+  "recallShellParity": {
+    "mode": "shadow",
+    "soakGate": "shadow-agy-shell-parity",
+    "soakFile": "agy-shell-parity.jsonl",
+    "soakMinRuns": 10,
+    "soakRowMaxBytes": 400,
+    "rollbackLatchPath": null
+  },
   "recallBreaker": {
     "mode": "shadow",
     "soakGate": "shadow-133-recall-breaker",

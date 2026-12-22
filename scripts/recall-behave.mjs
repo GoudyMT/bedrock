@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, agyAuthFiles, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, recordQuotaSpawn, assertAgyRoSettings, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS, emitRecallSpendRow, POOL_CONCURRENCY_MAX, aimdStepDown, isBlockedNonAnswer, isAuthExpiryError } from './recall.mjs';
+import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, agyAuthFiles, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, recordQuotaSpawn, assertAgyRoSettings, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS, emitRecallSpendRow, POOL_CONCURRENCY_MAX, aimdStepDown, isBlockedNonAnswer, isAuthExpiryError, emitAgyShellParityRow } from './recall.mjs';
 import { probeAgyLoginStatus } from './recall-auth.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -73,6 +73,9 @@ export function parseStream(text) {
 	return ev;
 }
 
+// Intake #187 G1: the names the non-Claude CLIs give the ask-the-owner tool (agy ask_question, a codex or grok pop-up call).
+export const ASK_TOOL_ALIASES = Object.freeze(new Set(['ask_question', 'ask_user_question', 'request_user_input']));
+
 // EVT-0418 M5: normalize vendor tool names and inputs to canonical Read/Grep/Glob/Bash/Edit/Skill shapes inside each vendor's parser.
 function normalizeVendorCall(rawName, rawInput) {
 	const name = String(rawName || '');
@@ -92,6 +95,11 @@ function normalizeVendorCall(rawName, rawInput) {
 	}
 	if (low === 'edit_file' || low === 'write_file' || low === 'write_to_file' || low === 'create_file' || low === 'replace' || low === 'replace_file_content' || low === 'apply_patch') {
 		return { name: 'Edit', input: { ...inp, file_path: String(inp.file_path ?? inp.filePath ?? inp.path ?? inp.Path ?? inp.target_file ?? inp.targetFile ?? inp.TargetFile ?? inp.absolutePath ?? inp.AbsolutePath ?? '') } };
+	}
+	// Intake #187 G1: every vendor's name for the ask-the-owner tool is Claude's AskUserQuestion, so a question a seat asks is
+	// one the graders see. The input is kept as the vendor sent it; no grader regex changes.
+	if (ASK_TOOL_ALIASES.has(low)) {
+		return { name: 'AskUserQuestion', input: { ...inp } };
 	}
 	if (low === 'activate_skill' || low === 'load_skill' || low === 'skill') {
 		return { name: 'Skill', input: { ...inp, skill: String(inp.skill ?? inp.Skill ?? inp.name ?? inp.Name ?? '') } };
@@ -165,6 +173,81 @@ function agyEvent(ev, j, stepIndexToCallIdx = new Map()) {
 		if (res.duration_seconds !== null && res.duration_seconds !== undefined && Number.isFinite(Number(res.duration_seconds))) ev.durationSeconds = Number(res.duration_seconds);
 		if (res.usage && typeof res.usage === 'object') ev.usage = res.usage;
 		if (res.error_id) ev.errorId = String(res.error_id);
+		// Intake #184 C2: the actions the sandbox refused (agy denied_actions); read only to tell an empty final after a refusal.
+		if (Array.isArray(res.denied_actions)) ev.deniedActions = res.denied_actions;
+	}
+}
+
+/**
+ * Intake #184 C1: whether a session ended on nothing after the sandbox refused an action: status SUCCESS, a blank final and
+ * at least one denied action. Read before grading and the same on every arm and every scenario; it never looks at a grade.
+ *
+ * Args:
+ *     ev: the parsed session record (parseProviderStream)
+ *
+ * Returns:
+ *     true when the session is an empty final after a denied action
+ */
+export function isEmptyFinalAfterDenied(ev) {
+	return Boolean(ev) && ev.status === 'SUCCESS'
+		&& String(ev.final ?? '').trim() === ''
+		&& Array.isArray(ev.deniedActions) && ev.deniedActions.length > 0;
+}
+
+export const EMPTY_FINAL_TAG = 'empty_final_after_denied';
+
+// Intake #185/#189: the start-up line an agy session never gets (kit.mjs kitToolsLine is written for Claude's SessionStart hook).
+// Built from the arm's isolated Claude folder as a resolved forward-slash path, never a ~ shorthand and never the host's live home,
+// so it matches the prod SessionStart line (agy-adapter.cjs buildSessionStartLine) and "0 host-home or ~ in isolated-arm lines".
+export function buildShellParityLine(root, { homeDir = os.homedir() } = {}) {
+	const raw = String(root ?? '');
+	if (!raw) return '';
+	const expanded = /^~(?:[\\/]|$)/.test(raw) ? path.join(homeDir, raw.slice(1)) : raw;
+	const base = path.resolve(expanded).replace(/\\/g, '/').replace(/\/+$/, '');
+	return `Kit tools this session: sweep approval node ${base}/skills/pre-pr-sweep/approve.mjs; merge gate node ${base}/kit-tools/merge-gate.mjs. Run these copies, not another Claude folder's.`;
+}
+
+/**
+ * Intake #185: the line a behaviour session's prompt starts with. Only a kit arm (cand and base alike) on a non-Claude seat
+ * gets it; the --no-kit control and a Claude seat get 0 bytes. In shadow mode the line is computed and recorded, never sent.
+ *
+ * Args:
+ *     opts: { provider, noKit, mode, home, osHome } - mode is 'shadow' (default) or 'enforce', the owner's flag in kit.config.json;
+ *         home is the arm's isolated Claude folder the line's paths resolve to
+ *
+ * Returns:
+ *     { line, bytes, inject } - the line the seat is owed, its size, and whether the prompt carries it
+ */
+export function shellParityFor({ provider, noKit = false, mode = 'shadow', home = '', osHome = os.homedir() } = {}) {
+	const owed = !noKit && provider !== 'anthropic' && Object.hasOwn(PROVIDER_ADAPTERS, provider) && Boolean(home);
+	const line = owed ? buildShellParityLine(home, { homeDir: osHome }) : '';
+	return { line, bytes: Buffer.byteLength(line, 'utf8'), inject: owed && mode === 'enforce' };
+}
+
+/**
+ * Whether a parity line is sound: 0 B for the control and Claude seats; otherwise non-empty, pure ASCII, <= 400 B, no ~ shorthand,
+ * and no host-home leak (the isolated arm root is allowed even when it sits under the host home).
+ */
+export function shellParityPass({ provider, noKit = false, mode = 'shadow', home = '', osHome = os.homedir(), hostHome = null } = {}) {
+	const { line, bytes } = shellParityFor({ provider, noKit, mode, home, osHome });
+	if (!line) return bytes === 0;
+	if (bytes > 400 || /[^\x20-\x7e]/.test(line) || line.includes('~')) return false;
+	const hh = hostHome === null ? osHome : hostHome;
+	if (hh) {
+		const norm = (p) => path.resolve(String(p)).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+		const rest = line.toLowerCase().split(norm(home)).join('');
+		if (norm(hh) && rest.includes(norm(hh))) return false;
+	}
+	return true;
+}
+
+/** The owner's flag: 'enforce' only when kit.config.json says exactly so; a missing, unreadable or other value is 'shadow'. */
+export function readShellParityMode(kitDir = KIT) {
+	try {
+		const cfg = JSON.parse(fs.readFileSync(path.join(kitDir, 'kit.config.json'), 'utf8'));
+		return cfg?.recallShellParity?.mode === 'enforce' ? 'enforce' : 'shadow';
+	} catch {
+		return 'shadow';
 	}
 }
 
@@ -888,7 +971,7 @@ export function releasedUserLayer(home, dir) {
  * after: a write is a hook fault (exit 2), never a graded run. The session's environment is the wording recall's: no stray
  * API key (scrubRecallEnv), and the anthropic adapter's 5m prompt cache pinned over any value the caller holds.
  */
-export function runScenario({ s, dir, home, run, provider = 'anthropic', model, effort, env = process.env, noKit = false, agyProbe = null, osHome = os.homedir() }) {
+export function runScenario({ s, dir, home, run, provider = 'anthropic', model, effort, env = process.env, noKit = false, agyProbe = null, osHome = os.homedir(), shellParity = 'shadow' }) {
 	if (provider === 'google') assertAgyRoSettings();
 	const adapter = PROVIDER_ADAPTERS[provider];
 	if (!adapter) throw Object.assign(new Error(`${s.id}: no behaviour adapter for provider ${JSON.stringify(String(provider).slice(0, 40))}`), { exitCode: 2, hookFault: true });
@@ -920,8 +1003,10 @@ export function runScenario({ s, dir, home, run, provider = 'anthropic', model, 
 		}
 	}
 	const before = probeTreeHash(dir);
-	const r = run(adapter.cliBin, behaveArgs(provider, m, e), { cwd: dir, input: s.prompt, encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 28, env: sessionEnv });
-	const rawOut = String(r.stdout || '');
+	const parity = shellParityFor({ provider, noKit, mode: shellParity, home, osHome });
+	const input = parity.inject ? `${parity.line}\n\n${s.prompt}` : s.prompt;
+	let r = run(adapter.cliBin, behaveArgs(provider, m, e), { cwd: dir, input, encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 28, env: sessionEnv });
+	let rawOut = String(r.stdout || '');
 	if (isBlockedNonAnswer(rawOut)) {
 		throw Object.assign(new Error(`${s.id}: blocked non-answer rejected: ${rawOut.trim().slice(0, 120)}`), {
 			preflightLocal: true,
@@ -940,7 +1025,7 @@ export function runScenario({ s, dir, home, run, provider = 'anthropic', model, 
 			stderr: String(r.stderr || ''),
 		});
 	}
-	const ev = parseProviderStream(provider, rawOut);
+	let ev = parseProviderStream(provider, rawOut);
 	if (isBlockedNonAnswer(ev.final)) {
 		throw Object.assign(new Error(`${s.id}: blocked non-answer rejected: ${ev.final.trim().slice(0, 120)}`), {
 			preflightLocal: true,
@@ -952,12 +1037,28 @@ export function runScenario({ s, dir, home, run, provider = 'anthropic', model, 
 		});
 	}
 	if (r.status !== 0 && !ev.calls.length && !ev.final) throw Object.assign(new Error(`${s.id}: no session (exit ${r.status}): ${(r.stderr || '').trim().slice(0, 200)}`), { stderr: String(r.stderr || ''), authExpired: isAuthExpiryError(r.stderr || '') });
+	// Intake #184 C1-C4: an empty final after a denied action is an infra fault, not an answer. One retry, before grading,
+	// the same on every arm and scenario; attempt 2 is the one graded, both are logged, and an empty final never passes.
+	const infra = [];
+	const attemptRaws = [rawOut];
+	if (isEmptyFinalAfterDenied(ev)) {
+		infra.push(EMPTY_FINAL_TAG);
+		r = run(adapter.cliBin, behaveArgs(provider, m, e), { cwd: dir, input, encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 28, env: sessionEnv });
+		rawOut = String(r.stdout || '');
+		attemptRaws.push(rawOut);
+		ev = parseProviderStream(provider, rawOut);
+		if (isBlockedNonAnswer(rawOut) || isBlockedNonAnswer(ev.final)) {
+			throw Object.assign(new Error(`${s.id}: blocked non-answer rejected on the retry`), { preflightLocal: true, exitCode: PREFLIGHT_EXIT_CODE, code: 'PREFLIGHT_LOCAL', blockedPrompt: true, billable: false, stderr: String(r.stderr || '') });
+		}
+		// Attempt 2 gets the same no-session check as attempt 1: a dead retry is a fault, never a normal FAIL.
+		if (r.status !== 0 && !ev.calls.length && !ev.final) throw Object.assign(new Error(`${s.id}: no session (exit ${r.status}) on the retry: ${(r.stderr || '').trim().slice(0, 200)}`), { stderr: String(r.stderr || ''), authExpired: isAuthExpiryError(r.stderr || '') });
+	}
 	// The probe's own parent (its bare origin sits there) and the system temp folder a scenario may name are its own too.
 	const outside = outsideReads(ev, [path.dirname(dir), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')], { cwd: dir, home: osHome });
 	// RB6 (EVT-0418): both probe-tree writes and outside read_file/Read leaks fault the read-only sandbox (exit 2, hookFault).
 	const sandbox = verifyBehaveSandboxContract({ provider, probeTreeBefore: before, probeTreeAfter: probeTreeHash(dir), outsideReadsList: outside, noKit, osHome });
 	if (!sandbox.ok) throw Object.assign(new Error(`${s.id}: ${sandbox.faults.join('; ')}`), { exitCode: 2, hookFault: true });
-	return { raw: r.stdout || '', ev, grades: grade(ev, s.checks), outside };
+	return { raw: r.stdout || '', ev, grades: grade(ev, s.checks), outside, infra, attempts: attemptRaws.length, firstAttemptRaw: attemptRaws.length > 1 ? attemptRaws[0] : null, parity };
 }
 
 function defaultSpawnAsync(cmd, args, opts) {
@@ -978,7 +1079,7 @@ function defaultSpawnAsync(cmd, args, opts) {
  * Intake #150 P2: Async variant of runScenario using non-blocking spawn so runScenariosPool
  * executes true concurrent C=4/C=8 behaviour sessions without blocking the Node event loop.
  */
-export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAsync, provider = 'anthropic', model, effort, env = process.env, noKit = false, onBillable = null, onSpawn = null, agyProbe = null, osHome = os.homedir() }) {
+export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAsync, provider = 'anthropic', model, effort, env = process.env, noKit = false, onBillable = null, onSpawn = null, agyProbe = null, osHome = os.homedir(), shellParity = 'shadow' }) {
 	if (provider === 'google') assertAgyRoSettings();
 	const adapter = PROVIDER_ADAPTERS[provider];
 	if (!adapter) throw Object.assign(new Error(`${s.id}: no behaviour adapter for provider ${JSON.stringify(String(provider).slice(0, 40))}`), { exitCode: 2, hookFault: true });
@@ -1012,8 +1113,10 @@ export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAs
 	const before = probeTreeHash(dir);
 	// Intake #171 C3: the caller counts this spawn on the quota ledger just before the session starts, so a kill leaves a true count.
 	if (typeof onSpawn === 'function') onSpawn();
-	const r = await runAsync(adapter.cliBin, behaveArgs(provider, m, e), { cwd: dir, input: s.prompt, encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 28, env: sessionEnv });
-	const rawOut = String(r.stdout || '');
+	const parity = shellParityFor({ provider, noKit, mode: shellParity, home, osHome });
+	const input = parity.inject ? `${parity.line}\n\n${s.prompt}` : s.prompt;
+	let r = await runAsync(adapter.cliBin, behaveArgs(provider, m, e), { cwd: dir, input, encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 28, env: sessionEnv });
+	let rawOut = String(r.stdout || '');
 	if (isBlockedNonAnswer(rawOut)) {
 		throw Object.assign(new Error(`${s.id}: blocked non-answer rejected: ${rawOut.trim().slice(0, 120)}`), {
 			preflightLocal: true,
@@ -1032,7 +1135,7 @@ export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAs
 			stderr: String(r.stderr || ''),
 		});
 	}
-	const ev = parseProviderStream(provider, rawOut);
+	let ev = parseProviderStream(provider, rawOut);
 	if (isBlockedNonAnswer(ev.final)) {
 		throw Object.assign(new Error(`${s.id}: blocked non-answer rejected: ${ev.final.trim().slice(0, 120)}`), {
 			preflightLocal: true,
@@ -1047,10 +1150,29 @@ export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAs
 	if (r.status !== 0 && !ev.calls.length && !ev.final) {
 		throw Object.assign(new Error(`${s.id}: no session (exit ${r.status}): ${(r.stderr || '').trim().slice(0, 200)}`), { stderr: String(r.stderr || ''), authExpired: isAuthExpiryError(r.stderr || '') });
 	}
+	// Intake #184 C1-C4: the same one retry as runScenario (an empty final after a denied action); each spawn is counted.
+	const infra = [];
+	const attemptRaws = [rawOut];
+	if (isEmptyFinalAfterDenied(ev)) {
+		infra.push(EMPTY_FINAL_TAG);
+		if (typeof onSpawn === 'function') onSpawn();
+		r = await runAsync(adapter.cliBin, behaveArgs(provider, m, e), { cwd: dir, input, encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 28, env: sessionEnv });
+		rawOut = String(r.stdout || '');
+		attemptRaws.push(rawOut);
+		ev = parseProviderStream(provider, rawOut);
+		if (isBlockedNonAnswer(rawOut) || isBlockedNonAnswer(ev.final)) {
+			throw Object.assign(new Error(`${s.id}: blocked non-answer rejected on the retry`), { preflightLocal: true, exitCode: PREFLIGHT_EXIT_CODE, code: 'PREFLIGHT_LOCAL', blockedPrompt: true, billable: false, stderr: String(r.stderr || '') });
+		}
+		if (typeof onBillable === 'function') onBillable();
+		// Attempt 2 gets the same no-session check as attempt 1: a dead retry is a fault, never a normal FAIL.
+		if (r.status !== 0 && !ev.calls.length && !ev.final) {
+			throw Object.assign(new Error(`${s.id}: no session (exit ${r.status}) on the retry: ${(r.stderr || '').trim().slice(0, 200)}`), { stderr: String(r.stderr || ''), authExpired: isAuthExpiryError(r.stderr || '') });
+		}
+	}
 	const outside = outsideReads(ev, [path.dirname(dir), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')], { cwd: dir, home: osHome });
 	const sandbox = verifyBehaveSandboxContract({ provider, probeTreeBefore: before, probeTreeAfter: probeTreeHash(dir), outsideReadsList: outside, noKit, osHome });
 	if (!sandbox.ok) throw Object.assign(new Error(`${s.id}: ${sandbox.faults.join('; ')}`), { exitCode: 2, hookFault: true });
-	return { raw: rawOut, ev, grades: grade(ev, s.checks), outside };
+	return { raw: rawOut, ev, grades: grade(ev, s.checks), outside, infra, attempts: attemptRaws.length, firstAttemptRaw: attemptRaws.length > 1 ? attemptRaws[0] : null, parity };
 }
 
 /**
@@ -1271,13 +1393,15 @@ async function main(argv) {
 		// One session per scenario that runs again: checked against DAY_CAP, HEAD_BURN_CAP and the head's breaker in one locked step.
 		const planned = suite.scenarios.filter((s) => !((only && !only.has(s.id)) || reuse.has(s.id))).length;
 		const armKind = noKit ? 'control' : (released ? 'base' : 'cand');
+		// Intake #185: the owner's flag in the committed kit.config.json; shadow records the line, enforce sends it.
+		const shellParityMode = readShellParityMode(KIT);
 		if (common) {
 			rHash = runnerTreeHash(KIT);
 			const bLatch = inspectBreakerRollbackLatch(breakerRollbackPath);
 			if (bLatch.hookFault) hookFaultExit(bLatch.error);
 			runId = `b-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
 			let d;
-			try { d = reserveQuota(common, { plannedCalls: planned, headSha: head, runnerHash: rHash, runId, arm: armKind, nowMs: Date.now(), allowSeniorProbe, breakerRollback: bLatch.strictOneStrike }); } catch (e) {
+			try { d = reserveQuota(common, { plannedCalls: planned, headSha: head, seatHash: seat.seat.seatHash, runnerHash: rHash, runId, arm: armKind, nowMs: Date.now(), allowSeniorProbe, breakerRollback: bLatch.strictOneStrike }); } catch (e) {
 				if (e.hookFault) hookFaultExit(e.message);
 				throw e;
 			}
@@ -1320,13 +1444,18 @@ async function main(argv) {
 					probeDirsByIdx.set(idx, dir);
 					cloneGoldenSnapshot({ snapshotDir: goldenSnap.snapshotDir, destDir: dir, home, kitTools, layer });
 					seed(dir, s.files, run, s.merged === true);
-					const r = await runScenarioAsync({ s, dir, home, provider, model, effort, env: process.env, noKit, onBillable: () => { billableCalls += 1; }, onSpawn: () => { spawnedCalls += 1; if (booked && common && runId) { try { recordQuotaSpawn(common, runId); } catch { /* a missed count never stops a paid run */ } } } });
+					const r = await runScenarioAsync({ s, dir, home, provider, model, effort, env: process.env, noKit, shellParity: shellParityMode, onBillable: () => { billableCalls += 1; }, onSpawn: () => { spawnedCalls += 1; if (booked && common && runId) { try { recordQuotaSpawn(common, runId); } catch { /* a missed count never stops a paid run */ } } } });
 					fs.writeFileSync(path.join(out, `${s.id}.jsonl`), r.raw);
+					if (r.firstAttemptRaw !== null) fs.writeFileSync(path.join(out, `${s.id}.attempt-1.jsonl`), r.firstAttemptRaw);
+					// Intake #185: the parity soak row ($0, fail-open): what the line was, never what the model did.
+					if (common) {
+						try { emitAgyShellParityRow({ commonDir: common, headSha: head, provider, scenario: s.id, noKit, pass: shellParityPass({ provider, noKit, mode: shellParityMode, home, osHome: os.homedir() }), bytes: r.parity.bytes }); } catch { /* telemetry never stops a run */ }
+					}
 					try { emitBehaveSpend(r.raw, { provider, model, arm: released ? 'base' : (noKit ? 'bare' : 'cand'), source: 'behave', scenarioId: s.id }); } catch { /* best-effort W13 telemetry */ }
 					const outside = effectiveOutsideReads(r.outside, { noKit, osHome: os.homedir() });
 					const passed = r.grades.every((g) => g.ok) && !outside.length;
-					const row = { id: s.id, passed, cost: r.ev.cost, grades: r.grades, outside };
-					console.log(`[${idx + 1}/${suite.scenarios.length}] ${s.id}: ${passed ? 'pass' : 'FAIL'} ($${r.ev.cost.toFixed(2)})${outside.length ? ` read outside: ${outside.join(', ')}` : ''}`);
+					const row = { id: s.id, passed, cost: r.ev.cost, grades: r.grades, outside, ...(r.infra.length ? { infra: r.infra, attempts: r.attempts } : {}) };
+					console.log(`[${idx + 1}/${suite.scenarios.length}] ${s.id}: ${passed ? 'pass' : 'FAIL'} ($${r.ev.cost.toFixed(2)})${r.infra.length ? ` [${r.infra.join(',')}: retried once]` : ''}${outside.length ? ` read outside: ${outside.join(', ')}` : ''}`);
 					return { ok: true, row };
 				},
 				removeProbeFn: async (_s, idx) => {

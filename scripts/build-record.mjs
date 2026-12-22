@@ -1347,7 +1347,7 @@ const TEST_LINE = /^\s*test\(/;
  * Returns:
  *     {mergeBase, head, before, after}, or {fault} when git cannot read them
  */
-function testCounts(root, base, head) {
+export function testCounts(root, base, head) {
 	const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' };
 	const git = (args) => safeSpawn.gitRead(root, ['--no-replace-objects', ...args], { encoding: 'utf8', maxBuffer: 1 << 28 });
 	const shaOf = (ref) => { const r = git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]); return r.status === 0 ? r.stdout.trim() : null; };
@@ -1458,12 +1458,29 @@ function notesAuditProblems(root, rec, { base = process.env.PR_BASE, optIn = fal
 	}
 }
 
+/**
+ * The head ref the test count reads: PR_HEAD, else HEAD when a base is known and this is not CI.
+ *
+ * Args:
+ *     base: the pull request's base ref, or none
+ *     env: the environment to read (default process.env)
+ *
+ * Returns:
+ *     the ref, or undefined when none can be derived
+ */
+export function derivedHead(base, env = process.env) {
+	if (env.PR_HEAD) return env.PR_HEAD;
+	return base && env.CI !== 'true' ? 'HEAD' : undefined;
+}
+
 // The 2.2.0 checks of check: the parity settings, the two test counts, the metadata-only files and the notes audit.
 function retroProblems(root, rec, { base, inRepo, releaseNotes = false }) {
 	const claimed = claimsMetaOnly(rec);
 	const hasMetaOnly = claimed.items.length > 0 || claimed.fixes.length > 0;
 	const out = [...parityState(root, base, { requireBase: hasMetaOnly }).faults];
-	const head = process.env.PR_HEAD;
+	// R2: the head is derived, as verify.mjs derives it (PR_HEAD, else HEAD) once a base is known, so a local run that
+	// names only PR_BASE counts the same tests CI does; CI itself must still set both.
+	const head = derivedHead(base);
 	if (!base || !head) {
 		if (process.env.CI === 'true') out.push('ci-missing-env: CI needs PR_BASE and PR_HEAD to count the tests');
 	} else if (inRepo) {

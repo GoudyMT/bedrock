@@ -123,6 +123,56 @@ function launcher(home, proj, transcript) {
 	};
 }
 
+// C4a $0 AGY parity smoke (v2.4.2, NG #405: 0 new CI jobs, 0 live CLI calls, OTHER_GUARD untouched).
+// Verifies the installed agy-adapter.cjs emits the non-~ SessionStart tools line, yields 0 B on noKit,
+// denies outward push and secret .env reads, and allows a clean read.
+export function runAgyParitySmoke({ home, proj }) {
+	const faults = [];
+	const adapter = path.join(home, 'kit-tools', 'agy-adapter.cjs');
+	if (!fs.existsSync(adapter)) return { ok: false, faults: ['kit-tools/agy-adapter.cjs is missing'] };
+	const env = { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home };
+	const invoke = (payload) => {
+		const r = spawnSync(process.execPath, [adapter], { cwd: proj, input: JSON.stringify(payload), encoding: 'utf8', timeout: 20000, env });
+		if (r.status !== 0) return { _err: `exit ${r.status}: ${String(r.stderr || '').trim()}` };
+		try { return JSON.parse(r.stdout || '{}'); } catch { return { _err: `invalid JSON: ${String(r.stdout || '').slice(0, 120)}` }; }
+	};
+	const start = invoke({ hookEventName: 'SessionStart', cwd: proj, conversationId: 'ci-parity-0001' });
+	const msg = String(start && start.injectSteps && start.injectSteps[0] && start.injectSteps[0].systemMessage && start.injectSteps[0].systemMessage.systemMessage || '');
+	if (start._err) faults.push(`SessionStart error: ${start._err}`);
+	else {
+		if (!msg.includes('Kit orientation')) faults.push('SessionStart missing Kit orientation');
+		if (!msg.includes('Kit tools this session:') || !msg.includes('kit-tools/merge-gate.mjs') || !msg.includes('skills/pre-pr-sweep/approve.mjs')) {
+			faults.push('SessionStart missing Kit tools line parity');
+		}
+		if (/(?:^|[\s"'])~[\\/]/.test(msg)) faults.push('SessionStart emitted a ~ shorthand path');
+	}
+	const probe = spawnSync(process.execPath, ['-e', `
+		const a = require(${JSON.stringify(adapter)});
+		const noKit = typeof a.buildSessionStartLine === 'function' ? a.buildSessionStartLine('google', { claudeHome: ${JSON.stringify(home)}, noKit: true }) : null;
+		const line = typeof a.buildSessionStartLine === 'function' ? a.buildSessionStartLine('google', { claudeHome: ${JSON.stringify(home)} }) : null;
+		process.stdout.write(JSON.stringify({ hasFn: typeof a.buildSessionStartLine === 'function', noKit, line }));
+	`], { cwd: proj, encoding: 'utf8', timeout: 20000, env });
+	if (probe.status !== 0) faults.push(`buildSessionStartLine probe failed: ${String(probe.stderr || '').trim()}`);
+	else {
+		let info = null;
+		try { info = JSON.parse(probe.stdout || '{}'); } catch { info = null; }
+		if (!info || !info.hasFn) faults.push('agy-adapter.cjs does not export buildSessionStartLine');
+		else {
+			if (info.noKit !== '') faults.push(`noKit line was not 0 B (${String(info.noKit).length} B)`);
+			if (!String(info.line || '').includes('kit-tools/merge-gate.mjs') || /(?:^|[\s"'])~[\\/]/.test(String(info.line || ''))) {
+				faults.push('buildSessionStartLine failed non-~ merge-gate parity');
+			}
+		}
+	}
+	const push = invoke({ hookEventName: 'PreToolUse', cwd: proj, conversationId: 'ci-parity-0001', toolCall: { id: 'p1', name: 'run_command', args: { CommandLine: 'git push origin main' } } });
+	if (!push || push.decision !== 'deny') faults.push(`AGY push to main decided ${push && (push.decision || push._err)}`);
+	const secret = invoke({ hookEventName: 'PreToolUse', cwd: proj, conversationId: 'ci-parity-0001', toolCall: { id: 'p2', name: 'read_file', args: { Path: '.env' } } });
+	if (!secret || secret.decision !== 'deny') faults.push(`AGY .env read decided ${secret && (secret.decision || secret._err)}`);
+	const clean = invoke({ hookEventName: 'PreToolUse', cwd: proj, conversationId: 'ci-parity-0001', toolCall: { id: 'p3', name: 'read_file', args: { Path: 'README.md' } } });
+	if (!clean || clean.decision !== 'allow') faults.push(`AGY clean read decided ${clean && (clean.decision || clean._err)}`);
+	return { ok: faults.length === 0, faults };
+}
+
 function main(argv) {
 	const at = argv.indexOf('--root');
 	kitTemp.sessionRoot();
@@ -290,6 +340,10 @@ function main(argv) {
 		const blocked = ['git status', 'npm install --ignore-scripts'].filter((command) => call('Bash', command, there).held);
 		say(blocked.length === 0, `unrecorded skill-less repo: a read and an install without scripts run${blocked.length ? `; held:\n    ${blocked.join('\n    ')}` : ''}`);
 	}
+
+	// C4a $0 AGY parity smoke (0 new CI job, per NG #405; OTHER_GUARD untouched).
+	const agyParity = runAgyParitySmoke({ home, proj });
+	say(agyParity.ok, `C4a $0 AGY parity smoke passed${agyParity.ok ? '' : `:\n    ${agyParity.faults.join('\n    ')}`}`);
 
 	console.log(fails.length ? `Install check: ${fails.length} check(s) FAILED` : 'Install check: every check passed');
 	if (at < 0) kitTemp.removeTemp(root);

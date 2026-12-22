@@ -279,7 +279,9 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 
 	const buildRecordTouched = deltaFiles.some((f) => f === 'VERSION' || /^docs\/builds\/[^/]+\.json$/.test(f));
 	if (buildRecordTouched) {
-		check('build-record', 'scripts/build-record.mjs', (s) => node([s, 'check'], { KIT_RECORD_ROOT: root }));
+		// Push drift: CI runs this check with PR_BASE and PR_HEAD (the test counts and the notes audit need them), so the
+		// local parity run passes the same two, from the delta's own base and HEAD, instead of skipping those parts.
+		check('build-record', 'scripts/build-record.mjs', (s) => node([s, 'check'], { KIT_RECORD_ROOT: root, PR_BASE: base, PR_HEAD: 'HEAD' }));
 	} else {
 		results.push({ id: 'build-record', status: 'skip', output: '' });
 	}
@@ -304,6 +306,19 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 		check('pr-body-audit', 'project/.claude/pr-body-audit.mjs', (s) => node([s, absBody, titleArg]));
 	} else {
 		results.push({ id: 'pr-body-audit', status: 'skip', output: '' });
+	}
+
+	// Push #3 parity: ci.yml's unit-check backstop (base copy when it has ci-unit-check, else the PR's own) runs over
+	// BASE..HEAD and is observe-only there (a nonzero exit is echoed, the job passes), so it is never a 'fail' here either.
+	const ucRel = 'user/kit-tools/unit-check.mjs';
+	const ucCands = [baseDir && path.join(baseDir, ucRel), path.join(root, ucRel), path.join(SELF_ROOT, ucRel)].filter((p) => p && fs.existsSync(p));
+	const ucScript = ucCands.find((p) => { try { return fs.readFileSync(p, 'utf8').includes('ci-unit-check'); } catch { return false; } }) || ucCands[0] || null;
+	if (!ucScript) {
+		results.push({ id: 'unit-check', status: 'skip', output: '' });
+	} else {
+		const ran = node([ucScript, `${base}..HEAD`, '--repo', root, '--mode', 'ci-unit-check']);
+		const note = ran.status === 0 ? '' : `unit-check backstop exit ${ran.status} is observe-only (as in CI): ${ran.stdout || ''}${ran.stderr || ''}${ran.error ? ran.error.message : ''}`.slice(-4000);
+		results.push({ id: 'unit-check', status: 'pass', output: note });
 	}
 
 	return results;

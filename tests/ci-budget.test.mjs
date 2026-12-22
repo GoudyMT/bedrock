@@ -354,3 +354,98 @@ test('U3a ci-budget adds 90s/75s test timing envelope preserving --jobs --self a
 	assert.match(src, /const DEFAULT_LIMIT = 180;/);
 	assert.match(src, /const TREND_TEST_LIMIT = 75;/);
 });
+
+// why: catches K401 predicted-time 70s map gate failing to block over-budget maps or failing on report-only --wall 90
+test('K401 --map enforces 70s deterministic predicted gate while --wall 90 stays report-only', () => {
+	const runWithMap = (mapRaw, extraArgs = [], timings) => {
+		const dir = repo();
+		const jobsFile = path.join(dir, 'jobs.json');
+		const mapFile = path.join(dir, 'map.json');
+		fs.writeFileSync(jobsFile, JSON.stringify({ total_count: 1, jobs: [job('unit-tests (0)', 150)] }));
+		fs.writeFileSync(mapFile, typeof mapRaw === 'string' ? mapRaw : JSON.stringify(mapRaw));
+		const argv = [SCRIPT, '--jobs', jobsFile, '--map', mapFile, ...extraArgs];
+		if (timings !== undefined) {
+			const tf = path.join(dir, 'timings.json');
+			fs.writeFileSync(tf, JSON.stringify(timings));
+			argv.push('--timings', tf);
+		}
+		const r = spawnSync(process.execPath, argv, { cwd: dir, encoding: 'utf8' });
+		const logFile = path.join(dir, '.git', 'kit-guard-open.log');
+		const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean) : [];
+		kitTemp.removeTemp(dir);
+		return { ...r, log };
+	};
+	const jsonOf = (r) => JSON.parse((r.stdout.split('\n').find((l) => l.startsWith('ci-budget-json: ')) || '').slice('ci-budget-json: '.length));
+
+	// Exactly 70s passes on 1 shard, even when --wall 90 tests exceed 90s (NG #406: wall clock is report-only).
+	const ok = runWithMap(
+		{ tests: { 'tests/a.test.mjs::one': { ms: 40000 }, 'tests/b.test.mjs::two': { ms: 30000 } } },
+		['--wall', '90', '--shards', '1'],
+		{ 'unit-tests (0)': { 'tests/a.test.mjs::one': 95000 } },
+	);
+	assert.equal(ok.status, 0, `${ok.stdout}${ok.stderr}`);
+	assert.match(ok.stdout, /predicted: 70 s \(gate 70 s\)/);
+	assert.match(ok.stdout, /TESTS unit-tests \(0\): 95 s of test time, over the 90 s test limit \(report only\)/);
+	assert.deepEqual(jsonOf(ok).predicted, { s: 70, limit: 70, over: false });
+
+	// Realistic multi-file map: 24 tests summing to 480s serial; LPT-packed across 8 shards -> 60s max shard (PASS).
+	const packedPass = {};
+	for (let i = 0; i < 24; i++) packedPass[`tests/f${i % 6}.test.mjs::t${i}`] = { ms: 20000 };
+	const passMulti = runWithMap({ tests: packedPass }, ['--wall', '90']);
+	assert.equal(passMulti.status, 0, `${passMulti.stdout}${passMulti.stderr}`);
+	assert.match(passMulti.stdout, /predicted: 60 s \(gate 70 s\)/);
+	assert.deepEqual(jsonOf(passMulti).predicted, { s: 60, limit: 70, over: false });
+
+	// Adding 15s to one shard pushes slowest shard to 75s -> FAIL even though packing spreads the other 23 tests.
+	const packedFail = { ...packedPass, 'tests/f0.test.mjs::t0': { ms: 35000 } };
+	const failMulti = runWithMap({ tests: packedFail }, ['--wall', '90']);
+	assert.equal(failMulti.status, 1, `${failMulti.stdout}${failMulti.stderr}`);
+	assert.match(failMulti.stderr, /FAIL predicted: 75 s, over the 70 s map gate/);
+	assert.deepEqual(jsonOf(failMulti).predicted, { s: 75, limit: 70, over: true });
+
+	// Same 480s serial map packed across 4 shards -> 120s max shard (FAIL).
+	const failShards = runWithMap({ tests: packedPass }, ['--shards', '4']);
+	assert.equal(failShards.status, 1, `${failShards.stdout}${failShards.stderr}`);
+	assert.deepEqual(jsonOf(failShards).predicted, { s: 120, limit: 70, over: true });
+
+	// Invalid --shards fails closed with exit 2.
+	const badShards = runWithMap({ tests: packedPass }, ['--shards', '0']);
+	assert.equal(badShards.status, 2, `${badShards.stdout}${badShards.stderr}`);
+
+	// 71s fails deterministically with exit 1 and names the map gate.
+	const over = runWithMap({ tests: { 'tests/a.test.mjs::one': { ms: 71000 } } });
+	assert.equal(over.status, 1, `${over.stdout}${over.stderr}`);
+	assert.match(over.stderr, /FAIL predicted: 71 s, over the 70 s map gate/);
+	assert.deepEqual(jsonOf(over).predicted, { s: 71, limit: 70, over: true });
+
+	// Custom --predicted overrides the 70s default.
+	const custom = runWithMap({ tests: { 'tests/a.test.mjs::one': { ms: 71000 } } }, ['--predicted', '80']);
+	assert.equal(custom.status, 0, `${custom.stdout}${custom.stderr}`);
+	assert.deepEqual(jsonOf(custom).predicted, { s: 71, limit: 80, over: false });
+
+	// Bad --map fails closed with exit 2 and logs a row to kit-guard-open.log.
+	const bad = runWithMap('{bad json');
+	assert.equal(bad.status, 2, `${bad.stdout}${bad.stderr}`);
+	assert.equal(bad.log.length, 1);
+	assert.equal(JSON.parse(bad.log[0]).hook, 'ci-budget');
+});
+
+// why: catches regressions to ci.yml Ready cancel guard, parallel minimal-code, or 4-shard Windows --plan
+test('ci.yml enforces Ready cancel guard, parallel minimal-code, and 4-shard Windows --plan', () => {
+	const yml = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8');
+	assert.match(yml, /cancel-in-progress:\s*\$\{\{\s*github\.event_name != 'pull_request' \|\| \(github\.event\.action != 'ready_for_review' && !github\.event\.pull_request\.draft\)\s*\}\}/);
+
+	const minPart = (yml.split(/^  minimal-code:$/m)[1] || '').split(/^  [A-Za-z0-9_-]+:$/m)[0];
+	assert.ok(minPart.length > 0, 'missing minimal-code job');
+	assert.doesNotMatch(minPart, /needs:\s*\[unit-tests\]/);
+
+	const winPart = (yml.split(/^  windows-tests:$/m)[1] || '').split(/^  [A-Za-z0-9_-]+:$/m)[0];
+	assert.match(winPart, /part:\s*\[0,\s*1,\s*2,\s*3\]/);
+	assert.match(winPart, /--shards 2 --slice "\$PART\/\$PARTS" "\$\{plan\[@\]\}"/);
+	assert.match(winPart, /plan=\(--plan "\$BASE_SHA"\)/);
+
+	const kitPart = (yml.split(/^  kit-tests:$/m)[1] || '').split(/^  [A-Za-z0-9_-]+:$/m)[0];
+	assert.match(kitPart, /name: Coverage map for the time budget/);
+	assert.match(kitPart, /map_args=\(--map tests\/\.map\.json --wall 90\)/);
+	assert.match(kitPart, /"\$\{map_args\[@\]\}" "\$\{history\[@\]\}"/);
+});

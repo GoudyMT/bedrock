@@ -2311,3 +2311,43 @@ test('closeout rejects off-CI brain provenance and kit-grants negative cases (wr
 	assert.equal(inRepoClaudeRes.status, 1, 'in-repo CLAUDE_CONFIG_DIR must fail');
 	assert.match(inRepoClaudeRes.stderr, /no owner-yes record/);
 });
+
+// why: guards rule:one-sweep - catches C5b, a test edited after the sweep that silently passes or forces a second full sweep instead of one recorded 1-reviewer delta-review
+test('U2 C5b a post-sweep new test passes on a recorded 1-reviewer delta-review of the swept commit..its commit, and not otherwise', () => {
+	let reviewed = null;
+	const after = (root) => { addTests('late test')(root); reviewed = git(root, 'rev-parse', 'HEAD'); };
+	const deltaOf = (over = {}) => (rec, sha) => { rec.sweep.deltaReview = { from: sha, to: reviewed, reviewers: 1, outcome: 'pass', ...over }; };
+	// With no delta-review the late test is held, and the message names the route.
+	const bare = check(mk({ after }));
+	assert.equal(bare.status, 1);
+	assert.match(bare.stderr, /tests\/a\.test\.mjs::late test is a new test with no ticket/);
+	assert.match(bare.stderr, /sweep\.deltaReview/);
+	// A 1-reviewer pass of swept commit..the commit holding the test covers it.
+	const covered = check(mk({ after, mutate: deltaOf() }));
+	assert.equal(covered.status, 0, covered.stderr);
+	// Two reviewers is a second sweep, not a delta-review; a non-pass covers nothing; a range that stops at the swept commit holds no test.
+	const two = check(mk({ after, mutate: deltaOf({ reviewers: 2 }) }));
+	assert.equal(two.status, 1);
+	assert.match(two.stderr, /exactly 1/);
+	const failed = check(mk({ after, mutate: deltaOf({ outcome: 'fail' }) }));
+	assert.equal(failed.status, 1);
+	assert.match(failed.stderr, /only a pass/);
+	const short = check(mk({ after, mutate: (rec, sha) => { rec.sweep.deltaReview = { from: sha, to: sha, reviewers: 1, outcome: 'pass' }; } }));
+	assert.equal(short.status, 1);
+	assert.match(short.stderr, /tests\/a\.test\.mjs::late test is a new test with no ticket/);
+	// A review of some other start is refused.
+	const wrongFrom = check(mk({ after, mutate: (rec) => { rec.sweep.deltaReview = { from: reviewed, to: reviewed, reviewers: 1, outcome: 'pass' }; } }));
+	assert.equal(wrongFrom.status, 1);
+	assert.match(wrongFrom.stderr, /is not the swept commit/);
+});
+
+// why: guards rule:one-sweep - catches R1, the record file list drifting from what closeout and the merge gate each read
+test('U2 R1 RECORD_PATHS names the build record files once, and closeout reads them from it', () => {
+	assert.equal(typeof closeoutMod.RECORD_PATHS, 'function', 'closeout.mjs exports RECORD_PATHS');
+	const paths = closeoutMod.RECORD_PATHS('9.9.9');
+	for (const p of ['docs/builds/9.9.9.closeout.json', 'docs/builds/9.9.9.json', 'docs/builds/9.9.9.cifix.jsonl', 'docs/builds/9.9.9.cutover.json', 'CHANGELOG.md', 'VERSION']) assert.ok(paths.includes(p), `${p} is a record path`);
+	assert.equal(new Set(paths).size, paths.length, 'no path twice');
+	// A cutover record added after the sweep is no new script and no new test: a build that writes one stays clean.
+	const r = check(mk({ after: (root) => { write(root, `docs/builds/${VERSION}.cutover.json`, '{}\n'); commit(root, 'cutover record'); } }));
+	assert.equal(r.status, 0, r.stderr);
+});

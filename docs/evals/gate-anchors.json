@@ -9,6 +9,13 @@
   "pendingCalibration": [
     {
       "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "reasoningOption": "medium",
+      "status": "awaiting-live-k3-runs",
+      "blocker": "H1 seat of the v2.4.2 K198 ladder (Intake #184): no live k=3 run exists, and the model is not yet in GATE_MODEL_EFFORTS; no score is recorded until real runs exist"
+    },
+    {
+      "provider": "anthropic",
       "model": "claude-sonnet-5-5",
       "reasoningOption": "medium",
       "status": "awaiting-live-k3-runs",

@@ -1324,3 +1324,108 @@ test('U5 EVT-0445 F1 merge-gate enforces convert_to_draft ordering and rejects u
 	assert.ok(badStamp.length > 0, 'unreadable convert_to_draft timestamp must fault');
 	assert.match(badStamp.join('\n'), /unreadable convert_to_draft timestamp/i);
 });
+
+// why: guards rule:ci-gate - catches C2c, a PR that took more than 2 pushes after it was marked ready arming anyway
+test('U2 C2c readyPushFaults allows 2 pushes after ready, faults the 3rd, and ignores commits made in draft', async () => {
+	const gate = await import('../user/kit-tools/merge-gate.mjs');
+	assert.equal(typeof gate.readyPushFaults, 'function', 'merge-gate exports readyPushFaults');
+	const ready = { event: 'ready_for_review', created_at: '2026-12-15T10:00:00Z' };
+	const commitAt = (date) => ({ event: 'committed', committer: { date } });
+	const draftWork = [commitAt('2026-12-15T09:00:00Z'), commitAt('2026-12-15T09:30:00Z'), commitAt('2026-12-15T09:45:00Z')];
+	assert.deepEqual(gate.readyPushFaults({ pr: 7, timeline: [...draftWork, ready] }), [], 'draft commits are free');
+	assert.deepEqual(gate.readyPushFaults({ pr: 7, timeline: [ready, commitAt('2026-12-15T10:05:00Z'), commitAt('2026-12-15T10:10:00Z')] }), [], 'two pushes after ready pass');
+	const note = { event: 'commented', created_at: '2026-12-15T10:07:00Z' };
+	const batch = [ready, commitAt('2026-12-15T10:05:00Z'), commitAt('2026-12-15T10:06:00Z'), commitAt('2026-12-15T10:06:30Z'), commitAt('2026-12-15T10:06:40Z')];
+	assert.deepEqual(gate.readyPushFaults({ pr: 7, timeline: batch }), [], 'many commits in one push batch are one push');
+	// Backdated committer dates do not hide or add pushes: order in the timeline decides.
+	const backdated = [ready, commitAt('2026-12-15T08:00:00Z'), note, commitAt('2026-12-15T08:01:00Z'), note, commitAt('2026-12-15T08:02:00Z')];
+	const three = gate.readyPushFaults({ pr: 7, timeline: backdated });
+	assert.equal(three.length, 1, 'three separated commit runs after ready are 3 pushes whatever their dates say');
+	assert.match(three[0], /3 pushes after it was marked ready.*at most 2/);
+	assert.deepEqual(gate.readyPushFaults({ pr: 7, timeline: [ready, commitAt('2026-12-15T10:05:00Z'), note, { event: 'head_ref_force_pushed', created_at: '2026-12-15T10:20:00Z' }] }), [], 'a commit run plus a force-push is 2');
+	assert.equal(gate.readyPushFaults({ pr: 7, timeline: [ready, { event: 'pushed' }, { event: 'pushed' }, { event: 'head_ref_force_pushed', created_at: '2026-12-15T10:20:00Z' }] }).length, 1, 'explicit push events count');
+	assert.deepEqual(gate.readyPushFaults({ pr: 7, timeline: [commitAt('2026-12-15T10:05:00Z')] }), [], 'never ready: nothing to count');
+	assert.deepEqual(gate.readyPushFaults({ pr: 7, timeline: null }), [], 'no timeline: nothing to count');
+});
+
+// why: guards rule:ci-gate - catches R1, a sweep cleared for one semver tier covering a bump of another, and a code tree key that moves with record files
+test('U2 R1 bindKey keys a commit on its code tree and semver tier, and record files do not move the tree key', async () => {
+	const gate = await import('../user/kit-tools/merge-gate.mjs');
+	assert.equal(typeof gate.bindKey, 'function', 'merge-gate exports bindKey');
+	const dir = makeTemp('bind-key-');
+	const g = (...a) => { const r = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+	const gitRun = (...a) => spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...a], { cwd: dir, encoding: 'utf8' });
+	const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); };
+	g('init', '-q', '-b', 'main');
+	put('VERSION', '1.2.3\n'); put('src.mjs', '// a\n');
+	g('add', '-A'); g('commit', '-q', '-m', 'base');
+	const base = g('rev-parse', 'HEAD');
+	put('src.mjs', '// b\n');
+	g('add', '-A'); g('commit', '-q', '-m', 'code');
+	const swept = g('rev-parse', 'HEAD');
+	put('VERSION', '1.3.0\n'); put('CHANGELOG.md', '# log\n'); put('docs/builds/1.3.0.json', '{}\n');
+	g('add', '-A'); g('commit', '-q', '-m', 'bump');
+	const head = g('rev-parse', 'HEAD');
+	const was = gate.bindKey(gitRun, swept, base);
+	const now = gate.bindKey(gitRun, head, base);
+	assert.equal(was.semverTier, 'none');
+	assert.equal(now.semverTier, 'minor');
+	assert.match(was.codeTreeSha, /^[0-9a-f]{64}$/);
+	assert.notEqual(now.codeTreeSha, '', 'a readable tree has a key');
+	put('docs/builds/1.3.0.closeout.json', '{}\n');
+	g('add', '-A'); g('commit', '-q', '-m', 'closeout');
+	assert.equal(gate.bindKey(gitRun, g('rev-parse', 'HEAD'), base).codeTreeSha, now.codeTreeSha, 'a build record file leaves the code tree key alone');
+	put('src.mjs', '// c\n');
+	g('add', '-A'); g('commit', '-q', '-m', 'more code');
+	assert.notEqual(gate.bindKey(gitRun, g('rev-parse', 'HEAD'), base).codeTreeSha, now.codeTreeSha, 'a code change moves it');
+	assert.equal(gate.bindKey(gitRun, head, 'no-such-ref').semverTier, 'unknown');
+	const closeout = await import('../user/kit-tools/closeout.mjs');
+	assert.deepEqual(gate.RECORD_PATHS('1.3.0'), closeout.RECORD_PATHS('1.3.0'), 'the gate keeps its own copy equal to closeout.mjs');
+});
+
+// why: guards rule:ci-gate - catches R1/C5b, a sweep bound to a tier or code tree the head no longer has, and a post-sweep test edit with or without a delta review
+test('U2 R1/C5b sweepBindFaults: unknown or mismatched tier and a moved code tree fault; a valid deltaReview covers a post-sweep test edit', async () => {
+	const gate = await import('../user/kit-tools/merge-gate.mjs');
+	assert.equal(typeof gate.sweepBindFaults, 'function', 'merge-gate exports sweepBindFaults');
+	const dir = makeTemp('sweep-bind-');
+	const g = (...a) => { const r = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+	const gitRun = (...a) => spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...a], { cwd: dir, encoding: 'utf8' });
+	const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); };
+	const commit = (msg) => { g('add', '-A'); g('commit', '-q', '-m', msg); return g('rev-parse', 'HEAD'); };
+	g('init', '-q', '-b', 'main');
+	put('VERSION', '1.2.3\n'); put('src.mjs', '// a\n');
+	const base = commit('base');
+	put('src.mjs', '// b\n'); put('VERSION', '1.2.4\n');
+	const swept = commit('code at patch tier');
+	// Tier: the head bumps minor where the sweep saw patch.
+	put('VERSION', '1.3.0\n');
+	const minorHead = commit('bump minor');
+	const tier = gate.sweepBindFaults({ git: gitRun, head: minorHead, sweepSha: swept, baseRef: base });
+	assert.match(tier.faults.join('\n'), /saw a patch bump and the head carries a minor one/);
+	// Unknown tier fails closed (the base cannot be read).
+	assert.match(gate.sweepBindFaults({ git: gitRun, head: minorHead, sweepSha: swept, baseRef: 'no-such-ref' }).faults.join('\n'), /semver tier cannot be read/);
+	// Same tier, code tree untouched: clean.
+	put('VERSION', '1.2.4\n'); put('CHANGELOG.md', '# log\n');
+	const clean = commit('changelog only');
+	assert.deepEqual(gate.sweepBindFaults({ git: gitRun, head: clean, sweepSha: swept, baseRef: base }).faults, []);
+	// Code tree drift with no delta review: both the unreviewed file and the drift fault.
+	put('tests/x.test.mjs', "import 't';\n");
+	const withTest = commit('test after sweep');
+	const drift = gate.sweepBindFaults({ git: gitRun, head: withTest, sweepSha: swept, baseRef: base }).faults.join('\n');
+	assert.match(drift, /changed after the sweep.*tests\/x\.test\.mjs/);
+	assert.match(drift, /code tree at the head is not the one sweep/);
+	// A valid 1-reviewer deltaReview of swept..withTest in the closeout record covers the test edit.
+	const rec = (dr) => JSON.stringify({ sweep: { commit: swept, deltaReview: dr } });
+	put('docs/builds/1.2.4.closeout.json', rec({ from: swept, to: withTest, reviewers: 1, outcome: 'pass' }));
+	const covered = commit('closeout record');
+	assert.deepEqual(gate.sweepBindFaults({ git: gitRun, head: covered, sweepSha: swept, baseRef: base }).faults, [], 'a valid delta review covers the post-sweep test edit');
+	// An invalid review (2 reviewers, or a non-test file after it) does not.
+	put('docs/builds/1.2.4.closeout.json', rec({ from: swept, to: withTest, reviewers: 2, outcome: 'pass' }));
+	const twoReviewers = commit('bad record');
+	assert.match(gate.sweepBindFaults({ git: gitRun, head: twoReviewers, sweepSha: swept, baseRef: base }).faults.join('\n'), /tests\/x\.test\.mjs/);
+	put('docs/builds/1.2.4.closeout.json', rec({ from: swept, to: withTest, reviewers: 1, outcome: 'pass' }));
+	put('src.mjs', '// after the review\n');
+	const codeAfter = commit('code after the reviewed range');
+	const uncovered = gate.sweepBindFaults({ git: gitRun, head: codeAfter, sweepSha: swept, baseRef: base }).faults.join('\n');
+	assert.match(uncovered, /changed after the sweep.*src\.mjs/, 'a file changed after the review range is still unreviewed');
+});

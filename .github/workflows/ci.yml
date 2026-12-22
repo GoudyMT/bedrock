@@ -17,7 +17,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Ready guard: keep Draft PR pushes and ready_for_review transitions from cancelling needed CI runs.
+  cancel-in-progress: ${{ github.event_name != 'pull_request' || (github.event.action != 'ready_for_review' && !github.event.pull_request.draft) }}
 
 jobs:
   # E31: the suite runs on Linux, where it took 22 s against about 7 minutes on Windows (8 shards on the owner's PC,
@@ -412,16 +413,18 @@ jobs:
           retention-days: 30
 
   # What only the owner's machine shows: drive paths, Git for Windows' sh running the git hooks, junctions; and the
-  # guards' own proofs, since the guards guard a Windows machine. K384 (the owner's yes, 2026-11-23): the suite runs over
-  # 2 runners (one ran 157 s, four ran 45 s in the trial); the test check's Windows part and the guard proofs run once,
-  # on part 0.
+  # guards' own proofs, since the guards guard a Windows machine. The suite runs over 4 runners packed with --plan when
+  # the base coverage map is present; the test check's Windows part and the guard proofs run once, on part 0.
   windows-tests:
     runs-on: windows-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1]
+        part: [0, 1, 2, 3]
     steps:
       # Vendor paths are long; without this a deep checkout can pass the 260-character Windows limit.
       - run: git config --global core.longpaths true
@@ -491,6 +494,19 @@ jobs:
           G="$RUNNER_TEMP/base"; [ -f "$G/scripts/test-check.mjs" ] || { echo "the base has no scripts/test-check.mjs: this PR's copy runs"; G=.; }
           node "$G/scripts/test-check.mjs" "$BASE_SHA" --strict --windows --budget 120 "${record[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Load the coverage map for the base commit
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          rm -f tests/.map.json
+          run_id="$(gh run list --repo "$REPO" --workflow ci.yml --branch main --event push --commit "$BASE_SHA" --json databaseId,headSha,event,headBranch --jq "[.[] | select(.headSha == \"$BASE_SHA\" and .event == \"push\" and .headBranch == \"main\")][0].databaseId // empty")" || run_id=""
+          if [ -n "$run_id" ]; then gh run download "$run_id" --repo "$REPO" --name test-map --dir tests || rm -f tests/.map.json; fi
+          echo "map from main's run: ${run_id:-none}"
+
       # The 30 s per-test cap is a report on every lane (K401), so Windows needs no cap of its own.
       - name: Windows tests
         shell: bash
@@ -500,9 +516,12 @@ jobs:
           # cannot leave tests unrun.
           PART: ${{ strategy.job-index }}
           PARTS: ${{ strategy.job-total }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           # EVT-0368 M3: main records each test file's time on Windows, what a duration-balanced split reads.
           KIT_TIMES_OUT: ${{ github.event_name != 'pull_request' && 'win-times.json' || '' }}
-        run: node scripts/test-run.mjs --shards 2 --slice "$PART/$PARTS"
+        run: |
+          plan=(); if [ "${{ github.event_name }}" = "pull_request" ] && [ -f tests/.map.json ]; then plan=(--plan "$BASE_SHA"); fi
+          node scripts/test-run.mjs --shards 2 --slice "$PART/$PARTS" "${plan[@]}"
 
       - name: Keep the Windows test times
         if: ${{ !cancelled() && github.event_name != 'pull_request' }}
@@ -598,7 +617,7 @@ jobs:
           fixed() { printf '%s\n' 'unit={"shard":[0,1,2,3]}' 'check={"slice":[0,1,2,3]}' 'mutation={"slice":[1]}' > "$OUT"; }
           if [ -f tests/.map.json ]; then
             S="$RUNNER_TEMP/size-base"; mkdir -p "$S/scripts"
-            git archive "$BASE_SHA" scripts/test-check.mjs project/.claude/kit-temp.cjs user/kit-hooks/why-rule.cjs 2> /dev/null | tar -x -C "$S" || true
+            git archive "$BASE_SHA" scripts project/.claude user/kit-hooks user/kit-tools 2> /dev/null | tar -x -C "$S" || true
             git show "$BASE_SHA:scripts/ci-size.mjs" > "$S/scripts/ci-size.mjs" 2> /dev/null || rm -f "$S/scripts/ci-size.mjs"
             base=()
             if [ "$EVENT" = "pull_request" ]; then base=(--base "$BASE_SHA"); fi
@@ -722,7 +741,6 @@ jobs:
   # run. It reuses the base commit's coverage map from that commit's push run, and builds none of its own.
   minimal-code:
     if: github.event_name == 'pull_request'
-    needs: [unit-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 4
     # actions: read finds the base commit's push run and its coverage map.
@@ -1221,6 +1239,25 @@ jobs:
           if [ "${{ github.event_name }}" = "pull_request" ] && [ -f "$RUNNER_TEMP/base/scripts/ci-attempt.mjs" ]; then A="$RUNNER_TEMP/base/scripts/ci-attempt.mjs"; fi
           node "$A" "$J"
 
+      - name: Coverage map for the time budget
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          rm -f tests/.map.json
+          if [ "$EVENT" = "pull_request" ]; then
+            run_id="$(gh run list --repo "$REPO" --workflow ci.yml --branch main --event push --commit "$BASE_SHA" --json databaseId,headSha,event,headBranch --jq "[.[] | select(.headSha == \"$BASE_SHA\" and .event == \"push\" and .headBranch == \"main\")][0].databaseId // empty")" || run_id=""
+            if [ -n "$run_id" ]; then gh run download "$run_id" --repo "$REPO" --name test-map --dir tests || rm -f tests/.map.json; fi
+          else
+            gh run download "$RUN_ID" --repo "$REPO" --name test-map --dir tests || rm -f tests/.map.json
+          fi
+          if [ -f tests/.map.json ]; then echo "budget map loaded"; else echo "budget map absent: skipping --map gate"; fi
+
       # CI-C: the merge path's jobs are timed here. K401 (the owner's yes, 2026-11-23): a job over 180 s is reported with
       # its slowest tests, never failed; on a main push the 2 main runs before this one are read too, and a job over on all
       # 3 is named as a trend for a list row. A failed, timed-out or unfinished job still fails. The list is the run's own
@@ -1257,7 +1294,12 @@ jobs:
               echo "::warning::the earlier main runs could not be read: no trend this run"
             fi
           fi
-          node "$( [ -f "$RUNNER_TEMP/base/scripts/ci-budget.mjs" ] && echo "$RUNNER_TEMP/base/" )scripts/ci-budget.mjs" --jobs "$RUNNER_TEMP/jobs.json" --self "${{ github.job }}" --skip minimal-code "${history[@]}"
+          S="$RUNNER_TEMP/base/scripts"; [ -f "$S/ci-budget.mjs" ] || S="scripts"
+          map_args=()
+          if [ -f tests/.map.json ] && grep -q -- '--map' "$S/ci-budget.mjs"; then
+            map_args=(--map tests/.map.json --wall 90)
+          fi
+          node "$( [ -f "$RUNNER_TEMP/base/scripts/ci-budget.mjs" ] && echo "$RUNNER_TEMP/base/" )scripts/ci-budget.mjs" --jobs "$RUNNER_TEMP/jobs.json" --self "${{ github.job }}" --skip minimal-code "${map_args[@]}" "${history[@]}"
 
       # K373: one block for every base-copy step that failed in this run, static's (its output) and this job's own.
       # F1-1: this is also the last step, so the report is written first and then any failed or cancelled job of the run ends

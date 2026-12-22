@@ -1,5 +1,5 @@
 // scripts/ci-budget.mjs reports the merge-path time budget in the required check (CI-C).
-//   node scripts/ci-budget.mjs --jobs <file> [--timings <file>] [--history <file>] [--limit <s>] [--self <job name>] [--skip <job name>]...
+//   node scripts/ci-budget.mjs --jobs <file> [--timings <file>] [--history <file>] [--limit <s>] [--wall <s>] [--predicted <s>] [--shards <n>] [--map <file>] [--self <job name>] [--skip <job name>]...
 // K401 (the owner's yes, 2026-11-23): a job over the limit is reported, never failed: runner speed alone made 7 of PR 71's
 // 29 reds. A job over it on 3 main runs in a row is a trend, named for a list row. A job that failed, timed out or never
 // finished still fails the check. --history is a JSON array of the earlier main runs' run-jobs answers, newest first.
@@ -20,12 +20,14 @@ import { spawnSync } from 'node:child_process';
 
 const DEFAULT_LIMIT = 180;
 const DEFAULT_TEST_LIMIT = 90;
+const DEFAULT_PREDICTED_LIMIT = 70;
+const DEFAULT_SHARDS = 8;
 const TREND_TEST_LIMIT = 75;
 const SLOWEST_NAMED = 5;
 // This run and the 2 main runs before it: one slow run is noise, three in a row are a trend.
 const TREND_RUNS = 3;
-const FLAGS = ['--jobs', '--timings', '--history', '--limit', '--self', '--skip'];
-const USAGE = 'usage: node scripts/ci-budget.mjs --jobs <file> [--timings <file>] [--history <file>] [--limit <s>] [--self <job name>] [--skip <job name>]...';
+const FLAGS = ['--jobs', '--timings', '--history', '--limit', '--wall', '--predicted', '--shards', '--map', '--self', '--skip'];
+const USAGE = 'usage: node scripts/ci-budget.mjs --jobs <file> [--timings <file>] [--history <file>] [--limit <s>] [--wall <s>] [--predicted <s>] [--shards <n>] [--map <file>] [--self <job name>] [--skip <job name>]...';
 
 class Usage extends Error {}
 class Unreadable extends Error {}
@@ -42,6 +44,9 @@ function parseArgs(args) {
 	}
 	if (opts.jobs === undefined) throw new Usage(USAGE);
 	if (opts.limit !== undefined && !/^\d+$/.test(opts.limit)) throw new Usage(`--limit takes a whole number of seconds, got ${opts.limit}`);
+	if (opts.wall !== undefined && !/^\d+$/.test(opts.wall)) throw new Usage(`--wall takes a whole number of seconds, got ${opts.wall}`);
+	if (opts.predicted !== undefined && !/^\d+$/.test(opts.predicted)) throw new Usage(`--predicted takes a whole number of seconds, got ${opts.predicted}`);
+	if (opts.shards !== undefined && !/^[1-9]\d*$/.test(opts.shards)) throw new Usage(`--shards takes a positive whole number, got ${opts.shards}`);
 	return opts;
 }
 
@@ -100,6 +105,31 @@ function loadTimings(file) {
 	return timings;
 }
 
+// Deterministic LPT-packed predicted wall time in ms across `shards` parallel lanes, matching test-run.mjs's packer.
+function loadMapPredictedMs(file, shards = DEFAULT_SHARDS) {
+	const parsed = readJson(file, '--map');
+	const tests = parsed?.tests;
+	if (typeof tests !== 'object' || tests === null || Array.isArray(tests)) {
+		throw new Unreadable(`--map ${file} has no tests object`);
+	}
+	const entries = [];
+	for (const [key, value] of Object.entries(tests)) {
+		if (!key.includes('::') || !Number.isFinite(value?.ms) || value.ms < 0) {
+			throw new Unreadable(`--map ${file} has a bad entry: ${key}`);
+		}
+		entries.push([key, value.ms]);
+	}
+	if (entries.length === 0) return 0;
+	entries.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+	const laneCount = Math.max(1, shards);
+	const load = new Array(laneCount).fill(0);
+	for (const [, ms] of entries) {
+		const s = load.indexOf(Math.min(...load));
+		load[s] += ms;
+	}
+	return Math.max(...load);
+}
+
 // The summed test time of one job in ms, 0 when the timings do not name it.
 function testMs(timings, name) {
 	const tests = timings && Object.hasOwn(timings, name) ? timings[name] : undefined;
@@ -136,9 +166,13 @@ function slowest(timings, name) {
 
 function check(opts) {
 	const limit = Number(opts.limit ?? DEFAULT_LIMIT);
+	const wallLimit = Number(opts.wall ?? DEFAULT_TEST_LIMIT);
+	const predictedLimit = Number(opts.predicted ?? DEFAULT_PREDICTED_LIMIT);
+	const shards = Number(opts.shards ?? DEFAULT_SHARDS);
 	const jobs = loadJobs(opts.jobs);
 	const timings = opts.timings === undefined ? null : loadTimings(opts.timings);
 	const history = opts.history === undefined ? [] : loadHistory(opts.history);
+	const predictedMs = opts.map === undefined ? null : loadMapPredictedMs(opts.map, shards);
 	const verdicts = jobs.map((job) => judge(job, opts, limit * 1000)).filter(Boolean).sort(byName);
 	const out = [`ci budget: ${verdicts.length} jobs measured, limit ${limit} s per job`];
 	const err = [];
@@ -160,7 +194,19 @@ function check(opts) {
 	const judged = verdicts.filter((v) => !v.skipped).map((v) => v.name);
 	for (const name of judged) {
 		const ms = testMs(timings, name);
-		if (ms > DEFAULT_TEST_LIMIT * 1000) out.push(`TESTS ${name}: ${ms / 1000} s of test time, over the ${DEFAULT_TEST_LIMIT} s test limit (report only)`);
+		if (ms > wallLimit * 1000) out.push(`TESTS ${name}: ${ms / 1000} s of test time, over the ${wallLimit} s test limit (report only)`);
+	}
+	// K401: enforce the 70s deterministic map-based predicted-time CI gate; --wall 90 stays report-only (NG #406).
+	let predictedInfo = null;
+	if (predictedMs !== null) {
+		const overPredicted = predictedMs > predictedLimit * 1000;
+		predictedInfo = { s: predictedMs / 1000, limit: predictedLimit, over: overPredicted };
+		if (overPredicted) {
+			failed = true;
+			err.push(`FAIL predicted: ${predictedMs / 1000} s, over the ${predictedLimit} s map gate`);
+		} else {
+			out.push(`predicted: ${predictedMs / 1000} s (gate ${predictedLimit} s)`);
+		}
 	}
 	out.push("queue wait is not counted: a job's time is completed_at minus started_at");
 	// A trend: over the limit here and on each of the earlier main runs that make 3 in a row.
@@ -189,7 +235,9 @@ function check(opts) {
 	});
 	const env = process.env;
 	const run = { run: env.GITHUB_RUN_ID ?? null, attempt: env.GITHUB_RUN_ATTEMPT ?? null, sha: env.GITHUB_SHA ?? null, event: env.GITHUB_EVENT_NAME ?? null };
-	out.push(`ci-budget-json: ${JSON.stringify({ ...run, limit, jobs: jobsMs, over, trend, failed: failedJobs })}`);
+	const payload = { ...run, limit, jobs: jobsMs, over, trend, failed: failedJobs };
+	if (predictedInfo !== null) payload.predicted = predictedInfo;
+	out.push(`ci-budget-json: ${JSON.stringify(payload)}`);
 	return { code: failed ? 1 : 0, out: `${out.join('\n')}\n`, err: err.length ? `${err.join('\n')}\n` : '' };
 }
 
