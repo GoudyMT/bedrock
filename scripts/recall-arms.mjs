@@ -144,15 +144,21 @@ const parseArgs = parseArmsArgs;
 // U5 (EVT-0288 + SPOF-01): each vendor's CLI signs in from its own config folder and login file, never from the Claude
 // .credentials.json OAuth file, and no arm carries a stored API key of any vendor or another vendor's token or folder.
 // refreshOf reads the refresh token out of that vendor's login file.
+// Intake #189: the per-vendor facts the env builders branch on are fields here, so no builder names a provider: armPins (the
+// arm keeps recallArmEnv's cache pins and Claude folder var) and isolateHome (the CLI has no config-folder variable, so the
+// arm's folder becomes its whole home, handed on to the runner as isolatedHomeEnv).
 const VENDOR_LOGIN = Object.freeze({
-  anthropic: Object.freeze({ loginFile: LOGIN_FILE, configEnv: 'CLAUDE_CONFIG_DIR', refreshOf: (j) => j?.claudeAiOauth?.refreshToken }),
-  google: Object.freeze({ loginFile: null, configEnv: null, refreshOf: null }),
-  openai: Object.freeze({ loginFile: 'auth.json', configEnv: 'CODEX_HOME', refreshOf: (j) => j?.tokens?.refresh_token }),
-  xai: Object.freeze({ loginFile: 'auth.json', configEnv: 'XAI_CONFIG_DIR', refreshOf: (j) => j?.refresh_token ?? j?.refreshToken }),
+  anthropic: Object.freeze({ loginFile: LOGIN_FILE, configEnv: 'CLAUDE_CONFIG_DIR', refreshOf: (j) => j?.claudeAiOauth?.refreshToken, armPins: true, isolateHome: false, isolatedHomeEnv: null }),
+  google: Object.freeze({ loginFile: null, configEnv: null, refreshOf: null, armPins: false, isolateHome: true, isolatedHomeEnv: 'KIT_AGY_HOME' }),
+  openai: Object.freeze({ loginFile: 'auth.json', configEnv: 'CODEX_HOME', refreshOf: (j) => j?.tokens?.refresh_token, armPins: false, isolateHome: false, isolatedHomeEnv: null }),
+  xai: Object.freeze({ loginFile: 'auth.json', configEnv: 'XAI_CONFIG_DIR', refreshOf: (j) => j?.refresh_token ?? j?.refreshToken, armPins: false, isolateHome: false, isolatedHomeEnv: null }),
 });
 const API_KEY_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY'];
 const CLAUDE_LOGIN_VARS = ['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'KIT_CLAUDE_HOME'];
 const GOOGLE_SCRUB_VARS = ['GEMINI_HOME', 'GEMINI_CLI_HOME', 'KIT_AGY_HOME'];
+// Intake #184 (NG-C): the host's gh login folder is the runner's alone. An arm child never holds GH_CONFIG_DIR; it holds
+// KIT_GH_CONFIG_DIR, which recall.mjs turns into GH_CONFIG_DIR for the one gh spawn and scrubs from every model session.
+const GH_SCRUB_VARS = ['GH_CONFIG_DIR', 'KIT_GH_CONFIG_DIR'];
 const GOOGLE_SCRUB_PREFIXES = ['ANTIGRAVITY_', 'AGY_'];
 const GOOGLE_ISOLATED_ENV_KEYS = new Set(['USERPROFILE', 'HOME', 'HOMEDRIVE', 'HOMEPATH', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'APPDATA']);
 const PROTECTED_HOME_ENVS = new Set(['USERPROFILE', 'HOME']);
@@ -471,7 +477,7 @@ function vendorOf(provider) {
  */
 export function recallArmEnvForProvider(provider, env, { configDir, forceFileTokenStorage = false } = {}) {
   const vendor = vendorOf(provider);
-  const base = provider === 'anthropic' ? recallArmEnv(env, 'arm') : { ...(env || {}) };
+  const base = vendor.armPins ? recallArmEnv(env, 'arm') : { ...(env || {}) };
   // R2-b: exclude null configEnv and USERPROFILE/HOME from otherHomes so non-Google arms never lose USERPROFILE/HOME.
   const otherHomes = Object.entries(VENDOR_LOGIN)
     .filter(([p, v]) => p !== provider && v.configEnv && !PROTECTED_HOME_ENVS.has(v.configEnv.toUpperCase()))
@@ -483,25 +489,26 @@ export function recallArmEnvForProvider(provider, env, { configDir, forceFileTok
     ...otherHomes,
     ...FEDERATED_VARS,
     ...GOOGLE_SCRUB_VARS,
-    ...(provider === 'anthropic' ? [] : CLAUDE_LOGIN_VARS),
+    ...GH_SCRUB_VARS,
+    ...(vendor.armPins ? [] : CLAUDE_LOGIN_VARS),
   ]);
   const rawFileStorage = Object.entries(env || {}).find(([k]) => k.toUpperCase() === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE')?.[1];
-  const hasAgyFileAuth = provider === 'google' && Boolean(configDir) && agyAuthFiles(configDir).length > 0;
-  const keepFileTokenStorage = provider === 'google'
+  const hasAgyFileAuth = vendor.isolateHome && Boolean(configDir) && agyAuthFiles(configDir).length > 0;
+  const keepFileTokenStorage = vendor.isolateHome
     && (forceFileTokenStorage === true
       || hasAgyFileAuth
       || ['1', 'true'].includes(String(rawFileStorage || '').trim().toLowerCase()));
   // Windows reads a variable name in any case, so every spelling goes.
   const stripped = Object.keys(base).filter((k) => {
     const up = k.toUpperCase();
-    if (provider === 'google' && up === 'AGY_CLI_DISABLE_AUTO_UPDATE') return false;
+    if (vendor.isolateHome && up === 'AGY_CLI_DISABLE_AUTO_UPDATE') return false;
     if (keepFileTokenStorage && up === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE') return false;
     return drop.has(up)
       || FEDERATED_PREFIXES.some((p) => up.startsWith(p))
       || GOOGLE_SCRUB_PREFIXES.some((p) => up.startsWith(p));
   });
   for (const k of stripped) delete base[k];
-  if (provider === 'google') {
+  if (vendor.isolateHome) {
     for (const k of Object.keys(base)) {
       const up = k.toUpperCase();
       if (up === 'AGY_CLI_DISABLE_AUTO_UPDATE' || up === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE' || (configDir && GOOGLE_ISOLATED_ENV_KEYS.has(up))) {
@@ -521,7 +528,7 @@ export function recallArmEnvForProvider(provider, env, { configDir, forceFileTok
     }
   } else if (configDir && vendor.configEnv) {
     base[vendor.configEnv] = configDir;
-    if (provider === 'anthropic') base.KIT_CLAUDE_HOME = configDir;
+    if (vendor.armPins) base.KIT_CLAUDE_HOME = configDir;
   }
   return { env: base, loginFile: vendor.loginFile, configEnv: vendor.configEnv, stripped };
 }
@@ -754,24 +761,66 @@ export function recallArmEnv(env, arm) {
   return out;
 }
 
-function startArm(arm) {
-  // Every vendor's arm, anthropic included, is built by recallArmEnvForProvider: the anthropic arm keeps recallArmEnv's pins
-  // and its own folder, and loses every other vendor's key, home and federated sign-in like the rest.
-  const env = {
-    ...recallArmEnvForProvider(arm.provider, process.env, { configDir: arm.configDir }).env,
-    KIT_GATE_PROVIDER: arm.provider,
-    ...(arm.cuesOff ? { KIT_RULE_CUES: 'off' } : {}),
-  };
-  if (arm.provider === 'google') {
-    // Keep the Node runner's os.homedir() on the true owner home (so checkGateHome/defaultRecallSpendPath work)
-    // and pass the isolated Google arm folder via KIT_AGY_HOME; recall.mjs/recall-behave.mjs set USERPROFILE/HOME on agy spawns.
-    env.KIT_AGY_HOME = arm.configDir;
-    if (process.env.USERPROFILE) env.USERPROFILE = process.env.USERPROFILE;
-    else delete env.USERPROFILE;
-    if (process.env.HOME) env.HOME = process.env.HOME;
-    else delete env.HOME;
-    if (!env.GH_CONFIG_DIR && process.env.APPDATA) env.GH_CONFIG_DIR = path.join(process.env.APPDATA, 'GitHub CLI');
+/**
+ * The host's gh login folder, in the order gh reads it: the Windows %APPDATA%\GitHub CLI folder, or $XDG_CONFIG_HOME/gh, or
+ * $HOME/.config/gh. Never reads the disk.
+ *
+ * Args:
+ *     env: the host environment
+ *     platform: the platform name (process.platform)
+ *
+ * Returns:
+ *     the folder, or null when the environment names no home to derive it from
+ */
+export function hostGhConfigDir(env = process.env, platform = process.platform) {
+  const pick = (v) => (typeof v === 'string' && v.trim() !== '' ? v : null);
+  if (platform === 'win32') {
+    const appData = pick(env?.APPDATA);
+    return appData ? path.win32.join(appData, 'GitHub CLI') : null;
   }
+  const xdg = pick(env?.XDG_CONFIG_HOME);
+  if (xdg) return path.posix.join(xdg, 'gh');
+  const home = pick(env?.HOME);
+  return home ? path.posix.join(home, '.config', 'gh') : null;
+}
+
+/**
+ * Intake #189 prep: the whole environment of one arm's runner child, from the vendor's facts alone, never changing its input.
+ * recallArmEnvForProvider builds the arm's login folder, key and federated scrub; this adds the runner's own settings:
+ * the gate provider, the cues switch, and, for a vendor whose arm folder is its whole home, the runner's true home (so
+ * os.homedir() stays on the owner) with the arm folder named in the vendor's isolatedHomeEnv. The host's gh folder is handed
+ * on as KIT_GH_CONFIG_DIR (never GH_CONFIG_DIR); an unknown provider throws.
+ *
+ * Args:
+ *     provider: a VENDOR_LOGIN key
+ *     opts: { hostEnv, configDir, cuesOff, platform }
+ *
+ * Returns:
+ *     { env, stripped, loginFile, configEnv }
+ */
+export function buildArmChildEnv(provider, { hostEnv = process.env, configDir, cuesOff = false, platform = process.platform } = {}) {
+  const vendor = vendorOf(provider);
+  const arm = recallArmEnvForProvider(provider, hostEnv, { configDir });
+  const env = { ...arm.env, KIT_GATE_PROVIDER: provider, ...(cuesOff ? { KIT_RULE_CUES: 'off' } : {}) };
+  if (vendor.isolateHome) {
+    // The Node runner's os.homedir() stays on the true owner home (checkGateHome and the spend ledger read it); the isolated
+    // arm folder rides in the vendor's own variable, and recall.mjs/recall-behave.mjs set USERPROFILE/HOME on the CLI spawns.
+    if (vendor.isolatedHomeEnv) env[vendor.isolatedHomeEnv] = configDir;
+    for (const k of ['USERPROFILE', 'HOME']) {
+      if (hostEnv?.[k]) env[k] = hostEnv[k];
+      else delete env[k];
+    }
+  }
+  // The gh folder: the host's own choice first, else (an isolated home hides it) the platform default.
+  const gh = [hostEnv?.KIT_GH_CONFIG_DIR, hostEnv?.GH_CONFIG_DIR].find((v) => typeof v === 'string' && v.trim() !== '') ?? (vendor.isolateHome ? hostGhConfigDir(hostEnv, platform) : null);
+  if (gh) env.KIT_GH_CONFIG_DIR = gh;
+  return { env, stripped: arm.stripped, loginFile: arm.loginFile, configEnv: arm.configEnv };
+}
+
+function startArm(arm) {
+  // Every vendor's arm, anthropic included, is built by buildArmChildEnv (recallArmEnvForProvider underneath): the anthropic
+  // arm keeps recallArmEnv's pins and its own folder, and loses every other vendor's key, home and federated sign-in.
+  const { env } = buildArmChildEnv(arm.provider, { hostEnv: process.env, configDir: arm.configDir, cuesOff: arm.cuesOff });
   const childArgs = [arm.script, arm.name, ...(arm.noKit ? ['--no-kit'] : [arm.kit])];
   if (arm.outDir) childArgs.push('--out-dir', arm.outDir);
   if (arm.concurrency) childArgs.push('--concurrency', String(arm.concurrency));

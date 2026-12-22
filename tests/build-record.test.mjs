@@ -2727,3 +2727,32 @@ test('patch notes skip fails closed outside the release range and the metrics sh
 	});
 	assert.equal(fs.existsSync(path.join(real, 'brand-new')), false);
 });
+
+// why: guards rule:ci-gate - catches R2, the test count reading a different head locally than CI and verify.mjs do
+test('U2 R2 derivedHead reads PR_HEAD, else HEAD once a base is known and this is not CI, else nothing', async () => {
+	const mod = await import('../scripts/build-record.mjs');
+	assert.equal(typeof mod.derivedHead, 'function', 'build-record.mjs exports derivedHead');
+	assert.equal(mod.derivedHead('origin/main', { PR_HEAD: 'abc' }), 'abc');
+	assert.equal(mod.derivedHead('origin/main', {}), 'HEAD');
+	assert.equal(mod.derivedHead('origin/main', { CI: 'true' }), undefined, 'CI must set PR_HEAD itself');
+	assert.equal(mod.derivedHead(undefined, {}), undefined, 'no base, no count');
+});
+
+// why: guards rule:ci-gate - catches testCounts drifting from the draft-counts the record is told to copy
+test('U2 testCounts counts test() lines at the merge base and at the head, and a bad ref is a fault', async () => {
+	const mod = await import('../scripts/build-record.mjs');
+	assert.equal(typeof mod.testCounts, 'function', 'build-record.mjs exports testCounts');
+	const dir = kitTemp.makeTemp('test-counts-');
+	const g = (...a) => { const r = spawnSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+	g('init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(dir, 'tests'));
+	fs.writeFileSync(path.join(dir, 'tests', 'a.test.mjs'), "test('one', () => {});\n");
+	g('add', '-A'); g('commit', '-q', '-m', 'base');
+	const base = g('rev-parse', 'HEAD');
+	fs.writeFileSync(path.join(dir, 'tests', 'a.test.mjs'), "test('one', () => {});\ntest('two', () => {});\ntest('three', () => {});\n");
+	g('add', '-A'); g('commit', '-q', '-m', 'more');
+	const c = mod.testCounts(dir, base, 'HEAD');
+	assert.equal(c.before, 1);
+	assert.equal(c.after, 3);
+	assert.match(mod.testCounts(dir, 'no-such-ref', 'HEAD').fault, /cannot be counted/);
+});

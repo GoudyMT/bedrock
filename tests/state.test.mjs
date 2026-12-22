@@ -625,6 +625,151 @@ test('K395 state.mjs bridges origin on .kit/model-row-*.json owner model rows on
 	assert.equal(fs.readFileSync(path.join(dir, '_List.jsonl'), 'utf8').trim().split('\n').filter(Boolean).length, 1, 'no refused row was appended');
 });
 
+// #184 (v2.4.2): a carry-over names its severity; a high or critical finding never carries without the owner's yes.
+// These tests pass once the Owner applies the project/.claude/state.mjs patch.
+// why: guards rule:outward-acts - catches add carry writing a carry-over with no severity, an unknown one, or a high or critical one on a tool's word alone (#184)
+test('#184 add carry fails closed: --severity is required, and HIGH or CRITICAL needs --owner-accepted', () => {
+	const dir = project();
+	const carry = () => JSON.parse(read(dir, '_State.json')).carry_overs.map((c) => c.what);
+	for (const [label, args, want] of [
+		['no severity', ['add', 'carry', 'tidy the docs'], /name its severity with --severity/],
+		['an unknown severity', ['add', 'carry', 'tidy the docs', '--severity', 'urgent'], /not low, medium, high or critical/],
+		['a severity with no value', ['add', 'carry', 'tidy the docs', '--severity'], /not low, medium, high or critical/],
+		['high without the owner', ['add', 'carry', 'a real hole', '--severity', 'high'], /a high finding never carries.*pop-up.*--owner-accepted/],
+		['HIGH in capitals without the owner', ['add', 'carry', 'a real hole', '--severity=HIGH'], /a high finding never carries/],
+		['critical without the owner', ['add', 'carry', 'a real hole', '--severity', 'critical'], /a critical finding never carries/],
+	]) {
+		const r = st(dir, ...args);
+		assert.equal(r.status, 1, `${label} should fail: ${r.stdout}${r.stderr}`);
+		assert.match(r.stdout, want, label);
+		assert.deepEqual(carry(), [], `${label} wrote nothing`);
+	}
+	assert.equal(st(dir, 'add', 'carry', '--severity', 'low', 'tidy the docs').status, 0, 'low carries');
+	assert.equal(st(dir, 'add', 'carry', 'rename the helper', '--severity=Medium').status, 0, 'medium carries, any case');
+	assert.equal(st(dir, 'add', 'carry', 'a real hole', '--severity', 'high', '--owner-accepted').status, 0, 'high carries with the owner\'s yes');
+	assert.equal(st(dir, 'add', 'carry', '--owner-accepted', '--severity', 'critical', 'a worse hole').status, 0, 'critical carries with the owner\'s yes');
+	assert.deepEqual(carry(), ['tidy the docs', 'rename the helper', 'a real hole', 'a worse hole'], 'the flags are not part of the row text');
+	// R1 P2-2: the severity is stored on the carry item, lower case.
+	assert.deepEqual(JSON.parse(read(dir, '_State.json')).carry_overs.map((c) => c.severity), ['low', 'medium', 'high', 'critical'], 'severity is kept on the item');
+	// A repeated --severity is refused, whatever the order, and writes nothing.
+	for (const args of [['add', 'carry', 'twice', '--severity', 'low', '--severity', 'high'], ['add', 'carry', 'twice', '--severity=low', '--severity', 'low']]) {
+		const dup = st(dir, ...args);
+		assert.equal(dup.status, 1, `${args.join(' ')} should fail: ${dup.stdout}${dup.stderr}`);
+		assert.match(dup.stdout, /--severity is given more than once/);
+	}
+	assert.equal(carry().length, 4, 'a repeated severity wrote nothing');
+	// Blocking and waiting rows take no severity and are not held.
+	assert.equal(st(dir, 'add', 'blocking', 'the owner picks').status, 0);
+	assert.equal(st(dir, 'add', 'waiting', 'the owner reads').status, 0);
+});
+
+// R2 P1 portable C7 (v2.4.2): a done row for a release from 2.4.2 on needs an HMAC-signed row in the git folder, bound to a green
+// tag-install run (plan-check reads that bind). These tests pass once the Owner applies the project/.claude/state.mjs patch.
+// why: guards rule:outward-acts - catches state doneProof counting an unsigned, forged, oversized, non-ASCII, hard-linked or key-less release row as proof for a 2.4.2+ release
+test('R2 P1 state doneProof counts a 2.4.2+ release only from a row whose HMAC verifies with the guard folder key, and fails closed on a bad line, key or log', async () => {
+	const { createHmac, randomBytes } = await import('node:crypto');
+	const dir = project();
+	fs.mkdirSync(path.join(dir, '.git', 'kit-guard'), { recursive: true });
+	fs.mkdirSync(path.join(dir, 'results'));
+	fs.writeFileSync(path.join(dir, 'results', 'rc.md'), 'RELEASE COMPLETE: every step of v2.4.2 is done.\n');
+	const keyFile = path.join(dir, '.git', 'kit-guard', 'hmac.key');
+	const logFile = path.join(dir, '.git', 'kit-release-checks.jsonl');
+	const key = randomBytes(32);
+	fs.writeFileSync(keyFile, key, { mode: 0o600 });
+	const FIELDS = ['at', 'tag', 'sha', 'ciRunId', 'carvedOut', 'wouldBlock', 'full'];
+	const row = (over = {}) => ({ at: '2026-12-22T00:00:00.000Z', tag: 'v2.4.2', sha: 'c'.repeat(40), ciRunId: '4242', carvedOut: null, wouldBlock: false, full: true, ...over });
+	const sign = (r, k = key) => { const body = {}; for (const f of FIELDS) body[f] = r[f]; return JSON.stringify({ ...body, hmac: createHmac('sha256', k).update(JSON.stringify(body)).digest('hex') }); };
+	let n = 0;
+	const add = () => {
+		const id = `A${++n}`;
+		fs.writeFileSync(path.join(dir, 'item.json'), JSON.stringify({ id, title: `Done ${id}`, short: `Done ${id}`, tag: 'done', at: '2.4.2', severity: 'low', origin: 'owner', caught_by: 'owner', verify: 'results/rc.md' }));
+		return st(dir, 'item', 'add', '--from', 'item.json');
+	};
+	const said = (r) => r.stdout + r.stderr;
+	const noProof = /no complete release check of 2\.4\.2 is logged/;
+	const badLine = /has a line that is not a release check row/;
+
+	fs.writeFileSync(logFile, `${sign(row())}\n`);
+	const ok = add();
+	assert.equal(ok.status, 0, `a signed full row is proof: ${said(ok)}`);
+
+	// The old unsigned shape never proves a 2.4.2+ release.
+	fs.writeFileSync(logFile, `${JSON.stringify({ at: 'x', tag: 'v2.4.2', version: '2.4.2', full: true })}\n`);
+	let r = add();
+	assert.equal(r.status, 1, said(r));
+	assert.match(said(r), noProof);
+	// A row signed with another key, or edited after signing, or with a field added or missing, fails closed.
+	for (const [label, line] of [
+		['another key', sign(row(), randomBytes(32))],
+		['an edit after signing', sign(row()).replace('4242', '4243')],
+		['an extra field', JSON.stringify({ ...JSON.parse(sign(row())), version: '2.4.2' })],
+		['a missing field', JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(sign(row()))).filter(([k]) => k !== 'ciRunId')))],
+		['a non-hex hmac', JSON.stringify({ ...JSON.parse(sign(row())), hmac: 'z'.repeat(64) })],
+	]) {
+		fs.writeFileSync(logFile, `${line}\n`);
+		r = add();
+		assert.equal(r.status, 1, `${label} should fail: ${said(r)}`);
+		assert.match(said(r), badLine, label);
+	}
+	// A line over 400 bytes, or not plain ASCII, fails closed whatever it names, even beside a good row.
+	for (const [label, extra] of [['over 400 bytes', JSON.stringify({ pad: 'x'.repeat(420) })], ['non-ASCII', JSON.stringify({ note: 'caf\u00e9' })]]) {
+		fs.writeFileSync(logFile, `${sign(row())}\n${extra}\n`);
+		r = add();
+		assert.equal(r.status, 1, `a line ${label} should fail: ${said(r)}`);
+		assert.match(said(r), badLine, label);
+	}
+	// A row that records a carved-out install or a guard that would block is no proof.
+	for (const over of [{ wouldBlock: true }, { carvedOut: 'tmpdir' }, { full: false }]) {
+		fs.writeFileSync(logFile, `${sign(row(over))}\n`);
+		r = add();
+		assert.equal(r.status, 1, `${JSON.stringify(over)} is no proof: ${said(r)}`);
+		assert.match(said(r), noProof);
+	}
+	// A log with two names, and a key with two names or none, fail closed.
+	fs.writeFileSync(logFile, `${sign(row())}\n`);
+	fs.linkSync(logFile, path.join(dir, 'second-name.jsonl'));
+	r = add();
+	assert.equal(r.status, 1, `a hard-linked log should fail: ${said(r)}`);
+	assert.match(said(r), badLine);
+	fs.rmSync(path.join(dir, 'second-name.jsonl'));
+	fs.linkSync(keyFile, path.join(dir, 'second-key'));
+	r = add();
+	assert.equal(r.status, 1, `a hard-linked key should fail: ${said(r)}`);
+	assert.match(said(r), /HMAC key.*missing/);
+	fs.rmSync(path.join(dir, 'second-key'));
+	fs.rmSync(keyFile);
+	r = add();
+	assert.equal(r.status, 1, `no key should fail: ${said(r)}`);
+	assert.match(said(r), /HMAC key.*missing/);
+	// R1 P2-3 edge cases: a key over 4096 bytes is no key; CRLF line endings still read; a symlinked key or log fails closed.
+	fs.writeFileSync(keyFile, randomBytes(5000), { mode: 0o600 });
+	fs.writeFileSync(logFile, `${sign(row())}\n`);
+	r = add();
+	assert.equal(r.status, 1, `a key over 4096 bytes should fail: ${said(r)}`);
+	assert.match(said(r), /HMAC key.*missing/);
+	fs.writeFileSync(keyFile, key, { mode: 0o600 });
+	fs.writeFileSync(logFile, `${sign(row())}\r\n`);
+	r = add();
+	assert.equal(r.status, 0, `a CRLF line ending is read as the row: ${said(r)}`);
+	const tryLink = (target, at) => { try { fs.symlinkSync(target, at); return true; } catch { return false; } };
+	fs.rmSync(logFile);
+	fs.writeFileSync(path.join(dir, 'real-log.jsonl'), `${sign(row())}\n`);
+	if (tryLink(path.join(dir, 'real-log.jsonl'), logFile)) {
+		r = add();
+		assert.equal(r.status, 1, `a symlinked log should fail: ${said(r)}`);
+		fs.rmSync(logFile);
+	}
+	fs.writeFileSync(logFile, `${sign(row())}\n`);
+	fs.rmSync(keyFile);
+	fs.writeFileSync(path.join(dir, 'real.key'), key, { mode: 0o600 });
+	if (tryLink(path.join(dir, 'real.key'), keyFile)) {
+		r = add();
+		assert.equal(r.status, 1, `a symlinked key should fail: ${said(r)}`);
+		assert.match(said(r), /HMAC key.*missing/);
+	}
+	// A release before 2.4.2 keeps the old rows (the other tests of this file).
+});
+
 // why: catches K523 state doneProof rejects full false row while accepting full true and legacy rows lacking full key (K523 U3-S3)
 test('K523 state doneProof rejects full false row while accepting full true and legacy rows lacking full key', () => {
 	const dir = project();

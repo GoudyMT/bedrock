@@ -80,3 +80,61 @@ test('docs/untagged-allowlist.json is install-safe while docs/builds/ still runs
 	assert.equal(lane(() => fs.writeFileSync(path.join(dir, 'docs', 'builds', '2.3.0.json'), '{}\n')), true, 'docs/builds/ is NOT install-safe');
 	assert.equal(lane(() => fs.writeFileSync(path.join(dir, 'README.md'), '# Updated\n')), false, 'existing INSTALL_SAFE entries remain safe');
 });
+
+// why: guards rule:ci-gate - catches C5b classifying RISKY paths as TEST instead of CODE before TEST_RE runs
+test('C5b classifyFile checks RISKY before TEST_RE so risky paths are always CODE', async () => {
+	const mod = await import('../scripts/pr-scope.mjs');
+	assert.equal(typeof mod.classifyFile, 'function', 'pr-scope.mjs must export classifyFile');
+	const { classifyFile, RISKY, TEST_RE } = mod;
+	for (const p of [
+		'tests/harness.mjs',
+		'tests/map-trace.cjs',
+		'tests/.map.json',
+		'tests/.gitattributes',
+		'scripts/test-run.mjs',
+		'scripts/pr-scope.mjs',
+		'.github/workflows/ci.yml',
+		'kit.config.json',
+		'package.json',
+		'project/.claude/kit-temp.cjs',
+	]) {
+		assert.equal(RISKY.test(p), true, `${p} should match RISKY`);
+		assert.equal(classifyFile(p), 'CODE', `${p} must classify as CODE`);
+	}
+	assert.equal(TEST_RE.test('tests/example.test.mjs'), true);
+	assert.equal(classifyFile('tests/example.test.mjs'), 'TEST');
+	assert.equal(classifyFile('tests\\example.test.mjs'), 'TEST');
+	assert.equal(classifyFile('scripts/example.mjs'), 'CODE');
+});
+
+// why: guards rule:ci-gate - catches INSTALL_SAFE refusing untagged test-harness paths or admitting unrelated production paths
+test('INSTALL_SAFE allows untagged test-harness files without opening unrelated paths', async () => {
+	const mod = await import('../scripts/pr-scope.mjs');
+	assert.ok(mod.INSTALL_SAFE instanceof RegExp, 'pr-scope.mjs must export INSTALL_SAFE');
+	const { INSTALL_SAFE } = mod;
+	for (const safe of [
+		'scripts/recall.mjs',
+		'scripts/recall-behave.mjs',
+		'scripts/recall-arms.mjs',
+		'scripts/recall-score.mjs',
+		'scripts/agy-ro-settings.json',
+		'docs/evals/recall-questions.md',
+		'docs/evals/results/recall-scores.md',
+		'tests/ci-size.test.mjs',
+		'docs/untagged-allowlist.json',
+		'README.md',
+	]) {
+		assert.equal(INSTALL_SAFE.test(safe), true, `${safe} should be INSTALL_SAFE`);
+	}
+	for (const gated of [
+		'scripts/kit.mjs',
+		'scripts/recall-sub/helper.mjs',
+		'scripts/agy-ro-settings.json.bak',
+		'docs/builds/2.4.2.json',
+		'rules/core.md',
+		'project/AGENTS.md',
+		'user/kit-hooks/why-rule.cjs',
+	]) {
+		assert.equal(INSTALL_SAFE.test(gated), false, `${gated} must NOT be INSTALL_SAFE`);
+	}
+});

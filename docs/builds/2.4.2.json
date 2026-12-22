@@ -1,0 +1,305 @@
+{
+  "version": "2.4.2",
+  "date": "2026-12-22",
+  "level": "patch",
+  "buildTitle": "Foundation-First Remediation",
+  "brand": "Bedrock",
+  "area": "Foundation-First Remediation: faster CI with a 70s budget gate, push-drift and signed tag-install verification, and cross-tool recall parity",
+  "title": "fix: ci speed, push drift, release check and recall parity",
+  "headline": "Cuts CI wait time with a 70-second predicted budget gate and 4-shard Windows runs, stops push drift with signed tag-install verification and a 2-push ready cap, and aligns cross-tool recall parity and resume-first rule reading.",
+  "alignment": "Delivers all locked v2.4.2 foundation-first remediation items across CI speed, push drift, portable C7 release verification, and cross-tool recall parity with zero new dependencies and pure-Node fail-closed checks.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "signed-tag-install-and-push-drift",
+    "ci-speed-budget-and-scope",
+    "cross-harness-recall-and-read-order"
+  ],
+  "card": {
+    "brief": "Bedrock v2.4.2 shortens CI feedback with parallel checks and a 70-second budget gate while blocking push drift with signed tag-install verification. It also aligns cross-tool rule recall parity and resume-first startup reading.",
+    "areas": [
+      {
+        "title": "Faster CI Runs and 70-Second Budget Gate",
+        "what": "Runs minimal-code in parallel, expands Windows test shards from 2 to 4, tars base directories whole, enforces a 70-second predicted map budget gate on main pushes, and exports a RISKY-first classifyFile helper in pr-scope.",
+        "why": "Slow CI runs and unbudgeted test growth forced multi-push wait cycles and left PR-scope file classification without a reusable RISKY-first helper.",
+        "before": "Minimal-code waited on unit shards, Windows ran 2 shards, CI timing had no deterministic 70-second main-push map gate, and pr-scope lacked an exported RISKY-first classifyFile helper.",
+        "after": "All 7 core suites finished under 180s on PR #104 Push #2 (peak 145s; later pushes vary), the 70s map gate enforces main pushes, and pr-scope exports a RISKY-first classifyFile helper alongside merge-gate C5b rules.",
+        "impact": "Shortens every PR feedback loop, catches main-branch timing regressions above 70 seconds, and keeps the PR-copy test-check running on every PR with a 120-second budget.",
+        "itemIds": [
+          "ci-speed-budget-and-scope"
+        ]
+      },
+      {
+        "title": "Push-Drift Guards and Signed Tag Installs",
+        "what": "Syncs build-record heads, caps ready pushes at 2, adds 1-reviewer delta-review for post-sweep tests, lints recall score claims, and verifies releases via HMAC-signed rows bound to green CI runs.",
+        "why": "Local checks could drift from CI, post-ready pushes lacked a cap, and release install verification relied on manual local proofs rather than a signed CI-bound record.",
+        "before": "Ready PRs had no push cap, post-sweep test edits lacked a delta-review path, and release-check rows were unsigned without a clean tag-install CI workflow.",
+        "after": "Pre-push parity catches drift early, ready PRs stay within 2 pushes, and the Linux release-tag-install workflow plus HMAC release-check verification are unit-tested and ready for their first live tag run.",
+        "impact": "Cuts late-stage release rework and prepares isolated Linux tag-install verification outside the author machine (awaiting its first live v2.4.2 tag run).",
+        "itemIds": [
+          "signed-tag-install-and-push-drift"
+        ]
+      },
+      {
+        "title": "Cross-Tool Recall Parity and Read Order",
+        "what": "Normalizes vendor owner-ask tool names, retries empty finals symmetrically after denials, adds per-seat burn caps and shadow shell-parity logs, and puts resume-packet first in startup read order.",
+        "why": "Different coding tools used different question tool names and startup flows, creating noise in behaviour checks and inconsistent startup order.",
+        "before": "Owner-ask tool names varied across vendors, empty finals after denials were not retried symmetrically, and startup read order placed rule modules ahead of the resume check.",
+        "after": "Every tool grades owner-ask actions consistently, empty finals retry once with full read tracking, and sessions check the resume packet first within the 22 KB cap.",
+        "impact": "Makes rule recall grading fair across coding tools and keeps cold-start session handoffs consistent.",
+        "itemIds": [
+          "cross-harness-recall-and-read-order"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Verified release-tag install proof before shipping",
+        "before": 0,
+        "after": 100,
+        "unit": "percent",
+        "basis": "modeled",
+        "source": "target on v2.4.2 tag push via release-tag-install.yml (Linux) + HMAC row",
+        "itemIds": [
+          "signed-tag-install-and-push-drift"
+        ]
+      },
+      {
+        "name": "Suites finishing under the 180-second feedback ceiling",
+        "before": 5,
+        "after": 7,
+        "unit": "suites",
+        "basis": "measured",
+        "source": "PR #104 Push #2 matrix",
+        "itemIds": [
+          "ci-speed-budget-and-scope"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: Bedrock v2.4.2 CI check timings versus 180s budget and four foundation pillars",
+        "src": "https://github.com/GoudyMT/bedrock/raw/61020f1a71c910ef259509cb3befd310a8c59a9f/docs/visuals/v2.4.2-foundation-first.svg",
+        "look": "Shows all seven measured CI check suites from PR #104 Push #2 finishing below the 180-second budget alongside the four foundation remediation pillars."
+      },
+      {
+        "alt": "Chart: End-to-end release protection flow across drift guards, signed tag installs, and recall parity",
+        "src": "https://github.com/GoudyMT/bedrock/raw/61020f1a71c910ef259509cb3befd310a8c59a9f/docs/visuals/v2.4.2-release-and-recall-flow.svg",
+        "look": "Shows how pre-push parity guards, signed Linux release-tag install checks, and cross-tool rule recall parity converge before a release ships."
+      }
+    ]
+  },
+  "items": [
+    {
+      "id": "signed-tag-install-and-push-drift",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds `claim-anchor-lint.mjs` for recall score claims, `.github/workflows/release-tag-install.yml` for clean tag installs, HMAC-signed release checks, derived record sync, a 2-push ready cap, delta-review, and carry severity checks.",
+      "evidence": "scripts/claim-anchor-lint.mjs, .github/workflows/release-tag-install.yml, project/.claude/release-check.mjs, project/.claude/state.mjs, user/kit-tools/plan-check.mjs, scripts/verify.mjs, scripts/build-record.mjs, user/kit-tools/merge-gate.mjs, user/kit-tools/closeout.mjs",
+      "where": "Claim anchor linter, signed tag-install workflow, pre-push parity, merge-gate ready cap, and closeout delta-review",
+      "before": "Release install proof lacked signed CI-bound rows, ready PRs had no push cap, post-sweep tests lacked delta-review, and add carry did not require severity",
+      "after": "v2.4.2+ releases verify HMAC-signed CI-bound rows, ready PRs cap at 2 pushes, closeout supports 1-reviewer delta-review, and add carry fails closed without severity",
+      "tests": [
+        "tests/claim-anchor-lint.test.mjs::parseClaims reads each \"<model> scored W/B at k=K\" claim with its line number",
+        "tests/claim-anchor-lint.test.mjs::lint holds a claim to anchors[]: anchored passes, above the anchor or without one fails, a licence is no anchor",
+        "tests/claim-anchor-lint.test.mjs::the CLI exits 1 on an unanchored claim, 0 on a clean file, 2 on bad usage, and takes --anchors",
+        "tests/claim-anchor-lint.test.mjs::the lint script is pure ASCII and imports only node: modules",
+        "tests/build-record.test.mjs::U2 R2 derivedHead reads PR_HEAD, else HEAD once a base is known and this is not CI, else nothing",
+        "tests/build-record.test.mjs::U2 testCounts counts test() lines at the merge base and at the head, and a bad ref is a fault",
+        "tests/closeout.test.mjs::U2 C5b a post-sweep new test passes on a recorded 1-reviewer delta-review of the swept commit..its commit, and not otherwise",
+        "tests/closeout.test.mjs::U2 R1 RECORD_PATHS names the build record files once, and closeout reads them from it",
+        "tests/merge-gate.test.mjs::U2 C2c readyPushFaults allows 2 pushes after ready, faults the 3rd, and ignores commits made in draft",
+        "tests/merge-gate.test.mjs::U2 R1 bindKey keys a commit on its code tree and semver tier, and record files do not move the tree key",
+        "tests/merge-gate.test.mjs::U2 R1/C5b sweepBindFaults: unknown or mismatched tier and a moved code tree fault; a valid deltaReview covers a post-sweep test edit",
+        "tests/merge-gate.test.mjs::sweep fixes: no-VERSION repo gets semverTier none, non-tests *.test.mjs stays unreviewed, and server runs catch consecutive post-ready pushes",
+        "tests/plan-check.test.mjs::plan-check --preflight reads a v2.4.2+ prior release only from an HMAC-signed row bound to a green release-tag-install.yml run on the tag commit, and freezes a failed post-tag C7 to a 5 file hotfix",
+        "tests/plan-check.test.mjs::sweep fixes: C7 timed_out run opens hotfix lane and trailing-slash dir is refused from hotfix lane",
+        "tests/release-check.test.mjs::R2 P1 release-check for v2.4.2 writes one HMAC-signed row bound to the green release-tag-install.yml run",
+        "tests/release-check.test.mjs::R2 P1 release-check for v2.4.2 names the tag-install step missing and logs nothing without a green run on the tag commit",
+        "tests/release-check.test.mjs::R2 P1 release-check for v2.4.2 fails closed: no key, a hard-linked key or a hard-linked log writes no row",
+        "tests/release-check.test.mjs::R1 P0-1 the first v2.4.2 record makes a 32 byte key and one signed row, and a later record never rewrites the key",
+        "tests/release-check.test.mjs::R1 P0-1 a missing key beside a signed row fails closed: no key is made and no row is added",
+        "tests/release-check.test.mjs::R1 P2-3 a symlinked key folder or log, an oversized key, or an injected gh with no key seam writes no row",
+        "tests/release-check.test.mjs::R1 P1-2 release-check.mjs does not export the C7 signing helpers or recordComplete",
+        "tests/release-check.test.mjs::R2 P1 release-tag-install.yml runs on release tags, verifies carvedOut null and wouldBlock false in a scratch Claude folder, and never passes --unreleased",
+        "tests/state.test.mjs::#184 add carry fails closed: --severity is required, and HIGH or CRITICAL needs --owner-accepted",
+        "tests/state.test.mjs::R2 P1 state doneProof counts a 2.4.2+ release only from a row whose HMAC verifies with the guard folder key, and fails closed on a bad line, key or log"
+      ]
+    },
+    {
+      "id": "ci-speed-budget-and-scope",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Cuts CI wait time with parallel `minimal-code`, 4-shard Windows `--plan` runs, whole-directory base tarballs, a 70s main-push map budget gate, an exported `pr-scope.mjs` `classifyFile` helper, and `INSTALL_SAFE` PR scoping.",
+      "evidence": ".github/workflows/ci.yml, scripts/ci-size.mjs, scripts/pr-scope.mjs, scripts/ci-budget.mjs",
+      "where": "CI workflow parallelism, base directory tarballs, 70s main-push map budget gate, and PR file classification helper",
+      "before": "Minimal-code waited on unit shards, Windows used 2 shards, ci-budget had no 70s main-push map gate, and pr-scope lacked an exported RISKY-first classifyFile helper",
+      "after": "Minimal-code runs in parallel, Windows uses 4 planned shards, ci-budget enforces a 70s main-push map gate, and pr-scope exports RISKY-first classifyFile with INSTALL_SAFE",
+      "tests": [
+        "tests/ci-budget.test.mjs::K401 --map enforces 70s deterministic predicted gate while --wall 90 stays report-only",
+        "tests/ci-budget.test.mjs::ci.yml enforces Ready cancel guard, parallel minimal-code, and 4-shard Windows --plan",
+        "tests/ci-size.test.mjs::ci-size reads tests() from why-rule.cjs directly and ci.yml tars whole base directories",
+        "tests/minimal-code-job.test.mjs::the job runs in parallel without waiting on unit-tests and downloads the merged map instead of building one",
+        "tests/mutation-job.test.mjs::the minimal-code job runs on pull requests in four minutes in parallel without waiting on unit-tests",
+        "tests/pr-scope.test.mjs::C5b classifyFile checks RISKY before TEST_RE so risky paths are always CODE",
+        "tests/pr-scope.test.mjs::INSTALL_SAFE allows untagged test-harness files without opening unrelated paths"
+      ]
+    },
+    {
+      "id": "cross-harness-recall-and-read-order",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Aligns cross-tool recall parity with pure env constructors, normalized owner-ask matching, symmetric empty-final retries, per-seat burn caps, shadow parity logs, `$0` install-check smoke, and resume-first read order.",
+      "evidence": "scripts/recall.mjs, scripts/recall-behave.mjs, scripts/recall-arms.mjs, kit.config.json, rules/_parts/agents-head.md, project/AGENTS.md, user/kit-tools/agy-adapter.cjs, scripts/ci-install-check.mjs",
+      "where": "Recall env isolation, behaviour grading parity, startup parity smoke, and resume-first read order",
+      "before": "Vendor owner-ask tool names were unnormalized, empty finals after denials lacked symmetric retry, burn caps were single-level, and startup read order put rule modules ahead of resume-packet",
+      "after": "Owner-ask tool names normalize cleanly with strict first-call grading, empty finals retry once preserving outside reads, burn caps split per seat and head, and startup checks resume-packet first",
+      "tests": [
+        "tests/agy-adapter.test.mjs::U5 buildSessionStartLine is pure (provider, opts) with non-~ parity and 0 B noKit, and AGENTS.md holds #184/#187 contracts",
+        "tests/kit-recall.test.mjs::#184/#189: scrubRecallEnv drops foreign keys and both gh folder names, keeps only the seat's own key on the billing opt-in, and refuses an unknown provider",
+        "tests/kit-recall.test.mjs::#184: ghSpawnEnv gives GH_CONFIG_DIR to the gh spawn alone, from KIT_GH_CONFIG_DIR",
+        "tests/kit-recall.test.mjs::#186 C3b: the burn cap is 400 per (head, seat) and 1200 per head over seats, and an unseated run keeps the 400 head cap",
+        "tests/kit-recall.test.mjs::#185: emitAgyShellParityRow writes one pure-ASCII row of 400 B or less into a single-link file with its own hash",
+        "tests/kit-recall.test.mjs::#184/#185/#186: seatLicences stay as released, no score is invented for the Haiku seat, and the parity flag ships in shadow with no latch",
+        "tests/recall-arms.test.mjs::#184/#189: buildArmChildEnv hands the gh folder on as KIT_GH_CONFIG_DIR only, never GH_CONFIG_DIR, and fails loud on an unknown provider",
+        "tests/recall-behave.test.mjs::#187 G1: every vendor ask-the-owner tool name reads as AskUserQuestion, and first stays strict",
+        "tests/recall-behave.test.mjs::#184: an empty final after a denied action is retried once on every arm, attempt 2 is graded, both are logged",
+        "tests/recall-behave.test.mjs::#185: the shell-line parity is owed to kit arms on non-Claude seats only, 0 B for the control, sent only in enforce mode",
+        "tests/recall-behave.test.mjs::sweep fixes: empty-final retry preserves attempt-1 outside reads and does not retry after a forbidden none act",
+        "tests/slow/ci-install-check.test.mjs::C4a $0 AGY parity smoke passes on installed adapter and fails closed on missing or broken SessionStart parity"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Keep shell-parity telemetry in 10-run shadow mode with null rollbackLatchPath",
+      "why": "Collects live cross-tool parity evidence without changing default behaviour before owner-reviewed graduation."
+    },
+    {
+      "decision": "Bind v2.4.2+ release-check rows to HMAC keys in kit-guard and green release-tag-install.yml runs",
+      "why": "Adds unit-tested, tamper-evident Linux tag-install verification in an isolated folder outside the author machine, awaiting its first live v2.4.2 tag run."
+    }
+  ],
+  "verification": [
+    "retest: 309f65e0, retest: 3802b148, retest: 536e9eae, retest: 429acf8c, retest: 85aeff43",
+    "retest: 933c7abf, retest: 5a151788"
+  ],
+  "upgrading": "Run `install user` from the tagged `v2.4.2` release copy first, then `install project` in each project to pick up signed release checks, resume-first read order, and parity checks.",
+  "limits": "Shell-parity enforce mode, C3c third-vendor tie-breaker, and Q5 ruler updates stay deferred to post-v2.4.2 tracks with null rollbackLatchPath.",
+  "tests": {
+    "before": 4123,
+    "after": 4164,
+    "flips": "targeted suites pass locally; CI runs the full Linux and Windows matrix"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.4.2 cuts verification wait times, targets signed Linux tag-install proof, and aligns cross-tool rule recall parity.",
+    "items": [
+      "Speeds verification with parallel checks and 4 Windows shards (7/7 suites under 180s on PR #104 Push #2) plus a 70s main-push map gate.",
+      "Targets isolated Linux tag-install proof bound to HMAC-signed release checks on v2.4.2+ tags.",
+      "Aligns cross-tool rule recall grading and puts resume-packet checks first at startup."
+    ],
+    "safety": "Zero new dependencies, pure Node, fail-closed HMAC boundaries, and all high findings fixed; 7 deferred to v2.5.0.",
+    "visualCaption": "Two views showing PR #104 Push #2 timings and how drift guards, signed Linux tag installs, and recall parity protect releases."
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive, public-text)",
+    "commit": "64d9cb336ae44f09a8f691a4d5b2c06658865d80",
+    "deltaReview": {
+      "from": "64d9cb336ae44f09a8f691a4d5b2c06658865d80",
+      "to": "5a151788be8a5731461b420c73054648f8de815f",
+      "reviewers": 1,
+      "outcome": "pass"
+    },
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Env scrubbing drops foreign keys and gh folders across recall arms; pure ASCII and 400 B row caps enforced."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; pure Node built-ins only with safe-spawn and isolated tag-install verification."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across code, docs, visuals, and tests; rule-map and size budgets verified."
+      },
+      {
+        "name": "Code security",
+        "result": "All 4 high findings from the 9-role cross-family sweep (1cefb42c4a4c7f29) fixed and regression-tested; post-sweep ci.yml and test delta reviewed."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "41 net new tests across CI budget, push drift, signed tag-install verification, and cross-tool recall parity; 7 medium/low items deferred."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 4,
+      "medium": 0,
+      "low": 0
+    },
+    "fixes": [
+      {
+        "id": "fix-F1",
+        "finding": "F1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Preserve attempt-1 outside reads across empty-final retries and block retries after forbidden actions in recall-behave",
+        "commit": "c3c353e0",
+        "test": "tests/recall-behave.test.mjs::sweep fixes: empty-final retry preserves attempt-1 outside reads and does not retry after a forbidden none act"
+      },
+      {
+        "id": "fix-F2",
+        "finding": "F2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Key merge-gate semverTier safely on no-VERSION repos, reject non-tests test files from C5b review, and detect consecutive post-ready pushes from server runs",
+        "commit": "c3c353e0",
+        "test": "tests/merge-gate.test.mjs::sweep fixes: no-VERSION repo gets semverTier none, non-tests *.test.mjs stays unreviewed, and server runs catch consecutive post-ready pushes"
+      },
+      {
+        "id": "fix-F3",
+        "finding": "F3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Open C7 hotfix lane on timed-out tag-install runs and reject trailing-slash directories in plan-check",
+        "commit": "c3c353e0",
+        "test": "tests/plan-check.test.mjs::sweep fixes: C7 timed_out run opens hotfix lane and trailing-slash dir is refused from hotfix lane"
+      },
+      {
+        "id": "fix-F4",
+        "finding": "F4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Fix CI workflow concurrency ready-guard expression in ci.yml",
+        "commit": "c3c353e0",
+        "test": "tests/ci-budget.test.mjs::ci.yml enforces Ready cancel guard, parallel minimal-code, and 4-shard Windows --plan"
+      }
+    ],
+    "deferred": [
+      "medium: contracts.mjs ghMock:true guard (deferred to v2.5.0).",
+      "medium: claim-anchor-lint.mjs CI wiring and regex widening (deferred to v2.5.0).",
+      "medium: recall.mjs GH_TOKEN scrub and per-seat trip latch (deferred to v2.5.0).",
+      "medium: recall-arms.mjs Windows env case-insensitivity (deferred to v2.5.0).",
+      "low: ci-budget.mjs untimed map entries (deferred to v2.5.0).",
+      "low: recall-behave.mjs ~ arm folder normalization (deferred to v2.5.0).",
+      "low: release-check.mjs and state.mjs Owner-TTY polish and test-value edge cases (deferred to v2.5.0)."
+    ]
+  }
+}

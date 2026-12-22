@@ -214,14 +214,14 @@ const minimalJob = () => {
 	return job.includes('runs-on:') && job.includes('steps:') ? job : '';
 };
 
-// why: guards rule:ci-gate (the minimal-code job runs on a pull request, in four minutes, after unit-tests)
-// renamed from: the minimal-code job runs on pull requests in twelve minutes over slices 1 to 4
-test('the minimal-code job runs on pull requests in four minutes after unit-tests', () => {
+// why: guards rule:ci-gate (the minimal-code job runs on a pull request, in four minutes, in parallel without waiting on unit-tests)
+// renamed from: the minimal-code job runs on pull requests in four minutes after unit-tests
+test('the minimal-code job runs on pull requests in four minutes in parallel without waiting on unit-tests', () => {
 	const job = minimalJob();
 	assert.ok(job, 'no minimal-code job in ci.yml');
 	assert.match(job, /if: github\.event_name == 'pull_request'/);
 	assert.match(job, /^    timeout-minutes: 4$/m);
-	assert.match(job, /^    needs: \[unit-tests\]$/m);
+	assert.doesNotMatch(job, /^    needs:/m);
 });
 
 // why: guards rule:ci-gate (one run line names flip-plan, the PR base sha and the 150 budget together)

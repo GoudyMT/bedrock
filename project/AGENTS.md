@@ -26,8 +26,8 @@ The full rules follow; never miss these.
 
 ## Read Order (Design and Implementation Work)
 
-1. This file, then the module the moment needs (Rule Modules, at the end); before Python work also `.claude/rules/python-ml.md`
-2. `node .claude/resume-packet.mjs check`: the resume point, open lessons and git state
+1. `node .claude/resume-packet.mjs check`: the resume point, open lessons and git state
+2. This file, then the module the moment needs (Rule Modules, at the end); before Python work also `.claude/rules/python-ml.md`
 3. The files its verdict names; with no packet: [`_Start Here.md`](_Start Here.md), [`_Loop Learnings.md`](_Loop Learnings.md), [`_Working Memory.md`](_Working Memory.md), [`_Active Plan.md`](_Active Plan.md), the plan the Resume Point names
 
 ---
@@ -73,6 +73,8 @@ What the hooks hold, so the first call is right.
 - **Red CI:** edits are refused while a failure has no diagnosis (`ci-fix`).
 - **Builders:** before spawning one, run `node <Claude folder>/kit-tools/unit-lock.mjs --stage <unit> <red sha> --files <list>` (a foreground spawn blocks locking after it; the list fences the builder's edits).
 - **Commits:** one line `type: subject`; no body, trailer or AI attribution; never `--no-verify`.
+- **Findings:** a high or critical never carries (`state.mjs add carry` refuses it): fix it first or ask the owner by pop-up.
+- **Merge gate:** `node <Claude folder>/kit-tools/merge-gate.mjs check <n>`; run the asked command first, never probe `.git/HEAD`, end each turn with text.
 
 ---
 

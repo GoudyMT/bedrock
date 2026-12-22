@@ -1119,9 +1119,135 @@ function preflightFaults(plan, text, base) {
 }
 
 const RELEASE_CHECKS = 'kit-release-checks.jsonl';
+const HOTFIX_MAX_FILES = 5;
 const ROUND_ZERO = ['scripts', 'round-zero.mjs'];
 const ROUND_ZERO_MS = 120000;
 const BOARD_MS = 20000;
+
+// R2 P1 (v2.4.2) portable C7. A release from 2.4.2 on has one signed row in kit-release-checks.jsonl, written by
+// release-check.mjs: { at, tag, sha, ciRunId, carvedOut, wouldBlock, full, hmac }, HMAC-SHA256 over the first seven
+// fields (fixed order) with the key in <commonDir>/kit-guard/hmac.key. This reader holds the same rules as state.mjs and
+// fails closed: a bad HMAC, a line over 400 bytes or not plain ASCII, a log or key with more than one name or a link,
+// or a row whose run is not a green release-tag-install.yml run on the tag's commit. The version floor is a code
+// constant: no env override, no latch.
+export const C7_WORKFLOW_PATH = '.github/workflows/release-tag-install.yml';
+const C7_FIELDS = ['at', 'tag', 'sha', 'ciRunId', 'carvedOut', 'wouldBlock', 'full'];
+const C7_ROW_MAX = 400;
+export const c7Required = (version) => {
+	const p = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(version));
+	return p !== null && (Number(p[1]) > 2 || (Number(p[1]) === 2 && (Number(p[2]) > 4 || (Number(p[2]) === 4 && Number(p[3]) >= 2))));
+};
+
+// The HMAC key's bytes, or null (fail closed): a plain file with one name under a plain folder, 0600 off Windows.
+function c7Key(common) {
+	try {
+		const folder = fs.lstatSync(path.join(common, 'kit-guard'));
+		if (folder.isSymbolicLink() || !folder.isDirectory()) return null;
+		const keyFile = path.join(common, 'kit-guard', 'hmac.key');
+		const pre = fs.lstatSync(keyFile, { bigint: true });
+		if (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n) return null;
+		if (process.platform !== 'win32' && (Number(pre.mode) & 0o077) !== 0) return null;
+		const fd = fs.openSync(keyFile, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+		try {
+			const fst = fs.fstatSync(fd, { bigint: true });
+			if (!fst.isFile() || fst.nlink !== 1n || fst.dev !== pre.dev || fst.ino !== pre.ino || fst.size < 32n || fst.size > 4096n) return null;
+			const buf = Buffer.alloc(Number(fst.size));
+			fs.readSync(fd, buf, 0, buf.length, 0);
+			return buf;
+		} finally { fs.closeSync(fd); }
+	} catch { return null; }
+}
+
+// True when the row is exactly the eight fields, well formed, and its HMAC matches.
+function c7RowSigned(r, key) {
+	const keys = Object.keys(r);
+	if (keys.length !== C7_FIELDS.length + 1 || !C7_FIELDS.every((k) => Object.hasOwn(r, k)) || typeof r.hmac !== 'string' || !/^[0-9a-f]{64}$/.test(r.hmac)) return false;
+	if (typeof r.at !== 'string' || !/^v\d+\.\d+\.\d+$/.test(String(r.tag)) || !/^[0-9a-f]{40}$/.test(String(r.sha)) || !/^\d{1,15}$/.test(String(r.ciRunId))) return false;
+	if ((r.carvedOut !== null && typeof r.carvedOut !== 'string') || typeof r.wouldBlock !== 'boolean' || typeof r.full !== 'boolean') return false;
+	const body = {};
+	for (const k of C7_FIELDS) body[k] = r[k];
+	return crypto.timingSafeEqual(crypto.createHmac('sha256', key).update(JSON.stringify(body)).digest(), Buffer.from(r.hmac, 'hex'));
+}
+
+// The log of the git folder `common`, read only as a plain file with one name: { text } or { why }.
+function c7ReadLog(common) {
+	if (common === null) return { text: '' };
+	const file = path.join(common, RELEASE_CHECKS);
+	let st;
+	try { st = fs.lstatSync(file); } catch (e) { return e && e.code === 'ENOENT' ? { text: '' } : { why: `${RELEASE_CHECKS} cannot be read` }; }
+	if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) return { why: `${RELEASE_CHECKS} is a link, not a plain file, or has more than one name` };
+	try { return { text: fs.readFileSync(file, 'utf8') }; } catch { return { why: `${RELEASE_CHECKS} cannot be read` }; }
+}
+
+// The signed row of `version` and the first fault, over the whole log: every line is held to the rules, not only the one
+// asked for, so a bad line anywhere stops the reader. Returns { row } or { why }.
+function c7SignedRow(text, version, common) {
+	let key;
+	let found = null;
+	for (const raw of String(text).split('\n')) {
+		if (!raw.trim()) continue;
+		const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+		if (Buffer.byteLength(line) > C7_ROW_MAX || /[^\x20-\x7e]/.test(line)) return { why: `${RELEASE_CHECKS} has a line over ${C7_ROW_MAX} bytes or not plain ASCII` };
+		let r = null;
+		try { r = JSON.parse(line); } catch { /* refused below */ }
+		if (r === null || typeof r !== 'object' || Array.isArray(r)) return { why: `${RELEASE_CHECKS} has a line that is not a row` };
+		if (!Object.hasOwn(r, 'hmac')) continue;
+		if (key === undefined) key = common === null ? null : c7Key(common);
+		if (!key) return { why: `${RELEASE_CHECKS} holds a signed row, but ${'kit-guard/hmac.key'} is missing or not a plain 0600 file` };
+		if (!c7RowSigned(r, key)) return { why: `${RELEASE_CHECKS} has a row with a bad HMAC or the wrong fields` };
+		if (r.tag === `v${version}` && r.full === true && r.carvedOut === null && r.wouldBlock === false) found = r;
+	}
+	// missing: the whole log passed every rule and simply holds no row for this version (never set on tampering).
+	return found === null ? { why: `${RELEASE_CHECKS} has no signed complete release check row for v${version}: run the release check first`, missing: true } : { row: found };
+}
+
+// R1 P1-1: with no signed row, the post-tag run on the tag's commit is read from GitHub, so a failed tag install still
+// reaches the hotfix lane (release-check never writes a row for it). Only the newest completed run of the workflow on
+// that commit counts, and only when its path and head_sha are the expected ones. GitHub's run, not the row's HMAC, is the
+// authority here. { failed, why } or null when no such run ended in failure.
+function c7NoRowRun(root, commit, held, mocked) {
+	let runs;
+	if (mocked) runs = held && Array.isArray(held.ciRuns) ? held.ciRuns : null;
+	else {
+		const slug = originSlug(root);
+		if (slug === null) return null;
+		const r = safeSpawn.tool('gh', ['api', `repos/${slug}/actions/workflows/release-tag-install.yml/runs?head_sha=${commit}&event=push&status=completed&per_page=30`], { encoding: 'utf8' });
+		try { runs = r.status === 0 ? JSON.parse(r.stdout).workflow_runs : null; } catch { runs = null; }
+	}
+	if (!Array.isArray(runs)) return null;
+	const good = runs.filter((x) => x && typeof x === 'object' && x.path === C7_WORKFLOW_PATH && x.head_sha === commit && x.status === 'completed' && (!x.event || x.event === 'push') && /^\d{1,15}$/.test(String(x.id)));
+	if (!good.length) return null;
+	const newest = good.reduce((a, b) => (Number(b.id) > Number(a.id) ? b : a));
+	return newest.conclusion !== 'success' ? { failed: true, why: `post-tag C7 failed: run ${newest.id} of release-tag-install.yml ended ${String(newest.conclusion).slice(0, 20)} (no signed row was written)` } : null;
+}
+
+// The run a signed row names must be a green run of release-tag-install.yml on the tag's commit: { ok } or { why, failed }.
+// `held` is the --gh-mock entry of the tag, whose ciRun is the run as `gh api repos/<slug>/actions/runs/<id>` returns it.
+function c7RunFault(root, row, commit, held, mocked) {
+	let run;
+	if (mocked) run = held && typeof held.ciRun === 'object' ? held.ciRun : null;
+	else {
+		const slug = originSlug(root);
+		if (slug === null) return { why: 'origin is no GitHub repository, so the tag-install run cannot be read' };
+		const r = safeSpawn.tool('gh', ['api', `repos/${slug}/actions/runs/${row.ciRunId}`], { encoding: 'utf8' });
+		try { run = r.status === 0 ? JSON.parse(r.stdout) : null; } catch { run = null; }
+	}
+	if (run === null || typeof run !== 'object' || Array.isArray(run)) return { why: `run ${row.ciRunId} could not be read from GitHub` };
+	if (String(run.id) !== row.ciRunId) return { why: `run ${row.ciRunId} is not the run GitHub returned (${String(run.id).slice(0, 20)})` };
+	if (run.path !== C7_WORKFLOW_PATH) return { why: `run ${row.ciRunId} is not a run of release-tag-install.yml` };
+	if (run.head_sha !== row.sha || (commit !== null && run.head_sha !== commit)) return { why: `run ${row.ciRunId} did not run on the tag's commit` };
+	if (run.status !== 'completed') return { why: `run ${row.ciRunId} of release-tag-install.yml is not finished` };
+	if (run.conclusion !== 'success') return { why: `post-tag C7 failed: run ${row.ciRunId} of release-tag-install.yml ended ${String(run.conclusion).slice(0, 20)}`, failed: true };
+	return { ok: true };
+}
+
+const GITHUB_ORIGIN = /^(?:https:\/\/(?:[^@/]+@)?|git@|ssh:\/\/git@)github\.com[:/]([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/;
+// owner/name of origin when it is a GitHub repository, else null.
+function originSlug(root) {
+	const origin = safeSpawn.gitRead(root, ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
+	const m = origin.status === 0 ? GITHUB_ORIGIN.exec(origin.stdout.trim()) : null;
+	return m === null ? null : m[1];
+}
 
 // The GitHub release of a tag: { published, draft, mergeCommitSha } or { why }. With --gh-mock the answers come from that
 // file, keyed by tag; without it gh reads the release and the merged pull request that holds the tag's commit.
@@ -1133,7 +1259,7 @@ function githubRelease(root, tag, commit, mockFile) {
 		return held && typeof held === 'object' ? held : { why: `the --gh-mock file has no release ${tag}` };
 	}
 	const origin = safeSpawn.gitRead(root, ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
-	const slug = origin.status === 0 ? /^(?:https:\/\/(?:[^@/]+@)?|git@|ssh:\/\/git@)github\.com[:/]([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(origin.stdout.trim()) : null;
+	const slug = origin.status === 0 ? GITHUB_ORIGIN.exec(origin.stdout.trim()) : null;
 	if (slug === null) return { why: `origin is no GitHub repository, so the release ${tag} cannot be read` };
 	const ask = (args) => {
 		const r = safeSpawn.tool('gh', args, { encoding: 'utf8' });
@@ -1159,15 +1285,32 @@ function priorReleaseFaults(args, text, root, base, common) {
 	};
 	const commit = revParse(`refs/tags/${tag}^{commit}`);
 	if (commit === null) found.push(`there is no tag ${tag}`);
-	let rows = '';
-	if (common !== null) {
-		const file = path.join(common, RELEASE_CHECKS);
-		try {
-			if (fs.lstatSync(file).isFile()) rows = fs.readFileSync(file, 'utf8');
-		} catch { /* no file: no row, faulted below */ }
-	}
-	if (releaseRow(rows, version) === null) found.push(`${RELEASE_CHECKS} has no complete release check row for ${tag}: run the release check first`);
 	const release = githubRelease(root, tag, commit, args.ghMock);
+	let c7Failed = false;
+	if (c7Required(version)) {
+		// R2 P1: a signed row bound to a green release-tag-install.yml run on the tag's commit; no unsigned row counts.
+		const log = c7ReadLog(common);
+		const got = log.why ? { why: log.why } : c7SignedRow(log.text, version, common);
+		if (got.why) {
+			// Only a clean log with no row for the tag reads GitHub; tampering (bad HMAC, link, nlink, size, non-ASCII) never does.
+			const failedRun = got.missing === true && commit !== null ? c7NoRowRun(root, commit, release, args.ghMock !== null) : null;
+			if (failedRun) { found.push(failedRun.why); c7Failed = true; } else found.push(got.why);
+		} else if (commit !== null && got.row.sha !== commit) found.push(`the signed row of ${tag} holds ${got.row.sha.slice(0, 12)}, not the tag's commit ${commit.slice(0, 12)}`);
+		else {
+			const run = c7RunFault(root, got.row, commit, release, args.ghMock !== null);
+			if (!run.ok) found.push(run.why);
+			c7Failed = run.failed === true;
+		}
+	} else {
+		let rows = '';
+		if (common !== null) {
+			const file = path.join(common, RELEASE_CHECKS);
+			try {
+				if (fs.lstatSync(file).isFile()) rows = fs.readFileSync(file, 'utf8');
+			} catch { /* no file: no row, faulted below */ }
+		}
+		if (releaseRow(rows, version) === null) found.push(`${RELEASE_CHECKS} has no complete release check row for ${tag}: run the release check first`);
+	}
 	if (release.why) found.push(release.why);
 	else if (release.draft !== false || release.published !== true) found.push(`the GitHub release ${tag} is a draft or is not published`);
 	else if (commit !== null) {
@@ -1187,7 +1330,7 @@ function priorReleaseFaults(args, text, root, base, common) {
 		found.push(...open);
 		rollover = { version, total, accounted };
 	}
-	return { found: found.map((f) => `prior release ${version}: ${f}`), release: { version, tag, ok: found.length === 0 }, rollover };
+	return { found: found.map((f) => `prior release ${version}: ${f}`), release: { version, tag, ok: found.length === 0 }, rollover, c7Failed };
 }
 
 // The repo's own round zero, run where the repo has one.
@@ -1206,6 +1349,7 @@ function lifecycleFaults(args, text, base) {
 	const root = repoRootOf(args.plan);
 	const { common } = gateLockFiles(args.plan);
 	const found = [];
+	const notes = [];
 	if (safeSpawn.gitRead(root, ['merge-base', '--is-ancestor', base, 'HEAD'], { encoding: 'utf8' }).status !== 0) {
 		found.push(`the base ${base.slice(0, 12)} is not an ancestor of HEAD (git merge-base --is-ancestor): build on a commit of this branch`);
 	}
@@ -1222,12 +1366,26 @@ function lifecycleFaults(args, text, base) {
 	let priorRollover = null;
 	if (args.priorVersion !== null) {
 		const prior = priorReleaseFaults(args, text, root, base, common);
+		if (prior.c7Failed) {
+			// R2 P1: a failed post-tag C7 freezes the next plan; only a hotfix of at most 5 explicit files (no trailing-slash dirs) goes on.
+			const files = new Set(unitFileRows(text).flatMap((u) => fileMarks(u.files).map((f) => f.file)));
+			const hasDir = [...files].some((f) => f.endsWith('/'));
+			const failed = prior.found.filter((f) => f.includes('post-tag C7 failed'));
+			if (!hasDir && files.size <= HOTFIX_MAX_FILES) {
+				prior.found = prior.found.filter((f) => !failed.includes(f));
+				// The hotfix lane lets the plan go on; it never says the prior release is ok.
+				prior.release = { ...prior.release, ok: false, hotfix: true, c7Failed: true };
+				notes.push(`hotfix lane: ${failed.join('; ')} (this plan touches ${files.size} file(s), at most ${HOTFIX_MAX_FILES}); fix the tag install first`);
+			} else {
+				prior.found = prior.found.map((f) => (failed.includes(f) ? `${f}; the next plan is frozen: only a hotfix plan of at most ${HOTFIX_MAX_FILES} files may go on (this one has ${files.size})` : f));
+			}
+		}
 		found.push(...prior.found);
 		priorRelease = prior.release;
 		priorRollover = prior.rollover;
 	}
 	if (!args.skipLocalGate) found.push(...roundZeroFaults(root));
-	return { found, priorRelease, priorRollover, p0Overrides: cap.overrides };
+	return { found, notes, priorRelease, priorRollover, p0Overrides: cap.overrides };
 }
 
 // The sha256 of each unit's row, and the unit ids of each layer the Units table names.
@@ -1514,6 +1672,7 @@ function main(argv) {
 			const life = lifecycleFaults(args, text, baseSha);
 			const found = [...pre.found, ...life.found];
 			for (const f of found) process.stdout.write(`fault: ${f}\n`);
+			for (const n of life.notes) process.stdout.write(`note: ${n}\n`);
 			if (args.ghMock !== null) process.stdout.write('note: the GitHub release was read from the --gh-mock file, not from GitHub\n');
 			if (found.length === 0) {
 				const lock = {

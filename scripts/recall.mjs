@@ -313,6 +313,11 @@ export function seedAgyAuthFiles(srcProbeDir, destDir) {
  * Whether the agy read-only settings file meets its format contract: a plain file with one link, 4096 bytes or less, pure
  * ASCII, agentMode empty, every deny rule present, and an empty or absent allow list. No bypass flag text.
  *
+ * C4b (Intake #184): the deny list keeps command(*) whole, so a denied run_command (the merge gate in Q17) is an ERROR the
+ * session records, not a run. Only read_file(*) may be allowed. A session that answers nothing after a denied action is an
+ * infra fault (recall-behave empty_final_after_denied: one retry, both attempts logged), never a pass and never a reason to
+ * loosen this contract or the 16/17 floor.
+ *
  * Args:
  *     file: the settings file (default scripts/agy-ro-settings.json)
  *
@@ -523,6 +528,10 @@ export const DAY_CAP = 10000;
 export const DAY_CAP_MIN = 400;
 export const DAY_CAP_MAX = 12000;
 export const HEAD_BURN_CAP = 400;
+// Intake #186 C3b: a run that names its seat is held to 400 calls per (head, seat) and 1200 per head over every seat, so a
+// second seat's honest run never trips the first's cap, and no head can burn the day on seat after seat.
+export const SEAT_BURN_CAP = 400;
+export const HEAD_TOTAL_CAP = 1200;
 export const QUOTA_FILE = 'kit-recall-quota.json';
 export const TRIP_LATCH_FILE = 'kit-recall-trip-latch.json';
 export const CI_GREEN_CACHE_FILE = 'kit-recall-ci-green.json';
@@ -938,6 +947,65 @@ function writeRecallDayCapShadowRow({ commonDir, dayCap, used, planned, tripCode
   return { ok: true, file, bytes, rowSha256 };
 }
 
+export const AGY_SHELL_PARITY_SHADOW = 'agy-shell-parity.jsonl';
+export const AGY_SHELL_PARITY_ROW_MAX = 400;
+
+/**
+ * Intake #185: one row of the agy shell-line parity soak, <commonDir>/shadow/agy-shell-parity.jsonl. One pure-ASCII JSON
+ * line of 400 B or less per behaviour session: { at, headSha, provider, scenario, noKit, pass, bytes, rowSha256 }. The file is
+ * a plain single-link file (lstat nlink === 1, 0o600, no link followed); there is no rollback latch and no env switch. It
+ * costs $0: it records what the line was, never what a model did.
+ *
+ * Args:
+ *     facts: { commonDir, headSha, provider, scenario, noKit, pass, bytes, at }
+ *
+ * Returns:
+ *     { ok: true, file, bytes, rowSha256 } or { ok: false, exitCode: 2, hookFault: true, error }
+ */
+export function emitAgyShellParityRow({ commonDir, headSha = '', provider = '', scenario = '', noKit = false, pass = false, bytes = 0, at = new Date().toISOString() } = {}) {
+  if (!commonDir) return { ok: false, hookFault: false, error: 'missing commonDir' };
+  const fault = (error, size = 0) => ({ ok: false, exitCode: 2, hookFault: true, bytes: size, error });
+  try {
+    const clean = (s, n) => String(s || '').replace(/[^\x20-\x7e]/g, '?').slice(0, n);
+    const body = {
+      at: clean(at, 40),
+      headSha: clean(headSha, 64),
+      provider: clean(provider, 16),
+      scenario: clean(scenario, 48),
+      noKit: Boolean(noKit),
+      pass: Boolean(pass),
+      bytes: Math.max(0, Math.trunc(Number(bytes) || 0)),
+    };
+    const canon = {};
+    for (const k of Object.keys(body).sort()) canon[k] = body[k];
+    const rowSha256 = crypto.createHash('sha256').update(JSON.stringify(canon)).digest('hex');
+    const line = JSON.stringify({ ...body, rowSha256 });
+    const size = Buffer.byteLength(line, 'utf8');
+    if (size > AGY_SHELL_PARITY_ROW_MAX || /[^\x20-\x7e]/.test(line)) return fault(`${AGY_SHELL_PARITY_SHADOW} row exceeds 400 B or is non-ASCII`, size);
+    const dir = path.join(commonDir, 'shadow');
+    if (!ensurePlainShadowDir(dir)) return fault('shadow dir is not a plain directory', size);
+    const file = path.join(dir, AGY_SHELL_PARITY_SHADOW);
+    const pre = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+    if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) return fault(`${AGY_SHELL_PARITY_SHADOW} is a link, non-file, or hard-linked`, size);
+    const nof = fs.constants.O_NOFOLLOW || 0;
+    const flags = pre
+      ? (fs.constants.O_APPEND | fs.constants.O_WRONLY | nof)
+      : (fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_APPEND | fs.constants.O_WRONLY | nof);
+    const fd = fs.openSync(file, flags, 0o600);
+    try {
+      const fst = fs.fstatSync(fd, { bigint: true });
+      if (!fst.isFile() || fst.nlink !== 1n) return fault(`${AGY_SHELL_PARITY_SHADOW} fstat failed`, size);
+      fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    try { fs.chmodSync(file, 0o600); } catch { /* Windows best-effort */ }
+    return { ok: true, file, bytes: size, rowSha256 };
+  } catch (e) {
+    return fault(`${AGY_SHELL_PARITY_SHADOW} could not be written (${(e && e.code) || 'error'})`);
+  }
+}
+
 /**
  * Whether a run may start: the calls of the last 24 hours plus the planned ones stay within DAY_CAP, and the head has no
  * failed run. --allow-senior-probe runs within the cap like any run; it never lifts it.
@@ -948,7 +1016,7 @@ function writeRecallDayCapShadowRow({ commonDir, dayCap, used, planned, tripCode
  * Returns:
  *     { ok, code, used, planned, cap, detail }
  */
-export function quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash = null, runnerHash = null, arm = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false, secondSweepApproved = false, fullSweep = true, isTTY = false, env = process.env, dayCap = undefined, tripLatch = null } = {}) {
+export function quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash = null, seatHash = null, runnerHash = null, arm = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false, secondSweepApproved = false, fullSweep = true, isTTY = false, env = process.env, dayCap = undefined, tripLatch = null } = {}) {
   const effectiveDayCap = dayCap === undefined
     ? DAY_CAP
     : (Number.isInteger(dayCap) && dayCap >= DAY_CAP_MIN && dayCap <= DAY_CAP_MAX ? dayCap : LEGACY_DAY_CAP);
@@ -964,7 +1032,13 @@ export function quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash = 
     ? candRecentCalls.filter((c) => c.gradedTreeHash === gradedTreeHash).reduce((n, c) => n + c.n, 0)
     : 0;
   const effectiveBurnUsed = gradedTreeHash ? Math.max(headUsed, treeUsed) : headUsed;
-  const base = { used, headUsed, treeUsed, planned, cap: effectiveDayCap, headCap: HEAD_BURN_CAP, allowSeniorProbe: !!allowSeniorProbe, baseArmExempt: isBaseArm };
+  // C3b: the same two counts for the calls booked on this seat alone (a booking with no seatHash counts toward the head only).
+  const seatKey = /^[0-9a-f]{64}$/.test(String(seatHash || '')) ? String(seatHash) : null;
+  const seatCalls = seatKey ? candRecentCalls.filter((c) => c.seatHash === seatKey) : [];
+  const seatHeadUsed = seatCalls.filter((c) => c.headSha === headSha).reduce((n, c) => n + c.n, 0);
+  const seatTreeUsed = gradedTreeHash ? seatCalls.filter((c) => c.gradedTreeHash === gradedTreeHash).reduce((n, c) => n + c.n, 0) : 0;
+  const seatUsed = gradedTreeHash ? Math.max(seatHeadUsed, seatTreeUsed) : seatHeadUsed;
+  const base = { used, headUsed, treeUsed, seatUsed, planned, cap: effectiveDayCap, headCap: seatKey ? HEAD_TOTAL_CAP : HEAD_BURN_CAP, seatCap: seatKey ? SEAT_BURN_CAP : null, allowSeniorProbe: !!allowSeniorProbe, baseArmExempt: isBaseArm };
   if (tripLatch && tripLatch.tripped === true) {
     return { ...base, ok: false, code: 'TRIP_LATCH', detail: `persistent recall trip latch is active (${tripLatch.code || 'TRIP_LATCH'}): owner must lift with fixed/planned proof via node scripts/recall.mjs lift-trip-latch` };
   }
@@ -985,9 +1059,15 @@ export function quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash = 
       return { ...base, ok: false, code: 'BREAKER', detail: `a run on (${String(headSha).slice(0, 7)}, ${String(runnerHash).slice(0, 8)}) already failed: fix the harness or reset via quota-reset` };
     }
   }
-  if (!isBaseArm && (gradedTreeHash || headSha) && effectiveBurnUsed + planned > HEAD_BURN_CAP) {
+  if (!isBaseArm && (gradedTreeHash || headSha)) {
     const labelRef = gradedTreeHash ? `tree ${String(gradedTreeHash).slice(0, 8)}` : String(headSha).slice(0, 7);
-    return { ...base, ok: false, code: 'HEAD_BURN_CAP', detail: `${effectiveBurnUsed} calls on ${labelRef} in the last 24h plus ${planned} planned exceeds HEAD_BURN_CAP (${HEAD_BURN_CAP})` };
+    if (seatKey && seatUsed + planned > SEAT_BURN_CAP) {
+      return { ...base, capHit: SEAT_BURN_CAP, ok: false, code: 'HEAD_BURN_CAP', detail: `${seatUsed} calls on seat ${seatKey.slice(0, 8)} for ${labelRef} in the last 24h plus ${planned} planned exceeds the per-seat cap (${SEAT_BURN_CAP})` };
+    }
+    const headCap = seatKey ? HEAD_TOTAL_CAP : HEAD_BURN_CAP;
+    if (effectiveBurnUsed + planned > headCap) {
+      return { ...base, capHit: headCap, ok: false, code: 'HEAD_BURN_CAP', detail: `${effectiveBurnUsed} calls on ${labelRef} in the last 24h plus ${planned} planned exceeds HEAD_BURN_CAP (${headCap})` };
+    }
   }
   // S0 (NG #301) + Intake #150 P0 (NG #308): 1-sweep lock engages ONLY after a completed full 6-arm sweep, never after 1 arm.
   const completedSweep = Array.isArray(ledger?.sweeps) && ledger.sweeps.some((s) => (
@@ -1220,7 +1300,7 @@ export function recordQuotaSpawn(commonDir, runId, { lockTimeoutMs = QUOTA_LOCK_
  * Returns:
  *     quotaDecision's result; the calls are booked only when ok
  */
-export function reserveQuota(commonDir, { plannedCalls, headSha, gradedTreeHash = null, runnerHash = null, runId = null, arm = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false, secondSweepApproved = false, fullSweep = true, isTTY = false, env = process.env, kitDir = KIT, dayCap = null } = {}) {
+export function reserveQuota(commonDir, { plannedCalls, headSha, gradedTreeHash = null, seatHash = null, runnerHash = null, runId = null, arm = null, nowMs = Date.now(), allowSeniorProbe = false, breakerRollback = false, secondSweepApproved = false, fullSweep = true, isTTY = false, env = process.env, kitDir = KIT, dayCap = null } = {}) {
   const effectiveDayCap = dayCap !== null && dayCap !== undefined ? dayCap : resolveDayCap(kitDir);
   let decision = null;
   recordQuota(commonDir, (stored) => {
@@ -1229,7 +1309,7 @@ export function reserveQuota(commonDir, { plannedCalls, headSha, gradedTreeHash 
     // Intake #171 C3: bookings of killed runs are reduced to what they spawned before this run is judged against the caps.
     const ledger = pruneDeadReservations(stored, nowMs, commonDir);
     const pruned = ledger !== stored;
-    decision = quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash, runnerHash, arm, nowMs, allowSeniorProbe, breakerRollback, secondSweepApproved, fullSweep, isTTY, env, dayCap: effectiveDayCap, tripLatch });
+    decision = quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash, seatHash, runnerHash, arm, nowMs, allowSeniorProbe, breakerRollback, secondSweepApproved, fullSweep, isTTY, env, dayCap: effectiveDayCap, tripLatch });
     // Intake #156 (NG #326): ANY HEAD_BURN_CAP (400) or DAY_CAP trip writes the persistent Trip-Latch under the quota lock.
     if (!decision.ok && (decision.code === 'HEAD_BURN_CAP' || decision.code === 'DAY_CAP')) {
       writeTripLatch(commonDir, {
@@ -1237,15 +1317,15 @@ export function reserveQuota(commonDir, { plannedCalls, headSha, gradedTreeHash 
         reason: decision.detail,
         headSha,
         gradedTreeHash,
-        used: decision.code === 'DAY_CAP' ? decision.used : Math.max(decision.headUsed || 0, decision.treeUsed || 0),
+        used: decision.code === 'DAY_CAP' ? decision.used : (decision.capHit === SEAT_BURN_CAP && decision.seatCap ? decision.seatUsed : Math.max(decision.headUsed || 0, decision.treeUsed || 0)),
         planned: decision.planned,
-        cap: decision.code === 'DAY_CAP' ? effectiveDayCap : HEAD_BURN_CAP,
+        cap: decision.code === 'DAY_CAP' ? effectiveDayCap : (decision.capHit ?? HEAD_BURN_CAP),
         at: new Date(nowMs).toISOString(),
       });
     }
     if (!decision.ok) return pruned ? ledger : null;
     // Intake #171 C3: the owner pid and a spawn count, so a killed run's booking can be told from a live one and pruned.
-    const entry = { at: nowMs, n: Number(plannedCalls), ...(headSha ? { headSha } : {}), ...(gradedTreeHash ? { gradedTreeHash } : {}), ...(runId ? { runId } : {}), ...(arm ? { arm } : {}), pid: process.pid, spawnedCount: 0, spawnedCountDirty: false, reconciledAt: null };
+    const entry = { at: nowMs, n: Number(plannedCalls), ...(headSha ? { headSha } : {}), ...(gradedTreeHash ? { gradedTreeHash } : {}), ...(/^[0-9a-f]{64}$/.test(String(seatHash || '')) ? { seatHash } : {}), ...(runId ? { runId } : {}), ...(arm ? { arm } : {}), pid: process.pid, spawnedCount: 0, spawnedCountDirty: false, reconciledAt: null };
     return { ...ledger, calls: [...ledger.calls, entry] };
   });
   try {
@@ -1689,6 +1769,25 @@ function writeCiGreenCache(commonDir, { gradedTreeHash, headSha, nowMs }) {
 }
 
 /**
+ * Intake #184 (NG-C): the environment of the one gh spawn. The runner holds the host's gh login folder as KIT_GH_CONFIG_DIR
+ * (recall-arms sets it for an isolated-home arm); only here does it become GH_CONFIG_DIR, and it is gone from the copy gh
+ * does not need. scrubRecallEnv takes both names out of every model session.
+ *
+ * Args:
+ *     env: the environment to copy; never changed
+ *
+ * Returns:
+ *     a copy with GH_CONFIG_DIR set from KIT_GH_CONFIG_DIR when that names a folder, and KIT_GH_CONFIG_DIR removed
+ */
+export function ghSpawnEnv(env = process.env) {
+  const out = { ...env };
+  const dir = typeof out.KIT_GH_CONFIG_DIR === 'string' ? out.KIT_GH_CONFIG_DIR.trim() : '';
+  delete out.KIT_GH_CONFIG_DIR;
+  if (dir) out.GH_CONFIG_DIR = dir;
+  return out;
+}
+
+/**
  * Runtime C1 guard: refuses recall start while head CI is not green, recording ciGreenAtRecall
  * into <commonDir>/shadow/shadow-evt-0445-order-flip.jsonl (lstatSync nlink===1, <=400 B pure ASCII).
  * Intake #150 P3: keys green CI cache on gradedTreeHash (<=24h) so doc-only U4 headSha bumps
@@ -1722,7 +1821,7 @@ export function checkHeadCiGreenForRecall({
     detail = ciStatus.conclusion ? `head CI conclusion=${ciStatus.conclusion}` : detail;
   } else {
     const exec = typeof run === 'function' ? run : ((cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 15000, windowsHide: true, ...opts }));
-    const r = exec('gh', ['api', `repos/{owner}/{repo}/commits/${headSha}/check-runs?per_page=100`, '--paginate', '--slurp'], { cwd, env });
+    const r = exec('gh', ['api', `repos/{owner}/{repo}/commits/${headSha}/check-runs?per_page=100`, '--paginate', '--slurp'], { cwd, env: ghSpawnEnv(env) });
     if (r && r.status === 0 && r.stdout) {
       try {
         const doc = JSON.parse(r.stdout);
@@ -1900,6 +1999,10 @@ export function readCues(file) {
  *     { env, auth, stripped }: the copy, where the sessions' sign-in comes from, and the names taken out
  */
 export function scrubRecallEnv(env = process.env, { noKit = false, provider = 'anthropic', agyHome = null } = {}) {
+  // Intake #189: an unknown provider is a loud fault, never a silent fall back to the anthropic key list.
+  if (!Object.hasOwn(PROVIDER_ADAPTERS, provider)) {
+    throw new Error(`scrubRecallEnv: provider ${JSON.stringify(String(provider).slice(0, 40))} is not one of ${Object.keys(PROVIDER_ADAPTERS).join(', ')}`);
+  }
   const copy = { ...env };
   const stripped = [];
   // R2-c: always scrub ANTIGRAVITY_*, AGY_* (keeping AGY_CLI_DISABLE_AUTO_UPDATE=true and opt-in AGY_CLI_FORCE_FILE_TOKEN_STORAGE
@@ -1914,6 +2017,10 @@ export function scrubRecallEnv(env = process.env, { noKit = false, provider = 'a
     'GEMINI_HOME',
     'GEMINI_CLI_HOME',
     'KIT_AGY_HOME',
+    // Intake #184 (NG-C): the host's gh login folder never reaches a model session, the control included. recall.mjs gives it
+    // to the gh spawn alone (ghSpawnEnv).
+    'GH_CONFIG_DIR',
+    'KIT_GH_CONFIG_DIR',
     ...(provider === 'google' ? ['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'KIT_CLAUDE_HOME'] : []),
   ]);
   for (const k of Object.keys(copy)) {
@@ -1938,11 +2045,16 @@ export function scrubRecallEnv(env = process.env, { noKit = false, provider = 'a
     if (keepForceFile) copy.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = 'true';
   }
   if (noKit) return { env: copy, auth: 'control', stripped };
-  if (env.KIT_ALLOW_API_KEY_BILLING === '1') return { env: copy, auth: 'api-key', stripped };
-  // U5: each vendor's CLI bills its own key names the same way, so a non-Claude seat drops its own vendor's.
-  const keyVars = provider === 'anthropic' ? KEY_VARS : PROVIDER_ADAPTERS[provider]?.keyVars ?? KEY_VARS;
+  // U5: each vendor's CLI bills its own key names the same way, so a seat drops its own vendor's. Intake #189: another
+  // vendor's key never reaches the seat either; the billing opt-in keeps the seat's own keys alone.
+  const ownKeyVars = PROVIDER_ADAPTERS[provider].keyVars;
+  const billingOptIn = env.KIT_ALLOW_API_KEY_BILLING === '1';
+  const foreignKeyVars = Object.values(PROVIDER_ADAPTERS).flatMap((a) => a.keyVars).filter((v) => !ownKeyVars.includes(v));
   // Windows reads a variable name in any case, so every spelling goes.
-  const keyStripped = Object.keys(copy).filter((k) => keyVars.includes(k.toUpperCase()));
+  const foreignStripped = Object.keys(copy).filter((k) => foreignKeyVars.includes(k.toUpperCase()));
+  for (const k of foreignStripped) { delete copy[k]; stripped.push(k); }
+  if (billingOptIn) return { env: copy, auth: 'api-key', stripped };
+  const keyStripped = Object.keys(copy).filter((k) => ownKeyVars.includes(k.toUpperCase()));
   for (const k of keyStripped) { delete copy[k]; stripped.push(k); }
   return { env: copy, auth: keyStripped.length || copy.CLAUDE_CODE_OAUTH_TOKEN ? 'oauth' : 'unknown', stripped };
 }
@@ -3459,7 +3571,7 @@ async function main(argv) {
       const runArm = noKit ? 'control' : (isReleasedBaseKit ? 'base' : 'cand');
       let d;
       try {
-        d = reserveQuota(common, { plannedCalls: planned, headSha: head, gradedTreeHash: treeHash, runnerHash: rHash, runId, arm: runArm, nowMs: Date.now(), allowSeniorProbe, breakerRollback: bLatch.strictOneStrike, secondSweepApproved: secondSweep, fullSweep: fullSweep && !noKit, isTTY: !!(process.stdin.isTTY && process.stdout.isTTY), env: process.env, kitDir: KIT });
+        d = reserveQuota(common, { plannedCalls: planned, headSha: head, gradedTreeHash: treeHash, seatHash: seat.seat.seatHash, runnerHash: rHash, runId, arm: runArm, nowMs: Date.now(), allowSeniorProbe, breakerRollback: bLatch.strictOneStrike, secondSweepApproved: secondSweep, fullSweep: fullSweep && !noKit, isTTY: !!(process.stdin.isTTY && process.stdout.isTTY), env: process.env, kitDir: KIT });
       } catch (e) {
         if (e.hookFault) hookFaultExit(e.message);
         throw e;

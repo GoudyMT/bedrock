@@ -732,9 +732,28 @@ function main(argv) {
 		s[field] = clean(rest.slice(1).join(' '));
 	} else if (cmd === 'add') {
 		const kind = KINDS[rest[0]];
-		const what = clean(rest.slice(1).join(' '));
+		let words = rest.slice(1);
+		// #184: a carry-over names its severity, and a high or critical finding never carries on a tool's word alone.
+		// Fail closed: no --severity, an unknown one, or HIGH|CRITICAL without --owner-accepted writes nothing.
+		let severity = null;
+		if (kind === 'C') {
+			// A repeated --severity is refused: the first one would be read and the second left in the item text.
+			if (words.filter((w) => w === '--severity' || String(w).startsWith('--severity=')).length > 1) return fail('add carry refused: --severity is given more than once; nothing written');
+			const at = words.findIndex((w) => w === '--severity' || String(w).startsWith('--severity='));
+			if (at < 0) return fail('add carry refused: name its severity with --severity low|medium|high|critical; nothing written');
+			const eq = String(words[at]).startsWith('--severity=');
+			const level = clean(eq ? String(words[at]).slice(11) : words[at + 1]).toLowerCase();
+			words = words.filter((_, i) => i !== at && !(!eq && i === at + 1));
+			// --owner-accepted is honour-based by spec: it records that the owner said yes by pop-up; no tool can prove it.
+			const accepted = words.includes('--owner-accepted');
+			words = words.filter((w) => w !== '--owner-accepted');
+			if (!['low', 'medium', 'high', 'critical'].includes(level)) return fail(`add carry refused: severity ${level ? `"${level}"` : '(none)'} is not low, medium, high or critical; nothing written`);
+			if ((level === 'high' || level === 'critical') && !accepted) return fail(`add carry refused: a ${level} finding never carries. Fix it in this PR, or ask the owner by pop-up and add --owner-accepted after their yes; nothing written`);
+			severity = level;
+		}
+		const what = clean(words.join(' '));
 		if (!kind || !what) return usage();
-		const item = { id: `${kind}-${++s.seq[kind]}`, what, since: today() };
+		const item = { id: `${kind}-${++s.seq[kind]}`, what, since: today(), ...(severity ? { severity } : {}) };
 		s[LIST[kind]].push(item);
 		console.log(`${item.id} added`);
 	} else if (cmd === 'done') {
@@ -789,22 +808,79 @@ function doneProof(row, was, named) {
 	// folder is read second, and only as commonDirFs proves it (a link, a missing back pointer or a stray commondir
 	// reads nothing).
 	let logged = '';
+	let home = null;
+	let linked = false;
 	try {
 		const own = path.join(ROOT, '.git');
-		const home = fs.lstatSync(own).isDirectory() ? own : commonDirFs(ROOT, ROOT);
-		if (home) logged = fs.readFileSync(path.join(home, 'kit-release-checks.jsonl'), 'utf8');
+		home = fs.lstatSync(own).isDirectory() ? own : commonDirFs(ROOT, ROOT);
+		if (home) {
+			// R2 P1: the log is a plain file with one name; a link, or a second name for it, is a fault.
+			const st = fs.lstatSync(path.join(home, 'kit-release-checks.jsonl'), { throwIfNoEntry: false });
+			if (st && (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1)) linked = true;
+			else if (st) logged = fs.readFileSync(path.join(home, 'kit-release-checks.jsonl'), 'utf8');
+		}
 	} catch { /* named below */ }
+	const badLog = `${id}: kit-release-checks.jsonl in this project's .git folder has a line that is not a release check row, so no complete release check of ${m[1]} can be trusted: remove the line, then run the release check here`;
+	if (linked) return badLog;
 	// K523: a row counts for its version when it is full true or an older row with no full key; full false (a kit check that
 	// left a step out) never counts. Blank lines are skipped; a line that is not JSON of a row fails closed.
+	// R2 P1 (v2.4.2): a row of a release from 2.4.2 on is signed (HMAC-SHA256, the key in the guard-held folder) and bound to
+	// a release-tag-install.yml run (plan-check reads that bind); an unsigned row never counts for one. A line over 400 bytes
+	// or not plain ASCII, or a signed row with a bad signature, fails closed whatever version it names.
+	const atFloor = (v) => { const p = String(v).split('.').map(Number); return p.length === 3 && p.every(Number.isInteger) && (p[0] > 2 || (p[0] === 2 && (p[1] > 4 || (p[1] === 4 && p[2] >= 2)))); };
+	let key;
 	let ran = false;
 	for (const l of logged.split('\n')) {
 		if (!l.trim()) continue;
+		const line = l.endsWith('\r') ? l.slice(0, -1) : l;
+		if (Buffer.byteLength(line) > 400 || /[^\x20-\x7e]/.test(line)) return badLog;
 		let r = null;
-		try { r = JSON.parse(l); } catch { /* corrupt, refused below */ }
-		if (!r || typeof r !== 'object' || Array.isArray(r)) return `${id}: kit-release-checks.jsonl in this project's .git folder has a line that is not a release check row, so no complete release check of ${m[1]} can be trusted: remove the line, then run the release check here`;
-		if (r.version === m[1] && (!('full' in r) || r.full === true)) ran = true;
+		try { r = JSON.parse(line); } catch { /* corrupt, refused below */ }
+		if (!r || typeof r !== 'object' || Array.isArray(r)) return badLog;
+		if (Object.hasOwn(r, 'hmac')) {
+			if (key === undefined) key = home ? releaseKey(home) : null;
+			if (!key) return `${id}: kit-release-checks.jsonl holds a signed row, but the HMAC key in the guard folder is missing or not a plain 0600 file: no complete release check of ${m[1]} can be trusted`;
+			if (!signedRowOk(r, key)) return badLog;
+			if (r.tag === `v${m[1]}` && r.full === true && r.carvedOut === null && r.wouldBlock === false) ran = true;
+			continue;
+		}
+		if (r.version === m[1] && !atFloor(m[1]) && (!('full' in r) || r.full === true)) ran = true;
 	}
 	return ran ? null : `${id}: no complete release check of ${m[1]} is logged in this project's .git folder: run the release check here, from the main checkout or a proven linked worktree`;
+}
+
+/** R2 P1: the HMAC key under the guard folder of the git folder `home`, or null (fail closed): a plain file, one name, 0600 off Windows. */
+function releaseKey(home) {
+	try {
+		const folder = fs.lstatSync(path.join(home, 'kit-guard'));
+		if (folder.isSymbolicLink() || !folder.isDirectory()) return null;
+		const keyFile = path.join(home, 'kit-guard', 'hmac.key');
+		const pre = fs.lstatSync(keyFile, { bigint: true });
+		if (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n) return null;
+		if (process.platform !== 'win32' && (Number(pre.mode) & 0o077) !== 0) return null;
+		const fd = fs.openSync(keyFile, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+		try {
+			const fst = fs.fstatSync(fd, { bigint: true });
+			if (!fst.isFile() || fst.nlink !== 1n || fst.dev !== pre.dev || fst.ino !== pre.ino || fst.size < 32n || fst.size > 4096n) return null;
+			const buf = Buffer.alloc(Number(fst.size));
+			fs.readSync(fd, buf, 0, buf.length, 0);
+			return buf;
+		} finally { fs.closeSync(fd); }
+	} catch { return null; }
+}
+
+/** R2 P1: a signed release row is exactly { at, tag, sha, ciRunId, carvedOut, wouldBlock, full, hmac } and its HMAC matches. */
+function signedRowOk(r, key) {
+	const fields = ['at', 'tag', 'sha', 'ciRunId', 'carvedOut', 'wouldBlock', 'full'];
+	const keys = Object.keys(r);
+	if (keys.length !== fields.length + 1 || !fields.every((k) => Object.hasOwn(r, k)) || typeof r.hmac !== 'string' || !/^[0-9a-f]{64}$/.test(r.hmac)) return false;
+	if (typeof r.at !== 'string' || !/^v\d+\.\d+\.\d+$/.test(String(r.tag)) || !/^[0-9a-f]{40}$/.test(String(r.sha)) || !/^\d{1,15}$/.test(String(r.ciRunId))) return false;
+	if (r.carvedOut !== null && typeof r.carvedOut !== 'string') return false;
+	if (typeof r.wouldBlock !== 'boolean' || typeof r.full !== 'boolean') return false;
+	const body = {};
+	for (const k of fields) body[k] = r[k];
+	const want = crypto.createHmac('sha256', key).update(JSON.stringify(body)).digest();
+	return crypto.timingSafeEqual(want, Buffer.from(r.hmac, 'hex'));
 }
 
 // K395: every change item set makes to a row is one line in .kit/list-moves.jsonl, so a later reader sees what moved, from

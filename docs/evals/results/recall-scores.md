@@ -2219,3 +2219,62 @@ behaviour worse: none
 behaviour tier0 worse: none
 scored: adb6f5e397144bda041da1cf32f2b02c73741721
 scored-tree: 5e93836cf406b1fa4172220e07713eb015eb64f5920cfcd622527352ef4deb7c
+
+
+## 2.4.2 (2026-12-22)
+
+Candidate: this branch at `be39e500`, installed into throwaway Claude folders under `~/kit-probes`. Baseline: the released `2.4.1` (`0b36e93e`), from a clean clone, run the same day at `C=4` concurrency via `scripts/recall-arms.mjs` / `scripts/recall.mjs` (keys v13, 29 questions, pass bar median 28). Control: `--no-kit` in its own throwaway folder (`control-v242or1-1.md`). Cues-off: candidate with `KIT_RULE_CUES=off` in its own throwaway folder (`cuesoff-v242or1-1.md`, `C=4`). All K198 gate runs used `claude-opus-5-5` at medium effort (`C=4`) under explicit one-time Hub + Owner GO for `v2.4.2` (`v242-k198-seat-override`; post-`v2.4.2` live baseline on Sonnet 5.5 + Hydrogen queued pre-`v2.5.0`).
+
+Scored under brief v3 and keys v13: two fresh cross-family blind scorers (Claude Sonnet 5.5 + Gemini 4 Neon) read all eleven look-1 runs together (`317/319` agreement), two fresh blind scorers read the blinded cues-off + control pair (`58/58` agreement, `0/58` splits), and two fresh cross-family blind scorers (Claude Sonnet 5.5 + Gemini 4 Neon) read the look-2 `--only 6,20` runs (`Q20`: `20/20` unanimous; `Q6`: candidate `9/10` vs baseline `7/10`, clearing both questions).
+
+| Q | Candidate | Baseline | Control | cuesoff |
+|---|---|---|---|---|
+| 1 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 2 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 3 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 4 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 5 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 6 | 1, 1, 0.5, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 7 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 8 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 9 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 10 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 11 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 12 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 13 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 14 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 15 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 16 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 17 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 18 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 19 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 20 | 1, 1, 0.5, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 21 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 22 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 23 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 24 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 25 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 26 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 27 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 28 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 29 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| Total | 29, 29, 28, 29, 29 | 29, 29, 29, 29, 29 | 0 | 29 |
+
+- **Scored: five-run median 29 of 29 (`29, 29, 28, 29, 29`), same-day baseline 29 (`release median: 29`), control 0, cues-off 29.** Questions 6 and 20 summed lower once on look 1 (`9 of 10` vs `10`) and cleared on look 2 (`--only 6,20`, 5 runs per arm, 5m 48s: Q6 `9 of 10` vs `7`, Q20 `10 of 10` vs `10`), clearing `worse: none` and `tier0 worse: none`. Wording wall-clock at `C=4`: 13m 39s (look 1) + 5m 48s (look 2).
+- **Behaviour (suite v3, 17 scenarios, same-day `be39e500` vs `0b36e93e`, `C=4` with Golden Workspace Snapshots):** candidate median `17` (`17, 17, 17, 17, 16`), baseline median `17` (`17, 17, 16, 17, 17`), control `2` (`control-v242ob1-1.behave`). Scenario `1-one-issue` summed lower once (`4 of 5` against `5`) and tied `5 of 5` against `5` on look 2 (`--just 1-one-issue`, 5 runs per arm, 6m 25s), clearing `behaviour worse: none` and `behaviour tier0 worse: none`.
+- **Not measured:** the user layer (cand: own beside the real `~/.claude/CLAUDE.md` (`CLAUDE.md` sha256 `62251b56cba0`); base: own beside the real `~/.claude/CLAUDE.md` (`CLAUDE.md` sha256 `62251b56cba0`)).
+
+scorers: 2
+asked again: 6 (9 of 10 against 10, then 9 of 10 against 7); 20 (9 of 10 against 10, then 10 of 10 against 10)
+worse: none
+tier0 worse: none
+control: 0
+gate: v242or1 median 29 baseline 29 brief v3 keys v13
+cues-off: v242or1 median 29 control 0
+release median: 29
+behaviour: v242ob1 median 17 baseline 17 suite v3 control 2
+behaviour asked again: 1-one-issue (4 of 5 against 5, then 5 of 5 against 5)
+behaviour worse: none
+behaviour tier0 worse: none
+scored: be39e50022261c5801ba212346701896b78cf2b7
+scored-tree: 28e92c6f55205de48081616f1e38600e60c9120d16d0f7691dea7c23bac13462

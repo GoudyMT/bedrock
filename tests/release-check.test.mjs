@@ -595,6 +595,209 @@ test('release-check with a dirty closeout file on disk reads the committed HEAD 
 	assert.match(all(releaseCheck(wrong.opts, wrong.deps)), /tag v1\.1\.0 .* merge commit's files/, 'the tag step still compares the tag with the merge');
 });
 
+// R2 P1 portable C7 (v2.4.2). A release of v2.4.2 or later is bound to a green release-tag-install.yml run on the tag's commit
+// and logged as one HMAC-signed row. These tests pass once the Owner applies the project/.claude/release-check.mjs patch.
+const C7_PATH = '.github/workflows/release-tag-install.yml';
+function c7Rig() {
+	const t = setup();
+	sh(t.work, 'tag', 'v2.4.2');
+	t.opts.tag = 'v2.4.2';
+	const home = path.join(t.project, '.git');
+	const keyFile = path.join(home, 'kit-guard', 'hmac.key');
+	const key = crypto.randomBytes(32);
+	fs.mkdirSync(path.dirname(keyFile), { recursive: true });
+	fs.writeFileSync(keyFile, key, { mode: 0o600 });
+	t.run = { id: 777, path: C7_PATH, head_sha: t.merged, status: 'completed', conclusion: 'success', event: 'push' };
+	t.runs = [t.run];
+	t.c7Calls = [];
+	const base = t.deps.gh;
+	const gh = (args) => {
+		if (args[0] === 'api' && /^repos\/o\/r\/actions\/workflows\//.test(args[1])) {
+			t.c7Calls.push(args[1]);
+			return t.runs === null ? { status: 1, stdout: '' } : { status: 0, stdout: JSON.stringify({ workflow_runs: t.runs }) };
+		}
+		return base(args);
+	};
+	// gh is injected, so the real key under .git/kit-guard is never read or made (R1 P1-2); this temp key file is the seam.
+	t.deps = { ...t.deps, gh, keyFile };
+	t.logFile = path.join(home, 'kit-release-checks.jsonl');
+	t.keyFile = keyFile;
+	t.key = key;
+	return t;
+}
+
+// why: guards rule:outward-acts - catches the portable C7 writer logging an unsigned, oversized or unbound row, or a row for a tag whose install run is not green
+test('R2 P1 release-check for v2.4.2 writes one HMAC-signed row bound to the green release-tag-install.yml run', () => {
+	const t = c7Rig();
+	const r = releaseCheck(t.opts, t.deps);
+	assert.equal(r.ok, true, t.lines.join('\n'));
+	assert.equal(t.lines.filter((l) => /^\[\d\/6\] PASS/.test(l)).length, 6, `the tag-install step is the sixth: ${t.lines.join('\n')}`);
+	assert.ok(t.lines.some((l) => /PASS tagged install verified by release-tag-install\.yml/.test(l)));
+	assert.match(t.c7Calls[0], /workflows\/release-tag-install\.yml\/runs\?head_sha=[0-9a-f]{40}&event=push/, 'the run is asked for by workflow file and the tag commit'); // pin: 1
+	const text = fs.readFileSync(t.logFile, 'utf8');
+	const lines = text.split('\n').filter(Boolean);
+	assert.equal(lines.length, 1);
+	assert.ok(Buffer.byteLength(lines[0]) <= 400, 'the row is 400 bytes or fewer');
+	assert.doesNotMatch(lines[0], /[^\x20-\x7e]/, 'the row is plain ASCII');
+	const row = JSON.parse(lines[0]);
+	assert.deepEqual(Object.keys(row), ['at', 'tag', 'sha', 'ciRunId', 'carvedOut', 'wouldBlock', 'full', 'hmac']);
+	assert.equal(row.tag, 'v2.4.2');
+	assert.equal(row.sha, t.merged);
+	assert.equal(row.ciRunId, '777');
+	assert.equal(row.carvedOut, null);
+	assert.equal(row.wouldBlock, false);
+	assert.equal(row.full, true);
+	const body = { at: row.at, tag: row.tag, sha: row.sha, ciRunId: row.ciRunId, carvedOut: null, wouldBlock: false, full: true };
+	assert.equal(row.hmac, crypto.createHmac('sha256', t.key).update(JSON.stringify(body)).digest('hex'), 'the HMAC is over the seven fields with the key of the guard folder');
+});
+
+// why: guards rule:outward-acts - catches a release counted complete on a failed, missing, other-workflow or other-commit tag-install run (unbound or failed run)
+test('R2 P1 release-check for v2.4.2 names the tag-install step missing and logs nothing without a green run on the tag commit', () => {
+	for (const [label, runs] of [
+		['a failed run', (t) => [{ ...t.run, conclusion: 'failure' }]],
+		['a run still going', (t) => [{ ...t.run, status: 'in_progress', conclusion: null }]],
+		['another workflow', (t) => [{ ...t.run, path: '.github/workflows/ci.yml' }]],
+		['another commit', (t) => [{ ...t.run, head_sha: 'b'.repeat(40) }]],
+		['no run', () => []],
+		['no answer', () => null],
+	]) {
+		const t = c7Rig();
+		t.runs = runs(t);
+		const r = releaseCheck(t.opts, t.deps);
+		assert.equal(r.ok, false, `${label} passed: ${t.lines.join('\n')}`);
+		assert.match(all(r), /release-tag-install\.yml/, label);
+		assert.equal(fs.existsSync(t.logFile), false, `${label} logged a row`);
+	}
+	// A release before 2.4.2 asks nothing of the workflow and keeps the 12-key row.
+	const old = setup();
+	assert.equal(releaseCheck(old.opts, old.deps).ok, true, old.lines.join('\n'));
+	assert.equal(old.calls.filter((a) => /actions\/workflows/.test(String(a[1]))).length, 0);
+});
+
+// why: guards rule:outward-acts - catches a signed row written without a plain 0600 key file with one name, or into a log that is a second name for another file
+test('R2 P1 release-check for v2.4.2 fails closed: no key, a hard-linked key or a hard-linked log writes no row', () => {
+	const none = c7Rig();
+	fs.rmSync(none.keyFile);
+	assert.equal(releaseCheck(none.opts, none.deps).ok, true, 'the checks themselves pass');
+	assert.equal(fs.existsSync(none.logFile), false, 'no key, no row');
+	const linkedKey = c7Rig();
+	fs.linkSync(linkedKey.keyFile, path.join(path.dirname(linkedKey.keyFile), 'second-name'));
+	releaseCheck(linkedKey.opts, linkedKey.deps);
+	assert.equal(fs.existsSync(linkedKey.logFile), false, 'a key with two names is no key');
+	const linkedLog = c7Rig();
+	fs.writeFileSync(linkedLog.logFile, 'kept\n');
+	fs.linkSync(linkedLog.logFile, path.join(path.dirname(linkedLog.logFile), 'other-name'));
+	releaseCheck(linkedLog.opts, linkedLog.deps);
+	assert.equal(fs.readFileSync(linkedLog.logFile, 'utf8'), 'kept\n', 'a log with two names is not appended to');
+	const odd = c7Rig();
+	fs.writeFileSync(odd.keyFile, 'short', { mode: 0o600 });
+	releaseCheck(odd.opts, odd.deps);
+	assert.equal(fs.existsSync(odd.logFile), false, 'a key under 32 bytes is no key');
+});
+
+// R1 P0-1 / P1-2: recordComplete is module-private; the key is made only in the C7 branch, once, and never replaced.
+// Tests exercise bootstrap through releaseCheck with allowTempBootstrap (which is confined to os.tmpdir()).
+function bootRig() {
+	const t = c7Rig();
+	fs.rmSync(t.keyFile, { force: true });
+	fs.rmSync(path.dirname(t.keyFile), { recursive: true, force: true });
+	const gitDir = path.join(t.project, '.git');
+	const key = path.join(gitDir, 'kit-guard', 'hmac.key');
+	const log = path.join(gitDir, 'kit-release-checks.jsonl');
+	const deps = { ...t.deps, keyFile: undefined, allowTempBootstrap: true };
+	return { ...t, git: gitDir, key, log, deps };
+}
+const quiet = (fn) => { const w = process.stderr.write; process.stderr.write = () => true; try { return fn(); } finally { process.stderr.write = w; } };
+
+// why: guards rule:outward-acts - catches a first v2.4.2 release never getting a key, a key made with loose mode or wrong size, or an existing key being rewritten
+test('R1 P0-1 the first v2.4.2 record makes a 32 byte key and one signed row, and a later record never rewrites the key', () => {
+	const b = bootRig();
+	assert.equal(releaseCheck(b.opts, b.deps).ok, true, b.lines.join('\n'));
+	assert.equal(fs.existsSync(b.key), true, 'v2.4.2 release-check must create hmac.key');
+	const key = fs.readFileSync(b.key);
+	assert.equal(key.length, 32);
+	if (process.platform !== 'win32') assert.equal(fs.statSync(b.key).mode & 0o777, 0o600);
+	const first = fs.readFileSync(b.log, 'utf8').split('\n').filter(Boolean);
+	assert.equal(first.length, 1);
+	const row = JSON.parse(first[0]);
+	const body = { at: row.at, tag: row.tag, sha: row.sha, ciRunId: row.ciRunId, carvedOut: null, wouldBlock: false, full: true };
+	assert.equal(row.hmac, crypto.createHmac('sha256', key).update(JSON.stringify(body)).digest('hex'));
+	const ino = fs.statSync(b.key).ino;
+	assert.equal(releaseCheck(b.opts, b.deps).ok, true);
+	assert.deepEqual(fs.readFileSync(b.key), key, 'the key is never rewritten');
+	assert.equal(fs.statSync(b.key).ino, ino);
+	assert.equal(fs.readFileSync(b.log, 'utf8').split('\n').filter(Boolean).length, 2);
+	// A release before 2.4.2 uses no key and makes none.
+	const old = setup();
+	old.opts.tag = 'v2.4.1';
+	sh(old.work, 'tag', 'v2.4.1');
+	assert.equal(releaseCheck(old.opts, { ...old.deps, allowTempBootstrap: true }).ok, true);
+	assert.equal(fs.existsSync(path.join(old.project, '.git', 'kit-guard', 'hmac.key')), false);
+});
+
+// why: guards rule:outward-acts - catches a deleted key being silently replaced beside signed rows, so history could be re-signed
+test('R1 P0-1 a missing key beside a signed row fails closed: no key is made and no row is added', () => {
+	const b = bootRig();
+	const signed = `${JSON.stringify({ at: 'x', tag: 'v2.4.2', sha: 'a'.repeat(40), ciRunId: '1', carvedOut: null, wouldBlock: false, full: true, hmac: '0'.repeat(64) })}\n`;
+	fs.writeFileSync(b.log, signed);
+	quiet(() => releaseCheck(b.opts, b.deps));
+	assert.equal(fs.existsSync(b.key), false, 'no new key');
+	assert.equal(fs.readFileSync(b.log, 'utf8'), signed, 'no row added');
+});
+
+// why: guards rule:outward-acts - catches key bootstrap or signing through a symlinked kit-guard folder, a symlinked log, a key over 4096 bytes, or a key beside an injected gh
+test('R1 P2-3 a symlinked key folder or log, an oversized key, or an injected gh with no key seam writes no row', () => {
+	const tryLink = (target, at) => { try { fs.symlinkSync(target, at, 'junction'); return true; } catch { return false; } };
+	const b = bootRig();
+	const elsewhere = kitTemp.makeTemp('rc-c7-elsewhere-');
+	if (tryLink(elsewhere, path.join(b.git, 'kit-guard'))) {
+		quiet(() => releaseCheck(b.opts, b.deps));
+		assert.equal(fs.existsSync(path.join(elsewhere, 'hmac.key')), false, 'no key made through the link');
+		assert.equal(fs.existsSync(b.log), false);
+	}
+	const l = bootRig();
+	const target = path.join(elsewhere, 'target.jsonl');
+	fs.writeFileSync(target, '');
+	if (tryLink(target, l.log) || (() => { try { fs.symlinkSync(target, l.log); return true; } catch { return false; } })()) {
+		quiet(() => releaseCheck(l.opts, l.deps));
+		assert.equal(fs.readFileSync(target, 'utf8'), '', 'nothing written through a linked log');
+		assert.equal(fs.existsSync(l.key), false, 'no key beside a linked log');
+	}
+	const big = c7Rig();
+	fs.writeFileSync(big.keyFile, crypto.randomBytes(5000), { mode: 0o600 });
+	releaseCheckMod.releaseCheck(big.opts, big.deps);
+	assert.equal(fs.existsSync(big.logFile), false, 'a key over 4096 bytes is no key');
+	const open = c7Rig();
+	releaseCheckMod.releaseCheck(open.opts, { ...open.deps, keyFile: undefined });
+	assert.equal(fs.existsSync(open.logFile), false, 'with gh injected and no key seam, the key under .git is never used');
+	assert.deepEqual(fs.readFileSync(open.keyFile), open.key, 'and it is not touched');
+});
+
+// why: guards rule:outward-acts - catches the signing helpers or recordComplete being importable, so a caller could sign a row with the real key
+// planted: {"file":"project/.claude/release-check.mjs","was":"function recordComplete(","to":"export function recordComplete("}
+test('R1 P1-2 release-check.mjs does not export the C7 signing helpers or recordComplete', () => {
+	for (const n of ['c7Key', 'c7Sign', 'c7Line', 'recordComplete']) assert.equal(n in releaseCheckMod, false, `${n} is exported`);
+});
+
+// why: guards rule:outward-acts - catches the tagged install workflow drifting from the C7 contract: wrong trigger, a carved-out or unverified install, --unreleased, a latch or env bypass, or no 90 second hold
+test('R2 P1 release-tag-install.yml runs on release tags, verifies carvedOut null and wouldBlock false in a scratch Claude folder, and never passes --unreleased', () => {
+	const file = new URL('../.github/workflows/release-tag-install.yml', import.meta.url);
+	assert.equal(fs.existsSync(file), true, '.github/workflows/release-tag-install.yml must exist');
+	const text = fs.readFileSync(file, 'utf8');
+	assert.doesNotMatch(text, /[^\x00-\x7f]/, 'plain ASCII');
+	const code = text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+	assert.match(code, /on:\s*\n\s*push:\s*\n\s*tags:\s*\n\s*- 'v\*'/, 'it runs on release tags only');
+	assert.doesNotMatch(code, /pull_request|workflow_dispatch|schedule:/, 'no other trigger');
+	assert.match(code, /CLAUDE_CONFIG_DIR="\$HOME\/\.claude-c7-verify"/);
+	assert.match(code, /carvedOut !== null \|\| r\.wouldBlock !== false/, 'the job fails unless carvedOut is null and wouldBlock is false');
+	assert.match(code, /checkReleaseCopy\(/);
+	assert.match(code, /node scripts\/kit\.mjs install user/);
+	assert.doesNotMatch(code, /--unreleased/, '0 --unreleased');
+	assert.doesNotMatch(code, /--from-source|KIT_G7_MODE|rollbackLatch|continue-on-error/, 'no bypass, latch or soft failure');
+	assert.match(code, /-lt 90/, 'held to 90 seconds from day one');
+	assert.match(code, /permissions:\s*\n\s*contents: read/, 'a read-only token');
+});
+
 // why: catches K523 release-check writes 12-key kit-release-checks.jsonl row with full true for non-kit repo (K523 U3-S1)
 test('K523 release-check writes 12-key kit-release-checks.jsonl row with full true for non-kit repo', () => {
 	const KEYS = ['at', 'tag', 'version', 'repo', 'steps', 'copy', 'installed', 'result', 'record', 'plugin', 'pluginSha', 'full'];

@@ -4,8 +4,8 @@
 //                            [--base <sha>] [--github-output <path>]
 // The map is test-run.mjs's: { tests: { "<file>::<name>": { ms } } }. A --tests file the map does not hold counts the
 // median of the map's per-file totals, so a new test file is not sized as free. With --base <sha> the changed-test count is
-// the tests whose body differs between that commit and HEAD (new or changed, a loop one unit), read with test-check.mjs's
-// own parser over each changed tests/*.test.mjs, run from the repo. Exit 0 with a plan (past six runners it caps at six
+// the tests whose body differs between that commit and HEAD (new or changed, a loop one unit), read with why-rule.cjs's
+// tests() parser over each changed tests/*.test.mjs, run from the repo. Exit 0 with a plan (past six runners it caps at six
 // and names the overage and the slowest tests on stderr), 2 on bad input.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,13 +43,15 @@ function count(opts, name) {
 	return Number(raw);
 }
 
-// The tests whose body differs between the base commit and HEAD, over each changed tests/*.test.mjs, by test-check's parser.
+// The tests whose body differs between the base commit and HEAD, over each changed tests/*.test.mjs, by why-rule.cjs's tests() parser.
 async function changedSince(base) {
 	if (!/^[0-9a-f]{7,64}$/i.test(base)) throw new Error(`--base takes a commit sha, got ${base}`);
 	const git = (...a) => spawnSync('git', a, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 	const diff = git('diff', '--name-only', base, 'HEAD', '--', 'tests/*.test.mjs');
 	if (diff.status !== 0) throw new Error(`cannot diff against ${base}`);
-	const { tests } = await import(pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), 'test-check.mjs')).href);
+	const mod = await import(pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'user', 'kit-hooks', 'why-rule.cjs')).href);
+	const tests = mod.tests ?? mod.default?.tests;
+	if (typeof tests !== 'function') throw new Error('why-rule.cjs does not export tests()');
 	let n = 0;
 	for (const f of diff.stdout.split('\n').filter(Boolean)) {
 		if (!fs.existsSync(f)) continue;

@@ -1115,3 +1115,36 @@ test('V241-PATCH R2-F6: recallArmEnvForProvider redirects XDG_*/APPDATA inside c
 	assert.equal(ant.env.HOMEDRIVE, 'C:');
 	assert.equal(ant.env.APPDATA, hostEnv.APPDATA);
 });
+
+// why: guards rule:security-standards - catches Intake #184 NG-C and #189 (GH_CONFIG_DIR leaking into an arm child, a foreign key or an unknown provider passing silently), and pins buildArmChildEnv as one pure (provider, opts) function
+test('#184/#189: buildArmChildEnv hands the gh folder on as KIT_GH_CONFIG_DIR only, never GH_CONFIG_DIR, and fails loud on an unknown provider', async () => {
+	const m = await import('../scripts/recall-arms.mjs');
+	assert.equal(typeof m.buildArmChildEnv, 'function', 'recall-arms.mjs must export buildArmChildEnv');
+	const hostEnv = { PATH: 'p', USERPROFILE: 'X:\\u\\owner', HOME: '/u/owner', APPDATA: 'X:\\u\\owner\\AppData\\Roaming', GH_CONFIG_DIR: 'X:\\stale\\gh', OPENAI_API_KEY: 'sk-x', GEMINI_API_KEY: 'g-x' };
+	const before = JSON.stringify(hostEnv);
+	for (const provider of ['anthropic', 'google', 'openai', 'xai']) {
+		const r = m.buildArmChildEnv(provider, { hostEnv, configDir: path.join(KIT_SOURCE, 'nope-arm'), platform: 'win32' });
+		assert.equal(Object.hasOwn(r.env, 'GH_CONFIG_DIR'), false, `${provider}: no GH_CONFIG_DIR reaches the arm child`);
+		assert.equal(r.env.KIT_GH_CONFIG_DIR, 'X:\\stale\\gh', `${provider}: the host's own gh choice is kept under the runner-only name`);
+		assert.equal(r.env.KIT_GATE_PROVIDER, provider);
+		assert.equal(Object.hasOwn(r.env, 'OPENAI_API_KEY'), false, `${provider}: no stored key`);
+	}
+	assert.equal(JSON.stringify(hostEnv), before, 'the host environment is never changed');
+	// An isolated-home vendor hides the host's gh folder, so the platform default is handed on instead (win32 and posix).
+	const noGh = { ...hostEnv };
+	delete noGh.GH_CONFIG_DIR;
+	assert.equal(m.buildArmChildEnv('google', { hostEnv: noGh, configDir: 'C:\\arm', platform: 'win32' }).env.KIT_GH_CONFIG_DIR, path.win32.join(noGh.APPDATA, 'GitHub CLI'));
+	assert.equal(m.hostGhConfigDir({ XDG_CONFIG_HOME: '/x/cfg', HOME: '/h' }, 'linux'), '/x/cfg/gh');
+	assert.equal(m.hostGhConfigDir({ HOME: '/h' }, 'linux'), '/h/.config/gh');
+	assert.equal(m.hostGhConfigDir({}, 'linux'), null);
+	assert.equal(Object.hasOwn(m.buildArmChildEnv('anthropic', { hostEnv: noGh, configDir: '/arm' }).env, 'KIT_GH_CONFIG_DIR'), false, 'a vendor with no hidden home gets no gh folder it did not hold');
+	// The isolated-home vendor keeps the runner on the true owner home and names its arm folder in its own variable.
+	const g = m.buildArmChildEnv('google', { hostEnv, configDir: 'C:\\arm', platform: 'win32' }).env;
+	assert.equal(g.KIT_AGY_HOME, 'C:\\arm');
+	assert.equal(g.USERPROFILE, hostEnv.USERPROFILE);
+	assert.equal(g.HOME, hostEnv.HOME);
+	assert.throws(() => m.buildArmChildEnv('ollama', { hostEnv, configDir: '/arm' }), /not one of anthropic, google, openai, xai/);
+	// Direct agy probes (recallArmEnvForProvider) lose both names too.
+	const probe = m.recallArmEnvForProvider('google', { GH_CONFIG_DIR: 'a', KIT_GH_CONFIG_DIR: 'b', PATH: 'p' }, { configDir: 'C:\\arm' });
+	assert.equal(Object.hasOwn(probe.env, 'GH_CONFIG_DIR') || Object.hasOwn(probe.env, 'KIT_GH_CONFIG_DIR'), false);
+});

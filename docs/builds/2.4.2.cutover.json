@@ -1,0 +1,12 @@
+{
+  "version": "2.4.2",
+  "defaultFlips": [
+    "Release-tag install verification for v2.4.2+ requires an HMAC-signed row bound to a green release-tag-install.yml CI run on the tag commit",
+    "CI budget gate enforces a 70s deterministic map-based predicted-time ceiling while --wall 90 stays report-only",
+    "AGENTS.md read order checks resume-packet.mjs first before reading rule modules, and AGY shell parity ships in shadow mode with null rollbackLatchPath"
+  ],
+  "deprecatedFlags": [],
+  "requiredCmdUpdates": [
+    "Run install user from the tagged v2.4.2 release copy first, then install project in each project to pick up signed release-check, updated AGENTS.md read order, and parity checks"
+  ]
+}

@@ -1,0 +1,159 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="544" viewBox="0 0 920 544" role="img" aria-label="Bedrock v2.4.2 End-to-End Release Protection Flow: Pre-Push Drift and Sync Guard, Signed Release-Tag Install Check, and Cross-Tool Rule Recall Parity converging into Release Ready">
+  <title>Bedrock v2.4.2: Three Independent Guards Before Every Release Ships</title>
+  <desc>Converging three-track architecture diagram showing Bedrock v2.4.2 release protection: Pre-Push Drift and Sync Guard, Signed Release-Tag Install Check, and Cross-Tool Rule Recall Parity flowing into a unified Release Ready verification shield.</desc>
+  <defs>
+    <linearGradient id="bgFlow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1220"/>
+      <stop offset="100%" stop-color="#131e33"/>
+    </linearGradient>
+    <linearGradient id="gateGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#112b26"/>
+      <stop offset="100%" stop-color="#0e1e2c"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="920" height="544" rx="14" fill="url(#bgFlow)"/>
+
+  <!-- Header -->
+  <text x="32" y="34" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2">BEDROCK V2.4.2 | END-TO-END RELEASE PROTECTION</text>
+  <text x="32" y="60" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Three Independent Guards Before Every Release Ships</text>
+  <text x="32" y="80" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">Every update clears three separate checks: clean local pushes, verified tag installs, and fair rule testing.</text>
+
+  <!-- ============================================================ -->
+  <!-- TRACK 1: PRE-PUSH DRIFT & SYNC GUARD                         -->
+  <!-- ============================================================ -->
+  <rect x="32" y="98" width="656" height="126" rx="11" fill="#101f2b" stroke="#234848" stroke-width="1.4"/>
+  <circle cx="54" cy="120" r="10" fill="#0f2d24" stroke="#34d399" stroke-width="1.5"/>
+  <text x="54" y="124" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">1</text>
+  <text x="72" y="124" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">Pre-Push Drift &amp; Sync Guard</text>
+  <text x="672" y="124" text-anchor="end" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Stops stale notes before upload</text>
+
+  <rect x="48" y="140" width="166" height="68" rx="8" fill="#152736" stroke="#2c4c5c" stroke-width="1.2"/>
+  <text x="62" y="164" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Local Sync Check</text>
+  <text x="62" y="182" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Code &amp; notes checked</text>
+  <text x="62" y="196" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">before leaving your PC</text>
+
+  <line x1="216" y1="174" x2="250" y2="174" stroke="#34d399" stroke-width="2"/>
+  <polygon points="248,169 258,174 248,179" fill="#34d399"/>
+  <text x="235" y="165" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="8.8" font-weight="700">syncs</text>
+
+  <rect x="260" y="140" width="178" height="68" rx="8" fill="#152736" stroke="#34d399" stroke-width="1.3"/>
+  <text x="274" y="164" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Synced Build Record</text>
+  <text x="274" y="182" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Release summary matches</text>
+  <text x="274" y="196" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">exact files being shipped</text>
+
+  <line x1="440" y1="174" x2="474" y2="174" stroke="#34d399" stroke-width="2"/>
+  <polygon points="472,169 482,174 472,179" fill="#34d399"/>
+  <text x="459" y="165" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="8.8" font-weight="700">caps</text>
+
+  <rect x="484" y="140" width="188" height="68" rx="8" fill="#0f2b25" stroke="#34d399" stroke-width="1.4"/>
+  <text x="498" y="164" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Clean Push Cap</text>
+  <text x="498" y="182" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="10">Max 2 ready pushes</text>
+  <text x="498" y="196" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">cuts noisy rework cycles</text>
+
+  <!-- ============================================================ -->
+  <!-- TRACK 2: SIGNED RELEASE-TAG INSTALL CHECK                    -->
+  <!-- ============================================================ -->
+  <rect x="32" y="238" width="656" height="126" rx="11" fill="#101c31" stroke="#254269" stroke-width="1.4"/>
+  <circle cx="54" cy="260" r="10" fill="#162b4a" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="54" y="264" text-anchor="middle" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">2</text>
+  <text x="72" y="264" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">Signed Release-Tag Install Check</text>
+  <text x="672" y="264" text-anchor="end" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Proves fresh installs match CI</text>
+
+  <rect x="48" y="280" width="176" height="68" rx="8" fill="#16243d" stroke="#2f4a73" stroke-width="1.2"/>
+  <text x="62" y="304" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Clean Isolated Install</text>
+  <text x="62" y="322" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Tested on a fresh Linux</text>
+  <text x="62" y="336" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">isolated runner on tag push</text>
+
+  <line x1="226" y1="314" x2="262" y2="314" stroke="#38bdf8" stroke-width="2"/>
+  <polygon points="260,309 270,314 260,319" fill="#38bdf8"/>
+  <text x="246" y="305" text-anchor="middle" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="8.8" font-weight="700">signs</text>
+
+  <rect x="272" y="280" width="174" height="68" rx="8" fill="#16243d" stroke="#38bdf8" stroke-width="1.3"/>
+  <text x="286" y="304" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Signed Receipt</text>
+  <text x="286" y="322" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Portable tamper-proof</text>
+  <text x="286" y="336" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">install verification file</text>
+
+  <line x1="448" y1="314" x2="484" y2="314" stroke="#38bdf8" stroke-width="2"/>
+  <polygon points="482,309 492,314 482,319" fill="#38bdf8"/>
+  <text x="468" y="305" text-anchor="middle" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="8.8" font-weight="700">matches</text>
+
+  <rect x="494" y="280" width="178" height="68" rx="8" fill="#132c48" stroke="#38bdf8" stroke-width="1.4"/>
+  <text x="508" y="304" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">CI Run Match</text>
+  <text x="508" y="322" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="10">Release tag tied directly</text>
+  <text x="508" y="336" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">to passing cloud checks</text>
+
+  <!-- ============================================================ -->
+  <!-- TRACK 3: CROSS-TOOL RULE RECALL PARITY                       -->
+  <!-- ============================================================ -->
+  <rect x="32" y="378" width="656" height="126" rx="11" fill="#151930" stroke="#3a3b6b" stroke-width="1.4"/>
+  <circle cx="54" cy="400" r="10" fill="#23244a" stroke="#a78bfa" stroke-width="1.5"/>
+  <text x="54" y="404" text-anchor="middle" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">3</text>
+  <text x="72" y="404" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">Cross-Tool Rule Recall Parity</text>
+  <text x="672" y="404" text-anchor="end" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Fair testing across AI families</text>
+
+  <rect x="48" y="420" width="182" height="68" rx="8" fill="#1b213b" stroke="#3c426e" stroke-width="1.2"/>
+  <text x="62" y="444" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Resume-First Order</text>
+  <text x="62" y="462" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Clear startup read order</text>
+  <text x="62" y="476" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">loads saved state first</text>
+
+  <line x1="232" y1="454" x2="268" y2="454" stroke="#a78bfa" stroke-width="2"/>
+  <polygon points="266,449 276,454 266,459" fill="#a78bfa"/>
+  <text x="252" y="445" text-anchor="middle" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="8.8" font-weight="700">locks</text>
+
+  <rect x="278" y="420" width="188" height="68" rx="8" fill="#1b213b" stroke="#a78bfa" stroke-width="1.3"/>
+  <text x="292" y="444" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Read-Only Sandbox</text>
+  <text x="292" y="462" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Same read-only walls for</text>
+  <text x="292" y="476" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">Claude &amp; Google tools</text>
+
+  <line x1="468" y1="454" x2="500" y2="454" stroke="#a78bfa" stroke-width="2"/>
+  <polygon points="498,449 508,454 498,459" fill="#a78bfa"/>
+  <text x="486" y="445" text-anchor="middle" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="8.8" font-weight="700">proves</text>
+
+  <rect x="510" y="420" width="162" height="68" rx="8" fill="#211f45" stroke="#a78bfa" stroke-width="1.4"/>
+  <text x="524" y="444" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Verified Parity</text>
+  <text x="524" y="462" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="10">Consistent rule recall</text>
+  <text x="524" y="476" fill="#c4b5fd" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">with zero hidden bypass</text>
+
+  <!-- ============================================================ -->
+  <!-- CONVERGING FUNNEL PATHS -> UNIFIED RELEASE GATE SHIELD       -->
+  <!-- ============================================================ -->
+  <path d="M 688 161 C 718 161, 712 248, 738 248" fill="none" stroke="#34d399" stroke-width="2.2"/>
+  <polygon points="735,243 744,248 735,253" fill="#34d399"/>
+
+  <line x1="688" y1="301" x2="738" y2="301" stroke="#38bdf8" stroke-width="2.2"/>
+  <polygon points="735,296 744,301 735,306" fill="#38bdf8"/>
+
+  <path d="M 688 441 C 718 441, 712 354, 738 354" fill="none" stroke="#a78bfa" stroke-width="2.2"/>
+  <polygon points="735,349 744,354 735,359" fill="#a78bfa"/>
+
+  <!-- ============================================================ -->
+  <!-- RIGHT PANEL: UNIFIED RELEASE READY GATE                      -->
+  <!-- ============================================================ -->
+  <rect x="746" y="138" width="142" height="326" rx="12" fill="url(#gateGrad)" stroke="#34d399" stroke-width="1.6"/>
+
+  <!-- Drawn Shield with Checkmark -->
+  <polygon points="817,164 849,176 849,212 817,236 785,212 785,176" fill="#0d352b" stroke="#34d399" stroke-width="2"/>
+  <polyline points="802,200 813,211 834,187" fill="none" stroke="#6ee7b7" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <text x="817" y="264" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="14.5" font-weight="700">Release Ready</text>
+  <text x="817" y="282" text-anchor="middle" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="10">All 3 tracks verified</text>
+
+  <line x1="764" y1="298" x2="870" y2="298" stroke="#1f4d3f" stroke-width="1.2"/>
+
+  <!-- 3 Check Rows -->
+  <circle cx="772" cy="322" r="5" fill="#34d399"/>
+  <text x="784" y="326" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="600">Push drift caught</text>
+
+  <circle cx="772" cy="350" r="5" fill="#38bdf8"/>
+  <text x="784" y="354" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="600">Tag install signed</text>
+
+  <circle cx="772" cy="378" r="5" fill="#a78bfa"/>
+  <text x="784" y="382" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="600">Recall fair &amp; even</text>
+
+  <!-- Bottom Sign-off Pill -->
+  <rect x="762" y="408" width="110" height="36" rx="8" fill="#0f2d24" stroke="#34d399" stroke-width="1.2"/>
+  <text x="817" y="424" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">SAFE TO SHIP</text>
+  <text x="817" y="437" text-anchor="middle" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="8.8">zero manual gaps</text>
+</svg>

@@ -35,4 +35,40 @@ test('the install check fails on a missing git hook, a push guard that holds not
 	assert.match(r.stdout, /^FAIL {2}every command the proof holds.*missed \d+/m);
 	assert.match(r.stdout, /^ {4}echo x > \.claude\/guard\.cjs: ask, not never$/m, 'a hold of the wrong kind was not named');
 	assert.match(r.stdout, /^PASS {2}fresh: install user exits 0/m, 'the check failed for a reason it does not name');
+	assert.match(r.stdout, /^FAIL {2}C4a \$0 AGY parity smoke passed:\r?\n {4}AGY push to main decided ask$/m, 'C4a $0 AGY parity smoke did not catch the sabotaged push guard');
+});
+
+// why: guards rule:outward-acts - Intake #186 C4a $0 AGY parity smoke (NG #405: 0 new CI jobs, catches missing adapter, ~ path leak, or broken noKit 0 B contract)
+test('C4a $0 AGY parity smoke passes on installed adapter and fails closed on missing or broken SessionStart parity', async () => {
+	const mod = await import('../../scripts/ci-install-check.mjs');
+	assert.equal(typeof mod.runAgyParitySmoke, 'function', 'ci-install-check.mjs must export runAgyParitySmoke');
+	const { runAgyParitySmoke } = mod;
+	const root = kitTemp.makeTemp('ici-c4a-');
+	const home = path.join(root, 'home');
+	const proj = path.join(root, 'proj');
+	fs.mkdirSync(proj, { recursive: true });
+	assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'init', '-q', '-b', 'main'], { cwd: proj, encoding: 'utf8' }).status, 0);
+	assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: proj, encoding: 'utf8' }).status, 0);
+	const env = { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home, CLAUDE_CODE_REMOTE: '' };
+	const u = spawnSync(process.execPath, [path.resolve('scripts/kit.mjs'), 'install', 'user', '--unreleased'], { encoding: 'utf8', env });
+	assert.equal(u.status, 0, u.stdout + u.stderr);
+	const p = spawnSync(process.execPath, [path.resolve('scripts/kit.mjs'), 'install', 'project', proj, '--unreleased'], { encoding: 'utf8', env });
+	assert.equal(p.status, 0, p.stdout + p.stderr);
+
+	const ok = runAgyParitySmoke({ home, proj });
+	assert.equal(ok.ok, true, `expected C4a parity smoke to pass: ${ok.faults.join('; ')}`);
+
+	// Fault 1: tampered adapter emitting ~ shorthand path and non-empty noKit must fail closed.
+	const adapter = path.join(home, 'kit-tools', 'agy-adapter.cjs');
+	const orig = fs.readFileSync(adapter, 'utf8');
+	fs.writeFileSync(adapter, orig.replace("if (opts && opts.noKit) return '';", "if (opts && opts.noKit) return 'leak';"));
+	const badNoKit = runAgyParitySmoke({ home, proj });
+	assert.equal(badNoKit.ok, false, 'non-empty noKit must fail C4a smoke');
+	assert.ok(badNoKit.faults.some((f) => /noKit/.test(f)), badNoKit.faults.join('; '));
+
+	// Fault 2: missing adapter fails closed.
+	fs.rmSync(adapter);
+	const missing = runAgyParitySmoke({ home, proj });
+	assert.equal(missing.ok, false, 'missing adapter must fail C4a smoke');
+	assert.ok(missing.faults.some((f) => /missing/.test(f)), missing.faults.join('; '));
 });

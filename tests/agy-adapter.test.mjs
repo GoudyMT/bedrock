@@ -1033,3 +1033,56 @@ test('agy-adapter enforces L2 warm-lane bounds and supports opt-in Lead self-han
 	assert.equal(leadRead.decision, 'allow', `lead handoff must never hard-block: ${JSON.stringify(leadRead)}`);
 	assert.ok(fs.existsSync(path.join(repo, '.kit', 'lead-handoff-state.json')), 'opt-in lead handoff must write .kit/lead-handoff-state.json');
 });
+
+// why: guards rule:security-standards - Intake #185/#189 SessionStart line parity (non-~ path, 0 B on noKit, pure (provider, opts) builder) and #184/#187 AGENTS.md contracts
+test('U5 buildSessionStartLine is pure (provider, opts) with non-~ parity and 0 B noKit, and AGENTS.md holds #184/#187 contracts', () => {
+	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+	const { handle, buildSessionStartLine } = require(ADAPTER);
+	assert.equal(typeof buildSessionStartLine, 'function', 'agy-adapter.cjs must export buildSessionStartLine');
+
+	const fakeHome = kitTemp.makeTemp('agy-u5-home-');
+	const claudeDir = path.join(fakeHome, '.claude');
+	// Pure (provider, opts) across arbitrary providers without hardcoded literal sprawl.
+	const providers = ['antigravity', 'google', 'openai', 'xai', 'custom-provider-6'];
+	const lines = providers.map((p) => buildSessionStartLine(p, { claudeHome: claudeDir }));
+	for (const [i, line] of lines.entries()) {
+		assert.match(line, /^Kit tools this session:/, `${providers[i]} missing prefix`);
+		assert.match(line, /skills\/pre-pr-sweep\/approve\.mjs/, `${providers[i]} missing approve.mjs`);
+		assert.match(line, /kit-tools\/merge-gate\.mjs/, `${providers[i]} missing merge-gate.mjs`);
+		assert.doesNotMatch(line, /(?:^|[\s"'])~[\\/]/, `${providers[i]} emitted ~ path: ${line}`);
+		assert.match(line, /^[\x20-\x7e]+$/, `${providers[i]} non-ASCII output`);
+		assert.equal(line, lines[0], `${providers[i]} diverged from generic pure builder`);
+	}
+	// Tilde input expands to a non-~ absolute path using homeDir.
+	const expanded = buildSessionStartLine('google', { claudeHome: '~/.claude', homeDir: fakeHome });
+	assert.doesNotMatch(expanded, /(?:^|[\s"'])~[\\/]/, `tilde was not expanded: ${expanded}`);
+	assert.ok(expanded.includes(claudeDir.replace(/\\/g, '/')), `expanded path missing homeDir: ${expanded}`);
+
+	// 0 B when noKit or empty provider.
+	assert.equal(buildSessionStartLine('google', { claudeHome: claudeDir, noKit: true }), '', 'noKit must return 0 B');
+	assert.equal(buildSessionStartLine('', { claudeHome: claudeDir }), '', 'empty provider must return 0 B');
+
+	// SessionStart hook emits orientation + tools line on prod, and {} (0 B) on noKit.
+	const cid = 'conv-u5-parity01';
+	const started = handle({ hookEventName: 'SessionStart', conversationId: cid }, { claudeHome: claudeDir, now: NOW });
+	const msg = String(started && started.injectSteps && started.injectSteps[0] && started.injectSteps[0].systemMessage && started.injectSteps[0].systemMessage.systemMessage || '');
+	assert.match(msg, /Kit orientation/);
+	assert.match(msg, /Kit tools this session:/);
+	assert.match(msg, /kit-tools\/merge-gate\.mjs/);
+	assert.doesNotMatch(msg, /(?:^|[\s"'])~[\\/]/);
+	const control = handle({ hookEventName: 'SessionStart', conversationId: cid }, { claudeHome: claudeDir, noKit: true, now: NOW });
+	assert.deepEqual(control, {}, 'SessionStart with noKit must inject 0 B');
+
+	// #184 2 Hook Mirrors + #187 G2a Read Order swap + <= 22,000 B CRLF budget in rebuilt project/AGENTS.md.
+	const head = fs.readFileSync(path.resolve('rules/_parts/agents-head.md'), 'utf8');
+	const agents = fs.readFileSync(path.resolve('project/AGENTS.md'), 'utf8');
+	// pin: 4 (owner-locked #184 Hook Mirrors and #187 G2a Read Order contract in AGENTS.md)
+	for (const [label, text] of [['agents-head.md', head], ['project/AGENTS.md', agents]]) {
+		assert.match(text, /## Read Order \(Design and Implementation Work\)\r?\n\r?\n1\. `node \.claude\/resume-packet\.mjs check`/, `${label}: #187 G2a Read Order #1 must be resume-packet check`); // pin: 4
+		assert.match(text, /\r?\n2\. This file, then the module the moment needs/, `${label}: #187 G2a Read Order #2 must be rule module`); // pin: 4
+		assert.match(text, /- \*\*Findings:\*\* a high or critical never carries \(`state\.mjs add carry` refuses it\): fix it first or ask the owner by pop-up\./, `${label}: #184 Findings mirror missing`); // pin: 4
+		assert.match(text, /- \*\*Merge gate:\*\* `node <Claude folder>\/kit-tools\/merge-gate\.mjs check <n>`; run the asked command first, never probe `\.git\/HEAD`, end each turn with text\./, `${label}: #184 Merge gate mirror missing`); // pin: 4
+	}
+	const crlfBytes = Buffer.byteLength(agents.replace(/\r?\n/g, '\r\n'), 'utf8');
+	assert.ok(crlfBytes <= 22000, `project/AGENTS.md CRLF bytes ${crlfBytes} exceeds 22,000 B budget`);
+});

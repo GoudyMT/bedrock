@@ -104,7 +104,9 @@ export function findingsOf(root, version) {
 }
 
 // The files a build's own record may carry unlike the swept branch: a squash compare leaves them out.
-const recordFiles = (version) => new Set([`docs/builds/${version}.closeout.json`, `docs/builds/${version}.json`, `docs/builds/${version}.cifix.jsonl`, 'docs/rule-map.json', '.kit/project-map.json', 'CHANGELOG.md', 'VERSION']);
+// R1: one list of them, exported so the merge gate and the tests read the same paths (RECORD_PATHS).
+export const RECORD_PATHS = (version) => [`docs/builds/${version}.closeout.json`, `docs/builds/${version}.json`, `docs/builds/${version}.cifix.jsonl`, `docs/builds/${version}.cutover.json`, 'docs/rule-map.json', '.kit/project-map.json', 'CHANGELOG.md', 'VERSION'];
+const recordFiles = (version) => new Set(RECORD_PATHS(version));
 
 // What commit b changes against commit a: path -> its status, new mode and new blob. The paths in skip are left out.
 function changesOf(root, a, b, skip) {
@@ -319,7 +321,26 @@ function addedIn(root, from, to, main) {
 }
 
 // Each new test and file of the spans needs its own ticket; the spans share the tickets. A span is [from, to, main].
-function ticketProblems(root, rec, ticketIds, spans) {
+// C5b: a test written after the sweep needs a ticket OR one recorded 1-reviewer delta-review of sweepSha..to, a code
+// review of just that range (not a second full sweep). The record names it: sweep.deltaReview = {from, to, reviewers: 1,
+// outcome: 'pass'}, from being the swept commit and to a commit the range ends at. Returns { reviewed, problems }:
+// reviewed is the set of new tests the review's range holds.
+function deltaReviewOf(root, rec, end) {
+	const dr = rec.sweep && rec.sweep.deltaReview;
+	if (dr === undefined || dr === null) return { reviewed: new Set(), problems: [] };
+	const bad = (why) => ({ reviewed: new Set(), problems: [`sweep.deltaReview ${why}`] });
+	if (typeof dr !== 'object') return bad('is not an object {from, to, reviewers, outcome}');
+	if (dr.reviewers !== 1) return bad(`names ${JSON.stringify(dr.reviewers)} reviewers: a delta-review is exactly 1`);
+	if (dr.outcome !== 'pass') return bad(`has outcome ${JSON.stringify(dr.outcome)}: only a pass covers new tests`);
+	const from = commitOf(root, dr.from);
+	const to = commitOf(root, dr.to);
+	if (from === null || from !== commitOf(root, rec.sweep.commit)) return bad(`from ${dr.from} is not the swept commit ${rec.sweep.commit}`);
+	if (to === null) return bad(`to ${dr.to} is no commit here`);
+	if (!isAncestor(root, from, to) || !isAncestor(root, to, end)) return bad(`range ${dr.from}..${dr.to} is not a span of this branch after the sweep`);
+	return { reviewed: new Set(addedIn(root, from, to, null).fresh), problems: [] };
+}
+
+function ticketProblems(root, rec, ticketIds, spans, reviewed = new Set()) {
 	const found = spans.map(([from, to, main]) => addedIn(root, from, to, main));
 	const fresh = [...new Set(found.flatMap((f) => f.fresh))].sort();
 	const added = [...new Set(found.flatMap((f) => f.added))];
@@ -333,8 +354,9 @@ function ticketProblems(root, rec, ticketIds, spans) {
 	const addedSet = new Set(added);
 	const defer = (key) => `remove the test and defer it: node user/kit-tools/closeout.mjs defer "${key}"`;
 	for (const key of fresh) {
+		if (reviewed.has(key)) continue;
 		const named = rows.filter((it) => namesOf(it).includes(key));
-		if (named.length === 0) problems.push(`${key} is a new test with no ticket: name it in one fix row whose finding is a ticket, or ${defer(key)}`);
+		if (named.length === 0) problems.push(`${key} is a new test with no ticket: name it in one fix row whose finding is a ticket, record a 1-reviewer sweep.deltaReview of the swept commit..the commit that holds it, or ${defer(key)}`);
 		else if (named.length > 1) problems.push(`${key} is named by ${named.length} fix rows: a new test needs one ticket`);
 		else if (!ticketIds.has(named[0].finding)) problems.push(`${key} is named by fix row ${named[0].id} for ${named[0].finding}, which is no ticket: ${defer(key)}`);
 	}
@@ -434,9 +456,11 @@ function problemsIn(root) {
 	const main = squash === null ? prBase : null;
 	const underSquash = squash === null ? null : commitOf(root, `${squash}^`);
 	const after = [squash === null && head !== null ? head : closeCommit, end, main];
-	if (tips.length === 0) problems.push(...ticketProblems(root, rec, ticketIds, [after]));
+	const delta = deltaReviewOf(root, rec, end);
+	problems.push(...delta.problems);
+	if (tips.length === 0) problems.push(...ticketProblems(root, rec, ticketIds, [after], delta.reviewed));
 	for (const tip of tips) {
-		problems.push(...branchClose(root, rel, head, tip), ...ticketProblems(root, rec, ticketIds, [[head, tip, underSquash], after]));
+		problems.push(...branchClose(root, rel, head, tip), ...ticketProblems(root, rec, ticketIds, [[head, tip, underSquash], after], delta.reviewed));
 	}
 	// K399 U21 (RESULT 2.5): the CI diagnoses and the gate numbers of the range after the swept head.
 	const cf = cifixOf(root, version);
