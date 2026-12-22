@@ -2567,3 +2567,35 @@ test('plan-check --preflight reads a v2.4.2+ prior release only from an HMAC-sig
 	fs.writeFileSync(path.join(dir, 'real.key'), key, { mode: 0o600 });
 	if (tryLink(path.join(dir, 'real.key'), keyFile)) refused('a symlinked key', pre(one), /hmac\.key is missing or not a plain/);
 });
+
+// why: catches sweep regressions in C7 hotfix lane: timed_out runs must open the hotfix lane and trailing-slash dirs must not bypass the 5-file cap
+test('sweep fixes: C7 timed_out run opens hotfix lane and trailing-slash dir is refused from hotfix lane', () => {
+	const PRIOR = '2.4.2';
+	const g = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const dir = kitTemp.makeTemp('plan-check-c7-sweep-');
+	const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); };
+	g(dir, 'init', '-q', '-b', 'main');
+	put('src/keep.mjs', 'export const keep = 1;\n');
+	put(`docs/builds/${PRIOR}.json`, `${JSON.stringify({ version: PRIOR, sweep: { deferred: [] } })}\n`);
+	g(dir, 'add', '-A');
+	g(dir, 'commit', '-q', '-m', 'release');
+	const sha = g(dir, 'rev-parse', 'HEAD');
+	g(dir, 'tag', `v${PRIOR}`);
+	put('.git/kit-baseline-head.json', JSON.stringify({ ok: true, baseSha: sha, baselineHeadSha: sha, checkedAt: '2026-12-03T00:00:00.000Z' }));
+	const run = { id: 9001, path: '.github/workflows/release-tag-install.yml', head_sha: sha, status: 'completed', conclusion: 'timed_out', event: 'push' };
+	put('gh.json', JSON.stringify({ [`v${PRIOR}`]: { published: true, draft: false, mergeCommitSha: sha, ciRuns: [run] } }));
+	const pre = (text) => {
+		put('plan.md', text);
+		return spawnSync(process.execPath, [CHECK, path.join(dir, 'plan.md'), '--preflight', '--base', sha, '--skip-local-gate', '--prior-version', PRIOR, '--gh-mock', path.join(dir, 'gh.json')], { cwd: dir, encoding: 'utf8', timeout: 60000, windowsHide: true });
+	};
+	const ok = pre(planText([unit('U1', { Files: '`src/keep.mjs`', Runs: 'parallel' })]));
+	assert.equal(ok.status, 0, `timed_out C7 run opens <=5-file hotfix lane: ${out(ok)}`);
+	assert.match(out(ok), /hotfix lane:.*ended timed_out/);
+	const blocked = pre(planText([unit('U1', { Files: '`src/`', Runs: 'parallel' })]));
+	assert.equal(blocked.status, 1, 'trailing-slash directory entry must not bypass the 5-file hotfix cap');
+	assert.match(out(blocked), /the next plan is frozen/);
+});

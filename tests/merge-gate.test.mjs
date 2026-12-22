@@ -1414,18 +1414,59 @@ test('U2 R1/C5b sweepBindFaults: unknown or mismatched tier and a moved code tre
 	const drift = gate.sweepBindFaults({ git: gitRun, head: withTest, sweepSha: swept, baseRef: base }).faults.join('\n');
 	assert.match(drift, /changed after the sweep.*tests\/x\.test\.mjs/);
 	assert.match(drift, /code tree at the head is not the one sweep/);
-	// A valid 1-reviewer deltaReview of swept..withTest in the closeout record covers the test edit.
+	// A valid 1-reviewer deltaReview of swept..withTest in docs/builds/<v>.json covers the test edit.
 	const rec = (dr) => JSON.stringify({ sweep: { commit: swept, deltaReview: dr } });
-	put('docs/builds/1.2.4.closeout.json', rec({ from: swept, to: withTest, reviewers: 1, outcome: 'pass' }));
-	const covered = commit('closeout record');
+	put('docs/builds/1.2.4.json', rec({ from: swept, to: withTest, reviewers: 1, outcome: 'pass' }));
+	const covered = commit('build record');
 	assert.deepEqual(gate.sweepBindFaults({ git: gitRun, head: covered, sweepSha: swept, baseRef: base }).faults, [], 'a valid delta review covers the post-sweep test edit');
 	// An invalid review (2 reviewers, or a non-test file after it) does not.
-	put('docs/builds/1.2.4.closeout.json', rec({ from: swept, to: withTest, reviewers: 2, outcome: 'pass' }));
+	put('docs/builds/1.2.4.json', rec({ from: swept, to: withTest, reviewers: 2, outcome: 'pass' }));
 	const twoReviewers = commit('bad record');
 	assert.match(gate.sweepBindFaults({ git: gitRun, head: twoReviewers, sweepSha: swept, baseRef: base }).faults.join('\n'), /tests\/x\.test\.mjs/);
-	put('docs/builds/1.2.4.closeout.json', rec({ from: swept, to: withTest, reviewers: 1, outcome: 'pass' }));
+	put('docs/builds/1.2.4.json', rec({ from: swept, to: withTest, reviewers: 1, outcome: 'pass' }));
 	put('src.mjs', '// after the review\n');
 	const codeAfter = commit('code after the reviewed range');
 	const uncovered = gate.sweepBindFaults({ git: gitRun, head: codeAfter, sweepSha: swept, baseRef: base }).faults.join('\n');
 	assert.match(uncovered, /changed after the sweep.*src\.mjs/, 'a file changed after the review range is still unreviewed');
+});
+
+// why: catches sweep regressions: non-VERSION repo semverTier, non-tests/ *.test.mjs deltaCover bypass, and server-run push counting
+test('sweep fixes: no-VERSION repo gets semverTier none, non-tests *.test.mjs stays unreviewed, and server runs catch consecutive post-ready pushes', async () => {
+	const gate = await import('../user/kit-tools/merge-gate.mjs');
+	const dir = makeTemp('sweep-fix-mg-');
+	const g = (...a) => { const r = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+	const gitRun = (...a) => spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...a], { cwd: dir, encoding: 'utf8' });
+	const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); };
+	const commit = (msg) => { g('add', '-A'); g('commit', '-q', '-m', msg); return g('rev-parse', 'HEAD'); };
+	g('init', '-q', '-b', 'main');
+	put('app.mjs', '// 1\n');
+	const base = commit('base');
+	put('app.mjs', '// 2\n');
+	const swept = commit('swept');
+	assert.equal(gate.bindKey(gitRun, swept, base).semverTier, 'none', 'repo without VERSION gets semverTier none');
+	assert.deepEqual(gate.sweepBindFaults({ git: gitRun, head: swept, sweepSha: swept, baseRef: base }).faults, [], 'no-VERSION repo passes sweepBindFaults');
+	// Non-tests/ *.test.mjs must NOT be covered by deltaReview.
+	put('VERSION', '1.2.3\n');
+	const vBase = commit('add version');
+	put('VERSION', '1.2.4\n');
+	const vSwept = commit('bump');
+	put('scripts/sneaky.test.mjs', '// code under scripts\n');
+	const sneaky = commit('add scripts test');
+	put('docs/builds/1.2.4.json', JSON.stringify({ sweep: { commit: vSwept, deltaReview: { from: vSwept, to: sneaky, reviewers: 1, outcome: 'pass' } } }));
+	const sneakyHead = commit('record');
+	assert.match(gate.sweepBindFaults({ git: gitRun, head: sneakyHead, sweepSha: vSwept, baseRef: vBase }).faults.join('\n'), /scripts\/sneaky\.test\.mjs/);
+	// Server-timestamped runs catch 3 consecutive commits after ready without double-counting force-pushed SHAs.
+	const ready = { event: 'ready_for_review', created_at: '2026-12-15T10:00:00Z' };
+	const c = (d) => ({ event: 'committed', committer: { date: d } });
+	const runs3 = [
+		{ created_at: '2026-12-15T10:05:00Z', head_sha: 'a'.repeat(40) },
+		{ created_at: '2026-12-15T10:06:00Z', head_sha: 'b'.repeat(40) },
+		{ created_at: '2026-12-15T10:07:00Z', head_sha: 'c'.repeat(40) },
+	];
+	assert.equal(gate.readyPushFaults({ pr: 7, timeline: [ready, c('2026-12-15T10:05:00Z'), c('2026-12-15T10:06:00Z'), c('2026-12-15T10:07:00Z')], runs: runs3 }).length, 1, '3 distinct post-ready runs fault');
+	const runs2WithForce = [
+		{ created_at: '2026-12-15T10:05:00Z', head_sha: 'a'.repeat(40) },
+		{ created_at: '2026-12-15T10:10:00Z', head_sha: 'b'.repeat(40) },
+	];
+	assert.deepEqual(gate.readyPushFaults({ pr: 7, timeline: [ready, c('2026-12-15T10:05:00Z'), { event: 'head_ref_force_pushed', commit_id: 'b'.repeat(40), created_at: '2026-12-15T10:10:00Z' }], runs: runs2WithForce }), [], 'force-push whose SHA is in runs is not double-counted');
 });

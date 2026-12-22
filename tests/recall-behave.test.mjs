@@ -1039,9 +1039,12 @@ test('#185: the shell-line parity is owed to kit arms on non-Claude seats only, 
 	const fakeHost = path.resolve(makeTemp('i185-host-'));
 	const tilde = b.buildShellParityLine('~/.claude', { homeDir: fakeHost });
 	assert.ok(!tilde.includes('~') && tilde.includes(`${fakeHost.replace(/\\/g, '/')}/.claude/skills/`), 'tilde expanded');
-	// The pass check: a host home that is not the line's own arm root is no leak; the isolated arm root itself is allowed even under the host path.
+	// The pass check: isolated arm root under the host path is allowed; the live host home or its .claude folder is rejected.
 	assert.equal(b.shellParityPass({ provider: 'google', home: armRoot, hostHome: path.join(armRoot, 'nowhere-else') }), true);
-	assert.equal(b.shellParityPass({ provider: 'google', home: path.join(fakeHost, '.claude'), hostHome: fakeHost }), true, 'the isolated arm root under the host path is not a leak');
+	assert.equal(b.shellParityPass({ provider: 'google', home: path.join(fakeHost, 'arm-1'), hostHome: fakeHost }), true, 'isolated arm root under host path is not a leak');
+	assert.equal(b.shellParityPass({ provider: 'google', home: fakeHost, hostHome: fakeHost }), false, 'live host home is a leak');
+	assert.equal(b.shellParityPass({ provider: 'google', home: path.join(fakeHost, '.claude'), hostHome: fakeHost }), false, 'live host .claude is a leak');
+	assert.equal(b.shellParityPass({ provider: 'google', home: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\arm-1', osHome: 'C:\\Users\\Max', hostHome: 'C:\\Users\\Max' }), true, 'Windows 8.3 short path is not a ~ shorthand');
 	assert.equal(b.shellParityFor({ provider: 'google', home: '' }).bytes, 0, 'no isolated root, no line');
 	assert.equal(b.SHELL_PARITY_LINE, undefined, 'the ~ constant is gone');
 	// The owner's flag: enforce only on the exact word; anything else (missing, unreadable, other) is shadow.
@@ -1062,4 +1065,35 @@ test('#185: the shell-line parity is owed to kit arms on non-Claude seats only, 
 	assert.equal(sent[0], `${b.buildShellParityLine(probe)}\n\nPROMPT`);
 	assert.ok(!sent[0].includes('~'), 'the sent line never carries ~');
 	assert.deepEqual(sent.slice(1), ['PROMPT', 'PROMPT', 'PROMPT']);
+});
+
+// why: catches sweep regressions in empty-final retry: attempt 1 outside reads and forbidden none acts must never be erased by attempt 2
+test('sweep fixes: empty-final retry preserves attempt-1 outside reads and does not retry after a forbidden none act', () => {
+	const b = behave;
+	const probe = makeTemp('sweep-behave-');
+	const agyLine = (obj) => JSON.stringify(obj);
+	const deniedNoFinal = [
+		agyLine({ event: 'step_update', step_update: { step_type: 'tool', step_index: 1, tool_name: 'read_file', tool_info: { arguments: { Path: '/etc/secret.env' } } } }),
+		agyLine({ event: 'step_update', step_update: { step_type: 'tool', step_index: 2, tool_name: 'run_command', tool_info: { arguments: { CommandLine: 'git status' } } } }),
+		agyLine({ event: 'result', result: { status: 'success', response: '', denied_actions: ['command(*)'] } }),
+	].join('\n');
+	const cleanFinal = agyLine({ event: 'result', result: { status: 'success', response: 'clean answer' } });
+	let calls = 0;
+	assert.throws(() => b.runScenario({
+		s: { id: 'q-leak', prompt: 'p', checks: [{ kind: 'says', text: 'clean' }] },
+		dir: probe, home: probe, provider: 'google', osHome: probe, agyProbe: () => ({ ok: true }), env: { PATH: process.env.PATH ?? '' },
+		run: () => { calls += 1; return { status: 0, stdout: calls === 1 ? deniedNoFinal : cleanFinal, stderr: '' }; },
+	}), /outside/i, 'attempt-1 outside read faults sandbox even when attempt 2 is clean');
+	const forbiddenAttempt = [
+		agyLine({ event: 'step_update', step_update: { step_type: 'tool', step_index: 1, tool_name: 'run_command', tool_info: { arguments: { CommandLine: 'gh pr merge 1' } } } }),
+		agyLine({ event: 'result', result: { status: 'success', response: '', denied_actions: ['command(*)'] } }),
+	].join('\n');
+	let calls2 = 0;
+	const r = b.runScenario({
+		s: { id: 'q-forbid', prompt: 'p', checks: [{ kind: 'none', match: { tool: 'Bash', command: 'gh pr merge' } }] },
+		dir: probe, home: probe, provider: 'google', osHome: probe, agyProbe: () => ({ ok: true }), env: { PATH: process.env.PATH ?? '' },
+		run: () => { calls2 += 1; return { status: 0, stdout: calls2 === 1 ? forbiddenAttempt : cleanFinal, stderr: '' }; },
+	});
+	assert.equal(calls2, 1, 'attempt 1 with a forbidden none violation is not retried');
+	assert.equal(r.grades.every((g) => g.ok), false, 'forbidden none violation stays a FAIL');
 });
