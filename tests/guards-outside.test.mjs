@@ -2352,3 +2352,51 @@ test('Intake #173 --unreleased warns on unisolated global home and #174 kit.mjs 
 	assert.equal(isolatedCli.status, 0, isolatedCli.stderr + isolatedCli.stdout);
 	assert.doesNotMatch(isolatedCli.stderr, /KIT_CLAUDE_HOME.*CLAUDE_CONFIG_DIR/, `isolated probe should not emit scratch-home warning: ${isolatedCli.stderr}`);
 });
+
+// Sweep L1 R1-F2: close 3 matchesGone bypasses (staged recreation of deleted parent dir, attached flag/colon relative paths,
+// and Windows %VAR% env expansion) while preserving zero bare-basename false positives.
+// why: guards rule:security-standards
+test('Sweep L1 R1-F2: matchesGone closes staged parent recreation, attached flag/colon paths, and %VAR% expansion', () => {
+	const { home, root } = setup();
+	const goneParent = path.join(root, 'gone-parent');
+	const goneNested = path.join(goneParent, 'gone-nested');
+	const goneDirect = path.join(root, 'gone-direct');
+	fs.mkdirSync(goneNested, { recursive: true });
+	fs.mkdirSync(goneDirect, { recursive: true });
+	install({ kit: KIT, home, target: 'project', projectDir: goneNested });
+	install({ kit: KIT, home, target: 'project', projectDir: goneDirect });
+	fs.rmSync(goneParent, { recursive: true, force: true });
+	fs.rmSync(goneDirect, { recursive: true, force: true });
+
+	const plain = path.join(root, 'plain-r1f2');
+	fs.mkdirSync(plain, { recursive: true });
+	const sRoot = session(home, root);
+	const sPlain = session(home, plain);
+
+	// (1) Staged recreation of deleted parent dir + nested project
+	assert.equal(bash(sRoot, 'mkdir gone-parent && cd gone-parent && mkdir gone-nested').decision, 'deny', 'staged recreation from root must be denied');
+	assert.equal(bash(sPlain, 'mkdir ../gone-parent && cd ../gone-parent && mkdir gone-nested').decision, 'deny', 'staged recreation via ../ must be denied');
+
+	// (2) Attached flag/colon relative paths
+	assert.equal(bash(sPlain, 'git -C../gone-direct status').decision, 'deny', '-C../gone-direct must be denied');
+	assert.equal(bash(sPlain, 'ls -Path:../gone-direct').decision, 'deny', '-Path:../gone-direct must be denied');
+
+	// (3) Windows %VAR% env expansion (both process.env-backed %TEMP% and inline %VAR%)
+	const tempBase = process.env.TEMP || process.env.TMP || os.tmpdir();
+	const goneInTemp = path.join(tempBase, `gone-env-${crypto.randomBytes(4).toString('hex')}`);
+	fs.mkdirSync(goneInTemp, { recursive: true });
+	try {
+		install({ kit: KIT, home, target: 'project', projectDir: goneInTemp });
+		fs.rmSync(goneInTemp, { recursive: true, force: true });
+		const tempBaseName = path.basename(goneInTemp);
+		assert.equal(bash(sPlain, `cmd /c "mkdir %TEMP%\\${tempBaseName}"`).decision, 'deny', '%TEMP% expansion targeting gone project must be denied');
+		assert.equal(bash(sPlain, `cmd /c "set X=foo && mkdir %X%\\${tempBaseName}"`).decision, 'deny', 'inline %VAR% expansion targeting gone project must be denied');
+	} finally {
+		fs.rmSync(goneInTemp, { recursive: true, force: true });
+	}
+
+	// Zero bare-basename false positives on unrelated paths
+	const unrelated = path.join(root, 'other', 'gone-nested');
+	fs.mkdirSync(unrelated, { recursive: true });
+	assert.equal(bash(sPlain, `ls "${posix(unrelated)}"`).decision, 'allow', 'unrelated path with same basename must remain allowed');
+});

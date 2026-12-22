@@ -373,3 +373,43 @@ test('#171 C3: a lock timeout in recordQuotaSpawn warns, never throws, and marks
 	reserveQuota(common, { plannedCalls: 1, headSha: 'd'.repeat(40), runId: 'r-t', arm: 'cand', nowMs: now });
 	assert.equal(callOf(common, 'r-d').n, 5, 'a dirty crashed booking keeps its planned calls');
 });
+
+// why: catches R2-F3/R4-F2/R4-F3: a lock-timeout on the final spawn before SIGKILL losing the in-memory dirty flag, or HTTPS canary/question calls skipping recordQuotaSpawn
+test('V241-PATCH R2-F3/R4-F2/R4-F3: lock-free per-runId dirty marker blocks dead-pid pruning even without a subsequent write, and HTTPS calls invoke recordQuotaSpawn', async () => {
+	const { recordQuotaSpawn } = await import('../scripts/recall.mjs');
+	const common = kitTemp.makeTemp('r2f3-dirty-marker-');
+	const head = '8'.repeat(40);
+	const now = Date.now();
+	reserveQuota(common, { plannedCalls: 7, headSha: head, runId: 'r-crash-immediately', arm: 'cand', nowMs: now });
+	const lock = path.join(common, 'kit-recall-quota.lock');
+	fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, token: 'held', at: new Date().toISOString() }));
+	const missed = recordQuotaSpawn(common, 'r-crash-immediately', { lockTimeoutMs: 120, warn: () => {} });
+	assert.equal(missed.ok, false);
+	assert.equal(missed.dirty, true);
+	fs.rmSync(lock);
+
+	// Verify lock-free dirty marker file exists under commonDir while ledger still has spawnedCountDirty: false.
+	const flags = fs.readdirSync(common).filter((f) => f.startsWith('kit-recall-spawn-dirty-') && f.endsWith('.flag'));
+	assert.equal(flags.length, 1, 'lock-free per-runId dirty marker written under commonDir');
+	assert.equal(callOf(common, 'r-crash-immediately').spawnedCountDirty, false, 'ledger entry was not updated during lock timeout');
+
+	// Process crashes immediately (no second recordQuotaSpawn call): pruneDeadReservations MUST NOT prune it.
+	const ledger = readQuota(common).ledger;
+	writeLedger(common, { ...ledger, calls: ledger.calls.map((c) => (c.runId === 'r-crash-immediately' ? { ...c, at: now - 10000, pid: deadPid() } : c)) });
+	reserveQuota(common, { plannedCalls: 1, headSha: '7'.repeat(40), runId: 'r-next', arm: 'cand', nowMs: now });
+	assert.equal(callOf(common, 'r-crash-immediately').n, 7, 'lock-free dirty marker prevents pruning after immediate crash');
+	assert.equal(callOf(common, 'r-crash-immediately').reconciledAt, null);
+
+	// Clean reconcile clears the dirty marker.
+	reconcileQuotaCalls(common, { runId: 'r-crash-immediately', actualBillableCalls: 2, nowMs: now });
+	const remainingFlags = fs.readdirSync(common).filter((f) => f.startsWith('kit-recall-spawn-dirty-') && f.endsWith('.flag'));
+	assert.equal(remainingFlags.length, 0, 'reconcileQuotaCalls cleans up the per-runId dirty marker');
+
+	// HTTPS clean-room canary and question loop both call recordQuotaSpawn before runCleanRoomQuestion.
+	const recallSrc = fs.readFileSync(path.resolve('scripts', 'recall.mjs'), 'utf8');
+	const httpsStart = recallSrc.indexOf("effectiveTransport === 'https' && httpsSelection");
+	assert.ok(httpsStart >= 0, 'HTTPS clean-room section found');
+	const httpsSection = recallSrc.slice(httpsStart, recallSrc.indexOf('appendIsolationShadowRow', httpsStart));
+	const spawnCalls = [...httpsSection.matchAll(/recordQuotaSpawn\(common,\s*runId\)/g)];
+	assert.equal(spawnCalls.length, 2, 'HTTPS path calls recordQuotaSpawn before both canary and question calls');
+});

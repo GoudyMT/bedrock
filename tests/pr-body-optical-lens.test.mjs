@@ -749,16 +749,55 @@ test('pr-body SKILL.md documents Flowers First and >= 2 bespoke visuals in porta
 	assert.doesNotMatch(skill, /[^\x09\x0a\x0d\x20-\x7e]/, 'pure ASCII');
 });
 
-// why: guards rule:post-merge-check (each Owner-TTY twin stays byte-identical with its user copy once the terminal patch is applied)
+// why: catches regression in R3-F7 (nonAscii on written+body without \r exemption, printable-ASCII title, disallowed named HTML entities)
+test('pr-body-audit and Lean reject entity CR, non-ASCII titles, and disallowed named HTML entities while allowing lt/gt/amp/quot', () => {
+	const dir = makeTempKit();
+	const base = validDualBody({ version: '2.4.0' });
+	const leanBase = validLeanBody();
+
+	// Entity-encoded CR (&#13;) must fail non-ASCII check in both audits.
+	const crStd = runAudit(dir, base.replace('First plain sentence', 'First&#13;plain sentence'), 'fix: speed up memory retrieval');
+	assert.equal(crStd.code, 1, crStd.out);
+	assert.match(crStd.out, /^FAIL\s+0 non-ASCII characters/m, crStd.out);
+	const crLean = runLeanAudit(dir, leanBase.replace('Tightens recall', 'Tightens&#13;recall'));
+	assert.equal(crLean.code, 1, crLean.out);
+	assert.match(crLean.out, /^FAIL\s+0 non-ASCII characters/m, crLean.out);
+
+	// Non-ASCII or control char in title must fail title check in both audits.
+	const badTitleStd = runAudit(dir, base, 'fix: speed up \u2014 memory retrieval');
+	assert.equal(badTitleStd.code, 1, badTitleStd.out);
+	assert.match(badTitleStd.out, /^FAIL\s+title is type: subject/m, badTitleStd.out);
+	const badTitleLean = runLeanAudit(dir, leanBase, 'fix: tighten \u2014 recall checks');
+	assert.equal(badTitleLean.code, 1, badTitleLean.out);
+	assert.match(badTitleLean.out, /^FAIL\s+title is type: subject/m, badTitleLean.out);
+
+	// Disallowed named HTML entities (&mdash;, &nbsp;, &copy;) must fail; &lt; &gt; &amp; &quot; pass.
+	for (const ent of ['&mdash;', '&nbsp;', '&copy;']) {
+		const resStd = runAudit(dir, base.replace('First plain sentence', `First ${ent} sentence`), 'fix: speed up memory retrieval');
+		assert.equal(resStd.code, 1, `Standard should reject ${ent}: ${resStd.out}`);
+		assert.match(resStd.out, /^FAIL\s+0 non-ASCII characters/m, resStd.out);
+		const resLean = runLeanAudit(dir, leanBase.replace('Tightens recall', `Tightens ${ent} recall`));
+		assert.equal(resLean.code, 1, `Lean should reject ${ent}: ${resLean.out}`);
+		assert.match(resLean.out, /^FAIL\s+0 non-ASCII characters/m, resLean.out);
+	}
+	const okEntStd = runAudit(dir, base.replace('First plain sentence', 'First &lt;a&gt; &amp; &quot;b&quot; sentence'), 'fix: speed up memory retrieval');
+	assert.equal(okEntStd.code, 0, `Standard should allow lt/gt/amp/quot:\n${okEntStd.out}`);
+	const okEntLean = runLeanAudit(dir, leanBase.replace('Tightens recall', 'Tightens &lt;a&gt; &amp; &quot;b&quot; recall'));
+	assert.equal(okEntLean.code, 0, `Lean should allow lt/gt/amp/quot:\n${okEntLean.out}`);
+});
+
+// why: guards rule:post-merge-check (each Owner-TTY twin stays byte-identical with its user copy)
 const U9_TWINS = [
 	['user/kit-tools/audits/pr-body-audit.mjs', 'project/.claude/pr-body-audit.mjs', 'FLOWERS_FIRST_GATE_MODE'],
 	['user/kit-tools/audits/pr-body-audit-lean.mjs', 'project/.claude/pr-body-audit-lean.mjs', 'trimTail('],
 	['user/skills/pr-body/SKILL.md', 'project/.agents/skills/pr-body/SKILL.md', 'Flowers First'],
 ];
 for (const [userPath, projPath, marker] of U9_TWINS) {
-	const patched = fs.readFileSync(path.resolve(projPath), 'utf8').includes(marker);
-	// why: guards rule:post-merge-check (Owner-TTY twin matches its user twin byte-for-byte post-patch)
-	test(`twin parity: ${projPath} matches ${userPath}`, { skip: patched ? false : 'skipped: needs the owner-terminal patch applied' }, () => {
-		assert.equal(fs.readFileSync(path.resolve(projPath), 'utf8'), fs.readFileSync(path.resolve(userPath), 'utf8'), 'twins are byte-identical');
+	// why: guards rule:post-merge-check (Owner-TTY twin matches its user twin byte-for-byte)
+	test(`twin parity: ${projPath} matches ${userPath}`, () => {
+		const proj = fs.readFileSync(path.resolve(projPath), 'utf8');
+		const user = fs.readFileSync(path.resolve(userPath), 'utf8');
+		assert.ok(proj.includes(marker), `${projPath} is missing expected marker ${marker}`);
+		assert.equal(proj, user, 'twins are byte-identical');
 	});
 }

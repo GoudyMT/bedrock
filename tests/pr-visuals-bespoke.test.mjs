@@ -122,10 +122,17 @@ function notes({ title = 'Faster Cold Starts', lead = 'Sessions start in under h
 	const sup = supporting.length ? `\n### Supporting changes\n\n${supporting.map((s) => `- ${s}`).join('\n')}\n` : '';
 	return `# Bedrock: ${title} (v2.4.1)\n\n## Visuals\n\n${caption}\n\n![Chart: before and after](https://github.com/o/r/raw/${PIN}/docs/visuals/v2.4.1-a.svg)\n\n![Chart: how it works](https://github.com/o/r/raw/${PIN}/docs/visuals/v2.4.1-b.svg)\n\n## What's new\n\n${items.map((s) => `- ${s}`).join('\n')}\n${sup}\n## Upgrading & safety\n\n${FILLER}\n\n[Full changelog](https://github.com/o/r/blob/main/CHANGELOG.md)\n`;
 }
-function audit(text, version = '2.4.1', extra = []) {
-	const dir = kitTemp.makeTemp('pvb-');
-	fs.writeFileSync(path.join(dir, 'notes.md'), text);
-	return spawnSync(process.execPath, [NOTES_AUDIT, path.join(dir, 'notes.md'), version, ...extra], { encoding: 'utf8', cwd: dir });
+function audit(text, version = '2.4.1', extra = [], opts = {}) {
+	const dir = opts.dir || kitTemp.makeTemp('pvb-');
+	if (opts.writeSvgs !== false) {
+		const vis = path.join(dir, 'docs', 'visuals');
+		fs.mkdirSync(vis, { recursive: true });
+		fs.writeFileSync(path.join(vis, 'v2.4.1-a.svg'), flow());
+		fs.writeFileSync(path.join(vis, 'v2.4.1-b.svg'), bars([80, 200, 120]));
+	}
+	const notePath = path.join(opts.cwd || dir, 'notes.md');
+	fs.writeFileSync(notePath, text);
+	return spawnSync(process.execPath, [NOTES_AUDIT, notePath, version, ...extra], { encoding: 'utf8', cwd: opts.cwd || dir });
 }
 
 // why: guards rule:post-merge-check (the fixture itself is a clean v2 release note, so every later result is about L1.6 and nothing else)
@@ -191,18 +198,128 @@ test('the release-notes skill states Flowers First, Dirt and Grass Below and 2 b
 	assert.match(vis, /2 to 6|at least 2/);
 	assert.doesNotMatch(vis, /Bedrock|Method-Kit|kit\.config/);
 	assert.doesNotMatch(md, /\u2192|\u2190|\u2194/, 'ASCII arrows only');
+	// R9-F3 / R4-F6: Visuals rule aligns with pr-body/SKILL.md (Dual Card open, legacy Value Card folded, .png/.svg charts).
+	const visualsRule = md.split('\n').find((l) => /^- \*\*Visuals:\*\*/.test(l));
+	assert.ok(visualsRule, 'Visuals rule line present');
+	assert.match(visualsRule, /Dual Card.*always stays open/i);
+	assert.match(visualsRule, /Value Card.*fold/i);
+	assert.match(visualsRule, /\.png.*or.*\.svg.*chart/i);
 });
 
-// ---- twin parity (skipped until the owner applies the terminal patch, so this file passes before and after) ----
+// why: catches regression in R4-F5/R5-F2/R9-F4 (HEAD fallback + unreadable-SVG fault), R5-F4 (case-insensitive dedup), and R3-F8 (SVG security & 0-size connectors)
+test('L1.5 bespoke visuals enforce HEAD fallback, unreadable fault, case-insensitive dedup, and SVG hardening', () => {
+	const A = 'docs/visuals/v2.4.1-a.svg';
+	const B = 'docs/visuals/v2.4.1-b.svg';
+
+	// R5-F4: case-insensitive deduplication before BESPOKE_MIN and duplicate fault.
+	const dup = V.bespokeVisualFaults({ visualPaths: [A, 'docs/visuals/V2.4.1-A.SVG'], version: '2.4.1', svgs: { [A]: flow() } });
+	assert.ok(dup.some((f) => /duplicate visual path/i.test(f)), `expected duplicate fault: ${dup.join('; ')}`);
+	assert.ok(dup.some((f) => /at least 2/i.test(f)), `expected count floor after dedup: ${dup.join('; ')}`);
+
+	// R3-F8: reject '..' traversal in visualRel.
+	const trav = V.bespokeVisualFaults({ visualPaths: ['docs/visuals/../secret.svg', B], version: '2.4.1', svgs: { [B]: flow() } });
+	assert.ok(trav.some((f) => /invalid visual path/i.test(f)), `expected traversal rejection: ${trav.join('; ')}`);
+
+	// R3-F8: 0-size connectors do not defeat lazyBoxGridFault.
+	const fakeCircle = lazy3(['a', 'b', 'c']).replace('</svg>', '<circle cx="10" cy="10" r="0"/></svg>');
+	const fakeLine = lazy3(['a', 'b', 'c']).replace('</svg>', '<line x1="10" y1="10" x2="10" y2="10"/></svg>');
+	const fakePath = lazy3(['a', 'b', 'c']).replace('</svg>', '<path d="M 10 10 L 10 10"/></svg>');
+	assert.ok(V.lazyBoxGridFault(fakeCircle), '0-radius circle must not bypass lazyBoxGridFault');
+	assert.ok(V.lazyBoxGridFault(fakeLine), '0-length line must not bypass lazyBoxGridFault');
+	assert.ok(V.lazyBoxGridFault(fakePath), '0-size path must not bypass lazyBoxGridFault');
+
+	// R3-F8: reject non-ASCII, active content (<script>, <foreignObject>, on*=), <use>, and empty skeleton.
+	const badCases = [
+		['non-ASCII', flow().replace('</svg>', '<text>hi \u2014 there</text></svg>'), /non-ASCII/i],
+		['script tag', flow().replace('</svg>', '<script>alert(1)</script></svg>'), /active content/i],
+		['foreignObject', flow().replace('</svg>', '<foreignObject width="10" height="10"></foreignObject></svg>'), /active content/i],
+		['on* handler', flow().replace('<svg ', '<svg onload="alert(1)" '), /active content/i],
+		['use element', flow().replace('</svg>', '<use href="#x"/></svg>'), /<use>/i],
+		['empty skeleton', '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><text x="5" y="20">words only</text></svg>', /empty shape skeleton/i],
+	];
+	for (const [label, badSvg, pat] of badCases) {
+		const res = V.bespokeVisualFaults({ visualPaths: [A, B], version: '2.4.1', svgs: { [A]: badSvg, [B]: bars([80, 200, 120]) } });
+		assert.ok(res.some((f) => pat.test(f)), `${label} should fail L1.5: ${res.join('; ')}`);
+	}
+
+	// R4-F5 / R5-F2 / R9-F4: missing SVG fails closed; committed SVG deleted from working tree falls back to HEAD.
+	const dir = kitTemp.makeTemp('pvb-git-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir }).status, 0);
+	assert.equal(spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir }).status, 0);
+	assert.equal(spawnSync('git', ['config', 'user.name', 'Test'], { cwd: dir }).status, 0);
+	const visDir = path.join(dir, 'docs', 'visuals');
+	fs.mkdirSync(visDir, { recursive: true });
+	fs.writeFileSync(path.join(visDir, 'v2.4.1-a.svg'), flow());
+	fs.writeFileSync(path.join(visDir, 'v2.4.1-b.svg'), bars([80, 200, 120]));
+	assert.equal(spawnSync('git', ['add', 'docs/visuals'], { cwd: dir }).status, 0);
+	assert.equal(spawnSync('git', ['commit', '-q', '-m', 'add visuals'], { cwd: dir }).status, 0);
+	// Delete working-tree copy of A: git show HEAD:docs/visuals/v2.4.1-a.svg fallback must succeed.
+	fs.unlinkSync(path.join(visDir, 'v2.4.1-a.svg'));
+	assert.deepEqual(V.bespokeVisualFaults({ visualPaths: [A, B], version: '2.4.1', root: dir }), [], 'HEAD fallback reads deleted working-tree SVG');
+	// Uncommitted missing SVG C must emit L1.5 unreadable fault.
+	const missing = V.bespokeVisualFaults({ visualPaths: ['docs/visuals/v2.4.1-missing.svg', B], version: '2.4.1', root: dir });
+	assert.ok(missing.some((f) => /L1\.5.*unreadable/i.test(f)), `missing SVG must emit unreadable fault: ${missing.join('; ')}`);
+});
+
+// why: catches regression in R9-F1 (omitted Visuals on >=2.4.1), R3-F6 (control chars + \x7F in plain), and R4-F4/R5-F5/R5-F6/R9-F2/R9-F5
+test('release-notes audit enforces required Visuals >=2.4.1, control-char ASCII, cardFormat value opt-out, plumbingIsHeadline, git root, and exact caption line', () => {
+	// R9-F1: >= 2.4.1 Release Notes v2 with ## Visuals omitted must fail closed.
+	const noVis = notes().replace(/## Visuals[\s\S]*?(?=## What's new)/, '');
+	const rNoVis = audit(noVis);
+	assert.equal(rNoVis.status, 1, `omitted Visuals must fail: ${rNoVis.stdout}`);
+	assert.match(rNoVis.stdout, /Visuals: no section found/);
+
+	// R3-F6: control chars (\t, \x7F) rejected and \x7F stripped in plain() attribution detection.
+	const withTab = audit(notes().replace('cold machine', 'cold\tmachine'));
+	assert.equal(withTab.status, 1, 'tab must be rejected');
+	assert.match(withTab.stdout, /non-ASCII/);
+	const withDelAttr = audit(notes().replace('cold machine', 'cold machine\nRe\x7Fquested by Pat'));
+	assert.equal(withDelAttr.status, 1, 'DEL + attribution must fail');
+	assert.match(withDelAttr.stdout, /attribution block/);
+
+	// R4-F4: kit.config.json cardFormat "value" skips L1.5 and L1.6.
+	const valDir = kitTemp.makeTemp('pvb-val-');
+	fs.writeFileSync(path.join(valDir, 'kit.config.json'), JSON.stringify({ cardFormat: 'value' }));
+	const rVal = audit(noVis.replace('Sessions start in under half a second, down from two seconds, on a cold machine', 'Shadow allowlist rows and day cap limits are now documented for operators'), '2.4.1', ['--flowers-enforce'], { dir: valDir, writeSvgs: false });
+	assert.doesNotMatch(rVal.stdout, /Visuals: no section found|L1\.5|L1\.6/, `cardFormat value must skip L1.5/L1.6: ${rVal.stdout}`);
+
+	// R5-F5: hoisted record honors plumbingIsHeadline: true, and 3-char PLUMBING prefix (CI) exempts.
+	const recDir = kitTemp.makeTemp('pvb-rec-');
+	fs.mkdirSync(path.join(recDir, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(recDir, 'docs', 'builds', '2.4.1.json'), JSON.stringify({ plumbingIsHeadline: true }));
+	const rPlumbFlag = audit(notes({ plumbingFirst: true }), '2.4.1', ['--flowers-enforce'], { dir: recDir });
+	assert.equal(rPlumbFlag.status, 0, `plumbingIsHeadline record must exempt L1.6: ${rPlumbFlag.stdout}${rPlumbFlag.stderr}`);
+	const rCiPrefix = audit(notes({ title: 'CI Speedup', lead: 'CI checks now finish twice as fast for every branch' }), '2.4.1', ['--flowers-enforce']);
+	assert.equal(rCiPrefix.status, 0, `short CI prefix in title must exempt L1.6: ${rCiPrefix.stdout}${rCiPrefix.stderr}`);
+
+	// R5-F6 / R9-F2 / R9-F5: git toplevel root resolution from subdir, trailing heading spaces, CR line endings, exact caption line number.
+	const subRepo = kitTemp.makeTemp('pvb-sub-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: subRepo }).status, 0);
+	const subDir = path.join(subRepo, 'nested', 'dir');
+	fs.mkdirSync(subDir, { recursive: true });
+	const crAndTrail = notes({ caption: 'Shadow allowlist rows and day cap limits are listed.' })
+		.replace("## Visuals\n", "## Visuals   \n")
+		.replace("## What's new\n", "## What's new  \n")
+		.replace("## Upgrading & safety\n", "## Upgrading & safety  \n")
+		.replace(/\n/g, '\r');
+	const rSub = audit(crAndTrail, '2.4.1', ['--flowers-enforce'], { dir: subRepo, cwd: subDir });
+	assert.equal(rSub.status, 1, rSub.stdout);
+	// Caption is on line 5 (1: H1, 2: blank, 3: ## Visuals, 4: blank, 5: caption).
+	assert.match(rSub.stdout, /^line 5: L1\.6 Flowers First: the Visuals caption/m, `expected exact line 5:\n${rSub.stdout}`);
+});
+
+// ---- twin parity (hard fail if marker missing or twins drift) ----
 const TWINS = [
 	['user/kit-tools/audits/visuals.mjs', 'project/.claude/visuals.mjs', 'skeletonJaccard'],
 	['user/skills/release-notes/SKILL.md', 'project/.agents/skills/release-notes/SKILL.md', 'Flowers First'],
 	['user/skills/release-notes/audit.mjs', 'project/.agents/skills/release-notes/audit.mjs', 'FLOWERS_FIRST_GATE_MODE'],
 ];
 for (const [user, proj, marker] of TWINS) {
-	const patched = fs.readFileSync(path.resolve(proj), 'utf8').includes(marker);
-	// why: guards rule:post-merge-check (each Owner-terminal twin stays byte-identical with its user copy once the patch is applied)
-	test(`twin parity: ${proj} matches ${user}`, { skip: patched ? false : 'skipped: needs the owner-terminal patch applied' }, () => {
-		assert.equal(read(proj), read(user), 'twins are byte-identical');
+	// why: guards rule:post-merge-check (each Owner-terminal twin stays byte-identical with its user copy)
+	test(`twin parity: ${proj} matches ${user}`, () => {
+		const projText = read(proj);
+		const userText = read(user);
+		assert.ok(projText.includes(marker), `${proj} is missing expected marker ${marker}`);
+		assert.equal(projText, userText, 'twins are byte-identical');
 	});
 }

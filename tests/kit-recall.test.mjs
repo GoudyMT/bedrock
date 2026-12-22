@@ -3585,3 +3585,161 @@ test('#170 (#166 limit #2): askAllPool probes agy login in KIT_AGY_HOME, not the
   assert.ok(seen.length >= 1, 'the pool preflight probed');
   assert.deepEqual(seen[0], { USERPROFILE: agyHome, HOME: agyHome }, 'the first (pool) probe runs in the arm folder');
 });
+
+// why: catches R2-F1: scrubRecallEnv and readProbeExpiry failing to set AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true when an isolated Google probe has file-backed .gemini auth files
+test('V241-PATCH R2-F1: scrubRecallEnv and readProbeExpiry force file token storage when isolated Google home has .gemini auth files', async () => {
+  const r = await import('../scripts/recall.mjs');
+  const auth = await import('../scripts/recall-auth.mjs');
+  const withAuth = makeTemp('r2f1-with-auth-');
+  fs.mkdirSync(path.join(withAuth, '.gemini'), { recursive: true });
+  fs.writeFileSync(path.join(withAuth, '.gemini', 'oauth_creds.json'), '{}');
+  const withoutAuth = makeTemp('r2f1-no-auth-');
+
+  const envWith = r.scrubRecallEnv({ KIT_AGY_HOME: withAuth }, { provider: 'google' }).env;
+  assert.equal(envWith.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true', 'scrubRecallEnv sets AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true for file-backed KIT_AGY_HOME');
+  const envWithout = r.scrubRecallEnv({ KIT_AGY_HOME: withoutAuth }, { provider: 'google' }).env;
+  assert.equal(envWithout.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined, 'scrubRecallEnv omits AGY_CLI_FORCE_FILE_TOKEN_STORAGE when no .gemini auth files exist');
+
+  let seenEnv = null;
+  const probeOk = auth.readProbeExpiry(withAuth, 'google', {
+    env: {},
+    spawn: (_bin, _args, opts) => { seenEnv = opts.env; return { status: 0, stdout: '', stderr: '' }; },
+  });
+  assert.equal(probeOk.ok, true);
+  assert.equal(seenEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true', 'readProbeExpiry sets AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true for file-backed probeDir');
+
+  let seenNoAuthEnv = null;
+  auth.readProbeExpiry(withoutAuth, 'google', {
+    env: {},
+    spawn: (_bin, _args, opts) => { seenNoAuthEnv = opts.env; return { status: 0, stdout: '', stderr: '' }; },
+  });
+  assert.equal(seenNoAuthEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined, 'readProbeExpiry leaves keychain probes without forced file token storage');
+
+  const linked = makeTemp('r2f1-linked-');
+  fs.symlinkSync(path.join(withAuth, '.gemini'), path.join(linked, '.gemini'), 'junction');
+  const linkedRes = auth.readProbeExpiry(linked, 'google', { env: {}, spawn: () => ({ status: 0, stdout: '', stderr: '' }) });
+  assert.deepEqual([linkedRes.ok, linkedRes.exitCode, linkedRes.hookFault], [false, 2, true], 'readProbeExpiry fails closed on linked .gemini');
+});
+
+// why: catches R2-F2: askAllPool copying .gemini raw (leaking symlinks/hard-links or non-auth files) or failing to seed --no-kit Google slots via seedAgyAuthFiles
+test('V241-PATCH R2-F2: askAllPool excludes .gemini from raw cpSync and seeds kit + --no-kit Google slots via seedAgyAuthFiles', async () => {
+  const r = await import('../scripts/recall.mjs');
+  const probesBase = makeTemp('r2f2-probes-');
+
+  // Kit slot: has kit-install.json, .gemini/oauth_creds.json, and .gemini/non-auth.json.
+  const kitSrc = makeTemp('r2f2-kit-src-');
+  fs.writeFileSync(path.join(kitSrc, 'kit-install.json'), JSON.stringify({ version: '2.4.1', files: {} }));
+  fs.mkdirSync(path.join(kitSrc, '.gemini'), { recursive: true });
+  fs.writeFileSync(path.join(kitSrc, '.gemini', 'oauth_creds.json'), '{"ok":true}');
+  fs.writeFileSync(path.join(kitSrc, '.gemini', 'non-auth.json'), '{"skip":true}');
+
+  const kitSlotSeen = [];
+  await r.askAllPool({
+    qs: [{ n: 1, q: 'q1', key: 'k1' }],
+    projectDir: makeTemp('r2f2-proj-kit-'),
+    provider: 'google',
+    model: 'gemini-4-hydrogen',
+    effort: 'medium',
+    env: { PATH: process.env.PATH ?? '' },
+    concurrency: 1,
+    jitterRangeMs: [0, 0],
+    sourceConfigDir: kitSrc,
+    probesBaseDir: probesBase,
+    agyProbe: ({ env }) => ({ ok: true, exitCode: 0, strikes: 0, authProbeMs: 1, seen: env }),
+    runAsync: async (_bin, _args, opts) => {
+      const slotDir = opts.env.USERPROFILE;
+      kitSlotSeen.push({
+        hasAuth: fs.existsSync(path.join(slotDir, '.gemini', 'oauth_creds.json')),
+        hasNonAuth: fs.existsSync(path.join(slotDir, '.gemini', 'non-auth.json')),
+        forceFile: opts.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+      });
+      return { status: 0, stdout: 'answer', stderr: '' };
+    },
+  });
+  assert.deepEqual(kitSlotSeen, [{ hasAuth: true, hasNonAuth: false, forceFile: 'true' }], 'kit Google slot seeds only verified auth files and excludes raw .gemini');
+
+  // --no-kit slot: still seeded with verified .gemini auth files.
+  const noKitSlotSeen = [];
+  await r.askAllPool({
+    qs: [{ n: 1, q: 'q1', key: 'k1' }],
+    projectDir: makeTemp('r2f2-proj-nokit-'),
+    provider: 'google',
+    model: 'gemini-4-hydrogen',
+    effort: 'medium',
+    noKit: true,
+    env: { PATH: process.env.PATH ?? '' },
+    concurrency: 1,
+    jitterRangeMs: [0, 0],
+    sourceConfigDir: kitSrc,
+    probesBaseDir: probesBase,
+    agyProbe: () => ({ ok: true, exitCode: 0, strikes: 0, authProbeMs: 1 }),
+    runAsync: async (_bin, _args, opts) => {
+      const slotDir = opts.env.USERPROFILE;
+      noKitSlotSeen.push({
+        hasAuth: fs.existsSync(path.join(slotDir, '.gemini', 'oauth_creds.json')),
+        forceFile: opts.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+      });
+      return { status: 0, stdout: 'answer', stderr: '' };
+    },
+  });
+  assert.deepEqual(noKitSlotSeen, [{ hasAuth: true, forceFile: 'true' }], '--no-kit Google slot is also seeded via seedAgyAuthFiles');
+
+  // Hard-linked auth file in sourceConfigDir is refused.
+  const hardSrc = makeTemp('r2f2-hard-src-');
+  fs.mkdirSync(path.join(hardSrc, '.gemini'), { recursive: true });
+  fs.linkSync(path.join(kitSrc, '.gemini', 'oauth_creds.json'), path.join(hardSrc, '.gemini', 'oauth_creds.json'));
+  await assert.rejects(
+    () => r.askAllPool({
+      qs: [{ n: 1, q: 'q1', key: 'k1' }],
+      projectDir: makeTemp('r2f2-proj-hard-'),
+      provider: 'google',
+      model: 'gemini-4-hydrogen',
+      effort: 'medium',
+      noKit: true,
+      env: { PATH: process.env.PATH ?? '' },
+      concurrency: 1,
+      jitterRangeMs: [0, 0],
+      sourceConfigDir: hardSrc,
+      probesBaseDir: probesBase,
+      agyProbe: () => ({ ok: true, exitCode: 0, strikes: 0, authProbeMs: 1 }),
+      runAsync: async () => ({ status: 0, stdout: 'answer', stderr: '' }),
+    }),
+    /hard-linked|refused/i,
+    'askAllPool refuses hard-linked .gemini auth files',
+  );
+});
+
+// why: catches R2-F4: agy-ro-settings.json accepting extra top-level/permissions keys, invalid deny entries, or a linked parent directory
+test('V241-PATCH R2-F4: inspectAgyRoSettings enforces exact key allowlists, deny strings, and lstatSync on parent dir', async () => {
+  const r = await import('../scripts/recall.mjs');
+  const baseDeny = ['command(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'];
+  const write = (doc) => {
+    const dir = makeTemp('r2f4-');
+    const f = path.join(dir, 'agy-ro-settings.json');
+    fs.writeFileSync(f, JSON.stringify(doc));
+    return f;
+  };
+  assert.equal(r.inspectAgyRoSettings(write({ agentMode: '', permissions: { deny: baseDeny } })).ok, true);
+  assert.equal(r.inspectAgyRoSettings(write({ agentMode: '', permissions: { deny: baseDeny, allow: [] } })).ok, true);
+  assert.equal(r.inspectAgyRoSettings(write({ agentMode: '', permissions: { deny: baseDeny }, yolo: true })).ok, false, 'extra top-level key refused');
+  assert.equal(r.inspectAgyRoSettings(write({ agentMode: '', permissions: { deny: baseDeny, defaultMode: 'bypass' } })).ok, false, 'extra permissions key refused');
+  assert.equal(r.inspectAgyRoSettings(write({ agentMode: '', permissions: { deny: [...baseDeny, ''] } })).ok, false, 'empty deny string refused');
+  assert.equal(r.inspectAgyRoSettings(write({ agentMode: '', permissions: { deny: [...baseDeny, 123] } })).ok, false, 'non-string deny entry refused');
+
+  const realDir = makeTemp('r2f4-real-');
+  fs.writeFileSync(path.join(realDir, 'agy-ro-settings.json'), JSON.stringify({ agentMode: '', permissions: { deny: baseDeny } }));
+  const linkParent = path.join(makeTemp('r2f4-link-'), 'linked-dir');
+  fs.symlinkSync(realDir, linkParent, 'junction');
+  const parentLinkRes = r.inspectAgyRoSettings(path.join(linkParent, 'agy-ro-settings.json'));
+  assert.deepEqual([parentLinkRes.ok, parentLinkRes.exitCode, parentLinkRes.hookFault], [false, 2, true], 'symlinked/junctioned parent directory refused');
+});
+
+// why: catches R8-F6: missing recoveryRail shadow gate entry in kit.config.json
+test('V241-PATCH R8-F6: kit.config.json defines recoveryRail in shadow mode with null rollbackLatchPath', () => {
+  const cfg = JSON.parse(fs.readFileSync('kit.config.json', 'utf8'));
+  assert.deepEqual(cfg.recoveryRail, {
+    mode: 'shadow',
+    soakGate: 'shadow-intake-169-recovery-rail',
+    rollbackLatchPath: null,
+  });
+});

@@ -438,3 +438,86 @@ test('#174 user/kit-tools/secret-patterns.mjs is a byte-exact, import-free mirro
 	assert.doesNotMatch(curator, /rollbackLatchPath:\s*['"]/, 'no agent-writable rollback latch');
 	assert.match(curator, /from '\.\/secret-patterns\.mjs'/, 'the curator reads the install-layout mirror');
 });
+
+// why: catches R1-F3: toJSON() or non-plain objects in allowlisted fields smuggling secrets or split secrets past curateCandidate/writeCuratedCard
+test('R1-F3 curateCandidate and writeCuratedCard scan JSON.parse(line) to block toJSON() and stateful-toJSON() smuggling', async () => {
+	const { curateCandidate, writeCuratedCard } = await loadCurator();
+	const key = crypto.randomBytes(32);
+
+	const splitToJson = makeCandidate({
+		id: 'r1f3-split',
+		symPin: {
+			file: 'a.mjs',
+			toJSON() { return { a: AWS.slice(0, 9), b: AWS.slice(9) }; },
+		},
+	});
+	const resSplit = curateCandidate(splitToJson);
+	assert.equal(resSplit.ok, false);
+	assert.match(resSplit.reason, /secret_detected$/);
+
+	// Stateful toJSON() (call 1 benign in validateCardRow, call 2 secret in serializeCardRow):
+	// JSON.parse(line) scan in curateCandidate must reject it with 0 bytes on disk.
+	let calls2 = 0;
+	const stateful2 = makeCandidate({
+		id: 'r1f3-stateful-2',
+		symPin: {
+			file: 'a.mjs',
+			toJSON() {
+				calls2 += 1;
+				return calls2 === 1 ? { file: 'a.mjs', symbol: 'ok' } : { file: 'a.mjs', symbol: AWS };
+			},
+		},
+	});
+	const dir2 = makeDir();
+	const l3Path2 = path.join(dir2, 'curated-cards.jsonl');
+	const w2 = writeCuratedCard({ l3Path: l3Path2, card: stateful2, key, stopAt: dir2 });
+	assert.equal(w2.ok, false);
+	assert.match(w2.reason, /secret_detected$/);
+	assert.equal(fs.existsSync(l3Path2), false, 'stateful toJSON() secret on call 2 must write 0 bytes');
+
+	// Stateful toJSON() (calls 1..2 benign, call 3 secret): because curateCandidate returns the parsed plain object,
+	// writeCuratedCard never invokes toJSON() a third time and never writes the secret.
+	let calls3 = 0;
+	const stateful3 = makeCandidate({
+		id: 'r1f3-stateful-3',
+		symPin: {
+			file: 'a.mjs',
+			toJSON() {
+				calls3 += 1;
+				return calls3 <= 2 ? { file: 'a.mjs', symbol: 'ok' } : { file: 'a.mjs', symbol: AWS };
+			},
+		},
+	});
+	const dir3 = makeDir();
+	const l3Path3 = path.join(dir3, 'curated-cards.jsonl');
+	const w3 = writeCuratedCard({ l3Path: l3Path3, card: stateful3, key, stopAt: dir3 });
+	assert.equal(w3.ok, true);
+	assert.equal(calls3, 2, 'writeCuratedCard must not re-invoke toJSON() after curateCandidate');
+	assert.ok(!fs.readFileSync(l3Path3, 'utf8').includes(AWS), 'secret from third toJSON() call must never reach disk');
+});
+
+// why: catches R1-F8: secrets split across >4 leaves or across an object key and its value bypassing hasCombinedSecret
+test('R1-F8 hasCombinedSecret catches >4-leaf splits and key+value concatenated secrets', async () => {
+	const { hasCombinedSecret, curateCandidate } = await loadCurator();
+
+	// 7-leaf split surrounded by word-char leaves (breaks \b on full join, exceeds old 4-leaf window).
+	const sevenSplit = ['prefixword', 'AKI', 'AIO', 'SFO', 'DNN', '7EX', 'AMP', 'LE', 'suffixword'];
+	assert.equal(hasCombinedSecret(sevenSplit), true, '7-leaf split must be detected');
+
+	const cardMany = makeCandidate({
+		id: 'r1f8-many',
+		tags: ['AKI', 'AIO', 'SFO', 'DNN', '7EX', 'AMP', 'LE'],
+	});
+	const resMany = curateCandidate(cardMany);
+	assert.equal(resMany.ok, false);
+	assert.match(resMany.reason, /secret_detected$/);
+
+	// Key+value split in nested allowlisted object.
+	const cardKv = makeCandidate({
+		id: 'r1f8-kv',
+		symPin: { [AWS.slice(0, 9)]: AWS.slice(9) },
+	});
+	const resKv = curateCandidate(cardKv);
+	assert.equal(resKv.ok, false);
+	assert.match(resKv.reason, /secret_detected$/);
+});

@@ -449,3 +449,129 @@ test('#169 loadShelf fails closed with L2_OVERSIZE when the base-commit L2 blob 
 		(err) => err && err.exitCode === 2 && err.code === 'L2_OVERSIZE',
 	);
 });
+
+// why: catches R7-F1: runNremStage1 ignoring shelfOpts.repoRoot when checking isMemoryKilled
+test('R7-F1 runNremStage1 forwards repoRoot into killOpts when killOpts omits repoRoot/killPath/recordName', async () => {
+	const core = await loadCore();
+	const kill = await import(pathToFileURL(path.resolve('user/kit-tools/memory-kill.mjs')).href);
+	const repo = makeDir();
+	const claudeHome = makeDir();
+	git(repo, 'init', '-q', '-b', 'main');
+	kill.writeKillState({ repoRoot: repo, claudeHome, flag: '--soft', epoch: 1, reason: 'r7-f1-drill' });
+
+	// killOpts only passes claudeHome (no repoRoot/killPath/recordName): must inherit repoRoot and return killed:true
+	// before touching loadShelf (invalid baseSha would throw if loadShelf ran).
+	const res = core.runNremStage1({ repoRoot: repo, baseSha: 'not-a-sha', killOpts: { claudeHome } });
+	assert.equal(res.killed, true);
+	assert.deepEqual(res.queue, []);
+	assert.equal(res.llmSkipped, true);
+
+	// Explicit killPath in killOpts must NOT be overridden by repoRoot.
+	const otherKillPath = path.join(claudeHome, 'other-kill.json');
+	const live = core.runNremStage1({ repoRoot: repo, cards: nremCards(), killOpts: { killPath: otherKillPath, stopAt: claudeHome } });
+	assert.equal(live.killed, false);
+	assert.equal(live.queue.length, 2);
+});
+
+// why: catches R7-F2: loadShelf crashing with ENOTDIR or skipping L3 in a linked git worktree when commonDir is omitted
+test('R7-F2 loadShelf resolves omitted commonDir via checkCommonDir in a linked git worktree', async () => {
+	const core = await loadCore();
+	const contracts = await loadContracts();
+	const parent = makeDir();
+	const mainRepo = path.join(parent, 'main');
+	const wtRepo = path.join(parent, 'wt');
+	fs.mkdirSync(mainRepo, { recursive: true });
+	git(mainRepo, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(mainRepo, 'docs', 'memory'), { recursive: true });
+	const l2Card = makeCard({ id: 'l2-wt', class: 'cls-wt', cue: 'Worktree L2 card' });
+	fs.writeFileSync(path.join(mainRepo, 'docs', 'memory', 'cards.jsonl'), `${JSON.stringify(l2Card)}\n`);
+	git(mainRepo, 'add', '-A');
+	git(mainRepo, 'commit', '-qm', 'seed');
+	const baseSha = git(mainRepo, 'rev-parse', 'HEAD');
+	git(mainRepo, 'worktree', 'add', '-q', '-b', 'wt-branch', wtRepo, 'HEAD');
+
+	// Write a signed L3 card into the main repo's common .git/kit-memory.
+	const key = crypto.randomBytes(32);
+	const memDir = path.join(mainRepo, '.git', 'kit-memory');
+	fs.mkdirSync(memDir, { recursive: true });
+	const l3Card = contracts.signMemoryRow(makeCard({ id: 'l3-wt', class: 'cls-l3', cue: 'Worktree L3 card' }), key, 'k1');
+	fs.writeFileSync(path.join(memDir, 'curated-cards.jsonl'), `${JSON.stringify(l3Card)}\n`);
+
+	// Omit commonDir: must resolve to mainRepo/.git via checkCommonDir, cache L2 there, and load L3.
+	const shelf = core.loadShelf({ repoRoot: wtRepo, baseSha, key });
+	assert.deepEqual(shelf.cards.map((c) => c.id).sort(), ['l2-wt', 'l3-wt']);
+	assert.ok(fs.existsSync(path.join(memDir, `base-shelf.${baseSha}.jsonl`)), 'L2 cache written to main commonDir');
+});
+
+// why: catches R7-F4: git blob exceeding maxBuffer (ENOBUFS) throwing GIT_SHOW_FAULT instead of L1_OVERSIZE / L2_OVERSIZE
+test('R7-F4 loadShelf reports L2_OVERSIZE and L1_OVERSIZE even when base-commit blobs exceed git maxBuffer', async () => {
+	const core = await loadCore();
+
+	// L2 blob > L2_MAX_BYTES + 4096 (~300 KB)
+	const repoL2 = makeDir();
+	git(repoL2, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(repoL2, 'docs', 'memory'), { recursive: true });
+	const l2Rows = [];
+	let l2Bytes = 0;
+	for (let i = 0; l2Bytes <= core.L2_MAX_BYTES + 40000; i += 1) {
+		const line = JSON.stringify(makeCard({ id: `huge-${i}`, class: `cls-${i}`, cue: `Cue ${i}`, note: 'n'.repeat(250) }));
+		l2Rows.push(line);
+		l2Bytes += Buffer.byteLength(line, 'utf8') + 1;
+	}
+	fs.writeFileSync(path.join(repoL2, 'docs', 'memory', 'cards.jsonl'), `${l2Rows.join('\n')}\n`);
+	git(repoL2, 'add', '-A');
+	git(repoL2, 'commit', '-qm', 'huge l2');
+	const shaL2 = git(repoL2, 'rev-parse', 'HEAD');
+	assert.throws(
+		() => core.loadShelf({ repoRoot: repoL2, commonDir: path.join(repoL2, '.git'), baseSha: shaL2, key: null }),
+		(err) => err && err.exitCode === 2 && err.code === 'L2_OVERSIZE',
+	);
+
+	// L1 blob > L1_MAX_BYTES + 4096 (~80 KB)
+	const repoL1 = makeDir();
+	git(repoL1, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(repoL1, 'project', '.claude'), { recursive: true });
+	const l1Rows = [];
+	let l1Bytes = 0;
+	for (let i = 0; l1Bytes <= core.L1_MAX_BYTES + 16000; i += 1) {
+		const line = JSON.stringify(makeCard({ id: `l1big-${i}`, class: `cls-${i}`, cue: `Cue ${i}`, note: 'm'.repeat(250) }));
+		l1Rows.push(line);
+		l1Bytes += Buffer.byteLength(line, 'utf8') + 1;
+	}
+	fs.writeFileSync(path.join(repoL1, 'project', '.claude', 'memory-base.jsonl'), `${l1Rows.join('\n')}\n`);
+	git(repoL1, 'add', '-A');
+	git(repoL1, 'commit', '-qm', 'huge l1');
+	const shaL1 = git(repoL1, 'rev-parse', 'HEAD');
+	assert.throws(
+		() => core.loadShelf({ repoRoot: repoL1, commonDir: path.join(repoL1, '.git'), baseSha: shaL1, key: null }),
+		(err) => err && err.exitCode === 2 && err.code === 'L1_OVERSIZE',
+	);
+});
+
+// why: catches R1-F8: secrets leaking into mem-miss.jsonl via cue, files, kid, or files+cue split
+test('R1-F8 recordMemMiss blocks secrets in cue, files, serialized kid, and files+cue split with 0 bytes on disk', async () => {
+	const core = await loadCore();
+	const aws = ['AKI', 'AIOSFODNN7EXAMPLE'].join('');
+	const key = crypto.randomBytes(32);
+	const cases = [
+		['cue', { sessionId: 's1', files: ['src/a.mjs'], cue: `Use ${aws}` }],
+		['files', { sessionId: 's2', files: [`cfg/${aws}.txt`] }],
+		['serialized kid', { key, kid: aws, sessionId: 's3', files: ['src/a.mjs'] }],
+		['split files+cue', { sessionId: 's4', files: [aws.slice(0, 9)], cue: aws.slice(9) }],
+	];
+	for (const [label, opts] of cases) {
+		const commonDir = makeDir();
+		let caught = null;
+		try {
+			core.recordMemMiss({ commonDir, ...opts });
+		} catch (err) {
+			caught = err;
+		}
+		assert.ok(caught, `${label} must be blocked`);
+		assert.equal(caught.exitCode, 2, label);
+		assert.equal(caught.hookFault, true, label);
+		assert.equal(caught.code, 'MEM_MISS_SECRET_DETECTED', label);
+		assert.ok(!caught.message.includes(aws), `must not echo secret (${label})`);
+		assert.equal(fs.existsSync(path.join(commonDir, 'kit-memory', 'mem-miss.jsonl')), false, `0 B on disk (${label})`);
+	}
+});

@@ -479,3 +479,144 @@ test('U1 Neon R3 CLI: focus|callers|impact|tests|overview and codeMap.mode: "off
 	const offJson = JSON.parse(off.stdout);
 	assert.equal(offJson.disabled, true);
 });
+
+test('Sweep L1 R1-F4: safeStat rejects colons (NTFS ADS) and trailing dot/space SECRET_FILE variants', async () => {
+	const mod = await load();
+	const dir = makeTmpDir('r1f4');
+	writeFiles(dir, {
+		'src/a.mjs': 'export const a = 1;\n',
+		'.env': 'SECRET=1\n',
+	});
+
+	for (const ads of ['.env::$DATA', 'src/a.mjs::$DATA', 'foo:bar']) {
+		const r = mod.safeStat(dir, ads);
+		assert.equal(r.ok, false, `expected ${ads} to be rejected`);
+		assert.equal(r.code, 'INVALID_PATH', `expected INVALID_PATH for ${ads}, got ${r.code}`);
+	}
+
+	for (const sec of ['.env.', '.env ', '.env . ', 'id_rsa.', 'id_rsa ', 'secrets /config.mjs', 'secrets./config.mjs', 'cert.pem.', 'cert.key ']) {
+		const r = mod.safeStat(dir, sec);
+		assert.equal(r.ok, false, `expected ${sec} to be rejected`);
+		assert.equal(r.code, 'SECRET_PATH', `expected SECRET_PATH for ${sec}, got ${r.code}`);
+	}
+});
+
+test('Sweep L1 R1-F5: symlink/junction ancestor of commonDir and hard-linked packPath are refused', async () => {
+	const mod = await load();
+	const dir = makeTmpDir('r1f5');
+	const headSha = initGitRepo(dir, {
+		'src/a.mjs': 'export function a() { return 1; }\n',
+	});
+
+	// 1. Hard-linked packPath (nlink !== 1) is refused on both read and write
+	const cold = mod.buildCodeMap(dir);
+	assert.equal(cold.ok, true);
+	const absCommon = path.resolve(dir, git(dir, ['rev-parse', '--git-common-dir']));
+	const packPath = path.join(absCommon, 'kit-code-map', `map.${headSha.slice(0, 8)}.json`);
+	const hardCopy = path.join(absCommon, 'kit-code-map', 'hardlink-pack.json');
+	fs.linkSync(packPath, hardCopy);
+	const afterHardLink = mod.buildCodeMap(dir);
+	assert.equal(afterHardLink.ok, true);
+	assert.equal(afterHardLink.cache.refused, true, 'hard-linked packPath must be refused');
+	fs.rmSync(hardCopy, { force: true });
+
+	// 2. Repo accessed through a symlinked/junctioned ancestor directory refuses cache & index writes
+	const linkRoot = path.join(makeTmpDir('r1f5-link'), 'repo-link');
+	fs.symlinkSync(dir, linkRoot, process.platform === 'win32' ? 'junction' : 'dir');
+	fs.rmSync(path.join(absCommon, 'kit-code-map'), { recursive: true, force: true });
+	const viaLink = mod.buildCodeMap(linkRoot);
+	assert.equal(viaLink.ok, true);
+	assert.equal(viaLink.cache.refused, true, 'symlinked commonDir ancestor must refuse cache');
+	assert.equal(fs.existsSync(path.join(absCommon, 'kit-code-map')), false, 'must not create cache dir through symlinked ancestor');
+});
+
+test('Sweep L1 R6-F1: staged rename (git mv) and staged new file (git add) are reflected in live map', async () => {
+	const mod = await load();
+	const dir = makeTmpDir('r6f1');
+	initGitRepo(dir, {
+		'src/old.mjs': 'export function legacy() { return 1; }\n',
+		'src/app.mjs': 'import { legacy } from "./old.mjs";\nexport function run() { return legacy(); }\n',
+	});
+	// Warm cache first
+	assert.equal(mod.buildCodeMap(dir).ok, true);
+
+	// Stage rename src/old.mjs -> src/renamed.mjs and stage a brand new file src/added.mjs
+	git(dir, ['mv', 'src/old.mjs', 'src/renamed.mjs']);
+	fs.writeFileSync(path.join(dir, 'src', 'added.mjs'), 'import { legacy } from "./renamed.mjs";\nexport function useRenamed() { return legacy(); }\n', 'utf8');
+	git(dir, ['add', 'src/added.mjs']);
+
+	const map = mod.buildCodeMap(dir);
+	assert.equal(map.ok, true);
+	assert.equal(map.files['src/old.mjs'], undefined, 'renamed-away HEAD file must not remain in live map');
+	assert.ok(map.files['src/renamed.mjs'], 'renamed destination must be in live map');
+	assert.ok(map.files['src/added.mjs'], 'staged new file must be in live map');
+	const callers = mod.queryCallers(map, 'src/renamed.mjs#legacy');
+	assert.equal(callers.ok, true);
+	assert.ok(callers.callers.some((c) => c.file === 'src/added.mjs' && c.line === 2), 'staged new file must resolve callers to renamed file');
+});
+
+test('Sweep L1 R6-F2: codeMap.mode: "off" at repo root disables buildCodeMap from subdirectory', async () => {
+	const mod = await load();
+	const dir = makeTmpDir('r6f2');
+	initGitRepo(dir, {
+		'kit.config.json': JSON.stringify({ codeMap: { mode: 'off' } }),
+		'src/a.mjs': 'export function a() { return 1; }\n',
+	});
+	const res = mod.buildCodeMap(path.join(dir, 'src'));
+	assert.equal(res.ok, true);
+	assert.equal(res.disabled, true);
+});
+
+test('Sweep L1 R6-F3: clean HEAD files with CRLF on disk do not thrash cache', async () => {
+	const mod = await load();
+	const dir = makeTmpDir('r6f3');
+	initGitRepo(dir, {
+		'src/a.mjs': 'export function a() {\n  return 1;\n}\n',
+	});
+	// Simulate CRLF checkout on disk while git status considers file clean (core.autocrlf=true)
+	git(dir, ['config', 'core.autocrlf', 'true']);
+	fs.writeFileSync(path.join(dir, 'src', 'a.mjs'), 'export function a() {\r\n  return 1;\r\n}\r\n', 'utf8');
+
+	const cold = mod.buildCodeMap(dir);
+	assert.equal(cold.ok, true);
+	const warm = mod.buildCodeMap(dir);
+	assert.equal(warm.ok, true);
+	assert.equal(warm.cache.hit, true);
+	assert.equal(warm.cache.parsedCount, 0, 'CRLF clean file must not cause cache thrash');
+});
+
+test('Sweep L1 R6-F4: tokenize handles \\\\\\r\\n line continuation in strings and templates', async () => {
+	const mod = await load();
+	const src = [
+		'const s = "hello\\\r\nworld";',
+		'const t = `foo\\\r\nbar`;',
+		'export function after() { return s + t; }',
+	].join('\r\n');
+	const tokens = mod.tokenize(src);
+	const strTok = tokens.find((tk) => tk.type === 'str');
+	assert.ok(strTok && strTok.value === 'helloworld', `expected joined string, got ${JSON.stringify(strTok)}`);
+	const fnTok = tokens.find((tk) => tk.type === 'id' && tk.value === 'after');
+	assert.ok(fnTok && fnTok.line === 5, `expected function after on line 5, got ${JSON.stringify(fnTok)}`);
+});
+
+test('Sweep L1 R6-F5: named ESM import does not record a false ref caller on the import line', async () => {
+	const mod = await load();
+	const dir = makeTmpDir('r6f5');
+	writeFiles(dir, {
+		'src/a.mjs': 'export function greet() { return "hi"; }\nexport function unused() { return 0; }\n',
+		'src/b.mjs': [
+			'import { greet, unused } from "./a.mjs";',
+			'export function run() {',
+			'  return greet();',
+			'}',
+		].join('\n'),
+	});
+	const map = mod.buildCodeMap(dir, { useCache: false });
+	const greetCallers = mod.queryCallers(map, 'src/a.mjs#greet');
+	assert.equal(greetCallers.ok, true);
+	assert.deepEqual(greetCallers.callers.map((c) => `${c.file}:${c.line}:${c.kind}`), ['src/b.mjs:3:call']);
+
+	const unusedCallers = mod.queryCallers(map, 'src/a.mjs#unused');
+	assert.equal(unusedCallers.ok, true);
+	assert.deepEqual(unusedCallers.callers, [], 'unused named import must have zero callers');
+});

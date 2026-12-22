@@ -2114,14 +2114,12 @@ test('R2-F1 R2-F7 pre-push hooks unset BASE_SHA, pass explicit base to verify --
 });
 
 // why: catches pre-push failing to enforce off-rail recovery receipt in enforce mode or passing tampered receipt
-test('pre-push integrates off-rail recovery-rail check-push once Owner-TTY hook patch is applied', async (t) => {
+test('pre-push integrates off-rail recovery-rail check-push once Owner-TTY hook patch is applied', async () => {
 	assert.equal(fs.existsSync(path.resolve('user/kit-tools/recovery-rail.mjs')), true, 'user/kit-tools/recovery-rail.mjs must exist');
 	const hookText = fs.readFileSync(path.resolve('.githooks/pre-push'), 'utf8');
 	const projHookText = fs.readFileSync(path.resolve('project/.githooks/pre-push'), 'utf8');
-	if (!hookText.includes('recovery-rail.mjs') || !projHookText.includes('recovery-rail.mjs')) {
-		t.skip('Owner-TTY u7-owner-terminal.patch not yet applied to pre-push hooks');
-		return;
-	}
+	assert.match(hookText, /recovery-rail\.mjs/, '.githooks/pre-push must integrate recovery-rail.mjs');
+	assert.match(projHookText, /recovery-rail\.mjs/, 'project/.githooks/pre-push must integrate recovery-rail.mjs');
 	const { g, commitAll } = await import('./kit-helpers.mjs');
 	const rail = await import(new URL('../user/kit-tools/recovery-rail.mjs', import.meta.url).href);
 	const crypto = await import('node:crypto');
@@ -2172,16 +2170,25 @@ test('pre-push integrates off-rail recovery-rail check-push once Owner-TTY hook 
 	for (const k of ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH', 'BASE_SHA']) delete env[k];
 	const refLine = `refs/heads/feat/rail-hook ${headSha} refs/heads/feat/rail-hook ${'0'.repeat(40)}\n`;
 
-	// Mark worktree off-rail without receipt -> blocked in enforce mode.
+	// Mark worktree off-rail without receipt -> blocked in enforce mode with explicit stderr message.
 	fs.writeFileSync(path.join(repo, '.git', 'kit-off-rail.json'), JSON.stringify({ reason: 'sweep', at: new Date().toISOString() }) + '\n');
 	const blocked = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: refLine, env, timeout: 60000 });
 	assert.notEqual(blocked.status, 0, `off-rail push without receipt must block: ${blocked.stdout}${blocked.stderr}`);
+	assert.match(blocked.stderr, /recovery-rail|recovery receipt/i, `blocked stderr must name recovery receipt: ${blocked.stderr}`);
 
-	// Mint valid receipt -> push succeeds.
-	const minted = rail.mintRecoveryReceipt({ repoRoot: repo, baseRef: mainSha, remoteRef: 'refs/heads/feat/rail-hook', claudeHome: home, skipStatic: true });
+	// Mint valid receipt (using branch name 'main' to verify R8-F2 SHA parity against 40-hex parity_base) -> push succeeds.
+	const minted = rail.mintRecoveryReceipt({ repoRoot: repo, baseRef: 'main', remoteRef: 'refs/heads/feat/rail-hook', claudeHome: home, skipStatic: true });
 	assert.equal(minted.ok, true);
 	const passed = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: refLine, env, timeout: 60000 });
 	assert.equal(passed.status, 0, `off-rail push with valid receipt must pass: ${passed.stdout}${passed.stderr}`);
+
+	// Tampered receipt HMAC -> blocked fail-closed (exit 2) with recovery receipt error on stderr.
+	const receiptFile = rail.receiptPathFor(repo);
+	const tamperedDoc = { ...JSON.parse(fs.readFileSync(receiptFile, 'utf8')), hmac: '0'.repeat(64) };
+	fs.writeFileSync(receiptFile, JSON.stringify(tamperedDoc) + '\n', 'utf8');
+	const tampered = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: refLine, env, timeout: 60000 });
+	assert.equal(tampered.status, 2, `tampered receipt must fail closed with exit 2: ${tampered.stdout}${tampered.stderr}`);
+	assert.match(tampered.stderr, /HMAC|recovery receipt/i, `tampered stderr must report receipt fault: ${tampered.stderr}`);
 });
 
 // why: catches verify.mjs --ci-parity omitting test-check-static delta parity on a newly added broken test
@@ -2210,4 +2217,17 @@ test('verify.mjs --delta-parity catches a broken new test file via test-check --
 	const parsed = JSON.parse(res.stdout);
 	const tcRow = parsed.checks.find((c) => c.id === 'test-check-static');
 	assert.ok(tcRow && tcRow.status === 'fail', `test-check-static must fail: ${JSON.stringify(parsed.checks)}`);
+
+	// Passing control: fixing the test file to use ./harness.mjs and a valid // why: line passes --delta-parity with 0-exec.
+	fs.writeFileSync(
+		path.join(dir, 'tests', 'broken.test.mjs'),
+		`import { test } from './harness.mjs';\nimport fs from 'node:fs';\n// why: catches broken delta static parity check missing why line\ntest('good', () => { fs.writeFileSync(${JSON.stringify(marker)}, 'ran'); });\n`,
+	);
+	commitAll(dir, 'test: fix broken test');
+	const resPass = spawnSync(process.execPath, [path.resolve('scripts/verify.mjs'), '--delta-parity', baseSha, '--json'], { cwd: dir, encoding: 'utf8', windowsHide: true });
+	assert.equal(fs.existsSync(marker), false, '--delta-parity passing control must still never execute tests');
+	assert.equal(resPass.status, 0, `expected delta-parity pass on fixed test: ${resPass.stdout}${resPass.stderr}`);
+	const parsedPass = JSON.parse(resPass.stdout);
+	const tcPass = parsedPass.checks.find((c) => c.id === 'test-check-static');
+	assert.ok(tcPass && tcPass.status === 'pass', `test-check-static must pass on clean test: ${JSON.stringify(parsedPass.checks)}`);
 });

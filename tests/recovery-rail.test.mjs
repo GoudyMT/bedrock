@@ -106,9 +106,33 @@ test('recovery-rail mints and strictly verifies HMAC-signed per-worktree receipt
 	assert.equal(doc.skippedOwners, 1, '3 owner tests minus top-2 must record skippedOwners=1');
 	assert.equal(Array.isArray(doc.top2) && doc.top2.length, 2, 'top2 must cap at 2 suites');
 
-	// Valid receipt verifies cleanly.
+	// Valid receipt verifies cleanly (including R8-F2 ref-vs-SHA parity when minted with 'main' and checked with 40-hex baseSha).
 	const ok = rail.readAndVerifyRecoveryReceipt(root, { baseRef: baseSha, remoteRef: 'refs/heads/feat/rail-test', claudeHome: home });
 	assert.equal(ok.ok, true, `valid receipt must verify: ${JSON.stringify(ok)}`);
+	const mintedByRef = rail.mintRecoveryReceipt({
+		repoRoot: root,
+		baseRef: 'main',
+		remoteRef: 'refs/heads/feat/rail-test',
+		claudeHome: home,
+		skipStatic: true,
+	});
+	assert.equal(mintedByRef.ok, true);
+	const okRefVsSha = rail.readAndVerifyRecoveryReceipt(root, { baseRef: baseSha, remoteRef: 'refs/heads/feat/rail-test', claudeHome: home });
+	assert.equal(okRefVsSha.ok, true, `receipt minted with 'main' must verify against 40-hex baseSha: ${JSON.stringify(okRefVsSha)}`);
+
+	// R3-F3: mintRecoveryReceipt rejects resolvedBase === headSha (empty base delta).
+	const emptyDelta = rail.mintRecoveryReceipt({
+		repoRoot: root,
+		baseRef: headSha,
+		remoteRef: 'refs/heads/feat/rail-test',
+		claudeHome: home,
+		skipStatic: true,
+	});
+	assert.equal(emptyDelta.ok, false);
+	assert.equal(emptyDelta.code, 'EMPTY_BASE_DELTA');
+
+	// Restore original receipt for tamper/contract checks.
+	fs.writeFileSync(receiptFile, raw, 'utf8');
 
 	// Tampered HMAC is rejected fail-closed.
 	const badHmac = { ...doc, hmac: '0'.repeat(64) };
@@ -123,17 +147,22 @@ test('recovery-rail mints and strictly verifies HMAC-signed per-worktree receipt
 	const resExpired = rail.readAndVerifyRecoveryReceipt(root, { baseRef: baseSha, remoteRef: 'refs/heads/feat/rail-test', claudeHome: home });
 	assert.equal(resExpired.ok, false);
 
-	// Oversize (> 1536 B) is rejected fail-closed.
-	fs.writeFileSync(receiptFile, JSON.stringify({ ...doc, pad: 'x'.repeat(1600) }) + '\n', 'utf8');
+	// Re-signed oversize (> 1536 B) is rejected fail-closed on size cap (not HMAC).
+	const contracts = await import(new URL('../user/kit-tools/contracts.mjs', import.meta.url).href);
+	const bigSigned = contracts.signMemoryRow({ ...doc, pad: 'x'.repeat(1600) }, key, 'k1');
+	fs.writeFileSync(receiptFile, JSON.stringify(bigSigned) + '\n', 'utf8');
 	const resBig = rail.readAndVerifyRecoveryReceipt(root, { baseRef: baseSha, remoteRef: 'refs/heads/feat/rail-test', claudeHome: home });
 	assert.equal(resBig.ok, false);
 	assert.equal(resBig.hookFault, true);
+	assert.match(resBig.errors.join(' '), /exceeds|1536/i);
 
-	// Non-ASCII is rejected fail-closed.
-	fs.writeFileSync(receiptFile, JSON.stringify({ ...doc, remoteRef: 'refs/heads/caf\u00e9' }) + '\n', 'utf8');
+	// Re-signed non-ASCII is rejected fail-closed on ASCII check (not HMAC).
+	const nonAsciiSigned = rail.signRecoveryReceipt({ ...doc, remoteRef: 'refs/heads/caf\u00e9' }, key);
+	fs.writeFileSync(receiptFile, JSON.stringify(nonAsciiSigned) + '\n', 'utf8');
 	const resNonAscii = rail.readAndVerifyRecoveryReceipt(root, { baseRef: baseSha, remoteRef: 'refs/heads/feat/rail-test', claudeHome: home });
 	assert.equal(resNonAscii.ok, false);
 	assert.equal(resNonAscii.hookFault, true);
+	assert.match(resNonAscii.errors.join(' '), /non-ASCII|ASCII/i);
 
 	// Hardlink (nlink > 1) is rejected fail-closed.
 	fs.writeFileSync(receiptFile, raw, 'utf8');
@@ -374,6 +403,35 @@ test('recovery-rail enforces composite-keyed HMAC lead-keys and owner-only rail-
 	});
 	assert.equal(ownerSet.ok, true);
 	assert.equal(rail.isRailKilled({ repoRoot: root, claudeHome: home, key }).killed, true);
+	// Post-kill env bypasses (KIT_RAIL_OFF / KIT_CLAUDE_HOME / CLAUDE_CONFIG_DIR) have zero effect.
+	const savedPostKill = process.env.KIT_RAIL_OFF;
+	process.env.KIT_RAIL_OFF = '0';
+	try {
+		assert.equal(rail.isRailKilled({ repoRoot: root, claudeHome: home, key }).killed, true, 'post-kill env var must never un-kill recovery rail');
+	} finally {
+		if (savedPostKill === undefined) delete process.env.KIT_RAIL_OFF;
+		else process.env.KIT_RAIL_OFF = savedPostKill;
+	}
+	// R3-F1: outside NODE_TEST_CONTEXT, installed recovery-rail.mjs pins claudeHome to its parent dir and ignores attacker KIT_CLAUDE_HOME.
+	const installedToolsDir = path.join(home, 'kit-tools');
+	fs.mkdirSync(installedToolsDir, { recursive: true });
+	for (const f of ['recovery-rail.mjs', 'contracts.mjs', 'model-table.mjs', 'memory-core.mjs', 'memory-curator.mjs', 'memory-kill.mjs', 'code-map.mjs', 'build-key.mjs', 'safe-spawn.cjs', 'secret-patterns.mjs', 'm4a-pyramid.mjs', 'kit-temp.cjs']) {
+		if (fs.existsSync(path.join(REPO, 'user', 'kit-tools', f))) {
+			fs.copyFileSync(path.join(REPO, 'user', 'kit-tools', f), path.join(installedToolsDir, f));
+		}
+	}
+	const attackerHome = fs.realpathSync.native(kitTemp.makeTemp('rail-attacker-home-'));
+	makeKey(attackerHome, root);
+	const childEnv = { ...process.env, KIT_CLAUDE_HOME: attackerHome, CLAUDE_CONFIG_DIR: attackerHome };
+	delete childEnv.NODE_TEST_CONTEXT;
+	const envBypassCheck = spawnSync(process.execPath, [path.join(installedToolsDir, 'recovery-rail.mjs'), 'mint', '--repo', root, '--base', 'main', '--json'], {
+		cwd: root,
+		env: childEnv,
+		encoding: 'utf8',
+		windowsHide: true,
+	});
+	assert.notEqual(envBypassCheck.status, 0, `pinned installed recovery-rail must ignore attacker KIT_CLAUDE_HOME and stay killed: ${envBypassCheck.stdout}${envBypassCheck.stderr}`);
+	assert.match(`${envBypassCheck.stdout}${envBypassCheck.stderr}`, /RAIL_KILLED|killed/i);
 	// Fail-closed if kill file exists and signing key is missing.
 	assert.throws(() => rail.isRailKilled({ repoRoot: null, claudeHome: home, key: null, killPath: ownerSet.path }), /MISSING_SIGNING_KEY|signing key/i);
 
@@ -426,15 +484,25 @@ test('edit-fence blocks kit-memory nested paths, lead-keys, rail-kill, and close
 		assert.equal(bldEdit.status, 2, `Builder Edit must be blocked for ${fp}: ${bldEdit.stderr}`);
 	}
 
-	// Lead Bash redirect into kit-memory/scratch/*.jsonl or rail-kill must also be blocked (exit 2)
+	// Lead Bash redirect AND dynamic/obfuscated shell writes into fenced telemetry/memory/rail files must be blocked (exit 2)
 	for (const cmd of [
 		'echo x > .git/kit-memory/scratch/s1.jsonl',
 		'echo x > .git/kit-memory/lead-keys.json',
 		'echo x > .git/kit-memory/rail-kill',
+		'F=.git/kit-memory/rail-kill; echo x > "$F"',
+		'node -e "require(\'fs\').writeFileSync(\'.git/kit-memory/\' + \'lead-keys.json\', \'{}\')"',
 	]) {
 		const leadBash = runFence({ tool_name: 'Bash', cwd: root, tool_input: { command: cmd } });
-		assert.equal(leadBash.status, 2, `Lead Bash redirect must be blocked for ${cmd}: ${leadBash.stderr}`);
+		assert.equal(leadBash.status, 2, `Lead Bash must be blocked for ${cmd}: ${leadBash.stderr}`);
 	}
+
+	// Allow controls: Lead Edit on normal repo file, Lead Bash writing a normal file, and Lead Bash read-only inspect must pass (exit 0).
+	const leadNormalEdit = runFence({ tool_name: 'Edit', cwd: root, tool_input: { file_path: path.join(root, 'src', 'core.mjs'), old_string: 'x + 2', new_string: 'x + 3' } });
+	assert.equal(leadNormalEdit.status, 0, `Lead Edit on normal file must be allowed: ${leadNormalEdit.stderr}`);
+	const leadNormalBash = runFence({ tool_name: 'Bash', cwd: root, tool_input: { command: 'echo ok > notes.txt' } });
+	assert.equal(leadNormalBash.status, 0, `Lead Bash normal write must be allowed: ${leadNormalBash.stderr}`);
+	const leadReadOnly = runFence({ tool_name: 'Bash', cwd: root, tool_input: { command: 'cat .git/kit-events.jsonl' } });
+	assert.equal(leadReadOnly.status, 0, `Lead Bash read-only command must be allowed: ${leadReadOnly.stderr}`);
 });
 
 // why: catches test-scope breaking Top-2 --test-name-pattern receipt parity or blocking test-check --static-only
@@ -483,6 +551,36 @@ test('test-scope enforces Top-2 --test-name-pattern receipt parity and allows 0-
 	const threeSuites = askScope('node --test --test-name-pattern="core" tests/core-a.test.mjs tests/core-b.test.mjs tests/core-c.test.mjs');
 	assert.ok(threeSuites && threeSuites.hookSpecificOutput?.permissionDecision === 'deny', '3 suites must stay denied');
 
+	// R3-F3 negative tests for loadRecoveryTop2: wrong worktreeSlot, wrong patchSha, over-max TTL, future issuedAt, and rail-kill must DENY.
+	const receiptFile = rail.receiptPathFor(root);
+	const validRaw = fs.readFileSync(receiptFile, 'utf8');
+	const validDoc = JSON.parse(validRaw);
+	const keyBuf = fs.readFileSync(path.join(home, 'kit-guard', fs.readdirSync(path.join(home, 'kit-guard'))[0], 'red-run.key'));
+	const top2Cmd = `node --test --test-name-pattern="core" ${s1} ${s2}`;
+
+	// Wrong worktreeSlot (re-signed)
+	fs.writeFileSync(receiptFile, JSON.stringify(rail.signRecoveryReceipt({ ...validDoc, worktreeSlot: 'other-wt-000000000000' }, keyBuf)) + '\n', 'utf8');
+	assert.ok(askScope(top2Cmd)?.hookSpecificOutput?.permissionDecision === 'deny', 'wrong worktreeSlot must be denied');
+
+	// Wrong patchSha (re-signed)
+	fs.writeFileSync(receiptFile, JSON.stringify(rail.signRecoveryReceipt({ ...validDoc, patchSha: 'a'.repeat(64) }, keyBuf)) + '\n', 'utf8');
+	assert.ok(askScope(top2Cmd)?.hookSpecificOutput?.permissionDecision === 'deny', 'wrong patchSha must be denied');
+
+	// TTL exceeding RECEIPT_MAX_TTL_MS (re-signed)
+	fs.writeFileSync(receiptFile, JSON.stringify(rail.signRecoveryReceipt({ ...validDoc, expiresAt: new Date(Date.now() + rail.RECEIPT_MAX_TTL_MS + 600000).toISOString() }, keyBuf)) + '\n', 'utf8');
+	assert.ok(askScope(top2Cmd)?.hookSpecificOutput?.permissionDecision === 'deny', 'over-max TTL must be denied');
+
+	// Future issuedAt (re-signed)
+	fs.writeFileSync(receiptFile, JSON.stringify(rail.signRecoveryReceipt({ ...validDoc, issuedAt: new Date(Date.now() + 600000).toISOString() }, keyBuf)) + '\n', 'utf8');
+	assert.ok(askScope(top2Cmd)?.hookSpecificOutput?.permissionDecision === 'deny', 'future issuedAt must be denied');
+
+	// Active rail-kill denies even a valid receipt
+	fs.writeFileSync(receiptFile, validRaw, 'utf8');
+	const killRes = rail.setRailKill({ mode: 'hard', reason: 'scope deny test', repoRoot: root, claudeHome: home, key: keyBuf, env: {}, isTTY: true });
+	assert.equal(killRes.ok, true);
+	assert.ok(askScope(top2Cmd)?.hookSpecificOutput?.permissionDecision === 'deny', 'active rail-kill must deny Top-2 receipt');
+	rail.setRailKill({ mode: 'off', reason: 'cleanup', repoRoot: root, claudeHome: home, key: keyBuf, env: {}, isTTY: true });
+
 	// 0-exec test-check --static-only is ALLOWED; non-static test-check stays DENIED.
 	assert.equal(askScope('node scripts/test-check.mjs HEAD~1 --static-only --strict'), null, '--static-only test-check must be allowed');
 	const fullTc = askScope('node scripts/test-check.mjs HEAD~1');
@@ -509,7 +607,19 @@ test('verify.mjs delta parity runs test-check --static-only, build-record, and p
 	assert.ok(vBadJson.checks.some((c) => c.id === 'build-record'), 'delta parity must include build-record');
 	assert.ok(vBadJson.checks.some((c) => c.id === 'pr-body-audit' && c.status === 'fail'), 'delta parity must fail pr-body-audit on bad PR body');
 
-	// 3) ci-install-check.mjs landed list and OTHER_GUARD parity for edit-fence.cjs, test-scope.cjs, recovery-rail.mjs.
+	// 3) Behavioral install check: kit.mjs install user --unreleased lands recovery-rail.mjs, edit-fence.cjs, test-scope.cjs
+	//    and ci-install-check.mjs exports GUARD_MATRIX and tracks OTHER_GUARD parity.
+	const installHome = fs.realpathSync.native(kitTemp.makeTemp('rail-install-home-'));
+	const inst = spawnSync(process.execPath, [path.join(REPO, 'scripts', 'kit.mjs'), 'install', 'user', '--unreleased'], {
+		cwd: REPO,
+		encoding: 'utf8',
+		env: { ...process.env, KIT_CLAUDE_HOME: installHome, CLAUDE_CONFIG_DIR: installHome, CLAUDE_CODE_REMOTE: '' },
+		windowsHide: true,
+	});
+	assert.equal(inst.status, 0, `kit install user must exit 0: ${inst.stdout}${inst.stderr}`);
+	for (const rel of ['kit-tools/recovery-rail.mjs', 'kit-hooks/edit-fence.cjs', 'kit-hooks/test-scope.cjs']) {
+		assert.equal(fs.existsSync(path.join(installHome, ...rel.split('/'))), true, `install user must land ${rel}`);
+	}
 	const ciSrc = fs.readFileSync(CI_INSTALL_CHECK, 'utf8');
 	assert.ok(ciSrc.includes("'kit-tools/recovery-rail.mjs'"), 'ci-install-check.mjs must check kit-tools/recovery-rail.mjs as landed');
 	assert.ok(ciSrc.includes("'kit-hooks/edit-fence.cjs'"), 'ci-install-check.mjs must check kit-hooks/edit-fence.cjs as landed');
@@ -577,4 +687,29 @@ test('checkPushRecoveryRail binds every non-delete pushed ref to receipt headSha
 	});
 	assert.equal(multiBad.ok, false);
 	assert.equal(multiBad.exitCode, 1);
+
+	// R8-F4 / R3-F5: corrupt kit-off-rail.json / kit-hook-snag.json / kit-fix-rounds.jsonl fail closed (exitCode 2, hookFault true).
+	const offRailFile = path.join(root, '.git', 'kit-off-rail.json');
+	fs.writeFileSync(offRailFile, '{corrupt-json', 'utf8');
+	const badOffRail = rail.checkPushRecoveryRail({ repoRoot: root, baseRef: baseSha, claudeHome: home, key });
+	assert.equal(badOffRail.ok, false);
+	assert.equal(badOffRail.exitCode, 2);
+	assert.equal(badOffRail.hookFault, true);
+	fs.unlinkSync(offRailFile);
+
+	const snagFile = path.join(root, '.git', 'kit-hook-snag.json');
+	fs.writeFileSync(snagFile, '{corrupt-snag', 'utf8');
+	const badSnag = rail.checkPushRecoveryRail({ repoRoot: root, baseRef: baseSha, claudeHome: home, key });
+	assert.equal(badSnag.ok, false);
+	assert.equal(badSnag.exitCode, 2);
+	assert.equal(badSnag.hookFault, true);
+	fs.unlinkSync(snagFile);
+
+	const roundsFile = path.join(root, '.git', 'kit-fix-rounds.jsonl');
+	fs.writeFileSync(roundsFile, '{"round":1}\n{corrupt-round\n', 'utf8');
+	const badRounds = rail.checkPushRecoveryRail({ repoRoot: root, baseRef: baseSha, claudeHome: home, key });
+	assert.equal(badRounds.ok, false);
+	assert.equal(badRounds.exitCode, 2);
+	assert.equal(badRounds.hookFault, true);
+	fs.unlinkSync(roundsFile);
 });

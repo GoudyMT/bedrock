@@ -1089,3 +1089,34 @@ test('U5 #166 formatAgyLoginHint drops PowerShell fallback and session/slot fold
 	assert.equal(unauthWithProbe.error.includes('arms-deadbeef'), false, 'slot folder is not printed');
 	assert.doesNotMatch(unauthWithProbe.error, /[{}]|powershell|pwsh|\$env:/i);
 });
+
+// why: catches R2-F6: isolated Google arm env leaking host XDG_*/APPDATA or HOMEDRIVE/HOMEPATH outside configDir
+test('V241-PATCH R2-F6: recallArmEnvForProvider redirects XDG_*/APPDATA inside configDir and scrubs HOMEDRIVE/HOMEPATH for Google', async () => {
+	const m = await import(new URL('../scripts/recall-arms.mjs', import.meta.url).href);
+	const cfgDir = kitTemp.makeTemp('r2f6-google-cfg-');
+	const hostEnv = {
+		USERPROFILE: 'C:\\Users\\real',
+		HOME: 'C:\\Users\\real',
+		HOMEDRIVE: 'C:',
+		homepath: '\\Users\\real',
+		XDG_CONFIG_HOME: '/host/.config',
+		XDG_DATA_HOME: '/host/.local/share',
+		XDG_CACHE_HOME: '/host/.cache',
+		APPDATA: 'C:\\Users\\real\\AppData\\Roaming',
+	};
+	const iso = m.recallArmEnvForProvider('google', hostEnv, { configDir: cfgDir });
+	assert.equal(iso.env.USERPROFILE, cfgDir);
+	assert.equal(iso.env.HOME, cfgDir);
+	assert.equal(iso.env.XDG_CONFIG_HOME, path.join(cfgDir, '.config'));
+	assert.equal(iso.env.XDG_DATA_HOME, path.join(cfgDir, '.local', 'share'));
+	assert.equal(iso.env.XDG_CACHE_HOME, path.join(cfgDir, '.cache'));
+	assert.equal(iso.env.APPDATA, path.join(cfgDir, 'AppData', 'Roaming'));
+	assert.equal(iso.env.HOMEDRIVE, undefined, 'HOMEDRIVE scrubbed');
+	assert.equal(iso.env.HOMEPATH, undefined, 'HOMEPATH scrubbed');
+	assert.equal(iso.env.homepath, undefined, 'lowercase homepath scrubbed');
+
+	// Non-Google arms keep HOMEDRIVE/HOMEPATH/APPDATA untouched.
+	const ant = m.recallArmEnvForProvider('anthropic', hostEnv, { configDir: cfgDir });
+	assert.equal(ant.env.HOMEDRIVE, 'C:');
+	assert.equal(ant.env.APPDATA, hostEnv.APPDATA);
+});

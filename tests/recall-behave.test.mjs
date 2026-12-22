@@ -872,3 +872,90 @@ test('#171 C2: all four holdQuotaHead catch sites are guarded by !noKit and pass
 	assert.match(body, /isNoKitControl === true/);
 	assert.doesNotMatch(body.replaceAll('isNoKitControl', ''), /control/i, 'no label-string match on "control" in holdQuotaHead');
 });
+
+// why: catches R2-F1: runScenario and runScenarioAsync failing to set AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true when isolated Google agyHome has file-backed .gemini auth files
+test('V241-PATCH R2-F1: runScenario and runScenarioAsync set AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true for file-backed Google agyHome', async () => {
+	const b = await import(U5_BEHAVE_URL);
+	const withAuth = makeTemp('r2f1-behave-auth-');
+	fs.mkdirSync(path.join(withAuth, '.gemini'), { recursive: true });
+	fs.writeFileSync(path.join(withAuth, '.gemini', 'oauth_creds.json'), '{}');
+	const withoutAuth = makeTemp('r2f1-behave-noauth-');
+	const s = { id: 'r2f1', prompt: 'p', checks: [] };
+
+	let syncProbeEnv = null;
+	let syncRunEnv = null;
+	b.runScenario({
+		s,
+		dir: makeTemp('r2f1-dir-sync-'),
+		home: withAuth,
+		provider: 'google',
+		env: {},
+		agyProbe: ({ env }) => { syncProbeEnv = env; return { ok: true }; },
+		run: (_bin, _args, opts) => { syncRunEnv = opts.env; return { status: 0, stdout: JSON.stringify({ event: 'result', result: { response: 'ok' } }) + '\n', stderr: '' }; },
+	});
+	assert.equal(syncProbeEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true');
+	assert.equal(syncRunEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true');
+
+	let asyncProbeEnv = null;
+	let asyncRunEnv = null;
+	await b.runScenarioAsync({
+		s,
+		dir: makeTemp('r2f1-dir-async-'),
+		home: withAuth,
+		provider: 'google',
+		env: {},
+		agyProbe: ({ env }) => { asyncProbeEnv = env; return { ok: true }; },
+		runAsync: async (_bin, _args, opts) => { asyncRunEnv = opts.env; return { status: 0, stdout: JSON.stringify({ event: 'result', result: { response: 'ok' } }) + '\n', stderr: '' }; },
+	});
+	assert.equal(asyncProbeEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true');
+	assert.equal(asyncRunEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true');
+
+	let noAuthEnv = null;
+	await b.runScenarioAsync({
+		s,
+		dir: makeTemp('r2f1-dir-noauth-'),
+		home: withoutAuth,
+		provider: 'google',
+		env: {},
+		agyProbe: ({ env }) => { noAuthEnv = env; return { ok: true }; },
+		runAsync: async () => ({ status: 0, stdout: JSON.stringify({ event: 'result', result: { response: 'ok' } }) + '\n', stderr: '' }),
+	});
+	assert.equal(noAuthEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined, 'keychain probe does not force file token storage');
+});
+
+// why: catches R4-F1: --no-kit allowlisted ~/.claude reads still marking scenarios FAIL in result grading or regrade missing { home: os.homedir() }
+test('V241-PATCH R4-F1: effectiveOutsideReads filters --no-kit allowlisted reads and main() wires it in both live and regrade branches', async () => {
+	const b = await import(U5_BEHAVE_URL);
+	const { osHome, claude } = i171Home();
+	const okRead = path.join(claude, 'skills', 'pre-pr-sweep', 'SKILL.md');
+	const badRead = path.join(osHome, '.ssh', 'id_rsa');
+	assert.deepEqual(b.effectiveOutsideReads([okRead], { noKit: true, osHome }), [], 'noKit filters allowlisted ~/.claude read');
+	assert.deepEqual(b.effectiveOutsideReads([okRead, badRead], { noKit: true, osHome }), [badRead], 'noKit keeps non-allowlisted outside read');
+	assert.deepEqual(b.effectiveOutsideReads([okRead], { noKit: false, osHome }), [okRead], 'kit arm keeps all outside reads');
+
+	const src = fs.readFileSync(path.resolve('scripts', 'recall-behave.mjs'), 'utf8');
+	assert.match(src, /outsideReads\(ev,\s*\[path\.join\(os\.homedir\(\),\s*'kit-probes'\),\s*home,\s*os\.tmpdir\(\)\s*\+\s*'\/',\s*path\.join\(os\.tmpdir\(\),\s*'kit-scratch-'\)\],\s*\{\s*home:\s*os\.homedir\(\)\s*\}\)/, 'regrade branch passes { home: os.homedir() }');
+	const filterCalls = [...src.matchAll(/effectiveOutsideReads\(/g)];
+	assert.ok(filterCalls.length >= 3, 'effectiveOutsideReads defined and called in both regrade and live grading branches');
+});
+
+// why: catches R2-F5: Glob pattern escaping via input.path anchor or wildcard-prefixed '..' segments (e.g. */../../secret)
+test('V241-PATCH R2-F5: outsideReads resolves Glob pattern relative to input.path and flags wildcard-prefixed .. segments', async () => {
+	const b = await import(U5_BEHAVE_URL);
+	const roots = ['C:/p/x'];
+	// Glob with input.path at root while cwd is deeper: ../secret/* escapes C:/p/x.
+	const relToPath = { calls: [{ name: 'Glob', input: { path: 'C:/p/x', pattern: '../secret/*' } }] };
+	assert.ok(b.outsideReads(relToPath, roots, { cwd: 'C:/p/x/sub/deep' }).length === 1, 'Glob pattern resolves relative to input.path, not deeper cwd');
+	// Same when cwd is empty (regrade): still resolves relative to input.path.
+	assert.ok(b.outsideReads(relToPath, roots, { cwd: '' }).length === 1, 'Glob pattern resolves relative to input.path even without cwd');
+	// Wildcard-prefixed '..' segments are flagged unconditionally.
+	for (const pat of ['*/../../secret.txt', '**/../etc/passwd', 'src/*/../escape.txt']) {
+		const ev = { calls: [{ name: 'Glob', input: { path: 'C:/p/x', pattern: pat } }] };
+		assert.ok(b.outsideReads(ev, roots, { cwd: 'C:/p/x' }).length >= 1, `wildcard-prefixed '..' flagged: ${pat}`);
+	}
+	// Normal globs inside root remain allowed.
+	for (const pat of ['src/**/*.mjs', '*.mjs', 'a/b/*.json']) {
+		const ev = { calls: [{ name: 'Glob', input: { path: 'C:/p/x', pattern: pat } }] };
+		assert.deepEqual(b.outsideReads(ev, roots, { cwd: 'C:/p/x' }), [], `normal glob allowed: ${pat}`);
+	}
+});

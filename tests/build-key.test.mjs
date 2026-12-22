@@ -171,3 +171,30 @@ test('U2 #162 build-key.mjs resolveBuildKey gives one key to a branch and to its
 	assert.doesNotMatch(src, /KIT_BUILD_KEY/, 'build-key.mjs knows no KIT_BUILD_KEY');
 	assert.doesNotMatch(src, /process\.env/, 'build-key.mjs reads no environment');
 });
+
+// why: Sweep L1 R1-F6 & R1-F7: refuses symlink/junction on common or any ancestor, and routes git through safeSpawn.gitRead
+test('Sweep L1 R1-F6/R1-F7: build-key.mjs refuses symlinked common/ancestors and routes gitIn through safeSpawn.gitRead', async () => {
+	const mod = await load();
+	const { dir, common } = mainRepo();
+	const linkBase = kitTemp.makeTemp('bk-anc-');
+	const linkedRepo = path.join(linkBase, 'repo-link');
+	fs.symlinkSync(dir, linkedRepo, process.platform === 'win32' ? 'junction' : 'dir');
+	const commonViaAncestorLink = path.join(linkedRepo, '.git');
+
+	const rAnc = mod.readSharedBuilds(commonViaAncestorLink);
+	assert.equal(rAnc.ok, false, 'readSharedBuilds must refuse symlinked ancestor');
+	assert.equal(rAnc.reason, 'link');
+	assert.equal(mod.updateSharedBuild(commonViaAncestorLink, 'feat-a', (e) => { e.openedAt = '2026-01-01T00:00:00.000Z'; }), null, 'updateSharedBuild must refuse symlinked ancestor');
+
+	const linkedCommon = path.join(linkBase, 'common-link');
+	fs.symlinkSync(common, linkedCommon, process.platform === 'win32' ? 'junction' : 'dir');
+	const rDir = mod.readSharedBuilds(linkedCommon);
+	assert.equal(rDir.ok, false, 'readSharedBuilds must refuse symlinked common dir');
+	assert.equal(rDir.reason, 'link');
+	assert.equal(mod.updateSharedBuild(linkedCommon, 'feat-a', (e) => { e.openedAt = '2026-01-01T00:00:00.000Z'; }), null, 'updateSharedBuild must refuse symlinked common dir');
+
+	// R1-F7: gitIn routes through safeSpawn.gitRead (no direct spawnSync)
+	const src = fs.readFileSync(FILE, 'utf8');
+	assert.match(src, /safeSpawn\.gitRead\(/, 'build-key.mjs must route gitIn through safeSpawn.gitRead');
+	assert.doesNotMatch(src, /\bspawnSync\b/, 'build-key.mjs must not call raw spawnSync');
+});
