@@ -203,7 +203,7 @@ test('V235 U1 kit.config.json recallAgy config and appendAgyCutoverShadowRow enf
 	const cfg = JSON.parse(fs.readFileSync(path.join(KIT, 'kit.config.json'), 'utf8'));
 	assert.ok(cfg.recallAgy && typeof cfg.recallAgy === 'object', 'kit.config.json must define recallAgy');
 	assert.equal(cfg.recallAgy.cliBin, 'agy');
-	assert.deepEqual(cfg.recallAgy.roFlags, ['--mode', 'plan', '--sandbox']);
+	assert.deepEqual(cfg.recallAgy.roFlags, ['--sandbox', '--settings', 'scripts/agy-ro-settings.json']);
 	assert.equal(cfg.recallAgy.soakGate, 'shadow-intake-151-agy-cutover');
 	assert.equal(cfg.recallAgy.rollbackLatchPath, null);
 
