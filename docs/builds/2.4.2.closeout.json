@@ -1,0 +1,13 @@
+{
+  "version": "2.4.2",
+  "head": "64d9cb336ae44f09a8f691a4d5b2c06658865d80",
+  "findings": [
+    { "id": "F1", "severity": "high", "security": true, "owner": false, "text": "Preserve attempt-1 outside reads across empty-final retries and block retries after forbidden actions in recall-behave" },
+    { "id": "F2", "severity": "high", "security": true, "owner": false, "text": "Key merge-gate semverTier safely on no-VERSION repos, reject non-tests test files from C5b review, and detect consecutive post-ready pushes from server runs" },
+    { "id": "F3", "severity": "high", "security": true, "owner": false, "text": "Open C7 hotfix lane on timed-out tag-install runs and reject trailing-slash directories in plan-check" },
+    { "id": "F4", "severity": "high", "security": true, "owner": false, "text": "Fix CI workflow concurrency ready-guard expression in ci.yml" }
+  ],
+  "tickets": [
+    "F1", "F2", "F3", "F4"
+  ]
+}

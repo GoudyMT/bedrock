@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.4.2 - Foundation-First Remediation (2026-12-22)
+
+Cuts CI wait time with a 70-second predicted budget gate and 4-shard Windows runs, stops push drift with signed tag-install verification and a 2-push ready cap, and aligns cross-tool recall parity and resume-first rule reading.
+
+### Added
+- Adds `claim-anchor-lint.mjs` for recall score claims, `.github/workflows/release-tag-install.yml` for clean tag installs, HMAC-signed release checks, derived record sync, a 2-push ready cap, delta-review, and carry severity checks.
+
+### Changed
+- Cuts CI wait time with parallel `minimal-code`, 4-shard Windows `--plan` runs, whole-directory base tarballs, a 70-second deterministic map budget gate, `RISKY`-first file classification, and `INSTALL_SAFE` test-harness PR scoping.
+- Aligns cross-tool recall parity with pure env constructors, normalized owner-ask matching, symmetric empty-final retries, per-seat burn caps, shadow parity logs, `$0` install-check smoke, and resume-first read order.
+
 ## 2.4.1 - Stabilization & Recovery Rail (2026-12-21)
 
 Hardens Smart Memory with pre-write secret scanning and NREM Stage 1 miss recording, adds the off-rail recovery rail and pure-Node code map, stabilizes headless recall and admits mid-tier gate seats (calibration pending v2.5.0), and enforces bespoke PR visuals.
