@@ -6,7 +6,7 @@
   "brand": "Bedrock",
   "area": "Stabilization & Recovery Rail: pure-Node code map, memory secret scanning and NREM Stage 1, headless recall stability, off-rail recovery rail, and bespoke PR visuals",
   "title": "fix: harden memory, recall, recovery rail, and release audits",
-  "headline": "Hardens Smart Memory with pre-write secret scanning and NREM Stage 1 miss recording, adds the off-rail recovery rail and pure-Node code map, stabilizes headless recall with calibrated mid-tier seats, and enforces bespoke PR visuals.",
+  "headline": "Hardens Smart Memory with pre-write secret scanning and NREM Stage 1 miss recording, adds the off-rail recovery rail and pure-Node code map, stabilizes headless recall and admits mid-tier gate seats (calibration pending v2.5.0), and enforces bespoke PR visuals.",
   "alignment": "Delivers all 12 locked v2.4.1 stabilization and recovery-rail items with zero new dependencies, pure-Node execution, fail-closed security boundaries, and verified multi-family sweep hardening.",
   "cardFormat": "dual",
   "valueCard": true,
@@ -45,10 +45,10 @@
       },
       {
         "title": "Headless Recall Stability and Bespoke PR Clarity",
-        "what": "Adds isolated Google probe login, read-only settings for headless recall, calibrated mid-tier gate seats, isolated breaker crash pruning, bespoke SVG visual checks, and fast CRLF audit trimming.",
-        "why": "Headless recall needed clean calibrated mid-tier seats and crash-safe quota accounting, while PR visuals needed real bespoke diagrams instead of repeated templates.",
+        "what": "Adds isolated Google probe login, read-only settings for headless recall, admits mid-tier gate seats (calibration pending v2.5.0), isolated breaker crash pruning, bespoke SVG visual checks, and fast CRLF audit trimming.",
+        "why": "Headless recall needed mid-tier gate seats (calibration pending v2.5.0) and crash-safe quota accounting, while PR visuals needed real bespoke diagrams instead of repeated templates.",
         "before": "Google probes lacked an isolated login helper and strict read-only contract, breaker pruning could miscount dirty runs, and PR audits used quadratic trailing-space matching without bespoke visual checks.",
-        "after": "Recall runs cleanly on calibrated mid-tier seats behind read-only settings and isolated breaker markers, and PR audits enforce unique bespoke visuals with linear CRLF trimming.",
+        "after": "Recall admits mid-tier gate seats (calibration pending v2.5.0) behind read-only settings and isolated breaker markers, and PR audits enforce unique bespoke visuals with linear CRLF trimming.",
         "impact": "Makes release verification faster and lower-cost without lowering the accuracy bar, while keeping PR reviews clear and visual.",
         "itemIds": [
           "headless-recall-and-breaker-isolation",
@@ -58,7 +58,7 @@
     ],
     "metrics": [
       {
-        "name": "Calibrated mid-tier recall seats",
+        "name": "Admitted mid-tier recall seats (calibration pending v2.5.0)",
         "before": 0,
         "after": 2,
         "unit": "seats",
@@ -89,7 +89,7 @@
       {
         "alt": "Chart: Headless recall seats and Smart Memory hardening",
         "src": "https://github.com/GoudyMT/bedrock/raw/bdab3791820bd9ed8dbbdaeba317cba623d7a0a0/docs/visuals/v2.4.1-recall-and-memory.svg",
-        "look": "Shows calibrated mid-tier recall seats behind read-only settings alongside NREM Stage 1 miss recording."
+        "look": "Shows admitted mid-tier gate seats (calibration pending v2.5.0) behind read-only settings alongside NREM Stage 1 miss recording."
       }
     ]
   },
@@ -214,11 +214,11 @@
       "reach": "projects",
       "rollback": true,
       "humanCheck": true,
-      "text": "Stabilizes headless recall with `recall-auth.mjs --login`, read-only `agy-ro-settings.json`, calibrated mid-tier gate seats, isolated breaker soak accounting, and `O(n)` CRLF trailing-space trimming in PR audits.",
+      "text": "Stabilizes headless recall with `recall-auth.mjs --login`, read-only `agy-ro-settings.json`, admits mid-tier gate seats (calibration pending v2.5.0), isolated breaker soak accounting, and `O(n)` CRLF trailing-space trimming in PR audits.",
       "evidence": "scripts/recall-arms.mjs, scripts/recall-auth.mjs, scripts/agy-ro-settings.json, scripts/recall.mjs, scripts/recall-behave.mjs, kit.config.json, user/kit-tools/audits/pr-body-audit.mjs",
-      "where": "Headless recall login, read-only settings, calibrated mid-tier seats, breaker isolation, and PR audit CRLF trim",
+      "where": "Headless recall login, read-only settings, admitted mid-tier gate seats (calibration pending v2.5.0), breaker isolation, and PR audit CRLF trim",
       "before": "Google recall probes lacked an isolated login helper and strict read-only settings file, breaker crash pruning could race locks, and PR audit trailing-space trim was quadratic",
-      "after": "Recall probes authenticate cleanly into isolated homes with strict read-only settings, calibrated mid-tier seats, lock-free dirty breaker markers, and O(n) CRLF trim",
+      "after": "Recall probes authenticate cleanly into isolated homes with strict read-only settings, admits mid-tier gate seats (calibration pending v2.5.0), lock-free dirty breaker markers, and O(n) CRLF trim",
       "tests": [
         "tests/recall-arms.test.mjs::three load samples with CPU over 40% or GPU at 50% or more hold the run, exit 3, naming the reading",
         "tests/recall-arms.test.mjs::under the line, the candidate and release arms start side by side, each with its own config folder",
@@ -278,7 +278,7 @@
       "why": "Collects live soak evidence without risking false blocks before owner-reviewed graduation."
     },
     {
-      "decision": "Admit two calibrated mid-tier recall gate seats under kit.config.json",
+      "decision": "Admit two mid-tier recall gate seats under kit.config.json (calibration pending v2.5.0)",
       "why": "Cuts release recall verification cost and latency while keeping the K198 accuracy floor unchanged."
     }
   ],
@@ -296,14 +296,14 @@
   },
   "release": {
     "brand": "Bedrock",
-    "headline": "Bedrock v2.4.1 adds pre-write memory secret scanning, an off-rail recovery rail, a pure-Node code map, and calibrated mid-tier recall seats.",
+    "headline": "Bedrock v2.4.1 adds pre-write memory secret scanning, an off-rail recovery rail, a pure-Node code map, and admits mid-tier gate seats (calibration pending v2.5.0).",
     "items": [
       "Scans memory proposals for secrets before writing to disk and records memory misses for structured review.",
       "Adds a pure-Node symbol code map, shared worktree build boards, and signed off-rail recovery receipts.",
-      "Stabilizes headless recall on calibrated mid-tier seats behind read-only settings and enforces bespoke PR visuals."
+      "Stabilizes headless recall, admits mid-tier gate seats (calibration pending v2.5.0) behind read-only settings, and enforces bespoke PR visuals."
     ],
     "safety": "Zero new dependencies, pure Node, fail-closed security boundaries, and all 5 sweep hardening lanes verified.",
-    "visualCaption": "Two bespoke views: the v2.4.1 stabilization workflow and calibrated recall with memory hardening."
+    "visualCaption": "Two bespoke views: the v2.4.1 stabilization workflow and headless recall with memory hardening."
   },
   "sweep": {
     "tier": "Fix (security-sensitive, public-text)",
