@@ -233,7 +233,7 @@ function changedInDelta(root, base) {
  * Fast 0-exec delta static parity checks (#169): test-check --static-only, rule-map, build-record (when VERSION or
  * docs/builds/*.json changes in delta), and pr-body-audit (when --pr-body is passed or a *.pr-body.md changes).
  */
-export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle = null } = {}) {
+export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle = null, noExec = false } = {}) {
 	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^KIT_|^NODE_TEST_CONTEXT$|^GIT_(DIR|WORK_TREE|INDEX_FILE)$/.test(k))), KIT_MAP_OFF: '1', KIT_CHECK_ROOT: root, KIT_RECORD_ROOT: root };
 	const node = (args, extra) => spawnSync(process.execPath, args, { cwd: root, env: { ...env, ...extra }, encoding: 'utf8', timeout: 120000, maxBuffer: MAX_BUFFER, windowsHide: true });
 	const results = [];
@@ -310,10 +310,11 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 
 	// Push #3 parity: ci.yml's unit-check backstop (base copy when it has ci-unit-check, else the PR's own) runs over
 	// BASE..HEAD and is observe-only there (a nonzero exit is echoed, the job passes), so it is never a 'fail' here either.
+	// Skipped under --delta-parity (noExec: true) which must never execute tests.
 	const ucRel = 'user/kit-tools/unit-check.mjs';
 	const ucCands = [baseDir && path.join(baseDir, ucRel), path.join(root, ucRel), path.join(SELF_ROOT, ucRel)].filter((p) => p && fs.existsSync(p));
 	const ucScript = ucCands.find((p) => { try { return fs.readFileSync(p, 'utf8').includes('ci-unit-check'); } catch { return false; } }) || ucCands[0] || null;
-	if (!ucScript) {
+	if (noExec || !ucScript) {
 		results.push({ id: 'unit-check', status: 'skip', output: '' });
 	} else {
 		const ran = node([ucScript, `${base}..HEAD`, '--repo', root, '--mode', 'ci-unit-check']);
@@ -430,12 +431,12 @@ function deltaParity(root, given, asJson, opts = {}) {
 		const dir = fs.realpathSync.native(kitTemp.makeTemp('kit-delta-parity-'));
 		try {
 			unpackBase(root, base, dir, ['scripts', 'project', 'user']);
-			results = deltaParityChecks(root, dir, base, opts);
+			results = deltaParityChecks(root, dir, base, { ...opts, noExec: true });
 		} finally {
 			kitTemp.removeTemp(dir);
 		}
 	} else {
-		results = deltaParityChecks(root, null, base, opts);
+		results = deltaParityChecks(root, null, base, { ...opts, noExec: true });
 	}
 	const failed = results.filter((r) => r.status === 'fail');
 	if (asJson) console.log(JSON.stringify({ ok: failed.length === 0, base, checks: results }));

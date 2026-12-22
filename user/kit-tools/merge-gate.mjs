@@ -795,6 +795,7 @@ export function bindKey(git, rev, baseRef) {
 	let semverTier = 'unknown';
 	if (now && was) semverTier = now[0] !== was[0] ? 'major' : now[1] !== was[1] ? 'minor' : now[2] !== was[2] ? 'patch' : 'none';
 	else if (nowR.state === 'absent' && wasR.state === 'absent') semverTier = 'none';
+	else if (now && wasR.state === 'absent') semverTier = now[0] > 0 ? 'major' : now[1] > 0 ? 'minor' : 'patch';
 	const tree = git('ls-tree', '-r', '-z', rev);
 	let codeTreeSha = '';
 	if (tree.status === 0) {
