@@ -3,9 +3,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { hasSymlinkAncestor, readRedRunKey, signMemoryRow, validateMemoryOutcomeRow, verifyMemoryRow } from './contracts.mjs';
+import { checkCommonDir, hasSymlinkAncestor, readRedRunKey, signMemoryRow, validateMemoryOutcomeRow, verifyMemoryRow } from './contracts.mjs';
 import { lexSymbols } from './m4a-pyramid.mjs';
 import { isMemoryKilled } from './memory-kill.mjs';
+import { SECRET_VALUE } from './secret-patterns.mjs';
 import safeSpawn from './safe-spawn.cjs';
 
 export const CARD_MAX_BYTES = 768;
@@ -224,6 +225,15 @@ function stripInvisibleText(text) {
 	return String(text ?? '').replace(INVISIBLE_RE, '').normalize('NFKC').replace(INVISIBLE_RE, '');
 }
 
+function findSecretShape(text, fieldName = 'text') {
+	if (typeof text !== 'string' || text === '') return null;
+	const cleaned = stripInvisibleText(text);
+	for (const [, re] of SECRET_VALUE) {
+		if (re.test(cleaned)) return `${fieldName}_secret_detected`;
+	}
+	return null;
+}
+
 // First card field holding an instruction-override payload, or null when the card reads as a normal rule.
 function hostileFieldOf(card) {
 	for (const field of ['cue', 'do', 'note']) {
@@ -236,15 +246,21 @@ function hostileFieldOf(card) {
 // Read-only git through safe-spawn (node's own folder, no repo-named programs) with replace refs off, so a
 // refs/replace/<sha> object in a PR cannot swap the base-branch blob git would otherwise serve. The option form
 // is used because safe-spawn drops every GIT_* variable except a short allowlist, GIT_NO_REPLACE_OBJECTS included.
-function gitReadBase(repoRoot, args, label) {
+function gitReadBase(repoRoot, args, label, { maxBuffer = L2_MAX_BYTES + 4096, oversizeCode = null, oversizeMsg = null } = {}) {
 	let r;
 	try {
 		r = safeSpawn.gitRead(repoRoot, ['--no-replace-objects', ...args], {
 			encoding: 'utf8',
-			maxBuffer: L2_MAX_BYTES + 4096,
+			maxBuffer,
 		});
-	} catch {
+	} catch (err) {
+		if (oversizeCode && err && err.code === 'ENOBUFS') {
+			throw new MemorySecurityError(oversizeMsg || `git output exceeded size cap for ${label}`, oversizeCode);
+		}
 		throw new MemorySecurityError(`git failed for ${label}`, 'GIT_SHOW_FAULT');
+	}
+	if (oversizeCode && r.error && r.error.code === 'ENOBUFS') {
+		throw new MemorySecurityError(oversizeMsg || `git output exceeded size cap for ${label}`, oversizeCode);
 	}
 	if (r.error || r.status === null) {
 		throw new MemorySecurityError(`git failed or exceeded size cap for ${label}`, 'GIT_SHOW_FAULT');
@@ -252,11 +268,27 @@ function gitReadBase(repoRoot, args, label) {
 	return r;
 }
 
-function readGitBlob(repoRoot, baseSha, relPath) {
+function readGitBlob(repoRoot, baseSha, relPath, { maxBytes = L2_MAX_BYTES, oversizeCode = 'L2_OVERSIZE', oversizeMsg = null } = {}) {
 	if (!SHA40.test(String(baseSha || ''))) {
 		throw new MemorySecurityError(`invalid baseSha: ${baseSha}`, 'INVALID_BASE_SHA');
 	}
-	const r = gitReadBase(repoRoot, ['show', `${baseSha}:${relPath}`], `show ${relPath}`);
+	const sz = gitReadBase(repoRoot, ['cat-file', '-s', `${baseSha}:${relPath}`], `cat-file -s ${relPath}`);
+	if (sz.status !== 0) {
+		const errText = String(sz.stderr || '');
+		if (GIT_MISSING_RE.test(errText)) {
+			return '';
+		}
+		throw new MemorySecurityError(`git cat-file error for ${relPath}: ${errText.trim()}`, 'GIT_SHOW_FAULT');
+	}
+	const blobBytes = Number.parseInt(String(sz.stdout || '').trim(), 10);
+	if (Number.isFinite(blobBytes) && blobBytes > maxBytes) {
+		throw new MemorySecurityError(oversizeMsg || `${relPath} exceeds ${maxBytes} bytes (${blobBytes})`, oversizeCode);
+	}
+	const r = gitReadBase(repoRoot, ['show', `${baseSha}:${relPath}`], `show ${relPath}`, {
+		maxBuffer: maxBytes + 4096,
+		oversizeCode,
+		oversizeMsg,
+	});
 	if (r.status !== 0) {
 		const errText = String(r.stderr || '');
 		if (GIT_MISSING_RE.test(errText)) {
@@ -347,7 +379,13 @@ export function loadShelf({
 	l3Path = null,
 } = {}) {
 	const root = path.resolve(repoRoot || process.cwd());
-	const common = commonDir ? path.resolve(commonDir) : path.join(root, '.git');
+	let common;
+	if (commonDir) {
+		common = path.resolve(commonDir);
+	} else {
+		const checked = checkCommonDir(root);
+		common = checked.ok && checked.commonDir ? path.resolve(checked.commonDir) : path.join(root, '.git');
+	}
 	const memDir = path.join(common, 'kit-memory');
 	const pL2 = l2Path ? path.resolve(l2Path) : path.join(root, 'docs', 'memory', 'cards.jsonl');
 	const pL3 = l3Path ? path.resolve(l3Path) : path.join(memDir, 'curated-cards.jsonl');
@@ -363,7 +401,11 @@ export function loadShelf({
 	let l1Raw = null;
 	if (hasBase) {
 		for (const rel of L1_REL_PATHS) {
-			const blob = readGitBlob(root, baseSha, rel);
+			const blob = readGitBlob(root, baseSha, rel, {
+				maxBytes: L1_MAX_BYTES,
+				oversizeCode: 'L1_OVERSIZE',
+				oversizeMsg: 'L1 base-branch memory-base.jsonl exceeds 64 KB',
+			});
 			if (blob === '') continue;
 			if (Buffer.byteLength(blob, 'utf8') > L1_MAX_BYTES) {
 				throw new MemorySecurityError('L1 base-branch memory-base.jsonl exceeds 64 KB', 'L1_OVERSIZE');
@@ -403,7 +445,11 @@ export function loadShelf({
 			if (expectedBlobId !== null && gitBlobIdOfText(cached) === expectedBlobId) l2Raw = cached;
 		}
 		if (l2Raw === null) {
-			const blob = readGitBlob(root, baseSha, L2_REL_PATH);
+			const blob = readGitBlob(root, baseSha, L2_REL_PATH, {
+				maxBytes: L2_MAX_BYTES,
+				oversizeCode: 'L2_OVERSIZE',
+				oversizeMsg: 'L2 base-branch cards.jsonl exceeds 256 KB',
+			});
 			// #169 cliff: the base-branch cards.jsonl is one file held to L2_MAX_BYTES (256 KB). At the seed's average of about
 			// 354 bytes a card, 739 cards fit and the 740th does not, so the shelf stops loading at once, with this error, and
 			// never loads a truncated L2. Sharding past the cliff is a later build (memory-shards.mjs holds the index only).
@@ -623,13 +669,19 @@ export function recordMemMiss({ commonDir, key, sessionId, files = [], cue, stag
 	if (hasSymlinkAncestor(dir, absCommon)) {
 		throw new MemorySecurityError(`kit-memory traverses symlink/junction: ${dir}`, 'SYMLINK_REJECTED');
 	}
-	fs.mkdirSync(dir, { recursive: true });
-	const logPath = path.join(dir, 'mem-miss.jsonl');
-	assertSafeRegularFile(logPath, { maxBytes: L2_MAX_BYTES * 4, stopAt: absCommon });
+	const rawFiles = Array.isArray(files) ? files : [];
+	if (typeof cue === 'string' && findSecretShape(cue, 'cue')) {
+		throw new MemorySecurityError('mem:miss failed credential scan: secret_detected', 'MEM_MISS_SECRET_DETECTED');
+	}
+	for (const f of rawFiles) {
+		if (typeof f === 'string' && findSecretShape(f, 'files')) {
+			throw new MemorySecurityError('mem:miss failed credential scan: secret_detected', 'MEM_MISS_SECRET_DETECTED');
+		}
+	}
 	const cleanAscii = (v, maxLen) => String(v || '').replace(/[^\x20-\x7e]/g, '').trim().slice(0, maxLen);
 	const safeSession = cleanAscii(sessionId, 64) || 'unknown';
 	const safeStage = cleanAscii(stage, 32) || 'cli';
-	const safeFiles = files.slice(0, 4).map((f) => cleanAscii(normRel(f), 48)).filter(Boolean);
+	const safeFiles = rawFiles.slice(0, 4).map((f) => cleanAscii(normRel(f), 48)).filter(Boolean);
 	const at = new Date().toISOString();
 	const buildRow = (rowCue) => {
 		const baseRow = {
@@ -654,7 +706,18 @@ export function recordMemMiss({ commonDir, key, sessionId, files = [], cue, stag
 	if (!check.ok) {
 		throw new MemorySecurityError(`invalid mem:miss row: ${check.errors.join('; ')}`, 'INVALID_MEM_MISS');
 	}
-	fs.appendFileSync(logPath, `${JSON.stringify(row)}\n`, { encoding: 'utf8', mode: 0o600 });
+	const line = JSON.stringify(row);
+	const combinedParts = [...safeFiles, ...(safeCue ? [safeCue] : [])];
+	if (
+		findSecretShape(line, 'serialized')
+		|| (combinedParts.length > 1 && (findSecretShape(combinedParts.join(''), 'combined') || findSecretShape(combinedParts.join(' '), 'combined')))
+	) {
+		throw new MemorySecurityError('mem:miss failed credential scan: secret_detected', 'MEM_MISS_SECRET_DETECTED');
+	}
+	fs.mkdirSync(dir, { recursive: true });
+	const logPath = path.join(dir, 'mem-miss.jsonl');
+	assertSafeRegularFile(logPath, { maxBytes: L2_MAX_BYTES * 4, stopAt: absCommon });
+	fs.appendFileSync(logPath, `${line}\n`, { encoding: 'utf8', mode: 0o600 });
 	return { ok: true, patched: false, logPath, row };
 }
 
@@ -717,7 +780,11 @@ export function pairCrossClassCards(cards, { maxPairs = NREM_MAX_PAIRS } = {}) {
  *     { ok, killed, queue, llmCalls: 0, costUsd: 0, llmSkipped } where llmSkipped is true when nothing is queued
  */
 export function runNremStage1({ cards = null, killOpts = {}, maxPairs = NREM_MAX_PAIRS, ...shelfOpts } = {}) {
-	if (isMemoryKilled(killOpts)) {
+	const resolvedKillOpts = killOpts && typeof killOpts === 'object' ? { ...killOpts } : {};
+	if (!resolvedKillOpts.repoRoot && !resolvedKillOpts.killPath && !resolvedKillOpts.recordName && shelfOpts.repoRoot) {
+		resolvedKillOpts.repoRoot = shelfOpts.repoRoot;
+	}
+	if (isMemoryKilled(resolvedKillOpts)) {
 		return { ok: true, killed: true, queue: [], llmCalls: 0, costUsd: 0, llmSkipped: true };
 	}
 	const list = Array.isArray(cards) ? cards : loadShelf(shelfOpts).cards;

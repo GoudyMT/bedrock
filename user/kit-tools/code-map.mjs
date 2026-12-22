@@ -73,17 +73,21 @@ export function safeStat(rootDir, relPath) {
 	if (relPath.startsWith('/') || /^[A-Za-z]:/.test(relPath)) {
 		return { ok: false, code: 'TRAVERSAL', reason: 'absolute path rejected' };
 	}
+	if (relPath.includes(':')) {
+		return { ok: false, code: 'INVALID_PATH', reason: 'colon rejected (NTFS ADS)' };
+	}
 	const rawParts = relPath.split('/').filter((p) => p !== '' && p !== '.');
 	if (rawParts.length === 0) {
 		return { ok: false, code: 'INVALID_PATH', reason: 'empty normalized path' };
 	}
 	for (const part of rawParts) {
-		if (part === '..') {
+		if (part === '..' || part.replace(/ +$/, '') === '..') {
 			return { ok: false, code: 'TRAVERSAL', reason: 'parent traversal rejected' };
 		}
 	}
 	const norm = rawParts.join('/');
-	if (SECRET_FILE.test(norm)) {
+	const strippedNorm = rawParts.map((p) => p.replace(/[. ]+$/, '')).join('/');
+	if (SECRET_FILE.test(norm) || SECRET_FILE.test(strippedNorm)) {
 		return { ok: false, code: 'SECRET_PATH', reason: `secret path refused: ${norm}` };
 	}
 	const absRoot = path.resolve(rootDir);
@@ -188,9 +192,15 @@ export function tokenize(src) {
 			if (ch === '\\') {
 				if (i + 1 < n) {
 					const nx = src[i + 1];
-					if (nx === '\n') line++;
-					val += ch + nx;
-					i += 2;
+					if (nx === '\r' && i + 2 < n && src[i + 2] === '\n') {
+						line++;
+						val += ch + '\r\n';
+						i += 3;
+					} else {
+						if (nx === '\n' || nx === '\r') line++;
+						val += ch + nx;
+						i += 2;
+					}
 				} else {
 					i++;
 				}
@@ -291,12 +301,19 @@ export function tokenize(src) {
 				if (c === '\\') {
 					if (i + 1 < n) {
 						const nx = src[i + 1];
-						if (nx === '\n') line++;
-						else if (nx === 'n') val += '\n';
-						else if (nx === 'r') val += '\r';
-						else if (nx === 't') val += '\t';
-						else val += nx;
-						i += 2;
+						if (nx === '\r' && i + 2 < n && src[i + 2] === '\n') {
+							line++;
+							i += 3;
+						} else if (nx === '\n' || nx === '\r') {
+							line++;
+							i += 2;
+						} else {
+							if (nx === 'n') val += '\n';
+							else if (nx === 'r') val += '\r';
+							else if (nx === 't') val += '\t';
+							else val += nx;
+							i += 2;
+						}
 					} else {
 						i++;
 					}
@@ -1087,6 +1104,7 @@ export function parseFile(relPath, src, repoFilesSet = new Set()) {
 	};
 
 	let pendingParams = null;
+	let inImportDecl = false;
 	for (let p = 0; p < len; p++) {
 		const t = tokens[p];
 		const prev = p > 0 ? tokens[p - 1] : null;
@@ -1100,6 +1118,19 @@ export function parseFile(relPath, src, repoFilesSet = new Set()) {
 		}
 		if (isPunc(t, '}')) {
 			if (scopes.length > 1) scopes.pop();
+			continue;
+		}
+
+		// Track top-level ESM import declarations so named bindings inside `import { a } from '...'`
+		// are not falsely recorded as identifier references.
+		if (inImportDecl) {
+			if (scopes.length === 1 && (t.type === 'str' || isPunc(t, ';'))) {
+				inImportDecl = false;
+			}
+			continue;
+		}
+		if (scopes.length === 1 && t.type === 'id' && t.value === 'import' && (!next || (next.value !== '(' && next.value !== '.'))) {
+			inImportDecl = true;
 			continue;
 		}
 
@@ -1201,20 +1232,6 @@ export function parseFile(relPath, src, repoFilesSet = new Set()) {
 		const binding = importBindings.get(t.value);
 		if (!binding || isShadowed(t.value)) continue;
 
-		// Skip inside top-level import/export statements
-		if (scopes.length === 1 && prev && (prev.value === 'import' || prev.value === 'as' || prev.value === '{' || prev.value === ',')) {
-			// Check if we're on an import declaration line by scanning back a few tokens
-			let isImportDecl = false;
-			for (let b = p - 1; b >= Math.max(0, p - 20); b--) {
-				if (tokens[b].value === ';') break;
-				if (tokens[b].type === 'id' && tokens[b].value === 'import' && tokens[b + 1] && tokens[b + 1].value !== '(') {
-					isImportDecl = true;
-					break;
-				}
-			}
-			if (isImportDecl) continue;
-		}
-
 		if (binding.kind === 'named') {
 			const isCall = Boolean(next && next.value === '(');
 			recordUse(binding.target, binding.imported, t.line, isCall ? 'call' : 'ref', 'named');
@@ -1280,6 +1297,31 @@ function runGit(cwd, args, opts = {}) {
 	return opts.buffer ? r.stdout : (r.stdout || '');
 }
 
+function hasSymlinkAncestor(absPath) {
+	if (typeof absPath !== 'string' || !absPath) return true;
+	let cur = path.resolve(absPath);
+	for (;;) {
+		try {
+			const st = fs.lstatSync(cur);
+			if (st.isSymbolicLink()) return true;
+		} catch (err) {
+			if (!err || err.code !== 'ENOENT') return true;
+		}
+		const parent = path.dirname(cur);
+		if (parent === cur) break;
+		cur = parent;
+	}
+	return false;
+}
+
+function checkCommonDir(dirPath) {
+	if (typeof dirPath !== 'string' || !dirPath) return false;
+	const abs = path.resolve(dirPath);
+	if (hasSymlinkAncestor(abs)) return false;
+	const st = lstatSafeNoLink(abs);
+	return st.ok && st.stat.isDirectory();
+}
+
 function discoverGit(rootDir) {
 	const out = runGit(rootDir, ['rev-parse', '--show-toplevel', '--git-common-dir', '--git-dir', 'HEAD']);
 	if (!out) return null;
@@ -1287,10 +1329,12 @@ function discoverGit(rootDir) {
 	if (lines.length < 4) return null;
 	const [top, commonDir, gitDir, headSha] = lines;
 	if (!/^[0-9a-f]{40}$/.test(headSha)) return null;
+	const absCommon = path.resolve(rootDir, commonDir);
+	const absGit = path.resolve(rootDir, gitDir);
 	return {
 		repoRoot: path.resolve(top),
-		commonDir: path.resolve(rootDir, commonDir),
-		gitDir: path.resolve(rootDir, gitDir),
+		commonDir: checkCommonDir(absCommon) ? absCommon : null,
+		gitDir: checkCommonDir(absGit) ? absGit : null,
 		headSha,
 	};
 }
@@ -1300,6 +1344,7 @@ function discoverGit(rootDir) {
  * Returns Map<relPath, { mtimeSec, size, sha1 }> or null on v4 / unsupported.
  */
 function readGitIndex(gitDir) {
+	if (!checkCommonDir(gitDir)) return null;
 	const idxPath = path.join(gitDir, 'index');
 	const st = lstatSafeNoLink(idxPath);
 	if (!st.ok || !st.stat.isFile()) return null;
@@ -1351,6 +1396,9 @@ function readCleanHeadBlob(repoRoot, relPath) {
 }
 
 function readCleanCachePack(commonDir, headSha) {
+	if (!checkCommonDir(commonDir)) {
+		return { status: 'refused', dirUnsafe: true, shards: null };
+	}
 	const cacheDir = path.join(commonDir, 'kit-code-map');
 	const dirCheck = lstatSafeNoLink(cacheDir);
 	if (dirCheck.code === 'SYMLINK') {
@@ -1394,6 +1442,7 @@ function readCleanCachePack(commonDir, headSha) {
 }
 
 function writeCleanCachePack(commonDir, headSha, cleanShards) {
+	if (!checkCommonDir(commonDir)) return false;
 	const cacheDir = path.join(commonDir, 'kit-code-map');
 	const dirCheck = lstatSafeNoLink(cacheDir);
 	if (dirCheck.code === 'SYMLINK') return false;
@@ -1412,7 +1461,9 @@ function writeCleanCachePack(commonDir, headSha, cleanShards) {
 
 	const packPath = path.join(cacheDir, `map.${headSha.slice(0, 8)}.json`);
 	const existing = lstatSafeNoLink(packPath);
-	if (existing.code === 'SYMLINK') return false;
+	if (existing.code !== 'ENOENT' && (!existing.ok || !existing.stat.isFile() || existing.stat.nlink !== 1)) {
+		return false;
+	}
 
 	const sortedFiles = {};
 	for (const k of Object.keys(cleanShards).sort()) {
@@ -1594,6 +1645,9 @@ export function buildCodeMap(rootDir, opts = {}) {
 
 	const useCache = opts.useCache !== false;
 	const gitInfo = discoverGit(absRoot);
+	if (gitInfo && gitInfo.repoRoot !== absRoot && isCodeMapDisabled(gitInfo.repoRoot)) {
+		return { ok: true, disabled: true, reason: 'codeMap.mode is off', rootDir: gitInfo.repoRoot };
+	}
 	const skippedFiles = {};
 	const cacheStats = {
 		hit: false,
@@ -1636,10 +1690,7 @@ export function buildCodeMap(rootDir, opts = {}) {
 			.split('\0')
 			.filter((f) => f && CODE_EXTS.has(path.posix.extname(f)) && !SECRET_FILE.test(f));
 
-		const allRepoFiles = new Set([...headFiles, ...untrackedFiles]);
-		const indexMap = readGitIndex(gitInfo.gitDir);
-
-		// Determine modified files vs HEAD via git status --porcelain -z -uno
+		// Determine modified/added/renamed/deleted files vs HEAD via git status --porcelain -z -uno
 		const dirtySet = new Set();
 		const statusOut = runGit(gitInfo.repoRoot, ['status', '--porcelain', '-z', '-uno']) || '';
 		const statusTokens = statusOut.split('\0');
@@ -1650,9 +1701,22 @@ export function buildCodeMap(rootDir, opts = {}) {
 			const rel = tok.slice(3);
 			if (rel) dirtySet.add(rel);
 			if (xy[0] === 'R' || xy[0] === 'C' || xy[1] === 'R' || xy[1] === 'C') {
-				i++; // skip orig path token in -z porcelain format
+				const orig = statusTokens[i + 1];
+				if (orig) dirtySet.add(orig);
+				i++;
 			}
 		}
+
+		const headFilesSet = new Set(headFiles);
+		const stagedNonHeadFiles = [];
+		for (const rel of dirtySet) {
+			if (!headFilesSet.has(rel) && CODE_EXTS.has(path.posix.extname(rel)) && !SECRET_FILE.test(rel)) {
+				stagedNonHeadFiles.push(rel);
+			}
+		}
+
+		const allRepoFiles = new Set([...headFiles, ...untrackedFiles, ...stagedNonHeadFiles]);
+		const indexMap = readGitIndex(gitInfo.gitDir);
 
 		const cleanShards = cacheRes.status === 'hit' ? { ...cacheRes.shards } : {};
 		let needWritePack = cacheRes.status !== 'hit' && !cacheRes.dirUnsafe;
@@ -1678,9 +1742,11 @@ export function buildCodeMap(rootDir, opts = {}) {
 						} else {
 							const buf = fs.readFileSync(st.absPath);
 							const idx = indexMap ? indexMap.get(rel) : null;
-							const sha = (idx && idx.size === st.stat.size && idx.mtimeSec === Math.floor(st.stat.mtimeMs / 1000))
-								? idx.sha1
-								: gitBlobSha(buf);
+							const sha = expectedBlobSha || (
+								(idx && idx.size === st.stat.size && idx.mtimeSec === Math.floor(st.stat.mtimeMs / 1000))
+									? idx.sha1
+									: gitBlobSha(buf)
+							);
 							cleanShard = {
 								blobSha: sha,
 								size: buf.length,
@@ -1743,10 +1809,14 @@ export function buildCodeMap(rootDir, opts = {}) {
 			writeCleanCachePack(gitInfo.commonDir, gitInfo.headSha, cleanShards);
 		}
 
-		// Overlay untracked files in memory only
-		for (const rel of untrackedFiles) {
+		// Overlay untracked and staged non-HEAD files in memory only
+		const overlayExtra = new Set([...untrackedFiles, ...stagedNonHeadFiles]);
+		for (const rel of overlayExtra) {
 			const st = safeStat(gitInfo.repoRoot, rel);
-			if (!st.ok || !st.stat.isFile()) continue;
+			if (!st.ok || !st.stat.isFile()) {
+				if (!st.ok && st.code !== 'NOT_FOUND') skippedFiles[rel] = st.code;
+				continue;
+			}
 			if (st.stat.size > MAX_FILE_BYTES) {
 				skippedFiles[rel] = 'size_cap';
 				continue;
@@ -1797,8 +1867,8 @@ function resolveTarget(map, rawTarget) {
 	const filePart = hashIdx === -1 ? spec : spec.slice(0, hashIdx);
 	const symPart = hashIdx === -1 ? null : spec.slice(hashIdx + 1);
 
-	// Check for path-like input (contains /, \, ., or secret pattern)
-	const looksLikePath = hashIdx !== -1 || filePart.includes('/') || filePart.includes('\\') || filePart.includes('.') || SECRET_FILE.test(filePart);
+	// Check for path-like input (contains /, \, ., :, or secret pattern)
+	const looksLikePath = hashIdx !== -1 || filePart.includes('/') || filePart.includes('\\') || filePart.includes('.') || filePart.includes(':') || SECRET_FILE.test(filePart);
 
 	if (looksLikePath) {
 		const st = safeStat(map.rootDir, filePart);

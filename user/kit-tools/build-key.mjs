@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import safeSpawn from './safe-spawn.cjs';
 
 export const BUILDS_FILE = 'kit-dashboard-builds.json';
 export const BUILDS_CAP = 16384;
@@ -54,6 +54,28 @@ const entryOf = (raw) => {
 	};
 };
 
+// The folder's problem as a reason, or null when it is a real directory with no symlink/junction ancestors.
+function dirProblem(dir) {
+	if (typeof dir !== 'string' || !dir) return 'invalid_dir';
+	let cur = path.resolve(dir);
+	let first = true;
+	for (;;) {
+		let st;
+		try {
+			st = fs.lstatSync(cur);
+		} catch (e) {
+			return String((e && e.code) || 'unreadable').toLowerCase();
+		}
+		if (st.isSymbolicLink()) return 'link';
+		if (first && !st.isDirectory()) return 'not_a_dir';
+		first = false;
+		const parent = path.dirname(cur);
+		if (parent === cur) break;
+		cur = parent;
+	}
+	return null;
+}
+
 // The file's problem as a reason, or null when it is absent or plain.
 function fileProblem(file) {
 	const st = fs.lstatSync(file, { throwIfNoEntry: false });
@@ -78,6 +100,8 @@ function fileProblem(file) {
 export function readSharedBuilds(common) {
 	const none = (ok, reason = '') => ({ ok, builds: {}, reason });
 	try {
+		const dp = dirProblem(common);
+		if (dp !== null) return none(false, dp);
 		const file = path.join(common, BUILDS_FILE);
 		const problem = fileProblem(file);
 		if (problem !== null) return none(false, problem);
@@ -136,8 +160,7 @@ const ageOf = (e) => Math.max(0, ...[e.openedAt, e.dismissedAt, e.updatedAt].map
 export function updateSharedBuild(common, key, change) {
 	if (!isKey(key) || typeof common !== 'string') return null;
 	try {
-		const dir = fs.lstatSync(common, { throwIfNoEntry: false });
-		if (!dir || dir.isSymbolicLink() || !dir.isDirectory()) return null;
+		if (dirProblem(common) !== null) return null;
 		return withLock(common, () => {
 			const read = readSharedBuilds(common);
 			if (!read.ok) return null;
@@ -214,8 +237,8 @@ export function releaseOpen(common, key) {
 }
 
 const gitIn = (root, args) => {
-	const r = spawnSync('git', ['-C', root, '-c', 'core.fsmonitor=false', ...args], { encoding: 'utf8', timeout: 20000, windowsHide: true, cwd: path.dirname(process.execPath) });
-	return r.status === 0 ? r.stdout.trim() : null;
+	const r = safeSpawn.gitRead(root, args, { encoding: 'utf8', timeout: 20000 });
+	return r.status === 0 ? (r.stdout || '').trim() : null;
 };
 const lines = (text) => (text ? text.split(/\r?\n/).filter(Boolean) : []);
 

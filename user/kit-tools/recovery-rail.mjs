@@ -47,6 +47,10 @@ export const ROLLBACK_LATCH_PATH = null;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const KIT_ROOT = path.resolve(HERE, '..', '..');
+const INSTALLED_CLAUDE_HOME = (
+	path.basename(HERE).toLowerCase() === 'kit-tools'
+	&& (path.basename(path.resolve(HERE, '..')).toLowerCase() !== 'user' || !fs.existsSync(path.join(KIT_ROOT, 'kit.config.json')))
+) ? path.resolve(HERE, '..') : null;
 const SHA40 = /^[0-9a-f]{40}$/i;
 const SHA64 = /^[0-9a-f]{64}$/i;
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
@@ -211,7 +215,14 @@ function resolveSigningKey(repoRoot, { key = null, claudeHome = null } = {}) {
 		dirs.push(common.commonDir);
 		if (path.basename(common.commonDir) === '.git') dirs.push(path.dirname(common.commonDir));
 	}
-	return readRedRunKey(dirs, claudeHome ? { claudeHome: String(claudeHome) } : {});
+	const inTest = Boolean(process.env.NODE_TEST_CONTEXT);
+	if (claudeHome) return readRedRunKey(dirs, { claudeHome: String(claudeHome), pinHome: true });
+	if (!inTest) {
+		return readRedRunKey(dirs, INSTALLED_CLAUDE_HOME ? { claudeHome: INSTALLED_CLAUDE_HOME, pinHome: true } : { pinHome: true });
+	}
+	const envHome = process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR;
+	if (envHome) return readRedRunKey(dirs, { claudeHome: envHome });
+	return readRedRunKey(dirs, INSTALLED_CLAUDE_HOME ? { claudeHome: INSTALLED_CLAUDE_HOME } : {});
 }
 
 function isRepoRelativePath(p) {
@@ -229,9 +240,12 @@ function isRepoRelativePath(p) {
 // ============================================================================
 
 function resolveClaudeHome(claudeHome) {
+	const inTest = Boolean(process.env.NODE_TEST_CONTEXT);
 	const home = claudeHome
 		? String(claudeHome)
-		: (process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
+		: (!inTest
+			? (INSTALLED_CLAUDE_HOME || path.join(os.homedir(), '.claude'))
+			: (process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || INSTALLED_CLAUDE_HOME || path.join(os.homedir(), '.claude')));
 	if (!path.isAbsolute(home) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(home)) {
 		throw new MemorySecurityError(`invalid claudeHome path: ${home}`, 'INVALID_CLAUDE_HOME');
 	}
@@ -448,6 +462,7 @@ export function verifyRecoveryReceiptObject(doc, {
 	key,
 	expectedHeadSha = null,
 	expectedBaseRef = null,
+	baseMatched = null,
 	expectedRemoteRef = null,
 	expectedTreeSha = null,
 	expectedPatchSha = null,
@@ -495,7 +510,11 @@ export function verifyRecoveryReceiptObject(doc, {
 	if (expectedTreeSha && doc.treeSha !== expectedTreeSha) errors.push(`stale treeSha (${doc.treeSha} != ${expectedTreeSha})`);
 	if (expectedPatchSha && doc.patchSha !== expectedPatchSha) errors.push(`stale patchSha`);
 	if (expectedWorktreeSlot && doc.worktreeSlot !== expectedWorktreeSlot) errors.push('worktreeSlot mismatch');
-	if (expectedBaseRef && doc.baseRef !== expectedBaseRef) errors.push(`baseRef mismatch (${doc.baseRef} != ${expectedBaseRef})`);
+	if (baseMatched !== null) {
+		if (!baseMatched) errors.push(`baseRef mismatch (${doc.baseRef} != ${expectedBaseRef})`);
+	} else if (expectedBaseRef && doc.baseRef !== expectedBaseRef) {
+		errors.push(`baseRef mismatch (${doc.baseRef} != ${expectedBaseRef})`);
+	}
 	if (expectedRemoteRef && doc.remoteRef !== expectedRemoteRef) errors.push(`remoteRef mismatch (${doc.remoteRef} != ${expectedRemoteRef})`);
 	return { ok: errors.length === 0, hookFault, errors };
 }
@@ -545,14 +564,60 @@ export function readAndVerifyRecoveryReceipt(repoRoot, {
 		}
 		const headSha = resolveCommit(root, 'HEAD');
 		const treeRes = gitRead(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{tree}']);
-		const treeSha = treeRes.status === 0 ? treeRes.stdout.trim() : null;
-		const resolvedBase = resolveBaseCommit(root, baseRef || doc.baseRef);
-		const patchSha = resolvedBase && headSha ? computePatchSha(root, resolvedBase, headSha) : null;
+		const treeSha = treeRes.status === 0 && SHA40.test(treeRes.stdout.trim()) ? treeRes.stdout.trim() : null;
+		const docBaseCommit = typeof doc.baseRef === 'string' && SAFE_REF_RE.test(doc.baseRef) ? resolveCommit(root, doc.baseRef) : null;
+		const expectedBaseCommit = baseRef ? resolveCommit(root, baseRef) : null;
+		if (baseRef && !expectedBaseCommit) {
+			return {
+				ok: false,
+				exists: true,
+				hookFault: true,
+				exitCode: 2,
+				errors: [`cannot resolve expected baseRef (${baseRef}) to verify recovery receipt`],
+			};
+		}
+		const resolvedBase = expectedBaseCommit || docBaseCommit || resolveBaseCommit(root, baseRef || doc.baseRef);
+		if (!headSha || !treeSha || !resolvedBase) {
+			return {
+				ok: false,
+				exists: true,
+				hookFault: true,
+				exitCode: 2,
+				errors: ['cannot resolve HEAD, HEAD^{tree}, or base commit to verify recovery receipt'],
+			};
+		}
+		const mergeBaseOf = (sha) => {
+			if (!sha || !headSha) return null;
+			const mb = gitRead(root, ['merge-base', sha, headSha]);
+			return mb.status === 0 && SHA40.test(mb.stdout.trim()) ? mb.stdout.trim() : null;
+		};
+		const baseMatched = expectedBaseCommit
+			? Boolean(
+				docBaseCommit
+				&& (docBaseCommit === expectedBaseCommit
+					|| (() => {
+						const a = mergeBaseOf(docBaseCommit);
+						const b = mergeBaseOf(expectedBaseCommit);
+						return Boolean(a && b && a === b);
+					})()),
+			)
+			: null;
+		const patchSha = computePatchSha(root, resolvedBase, headSha);
+		if (!patchSha || !SHA64.test(patchSha)) {
+			return {
+				ok: false,
+				exists: true,
+				hookFault: true,
+				exitCode: 2,
+				errors: ['cannot compute patchSha to verify recovery receipt'],
+			};
+		}
 		const slot = worktreeSlotOf(root);
 		const verified = verifyRecoveryReceiptObject(doc, {
 			key: signingKey,
 			expectedHeadSha: headSha,
 			expectedBaseRef: baseRef || null,
+			baseMatched,
 			expectedRemoteRef: remoteRef || null,
 			expectedTreeSha: treeSha,
 			expectedPatchSha: patchSha,
@@ -720,9 +785,16 @@ export function rankImpactTests(repoRoot, { baseSha = null, changedFiles = null,
  */
 export function runDeltaStaticParity(repoRoot, { baseSha, prBody = null, prTitle = null } = {}) {
 	const root = path.resolve(repoRoot);
-	const verifyScript = fs.existsSync(path.join(root, 'scripts', 'verify.mjs'))
-		? path.join(root, 'scripts', 'verify.mjs')
-		: path.join(KIT_ROOT, 'scripts', 'verify.mjs');
+	const verifyScript = path.join(KIT_ROOT, 'scripts', 'verify.mjs');
+	if (!fs.existsSync(verifyScript) || isLinkPath(verifyScript)) {
+		return {
+			ok: false,
+			exitCode: 2,
+			hookFault: true,
+			checks: [],
+			error: `trusted verify.mjs missing at ${verifyScript}`,
+		};
+	}
 	const args = [verifyScript, '--delta-parity', String(baseSha), '--json'];
 	if (prBody) args.push('--pr-body', String(prBody));
 	if (prTitle) args.push('--pr-title', String(prTitle));
@@ -777,6 +849,9 @@ export function mintRecoveryReceipt({
 		if (!resolvedBase) {
 			return { ok: false, exitCode: 2, hookFault: true, code: 'GIT_BASE_FAULT', error: 'cannot resolve base commit' };
 		}
+		if (resolvedBase === headSha) {
+			return { ok: false, exitCode: 1, hookFault: false, code: 'EMPTY_BASE_DELTA', error: 'base commit equals HEAD; commit changes before minting a recovery receipt' };
+		}
 		const baseLabel = baseRef || resolvedBase;
 		let resolvedRemoteRef = remoteRef;
 		if (!resolvedRemoteRef) {
@@ -790,10 +865,10 @@ export function mintRecoveryReceipt({
 			if (!staticResult.ok) {
 				return {
 					ok: false,
-					exitCode: 1,
-					hookFault: false,
-					code: 'DELTA_STATIC_FAILED',
-					error: 'delta static parity failed; fix findings before minting recovery receipt',
+					exitCode: staticResult.hookFault ? 2 : 1,
+					hookFault: Boolean(staticResult.hookFault),
+					code: staticResult.hookFault ? 'DELTA_STATIC_FAULT' : 'DELTA_STATIC_FAILED',
+					error: staticResult.error || 'delta static parity failed; fix findings before minting recovery receipt',
 					staticResult,
 				};
 			}
@@ -928,9 +1003,6 @@ export function writeMemoryNote({
 			if (existingLines.length >= SESSION_NOTE_MAX_COUNT) {
 				return { ok: false, exitCode: 1, hookFault: false, code: 'SESSION_NOTE_CAP', error: `session note count cap (${SESSION_NOTE_MAX_COUNT}) reached` };
 			}
-			if (Number(pre.size) + NOTE_MAX_BYTES > SESSION_NOTE_MAX_BYTES) {
-				return { ok: false, exitCode: 1, hookFault: false, code: 'SESSION_NOTE_CAP', error: `session note byte cap (${SESSION_NOTE_MAX_BYTES}) reached` };
-			}
 		}
 
 		const baseRow = {
@@ -954,6 +1026,10 @@ export function writeMemoryNote({
 		if (bytes > NOTE_MAX_BYTES) {
 			return { ok: false, exitCode: 1, hookFault: false, code: 'NOTE_OVERSIZE', error: `note row (${bytes} B) exceeds ${NOTE_MAX_BYTES} B cap` };
 		}
+		const existingBytes = pre ? Number(pre.size) : 0;
+		if (existingBytes + bytes + 1 > SESSION_NOTE_MAX_BYTES) {
+			return { ok: false, exitCode: 1, hookFault: false, code: 'SESSION_NOTE_CAP', error: `session note byte cap (${SESSION_NOTE_MAX_BYTES}) reached` };
+		}
 
 		const nof = fs.constants.O_NOFOLLOW || 0;
 		const flags = pre
@@ -966,6 +1042,9 @@ export function writeMemoryNote({
 		}
 		if (pre && (fst.dev !== pre.dev || fst.ino !== pre.ino)) {
 			throw new MemorySecurityError('note file changed between lstat and open', 'TOCTOU_REJECTED');
+		}
+		if (Number(fst.size) + bytes + 1 > SESSION_NOTE_MAX_BYTES) {
+			return { ok: false, exitCode: 1, hookFault: false, code: 'SESSION_NOTE_CAP', error: `session note byte cap (${SESSION_NOTE_MAX_BYTES}) reached` };
 		}
 		fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
 		if (process.platform !== 'win32') {
@@ -1223,18 +1302,25 @@ export function emitRecoveryShadowRow(commonDir, record = {}, opts = {}) {
 // ============================================================================
 
 function readRailMode(repoRoot, baseSha) {
-	const parseMode = (text) => {
-		try {
-			const j = JSON.parse(text);
-			const m = j && j.recoveryRail && j.recoveryRail.mode;
-			return m === 'enforce' ? 'enforce' : 'shadow';
-		} catch { return 'shadow'; }
-	};
-	if (baseSha) {
-		const shown = gitRead(repoRoot, ['show', `${baseSha}:kit.config.json`]);
-		if (shown.status === 0 && shown.stdout) return parseMode(shown.stdout);
+	if (!baseSha) return 'shadow';
+	const listed = gitRead(repoRoot, ['ls-tree', '--name-only', baseSha, '--', 'kit.config.json']);
+	if (listed.status !== 0) {
+		throw new MemorySecurityError(`git ls-tree failed for ${baseSha}:kit.config.json`, 'RAIL_MODE_FAULT');
 	}
-	return 'shadow';
+	if (!listed.stdout.trim()) return 'shadow';
+	const shown = gitRead(repoRoot, ['show', `${baseSha}:kit.config.json`]);
+	if (shown.status !== 0 || !shown.stdout) {
+		throw new MemorySecurityError(`git show failed for ${baseSha}:kit.config.json`, 'RAIL_MODE_FAULT');
+	}
+	let j;
+	try { j = JSON.parse(shown.stdout); } catch {
+		throw new MemorySecurityError(`corrupt kit.config.json at ${baseSha}`, 'RAIL_MODE_FAULT');
+	}
+	if (!isObject(j)) {
+		throw new MemorySecurityError(`invalid kit.config.json at ${baseSha}`, 'RAIL_MODE_FAULT');
+	}
+	const m = j.recoveryRail && j.recoveryRail.mode;
+	return m === 'enforce' ? 'enforce' : 'shadow';
 }
 
 function detectOffRail(repoRoot, commonDir) {
@@ -1243,26 +1329,48 @@ function detectOffRail(repoRoot, commonDir) {
 	const gitDir = gitDirRes.status === 0 ? gitDirRes.stdout.trim() : '';
 	if (gitDir) {
 		const marker = path.join(gitDir, 'kit-off-rail.json');
-		if (fs.existsSync(marker)) reasons.push('off-rail-marker');
+		const mRes = readSafeAsciiFile(marker, { maxBytes: 4096, stopAt: commonDir || gitDir });
+		if (mRes.exists) {
+			let doc;
+			try { doc = JSON.parse(mRes.text); } catch {
+				throw new MemorySecurityError('corrupt kit-off-rail.json', 'CORRUPT_OFF_RAIL_MARKER');
+			}
+			if (!isObject(doc)) {
+				throw new MemorySecurityError('invalid kit-off-rail.json', 'CORRUPT_OFF_RAIL_MARKER');
+			}
+			reasons.push('off-rail-marker');
+		}
 	}
 	if (commonDir) {
 		const snagFile = path.join(commonDir, 'kit-hook-snag.json');
-		try {
-			const st = fs.lstatSync(snagFile, { throwIfNoEntry: false });
-			if (st && st.isFile() && !st.isSymbolicLink() && st.size <= 4096) {
-				const s = JSON.parse(fs.readFileSync(snagFile, 'utf8'));
-				if (s && s.status === 'open') reasons.push('snag');
+		const sRes = readSafeAsciiFile(snagFile, { maxBytes: 4096, stopAt: commonDir });
+		if (sRes.exists) {
+			let s;
+			try { s = JSON.parse(sRes.text); } catch {
+				throw new MemorySecurityError('corrupt kit-hook-snag.json', 'CORRUPT_HOOK_SNAG');
 			}
-		} catch { /* ignore */ }
+			if (!isObject(s)) {
+				throw new MemorySecurityError('invalid kit-hook-snag.json', 'CORRUPT_HOOK_SNAG');
+			}
+			if (s.status === 'open') reasons.push('snag');
+		}
 		const roundsFile = path.join(commonDir, 'kit-fix-rounds.jsonl');
-		try {
-			const st = fs.lstatSync(roundsFile, { throwIfNoEntry: false });
-			if (st && st.isFile() && !st.isSymbolicLink() && st.size <= 65536) {
-				const lines = fs.readFileSync(roundsFile, 'utf8').split(/\r?\n/).filter((l) => l.trim());
-				const last = lines.length ? JSON.parse(lines[lines.length - 1]) : null;
-				if (last && Number.isInteger(last.round) && last.round >= 1 && !last.reset) reasons.push('rework>=1');
+		const rRes = readSafeAsciiFile(roundsFile, { maxBytes: 65536, stopAt: commonDir });
+		if (rRes.exists) {
+			let last = null;
+			for (const line of rRes.text.split(/\r?\n/)) {
+				if (!line.trim()) continue;
+				let row;
+				try { row = JSON.parse(line); } catch {
+					throw new MemorySecurityError('corrupt kit-fix-rounds.jsonl', 'CORRUPT_FIX_ROUNDS');
+				}
+				if (!isObject(row)) {
+					throw new MemorySecurityError('invalid row in kit-fix-rounds.jsonl', 'CORRUPT_FIX_ROUNDS');
+				}
+				last = row;
 			}
-		} catch { /* ignore */ }
+			if (last && Number.isInteger(last.round) && last.round >= 1 && !last.reset) reasons.push('rework>=1');
+		}
 	}
 	return reasons;
 }
@@ -1518,7 +1626,13 @@ export function runCli(argv) {
 	};
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+const isMain = Boolean(process.argv[1]) && (() => {
+	try {
+		return normReal(process.argv[1]) === normReal(fileURLToPath(import.meta.url));
+	} catch {
+		return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+	}
+})();
 if (isMain) {
 	const r = runCli(process.argv.slice(2));
 	if (r.stdout) process.stdout.write(r.stdout);

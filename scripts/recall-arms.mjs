@@ -19,8 +19,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { install, releaseState } from './kit.mjs';
-import { POOL_CONCURRENCY_MAX, resolveAutoDefaultSeat, ROLLBACK_LATCH_FILE, RECALL_LICENCE_ROLLBACK_FILE } from './recall.mjs';
+import { POOL_CONCURRENCY_MAX, resolveAutoDefaultSeat, ROLLBACK_LATCH_FILE, RECALL_LICENCE_ROLLBACK_FILE, agyAuthFiles, seedAgyAuthFiles } from './recall.mjs';
 import { singleFlightRefreshCredentials, probeAgyLoginStatus } from './recall-auth.mjs';
+export { agyAuthFiles, seedAgyAuthFiles };
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // A program named by its bare name starts from node's own folder, so a same-named file left in a folder never runs.
@@ -153,8 +154,8 @@ const API_KEY_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_K
 const CLAUDE_LOGIN_VARS = ['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'KIT_CLAUDE_HOME'];
 const GOOGLE_SCRUB_VARS = ['GEMINI_HOME', 'GEMINI_CLI_HOME', 'KIT_AGY_HOME'];
 const GOOGLE_SCRUB_PREFIXES = ['ANTIGRAVITY_', 'AGY_'];
+const GOOGLE_ISOLATED_ENV_KEYS = new Set(['USERPROFILE', 'HOME', 'HOMEDRIVE', 'HOMEPATH', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'APPDATA']);
 const PROTECTED_HOME_ENVS = new Set(['USERPROFILE', 'HOME']);
-const AGY_AUTH_FILE_RE = /(?:oauth|token|cred)/i;
 const AGY_LOGIN_TIMEOUT_MS = 300000;
 
 function isLinkAt(p) {
@@ -193,73 +194,6 @@ function isSamePlace(a, b, platform = process.platform) {
   const na = platform === 'win32' ? stripWinDevicePrefix(path.resolve(a)) : path.resolve(a);
   const nb = platform === 'win32' ? stripWinDevicePrefix(path.resolve(b)) : path.resolve(b);
   return samePath(na, nb, platform);
-}
-
-/**
- * Returns sorted relative paths of agy sign-in files under <dir>/.gemini (names matching oauth|token|cred).
- * Never reads token content. Refuses linked state (symlinks/junctions) and hard-linked auth files (nlink !== 1).
- */
-export function agyAuthFiles(dir) {
-  if (typeof dir !== 'string' || !dir.trim()) return [];
-  const absDir = path.resolve(dir);
-  const dirSt = fs.lstatSync(absDir, { throwIfNoEntry: false });
-  if (!dirSt) return [];
-  if (dirSt.isSymbolicLink() || isLinkAt(absDir)) {
-    throw new Error(`agy auth refused: probe folder is a link: ${shown(absDir)}`);
-  }
-  if (!dirSt.isDirectory()) {
-    throw new Error(`agy auth refused: probe path is not a folder: ${shown(absDir)}`);
-  }
-  const geminiDir = path.join(absDir, '.gemini');
-  const gSt = fs.lstatSync(geminiDir, { throwIfNoEntry: false });
-  if (!gSt) return [];
-  if (gSt.isSymbolicLink() || isLinkAt(geminiDir)) {
-    throw new Error(`agy auth refused: .gemini is a link: ${shown(geminiDir)}`);
-  }
-  if (!gSt.isDirectory()) {
-    throw new Error(`agy auth refused: .gemini is not a folder: ${shown(geminiDir)}`);
-  }
-  const found = [];
-  const walk = (cur, relPrefix, depth) => {
-    if (depth > 3) return;
-    for (const name of fs.readdirSync(cur)) {
-      const full = path.join(cur, name);
-      const st = fs.lstatSync(full);
-      if (st.isSymbolicLink() || isLinkAt(full)) {
-        throw new Error(`agy auth refused: linked state under .gemini: ${shown(full)}`);
-      }
-      const rel = relPrefix ? `${relPrefix}/${name}` : name;
-      if (st.isDirectory()) {
-        walk(full, rel, depth + 1);
-        continue;
-      }
-      if (!st.isFile() || !AGY_AUTH_FILE_RE.test(name)) continue;
-      if (st.nlink !== 1) {
-        throw new Error(`agy auth refused: hard-linked sign-in file (nlink=${st.nlink}): ${shown(full)}`);
-      }
-      found.push(rel);
-    }
-  };
-  walk(geminiDir, '', 0);
-  return found.sort();
-}
-
-function seedAgyAuthFiles(srcProbeDir, destDir) {
-  const files = agyAuthFiles(srcProbeDir);
-  if (files.length === 0) return [];
-  const srcRoot = path.join(path.resolve(srcProbeDir), '.gemini');
-  const dstRoot = path.join(path.resolve(destDir), '.gemini');
-  for (const rel of files) {
-    const parts = rel.split('/');
-    const src = path.join(srcRoot, ...parts);
-    const dst = path.join(dstRoot, ...parts);
-    fs.mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 });
-    fs.copyFileSync(src, dst);
-    if (process.platform !== 'win32') {
-      try { fs.chmodSync(dst, 0o600); } catch { /* ignore */ }
-    }
-  }
-  return files;
 }
 
 /**
@@ -570,7 +504,8 @@ export function recallArmEnvForProvider(provider, env, { configDir, forceFileTok
   if (provider === 'google') {
     for (const k of Object.keys(base)) {
       const up = k.toUpperCase();
-      if (up === 'AGY_CLI_DISABLE_AUTO_UPDATE' || up === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE' || (configDir && (up === 'USERPROFILE' || up === 'HOME'))) {
+      if (up === 'AGY_CLI_DISABLE_AUTO_UPDATE' || up === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE' || (configDir && GOOGLE_ISOLATED_ENV_KEYS.has(up))) {
+        if (configDir && (up === 'HOMEDRIVE' || up === 'HOMEPATH')) stripped.push(k);
         delete base[k];
       }
     }
@@ -579,6 +514,10 @@ export function recallArmEnvForProvider(provider, env, { configDir, forceFileTok
     if (configDir) {
       base.USERPROFILE = configDir;
       base.HOME = configDir;
+      base.XDG_CONFIG_HOME = path.join(configDir, '.config');
+      base.XDG_DATA_HOME = path.join(configDir, '.local', 'share');
+      base.XDG_CACHE_HOME = path.join(configDir, '.cache');
+      base.APPDATA = path.join(configDir, 'AppData', 'Roaming');
     }
   } else if (configDir && vendor.configEnv) {
     base[vendor.configEnv] = configDir;
@@ -661,7 +600,7 @@ export function createKitProbeSlot({
       if (!fs.existsSync(srcStamp)) {
         throw new Error(`kit probe slot refused: installedSourceDir missing ${KIT_INSTALL_STAMP}`);
       }
-      const excludedGoogleFiles = new Set(['.credentials.json', '.credentials.lock', 'auth.json', 'oauth_creds.json']);
+      const excludedGoogleFiles = new Set(['.credentials.json', '.credentials.lock', 'auth.json', 'oauth_creds.json', '.gemini']);
       fs.cpSync(path.resolve(installedSourceDir), slotDir, {
         recursive: true,
         filter: (src) => !(vendor.loginFile === null && excludedGoogleFiles.has(path.basename(src))),

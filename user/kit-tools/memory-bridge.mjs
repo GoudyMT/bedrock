@@ -53,35 +53,37 @@ function failField(reason) {
 	return new MemorySecurityError(`proposal field failed carve-out scan: ${reason}`, 'PROPOSAL_CARVE_OUT');
 }
 
-function scanPayloadValue(val, field, leaves, keyLeaves, seen) {
+function scanPayloadValue(val, field, leaves, keyLeaves, kvLeaves, seen) {
 	if (typeof val === 'string') {
 		const res = scanTextField(val, field);
 		if (!res.ok) throw failField(res.reason);
 		leaves.push(val);
+		kvLeaves.push(val);
 	} else if (Array.isArray(val)) {
 		if (seen.has(val)) return;
 		seen.add(val);
 		for (let i = 0; i < val.length; i += 1) {
-			scanPayloadValue(val[i], `${field}[${i}]`, leaves, keyLeaves, seen);
+			scanPayloadValue(val[i], `${field}[${i}]`, leaves, keyLeaves, kvLeaves, seen);
 		}
 	} else if (isPlainObject(val)) {
 		if (seen.has(val)) return;
 		seen.add(val);
-		scanPayloadFields(val, field, leaves, keyLeaves, seen);
+		scanPayloadFields(val, field, leaves, keyLeaves, kvLeaves, seen);
 	}
 }
 
-function scanPayloadFields(obj, prefix = '', leaves = [], keyLeaves = [], seen = new Set()) {
+function scanPayloadFields(obj, prefix = '', leaves = [], keyLeaves = [], kvLeaves = [], seen = new Set()) {
 	seen.add(obj);
 	for (const key of Object.keys(obj)) {
 		if (findSecretShape(key, 'key')) throw failField('key_secret_detected');
 		keyLeaves.push(key);
+		kvLeaves.push(key);
 		const val = obj[key];
 		const field = prefix ? `${prefix}.${key}` : key;
-		scanPayloadValue(val, field, leaves, keyLeaves, seen);
+		scanPayloadValue(val, field, leaves, keyLeaves, kvLeaves, seen);
 	}
-	// Only the outermost call joins: a secret split across two fields shows up once they are joined (EVT-0461 R2).
-	if (prefix === '' && (hasCombinedSecret(leaves) || hasCombinedSecret(keyLeaves))) {
+	// Only the outermost call joins: a secret split across two fields (or key+value) shows up once they are joined (EVT-0461 R2).
+	if (prefix === '' && (hasCombinedSecret(leaves) || hasCombinedSecret(keyLeaves) || hasCombinedSecret(kvLeaves))) {
 		throw failField('combined_secret_detected');
 	}
 }
@@ -180,7 +182,17 @@ export function createProposalWriter(commonDir) {
 		if (bytes > PROPOSAL_MAX_BYTES) {
 			throw new MemorySecurityError(`proposal exceeds ${PROPOSAL_MAX_BYTES} bytes`, 'PROPOSAL_OVERSIZE');
 		}
-		scanPayloadFields(payload);
+		// R1-F3: scan the parsed serialized JSON so non-plain / toJSON() objects cannot bypass scans.
+		let parsed;
+		try {
+			parsed = JSON.parse(rawJson);
+		} catch {
+			throw new MemorySecurityError('proposal payload serialized to invalid JSON', 'INVALID_PROPOSAL_PAYLOAD');
+		}
+		if (!isPlainObject(parsed)) {
+			throw new MemorySecurityError('proposal payload must serialize to a JSON object', 'INVALID_PROPOSAL_PAYLOAD');
+		}
+		scanPayloadFields(parsed);
 
 		ensurePropDirSafe();
 		const targetPath = path.join(PROP_DIR, fileName);
@@ -568,7 +580,7 @@ export function evaluateT1(failures = []) {
 export function evaluateT2(misses = []) {
 	const groups = new Map();
 	for (const row of Array.isArray(misses) ? misses : []) {
-		if (!isPlainObject(row) || row.kind !== 'mem:miss') continue;
+		if (!isPlainObject(row) || row.kind !== 'mem:miss' || row.b === undefined) continue;
 		const cluster = String(
 			row.cluster || row.class || (Array.isArray(row.files) ? [...row.files].sort().join('|') : ''),
 		).trim();
@@ -580,7 +592,7 @@ export function evaluateT2(misses = []) {
 	const rejected = [];
 	for (const [cluster, items] of [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
 		if (items.length < 2) continue;
-		const first = items[0];
+		const first = items.find((it) => typeof it.cue === 'string' && it.cue.trim() !== '') || items[0];
 		const tags = items.flatMap((it) => (Array.isArray(it.tags) ? it.tags : []));
 		if (hasBannedTag(tags)) {
 			rejected.push({ cluster, trigger: 'T2', reason: 'banned_tag' });

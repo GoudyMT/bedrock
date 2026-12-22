@@ -122,21 +122,23 @@ export function findSecretShape(text, fieldName = 'text') {
 	return null;
 }
 
-// Every string inside a value (arrays and nested objects) collected separately from object keys,
-// cycle-guarded so hostile cyclic objects cannot hang and keys never split adjacent value leaves.
-function collectLeaves(value, valOut = [], keyOut = [], seen = new Set()) {
+// Every string inside a value (arrays and nested objects) collected separately from object keys and interleaved
+// key+value leaves, cycle-guarded so hostile cyclic objects cannot hang and keys never split adjacent value leaves.
+function collectLeaves(value, valOut = [], keyOut = [], kvOut = [], seen = new Set()) {
 	if (typeof value === 'string') {
 		valOut.push(value);
+		kvOut.push(value);
 		return;
 	}
 	if (!value || typeof value !== 'object' || seen.has(value)) return;
 	seen.add(value);
 	if (Array.isArray(value)) {
-		for (const v of value) collectLeaves(v, valOut, keyOut, seen);
+		for (const v of value) collectLeaves(v, valOut, keyOut, kvOut, seen);
 	} else if (isObject(value)) {
 		for (const [k, v] of Object.entries(value)) {
 			keyOut.push(k);
-			collectLeaves(v, valOut, keyOut, seen);
+			kvOut.push(k);
+			collectLeaves(v, valOut, keyOut, kvOut, seen);
 		}
 	}
 }
@@ -146,12 +148,12 @@ export function hasCombinedSecret(leaves) {
 	if (findSecretShape(leaves.join(''), 'combined') || findSecretShape(leaves.join(' '), 'combined')) {
 		return true;
 	}
-	// Also check contiguous 2..4-leaf windows so unrelated adjacent word-char fields cannot break \b anchors.
+	// Also check contiguous 2..16-leaf windows so unrelated adjacent word-char fields cannot break \b anchors.
 	const n = leaves.length;
 	for (let i = 0; i < n; i += 1) {
 		let accNoSpace = leaves[i];
 		let accSpace = leaves[i];
-		const maxEnd = Math.min(n, i + 4);
+		const maxEnd = Math.min(n, i + 16);
 		for (let j = i + 1; j < maxEnd; j += 1) {
 			accNoSpace += leaves[j];
 			accSpace += ` ${leaves[j]}`;
@@ -297,7 +299,8 @@ export function curateCandidate(candidate, { requireBaselineZero = true } = {}) 
 		if (!Object.hasOwn(sanitized, key) || TEXT_SCANNED_KEYS.has(key)) continue;
 		const fieldVals = [];
 		const fieldKeys = [];
-		collectLeaves(sanitized[key], fieldVals, fieldKeys);
+		const fieldKv = [];
+		collectLeaves(sanitized[key], fieldVals, fieldKeys, fieldKv);
 		for (const leaf of fieldVals) {
 			const hit = findSecretShape(leaf, key);
 			if (hit) return { ok: false, reason: hit, card: null };
@@ -306,14 +309,18 @@ export function curateCandidate(candidate, { requireBaselineZero = true } = {}) 
 			const hit = findSecretShape(kLeaf, key);
 			if (hit) return { ok: false, reason: hit, card: null };
 		}
+		if (hasCombinedSecret(fieldVals) || hasCombinedSecret(fieldKeys) || hasCombinedSecret(fieldKv)) {
+			return { ok: false, reason: 'combined_secret_detected', card: null };
+		}
 	}
-	// A secret split across two fields shows up only once they are joined, with no gap and with a space (EVT-0461 R2).
+	// A secret split across two fields (or key+value) shows up only once they are joined, with no gap and with a space (EVT-0461 R2).
 	const valParts = [];
 	const keyParts = [];
+	const kvParts = [];
 	for (const key of CURATED_ALLOWLIST) {
-		if (Object.hasOwn(sanitized, key)) collectLeaves(sanitized[key], valParts, keyParts);
+		if (Object.hasOwn(sanitized, key)) collectLeaves(sanitized[key], valParts, keyParts, kvParts);
 	}
-	if (hasCombinedSecret(valParts) || hasCombinedSecret(keyParts)) {
+	if (hasCombinedSecret(valParts) || hasCombinedSecret(keyParts) || hasCombinedSecret(kvParts)) {
 		return { ok: false, reason: 'combined_secret_detected', card: null };
 	}
 
@@ -339,7 +346,47 @@ export function curateCandidate(candidate, { requireBaselineZero = true } = {}) 
 	if (findSecretShape(line, 'serialized')) {
 		return { ok: false, reason: 'serialized_secret_detected', card: null };
 	}
-	return { ok: true, reason: null, card: sanitized };
+	// R1-F3: scan JSON.parse(line) so non-plain / toJSON() objects cannot bypass single or split secret scans,
+	// and return the parsed plain object so toJSON() cannot mutate on a second stringify during writeCuratedCard.
+	let parsedLine;
+	try {
+		parsedLine = JSON.parse(line);
+	} catch {
+		return { ok: false, reason: 'invalid_card:serialized_json_invalid', card: null };
+	}
+	if (!isObject(parsedLine)) {
+		return { ok: false, reason: 'invalid_card:serialized_not_object', card: null };
+	}
+	const parsedVals = [];
+	const parsedKeys = [];
+	const parsedKv = [];
+	for (const key of Object.keys(parsedLine)) {
+		if (findSecretShape(key, 'key')) {
+			return { ok: false, reason: 'key_secret_detected', card: null };
+		}
+		const fVals = [];
+		const fKeys = [];
+		const fKv = [];
+		collectLeaves(parsedLine[key], fVals, fKeys, fKv);
+		for (const leaf of fVals) {
+			const hit = findSecretShape(leaf, key);
+			if (hit) return { ok: false, reason: hit, card: null };
+		}
+		for (const kLeaf of fKeys) {
+			const hit = findSecretShape(kLeaf, key);
+			if (hit) return { ok: false, reason: hit, card: null };
+		}
+		if (hasCombinedSecret(fVals) || hasCombinedSecret(fKeys) || hasCombinedSecret(fKv)) {
+			return { ok: false, reason: 'combined_secret_detected', card: null };
+		}
+		parsedVals.push(...fVals);
+		parsedKeys.push(...fKeys);
+		parsedKv.push(key, ...fKv);
+	}
+	if (hasCombinedSecret(parsedVals) || hasCombinedSecret(parsedKeys) || hasCombinedSecret(parsedKv)) {
+		return { ok: false, reason: 'combined_secret_detected', card: null };
+	}
+	return { ok: true, reason: null, card: parsedLine };
 }
 
 function inspectExistingL3(l3Path, key, stopAt) {
@@ -439,6 +486,14 @@ export function writeCuratedCard({ l3Path, card, key, kid = 'k1', stopAt = null,
 	// R1: the credential scan of the final serialized row, right before the atomic write. It sees what the per-field scans
 	// cannot (the signing kid, a key name), and it is the last check before bytes reach disk.
 	if (findSecretShape(line, 'serialized')) {
+		return { ok: false, reason: 'serialized_secret_detected', quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
+	}
+	const parsedSigned = JSON.parse(line);
+	const signedVals = [];
+	const signedKeys = [];
+	const signedKv = [];
+	collectLeaves(parsedSigned, signedVals, signedKeys, signedKv);
+	if (hasCombinedSecret(signedVals) || hasCombinedSecret(signedKeys) || hasCombinedSecret(signedKv)) {
 		return { ok: false, reason: 'serialized_secret_detected', quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
 	}
 	const prefix = existing.completeLines.length > 0

@@ -9,6 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { SECRET_VALUE } from '../project/.claude/secret-patterns.mjs';
+import { agyAuthFiles } from './recall.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SAFE_CWD = path.dirname(process.execPath);
@@ -753,7 +754,15 @@ export function readProbeExpiry(probeDir, provider = 'anthropic', { nowMs = Date
 	if (!spec || !spec.file) {
 		const probeEnv = { ...(env || {}) };
 		const rawForce = Object.entries(probeEnv).find(([k]) => k.toUpperCase() === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE')?.[1];
-		const keepForce = ['1', 'true'].includes(String(rawForce || '').trim().toLowerCase());
+		let hasAgyFileAuth = false;
+		if (provider === 'google' && typeof probeDir === 'string' && probeDir.trim()) {
+			try {
+				hasAgyFileAuth = agyAuthFiles(probeDir).length > 0;
+			} catch (e) {
+				return { ok: false, exitCode: 2, hookFault: true, strikes: 0, error: e?.message || 'linked or invalid agy auth state' };
+			}
+		}
+		const keepForce = hasAgyFileAuth || ['1', 'true'].includes(String(rawForce || '').trim().toLowerCase());
 		for (const k of Object.keys(probeEnv)) {
 			const up = k.toUpperCase();
 			if (up.startsWith('ANTIGRAVITY_') || up.startsWith('AGY_') || up === 'GEMINI_HOME' || up === 'GEMINI_CLI_HOME' || up === 'KIT_AGY_HOME' || up.startsWith('CLOUDSDK_')) {

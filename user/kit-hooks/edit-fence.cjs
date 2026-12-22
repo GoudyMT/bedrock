@@ -66,7 +66,28 @@ const SHELL_TOOL = /^(Bash|PowerShell)$/;
 // whatever list there is.
 const LIST = 'kit-unit-files.txt';
 const TELEMETRY_MEMORY_FENCE_RE = /(?:^|[\\/])(?:\.git[\\/])?(?:kit-events\.jsonl$|kit-agent-model\.log$|kit-memory(?:[\\/]|$)|(?:kit-guard[\\/][^\\/]+[\\/])?(?:lead-keys\.json|rail-kill(?:\.json)?)$|(?:lead-keys\.json|rail-kill(?:\.json)?|kit-recovery-receipt\.json|kit-off-rail\.json|kit-hook-snag\.json|kit-fix-rounds\.jsonl)$)/i;
+const FENCED_TOKEN_RE = /(?:^|[\s'"`\\/:=;,({[])(?:kit-events\.jsonl|kit-agent-model\.log|kit-memory(?:[\\/]|$|\s|['"`])|lead-keys\.json|rail-kill(?:\.json)?|kit-recovery-receipt\.json|kit-off-rail\.json|kit-hook-snag\.json|kit-fix-rounds\.jsonl)(?=$|[\s'"`\\/:;,)}\]])/i;
 const isTelemetryMemoryPath = (p) => TELEMETRY_MEMORY_FENCE_RE.test(String(p || '').replace(/\\/g, '/'));
+
+function foldTelemetryCommand(cmd) {
+	let s = String(cmd || '');
+	for (let i = 0; i < 4; i++) {
+		const next = s
+			.replace(/''|""/g, '')
+			.replace(/(['"`])\s*\+\s*\1/g, '')
+			.replace(/['"`]\s*\+\s*['"`]/g, '');
+		if (next === s) break;
+		s = next;
+	}
+	const vars = new Map();
+	for (const m of s.matchAll(/(?:^|[;\n&|]\s*)(?:export\s+|local\s+|const\s+|let\s+|var\s+)?([A-Za-z_]\w*)\s*=\s*(?:'([^']*)'|"([^"]*)"|([^\s;&|'"]+))/g)) {
+		vars.set(m[1], m[2] ?? m[3] ?? m[4] ?? '');
+	}
+	if (vars.size) {
+		s = s.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (m, a, b) => (vars.has(a || b) ? vars.get(a || b) : m));
+	}
+	return s;
+}
 
 // The real path, through any symlink or junction: git reports the worktree's real path, so the target must be
 // compared the same way. A file not yet written resolves through its nearest existing folder.
@@ -366,6 +387,18 @@ function shellCall(input, cwd) {
 		const target = real(abs);
 		if (isTelemetryMemoryPath(abs) || isTelemetryMemoryPath(target)) {
 			return refuse('Blocked: ', target, ' is a kit telemetry/memory file and cannot be edited directly.');
+		}
+	}
+	// R3-F2: block dynamic/blind shell writes targeting fenced telemetry/memory/rail filenames for all roles (including Lead).
+	const hasOpaqueWrite = (Array.isArray(targets.blind) && targets.blind.length > 0)
+		|| (Array.isArray(targets.dynamic) && targets.dynamic.length > 0);
+	if (hasOpaqueWrite && typeof command === 'string') {
+		const folded = foldTelemetryCommand(command);
+		const opaqueItems = [...(targets.blind || []), ...(targets.dynamic || [])];
+		if (opaqueItems.some((item) => isTelemetryMemoryPath(item) || FENCED_TOKEN_RE.test(String(item || '')))
+			|| FENCED_TOKEN_RE.test(command)
+			|| FENCED_TOKEN_RE.test(folded)) {
+			return refuse('Blocked: ', String(input.tool_name), ' targets a fenced kit telemetry/memory/rail file dynamically.');
 		}
 	}
 	if (!LISTED_ROLE.test(String(input.agent_type))) return 0;

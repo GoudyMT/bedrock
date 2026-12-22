@@ -975,11 +975,45 @@ function namedProjects(input) {
 	const getGoneState = () => {
 		if (goneState) return goneState;
 		const bases = [...new Set([cwd, real(cwd), ...dirs].map((b) => path.resolve(b)))];
-		const pathTokens = [...new Set([
-			...tokens.flatMap((t) => (/[<>]/.test(t) ? t.split(/[<>]+/) : [t])),
-			...bWords.map((w) => norm(w.map((x) => x.c).join(''))),
-			...made.map((m) => norm(m)),
-		].filter((t) => t && !isGlob(t) && !/\$/.test(t) && /[/.:]/.test(t)))];
+		const envMap = new Map();
+		for (const [k, v] of Object.entries(process.env)) {
+			if (typeof v === 'string' && v) envMap.set(k.toLowerCase(), norm(v));
+		}
+		const expandEnvPct = (s) => {
+			if (!/%[a-z_][a-z0-9_()]*%/i.test(s)) return null;
+			let changed = false;
+			const out = s.replace(/%([a-z_][a-z0-9_()]*?)%/gi, (m, k) => {
+				const v = envMap.get(k.toLowerCase());
+				if (v === undefined) return m;
+				changed = true;
+				return v;
+			});
+			return changed ? out : null;
+		};
+		const splitAttached = (s) => {
+			const res = [s];
+			if (/[<>]/.test(s)) res.push(...s.split(/[<>]+/));
+			const extra = [];
+			for (const p of res) {
+				const colon = p.indexOf(':');
+				if (colon >= 2) extra.push(p.slice(colon + 1));
+				if (/^-[a-z](?=[./\\~]|[a-z]:[\\/])/i.test(p)) extra.push(p.slice(2));
+			}
+			return [...res, ...extra];
+		};
+		const rawPreNorm = [
+			...bWords.map((w) => w.map((x) => x.c).join('')),
+			...plainWords.map((w) => w.map((x) => x.c).join('')),
+			...made,
+		].flatMap(splitAttached).map(norm);
+		const rawPostNorm = tokens.flatMap(splitAttached);
+		const allPathCandidates = [...rawPreNorm, ...rawPostNorm].flatMap((s) => {
+			const ex = expandEnvPct(s);
+			return ex ? [s, ex] : [s];
+		});
+		const pathTokens = [...new Set(
+			allPathCandidates.filter((t) => t && !isGlob(t) && !/\$/.test(t) && /[/.:]/.test(t))
+		)];
 		const lexRealCache = new Map();
 		const resolveLexReal = (abs) => {
 			let cur = path.resolve(abs);
@@ -1002,13 +1036,19 @@ function namedProjects(input) {
 			}
 		};
 		const hitsTarget = (candNorm, targets) => targets.some((tp) => candNorm === tp || candNorm.startsWith(tp.endsWith('/') ? tp : `${tp}/`));
-		goneState = { bases, pathTokens, resolveLexReal, hitsTarget };
+		const hitsStaged = (candNorm, targets) => targets.some((tp) => {
+			const prefix = candNorm.endsWith('/') ? candNorm : `${candNorm}/`;
+			if (!tp.startsWith(prefix)) return false;
+			const tail = tp.slice(prefix.length);
+			return Boolean(tail) && tail.split('/').every((seg) => has(seg, true));
+		});
+		goneState = { bases, pathTokens, resolveLexReal, hitsTarget, hitsStaged };
 		return goneState;
 	};
 	// Intake #173: a deleted project only matches commands that actually target its path (exact path, below cwd,
 	// relative to a live ancestor in [cwd, ...dirs], or lexical token resolving into it), never bare basename.
 	const matchesGone = (dir, p, name) => {
-		const { bases, pathTokens, resolveLexReal, hitsTarget } = getGoneState();
+		const { bases, pathTokens, resolveLexReal, hitsTarget, hitsStaged } = getGoneState();
 		const dirReal = resolveLexReal(dir);
 		const pReal = norm(dirReal);
 		const targets = pReal === p ? [p] : [p, pReal];
@@ -1016,7 +1056,11 @@ function namedProjects(input) {
 		for (const b of bases) {
 			for (const d of dirForms) {
 				const rel = norm(posix(path.relative(b, d)));
-				if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && has(rel, true)) return true;
+				if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+					if (has(rel, true)) return true;
+					const segs = rel.split('/');
+					if (segs.length > 1 && segs.every((seg) => has(seg, true))) return true;
+				}
 			}
 		}
 		for (const t of pathTokens) {
@@ -1024,7 +1068,7 @@ function namedProjects(input) {
 			for (const b of (isRoot ? [cwd] : bases)) {
 				const abs = path.resolve(b, t);
 				const cand = norm(posix(abs));
-				if (hitsTarget(cand, targets)) return true;
+				if (hitsTarget(cand, targets) || hitsStaged(cand, targets)) return true;
 				if (cand.split('/').includes(name)) {
 					const candReal = norm(posix(resolveLexReal(abs)));
 					if (candReal !== cand && hitsTarget(candReal, targets)) return true;
@@ -1036,11 +1080,11 @@ function namedProjects(input) {
 						else if (part && part !== '.') cur = path.join(cur, part);
 					}
 					const phys = norm(posix(cur));
-					if (phys !== cand && hitsTarget(phys, targets)) return true;
+					if (phys !== cand && (hitsTarget(phys, targets) || hitsStaged(phys, targets))) return true;
 				}
 			}
 		}
-		if (/[`$]/.test(text) && has(name, true)) return true;
+		if ((/[`$]/.test(text) || /%[a-z_][a-z0-9_()]*%/i.test(text)) && has(name, true)) return true;
 		return false;
 	};
 	for (const dir of recorded) {

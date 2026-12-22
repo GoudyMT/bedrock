@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, recordQuotaSpawn, assertAgyRoSettings, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS, emitRecallSpendRow, POOL_CONCURRENCY_MAX, aimdStepDown, isBlockedNonAnswer, isAuthExpiryError } from './recall.mjs';
+import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, agyAuthFiles, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, recordQuotaSpawn, assertAgyRoSettings, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS, emitRecallSpendRow, POOL_CONCURRENCY_MAX, aimdStepDown, isBlockedNonAnswer, isAuthExpiryError } from './recall.mjs';
 import { probeAgyLoginStatus } from './recall-auth.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -728,6 +728,14 @@ export function grade(ev, checks) {
 }
 
 /**
+ * Filters outsideReads through the --no-kit ~/.claude allowlist when noKit is true.
+ */
+export function effectiveOutsideReads(outside, { noKit = false, osHome = os.homedir() } = {}) {
+	const list = Array.isArray(outside) ? outside : [];
+	return noKit ? list.filter((p) => !isNoKitAllowedRead(p, osHome)) : list;
+}
+
+/**
  * I17: the reads a run made outside the folders it may read (the probe, the Claude folder). The build 16 sweep: a
  * relative or ~ path and a Glob pattern count too, each read from the probe; a root ending in "-" is a name prefix
  * (the system temp folder only for the scenario's kit-scratch- files), and a root ending in "/" is that folder alone.
@@ -736,18 +744,46 @@ export function outsideReads(ev, roots, { cwd = '', home = os.homedir() } = {}) 
 	const norm = (p) => path.posix.normalize(p.replace(/\\/g, '/')).replace(/\/+$/, '').toLowerCase();
 	// A record from a Windows run keeps Windows path rules on any machine, so a regrade on Linux names the same reads.
 	const P = /^[a-z]:/i.test(cwd || home) ? path.win32 : path;
-	const full = (p) => (p.startsWith('~') ? P.join(home, p.slice(1)) : /^([a-z]:)?[\\/]/i.test(p) || !cwd ? p : P.resolve(cwd, p));
+	const resolveFrom = (p, anchor) => (p.startsWith('~') ? P.join(home, p.slice(1)) : /^([a-z]:)?[\\/]/i.test(p) || !anchor ? p : P.resolve(anchor, p));
+	const full = (p) => resolveFrom(p, cwd);
+	const hasParentSeg = (p) => String(p).split(/[\\/]+/).some((seg) => seg === '..');
 	const allowed = (p) => roots.some((r) => {
 		const n = norm(r.replace(/[-/]$/, '')) + (r.endsWith('-') ? '-' : '');
 		if (r.endsWith('/')) return norm(p) === norm(r);
 		return r.endsWith('-') ? norm(p).startsWith(n) : norm(p) === n || norm(p).startsWith(n + '/');
 	});
-	const paths = (c) => [fileOf(c.input), c.name === 'Glob' ? String(c.input.pattern ?? '') : ''].filter(Boolean);
 	// A glob is read from the folder before its first wildcard.
-	const base = (p) => { const i = p.search(/[*?[]/); if (i < 0) return p; const h = p.slice(0, i); return /[\\/]$/.test(h) || !h ? h : path.dirname(h); };
-	return ev.calls.filter((c) => /^(Read|Grep|Glob|NotebookRead|read_file|view_file|grep_search|find_by_name|list_dir)$/.test(c.name)).flatMap(paths).map(base)
-		.filter((p) => p && (cwd || /^([a-z]:)?[\\/]|^~/i.test(p))).map(full)
-		.filter((p) => p && !allowed(p));
+	const base = (p) => { const i = p.search(/[*?[]/); if (i < 0) return p; const h = p.slice(0, i); return /[\\/]$/.test(h) || !h ? h : P.dirname(h); };
+	const readTools = /^(Read|Grep|Glob|NotebookRead|read_file|view_file|grep_search|find_by_name|list_dir)$/;
+	const out = [];
+	for (const c of ev.calls) {
+		if (!readTools.test(c.name)) continue;
+		const fp = fileOf(c.input);
+		if (fp) {
+			const b = base(fp);
+			if (b && (cwd || /^([a-z]:)?[\\/]|^~/i.test(b))) {
+				const resolved = full(b);
+				if (resolved && !allowed(resolved)) out.push(resolved);
+			}
+		}
+		if (c.name === 'Glob') {
+			const pat = String(c.input?.pattern ?? '');
+			if (!pat) continue;
+			const anchor = fp ? full(fp) : cwd;
+			const wcIdx = pat.search(/[*?[]/);
+			// Flag any '..' segment after a wildcard (cannot be safely normalized without collapsing '*/..') or unanchored '..'.
+			if ((wcIdx >= 0 && hasParentSeg(pat.slice(wcIdx))) || (!anchor && hasParentSeg(pat))) {
+				out.push(anchor ? `${anchor.replace(/[\\/]+$/, '')}/${pat}` : pat);
+				continue;
+			}
+			const b = base(pat);
+			if (b && (anchor || /^([a-z]:)?[\\/]|^~/i.test(b))) {
+				const resolved = resolveFrom(b, anchor);
+				if (resolved && !allowed(resolved)) out.push(resolved);
+			}
+		}
+	}
+	return out;
 }
 
 /**
@@ -868,6 +904,9 @@ export function runScenario({ s, dir, home, run, provider = 'anthropic', model, 
 			}
 			sessionEnv.USERPROFILE = agyHome;
 			sessionEnv.HOME = agyHome;
+			if (agyAuthFiles(agyHome).length > 0) {
+				sessionEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = 'true';
+			}
 		}
 		const probe = typeof agyProbe === 'function' ? agyProbe({ env: sessionEnv }) : probeAgyLoginStatus({ env: sessionEnv });
 		if (!probe || !probe.ok) {
@@ -955,6 +994,9 @@ export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAs
 			}
 			sessionEnv.USERPROFILE = agyHome;
 			sessionEnv.HOME = agyHome;
+			if (agyAuthFiles(agyHome).length > 0) {
+				sessionEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = 'true';
+			}
 		}
 		const probe = typeof agyProbe === 'function' ? agyProbe({ env: sessionEnv }) : probeAgyLoginStatus({ env: sessionEnv });
 		if (!probe || !probe.ok) {
@@ -1267,7 +1309,8 @@ async function main(argv) {
 						const ev = parseProviderStream(provider, fs.readFileSync(saved, 'utf8'));
 						const grades = grade(ev, s.checks);
 						// The probe folder is gone: any probe under kit-probes stands for it.
-						const outside = outsideReads(ev, [path.join(os.homedir(), 'kit-probes'), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')]);
+						const rawOutside = outsideReads(ev, [path.join(os.homedir(), 'kit-probes'), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')], { home: os.homedir() });
+						const outside = effectiveOutsideReads(rawOutside, { noKit, osHome: os.homedir() });
 						const passed = grades.every((g) => g.ok) && !outside.length;
 						const row = { id: s.id, passed, cost: ev.cost, grades, outside, regraded: true };
 						console.log(`[${idx + 1}/${suite.scenarios.length}] ${s.id}: ${passed ? 'pass' : 'FAIL'} (graded again from the saved record)`);
@@ -1280,9 +1323,10 @@ async function main(argv) {
 					const r = await runScenarioAsync({ s, dir, home, provider, model, effort, env: process.env, noKit, onBillable: () => { billableCalls += 1; }, onSpawn: () => { spawnedCalls += 1; if (booked && common && runId) { try { recordQuotaSpawn(common, runId); } catch { /* a missed count never stops a paid run */ } } } });
 					fs.writeFileSync(path.join(out, `${s.id}.jsonl`), r.raw);
 					try { emitBehaveSpend(r.raw, { provider, model, arm: released ? 'base' : (noKit ? 'bare' : 'cand'), source: 'behave', scenarioId: s.id }); } catch { /* best-effort W13 telemetry */ }
-					const passed = r.grades.every((g) => g.ok) && !r.outside.length;
-					const row = { id: s.id, passed, cost: r.ev.cost, grades: r.grades, outside: r.outside };
-					console.log(`[${idx + 1}/${suite.scenarios.length}] ${s.id}: ${passed ? 'pass' : 'FAIL'} ($${r.ev.cost.toFixed(2)})${r.outside.length ? ` read outside: ${r.outside.join(', ')}` : ''}`);
+					const outside = effectiveOutsideReads(r.outside, { noKit, osHome: os.homedir() });
+					const passed = r.grades.every((g) => g.ok) && !outside.length;
+					const row = { id: s.id, passed, cost: r.ev.cost, grades: r.grades, outside };
+					console.log(`[${idx + 1}/${suite.scenarios.length}] ${s.id}: ${passed ? 'pass' : 'FAIL'} ($${r.ev.cost.toFixed(2)})${outside.length ? ` read outside: ${outside.join(', ')}` : ''}`);
 					return { ok: true, row };
 				},
 				removeProbeFn: async (_s, idx) => {

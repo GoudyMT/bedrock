@@ -224,9 +224,9 @@ import(pathToFileURL(script).href).then(({ build }) => {
 `;
 
 function changedInDelta(root, base) {
-	const r = read(root, ['diff', '--name-only', '--no-renames', `${base}...HEAD`]);
-	if (r.status !== 0) return [];
-	return r.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+	const r = read(root, ['diff', '--name-only', '--no-renames', '--diff-filter=AM', `${base}...HEAD`]);
+	if (r.status !== 0) throw new CannotRun(`the diff from ${base} cannot be read: ${String(r.stderr || '').trim()}`);
+	return r.stdout.split(/\r?\n/).map((s) => s.trim()).filter((f) => Boolean(f) && fs.existsSync(path.join(root, f)));
 }
 
 /**
@@ -234,7 +234,7 @@ function changedInDelta(root, base) {
  * docs/builds/*.json changes in delta), and pr-body-audit (when --pr-body is passed or a *.pr-body.md changes).
  */
 export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle = null } = {}) {
-	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^KIT_|^NODE_TEST_CONTEXT$|^GIT_(DIR|WORK_TREE|INDEX_FILE)$/.test(k))), KIT_MAP_OFF: '1', KIT_CHECK_ROOT: root };
+	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^KIT_|^NODE_TEST_CONTEXT$|^GIT_(DIR|WORK_TREE|INDEX_FILE)$/.test(k))), KIT_MAP_OFF: '1', KIT_CHECK_ROOT: root, KIT_RECORD_ROOT: root };
 	const node = (args, extra) => spawnSync(process.execPath, args, { cwd: root, env: { ...env, ...extra }, encoding: 'utf8', timeout: 120000, maxBuffer: MAX_BUFFER, windowsHide: true });
 	const results = [];
 	const deltaFiles = changedInDelta(root, base);
@@ -253,17 +253,23 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 		results.push({ id, status: ok ? 'pass' : 'fail', output: ok ? '' : `${ran.stdout || ''}${ran.stderr || ''}${ran.error ? ran.error.message : ''}`.slice(-4000) });
 	};
 
-	check('test-check-static', 'scripts/test-check.mjs', (s) => {
-		// Ensure base copy supports --static-only; otherwise run checkout/SELF_ROOT copy.
-		let runner = s;
+	// R5-F7 / R3-F4: prefer trusted base copy (when it supports --static-only) or SELF_ROOT copy, never untrusted target root/scripts/test-check.mjs.
+	const baseTc = baseDir && path.join(baseDir, 'scripts', 'test-check.mjs');
+	const selfTc = path.join(SELF_ROOT, 'scripts', 'test-check.mjs');
+	let tcRunner = null;
+	if (baseTc && fs.existsSync(baseTc)) {
 		try {
-			if (!fs.readFileSync(s, 'utf8').includes('--static-only')) {
-				const local = path.join(root, 'scripts', 'test-check.mjs');
-				runner = fs.existsSync(local) ? local : path.join(SELF_ROOT, 'scripts', 'test-check.mjs');
-			}
-		} catch { /* use s */ }
-		return node([runner, base, '--static-only', '--strict']);
-	});
+			if (fs.readFileSync(baseTc, 'utf8').includes('--static-only')) tcRunner = baseTc;
+		} catch { /* fall through to SELF_ROOT */ }
+	}
+	if (!tcRunner && fs.existsSync(selfTc)) tcRunner = selfTc;
+	if (!tcRunner) {
+		results.push({ id: 'test-check-static', status: 'skip', output: '' });
+	} else {
+		const ran = node([tcRunner, base, '--static-only', '--strict']);
+		const ok = ran.status === 0;
+		results.push({ id: 'test-check-static', status: ok ? 'pass' : 'fail', output: ok ? '' : `${ran.stdout || ''}${ran.stderr || ''}${ran.error ? ran.error.message : ''}`.slice(-4000) });
+	}
 
 	if (isKitTree(root)) {
 		check('rule-map', 'scripts/rule-map.mjs', (s) => node([s, 'check']));
@@ -273,7 +279,7 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 
 	const buildRecordTouched = deltaFiles.some((f) => f === 'VERSION' || /^docs\/builds\/[^/]+\.json$/.test(f));
 	if (buildRecordTouched) {
-		check('build-record', 'scripts/build-record.mjs', (s) => node([s, 'check']));
+		check('build-record', 'scripts/build-record.mjs', (s) => node([s, 'check'], { KIT_RECORD_ROOT: root }));
 	} else {
 		results.push({ id: 'build-record', status: 'skip', output: '' });
 	}
@@ -281,7 +287,20 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 	const bodyFile = prBody || deltaFiles.find((f) => /^docs\/builds\/[^/]+\.pr-body\.md$/.test(f)) || null;
 	if (bodyFile) {
 		const absBody = path.resolve(root, bodyFile);
-		const titleArg = prTitle || 'chore: pr body audit';
+		let titleArg = prTitle;
+		if (!titleArg) {
+			const verMatch = /^docs\/builds\/([^/]+)\.pr-body\.md$/.exec(String(bodyFile).replace(/\\/g, '/'));
+			const ver = verMatch ? verMatch[1] : (() => {
+				try { return fs.readFileSync(path.join(root, 'VERSION'), 'utf8').trim(); } catch { return ''; }
+			})();
+			if (ver) {
+				try {
+					const rec = JSON.parse(fs.readFileSync(path.join(root, 'docs', 'builds', `${ver}.json`), 'utf8'));
+					if (rec && typeof rec.title === 'string' && rec.title.trim()) titleArg = rec.title.trim();
+				} catch { /* fall back */ }
+			}
+			if (!titleArg) titleArg = 'chore: pr body audit';
+		}
 		check('pr-body-audit', 'project/.claude/pr-body-audit.mjs', (s) => node([s, absBody, titleArg]));
 	} else {
 		results.push({ id: 'pr-body-audit', status: 'skip', output: '' });

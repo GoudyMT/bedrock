@@ -126,11 +126,12 @@ const semverFrom = (ver, floor) => {
   return true;
 };
 const text = fs.readFileSync(file, 'utf8');
+const flatText = text.replace(/\r\n?/g, '\n');
 const faults = [];
-const lines = text.split('\n');
+const lines = flatText.split('\n');
 const each = (re, what) => lines.forEach((l, i) => { if (re.test(l)) faults.push(`line ${i + 1}: ${what}`); });
 
-each(/[^\x00-\x7F]/, 'non-ASCII character (public prose is ASCII)');
+each(/[^\x20-\x7E\r\n]/, 'non-ASCII character (public prose is ASCII)');
 // K96 (build 12): a flag in code is code, not a dash, as the build record's check reads it: the dash rule reads prose,
 // with code spans and fenced code blocks left out.
 // Read as CommonMark does (the build 12 sweep): a fence opens with up to 3 spaces and 3 or more of one mark (a
@@ -232,7 +233,7 @@ const plain = (text) => text
 		const code = dec ? Number(dec) : parseInt(hex, 16);
 		return code > 0x10FFFF ? ' ' : String.fromCodePoint(code);
 	})
-	.replace(/[\p{Cf}\x00-\x08\x0B\x0E-\x1F]/gu, '')
+	.replace(/[\p{Cf}\x00-\x08\x0B\x0E-\x1F\x7F]/gu, '')
 	.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
 	.replace(/<!-{2,}|-{2,}>|^\[[^\]\n]*\]:\s*(?:#|<>)\s*[("']/gm, '\n');
 // Markup inside a word hides it from the reader of the source, not the page: Re**quested**, Req<b></b>uested.
@@ -265,18 +266,39 @@ const uncommented = (text) => { let t = String(text), was; do { was = t; t = t.r
   if ([body, unbroken(body), joined, unbroken(joined)].some((p) => /claude-projects-attribution/i.test(p)) || [prose, unbroken(prose), joined, unbroken(joined)].some((p) => startsLine(p) || STYLED.test(p))) faults.push('an attribution block: no such marker or Requested by line goes in a release body');
 }
 
+const top = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+const root = top.status === 0 && top.stdout.trim() ? top.stdout.trim() : process.cwd();
+let cardFormat = undefined;
+try {
+  const cfgPath = path.join(root, 'kit.config.json');
+  const st = fs.lstatSync(cfgPath);
+  if (st.isSymbolicLink() || !st.isFile()) faults.push('kit.config.json is not a plain file');
+  else {
+    const parsedCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    if (!parsedCfg || typeof parsedCfg !== 'object' || Array.isArray(parsedCfg)) faults.push('kit.config.json is not a JSON object');
+    else cardFormat = parsedCfg.cardFormat;
+  }
+} catch (e) {
+  if (e && e.code !== 'ENOENT') faults.push(`kit.config.json is unreadable or corrupt (${e.code || e.message})`);
+}
+let record = null;
+const namedVer = version.replace(/^v/, '');
+if (/^[\w.+-]+$/.test(namedVer)) {
+  try { record = JSON.parse(fs.readFileSync(path.join(root, 'docs', 'builds', `${namedVer}.json`), 'utf8')); } catch { /* no record */ }
+}
+
 // K125: a Visuals section is checked by the script that writes it, kept beside the PR audits in the Claude folder.
 // Any heading named Visuals, or a Visuals fold, is checked, so a wrong level or form is named, never skipped.
 // 1.58.0 (EVT-0238): a section of commit-pinned screenshots passes with no paired Before image and no metrics table (the
 // shared check reads it); a Screenshot image outside the section is never left unchecked.
-const hasVisuals = /^#{1,6}[ \t]*Visuals[ \t]*$|<summary>\s*Visuals:/im.test(text);
-const hasShots = /!\[Screenshot: /i.test(text);
+const hasVisuals = /^#{1,6}[ \t]*Visuals[ \t]*$|<summary>\s*Visuals:/im.test(flatText);
+const hasShots = /!\[Screenshot: /i.test(flatText);
 // Release Notes v2 (EVT-0335): the H1 is "# <Brand>: <Title> (v<ver>)"; its Visuals section is a caption and pinned
 // pictures, checked below in the shared check's pictures shape, not the metrics table of the older notes. A first line
 // that ends "(v<ver>)" or notes with a "## What's new" section read as v2, so a malformed v2 title fails its own check
 // rather than passing as v1 notes; v1 notes ("# <Brand> v<ver>") carry neither.
-const firstLine = lines[0].replace(/\r$/, '');
-const V2 = /^#\s.*\(v\d+\.\d+\.\d+\)\s*$/.test(firstLine) || /^## What's new[ \t]*\r?$/m.test(text);
+const firstLine = lines[0];
+const V2 = /^#\s.*\(v\d+\.\d+\.\d+\)\s*$/.test(firstLine) || /^## What's new[ \t]*$/m.test(flatText);
 if (V2) {
   const h1 = /^# ([^:#\n]+): ([^\n]+) \(v(\d+\.\d+\.\d+)\)$/.exec(firstLine);
   const brand = h1 ? h1[1] : '';
@@ -287,22 +309,17 @@ if (V2) {
   else if (title !== title.trim() || /\s{2,}/.test(title) || title.length > 32 || titleWords.length < 2 || titleWords.length > 4) faults.push('line 1: the title is not 2 to 4 plain words within 32 characters');
   else if (/(^|[\s-])(?:B\d+|Build[\s-]*\d+)\b/i.test(title)) faults.push('line 1: the title names a build number');
 }
-if (hasVisuals || hasShots) {
+const bespokeActive = V2 && /^\d+\.\d+\.\d+$/.test(namedVer) && semverFrom(namedVer, [2, 4, 1]) && cardFormat !== 'value';
+if (hasVisuals || hasShots || bespokeActive) {
   const { checkSection, locateAll, repoOf } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'visuals.mjs')).href);
-  const flat = text.replace(/\r\n/g, '\n');
-  if (hasVisuals) {
-    const origin = safeSpawn.gitRead(process.cwd(), ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
-    // The version's build record, when there is one, binds each screenshot to its item (as the PR audit does); a version
-    // that is no plain name reads none. A repo is judged only when origin was read: null (not on GitHub) refuses every image.
-    let record = null;
-    const named = version.replace(/^v/, '');
-    if (/^[\w.+-]+$/.test(named)) {
-      try { record = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'docs', 'builds', `${named}.json`), 'utf8')); } catch { /* no record */ }
-    }
+  const flat = flatText;
+  if (hasVisuals || bespokeActive) {
+    const origin = safeSpawn.gitRead(root, ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
     // From 2.4.1 the pictures are also read for L1.5: 2 to 6, each drawn for this release (visuals.mjs).
-    const l15 = V2 && /^\d+\.\d+\.\d+$/.test(named) && semverFrom(named, [2, 4, 1]) ? { version: named, root: process.cwd() } : {};
-    const secFaults = checkSection(flat, '##', { repo: origin.status === 0 ? repoOf(origin.stdout) : undefined, record, pictures: V2, ...l15 });
-    const visHeadLine = Math.max(1, flat.split('\n').findIndex((l) => /^#{1,6}[ \t]*Visuals[ \t]*$|<summary>\s*Visuals:/i.test(l)) + 1);
+    const l15 = bespokeActive ? { version: namedVer, root } : {};
+    const secFaults = checkSection(flat, '##', { require: bespokeActive, repo: origin.status === 0 ? repoOf(origin.stdout) : undefined, record, pictures: V2, ...l15 });
+    const visHeadIdx = flat.split('\n').findIndex((l) => /^#{1,6}[ \t]*Visuals[ \t]*$|<summary>\s*Visuals:/i.test(l));
+    const visHeadLine = visHeadIdx >= 0 ? visHeadIdx + 1 : 1;
     faults.push(...secFaults.map((f) => (V2 && !/^line \d+:/.test(f) ? `line ${visHeadLine}: ${f}` : f)));
   }
   const inside = locateAll(flat);
@@ -311,25 +328,26 @@ if (hasVisuals || hasShots) {
     if (/!\[Screenshot: /i.test(l) && !inside.some((s) => at >= s.start && at < s.end)) faults.push(`line ${i + 1}: a screenshot belongs inside the Visuals section`);
     at += l.length + 1;
   });
-} else if (/->|\||\bto\b/.test(text)) {
+} else if (/->|\||\bto\b/.test(flatText)) {
   // K149: notes that claim a measured number moved carry the section too.
   const { claimedMoves } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'visuals.mjs')).href);
-  const moves = claimedMoves(text);
+  const moves = claimedMoves(flatText);
   if (moves.length) faults.push(`a measured move with no Visuals: "${moves[0]}" needs a Visuals section`);
 }
 
 // Release Notes v2: the H1 names this version, 120 to 170 words, no fold, an unfolded Visuals section whose caption comes
 // before its pinned pictures, an Upgrading & safety section, and a footer of one link.
 if (V2) {
-  const flat = text.replace(/\r\n/g, '\n');
-  const vlines = flat.split('\n');
+  const flat = flatText;
+  const vlines = lines;
   const named = (/\(v(\d+\.\d+\.\d+)\)\s*$/.exec(vlines[0]) || [])[1];
   if (named && named !== version.replace(/^v/, '')) faults.push(`line 1: the title names v${named}, the release is ${version}`);
   // What is new is one section of bullets; v2 notes do not split it into the older notes' project and kit sections.
-  const news = vlines.filter((l) => l === "## What's new").length;
-  if (news !== 1) faults.push(`line ${news > 1 ? vlines.lastIndexOf("## What's new") + 1 : 1}: ${news} "## What's new" sections: release notes v2 carry one`);
+  const newsIndices = vlines.map((l, i) => (/^## What's new[ \t]*$/.test(l) ? i : -1)).filter((i) => i >= 0);
+  const news = newsIndices.length;
+  if (news !== 1) faults.push(`line ${news > 1 ? newsIndices[newsIndices.length - 1] + 1 : 1}: ${news} "## What's new" sections: release notes v2 carry one`);
   else {
-    const from = vlines.indexOf("## What's new");
+    const from = newsIndices[0];
     const stop = vlines.findIndex((l, i) => i > from && /^#{1,2} /.test(l));
     if (!vlines.slice(from + 1, stop < 0 ? vlines.length : stop).some((l) => /^- \S/.test(l))) faults.push(`line ${from + 1}: "## What's new" lists no change`);
   }
@@ -353,9 +371,9 @@ if (V2) {
   const words = flat.split(/\s+/).filter(Boolean).length;
   if (words < 120 || words > 170) faults.push(`line 1: ${words} words: release notes v2 run 120 to 170 words`);
   if (/<details\b/i.test(flat)) faults.push(`line ${Math.max(1, vlines.findIndex((l) => /<details\b/i.test(l)) + 1)}: a fold: release notes v2 show every section open`);
-  if (!vlines.includes('## Upgrading & safety')) faults.push('line 1: no "## Upgrading & safety" section');
+  if (!vlines.some((l) => /^## Upgrading & safety[ \t]*$/.test(l))) faults.push('line 1: no "## Upgrading & safety" section');
   const imageEntries = vlines.map((l, idx) => [idx + 1, l]).filter(([, l]) => /!\[/.test(l));
-  const at = vlines.indexOf('## Visuals');
+  const at = vlines.findIndex((l) => /^## Visuals[ \t]*$/.test(l));
   if (imageEntries.length && at < 0) faults.push(`line ${imageEntries[0][0]}: pictures with no ## Visuals section`);
   if (at >= 0) {
     const stop = vlines.findIndex((l, i) => i > at && /^#{1,2} /.test(l));
@@ -365,7 +383,7 @@ if (V2) {
   }
   if (imageEntries.length) {
     const { CHART_LINE, SCREEN_LINE, SHOT_LINE, repoOf } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'visuals.mjs')).href);
-    const origin = safeSpawn.gitRead(process.cwd(), ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
+    const origin = safeSpawn.gitRead(root, ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
     const repo = origin.status === 0 ? repoOf(origin.stdout) : undefined;
     for (const [lineNo, l] of imageEntries) {
       if (![CHART_LINE, SCREEN_LINE, SHOT_LINE].some((re) => re.test(l.trim()))) { faults.push(`line ${lineNo}: Visuals: a picture not pinned to a full commit under docs/visuals/`); continue; }
@@ -379,7 +397,7 @@ if (V2) {
   if ((last.match(/\]\(/g) || []).length !== 1) faults.push(`line ${Math.max(1, lastIdx + 1)}: the footer is not one line with one link`);
 }
 
-const pkg = path.join(process.cwd(), 'package.json');
+const pkg = path.join(root, 'package.json');
 if (fs.existsSync(pkg)) {
   const want = JSON.parse(fs.readFileSync(pkg, 'utf8')).version;
   if (want && want !== version.replace(/^v/, '')) faults.push(`${V2 ? 'line 1: ' : ''}version: package.json says ${want}, the release says ${version}`);
@@ -415,8 +433,8 @@ if (V2) {
       if (hit) v4Faults.push(`line ${i + 1}: internal tracking ID in public release notes (${hit})`);
     }
     if (V2) {
-      const flatLines = text.replace(/\r\n/g, '\n').split('\n');
-      const from = flatLines.indexOf("## What's new");
+      const flatLines = lines;
+      const from = flatLines.findIndex((l) => /^## What's new[ \t]*$/.test(l));
       if (from >= 0) {
         const stop = flatLines.findIndex((l, i) => i > from && /^#{1,2} /.test(l));
         const end = stop < 0 ? flatLines.length : stop;
@@ -441,25 +459,35 @@ if (V2) {
 // change and the Visuals caption say what a person gets; counters and plumbing stay in the notes, under
 // "### Supporting changes" (supportingItems), never dropped and never leading. A title that names the plumbing (a
 // shared word stem) is the build's own subject, so its lead is not read. Warn-only while it soaks (FLOWERS_SOAK.minRuns).
-if (V2 && semverFrom(version, [2, 4, 1])) {
+if (V2 && semverFrom(version, [2, 4, 1]) && cardFormat !== 'value') {
   const PLUMBING = /\b(?:tests?|test count|coverage|shadow allowlist|allowlist rows?|day caps?|files? changed|lines? changed|lint(?:ing)?|refactor(?:s|ed|ing)?|renamed?|dependenc(?:y|ies)|version bumps?|ci|internal)\b/i;
-  const stems = (s) => new Set((String(s).toLowerCase().match(/[a-z]{4,}/g) || []).map((w) => w.slice(0, 5)));
-  const titleStems = stems((/^# [^:#\n]+: ([^\n]+) \(v/.exec(lines[0].replace(/\r$/, '')) || [])[1] || '');
-  const named = (s) => [...stems(s)].some((w) => titleStems.has(w));
-  const plumbing = (s) => PLUMBING.test(s) && !named(s);
-  const flat = text.replace(/\r\n/g, '\n').split('\n');
-  const from = flat.indexOf("## What's new");
+  const stems = (s) => new Set((String(s || '').toLowerCase().match(/[a-z]{4,}/g) || []).map((w) => w.slice(0, 5)));
+  const h1Name = (/^# [^:#\n]+: ([^\n]+) \(v/.exec(lines[0]) || [])[1] || '';
+  const titleStems = stems(h1Name);
+  const titleHit = h1Name.toLowerCase().match(PLUMBING);
+  const exemptHeadline = (s) => {
+    if (record && (record.plumbingIsHeadline === true || (record.card && record.card.plumbingIsHeadline === true))) return true;
+    if ([...stems(s)].some((w) => titleStems.has(w))) return true;
+    const hit = String(s || '').toLowerCase().match(PLUMBING);
+    return Boolean(titleHit && hit && titleHit[0].slice(0, 3) === hit[0].slice(0, 3));
+  };
+  const plumbing = (s) => PLUMBING.test(s) && !exemptHeadline(s);
+  const flat = lines;
+  const from = flat.findIndex((l) => /^## What's new[ \t]*$/.test(l));
   const stop = from < 0 ? -1 : flat.findIndex((l, i) => i > from && /^#{1,2} /.test(l));
   const section = from < 0 ? [] : flat.slice(from + 1, stop < 0 ? flat.length : stop);
-  const supportAt = section.findIndex((l) => /^### Supporting changes\s*$/.test(l));
+  const supportAt = section.findIndex((l) => /^### Supporting changes[ \t]*$/.test(l));
   const headline = (supportAt < 0 ? section : section.slice(0, supportAt)).map((l, i) => [from + 2 + i, l]).filter(([, l]) => /^- \S/.test(l));
   const l16 = [];
   if (headline.length && plumbing(headline[0][1])) l16.push(`line ${headline[0][0]}: L1.6 Flowers First: the first change is plumbing, lead with what a person gets`);
   headline.slice(1).forEach(([n, l]) => { if (plumbing(l)) l16.push(`line ${n}: L1.6 Dirt & Grass Below: a plumbing change belongs under "### Supporting changes", below the changes people notice`); });
-  const vAt = flat.indexOf('## Visuals');
+  const vAt = flat.findIndex((l) => /^## Visuals[ \t]*$/.test(l));
   if (vAt >= 0) {
-    const cap = flat.slice(vAt + 1).find((l) => l.trim());
-    if (cap && !/^\s*(!\[|<|\||#)/.test(cap) && plumbing(cap)) l16.push(`line ${vAt + 1 + flat.slice(vAt + 1).findIndex((l) => l.trim())}: L1.6 Flowers First: the Visuals caption is plumbing, name what a person gets`);
+    const vStop = flat.findIndex((l, i) => i > vAt && /^#{1,2} /.test(l));
+    const vSlice = flat.slice(vAt + 1, vStop < 0 ? flat.length : vStop);
+    const capRel = vSlice.findIndex((l) => l.trim());
+    const cap = capRel >= 0 ? vSlice[capRel] : '';
+    if (cap && !/^\s*(!\[|<|\||#)/.test(cap) && plumbing(cap)) l16.push(`line ${vAt + 2 + capRel}: L1.6 Flowers First: the Visuals caption is plumbing, name what a person gets`);
   }
   if (flowersEnforce) faults.push(...l16);
   else for (const f of l16) process.stderr.write(`SHADOW ${f}\n`);

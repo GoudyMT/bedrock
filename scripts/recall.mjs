@@ -218,6 +218,95 @@ export const PROVIDER_ADAPTERS = Object.freeze({
 export const AGY_RO_SETTINGS = path.join(KIT, 'scripts', 'agy-ro-settings.json');
 const AGY_RO_DENY = Object.freeze(['command(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)']);
 const AGY_RO_MAX_BYTES = 4096;
+const AGY_RO_TOP_KEYS = new Set(['agentMode', 'permissions']);
+const AGY_RO_PERM_KEYS = new Set(['deny', 'allow']);
+const AGY_AUTH_FILE_RE = /(?:oauth|token|cred)/i;
+
+function isLinkAt(p) {
+  try {
+    const st = fs.lstatSync(p);
+    if (st.isSymbolicLink()) return true;
+  } catch {
+    return false;
+  }
+  try {
+    fs.readlinkSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns sorted relative paths of agy sign-in files under <dir>/.gemini (names matching oauth|token|cred).
+ * Never reads token content. Refuses linked state (symlinks/junctions) and hard-linked auth files (nlink !== 1).
+ */
+export function agyAuthFiles(dir) {
+  if (typeof dir !== 'string' || !dir.trim()) return [];
+  const absDir = path.resolve(dir);
+  const shownPath = (p) => p.split(path.sep).join('/');
+  const dirSt = fs.lstatSync(absDir, { throwIfNoEntry: false });
+  if (!dirSt) return [];
+  if (dirSt.isSymbolicLink() || isLinkAt(absDir)) {
+    throw new Error(`agy auth refused: probe folder is a link: ${shownPath(absDir)}`);
+  }
+  if (!dirSt.isDirectory()) {
+    throw new Error(`agy auth refused: probe path is not a folder: ${shownPath(absDir)}`);
+  }
+  const geminiDir = path.join(absDir, '.gemini');
+  const gSt = fs.lstatSync(geminiDir, { throwIfNoEntry: false });
+  if (!gSt) return [];
+  if (gSt.isSymbolicLink() || isLinkAt(geminiDir)) {
+    throw new Error(`agy auth refused: .gemini is a link: ${shownPath(geminiDir)}`);
+  }
+  if (!gSt.isDirectory()) {
+    throw new Error(`agy auth refused: .gemini is not a folder: ${shownPath(geminiDir)}`);
+  }
+  const found = [];
+  const walk = (cur, relPrefix, depth) => {
+    if (depth > 3) return;
+    for (const name of fs.readdirSync(cur)) {
+      const full = path.join(cur, name);
+      const st = fs.lstatSync(full);
+      if (st.isSymbolicLink() || isLinkAt(full)) {
+        throw new Error(`agy auth refused: linked state under .gemini: ${shownPath(full)}`);
+      }
+      const rel = relPrefix ? `${relPrefix}/${name}` : name;
+      if (st.isDirectory()) {
+        walk(full, rel, depth + 1);
+        continue;
+      }
+      if (!st.isFile() || !AGY_AUTH_FILE_RE.test(name)) continue;
+      if (st.nlink !== 1) {
+        throw new Error(`agy auth refused: hard-linked sign-in file (nlink=${st.nlink}): ${shownPath(full)}`);
+      }
+      found.push(rel);
+    }
+  };
+  walk(geminiDir, '', 0);
+  return found.sort();
+}
+
+/**
+ * Seeds only verified non-symlink, single-link (nlink === 1) agy auth files from <srcProbeDir>/.gemini into <destDir>/.gemini.
+ */
+export function seedAgyAuthFiles(srcProbeDir, destDir) {
+  const files = agyAuthFiles(srcProbeDir);
+  if (files.length === 0) return [];
+  const srcRoot = path.join(path.resolve(srcProbeDir), '.gemini');
+  const dstRoot = path.join(path.resolve(destDir), '.gemini');
+  for (const rel of files) {
+    const parts = rel.split('/');
+    const src = path.join(srcRoot, ...parts);
+    const dst = path.join(dstRoot, ...parts);
+    fs.mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 });
+    fs.copyFileSync(src, dst);
+    if (process.platform !== 'win32') {
+      try { fs.chmodSync(dst, 0o600); } catch { /* ignore */ }
+    }
+  }
+  return files;
+}
 
 /**
  * Whether the agy read-only settings file meets its format contract: a plain file with one link, 4096 bytes or less, pure
@@ -231,9 +320,14 @@ const AGY_RO_MAX_BYTES = 4096;
  */
 export function inspectAgyRoSettings(file = AGY_RO_SETTINGS) {
   const fault = (why) => ({ ok: false, exitCode: 2, hookFault: true, error: `agy read-only settings: ${why}` });
+  const absFile = path.resolve(String(file));
+  const parentDir = path.dirname(absFile);
+  let parentSt;
+  try { parentSt = fs.lstatSync(parentDir); } catch (e) { return fault(`cannot stat parent directory (${e.code || 'error'})`); }
+  if (parentSt.isSymbolicLink() || isLinkAt(parentDir) || !parentSt.isDirectory()) return fault('parent directory is a link or not a directory');
   let st;
   try { st = fs.lstatSync(file, { bigint: true }); } catch (e) { return fault(`cannot read ${path.basename(String(file))} (${e.code || 'error'})`); }
-  if (st.isSymbolicLink() || !st.isFile()) return fault('not a plain file');
+  if (st.isSymbolicLink() || isLinkAt(file) || !st.isFile()) return fault('not a plain file');
   if (st.nlink !== 1n) return fault('more than one link to the file');
   if (Number(st.size) > AGY_RO_MAX_BYTES) return fault(`over ${AGY_RO_MAX_BYTES} bytes`);
   let bytes;
@@ -244,11 +338,16 @@ export function inspectAgyRoSettings(file = AGY_RO_SETTINGS) {
   let doc;
   try { doc = JSON.parse(text); } catch { return fault('not JSON'); }
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return fault('not a JSON object');
+  const extraTop = Object.keys(doc).filter((k) => !AGY_RO_TOP_KEYS.has(k));
+  if (extraTop.length > 0) return fault(`unexpected top-level key(s): ${extraTop.join(', ')}`);
   if (doc.agentMode !== '') return fault('agentMode is not empty');
   const perms = doc.permissions;
   if (!perms || typeof perms !== 'object' || Array.isArray(perms)) return fault('no permissions object');
+  const extraPerm = Object.keys(perms).filter((k) => !AGY_RO_PERM_KEYS.has(k));
+  if (extraPerm.length > 0) return fault(`unexpected permissions key(s): ${extraPerm.join(', ')}`);
   if (perms.allow !== undefined && !(Array.isArray(perms.allow) && perms.allow.length === 0)) return fault('permissions.allow is not empty');
-  if (!Array.isArray(perms.deny) || AGY_RO_DENY.some((rule) => !perms.deny.includes(rule))) return fault('a required deny rule is missing');
+  if (!Array.isArray(perms.deny) || perms.deny.some((rule) => typeof rule !== 'string' || !rule.trim())) return fault('permissions.deny contains invalid entry');
+  if (AGY_RO_DENY.some((rule) => !perms.deny.includes(rule))) return fault('a required deny rule is missing');
   return { ok: true, exitCode: 0, hookFault: false };
 }
 
@@ -1016,14 +1115,43 @@ export function recordQuota(commonDir, change, nowMs = Date.now(), { lockTimeout
 // (ESRCH, never EPERM: a pid that exists but is not ours is alive), the booking is at least 5 s old, it was never reconciled,
 // its spawn count is a whole number from a clean count, and it carries a pid at all (older bookings are left as they are).
 const DEAD_PRUNE_MIN_AGE_MS = 5000;
+const SPAWN_DIRTY_PREFIX = 'kit-recall-spawn-dirty-';
+function spawnDirtyMarkerPath(commonDir, runId) {
+  const digest = crypto.createHash('sha256').update(String(runId)).digest('hex').slice(0, 32);
+  return path.join(commonDir, `${SPAWN_DIRTY_PREFIX}${digest}.flag`);
+}
+function markSpawnDirty(commonDir, runId) {
+  if (!commonDir || !runId) return;
+  try {
+    const marker = spawnDirtyMarkerPath(commonDir, runId);
+    const fd = fs.openSync(marker, 'wx', 0o600);
+    try { fs.writeSync(fd, `${JSON.stringify({ runId: String(runId), at: Date.now() })}\n`); } finally { fs.closeSync(fd); }
+  } catch (e) {
+    if (e && e.code !== 'EEXIST') { /* best-effort lock-free dirty marker */ }
+  }
+}
+function hasSpawnDirtyMarker(commonDir, runId) {
+  if (!commonDir || !runId) return false;
+  try {
+    fs.lstatSync(spawnDirtyMarkerPath(commonDir, runId));
+    return true;
+  } catch (e) {
+    return e?.code !== 'ENOENT';
+  }
+}
+function clearSpawnDirtyMarker(commonDir, runId) {
+  if (!commonDir || !runId) return;
+  try { fs.unlinkSync(spawnDirtyMarkerPath(commonDir, runId)); } catch { /* absent or already removed */ }
+}
 function ownerPidGone(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; }
 }
-function pruneDeadReservations(ledger, nowMs) {
+function pruneDeadReservations(ledger, nowMs, commonDir = null) {
   let changed = false;
   const calls = ledger.calls.map((c) => {
     if (!c || c.reconciledAt !== null || c.spawnedCountDirty !== false) return c;
+    if (c.runId && hasSpawnDirtyMarker(commonDir, c.runId)) return c;
     if (!(Number.isInteger(c.spawnedCount) && c.spawnedCount >= 0)) return c;
     if (!(Number.isFinite(c.at) && nowMs - c.at >= DEAD_PRUNE_MIN_AGE_MS)) return c;
     if (!ownerPidGone(c.pid)) return c;
@@ -1038,8 +1166,9 @@ const MISSED_SPAWN_RUNS = new Set();
 
 /**
  * Intake #171 C3: counts one session spawn on this run's booking, under the quota lock, so a later crash leaves a true
- * spawnedCount for the prune. A lock timeout warns and never throws (a recording miss must not stop a paid run); the booking
- * is then marked spawnedCountDirty, so a crash after it is never pruned (no burn-cap evasion by a lost count).
+ * spawnedCount for the prune. A lock timeout warns and never throws (a recording miss must not stop a paid run); a lock-free
+ * per-runId dirty marker is written under commonDir (and the booking is marked spawnedCountDirty on the next write), so a
+ * crash after it is never pruned (no burn-cap evasion by a lost count).
  *
  * Args:
  *     commonDir: the git common folder
@@ -1055,19 +1184,21 @@ export function recordQuotaSpawn(commonDir, runId, { lockTimeoutMs = QUOTA_LOCK_
   try {
     recordQuota(commonDir, (ledger) => {
       let hit = false;
+      const dirty = MISSED_SPAWN_RUNS.has(runId) || hasSpawnDirtyMarker(commonDir, runId);
       const calls = ledger.calls.map((c) => {
         if (!hit && c && c.runId === runId && !c.reconciledAt && Number.isInteger(c.spawnedCount)) {
           hit = true;
           count = c.spawnedCount + 1;
-          return { ...c, spawnedCount: count, ...(MISSED_SPAWN_RUNS.has(runId) ? { spawnedCountDirty: true } : {}) };
+          return { ...c, spawnedCount: count, ...(dirty ? { spawnedCountDirty: true } : {}) };
         }
         return c;
       });
       return hit ? { ...ledger, calls } : null;
     }, Date.now(), { lockTimeoutMs });
   } catch (e) {
+    MISSED_SPAWN_RUNS.add(runId);
+    markSpawnDirty(commonDir, runId);
     if (e && e.lockTimeout) {
-      MISSED_SPAWN_RUNS.add(runId);
       warn(`recall: a spawn was not counted on the quota ledger (${QUOTA_LOCK} busy); a crash after this run will not be pruned`);
       return { ok: false, dirty: true, reason: 'lock timeout' };
     }
@@ -1094,7 +1225,7 @@ export function reserveQuota(commonDir, { plannedCalls, headSha, gradedTreeHash 
     const tripLatch = inspectTripLatch(tripLatchFileFor(commonDir));
     if (tripLatch.hookFault) throw Object.assign(new Error(tripLatch.error), { exitCode: 2, hookFault: true });
     // Intake #171 C3: bookings of killed runs are reduced to what they spawned before this run is judged against the caps.
-    const ledger = pruneDeadReservations(stored, nowMs);
+    const ledger = pruneDeadReservations(stored, nowMs, commonDir);
     const pruned = ledger !== stored;
     decision = quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash, runnerHash, arm, nowMs, allowSeniorProbe, breakerRollback, secondSweepApproved, fullSweep, isTTY, env, dayCap: effectiveDayCap, tripLatch });
     // Intake #156 (NG #326): ANY HEAD_BURN_CAP (400) or DAY_CAP trip writes the persistent Trip-Latch under the quota lock.
@@ -1171,7 +1302,7 @@ export function reconcileQuotaCalls(commonDir, { runId, actualBillableCalls = un
   if (!commonDir || !runId) return null;
   const rawCount = actualBillableCalls !== undefined && actualBillableCalls !== null ? actualBillableCalls : actualSpawnedCalls;
   const actual = Math.max(0, Math.trunc(Number(rawCount) || 0));
-  return recordQuota(commonDir, (ledger) => {
+  const res = recordQuota(commonDir, (ledger) => {
     let changed = false;
     const calls = ledger.calls.map((c) => {
       if (c && c.runId === runId) {
@@ -1182,6 +1313,9 @@ export function reconcileQuotaCalls(commonDir, { runId, actualBillableCalls = un
     });
     return changed ? { ...ledger, calls } : null;
   });
+  MISSED_SPAWN_RUNS.delete(runId);
+  clearSpawnDirtyMarker(commonDir, runId);
+  return res;
 }
 
 /**
@@ -1763,14 +1897,17 @@ export function readCues(file) {
  * Returns:
  *     { env, auth, stripped }: the copy, where the sessions' sign-in comes from, and the names taken out
  */
-export function scrubRecallEnv(env = process.env, { noKit = false, provider = 'anthropic' } = {}) {
+export function scrubRecallEnv(env = process.env, { noKit = false, provider = 'anthropic', agyHome = null } = {}) {
   const copy = { ...env };
   const stripped = [];
   // R2-c: always scrub ANTIGRAVITY_*, AGY_* (keeping AGY_CLI_DISABLE_AUTO_UPDATE=true and opt-in AGY_CLI_FORCE_FILE_TOKEN_STORAGE
   // on Google), GEMINI_HOME, GEMINI_CLI_HOME, and CLOUDSDK_* (except CI ADC auth) even on direct/noKit runs.
   const ciGoogleAdc = provider === 'google' && Boolean(copy.GITHUB_ACTIONS) && copy.AGY_ADC_AUTH === '1';
   const rawForceFile = Object.entries(copy).find(([k]) => k.toUpperCase() === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE')?.[1];
-  const keepForceFile = provider === 'google' && ['1', 'true'].includes(String(rawForceFile || '').trim().toLowerCase());
+  const effectiveAgyHome = agyHome || (copy.KIT_AGY_HOME && String(copy.KIT_AGY_HOME).trim()) || null;
+  const hasAgyFileAuth = provider === 'google' && Boolean(effectiveAgyHome) && agyAuthFiles(effectiveAgyHome).length > 0;
+  const keepForceFile = provider === 'google'
+    && (hasAgyFileAuth || ['1', 'true'].includes(String(rawForceFile || '').trim().toLowerCase()));
   const alwaysDropExact = new Set([
     'GEMINI_HOME',
     'GEMINI_CLI_HOME',
@@ -2849,7 +2986,7 @@ export async function askAllPool({
       for (let i = 0; i < concurrency; i++) {
         const sdir = path.join(slotRoot, `slot-${i}`);
         if (hasKitInstall) {
-          const excludedGoogleFiles = new Set(['.credentials.json', '.credentials.lock', 'auth.json', 'oauth_creds.json']);
+          const excludedGoogleFiles = new Set(['.credentials.json', '.credentials.lock', 'auth.json', 'oauth_creds.json', '.gemini']);
           fs.cpSync(sourceConfigDir, sdir, {
             recursive: true,
             filter: (src) => !(effProvider === 'google' && excludedGoogleFiles.has(path.basename(src))),
@@ -2860,6 +2997,9 @@ export async function askAllPool({
             const srcLogin = path.join(sourceConfigDir, loginFile);
             if (fs.existsSync(srcLogin)) fs.copyFileSync(srcLogin, path.join(sdir, loginFile));
           }
+        }
+        if (effProvider === 'google') {
+          seedAgyAuthFiles(sourceConfigDir, sdir);
         }
         slotDirs.push(sdir);
       }
@@ -2874,6 +3014,9 @@ export async function askAllPool({
           }
           slotEnv.USERPROFILE = slotDirs[slotId];
           slotEnv.HOME = slotDirs[slotId];
+          if (agyAuthFiles(slotDirs[slotId]).length > 0) {
+            slotEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = 'true';
+          }
         } else if (adapter.configEnv) {
           slotEnv[adapter.configEnv] = slotDirs[slotId];
         }
@@ -2885,6 +3028,9 @@ export async function askAllPool({
         }
         slotEnv.USERPROFILE = env.KIT_AGY_HOME;
         slotEnv.HOME = env.KIT_AGY_HOME;
+        if (agyAuthFiles(env.KIT_AGY_HOME).length > 0) {
+          slotEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = 'true';
+        }
       }
       // NG #310 (M5): probe each Google slot with its actual isolated slotEnv before spawning inside that slot.
       if (effProvider === 'google' && slotDirs[slotId]) {
@@ -3348,18 +3494,23 @@ async function main(argv) {
         const activeModel = sel.provider === seat.seat.provider ? seat.seat.model : PROVIDER_ADAPTERS[sel.provider].defaultModel;
         const r7 = await runnerMod.runR7CanaryCheck({
           probeDir: projectDir,
-          askFn: (q) => runnerMod.runCleanRoomQuestion({
-            provider: sel.provider,
-            model: activeModel,
-            auth: sel.auth,
-            systemPrompt: ctx.systemPrompt,
-            question: q,
-            probeDir: projectDir,
-            isoTmpDir,
-            cuesOff,
-            booked,
-            kitDir: KIT,
-          }),
+          askFn: (q) => {
+            if (booked && common && runId) {
+              try { recordQuotaSpawn(common, runId); } catch { /* a missed count never stops a paid run */ }
+            }
+            return runnerMod.runCleanRoomQuestion({
+              provider: sel.provider,
+              model: activeModel,
+              auth: sel.auth,
+              systemPrompt: ctx.systemPrompt,
+              question: q,
+              probeDir: projectDir,
+              isoTmpDir,
+              cuesOff,
+              booked,
+              kitDir: KIT,
+            });
+          },
         });
         spawnedCalls += Number(r7.httpCalls || 1);
         billableCalls += Number(r7.httpCalls || 1);
@@ -3384,6 +3535,9 @@ async function main(argv) {
         const { qs, lines } = prepare({ projectDir, label, home, osHome: os.homedir(), text, when: new Date().toISOString(), cli, only, userLayer: layer.line, auth: sel.auth.authSource, noKit });
         let leakHits = 0;
         for (const { n, q, key } of qs) {
+          if (booked && common && runId) {
+            try { recordQuotaSpawn(common, runId); } catch { /* a missed count never stops a paid run */ }
+          }
           const ans = await runnerMod.runCleanRoomQuestion({
             provider: sel.provider,
             model: activeModel,

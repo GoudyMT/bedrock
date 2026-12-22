@@ -17,6 +17,7 @@
   "shiftLeft": { "mode": "shadow", "soakGate": "shadow-intake-154-shift-left", "rollbackLatchPath": null },
   "testIntegrityHook": "enforce",
   "testIntegrityGate": { "mode": "shadow", "soakGate": "shadow-intake-155-test-integrity-gate", "rollbackLatchPath": null },
+  "recoveryRail": { "mode": "shadow", "soakGate": "shadow-intake-169-recovery-rail", "rollbackLatchPath": null },
   "shadow-intake-152-model-downshift": {
     "mode": "shadow",
     "rollbackLatchPath": null,
