@@ -2413,7 +2413,7 @@ test('plan-check lock-rows and preflight emit build-stage events outside CI and 
 	assert.equal(stage.buildKey, 'feat-emit-check');
 });
 
-// why: catches R2 P1 portable C7 reader accepting an unsigned, forged, oversized, non-ASCII, hard-linked or unbound-run release row for a v2.4.2+ prior release, and the post-tag C7 freeze to a 5 file hotfix
+// why: guards rule:outward-acts - catches R2 P1 portable C7 reader accepting an unsigned, forged, oversized, non-ASCII, hard-linked or unbound-run release row for a v2.4.2+ prior release, and the post-tag C7 freeze to a 5 file hotfix
 test('plan-check --preflight reads a v2.4.2+ prior release only from an HMAC-signed row bound to a green release-tag-install.yml run on the tag commit, and freezes a failed post-tag C7 to a 5 file hotfix', async () => {
 	const { createHmac, randomBytes } = await import('node:crypto');
 	const PRIOR = '2.4.2';
@@ -2568,7 +2568,7 @@ test('plan-check --preflight reads a v2.4.2+ prior release only from an HMAC-sig
 	if (tryLink(path.join(dir, 'real.key'), keyFile)) refused('a symlinked key', pre(one), /hmac\.key is missing or not a plain/);
 });
 
-// why: catches sweep regressions in C7 hotfix lane: timed_out runs must open the hotfix lane and trailing-slash dirs must not bypass the 5-file cap
+// why: guards rule:outward-acts - catches sweep regressions in C7 hotfix lane: timed_out runs must open the hotfix lane and trailing-slash dirs must not bypass the 5-file cap
 test('sweep fixes: C7 timed_out run opens hotfix lane and trailing-slash dir is refused from hotfix lane', () => {
 	const PRIOR = '2.4.2';
 	const g = (cwd, ...args) => {

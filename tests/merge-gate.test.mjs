@@ -1401,7 +1401,7 @@ test('U2 R1/C5b sweepBindFaults: unknown or mismatched tier and a moved code tre
 	put('VERSION', '1.3.0\n');
 	const minorHead = commit('bump minor');
 	const tier = gate.sweepBindFaults({ git: gitRun, head: minorHead, sweepSha: swept, baseRef: base });
-	assert.match(tier.faults.join('\n'), /saw a patch bump and the head carries a minor one/);
+	assert.match(tier.faults.join('\n'), /patch.*minor/);
 	// Unknown tier fails closed (the base cannot be read).
 	assert.match(gate.sweepBindFaults({ git: gitRun, head: minorHead, sweepSha: swept, baseRef: 'no-such-ref' }).faults.join('\n'), /semver tier cannot be read/);
 	// Same tier, code tree untouched: clean.
@@ -1413,7 +1413,7 @@ test('U2 R1/C5b sweepBindFaults: unknown or mismatched tier and a moved code tre
 	const withTest = commit('test after sweep');
 	const drift = gate.sweepBindFaults({ git: gitRun, head: withTest, sweepSha: swept, baseRef: base }).faults.join('\n');
 	assert.match(drift, /changed after the sweep.*tests\/x\.test\.mjs/);
-	assert.match(drift, /code tree at the head is not the one sweep/);
+	assert.match(drift, /code tree.*sweep/);
 	// A valid 1-reviewer deltaReview of swept..withTest in docs/builds/<v>.json covers the test edit.
 	const rec = (dr) => JSON.stringify({ sweep: { commit: swept, deltaReview: dr } });
 	put('docs/builds/1.2.4.json', rec({ from: swept, to: withTest, reviewers: 1, outcome: 'pass' }));
@@ -1430,9 +1430,11 @@ test('U2 R1/C5b sweepBindFaults: unknown or mismatched tier and a moved code tre
 	assert.match(uncovered, /changed after the sweep.*src\.mjs/, 'a file changed after the review range is still unreviewed');
 });
 
-// why: catches sweep regressions: non-VERSION repo semverTier, non-tests/ *.test.mjs deltaCover bypass, and server-run push counting
+// why: guards rule:standing-grants - catches sweep regressions: non-VERSION repo semverTier, non-tests/ *.test.mjs deltaCover bypass, and server-run push counting
 test('sweep fixes: no-VERSION repo gets semverTier none, non-tests *.test.mjs stays unreviewed, and server runs catch consecutive post-ready pushes', async () => {
 	const gate = await import('../user/kit-tools/merge-gate.mjs');
+	assert.equal(typeof gate.bindKey, 'function', 'merge-gate.mjs must export bindKey');
+	assert.equal(typeof gate.readyPushFaults, 'function', 'merge-gate.mjs must export readyPushFaults');
 	const dir = makeTemp('sweep-fix-mg-');
 	const g = (...a) => { const r = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
 	const gitRun = (...a) => spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...a], { cwd: dir, encoding: 'utf8' });

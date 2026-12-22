@@ -626,14 +626,14 @@ function c7Rig() {
 	return t;
 }
 
-// why: catches the portable C7 writer logging an unsigned, oversized or unbound row, or a row for a tag whose install run is not green
+// why: guards rule:outward-acts - catches the portable C7 writer logging an unsigned, oversized or unbound row, or a row for a tag whose install run is not green
 test('R2 P1 release-check for v2.4.2 writes one HMAC-signed row bound to the green release-tag-install.yml run', () => {
 	const t = c7Rig();
 	const r = releaseCheck(t.opts, t.deps);
 	assert.equal(r.ok, true, t.lines.join('\n'));
 	assert.equal(t.lines.filter((l) => /^\[\d\/6\] PASS/.test(l)).length, 6, `the tag-install step is the sixth: ${t.lines.join('\n')}`);
 	assert.ok(t.lines.some((l) => /PASS tagged install verified by release-tag-install\.yml/.test(l)));
-	assert.match(t.c7Calls[0], /workflows\/release-tag-install\.yml\/runs\?head_sha=[0-9a-f]{40}&event=push/, 'the run is asked for by workflow file and the tag commit');
+	assert.match(t.c7Calls[0], /workflows\/release-tag-install\.yml\/runs\?head_sha=[0-9a-f]{40}&event=push/, 'the run is asked for by workflow file and the tag commit'); // pin: 1
 	const text = fs.readFileSync(t.logFile, 'utf8');
 	const lines = text.split('\n').filter(Boolean);
 	assert.equal(lines.length, 1);
@@ -651,7 +651,7 @@ test('R2 P1 release-check for v2.4.2 writes one HMAC-signed row bound to the gre
 	assert.equal(row.hmac, crypto.createHmac('sha256', t.key).update(JSON.stringify(body)).digest('hex'), 'the HMAC is over the seven fields with the key of the guard folder');
 });
 
-// why: catches a release counted complete on a failed, missing, other-workflow or other-commit tag-install run (unbound or failed run)
+// why: guards rule:outward-acts - catches a release counted complete on a failed, missing, other-workflow or other-commit tag-install run (unbound or failed run)
 test('R2 P1 release-check for v2.4.2 names the tag-install step missing and logs nothing without a green run on the tag commit', () => {
 	for (const [label, runs] of [
 		['a failed run', (t) => [{ ...t.run, conclusion: 'failure' }]],
@@ -674,7 +674,7 @@ test('R2 P1 release-check for v2.4.2 names the tag-install step missing and logs
 	assert.equal(old.calls.filter((a) => /actions\/workflows/.test(String(a[1]))).length, 0);
 });
 
-// why: catches a signed row written without a plain 0600 key file with one name, or into a log that is a second name for another file
+// why: guards rule:outward-acts - catches a signed row written without a plain 0600 key file with one name, or into a log that is a second name for another file
 test('R2 P1 release-check for v2.4.2 fails closed: no key, a hard-linked key or a hard-linked log writes no row', () => {
 	const none = c7Rig();
 	fs.rmSync(none.keyFile);
@@ -709,10 +709,11 @@ function bootRig() {
 }
 const quiet = (fn) => { const w = process.stderr.write; process.stderr.write = () => true; try { return fn(); } finally { process.stderr.write = w; } };
 
-// why: catches a first v2.4.2 release never getting a key, a key made with loose mode or wrong size, or an existing key being rewritten
+// why: guards rule:outward-acts - catches a first v2.4.2 release never getting a key, a key made with loose mode or wrong size, or an existing key being rewritten
 test('R1 P0-1 the first v2.4.2 record makes a 32 byte key and one signed row, and a later record never rewrites the key', () => {
 	const b = bootRig();
 	assert.equal(releaseCheck(b.opts, b.deps).ok, true, b.lines.join('\n'));
+	assert.equal(fs.existsSync(b.key), true, 'v2.4.2 release-check must create hmac.key');
 	const key = fs.readFileSync(b.key);
 	assert.equal(key.length, 32);
 	if (process.platform !== 'win32') assert.equal(fs.statSync(b.key).mode & 0o777, 0o600);
@@ -734,7 +735,7 @@ test('R1 P0-1 the first v2.4.2 record makes a 32 byte key and one signed row, an
 	assert.equal(fs.existsSync(path.join(old.project, '.git', 'kit-guard', 'hmac.key')), false);
 });
 
-// why: catches a deleted key being silently replaced beside signed rows, so history could be re-signed
+// why: guards rule:outward-acts - catches a deleted key being silently replaced beside signed rows, so history could be re-signed
 test('R1 P0-1 a missing key beside a signed row fails closed: no key is made and no row is added', () => {
 	const b = bootRig();
 	const signed = `${JSON.stringify({ at: 'x', tag: 'v2.4.2', sha: 'a'.repeat(40), ciRunId: '1', carvedOut: null, wouldBlock: false, full: true, hmac: '0'.repeat(64) })}\n`;
@@ -744,7 +745,7 @@ test('R1 P0-1 a missing key beside a signed row fails closed: no key is made and
 	assert.equal(fs.readFileSync(b.log, 'utf8'), signed, 'no row added');
 });
 
-// why: catches key bootstrap or signing through a symlinked kit-guard folder, a symlinked log, a key over 4096 bytes, or a key beside an injected gh
+// why: guards rule:outward-acts - catches key bootstrap or signing through a symlinked kit-guard folder, a symlinked log, a key over 4096 bytes, or a key beside an injected gh
 test('R1 P2-3 a symlinked key folder or log, an oversized key, or an injected gh with no key seam writes no row', () => {
 	const tryLink = (target, at) => { try { fs.symlinkSync(target, at, 'junction'); return true; } catch { return false; } };
 	const b = bootRig();
@@ -772,14 +773,16 @@ test('R1 P2-3 a symlinked key folder or log, an oversized key, or an injected gh
 	assert.deepEqual(fs.readFileSync(open.keyFile), open.key, 'and it is not touched');
 });
 
-// why: catches the signing helpers or recordComplete being importable, so a caller could sign a row with the real key
+// why: guards rule:outward-acts - catches the signing helpers or recordComplete being importable, so a caller could sign a row with the real key
+// planted: {"file":"project/.claude/release-check.mjs","was":"function recordComplete(","to":"export function recordComplete("}
 test('R1 P1-2 release-check.mjs does not export the C7 signing helpers or recordComplete', () => {
 	for (const n of ['c7Key', 'c7Sign', 'c7Line', 'recordComplete']) assert.equal(n in releaseCheckMod, false, `${n} is exported`);
 });
 
-// why: catches the tagged install workflow drifting from the C7 contract: wrong trigger, a carved-out or unverified install, --unreleased, a latch or env bypass, or no 90 second hold
+// why: guards rule:outward-acts - catches the tagged install workflow drifting from the C7 contract: wrong trigger, a carved-out or unverified install, --unreleased, a latch or env bypass, or no 90 second hold
 test('R2 P1 release-tag-install.yml runs on release tags, verifies carvedOut null and wouldBlock false in a scratch Claude folder, and never passes --unreleased', () => {
 	const file = new URL('../.github/workflows/release-tag-install.yml', import.meta.url);
+	assert.equal(fs.existsSync(file), true, '.github/workflows/release-tag-install.yml must exist');
 	const text = fs.readFileSync(file, 'utf8');
 	assert.doesNotMatch(text, /[^\x00-\x7f]/, 'plain ASCII');
 	const code = text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');

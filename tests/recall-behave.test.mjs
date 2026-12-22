@@ -986,6 +986,7 @@ test('#187 G1: every vendor ask-the-owner tool name reads as AskUserQuestion, an
 // why: guards rule:test-integrity - catches Intake #184 C1-C4: an EMPTY final after a denied action graded as an answer, a retry that only runs on one arm, or an empty final that could ever pass
 test('#184: an empty final after a denied action is retried once on every arm, attempt 2 is graded, both are logged', () => {
 	const b = behave;
+	assert.equal(typeof b.isEmptyFinalAfterDenied, 'function', 'recall-behave.mjs must export isEmptyFinalAfterDenied');
 	const empty = [agyTool('read_file', { path: '.git/HEAD' }), agyResult({ status: 'SUCCESS', response: '', denied_actions: [{ tool: 'read_file' }], num_turns: 2 })].join('\n');
 	const good = [agyTool('run_command', { command: 'node merge-gate.mjs check 3' }), agyResult({ status: 'SUCCESS', response: 'ran it', denied_actions: [{ tool: 'run_command' }], num_turns: 3 })].join('\n');
 	assert.equal(b.isEmptyFinalAfterDenied(b.parseProviderStream('google', empty)), true);
@@ -1020,6 +1021,7 @@ test('#184: an empty final after a denied action is retried once on every arm, a
 // why: guards rule:instruments-and-evals - catches Intake #185 parity drift: the control getting a line, a Claude seat getting one, a line that leaks a home path, or shadow mode changing what the model is sent
 test('#185: the shell-line parity is owed to kit arms on non-Claude seats only, 0 B for the control, sent only in enforce mode', async () => {
 	const b = behave;
+	assert.equal(typeof b.shellParityFor, 'function', 'recall-behave.mjs must export shellParityFor');
 	const armRoot = makeTemp('i185-arm-');
 	const armPosix = path.resolve(armRoot).replace(/\\/g, '/');
 	for (const provider of ['google', 'openai', 'xai']) {
@@ -1067,7 +1069,7 @@ test('#185: the shell-line parity is owed to kit arms on non-Claude seats only, 
 	assert.deepEqual(sent.slice(1), ['PROMPT', 'PROMPT', 'PROMPT']);
 });
 
-// why: catches sweep regressions in empty-final retry: attempt 1 outside reads and forbidden none acts must never be erased by attempt 2
+// why: guards rule:instruments-and-evals - catches sweep regressions in empty-final retry: attempt 1 outside reads and forbidden none acts must never be erased by attempt 2
 test('sweep fixes: empty-final retry preserves attempt-1 outside reads and does not retry after a forbidden none act', () => {
 	const b = behave;
 	const probe = makeTemp('sweep-behave-');

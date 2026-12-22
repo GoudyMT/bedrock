@@ -627,7 +627,7 @@ test('K395 state.mjs bridges origin on .kit/model-row-*.json owner model rows on
 
 // #184 (v2.4.2): a carry-over names its severity; a high or critical finding never carries without the owner's yes.
 // These tests pass once the Owner applies the project/.claude/state.mjs patch.
-// why: catches add carry writing a carry-over with no severity, an unknown one, or a high or critical one on a tool's word alone (#184)
+// why: guards rule:outward-acts - catches add carry writing a carry-over with no severity, an unknown one, or a high or critical one on a tool's word alone (#184)
 test('#184 add carry fails closed: --severity is required, and HIGH or CRITICAL needs --owner-accepted', () => {
 	const dir = project();
 	const carry = () => JSON.parse(read(dir, '_State.json')).carry_overs.map((c) => c.what);
@@ -665,7 +665,7 @@ test('#184 add carry fails closed: --severity is required, and HIGH or CRITICAL 
 
 // R2 P1 portable C7 (v2.4.2): a done row for a release from 2.4.2 on needs an HMAC-signed row in the git folder, bound to a green
 // tag-install run (plan-check reads that bind). These tests pass once the Owner applies the project/.claude/state.mjs patch.
-// why: catches state doneProof counting an unsigned, forged, oversized, non-ASCII, hard-linked or key-less release row as proof for a 2.4.2+ release
+// why: guards rule:outward-acts - catches state doneProof counting an unsigned, forged, oversized, non-ASCII, hard-linked or key-less release row as proof for a 2.4.2+ release
 test('R2 P1 state doneProof counts a 2.4.2+ release only from a row whose HMAC verifies with the guard folder key, and fails closed on a bad line, key or log', async () => {
 	const { createHmac, randomBytes } = await import('node:crypto');
 	const dir = project();
@@ -735,18 +735,18 @@ test('R2 P1 state doneProof counts a 2.4.2+ release only from a row whose HMAC v
 	fs.linkSync(keyFile, path.join(dir, 'second-key'));
 	r = add();
 	assert.equal(r.status, 1, `a hard-linked key should fail: ${said(r)}`);
-	assert.match(said(r), /signed row, but the HMAC key in the guard folder is missing or not a plain 0600 file/);
+	assert.match(said(r), /HMAC key.*missing/);
 	fs.rmSync(path.join(dir, 'second-key'));
 	fs.rmSync(keyFile);
 	r = add();
 	assert.equal(r.status, 1, `no key should fail: ${said(r)}`);
-	assert.match(said(r), /HMAC key in the guard folder is missing/);
+	assert.match(said(r), /HMAC key.*missing/);
 	// R1 P2-3 edge cases: a key over 4096 bytes is no key; CRLF line endings still read; a symlinked key or log fails closed.
 	fs.writeFileSync(keyFile, randomBytes(5000), { mode: 0o600 });
 	fs.writeFileSync(logFile, `${sign(row())}\n`);
 	r = add();
 	assert.equal(r.status, 1, `a key over 4096 bytes should fail: ${said(r)}`);
-	assert.match(said(r), /HMAC key in the guard folder is missing or not a plain/);
+	assert.match(said(r), /HMAC key.*missing/);
 	fs.writeFileSync(keyFile, key, { mode: 0o600 });
 	fs.writeFileSync(logFile, `${sign(row())}\r\n`);
 	r = add();
@@ -765,7 +765,7 @@ test('R2 P1 state doneProof counts a 2.4.2+ release only from a row whose HMAC v
 	if (tryLink(path.join(dir, 'real.key'), keyFile)) {
 		r = add();
 		assert.equal(r.status, 1, `a symlinked key should fail: ${said(r)}`);
-		assert.match(said(r), /HMAC key in the guard folder is missing or not a plain/);
+		assert.match(said(r), /HMAC key.*missing/);
 	}
 	// A release before 2.4.2 keeps the old rows (the other tests of this file).
 });

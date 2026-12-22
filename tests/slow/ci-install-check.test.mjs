@@ -6,7 +6,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import kitTemp from '../../project/.claude/kit-temp.cjs';
-import { runAgyParitySmoke } from '../../scripts/ci-install-check.mjs';
 
 kitTemp.sessionRoot();
 
@@ -40,7 +39,10 @@ test('the install check fails on a missing git hook, a push guard that holds not
 });
 
 // why: guards rule:outward-acts - Intake #186 C4a $0 AGY parity smoke (NG #405: 0 new CI jobs, catches missing adapter, ~ path leak, or broken noKit 0 B contract)
-test('C4a $0 AGY parity smoke passes on installed adapter and fails closed on missing or broken SessionStart parity', () => {
+test('C4a $0 AGY parity smoke passes on installed adapter and fails closed on missing or broken SessionStart parity', async () => {
+	const mod = await import('../../scripts/ci-install-check.mjs');
+	assert.equal(typeof mod.runAgyParitySmoke, 'function', 'ci-install-check.mjs must export runAgyParitySmoke');
+	const { runAgyParitySmoke } = mod;
 	const root = kitTemp.makeTemp('ici-c4a-');
 	const home = path.join(root, 'home');
 	const proj = path.join(root, 'proj');

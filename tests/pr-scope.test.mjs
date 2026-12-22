@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import kitTemp from '../project/.claude/kit-temp.cjs';
-import { scope, installLane, classifyFile, RISKY, TEST_RE, INSTALL_SAFE } from '../scripts/pr-scope.mjs';
+import { scope, installLane } from '../scripts/pr-scope.mjs';
 
 kitTemp.sessionRoot();
 const sh = (cwd, ...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' }).stdout.trim();
@@ -81,8 +81,11 @@ test('docs/untagged-allowlist.json is install-safe while docs/builds/ still runs
 	assert.equal(lane(() => fs.writeFileSync(path.join(dir, 'README.md'), '# Updated\n')), false, 'existing INSTALL_SAFE entries remain safe');
 });
 
-// why: catches C5b classifying RISKY paths as TEST instead of CODE before TEST_RE runs
-test('C5b classifyFile checks RISKY before TEST_RE so risky paths are always CODE', () => {
+// why: guards rule:ci-gate - catches C5b classifying RISKY paths as TEST instead of CODE before TEST_RE runs
+test('C5b classifyFile checks RISKY before TEST_RE so risky paths are always CODE', async () => {
+	const mod = await import('../scripts/pr-scope.mjs');
+	assert.equal(typeof mod.classifyFile, 'function', 'pr-scope.mjs must export classifyFile');
+	const { classifyFile, RISKY, TEST_RE } = mod;
 	for (const p of [
 		'tests/harness.mjs',
 		'tests/map-trace.cjs',
@@ -104,8 +107,11 @@ test('C5b classifyFile checks RISKY before TEST_RE so risky paths are always COD
 	assert.equal(classifyFile('scripts/example.mjs'), 'CODE');
 });
 
-// why: catches INSTALL_SAFE refusing untagged test-harness paths or admitting unrelated production paths
-test('INSTALL_SAFE allows untagged test-harness files without opening unrelated paths', () => {
+// why: guards rule:ci-gate - catches INSTALL_SAFE refusing untagged test-harness paths or admitting unrelated production paths
+test('INSTALL_SAFE allows untagged test-harness files without opening unrelated paths', async () => {
+	const mod = await import('../scripts/pr-scope.mjs');
+	assert.ok(mod.INSTALL_SAFE instanceof RegExp, 'pr-scope.mjs must export INSTALL_SAFE');
+	const { INSTALL_SAFE } = mod;
 	for (const safe of [
 		'scripts/recall.mjs',
 		'scripts/recall-behave.mjs',

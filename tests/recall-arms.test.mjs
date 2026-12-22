@@ -1119,6 +1119,7 @@ test('V241-PATCH R2-F6: recallArmEnvForProvider redirects XDG_*/APPDATA inside c
 // why: guards rule:security-standards - catches Intake #184 NG-C and #189 (GH_CONFIG_DIR leaking into an arm child, a foreign key or an unknown provider passing silently), and pins buildArmChildEnv as one pure (provider, opts) function
 test('#184/#189: buildArmChildEnv hands the gh folder on as KIT_GH_CONFIG_DIR only, never GH_CONFIG_DIR, and fails loud on an unknown provider', async () => {
 	const m = await import('../scripts/recall-arms.mjs');
+	assert.equal(typeof m.buildArmChildEnv, 'function', 'recall-arms.mjs must export buildArmChildEnv');
 	const hostEnv = { PATH: 'p', USERPROFILE: 'X:\\u\\owner', HOME: '/u/owner', APPDATA: 'X:\\u\\owner\\AppData\\Roaming', GH_CONFIG_DIR: 'X:\\stale\\gh', OPENAI_API_KEY: 'sk-x', GEMINI_API_KEY: 'g-x' };
 	const before = JSON.stringify(hostEnv);
 	for (const provider of ['anthropic', 'google', 'openai', 'xai']) {
