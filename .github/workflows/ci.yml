@@ -286,12 +286,11 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          # Half the base copy's time: the two runs share the job's limit.
-          HEAD_BUDGET: '60'
+          # Matches the base copy's budget so large PRs do not time out the head-copy check.
+          HEAD_BUDGET: '120'
         run: |
           [[ "$SLICE" =~ ^[0-9]+$ && "$CHECK_N" =~ ^[0-9]+$ ]] || { echo "the slice values are not integers" >&2; exit 1; }
           [ -f "$RUNNER_TEMP/base/scripts/test-check.mjs" ] || { echo "the base has no scripts/test-check.mjs: the PR's copy already ran"; exit 0; }
-          if git diff --quiet "$BASE_SHA" HEAD -- scripts/test-check.mjs scripts/mutation-check.mjs user/kit-tools/unit-check.mjs user/kit-hooks/why-rule.cjs project/.claude/kit-temp.cjs; then echo "test-check and its helpers are unchanged: the base copy already ran identical code"; exit 0; fi
           record=()
           if ! git diff --quiet "$BASE_SHA" HEAD -- VERSION; then record=(--record "docs/builds/$(tr -d '\r\n' < VERSION).json"); fi
           node scripts/test-check.mjs "$BASE_SHA" --strict --slice "$SLICE/$CHECK_N" --budget "$HEAD_BUDGET" "${record[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
