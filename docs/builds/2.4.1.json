@@ -225,7 +225,7 @@
         "tests/kit-recall.test.mjs::recall v3 is v2 plus three questions, and v2 stays as it was released",
         "tests/pr-body-optical-lens.test.mjs::kit.config.json flips cardFormat to dual and configures recall dayCap and shadows",
         "tests/pr-body-optical-lens.test.mjs::build-record enforces Dual Card on >= 2.3.4 patches, grandfathers <= 2.3.3, and rejects bad card shapes",
-        "tests/kit-recall.test.mjs::#170: scripts/agy-ro-settings.json is the proven read-only contract: plain file, one link, <= 4096 B, pure ASCII, five deny rules, no allow",
+        "tests/kit-recall.test.mjs::#170: scripts/agy-ro-settings.json is the proven read-only contract: plain file, one link, <= 4096 B, pure ASCII, read_file(*) allow only, five deny rules",
         "tests/kit-recall.test.mjs::#170: inspectAgyRoSettings passes the contract and fails closed (hookFault, exit 2) on every violation",
         "tests/kit-recall.test.mjs::#170: the staple pair resolves as gate seats, the gate floor is Sonnet 5.5, and no Claude 5.6 id is in the gate files",
         "tests/kit-recall.test.mjs::#170/#171: the V241-PATCH breaker shadow config is shadow-only with no rollback latch",
