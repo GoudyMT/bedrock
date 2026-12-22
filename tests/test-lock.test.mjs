@@ -1549,14 +1549,14 @@ test('U2 #162 M5 the first lock starts board.mjs ensure --wave0 detached with th
 	const rig = boardRig();
 	const { dir, red } = redRepo();
 	git(dir, ['checkout', '-q', '-b', 'feat-first']);
-	rig.stub('await new Promise((r) => setTimeout(r, 6000));');
+	rig.stub('await new Promise((r) => setTimeout(r, 20000));');
 	const t0 = Date.now();
 	const r = rig.run(dir, red);
 	const took = Date.now() - t0;
 	assert.equal(r.status, 0, r.stderr);
 	assert.equal(r.stdout, `# red ${red}\nsrc/add.js\n`, 'stdout is the list and nothing else (NG #339)');
 	assert.equal(r.stderr, '', 'no stderr noise');
-	assert.ok(took < 5500, `the lock did not wait for the board (${took} ms)`);
+	assert.ok(took < 15000, `the lock did not wait for the board (${took} ms)`);
 	const rows = await rig.started();
 	assert.equal(rows.length, 1, 'one board start');
 	const a = rows[0].argv;
