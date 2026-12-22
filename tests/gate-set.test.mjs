@@ -677,7 +677,7 @@ test('fixture repo disables Git auto-maintenance locally', async () => {
 });
 
 // why: guards rule:instruments-and-evals - EVT-0288 + SPOF-01 v2 Arm 3a (U5) with SPOF-22: recall-gate.mjs names a seat by the canonical four-family pool, prints the contracts.mjs seat tuple Shift Catcher reads, and stops with a hook fault when the shared quota ledger or the rollback latch is not a plain file
-// planted: {"file":"scripts/recall.mjs","was":"const seat = { provider: family, modelFamily: family, model: m, reasoningOption: e };","to":"const seat = { provider: family, modelFamily: 'claude', model: m, reasoningOption: e };"}
+// planted: {"file":"scripts/recall-gate.mjs","was":"resolveGateSeat","to":"resolveLegacySeat"}
 test('U5 recall-gate.mjs: SPOF-22 canonical 4-family seats, contracts.mjs --json seatTuple, and hookFault exit 2 on the quota and latch files', async (t) => {
 	assert.match(fs.readFileSync(path.resolve('scripts/recall-gate.mjs'), 'utf8'), /resolveGateSeat/);
 const U5_SEAT_KEYS = ['provider', 'modelFamily', 'model', 'reasoningOption'];
