@@ -620,6 +620,7 @@
    "scripts": [],
    "tests": [
     "tests/agy-adapter.test.mjs",
+    "tests/board.test.mjs",
     "tests/call-cap-reserve.test.mjs",
     "tests/ci-workflows.test.mjs",
     "tests/coherence-audit.test.mjs",
@@ -636,6 +637,7 @@
     "tests/kit-report.test.mjs",
     "tests/launcher-verify.test.mjs",
     "tests/link-scan.test.mjs",
+    "tests/memory-curator.test.mjs",
     "tests/memory-kill.test.mjs",
     "tests/owner-proof.test.mjs",
     "tests/pre-grade.test.mjs",
