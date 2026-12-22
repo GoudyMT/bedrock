@@ -285,7 +285,7 @@
   "verification": [
     "retest: e857872, retest: 5848532, retest: 757ad87, retest: a36ff35, retest: f3a6a09, retest: a89a1e7",
     "retest: 6b6e3ab, retest: 62d9a15, retest: 3362217, retest: 5e1e079, retest: 3c639ba, retest: 90767aa",
-    "retest: ed35949, retest: 1ef0b60, retest: 547cf4f, retest: 8cce6f9, retest: 6b86476, retest: c955d7b, retest: c6475b1"
+    "retest: ed35949, retest: 1ef0b60, retest: 547cf4f, retest: 8cce6f9, retest: 6b86476, retest: c955d7b, retest: c6475b1, retest: fc2bfbb"
   ],
   "upgrading": "Run `install user` from the tagged `v2.4.1` release copy first, then `install project` in each project to pick up recovery-rail hooks, code-map, secret-patterns, and updated PR audits.",
   "limits": "NREM Stage 2 consolidation, recovery-rail enforce mode, recall breaker enforce mode, and Flowers-First enforce mode stay in shadow mode with null rollbackLatchPath until soak graduation.",
@@ -360,7 +360,7 @@
         "owner": false,
         "text": "Forward repoRoot to kill checks, resolve linked-worktree commonDir, scan parsed JSON, and fail closed on L2 oversize",
         "commit": "87bdbcf1",
-        "test": "tests/memory-curator.test.mjs::U2 curateCandidate blocks bypass, carve-out, invisible-Unicode, and prompt-injection payloads while allowing tight prohibitive rules"
+        "test": "tests/memory-bridge.test.mjs::R1-F3 writeProposalSafe scans JSON.parse(rawJson) to block non-plain and toJSON() smuggling"
       },
       {
         "id": "fix-L3",
@@ -370,7 +370,7 @@
         "owner": false,
         "text": "Force isolated Google file token storage, seed .gemini auth safely, isolate breaker pruning, and harden behave glob checks",
         "commit": "87bdbcf1",
-        "test": "tests/recall-arms.test.mjs::under the line, the candidate and release arms start side by side, each with its own config folder"
+        "test": "tests/kit-recall.test.mjs::V241-PATCH R2-F1: scrubRecallEnv and readProbeExpiry force file token storage when isolated Google home has .gemini auth files"
       },
       {
         "id": "fix-L4",
