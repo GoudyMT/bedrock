@@ -407,6 +407,7 @@ test('#172 S1 runNremStage1 checks isMemoryKilled first, skips the LLM at $0 on 
 // why: catches #172 S1 NREM reading the working tree instead of the base commit shelf (L1/L2/L3 via loadShelf)
 test('#172 S1 runNremStage1 pairs cards loaded from the base-commit shelf', async () => {
 	const core = await loadCore();
+	assert.equal(typeof core.runNremStage1, 'function', 'memory-core exports runNremStage1');
 	const repo = makeDir();
 	git(repo, 'init', '-q', '-b', 'main');
 	fs.mkdirSync(path.join(repo, 'docs', 'memory'), { recursive: true });
@@ -428,6 +429,7 @@ test('#172 S1 runNremStage1 pairs cards loaded from the base-commit shelf', asyn
 });
 
 // why: catches #169 L2_OVERSIZE cliff regressions: a base cards.jsonl past 256 KB must fail closed, not load truncated
+// planted: {"file":"user/kit-tools/memory-core.mjs","was":"throw new MemorySecurityError('L2 base-branch cards.jsonl exceeds 256 KB', 'L2_OVERSIZE');","to":"return { ok: true, cards: [], truncated: true };"}
 test('#169 loadShelf fails closed with L2_OVERSIZE when the base-commit L2 blob passes the 256 KB cap', async () => {
 	const core = await loadCore();
 	const repo = makeDir();
@@ -453,6 +455,7 @@ test('#169 loadShelf fails closed with L2_OVERSIZE when the base-commit L2 blob 
 // why: catches R7-F1: runNremStage1 ignoring shelfOpts.repoRoot when checking isMemoryKilled
 test('R7-F1 runNremStage1 forwards repoRoot into killOpts when killOpts omits repoRoot/killPath/recordName', async () => {
 	const core = await loadCore();
+	assert.equal(typeof core.runNremStage1, 'function', 'memory-core exports runNremStage1');
 	const kill = await import(pathToFileURL(path.resolve('user/kit-tools/memory-kill.mjs')).href);
 	const repo = makeDir();
 	const claudeHome = makeDir();
@@ -498,7 +501,8 @@ test('R7-F2 loadShelf resolves omitted commonDir via checkCommonDir in a linked 
 	fs.writeFileSync(path.join(memDir, 'curated-cards.jsonl'), `${JSON.stringify(l3Card)}\n`);
 
 	// Omit commonDir: must resolve to mainRepo/.git via checkCommonDir, cache L2 there, and load L3.
-	const shelf = core.loadShelf({ repoRoot: wtRepo, baseSha, key });
+	let shelf;
+	assert.doesNotThrow(() => { shelf = core.loadShelf({ repoRoot: wtRepo, baseSha, key }); }, 'loadShelf resolves linked worktree commonDir without ENOTDIR');
 	assert.deepEqual(shelf.cards.map((c) => c.id).sort(), ['l2-wt', 'l3-wt']);
 	assert.ok(fs.existsSync(path.join(memDir, `base-shelf.${baseSha}.jsonl`)), 'L2 cache written to main commonDir');
 });

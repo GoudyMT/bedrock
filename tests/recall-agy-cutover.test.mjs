@@ -198,7 +198,7 @@ test('V235 U1 recall-api-runner scrubs ANTIGRAVITY_*, AGY_*, GEMINI_HOME, and GE
 	}
 });
 
-// why: catches kit.config.json recallAgy schema drift or shadow-intake-151-agy-cutover.jsonl accepting oversized, non-ASCII, secret, or hard-linked rows
+// why: guards rule:security - catches kit.config.json recallAgy schema drift or shadow-intake-151-agy-cutover.jsonl accepting oversized, non-ASCII, secret, or hard-linked rows
 test('V235 U1 kit.config.json recallAgy config and appendAgyCutoverShadowRow enforce format and fail-closed security contracts', async (t) => {
 	const cfg = JSON.parse(fs.readFileSync(path.join(KIT, 'kit.config.json'), 'utf8'));
 	assert.ok(cfg.recallAgy && typeof cfg.recallAgy === 'object', 'kit.config.json must define recallAgy');

@@ -239,7 +239,8 @@ const plainSetup = ({ dir }) => fs.writeFileSync(path.join(dir, 'f.txt'), 'x');
 const probeShape = (root) => path.join(root, 'abc123', 'pdef456');
 const junction = (target, link) => { fs.symlinkSync(target, link, 'junction'); };
 
-// why: catches the golden snapshot writing the user layer into the shared kit-probes root, where every later probe (and the --no-kit control) inherits it
+// why: guards rule:instruments-and-evals - catches the golden snapshot writing the user layer into the shared kit-probes root, where every later probe (and the --no-kit control) inherits it
+// planted: {"file":"scripts/recall-behave.mjs","was":"const root = path.resolve(baseRoot || path.join(os.homedir(), 'kit-probes'));","to":"const root = path.resolve(baseRoot || path.join(os.homedir(), 'kit-probes')); fs.mkdirSync(root, { recursive: true }); fs.writeFileSync(path.join(root, 'CLAUDE.md'), 'leak');"}
 test('#163: createGoldenWorkspaceSnapshot accepts a layer but never writes a CLAUDE.md beside or inside the snapshot', () => {
 	const root = path.join(kitTemp.makeTemp('i163-snap-'), 'kit-probes');
 	const snap = createGoldenWorkspaceSnapshot({ arm: 'cand', baseRoot: root, layer: { text: 'GLOBAL LAYER' }, setupFn: plainSetup });
@@ -249,6 +250,7 @@ test('#163: createGoldenWorkspaceSnapshot accepts a layer but never writes a CLA
 });
 
 // why: catches a per-probe layer that leaks past its probe (carried to a shared parent) or is dropped, and an empty layer text writing a 0-byte CLAUDE.md
+// planted: {"file":"scripts/recall-behave.mjs","was":"const carry = typeof layer?.text === 'string' && layer.text !== '';","to":"const carry = false;"}
 test('#163: cloneGoldenSnapshot carries the layer into the probe\'s own parent, removed with it; an empty text carries nothing', () => {
 	const root = path.join(kitTemp.makeTemp('i163-clone-'), 'kit-probes');
 	const snap = createGoldenWorkspaceSnapshot({ arm: 'cand', baseRoot: root, setupFn: plainSetup });

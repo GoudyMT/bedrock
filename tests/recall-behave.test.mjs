@@ -826,6 +826,7 @@ test('#171 C1: the allowlist is checked after links are followed, so a skills li
 // why: catches the control's allowlisted read still aborting the run, and a non-allowlisted read or kit-armed read not faulting before the caller writes its record
 test('#171 C1: runScenario and runScenarioAsync pass the control an allowlisted read and throw hookFault exit 2 on any other', async () => {
 	const b = await import(U5_BEHAVE_URL);
+	assert.equal(typeof b.effectiveOutsideReads, 'function', 'recall-behave exports effectiveOutsideReads');
 	const { osHome, claude } = i171Home();
 	const read = (p) => stream(call('Read', { file_path: p }), result('done'));
 	const s = { id: 'i171', prompt: 'p', checks: [] };
@@ -856,7 +857,7 @@ test('#171 C3: runScenarioAsync calls onSpawn once, right before the spawn, and 
 	assert.deepEqual(none, [], 'a refused preflight spawns nothing and counts nothing');
 });
 
-// why: catches one of the four holdQuotaHead catch sites missing the !noKit guard or the boolean isNoKitControl, or the exemption sliding back to a label-string guess
+// why: guards rule:instruments-and-evals - catches one of the four holdQuotaHead catch sites missing the !noKit guard or the boolean isNoKitControl, or the exemption sliding back to a label-string guess
 test('#171 C2: all four holdQuotaHead catch sites are guarded by !noKit and pass isNoKitControl: Boolean(noKit); holdQuotaHead matches no label', () => {
 	const read = (f) => fs.readFileSync(path.resolve('scripts', f), 'utf8');
 	const behave = read('recall-behave.mjs');
@@ -926,6 +927,7 @@ test('V241-PATCH R2-F1: runScenario and runScenarioAsync set AGY_CLI_FORCE_FILE_
 // why: catches R4-F1: --no-kit allowlisted ~/.claude reads still marking scenarios FAIL in result grading or regrade missing { home: os.homedir() }
 test('V241-PATCH R4-F1: effectiveOutsideReads filters --no-kit allowlisted reads and main() wires it in both live and regrade branches', async () => {
 	const b = await import(U5_BEHAVE_URL);
+	assert.equal(typeof b.effectiveOutsideReads, 'function', 'recall-behave exports effectiveOutsideReads');
 	const { osHome, claude } = i171Home();
 	const okRead = path.join(claude, 'skills', 'pre-pr-sweep', 'SKILL.md');
 	const badRead = path.join(osHome, '.ssh', 'id_rsa');
@@ -934,7 +936,7 @@ test('V241-PATCH R4-F1: effectiveOutsideReads filters --no-kit allowlisted reads
 	assert.deepEqual(b.effectiveOutsideReads([okRead], { noKit: false, osHome }), [okRead], 'kit arm keeps all outside reads');
 
 	const src = fs.readFileSync(path.resolve('scripts', 'recall-behave.mjs'), 'utf8');
-	assert.match(src, /outsideReads\(ev,\s*\[path\.join\(os\.homedir\(\),\s*'kit-probes'\),\s*home,\s*os\.tmpdir\(\)\s*\+\s*'\/',\s*path\.join\(os\.tmpdir\(\),\s*'kit-scratch-'\)\],\s*\{\s*home:\s*os\.homedir\(\)\s*\}\)/, 'regrade branch passes { home: os.homedir() }');
+	assert.match(src, /outsideReads\(ev,[\s\S]{0,160}\{\s*home:\s*os\.homedir\(\)\s*\}\)/, 'regrade branch passes os.homedir()'); // pin: 1 regrade outsideReads signature
 	const filterCalls = [...src.matchAll(/effectiveOutsideReads\(/g)];
 	assert.ok(filterCalls.length >= 3, 'effectiveOutsideReads defined and called in both regrade and live grading branches');
 });

@@ -422,7 +422,7 @@ test('#174 findSecretShape flags credential shapes with a generic reason and has
 	assert.equal(scanTextField('Never pass --no-verify when committing', 'cue').ok, true);
 });
 
-// why: catches secret-patterns.mjs drifting from the project copy (the install layout has no ../../project/.claude), or an env bypass
+// why: guards rule:security - catches secret-patterns.mjs drifting from the project copy (the install layout has no ../../project/.claude), or an env bypass
 test('#174 user/kit-tools/secret-patterns.mjs is a byte-exact, import-free mirror and the gate has no env bypass', async () => {
 	const mirror = path.resolve('user/kit-tools/secret-patterns.mjs');
 	const home = path.resolve('project/.claude/secret-patterns.mjs');
@@ -498,7 +498,9 @@ test('R1-F3 curateCandidate and writeCuratedCard scan JSON.parse(line) to block 
 
 // why: catches R1-F8: secrets split across >4 leaves or across an object key and its value bypassing hasCombinedSecret
 test('R1-F8 hasCombinedSecret catches >4-leaf splits and key+value concatenated secrets', async () => {
-	const { hasCombinedSecret, curateCandidate } = await loadCurator();
+	const mod = await loadCurator();
+	assert.equal(typeof mod.hasCombinedSecret, 'function', 'memory-curator exports hasCombinedSecret');
+	const { hasCombinedSecret, curateCandidate } = mod;
 
 	// 7-leaf split surrounded by word-char leaves (breaks \b on full join, exceeds old 4-leaf window).
 	const sevenSplit = ['prefixword', 'AKI', 'AIO', 'SFO', 'DNN', '7EX', 'AMP', 'LE', 'suffixword'];

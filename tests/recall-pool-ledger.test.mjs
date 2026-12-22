@@ -376,7 +376,9 @@ test('#171 C3: a lock timeout in recordQuotaSpawn warns, never throws, and marks
 
 // why: catches R2-F3/R4-F2/R4-F3: a lock-timeout on the final spawn before SIGKILL losing the in-memory dirty flag, or HTTPS canary/question calls skipping recordQuotaSpawn
 test('V241-PATCH R2-F3/R4-F2/R4-F3: lock-free per-runId dirty marker blocks dead-pid pruning even without a subsequent write, and HTTPS calls invoke recordQuotaSpawn', async () => {
-	const { recordQuotaSpawn } = await import('../scripts/recall.mjs');
+	const mod = await import('../scripts/recall.mjs');
+	assert.equal(typeof mod.recordQuotaSpawn, 'function', 'recall.mjs exports recordQuotaSpawn');
+	const { recordQuotaSpawn } = mod;
 	const common = kitTemp.makeTemp('r2f3-dirty-marker-');
 	const head = '8'.repeat(40);
 	const now = Date.now();

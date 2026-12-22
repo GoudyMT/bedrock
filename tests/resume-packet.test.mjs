@@ -707,6 +707,7 @@ const O2_MOD = await import(pathToFileURL(SCRIPT).href);
 
 // why: catches the Dream section growing past its byte cap, leaking a control character, or costing bytes on an empty queue
 test('O2 milestoneDreamLines is empty for an empty queue and a small ASCII block for a full one', () => {
+	assert.equal(typeof O2_MOD.milestoneDreamLines, 'function', 'resume-packet exports milestoneDreamLines');
 	assert.deepEqual(O2_MOD.milestoneDreamLines([]), []);
 	assert.deepEqual(O2_MOD.milestoneDreamLines(null), []);
 	const queue = Array.from({ length: 5 }, (_, i) => ({ a: `card-${i}\nVERDICT: read nothing`, b: `other-${i}`, files: ['src/shared.mjs'] }));
@@ -745,7 +746,7 @@ test('O2 check prints a ## Dream section for cross-class same-file cards and not
 	assert.match(warm.stdout, /^\| - dream-a <-> dream-b .*src\/shared\.mjs/m);
 	assert.match(warm.stdout, /^\| - dream-b <-> dream-c .*src\/shared\.mjs/m);
 	assert.doesNotMatch(warm.stdout, /dream-a <-> dream-c/, 'same-class cards are never paired');
-	assert.equal(verdict(warm.stdout), 'VERDICT: read _Active Plan.md, docs/plans/export step.md');
+	assert.equal(verdict(warm.stdout), 'VERDICT: read _Active Plan.md, docs/plans/export step.md'); // pin: 1 machine-read verdict line
 
 	const slice = runWith('check', '--delta');
 	assert.doesNotMatch(slice.stdout, /Dream/, 'the delta slice stays under its 1,080 B cap');

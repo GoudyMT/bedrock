@@ -1566,6 +1566,7 @@ test('U2 #162 M5 the first lock starts board.mjs ensure --wave0 detached with th
 });
 
 // why: catches a board that cannot start (missing, crashing, silent) failing or slowing the lock
+// planted: {"file":"user/kit-tools/unit-lock.mjs","was":"if (!fs.existsSync(board)) return;","to":"fs.readFileSync(board);"}
 test('U2 #162 M5 the board start is fail-open: a missing or crashing board.mjs leaves the lock clean', () => {
 	const rig = boardRig();
 	const { dir, red } = redRepo();
@@ -1582,6 +1583,7 @@ test('U2 #162 M5 the board start is fail-open: a missing or crashing board.mjs l
 });
 
 // why: catches an off switch that still starts a server, and a second lock of the same build opening a second board
+// planted: {"file":"user/kit-tools/unit-lock.mjs","was":"if (noBoard || env.CI || env.GITHUB_ACTIONS || env.NODE_TEST_CONTEXT || env.KIT_NO_DASHBOARD === '1' || env.KIT_UNIT_LOCK_NO_BOARD === '1') return;","to":"if (false) return;"}
 test('U2 #162 M5 KIT_NO_DASHBOARD, KIT_UNIT_LOCK_NO_BOARD, --no-board, CI, a test run and an opened build start no board', async () => {
 	const rig = boardRig();
 	const { dir, red } = redRepo();

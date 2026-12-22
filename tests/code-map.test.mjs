@@ -53,7 +53,7 @@ function git(cwd, args) {
 
 function initGitRepo(root, files) {
 	writeFiles(root, files);
-	git(root, ['init', '-q']);
+	git(root, ['init', '-q', '-b', 'main']);
 	git(root, ['config', 'user.name', 'Max Goudy']);
 	git(root, ['config', 'user.email', 'goudymt@gmail.com']);
 	git(root, ['config', 'core.autocrlf', 'false']);

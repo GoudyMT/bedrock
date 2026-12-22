@@ -631,6 +631,7 @@ test('verify.mjs delta parity runs test-check --static-only, build-record, and p
 
 // why: catches pushedRefs bypassing receipt headSha/remoteRef binding on older-sha or multi-ref pushes
 test('checkPushRecoveryRail binds every non-delete pushed ref to receipt headSha and remoteRef', async () => {
+	assert.ok(fs.existsSync(path.resolve('user/kit-tools/recovery-rail.mjs')), 'recovery-rail.mjs exists');
 	const rail = await import(new URL('../user/kit-tools/recovery-rail.mjs', import.meta.url).href);
 	const { root, home, baseSha, headSha, key } = makeFixtureRepo();
 	const minted = rail.mintRecoveryReceipt({

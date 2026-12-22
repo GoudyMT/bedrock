@@ -1004,7 +1004,7 @@ test('every recall session runs in the probe folder with the question as its inp
   assert.equal(typeof gateModel, 'function', 'recall.mjs exports gateModel');
   assert.equal(gateModel({}), 'claude-opus-5-5');
   assert.doesNotThrow(() => assert.equal(gateModel({ KIT_GATE_MODEL: 'claude-fable-5-2' }), 'claude-fable-5-2'), 'gateModel allows claude-fable-5-2');
-  assert.equal(gateModel({ KIT_GATE_MODEL: 'claude-sonnet-5-5' }), 'claude-sonnet-5-5', 'Intake #170: Sonnet 5.5 is a gate model under the owner floor lock');
+  assert.doesNotThrow(() => assert.equal(gateModel({ KIT_GATE_MODEL: 'claude-sonnet-5-5' }), 'claude-sonnet-5-5'), 'Intake #170: Sonnet 5.5 is a gate model under the owner floor lock');
   for (const odd of ['sonnet', 'claude-haiku-5-5', ' claude-sonnet-5-5', '', 'claude-sonnet-5-6', ' claude-fable-5-2', 'fable']) assert.throws(() => gateModel({ KIT_GATE_MODEL: odd }), /KIT_GATE_MODEL/, JSON.stringify(odd));
   const named = [];
   askAll({ qs, projectDir: dir, model: 'claude-fable-5-2', run: (cmd, args) => { named.push(args[args.indexOf('--model') + 1]); return { status: 0, stdout: 'answer\n' }; } });
@@ -2142,6 +2142,7 @@ test('R2-F7 recall gate: the scored tree is read after the active gate line, nev
 });
 
 // why: guards rule:instruments-and-evals - EVT-0288 + SPOF-01 v2 Arm 3a (U5, NG #116, NG #125): the recall gate runs on any of four calibrated vendor seats at rank 3 or more, its anchors come only from the base commit, the K198 full-set floors and the 5m cache stay, the graded tree splits without moving GRADED or RULER, the base cache never outlives a day, and the shared quota ledger and rollback latch fail closed
+// planted: {"file":"scripts/recall.mjs","was":"if (!Object.hasOwn(GATE_MODEL_EFFORTS, m)) return refuse('NOT_GATE_MODEL',","to":"if (false) return refuse('NOT_GATE_MODEL',"}
 test('U5 recall.mjs Arm 3a: calibrated multi-provider seats, base-only anchors, K198 floors, Pillar 2/4/5 and the fail-closed quota and latch files', async (t) => {
 	assert.match(fs.readFileSync(path.resolve('scripts/recall.mjs'), 'utf8'), /export function resolveGateSeat/);
 const U5_RECALL = path.resolve('scripts/recall.mjs');
@@ -3469,7 +3470,7 @@ test('U10 Intake #156 Option B-Revised: resolveDayCap bounds, fail-closed 1200, 
 const I170_SETTINGS = path.resolve('scripts', 'agy-ro-settings.json');
 const I170_GOOD = { agentMode: '', permissions: { deny: ['command(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'] } };
 
-// why: catches the shipped read-only settings file drifting from the proven contract (empty agentMode, the five deny rules, no allow), or growing past 4 KB, non-ASCII or hard-linked
+// why: guards rule:security - catches the shipped read-only settings file drifting from the proven contract (empty agentMode, the five deny rules, no allow), or growing past 4 KB, non-ASCII or hard-linked
 test('#170: scripts/agy-ro-settings.json is the proven read-only contract: plain file, one link, <= 4096 B, pure ASCII, five deny rules, no allow', () => {
   assert.ok(fs.existsSync(I170_SETTINGS), 'scripts/agy-ro-settings.json exists');
   const st = fs.lstatSync(I170_SETTINGS);
@@ -3516,7 +3517,7 @@ test('#170: inspectAgyRoSettings passes the contract and fails closed (hookFault
   assert.throws(() => m.assertAgyRoSettings(bad.allow), (e) => e.exitCode === 2 && e.hookFault === true);
 });
 
-// why: catches Sonnet 5.5 or Gemini 4 Hydrogen (the cross-family staple pair) being refused as NOT_GATE_MODEL, a Claude 5.6 id creeping into the gate files, or the Opus floor staying on the gate steps
+// why: guards rule:instruments-and-evals - catches Sonnet 5.5 or Gemini 4 Hydrogen (the cross-family staple pair) being refused as NOT_GATE_MODEL, a Claude 5.6 id creeping into the gate files, or the Opus floor staying on the gate steps
 test('#170: the staple pair resolves as gate seats, the gate floor is Sonnet 5.5, and no Claude 5.6 id is in the gate files', async () => {
   const m = await import('../scripts/recall.mjs');
   assert.equal(m.GATE_MODEL_EFFORTS['claude-sonnet-5-5'], 'medium');
@@ -3537,14 +3538,14 @@ test('#170: the staple pair resolves as gate seats, the gate floor is Sonnet 5.5
   }
 });
 
-// why: catches a new shadow soak that an agent could roll back (a latch path), or one missing its soak name and minimum runs
+// why: guards rule:security - catches a new shadow soak that an agent could roll back (a latch path), or one missing its soak name and minimum runs
 test('#170/#171: the V241-PATCH breaker shadow config is shadow-only with no rollback latch', () => {
   const cfg = JSON.parse(fs.readFileSync('kit.config.json', 'utf8'));
   assert.deepEqual(cfg.recallBreaker, { mode: 'shadow', soakGate: 'shadow-133-recall-breaker', soakMinRuns: 10, rollbackLatchPath: null });
   assert.equal(cfg.recallAgy.rollbackLatchPath, null);
 });
 
-// why: catches NG #363 (no fake anchors): a seat anchor for the staple pair needs real k >= 3 runs with run ids, and until they exist the file says so rather than carrying invented scores
+// why: guards rule:instruments-and-evals - catches NG #363 (no fake anchors): a seat anchor for the staple pair needs real k >= 3 runs with run ids, and until they exist the file says so rather than carrying invented scores
 test('#170: gate-anchors.json holds no invented anchor for the staple pair, and names what is still awaiting live calibration', () => {
   const doc = JSON.parse(fs.readFileSync('docs/evals/gate-anchors.json', 'utf8'));
   for (const a of doc.anchors.filter((x) => ['claude-sonnet-5-5', 'gemini-4-hydrogen'].includes(x.model))) {
@@ -3712,6 +3713,7 @@ test('V241-PATCH R2-F2: askAllPool excludes .gemini from raw cpSync and seeds ki
 // why: catches R2-F4: agy-ro-settings.json accepting extra top-level/permissions keys, invalid deny entries, or a linked parent directory
 test('V241-PATCH R2-F4: inspectAgyRoSettings enforces exact key allowlists, deny strings, and lstatSync on parent dir', async () => {
   const r = await import('../scripts/recall.mjs');
+  assert.equal(typeof r.inspectAgyRoSettings, 'function', 'recall.mjs exports inspectAgyRoSettings');
   const baseDeny = ['command(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'];
   const write = (doc) => {
     const dir = makeTemp('r2f4-');
@@ -3734,7 +3736,7 @@ test('V241-PATCH R2-F4: inspectAgyRoSettings enforces exact key allowlists, deny
   assert.deepEqual([parentLinkRes.ok, parentLinkRes.exitCode, parentLinkRes.hookFault], [false, 2, true], 'symlinked/junctioned parent directory refused');
 });
 
-// why: catches R8-F6: missing recoveryRail shadow gate entry in kit.config.json
+// why: guards rule:security - catches R8-F6: missing recoveryRail shadow gate entry in kit.config.json
 test('V241-PATCH R8-F6: kit.config.json defines recoveryRail in shadow mode with null rollbackLatchPath', () => {
   const cfg = JSON.parse(fs.readFileSync('kit.config.json', 'utf8'));
   assert.deepEqual(cfg.recoveryRail, {

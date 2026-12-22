@@ -559,6 +559,7 @@ test('pr-body-audit and Lean accept 9/9 trailing LF, CRLF, CR, blank-line, and A
 });
 
 // why: catches regression in #175 adversarial negative matrix (15/15 rejected; strictly NOT .trimEnd() so \t, NBSP, and BOM stay rejected)
+// planted: {"file":"user/kit-tools/audits/pr-body-audit.mjs","was":"const trimTail = (s) => { let e = s.length; while (e > 0 && (s[e - 1] === ' ' || s[e - 1] === '\\n')) e--; return s.slice(0, e); };","to":"const trimTail = (s) => s.trimEnd();"}
 test('pr-body-audit and Lean reject 15/15 adversarial defects including trailing tab, NBSP, and BOM', () => {
 	const dir = makeTempKit();
 	const base = validDualBody({ version: '2.4.0' });

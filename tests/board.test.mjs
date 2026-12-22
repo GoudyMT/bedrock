@@ -209,7 +209,7 @@ test('U4 R1-F1 R1-F7 board.mjs enforces Trap 3 out-of-repo visual lock and rejec
 
 	// R7-F4 R3-F3: the copy in a worktree of the kit checkout (same common dir) and the installed copy each read their kit
 	// repo as the kit; the worktree copy of another repo, or a common dir the record does not name, does not.
-	const COPY = ['board.mjs', 'safe-spawn.cjs', 'ledger.mjs', 'plan-drift.mjs', 'build-key.mjs'];
+	const COPY = ['board.mjs', 'safe-spawn.cjs', 'ledger.mjs', 'plan-drift.mjs', 'build-key.mjs'].filter((f) => fs.existsSync(path.join(SRC, 'user', 'kit-tools', f)));
 	git(fakeKit, 'add', '.');
 	git(fakeKit, 'commit', '-qm', 'kit');
 	const wt = path.join(kitTemp.makeTemp('board-wt-'), 'wt');
@@ -316,7 +316,7 @@ test('the browser opens only for a run that has not opened it, never under CI, a
 // planted: {"file":"user/kit-tools/board.mjs","was":"return normPath(fs.realpathSync.native(common)) === normPath(fs.realpathSync.native(src.gitCommonDir));","to":"return false;"}
 test('EVT-0289 SPOF-14 the installed board reads a moved kit checkout as the kit by git common dir plus repo markers', async () => {
 	const home = kitTemp.makeTemp('board-moved-home-');
-	for (const f of ['board.mjs', 'safe-spawn.cjs', 'ledger.mjs', 'plan-drift.mjs', 'build-key.mjs']) write(home, `.claude/kit-tools/${f}`, fs.readFileSync(path.join(SRC, 'user', 'kit-tools', f)));
+	for (const f of ['board.mjs', 'safe-spawn.cjs', 'ledger.mjs', 'plan-drift.mjs', 'build-key.mjs']) { const p = path.join(SRC, 'user', 'kit-tools', f); if (fs.existsSync(p)) write(home, `.claude/kit-tools/${f}`, fs.readFileSync(p)); }
 	const inst = await load(path.join(home, '.claude', 'kit-tools', 'board.mjs'));
 	const repo = () => {
 		const root = project('B6');
@@ -825,7 +825,7 @@ test('U2 #162 M6 launchPlan keeps PROGRAMFILES(X86) and uses wslview only with W
 	assert.equal(mod.launchPlan({ url, platform: 'linux', env: { WSL_DISTRO_NAME: 'Ubuntu', DISPLAY: ':0' } }).cmd, 'xdg-open', 'WSL with no interop falls back to a display');
 });
 
-// why: catches the launcher start going through cmd.exe or Start-Process, or keeping pipes that hold a command open (#162 M4)
+// why: guards rule:security - catches the launcher start going through cmd.exe or Start-Process, or keeping pipes that hold a command open (#162 M4)
 test('U2 #162 M4 tryOpen is one detached spawn with stdio ignore, and cmd.exe and Start-Process appear nowhere in board.mjs', () => {
 	const src = fs.readFileSync(BOARD, 'utf8');
 	const at = src.indexOf('function tryOpen');

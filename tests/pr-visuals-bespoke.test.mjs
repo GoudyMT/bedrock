@@ -71,6 +71,7 @@ test('bespokeVisualFaults needs 2 to 6 pictures from 2.4.1 and leaves 2.4.0 and 
 
 // why: guards rule:post-merge-check (L1.5: a re-worded copy of the 3-box template, or two pictures of one layout, is refused)
 test('bespokeVisualFaults refuses the lazy 3-box template, two pictures of one layout, and a layout a prior release used', () => {
+	assert.equal(typeof V.bespokeVisualFaults, 'function', 'visuals.mjs exports bespokeVisualFaults');
 	const A = 'docs/visuals/v2.4.1-a.svg';
 	const B = 'docs/visuals/v2.4.1-b.svg';
 	const lazyOne = V.bespokeVisualFaults({ visualPaths: [A, B], version: '2.4.1', svgs: { [A]: lazy3(['a', 'b', 'c']), [B]: flow() } });
@@ -89,6 +90,7 @@ test('bespokeVisualFaults refuses the lazy 3-box template, two pictures of one l
 
 // why: guards rule:post-merge-check (measured on the repo's own files: no false alarm on a drawn picture, every lazy overview caught)
 test('the checks hold on the repo files: 0 false alarms on drawn visuals, the 4 lazy patch overviews refused', () => {
+	assert.equal(typeof V.bespokeVisualFaults, 'function', 'visuals.mjs exports bespokeVisualFaults');
 	const dir = path.resolve('docs/visuals');
 	const drawn = fs.readdirSync(dir).filter((f) => /^readme-.*\.svg$/.test(f)).map((f) => path.join(dir, f))
 		.concat(fs.existsSync(path.join(dir, 'feat')) ? fs.readdirSync(path.join(dir, 'feat'), { recursive: true }).filter((f) => /\.svg$/.test(f)).map((f) => path.join(dir, 'feat', f)) : []);
@@ -165,6 +167,7 @@ test('plumbing belongs under Supporting changes: a plumbing bullet above the flo
 });
 
 // why: guards rule:post-merge-check (L1.6: a build whose title names the plumbing leads with it; 2.4.0 and earlier are grandfathered)
+// planted: {"file":"user/skills/release-notes/audit.mjs","was":"const semverFrom = (ver, floor) => {","to":"const semverFrom = () => true; const _unusedSemver = (ver, floor) => {"}
 test('a title that names the plumbing exempts its lead, and 2.4.0 notes are not read by L1.6', () => {
 	const own = audit(notes({ title: 'Shadow Allowlist Controls', plumbingFirst: true }));
 	assert.doesNotMatch(own.stderr, /L1\.6/, own.stderr);
@@ -208,6 +211,7 @@ test('the release-notes skill states Flowers First, Dirt and Grass Below and 2 b
 
 // why: catches regression in R4-F5/R5-F2/R9-F4 (HEAD fallback + unreadable-SVG fault), R5-F4 (case-insensitive dedup), and R3-F8 (SVG security & 0-size connectors)
 test('L1.5 bespoke visuals enforce HEAD fallback, unreadable fault, case-insensitive dedup, and SVG hardening', () => {
+	assert.equal(typeof V.bespokeVisualFaults, 'function', 'visuals.mjs exports bespokeVisualFaults');
 	const A = 'docs/visuals/v2.4.1-a.svg';
 	const B = 'docs/visuals/v2.4.1-b.svg';
 

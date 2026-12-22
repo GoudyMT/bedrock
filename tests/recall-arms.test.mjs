@@ -839,6 +839,7 @@ process.exit(st.status === 0 ? 0 : 4);
 });
 
 // why: catches forcing AGY_CLI_FORCE_FILE_TOKEN_STORAGE everywhere and signing out OS keychain-backed Google probes (#166)
+// planted: {"file":"scripts/recall-auth.mjs","was":"if (keepForce) probeEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = 'true';","to":"probeEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = 'true';"}
 test('U5 #166 keychain-backed google probe stays signed in without forcing AGY_CLI_FORCE_FILE_TOKEN_STORAGE', () => {
 	const ctx = setup(LABEL());
 	const logFile = path.join(ctx.stubDir, 'fake-agy-kc.jsonl');
@@ -1061,11 +1062,11 @@ test('U5 #166 formatAgyLoginHint drops PowerShell fallback and session/slot fold
 	assert.equal(typeof authMod.formatAgyLoginHint, 'function', 'recall-auth exports formatAgyLoginHint');
 
 	const generic = authMod.formatAgyLoginHint();
-	assert.equal(generic, 'node scripts/recall-arms.mjs --login --provider google --probe <probe-dir>');
+	assert.equal(generic, 'node scripts/recall-arms.mjs --login --provider google --probe <probe-dir>'); // pin: 1 exact CLI login hint command
 	assert.doesNotMatch(generic, /[{}]|powershell|pwsh|\$env:/i, 'no PowerShell script-block fallback');
 
 	const withDir = authMod.formatAgyLoginHint(path.join('C:', 'Users', 'owner', 'kit-probes', 'g1'));
-	assert.match(withDir, /^node scripts\/recall-arms\.mjs --login --provider google --probe /);
+	assert.match(withDir, /^node scripts\/recall-arms\.mjs --login --provider google --probe /); // pin: 1 exact CLI login hint command
 	assert.ok(withDir.includes('kit-probes/g1'), 'prints given probe folder');
 	assert.doesNotMatch(withDir, /[{}]|powershell|pwsh|\$env:/i);
 
