@@ -450,4 +450,18 @@ test('ci.yml enforces Ready cancel guard, parallel minimal-code, and 4-shard Win
 	assert.match(kitPart, /name: Coverage map for the time budget/);
 	assert.match(kitPart, /map_args=\(--map tests\/\.map\.json --shards "\$shards" --wall 90\)/); // pin: 1
 	assert.match(kitPart, /"\$\{map_args\[@\]\}" "\$\{history\[@\]\}"/);
+
+	const tcJob = (yml.split(/^  test-check:$/m)[1] || '').split(/^  [A-Za-z0-9_-]+:$/m)[0];
+	assert.ok(tcJob.length > 0, 'missing test-check job');
+	const stepBody = (tcJob.split(/- name: Test check, the PR's own copy\r?\n/)[1] || '').split(/\r?\n      - name: /)[0];
+	assert.ok(stepBody.length > 0, 'missing PR-copy test-check step');
+
+	const budgetMatch = stepBody.match(/HEAD_BUDGET:\s*'(\d+)'/);
+	assert.ok(budgetMatch, 'HEAD_BUDGET missing');
+	assert.ok(Number(budgetMatch[1]) >= 120, `HEAD_BUDGET must be >= 120s, got ${budgetMatch[1]}`);
+
+	const nonVersionDiff = stepBody.split(/\r?\n/).filter((l) => /git diff --quiet/.test(l) && !/-- VERSION\b/.test(l));
+	assert.deepEqual(nonVersionDiff, [], 'PR-copy test-check step must not skip via git diff --quiet');
+	assert.ok(!/already ran identical code/.test(stepBody), 'PR-copy test-check step must not short-circuit');
+	assert.match(stepBody, /node scripts\/test-check\.mjs "\$BASE_SHA" --strict/, 'PR-copy test-check step must run test-check');
 });
