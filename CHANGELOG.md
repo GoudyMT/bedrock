@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.4.1 - Stabilization & Recovery Rail (2026-12-21)
+
+Hardens Smart Memory with pre-write secret scanning and NREM Stage 1 miss recording, adds the off-rail recovery rail and pure-Node code map, stabilizes headless recall with calibrated mid-tier seats, and enforces bespoke PR visuals.
+
+### Added
+- Adds the pure-Node `code-map.mjs` symbol index and spawn-aware test ranker, shared worktree `build-key.mjs` with automatic Wave-0 board startup, and the HMAC-signed `recovery-rail.mjs` off-rail receipt and hook fence.
+
+### Changed
+- Adds pre-write secret scanning in memory curator and bridge paths via `secret-patterns.mjs`, NREM Stage 1 miss logging, stale-guard `--unreleased` warnings, and bespoke PR visual audits.
+- Stabilizes headless recall with `recall-auth.mjs --login`, read-only `agy-ro-settings.json`, calibrated mid-tier gate seats, isolated breaker soak accounting, and `O(n)` CRLF trailing-space trimming in PR audits.
+
 ## 2.4.0 - Smart Memory & Retrieval (2026-12-21)
 
 Adds Smart Memory & Retrieval so sessions surface project traps and architecture decisions right when needed with zero cold-start bloat, alongside local test-integrity defense, Dual Card PR clarity, and bounded recall verification.

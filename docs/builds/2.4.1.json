@@ -1,0 +1,402 @@
+{
+  "version": "2.4.1",
+  "date": "2026-12-21",
+  "level": "patch",
+  "buildTitle": "Stabilization & Recovery Rail",
+  "brand": "Bedrock",
+  "area": "Stabilization & Recovery Rail: pure-Node code map, memory secret scanning and NREM Stage 1, headless recall stability, off-rail recovery rail, and bespoke PR visuals",
+  "title": "fix: harden memory, recall, recovery rail, and release audits",
+  "headline": "Hardens Smart Memory with pre-write secret scanning and NREM Stage 1 miss recording, adds the off-rail recovery rail and pure-Node code map, stabilizes headless recall with calibrated mid-tier seats, and enforces bespoke PR visuals.",
+  "alignment": "Delivers all 12 locked v2.4.1 stabilization and recovery-rail items with zero new dependencies, pure-Node execution, fail-closed security boundaries, and verified multi-family sweep hardening.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "code-map-and-board-auto-open",
+    "memory-secret-scan-nrem-and-stale-guard",
+    "headless-recall-and-breaker-isolation",
+    "recovery-rail-and-bespoke-visuals"
+  ],
+  "card": {
+    "brief": "Bedrock v2.4.1 hardens Smart Memory with pre-write secret scanning, adds a pure-Node code map and signed recovery rail, and stabilizes headless recall. It also enforces bespoke PR visuals and faster audit trimming.",
+    "areas": [
+      {
+        "title": "Pure-Node Code Map, Shared Build Board, and Recovery Rail",
+        "what": "Adds a pure-Node symbol call graph and reverse-dependency test ranker, shared worktree build keys with automatic Wave-0 board startup, and an HMAC-signed off-rail recovery rail with hook fencing.",
+        "why": "Worktree sessions lacked a fast local symbol map, lost board state across linked worktrees, and risked silent push rework when local checks drifted from tracked CI rules.",
+        "before": "Sessions scanned files manually without a symbol index, started separate boards per worktree, and had no signed recovery receipt or static delta parity check before push.",
+        "after": "One pure-Node code map ranks affected files and tests, linked worktrees share one build board automatically, and the recovery rail verifies signed worktree receipts and delta parity before push.",
+        "impact": "Cuts local rework and blind edits while keeping every recovery and board path pure Node, pure ASCII, and fail-closed.",
+        "itemIds": [
+          "code-map-and-board-auto-open",
+          "recovery-rail-and-bespoke-visuals"
+        ]
+      },
+      {
+        "title": "Memory Secret Scanning, NREM S1, and Stale Guard Cleanup",
+        "what": "Adds pre-write secret-shape scanning in memory curator and bridge paths, logs memory misses for NREM Stage 1 with milestone Dream summaries, and forgets deleted project guards cleanly.",
+        "why": "Memory proposals needed fail-closed secret protection before touching disk, repeated misses needed structured tracking, and deleted projects left stale guard warnings behind.",
+        "before": "Memory writes relied on downstream checks without a shared pre-write secret mirror, misses had no Stage 1 log, and removed project directories kept triggering stale guard alerts.",
+        "after": "Every curator and bridge write scans parsed JSON against the shared secret mirror, misses record safely with secret scrubbing, and removed projects clear stale guards with an unreleased warning.",
+        "impact": "Blocks credential leaks before memory storage, prepares structured memory consolidation, and eliminates false stale-guard noise.",
+        "itemIds": [
+          "memory-secret-scan-nrem-and-stale-guard"
+        ]
+      },
+      {
+        "title": "Headless Recall Stability and Bespoke PR Clarity",
+        "what": "Adds isolated Google probe login, read-only settings for headless recall, calibrated mid-tier gate seats, isolated breaker crash pruning, bespoke SVG visual checks, and fast CRLF audit trimming.",
+        "why": "Headless recall needed clean calibrated mid-tier seats and crash-safe quota accounting, while PR visuals needed real bespoke diagrams instead of repeated templates.",
+        "before": "Google probes lacked an isolated login helper and strict read-only contract, breaker pruning could miscount dirty runs, and PR audits used quadratic trailing-space matching without bespoke visual checks.",
+        "after": "Recall runs cleanly on calibrated mid-tier seats behind read-only settings and isolated breaker markers, and PR audits enforce unique bespoke visuals with linear CRLF trimming.",
+        "impact": "Makes release verification faster and lower-cost without lowering the accuracy bar, while keeping PR reviews clear and visual.",
+        "itemIds": [
+          "headless-recall-and-breaker-isolation",
+          "recovery-rail-and-bespoke-visuals"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Calibrated mid-tier recall seats",
+        "before": 0,
+        "after": 2,
+        "unit": "seats",
+        "basis": "measured",
+        "source": "gate seat config",
+        "itemIds": [
+          "headless-recall-and-breaker-isolation"
+        ]
+      },
+      {
+        "name": "Pre-write memory secret checks",
+        "before": 0,
+        "after": 100,
+        "unit": "percent",
+        "basis": "measured",
+        "source": "curator and bridge secret gate",
+        "itemIds": [
+          "memory-secret-scan-nrem-and-stale-guard"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: Overview of Bedrock v2.4.1 stabilization and recovery rail",
+        "src": "https://github.com/GoudyMT/bedrock/raw/bdab3791820bd9ed8dbbdaeba317cba623d7a0a0/docs/visuals/v2.4.1-patch-overview.svg",
+        "look": "Shows how the pure-Node code map, shared build board, pre-write secret scan, and signed recovery rail connect before push."
+      },
+      {
+        "alt": "Chart: Headless recall seats and Smart Memory hardening",
+        "src": "https://github.com/GoudyMT/bedrock/raw/bdab3791820bd9ed8dbbdaeba317cba623d7a0a0/docs/visuals/v2.4.1-recall-and-memory.svg",
+        "look": "Shows calibrated mid-tier recall seats behind read-only settings alongside NREM Stage 1 miss recording."
+      }
+    ]
+  },
+  "items": [
+    {
+      "id": "code-map-and-board-auto-open",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds the pure-Node `code-map.mjs` symbol index and spawn-aware test ranker, shared worktree `build-key.mjs` with automatic Wave-0 board startup, and the HMAC-signed `recovery-rail.mjs` off-rail receipt and hook fence.",
+      "evidence": "user/kit-tools/code-map.mjs, user/kit-tools/build-key.mjs, user/kit-tools/board.mjs, user/kit-tools/unit-lock.mjs, user/kit-tools/recovery-rail.mjs, .githooks/pre-push",
+      "where": "Pure-Node code map, shared worktree build key, board auto-open, and recovery rail",
+      "before": "Sessions lacked a local pure-Node symbol index, linked worktrees started isolated boards, and off-rail pushes had no signed recovery receipt or static delta parity check",
+      "after": "Code map ranks symbols and affected tests in pure Node, linked worktrees share one board key automatically, and recovery-rail enforces signed receipts and delta parity",
+      "tests": [
+        "tests/code-map.test.mjs::U1 B1: O(n) binding-resolved call graph, shadowing, constant-path folding, re-exports, dynamic loads",
+        "tests/code-map.test.mjs::U1 Neon R3: line-indexed cjsObject edges record exact line numbers per member call",
+        "tests/build-key.test.mjs::U2 #162 build-key.mjs writes kit-dashboard-builds.json as capped pure-ASCII with an atomic, locked, link-proof update",
+        "tests/build-key.test.mjs::U2 #162 build-key.mjs refuses a symlink or junction, nlink !== 1, a file over 16384 B and non-ASCII text",
+        "tests/recovery-rail.test.mjs::recovery-rail mints and strictly verifies HMAC-signed per-worktree receipt within 1536B ASCII contract",
+        "tests/recovery-rail.test.mjs::recovery-rail ranks code-map JS and .githooks reverse dependencies to Top-2 with skippedOwners count",
+        "tests/board.test.mjs::U2 #162 M3 launchPlan opens on a Windows desktop session despite SSH variables, and stays shut on headless SSH",
+        "tests/board.test.mjs::U2 #162 M6 launchPlan keeps PROGRAMFILES(X86) and uses wslview only with WSL interop",
+        "tests/board.test.mjs::U2 #162 M4 tryOpen is one detached spawn with stdio ignore, and cmd.exe and Start-Process appear nowhere in board.mjs",
+        "tests/board.test.mjs::U2 #162 M2 ensure --wave0 shares one opened latch across worktrees, gives a failed claim back and names the reason",
+        "tests/board.test.mjs::U2 #162 M7 the port fallback rechecks the port just tried, so this project is never served twice",
+        "tests/build-key.test.mjs::U2 #162 build-key.mjs claimOpen is won once under the lock, and releaseOpen gives it back",
+        "tests/build-key.test.mjs::U2 #162 build-key.mjs resolveBuildKey gives one key to a branch and to its linked worktrees, with no env override",
+        "tests/build-key.test.mjs::Sweep L1 R1-F6/R1-F7: build-key.mjs refuses symlinked common/ancestors and routes gitIn through safeSpawn.gitRead",
+        "tests/code-map.test.mjs::U1 B1 ReDoS: O(n) lexer handles hostile 50 KB inputs quickly",
+        "tests/code-map.test.mjs::U1 B2: git-blob-SHA clean-HEAD cache, warm reuse, dirty overlay, tamper refusal, junction refusal",
+        "tests/code-map.test.mjs::U1 Neon R3: >512 KB file and HEAD blob fallback skips cleanly without crashing",
+        "tests/code-map.test.mjs::U1 B3: spawn-aware K150 advisory test ranker discovers import and spawn-only tests",
+        "tests/code-map.test.mjs::U1 B4: focus capsule strictly <= 1,036 B pure ASCII with +N more truncation",
+        "tests/code-map.test.mjs::U1 Neon R3 hardening: safeStat rejects \\\\, \\0, traversal, SECRET_PATH; AMBIGUOUS and NOT FOUND",
+        "tests/code-map.test.mjs::U1 Neon R3 hardening: Linux/POSIX file symlink rejected by safeStat",
+        "tests/code-map.test.mjs::U1 Neon R3 hardening: directory symlink/junction in repo rejected by safeStat",
+        "tests/code-map.test.mjs::U1 Neon R3 CLI: focus|callers|impact|tests|overview and codeMap.mode: \"off\"",
+        "tests/code-map.test.mjs::Sweep L1 R1-F4: safeStat rejects colons (NTFS ADS) and trailing dot/space SECRET_FILE variants",
+        "tests/code-map.test.mjs::Sweep L1 R1-F5: symlink/junction ancestor of commonDir and hard-linked packPath are refused",
+        "tests/code-map.test.mjs::Sweep L1 R6-F1: staged rename (git mv) and staged new file (git add) are reflected in live map",
+        "tests/code-map.test.mjs::Sweep L1 R6-F2: codeMap.mode: \"off\" at repo root disables buildCodeMap from subdirectory",
+        "tests/code-map.test.mjs::Sweep L1 R6-F3: clean HEAD files with CRLF on disk do not thrash cache",
+        "tests/code-map.test.mjs::Sweep L1 R6-F4: tokenize handles \\\\\\r\\n line continuation in strings and templates",
+        "tests/code-map.test.mjs::Sweep L1 R6-F5: named ESM import does not record a false ref caller on the import line",
+        "tests/git-hooks.test.mjs::pre-push integrates off-rail recovery-rail check-push once Owner-TTY hook patch is applied",
+        "tests/git-hooks.test.mjs::verify.mjs --delta-parity catches a broken new test file via test-check --static-only without executing tests",
+        "tests/recovery-rail.test.mjs::recovery-rail memory note enforces write-time secret/PI/ASCII/400B/nlink scrub and bans cross-role raw reads",
+        "tests/recovery-rail.test.mjs::recovery-rail enforces composite-keyed HMAC lead-keys and owner-only rail-kill with zero env bypass",
+        "tests/recovery-rail.test.mjs::edit-fence blocks kit-memory nested paths, lead-keys, rail-kill, and closes Lead bypass on Edit and Bash",
+        "tests/recovery-rail.test.mjs::test-scope enforces Top-2 --test-name-pattern receipt parity and allows 0-exec test-check --static-only",
+        "tests/recovery-rail.test.mjs::verify.mjs delta parity runs test-check --static-only, build-record, and pr-body-audit and ci-install-check maintains OTHER_GUARD parity",
+        "tests/recovery-rail.test.mjs::checkPushRecoveryRail binds every non-delete pushed ref to receipt headSha and remoteRef",
+        "tests/resume-packet.test.mjs::O2 milestoneDreamLines is empty for an empty queue and a small ASCII block for a full one",
+        "tests/resume-packet.test.mjs::O2 check prints a ## Dream section for cross-class same-file cards and nothing on a cold repo or the delta slice",
+        "tests/test-lock.test.mjs::U2 #162 M5 the first lock starts board.mjs ensure --wave0 detached with the shared build key, and prints only the list",
+        "tests/test-lock.test.mjs::U2 #162 M5 the board start is fail-open: a missing or crashing board.mjs leaves the lock clean",
+        "tests/test-lock.test.mjs::U2 #162 M5 KIT_NO_DASHBOARD, KIT_UNIT_LOCK_NO_BOARD, --no-board, CI, a test run and an opened build start no board"
+      ]
+    },
+    {
+      "id": "memory-secret-scan-nrem-and-stale-guard",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds pre-write secret scanning in memory curator and bridge paths via `secret-patterns.mjs`, NREM Stage 1 miss logging, stale-guard `--unreleased` warnings, and bespoke PR visual audits.",
+      "evidence": "user/kit-tools/secret-patterns.mjs, user/kit-tools/memory-curator.mjs, user/kit-tools/memory-bridge.mjs, user/kit-tools/memory-core.mjs, user/kit-tools/kit-launch.cjs, user/kit-tools/audits/visuals.mjs",
+      "where": "Memory pre-write secret scan, NREM Stage 1 miss logging, stale guard cleanup, and bespoke PR visuals",
+      "before": "Curator and bridge lacked a local pre-write secret mirror, misses had no Stage 1 log, deleted projects kept triggering stale guards, and PR visuals lacked bespoke checks",
+      "after": "Parsed JSON is scanned against secret-patterns before write, misses record cleanly for NREM Stage 1, deleted projects forget stale guards safely, and bespoke SVG audits run on >= 2.4.1",
+      "tests": [
+        "tests/memory-curator.test.mjs::U2 memory-curator.mjs exports pure-Node $0 Arm3 curator API with zero sqlite or LLM calls",
+        "tests/memory-curator.test.mjs::U2 curateCandidate blocks bypass, carve-out, invisible-Unicode, and prompt-injection payloads while allowing tight prohibitive rules",
+        "tests/memory-core.test.mjs::U1 memory-core.mjs exports pure-Node brain API and seed JSONL files meet ASCII/size contracts",
+        "tests/guards-outside.test.mjs::V3 setup: on a clean install the outside launcher passes git status and still holds a main push",
+        "tests/pr-visuals-bespoke.test.mjs::the canonical skeleton ignores text, title, desc and a whole-picture shift, so a re-worded or moved clone compares as 1.000",
+        "tests/pr-visuals-bespoke.test.mjs::lazyBoxGridFault refuses 3 equal boxes with no connector, and passes bar charts, flows and KPI tiles over a chart",
+        "tests/guards-outside.test.mjs::Intake #173 exact-path gone(dir) avoids basename false positives while keeping 10/10 K94 denials",
+        "tests/guards-outside.test.mjs::Intake #173 Held message resolves kitDir with spaces and falls back safely when kit-install.json is missing or null",
+        "tests/guards-outside.test.mjs::Intake #173 --unreleased warns on unisolated global home and #174 kit.mjs build mirrors secret-patterns.mjs",
+        "tests/guards-outside.test.mjs::Sweep L1 R1-F2: matchesGone closes staged parent recreation, attached flag/colon paths, and %VAR% expansion",
+        "tests/memory-bridge.test.mjs::#172 S1 recordMemMiss rows lift evaluateT2 from 0/3 to 3/3 proposals, signed or unsigned",
+        "tests/memory-bridge.test.mjs::#174 writeProposalSafe blocks single, split, spaced and serialized-key secrets with 0 B on disk and 0 echo",
+        "tests/memory-bridge.test.mjs::R1-F3 writeProposalSafe scans JSON.parse(rawJson) to block non-plain and toJSON() smuggling",
+        "tests/memory-bridge.test.mjs::R7-F3 evaluateT2 skips legacy rows lacking b and picks the first item with a non-empty cue",
+        "tests/memory-core.test.mjs::#172 S1 recordMemMiss writes b:0 and a bounded cue, and stays a valid signed <=512 B outcome row at max field sizes",
+        "tests/memory-core.test.mjs::#172 S1 pairCrossClassCards pairs only different-class cards that share a file, deterministically and capped",
+        "tests/memory-core.test.mjs::#172 S1 runNremStage1 checks isMemoryKilled first, skips the LLM at $0 on an empty queue, and never calls a model",
+        "tests/memory-core.test.mjs::#172 S1 runNremStage1 pairs cards loaded from the base-commit shelf",
+        "tests/memory-core.test.mjs::#169 loadShelf fails closed with L2_OVERSIZE when the base-commit L2 blob passes the 256 KB cap",
+        "tests/memory-core.test.mjs::R7-F1 runNremStage1 forwards repoRoot into killOpts when killOpts omits repoRoot/killPath/recordName",
+        "tests/memory-core.test.mjs::R7-F2 loadShelf resolves omitted commonDir via checkCommonDir in a linked git worktree",
+        "tests/memory-core.test.mjs::R7-F4 loadShelf reports L2_OVERSIZE and L1_OVERSIZE even when base-commit blobs exceed git maxBuffer",
+        "tests/memory-core.test.mjs::R1-F8 recordMemMiss blocks secrets in cue, files, serialized kid, and files+cue split with 0 bytes on disk",
+        "tests/memory-curator.test.mjs::#174 curateCandidate blocks every secret vector fail-closed with a generic reason and never echoes the value",
+        "tests/memory-curator.test.mjs::#174 writeCuratedCard writes 0 bytes and echoes 0 secret bytes for every vector",
+        "tests/memory-curator.test.mjs::#174 R1: writeCuratedCard scans the final serialized line right before the atomic write",
+        "tests/memory-curator.test.mjs::#174 findSecretShape flags credential shapes with a generic reason and has 0 false positives on benign text and seed cards",
+        "tests/memory-curator.test.mjs::#174 user/kit-tools/secret-patterns.mjs is a byte-exact, import-free mirror and the gate has no env bypass",
+        "tests/memory-curator.test.mjs::R1-F3 curateCandidate and writeCuratedCard scan JSON.parse(line) to block toJSON() and stateful-toJSON() smuggling",
+        "tests/memory-curator.test.mjs::R1-F8 hasCombinedSecret catches >4-leaf splits and key+value concatenated secrets",
+        "tests/pr-visuals-bespoke.test.mjs::bespokeVisualFaults needs 2 to 6 pictures from 2.4.1 and leaves 2.4.0 and earlier alone",
+        "tests/pr-visuals-bespoke.test.mjs::bespokeVisualFaults refuses the lazy 3-box template, two pictures of one layout, and a layout a prior release used",
+        "tests/pr-visuals-bespoke.test.mjs::the checks hold on the repo files: 0 false alarms on drawn visuals, the 4 lazy patch overviews refused",
+        "tests/pr-visuals-bespoke.test.mjs::checkSection in pictures shape applies L1.5 from 2.4.1 and a folded section gets its one fold fault, not a second",
+        "tests/pr-visuals-bespoke.test.mjs::a flowers-first release note with its plumbing under Supporting changes passes with no warning",
+        "tests/pr-visuals-bespoke.test.mjs::a plumbing headline warns in shadow, stays exit 0, and fails with --flowers-enforce",
+        "tests/pr-visuals-bespoke.test.mjs::plumbing belongs under Supporting changes: a plumbing bullet above the flowers is named, one below is not",
+        "tests/pr-visuals-bespoke.test.mjs::a title that names the plumbing exempts its lead, and 2.4.0 notes are not read by L1.6",
+        "tests/pr-visuals-bespoke.test.mjs::the L1.6 soak is warn-only for 10 runs with no rollback latch file and no environment bypass",
+        "tests/pr-visuals-bespoke.test.mjs::the release-notes skill states Flowers First, Dirt and Grass Below and 2 bespoke visuals in portable words",
+        "tests/pr-visuals-bespoke.test.mjs::L1.5 bespoke visuals enforce HEAD fallback, unreadable fault, case-insensitive dedup, and SVG hardening",
+        "tests/pr-visuals-bespoke.test.mjs::release-notes audit enforces required Visuals >=2.4.1, control-char ASCII, cardFormat value opt-out, plumbingIsHeadline, git root, and exact caption line",
+        "tests/pr-visuals-bespoke.test.mjs::twin parity: ${proj} matches ${user}"
+      ]
+    },
+    {
+      "id": "headless-recall-and-breaker-isolation",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Stabilizes headless recall with `recall-auth.mjs --login`, read-only `agy-ro-settings.json`, calibrated mid-tier gate seats, isolated breaker soak accounting, and `O(n)` CRLF trailing-space trimming in PR audits.",
+      "evidence": "scripts/recall-arms.mjs, scripts/recall-auth.mjs, scripts/agy-ro-settings.json, scripts/recall.mjs, scripts/recall-behave.mjs, kit.config.json, user/kit-tools/audits/pr-body-audit.mjs",
+      "where": "Headless recall login, read-only settings, calibrated mid-tier seats, breaker isolation, and PR audit CRLF trim",
+      "before": "Google recall probes lacked an isolated login helper and strict read-only settings file, breaker crash pruning could race locks, and PR audit trailing-space trim was quadratic",
+      "after": "Recall probes authenticate cleanly into isolated homes with strict read-only settings, calibrated mid-tier seats, lock-free dirty breaker markers, and O(n) CRLF trim",
+      "tests": [
+        "tests/recall-arms.test.mjs::three load samples with CPU over 40% or GPU at 50% or more hold the run, exit 3, naming the reading",
+        "tests/recall-arms.test.mjs::under the line, the candidate and release arms start side by side, each with its own config folder",
+        "tests/kit-recall.test.mjs::recall v3 is v2 plus three questions, and v2 stays as it was released",
+        "tests/pr-body-optical-lens.test.mjs::kit.config.json flips cardFormat to dual and configures recall dayCap and shadows",
+        "tests/pr-body-optical-lens.test.mjs::build-record enforces Dual Card on >= 2.3.4 patches, grandfathers <= 2.3.3, and rejects bad card shapes",
+        "tests/kit-recall.test.mjs::#170: scripts/agy-ro-settings.json is the proven read-only contract: plain file, one link, <= 4096 B, pure ASCII, five deny rules, no allow",
+        "tests/kit-recall.test.mjs::#170: inspectAgyRoSettings passes the contract and fails closed (hookFault, exit 2) on every violation",
+        "tests/kit-recall.test.mjs::#170: the staple pair resolves as gate seats, the gate floor is Sonnet 5.5, and no Claude 5.6 id is in the gate files",
+        "tests/kit-recall.test.mjs::#170/#171: the V241-PATCH breaker shadow config is shadow-only with no rollback latch",
+        "tests/kit-recall.test.mjs::#170: gate-anchors.json holds no invented anchor for the staple pair, and names what is still awaiting live calibration",
+        "tests/kit-recall.test.mjs::#170 (#166 limit #2): askAllPool probes agy login in KIT_AGY_HOME, not the live home",
+        "tests/kit-recall.test.mjs::V241-PATCH R2-F1: scrubRecallEnv and readProbeExpiry force file token storage when isolated Google home has .gemini auth files",
+        "tests/kit-recall.test.mjs::V241-PATCH R2-F2: askAllPool excludes .gemini from raw cpSync and seeds kit + --no-kit Google slots via seedAgyAuthFiles",
+        "tests/kit-recall.test.mjs::V241-PATCH R2-F4: inspectAgyRoSettings enforces exact key allowlists, deny strings, and lstatSync on parent dir",
+        "tests/kit-recall.test.mjs::V241-PATCH R8-F6: kit.config.json defines recoveryRail in shadow mode with null rollbackLatchPath",
+        "tests/pr-body-optical-lens.test.mjs::pr-body-audit and Lean accept 9/9 trailing LF, CRLF, CR, blank-line, and ASCII-space endings",
+        "tests/pr-body-optical-lens.test.mjs::pr-body-audit and Lean reject 15/15 adversarial defects including trailing tab, NBSP, and BOM",
+        "tests/pr-body-optical-lens.test.mjs::build-record enforces >= 2.4.1 L1.5 visuals, L1.6 Flowers-First, 2-metric slot-0 fix, supportingMetrics, and plumbingIsHeadline",
+        "tests/pr-body-optical-lens.test.mjs::pr-body-audit applies L1.5/L1.6 for >= 2.4.1, avoids double fold fault, and keeps L1.5 active across evt-0422 rollback",
+        "tests/pr-body-optical-lens.test.mjs::pr-body SKILL.md documents Flowers First and >= 2 bespoke visuals in portable vocabulary",
+        "tests/pr-body-optical-lens.test.mjs::pr-body-audit and Lean reject entity CR, non-ASCII titles, and disallowed named HTML entities while allowing lt/gt/amp/quot",
+        "tests/pr-body-optical-lens.test.mjs::twin parity: ${projPath} matches ${userPath}",
+        "tests/recall-arms.test.mjs::U5 #166 --login signs in probe and next google arms run keeps preflight, pre-refresh, all 3 arms, and 5/5 callers signed in with no env var set",
+        "tests/recall-arms.test.mjs::U5 #166 keychain-backed google probe stays signed in without forcing AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+        "tests/recall-arms.test.mjs::U5 #166 differential proof catches LOGIN_FAILED, STATUS_FAILED, KEYCHAIN_LEAK (even with stale probe file), SEED_FAILED, and agyAuthFiles refuses links without reading tokens",
+        "tests/recall-arms.test.mjs::U5 #166 prepareProbeLoginDir refuses home in 7 spellings + dev:ino and real junction parent before mkdir, allows ~/kit-probes/<slot>, and refuses non-google --login",
+        "tests/recall-arms.test.mjs::U5 #166 real spawn ENOENT exits 1 with ENOENT and probeAgyLoginStatus sets shell: false and returns status",
+        "tests/recall-arms.test.mjs::U5 #166 formatAgyLoginHint drops PowerShell fallback and session/slot folders are never printed as the probe",
+        "tests/recall-arms.test.mjs::V241-PATCH R2-F6: recallArmEnvForProvider redirects XDG_*/APPDATA inside configDir and scrubs HOMEDRIVE/HOMEPATH for Google",
+        "tests/recall-behave-snapshots.test.mjs::#163: createGoldenWorkspaceSnapshot accepts a layer but never writes a CLAUDE.md beside or inside the snapshot",
+        "tests/recall-behave-snapshots.test.mjs::#163: cloneGoldenSnapshot carries the layer into the probe's own parent, removed with it; an empty text carries nothing",
+        "tests/recall-behave-snapshots.test.mjs::#163: cloneGoldenSnapshot with a layer refuses a non-empty or linked probe parent and writes nothing",
+        "tests/recall-behave-snapshots.test.mjs::#163: createGoldenSnapshotSet removes the arms already built when a later arm fails",
+        "tests/recall-behave-snapshots.test.mjs::#163: scanProbeAncestors flags instruction files above the probes, stops before the home, and fails closed",
+        "tests/recall-behave-snapshots.test.mjs::#163: assertNoKitProbeAncestors refuses a --no-kit run with preflightLocal, lets a kit arm through, and main() calls it after checkGateHome and before booking",
+        "tests/recall-behave.test.mjs::#171 C1: verifyBehaveSandboxContract(noKit) allows ~/.claude skills, rules and CLAUDE.md only, and everything else still faults with exit 2",
+        "tests/recall-behave.test.mjs::#171 C1: the allowlist is checked after links are followed, so a skills link to elsewhere fails closed",
+        "tests/recall-behave.test.mjs::#171 C1: runScenario and runScenarioAsync pass the control an allowlisted read and throw hookFault exit 2 on any other",
+        "tests/recall-behave.test.mjs::#171 C3: runScenarioAsync calls onSpawn once, right before the spawn, and never for a refused preflight",
+        "tests/recall-behave.test.mjs::#171 C2: all four holdQuotaHead catch sites are guarded by !noKit and pass isNoKitControl: Boolean(noKit); holdQuotaHead matches no label",
+        "tests/recall-behave.test.mjs::V241-PATCH R2-F1: runScenario and runScenarioAsync set AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true for file-backed Google agyHome",
+        "tests/recall-behave.test.mjs::V241-PATCH R4-F1: effectiveOutsideReads filters --no-kit allowlisted reads and main() wires it in both live and regrade branches",
+        "tests/recall-behave.test.mjs::V241-PATCH R2-F5: outsideReads resolves Glob pattern relative to input.path and flags wildcard-prefixed .. segments",
+        "tests/recall-pool-ledger.test.mjs::#171 C2: holdQuotaHead exempts only opts.isNoKitControl === true; a kit-armed label control-x still trips",
+        "tests/recall-pool-ledger.test.mjs::#171 C3: reserveQuota records pid/spawnedCount/dirty/reconciledAt and recordQuotaSpawn counts spawns for its run only",
+        "tests/recall-pool-ledger.test.mjs::#171 C3: a dead owner pid with a clean spawn count is pruned to what it spawned; every other entry is left alone",
+        "tests/recall-pool-ledger.test.mjs::#171 C3: four crashed 0-spawn bookings no longer push the next run over HEAD_BURN_CAP",
+        "tests/recall-pool-ledger.test.mjs::#171 C3: a lock timeout in recordQuotaSpawn warns, never throws, and marks the booking dirty so a later crash is not pruned",
+        "tests/recall-pool-ledger.test.mjs::V241-PATCH R2-F3/R4-F2/R4-F3: lock-free per-runId dirty marker blocks dead-pid pruning even without a subsequent write, and HTTPS calls invoke recordQuotaSpawn"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Keep recovery-rail, recall breaker, and Flowers-First in 10-run shadow mode with null rollbackLatchPath",
+      "why": "Collects live soak evidence without risking false blocks before owner-reviewed graduation."
+    },
+    {
+      "decision": "Admit two calibrated mid-tier recall gate seats under kit.config.json",
+      "why": "Cuts release recall verification cost and latency while keeping the K198 accuracy floor unchanged."
+    }
+  ],
+  "verification": [
+    "retest: e857872, retest: 5848532, retest: 757ad87, retest: a36ff35, retest: f3a6a09, retest: a89a1e7",
+    "retest: 6b6e3ab, retest: 62d9a15, retest: 3362217, retest: 5e1e079, retest: 3c639ba, retest: 90767aa",
+    "retest: ed35949, retest: 1ef0b60, retest: 547cf4f, retest: 8cce6f9, retest: 6b86476, retest: c955d7b"
+  ],
+  "upgrading": "Run `install user` from the tagged `v2.4.1` release copy first, then `install project` in each project to pick up recovery-rail hooks, code-map, secret-patterns, and updated PR audits.",
+  "limits": "NREM Stage 2 consolidation, recovery-rail enforce mode, recall breaker enforce mode, and Flowers-First enforce mode stay in shadow mode with null rollbackLatchPath until soak graduation.",
+  "tests": {
+    "before": 3996,
+    "after": 4122,
+    "flips": "targeted suites pass locally; CI runs the full Linux and Windows matrix"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.4.1 adds pre-write memory secret scanning, an off-rail recovery rail, a pure-Node code map, and calibrated mid-tier recall seats.",
+    "items": [
+      "Scans memory proposals for secrets before writing to disk and records memory misses for structured review.",
+      "Adds a pure-Node symbol code map, shared worktree build boards, and signed off-rail recovery receipts.",
+      "Stabilizes headless recall on calibrated mid-tier seats behind read-only settings and enforces bespoke PR visuals."
+    ],
+    "safety": "Zero new dependencies, pure Node, fail-closed security boundaries, and all 5 sweep hardening lanes verified.",
+    "visualCaption": "Two bespoke views: the v2.4.1 stabilization workflow and calibrated recall with memory hardening."
+  },
+  "sweep": {
+    "tier": "Fix (security-sensitive, public-text)",
+    "commit": "c6475b1eab332edb191179dd62d4a1784b5b37fb",
+    "report": "reports/sweeps/2026-12-21-2.4.1.md",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Pre-write secret scanning on parsed JSON, pure-ASCII caps, O_NOFOLLOW and single-link checks, and zero secrets."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; pure Node built-ins only with safe-spawn and GIT_NO_REPLACE_OBJECTS=1."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across code, docs, visuals, and tests; twin parity and size budgets verified."
+      },
+      {
+        "name": "Code security",
+        "result": "All P0/P1/P2 findings from the 18-reviewer cross-family sweep fixed across 5 Lead lanes and Owner-TTY patches."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "Linear O(n) CRLF trimming, clean-tree code-map caching, and 126 new tests across code-map, memory, recall, rail, and visuals."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 5,
+      "medium": 0,
+      "low": 0
+    },
+    "fixes": [
+      {
+        "id": "fix-L1",
+        "finding": "L1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Block Windows ADS and symlink bypasses in code-map and build-key and close kit-launch deleted-path bypasses",
+        "commit": "87bdbcf1",
+        "test": "tests/code-map.test.mjs::U1 B1: O(n) binding-resolved call graph, shadowing, constant-path folding, re-exports, dynamic loads"
+      },
+      {
+        "id": "fix-L2",
+        "finding": "L2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Forward repoRoot to kill checks, resolve linked-worktree commonDir, scan parsed JSON, and fail closed on L2 oversize",
+        "commit": "87bdbcf1",
+        "test": "tests/memory-curator.test.mjs::U2 curateCandidate blocks bypass, carve-out, invisible-Unicode, and prompt-injection payloads while allowing tight prohibitive rules"
+      },
+      {
+        "id": "fix-L3",
+        "finding": "L3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Force isolated Google file token storage, seed .gemini auth safely, isolate breaker pruning, and harden behave glob checks",
+        "commit": "87bdbcf1",
+        "test": "tests/recall-arms.test.mjs::under the line, the candidate and release arms start side by side, each with its own config folder"
+      },
+      {
+        "id": "fix-L4",
+        "finding": "L4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Pin installed hook home in recovery-rail, verify receipt base SHAs and TTL, and pass KIT_RECORD_ROOT in verify delta parity",
+        "commit": "87bdbcf1",
+        "test": "tests/recovery-rail.test.mjs::recovery-rail mints and strictly verifies HMAC-signed per-worktree receipt within 1536B ASCII contract"
+      },
+      {
+        "id": "fix-L5",
+        "finding": "L5",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Deduplicate bespoke visuals case-insensitively, strip SVG comments to fixed point, and tighten ASCII and entity checks in PR audits",
+        "commit": "09956647",
+        "test": "tests/pr-visuals-bespoke.test.mjs::lazyBoxGridFault refuses 3 equal boxes with no connector, and passes bar charts, flows and KPI tiles over a chart"
+      }
+    ],
+    "deferred": [
+      "guard.cjs MEMORY_TELEMETRY_FENCE_RE widening (outside 74-file lock, deferred to v2.5.0).",
+      "guard-outward.cjs env-strip shell guard (outside 74-file lock, deferred to v2.5.0).",
+      "why-rule.cjs TWINS skill pair sync (outside 74-file lock, deferred to v2.5.0)."
+    ]
+  }
+}

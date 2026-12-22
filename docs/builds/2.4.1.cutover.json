@@ -1,0 +1,12 @@
+{
+  "version": "2.4.1",
+  "defaultFlips": [
+    "Recall gate floor admits claude-sonnet-5-5 and gemini-4-hydrogen calibrated seats alongside existing senior seats under kit.config.json",
+    "PR body and release-notes audits for >= 2.4.1 enforce bespoke non-repeating SVG/PNG visuals and Flowers-First user-outcome ordering (shadow mode on Flowers-First)",
+    "Pre-write secret scanning runs on every memory curator and bridge write path via user/kit-tools/secret-patterns.mjs"
+  ],
+  "deprecatedFlags": [],
+  "requiredCmdUpdates": [
+    "Run install user from the tagged v2.4.1 release copy first, then install project in each project to pick up recovery-rail hooks, code-map, secret-patterns, and updated PR audits"
+  ]
+}
