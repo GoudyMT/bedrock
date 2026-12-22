@@ -3470,7 +3470,7 @@ test('U10 Intake #156 Option B-Revised: resolveDayCap bounds, fail-closed 1200, 
 const I170_SETTINGS = path.resolve('scripts', 'agy-ro-settings.json');
 const I170_GOOD = { agentMode: '', permissions: { deny: ['command(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'] } };
 
-// why: guards rule:security - catches the shipped read-only settings file drifting from the proven contract (empty agentMode, the five deny rules, no allow), or growing past 4 KB, non-ASCII or hard-linked
+// why: guards rule:security-standards - catches the shipped read-only settings file drifting from the proven contract (empty agentMode, the five deny rules, no allow), or growing past 4 KB, non-ASCII or hard-linked
 test('#170: scripts/agy-ro-settings.json is the proven read-only contract: plain file, one link, <= 4096 B, pure ASCII, five deny rules, no allow', () => {
   assert.ok(fs.existsSync(I170_SETTINGS), 'scripts/agy-ro-settings.json exists');
   const st = fs.lstatSync(I170_SETTINGS);
@@ -3538,7 +3538,7 @@ test('#170: the staple pair resolves as gate seats, the gate floor is Sonnet 5.5
   }
 });
 
-// why: guards rule:security - catches a new shadow soak that an agent could roll back (a latch path), or one missing its soak name and minimum runs
+// why: guards rule:security-standards - catches a new shadow soak that an agent could roll back (a latch path), or one missing its soak name and minimum runs
 test('#170/#171: the V241-PATCH breaker shadow config is shadow-only with no rollback latch', () => {
   const cfg = JSON.parse(fs.readFileSync('kit.config.json', 'utf8'));
   assert.deepEqual(cfg.recallBreaker, { mode: 'shadow', soakGate: 'shadow-133-recall-breaker', soakMinRuns: 10, rollbackLatchPath: null });
@@ -3736,7 +3736,7 @@ test('V241-PATCH R2-F4: inspectAgyRoSettings enforces exact key allowlists, deny
   assert.deepEqual([parentLinkRes.ok, parentLinkRes.exitCode, parentLinkRes.hookFault], [false, 2, true], 'symlinked/junctioned parent directory refused');
 });
 
-// why: guards rule:security - catches R8-F6: missing recoveryRail shadow gate entry in kit.config.json
+// why: guards rule:security-standards - catches R8-F6: missing recoveryRail shadow gate entry in kit.config.json
 test('V241-PATCH R8-F6: kit.config.json defines recoveryRail in shadow mode with null rollbackLatchPath', () => {
   const cfg = JSON.parse(fs.readFileSync('kit.config.json', 'utf8'));
   assert.deepEqual(cfg.recoveryRail, {

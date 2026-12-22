@@ -825,7 +825,7 @@ test('U2 #162 M6 launchPlan keeps PROGRAMFILES(X86) and uses wslview only with W
 	assert.equal(mod.launchPlan({ url, platform: 'linux', env: { WSL_DISTRO_NAME: 'Ubuntu', DISPLAY: ':0' } }).cmd, 'xdg-open', 'WSL with no interop falls back to a display');
 });
 
-// why: guards rule:security - catches the launcher start going through cmd.exe or Start-Process, or keeping pipes that hold a command open (#162 M4)
+// why: guards rule:security-standards - catches the launcher start going through cmd.exe or Start-Process, or keeping pipes that hold a command open (#162 M4)
 test('U2 #162 M4 tryOpen is one detached spawn with stdio ignore, and cmd.exe and Start-Process appear nowhere in board.mjs', () => {
 	const src = fs.readFileSync(BOARD, 'utf8');
 	const at = src.indexOf('function tryOpen');

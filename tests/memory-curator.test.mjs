@@ -422,7 +422,7 @@ test('#174 findSecretShape flags credential shapes with a generic reason and has
 	assert.equal(scanTextField('Never pass --no-verify when committing', 'cue').ok, true);
 });
 
-// why: guards rule:security - catches secret-patterns.mjs drifting from the project copy (the install layout has no ../../project/.claude), or an env bypass
+// why: guards rule:security-standards - catches secret-patterns.mjs drifting from the project copy (the install layout has no ../../project/.claude), or an env bypass
 test('#174 user/kit-tools/secret-patterns.mjs is a byte-exact, import-free mirror and the gate has no env bypass', async () => {
 	const mirror = path.resolve('user/kit-tools/secret-patterns.mjs');
 	const home = path.resolve('project/.claude/secret-patterns.mjs');
