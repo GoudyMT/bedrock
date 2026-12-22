@@ -3471,7 +3471,7 @@ const I170_SETTINGS = path.resolve('scripts', 'agy-ro-settings.json');
 const I170_GOOD = { agentMode: '', permissions: { allow: ['read_file(*)'], deny: ['command(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'] } };
 
 // why: guards rule:security-standards - catches the shipped read-only settings file drifting from the proven contract (empty agentMode, read_file(*) allow only, the five deny rules), or growing past 4 KB, non-ASCII or hard-linked
-test('#170: scripts/agy-ro-settings.json is the proven read-only contract: plain file, one link, <= 4096 B, pure ASCII, read_file(*) allow only, five deny rules', () => {
+test('#170: scripts/agy-ro-settings.json is the proven read-only contract: plain file, one link, <= 4096 B, pure ASCII, five deny rules, no allow', () => {
   assert.ok(fs.existsSync(I170_SETTINGS), 'scripts/agy-ro-settings.json exists');
   const st = fs.lstatSync(I170_SETTINGS);
   assert.equal(st.isFile() && !st.isSymbolicLink(), true);
