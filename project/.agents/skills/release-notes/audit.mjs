@@ -107,12 +107,24 @@ const safeSpawn = req(kitPath('kit-tools', 'audits', 'safe-spawn.cjs'));
 const PR_BODY_V4_GATE_MODE = 'shadow';
 const rawArgs = process.argv.slice(2);
 const v4Enforce = rawArgs.includes('--v4-enforce') || PR_BODY_V4_GATE_MODE === 'enforce';
-const posArgs = rawArgs.filter((a) => a !== '--v4-enforce');
+// L1.6 Flowers First (from 2.4.1): warn-only while it soaks. The soak ends after minRuns clean runs and the owner's yes
+// (a change to this constant, made by the owner); no latch file and no environment variable can switch it, and a rollback
+// is the owner's git revert. --flowers-enforce is the check's own test switch, never a setting.
+const FLOWERS_FIRST_GATE_MODE = 'shadow';
+const FLOWERS_SOAK = { id: 'shadow-intake-168-pr-visuals-bespoke', minRuns: 10, rollbackLatchPath: null };
+const flowersEnforce = rawArgs.includes('--flowers-enforce') || FLOWERS_FIRST_GATE_MODE === 'enforce';
+const posArgs = rawArgs.filter((a) => a !== '--v4-enforce' && a !== '--flowers-enforce');
 const [file, version] = posArgs;
 if (!file || !version) {
   console.log('Usage: node audit.mjs <notes.md> <version>');
   process.exit(2);
 }
+const semverFrom = (ver, floor) => {
+  const p = String(ver || '').replace(/^v/, '').split('.').map(Number);
+  if (p.length !== 3 || p.some((n) => !Number.isInteger(n) || n < 0)) return false;
+  for (let i = 0; i < 3; i++) if (p[i] !== floor[i]) return p[i] > floor[i];
+  return true;
+};
 const text = fs.readFileSync(file, 'utf8');
 const faults = [];
 const lines = text.split('\n');
@@ -287,7 +299,9 @@ if (hasVisuals || hasShots) {
     if (/^[\w.+-]+$/.test(named)) {
       try { record = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'docs', 'builds', `${named}.json`), 'utf8')); } catch { /* no record */ }
     }
-    const secFaults = checkSection(flat, '##', { repo: origin.status === 0 ? repoOf(origin.stdout) : undefined, record, pictures: V2 });
+    // From 2.4.1 the pictures are also read for L1.5: 2 to 6, each drawn for this release (visuals.mjs).
+    const l15 = V2 && /^\d+\.\d+\.\d+$/.test(named) && semverFrom(named, [2, 4, 1]) ? { version: named, root: process.cwd() } : {};
+    const secFaults = checkSection(flat, '##', { repo: origin.status === 0 ? repoOf(origin.stdout) : undefined, record, pictures: V2, ...l15 });
     const visHeadLine = Math.max(1, flat.split('\n').findIndex((l) => /^#{1,6}[ \t]*Visuals[ \t]*$|<summary>\s*Visuals:/i.test(l)) + 1);
     faults.push(...secFaults.map((f) => (V2 && !/^line \d+:/.test(f) ? `line ${visHeadLine}: ${f}` : f)));
   }
@@ -421,6 +435,34 @@ if (V2) {
       else for (const f of v4Faults) process.stderr.write(`SHADOW ${f}\n`);
     }
   }
+}
+
+// L1.6 Flowers First / Dirt & Grass Below (from 2.4.1; 2.4.0 and earlier are grandfathered): the headline, the first
+// change and the Visuals caption say what a person gets; counters and plumbing stay in the notes, under
+// "### Supporting changes" (supportingItems), never dropped and never leading. A title that names the plumbing (a
+// shared word stem) is the build's own subject, so its lead is not read. Warn-only while it soaks (FLOWERS_SOAK.minRuns).
+if (V2 && semverFrom(version, [2, 4, 1])) {
+  const PLUMBING = /\b(?:tests?|test count|coverage|shadow allowlist|allowlist rows?|day caps?|files? changed|lines? changed|lint(?:ing)?|refactor(?:s|ed|ing)?|renamed?|dependenc(?:y|ies)|version bumps?|ci|internal)\b/i;
+  const stems = (s) => new Set((String(s).toLowerCase().match(/[a-z]{4,}/g) || []).map((w) => w.slice(0, 5)));
+  const titleStems = stems((/^# [^:#\n]+: ([^\n]+) \(v/.exec(lines[0].replace(/\r$/, '')) || [])[1] || '');
+  const named = (s) => [...stems(s)].some((w) => titleStems.has(w));
+  const plumbing = (s) => PLUMBING.test(s) && !named(s);
+  const flat = text.replace(/\r\n/g, '\n').split('\n');
+  const from = flat.indexOf("## What's new");
+  const stop = from < 0 ? -1 : flat.findIndex((l, i) => i > from && /^#{1,2} /.test(l));
+  const section = from < 0 ? [] : flat.slice(from + 1, stop < 0 ? flat.length : stop);
+  const supportAt = section.findIndex((l) => /^### Supporting changes\s*$/.test(l));
+  const headline = (supportAt < 0 ? section : section.slice(0, supportAt)).map((l, i) => [from + 2 + i, l]).filter(([, l]) => /^- \S/.test(l));
+  const l16 = [];
+  if (headline.length && plumbing(headline[0][1])) l16.push(`line ${headline[0][0]}: L1.6 Flowers First: the first change is plumbing, lead with what a person gets`);
+  headline.slice(1).forEach(([n, l]) => { if (plumbing(l)) l16.push(`line ${n}: L1.6 Dirt & Grass Below: a plumbing change belongs under "### Supporting changes", below the changes people notice`); });
+  const vAt = flat.indexOf('## Visuals');
+  if (vAt >= 0) {
+    const cap = flat.slice(vAt + 1).find((l) => l.trim());
+    if (cap && !/^\s*(!\[|<|\||#)/.test(cap) && plumbing(cap)) l16.push(`line ${vAt + 1 + flat.slice(vAt + 1).findIndex((l) => l.trim())}: L1.6 Flowers First: the Visuals caption is plumbing, name what a person gets`);
+  }
+  if (flowersEnforce) faults.push(...l16);
+  else for (const f of l16) process.stderr.write(`SHADOW ${f}\n`);
 }
 
 if (faults.length) {

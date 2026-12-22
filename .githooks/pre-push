@@ -367,6 +367,12 @@ if [ -f ./scripts/verify.mjs ] && [ -n "$parity_base" ] &&
   printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then
   node ./scripts/verify.mjs --memory-backstop "$parity_base" || { echo "Push blocked: unacknowledged high-severity memory trap(s) found (node scripts/verify.mjs --memory-backstop $parity_base)." >&2; exit 1; }
 fi
+snag_stage="recovery-rail"
+recovery_rail="$(dirname "$0")/../user/kit-tools/recovery-rail.mjs"
+if [ -f "$recovery_rail" ] && [ -n "$parity_base" ] &&
+  printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then
+  printf '%s\n' "$refs" | node "$recovery_rail" check-push --base "$parity_base" --refs-stdin || { rc_rail=$?; echo "Push blocked: off-rail recovery receipt check failed (node user/kit-tools/recovery-rail.mjs mint --base $parity_base)." >&2; exit "$rc_rail"; }
+fi
 snag_stage="verify-ci-parity"
 if [ -f ./scripts/kit.mjs ] && [ -f ./scripts/verify.mjs ] && [ -n "$parity_base" ] &&
   printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then

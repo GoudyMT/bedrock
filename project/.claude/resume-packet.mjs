@@ -113,29 +113,61 @@ function lessons(text) {
 // Intake #1: ten open lessons crowded the Resume Point and the owner's pending pick out of the 2 KB packet. The section is
 // held to 600 bytes as rendered: whole lessons from the top of the file, then one note naming the file for a read.
 const LESSONS_MAX = 600;
-async function loadRing1Memory(files) {
-	if (!Array.isArray(files) || files.length === 0) return { text: '', bytes: 0, delivered: [] };
+// The folder the memory tools live in (the kit's own, or the installed Claude folder's), or null when there are none.
+function findToolsDir() {
 	const candidates = [
 		path.join(ROOT, 'user', 'kit-tools'),
 		...(process.env.KIT_CLAUDE_HOME ? [path.join(process.env.KIT_CLAUDE_HOME, 'kit-tools')] : []),
 		...(process.env.CLAUDE_CONFIG_DIR ? [path.join(process.env.CLAUDE_CONFIG_DIR, 'kit-tools')] : []),
 	];
-	let toolsDir = null;
 	for (const d of candidates) {
-		if (fs.existsSync(path.join(d, 'memory-core.mjs')) && fs.existsSync(path.join(d, 'memory-kill.mjs'))) {
-			toolsDir = d;
-			break;
-		}
+		if (fs.existsSync(path.join(d, 'memory-core.mjs')) && fs.existsSync(path.join(d, 'memory-kill.mjs'))) return d;
 	}
+	return null;
+}
+// The commit the memory shelf is read from: where HEAD leaves the base branch, or '' when there is none.
+function findBaseSha() {
+	for (const ref of ['origin/main', 'main', 'origin/master', 'master']) {
+		const sha = git('--no-replace-objects', 'merge-base', 'HEAD', ref);
+		if (sha && /^[0-9a-f]{40}$/i.test(sha)) return sha;
+	}
+	return '';
+}
+
+// O2 (#172 Stage 1): the milestone Dream section. The $0 NREM pass (memory-core runNremStage1: no model, no write) queues
+// cards of different classes that name the same file, since they may say opposite things about it. A check prints at
+// most DREAM_PAIRS of them in DREAM_MAX bytes so the next session compares them; nothing is merged or retired. It adds
+// 0 B when memory is killed, the repo is cold or nothing is queued, and it never runs in the delta slice.
+const DREAM_MAX = 360;
+const DREAM_PAIRS = 3;
+export function milestoneDreamLines(queue) {
+	if (!Array.isArray(queue) || queue.length === 0) return [];
+	const name = (v) => ascii(String(v ?? '')).replace(/\s+/g, ' ').trim().slice(0, 40);
+	const lines = [`- ${queue.length} cross-class pair${queue.length === 1 ? '' : 's'} share a file ($0 NREM, no model call); compare, never auto-merge:`];
+	for (const p of queue.slice(0, DREAM_PAIRS)) {
+		lines.push(`- ${name(p.a)} <-> ${name(p.b)} | ${(Array.isArray(p.files) ? p.files : []).slice(0, 2).map(name).join(', ')}`);
+	}
+	while (lines.length > 1 && Buffer.byteLength(lines.join('\n')) > DREAM_MAX) lines.pop();
+	return lines;
+}
+async function loadMilestoneDream() {
+	const toolsDir = findToolsDir();
+	if (!toolsDir) return [];
+	const memCore = await import(pathToFileURL(path.join(toolsDir, 'memory-core.mjs')).href);
+	if (typeof memCore.runNremStage1 !== 'function') return []; // an older installed kit has no NREM pass
+	const baseSha = findBaseSha();
+	if (!baseSha) return [];
+	// runNremStage1 reads the kill switch first, and a fault in it ends the check with exit 2, as the memory section does.
+	return milestoneDreamLines(memCore.runNremStage1({ repoRoot: ROOT, baseSha, killOpts: { repoRoot: ROOT } }).queue);
+}
+async function loadRing1Memory(files) {
+	if (!Array.isArray(files) || files.length === 0) return { text: '', bytes: 0, delivered: [] };
+	const toolsDir = findToolsDir();
 	if (!toolsDir) return { text: '', bytes: 0, delivered: [] };
 	const memCore = await import(pathToFileURL(path.join(toolsDir, 'memory-core.mjs')).href);
 	const memKill = await import(pathToFileURL(path.join(toolsDir, 'memory-kill.mjs')).href);
 	if (memKill.isMemoryKilled({ repoRoot: ROOT })) return { text: '', bytes: 0, delivered: [] };
-	let baseSha = '';
-	for (const ref of ['origin/main', 'main', 'origin/master', 'master']) {
-		const sha = git('--no-replace-objects', 'merge-base', 'HEAD', ref);
-		if (sha && /^[0-9a-f]{40}$/i.test(sha)) { baseSha = sha; break; }
-	}
+	const baseSha = findBaseSha();
 	if (!baseSha) return { text: '', bytes: 0, delivered: [] };
 	const shelf = memCore.loadShelf({ repoRoot: ROOT, baseSha });
 	const ranked = memCore.rankCards(shelf.cards, { files });
@@ -449,6 +481,8 @@ async function check(deltaOnly = false) {
 	if (mem.bytes > 0) {
 		out.push('', '## Memory', ...mem.text.split(/\r?\n/).map(quote));
 	}
+	const dream = await loadMilestoneDream();
+	if (dream.length) out.push('', '## Dream', ...dream.map(quote));
 	const fresh = saved.closed ? 'This packet is closed. Start fresh on the next task.\n\n' : '';
 	console.log(`${fresh}${out.join('\n')}\n\n${ORIENT}\nVERDICT: read ${readList.length ? readList.join(', ') : 'nothing more'}`);
 }
