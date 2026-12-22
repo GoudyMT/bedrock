@@ -1046,14 +1046,17 @@ case "$up" in
       node ./scripts/verify.mjs --memory-backstop "$parity_base" || { echo "Push blocked: unacknowledged high-severity memory trap(s) found (node scripts/verify.mjs --memory-backstop $parity_base)." >&2; exit 1; }
     fi
     snag_stage="recovery-rail"
-    recovery_rail="$up/../user/kit-tools/recovery-rail.mjs"
-    [ -f "$recovery_rail" ] || recovery_rail="${lock_home:-/nonexistent}/kit-tools/recovery-rail.mjs"
+    if [ -f "$up/../user/kit-tools/recovery-rail.mjs" ]; then
+      recovery_rail="$up/../user/kit-tools/recovery-rail.mjs"
+    else
+      recovery_rail="${lock_home:-/nonexistent}/kit-tools/recovery-rail.mjs"
+    fi
     if [ -f "$recovery_rail" ] && [ -n "$parity_base" ] &&
       printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then
       if [ -z "$NODE_TEST_CONTEXT" ]; then
-        printf '%s\n' "$refs" | env -u KIT_CLAUDE_HOME -u CLAUDE_CONFIG_DIR node "$recovery_rail" check-push --base "$parity_base" --refs-stdin || { rc_rail=$?; echo "Push blocked: off-rail recovery receipt check failed (node user/kit-tools/recovery-rail.mjs mint --base $parity_base)." >&2; exit "$rc_rail"; }
+        printf '%s\n' "$refs" | env -u KIT_CLAUDE_HOME -u CLAUDE_CONFIG_DIR node "$recovery_rail" check-push --base "$parity_base" --refs-stdin || { rc_rail=$?; echo "Push blocked: off-rail recovery receipt check failed (node \"$recovery_rail\" mint --base $parity_base)." >&2; exit "$rc_rail"; }
       else
-        printf '%s\n' "$refs" | node "$recovery_rail" check-push --base "$parity_base" --refs-stdin || { rc_rail=$?; echo "Push blocked: off-rail recovery receipt check failed (node user/kit-tools/recovery-rail.mjs mint --base $parity_base)." >&2; exit "$rc_rail"; }
+        printf '%s\n' "$refs" | node "$recovery_rail" check-push --base "$parity_base" --refs-stdin || { rc_rail=$?; echo "Push blocked: off-rail recovery receipt check failed (node \"$recovery_rail\" mint --base $parity_base)." >&2; exit "$rc_rail"; }
       fi
     fi
     snag_stage="verify-ci-parity"
