@@ -49,10 +49,11 @@ test('the job sets git identity and init.defaultBranch, and fetches tags', () =>
 	assert.match(job, /^\s+fetch-tags: true$/m, 'the job does not fetch tags');
 });
 
-// why: doc claim: ci.yml has the minimal-code job need unit-tests and download the merged map, not build one (CI-B S2)
-test('the job needs unit-tests and downloads the merged map instead of building one', () => {
+// why: doc claim: ci.yml has the minimal-code job run in parallel (not waiting on unit-tests) and download the merged map, not build one (CI-B S2, U1)
+// renamed from: the job needs unit-tests and downloads the merged map instead of building one
+test('the job runs in parallel without waiting on unit-tests and downloads the merged map instead of building one', () => {
 	const job = jobs(CI)['minimal-code'] || '';
-	assert.ok(needsOf(job).includes('unit-tests'), 'the job does not need unit-tests');
+	assert.deepEqual(needsOf(job), [], 'the job still waits on unit-tests instead of running in parallel');
 	const dl = steps(job).find(isDownload) || '';
 	assert.ok(dl, 'the job does not download the test-map artifact with --name test-map --dir tests');
 	assert.match(dl, /gh run download/, 'the download is not a gh run download');
