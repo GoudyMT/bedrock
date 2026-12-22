@@ -291,7 +291,7 @@
   "limits": "NREM Stage 2 consolidation, recovery-rail enforce mode, recall breaker enforce mode, and Flowers-First enforce mode stay in shadow mode with null rollbackLatchPath until soak graduation.",
   "tests": {
     "before": 3996,
-    "after": 4122,
+    "after": 4123,
     "flips": "targeted suites pass locally; CI runs the full Linux and Windows matrix"
   },
   "release": {
