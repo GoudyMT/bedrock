@@ -21,11 +21,11 @@
     "areas": [
       {
         "title": "Faster CI Runs and 70-Second Budget Gate",
-        "what": "Runs minimal-code in parallel, expands Windows test shards from 2 to 4, tars base directories whole, enforces a 70-second predicted budget gate, and classifies risky files before test patterns.",
-        "why": "Slow CI runs and unbudgeted test growth forced multi-push wait cycles and hid risky edits behind test path patterns.",
-        "before": "Minimal-code waited on unit shards, Windows ran 2 shards, CI timing had no deterministic 70-second map gate, and risky files matching test patterns could be misclassified.",
-        "after": "All 7 core check suites finish well below the 180-second ceiling, the map gate blocks regressions above 70 seconds, and risky paths classify as code before test rules.",
-        "impact": "Shortens every PR feedback loop and catches slowdowns and risky changes before they reach merge.",
+        "what": "Runs minimal-code in parallel, expands Windows test shards from 2 to 4, tars base directories whole, enforces a 70-second predicted map budget gate on main pushes, and exports a RISKY-first classifyFile helper in pr-scope.",
+        "why": "Slow CI runs and unbudgeted test growth forced multi-push wait cycles and left PR-scope file classification without a reusable RISKY-first helper.",
+        "before": "Minimal-code waited on unit shards, Windows ran 2 shards, CI timing had no deterministic 70-second main-push map gate, and pr-scope lacked an exported RISKY-first classifyFile helper.",
+        "after": "All 7 core suites finished under 180s on PR #104 Push #2 (peak 145s; later pushes vary), the 70s map gate enforces main pushes, and pr-scope exports a RISKY-first classifyFile helper alongside merge-gate C5b rules.",
+        "impact": "Shortens every PR feedback loop, catches main-branch timing regressions above 70 seconds, and keeps the PR-copy test-check running on every PR with a 120-second budget.",
         "itemIds": [
           "ci-speed-budget-and-scope"
         ]
@@ -59,8 +59,8 @@
         "before": 0,
         "after": 100,
         "unit": "percent",
-        "basis": "measured",
-        "source": "release-tag-install.yml + HMAC row",
+        "basis": "modeled",
+        "source": "target on v2.4.2 tag push via release-tag-install.yml (Linux) + HMAC row",
         "itemIds": [
           "signed-tag-install-and-push-drift"
         ]
@@ -80,13 +80,13 @@
     "visuals": [
       {
         "alt": "Chart: Bedrock v2.4.2 CI check timings versus 180s budget and four foundation pillars",
-        "src": "https://github.com/GoudyMT/bedrock/raw/64d9cb336ae44f09a8f691a4d5b2c06658865d80/docs/visuals/v2.4.2-foundation-first.svg",
-        "look": "Shows all seven measured CI check suites finishing well below the 180-second budget alongside the four foundation remediation pillars."
+        "src": "https://github.com/GoudyMT/bedrock/raw/61020f1a71c910ef259509cb3befd310a8c59a9f/docs/visuals/v2.4.2-foundation-first.svg",
+        "look": "Shows all seven measured CI check suites from PR #104 Push #2 finishing below the 180-second budget alongside the four foundation remediation pillars."
       },
       {
         "alt": "Chart: End-to-end release protection flow across drift guards, signed tag installs, and recall parity",
-        "src": "https://github.com/GoudyMT/bedrock/raw/64d9cb336ae44f09a8f691a4d5b2c06658865d80/docs/visuals/v2.4.2-release-and-recall-flow.svg",
-        "look": "Shows how pre-push parity guards, signed release-tag install checks, and cross-tool rule recall parity converge before a release ships."
+        "src": "https://github.com/GoudyMT/bedrock/raw/61020f1a71c910ef259509cb3befd310a8c59a9f/docs/visuals/v2.4.2-release-and-recall-flow.svg",
+        "look": "Shows how pre-push parity guards, signed Linux release-tag install checks, and cross-tool rule recall parity converge before a release ships."
       }
     ]
   },
@@ -135,11 +135,11 @@
       "reach": "projects",
       "rollback": true,
       "humanCheck": true,
-      "text": "Cuts CI wait time with parallel `minimal-code`, 4-shard Windows `--plan` runs, whole-directory base tarballs, a 70-second deterministic map budget gate, `RISKY`-first file classification, and `INSTALL_SAFE` test-harness PR scoping.",
+      "text": "Cuts CI wait time with parallel `minimal-code`, 4-shard Windows `--plan` runs, whole-directory base tarballs, a 70s main-push map budget gate, an exported `pr-scope.mjs` `classifyFile` helper, and `INSTALL_SAFE` PR scoping.",
       "evidence": ".github/workflows/ci.yml, scripts/ci-size.mjs, scripts/pr-scope.mjs, scripts/ci-budget.mjs",
-      "where": "CI workflow parallelism, base directory tarballs, 70s budget gate, and PR file classification",
-      "before": "Minimal-code waited on unit shards, Windows used 2 shards, ci-budget had no 70s map gate, and risky files could be masked by test patterns",
-      "after": "Minimal-code runs in parallel, Windows uses 4 planned shards, ci-budget enforces a 70s map gate, and pr-scope classifies RISKY before TEST_RE with INSTALL_SAFE",
+      "where": "CI workflow parallelism, base directory tarballs, 70s main-push map budget gate, and PR file classification helper",
+      "before": "Minimal-code waited on unit shards, Windows used 2 shards, ci-budget had no 70s main-push map gate, and pr-scope lacked an exported RISKY-first classifyFile helper",
+      "after": "Minimal-code runs in parallel, Windows uses 4 planned shards, ci-budget enforces a 70s main-push map gate, and pr-scope exports RISKY-first classifyFile with INSTALL_SAFE",
       "tests": [
         "tests/ci-budget.test.mjs::K401 --map enforces 70s deterministic predicted gate while --wall 90 stays report-only",
         "tests/ci-budget.test.mjs::ci.yml enforces Ready cancel guard, parallel minimal-code, and 4-shard Windows --plan",
@@ -188,7 +188,8 @@
     }
   ],
   "verification": [
-    "retest: 309f65e0, retest: 3802b148, retest: 536e9eae, retest: 429acf8c, retest: 85aeff43, retest: 933c7abf"
+    "retest: 309f65e0, retest: 3802b148, retest: 536e9eae, retest: 429acf8c, retest: 85aeff43",
+    "retest: 933c7abf, retest: 5a151788"
   ],
   "upgrading": "Run `install user` from the tagged `v2.4.2` release copy first, then `install project` in each project to pick up signed release checks, resume-first read order, and parity checks.",
   "limits": "Shell-parity enforce mode, C3c third-vendor tie-breaker, and Q5 ruler updates stay deferred to post-v2.4.2 tracks with null rollbackLatchPath.",
@@ -199,18 +200,24 @@
   },
   "release": {
     "brand": "Bedrock",
-    "headline": "Bedrock v2.4.2 cuts wait times during verification, proves every release tag installs cleanly on a fresh machine, and aligns cross-tool rule recall parity.",
+    "headline": "Bedrock v2.4.2 cuts verification wait times, targets signed Linux tag-install proof, and aligns cross-tool rule recall parity.",
     "items": [
-      "Finishes core verification well under the 3-minute budget with parallel checks and 4 Windows shards so fixes land faster.",
-      "Proves every tagged release installs cleanly in an isolated folder before shipping, preventing broken upgrades.",
-      "Aligns cross-tool rule recall grading and puts resume-packet checks first at startup for consistent session handoffs."
+      "Speeds verification with parallel checks and 4 Windows shards (7/7 suites under 180s on PR #104 Push #2) plus a 70s main-push map gate.",
+      "Targets isolated Linux tag-install proof bound to HMAC-signed release checks on v2.4.2+ tags.",
+      "Aligns cross-tool rule recall grading and puts resume-packet checks first at startup."
     ],
-    "safety": "Zero new dependencies, pure Node, fail-closed HMAC and sandbox boundaries, and all 9-role cross-family sweep findings fixed.",
-    "visualCaption": "Two bespoke views showing faster v2.4.2 verification timings and how drift guards, signed tag installs, and recall parity protect every release."
+    "safety": "Zero new dependencies, pure Node, fail-closed HMAC boundaries, and all high findings fixed; 7 deferred to v2.5.0.",
+    "visualCaption": "Two views showing PR #104 Push #2 timings and how drift guards, signed Linux tag installs, and recall parity protect releases."
   },
   "sweep": {
-    "tier": "Fix (security-sensitive, public-text)",
+    "tier": "Feature (security-sensitive, public-text)",
     "commit": "64d9cb336ae44f09a8f691a4d5b2c06658865d80",
+    "deltaReview": {
+      "from": "64d9cb336ae44f09a8f691a4d5b2c06658865d80",
+      "to": "5a151788be8a5731461b420c73054648f8de815f",
+      "reviewers": 1,
+      "outcome": "pass"
+    },
     "dimensions": [
       {
         "name": "Privacy",
@@ -226,11 +233,11 @@
       },
       {
         "name": "Code security",
-        "result": "All P0/P1 findings from the 9-role cross-family sweep (1cefb42c4a4c7f29) fixed and regression-tested."
+        "result": "All 4 high findings from the 9-role cross-family sweep (1cefb42c4a4c7f29) fixed and regression-tested; post-sweep ci.yml and test delta reviewed."
       },
       {
         "name": "Gaps, scaling, test value",
-        "result": "41 net new tests across CI budget, push drift, signed tag-install verification, and cross-tool recall parity."
+        "result": "41 net new tests across CI budget, push drift, signed tag-install verification, and cross-tool recall parity; 7 medium/low items deferred."
       },
       {
         "name": "Alignment",
@@ -240,8 +247,8 @@
     "findings": {
       "critical": 0,
       "high": 4,
-      "medium": 0,
-      "low": 0
+      "medium": 4,
+      "low": 3
     },
     "fixes": [
       {
@@ -286,9 +293,13 @@
       }
     ],
     "deferred": [
-      "contracts.mjs ghMock:true guard and claim-anchor-lint CI wiring (deferred to v2.5.0).",
-      "recall.mjs GH_TOKEN scrub, per-seat trip latch, and Windows env case-insensitivity in recall-arms.mjs (deferred to v2.5.0).",
-      "Untimed map entries in ci-budget.mjs and ~ arm folder normalization in recall-behave.mjs (deferred to v2.5.0)."
+      "medium: contracts.mjs ghMock:true guard (deferred to v2.5.0).",
+      "medium: claim-anchor-lint.mjs CI wiring and regex widening (deferred to v2.5.0).",
+      "medium: recall.mjs GH_TOKEN scrub and per-seat trip latch (deferred to v2.5.0).",
+      "medium: recall-arms.mjs Windows env case-insensitivity (deferred to v2.5.0).",
+      "low: ci-budget.mjs untimed map entries (deferred to v2.5.0).",
+      "low: recall-behave.mjs ~ arm folder normalization (deferred to v2.5.0).",
+      "low: release-check.mjs and state.mjs Owner-TTY polish and test-value edge cases (deferred to v2.5.0)."
     ]
   }
 }

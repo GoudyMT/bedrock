@@ -8,7 +8,7 @@ Cuts CI wait time with a 70-second predicted budget gate and 4-shard Windows run
 - Adds `claim-anchor-lint.mjs` for recall score claims, `.github/workflows/release-tag-install.yml` for clean tag installs, HMAC-signed release checks, derived record sync, a 2-push ready cap, delta-review, and carry severity checks.
 
 ### Changed
-- Cuts CI wait time with parallel `minimal-code`, 4-shard Windows `--plan` runs, whole-directory base tarballs, a 70-second deterministic map budget gate, `RISKY`-first file classification, and `INSTALL_SAFE` test-harness PR scoping.
+- Cuts CI wait time with parallel `minimal-code`, 4-shard Windows `--plan` runs, whole-directory base tarballs, a 70s main-push map budget gate, an exported `pr-scope.mjs` `classifyFile` helper, and `INSTALL_SAFE` PR scoping.
 - Aligns cross-tool recall parity with pure env constructors, normalized owner-ask matching, symmetric empty-final retries, per-seat burn caps, shadow parity logs, `$0` install-check smoke, and resume-first read order.
 
 ## 2.4.1 - Stabilization & Recovery Rail (2026-12-21)
