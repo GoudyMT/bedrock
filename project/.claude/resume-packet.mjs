@@ -23,6 +23,7 @@
 // Usage: node .claude/resume-packet.mjs write [--session <id>] | check [--delta]     (run in the project folder)
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -113,15 +114,52 @@ function lessons(text) {
 // Intake #1: ten open lessons crowded the Resume Point and the owner's pending pick out of the 2 KB packet. The section is
 // held to 600 bytes as rendered: whole lessons from the top of the file, then one note naming the file for a read.
 const LESSONS_MAX = 600;
-// The folder the memory tools live in (the kit's own, or the installed Claude folder's), or null when there are none.
+// The folder the memory tools live in: installed Claude kit-tools first (provenance + lstatSync, never a planted repo dir),
+// falling back to kit-install.json kitDir or the kit's own checkout only when ROOT itself is a kit repo.
+function isSafeToolsDir(d) {
+	try {
+		const st = fs.lstatSync(d);
+		if (st.isSymbolicLink() || !st.isDirectory()) return false;
+		for (const f of ['memory-core.mjs', 'memory-kill.mjs']) {
+			const fst = fs.lstatSync(path.join(d, f));
+			if (fst.isSymbolicLink() || !fst.isFile()) return false;
+		}
+		return true;
+	} catch { return false; }
+}
+function kitDirFromInstall(homeDir) {
+	try {
+		const p = path.join(homeDir, 'kit-install.json');
+		const st = fs.lstatSync(p);
+		if (st.isSymbolicLink() || !st.isFile() || st.size > 16384) return null;
+		const doc = JSON.parse(fs.readFileSync(p, 'utf8'));
+		return typeof doc?.kitDir === 'string' && path.isAbsolute(doc.kitDir) ? doc.kitDir : null;
+	} catch { return null; }
+}
+function isKitCheckout(dir) {
+	try {
+		for (const rel of ['kit.config.json', path.join('scripts', 'kit.mjs')]) {
+			const st = fs.lstatSync(path.join(dir, rel));
+			if (st.isSymbolicLink() || !st.isFile()) return false;
+		}
+		return true;
+	} catch { return false; }
+}
 function findToolsDir() {
-	const candidates = [
-		path.join(ROOT, 'user', 'kit-tools'),
-		...(process.env.KIT_CLAUDE_HOME ? [path.join(process.env.KIT_CLAUDE_HOME, 'kit-tools')] : []),
-		...(process.env.CLAUDE_CONFIG_DIR ? [path.join(process.env.CLAUDE_CONFIG_DIR, 'kit-tools')] : []),
+	const homes = [
+		...(process.env.KIT_CLAUDE_HOME ? [process.env.KIT_CLAUDE_HOME] : []),
+		...(process.env.CLAUDE_CONFIG_DIR ? [process.env.CLAUDE_CONFIG_DIR] : []),
+		path.join(os.homedir(), '.claude'),
 	];
+	const candidates = [];
+	for (const h of homes) {
+		candidates.push(path.join(h, 'kit-tools'));
+		const kd = kitDirFromInstall(h);
+		if (kd) candidates.push(path.join(kd, 'user', 'kit-tools'));
+	}
+	if (isKitCheckout(ROOT)) candidates.push(path.join(ROOT, 'user', 'kit-tools'));
 	for (const d of candidates) {
-		if (fs.existsSync(path.join(d, 'memory-core.mjs')) && fs.existsSync(path.join(d, 'memory-kill.mjs'))) return d;
+		if (isSafeToolsDir(d)) return d;
 	}
 	return null;
 }

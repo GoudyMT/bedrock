@@ -265,7 +265,7 @@ const attribution = attributionFaults(written);
 row('no attribution block', attribution.length === 0, attribution.join(', ') || 'none');
 
 const subject = title.replace(/^[a-z]+(\([a-z0-9-]+\))?: /, '');
-row('title is type: subject, at most 72 with the squash suffix (smaller PR)', /^(feat|fix|refactor|test|docs|chore|security|perf)(\([a-z0-9-]+\))?: [a-z0-9`]/.test(title) && squash <= 72, `${title} (${squash} with the suffix)`);
+row('title is type: subject, at most 72 with the squash suffix (smaller PR)', /^(feat|fix|refactor|test|docs|chore|security|perf)(\([a-z0-9-]+\))?: [a-z0-9`]/.test(title) && /^[\x20-\x7e]+$/.test(title) && squash <= 72, `${title} (${squash} with the suffix)`);
 if (DUAL) {
 	row('H1 is <Title> (v<version>)', /^## [A-Za-z][A-Za-z0-9&' -]{2,31} \(v\d+\.\d+\.\d+\)$/.test(lines[0]), lines[0]);
 	const kept = lines.map((l) => l.trim()).filter(Boolean);
@@ -285,8 +285,13 @@ if (DUAL) {
 const long = lines.map((l, i) => [i + 1, l.length]).filter(([, n]) => n > 110);
 row('every line <= 110', long.length === 0, `max ${Math.max(...lines.map((l) => l.length))}; over: ${JSON.stringify(long)}`);
 
-const nonAscii = [...body].filter((c) => c.charCodeAt(0) > 0x7e || (c.charCodeAt(0) < 0x20 && c !== '\n' && c !== '\r'));
-row('0 non-ASCII characters', nonAscii.length === 0, `found ${nonAscii.length}`);
+const isNonAscii = (c) => { const n = c.charCodeAt(0); return n > 0x7e || (n < 0x20 && c !== '\n'); };
+const nonAscii = [...written].filter(isNonAscii).length + [...body].filter(isNonAscii).length;
+const badEntities = [...written.matchAll(/&([a-z]+);|&(nbsp)(?![a-z0-9])/gi)]
+	.map((m) => m[0])
+	.filter((e) => !/^&(lt|gt|amp|quot);$/i.test(e));
+row('0 non-ASCII characters', nonAscii === 0 && badEntities.length === 0,
+	badEntities.length ? `found ${nonAscii} non-ASCII, disallowed entities: ${badEntities.slice(0, 5).join(', ')}` : `found ${nonAscii}`);
 
 const banned = [/\bAI\b/, /\bagents?\b/i, /\bsubagents?\b/i, /\bclaude\b/i, /\banthropic\b/i, /\bswarm\b/i, /\bopus\b/i, /\bsonnet\b/i, /\bbuilders?\b/i, /\bcheckers?\b/i, /\bLLM\b/];
 // K115 (1.42.0): a code span quoting a path or a command (a slash, a dot or a flag) is code; a span of bare words is

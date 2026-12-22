@@ -424,7 +424,7 @@ const wordCount = (s) => s.split(/\s+/).filter(Boolean).length;
 
 // The title is the squash commit's subject on main (T13, the owner: "type: subject"); the H1 leads with the area.
 const subject = title.replace(/^[a-z]+(\([a-z0-9-]+\))?: /, '');
-row('title is type: subject, at most 72 with the squash suffix', /^(feat|fix|refactor|test|docs|chore|security|perf)(\([a-z0-9-]+\))?: [a-z0-9`]/.test(title) && squash <= 72, `${title} (${squash} with the suffix)`);
+row('title is type: subject, at most 72 with the squash suffix', /^(feat|fix|refactor|test|docs|chore|security|perf)(\([a-z0-9-]+\))?: [a-z0-9`]/.test(title) && /^[\x20-\x7e]+$/.test(title) && squash <= 72, `${title} (${squash} with the suffix)`);
 if (DUAL) {
 	// EVT-0335: a dual body leads with the build's own title (2-4 ASCII words, <=32 chars, no build number) and version.
 	const h1 = /^## ([^\n]+) \(v(\d+\.\d+\.\d+)\)$/.exec(lines[0]);
@@ -452,8 +452,13 @@ if (DUAL) {
 const long = lines.map((l, i) => [i + 1, l]).filter(([, l]) => !isTable(l) && !CHART_LINE.test(l.trim()) && !SHOT_LINE.test(l.trim()) && !SCREEN_LINE.test(l.trim()) && l.length > 110).map(([n, l]) => [n, l.length]);
 row('every prose line <= 110 (tables exempt)', long.length === 0, long.length ? `over: ${JSON.stringify(long)}` : 'none over');
 
-const nonAscii = [...body].filter((c) => c.charCodeAt(0) > 0x7e || (c.charCodeAt(0) < 0x20 && c !== '\n' && c !== '\r'));
-row('0 non-ASCII characters', nonAscii.length === 0, `found ${nonAscii.length}`);
+const isNonAscii = (c) => { const n = c.charCodeAt(0); return n > 0x7e || (n < 0x20 && c !== '\n'); };
+const nonAscii = [...written].filter(isNonAscii).length + [...body].filter(isNonAscii).length;
+const badEntities = [...written.matchAll(/&([a-z]+);|&(nbsp)(?![a-z0-9])/gi)]
+	.map((m) => m[0])
+	.filter((e) => !/^&(lt|gt|amp|quot);$/i.test(e));
+row('0 non-ASCII characters', nonAscii === 0 && badEntities.length === 0,
+	badEntities.length ? `found ${nonAscii} non-ASCII, disallowed entities: ${badEntities.slice(0, 5).join(', ')}` : `found ${nonAscii}`);
 
 const banned = [/\bAI\b/, /\bagents?\b/i, /\bsubagents?\b/i, /\bclaude\b/i, /\banthropic\b/i, /\bswarm\b/i, /\bopus\b/i, /\bsonnet\b/i, /\bbuilders?\b/i, /\bcheckers?\b/i, /\bLLM\b/];
 // K115 (1.42.0): a code span that quotes a path or a command (it holds a slash, a dot or a flag) is code, so its words
