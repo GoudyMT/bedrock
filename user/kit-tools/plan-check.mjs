@@ -1211,14 +1211,14 @@ function c7NoRowRun(root, commit, held, mocked) {
 	else {
 		const slug = originSlug(root);
 		if (slug === null) return null;
-		const r = safeSpawn.tool('gh', ['api', `repos/${slug}/actions/workflows/release-tag-install.yml/runs?head_sha=${commit}&status=completed&per_page=30`], { encoding: 'utf8' });
+		const r = safeSpawn.tool('gh', ['api', `repos/${slug}/actions/workflows/release-tag-install.yml/runs?head_sha=${commit}&event=push&status=completed&per_page=30`], { encoding: 'utf8' });
 		try { runs = r.status === 0 ? JSON.parse(r.stdout).workflow_runs : null; } catch { runs = null; }
 	}
 	if (!Array.isArray(runs)) return null;
-	const good = runs.filter((x) => x && typeof x === 'object' && x.path === C7_WORKFLOW_PATH && x.head_sha === commit && x.status === 'completed' && /^\d{1,15}$/.test(String(x.id)));
+	const good = runs.filter((x) => x && typeof x === 'object' && x.path === C7_WORKFLOW_PATH && x.head_sha === commit && x.status === 'completed' && (!x.event || x.event === 'push') && /^\d{1,15}$/.test(String(x.id)));
 	if (!good.length) return null;
 	const newest = good.reduce((a, b) => (Number(b.id) > Number(a.id) ? b : a));
-	return newest.conclusion === 'failure' ? { failed: true, why: `post-tag C7 failed: run ${newest.id} of release-tag-install.yml ended failure (no signed row was written)` } : null;
+	return newest.conclusion !== 'success' ? { failed: true, why: `post-tag C7 failed: run ${newest.id} of release-tag-install.yml ended ${String(newest.conclusion).slice(0, 20)} (no signed row was written)` } : null;
 }
 
 // The run a signed row names must be a green run of release-tag-install.yml on the tag's commit: { ok } or { why, failed }.
@@ -1367,10 +1367,11 @@ function lifecycleFaults(args, text, base) {
 	if (args.priorVersion !== null) {
 		const prior = priorReleaseFaults(args, text, root, base, common);
 		if (prior.c7Failed) {
-			// R2 P1: a failed post-tag C7 freezes the next plan; only a hotfix of at most 5 files goes on.
+			// R2 P1: a failed post-tag C7 freezes the next plan; only a hotfix of at most 5 explicit files (no trailing-slash dirs) goes on.
 			const files = new Set(unitFileRows(text).flatMap((u) => fileMarks(u.files).map((f) => f.file)));
+			const hasDir = [...files].some((f) => f.endsWith('/'));
 			const failed = prior.found.filter((f) => f.includes('post-tag C7 failed'));
-			if (files.size <= HOTFIX_MAX_FILES) {
+			if (!hasDir && files.size <= HOTFIX_MAX_FILES) {
 				prior.found = prior.found.filter((f) => !failed.includes(f));
 				// The hotfix lane lets the plan go on; it never says the prior release is ok.
 				prior.release = { ...prior.release, ok: false, hotfix: true, c7Failed: true };

@@ -235,7 +235,13 @@ function judge({ pr, cwd, config = configDir(), run = realRun }) {
 			} else if (timeline === 'unreadable' || timeline === 'malformed') {
 				faults.push(`gh could not read PR ${pr} timeline to verify non-draft kit-tests on ${p.headRefOid.slice(0, 12)} (F1)`);
 			} else {
-				faults.push(...readyPushFaults({ pr, timeline }), ...nonDraftKitTestsFaults({
+				let runs = null;
+				if (p.headRefName) {
+					const runRes = gh('api', `repos/${repo.full_name}/actions/runs?branch=${encodeURIComponent(p.headRefName)}&event=pull_request&per_page=100`);
+					const runJson = runRes.status === 0 ? json(runRes) : null;
+					if (runJson && Array.isArray(runJson.workflow_runs)) runs = runJson.workflow_runs;
+				}
+				faults.push(...readyPushFaults({ pr, timeline, runs }), ...nonDraftKitTestsFaults({
 					pr,
 					headRefOid: p.headRefOid,
 					required,
@@ -705,15 +711,17 @@ function sweepFaults({ cwd, config, branch, head, git, run, baseRef, files }) {
 }
 
 // C5b, the merge gate's half: closeout.mjs deltaReviewOf accepts sweep.deltaReview = {from, to, reviewers: 1, outcome:
-// 'pass'} in the head's docs/builds/<version>.closeout.json; this reads the same record from the head's committed tree
+// 'pass'} in the head's docs/builds/<version>.json; this reads the same record from the head's committed tree
 // and agrees with it. Returns { valid, files }: files is the set of test files changed between the swept commit and `to`
-// (only tests are covered, as closeout covers only new tests); anything else after the sweep stays unreviewed.
+// (only tests under tests/*.test.mjs excluding RISKY paths are covered); anything else after the sweep stays unreviewed.
+const C5B_TEST_RE = /^tests\/.*\.test\.mjs$/;
+const C5B_RISKY_RE = /(?:^|\/)(?:\.gitattributes|\.gitignore|harness\.mjs|\.map\.json)$/i;
 function deltaCover(git, head, sweepSha, baseRef) {
 	const none = { valid: false, files: new Set(), to: null, record: null };
 	const ver = git('show', `${head}:VERSION`);
 	const v = ver.status === 0 ? ver.stdout.trim() : '';
 	if (!/^\d+\.\d+\.\d+$/.test(v)) return none;
-	const raw = git('show', `${head}:docs/builds/${v}.closeout.json`);
+	const raw = git('show', `${head}:docs/builds/${v}.json`);
 	if (raw.status !== 0) return none;
 	let dr;
 	try { dr = JSON.parse(raw.stdout).sweep.deltaReview; } catch { return none; }
@@ -725,7 +733,7 @@ function deltaCover(git, head, sweepSha, baseRef) {
 	const range = changedSince(git, from, to, baseRef);
 	if (!range) return none;
 	// The record that names the review is itself written after the sweep, so it is excused once the review is valid.
-	return { valid: true, files: new Set(range.filter((f) => /\.test\.mjs$/.test(f))), to, record: `docs/builds/${v}.closeout.json` };
+	return { valid: true, files: new Set(range.filter((f) => C5B_TEST_RE.test(f) && !C5B_RISKY_RE.test(f))), to, record: `docs/builds/${v}.json` };
 }
 
 /**
@@ -753,7 +761,9 @@ export function sweepBindFaults({ git, head, sweepSha, baseRef }) {
 	const stillOpen = cover.valid ? new Set(changedSince(git, cover.to, head, baseRef) || changed || []) : new Set();
 	const after = (changed || []).filter((f) => !AFTER_SWEEP.includes(f) && !(cover.valid && (f === cover.record || (cover.files.has(f) && !stillOpen.has(f)))));
 	if (after.length) faults.push(`changed after the sweep covered ${at} and never reviewed: ${after.join(', ')}. Under the one-sweep loop a fix after the sweep rides on its failing-first test and CI (or a 1-reviewer sweep.deltaReview of the test files), and this merge is the owner's`);
-	if ((!bind.codeTreeSha || !swept.codeTreeSha || (bind.codeTreeSha !== swept.codeTreeSha && (changed === null || changed.some((f) => !AFTER_SWEEP.includes(f))))) && !cover.valid) {
+	if (!bind.codeTreeSha || !swept.codeTreeSha) {
+		faults.push(`the code tree hash at the head or sweep ${at} could not be read: this merge is the owner's`);
+	} else if (bind.codeTreeSha !== swept.codeTreeSha && (changed === null || changed.some((f) => !AFTER_SWEEP.includes(f))) && !cover.valid) {
 		faults.push(`the code tree at the head is not the one sweep ${at} saw, and no valid sweep.deltaReview covers the difference: this merge is the owner's`);
 	}
 	return { faults, bind };
@@ -772,14 +782,19 @@ export function sweepBindFaults({ git, head, sweepSha, baseRef }) {
  *     { codeTreeSha, semverTier }: tier is major, minor, patch, none, or unknown when git or VERSION cannot say
  */
 export function bindKey(git, rev, baseRef) {
-	const version = (ref) => {
+	const readVersion = (ref) => {
+		if (!ref || git('rev-parse', '-q', '--verify', `${ref}^{commit}`).status !== 0) return { state: 'unreadable', parts: null };
+		if (git('cat-file', '-e', `${ref}:VERSION`).status !== 0) return { state: 'absent', parts: null };
 		const r = git('show', `${ref}:VERSION`);
 		const m = r.status === 0 ? /^(\d+)\.(\d+)\.(\d+)\s*$/.exec(r.stdout) : null;
-		return m ? m.slice(1).map(Number) : null;
+		return m ? { state: 'ok', parts: m.slice(1).map(Number) } : { state: 'malformed', parts: null };
 	};
-	const [now, was] = [version(rev), baseRef ? version(baseRef) : null];
+	const [nowR, wasR] = [readVersion(rev), baseRef ? readVersion(baseRef) : { state: 'unreadable', parts: null }];
+	const now = nowR.parts;
+	const was = wasR.parts;
 	let semverTier = 'unknown';
 	if (now && was) semverTier = now[0] !== was[0] ? 'major' : now[1] !== was[1] ? 'minor' : now[2] !== was[2] ? 'patch' : 'none';
+	else if (nowR.state === 'absent' && wasR.state === 'absent') semverTier = 'none';
 	const tree = git('ls-tree', '-r', '-z', rev);
 	let codeTreeSha = '';
 	if (tree.status === 0) {
@@ -830,7 +845,8 @@ export function readyPushFaults({ pr, timeline = null, runs = null, max = 2 }) {
 			const ms = Date.parse(r.created_at || '');
 			if (Number.isFinite(ms) && ms > readyMs && typeof r.head_sha === 'string' && r.head_sha) shas.add(r.head_sha);
 		}
-		serverPushes = shas.size + forced;
+		const unrunForced = after.filter((ev) => ev.event === 'head_ref_force_pushed' && (!ev.commit_id || !shas.has(ev.commit_id))).length;
+		serverPushes = shas.size + unrunForced;
 	}
 	const pushes = Math.max(timelinePushes, serverPushes);
 	return pushes > max ? [`PR ${pr} took ${pushes} pushes after it was marked ready, and the policy is at most ${max}: finish the work as a draft, then mark it ready`] : [];

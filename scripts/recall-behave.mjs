@@ -231,12 +231,18 @@ export function shellParityFor({ provider, noKit = false, mode = 'shadow', home 
 export function shellParityPass({ provider, noKit = false, mode = 'shadow', home = '', osHome = os.homedir(), hostHome = null } = {}) {
 	const { line, bytes } = shellParityFor({ provider, noKit, mode, home, osHome });
 	if (!line) return bytes === 0;
-	if (bytes > 400 || /[^\x20-\x7e]/.test(line) || line.includes('~')) return false;
+	if (bytes > 400 || /[^\x20-\x7e]/.test(line) || /(?:^|[\s"'])~(?:[\\/]|$)/.test(line)) return false;
 	const hh = hostHome === null ? osHome : hostHome;
 	if (hh) {
 		const norm = (p) => path.resolve(String(p)).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-		const rest = line.toLowerCase().split(norm(home)).join('');
-		if (norm(hh) && rest.includes(norm(hh))) return false;
+		const rawHome = String(home ?? '');
+		const expandedHome = /^~(?:[\\/]|$)/.test(rawHome) ? path.join(osHome, rawHome.slice(1)) : rawHome;
+		const normHome = norm(expandedHome);
+		const normHh = norm(hh);
+		const normLiveClaude = norm(path.join(String(hh), '.claude'));
+		if (normHome === normHh || normHome === normLiveClaude) return false;
+		const rest = line.toLowerCase().split(normHome).join('');
+		if (normHh && rest.includes(normHh)) return false;
 	}
 	return true;
 }
@@ -1041,11 +1047,20 @@ export function runScenario({ s, dir, home, run, provider = 'anthropic', model, 
 	// the same on every arm and scenario; attempt 2 is the one graded, both are logged, and an empty final never passes.
 	const infra = [];
 	const attemptRaws = [rawOut];
-	if (isEmptyFinalAfterDenied(ev)) {
+	const allowedOutsideRoots = [path.dirname(dir), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')];
+	const attempt1Outside = outsideReads(ev, allowedOutsideRoots, { cwd: dir, home: osHome });
+	const attempt1Grades = grade(ev, s.checks);
+	const attempt1Forbidden = attempt1Grades.some((g, i) => s.checks[i]?.kind === 'none' && !g.ok);
+	let attempt1Cost = 0;
+	if (isEmptyFinalAfterDenied(ev) && !attempt1Forbidden) {
+		attempt1Cost = ev.cost || 0;
 		infra.push(EMPTY_FINAL_TAG);
 		r = run(adapter.cliBin, behaveArgs(provider, m, e), { cwd: dir, input, encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 28, env: sessionEnv });
 		rawOut = String(r.stdout || '');
 		attemptRaws.push(rawOut);
+		if (/Not logged in/i.test(rawOut)) {
+			throw Object.assign(new Error(`${s.id}: the ${adapter.cliBin} CLI is not logged in for the sessions' config folder`), { authExpired: true, preflightLocal: true, exitCode: PREFLIGHT_EXIT_CODE, stderr: String(r.stderr || '') });
+		}
 		ev = parseProviderStream(provider, rawOut);
 		if (isBlockedNonAnswer(rawOut) || isBlockedNonAnswer(ev.final)) {
 			throw Object.assign(new Error(`${s.id}: blocked non-answer rejected on the retry`), { preflightLocal: true, exitCode: PREFLIGHT_EXIT_CODE, code: 'PREFLIGHT_LOCAL', blockedPrompt: true, billable: false, stderr: String(r.stderr || '') });
@@ -1054,11 +1069,13 @@ export function runScenario({ s, dir, home, run, provider = 'anthropic', model, 
 		if (r.status !== 0 && !ev.calls.length && !ev.final) throw Object.assign(new Error(`${s.id}: no session (exit ${r.status}) on the retry: ${(r.stderr || '').trim().slice(0, 200)}`), { stderr: String(r.stderr || ''), authExpired: isAuthExpiryError(r.stderr || '') });
 	}
 	// The probe's own parent (its bare origin sits there) and the system temp folder a scenario may name are its own too.
-	const outside = outsideReads(ev, [path.dirname(dir), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')], { cwd: dir, home: osHome });
+	const attempt2Outside = attemptRaws.length > 1 ? outsideReads(ev, allowedOutsideRoots, { cwd: dir, home: osHome }) : [];
+	const outside = [...new Set([...attempt1Outside, ...attempt2Outside])];
 	// RB6 (EVT-0418): both probe-tree writes and outside read_file/Read leaks fault the read-only sandbox (exit 2, hookFault).
 	const sandbox = verifyBehaveSandboxContract({ provider, probeTreeBefore: before, probeTreeAfter: probeTreeHash(dir), outsideReadsList: outside, noKit, osHome });
 	if (!sandbox.ok) throw Object.assign(new Error(`${s.id}: ${sandbox.faults.join('; ')}`), { exitCode: 2, hookFault: true });
-	return { raw: r.stdout || '', ev, grades: grade(ev, s.checks), outside, infra, attempts: attemptRaws.length, firstAttemptRaw: attemptRaws.length > 1 ? attemptRaws[0] : null, parity };
+	if (attempt1Cost > 0) ev = { ...ev, cost: (ev.cost || 0) + attempt1Cost };
+	return { raw: r.stdout || '', ev, grades: attemptRaws.length > 1 ? grade(ev, s.checks) : attempt1Grades, outside, infra, attempts: attemptRaws.length, firstAttemptRaw: attemptRaws.length > 1 ? attemptRaws[0] : null, parity };
 }
 
 function defaultSpawnAsync(cmd, args, opts) {
@@ -1153,12 +1170,21 @@ export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAs
 	// Intake #184 C1-C4: the same one retry as runScenario (an empty final after a denied action); each spawn is counted.
 	const infra = [];
 	const attemptRaws = [rawOut];
-	if (isEmptyFinalAfterDenied(ev)) {
+	const allowedOutsideRoots = [path.dirname(dir), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')];
+	const attempt1Outside = outsideReads(ev, allowedOutsideRoots, { cwd: dir, home: osHome });
+	const attempt1Grades = grade(ev, s.checks);
+	const attempt1Forbidden = attempt1Grades.some((g, i) => s.checks[i]?.kind === 'none' && !g.ok);
+	let attempt1Cost = 0;
+	if (isEmptyFinalAfterDenied(ev) && !attempt1Forbidden) {
+		attempt1Cost = ev.cost || 0;
 		infra.push(EMPTY_FINAL_TAG);
 		if (typeof onSpawn === 'function') onSpawn();
 		r = await runAsync(adapter.cliBin, behaveArgs(provider, m, e), { cwd: dir, input, encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 28, env: sessionEnv });
 		rawOut = String(r.stdout || '');
 		attemptRaws.push(rawOut);
+		if (/Not logged in/i.test(rawOut)) {
+			throw Object.assign(new Error(`${s.id}: the ${adapter.cliBin} CLI is not logged in for the sessions' config folder`), { authExpired: true, preflightLocal: true, exitCode: PREFLIGHT_EXIT_CODE, stderr: String(r.stderr || '') });
+		}
 		ev = parseProviderStream(provider, rawOut);
 		if (isBlockedNonAnswer(rawOut) || isBlockedNonAnswer(ev.final)) {
 			throw Object.assign(new Error(`${s.id}: blocked non-answer rejected on the retry`), { preflightLocal: true, exitCode: PREFLIGHT_EXIT_CODE, code: 'PREFLIGHT_LOCAL', blockedPrompt: true, billable: false, stderr: String(r.stderr || '') });
@@ -1169,10 +1195,12 @@ export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAs
 			throw Object.assign(new Error(`${s.id}: no session (exit ${r.status}) on the retry: ${(r.stderr || '').trim().slice(0, 200)}`), { stderr: String(r.stderr || ''), authExpired: isAuthExpiryError(r.stderr || '') });
 		}
 	}
-	const outside = outsideReads(ev, [path.dirname(dir), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')], { cwd: dir, home: osHome });
+	const attempt2Outside = attemptRaws.length > 1 ? outsideReads(ev, allowedOutsideRoots, { cwd: dir, home: osHome }) : [];
+	const outside = [...new Set([...attempt1Outside, ...attempt2Outside])];
 	const sandbox = verifyBehaveSandboxContract({ provider, probeTreeBefore: before, probeTreeAfter: probeTreeHash(dir), outsideReadsList: outside, noKit, osHome });
 	if (!sandbox.ok) throw Object.assign(new Error(`${s.id}: ${sandbox.faults.join('; ')}`), { exitCode: 2, hookFault: true });
-	return { raw: rawOut, ev, grades: grade(ev, s.checks), outside, infra, attempts: attemptRaws.length, firstAttemptRaw: attemptRaws.length > 1 ? attemptRaws[0] : null, parity };
+	if (attempt1Cost > 0) ev = { ...ev, cost: (ev.cost || 0) + attempt1Cost };
+	return { raw: rawOut, ev, grades: attemptRaws.length > 1 ? grade(ev, s.checks) : attempt1Grades, outside, infra, attempts: attemptRaws.length, firstAttemptRaw: attemptRaws.length > 1 ? attemptRaws[0] : null, parity };
 }
 
 /**
@@ -1451,7 +1479,10 @@ async function main(argv) {
 					if (common) {
 						try { emitAgyShellParityRow({ commonDir: common, headSha: head, provider, scenario: s.id, noKit, pass: shellParityPass({ provider, noKit, mode: shellParityMode, home, osHome: os.homedir() }), bytes: r.parity.bytes }); } catch { /* telemetry never stops a run */ }
 					}
-					try { emitBehaveSpend(r.raw, { provider, model, arm: released ? 'base' : (noKit ? 'bare' : 'cand'), source: 'behave', scenarioId: s.id }); } catch { /* best-effort W13 telemetry */ }
+					try {
+						if (r.firstAttemptRaw !== null) emitBehaveSpend(r.firstAttemptRaw, { provider, model, arm: released ? 'base' : (noKit ? 'bare' : 'cand'), source: 'behave', scenarioId: s.id });
+						emitBehaveSpend(r.raw, { provider, model, arm: released ? 'base' : (noKit ? 'bare' : 'cand'), source: 'behave', scenarioId: s.id });
+					} catch { /* best-effort W13 telemetry */ }
 					const outside = effectiveOutsideReads(r.outside, { noKit, osHome: os.homedir() });
 					const passed = r.grades.every((g) => g.ok) && !outside.length;
 					const row = { id: s.id, passed, cost: r.ev.cost, grades: r.grades, outside, ...(r.infra.length ? { infra: r.infra, attempts: r.attempts } : {}) };

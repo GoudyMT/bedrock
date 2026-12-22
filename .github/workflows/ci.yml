@@ -1273,6 +1273,7 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
+          UNIT_N: ${{ needs.lanes.outputs.unit_n }}
         run: |
           set -o pipefail
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" | jq -s '{total_count: .[0].total_count, jobs: [.[].jobs[]]}' > "$RUNNER_TEMP/jobs.json"
@@ -1296,8 +1297,9 @@ jobs:
           fi
           S="$RUNNER_TEMP/base/scripts"; [ -f "$S/ci-budget.mjs" ] || S="scripts"
           map_args=()
-          if [ -f tests/.map.json ] && grep -q -- '--map' "$S/ci-budget.mjs"; then
-            map_args=(--map tests/.map.json --wall 90)
+          if [ "$EVENT" != "pull_request" ] && [ -f tests/.map.json ] && grep -q -- '--map' "$S/ci-budget.mjs"; then
+            shards=$(( ${UNIT_N:-4} * 4 ))
+            map_args=(--map tests/.map.json --shards "$shards" --wall 90)
           fi
           node "$( [ -f "$RUNNER_TEMP/base/scripts/ci-budget.mjs" ] && echo "$RUNNER_TEMP/base/" )scripts/ci-budget.mjs" --jobs "$RUNNER_TEMP/jobs.json" --self "${{ github.job }}" --skip minimal-code "${map_args[@]}" "${history[@]}"
 
