@@ -710,7 +710,7 @@ await t.test('U5 recall-gate --json names each seat by its canonical family (ant
 		hashes.add(got.seatHash);
 	}
 	assert.equal(hashes.size, 4, 'four seats, four seatHashes');
-	assert.equal(runGate(ctx, SMOKE_JSON, { env: { KIT_GATE_MODEL: 'claude-sonnet-5-5' } }).status, 1, 'a sub-floor model is refused');
+	assert.equal(runGate(ctx, SMOKE_JSON, { env: { KIT_GATE_MODEL: 'claude-haiku-5-5' } }).status, 1, 'a sub-floor model is refused');
 	const mixed = runGate(ctx, SMOKE_JSON, { env: { KIT_GATE_PROVIDER: 'google', KIT_GATE_MODEL: 'claude-opus-5-5' } });
 	assert.notEqual(mixed.status, 0, 'a provider with another vendor\'s model is refused');
 	assert.equal(mixed.stdout.trim().startsWith('{"label"'), false, 'no seat record is printed for a mixed seat');
