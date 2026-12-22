@@ -256,6 +256,7 @@ test('#163: cloneGoldenSnapshot carries the layer into the probe\'s own parent, 
 	const snap = createGoldenWorkspaceSnapshot({ arm: 'cand', baseRoot: root, setupFn: plainSetup });
 	const dest = probeShape(root);
 	cloneGoldenSnapshot({ snapshotDir: snap.snapshotDir, destDir: dest, layer: { text: 'GLOBAL LAYER' } });
+	assert.equal(fs.existsSync(path.join(path.dirname(dest), 'CLAUDE.md')), true, 'layer CLAUDE.md exists');
 	assert.equal(fs.readFileSync(path.join(path.dirname(dest), 'CLAUDE.md'), 'utf8'), 'GLOBAL LAYER');
 	assert.equal(fs.existsSync(path.join(root, 'CLAUDE.md')), false, 'the shared root holds no layer');
 	fs.rmSync(path.dirname(dest), { recursive: true, force: true });

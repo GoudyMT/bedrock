@@ -496,6 +496,7 @@ test('U4 approve.mjs --owner-yes refuses a passkey tap from before the ask and s
 //   node scripts/build-readme-visuals.mjs --out <dir> writes the 8 SVGs and readme-visuals-manifest.json flat into <dir>
 //   the manifest is { files: { "docs/visuals/<name>.svg": "<64-hex sha256>" } }
 //   README picture and SVG freshness faults are rows under doc-code-drift; the effort floor faults sit under eval-and-floor
+// planted: {"file":"scripts/recall.mjs","was":"'grok-4.7': 'xhigh'","to":"'grok-4.7': 'low'"}
 test('U6: EVT-0332 Bedrock README v2, SVG manifest freshness & SPOF-22 effort-aware floor', async (t) => {
 	assert.match(fs.readFileSync(path.resolve('scripts/coherence-audit.mjs'), 'utf8'), /EVT-0332|MANIFEST|svg/i);
 	const { createHash } = await import('node:crypto');

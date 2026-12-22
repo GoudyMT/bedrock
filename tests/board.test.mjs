@@ -177,6 +177,7 @@ test('U4 bypass: board.mjs neutralizes formula CSV cells and plan-drift rejects 
 });
 
 // why: catches a consumer repo self-approving via kit.config.json or .kit/visual-lock-approved.json, and a non-numeric port binding a pipe path
+// planted: {"file":"user/kit-tools/board.mjs","was":"if (board.visualLockApproved !== true) return { ok: false, reason: 'the visual lock is not approved' };","to":"if (false) return { ok: false, reason: 'the visual lock is not approved' };"}
 test('U4 R1-F1 R1-F7 board.mjs enforces Trap 3 out-of-repo visual lock and rejects non-numeric port config', async () => {
 	const mod = await load(BOARD);
 	const homeDir = kitTemp.makeTemp('board-home-');

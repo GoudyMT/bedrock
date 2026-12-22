@@ -429,7 +429,7 @@ test('#172 S1 runNremStage1 pairs cards loaded from the base-commit shelf', asyn
 });
 
 // why: catches #169 L2_OVERSIZE cliff regressions: a base cards.jsonl past 256 KB must fail closed, not load truncated
-// planted: {"file":"user/kit-tools/memory-core.mjs","was":"throw new MemorySecurityError('L2 base-branch cards.jsonl exceeds 256 KB', 'L2_OVERSIZE');","to":"return { ok: true, cards: [], truncated: true };"}
+// planted: {"file":"user/kit-tools/memory-core.mjs","was":"export const L2_MAX_BYTES = 262144;","to":"export const L2_MAX_BYTES = 26214400;"}
 test('#169 loadShelf fails closed with L2_OVERSIZE when the base-commit L2 blob passes the 256 KB cap', async () => {
 	const core = await loadCore();
 	const repo = makeDir();
