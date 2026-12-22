@@ -201,7 +201,9 @@ const numOf = (tag, name, dflt = null) => {
 
 // The shapes of one SVG with no words: rects and connectors, each in its own numbers; the background rect is left out.
 function svgShapes(svgText) {
-	const src = String(svgText || '').replace(/<!--[\s\S]*?-->/g, '').replace(/<(title|desc|text|defs|style|metadata)\b[\s\S]*?<\/\1\s*>/gi, ' ');
+	let src = String(svgText || '');
+	for (let prev = ''; prev !== src; ) { prev = src; src = src.replace(/<!--[\s\S]*?-->/g, ''); }
+	src = src.replace(/<(title|desc|text|defs|style|metadata)\b[\s\S]*?<\/\1\s*>/gi, ' ');
 	const root = /<svg\b[^>]*>/i.exec(src);
 	let cw = root ? numOf(root[0], 'width', NaN) : NaN;
 	let ch = root ? numOf(root[0], 'height', NaN) : NaN;
