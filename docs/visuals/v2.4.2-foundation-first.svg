@@ -1,0 +1,151 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="548" viewBox="0 0 920 548" role="img" aria-label="Bedrock v2.4.2 Foundation First: Measured automated check times versus 180 second budget and four core reliability foundations">
+  <title>Bedrock v2.4.2: Faster Checks and Stronger Release Foundations</title>
+  <desc>Horizontal bar and range chart comparing seven measured automated check suites against a 180 second budget (11s to 145s, all clearing the budget with at least 35s headroom), paired with four v2.4.2 reliability foundations.</desc>
+  <defs>
+    <linearGradient id="bg242" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1220"/>
+      <stop offset="100%" stop-color="#131e33"/>
+    </linearGradient>
+    <linearGradient id="barFast" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="barMid" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="barHigh" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="920" height="548" rx="14" fill="url(#bg242)"/>
+
+  <!-- Header -->
+  <text x="32" y="34" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2">BEDROCK V2.4.2 | FOUNDATION FIRST</text>
+  <text x="32" y="60" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Faster Automated Checks &amp; Stronger Release Foundations</text>
+  <text x="32" y="80" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">All seven check suites finish well inside the 3-minute budget, backed by four core reliability upgrades.</text>
+
+  <!-- ============================================================ -->
+  <!-- TOP SECTION: MEASURED CHECK TIMES VS 180s BUDGET CHART       -->
+  <!-- ============================================================ -->
+  <rect x="32" y="96" width="856" height="278" rx="12" fill="#111b2e" stroke="#263854" stroke-width="1.4"/>
+  <text x="50" y="120" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Measured Check Times vs. 180s Budget</text>
+  <text x="870" y="120" text-anchor="end" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11">Solid bar = single run | Bright band = fastest to slowest shard</text>
+
+  <!-- Vertical Gridlines (x0=226, 3px per second: 0, 45, 90, 135, 180s) -->
+  <line x1="226" y1="136" x2="226" y2="338" stroke="#334155" stroke-width="1.2"/>
+  <line x1="361" y1="136" x2="361" y2="338" stroke="#1e2d44" stroke-width="1" stroke-dasharray="3 3"/>
+  <line x1="496" y1="136" x2="496" y2="338" stroke="#1e2d44" stroke-width="1" stroke-dasharray="3 3"/>
+  <line x1="631" y1="136" x2="631" y2="338" stroke="#1e2d44" stroke-width="1" stroke-dasharray="3 3"/>
+
+  <!-- 180s Budget Ceiling Line -->
+  <line x1="766" y1="132" x2="766" y2="340" stroke="#f59e0b" stroke-width="2" stroke-dasharray="5 4"/>
+  <rect x="726" y="130" width="80" height="18" rx="4" fill="#35250c" stroke="#f59e0b" stroke-width="1"/>
+  <text x="766" y="142" text-anchor="middle" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">180s budget</text>
+
+  <!-- Row 1: Test integrity (11s -> 33px) -->
+  <text x="216" y="166" text-anchor="end" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600">Test integrity</text>
+  <rect x="226" y="154" width="33" height="16" rx="4" fill="url(#barFast)"/>
+  <text x="267" y="166" fill="#6ee7b7" font-family="Consolas, monospace" font-size="11" font-weight="700">11s</text>
+
+  <!-- Row 2: Parallel lanes (24s -> 72px) -->
+  <text x="216" y="193" text-anchor="end" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600">Parallel lanes</text>
+  <rect x="226" y="181" width="72" height="16" rx="4" fill="url(#barFast)"/>
+  <text x="306" y="193" fill="#6ee7b7" font-family="Consolas, monospace" font-size="11" font-weight="700">24s</text>
+
+  <!-- Row 3: Longer tests (63s -> 189px) -->
+  <text x="216" y="220" text-anchor="end" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600">Longer tests</text>
+  <rect x="226" y="208" width="189" height="16" rx="4" fill="url(#barMid)"/>
+  <text x="423" y="220" fill="#7dd3fc" font-family="Consolas, monospace" font-size="11" font-weight="700">63s</text>
+
+  <!-- Row 4: Linux install (69s -> 207px) -->
+  <text x="216" y="247" text-anchor="end" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600">Linux install</text>
+  <rect x="226" y="235" width="207" height="16" rx="4" fill="url(#barMid)"/>
+  <text x="441" y="247" fill="#7dd3fc" font-family="Consolas, monospace" font-size="11" font-weight="700">69s</text>
+
+  <!-- Row 5: Windows test shards (78-112s -> 234px base + 102px range) -->
+  <text x="216" y="274" text-anchor="end" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600">Windows shards</text>
+  <rect x="226" y="262" width="234" height="16" rx="4" fill="#1d4d7a"/>
+  <rect x="460" y="262" width="102" height="16" rx="4" fill="#38bdf8"/>
+  <line x1="460" y1="260" x2="460" y2="280" stroke="#bae6fd" stroke-width="1.5"/>
+  <line x1="562" y1="260" x2="562" y2="280" stroke="#bae6fd" stroke-width="1.5"/>
+  <text x="572" y="274" fill="#bae6fd" font-family="Consolas, monospace" font-size="11" font-weight="700">78-112s</text>
+
+  <!-- Row 6: Windows install (142s -> 426px) -->
+  <text x="216" y="301" text-anchor="end" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600">Windows install</text>
+  <rect x="226" y="289" width="426" height="16" rx="4" fill="url(#barHigh)"/>
+  <text x="660" y="301" fill="#c7d2fe" font-family="Consolas, monospace" font-size="11" font-weight="700">142s</text>
+
+  <!-- Row 7: Core unit shards (127-145s -> 381px base + 54px range) -->
+  <text x="216" y="328" text-anchor="end" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600">Core unit shards</text>
+  <rect x="226" y="316" width="381" height="16" rx="4" fill="#314186"/>
+  <rect x="607" y="316" width="54" height="16" rx="4" fill="#818cf8"/>
+  <line x1="607" y1="314" x2="607" y2="334" stroke="#e0e7ff" stroke-width="1.5"/>
+  <line x1="661" y1="314" x2="661" y2="334" stroke="#e0e7ff" stroke-width="1.5"/>
+  <text x="671" y="328" fill="#e0e7ff" font-family="Consolas, monospace" font-size="11" font-weight="700">127-145s</text>
+
+  <!-- X-axis tick labels -->
+  <text x="226" y="356" text-anchor="middle" fill="#94a3b8" font-family="Consolas, monospace" font-size="10">0s</text>
+  <text x="361" y="356" text-anchor="middle" fill="#94a3b8" font-family="Consolas, monospace" font-size="10">45s</text>
+  <text x="496" y="356" text-anchor="middle" fill="#94a3b8" font-family="Consolas, monospace" font-size="10">90s</text>
+  <text x="631" y="356" text-anchor="middle" fill="#94a3b8" font-family="Consolas, monospace" font-size="10">135s</text>
+  <text x="766" y="356" text-anchor="middle" fill="#fde68a" font-family="Consolas, monospace" font-size="10" font-weight="700">180s</text>
+
+  <!-- Right Headroom Summary Card inside chart -->
+  <rect x="780" y="166" width="94" height="162" rx="9" fill="#0f2922" stroke="#34d399" stroke-width="1.3"/>
+  <text x="827" y="190" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">ALL 7 PASS</text>
+  <text x="827" y="218" text-anchor="middle" fill="#f8fafc" font-family="Consolas, monospace" font-size="20" font-weight="700">35s+</text>
+  <text x="827" y="234" text-anchor="middle" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="10">headroom</text>
+  <line x1="794" y1="248" x2="860" y2="248" stroke="#1f4d3f" stroke-width="1"/>
+  <text x="827" y="268" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">Fastest</text>
+  <text x="827" y="282" text-anchor="middle" fill="#6ee7b7" font-family="Consolas, monospace" font-size="11.5" font-weight="700">11s</text>
+  <text x="827" y="302" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">Peak shard</text>
+  <text x="827" y="316" text-anchor="middle" fill="#e0e7ff" font-family="Consolas, monospace" font-size="11.5" font-weight="700">145s</text>
+
+  <!-- ============================================================ -->
+  <!-- BOTTOM SECTION: FOUR CONNECTED FOUNDATION PILLARS            -->
+  <!-- ============================================================ -->
+  <text x="32" y="400" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1">FOUR FOUNDATION UPGRADES UNDER THE HOOD</text>
+
+  <!-- Continuous Foundation Track connecting 4 milestone nodes -->
+  <line x1="60" y1="422" x2="860" y2="422" stroke="#2b4266" stroke-width="2.5"/>
+
+  <!-- Node 1 -->
+  <circle cx="136" cy="422" r="13" fill="#0f2d24" stroke="#34d399" stroke-width="1.8"/>
+  <text x="136" y="426" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">1</text>
+  <line x1="136" y1="435" x2="136" y2="446" stroke="#34d399" stroke-width="1.5"/>
+  <rect x="32" y="446" width="208" height="78" rx="9" fill="#131f34" stroke="#2b4560" stroke-width="1.3"/>
+  <text x="46" y="467" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Speed &amp; 70s Map Gate</text>
+  <text x="46" y="486" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Keeps test mapping under 70s</text>
+  <text x="46" y="502" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">and every suite under 180s.</text>
+
+  <!-- Node 2 -->
+  <circle cx="352" cy="422" r="13" fill="#162844" stroke="#38bdf8" stroke-width="1.8"/>
+  <text x="352" y="426" text-anchor="middle" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">2</text>
+  <line x1="352" y1="435" x2="352" y2="446" stroke="#38bdf8" stroke-width="1.5"/>
+  <rect x="252" y="446" width="200" height="78" rx="9" fill="#131f34" stroke="#2b4560" stroke-width="1.3"/>
+  <text x="266" y="467" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Push Drift &amp; Sync</text>
+  <text x="266" y="486" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Catches drift before push so</text>
+  <text x="266" y="502" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">release records stay accurate.</text>
+
+  <!-- Node 3 -->
+  <circle cx="564" cy="422" r="13" fill="#1e2244" stroke="#818cf8" stroke-width="1.8"/>
+  <text x="564" y="426" text-anchor="middle" fill="#c7d2fe" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">3</text>
+  <line x1="564" y1="435" x2="564" y2="446" stroke="#818cf8" stroke-width="1.5"/>
+  <rect x="464" y="446" width="204" height="78" rx="9" fill="#131f34" stroke="#2b4560" stroke-width="1.3"/>
+  <text x="478" y="467" fill="#c7d2fe" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Signed Tag Installs</text>
+  <text x="478" y="486" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Verifies signed release tags on</text>
+  <text x="478" y="502" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">fresh Linux &amp; Windows installs.</text>
+
+  <!-- Node 4 -->
+  <circle cx="784" cy="422" r="13" fill="#2b2313" stroke="#fbbf24" stroke-width="1.8"/>
+  <text x="784" y="426" text-anchor="middle" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">4</text>
+  <line x1="784" y1="435" x2="784" y2="446" stroke="#fbbf24" stroke-width="1.5"/>
+  <rect x="680" y="446" width="208" height="78" rx="9" fill="#131f34" stroke="#2b4560" stroke-width="1.3"/>
+  <text x="694" y="467" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Recall &amp; Read Order</text>
+  <text x="694" y="486" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Keeps startup reading order clear</text>
+  <text x="694" y="502" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">with verified rule-recall parity.</text>
+</svg>
