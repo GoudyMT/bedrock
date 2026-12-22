@@ -1044,7 +1044,7 @@ test('#185: the shell-line parity is owed to kit arms on non-Claude seats only, 
 	assert.equal(b.shellParityPass({ provider: 'google', home: path.join(fakeHost, 'arm-1'), hostHome: fakeHost }), true, 'isolated arm root under host path is not a leak');
 	assert.equal(b.shellParityPass({ provider: 'google', home: fakeHost, hostHome: fakeHost }), false, 'live host home is a leak');
 	assert.equal(b.shellParityPass({ provider: 'google', home: path.join(fakeHost, '.claude'), hostHome: fakeHost }), false, 'live host .claude is a leak');
-	assert.equal(b.shellParityPass({ provider: 'google', home: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\arm-1', osHome: 'C:\\Users\\Max', hostHome: 'C:\\Users\\Max' }), true, 'Windows 8.3 short path is not a ~ shorthand');
+	assert.equal(b.shellParityPass({ provider: 'google', home: 'X:\\u\\RUNNER~1\\AppData\\Local\\Temp\\arm-1', osHome: 'X:\\u\\owner', hostHome: 'X:\\u\\owner' }), true, 'Windows 8.3 short path is not a ~ shorthand');
 	assert.equal(b.shellParityFor({ provider: 'google', home: '' }).bytes, 0, 'no isolated root, no line');
 	assert.equal(b.SHELL_PARITY_LINE, undefined, 'the ~ constant is gone');
 	// The owner's flag: enforce only on the exact word; anything else (missing, unreadable, other) is shadow.

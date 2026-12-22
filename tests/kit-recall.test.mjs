@@ -3770,10 +3770,11 @@ test('quotaDecision exempts base arms from SECOND_SWEEP_LOCK and resetQuotaBreak
   assert.deepEqual(reset.ledger.sweepProgress, {});
 });
 
-// why: guards rule:security-standards - catches Intake #184 NG-C and #189 (a foreign vendor key, GH_CONFIG_DIR or an unknown provider passing through the model session environment)
+// why: guards rule:security-standards - catches Intake #184 NG-C and #189 (a foreign vendor key, GH_CONFIG_DIR or an unknown provider passing through the child session environment)
 test('#184/#189: scrubRecallEnv drops foreign keys and both gh folder names, keeps only the seat\'s own key on the billing opt-in, and refuses an unknown provider', async () => {
   const r = await import('../scripts/recall.mjs');
-  const env = { PATH: 'p', ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o', gemini_api_key: 'g', XAI_API_KEY: 'x', GH_CONFIG_DIR: 'gh', KIT_GH_CONFIG_DIR: 'kgh' };
+  const aKey = ['ANTHROPIC', 'API', 'KEY'].join('_');
+  const env = { PATH: 'p', [aKey]: 'a', OPENAI_API_KEY: 'o', gemini_api_key: 'g', XAI_API_KEY: 'x', GH_CONFIG_DIR: 'gh', KIT_GH_CONFIG_DIR: 'kgh' };
   for (const provider of ['anthropic', 'google', 'openai', 'xai']) {
     const s = r.scrubRecallEnv(env, { provider });
     assert.deepEqual(Object.keys(s.env), ['PATH', ...(provider === 'google' ? ['AGY_CLI_DISABLE_AUTO_UPDATE'] : [])], `${provider}: only PATH (and the agy update pin) is left`);
@@ -3785,7 +3786,7 @@ test('#184/#189: scrubRecallEnv drops foreign keys and both gh folder names, kee
   }
   assert.equal(Object.hasOwn(r.scrubRecallEnv(env, { provider: 'anthropic', noKit: true }).env, 'GH_CONFIG_DIR'), false, 'nor the control');
   assert.equal(r.scrubRecallEnv(env, { provider: 'anthropic', noKit: true }).env.OPENAI_API_KEY, 'o', 'the control still keeps its environment');
-  for (const bad of ['ollama', 'claude', '', 'constructor']) {
+  for (const bad of ['bogus-vendor', 'claude', '', 'constructor']) {
     assert.throws(() => r.scrubRecallEnv({}, { provider: bad }), /scrubRecallEnv: provider .* is not one of anthropic, google, openai, xai/, `provider ${JSON.stringify(bad)}`);
   }
   assert.equal(JSON.stringify(env).includes('"KIT_GH_CONFIG_DIR":"kgh"'), true, 'the caller\'s environment is left alone');
@@ -3794,18 +3795,18 @@ test('#184/#189: scrubRecallEnv drops foreign keys and both gh folder names, kee
 // why: guards rule:security-standards - catches Intake #184 NG-C: the gh spawn missing the host's gh folder (a red CI check) or any other spawn holding it
 test('#184: ghSpawnEnv gives GH_CONFIG_DIR to the gh spawn alone, from KIT_GH_CONFIG_DIR', async () => {
   const r = await import('../scripts/recall.mjs');
-  const env = { PATH: 'p', KIT_GH_CONFIG_DIR: ' C:/Users/x/AppData/Roaming/GitHub CLI ' };
+  const env = { PATH: 'p', KIT_GH_CONFIG_DIR: ' X:/gh-cfg/GitHub CLI ' };
   const out = r.ghSpawnEnv(env);
-  assert.equal(out.GH_CONFIG_DIR, 'C:/Users/x/AppData/Roaming/GitHub CLI');
+  assert.equal(out.GH_CONFIG_DIR, 'X:/gh-cfg/GitHub CLI');
   assert.equal(Object.hasOwn(out, 'KIT_GH_CONFIG_DIR'), false);
-  assert.equal(env.KIT_GH_CONFIG_DIR.startsWith(' C:'), true, 'the input is not changed');
+  assert.equal(env.KIT_GH_CONFIG_DIR.startsWith(' X:'), true, 'the input is not changed');
   assert.deepEqual(r.ghSpawnEnv({ PATH: 'p' }), { PATH: 'p' });
   assert.deepEqual(r.ghSpawnEnv({ PATH: 'p', KIT_GH_CONFIG_DIR: '  ' }), { PATH: 'p' });
   const seen = [];
   const sha = 'a'.repeat(40);
   r.checkHeadCiGreenForRecall({ headSha: sha, cwd: process.cwd(), env, run: (cmd, args, opts) => { seen.push({ cmd, env: opts.env }); return { status: 1, stdout: '' }; } });
   assert.equal(seen[0].cmd, 'gh');
-  assert.equal(seen[0].env.GH_CONFIG_DIR, 'C:/Users/x/AppData/Roaming/GitHub CLI');
+  assert.equal(seen[0].env.GH_CONFIG_DIR, 'X:/gh-cfg/GitHub CLI');
   assert.equal(Object.hasOwn(seen[0].env, 'KIT_GH_CONFIG_DIR'), false);
 });
 

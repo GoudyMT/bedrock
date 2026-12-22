@@ -1034,7 +1034,7 @@ test('agy-adapter enforces L2 warm-lane bounds and supports opt-in Lead self-han
 	assert.ok(fs.existsSync(path.join(repo, '.kit', 'lead-handoff-state.json')), 'opt-in lead handoff must write .kit/lead-handoff-state.json');
 });
 
-// why: guards Intake #185/#189 SessionStart line parity (non-~ path, 0 B on noKit, pure (provider, opts) builder) and #184/#187 AGENTS.md contracts
+// why: guards rule:security-standards - Intake #185/#189 SessionStart line parity (non-~ path, 0 B on noKit, pure (provider, opts) builder) and #184/#187 AGENTS.md contracts
 test('U5 buildSessionStartLine is pure (provider, opts) with non-~ parity and 0 B noKit, and AGENTS.md holds #184/#187 contracts', () => {
 	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
 	const { handle, buildSessionStartLine } = require(ADAPTER);

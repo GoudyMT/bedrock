@@ -2312,7 +2312,7 @@ test('closeout rejects off-CI brain provenance and kit-grants negative cases (wr
 	assert.match(inRepoClaudeRes.stderr, /no owner-yes record/);
 });
 
-// why: guards rule:one-sweep - catches C5b, a test edited after the sweep that silently passes or forces a second full sweep instead of one recorded 1-reviewer delta-review
+// why: guards the owner's C5b lock - catches a test edited after the sweep that silently passes or forces a second full sweep instead of one recorded 1-reviewer delta-review
 test('U2 C5b a post-sweep new test passes on a recorded 1-reviewer delta-review of the swept commit..its commit, and not otherwise', () => {
 	let reviewed = null;
 	const after = (root) => { addTests('late test')(root); reviewed = git(root, 'rev-parse', 'HEAD'); };
@@ -2341,7 +2341,7 @@ test('U2 C5b a post-sweep new test passes on a recorded 1-reviewer delta-review 
 	assert.match(wrongFrom.stderr, /is not the swept commit/);
 });
 
-// why: guards rule:one-sweep - catches R1, the record file list drifting from what closeout and the merge gate each read
+// why: guards the owner's R1 lock - catches the record file list drifting from what closeout and the merge gate each read
 test('U2 R1 RECORD_PATHS names the build record files once, and closeout reads them from it', () => {
 	assert.equal(typeof closeoutMod.RECORD_PATHS, 'function', 'closeout.mjs exports RECORD_PATHS');
 	const paths = closeoutMod.RECORD_PATHS('9.9.9');

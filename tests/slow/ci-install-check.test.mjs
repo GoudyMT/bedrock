@@ -39,7 +39,7 @@ test('the install check fails on a missing git hook, a push guard that holds not
 	assert.match(r.stdout, /^FAIL {2}C4a \$0 AGY parity smoke passed:\r?\n {4}AGY push to main decided ask$/m, 'C4a $0 AGY parity smoke did not catch the sabotaged push guard');
 });
 
-// why: guards Intake #186 C4a $0 AGY parity smoke (NG #405: 0 new CI jobs, catches missing adapter, ~ path leak, or broken noKit 0 B contract)
+// why: guards rule:outward-acts - Intake #186 C4a $0 AGY parity smoke (NG #405: 0 new CI jobs, catches missing adapter, ~ path leak, or broken noKit 0 B contract)
 test('C4a $0 AGY parity smoke passes on installed adapter and fails closed on missing or broken SessionStart parity', () => {
 	const root = kitTemp.makeTemp('ici-c4a-');
 	const home = path.join(root, 'home');
