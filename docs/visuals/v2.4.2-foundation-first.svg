@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="920" height="548" viewBox="0 0 920 548" role="img" aria-label="Bedrock v2.4.2 Foundation First: Measured automated check times versus 180 second budget and four core reliability foundations">
   <title>Bedrock v2.4.2: Faster Checks and Stronger Release Foundations</title>
-  <desc>Horizontal bar and range chart comparing seven measured automated check suites against a 180 second budget (11s to 145s, all clearing the budget with at least 35s headroom), paired with four v2.4.2 reliability foundations.</desc>
+  <desc>Horizontal bar and range chart comparing seven measured automated check suites on PR #104 Push #2 against a 180 second budget (11s to 145s, all clearing the budget with at least 35s headroom), paired with four v2.4.2 reliability foundations.</desc>
   <defs>
     <linearGradient id="bg242" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0b1220"/>
@@ -26,13 +26,13 @@
   <!-- Header -->
   <text x="32" y="34" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2">BEDROCK V2.4.2 | FOUNDATION FIRST</text>
   <text x="32" y="60" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Faster Automated Checks &amp; Stronger Release Foundations</text>
-  <text x="32" y="80" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">All seven check suites finish well inside the 3-minute budget, backed by four core reliability upgrades.</text>
+  <text x="32" y="80" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">PR #104 Push #2 measured all seven suites under the 3-minute budget (peak 145s), backed by four core upgrades.</text>
 
   <!-- ============================================================ -->
   <!-- TOP SECTION: MEASURED CHECK TIMES VS 180s BUDGET CHART       -->
   <!-- ============================================================ -->
   <rect x="32" y="96" width="856" height="278" rx="12" fill="#111b2e" stroke="#263854" stroke-width="1.4"/>
-  <text x="50" y="120" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Measured Check Times vs. 180s Budget</text>
+  <text x="50" y="120" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Measured Check Times vs. 180s Budget (PR #104 Push #2)</text>
   <text x="870" y="120" text-anchor="end" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11">Solid bar = single run | Bright band = fastest to slowest shard</text>
 
   <!-- Vertical Gridlines (x0=226, 3px per second: 0, 45, 90, 135, 180s) -->
@@ -119,8 +119,8 @@
   <line x1="136" y1="435" x2="136" y2="446" stroke="#34d399" stroke-width="1.5"/>
   <rect x="32" y="446" width="208" height="78" rx="9" fill="#131f34" stroke="#2b4560" stroke-width="1.3"/>
   <text x="46" y="467" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Speed &amp; 70s Map Gate</text>
-  <text x="46" y="486" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Keeps test mapping under 70s</text>
-  <text x="46" y="502" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">and every suite under 180s.</text>
+  <text x="46" y="486" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Enforces 70s map gate on main</text>
+  <text x="46" y="502" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">pushes; 7/7 under 180s (Push #2).</text>
 
   <!-- Node 2 -->
   <circle cx="352" cy="422" r="13" fill="#162844" stroke="#38bdf8" stroke-width="1.8"/>
@@ -137,8 +137,8 @@
   <line x1="564" y1="435" x2="564" y2="446" stroke="#818cf8" stroke-width="1.5"/>
   <rect x="464" y="446" width="204" height="78" rx="9" fill="#131f34" stroke="#2b4560" stroke-width="1.3"/>
   <text x="478" y="467" fill="#c7d2fe" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Signed Tag Installs</text>
-  <text x="478" y="486" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Verifies signed release tags on</text>
-  <text x="478" y="502" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">fresh Linux &amp; Windows installs.</text>
+  <text x="478" y="486" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Targets signed release tags on</text>
+  <text x="478" y="502" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">fresh isolated Linux installs.</text>
 
   <!-- Node 4 -->
   <circle cx="784" cy="422" r="13" fill="#2b2313" stroke="#fbbf24" stroke-width="1.8"/>

@@ -63,8 +63,8 @@
 
   <rect x="48" y="280" width="176" height="68" rx="8" fill="#16243d" stroke="#2f4a73" stroke-width="1.2"/>
   <text x="62" y="304" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Clean Isolated Install</text>
-  <text x="62" y="322" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Tested on fresh Linux</text>
-  <text x="62" y="336" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">and Windows machines</text>
+  <text x="62" y="322" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Tested on a fresh Linux</text>
+  <text x="62" y="336" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">isolated runner on tag push</text>
 
   <line x1="226" y1="314" x2="262" y2="314" stroke="#38bdf8" stroke-width="2"/>
   <polygon points="260,309 270,314 260,319" fill="#38bdf8"/>
