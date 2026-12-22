@@ -217,6 +217,7 @@ export const PROVIDER_ADAPTERS = Object.freeze({
 // swapped, linked, widened or oversize file is a hook fault (exit 2) and never a paid run on a looser sandbox.
 export const AGY_RO_SETTINGS = path.join(KIT, 'scripts', 'agy-ro-settings.json');
 const AGY_RO_DENY = Object.freeze(['command(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)']);
+const AGY_RO_ALLOW = new Set(['read_file(*)']);
 const AGY_RO_MAX_BYTES = 4096;
 const AGY_RO_TOP_KEYS = new Set(['agentMode', 'permissions']);
 const AGY_RO_PERM_KEYS = new Set(['deny', 'allow']);
@@ -345,7 +346,7 @@ export function inspectAgyRoSettings(file = AGY_RO_SETTINGS) {
   if (!perms || typeof perms !== 'object' || Array.isArray(perms)) return fault('no permissions object');
   const extraPerm = Object.keys(perms).filter((k) => !AGY_RO_PERM_KEYS.has(k));
   if (extraPerm.length > 0) return fault(`unexpected permissions key(s): ${extraPerm.join(', ')}`);
-  if (perms.allow !== undefined && !(Array.isArray(perms.allow) && perms.allow.length === 0)) return fault('permissions.allow is not empty');
+  if (perms.allow !== undefined && (!Array.isArray(perms.allow) || perms.allow.some((rule) => typeof rule !== 'string' || !AGY_RO_ALLOW.has(rule)))) return fault('permissions.allow contains non-read-only rule');
   if (!Array.isArray(perms.deny) || perms.deny.some((rule) => typeof rule !== 'string' || !rule.trim())) return fault('permissions.deny contains invalid entry');
   if (AGY_RO_DENY.some((rule) => !perms.deny.includes(rule))) return fault('a required deny rule is missing');
   return { ok: true, exitCode: 0, hookFault: false };

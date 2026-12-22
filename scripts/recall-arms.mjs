@@ -770,6 +770,7 @@ function startArm(arm) {
     else delete env.USERPROFILE;
     if (process.env.HOME) env.HOME = process.env.HOME;
     else delete env.HOME;
+    if (!env.GH_CONFIG_DIR && process.env.APPDATA) env.GH_CONFIG_DIR = path.join(process.env.APPDATA, 'GitHub CLI');
   }
   const childArgs = [arm.script, arm.name, ...(arm.noKit ? ['--no-kit'] : [arm.kit])];
   if (arm.outDir) childArgs.push('--out-dir', arm.outDir);
