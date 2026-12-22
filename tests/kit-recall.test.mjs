@@ -3468,10 +3468,10 @@ test('U10 Intake #156 Option B-Revised: resolveDayCap bounds, fail-closed 1200, 
 
 // ---- Intake #170 (AGY-HEADLESS-RECALL): --sandbox --settings, the read-only settings file, and the Sonnet 5.5 / Hydrogen staple seats ----
 const I170_SETTINGS = path.resolve('scripts', 'agy-ro-settings.json');
-const I170_GOOD = { agentMode: '', permissions: { deny: ['command(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'] } };
+const I170_GOOD = { agentMode: '', permissions: { allow: ['read_file(*)'], deny: ['command(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'] } };
 
-// why: guards rule:security-standards - catches the shipped read-only settings file drifting from the proven contract (empty agentMode, the five deny rules, no allow), or growing past 4 KB, non-ASCII or hard-linked
-test('#170: scripts/agy-ro-settings.json is the proven read-only contract: plain file, one link, <= 4096 B, pure ASCII, five deny rules, no allow', () => {
+// why: guards rule:security-standards - catches the shipped read-only settings file drifting from the proven contract (empty agentMode, read_file(*) allow only, the five deny rules), or growing past 4 KB, non-ASCII or hard-linked
+test('#170: scripts/agy-ro-settings.json is the proven read-only contract: plain file, one link, <= 4096 B, pure ASCII, read_file(*) allow only, five deny rules', () => {
   assert.ok(fs.existsSync(I170_SETTINGS), 'scripts/agy-ro-settings.json exists');
   const st = fs.lstatSync(I170_SETTINGS);
   assert.equal(st.isFile() && !st.isSymbolicLink(), true);
@@ -3497,7 +3497,8 @@ test('#170: inspectAgyRoSettings passes the contract and fails closed (hookFault
     missing: path.join(dir, 'no-such.json'),
     notJson: put(null, '{not json'),
     notObject: put(null, '[]'),
-    allow: put({ ...I170_GOOD, permissions: { ...I170_GOOD.permissions, allow: ['read_file(*)'] } }),
+    allow: put({ ...I170_GOOD, permissions: { ...I170_GOOD.permissions, allow: ['write_file(*)'] } }),
+    allowCmd: put({ ...I170_GOOD, permissions: { ...I170_GOOD.permissions, allow: ['read_file(*)', 'command(*)'] } }),
     mode: put({ ...I170_GOOD, agentMode: 'auto' }),
     noMcpDeny: put({ ...I170_GOOD, permissions: { deny: I170_GOOD.permissions.deny.filter((d) => d !== 'mcp(*)') } }),
     skip: put({ ...I170_GOOD, note: '--dangerously-skip-permissions' }),
