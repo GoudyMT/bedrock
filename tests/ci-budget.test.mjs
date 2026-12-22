@@ -356,6 +356,7 @@ test('U3a ci-budget adds 90s/75s test timing envelope preserving --jobs --self a
 });
 
 // why: catches K401 predicted-time 70s map gate failing to block over-budget maps or failing on report-only --wall 90
+// why: guards rule:ci-gate (K401 70s deterministic map-based predicted gate while --wall 90 stays report-only)
 test('K401 --map enforces 70s deterministic predicted gate while --wall 90 stays report-only', () => {
 	const runWithMap = (mapRaw, extraArgs = [], timings) => {
 		const dir = repo();
@@ -385,7 +386,7 @@ test('K401 --map enforces 70s deterministic predicted gate while --wall 90 stays
 	);
 	assert.equal(ok.status, 0, `${ok.stdout}${ok.stderr}`);
 	assert.match(ok.stdout, /predicted: 70 s \(gate 70 s\)/);
-	assert.match(ok.stdout, /TESTS unit-tests \(0\): 95 s of test time, over the 90 s test limit \(report only\)/);
+	assert.match(ok.stdout, /TESTS unit-tests \(0\): 95 s of test time, over the 90 s test limit \(report only\)/); // pin: 1
 	assert.deepEqual(jsonOf(ok).predicted, { s: 70, limit: 70, over: false });
 
 	// Realistic multi-file map: 24 tests summing to 480s serial; LPT-packed across 8 shards -> 60s max shard (PASS).
@@ -431,9 +432,10 @@ test('K401 --map enforces 70s deterministic predicted gate while --wall 90 stays
 });
 
 // why: catches regressions to ci.yml Ready cancel guard, parallel minimal-code, or 4-shard Windows --plan
+// why: guards rule:ci-gate (ci.yml Ready cancel guard, parallel minimal-code, 4-shard Windows --plan, and --shards map_args)
 test('ci.yml enforces Ready cancel guard, parallel minimal-code, and 4-shard Windows --plan', () => {
 	const yml = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8');
-	assert.match(yml, /cancel-in-progress:\s*\$\{\{\s*github\.event_name != 'pull_request' \|\| \(github\.event\.action != 'ready_for_review' && !github\.event\.pull_request\.draft\)\s*\}\}/);
+	assert.match(yml, /cancel-in-progress:\s*\$\{\{\s*github\.event_name != 'pull_request' \|\| \(github\.event\.action != 'ready_for_review' && !github\.event\.pull_request\.draft\)\s*\}\}/); // pin: 1
 
 	const minPart = (yml.split(/^  minimal-code:$/m)[1] || '').split(/^  [A-Za-z0-9_-]+:$/m)[0];
 	assert.ok(minPart.length > 0, 'missing minimal-code job');
@@ -446,6 +448,6 @@ test('ci.yml enforces Ready cancel guard, parallel minimal-code, and 4-shard Win
 
 	const kitPart = (yml.split(/^  kit-tests:$/m)[1] || '').split(/^  [A-Za-z0-9_-]+:$/m)[0];
 	assert.match(kitPart, /name: Coverage map for the time budget/);
-	assert.match(kitPart, /map_args=\(--map tests\/\.map\.json --wall 90\)/);
+	assert.match(kitPart, /map_args=\(--map tests\/\.map\.json --shards "\$shards" --wall 90\)/); // pin: 1
 	assert.match(kitPart, /"\$\{map_args\[@\]\}" "\$\{history\[@\]\}"/);
 });

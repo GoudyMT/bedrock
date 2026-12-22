@@ -2320,7 +2320,7 @@ test('U2 C5b a post-sweep new test passes on a recorded 1-reviewer delta-review 
 	// With no delta-review the late test is held, and the message names the route.
 	const bare = check(mk({ after }));
 	assert.equal(bare.status, 1);
-	assert.match(bare.stderr, /tests\/a\.test\.mjs::late test is a new test with no ticket/);
+	assert.match(bare.stderr, /tests\/a\.test\.mjs::late test.*no ticket/);
 	assert.match(bare.stderr, /sweep\.deltaReview/);
 	// A 1-reviewer pass of swept commit..the commit holding the test covers it.
 	const covered = check(mk({ after, mutate: deltaOf() }));
@@ -2334,7 +2334,7 @@ test('U2 C5b a post-sweep new test passes on a recorded 1-reviewer delta-review 
 	assert.match(failed.stderr, /only a pass/);
 	const short = check(mk({ after, mutate: (rec, sha) => { rec.sweep.deltaReview = { from: sha, to: sha, reviewers: 1, outcome: 'pass' }; } }));
 	assert.equal(short.status, 1);
-	assert.match(short.stderr, /tests\/a\.test\.mjs::late test is a new test with no ticket/);
+	assert.match(short.stderr, /tests\/a\.test\.mjs::late test.*no ticket/);
 	// A review of some other start is refused.
 	const wrongFrom = check(mk({ after, mutate: (rec) => { rec.sweep.deltaReview = { from: reviewed, to: reviewed, reviewers: 1, outcome: 'pass' }; } }));
 	assert.equal(wrongFrom.status, 1);

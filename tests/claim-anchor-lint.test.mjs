@@ -17,7 +17,7 @@ const DOC = {
 	seatLicences: [{ provider: 'xai', model: 'grok-4.7' }],
 };
 
-// why: catches the claim reader missing a claim, or reading one a line does not make
+// why: guards rule:instruments-and-evals - catches the claim reader missing a claim, or reading one a line does not make
 test('parseClaims reads each "<model> scored W/B at k=K" claim with its line number', () => {
 	const claims = parseClaims('intro\nclaude-opus-5-5 scored 29/17 at k=3 and gemini-4-neon scored 28/16 at k=4\nno claim here\n');
 	assert.deepEqual(claims, [
@@ -27,7 +27,7 @@ test('parseClaims reads each "<model> scored W/B at k=K" claim with its line num
 	assert.deepEqual(parseClaims('scored 29/17 at k=3 with no model'), []);
 });
 
-// why: catches a claim passing with no anchor, a claim above its anchor, or a seat licence counting as an anchor
+// why: guards rule:instruments-and-evals - catches a claim passing with no anchor, a claim above its anchor, or a seat licence counting as an anchor
 test('lint holds a claim to anchors[]: anchored passes, above the anchor or without one fails, a licence is no anchor', () => {
 	assert.deepEqual(lint('claude-opus-5-5 scored 29/17 at k=3', DOC), []);
 	assert.deepEqual(lint('claude-opus-5-5 scored 20/10 at k=3', DOC), [], 'below the anchor is fine');
@@ -44,7 +44,7 @@ test('lint holds a claim to anchors[]: anchored passes, above the anchor or with
 	assert.match(lint('x', { seatLicences: DOC.seatLicences })[0], /no anchors list/);
 });
 
-// why: catches the CLI exiting 0 on a bad claim, or reading the real anchors file when told another
+// why: guards rule:instruments-and-evals - catches the CLI exiting 0 on a bad claim, or reading the real anchors file when told another
 test('the CLI exits 1 on an unanchored claim, 0 on a clean file, 2 on bad usage, and takes --anchors', () => {
 	const dir = kitTemp.makeTemp('claim-lint-');
 	const anchors = path.join(dir, 'anchors.json');
@@ -62,7 +62,7 @@ test('the CLI exits 1 on an unanchored claim, 0 on a clean file, 2 on bad usage,
 	assert.equal(run(good, '--anchors', path.join(dir, 'missing.json')).status, 2);
 });
 
-// why: catches the script growing a non-ASCII character or an outside import (pure Node ESM, 0 dependencies)
+// why: guards rule:instruments-and-evals - catches the script growing a non-ASCII character or an outside import (pure Node ESM, 0 dependencies)
 test('the lint script is pure ASCII and imports only node: modules', () => {
 	const text = fs.readFileSync(LINT, 'utf8');
 	assert.ok(!/[^\x00-\x7f]/.test(text), 'no non-ASCII character');

@@ -1076,11 +1076,12 @@ test('U5 buildSessionStartLine is pure (provider, opts) with non-~ parity and 0 
 	// #184 2 Hook Mirrors + #187 G2a Read Order swap + <= 22,000 B CRLF budget in rebuilt project/AGENTS.md.
 	const head = fs.readFileSync(path.resolve('rules/_parts/agents-head.md'), 'utf8');
 	const agents = fs.readFileSync(path.resolve('project/AGENTS.md'), 'utf8');
+	// pin: 4 (owner-locked #184 Hook Mirrors and #187 G2a Read Order contract in AGENTS.md)
 	for (const [label, text] of [['agents-head.md', head], ['project/AGENTS.md', agents]]) {
-		assert.match(text, /## Read Order \(Design and Implementation Work\)\r?\n\r?\n1\. `node \.claude\/resume-packet\.mjs check`/, `${label}: #187 G2a Read Order #1 must be resume-packet check`);
-		assert.match(text, /\r?\n2\. This file, then the module the moment needs/, `${label}: #187 G2a Read Order #2 must be rule module`);
-		assert.match(text, /- \*\*Findings:\*\* a high or critical never carries \(`state\.mjs add carry` refuses it\): fix it first or ask the owner by pop-up\./, `${label}: #184 Findings mirror missing`);
-		assert.match(text, /- \*\*Merge gate:\*\* `node <Claude folder>\/kit-tools\/merge-gate\.mjs check <n>`; run the asked command first, never probe `\.git\/HEAD`, end each turn with text\./, `${label}: #184 Merge gate mirror missing`);
+		assert.match(text, /## Read Order \(Design and Implementation Work\)\r?\n\r?\n1\. `node \.claude\/resume-packet\.mjs check`/, `${label}: #187 G2a Read Order #1 must be resume-packet check`); // pin: 4
+		assert.match(text, /\r?\n2\. This file, then the module the moment needs/, `${label}: #187 G2a Read Order #2 must be rule module`); // pin: 4
+		assert.match(text, /- \*\*Findings:\*\* a high or critical never carries \(`state\.mjs add carry` refuses it\): fix it first or ask the owner by pop-up\./, `${label}: #184 Findings mirror missing`); // pin: 4
+		assert.match(text, /- \*\*Merge gate:\*\* `node <Claude folder>\/kit-tools\/merge-gate\.mjs check <n>`; run the asked command first, never probe `\.git\/HEAD`, end each turn with text\./, `${label}: #184 Merge gate mirror missing`); // pin: 4
 	}
 	const crlfBytes = Buffer.byteLength(agents.replace(/\r?\n/g, '\r\n'), 'utf8');
 	assert.ok(crlfBytes <= 22000, `project/AGENTS.md CRLF bytes ${crlfBytes} exceeds 22,000 B budget`);

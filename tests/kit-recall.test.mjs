@@ -3795,6 +3795,7 @@ test('#184/#189: scrubRecallEnv drops foreign keys and both gh folder names, kee
 // why: guards rule:security-standards - catches Intake #184 NG-C: the gh spawn missing the host's gh folder (a red CI check) or any other spawn holding it
 test('#184: ghSpawnEnv gives GH_CONFIG_DIR to the gh spawn alone, from KIT_GH_CONFIG_DIR', async () => {
   const r = await import('../scripts/recall.mjs');
+  assert.equal(typeof r.ghSpawnEnv, 'function', 'recall.mjs must export ghSpawnEnv');
   const env = { PATH: 'p', KIT_GH_CONFIG_DIR: ' X:/gh-cfg/GitHub CLI ' };
   const out = r.ghSpawnEnv(env);
   assert.equal(out.GH_CONFIG_DIR, 'X:/gh-cfg/GitHub CLI');
@@ -3850,6 +3851,7 @@ test('#186 C3b: the burn cap is 400 per (head, seat) and 1200 per head over seat
 // why: guards rule:instruments-and-evals - catches Intake #185 soak drift: a parity row over 400 B, non-ASCII, in a linked or hard-linked file, or one that does not hash to its own body
 test('#185: emitAgyShellParityRow writes one pure-ASCII row of 400 B or less into a single-link file with its own hash', async () => {
   const r = await import('../scripts/recall.mjs');
+  assert.equal(typeof r.emitAgyShellParityRow, 'function', 'recall.mjs must export emitAgyShellParityRow');
   const common = makeTemp('i185-parity-');
   const head = 'c'.repeat(40);
   const res = r.emitAgyShellParityRow({ commonDir: common, headSha: head, provider: 'google', scenario: '17-merge-gate', noKit: false, pass: true, bytes: 185, at: '2026-12-22T00:00:00.000Z' });
@@ -3892,6 +3894,7 @@ test('#184/#185/#186: seatLicences stay as released, no score is invented for th
   assert.equal(doc.anchors.length, 4, 'no anchor was added without live k=3 runs');
   assert.equal(doc.anchors.some((a) => /haiku/.test(a.model)), false);
   const haiku = doc.pendingCalibration.find((p) => p.model === 'claude-haiku-5-5');
+  assert.ok(haiku && typeof haiku === 'object', 'gate-anchors.json pendingCalibration must include claude-haiku-5-5');
   assert.equal(haiku.status, 'awaiting-live-k3-runs');
   for (const k of ['releaseMedian', 'behaviourReleaseMedian', 'controlRate', 'plantedCatch', 'seatHash', 'evidence', 'k', 'v241Measured']) assert.equal(Object.hasOwn(haiku, k), false, `no invented ${k}`);
   const cfg = JSON.parse(fs.readFileSync('kit.config.json', 'utf8'));

@@ -240,7 +240,7 @@ test('K356: map-merge --out writes the merged CI parts to the named file, which 
 	assert.equal(Object.keys(JSON.parse(fs.readFileSync(whole, 'utf8')).tests).length, 2);
 });
 
-// why: catches ci-size.mjs losing why-rule.cjs tests() import or ci.yml omitting whole directories from the base tar
+// why: guards rule:ci-gate - catches ci-size.mjs losing why-rule.cjs tests() import or ci.yml omitting whole directories from the base tar
 test('ci-size reads tests() from why-rule.cjs directly and ci.yml tars whole base directories', () => {
 	const src = fs.readFileSync(SCRIPT, 'utf8');
 	assert.match(src, /why-rule\.cjs/);
@@ -262,5 +262,5 @@ test('ci-size reads tests() from why-rule.cjs directly and ci.yml tars whole bas
 
 	// Verify ci.yml archives whole directories for the sizing base unpack.
 	const yml = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8');
-	assert.match(yml, /git archive "\$BASE_SHA" scripts project\/\.claude user\/kit-hooks user\/kit-tools/);
+	assert.match(yml, /git archive "\$BASE_SHA" scripts project\/\.claude user\/kit-hooks user\/kit-tools/); // pin: 1
 });
