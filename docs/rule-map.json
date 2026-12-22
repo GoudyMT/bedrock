@@ -684,6 +684,7 @@
     "user/skills/pre-pr-sweep/approve.mjs"
    ],
    "tests": [
+    "tests/build-record.test.mjs",
     "tests/ci-measure.test.mjs",
     "tests/ci-parity-real-tree.test.mjs",
     "tests/ci-workflows.test.mjs",
@@ -698,6 +699,7 @@
     "tests/kit-rules.test.mjs",
     "tests/map-merge-parity.test.mjs",
     "tests/memory-bridge.test.mjs",
+    "tests/merge-gate.test.mjs",
     "tests/mine-rules.test.mjs",
     "tests/model-override.test.mjs",
     "tests/model-table-enforcers.test.mjs",
@@ -737,6 +739,7 @@
     "tests/kit-recall.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/pre-grade.test.mjs",
+    "tests/recall-behave.test.mjs",
     "tests/test-contract.test.mjs",
     "tests/test-integrity.test.mjs",
     "tests/test-lock.test.mjs",
