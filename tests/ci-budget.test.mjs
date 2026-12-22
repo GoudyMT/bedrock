@@ -448,7 +448,7 @@ test('ci.yml enforces Ready cancel guard, parallel minimal-code, and 4-shard Win
 
 	const kitPart = (yml.split(/^  kit-tests:$/m)[1] || '').split(/^  [A-Za-z0-9_-]+:$/m)[0];
 	assert.match(kitPart, /name: Coverage map for the time budget/);
-	assert.match(kitPart, /map_args=\(--map tests\/\.map\.json --shards "\$shards" --wall 90\)/); // pin: 1
+	assert.match(kitPart, /map_args=\(--map tests\/\.map\.json --shards "\$shards" --wall 90 --predicted 180\)/); // pin: 1
 	assert.match(kitPart, /"\$\{map_args\[@\]\}" "\$\{history\[@\]\}"/);
 
 	const tcJob = (yml.split(/^  test-check:$/m)[1] || '').split(/^  [A-Za-z0-9_-]+:$/m)[0];
