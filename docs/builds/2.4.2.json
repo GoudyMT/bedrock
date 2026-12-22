@@ -35,8 +35,8 @@
         "what": "Syncs build-record heads, caps ready pushes at 2, adds 1-reviewer delta-review for post-sweep tests, lints recall score claims, and verifies releases via HMAC-signed rows bound to green CI runs.",
         "why": "Local checks could drift from CI, post-ready pushes lacked a cap, and release install verification relied on manual local proofs rather than a signed CI-bound record.",
         "before": "Ready PRs had no push cap, post-sweep test edits lacked a delta-review path, and release-check rows were unsigned without a clean tag-install CI workflow.",
-        "after": "Pre-push parity catches drift early, ready PRs stay within 2 pushes, and every release tag proves a clean isolated install bound to a green CI run.",
-        "impact": "Eliminates late-stage release rework and guarantees every tagged release installs cleanly outside the author machine.",
+        "after": "Pre-push parity catches drift early, ready PRs stay within 2 pushes, and the Linux release-tag-install workflow plus HMAC release-check verification are unit-tested and ready for their first live tag run.",
+        "impact": "Cuts late-stage release rework and prepares isolated Linux tag-install verification outside the author machine (awaiting its first live v2.4.2 tag run).",
         "itemIds": [
           "signed-tag-install-and-push-drift"
         ]
@@ -184,7 +184,7 @@
     },
     {
       "decision": "Bind v2.4.2+ release-check rows to HMAC keys in kit-guard and green release-tag-install.yml runs",
-      "why": "Guarantees every release tag installs cleanly in an isolated folder outside the author machine with tamper-evident proof."
+      "why": "Adds unit-tested, tamper-evident Linux tag-install verification in an isolated folder outside the author machine, awaiting its first live v2.4.2 tag run."
     }
   ],
   "verification": [
