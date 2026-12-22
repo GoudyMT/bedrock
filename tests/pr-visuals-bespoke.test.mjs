@@ -314,8 +314,8 @@ const TWINS = [
 	['user/skills/release-notes/SKILL.md', 'project/.agents/skills/release-notes/SKILL.md', 'Flowers First'],
 	['user/skills/release-notes/audit.mjs', 'project/.agents/skills/release-notes/audit.mjs', 'FLOWERS_FIRST_GATE_MODE'],
 ];
+// why: guards rule:post-merge-check (each Owner-terminal twin stays byte-identical with its user copy)
 for (const [user, proj, marker] of TWINS) {
-	// why: guards rule:post-merge-check (each Owner-terminal twin stays byte-identical with its user copy)
 	test(`twin parity: ${proj} matches ${user}`, () => {
 		const projText = read(proj);
 		const userText = read(user);

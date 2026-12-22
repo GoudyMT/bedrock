@@ -792,8 +792,8 @@ const U9_TWINS = [
 	['user/kit-tools/audits/pr-body-audit-lean.mjs', 'project/.claude/pr-body-audit-lean.mjs', 'trimTail('],
 	['user/skills/pr-body/SKILL.md', 'project/.agents/skills/pr-body/SKILL.md', 'Flowers First'],
 ];
+// why: guards rule:post-merge-check (Owner-TTY twin matches its user twin byte-for-byte)
 for (const [userPath, projPath, marker] of U9_TWINS) {
-	// why: guards rule:post-merge-check (Owner-TTY twin matches its user twin byte-for-byte)
 	test(`twin parity: ${projPath} matches ${userPath}`, () => {
 		const proj = fs.readFileSync(path.resolve(projPath), 'utf8');
 		const user = fs.readFileSync(path.resolve(userPath), 'utf8');

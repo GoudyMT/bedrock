@@ -70,6 +70,7 @@ function runCli(args, cwd = SRC) {
 	});
 }
 
+// why: catches broken call-graph binding resolution, shadowing, constant folding, re-exports, or dynamic load edges in code-map
 test('U1 B1: O(n) binding-resolved call graph, shadowing, constant-path folding, re-exports, dynamic loads', async () => {
 	const mod = await load();
 	const dir = makeTmpDir('b1');
@@ -153,6 +154,7 @@ test('U1 B1: O(n) binding-resolved call graph, shadowing, constant-path folding,
 	assert.ok(spreadInfo.resolvedExports.has('alpha') && spreadInfo.resolvedExports.has('gamma'));
 });
 
+// why: catches inaccurate line numbers on CommonJS object member call edges in code-map
 test('U1 Neon R3: line-indexed cjsObject edges record exact line numbers per member call', async () => {
 	const mod = await load();
 	const dir = makeTmpDir('cjsobj');
@@ -185,6 +187,7 @@ test('U1 Neon R3: line-indexed cjsObject edges record exact line numbers per mem
 	assert.deepEqual(barLines, [6], 'cjsObject bar edge must be at line 6');
 });
 
+// why: catches quadratic or exponential ReDoS stalls in the code-map lexer on hostile inputs
 test('U1 B1 ReDoS: O(n) lexer handles hostile 50 KB inputs quickly', async () => {
 	const mod = await load();
 	const hostile = [
@@ -197,6 +200,7 @@ test('U1 B1 ReDoS: O(n) lexer handles hostile 50 KB inputs quickly', async () =>
 	assert.ok(tokens.length > 0 && tokens.length <= hostile.length, `expected linear token count, got ${tokens.length}`);
 });
 
+// why: catches clean-HEAD cache misses, dirty overlay drift, tampered cache acceptance, or junction traversal in code-map
 test('U1 B2: git-blob-SHA clean-HEAD cache, warm reuse, dirty overlay, tamper refusal, junction refusal', async () => {
 	const mod = await load();
 	const dir = makeTmpDir('b2');
@@ -253,6 +257,7 @@ test('U1 B2: git-blob-SHA clean-HEAD cache, warm reuse, dirty overlay, tamper re
 	assert.equal(fs.readdirSync(outsideDir).length, 0, 'must never write through symlink/junction cache dir');
 });
 
+// why: catches crashes or OOM when code-map encounters >512 KB source files or HEAD blobs
 test('U1 Neon R3: >512 KB file and HEAD blob fallback skips cleanly without crashing', async () => {
 	const mod = await load();
 	const dir = makeTmpDir('bigblob');
@@ -275,6 +280,7 @@ test('U1 Neon R3: >512 KB file and HEAD blob fallback skips cleanly without cras
 	assert.ok(map2.files['src/huge.mjs'], 'dirty small version of huge.mjs should be overlaid in memory');
 });
 
+// why: catches spawn-only or import-linked test suites being missed by the K150 advisory ranker
 test('U1 B3: spawn-aware K150 advisory test ranker discovers import and spawn-only tests', async () => {
 	const mod = await load();
 	const dir = makeTmpDir('b3');
@@ -312,6 +318,7 @@ test('U1 B3: spawn-aware K150 advisory test ranker discovers import and spawn-on
 	assert.equal(libTests.tests[1].file, 'tests/lib-light.test.mjs');
 });
 
+// why: catches focus capsules exceeding the 1,036-byte pure-ASCII budget or dropping truncation markers
 test('U1 B4: focus capsule strictly <= 1,036 B pure ASCII with +N more truncation', async () => {
 	const mod = await load();
 	const dir = makeTmpDir('b4');
@@ -332,6 +339,7 @@ test('U1 B4: focus capsule strictly <= 1,036 B pure ASCII with +N more truncatio
 	assert.ok(/^[\x20-\x7e\n]+$/.test(res.capsule), 'capsule must be pure ASCII');
 });
 
+// why: catches path traversal, NUL/backslash injection, secret-file reads, or ambiguous lookup bugs in safeStat
 test('U1 Neon R3 hardening: safeStat rejects \\\\, \\0, traversal, SECRET_PATH; AMBIGUOUS and NOT FOUND', async () => {
 	const mod = await load();
 	const dir = makeTmpDir('hardening');
@@ -389,6 +397,7 @@ test('U1 Neon R3 hardening: safeStat rejects \\\\, \\0, traversal, SECRET_PATH; 
 	assert.equal(sp.code, 'SECRET_PATH');
 });
 
+// why: catches POSIX file symlinks escaping repo containment in code-map safeStat
 test('U1 Neon R3 hardening: Linux/POSIX file symlink rejected by safeStat', { needs: 'posix' }, async () => {
 	const mod = await load();
 	const dir = makeTmpDir('posix-sym');
@@ -404,6 +413,7 @@ test('U1 Neon R3 hardening: Linux/POSIX file symlink rejected by safeStat', { ne
 	assert.equal(map.files['link.mjs'], undefined);
 });
 
+// why: catches directory symlinks or Windows junctions escaping repo containment in code-map safeStat
 test('U1 Neon R3 hardening: directory symlink/junction in repo rejected by safeStat', { windows: 'also' }, async () => {
 	const mod = await load();
 	const dir = makeTmpDir('dir-sym');
@@ -416,6 +426,7 @@ test('U1 Neon R3 hardening: directory symlink/junction in repo rejected by safeS
 	assert.equal(res.code, 'SYMLINK');
 });
 
+// why: catches broken CLI subcommands or ignored codeMap.mode off setting in code-map
 test('U1 Neon R3 CLI: focus|callers|impact|tests|overview and codeMap.mode: "off"', async () => {
 	await load();
 	const dir = makeTmpDir('cli');
@@ -480,6 +491,7 @@ test('U1 Neon R3 CLI: focus|callers|impact|tests|overview and codeMap.mode: "off
 	assert.equal(offJson.disabled, true);
 });
 
+// why: catches Windows NTFS ADS colon paths and trailing dot/space SECRET_FILE bypasses in code-map safeStat
 test('Sweep L1 R1-F4: safeStat rejects colons (NTFS ADS) and trailing dot/space SECRET_FILE variants', async () => {
 	const mod = await load();
 	const dir = makeTmpDir('r1f4');
@@ -501,6 +513,7 @@ test('Sweep L1 R1-F4: safeStat rejects colons (NTFS ADS) and trailing dot/space 
 	}
 });
 
+// why: catches symlink/junction commonDir ancestors and hard-linked cache pack paths in code-map
 test('Sweep L1 R1-F5: symlink/junction ancestor of commonDir and hard-linked packPath are refused', async () => {
 	const mod = await load();
 	const dir = makeTmpDir('r1f5');
@@ -530,6 +543,7 @@ test('Sweep L1 R1-F5: symlink/junction ancestor of commonDir and hard-linked pac
 	assert.equal(fs.existsSync(path.join(absCommon, 'kit-code-map')), false, 'must not create cache dir through symlinked ancestor');
 });
 
+// why: catches staged renames or staged new files missing from the live code-map overlay
 test('Sweep L1 R6-F1: staged rename (git mv) and staged new file (git add) are reflected in live map', async () => {
 	const mod = await load();
 	const dir = makeTmpDir('r6f1');
@@ -555,6 +569,7 @@ test('Sweep L1 R6-F1: staged rename (git mv) and staged new file (git add) are r
 	assert.ok(callers.callers.some((c) => c.file === 'src/added.mjs' && c.line === 2), 'staged new file must resolve callers to renamed file');
 });
 
+// why: catches codeMap.mode off at repo root being bypassed when invoked from a subdirectory
 test('Sweep L1 R6-F2: codeMap.mode: "off" at repo root disables buildCodeMap from subdirectory', async () => {
 	const mod = await load();
 	const dir = makeTmpDir('r6f2');
@@ -567,6 +582,7 @@ test('Sweep L1 R6-F2: codeMap.mode: "off" at repo root disables buildCodeMap fro
 	assert.equal(res.disabled, true);
 });
 
+// why: catches Windows CRLF working-tree files thrashing the clean-HEAD blob-SHA cache in code-map
 test('Sweep L1 R6-F3: clean HEAD files with CRLF on disk do not thrash cache', async () => {
 	const mod = await load();
 	const dir = makeTmpDir('r6f3');
@@ -585,6 +601,7 @@ test('Sweep L1 R6-F3: clean HEAD files with CRLF on disk do not thrash cache', a
 	assert.equal(warm.cache.parsedCount, 0, 'CRLF clean file must not cause cache thrash');
 });
 
+// why: catches CRLF backslash line continuations corrupting string or template tokenization in code-map
 test('Sweep L1 R6-F4: tokenize handles \\\\\\r\\n line continuation in strings and templates', async () => {
 	const mod = await load();
 	const src = [
@@ -599,6 +616,7 @@ test('Sweep L1 R6-F4: tokenize handles \\\\\\r\\n line continuation in strings a
 	assert.ok(fnTok && fnTok.line === 5, `expected function after on line 5, got ${JSON.stringify(fnTok)}`);
 });
 
+// why: catches named ESM import statements recording false ref callers on the import line in code-map
 test('Sweep L1 R6-F5: named ESM import does not record a false ref caller on the import line', async () => {
 	const mod = await load();
 	const dir = makeTmpDir('r6f5');

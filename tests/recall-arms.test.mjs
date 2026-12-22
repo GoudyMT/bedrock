@@ -1094,15 +1094,16 @@ test('U5 #166 formatAgyLoginHint drops PowerShell fallback and session/slot fold
 test('V241-PATCH R2-F6: recallArmEnvForProvider redirects XDG_*/APPDATA inside configDir and scrubs HOMEDRIVE/HOMEPATH for Google', async () => {
 	const m = await import(new URL('../scripts/recall-arms.mjs', import.meta.url).href);
 	const cfgDir = kitTemp.makeTemp('r2f6-google-cfg-');
+	const hostHome = kitTemp.makeTemp('r2f6-host-home-');
 	const hostEnv = {
-		USERPROFILE: 'C:\\Users\\real',
-		HOME: 'C:\\Users\\real',
+		USERPROFILE: hostHome,
+		HOME: hostHome,
 		HOMEDRIVE: 'C:',
-		homepath: '\\Users\\real',
-		XDG_CONFIG_HOME: '/host/.config',
-		XDG_DATA_HOME: '/host/.local/share',
-		XDG_CACHE_HOME: '/host/.cache',
-		APPDATA: 'C:\\Users\\real\\AppData\\Roaming',
+		homepath: path.join('host-home', 'profile'),
+		XDG_CONFIG_HOME: path.join(hostHome, '.config'),
+		XDG_DATA_HOME: path.join(hostHome, '.local', 'share'),
+		XDG_CACHE_HOME: path.join(hostHome, '.cache'),
+		APPDATA: path.join(hostHome, 'AppData', 'Roaming'),
 	};
 	const iso = m.recallArmEnvForProvider('google', hostEnv, { configDir: cfgDir });
 	assert.equal(iso.env.USERPROFILE, cfgDir);

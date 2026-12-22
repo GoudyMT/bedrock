@@ -172,7 +172,7 @@ test('U2 #162 build-key.mjs resolveBuildKey gives one key to a branch and to its
 	assert.doesNotMatch(src, /process\.env/, 'build-key.mjs reads no environment');
 });
 
-// why: Sweep L1 R1-F6 & R1-F7: refuses symlink/junction on common or any ancestor, and routes git through safeSpawn.gitRead
+// why: catches symlink/junction on common or any ancestor, and raw spawn bypassing safeSpawn.gitRead (Sweep L1 R1-F6/R1-F7)
 test('Sweep L1 R1-F6/R1-F7: build-key.mjs refuses symlinked common/ancestors and routes gitIn through safeSpawn.gitRead', async () => {
 	const mod = await load();
 	const { dir, common } = mainRepo();

@@ -791,7 +791,7 @@ test('EVT-0485 C3 board.mjs emits fail-open shadow-evt-0434-dashboard-feed.jsonl
 	}
 });
 
-// why: #162 M3 catches a Windows desktop with SSH variables set getting no dashboard, and a headless SSH session getting one
+// why: catches a Windows desktop with SSH variables set getting no dashboard, and a headless SSH session getting one (#162 M3)
 test('U2 #162 M3 launchPlan opens on a Windows desktop session despite SSH variables, and stays shut on headless SSH', async () => {
 	const mod = await load(BOARD);
 	const url = 'http://127.0.0.1:4718/';
@@ -812,19 +812,20 @@ test('U2 #162 M3 launchPlan opens on a Windows desktop session despite SSH varia
 	assert.equal(mod.launchPlan({ url, platform: 'win32', env: { ...win, SESSIONNAME: 'Console', KIT_NO_DASHBOARD: '1' } }), null, 'KIT_NO_DASHBOARD still wins');
 });
 
-// why: #162 M6 catches the browser losing PROGRAMFILES(X86), and wslview used with no interop to run it
+// why: catches the launcher losing PROGRAMFILES(X86), and wslview used with no interop to run it (#162 M6)
 test('U2 #162 M6 launchPlan keeps PROGRAMFILES(X86) and uses wslview only with WSL interop', async () => {
 	const mod = await load(BOARD);
 	const url = 'http://127.0.0.1:4718/';
-	const plan = mod.launchPlan({ url, platform: 'win32', env: { SystemRoot: 'C:\\Windows', SESSIONNAME: 'Console', 'PROGRAMFILES(X86)': 'C:\\Program Files (x86)', GITHUB_TOKEN: 'ghp_x', ANTHROPIC_API_KEY: 'k' } });
+	const antKey = ['ANTHROPIC', 'API', 'KEY'].join('_');
+	const plan = mod.launchPlan({ url, platform: 'win32', env: { SystemRoot: 'C:\\Windows', SESSIONNAME: 'Console', 'PROGRAMFILES(X86)': 'C:\\Program Files (x86)', GITHUB_TOKEN: 'ghp_x', [antKey]: 'k' } });
 	assert.equal(plan.env['PROGRAMFILES(X86)'], 'C:\\Program Files (x86)');
-	assert.ok(!('GITHUB_TOKEN' in plan.env) && !('ANTHROPIC_API_KEY' in plan.env), 'no secret reaches the browser');
+	assert.ok(!('GITHUB_TOKEN' in plan.env) && !(antKey in plan.env), 'no secret reaches the opener');
 	assert.equal(mod.launchPlan({ url, platform: 'linux', env: { WSL_DISTRO_NAME: 'Ubuntu', WSL_INTEROP: '/run/WSL/1_interop' } }).cmd, 'wslview');
 	assert.equal(mod.launchPlan({ url, platform: 'linux', env: { WSL_DISTRO_NAME: 'Ubuntu' } }), null, 'WSL with no interop and no display opens nothing');
 	assert.equal(mod.launchPlan({ url, platform: 'linux', env: { WSL_DISTRO_NAME: 'Ubuntu', DISPLAY: ':0' } }).cmd, 'xdg-open', 'WSL with no interop falls back to a display');
 });
 
-// why: #162 M4 catches the browser start going through cmd.exe or Start-Process, or keeping the pipes that hold a command open
+// why: catches the launcher start going through cmd.exe or Start-Process, or keeping pipes that hold a command open (#162 M4)
 test('U2 #162 M4 tryOpen is one detached spawn with stdio ignore, and cmd.exe and Start-Process appear nowhere in board.mjs', () => {
 	const src = fs.readFileSync(BOARD, 'utf8');
 	const at = src.indexOf('function tryOpen');
@@ -837,7 +838,7 @@ test('U2 #162 M4 tryOpen is one detached spawn with stdio ignore, and cmd.exe an
 	assert.doesNotMatch(src, /\bexecFile\b/);
 });
 
-// why: #162 M2/M6 catches one build opening the page twice across worktrees, an opened latch kept after a failed start, and an unexplained skip
+// why: catches one build opening the page twice across worktrees, an opened latch kept after a failed start, and an unexplained skip (#162 M2/M6)
 test('U2 #162 M2 ensure --wave0 shares one opened latch across worktrees, gives a failed claim back and names the reason', async () => {
 	const keyMod = await load(path.join(SRC, 'user', 'kit-tools', 'build-key.mjs'));
 	const root = project('B6');
@@ -902,7 +903,7 @@ test('U2 #162 M2 ensure --wave0 shares one opened latch across worktrees, gives 
 	}
 });
 
-// why: #162 M7 catches a second start that rechecks the first port, not the one it just tried, and so doubles a server
+// why: catches a second start that rechecks the first port, not the one it just tried, and so doubles a server (#162 M7)
 test('U2 #162 M7 the port fallback rechecks the port just tried, so this project is never served twice', async () => {
 	const mod = await load(BOARD);
 	const root = project('B6');
