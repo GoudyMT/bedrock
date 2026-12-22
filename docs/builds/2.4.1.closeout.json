@@ -1,0 +1,14 @@
+{
+  "version": "2.4.1",
+  "head": "c6475b1eab332edb191179dd62d4a1784b5b37fb",
+  "findings": [
+    { "id": "L1", "severity": "high", "security": true, "owner": false, "text": "Block Windows ADS and symlink bypasses in code-map and build-key, include staged renames, and close kit-launch deleted-path bypasses" },
+    { "id": "L2", "severity": "high", "security": true, "owner": false, "text": "Forward repoRoot to kill checks, resolve linked-worktree commonDir, scan parsed JSON in curator and bridge, and fail closed on L2 oversize" },
+    { "id": "L3", "severity": "high", "security": true, "owner": false, "text": "Force isolated Google file token storage, seed .gemini auth without symlinks, isolate breaker crash pruning, and harden behave sandbox glob checks" },
+    { "id": "L4", "severity": "high", "security": true, "owner": false, "text": "Pin installed claudeHome in recovery-rail, verify receipt base SHAs and TTL in test-scope, fence blind edit-fence targets, and pass KIT_RECORD_ROOT in verify delta parity" },
+    { "id": "L5", "severity": "high", "security": true, "owner": false, "text": "Deduplicate bespoke visuals case-insensitively, strip SVG comments to fixed point, enforce release-notes visual checks, and tighten ASCII and entity checks in PR audits" }
+  ],
+  "tickets": [
+    "L1", "L2", "L3", "L4", "L5"
+  ]
+}
