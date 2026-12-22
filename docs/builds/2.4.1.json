@@ -285,7 +285,7 @@
   "verification": [
     "retest: e857872, retest: 5848532, retest: 757ad87, retest: a36ff35, retest: f3a6a09, retest: a89a1e7",
     "retest: 6b6e3ab, retest: 62d9a15, retest: 3362217, retest: 5e1e079, retest: 3c639ba, retest: 90767aa",
-    "retest: ed35949, retest: 1ef0b60, retest: 547cf4f, retest: 8cce6f9, retest: 6b86476, retest: c955d7b"
+    "retest: ed35949, retest: 1ef0b60, retest: 547cf4f, retest: 8cce6f9, retest: 6b86476, retest: c955d7b, retest: c6475b1"
   ],
   "upgrading": "Run `install user` from the tagged `v2.4.1` release copy first, then `install project` in each project to pick up recovery-rail hooks, code-map, secret-patterns, and updated PR audits.",
   "limits": "NREM Stage 2 consolidation, recovery-rail enforce mode, recall breaker enforce mode, and Flowers-First enforce mode stay in shadow mode with null rollbackLatchPath until soak graduation.",
