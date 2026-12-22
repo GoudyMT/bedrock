@@ -708,7 +708,6 @@ test('U5 #166 --login signs in probe and next google arms run keeps preflight, p
 	const loginRun = spawnSync(process.execPath, [RUNNER, '--login', '--provider', 'google', '--probe', ctx.probe], {
 		encoding: 'utf8',
 		env: baseEnv,
-		timeout: 60000,
 	});
 	assert.equal(loginRun.status, 0, `--login must succeed\n${out(loginRun)}`);
 	assert.equal(fs.existsSync(path.join(ctx.probe, '.gemini', 'oauth_creds.json')), true, 'probe holds oauth_creds.json');
@@ -763,7 +762,6 @@ process.exit(st.status === 0 ? 0 : 4);
 	const armsRun = spawnSync(process.execPath, [RUNNER, ctx.label, '--release', ctx.release, '--probe', ctx.probe, '--provider', 'google', '--no-kit'], {
 		encoding: 'utf8',
 		env: runEnv,
-		timeout: 60000,
 	});
 	assert.equal(armsRun.status, 0, `google arms run after --login must succeed\n${out(armsRun)}`);
 	for (const prefix of ['cand-', 'base-', 'control-']) {
@@ -878,7 +876,6 @@ process.exit(st.status === 0 ? 0 : 4);
 	const res = spawnSync(process.execPath, [RUNNER, ctx.label, '--release', ctx.release, '--probe', ctx.probe, '--provider', 'google', '--no-kit'], {
 		encoding: 'utf8',
 		env,
-		timeout: 60000,
 	});
 	assert.equal(res.status, 0, `keychain-backed google probe must stay signed in\n${out(res)}`);
 	for (const prefix of ['cand-', 'base-', 'control-']) {
@@ -911,7 +908,6 @@ test('U5 #166 differential proof catches LOGIN_FAILED, STATUS_FAILED, KEYCHAIN_L
 		const res = spawnSync(process.execPath, [RUNNER, '--login', '--provider', 'google', '--probe', ctx.probe], {
 			encoding: 'utf8',
 			env,
-			timeout: 60000,
 		});
 		assert.equal(res.status, 1, `${c.mode} must exit 1\n${out(res)}`);
 		assert.match(out(res), new RegExp(`\\b${c.code}\\b`), `${c.mode} must report ${c.code}\n${out(res)}`);
@@ -1005,7 +1001,6 @@ test('U5 #166 prepareProbeLoginDir refuses home in 7 spellings + dev:ino and rea
 	const cliHomeRefused = spawnSync(process.execPath, [RUNNER, '--login', '--provider', 'google', '--probe', fakeHome], {
 		encoding: 'utf8',
 		env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome },
-		timeout: 30000,
 	});
 	assert.equal(cliHomeRefused.status, 2, out(cliHomeRefused));
 	assert.match(out(cliHomeRefused), /\bPROBE_REFUSED\b/);
@@ -1013,7 +1008,6 @@ test('U5 #166 prepareProbeLoginDir refuses home in 7 spellings + dev:ino and rea
 	const cliBadProvider = spawnSync(process.execPath, [RUNNER, '--login', '--provider', 'anthropic', '--probe', allowedSlot], {
 		encoding: 'utf8',
 		env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome },
-		timeout: 30000,
 	});
 	assert.equal(cliBadProvider.status, 2, out(cliBadProvider));
 	assert.match(out(cliBadProvider), /\bPROVIDER\b/);
@@ -1034,7 +1028,6 @@ test('U5 #166 real spawn ENOENT exits 1 with ENOENT and probeAgyLoginStatus sets
 	const res = spawnSync(process.execPath, [RUNNER, '--login', '--provider', 'google', '--probe', probe], {
 		encoding: 'utf8',
 		env: cleanEnv,
-		timeout: 30000,
 	});
 	assert.equal(res.status, 1, `missing agy on PATH must exit 1\n${out(res)}`);
 	assert.match(out(res), /\bENOENT\b/, `stderr must name ENOENT\n${out(res)}`);

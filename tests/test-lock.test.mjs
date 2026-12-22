@@ -1567,7 +1567,7 @@ test('U2 #162 M5 the first lock starts board.mjs ensure --wave0 detached with th
 });
 
 // why: catches a board that cannot start (missing, crashing, silent) failing or slowing the lock
-// planted: {"file":"user/kit-tools/unit-lock.mjs","was":"} catch { /* fail-open: a dashboard that cannot start never touches the lock */ }","to":"} catch (e) { throw e; }"}
+// planted: {"file":"user/kit-tools/unit-lock.mjs","was":"if (!fs.existsSync(board)) return;","to":"if (!fs.existsSync(board)) process.exit(1);"}
 test('U2 #162 M5 the board start is fail-open: a missing or crashing board.mjs leaves the lock clean', () => {
 	const rig = boardRig();
 	const { dir, red } = redRepo();

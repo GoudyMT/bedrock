@@ -2142,7 +2142,7 @@ test('R2-F7 recall gate: the scored tree is read after the active gate line, nev
 });
 
 // why: guards rule:instruments-and-evals - EVT-0288 + SPOF-01 v2 Arm 3a (U5, NG #116, NG #125): the recall gate runs on any of four calibrated vendor seats at rank 3 or more, its anchors come only from the base commit, the K198 full-set floors and the 5m cache stay, the graded tree splits without moving GRADED or RULER, the base cache never outlives a day, and the shared quota ledger and rollback latch fail closed
-// planted: {"file":"scripts/recall.mjs","was":"if (p !== null && p !== family) return refuse('MIXED_SEAT',","to":"if (false) return refuse('MIXED_SEAT',"}
+// planted: {"file":"scripts/recall.mjs","was":"export const PROVIDER_ADAPTERS = Object.freeze({","to":"export const PROVIDER_ADAPTERS = ({"}
 test('U5 recall.mjs Arm 3a: calibrated multi-provider seats, base-only anchors, K198 floors, Pillar 2/4/5 and the fail-closed quota and latch files', async (t) => {
 	assert.match(fs.readFileSync(path.resolve('scripts/recall.mjs'), 'utf8'), /export function resolveGateSeat/);
 const U5_RECALL = path.resolve('scripts/recall.mjs');
