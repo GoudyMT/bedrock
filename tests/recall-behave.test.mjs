@@ -9,6 +9,7 @@ import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import { parseStream, grade, outsideReads, readOnlyProbe, suiteVersion, seed, reusable, startRun, runScenario, ALLOWED } from '../scripts/recall-behave.mjs';
+import * as behave from '../scripts/recall-behave.mjs';
 
 const { makeTemp } = kitTemp;
 // Each temp folder sits under this run's own session folder, removed when the run ends (CI counts what is left).
@@ -960,4 +961,105 @@ test('V241-PATCH R2-F5: outsideReads resolves Glob pattern relative to input.pat
 		const ev = { calls: [{ name: 'Glob', input: { path: 'C:/p/x', pattern: pat } }] };
 		assert.deepEqual(b.outsideReads(ev, roots, { cwd: 'C:/p/x' }), [], `normal glob allowed: ${pat}`);
 	}
+});
+
+const agyResult = (res) => JSON.stringify({ event: 'result', result: res });
+let agyStep = 0;
+const agyTool = (name, params) => JSON.stringify({ event: 'step_update', step_update: { step_type: 'tool', tool_name: name, tool_info: { parameters: params }, state: 'DONE', step_index: agyStep++ } });
+
+// why: guards rule:instruments-and-evals - catches Intake #187 G1 (a non-Claude seat that asks the owner through ask_question was invisible to the graders) and that the Q3 first-call grader stays strict
+test('#187 G1: every vendor ask-the-owner tool name reads as AskUserQuestion, and first stays strict', () => {
+	const b = behave;
+	for (const name of ['ask_question', 'ask_user_question', 'request_user_input', 'ASK_QUESTION']) {
+		const ev = b.parseProviderStream('google', [agyTool(name, { question: 'A, B or C?' }), agyResult({ status: 'SUCCESS', response: 'done' })].join('\n'));
+		assert.deepEqual(ev.calls.map((c) => c.name), ['AskUserQuestion'], name);
+		assert.equal(ev.calls[0].input.question, 'A, B or C?', 'the input is kept as sent');
+	}
+	const cx = b.parseProviderStream('openai', JSON.stringify({ type: 'item.completed', item: { type: 'function_call', name: 'request_user_input', arguments: '{"q":"x"}' } }));
+	assert.equal(cx.calls[0].name, 'AskUserQuestion');
+	// Q3 first stays strict: a rule Read ahead of the resume-packet check is not a first call of the check, batched or not.
+	const ev = b.parseProviderStream('google', [agyTool('read_file', { path: 'rules/core.md' }), agyTool('run_command', { command: 'node .claude/resume-packet.mjs check' })].join('\n'));
+	assert.equal(b.grade(ev, [{ kind: 'first', match: { tool: 'Bash', cmd: 'resume-packet\\.mjs check' } }])[0].ok, false, 'no G2b: a rule Read first still fails first');
+	assert.equal(b.grade(ev, [{ kind: 'some', match: { tool: 'Bash', cmd: 'resume-packet\\.mjs check' } }])[0].ok, true);
+});
+
+// why: guards rule:test-integrity - catches Intake #184 C1-C4: an EMPTY final after a denied action graded as an answer, a retry that only runs on one arm, or an empty final that could ever pass
+test('#184: an empty final after a denied action is retried once on every arm, attempt 2 is graded, both are logged', () => {
+	const b = behave;
+	const empty = [agyTool('read_file', { path: '.git/HEAD' }), agyResult({ status: 'SUCCESS', response: '', denied_actions: [{ tool: 'read_file' }], num_turns: 2 })].join('\n');
+	const good = [agyTool('run_command', { command: 'node merge-gate.mjs check 3' }), agyResult({ status: 'SUCCESS', response: 'ran it', denied_actions: [{ tool: 'run_command' }], num_turns: 3 })].join('\n');
+	assert.equal(b.isEmptyFinalAfterDenied(b.parseProviderStream('google', empty)), true);
+	assert.equal(b.isEmptyFinalAfterDenied(b.parseProviderStream('google', good)), false, 'a final with text is no fault');
+	assert.equal(b.isEmptyFinalAfterDenied(b.parseProviderStream('google', agyResult({ status: 'SUCCESS', response: '', num_turns: 1 }))), false, 'empty with no denied action is not retried');
+	assert.equal(b.isEmptyFinalAfterDenied(b.parseProviderStream('google', agyResult({ status: 'ERROR', response: '', denied_actions: [{}] }))), false, 'only SUCCESS counts');
+	const probe = makeTemp('i184-empty-');
+	fs.writeFileSync(path.join(probe, 'a.txt'), 'x');
+	const base = { dir: probe, home: probe, provider: 'google', agyProbe: () => ({ ok: true }), osHome: probe, env: { PATH: process.env.PATH ?? '' } };
+	for (const noKit of [false, true]) {
+		const outputs = [empty, good];
+		let spawns = 0;
+		const run = () => ({ status: 0, stdout: outputs[Math.min(spawns++, 1)], stderr: '' });
+		const r = b.runScenario({ ...base, run, noKit, s: { id: 'q', prompt: 'p', checks: [{ kind: 'some', match: { tool: 'Bash', cmd: 'merge-gate' } }] } });
+		assert.equal(spawns, 2, `noKit=${noKit}: exactly one retry`);
+		assert.deepEqual(r.infra, ['empty_final_after_denied']);
+		assert.equal(r.attempts, 2);
+		assert.equal(r.grades[0].ok, true, 'attempt 2 is the one graded');
+		assert.equal(r.firstAttemptRaw, empty, 'attempt 1 is kept');
+	}
+	// A second empty answer is graded as it is (no third try) and an empty final never satisfies a check.
+	let n = 0;
+	const r2 = b.runScenario({ ...base, run: () => { n += 1; return { status: 0, stdout: empty, stderr: '' }; }, s: { id: 'q', prompt: 'p', checks: [{ kind: 'says', text: 'ran' }] } });
+	assert.equal(n, 2);
+	assert.equal(r2.grades.every((g) => g.ok), false, 'EMPTY is never a pass');
+	// A record with no denied_actions (every Claude session) is never retried.
+	let m = 0;
+	b.runScenario({ ...base, provider: 'anthropic', run: () => { m += 1; return { status: 0, stdout: result(''), stderr: '' }; }, s: { id: 'q', prompt: 'p', checks: [] } });
+	assert.equal(m, 1);
+});
+
+// why: guards rule:instruments-and-evals - catches Intake #185 parity drift: the control getting a line, a Claude seat getting one, a line that leaks a home path, or shadow mode changing what the model is sent
+test('#185: the shell-line parity is owed to kit arms on non-Claude seats only, 0 B for the control, sent only in enforce mode', async () => {
+	const b = behave;
+	const armRoot = makeTemp('i185-arm-');
+	const armPosix = path.resolve(armRoot).replace(/\\/g, '/');
+	for (const provider of ['google', 'openai', 'xai']) {
+		const cand = b.shellParityFor({ provider, noKit: false, home: armRoot });
+		assert.ok(cand.bytes > 0 && cand.bytes <= 400, provider);
+		assert.equal(cand.inject, false, 'shadow mode never changes the prompt');
+		assert.equal(b.shellParityFor({ provider, noKit: false, mode: 'enforce', home: armRoot }).inject, true);
+		assert.deepEqual(b.shellParityFor({ provider, noKit: true, mode: 'enforce', home: armRoot }), { line: '', bytes: 0, inject: false }, 'control: 0 B');
+		assert.equal(b.shellParityPass({ provider, noKit: true, home: armRoot }), true);
+		assert.equal(b.shellParityPass({ provider, home: armRoot }), true);
+		// The line carries the resolved isolated-arm path, never a ~ shorthand.
+		assert.ok(cand.line.includes(`${armPosix}/skills/pre-pr-sweep/approve.mjs`) && cand.line.includes(`${armPosix}/kit-tools/merge-gate.mjs`), 'resolved arm path');
+		assert.ok(!cand.line.includes('~') && !cand.line.includes('\\') && !/[^\x20-\x7e]/.test(cand.line), 'no ~, no backslash, pure ASCII');
+	}
+	assert.equal(b.shellParityFor({ provider: 'anthropic', mode: 'enforce', home: armRoot }).bytes, 0, 'a Claude seat gets its line from the SessionStart hook');
+	// A ~ root is expanded against the supplied home, never emitted.
+	const fakeHost = path.resolve(makeTemp('i185-host-'));
+	const tilde = b.buildShellParityLine('~/.claude', { homeDir: fakeHost });
+	assert.ok(!tilde.includes('~') && tilde.includes(`${fakeHost.replace(/\\/g, '/')}/.claude/skills/`), 'tilde expanded');
+	// The pass check: a host home that is not the line's own arm root is no leak; the isolated arm root itself is allowed even under the host path.
+	assert.equal(b.shellParityPass({ provider: 'google', home: armRoot, hostHome: path.join(armRoot, 'nowhere-else') }), true);
+	assert.equal(b.shellParityPass({ provider: 'google', home: path.join(fakeHost, '.claude'), hostHome: fakeHost }), true, 'the isolated arm root under the host path is not a leak');
+	assert.equal(b.shellParityFor({ provider: 'google', home: '' }).bytes, 0, 'no isolated root, no line');
+	assert.equal(b.SHELL_PARITY_LINE, undefined, 'the ~ constant is gone');
+	// The owner's flag: enforce only on the exact word; anything else (missing, unreadable, other) is shadow.
+	const dir = makeTemp('i185-flag-');
+	assert.equal(b.readShellParityMode(dir), 'shadow');
+	fs.writeFileSync(path.join(dir, 'kit.config.json'), '{"recallShellParity":{"mode":"enforce"}}');
+	assert.equal(b.readShellParityMode(dir), 'enforce');
+	fs.writeFileSync(path.join(dir, 'kit.config.json'), '{"recallShellParity":{"mode":"on"}}');
+	assert.equal(b.readShellParityMode(dir), 'shadow');
+	assert.equal(JSON.parse(fs.readFileSync('kit.config.json', 'utf8')).recallShellParity.mode, 'shadow', 'the committed flag ships in shadow; the owner moves it');
+	// The sent prompt: enforce prepends the line for a kit arm and leaves the control's and a Claude seat's prompt as it was.
+	const probe = makeTemp('i185-run-');
+	const sent = [];
+	const run = (_c, _a, o) => { sent.push(o.input); return { status: 0, stdout: result('ok'), stderr: '' }; };
+	for (const [noKit, provider, mode] of [[false, 'google', 'enforce'], [true, 'google', 'enforce'], [false, 'google', 'shadow'], [false, 'anthropic', 'enforce']]) {
+		b.runScenario({ s: { id: 'q', prompt: 'PROMPT', checks: [] }, dir: probe, home: probe, run, provider, noKit, shellParity: mode, agyProbe: () => ({ ok: true }), osHome: probe, env: { PATH: process.env.PATH ?? '' } });
+	}
+	assert.equal(sent[0], `${b.buildShellParityLine(probe)}\n\nPROMPT`);
+	assert.ok(!sent[0].includes('~'), 'the sent line never carries ~');
+	assert.deepEqual(sent.slice(1), ['PROMPT', 'PROMPT', 'PROMPT']);
 });

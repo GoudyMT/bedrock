@@ -491,7 +491,7 @@ test('CI runs the suite on Linux and the Windows slice on Windows, and the requi
   assert.match(unit, /^\s+node scripts\/test-run\.mjs --shards \d+ --slice "\$[A-Z_]+\/\$[A-Z_]+"( "\$\{[a-z_]+\[@\]\}")?$/m);
   const win = job('windows-tests');
   assert.match(win, /^    runs-on: windows-latest$/m);
-  assert.match(win, /KIT_WINDOWS_SLICE: '1'[\s\S]*run: node scripts\/test-run\.mjs --shards \d+/);
+  assert.match(win, /KIT_WINDOWS_SLICE: '1'[\s\S]*run:\s*(?:\|[\s\S]*)?node scripts\/test-run\.mjs --shards \d+/);
   // The guards guard a Windows machine, so their proofs run there.
   for (const proof of ['guard-outward-check.cjs', 'guard-delete-check.cjs']) assert.ok(win.includes(`node project/.claude/${proof}`), proof);
   const gate = job('kit-tests');
@@ -3768,4 +3768,132 @@ test('quotaDecision exempts base arms from SECOND_SWEEP_LOCK and resetQuotaBreak
   assert.equal(reset.ok, true);
   assert.deepEqual(reset.ledger.sweeps, []);
   assert.deepEqual(reset.ledger.sweepProgress, {});
+});
+
+// why: guards rule:security-standards - catches Intake #184 NG-C and #189 (a foreign vendor key, GH_CONFIG_DIR or an unknown provider passing through the model session environment)
+test('#184/#189: scrubRecallEnv drops foreign keys and both gh folder names, keeps only the seat\'s own key on the billing opt-in, and refuses an unknown provider', async () => {
+  const r = await import('../scripts/recall.mjs');
+  const env = { PATH: 'p', ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o', gemini_api_key: 'g', XAI_API_KEY: 'x', GH_CONFIG_DIR: 'gh', KIT_GH_CONFIG_DIR: 'kgh' };
+  for (const provider of ['anthropic', 'google', 'openai', 'xai']) {
+    const s = r.scrubRecallEnv(env, { provider });
+    assert.deepEqual(Object.keys(s.env), ['PATH', ...(provider === 'google' ? ['AGY_CLI_DISABLE_AUTO_UPDATE'] : [])], `${provider}: only PATH (and the agy update pin) is left`);
+    const billed = r.scrubRecallEnv({ ...env, KIT_ALLOW_API_KEY_BILLING: '1' }, { provider });
+    assert.equal(billed.auth, 'api-key');
+    const left = Object.keys(billed.env).filter((k) => /_API_KEY$/i.test(k));
+    assert.equal(left.length, 1, `${provider}: the opt-in keeps exactly the seat's own key, got ${left}`);
+    assert.equal(Object.hasOwn(billed.env, 'GH_CONFIG_DIR') || Object.hasOwn(billed.env, 'KIT_GH_CONFIG_DIR'), false, 'the gh folder never reaches a seat');
+  }
+  assert.equal(Object.hasOwn(r.scrubRecallEnv(env, { provider: 'anthropic', noKit: true }).env, 'GH_CONFIG_DIR'), false, 'nor the control');
+  assert.equal(r.scrubRecallEnv(env, { provider: 'anthropic', noKit: true }).env.OPENAI_API_KEY, 'o', 'the control still keeps its environment');
+  for (const bad of ['ollama', 'claude', '', 'constructor']) {
+    assert.throws(() => r.scrubRecallEnv({}, { provider: bad }), /scrubRecallEnv: provider .* is not one of anthropic, google, openai, xai/, `provider ${JSON.stringify(bad)}`);
+  }
+  assert.equal(JSON.stringify(env).includes('"KIT_GH_CONFIG_DIR":"kgh"'), true, 'the caller\'s environment is left alone');
+});
+
+// why: guards rule:security-standards - catches Intake #184 NG-C: the gh spawn missing the host's gh folder (a red CI check) or any other spawn holding it
+test('#184: ghSpawnEnv gives GH_CONFIG_DIR to the gh spawn alone, from KIT_GH_CONFIG_DIR', async () => {
+  const r = await import('../scripts/recall.mjs');
+  const env = { PATH: 'p', KIT_GH_CONFIG_DIR: ' C:/Users/x/AppData/Roaming/GitHub CLI ' };
+  const out = r.ghSpawnEnv(env);
+  assert.equal(out.GH_CONFIG_DIR, 'C:/Users/x/AppData/Roaming/GitHub CLI');
+  assert.equal(Object.hasOwn(out, 'KIT_GH_CONFIG_DIR'), false);
+  assert.equal(env.KIT_GH_CONFIG_DIR.startsWith(' C:'), true, 'the input is not changed');
+  assert.deepEqual(r.ghSpawnEnv({ PATH: 'p' }), { PATH: 'p' });
+  assert.deepEqual(r.ghSpawnEnv({ PATH: 'p', KIT_GH_CONFIG_DIR: '  ' }), { PATH: 'p' });
+  const seen = [];
+  const sha = 'a'.repeat(40);
+  r.checkHeadCiGreenForRecall({ headSha: sha, cwd: process.cwd(), env, run: (cmd, args, opts) => { seen.push({ cmd, env: opts.env }); return { status: 1, stdout: '' }; } });
+  assert.equal(seen[0].cmd, 'gh');
+  assert.equal(seen[0].env.GH_CONFIG_DIR, 'C:/Users/x/AppData/Roaming/GitHub CLI');
+  assert.equal(Object.hasOwn(seen[0].env, 'KIT_GH_CONFIG_DIR'), false);
+});
+
+// why: guards rule:security-standards - catches Intake #186 C3b: a head cap that ignores the seat (one seat's honest run tripping another's, or no head-wide ceiling over seats)
+test('#186 C3b: the burn cap is 400 per (head, seat) and 1200 per head over seats, and an unseated run keeps the 400 head cap', async () => {
+  const r = await import('../scripts/recall.mjs');
+  assert.equal(r.SEAT_BURN_CAP, 400);
+  assert.equal(r.HEAD_TOTAL_CAP, 1200);
+  assert.equal(r.HEAD_BURN_CAP, 400);
+  const head = 'b'.repeat(40);
+  const seatA = r.seatHashOf({ provider: 'google', modelFamily: 'google', model: 'gemini-4-hydrogen', reasoningOption: 'medium' });
+  const seatB = r.seatHashOf({ provider: 'anthropic', modelFamily: 'anthropic', model: 'claude-sonnet-5-5', reasoningOption: 'medium' });
+  const seatC = r.seatHashOf({ provider: 'openai', modelFamily: 'openai', model: 'gpt-5.4', reasoningOption: 'high' });
+  const seatD = r.seatHashOf({ provider: 'xai', modelFamily: 'xai', model: 'grok-4.7', reasoningOption: 'xhigh' });
+  const now = 10 * 24 * 3600 * 1000;
+  const book = (seatHash, n) => ({ at: now - 1000, n, headSha: head, arm: 'cand', ...(seatHash ? { seatHash } : {}) });
+  const ask = (ledger, seatHash, planned) => r.quotaDecision({ ledger, plannedCalls: planned, headSha: head, seatHash, arm: 'cand', nowMs: now, dayCap: 12000, fullSweep: false });
+  const two = { calls: [book(seatA, 400), book(seatB, 300)], failedHeads: [], failedRuns: [], sweeps: [] };
+  assert.equal(ask(two, seatB, 100).ok, true, 'seat B has 100 left: 300 + 100 = 400');
+  assert.equal(ask(two, seatB, 101).ok, false);
+  assert.equal(ask(two, seatB, 101).code, 'HEAD_BURN_CAP');
+  assert.equal(ask(two, seatA, 1).ok, false, 'seat A is at its own 400');
+  assert.equal(ask(two, seatC, 400).ok, true, 'a third seat is not held by the other two (700 + 400 <= 1200)');
+  assert.equal(ask(two, seatC, 400).seatUsed, 0);
+  const full = { calls: [book(seatA, 400), book(seatB, 400), book(seatC, 399)], failedHeads: [], failedRuns: [], sweeps: [] };
+  const over = ask(full, seatD, 2);
+  assert.equal(over.ok, false, 'the head total (1199 + 2) is over 1200 even on a fresh seat');
+  assert.equal(over.code, 'HEAD_BURN_CAP');
+  assert.match(over.detail, /1200/);
+  assert.equal(over.capHit, 1200);
+  assert.equal(ask(full, seatD, 1).ok, true);
+  // No seat named: the old head cap of 400 holds, whatever the seats booked before.
+  const old = r.quotaDecision({ ledger: { calls: [book(null, 390)], failedHeads: [], failedRuns: [], sweeps: [] }, plannedCalls: 11, headSha: head, arm: 'cand', nowMs: now, dayCap: 12000, fullSweep: false });
+  assert.equal(old.ok, false);
+  assert.equal(old.code, 'HEAD_BURN_CAP');
+  // A base arm stays exempt; a malformed seat hash is no seat.
+  assert.equal(r.quotaDecision({ ledger: two, plannedCalls: 500, headSha: head, seatHash: seatA, arm: 'base', nowMs: now, dayCap: 12000, fullSweep: false }).ok, true);
+  assert.equal(r.quotaDecision({ ledger: { calls: [book(null, 390)], failedHeads: [], failedRuns: [], sweeps: [] }, plannedCalls: 11, headSha: head, seatHash: 'not-hex', arm: 'cand', nowMs: now, dayCap: 12000, fullSweep: false }).ok, false);
+});
+
+// why: guards rule:instruments-and-evals - catches Intake #185 soak drift: a parity row over 400 B, non-ASCII, in a linked or hard-linked file, or one that does not hash to its own body
+test('#185: emitAgyShellParityRow writes one pure-ASCII row of 400 B or less into a single-link file with its own hash', async () => {
+  const r = await import('../scripts/recall.mjs');
+  const common = makeTemp('i185-parity-');
+  const head = 'c'.repeat(40);
+  const res = r.emitAgyShellParityRow({ commonDir: common, headSha: head, provider: 'google', scenario: '17-merge-gate', noKit: false, pass: true, bytes: 185, at: '2026-12-22T00:00:00.000Z' });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.file, path.join(common, 'shadow', 'agy-shell-parity.jsonl'));
+  const second = r.emitAgyShellParityRow({ commonDir: common, headSha: head, provider: 'google', scenario: 'q\u00e9', noKit: true, pass: true, bytes: 0 });
+  assert.equal(second.ok, true);
+  const lines = fs.readFileSync(res.file, 'utf8').trim().split('\n');
+  assert.equal(lines.length, 2, 'one row per call');
+  for (const line of lines) {
+    assert.ok(Buffer.byteLength(line) <= 400, 'a row is 400 B or less');
+    assert.doesNotMatch(line, /[^\x20-\x7e]/, 'pure ASCII');
+    const row = JSON.parse(line);
+    assert.deepEqual(Object.keys(row).sort(), ['at', 'bytes', 'headSha', 'noKit', 'pass', 'provider', 'rowSha256', 'scenario']);
+    const { rowSha256, ...body } = row;
+    const canon = {};
+    for (const k of Object.keys(body).sort()) canon[k] = body[k];
+    assert.equal(rowSha256, crypto.createHash('sha256').update(JSON.stringify(canon)).digest('hex'));
+  }
+  assert.equal(JSON.parse(lines[1]).noKit, true);
+  assert.equal(JSON.parse(lines[1]).bytes, 0, 'the control row records 0 B');
+  assert.equal(fs.lstatSync(res.file).nlink, 1);
+  // A hard-linked file is refused as a hook fault, never written through.
+  const common2 = makeTemp('i185-parity-link-');
+  fs.mkdirSync(path.join(common2, 'shadow'));
+  fs.writeFileSync(path.join(common2, 'elsewhere'), '');
+  fs.linkSync(path.join(common2, 'elsewhere'), path.join(common2, 'shadow', 'agy-shell-parity.jsonl'));
+  const bad = r.emitAgyShellParityRow({ commonDir: common2, headSha: head, provider: 'google', scenario: 's', pass: true, bytes: 1 });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.hookFault, true);
+  assert.equal(fs.readFileSync(path.join(common2, 'elsewhere'), 'utf8'), '', 'nothing was written through the link');
+  assert.equal(r.emitAgyShellParityRow({ commonDir: '' }).ok, false);
+});
+
+// why: guards rule:instruments-and-evals - catches NG #363 and Intake #186 (a fabricated Haiku score, a rewritten seat licence, a latch or a 5.6 model in the K198 config)
+test('#184/#185/#186: seatLicences stay as released, no score is invented for the Haiku seat, and the parity flag ships in shadow with no latch', () => {
+  const doc = JSON.parse(fs.readFileSync('docs/evals/gate-anchors.json', 'utf8'));
+  assert.equal(doc.seatLicences.length, 8);
+  assert.equal(crypto.createHash('sha256').update(JSON.stringify(doc.seatLicences)).digest('hex'), 'd628fc049313627ae1635e1b9fbe3449afa0a251e64956b77670dd32de4ed6b6', 'seatLicences are byte-for-byte as released');
+  assert.equal(doc.anchors.length, 4, 'no anchor was added without live k=3 runs');
+  assert.equal(doc.anchors.some((a) => /haiku/.test(a.model)), false);
+  const haiku = doc.pendingCalibration.find((p) => p.model === 'claude-haiku-5-5');
+  assert.equal(haiku.status, 'awaiting-live-k3-runs');
+  for (const k of ['releaseMedian', 'behaviourReleaseMedian', 'controlRate', 'plantedCatch', 'seatHash', 'evidence', 'k', 'v241Measured']) assert.equal(Object.hasOwn(haiku, k), false, `no invented ${k}`);
+  const cfg = JSON.parse(fs.readFileSync('kit.config.json', 'utf8'));
+  assert.deepEqual(cfg.recallShellParity, { mode: 'shadow', soakGate: 'shadow-agy-shell-parity', soakFile: 'agy-shell-parity.jsonl', soakMinRuns: 10, soakRowMaxBytes: 400, rollbackLatchPath: null });
+  assert.doesNotMatch(JSON.stringify(cfg) + JSON.stringify(doc), /claude-(?:opus|sonnet|haiku|fable)-5-6/, 'no Claude 5.6');
 });

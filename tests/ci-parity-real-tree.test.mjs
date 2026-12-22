@@ -99,6 +99,13 @@ test('EVT-0421 real-tree verify.mjs --ci-parity passes build-fresh with dirty ow
 	const buildFresh = parsed.checks.find((c) => c.id === 'build-fresh');
 	assert.ok(buildFresh, `build-fresh check missing: ${res.stdout}`);
 	assert.equal(buildFresh.status, 'pass', `build-fresh must inspect HEAD tree, not dirty working tree: ${buildFresh.output}`);
+	// Push drift: the delta-parity build-record check runs with PR_BASE and PR_HEAD, as CI's does (the counts need both).
+	const verifyText = fs.readFileSync(VERIFY, 'utf8');
+	assert.match(verifyText, /'check'\], \{ KIT_RECORD_ROOT: root, PR_BASE: base, PR_HEAD: 'HEAD' \}/, 'verify.mjs passes PR_BASE and PR_HEAD to build-record check');
+	// Push #3 parity: ci.yml's observe-only unit-check backstop runs in the delta parity too and never fails the run.
+	const unitCheck = parsed.checks.find((c) => c.id === 'unit-check');
+	assert.ok(unitCheck && unitCheck.status !== 'fail', `unit-check parity row missing or failing: ${JSON.stringify(unitCheck)}`);
+	assert.match(verifyText, /'--mode', 'ci-unit-check'/, 'verify.mjs runs unit-check in ci-unit-check mode like ci.yml');
 	for (const id of ['names', 'secret-scan', 'scrub', 'word-check', 'project-map', 'link-scan', 'model-table', 'hold-check']) {
 		const row = parsed.checks.find((c) => c.id === id);
 		assert.ok(row && row.status === 'pass', `${id} check failed on real-tree clone: ${JSON.stringify(row)}`);
