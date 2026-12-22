@@ -3,8 +3,11 @@ import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import {
+	QUOTA_FILE,
+	TRIP_LATCH_FILE,
 	POOL_CONCURRENCY_MAX,
 	SWEEP_MIN_ARMS,
 	AIMD_STEPS,
@@ -246,4 +249,169 @@ test('U2 P6: rejects Full stop:/Blocked: non-answers exit 4, billable-only recon
 	const hAuth = holdQuotaHead(common, head, { runnerHash: '1'.repeat(64), spawnedCalls: 3, authExpired: true, stderr: 'token expired', nowMs: now });
 	assert.equal(hAuth.tripped, false);
 	assert.equal(readQuota(common).ledger.failedHeads.includes(head), false);
+});
+
+// ---- Intake #171 (RECALL-BREAKER-ISOLATION): C2 boolean control-arm exemption and C3 crash-reservation prune ----
+const deadPid = () => spawnSync(process.execPath, ['-e', '0']).pid;
+const writeLedger = (common, ledger) => fs.writeFileSync(path.join(common, QUOTA_FILE), `${JSON.stringify(ledger)}\n`);
+const callOf = (common, runId) => readQuota(common).ledger.calls.find((c) => c.runId === runId);
+
+// why: catches a --no-kit control fault locking the candidate's HEAD in failedHeads, or the exemption being a label-string guess a kit-armed run named control-x could spoof
+test('#171 C2: holdQuotaHead exempts only opts.isNoKitControl === true; a kit-armed label control-x still trips', () => {
+	const common = kitTemp.makeTemp('i171-c2-');
+	const head = 'c'.repeat(40);
+	const now = Date.now();
+	const exempt = holdQuotaHead(common, head, { runnerHash: '2'.repeat(64), suite: 'behave', arm: 'control', isNoKitControl: true, breakerRollback: true, stderr: '', nowMs: now });
+	assert.equal(exempt.tripped, false, 'a no-kit control never trips the head');
+	assert.equal(readQuota(common).ledger.failedHeads.includes(head), false);
+	for (const notTrue of [undefined, false, 'true', 1]) {
+		const r = holdQuotaHead(common, head, { runnerHash: '2'.repeat(64), suite: 'behave', arm: 'control-x', ...(notTrue === undefined ? {} : { isNoKitControl: notTrue }), breakerRollback: true, stderr: '', nowMs: now });
+		assert.equal(r.tripped, true, `isNoKitControl ${JSON.stringify(notTrue)} is not the boolean exemption: a control-x label still trips`);
+	}
+	assert.equal(readQuota(common).ledger.failedHeads.includes(head), true);
+});
+
+// why: catches a booking that carries no owner pid or spawn count (so a crash leaves a phantom no later run can tell from live burn), or a spawn count that leaks across runs or past reconcile
+test('#171 C3: reserveQuota records pid/spawnedCount/dirty/reconciledAt and recordQuotaSpawn counts spawns for its run only', async () => {
+	const { recordQuotaSpawn } = await import('../scripts/recall.mjs');
+	assert.equal(typeof recordQuotaSpawn, 'function', 'recall.mjs exports recordQuotaSpawn');
+	const common = kitTemp.makeTemp('i171-c3-');
+	const head = 'e'.repeat(40);
+	const now = Date.now();
+	reserveQuota(common, { plannedCalls: 3, headSha: head, runId: 'r-1', arm: 'cand', nowMs: now });
+	reserveQuota(common, { plannedCalls: 3, headSha: head, runId: 'r-2', arm: 'cand', nowMs: now });
+	const e0 = callOf(common, 'r-1');
+	assert.equal(e0.pid, process.pid);
+	assert.equal(e0.spawnedCount, 0);
+	assert.equal(e0.spawnedCountDirty, false);
+	assert.equal(e0.reconciledAt, null);
+	assert.equal(recordQuotaSpawn(common, 'r-1').ok, true);
+	recordQuotaSpawn(common, 'r-1');
+	assert.equal(callOf(common, 'r-1').spawnedCount, 2);
+	assert.equal(callOf(common, 'r-2').spawnedCount, 0, 'another run is not counted');
+	reconcileQuotaCalls(common, { runId: 'r-1', actualBillableCalls: 2, nowMs: now + 10 });
+	recordQuotaSpawn(common, 'r-1');
+	assert.equal(callOf(common, 'r-1').spawnedCount, 2, 'a reconciled booking is final');
+	assert.doesNotThrow(() => recordQuotaSpawn(common, 'no-such-run'));
+});
+
+// why: catches a crashed run's phantom booking staying in the ledger (false HEAD_BURN_CAP and trip-latch), and a prune that touches a live, young, dirty, legacy, reconciled or malformed entry
+test('#171 C3: a dead owner pid with a clean spawn count is pruned to what it spawned; every other entry is left alone', () => {
+	const common = kitTemp.makeTemp('i171-prune-');
+	const head = 'a'.repeat(40);
+	const other = 'b'.repeat(40);
+	const now = Date.now();
+	const old = now - 10000;
+	const dead = deadPid();
+	const mk = (runId, extra = {}) => ({ at: old, n: 29, headSha: head, arm: 'cand', runId, pid: dead, spawnedCount: 0, spawnedCountDirty: false, reconciledAt: null, ...extra });
+	writeLedger(common, {
+		calls: [
+			mk('dead-0'),
+			mk('dead-2', { spawnedCount: 2 }),
+			mk('live', { pid: process.pid }),
+			mk('young', { at: now - 1000 }),
+			mk('dirty', { spawnedCountDirty: true }),
+			mk('done', { reconciledAt: old, n: 7 }),
+			mk('neg', { spawnedCount: -1 }),
+			mk('frac', { spawnedCount: 1.5 }),
+			{ at: old, n: 29, headSha: head, arm: 'cand', runId: 'legacy' },
+		],
+		failedHeads: [],
+	});
+	const d = reserveQuota(common, { plannedCalls: 1, headSha: other, runId: 'trigger', arm: 'cand', nowMs: now });
+	assert.equal(d.ok, true, d.detail);
+	assert.deepEqual([callOf(common, 'dead-0').n, callOf(common, 'dead-0').reconcileReason], [0, 'dead_pid_prune']);
+	assert.equal(typeof callOf(common, 'dead-0').reconciledAt, 'number');
+	assert.deepEqual([callOf(common, 'dead-2').n, callOf(common, 'dead-2').reconcileReason], [2, 'dead_pid_prune']);
+	for (const id of ['live', 'young', 'dirty', 'neg', 'frac', 'legacy']) {
+		assert.equal(callOf(common, id).n, 29, `${id} is untouched`);
+		assert.equal(Object.hasOwn(callOf(common, id), 'reconcileReason'), false, `${id} carries no prune reason`);
+	}
+	assert.equal(callOf(common, 'done').n, 7, 'an already reconciled booking is untouched');
+});
+
+// why: catches the field failure (4 killed runs x 29 phantom + 275 true = 391) turning the next 29-call run into a false HEAD_BURN_CAP trip-latch lockout
+test('#171 C3: four crashed 0-spawn bookings no longer push the next run over HEAD_BURN_CAP', () => {
+	const common = kitTemp.makeTemp('i171-burn-');
+	const head = 'f'.repeat(40);
+	const now = Date.now();
+	const old = now - 10000;
+	const dead = deadPid();
+	const calls = [
+		...Array.from({ length: 4 }, (_, i) => ({ at: old, n: 29, headSha: head, arm: 'cand', runId: `w-dead-${i}`, pid: dead, spawnedCount: 0, spawnedCountDirty: false, reconciledAt: null })),
+		{ at: old, n: 275, headSha: head, arm: 'cand', runId: 'w-true' },
+	];
+	const raw = quotaDecision({ ledger: { calls, failedHeads: [] }, plannedCalls: 29, headSha: head, arm: 'cand', nowMs: now });
+	assert.equal(raw.code, 'HEAD_BURN_CAP', 'without the prune the phantoms trip the cap (the bug)');
+	writeLedger(common, { calls, failedHeads: [] });
+	const d = reserveQuota(common, { plannedCalls: 29, headSha: head, runId: 'w-next', arm: 'cand', nowMs: now });
+	assert.equal(d.ok, true, d.detail);
+	assert.equal(fs.existsSync(path.join(common, TRIP_LATCH_FILE)), false, 'no trip-latch was written');
+});
+
+// why: catches a lock timeout that throws mid-run, or one that is forgotten so a later crash prunes a count that missed a spawn (burn-cap evasion)
+test('#171 C3: a lock timeout in recordQuotaSpawn warns, never throws, and marks the booking dirty so a later crash is not pruned', async () => {
+	const { recordQuotaSpawn } = await import('../scripts/recall.mjs');
+	const common = kitTemp.makeTemp('i171-dirty-');
+	const head = '9'.repeat(40);
+	const now = Date.now();
+	reserveQuota(common, { plannedCalls: 5, headSha: head, runId: 'r-d', arm: 'cand', nowMs: now });
+	const lock = path.join(common, 'kit-recall-quota.lock');
+	fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, token: 'held', at: new Date().toISOString() }));
+	const warnings = [];
+	let missed;
+	assert.doesNotThrow(() => { missed = recordQuotaSpawn(common, 'r-d', { lockTimeoutMs: 150, warn: (m) => warnings.push(String(m)) }); });
+	assert.equal(missed.ok, false);
+	assert.equal(warnings.length, 1, 'one non-fatal warning');
+	fs.rmSync(lock);
+	const hit = recordQuotaSpawn(common, 'r-d');
+	assert.equal(hit.ok, true);
+	assert.equal(callOf(common, 'r-d').spawnedCountDirty, true, 'the missed spawn leaves the count suspect');
+	// The owner then dies: the dirty booking is not pruned.
+	const ledger = readQuota(common).ledger;
+	writeLedger(common, { ...ledger, calls: ledger.calls.map((c) => (c.runId === 'r-d' ? { ...c, at: now - 10000, pid: deadPid() } : c)) });
+	reserveQuota(common, { plannedCalls: 1, headSha: 'd'.repeat(40), runId: 'r-t', arm: 'cand', nowMs: now });
+	assert.equal(callOf(common, 'r-d').n, 5, 'a dirty crashed booking keeps its planned calls');
+});
+
+// why: catches R2-F3/R4-F2/R4-F3: a lock-timeout on the final spawn before SIGKILL losing the in-memory dirty flag, or HTTPS canary/question calls skipping recordQuotaSpawn
+test('V241-PATCH R2-F3/R4-F2/R4-F3: lock-free per-runId dirty marker blocks dead-pid pruning even without a subsequent write, and HTTPS calls invoke recordQuotaSpawn', async () => {
+	const mod = await import('../scripts/recall.mjs');
+	assert.equal(typeof mod.recordQuotaSpawn, 'function', 'recall.mjs exports recordQuotaSpawn');
+	const { recordQuotaSpawn } = mod;
+	const common = kitTemp.makeTemp('r2f3-dirty-marker-');
+	const head = '8'.repeat(40);
+	const now = Date.now();
+	reserveQuota(common, { plannedCalls: 7, headSha: head, runId: 'r-crash-immediately', arm: 'cand', nowMs: now });
+	const lock = path.join(common, 'kit-recall-quota.lock');
+	fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, token: 'held', at: new Date().toISOString() }));
+	const missed = recordQuotaSpawn(common, 'r-crash-immediately', { lockTimeoutMs: 120, warn: () => {} });
+	assert.equal(missed.ok, false);
+	assert.equal(missed.dirty, true);
+	fs.rmSync(lock);
+
+	// Verify lock-free dirty marker file exists under commonDir while ledger still has spawnedCountDirty: false.
+	const flags = fs.readdirSync(common).filter((f) => f.startsWith('kit-recall-spawn-dirty-') && f.endsWith('.flag'));
+	assert.equal(flags.length, 1, 'lock-free per-runId dirty marker written under commonDir');
+	assert.equal(callOf(common, 'r-crash-immediately').spawnedCountDirty, false, 'ledger entry was not updated during lock timeout');
+
+	// Process crashes immediately (no second recordQuotaSpawn call): pruneDeadReservations MUST NOT prune it.
+	const ledger = readQuota(common).ledger;
+	writeLedger(common, { ...ledger, calls: ledger.calls.map((c) => (c.runId === 'r-crash-immediately' ? { ...c, at: now - 10000, pid: deadPid() } : c)) });
+	reserveQuota(common, { plannedCalls: 1, headSha: '7'.repeat(40), runId: 'r-next', arm: 'cand', nowMs: now });
+	assert.equal(callOf(common, 'r-crash-immediately').n, 7, 'lock-free dirty marker prevents pruning after immediate crash');
+	assert.equal(callOf(common, 'r-crash-immediately').reconciledAt, null);
+
+	// Clean reconcile clears the dirty marker.
+	reconcileQuotaCalls(common, { runId: 'r-crash-immediately', actualBillableCalls: 2, nowMs: now });
+	const remainingFlags = fs.readdirSync(common).filter((f) => f.startsWith('kit-recall-spawn-dirty-') && f.endsWith('.flag'));
+	assert.equal(remainingFlags.length, 0, 'reconcileQuotaCalls cleans up the per-runId dirty marker');
+
+	// HTTPS clean-room canary and question loop both call recordQuotaSpawn before runCleanRoomQuestion.
+	const recallSrc = fs.readFileSync(path.resolve('scripts', 'recall.mjs'), 'utf8');
+	const httpsStart = recallSrc.indexOf("effectiveTransport === 'https' && httpsSelection");
+	assert.ok(httpsStart >= 0, 'HTTPS clean-room section found');
+	const httpsSection = recallSrc.slice(httpsStart, recallSrc.indexOf('appendIsolationShadowRow', httpsStart));
+	const spawnCalls = [...httpsSection.matchAll(/recordQuotaSpawn\(common,\s*runId\)/g)];
+	assert.equal(spawnCalls.length, 2, 'HTTPS path calls recordQuotaSpawn before both canary and question calls');
 });

@@ -19,8 +19,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { install, releaseState } from './kit.mjs';
-import { POOL_CONCURRENCY_MAX, resolveAutoDefaultSeat, ROLLBACK_LATCH_FILE, RECALL_LICENCE_ROLLBACK_FILE } from './recall.mjs';
+import { POOL_CONCURRENCY_MAX, resolveAutoDefaultSeat, ROLLBACK_LATCH_FILE, RECALL_LICENCE_ROLLBACK_FILE, agyAuthFiles, seedAgyAuthFiles } from './recall.mjs';
 import { singleFlightRefreshCredentials, probeAgyLoginStatus } from './recall-auth.mjs';
+export { agyAuthFiles, seedAgyAuthFiles };
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // A program named by its bare name starts from node's own folder, so a same-named file left in a folder never runs.
@@ -35,8 +36,8 @@ const LOGIN_FILE = '.credentials.json';
 const LOGIN_STEP = 'run claude, then /login, with CLAUDE_CONFIG_DIR set to';
 export const KIT_PROBES_DIR_NAME = 'kit-probes';
 export const KIT_INSTALL_STAMP = 'kit-install.json';
-// EVT-0405 D2 + Intake #133 M4 + EVT-0416 + Intake #150 P2: document --provider, native --no-kit/--cues-off/--out-dir/--concurrency/--auto-default.
-export const USAGE = 'usage: node scripts/recall-arms.mjs <label> --release <kit folder> --probe <probe config folder> [--provider <vendor>] [--no-kit] [--cues-off] [--out-dir <dir>] [--concurrency <1..8>] [--auto-default]';
+// EVT-0405 D2 + Intake #133 M4 + EVT-0416 + Intake #150 P2 + Intake #166: document --provider, native --no-kit/--cues-off/--out-dir/--concurrency/--auto-default, and --login.
+export const USAGE = 'usage: node scripts/recall-arms.mjs <label> --release <kit folder> --probe <probe config folder> [--provider <vendor>] [--no-kit] [--cues-off] [--out-dir <dir>] [--concurrency <1..8>] [--auto-default] | node scripts/recall-arms.mjs --login --provider google --probe <probe config folder>';
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
 const EXIT_USAGE = 2;
@@ -101,6 +102,12 @@ export function parseArmsArgs(argv) {
     const v = at >= 0 ? argv[at + 1] : undefined;
     return v && !v.startsWith('--') ? v : null;
   };
+  if (argv.includes('--login')) {
+    const probe = value('--probe');
+    const provider = argv.includes('--provider') ? value('--provider') : null;
+    if (!probe) return null;
+    return { login: true, probe, provider };
+  }
   const [label] = argv;
   const release = value('--release');
   const probe = value('--probe');
@@ -145,9 +152,298 @@ const VENDOR_LOGIN = Object.freeze({
 });
 const API_KEY_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY'];
 const CLAUDE_LOGIN_VARS = ['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'KIT_CLAUDE_HOME'];
-const GOOGLE_SCRUB_VARS = ['GEMINI_HOME', 'GEMINI_CLI_HOME'];
+const GOOGLE_SCRUB_VARS = ['GEMINI_HOME', 'GEMINI_CLI_HOME', 'KIT_AGY_HOME'];
 const GOOGLE_SCRUB_PREFIXES = ['ANTIGRAVITY_', 'AGY_'];
+const GOOGLE_ISOLATED_ENV_KEYS = new Set(['USERPROFILE', 'HOME', 'HOMEDRIVE', 'HOMEPATH', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'APPDATA']);
 const PROTECTED_HOME_ENVS = new Set(['USERPROFILE', 'HOME']);
+const AGY_LOGIN_TIMEOUT_MS = 300000;
+
+function isLinkAt(p) {
+  try {
+    const st = fs.lstatSync(p);
+    if (st.isSymbolicLink()) return true;
+  } catch {
+    return false;
+  }
+  try {
+    fs.readlinkSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function stripWinDevicePrefix(p) {
+  if (/^\\\\[?.]\\UNC\\/i.test(p)) return `\\\\${p.slice(8)}`;
+  if (/^\\\\[?.]\\[a-zA-Z]:/.test(p)) return p.slice(4);
+  return p;
+}
+
+function sameFileIdentity(a, b) {
+  try {
+    const sa = fs.statSync(a, { bigint: true });
+    const sb = fs.statSync(b, { bigint: true });
+    return sa.ino !== 0n && sa.dev === sb.dev && sa.ino === sb.ino;
+  } catch {
+    return false;
+  }
+}
+
+function isSamePlace(a, b, platform = process.platform) {
+  if (sameFileIdentity(a, b)) return true;
+  const na = platform === 'win32' ? stripWinDevicePrefix(path.resolve(a)) : path.resolve(a);
+  const nb = platform === 'win32' ? stripWinDevicePrefix(path.resolve(b)) : path.resolve(b);
+  return samePath(na, nb, platform);
+}
+
+/**
+ * Validates and prepares an isolated probe folder for --login.
+ * Checks every ancestor BEFORE mkdir (refusing symlinks/junctions and home in all spellings + dev:ino),
+ * creates missing segments step by step, and re-verifies every ancestor and identity AFTER mkdir.
+ * ~/kit-probes/<slot> is allowed.
+ */
+export function prepareProbeLoginDir(probeDir, { homeDir = os.homedir(), env = process.env, platform = process.platform } = {}) {
+  const refuse = (why, target = String(probeDir ?? '')) => Object.assign(
+    new Error(`probe login dir refused: ${why}: ${shown(target)}`),
+    { code: 'PROBE_REFUSED', exitCode: EXIT_USAGE },
+  );
+  if (typeof probeDir !== 'string' || !probeDir.trim() || probeDir.includes('\0')) {
+    throw refuse('invalid path');
+  }
+  const full = path.resolve(probeDir);
+  const parsed = path.parse(full);
+  if (!parsed.root || full === parsed.root) {
+    throw refuse('filesystem root is not allowed', full);
+  }
+  const protectedDirs = [
+    ['home directory', homeDir],
+    ['home directory', os.homedir()],
+    ['home directory', env?.USERPROFILE],
+    ['home directory', env?.HOME],
+    ['system temp root', os.tmpdir()],
+  ].filter(([, d]) => typeof d === 'string' && d.trim());
+
+  const assertNotProtected = (target) => {
+    for (const [label, dir] of protectedDirs) {
+      if (isSamePlace(target, dir, platform)) {
+        throw refuse(`${label} cannot be used as a probe folder`, target);
+      }
+    }
+  };
+
+  assertNotProtected(full);
+
+  const parts = full.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+  const checkAncestors = (mustExist) => {
+    let cur = parsed.root;
+    for (const part of parts) {
+      cur = path.join(cur, part);
+      if (platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
+      const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+      if (!st) {
+        if (mustExist) throw refuse('folder missing after creation', cur);
+        break;
+      }
+      if (st.isSymbolicLink() || isLinkAt(cur)) {
+        throw refuse('symlink or junction in probe path', cur);
+      }
+      if (!st.isDirectory()) {
+        throw refuse('non-directory in probe path', cur);
+      }
+    }
+  };
+
+  checkAncestors(false);
+
+  let cur = parsed.root;
+  for (const part of parts) {
+    cur = path.join(cur, part);
+    if (platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
+    const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+    if (!st) {
+      fs.mkdirSync(cur, { mode: 0o700 });
+    }
+  }
+
+  checkAncestors(true);
+  assertNotProtected(full);
+  const realDir = fs.realpathSync.native(full);
+  assertNotProtected(realDir);
+
+  const geminiDir = path.join(realDir, '.gemini');
+  const gSt = fs.lstatSync(geminiDir, { throwIfNoEntry: false });
+  if (gSt && (gSt.isSymbolicLink() || isLinkAt(geminiDir) || !gSt.isDirectory())) {
+    throw refuse('.gemini is a link or non-directory', geminiDir);
+  }
+  return realDir;
+}
+
+/**
+ * Signs into an isolated Google (agy) probe folder and runs the 3-point zero-token-read differential proof:
+ * 1) probe is signed in (else STATUS_FAILED),
+ * 2) a fresh empty folder is signed out with exit 1 (else KEYCHAIN_LEAK),
+ * 3) the same folder seeded with ONLY the probe's sign-in files is signed in (else SEED_FAILED).
+ */
+export function runAgyProbeLogin({
+  probeDir,
+  provider = 'google',
+  env = process.env,
+  spawn = spawnSync,
+  agyBin = 'agy',
+  homeDir = os.homedir(),
+  stdio = 'inherit',
+  loginTimeoutMs = AGY_LOGIN_TIMEOUT_MS,
+  statusTimeoutMs = 10000,
+} = {}) {
+  if (provider !== 'google') {
+    return {
+      ok: false,
+      code: 'PROVIDER',
+      exitCode: EXIT_USAGE,
+      error: `--login only supports --provider google (got ${JSON.stringify(String(provider ?? ''))})`,
+    };
+  }
+  let realProbe;
+  try {
+    realProbe = prepareProbeLoginDir(probeDir, { homeDir, env });
+  } catch (e) {
+    return {
+      ok: false,
+      code: e?.code || 'PROBE_REFUSED',
+      exitCode: EXIT_USAGE,
+      error: e?.message || 'probe directory refused',
+    };
+  }
+  const cleanBaseEnv = { ...(env || {}) };
+  for (const k of Object.keys(cleanBaseEnv)) {
+    if (k.toUpperCase() === 'KIT_ALLOW_API_KEY_BILLING') delete cleanBaseEnv[k];
+  }
+  const buildEnv = (configDir, force = true) => ({
+    ...recallArmEnvForProvider('google', cleanBaseEnv, { configDir, forceFileTokenStorage: force }).env,
+    NoDefaultCurrentDirectoryInExePath: '1',
+  });
+  let loginEnv;
+  try {
+    loginEnv = buildEnv(realProbe, true);
+  } catch (e) {
+    return {
+      ok: false,
+      code: 'PROBE_REFUSED',
+      exitCode: EXIT_USAGE,
+      error: e?.message || 'probe directory refused',
+    };
+  }
+  const loginRes = spawn(agyBin, ['login'], {
+    cwd: SAFE_CWD,
+    env: loginEnv,
+    stdio,
+    shell: false,
+    windowsHide: true,
+    timeout: loginTimeoutMs,
+  });
+  if (loginRes?.error?.code === 'ENOENT') {
+    return { ok: false, code: 'ENOENT', exitCode: EXIT_FAILED, error: `${agyBin} CLI not found on PATH (ENOENT)` };
+  }
+  if (loginRes?.error || loginRes?.status !== 0) {
+    const detail = loginRes?.error
+      ? `${loginRes.error.code || loginRes.error.message}`
+      : `exit ${loginRes?.status ?? 'null'}`;
+    return { ok: false, code: 'LOGIN_FAILED', exitCode: EXIT_FAILED, error: `agy login failed (${detail})` };
+  }
+
+  let probeEnv;
+  try {
+    probeEnv = buildEnv(realProbe, true);
+  } catch (e) {
+    return { ok: false, code: 'SEED_FAILED', exitCode: EXIT_FAILED, error: e?.message || 'linked auth state in probe' };
+  }
+  const probeStatus = probeAgyLoginStatus({
+    env: probeEnv,
+    spawn,
+    agyBin,
+    timeoutMs: statusTimeoutMs,
+    probeDir: realProbe,
+  });
+  if (probeStatus.errorCode === 'ENOENT') {
+    return { ok: false, code: 'ENOENT', exitCode: EXIT_FAILED, error: `${agyBin} CLI not found on PATH (ENOENT)` };
+  }
+  if (!probeStatus.ok) {
+    return {
+      ok: false,
+      code: 'STATUS_FAILED',
+      exitCode: EXIT_FAILED,
+      error: `probe is not signed in after login (status ${probeStatus.status ?? 'null'})`,
+    };
+  }
+
+  const checkDir = path.join(os.tmpdir(), `agy-login-check-${randomBytes(6).toString('hex')}`);
+  fs.mkdirSync(checkDir, { mode: 0o700 });
+  try {
+    const emptyStatus = probeAgyLoginStatus({
+      env: buildEnv(checkDir, true),
+      spawn,
+      agyBin,
+      timeoutMs: statusTimeoutMs,
+    });
+    if (emptyStatus.errorCode === 'ENOENT') {
+      return { ok: false, code: 'ENOENT', exitCode: EXIT_FAILED, error: `${agyBin} CLI not found on PATH (ENOENT)` };
+    }
+    if (emptyStatus.ok || emptyStatus.status !== 1) {
+      return {
+        ok: false,
+        code: 'KEYCHAIN_LEAK',
+        exitCode: EXIT_FAILED,
+        error: `empty check folder did not report signed out (expected exit 1, got ${emptyStatus.status ?? 'null'}); credentials may have leaked to OS keychain`,
+      };
+    }
+
+    let authFiles;
+    try {
+      authFiles = seedAgyAuthFiles(realProbe, checkDir);
+    } catch (e) {
+      return {
+        ok: false,
+        code: 'SEED_FAILED',
+        exitCode: EXIT_FAILED,
+        error: e?.message || 'failed to seed check folder with probe sign-in files',
+      };
+    }
+    if (authFiles.length === 0) {
+      return {
+        ok: false,
+        code: 'SEED_FAILED',
+        exitCode: EXIT_FAILED,
+        error: `no sign-in files found under ${shown(path.join(realProbe, '.gemini'))}`,
+      };
+    }
+
+    const seededStatus = probeAgyLoginStatus({
+      env: buildEnv(checkDir, false),
+      spawn,
+      agyBin,
+      timeoutMs: statusTimeoutMs,
+    });
+    if (seededStatus.errorCode === 'ENOENT') {
+      return { ok: false, code: 'ENOENT', exitCode: EXIT_FAILED, error: `${agyBin} CLI not found on PATH (ENOENT)` };
+    }
+    if (!seededStatus.ok) {
+      return {
+        ok: false,
+        code: 'SEED_FAILED',
+        exitCode: EXIT_FAILED,
+        error: `seeded check folder is not signed in (status ${seededStatus.status ?? 'null'})`,
+      };
+    }
+    return {
+      ok: true,
+      exitCode: EXIT_OK,
+      probeDir: realProbe,
+      authFiles,
+    };
+  } finally {
+    try { fs.rmSync(checkDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
 // Federated and ambient sign-ins (OIDC token files, Google ADC, gcloud's own config, a token broker, the GitHub Actions OIDC
 // request pair): an arm signs in from its own copied login file alone, so none of these reaches any arm, the anthropic one
 // included. A run that held them could mint or reuse another vendor's token, or its own outside the arm's folder.
@@ -190,8 +486,11 @@ export function recallArmEnvForProvider(provider, env, { configDir, forceFileTok
     ...(provider === 'anthropic' ? [] : CLAUDE_LOGIN_VARS),
   ]);
   const rawFileStorage = Object.entries(env || {}).find(([k]) => k.toUpperCase() === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE')?.[1];
+  const hasAgyFileAuth = provider === 'google' && Boolean(configDir) && agyAuthFiles(configDir).length > 0;
   const keepFileTokenStorage = provider === 'google'
-    && (forceFileTokenStorage === true || ['1', 'true'].includes(String(rawFileStorage || '').trim().toLowerCase()));
+    && (forceFileTokenStorage === true
+      || hasAgyFileAuth
+      || ['1', 'true'].includes(String(rawFileStorage || '').trim().toLowerCase()));
   // Windows reads a variable name in any case, so every spelling goes.
   const stripped = Object.keys(base).filter((k) => {
     const up = k.toUpperCase();
@@ -205,7 +504,8 @@ export function recallArmEnvForProvider(provider, env, { configDir, forceFileTok
   if (provider === 'google') {
     for (const k of Object.keys(base)) {
       const up = k.toUpperCase();
-      if (up === 'AGY_CLI_DISABLE_AUTO_UPDATE' || up === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE' || (configDir && (up === 'USERPROFILE' || up === 'HOME'))) {
+      if (up === 'AGY_CLI_DISABLE_AUTO_UPDATE' || up === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE' || (configDir && GOOGLE_ISOLATED_ENV_KEYS.has(up))) {
+        if (configDir && (up === 'HOMEDRIVE' || up === 'HOMEPATH')) stripped.push(k);
         delete base[k];
       }
     }
@@ -214,6 +514,10 @@ export function recallArmEnvForProvider(provider, env, { configDir, forceFileTok
     if (configDir) {
       base.USERPROFILE = configDir;
       base.HOME = configDir;
+      base.XDG_CONFIG_HOME = path.join(configDir, '.config');
+      base.XDG_DATA_HOME = path.join(configDir, '.local', 'share');
+      base.XDG_CACHE_HOME = path.join(configDir, '.cache');
+      base.APPDATA = path.join(configDir, 'AppData', 'Roaming');
     }
   } else if (configDir && vendor.configEnv) {
     base[vendor.configEnv] = configDir;
@@ -229,7 +533,7 @@ export function probeLoginFault(probe, provider = 'anthropic', opts = {}) {
   const vendor = vendorOf(provider);
   if (vendor.loginFile === null) {
     const iso = recallArmEnvForProvider(provider, opts.env || process.env, { configDir: probe });
-    const res = probeAgyLoginStatus({ env: iso.env, spawn: opts.spawn, agyBin: opts.agyBin });
+    const res = probeAgyLoginStatus({ env: iso.env, spawn: opts.spawn, agyBin: opts.agyBin, probeDir: probe });
     return res.ok ? null : (res.error || 'agy login --status failed');
   }
   let text;
@@ -296,7 +600,7 @@ export function createKitProbeSlot({
       if (!fs.existsSync(srcStamp)) {
         throw new Error(`kit probe slot refused: installedSourceDir missing ${KIT_INSTALL_STAMP}`);
       }
-      const excludedGoogleFiles = new Set(['.credentials.json', '.credentials.lock', 'auth.json', 'oauth_creds.json']);
+      const excludedGoogleFiles = new Set(['.credentials.json', '.credentials.lock', 'auth.json', 'oauth_creds.json', '.gemini']);
       fs.cpSync(path.resolve(installedSourceDir), slotDir, {
         recursive: true,
         filter: (src) => !(vendor.loginFile === null && excludedGoogleFiles.has(path.basename(src))),
@@ -314,6 +618,8 @@ export function createKitProbeSlot({
     if (vendor.loginFile !== null && srcLogin) {
       loginPath = path.join(slotDir, vendor.loginFile);
       fs.copyFileSync(srcLogin, loginPath);
+    } else if (provider === 'google' && probeDir) {
+      seedAgyAuthFiles(probeDir, slotDir);
     }
     const kitInstallPath = path.join(slotDir, KIT_INSTALL_STAMP);
     if (!noKit && !fs.existsSync(kitInstallPath)) {
@@ -464,6 +770,7 @@ function startArm(arm) {
     else delete env.USERPROFILE;
     if (process.env.HOME) env.HOME = process.env.HOME;
     else delete env.HOME;
+    if (!env.GH_CONFIG_DIR && process.env.APPDATA) env.GH_CONFIG_DIR = path.join(process.env.APPDATA, 'GitHub CLI');
   }
   const childArgs = [arm.script, arm.name, ...(arm.noKit ? ['--no-kit'] : [arm.kit])];
   if (arm.outDir) childArgs.push('--out-dir', arm.outDir);
@@ -512,6 +819,15 @@ async function main(argv) {
     console.error(USAGE);
     return EXIT_USAGE;
   }
+  if (args.login) {
+    const res = runAgyProbeLogin({ probeDir: args.probe, provider: args.provider, env: process.env });
+    if (!res.ok) {
+      console.error(`arms: --login failed (${res.code}): ${res.error}`);
+      return res.exitCode;
+    }
+    console.log(`arms: signed in and verified isolated google probe at ${shown(res.probeDir)} (${res.authFiles.length} sign-in file${res.authFiles.length === 1 ? '' : 's'})`);
+    return EXIT_OK;
+  }
   let provider = args.provider;
   if (args.autoDefault && !argv.includes('--provider')) {
     // R2-F3: both git-common latches are read here too; a linked or non-file latch is a hook fault (exit 2).
@@ -533,15 +849,22 @@ async function main(argv) {
   }
   const fault = probeLoginFault(args.probe, provider);
   if (fault) {
-    const how = provider === 'anthropic'
-      ? LOGIN_STEP
-      : (VENDOR_LOGIN[provider].configEnv ? `sign in to the ${provider} CLI with ${VENDOR_LOGIN[provider].configEnv} set to` : `sign in to the ${provider} CLI (agy login) for`);
-    console.error(`arms: ${fault}: ${how} ${shown(args.probe)}`);
+    if (provider === 'google') {
+      console.error(`arms: ${fault}`);
+    } else {
+      const how = provider === 'anthropic'
+        ? LOGIN_STEP
+        : `sign in to the ${provider} CLI with ${VENDOR_LOGIN[provider].configEnv} set to`;
+      console.error(`arms: ${fault}: ${how} ${shown(args.probe)}`);
+    }
     return EXIT_FAILED;
   }
   // Intake #150 P1: run single-flight .credentials.lock pre-refresh BEFORE copying per-arm credentials.
   if (!process.env.NODE_TEST_CONTEXT || process.env.KIT_FORCE_PRE_REFRESH === '1') {
-    const refreshed = await singleFlightRefreshCredentials(args.probe, { provider });
+    const preflightEnv = provider === 'google'
+      ? recallArmEnvForProvider(provider, process.env, { configDir: args.probe }).env
+      : process.env;
+    const refreshed = await singleFlightRefreshCredentials(args.probe, { provider, env: preflightEnv });
     if (!refreshed.ok) {
       console.error(`arms: pre-refresh failed (${refreshed.code || 'FAULT'}): ${refreshed.error}`);
       return refreshed.exitCode || 4;
@@ -596,10 +919,12 @@ async function main(argv) {
         // Intake #133 M4: control arm uses cleanControlConfig and skips user-layer install.
         cleanControlConfig(arm.configDir);
         if (loginFile) fs.copyFileSync(path.join(args.probe, loginFile), path.join(arm.configDir, loginFile));
+        else if (provider === 'google') seedAgyAuthFiles(args.probe, arm.configDir);
         continue;
       }
       fs.mkdirSync(arm.configDir, { mode: 0o700 });
       if (loginFile) fs.copyFileSync(path.join(args.probe, loginFile), path.join(arm.configDir, loginFile));
+      else if (provider === 'google') seedAgyAuthFiles(args.probe, arm.configDir);
       // The arm's user layer comes from its own kit, stamped as the CLI stamps it (a release, or an unreleased build in
       // this throwaway folder), so recall.mjs's checkUserLayer accepts it: a stamp with no release flag is refused.
       const rel = releaseState(arm.kit);

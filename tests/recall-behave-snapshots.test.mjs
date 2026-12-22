@@ -3,6 +3,7 @@ import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import {
 	GOLDEN_SNAPSHOT_ARMS,
@@ -230,4 +231,122 @@ test('U3 R1 P0: cloneGoldenSnapshot copies guardDir, cleanup forgets snapshot, p
 	});
 	assert.equal(billable, 1);
 	assert.equal(asyncRes.ev.final, 'Done');
+});
+
+// ---- Intake #163 (RECALL-BEHAVE-CLEANUP): per-probe layer carry and the --no-kit ancestor preflight ----
+const BEHAVE_SRC = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'recall-behave.mjs'), 'utf8');
+const plainSetup = ({ dir }) => fs.writeFileSync(path.join(dir, 'f.txt'), 'x');
+const probeShape = (root) => path.join(root, 'abc123', 'pdef456');
+const junction = (target, link) => { fs.symlinkSync(target, link, 'junction'); };
+
+// why: guards rule:instruments-and-evals - catches the golden snapshot writing the user layer into the shared kit-probes root, where every later probe (and the --no-kit control) inherits it
+// planted: {"file":"scripts/recall-behave.mjs","was":"const root = path.resolve(baseRoot || path.join(os.homedir(), 'kit-probes'));","to":"const root = path.resolve(baseRoot || path.join(os.homedir(), 'kit-probes')); fs.mkdirSync(root, { recursive: true }); fs.writeFileSync(path.join(root, 'CLAUDE.md'), 'leak');"}
+test('#163: createGoldenWorkspaceSnapshot accepts a layer but never writes a CLAUDE.md beside or inside the snapshot', () => {
+	const root = path.join(kitTemp.makeTemp('i163-snap-'), 'kit-probes');
+	const snap = createGoldenWorkspaceSnapshot({ arm: 'cand', baseRoot: root, layer: { text: 'GLOBAL LAYER' }, setupFn: plainSetup });
+	assert.equal(fs.existsSync(path.join(root, 'CLAUDE.md')), false, 'no CLAUDE.md in the kit-probes root');
+	assert.equal(fs.existsSync(path.join(snap.snapshotDir, 'CLAUDE.md')), false, 'no CLAUDE.md in the snapshot');
+	snap.cleanup();
+});
+
+// why: catches a per-probe layer that leaks past its probe (carried to a shared parent) or is dropped, and an empty layer text writing a 0-byte CLAUDE.md
+// planted: {"file":"scripts/recall-behave.mjs","was":"const carry = typeof layer?.text === 'string' && layer.text !== '';","to":"const carry = false;"}
+test('#163: cloneGoldenSnapshot carries the layer into the probe\'s own parent, removed with it; an empty text carries nothing', () => {
+	const root = path.join(kitTemp.makeTemp('i163-clone-'), 'kit-probes');
+	const snap = createGoldenWorkspaceSnapshot({ arm: 'cand', baseRoot: root, setupFn: plainSetup });
+	const dest = probeShape(root);
+	cloneGoldenSnapshot({ snapshotDir: snap.snapshotDir, destDir: dest, layer: { text: 'GLOBAL LAYER' } });
+	assert.equal(fs.existsSync(path.join(path.dirname(dest), 'CLAUDE.md')), true, 'layer CLAUDE.md exists');
+	assert.equal(fs.readFileSync(path.join(path.dirname(dest), 'CLAUDE.md'), 'utf8'), 'GLOBAL LAYER');
+	assert.equal(fs.existsSync(path.join(root, 'CLAUDE.md')), false, 'the shared root holds no layer');
+	fs.rmSync(path.dirname(dest), { recursive: true, force: true });
+	assert.equal(fs.existsSync(path.join(path.dirname(dest), 'CLAUDE.md')), false, 'removing the probe removes its layer');
+	const dest2 = path.join(root, 'ffeedd', 'p001122');
+	cloneGoldenSnapshot({ snapshotDir: snap.snapshotDir, destDir: dest2, layer: { text: '' } });
+	assert.equal(fs.existsSync(path.join(path.dirname(dest2), 'CLAUDE.md')), false, 'an empty text is no layer');
+	const dest3 = path.join(root, 'sibling-no-layer');
+	cloneGoldenSnapshot({ snapshotDir: snap.snapshotDir, destDir: dest3 });
+	assert.equal(fs.existsSync(path.join(root, 'CLAUDE.md')), false, 'a flat sibling clone without a layer writes nothing');
+	snap.cleanup();
+});
+
+// why: catches a layer carried into a parent that already holds files (another probe's, or a stray CLAUDE.md) or is a link, which a control arm would then read
+test('#163: cloneGoldenSnapshot with a layer refuses a non-empty or linked probe parent and writes nothing', () => {
+	const root = path.join(kitTemp.makeTemp('i163-parent-'), 'kit-probes');
+	const snap = createGoldenWorkspaceSnapshot({ arm: 'cand', baseRoot: root, setupFn: plainSetup });
+	const busy = path.join(root, 'busy');
+	fs.mkdirSync(busy, { recursive: true });
+	fs.writeFileSync(path.join(busy, 'CLAUDE.md'), 'FOREIGN');
+	assert.throws(() => cloneGoldenSnapshot({ snapshotDir: snap.snapshotDir, destDir: path.join(busy, 'p1'), layer: { text: 'L' } }), /own empty probe parent/);
+	assert.equal(fs.readFileSync(path.join(busy, 'CLAUDE.md'), 'utf8'), 'FOREIGN', 'a foreign file is never overwritten');
+	assert.equal(fs.existsSync(path.join(busy, 'p1')), false, 'nothing was copied');
+	const target = path.join(root, 'elsewhere');
+	fs.mkdirSync(target, { recursive: true });
+	const link = path.join(root, 'linked');
+	junction(target, link);
+	assert.throws(() => cloneGoldenSnapshot({ snapshotDir: snap.snapshotDir, destDir: path.join(link, 'p1'), layer: { text: 'L' } }), /own empty probe parent/);
+	assert.deepEqual(fs.readdirSync(target), [], 'nothing reached the link target');
+	snap.cleanup();
+});
+
+// why: catches a failed arm build leaving the arms built before it as orphan folders under kit-probes
+test('#163: createGoldenSnapshotSet removes the arms already built when a later arm fails', () => {
+	const root = path.join(kitTemp.makeTemp('i163-set-'), 'kit-probes');
+	assert.throws(() => createGoldenSnapshotSet({
+		baseRoot: root,
+		setupFn: ({ dir, arm }) => { if (arm === 'base') throw new Error('boom base'); fs.writeFileSync(path.join(dir, 'a.txt'), arm); },
+	}), /boom base/);
+	assert.deepEqual(fs.readdirSync(root).filter((n) => n.startsWith('golden-')), [], 'no golden-* folder is left behind');
+});
+
+// why: catches a --no-kit control that inherits a stray CLAUDE.md, CLAUDE.local.md, AGENTS.md or .claude from an ancestor of its probes, or a scan that follows links or reads the real home
+test('#163: scanProbeAncestors flags instruction files above the probes, stops before the home, and fails closed', async () => {
+	const { scanProbeAncestors } = await import('../scripts/recall-behave.mjs');
+	assert.equal(typeof scanProbeAncestors, 'function', 'recall-behave.mjs exports scanProbeAncestors');
+	const home = kitTemp.makeTemp('i163-scan-home-');
+	fs.writeFileSync(path.join(home, 'CLAUDE.md'), 'real home layer');
+	fs.mkdirSync(path.join(home, '.claude'));
+	const probeRoot = path.join(home, 'kit-probes');
+	fs.mkdirSync(probeRoot);
+	assert.deepEqual(scanProbeAncestors({ probeRoot, osHome: home }), [], 'the home\'s own files are never in the chain');
+	fs.writeFileSync(path.join(probeRoot, 'CLAUDE.md'), 'stray');
+	fs.mkdirSync(path.join(probeRoot, '.claude'));
+	fs.writeFileSync(path.join(probeRoot, 'AGENTS.md'), 'a');
+	fs.writeFileSync(path.join(probeRoot, 'CLAUDE.local.md'), 'l');
+	const names = scanProbeAncestors({ probeRoot, osHome: home }).map((f) => path.basename(f.path)).sort();
+	assert.deepEqual(names, ['.claude', 'AGENTS.md', 'CLAUDE.local.md', 'CLAUDE.md']);
+	// A root outside the home: only the root itself is scanned, never its parents.
+	const outside = kitTemp.makeTemp('i163-scan-out-');
+	fs.writeFileSync(path.join(outside, 'CLAUDE.md'), 'parent file');
+	const sub = path.join(outside, 'probes');
+	fs.mkdirSync(sub);
+	assert.deepEqual(scanProbeAncestors({ probeRoot: sub, osHome: home }), [], 'the parent of an outside root is not scanned');
+	fs.writeFileSync(path.join(sub, 'CLAUDE.md'), 'in root');
+	assert.equal(scanProbeAncestors({ probeRoot: sub, osHome: home }).length, 1);
+	// A link at the root is flagged, never followed.
+	const real = kitTemp.makeTemp('i163-scan-real-');
+	const linkHome = kitTemp.makeTemp('i163-scan-linkhome-');
+	const linkRoot = path.join(linkHome, 'kit-probes');
+	junction(real, linkRoot);
+	assert.equal(scanProbeAncestors({ probeRoot: linkRoot, osHome: linkHome }).some((f) => f.path === linkRoot), true, 'a linked probe root is flagged');
+	// A root that does not exist is clean (ENOENT).
+	assert.deepEqual(scanProbeAncestors({ probeRoot: path.join(home, 'no-such-root'), osHome: home }), []);
+});
+
+// why: catches the --no-kit preflight not refusing with PREFLIGHT_LOCAL (exit 4) before booking, or refusing a kit-armed run
+test('#163: assertNoKitProbeAncestors refuses a --no-kit run with preflightLocal, lets a kit arm through, and main() calls it after checkGateHome and before booking', async () => {
+	const { assertNoKitProbeAncestors } = await import('../scripts/recall-behave.mjs');
+	assert.equal(typeof assertNoKitProbeAncestors, 'function', 'recall-behave.mjs exports assertNoKitProbeAncestors');
+	const home = kitTemp.makeTemp('i163-assert-home-');
+	const probeRoot = path.join(home, 'kit-probes');
+	fs.mkdirSync(probeRoot);
+	fs.writeFileSync(path.join(probeRoot, 'CLAUDE.md'), 'stray');
+	assert.throws(() => assertNoKitProbeAncestors({ noKit: true, probeRoot, osHome: home }), (e) => e.preflightLocal === true && /would inherit 1/.test(e.message));
+	assert.doesNotThrow(() => assertNoKitProbeAncestors({ noKit: false, probeRoot, osHome: home }));
+	fs.rmSync(path.join(probeRoot, 'CLAUDE.md'));
+	assert.doesNotThrow(() => assertNoKitProbeAncestors({ noKit: true, probeRoot, osHome: home }));
+	const callAt = BEHAVE_SRC.lastIndexOf('assertNoKitProbeAncestors({ noKit');
+	assert.ok(BEHAVE_SRC.indexOf('checkGateHome(home)') > 0 && callAt > BEHAVE_SRC.indexOf('checkGateHome(home)'), 'called after checkGateHome');
+	assert.ok(callAt < BEHAVE_SRC.indexOf('reserveQuota(common'), 'called before the quota booking');
+	assert.match(BEHAVE_SRC, /cloneGoldenSnapshot\(\{[^}]*layer[^}]*\}\)/, 'main passes the layer to each clone');
 });

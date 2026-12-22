@@ -14,6 +14,7 @@ import {
 	serializeCardRow,
 	validateCardRow,
 } from './memory-core.mjs';
+import { SECRET_VALUE } from './secret-patterns.mjs';
 
 export const CURATOR_SHADOW_ID = 'shadow-evt-0461-curator-graduation';
 export const GRADUATION_MIN_RUNS = 10;
@@ -69,6 +70,8 @@ const CURATED_ALLOWLIST = Object.freeze([
 	'sev', 'trust', 'b', 'module', 'adrPath', 'adrRef',
 	'adrQuote', 'symPin', 'testPin',
 ]);
+// Fields curateCandidate already runs through scanTextField (which holds the credential scan) or that are numbers.
+const TEXT_SCANNED_KEYS = new Set(['id', 'kind', 'class', 'cue', 'do', 'note', 'adrQuote', 'module', 'sev', 'trust', 'b']);
 const CURATED_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
 const SIGN_OVERHEAD_BYTES = 110;
 
@@ -98,6 +101,70 @@ export function stripInvisible(text) {
 	return nfkc.replace(INVISIBLE_RE, '');
 }
 
+/**
+ * Credential-shape scan (#174, Tier-0, active from the first release: no env switch, no rollback latch).
+ * Reads the same shape list the commit and push scans use, after the invisible-Unicode strip, so a key hidden behind a
+ * zero-width mark is still found. The reason is generic: the matched value is never returned or logged.
+ *
+ * Args:
+ *     text: the string to scan
+ *     fieldName: the prefix of the reason ("cue" gives "cue_secret_detected"; "combined" is for joined fields)
+ *
+ * Returns:
+ *     null when no credential shape is found, else "<fieldName>_secret_detected"
+ */
+export function findSecretShape(text, fieldName = 'text') {
+	if (typeof text !== 'string' || text === '') return null;
+	const cleaned = stripInvisible(text);
+	for (const [, re] of SECRET_VALUE) {
+		if (re.test(cleaned)) return `${fieldName}_secret_detected`;
+	}
+	return null;
+}
+
+// Every string inside a value (arrays and nested objects) collected separately from object keys and interleaved
+// key+value leaves, cycle-guarded so hostile cyclic objects cannot hang and keys never split adjacent value leaves.
+function collectLeaves(value, valOut = [], keyOut = [], kvOut = [], seen = new Set()) {
+	if (typeof value === 'string') {
+		valOut.push(value);
+		kvOut.push(value);
+		return;
+	}
+	if (!value || typeof value !== 'object' || seen.has(value)) return;
+	seen.add(value);
+	if (Array.isArray(value)) {
+		for (const v of value) collectLeaves(v, valOut, keyOut, kvOut, seen);
+	} else if (isObject(value)) {
+		for (const [k, v] of Object.entries(value)) {
+			keyOut.push(k);
+			kvOut.push(k);
+			collectLeaves(v, valOut, keyOut, kvOut, seen);
+		}
+	}
+}
+
+export function hasCombinedSecret(leaves) {
+	if (!Array.isArray(leaves) || leaves.length === 0) return false;
+	if (findSecretShape(leaves.join(''), 'combined') || findSecretShape(leaves.join(' '), 'combined')) {
+		return true;
+	}
+	// Also check contiguous 2..16-leaf windows so unrelated adjacent word-char fields cannot break \b anchors.
+	const n = leaves.length;
+	for (let i = 0; i < n; i += 1) {
+		let accNoSpace = leaves[i];
+		let accSpace = leaves[i];
+		const maxEnd = Math.min(n, i + 16);
+		for (let j = i + 1; j < maxEnd; j += 1) {
+			accNoSpace += leaves[j];
+			accSpace += ` ${leaves[j]}`;
+			if (findSecretShape(accNoSpace, 'combined') || findSecretShape(accSpace, 'combined')) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 export function scanTextField(value, fieldName = 'text') {
 	if (typeof value !== 'string') {
 		return { ok: false, reason: `${fieldName}_not_string` };
@@ -108,6 +175,10 @@ export function scanTextField(value, fieldName = 'text') {
 	const cleaned = stripInvisible(value).trim();
 	if (cleaned === '') {
 		return { ok: false, reason: `${fieldName}_empty` };
+	}
+	const secret = findSecretShape(cleaned, fieldName);
+	if (secret) {
+		return { ok: false, reason: secret };
 	}
 	if (PROMPT_INJECTION_RE.test(cleaned)) {
 		return { ok: false, reason: `${fieldName}_prompt_injection` };
@@ -222,6 +293,37 @@ export function curateCandidate(candidate, { requireBaselineZero = true } = {}) 
 		sanitized.module = mScan.cleaned;
 	}
 
+	// #174: the allowlisted fields the text scans above never see (files, syms, tags, pins...) get the credential scan too.
+	// SECRET_FILE is not applied to files or cue: a card that warns about a .env file must stay writable.
+	for (const key of CURATED_ALLOWLIST) {
+		if (!Object.hasOwn(sanitized, key) || TEXT_SCANNED_KEYS.has(key)) continue;
+		const fieldVals = [];
+		const fieldKeys = [];
+		const fieldKv = [];
+		collectLeaves(sanitized[key], fieldVals, fieldKeys, fieldKv);
+		for (const leaf of fieldVals) {
+			const hit = findSecretShape(leaf, key);
+			if (hit) return { ok: false, reason: hit, card: null };
+		}
+		for (const kLeaf of fieldKeys) {
+			const hit = findSecretShape(kLeaf, key);
+			if (hit) return { ok: false, reason: hit, card: null };
+		}
+		if (hasCombinedSecret(fieldVals) || hasCombinedSecret(fieldKeys) || hasCombinedSecret(fieldKv)) {
+			return { ok: false, reason: 'combined_secret_detected', card: null };
+		}
+	}
+	// A secret split across two fields (or key+value) shows up only once they are joined, with no gap and with a space (EVT-0461 R2).
+	const valParts = [];
+	const keyParts = [];
+	const kvParts = [];
+	for (const key of CURATED_ALLOWLIST) {
+		if (Object.hasOwn(sanitized, key)) collectLeaves(sanitized[key], valParts, keyParts, kvParts);
+	}
+	if (hasCombinedSecret(valParts) || hasCombinedSecret(keyParts) || hasCombinedSecret(kvParts)) {
+		return { ok: false, reason: 'combined_secret_detected', card: null };
+	}
+
 	const check = validateCardRow(sanitized);
 	if (!check.ok) {
 		return { ok: false, reason: `invalid_card:${check.errors[0]}`, card: null };
@@ -241,7 +343,50 @@ export function curateCandidate(candidate, { requireBaselineZero = true } = {}) 
 	if (Buffer.byteLength(line, 'utf8') + SIGN_OVERHEAD_BYTES > CARD_MAX_BYTES) {
 		return { ok: false, reason: 'card_oversize', card: null };
 	}
-	return { ok: true, reason: null, card: sanitized };
+	if (findSecretShape(line, 'serialized')) {
+		return { ok: false, reason: 'serialized_secret_detected', card: null };
+	}
+	// R1-F3: scan JSON.parse(line) so non-plain / toJSON() objects cannot bypass single or split secret scans,
+	// and return the parsed plain object so toJSON() cannot mutate on a second stringify during writeCuratedCard.
+	let parsedLine;
+	try {
+		parsedLine = JSON.parse(line);
+	} catch {
+		return { ok: false, reason: 'invalid_card:serialized_json_invalid', card: null };
+	}
+	if (!isObject(parsedLine)) {
+		return { ok: false, reason: 'invalid_card:serialized_not_object', card: null };
+	}
+	const parsedVals = [];
+	const parsedKeys = [];
+	const parsedKv = [];
+	for (const key of Object.keys(parsedLine)) {
+		if (findSecretShape(key, 'key')) {
+			return { ok: false, reason: 'key_secret_detected', card: null };
+		}
+		const fVals = [];
+		const fKeys = [];
+		const fKv = [];
+		collectLeaves(parsedLine[key], fVals, fKeys, fKv);
+		for (const leaf of fVals) {
+			const hit = findSecretShape(leaf, key);
+			if (hit) return { ok: false, reason: hit, card: null };
+		}
+		for (const kLeaf of fKeys) {
+			const hit = findSecretShape(kLeaf, key);
+			if (hit) return { ok: false, reason: hit, card: null };
+		}
+		if (hasCombinedSecret(fVals) || hasCombinedSecret(fKeys) || hasCombinedSecret(fKv)) {
+			return { ok: false, reason: 'combined_secret_detected', card: null };
+		}
+		parsedVals.push(...fVals);
+		parsedKeys.push(...fKeys);
+		parsedKv.push(key, ...fKv);
+	}
+	if (hasCombinedSecret(parsedVals) || hasCombinedSecret(parsedKeys) || hasCombinedSecret(parsedKv)) {
+		return { ok: false, reason: 'combined_secret_detected', card: null };
+	}
+	return { ok: true, reason: null, card: parsedLine };
 }
 
 function inspectExistingL3(l3Path, key, stopAt) {
@@ -337,6 +482,19 @@ export function writeCuratedCard({ l3Path, card, key, kid = 'k1', stopAt = null,
 	}
 	if (Buffer.byteLength(line, 'utf8') > CARD_MAX_BYTES) {
 		return { ok: false, reason: 'card_oversize', quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
+	}
+	// R1: the credential scan of the final serialized row, right before the atomic write. It sees what the per-field scans
+	// cannot (the signing kid, a key name), and it is the last check before bytes reach disk.
+	if (findSecretShape(line, 'serialized')) {
+		return { ok: false, reason: 'serialized_secret_detected', quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
+	}
+	const parsedSigned = JSON.parse(line);
+	const signedVals = [];
+	const signedKeys = [];
+	const signedKv = [];
+	collectLeaves(parsedSigned, signedVals, signedKeys, signedKv);
+	if (hasCombinedSecret(signedVals) || hasCombinedSecret(signedKeys) || hasCombinedSecret(signedKv)) {
+		return { ok: false, reason: 'serialized_secret_detected', quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
 	}
 	const prefix = existing.completeLines.length > 0
 		? `${existing.completeLines.map((e) => e.rawLine).join('\n')}\n`

@@ -583,3 +583,535 @@ test('U1 recall-arms createKitProbeSlot clones user-kit slot under kit-probes an
 		installedSourceDir: emptyTemplate,
 	}), /kit-install\.json/i);
 });
+
+// Intake #166 (V241-PATCH U5): universal Node agy probe sign-in helper (--login), 3-point zero-token-read differential proof,
+// pre-mkdir ancestor junction/home protection (7/7 spellings + dev:ino), unified 5/5 caller env contract, and no PowerShell fallback.
+
+function makeFakeAgyBin(root, logFile, mode = 'file-ok') {
+	const binDir = path.join(root, 'fake-bin');
+	fs.mkdirSync(binDir, { recursive: true });
+	const preload = path.join(root, 'fake-agy-preload.cjs');
+	const body = `
+const fs = require('node:fs');
+const path = require('node:path');
+const isWin = process.platform === 'win32';
+const isFakeAgy = isWin
+	? path.basename(process.execPath).toLowerCase() === 'agy.exe'
+	: process.env.FAKE_AGY_DIRECT === '1';
+if (isFakeAgy) {
+	const rawArgs = isWin ? [path.basename(process.argv[1] || ''), ...process.argv.slice(2)] : process.argv.slice(2);
+	const mode = process.env.FAKE_AGY_MODE || 'file-ok';
+	const home = process.env.USERPROFILE || process.env.HOME || '';
+	const force = process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE || '';
+	const logFile = process.env.FAKE_AGY_LOG;
+	if (logFile) {
+		fs.appendFileSync(logFile, JSON.stringify({
+			argv: rawArgs,
+			cwd: process.cwd(),
+			home,
+			force,
+			disableAutoUpdate: process.env.AGY_CLI_DISABLE_AUTO_UPDATE || null,
+			noDefaultCwd: process.env.NoDefaultCurrentDirectoryInExePath || null,
+			hasApiKey: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY || process.env.XAI_API_KEY),
+			hasAntigravity: Object.keys(process.env).some((k) => k.toUpperCase().startsWith('ANTIGRAVITY_')),
+		}) + '\\n');
+	}
+	const isStatus = rawArgs[0] === 'login' && rawArgs[1] === '--status';
+	const isLogin = rawArgs[0] === 'login' && rawArgs.length === 1;
+	const geminiDir = path.join(home, '.gemini');
+	const credFile = path.join(geminiDir, 'oauth_creds.json');
+	const extraState = path.join(geminiDir, 'extra_state.json');
+	const altFile = path.join(home, '.other-auth.json');
+	if (isLogin) {
+		if (mode === 'login-fail') process.exit(1);
+		if (mode === 'status-fail') process.exit(0);
+		if (mode === 'keychain-leak') process.exit(0);
+		if (mode === 'seed-no-file') {
+			fs.writeFileSync(altFile, JSON.stringify({ ok: true }));
+			process.exit(0);
+		}
+		if (mode === 'seed-extra-state') {
+			fs.mkdirSync(geminiDir, { recursive: true });
+			fs.writeFileSync(credFile, JSON.stringify({ synthetic: 'cred' }));
+			fs.writeFileSync(extraState, JSON.stringify({ required: true }));
+			process.exit(0);
+		}
+		fs.mkdirSync(geminiDir, { recursive: true });
+		fs.writeFileSync(credFile, JSON.stringify({ synthetic: 'cred' }));
+		fs.writeFileSync(path.join(geminiDir, 'settings.json'), JSON.stringify({ theme: 'dark' }));
+		process.exit(0);
+	}
+	if (isStatus) {
+		if (mode === 'keychain-only') {
+			process.exit(force ? 1 : 0);
+		}
+		if (mode === 'keychain-leak') {
+			process.exit(0);
+		}
+		if (mode === 'seed-no-file') {
+			process.exit(force === 'true' && fs.existsSync(altFile) ? 0 : 1);
+		}
+		if (mode === 'seed-extra-state') {
+			process.exit(force === 'true' && fs.existsSync(credFile) && fs.existsSync(extraState) ? 0 : 1);
+		}
+		process.exit(force === 'true' && fs.existsSync(credFile) ? 0 : 1);
+	}
+	process.exit(2);
+}
+`;
+	fs.writeFileSync(preload, body);
+	const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+	if (process.platform === 'win32') {
+		const exe = path.join(binDir, 'agy.exe');
+		try { fs.linkSync(process.execPath, exe); } catch { fs.copyFileSync(process.execPath, exe); }
+		return {
+			binDir,
+			env: {
+				[pathKey]: `${binDir}${path.delimiter}${process.env[pathKey] || ''}`,
+				NODE_OPTIONS: `--require=${preload}`,
+				FAKE_AGY_LOG: logFile,
+				FAKE_AGY_MODE: mode,
+			},
+		};
+	}
+	const sh = path.join(binDir, 'agy');
+	fs.writeFileSync(sh, `#!/usr/bin/env node\nprocess.env.FAKE_AGY_DIRECT = '1';\nrequire(${JSON.stringify(preload)});\n`, { mode: 0o755 });
+	fs.chmodSync(sh, 0o755);
+	return {
+		binDir,
+		env: {
+			[pathKey]: `${binDir}${path.delimiter}${process.env[pathKey] || ''}`,
+			FAKE_AGY_LOG: logFile,
+			FAKE_AGY_MODE: mode,
+		},
+	};
+}
+
+// why: catches login -> arms run parity drift across preflight, pre-refresh, 3 arms (cand/base/control), and unified 5/5 caller env contract (#166)
+test('U5 #166 --login signs in probe and next google arms run keeps preflight, pre-refresh, all 3 arms, and 5/5 callers signed in with no env var set', async () => {
+	const ctx = setup(LABEL());
+	const logFile = path.join(ctx.stubDir, 'fake-agy.jsonl');
+	const fakeAgy = makeFakeAgyBin(path.dirname(ctx.stub), logFile, 'file-ok');
+	const baseEnv = {
+		...process.env,
+		...fakeAgy.env,
+		HOME: ctx.home,
+		USERPROFILE: ctx.home,
+		GEMINI_API_KEY: ['AIza', 'SyFixtureGoogleKey1234567890abcdef'].join(''),
+		GOOGLE_API_KEY: ['AIza', 'SyFixtureGoogleKey9876543210abcdef'].join(''),
+		KIT_ALLOW_API_KEY_BILLING: '1',
+		ANTIGRAVITY_AGENT: '1',
+		KIT_AGY_HOME: 'stale-outer-agy-home',
+	};
+	delete baseEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+
+	const loginRun = spawnSync(process.execPath, [RUNNER, '--login', '--provider', 'google', '--probe', ctx.probe], {
+		encoding: 'utf8',
+		env: baseEnv,
+	});
+	assert.equal(loginRun.status, 0, `--login must succeed\n${out(loginRun)}`);
+	assert.equal(fs.existsSync(path.join(ctx.probe, '.gemini', 'oauth_creds.json')), true, 'probe holds oauth_creds.json');
+	const loginCalls = fs.readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	assert.equal(loginCalls.length, 4, 'login + 3 differential status checks must run');
+	assert.deepEqual(loginCalls[0].argv, ['login']);
+	for (const call of loginCalls) {
+		assert.equal(path.resolve(call.cwd).toLowerCase(), path.resolve(path.dirname(process.execPath)).toLowerCase(), 'agy runs from SAFE_CWD');
+		assert.equal(call.noDefaultCwd, '1', 'NoDefaultCurrentDirectoryInExePath=1 pinned');
+		assert.equal(call.hasApiKey, false, 'no API key reaches agy even with KIT_ALLOW_API_KEY_BILLING=1');
+		assert.equal(call.hasAntigravity, false, 'ANTIGRAVITY_* scrubbed');
+		assert.equal(call.force, 'true', 'file token storage enabled during login and differential proof');
+	}
+	assert.equal(fs.existsSync(loginCalls[2].home), false, 'differential check folder is always removed');
+
+	// Now run cand + base + control (--no-kit) with KIT_FORCE_PRE_REFRESH=1 and NO AGY_CLI_FORCE_FILE_TOKEN_STORAGE set.
+	const agyArmStub = path.join(path.dirname(ctx.stub), 'stub-agy-arm.mjs');
+	fs.writeFileSync(agyArmStub, `import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+const name = process.argv[2];
+const agyHome = process.env.KIT_AGY_HOME || '';
+const st = spawnSync('agy', ['login', '--status'], {
+	cwd: path.dirname(process.execPath),
+	shell: false,
+	encoding: 'utf8',
+	env: { ...process.env, USERPROFILE: agyHome, HOME: agyHome, NoDefaultCurrentDirectoryInExePath: '1' },
+});
+fs.writeFileSync(path.join(process.env.STUB_DIR, name + '.agy.json'), JSON.stringify({
+	agyHome,
+	force: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE || null,
+	disableAutoUpdate: process.env.AGY_CLI_DISABLE_AUTO_UPDATE || null,
+	hasCred: fs.existsSync(path.join(agyHome, '.gemini', 'oauth_creds.json')),
+	hasSettings: fs.existsSync(path.join(agyHome, '.gemini', 'settings.json')),
+	status: st.status,
+}));
+process.exit(st.status === 0 ? 0 : 4);
+`);
+	const runEnv = {
+		...process.env,
+		...fakeAgy.env,
+		HOME: ctx.home,
+		USERPROFILE: ctx.home,
+		KIT_LOAD_SAMPLE: JSON.stringify(QUIET),
+		KIT_RECALL_SCRIPT: agyArmStub,
+		KIT_RECALL_RUNS: ctx.runs,
+		STUB_DIR: ctx.stubDir,
+		KIT_FORCE_PRE_REFRESH: '1',
+	};
+	delete runEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+	delete runEnv.KIT_AGY_HOME;
+	const armsRun = spawnSync(process.execPath, [RUNNER, ctx.label, '--release', ctx.release, '--probe', ctx.probe, '--provider', 'google', '--no-kit'], {
+		encoding: 'utf8',
+		env: runEnv,
+	});
+	assert.equal(armsRun.status, 0, `google arms run after --login must succeed\n${out(armsRun)}`);
+	for (const prefix of ['cand-', 'base-', 'control-']) {
+		const rec = recordOf(ctx, prefix, '.agy.json');
+		assert.ok(rec, `${prefix} arm must run`);
+		assert.equal(rec.status, 0, `${prefix} arm must be signed in`);
+		assert.equal(rec.force, 'true', `${prefix} arm automatically enables file token storage`);
+		assert.equal(rec.disableAutoUpdate, 'true', `${prefix} arm disables auto-update`);
+		assert.equal(rec.hasCred, true, `${prefix} arm receives sign-in file`);
+		assert.equal(rec.hasSettings, false, `${prefix} arm is seeded with sign-in files only (no settings.json)`);
+	}
+
+	// Verify 5/5 caller env contract: preflight, pre-refresh, recall.mjs, recall-behave sync, recall-behave async all agree.
+	const armsMod = await import(new URL('../scripts/recall-arms.mjs', import.meta.url).href);
+	const authMod = await import(new URL('../scripts/recall-auth.mjs', import.meta.url).href);
+	const recallMod = await import(new URL('../scripts/recall.mjs', import.meta.url).href);
+	const behaveMod = await import(new URL('../scripts/recall-behave.mjs', import.meta.url).href);
+	const pick5 = (e) => ({
+		USERPROFILE: e.USERPROFILE,
+		HOME: e.HOME,
+		AGY_CLI_DISABLE_AUTO_UPDATE: e.AGY_CLI_DISABLE_AUTO_UPDATE,
+		AGY_CLI_FORCE_FILE_TOKEN_STORAGE: e.AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+		ANTIGRAVITY_AGENT: e.ANTIGRAVITY_AGENT ?? null,
+		GEMINI_HOME: e.GEMINI_HOME ?? null,
+		KIT_AGY_HOME: e.KIT_AGY_HOME ?? null,
+	});
+	const dirtyCaller = { PATH: 'p', USERPROFILE: ctx.home, HOME: ctx.home, ANTIGRAVITY_AGENT: '1', GEMINI_HOME: 'bad', KIT_AGY_HOME: 'bad' };
+	const preflightEnv = armsMod.recallArmEnvForProvider('google', dirtyCaller, { configDir: ctx.probe }).env;
+	let preRefreshEnv = null;
+	authMod.readProbeExpiry(ctx.probe, 'google', {
+		env: preflightEnv,
+		spawn: (_b, _a, o) => { preRefreshEnv = o.env; return { status: 0, stdout: 'ok', stderr: '' }; },
+	});
+	const armChildEnv = { ...preflightEnv, KIT_AGY_HOME: ctx.probe, USERPROFILE: ctx.home, HOME: ctx.home };
+	let recallEnv = null;
+	recallMod.askAll({
+		qs: [{ n: 1, q: 'ping', key: 'ok' }],
+		projectDir: ctx.release,
+		provider: 'google',
+		model: 'gemini-4-neon',
+		env: armChildEnv,
+		agyProbe: ({ env: e }) => { recallEnv = e; return { ok: true, exitCode: 0, strikes: 0 }; },
+		run: () => ({ status: 0, stdout: 'ok', stderr: '' }),
+	});
+	let behaveSyncEnv = null;
+	behaveMod.runScenario({
+		s: { id: 'S1', prompt: 'hi', checks: [] },
+		dir: ctx.release,
+		home: ctx.home,
+		provider: 'google',
+		model: 'gemini-4-neon',
+		env: armChildEnv,
+		agyProbe: ({ env: e }) => { behaveSyncEnv = e; return { ok: true, exitCode: 0, strikes: 0 }; },
+		run: () => ({ status: 0, stdout: '', stderr: '' }),
+	});
+	let behaveAsyncEnv = null;
+	await behaveMod.runScenarioAsync({
+		s: { id: 'S1', prompt: 'hi', checks: [] },
+		dir: ctx.release,
+		home: ctx.home,
+		provider: 'google',
+		model: 'gemini-4-neon',
+		env: armChildEnv,
+		agyProbe: ({ env: e }) => { behaveAsyncEnv = e; return { ok: true, exitCode: 0, strikes: 0 }; },
+		runAsync: async () => ({ status: 0, stdout: '', stderr: '' }),
+	});
+	const expected = pick5(preflightEnv);
+	assert.equal(expected.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true');
+	assert.deepEqual(pick5(preRefreshEnv), expected, 'pre-refresh agrees with preflight');
+	assert.deepEqual(pick5(recallEnv), expected, 'recall.mjs agrees with preflight');
+	assert.deepEqual(pick5(behaveSyncEnv), expected, 'recall-behave sync agrees with preflight');
+	assert.deepEqual(pick5(behaveAsyncEnv), expected, 'recall-behave async agrees with preflight');
+});
+
+// why: catches forcing AGY_CLI_FORCE_FILE_TOKEN_STORAGE everywhere and signing out OS keychain-backed Google probes (#166)
+// planted: {"file":"scripts/recall-auth.mjs","was":"if (keepForce) probeEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = 'true';","to":"probeEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = 'true';"}
+test('U5 #166 keychain-backed google probe stays signed in without forcing AGY_CLI_FORCE_FILE_TOKEN_STORAGE', () => {
+	const ctx = setup(LABEL());
+	const logFile = path.join(ctx.stubDir, 'fake-agy-kc.jsonl');
+	const fakeAgy = makeFakeAgyBin(path.dirname(ctx.stub), logFile, 'keychain-only');
+	const kcStub = path.join(path.dirname(ctx.stub), 'stub-agy-kc.mjs');
+	fs.writeFileSync(kcStub, `import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+const name = process.argv[2];
+const agyHome = process.env.KIT_AGY_HOME || '';
+const st = spawnSync('agy', ['login', '--status'], {
+	cwd: path.dirname(process.execPath),
+	shell: false,
+	encoding: 'utf8',
+	env: { ...process.env, USERPROFILE: agyHome, HOME: agyHome, NoDefaultCurrentDirectoryInExePath: '1' },
+});
+fs.writeFileSync(path.join(process.env.STUB_DIR, name + '.kc.json'), JSON.stringify({
+	force: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null,
+	status: st.status,
+}));
+process.exit(st.status === 0 ? 0 : 4);
+`);
+	const env = {
+		...process.env,
+		...fakeAgy.env,
+		HOME: ctx.home,
+		USERPROFILE: ctx.home,
+		KIT_LOAD_SAMPLE: JSON.stringify(QUIET),
+		KIT_RECALL_SCRIPT: kcStub,
+		KIT_RECALL_RUNS: ctx.runs,
+		STUB_DIR: ctx.stubDir,
+		KIT_FORCE_PRE_REFRESH: '1',
+	};
+	delete env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+	delete env.KIT_AGY_HOME;
+	const res = spawnSync(process.execPath, [RUNNER, ctx.label, '--release', ctx.release, '--probe', ctx.probe, '--provider', 'google', '--no-kit'], {
+		encoding: 'utf8',
+		env,
+	});
+	assert.equal(res.status, 0, `keychain-backed google probe must stay signed in\n${out(res)}`);
+	for (const prefix of ['cand-', 'base-', 'control-']) {
+		const rec = recordOf(ctx, prefix, '.kc.json');
+		assert.ok(rec, `${prefix} arm ran`);
+		assert.equal(rec.force, null, `${prefix} arm must not force file storage for keychain probe`);
+		assert.equal(rec.status, 0, `${prefix} arm stayed signed in via keychain`);
+	}
+});
+
+// why: catches missing differential proof error codes (LOGIN_FAILED, STATUS_FAILED, KEYCHAIN_LEAK, SEED_FAILED), stale-file leak masking, token reads, or linked auth state (#166)
+test('U5 #166 differential proof catches LOGIN_FAILED, STATUS_FAILED, KEYCHAIN_LEAK (even with stale probe file), SEED_FAILED, and agyAuthFiles refuses links without reading tokens', async () => {
+	const cases = [
+		{ mode: 'login-fail', code: 'LOGIN_FAILED' },
+		{ mode: 'status-fail', code: 'STATUS_FAILED' },
+		{ mode: 'keychain-leak', code: 'KEYCHAIN_LEAK', staleFile: true },
+		{ mode: 'seed-no-file', code: 'SEED_FAILED' },
+		{ mode: 'seed-extra-state', code: 'SEED_FAILED' },
+	];
+	for (const c of cases) {
+		const ctx = setup(LABEL());
+		const logFile = path.join(ctx.stubDir, `fake-${c.mode}.jsonl`);
+		const fakeAgy = makeFakeAgyBin(path.dirname(ctx.stub), logFile, c.mode);
+		if (c.staleFile) {
+			fs.mkdirSync(path.join(ctx.probe, '.gemini'), { recursive: true });
+			fs.writeFileSync(path.join(ctx.probe, '.gemini', 'oauth_creds.json'), JSON.stringify({ old: 'stale' }));
+		}
+		const env = { ...process.env, ...fakeAgy.env, HOME: ctx.home, USERPROFILE: ctx.home };
+		delete env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+		const res = spawnSync(process.execPath, [RUNNER, '--login', '--provider', 'google', '--probe', ctx.probe], {
+			encoding: 'utf8',
+			env,
+		});
+		assert.equal(res.status, 1, `${c.mode} must exit 1\n${out(res)}`);
+		assert.match(out(res), new RegExp(`\\b${c.code}\\b`), `${c.mode} must report ${c.code}\n${out(res)}`);
+		if (fs.existsSync(logFile)) {
+			const calls = fs.readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+			const checkCalls = calls.filter((x) => x.home && x.home.includes('agy-login-check-'));
+			for (const cc of checkCalls) {
+				assert.equal(fs.existsSync(cc.home), false, `${c.mode}: check folder must always be removed`);
+			}
+		}
+	}
+
+	// agyAuthFiles refuses linked .gemini and hard-linked auth files, and never reads token content.
+	const m = await import(new URL('../scripts/recall-arms.mjs', import.meta.url).href);
+	assert.equal(typeof m.agyAuthFiles, 'function', 'recall-arms exports agyAuthFiles');
+	const root = kitTemp.makeTemp('u5-agy-auth-files-');
+	const good = path.join(root, 'good');
+	fs.mkdirSync(path.join(good, '.gemini'), { recursive: true });
+	const cred = path.join(good, '.gemini', 'oauth_creds.json');
+	fs.writeFileSync(cred, 'unparseable{{{never-read');
+	fs.writeFileSync(path.join(good, '.gemini', 'settings.json'), '{}');
+	assert.deepEqual(m.agyAuthFiles(good), ['oauth_creds.json'], 'returns only sign-in filenames without reading/parsing content');
+	const hardLinked = path.join(root, 'hard');
+	fs.mkdirSync(path.join(hardLinked, '.gemini'), { recursive: true });
+	fs.linkSync(cred, path.join(hardLinked, '.gemini', 'oauth_creds.json'));
+	assert.throws(() => m.agyAuthFiles(hardLinked), /hard-link|refused/i, 'hard-linked sign-in file refused');
+	const linkedDir = path.join(root, 'linked');
+	fs.mkdirSync(linkedDir, { recursive: true });
+	fs.symlinkSync(path.join(good, '.gemini'), path.join(linkedDir, '.gemini'), 'junction');
+	assert.throws(() => m.agyAuthFiles(linkedDir), /link|refused/i, 'linked .gemini refused');
+});
+
+// why: catches pre-mkdir junction/home bypasses across 7/7 home spellings + dev:ino, folder leaks into home through a junction parent, or non-google --login provider (#166)
+test('U5 #166 prepareProbeLoginDir refuses home in 7 spellings + dev:ino and real junction parent before mkdir, allows ~/kit-probes/<slot>, and refuses non-google --login', async () => {
+	const m = await import(new URL('../scripts/recall-arms.mjs', import.meta.url).href);
+	assert.equal(typeof m.prepareProbeLoginDir, 'function', 'recall-arms exports prepareProbeLoginDir');
+	const root = kitTemp.makeTemp('u5-probe-guard-');
+	const fakeHome = path.join(root, 'fake-home');
+	fs.mkdirSync(fakeHome, { recursive: true });
+
+	const spellings = [
+		fakeHome,
+		`${fakeHome}${path.sep}`,
+		path.join(fakeHome, '.'),
+		path.join(fakeHome, 'sub', '..'),
+	];
+	if (process.platform === 'win32') {
+		const drive = fakeHome[0];
+		const rest = fakeHome.slice(2);
+		spellings.push(
+			fakeHome.toLowerCase(),
+			`\\\\?\\${fakeHome}`,
+			`\\\\.\\${fakeHome}`,
+			`\\\\localhost\\${drive}$${rest}`,
+		);
+	} else {
+		const homeSym = path.join(root, 'home-sym');
+		fs.symlinkSync(fakeHome, homeSym, 'dir');
+		spellings.push(
+			`${fakeHome}//`,
+			path.join(fakeHome, '.', 'a', '..'),
+			homeSym,
+		);
+	}
+	assert.ok(spellings.length >= 7, 'at least 7 home spellings tested');
+	for (const s of spellings) {
+		assert.throws(
+			() => m.prepareProbeLoginDir(s, { homeDir: fakeHome, env: { HOME: fakeHome, USERPROFILE: fakeHome } }),
+			(e) => e && e.code === 'PROBE_REFUSED' && e.exitCode === 2,
+			`home spelling must be refused with PROBE_REFUSED: ${s}`,
+		);
+	}
+
+	// Real junction parent + missing child: 0 folders made inside fakeHome.
+	const juncParent = path.join(root, 'junc-to-home');
+	fs.symlinkSync(fakeHome, juncParent, 'junction');
+	const beforeEntries = fs.readdirSync(fakeHome);
+	assert.throws(
+		() => m.prepareProbeLoginDir(path.join(juncParent, 'never-created', 'child'), { homeDir: fakeHome, env: { HOME: fakeHome, USERPROFILE: fakeHome } }),
+		(e) => e && e.code === 'PROBE_REFUSED' && e.exitCode === 2,
+		'junction ancestor must be refused before mkdir',
+	);
+	assert.deepEqual(fs.readdirSync(fakeHome), beforeEntries, '0 folders created in home through junction ancestor');
+
+	// ~/kit-probes/<slot> is allowed.
+	const allowedSlot = path.join(fakeHome, 'kit-probes', 'google-slot-1');
+	const prepared = m.prepareProbeLoginDir(allowedSlot, { homeDir: fakeHome, env: { HOME: fakeHome, USERPROFILE: fakeHome } });
+	assert.equal(fs.realpathSync.native(prepared), fs.realpathSync.native(allowedSlot), '~/kit-probes/<slot> is allowed');
+
+	// CLI exit 2 codes: PROBE_REFUSED and PROVIDER.
+	const cliHomeRefused = spawnSync(process.execPath, [RUNNER, '--login', '--provider', 'google', '--probe', fakeHome], {
+		encoding: 'utf8',
+		env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome },
+	});
+	assert.equal(cliHomeRefused.status, 2, out(cliHomeRefused));
+	assert.match(out(cliHomeRefused), /\bPROBE_REFUSED\b/);
+
+	const cliBadProvider = spawnSync(process.execPath, [RUNNER, '--login', '--provider', 'anthropic', '--probe', allowedSlot], {
+		encoding: 'utf8',
+		env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome },
+	});
+	assert.equal(cliBadProvider.status, 2, out(cliBadProvider));
+	assert.match(out(cliBadProvider), /\bPROVIDER\b/);
+});
+
+// why: catches missing ENOENT handling on real spawn of absent agy CLI or missing shell: false in probeAgyLoginStatus (#166)
+test('U5 #166 real spawn ENOENT exits 1 with ENOENT and probeAgyLoginStatus sets shell: false and returns status', async () => {
+	const root = kitTemp.makeTemp('u5-enoent-');
+	const emptyPathDir = path.join(root, 'empty-bin');
+	const probe = path.join(root, 'probe');
+	const home = path.join(root, 'home');
+	for (const d of [emptyPathDir, home]) fs.mkdirSync(d, { recursive: true });
+	const cleanEnv = { ...process.env, HOME: home, USERPROFILE: home };
+	for (const k of Object.keys(cleanEnv)) {
+		if (k.toUpperCase() === 'PATH' || k.toUpperCase() === 'NODE_OPTIONS') delete cleanEnv[k];
+	}
+	cleanEnv.PATH = emptyPathDir;
+	const res = spawnSync(process.execPath, [RUNNER, '--login', '--provider', 'google', '--probe', probe], {
+		encoding: 'utf8',
+		env: cleanEnv,
+	});
+	assert.equal(res.status, 1, `missing agy on PATH must exit 1\n${out(res)}`);
+	assert.match(out(res), /\bENOENT\b/, `stderr must name ENOENT\n${out(res)}`);
+
+	const authMod = await import(new URL('../scripts/recall-auth.mjs', import.meta.url).href);
+	let seenOpts = null;
+	const stFail = authMod.probeAgyLoginStatus({
+		spawn: (_bin, _args, opts) => { seenOpts = opts; return { status: 1, stdout: '', stderr: '' }; },
+	});
+	assert.equal(seenOpts?.shell, false, 'probeAgyLoginStatus must set shell: false');
+	assert.equal(stFail.status, 1, 'probeAgyLoginStatus returns numeric status');
+
+	const realMissing = authMod.probeAgyLoginStatus({
+		agyBin: 'no-such-agy-binary-u5-166',
+		env: { PATH: emptyPathDir },
+	});
+	assert.equal(realMissing.ok, false);
+	assert.equal(realMissing.status, null);
+	assert.match(realMissing.error, /\bENOENT\b/, 'real ENOENT error names ENOENT');
+});
+
+// why: catches cmd-broken PowerShell script-block fallback in formatAgyLoginHint or leaking session/slot folders as the probe path (#166)
+test('U5 #166 formatAgyLoginHint drops PowerShell fallback and session/slot folders are never printed as the probe', async () => {
+	const authMod = await import(new URL('../scripts/recall-auth.mjs', import.meta.url).href);
+	assert.equal(typeof authMod.formatAgyLoginHint, 'function', 'recall-auth exports formatAgyLoginHint');
+
+	const generic = authMod.formatAgyLoginHint();
+	assert.equal(generic, 'node scripts/recall-arms.mjs --login --provider google --probe <probe-dir>'); // pin: 1 exact CLI login hint command
+	assert.doesNotMatch(generic, /[{}]|powershell|pwsh|\$env:/i, 'no PowerShell script-block fallback');
+
+	const withDir = authMod.formatAgyLoginHint(path.join('C:', 'Users', 'owner', 'kit-probes', 'g1'));
+	assert.match(withDir, /^node scripts\/recall-arms\.mjs --login --provider google --probe /); // pin: 1 exact CLI login hint command
+	assert.ok(withDir.includes('kit-probes/g1'), 'prints given probe folder');
+	assert.doesNotMatch(withDir, /[{}]|powershell|pwsh|\$env:/i);
+
+	// Session/slot folder in env.USERPROFILE/HOME must never be printed as the probe when probeDir is omitted.
+	const slotPath = '/tmp/kit-probes/arms-deadbeef/cand';
+	const unauthNoProbe = authMod.probeAgyLoginStatus({
+		env: { USERPROFILE: slotPath, HOME: slotPath },
+		spawn: () => ({ status: 1, stdout: '', stderr: '' }),
+	});
+	assert.equal(unauthNoProbe.ok, false);
+	assert.equal(unauthNoProbe.error.includes('arms-deadbeef'), false, 'slot folder must never be printed as the probe');
+	assert.ok(unauthNoProbe.error.includes('<probe-dir>'), 'omitted probeDir prints <probe-dir>');
+
+	const explicitProbe = '/tmp/kit-probes/real-google-probe';
+	const unauthWithProbe = authMod.probeAgyLoginStatus({
+		env: { USERPROFILE: slotPath, HOME: slotPath },
+		probeDir: explicitProbe,
+		spawn: () => ({ status: 1, stdout: '', stderr: '' }),
+	});
+	assert.ok(unauthWithProbe.error.includes('real-google-probe'), 'explicit probeDir is printed');
+	assert.equal(unauthWithProbe.error.includes('arms-deadbeef'), false, 'slot folder is not printed');
+	assert.doesNotMatch(unauthWithProbe.error, /[{}]|powershell|pwsh|\$env:/i);
+});
+
+// why: catches R2-F6: isolated Google arm env leaking host XDG_*/APPDATA or HOMEDRIVE/HOMEPATH outside configDir
+test('V241-PATCH R2-F6: recallArmEnvForProvider redirects XDG_*/APPDATA inside configDir and scrubs HOMEDRIVE/HOMEPATH for Google', async () => {
+	const m = await import(new URL('../scripts/recall-arms.mjs', import.meta.url).href);
+	const cfgDir = kitTemp.makeTemp('r2f6-google-cfg-');
+	const hostHome = kitTemp.makeTemp('r2f6-host-home-');
+	const hostEnv = {
+		USERPROFILE: hostHome,
+		HOME: hostHome,
+		HOMEDRIVE: 'C:',
+		homepath: path.join('host-home', 'profile'),
+		XDG_CONFIG_HOME: path.join(hostHome, '.config'),
+		XDG_DATA_HOME: path.join(hostHome, '.local', 'share'),
+		XDG_CACHE_HOME: path.join(hostHome, '.cache'),
+		APPDATA: path.join(hostHome, 'AppData', 'Roaming'),
+	};
+	const iso = m.recallArmEnvForProvider('google', hostEnv, { configDir: cfgDir });
+	assert.equal(iso.env.USERPROFILE, cfgDir);
+	assert.equal(iso.env.HOME, cfgDir);
+	assert.equal(iso.env.XDG_CONFIG_HOME, path.join(cfgDir, '.config'));
+	assert.equal(iso.env.XDG_DATA_HOME, path.join(cfgDir, '.local', 'share'));
+	assert.equal(iso.env.XDG_CACHE_HOME, path.join(cfgDir, '.cache'));
+	assert.equal(iso.env.APPDATA, path.join(cfgDir, 'AppData', 'Roaming'));
+	assert.equal(iso.env.HOMEDRIVE, undefined, 'HOMEDRIVE scrubbed');
+	assert.equal(iso.env.HOMEPATH, undefined, 'HOMEPATH scrubbed');
+	assert.equal(iso.env.homepath, undefined, 'lowercase homepath scrubbed');
+
+	// Non-Google arms keep HOMEDRIVE/HOMEPATH/APPDATA untouched.
+	const ant = m.recallArmEnvForProvider('anthropic', hostEnv, { configDir: cfgDir });
+	assert.equal(ant.env.HOMEDRIVE, 'C:');
+	assert.equal(ant.env.APPDATA, hostEnv.APPDATA);
+});

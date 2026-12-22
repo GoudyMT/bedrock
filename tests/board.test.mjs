@@ -22,7 +22,7 @@ import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 
@@ -177,6 +177,7 @@ test('U4 bypass: board.mjs neutralizes formula CSV cells and plan-drift rejects 
 });
 
 // why: catches a consumer repo self-approving via kit.config.json or .kit/visual-lock-approved.json, and a non-numeric port binding a pipe path
+// planted: {"file":"user/kit-tools/board.mjs","was":"if (board.visualLockApproved !== true) return { ok: false, reason: 'the visual lock is not approved' };","to":"if (false) return { ok: false, reason: 'the visual lock is not approved' };"}
 test('U4 R1-F1 R1-F7 board.mjs enforces Trap 3 out-of-repo visual lock and rejects non-numeric port config', async () => {
 	const mod = await load(BOARD);
 	const homeDir = kitTemp.makeTemp('board-home-');
@@ -209,7 +210,7 @@ test('U4 R1-F1 R1-F7 board.mjs enforces Trap 3 out-of-repo visual lock and rejec
 
 	// R7-F4 R3-F3: the copy in a worktree of the kit checkout (same common dir) and the installed copy each read their kit
 	// repo as the kit; the worktree copy of another repo, or a common dir the record does not name, does not.
-	const COPY = ['board.mjs', 'safe-spawn.cjs', 'ledger.mjs', 'plan-drift.mjs'];
+	const COPY = ['board.mjs', 'safe-spawn.cjs', 'ledger.mjs', 'plan-drift.mjs', 'build-key.mjs'].filter((f) => fs.existsSync(path.join(SRC, 'user', 'kit-tools', f)));
 	git(fakeKit, 'add', '.');
 	git(fakeKit, 'commit', '-qm', 'kit');
 	const wt = path.join(kitTemp.makeTemp('board-wt-'), 'wt');
@@ -305,7 +306,9 @@ test('the browser opens only for a run that has not opened it, never under CI, a
 	const src = fs.readFileSync(BOARD, 'utf8');
 	assert.match(src, /autoOpenBrowser/);
 	assert.match(src, /postCloseoutGraceMs/);
-	assert.match(src, /execFile/);
+	// #162 M4: the owner-approved pin moves from execFile to the detached spawn with no pipes kept.
+	assert.match(src, /detached:\s*true,\s*stdio:\s*'ignore'/, 'the browser is started by a detached spawn with stdio ignore');
+	assert.doesNotMatch(src, /execFile/, 'no execFile, whose pipes keep the command waiting');
 	assert.doesNotMatch(src, /shell:\s*true/, 'a browser open never goes through a shell');
 	assert.match(src, /Project Script/, 'the T3 Preview note');
 });
@@ -314,7 +317,7 @@ test('the browser opens only for a run that has not opened it, never under CI, a
 // planted: {"file":"user/kit-tools/board.mjs","was":"return normPath(fs.realpathSync.native(common)) === normPath(fs.realpathSync.native(src.gitCommonDir));","to":"return false;"}
 test('EVT-0289 SPOF-14 the installed board reads a moved kit checkout as the kit by git common dir plus repo markers', async () => {
 	const home = kitTemp.makeTemp('board-moved-home-');
-	for (const f of ['board.mjs', 'safe-spawn.cjs', 'ledger.mjs', 'plan-drift.mjs']) write(home, `.claude/kit-tools/${f}`, fs.readFileSync(path.join(SRC, 'user', 'kit-tools', f)));
+	for (const f of ['board.mjs', 'safe-spawn.cjs', 'ledger.mjs', 'plan-drift.mjs', 'build-key.mjs']) { const p = path.join(SRC, 'user', 'kit-tools', f); if (fs.existsSync(p)) write(home, `.claude/kit-tools/${f}`, fs.readFileSync(p)); }
 	const inst = await load(path.join(home, '.claude', 'kit-tools', 'board.mjs'));
 	const repo = () => {
 		const root = project('B6');
@@ -786,5 +789,155 @@ test('EVT-0485 C3 board.mjs emits fail-open shadow-evt-0434-dashboard-feed.jsonl
 		assert.equal(cliRow.rowSha256, sha(cliRow), 'CLI shadow rowSha256 valid');
 	} finally {
 		cli(root, ['stop'], { HOME: home, USERPROFILE: home });
+	}
+});
+
+// why: catches a Windows desktop with SSH variables set getting no dashboard, and a headless SSH session getting one (#162 M3)
+test('U2 #162 M3 launchPlan opens on a Windows desktop session despite SSH variables, and stays shut on headless SSH', async () => {
+	const mod = await load(BOARD);
+	const url = 'http://127.0.0.1:4718/';
+	const win = { SystemRoot: 'C:\\Windows', SSH_CONNECTION: '1.2.3.4 5 6.7.8.9 22' };
+	for (const session of ['Console', 'RDP-Tcp#0', 'RDP-Tcp#12', 'console']) {
+		const plan = mod.launchPlan({ url, platform: 'win32', env: { ...win, SESSIONNAME: session } });
+		assert.ok(plan, `${session} is a desktop`);
+		assert.equal(plan.cmd, path.win32.join('C:\\Windows', 'System32', 'rundll32.exe'));
+		assert.deepEqual(plan.args, ['url.dll,FileProtocolHandler', url]);
+	}
+	assert.ok(mod.launchPlan({ url, platform: 'win32', env: { ...win, T3CODE_DESKTOP_HOST_SCOPE: 'local' } }), 'the T3 Code desktop host scope is a desktop');
+	for (const session of [undefined, '', 'SSH-Session', 'RDP-Tcp', 'RDP-Tcp#x', 'Services']) {
+		const env = { ...win, ...(session === undefined ? {} : { SESSIONNAME: session }) };
+		assert.equal(mod.launchPlan({ url, platform: 'win32', env }), null, `headless SSH with SESSIONNAME ${JSON.stringify(session)} stays shut`);
+	}
+	assert.equal(mod.launchPlan({ url, platform: 'linux', env: { SSH_CONNECTION: 'x', SESSIONNAME: 'Console' } }), null, 'SESSIONNAME means nothing off Windows');
+	assert.equal(mod.launchPlan({ url, platform: 'win32', env: { ...win, SESSIONNAME: 'Console', CI: 'true' } }), null, 'CI still wins');
+	assert.equal(mod.launchPlan({ url, platform: 'win32', env: { ...win, SESSIONNAME: 'Console', KIT_NO_DASHBOARD: '1' } }), null, 'KIT_NO_DASHBOARD still wins');
+});
+
+// why: catches the launcher losing PROGRAMFILES(X86), and wslview used with no interop to run it (#162 M6)
+test('U2 #162 M6 launchPlan keeps PROGRAMFILES(X86) and uses wslview only with WSL interop', async () => {
+	const mod = await load(BOARD);
+	const url = 'http://127.0.0.1:4718/';
+	const antKey = ['ANTHROPIC', 'API', 'KEY'].join('_');
+	const plan = mod.launchPlan({ url, platform: 'win32', env: { SystemRoot: 'C:\\Windows', SESSIONNAME: 'Console', 'PROGRAMFILES(X86)': 'C:\\Program Files (x86)', GITHUB_TOKEN: 'ghp_x', [antKey]: 'k' } });
+	assert.equal(plan.env['PROGRAMFILES(X86)'], 'C:\\Program Files (x86)');
+	assert.ok(!('GITHUB_TOKEN' in plan.env) && !(antKey in plan.env), 'no secret reaches the opener');
+	assert.equal(mod.launchPlan({ url, platform: 'linux', env: { WSL_DISTRO_NAME: 'Ubuntu', WSL_INTEROP: '/run/WSL/1_interop' } }).cmd, 'wslview');
+	assert.equal(mod.launchPlan({ url, platform: 'linux', env: { WSL_DISTRO_NAME: 'Ubuntu' } }), null, 'WSL with no interop and no display opens nothing');
+	assert.equal(mod.launchPlan({ url, platform: 'linux', env: { WSL_DISTRO_NAME: 'Ubuntu', DISPLAY: ':0' } }).cmd, 'xdg-open', 'WSL with no interop falls back to a display');
+});
+
+// why: guards rule:security-standards - catches the launcher start going through cmd.exe or Start-Process, or keeping pipes that hold a command open (#162 M4)
+test('U2 #162 M4 tryOpen is one detached spawn with stdio ignore, and cmd.exe and Start-Process appear nowhere in board.mjs', () => {
+	const src = fs.readFileSync(BOARD, 'utf8');
+	const at = src.indexOf('function tryOpen');
+	assert.ok(at > 0, 'board.mjs has tryOpen');
+	const body = src.slice(at, src.indexOf('\n}\n', at));
+	assert.match(body, /spawn\(plan\.cmd, plan\.args, \{[^}]*detached:\s*true[^}]*stdio:\s*'ignore'[^}]*\}\)/, 'a detached spawn with stdio ignore');
+	assert.match(body, /windowsHide:\s*true/);
+	assert.doesNotMatch(body, /shell\s*:/, 'no shell option');
+	assert.doesNotMatch(src, /cmd\.exe|Start-Process/i, 'NG #221: no cmd.exe, no Start-Process');
+	assert.doesNotMatch(src, /\bexecFile\b/);
+});
+
+// why: catches one build opening the page twice across worktrees, an opened latch kept after a failed start, and an unexplained skip (#162 M2/M6)
+test('U2 #162 M2 ensure --wave0 shares one opened latch across worktrees, gives a failed claim back and names the reason', async () => {
+	const keyMod = await load(path.join(SRC, 'user', 'kit-tools', 'build-key.mjs'));
+	const root = project('B6');
+	write(root, 'kit.config.json', JSON.stringify({ board: { visualLockApproved: true, visualSpecRef: SPEC, autoStart: true, autoOpenBrowser: true, startMethod: 'detached' } }));
+	git(root, 'add', '.');
+	git(root, 'commit', '-qm', 'base');
+	const wt = path.join(kitTemp.makeTemp('board-wt3-'), 'wt');
+	git(root, 'worktree', 'add', '-q', '-b', 'agent-u3', wt);
+	const home = kitTemp.makeTemp('board-latch-home-');
+	write(home, '.claude/kit-tools/visual-lock-approved.json', JSON.stringify({ visualLockApproved: true }));
+	const common = fs.realpathSync.native(path.join(root, '.git'));
+	// NODE_TEST_CONTEXT is set so no browser can ever start from this test.
+	const run = (dir, args) => cli(dir, args, { HOME: home, USERPROFILE: home, NODE_TEST_CONTEXT: 'child-v8', CI: '', GITHUB_ACTIONS: '' });
+	const ready = (res) => {
+		const line = res.stdout.split('\n').find((l) => l.includes('"dashboard_ready"'));
+		assert.ok(line, `no dashboard_ready: ${res.stdout}${res.stderr}`);
+		return JSON.parse(line);
+	};
+	try {
+		// A test run has no browser to start: the claim is made, fails, and is given back with its reason.
+		const first = ready(run(root, ['ensure', '--wave0', '--build-key', 'feat-one']));
+		assert.equal(first.opened, false);
+		assert.equal(first.openReason, 'no_launch_plan');
+		assert.equal(keyMod.readSharedBuilds(common).builds['feat-one'].openedAt, null, 'the failed claim was released');
+
+		// Already opened by the other worktree: nothing opens, and the reason says so.
+		keyMod.updateSharedBuild(common, 'feat-two', (e) => { e.openedAt = '2026-01-01T00:00:00.000Z'; e.openReason = 'auto'; });
+		const second = ready(run(wt, ['ensure', '--wave0', '--build-key', 'feat-two']));
+		assert.equal(second.opened, true);
+		assert.equal(second.openReason, 'already_opened');
+
+		// Dismissed in one worktree: the other does not open it either.
+		keyMod.updateSharedBuild(common, 'feat-three', (e) => { e.dismissedAt = '2026-01-01T00:00:00.000Z'; });
+		const third = ready(run(wt, ['ensure', '--wave0', '--build-key', 'feat-three']));
+		assert.equal(third.dismissed, true);
+		assert.equal(third.openReason, 'dismissed');
+
+		// mark-opened and dismiss from one worktree reach the shared file.
+		assert.equal(run(wt, ['mark-opened', '--build-key', 'feat-four']).status, 0);
+		assert.ok(keyMod.readSharedBuilds(common).builds['feat-four'].openedAt, 'mark-opened is shared');
+		assert.equal(run(wt, ['dismiss', '--build-key', 'feat-five']).status, 0);
+		assert.ok(keyMod.readSharedBuilds(common).builds['feat-five'].dismissedAt, 'dismiss is shared');
+		assert.equal(ready(run(root, ['ensure', '--wave0', '--build-key', 'feat-five'])).dismissed, true);
+		assert.equal(ready(run(root, ['ensure', '--wave0', '--build-key', 'feat-five', '--reopen'])).dismissed, false);
+		assert.equal(keyMod.readSharedBuilds(common).builds['feat-five'].dismissedAt, null, '--reopen clears the shared dismissal');
+
+		// A shared file that is not plain opens nothing by itself, and the URL is still printed.
+		fs.rmSync(path.join(common, 'kit-dashboard-builds.json'), { force: true });
+		const decoy = path.join(kitTemp.makeTemp('board-decoy-'), 'x.json');
+		fs.writeFileSync(decoy, '{}');
+		let linked = true;
+		try { fs.symlinkSync(decoy, path.join(common, 'kit-dashboard-builds.json'), 'file'); } catch { linked = false; }
+		if (linked) {
+			const res = run(root, ['ensure', '--wave0', '--build-key', 'feat-six']);
+			assert.equal(res.status, 0, res.stderr);
+			assert.equal(ready(res).openReason, 'state_unwritable');
+			assert.match(res.stdout, /http:\/\/127\.0\.0\.1:\d+\//, 'the URL is still printed');
+			assert.equal(fs.readFileSync(decoy, 'utf8'), '{}', 'the link target is untouched');
+		}
+	} finally {
+		run(root, ['stop']);
+	}
+});
+
+// why: catches a second start that rechecks the first port, not the one it just tried, and so doubles a server (#162 M7)
+test('U2 #162 M7 the port fallback rechecks the port just tried, so this project is never served twice', async () => {
+	const mod = await load(BOARD);
+	const root = project('B6');
+	write(root, 'kit.config.json', JSON.stringify({ board: { visualLockApproved: true, visualSpecRef: SPEC, autoStart: true, startMethod: 'detached' } }));
+	const real = fs.realpathSync.native(root);
+	const common = fs.realpathSync.native(path.join(root, '.git'));
+	const http = await import('node:http');
+	const listen = (port, handler) => new Promise((resolve) => {
+		const s = http.createServer(handler);
+		s.once('error', () => resolve(null));
+		s.listen(port, '127.0.0.1', () => resolve(s));
+	});
+	const fallback = mod.fallbackPort(real);
+	// The same project already answers on the fallback port; a stranger holds the configured one.
+	const same = await listen(fallback, (req, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ ok: true, root: real, commonDir: common, pid: 1 })); });
+	if (same === null) return;
+	const stranger = await listen(0, (req, res) => res.end('x'));
+	const heldPort = stranger.address().port;
+	const home = kitTemp.makeTemp('board-m7-home-');
+	write(home, '.claude/kit-tools/visual-lock-approved.json', JSON.stringify({ visualLockApproved: true }));
+	try {
+		const res = await new Promise((resolve) => {
+			const child = spawn(process.execPath, [BOARD, 'ui', '--root', root, '--port', String(heldPort)], { cwd: root, windowsHide: true, env: { ...process.env, HOME: home, USERPROFILE: home } });
+			let err = '';
+			child.stderr.on('data', (d) => { err += d; });
+			child.on('close', (code) => resolve({ code, err, timedOut: false }));
+			setTimeout(() => { child.kill(); resolve({ code: null, err, timedOut: true }); }, 8000).unref();
+		});
+		assert.equal(res.timedOut, false, 'a second server was started on a free port instead of stopping');
+		assert.equal(res.code, 1, res.err);
+		assert.match(res.err, new RegExp(`cannot listen on 127\\.0\\.0\\.1:${fallback}`));
+	} finally {
+		same.close();
+		stranger.close();
 	}
 });

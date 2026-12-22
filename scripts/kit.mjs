@@ -3226,6 +3226,8 @@ export function build({ kit }) {
   for (const rel of ['user/kit-tools/safe-spawn.cjs', 'user/kit-tools/audits/safe-spawn.cjs', 'user/kit-hooks/safe-spawn.cjs']) out.set(rel, spawnHelper);
   // ci-wait.mjs and ci-fix.mjs read the CI digest the same way: one module, an exact copy in user/ (K399 U21).
   out.set('user/kit-tools/ci-digest.mjs', fs.readFileSync(path.join(kit, 'project', '.claude', 'ci-digest.mjs'), 'utf8'));
+  // memory-curator.mjs scans secrets with the same patterns as project/.claude/secret-patterns.mjs (#174): exact copy.
+  out.set('user/kit-tools/secret-patterns.mjs', fs.readFileSync(path.join(kit, 'project', '.claude', 'secret-patterns.mjs'), 'utf8'));
   for (const [rel, text] of roleFiles(kit)) out.set(rel, text);
   out.set('project/standards/INDEX.md', stamp('rules/ (every module)') + ['', '# Rule Index', '',
     'Every rule by its fixed ID. A pointer `rule:<id>` anywhere in this project means: find the ID here, then read',
@@ -3837,6 +3839,16 @@ function unfilledSlotLines(ctx) {
   return lines;
 }
 
+// Intake #173: warn when --unreleased targets the global ~/.claude folder without KIT_CLAUDE_HOME/CLAUDE_CONFIG_DIR isolation.
+export function unreleasedGlobalHomeWarning({ home, env = process.env, unreleased = false, userHome = os.homedir() } = {}) {
+  if (!unreleased) return null;
+  const isolated = Boolean(env && (env.KIT_CLAUDE_HOME || env.CLAUDE_CONFIG_DIR));
+  const globalHome = path.join(userHome, '.claude');
+  const targetsGlobal = !home || sameCanonicalPath(home, globalHome);
+  if (isolated && !targetsGlobal) return null;
+  return `Warning: --unreleased is targeting the global Claude folder (${toPosix(home || globalHome)}) without KIT_CLAUDE_HOME/CLAUDE_CONFIG_DIR isolation. Set both KIT_CLAUDE_HOME and CLAUDE_CONFIG_DIR to a scratch folder for probes so stale kit-guard records are not left in ~/.claude.`;
+}
+
 function main(argv) {
   let kit = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   // The Claude config folder: CLAUDE_CONFIG_DIR when a second one is in use, else ~/.claude.
@@ -3916,6 +3928,8 @@ function main(argv) {
       process.exitCode = 1;
       return;
     }
+    const scratchHomeWarn = unreleasedGlobalHomeWarning({ home, env: process.env, unreleased: unreleasedFlag });
+    if (scratchHomeWarn) console.error(scratchHomeWarn);
     const release = { release: !rel.problems.length, describe: rel.describe, dirty: rel.dirty, tree: rel.tree };
     const r = install({ kit, home, target, projectDir, dryRun, force, overlay, merged, release, acceptHost, withTemplates, setModel });
     console.log(`${dryRun ? '[dry run] ' : ''}Kit ${r.version} -> ${target}${projectDir ? ' ' + projectDir : ` (Claude config folder: ${toPosix(home)})`}`);

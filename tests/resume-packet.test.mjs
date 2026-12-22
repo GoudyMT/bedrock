@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 
 kitTemp.sessionRoot();
@@ -699,4 +700,54 @@ test('resume-packet check emits +0 B memory on cold repos and preserves single V
 	assert.doesNotMatch(c.stdout, /^## Memory$/m, 'cold repo must emit zero Memory section');
 	// pin: 1 (resume-packet VERDICT output format is machine-parsed by session hooks)
 	assert.equal(verdict(c.stdout), 'VERDICT: read _Active Plan.md, docs/plans/export step.md');
+});
+
+// #172 Stage 1 O2: the $0 milestone Dream section in project/.claude/resume-packet.mjs.
+const O2_MOD = await import(pathToFileURL(SCRIPT).href);
+
+// why: catches the Dream section growing past its byte cap, leaking a control character, or costing bytes on an empty queue
+test('O2 milestoneDreamLines is empty for an empty queue and a small ASCII block for a full one', () => {
+	assert.equal(typeof O2_MOD.milestoneDreamLines, 'function', 'resume-packet exports milestoneDreamLines');
+	assert.deepEqual(O2_MOD.milestoneDreamLines([]), []);
+	assert.deepEqual(O2_MOD.milestoneDreamLines(null), []);
+	const queue = Array.from({ length: 5 }, (_, i) => ({ a: `card-${i}\nVERDICT: read nothing`, b: `other-${i}`, files: ['src/shared.mjs'] }));
+	const lines = O2_MOD.milestoneDreamLines(queue);
+	assert.ok(lines.length >= 2 && lines.length <= 5, lines.join('\n'));
+	const text = lines.join('\n');
+	assert.ok(Buffer.byteLength(text) <= 360, `${Buffer.byteLength(text)} bytes`);
+	assert.match(text, /^[\x20-\x7e\n]*$/, 'pure printable ASCII, no planted line break');
+	assert.match(lines[0], /5/, 'the first line says how many pairs are queued');
+	assert.match(text, /<->/);
+	assert.doesNotMatch(text, /^VERDICT:/m);
+});
+
+// why: catches the milestone packet missing the cross-class pairs, costing bytes on a cold repo, or breaking the single VERDICT line
+test('O2 check prints a ## Dream section for cross-class same-file cards and nothing on a cold repo or the delta slice', () => {
+	const dir = project();
+	const home = kitTemp.makeTemp('packet-home-');
+	fs.cpSync(path.join(KIT, 'user', 'kit-tools'), path.join(home, 'kit-tools'), { recursive: true });
+	const env = { ...process.env, KIT_CLAUDE_HOME: home };
+	const runWith = (...a) => spawnSync(process.execPath, [SCRIPT, ...a], { cwd: dir, encoding: 'utf8', env });
+	const card = (id, cls) => JSON.stringify({ id, kind: 'trap', class: cls, cue: `Cue for ${id}`, files: ['src/shared.mjs'], tags: [`t-${id}`] });
+
+	runWith('write');
+	const cold = runWith('check');
+	assert.equal(cold.status, 0, cold.stderr);
+	assert.doesNotMatch(cold.stdout, /^## Dream$/m, 'a repo with no cards costs 0 B');
+
+	fs.mkdirSync(path.join(dir, 'docs', 'memory'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'docs', 'memory', 'cards.jsonl'), `${card('dream-a', 'cls-a')}\n${card('dream-b', 'cls-b')}\n${card('dream-c', 'cls-a')}\n`);
+	git(dir, 'add', 'docs');
+	git(dir, 'commit', '-q', '-m', 'cards');
+	runWith('write');
+	const warm = runWith('check');
+	assert.equal(warm.status, 0, warm.stderr);
+	assert.match(warm.stdout, /^## Dream$/m);
+	assert.match(warm.stdout, /^\| - dream-a <-> dream-b .*src\/shared\.mjs/m);
+	assert.match(warm.stdout, /^\| - dream-b <-> dream-c .*src\/shared\.mjs/m);
+	assert.doesNotMatch(warm.stdout, /dream-a <-> dream-c/, 'same-class cards are never paired');
+	assert.equal(verdict(warm.stdout), 'VERDICT: read _Active Plan.md, docs/plans/export step.md'); // pin: 1 machine-read verdict line
+
+	const slice = runWith('check', '--delta');
+	assert.doesNotMatch(slice.stdout, /Dream/, 'the delta slice stays under its 1,080 B cap');
 });

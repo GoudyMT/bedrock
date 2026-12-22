@@ -10,9 +10,10 @@
 //        whether base...HEAD changes motion; a motion change on a seat below the floor fails
 //   node scripts/verify.mjs --base-parity <base>
 //        the base's copy of the model table check judges this tree
-//   node scripts/verify.mjs --ci-parity [<base>] [--json]
-//        CI's 11 tracked-tree checks, each by the base commit's copy, run here before the push (not the build record,
-//        which only a finished PR owes); a tree that is not the kit's has none to run
+//   node scripts/verify.mjs --ci-parity [<base>] [--pr-body <file>] [--pr-title <t>] [--json]
+//        CI's tracked-tree checks plus delta static parity (test-check --static-only, build-record, pr-body-audit)
+//   node scripts/verify.mjs --delta-parity [<base>] [--pr-body <file>] [--pr-title <t>] [--json]
+//        fast 0-exec delta static parity (test-check --static-only, rule-map, build-record, pr-body-audit)
 //   node scripts/verify.mjs --closure [--input <closure.json>] [--json]
 //        what a PR must have closed (scripts/pre-pr-closure.mjs)
 //   node scripts/verify.mjs --doc-freshness <base> [--mode shadow|enforce] [--cid id] [--json]
@@ -222,8 +223,94 @@ import(pathToFileURL(script).href).then(({ build }) => {
 }).catch((e) => { console.error(e.message); process.exitCode = 1; });
 `;
 
+function changedInDelta(root, base) {
+	const r = read(root, ['diff', '--name-only', '--no-renames', '--diff-filter=AM', `${base}...HEAD`]);
+	if (r.status !== 0) throw new CannotRun(`the diff from ${base} cannot be read: ${String(r.stderr || '').trim()}`);
+	return r.stdout.split(/\r?\n/).map((s) => s.trim()).filter((f) => Boolean(f) && fs.existsSync(path.join(root, f)));
+}
+
+/**
+ * Fast 0-exec delta static parity checks (#169): test-check --static-only, rule-map, build-record (when VERSION or
+ * docs/builds/*.json changes in delta), and pr-body-audit (when --pr-body is passed or a *.pr-body.md changes).
+ */
+export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle = null } = {}) {
+	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^KIT_|^NODE_TEST_CONTEXT$|^GIT_(DIR|WORK_TREE|INDEX_FILE)$/.test(k))), KIT_MAP_OFF: '1', KIT_CHECK_ROOT: root, KIT_RECORD_ROOT: root };
+	const node = (args, extra) => spawnSync(process.execPath, args, { cwd: root, env: { ...env, ...extra }, encoding: 'utf8', timeout: 120000, maxBuffer: MAX_BUFFER, windowsHide: true });
+	const results = [];
+	const deltaFiles = changedInDelta(root, base);
+	const check = (id, rel, run, fallbackSelf = true) => {
+		let script = scriptFor(baseDir, root, rel);
+		if (!script && fallbackSelf) {
+			const selfCand = path.join(SELF_ROOT, rel);
+			if (fs.existsSync(selfCand)) script = selfCand;
+		}
+		if (!script) {
+			results.push({ id, status: 'skip', output: '' });
+			return;
+		}
+		const ran = run(script);
+		const ok = ran.status === 0;
+		results.push({ id, status: ok ? 'pass' : 'fail', output: ok ? '' : `${ran.stdout || ''}${ran.stderr || ''}${ran.error ? ran.error.message : ''}`.slice(-4000) });
+	};
+
+	// R5-F7 / R3-F4: prefer trusted base copy (when it supports --static-only) or SELF_ROOT copy, never untrusted target root/scripts/test-check.mjs.
+	const baseTc = baseDir && path.join(baseDir, 'scripts', 'test-check.mjs');
+	const selfTc = path.join(SELF_ROOT, 'scripts', 'test-check.mjs');
+	let tcRunner = null;
+	if (baseTc && fs.existsSync(baseTc)) {
+		try {
+			if (fs.readFileSync(baseTc, 'utf8').includes('--static-only')) tcRunner = baseTc;
+		} catch { /* fall through to SELF_ROOT */ }
+	}
+	if (!tcRunner && fs.existsSync(selfTc)) tcRunner = selfTc;
+	if (!tcRunner) {
+		results.push({ id: 'test-check-static', status: 'skip', output: '' });
+	} else {
+		const ran = node([tcRunner, base, '--static-only', '--strict']);
+		const ok = ran.status === 0;
+		results.push({ id: 'test-check-static', status: ok ? 'pass' : 'fail', output: ok ? '' : `${ran.stdout || ''}${ran.stderr || ''}${ran.error ? ran.error.message : ''}`.slice(-4000) });
+	}
+
+	if (isKitTree(root)) {
+		check('rule-map', 'scripts/rule-map.mjs', (s) => node([s, 'check']));
+	} else {
+		results.push({ id: 'rule-map', status: 'skip', output: '' });
+	}
+
+	const buildRecordTouched = deltaFiles.some((f) => f === 'VERSION' || /^docs\/builds\/[^/]+\.json$/.test(f));
+	if (buildRecordTouched) {
+		check('build-record', 'scripts/build-record.mjs', (s) => node([s, 'check'], { KIT_RECORD_ROOT: root }));
+	} else {
+		results.push({ id: 'build-record', status: 'skip', output: '' });
+	}
+
+	const bodyFile = prBody || deltaFiles.find((f) => /^docs\/builds\/[^/]+\.pr-body\.md$/.test(f)) || null;
+	if (bodyFile) {
+		const absBody = path.resolve(root, bodyFile);
+		let titleArg = prTitle;
+		if (!titleArg) {
+			const verMatch = /^docs\/builds\/([^/]+)\.pr-body\.md$/.exec(String(bodyFile).replace(/\\/g, '/'));
+			const ver = verMatch ? verMatch[1] : (() => {
+				try { return fs.readFileSync(path.join(root, 'VERSION'), 'utf8').trim(); } catch { return ''; }
+			})();
+			if (ver) {
+				try {
+					const rec = JSON.parse(fs.readFileSync(path.join(root, 'docs', 'builds', `${ver}.json`), 'utf8'));
+					if (rec && typeof rec.title === 'string' && rec.title.trim()) titleArg = rec.title.trim();
+				} catch { /* fall back */ }
+			}
+			if (!titleArg) titleArg = 'chore: pr body audit';
+		}
+		check('pr-body-audit', 'project/.claude/pr-body-audit.mjs', (s) => node([s, absBody, titleArg]));
+	} else {
+		results.push({ id: 'pr-body-audit', status: 'skip', output: '' });
+	}
+
+	return results;
+}
+
 /** CI's tracked-tree checks over this checkout; returns [{ id, status: 'pass'|'fail'|'skip', output }]. */
-function treeChecks(root, baseDir, base) {
+function treeChecks(root, baseDir, base, opts = {}) {
 	// The kit's switches and a hook's git variables stay out of the checks; KIT_MAP_OFF keeps map vars from coming back.
 	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^KIT_|^NODE_TEST_CONTEXT$|^GIT_(DIR|WORK_TREE|INDEX_FILE)$/.test(k))), KIT_MAP_OFF: '1', KIT_CHECK_ROOT: root };
 	const node = (args, extra) => spawnSync(process.execPath, args, { cwd: root, env: { ...env, ...extra }, encoding: 'utf8', timeout: 180000, maxBuffer: MAX_BUFFER, windowsHide: true });
@@ -292,10 +379,14 @@ function treeChecks(root, baseDir, base) {
 	simple('model-table', MODEL_TABLE, 'check', root);
 	simple('hold-check', 'user/kit-tools/hold-check.mjs', '.');
 	simple('spawn-check', 'scripts/spawn-check.mjs', '.');
+	for (const row of deltaParityChecks(root, baseDir, base, opts)) {
+		if (row.id === 'rule-map') continue;
+		results.push(row);
+	}
 	return results;
 }
 
-function ciParity(root, given, asJson) {
+function ciParity(root, given, asJson, opts = {}) {
 	// Only the kit's own tree has these checks: another project's same-named scripts are never run from here.
 	let results = [];
 	if (isKitTree(root)) {
@@ -303,7 +394,7 @@ function ciParity(root, given, asJson) {
 		const dir = fs.realpathSync.native(kitTemp.makeTemp('kit-ci-parity-'));
 		try {
 			unpackBase(root, base, dir);
-			results = treeChecks(root, dir, base);
+			results = treeChecks(root, dir, base, opts);
 		} finally {
 			kitTemp.removeTemp(dir);
 		}
@@ -313,6 +404,29 @@ function ciParity(root, given, asJson) {
 	else {
 		for (const r of failed) console.log(`FAIL  ${r.id}\n${r.output}`);
 		console.log(results.length ? `verify --ci-parity: ${failed.length ? 'FAIL' : 'pass'} (${results.filter((r) => r.status === 'pass').length} passed, ${failed.length} failed)` : 'verify --ci-parity: not the kit tree, no tracked-tree check to run');
+	}
+	return failed.length ? 1 : 0;
+}
+
+function deltaParity(root, given, asJson, opts = {}) {
+	const base = parityBase(root, given);
+	let results;
+	if (isKitTree(root)) {
+		const dir = fs.realpathSync.native(kitTemp.makeTemp('kit-delta-parity-'));
+		try {
+			unpackBase(root, base, dir, ['scripts', 'project', 'user']);
+			results = deltaParityChecks(root, dir, base, opts);
+		} finally {
+			kitTemp.removeTemp(dir);
+		}
+	} else {
+		results = deltaParityChecks(root, null, base, opts);
+	}
+	const failed = results.filter((r) => r.status === 'fail');
+	if (asJson) console.log(JSON.stringify({ ok: failed.length === 0, base, checks: results }));
+	else {
+		for (const r of failed) console.log(`FAIL  ${r.id}\n${r.output}`);
+		console.log(`verify --delta-parity: ${failed.length ? 'FAIL' : 'pass'} (${results.filter((r) => r.status === 'pass').length} passed, ${failed.length} failed)`);
 	}
 	return failed.length ? 1 : 0;
 }
@@ -613,7 +727,17 @@ function main(args) {
 	if (args.includes('--base-parity')) return baseParity(root, need('--base-parity'));
 	if (args.includes('--ci-parity')) {
 		const given = opt('--ci-parity');
-		return ciParity(root, given && !given.startsWith('-') ? given : undefined, asJson);
+		return ciParity(root, given && !given.startsWith('-') ? given : undefined, asJson, {
+			prBody: opt('--pr-body'),
+			prTitle: opt('--pr-title'),
+		});
+	}
+	if (args.includes('--delta-parity')) {
+		const given = opt('--delta-parity');
+		return deltaParity(root, given && !given.startsWith('-') ? given : undefined, asJson, {
+			prBody: opt('--pr-body'),
+			prTitle: opt('--pr-title'),
+		});
 	}
 	if (args.includes('--closure')) {
 		const rest = args.filter((a) => a !== '--closure');
@@ -623,7 +747,7 @@ function main(args) {
 		if (ran.status === null) throw new CannotRun(`the closure check did not finish: ${ran.error ? ran.error.message : ran.signal}`);
 		return ran.status;
 	}
-	throw new CannotRun('usage: verify.mjs --quick | --seat-tuple | --motion <base> | --base-parity <base> | --ci-parity [<base>] | --closure | --doc-freshness <base>');
+	throw new CannotRun('usage: verify.mjs --quick | --seat-tuple | --motion <base> | --base-parity <base> | --ci-parity [<base>] | --delta-parity [<base>] | --closure | --doc-freshness <base>');
 }
 
 if (isMain(import.meta.url, process.argv[1])) {

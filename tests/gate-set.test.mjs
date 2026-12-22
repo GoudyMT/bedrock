@@ -677,8 +677,9 @@ test('fixture repo disables Git auto-maintenance locally', async () => {
 });
 
 // why: guards rule:instruments-and-evals - EVT-0288 + SPOF-01 v2 Arm 3a (U5) with SPOF-22: recall-gate.mjs names a seat by the canonical four-family pool, prints the contracts.mjs seat tuple Shift Catcher reads, and stops with a hook fault when the shared quota ledger or the rollback latch is not a plain file
+// planted: {"file":"scripts/recall-gate.mjs","was":"const got = resolveGateSeat({ env: process.env, rollbackPath });","to":"const got = resolveLegacySeat({ env: process.env, rollbackPath });"}
 test('U5 recall-gate.mjs: SPOF-22 canonical 4-family seats, contracts.mjs --json seatTuple, and hookFault exit 2 on the quota and latch files', async (t) => {
-	assert.match(fs.readFileSync(path.resolve('scripts/recall-gate.mjs'), 'utf8'), /resolveGateSeat/);
+	assert.match(fs.readFileSync(path.resolve('scripts/recall-gate.mjs'), 'utf8'), /const got = resolveGateSeat\(\{ env: process\.env, rollbackPath \}\);/);
 const U5_SEAT_KEYS = ['provider', 'modelFamily', 'model', 'reasoningOption'];
 const u5Sha = async (text) => (await import('node:crypto')).createHash('sha256').update(text).digest('hex');
 const u5Contracts = async () => import(new URL('../user/kit-tools/contracts.mjs', import.meta.url).href);
@@ -710,7 +711,7 @@ await t.test('U5 recall-gate --json names each seat by its canonical family (ant
 		hashes.add(got.seatHash);
 	}
 	assert.equal(hashes.size, 4, 'four seats, four seatHashes');
-	assert.equal(runGate(ctx, SMOKE_JSON, { env: { KIT_GATE_MODEL: 'claude-sonnet-5-5' } }).status, 1, 'a sub-floor model is refused');
+	assert.equal(runGate(ctx, SMOKE_JSON, { env: { KIT_GATE_MODEL: 'claude-haiku-5-5' } }).status, 1, 'a sub-floor model is refused');
 	const mixed = runGate(ctx, SMOKE_JSON, { env: { KIT_GATE_PROVIDER: 'google', KIT_GATE_MODEL: 'claude-opus-5-5' } });
 	assert.notEqual(mixed.status, 0, 'a provider with another vendor\'s model is refused');
 	assert.equal(mixed.stdout.trim().startsWith('{"label"'), false, 'no seat record is printed for a mixed seat');

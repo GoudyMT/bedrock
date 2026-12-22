@@ -302,3 +302,280 @@ test('loadShelf reads L1 from baseSha, ignoring a working-tree edit of memory-ba
 		(err) => err && err.exitCode === 2 && err.code === 'INVALID_BASE_SHA',
 	);
 });
+
+// why: catches #172 S1 recordMemMiss rows that evaluateT2 can never promote (no b:0, no cue) or that overflow 512 B
+test('#172 S1 recordMemMiss writes b:0 and a bounded cue, and stays a valid signed <=512 B outcome row at max field sizes', async () => {
+	const core = await loadCore();
+	const contracts = await loadContracts();
+	const commonDir = makeDir();
+	const key = crypto.randomBytes(32);
+
+	const plain = core.recordMemMiss({ commonDir, key: null, sessionId: 's1', files: ['src/a.mjs'], stage: 'cli' });
+	assert.equal(plain.row.b, 0);
+	assert.equal(typeof plain.row.cue, 'string');
+	assert.ok(plain.row.cue.length > 0 && plain.row.cue.includes('src/a.mjs'), 'default cue names the files with no card');
+
+	const explicit = core.recordMemMiss({ commonDir, key, sessionId: 's2', files: ['src/a.mjs'], cue: 'Normalize CRLF first', stage: 'cli' });
+	assert.equal(explicit.row.cue, 'Normalize CRLF first');
+	assert.equal(explicit.row.b, 0);
+	assert.equal(contracts.verifyMemoryRow(explicit.row, key), true);
+
+	// Worst case: 4 long paths, long session, long stage, long cue: the cue shrinks to fit, the call never throws.
+	const files = Array.from({ length: 4 }, (_, i) => `${'d'.repeat(20)}/${'f'.repeat(30)}${i}.mjs`);
+	const big = core.recordMemMiss({ commonDir, key, sessionId: 's'.repeat(80), files, cue: 'c'.repeat(300), stage: 'x'.repeat(40) });
+	assert.ok(Buffer.byteLength(JSON.stringify(big.row), 'utf8') <= contracts.MEMORY_OUTCOME_MAX_BYTES);
+	assert.equal(contracts.validateMemoryOutcomeRow(big.row).ok, true);
+	assert.equal(contracts.verifyMemoryRow(big.row, key), true);
+	assert.equal(big.row.b, 0);
+	assert.ok(big.row.cue === undefined || big.row.cue.length <= 80, 'the cue is dropped before the row can overflow');
+
+	// No files and no cue: still a valid row with b:0 and no invented cue.
+	const bare = core.recordMemMiss({ commonDir, key: null, sessionId: 's3', files: [] });
+	assert.equal(bare.row.b, 0);
+	assert.equal(bare.row.cue, undefined);
+});
+
+function nremCards() {
+	const mk = (id, cls, files) => ({ id, kind: 'trap', class: cls, cue: `Cue for ${id}`, files });
+	return [
+		mk('c-a', 'cls-x', ['src/one.mjs', 'src/two.mjs']),
+		mk('c-b', 'cls-y', ['src/two.mjs']),
+		mk('c-c', 'cls-x', ['src/two.mjs']), // same class as c-a: never paired with it
+		mk('c-d', 'cls-z', ['src/other.mjs']),
+		mk('c-e', 'cls-w', []),
+	];
+}
+
+// why: catches #172 S1 NREM pairing the wrong cards: same-class pairs, no shared file, duplicates, unstable order, no cap
+test('#172 S1 pairCrossClassCards pairs only different-class cards that share a file, deterministically and capped', async () => {
+	const core = await loadCore();
+	assert.equal(typeof core.pairCrossClassCards, 'function');
+	const pairs = core.pairCrossClassCards(nremCards());
+	assert.deepEqual(pairs.map((p) => [p.a, p.b]), [['c-a', 'c-b'], ['c-b', 'c-c']]);
+	for (const p of pairs) assert.deepEqual(p.files, ['src/two.mjs']);
+	assert.deepEqual(core.pairCrossClassCards([...nremCards()].reverse()), pairs, 'input order never changes the queue');
+	assert.deepEqual(core.pairCrossClassCards([]), []);
+	assert.deepEqual(core.pairCrossClassCards(null), []);
+
+	const many = Array.from({ length: 12 }, (_, i) => ({ id: `m-${String(i).padStart(2, '0')}`, kind: 'trap', class: `cls-${i}`, cue: 'x', files: ['src/same.mjs'] }));
+	assert.equal(core.pairCrossClassCards(many).length, 5, 'default cap is 5 edges per run');
+	assert.equal(core.pairCrossClassCards(many, { maxPairs: 2 }).length, 2);
+});
+
+// why: catches #172 S1 NREM running while killed, calling a model, or paying anything on an empty queue
+test('#172 S1 runNremStage1 checks isMemoryKilled first, skips the LLM at $0 on an empty queue, and never calls a model', async () => {
+	const core = await loadCore();
+	const kill = await import(pathToFileURL(path.resolve('user/kit-tools/memory-kill.mjs')).href);
+	assert.equal(typeof core.runNremStage1, 'function');
+	const dir = makeDir();
+	const killPath = path.join(dir, 'memory-kill.json');
+
+	// Not killed: pairs the cards it is given, 0 LLM calls, $0.
+	const live = core.runNremStage1({ cards: nremCards(), killOpts: { killPath, stopAt: dir } });
+	assert.equal(live.killed, false);
+	assert.equal(live.queue.length, 2);
+	assert.equal(live.llmCalls, 0);
+	assert.equal(live.costUsd, 0);
+	assert.equal(live.llmSkipped, false);
+
+	// Empty queue: skips the LLM and still costs $0.
+	const idle = core.runNremStage1({ cards: [{ id: 'solo', kind: 'trap', class: 'c', cue: 'x', files: ['a.mjs'] }], killOpts: { killPath, stopAt: dir } });
+	assert.deepEqual(idle.queue, []);
+	assert.equal(idle.llmSkipped, true);
+	assert.equal(idle.llmCalls, 0);
+	assert.equal(idle.costUsd, 0);
+
+	// Killed: returns before it touches the shelf (an invalid baseSha would throw if the shelf were loaded).
+	kill.writeKillState({ killPath, flag: '--hard', epoch: 1, reason: 'nrem drill', stopAt: dir });
+	const dead = core.runNremStage1({ repoRoot: dir, baseSha: 'not-a-sha', killOpts: { killPath, stopAt: dir } });
+	assert.equal(dead.killed, true);
+	assert.deepEqual(dead.queue, []);
+	assert.equal(dead.llmCalls, 0);
+
+	// A deleted kill file while killed fails closed (exit 2), never opens.
+	fs.unlinkSync(killPath);
+	assert.throws(
+		() => core.runNremStage1({ cards: nremCards(), killOpts: { killPath, stopAt: dir } }),
+		(err) => err && err.exitCode === 2 && err.hookFault === true && err.code === 'KILL_FILE_DELETED',
+	);
+
+	const src = fs.readFileSync(MOD, 'utf8');
+	assert.ok(!/\b(?:fetch|anthropic|openai)\b/i.test(src.replace(/\/\/.*$/gm, '')), 'memory-core makes 0 LLM or network calls');
+	assert.ok(!new RegExp(`node:${'sql'}ite`).test(src));
+});
+
+// why: catches #172 S1 NREM reading the working tree instead of the base commit shelf (L1/L2/L3 via loadShelf)
+test('#172 S1 runNremStage1 pairs cards loaded from the base-commit shelf', async () => {
+	const core = await loadCore();
+	assert.equal(typeof core.runNremStage1, 'function', 'memory-core exports runNremStage1');
+	const repo = makeDir();
+	git(repo, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(repo, 'docs', 'memory'), { recursive: true });
+	const cards = [
+		makeCard({ id: 'l2-a', class: 'cls-a', cue: 'Cue a', files: ['src/shared.mjs'], tags: ['t-a'], fps: ['fp:a'] }),
+		makeCard({ id: 'l2-b', class: 'cls-b', cue: 'Cue b', files: ['src/shared.mjs'], tags: ['t-b'], fps: ['fp:b'] }),
+		makeCard({ id: 'l2-c', class: 'cls-c', cue: 'Cue c', files: ['src/alone.mjs'], tags: ['t-c'], fps: ['fp:c'] }),
+	];
+	fs.writeFileSync(path.join(repo, 'docs', 'memory', 'cards.jsonl'), `${cards.map((c) => JSON.stringify(c)).join('\n')}\n`);
+	git(repo, 'add', '-A');
+	git(repo, 'commit', '-qm', 'seed');
+	const baseSha = git(repo, 'rev-parse', 'HEAD');
+	const commonDir = path.join(repo, '.git');
+	const killPath = path.join(repo, 'memory-kill.json');
+	const out = core.runNremStage1({ repoRoot: repo, commonDir, baseSha, key: null, killOpts: { killPath, stopAt: repo } });
+	assert.equal(out.killed, false);
+	assert.deepEqual(out.queue.map((p) => [p.a, p.b]), [['l2-a', 'l2-b']]);
+	assert.equal(out.costUsd, 0);
+});
+
+// why: catches #169 L2_OVERSIZE cliff regressions: a base cards.jsonl past 256 KB must fail closed, not load truncated
+// planted: {"file":"user/kit-tools/memory-core.mjs","was":"oversizeCode: 'L2_OVERSIZE',","to":"oversizeCode: 'TRUNCATED',"}
+test('#169 loadShelf fails closed with L2_OVERSIZE when the base-commit L2 blob passes the 256 KB cap', async () => {
+	const core = await loadCore();
+	const repo = makeDir();
+	git(repo, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(repo, 'docs', 'memory'), { recursive: true });
+	const rows = [];
+	let bytes = 0;
+	for (let i = 0; bytes <= core.L2_MAX_BYTES; i += 1) {
+		const line = JSON.stringify(makeCard({ id: `big-${i}`, class: `cls-${i}`, cue: `Cue ${i}`, note: 'n'.repeat(250) }));
+		rows.push(line);
+		bytes += Buffer.byteLength(line, 'utf8') + 1;
+	}
+	fs.writeFileSync(path.join(repo, 'docs', 'memory', 'cards.jsonl'), `${rows.join('\n')}\n`);
+	git(repo, 'add', '-A');
+	git(repo, 'commit', '-qm', 'seed');
+	const baseSha = git(repo, 'rev-parse', 'HEAD');
+	assert.throws(
+		() => core.loadShelf({ repoRoot: repo, commonDir: path.join(repo, '.git'), baseSha, key: null }),
+		(err) => err && err.exitCode === 2 && err.code === 'L2_OVERSIZE',
+	);
+});
+
+// why: catches R7-F1: runNremStage1 ignoring shelfOpts.repoRoot when checking isMemoryKilled
+test('R7-F1 runNremStage1 forwards repoRoot into killOpts when killOpts omits repoRoot/killPath/recordName', async () => {
+	const core = await loadCore();
+	assert.equal(typeof core.runNremStage1, 'function', 'memory-core exports runNremStage1');
+	const kill = await import(pathToFileURL(path.resolve('user/kit-tools/memory-kill.mjs')).href);
+	const repo = makeDir();
+	const claudeHome = makeDir();
+	git(repo, 'init', '-q', '-b', 'main');
+	kill.writeKillState({ repoRoot: repo, claudeHome, flag: '--soft', epoch: 1, reason: 'r7-f1-drill' });
+
+	// killOpts only passes claudeHome (no repoRoot/killPath/recordName): must inherit repoRoot and return killed:true
+	// before touching loadShelf (invalid baseSha would throw if loadShelf ran).
+	const res = core.runNremStage1({ repoRoot: repo, baseSha: 'not-a-sha', killOpts: { claudeHome } });
+	assert.equal(res.killed, true);
+	assert.deepEqual(res.queue, []);
+	assert.equal(res.llmSkipped, true);
+
+	// Explicit killPath in killOpts must NOT be overridden by repoRoot.
+	const otherKillPath = path.join(claudeHome, 'other-kill.json');
+	const live = core.runNremStage1({ repoRoot: repo, cards: nremCards(), killOpts: { killPath: otherKillPath, stopAt: claudeHome } });
+	assert.equal(live.killed, false);
+	assert.equal(live.queue.length, 2);
+});
+
+// why: catches R7-F2: loadShelf crashing with ENOTDIR or skipping L3 in a linked git worktree when commonDir is omitted
+test('R7-F2 loadShelf resolves omitted commonDir via checkCommonDir in a linked git worktree', async () => {
+	const core = await loadCore();
+	const contracts = await loadContracts();
+	const parent = makeDir();
+	const mainRepo = path.join(parent, 'main');
+	const wtRepo = path.join(parent, 'wt');
+	fs.mkdirSync(mainRepo, { recursive: true });
+	git(mainRepo, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(mainRepo, 'docs', 'memory'), { recursive: true });
+	const l2Card = makeCard({ id: 'l2-wt', class: 'cls-wt', cue: 'Worktree L2 card' });
+	fs.writeFileSync(path.join(mainRepo, 'docs', 'memory', 'cards.jsonl'), `${JSON.stringify(l2Card)}\n`);
+	git(mainRepo, 'add', '-A');
+	git(mainRepo, 'commit', '-qm', 'seed');
+	const baseSha = git(mainRepo, 'rev-parse', 'HEAD');
+	git(mainRepo, 'worktree', 'add', '-q', '-b', 'wt-branch', wtRepo, 'HEAD');
+
+	// Write a signed L3 card into the main repo's common .git/kit-memory.
+	const key = crypto.randomBytes(32);
+	const memDir = path.join(mainRepo, '.git', 'kit-memory');
+	fs.mkdirSync(memDir, { recursive: true });
+	const l3Card = contracts.signMemoryRow(makeCard({ id: 'l3-wt', class: 'cls-l3', cue: 'Worktree L3 card' }), key, 'k1');
+	fs.writeFileSync(path.join(memDir, 'curated-cards.jsonl'), `${JSON.stringify(l3Card)}\n`);
+
+	// Omit commonDir: must resolve to mainRepo/.git via checkCommonDir, cache L2 there, and load L3.
+	let shelf;
+	assert.doesNotThrow(() => { shelf = core.loadShelf({ repoRoot: wtRepo, baseSha, key }); }, 'loadShelf resolves linked worktree commonDir without ENOTDIR');
+	assert.deepEqual(shelf.cards.map((c) => c.id).sort(), ['l2-wt', 'l3-wt']);
+	assert.ok(fs.existsSync(path.join(memDir, `base-shelf.${baseSha}.jsonl`)), 'L2 cache written to main commonDir');
+});
+
+// why: catches R7-F4: git blob exceeding maxBuffer (ENOBUFS) throwing GIT_SHOW_FAULT instead of L1_OVERSIZE / L2_OVERSIZE
+test('R7-F4 loadShelf reports L2_OVERSIZE and L1_OVERSIZE even when base-commit blobs exceed git maxBuffer', async () => {
+	const core = await loadCore();
+
+	// L2 blob > L2_MAX_BYTES + 4096 (~300 KB)
+	const repoL2 = makeDir();
+	git(repoL2, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(repoL2, 'docs', 'memory'), { recursive: true });
+	const l2Rows = [];
+	let l2Bytes = 0;
+	for (let i = 0; l2Bytes <= core.L2_MAX_BYTES + 40000; i += 1) {
+		const line = JSON.stringify(makeCard({ id: `huge-${i}`, class: `cls-${i}`, cue: `Cue ${i}`, note: 'n'.repeat(250) }));
+		l2Rows.push(line);
+		l2Bytes += Buffer.byteLength(line, 'utf8') + 1;
+	}
+	fs.writeFileSync(path.join(repoL2, 'docs', 'memory', 'cards.jsonl'), `${l2Rows.join('\n')}\n`);
+	git(repoL2, 'add', '-A');
+	git(repoL2, 'commit', '-qm', 'huge l2');
+	const shaL2 = git(repoL2, 'rev-parse', 'HEAD');
+	assert.throws(
+		() => core.loadShelf({ repoRoot: repoL2, commonDir: path.join(repoL2, '.git'), baseSha: shaL2, key: null }),
+		(err) => err && err.exitCode === 2 && err.code === 'L2_OVERSIZE',
+	);
+
+	// L1 blob > L1_MAX_BYTES + 4096 (~80 KB)
+	const repoL1 = makeDir();
+	git(repoL1, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(repoL1, 'project', '.claude'), { recursive: true });
+	const l1Rows = [];
+	let l1Bytes = 0;
+	for (let i = 0; l1Bytes <= core.L1_MAX_BYTES + 16000; i += 1) {
+		const line = JSON.stringify(makeCard({ id: `l1big-${i}`, class: `cls-${i}`, cue: `Cue ${i}`, note: 'm'.repeat(250) }));
+		l1Rows.push(line);
+		l1Bytes += Buffer.byteLength(line, 'utf8') + 1;
+	}
+	fs.writeFileSync(path.join(repoL1, 'project', '.claude', 'memory-base.jsonl'), `${l1Rows.join('\n')}\n`);
+	git(repoL1, 'add', '-A');
+	git(repoL1, 'commit', '-qm', 'huge l1');
+	const shaL1 = git(repoL1, 'rev-parse', 'HEAD');
+	assert.throws(
+		() => core.loadShelf({ repoRoot: repoL1, commonDir: path.join(repoL1, '.git'), baseSha: shaL1, key: null }),
+		(err) => err && err.exitCode === 2 && err.code === 'L1_OVERSIZE',
+	);
+});
+
+// why: catches R1-F8: secrets leaking into mem-miss.jsonl via cue, files, kid, or files+cue split
+test('R1-F8 recordMemMiss blocks secrets in cue, files, serialized kid, and files+cue split with 0 bytes on disk', async () => {
+	const core = await loadCore();
+	const aws = ['AKI', 'AIOSFODNN7EXAMPLE'].join('');
+	const key = crypto.randomBytes(32);
+	const cases = [
+		['cue', { sessionId: 's1', files: ['src/a.mjs'], cue: `Use ${aws}` }],
+		['files', { sessionId: 's2', files: [`cfg/${aws}.txt`] }],
+		['serialized kid', { key, kid: aws, sessionId: 's3', files: ['src/a.mjs'] }],
+		['split files+cue', { sessionId: 's4', files: [aws.slice(0, 9)], cue: aws.slice(9) }],
+	];
+	for (const [label, opts] of cases) {
+		const commonDir = makeDir();
+		let caught = null;
+		try {
+			core.recordMemMiss({ commonDir, ...opts });
+		} catch (err) {
+			caught = err;
+		}
+		assert.ok(caught, `${label} must be blocked`);
+		assert.equal(caught.exitCode, 2, label);
+		assert.equal(caught.hookFault, true, label);
+		assert.equal(caught.code, 'MEM_MISS_SECRET_DETECTED', label);
+		assert.ok(!caught.message.includes(aws), `must not echo secret (${label})`);
+		assert.equal(fs.existsSync(path.join(commonDir, 'kit-memory', 'mem-miss.jsonl')), false, `0 B on disk (${label})`);
+	}
+});

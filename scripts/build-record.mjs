@@ -28,7 +28,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { checkSection, locateAll, visualUniquenessFaults } from '../project/.claude/visuals.mjs';
+import { BESPOKE_FROM, bespokeVisualFaults, checkSection, locateAll, visualUniquenessFaults } from '../user/kit-tools/audits/visuals.mjs';
 import { SECRET_VALUE } from '../project/.claude/secret-patterns.mjs';
 import { check } from '../user/kit-tools/handoff.mjs';
 import { planUnits, testLines, testOf } from '../user/kit-tools/plan-check.mjs';
@@ -163,6 +163,79 @@ const dualOn = (rec, opts = {}) => cardFormatOf(rec, opts) !== 'value' && isPlai
 export const DUAL_PROSE_MAX = 600;
 // PR Body v4 gates (from 2.3.0): code-constant shadow/observe mode until soak graduation; no env bypass.
 export const PR_BODY_V4_GATE_MODE = 'shadow';
+// L1.6 Flowers First / Dirt & Grass Below (from 2.4.1; 2.4.0 and earlier grandfathered): warn-only shadow soak
+// (n >= 10, no agent-writable rollback latch, no env bypass; owner rollback via git revert or cardFormat "value").
+export const FLOWERS_FIRST_GATE_MODE = 'shadow';
+export const FLOWERS_SOAK = Object.freeze({ id: 'shadow-intake-168-pr-visuals-bespoke', minRuns: 10, rollbackLatchPath: null });
+const PLUMBING_RE = /\b(?:tests?|test count|coverage|shadow allowlist|allowlist rows?|day caps?|files? changed|lines? changed|lint(?:ing)?|refactor(?:s|ed|ing)?|renamed?|dependenc(?:y|ies)|version bumps?|ci|internal)\b/i;
+
+function wordStems(s) {
+	return new Set((String(s || '').toLowerCase().match(/[a-z]{4,}/g) || []).map((w) => w.slice(0, 5)));
+}
+/**
+ * Whether a build's headline is legitimately about plumbing, either via explicit plumbingIsHeadline: true
+ * or via stem/keyword overlap with buildTitle.
+ */
+export function plumbingIsHeadline(rec, label = '') {
+	if (!rec || typeof rec !== 'object') return false;
+	if (rec.plumbingIsHeadline === true || (rec.card && rec.card.plumbingIsHeadline === true)) return true;
+	const title = String(rec.buildTitle || '');
+	if (!title.trim()) return false;
+	const titleStems = wordStems(title);
+	if ([...wordStems(label)].some((w) => titleStems.has(w))) return true;
+	const titleHit = title.toLowerCase().match(PLUMBING_RE);
+	const labelHit = String(label || '').toLowerCase().match(PLUMBING_RE);
+	return Boolean(titleHit && labelHit && titleHit[0].slice(0, 3) === labelHit[0].slice(0, 3));
+}
+function isPlumbingLabel(label, rec) {
+	return PLUMBING_RE.test(String(label || '')) && !plumbingIsHeadline(rec, label);
+}
+/**
+ * L1.6 Flowers First / Dirt & Grass Below checks for >= 2.4.1 builds (<= 2.4.0 grandfathered).
+ * Checks card.metrics (plumbing-only, 2-metric slot-0, and trailing plumbing) and release.items / visualCaption.
+ */
+export function flowersFirstProblems(rec, opts = {}) {
+	if (!rec || typeof rec !== 'object') return [];
+	if (!semverAtLeast(rec.version, BESPOKE_FROM)) return [];
+	const cfgRead = readConfigCardFormat(opts.root);
+	if (cfgRead.format === 'value') return [];
+	const out = [];
+	const text = (v) => typeof v === 'string' && v.trim().length > 0;
+	const card = isPlainNonEmptyObject(rec.card) ? rec.card : null;
+	if (card) {
+		const shown = (Array.isArray(card.metrics) ? card.metrics : []).filter((m) => m && typeof m === 'object' && !isFlatMetric(m));
+		if (shown.length > 0) {
+			if (shown.every((m) => isPlumbingLabel(m.name, rec))) {
+				out.push('L1.6 Flowers First: card.metrics holds only plumbing counters; lead with a user-facing outcome and move supporting counters to card.supportingMetrics');
+			} else {
+				if (isPlumbingLabel(shown[0].name, rec)) {
+					out.push(`L1.6 Flowers First: card.metrics[0] ("${shown[0].name}") is plumbing; lead slot 0 with a user-facing outcome and move plumbing to card.supportingMetrics`);
+				}
+				for (let i = 1; i < shown.length; i++) {
+					if (isPlumbingLabel(shown[i].name, rec)) {
+						out.push(`L1.6 Dirt & Grass Below: card.metrics[${i}] ("${shown[i].name}") is plumbing; move it to card.supportingMetrics below the headline metrics`);
+					}
+				}
+			}
+		}
+	}
+	if (rec.release && typeof rec.release === 'object') {
+		const r = rec.release;
+		const items = Array.isArray(r.items) ? r.items.filter(text) : [];
+		if (items.length > 0 && isPlumbingLabel(items[0], rec)) {
+			out.push('L1.6 Flowers First: release.items[0] is plumbing; lead with what a person gets and move supporting items to release.supportingItems');
+		}
+		for (let i = 1; i < items.length; i++) {
+			if (isPlumbingLabel(items[i], rec)) {
+				out.push(`L1.6 Dirt & Grass Below: release.items[${i}] is plumbing; move it to release.supportingItems`);
+			}
+		}
+		if (text(r.visualCaption) && isPlumbingLabel(r.visualCaption, rec)) {
+			out.push('L1.6 Flowers First: release.visualCaption is plumbing; describe what a person gets');
+		}
+	}
+	return out;
+}
 const V4_ROLLBACK_FILE = 'evt-0422-pr-body-v4-rollback.json';
 const V4_ROLLBACK_MAX_BYTES = 4096;
 const UNTAGGED_ALLOWLIST_MAX_BYTES = 8192;
@@ -384,6 +457,15 @@ export function v4GateProblems(rec, opts = {}) {
 			if (trimmed.length < 20 || wc < 4) out.push(`L1.4 release.items[${i}] must be a plain outcome (>= 20 chars and >= 4 words)`);
 			if (!patch && SCRIPT_PATH_RE.test(trimmed)) out.push(`L1.4 release.items[${i}] names an internal script path in non-patch release notes`);
 		}
+		for (const [i, item] of (Array.isArray(r.supportingItems) ? r.supportingItems : []).entries()) {
+			if (!text(item)) continue;
+			const idHit = findInternalId(item);
+			if (idHit) out.push(`L1.4 release.supportingItems[${i}] contains internal ID (${idHit})`);
+			const trimmed = item.trim();
+			const wc = trimmed.split(/\s+/).filter(Boolean).length;
+			if (trimmed.length < 20 || wc < 4) out.push(`L1.4 release.supportingItems[${i}] must be a plain line (>= 20 chars and >= 4 words)`);
+			if (!patch && SCRIPT_PATH_RE.test(trimmed)) out.push(`L1.4 release.supportingItems[${i}] names an internal script path in non-patch release notes`);
+		}
 	}
 
 	// Patch semver <= 2.3.3 without card is grandfathered; >= 2.3.4 requires a non-empty plain-object card.
@@ -419,6 +501,10 @@ export function v4GateProblems(rec, opts = {}) {
 	for (const [i, m] of (Array.isArray(card.metrics) ? card.metrics : []).entries()) {
 		if (!m || typeof m !== 'object') continue;
 		publicFields.push([`card.metrics[${i}].name`, m.name], [`card.metrics[${i}].source`, m.source]);
+	}
+	for (const [i, m] of (Array.isArray(card.supportingMetrics) ? card.supportingMetrics : []).entries()) {
+		if (!m || typeof m !== 'object') continue;
+		publicFields.push([`card.supportingMetrics[${i}].name`, m.name], [`card.supportingMetrics[${i}].source`, m.source]);
 	}
 	for (const [where, val] of publicFields) {
 		if (!text(val)) continue;
@@ -480,7 +566,7 @@ export function v4GateProblems(rec, opts = {}) {
 
 	// L1.3 Gains / noMetricItems[] / allNonMetricJustification.
 	const metricCovered = new Set();
-	for (const m of Array.isArray(card.metrics) ? card.metrics : []) {
+	for (const m of [...(Array.isArray(card.metrics) ? card.metrics : []), ...(Array.isArray(card.supportingMetrics) ? card.supportingMetrics : [])]) {
 		if (!m || typeof m !== 'object') continue;
 		if (!['measured', 'modeled'].includes(m.basis) || !text(m.source)) continue;
 		if (Array.isArray(m.itemIds)) {
@@ -897,9 +983,11 @@ function cardProblems(rec, opts = {}) {
 	}
 	const card = rec.card;
 	const from234 = semverAtLeast(rec.version, [2, 3, 4]);
+	if (rec.plumbingIsHeadline !== undefined) need(typeof rec.plumbingIsHeadline === 'boolean', 'plumbingIsHeadline is not true or false');
 	if (card !== undefined || (from234 && cfgFormat !== 'value') || (from21 && format !== 'value')) {
 		need(isPlainNonEmptyObject(card), 'card is missing: brief, areas, metrics and visuals (or cardFormat "value")');
 		if (isPlainNonEmptyObject(card)) {
+			if (card.plumbingIsHeadline !== undefined) need(typeof card.plumbingIsHeadline === 'boolean', 'card plumbingIsHeadline is not true or false');
 			need(text(card.brief) && card.brief.length <= 240 && (card.brief.match(/[.!?](\s|$)/g) || []).length === 2, 'card brief is not two plain sentences within 240 characters');
 			need(!/why it matters:/i.test(String(card.brief || '')), 'card brief carries a "Why it matters:" label');
 			const maxAreas = dualMaxAreas(rec);
@@ -911,19 +999,22 @@ function cardProblems(rec, opts = {}) {
 				}
 				need(!a || !text(a.title) || (a.title.length <= 60 && !/[#\n]/.test(a.title)), `card area ${i + 1} title is not one plain line within 60 characters`);
 			});
-			need(card.metrics === undefined || Array.isArray(card.metrics), 'card metrics is not a list');
-			(Array.isArray(card.metrics) ? card.metrics : []).forEach((m, i) => {
-				need(m && typeof m === 'object' && text(m.name) && ['measured', 'modeled', 'code'].includes(m.basis) && text(m.source), `card metric ${i + 1} needs a name, a basis (measured, modeled or code) and a source`);
-				need(m && typeof m === 'object' && m.before !== undefined && m.after !== undefined, `card metric ${i + 1} needs a before and an after`);
+			const checkMetricEntry = (m, i, kindLabel) => {
+				need(m && typeof m === 'object' && text(m.name) && ['measured', 'modeled', 'code'].includes(m.basis) && text(m.source), `${kindLabel} ${i + 1} needs a name, a basis (measured, modeled or code) and a source`);
+				need(m && typeof m === 'object' && m.before !== undefined && m.after !== undefined, `${kindLabel} ${i + 1} needs a before and an after`);
 				// A measured metric carries finite numbers and a source naming the receipt they came from.
-				if (m && m.basis === 'measured') need([m.before, m.after].every((v) => typeof v === 'number' && Number.isFinite(v)) && text(m.source), `card metric ${i + 1} is measured: its before and after are finite numbers and its source names the receipt`);
+				if (m && m.basis === 'measured') need([m.before, m.after].every((v) => typeof v === 'number' && Number.isFinite(v)) && text(m.source), `${kindLabel} ${i + 1} is measured: its before and after are finite numbers and its source names the receipt`);
 				if (from23) {
-					need(!isFlatMetric(m), `card metric ${i + 1} is flat (before equals after): omit unchanged metrics`);
-					need(!isRecallScoreMetric(m), `card metric ${i + 1} is a recall pass score: keep recall scores in Safety/Verification only`);
+					need(!isFlatMetric(m), `${kindLabel} ${i + 1} is flat (before equals after): omit unchanged metrics`);
+					need(!isRecallScoreMetric(m), `${kindLabel} ${i + 1} is a recall pass score: keep recall scores in Safety/Verification only`);
 				}
-				need(!m || m.unit === undefined || (typeof m.unit === 'string' && !/[\n|]/.test(m.unit)), `card metric ${i + 1} unit is not one plain word`);
-				need(!m || !text(m.name) || (m.name.length <= 60 && !/[\n|#]/.test(m.name)), `card metric ${i + 1} name is not one plain line within 60 characters`);
-			});
+				need(!m || m.unit === undefined || (typeof m.unit === 'string' && !/[\n|]/.test(m.unit)), `${kindLabel} ${i + 1} unit is not one plain word`);
+				need(!m || !text(m.name) || (m.name.length <= 60 && !/[\n|#]/.test(m.name)), `${kindLabel} ${i + 1} name is not one plain line within 60 characters`);
+			};
+			need(card.metrics === undefined || Array.isArray(card.metrics), 'card metrics is not a list');
+			(Array.isArray(card.metrics) ? card.metrics : []).forEach((m, i) => checkMetricEntry(m, i, 'card metric'));
+			need(card.supportingMetrics === undefined || Array.isArray(card.supportingMetrics), 'card supportingMetrics is not a list');
+			(Array.isArray(card.supportingMetrics) ? card.supportingMetrics : []).forEach((m, i) => checkMetricEntry(m, i, 'card supportingMetric'));
 			need(Array.isArray(card.visuals) && card.visuals.length >= 1, 'card visuals is not a list of at least one visual');
 			(Array.isArray(card.visuals) ? card.visuals : []).forEach((v, i) => {
 				need(v && /^(Chart|Screenshot|Before|After): [^\]\n]+$/.test(String(v.alt || '')) && text(v.look), `card visual ${i + 1} needs alt text starting Chart:, Screenshot:, Before: or After:, and a look line`);
@@ -932,9 +1023,15 @@ function cardProblems(rec, opts = {}) {
 				const ext = /^Chart: /.test(String((v && v.alt) || '')) ? '(?:png|svg)' : 'png';
 				need(v && new RegExp(`^https:\\/\\/github\\.com\\/[\\w.-]+\\/[\\w.-]+\\/raw\\/[0-9a-f]{40}\\/docs\\/visuals\\/(?:[\\w-][\\w.-]*\\/)*[\\w-][\\w.-]*\\.${ext}$`).test(String(v.src || '')), `card visual ${i + 1} src is not an image pinned to a full commit under docs/visuals/ (.png, or .svg for a Chart)`);
 			});
+			// L1.5 bespoke visuals (from 2.4.1; 2.4.0 and earlier grandfathered; no agent-writable rollback latch).
+			if (semverAtLeast(rec.version, BESPOKE_FROM) && format !== 'value') {
+				const visUrls = (Array.isArray(card.visuals) ? card.visuals : []).map((v) => v && v.src).filter(text);
+				out.push(...bespokeVisualFaults({ visualPaths: visUrls, version: rec.version, root, svgs: opts.svgs, priorSvgs: opts.priorSvgs }));
+			}
 			const prose = [card.brief, card.allNonMetricJustification, ...(Array.isArray(card.areas) ? card.areas : []).flatMap((a) => (a ? [a.title, a.what, a.why, a.before, a.after, a.impact] : [])),
 				...(Array.isArray(card.visuals) ? card.visuals : []).map((v) => v && v.look),
-				...(Array.isArray(card.metrics) ? card.metrics : []).flatMap((m) => (m ? [m.name, m.source] : []))].filter(text);
+				...(Array.isArray(card.metrics) ? card.metrics : []).flatMap((m) => (m ? [m.name, m.source] : [])),
+				...(Array.isArray(card.supportingMetrics) ? card.supportingMetrics : []).flatMap((m) => (m ? [m.name, m.source] : []))].filter(text);
 			for (const p of prose) {
 				const plain = p.replace(/`[^`]*`/g, '');
 				const word = BANNED.find((re) => re.test(plain));
@@ -964,11 +1061,12 @@ function cardProblems(rec, opts = {}) {
 			for (const k of ['headline', 'safety']) need(text(r[k]), `release ${k} is missing`);
 			need(r.visualCaption === undefined || text(r.visualCaption), 'release visualCaption is empty');
 			need(Array.isArray(r.items) && r.items.length >= 1 && r.items.length <= 8 && r.items.every(text), 'release items is not a list of 1 to 8 plain lines');
+			need(r.supportingItems === undefined || (Array.isArray(r.supportingItems) && r.supportingItems.length <= 8 && r.supportingItems.every(text)), 'release supportingItems is not a list of up to 8 plain lines');
 			// The notes show the caption before the card's pictures; pictures with no caption would leave the section out.
 			const pictures = rec.card && Array.isArray(rec.card.visuals) ? rec.card.visuals.length : 0;
 			need(!from21 || !pictures || text(r.visualCaption), 'release visualCaption is missing: the notes caption the card visuals before showing them');
 			for (const k of ['headline', 'visualCaption', 'safety']) need(r[k] === undefined || typeof r[k] === 'string', `release ${k} is not text`);
-			const all = [r.headline, r.visualCaption, r.safety, ...(Array.isArray(r.items) ? r.items : [])].filter(text);
+			const all = [r.headline, r.visualCaption, r.safety, ...(Array.isArray(r.items) ? r.items : []), ...(Array.isArray(r.supportingItems) ? r.supportingItems : [])].filter(text);
 			for (const p of all) {
 				const plain = p.replace(/`[^`]*`/g, '');
 				need(!/--/.test(plain), `release: "${p.slice(0, 40)}..." has a double hyphen`);
@@ -976,7 +1074,7 @@ function cardProblems(rec, opts = {}) {
 				const word = BANNED.find((re) => re.test(plain));
 				need(!word, `release: "${p.slice(0, 40)}..." has a mechanism or AI word (${word})`);
 			}
-			for (const it of Array.isArray(r.items) ? r.items.filter(text) : []) need(it.length <= 240, `release: "${it.slice(0, 40)}..." is over 240 characters`);
+			for (const it of [...(Array.isArray(r.items) ? r.items : []), ...(Array.isArray(r.supportingItems) ? r.supportingItems : [])].filter(text)) need(it.length <= 240, `release: "${it.slice(0, 40)}..." is over 240 characters`);
 		}
 	}
 	const v4Mode = opts.v4Mode || PR_BODY_V4_GATE_MODE;
@@ -988,6 +1086,13 @@ function cardProblems(rec, opts = {}) {
 			if (latchHits.length) out.push(...latchHits);
 			if (typeof opts.onV4Shadow === 'function') opts.onV4Shadow(v4Hits);
 		}
+	}
+	const flowersMode = opts.flowersMode || FLOWERS_FIRST_GATE_MODE;
+	const flowersHits = flowersFirstProblems(rec, opts);
+	if (flowersHits.length) {
+		if (flowersMode === 'enforce') out.push(...flowersHits);
+		else if (typeof opts.onFlowersShadow === 'function') opts.onFlowersShadow(flowersHits);
+		else if (typeof opts.onV4Shadow === 'function') opts.onV4Shadow(flowersHits);
 	}
 	return out;
 }
@@ -1084,6 +1189,8 @@ function dualBody(rec, render, standard) {
 	for (const v of card.visuals) out.push(`What to look at: ${v.look.trim()}`, '', `![${v.alt}](${v.src})`, '');
 	const shownMetrics = (Array.isArray(card.metrics) ? card.metrics : []).filter((m) => !isFlatMetric(m));
 	if (shownMetrics.length) out.push(...shownMetrics.map(metricLine), '');
+	const shownSupporting = (Array.isArray(card.supportingMetrics) ? card.supportingMetrics : []).filter((m) => !isFlatMetric(m));
+	if (shownSupporting.length) out.push('**Supporting metrics:**', '', ...shownSupporting.map(metricLine), '');
 	card.areas.forEach((a, i) => {
 		const areaLines = [`### ${i + 1}. ${a.title.trim()}`, '', `- What: ${a.what.trim()}`, `- Why: ${a.why.trim()}`, `- Before: ${a.before.trim()}`, `- After: ${a.after.trim()}`];
 		if (typeof a.impact === 'string' && a.impact.trim()) areaLines.push(`- Impact: ${a.impact.trim()}`);
@@ -1202,6 +1309,8 @@ function notesV2(rec, { root, repo } = {}) {
 	if (visuals.length && r.visualCaption) out.push('## Visuals', '', clean(r.visualCaption).trim(), '', ...visuals.flatMap((v) => [`![${clean(v.alt)}](${clean(v.src)})`, '']));
 	const items = Array.isArray(r.items) && r.items.length ? r.items : rec.items.map((it) => it.text);
 	out.push("## What's new", '', ...items.map((t) => `- ${clean(t).trim()}`), '');
+	const supporting = Array.isArray(r.supportingItems) ? r.supportingItems.filter((t) => typeof t === 'string' && t.trim()) : [];
+	if (supporting.length) out.push('### Supporting changes', '', ...supporting.map((t) => `- ${clean(t).trim()}`), '');
 	out.push('## Upgrading & safety', '', clean(r.safety || rec.upgrading || 'Run `install user` first, then `install project` in each project.').trim(), '');
 	out.push(`Every change is listed in the [changelog](../../blob/v${rec.version}/CHANGELOG.md).`, '');
 	return out.join('\n');
@@ -1380,7 +1489,7 @@ function retroProblems(root, rec, { base, inRepo, releaseNotes = false }) {
  * Returns:
  *     {at, rec, problems, notesHookFault}
  */
-export function checkRepo(root, file, { closeout = true, base = process.env.PR_BASE, onV4Shadow, releaseNotes = false } = {}) {
+export function checkRepo(root, file, { closeout = true, base = process.env.PR_BASE, onV4Shadow, onFlowersShadow, flowersMode, releaseNotes = false } = {}) {
 	let version;
 	try {
 		version = readPlainText(path.join(root, 'VERSION'), READ_PLAIN_MAX_VERSION).trim();
@@ -1393,7 +1502,7 @@ export function checkRepo(root, file, { closeout = true, base = process.env.PR_B
 	const at = file ? path.resolve(file) : path.join(root, 'docs', 'builds', `${version}.json`);
 	let rec;
 	try { rec = JSON.parse(fs.readFileSync(at, 'utf8')); } catch (e) { return { at, rec: null, problems: [`cannot read ${path.relative(root, at)}: ${e.message.split('\n')[0]}`], notesHookFault: false }; }
-	const found = problems(rec, { root, repo: originRepo(root), base, onV4Shadow });
+	const found = problems(rec, { root, repo: originRepo(root), base, onV4Shadow, onFlowersShadow, flowersMode });
 	if (rec.version !== version) found.push(`the record is for ${rec.version}, VERSION says ${version}`);
 	// The build 14 sweep: a row's severity and flags are typed, so a guard fix typed medium shipped with no test. In a
 	// repo, each row's commit must resolve, and a row with no test may not change a guard or gate file.
@@ -2011,11 +2120,12 @@ if (RUN_DIRECTLY && process.argv[2] === '--tag-parity') {
 } else if (RUN_DIRECTLY) {
 	const rawArgs = process.argv.slice(2);
 	const releaseNotes = rawArgs.includes('--release-notes');
-	const cmdArgs = rawArgs.filter((a) => a !== '--release-notes');
+	const flowersEnforce = rawArgs.includes('--flowers-enforce');
+	const cmdArgs = rawArgs.filter((a) => a !== '--release-notes' && a !== '--flowers-enforce');
 	const [cmd, file] = cmdArgs;
 	const root = process.env.KIT_RECORD_ROOT ? path.resolve(process.env.KIT_RECORD_ROOT) : ROOT;
 	const emitV4Shadow = (hits) => { for (const h of hits) process.stderr.write(`SHADOW ${h}\n`); };
-	const r = checkRepo(root, cmd === 'body' ? undefined : file, { closeout: cmd === 'check', releaseNotes, onV4Shadow: (cmd === 'check' || cmd === 'body') ? emitV4Shadow : undefined });
+	const r = checkRepo(root, cmd === 'body' ? undefined : file, { closeout: cmd === 'check', releaseNotes, flowersMode: flowersEnforce ? 'enforce' : undefined, onV4Shadow: (cmd === 'check' || cmd === 'body') ? emitV4Shadow : undefined });
 	// Brand Rule 4r: the CLI reads kit.config.json and origin for the brand; never the PR title.
 	const ctx = { root, repo: originRepo(root) };
 	if (cmd === 'body') {

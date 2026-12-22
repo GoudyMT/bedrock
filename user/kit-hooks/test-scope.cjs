@@ -799,7 +799,12 @@ function testRun(words, vars = null, opts = null, depth = 0) {
 			return finish({ what: 'node --test', files: files(args.filter((a) => a !== '--test')), namedOne });
 		}
 		const base = script ? path.basename(posix(script)) : '';
-		if (/^(test-check|mutation-check|ci-install-check)\.mjs$/.test(base)) return { what: `${base} (a CI-only check)`, never: true };
+		if (base === 'test-check.mjs') {
+			const rest = args.slice(args.indexOf(script) + 1);
+			if (rest.includes('--static-only') && !rest.includes('--windows')) return null;
+			return { what: `${base} (a CI-only check)`, never: true };
+		}
+		if (/^(mutation-check|ci-install-check)\.mjs$/.test(base)) return { what: `${base} (a CI-only check)`, never: true };
 		if (base === 'test-run.mjs') {
 			const rest = args.slice(args.indexOf(script) + 1);
 			if (rest.includes('--measure')) {
@@ -1032,9 +1037,42 @@ function readNonLinkFile(filePath, encoding = null) {
 	}
 }
 
+/** Resolve claudeHome: pinned to installed parent or ~/.claude outside NODE_TEST_CONTEXT. */
+function pinnedClaudeHome() {
+	const inTest = Boolean(process.env.NODE_TEST_CONTEXT);
+	const parent = path.resolve(__dirname, '..');
+	const installed = path.basename(__dirname).toLowerCase() === 'kit-hooks'
+		&& path.basename(parent).toLowerCase() !== 'user'
+		? parent : null;
+	if (!inTest) return installed || path.join(os.homedir(), '.claude');
+	return process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || installed || path.join(os.homedir(), '.claude');
+}
+
+function isLinkPath(p) {
+	try {
+		if (fs.lstatSync(p).isSymbolicLink()) return true;
+		fs.readlinkSync(p);
+		return true;
+	} catch { return false; }
+}
+
+function hasSymlinkAncestor(targetPath, stopAt = null) {
+	const abs = path.resolve(targetPath);
+	const stop = stopAt ? path.resolve(stopAt) : null;
+	let cur = abs;
+	while (true) {
+		if (isLinkPath(cur)) return true;
+		if (stop && normCase(cur) === normCase(stop)) break;
+		const parent = path.dirname(cur);
+		if (parent === cur) break;
+		cur = parent;
+	}
+	return false;
+}
+
 /** Locate the 32-byte non-symlink red-run HMAC key for this repo under claudeHome/kit-guard. */
-function readRedRunKey(realRoot, root, cwd) {
-	const homeDir = process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+function readRedRunKey(realRoot, root, cwd, overrideHome = null) {
+	const homeDir = overrideHome || pinnedClaudeHome();
 	if (!homeDir) return null;
 	try {
 		const homeStat = fs.lstatSync(homeDir, { throwIfNoEntry: false });
@@ -1191,6 +1229,131 @@ function loadGateState(realRoot, root, rootBranch, cwd) {
 	}
 
 	return { unitFiles, receiptFiles, lockError };
+}
+
+function canonJson(v) {
+	if (Array.isArray(v)) return `[${v.map((x) => (x === undefined ? 'null' : canonJson(x))).join(',')}]`;
+	if (v !== null && typeof v === 'object') {
+		return `{${Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonJson(v[k])}`).join(',')}}`;
+	}
+	return JSON.stringify(v === undefined ? null : v);
+}
+
+const RECEIPT_MAX_TTL_MS = 4 * 60 * 60 * 1000;
+const RECEIPT_SKEW_MS = 60 * 1000;
+const RAIL_KILL_MAX_BYTES = 4096;
+const RAIL_KILL_MAX_EPOCH = 2147483647;
+
+function worktreeSlotOf(realRoot) {
+	const norm = normCase(realRoot);
+	const base = path.basename(norm).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'wt';
+	const hash = crypto.createHash('sha256').update(norm, 'utf8').digest('hex').slice(0, 12);
+	return `${base}-${hash}`;
+}
+
+/** Fail-closed owner rail-kill check using pinned claudeHome; returns true if killed or tampered. */
+function isRailKilledFor(realRoot, root, commonDir, keyBuf, homeDir) {
+	const guardDir = path.join(path.resolve(homeDir), 'kit-guard');
+	if (hasSymlinkAncestor(guardDir)) return true;
+	const dirs = [realRoot, path.resolve(root)];
+	if (commonDir && path.basename(commonDir) === '.git') dirs.push(path.dirname(commonDir));
+	const names = new Set();
+	for (const d of dirs) {
+		names.add(recordDirName(d));
+		const r = safeReal(d);
+		if (r) names.add(recordDirName(r));
+	}
+	let active = null;
+	for (const rec of names) {
+		const killFile = path.join(guardDir, rec, 'rail-kill.json');
+		if (hasSymlinkAncestor(killFile)) return true;
+		const st = fs.lstatSync(killFile, { throwIfNoEntry: false });
+		if (!st) continue;
+		if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1 || st.size > RAIL_KILL_MAX_BYTES) return true;
+		const raw = fs.readFileSync(killFile, 'utf8');
+		if (!/^[\x20-\x7e\r\n]+$/.test(raw)) return true;
+		let doc;
+		try { doc = JSON.parse(raw); } catch { return true; }
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return true;
+		if ((doc.mode !== 'off' && doc.mode !== 'hard') || !Number.isSafeInteger(doc.epoch) || doc.epoch < 0 || doc.epoch > RAIL_KILL_MAX_EPOCH) return true;
+		if (doc.alg !== 'hmac-sha256' || typeof doc.hmac !== 'string' || !/^[0-9a-f]{64}$/i.test(doc.hmac)) return true;
+		const body = { ...doc };
+		delete body.hmac;
+		const expected = crypto.createHmac('sha256', keyBuf).update(canonJson(body), 'utf8').digest();
+		const got = Buffer.from(doc.hmac, 'hex');
+		if (got.length !== expected.length || !crypto.timingSafeEqual(got, expected)) return true;
+		if (!active || doc.epoch > active.epoch) active = doc;
+	}
+	return Boolean(active && active.mode === 'hard');
+}
+
+/**
+ * Load verified Top-2 recovery rail suites from per-worktree kit-recovery-receipt.json (#169).
+ * Requires regular non-symlink file (nlink === 1, <= 1536 B pure ASCII, no symlink ancestor), valid HMAC with
+ * pinned red-run.key, rail-kill not active/tampered, live HEAD/treeSha/patchSha/worktreeSlot/baseRef match,
+ * valid issuedAt, and non-expired TTL within RECEIPT_MAX_TTL_MS. Returns empty Set on any failure (fail-closed).
+ */
+function loadRecoveryTop2(realRoot, root, cwd) {
+	const top2 = new Set();
+	try {
+		const gp = git(realRoot, 'rev-parse', '--path-format=absolute', '--git-path', 'kit-recovery-receipt.json');
+		if (gp.status !== 0 || !gp.stdout.trim()) return top2;
+		const file = path.resolve(gp.stdout.trim());
+		const com = git(realRoot, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+		const commonDir = com.status === 0 && com.stdout.trim() ? (safeReal(com.stdout.trim()) || path.resolve(com.stdout.trim())) : null;
+		if (hasSymlinkAncestor(file, commonDir || path.dirname(file))) return top2;
+		const st = fs.lstatSync(file, { throwIfNoEntry: false });
+		if (!st || st.isSymbolicLink() || !st.isFile() || st.nlink !== 1 || st.size > 1536) return top2;
+		const raw = fs.readFileSync(file, 'utf8');
+		if (!/^[\x20-\x7e\r\n]+$/.test(raw)) return top2;
+		const doc = JSON.parse(raw);
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return top2;
+		if (doc.alg !== 'hmac-sha256' || typeof doc.hmac !== 'string' || !/^[0-9a-f]{64}$/i.test(doc.hmac)) return top2;
+		const nowMs = Date.now();
+		const expMs = typeof doc.expiresAt === 'string' ? Date.parse(doc.expiresAt) : Number.NaN;
+		if (Number.isNaN(expMs) || expMs <= nowMs || expMs - nowMs > RECEIPT_MAX_TTL_MS + RECEIPT_SKEW_MS) return top2;
+		const issMs = typeof doc.issuedAt === 'string' ? Date.parse(doc.issuedAt) : Number.NaN;
+		if (Number.isNaN(issMs) || issMs > nowMs + RECEIPT_SKEW_MS || expMs - issMs > RECEIPT_MAX_TTL_MS + RECEIPT_SKEW_MS) return top2;
+		const homeDir = pinnedClaudeHome();
+		const keyBuf = readRedRunKey(realRoot, root, cwd, homeDir);
+		if (!keyBuf) return top2;
+		if (isRailKilledFor(realRoot, root, commonDir, keyBuf, homeDir)) return top2;
+		const body = { ...doc };
+		delete body.hmac;
+		const expected = crypto.createHmac('sha256', keyBuf).update(canonJson(body), 'utf8').digest();
+		const got = Buffer.from(doc.hmac, 'hex');
+		if (got.length !== expected.length || !crypto.timingSafeEqual(got, expected)) return top2;
+		if (typeof doc.worktreeSlot !== 'string' || doc.worktreeSlot !== worktreeSlotOf(realRoot)) return top2;
+		const headRes = git(realRoot, '--no-replace-objects', 'rev-parse', '--verify', '--quiet', 'HEAD');
+		const treeRes = git(realRoot, '--no-replace-objects', 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}');
+		if (headRes.status !== 0 || treeRes.status !== 0) return top2;
+		const headSha = headRes.stdout.trim();
+		const treeSha = treeRes.stdout.trim();
+		if (doc.headSha !== headSha || doc.treeSha !== treeSha) return top2;
+		if (typeof doc.baseRef !== 'string' || !/^[A-Za-z0-9._/@^~+-]{1,160}$/.test(doc.baseRef)) return top2;
+		const baseRes = git(realRoot, '--no-replace-objects', 'rev-parse', '--verify', '--quiet', '--end-of-options', `${doc.baseRef}^{commit}`);
+		if (baseRes.status !== 0) return top2;
+		const baseSha = baseRes.stdout.trim();
+		if (!/^[0-9a-f]{40}$/i.test(baseSha) || baseSha === headSha) return top2;
+		const diffRes = spawnSync('git', ['-C', realRoot, '-c', 'core.fsmonitor=false', '--no-replace-objects', 'diff', '--binary', '--no-color', '--no-ext-diff', `${baseSha}...${headSha}`], {
+			encoding: 'utf8',
+			timeout: 5000,
+			maxBuffer: 32 * 1024 * 1024,
+			shell: false,
+			windowsHide: true,
+			cwd: path.dirname(process.execPath),
+		});
+		if (diffRes.status !== 0) return top2;
+		const expectedPatchSha = crypto.createHash('sha256').update(diffRes.stdout || '', 'utf8').digest('hex');
+		if (typeof doc.patchSha !== 'string' || doc.patchSha.toLowerCase() !== expectedPatchSha) return top2;
+		if (!Array.isArray(doc.top2) || doc.top2.length > MAX_FIX_FILES) return top2;
+		for (const f of doc.top2) {
+			if (typeof f === 'string' && f && /^[\x20-\x7e]+$/.test(f) && !f.includes('\\') && !f.includes('..') && !path.isAbsolute(f)) {
+				top2.add(posix(f).replace(/^\.\//, ''));
+			}
+		}
+	} catch { /* fail closed: empty set */ }
+	return top2;
 }
 
 function nextFolder(here, words) {
@@ -1597,7 +1760,8 @@ function check(input) {
 			const fix = getChanged();
 			if (!fix) continue;
 			const gate = loadGateState(realRoot, root, rootBranch, cwd);
-			const allowedFile = (f) => fix.has(f) || gate.unitFiles.has(f) || gate.receiptFiles.has(f);
+			const recoveryTop2 = r.namedOne ? loadRecoveryTop2(realRoot, root, cwd) : new Set();
+			const allowedFile = (f) => fix.has(f) || gate.unitFiles.has(f) || gate.receiptFiles.has(f) || recoveryTop2.has(f);
 			const countsToCap = (f) => !gate.unitFiles.has(f) && !gate.receiptFiles.has(f);
 
 			let what = null;
@@ -1610,15 +1774,22 @@ function check(input) {
 				const isDir = (f) => { try { return fs.statSync(path.resolve(realFrom, f)).isDirectory(); } catch { return false; } };
 				const plain = r.files.map((f) => (f.startsWith('dir:') ? f.slice(4) : f));
 
-				// Single named test via --test-name-pattern on one real test file inside the repo (reproducing a CI failure).
-				if (r.namedOne && r.files.length === 1 && !r.files[0].startsWith('dir:') && !isDir(plain[0])) {
-					const realTarget = safeReal(path.resolve(realFrom, plain[0]));
-					if (realTarget && isInsideOrEqual(realTarget, realRoot)) {
-						const relTarget = posix(path.relative(realRoot, realTarget));
-						const extra = reaches(relTarget);
-						if (extra.every(allowedFile)) {
-							if (countsToCap(relTarget)) totalRepoFiles.add(relTarget);
-							for (const x of extra) if (countsToCap(x)) totalRepoFiles.add(x);
+				// Named test(s) via --test-name-pattern: 1 real repo test file always allowed (CI repro),
+				// or up to MAX_FIX_FILES (Top-2) when every named suite is authorized by a live HMAC-verified kit-recovery-receipt.json (#169).
+				const allPlainFiles = r.files.every((f, idx) => !f.startsWith('dir:') && !isDir(plain[idx]));
+				if (r.namedOne && allPlainFiles && r.files.length >= 1 && r.files.length <= MAX_FIX_FILES) {
+					const resolvedRels = [];
+					let allInside = true;
+					for (const p of plain) {
+						const realTarget = safeReal(path.resolve(realFrom, p));
+						if (!realTarget || !isInsideOrEqual(realTarget, realRoot)) { allInside = false; break; }
+						resolvedRels.push(posix(path.relative(realRoot, realTarget)));
+					}
+					const multiAuthorized = resolvedRels.length === 1 || (recoveryTop2.size > 0 && resolvedRels.every((f) => recoveryTop2.has(f)));
+					if (allInside && multiAuthorized) {
+						const extras = resolvedRels.flatMap(reaches);
+						if (extras.every(allowedFile)) {
+							for (const f of [...resolvedRels, ...extras]) if (countsToCap(f)) totalRepoFiles.add(f);
 							if (totalRepoFiles.size > MAX_FIX_FILES) {
 								what = `${r.what} runs ${totalRepoFiles.size} test files (at most ${MAX_FIX_FILES} per fix)`;
 							}

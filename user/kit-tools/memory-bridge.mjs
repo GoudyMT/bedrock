@@ -8,7 +8,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { hasSymlinkAncestor, signMemoryRow, verifyMemoryRow } from './contracts.mjs';
 import { assertSafeRegularFile, L2_MAX_BYTES, MemorySecurityError } from './memory-core.mjs';
-import { scanTextField, stripInvisible } from './memory-curator.mjs';
+import { findSecretShape, hasCombinedSecret, scanTextField, stripInvisible } from './memory-curator.mjs';
 
 export const BRIDGE_SHADOW_ID = 'shadow-evt-0461-p2-self-improvement-bridge';
 export const GRADUATION_MIN_RUNS = 10;
@@ -44,30 +44,47 @@ function isPlainObject(v) {
 	return proto === Object.prototype || proto === null;
 }
 
-function scanPayloadFields(obj, prefix = '') {
+// A failed field scan is a credential (#174) or a carve-out. A credential error names neither the value nor the field:
+// a payload key can itself be the secret, so the field path stays out of the message.
+function failField(reason) {
+	if (/_secret_detected$/.test(reason) || findSecretShape(reason, 'field')) {
+		return new MemorySecurityError('proposal failed credential scan: secret_detected', 'PROPOSAL_SECRET_DETECTED');
+	}
+	return new MemorySecurityError(`proposal field failed carve-out scan: ${reason}`, 'PROPOSAL_CARVE_OUT');
+}
+
+function scanPayloadValue(val, field, leaves, keyLeaves, kvLeaves, seen) {
+	if (typeof val === 'string') {
+		const res = scanTextField(val, field);
+		if (!res.ok) throw failField(res.reason);
+		leaves.push(val);
+		kvLeaves.push(val);
+	} else if (Array.isArray(val)) {
+		if (seen.has(val)) return;
+		seen.add(val);
+		for (let i = 0; i < val.length; i += 1) {
+			scanPayloadValue(val[i], `${field}[${i}]`, leaves, keyLeaves, kvLeaves, seen);
+		}
+	} else if (isPlainObject(val)) {
+		if (seen.has(val)) return;
+		seen.add(val);
+		scanPayloadFields(val, field, leaves, keyLeaves, kvLeaves, seen);
+	}
+}
+
+function scanPayloadFields(obj, prefix = '', leaves = [], keyLeaves = [], kvLeaves = [], seen = new Set()) {
+	seen.add(obj);
 	for (const key of Object.keys(obj)) {
+		if (findSecretShape(key, 'key')) throw failField('key_secret_detected');
+		keyLeaves.push(key);
+		kvLeaves.push(key);
 		const val = obj[key];
 		const field = prefix ? `${prefix}.${key}` : key;
-		if (typeof val === 'string') {
-			const res = scanTextField(val, field);
-			if (!res.ok) {
-				throw new MemorySecurityError(`proposal field failed carve-out scan: ${res.reason}`, 'PROPOSAL_CARVE_OUT');
-			}
-		} else if (Array.isArray(val)) {
-			for (let i = 0; i < val.length; i += 1) {
-				const elem = val[i];
-				if (typeof elem === 'string') {
-					const res = scanTextField(elem, `${field}[${i}]`);
-					if (!res.ok) {
-						throw new MemorySecurityError(`proposal field failed carve-out scan: ${res.reason}`, 'PROPOSAL_CARVE_OUT');
-					}
-				} else if (isPlainObject(elem)) {
-					scanPayloadFields(elem, `${field}[${i}]`);
-				}
-			}
-		} else if (isPlainObject(val)) {
-			scanPayloadFields(val, field);
-		}
+		scanPayloadValue(val, field, leaves, keyLeaves, kvLeaves, seen);
+	}
+	// Only the outermost call joins: a secret split across two fields (or key+value) shows up once they are joined (EVT-0461 R2).
+	if (prefix === '' && (hasCombinedSecret(leaves) || hasCombinedSecret(keyLeaves) || hasCombinedSecret(kvLeaves))) {
+		throw failField('combined_secret_detected');
 	}
 }
 
@@ -165,7 +182,17 @@ export function createProposalWriter(commonDir) {
 		if (bytes > PROPOSAL_MAX_BYTES) {
 			throw new MemorySecurityError(`proposal exceeds ${PROPOSAL_MAX_BYTES} bytes`, 'PROPOSAL_OVERSIZE');
 		}
-		scanPayloadFields(payload);
+		// R1-F3: scan the parsed serialized JSON so non-plain / toJSON() objects cannot bypass scans.
+		let parsed;
+		try {
+			parsed = JSON.parse(rawJson);
+		} catch {
+			throw new MemorySecurityError('proposal payload serialized to invalid JSON', 'INVALID_PROPOSAL_PAYLOAD');
+		}
+		if (!isPlainObject(parsed)) {
+			throw new MemorySecurityError('proposal payload must serialize to a JSON object', 'INVALID_PROPOSAL_PAYLOAD');
+		}
+		scanPayloadFields(parsed);
 
 		ensurePropDirSafe();
 		const targetPath = path.join(PROP_DIR, fileName);
@@ -174,6 +201,12 @@ export function createProposalWriter(commonDir) {
 		}
 		if (fs.lstatSync(targetPath, { throwIfNoEntry: false })) {
 			throw new MemorySecurityError(`proposal already exists (no-clobber): ${fileName}`, 'PROPOSAL_EXISTS');
+		}
+
+		// R1: the credential scan of the final serialized JSON, right before the atomic write. It sees what the field scans
+		// cannot (an object key name), and it is the last check before bytes reach disk.
+		if (findSecretShape(json, 'serialized')) {
+			throw failField('serialized_secret_detected');
 		}
 
 		const tmpName = `.tmp-${crypto.randomBytes(12).toString('hex')}.json`;
@@ -547,7 +580,7 @@ export function evaluateT1(failures = []) {
 export function evaluateT2(misses = []) {
 	const groups = new Map();
 	for (const row of Array.isArray(misses) ? misses : []) {
-		if (!isPlainObject(row) || row.kind !== 'mem:miss') continue;
+		if (!isPlainObject(row) || row.kind !== 'mem:miss' || row.b === undefined) continue;
 		const cluster = String(
 			row.cluster || row.class || (Array.isArray(row.files) ? [...row.files].sort().join('|') : ''),
 		).trim();
@@ -559,7 +592,7 @@ export function evaluateT2(misses = []) {
 	const rejected = [];
 	for (const [cluster, items] of [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
 		if (items.length < 2) continue;
-		const first = items[0];
+		const first = items.find((it) => typeof it.cue === 'string' && it.cue.trim() !== '') || items[0];
 		const tags = items.flatMap((it) => (Array.isArray(it.tags) ? it.tags : []));
 		if (hasBannedTag(tags)) {
 			rejected.push({ cluster, trigger: 'T2', reason: 'banned_tag' });

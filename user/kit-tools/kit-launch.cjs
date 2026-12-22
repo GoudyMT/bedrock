@@ -652,7 +652,7 @@ function namedProjects(input) {
 	const norm = (s) => fold(String(s).replace(/(^|[\s=(:;&|"'])(~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|%USERPROFILE%)(?=[/\\\s"']|$)/gi, (m, a) => a + home))
 		.replace(/\\/g, '/').replace(/["'`]/g, '').replace(/(^|[\s=(:;&|])\/([a-zA-Z])\//g, (m, a, d) => `${a}${d}:/`).replace(/\/{2,}/g, '/')
 		// Windows drops a name's trailing dots (MyApp. is MyApp; the commit security review); . and .. stay.
-		.replace(WIN ? /([^\s/.])\.+(?=\/|\s|$|[;&|)])/g : /$^/, '$1');
+		.replace(WIN ? /([^\s/.<>=;|&(:])\.+(?=\/|\s|$|[;&|)])/g : /$^/, '$1');
 	// $'...' is read as the text bash makes of its escapes, and $"..." as the string itself (the third review, on cd0f9f5).
 	const ESC = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', v: '\v' };
 	const decoded = command.replace(/\$'((?:[^'\\]|\\[\s\S])*)'/g, (m, body) => body.replace(/\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|c[\s\S]|[0-7]{1,3}|[\s\S])/g, (e, c) => {
@@ -757,7 +757,8 @@ function namedProjects(input) {
 		return words;
 	};
 	const plainWords = decoded.split(/\s+/).filter(Boolean).map((w) => [...w].map((c) => ({ c, q: false })));
-	for (const w of [...bashWords(decoded), ...plainWords]) {
+	const bWords = bashWords(decoded);
+	for (const w of [...bWords, ...plainWords]) {
 		if (!w.some((x) => x.c === '{')) continue;
 		if (w.length > WORD_MAX) { unreadable = `a word over ${WORD_MAX} characters with braces in it`; break; }
 		expandWord(w);
@@ -970,12 +971,132 @@ function namedProjects(input) {
 	};
 	const out = [];
 	const recorded = recordedProjects();
+	let goneState = null;
+	const getGoneState = () => {
+		if (goneState) return goneState;
+		const bases = [...new Set([cwd, real(cwd), ...dirs].map((b) => path.resolve(b)))];
+		const envMap = new Map();
+		for (const [k, v] of Object.entries(process.env)) {
+			if (typeof v === 'string' && v) envMap.set(k.toLowerCase(), norm(v));
+		}
+		const expandEnvPct = (s) => {
+			if (!/%[a-z_][a-z0-9_()]*%/i.test(s)) return null;
+			let changed = false;
+			const out = s.replace(/%([a-z_][a-z0-9_()]*?)%/gi, (m, k) => {
+				const v = envMap.get(k.toLowerCase());
+				if (v === undefined) return m;
+				changed = true;
+				return v;
+			});
+			return changed ? out : null;
+		};
+		const splitAttached = (s) => {
+			const res = [s];
+			if (/[<>]/.test(s)) res.push(...s.split(/[<>]+/));
+			const extra = [];
+			for (const p of res) {
+				const colon = p.indexOf(':');
+				if (colon >= 2) extra.push(p.slice(colon + 1));
+				if (/^-[a-z](?=[./\\~]|[a-z]:[\\/])/i.test(p)) extra.push(p.slice(2));
+			}
+			return [...res, ...extra];
+		};
+		const rawPreNorm = [
+			...bWords.map((w) => w.map((x) => x.c).join('')),
+			...plainWords.map((w) => w.map((x) => x.c).join('')),
+			...made,
+		].flatMap(splitAttached).map(norm);
+		const rawPostNorm = tokens.flatMap(splitAttached);
+		const allPathCandidates = [...rawPreNorm, ...rawPostNorm].flatMap((s) => {
+			const ex = expandEnvPct(s);
+			return ex ? [s, ex] : [s];
+		});
+		const pathTokens = [...new Set(
+			allPathCandidates.filter((t) => t && !isGlob(t) && !/\$/.test(t) && /[/.:]/.test(t))
+		)];
+		const lexRealCache = new Map();
+		const resolveLexReal = (abs) => {
+			let cur = path.resolve(abs);
+			const tail = [];
+			for (;;) {
+				if (lexRealCache.has(cur)) {
+					const r = lexRealCache.get(cur);
+					return tail.length ? path.join(r, ...tail.reverse()) : r;
+				}
+				try {
+					const r = fs.realpathSync.native(cur);
+					lexRealCache.set(cur, r);
+					return tail.length ? path.join(r, ...tail.reverse()) : r;
+				} catch {
+					const up = path.dirname(cur);
+					if (up === cur) return path.resolve(abs);
+					tail.push(path.basename(cur));
+					cur = up;
+				}
+			}
+		};
+		const hitsTarget = (candNorm, targets) => targets.some((tp) => candNorm === tp || candNorm.startsWith(tp.endsWith('/') ? tp : `${tp}/`));
+		const hitsStaged = (candNorm, targets) => targets.some((tp) => {
+			const prefix = candNorm.endsWith('/') ? candNorm : `${candNorm}/`;
+			if (!tp.startsWith(prefix)) return false;
+			const tail = tp.slice(prefix.length);
+			return Boolean(tail) && tail.split('/').every((seg) => has(seg, true));
+		});
+		goneState = { bases, pathTokens, resolveLexReal, hitsTarget, hitsStaged };
+		return goneState;
+	};
+	// Intake #173: a deleted project only matches commands that actually target its path (exact path, below cwd,
+	// relative to a live ancestor in [cwd, ...dirs], or lexical token resolving into it), never bare basename.
+	const matchesGone = (dir, p, name) => {
+		const { bases, pathTokens, resolveLexReal, hitsTarget, hitsStaged } = getGoneState();
+		const dirReal = resolveLexReal(dir);
+		const pReal = norm(dirReal);
+		const targets = pReal === p ? [p] : [p, pReal];
+		const dirForms = dirReal === dir ? [dir] : [dir, dirReal];
+		for (const b of bases) {
+			for (const d of dirForms) {
+				const rel = norm(posix(path.relative(b, d)));
+				if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+					if (has(rel, true)) return true;
+					const segs = rel.split('/');
+					if (segs.length > 1 && segs.every((seg) => has(seg, true))) return true;
+				}
+			}
+		}
+		for (const t of pathTokens) {
+			const isRoot = rooted(t);
+			for (const b of (isRoot ? [cwd] : bases)) {
+				const abs = path.resolve(b, t);
+				const cand = norm(posix(abs));
+				if (hitsTarget(cand, targets) || hitsStaged(cand, targets)) return true;
+				if (cand.split('/').includes(name)) {
+					const candReal = norm(posix(resolveLexReal(abs)));
+					if (candReal !== cand && hitsTarget(candReal, targets)) return true;
+				}
+				if (/(^|[\\/])\.\.($|[\\/])/.test(t)) {
+					let cur = isRoot ? path.parse(abs).root : path.resolve(b);
+					for (const part of t.split(/[\\/]/).slice(/^[A-Za-z]:/.test(t) ? 1 : 0)) {
+						if (part === '..') cur = physicalUp(cur) || path.dirname(cur);
+						else if (part && part !== '.') cur = path.join(cur, part);
+					}
+					const phys = norm(posix(cur));
+					if (phys !== cand && (hitsTarget(phys, targets) || hitsStaged(phys, targets))) return true;
+				}
+			}
+		}
+		if ((/[`$]/.test(text) || /%[a-z_][a-z0-9_()]*%/i.test(text)) && has(name, true)) return true;
+		return false;
+	};
 	for (const dir of recorded) {
 		const p = norm(dir);
 		const name = norm(path.basename(dir));
 		const under = norm(posix(path.relative(cwd, dir)));
 		const below = under && !under.startsWith('..') && !path.isAbsolute(under);
-		if (has(p) || has(name, true) || (below && has(under, true))) out.push(dir);
+		if (gone(dir)) {
+			if (has(p) || (below && has(under, true)) || matchesGone(dir, p, name)) out.push(dir);
+		} else if (has(p) || has(name, true) || (below && has(under, true))) {
+			out.push(dir);
+		}
 	}
 	// A folder found by its real path may be a recorded project under another spelling (an 8.3 short name): that record's.
 	for (const u of unrec) {
@@ -1184,7 +1305,13 @@ function preToolUse(input) {
 		// with the way out, since a command could make it again with guards no install wrote (the build 12 sweep: any
 		// reading of which commands write is a parser the shell can differ from, so none is kept).
 		if (gone(dir)) {
-			if (!forgets(input, dir)) answers.push(deny(`Held: ${posix(dir)} is a kit project that was deleted, and its guard record is still kept. Clear it first, alone: node "<kit folder>/scripts/kit.mjs" forget "${posix(dir)}" (or ask the owner to).`));
+			if (!forgets(input, dir)) {
+				const rawKit = readInstallRecord().kitDir;
+				const kitFolder = typeof rawKit === 'string' && rawKit.trim()
+					? (rawKit.trim().replace(/\\/g, '/').replace(/\/+$/, '') || '/')
+					: '<kit folder>';
+				answers.push(deny(`Held: ${posix(dir)} is a kit project that was deleted, and its guard record is still kept. Clear it first, alone: node "${kitFolder}/scripts/kit.mjs" forget "${posix(dir)}" (or ask the owner to).`));
+			}
 			continue;
 		}
 		answers.push(projectCheck({ ...fanned, cwd: dir }, true));

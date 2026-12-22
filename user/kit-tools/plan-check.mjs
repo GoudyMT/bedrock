@@ -50,6 +50,7 @@ import { gatePlanFaults, gradedFrom, checkRejectedIdeas, extractUnitRows, isGrad
 import { resolvePool } from './model-table.mjs';
 import { validatePlanLockReceipt, validatePreflightReceipt, shaIsAncestor, verifyOutageReceipt, readRedRunKey, seniorLadderOf } from './contracts.mjs';
 import { appendEventBestEffort } from './event-log.mjs';
+import { resolveBuildKey } from './build-key.mjs';
 import { triggersOf } from './horizon-trigger.mjs';
 
 const COLUMNS = ['Id', 'Files', 'Runs', 'Risk', 'Category', 'Tests', 'Tester'];
@@ -1270,7 +1271,11 @@ function startWave0Board(plan, unitCount) {
 	if (unitCount < 2 || env.CI || env.GITHUB_ACTIONS || env.NODE_TEST_CONTEXT || env.KIT_NO_DASHBOARD === '1') return '';
 	try {
 		const board = fileURLToPath(new URL('./board.mjs', import.meta.url));
-		const r = spawnSync(process.execPath, [board, 'ensure', '--wave0', '--build-key', buildKeyOf(plan), '--root', repoRootOf(plan)], { encoding: 'utf8', timeout: BOARD_MS, windowsHide: true });
+		// #162: the key every tool shares for this build (any worktree, any branch of it), so one build opens one page.
+		const root = repoRootOf(plan);
+		const common = gateLockFiles(plan).common;
+		const key = common ? resolveBuildKey({ root, branch: branchOf(plan), fallback: buildKeyOf(plan), common }).key : buildKeyOf(plan);
+		const r = spawnSync(process.execPath, [board, 'ensure', '--wave0', '--build-key', key, '--root', root], { encoding: 'utf8', timeout: BOARD_MS, windowsHide: true });
 		return r.status === 0 ? r.stdout : '';
 	} catch {
 		return '';
@@ -1538,7 +1543,8 @@ function main(argv) {
 					throw new Unreadable(`cannot write ${PREFLIGHT_LOCK}: ${e.code || e.message}`);
 				}
 				process.stdout.write(`locked: preflight in ${path.join(pre.common, PREFLIGHT_LOCK)}\n`);
-				appendEventBestEffort(pre.common, { kind: 'build-stage', buildKey: buildKeyOf(args.plan), stage: 'S0', src: 'wave0', head: baseSha, detail: 'plan-check preflight' });
+				const sharedKey = pre.common ? resolveBuildKey({ root: repoRootOf(args.plan), branch: branchOf(args.plan), fallback: buildKeyOf(args.plan), common: pre.common }).key : buildKeyOf(args.plan);
+				appendEventBestEffort(pre.common, { kind: 'build-stage', buildKey: sharedKey, stage: 'S0', src: 'wave0', head: baseSha, detail: 'plan-check preflight' });
 			}
 			process.stdout.write(`preflight: ${found.length} fault(s)\n`);
 			return found.length ? 1 : 0;
@@ -1603,7 +1609,9 @@ function main(argv) {
 			// A plan that says "Score gate: none" holds graded writes from this lock on, until --unlock-gate removes it.
 			if (/^\s*(?:-\s+)?Score gate: none\b/m.test(text)) process.stdout.write(writeGateLock(args.plan));
 			process.stdout.write(startWave0Board(args.plan, plan.rowCount));
-			appendEventBestEffort(gateLockFiles(args.plan).common, { kind: 'build-stage', buildKey: buildKeyOf(args.plan), stage: 'S0', src: 'wave0', detail: 'plan-check lock-rows' });
+			const lockCommon = gateLockFiles(args.plan).common;
+			const sharedKey = lockCommon ? resolveBuildKey({ root: repoRootOf(args.plan), branch: branchOf(args.plan), fallback: buildKeyOf(args.plan), common: lockCommon }).key : buildKeyOf(args.plan);
+			appendEventBestEffort(lockCommon, { kind: 'build-stage', buildKey: sharedKey, stage: 'S0', src: 'wave0', detail: 'plan-check lock-rows' });
 		} else if (args.lockRows) {
 			process.stdout.write('not locked: rows, the plan has faults\n');
 		}

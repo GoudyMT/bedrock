@@ -9,6 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { SECRET_VALUE } from '../project/.claude/secret-patterns.mjs';
+import { agyAuthFiles } from './recall.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SAFE_CWD = path.dirname(process.execPath);
@@ -101,11 +102,20 @@ const PROBE_FILE_BY_VENDOR = Object.freeze({
 	xai: Object.freeze({ file: 'auth.json', read: (j) => j?.access_token || j?.refresh_token || j?.refreshToken || j?.api_key || '' }),
 });
 
+/** Returns the universal Node command for signing into an isolated agy probe folder (no PowerShell script-block fallback). */
+export function formatAgyLoginHint(probeDir = null) {
+	const raw = typeof probeDir === 'string' ? probeDir.trim() : '';
+	const target = raw
+		? (/\s/.test(raw) ? `"${raw.split(path.sep).join('/')}"` : raw.split(path.sep).join('/'))
+		: '<probe-dir>';
+	return `node scripts/recall-arms.mjs --login --provider google --probe ${target}`;
+}
+
 /**
  * Preflights agy.exe login status (~50ms, exit 0/1) before spawning any print/stream-json run (NG #310).
  * Exit 0 -> ok; exit 1 / ENOENT / error -> PREFLIGHT_LOCAL exit 4, 0 burn/strikes.
  */
-export function probeAgyLoginStatus({ env = process.env, spawn = spawnSync, agyBin = 'agy', timeoutMs = 10000 } = {}) {
+export function probeAgyLoginStatus({ env = process.env, spawn = spawnSync, agyBin = 'agy', timeoutMs = 10000, probeDir = null } = {}) {
 	const started = Date.now();
 	const runEnv = { ...(env || {}), NoDefaultCurrentDirectoryInExePath: '1' };
 	const res = spawn(agyBin, ['login', '--status'], {
@@ -114,14 +124,17 @@ export function probeAgyLoginStatus({ env = process.env, spawn = spawnSync, agyB
 		encoding: 'utf8',
 		timeout: timeoutMs,
 		windowsHide: true,
+		shell: false,
 	});
 	const authProbeMs = Math.max(0, Date.now() - started);
 	const stdout = String(res?.stdout || '');
 	const stderr = String(res?.stderr || '');
-	if (!res?.error && res?.status === 0) {
+	const status = typeof res?.status === 'number' ? res.status : null;
+	if (!res?.error && status === 0) {
 		return {
 			ok: true,
 			authenticated: true,
+			status: 0,
 			exitCode: 0,
 			hookFault: false,
 			strikes: 0,
@@ -130,18 +143,24 @@ export function probeAgyLoginStatus({ env = process.env, spawn = spawnSync, agyB
 			stderr,
 		};
 	}
-	const detail = res?.error ? `${res.error.code || res.error.message}` : `exit ${res?.status ?? 'null'}`;
+	const isEnoent = res?.error?.code === 'ENOENT';
+	const detail = res?.error ? `${res.error.code || res.error.message}` : `exit ${status ?? 'null'}`;
+	const hint = isEnoent
+		? 'agy CLI not found on PATH (ENOENT)'
+		: `run: ${formatAgyLoginHint(probeDir)}`;
 	return {
 		ok: false,
 		authenticated: false,
+		status,
 		exitCode: 4,
 		hookFault: false,
 		strikes: 0,
 		code: 'PREFLIGHT_LOCAL',
+		errorCode: res?.error?.code || null,
 		authProbeMs,
 		stdout,
 		stderr,
-		error: `agy login --status failed (${detail})`,
+		error: `agy login --status failed (${detail}); ${hint}`,
 	};
 }
 
@@ -735,10 +754,18 @@ export function readProbeExpiry(probeDir, provider = 'anthropic', { nowMs = Date
 	if (!spec || !spec.file) {
 		const probeEnv = { ...(env || {}) };
 		const rawForce = Object.entries(probeEnv).find(([k]) => k.toUpperCase() === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE')?.[1];
-		const keepForce = ['1', 'true'].includes(String(rawForce || '').trim().toLowerCase());
+		let hasAgyFileAuth = false;
+		if (provider === 'google' && typeof probeDir === 'string' && probeDir.trim()) {
+			try {
+				hasAgyFileAuth = agyAuthFiles(probeDir).length > 0;
+			} catch (e) {
+				return { ok: false, exitCode: 2, hookFault: true, strikes: 0, error: e?.message || 'linked or invalid agy auth state' };
+			}
+		}
+		const keepForce = hasAgyFileAuth || ['1', 'true'].includes(String(rawForce || '').trim().toLowerCase());
 		for (const k of Object.keys(probeEnv)) {
 			const up = k.toUpperCase();
-			if (up.startsWith('ANTIGRAVITY_') || up.startsWith('AGY_') || up === 'GEMINI_HOME' || up === 'GEMINI_CLI_HOME' || up.startsWith('CLOUDSDK_')) {
+			if (up.startsWith('ANTIGRAVITY_') || up.startsWith('AGY_') || up === 'GEMINI_HOME' || up === 'GEMINI_CLI_HOME' || up === 'KIT_AGY_HOME' || up.startsWith('CLOUDSDK_')) {
 				delete probeEnv[k];
 			}
 		}
@@ -752,7 +779,7 @@ export function readProbeExpiry(probeDir, provider = 'anthropic', { nowMs = Date
 			probeEnv.USERPROFILE = probeDir;
 			probeEnv.HOME = probeDir;
 		}
-		const probe = probeAgyLoginStatus({ env: probeEnv, spawn, agyBin });
+		const probe = probeAgyLoginStatus({ env: probeEnv, spawn, agyBin, probeDir });
 		if (!probe.ok) {
 			return {
 				ok: false,

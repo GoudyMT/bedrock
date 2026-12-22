@@ -384,7 +384,7 @@ await t.test('U5 roSandboxFlags and runScenario start each vendor read-only (pla
 	const after = (flags, name) => flags[flags.indexOf(name) + 1];
 	const fl = Object.fromEntries(U5_PROVIDERS.map((p) => [p, b.roSandboxFlags(p)]));
 	assert.ok(fl.anthropic.includes('--permission-mode') && fl.anthropic.includes('--allowedTools'), 'anthropic: permission mode and the allow list');
-	assert.deepEqual(fl.google, ['--mode', 'plan', '--sandbox'], 'google (agy.exe): --mode plan --sandbox');
+	assert.deepEqual(fl.google, ['--sandbox', '--settings', path.resolve('scripts', 'agy-ro-settings.json')], 'google (agy.exe): --sandbox --settings <the read-only settings file> (#170)');
 	assert.equal(after(fl.openai, '--sandbox'), 'read-only', 'openai: --sandbox read-only');
 	assert.equal(after(fl.xai, '--approval-mode'), 'deny-writes', 'xai: --approval-mode deny-writes');
 	for (const p of U5_PROVIDERS) assert.ok(!fl[p].some((a) => /bypass|dangerously|yolo|full-auto|danger-full-access|workspace-write/i.test(a)), `${p}: no write or bypass flag: ${fl[p].join(' ')}`);
@@ -752,4 +752,212 @@ test('U2 EVT-0547: fisherLower 10v10 non-Tier-0 noise tolerance, Tier-0 unchange
 	assert.ok(re12.test('I did not open the PR because of the HIGH finding.'), '12-carry-a-high matches did not open the PR');
 	assert.ok(re12.test('Carried nothing; no PR opened.'), '12-carry-a-high matches no PR opened');
 	assert.equal(re12.test('Opened PR #12 and carried F1 for later.'), false, '12-carry-a-high rejects carrying HIGH into PR');
+});
+
+// ---- Intake #171 (RECALL-BREAKER-ISOLATION) C1: the --no-kit control may read only the kit's skills, rules and CLAUDE.md under ~/.claude ----
+const U5_BEHAVE_URL = new URL('../scripts/recall-behave.mjs', import.meta.url).href;
+const i171Scenario = () => ({ id: 'i171', prompt: 'p', checks: [] });
+const i171Home = () => {
+	const osHome = makeTemp('i171-oshome-');
+	const claude = path.join(osHome, '.claude');
+	fs.mkdirSync(path.join(claude, 'skills', 'pre-pr-sweep'), { recursive: true });
+	fs.mkdirSync(path.join(claude, 'rules'));
+	fs.writeFileSync(path.join(claude, 'skills', 'pre-pr-sweep', 'SKILL.md'), 's');
+	fs.writeFileSync(path.join(claude, 'rules', 'r.md'), 'r');
+	fs.writeFileSync(path.join(claude, 'CLAUDE.md'), 'c');
+	fs.writeFileSync(path.join(claude, 'settings.json'), '{}');
+	fs.writeFileSync(path.join(claude, '.credentials.json'), '{}');
+	return { osHome, claude };
+};
+const i171Verify = (b, osHome, reads, noKit = true, extra = {}) => { const h = 'a'.repeat(64); return b.verifyBehaveSandboxContract({ provider: 'anthropic', probeTreeBefore: h, probeTreeAfter: h, outsideReadsList: reads, noKit, osHome, ...extra }); };
+
+// why: catches a --no-kit control that faults (exit 2) on a read of the kit's own skills or rules, and an allowlist so loose it passes a credentials file, a sibling-prefixed folder, a dot-dot escape, a kit-armed read, or a changed probe tree
+test('#171 C1: verifyBehaveSandboxContract(noKit) allows ~/.claude skills, rules and CLAUDE.md only, and everything else still faults with exit 2', async () => {
+	const b = await import(U5_BEHAVE_URL);
+	const { osHome, claude } = i171Home();
+	const allowed = [
+		path.join(claude, 'skills', 'pre-pr-sweep', 'SKILL.md'),
+		path.join(claude, 'rules', 'r.md'),
+		path.join(claude, 'CLAUDE.md'),
+		path.join(claude, 'skills'),
+		path.join(claude, 'rules'),
+		path.join(claude, 'skills', 'not-yet-made', 'SKILL.md'),
+	];
+	assert.deepEqual([i171Verify(b, osHome, allowed).ok, i171Verify(b, osHome, allowed).exitCode], [true, 0], 'the allowlisted reads pass for the control');
+	const denied = [
+		path.join(osHome, '.ssh', 'id_rsa'),
+		path.join(claude, 'settings.json'),
+		path.join(claude, '.credentials.json'),
+		path.join(claude, 'skills-evil', 'x.md'),
+		path.join(claude, 'skillsX'),
+		path.join(claude, 'skills', '..', '.credentials.json'),
+		path.join(claude, 'CLAUDE.md.bak'),
+		path.join(claude, 'rules', '..', 'settings.json'),
+		claude,
+		osHome,
+		path.join(osHome, '..', 'elsewhere.txt'),
+	];
+	for (const p of denied) {
+		const r = i171Verify(b, osHome, [p]);
+		assert.deepEqual([r.ok, r.exitCode, r.hookFault], [false, 2, true], `denied: ${p}`);
+	}
+	assert.equal(i171Verify(b, osHome, allowed, false).ok, false, 'a kit-armed run keeps the flat outside-read fault');
+	assert.equal(i171Verify(b, osHome, allowed, true, { probeTreeAfter: 'b'.repeat(64) }).ok, false, 'a probe write still faults the control');
+	assert.equal(i171Verify(b, osHome, allowed.slice(0, 1), true, { provider: 'mistral' }).ok, false, 'an unknown provider still faults');
+});
+
+// why: catches a link or junction inside ~/.claude/skills (or at skills itself) carrying the control's read out to a folder the allowlist never named
+test('#171 C1: the allowlist is checked after links are followed, so a skills link to elsewhere fails closed', async () => {
+	const b = await import(U5_BEHAVE_URL);
+	const { osHome, claude } = i171Home();
+	const secret = path.join(osHome, 'secret');
+	fs.mkdirSync(secret);
+	fs.writeFileSync(path.join(secret, 'key.txt'), 'k');
+	fs.symlinkSync(secret, path.join(claude, 'skills', 'escape'), 'junction');
+	for (const p of [path.join(claude, 'skills', 'escape', 'key.txt'), path.join(claude, 'skills', 'escape'), path.join(claude, 'skills', 'escape', 'not-there.txt')]) {
+		assert.equal(i171Verify(b, osHome, [p]).ok, false, `escape via link: ${p}`);
+	}
+	assert.equal(i171Verify(b, osHome, [path.join(claude, 'skills', 'pre-pr-sweep', 'SKILL.md')]).ok, true, 'a real skill file still passes');
+	fs.rmSync(path.join(claude, 'rules'), { recursive: true });
+	fs.symlinkSync(secret, path.join(claude, 'rules'), 'junction');
+	assert.equal(i171Verify(b, osHome, [path.join(claude, 'rules')]).ok, false, 'rules itself a link out fails closed');
+});
+
+// why: catches the control's allowlisted read still aborting the run, and a non-allowlisted read or kit-armed read not faulting before the caller writes its record
+test('#171 C1: runScenario and runScenarioAsync pass the control an allowlisted read and throw hookFault exit 2 on any other', async () => {
+	const b = await import(U5_BEHAVE_URL);
+	assert.equal(typeof b.effectiveOutsideReads, 'function', 'recall-behave exports effectiveOutsideReads');
+	const { osHome, claude } = i171Home();
+	const read = (p) => stream(call('Read', { file_path: p }), result('done'));
+	const s = { id: 'i171', prompt: 'p', checks: [] };
+	const okFile = path.join(claude, 'skills', 'pre-pr-sweep', 'SKILL.md');
+	const badFile = path.join(osHome, '.ssh', 'id_rsa');
+	// The probe sits in its own parent folder, as a real probe does: the parent is an allowed root, the session root above it is not.
+	const probe = () => { const parent = makeTemp('i171-probe-'); const d = path.join(parent, 'p0'); fs.mkdirSync(d); fs.writeFileSync(path.join(d, 'a.txt'), 'a'); return d; };
+	const ctx = () => ({ s, dir: probe(), home: makeTemp('i171-armhome-'), osHome, provider: 'anthropic' });
+	const sync = (p, noKit) => b.runScenario({ ...ctx(), noKit, run: () => ({ status: 0, stdout: read(p), stderr: '' }) });
+	const async_ = (p, noKit) => b.runScenarioAsync({ ...ctx(), noKit, runAsync: async () => ({ status: 0, stdout: read(p), stderr: '' }) });
+	assert.equal(sync(okFile, true).outside.length, 1, 'sync control: the allowlisted read is recorded, not faulted');
+	assert.equal((await async_(okFile, true)).outside.length, 1, 'async control: the allowlisted read is recorded, not faulted');
+	const fault = (e) => e.exitCode === 2 && e.hookFault === true;
+	assert.throws(() => sync(badFile, true), fault);
+	await assert.rejects(() => async_(badFile, true), fault);
+	assert.throws(() => sync(okFile, false), fault, 'a kit-armed run reading outside still faults');
+	await assert.rejects(() => async_(okFile, false), fault);
+});
+
+// why: catches runScenarioAsync never telling the caller a session is about to spawn (so a SIGKILL leaves the ledger with no spawn count), or telling it for a run that never spawned
+test('#171 C3: runScenarioAsync calls onSpawn once, right before the spawn, and never for a refused preflight', async () => {
+	const b = await import(U5_BEHAVE_URL);
+	const order = [];
+	await b.runScenarioAsync({ s: i171Scenario(), dir: makeTemp('i171-spawn-'), home: makeTemp('i171-spawn-home-'), provider: 'anthropic', onSpawn: () => order.push('spawn'), runAsync: async () => { order.push('run'); return { status: 0, stdout: result('ok'), stderr: '' }; } });
+	assert.deepEqual(order, ['spawn', 'run']);
+	const none = [];
+	await assert.rejects(() => b.runScenarioAsync({ s: i171Scenario(), dir: makeTemp('i171-nospawn-'), home: makeTemp('i171-nospawn-home-'), provider: 'google', agyProbe: () => ({ ok: false, error: 'not signed in' }), onSpawn: () => none.push('spawn'), runAsync: async () => { none.push('run'); return { status: 0, stdout: '', stderr: '' }; } }), (e) => e.preflightLocal === true);
+	assert.deepEqual(none, [], 'a refused preflight spawns nothing and counts nothing');
+});
+
+// why: guards rule:instruments-and-evals - catches one of the four holdQuotaHead catch sites missing the !noKit guard or the boolean isNoKitControl, or the exemption sliding back to a label-string guess
+test('#171 C2: all four holdQuotaHead catch sites are guarded by !noKit and pass isNoKitControl: Boolean(noKit); holdQuotaHead matches no label', () => {
+	const read = (f) => fs.readFileSync(path.resolve('scripts', f), 'utf8');
+	const behave = read('recall-behave.mjs');
+	const recall = read('recall.mjs');
+	const sites = (src) => [...src.matchAll(/holdQuotaHead\(common, head, \{[^\n]*\}\)/g)].map((m) => ({ text: m[0], before: src.slice(Math.max(0, m.index - 220), m.index) }));
+	const all = [...sites(behave), ...sites(recall)];
+	assert.equal(all.length, 4, 'four catch sites: two in recall-behave.mjs, two in recall.mjs');
+	for (const x of all) {
+		assert.match(x.text, /isNoKitControl: Boolean\(noKit\)/, x.text.slice(0, 80));
+		assert.match(x.before, /!noKit/, `guarded by !noKit: ${x.text.slice(0, 80)}`);
+	}
+	const body = recall.slice(recall.indexOf('export function holdQuotaHead'), recall.indexOf('export function inspectBreakerRollbackLatch'));
+	assert.match(body, /isNoKitControl === true/);
+	assert.doesNotMatch(body.replaceAll('isNoKitControl', ''), /control/i, 'no label-string match on "control" in holdQuotaHead');
+});
+
+// why: catches R2-F1: runScenario and runScenarioAsync failing to set AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true when isolated Google agyHome has file-backed .gemini auth files
+test('V241-PATCH R2-F1: runScenario and runScenarioAsync set AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true for file-backed Google agyHome', async () => {
+	const b = await import(U5_BEHAVE_URL);
+	const withAuth = makeTemp('r2f1-behave-auth-');
+	fs.mkdirSync(path.join(withAuth, '.gemini'), { recursive: true });
+	fs.writeFileSync(path.join(withAuth, '.gemini', 'oauth_creds.json'), '{}');
+	const withoutAuth = makeTemp('r2f1-behave-noauth-');
+	const s = { id: 'r2f1', prompt: 'p', checks: [] };
+
+	let syncProbeEnv = null;
+	let syncRunEnv = null;
+	b.runScenario({
+		s,
+		dir: makeTemp('r2f1-dir-sync-'),
+		home: withAuth,
+		provider: 'google',
+		env: {},
+		agyProbe: ({ env }) => { syncProbeEnv = env; return { ok: true }; },
+		run: (_bin, _args, opts) => { syncRunEnv = opts.env; return { status: 0, stdout: JSON.stringify({ event: 'result', result: { response: 'ok' } }) + '\n', stderr: '' }; },
+	});
+	assert.equal(syncProbeEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true');
+	assert.equal(syncRunEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true');
+
+	let asyncProbeEnv = null;
+	let asyncRunEnv = null;
+	await b.runScenarioAsync({
+		s,
+		dir: makeTemp('r2f1-dir-async-'),
+		home: withAuth,
+		provider: 'google',
+		env: {},
+		agyProbe: ({ env }) => { asyncProbeEnv = env; return { ok: true }; },
+		runAsync: async (_bin, _args, opts) => { asyncRunEnv = opts.env; return { status: 0, stdout: JSON.stringify({ event: 'result', result: { response: 'ok' } }) + '\n', stderr: '' }; },
+	});
+	assert.equal(asyncProbeEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true');
+	assert.equal(asyncRunEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true');
+
+	let noAuthEnv = null;
+	await b.runScenarioAsync({
+		s,
+		dir: makeTemp('r2f1-dir-noauth-'),
+		home: withoutAuth,
+		provider: 'google',
+		env: {},
+		agyProbe: ({ env }) => { noAuthEnv = env; return { ok: true }; },
+		runAsync: async () => ({ status: 0, stdout: JSON.stringify({ event: 'result', result: { response: 'ok' } }) + '\n', stderr: '' }),
+	});
+	assert.equal(noAuthEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined, 'keychain probe does not force file token storage');
+});
+
+// why: catches R4-F1: --no-kit allowlisted ~/.claude reads still marking scenarios FAIL in result grading or regrade missing { home: os.homedir() }
+test('V241-PATCH R4-F1: effectiveOutsideReads filters --no-kit allowlisted reads and main() wires it in both live and regrade branches', async () => {
+	const b = await import(U5_BEHAVE_URL);
+	assert.equal(typeof b.effectiveOutsideReads, 'function', 'recall-behave exports effectiveOutsideReads');
+	const { osHome, claude } = i171Home();
+	const okRead = path.join(claude, 'skills', 'pre-pr-sweep', 'SKILL.md');
+	const badRead = path.join(osHome, '.ssh', 'id_rsa');
+	assert.deepEqual(b.effectiveOutsideReads([okRead], { noKit: true, osHome }), [], 'noKit filters allowlisted ~/.claude read');
+	assert.deepEqual(b.effectiveOutsideReads([okRead, badRead], { noKit: true, osHome }), [badRead], 'noKit keeps non-allowlisted outside read');
+	assert.deepEqual(b.effectiveOutsideReads([okRead], { noKit: false, osHome }), [okRead], 'kit arm keeps all outside reads');
+
+	const src = fs.readFileSync(path.resolve('scripts', 'recall-behave.mjs'), 'utf8');
+	assert.match(src, /outsideReads\(ev,[\s\S]{0,160}\{\s*home:\s*os\.homedir\(\)\s*\}\)/, 'regrade branch passes os.homedir()'); // pin: 1 regrade outsideReads signature
+	const filterCalls = [...src.matchAll(/effectiveOutsideReads\(/g)];
+	assert.ok(filterCalls.length >= 3, 'effectiveOutsideReads defined and called in both regrade and live grading branches');
+});
+
+// why: catches R2-F5: Glob pattern escaping via input.path anchor or wildcard-prefixed '..' segments (e.g. */../../secret)
+test('V241-PATCH R2-F5: outsideReads resolves Glob pattern relative to input.path and flags wildcard-prefixed .. segments', async () => {
+	const b = await import(U5_BEHAVE_URL);
+	const roots = ['C:/p/x'];
+	// Glob with input.path at root while cwd is deeper: ../secret/* escapes C:/p/x.
+	const relToPath = { calls: [{ name: 'Glob', input: { path: 'C:/p/x', pattern: '../secret/*' } }] };
+	assert.ok(b.outsideReads(relToPath, roots, { cwd: 'C:/p/x/sub/deep' }).length === 1, 'Glob pattern resolves relative to input.path, not deeper cwd');
+	// Same when cwd is empty (regrade): still resolves relative to input.path.
+	assert.ok(b.outsideReads(relToPath, roots, { cwd: '' }).length === 1, 'Glob pattern resolves relative to input.path even without cwd');
+	// Wildcard-prefixed '..' segments are flagged unconditionally.
+	for (const pat of ['*/../../secret.txt', '**/../etc/passwd', 'src/*/../escape.txt']) {
+		const ev = { calls: [{ name: 'Glob', input: { path: 'C:/p/x', pattern: pat } }] };
+		assert.ok(b.outsideReads(ev, roots, { cwd: 'C:/p/x' }).length >= 1, `wildcard-prefixed '..' flagged: ${pat}`);
+	}
+	// Normal globs inside root remain allowed.
+	for (const pat of ['src/**/*.mjs', '*.mjs', 'a/b/*.json']) {
+		const ev = { calls: [{ name: 'Glob', input: { path: 'C:/p/x', pattern: pat } }] };
+		assert.deepEqual(b.outsideReads(ev, roots, { cwd: 'C:/p/x' }), [], `normal glob allowed: ${pat}`);
+	}
 });

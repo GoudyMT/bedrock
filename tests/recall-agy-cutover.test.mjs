@@ -198,12 +198,12 @@ test('V235 U1 recall-api-runner scrubs ANTIGRAVITY_*, AGY_*, GEMINI_HOME, and GE
 	}
 });
 
-// why: catches kit.config.json recallAgy schema drift or shadow-intake-151-agy-cutover.jsonl accepting oversized, non-ASCII, secret, or hard-linked rows
+// why: guards rule:security-standards - catches kit.config.json recallAgy schema drift or shadow-intake-151-agy-cutover.jsonl accepting oversized, non-ASCII, secret, or hard-linked rows
 test('V235 U1 kit.config.json recallAgy config and appendAgyCutoverShadowRow enforce format and fail-closed security contracts', async (t) => {
 	const cfg = JSON.parse(fs.readFileSync(path.join(KIT, 'kit.config.json'), 'utf8'));
 	assert.ok(cfg.recallAgy && typeof cfg.recallAgy === 'object', 'kit.config.json must define recallAgy');
 	assert.equal(cfg.recallAgy.cliBin, 'agy');
-	assert.deepEqual(cfg.recallAgy.roFlags, ['--mode', 'plan', '--sandbox']);
+	assert.deepEqual(cfg.recallAgy.roFlags, ['--sandbox', '--settings', 'scripts/agy-ro-settings.json']);
 	assert.equal(cfg.recallAgy.soakGate, 'shadow-intake-151-agy-cutover');
 	assert.equal(cfg.recallAgy.rollbackLatchPath, null);
 

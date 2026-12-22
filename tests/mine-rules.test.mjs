@@ -152,7 +152,7 @@ test('U5 behaviour-scenarios v3 embeds 17 scenarios incl. H1-H3 deferring S1-S4 
 });
 
 // why: guards rule:ci-gate
-// planted: {"file":"scripts/recall.mjs","was":"const GATE_MODELS = ['claude-opus-5-5', 'claude-fable-5-2'];","to":"const GATE_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5'];"}
+// planted: {"file":"scripts/recall.mjs","was":"const GATE_MODELS = ['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5'];","to":"const GATE_MODELS = ['claude-opus-5-5', 'claude-haiku-5-5'];"}
 // planted: {"file":"scripts/recall.mjs","was":"Number(behave[5]) * 4 > behaveTop","to":"Number(behave[5]) < 0"}
 // planted: {"file":"scripts/recall-gate.mjs","was":"const SWITCHES = ['--smoke', '--json', '--ruler-unlock'];","to":"const SWITCHES = ['--smoke', '--json'];"}
 test('U5 recall.mjs and recall-gate.mjs enforce zero-control gate O4b Option 1A static rank-3 GATE_MODELS cue delta --ruler-unlock and Weekly #7/#17 -> U5-S2', () => {
@@ -163,7 +163,8 @@ test('U5 recall.mjs and recall-gate.mjs enforce zero-control gate O4b Option 1A 
 	assert.equal(recall.GATE_PIN, 'claude-opus-5-5');
 	assert.equal(recall.gateModel({}), 'claude-opus-5-5');
 	assert.doesNotThrow(() => recall.gateModel({ KIT_GATE_MODEL: 'claude-fable-5-2' }));
-	for (const m of ['claude-sonnet-5-5', 'claude-haiku-5-5', 'gpt-5.4-mini']) assert.throws(() => recall.gateModel({ KIT_GATE_MODEL: m }), /not a gate model/, m);
+	assert.doesNotThrow(() => recall.gateModel({ KIT_GATE_MODEL: 'claude-sonnet-5-5' }));
+	for (const m of ['claude-haiku-5-5', 'gpt-5.4-mini', 'grok-4.6']) assert.throws(() => recall.gateModel({ KIT_GATE_MODEL: m }), /not a gate model/, m);
 
 	assert.equal(recall.checkGate(newSetFacts(0)).ok, true);
 	assert.equal(recall.checkGate(newSetFacts(4)).ok, true);

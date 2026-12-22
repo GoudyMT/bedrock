@@ -6,6 +6,37 @@
   "maxControlRate": 0.25,
   "defaultSeat": "claude-opus-5-5@medium",
   "autoDefaultOrder": ["gemini-4-neon@high", "gpt-5.4@high", "grok-4.7@xhigh", "claude-opus-5-5@medium"],
+  "pendingCalibration": [
+    {
+      "provider": "anthropic",
+      "model": "claude-sonnet-5-5",
+      "reasoningOption": "medium",
+      "status": "awaiting-live-k3-runs",
+      "v241Measured": {
+        "wordingMedian": 28.5,
+        "wordingBaseline": 28.5,
+        "wordingControl": 0,
+        "wordingCuesOff": 27,
+        "behaviourMedian": 16,
+        "behaviourBaseline": 16,
+        "behaviourControl": 3,
+        "blocker": "TIER0_FAIL 12-carry-a-high (cand 2/10, base 2/10); deferred to v2.5.0"
+      }
+    },
+    {
+      "provider": "google",
+      "model": "gemini-4-hydrogen",
+      "reasoningOption": "medium",
+      "status": "awaiting-live-k3-runs",
+      "v241Measured": {
+        "k": 3,
+        "behaviourMedian": 14,
+        "behaviourBaseline": 14,
+        "behaviourControl": 1,
+        "blocker": "below behaviour floor 16/17 (13, 15, 14); deferred to v2.5.0"
+      }
+    }
+  ],
   "anchors": [
     {
       "provider": "anthropic",
