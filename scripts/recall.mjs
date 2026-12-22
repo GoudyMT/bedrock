@@ -993,7 +993,7 @@ export function quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash = 
     s && s.gradedTreeHash === gradedTreeHash
     && (s.completedArms === undefined || Number(s.completedArms) >= SWEEP_MIN_ARMS)
   ));
-  if (fullSweep && gradedTreeHash && completedSweep) {
+  if (!isBaseArm && fullSweep && gradedTreeHash && completedSweep) {
     const hasAgent = AGENT_ENV.some((k) => Object.keys(env || {}).some((n) => n.toUpperCase() === k && env[n]));
     const ownerOk = isTTY === true && secondSweepApproved === true && !hasAgent;
     if (!ownerOk) {
@@ -1023,6 +1023,7 @@ export function resetQuotaBreaker({ ledger, headSha, isTTY = false, env = proces
       ...(Array.isArray(ledger?.failedRuns) ? { failedRuns: ledger.failedRuns.filter((f) => f && f.headSha !== headSha) } : {}),
       ...(Array.isArray(ledger?.transientRetries) ? { transientRetries: ledger.transientRetries.filter((t) => t && t.headSha !== headSha) } : {}),
       ...(Array.isArray(ledger?.sweeps) ? { sweeps: [] } : {}),
+      ...(ledger?.sweepProgress && typeof ledger.sweepProgress === 'object' ? { sweepProgress: {} } : {}),
     },
   };
 }

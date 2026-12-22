@@ -3745,3 +3745,26 @@ test('V241-PATCH R8-F6: kit.config.json defines recoveryRail in shadow mode with
     rollbackLatchPath: null,
   });
 });
+
+// why: guards rule:instruments-and-evals - catches SECOND_SWEEP_LOCK blocking released base arms and resetQuotaBreaker leaving stale sweepProgress behind
+// planted: {"file":"scripts/recall.mjs","was":"if (!isBaseArm && fullSweep && gradedTreeHash && completedSweep) {","to":"if (fullSweep && gradedTreeHash && completedSweep) {"}
+test('quotaDecision exempts base arms from SECOND_SWEEP_LOCK and resetQuotaBreaker clears sweepProgress', async () => {
+  const { quotaDecision, resetQuotaBreaker } = await import('../scripts/recall.mjs');
+  const tree = 'b'.repeat(64);
+  const head = 'c'.repeat(40);
+  const ledger = {
+    calls: [],
+    failedHeads: [],
+    sweeps: [{ gradedTreeHash: tree, at: 1000, completedArms: 6 }],
+    sweepProgress: { [tree]: ['cand-1', 'cand-2', 'cand-3', 'cand-4', 'cand-5', 'cuesoff-1'] },
+  };
+  const baseRes = quotaDecision({ ledger, plannedCalls: 29, headSha: head, gradedTreeHash: tree, arm: 'base', fullSweep: true, nowMs: 2000 });
+  assert.equal(baseRes.ok, true, 'released base arm must not be blocked by SECOND_SWEEP_LOCK');
+  const candRes = quotaDecision({ ledger, plannedCalls: 29, headSha: head, gradedTreeHash: tree, arm: 'cand', fullSweep: true, nowMs: 2000 });
+  assert.equal(candRes.ok, false, 'candidate arm must still hit SECOND_SWEEP_LOCK');
+  assert.equal(candRes.code, 'SECOND_SWEEP_LOCK');
+  const reset = resetQuotaBreaker({ ledger, headSha: head, isTTY: true, env: {} });
+  assert.equal(reset.ok, true);
+  assert.deepEqual(reset.ledger.sweeps, []);
+  assert.deepEqual(reset.ledger.sweepProgress, {});
+});
