@@ -1299,7 +1299,7 @@ jobs:
           map_args=()
           if [ "$EVENT" != "pull_request" ] && [ -f tests/.map.json ] && grep -q -- '--map' "$S/ci-budget.mjs"; then
             shards=$(( ${UNIT_N:-4} * 4 ))
-            map_args=(--map tests/.map.json --shards "$shards" --wall 90)
+            map_args=(--map tests/.map.json --shards "$shards" --wall 90 --predicted 180)
           fi
           node "$( [ -f "$RUNNER_TEMP/base/scripts/ci-budget.mjs" ] && echo "$RUNNER_TEMP/base/" )scripts/ci-budget.mjs" --jobs "$RUNNER_TEMP/jobs.json" --self "${{ github.job }}" --skip minimal-code "${map_args[@]}" "${history[@]}"
 
