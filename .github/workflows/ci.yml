@@ -569,7 +569,7 @@ jobs:
             all_tests="$(find tests -maxdepth 1 -type f -name '*.test.mjs' | sort | paste -sd, -)"
             tests_arg=(); if [ -n "$all_tests" ]; then tests_arg=(--tests "$all_tests"); fi
             rm -f "$OUT"
-            if [ -f "$S/scripts/ci-size.mjs" ] && node "$S/scripts/ci-size.mjs" --map tests/.map.json "${tests_arg[@]}" "${base[@]}" --github-output "$OUT"; then :; else echo "the base's ci-size could not size this run: defaulting to MAX_RUNNERS=6"; fixed; fi
+            if [ -f "$S/scripts/ci-size.mjs" ] && node "$S/scripts/ci-size.mjs" --map tests/.map.json "${tests_arg[@]}" "${base[@]}" --github-output "$OUT"; then :; else echo "the base's ci-size could not size this run: using cold fallback"; fixed; fi
           else
             fixed
           fi
@@ -1221,7 +1221,7 @@ jobs:
           if [ -f tests/.map.json ] && grep -q -- '--map' "$S/ci-budget.mjs"; then
             shards=$(( ${UNIT_N:-4} * 4 ))
             map_args=(--map tests/.map.json --shards "$shards" --wall 90 --predicted 180)
-            if [ "$EVENT" = "pull_request" ] && [ "${KIT_CI_BUDGET_ENFORCE:-}" != "1" ]; then
+            if [ "$EVENT" = "pull_request" ] && [ "${KIT_CI_BUDGET_ENFORCE:-}" != "true" ]; then
               if grep -q -- '--map-report-only' "$S/ci-budget.mjs"; then map_args+=(--map-report-only); else map_args=(); fi
             fi
           fi
