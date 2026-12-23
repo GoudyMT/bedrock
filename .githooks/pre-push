@@ -373,6 +373,11 @@ if [ -f "$recovery_rail" ] && [ -n "$parity_base" ] &&
   printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then
   printf '%s\n' "$refs" | node "$recovery_rail" check-push --base "$parity_base" --refs-stdin || { rc_rail=$?; echo "Push blocked: off-rail recovery receipt check failed (node user/kit-tools/recovery-rail.mjs mint --base $parity_base)." >&2; exit "$rc_rail"; }
 fi
+snag_stage="forward-walk"
+if [ -f ./scripts/forward-walk.mjs ] && [ -n "$parity_base" ] &&
+  printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then
+  node ./scripts/forward-walk.mjs --base "$parity_base" --surface hook --mode shadow || { echo "Push blocked: forward-walk failed (node scripts/forward-walk.mjs --base $parity_base)." >&2; exit 1; }
+fi
 snag_stage="verify-ci-parity"
 if [ -f ./scripts/kit.mjs ] && [ -f ./scripts/verify.mjs ] && [ -n "$parity_base" ] &&
   printf '%s\n' "$refs" | awk '$2 ~ /[^0]/ { f = 1 } END { exit !f }'; then

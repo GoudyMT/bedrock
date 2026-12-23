@@ -1,0 +1,205 @@
+{
+  "version": "2.4.5",
+  "date": "2026-12-22",
+  "level": "patch",
+  "buildTitle": "CI Parity Recovery",
+  "brand": "Bedrock",
+  "area": "CI Parity Recovery: eliminate pull request, main, and tag blind spots, consolidate test-map resolution, and enforce all-size forward-walk",
+  "title": "fix: recover CI parity, map resolution, tag verify, and forward-walk",
+  "headline": "Stops main push cancellations, consolidates five test-map lookups into ci-map-resolve.mjs, shares tag verification with Phase 2 recovery, enforces all-size forward-walk with springboard hardening, and trims 93 lines from ci.yml.",
+  "alignment": "Delivers Increment 0 (v2.4.5) as one clean recovery PR on origin/main with zero bundled allowlist rows so main stays green before v2.5.0.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "ci-pr-only-cancel-and-map-resolve",
+    "release-tag-verify-and-parity",
+    "forward-walk-and-springboard-hardening"
+  ],
+  "card": {
+    "brief": "Bedrock v2.4.5 stops main push cancellations and replaces five duplicate test-map lookups with one resolver. It also shares release tag verification across events and enforces all-size forward-walk with hardened springboards.",
+    "areas": [
+      {
+        "title": "PR-Only Cancel and Consolidated Map Resolver",
+        "what": "Switches ci.yml concurrency to PR-only cancel, replaces five duplicate test-map lookups with scripts/ci-map-resolve.mjs, and passes the test list for median unmapped sizing.",
+        "why": "Back-to-back main pushes cancelled map-merge and cold lookups fell back to 4 runners (16 shards), triggering 199.6s over-budget failures on main.",
+        "before": "Five exact-SHA gh run list lookups fell back to 4 runners on cold maps and folded 5xx outages into undersized runs.",
+        "after": "One resolver walks 10 first-parent ancestors for sizing, pins exact BASE_SHA for selection, defaults cold maps to 6 runners (24 shards), and exits 3 on 5xx.",
+        "impact": "Eliminates self-poisoning main cancellations and cold-map budget loops while cutting 93 lines from ci.yml with all five base-script unpack blocks kept inline.",
+        "itemIds": [
+          "ci-pr-only-cancel-and-map-resolve"
+        ]
+      },
+      {
+        "title": "PR, Main, and Tag Parity with Phase 2 Recovery",
+        "what": "Adds shared scripts/release-tag-verify.mjs for tags, PRs, and pushes, hardens scripts/build-record.mjs Phase 2 recovery, and updates scripts/ci-budget.mjs and tests/ci-attempt.test.mjs.",
+        "why": "PR CI skipped tag checks on release workflow edits, malformed maps failed report-only runs, and build-record.mjs clobbered base allowlists.",
+        "before": "Inline tag checks ran only on tags, malformed maps exited 2 under report-only, and build-record.mjs blocked single-PR untagged-base recovery.",
+        "after": "One shared verifier runs across tag, PR, and push events, malformed maps warn under report-only, and build-record.mjs merges base allowlists first.",
+        "impact": "Closes PR, main, and tag blind spots while shipping v2.4.5 with zero bundled allowlist rows.",
+        "itemIds": [
+          "release-tag-verify-and-parity"
+        ]
+      },
+      {
+        "title": "All-Size Forward-Walk and Springboard Hardening",
+        "what": "Adds <5s scripts/forward-walk.mjs across plan-check.mjs, merge-gate.mjs, pre-push, and ci.yml, and locks mechanical next commands in user/kit-tools/springboard-core.mjs.",
+        "why": "Small plans and autofix pushes skipped forward-walk checks, and mechanical springboard next text accepted arbitrary unvalidated strings.",
+        "before": "Small plans and autofix pushes skipped forward-walk, and bypass detection missed short commit skip flags, hooksPath overrides, admin merges, and shell metacharacters.",
+        "after": "All PR sizes including 5-file hotfix escapes run <5s shadow-mode forward-walk and springboard-core.mjs enforces a frozen gate allowlist.",
+        "impact": "Closes left-shift walk exemptions and springboard injection without deadlocking hotfix escapes.",
+        "itemIds": [
+          "forward-walk-and-springboard-hardening"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "ci.yml total lines with all 5 base unpack blocks inline",
+        "before": 1346,
+        "after": 1253,
+        "unit": "lines",
+        "basis": "code",
+        "source": ".github/workflows/ci.yml",
+        "itemIds": [
+          "ci-pr-only-cancel-and-map-resolve"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: Bedrock v2.4.5 walkthrough of unified PR, main push, and release tag parity pipeline",
+        "src": "https://github.com/GoudyMT/bedrock/raw/3021c3e5e15176a3d67201818ee0269e674def70/docs/visuals/v2.4.5-ci-parity-flow.svg",
+        "look": "Walks through the three parity stages: PR selection and forward-walk, main push 10-commit sizing with 6-runner cold fallback, and shared release tag verification."
+      },
+      {
+        "alt": "Chart: Bedrock v2.4.5 before and after CI parity recovery comparison",
+        "src": "https://github.com/GoudyMT/bedrock/raw/3021c3e5e15176a3d67201818ee0269e674def70/docs/visuals/v2.4.5-before-after.svg",
+        "look": "Compares v2.4.4 self-poisoning main cancellations and 4-runner cold fallbacks on the left against v2.4.5 PR-only cancel, 6-runner cold fallback, and all-size forward-walk on the right."
+      }
+    ]
+  },
+  "items": [
+    {
+      "id": "ci-pr-only-cancel-and-map-resolve",
+      "kind": "fixed",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Switches `.github/workflows/ci.yml` to PR-only cancel, replaces 5 duplicate `test-map` lookups with `scripts/ci-map-resolve.mjs` (6-runner cold fallback, exit 3 on 5xx), adds median test sizing, and trims 93 lines.",
+      "evidence": ".github/workflows/ci.yml, scripts/ci-map-resolve.mjs, tests/ci-map-resolve.test.mjs",
+      "where": "CI concurrency, test-map resolution, and job sizing",
+      "before": "Main pushes cancelled each other and five duplicate exact-SHA lookups fell back to 4 runners on cold maps",
+      "after": "PR-only cancel protects main pushes and one resolver walks 10 ancestors for sizing with 6-runner cold fallback",
+      "tests": [
+        "tests/ci-map-resolve.test.mjs::ci-map-resolve sizing walks first-parent ancestors, skips expired and descendant-sha maps, and resolves valid ancestor",
+        "tests/ci-map-resolve.test.mjs::ci-map-resolve selection pins strictly to exact BASE_SHA and falls back to full suite when absent",
+        "tests/ci-map-resolve.test.mjs::ci-map-resolve separates cold/404 MAX_RUNNERS=6 fallback from 5xx INFRA exit 3 after 3 retries"
+      ]
+    },
+    {
+      "id": "release-tag-verify-and-parity",
+      "kind": "added",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds shared `scripts/release-tag-verify.mjs` across tags, PRs, and pushes, hardens `scripts/build-record.mjs` Phase 2 recovery, warns on malformed report-only maps, and adds env parity tests.",
+      "evidence": "scripts/release-tag-verify.mjs, scripts/build-record.mjs, scripts/ci-budget.mjs, .github/workflows/release-tag-install.yml, tests/release-tag-verify.test.mjs, tests/ci-attempt.test.mjs",
+      "where": "Release tag verification, budget parity, and attempt env tests",
+      "before": "Tag checks ran inline only on tags, malformed maps failed report-only runs, and build-record clobbered base allowlists",
+      "after": "One shared verifier runs across tags, PRs, and pushes while build-record merges base allowlists and supports Phase 2 recovery",
+      "tests": [
+        "tests/release-tag-verify.test.mjs::Phase 2 tagParity allows single untagged-base recovery, rejects VERSION decrease, merges base allowlist, and bans self-exemption",
+        "tests/release-tag-verify.test.mjs::release-tag-verify enforces first-parent VERSION bump on tag, watches release files on PR, and guards root commit on push",
+        "tests/ci-attempt.test.mjs::env parity: ci-attempt behaves deterministically under both pull_request and push refs/heads/main"
+      ]
+    },
+    {
+      "id": "forward-walk-and-springboard-hardening",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds `<5s` `scripts/forward-walk.mjs` with zero size exemptions in `plan-check.mjs`, `merge-gate.mjs`, `.githooks/pre-push`, and `ci.yml`, and locks mechanical `next` commands in `springboard-core.mjs`.",
+      "evidence": "scripts/forward-walk.mjs, user/kit-tools/springboard-core.mjs, user/kit-tools/plan-check.mjs, user/kit-tools/merge-gate.mjs, .githooks/pre-push, tests/forward-walk.test.mjs, tests/springboard-core.test.mjs",
+      "where": "All-size forward-walk verification and springboard formatting",
+      "before": "Small plans and autofix pushes skipped forward-walk and mechanical springboard next accepted arbitrary strings",
+      "after": "All PR sizes including 5-file hotfix escapes run <5s shadow-mode forward-walk and springboards enforce a frozen gate table",
+      "tests": [
+        "tests/forward-walk.test.mjs::forward-walk passes clean repo in <5s, records signed shadow row with rollbackLatchPath null, and catches stage breaks",
+        "tests/forward-walk.test.mjs::forward-walk live main health blocks red main except pure revert or head-pinned main-fix and exits 3 on 5xx INFRA",
+        "tests/springboard-core.test.mjs::springboard-core locks mechanical next to SPRINGBOARD_NEXT_TABLE and blocks extended bypass/metacharacters"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Keep all five base-script extraction blocks inline in ci.yml",
+      "why": "Prevents a PR-editable composite action from tampering with base-copy judge scripts before unpacking."
+    },
+    {
+      "decision": "Preserve HOTFIX_MAX_FILES=5 in plan-check.mjs while running forward-walk on hotfixes",
+      "why": "Keeps the hotfix freeze escape deadlock-free while removing size exemptions from forward-walk verification."
+    }
+  ],
+  "verification": [
+    "retest: 66db14a",
+    "Targeted unit tests, kit build, spawn-check, order-lint, and rule-map check all passed locally.",
+    "ci.yml shrank by 93 lines (1346 to 1253) with all five inline base-script blocks verified intact."
+  ],
+  "upgrading": "Update to v2.4.5 for PR-only CI cancellation, consolidated test-map resolution, shared release-tag verification, all-size forward-walk, and hardened springboard formatting.",
+  "limits": "PR ci-budget hard-fail and forward-walk hard-block stay in shadow mode during the 10-run soak with rollbackLatchPath null.",
+  "tests": {
+    "before": 4171,
+    "after": 4180,
+    "flips": "Added 9 new unit tests covering ci-map-resolve, release-tag-verify, Phase 2 recovery, forward-walk, springboard hardening, and ci-attempt env parity"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.4.5 restores permanent green main CI by consolidating test-map resolution, sharing tag parity, enforcing all-size forward-walk, and hardening springboards.",
+    "items": [
+      "Switches ci.yml to PR-only cancel, replaces five duplicate map lookups with scripts/ci-map-resolve.mjs (6-runner cold fallback, exit 3 on 5xx), and trims 93 lines.",
+      "Adds shared scripts/release-tag-verify.mjs for tags, PRs, and pushes, hardens build-record Phase 2 recovery, and updates ci-budget and ci-attempt parity.",
+      "Adds fast all-size scripts/forward-walk.mjs across local hooks and CI while keeping the 5-file hotfix escape, and locks mechanical springboard commands to a frozen gate table."
+    ],
+    "safety": "Zero new dependencies, zero bundled allowlist rows, all five base-script unpack blocks stay inline in ci.yml, and rollbackLatchPath remains null.",
+    "visualCaption": "Walkthrough of the unified parity pipeline and before-and-after comparison."
+  },
+  "sweep": {
+    "tier": "Fix",
+    "commit": "bf8513d397ed983ca16ee0915a65238704248ddc",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Pure ASCII scripts and tests; no secrets or user data stored."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; Node built-ins only."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across all added and edited files; no attribution or license issues."
+      },
+      {
+        "name": "Code security",
+        "result": "All 5 base-script unpack blocks stay inline in ci.yml; springboard-core locks mechanical next to a frozen allowlist and scrubs shell metacharacters."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "Added unit tests for map resolution, cold-404 vs 5xx INFRA, Phase 2 tag-parity, forward-walk stages, and springboard injection."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0
+    },
+    "fixes": []
+  }
+}

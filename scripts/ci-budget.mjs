@@ -179,7 +179,16 @@ function check(opts) {
 	const jobs = loadJobs(opts.jobs);
 	const timings = opts.timings === undefined ? null : loadTimings(opts.timings);
 	const history = opts.history === undefined ? [] : loadHistory(opts.history);
-	const predictedMs = opts.map === undefined ? null : loadMapPredictedMs(opts.map, shards);
+	let predictedMs = null;
+	let malformedMapCause = null;
+	if (opts.map !== undefined) {
+		try {
+			predictedMs = loadMapPredictedMs(opts.map, shards);
+		} catch (e) {
+			if (!opts.mapReportOnly) throw e;
+			malformedMapCause = e instanceof Unreadable ? e.message : String(e?.message || e);
+		}
+	}
 	const verdicts = jobs.map((job) => judge(job, opts, limit * 1000)).filter(Boolean).sort(byName);
 	const out = [`ci budget: ${verdicts.length} jobs measured, limit ${limit} s per job`];
 	const err = [];
@@ -204,9 +213,13 @@ function check(opts) {
 		if (ms > wallLimit * 1000) out.push(`TESTS ${name}: ${ms / 1000} s of test time, over the ${wallLimit} s test limit (report only)`);
 	}
 	// K401: enforce the 70s deterministic map-based predicted-time CI gate; --wall 90 stays report-only (NG #406).
-	// When --map-report-only is set (PR #1 v2.4.3 parity soak), over-budget predictions report/warn without failing.
+	// When --map-report-only is set (shadow soak, rollbackLatchPath: null), over-budget or malformed maps warn without failing.
 	let predictedInfo = null;
-	if (predictedMs !== null) {
+	if (malformedMapCause !== null) {
+		predictedInfo = { s: null, limit: predictedLimit, over: false, reportOnly: true, malformed: true };
+		out.push(`WARN predicted: malformed --map (report only): ${malformedMapCause}`);
+		out.push(`::warning::ci-budget: malformed --map (report only): ${malformedMapCause}`);
+	} else if (predictedMs !== null) {
 		const overPredicted = predictedMs > predictedLimit * 1000;
 		predictedInfo = opts.mapReportOnly
 			? { s: predictedMs / 1000, limit: predictedLimit, over: overPredicted, reportOnly: true }

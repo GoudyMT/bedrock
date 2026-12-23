@@ -2028,26 +2028,8 @@ export function tagParity(root, { base = process.env.PR_BASE || PARITY_BASE, hea
 	const headParsed = parseAllowlist(headRaw, 'HEAD:docs/untagged-allowlist.json');
 	const baseParsed = parseAllowlist(baseRaw, `${base}:docs/untagged-allowlist.json`);
 	faults.push(...headParsed.faults);
-	const allowlist = headRaw !== null ? headParsed.map : baseParsed.map;
-
-	// Ban bundling allowlist exemption entries with a VERSION bump, and ban self-exemption.
-	if (headSha !== baseSha) {
-		const headVer = (showBlob(headSha, 'VERSION') || '').trim();
-		const baseVer = (showBlob(baseSha, 'VERSION') || '').trim();
-		const addedOrChanged = Object.keys(headParsed.map).filter((k) => {
-			const prev = baseParsed.map[k];
-			const cur = headParsed.map[k];
-			return !prev || prev.commit !== cur.commit || prev.reason !== cur.reason;
-		});
-		if (headVer && baseVer && headVer !== baseVer) {
-			if (addedOrChanged.length > 0) {
-				faults.push(`tag-parity: cannot bundle docs/untagged-allowlist.json exemption entries (${addedOrChanged.join(', ')}) with a VERSION bump (${baseVer} -> ${headVer})`);
-			}
-			if (Object.hasOwn(headParsed.map, headVer)) {
-				faults.push(`tag-parity: cannot self-exempt current VERSION ${headVer} in docs/untagged-allowlist.json`);
-			}
-		}
-	}
+	// Merge base allowlist first so a stale PR branch cannot clobber entries already merged to base.
+	const allowlist = { ...baseParsed.map, ...headParsed.map };
 
 	// Walk first-parent history of VERSION on baseSha in chronological order.
 	const log = git(['log', '--first-parent', '--reverse', '--format=%H %T', baseSha, '--', 'VERSION']);
@@ -2061,6 +2043,47 @@ export function tagParity(root, { base = process.env.PR_BASE || PARITY_BASE, hea
 		if (ver !== prevVer) {
 			bumps.push({ ver, sha, tree });
 			prevVer = ver;
+		}
+	}
+
+	const cmpSemver = (a, b) => {
+		const pa = semverParts(a);
+		const pb = semverParts(b);
+		if (!pa || !pb) return null;
+		for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i];
+		return 0;
+	};
+
+	// Ban bundling allowlist exemption entries with a VERSION bump (except single untagged-base recovery),
+	// reject VERSION decreases, and always ban self-exemption.
+	if (headSha !== baseSha) {
+		const mbRes = git(['merge-base', baseSha, headSha]);
+		const mergeBaseSha = mbRes.status === 0 && mbRes.stdout.trim() ? mbRes.stdout.trim() : baseSha;
+		const headVer = (showBlob(headSha, 'VERSION') || '').trim();
+		const baseVer = (showBlob(mergeBaseSha, 'VERSION') || '').trim();
+		const addedOrChanged = Object.keys(headParsed.map).filter((k) => {
+			const prev = baseParsed.map[k];
+			const cur = headParsed.map[k];
+			return !prev || prev.commit !== cur.commit || prev.reason !== cur.reason;
+		});
+		const verDiff = headVer && baseVer ? cmpSemver(headVer, baseVer) : null;
+		if (verDiff !== null && verDiff < 0) {
+			faults.push(`tag-parity: VERSION decrease is forbidden (${baseVer} -> ${headVer})`);
+		}
+		if (headVer && baseVer && headVer !== baseVer) {
+			const baseBump = bumps.filter((b) => b.ver === baseVer).at(-1) || null;
+			const singleUntaggedBaseRecovery = addedOrChanged.length === 1
+				&& addedOrChanged[0] === baseVer
+				&& verDiff !== null && verDiff > 0
+				&& Boolean(baseBump)
+				&& headParsed.map[baseVer]?.commit === baseBump.sha
+				&& !shaOf(`refs/tags/v${baseVer}`);
+			if (addedOrChanged.length > 0 && !singleUntaggedBaseRecovery) {
+				faults.push(`tag-parity: cannot bundle docs/untagged-allowlist.json exemption entries (${addedOrChanged.join(', ')}) with a VERSION bump (${baseVer} -> ${headVer})`);
+			}
+			if (Object.hasOwn(headParsed.map, headVer)) {
+				faults.push(`tag-parity: cannot self-exempt current VERSION ${headVer} in docs/untagged-allowlist.json`);
+			}
 		}
 	}
 

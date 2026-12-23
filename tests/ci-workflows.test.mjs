@@ -545,7 +545,8 @@ test('EVT-0401 and RETRO-G7 ci.yml wires unit-check backstop and --tag-parity on
 	assert.match(tp, /B="\$RUNNER_TEMP\/base\/scripts\/build-record\.mjs"/);
 	assert.match(tp, /grep -qs -- '--tag-parity' "\$B"/, 'Tag parity PR path must use grep -qs fallback when base lacks --tag-parity');
 	assert.match(tp, /KIT_RECORD_ROOT=\. node "\$B" --tag-parity --base "\$PR_BASE"/, 'Tag parity PR path must run --tag-parity against PR_BASE'); // pin: 1 (CI workflow/contract check)
-	assert.match(tp, /KIT_RECORD_ROOT=\. node scripts\/build-record\.mjs --tag-parity --base HEAD~1/, 'Tag parity push path must run --tag-parity --base HEAD~1'); // pin: 1 (CI workflow/contract check)
+	assert.match(tp, /BEFORE_SHA:\s*\$\{\{\s*github\.event\.before\s*\}\}/, 'Tag parity push path must bind github.event.before'); // pin: 1 (CI workflow/contract check)
+	assert.match(tp, /KIT_RECORD_ROOT=\. node scripts\/release-tag-verify\.mjs --mode push --before "\$BEFORE_SHA"/, 'Tag parity push path must run release-tag-verify.mjs --mode push --before $BEFORE_SHA'); // pin: 1 (CI workflow/contract check)
 	for (const line of tp.split('\n').filter((l) => /\bnode\s/.test(l))) {
 		assert.doesNotMatch(line, /\|\|\s*(true|exit\s+0|echo|:)/, 'Tag parity node line must not soften failures');
 	}

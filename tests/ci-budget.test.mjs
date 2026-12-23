@@ -435,7 +435,8 @@ test('K401 --map enforces 70s deterministic predicted gate while --wall 90 stays
 // why: guards rule:ci-gate (ci.yml Ready cancel guard, parallel minimal-code, 4-shard Windows --plan, and --shards map_args)
 test('ci.yml enforces Ready cancel guard, parallel minimal-code, and 4-shard Windows --plan', () => {
 	const yml = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8');
-	assert.match(yml, /cancel-in-progress:\s*\$\{\{\s*github\.event_name != 'pull_request' \|\| \(github\.event\.action != 'ready_for_review' && !github\.event\.pull_request\.draft\)\s*\}\}/); // pin: 1
+	assert.match(yml, /group:\s*ci-\$\{\{\s*github\.event_name == 'pull_request' && github\.ref \|\| github\.sha\s*\}\}/); // pin: 1
+	assert.match(yml, /cancel-in-progress:\s*\$\{\{\s*github\.event_name == 'pull_request' && github\.event\.action != 'ready_for_review' && !github\.event\.pull_request\.draft\s*\}\}/); // pin: 1
 
 	const minPart = (yml.split(/^  minimal-code:$/m)[1] || '').split(/^  [A-Za-z0-9_-]+:$/m)[0];
 	assert.ok(minPart.length > 0, 'missing minimal-code job');

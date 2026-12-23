@@ -655,6 +655,7 @@
     "tests/recall-pool-soak.test.mjs",
     "tests/resume-packet.test.mjs",
     "tests/spof20-core.test.mjs",
+    "tests/springboard-core.test.mjs",
     "tests/sweep-s2-hardening.test.mjs",
     "tests/test-lock.test.mjs",
     "tests/what-holds.test.mjs",
@@ -689,7 +690,9 @@
    ],
    "tests": [
     "tests/build-record.test.mjs",
+    "tests/ci-attempt.test.mjs",
     "tests/ci-budget.test.mjs",
+    "tests/ci-map-resolve.test.mjs",
     "tests/ci-measure.test.mjs",
     "tests/ci-parity-real-tree.test.mjs",
     "tests/ci-reset-s1.test.mjs",
@@ -698,6 +701,7 @@
     "tests/cloud-skips.test.mjs",
     "tests/coherence-audit.test.mjs",
     "tests/diff-residue.test.mjs",
+    "tests/forward-walk.test.mjs",
     "tests/gate-seen-twice.test.mjs",
     "tests/gate-set.test.mjs",
     "tests/harness.test.mjs",
@@ -714,6 +718,7 @@
     "tests/pr-scope.test.mjs",
     "tests/pre-grade.test.mjs",
     "tests/recall-behave.test.mjs",
+    "tests/release-tag-verify.test.mjs",
     "tests/release-verify.test.mjs",
     "tests/test-lock.test.mjs",
     "tests/test-scope.test.mjs"

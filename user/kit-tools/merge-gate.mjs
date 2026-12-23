@@ -1079,7 +1079,7 @@ export function disarm({ pr, cwd, run = realRun, now = () => new Date().toISOStr
  * Returns:
  *     { pushed, sha, faults }
  */
-export function autofix({ pr, cwd, config = configDir(), run = realRun, now = () => new Date().toISOString(), localOrigin = false }) {
+export function autofix({ pr, cwd, config = configDir(), run = realRun, now = () => new Date().toISOString(), localOrigin = false, enforceForwardWalk = false }) {
 	const no = (...faults) => ({ pushed: false, faults });
 	const git = (...a) => run('git', [...NO_HOOKS, ...a], cwd);
 	// One spelling per PR: the log and the stop check match the number as written, and gh reads 07 as 7.
@@ -1110,6 +1110,13 @@ export function autofix({ pr, cwd, config = configDir(), run = realRun, now = ()
 	if (p.autoMergeRequest) {
 		const d = disarm({ pr, cwd, run, now });
 		if (!d.disarmed) return no(...d.faults);
+	}
+	// Intake #196 Inc 0: run <5s forward-walk before NO_HOOKS push (zero size exemptions; shadow-mode during 10-run soak).
+	const fwScript = path.join(cwd, 'scripts', 'forward-walk.mjs');
+	if (fs.existsSync(fwScript)) {
+		const fwMode = enforceForwardWalk ? 'enforce' : 'shadow';
+		const fw = run(process.execPath, [fwScript, '--root', cwd, '--mode', fwMode, '--surface', 'hook'], cwd);
+		if (fw.status !== 0) return no(`forward-walk failed before autofix push: ${(fw.stderr || fw.stdout || '').trim().slice(0, 180)}`);
 	}
 	const out = git('push', 'origin', `${local}:refs/heads/${p.headRefName}`);
 	if (out.status !== 0) return no(`the push failed: ${(out.stderr || out.stdout).trim().slice(0, 200)}`);
