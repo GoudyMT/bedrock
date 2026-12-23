@@ -39,8 +39,9 @@ export function evaluatePostmergeRuns(runs, {
 		if (!r || typeof r !== 'object') return false;
 		if (r.path !== workflowPath) return false;
 		if (event && r.event !== event) return false;
-		if (targetSha && typeof r.head_sha === 'string' && r.head_sha.length > 0) {
-			const runSha = r.head_sha.toLowerCase();
+		if (targetSha) {
+			if (typeof r.head_sha !== 'string' || r.head_sha.trim().length === 0) return false;
+			const runSha = r.head_sha.trim().toLowerCase();
 			if (runSha !== targetSha && !runSha.startsWith(targetSha)) return false;
 		}
 		return true;
@@ -91,7 +92,8 @@ export function postmergeCheck({
 	if (!SHA_RE.test(targetSha)) {
 		return { ok: false, code: 2, reason: `invalid_sha:${targetSha}`, sha: targetSha, repo, workflowPath, event, runId: null, status: null, conclusion: null };
 	}
-	if (!REPO_RE.test(String(repo || ''))) {
+	const repoStr = String(repo || '');
+	if (!REPO_RE.test(repoStr) || repoStr.includes('..')) {
 		return { ok: false, code: 2, reason: `invalid_repo:${repo}`, sha: targetSha, repo, workflowPath, event, runId: null, status: null, conclusion: null };
 	}
 	const endpoint = `repos/${repo}/actions/runs?head_sha=${encodeURIComponent(targetSha)}&per_page=100`;
