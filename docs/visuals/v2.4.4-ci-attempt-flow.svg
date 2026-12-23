@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="400" viewBox="0 0 920 400" role="img" aria-label="Bedrock v2.4.4 Walkthrough: how ci-attempt.mjs routes pull requests, main pushes, and unit tests">
+  <title>Bedrock v2.4.4: ci-attempt.mjs Execution Walkthrough</title>
+  <desc>Three-lane walkthrough showing how ci-attempt.mjs evaluates attempt numbers across pull request runs, main push workflow runs with the explicit flag, and unit test child processes without the flag.</desc>
+  <defs>
+    <linearGradient id="bg244flow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1324"/>
+      <stop offset="100%" stop-color="#152238"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="920" height="400" rx="14" fill="url(#bg244flow)"/>
+
+  <text x="32" y="36" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2">BEDROCK V2.4.4 | EXECUTION WALKTHROUGH</text>
+  <text x="32" y="64" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Three Execution Lanes for ci-attempt.mjs</text>
+  <text x="32" y="84" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">Only the workflow Attempt check step opts into main-push reruns; every other caller stays fail-closed.</text>
+
+  <!-- Lane 1: Pull Request CI -->
+  <rect x="32" y="108" width="272" height="256" rx="10" fill="#132238" stroke="#38bdf8" stroke-width="1.2"/>
+  <text x="50" y="134" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">LANE 1: PULL REQUEST CI</text>
+  <text x="50" y="160" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Event: pull_request</text>
+  <text x="50" y="180" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Flag: passed by ci.yml</text>
+  <text x="50" y="200" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11">eventName !== 'push'</text>
+  <rect x="50" y="224" width="236" height="54" rx="8" fill="#1b2d47" stroke="#60a5fa" stroke-width="1"/>
+  <text x="64" y="246" fill="#93c5fd" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">isMainPush = false</text>
+  <text x="64" y="264" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="11">Full K380 attempt check runs.</text>
+  <rect x="50" y="294" width="236" height="50" rx="8" fill="#0d2e26" stroke="#34d399" stroke-width="1"/>
+  <text x="64" y="316" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Outcome: Strict K380</text>
+  <text x="64" y="333" fill="#d1fae5" font-family="Segoe UI, Arial, sans-serif" font-size="11">Code-step retries fail closed.</text>
+
+  <!-- Lane 2: Main Push Workflow -->
+  <rect x="324" y="108" width="272" height="256" rx="10" fill="#13293d" stroke="#34d399" stroke-width="1.2"/>
+  <text x="342" y="134" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">LANE 2: MAIN PUSH WORKFLOW</text>
+  <text x="342" y="160" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Event: push to refs/heads/main</text>
+  <text x="342" y="180" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Flag: explicit opt-in from ci.yml</text>
+  <text x="342" y="200" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11">allowMainPush &amp;&amp; push &amp;&amp; main</text>
+  <rect x="342" y="224" width="236" height="54" rx="8" fill="#10362b" stroke="#34d399" stroke-width="1"/>
+  <text x="356" y="246" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">isMainPush = true</text>
+  <text x="356" y="264" fill="#d1fae5" font-family="Segoe UI, Arial, sans-serif" font-size="11">Rerun logged and permitted.</text>
+  <rect x="342" y="294" width="236" height="50" rx="8" fill="#0d2e26" stroke="#34d399" stroke-width="1"/>
+  <text x="356" y="316" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Outcome: Main Unblocked</text>
+  <text x="356" y="333" fill="#d1fae5" font-family="Segoe UI, Arial, sans-serif" font-size="11">Main reruns never lock red.</text>
+
+  <!-- Lane 3: Unit Test Child Process -->
+  <rect x="616" y="108" width="272" height="256" rx="10" fill="#182235" stroke="#fbbf24" stroke-width="1.2"/>
+  <text x="634" y="134" fill="#fbbf24" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">LANE 3: UNIT TEST RUNNER</text>
+  <text x="634" y="160" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Env: inherited push + main</text>
+  <text x="634" y="180" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Flag: omitted by unit tests</text>
+  <text x="634" y="200" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11">allowMainPush === false</text>
+  <rect x="634" y="224" width="236" height="54" rx="8" fill="#2b2416" stroke="#fbbf24" stroke-width="1"/>
+  <text x="648" y="246" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">isMainPush = false</text>
+  <text x="648" y="264" fill="#fef3c7" font-family="Segoe UI, Arial, sans-serif" font-size="11">Ambient env cannot bypass gate.</text>
+  <rect x="634" y="294" width="236" height="50" rx="8" fill="#0d2e26" stroke="#34d399" stroke-width="1"/>
+  <text x="648" y="316" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Outcome: 11/11 Tests Pass</text>
+  <text x="648" y="333" fill="#d1fae5" font-family="Segoe UI, Arial, sans-serif" font-size="11">ci-attempt.test.mjs untouched.</text>
+</svg>

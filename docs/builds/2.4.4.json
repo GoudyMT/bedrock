@@ -1,0 +1,138 @@
+{
+  "version": "2.4.4",
+  "date": "2026-12-22",
+  "level": "patch",
+  "buildTitle": "CI Attempt Flag Gate",
+  "brand": "Bedrock",
+  "area": "CI Attempt Flag Gate: require explicit allow-main-push flag in ci-attempt.mjs so ambient main-push env vars never turn unit tests false-green",
+  "title": "fix: gate ci-attempt main-push rerun behind explicit flag",
+  "headline": "Gates main-push rerun exemptions in scripts/ci-attempt.mjs behind an explicit CLI flag so ambient GitHub Actions runner env vars cannot leak into tests/ci-attempt.test.mjs.",
+  "alignment": "Restores 100 percent green main CI for Step 1 (S1) with a surgical 3-file fix, zero new dependencies, and zero edits to tests/ci-attempt.test.mjs.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "gate-ci-attempt-main-push-flag"
+  ],
+  "card": {
+    "brief": "Bedrock v2.4.4 gates main-push rerun exemptions behind an explicit CLI flag in ci-attempt.mjs. This stops ambient runner environment variables on main pushes from turning unit tests false-green.",
+    "areas": [
+      {
+        "title": "Explicit Flag for Main-Push Reruns",
+        "what": "Requires the explicit allow-main-push CLI flag in scripts/ci-attempt.mjs before exempting push runs to refs/heads/main, passes the flag from .github/workflows/ci.yml, and updates tests/ci-reset-s1.test.mjs.",
+        "why": "On a push to main, GitHub Actions sets GITHUB_EVENT_NAME=push and GITHUB_REF=refs/heads/main in process.env, which tests/ci-attempt.test.mjs inherited and caused 5 tests to exit 0 instead of 1.",
+        "before": "scripts/ci-attempt.mjs exempted main-push reruns solely from ambient environment variables, failing 5 tests in tests/ci-attempt.test.mjs on main push CI.",
+        "after": "scripts/ci-attempt.mjs stays fail-closed unless the allow-main-push flag is explicitly passed, keeping tests/ci-attempt.test.mjs untouched while preserving main-push reruns.",
+        "impact": "Turns main push CI 100 percent green without weakening pull request attempt enforcement.",
+        "itemIds": [
+          "gate-ci-attempt-main-push-flag"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "ci-attempt unit tests passing under ambient main-push env",
+        "before": 6,
+        "after": 11,
+        "unit": "tests",
+        "basis": "code",
+        "source": "tests/ci-attempt.test.mjs and tests/ci-reset-s1.test.mjs",
+        "itemIds": [
+          "gate-ci-attempt-main-push-flag"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: Bedrock v2.4.4 three-lane execution walkthrough for ci-attempt.mjs across PR, main push, and unit test callers",
+        "src": "https://github.com/GoudyMT/bedrock/raw/c6ee6cd6628d48e844592da4812ef4fbdf5453db/docs/visuals/v2.4.4-ci-attempt-flow.svg",
+        "look": "Walks through the three ci-attempt.mjs lanes: strict pull request enforcement, main push workflow opt-in, and fail-closed unit test runs."
+      },
+      {
+        "alt": "Chart: Bedrock v2.4.4 before and after explicit allow-main-push flag gating in ci-attempt.mjs",
+        "src": "https://github.com/GoudyMT/bedrock/raw/c6ee6cd6628d48e844592da4812ef4fbdf5453db/docs/visuals/v2.4.4-ci-attempt-flag.svg",
+        "look": "Compares v2.4.3 ambient main-push env leakage on the left against v2.4.4 explicit allow-main-push CLI gating on the right."
+      }
+    ]
+  },
+  "items": [
+    {
+      "id": "gate-ci-attempt-main-push-flag",
+      "kind": "fixed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Gates main-push rerun exemptions in `scripts/ci-attempt.mjs` behind explicit `--allow-main-push`, passes the flag from `.github/workflows/ci.yml`, and asserts fail-closed behavior in `tests/ci-reset-s1.test.mjs`.",
+      "evidence": "scripts/ci-attempt.mjs, .github/workflows/ci.yml, tests/ci-reset-s1.test.mjs",
+      "where": "CI attempt main-push rerun gate and workflow invocation",
+      "before": "Ambient GITHUB_EVENT_NAME=push and GITHUB_REF=refs/heads/main exempted reruns automatically and broke 5 tests in tests/ci-attempt.test.mjs on main push runs",
+      "after": "Main-push reruns require the explicit allow-main-push CLI flag from ci.yml while ambient env vars without the flag stay fail-closed",
+      "tests": [
+        "tests/ci-reset-s1.test.mjs::S1 ci-attempt allows reruns on push to refs/heads/main while keeping pull_request K380 enforcement"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Require an explicit CLI flag in ci-attempt.mjs instead of editing ci-attempt.test.mjs",
+      "why": "Keeps ci-attempt.mjs fail-closed under ambient runner env vars while staying compatible with base-copy runs."
+    }
+  ],
+  "verification": [
+    "retest: a9f45f9"
+  ],
+  "upgrading": "Update to v2.4.4 for fail-closed ci-attempt.mjs main-push flag gating and green main CI.",
+  "limits": "Requires the explicit allow-main-push flag to be passed by the workflow step when exempting main-push reruns.",
+  "tests": {
+    "before": 4171,
+    "after": 4171,
+    "flips": "tests/ci-attempt.test.mjs and tests/ci-reset-s1.test.mjs pass 11/11 under GITHUB_EVENT_NAME=push and GITHUB_REF=refs/heads/main"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.4.4 gates main-push rerun exemptions in ci-attempt.mjs behind an explicit CLI flag so ambient runner env vars never break unit tests.",
+    "items": [
+      "Requires the explicit allow-main-push flag in scripts/ci-attempt.mjs before exempting push runs to refs/heads/main.",
+      "Passes the allow-main-push flag from .github/workflows/ci.yml and verifies fail-closed ambient env behavior in tests/ci-reset-s1.test.mjs."
+    ],
+    "safety": "Surgical 3-file change, zero new dependencies, and zero edits to tests/ci-attempt.test.mjs.",
+    "visualCaption": "Two views walking through the three ci-attempt.mjs lanes and comparing ambient env leakage against explicit CLI flag gating."
+  },
+  "sweep": {
+    "tier": "Fix",
+    "commit": "c6ee6cd6628d48e844592da4812ef4fbdf5453db",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Pure ASCII scripts and docs; no tokens or user data logged or stored."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; pure Node built-ins only."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across code, docs, visuals, and tests; no license or attribution issues."
+      },
+      {
+        "name": "Code security",
+        "result": "scripts/ci-attempt.mjs fails closed unless the explicit allow-main-push flag is passed; K380 PR enforcement stays intact."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "Added explicit fail-closed assertion in tests/ci-reset-s1.test.mjs for ambient main-push env without the flag."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0
+    },
+    "fixes": []
+  }
+}

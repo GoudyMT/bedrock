@@ -6,10 +6,11 @@
 import fs from 'node:fs';
 
 const file = process.argv[2] ?? '';
+const allowMainPush = process.argv.includes('--allow-main-push');
 const attempt = String(process.env.GITHUB_RUN_ATTEMPT ?? '').trim();
 const eventName = String(process.env.GITHUB_EVENT_NAME ?? '').trim();
 const ref = String(process.env.GITHUB_REF ?? '').trim();
-const isMainPush = eventName === 'push' && ref === 'refs/heads/main';
+const isMainPush = allowMainPush && eventName === 'push' && ref === 'refs/heads/main';
 
 function refuse(message) {
   process.stderr.write(`${message}\n`);
