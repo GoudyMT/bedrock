@@ -242,6 +242,68 @@ function liveStageFromEvents(common) {
 	return best;
 }
 
+function formatElapsed(ms) {
+	if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return 'not started';
+	const totalSec = Math.floor(ms / 1000);
+	const h = Math.floor(totalSec / 3600);
+	const m = Math.floor((totalSec % 3600) / 60);
+	const s = totalSec % 60;
+	if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s`;
+	if (m > 0) return `${m}m ${String(s).padStart(2, '0')}s`;
+	return `${s}s`;
+}
+
+function realTimeFromState(common, live, latest, nowMs) {
+	const safeNow = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+	if (live) {
+		const targetBuild = live.buildKey || live.build || null;
+		let startMs = Infinity;
+		for (const row of readEventRows(common)) {
+			if (row.kind !== 'build-stage' && row.kind !== 'unit-close') continue;
+			const rowBuild = typeof row.buildKey === 'string' && row.buildKey ? row.buildKey : (typeof row.build === 'string' && row.build ? row.build : null);
+			if (targetBuild && rowBuild && rowBuild !== targetBuild) continue;
+			const parsed = typeof row.at === 'string' ? Date.parse(row.at) : Number.NaN;
+			if (Number.isFinite(parsed) && parsed < startMs) startMs = parsed;
+		}
+		if (!Number.isFinite(startMs) && typeof live.at === 'string') {
+			const parsed = Date.parse(live.at);
+			if (Number.isFinite(parsed)) startMs = parsed;
+		}
+		const hasStart = Number.isFinite(startMs);
+		const elapsedMs = hasStart ? Math.max(0, safeNow - startMs) : null;
+		return {
+			status: 'active',
+			phase: typeof live.stage === 'string' && live.stage ? live.stage : 'S0',
+			build: typeof live.build === 'string' && live.build ? live.build : targetBuild,
+			detail: typeof live.detail === 'string' ? live.detail : '',
+			startedAt: hasStart ? new Date(startMs).toISOString() : null,
+			elapsedMs,
+			elapsed: formatElapsed(elapsedMs),
+		};
+	}
+	if (latest) {
+		const parsedTs = typeof latest.ts === 'string' ? Date.parse(latest.ts) : Number.NaN;
+		return {
+			status: 'idle',
+			phase: typeof latest.stage === 'string' && latest.stage ? latest.stage : 'complete',
+			build: typeof latest.build === 'string' && latest.build ? latest.build : null,
+			detail: typeof latest.evRef === 'string' ? latest.evRef : '',
+			startedAt: Number.isFinite(parsedTs) ? new Date(parsedTs).toISOString() : null,
+			elapsedMs: null,
+			elapsed: 'not started',
+		};
+	}
+	return {
+		status: 'waiting',
+		phase: 'Waiting for first Stage 0 event',
+		build: null,
+		detail: '',
+		startedAt: null,
+		elapsedMs: null,
+		elapsed: 'not started',
+	};
+}
+
 function hasBuildStage(common, buildKey) {
 	return readEventRows(common).some((row) => row.kind === 'build-stage' && (row.buildKey === buildKey || row.build === buildKey));
 }
@@ -279,8 +341,9 @@ export function buildSummary(root, opts = {}) {
 	const asks = read('asks');
 	let drift = { plannedCount: 0, expandedCount: 0, expandedFiles: [] };
 	let live = null;
+	let common = null;
 	try {
-		const common = commonDirOf(root);
+		common = commonDirOf(root);
 		if (common !== null) {
 			const { plannedCount, expandedCount, expandedFiles } = fenceExpandSummary(common);
 			drift = { plannedCount, expandedCount, expandedFiles };
@@ -289,6 +352,8 @@ export function buildSummary(root, opts = {}) {
 	} catch (e) {
 		needsYou.push(e.message);
 	}
+	const latest = runs.length ? runs[runs.length - 1] : null;
+	const realTime = realTimeFromState(common, live, latest, opts.now);
 	const total = (rows) => rows.reduce((n, r) => n + (Number.isInteger(r.count) ? r.count : 1), 0);
 	const simple = config.viewMode === 'simple' || (config.viewMode !== 'developer' && !kit);
 	return {
@@ -296,8 +361,9 @@ export function buildSummary(root, opts = {}) {
 		view: simple ? 'simple' : 'developer',
 		streakTarget: config.cleanRunStreakTarget ?? DEFAULT_STREAK_TARGET,
 		runs,
-		latest: runs.length ? runs[runs.length - 1] : null,
+		latest,
 		live,
+		realTime,
 		counts: { findings: total(findings), listMoves: total(listMoves), asks: total(asks) },
 		drift,
 		needsYou,
@@ -329,6 +395,13 @@ export function renderHtml(summary, opts = {}) {
 	const clean = summary.latest ? (latest.cleanRun ? 'clean' : 'not clean') : (live ? live.stage : 'Waiting for first Stage 0 event');
 	const cleanNote = summary.latest ? `Clean-run streak ${latest.streak ?? 0} of ${summary.streakTarget}` : (live ? (live.detail || `live (${live.kind})`) : `Clean-run streak 0 of ${summary.streakTarget}`);
 	const headerBuild = latest.build ?? (live ? (live.build || live.stage) : 'Waiting for first Stage 0 event');
+	const rt = summary.realTime || {};
+	const rtPhase = typeof rt.phase === 'string' && rt.phase ? rt.phase : (live?.stage || latest.stage || 'Waiting for first Stage 0 event');
+	const rtStatus = typeof rt.status === 'string' && rt.status ? rt.status : (live ? 'active' : (summary.latest ? 'idle' : 'waiting'));
+	const rtElapsed = typeof rt.elapsedMs === 'number' && Number.isFinite(rt.elapsedMs) && rt.elapsedMs >= 0
+		? formatElapsed(rt.elapsedMs)
+		: (typeof rt.elapsed === 'string' && rt.elapsed ? rt.elapsed : 'not started');
+	const rtNote = `phase: ${rtPhase} | status: ${rtStatus}`;
 	const needs = summary.needsYou.length
 		? `<ol>${summary.needsYou.map((line) => `<li>${esc(line)}</li>`).join('')}</ol>`
 		: '<p class="quiet">&#10003; Nothing is waiting on you</p>';
@@ -364,6 +437,7 @@ body[data-view="developer"] .simple, body[data-view="simple"] .dev:not(button) {
 <div class="cards">
 ${card(both('Accuracy', 'Quality'), clean, cleanNote)}
 ${card('Time', 'not measured', 'elapsed against plan')}
+<section class="card card-realtime" data-card="real-time"><h2>Real Time</h2><p class="big">${esc(rtElapsed)}</p><p class="note">${esc(rtNote)}</p></section>
 ${card(both('Cost', 'Spent'), spent, `tokens per turn: ${shown(latest.tokTurn)}`)}
 ${card(both('Drift', 'On Track'), summary.drift.expandedCount, 'files added to the plan')}
 </div>
