@@ -536,9 +536,12 @@ test('a PR runs the reached tests and the security set, or every test; main save
   const keep = ci.split('- name: Keep the coverage map\n')[1].split('- name:')[0];
   assert.match(keep, /upload-artifact@[0-9a-f]{40}[\s\S]*name: test-map\n/);
   const load = ci.split('- name: Load the coverage map for the base commit\n')[1].split('- name:')[0];
-  assert.match(load, /rm -f tests\/\.map\.json/);
-  assert.match(load, /--branch main --event push --commit "\$BASE_SHA"/); // pin: 1
-  assert.match(load, /\.headSha == \\"\$BASE_SHA\\" and \.event == \\"push\\" and \.headBranch == \\"main\\"/); // pin: 1
+  assert.match(load, /node scripts\/ci-map-resolve\.mjs --base "\$BASE_SHA" --mode selection/); // pin: 1
+  const resolver = read(path.resolve('scripts/ci-map-resolve.mjs'));
+  assert.match(resolver, /'--branch', 'main',\s*'--event', 'push',/); // pin: 1
+  assert.match(resolver, /if \(opts\.mode === 'selection'\) \{\s*listArgs\.push\('--commit', opts\.base\);/); // pin: 1
+  assert.match(resolver, /r\.event === 'push' && r\.headBranch === 'main'/); // pin: 1
+  assert.match(resolver, /r\.headSha\.toLowerCase\(\) === ancSha\.toLowerCase\(\)/); // pin: 1
   assert.doesNotMatch(ci, /actions\/cache/, 'the Actions cache holds entries a PR wrote');
   const body = read(path.resolve('.github/workflows/pr-body.yml'));
   assert.match(body, /types: \[[^\]]*edited[^\]]*\]/);
