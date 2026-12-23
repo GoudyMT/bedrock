@@ -1,0 +1,219 @@
+{
+  "version": "2.4.3",
+  "date": "2026-12-22",
+  "level": "patch",
+  "buildTitle": "CI Gate Reset",
+  "brand": "Bedrock",
+  "area": "CI Gate Reset: live GitHub API post-merge verification, RELEASE_PATHS install scoping, decoupled routine PRs, PR map parity, unblocked main reruns, and async recall",
+  "title": "fix: reset CI gates, tag parity, reruns, and post-merge check",
+  "headline": "Adds live GitHub API post-merge verification, scopes install checks to RELEASE_PATHS, decouples routine PRs from version and tag ceremony, aligns PR map budget reporting, unblocks main reruns, and moves recall async.",
+  "alignment": "Delivers Step 1 (S1) of the Bedrock Reset plan on origin/main with pure-Node fail-closed checks, zero new dependencies, and clean CI green parity.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "live-postmerge-ci-verification",
+    "routine-pr-decoupling-and-tag-parity",
+    "ci-parity-main-reruns-and-async-recall"
+  ],
+  "card": {
+    "brief": "Bedrock v2.4.3 resets CI gates so routine pull requests no longer deadlock on version bumps, tag parity, or blocking recall runs. It also adds live GitHub API post-merge verification and unblocks main branch reruns.",
+    "areas": [
+      {
+        "title": "Live GitHub API Post-Merge Verification",
+        "what": "Adds a pure-Node post-merge check that queries GitHub Actions directly for the required CI push run on the target commit and fails closed on red, incomplete, missing, or wrong-workflow runs.",
+        "why": "Prose-only closeout receipts allowed a green CodeQL scan to mask a failing main branch CI run.",
+        "before": "Closeout verification parsed markdown receipts without querying live GitHub Actions runs on the merged commit.",
+        "after": "Post-merge verification queries GitHub Actions directly for the required push workflow on the target commit and exits non-zero unless it completed with success.",
+        "impact": "Eliminates false-green closeouts by requiring live primary-source verification of main branch CI.",
+        "itemIds": [
+          "live-postmerge-ci-verification"
+        ]
+      },
+      {
+        "title": "Routine PR Decoupling and Release Tag Parity",
+        "what": "Derives install-safe scoping from kit release paths with recall exemptions, skips tag parity on routine pull requests without version bumps, and enforces tag parity inside the release tag install workflow.",
+        "why": "A two-line workflow fix previously triggered full version-bump ceremony and a tag-parity catch-22 while release tags could pass on the wrong commit.",
+        "before": "Workflow and docs edits outside release paths required version bumps, routine pull requests deadlocked on tag parity, and release tag installs skipped tag parity.",
+        "after": "Edits outside release paths skip version ceremony, routine pull requests skip tag parity, and every release tag verifies version parity and bump-commit alignment.",
+        "impact": "Lets small workflow and test fixes land cleanly without manual overrides while strengthening release tag enforcement.",
+        "itemIds": [
+          "routine-pr-decoupling-and-tag-parity"
+        ]
+      },
+      {
+        "title": "PR Map Parity, Main Reruns, and Async Recall",
+        "what": "Adds report-only map budget reporting on pull requests, lets main branch push runs retry without locking red, and makes pull request recall warnings non-blocking.",
+        "why": "Asymmetric map gates broke main after green pull requests, main reruns locked permanently red, and stochastic recall runs stalled unrelated pull requests.",
+        "before": "Pull requests skipped the map budget check, rerunning a failed main run locked permanently red, and pull request recall could block merges.",
+        "after": "Pull requests report map budget predictions in report-only mode ready for blocking in the next step, main push reruns succeed cleanly, and recall runs asynchronously.",
+        "impact": "Prevents post-merge budget surprises, clears permanent main-branch red locks, and removes stochastic recall stalls from pull requests.",
+        "itemIds": [
+          "ci-parity-main-reruns-and-async-recall"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Live API verification of required main push workflow",
+        "before": 0,
+        "after": 100,
+        "unit": "percent",
+        "basis": "code",
+        "source": "scripts/postmerge-check.mjs and tests/postmerge-check.test.mjs",
+        "itemIds": [
+          "live-postmerge-ci-verification"
+        ]
+      },
+      {
+        "name": "Routine workflow PRs blocked by VERSION or tag ceremony",
+        "before": 100,
+        "after": 0,
+        "unit": "percent",
+        "basis": "code",
+        "source": "scripts/pr-scope.mjs, .github/workflows/ci.yml, and tests/ci-reset-s1.test.mjs",
+        "itemIds": [
+          "routine-pr-decoupling-and-tag-parity"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: Bedrock v2.4.3 decoupled pull request flow, release tag parity, and live post-merge verification",
+        "src": "https://github.com/GoudyMT/bedrock/raw/9cac07cc51208cf20a7211fd82034c52b1b7e321/docs/visuals/v2.4.3-ci-reset.svg",
+        "look": "Shows the three v2.4.3 lanes: routine pull requests skipping version ceremony with report-only map parity and async recall, main pushes and release tags enforcing tag parity, and live GitHub API post-merge checks."
+      },
+      {
+        "alt": "Chart: Bedrock v2.4.3 before and after comparison across five CI and release gate fixes",
+        "src": "https://github.com/GoudyMT/bedrock/raw/9cac07cc51208cf20a7211fd82034c52b1b7e321/docs/visuals/v2.4.3-before-after-gates.svg",
+        "look": "Compares v2.4.2 failure modes on the left against v2.4.3 fixes on the right across install scoping, tag parity, main reruns, live API post-merge checks, and async recall."
+      }
+    ]
+  },
+  "items": [
+    {
+      "id": "live-postmerge-ci-verification",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds `scripts/postmerge-check.mjs` to verify live GitHub Actions `ci.yml` push runs on a target commit SHA and fail closed on red, incomplete, missing, or CodeQL-only runs.",
+      "evidence": "scripts/postmerge-check.mjs, tests/postmerge-check.test.mjs",
+      "where": "Live post-merge CI verification script and unit test suite",
+      "before": "Post-merge closeout relied on prose receipts without live GitHub Actions API verification",
+      "after": "postmerge-check queries live GitHub Actions runs for ci.yml push on the target SHA and exits non-zero unless completed with success",
+      "tests": [
+        "tests/postmerge-check.test.mjs::evaluatePostmergeRuns requires completed+success ci.yml push run and rejects CodeQL or red runs",
+        "tests/postmerge-check.test.mjs::postmergeCheck queries gh api endpoint and fails closed on API error, bad JSON, or invalid inputs",
+        "tests/postmerge-check.test.mjs::postmerge-check CLI exits 2 on bad usage and script stays pure ASCII with node: imports only"
+      ]
+    },
+    {
+      "id": "routine-pr-decoupling-and-tag-parity",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Derives `INSTALL_SAFE` from `RELEASE_PATHS` with recall exemptions, decouples routine PRs from tag parity in `ci.yml`, and enforces tag parity in `release-tag-install.yml`.",
+      "evidence": "scripts/pr-scope.mjs, .github/workflows/ci.yml, .github/workflows/release-tag-install.yml, tests/ci-reset-s1.test.mjs",
+      "where": "PR install surface scoping and release tag parity enforcement",
+      "before": "Workflow and docs edits outside RELEASE_PATHS triggered VERSION ceremony, routine PRs blocked on tag parity, and release-tag-install skipped tag parity",
+      "after": "Only RELEASE_PATHS minus recall exemptions trigger install and VERSION checks, routine PRs skip tag parity, and release tags enforce tag parity and bump-commit alignment",
+      "tests": [
+        "tests/ci-reset-s1.test.mjs::S1 pr-scope derives INSTALL_SAFE from RELEASE_PATHS with recall and agy-ro-settings exempt",
+        "tests/ci-reset-s1.test.mjs::S1 release-tag-install enforces tag-parity and ci.yml wires PR --map report-only, decoupled tag-parity, and NG-R2 non-blocking recall",
+        "tests/pr-scope.test.mjs::docs/untagged-allowlist.json is install-safe while RELEASE_PATHS still run the install lane"
+      ]
+    },
+    {
+      "id": "ci-parity-main-reruns-and-async-recall",
+      "kind": "fixed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds `--map-report-only` to `scripts/ci-budget.mjs` for PR map parity, unblocks main push reruns in `scripts/ci-attempt.mjs`, and makes PR Recall non-blocking (`NG-R2`) in `ci.yml`.",
+      "evidence": "scripts/ci-budget.mjs, scripts/ci-attempt.mjs, .github/workflows/ci.yml, tests/ci-reset-s1.test.mjs",
+      "where": "CI budget map parity, main-branch attempt handling, and async PR recall",
+      "before": "PRs skipped map budget checks, failed main runs locked permanently red on attempt 2, and PR Recall blocked merges",
+      "after": "PRs run map budget checks in report-only mode, main push reruns pass cleanly without permanent red locks, and PR Recall emits a non-blocking NG-R2 warning",
+      "tests": [
+        "tests/ci-reset-s1.test.mjs::S1 ci-attempt allows reruns on push to refs/heads/main while keeping pull_request K380 enforcement",
+        "tests/ci-reset-s1.test.mjs::S1 ci-budget --map-report-only reports over-budget map predictions without failing"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Run PR map budget parity in report-only mode for v2.4.3 and flip to blocking in PR #2",
+      "why": "Validates PR map availability and timing parity across live runs before enforcing hard PR blocks."
+    },
+    {
+      "decision": "Move tag parity enforcement to release-tag-install.yml while decoupling routine PRs",
+      "why": "Stops routine workflow and test fixes from deadlocking on prior release tags while catching wrong-commit tags on every v* tag push."
+    }
+  ],
+  "verification": [
+    "retest: e13ce313, retest: e47577ce, retest: 30e8fb7a"
+  ],
+  "upgrading": "Update to v2.4.3 for decoupled routine PR checks, live post-merge CI verification, and release-tag parity enforcement.",
+  "limits": "Blocking PR map budget enforcement flips in PR #2; hub-gate.mjs wiring to postmerge-check.mjs lands in Method-Kit after S1 merges.",
+  "tests": {
+    "before": 4164,
+    "after": 4171,
+    "flips": "targeted suites pass locally; CI runs the full Linux and Windows matrix"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.4.3 resets CI gates to unblock routine pull requests, adds live GitHub API post-merge verification, and enforces tag parity on release tags.",
+    "items": [
+      "Adds live GitHub API post-merge verification that rejects missing, red, or CodeQL-only runs.",
+      "Scopes install and version checks to RELEASE_PATHS, decouples routine PRs from tag parity, and enforces tag parity on every release tag.",
+      "Adds report-only PR map parity, unblocks main push reruns, and moves PR Recall to non-blocking async mode."
+    ],
+    "safety": "Zero new dependencies, pure Node fail-closed checks, and zero edits to v2.4.0 memory-core or memory-curator.",
+    "visualCaption": "Two views showing the decoupled v2.4.3 pull request and tag lanes alongside a before and after gate comparison."
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive, public-text)",
+    "commit": "e13ce313a31b784d3382643399f94e55749fecc5",
+    "deltaReview": {
+      "from": "e13ce313a31b784d3382643399f94e55749fecc5",
+      "to": "30e8fb7ae74511a7c58e69f06843db9d2d0e16b7",
+      "reviewers": 1,
+      "outcome": "pass"
+    },
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Pure ASCII scripts and docs; live GitHub API queries read public workflow run status without logging tokens or secrets."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; pure Node built-ins only with safe spawn cwd isolation."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across code, docs, visuals, and tests; word-check and rule-map verified."
+      },
+      {
+        "name": "Code security",
+        "result": "postmerge-check fails closed on API errors, bad JSON, missing runs, or CodeQL-only runs; K380 attempt check stays strict on PRs."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "7 net new unit tests across postmerge-check, pr-scope, ci-attempt, ci-budget, and workflow wiring."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0
+    },
+    "fixes": []
+  }
+}

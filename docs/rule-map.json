@@ -692,6 +692,7 @@
     "tests/ci-budget.test.mjs",
     "tests/ci-measure.test.mjs",
     "tests/ci-parity-real-tree.test.mjs",
+    "tests/ci-reset-s1.test.mjs",
     "tests/ci-size.test.mjs",
     "tests/ci-workflows.test.mjs",
     "tests/cloud-skips.test.mjs",

@@ -42,10 +42,18 @@ export function scope(root, base) {
 	return { scope: 'changed', why: 'the tests the change reaches, by the map' };
 }
 
-// Owner-locked allowlist of files install does not read plus untagged test-harness paths (the owner's pick 2026-11-12):
-// a PR that changes nothing else skips the install check. Every other file runs it, so a rename out of a list, a quoted
-// name or a new input fails closed (K8).
-export const INSTALL_SAFE = /^(tests\/|reports\/|docs\/plans\/|docs\/evals\/|docs\/untagged-allowlist\.json$|scripts\/recall[^/]*\.mjs$|scripts\/agy-ro-settings\.json$|README\.md$|TRIALS\.md$)/;
+// Derived from scripts/kit.mjs RELEASE_PATHS plus explicit non-install exemptions (recall*.mjs, agy-ro-settings.json):
+// a PR that touches nothing inside RELEASE_PATHS (e.g. CI workflows, tests, docs) skips the install check and VERSION
+// bump ceremony, while any change to RELEASE_PATHS (or unreadable diff) fails closed (K8).
+export const RELEASE_PATHS = Object.freeze(['user', 'project', 'memory', 'scripts', 'VERSION', 'kit.config.json']);
+export const INSTALL_EXEMPT = /^(scripts\/recall[^/]*\.mjs$|scripts\/agy-ro-settings\.json$)/;
+export const INSTALL_SAFE = /^(?:scripts\/recall[^/]*\.mjs$|scripts\/agy-ro-settings\.json$|(?!(?:user|project|memory|scripts)\/|(?:VERSION|kit\.config\.json)$).+)/;
+
+/** True when a path belongs to the install surface (RELEASE_PATHS minus INSTALL_EXEMPT). */
+export function touchesInstallSurface(file) {
+	const rel = String(file || '').replace(/\\/g, '/');
+	return !INSTALL_SAFE.test(rel);
+}
 
 /** Whether a PR owes the install check: true unless every changed file is in INSTALL_SAFE, or the diff is unreadable. */
 export function installLane(root, base) {

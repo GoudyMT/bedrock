@@ -640,10 +640,11 @@ test('U5 EVT-0445 ci.yml adds ready_for_review trigger, exact DRAFT=="true" reca
 	const idxOwed = draftOwed.stdout.indexOf('recall receipt owed (draft)');
 	assert.ok(idxGate >= 0 && idxOwed > idxGate, `gate output must print before owed message: ${draftOwed.stdout}`);
 
-	// Non-exact DRAFT values ("false", "", "TRUE", "1") must exit 1 (fail closed).
-	for (const badDraft of ['false', '', 'TRUE', '1']) {
-		const r = runCase({ gateExit: 1, gateOut: 'Rule text or the ruler changed: record a recall run', draft: badDraft });
-		assert.equal(r.status, 1, `DRAFT=${JSON.stringify(badDraft)} must fail closed`);
+	// NG-R2 (v2.4.3): non-draft PRs warn asynchronously and exit 0 instead of blocking merges.
+	for (const nonDraft of ['false', '', 'TRUE', '1']) {
+		const r = runCase({ gateExit: 1, gateOut: 'Rule text or the ruler changed: record a recall run', draft: nonDraft });
+		assert.equal(r.status, 0, `DRAFT=${JSON.stringify(nonDraft)} must exit 0 non-blocking (NG-R2): ${r.stdout}${r.stderr}`);
+		assert.match(r.stdout, /NG-R2: recall is non-blocking\/async on PRs/);
 	}
 
 	// K198 owner-accepted is NEVER swallowed even when DRAFT="true".
