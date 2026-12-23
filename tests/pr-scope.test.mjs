@@ -65,19 +65,22 @@ test('the install check is skipped only when every changed file is one install n
 	assert.equal(installLane(dir, 'not-a-ref'), true, 'a base that is not a commit');
 });
 
-// why: guards rule:outward-acts (docs/untagged-allowlist.json is install-safe while docs/builds/ stays gated)
-test('docs/untagged-allowlist.json is install-safe while docs/builds/ still runs the install lane', () => {
+// why: guards rule:outward-acts (RELEASE_PATHS drive the install lane; docs/ and workflows stay install-safe)
+test('docs/untagged-allowlist.json is install-safe while RELEASE_PATHS still run the install lane', () => {
 	const dir = kitTemp.makeTemp('lane-allowlist-');
 	sh(dir, 'init', '-q', '-b', 'main');
 	fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+	fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
 	fs.writeFileSync(path.join(dir, 'docs', 'untagged-allowlist.json'), '{}\n');
+	fs.writeFileSync(path.join(dir, 'scripts', 'kit.mjs'), '// kit\n');
 	fs.writeFileSync(path.join(dir, 'README.md'), '# Kit\n');
 	sh(dir, 'add', '.');
 	sh(dir, 'commit', '-qm', 'base');
 	const base = sh(dir, 'rev-parse', 'HEAD');
 	const lane = (fn) => { sh(dir, 'checkout', '-q', base); sh(dir, 'checkout', '-q', '-B', 'pr'); fn(); sh(dir, 'add', '-A'); sh(dir, 'commit', '-qm', 'c'); return installLane(dir, base); };
 	assert.equal(lane(() => fs.writeFileSync(path.join(dir, 'docs', 'untagged-allowlist.json'), '{"2.3.0":{"commit":"' + 'a'.repeat(40) + '","reason":"reverted release commit"}}\n')), false, 'docs/untagged-allowlist.json is install-safe');
-	assert.equal(lane(() => fs.writeFileSync(path.join(dir, 'docs', 'builds', '2.3.0.json'), '{}\n')), true, 'docs/builds/ is NOT install-safe');
+	assert.equal(lane(() => fs.writeFileSync(path.join(dir, 'docs', 'builds', '2.3.0.json'), '{}\n')), false, 'docs/builds/ is outside RELEASE_PATHS so install-safe');
+	assert.equal(lane(() => fs.writeFileSync(path.join(dir, 'scripts', 'kit.mjs'), '// changed\n')), true, 'scripts/kit.mjs is inside RELEASE_PATHS so NOT install-safe');
 	assert.equal(lane(() => fs.writeFileSync(path.join(dir, 'README.md'), '# Updated\n')), false, 'existing INSTALL_SAFE entries remain safe');
 });
 
@@ -130,8 +133,8 @@ test('INSTALL_SAFE allows untagged test-harness files without opening unrelated 
 		'scripts/kit.mjs',
 		'scripts/recall-sub/helper.mjs',
 		'scripts/agy-ro-settings.json.bak',
-		'docs/builds/2.4.2.json',
-		'rules/core.md',
+		'VERSION',
+		'kit.config.json',
 		'project/AGENTS.md',
 		'user/kit-hooks/why-rule.cjs',
 	]) {
