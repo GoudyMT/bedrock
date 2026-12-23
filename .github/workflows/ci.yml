@@ -1247,7 +1247,7 @@ jobs:
           fi
           A="scripts/ci-attempt.mjs"
           if [ "${{ github.event_name }}" = "pull_request" ] && [ -f "$RUNNER_TEMP/base/scripts/ci-attempt.mjs" ]; then A="$RUNNER_TEMP/base/scripts/ci-attempt.mjs"; fi
-          node "$A" "$J"
+          node "$A" "$J" --allow-main-push
 
       - name: Coverage map for the time budget
         if: ${{ !cancelled() }}
