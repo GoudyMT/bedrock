@@ -175,3 +175,27 @@ test('attempt 2 after a first-attempt job with no failed step exits 0 and logs t
   assert.equal(nullStep.status, 0, nullStep.out);
   assert.match(nullStep.out, /retry/i);
 });
+
+// why: guards rule:ci-gate (PR and main-push env parity: tests both pull_request and push+refs/heads/main so ambient main env cannot leak)
+test('env parity: ci-attempt behaves deterministically under both pull_request and push refs/heads/main', () => {
+  const file = fixture(FAILED_STEP);
+  const runEnv = (attempt, extraEnv, extraArgs = []) => {
+    const r = spawnSync(process.execPath, [SCRIPT, file, ...extraArgs], {
+      encoding: 'utf8',
+      env: { ...process.env, GITHUB_RUN_ATTEMPT: attempt, ...extraEnv },
+    });
+    return { status: r.status, out: `${r.stdout}${r.stderr}` };
+  };
+  const prEnv = { GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/196/merge' };
+  const mainEnv = { GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main' };
+
+  // Without --allow-main-push, BOTH pull_request and push/main fail closed on attempt 2 after a failed code step.
+  assert.equal(runEnv('2', prEnv).status, 1);
+  assert.equal(runEnv('2', mainEnv).status, 1);
+
+  // With --allow-main-push, push/main allows retry while pull_request still fails closed (K380).
+  const mainAllowed = runEnv('2', mainEnv, ['--allow-main-push']);
+  assert.equal(mainAllowed.status, 0, mainAllowed.out);
+  assert.match(mainAllowed.out, /retry allowed on main push/);
+  assert.equal(runEnv('2', prEnv, ['--allow-main-push']).status, 1);
+});

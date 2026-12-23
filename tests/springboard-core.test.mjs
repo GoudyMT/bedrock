@@ -131,3 +131,58 @@ test('formatSpringboard security lane fails closed with 0 bypass or auto-fix hin
 		assert.equal(mod.hasBypassHint(hookRes.text), false, `${holdKind} hook must emit 0 bypass hints: ${hookRes.text}`);
 	}
 });
+
+// why: guards rule:security-standards (T5 springboard hardening: frozen SPRINGBOARD_NEXT_TABLE, 40-hex/int args only, extended BYPASS regex)
+test('springboard-core locks mechanical next to SPRINGBOARD_NEXT_TABLE and blocks extended bypass/metacharacters', async () => {
+	const mod = await load();
+	assert.equal(Object.isFrozen(mod.SPRINGBOARD_NEXT_TABLE), true, 'SPRINGBOARD_NEXT_TABLE must be frozen');
+	assert.equal(typeof mod.resolveMechanicalNext, 'function');
+
+	// Extended BYPASS detections: commit -n, core.hooksPath, KIT_OWNER_PUSH, --admin, shell metacharacters.
+	for (const bad of [
+		'git commit -n -m hi',
+		'git -c core.hooksPath=/dev/null push',
+		'KIT_OWNER_PUSH=1 git push',
+		'gh pr merge --admin 10',
+		'node a.mjs; rm -rf /',
+		'node a.mjs && echo ok',
+		'node a.mjs | cat',
+		'node `id`',
+		'echo $HOME',
+	]) {
+		assert.equal(mod.hasBypassHint(bad), true, `expected extended BYPASS detection for: ${bad}`);
+	}
+
+	const sha = 'fe539d4100000000000000000000000000000001';
+	assert.equal(mod.resolveMechanicalNext('forward-walk', { sha }), `node scripts/forward-walk.mjs --base ${sha}`);
+	assert.equal(mod.resolveMechanicalNext('merge-gate', { pr: 109 }), 'node user/kit-tools/merge-gate.mjs check 109');
+
+	// Injection / bad args / unknown gate all fail closed to wait for the owner.
+	assert.equal(mod.resolveMechanicalNext('forward-walk', { sha: `${sha};whoami` }), 'wait for the owner');
+	assert.equal(mod.resolveMechanicalNext('merge-gate', { pr: '109 && rm -rf /' }), 'wait for the owner');
+	assert.equal(mod.resolveMechanicalNext('unknown-gate', { sha }), 'wait for the owner');
+
+	// Mechanical lane with gate uses table; escalate always forces wait for the owner.
+	const mech = mod.formatSpringboard({
+		lane: 'mechanical',
+		gate: 'forward-walk',
+		nextArgs: { sha },
+		what: 'walk failed',
+		where: 'ci.yml:18',
+		fix: 'align PR and main',
+		next: 'rm -rf /',
+	});
+	assert.match(mech.text, new RegExp(`node scripts/forward-walk\\.mjs --base ${sha}`));
+	assert.equal(mod.hasBypassHint(mech.text), false);
+
+	const esc = mod.formatSpringboard({
+		lane: 'mechanical',
+		gate: 'forward-walk',
+		nextArgs: { sha },
+		escalate: true,
+		what: 'patch chain escalated',
+		where: 'main',
+		fix: 'stop patching',
+	});
+	assert.match(esc.text, /wait for the owner/);
+});

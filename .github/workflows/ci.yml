@@ -16,9 +16,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  # Ready guard: keep Draft PR pushes and ready_for_review transitions from cancelling needed CI runs.
-  cancel-in-progress: ${{ github.event_name != 'pull_request' || (github.event.action != 'ready_for_review' && !github.event.pull_request.draft) }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  # PR-only cancel: never cancel push-to-main runs; keep Draft PR pushes and ready_for_review from cancelling needed CI.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'ready_for_review' && !github.event.pull_request.draft }}
 
 jobs:
   # E31: the suite runs on Linux, where it took 22 s against about 7 minutes on Windows (8 shards on the owner's PC,
@@ -54,10 +54,7 @@ jobs:
 
       # The temp repos the tests make need a commit identity, and main as the default branch, as on the owner's machine.
       - name: Prepare git identity
-        run: |
-          git config --global user.name "kit-ci"
-          git config --global user.email "kit-ci@users.noreply.github.com"
-          git config --global init.defaultBranch main
+        run: git config --global user.name "kit-ci" && git config --global user.email "kit-ci@users.noreply.github.com" && git config --global init.defaultBranch main
 
       # K128 (build 17): the spawn check below judges this PR, so it runs the base commit's copy, unpacked before any of
       # the PR's code runs.
@@ -92,12 +89,10 @@ jobs:
         env:
           KIT_PR_REF_PARITY: ${{ vars.KIT_PR_REF_PARITY }}
         run: |
-          if [ "${GITHUB_ACTIONS:-}" != "true" ]; then echo "not in GitHub Actions: skipping PR main ref parity"; exit 0; fi
-          if [ "${KIT_PR_REF_PARITY:-}" = "0" ]; then echo "KIT_PR_REF_PARITY=0: skipping PR main ref parity"; exit 0; fi
-          if [[ ! "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then echo "invalid GITHUB_SHA: ${GITHUB_SHA:-<empty>}" >&2; exit 1; fi
+          [ "${GITHUB_ACTIONS:-}" = "true" ] && [ "${KIT_PR_REF_PARITY:-}" != "0" ] || exit 0
+          [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || { echo "invalid GITHUB_SHA: ${GITHUB_SHA:-<empty>}" >&2; exit 1; }
           head_sha="$(git rev-parse --verify --quiet 'HEAD^{commit}')" || { echo "cannot resolve HEAD^{commit}" >&2; exit 1; }
-          head_sha="${head_sha%$'\r'}"
-          if [ "$GITHUB_SHA" != "$head_sha" ]; then echo "GITHUB_SHA ($GITHUB_SHA) != HEAD ($head_sha)" >&2; exit 1; fi
+          [ "$GITHUB_SHA" = "${head_sha%$'\r'}" ] || { echo "GITHUB_SHA ($GITHUB_SHA) != HEAD (${head_sha%$'\r'})" >&2; exit 1; }
           git branch -f main "$GITHUB_SHA"
 
       # Push to main: this runner's slice of every test, through the guarded runner, recording its part of the coverage map.
@@ -127,11 +122,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          rm -f tests/.map.json
-          run_id="$(gh run list --repo "$REPO" --workflow ci.yml --branch main --event push --commit "$BASE_SHA" --json databaseId,headSha,event,headBranch --jq "[.[] | select(.headSha == \"$BASE_SHA\" and .event == \"push\" and .headBranch == \"main\")][0].databaseId // empty")" || run_id=""
-          if [ -n "$run_id" ]; then gh run download "$run_id" --repo "$REPO" --name test-map --dir tests || rm -f tests/.map.json; fi
-          echo "map from main's run: ${run_id:-none}"
+        run: node scripts/ci-map-resolve.mjs --base "$BASE_SHA" --mode selection --repo "$REPO"
 
       # Changed, or the whole suite when the selection has nothing sound to stand on (no map for the base, a deleted
       # file, a change to a workflow, the runner, the harness or the map tracer).
@@ -146,35 +137,19 @@ jobs:
           git show "$BASE_SHA:scripts/pr-scope.mjs" > "$RUNNER_TEMP/pr-scope.mjs" 2>/dev/null || printf '%s\n' 'process.stdout.write("scope=full\nwhy=the base has no pr-scope\n")' > "$RUNNER_TEMP/pr-scope.mjs"
           node "$RUNNER_TEMP/pr-scope.mjs" "$BASE_SHA" | tee -a "$GITHUB_OUTPUT"
 
-      # E36 (build 24): each step's model, effort and floor must agree with its role file and script, so a drifted role
-      # file fails the PR. O2: on a PR the base commit's copy of the table (unpacked above) reads the PR's tree, so a PR
-      # cannot edit the table it is checked against; a push to main has no base and runs its own copy. It sits below the
-      # step that holds GH_TOKEN, so no PR code runs with that token in its environment.
       - name: Model table check
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          M="$RUNNER_TEMP/base/user/kit-tools/model-table.mjs"
-          if [ -f "$M" ]; then
-            node "$M" check .
-          else
-            echo "the base has no model-table.mjs: this run's copy runs"
-            node user/kit-tools/model-table.mjs check .
-          fi
+          M="$RUNNER_TEMP/base/user/kit-tools/model-table.mjs"; [ -f "$M" ] || { echo "the base has no model-table.mjs: this run's copy runs"; M=user/kit-tools/model-table.mjs; }
+          node "$M" check .
 
-      # E36/U9 (build 24): a release may not drop an enforced hold; this reads the holds against the latest release tag.
-      # O2: it blocks, as the owner ratified: a failing hold fails this job.
       - name: Hold check
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          H="$RUNNER_TEMP/base/user/kit-tools/hold-check.mjs"
-          if [ -f "$H" ]; then
-            node "$H" .
-          else
-            echo "the base has no hold-check.mjs: this run's copy runs"
-            node user/kit-tools/hold-check.mjs .
-          fi
+          H="$RUNNER_TEMP/base/user/kit-tools/hold-check.mjs"; [ -f "$H" ] || { echo "the base has no hold-check.mjs: this run's copy runs"; H=user/kit-tools/hold-check.mjs; }
+          node "$H" .
 
       - name: Every test
         if: github.event_name == 'pull_request' && steps.scope.outputs.scope != 'changed'
@@ -228,10 +203,7 @@ jobs:
           package-manager-cache: false
 
       - name: Prepare git identity
-        run: |
-          git config --global user.name "kit-ci"
-          git config --global user.email "kit-ci@users.noreply.github.com"
-          git config --global init.defaultBranch main
+        run: git config --global user.name "kit-ci" && git config --global user.email "kit-ci@users.noreply.github.com" && git config --global init.defaultBranch main
 
       # K128 (build 17): the test check runs the base commit's copy, unpacked before any of the PR's code runs. It runs
       # the PR's tests itself, which then share its machine: that limit is named in the build record. The workflow file
@@ -271,12 +243,10 @@ jobs:
         env:
           KIT_PR_REF_PARITY: ${{ vars.KIT_PR_REF_PARITY }}
         run: |
-          if [ "${GITHUB_ACTIONS:-}" != "true" ]; then echo "not in GitHub Actions: skipping PR main ref parity"; exit 0; fi
-          if [ "${KIT_PR_REF_PARITY:-}" = "0" ]; then echo "KIT_PR_REF_PARITY=0: skipping PR main ref parity"; exit 0; fi
-          if [[ ! "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then echo "invalid GITHUB_SHA: ${GITHUB_SHA:-<empty>}" >&2; exit 1; fi
+          [ "${GITHUB_ACTIONS:-}" = "true" ] && [ "${KIT_PR_REF_PARITY:-}" != "0" ] || exit 0
+          [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || { echo "invalid GITHUB_SHA: ${GITHUB_SHA:-<empty>}" >&2; exit 1; }
           head_sha="$(git rev-parse --verify --quiet 'HEAD^{commit}')" || { echo "cannot resolve HEAD^{commit}" >&2; exit 1; }
-          head_sha="${head_sha%$'\r'}"
-          if [ "$GITHUB_SHA" != "$head_sha" ]; then echo "GITHUB_SHA ($GITHUB_SHA) != HEAD ($head_sha)" >&2; exit 1; fi
+          [ "$GITHUB_SHA" = "${head_sha%$'\r'}" ] || { echo "GITHUB_SHA ($GITHUB_SHA) != HEAD (${head_sha%$'\r'})" >&2; exit 1; }
           git branch -f main "$GITHUB_SHA"
 
       # E-3: the PR's own copy runs too, after the base's, since it runs the PR's code; a PR that weakens the check
@@ -396,11 +366,8 @@ jobs:
           # F2 (1.51.4): the join runs only when every part of the unit-tests matrix is here; a missing part fails here, named.
           [[ "$UNIT_N" =~ ^[0-9]+$ ]] || { echo "the unit runner count is not an integer" >&2; exit 1; }
           if [ "${#parts[@]}" -ne "$UNIT_N" ]; then
-            for i in $(seq 0 $((UNIT_N - 1))); do
-              [ -n "$(find "$RUNNER_TEMP/parts" -name ".map-part-$i.json")" ] || echo "missing map part: shard $i" >&2
-            done
-            echo "found ${#parts[@]} map parts of $UNIT_N: not joining a partial map" >&2
-            exit 1
+            for i in $(seq 0 $((UNIT_N - 1))); do [ -n "$(find "$RUNNER_TEMP/parts" -name ".map-part-$i.json")" ] || echo "missing map part: shard $i" >&2; done
+            echo "found ${#parts[@]} map parts of $UNIT_N: not joining a partial map" >&2; exit 1
           fi
           node scripts/map-merge.mjs "${parts[@]}"
 
@@ -440,14 +407,9 @@ jobs:
           node-version: 22
           package-manager-cache: false
 
-      # The hook tests run `sh`; Git for Windows ships it in its bin folder (the runner's default branch is master).
       - name: Prepare the shell and git identity
         shell: pwsh
-        run: |
-          "C:\Program Files\Git\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-          git config --global user.name "kit-ci"
-          git config --global user.email "kit-ci@users.noreply.github.com"
-          git config --global init.defaultBranch main
+        run: '"C:\Program Files\Git\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8; git config --global user.name "kit-ci"; git config --global user.email "kit-ci@users.noreply.github.com"; git config --global init.defaultBranch main'
 
       # EVT-0421: give PR runners a local main ref at GITHUB_SHA (matching main pushes) while staying detached.
       - name: PR main ref parity
@@ -456,12 +418,10 @@ jobs:
         env:
           KIT_PR_REF_PARITY: ${{ vars.KIT_PR_REF_PARITY }}
         run: |
-          if [ "${GITHUB_ACTIONS:-}" != "true" ]; then echo "not in GitHub Actions: skipping PR main ref parity"; exit 0; fi
-          if [ "${KIT_PR_REF_PARITY:-}" = "0" ]; then echo "KIT_PR_REF_PARITY=0: skipping PR main ref parity"; exit 0; fi
-          if [[ ! "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then echo "invalid GITHUB_SHA: ${GITHUB_SHA:-<empty>}" >&2; exit 1; fi
+          [ "${GITHUB_ACTIONS:-}" = "true" ] && [ "${KIT_PR_REF_PARITY:-}" != "0" ] || exit 0
+          [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || { echo "invalid GITHUB_SHA: ${GITHUB_SHA:-<empty>}" >&2; exit 1; }
           head_sha="$(git rev-parse --verify --quiet 'HEAD^{commit}')" || { echo "cannot resolve HEAD^{commit}" >&2; exit 1; }
-          head_sha="${head_sha%$'\r'}"
-          if [ "$GITHUB_SHA" != "$head_sha" ]; then echo "GITHUB_SHA ($GITHUB_SHA) != HEAD ($head_sha)" >&2; exit 1; fi
+          [ "$GITHUB_SHA" = "${head_sha%$'\r'}" ] || { echo "GITHUB_SHA ($GITHUB_SHA) != HEAD (${head_sha%$'\r'})" >&2; exit 1; }
           git branch -f main "$GITHUB_SHA"
 
       # The test check's Windows part (the owner, 2026-11-18): the Linux test check leaves the Windows-only tests and the
@@ -501,11 +461,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          rm -f tests/.map.json
-          run_id="$(gh run list --repo "$REPO" --workflow ci.yml --branch main --event push --commit "$BASE_SHA" --json databaseId,headSha,event,headBranch --jq "[.[] | select(.headSha == \"$BASE_SHA\" and .event == \"push\" and .headBranch == \"main\")][0].databaseId // empty")" || run_id=""
-          if [ -n "$run_id" ]; then gh run download "$run_id" --repo "$REPO" --name test-map --dir tests || rm -f tests/.map.json; fi
-          echo "map from main's run: ${run_id:-none}"
+        run: node scripts/ci-map-resolve.mjs --base "$BASE_SHA" --mode selection --repo "$REPO"
 
       # The 30 s per-test cap is a report on every lane (K401), so Windows needs no cap of its own.
       - name: Windows tests
@@ -586,43 +542,34 @@ jobs:
           lane="$(node "$RUNNER_TEMP/pr-scope.mjs" --install "$BASE_SHA" 2>/dev/null | grep -E '^install=(true|false)$' || true)"
           echo "${lane:-install=true}" >> "$GITHUB_OUTPUT"
 
-      # The map that sizes the jobs: the base commit's on a PR, the previous main push's on a push (its run, found through
-      # the API, as the unit job finds the map it selects by). None found, the size step takes its fallback.
       - name: Coverage map for the sizing
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SIZE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          rm -f tests/.map.json
-          run_id="$(gh run list --repo "$REPO" --workflow ci.yml --branch main --event push --commit "$SIZE_SHA" --json databaseId,headSha,event,headBranch --jq "[.[] | select(.headSha == \"$SIZE_SHA\" and .event == \"push\" and .headBranch == \"main\")][0].databaseId // empty")" || run_id=""
-          if [ -n "$run_id" ]; then gh run download "$run_id" --repo "$REPO" --name test-map --dir tests || rm -f tests/.map.json; fi
-          echo "sizing map from main's run: ${run_id:-none}"
+        run: node scripts/ci-map-resolve.mjs --base "$SIZE_SHA" --mode sizing --repo "$REPO"
 
-      # Runner and slice counts from the map's measured time (scripts/ci-size.mjs). H1: the BASE commit's copy runs, never the
-      # PR's, with the base's test parser beside it; what it prints is checked below before any job reads it as a matrix. A PR
-      # counts its changed tests with --base (new or changed tests, a loop as one); a push has none. No map, or a base copy
-      # that cannot size (the base has no --base yet): four of each.
+      # Runner and slice counts from the map's measured time (scripts/ci-size.mjs, base copy). Cold/404 defaults to MAX_RUNNERS=6 (24 shards).
       - name: Size the jobs
         id: size
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          # A replace ref would hand the PR's own blob back as the base's (the build 17 sweep).
           GIT_NO_REPLACE_OBJECTS: '1'
         run: |
           OUT="$RUNNER_TEMP/size.txt"
-          fixed() { printf '%s\n' 'unit={"shard":[0,1,2,3]}' 'check={"slice":[0,1,2,3]}' 'mutation={"slice":[1]}' > "$OUT"; }
+          fixed() { printf '%s\n' 'unit={"shard":[0,1,2,3,4,5]}' 'check={"slice":[0,1,2,3]}' 'mutation={"slice":[1]}' > "$OUT"; }
           if [ -f tests/.map.json ]; then
             S="$RUNNER_TEMP/size-base"; mkdir -p "$S/scripts"
             git archive "$BASE_SHA" scripts project/.claude user/kit-hooks user/kit-tools 2> /dev/null | tar -x -C "$S" || true
             git show "$BASE_SHA:scripts/ci-size.mjs" > "$S/scripts/ci-size.mjs" 2> /dev/null || rm -f "$S/scripts/ci-size.mjs"
-            base=()
-            if [ "$EVENT" = "pull_request" ]; then base=(--base "$BASE_SHA"); fi
+            base=(); if [ "$EVENT" = "pull_request" ]; then base=(--base "$BASE_SHA"); fi
+            all_tests="$(find tests -maxdepth 1 -type f -name '*.test.mjs' | sort | paste -sd, -)"
+            tests_arg=(); if [ -n "$all_tests" ]; then tests_arg=(--tests "$all_tests"); fi
             rm -f "$OUT"
-            if [ -f "$S/scripts/ci-size.mjs" ] && node "$S/scripts/ci-size.mjs" --map tests/.map.json "${base[@]}" --github-output "$OUT"; then :; else echo "the base's ci-size could not size this run: four of each"; fixed; fi
+            if [ -f "$S/scripts/ci-size.mjs" ] && node "$S/scripts/ci-size.mjs" --map tests/.map.json "${tests_arg[@]}" "${base[@]}" --github-output "$OUT"; then :; else echo "the base's ci-size could not size this run: defaulting to MAX_RUNNERS=6"; fixed; fi
           else
             fixed
           fi
@@ -642,13 +589,7 @@ jobs:
           for n in "$unit_n" "$check_n"; do
             [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le 6 ] || { echo "a plan of $n runners is not 1 to 6" >&2; exit 1; }
           done
-          {
-            echo "unit=$unit"
-            echo "unit_n=$unit_n"
-            echo "check=$check"
-            echo "check_n=$check_n"
-            echo "mutation=$mutation"
-          } >> "$GITHUB_OUTPUT"
+          { echo "unit=$unit"; echo "unit_n=$unit_n"; echo "check=$check"; echo "check_n=$check_n"; echo "mutation=$mutation"; } >> "$GITHUB_OUTPUT"
 
   # T15 D1 and D2: install, upgrade and the guards, on both systems the kit runs on.
   install-check:
@@ -683,11 +624,7 @@ jobs:
 
       - name: Install check
         shell: bash
-        run: |
-          git config --global user.name "kit-ci"
-          git config --global user.email "kit-ci@users.noreply.github.com"
-          git config --global init.defaultBranch main
-          node scripts/ci-install-check.mjs
+        run: git config --global user.name "kit-ci" && git config --global user.email "kit-ci@users.noreply.github.com" && git config --global init.defaultBranch main && node scripts/ci-install-check.mjs
 
   slow-tests:
     needs: [lanes]
@@ -707,10 +644,7 @@ jobs:
           package-manager-cache: false
 
       - name: Prepare git identity
-        run: |
-          git config --global user.name "kit-ci"
-          git config --global user.email "kit-ci@users.noreply.github.com"
-          git config --global init.defaultBranch main
+        run: git config --global user.name "kit-ci" && git config --global user.email "kit-ci@users.noreply.github.com" && git config --global init.defaultBranch main
 
       # EVT-0421: give PR runners a local main ref at GITHUB_SHA (matching main pushes) while staying detached.
       - name: PR main ref parity
@@ -719,12 +653,10 @@ jobs:
         env:
           KIT_PR_REF_PARITY: ${{ vars.KIT_PR_REF_PARITY }}
         run: |
-          if [ "${GITHUB_ACTIONS:-}" != "true" ]; then echo "not in GitHub Actions: skipping PR main ref parity"; exit 0; fi
-          if [ "${KIT_PR_REF_PARITY:-}" = "0" ]; then echo "KIT_PR_REF_PARITY=0: skipping PR main ref parity"; exit 0; fi
-          if [[ ! "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then echo "invalid GITHUB_SHA: ${GITHUB_SHA:-<empty>}" >&2; exit 1; fi
+          [ "${GITHUB_ACTIONS:-}" = "true" ] && [ "${KIT_PR_REF_PARITY:-}" != "0" ] || exit 0
+          [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || { echo "invalid GITHUB_SHA: ${GITHUB_SHA:-<empty>}" >&2; exit 1; }
           head_sha="$(git rev-parse --verify --quiet 'HEAD^{commit}')" || { echo "cannot resolve HEAD^{commit}" >&2; exit 1; }
-          head_sha="${head_sha%$'\r'}"
-          if [ "$GITHUB_SHA" != "$head_sha" ]; then echo "GITHUB_SHA ($GITHUB_SHA) != HEAD ($head_sha)" >&2; exit 1; fi
+          [ "$GITHUB_SHA" = "${head_sha%$'\r'}" ] || { echo "GITHUB_SHA ($GITHUB_SHA) != HEAD (${head_sha%$'\r'})" >&2; exit 1; }
           git branch -f main "$GITHUB_SHA"
 
       # A large test's own time limit is the large size's (900 s), not the fast lane's.
@@ -760,10 +692,7 @@ jobs:
           package-manager-cache: false
 
       - name: Prepare git identity
-        run: |
-          git config --global user.name "kit-ci"
-          git config --global user.email "kit-ci@users.noreply.github.com"
-          git config --global init.defaultBranch main
+        run: git config --global user.name "kit-ci" && git config --global user.email "kit-ci@users.noreply.github.com" && git config --global init.defaultBranch main
 
       - name: Coverage map for the base commit
         shell: bash
@@ -771,11 +700,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          rm -f tests/.map.json
-          run_id="$(gh run list --repo "$REPO" --workflow ci.yml --branch main --event push --commit "$BASE_SHA" --json databaseId,headSha,event,headBranch --jq "[.[] | select(.headSha == \"$BASE_SHA\" and .event == \"push\" and .headBranch == \"main\")][0].databaseId // empty")" || run_id=""
-          if [ -n "$run_id" ]; then gh run download "$run_id" --repo "$REPO" --name test-map --dir tests || rm -f tests/.map.json; fi
-          echo "map from main's run: ${run_id:-none}"
+        run: node scripts/ci-map-resolve.mjs --base "$BASE_SHA" --mode selection --repo "$REPO"
 
       - name: Flips within the budget (report only)
         run: node scripts/flip-plan.mjs --base ${{ github.event.pull_request.base.sha }} --budget 150 || echo "flip-plan exit $? is report only, so this job still passes"
@@ -1007,15 +932,10 @@ jobs:
           if printf '%s\n' "$out" | grep -qE 'owner-accepted|owner-accept override|behaviour-scenarios\.json'; then exit "$rc"; fi
           if git cat-file -e "$PR_BASE:docs/evals/behaviour-scenarios.json" 2>/dev/null && ! git cat-file -e "$PR_HEAD:docs/evals/behaviour-scenarios.json" 2>/dev/null; then exit "$rc"; fi
           if [ "${DRAFT:-}" = "true" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${PR_NUM:-}" ] && command -v gh >/dev/null 2>&1; then
-            live_draft=""
-            if live_draft="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUM" --jq .draft 2>/dev/null)"; then
-              if [ "$live_draft" = "false" ]; then DRAFT="false"; fi
-            fi
+            live_draft="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUM" --jq .draft 2>/dev/null || true)"
+            [ "$live_draft" = "false" ] && DRAFT="false"
           fi
-          if [ "${DRAFT:-}" = "true" ]; then
-            echo "recall receipt owed (draft)"
-            exit 0
-          fi
+          if [ "${DRAFT:-}" = "true" ]; then echo "recall receipt owed (draft)"; exit 0; fi
           echo "::warning::NG-R2: recall is non-blocking/async on PRs (run .github/workflows/recall.yml for rule evals)"
           exit 0
 
@@ -1025,16 +945,9 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          R="$RUNNER_TEMP/base/scripts/reliability-check.mjs"
-          if [ -f "$R" ]; then
-            node "$R" --phase pr --base "$BASE_SHA"
-          else
-            node scripts/reliability-check.mjs --phase pr --base "$BASE_SHA"
-          fi
+        run: R="$RUNNER_TEMP/base/scripts/reliability-check.mjs"; [ -f "$R" ] || R=scripts/reliability-check.mjs; node "$R" --phase pr --base "$BASE_SHA"
 
-      # RETRO-G7 (EVT-0381) / S1 (v2.4.3): routine PRs without VERSION bumps are decoupled from tag-parity;
-      # release tags enforce tag-parity unconditionally in .github/workflows/release-tag-install.yml.
+      # RETRO-G7 / Intake #196: shared release-tag-verify runs on PR watched files and push event.before (guarding root commit).
       - name: Tag parity
         id: tagparity
         if: ${{ !cancelled() }}
@@ -1042,37 +955,39 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           PR_BASE: origin/${{ github.base_ref }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
           if [ "$EVENT" = "pull_request" ]; then
-            if git diff --quiet "$PR_BASE" HEAD -- VERSION; then
-              echo "tag-parity: VERSION unchanged on routine PR (enforced on release tags in release-tag-install.yml)"
-              exit 0
+            V="$RUNNER_TEMP/base/scripts/release-tag-verify.mjs"
+            if [ -f "$V" ]; then KIT_RECORD_ROOT=. node "$V" --mode pr --base "$PR_BASE"; else
+              if git diff --quiet "$PR_BASE" HEAD -- VERSION .github/workflows/release-tag-install.yml scripts/build-record.mjs docs/untagged-allowlist.json; then
+                echo "tag-parity: VERSION unchanged on routine PR (enforced on release tags in release-tag-install.yml)"; exit 0
+              fi
+              B="$RUNNER_TEMP/base/scripts/build-record.mjs"; grep -qs -- '--tag-parity' "$B" || B=scripts/build-record.mjs
+              KIT_RECORD_ROOT=. node "$B" --tag-parity --base "$PR_BASE"
             fi
-            B="$RUNNER_TEMP/base/scripts/build-record.mjs"
-            grep -qs -- '--tag-parity' "$B" || { echo "the base has no --tag-parity in build-record.mjs: this PR's copy runs"; B=scripts/build-record.mjs; }
-            KIT_RECORD_ROOT=. node "$B" --tag-parity --base "$PR_BASE"
           else
-            if git diff --quiet HEAD~1 HEAD -- VERSION 2>/dev/null; then
-              echo "tag-parity: VERSION unchanged on push (enforced on release tags in release-tag-install.yml)"
-              exit 0
-            fi
-            KIT_RECORD_ROOT=. node scripts/build-record.mjs --tag-parity --base HEAD~1
+            KIT_RECORD_ROOT=. node scripts/release-tag-verify.mjs --mode push --before "$BEFORE_SHA"
           fi
 
-      # EVT-0445: verify recall order edges, hash table, ci.yml trigger/draft branch, merge-gate F1, and shadow soak log integrity.
+      # Intake #196 Inc 0: <5s all-size forward-walk (zero size exemptions; shadow-mode until 10-run soak, rollbackLatchPath: null).
+      - name: Forward walk
+        id: forwardwalk
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          KIT_FORWARD_WALK_ENFORCE: ${{ vars.KIT_FORWARD_WALK_ENFORCE }}
+        run: |
+          F="$RUNNER_TEMP/base/scripts/forward-walk.mjs"; [ -f "$F" ] || F=scripts/forward-walk.mjs
+          mode=shadow; [ "${KIT_FORWARD_WALK_ENFORCE:-}" = "1" ] && mode=enforce
+          node "$F" --base "$BASE_SHA" --mode "$mode"
+
       - name: Order lint
         id: orderlint
         if: ${{ !cancelled() }}
         shell: bash
-        run: |
-          O="$RUNNER_TEMP/base/scripts/order-lint.mjs"
-          if [ -f "$O" ]; then
-            node "$O" --root .
-          else
-            echo "the base has no order-lint.mjs: this PR's copy runs"
-            node scripts/order-lint.mjs --root .
-          fi
+        run: O="$RUNNER_TEMP/base/scripts/order-lint.mjs"; [ -f "$O" ] || O=scripts/order-lint.mjs; node "$O" --root .
 
       # E-3: the PR's own copies run here, after every step that judges by the base's copy (and after the lint), since
       # they run the PR's code, which could swap the unpacked copy or the tools. A leak or a weakened check is held by
@@ -1168,6 +1083,7 @@ jobs:
           if [ "${{ steps.reliability.outcome == 'failure' }}" = "true" ]; then faults="$faults reliability"; fi
           if [ "${{ steps.tagparity.outcome == 'failure' }}" = "true" ]; then faults="$faults tagparity"; fi
           if [ "${{ steps.unitcheck.outcome == 'failure' }}" = "true" ]; then faults="$faults unitcheck"; fi
+          if [ "${{ steps.forwardwalk.outcome == 'failure' }}" = "true" ]; then faults="$faults forwardwalk"; fi
           if [ "${{ steps.orderlint.outcome == 'failure' }}" = "true" ]; then faults="$faults orderlint"; fi
           echo "base_faults=${faults# }" >> "$GITHUB_OUTPUT"
 
@@ -1259,12 +1175,10 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          rm -f tests/.map.json
           if [ "$EVENT" = "pull_request" ]; then
-            run_id="$(gh run list --repo "$REPO" --workflow ci.yml --branch main --event push --commit "$BASE_SHA" --json databaseId,headSha,event,headBranch --jq "[.[] | select(.headSha == \"$BASE_SHA\" and .event == \"push\" and .headBranch == \"main\")][0].databaseId // empty")" || run_id=""
-            if [ -n "$run_id" ]; then gh run download "$run_id" --repo "$REPO" --name test-map --dir tests || rm -f tests/.map.json; fi
+            node scripts/ci-map-resolve.mjs --base "$BASE_SHA" --mode sizing --repo "$REPO"
           else
-            gh run download "$RUN_ID" --repo "$REPO" --name test-map --dir tests || rm -f tests/.map.json
+            node scripts/ci-map-resolve.mjs --run-id "$RUN_ID" --repo "$REPO"
           fi
           if [ -f tests/.map.json ]; then echo "budget map loaded"; else echo "budget map absent: skipping --map gate"; fi
 
@@ -1284,6 +1198,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           UNIT_N: ${{ needs.lanes.outputs.unit_n }}
+          KIT_CI_BUDGET_ENFORCE: ${{ vars.KIT_CI_BUDGET_ENFORCE }}
         run: |
           set -o pipefail
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" | jq -s '{total_count: .[0].total_count, jobs: [.[].jobs[]]}' > "$RUNNER_TEMP/jobs.json"
@@ -1299,23 +1214,15 @@ jobs:
             jq -s '.' "$RUNNER_TEMP/history.jsonl" > "$RUNNER_TEMP/history.json"
           }
           if [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
-            if fetch_history; then
-              history=(--history "$RUNNER_TEMP/history.json")
-            else
-              echo "::warning::the earlier main runs could not be read: no trend this run"
-            fi
+            if fetch_history; then history=(--history "$RUNNER_TEMP/history.json"); else echo "::warning::the earlier main runs could not be read: no trend this run"; fi
           fi
           S="$RUNNER_TEMP/base/scripts"; [ -f "$S/ci-budget.mjs" ] || S="scripts"
           map_args=()
           if [ -f tests/.map.json ] && grep -q -- '--map' "$S/ci-budget.mjs"; then
             shards=$(( ${UNIT_N:-4} * 4 ))
             map_args=(--map tests/.map.json --shards "$shards" --wall 90 --predicted 180)
-            if [ "$EVENT" = "pull_request" ]; then
-              if grep -q -- '--map-report-only' "$S/ci-budget.mjs"; then
-                map_args+=(--map-report-only)
-              else
-                map_args=()
-              fi
+            if [ "$EVENT" = "pull_request" ] && [ "${KIT_CI_BUDGET_ENFORCE:-}" != "1" ]; then
+              if grep -q -- '--map-report-only' "$S/ci-budget.mjs"; then map_args+=(--map-report-only); else map_args=(); fi
             fi
           fi
           node "$( [ -f "$RUNNER_TEMP/base/scripts/ci-budget.mjs" ] && echo "$RUNNER_TEMP/base/" )scripts/ci-budget.mjs" --jobs "$RUNNER_TEMP/jobs.json" --self "${{ github.job }}" --skip minimal-code "${map_args[@]}" "${history[@]}"

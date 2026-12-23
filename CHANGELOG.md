@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.4.5 - CI Parity Recovery (2026-12-22)
+
+Stops main push cancellations, consolidates five test-map lookups into ci-map-resolve.mjs, shares tag verification with Phase 2 recovery, enforces all-size forward-walk with springboard hardening, and trims 93 lines from ci.yml.
+
+### Added
+- Adds shared `scripts/release-tag-verify.mjs` across tags, PRs, and pushes, hardens `scripts/build-record.mjs` Phase 2 recovery, warns on malformed report-only maps, and adds env parity tests.
+- Adds `<5s` `scripts/forward-walk.mjs` with zero size exemptions in `plan-check.mjs`, `merge-gate.mjs`, `.githooks/pre-push`, and `ci.yml`, and locks mechanical `next` commands in `springboard-core.mjs`.
+
+### Fixed
+- Switches `.github/workflows/ci.yml` to PR-only cancel, replaces 5 duplicate `test-map` lookups with `scripts/ci-map-resolve.mjs` (6-runner cold fallback, exit 3 on 5xx), adds median test sizing, and trims 93 lines.
+
 ## 2.4.4 - CI Attempt Flag Gate (2026-12-22)
 
 Gates main-push rerun exemptions in scripts/ci-attempt.mjs behind an explicit CLI flag so ambient GitHub Actions runner env vars cannot leak into tests/ci-attempt.test.mjs.

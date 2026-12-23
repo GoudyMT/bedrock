@@ -48,18 +48,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAG_VER="${GITHUB_REF_NAME#v}"
-          FILE_VER="$(tr -d '[:space:]' < VERSION)"
-          if [ "$TAG_VER" != "$FILE_VER" ]; then
-            echo "RETRO-G7 FAIL: tag $GITHUB_REF_NAME does not match VERSION=$FILE_VER"
-            exit 1
-          fi
-          PREV_VER="$(git show HEAD~1:VERSION 2>/dev/null | tr -d '[:space:]' || true)"
-          if [ "$PREV_VER" = "$FILE_VER" ]; then
-            echo "RETRO-G7 FAIL: tag $GITHUB_REF_NAME sits on a commit that did not bump VERSION (HEAD~1 is already $PREV_VER)"
-            exit 1
-          fi
-          KIT_RECORD_ROOT=. node scripts/build-record.mjs --tag-parity --base HEAD
+          KIT_RECORD_ROOT=. node scripts/release-tag-verify.mjs --mode tag --tag "$GITHUB_REF_NAME" --check-tag-head
 
       - name: Release copy guard says carvedOut null and wouldBlock false
         shell: bash

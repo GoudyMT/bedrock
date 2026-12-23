@@ -1010,6 +1010,8 @@ function planLockFaults(plan, text, unitCount, degradedFlag) {
 			else livePool = out.livePool;
 		} else notice = pool.singleFamilyNotice;
 	}
+	// Intake #196 Inc 0: zero size exemptions from <5s forward-walk (runs even when unitCount < 2).
+	found.push(...forwardWalkFaults(root, null));
 	if (unitCount < 2) return { found, notice };
 	const { common } = gateLockFiles(plan);
 	if (common === null) return { found: [...found, `the plan has ${unitCount} units and needs ${PLAN_LOCK}, but it is not in a git repo`], notice };
@@ -1121,8 +1123,23 @@ function preflightFaults(plan, text, base) {
 const RELEASE_CHECKS = 'kit-release-checks.jsonl';
 const HOTFIX_MAX_FILES = 5;
 const ROUND_ZERO = ['scripts', 'round-zero.mjs'];
+const FORWARD_WALK = ['scripts', 'forward-walk.mjs'];
+const FORWARD_WALK_MS = 5000;
 const ROUND_ZERO_MS = 120000;
 const BOARD_MS = 20000;
+
+// Intake #196 Inc 0: <5s all-size forward-walk (zero size exemptions; runs on hotfix escapes too, shadow-mode during 10-run soak).
+function forwardWalkFaults(root, base) {
+	if (!root) return [];
+	const script = path.join(root, ...FORWARD_WALK);
+	if (!fs.existsSync(script)) return [];
+	const args = [script, '--root', root, '--mode', 'shadow'];
+	if (base && /^[0-9a-f]{40}$/i.test(base)) args.push('--base', base);
+	const r = spawnSync(process.execPath, args, { cwd: root, encoding: 'utf8', timeout: FORWARD_WALK_MS, windowsHide: true, maxBuffer: 1 << 22 });
+	if (r.status === 0) return [];
+	const first = String(r.stderr || r.stdout || '').split('\n').find(Boolean) || (r.error ? r.error.message : `exit ${r.status}`);
+	return [`forward-walk (${FORWARD_WALK.join('/')}) failed: ${first.slice(0, 180)}`];
+}
 
 // R2 P1 (v2.4.2) portable C7. A release from 2.4.2 on has one signed row in kit-release-checks.jsonl, written by
 // release-check.mjs: { at, tag, sha, ciRunId, carvedOut, wouldBlock, full, hmac }, HMAC-SHA256 over the first seven
@@ -1384,6 +1401,8 @@ function lifecycleFaults(args, text, base) {
 		priorRelease = prior.release;
 		priorRollover = prior.rollover;
 	}
+	// Intake #196 Inc 0: forward-walk runs on all plans including C7 hotfix escapes (zero size exemptions).
+	found.push(...forwardWalkFaults(root, base));
 	if (!args.skipLocalGate) found.push(...roundZeroFaults(root));
 	return { found, notes, priorRelease, priorRollover, p0Overrides: cap.overrides };
 }

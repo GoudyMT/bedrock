@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="400" viewBox="0 0 920 400" role="img" aria-label="Bedrock v2.4.5 Before and After: CI map resolution, concurrency, and forward-walk coverage">
+  <title>Bedrock v2.4.5: Before and After CI Parity Recovery</title>
+  <desc>Before and after comparison showing how Bedrock v2.4.5 replaces main-push cancellations, 5 duplicate map lookups, and walk exemptions with one resolver, 6-runner cold fallback, and all-size forward-walk.</desc>
+  <defs>
+    <linearGradient id="bg245ba" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1324"/>
+      <stop offset="100%" stop-color="#152238"/>
+    </linearGradient>
+  </defs>
+  <rect width="920" height="400" rx="14" fill="url(#bg245ba)"/>
+  <text x="32" y="36" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2">BEDROCK V2.4.5 | BEFORE AND AFTER</text>
+  <text x="32" y="64" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Stopping the Self-Poisoning CI Loop</text>
+  <text x="32" y="84" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">ci.yml shrinks by 93 lines (1346 to 1253) while closing PR, main, and tag blind spots.</text>
+  <rect x="32" y="108" width="416" height="256" rx="10" fill="#23131c" stroke="#f87171" stroke-width="1.2"/>
+  <text x="52" y="136" fill="#fca5a5" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">BEFORE (v2.4.4)</text>
+  <text x="52" y="168" fill="#fecaca" font-family="Segoe UI, Arial, sans-serif" font-size="12">- Main pushes cancelled each other and dropped map-merge</text>
+  <text x="52" y="198" fill="#fecaca" font-family="Segoe UI, Arial, sans-serif" font-size="12">- 5 duplicate exact-SHA lookups fell back to 4 runners (16 shards)</text>
+  <text x="52" y="228" fill="#fecaca" font-family="Segoe UI, Arial, sans-serif" font-size="12">- Cold 404 and 5xx outages folded into 199.6s over-budget fails</text>
+  <text x="52" y="258" fill="#fecaca" font-family="Segoe UI, Arial, sans-serif" font-size="12">- PR CI skipped tag checks on release workflow edits</text>
+  <text x="52" y="288" fill="#fecaca" font-family="Segoe UI, Arial, sans-serif" font-size="12">- Small plans and autofix pushes skipped forward-walk</text>
+  <text x="52" y="318" fill="#fecaca" font-family="Segoe UI, Arial, sans-serif" font-size="12">- Mechanical springboard next accepted unvalidated strings</text>
+  <rect x="472" y="108" width="416" height="256" rx="10" fill="#0f2622" stroke="#34d399" stroke-width="1.2"/>
+  <text x="492" y="136" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">AFTER (v2.4.5)</text>
+  <text x="492" y="168" fill="#d1fae5" font-family="Segoe UI, Arial, sans-serif" font-size="12">- PR-only cancel keeps every main push and map-merge running</text>
+  <text x="492" y="198" fill="#d1fae5" font-family="Segoe UI, Arial, sans-serif" font-size="12">- One ci-map-resolve.mjs walks 10 ancestors for sizing</text>
+  <text x="492" y="228" fill="#d1fae5" font-family="Segoe UI, Arial, sans-serif" font-size="12">- Cold 404 uses 6 runners (24 shards); 5xx retries 3x then exit 3</text>
+  <text x="492" y="258" fill="#d1fae5" font-family="Segoe UI, Arial, sans-serif" font-size="12">- Shared release-tag-verify.mjs runs on tags, PRs, and pushes</text>
+  <text x="492" y="288" fill="#d1fae5" font-family="Segoe UI, Arial, sans-serif" font-size="12">- All-size &lt;5s forward-walk runs on hotfixes and autofix too</text>
+  <text x="492" y="318" fill="#d1fae5" font-family="Segoe UI, Arial, sans-serif" font-size="12">- Mechanical springboard next locked to frozen gate table</text>
+</svg>
