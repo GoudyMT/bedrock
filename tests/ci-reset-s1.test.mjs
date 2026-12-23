@@ -126,8 +126,8 @@ test('S1 ci-budget --map-report-only reports over-budget map predictions without
 test('S1 release-tag-install enforces tag-parity and ci.yml wires PR --map report-only, decoupled tag-parity, and NG-R2 non-blocking recall', () => {
 	const rti = fs.readFileSync(path.resolve('.github/workflows/release-tag-install.yml'), 'utf8');
 	assert.match(rti, /- name: Tag parity \(RETRO-G7\)/);
-	assert.match(rti, /KIT_RECORD_ROOT=\. node scripts\/build-record\.mjs --tag-parity --base HEAD/); // pin: 1
-	assert.match(rti, /PREV_VER="\$\(git show HEAD~1:VERSION/);
+	assert.match(rti, /set -euo pipefail/);
+	assert.match(rti, /KIT_RECORD_ROOT=\. node scripts\/release-tag-verify\.mjs --mode tag --tag "\$GITHUB_REF_NAME" --check-tag-head/); // pin: 1
 
 	const ci = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8');
 	assert.match(ci, /map_args\+=\(--map-report-only\)/);
