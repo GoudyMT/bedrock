@@ -7,6 +7,9 @@ import fs from 'node:fs';
 
 const file = process.argv[2] ?? '';
 const attempt = String(process.env.GITHUB_RUN_ATTEMPT ?? '').trim();
+const eventName = String(process.env.GITHUB_EVENT_NAME ?? '').trim();
+const ref = String(process.env.GITHUB_REF ?? '').trim();
+const isMainPush = eventName === 'push' && ref === 'refs/heads/main';
 
 function refuse(message) {
   process.stderr.write(`${message}\n`);
@@ -17,6 +20,9 @@ if (!/^[0-9]+$/.test(attempt)) {
   refuse(`GITHUB_RUN_ATTEMPT "${attempt}" is not a whole number: the run does not count as green`);
 } else if (Number(attempt) === 1) {
   // The first attempt: nothing to judge here, and nothing printed.
+} else if (isMainPush) {
+  // Main push runs cannot be "fixed by a new push" to the same SHA; allow reruns instead of locking main red.
+  process.stdout.write(`retry allowed on main push: attempt ${Number(attempt)} (main push runs do not lock permanently red)\n`);
 } else if (Number(attempt) >= 3) {
   refuse(`attempt ${Number(attempt)}: a run started again more than once is not green; fix it by a new push`);
 } else {

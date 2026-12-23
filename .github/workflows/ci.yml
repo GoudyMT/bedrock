@@ -1016,7 +1016,8 @@ jobs:
             echo "recall receipt owed (draft)"
             exit 0
           fi
-          exit "$rc"
+          echo "::warning::NG-R2: recall is non-blocking/async on PRs (run .github/workflows/recall.yml for rule evals)"
+          exit 0
 
       - name: Reliability triggers
         id: reliability
@@ -1032,7 +1033,8 @@ jobs:
             node scripts/reliability-check.mjs --phase pr --base "$BASE_SHA"
           fi
 
-      # RETRO-G7 (EVT-0381): verify prior main VERSION bumps >= 2.2.1 carry a valid v<ver> tag or reverted-release exemption.
+      # RETRO-G7 (EVT-0381) / S1 (v2.4.3): routine PRs without VERSION bumps are decoupled from tag-parity;
+      # release tags enforce tag-parity unconditionally in .github/workflows/release-tag-install.yml.
       - name: Tag parity
         id: tagparity
         if: ${{ !cancelled() }}
@@ -1043,10 +1045,18 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           if [ "$EVENT" = "pull_request" ]; then
+            if git diff --quiet "$PR_BASE" HEAD -- VERSION; then
+              echo "tag-parity: VERSION unchanged on routine PR (enforced on release tags in release-tag-install.yml)"
+              exit 0
+            fi
             B="$RUNNER_TEMP/base/scripts/build-record.mjs"
             grep -qs -- '--tag-parity' "$B" || { echo "the base has no --tag-parity in build-record.mjs: this PR's copy runs"; B=scripts/build-record.mjs; }
             KIT_RECORD_ROOT=. node "$B" --tag-parity --base "$PR_BASE"
           else
+            if git diff --quiet HEAD~1 HEAD -- VERSION 2>/dev/null; then
+              echo "tag-parity: VERSION unchanged on push (enforced on release tags in release-tag-install.yml)"
+              exit 0
+            fi
             KIT_RECORD_ROOT=. node scripts/build-record.mjs --tag-parity --base HEAD~1
           fi
 
@@ -1297,9 +1307,16 @@ jobs:
           fi
           S="$RUNNER_TEMP/base/scripts"; [ -f "$S/ci-budget.mjs" ] || S="scripts"
           map_args=()
-          if [ "$EVENT" != "pull_request" ] && [ -f tests/.map.json ] && grep -q -- '--map' "$S/ci-budget.mjs"; then
+          if [ -f tests/.map.json ] && grep -q -- '--map' "$S/ci-budget.mjs"; then
             shards=$(( ${UNIT_N:-4} * 4 ))
             map_args=(--map tests/.map.json --shards "$shards" --wall 90 --predicted 180)
+            if [ "$EVENT" = "pull_request" ]; then
+              if grep -q -- '--map-report-only' "$S/ci-budget.mjs"; then
+                map_args+=(--map-report-only)
+              else
+                map_args=()
+              fi
+            fi
           fi
           node "$( [ -f "$RUNNER_TEMP/base/scripts/ci-budget.mjs" ] && echo "$RUNNER_TEMP/base/" )scripts/ci-budget.mjs" --jobs "$RUNNER_TEMP/jobs.json" --self "${{ github.job }}" --skip minimal-code "${map_args[@]}" "${history[@]}"
 

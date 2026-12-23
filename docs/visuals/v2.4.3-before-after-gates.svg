@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="480" viewBox="0 0 920 480" role="img" aria-label="Bedrock v2.4.3 Before and After: CI gate friction versus decoupled routine PR and live post-merge verification">
+  <title>Bedrock v2.4.3: Before and After CI Gate Reset</title>
+  <desc>Side-by-side comparison of five CI and release behaviors before v2.4.3 (routine PR version deadlocks, permanent red main reruns, prose-only post-merge checks, asymmetric map gates, blocking PR recall) versus after v2.4.3.</desc>
+  <defs>
+    <linearGradient id="bg243ba" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1324"/>
+      <stop offset="100%" stop-color="#152238"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="920" height="480" rx="14" fill="url(#bg243ba)"/>
+
+  <text x="32" y="34" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2">BEDROCK V2.4.3 | BEFORE AND AFTER</text>
+  <text x="32" y="60" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Removing Routine PR Deadlocks and False-Green Checks</text>
+  <text x="32" y="80" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">Five structural fixes moving verification to the exact boundary where it belongs.</text>
+
+  <!-- Column headers -->
+  <rect x="32" y="100" width="398" height="36" rx="8" fill="#3b1620" stroke="#f87171" stroke-width="1.2"/>
+  <text x="231" y="123" text-anchor="middle" fill="#fca5a5" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">BEFORE (v2.4.2)</text>
+
+  <rect x="490" y="100" width="398" height="36" rx="8" fill="#0d3328" stroke="#34d399" stroke-width="1.2"/>
+  <text x="689" y="123" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">AFTER (v2.4.3)</text>
+
+  <!-- Row 1 -->
+  <rect x="32" y="148" width="398" height="54" rx="8" fill="#182235" stroke="#475569" stroke-width="1"/>
+  <text x="48" y="170" fill="#f87171" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">1. Install Scoping</text>
+  <text x="48" y="189" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Workflow edits forced VERSION bump and build record.</text>
+  <path d="M 434 175 L 480 175" stroke="#34d399" stroke-width="2" fill="none"/>
+  <polygon points="480,170 488,175 480,180" fill="#34d399"/>
+  <rect x="490" y="148" width="398" height="54" rx="8" fill="#13293d" stroke="#34d399" stroke-width="1"/>
+  <text x="506" y="170" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">1. Derived From RELEASE_PATHS</text>
+  <text x="506" y="189" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Edits outside release paths skip install and version ceremony.</text>
+
+  <!-- Row 2 -->
+  <rect x="32" y="212" width="398" height="54" rx="8" fill="#182235" stroke="#475569" stroke-width="1"/>
+  <text x="48" y="234" fill="#f87171" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">2. Tag Parity Placement</text>
+  <text x="48" y="253" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Blocked routine PRs; release-tag-install skipped parity.</text>
+  <path d="M 434 239 L 480 239" stroke="#34d399" stroke-width="2" fill="none"/>
+  <polygon points="480,234 488,239 480,244" fill="#34d399"/>
+  <rect x="490" y="212" width="398" height="54" rx="8" fill="#13293d" stroke="#34d399" stroke-width="1"/>
+  <text x="506" y="234" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">2. Release Tag Enforcement</text>
+  <text x="506" y="253" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Routine PRs skip tag parity; every v* tag verifies parity.</text>
+
+  <!-- Row 3 -->
+  <rect x="32" y="276" width="398" height="54" rx="8" fill="#182235" stroke="#475569" stroke-width="1"/>
+  <text x="48" y="298" fill="#f87171" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">3. Main Branch Reruns</text>
+  <text x="48" y="317" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Attempt 2 locked main red forever on non-setup failures.</text>
+  <path d="M 434 303 L 480 303" stroke="#34d399" stroke-width="2" fill="none"/>
+  <polygon points="480,298 488,303 480,308" fill="#34d399"/>
+  <rect x="490" y="276" width="398" height="54" rx="8" fill="#13293d" stroke="#34d399" stroke-width="1"/>
+  <text x="506" y="298" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">3. Unblocked Main Reruns</text>
+  <text x="506" y="317" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Main push reruns pass cleanly while PR K380 stays strict.</text>
+
+  <!-- Row 4 -->
+  <rect x="32" y="340" width="398" height="54" rx="8" fill="#182235" stroke="#475569" stroke-width="1"/>
+  <text x="48" y="362" fill="#f87171" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">4. Post-Merge Verification</text>
+  <text x="48" y="381" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Prose receipts let green CodeQL mask red main CI.</text>
+  <path d="M 434 367 L 480 367" stroke="#34d399" stroke-width="2" fill="none"/>
+  <polygon points="480,362 488,367 480,372" fill="#34d399"/>
+  <rect x="490" y="340" width="398" height="54" rx="8" fill="#13293d" stroke="#34d399" stroke-width="1"/>
+  <text x="506" y="362" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">4. Live GitHub API Check</text>
+  <text x="506" y="381" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Queries ci.yml push run on target SHA and fails closed.</text>
+
+  <!-- Row 5 -->
+  <rect x="32" y="404" width="398" height="54" rx="8" fill="#182235" stroke="#475569" stroke-width="1"/>
+  <text x="48" y="426" fill="#f87171" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">5. Map Parity and PR Recall</text>
+  <text x="48" y="445" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">PRs skipped map budget while blocking on recall runs.</text>
+  <path d="M 434 431 L 480 431" stroke="#34d399" stroke-width="2" fill="none"/>
+  <polygon points="480,426 488,431 480,436" fill="#34d399"/>
+  <rect x="490" y="404" width="398" height="54" rx="8" fill="#13293d" stroke="#34d399" stroke-width="1"/>
+  <text x="506" y="426" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">5. PR Map Report and Async Recall</text>
+  <text x="506" y="445" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">PRs report map budget parity; recall runs asynchronously.</text>
+</svg>

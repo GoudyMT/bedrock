@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="520" viewBox="0 0 920 520" role="img" aria-label="Bedrock v2.4.3 CI Reset: Routine PR fast path, release tag verification, and live GitHub API post-merge gate">
+  <title>Bedrock v2.4.3: CI Reset and Live Post-Merge Verification</title>
+  <desc>Flow diagram showing how Bedrock v2.4.3 decouples routine pull requests from version and tag ceremony, moves tag parity to release tags, runs PR map budget parity in report-only mode, keeps recall non-blocking, and enforces live GitHub Actions post-merge verification.</desc>
+  <defs>
+    <linearGradient id="bg243" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0a1628"/>
+      <stop offset="100%" stop-color="#14233c"/>
+    </linearGradient>
+    <linearGradient id="accentGreen243" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="accentBlue243" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="accentAmber243" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#d97706"/>
+      <stop offset="100%" stop-color="#fbbf24"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="920" height="520" rx="14" fill="url(#bg243)"/>
+
+  <text x="32" y="34" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2">BEDROCK V2.4.3 | CI RESET</text>
+  <text x="32" y="60" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Decoupled Pull Requests, Tag Parity, and Live API Verification</text>
+  <text x="32" y="80" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">Separates routine fixes from release ceremony while closing false-green post-merge blind spots.</text>
+
+  <!-- Lane 1: Routine Pull Request -->
+  <rect x="32" y="102" width="856" height="118" rx="12" fill="#0f1f38" stroke="#244068" stroke-width="1.4"/>
+  <rect x="32" y="102" width="8" height="118" rx="4" fill="url(#accentBlue243)"/>
+  <text x="56" y="126" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">1. Routine Pull Request (outside RELEASE_PATHS)</text>
+
+  <rect x="56" y="140" width="184" height="64" rx="8" fill="#162b4d" stroke="#38bdf8" stroke-width="1.2"/>
+  <text x="148" y="164" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Install Surface Scope</text>
+  <text x="148" y="182" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11">Workflows, tests, docs</text>
+  <text x="148" y="196" text-anchor="middle" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Skip VERSION ceremony</text>
+
+  <path d="M 240 172 L 274 172" stroke="#38bdf8" stroke-width="2" fill="none"/>
+  <polygon points="274,167 284,172 274,177" fill="#38bdf8"/>
+
+  <rect x="284" y="140" width="184" height="64" rx="8" fill="#162b4d" stroke="#38bdf8" stroke-width="1.2"/>
+  <text x="376" y="164" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">PR Map Budget Parity</text>
+  <text x="376" y="182" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11">Runs --map on PRs</text>
+  <text x="376" y="196" text-anchor="middle" fill="#fbbf24" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Report-only in v2.4.3</text>
+
+  <path d="M 468 172 L 502 172" stroke="#38bdf8" stroke-width="2" fill="none"/>
+  <polygon points="502,167 512,172 502,177" fill="#38bdf8"/>
+
+  <rect x="512" y="140" width="184" height="64" rx="8" fill="#162b4d" stroke="#38bdf8" stroke-width="1.2"/>
+  <text x="604" y="164" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Async Recall (NG-R2)</text>
+  <text x="604" y="182" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11">Non-blocking warning</text>
+  <text x="604" y="196" text-anchor="middle" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Manual eval workflow</text>
+
+  <path d="M 696 172 L 730 172" stroke="#38bdf8" stroke-width="2" fill="none"/>
+  <polygon points="730,167 740,172 730,177" fill="#38bdf8"/>
+
+  <rect x="740" y="140" width="132" height="64" rx="8" fill="#0d3328" stroke="#34d399" stroke-width="1.4"/>
+  <text x="806" y="167" text-anchor="middle" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">Clean Merge</text>
+  <text x="806" y="186" text-anchor="middle" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">0 tag deadlock</text>
+
+  <!-- Lane 2: Main Push & Release Tag -->
+  <rect x="32" y="238" width="856" height="118" rx="12" fill="#0f1f38" stroke="#244068" stroke-width="1.4"/>
+  <rect x="32" y="238" width="8" height="118" rx="4" fill="url(#accentAmber243)"/>
+  <text x="56" y="262" fill="#fbbf24" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">2. Main Branch Push and Release Tag Enforcement</text>
+
+  <rect x="56" y="276" width="252" height="64" rx="8" fill="#162b4d" stroke="#fbbf24" stroke-width="1.2"/>
+  <text x="182" y="300" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Main Push Reruns Unblocked</text>
+  <text x="182" y="318" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11">ci-attempt allows main push retries</text>
+  <text x="182" y="332" text-anchor="middle" fill="#fbbf24" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Ends permanent red locks on main</text>
+
+  <path d="M 308 308 L 342 308" stroke="#fbbf24" stroke-width="2" fill="none"/>
+  <polygon points="342,303 352,308 342,313" fill="#fbbf24"/>
+
+  <rect x="352" y="276" width="252" height="64" rx="8" fill="#162b4d" stroke="#fbbf24" stroke-width="1.2"/>
+  <text x="478" y="300" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Tag Parity on Release Tags</text>
+  <text x="478" y="318" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11">Checks tag == VERSION and bump commit</text>
+  <text x="478" y="332" text-anchor="middle" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">RETRO-G7 in release-tag-install</text>
+
+  <path d="M 604 308 L 638 308" stroke="#fbbf24" stroke-width="2" fill="none"/>
+  <polygon points="638,303 648,308 638,313" fill="#fbbf24"/>
+
+  <rect x="648" y="276" width="224" height="64" rx="8" fill="#0d3328" stroke="#34d399" stroke-width="1.4"/>
+  <text x="760" y="300" text-anchor="middle" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Verified Release Install</text>
+  <text x="760" y="318" text-anchor="middle" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="11">Isolated Linux install check</text>
+  <text x="760" y="332" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Held within 90 seconds</text>
+
+  <!-- Lane 3: Live Post-Merge Gate -->
+  <rect x="32" y="374" width="856" height="118" rx="12" fill="#0f1f38" stroke="#244068" stroke-width="1.4"/>
+  <rect x="32" y="374" width="8" height="118" rx="4" fill="url(#accentGreen243)"/>
+  <text x="56" y="398" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">3. Live GitHub API Post-Merge Gate (postmerge-check)</text>
+
+  <rect x="56" y="412" width="252" height="64" rx="8" fill="#162b4d" stroke="#34d399" stroke-width="1.2"/>
+  <text x="182" y="436" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Query Target Commit SHA</text>
+  <text x="182" y="454" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11">Live GitHub Actions runs API</text>
+  <text x="182" y="468" text-anchor="middle" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Zero prose self-assertion</text>
+
+  <path d="M 308 444 L 342 444" stroke="#34d399" stroke-width="2" fill="none"/>
+  <polygon points="342,439 352,444 342,449" fill="#34d399"/>
+
+  <rect x="352" y="412" width="252" height="64" rx="8" fill="#162b4d" stroke="#34d399" stroke-width="1.2"/>
+  <text x="478" y="436" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Filter Exact Workflow and Event</text>
+  <text x="478" y="454" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11">Requires ci.yml on push event</text>
+  <text x="478" y="468" text-anchor="middle" fill="#f87171" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Rejects dynamic CodeQL runs</text>
+
+  <path d="M 604 444 L 638 444" stroke="#34d399" stroke-width="2" fill="none"/>
+  <polygon points="638,439 648,444 638,449" fill="#34d399"/>
+
+  <rect x="648" y="412" width="224" height="64" rx="8" fill="#0d3328" stroke="#34d399" stroke-width="1.4"/>
+  <text x="760" y="436" text-anchor="middle" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Fail-Closed Verdict</text>
+  <text x="760" y="454" text-anchor="middle" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="11">Exit 0 only on completed success</text>
+  <text x="760" y="468" text-anchor="middle" fill="#f87171" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Exit 1 on red, missing, API error</text>
+</svg>

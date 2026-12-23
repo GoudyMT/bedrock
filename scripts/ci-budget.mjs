@@ -27,20 +27,27 @@ const SLOWEST_NAMED = 5;
 // This run and the 2 main runs before it: one slow run is noise, three in a row are a trend.
 const TREND_RUNS = 3;
 const FLAGS = ['--jobs', '--timings', '--history', '--limit', '--wall', '--predicted', '--shards', '--map', '--self', '--skip'];
-const USAGE = 'usage: node scripts/ci-budget.mjs --jobs <file> [--timings <file>] [--history <file>] [--limit <s>] [--wall <s>] [--predicted <s>] [--shards <n>] [--map <file>] [--self <job name>] [--skip <job name>]...';
+const BOOL_FLAGS = ['--map-report-only'];
+const USAGE = 'usage: node scripts/ci-budget.mjs --jobs <file> [--timings <file>] [--history <file>] [--limit <s>] [--wall <s>] [--predicted <s>] [--shards <n>] [--map <file>] [--map-report-only] [--self <job name>] [--skip <job name>]...';
 
 class Usage extends Error {}
 class Unreadable extends Error {}
 
-// Every flag takes exactly one value; a flag with no value, or one that is another flag, is refused.
+// Value flags take exactly one value; boolean flags take none; unknown or malformed flags are refused.
 function parseArgs(args) {
-	const opts = { skip: [] };
-	for (let i = 0; i < args.length; i += 2) {
+	const opts = { skip: [], mapReportOnly: false };
+	for (let i = 0; i < args.length;) {
 		const flag = args[i];
+		if (BOOL_FLAGS.includes(flag)) {
+			if (flag === '--map-report-only') opts.mapReportOnly = true;
+			i += 1;
+			continue;
+		}
 		const value = args[i + 1];
 		if (!FLAGS.includes(flag) || value === undefined || value === '' || value.startsWith('--')) throw new Usage(USAGE);
 		if (flag === '--skip') opts.skip.push(value);
 		else opts[flag.slice(2)] = value;
+		i += 2;
 	}
 	if (opts.jobs === undefined) throw new Usage(USAGE);
 	if (opts.limit !== undefined && !/^\d+$/.test(opts.limit)) throw new Usage(`--limit takes a whole number of seconds, got ${opts.limit}`);
@@ -197,15 +204,21 @@ function check(opts) {
 		if (ms > wallLimit * 1000) out.push(`TESTS ${name}: ${ms / 1000} s of test time, over the ${wallLimit} s test limit (report only)`);
 	}
 	// K401: enforce the 70s deterministic map-based predicted-time CI gate; --wall 90 stays report-only (NG #406).
+	// When --map-report-only is set (PR #1 v2.4.3 parity soak), over-budget predictions report/warn without failing.
 	let predictedInfo = null;
 	if (predictedMs !== null) {
 		const overPredicted = predictedMs > predictedLimit * 1000;
-		predictedInfo = { s: predictedMs / 1000, limit: predictedLimit, over: overPredicted };
-		if (overPredicted) {
+		predictedInfo = opts.mapReportOnly
+			? { s: predictedMs / 1000, limit: predictedLimit, over: overPredicted, reportOnly: true }
+			: { s: predictedMs / 1000, limit: predictedLimit, over: overPredicted };
+		if (overPredicted && opts.mapReportOnly) {
+			out.push(`OVER predicted: ${predictedMs / 1000} s, over the ${predictedLimit} s map gate (report only)`);
+			out.push(`::warning::predicted ${predictedMs / 1000} s, over the ${predictedLimit} s map gate (report only)`);
+		} else if (overPredicted) {
 			failed = true;
 			err.push(`FAIL predicted: ${predictedMs / 1000} s, over the ${predictedLimit} s map gate`);
 		} else {
-			out.push(`predicted: ${predictedMs / 1000} s (gate ${predictedLimit} s)`);
+			out.push(`predicted: ${predictedMs / 1000} s (gate ${predictedLimit} s)${opts.mapReportOnly ? ' (report only)' : ''}`);
 		}
 	}
 	out.push("queue wait is not counted: a job's time is completed_at minus started_at");

@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.4.3 - CI Gate Reset (2026-12-22)
+
+Adds live GitHub API post-merge verification, scopes install checks to RELEASE_PATHS, decouples routine PRs from version and tag ceremony, aligns PR map budget reporting, unblocks main reruns, and moves recall async.
+
+### Added
+- Adds `scripts/postmerge-check.mjs` to verify live GitHub Actions `ci.yml` push runs on a target commit SHA and fail closed on red, incomplete, missing, or CodeQL-only runs.
+
+### Changed
+- Derives `INSTALL_SAFE` from `RELEASE_PATHS` with recall exemptions, decouples routine PRs from tag parity in `ci.yml`, and enforces tag parity in `release-tag-install.yml`.
+
+### Fixed
+- Adds `--map-report-only` to `scripts/ci-budget.mjs` for PR map parity, unblocks main push reruns in `scripts/ci-attempt.mjs`, and makes PR Recall non-blocking (`NG-R2`) in `ci.yml`.
+
 ## 2.4.2 - Foundation-First Remediation (2026-12-22)
 
 Cuts CI wait time with a 70-second predicted budget gate and 4-shard Windows runs, stops push drift with signed tag-install verification and a 2-push ready cap, and aligns cross-tool recall parity and resume-first rule reading.
