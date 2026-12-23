@@ -1,1 +1,6 @@
-{}
+{
+  "2.4.3": {
+    "commit": "f584907ed95184f107301f4c9f61efd79d5a2e47",
+    "reason": "main CI 51216858994 failed on ci-attempt.test.mjs ambient main env; superseded by v2.4.4"
+  }
+}

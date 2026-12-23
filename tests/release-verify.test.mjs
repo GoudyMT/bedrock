@@ -81,13 +81,20 @@ test('the release verify stops at the first failed check, names it, and installs
 	}
 });
 
-// why: catches prior-main tag parity from 2.2.1 onward, revert exemptions via docs/untagged-allowlist.json, and ban on self-exemption or bundling with VERSION bumps
+// why: guards rule:ci-gate - prior-main tag parity from 2.2.1 onward, revert exemptions via docs/untagged-allowlist.json, and ban on self-exemption or bundling with VERSION bumps
 test('prior-main tag parity enforces tags from 2.2.1 with allowlist revert exemptions and rejects self-exempt or bundled bumps', async () => {
 	const seedPath = path.resolve('docs/untagged-allowlist.json');
 	assert.equal(fs.existsSync(seedPath), true, 'docs/untagged-allowlist.json seed file exists');
 	const seedRaw = fs.readFileSync(seedPath, 'utf8');
 	assert.equal(/^[\x09\x0a\x0d\x20-\x7e]+$/.test(seedRaw), true, 'seed file is pure ASCII');
-	assert.deepEqual(JSON.parse(seedRaw), {}, 'seed file starts empty {}');
+	const seedObj = JSON.parse(seedRaw);
+	assert.equal(Boolean(seedObj) && typeof seedObj === 'object' && !Array.isArray(seedObj), true, 'allowlist file is a plain JSON object');
+	for (const [ver, entry] of Object.entries(seedObj)) {
+		assert.match(ver, /^\d+\.\d+\.\d+$/, `allowlist key ${ver} is plain semver`);
+		assert.equal(Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry), true, `allowlist entry ${ver} is an object`);
+		assert.match(String(entry.commit || ''), /^[0-9a-f]{40}$/, `allowlist entry ${ver} has 40-hex commit`);
+		assert.equal(typeof entry.reason === 'string' && entry.reason.trim().length >= 8, true, `allowlist entry ${ver} has reason >= 8 chars`);
+	}
 
 	const { tagParity } = await import('../scripts/build-record.mjs');
 	assert.equal(typeof tagParity, 'function', 'build-record exports tagParity');

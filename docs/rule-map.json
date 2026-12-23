@@ -714,6 +714,7 @@
     "tests/pr-scope.test.mjs",
     "tests/pre-grade.test.mjs",
     "tests/recall-behave.test.mjs",
+    "tests/release-verify.test.mjs",
     "tests/test-lock.test.mjs",
     "tests/test-scope.test.mjs"
    ],
