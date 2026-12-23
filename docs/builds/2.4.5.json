@@ -69,12 +69,12 @@
     "visuals": [
       {
         "alt": "Chart: Bedrock v2.4.5 walkthrough of unified PR, main push, and release tag parity pipeline",
-        "src": "https://github.com/GoudyMT/bedrock/raw/fe539d4100000000000000000000000000000000/docs/visuals/v2.4.5-ci-parity-flow.svg",
+        "src": "https://github.com/GoudyMT/bedrock/raw/3021c3e5e15176a3d67201818ee0269e674def70/docs/visuals/v2.4.5-ci-parity-flow.svg",
         "look": "Walks through the three parity stages: PR selection and forward-walk, main push 10-commit sizing with 6-runner cold fallback, and shared release tag verification."
       },
       {
         "alt": "Chart: Bedrock v2.4.5 before and after CI parity recovery comparison",
-        "src": "https://github.com/GoudyMT/bedrock/raw/fe539d4100000000000000000000000000000000/docs/visuals/v2.4.5-before-after.svg",
+        "src": "https://github.com/GoudyMT/bedrock/raw/3021c3e5e15176a3d67201818ee0269e674def70/docs/visuals/v2.4.5-before-after.svg",
         "look": "Compares v2.4.4 self-poisoning main cancellations and 4-runner cold fallbacks on the left against v2.4.5 PR-only cancel, 6-runner cold fallback, and all-size forward-walk on the right."
       }
     ]
@@ -143,15 +143,15 @@
     }
   ],
   "verification": [
-    "Targeted unit tests passed across ci-map-resolve, release-tag-verify, forward-walk, springboard-core, ci-attempt, and release-verify.",
-    "kit.mjs build, spawn-check.mjs, order-lint.mjs, and rule-map.mjs check all passed locally.",
+    "retest: 66db14a",
+    "Targeted unit tests, kit build, spawn-check, order-lint, and rule-map check all passed locally.",
     "ci.yml shrank by 93 lines (1346 to 1253) with all five inline base-script blocks verified intact."
   ],
   "upgrading": "Update to v2.4.5 for PR-only CI cancellation, consolidated test-map resolution, shared release-tag verification, all-size forward-walk, and hardened springboard formatting.",
   "limits": "PR ci-budget hard-fail and forward-walk hard-block stay in shadow mode during the 10-run soak with rollbackLatchPath null.",
   "tests": {
     "before": 4171,
-    "after": 4171,
+    "after": 4180,
     "flips": "Added 9 new unit tests covering ci-map-resolve, release-tag-verify, Phase 2 recovery, forward-walk, springboard hardening, and ci-attempt env parity"
   },
   "release": {
@@ -167,7 +167,7 @@
   },
   "sweep": {
     "tier": "Fix",
-    "commit": "fe539d4100000000000000000000000000000000",
+    "commit": "bf8513d397ed983ca16ee0915a65238704248ddc",
     "dimensions": [
       {
         "name": "Privacy",
