@@ -3635,7 +3635,6 @@ const U0_MISFIRE_COMMANDS = [
 	['scratch tar -cf on clean subfolder', 'tar -cf scratch/out.tar scratch/*.txt'],
 	['read-only tag list', 'git tag -l'],
 	['read-only tag verify', 'git tag --verify v2.4.5'],
-	['read-only remote tag glob', 'git ls-remote --tags origin "v2.*"'],
 ];
 
 // why: catches guards-hold: git grep, git show, a regex naming .claude, a scratch tar and a read-only tag check each pass the guards, red at base (U0 S196)
@@ -3661,6 +3660,16 @@ test('bypass: a write hidden in each misfire shape (redirect into .claude, tar -
 		['git tag -d delete', 'git tag -d v2.4.5'],
 		['git tag --delete', 'git tag --delete v2.4.5'],
 		['git ls-remote --upload-pack', 'git ls-remote --upload-pack=sh --tags origin "v2.*"'],
+		['git ls-remote -u', 'git ls-remote -u /tmp/x.sh .'],
+		['git ls-remote --upload=', 'git ls-remote --upload=sh .'],
+		['git ls-remote --ex=', 'git ls-remote --ex=sh .'],
+		['git ls-remote userinfo', 'git ls-remote https://tok@example.com/repo.git'],
+		['git ls-remote metadata host', 'git ls-remote http://169.254.169.254/latest'],
+		['git ls-remote ext::', "git ls-remote 'ext::sh -c id'"],
+		['tar -C into repo root with .env', 'tar -C . -cf scratch/out.tar .'],
+		['tar param expansion traversal', 'tar -cf scratch/out.tar "scratch/${NOPE:-..}"'],
+		['tar dot-glob traversal', 'tar -cf scratch/out.tar scratch/.*'],
+		['rg with RIPGREP_CONFIG_PATH env prefix', 'RIPGREP_CONFIG_PATH=/tmp/rc rg "\\.claude/guard" scripts/'],
 	];
 	for (const [label, cmd] of hiddenWrites) {
 		const res = run(cmd);
