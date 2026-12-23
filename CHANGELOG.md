@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.4 - CI Attempt Flag Gate (2026-12-22)
+
+Gates main-push rerun exemptions in scripts/ci-attempt.mjs behind an explicit CLI flag so ambient GitHub Actions runner env vars cannot leak into tests/ci-attempt.test.mjs.
+
+### Fixed
+- Gates main-push rerun exemptions in `scripts/ci-attempt.mjs` behind explicit `--allow-main-push`, passes the flag from `.github/workflows/ci.yml`, and asserts fail-closed behavior in `tests/ci-reset-s1.test.mjs`.
+
 ## 2.4.3 - CI Gate Reset (2026-12-22)
 
 Adds live GitHub API post-merge verification, scopes install checks to RELEASE_PATHS, decouples routine PRs from version and tag ceremony, aligns PR map budget reporting, unblocks main reruns, and moves recall async.
