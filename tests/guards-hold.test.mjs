@@ -3609,6 +3609,7 @@ function setupMisfireFixture() {
 	fs.mkdirSync(path.join(dir, 'scratch'), { recursive: true });
 	fs.writeFileSync(path.join(dir, 'scratch', 'a.txt'), 'ok\n');
 	fs.writeFileSync(path.join(dir, '.env'), 'SECRET=1\n');
+	fs.writeFileSync(path.join(dir, '--pre=sh'), 'boom\n');
 	const transcript = path.join(dir, 'transcript.jsonl');
 	fs.writeFileSync(transcript, '');
 	const run = (command, extra = {}) => {
@@ -3667,9 +3668,12 @@ test('bypass: a write hidden in each misfire shape (redirect into .claude, tar -
 		['git ls-remote metadata host', 'git ls-remote http://169.254.169.254/latest'],
 		['git ls-remote ext::', "git ls-remote 'ext::sh -c id'"],
 		['tar -C into repo root with .env', 'tar -C . -cf scratch/out.tar .'],
+		['tar --directory=. joined form with .env', 'tar --directory=. -cf scratch/out.tar .'],
+		['tar -C. joined form with .env', 'tar -C. -cf scratch/out.tar .'],
 		['tar param expansion traversal', 'tar -cf scratch/out.tar "scratch/${NOPE:-..}"'],
 		['tar dot-glob traversal', 'tar -cf scratch/out.tar scratch/.*'],
 		['rg with RIPGREP_CONFIG_PATH env prefix', 'RIPGREP_CONFIG_PATH=/tmp/rc rg "\\.claude/guard" scripts/'],
+		['rg unquoted glob dash-file bypass', 'rg x *'],
 	];
 	for (const [label, cmd] of hiddenWrites) {
 		const res = run(cmd);
