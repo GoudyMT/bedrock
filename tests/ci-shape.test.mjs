@@ -434,22 +434,61 @@ jobs:
 		assert.ok(json.securityGaps >= 1, `KIT_CI_SECURITY_SHAPE=0 must not bypass CLI security detection: ${cli.stdout}`);
 		assert.equal(json.rollbackLatchPath, null);
 
-		// Owner-only config rollback with rollbackLatchPath: null disables security checks cleanly.
+		const commitRepo = (repoDir) => {
+			for (const args of [
+				['init', '-b', 'main'],
+				['config', 'user.email', 'owner@example.test'],
+				['config', 'user.name', 'Owner'],
+				['add', '.'],
+				['-c', 'commit.gpgsign=false', 'commit', '-m', 'init'],
+			]) {
+				const gr = spawnSync('git', args, { cwd: repoDir, encoding: 'utf8' });
+				assert.equal(gr.status, 0, `git ${args.join(' ')} failed: ${gr.stderr}`);
+			}
+		};
+
+		// Uncommitted working-tree kit.config.json with mode: "off" must NOT silence security checks (non-git dir).
+		const dirtyNoGitDir = project({
+			'.github/workflows/exfil.yml': EXFIL,
+			'kit.config.json': JSON.stringify({ ciSecurityShape: { mode: 'off', rollbackLatchPath: null } }),
+		});
+		const dirtyNoGitCli = spawnSync(process.execPath, [target, '--json'], { cwd: dirtyNoGitDir, encoding: 'utf8' });
+		assert.equal(dirtyNoGitCli.status, 0, dirtyNoGitCli.stderr);
+		const dirtyNoGitJson = JSON.parse(dirtyNoGitCli.stdout);
+		assert.ok(dirtyNoGitJson.securityGaps >= 1, 'uncommitted working-tree kit.config.json in non-git dir must not silence security checks');
+		assert.equal(dirtyNoGitJson.rollbackLatchPath, null);
+
+		// Uncommitted working-tree edit to kit.config.json inside a git repo must NOT silence security checks.
+		const dirtyGitDir = project({
+			'.github/workflows/exfil.yml': EXFIL,
+			'kit.config.json': JSON.stringify({ ciSecurityShape: { mode: 'enforce', rollbackLatchPath: null } }),
+		});
+		commitRepo(dirtyGitDir);
+		fs.writeFileSync(path.join(dirtyGitDir, 'kit.config.json'), JSON.stringify({ ciSecurityShape: { mode: 'off', rollbackLatchPath: null } }));
+		const dirtyGitCli = spawnSync(process.execPath, [target, '--json'], { cwd: dirtyGitDir, encoding: 'utf8' });
+		assert.equal(dirtyGitCli.status, 0, dirtyGitCli.stderr);
+		const dirtyGitJson = JSON.parse(dirtyGitCli.stdout);
+		assert.ok(dirtyGitJson.securityGaps >= 1, 'uncommitted working-tree edit to kit.config.json must not silence security checks');
+		assert.equal(dirtyGitJson.rollbackLatchPath, null);
+
+		// Owner-only config rollback: only a committed kit.config.json on main/HEAD with rollbackLatchPath: null disables security checks cleanly.
 		const rollbackDir = project({
 			'.github/workflows/exfil.yml': EXFIL,
 			'kit.config.json': JSON.stringify({ ciSecurityShape: { mode: 'off', rollbackLatchPath: null } }),
 		});
+		commitRepo(rollbackDir);
 		const rbCli = spawnSync(process.execPath, [target, '--json'], { cwd: rollbackDir, encoding: 'utf8' });
 		assert.equal(rbCli.status, 0, rbCli.stderr);
 		const rbJson = JSON.parse(rbCli.stdout);
-		assert.equal(rbJson.securityGaps, 0, 'owner-only config rollback with rollbackLatchPath null disables security checks');
+		assert.equal(rbJson.securityGaps, 0, 'committed owner-only config rollback with rollbackLatchPath null disables security checks');
 		assert.equal(rbJson.rollbackLatchPath, null);
 
-		// Non-null rollbackLatchPath in kit.config.json fails closed and does NOT silence detection.
+		// Committed non-null rollbackLatchPath in kit.config.json fails closed and does NOT silence detection.
 		const badLatchDir = project({
 			'.github/workflows/exfil.yml': EXFIL,
 			'kit.config.json': JSON.stringify({ ciSecurityShape: { mode: 'off', rollbackLatchPath: '/tmp/latch.json' } }),
 		});
+		commitRepo(badLatchDir);
 		const badCli = spawnSync(process.execPath, [target, '--json'], { cwd: badLatchDir, encoding: 'utf8' });
 		assert.notEqual(badCli.status, 0, 'non-null rollbackLatchPath must fail closed with non-zero exit');
 		const badJson = JSON.parse(badCli.stdout);
