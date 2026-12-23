@@ -59,9 +59,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Five candidate runs, on a machine of their own.
-  candidate:
-    if: github.ref == 'refs/heads/main' && vars.ANTHROPIC_FEDERATION_RULE_ID != ''
+  # Candidate (5 runs) and baseline (5 runs + 1 control) on separate matrix machines (K7).
+  arm:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        arm: [candidate, baseline]
+      fail-fast: false
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -103,7 +107,7 @@ jobs:
         run: |
           [[ "$KIT_RECALL_CONCURRENCY" =~ ^[1-6]$ ]] || { echo "Concurrency must be 1..6: $KIT_RECALL_CONCURRENCY"; exit 1; }
           case "$KIT_GATE_PROVIDER" in
-            anthropic) ;;
+            anthropic) [[ -n "$ANTHROPIC_FEDERATION_RULE_ID" ]] || { echo "Anthropic is not set up: set ANTHROPIC_FEDERATION_RULE_ID"; exit 1; } ;;
             google) [[ -n "$GOOGLE_WORKLOAD_IDENTITY_PROVIDER" && -n "$GOOGLE_SERVICE_ACCOUNT" && "$AGY_CLI_TARBALL_URL" == https://* && "$AGY_CLI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "Google is not set up: workload identity provider, service account, and a pinned https:// AGY_CLI_TARBALL_URL + 64-hex AGY_CLI_SHA256"; exit 1; } ;;
             openai) [[ "$OPENAI_OIDC_EXCHANGE_URL" == https://* && "$CODEX_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "OpenAI is off: set an https:// OPENAI_OIDC_EXCHANGE_URL and a pinned Codex CLI version"; exit 1; } ;;
             xai) [[ "$XAI_OIDC_EXCHANGE_URL" == https://* ]] || { echo "xAI is off: set an https:// XAI_OIDC_EXCHANGE_URL"; exit 1; } ;;
@@ -120,6 +124,7 @@ jobs:
 
       # Full depth (V21-N2): a branch that moves while the run is dispatched never leaves a rejected shallow root.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.arm == 'candidate'
         with:
           path: cand
           ref: refs/heads/${{ inputs.ref }}
@@ -232,184 +237,27 @@ jobs:
           grok --version
 
       - name: Candidate runs
+        if: matrix.arm == 'candidate'
         shell: bash
         run: |
           for i in 1 2 3 4 5; do node base/scripts/recall.mjs "cand-$i" cand --concurrency "$KIT_RECALL_CONCURRENCY"; done
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: recall-candidate
-          path: base/reports/evals/cand-*.md
-          retention-days: 1
-
-  # Five baseline runs (K198: 5 a side, the same day) and one control, apart from the candidate's code.
-  baseline:
-    if: github.ref == 'refs/heads/main' && vars.ANTHROPIC_FEDERATION_RULE_ID != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    permissions:
-      contents: read
-      # The GitHub token that federation swaps for a short-lived vendor one; nothing else is granted.
-      id-token: write
-    env:
-      # The Claude federation ids reach the arms only on an anthropic seat, as in the candidate job.
-      ANTHROPIC_FEDERATION_RULE_ID: ${{ inputs.provider == 'anthropic' && vars.ANTHROPIC_FEDERATION_RULE_ID || '' }}
-      ANTHROPIC_ORGANIZATION_ID: ${{ inputs.provider == 'anthropic' && vars.ANTHROPIC_ORGANIZATION_ID || '' }}
-      ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ inputs.provider == 'anthropic' && vars.ANTHROPIC_SERVICE_ACCOUNT_ID || '' }}
-      ANTHROPIC_WORKSPACE_ID: ${{ inputs.provider == 'anthropic' && vars.ANTHROPIC_WORKSPACE_ID || '' }}
-      OIDC_AUDIENCE: ${{ inputs.provider == 'anthropic' && vars.ANTHROPIC_OIDC_AUDIENCE || '' }}
-      MEASURE_REF: ${{ inputs.ref }}
-      KIT_GATE_PROVIDER: ${{ inputs.provider }}
-      KIT_RECALL_CONCURRENCY: ${{ inputs.concurrency }}
-      GOOGLE_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GOOGLE_WORKLOAD_IDENTITY_PROVIDER }}
-      GOOGLE_SERVICE_ACCOUNT: ${{ vars.GOOGLE_SERVICE_ACCOUNT }}
-      GOOGLE_CLOUD_PROJECT: ${{ vars.GOOGLE_CLOUD_PROJECT }}
-      GOOGLE_CLOUD_LOCATION: ${{ vars.GOOGLE_CLOUD_LOCATION }}
-      AGY_CLI_TARBALL_URL: ${{ vars.AGY_CLI_TARBALL_URL }}
-      AGY_CLI_SHA256: ${{ vars.AGY_CLI_SHA256 }}
-      OPENAI_OIDC_EXCHANGE_URL: ${{ vars.OPENAI_OIDC_EXCHANGE_URL }}
-      CODEX_CLI_VERSION: ${{ vars.CODEX_CLI_VERSION }}
-      XAI_OIDC_EXCHANGE_URL: ${{ vars.XAI_OIDC_EXCHANGE_URL }}
-      XAI_CLI_TARBALL_URL: ${{ vars.XAI_CLI_TARBALL_URL }}
-      XAI_CLI_SHA256: ${{ vars.XAI_CLI_SHA256 }}
-    steps:
-      # The candidate is a branch of this repo, named plainly: never a PR merge ref or a fork's.
-      - name: The branch to measure is a plain branch name
-        shell: bash
-        run: |
-          [[ "$MEASURE_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$MEASURE_REF" != *..* ]] || { echo "Not a plain branch name: $MEASURE_REF"; exit 1; }
-
-      # A vendor runs only once the owner has set it up; an OpenAI or xAI seat needs its https:// broker.
-      # Bounded concurrency (1..6) is validated here too (NG #201).
-      - name: The provider is set up
-        shell: bash
-        run: |
-          [[ "$KIT_RECALL_CONCURRENCY" =~ ^[1-6]$ ]] || { echo "Concurrency must be 1..6: $KIT_RECALL_CONCURRENCY"; exit 1; }
-          case "$KIT_GATE_PROVIDER" in
-            anthropic) ;;
-            google) [[ -n "$GOOGLE_WORKLOAD_IDENTITY_PROVIDER" && -n "$GOOGLE_SERVICE_ACCOUNT" && "$AGY_CLI_TARBALL_URL" == https://* && "$AGY_CLI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "Google is not set up: workload identity provider, service account, and a pinned https:// AGY_CLI_TARBALL_URL + 64-hex AGY_CLI_SHA256"; exit 1; } ;;
-            openai) [[ "$OPENAI_OIDC_EXCHANGE_URL" == https://* && "$CODEX_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "OpenAI is off: set an https:// OPENAI_OIDC_EXCHANGE_URL and a pinned Codex CLI version"; exit 1; } ;;
-            xai) [[ "$XAI_OIDC_EXCHANGE_URL" == https://* ]] || { echo "xAI is off: set an https:// XAI_OIDC_EXCHANGE_URL"; exit 1; } ;;
-            *) echo "Not a provider: $KIT_GATE_PROVIDER"; exit 1 ;;
-          esac
-
-      # The harness, keys and brief are main's (the base judges, as the typed gate does); the candidate is data.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: base
-          fetch-depth: 0
-          fetch-tags: true
-          persist-credentials: false
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-          package-manager-cache: false
-
-      - name: Prepare git identity and Claude Code
-        shell: bash
-        run: |
-          git config --global user.name "kit-ci"
-          git config --global user.email "kit-ci@users.noreply.github.com"
-          git config --global init.defaultBranch main
-          npm install --global --ignore-scripts @anthropic-ai/claude-code@2.1.302
-          node "$(npm root -g)/@anthropic-ai/claude-code/install.cjs"
-          claude --version
-
-      # The released kit at its newest tag: the baseline side, and the user layer every session loads, installed into a
-      # throwaway Claude folder under kit-probes, as in the candidate job.
-      - name: Released kit and user layer
-        shell: bash
-        run: |
-          tag="$(git -C base tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)"
-          git clone --quiet --no-hardlinks --branch "$tag" base released
-          kit_home="$HOME/kit-probes/ci-home"
-          mkdir -p "$kit_home" && chmod 700 "$kit_home"
-          KIT_CLAUDE_HOME="$kit_home" CLAUDE_CONFIG_DIR="$kit_home" node released/scripts/kit.mjs install user
-          echo "KIT_CLAUDE_HOME=$kit_home" >> "$GITHUB_ENV"
-          echo "CLAUDE_CONFIG_DIR=$kit_home" >> "$GITHUB_ENV"
-          echo "Baseline and user layer: $tag"
-      # GitHub's token lives minutes; it is written again every 4 minutes while the run lasts, and never printed. The Claude
-      # token is minted only for an anthropic seat, as in the candidate job.
-      - name: Federation token
-        if: inputs.provider == 'anthropic'
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/oidc" && chmod 700 "$RUNNER_TEMP/oidc"
-          token_file="$RUNNER_TEMP/oidc/token"
-          fetch() { curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$OIDC_AUDIENCE" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>process.stdout.write(JSON.parse(s).value))" > "$token_file.new" && mv "$token_file.new" "$token_file"; }
-          fetch
-          ( while sleep 240; do fetch || true; done ) > /dev/null 2>&1 &
-          echo "ANTHROPIC_IDENTITY_TOKEN_FILE=$token_file" >> "$GITHUB_ENV"
-
-      # Google: workload identity federation, as in the candidate job.
-      - name: Google workload identity
-        if: inputs.provider == 'google' && vars.GOOGLE_WORKLOAD_IDENTITY_PROVIDER != ''
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/oidc" && chmod 700 "$RUNNER_TEMP/oidc"
-          token_file="$RUNNER_TEMP/oidc/google-token"
-          audience="//iam.googleapis.com/$GOOGLE_WORKLOAD_IDENTITY_PROVIDER"
-          fetch() { curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>process.stdout.write(JSON.parse(s).value))" > "$token_file.new" && mv "$token_file.new" "$token_file"; }
-          fetch
-          ( while sleep 240; do fetch || true; done ) > /dev/null 2>&1 &
-          adc="$RUNNER_TEMP/oidc/google-adc.json"
-          node -e "const [aud,file,sa]=process.argv.slice(1);process.stdout.write(JSON.stringify({type:'external_account',audience:aud,subject_token_type:'urn:ietf:params:oauth:token-type:jwt',token_url:'https://sts.googleapis.com/v1/token',credential_source:{file},service_account_impersonation_url:'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/'+sa+':generateAccessToken'}))" "$audience" "$token_file" "$GOOGLE_SERVICE_ACCOUNT" > "$adc"
-          chmod 600 "$adc"
-          echo "GOOGLE_APPLICATION_CREDENTIALS=$adc" >> "$GITHUB_ENV"
-          echo "GOOGLE_GENAI_USE_VERTEXAI=true" >> "$GITHUB_ENV"
-          # Verify CI AGY_ADC_AUTH=1 support before enabling live Google CI runs.
-          [[ "$AGY_CLI_TARBALL_URL" == https://* && "$AGY_CLI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "The agy CLI needs a pinned https:// tarball and its 64-hex SHA-256"; exit 1; }
-          tgz="$RUNNER_TEMP/agy-cli.tgz"
-          agy_dir="$RUNNER_TEMP/agy-bin"
-          mkdir -p "$agy_dir"
-          curl -sSfL --proto '=https' --proto-redir '=https' "$AGY_CLI_TARBALL_URL" -o "$tgz"
-          echo "$AGY_CLI_SHA256  $tgz" | sha256sum -c -
-          tar -xzf "$tgz" -C "$agy_dir"
-          echo "$agy_dir" >> "$GITHUB_PATH"
-          test -f "$agy_dir/agy" && test ! -L "$agy_dir/agy" && test -x "$agy_dir/agy" && "$agy_dir/agy" --version
-
-      # OpenAI: off unless the owner set an https:// broker (see the candidate job).
-      - name: OpenAI token broker
-        if: inputs.provider == 'openai' && vars.OPENAI_OIDC_EXCHANGE_URL != ''
-        shell: bash
-        run: |
-          [[ "$OPENAI_OIDC_EXCHANGE_URL" == https://* ]] || { echo "The OpenAI broker URL is not https://"; exit 1; }
-          mkdir -p "$RUNNER_TEMP/oidc" && chmod 700 "$RUNNER_TEMP/oidc"
-          home="$RUNNER_TEMP/oidc/codex" && mkdir -p "$home" && chmod 700 "$home"
-          curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$OPENAI_OIDC_EXCHANGE_URL" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>process.stdout.write(JSON.stringify({token:JSON.parse(s).value})))" > "$home/request.json"
-          curl -sSf --proto '=https' -X POST -H 'Content-Type: application/json' --data-binary @"$home/request.json" "$OPENAI_OIDC_EXCHANGE_URL" -o "$home/auth.json"
-          rm -f "$home/request.json" && chmod 600 "$home/auth.json"
-          echo "CODEX_HOME=$RUNNER_TEMP/oidc/codex" >> "$GITHUB_ENV"
-          npm install --global --ignore-scripts "@openai/codex@$CODEX_CLI_VERSION"
-          codex --version
-
-      # xAI: off unless the owner set an https:// broker, and the CLI only from its pinned, hashed tarball.
-      - name: xAI token broker and pinned CLI
-        if: inputs.provider == 'xai' && vars.XAI_OIDC_EXCHANGE_URL != ''
-        shell: bash
-        run: |
-          [[ "$XAI_OIDC_EXCHANGE_URL" == https://* ]] || { echo "The xAI broker URL is not https://"; exit 1; }
-          [[ "$XAI_CLI_TARBALL_URL" == https://* && "$XAI_CLI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "The xAI CLI needs a pinned https:// tarball and its 64-hex SHA-256"; exit 1; }
-          mkdir -p "$RUNNER_TEMP/oidc" && chmod 700 "$RUNNER_TEMP/oidc"
-          home="$RUNNER_TEMP/oidc/xai" && mkdir -p "$home" && chmod 700 "$home"
-          curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$XAI_OIDC_EXCHANGE_URL" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>process.stdout.write(JSON.stringify({token:JSON.parse(s).value})))" > "$home/request.json"
-          curl -sSf --proto '=https' -X POST -H 'Content-Type: application/json' --data-binary @"$home/request.json" "$XAI_OIDC_EXCHANGE_URL" -o "$home/auth.json"
-          rm -f "$home/request.json" && chmod 600 "$home/auth.json"
-          echo "XAI_CONFIG_DIR=$RUNNER_TEMP/oidc/xai" >> "$GITHUB_ENV"
-          tgz="$RUNNER_TEMP/grok-cli.tgz"
-          curl -sSfL --proto '=https' "$XAI_CLI_TARBALL_URL" -o "$tgz"
-          echo "$XAI_CLI_SHA256  $tgz" | sha256sum -c -
-          npm install --global --ignore-scripts "$tgz"
-          grok --version
-
       - name: Baseline and control runs
+        if: matrix.arm == 'baseline'
         shell: bash
         run: |
           for i in 1 2 3 4 5; do node base/scripts/recall.mjs "base-$i" released --concurrency "$KIT_RECALL_CONCURRENCY"; done
           node base/scripts/recall.mjs control-1 --no-kit --concurrency "$KIT_RECALL_CONCURRENCY"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: matrix.arm == 'candidate'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: recall-candidate
+          path: base/reports/evals/cand-*.md
+          retention-days: 1
+
+      - if: matrix.arm == 'baseline'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: recall-baseline
           path: |
@@ -419,8 +267,8 @@ jobs:
 
   # The blinding and the scorer, on a third machine no candidate code ran on.
   score:
-    needs: [candidate, baseline]
-    if: github.ref == 'refs/heads/main' && vars.ANTHROPIC_FEDERATION_RULE_ID != ''
+    needs: [arm]
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
