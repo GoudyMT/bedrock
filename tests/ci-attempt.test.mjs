@@ -177,6 +177,7 @@ test('attempt 2 after a first-attempt job with no failed step exits 0 and logs t
 });
 
 // why: guards rule:ci-gate (PR and main-push env parity: tests both pull_request and push+refs/heads/main so ambient main env cannot leak)
+// planted: {"file":"scripts/ci-attempt.mjs","was":"const isMainPush = allowMainPush && eventName","to":"const isMainPush = eventName"}
 test('env parity: ci-attempt behaves deterministically under both pull_request and push refs/heads/main', () => {
   const file = fixture(FAILED_STEP);
   const runEnv = (attempt, extraEnv, extraArgs = []) => {

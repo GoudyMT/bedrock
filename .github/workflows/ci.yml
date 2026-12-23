@@ -141,8 +141,13 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          M="$RUNNER_TEMP/base/user/kit-tools/model-table.mjs"; [ -f "$M" ] || { echo "the base has no model-table.mjs: this run's copy runs"; M=user/kit-tools/model-table.mjs; }
-          node "$M" check .
+          M="$RUNNER_TEMP/base/user/kit-tools/model-table.mjs"
+          if [ -f "$M" ]; then
+            node "$M" check .
+          else
+            echo "the base has no model-table.mjs: this run's copy runs"
+            node user/kit-tools/model-table.mjs check .
+          fi
 
       - name: Hold check
         if: ${{ !cancelled() }}
