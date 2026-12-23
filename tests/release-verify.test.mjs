@@ -81,7 +81,7 @@ test('the release verify stops at the first failed check, names it, and installs
 	}
 });
 
-// why: catches prior-main tag parity from 2.2.1 onward, revert exemptions via docs/untagged-allowlist.json, and ban on self-exemption or bundling with VERSION bumps
+// why: guards rule:ci-gate - prior-main tag parity from 2.2.1 onward, revert exemptions via docs/untagged-allowlist.json, and ban on self-exemption or bundling with VERSION bumps
 test('prior-main tag parity enforces tags from 2.2.1 with allowlist revert exemptions and rejects self-exempt or bundled bumps', async () => {
 	const seedPath = path.resolve('docs/untagged-allowlist.json');
 	assert.equal(fs.existsSync(seedPath), true, 'docs/untagged-allowlist.json seed file exists');
