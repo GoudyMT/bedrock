@@ -658,3 +658,223 @@ test('U5 EVT-0445 ci.yml adds ready_for_review trigger, exact DRAFT=="true" reca
 	const noSuiteTree = runCase({ gateExit: 1, gateOut: 'generic failure', draft: 'true', deleteSuite: true });
 	assert.equal(noSuiteTree.status, 1, 'deleted behaviour-scenarios.json at PR_HEAD must never be swallowed on draft');
 });
+
+// U0 (#197 Option c): Layer 3 static scanner for CI PR-copy trust boundary before each job's last base judge.
+function parseWorkflowJobs(yamlText) {
+	const text = yamlText.replace(/\r\n/g, '\n');
+	const jobsIdx = text.search(/^jobs:[ \t]*$/m);
+	if (jobsIdx < 0) return [];
+	const parts = text.slice(jobsIdx).split(/^  ([A-Za-z0-9_-]+):[ \t]*$/m);
+	const out = [];
+	for (let i = 1; i < parts.length; i += 2) {
+		const jobName = parts[i];
+		const body = parts[i + 1];
+		const jobIf = (/^    if:\s*(.+)$/m.exec(body)?.[1] || '').trim();
+		const jobEnv = (/^    env:\n((?:      .+\n)+)/m.exec(body)?.[1] || '');
+		const steps = body.split(/^      - /m).slice(1).map((s, idx) => {
+			const lines = s.split('\n').filter((l) => !/^\s*#/.test(l));
+			const joined = lines.join('\n');
+			const name = (/^(?:name:\s*|\s+name:\s*)(.+)$/m.exec(joined)?.[1] || `step#${idx + 1}`).trim();
+			const stepIf = (/^(?:if:\s*|\s+if:\s*)(.+)$/m.exec(joined)?.[1] || '').trim();
+			const uses = (/^(?:uses:\s*|\s+uses:\s*)(.+)$/m.exec(joined)?.[1] || '').trim();
+			const runLines = [];
+			for (let k = 0; k < lines.length; k++) {
+				const m = /^(?: {0,8})run:\s*(.*)$/.exec(lines[k]);
+				if (!m) continue;
+				if (!/^[|>][-+]?\s*$/.test(m[1])) { runLines.push(m[1]); continue; }
+				const baseIndent = (lines[k].match(/^ */)?.[0].length || 0) + 2;
+				for (let j = k + 1; j < lines.length; j++) {
+					if (lines[j].trim() && (lines[j].match(/^ */)?.[0].length || 0) < baseIndent) break;
+					runLines.push(lines[j].slice(baseIndent));
+				}
+			}
+			return { idx, name, stepIf, uses, runLines, joined };
+		});
+		out.push({ jobName, jobIf, jobEnv, steps, body });
+	}
+	return out;
+}
+
+function scanWorkflowTrustBoundary(yamlText) {
+	const findings = [];
+	const BASE_JUDGE_RE = /\$RUNNER_TEMP\/(?:base|size-base|pr-scope\.mjs)|git show ["']?\$PR_BASE:scripts\/recall\.mjs/;
+	const BASE_EXEC_RE = /\bnode\s+(?:["']?\$(?:RUNNER_TEMP\/(?:base|size-base|pr-scope\.mjs)|[A-Za-z_]\w*|\()|scripts\/recall-gate-base\.mjs)/;
+	const BASE_UNPACK_RE = /\bgit\s+archive\s+["']?\$BASE_SHA["']?/;
+	const SAFE_WIN_GIT_PATH = /"C:\\Program Files\\Git\\bin"\s*\|\s*Out-File\s+-FilePath\s+\$env:GITHUB_PATH/;
+	for (const { jobName, jobIf, steps } of parseWorkflowJobs(yamlText)) {
+		if (/github\.event_name\s*!=\s*['"]pull_request['"]/.test(jobIf)) continue;
+		let lastJudge = -1;
+		for (let k = 0; k < steps.length; k++) {
+			const s = steps[k];
+			if (/github\.event_name\s*!=\s*['"]pull_request['"]/.test(s.stepIf)) continue;
+			if (/the PR's own copy/i.test(s.name)) continue;
+			if (BASE_JUDGE_RE.test(s.joined) && BASE_EXEC_RE.test(s.joined)) lastJudge = k;
+		}
+		if (lastJudge < 0) continue;
+		for (let k = 0; k <= lastJudge; k++) {
+			const s = steps[k];
+			if (/github\.event_name\s*!=\s*['"]pull_request['"]/.test(s.stepIf)) continue;
+			const isUnpack = BASE_UNPACK_RE.test(s.joined);
+			if (/^\.\//.test(s.uses)) findings.push(`${jobName} / ${s.name}: local action ${s.uses}`);
+			if (/^\s+BASH_ENV:/m.test(s.joined)) findings.push(`${jobName} / ${s.name}: env BASH_ENV before base judge`);
+			let depth = 0, prIfDepth = -1, nonPrElseDepth = -1, baseIfDepth = -1, baseMissElseDepth = -1;
+			for (const rawLine of s.runLines) {
+				const line = rawLine.trim();
+				if (!line || line.startsWith('#')) continue;
+				const opensIf = /^if\b/.test(line) && !/\bfi\b/.test(line);
+				if (opensIf) {
+					depth++;
+					if (/\[\s*"\$EVENT"\s*=\s*"pull_request"\s*\]/.test(line)) prIfDepth = depth;
+					if (/\[\s*-f\s*"\$[A-Za-z_]\w*"\s*\]/.test(line) && BASE_JUDGE_RE.test(s.joined)) baseIfDepth = depth;
+				} else if (/^else\b/.test(line)) {
+					if (depth === prIfDepth) nonPrElseDepth = depth;
+					if (depth === baseIfDepth) baseMissElseDepth = depth;
+					continue;
+				} else if (/^fi\b/.test(line)) {
+					if (depth === nonPrElseDepth) nonPrElseDepth = -1;
+					if (depth === prIfDepth) prIfDepth = -1;
+					if (depth === baseMissElseDepth) baseMissElseDepth = -1;
+					if (depth === baseIfDepth) baseIfDepth = -1;
+					depth = Math.max(0, depth - 1);
+					continue;
+				}
+				if (nonPrElseDepth > 0) continue;
+				if (/\bBASH_ENV\b/.test(line)) findings.push(`${jobName} / ${s.name}: BASH_ENV before base judge`);
+				if (/(?:>>?\s*["']?\$?\{?GITHUB_ENV\b|Out-File[^\n]*GITHUB_ENV\b)/.test(line)) findings.push(`${jobName} / ${s.name}: GITHUB_ENV write before base judge`);
+				if (/(?:>>?\s*["']?\$?\{?GITHUB_PATH\b|Out-File[^\n]*GITHUB_PATH\b)/.test(line) && !SAFE_WIN_GIT_PATH.test(line)) findings.push(`${jobName} / ${s.name}: GITHUB_PATH write before base judge`);
+				if (!isUnpack && /(?:>>?\s*["']?\$RUNNER_TEMP\/base\b|\b(?:cp|mv|tee|tar|rm)\b[^\n]*\$RUNNER_TEMP\/base\b)/.test(line)) findings.push(`${jobName} / ${s.name}: $RUNNER_TEMP/base write before base judge`);
+				if (baseMissElseDepth > 0) continue;
+				const scrubbed = line.replace(/\|\|\s*\{[^}]*\}/g, '');
+				if (/\bnode\s+(?!--input-type|-e\b|-p\b)(?:["']?(?:\.\/)?(?:scripts|project|user|tests)\/[^\s"']+)/.test(scrubbed)
+					&& !(scrubbed.includes('scripts/recall-gate-base.mjs') && s.joined.includes('git show "$PR_BASE:scripts/recall.mjs"'))) {
+					findings.push(`${jobName} / ${s.name}: PR-copy node script (${line})`);
+				}
+				if (/\b(?:bash|sh)\s+(?:-[a-zA-Z]+\s+)*(?:["']?(?:\.\/)?(?:scripts|project|user|tests)\/[^\s"']+|\.\.?\/[^\s"']+)/.test(scrubbed)
+					|| /(?:^|[;&|]\s*)(?:\.|source)\s+["']?(?:\.\/)?(?:scripts|project|user|tests|\.\.?)\//.test(scrubbed)) {
+					findings.push(`${jobName} / ${s.name}: PR-copy shell script (${line})`);
+				}
+				if (/\bnpx\b/.test(scrubbed)) findings.push(`${jobName} / ${s.name}: npx before base judge (${line})`);
+				if (/(?:^|[;&|]\s*)\.\/[^\s"']+/.test(scrubbed)) findings.push(`${jobName} / ${s.name}: ./script before base judge (${line})`);
+			}
+		}
+	}
+	return findings;
+}
+
+const U0_GATE_SCRIPTS = [
+	'scripts/ci-map-resolve.mjs',
+	'scripts/ci-install-check.mjs',
+	'project/.claude/guard-outward-check.cjs',
+	'project/.claude/guard-delete-check.cjs',
+];
+
+// why: catches ci-workflows: each PR-path ci-map-resolve call runs the base copy, red while ci.yml:125 runs the PR copy (U0 S197)
+test('ci-workflows: each PR-path ci-map-resolve call runs the base copy, red while ci.yml:125 runs the PR copy', () => {
+	const ci = read('.github/workflows/ci.yml').replace(/\r\n/g, '\n');
+	const sites = [
+		['unit-tests', 'Load the coverage map for the base commit', true],
+		['windows-tests', 'Load the coverage map for the base commit', true],
+		['lanes', 'Coverage map for the sizing', false],
+		['minimal-code', 'Coverage map for the base commit', false],
+		['kit-tests', 'Coverage map for the time budget', false],
+	];
+	const baseCallRe = /node "\$(?:RUNNER_TEMP\/base\/scripts\/ci-map-resolve\.mjs|[A-Za-z_]\w*(?:\/scripts\/ci-map-resolve\.mjs)?)"/;
+	for (const [jName, sName, needsCancelGuard] of sites) {
+		const s = step(job(ci, jName), sName);
+		assert.match(s, /\$RUNNER_TEMP\/base/, `${jName} / ${sName}: must run ci-map-resolve.mjs from $RUNNER_TEMP/base`);
+		const prPart = jName === 'kit-tests' ? s.split(/\belse\b/)[0] : s;
+		assert.match(prPart, baseCallRe, `${jName} / ${sName}: PR path must invoke base-copy ci-map-resolve.mjs via quoted $RUNNER_TEMP/base path`);
+		assert.doesNotMatch(prPart.replace(/\|\|\s*\{[^}]*\}/g, ''), /^\s*node scripts\/ci-map-resolve\.mjs\b/m, `${jName} / ${sName}: PR path must not run bare PR-copy scripts/ci-map-resolve.mjs`);
+		if (needsCancelGuard) assert.match(s, /!cancelled\(\)/, `${jName} / ${sName}: base-copy step must include !cancelled() for base-report parity`);
+	}
+	const ktMap = step(job(ci, 'kit-tests'), 'Coverage map for the time budget');
+	assert.match(ktMap.split(/\belse\b/)[1] || '', /node scripts\/ci-map-resolve\.mjs --run-id "\$RUN_ID"/, 'kit-tests non-PR else branch stays on scripts/ci-map-resolve.mjs');
+});
+
+// why: catches ci-workflows: each git show step sets GIT_NO_REPLACE_OBJECTS 1, red on ci.yml:137 (U0 S197)
+test('ci-workflows: each git show step sets GIT_NO_REPLACE_OBJECTS 1, red on ci.yml:137', () => {
+	const ci = read('.github/workflows/ci.yml').replace(/\r\n/g, '\n');
+	const gitShowSteps = [];
+	const missing = [];
+	for (const { jobName, jobEnv, steps } of parseWorkflowJobs(ci)) {
+		for (const s of steps) {
+			if (!/\bgit\s+show\b/.test(s.runLines.join('\n'))) continue;
+			gitShowSteps.push(`${jobName} / ${s.name}`);
+			const hasEnv = /GIT_NO_REPLACE_OBJECTS:\s*['"]?1['"]?/.test(s.joined) || /GIT_NO_REPLACE_OBJECTS:\s*['"]?1['"]?/.test(jobEnv) || /\bGIT_NO_REPLACE_OBJECTS=1\b/.test(s.runLines.join('\n'));
+			if (!hasEnv) missing.push(`${jobName} / ${s.name}`);
+		}
+	}
+	assert.ok(gitShowSteps.length >= 4, `expected at least 4 git show steps, found ${gitShowSteps.length}`);
+	assert.deepEqual(missing, [], `git show steps missing GIT_NO_REPLACE_OBJECTS: '1'`);
+});
+
+// why: catches ci-workflows: Layer 3 scanner flags a PR-copy node, bash, sh, npx or ./script step before the base judge, canaries RB1..RB5 each caught (U0 S197)
+test('ci-workflows: Layer 3 scanner flags a PR-copy node, bash, sh, npx or ./script step before the base judge, canaries RB1..RB5 each caught', () => {
+	const wrap = (stepYaml) => `jobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n${stepYaml}\n      - name: Judge\n        run: node "$RUNNER_TEMP/base/scripts/test-check.mjs"\n`;
+	const canaries = [
+		['RB1', '      - name: RB1\n        run: node scripts/ci-map-resolve.mjs\n', /PR-copy node script/],
+		['RB2', '      - name: RB2\n        run: bash scripts/prep.sh\n', /PR-copy shell script/],
+		['RB3', '      - name: RB3\n        run: npx eslint .\n', /npx before base judge/],
+		['RB4', '      - name: RB4\n        run: ./scripts/prep.sh\n', /\.\/script before base judge/],
+		['RB5', '      - name: RB5\n        uses: ./.github/actions/prep\n', /local action/],
+	];
+	for (const [id, yaml, pattern] of canaries) {
+		const hits = scanWorkflowTrustBoundary(wrap(yaml));
+		assert.ok(hits.some((h) => pattern.test(h)), `${id} must be flagged by Layer 3 scanner, got: ${JSON.stringify(hits)}`);
+	}
+	const shHits = scanWorkflowTrustBoundary(wrap('      - name: RB2-sh\n        run: sh ./prep.sh\n'));
+	assert.ok(shHits.some((h) => /PR-copy shell script/.test(h)), `sh ./prep.sh must be flagged: ${JSON.stringify(shHits)}`);
+	const liveFindings = scanWorkflowTrustBoundary(read('.github/workflows/ci.yml'));
+	assert.deepEqual(liveFindings, [], `live ci.yml has PR-copy execution before a base judge`);
+});
+
+// why: catches ci-workflows: a step writing BASH_ENV, GITHUB_ENV or GITHUB_PATH before the base judge is flagged (U0 S197)
+test('ci-workflows: a step writing BASH_ENV, GITHUB_ENV or GITHUB_PATH before the base judge is flagged', () => {
+	const wrap = (stepYaml) => `jobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n${stepYaml}\n      - name: Judge\n        run: node "$RUNNER_TEMP/base/scripts/test-check.mjs"\n`;
+	const poisonCanaries = [
+		['BASH_ENV', '      - name: P1\n        env:\n          BASH_ENV: ./evil.sh\n        run: echo hi\n', /BASH_ENV/],
+		['GITHUB_ENV', '      - name: P2\n        run: echo "NODE_OPTIONS=--require=./evil.cjs" >> "$GITHUB_ENV"\n', /GITHUB_ENV/],
+		['GITHUB_PATH', '      - name: P3\n        run: echo "./bin" >> "$GITHUB_PATH"\n', /GITHUB_PATH/],
+		['RUNNER_TEMP/base', '      - name: P4\n        run: cp evil.mjs "$RUNNER_TEMP/base/scripts/test-check.mjs"\n', /\$RUNNER_TEMP\/base/],
+	];
+	for (const [id, yaml, pattern] of poisonCanaries) {
+		const hits = scanWorkflowTrustBoundary(wrap(yaml));
+		assert.ok(hits.some((h) => pattern.test(h)), `${id} poison before base judge must be flagged, got: ${JSON.stringify(hits)}`);
+	}
+	const afterJudge = 'jobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Judge\n        run: node "$RUNNER_TEMP/base/scripts/test-check.mjs"\n      - name: Post\n        run: echo "X=1" >> "$GITHUB_ENV"\n';
+	assert.deepEqual(scanWorkflowTrustBoundary(afterJudge), [], 'writing GITHUB_ENV after the last base judge is allowed');
+	assert.deepEqual(scanWorkflowTrustBoundary(read('.github/workflows/ci.yml')), [], 'live ci.yml must pass Layer 3 trust-boundary scan');
+});
+
+// why: catches ci-workflows: RISKY and workflow-guard.yml name the same 4 gate scripts, red while either lacks one (U0 S197)
+test('ci-workflows: RISKY and workflow-guard.yml name the same 4 gate scripts, red while either lacks one', async () => {
+	const { spawnSync } = await import('node:child_process');
+	const { RISKY } = await import('../scripts/pr-scope.mjs');
+	const g = read('.github/workflows/workflow-guard.yml').replace(/\r\n/g, '\n');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const lines = g.split('\n');
+	const at = lines.findIndex((l) => l === '        run: |');
+	const dir = kitTemp.makeTemp('guard-u0-parity-');
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
+	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'synchronize', LABEL: '', HEAD: 'aaa', SENDER: 'dev', OWNER: 'owner', STUB_NOW: 'aaa' };
+	for (const scriptPath of U0_GATE_SCRIPTS) {
+		assert.equal(RISKY.test(scriptPath), true, `pr-scope.mjs RISKY must match ${scriptPath}`);
+		const r = spawnSync(bash, ['run.sh'], { cwd: dir, env: { ...env, STUB_ROWS: `F ${scriptPath}` }, encoding: 'utf8' });
+		assert.equal(r.status, 1, `workflow-guard.yml must refuse unlabeled edit to ${scriptPath}: ${r.stdout}${r.stderr}`);
+	}
+});
+
+// why: catches pins: kit-recall 539, minimal-code-job 41 and 59, mutation-job 245, pr-scope 43 follow the moved lines (U0 S197)
+test('pins: kit-recall 539, minimal-code-job 41 and 59, mutation-job 245, pr-scope 43 follow the moved lines', async () => {
+	const ci = read('.github/workflows/ci.yml').replace(/\r\n/g, '\n');
+	const { RISKY } = await import('../scripts/pr-scope.mjs');
+	const baseMapRe = /\$RUNNER_TEMP\/base[\s\S]*node "\$(?:RUNNER_TEMP\/base\/scripts\/ci-map-resolve\.mjs|[A-Za-z_]\w*(?:\/scripts\/ci-map-resolve\.mjs)?)" --base "\$BASE_SHA" --mode selection/;
+	assert.match(step(job(ci, 'unit-tests'), 'Load the coverage map for the base commit'), baseMapRe, 'kit-recall:539 pin follows moved base-copy ci-map-resolve');
+	assert.match(step(job(ci, 'minimal-code'), 'Coverage map for the base commit'), baseMapRe, 'minimal-code-job:41,59 and mutation-job:245 pins follow moved base-copy ci-map-resolve');
+	for (const f of U0_GATE_SCRIPTS) assert.equal(RISKY.test(f), true, `pr-scope:43 pin follows moved RISKY entry ${f}`);
+});

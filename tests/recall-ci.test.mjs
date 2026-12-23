@@ -12,10 +12,11 @@ test('the CI recall job runs only by hand from main, through federation with no 
 	const on = wf.split('\non:')[1].split('\npermissions:')[0];
 	assert.match(on, /^\s+workflow_dispatch:/m);
 	assert.doesNotMatch(on, /pull_request|push:|schedule:|workflow_run/, 'a trigger the owner does not press');
-	assert.equal((wf.match(/^ {4}if: github\.ref == 'refs\/heads\/main' && vars\.ANTHROPIC_FEDERATION_RULE_ID != ''$/gm) || []).length, 3); // pin: 1
+	assert.equal((wf.match(/^ {4}if: github\.ref == 'refs\/heads\/main'(?:\s|$)/gm) || []).length, 2, 'both the matrix arm job and score gate on main without locking out non-Anthropic providers'); // pin: 1
+	assert.doesNotMatch(wf, /^ {4}if:[^\n]*&&\s*vars\.ANTHROPIC_FEDERATION_RULE_ID\s*!=\s*''\s*$/m, 'job-level if must not lock out non-Anthropic providers');
 	// The token permission sits on the job alone; the workflow default stays read-only.
 	assert.match(wf.split('\njobs:')[0], /permissions:\n {2}contents: read\n/);
-	assert.equal((wf.match(/id-token: write/g) || []).length, 3);
+	assert.equal((wf.match(/id-token: write/g) || []).length, 2);
 	assert.doesNotMatch(wf, /secrets\.|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN/, 'a stored key');
 	// Claude Code is pinned, and a branch's name reaches the shell only through env, never into the script text.
 	assert.match(wf, /@anthropic-ai\/claude-code@\d+\.\d+\.\d+\b/);
@@ -38,18 +39,25 @@ test('the CI recall job runs only by hand from main, through federation with no 
 });
 
 // why: guards rule:security-standards. K7, the 1.27.0 sweep: the candidate branch's code ran in the job that held the
-// token, the baseline runs and the scorer, so it could reach what judges it. Now each is its own machine.
+// token, the baseline runs and the scorer, so it could reach what judges it. Now candidate and baseline run on separate
+// matrix VMs feeding the scorer on a third machine.
 test('the CI recall job runs the candidate, the baseline and the scorer on three machines', () => {
-	const wf = fs.readFileSync(path.resolve('.github/workflows/recall.yml'), 'utf8');
-	const job = (name) => wf.split(`\n  ${name}:\n`)[1].split(/\n  [a-z]+:\n/)[0];
-	const cand = job('candidate');
-	const base = job('baseline');
-	const score = job('score');
-	assert.match(cand, /recall\.mjs "cand-\$i" cand/);
-	assert.doesNotMatch(cand, /base-\$i|control-1|recall-score|sealed-map/, 'the candidate job holds what judges it');
-	assert.doesNotMatch(base, /path: cand|recall\.mjs "cand-/, 'the baseline job runs the candidate');
+	const wf = fs.readFileSync(path.resolve('.github/workflows/recall.yml'), 'utf8').replace(/\r\n/g, '\n');
+	const parts = wf.slice(wf.search(/^jobs:$/m)).split(/^  ([a-z0-9_-]+):$/m);
+	const jobsMap = {};
+	for (let i = 1; i < parts.length; i += 2) jobsMap[parts[i]] = parts[i + 1];
+	const jobIds = Object.keys(jobsMap);
+	assert.equal(jobIds.length, 2, `recall.yml must have 1 matrix arm job + score, got: ${jobIds.join(', ')}`);
+	const armId = jobIds.find((id) => id !== 'score');
+	assert.ok(armId && jobsMap.score, 'matrix arm job and score job must exist');
+	const armJob = jobsMap[armId];
+	const score = jobsMap.score;
+	assert.match(armJob, /arm:\s*\[(?:candidate,\s*baseline|baseline,\s*candidate)\]|arm:\n\s+- candidate\n\s+- baseline/, 'arm job runs candidate and baseline as separate matrix machines');
+	assert.match(armJob, /if:[^\n]*matrix\.arm == 'candidate'[\s\S]*path: cand/, 'only the candidate matrix machine checks out cand');
+	assert.match(armJob, /recall\.mjs "cand-\$i" cand/);
+	assert.doesNotMatch(armJob, /recall-score|sealed-map/, 'the arm job never holds what judges it');
 	assert.doesNotMatch(score, /path: cand|recall\.mjs "/, 'the scorer runs a session of the candidate');
-	assert.match(score, /needs: \[candidate, baseline\]/);
+	assert.match(score, new RegExp(`needs:\\s*(?:\\[${armId}\\]|${armId}\\b|\\n\\s+- ${armId}\\b)`), `score must need ${armId}`);
 	assert.match(score, /recall-score\.mjs blind/);
 	// The 1.28.0 sweep: by artifact name and exact file, never a pattern the candidate could add to.
 	assert.doesNotMatch(score, /pattern: recall-\*|merge-multiple/);
@@ -94,7 +102,7 @@ await t.test('U5 zero secrets.*, zero ${{ }} in any run:, a provider choice of t
 	assert.match(on, /\n {6}provider:\n[\s\S]*type: choice/, 'a provider input of type choice');
 	for (const p of ['anthropic', 'google', 'openai', 'xai']) assert.match(on, new RegExp(`\\n\\s+- ${p}\\n`), `the provider choice offers ${p}`);
 	assert.match(on, /default: anthropic/, 'anthropic is the default provider');
-	assert.equal((wf.match(/id-token: write/g) || []).length, 3, 'id-token on the three jobs alone');
+	assert.equal((wf.match(/id-token: write/g) || []).length, 2, 'id-token on the matrix arm job and score alone');
 	assert.match(wf, /vars\.GOOGLE_WORKLOAD_IDENTITY_PROVIDER/, 'Google runs through workload identity');
 	assert.match(wf, /external_account/, 'Google ADC is an external_account file');
 	assert.match(wf, /GOOGLE_APPLICATION_CREDENTIALS=/, 'the ADC file is named by GOOGLE_APPLICATION_CREDENTIALS');
@@ -137,7 +145,8 @@ await t.test('U5 fetch-depth: 0 on the cand checkout, and the score job runs run
 	assert.doesNotMatch(score, /^\s*\(?\s*cd "\$desk" && claude -p/m, 'no scorer session outside the sandbox');
 	assert.ok(wf.includes('"$RUNNER_TEMP/oidc" /proc "$HOME/.claude" "$HOME/.gemini" "$HOME/.codex" "$HOME/.xai" "$HOME/.grok" "$HOME/.config"'), 'every vendor CLI home is denied to the scorer'); // pin: 1
 	assert.match(score, /recall-score\.mjs blind/, 'the runs are still blinded first');
-	assert.match(score, /needs: \[candidate, baseline\]/);
+	const armId = Object.keys(Object.fromEntries([...wf.slice(wf.search(/^jobs:$/m)).matchAll(/^  ([a-z0-9_-]+):$/gm)].map((m) => [m[1], true]))).find((id) => id !== 'score');
+	assert.match(score, new RegExp(`needs:\\s*(?:\\[${armId}\\]|${armId}\\b|\\n\\s+- ${armId}\\b)`), 'score needs the matrix arm job');
 });
 });
 
@@ -167,10 +176,45 @@ test('V235 U3 recall.yml cuts Google CI over from @google/gemini-cli to SHA-256 
 	assert.ok(wf.includes('"$HOME/.gemini"'), 'scorer bwrap deny list retains "$HOME/.gemini"');
 });
 
-// why: guards rule:security-standards - recall.yml Google tarball download enforces --proto-redir '=https' and strict "$agy_dir/agy" --version without ambient PATH fallback in both candidate and baseline jobs
+// why: guards rule:security-standards - recall.yml Google tarball download enforces --proto-redir '=https' and strict "$agy_dir/agy" --version without ambient PATH fallback in the matrix arm job
 test('V235 Sweep R1 recall.yml: --proto-redir https and strict agy_dir binary check in both jobs', () => {
 	const wf = fs.readFileSync(path.resolve('.github/workflows/recall.yml'), 'utf8');
-	assert.equal((wf.match(/--proto '=https' --proto-redir '=https' "\$AGY_CLI_TARBALL_URL"/g) || []).length, 2, 'both candidate and baseline enforce --proto-redir =https'); // pin: 1
-	assert.equal((wf.match(/test -f "\$agy_dir\/agy" && test ! -L "\$agy_dir\/agy" && test -x "\$agy_dir\/agy" && "\$agy_dir\/agy" --version/g) || []).length, 2, 'both jobs verify regular non-symlink executable agy_dir/agy'); // pin: 1
+	assert.equal((wf.match(/--proto '=https' --proto-redir '=https' "\$AGY_CLI_TARBALL_URL"/g) || []).length, 1, 'matrix arm job enforces --proto-redir =https for both arms'); // pin: 1
+	assert.equal((wf.match(/test -f "\$agy_dir\/agy" && test ! -L "\$agy_dir\/agy" && test -x "\$agy_dir\/agy" && "\$agy_dir\/agy" --version/g) || []).length, 1, 'matrix arm job verifies regular non-symlink executable agy_dir/agy for both arms'); // pin: 1
 	assert.doesNotMatch(wf, /\|\|\s*agy --version/, 'no fallback to ambient agy on PATH');
+});
+
+// why: catches recall-ci: recall.yml has one matrix job with arm candidate and baseline feeding score, red at base (U0 S196)
+test('recall-ci: recall.yml has one matrix job with arm candidate and baseline feeding score, red at base', () => {
+	const wf = fs.readFileSync(path.resolve('.github/workflows/recall.yml'), 'utf8').replace(/\r\n/g, '\n');
+	const parts = wf.slice(wf.search(/^jobs:$/m)).split(/^  ([a-z0-9_-]+):$/m);
+	const jobsMap = {};
+	for (let i = 1; i < parts.length; i += 2) jobsMap[parts[i]] = parts[i + 1];
+	const jobIds = Object.keys(jobsMap);
+	assert.equal(jobIds.length, 2, `expected 1 matrix job + score, got ${jobIds.length}: ${jobIds.join(', ')}`);
+	assert.ok(!jobsMap.candidate && !jobsMap.baseline, 'duplicate candidate and baseline top-level jobs must be collapsed');
+	const armId = jobIds.find((id) => id !== 'score');
+	assert.ok(armId && jobsMap.score, 'matrix arm job and score job must exist');
+	assert.match(jobsMap[armId], /strategy:\n\s+matrix:\n[\s\S]*?arm:\s*(?:\[(?:candidate,\s*baseline|baseline,\s*candidate)\]|\n\s+- candidate\n\s+- baseline)/, `${armId} must declare strategy.matrix.arm with candidate and baseline`);
+	assert.match(jobsMap.score, new RegExp(`needs:\\s*(?:\\[${armId}\\]|${armId}\\b|\\n\\s+- ${armId}\\b)`), `score must feed from ${armId}`);
+});
+
+// why: catches recall-ci: provider google runs with no ANTHROPIC_FEDERATION_RULE_ID gate, red at base (U0 S196)
+test('recall-ci: provider google runs with no ANTHROPIC_FEDERATION_RULE_ID gate, red at base', () => {
+	const wf = fs.readFileSync(path.resolve('.github/workflows/recall.yml'), 'utf8').replace(/\r\n/g, '\n');
+	const parts = wf.slice(wf.search(/^jobs:$/m)).split(/^  ([a-z0-9_-]+):$/m);
+	for (let i = 1; i < parts.length; i += 2) {
+		const [id, body] = [parts[i], parts[i + 1]];
+		const jobIf = (/^    if:\s*(.+)$/m.exec(body)?.[1] || '').trim();
+		assert.match(jobIf, /github\.ref == 'refs\/heads\/main'/, `${id}: job must still gate on refs/heads/main`);
+		assert.doesNotMatch(jobIf, /&&\s*vars\.ANTHROPIC_FEDERATION_RULE_ID\s*!=\s*''\s*$/, `${id}: job if must not unconditionally require ANTHROPIC_FEDERATION_RULE_ID (blocks provider: google)`);
+	}
+	assert.match(wf, /google\)\s*\[\[[^\n]*GOOGLE_WORKLOAD_IDENTITY_PROVIDER/, 'google provider setup checks Google WIF, not Anthropic federation');
+});
+
+// why: catches recall-ci: recall.yml is at least 150 lines shorter than base 538 (U0 S196)
+test('recall-ci: recall.yml is at least 150 lines shorter than base 538', () => {
+	const wf = fs.readFileSync(path.resolve('.github/workflows/recall.yml'), 'utf8').replace(/\r\n/g, '\n');
+	const lineCount = wf.replace(/\n$/, '').split('\n').length;
+	assert.ok(lineCount <= 388, `recall.yml must be <= 388 lines (at least 150 shorter than base 538), got ${lineCount}`);
 });

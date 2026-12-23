@@ -40,7 +40,7 @@ test('a PR runs the reached tests only with a map for its base and no risky chan
 	// K9, the 1.27.0 sweep: every file the selection rests on, one row each, not three of ten.
 	map(base);
 	// The build 14 sweep: a .gitattributes in a subfolder (`*.mjs -diff`) hid that folder's changes from the selection.
-	for (const f of ['scripts/test-run.mjs', 'scripts/pr-scope.mjs', 'tests/map-trace.cjs', 'package.json', 'package-lock.json', 'kit.config.json', '.gitattributes', 'scripts/.gitattributes', 'project/.claude/.gitattributes', 'project/.claude/kit-temp.cjs']) {
+	for (const f of ['scripts/test-run.mjs', 'scripts/pr-scope.mjs', 'scripts/ci-map-resolve.mjs', 'scripts/ci-install-check.mjs', 'tests/map-trace.cjs', 'package.json', 'package-lock.json', 'kit.config.json', '.gitattributes', 'scripts/.gitattributes', 'project/.claude/.gitattributes', 'project/.claude/kit-temp.cjs', 'project/.claude/guard-outward-check.cjs', 'project/.claude/guard-delete-check.cjs']) {
 		// The map is written in each change: leaving the branch that committed one removes the untracked copy, and with no
 		// map every row read full whatever its file (the build 14 sweep's probe).
 		assert.equal(change(() => { map(base); fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), 'r\n'); }).scope, 'full', f);
@@ -140,4 +140,21 @@ test('INSTALL_SAFE allows untagged test-harness files without opening unrelated 
 	]) {
 		assert.equal(INSTALL_SAFE.test(gated), false, `${gated} must NOT be INSTALL_SAFE`);
 	}
+});
+
+// why: catches pr-scope: RISKY matches the 4 gate scripts, red at base (U0 S197)
+test('pr-scope: RISKY matches the 4 gate scripts, red at base', async () => {
+	const { RISKY, classifyFile } = await import('../scripts/pr-scope.mjs');
+	const gates = [
+		'scripts/ci-map-resolve.mjs',
+		'scripts/ci-install-check.mjs',
+		'project/.claude/guard-outward-check.cjs',
+		'project/.claude/guard-delete-check.cjs',
+	];
+	for (const g of gates) {
+		assert.equal(RISKY.test(g), true, `${g} must match RISKY`);
+		assert.equal(classifyFile(g), 'CODE', `${g} must classify as CODE`);
+	}
+	assert.equal(RISKY.test('scripts/other.mjs'), false, 'unrelated scripts remain non-RISKY');
+	assert.equal(RISKY.test('project/.claude/other-check.cjs'), false, 'unrelated .claude scripts remain non-RISKY');
 });

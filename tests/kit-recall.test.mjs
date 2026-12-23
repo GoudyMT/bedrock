@@ -536,7 +536,7 @@ test('a PR runs the reached tests and the security set, or every test; main save
   const keep = ci.split('- name: Keep the coverage map\n')[1].split('- name:')[0];
   assert.match(keep, /upload-artifact@[0-9a-f]{40}[\s\S]*name: test-map\n/);
   const load = ci.split('- name: Load the coverage map for the base commit\n')[1].split('- name:')[0];
-  assert.match(load, /node scripts\/ci-map-resolve\.mjs --base "\$BASE_SHA" --mode selection/); // pin: 1
+  assert.match(load, /\$RUNNER_TEMP\/base[\s\S]*node "\$(?:RUNNER_TEMP\/base\/scripts\/ci-map-resolve\.mjs|[A-Za-z_]\w*(?:\/scripts\/ci-map-resolve\.mjs)?)" --base "\$BASE_SHA" --mode selection/); // pin: 1
   const resolver = read(path.resolve('scripts/ci-map-resolve.mjs'));
   assert.match(resolver, /'--branch', 'main',\s*'--event', 'push',/); // pin: 1
   assert.match(resolver, /if \(opts\.mode === 'selection'\) \{\s*listArgs\.push\('--commit', opts\.base\);/); // pin: 1

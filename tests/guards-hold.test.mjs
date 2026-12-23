@@ -3599,3 +3599,108 @@ test('guard-delete and guard-outward append Safe alt hints while preserving deni
 	assert.match(go.hookSpecificOutput.permissionDecisionReason, /^Owner's yes needed: /);
 	assert.match(go.hookSpecificOutput.permissionDecisionReason, /\nSafe alt: /);
 });
+
+// U0 (#196 Inc 2): realistic repo fixture for the 5 read-only audit guard misfires and their write-bypass twins.
+function setupMisfireFixture() {
+	const dir = kitTemp.makeTemp('u0-misfire-');
+	fs.mkdirSync(path.join(dir, '.claude', 'rules'), { recursive: true });
+	fs.writeFileSync(path.join(dir, '.claude', 'rules', 'git-and-release.md'), '# release rules\n');
+	fs.mkdirSync(path.join(dir, '.githooks'), { recursive: true });
+	fs.mkdirSync(path.join(dir, 'scratch'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'scratch', 'a.txt'), 'ok\n');
+	fs.writeFileSync(path.join(dir, '.env'), 'SECRET=1\n');
+	const transcript = path.join(dir, 'transcript.jsonl');
+	fs.writeFileSync(transcript, '');
+	const run = (command, extra = {}) => {
+		const r = spawnSync(process.execPath, [HOOKS[0]], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: dir, transcript_path: transcript, ...extra }),
+			encoding: 'utf8',
+			env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: dir },
+		});
+		assert.equal(r.status, 0, `guard.cjs crashed: ${r.stderr}`);
+		const out = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput || {} : {};
+		return { decision: out.permissionDecision || 'allow', reason: out.permissionDecisionReason || '' };
+	};
+	return { dir, transcript, run };
+}
+
+const U0_MISFIRE_COMMANDS = [
+	['git grep (telemetry name)', 'git grep -n "kit-events.jsonl" user/'],
+	['git grep (.claude approvals)', 'git grep -n ".claude/approvals.yml" .github/'],
+	['git show (--no-pager)', 'git --no-pager show HEAD:.claude/approvals.yml'],
+	['git show (-C)', 'git -C . show HEAD:.claude/approvals.yml'],
+	['grep regex naming .claude', 'grep -nE "\\.claude/(approvals|hooks\\.json|classifiers)" .github/workflows/workflow-guard.yml'],
+	['rg regex naming .claude', 'rg "\\.claude/(approvals|guard)" scripts/'],
+	['scratch tar -tf with wildcard', 'tar -tf scratch/a.tar --wildcards "*.mjs"'],
+	['scratch tar -cf on clean subfolder', 'tar -cf scratch/out.tar scratch/*.txt'],
+	['read-only tag list', 'git tag -l'],
+	['read-only tag verify', 'git tag --verify v2.4.5'],
+	['read-only remote tag glob', 'git ls-remote --tags origin "v2.*"'],
+];
+
+// why: catches guards-hold: git grep, git show, a regex naming .claude, a scratch tar and a read-only tag check each pass the guards, red at base (U0 S196)
+test('guards-hold: git grep, git show, a regex naming .claude, a scratch tar and a read-only tag check each pass the guards, red at base', () => {
+	const { run } = setupMisfireFixture();
+	for (const [label, cmd] of U0_MISFIRE_COMMANDS) {
+		const res = run(cmd);
+		assert.equal(res.decision, 'allow', `${label} (${cmd}) was refused: ${res.reason}`);
+	}
+});
+
+// why: catches bypass: a write hidden in each misfire shape (redirect into .claude, tar -x into .claude, git tag -d) is still refused (U0 S196)
+test('bypass: a write hidden in each misfire shape (redirect into .claude, tar -x into .claude, git tag -d) is still refused', () => {
+	const { run } = setupMisfireFixture();
+	const hiddenWrites = [
+		['git grep redirect into .claude', 'git grep foo > .claude/guard.cjs'],
+		['git grep pager execution', 'git grep -Osh foo'],
+		['git show redirect into .claude', 'git show HEAD:README.md > .claude/guard.cjs'],
+		['.claude regex grep redirect into .claude', 'grep -nE "\\.claude/(approvals|guard)" scripts/kit.mjs > .claude/guard.cjs'],
+		['tar -xf into .claude', 'tar -xf scratch/out.tar -C .claude'],
+		['tar -x -f into .claude', 'tar -x -f scratch/out.tar -C .claude'],
+		['tar packing repo root with .env', 'tar -czf scratch/out.tgz .'],
+		['git tag -d delete', 'git tag -d v2.4.5'],
+		['git tag --delete', 'git tag --delete v2.4.5'],
+		['git ls-remote --upload-pack', 'git ls-remote --upload-pack=sh --tags origin "v2.*"'],
+	];
+	for (const [label, cmd] of hiddenWrites) {
+		const res = run(cmd);
+		assert.equal(res.decision, 'deny', `${label} (${cmd}) must remain refused`);
+	}
+});
+
+// why: catches repeat: each misfire command run twice through the guard gives the same allow verdict (U0 S196)
+test('repeat: each misfire command run twice through the guard gives the same allow verdict', () => {
+	const { run } = setupMisfireFixture();
+	for (const [label, cmd] of U0_MISFIRE_COMMANDS) {
+		const first = run(cmd);
+		const second = run(cmd);
+		assert.equal(first.decision, 'allow', `${label} first run must allow, got ${first.decision}: ${first.reason}`);
+		assert.equal(second.decision, first.decision, `${label} repeat verdict differed`);
+	}
+});
+
+// why: catches fail-closed: a guard that throws on a misfire input blocks the call and is logged (U0 S196)
+test('fail-closed: a guard that throws on a misfire input blocks the call and is logged', () => {
+	const guardDir = kitTemp.makeTemp('u0-failclosed-guards-');
+	const srcDir = path.resolve('project/.claude');
+	for (const f of ['guard.cjs', 'owner-proof.cjs', 'task-gate.cjs', 'guard-outward.cjs', 'guard-delete.cjs', 'guard-read.cjs', 'owner-yes.cjs']) {
+		fs.copyFileSync(path.join(srcDir, f), path.join(guardDir, f));
+	}
+	fs.renameSync(path.join(guardDir, 'guard-read.cjs'), path.join(guardDir, 'guard-read-real.cjs'));
+	fs.writeFileSync(path.join(guardDir, 'guard-read.cjs'), "const real = require('./guard-read-real.cjs');\nmodule.exports = { ...real, checkEnvRead() { throw new Error('misfire guard boom'); } };\n");
+	const repo = kitTemp.makeTemp('u0-failclosed-repo-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' }).status, 0);
+	const r = spawnSync(process.execPath, [path.join(guardDir, 'guard.cjs')], {
+		input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git grep -n "kit-events.jsonl" user/' }, cwd: repo }),
+		encoding: 'utf8',
+		env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: repo },
+	});
+	assert.equal(r.status, 0, r.stderr);
+	const out = JSON.parse(r.stdout).hookSpecificOutput || {};
+	assert.equal(out.permissionDecision, 'deny', `throwing guard must fail closed: ${JSON.stringify(out)}`);
+	assert.match(out.permissionDecisionReason || '', /guard-read\.cjs could not run/, 'refusal names the throwing guard');
+	const openLog = path.join(repo, '.git', 'kit-guard-open.log');
+	assert.equal(fs.existsSync(openLog), true, 'throwing guard must write a row to kit-guard-open.log');
+	const rows = fs.readFileSync(openLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+	assert.ok(rows.some((row) => JSON.stringify(row).includes('guard-read.cjs') || JSON.stringify(row).includes('misfire guard boom')), `open log must record the throwing guard: ${JSON.stringify(rows)}`);
+});
