@@ -16,6 +16,11 @@ const CI_BUDGET = path.resolve('scripts/ci-budget.mjs');
 // why: guards rule:ci-gate - S1 INSTALL_SAFE derived from kit.mjs RELEASE_PATHS plus recall/agy-ro-settings exemptions
 test('S1 pr-scope derives INSTALL_SAFE from RELEASE_PATHS with recall and agy-ro-settings exempt', () => {
 	assert.deepEqual([...RELEASE_PATHS], ['user', 'project', 'memory', 'scripts', 'VERSION', 'kit.config.json']);
+	const kitSrc = fs.readFileSync(path.resolve('scripts/kit.mjs'), 'utf8');
+	const kitRelMatch = kitSrc.match(/const RELEASE_PATHS = (\[[^\]]+\]);/);
+	assert.ok(kitRelMatch, 'scripts/kit.mjs must define RELEASE_PATHS');
+	const kitReleasePaths = JSON.parse(kitRelMatch[1].replace(/'/g, '"'));
+	assert.deepEqual([...RELEASE_PATHS], kitReleasePaths, 'pr-scope.mjs RELEASE_PATHS must match scripts/kit.mjs RELEASE_PATHS');
 	assert.ok(INSTALL_EXEMPT instanceof RegExp);
 
 	// Paths outside RELEASE_PATHS and explicit exemptions are install-safe (do not force VERSION/build-record).
@@ -97,8 +102,8 @@ test('S1 ci-budget --map-report-only reports over-budget map predictions without
 	try {
 		const reportOnly = spawnSync(process.execPath, [CI_BUDGET, '--jobs', jobsFile, '--map', mapFile, '--shards', '1', '--predicted', '70', '--map-report-only'], { cwd: dir, encoding: 'utf8' });
 		assert.equal(reportOnly.status, 0, `${reportOnly.stdout}${reportOnly.stderr}`);
-		assert.match(reportOnly.stdout, /OVER predicted: 95 s/);
-		assert.match(reportOnly.stdout, /report only/);
+		assert.match(reportOnly.stdout, /OVER predicted: 95 s, over the 70 s map gate \(report only\)/); // pin: 1
+		assert.match(reportOnly.stdout, /::warning::predicted 95 s/);
 		const jsonLine = reportOnly.stdout.split('\n').find((l) => l.startsWith('ci-budget-json: ')) || '';
 		const parsed = JSON.parse(jsonLine.slice('ci-budget-json: '.length));
 		assert.deepEqual(parsed.predicted, { s: 95, limit: 70, over: true, reportOnly: true });
@@ -114,11 +119,11 @@ test('S1 ci-budget --map-report-only reports over-budget map predictions without
 test('S1 release-tag-install enforces tag-parity and ci.yml wires PR --map report-only, decoupled tag-parity, and NG-R2 non-blocking recall', () => {
 	const rti = fs.readFileSync(path.resolve('.github/workflows/release-tag-install.yml'), 'utf8');
 	assert.match(rti, /- name: Tag parity \(RETRO-G7\)/);
-	assert.match(rti, /--tag-parity --base HEAD/);
-	assert.match(rti, /PREV_VER=/);
+	assert.match(rti, /KIT_RECORD_ROOT=\. node scripts\/build-record\.mjs --tag-parity --base HEAD/); // pin: 1
+	assert.match(rti, /PREV_VER="\$\(git show HEAD~1:VERSION/);
 
 	const ci = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8');
-	assert.match(ci, /--map-report-only/);
-	assert.match(ci, /tag-parity: VERSION unchanged/);
-	assert.match(ci, /NG-R2:/);
+	assert.match(ci, /map_args\+=\(--map-report-only\)/);
+	assert.match(ci, /tag-parity: VERSION unchanged on routine PR/); // pin: 1
+	assert.match(ci, /NG-R2: recall is non-blocking\/async on PRs/); // pin: 1
 });

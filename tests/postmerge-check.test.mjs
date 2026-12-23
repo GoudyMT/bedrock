@@ -47,6 +47,17 @@ test('evaluatePostmergeRuns requires completed+success ci.yml push run and rejec
 	assert.equal(prOnly.ok, false);
 	assert.equal(prOnly.reason, 'missing_required_ci_workflow');
 
+	// Runs with missing, empty, or non-string head_sha must never match a target SHA.
+	const missingShaRuns = [
+		{ id: 101, path: DEFAULT_WORKFLOW_PATH, event: DEFAULT_EVENT, head_sha: '', status: 'completed', conclusion: 'success', run_number: 50 },
+		{ id: 102, path: DEFAULT_WORKFLOW_PATH, event: DEFAULT_EVENT, head_sha: null, status: 'completed', conclusion: 'success', run_number: 51 },
+		{ id: 103, path: DEFAULT_WORKFLOW_PATH, event: DEFAULT_EVENT, status: 'completed', conclusion: 'success', run_number: 52 },
+		{ id: 104, path: DEFAULT_WORKFLOW_PATH, event: DEFAULT_EVENT, head_sha: 12345, status: 'completed', conclusion: 'success', run_number: 53 },
+	];
+	const noSha = evaluatePostmergeRuns(missingShaRuns, { sha: SHA_GREEN });
+	assert.equal(noSha.ok, false);
+	assert.equal(noSha.reason, 'missing_required_ci_workflow');
+
 	// Green v2.4.1 ci.yml push run passes; newest run_number wins over older failure.
 	const green = evaluatePostmergeRuns([
 		{ id: 51039590000, path: DEFAULT_WORKFLOW_PATH, event: DEFAULT_EVENT, head_sha: SHA_GREEN, status: 'completed', conclusion: 'failure', run_number: 40 },
@@ -101,9 +112,11 @@ test('postmergeCheck queries gh api endpoint and fails closed on API error, bad 
 	assert.equal(badSha.ok, false);
 	assert.equal(badSha.code, 2);
 
-	const badRepo = postmergeCheck({ sha: SHA_GREEN, repo: 'bad repo name' });
-	assert.equal(badRepo.ok, false);
-	assert.equal(badRepo.code, 2);
+	for (const badRepoName of ['bad repo name', 'GoudyMT/..bedrock', '../bedrock', 'GoudyMT/bedrock..']) {
+		const badRepo = postmergeCheck({ sha: SHA_GREEN, repo: badRepoName });
+		assert.equal(badRepo.ok, false, `must reject repo ${badRepoName}`);
+		assert.equal(badRepo.code, 2, `must exit 2 on repo ${badRepoName}`);
+	}
 });
 
 // why: catches CLI argument validation regressions or non-ASCII/third-party dependency leaks in scripts/postmerge-check.mjs
