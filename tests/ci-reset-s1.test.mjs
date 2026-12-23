@@ -67,13 +67,20 @@ test('S1 ci-attempt allows reruns on push to refs/heads/main while keeping pull_
 	}));
 	try {
 		for (const attempt of ['2', '3']) {
-			const mainRun = spawnSync(process.execPath, [CI_ATTEMPT, jobsFile], {
+			const mainRun = spawnSync(process.execPath, [CI_ATTEMPT, jobsFile, '--allow-main-push'], {
 				encoding: 'utf8',
 				env: { ...process.env, GITHUB_RUN_ATTEMPT: attempt, GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main' },
 			});
 			assert.equal(mainRun.status, 0, `main push attempt ${attempt} must pass: ${mainRun.stdout}${mainRun.stderr}`);
 			assert.match(mainRun.stdout, /retry allowed on main push/);
 		}
+
+		// Without explicit --allow-main-push, ambient main-push env must still fail closed (K380).
+		const ambientMainRun = spawnSync(process.execPath, [CI_ATTEMPT, jobsFile], {
+			encoding: 'utf8',
+			env: { ...process.env, GITHUB_RUN_ATTEMPT: '2', GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main' },
+		});
+		assert.equal(ambientMainRun.status, 1, `main push without --allow-main-push must fail closed: ${ambientMainRun.stdout}${ambientMainRun.stderr}`);
 
 		// Pull request attempt 2 after a failed code step still fails closed (K380).
 		const prRun = spawnSync(process.execPath, [CI_ATTEMPT, jobsFile], {
