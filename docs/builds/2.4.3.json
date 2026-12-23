@@ -5,7 +5,7 @@
   "buildTitle": "CI Gate Reset",
   "brand": "Bedrock",
   "area": "CI Gate Reset: live GitHub API post-merge verification, RELEASE_PATHS install scoping, decoupled routine PRs, PR map parity, unblocked main reruns, and async recall",
-  "title": "fix: reset CI gates, tag parity, main reruns, and live post-merge check",
+  "title": "fix: reset CI gates, tag parity, reruns, and post-merge check",
   "headline": "Adds live GitHub API post-merge verification, scopes install checks to RELEASE_PATHS, decouples routine PRs from version and tag ceremony, aligns PR map budget reporting, unblocks main reruns, and moves recall async.",
   "alignment": "Delivers Step 1 (S1) of the Bedrock Reset plan on origin/main with pure-Node fail-closed checks, zero new dependencies, and clean CI green parity.",
   "cardFormat": "dual",
@@ -121,7 +121,8 @@
       "after": "Only RELEASE_PATHS minus recall exemptions trigger install and VERSION checks, routine PRs skip tag parity, and release tags enforce tag parity and bump-commit alignment",
       "tests": [
         "tests/ci-reset-s1.test.mjs::S1 pr-scope derives INSTALL_SAFE from RELEASE_PATHS with recall and agy-ro-settings exempt",
-        "tests/ci-reset-s1.test.mjs::S1 release-tag-install enforces tag-parity and ci.yml wires PR --map report-only, decoupled tag-parity, and NG-R2 non-blocking recall"
+        "tests/ci-reset-s1.test.mjs::S1 release-tag-install enforces tag-parity and ci.yml wires PR --map report-only, decoupled tag-parity, and NG-R2 non-blocking recall",
+        "tests/pr-scope.test.mjs::docs/untagged-allowlist.json is install-safe while RELEASE_PATHS still run the install lane"
       ]
     },
     {
@@ -152,7 +153,7 @@
     }
   ],
   "verification": [
-    "retest: e13ce313"
+    "retest: e13ce313, retest: e47577ce"
   ],
   "upgrading": "Update to v2.4.3 for decoupled routine PR checks, live post-merge CI verification, and release-tag parity enforcement.",
   "limits": "Blocking PR map budget enforcement flips in PR #2; hub-gate.mjs wiring to postmerge-check.mjs lands in Method-Kit after S1 merges.",
