@@ -1010,3 +1010,40 @@ test('EVT-0435 S2 board.mjs renders Real Time card with live elapsed and active 
 		assert.throws(() => mod.streamCount(path.join(activeRoot, 'docs', 'ledger', name), { root: activeRoot, kind: 'findings' }), new RegExp(name.replace('.', '\\.')));
 	}
 });
+
+// why: catches untagged historical unit-close events inflating elapsedMs for targetBuild, and finished builds staying active when runs.jsonl latest.ts is newer than live.at
+test('EVT-0435 S2 realTimeFromState ignores untagged unit-close rows and reports idle when latest run is newer than live', async () => {
+	const mod = await load(BOARD);
+	const root = project('B6');
+	const nowMs = Date.parse('2026-12-23T12:02:05.000Z');
+	const startAt = '2026-12-23T12:00:00.000Z';
+
+	// 1. Untagged unit-close rows from days earlier must not pollute startedAt/elapsedMs of the current targetBuild.
+	write(root, '.git/kit-events.jsonl', jsonl([
+		{ kind: 'unit-close', at: '2026-12-10T01:00:00.000Z', unit: 'U1', head: 'a'.repeat(40) },
+		{ kind: 'build-stage', at: '2026-12-20T09:00:00.000Z', buildKey: 'older-build', stage: 'S2' },
+		{ kind: 'build-stage', at: startAt, buildKey: 'v250-sr', stage: 'S0', detail: 'start' },
+		{ kind: 'build-stage', at: '2026-12-23T12:01:00.000Z', buildKey: 'v250-sr', stage: 'S2', detail: 'working' },
+	]));
+	const activeSum = mod.buildSummary(root, { isKitRepo: true, now: nowMs });
+	assert.equal(activeSum.realTime.status, 'active');
+	assert.equal(activeSum.realTime.build, 'v250-sr');
+	assert.equal(activeSum.realTime.startedAt, startAt);
+	assert.equal(activeSum.realTime.elapsedMs, 125000);
+	assert.equal(activeSum.realTime.elapsed, '2m 05s');
+
+	// 2. When latest in runs.jsonl is newer than live.at, realTime.status must be 'idle' (not 'active').
+	write(root, 'docs/ledger/runs.jsonl', jsonl([{
+		ver: '2.0.0', build: 'v250-sr', ts: '2026-12-23T12:02:00.000Z', evRef: 'EVT-0435', cleanRun: true, cleanChecksTotal: 9, streak: 2, repN: 0, repUsd: 0, repPct: 0, hookP50: 1, hookP95: 2,
+		contractFaults: 0, stage: 'closeout', kneeMaxPct: 40, airbags: 0, handoffs: 1, singleFamilyRoots: 0, redRejectedFp: 0, add: 10, del: 2, codeAdd: 6, testAdd: 4,
+		auth: 'sub', apiUsd: 0, subEqUsd: 1.5, tokTurn: 1000, callTurn: 3, shChars: 200, subHitPct: 90, subCwTok: 100, exp: 1, l4: null,
+	}]));
+	const finishedSum = mod.buildSummary(root, { isKitRepo: true, now: nowMs });
+	assert.equal(finishedSum.realTime.status, 'idle');
+	assert.equal(finishedSum.realTime.elapsedMs, null);
+	assert.equal(finishedSum.realTime.elapsed, 'not started');
+	assert.equal(finishedSum.realTime.phase, 'closeout');
+	const finishedHtml = mod.renderHtml(finishedSum);
+	assert.ok(finishedHtml.includes('status: idle'), 'finished build HTML must show status: idle');
+	assert.ok(!finishedHtml.includes('status: active'), 'finished build HTML must not show status: active');
+});

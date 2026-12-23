@@ -255,13 +255,16 @@ function formatElapsed(ms) {
 
 function realTimeFromState(common, live, latest, nowMs) {
 	const safeNow = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
-	if (live) {
+	const latestTs = latest && typeof latest.ts === 'string' ? Date.parse(latest.ts) : Number.NaN;
+	const liveTs = live && typeof live.at === 'string' ? Date.parse(live.at) : Number.NaN;
+	const liveIsNewer = Boolean(live) && (!Number.isFinite(latestTs) || (Number.isFinite(liveTs) && liveTs > latestTs));
+	if (liveIsNewer) {
 		const targetBuild = live.buildKey || live.build || null;
 		let startMs = Infinity;
 		for (const row of readEventRows(common)) {
-			if (row.kind !== 'build-stage' && row.kind !== 'unit-close') continue;
+			if (row.kind !== 'build-stage') continue;
 			const rowBuild = typeof row.buildKey === 'string' && row.buildKey ? row.buildKey : (typeof row.build === 'string' && row.build ? row.build : null);
-			if (targetBuild && rowBuild && rowBuild !== targetBuild) continue;
+			if (targetBuild && rowBuild !== targetBuild) continue;
 			const parsed = typeof row.at === 'string' ? Date.parse(row.at) : Number.NaN;
 			if (Number.isFinite(parsed) && parsed < startMs) startMs = parsed;
 		}
