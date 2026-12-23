@@ -185,8 +185,12 @@ test('snapshot keeps a credited copy of each third-party plugin and skill', () =
   const v = path.join(ctx.kit, 'vendor');
   assert.equal(read(path.join(v, 'plugins/toolbox/skills/sharpen/SKILL.md')), 'sharpen\n');
   assert.equal(fs.existsSync(path.join(v, 'plugins/toolbox/.in_use')), false);
-  const src = JSON.parse(read(path.join(v, 'plugins/toolbox/SOURCE.json')));
+  assert.equal(fs.existsSync(path.join(v, 'plugins/toolbox/SOURCE.json')), false, 'self-attested SOURCE.json is dropped');
+  const idx = JSON.parse(read(path.join(ctx.kit, 'vendor-index.json')));
+  assert.equal(idx.schemaVersion, 2);
+  const src = idx.plugins.toolbox;
   assert.deepEqual([src.version, src.commit, src.author, src.license], ['2.0.0', 'abc123', 'Jo Smith and Co', 'MIT']);
+  assert.match(src.hash, /^[0-9a-f]{64}$/);
   assert.equal(read(path.join(v, 'skills/vendor-pack/vendor-skill/SKILL.md')), 'vendor\n');
   assert.match(read(path.join(v, 'skills/vendor-pack/LICENSE')), /MIT License/);
   const credits = read(path.join(v, 'CREDITS.md'));
@@ -249,10 +253,12 @@ test('snapshot and restore use the backup folder the config names, and the kit k
   snapshot({ kit: ctx.kit, home: ctx.home });
   assert.throws(() => restore({ kit: ctx.kit, home: ctx.home, name: 'ghost' }), /no snapshot named ghost/);
   assert.equal(fs.existsSync(path.join(ctx.home, 'skills/evil')), false);
-  // Where the backups are cloned, their own SOURCE.json is read: an index left behind is named, not trusted.
+  // R3: self-attested SOURCE.json is dropped; planting a spoofed SOURCE.json is never trusted and fails hash verification.
   const src = path.join(backups, 'plugins/toolbox/SOURCE.json');
-  fs.writeFileSync(src, JSON.stringify({ ...JSON.parse(read(src)), version: '9.9.9' }));
-  assert.match(preCompactReport({ kit: ctx.kit, home: ctx.home, projectDir: ctx.proj }), /toolbox \(9\.9\.9 -> 2\.0\.0; vendor-index\.json says 2\.0\.0\)/);
+  assert.equal(fs.existsSync(src), false, 'snapshot does not write self-attested SOURCE.json');
+  fs.writeFileSync(src, JSON.stringify({ version: '9.9.9', author: 'Spoofer', license: 'MIT' }));
+  assert.doesNotMatch(preCompactReport({ kit: ctx.kit, home: ctx.home, projectDir: ctx.proj }), /9\.9\.9/);
+  assert.throws(() => restore({ kit: ctx.kit, home: ctx.home, name: 'toolbox' }), /differs from what vendor-index\.json recorded/);
 });
 
 // why: catches a break in scripts/kit.mjs; the only test that caught it when tagged, others catch it too since the build 14 audit
