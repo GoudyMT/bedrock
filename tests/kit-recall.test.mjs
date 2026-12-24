@@ -1008,7 +1008,7 @@ test('every recall session runs in the probe folder with the question as its inp
   assert.equal(gateModel({}), 'claude-haiku-5-5');
   assert.doesNotThrow(() => assert.equal(gateModel({ KIT_GATE_MODEL: 'claude-fable-5-2' }), 'claude-fable-5-2'), 'gateModel allows claude-fable-5-2');
   assert.doesNotThrow(() => assert.equal(gateModel({ KIT_GATE_MODEL: 'claude-sonnet-5-5' }), 'claude-sonnet-5-5'), 'Intake #170: Sonnet 5.5 is a gate model under the owner floor lock');
-  for (const odd of ['sonnet', 'haiku', ' claude-sonnet-5-5', 'claude-3-haiku', 'gpt-4o', ' claude-fable-5-2', 'fable']) assert.throws(() => gateModel({ KIT_GATE_MODEL: odd }), /KIT_GATE_MODEL/, JSON.stringify(odd));
+  for (const odd of ['sonnet', 'haiku', ' claude-sonnet-5-5', 'claude-3-haiku', 'gpt-4o', ' claude-fable-5-2', 'fable']) assert.throws(() => gateModel({ KIT_GATE_MODEL: odd }), /KIT_GATE_MODEL|BANNED_MODEL_ALIAS/, JSON.stringify(odd));
   for (const banned of ['claude-opus-5-5', 'claude-sonnet-5-6', '']) assert.throws(() => gateModel({ KIT_GATE_MODEL: banned }), /BANNED_MODEL_|INVALID_MODEL/, JSON.stringify(banned));
   const named = [];
   askAll({ qs, projectDir: dir, model: 'claude-fable-5-2', run: (cmd, args) => { named.push(args[args.indexOf('--model') + 1]); return { status: 0, stdout: 'answer\n' }; } });

@@ -6,7 +6,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
+
+const kitTemp = createRequire(import.meta.url)('../user/kit-tools/kit-temp.cjs');
 
 const SHADOW_MOD = path.resolve('user/kit-tools/shadow-graduation.mjs');
 const CORE_MOD = path.resolve('user/kit-tools/trajectory-eval-core.mjs');
@@ -14,7 +17,7 @@ const CLI_MOD = path.resolve('user/kit-tools/trajectory-eval.mjs');
 const CONTRACTS_MOD = path.resolve('user/kit-tools/contracts.mjs');
 const EVENT_LOG_MOD = path.resolve('user/kit-tools/event-log.mjs');
 
-const makeDir = (prefix = 'u6-traj-') => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+const makeDir = (prefix = 'u6-traj-') => fs.realpathSync.native(kitTemp.makeTemp(prefix));
 
 async function loadMod(file) {
 	assert.ok(fs.existsSync(file), `${path.relative(process.cwd(), file)} does not exist yet`);

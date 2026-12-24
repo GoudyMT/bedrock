@@ -1001,7 +1001,7 @@ test('EVT-0435 S2 board.mjs renders Real Time card with live elapsed and active 
 	const xssSum = mod.buildSummary(activeRoot, { isKitRepo: true, now: nowMs });
 	const xssHtml = mod.renderHtml(xssSum);
 	assert.ok(!xssHtml.includes(xssPayload), 'raw script tag must not appear in HTML');
-	assert.ok(xssHtml.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'), 'escaped phase must appear in HTML');
+	assert.ok(xssHtml.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'), 'escaped phase must appear in HTML'); // pin: 1
 	const forgedHtml = mod.renderHtml({ ...emptySum, realTime: { status: '<b>bad</b>', phase: xssPayload, elapsedMs: Number.NaN, elapsed: '<i>x</i>' } });
 	assert.ok(!forgedHtml.includes('<b>bad</b>'), 'raw status HTML must be escaped');
 	assert.ok(!forgedHtml.includes('<i>x</i>'), 'raw elapsed HTML must be escaped');

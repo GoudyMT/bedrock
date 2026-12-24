@@ -53,7 +53,7 @@ test('the CI recall job runs the candidate, the baseline and the scorer on three
 	const armJob = jobsMap[armId];
 	const score = jobsMap.score;
 	assert.match(armJob, /arm:\s*\[(?:candidate,\s*baseline|baseline,\s*candidate)\]|arm:\n\s+- candidate\n\s+- baseline/, 'arm job runs candidate and baseline as separate matrix machines');
-	assert.match(armJob, /if:[^\n]*matrix\.arm == 'candidate'[\s\S]*path: cand/, 'only the candidate matrix machine checks out cand');
+	assert.match(armJob, /if:[^\n]*matrix\.arm == 'candidate'[\s\S]*path: cand/, 'only the candidate matrix machine checks out cand'); // pin: 1
 	assert.match(armJob, /recall\.mjs "cand-\$i" cand/);
 	assert.doesNotMatch(armJob, /recall-score|sealed-map/, 'the arm job never holds what judges it');
 	assert.doesNotMatch(score, /path: cand|recall\.mjs "/, 'the scorer runs a session of the candidate');
