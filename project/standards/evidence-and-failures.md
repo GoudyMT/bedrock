@@ -29,6 +29,7 @@ Run BEFORE touching code when a test fails, a build breaks, or behaviour surpris
 - **Relevance needs per-item curation:** tag matching dumps mostly-irrelevant items; curate 0-3 per host by judgment, guarded by an integrity test.
 - **A passed probe proves only what it ran.** List it beside the real use row by row (model, tools, depth, place, length, load, data), each **MATCHED** (run as the real use will), **GATED** (a new probe passes before anything builds on it) or **CANARY** (the first small real run shows it; name what to watch); no row unmarked. Assumptions only a real test can settle are gates that pass first. Ship the de-risked local part first; put the risky integration behind its probes. Why: necessary is not sufficient.
 - **Cost before a heavy run:** before a run that spends the owner's money or a shared quota (CI minutes, paid API calls, a long agent run), state what it costs, how much of the quota is used, and the free option first; a paid option is never the default.
+- **Stage 2 REM synaptic dreaming & shadow graduation:** consolidate episodic shards into durable memory only through the curator's Stage 2 REM pass after 10 clean, contiguous, HMAC-signed shadow runs with zero canary or secret leaks; rollback is git revert (`rollbackLatchPath: null`), never an agent-writable latch.
 
 ## Anti-Hallucination Discipline (Standing) {#anti-hallucination}
 

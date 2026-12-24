@@ -8,7 +8,19 @@
     "dayCap": 10000,
     "tripLatchPath": "kit-recall-trip-latch.json",
     "soakGate": "shadow-intake-156-recall-day-cap",
-    "rollbackLatchPath": null
+    "rollbackLatchPath": null,
+    "providerSpendCaps": {
+      "mode": "enforce",
+      "rollbackLatchPath": null,
+      "defaultDailyUsd": 25,
+      "defaultRunUsd": 10,
+      "providers": {
+        "anthropic": { "dailyUsd": 25, "runUsd": 10 },
+        "google": { "dailyUsd": 25, "runUsd": 10 },
+        "openai": { "dailyUsd": 25, "runUsd": 10 },
+        "xai": { "dailyUsd": 25, "runUsd": 10 }
+      }
+    }
   },
   "memoryCurator": { "mode": "shadow", "soakGate": "shadow-evt-0461-curator-graduation", "rollbackLatchPath": null },
   "memoryPacks": { "mode": "shadow", "soakGate": "shadow-evt-0461-p3-domain-lang-packs", "rollbackLatchPath": null },
@@ -17,7 +29,7 @@
   "shiftLeft": { "mode": "shadow", "soakGate": "shadow-intake-154-shift-left", "rollbackLatchPath": null },
   "testIntegrityHook": "enforce",
   "testIntegrityGate": { "mode": "shadow", "soakGate": "shadow-intake-155-test-integrity-gate", "rollbackLatchPath": null },
-  "recoveryRail": { "mode": "shadow", "soakGate": "shadow-intake-169-recovery-rail", "rollbackLatchPath": null },
+  "recoveryRail": { "mode": "enforce", "soakGate": "shadow-intake-169-recovery-rail", "rollbackLatchPath": null },
   "shadow-intake-152-model-downshift": {
     "mode": "shadow",
     "rollbackLatchPath": null,
@@ -104,8 +116,8 @@
     "checker": { "model": "claude-opus-5-5", "effort": "high", "enforcer": "role:checker", "floor": "claude-opus-5-5" },
     "sweep-breadth": { "model": "claude-sonnet-5-5", "effort": "high", "enforcer": "const:user/skills/pre-pr-sweep/approve.mjs#DEFAULT_MODEL", "floor": "claude-sonnet-5-5" },
     "sweep-lens": { "model": "claude-opus-5-5", "effort": "high", "enforcer": "const:user/skills/pre-pr-sweep/approve.mjs#TOP_DEFAULT", "floor": "claude-opus-5-5" },
-    "recall-gate": { "model": "claude-opus-5-5", "effort": "fixed", "enforcer": "const-list:scripts/recall.mjs#GATE_MODELS", "floor": "claude-sonnet-5-5" },
-    "behaviour-gate": { "model": "claude-opus-5-5", "effort": "fixed", "enforcer": "const-list:scripts/recall.mjs#GATE_MODELS", "floor": "claude-sonnet-5-5" },
+    "recall-gate": { "model": "claude-haiku-5-5", "effort": "fixed", "enforcer": "const-list:scripts/recall.mjs#GATE_MODELS", "floor": "claude-haiku-5-5" },
+    "behaviour-gate": { "model": "claude-haiku-5-5", "effort": "fixed", "enforcer": "const-list:scripts/recall.mjs#GATE_MODELS", "floor": "claude-haiku-5-5" },
     "mine-rules": { "model": "claude-haiku-5-5", "effort": "low", "enforcer": "script:scripts/mine-rules.mjs" },
     "scorers": { "model": "claude-opus-5-5", "effort": "medium", "enforcer": "lead", "floor": "claude-opus-5-5" },
     "scanner": { "model": "claude-haiku-5-5", "effort": "low", "enforcer": "role:scanner" },
@@ -198,15 +210,20 @@
     "capsuleMaxBytes": 4096,
     "soakGate": "shadow-evt-0401-warm-lane"
   },
+  "recallNeutral": {
+    "mode": "enforce",
+    "soakGate": "shadow-spof01-recall-neutral",
+    "rollbackLatchPath": null
+  },
   "recallShadow": {
-    "mode": "shadow",
-    "defaultModel": "claude-opus-5-5",
-    "calibratedAutoDefault": ["gemini-4-neon@high", "gpt-5.4@high", "grok-4.7@xhigh", "claude-opus-5-5@medium"],
+    "mode": "enforce",
+    "defaultModel": "claude-haiku-5-5",
+    "calibratedAutoDefault": ["claude-haiku-5-5@medium", "gemini-4-hydrogen@medium", "gemini-4-neon@high", "gpt-5.4@high", "grok-4.7@xhigh"],
     "poolConcurrency": 4,
     "maxConcurrency": 8,
     "cooldownMs": 900000,
     "soakGate": "shadow-evt-0418-recall-licence",
-    "rollbackLatch": "evt-0418-recall-rollback.json"
+    "rollbackLatchPath": null
   },
   "recallPool": {
     "mode": "shadow",
@@ -220,7 +237,7 @@
     "rollbackLatchPath": null
   },
   "recallAuth": {
-    "mode": "shadow",
+    "mode": "enforce",
     "soakGate": "shadow-evt-0436-v2-recall-isolation",
     "rollbackLatchPath": null,
     "vendors": ["google", "openai", "xai", "anthropic"],

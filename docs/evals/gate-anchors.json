@@ -1,18 +1,18 @@
 {
   "schema": "kit-gate-anchors/v1",
-  "note": "Calibration anchors and vendor-neutral seat licences for recall gates (EVT-0288 + SPOF-01 v2 Arm 3a + EVT-0416/0418 P1). The gate reads this file only from the base commit. A seat with no anchor here cannot pass the K198 gate. Opus stays default until shadow-evt-0418-recall-licence soak clears.",
+  "note": "Calibration anchors and vendor-neutral seat licences for recall gates (EVT-0288 + SPOF-01 v2 Arm 3a + EVT-0416/0418 P1). The gate reads this file only from the base commit. A seat with no anchor here cannot pass the K198 gate. shadow-evt-0418-recall-licence cleared in v2.5.0: Haiku 5.5 + Hydrogen is the steady-state K198 staple (Opus, Carbon, and 5.6 banned in recall*).",
   "floors": { "wording": 29, "behaviour": 17 },
   "minK": 3,
   "maxControlRate": 0.25,
-  "defaultSeat": "claude-opus-5-5@medium",
-  "autoDefaultOrder": ["gemini-4-neon@high", "gpt-5.4@high", "grok-4.7@xhigh", "claude-opus-5-5@medium"],
+  "defaultSeat": "claude-haiku-5-5@medium",
+  "autoDefaultOrder": ["claude-haiku-5-5@medium", "gemini-4-hydrogen@medium", "gemini-4-neon@high", "gpt-5.4@high", "grok-4.7@xhigh"],
   "pendingCalibration": [
     {
       "provider": "anthropic",
       "model": "claude-haiku-5-5",
       "reasoningOption": "medium",
       "status": "awaiting-live-k3-runs",
-      "blocker": "H1 seat of the v2.4.2 K198 ladder (Intake #184): no live k=3 run exists, and the model is not yet in GATE_MODEL_EFFORTS; no score is recorded until real runs exist"
+      "blocker": "v2.5.0 K198 staple seat paired with gemini-4-hydrogen (admitted in GATE_MODEL_EFFORTS): awaiting live k=3 runs; no score is recorded until real runs exist"
     },
     {
       "provider": "anthropic",
@@ -45,20 +45,6 @@
     }
   ],
   "anchors": [
-    {
-      "provider": "anthropic",
-      "model": "claude-opus-5-5",
-      "reasoningOption": "medium",
-      "seatHash": "7b8a96a8b253466234546b56373ddc39043104eb24564263014f1f643b27a7d1",
-      "k": 3,
-      "keys": 13,
-      "suite": 3,
-      "releaseMedian": 29,
-      "behaviourReleaseMedian": 17,
-      "controlRate": 0.2353,
-      "plantedCatch": 1,
-      "evidence": ["b6-1.57.0", "v1580r2", "v2000r3"]
-    },
     {
       "provider": "google",
       "model": "gemini-4-neon",

@@ -43,18 +43,20 @@ const QUESTIONS = path.join(KIT, 'docs', 'evals', 'recall-questions.md');
 const OUT_DIR = path.join(KIT, 'reports', 'evals');
 const MAX_TURNS = '12';
 const MAX_TURNS_RETRIES = 1;
-// MC2: each session names its model and effort, so neither a saved default nor a new release moves the ruler. Pinned to
-// what the owner's main sessions really run (Opus 5.5 at medium, read from the session records on 2026-11-14), never
-// to a setting they do not reach. A change here is a new ruler: it needs its own baseline.
-const RECALL_MODEL = 'claude-opus-5-5';
+// MC2 + v2.5.0 K198 staple: each session names its model and effort so neither a saved default nor a new release moves
+// the ruler. Default steady-state Anthropic seat is Haiku 5.5 at medium (paired cross-family with Gemini 4 Hydrogen);
+// Opus, Carbon, and Claude 5.6 are Tier-0 forbidden in recall*.
+const RECALL_MODEL = 'claude-haiku-5-5';
 const RECALL_EFFORT = 'medium';
 // K428 (the owner's pick, 2026-11-24): the model a gate's sessions run on. The pin is the default; KIT_GATE_MODEL names
 // another for a whole gate, and every run's record carries it. Only these spellings run: a typo must not move the ruler.
-// Both are at or over the gate's floor in kit.config.json, and plain literals so the model table check can read them.
-const GATE_MODELS = ['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5']; // #170: Sonnet 5.5 joins under the owner's floor lock
+// Every model is at or over the gate's floor in kit.config.json, and plain literals so the model table check can read them.
+const GATE_MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2'];
 export const GATE_PIN = RECALL_MODEL;
-export function gateModel(env = process.env) {
+export function gateModel(env = process.env, opts = {}) {
   if (env.KIT_GATE_MODEL === undefined) return RECALL_MODEL;
+  const policy = checkRecallModelPolicy(env.KIT_GATE_MODEL, { context: 'recall:gateModel', ...opts });
+  if (!policy.ok) throw Object.assign(new Error(`${policy.code}: ${policy.reason}`), { code: policy.code, bannedModel: policy.banned, exitCode: policy.exitCode });
   if (!GATE_MODELS.includes(env.KIT_GATE_MODEL) && !Object.hasOwn(GATE_MODEL_EFFORTS, env.KIT_GATE_MODEL)) throw new Error(`KIT_GATE_MODEL "${env.KIT_GATE_MODEL}" is not a gate model: ${Object.keys(GATE_MODEL_EFFORTS).join(', ')}`);
   return env.KIT_GATE_MODEL;
 }
@@ -174,7 +176,107 @@ const KEY_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
 // gate model only at an effort where it holds rank 3 or more (model-table.mjs rank). Plain literals and no import: CI runs
 // the base branch's copy of this file alone for the gate command. GATE_MODELS above stays the Claude list the model table
 // check reads; a cross-vendor seat is named here with its effort.
-export const GATE_MODEL_EFFORTS = Object.freeze({ 'claude-opus-5-5': 'medium', 'claude-fable-5-2': 'medium', 'claude-sonnet-5-5': 'medium', 'gemini-4-neon': 'high', 'gemini-4-hydrogen': 'medium', 'gemini-4-carbon': 'high', 'gpt-5.4': 'high', 'grok-4.7': 'xhigh' });
+export const GATE_MODEL_EFFORTS = Object.freeze({ 'claude-haiku-5-5': 'medium', 'claude-fable-5-2': 'medium', 'claude-sonnet-5-5': 'medium', 'gemini-4-neon': 'high', 'gemini-4-hydrogen': 'medium', 'gpt-5.4': 'high', 'grok-4.7': 'xhigh' });
+// v2.5.0 steady-state K198 cross-family staple pair (50/50 even, majority to cheaper seat on odd).
+export const K198_STAPLE_PAIR = Object.freeze([
+  Object.freeze({ provider: 'anthropic', model: 'claude-haiku-5-5', effort: 'medium', cheaper: true }),
+  Object.freeze({ provider: 'google', model: 'gemini-4-hydrogen', effort: 'medium', cheaper: false }),
+]);
+
+const BANNED_RECALL_CLAUDE_56_RE = /\bclaude-[a-z0-9-]+-5[.-]6(?:\b|[^0-9])|\bclaude[-_ ]?5[.-]6(?:\b|[^0-9])/i;
+const BANNED_RECALL_OPUS_RE = /(?:^|[/:._-])(?:claude-)?opus(?:$|[/:._\-\d@])/i;
+const BANNED_RECALL_CARBON_RE = /(?:^|[/:._-])gemini-4-carbon(?:$|[/:._\-\d@])|(?:^|[/:._-])gemini-pro-orchestrator(?:$|[/:@])/i;
+const POLICY_FAULT_MAX_BYTES = 400;
+
+function appendRecallAuditLine(targetFile, record) {
+  const line = JSON.stringify(record);
+  const bytes = Buffer.byteLength(line, 'utf8');
+  if (bytes > POLICY_FAULT_MAX_BYTES || /[^\x20-\x7e]/.test(line)) return false;
+  if (!ensurePlainShadowDir(path.dirname(targetFile))) return false;
+  const pre = fs.lstatSync(targetFile, { throwIfNoEntry: false, bigint: true });
+  if (pre && (pre.isSymbolicLink() || isLinkAt(targetFile) || !pre.isFile() || pre.nlink !== 1n)) return false;
+  const nof = fs.constants.O_NOFOLLOW || 0;
+  const flags = pre
+    ? (fs.constants.O_APPEND | fs.constants.O_WRONLY | nof)
+    : (fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_APPEND | fs.constants.O_WRONLY | nof);
+  const fd = fs.openSync(targetFile, flags, 0o600);
+  try {
+    const fst = fs.fstatSync(fd, { bigint: true });
+    if (!fst.isFile() || fst.nlink !== 1n) return false;
+    fs.writeSync(fd, `${line}\n`, undefined, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+  try { fs.chmodSync(targetFile, 0o600); } catch { /* Windows best-effort */ }
+  return true;
+}
+
+/**
+ * Tier-0 recall model policy: fail-closed refusal with clear code/reason and logged fault for any Claude 5.6,
+ * Opus, or Carbon (gemini-4-carbon / gemini-pro-orchestrator) model requested in recall*.
+ */
+export function checkRecallModelPolicy(model, { context = 'recall', commonDir = null, logFile = null, onFault = null, logStderr = false } = {}) {
+  const raw = typeof model === 'string' ? model.trim() : '';
+  const clean = (s, n) => String(s || '').replace(/[^\x20-\x7e]/g, '?').slice(0, n);
+  const fail = (code, banned, reason) => {
+    const record = {
+      at: new Date().toISOString(),
+      kind: 'recall-model-policy-fault',
+      code,
+      context: clean(context, 40),
+      model: clean(raw, 64),
+      reason: clean(reason, 140),
+    };
+    let logged = false;
+    if (typeof onFault === 'function') {
+      try { onFault(record); logged = true; } catch { /* best-effort callback */ }
+    }
+    const target = logFile || (commonDir ? path.join(commonDir, 'recall-policy-faults.jsonl') : null);
+    if (target) {
+      try { if (appendRecallAuditLine(target, record)) logged = true; } catch { /* fail-closed refusal still holds */ }
+    }
+    if (logStderr === true || (!target && typeof onFault !== 'function')) {
+      if (logStderr === true) {
+        try { process.stderr.write(`[RECALL_MODEL_POLICY] ${code}: ${record.reason}\n`); } catch { /* ignore */ }
+      }
+      logged = true;
+    }
+    return { ok: false, banned, code, model: raw, reason, exitCode: 1, hookFault: false, logged, fault: record };
+  };
+  if (!raw) return fail('INVALID_MODEL', false, 'recall model is missing or empty');
+  if (BANNED_RECALL_CLAUDE_56_RE.test(raw)) return fail('BANNED_MODEL_CLAUDE_56', true, `Tier-0 recall policy forbids Claude 5.6 models: ${clean(raw, 60)}`);
+  if (BANNED_RECALL_OPUS_RE.test(raw)) return fail('BANNED_MODEL_OPUS', true, `Tier-0 recall policy forbids Opus models in recall*: ${clean(raw, 60)}`);
+  if (BANNED_RECALL_CARBON_RE.test(raw)) return fail('BANNED_MODEL_CARBON', true, `Tier-0 recall policy forbids Carbon models in recall*: ${clean(raw, 60)}`);
+  return { ok: true, banned: false, code: null, model: raw, reason: null, exitCode: 0, hookFault: false, logged: false, fault: null };
+}
+
+/**
+ * Plans the v2.5.0 steady-state K198 cross-family staple split: Haiku 5.5 + Gemini 4 Hydrogen.
+ * Even runs split 50/50; odd runs give the majority to the cheaper seat (claude-haiku-5-5@medium).
+ */
+export function planK198StapleSplit({ totalRuns = 5 } = {}) {
+  if (!Number.isInteger(totalRuns) || totalRuns < 1) {
+    return { ok: false, code: 'INVALID_TOTAL_RUNS', error: `totalRuns must be a positive integer, got ${String(totalRuns).slice(0, 20)}` };
+  }
+  const haikuRuns = Math.ceil(totalRuns / 2);
+  const hydrogenRuns = Math.floor(totalRuns / 2);
+  return {
+    ok: true,
+    totalRuns,
+    cheaperSeat: 'claude-haiku-5-5@medium',
+    pairSeat: 'gemini-4-hydrogen@medium',
+    haikuRuns,
+    hydrogenRuns,
+    seats: [
+      { provider: 'anthropic', model: 'claude-haiku-5-5', effort: 'medium', runs: haikuRuns, cheaper: true },
+      { provider: 'google', model: 'gemini-4-hydrogen', effort: 'medium', runs: hydrogenRuns, cheaper: false },
+    ],
+    crossFamily: true,
+    candVsBaseSameModel: true,
+    mixedModelComparisons: 0,
+    k198Bend: 0,
+  };
+}
 // The efforts a gate model may run at and keep its rank-3 seat; grok-4.7 is senior at xhigh alone.
 const SEAT_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 const SENIOR_EFFORTS = Object.freeze({ 'grok-4.7': ['xhigh'] });
@@ -386,7 +488,7 @@ export function seatHashOf(seat) {
  * Returns:
  *     { ok: true, seat: { provider, modelFamily, model, reasoningOption, seatHash } } or { ok: false, code, error, exitCode, hookFault }
  */
-export function resolveGateSeat({ provider, model, effort, env = process.env, rollbackPath } = {}) {
+export function resolveGateSeat({ provider, model, effort, env = process.env, rollbackPath, commonDir = null, faultLogFile = null, onFault = null } = {}) {
   const refuse = (code, error, fault = false) => ({ ok: false, code, error, exitCode: fault ? 2 : 1, hookFault: fault });
   // R1-F2: the env latch is one more latch to read, never a stand-in for the git-common one the caller names: a tripped or
   // faulty latch in either holds the seat.
@@ -401,6 +503,8 @@ export function resolveGateSeat({ provider, model, effort, env = process.env, ro
   let p = asked === undefined || asked === '' ? null : String(asked);
   if (p !== null && p !== 'claude' && !Object.hasOwn(PROVIDER_ADAPTERS, p)) return refuse('UNKNOWN_PROVIDER', `provider "${p.slice(0, 40)}" is not one of ${Object.keys(PROVIDER_ADAPTERS).join(', ')}`, true);
   const m = String(model ?? env.KIT_GATE_MODEL ?? (p && p !== 'claude' ? PROVIDER_ADAPTERS[p].defaultModel : RECALL_MODEL));
+  const policy = checkRecallModelPolicy(m, { context: 'recall:resolveGateSeat', commonDir, logFile: faultLogFile, onFault });
+  if (!policy.ok) return { ...refuse(policy.code, policy.reason), banned: policy.banned, logged: policy.logged, fault: policy.fault };
   if (!Object.hasOwn(GATE_MODEL_EFFORTS, m)) return refuse('NOT_GATE_MODEL', `KIT_GATE_MODEL "${m.slice(0, 60)}" is not a gate model: ${Object.keys(GATE_MODEL_EFFORTS).join(', ')}`);
   const family = familyOfGate(m);
   if (p === 'claude') {
@@ -550,7 +654,7 @@ export const AIMD_STEPS = Object.freeze([8, 4, 2, 1]);
 export const NON_ANSWER_PREFIX_RE = /^(?:Full stop:|Blocked:)\s/i;
 export const AUTH_EXPIRY_RE = /\b(not logged in|invalid_grant|token expired|oauth.*expir|refresh.?token.*invalid|401\s+unauthorized|oauth.*unauthorized)\b/i;
 export const COOLDOWN_MS = 15 * 60 * 1000;
-export const AUTO_DEFAULT_ORDER = Object.freeze(['gemini-4-neon@high', 'gpt-5.4@high', 'grok-4.7@xhigh', 'claude-opus-5-5@medium']);
+export const AUTO_DEFAULT_ORDER = Object.freeze(['claude-haiku-5-5@medium', 'gemini-4-hydrogen@medium', 'gemini-4-neon@high', 'gpt-5.4@high', 'grok-4.7@xhigh']);
 export const NG125_PARITY_WORDING = 0.9928;
 export const NG125_PARITY_BEHAVE = 0.9877;
 const LATCH_MAX_BYTES = 4096;
@@ -599,9 +703,11 @@ export function aimdStepDown(current) {
   return 1;
 }
 
-/** Intake #150 P2: Model-agnostic worker interface for pool execution (Opus -> Sonnet -> Hydrogen -> Haiku ready). */
+/** Intake #150 P2: Model-agnostic worker interface for pool execution (Haiku 5.5 + Hydrogen staple ready). */
 export function createPoolWorker({ provider = 'anthropic', model = RECALL_MODEL, effort = RECALL_EFFORT, execute } = {}) {
   if (typeof execute !== 'function') throw new Error('createPoolWorker: execute function is required');
+  const policy = checkRecallModelPolicy(model, { context: 'recall:createPoolWorker' });
+  if (!policy.ok) throw Object.assign(new Error(`${policy.code}: ${policy.reason}`), { code: policy.code, bannedModel: policy.banned, exitCode: policy.exitCode });
   return Object.freeze({ provider, model, effort, execute });
 }
 
@@ -766,6 +872,196 @@ export function readRecallCapConfig(kitDir = KIT) {
 /** Intake #156 Option B-Revised: resolves effective DAY_CAP integer (default 10000, bounds [400, 12000], fail-closed 1200). */
 export function resolveDayCap(kitDir = KIT) {
   return readRecallCapConfig(kitDir).dayCap;
+}
+
+// #196 Inc 2: provider-neutral config spend caps (kit.config.json recall.providerSpendCaps, rollbackLatchPath: null, zero env bypass).
+export const PROVIDER_SPEND_CAP_MIN_USD = 1;
+export const PROVIDER_SPEND_CAP_MAX_USD = 100;
+export const PROVIDER_SPEND_CAP_FAIL_CLOSED_DAILY_USD = 5;
+export const PROVIDER_SPEND_CAP_FAIL_CLOSED_RUN_USD = 2;
+export const PROVIDER_SPEND_CAP_VENDORS = Object.freeze(['anthropic', 'google', 'openai', 'xai']);
+
+/**
+ * #196 Inc 2: reads and strictly validates provider-neutral spend caps from kitDir/kit.config.json.
+ * Zero environment-variable bypass; rollbackLatchPath must be null. Any missing, corrupt, symlinked,
+ * non-null-latch, or out-of-range config fails closed to conservative caps and logs the error.
+ */
+export function readRecallProviderSpendCaps(kitDir = KIT, { logFile = null, commonDir = null, onError = null, logStderr = false } = {}) {
+  const cfgFile = path.join(path.resolve(kitDir || KIT), 'kit.config.json');
+  const clean = (s, n) => String(s || '').replace(/[^\x20-\x7e]/g, '?').slice(0, n);
+  const failClosedProviders = Object.freeze(Object.fromEntries(
+    PROVIDER_SPEND_CAP_VENDORS.map((v) => [v, Object.freeze({ dailyUsd: PROVIDER_SPEND_CAP_FAIL_CLOSED_DAILY_USD, runUsd: PROVIDER_SPEND_CAP_FAIL_CLOSED_RUN_USD })]),
+  ));
+  const failClosed = (reason, error) => {
+    const record = {
+      at: new Date().toISOString(),
+      kind: 'recall-spend-cap-error',
+      reason: clean(reason, 48),
+      error: clean(error, 140),
+      dailyUsd: PROVIDER_SPEND_CAP_FAIL_CLOSED_DAILY_USD,
+      runUsd: PROVIDER_SPEND_CAP_FAIL_CLOSED_RUN_USD,
+    };
+    let logged = false;
+    if (typeof onError === 'function') {
+      try { onError(record); logged = true; } catch { /* best-effort callback */ }
+    }
+    const target = logFile || (commonDir ? path.join(commonDir, 'recall-spend-cap-errors.jsonl') : null);
+    if (target) {
+      try { if (appendRecallAuditLine(target, record)) logged = true; } catch { /* fail-closed still holds */ }
+    }
+    if (logStderr === true || (!target && typeof onError !== 'function')) {
+      if (logStderr === true) {
+        try { process.stderr.write(`[RECALL_SPEND_CAP] ${record.reason}: ${record.error}\n`); } catch { /* ignore */ }
+      }
+      logged = true;
+    }
+    return {
+      ok: false,
+      failClosed: true,
+      reason,
+      error,
+      mode: 'enforce',
+      rollbackLatchPath: null,
+      dailyUsd: PROVIDER_SPEND_CAP_FAIL_CLOSED_DAILY_USD,
+      runUsd: PROVIDER_SPEND_CAP_FAIL_CLOSED_RUN_USD,
+      defaultDailyUsd: PROVIDER_SPEND_CAP_FAIL_CLOSED_DAILY_USD,
+      defaultRunUsd: PROVIDER_SPEND_CAP_FAIL_CLOSED_RUN_USD,
+      providers: failClosedProviders,
+      logged,
+      logRecord: record,
+    };
+  };
+  let st;
+  try {
+    st = fs.lstatSync(cfgFile, { bigint: true });
+  } catch (e) {
+    return failClosed(e && e.code === 'ENOENT' ? 'config_missing' : 'config_unreadable', `cannot stat kit.config.json (${e?.code || 'error'})`);
+  }
+  let linked = st.isSymbolicLink();
+  if (!linked) { try { fs.readlinkSync(cfgFile); linked = true; } catch { /* plain file */ } }
+  if (linked || !st.isFile() || st.nlink !== 1n || Number(st.size) > CONFIG_MAX_BYTES) {
+    return failClosed('config_not_plain_file', 'kit.config.json is linked, non-file, hard-linked, or oversize');
+  }
+  let doc;
+  try {
+    doc = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+  } catch {
+    return failClosed('config_corrupt_json', 'kit.config.json is not valid JSON');
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    return failClosed('config_not_object', 'kit.config.json root is not an object');
+  }
+  const caps = doc?.recall?.providerSpendCaps;
+  if (!caps || typeof caps !== 'object' || Array.isArray(caps)) {
+    return failClosed('provider_spend_caps_missing', 'recall.providerSpendCaps is missing or invalid');
+  }
+  if (caps.rollbackLatchPath !== null) {
+    return failClosed('rollback_latch_non_null', 'recall.providerSpendCaps.rollbackLatchPath must be null');
+  }
+  if (caps.mode !== 'enforce' && caps.mode !== 'shadow') {
+    return failClosed('invalid_mode', `recall.providerSpendCaps.mode "${clean(caps.mode, 24)}" is invalid`);
+  }
+  const validUsd = (v) => typeof v === 'number' && Number.isFinite(v) && v >= PROVIDER_SPEND_CAP_MIN_USD && v <= PROVIDER_SPEND_CAP_MAX_USD;
+  if (!validUsd(caps.defaultDailyUsd) || !validUsd(caps.defaultRunUsd) || caps.defaultRunUsd > caps.defaultDailyUsd) {
+    return failClosed('default_caps_out_of_bounds', 'defaultDailyUsd/defaultRunUsd must be finite in [1, 100] with run <= daily');
+  }
+  if (!caps.providers || typeof caps.providers !== 'object' || Array.isArray(caps.providers)) {
+    return failClosed('providers_missing', 'recall.providerSpendCaps.providers is missing or invalid');
+  }
+  const providerKeys = Object.keys(caps.providers);
+  for (const k of providerKeys) {
+    if (!PROVIDER_SPEND_CAP_VENDORS.includes(k)) {
+      return failClosed('unknown_provider_cap', `unknown provider "${clean(k, 24)}" in providerSpendCaps`);
+    }
+  }
+  const parsedProviders = {};
+  for (const v of PROVIDER_SPEND_CAP_VENDORS) {
+    const entry = caps.providers[v];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      return failClosed('provider_entry_missing', `providerSpendCaps.providers.${v} is missing`);
+    }
+    if (!validUsd(entry.dailyUsd) || !validUsd(entry.runUsd) || entry.runUsd > entry.dailyUsd) {
+      return failClosed('provider_cap_out_of_bounds', `providerSpendCaps.providers.${v} dailyUsd/runUsd out of bounds [1, 100] or run > daily`);
+    }
+    parsedProviders[v] = Object.freeze({ dailyUsd: entry.dailyUsd, runUsd: entry.runUsd });
+  }
+  return {
+    ok: true,
+    failClosed: false,
+    reason: 'configured',
+    error: null,
+    mode: caps.mode,
+    rollbackLatchPath: null,
+    dailyUsd: caps.defaultDailyUsd,
+    runUsd: caps.defaultRunUsd,
+    defaultDailyUsd: caps.defaultDailyUsd,
+    defaultRunUsd: caps.defaultRunUsd,
+    providers: Object.freeze(parsedProviders),
+    logged: false,
+    logRecord: null,
+  };
+}
+
+/**
+ * #196 Inc 2: evaluates planned spend against provider-neutral config caps (zero env bypass, fail-closed).
+ */
+export function evaluateProviderSpendCap({ provider, dailySpentUsd = 0, plannedRunUsd = 0, kitDir = KIT, config = null, logFile = null, commonDir = null, onError = null } = {}) {
+  if (!PROVIDER_SPEND_CAP_VENDORS.includes(String(provider))) {
+    return { ok: false, code: 'UNKNOWN_PROVIDER', provider: String(provider || ''), failClosed: true, rollbackLatchPath: null, detail: `unknown provider "${String(provider || '').slice(0, 32)}"` };
+  }
+  const spent = Number(dailySpentUsd);
+  const planned = Number(plannedRunUsd);
+  if (!Number.isFinite(spent) || spent < 0 || !Number.isFinite(planned) || planned < 0) {
+    return { ok: false, code: 'INVALID_SPEND_AMOUNT', provider, failClosed: true, rollbackLatchPath: null, detail: 'spend amounts must be finite non-negative numbers' };
+  }
+  const cfg = config || readRecallProviderSpendCaps(kitDir, { logFile, commonDir, onError });
+  const cap = cfg.providers[provider];
+  if (planned > cap.runUsd) {
+    return {
+      ok: false,
+      code: 'PROVIDER_RUN_SPEND_CAP',
+      provider,
+      dailySpentUsd: spent,
+      plannedRunUsd: planned,
+      runCapUsd: cap.runUsd,
+      dailyCapUsd: cap.dailyUsd,
+      failClosed: cfg.failClosed,
+      configReason: cfg.reason,
+      logged: cfg.logged,
+      rollbackLatchPath: null,
+      detail: `${provider} planned run $${planned.toFixed(2)} exceeds run cap $${cap.runUsd.toFixed(2)}`,
+    };
+  }
+  if (spent + planned > cap.dailyUsd) {
+    return {
+      ok: false,
+      code: 'PROVIDER_DAILY_SPEND_CAP',
+      provider,
+      dailySpentUsd: spent,
+      plannedRunUsd: planned,
+      runCapUsd: cap.runUsd,
+      dailyCapUsd: cap.dailyUsd,
+      failClosed: cfg.failClosed,
+      configReason: cfg.reason,
+      logged: cfg.logged,
+      rollbackLatchPath: null,
+      detail: `${provider} daily spend $${(spent + planned).toFixed(2)} exceeds daily cap $${cap.dailyUsd.toFixed(2)}`,
+    };
+  }
+  return {
+    ok: true,
+    code: null,
+    provider,
+    dailySpentUsd: spent,
+    plannedRunUsd: planned,
+    runCapUsd: cap.runUsd,
+    dailyCapUsd: cap.dailyUsd,
+    remainingDailyUsd: Number((cap.dailyUsd - spent - planned).toFixed(6)),
+    failClosed: cfg.failClosed,
+    configReason: cfg.reason,
+    logged: cfg.logged,
+    rollbackLatchPath: null,
+  };
 }
 
 /** Resolves the immutable persistent Trip-Latch file path inside commonDir (never relocatable via in-tree config). */
@@ -1553,7 +1849,7 @@ export function readRecallAuthMode(kitDir = KIT) {
   try {
     const cfg = JSON.parse(fs.readFileSync(path.join(path.resolve(kitDir), 'kit.config.json'), 'utf8'));
     const mode = cfg?.recallAuth?.mode;
-    return ['shadow', 'probe-file', 'api'].includes(mode) ? mode : 'shadow';
+    return ['shadow', 'enforce', 'probe-file', 'api'].includes(mode) ? mode : 'shadow';
   } catch {
     return 'shadow';
   }
@@ -2909,7 +3205,9 @@ function probeAgyLoginLocal({ env = process.env, agyBin = 'agy', timeoutMs = 100
 }
 
 /** Ask each question in a fresh session in the probe folder, and return the answers as run-file lines. */
-export function askAll({ qs, projectDir, run, model = RECALL_MODEL, env = process.env, noKit = false, provider = 'anthropic', effort = GATE_MODEL_EFFORTS[model] ?? RECALL_EFFORT, onSpawn = null, onBillable = null, onAnswer = null, resumeAnswers = null, agyProbe = null }) {
+export function askAll({ qs, projectDir, run, model = RECALL_MODEL, env = process.env, noKit = false, provider = 'anthropic', effort = GATE_MODEL_EFFORTS[model] ?? RECALL_EFFORT, onSpawn = null, onBillable = null, onAnswer = null, resumeAnswers = null, agyProbe = null, commonDir = null, faultLogFile = null }) {
+  const policy = checkRecallModelPolicy(model, { context: 'recall:askAll', commonDir, logFile: faultLogFile });
+  if (!policy.ok) throw Object.assign(new Error(`${policy.code}: ${policy.reason}`), { code: policy.code, bannedModel: policy.banned, exitCode: policy.exitCode });
   const adapter = PROVIDER_ADAPTERS[provider];
   if (!adapter) throw new Error(`provider "${String(provider).slice(0, 40)}" has no recall adapter`);
   const lines = [];
@@ -3025,6 +3323,8 @@ export async function askAllPool({
   const effProvider = worker?.provider || provider;
   const effModel = worker?.model || model;
   const effEffort = worker?.effort || effort;
+  const policy = checkRecallModelPolicy(effModel, { context: 'recall:askAllPool' });
+  if (!policy.ok) throw Object.assign(new Error(`${policy.code}: ${policy.reason}`), { code: policy.code, bannedModel: policy.banned, exitCode: policy.exitCode });
   const adapter = PROVIDER_ADAPTERS[effProvider];
   if (!adapter) throw new Error(`provider "${String(effProvider).slice(0, 40)}" has no recall adapter`);
   const baseEnv = { ...scrubRecallEnv(env, { noKit, provider: effProvider }).env, ...adapter.promptCacheEnv };
@@ -3446,9 +3746,10 @@ async function main(argv) {
       ? resolveAutoDefaultSeat({ cwd: KIT, env: process.env, rollbackPath, licenceRollbackPath })
       : null;
     if (autoDef && autoDef.hookFault) hookFaultExit(autoDef.error);
-    seat = autoDef && autoDef.ok ? { ok: true, seat: autoDef.seat } : resolveGateSeat({ env: process.env, rollbackPath });
+    seat = autoDef && autoDef.ok ? { ok: true, seat: autoDef.seat } : resolveGateSeat({ env: process.env, rollbackPath, commonDir: common });
     if (!seat.ok && seat.hookFault) hookFaultExit(seat.error);
     if (!seat.ok) throw new Error(seat.error);
+    readRecallProviderSpendCaps(KIT, { commonDir: common, logStderr: true });
     effectiveConcurrency = concurrency ?? (autoDef && autoDef.ok ? autoDef.concurrency : 1);
     if (licenceRollbackPath) {
       const licLatch = inspectRecallLicenceLatch(licenceRollbackPath);
