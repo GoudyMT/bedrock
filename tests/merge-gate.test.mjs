@@ -1725,8 +1725,9 @@ test('fail-closed: unreadable config or missing M4b/M8 receipt blocks merge-gate
 	sh(s2.work, 'add', 'kit.config.json');
 	sh(s2.work, 'commit', '-qm', 'corrupt base config');
 	sh(s2.work, 'push', '-q', 'origin', 'main');
+	const base2 = sh(s2.work, 'rev-parse', 'HEAD');
 	sh(s2.work, 'checkout', '-q', 'feat/subtract');
-	const res2 = gate.prePush2GateCheck({ cwd: s2.work });
+	const res2 = gate.prePush2GateCheck({ cwd: s2.work, baseSha: base2 });
 	assert.equal(res2.ok, false, 'corrupt base kit.config.json must fail closed');
 	assert.match(res2.faults.join('\n'), /kit\.config\.json|corrupt|unreadable/i);
 	const log2 = path.join(s2.work, '.git', 'kit-guard-open.log');
