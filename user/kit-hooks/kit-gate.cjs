@@ -336,8 +336,9 @@ function verifyGateMemoryGuards(cwd, opts = {}) {
 		}
 		return { ok: true, allowed: true, skipped: true, code: null, reason: null };
 	}
+	const scopeSlug = requiredScope.replace(/[^a-zA-Z0-9._-]+/g, '_');
 	const canaryPath = opts.canaryReceiptPath ? path.resolve(opts.canaryReceiptPath) : path.join(commonDir, 'kit-memory', 'canary-receipt.json');
-	const intentPath = opts.intentPath ? path.resolve(opts.intentPath) : path.join(commonDir, 'kit-memory', 'owner-intent.json');
+	const intentPath = opts.intentPath ? path.resolve(opts.intentPath) : path.join(commonDir, 'kit-memory', `owner-intent-${scopeSlug}.json`);
 	const hasCanary = Boolean(fs.lstatSync(canaryPath, { throwIfNoEntry: false }));
 	const hasIntent = Boolean(fs.lstatSync(intentPath, { throwIfNoEntry: false }));
 	const needCanary = Boolean(hasCanary || opts.requireCanary === true);

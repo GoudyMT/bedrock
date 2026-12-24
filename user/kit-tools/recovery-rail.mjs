@@ -1504,10 +1504,6 @@ export function checkPushRecoveryRail({
 } = {}) {
 	try {
 		const root = path.resolve(repoRoot || process.cwd());
-		const killState = isRailKilled({ repoRoot: root, claudeHome, key });
-		if (killState.killed) {
-			return { ok: true, exitCode: 0, hookFault: false, killed: true, offRail: false, decision: 'rail-killed' };
-		}
 		const common = checkCommonDir(root);
 		const commonDir = common.ok ? common.commonDir : '';
 		const resolvedBase = resolveBaseCommit(root, baseRef);
@@ -1520,7 +1516,7 @@ export function checkPushRecoveryRail({
 			: [];
 		const effectiveRemoteRef = remoteRef || (nonDeleteRefs.length === 1 ? nonDeleteRefs[0].remoteRef : null);
 
-		// #182 M8 Closeout Gate: fail closed whenever docs/builds/*.closeout.json is touched without a verified receipt.
+		// #182 M8 Closeout Gate: runs independently of rail-kill so rail-kill never skips M8 closeout enforcement.
 		const m8 = evaluateM8CloseoutGate(root, resolvedBase, {
 			changedFiles,
 			m8Receipt,
@@ -1544,6 +1540,11 @@ export function checkPushRecoveryRail({
 				m8,
 				errors: m8.errors || ['M8 closeout gate failed'],
 			};
+		}
+
+		const killState = isRailKilled({ repoRoot: root, claudeHome, key });
+		if (killState.killed) {
+			return { ok: true, exitCode: 0, hookFault: false, killed: true, offRail: false, decision: 'rail-killed', m8 };
 		}
 
 		const receiptCheck = readAndVerifyRecoveryReceipt(root, {

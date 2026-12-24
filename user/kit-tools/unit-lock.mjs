@@ -422,8 +422,9 @@ export function verifyUnitLockMemoryGuards(repoRoot = process.cwd(), opts = {}) 
 	}
 	const root = path.resolve(topRes.stdout.trim());
 	const common = path.resolve(commonRes.stdout.trim());
+	const scopeSlug = requiredScope.replace(/[^a-zA-Z0-9._-]+/g, '_');
 	const canaryPath = opts.canaryReceiptPath ? path.resolve(opts.canaryReceiptPath) : path.join(common, 'kit-memory', 'canary-receipt.json');
-	const intentPath = opts.intentPath ? path.resolve(opts.intentPath) : path.join(common, 'kit-memory', 'owner-intent.json');
+	const intentPath = opts.intentPath ? path.resolve(opts.intentPath) : path.join(common, 'kit-memory', `owner-intent-${scopeSlug}.json`);
 	const hasCanary = Boolean(fs.lstatSync(canaryPath, { throwIfNoEntry: false }));
 	const hasIntent = Boolean(fs.lstatSync(intentPath, { throwIfNoEntry: false }));
 	const needCanary = Boolean(hasCanary || opts.requireCanary === true);

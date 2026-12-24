@@ -280,6 +280,7 @@ function main(argv) {
 		git(proj, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
 		say(call('Bash', 'node --test', { clearCi: true }).held, 'test-scope holds wide node --test through launcher');
 		git(proj, 'update-ref', '-d', 'refs/remotes/origin/main');
+		say(call('Agent', '', { toolInput: { subagent_type: 'general-purpose', model: 'claude-opus-5-6', prompt: 'check' } }).held, 'agent-model holds banned claude-opus-5-6 spawn through launcher');
 		// The push proof's safe commands are safe for the push guard; another guard may hold one by its own rule. Each
 		// such hold is named here with its reason, and printed, never dropped.
 		const denyReasonOf = (out) => {
@@ -308,10 +309,6 @@ function main(argv) {
 			[/(?:kit-memory(?:[\\/]|$)|lead-keys\.json|rail-kill|kit-recovery-receipt\.json)/, /Blocked: .*kit telemetry\/memory file/, 'edit-fence holds direct writes to kit-memory, lead-keys, rail-kill, and recovery receipts (by design)'],
 			// shell-lint: only excuse when every ' | '-merged deny reason comes from shell-lint (never mask a Tier-0 denial).
 			[/./, /^Blocked \(shell-lint\):(?:(?! \| (?!Blocked \(shell-lint\):))[\s\S])*$/, 'shell-lint holds malformed shell syntax or missing relative node script paths (by design)'],
-			// kit-gate: disabled slash prompts and failed memory canary/intent checks (otherGuardRisk: false).
-			[/^\/(?:ship|ship-local|steward|claude-approvals)\b/, /Blocked: \/ship, \/steward|kit-gate memory guard refused/, 'kit-gate holds disabled slash prompts and failed memory canary or intent checks (by design)'],
-			// agent-model: banned model ids, model-floor mismatches, and failed memory canary/intent checks (otherGuardRisk: false).
-			[/\b(?:invoke_subagent|delegate_task|agent-model)\b/, /memory guard refused:|banned model|a role runs on its own model family|below the role floor|over the role cap/, 'agent-model holds banned models, model-floor mismatches, and failed memory canary or intent checks (by design)'],
 		];
 		const stopped = [];
 		for (const command of PASS) {

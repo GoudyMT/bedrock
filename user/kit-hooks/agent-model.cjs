@@ -127,8 +127,9 @@ function verifySpawnMemoryGuards(cwd, opts = {}) {
 		}
 		return { ok: true, allowed: true, skipped: true, hookFault: false, code: null, reason: null };
 	}
+	const scopeSlug = boundScope.replace(/[^a-zA-Z0-9._-]+/g, '_');
 	const canaryPath = opts.canaryReceiptPath ? path.resolve(opts.canaryReceiptPath) : path.join(common, 'kit-memory', 'canary-receipt.json');
-	const intentPath = opts.intentPath ? path.resolve(opts.intentPath) : path.join(common, 'kit-memory', 'owner-intent.json');
+	const intentPath = opts.intentPath ? path.resolve(opts.intentPath) : path.join(common, 'kit-memory', `owner-intent-${scopeSlug}.json`);
 	const hasCanary = Boolean(fs.lstatSync(canaryPath, { throwIfNoEntry: false }));
 	const hasIntent = Boolean(fs.lstatSync(intentPath, { throwIfNoEntry: false }));
 	const needCanary = Boolean(hasCanary || opts.requireCanary === true);
@@ -1418,8 +1419,8 @@ function tierWhy(type, prompt, call, model, want) {
 	return `${asciiCap(used, 48)} is a tier-4 model, for plan verification and the owner's advice only: a ${asciiCap(String(type).split(':').pop() || 'general', 24)} spawn runs on a lower tier`;
 }
 
-// Banned non-existent Claude 5.6 ids and Opus/Carbon bans in recall* roles.
-const BANNED_CLAUDE_56_RE = /^claude-[a-z0-9-]+-5-6$/i;
+// Banned non-existent Claude 5.6 ids (prefixed or bare) and Opus/Carbon bans in recall* roles.
+const BANNED_CLAUDE_56_RE = /^(?:claude-[a-z0-9-]+-5-6|(?:opus|sonnet|haiku|fable)-5-6)$/i;
 const RECALL_ROLE_RE = /^recall/i;
 function bannedModelWhy(type, prompt, canonIds) {
 	const bareRole = String(type || '').split(':').pop().trim().toLowerCase();
@@ -1931,9 +1932,10 @@ function check(input) {
 		}
 		const prompt = fields.prompt;
 		// #181 Memory Canary + #176 C2 Owner Intent fail-closed Tier-0 guard on spawns when canary/intent files exist or are required.
+		let memRole = 'general';
 		if (spawnTool) {
 			const bareTypeForMem = String(type || '').split(':').pop().trim().toLowerCase();
-			const memRole = GENERAL_TYPES.has(bareTypeForMem) ? (roleOf(prompt) || 'general') : (bareTypeForMem || 'general');
+			memRole = GENERAL_TYPES.has(bareTypeForMem) ? (roleOf(prompt) || 'general') : (bareTypeForMem || 'general');
 			const memGuard = verifySpawnMemoryGuards(cwd, {
 				role: memRole,
 				requireCanary: Boolean(call.requireMemoryGuards === true),
@@ -2128,7 +2130,7 @@ function check(input) {
 		// Ring 2 PreToolUse memory delivery for allowed spawns naming explicit files (fail-open, 0 B on miss).
 		if (!refuse && spawnTool && Array.isArray(call.files) && call.files.length > 0) {
 			try {
-				const mem = deliverPreToolMemory({ cwd, files: call.files.filter((x) => typeof x === 'string'), stage: 'preTool' });
+				const mem = deliverPreToolMemory({ cwd, files: call.files.filter((x) => typeof x === 'string'), stage: 'preTool', role: memRole });
 				if (mem && mem.bytes > 0) {
 					return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `Memory cards:\n${mem.text}` } };
 				}
