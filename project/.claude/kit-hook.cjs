@@ -8,6 +8,7 @@
 //   pre-compact:   runs fold-back in report mode and shows the owner how many rule changes wait for the kit.
 // It finds the kit through ~/.claude/kit-install.json ("kitDir"), or under a plugin at <plugin root>/kit (K175). Any
 // failure is a warning: a hook that errors must never stop a session or a compact.
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -122,6 +123,388 @@ function isWarmLaneWorker(input) {
 	const hasAgent = Boolean(input.agent_id || input.agentId);
 	const hasLane = Boolean(input.lane || input.warm_lane === true || process.env.KIT_WARM_LANE);
 	return Boolean(hasAgent || hasLane || WARM_WORKER_ROLE_RE.test(role));
+}
+
+function logHookOpen(projectDir, cause) {
+	try {
+		const common = commonDirFs(projectDir);
+		if (!common) return;
+		const target = path.join(common, 'kit-guard-open.log');
+		try {
+			const st = fs.lstatSync(target);
+			if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) return;
+		} catch (e) {
+			if (e && e.code !== 'ENOENT') return;
+		}
+		const clean = String(cause || 'unknown').replace(/[^\x20-\x7E]/g, '?').slice(0, 180);
+		fs.appendFileSync(target, `${JSON.stringify({ at: new Date().toISOString(), hook: 'kit-hook', cause: clean })}\n`, 'utf8');
+	} catch { /* logging must never break the hook */ }
+}
+
+function skillRootsOf(projectDir) {
+	return [
+		path.join(projectDir, '.claude', 'skills'),
+		path.join(projectDir, '.agents', 'skills'),
+		path.join(HOME, 'skills'),
+	].filter((d) => fs.existsSync(d));
+}
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+function skillBaselineScopeKey(projectDir) {
+	const p = path.resolve(String(projectDir || process.cwd())).replace(/\\/g, '/');
+	const h = path.resolve(String(HOME || '')).replace(/\\/g, '/');
+	const raw = `${p}\0${h}`;
+	return process.platform === 'win32' ? raw.toLowerCase() : raw;
+}
+
+function skillBaselineFile(projectDir) {
+	const common = commonDirFs(projectDir);
+	const baseDir = common || HOME;
+	const hash = crypto.createHash('sha256').update(skillBaselineScopeKey(projectDir)).digest('hex').slice(0, 16);
+	return path.join(baseDir, `kit-skill-hashes-${hash}.json`);
+}
+
+function skillHmacKeyFile() {
+	return path.join(os.homedir(), 'kit-guard', 'skill-hmac.key');
+}
+
+function baselineCommonDirKey(projectDir) {
+	const common = commonDirFs(projectDir);
+	const base = path.resolve(common || HOME).replace(/\\/g, '/');
+	const scoped = `${base}\0${skillBaselineScopeKey(projectDir)}`;
+	return process.platform === 'win32' ? scoped.toLowerCase() : scoped;
+}
+
+function canonicalJson(v) {
+	if (Array.isArray(v)) return `[${v.map(canonicalJson).join(',')}]`;
+	if (v && typeof v === 'object') {
+		return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`).join(',')}}`;
+	}
+	return JSON.stringify(v === undefined ? null : v);
+}
+
+function readRegularFileSafe(filePath, maxBytes = 2 * 1024 * 1024) {
+	const st = fs.lstatSync(filePath);
+	if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1 || st.size > maxBytes) {
+		throw new Error(`unsafe file (symlink, hardlink, or oversize): ${path.basename(filePath)}`);
+	}
+	const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+	try {
+		const fst = fs.fstatSync(fd);
+		if (!fst.isFile() || fst.nlink !== 1 || fst.size > maxBytes) {
+			throw new Error(`unsafe open descriptor: ${path.basename(filePath)}`);
+		}
+		if (process.platform !== 'win32' && (fst.ino !== st.ino || fst.dev !== st.dev)) {
+			throw new Error(`concurrent file swap detected: ${path.basename(filePath)}`);
+		}
+		const buf = fs.readFileSync(fd);
+		if (buf.length > maxBytes) throw new Error(`oversize file: ${path.basename(filePath)}`);
+		return buf.toString('utf8');
+	} finally {
+		try { fs.closeSync(fd); } catch { /* ignore */ }
+	}
+}
+
+function loadOrCreateHmacKey(createIfMissing) {
+	const keyFile = skillHmacKeyFile();
+	try {
+		const hex = readRegularFileSafe(keyFile, 1024).trim();
+		if (!SHA256_HEX_RE.test(hex)) throw new Error('corrupt skill HMAC key');
+		return Buffer.from(hex, 'hex');
+	} catch (e) {
+		if (!e || e.code !== 'ENOENT') throw e;
+		if (!createIfMissing) throw new Error('missing skill HMAC key');
+		fs.mkdirSync(path.dirname(keyFile), { recursive: true, mode: 0o700 });
+		const hex = crypto.randomBytes(32).toString('hex');
+		try {
+			fs.writeFileSync(keyFile, `${hex}\n`, { flag: 'wx', mode: 0o600 });
+			return Buffer.from(hex, 'hex');
+		} catch (we) {
+			if (we && we.code === 'EEXIST') {
+				const existing = readRegularFileSafe(keyFile, 1024).trim();
+				if (!SHA256_HEX_RE.test(existing)) throw new Error('corrupt skill HMAC key');
+				return Buffer.from(existing, 'hex');
+			}
+			throw we;
+		}
+	}
+}
+
+function validateVendorIndexSchema(parsed, label) {
+	if (!parsed || typeof parsed !== 'object' || parsed.schemaVersion !== 2) {
+		return { ok: false, error: `${label} missing or unsupported schemaVersion` };
+	}
+	if (!parsed.plugins || typeof parsed.plugins !== 'object' || !parsed.skillGroups || typeof parsed.skillGroups !== 'object') {
+		return { ok: false, error: `${label} missing plugins or skillGroups sections` };
+	}
+	for (const [section, map] of [['plugins', parsed.plugins], ['skillGroups', parsed.skillGroups]]) {
+		for (const [name, entry] of Object.entries(map)) {
+			if (!entry || typeof entry.hash !== 'string' || !SHA256_HEX_RE.test(entry.hash)) {
+				return { ok: false, error: `${label} ${section}.${name} has invalid 64-hex SHA-256 hash` };
+			}
+		}
+	}
+	return { ok: true };
+}
+
+// Cross-check vendor-index.json against committed HEAD:vendor-index.json (when in a git repo) or fall back to on-disk validation.
+function verifyCommittedVendorIndex(kit, projectDir, core) {
+	const seen = new Set();
+	const dirs = [kit, projectDir].filter(Boolean).filter((d) => {
+		const resolved = path.resolve(d);
+		const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+		if (seen.has(key)) return false;
+		seen.add(key);
+		return true;
+	});
+	const digests = [];
+	const safeSpawn = (() => { try { return require('./safe-spawn.cjs'); } catch { return null; } })();
+	for (const dir of dirs) {
+		const diskPath = path.join(dir, 'vendor-index.json');
+		let diskStat = null;
+		try {
+			diskStat = fs.lstatSync(diskPath);
+		} catch (e) {
+			if (e && e.code !== 'ENOENT') return { ok: false, error: `unreadable vendor-index.json: ${e.message}` };
+		}
+		if (diskStat && (diskStat.isSymbolicLink() || !diskStat.isFile() || diskStat.nlink !== 1)) {
+			return { ok: false, error: 'vendor-index.json is a symlink or invalid file' };
+		}
+		let committed = null;
+		if (safeSpawn && typeof safeSpawn.gitRead === 'function' && commonDirFs(dir)) {
+			try {
+				const gitRes = safeSpawn.gitRead(dir, ['show', 'HEAD:vendor-index.json'], { encoding: 'utf8', timeout: 3000 });
+				if (gitRes && !gitRes.error && gitRes.status === 0 && gitRes.stdout && gitRes.stdout.trim()) {
+					committed = JSON.parse(gitRes.stdout);
+					const v = validateVendorIndexSchema(committed, 'HEAD:vendor-index.json');
+					if (!v.ok) return v;
+				}
+			} catch (e) {
+				return { ok: false, error: `corrupt committed HEAD:vendor-index.json: ${e && e.message ? e.message : e}` };
+			}
+		}
+		if (committed) {
+			if (!diskStat) {
+				return { ok: false, error: 'vendor-index.json missing on disk while committed in HEAD' };
+			}
+			let diskParsed;
+			try {
+				diskParsed = JSON.parse(readRegularFileSafe(diskPath));
+			} catch (e) {
+				return { ok: false, error: `unreadable on-disk vendor-index.json: ${e && e.message ? e.message : e}` };
+			}
+			const loaded = core.loadVendorIndex(diskPath, { cwd: projectDir });
+			if (!loaded.ok) return { ok: false, error: loaded.error || 'corrupt vendor-index.json' };
+			const committedCanon = canonicalJson(committed);
+			const diskCanon = canonicalJson(diskParsed);
+			if (committedCanon !== diskCanon) {
+				return { ok: false, error: 'vendor-index.json on disk differs from committed HEAD:vendor-index.json' };
+			}
+			digests.push(crypto.createHash('sha256').update(committedCanon).digest('hex'));
+		} else if (diskStat) {
+			let diskParsed;
+			try {
+				diskParsed = JSON.parse(readRegularFileSafe(diskPath));
+			} catch (e) {
+				return { ok: false, error: `unreadable on-disk vendor-index.json: ${e && e.message ? e.message : e}` };
+			}
+			const loaded = core.loadVendorIndex(diskPath, { cwd: projectDir });
+			if (!loaded.ok) return { ok: false, error: loaded.error || 'corrupt vendor-index.json' };
+			digests.push(crypto.createHash('sha256').update(canonicalJson(diskParsed)).digest('hex'));
+		}
+	}
+	if (!digests.length) return { ok: true, sha256: null };
+	const sha256 = digests.length === 1 ? digests[0] : crypto.createHash('sha256').update(digests.join(':')).digest('hex');
+	return { ok: true, sha256 };
+}
+
+function buildBaselinePayload(snap, vendorIndexSha256, commonDir) {
+	return {
+		schemaVersion: snap.schemaVersion,
+		hashAlgorithm: snap.hashAlgorithm,
+		rollbackLatchPath: snap.rollbackLatchPath,
+		soakGate: snap.soakGate,
+		skills: snap.skills,
+		vendorIndexSha256: vendorIndexSha256 || null,
+		commonDir,
+	};
+}
+
+function signSkillBaseline(snap, vendorIndexSha256, projectDir) {
+	const key = loadOrCreateHmacKey(true);
+	const payload = buildBaselinePayload(snap, vendorIndexSha256, baselineCommonDirKey(projectDir));
+	const canon = canonicalJson(payload);
+	const baselineSha256 = crypto.createHash('sha256').update(canon).digest('hex');
+	const hmacSha256 = crypto.createHmac('sha256', key).update(canon).digest('hex');
+	return { ...payload, baselineSha256, hmacSha256 };
+}
+
+function timingEqualHex(aHex, bHex) {
+	if (!SHA256_HEX_RE.test(String(aHex || '')) || !SHA256_HEX_RE.test(String(bHex || ''))) return false;
+	const a = Buffer.from(aHex, 'hex');
+	const b = Buffer.from(bHex, 'hex');
+	return a.length === 32 && b.length === 32 && crypto.timingSafeEqual(a, b);
+}
+
+function verifySignedBaseline(rawText, projectDir) {
+	const doc = JSON.parse(rawText);
+	if (!doc || typeof doc !== 'object' || !doc.skills || typeof doc.skills !== 'object') {
+		return { ok: false, error: 'skill hash baseline has invalid structure' };
+	}
+	if (!SHA256_HEX_RE.test(String(doc.baselineSha256 || '')) || !SHA256_HEX_RE.test(String(doc.hmacSha256 || ''))) {
+		return { ok: false, error: 'skill hash baseline missing valid SHA-256 or HMAC-SHA256 signature' };
+	}
+	const expectedCommon = baselineCommonDirKey(projectDir);
+	if (doc.commonDir !== expectedCommon) {
+		return { ok: false, error: 'skill hash baseline commonDir binding mismatch' };
+	}
+	const payload = buildBaselinePayload(doc, doc.vendorIndexSha256 || null, doc.commonDir);
+	const canon = canonicalJson(payload);
+	const expectedSha = crypto.createHash('sha256').update(canon).digest('hex');
+	if (!timingEqualHex(expectedSha, doc.baselineSha256)) {
+		return { ok: false, error: 'skill hash baseline SHA-256 integrity mismatch' };
+	}
+	const key = loadOrCreateHmacKey(false);
+	const expectedHmac = crypto.createHmac('sha256', key).update(canon).digest('hex');
+	if (!timingEqualHex(expectedHmac, doc.hmacSha256)) {
+		return { ok: false, error: 'skill hash baseline HMAC-SHA256 signature invalid (possible tampering)' };
+	}
+	return { ok: true, baseline: doc };
+}
+
+async function loadSkillScanCore(kit) {
+	const candidates = [
+		path.join(HOME, 'kit-tools', 'skill-scan-core.mjs'),
+		kit ? path.join(kit, 'user', 'kit-tools', 'skill-scan-core.mjs') : null,
+	].filter(Boolean);
+	const found = candidates.find((p) => fs.existsSync(p));
+	if (!found) return null;
+	return await import(pathToFileURL(found).href);
+}
+
+// R2: at SessionStart, record a signed 64-hex SHA-256 baseline ONLY on source === 'startup' (or initial absent
+// baseline with no source). On compact/resume/clear, NEVER overwrite the baseline -- verify against it and fail closed.
+async function recordSkillSessionStart(kit, projectDir, source) {
+	const notices = [];
+	try {
+		const src = String(source || '').trim().toLowerCase();
+		const target = skillBaselineFile(projectDir);
+		let targetStat = null;
+		try {
+			targetStat = fs.lstatSync(target);
+		} catch (e) {
+			if (e && e.code !== 'ENOENT') throw e;
+		}
+		const isNonStartup = src === 'compact' || src === 'resume' || src === 'clear' || (src !== '' && src !== 'startup');
+		const allowWrite = src === 'startup' || (src === '' && !targetStat);
+		if (isNonStartup || !allowWrite) {
+			const drift = await checkSkillRehash(kit, projectDir, true);
+			if (drift) return { notices: [drift], block: drift };
+			return { notices, block: null };
+		}
+		const core = await loadSkillScanCore(kit);
+		if (!core) return { notices, block: null };
+		const vendorCheck = verifyCommittedVendorIndex(kit, projectDir, core);
+		if (!vendorCheck.ok) {
+			logHookOpen(projectDir, vendorCheck.error || 'corrupt vendor-index.json');
+			const msg = `Skill supply-chain block: ${vendorCheck.error}`;
+			return { notices: [msg], block: msg };
+		}
+		if (targetStat && (targetStat.isSymbolicLink() || !targetStat.isFile() || targetStat.nlink !== 1)) {
+			const msg = 'Skill supply-chain block: skill hash baseline target is a symlink or invalid file (fail-closed).';
+			logHookOpen(projectDir, msg);
+			return { notices: [msg], block: msg };
+		}
+		const roots = skillRootsOf(projectDir);
+		const snap = core.computeSkillSnapshot(roots);
+		const signed = signSkillBaseline(snap, vendorCheck.sha256, projectDir);
+		fs.mkdirSync(path.dirname(target), { recursive: true });
+		const tmp = `${target}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+		try {
+			fs.writeFileSync(tmp, JSON.stringify(signed) + '\n', { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+			try {
+				const stAfter = fs.lstatSync(target);
+				if (stAfter.isSymbolicLink() || !stAfter.isFile() || stAfter.nlink !== 1) {
+					throw new Error('skill hash baseline target replaced with symlink or invalid file');
+				}
+			} catch (e) {
+				if (e && e.code !== 'ENOENT') throw e;
+			}
+			fs.renameSync(tmp, target);
+		} catch (writeErr) {
+			try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+			throw writeErr;
+		}
+		return { notices, block: null };
+	} catch (e) {
+		const msg = `Skill supply-chain block: scanner failed closed (${e && e.message ? e.message : e}).`;
+		logHookOpen(projectDir, `session-start skill scan error: ${e && e.message ? e.message : e}`);
+		return { notices: [msg], block: msg };
+	}
+}
+
+// R2: re-hash live skills against the HMAC-authenticated SessionStart baseline and cross-check committed vendor-index.json.
+async function checkSkillRehash(kit, projectDir, strict) {
+	const target = skillBaselineFile(projectDir);
+	let st = null;
+	try {
+		st = fs.lstatSync(target);
+	} catch (e) {
+		if (e && e.code === 'ENOENT') {
+			if (!strict) return null;
+			const reason = 'Skill gate blocked: missing SessionStart skill hash baseline (fail-closed).';
+			logHookOpen(projectDir, reason);
+			return reason;
+		}
+		const reason = `Skill gate blocked: unreadable skill hash baseline (${e && e.message ? e.message : e}).`;
+		logHookOpen(projectDir, reason);
+		return reason;
+	}
+	if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) {
+		const reason = 'Skill gate blocked: skill hash baseline is a symlink or invalid file.';
+		logHookOpen(projectDir, reason);
+		return reason;
+	}
+	try {
+		const core = await loadSkillScanCore(kit);
+		if (!core) {
+			if (!strict) return null;
+			const reason = 'Skill gate blocked: skill-scan-core.mjs missing (fail-closed).';
+			logHookOpen(projectDir, reason);
+			return reason;
+		}
+		const raw = readRegularFileSafe(target);
+		const verified = verifySignedBaseline(raw, projectDir);
+		if (!verified.ok) {
+			const reason = `Skill gate blocked: ${verified.error} (fail-closed).`;
+			logHookOpen(projectDir, reason);
+			return reason;
+		}
+		const vendorCheck = verifyCommittedVendorIndex(kit, projectDir, core);
+		if (!vendorCheck.ok) {
+			const reason = `Skill gate blocked: ${vendorCheck.error} (fail-closed).`;
+			logHookOpen(projectDir, reason);
+			return reason;
+		}
+		if ((verified.baseline.vendorIndexSha256 || null) !== (vendorCheck.sha256 || null)) {
+			const reason = 'Skill gate blocked: vendor-index.json drifted from SessionStart baseline (fail-closed).';
+			logHookOpen(projectDir, reason);
+			return reason;
+		}
+		const ver = core.verifySkillSnapshot(skillRootsOf(projectDir), verified.baseline);
+		if (!ver.ok) {
+			const names = (ver.tampered || []).map((t) => `${t.skill} (${t.reason})`).join(', ') || ver.error || 'tampering detected';
+			const reason = `Skill gate blocked: mid-session skill tampering detected: ${names}`;
+			logHookOpen(projectDir, reason);
+			return reason;
+		}
+		return null;
+	} catch (e) {
+		const reason = `Skill gate blocked: re-hash verification failed closed (${e && e.message ? e.message : e}).`;
+		logHookOpen(projectDir, reason);
+		return reason;
+	}
 }
 
 function sessionStartNotices(kit, projectDir) {
@@ -253,11 +636,56 @@ async function main() {
 	}
 	// Claude Code passes the hook input on stdin; for SessionStart, source is startup, resume, clear or compact.
 	const ctx = { kit, home: HOME, projectDir: PROJECT, source: INPUT.source, session: INPUT.session_id };
+	if (MODE === 'skill-gate') {
+		const gateErr = await checkSkillRehash(kit, PROJECT, true);
+		if (gateErr) {
+			process.stdout.write(JSON.stringify({
+				decision: 'block',
+				reason: gateErr,
+				hookSpecificOutput: {
+					hookEventName: 'PreToolUse',
+					permissionDecision: 'deny',
+					permissionDecisionReason: gateErr,
+				},
+			}));
+		}
+		return;
+	}
 	if (MODE === 'session-start') {
 		const text = lib.sessionStartReport(ctx);
-		const combined = [text, ...sessionStartNotices(kit, PROJECT)].filter(Boolean).join('\n');
+		const skillRes = await recordSkillSessionStart(kit, PROJECT, INPUT.source);
+		const combined = [text, ...sessionStartNotices(kit, PROJECT), ...(skillRes.notices || [])].filter(Boolean).join('\n');
+		if (skillRes.block) {
+			process.stdout.write(JSON.stringify({
+				decision: 'block',
+				continue: false,
+				reason: skillRes.block,
+				stopReason: skillRes.block,
+				systemMessage: combined || skillRes.block,
+				hookSpecificOutput: {
+					hookEventName: 'SessionStart',
+					additionalContext: combined || skillRes.block,
+					permissionDecision: 'deny',
+					permissionDecisionReason: skillRes.block,
+				},
+			}));
+			return;
+		}
 		if (combined) emit(combined);
 	} else if (MODE === 'prompt') {
+		const tamper = await checkSkillRehash(kit, PROJECT, false);
+		if (tamper) {
+			process.stdout.write(JSON.stringify({
+				decision: 'block',
+				reason: tamper,
+				hookSpecificOutput: {
+					hookEventName: 'UserPromptSubmit',
+					permissionDecision: 'deny',
+					permissionDecisionReason: tamper,
+				},
+			}));
+			return;
+		}
 		// K191: the closeout cue rides the same message; a kit too old to have it says nothing.
 		const prompt = String(INPUT.prompt || '');
 		// A cue that cannot be recorded (git's folder read-only, say) is dropped alone; the rest of the reply still goes.

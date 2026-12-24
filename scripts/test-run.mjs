@@ -49,7 +49,120 @@ const real = (p) => {
 	return realNames.get(p);
 };
 
-const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8' });
+const git = (cwd, ...a) => spawnSync('git', ['--no-replace-objects', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...a], { cwd, encoding: 'utf8' });
+
+// EVT-0404 T2: agent-writable sticky rollback latch is removed; owner-only committed base config rollback only.
+export const TEST_RUN_HARDENING_CONFIG = Object.freeze({
+	rollbackLatchPath: null,
+	envBypassAllowed: false,
+});
+const TRUSTED_BASE_REFS = Object.freeze([
+	'refs/remotes/origin/HEAD',
+	'refs/remotes/origin/main',
+	'refs/remotes/origin/master',
+	'refs/heads/main',
+	'refs/heads/master',
+]);
+const SHA40 = /^[0-9a-f]{40}$/i;
+const SAFE_REF = /^(?!-)[A-Za-z0-9._/@^~+-]{1,160}$/;
+const BYPASS_ENV_KEYS = new Set([
+	'KIT_TEST_RUN_BYPASS',
+	'KIT_TEST_RUN_ROLLBACK',
+	'KIT_EVT_0404_ROLLBACK',
+	'KIT_ROLLBACK_LATCH',
+	'KIT_CI_FIX_GATES_OFF',
+	'KIT_MERGE_GATE_OFF',
+]);
+
+function logTestRunFault(root, cause) {
+	try {
+		const common = git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+		if (common.status !== 0 || !common.stdout.trim()) return false;
+		const logFile = path.join(path.resolve(common.stdout.trim()), 'kit-guard-open.log');
+		const st = fs.lstatSync(logFile, { throwIfNoEntry: false });
+		if (st && (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1)) return false;
+		fs.appendFileSync(logFile, `${JSON.stringify({
+			at: new Date().toISOString(),
+			hook: 'test-run',
+			cause: String(cause || 'unknown').replace(/[^\x20-\x7e]/g, '?').slice(0, 240),
+		})}\n`, 'utf8');
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function isUnsafeRegularFile(filePath, { allowMissing = true } = {}) {
+	try {
+		const st = fs.lstatSync(filePath);
+		if (st.isSymbolicLink()) return `symlink rejected: ${filePath}`;
+		if (!st.isFile()) return `non-regular file rejected: ${filePath}`;
+		if (st.nlink !== 1) return `hardlink rejected (nlink=${st.nlink}): ${filePath}`;
+		return null;
+	} catch (e) {
+		if (e && e.code === 'ENOENT' && allowMissing) return null;
+		return `unsafe or unreadable file (${e?.code || 'error'}): ${filePath}`;
+	}
+}
+
+/**
+ * EVT-0404 T2: read owner-only rollback config strictly from committed base kit.config.json via --no-replace-objects.
+ * Never honors agent-writable latch files or local env overrides.
+ */
+export function readOwnerTestRunRollbackConfig({ root, baseRef = null } = {}) {
+	if (!root) return { ok: true, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, source: 'default', baseSha: null };
+	const top = git(root, 'rev-parse', '--show-toplevel');
+	if (top.status !== 0) {
+		return { ok: true, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, source: 'default', baseSha: null };
+	}
+	const candidates = baseRef ? [baseRef] : TRUSTED_BASE_REFS;
+	let baseSha = null;
+	for (const ref of candidates) {
+		if (typeof ref !== 'string' || !SAFE_REF.test(ref)) continue;
+		const r = git(root, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`);
+		if (r.status === 0 && SHA40.test(r.stdout.trim())) { baseSha = r.stdout.trim(); break; }
+	}
+	if (!baseSha) {
+		return { ok: true, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, source: 'default', baseSha: null };
+	}
+	if (git(root, 'cat-file', '-e', `${baseSha}:kit.config.json`).status !== 0) {
+		return { ok: true, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, source: 'default', baseSha };
+	}
+	const shown = git(root, 'show', '--end-of-options', `${baseSha}:kit.config.json`);
+	if (shown.status !== 0) {
+		const error = `EVT-0404: unreadable kit.config.json at trusted base ${baseSha.slice(0, 12)}`;
+		logTestRunFault(root, error);
+		return { ok: false, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, error, baseSha };
+	}
+	let parsed;
+	try { parsed = JSON.parse(shown.stdout); } catch {
+		const error = `EVT-0404: corrupt JSON in kit.config.json at trusted base ${baseSha.slice(0, 12)}`;
+		logTestRunFault(root, error);
+		return { ok: false, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, error, baseSha };
+	}
+	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+		const error = `EVT-0404: invalid kit.config.json at trusted base ${baseSha.slice(0, 12)}`;
+		logTestRunFault(root, error);
+		return { ok: false, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, error, baseSha };
+	}
+	const badLatch = (Object.hasOwn(parsed, 'rollbackLatchPath') && parsed.rollbackLatchPath !== null)
+		|| ['testRun', 'evt0404', 'mergeGate'].some((k) => parsed[k] && typeof parsed[k] === 'object' && !Array.isArray(parsed[k]) && Object.hasOwn(parsed[k], 'rollbackLatchPath') && parsed[k].rollbackLatchPath !== null);
+	if (badLatch) {
+		const error = `EVT-0404: non-null rollbackLatchPath rejected in ${baseSha.slice(0, 12)}:kit.config.json`;
+		logTestRunFault(root, error);
+		return { ok: false, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, error, baseSha };
+	}
+	const disabled = Boolean(parsed.testRun && typeof parsed.testRun === 'object' && parsed.testRun.mode === 'off');
+	return { ok: true, disabled, rollbackLatchPath: null, envBypassAllowed: false, source: `${baseSha.slice(0, 12)}:kit.config.json`, baseSha };
+}
+
+function stripBypassEnv(env) {
+	const out = {};
+	for (const [k, v] of Object.entries(env || {})) {
+		if (!BYPASS_ENV_KEYS.has(k.toUpperCase())) out[k] = v;
+	}
+	return out;
+}
 
 // A fast-lane test over this many ms is reported (K401, the owner's yes 2026-11-23: runner speed alone made 7 of PR 71's
 // 29 reds, so time is a report and a trend, not a gate); KIT_TEST_FAST_MS sets another cap. tests/slow is exempt.
@@ -136,9 +249,14 @@ export function lptShard(files, n, times = {}) {
 }
 
 function parseArgs(args) {
-	const o = { shards: Math.min(8, os.availableParallelism()), map: false, changed: false, files: [], slice: null, always: [], pick: false };
+	const o = { shards: Math.min(8, os.availableParallelism()), map: false, changed: false, files: [], slice: null, always: [], pick: false, badShards: false, unknownFlag: null };
 	for (let i = 0; i < args.length; i++) {
-		if (args[i] === '--shards') { o.shards = Math.max(1, Number(args[++i]) || 1); o.shardsGiven = true; }
+		if (args[i] === '--shards') {
+			const raw = args[++i];
+			if (!/^[1-9]\d*$/.test(String(raw || ''))) o.badShards = true;
+			else o.shards = Number(raw);
+			o.shardsGiven = true;
+		}
 		else if (args[i] === '--always') o.always.push(path.resolve(args[++i] || ''));
 		// K170 (the S1 replay of 1.40.0): --pick alone is the same pick, never the whole suite.
 		else if (args[i] === '--pick') { o.pick = true; o.changed = true; }
@@ -154,6 +272,7 @@ function parseArgs(args) {
 		else if (args[i] === '--map') o.map = true;
 		else if (args[i] === '--changed') o.changed = true;
 		else if (args[i] === '--owner-yes') o.ownerYes = true;
+		else if (String(args[i]).startsWith('-')) o.unknownFlag = args[i];
 		else o.files.push(path.resolve(args[i]));
 	}
 	return o;
@@ -375,7 +494,7 @@ function runOne(args, env, label, atFile) {
 		// Run from inside a test, node:test's own context variable would make the child report in its binary protocol.
 		// A run inside a run (the runner's own tests) must not inherit the outer run's shard, selection or map.
 		const { NODE_TEST_CONTEXT, KIT_SHARD, KIT_PACK, KIT_ONLY, KIT_MAP_DIR, KIT_TRACE_DIR, KIT_MAP_ROOT, KIT_MAP_TEST, KIT_MAP_OFF, KIT_RUN_AT, KIT_TIMES_OUT, ...base } = process.env;
-		const childEnv = withGitNoMaintenance({ ...base, ...(env.KIT_MAP_DIR ? {} : { KIT_MAP_OFF: '1' }), ...env, KIT_RUN_AT: atFile });
+		const childEnv = withGitNoMaintenance({ ...stripBypassEnv(base), ...(env.KIT_MAP_DIR ? {} : { KIT_MAP_OFF: '1' }), ...env, KIT_RUN_AT: atFile });
 		const child = spawn(process.execPath, args, { env: childEnv });
 		let out = '';
 		child.stdout.on('data', (d) => { out += d; });
@@ -491,7 +610,7 @@ async function measure(argv) {
 		// A run inside a run must not inherit the outer run's shard, selection or map, and the files run with a throwaway
 		// Claude folder, as every test does.
 		const { NODE_TEST_CONTEXT, KIT_SHARD, KIT_PACK, KIT_ONLY, KIT_MAP_DIR, KIT_TRACE_DIR, KIT_MAP_ROOT, KIT_MAP_TEST, KIT_MAP_OFF, KIT_RUN_AT, ...base } = process.env;
-		const env = withGitNoMaintenance({ ...base, KIT_MAP_OFF: '1', KIT_REPO: root, KIT_CLAUDE_HOME: claudeDir, CLAUDE_CONFIG_DIR: claudeDir });
+		const env = withGitNoMaintenance({ ...stripBypassEnv(base), KIT_MAP_OFF: '1', KIT_REPO: root, KIT_CLAUDE_HOME: claudeDir, CLAUDE_CONFIG_DIR: claudeDir });
 		const t0 = Date.now();
 		let ok = true;
 		for (const f of m.files) {
@@ -521,6 +640,14 @@ async function measure(argv) {
 export async function main(argv) {
 	if (argv.includes('--measure')) return measure(argv);
 	const o = parseArgs(argv);
+	if (o.unknownFlag) {
+		process.stderr.write(`test-run: unknown option ${o.unknownFlag}\n`);
+		return 2;
+	}
+	if (o.badShards) {
+		process.stderr.write('test-run: --shards takes a whole number of 1 or more\n');
+		return 2;
+	}
 	if (o.slice === 'bad') {
 		process.stderr.write('test-run: --slice takes i/n with 0 <= i < n\n');
 		return 2;
@@ -554,13 +681,52 @@ export async function main(argv) {
 	if (use.level === 'warn') process.stderr.write(`test-run: warning, ${use.text}\n`);
 	const top = git(process.cwd(), 'rev-parse', '--show-toplevel');
 	const root = real(top.status === 0 ? path.resolve(top.stdout.trim()) : process.cwd());
+	// EVT-0404 T2: validate owner-only rollback config from committed base ref (fail closed on corrupt config or non-null rollbackLatchPath).
+	const ownerCfg = readOwnerTestRunRollbackConfig({ root });
+	if (!ownerCfg.ok) {
+		process.stderr.write(`test-run: ${ownerCfg.error}\n`);
+		return 2;
+	}
+	// EVT-0404 T2: reject symlinked or hardlinked --only file or explicit test files before running anything.
+	if (o.only) {
+		const onlyFault = isUnsafeRegularFile(o.only, { allowMissing: false });
+		if (onlyFault) {
+			logTestRunFault(root, `unsafe --only file: ${onlyFault}`);
+			process.stderr.write(`test-run: ${onlyFault}\n`);
+			return 2;
+		}
+	}
+	for (const f of o.files) {
+		const fileFault = isUnsafeRegularFile(f, { allowMissing: true });
+		if (fileFault) {
+			logTestRunFault(root, `unsafe test file: ${fileFault}`);
+			process.stderr.write(`test-run: ${fileFault}\n`);
+			return 2;
+		}
+	}
 	// A slice packs by the base map only when that map is of the --plan commit. Missing, or of another sha, exits 2 before
 	// any test runs: a slice that packed by other times than its siblings' would run some tests twice and skip others.
 	if (o.plan !== undefined) {
+		const mapFile = path.join(root, MAP_FILE);
+		const mapFault = isUnsafeRegularFile(mapFile, { allowMissing: true });
+		if (mapFault) {
+			logTestRunFault(root, `unsafe map file for --plan: ${mapFault}`);
+			process.stderr.write(`test-run: --plan ${o.plan.slice(0, 12)}: ${mapFault}\n`);
+			return 2;
+		}
 		let base = null;
-		try { base = JSON.parse(fs.readFileSync(path.join(root, MAP_FILE), 'utf8')); } catch { /* no base map: refused below */ }
+		try { base = JSON.parse(fs.readFileSync(mapFile, 'utf8')); } catch { /* no base map: refused below */ }
 		if (base?.sha !== o.plan) {
 			process.stderr.write(`test-run: --plan ${o.plan.slice(0, 12)}: the map at ${posix(MAP_FILE)} is missing or of another commit\n`);
+			return 2;
+		}
+	}
+	if (o.changed) {
+		const mapFile = path.join(root, MAP_FILE);
+		const mapFault = isUnsafeRegularFile(mapFile, { allowMissing: true });
+		if (mapFault) {
+			logTestRunFault(root, `unsafe map file for --changed: ${mapFault}`);
+			process.stderr.write(`test-run: ${mapFault}\n`);
 			return 2;
 		}
 	}

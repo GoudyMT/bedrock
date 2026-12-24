@@ -78,7 +78,7 @@ test('U2 P0: SECOND_SWEEP_LOCK engages only after 6 completed arms and base arms
 	assert.equal(candOver.code, 'HEAD_BURN_CAP');
 });
 
-// why: catches P2 POOL_CONCURRENCY_MAX < 8, broken AIMD 8->4->2->1 step-down, bare tmpdir slots missing kit-install.json, or broken model-agnostic worker
+// why: guards rule:instruments-and-evals - catches P2 POOL_CONCURRENCY_MAX < 8, broken AIMD 8->4->2->1 step-down, bare tmpdir slots missing kit-install.json, BANNED_MODEL_OPUS refusal, or broken model-agnostic worker
 test('U2 P1/P2: flat M/G/C pool C=8, AIMD 8->4->2->1, ~/kit-probes/ cpSync slots carrying kit-install.json, and model-agnostic worker', async () => {
 	assert.equal(POOL_CONCURRENCY_MAX, 8);
 	assert.deepEqual([...AIMD_STEPS], [8, 4, 2, 1]);
@@ -97,9 +97,10 @@ test('U2 P1/P2: flat M/G/C pool C=8, AIMD 8->4->2->1, ~/kit-probes/ cpSync slots
 	const seenSlots = new Set();
 	let allHadInstall = true;
 	let billable = 0;
+	assert.throws(() => createPoolWorker({ provider: 'anthropic', model: 'claude-opus-5-5', effort: 'medium', execute: async () => ({}) }), /BANNED_MODEL_OPUS/);
 	const worker = createPoolWorker({
 		provider: 'anthropic',
-		model: 'claude-opus-5-5',
+		model: 'claude-haiku-5-5',
 		effort: 'medium',
 		execute: async (_cmd, _args, opts) => {
 			const cfgDir = opts.env.CLAUDE_CONFIG_DIR;

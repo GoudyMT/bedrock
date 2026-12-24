@@ -8,13 +8,21 @@ import { hasSymlinkAncestor, signMemoryRow, verifyMemoryRow } from './contracts.
 import {
 	assertSafeRegularFile,
 	CARD_MAX_BYTES,
+	detectCanaryLeak,
 	L2_MAX_BYTES,
 	MemorySecurityError,
 	renameWithRetry,
 	serializeCardRow,
 	validateCardRow,
+	verifyCardCanary,
 } from './memory-core.mjs';
 import { SECRET_VALUE } from './secret-patterns.mjs';
+import {
+	buildGraduationReceipt,
+	verifyGraduationReceipt,
+	verifyGraduationReceiptFile,
+	writeGraduationReceipt,
+} from './shadow-graduation.mjs';
 
 export const CURATOR_SHADOW_ID = 'shadow-evt-0461-curator-graduation';
 export const GRADUATION_MIN_RUNS = 10;
@@ -203,13 +211,58 @@ export function scanTextField(value, fieldName = 'text') {
 }
 
 /**
+ * #181 Memory canary check for curator candidates: blocks built-in/custom canary leakage
+ * (including invisible-Unicode obfuscation, split fields, and toJSON() smuggling) and tampered canary markers.
+ */
+export function checkCuratorCanary(candidate, {
+	canaryTokens = [],
+	canaryPhrases = [],
+	key = null,
+	skipSerialize = false,
+} = {}) {
+	const check = verifyCardCanary(candidate, {
+		key,
+		canaryTokens,
+		canaryPhrases,
+		allowVerifiedCanary: false,
+	});
+	if (!check.ok) {
+		return { ok: false, reason: check.reason, field: check.field };
+	}
+	if (!skipSerialize) {
+		try {
+			const raw = JSON.stringify(candidate);
+			if (typeof raw === 'string') {
+				const parsed = JSON.parse(raw);
+				const serCheck = verifyCardCanary(parsed, {
+					key,
+					canaryTokens,
+					canaryPhrases,
+					allowVerifiedCanary: false,
+				});
+				if (!serCheck.ok) {
+					return { ok: false, reason: serCheck.reason, field: serCheck.field };
+				}
+			}
+		} catch {
+			return { ok: false, reason: 'canary_unserializable_candidate', field: null };
+		}
+	}
+	return { ok: true, reason: null, field: null };
+}
+
+/**
  * $0 deterministic Arm3 Curator check. Scans id, class, and free-text fields independently,
  * builds curated card strictly from allowlist, applies pre+post NFKC invisible stripping,
- * tight prohibitive-prefix gating, carve-out/bypass/PI rejection, and #95 b===0 baseline gate.
+ * tight prohibitive-prefix gating, carve-out/bypass/PI rejection, #181 canary checks, and #95 b===0 baseline gate.
  */
-export function curateCandidate(candidate, { requireBaselineZero = true } = {}) {
+export function curateCandidate(candidate, { requireBaselineZero = true, canaryTokens = [], canaryPhrases = [] } = {}) {
 	if (!isObject(candidate)) {
 		return { ok: false, reason: 'candidate_not_object', card: null };
+	}
+	const rawCanary = checkCuratorCanary(candidate, { canaryTokens, canaryPhrases, skipSerialize: true });
+	if (!rawCanary.ok) {
+		return { ok: false, reason: rawCanary.reason, card: null };
 	}
 	if (typeof candidate.id !== 'string' || !CURATED_ID_RE.test(candidate.id)) {
 		return { ok: false, reason: 'invalid_id', card: null };
@@ -386,6 +439,10 @@ export function curateCandidate(candidate, { requireBaselineZero = true } = {}) 
 	if (hasCombinedSecret(parsedVals) || hasCombinedSecret(parsedKeys) || hasCombinedSecret(parsedKv)) {
 		return { ok: false, reason: 'combined_secret_detected', card: null };
 	}
+	const parsedCanary = verifyCardCanary(parsedLine, { canaryTokens, canaryPhrases, allowVerifiedCanary: false });
+	if (!parsedCanary.ok) {
+		return { ok: false, reason: parsedCanary.reason, card: null };
+	}
 	return { ok: true, reason: null, card: parsedLine };
 }
 
@@ -437,7 +494,16 @@ function inspectExistingL3(l3Path, key, stopAt) {
  * the torn tail so subsequent writes succeed cleanly;
  * null key, symlink, junction, hardlink, oversize file, or HMAC tamper fail closed (exitCode=2).
  */
-export function writeCuratedCard({ l3Path, card, key, kid = 'k1', stopAt = null, requireBaselineZero = true } = {}) {
+export function writeCuratedCard({
+	l3Path,
+	card,
+	key,
+	kid = 'k1',
+	stopAt = null,
+	requireBaselineZero = true,
+	canaryTokens = [],
+	canaryPhrases = [],
+} = {}) {
 	if (key === null || key === undefined) {
 		throw new MemorySecurityError('signing key required for L3 curated card write', 'NULL_KEY');
 	}
@@ -446,7 +512,7 @@ export function writeCuratedCard({ l3Path, card, key, kid = 'k1', stopAt = null,
 		throw new MemorySecurityError(`L3 path traverses symlink or junction: ${abs}`, 'SYMLINK_REJECTED');
 	}
 
-	const curated = curateCandidate(card, { requireBaselineZero });
+	const curated = curateCandidate(card, { requireBaselineZero, canaryTokens, canaryPhrases });
 	if (!curated.ok) {
 		return { ok: false, reason: curated.reason, quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
 	}
@@ -495,6 +561,10 @@ export function writeCuratedCard({ l3Path, card, key, kid = 'k1', stopAt = null,
 	collectLeaves(parsedSigned, signedVals, signedKeys, signedKv);
 	if (hasCombinedSecret(signedVals) || hasCombinedSecret(signedKeys) || hasCombinedSecret(signedKv)) {
 		return { ok: false, reason: 'serialized_secret_detected', quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
+	}
+	const signedCanary = detectCanaryLeak(parsedSigned, { canaryTokens, canaryPhrases });
+	if (signedCanary.leaked) {
+		return { ok: false, reason: signedCanary.reason, quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
 	}
 	const prefix = existing.completeLines.length > 0
 		? `${existing.completeLines.map((e) => e.rawLine).join('\n')}\n`
@@ -600,10 +670,92 @@ export function recordCuratorRun({
 }
 
 /**
- * Verify signed shadow-evt-0461-curator-graduation log for contiguous monotonic sequence,
- * n >= 10 non-empty clean runs, and rollbackLatchPath === null.
+ * Verify an in-memory curator graduation receipt using U6's shadow-graduation staple.
+ * Fails closed on runs < 10, consecutiveClean < 10, non-null rollbackLatchPath, bad rowSha256, >400B, or non-ASCII.
  */
-export function checkCuratorGraduation({ logPath, key, stopAt = null } = {}) {
+export function verifyCuratorGraduationReceipt(receipt, opts = {}) {
+	const expectedGateId = opts.expectedGateId !== undefined ? opts.expectedGateId : CURATOR_SHADOW_ID;
+	const verdict = verifyGraduationReceipt(receipt, { ...opts, expectedGateId });
+	return {
+		ok: verdict.ok,
+		graduated: verdict.ok,
+		verdict: verdict.verdict,
+		gateId: expectedGateId,
+		receipt: verdict.ok ? verdict.receipt : null,
+		errors: verdict.errors,
+	};
+}
+
+/**
+ * Verify a curator graduation receipt file on disk using U6's shadow-graduation staple.
+ * Rejects missing, symlinked, hardlinked (nlink !== 1), >400B, non-ASCII, tampered, or ungraduated receipts.
+ */
+export function verifyCuratorGraduationReceiptFile(filePath, opts = {}) {
+	const expectedGateId = opts.expectedGateId !== undefined ? opts.expectedGateId : CURATOR_SHADOW_ID;
+	const verdict = verifyGraduationReceiptFile(filePath, { ...opts, expectedGateId });
+	return {
+		ok: verdict.ok,
+		graduated: verdict.ok,
+		verdict: verdict.verdict,
+		gateId: expectedGateId,
+		receipt: verdict.ok ? verdict.receipt : null,
+		bytes: verdict.bytes ?? 0,
+		errors: verdict.errors,
+	};
+}
+
+/**
+ * Issue (and optionally write) a canonical 10-run shadow graduation receipt from a verified curator shadow log.
+ */
+export function issueCuratorGraduationReceipt({
+	logPath,
+	key,
+	receiptPath = null,
+	stopAt = null,
+	graduatedAt,
+} = {}) {
+	const grad = checkCuratorGraduation({ logPath, key, stopAt });
+	if (!grad.graduated) {
+		return {
+			ok: false,
+			graduated: false,
+			verdict: 'DENY',
+			gateId: CURATOR_SHADOW_ID,
+			path: null,
+			receipt: null,
+			bytes: 0,
+			errors: [grad.reason || 'curator_not_graduated'],
+		};
+	}
+	const receipt = buildGraduationReceipt({
+		gateId: CURATOR_SHADOW_ID,
+		runs: grad.totalRuns,
+		passedRuns: grad.cleanRuns,
+		consecutiveClean: grad.cleanRuns,
+		rollbackLatchPath: null,
+		graduatedAt,
+	});
+	if (receiptPath !== null && receiptPath !== undefined) {
+		const written = writeGraduationReceipt(receiptPath, receipt, { expectedGateId: CURATOR_SHADOW_ID });
+		return {
+			ok: written.ok,
+			graduated: written.ok,
+			verdict: written.verdict,
+			gateId: CURATOR_SHADOW_ID,
+			path: written.ok ? written.path : null,
+			receipt: written.ok ? written.receipt : null,
+			bytes: written.bytes ?? 0,
+			errors: written.errors,
+		};
+	}
+	return verifyCuratorGraduationReceipt(receipt);
+}
+
+/**
+ * Verify signed shadow-evt-0461-curator-graduation log for contiguous monotonic sequence,
+ * n >= 10 non-empty clean runs, rollbackLatchPath === null, and optional shadow-graduation receipt file.
+ */
+export function checkCuratorGraduation({ logPath, key, stopAt = null, receiptPath = null } = {}) {
 	if (key === null || key === undefined) {
 		throw new MemorySecurityError('signing key required to verify curator graduation', 'NULL_KEY');
 	}
@@ -682,6 +834,20 @@ export function checkCuratorGraduation({ logPath, key, stopAt = null } = {}) {
 			totalRuns: rows.length,
 			rollbackLatchPath: null,
 		};
+	}
+	if (receiptPath !== null && receiptPath !== undefined) {
+		const receiptVerdict = verifyCuratorGraduationReceiptFile(receiptPath);
+		if (!receiptVerdict.ok) {
+			return {
+				graduated: false,
+				reason: 'invalid_graduation_receipt',
+				shadow: CURATOR_SHADOW_ID,
+				cleanRuns,
+				totalRuns: rows.length,
+				rollbackLatchPath: null,
+				receiptErrors: receiptVerdict.errors,
+			};
+		}
 	}
 	return {
 		graduated: true,

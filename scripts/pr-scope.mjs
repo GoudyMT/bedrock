@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 // The map itself too: one a PR commits would choose what that PR runs (the security review of this build).
 // A .gitattributes in any folder: one can make git show that folder's files as binary, with no line numbers to select by
 // (the build 14 sweep).
-export const RISKY = /^(\.github\/|tests\/\.map\.json$|scripts\/test-run\.mjs$|scripts\/pr-scope\.mjs$|tests\/harness\.mjs$|tests\/map-trace\.cjs$|package(-lock)?\.json$|kit\.config\.json$|project\/\.claude\/kit-temp\.cjs$)|(^|\/)\.gitattributes$/;
+export const RISKY = /^(\.github\/|tests\/\.map\.json$|scripts\/test-run\.mjs$|scripts\/pr-scope\.mjs$|scripts\/ci-map-resolve\.mjs$|scripts\/ci-install-check\.mjs$|tests\/harness\.mjs$|tests\/map-trace\.cjs$|package(-lock)?\.json$|kit\.config\.json$|project\/\.claude\/kit-temp\.cjs$|project\/\.claude\/guard-outward-check\.cjs$|project\/\.claude\/guard-delete-check\.cjs$)|(^|\/)\.gitattributes$/;
 export const TEST_RE = /^tests\/.*\.test\.mjs$/;
 
 /** C5b: classify a changed path as CODE or TEST; RISKY paths always classify as CODE before TEST_RE runs. */

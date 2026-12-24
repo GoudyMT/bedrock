@@ -419,6 +419,13 @@ test('K440 project/.githooks/pre-push relaxes feature-branch test-change hold pe
 	assert.equal(spawnSync('git', ['clone', '--quiet', path.resolve('.'), clone], { encoding: 'utf8' }).status, 0);
 	assert.equal(spawnSync('git', ['init', '-b', 'main', '--bare', '--quiet', remote], { encoding: 'utf8' }).status, 0);
 	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: clone, encoding: 'utf8' });
+	// Disable M4b HMAC parity in this temp clone's base config (testing K440 feature-branch test-change hold, not M4b custody).
+	const cloneCfgPath = path.join(clone, 'kit.config.json');
+	const cloneCfg = JSON.parse(fs.readFileSync(cloneCfgPath, 'utf8'));
+	cloneCfg.ciFixGates = 'off';
+	fs.writeFileSync(cloneCfgPath, `${JSON.stringify(cloneCfg, null, 2)}\n`);
+	assert.equal(git('add', 'kit.config.json').status, 0);
+	assert.equal(git('commit', '--quiet', '-m', 'chore: disable m4b in temp clone').status, 0);
 	// The remote holds main (its default) and feat/x, so a push to feat/x is judged as a feature-branch push.
 	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/main').status, 0);
 	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/feat/x').status, 0);
@@ -533,6 +540,7 @@ test('.githooks/pre-push guards awk on kit-merge-gate.log so missing or failing 
 		assert.match(r.stderr, /awk/i, `awk exiting ${rc}: the refusal names awk: ${r.stderr}`);
 	}
 	// Controls: the real awk reads the log, so a head armed at the remote's sha is held and an unarmed log lets the push go.
+	fs.rmSync(path.join(clone, '.git', 'kit-hook-snag.json'), { force: true });
 	const unarmed = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: clone, encoding: 'utf8', input: line, timeout: 60000, env });
 	assert.equal(unarmed.status, 0, `control: an unarmed gate log passes: ${unarmed.stdout}${unarmed.stderr}`);
 	fs.writeFileSync(gatelog, `t ARMED refs/pull/9 ${old}\n`);
@@ -630,6 +638,7 @@ test('fail-closed: failing owner-yes push-check exit > 1 or unreadable closeout 
 			const added = logged().slice(before);
 			assert.ok(added.some((e) => e.hook === 'pre-push' && /push-check/.test(e.cause) && typeof e.at === 'string'), `${rel}: the failure is logged to kit-guard-open.log: ${JSON.stringify(added)}`);
 		}
+		fs.rmSync(path.join(clone, '.git', 'kit-hook-snag.json'), { force: true });
 		const none = spawnSync(bash, [rel, 'origin', remote], { cwd: clone, encoding: 'utf8', input: line, timeout: 60000, env: { ...env, YES_CHECK_RC: '1' } });
 		assert.equal(none.status, 0, `${rel}: control: a push-check exiting 1 means no grant and the feature-branch push goes: ${none.stdout}${none.stderr}`);
 	}
@@ -1364,6 +1373,7 @@ test('R2-F8 kit pre-push refuses a url.insteadOf decoy, takes kit-push.lock and 
 	assert.notEqual(unlogged.status, 0, `an unwritable kit-push.log refuses an owner push: ${unlogged.stdout}${unlogged.stderr}`);
 	assert.match(unlogged.stderr, /kit-push\.log/, `the refusal names the push log: ${unlogged.stderr}`);
 	fs.rmSync(path.join(common, 'kit-push.log'), { recursive: true });
+	fs.rmSync(path.join(common, 'kit-hook-snag.json'), { force: true });
 	const first = hook(tag, yes);
 	assert.equal(first.status, 0, `the first push on the yes goes: ${first.stdout}${first.stderr}`);
 	const rows = fs.readFileSync(path.join(common, 'kit-push.log'), 'utf8').split('\n').filter(Boolean);

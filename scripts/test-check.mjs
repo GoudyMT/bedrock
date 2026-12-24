@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The test check (T15 Part A, the owner 2026-11-10): holds each test a change adds or edits to the kit's bar for a new
 // test (rule:test-value): it fails first, it earns its place, it sits in the right lane, and it is owed at all.
-//   node scripts/test-check.mjs <base> [--strict] [--static-only] [--slice i/n] [--budget <seconds>] [--record <build record>]
+//   node scripts/test-check.mjs <base> [--strict] [--static-only] [--a1-only] [--slice i/n] [--budget <seconds>] [--record <build record>]
 //   --static-only reads the files and runs no test and no mutation, so it answers in under a second; --strict still
 //   fails on what it finds.
 //   A1 fails first      the change's test files run against the base commit's code: a new test must fail there, on an
@@ -35,7 +35,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 
 const { makeTemp, removeTemp } = kitTemp;
@@ -94,11 +94,78 @@ export function removedOnly(oldBody, newBody) {
 	return now.length < was.length;
 }
 
+const ALLOWLIST_ENV_KEYS = Object.freeze(['PATH', 'SYSTEMROOT', 'COMSPEC', 'PATHEXT', 'WINDIR', 'NODE_ENV']);
+
+/**
+ * Strict allowlist environment for isolated --a1-only execution (Intake #182 M4, NG #388).
+ */
+export function buildAllowlistEnv(extra = {}, baseEnv = process.env, tempHome = null) {
+	const out = {};
+	const wanted = new Set(ALLOWLIST_ENV_KEYS);
+	for (const [k, v] of Object.entries(baseEnv || {})) {
+		if (v === undefined) continue;
+		const up = k.toUpperCase();
+		if (wanted.has(up)) out[up] = String(v);
+	}
+	if (tempHome) {
+		const iso = path.resolve(tempHome);
+		out.HOME = iso;
+		out.USERPROFILE = iso;
+		out.TMP = iso;
+		out.TEMP = iso;
+		out.APPDATA = iso;
+		out.LOCALAPPDATA = iso;
+		out.XDG_CONFIG_HOME = iso;
+	}
+	out.GIT_CONFIG_NOSYSTEM = '1';
+	out.GIT_CONFIG_GLOBAL = '/dev/null';
+	out.GIT_TERMINAL_PROMPT = '0';
+	out.GIT_CONFIG_COUNT = '1';
+	out.GIT_CONFIG_KEY_0 = 'credential.helper';
+	out.GIT_CONFIG_VALUE_0 = '';
+	for (const [k, v] of Object.entries(extra || {})) {
+		if (v !== undefined) out[k] = String(v);
+	}
+	return out;
+}
+
+/**
+ * Bulk-read base commit blobs in a single `git --no-replace-objects cat-file --batch` call (Intake #182 M4).
+ */
+export function batchReadBaseBlobs(root, baseSha, relPaths) {
+	const out = new Map();
+	const wanted = [...new Set((relPaths || []).map((p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean))];
+	if (!wanted.length) return out;
+	const listed = git(root, '--no-replace-objects', 'ls-tree', '-r', '-z', '--full-tree', baseSha, '--', ...wanted);
+	if (listed.status !== 0) return out;
+	const rows = listed.stdout.split('\0')
+		.map((row) => /^100(?:644|755) blob ([0-9a-f]+)\t([\s\S]+)$/.exec(row))
+		.filter(Boolean);
+	if (!rows.length) return out;
+	const batch = spawnSync('git', ['--no-replace-objects', 'cat-file', '--batch'], {
+		cwd: root,
+		input: rows.map((m) => `${m[1]}\n`).join(''),
+		maxBuffer: 128 * 1024 * 1024,
+		windowsHide: true,
+	});
+	if (batch.status !== 0 || !Buffer.isBuffer(batch.stdout)) return out;
+	let at = 0;
+	for (const [, , rel] of rows) {
+		const eol = batch.stdout.indexOf(10, at);
+		if (eol < 0) break;
+		const size = Number(batch.stdout.toString('latin1', at, eol).split(' ')[2]);
+		if (!Number.isInteger(size) || size < 0 || eol + 1 + size > batch.stdout.length) break;
+		out.set(rel, batch.stdout.subarray(eol + 1, eol + 1 + size).toString('utf8'));
+		at = eol + 2 + size;
+	}
+	return out;
+}
+
 // Run some tests of some files in a folder, one file at a time, so every result is keyed by its own file ("<file>::
 // <name>"): the build 14 sweep found a passing test that took a red result of the same name from another file. Returns
 // the keys that went red (true on an assertion), .seen (every key with a result) and, when a file ran past the time
 // left or never started, .cut (the keys that have a result). A file that could not load is keyed "file:<file>".
-function run(dir, keys, env, left) {
+function run(dir, keys, env, left, { allowlistEnv = false, tempHome = null } = {}) {
 	const red = new Map();
 	red.seen = new Set();
 	red.why = new Map();
@@ -113,7 +180,10 @@ function run(dir, keys, env, left) {
 		const only = path.join(dir, '.test-check-only.json');
 		fs.writeFileSync(only, JSON.stringify(keys.filter((k) => k.startsWith(`${f}::`))));
 		const abs = path.join(dir, f);
-		const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-concurrency=1', abs], { cwd: dir, encoding: 'utf8', timeout: ms, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, env: { ...base, ...env, KIT_ONLY: only, KIT_REPO: dir, KIT_MAP_OFF: '1' } });
+		const childEnv = allowlistEnv
+			? buildAllowlistEnv({ ...env, KIT_ONLY: only, KIT_REPO: dir, KIT_MAP_OFF: '1' }, base, tempHome || (env && env.KIT_CLAUDE_HOME) || null)
+			: { ...base, ...env, KIT_ONLY: only, KIT_REPO: dir, KIT_MAP_OFF: '1' };
+		const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-concurrency=1', abs], { cwd: dir, encoding: 'utf8', timeout: ms, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, env: childEnv });
 		const out = String(r.stdout || '');
 		// Stopped early (the budget, or output past the buffer): the tests with a result keep it, the rest are named as
 		// not checked (the K95 sweep: every test was named so, and the finished ones' findings were lost).
@@ -189,6 +259,7 @@ export function executingNames(dir) {
 }
 
 let cliStaticOnly = false;
+let cliA1Only = false;
 
 // What a record says instead of a test for release metadata (RETRO-G1 M3). The build record check holds the rest: the
 // files it covers, the base's own setting and the local rollback switch.
@@ -239,11 +310,15 @@ function metaOnlyOpen(root, version, base) {
 	} catch { return false; }
 }
 
-export function check(root, base, { strict = false, slice = null, budget = null, record = null, items = [], version = null, sweepCommit = null, windowsPart = false, mustCoverIds = [], staticOnly = false } = {}) {
+export function check(root, base, { strict = false, slice = null, budget = null, record = null, items = [], version = null, sweepCommit = null, windowsPart = false, mustCoverIds = [], staticOnly = false, a1Only = false, allowlistEnv = false } = {}) {
 	staticOnly = staticOnly || cliStaticOnly;
+	a1Only = a1Only || cliA1Only;
+	const useAllowlistEnv = Boolean(allowlistEnv || a1Only);
+	if (staticOnly && a1Only) return { code: 2, text: 'test check: --a1-only and --static-only cannot be combined' };
 	// K95 (build 12): a step that would run past the budget is not started or is stopped, and its tests are named.
 	const deadline = budget === null ? Infinity : Date.now() + budget;
 	const left = () => Math.max(0, deadline - Date.now());
+	let deadlineHit = false;
 	const say = (s) => process.stderr.write(`test check: ${s}\n`);
 	const findings = [];
 	const note = (key, rule, text, spot) => findings.push({ key, rule, text, spot });
@@ -363,10 +438,11 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 		}
 		return null;
 	};
+	const baseChangedBlobs = batchReadBaseBlobs(root, baseSha, testFiles);
 	for (const f of testFiles) {
 		const now = tests(fs.readFileSync(path.join(root, f), 'utf8'));
-		const onBase = git(root, 'cat-file', '-e', `${baseSha}:${f}`).status === 0;
-		const was = tests(onBase ? git(root, 'show', `${baseSha}:${f}`).stdout : '');
+		const onBase = baseChangedBlobs.has(f);
+		const was = tests(onBase ? baseChangedBlobs.get(f) : '');
 		for (const name of now.twice) note(`${f}::${name}`, 'A1', 'two tests in this file share the name: the check reads only the last, so give each its own');
 		if (/^\s*(describe|suite|it)\(/m.test(fs.readFileSync(path.join(root, f), 'utf8'))) note(f, 'A1', 'a describe, suite or it block: the check reads only test() at the margin, so the tests inside go unchecked');
 		for (const [name, body] of now) {
@@ -411,7 +487,7 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 		for (const t of newOrChanged.filter(windowsOnly)) leftToWindows.push(`    left to the Windows job ${t.key}: it runs only on Windows`);
 		newOrChanged = newOrChanged.filter((t) => !windowsOnly(t));
 	}
-	if (!windowsPart) {
+	if (!windowsPart && !a1Only) {
 		// A4: a change with no code in it, that still adds a test.
 		const code = changed.filter(([s, f]) => s !== 'D' && !TEST_FILE.test(f) && /\.(c?js|mjs|sh)$|^(project\/)?\.githooks\//.test(f));
 		if (!code.length) for (const t of newOrChanged.filter((x) => x.isNew)) note(t.key, 'A4', 'a test added by a change of prose, wiring or removals only: is it owed?');
@@ -437,7 +513,8 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 			if (co.status !== 0) return { code: 2, text: `test check: could not make the base copy: ${co.stderr}` };
 			// A loop is run by its whole file: the harness takes exact names, and a loop's names exist only at run time.
 			const keys = [...new Set(newOrChanged.map((t) => (t.loop ? `${t.file}::*` : t.key)))];
-			const red = run(copy, keys, { KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home }, left);
+			const red = run(copy, keys, { KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home }, left, { allowlistEnv: useAllowlistEnv, tempHome: home });
+			if (red.cut) deadlineHit = true;
 			for (const t of newOrChanged) {
 				const names = namesOf(t, red.seen);
 				const reds = names.filter((n) => red.has(n));
@@ -503,7 +580,8 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 							const text = fs.existsSync(src) ? fs.readFileSync(src, 'utf8') : '';
 							if (text.split(p.was).length !== 2) { why = `, and its planted text is not found once in ${p.file}`; break; }
 							fs.writeFileSync(src, text.replace(p.was, () => p.to));
-							const red = run(at, [t.key], env, left);
+							const red = run(at, [t.key], env, left, { allowlistEnv: useAllowlistEnv, tempHome: home2 });
+							if (red.cut) deadlineHit = true;
 							fs.writeFileSync(src, text);
 							if (red.cut && !red.seen.has(t.key)) { why = ': not checked: the time budget ran out'; break; }
 							if (!red.seen.has(t.key)) { why = `, and it did not run with its planted bug in ${p.file}`; break; }
@@ -516,9 +594,10 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 					// The old test in its own file, with the helpers it had, on the new code.
 					const file = path.join(at, t.file);
 					const text = fs.readFileSync(file, 'utf8');
-					fs.writeFileSync(file, git(root, 'show', `${baseSha}:${t.file}`).stdout);
+					fs.writeFileSync(file, baseChangedBlobs.has(t.file) ? baseChangedBlobs.get(t.file) : git(root, 'show', `${baseSha}:${t.file}`).stdout);
 					const key = `${t.file}::${t.old.name}`;
-					const red = run(at, [key], env, left);
+					const red = run(at, [key], env, left, { allowlistEnv: useAllowlistEnv, tempHome: home2 });
+					if (red.cut) deadlineHit = true;
 					fs.writeFileSync(file, text);
 					if (red.cut && !red.seen.has(key)) fail(t, ': not checked: the time budget ran out');
 					else if (!red.seen.has(key)) fail(t, ': it adds no catch, and its old version does not run on the new code');
@@ -624,9 +703,9 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 		// alone and each stops running once it has caught one (--until-caught): the same verdict per test, without the
 		// whole file's tests on every flip (PR 52: part 0 spent 11 of its 11.5 minutes here). A2 is then sliced by test, as
 		// A1 is, since no slice maps a whole file.
-		const a2Pool = windowsPart ? [] : newOrChanged;
+		const a2Pool = windowsPart || a1Only ? [] : newOrChanged;
 		const untagged = a2Pool.filter((t) => !tagged(t));
-		if (untagged.length && !staticOnly) {
+		if (untagged.length && !staticOnly && !a1Only) {
 			kitTemp.sessionRoot();
 			say(`A2: ${untagged.length} untagged test(s) in ${[...new Set(untagged.map((x) => x.file))].join(', ')} measured against the flips of this change, ${budget === null ? 'no time budget' : `${Math.round(left() / 1000)} s of the budget left`}`);
 			// A loop's names are made at run time, so its whole file is mapped (KIT_ONLY reads <file>::* for that).
@@ -647,6 +726,7 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 				if (keptMap) fs.writeFileSync(mapPath, keptMap); else fs.rmSync(mapPath, { force: true });
 			}
 			const outOfTime = (m.error && m.error.code === 'ETIMEDOUT') || (mapped.error && mapped.error.code === 'ETIMEDOUT');
+			if (outOfTime) deadlineHit = true;
 			const flips = !outOfTime && fs.existsSync(flipsFile) ? JSON.parse(fs.readFileSync(flipsFile, 'utf8')).flips : null;
 			for (const t of untagged) {
 				if (outOfTime) note(t.key, 'A2', 'not measured: the time budget ran out');
@@ -692,12 +772,12 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 	// A6: each new or changed test names what it guards in a why line of the kit's shape; A2 names an unknown rule.
 	// A comment-only change is checked once, by the first slice.
 	const rules = loadRuleIndex(root);
-	for (const t of windowsPart ? [] : [...newOrChanged, ...(!slice || slice.i === 0 ? retagged : [])]) {
+	for (const t of windowsPart || a1Only ? [] : [...newOrChanged, ...(!slice || slice.i === 0 ? retagged : [])]) {
 		const fault = whyFault(t.body, rules);
 		if (fault) note(t.key, 'A6', fault);
 	}
 	// E-4: each id the build record says a test must cover is named by a test that runs. Checked once, by the first slice.
-	if (mustCoverIds.length && !windowsPart && (!slice || slice.i === 0)) {
+	if (mustCoverIds.length && !windowsPart && !a1Only && (!slice || slice.i === 0)) {
 		const names = executingNames(path.join(root, 'tests'));
 		// The id is a whole token: K48 is not covered by a test named K480 or xK48.
 		const named = (id) => new RegExp(`(^|[^A-Za-z0-9])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Za-z0-9]|$)`);
@@ -712,14 +792,38 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 	if (record && ledger.length) lines.push(`Fix ledger: ${record.length} fix(es)`, ...ledger);
 	// K24 (the owner, 2026-11-17): strict fails on a real finding; a test the time budget left unmeasured is named only.
 	const real = findings.filter((f) => !/the time budget ran out$/.test(f.text));
-	return { code: strict && real.length ? 1 : 0, text: lines.join('\n'), findings, staticOnly: Boolean(staticOnly), baseSha };
+	if (findings.length > real.length || left() <= 0) deadlineHit = true;
+	const mode = staticOnly ? 'static-only' : (a1Only ? 'a1-only' : 'full');
+	return {
+		code: strict && real.length ? 1 : 0,
+		text: lines.join('\n'),
+		findings,
+		staticOnly: Boolean(staticOnly),
+		a1Only: Boolean(a1Only),
+		mode,
+		staticChecked: !a1Only && !windowsPart,
+		a1Checked: !staticOnly,
+		plantedChecked: !staticOnly,
+		deadlineHit: Boolean(deadlineHit),
+		baseSha,
+	};
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+function isMainModule() {
+	if (!process.argv[1]) return false;
+	const self = fileURLToPath(import.meta.url);
+	try {
+		return fs.realpathSync(process.argv[1]) === fs.realpathSync(self);
+	} catch {
+		return path.resolve(process.argv[1]) === path.resolve(self);
+	}
+}
+
+if (isMainModule()) {
 	const args = process.argv.slice(2);
 	const asJson = args.includes('--json');
 	const base = args.find((a, k) => !a.startsWith('--') && !['--slice', '--budget', '--record'].includes(args[k - 1]));
-	if (!base) { process.stderr.write('usage: node scripts/test-check.mjs <base> [--strict] [--static-only] [--json]\n'); process.exitCode = 2; }
+	if (!base) { process.stderr.write('usage: node scripts/test-check.mjs <base> [--strict] [--static-only] [--a1-only] [--json]\n'); process.exitCode = 2; }
 	else {
 		const top = git(process.cwd(), 'rev-parse', '--show-toplevel').stdout.trim();
 		const at = args.indexOf('--slice');
@@ -747,16 +851,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
 		}
 		let r;
 		cliStaticOnly = args.includes('--static-only');
+		cliA1Only = args.includes('--a1-only');
 		try {
 			r = at >= 0 && !slice ? { code: 2, text: 'test check: --slice takes i/n, with i under n' }
 			: bt >= 0 && secs === null ? { code: 2, text: 'test check: --budget takes whole seconds' }
 				: bad ? { code: 2, text: bad }
 					: args.includes('--windows') && process.platform !== 'win32' ? { code: 2, text: 'test check: --windows measures what only Windows shows, so it runs on Windows' }
-							: check(path.resolve(top || '.'), base, { strict: args.includes('--strict'), slice, budget: secs === null ? null : secs * 1000, record, items, version, sweepCommit, windowsPart: args.includes('--windows'), mustCoverIds });
+							: check(path.resolve(top || '.'), base, { strict: args.includes('--strict'), slice, budget: secs === null ? null : secs * 1000, record, items, version, sweepCommit, windowsPart: args.includes('--windows'), mustCoverIds, staticOnly: cliStaticOnly, a1Only: cliA1Only });
 		} finally {
 			cliStaticOnly = false;
+			cliA1Only = false;
 		}
-		if (asJson) process.stdout.write(JSON.stringify({ ok: r.code === 0, code: r.code, staticOnly: Boolean(r.staticOnly), baseSha: r.baseSha || null, findings: r.findings || [], text: r.text }) + '\n');
+		if (asJson) process.stdout.write(JSON.stringify({ ok: r.code === 0, code: r.code, mode: r.mode || null, staticOnly: Boolean(r.staticOnly), a1Only: Boolean(r.a1Only), staticChecked: Boolean(r.staticChecked), a1Checked: Boolean(r.a1Checked), plantedChecked: Boolean(r.plantedChecked), deadlineHit: Boolean(r.deadlineHit), baseSha: r.baseSha || null, findings: r.findings || [], text: r.text }) + '\n');
 		else process.stdout.write(r.text + '\n');
 		process.exitCode = r.code;
 	}

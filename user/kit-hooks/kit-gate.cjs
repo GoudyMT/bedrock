@@ -309,6 +309,105 @@ function phaseCard(root, input) {
 	return directive ? `${base}\n${directive}` : base;
 }
 
+// #181 Memory Canary + #176 C2 Owner Intent fail-closed gate (U8 carry-over).
+// Always binds explicit non-wildcard requiredScope, derives repoRoot+commonDir+HEAD from git,
+// passes killOpts so leaked/invalid canaries trip L1 kill-switch, and rejects caller keyPath/now.
+function readOwnerMemoryGuardsConfig(spawn, repoRoot) {
+	for (const ref of ['origin/main', 'main', 'HEAD']) {
+		const rev = spawn.gitRead(repoRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { encoding: 'utf8' });
+		if (rev.status !== 0 || !rev.stdout.trim()) continue;
+		const shown = spawn.gitRead(repoRoot, ['show', `${rev.stdout.trim()}:kit.config.json`], { encoding: 'utf8' });
+		if (shown.status !== 0 || !shown.stdout) return { ok: true, requireCanary: false, requireIntent: false };
+		try {
+			const cfg = JSON.parse(shown.stdout);
+			const mg = cfg && typeof cfg === 'object' && cfg.memoryGuards && typeof cfg.memoryGuards === 'object' ? cfg.memoryGuards : null;
+			return {
+				ok: true,
+				requireCanary: Boolean(mg && mg.requireCanary === true),
+				requireIntent: Boolean(mg && mg.requireIntent === true),
+			};
+		} catch {
+			return { ok: false, code: 'CONFIG_FAULT', reason: `corrupt kit.config.json at ${ref}` };
+		}
+	}
+	return { ok: true, requireCanary: false, requireIntent: false };
+}
+
+function verifyGateMemoryGuards(cwd, opts = {}) {
+	if (!opts || typeof opts !== 'object') {
+		return { ok: false, allowed: false, code: 'INVALID_OPTIONS', reason: 'invalid guard options' };
+	}
+	if ((Object.prototype.hasOwnProperty.call(opts, 'keyPath') && opts.keyPath !== undefined)
+		|| (Object.prototype.hasOwnProperty.call(opts, 'now') && opts.now !== undefined)) {
+		return { ok: false, allowed: false, code: 'FORBIDDEN_CALLER_OVERRIDE', reason: 'caller-supplied keyPath or now is forbidden' };
+	}
+	const requiredScope = opts.requiredScope !== undefined && opts.requiredScope !== null
+		? String(opts.requiredScope)
+		: 'kit-gate:prompt';
+	if (!requiredScope.trim() || requiredScope !== requiredScope.trim() || requiredScope.includes('*')) {
+		return { ok: false, allowed: false, code: 'WILDCARD_SCOPE_REJECTED', reason: 'explicit non-wildcard requiredScope is required' };
+	}
+	const spawn = safeSpawn || require('./safe-spawn.cjs');
+	const topRes = spawn.gitRead(cwd, ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+	const repoRoot = topRes.status === 0 && topRes.stdout.trim() ? path.resolve(topRes.stdout.trim()) : null;
+	const commonDir = repoRoot ? commonDirFs(repoRoot) : commonDirFs(cwd);
+	if (!repoRoot || !commonDir) {
+		if (opts.requireCanary || opts.requireIntent) {
+			return { ok: false, allowed: false, code: 'MISSING_GIT_CONTEXT', reason: 'cannot derive repoRoot and commonDir from git' };
+		}
+		return { ok: true, allowed: true, skipped: true, code: null, reason: null };
+	}
+	const ownerCfg = readOwnerMemoryGuardsConfig(spawn, repoRoot);
+	if (!ownerCfg.ok) {
+		return { ok: false, allowed: false, code: ownerCfg.code, reason: ownerCfg.reason };
+	}
+	const scopeSlug = requiredScope.replace(/[^a-zA-Z0-9._-]+/g, '_');
+	const canaryPath = opts.canaryReceiptPath ? path.resolve(opts.canaryReceiptPath) : path.join(commonDir, 'kit-memory', 'canary-receipt.json');
+	const intentPath = opts.intentPath ? path.resolve(opts.intentPath) : path.join(commonDir, 'kit-memory', `owner-intent-${scopeSlug}.json`);
+	const hasCanary = Boolean(fs.lstatSync(canaryPath, { throwIfNoEntry: false }));
+	const hasIntent = Boolean(fs.lstatSync(intentPath, { throwIfNoEntry: false }));
+	const needCanary = Boolean(hasCanary || opts.requireCanary === true || ownerCfg.requireCanary);
+	const needIntent = Boolean(hasIntent || opts.requireIntent === true || ownerCfg.requireIntent);
+	if (!needCanary && !needIntent) {
+		return { ok: true, allowed: true, skipped: true, code: null, reason: null };
+	}
+	const claudeHome = opts.claudeHome || process.env.KIT_CLAUDE_HOME || path.dirname(__dirname);
+	const headRes = spawn.gitRead(repoRoot, ['rev-parse', '--verify', '--quiet', 'HEAD'], { encoding: 'utf8' });
+	const expectedHeadSha = headRes.status === 0 ? headRes.stdout.trim() : '';
+	let memoryLifecycle;
+	let memoryKill;
+	try {
+		memoryLifecycle = require('../kit-tools/memory-lifecycle.mjs');
+		memoryKill = require('../kit-tools/memory-kill.mjs');
+	} catch (err) {
+		logRow(commonDir, `memory guard module load failed: ${err && err.message}`);
+		return { ok: false, allowed: false, code: 'MEMORY_GUARD_UNAVAILABLE', reason: 'memory lifecycle or kill module unavailable' };
+	}
+	try {
+		memoryKill.isMemoryKilled({ repoRoot, claudeHome });
+	} catch (err) {
+		logRow(commonDir, `memory kill check fault: ${err && err.message}`);
+		return { ok: false, allowed: false, code: (err && err.code) || 'KILL_STATE_FAULT', reason: String((err && err.message) || err) };
+	}
+	const killOpts = { repoRoot, claudeHome };
+	const guard = memoryLifecycle.verifyLifecycleGuards({
+		repoRoot,
+		commonDir,
+		claudeHome,
+		expectedHeadSha,
+		requiredScope,
+		requireCanary: needCanary,
+		requireIntent: needIntent,
+		canaryReceiptPath: needCanary ? canaryPath : undefined,
+		intentPath: needIntent ? intentPath : undefined,
+		killOpts,
+	});
+	if (!guard.ok) {
+		logRow(commonDir, `memory guard denied: ${guard.code || guard.reason}`);
+	}
+	return guard;
+}
+
 function main() {
 	const input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
 	callCwd = input.cwd || callCwd;
@@ -349,6 +448,19 @@ function main() {
 	const root = top.status === 0 ? top.stdout.trim() : cwd;
 	const has = (f) => fs.existsSync(path.join(root, f));
 	if (has('.kit/kit-version.json') || has('.kit/no-kit') || (has('scripts/kit.mjs') && has('rules'))) {
+		const memGuard = verifyGateMemoryGuards(root, {
+			requiredScope: 'kit-gate:prompt',
+			claudeHome: gateHome,
+			requireCanary: Boolean(input && input.requireMemoryGuards === true),
+			requireIntent: Boolean(input && input.requireMemoryGuards === true),
+		});
+		if (!memGuard.ok) {
+			process.stdout.write(JSON.stringify({
+				decision: 'block',
+				reason: `kit-gate memory guard refused: ${memGuard.code || memGuard.reason || 'denied'}`,
+			}));
+			return;
+		}
 		const card = phaseCard(root, input);
 		if (card) process.stdout.write(`${card}\n`);
 		else {
@@ -373,14 +485,18 @@ function main() {
 	}));
 }
 
+module.exports = { verifyGateMemoryGuards };
+
 // A crash obeys the tier: small lets the prompt through (the row is logged); a tier that denies writes exit 2 and the reason.
-try {
-	safeSpawn = require('./safe-spawn.cjs');
-	main();
-} catch (error) {
-	const reason = failed(error);
-	if (reason) {
-		process.stderr.write(`${reason}\n`);
-		process.exitCode = 2;
+if (require.main === module) {
+	try {
+		safeSpawn = require('./safe-spawn.cjs');
+		main();
+	} catch (error) {
+		const reason = failed(error);
+		if (reason) {
+			process.stderr.write(`${reason}\n`);
+			process.exitCode = 2;
+		}
 	}
 }

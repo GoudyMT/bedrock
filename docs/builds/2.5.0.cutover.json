@@ -1,0 +1,21 @@
+{
+  "version": "2.5.0",
+  "defaultFlips": [
+    "Steady-state K198 recall gate staple flips to claude-haiku-5-5 + gemini-4-hydrogen (with NO Opus, NO Carbon, and NO Claude 5.6 in recall*)",
+    "CI PR-copy script trust boundary (#197) runs all PR ci-map-resolve.mjs calls from base copy, pins GIT_NO_REPLACE_OBJECTS=1 on git show, adds 4 gate scripts to RISKY and workflow-guard.yml, and trims recall.yml into a single arm matrix without Anthropic-only lock (#196 Inc 2)",
+    "Three recall shadow checks (#160) flip to active mode in user/kit-hooks/holds.json",
+    "Off-rail recovery rail (#169) flips from shadow to enforce post-soak in user/kit-tools/recovery-rail.mjs",
+    "Memory curator auto-write graduates via 10-run shadow-graduation.mjs receipt with >740-card shard routing, Haiku 5.5 dreaming REM, Owner Intent HMAC cards, and Memory Canary checks",
+    "CI secret-exfil shape guard (#138 C1) and merge-gate/test-run hardening (EVT-0404) enforce owner-only config rollback with rollbackLatchPath null and zero local env bypasses"
+  ],
+  "deprecatedFlags": [
+    "KIT_CI_SECURITY_SHAPE=0 local env bypass removed in favor of owner-only config rollback",
+    "Agent-writable sticky rollback latch removed in favor of rollbackLatchPath: null",
+    "Self-attested skill SOURCE.json metadata removed in favor of owner-rooted 64-hex SHA-256 locks"
+  ],
+  "requiredCmdUpdates": [
+    "Run install user from the tagged v2.5.0 release copy first, then install project in each project to pick up updated AGENTS.md, skill supply-chain guards, CI shape detector, and active recall holds",
+    "Run node scripts/verify.mjs --ci-parity --base-ref origin/main before pushing code or test changes to mint the signed M4b full test-check receipt"
+  ],
+  "noDefaultFlipReason": ""
+}

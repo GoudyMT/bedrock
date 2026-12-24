@@ -7,6 +7,8 @@ import { hasSymlinkAncestor, signMemoryRow, verifyMemoryRow } from './contracts.
 import { assertSafeRegularFile, MemorySecurityError, renameWithRetry, serializeCardRow, validateCardRow } from './memory-core.mjs';
 
 export const SHARD_MAX_BYTES = 262144; // 256 KB
+export const SHARD_CARD_CLIFF = 740; // #169/#176 card cliff threshold
+export const C1_ROUTER_TIE_BREAK = Object.freeze(['score:desc', 'priority:desc', 'specificity:desc', 'shardId:asc']);
 export const OVERFLOW_RATIO = 0.8;
 export const OVERFLOW_CLUSTER_MIN = 25;
 export const PART_MAX_BYTES = 209715; // <= 80% of 256 KB
@@ -43,6 +45,66 @@ function globToRegExp(glob) {
 // In-process memo of shard files already hashed against their signed blob SHA: path -> { size, mtimeMs, ino, sha }.
 const VERIFIED_SHARD_STATS = new Map();
 
+function validateShardsConfigDoc(parsed) {
+	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.shards) || parsed.shards.length === 0) {
+		throw new MemorySecurityError('shards.json missing non-empty shards array', 'INVALID_SHARDS_CONFIG');
+	}
+	if (parsed.router !== undefined) {
+		if (!parsed.router || typeof parsed.router !== 'object' || Array.isArray(parsed.router)) {
+			throw new MemorySecurityError('shards.json router must be an object', 'INVALID_ROUTER_CONFIG');
+		}
+		if (parsed.router.tieBreak !== undefined) {
+			const tb = parsed.router.tieBreak;
+			const ok = Array.isArray(tb)
+				&& tb.length === C1_ROUTER_TIE_BREAK.length
+				&& tb.every((item, idx) => item === C1_ROUTER_TIE_BREAK[idx]);
+			if (!ok) {
+				throw new MemorySecurityError('shards.json router.tieBreak does not match locked C1 order', 'INVALID_ROUTER_TIE_BREAK');
+			}
+		}
+	}
+	const seen = new Set();
+	for (const s of parsed.shards) {
+		if (!s || typeof s !== 'object' || Array.isArray(s)) {
+			throw new MemorySecurityError('shards.json contains non-object shard entry', 'INVALID_SHARDS_CONFIG');
+		}
+		if (typeof s.name !== 'string' || s.name.trim() === '' || !PRINTABLE_ASCII.test(s.name)) {
+			throw new MemorySecurityError('shards.json shard missing valid ASCII name', 'INVALID_SHARDS_CONFIG');
+		}
+		const sid = s.id !== undefined ? s.id : s.name;
+		if (typeof sid !== 'string' || sid.trim() === '' || !PRINTABLE_ASCII.test(sid)) {
+			throw new MemorySecurityError(`shards.json shard ${s.name} has invalid id`, 'INVALID_SHARDS_CONFIG');
+		}
+		if (seen.has(s.name) || seen.has(sid)) {
+			throw new MemorySecurityError(`duplicate shard in shards.json: ${s.name}`, 'DUPLICATE_SHARD_CONFIG');
+		}
+		seen.add(s.name);
+		seen.add(sid);
+		if (!Array.isArray(s.globs) || !s.globs.every((g) => typeof g === 'string' && g.trim() !== '' && PRINTABLE_ASCII.test(g))) {
+			throw new MemorySecurityError(`shards.json shard ${s.name} has invalid globs`, 'INVALID_SHARDS_CONFIG');
+		}
+		if (s.excludeGlobs !== undefined && (!Array.isArray(s.excludeGlobs) || !s.excludeGlobs.every((g) => typeof g === 'string' && PRINTABLE_ASCII.test(g)))) {
+			throw new MemorySecurityError(`shards.json shard ${s.name} has invalid excludeGlobs`, 'INVALID_SHARDS_CONFIG');
+		}
+		if (s.priority !== undefined && (typeof s.priority !== 'number' || !Number.isFinite(s.priority))) {
+			throw new MemorySecurityError(`shards.json shard ${s.name} has invalid priority`, 'INVALID_SHARDS_CONFIG');
+		}
+	}
+	const cardCliffThreshold = Number.isInteger(parsed.cardCliffThreshold) && parsed.cardCliffThreshold > 0
+		? parsed.cardCliffThreshold
+		: SHARD_CARD_CLIFF;
+	return {
+		ok: true,
+		version: parsed.version || 1,
+		cardCliffThreshold,
+		router: {
+			id: typeof parsed.router?.id === 'string' && parsed.router.id ? parsed.router.id : 'c1-deterministic-router',
+			tieBreak: [...C1_ROUTER_TIE_BREAK],
+		},
+		shards: parsed.shards,
+	};
+}
+
 export function loadShardsConfig(configPath) {
 	const abs = path.resolve(configPath);
 	const st = assertSafeRegularFile(abs, { maxBytes: 65536 });
@@ -57,10 +119,276 @@ export function loadShardsConfig(configPath) {
 	} catch {
 		throw new MemorySecurityError('corrupt shards.json', 'CORRUPT_SHARDS_CONFIG');
 	}
-	if (!parsed || !Array.isArray(parsed.shards)) {
-		throw new MemorySecurityError('shards.json missing shards array', 'INVALID_SHARDS_CONFIG');
+	return validateShardsConfigDoc(parsed);
+}
+
+function globSpecificity(glob) {
+	const g = String(glob || '').replace(/\\/g, '/').trim();
+	if (!g || g === '**' || g === '**/*') return 0;
+	const stripped = g.replace(/[*?]/g, '');
+	const segs = g.split('/').filter((seg) => seg && !/[*?]/.test(seg));
+	const isExact = !/[*?]/.test(g);
+	return (isExact ? 1000 : 0) + segs.length * 50 + stripped.length;
+}
+
+function sanitizeRoutePath(inputPath) {
+	const raw = String(inputPath || '');
+	const preStrip = raw.replace(INVISIBLE_RE, '');
+	const nfkc = preStrip.normalize('NFKC');
+	const unTrimmed = nfkc.replace(INVISIBLE_RE, '');
+	if (CONTROL_CHAR_RE.test(unTrimmed)) {
+		return { fenced: true, normalized: unTrimmed.replace(/[\x00-\x1f\x7f]/g, ''), reason: 'control_char_fenced' };
 	}
-	return { ok: true, version: parsed.version || 1, shards: parsed.shards };
+	const cleaned = unTrimmed.trim();
+	if (!cleaned || FENCED_PATH_RE.test(cleaned)) {
+		return { fenced: true, normalized: cleaned, reason: 'path_fenced' };
+	}
+	const slashRaw = cleaned.replace(/\\/g, '/').replace(/^\.\//, '');
+	if (slashRaw.startsWith('/') || /(?:^|\/)\.\.(?:\/|$)/.test(slashRaw)) {
+		return { fenced: true, normalized: slashRaw, reason: 'traversal_fenced' };
+	}
+	const slashNorm = path.posix.normalize(slashRaw).replace(/^\.\//, '');
+	if (!slashNorm || slashNorm === '.' || slashNorm.startsWith('/') || slashNorm.startsWith('..')) {
+		return { fenced: true, normalized: slashNorm, reason: 'traversal_fenced' };
+	}
+	return { fenced: false, normalized: slashNorm, reason: null };
+}
+
+function compareC1Routes(a, b) {
+	if (b.score !== a.score) return b.score - a.score;
+	if (b.priority !== a.priority) return b.priority - a.priority;
+	if (b.specificity !== a.specificity) return b.specificity - a.specificity;
+	return a.shardId < b.shardId ? -1 : (a.shardId > b.shardId ? 1 : 0);
+}
+
+/**
+ * #176 C1 deterministic shard router.
+ * Locked tie-break: score desc -> priority desc -> specificity desc -> shardId lex asc.
+ * Fails closed (exitCode=2) on corrupt shards.json or invalid config.
+ */
+export function routeShardsC1(input, shardsConfigOrPath, { cardCount = 0, limit = null } = {}) {
+	const cfg = typeof shardsConfigOrPath === 'string'
+		? loadShardsConfig(shardsConfigOrPath)
+		: validateShardsConfigDoc(shardsConfigOrPath);
+
+	const sharded = Number(cardCount) > cfg.cardCliffThreshold;
+
+	if (input && typeof input === 'object' && !Array.isArray(input) && Array.isArray(input.candidates)) {
+		const normalized = input.candidates
+			.filter((c) => c && typeof c === 'object' && typeof (c.shardId || c.id || c.name) === 'string')
+			.map((c) => ({
+				shardId: String(c.shardId || c.id || c.name),
+				score: Number.isFinite(c.score) ? c.score : 0,
+				priority: Number.isFinite(c.priority) ? c.priority : 0,
+				specificity: Number.isFinite(c.specificity) ? c.specificity : 0,
+			}));
+		normalized.sort(compareC1Routes);
+		const routes = Number.isInteger(limit) && limit > 0 ? normalized.slice(0, limit) : normalized;
+		return {
+			ok: routes.length > 0,
+			fenced: false,
+			shard: routes.length > 0 ? routes[0].shardId : null,
+			routes,
+			tieBreak: [...C1_ROUTER_TIE_BREAK],
+			sharded,
+			cardCount,
+			reason: routes.length > 0 ? null : 'no_matching_shards',
+		};
+	}
+
+	const rawPaths = typeof input === 'string'
+		? [input]
+		: (input && typeof input === 'object'
+			? [
+				...(typeof input.path === 'string' ? [input.path] : []),
+				...(Array.isArray(input.files) ? input.files : []),
+			]
+			: []);
+
+	if (rawPaths.length === 0) {
+		return {
+			ok: false,
+			fenced: true,
+			shard: null,
+			routes: [],
+			tieBreak: [...C1_ROUTER_TIE_BREAK],
+			sharded,
+			cardCount,
+			reason: 'empty_route_input',
+		};
+	}
+
+	const cleanPaths = [];
+	for (const p of rawPaths) {
+		const checked = sanitizeRoutePath(p);
+		if (checked.fenced) {
+			return {
+				ok: false,
+				fenced: true,
+				shard: null,
+				routes: [],
+				tieBreak: [...C1_ROUTER_TIE_BREAK],
+				sharded,
+				cardCount,
+				reason: checked.reason,
+			};
+		}
+		cleanPaths.push(checked.normalized);
+	}
+
+	const scored = [];
+	for (const s of cfg.shards) {
+		const shardId = String(s.id || s.name);
+		const priority = Number.isFinite(s.priority) ? s.priority : 0;
+		const globs = Array.isArray(s.globs) ? s.globs : [];
+		const excludeGlobs = Array.isArray(s.excludeGlobs) ? s.excludeGlobs : [];
+		let bestScore = 0;
+		let bestSpec = -1;
+		let matched = false;
+		for (const normPath of cleanPaths) {
+			const isProjectAdapter = normPath.toLowerCase() === 'standards/project-adapter.md';
+			if (s.name === 'kit' && isProjectAdapter) continue;
+			if (excludeGlobs.some((g) => globToRegExp(g).test(normPath))) continue;
+			for (const g of globs) {
+				if (!globToRegExp(g).test(normPath)) continue;
+				matched = true;
+				const spec = globSpecificity(g);
+				const gScore = spec === 0 ? 1 : (spec >= 1000 ? 50 : 10 + Math.min(35, Math.floor(spec / 10)));
+				if (gScore > bestScore || (gScore === bestScore && spec > bestSpec)) {
+					bestScore = gScore;
+					bestSpec = spec;
+				}
+			}
+		}
+		if (matched) {
+			scored.push({ shardId, score: bestScore, priority, specificity: Math.max(0, bestSpec) });
+		}
+	}
+
+	scored.sort(compareC1Routes);
+	const routes = Number.isInteger(limit) && limit > 0 ? scored.slice(0, limit) : scored;
+	return {
+		ok: true,
+		fenced: false,
+		shard: routes.length > 0 ? routes[0].shardId : 'project',
+		routes,
+		tieBreak: [...C1_ROUTER_TIE_BREAK],
+		sharded,
+		cardCount,
+		reason: null,
+	};
+}
+
+/**
+ * Deterministically partition a card set (including >740 cards) across shards so every output shard
+ * stays <= SHARD_MAX_BYTES (256 KB) and <= SHARD_CARD_CLIFF (740) regardless of input card order.
+ */
+export function routeCardsOverCliff(cards, shardsConfigOrPath, {
+	maxShardBytes = SHARD_MAX_BYTES,
+	maxCardsPerShard = SHARD_CARD_CLIFF,
+} = {}) {
+	const cfg = typeof shardsConfigOrPath === 'string'
+		? loadShardsConfig(shardsConfigOrPath)
+		: validateShardsConfigDoc(shardsConfigOrPath);
+	if (!Array.isArray(cards)) {
+		throw new MemorySecurityError('cards must be an array for sharded routing', 'INVALID_CARDS_ARRAY');
+	}
+
+	const sortedCards = [...cards].sort((a, b) => {
+		const idA = String(a?.id ?? '');
+		const idB = String(b?.id ?? '');
+		return idA < idB ? -1 : (idA > idB ? 1 : 0);
+	});
+
+	const initialBuckets = new Map();
+	for (const card of sortedCards) {
+		const files = Array.isArray(card?.files) ? card.files.filter((f) => typeof f === 'string' && f.trim() !== '') : [];
+		let target = 'project';
+		if (files.length > 0) {
+			const routed = routeShardsC1({ files }, cfg, { cardCount: sortedCards.length });
+			if (routed.ok && routed.shard) target = routed.shard;
+		}
+		if (!initialBuckets.has(target)) initialBuckets.set(target, []);
+		initialBuckets.get(target).push(card);
+	}
+
+	const rowBytesOf = (c) => Buffer.byteLength(JSON.stringify(c), 'utf8') + 1;
+	const overflowThreshold = Math.floor(maxShardBytes * OVERFLOW_RATIO);
+	const byteCap = Math.min(maxShardBytes, PART_MAX_BYTES);
+	const outEntries = [];
+
+	const emitBoundedParts = (baseName, list, splitFrom) => {
+		const total = list.reduce((sum, c) => sum + rowBytesOf(c), 0);
+		if (total <= byteCap && list.length <= maxCardsPerShard) {
+			outEntries.push([baseName, { cards: list, bytes: total, splitFrom }]);
+			return;
+		}
+		let partIndex = 1;
+		let curCards = [];
+		let curBytes = 0;
+		for (const c of list) {
+			const rb = rowBytesOf(c);
+			if (curCards.length > 0 && (curBytes + rb > byteCap || curCards.length >= maxCardsPerShard)) {
+				outEntries.push([`${baseName}_part-${partIndex}`, { cards: curCards, bytes: curBytes, splitFrom: baseName }]);
+				partIndex += 1;
+				curCards = [];
+				curBytes = 0;
+			}
+			curCards.push(c);
+			curBytes += rb;
+		}
+		if (curCards.length > 0) {
+			outEntries.push([`${baseName}_part-${partIndex}`, { cards: curCards, bytes: curBytes, splitFrom: baseName }]);
+		}
+	};
+
+	for (const shardName of [...initialBuckets.keys()].sort()) {
+		let remaining = initialBuckets.get(shardName);
+		const totalBytes = remaining.reduce((sum, c) => sum + rowBytesOf(c), 0);
+		if (totalBytes < overflowThreshold && remaining.length <= maxCardsPerShard) {
+			outEntries.push([shardName, { cards: remaining, bytes: totalBytes, splitFrom: null }]);
+			continue;
+		}
+
+		// Extract qualifying 2-segment folder clusters deterministically first while still overflowing.
+		const usedNames = new Set();
+		while (remaining.length > 0) {
+			const remBytes = remaining.reduce((sum, c) => sum + rowBytesOf(c), 0);
+			const plan = planShardSplit(shardName, remaining, { currentBytes: Math.max(remBytes, Math.floor(SHARD_MAX_BYTES * OVERFLOW_RATIO)) });
+			if (!plan.shouldSplit || !plan.targetShard || !plan.clusterPrefix || usedNames.has(plan.targetShard)) {
+				break;
+			}
+			const matched = [];
+			const rest = [];
+			for (const c of remaining) {
+				const f = Array.isArray(c.files) && c.files[0] ? String(c.files[0]).replace(/\\/g, '/') : '';
+				const segs = f.split('/').filter(Boolean);
+				const pref = segs.length >= 2 ? `${segs[0]}/${segs[1]}` : '';
+				if (pref === plan.clusterPrefix) matched.push(c);
+				else rest.push(c);
+			}
+			if (matched.length < OVERFLOW_CLUSTER_MIN || rest.length === 0) break;
+			usedNames.add(plan.targetShard);
+			emitBoundedParts(plan.targetShard, matched, shardName);
+			remaining = rest;
+		}
+		if (remaining.length > 0) {
+			emitBoundedParts(shardName, remaining, usedNames.size > 0 ? shardName : null);
+		}
+	}
+
+	outEntries.sort((a, b) => (a[0] < b[0] ? -1 : (a[0] > b[0] ? 1 : 0)));
+	const shards = {};
+	for (const [k, v] of outEntries) shards[k] = v;
+
+	return {
+		ok: true,
+		totalCards: sortedCards.length,
+		overCliff: sortedCards.length > cfg.cardCliffThreshold,
+		shardCount: outEntries.length,
+		shards,
+		tieBreak: [...C1_ROUTER_TIE_BREAK],
+	};
 }
 
 export function inShard(relPath, shard) {

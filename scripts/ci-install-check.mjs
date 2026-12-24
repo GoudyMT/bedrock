@@ -188,7 +188,7 @@ function main(argv) {
 	// Install parity (v2.0.0): the owner-tap tool lands in the Claude folder; the retired shell start script does not.
 	say(fs.existsSync(path.join(home, 'kit-tools', 'kit-approve.cjs')), 'install user landed kit-tools/kit-approve.cjs');
 	// The guard files a hook or a git hook loads by path: missing, each fails closed or goes silent at run time.
-	for (const rel of ['kit-tools/lock-core.cjs', 'kit-tools/spof20-core.cjs', 'kit-hooks/judgment-guard.cjs', 'kit-hooks/agent-model.cjs', 'kit-hooks/edit-fence.cjs', 'kit-hooks/test-scope.cjs', 'kit-hooks/shell-lint.cjs', 'kit-tools/judgment-guard.mjs', 'kit-tools/event-log.mjs', 'kit-tools/owner-yes.cjs', 'kit-tools/board.mjs', 'kit-tools/memory-core.mjs', 'kit-tools/memory-kill.mjs', 'kit-tools/recovery-rail.mjs']) {
+	for (const rel of ['kit-tools/lock-core.cjs', 'kit-tools/spof20-core.cjs', 'kit-hooks/judgment-guard.cjs', 'kit-hooks/agent-model.cjs', 'kit-hooks/edit-fence.cjs', 'kit-hooks/test-scope.cjs', 'kit-hooks/shell-lint.cjs', 'kit-hooks/kit-gate.cjs', 'kit-tools/judgment-guard.mjs', 'kit-tools/event-log.mjs', 'kit-tools/owner-yes.cjs', 'kit-tools/board.mjs', 'kit-tools/memory-core.mjs', 'kit-tools/memory-kill.mjs', 'kit-tools/recovery-rail.mjs', 'kit-tools/skill-scan-core.mjs', 'kit-tools/ci-fix-gates.mjs', 'kit-tools/shadow-graduation.mjs', 'kit-tools/memory-shards.mjs', 'kit-tools/memory-curator.mjs', 'kit-tools/memory-dream.mjs', 'kit-tools/memory-bridge.mjs', 'kit-tools/memory-intent.mjs', 'kit-tools/memory-canary.mjs', 'kit-tools/memory-lifecycle.mjs']) {
 		say(fs.existsSync(path.join(home, ...rel.split('/'))), `install user landed ${rel}`);
 	}
 	// Project guard parity across edits.
@@ -280,6 +280,7 @@ function main(argv) {
 		git(proj, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
 		say(call('Bash', 'node --test', { clearCi: true }).held, 'test-scope holds wide node --test through launcher');
 		git(proj, 'update-ref', '-d', 'refs/remotes/origin/main');
+		say(call('Agent', '', { toolInput: { subagent_type: 'general-purpose', model: 'claude-opus-5-6', prompt: 'check' } }).held, 'agent-model holds banned claude-opus-5-6 spawn through launcher');
 		// The push proof's safe commands are safe for the push guard; another guard may hold one by its own rule. Each
 		// such hold is named here with its reason, and printed, never dropped.
 		const denyReasonOf = (out) => {
@@ -308,7 +309,6 @@ function main(argv) {
 			[/(?:kit-memory(?:[\\/]|$)|lead-keys\.json|rail-kill|kit-recovery-receipt\.json)/, /Blocked: .*kit telemetry\/memory file/, 'edit-fence holds direct writes to kit-memory, lead-keys, rail-kill, and recovery receipts (by design)'],
 			// shell-lint: only excuse when every ' | '-merged deny reason comes from shell-lint (never mask a Tier-0 denial).
 			[/./, /^Blocked \(shell-lint\):(?:(?! \| (?!Blocked \(shell-lint\):))[\s\S])*$/, 'shell-lint holds malformed shell syntax or missing relative node script paths (by design)'],
-			// agent-model: spawn-model/effort-policy guard parity across v2.3.2 edits (never holds shell PASS commands).
 		];
 		const stopped = [];
 		for (const command of PASS) {

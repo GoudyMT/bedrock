@@ -29,7 +29,7 @@ const TEST_FILE = /(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.[cm]?[jt]sx?$|
 // fixture under tests/ is no test, so the folder alternative never reads every file there.
 const FOLDER_TEST = new RegExp(`(^|/)(tests?|__tests__|spec)/.*(\\.(test|spec)\\.[^/]*|\\.[cm]?[jt]sx?)$|\\.(test|spec)\\.[cm]?[jt]sx?$|(^|/)test_[^/]*\\.py$|_test\\.(py|go)$|([-_]test|(^|/)test|(^|/)test-[^/]*)\\.[cm]?[jt]s$`, 'i');
 // Options whose value is the next word, so it is never read as a file.
-const VALUED = /^(--test-name-pattern|--test-skip-pattern|--test-reporter|--test-reporter-destination|--test-concurrency|--test-timeout|--import|--require|-r|--shards|--slice|--always|-k|-m|-p|--config|-c|--project|--testNamePattern|-t|--reporter|--rootdir|-n|--tb|--maxfail|--cov|--cov-report|--maxWorkers|-w|-run|-count|-timeout|--durations|--deselect|--ignore|--grep|-g|--timeout|--env|--environment|--testTimeout|--test-coverage-include|--test-coverage-exclude|--watch-path)$/;
+const VALUED = /^(--test-name-pattern|--test-skip-pattern|--test-reporter|--test-reporter-destination|--test-concurrency|--test-timeout|--import|--require|-r|--shards|--slice|--always|--repo|-k|-m|-p|--config|-c|--project|--testNamePattern|-t|--reporter|--rootdir|-n|--tb|--maxfail|--cov|--cov-report|--maxWorkers|-w|-run|-count|-timeout|--durations|--deselect|--ignore|--grep|-g|--timeout|--env|--environment|--testTimeout|--test-coverage-include|--test-coverage-exclude|--watch-path)$/;
 // Options of a package manager or npx whose value is the next word (a folder, a package).
 const PM_VALUED = /^(--prefix|-C|--dir|--cwd|--filter|-F|--workspace|-w|--package|-p)$/;
 const TIMEOUT_VALUED = /^(-k|--kill-after|-s|--signal)$/;
@@ -526,8 +526,10 @@ function measureFault(rest) {
  * the list of test paths it names (empty: the whole suite), or { what, never } for a run that is always asked.
  */
 const PS_INVOKE_MEMBER = /^(?:\w*invoke\w*|start|eval|exec\w*|run\w*|call|createscriptblock|invokescript|getsteppablepipeline|addscript|addcommand|newscriptblock)$/i;
-const PS_PURE_VALUE_EXPR = /^\$[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[(?:\d+|'[^'\r\n]*')\])*$/;
-const RUNNER_SHELL = /^(?:node|npm|pnpm|yarn|bun|npx|pnpx|bunx|pwsh|powershell|cmd|bash|sh|zsh|dash|ksh|vitest|jest|mocha|pytest|python|python3|py|cargo|go|deno|tsx|dotnet)$/i;
+const PS_PURE_VALUE_EXPR = /^\$(?:env:)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[(?:\d+|'[^'\r\n]*'|"[^"$`\r\n]*")\])*$/i;
+const PS_EXPR_OP = /^(?:-[ci]?(?:eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|contains|notcontains|in|notin|replace|split)|-(?:and|or|xor|join|is|isnot|as|f)|\+)$/i;
+const WSL_VALUED = /^(-d|--distribution|-u|--user|--cd|--shell-type)$/i;
+const RUNNER_SHELL = /^(?:node|npm|pnpm|yarn|bun|npx|pnpx|bunx|pwsh|powershell|cmd|bash|sh|zsh|dash|ksh|wsl|vitest|jest|mocha|pytest|python|python3|py|cargo|go|deno|tsx|dotnet)$/i;
 const BRACE_ARG = /^(?:--test|-e|--eval|-p|--print|--run|test)$/;
 const BRACE_CAP = 32;
 const PS_SPLAT = /^@[A-Za-z_]\w*$/;
@@ -597,6 +599,16 @@ function testRun(words, vars = null, opts = null, depth = 0) {
 			const inner = testRun(w, vars, null, depth);
 			return inner ? { what: `xargs ${inner.what}`, never: true } : null;
 		}
+		if (p0 === 'wsl') {
+			w.shift();
+			while (w.length && w[0].startsWith('-')) {
+				if (w[0] === '--' || w[0] === '-e' || w[0] === '--exec') { w.shift(); break; }
+				w.splice(0, WSL_VALUED.test(w[0]) ? 2 : 1);
+			}
+			if (!w.length) return null;
+			const inner = testRun(w, vars, null, depth + 1);
+			return inner ? { what: `wsl ${inner.what}`, never: true } : null;
+		}
 		if (!/^(env|npx|pnpx|bunx|exec|time|nice|command|nohup)$/.test(p0)) break;
 		w.shift();
 		while (w.length && (w[0].startsWith('-') || /^[A-Za-z_]\w*=/.test(w[0]))) w.splice(0, PM_VALUED.test(w[0]) ? 2 : 1);
@@ -647,6 +659,7 @@ function testRun(words, vars = null, opts = null, depth = 0) {
 			return { what: `${w[0]}(...) (method invocation)`, never: true };
 		}
 		const varNames = extractVarNames(w[0]);
+		const bashTouched = Boolean(vars && ((vars.opaqueWrite) || varNames.some((n) => (vars.bashWritten && vars.bashWritten.has(n)) || (vars.bashTainted && vars.bashTainted.has(n)))));
 		const isPsPureValue = (
 			!calledViaOp &&
 			!execCtx &&
@@ -658,6 +671,20 @@ function testRun(words, vars = null, opts = null, depth = 0) {
 			varNames.length > 0 &&
 			varNames.every((n) => vars.psOnly.has(n))
 		);
+		// Intake #105: a PowerShell comparison/match/logical expression ($x -eq 'a', $_.Name -like 'tests/*.test.mjs')
+		// is never a command invocation when not preceded by &/. and not a Bash-written/tainted variable.
+		const isPsPureExpr = (
+			!calledViaOp &&
+			!execCtx &&
+			!nextIsParen &&
+			!memberAfterParen &&
+			!bashTouched &&
+			w.length >= 2 &&
+			PS_PURE_VALUE_EXPR.test(w[0]) &&
+			PS_EXPR_OP.test(w[1]) &&
+			(!hasTaintedVar(w[0], vars) || Boolean(vars && vars.psOnly && varNames.length > 0 && varNames.every((n) => vars.psOnly.has(n))))
+		);
+		if (isPsPureExpr) return null;
 		if (hasTaintedVar(w[0], vars)) {
 			if (isPsPureValue) return null;
 			return { what: `${w[0]} (tainted variable program)`, never: true };
@@ -784,10 +811,18 @@ function testRun(words, vars = null, opts = null, depth = 0) {
 				return { what: 'node -e with tainted shell variable', never: true };
 			}
 			const folded = normalizeInlineJs(inlineCode, vars);
-			return (INLINE_RUNNER.test(inlineCode) || INLINE_RUNNER.test(folded)) ? { what: 'node -e spawning a test runner', never: true } : null;
+			if (INLINE_RUNNER.test(inlineCode) || INLINE_RUNNER.test(folded)) {
+				return { what: 'node -e spawning a test runner', never: true };
+			}
+			const spawnsProc = /\bchild_process\b|\b(?:exec|spawn|fork)(?:File)?(?:Sync)?\s*\(/.test(folded);
+			if (spawnsProc && /\bprocess\.argv\b/.test(folded)) {
+				return { what: 'node -e spawning a process from process.argv', never: true };
+			}
+			return null;
 		}
 		const nodeOpts = scriptAt >= 0 ? args.slice(0, scriptAt) : args;
-		if (nodeOpts.some((a, k) => !(k > 0 && /^--test-(?:name|skip)-pattern$/.test(nodeOpts[k - 1])) && /[$`%!]/.test(a)) || (scriptAt >= 0 && /[$`%!]/.test(args[scriptAt]))) {
+		const isTestPatternArg = (a, k) => /^--test-(?:name|skip)-pattern=/.test(a) || (k > 0 && /^--test-(?:name|skip)-pattern$/.test(nodeOpts[k - 1]));
+		if (nodeOpts.some((a, k) => !isTestPatternArg(a, k) && /[$`%!]/.test(a)) || (scriptAt >= 0 && /[$`%!]/.test(args[scriptAt]))) {
 			return { what: 'node with unresolved variable', never: true };
 		}
 		const script = scriptAt >= 0 ? args[scriptAt] : null;

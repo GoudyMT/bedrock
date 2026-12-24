@@ -798,6 +798,48 @@ export function validateRedLogRow(row) {
 	return result(errors);
 }
 
+// Intake #141: additive trajectory evaluation row contract (pure ASCII, <= 512 B).
+export const TRAJECTORY_EVAL_MAX_BYTES = 512;
+export const TRAJECTORY_OUTCOMES = Object.freeze(['pass', 'fail', 'retry', 'abort', 'escalate']);
+const TRAJECTORY_ALLOWED_KEYS = new Set(['at', 'runId', 'outcome', 'score', 'retries', 'rework', 'gateId', 'msg']);
+
+/**
+ * One row of kit-trajectory.jsonl: ISO time, non-empty runId, closed outcome, optional score in [0,1],
+ * optional non-negative integer retries/rework, optional gateId/msg, newline-free printable ASCII <= 512 bytes.
+ */
+export function validateTrajectoryRow(row) {
+	if (!isObject(row)) return result(['the trajectory row is not an object']);
+	const errors = [];
+	for (const k of Object.keys(row)) {
+		if (!TRAJECTORY_ALLOWED_KEYS.has(k)) errors.push(`key ${k} is not a trajectory field`);
+	}
+	if (!isoOk(row.at)) errors.push('at is not an ISO time');
+	if (typeof row.runId !== 'string' || row.runId.trim() === '') errors.push('runId is not a non-empty string');
+	if (!TRAJECTORY_OUTCOMES.includes(row.outcome)) errors.push(`outcome ${JSON.stringify(row.outcome)} is not a valid trajectory outcome`);
+	if (row.score !== undefined && !(typeof row.score === 'number' && Number.isFinite(row.score) && row.score >= 0 && row.score <= 1)) {
+		errors.push('score is not a number in [0, 1]');
+	}
+	if (row.retries !== undefined && !(Number.isInteger(row.retries) && row.retries >= 0)) {
+		errors.push('retries is not a non-negative integer');
+	}
+	if (row.rework !== undefined && !(Number.isInteger(row.rework) && row.rework >= 0)) {
+		errors.push('rework is not a non-negative integer');
+	}
+	if (row.gateId !== undefined && (typeof row.gateId !== 'string' || row.gateId.trim() === '')) {
+		errors.push('gateId is not a non-empty string');
+	}
+	if (row.msg !== undefined && (typeof row.msg !== 'string' || row.msg.length > MSG_MAX)) {
+		errors.push(`msg is longer than ${MSG_MAX} characters`);
+	}
+	if (hasLineBreak(row)) errors.push('a field holds a newline');
+	const line = JSON.stringify(row);
+	if (!PRINTABLE.test(line)) errors.push('the trajectory row holds non-ASCII text');
+	if (Buffer.byteLength(line, 'utf8') > TRAJECTORY_EVAL_MAX_BYTES) {
+		errors.push(`the trajectory row is over ${TRAJECTORY_EVAL_MAX_BYTES} bytes`);
+	}
+	return result(errors);
+}
+
 /**
  * The record of one seat. seatHash is one-way and covers the seat alone (provider, model, effort), so the same seat keeps
  * its hash across commits and times, and a report may carry the hash without naming the model.

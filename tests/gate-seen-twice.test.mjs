@@ -110,10 +110,10 @@ test('score holds back the gate lines until a lower question is asked again, the
   const sonnet = modelled('sonnet', () => 'claude-sonnet-5-5');
   assert.equal(sonnet.status, 0, sonnet.stdout + sonnet.stderr);
   assert.match(sonnet.stdout, /^model: claude-sonnet-5-5\n[\s\S]*^gate: /m);
-  const mixed = modelled('mixed', (i) => (i ? 'claude-sonnet-5-5' : 'claude-opus-5-5'));
+  const mixed = modelled('mixed', (i) => (i ? 'claude-sonnet-5-5' : 'claude-haiku-5-5'));
   assert.notEqual(mixed.status, 0);
   assert.match(mixed.stdout + mixed.stderr, /more than one model/);
-  const pinned = modelled('pinned', () => 'claude-opus-5-5');
+  const pinned = modelled('pinned', () => 'claude-haiku-5-5');
   assert.equal(pinned.status, 0, pinned.stdout + pinned.stderr);
   assert.doesNotMatch(pinned.stdout, /^model:/m, 'the pin prints as before');
   // The header's model is sealed by the blind step and stays out of what the scorer reads.

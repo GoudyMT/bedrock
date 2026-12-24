@@ -482,7 +482,7 @@ const RUNTIME_SCRIPTS = ['scripts/coherence-audit.mjs'];
 const RUNTIME_DATA = ['VERSION', 'kit.config.json', 'CHANGELOG.md', 'rules/cues.json'];
 const RUNTIME_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), RUNTIME_DIR);
 const resolveKit = (kit) => (kit && fs.existsSync(path.join(kit, 'VERSION')) ? kit : (fs.existsSync(path.join(RUNTIME_ROOT, 'VERSION')) ? RUNTIME_ROOT : kit));
-const RELATIVE_IMPORT = /(\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^import\s+)(['"])(\.{1,2}\/[^'"\n]+)\2/gm;
+const RELATIVE_IMPORT = /(\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bcreateRequire\s*\([^)]*\)\s*\(\s*|^import\s+)(['"])(\.{1,2}\/[^'"\n]+)\2/gm;
 
 function runtimeEntries(kit, home) {
   if (!RUNTIME_TOPS.every((rel) => fs.existsSync(path.join(kit, rel)))) return [];
@@ -2084,33 +2084,66 @@ export function vendorRoot(kit, config) {
  * Returns:
  *     { plugins, skillGroups }, each keyed by name
  */
-// The build 18 sweep: one hash over a backup folder's files (names and bytes, links refused), kept in the index, so
-// restore copies only what the kit last indexed and a folder planted or changed beside it is refused.
-function treeHash(dir) {
+// R3: full 64-hex SHA-256 over a backup folder's files, rejecting symlinks and symlink escapes.
+export function treeHash(dir) {
+  const root = path.resolve(dir);
+  const rootStat = fs.lstatSync(root);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) throw new Error(`symlink rejected in treeHash: ${toPosix(root)}`);
+  const rootReal = fs.realpathSync(root);
+  const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const rootPrefix = fold(rootReal) + path.sep;
   const h = crypto.createHash('sha256');
   const walkIn = (d, rel) => {
     for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
       const p = path.join(d, e.name);
       const r = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isSymbolicLink()) { h.update(`link\0${r}\0${fs.readlinkSync(p)}\0`); continue; }
-      if (e.isDirectory()) walkIn(p, r);
+      const st = fs.lstatSync(p);
+      if (e.isSymbolicLink() || st.isSymbolicLink()) throw new Error(`symlink rejected in treeHash: ${r}`);
+      const resolved = fs.realpathSync(p);
+      if (fold(resolved) !== fold(rootReal) && !fold(resolved).startsWith(rootPrefix)) throw new Error(`symlink escape rejected in treeHash: ${r}`);
+      if (st.isDirectory()) walkIn(p, r);
       else { h.update(`file\0${r}\0`); h.update(fs.readFileSync(p)); h.update('\0'); }
     }
   };
-  walkIn(dir, '');
-  return h.digest('hex').slice(0, 32);
+  walkIn(root, '');
+  return h.digest('hex');
 }
 
-export function vendorIndex(vendor) {
-  const read = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return {}; } };
+export function vendorIndex(vendor, meta = {}) {
   const skillsIn = (d) => { const names = []; const look = (x) => { let es = []; try { es = fs.readdirSync(x, { withFileTypes: true }); } catch { return; } for (const e of es) { if (!e.isDirectory()) continue; if (fs.existsSync(path.join(x, e.name, 'SKILL.md'))) names.push(e.name); look(path.join(x, e.name)); } }; look(d); return names.sort(); };
-  const entry = (dir, extra) => { const src = read(path.join(dir, 'SOURCE.json')); return { version: src.version || null, author: src.author || 'unknown', license: src.license || 'unknown', repository: src.repository || 'unknown', licenseFile: fs.existsSync(path.join(dir, 'LICENSE')), ...(src.licenseNote ? { licenseNote: src.licenseNote } : {}), ...extra, hash: treeHash(dir) }; };
+  // R3: drop self-attested SOURCE.json; provenance comes only from owner-supplied metadata.
+  const entry = (dir, src = {}, extra = {}) => ({
+    version: src.version || null,
+    ...(src.commit ? { commit: src.commit } : {}),
+    author: src.author || 'unknown',
+    license: src.license || 'unknown',
+    repository: src.repository || 'unknown',
+    licenseFile: fs.existsSync(path.join(dir, 'LICENSE')),
+    ...(src.licenseNote ? { licenseNote: src.licenseNote } : {}),
+    ...extra,
+    hash: treeHash(dir),
+  });
   const list = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort(); } catch { return []; } };
-  const plugins = Object.fromEntries(list(path.join(vendor, 'plugins')).map((n) => { const dir = path.join(vendor, 'plugins', n); return [n, entry(dir, { skills: skillsIn(path.join(dir, 'skills')), rootSkill: fs.existsSync(path.join(dir, 'SKILL.md')) })]; }));
-  const skillGroups = Object.fromEntries(list(path.join(vendor, 'skills')).map((n) => { const dir = path.join(vendor, 'skills', n); return [n, entry(dir, { skills: skillsIn(dir) })]; }));
-  return { plugins, skillGroups };
+  const pluginMeta = (meta && meta.plugins) || {};
+  const groupMeta = (meta && meta.skillGroups) || {};
+  const plugins = Object.fromEntries(list(path.join(vendor, 'plugins')).map((n) => { const dir = path.join(vendor, 'plugins', n); return [n, entry(dir, pluginMeta[n] || {}, { skills: skillsIn(path.join(dir, 'skills')), rootSkill: fs.existsSync(path.join(dir, 'SKILL.md')) })]; }));
+  const skillGroups = Object.fromEntries(list(path.join(vendor, 'skills')).map((n) => { const dir = path.join(vendor, 'skills', n); return [n, entry(dir, groupMeta[n] || {}, { skills: skillsIn(dir) })]; }));
+  return {
+    schemaVersion: 2,
+    hashAlgorithm: 'sha256',
+    soakGate: 'shadow-intake-183-skill-supply-chain',
+    rollbackLatchPath: null,
+    plugins,
+    skillGroups,
+  };
 }
-const writeVendorIndex = (kit, vendor) => fs.writeFileSync(path.join(kit, 'vendor-index.json'), JSON.stringify(vendorIndex(vendor), null, 1) + '\n');
+const writeVendorIndex = (kit, vendor, meta = null) => {
+  let ownerMeta = meta;
+  if (!ownerMeta) {
+    try { ownerMeta = JSON.parse(fs.readFileSync(path.join(kit, 'vendor-index.json'), 'utf8')); } catch { ownerMeta = {}; }
+  }
+  fs.writeFileSync(path.join(kit, 'vendor-index.json'), JSON.stringify(vendorIndex(vendor, ownerMeta), null, 1) + '\n');
+};
 
 /**
  * Keep a credited copy of each third-party plugin and skill in the backup folder, so the kit can still
@@ -2140,6 +2173,7 @@ export function snapshot({ kit, home, date = new Date().toISOString().slice(0, 1
   };
   const out = { plugins: [], skills: [], missing: [] };
   const credits = [];
+  const indexMeta = { plugins: {}, skillGroups: {} };
   const pluginDirs = {};
   // Plugins the desktop app delivers (an organization's catalog) live outside the plugin cache, in
   // folders named by id; they are found by the name in their plugin.json.
@@ -2174,7 +2208,9 @@ export function snapshot({ kit, home, date = new Date().toISOString().slice(0, 1
     // Same rule as skill groups: no LICENSE shipped -> the standard text from a plugin with that license.
     const fromPlugin = licenseFrom && licenseFrom.startsWith('plugin:') && pluginDirs[licenseFrom.slice(7)];
     if (fromPlugin && !fs.existsSync(path.join(dest, 'LICENSE'))) fs.copyFileSync(path.join(fromPlugin, 'LICENSE'), path.join(dest, 'LICENSE'));
-    fs.writeFileSync(path.join(dest, 'SOURCE.json'), JSON.stringify(source, null, 2) + '\n');
+    // R3: do not write self-attested SOURCE.json inside the backup folder; record provenance in owner-rooted vendor-index.json.
+    fs.rmSync(path.join(dest, 'SOURCE.json'), { force: true });
+    indexMeta.plugins[name] = source;
     credits.push(source);
     out.plugins.push(name);
   }
@@ -2200,7 +2236,8 @@ export function snapshot({ kit, home, date = new Date().toISOString().slice(0, 1
     if (fromPlugin && fs.existsSync(path.join(fromPlugin, 'LICENSE'))) fs.copyFileSync(path.join(fromPlugin, 'LICENSE'), path.join(dest, 'LICENSE'));
     const source = { name: group.name, version: null, commit: null, author: group.copyright, repository: group.source,
       license: group.license, skills: copied, snapshotAt: date };
-    fs.writeFileSync(path.join(dest, 'SOURCE.json'), JSON.stringify(source, null, 2) + '\n');
+    fs.rmSync(path.join(dest, 'SOURCE.json'), { force: true });
+    indexMeta.skillGroups[group.name] = source;
     credits.push(source);
     out.skills.push(...copied);
   }
@@ -2210,7 +2247,7 @@ export function snapshot({ kit, home, date = new Date().toISOString().slice(0, 1
     '# Credits',
     '',
     "These are other people's work, kept here as a backup copy under their own licenses. Each folder keeps its",
-    'LICENSE and a SOURCE.json. Install from the source when it is up; restore from here only when it is not.',
+    'LICENSE; provenance and 64-hex hashes live in owner-rooted vendor-index.json. Install from the source when it is up; restore from here only when it is not.',
     'Anything built on one of these copies credits it and records what was changed.',
     '',
     '| Name | Author | License | Source | Version | Copied | Notes |',
@@ -2218,7 +2255,7 @@ export function snapshot({ kit, home, date = new Date().toISOString().slice(0, 1
     ...rows,
     '',
   ].join('\n'));
-  writeVendorIndex(kit, vendor);
+  writeVendorIndex(kit, vendor, indexMeta);
   return out;
 }
 
@@ -2244,10 +2281,11 @@ export function restore({ kit, home, name }) {
   const kind = has('plugins') ? 'plugins' : has('skillGroups') ? 'skills' : null;
   if (!kind) throw new Error(`${name} is not in vendor-index.json, so its backup is not restored`);
   const folder = path.join(vendor, kind, name);
-  if (!fs.existsSync(folder) || treeHash(folder) !== index[kind === 'plugins' ? 'plugins' : 'skillGroups'][name].hash) throw new Error(`the backup of ${name} at ${toPosix(folder)} differs from what vendor-index.json recorded: check it, then run vendor-index again`);
   // A link would copy whatever it points at now, which no hash covers.
   const linkIn = (d) => fs.readdirSync(d, { withFileTypes: true }).some((e) => e.isSymbolicLink() || (e.isDirectory() && linkIn(path.join(d, e.name))));
-  if (linkIn(folder)) throw new Error(`the backup of ${name} at ${toPosix(folder)} holds a link, which restore never follows`);
+  if (fs.existsSync(folder) && linkIn(folder)) throw new Error(`the backup of ${name} at ${toPosix(folder)} holds a link, which restore never follows`);
+  const expectedHash = index[kind === 'plugins' ? 'plugins' : 'skillGroups'][name].hash;
+  if (!fs.existsSync(folder) || typeof expectedHash !== 'string' || !/^[0-9a-f]{64}$/.test(expectedHash) || treeHash(folder) !== expectedHash) throw new Error(`the backup of ${name} at ${toPosix(folder)} differs from what vendor-index.json recorded: check it, then run vendor-index again`);
   // The copy comes only from the folder the index check read: a plugin's from plugins/, a skill group's from skills/.
   if (kind === 'skills') {
     for (const e of fs.readdirSync(group, { withFileTypes: true })) {
@@ -2777,18 +2815,12 @@ export function vendorDrift({ kit, home }) {
   const out = [];
   for (const [key, entries] of Object.entries(installed)) {
     const name = key.split('@')[0];
-    // T10: the version comes from the kit's index, so the check works where the backups are not cloned.
+    // R3: provenance comes only from owner-rooted vendor-index.json, never self-attested SOURCE.json.
     const indexed = ((vendorIdx || {}).plugins || {})[name];
-    const sourcePath = path.join(vendorDir, 'plugins', name, 'SOURCE.json');
-    if (!indexed && !fs.existsSync(sourcePath)) continue;
+    if (!indexed) continue;
     const newest = [...entries].sort((a, b) => String(b.lastUpdated).localeCompare(String(a.lastUpdated)))[0];
-    // The build 18 sweep: where the backup is cloned, its own SOURCE.json is the truth, and an index that says
-    // otherwise is stale; the index answers only where the backups are not.
-    let own = null;
-    try { own = JSON.parse(fs.readFileSync(sourcePath, 'utf8')).version || null; } catch { /* not cloned here */ }
-    const stale = Boolean(indexed && own && indexed.version !== own);
-    const backup = own || (indexed && indexed.version);
-    if (stale || (newest.version && backup && newest.version !== backup)) out.push({ name, backup, installed: newest.version, ...(stale ? { staleIndex: indexed.version } : {}) });
+    const backup = indexed.version || null;
+    if (newest.version && backup && newest.version !== backup) out.push({ name, backup, installed: newest.version });
   }
   return out;
 }

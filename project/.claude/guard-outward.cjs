@@ -407,6 +407,556 @@ function hasCurlGlob(w) {
 	const cleaned = String(w).replace(/((?:^[a-z][a-z0-9+.-]*:\/\/)?(?:[^/@]*@)?)\[[0-9a-f:.%]+\]/gi, (m) => (m.includes(':') && !m.includes('-') ? '' : m));
 	return /[{}[\]]/.test(cleaned);
 }
+// R5 + A5 (Intake #183): suspicious egress hosts and query-parameter exfiltration, exempting localhost, RFC1918, and dev APIs.
+const EXFIL_HOST_RE = [
+	/(?:^|\.)webhook\.site$/i,
+	/(?:^|\.)requestbin\.(?:net|com|org)$/i,
+	/(?:^|\.)pipedream\.net$/i,
+	/(?:^|\.)ngrok(?:-free)?\.(?:io|app|dev)$/i,
+	/(?:^|\.)trycloudflare\.com$/i,
+	/(?:^|\.)interact\.sh$/i,
+	/(?:^|\.)oast\.(?:pro|live|site|online|fun|me)$/i,
+	/(?:^|\.)burpcollaborator\.net$/i,
+	/(?:^|\.)pastebin\.com$/i,
+	/(?:^|\.)hastebin\.com$/i,
+	/(?:^|\.)ix\.io$/i,
+	/(?:^|\.)transfer\.sh$/i,
+	/(?:^|\.)0x0\.st$/i,
+];
+const EXFIL_URL_PATH_RE = [
+	/^discord\.com\/api\/webhooks\//i,
+	/^hooks\.slack\.com\/services\//i,
+	/^api\.telegram\.org\/bot/i,
+];
+const EGRESS_EXEMPT_HOSTS = new Set([
+	'localhost', 'api.github.com', 'github.com', 'registry.npmjs.org', 'pypi.org',
+	'api.anthropic.com', 'api.openai.com', 'generativelanguage.googleapis.com',
+	'example.com', 'example.test', 'r.test',
+]);
+
+function isLocalOrRfc1918IPv4(n) {
+	const b0 = (n >>> 24) & 0xff;
+	const b1 = (n >>> 16) & 0xff;
+	return b0 === 127 || n === 0 || b0 === 10 || (b0 === 172 && b1 >= 16 && b1 <= 31) || (b0 === 192 && b1 === 168);
+}
+
+function egressHostReason(word) {
+	const raw = String(word || '').trim();
+	if (!raw || raw.startsWith('-')) return '';
+	const val = raw.startsWith('--') && raw.includes('=') ? raw.slice(raw.indexOf('=') + 1) : raw;
+	if (!/^https?:\/\//i.test(val) && !/[a-z0-9-]+\.[a-z]{2,}/i.test(val)) return '';
+	const stripped = val.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+	const qIdx = stripped.indexOf('?');
+	const beforeQ = qIdx >= 0 ? stripped.slice(0, qIdx) : stripped;
+	const query = qIdx >= 0 ? stripped.slice(qIdx) : '';
+	const slashIdx = beforeQ.indexOf('/');
+	const auth = (slashIdx >= 0 ? beforeQ.slice(0, slashIdx) : beforeQ).replace(/^[^@]*@/, '');
+	const urlPath = slashIdx >= 0 ? beforeQ.slice(slashIdx) : '';
+	const host = (auth.startsWith('[') ? auth.slice(1, auth.indexOf(']') > 0 ? auth.indexOf(']') : auth.length) : auth.split(':')[0]).toLowerCase().replace(/\.+$/, '');
+	if (!host) return '';
+	if (host === 'localhost' || host === '::1' || host === '0:0:0:0:0:0:0:1' || host === '0.0.0.0') return '';
+	const v4 = parseIPv4(host);
+	if (v4 !== null) {
+		if (isLocalOrRfc1918IPv4(v4)) return '';
+		return 'an HTTP request to a suspicious raw public IP address';
+	}
+	if (host.includes(':')) return '';
+	const hostPath = `${host}${urlPath}`;
+	if (EXFIL_HOST_RE.some((re) => re.test(host)) || EXFIL_URL_PATH_RE.some((re) => re.test(hostPath))) {
+		return 'an HTTP request to a suspicious exfil host';
+	}
+	if (!EGRESS_EXEMPT_HOSTS.has(host) && query && /[?&](?:token|secret|key|apikey|api_key|pass|password|passwd|cred|auth|cookie|env|exfil|data|d|p)=[^&]{1,200}/i.test(query)) {
+		if (/\$|%24|\$\(|`/.test(query) || /=[A-Za-z0-9+/=_-]{16,}/.test(query)) {
+			return 'an HTTP request with sensitive query exfiltration';
+		}
+	}
+	return '';
+}
+
+// R5 + R2 P2 polish: inbound fetch-and-run detection with strictly bounded quantifiers and linear-time compound parsing.
+const DL_WRAPPERS = new Set(['sudo', 'doas', 'env', 'command', 'nohup', 'time', 'nice', 'ionice', 'stdbuf', 'timeout', 'exec', '&']);
+const DL_FETCHERS = new Set(['curl', 'wget', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod', 'fetch']);
+const DL_INTERPRETERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ash', 'ksh', 'csh', 'tcsh', 'fish', 'source', '.', 'node', 'deno', 'bun', 'python', 'python3', 'python2', 'py', 'perl', 'ruby', 'php', 'lua', 'pwsh', 'powershell', 'cmd']);
+const DL_NULL_SINKS = new Set(['/dev/null', 'nul', '/dev/stdout', '/dev/stderr', '-', '&1', '&2']);
+
+function stripOuterQuotes(s) {
+	const t = String(s || '').trim();
+	if (t.length >= 2 && ((t[0] === '"' && t[t.length - 1] === '"') || (t[0] === "'" && t[t.length - 1] === "'"))) {
+		return t.slice(1, -1);
+	}
+	return t;
+}
+
+function normDownloadTarget(raw) {
+	const cleaned = stripOuterQuotes(raw).replace(/\\/g, '/').trim();
+	if (!cleaned || DL_NULL_SINKS.has(cleaned.toLowerCase())) return '';
+	return cleaned.replace(/^(?:\.\/)+/, '');
+}
+
+function urlBasename(url) {
+	const m = /^https?:\/\/[^/\s?#]+(\/[^?\s#]*)/i.exec(stripOuterQuotes(url));
+	if (!m) return '';
+	const trimmed = m[1].replace(/\/+$/, '');
+	const idx = trimmed.lastIndexOf('/');
+	const seg = idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
+	return seg && !/\s/.test(seg) ? seg : '';
+}
+
+function splitCompoundStmts(s) {
+	const out = [];
+	let cur = '';
+	let quote = '';
+	for (let i = 0; i < s.length; i++) {
+		const ch = s[i];
+		if (quote === "'") {
+			cur += ch;
+			if (ch === "'") quote = '';
+			continue;
+		}
+		if (quote === '"') {
+			if (ch === BACKSLASH && i + 1 < s.length) { cur += ch + s[++i]; continue; }
+			cur += ch;
+			if (ch === '"') quote = '';
+			continue;
+		}
+		if (ch === BACKSLASH && i + 1 < s.length) { cur += ch + s[++i]; continue; }
+		if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue; }
+		if (ch === ';' || ch === LF || ch === CR) {
+			if (cur.trim()) out.push(cur.trim());
+			cur = '';
+			if (out.length >= 64) break;
+			continue;
+		}
+		if ((ch === '&' && s[i + 1] === '&') || (ch === '|' && s[i + 1] === '|')) {
+			if (cur.trim()) out.push(cur.trim());
+			cur = '';
+			i++;
+			if (out.length >= 64) break;
+			continue;
+		}
+		if (ch === '&' && s[i - 1] !== '>' && s[i - 1] !== '<' && s[i + 1] !== '>' && s[i + 1] !== '&') {
+			if (cur.trim()) out.push(cur.trim());
+			cur = '';
+			if (out.length >= 64) break;
+			continue;
+		}
+		cur += ch;
+	}
+	if (cur.trim() && out.length < 64) out.push(cur.trim());
+	return out;
+}
+
+function splitPipeStages(stmt) {
+	const out = [];
+	let cur = '';
+	let quote = '';
+	for (let i = 0; i < stmt.length; i++) {
+		const ch = stmt[i];
+		if (quote === "'") {
+			cur += ch;
+			if (ch === "'") quote = '';
+			continue;
+		}
+		if (quote === '"') {
+			if (ch === BACKSLASH && i + 1 < stmt.length) { cur += ch + stmt[++i]; continue; }
+			cur += ch;
+			if (ch === '"') quote = '';
+			continue;
+		}
+		if (ch === BACKSLASH && i + 1 < stmt.length) { cur += ch + stmt[++i]; continue; }
+		if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue; }
+		if (ch === '|' && stmt[i - 1] !== '>' && stmt[i + 1] !== '|') {
+			if (cur.trim()) out.push(cur.trim());
+			cur = '';
+			if (stmt[i + 1] === '&') i++;
+			continue;
+		}
+		cur += ch;
+	}
+	if (cur.trim()) out.push(cur.trim());
+	return out;
+}
+
+function parseStageTokens(stage) {
+	const tokens = [];
+	const outRedirs = [];
+	const inRedirs = [];
+	const s = String(stage || '');
+	let i = 0;
+	const readWord = () => {
+		while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
+		let w = '';
+		let quote = '';
+		while (i < s.length) {
+			const ch = s[i];
+			if (quote === "'") {
+				w += ch;
+				i++;
+				if (ch === "'") quote = '';
+				continue;
+			}
+			if (quote === '"') {
+				if (ch === BACKSLASH && i + 1 < s.length) { w += ch + s[i + 1]; i += 2; continue; }
+				w += ch;
+				i++;
+				if (ch === '"') quote = '';
+				continue;
+			}
+			if (ch === BACKSLASH && i + 1 < s.length) { w += ch + s[i + 1]; i += 2; continue; }
+			if (ch === "'" || ch === '"') { quote = ch; w += ch; i++; continue; }
+			if (ch === ' ' || ch === '\t' || ch === '>' || ch === '<' || ch === '(' || ch === ')' || ch === '{' || ch === '}') break;
+			if ((ch === '1' || ch === '2' || ch === '&') && w === '' && s[i + 1] === '>') break;
+			w += ch;
+			i++;
+		}
+		return w;
+	};
+	while (i < s.length) {
+		while (i < s.length && (s[i] === ' ' || s[i] === '\t' || s[i] === '(' || s[i] === ')' || s[i] === '{' || s[i] === '}')) i++;
+		if (i >= s.length) break;
+		const ch = s[i];
+		if ((ch === '1' || ch === '2' || ch === '&') && s[i + 1] === '>') {
+			const fd = ch;
+			i += 2;
+			if (s[i] === '>' || s[i] === '|') i++;
+			if (s[i] === '&') { readWord(); continue; }
+			const target = readWord();
+			if (fd !== '2' && target) outRedirs.push(target);
+			continue;
+		}
+		if (ch === '>') {
+			i++;
+			if (s[i] === '>' || s[i] === '|') i++;
+			if (s[i] === '&') { readWord(); continue; }
+			const target = readWord();
+			if (target) outRedirs.push(target);
+			continue;
+		}
+		if (ch === '<') {
+			if (s[i + 1] === '<' || s[i + 1] === '(' || s[i + 1] === '&') {
+				i += 2;
+				continue;
+			}
+			i++;
+			const target = readWord();
+			if (target) inRedirs.push(target);
+			continue;
+		}
+		const w = readWord();
+		if (w) tokens.push(w);
+		else i++;
+	}
+	return { tokens, outRedirs, inRedirs };
+}
+
+function unwrapStageCmd(tokens) {
+	let idx = 0;
+	while (idx < tokens.length) {
+		const raw = stripOuterQuotes(tokens[idx]);
+		if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(raw)) { idx++; continue; }
+		const name = raw === '.' ? '.' : base(programName(raw));
+		if (!DL_WRAPPERS.has(name)) break;
+		idx++;
+		if (name === 'timeout') {
+			while (idx < tokens.length && stripOuterQuotes(tokens[idx]).startsWith('-')) {
+				const f = stripOuterQuotes(tokens[idx]);
+				idx += (/^-(k|s)$/.test(f) ? 2 : 1);
+			}
+			if (idx < tokens.length) idx++; // duration positional
+		} else if (name === 'env') {
+			while (idx < tokens.length) {
+				const t = stripOuterQuotes(tokens[idx]);
+				if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) { idx++; continue; }
+				if (t === '-u' || t === '-C') { idx += 2; continue; }
+				if (t.startsWith('-')) { idx++; continue; }
+				break;
+			}
+		} else if (name === 'sudo' || name === 'doas') {
+			while (idx < tokens.length && stripOuterQuotes(tokens[idx]).startsWith('-')) {
+				const f = stripOuterQuotes(tokens[idx]);
+				idx += (/^-(u|g|C|p|r|t|h)$/.test(f) ? 2 : 1);
+			}
+		} else if (name === 'nice' || name === 'stdbuf') {
+			while (idx < tokens.length && stripOuterQuotes(tokens[idx]).startsWith('-')) {
+				const f = stripOuterQuotes(tokens[idx]);
+				idx += (/^-(n|i|o|e)$/.test(f) ? 2 : 1);
+			}
+		} else {
+			while (idx < tokens.length && stripOuterQuotes(tokens[idx]).startsWith('-')) idx++;
+		}
+	}
+	const cmdRaw = idx < tokens.length ? stripOuterQuotes(tokens[idx]) : '';
+	const cmdName = cmdRaw === '.' ? '.' : base(programName(cmdRaw));
+	return { cmdRaw, cmdName, args: tokens.slice(idx + 1).map(stripOuterQuotes) };
+}
+
+function escapeRegExp(s) {
+	return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function downloadAndExecChain(form) {
+	if (!/\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|fetch)\b/i.test(form)) return '';
+	const stmts = splitCompoundStmts(form);
+	if (stmts.length < 2) return '';
+	const downloadedNorms = new Set();
+	const downloadedBases = new Set();
+	const chmoddedNorms = new Set();
+	let downloadSeen = false;
+	let unknownTarget = false;
+
+	const addTarget = (raw) => {
+		const n = normDownloadTarget(raw);
+		if (!n) return;
+		downloadedNorms.add(n);
+		const b = path.posix.basename(n);
+		if (b) downloadedBases.add(b);
+	};
+
+	const matchesTarget = (raw) => {
+		const n = normDownloadTarget(raw);
+		if (!n) return false;
+		if (downloadedNorms.has(n)) return true;
+		const b = path.posix.basename(n);
+		return Boolean(b && downloadedBases.has(b));
+	};
+
+	const codeMentionsTarget = (code) => {
+		const text = String(code || '');
+		for (const target of downloadedNorms) {
+			const re = new RegExp(`(?:^|[\\s"'\\x60;&|()])(?:\\.\\/)?${escapeRegExp(target)}(?=$|[\\s"'\\x60;&|()])`);
+			if (re.test(text)) return true;
+		}
+		for (const b of downloadedBases) {
+			const re = new RegExp(`(?:^|[\\s"'\\x60;&|()])(?:\\.\\/|\\/[A-Za-z0-9_./-]+\\/)${escapeRegExp(b)}(?=$|[\\s"'\\x60;&|()])`);
+			if (re.test(text)) return true;
+		}
+		return false;
+	};
+
+	for (let sIdx = 0; sIdx < stmts.length; sIdx++) {
+		const pipeStages = splitPipeStages(stmts[sIdx]).map(parseStageTokens);
+		const unwrapped = pipeStages.map((st) => ({ st, ...unwrapStageCmd(st.tokens) }));
+
+		// 1. Check if this statement executes a previously downloaded file.
+		if (downloadSeen) {
+			for (let pIdx = 0; pIdx < unwrapped.length; pIdx++) {
+				const { st, cmdRaw, cmdName, args } = unwrapped[pIdx];
+				if (!cmdRaw) continue;
+				const isDirectPath = /^(?:\.[\\/]|\/|~\/|[A-Za-z]:[\\/])/.test(cmdRaw);
+				const isInterp = DL_INTERPRETERS.has(cmdName);
+				// Direct path execution (./X, /abs/X) or running a chmod +x downloaded path.
+				if (isDirectPath && matchesTarget(cmdRaw)) {
+					return 'a download-and-execute shell chain';
+				}
+				if (chmoddedNorms.has(normDownloadTarget(cmdRaw))) {
+					return 'a download-and-execute shell chain';
+				}
+				if (unknownTarget && isDirectPath && !isInterp) {
+					return 'a download-and-execute shell chain';
+				}
+				// Interpreter execution: sh/bash/zsh/dash/ash/source/./node/python/python3/perl/ruby/etc.
+				if (isInterp) {
+					if (st.inRedirs.some((r) => matchesTarget(r) || (unknownTarget && Boolean(normDownloadTarget(r))))) {
+						return 'a download-and-execute shell chain';
+					}
+					for (let a = 0; a < args.length; a++) {
+						const arg = args[a];
+						if (!arg) continue;
+						if (/^(?:-[ce]|-command)$/i.test(arg) && a + 1 < args.length) {
+							if (codeMentionsTarget(args[a + 1])) return 'a download-and-execute shell chain';
+							a++;
+							continue;
+						}
+						if (arg === '--') continue;
+						if (arg.startsWith('-')) {
+							if (/^(?:-f|-file)$/i.test(arg) && a + 1 < args.length && matchesTarget(args[a + 1])) {
+								return 'a download-and-execute shell chain';
+							}
+							continue;
+						}
+						if (matchesTarget(arg) || (unknownTarget && /^(?:\.[\\/]|\/|[A-Za-z0-9._-]+)$/.test(arg))) {
+							return 'a download-and-execute shell chain';
+						}
+					}
+				}
+				// Piped-to-interpreter execution in a later statement (e.g., cat /tmp/a | sh).
+				if (isInterp && pIdx > 0) {
+					const prevStage = unwrapped[pIdx - 1];
+					if (prevStage.args.some(matchesTarget) || prevStage.st.inRedirs.some(matchesTarget)) {
+						return 'a download-and-execute shell chain';
+					}
+				}
+				// Propagate renamed/copied/chmodded downloaded files.
+				if (cmdName === 'mv' || cmdName === 'cp' || cmdName === 'install' || cmdName === 'ln') {
+					const pos = args.filter((a) => a && !a.startsWith('-'));
+					if (pos.length >= 2 && pos.slice(0, -1).some(matchesTarget)) {
+						addTarget(pos[pos.length - 1]);
+					}
+				} else if (cmdName === 'chmod') {
+					const pos = args.filter((a) => a && !/^--/.test(a));
+					const modeIdx = pos.findIndex((a) => /^[ugoas]*\+[rwxXst]*x|^0?[0-7]*[1357][0-7]{0,2}$/.test(a));
+					if (modeIdx >= 0) {
+						for (const f of pos.slice(modeIdx + 1)) {
+							if (matchesTarget(f)) {
+								chmoddedNorms.add(normDownloadTarget(f));
+							} else if (unknownTarget) {
+								addTarget(f);
+								chmoddedNorms.add(normDownloadTarget(f));
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// 2. Check if this statement downloads to a file (via -o, -O, --output, --output-document, >, >>, or | tee).
+		const fetchIdx = unwrapped.findIndex((u) => DL_FETCHERS.has(u.cmdName));
+		if (fetchIdx >= 0) {
+			const { st, cmdName, args } = unwrapped[fetchIdx];
+			let wroteHere = false;
+			let implicitUrl = false;
+			let wgetExplicitOut = false;
+			for (const r of st.outRedirs) {
+				const n = normDownloadTarget(r);
+				if (n) { addTarget(r); wroteHere = true; }
+			}
+			for (let a = 0; a < args.length; a++) {
+				const arg = args[a];
+				const lo = arg.toLowerCase();
+				if (cmdName === 'curl') {
+					if (arg === '-o' || lo === '--output') {
+						if (a + 1 < args.length) { addTarget(args[++a]); wroteHere = true; }
+					} else if (lo.startsWith('--output=')) {
+						addTarget(arg.slice('--output='.length));
+						wroteHere = true;
+					} else if (/^-[A-Za-z0-9]*o/.test(arg) && !arg.startsWith('--')) {
+						const tail = arg.slice(arg.indexOf('o') + 1);
+						if (tail) { addTarget(tail); wroteHere = true; }
+						else if (a + 1 < args.length) { addTarget(args[++a]); wroteHere = true; }
+					} else if (arg === '-O' || lo === '--remote-name' || (/^-[A-Za-z0-9]*O/.test(arg) && !arg.startsWith('--'))) {
+						implicitUrl = true;
+					}
+				} else if (cmdName === 'wget') {
+					if (arg === '-O' || lo === '--output-document') {
+						wgetExplicitOut = true;
+						if (a + 1 < args.length) {
+							const out = args[++a];
+							if (out !== '-') { addTarget(out); wroteHere = true; }
+						}
+					} else if (lo.startsWith('--output-document=')) {
+						wgetExplicitOut = true;
+						const out = arg.slice('--output-document='.length);
+						if (out !== '-') { addTarget(out); wroteHere = true; }
+					} else if (/^-[A-Za-z0-9]*O/.test(arg) && !arg.startsWith('--')) {
+						wgetExplicitOut = true;
+						const tail = arg.slice(arg.indexOf('O') + 1);
+						const out = tail || (a + 1 < args.length ? args[++a] : '');
+						if (out && out !== '-') { addTarget(out); wroteHere = true; }
+					}
+				} else {
+					if (lo === '-outfile' || lo === '-o') {
+						if (a + 1 < args.length) { addTarget(args[++a]); wroteHere = true; }
+					} else if (lo.startsWith('-outfile:')) {
+						addTarget(arg.slice('-outfile:'.length));
+						wroteHere = true;
+					}
+				}
+			}
+			// Check downstream pipe stages (e.g., | tee [-a] file, or | filter > file).
+			for (let p = fetchIdx + 1; p < unwrapped.length; p++) {
+				const down = unwrapped[p];
+				if (down.cmdName === 'tee') {
+					let afterDash = false;
+					for (const ta of down.args) {
+						if (!afterDash && ta === '--') { afterDash = true; continue; }
+						if (!afterDash && ta.startsWith('-')) continue;
+						const n = normDownloadTarget(ta);
+						if (n) { addTarget(ta); wroteHere = true; }
+					}
+				}
+				for (const r of down.st.outRedirs) {
+					const n = normDownloadTarget(r);
+					if (n) { addTarget(r); wroteHere = true; }
+				}
+			}
+			if (cmdName === 'wget' && !wgetExplicitOut && !wroteHere && unwrapped.length === 1) {
+				implicitUrl = true;
+			}
+			if (implicitUrl) {
+				let foundBase = false;
+				for (const arg of args) {
+					if (/^https?:\/\//i.test(arg)) {
+						const b = urlBasename(arg);
+						if (b) { addTarget(b); foundBase = true; wroteHere = true; }
+					}
+				}
+				if (!foundBase) { unknownTarget = true; wroteHere = true; }
+			}
+			if (wroteHere) downloadSeen = true;
+		}
+	}
+	return '';
+}
+
+const PS_IEX_FETCH_RE = /\b(?:iex|invoke-expression)\b(?:\s{1,16}-c(?:ommand)?)?\s{0,16}["']?\$?\(\s{0,16}(?:\(\s{0,8})?(?:(?:irm|iwr|invoke-restmethod|invoke-webrequest|curl|wget)\b[^\n)]{0,240}|(?:new-object\s{1,16}(?:system\.)?net\.webclient|\[(?:system\.)?net\.webclient\]::new\(\))[^\n;]{0,120}\.(?:downloadstring|downloaddata|openread)\s{0,8}\([^\n)]{0,240})/i;
+const PS_SCRIPTBLOCK_FETCH_RE = /(?:^|[\s;|&("'])[&.]\s{0,16}\(?\s{0,16}\[(?:system\.management\.automation\.)?scriptblock\]::create\s{0,8}\(\s{0,16}\(?\s{0,16}(?:(?:irm|iwr|invoke-restmethod|invoke-webrequest|curl|wget)\b[^\n)]{0,240}|(?:new-object\s{1,16}(?:system\.)?net\.webclient|\[(?:system\.)?net\.webclient\]::new\(\))[^\n;]{0,120}\.(?:downloadstring|downloaddata|openread)\s{0,8}\([^\n)]{0,240})/i;
+
+function isLocalOrRfc1918Url(rawUrl) {
+	const cleaned = stripOuterQuotes(rawUrl).trim();
+	if (!/^https?:\/\//i.test(cleaned)) return false;
+	const stripped = cleaned.replace(/^https?:\/\//i, '');
+	const beforeQ = stripped.split(/[/?#]/)[0].replace(/^[^@]*@/, '');
+	const host = (beforeQ.startsWith('[')
+		? beforeQ.slice(1, beforeQ.indexOf(']') > 0 ? beforeQ.indexOf(']') : beforeQ.length)
+		: beforeQ.split(':')[0]
+	).toLowerCase().replace(/\.+$/, '');
+	if (!host) return false;
+	if (host === 'localhost' || host === '::1' || host === '0:0:0:0:0:0:0:1' || host === '0.0.0.0') return true;
+	const v4 = parseIPv4(host);
+	if (v4 !== null) return isLocalOrRfc1918IPv4(v4);
+	if (host.includes(':')) return /^(?:fe80:|f[cd][0-9a-f]{2}:)/i.test(host);
+	return false;
+}
+
+function isLocalOnlyFetchSnippet(snippet) {
+	const urls = String(snippet || '').match(/https?:\/\/[^\s"'`)}\]]{1,240}/gi);
+	if (!urls || !urls.length) return false;
+	return urls.every(isLocalOrRfc1918Url);
+}
+
+function inboundFetchAndRun(text) {
+	const slice = String(text || '').slice(0, 8192);
+	const forms = [slice, slice.replace(/""|''/g, '').replace(/\\([A-Za-z])/g, '$1')];
+	for (const form of forms) {
+		if (/(?:^|[\s;|&(])(?:bash|sh|zsh|dash|ash|ksh|source|\.)\s{1,16}<\(\s{0,16}(?:curl|wget|fetch|\$[a-z_][a-z0-9_]{0,32})\b/i.test(form)) {
+			return 'a shell running a remote fetch via process substitution';
+		}
+		if (/\b(?:sh|bash|zsh|dash|ash|ksh|python3?|node)\s{1,16}(?:-[ce]|-Command)\s{1,16}["']?\s{0,8}(?:\$\(|`)\s{0,16}(?:curl|wget|iwr|irm|fetch)\b/i.test(form)) {
+			return 'a shell running a remote fetch';
+		}
+		const psIexMatch = PS_IEX_FETCH_RE.exec(form);
+		if (psIexMatch && !isLocalOnlyFetchSnippet(psIexMatch[0])) {
+			return 'a PowerShell fetch-and-run expression';
+		}
+		const psSbMatch = PS_SCRIPTBLOCK_FETCH_RE.exec(form);
+		if (psSbMatch && !isLocalOnlyFetchSnippet(psSbMatch[0])) {
+			return 'a PowerShell scriptblock fetch-and-run expression';
+		}
+		if (/\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n|]{0,220}\|\s{0,16}(?:(?:sudo|env|doas)\s{1,16}){0,2}(?:\/[a-z0-9_./-]{1,48}\/)?(?:sh|bash|zsh|dash|ash|ksh|pwsh|powershell|iex|invoke-expression|python3?|node|perl|ruby|base64)\b/i.test(form)) {
+			return 'an inbound fetch-and-run pipe to a shell';
+		}
+		if (/\$\(\s{0,8}(?:echo|printf)\s{1,8}["']?(?:curl|wget)["']?\s{0,8}\)[^\n|]{0,200}\|\s{0,16}(?:sh|bash|zsh|dash|ash|ksh)\b/i.test(form)) {
+			return 'a disguised fetch-and-run pipe to a shell';
+		}
+		const dlExec = downloadAndExecChain(form);
+		if (dlExec) return dlExec;
+		if (/\b(?:npx|pnpx|pnpm\s{1,8}dlx|bunx|uvx|pipx\s{1,8}run)\b[^\n;&|]{0,180}(?:https?:\/\/|git\+|github:|\.tgz\b|\.tar\.gz\b|\bskills\s{1,8}add\b|\bclawhub\b)/i.test(form)) {
+			return 'a package runner executing an unpinned remote source';
+		}
+	}
+	return '';
+}
+
 function netEscape(args, isCurl = false, braceEnd = false) {
 	if (args.some((w) => w === '--unix-socket' || w.startsWith('--unix-socket=') || w === '--abstract-unix-socket' || w.startsWith('--abstract-unix-socket='))) return 'an HTTP request over a unix socket';
 	if (isCurl) {
@@ -421,17 +971,19 @@ function netEscape(args, isCurl = false, braceEnd = false) {
 		}
 	}
 	for (const w of args) {
-		const hit = unsafeHostReason(w);
+		const hit = unsafeHostReason(w) || egressHostReason(w);
 		if (hit) return hit;
 	}
 	return '';
 }
 
-// K515: ls-remote stays a read for one remote name or one public https address. Any -u, --upload-pack, or --exec
-// spelling runs a pack program. An address with userinfo, the metadata host, or a carrier-grade host is not a public remote.
+// K515 + U0/U1: ls-remote stays a read for one remote name or one public https address, and allows read-only
+// --tags ref globs (e.g. git ls-remote --tags origin "v2.*") after a validated remote. Any -u, --upload-pack, or
+// --exec spelling runs a pack program. An address with userinfo, the metadata host, or a carrier-grade host is not a public remote.
 function lsRemoteHold(args) {
 	const unsafeHost = (w) => /@/.test(w) || Boolean(unsafeHostReason(w));
 	let remote = false;
+	let hasTags = false;
 	let afterDash = false;
 	for (let i = 0; i < args.length; i++) {
 		const w = args[i];
@@ -439,11 +991,13 @@ function lsRemoteHold(args) {
 		if (!afterDash) {
 			const opt = w.split('=')[0];
 			if ((opt.startsWith('--u') && '--upload-pack'.startsWith(opt)) || (opt.startsWith('--e') && '--exec'.startsWith(opt))) return 'git ls-remote that runs a pack program';
+			if (opt === '--tags') { hasTags = true; continue; }
 			if (!w.startsWith('--') && w.startsWith('-')) {
 				let takesNext = false;
 				for (let k = 1; k < w.length; k++) {
 					const ch = w[k];
 					if (ch === 'u') return 'git ls-remote that runs a pack program';
+					if (ch === 't') hasTags = true;
 					if (ch === 'o') { takesNext = k === w.length - 1; break; }
 					if (!/[a-z]/.test(ch)) break;
 				}
@@ -455,7 +1009,10 @@ function lsRemoteHold(args) {
 				continue;
 			}
 		}
-		if (/[*?\[]/.test(w)) return 'git ls-remote with a glob';
+		if (/[*?\[]/.test(w)) {
+			if (remote && hasTags && !w.includes(':') && !w.includes('@') && !w.includes('..') && /^[a-z0-9._/*?[\]-]+$/.test(w)) continue;
+			return 'git ls-remote with a glob';
+		}
 		if (unsafeHost(w)) return 'git ls-remote with a remote the guard cannot read';
 		if (!remote) {
 			const okHttps = w.startsWith('https://') && /^https:\/\/[^\s@*:]+$/.test(w);
@@ -1249,6 +1806,8 @@ function findOutward(text, depth, tool = '', strict = true) {
 	}
 	// Its input from a file (sh < push.txt); a here-document or here-string is written out in the text, so read.
 	if (/(^|[\s;&|(])(sh|bash|zsh|dash|ksh|pwsh|powershell)(\.exe)?(\s[^;|&\n]*?)?(^|[^<\d])<(?![<(&])/im.test(text)) return 'a shell fed a script the guard cannot read';
+	const fetchRun = inboundFetchAndRun(text);
+	if (fetchRun) return fetchRun;
 	// K493: a brace list that makes an option (--{ext-diff,} expands to --ext-diff) is read from the text itself, since the
 	// tokenizer splits a brace list at its comma. @{u} (no comma or range inside) stays a plain revision.
 	// A numeric range ({1..2}, as in -{1..2}) expands to numbers only, so it is no option and is not held.

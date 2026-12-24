@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.5.0 - Scanners and Recall (2026-12-23)
+
+Closes the CI pull-request trust boundary, adds zero-dependency skill supply-chain and workflow secret-exfiltration scanners, adds signed pre-push parity and memory guards, and flips three recall shadow checks.
+
+### Added
+- Closes the CI PR-copy script trust boundary, trims recall.yml into a vendor-neutral matrix, fixes 5 read-only guard misfires, and adds skill supply-chain and workflow secret-exfiltration scanners.
+- Adds signed pre-push test-check parity and closeout gates, trajectory evals, ten-run graduation, dreaming consolidation, over-740 shard routing, owner intent HMAC cards, memory canary checks, and enforced recovery rail.
+
+### Changed
+- Flips three recall shadow checks to active mode in kit.config.json, moves provider spend caps to config, wires the cross-vendor staple pair, records live calibration anchors, and updates rules within byte budgets.
+
 ## 2.4.5 - CI Parity Recovery (2026-12-22)
 
 Stops main push cancellations, consolidates five test-map lookups into ci-map-resolve.mjs, shares tag verification with Phase 2 recovery, enforces all-size forward-walk with springboard hardening, and trims 93 lines from ci.yml.

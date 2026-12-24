@@ -574,7 +574,10 @@ test('U6: EVT-0332 Bedrock README v2, SVG manifest freshness & SPOF-22 effort-aw
 		const { runAudit } = await audit();
 		const fresh = await runAudit(fixture());
 		assert.deepEqual(fresh.faults.filter((f) => f.check === 'eval-and-floor'), [], JSON.stringify(fresh.faults).slice(0, 400));
-		await caught('eval-and-floor', { 'scripts/recall.mjs': (x) => x.replace("'grok-4.7': 'xhigh' })", "'grok-4.7': 'low' })") });
+		await caught('eval-and-floor', {
+			'kit.config.json': (x) => x.replace(/"recall-gate":\s*\{[^}]*\}/, (m) => m.replace(/"floor":\s*"[^"]+"/, '"floor": "claude-opus-5-5"')),
+			'scripts/recall.mjs': (x) => x.replace("'grok-4.7': 'xhigh' })", "'grok-4.7': 'low' })"),
+		});
 		await caught('eval-and-floor', { 'scripts/recall.mjs': (x) => x.replace("'grok-4.7': 'xhigh' })", "'grok-4.7': 'xhigh', 'zz-no-model': 'high' })") });
 	});
 

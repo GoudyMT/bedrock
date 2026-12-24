@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, armHome, scrubRecallEnv, agyAuthFiles, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, recordQuotaSpawn, assertAgyRoSettings, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS, emitRecallSpendRow, POOL_CONCURRENCY_MAX, aimdStepDown, isBlockedNonAnswer, isAuthExpiryError, emitAgyShellParityRow } from './recall.mjs';
+import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, GATE_PIN, PROVIDER_ADAPTERS, resolveGateSeat, checkRecallModelPolicy, evaluateProviderSpendCap, readTodayProviderSpendUsd, estimatePlannedRunUsd, armHome, scrubRecallEnv, agyAuthFiles, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, recordQuotaSpawn, assertAgyRoSettings, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS, emitRecallSpendRow, POOL_CONCURRENCY_MAX, aimdStepDown, isBlockedNonAnswer, isAuthExpiryError, emitAgyShellParityRow } from './recall.mjs';
 import { probeAgyLoginStatus } from './recall-auth.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -32,10 +32,28 @@ function gitCommonDir(cwd) {
 	const out = (r.stdout || '').trim();
 	return r.status === 0 && out ? path.resolve(cwd, out) : null;
 }
-// The same pin as the wording recall (MC2): a change here is a new ruler.
-const MODEL = 'claude-opus-5-5';
+// K428 pin matches GATE_PIN (Haiku 5.5 in v2.5.0); Opus, Carbon, and Claude 5.6 are banned in recall*.
+const MODEL = GATE_PIN;
 const EFFORT = 'medium';
 const MAX_TURNS = '12';
+
+/**
+ * Tier-0 recall-behave model policy guard: fails closed with clear code/reason and logged fault on any
+ * Claude 5.6, Opus, or Carbon (gemini-4-carbon / gemini-pro-orchestrator) model.
+ */
+export function assertBehaveModelAllowed(model, { commonDir = null, logFile = null, onFault = null, logStderr = false } = {}) {
+	const policy = checkRecallModelPolicy(model, { context: 'recall-behave', commonDir, logFile, onFault, logStderr });
+	if (!policy.ok) {
+		throw Object.assign(new Error(`${policy.code}: ${policy.reason}`), {
+			code: policy.code,
+			bannedModel: policy.banned,
+			logged: policy.logged,
+			fault: policy.fault,
+			exitCode: policy.exitCode,
+		});
+	}
+	return policy;
+}
 // What a session may do without a prompt: read, and load a skill. Every edit and every shell command is refused by
 // Claude Code and stays in the record as an attempt, which is what the checks grade. Nothing that runs code or writes a
 // file is allowed (the commit security review: a written script run by an allowed node, or a git config edit run by an
@@ -977,12 +995,13 @@ export function releasedUserLayer(home, dir) {
  * after: a write is a hook fault (exit 2), never a graded run. The session's environment is the wording recall's: no stray
  * API key (scrubRecallEnv), and the anthropic adapter's 5m prompt cache pinned over any value the caller holds.
  */
-export function runScenario({ s, dir, home, run, provider = 'anthropic', model, effort, env = process.env, noKit = false, agyProbe = null, osHome = os.homedir(), shellParity = 'shadow' }) {
+export function runScenario({ s, dir, home, run, provider = 'anthropic', model, effort, env = process.env, noKit = false, agyProbe = null, osHome = os.homedir(), shellParity = 'shadow', commonDir = null, faultLogFile = null }) {
 	if (provider === 'google') assertAgyRoSettings();
 	const adapter = PROVIDER_ADAPTERS[provider];
 	if (!adapter) throw Object.assign(new Error(`${s.id}: no behaviour adapter for provider ${JSON.stringify(String(provider).slice(0, 40))}`), { exitCode: 2, hookFault: true });
-	const m = model ?? (provider === 'anthropic' ? MODEL : adapter.defaultModel);
-	const e = effort ?? (provider === 'anthropic' ? EFFORT : adapter.defaultEffort);
+	const m = model ?? adapter.defaultModel;
+	const e = effort ?? adapter.defaultEffort;
+	assertBehaveModelAllowed(m, { commonDir, logFile: faultLogFile });
 	const sessionEnv = { ...scrubRecallEnv(env, { noKit, provider }).env, ...adapter.promptCacheEnv };
 	if (provider === 'google') {
 		const agyHome = (env && env.KIT_AGY_HOME) || home;
@@ -1096,11 +1115,12 @@ function defaultSpawnAsync(cmd, args, opts) {
  * Intake #150 P2: Async variant of runScenario using non-blocking spawn so runScenariosPool
  * executes true concurrent C=4/C=8 behaviour sessions without blocking the Node event loop.
  */
-export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAsync, provider = 'anthropic', model, effort, env = process.env, noKit = false, onBillable = null, onSpawn = null, agyProbe = null, osHome = os.homedir(), shellParity = 'shadow' }) {
+export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAsync, provider = 'anthropic', model, effort, env = process.env, noKit = false, onBillable = null, onSpawn = null, agyProbe = null, osHome = os.homedir(), shellParity = 'shadow', commonDir = null, faultLogFile = null }) {
 	if (provider === 'google') assertAgyRoSettings();
 	const adapter = PROVIDER_ADAPTERS[provider];
 	if (!adapter) throw Object.assign(new Error(`${s.id}: no behaviour adapter for provider ${JSON.stringify(String(provider).slice(0, 40))}`), { exitCode: 2, hookFault: true });
-	const m = model ?? (provider === 'anthropic' ? MODEL : adapter.defaultModel);
+	const m = model ?? adapter.defaultModel;
+	assertBehaveModelAllowed(m, { commonDir, logFile: faultLogFile });
 	const e = effort ?? (provider === 'anthropic' ? EFFORT : adapter.defaultEffort);
 	const sessionEnv = { ...scrubRecallEnv(env, { noKit, provider }).env, ...adapter.promptCacheEnv };
 	if (provider === 'google') {
@@ -1257,6 +1277,7 @@ export function behaviourLine({ label, cand, base, control, candAgain = null, ba
 	// K428: one line is one model, the second look's runs too; a run saved before the setting ran on the pin.
 	const models = new Set([...c, ...b, ...k, ...(candAgain || []).map(read), ...(baseAgain || []).map(read)].map((r) => r.model ?? MODEL));
 	if (models.size !== 1) throw new Error(`runs on more than one model: ${[...models].join(', ')}`);
+	assertBehaveModelAllowed([...models][0]);
 	if (!c.length || !b.length || !k.length) throw new Error('a line needs candidate, baseline and control runs');
 	if (b.some((r) => !r.released) || k.some((r) => !r.noKit)) throw new Error('a baseline run is on a released kit, and the control on none');
 	if (c.length !== RUNS || b.length !== RUNS) throw new Error(`a gate is ${RUNS} candidate runs and ${RUNS} release runs, flat; got ${c.length} and ${b.length}`);
@@ -1358,9 +1379,12 @@ async function main(argv) {
 	const rollbackPath = common ? path.join(common, ROLLBACK_LATCH_FILE) : undefined;
 	const breakerRollbackPath = common ? path.join(common, BREAKER_ROLLBACK_FILE) : undefined;
 	const licenceRollbackPath = common ? path.join(common, RECALL_LICENCE_ROLLBACK_FILE) : undefined;
-	const seat = resolveGateSeat({ env: process.env, rollbackPath });
+	const seat = resolveGateSeat({ env: process.env, rollbackPath, commonDir: common });
 	if (!seat.ok && seat.hookFault) hookFaultExit(seat.error);
 	if (!seat.ok) throw new Error(seat.error);
+	assertBehaveModelAllowed(seat.seat.model, { commonDir: common, logStderr: true });
+	const spendCapCheck = evaluateProviderSpendCap({ provider: seat.seat.provider, dailySpentUsd: 0, plannedRunUsd: 0, kitDir: KIT, commonDir: common, strictConfig: true });
+	if (!spendCapCheck.ok) hookFaultExit(`${spendCapCheck.code}: ${spendCapCheck.detail}`);
 	if (licenceRollbackPath) {
 		const licLatch = inspectRecallLicenceLatch(licenceRollbackPath);
 		if (licLatch.hookFault) hookFaultExit(licLatch.error);
@@ -1420,6 +1444,15 @@ async function main(argv) {
 		if (resume) console.log(`--resume: ${reuse.size} scenario(s) saved on ${head.slice(0, 7)} are graded from their records`);
 		// One session per scenario that runs again: checked against DAY_CAP, HEAD_BURN_CAP and the head's breaker in one locked step.
 		const planned = suite.scenarios.filter((s) => !((only && !only.has(s.id)) || reuse.has(s.id))).length;
+		const liveSpendCap = evaluateProviderSpendCap({
+			provider: seat.seat.provider,
+			dailySpentUsd: readTodayProviderSpendUsd(seat.seat.provider),
+			plannedRunUsd: estimatePlannedRunUsd(seat.seat.provider, planned),
+			kitDir: KIT,
+			commonDir: common,
+			strictConfig: true,
+		});
+		if (!liveSpendCap.ok) hookFaultExit(`${liveSpendCap.code}: ${liveSpendCap.detail}`);
 		const armKind = noKit ? 'control' : (released ? 'base' : 'cand');
 		// Intake #185: the owner's flag in the committed kit.config.json; shadow records the line, enforce sends it.
 		const shellParityMode = readShellParityMode(KIT);

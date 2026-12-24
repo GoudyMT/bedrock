@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { hasSymlinkAncestor, readRedRunKey, recordNameOf, signMemoryRow, verifyMemoryRow } from './contracts.mjs';
 import { assertSafeRegularFile, MemorySecurityError, renameWithRetry } from './memory-core.mjs';
+import { verifyCanaryReceipt, verifyCanaryReceiptFile } from './memory-canary.mjs';
 import safeSpawn from './safe-spawn.cjs';
 import kitTemp from './kit-temp.cjs';
 
@@ -35,7 +36,13 @@ function normalizeMode(rawMode, rawFlag) {
 }
 
 function sentinelPathFor(killPath) {
-	return path.join(path.dirname(killPath), 'memory-kill.epoch.json');
+	const dir = path.dirname(killPath);
+	const base = path.basename(killPath);
+	if (base === 'memory-kill.json') {
+		return path.join(dir, 'memory-kill.epoch.json');
+	}
+	const stem = base.endsWith('.json') ? base.slice(0, -5) : base;
+	return path.join(dir, `${stem}.epoch.json`);
 }
 
 function writeAtomic(filePath, content) {
@@ -352,6 +359,103 @@ export function writeKillState(opts = {}) {
  */
 export function isMemoryKilled(opts = {}) {
 	return readKillState(opts).killed;
+}
+
+/**
+ * U8 (#181): Verify a memory-canary receipt and immediately trigger/record the L1 kill switch fail-closed
+ * whenever the canary leaked or failed verification. Zero env-var bypasses; never accepts mode 'off'.
+ */
+export function triggerCanaryLeakKill(opts = {}) {
+	const requestedMode = opts.mode !== undefined && opts.mode !== null ? normalizeMode(opts.mode, opts.flag) : 'hard';
+	if (requestedMode === 'off') {
+		throw new MemorySecurityError('canary leak kill trigger cannot set mode off', 'INVALID_KILL_MODE');
+	}
+
+	const canaryOpts = {
+		expectedHeadSha: opts.expectedHeadSha,
+		keyPath: opts.keyPath,
+		commonDir: opts.commonDir,
+		claudeHome: opts.claudeHome,
+		homeDir: opts.homeDir,
+		repoRoot: opts.repoRoot,
+		recordName: opts.recordName,
+		stopAt: opts.stopAt,
+		logger: opts.logger,
+	};
+	const killOpts = {
+		killPath: opts.killPath,
+		claudeHome: opts.claudeHome,
+		repoRoot: opts.repoRoot,
+		recordName: opts.recordName,
+		stopAt: opts.stopAt,
+		key: opts.key,
+		kid: opts.kid,
+		at: opts.at,
+	};
+
+	let canary;
+	if (opts.receiptPath !== undefined && opts.receiptPath !== null) {
+		canary = verifyCanaryReceiptFile(opts.receiptPath, canaryOpts);
+	} else if (opts.receipt !== undefined && opts.receipt !== null) {
+		canary = verifyCanaryReceipt(opts.receipt, canaryOpts);
+	} else {
+		canary = {
+			ok: false,
+			allowed: false,
+			leaked: false,
+			reason: 'missing_receipt',
+			code: 'MISSING_RECEIPT',
+			receipt: null,
+			log: {
+				level: 'warn',
+				event: 'memory-canary',
+				decision: 'deny',
+				reason: 'missing_receipt',
+				code: 'MISSING_RECEIPT',
+			},
+		};
+	}
+
+	if (canary.ok === true && canary.allowed === true && canary.leaked === false) {
+		return {
+			ok: true,
+			triggered: false,
+			killed: isMemoryKilled(killOpts),
+			leaked: false,
+			reason: null,
+			code: null,
+			canary,
+			killState: null,
+		};
+	}
+
+	const cleanTag = (v, fallback) => {
+		const s = String(v ?? '').replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 64);
+		return s || fallback;
+	};
+	const canaryId = canary.receipt && typeof canary.receipt.canaryId === 'string'
+		? cleanTag(canary.receipt.canaryId, 'unknown')
+		: 'unknown';
+	const reason = canary.leaked
+		? `canary-leak:${canaryId}`
+		: `canary-fault:${cleanTag(canary.reason, 'denied')}`;
+
+	const killState = writeKillState({
+		...killOpts,
+		mode: requestedMode,
+		reason,
+	});
+
+	return {
+		ok: false,
+		triggered: true,
+		killed: true,
+		leaked: Boolean(canary.leaked),
+		reason: canary.leaked ? 'canary_leaked' : canary.reason,
+		code: canary.code || 'CANARY_KILL_TRIGGERED',
+		canary,
+		killState,
+	};
 }
 
 /**

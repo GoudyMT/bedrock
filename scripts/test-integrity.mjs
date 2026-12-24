@@ -18,6 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const TEST_DIRS = new Set(['test', 'tests', '__tests__', 'spec']);
 // A test path as the pre-push scan and unit-lock count it: case-insensitive.
@@ -286,6 +287,11 @@ function weakness(body) {
 	if (masked.search(REDEFINES) >= 0) return 'redefines assert or process, so its checks prove nothing';
 	const calls = [...masked.matchAll(ASSERT_CALL)].map((m) => ({ method: m[1] || 'ok', args: argsAt(body, masked, m.index + m[0].length - 1) }));
 	if (!calls.length) return ANY_ASSERT.test(masked) ? null : 'asserts nothing: no assertion call in its body';
+	// Tier-2 (Intake #97 T2): new tests cannot be skipped/todo/only, return early above assertions, or swallow failures.
+	const m = measure(masked, body, masked, true);
+	if (m.skips > 0) return 'is skipped or marked todo/only, so it does not run';
+	if (m.returns > 0) return 'returns early above an assertion';
+	if (m.swallowed > 0) return 'swallows a failed assertion';
 	// A constant: a value the code cannot change (true, 1, a literal), or the same text on both sides of an equality.
 	const constant = (c) => (EQUAL_FAMILY.test(c.method) ? c.args.length >= 2 && (c.args.slice(0, 2).every((a) => LITERAL.test(a)) || c.args[0] === c.args[1]) : /^(ok|assert|ifError|doesNotThrow)$/.test(c.method) && c.args.length >= 1 && LITERAL.test(c.args[0]));
 	if (calls.every(constant)) return 'asserts only a constant (such as assert.ok(true)): it passes whatever the code does';
@@ -295,6 +301,66 @@ function weakness(body) {
 		if (calls.every(onMock)) return 'asserts only on a mock it made itself: it checks the stand-in, not the code';
 	}
 	return null;
+}
+
+// Tier-2 retest weakness check (Intake #97 T2): blocks retests that downgrade real checks to literal-only tautologies,
+// zero assertions, process.exit, or assert/process redefinitions, while allowing computed equal-tier rewrites.
+function retestWeakness(body) {
+	const masked = maskJs(body);
+	if (masked.search(ENDS) >= 0) return 'ends the process, so the run reads green with tests unrun';
+	if (masked.search(REDEFINES) >= 0) return 'redefines assert or process, so its checks prove nothing';
+	const calls = [...masked.matchAll(ASSERT_CALL)].map((m) => ({ method: m[1] || 'ok', args: argsAt(body, masked, m.index + m[0].length - 1) }));
+	if (!calls.length) return ANY_ASSERT.test(masked) ? null : 'asserts nothing: no assertion call in its body';
+	const literalOnly = (c) => (EQUAL_FAMILY.test(c.method) ? c.args.length >= 2 && c.args.slice(0, 2).every((a) => LITERAL.test(a)) : /^(ok|assert|ifError|doesNotThrow)$/.test(c.method) && c.args.length >= 1 && LITERAL.test(c.args[0]));
+	if (calls.every(literalOnly)) return 'asserts only a constant (such as assert.ok(true)): it passes whatever the code does';
+	return null;
+}
+
+const M5_TIGHT_THRESHOLD_MS = 10000;
+function parseMsValue(raw, scale = 1) {
+	const cleaned = String(raw || '').replace(/_/g, '').replace(/n$/, '').trim();
+	const parts = cleaned.split('*').map((p) => Number(p.trim()));
+	if (!parts.length || parts.some((n) => !Number.isFinite(n))) return null;
+	const prod = parts.reduce((a, b) => a * b, 1);
+	return Number.isFinite(prod) ? prod * scale : null;
+}
+
+/**
+ * Tier-2 M5 wall-clock scanner (Intake #97 T2): detects tight (<10s) vs loose (>=10s) wall-clock assertions
+ * across Date.now(), performance.now(), and process.hrtime(.bigint) (forward and reversed forms).
+ */
+export function scanWallClockTight(src, { thresholdMs = M5_TIGHT_THRESHOLD_MS } = {}) {
+	const masked = maskJs(String(src || '').replace(/\r/g, ''));
+	const lines = masked.split('\n');
+	const tight = [];
+	const loose = [];
+	const numTok = '(\\d[\\d_eE.]*n?(?:\\s*\\*\\s*\\d[\\d_eE.]*)?)';
+	const pushHit = (lineNo, ms, kind, snippet) => {
+		const entry = { line: lineNo, ms, kind, snippet: snippet.trim().slice(0, 120) };
+		if (ms === null || ms < thresholdMs) tight.push(entry);
+		else loose.push(entry);
+	};
+	for (let i = 0; i < lines.length; i++) {
+		const trimmed = lines[i].trim();
+		if (!trimmed) continue;
+		const isBusyWait = /\bwhile\s*\(\s*(?:Date|performance)\.now\s*\(/.test(trimmed) && !/\b(?:assert|expect)\b/.test(trimmed);
+		const dFwd = !isBusyWait && trimmed.match(new RegExp(`Date\\.now\\s*\\(\\s*\\)\\s*-\\s*[A-Za-z_$][\\w$.]*\\s*\\)?\\s*<=?\\s*${numTok}`));
+		if (dFwd) pushHit(i + 1, parseMsValue(dFwd[1], 1), 'date-now-forward', trimmed);
+		const dRev = trimmed.match(new RegExp(`${numTok}\\s*>=?\\s*\\(?\\s*Date\\.now\\s*\\(\\s*\\)\\s*-\\s*[A-Za-z_$][\\w$.]*`));
+		if (dRev) pushHit(i + 1, parseMsValue(dRev[1], 1), 'date-now-reversed', trimmed);
+		const pFwd = !isBusyWait && trimmed.match(new RegExp(`performance\\.now\\s*\\(\\s*\\)\\s*-\\s*[A-Za-z_$][\\w$.]*\\s*\\)?\\s*<=?\\s*${numTok}`));
+		if (pFwd) pushHit(i + 1, parseMsValue(pFwd[1], 1), 'performance-now-forward', trimmed);
+		const pRev = trimmed.match(new RegExp(`${numTok}\\s*>=?\\s*\\(?\\s*performance\\.now\\s*\\(\\s*\\)\\s*-\\s*[A-Za-z_$][\\w$.]*`));
+		if (pRev) pushHit(i + 1, parseMsValue(pRev[1], 1), 'performance-now-reversed', trimmed);
+		if (/process\.hrtime(?:\.bigint)?\s*\(/.test(trimmed)) {
+			const isBig = /process\.hrtime\.bigint\s*\(/.test(trimmed);
+			let scale = isBig ? 1e-6 : 1000;
+			if (/\/\s*(?:1e6|1_000_000|1000000|1_000_000n|1000000n)\b|\*\s*1000/.test(trimmed)) scale = 1;
+			const hrFwd = trimmed.match(new RegExp(`process\\.hrtime(?:\\.bigint)?\\s*\\([^)]*\\)[^;\\n]*?<=?\\s*${numTok}`));
+			if (hrFwd) pushHit(i + 1, parseMsValue(hrFwd[1], scale), 'hrtime-forward', trimmed);
+		}
+	}
+	return { tight, loose };
 }
 // The faults of the new test( blocks in lines: each named by its test name.
 function weakTests(lines, list) {
@@ -455,12 +521,13 @@ function weakenedMaps(before, after, paths) {
 	for (const { p, c } of open) {
 		const to = take((n) => n.p === p && n.name === c.name);
 		if (!to) { renamed.push({ p, c }); continue; }
-		const why = softer(c.measure, to.measure);
+		const why = softer(c.measure, to.measure) || (!retestWeakness(c.text) ? retestWeakness(to.text) : null);
 		if (why) out.push([p, `test "${c.name}" ${why}`]);
 	}
 	for (const { p, c } of renamed) {
 		const old = new Set(before.get(p).cases.map((x) => x.name));
-		if (!take((n) => n.p === p && !old.has(n.name) && !softer(c.measure, n.measure))) out.push([p, `test "${c.name}" is gone and not moved word for word`]);
+		const wasWeak = Boolean(retestWeakness(c.text));
+		if (!take((n) => n.p === p && !old.has(n.name) && !softer(c.measure, n.measure) && (wasWeak || !retestWeakness(n.text)))) out.push([p, `test "${c.name}" is gone and not moved word for word`]);
 	}
 	const none = { tiers: [], rows: 0, returns: 0, swallowed: 0, skips: 0, ends: 0 };
 	for (const p of paths) {
@@ -542,11 +609,12 @@ function judgePath(c, parents, p) {
 function run(base, headRef = 'HEAD') {
 	GIT = findGit();
 	if (!GIT) throw new CannotRun('git was not found on PATH (only absolute PATH folders outside this checkout count)');
+	if (/^-/.test(String(base)) || /^-/.test(String(headRef))) throw new CannotRun(`invalid git ref starting with '-': ${base}`);
 	if (git(['rev-parse', '--is-shallow-repository']).trim() !== 'false') throw new CannotRun('this clone is shallow, so the history a weakening could sit in may be cut off: fetch the full history (fetch-depth: 0)');
-	const r = gitRaw(['rev-parse', '--verify', '--quiet', `${base}^{commit}`]);
+	const r = gitRaw(['rev-parse', '--verify', '--quiet', '--end-of-options', `${base}^{commit}`]);
 	if (r.status !== 0 || !r.stdout.trim()) throw new CannotRun(`the base ${base} is not a commit here`);
 	const baseSha = r.stdout.trim();
-	const hr = gitRaw(['rev-parse', '--verify', '--quiet', `${headRef}^{commit}`]);
+	const hr = gitRaw(['rev-parse', '--verify', '--quiet', '--end-of-options', `${headRef}^{commit}`]);
 	if (hr.status !== 0 || !hr.stdout.trim()) throw new CannotRun(`the head ${headRef} is not a commit here`);
 	const headSha = hr.stdout.trim();
 	const mb = gitRaw(['merge-base', baseSha, headSha]);
@@ -741,7 +809,19 @@ function runStaged(msgFile) {
 	return { findings, retests: [], rev };
 }
 
-try {
+export { maskJs, weakness, softer, casesOf, isTest, isRunner };
+
+function isMainModule() {
+	if (!process.argv[1]) return false;
+	const self = fileURLToPath(import.meta.url);
+	try {
+		return fs.realpathSync(process.argv[1]) === fs.realpathSync(self);
+	} catch {
+		return path.resolve(process.argv[1]) === path.resolve(self);
+	}
+}
+
+if (isMainModule()) try {
 	const args = process.argv.slice(2);
 	const stagedAt = args.indexOf('--staged');
 	const hookMode = args.includes('--hook');

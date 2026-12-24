@@ -44,7 +44,7 @@ test('U4 kit.config.json consolidates O4b const-list enforcers ledger caps and m
 	assert.equal(config.caps.skill, 14000, 'caps.skill');
 	for (const step of ['recall-gate', 'behaviour-gate']) {
 		assert.equal(config.steps[step].enforcer, 'const-list:scripts/recall.mjs#GATE_MODELS', `${step} enforcer`);
-		assert.equal(config.steps[step].floor, 'claude-sonnet-5-5', `${step} floor is claude-sonnet-5-5 (#170)`);
+		assert.equal(config.steps[step].floor, 'claude-haiku-5-5', `${step} floor is claude-haiku-5-5 (v2.5.0 K198)`);
 	}
 	assert.deepEqual(config.steps['mine-rules'], { model: 'claude-haiku-5-5', effort: 'low', enforcer: 'script:scripts/mine-rules.mjs' });
 	assert.deepEqual(config.board, {

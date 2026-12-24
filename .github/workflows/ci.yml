@@ -116,13 +116,15 @@ jobs:
       # a PR's earlier run can write a cache entry under any key, and the PR's own entries are read first. No such
       # run, or no map in it, and the PR runs every test.
       - name: Load the coverage map for the base commit
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: node scripts/ci-map-resolve.mjs --base "$BASE_SHA" --mode selection --repo "$REPO"
+        run: |
+          M="$RUNNER_TEMP/base/scripts/ci-map-resolve.mjs"; [ -f "$M" ] || { echo "the base has no ci-map-resolve.mjs: this PR's copy runs"; M=scripts/ci-map-resolve.mjs; }
+          node "$M" --base "$BASE_SHA" --mode selection --repo "$REPO"
 
       # Changed, or the whole suite when the selection has nothing sound to stand on (no map for the base, a deleted
       # file, a change to a workflow, the runner, the harness or the map tracer).
@@ -132,6 +134,7 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GIT_NO_REPLACE_OBJECTS: '1'
         run: |
           # The base's own selection rule, never the PR's copy, which could drop itself from the risky list (K9).
           git show "$BASE_SHA:scripts/pr-scope.mjs" > "$RUNNER_TEMP/pr-scope.mjs" 2>/dev/null || printf '%s\n' 'process.stdout.write("scope=full\nwhy=the base has no pr-scope\n")' > "$RUNNER_TEMP/pr-scope.mjs"
@@ -460,13 +463,15 @@ jobs:
           node "$G/scripts/test-check.mjs" "$BASE_SHA" --strict --windows --budget 120 "${record[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Load the coverage map for the base commit
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: node scripts/ci-map-resolve.mjs --base "$BASE_SHA" --mode selection --repo "$REPO"
+        run: |
+          M="$RUNNER_TEMP/base/scripts/ci-map-resolve.mjs"; [ -f "$M" ] || { echo "the base has no ci-map-resolve.mjs: this PR's copy runs"; M=scripts/ci-map-resolve.mjs; }
+          node "$M" --base "$BASE_SHA" --mode selection --repo "$REPO"
 
       # The 30 s per-test cap is a report on every lane (K401), so Windows needs no cap of its own.
       - name: Windows tests
@@ -539,6 +544,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GIT_NO_REPLACE_OBJECTS: '1'
         run: |
           if [ "$EVENT" != "pull_request" ]; then echo "install=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           # The base's own rule decides, never the PR's copy of it (K9): only files install never reads skip it (K8).
@@ -552,8 +558,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          SIZE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: node scripts/ci-map-resolve.mjs --base "$SIZE_SHA" --mode sizing --repo "$REPO"
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          GIT_NO_REPLACE_OBJECTS: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/base"
+          git archive "$BASE_SHA" scripts 2>/dev/null | tar -x -C "$RUNNER_TEMP/base" || true
+          M="$RUNNER_TEMP/base/scripts/ci-map-resolve.mjs"; [ -f "$M" ] || { echo "the base has no ci-map-resolve.mjs: this PR's copy runs"; M=scripts/ci-map-resolve.mjs; }
+          node "$M" --base "$BASE_SHA" --mode sizing --repo "$REPO"
 
       # Runner and slice counts from the map's measured time (scripts/ci-size.mjs, base copy). Cold/404 defaults to MAX_RUNNERS=6 (24 shards).
       - name: Size the jobs
@@ -705,7 +716,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: node scripts/ci-map-resolve.mjs --base "$BASE_SHA" --mode selection --repo "$REPO"
+          GIT_NO_REPLACE_OBJECTS: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/base"
+          git archive "$BASE_SHA" scripts 2>/dev/null | tar -x -C "$RUNNER_TEMP/base" || true
+          M="$RUNNER_TEMP/base/scripts/ci-map-resolve.mjs"; [ -f "$M" ] || { echo "the base has no ci-map-resolve.mjs: this PR's copy runs"; M=scripts/ci-map-resolve.mjs; }
+          node "$M" --base "$BASE_SHA" --mode selection --repo "$REPO"
 
       - name: Flips within the budget (report only)
         run: node scripts/flip-plan.mjs --base ${{ github.event.pull_request.base.sha }} --budget 150 || echo "flip-plan exit $? is report only, so this job still passes"
@@ -814,6 +830,7 @@ jobs:
         env:
           PR_BASE: origin/${{ github.base_ref }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          GIT_NO_REPLACE_OBJECTS: '1'
         # K105 (the build 14 sweep): a change install reads moves VERSION, so its fix ledger is read; the base's own rule
         # says which changes those are (K9).
         run: |
@@ -926,6 +943,7 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft }}
           PR_NUM: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
+          GIT_NO_REPLACE_OBJECTS: '1'
         # The base branch's gate judges the PR, so a PR cannot loosen the check it is graded by. It sits beside the
         # PR's copy so it finds the repo the same way; it reads the ruler from the PR's head commit.
         run: |
@@ -1171,6 +1189,7 @@ jobs:
           node "$A" "$J" --allow-main-push
 
       - name: Coverage map for the time budget
+        id: budgetmap
         if: ${{ !cancelled() }}
         shell: bash
         env:
@@ -1181,7 +1200,8 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ "$EVENT" = "pull_request" ]; then
-            node scripts/ci-map-resolve.mjs --base "$BASE_SHA" --mode sizing --repo "$REPO"
+            M="$RUNNER_TEMP/base/scripts/ci-map-resolve.mjs"; [ -f "$M" ] || { echo "the base has no ci-map-resolve.mjs: this PR's copy runs"; M=scripts/ci-map-resolve.mjs; }
+            node "$M" --base "$BASE_SHA" --mode sizing --repo "$REPO"
           else
             node scripts/ci-map-resolve.mjs --run-id "$RUN_ID" --repo "$REPO"
           fi
@@ -1245,6 +1265,7 @@ jobs:
           faults=()
           for f in $STATIC_FAULTS; do faults+=("static: $f"); done
           if [ "${{ steps.budget.outcome == 'failure' }}" = "true" ]; then faults+=("kit-tests: budget"); fi
+          if [ "${{ steps.budgetmap.outcome == 'failure' }}" = "true" ]; then faults+=("kit-tests: budgetmap"); fi
           if [ "${{ steps.attempt.outcome == 'failure' }}" = "true" ]; then faults+=("kit-tests: attempt"); fi
           echo "Base-copy report"
           if [ "${#faults[@]}" -eq 0 ]; then

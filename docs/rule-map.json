@@ -125,6 +125,7 @@
     "tests/kit-rules.test.mjs",
     "tests/kit-sweep.test.mjs",
     "tests/overwatch.test.mjs",
+    "tests/recall-v250-flips.test.mjs",
     "tests/size-band.test.mjs"
    ],
    "workflows": []
@@ -185,6 +186,7 @@
    "tests": [
     "tests/agy-adapter.test.mjs",
     "tests/ci-workflows.test.mjs",
+    "tests/closeout.test.mjs",
     "tests/comment-label.test.mjs",
     "tests/doc-freshness.test.mjs",
     "tests/escape-valve.test.mjs",
@@ -288,6 +290,7 @@
     "tests/recall-behave.test.mjs",
     "tests/recall-downshift-shadow.test.mjs",
     "tests/recall-pool-ledger.test.mjs",
+    "tests/recall-v250-flips.test.mjs",
     "tests/run-records-kept.test.mjs"
    ],
    "workflows": []
@@ -298,6 +301,7 @@
    "tests": [
     "tests/agents-cold-start.test.mjs",
     "tests/ask-dont-guess.test.mjs",
+    "tests/recall-v250-flips.test.mjs",
     "tests/release-check.test.mjs"
    ],
    "workflows": []
@@ -495,6 +499,7 @@
     "tests/plan-graph.test.mjs",
     "tests/plan-preflight-core.test.mjs",
     "tests/pr-body-optical-lens.test.mjs",
+    "tests/recall-v250-flips.test.mjs",
     "tests/release-check.test.mjs",
     "tests/rule-cues-quiet.test.mjs",
     "tests/slots.test.mjs",
@@ -644,6 +649,7 @@
     "tests/memory-curator.test.mjs",
     "tests/memory-kill.test.mjs",
     "tests/owner-proof.test.mjs",
+    "tests/pr-scope.test.mjs",
     "tests/pre-grade.test.mjs",
     "tests/recall-agy-cutover.test.mjs",
     "tests/recall-api-runner.test.mjs",
@@ -653,10 +659,12 @@
     "tests/recall-ci.test.mjs",
     "tests/recall-downshift-shadow.test.mjs",
     "tests/recall-pool-soak.test.mjs",
+    "tests/recall-v250-flips.test.mjs",
     "tests/resume-packet.test.mjs",
     "tests/spof20-core.test.mjs",
     "tests/springboard-core.test.mjs",
     "tests/sweep-s2-hardening.test.mjs",
+    "tests/test-check-a1.test.mjs",
     "tests/test-lock.test.mjs",
     "tests/what-holds.test.mjs",
     "tests/worker.test.mjs"
@@ -720,6 +728,7 @@
     "tests/recall-behave.test.mjs",
     "tests/release-tag-verify.test.mjs",
     "tests/release-verify.test.mjs",
+    "tests/test-check-a1.test.mjs",
     "tests/test-lock.test.mjs",
     "tests/test-scope.test.mjs"
    ],
@@ -783,6 +792,7 @@
     "tests/pin-check.test.mjs",
     "tests/recovery-rail.test.mjs",
     "tests/rule-map.test.mjs",
+    "tests/test-check-a1.test.mjs",
     "tests/test-check.test.mjs",
     "tests/test-format.test.mjs",
     "tests/test-integrity.test.mjs",

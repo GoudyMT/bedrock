@@ -18,9 +18,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { appendEvent, appendEventBestEffort } from './event-log.mjs';
 import { readSharedBuilds, resolveBuildKey } from './build-key.mjs';
-import { buildSeatTuple } from './contracts.mjs';
-import { formatDelivery, loadShelf, rankCards } from './memory-core.mjs';
+import { buildSeatTuple, readRedRunKey } from './contracts.mjs';
+import { formatDelivery, loadShelf, MemorySecurityError, rankCards } from './memory-core.mjs';
+import { checkCuratorGraduation, writeCuratedCard } from './memory-curator.mjs';
 import { isMemoryKilled } from './memory-kill.mjs';
+import { verifyLifecycleGuards } from './memory-lifecycle.mjs';
+import { loadShardsConfig, routeCardsOverCliff, routeShardsC1, SHARD_CARD_CLIFF } from './memory-shards.mjs';
 
 const LIST = 'kit-unit-files.txt';
 const UNIT_NAME = /^[A-Za-z0-9._-]{1,64}$/;
@@ -349,12 +352,188 @@ function trustedBase(root) {
 	return '';
 }
 
-export function fastUnitCheck({ repoRoot = process.cwd(), commonDir: optCommon = null, claudeHome = null, seenIds = null, sessionBytesUsed = 0 } = {}) {
+const DEFAULT_UNIT_SHARDS_CONFIG = Object.freeze({
+	version: 1,
+	cardCliffThreshold: SHARD_CARD_CLIFF,
+	shards: [
+		{ id: 'kit', name: 'kit', globs: ['scripts/**', 'user/**', 'project/**', 'rules/**', '.githooks/**'], priority: 10 },
+		{ id: 'project', name: 'project', globs: ['**/*'], priority: 1 },
+	],
+});
+
+function resolveUnitShardsCfg(root, shardsConfig, shardsConfigPath) {
+	if (shardsConfig && typeof shardsConfig === 'object') return shardsConfig;
+	const candidate = shardsConfigPath
+		? path.resolve(root, shardsConfigPath)
+		: path.join(root, '.claude', 'shards.json');
+	if (fs.existsSync(candidate)) return loadShardsConfig(candidate);
+	return DEFAULT_UNIT_SHARDS_CONFIG;
+}
+
+/**
+ * #176 C1 smart memory shard routing + >740 card cliff partitioning for unit-lock.
+ */
+export function routeUnitMemoryShards({ repoRoot = process.cwd(), files = [], cards = [], shardsConfig = null, shardsConfigPath = null } = {}) {
+	const cfg = resolveUnitShardsCfg(path.resolve(repoRoot), shardsConfig, shardsConfigPath);
+	const route = Array.isArray(files) && files.length > 0
+		? routeShardsC1({ files }, cfg, { cardCount: Array.isArray(cards) ? cards.length : 0 })
+		: { ok: true, fenced: false, shard: 'project', routes: [], sharded: Array.isArray(cards) && cards.length > SHARD_CARD_CLIFF };
+	if (Array.isArray(cards) && cards.length > SHARD_CARD_CLIFF) {
+		const partitioned = routeCardsOverCliff(cards, cfg);
+		return { ...partitioned, route };
+	}
+	return {
+		ok: route.ok,
+		totalCards: Array.isArray(cards) ? cards.length : 0,
+		overCliff: false,
+		shardCount: 1,
+		shards: { [route.shard || 'project']: { cards: Array.isArray(cards) ? cards : [], bytes: 0, splitFrom: null } },
+		route,
+	};
+}
+
+/**
+ * #181 Memory Canary + #176 C2 Owner Intent fail-closed verifier for unit-lock (U8 carry-over).
+ * Always binds explicit non-wildcard requiredScope, derives repoRoot+commonDir+HEAD from git,
+ * passes killOpts so leaked/invalid canaries trip L1 kill-switch, and rejects caller keyPath/now.
+ */
+export function verifyUnitLockMemoryGuards(repoRoot = process.cwd(), opts = {}) {
+	if (!opts || typeof opts !== 'object') {
+		return { ok: false, allowed: false, code: 'INVALID_OPTIONS', reason: 'options object is required' };
+	}
+	if ((Object.prototype.hasOwnProperty.call(opts, 'keyPath') && opts.keyPath !== undefined)
+		|| (Object.prototype.hasOwnProperty.call(opts, 'now') && opts.now !== undefined)) {
+		return { ok: false, allowed: false, code: 'FORBIDDEN_CALLER_OVERRIDE', reason: 'caller-supplied keyPath or now is forbidden' };
+	}
+	const requiredScope = opts.requiredScope !== undefined && opts.requiredScope !== null
+		? String(opts.requiredScope)
+		: 'unit-lock:check';
+	if (!requiredScope.trim() || requiredScope !== requiredScope.trim() || requiredScope.includes('*')) {
+		return { ok: false, allowed: false, code: 'WILDCARD_SCOPE_REJECTED', reason: 'explicit non-wildcard requiredScope is required' };
+	}
+	const absStart = path.resolve(repoRoot);
+	const topRes = gitAt(absStart, ['rev-parse', '--show-toplevel']);
+	const commonRes = gitAt(absStart, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+	if (topRes.status !== 0 || commonRes.status !== 0) {
+		if (opts.requireCanary || opts.requireIntent) {
+			return { ok: false, allowed: false, code: 'MISSING_GIT_CONTEXT', reason: 'cannot derive repoRoot and commonDir from git' };
+		}
+		return { ok: true, allowed: true, skipped: true, code: null, reason: null };
+	}
+	const root = path.resolve(topRes.stdout.trim());
+	const common = path.resolve(commonRes.stdout.trim());
+	const scopeSlug = requiredScope.replace(/[^a-zA-Z0-9._-]+/g, '_');
+	const canaryPath = opts.canaryReceiptPath ? path.resolve(opts.canaryReceiptPath) : path.join(common, 'kit-memory', 'canary-receipt.json');
+	const intentPath = opts.intentPath ? path.resolve(opts.intentPath) : path.join(common, 'kit-memory', `owner-intent-${scopeSlug}.json`);
+	const hasCanary = Boolean(fs.lstatSync(canaryPath, { throwIfNoEntry: false }));
+	const hasIntent = Boolean(fs.lstatSync(intentPath, { throwIfNoEntry: false }));
+	const needCanary = Boolean(hasCanary || opts.requireCanary === true);
+	const needIntent = Boolean(hasIntent || opts.requireIntent === true);
+	if (!needCanary && !needIntent) {
+		return { ok: true, allowed: true, skipped: true, code: null, reason: null };
+	}
+	const claudeHome = opts.claudeHome || null;
+	try {
+		isMemoryKilled({ repoRoot: root, claudeHome });
+	} catch (err) {
+		return { ok: false, allowed: false, code: (err && err.code) || 'KILL_STATE_FAULT', reason: String((err && err.message) || err) };
+	}
+	const headRes = gitAt(root, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+	const expectedHeadSha = headRes.status === 0 ? headRes.stdout.trim() : '';
+	return verifyLifecycleGuards({
+		repoRoot: root,
+		commonDir: common,
+		claudeHome,
+		expectedHeadSha,
+		requiredScope,
+		requireCanary: needCanary,
+		requireIntent: needIntent,
+		canaryReceiptPath: needCanary ? canaryPath : undefined,
+		intentPath: needIntent ? intentPath : undefined,
+		killOpts: { repoRoot: root, claudeHome },
+	});
+}
+
+/**
+ * U7 + U8 carry-over: curator auto-write path gated on checkCuratorGraduation (10-run soak + receipt)
+ * and fail-closed canary/intent guards. Never accepts caller keyPath or now.
+ */
+export function guardedUnitCuratorWrite(opts = {}) {
+	if (!opts || typeof opts !== 'object') {
+		return { ok: false, blocked: true, code: 'INVALID_OPTIONS', reason: 'options object is required' };
+	}
+	if ((Object.prototype.hasOwnProperty.call(opts, 'keyPath') && opts.keyPath !== undefined)
+		|| (Object.prototype.hasOwnProperty.call(opts, 'now') && opts.now !== undefined)) {
+		return { ok: false, blocked: true, code: 'FORBIDDEN_CALLER_OVERRIDE', reason: 'caller-supplied keyPath or now is forbidden' };
+	}
+	const requiredScope = opts.requiredScope !== undefined && opts.requiredScope !== null
+		? String(opts.requiredScope)
+		: 'unit-lock:curator-write';
+	if (!requiredScope.trim() || requiredScope !== requiredScope.trim() || requiredScope.includes('*')) {
+		return { ok: false, blocked: true, code: 'WILDCARD_SCOPE_REJECTED', reason: 'explicit non-wildcard requiredScope is required' };
+	}
+	const absStart = path.resolve(opts.repoRoot || process.cwd());
+	const topRes = gitAt(absStart, ['rev-parse', '--show-toplevel']);
+	const commonRes = gitAt(absStart, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+	if (topRes.status !== 0 || commonRes.status !== 0) {
+		return { ok: false, blocked: true, code: 'MISSING_GIT_CONTEXT', reason: 'not inside a git repository' };
+	}
+	const repoRoot = path.resolve(topRes.stdout.trim());
+	const commonDir = path.resolve(commonRes.stdout.trim());
+	const claudeHome = opts.claudeHome || null;
+	if (isMemoryKilled({ repoRoot, claudeHome })) {
+		return { ok: false, blocked: true, code: 'MEMORY_KILLED', reason: 'memory delivery and curator writes are killed' };
+	}
+	const guard = verifyUnitLockMemoryGuards(repoRoot, {
+		claudeHome,
+		requiredScope,
+		intentPath: opts.intentPath,
+		canaryReceiptPath: opts.canaryReceiptPath,
+		requireIntent: Boolean(opts.requireIntent),
+		requireCanary: Boolean(opts.requireCanary),
+	});
+	if (!guard.ok) {
+		return { ok: false, blocked: true, code: guard.code || 'MEMORY_GUARD_DENIED', reason: guard.reason, guard };
+	}
+	if (!opts.receiptPath || typeof opts.receiptPath !== 'string') {
+		return { ok: false, blocked: true, code: 'MISSING_GRADUATION_RECEIPT', reason: '10-run shadow graduation receipt path is required' };
+	}
+	const signingKey = readRedRunKey([repoRoot, commonDir], claudeHome ? { claudeHome: String(claudeHome) } : {});
+	if (!signingKey) {
+		return { ok: false, blocked: true, code: 'MISSING_SIGNING_KEY', reason: 'red-run.key missing; cannot verify curator graduation or sign L3 write' };
+	}
+	const grad = checkCuratorGraduation({
+		logPath: opts.logPath,
+		key: signingKey,
+		receiptPath: opts.receiptPath,
+		stopAt: commonDir,
+	});
+	if (!grad.graduated) {
+		return { ok: false, blocked: true, code: 'CURATOR_NOT_GRADUATED', reason: grad.reason || 'curator has not graduated 10-run soak', grad };
+	}
+	return writeCuratedCard({
+		l3Path: opts.l3Path,
+		card: opts.card,
+		key: signingKey,
+		stopAt: commonDir,
+	});
+}
+
+export function fastUnitCheck({ repoRoot = process.cwd(), commonDir: optCommon = null, claudeHome = null, seenIds = null, sessionBytesUsed = 0, shardsConfig = null, shardsConfigPath = null, requireMemoryGuards = false } = {}) {
 	const root = path.resolve(repoRoot);
 	const common = optCommon ? path.resolve(optCommon) : (() => {
 		const g = gitAt(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
 		return g.status === 0 ? path.resolve(g.stdout.trim()) : path.join(root, '.git');
 	})();
+	const memGuard = verifyUnitLockMemoryGuards(root, {
+		claudeHome,
+		requiredScope: 'unit-lock:check',
+		requireCanary: Boolean(requireMemoryGuards),
+		requireIntent: Boolean(requireMemoryGuards),
+	});
+	if (!memGuard.ok) {
+		throw new MemorySecurityError(`unit-lock memory guard refused: ${memGuard.code || memGuard.reason}`, memGuard.code || 'MEMORY_GUARD_DENIED');
+	}
 	const where = gitAt(root, ['rev-parse', '--path-format=absolute', '--git-path', LIST]);
 	const listFile = where.status === 0 ? where.stdout.trim() : null;
 	const locked = [];
@@ -375,15 +554,30 @@ export function fastUnitCheck({ repoRoot = process.cwd(), commonDir: optCommon =
 		: [];
 
 	let memory = { text: '', bytes: 0, delivered: [] };
+	let shardRoute = null;
 	if (locked.length > 0 && !isMemoryKilled({ repoRoot: root, claudeHome })) {
 		const baseSha = trustedBase(root);
 		if (baseSha) {
 			const shelf = loadShelf({ repoRoot: root, commonDir: common, baseSha });
-			const ranked = rankCards(shelf.cards, { files: locked });
+			let pool = shelf.cards;
+			if (pool.length > SHARD_CARD_CLIFF) {
+				shardRoute = routeUnitMemoryShards({ repoRoot: root, files: locked, cards: pool, shardsConfig, shardsConfigPath });
+				if (shardRoute.ok && shardRoute.route && shardRoute.route.shard) {
+					const prefix = shardRoute.route.shard;
+					const picked = [];
+					for (const [name, bucket] of Object.entries(shardRoute.shards)) {
+						if (name === prefix || name.startsWith(`${prefix}_part-`) || name.startsWith(`${prefix}--`)) {
+							picked.push(...bucket.cards);
+						}
+					}
+					if (picked.length > 0) pool = picked;
+				}
+			}
+			const ranked = rankCards(pool, { files: locked });
 			memory = formatDelivery(ranked, { stage: 'cli', seenIds, sessionBytesUsed });
 		}
 	}
-	return { ok: outside.length === 0, locked, changed, outside, memory };
+	return { ok: outside.length === 0, locked, changed, outside, memory, shardRoute };
 }
 
 // One row in kit-guard-open.log in the git common dir: why an action was blocked. A failure to write it is swallowed.

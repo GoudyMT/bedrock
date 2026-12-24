@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { BUILD_STAGE_MAX_BYTES, EVENT_MAX_BYTES, MSG_MAX, activeLeases, leaseCap, validateEvent } from './contracts.mjs';
+import { BUILD_STAGE_MAX_BYTES, EVENT_MAX_BYTES, MSG_MAX, activeLeases, leaseCap, validateEvent, validateTrajectoryRow } from './contracts.mjs';
 
 export const LEASE_TTL_MS = 15 * 60 * 1000;
 export const LOCK_TIMEOUT_MS = 3000;
@@ -19,10 +19,12 @@ const LOCK = 'kit-events.lock';
 const EVENTS = 'kit-events.jsonl';
 const LEASES = 'kit-leases.json';
 const SPEND = 'kit-spend-state.json';
+export const TRAJECTORY_LOG = 'kit-trajectory.jsonl';
 const RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
 const BEST_EFFORT_TRIES = 5;
-const lockCore = createRequire(import.meta.url)('./lock-core.cjs');
+const require = createRequire(import.meta.url);
+const lockCore = require('./lock-core.cjs');
 // A swarm call that only reads or renames starts no agent: it costs no spawn and writes no row.
 const SKIPPED_ACTIONS = new Set(['status', 'models', 'title', 'kill']);
 // The sign-ins whose spend is the subscription's, not a metered bill.
@@ -209,7 +211,7 @@ export function recordSubagentSpend(common, call) {
  */
 export function recordDelegateCost(common, call) {
 	const c = call || {};
-	const prices = createRequire(import.meta.url)('../kit-hooks/prices.cjs');
+	const prices = require('../kit-hooks/prices.cjs');
 	const usd = prices.dollars(c.usage, c.model);
 	return { ...applySpend(common, { head: c.head, usd, source: c.source, count: 0, run: typeof c.run === 'string' && c.run !== '' ? c.run : undefined }), usd };
 }
@@ -358,6 +360,54 @@ export function releaseSlot(common, slotId) {
 		if (Buffer.byteLength(JSON.stringify(row)) <= EVENT_MAX_BYTES) fs.appendFileSync(path.join(common, EVENTS), `${JSON.stringify(row)}\n`);
 		return { ok: true, released: gone !== undefined };
 	});
+}
+
+/**
+ * Intake #141: appends one validated trajectory row to <common>/kit-trajectory.jsonl under the events lock.
+ */
+export function appendTrajectoryEvent(common, row) {
+	const full = { ...row, at: row && row.at !== undefined ? row.at : isoNow() };
+	const verdict = validateTrajectoryRow(full);
+	if (!verdict.ok) throw new Error(`trajectory event refused: ${verdict.errors.join('; ')}`);
+	withEventsLock(common, () => appendLineWithRetry(path.join(common, TRAJECTORY_LOG), `${JSON.stringify(full)}\n`));
+	return full;
+}
+
+/**
+ * Intake #141: reads trajectory rows from <common>/kit-trajectory.jsonl, skipping malformed lines and optionally
+ * filtering by runId or gateId.
+ */
+export function readTrajectoryEvents(common, opts = {}) {
+	const file = path.join(common, TRAJECTORY_LOG);
+	let text;
+	try {
+		text = fs.readFileSync(file, 'utf8');
+	} catch (e) {
+		if (e.code === 'ENOENT') return { rows: [], malformed: 0 };
+		throw e;
+	}
+	const runId = opts && typeof opts.runId === 'string' && opts.runId !== '' ? opts.runId : null;
+	const gateId = opts && typeof opts.gateId === 'string' && opts.gateId !== '' ? opts.gateId : null;
+	const rows = [];
+	let malformed = 0;
+	for (const line of text.split(/\r?\n/)) {
+		if (!line.trim()) continue;
+		let parsed;
+		try {
+			parsed = JSON.parse(line);
+		} catch {
+			malformed += 1;
+			continue;
+		}
+		if (!validateTrajectoryRow(parsed).ok) {
+			malformed += 1;
+			continue;
+		}
+		if (runId !== null && parsed.runId !== runId) continue;
+		if (gateId !== null && parsed.gateId !== gateId) continue;
+		rows.push(parsed);
+	}
+	return { rows, malformed };
 }
 
 const CLI_USAGE = 'usage: node event-log.mjs append <common> <json> | tail <common> [offset] | acquire <common> <json> | release <common> <slotId> | spend <common> <json> | cost <common> <json>';

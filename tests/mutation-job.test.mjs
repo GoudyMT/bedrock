@@ -242,7 +242,7 @@ test('the minimal-code job downloads the base commit map on a full checkout befo
 	const job = minimalJob();
 	assert.ok(job, 'no minimal-code job in ci.yml');
 	assert.match(job, /^\s+fetch-depth: 0$/m, 'the checkout does not fetch full history');
-	const mapAt = job.search(/ci-map-resolve\.mjs --base "\$BASE_SHA" --mode selection/);
+	const mapAt = job.search(/\$RUNNER_TEMP\/base[\s\S]*node "\$(?:RUNNER_TEMP\/base\/scripts\/ci-map-resolve\.mjs|[A-Za-z_]\w*(?:\/scripts\/ci-map-resolve\.mjs)?)" --base "\$BASE_SHA" --mode selection/);
 	const runAt = job.indexOf('scripts/flip-plan.mjs');
 	assert.ok(mapAt >= 0, 'the job does not download the base commit map');
 	assert.ok(mapAt < runAt, 'the map is downloaded after the run line');

@@ -941,3 +941,110 @@ test('U2 #162 M7 the port fallback rechecks the port just tried, so this project
 		stranger.close();
 	}
 });
+
+// why: catches EVT-0435 S2 Real Time card missing live elapsed/phase, emitting NaN/undefined on empty/unstarted ledger, failing to escape HTML, or reading forbidden telemetry files
+test('EVT-0435 S2 board.mjs renders Real Time card with live elapsed and active build phase, safe empty state, HTML escaping, and forbidden telemetry exclusion', async () => {
+	const mod = await load(BOARD);
+
+	// 1. Empty / unstarted ledger renders cleanly without NaN, undefined, or crash.
+	const emptyRoot = kitTemp.makeTemp('board-rt-empty-');
+	git(emptyRoot, 'init', '-q', '-b', 'main');
+	write(emptyRoot, 'kit.config.json', config());
+	write(emptyRoot, SPEC, '# locked\n');
+	const emptySum = mod.buildSummary(emptyRoot, { isKitRepo: true, now: Date.parse('2026-12-23T12:05:00.000Z') });
+	assert.ok(emptySum.realTime && typeof emptySum.realTime === 'object', 'summary.realTime must exist');
+	assert.equal(emptySum.realTime.status, 'waiting');
+	assert.equal(emptySum.realTime.elapsedMs, null);
+	assert.equal(typeof emptySum.realTime.phase, 'string');
+	assert.ok(emptySum.realTime.phase.length > 0);
+	const emptyHtml = mod.renderHtml(emptySum);
+	assert.ok(emptyHtml.includes('Real Time'), 'empty HTML must render Real Time card');
+	assert.ok(emptyHtml.includes('data-card="real-time"'), 'empty HTML must mark Real Time card');
+	assert.ok(!/NaN/.test(emptyHtml), 'empty HTML must not contain NaN');
+	assert.ok(!/\bundefined\b/.test(emptyHtml), 'empty HTML must not contain undefined');
+
+	// 2. Active build-stage event shows live elapsed time and active phase.
+	const activeRoot = project('B6');
+	const startAt = '2026-12-23T12:00:00.000Z';
+	const nowMs = Date.parse('2026-12-23T12:02:05.000Z');
+	const events = [
+		{ kind: 'fence-expand', at: TS, unit: 'U5', role: 'builder', file: 'src/widened.mjs', reason: 'needed', evRef: 'EVT-0435' },
+		{ kind: 'build-stage', at: startAt, buildKey: 'v250-sr', stage: 'S2', detail: 'real-time-card' },
+		{ kind: 'build-stage', at: '2026-12-23T12:01:30.000Z', buildKey: 'v250-sr', stage: 'S2-GREEN', detail: 'testing' },
+	];
+	write(activeRoot, '.git/kit-events.jsonl', jsonl(events));
+	const activeSum = mod.buildSummary(activeRoot, { isKitRepo: true, now: nowMs });
+	assert.equal(activeSum.realTime.status, 'active');
+	assert.equal(activeSum.realTime.phase, 'S2-GREEN');
+	assert.equal(activeSum.realTime.elapsedMs, 125000);
+	assert.equal(activeSum.realTime.elapsed, '2m 05s');
+	const activeHtml = mod.renderHtml(activeSum);
+	assert.ok(activeHtml.includes('Real Time'), 'active HTML must render Real Time card');
+	assert.ok(activeHtml.includes('2m 05s'), 'active HTML must show live elapsed time');
+	assert.ok(activeHtml.includes('S2-GREEN'), 'active HTML must show active build phase');
+	assert.ok(!/NaN/.test(activeHtml), 'active HTML must not contain NaN');
+	assert.ok(!/\bundefined\b/.test(activeHtml), 'active HTML must not contain undefined');
+	assert.ok(!activeHtml.includes(MARK), 'active HTML must not leak forbidden telemetry marker');
+	assert.ok(!JSON.stringify(activeSum).includes(MARK), 'summary must not leak forbidden telemetry marker');
+
+	// 3. Invalid timestamp in build-stage never yields NaN or crash.
+	write(activeRoot, '.git/kit-events.jsonl', jsonl([{ kind: 'build-stage', at: 'not-a-date', buildKey: 'v250-bad', stage: 'S2' }]));
+	const badTsSum = mod.buildSummary(activeRoot, { isKitRepo: true, now: nowMs });
+	assert.equal(badTsSum.realTime.elapsedMs, null);
+	const badTsHtml = mod.renderHtml(badTsSum);
+	assert.ok(!/NaN/.test(badTsHtml), 'invalid timestamp must not produce NaN');
+	assert.ok(!/\bundefined\b/.test(badTsHtml), 'invalid timestamp must not produce undefined');
+
+	// 4. HTML escaping in phase/status/detail prevents XSS, and forbidden telemetry files stay rejected.
+	const xssPayload = '<script>alert("xss")</script>';
+	write(activeRoot, '.git/kit-events.jsonl', jsonl([{ kind: 'build-stage', at: startAt, buildKey: 'v250-xss', stage: xssPayload, detail: '<img src=x onerror=alert(1)>' }]));
+	const xssSum = mod.buildSummary(activeRoot, { isKitRepo: true, now: nowMs });
+	const xssHtml = mod.renderHtml(xssSum);
+	assert.ok(!xssHtml.includes(xssPayload), 'raw script tag must not appear in HTML');
+	assert.ok(xssHtml.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'), 'escaped phase must appear in HTML'); // pin: 1
+	const forgedHtml = mod.renderHtml({ ...emptySum, realTime: { status: '<b>bad</b>', phase: xssPayload, elapsedMs: Number.NaN, elapsed: '<i>x</i>' } });
+	assert.ok(!forgedHtml.includes('<b>bad</b>'), 'raw status HTML must be escaped');
+	assert.ok(!forgedHtml.includes('<i>x</i>'), 'raw elapsed HTML must be escaped');
+	assert.ok(!/NaN/.test(forgedHtml), 'NaN elapsedMs must not leak into HTML');
+	for (const name of mod.FORBIDDEN_TELEMETRY_FILES) {
+		assert.throws(() => mod.streamCount(path.join(activeRoot, 'docs', 'ledger', name), { root: activeRoot, kind: 'findings' }), new RegExp(name.replace('.', '\\.')));
+	}
+});
+
+// why: catches untagged historical unit-close events inflating elapsedMs for targetBuild, and finished builds staying active when runs.jsonl latest.ts is newer than live.at
+test('EVT-0435 S2 realTimeFromState ignores untagged unit-close rows and reports idle when latest run is newer than live', async () => {
+	const mod = await load(BOARD);
+	const root = project('B6');
+	const nowMs = Date.parse('2026-12-23T12:02:05.000Z');
+	const startAt = '2026-12-23T12:00:00.000Z';
+
+	// 1. Untagged unit-close rows from days earlier must not pollute startedAt/elapsedMs of the current targetBuild.
+	write(root, '.git/kit-events.jsonl', jsonl([
+		{ kind: 'unit-close', at: '2026-12-10T01:00:00.000Z', unit: 'U1', head: 'a'.repeat(40) },
+		{ kind: 'build-stage', at: '2026-12-20T09:00:00.000Z', buildKey: 'older-build', stage: 'S2' },
+		{ kind: 'build-stage', at: startAt, buildKey: 'v250-sr', stage: 'S0', detail: 'start' },
+		{ kind: 'build-stage', at: '2026-12-23T12:01:00.000Z', buildKey: 'v250-sr', stage: 'S2', detail: 'working' },
+	]));
+	const activeSum = mod.buildSummary(root, { isKitRepo: true, now: nowMs });
+	assert.ok(activeSum.realTime && typeof activeSum.realTime === 'object', 'buildSummary must return realTime');
+	assert.equal(activeSum.realTime.status, 'active');
+	assert.equal(activeSum.realTime.build, 'v250-sr');
+	assert.equal(activeSum.realTime.startedAt, startAt);
+	assert.equal(activeSum.realTime.elapsedMs, 125000);
+	assert.equal(activeSum.realTime.elapsed, '2m 05s');
+
+	// 2. When latest in runs.jsonl is newer than live.at, realTime.status must be 'idle' (not 'active').
+	write(root, 'docs/ledger/runs.jsonl', jsonl([{
+		ver: '2.0.0', build: 'v250-sr', ts: '2026-12-23T12:02:00.000Z', evRef: 'EVT-0435', cleanRun: true, cleanChecksTotal: 9, streak: 2, repN: 0, repUsd: 0, repPct: 0, hookP50: 1, hookP95: 2,
+		contractFaults: 0, stage: 'closeout', kneeMaxPct: 40, airbags: 0, handoffs: 1, singleFamilyRoots: 0, redRejectedFp: 0, add: 10, del: 2, codeAdd: 6, testAdd: 4,
+		auth: 'sub', apiUsd: 0, subEqUsd: 1.5, tokTurn: 1000, callTurn: 3, shChars: 200, subHitPct: 90, subCwTok: 100, exp: 1, l4: null,
+	}]));
+	const finishedSum = mod.buildSummary(root, { isKitRepo: true, now: nowMs });
+	assert.equal(finishedSum.realTime.status, 'idle');
+	assert.equal(finishedSum.realTime.elapsedMs, null);
+	assert.equal(finishedSum.realTime.elapsed, 'not started');
+	assert.equal(finishedSum.realTime.phase, 'closeout');
+	const finishedHtml = mod.renderHtml(finishedSum);
+	assert.ok(finishedHtml.includes('status: idle'), 'finished build HTML must show status: idle');
+	assert.ok(!finishedHtml.includes('status: active'), 'finished build HTML must not show status: active');
+});

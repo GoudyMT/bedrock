@@ -15,6 +15,9 @@ import {
 	STAGE_CAPS,
 } from './memory-core.mjs';
 import { scanTextField } from './memory-curator.mjs';
+import { verifyIntentCard, verifyIntentCardFile } from './memory-intent.mjs';
+import { verifyCanaryReceipt, verifyCanaryReceiptFile } from './memory-canary.mjs';
+import { triggerCanaryLeakKill } from './memory-kill.mjs';
 
 export const REVIVAL_TRUST_THRESHOLD = 0.5;
 export const REVIVAL_COOLDOWN_SESSIONS = 8;
@@ -139,6 +142,144 @@ function computeRevivalAnchor(card) {
 }
 
 /**
+ * U8 (#176 C2 + #181): Verify owner intent HMAC card and memory-canary receipt fail-closed
+ * before lifecycle transitions. Trips the L1 kill switch when canary fails/leaks and killPath/killOpts is set.
+ */
+export function verifyLifecycleGuards(opts = {}) {
+	const checkIntent = opts.requireIntent === true || opts.intentPath !== undefined || opts.intentCard !== undefined;
+	const checkCanary = opts.requireCanary === true || opts.canaryReceiptPath !== undefined || opts.canaryReceipt !== undefined;
+
+	let canaryRes = null;
+	let killResult = null;
+	if (checkCanary) {
+		const canaryOpts = {
+			expectedHeadSha: opts.expectedHeadSha,
+			keyPath: opts.canaryKeyPath !== undefined ? opts.canaryKeyPath : opts.keyPath,
+			commonDir: opts.commonDir,
+			claudeHome: opts.claudeHome,
+			homeDir: opts.homeDir,
+			repoRoot: opts.repoRoot,
+			recordName: opts.recordName,
+			stopAt: opts.stopAt,
+			logger: opts.logger,
+		};
+		if (opts.canaryReceiptPath !== undefined && opts.canaryReceiptPath !== null) {
+			canaryRes = verifyCanaryReceiptFile(opts.canaryReceiptPath, canaryOpts);
+		} else if (opts.canaryReceipt !== undefined && opts.canaryReceipt !== null) {
+			canaryRes = verifyCanaryReceipt(opts.canaryReceipt, canaryOpts);
+		} else {
+			canaryRes = {
+				ok: false,
+				allowed: false,
+				leaked: false,
+				reason: 'missing_receipt',
+				code: 'MISSING_RECEIPT',
+				receipt: null,
+			};
+		}
+
+		if (!canaryRes.ok && (opts.killPath || opts.killOpts)) {
+			const kOpts = isObject(opts.killOpts) ? opts.killOpts : {};
+			killResult = triggerCanaryLeakKill({
+				...kOpts,
+				killPath: opts.killPath || kOpts.killPath,
+				receiptPath: opts.canaryReceiptPath,
+				receipt: opts.canaryReceipt,
+				expectedHeadSha: opts.expectedHeadSha,
+				keyPath: canaryOpts.keyPath,
+				commonDir: opts.commonDir,
+				claudeHome: opts.claudeHome,
+				homeDir: opts.homeDir,
+				repoRoot: opts.repoRoot,
+				recordName: opts.recordName,
+				stopAt: opts.stopAt,
+				logger: opts.logger,
+			});
+		}
+	}
+
+	let intentRes = null;
+	if (checkIntent) {
+		const intentOpts = {
+			keyPath: opts.intentKeyPath !== undefined ? opts.intentKeyPath : opts.keyPath,
+			commonDir: opts.commonDir,
+			claudeHome: opts.claudeHome,
+			homeDir: opts.homeDir,
+			repoRoot: opts.repoRoot,
+			recordName: opts.recordName,
+			stopAt: opts.stopAt,
+			now: opts.now,
+			requiredScope: opts.requiredScope,
+			logger: opts.logger,
+		};
+		if (opts.intentPath !== undefined && opts.intentPath !== null) {
+			intentRes = verifyIntentCardFile(opts.intentPath, intentOpts);
+		} else if (opts.intentCard !== undefined && opts.intentCard !== null) {
+			intentRes = verifyIntentCard(opts.intentCard, intentOpts);
+		} else {
+			intentRes = {
+				ok: false,
+				allowed: false,
+				reason: 'missing_intent',
+				code: 'MISSING_INTENT',
+				card: null,
+			};
+		}
+	}
+
+	if (intentRes && !intentRes.ok) {
+		return {
+			ok: false,
+			allowed: false,
+			blocked: true,
+			leaked: Boolean(canaryRes && canaryRes.leaked),
+			reason: `intent_denied:${intentRes.reason}`,
+			code: intentRes.code || 'INTENT_DENIED',
+			intent: intentRes,
+			canary: canaryRes,
+			killResult,
+		};
+	}
+
+	if (canaryRes && !canaryRes.ok) {
+		return {
+			ok: false,
+			allowed: false,
+			blocked: true,
+			leaked: Boolean(canaryRes.leaked),
+			reason: `canary_denied:${canaryRes.reason}`,
+			code: canaryRes.code || 'CANARY_DENIED',
+			intent: intentRes,
+			canary: canaryRes,
+			killResult,
+		};
+	}
+
+	return {
+		ok: true,
+		allowed: true,
+		blocked: false,
+		leaked: false,
+		reason: null,
+		code: null,
+		intent: intentRes,
+		canary: canaryRes,
+		killResult: null,
+	};
+}
+
+/**
+ * Apply a lifecycle event with BOTH owner intent card and memory-canary receipt unconditionally required.
+ */
+export function applyGuardedLifecycleEvent(card, event, opts = {}) {
+	return applyLifecycleEvent(card, event, {
+		...opts,
+		requireIntent: true,
+		requireCanary: true,
+	});
+}
+
+/**
  * P2 C3 Arm2 Guarded Utility Decay transition.
  * - everMm is persistent and never cleared once set.
  * - pendingMm is cleared on BOTH demotion and revival.
@@ -157,6 +298,25 @@ export function applyLifecycleEvent(card, event, opts = {}) {
 	}
 	if (!isObject(event) || typeof event.type !== 'string') {
 		return { ok: false, reason: 'invalid_event', card: { ...card } };
+	}
+
+	const hasIntentGuard = opts.requireIntent === true || opts.intentPath !== undefined || opts.intentCard !== undefined;
+	const hasCanaryGuard = opts.requireCanary === true || opts.canaryReceiptPath !== undefined || opts.canaryReceipt !== undefined;
+	if (hasIntentGuard || hasCanaryGuard) {
+		const guard = verifyLifecycleGuards(opts);
+		if (!guard.ok) {
+			return {
+				ok: false,
+				blocked: true,
+				leaked: guard.leaked,
+				reason: guard.reason,
+				code: guard.code,
+				intent: guard.intent,
+				canary: guard.canary,
+				killResult: guard.killResult,
+				card: { ...card },
+			};
+		}
 	}
 
 	const next = {

@@ -61,6 +61,283 @@ export const RECORD_PATHS = (version) => [`docs/builds/${version}.closeout.json`
 // Loaded when it is there: a gate copied without it still runs, and refuses any red run it cannot check.
 let contracts = null;
 try { contracts = await import('./contracts.mjs'); } catch { /* redRunFaults names the gap */ }
+// Intake #182: pre-Push #2 CI-fix parity gates (M1..M8); fail closed when absent during pre-Push #2.
+let ciFixGates = null;
+try { ciFixGates = await import('./ci-fix-gates.mjs'); } catch { /* prePush2GateCheck fails closed when absent */ }
+
+// EVT-0404 T2: agent-writable sticky rollback latch is removed; only owner-committed base config rollback is honored.
+export const MERGE_GATE_ROLLBACK_CONFIG = Object.freeze({
+	rollbackLatchPath: null,
+	envBypassAllowed: false,
+});
+const DEFAULT_BASE_REFS = Object.freeze([
+	'refs/remotes/origin/HEAD',
+	'refs/remotes/origin/main',
+	'refs/remotes/origin/master',
+	'refs/heads/main',
+	'refs/heads/master',
+]);
+const SAFE_GIT_REF = /^(?!-)[A-Za-z0-9._/@^~+-]{1,160}$/;
+
+function logMergeGateFault(cwd, gate, cause, run = realRun) {
+	if (ciFixGates && typeof ciFixGates.logGateFault === 'function') {
+		return ciFixGates.logGateFault(cwd, gate, cause);
+	}
+	try {
+		const common = run('git', [...NO_HOOKS, 'rev-parse', '--path-format=absolute', '--git-common-dir'], cwd).stdout.trim();
+		if (!common) return false;
+		const logFile = path.join(path.resolve(common), 'kit-guard-open.log');
+		const st = fs.lstatSync(logFile, { throwIfNoEntry: false });
+		if (st && (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1)) return false;
+		const row = JSON.stringify({
+			at: new Date().toISOString(),
+			hook: 'merge-gate',
+			gate: String(gate || 'EVT-0404'),
+			cause: String(cause || 'unknown').replace(/[^\x20-\x7e]/g, '?').slice(0, 240),
+		});
+		fs.appendFileSync(logFile, `${row}\n`, 'utf8');
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function resolveTrustedBaseCommit({ cwd, baseRef = null, run = realRun }) {
+	const git = (...a) => run('git', [...NO_HOOKS, ...a], cwd);
+	const candidates = baseRef ? [baseRef] : DEFAULT_BASE_REFS;
+	for (const ref of candidates) {
+		if (typeof ref !== 'string' || !SAFE_GIT_REF.test(ref)) continue;
+		const r = git('rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`);
+		if (r.status === 0 && SHA.test(r.stdout.trim())) return r.stdout.trim();
+	}
+	return null;
+}
+
+function hasNonNullLatchField(obj) {
+	if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+	if (Object.hasOwn(obj, 'rollbackLatchPath') && obj.rollbackLatchPath !== null) return true;
+	for (const key of ['mergeGate', 'evt0404', 'ciFixGates', 'testRun']) {
+		const sub = obj[key];
+		if (sub && typeof sub === 'object' && !Array.isArray(sub) && Object.hasOwn(sub, 'rollbackLatchPath') && sub.rollbackLatchPath !== null) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * EVT-0404 T2: read owner-only rollback configuration strictly from committed base kit.config.json via
+ * --no-replace-objects. Agent-writable latch files and local env overrides are never honored.
+ */
+export function readOwnerMergeGateRollbackConfig({ cwd, baseRef = null, run = realRun } = {}) {
+	const baseSha = resolveTrustedBaseCommit({ cwd, baseRef, run });
+	if (!baseSha) {
+		return { ok: true, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, source: 'default', baseSha: null };
+	}
+	const git = (...a) => run('git', [...NO_HOOKS, ...a], cwd);
+	const exists = git('cat-file', '-e', `${baseSha}:kit.config.json`);
+	if (exists.status !== 0) {
+		return { ok: true, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, source: 'default', baseSha };
+	}
+	const shown = git('show', '--end-of-options', `${baseSha}:kit.config.json`);
+	if (shown.status !== 0) {
+		const error = `EVT-0404: unreadable kit.config.json at trusted base ${baseSha.slice(0, 12)}`;
+		logMergeGateFault(cwd, 'EVT-0404', error, run);
+		return { ok: false, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, error, baseSha };
+	}
+	let parsed;
+	try {
+		parsed = JSON.parse(shown.stdout);
+	} catch {
+		const error = `EVT-0404: corrupt JSON in kit.config.json at trusted base ${baseSha.slice(0, 12)}`;
+		logMergeGateFault(cwd, 'EVT-0404', error, run);
+		return { ok: false, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, error, baseSha };
+	}
+	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+		const error = `EVT-0404: invalid kit.config.json root object at trusted base ${baseSha.slice(0, 12)}`;
+		logMergeGateFault(cwd, 'EVT-0404', error, run);
+		return { ok: false, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, error, baseSha };
+	}
+	if (hasNonNullLatchField(parsed)) {
+		const error = `EVT-0404: non-null rollbackLatchPath rejected in ${baseSha.slice(0, 12)}:kit.config.json (owner-only config rollback required)`;
+		logMergeGateFault(cwd, 'EVT-0404', error, run);
+		return { ok: false, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, error, baseSha };
+	}
+	const disabled = parsed.ciFixGates === 'off'
+		|| (parsed.mergeGate && typeof parsed.mergeGate === 'object' && parsed.mergeGate.ciFixGates === 'off')
+		|| (parsed.evt0404 && typeof parsed.evt0404 === 'object' && parsed.evt0404.mode === 'off');
+	if (disabled) {
+		logMergeGateFault(cwd, 'EVT-0404', `DISABLED_BY_CONFIG: owner rollback in ${baseSha.slice(0, 12)}:kit.config.json`, run);
+	}
+	return {
+		ok: true,
+		disabled: Boolean(disabled),
+		rollbackLatchPath: null,
+		envBypassAllowed: false,
+		source: `${baseSha.slice(0, 12)}:kit.config.json`,
+		baseSha,
+	};
+}
+
+/**
+ * Intake #182 pre-Push #2 parity gate check invoking ci-fix-gates.mjs (M1, M3, M4, M4b, M5, M6, M8).
+ * Fails closed and logs faults on missing/invalid M4b or M8 receipt, twin drift, diff lint, protected hits,
+ * or corrupt/non-null rollbackLatchPath base config. Deterministic and repeatable on identical state.
+ */
+export function prePush2GateCheck({
+	cwd,
+	baseSha = null,
+	m5BaseSha = null,
+	headRef = 'HEAD',
+	receipt = null,
+	receiptPath = null,
+	key = null,
+	changedFiles = null,
+	runM4 = false,
+	testCheckPath = null,
+	consumeM8Nonce = false,
+	nowMs = Date.now(),
+	run = realRun,
+} = {}) {
+	const root = path.resolve(cwd);
+	if (!ciFixGates) {
+		const msg = 'pre-Push #2 blocked: ci-fix-gates.mjs is not beside merge-gate.mjs';
+		logMergeGateFault(root, 'M4b', msg, run);
+		return { ok: false, skipped: false, faults: [msg], gates: {}, rollbackLatchPath: null, envBypassAllowed: false, baseSha: null };
+	}
+	if (typeof baseSha !== 'string' || !SHA.test(baseSha)) {
+		const msg = 'pre-Push #2 blocked: explicit 40-hex pinned baseSha is required (local base-ref fallback is forbidden)';
+		logMergeGateFault(root, 'M4b', msg, run);
+		return { ok: false, skipped: false, faults: [msg], gates: {}, rollbackLatchPath: null, envBypassAllowed: false, baseSha: null };
+	}
+	const cfg = readOwnerMergeGateRollbackConfig({ cwd: root, baseRef: baseSha, run });
+	if (!cfg.ok) {
+		return { ok: false, skipped: false, faults: [cfg.error], gates: {}, rollbackLatchPath: null, envBypassAllowed: false, baseSha: cfg.baseSha };
+	}
+	if (cfg.disabled) {
+		return { ok: true, skipped: true, faults: [], gates: {}, rollbackLatchPath: null, envBypassAllowed: false, baseSha: cfg.baseSha };
+	}
+	const effectiveBase = cfg.baseSha;
+	if (!effectiveBase || !SHA.test(effectiveBase)) {
+		const msg = 'pre-Push #2 blocked: pinned baseSha does not resolve to a valid commit for ci-fix-gates';
+		logMergeGateFault(root, 'M4b', msg, run);
+		return { ok: false, skipped: false, faults: [msg], gates: {}, rollbackLatchPath: null, envBypassAllowed: false, baseSha: null };
+	}
+
+	const m1 = ciFixGates.checkM1Twins(root);
+	const m3 = ciFixGates.checkM3DiffLint(root, { baseSha: effectiveBase, headRef, files: changedFiles });
+	const m4 = runM4
+		? ciFixGates.runM4A1Only(root, { baseSha: effectiveBase, testCheckPath })
+		: { ok: true, gate: 'M4', skipped: true, code: 'DELEGATED_TO_M4B' };
+	const m4b = ciFixGates.checkM4bPrePushParity(root, { baseSha: effectiveBase, headRef, receipt, receiptPath, key, nowMs, log: true });
+	const m8 = ciFixGates.checkM8CloseoutGate(root, { baseSha: effectiveBase, headRef, changedFiles, receipt, receiptPath, key, consumeNonce: consumeM8Nonce, nowMs, log: true });
+
+	let filesForM5 = changedFiles;
+	if (!Array.isArray(filesForM5)) {
+		let m5Range = `${effectiveBase}...${headRef}`;
+		if (m5BaseSha !== null && m5BaseSha !== undefined) {
+			if (typeof m5BaseSha !== 'string' || !SHA.test(m5BaseSha)) {
+				const msg = 'M5: explicit 40-hex m5BaseSha is required when scoping autofix delta';
+				logMergeGateFault(root, 'M5', msg, run);
+				return {
+					ok: false,
+					skipped: false,
+					faults: [msg],
+					gates: { M1: m1, M3: m3, M4: m4, M4b: m4b, M5: { ok: false, gate: 'M5', protectedHits: [], error: msg }, M6: { ok: false, gate: 'M6', rollbackLatchPath: null }, M8: m8 },
+					rollbackLatchPath: null,
+					envBypassAllowed: false,
+					baseSha: effectiveBase,
+				};
+			}
+			const m5Check = run('git', [...NO_HOOKS, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${m5BaseSha}^{commit}`], root);
+			if (m5Check.status !== 0 || !SHA.test(m5Check.stdout.trim())) {
+				const msg = `M5: unreadable m5BaseSha commit ${m5BaseSha}`;
+				logMergeGateFault(root, 'M5', msg, run);
+				return {
+					ok: false,
+					skipped: false,
+					faults: [msg],
+					gates: { M1: m1, M3: m3, M4: m4, M4b: m4b, M5: { ok: false, gate: 'M5', protectedHits: [], error: msg }, M6: { ok: false, gate: 'M6', rollbackLatchPath: null }, M8: m8 },
+					rollbackLatchPath: null,
+					envBypassAllowed: false,
+					baseSha: effectiveBase,
+				};
+			}
+			m5Range = `${m5Check.stdout.trim()}..${headRef}`;
+		}
+		const df = run('git', [...NO_HOOKS, 'diff', '--name-only', '--no-renames', m5Range], root);
+		if (df.status !== 0) {
+			const msg = 'M5: git diff failed while classifying changed files for pre-Push #2';
+			logMergeGateFault(root, 'M5', msg, run);
+			return {
+				ok: false,
+				skipped: false,
+				faults: [msg],
+				gates: { M1: m1, M3: m3, M4: m4, M4b: m4b, M5: { ok: false, gate: 'M5', protectedHits: [], error: msg }, M6: { ok: false, gate: 'M6', rollbackLatchPath: null }, M8: m8 },
+				rollbackLatchPath: null,
+				envBypassAllowed: false,
+				baseSha: effectiveBase,
+			};
+		}
+		filesForM5 = df.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+	}
+	const m5 = ciFixGates.checkM5ProtectedFiles(filesForM5);
+
+	const hmacRequired = !m4b.skipped || !m8.skipped;
+	const hasKey = Boolean(key || ciFixGates.readHmacKey(root));
+	const m6Ok = !hmacRequired || (hasKey && m4b.code !== 'MISSING_HMAC_KEY' && m8.code !== 'MISSING_HMAC_KEY');
+	const m6 = {
+		ok: m6Ok,
+		gate: 'M6',
+		skipped: !hmacRequired,
+		keyPresent: hasKey,
+		rollbackLatchPath: null,
+		errors: m6Ok ? [] : ['pinned hmac.key is missing or unsafe'],
+	};
+
+	const faults = [];
+	if (!m1.ok) {
+		const detail = `M1 twin drift: ${[...m1.drifted, ...m1.errors].join('; ')}`;
+		logMergeGateFault(root, 'M1', detail, run);
+		faults.push(detail);
+	}
+	if (!m3.ok) {
+		const detail = `M3 diff lint failed: ${(m3.findings || []).map((f) => `${f.file}:${f.line} ${f.rule}`).join('; ')}`;
+		logMergeGateFault(root, 'M3', detail, run);
+		faults.push(detail);
+	}
+	if (!m4.ok) {
+		const detail = `M4 isolated A1 check failed: ${m4.error || `exit ${m4.exitCode}`}`;
+		logMergeGateFault(root, 'M4', detail, run);
+		faults.push(detail);
+	}
+	if (!m4b.ok) {
+		faults.push(`M4b pre-push parity failed (${m4b.code}): ${(m4b.errors || []).join('; ')}`);
+	}
+	if (!m5.ok) {
+		const detail = `M5 protected boundary files in autofix diff: ${m5.protectedHits.join(', ')}`;
+		logMergeGateFault(root, 'M5', detail, run);
+		faults.push(detail);
+	}
+	if (!m6.ok) {
+		const detail = `M6 HMAC custody failed: ${m6.errors.join('; ')}`;
+		logMergeGateFault(root, 'M6', detail, run);
+		faults.push(detail);
+	}
+	if (!m8.ok) {
+		faults.push(`M8 closeout gate failed (${m8.code}): ${(m8.errors || []).join('; ')}`);
+	}
+
+	return {
+		ok: faults.length === 0,
+		skipped: false,
+		faults,
+		gates: { M1: m1, M3: m3, M4: m4, M4b: m4b, M5: m5, M6: m6, M8: m8 },
+		rollbackLatchPath: null,
+		envBypassAllowed: false,
+		baseSha: effectiveBase,
+	};
+}
 
 // A change here is live the moment it merges, in this repo: workflows, the installed kit and its rules, the
 // project's grant and gate settings, git hooks, and the loaded rule files.
@@ -295,6 +572,9 @@ function judge({ pr, cwd, config = configDir(), run = realRun }) {
 	faults.push(...linearHistoryFaults({ cwd, base: baseRef, head: p.headRefOid, run }));
 	faults.push(...redRunFaults({ cwd, git, baseRef, head: p.headRefOid }));
 	faults.push(...strengthFaults({ cwd, baseRef, git, run }));
+	// EVT-0404 T2: validate owner-only rollback config on the trusted base commit (fail closed on corrupt config or non-null rollbackLatchPath).
+	const rollbackCfg = readOwnerMergeGateRollbackConfig({ cwd, baseRef, run });
+	if (!rollbackCfg.ok) faults.push(rollbackCfg.error);
 
 	return { go: faults.length === 0 && owed.length === 0, faults, owed, facts };
 }
@@ -917,7 +1197,7 @@ function pinBase({ git, gh, repo, base, cwd }) {
 	const tracking = `refs/remotes/origin/${base}`;
 	if (git('fetch', '--quiet', 'origin', `+refs/heads/${base}:${tracking}`).status !== 0) return { fault: `could not fetch ${base} from origin, so the base would be stale` };
 	const tip = (json(gh('api', `repos/${repo}/branches/${encodeURIComponent(base)}`)) || {}).commit?.sha;
-	if (!tip) return { fault: `gh could not read the tip of ${base}, so nothing can be judged against it` };
+	if (typeof tip !== 'string' || !SHA.test(tip)) return { fault: `gh could not read the tip of ${base}, so nothing can be judged against it` };
 	const local = git('rev-parse', '--verify', '--quiet', tracking).stdout.trim();
 	if (tip !== local) return { fault: `origin/${base} is at ${local.slice(0, 12) || 'nothing'}, and GitHub's base is at ${tip.slice(0, 12)}: run the gate again in case it just moved, else check that origin is this repo` };
 	return { tip };
@@ -1079,16 +1359,19 @@ export function disarm({ pr, cwd, run = realRun, now = () => new Date().toISOStr
  * Returns:
  *     { pushed, sha, faults }
  */
-export function autofix({ pr, cwd, config = configDir(), run = realRun, now = () => new Date().toISOString(), localOrigin = false, enforceForwardWalk = false }) {
+export function autofix({ pr, cwd, config = configDir(), run = realRun, now = () => new Date().toISOString(), localOrigin = false, enforceForwardWalk = false, receipt = null, receiptPath = null, key = null, runM4 = false, testCheckPath = null, nowMs = Date.now() }) {
 	const no = (...faults) => ({ pushed: false, faults });
 	const git = (...a) => run('git', [...NO_HOOKS, ...a], cwd);
+	const gh = (...a) => run('gh', a, cwd);
 	// One spelling per PR: the log and the stop check match the number as written, and gh reads 07 as 7.
 	if (!/^[1-9]\d*$/.test(String(pr))) return no('the PR is a number, with no leading zero');
 	const planted = fs.readdirSync(cwd).filter((f) => ROOT_TOOL.test(f));
 	if (planted.length) return no(`a program named like a tool sits at the repo root, and would run in place of it: ${planted.join(', ')}`);
 	if (killed(config)) return no(`kill switch: ${path.join(config, killed(config))} exists; this push asks the owner`);
-	const p = json(run('gh', ['pr', 'view', String(pr), '--json', 'state,isCrossRepository,headRefName,headRefOid,autoMergeRequest,url'], cwd));
+	const p = json(gh('pr', 'view', String(pr), '--json', 'number,state,isDraft,isCrossRepository,headRefName,headRefOid,baseRefName,title,body,url,statusCheckRollup,reviewDecision,labels,autoMergeRequest'));
 	if (!p || p.state !== 'OPEN' || p.isCrossRepository !== false) return no(`PR ${pr} is not an open PR from this repo`);
+	if (!SHA.test(p.headRefOid || '')) return no(`PR ${pr} has no valid head commit`);
+	if (typeof p.baseRefName !== 'string' || !p.baseRefName.trim()) return no(`PR ${pr} has no base branch`);
 	// gh reads the PR from whichever remote it picks; the push goes to origin, so origin must be the PR's repo.
 	// git pushes to every push URL, so there must be one; it is read as host and owner/repo and must be the PR's
 	// exactly (a URL that only ends in that path is another host). A local folder named like the repo counts only
@@ -1107,6 +1390,11 @@ export function autofix({ pr, cwd, config = configDir(), run = realRun, now = ()
 	if (local === p.headRefOid) return no('nothing to push: the working copy is at the PR\'s head');
 	if (git('merge-base', '--is-ancestor', p.headRefOid, local).status !== 0) return no('the working copy does not build on the PR\'s head: pull first; a rewrite is the owner\'s');
 	if (!p.autoMergeRequest && stoppedOutside(cwd, run, pr)) return no(`PR ${pr} was armed and auto-merge is off with no disarm logged: someone stopped it, so this push is the owner's`);
+	const repo = json(gh('api', 'repos/{owner}/{repo}'));
+	if (!repo || !isPrRepo(repo, p.url)) return no(`the repo read (${JSON.stringify(repo?.html_url)}) is not the repo of PR ${pr} (${p.url})`);
+	const pinned = pinBase({ git, gh, repo: repo.full_name, base: p.baseRefName, cwd });
+	if (pinned.fault) return no(pinned.fault);
+	if (typeof pinned.tip !== 'string' || !SHA.test(pinned.tip)) return no(`could not pin a valid 40-hex base commit for ${p.baseRefName}`);
 	if (p.autoMergeRequest) {
 		const d = disarm({ pr, cwd, run, now });
 		if (!d.disarmed) return no(...d.faults);
@@ -1118,6 +1406,22 @@ export function autofix({ pr, cwd, config = configDir(), run = realRun, now = ()
 		const fw = run(process.execPath, [fwScript, '--root', cwd, '--mode', fwMode, '--surface', 'hook'], cwd);
 		if (fw.status !== 0) return no(`forward-walk failed before autofix push: ${(fw.stderr || fw.stdout || '').trim().slice(0, 180)}`);
 	}
+	// Intake #182 pre-Push #2 parity gate (M1, M3, M4, M4b, M5, M6, M8) + EVT-0404 owner-only config rollback.
+	const pre2 = prePush2GateCheck({
+		cwd,
+		baseSha: pinned.tip,
+		m5BaseSha: p.headRefOid,
+		headRef: local,
+		receipt,
+		receiptPath,
+		key,
+		runM4,
+		testCheckPath,
+		consumeM8Nonce: true,
+		nowMs,
+		run,
+	});
+	if (!pre2.ok) return no(...pre2.faults);
 	const out = git('push', 'origin', `${local}:refs/heads/${p.headRefName}`);
 	if (out.status !== 0) return no(`the push failed: ${(out.stderr || out.stdout).trim().slice(0, 200)}`);
 	fs.appendFileSync(gateLog(cwd, run), `${now()} AUTOFIX ${pr} ${local}\n`);

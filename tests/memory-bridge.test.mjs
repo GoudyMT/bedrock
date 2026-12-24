@@ -450,3 +450,77 @@ test('R7-F3 evaluateT2 skips legacy rows lacking b and picks the first item with
 	assert.equal(out.rejected[0].cluster, 'src/bad.mjs');
 	assert.equal(out.rejected[0].reason, 'baseline_b_nonzero');
 });
+
+// why: catches #141 T4 trajectory-eval bridge weakening the locked threshold, drifting across repeated runs, or failing open on malformed trajectory data
+test('#141 T4 evaluateT4 wires trajectory-eval-core with locked threshold, determinism, and fail-closed malformed input handling', async () => {
+	const mod = await loadBridge();
+	assert.equal(typeof mod.evaluateT4, 'function', 'memory-bridge.mjs must export evaluateT4');
+	assert.equal(mod.T4_TRIGGER_THRESHOLD, 0.7);
+
+	// Threshold is locked: any attempt to override must fail closed with exitCode=2.
+	for (const badThreshold of [0.5, 0.9, 0, 1, -1, '0.7']) {
+		assert.throws(
+			() => mod.evaluateT4([{ outcome: 'pass' }], { threshold: badThreshold }),
+			(err) => err && err.name === 'MemorySecurityError' && err.exitCode === 2 && err.hookFault === true && err.code === 'T4_THRESHOLD_LOCKED',
+			`must reject threshold override: ${String(badThreshold)}`,
+		);
+	}
+
+	// Clean passing trajectory (>= 0.7) -> ok, not triggered, 0 proposals.
+	const passing = [
+		{ runId: 'r1', gateId: 'gate-t4', outcome: 'pass', retries: 0, rework: 0 },
+		{ runId: 'r2', gateId: 'gate-t4', outcome: 'pass', retries: 0, rework: 0 },
+		{ runId: 'r3', gateId: 'gate-t4', outcome: 'pass', retries: 1, rework: 0 },
+	];
+	const passRes = mod.evaluateT4(passing);
+	assert.equal(passRes.ok, true);
+	assert.equal(passRes.triggered, false);
+	assert.equal(passRes.blocked, false);
+	assert.equal(passRes.threshold, 0.7);
+	assert.deepEqual(passRes.proposals, []);
+
+	// Below-threshold trajectory (< 0.7) -> deterministic T4 owner-review proposal valid under validateCandSchema.
+	const failing = [
+		{ runId: 'r1', gateId: 'gate-t4', outcome: 'pass', retries: 1, rework: 1 },
+		{ runId: 'r2', gateId: 'gate-t4', outcome: 'fail', retries: 2, rework: 1 },
+		{ runId: 'r3', gateId: 'gate-t4', outcome: 'retry', retries: 1, rework: 0 },
+	];
+	const t4a = mod.evaluateT4(failing);
+	const t4b = mod.evaluateT4([...failing].reverse());
+	assert.equal(t4a.ok, true);
+	assert.equal(t4a.triggered, true);
+	assert.equal(t4a.blocked, false);
+	assert.equal(t4a.proposals.length, 1);
+	assert.equal(t4a.proposals[0].trigger, 'T4');
+	assert.equal(t4a.proposals[0].ownerReviewRequired, true);
+	assert.equal(t4a.proposals[0].b, 0);
+	assert.equal(mod.validateCandSchema(t4a.proposals[0]).ok, true);
+	assert.deepEqual(t4b.proposals, t4a.proposals, 'T4 must be deterministic across repeated/reordered runs');
+	assert.equal(t4b.evaluation.score, t4a.evaluation.score);
+
+	// Fail-closed on malformed trajectory inputs (non-array/empty/corrupt JSONL/partial malformed/missing file).
+	const malformedInputs = [
+		['null input', null],
+		['empty array', []],
+		['all malformed records', [{ foo: 'bar' }, 42]],
+		['partial malformed records', [{ outcome: 'pass', runId: 'ok-1' }, { bad: true }]],
+		['corrupt jsonl string', '{"outcome":"pass"}\n{not-json\n'],
+		['missing file', { filePath: path.join(makeDir(), 'missing-traj.jsonl') }],
+	];
+	for (const [label, input] of malformedInputs) {
+		const res = mod.evaluateT4(input);
+		assert.equal(res.ok, false, `must fail closed on ${label}`);
+		assert.equal(res.blocked, true, label);
+		assert.deepEqual(res.proposals, [], `must emit 0 proposals on ${label}`);
+		assert.ok(res.rejected.length > 0, `must record rejection reason on ${label}`);
+	}
+
+	// Valid JSONL file path input works cleanly.
+	const dir = makeDir();
+	const trajFile = path.join(dir, 'traj.jsonl');
+	fs.writeFileSync(trajFile, `${failing.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
+	const fromFile = mod.evaluateT4({ filePath: trajFile });
+	assert.equal(fromFile.ok, true);
+	assert.equal(fromFile.triggered, true);
+	assert.deepEqual(fromFile.proposals, t4a.proposals);
+});

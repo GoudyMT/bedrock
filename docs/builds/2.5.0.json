@@ -1,0 +1,375 @@
+{
+  "version": "2.5.0",
+  "date": "2026-12-23",
+  "level": "minor",
+  "buildTitle": "Scanners and Recall",
+  "brand": "Bedrock",
+  "area": "CI trust boundary, skill supply-chain and workflow exfiltration scanners, pre-push parity gates, memory dreaming, canary, intent, shards, and calibrated recall flips",
+  "title": "feat: scanners, trajectory evals, and recall floor (v2.5.0)",
+  "headline": "Closes the CI pull-request trust boundary, adds zero-dependency skill supply-chain and workflow secret-exfiltration scanners, adds signed pre-push parity and memory guards, and flips three recall shadow checks.",
+  "alignment": "Delivers the full 25-item Scanners and Recall v2.5.0 release across U0..U11 with zero new dependencies, zero local latches, and owner-only config rollback.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "ci-trust-and-scanners",
+    "parity-and-memory-guards",
+    "recall-flips-and-calibration"
+  ],
+  "card": {
+    "brief": "Bedrock v2.5.0 closes the pull-request trust boundary and adds skill supply-chain and workflow exfiltration scanners. It also ships signed pre-push parity, memory canary and intent guards, dreaming, shard routing, and active recall checks.",
+    "areas": [
+      {
+        "title": "CI Trust Boundary and Workflow Scanners",
+        "what": "Runs pull-request map resolution from the base copy, hardens git show and workflow-guard, adds skill supply-chain and workflow exfiltration scanners, trims recall.yml, and fixes five read-only guard misfires.",
+        "why": "Running pull-request scripts before base verification left a trust-boundary gap, while unpinned workflow secret reads and unhashed skill scripts lacked fail-closed local checks.",
+        "before": "Pull-request map resolution ran the branch copy, recall workflow duplicated arm jobs with a single-vendor lock, skills trusted self-attested metadata, and workflow exfiltration had no guard.",
+        "after": "Base-copy map resolution and Layer 3 workflow checks run on every pull request, skill scripts require owner-rooted hashes, recall.yml runs one neutral arm matrix, and exfiltration blocks with owner rollback.",
+        "impact": "Closes pull-request execution and supply-chain gaps while cutting recall.yml by more than 150 lines.",
+        "itemIds": [
+          "ci-trust-and-scanners"
+        ]
+      },
+      {
+        "title": "Integrity Gates, Memory Guards, and Dreaming",
+        "what": "Adds signed pre-push test-check parity and closeout gates, trajectory evals, ten-run graduation, dreaming consolidation, shard routing above 740 cards, owner intent cards, memory canary checks, and enforced recovery rail.",
+        "why": "Local parity drift, unguarded memory writes, and single-file card growth risked silent test gaps and degraded retrieval accuracy at scale.",
+        "before": "Pre-push parity lacked signed full test-check receipts, recovery rail stayed in shadow mode, and memory lacked canary leak detection, owner intent cards, or shard routing.",
+        "after": "Pre-push parity verifies signed full receipts, recovery rail enforces post-soak, and memory enforces canary checks, owner intent cards, shard routing, and ten-run graduation.",
+        "impact": "Catches parity drift before push and protects memory integrity across long sessions.",
+        "itemIds": [
+          "parity-and-memory-guards"
+        ]
+      },
+      {
+        "title": "Recall Flips and Cross-Vendor Calibration",
+        "what": "Flips three recall shadow checks to active mode in kit.config.json, moves provider spend caps to config, records live cross-vendor calibration anchors, and updates core and evidence rules within byte budgets.",
+        "why": "Recall gates relied on legacy defaults and hardcoded limits rather than calibrated anchors and config-driven provider budgets.",
+        "before": "Recall shadow checks stayed passive, spend caps lived in scripts, and calibration anchors needed fresh live runs.",
+        "after": "Active recall checks, config spend caps, and live calibration anchors are wired while keeping the rendered rule sheet and evidence rules under their byte ceilings.",
+        "impact": "Aligns recall enforcement with live calibrated anchors and provider-neutral budgets.",
+        "itemIds": [
+          "recall-flips-and-calibration"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "recall.yml total lines after arm matrix consolidation",
+        "before": 538,
+        "after": 386,
+        "unit": "lines",
+        "basis": "code",
+        "source": ".github/workflows/recall.yml",
+        "itemIds": [
+          "ci-trust-and-scanners"
+        ]
+      },
+      {
+        "name": "Automated test suite count after parity and memory guards",
+        "before": 4180,
+        "after": 4268,
+        "unit": "tests",
+        "basis": "code",
+        "source": "tests/",
+        "itemIds": [
+          "parity-and-memory-guards"
+        ]
+      },
+      {
+        "name": "Rendered project rule sheet size under 22,000 B ceiling",
+        "before": 21752,
+        "after": 21860,
+        "unit": "bytes",
+        "basis": "code",
+        "source": "rules/core.md",
+        "itemIds": [
+          "recall-flips-and-calibration"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: Bedrock v2.5.0 walkthrough of CI trust boundary, scanners, and recall calibration",
+        "src": "https://github.com/GoudyMT/bedrock/raw/79fb98aaed04098501e4a50980d27302ca3e969e/docs/visuals/v2.5.0-scanners-recall-overview.svg",
+        "look": "Walks through the three v2.5.0 defense layers: CI trust boundary and workflow scanners, pre-push parity and recovery-rail gates, and cross-vendor recall calibration."
+      },
+      {
+        "alt": "Chart: Bedrock v2.5.0 before and after memory canary, owner intent, shards, and dreaming lifecycle",
+        "src": "https://github.com/GoudyMT/bedrock/raw/79fb98aaed04098501e4a50980d27302ca3e969e/docs/visuals/v2.5.0-memory-canary-and-dreaming.svg",
+        "look": "Compares unguarded memory writes against v2.5.0 memory canary HMAC checks, owner intent cards, over-740 shard routing, ten-run graduation, and dreaming consolidation."
+      }
+    ]
+  },
+  "items": [
+    {
+      "id": "ci-trust-and-scanners",
+      "kind": "added",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Closes the CI PR-copy script trust boundary, trims recall.yml into a vendor-neutral matrix, fixes 5 read-only guard misfires, and adds skill supply-chain and workflow secret-exfiltration scanners.",
+      "evidence": ".github/workflows/ci.yml, .github/workflows/recall.yml, .github/workflows/workflow-guard.yml, scripts/pr-scope.mjs, user/kit-tools/skill-scan-core.mjs, scripts/skill-scan.mjs, project/.claude/ci-shape.mjs, project/.claude/guard-outward.cjs",
+      "where": "CI trust boundary, skill supply-chain scanner, and workflow exfiltration guard",
+      "before": "Pull-request map resolution ran the branch copy, recall.yml duplicated arms with a single-vendor lock, skills trusted self-attested SOURCE.json, and workflow exfil lacked a guard",
+      "after": "Base-copy map resolution and Layer 3 workflow checks run on every PR, skill scripts require owner-rooted SHA-256 locks, and workflow exfil blocks with owner-only rollback",
+      "tests": [
+        "tests/ci-workflows.test.mjs::ci-workflows: each PR-path ci-map-resolve call runs the base copy, red while ci.yml:125 runs the PR copy",
+        "tests/ci-workflows.test.mjs::ci-workflows: Layer 3 scanner flags a PR-copy node, bash, sh, npx or ./script step before the base judge, canaries RB1..RB5 each caught",
+        "tests/skill-scan.test.mjs::skill-scan: R1 doc and asset allowlist passes clean while unhashed script fails closed with null deny",
+        "tests/skill-scan.test.mjs::skill-scan: R2 SessionStart and skill-gate re-hash detect mid-session tampering",
+        "tests/agy-adapter.test.mjs::agy-adapter: hardens kit-agy-install and agy-adapter install paths against traversal -> S98",
+        "tests/ci-shape.test.mjs::ci-shape: flags curl or wget sending secrets to external URL",
+        "tests/ci-shape.test.mjs::ci-shape: flags env-to-network exfil and unpinned third-party secret reads",
+        "tests/ci-shape.test.mjs::ci-shape: clean workflow with pinned actions and no secret exfil reports 0 security gaps",
+        "tests/ci-shape.test.mjs::bypass: local KIT_CI_SECURITY_SHAPE=0 env var cannot bypass detection (owner-only config rollback, rollbackLatchPath null)",
+        "tests/ci-shape.test.mjs::repeat: scanning the same exfil workflow twice returns the same gap list",
+        "tests/ci-shape.test.mjs::fail-closed: malformed or unreadable workflow input returns non-zero without swallowing gaps and is logged",
+        "tests/ci-workflows.test.mjs::ci-workflows: each git show step sets GIT_NO_REPLACE_OBJECTS 1, red on ci.yml:137",
+        "tests/ci-workflows.test.mjs::ci-workflows: a step writing BASH_ENV, GITHUB_ENV or GITHUB_PATH before the base judge is flagged",
+        "tests/ci-workflows.test.mjs::ci-workflows: RISKY and workflow-guard.yml name the same 4 gate scripts, red while either lacks one",
+        "tests/ci-workflows.test.mjs::pins: kit-recall 539, minimal-code-job 41 and 59, mutation-job 245, pr-scope 43 follow the moved lines",
+        "tests/guards-hold.test.mjs::guards-hold: git grep, git show, a regex naming .claude, a scratch tar and a read-only tag check each pass the guards, red at base",
+        "tests/guards-hold.test.mjs::bypass: a write hidden in each misfire shape (redirect into .claude, tar -x into .claude, git tag -d) is still refused",
+        "tests/guards-hold.test.mjs::repeat: each misfire command run twice through the guard gives the same allow verdict",
+        "tests/guards-hold.test.mjs::fail-closed: a guard that throws on a misfire input blocks the call and is logged",
+        "tests/kit-sweep.test.mjs::kit-sweep: hardens approve.mjs sweep approval and twin parity",
+        "tests/pr-scope.test.mjs::pr-scope: RISKY matches the 4 gate scripts, red at base",
+        "tests/recall-ci.test.mjs::recall-ci: recall.yml has one matrix job with arm candidate and baseline feeding score, red at base",
+        "tests/recall-ci.test.mjs::recall-ci: provider google runs with no ANTHROPIC_FEDERATION_RULE_ID gate, red at base",
+        "tests/recall-ci.test.mjs::recall-ci: recall.yml is at least 150 lines shorter than base 538",
+        "tests/skill-scan.test.mjs::skill-scan: R3 64-hex SHA-256 treeHash rejects symlink escape and drops self-attested SOURCE.json",
+        "tests/skill-scan.test.mjs::skill-scan: R5 inbound fetch-and-run and A5 egress exfil block suspicious hosts while exempting localhost, RFC1918, dev APIs and read-only tag checks",
+        "tests/skill-scan.test.mjs::skill-scan: R6 atomic git-archive commit-SHA quarantine rejects branch refs and partial writes",
+        "tests/skill-scan.test.mjs::skill-scan: R2 P2 polish catches bidi U+200E/200F/061C/3164, bash process-sub curl, css scan, dollar taint var and bounded quantifiers",
+        "tests/skill-scan.test.mjs::skill-scan: CLI exit codes return 0 clean, 2 policy block, 4 corrupt vendor-index",
+        "tests/skill-scan.test.mjs::bypass: disguised curl-pipe-sh, symlinked skill file and spoofed SOURCE.json are all refused",
+        "tests/skill-scan.test.mjs::repeat: running skill-scan twice on identical tree yields identical verdict and hashes",
+        "tests/skill-scan.test.mjs::fail-closed: unreadable vendor-index or scanner error exits 4, blocks load and is logged",
+        "tests/skill-scan.test.mjs::R2 multi-root snapshot keys by full path so same-named skills across roots do not false-positive",
+        "tests/skill-scan.test.mjs::R2 multi-root skills.byDir survives skills-only baseline serialization",
+        "tests/test-integrity.test.mjs::test-integrity: enforces Tier-2 integrity locks cleanly -> S97",
+        "tests/test-integrity.test.mjs::test-integrity and test-check run CLI main through a symlink or Windows junction -> S97",
+        "tests/test-scope.test.mjs::test-scope: eliminates $var false positives while still blocking out-of-scope edits and shell bypasses -> S105"
+      ]
+    },
+    {
+      "id": "parity-and-memory-guards",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds signed pre-push test-check parity and closeout gates, trajectory evals, ten-run graduation, dreaming consolidation, over-740 shard routing, owner intent HMAC cards, memory canary checks, and enforced recovery rail.",
+      "evidence": "user/kit-tools/ci-fix-gates.mjs, scripts/verify.mjs, user/kit-tools/trajectory-eval-core.mjs, user/kit-tools/shadow-graduation.mjs, user/kit-tools/memory-dream.mjs, user/kit-tools/memory-intent.mjs, user/kit-tools/memory-canary.mjs, user/kit-tools/memory-shards.mjs, user/kit-tools/recovery-rail.mjs, user/kit-tools/board.mjs",
+      "where": "Pre-push parity gates, trajectory evals, dreaming, shards, canary, intent, and recovery rail",
+      "before": "No signed pre-push full test-check receipt, shadow-only recovery rail, and no memory canary leak detection, owner intent cards, or shard routing",
+      "after": "Signed M4b pre-push parity, enforced recovery rail, 7-field memory canary HMAC receipts, owner intent cards, over-740 shard routing, and ten-run graduation",
+      "tests": [
+        "tests/test-check-a1.test.mjs::ci-fix-gates: M4b rejects --static-only, --a1-only sans static, --slice, --budget, deadlineHit true, and bad HMAC receipts while skipping docs-only diffs -> S182",
+        "tests/test-check-a1.test.mjs::ci-fix-gates: M1 twins, M3 diff-scoped lint, M5 protection, M6 custody/replay, and M8 closeout gate -> S182",
+        "tests/memory-canary.test.mjs::U8 memory-canary.mjs allows valid exact-7-field receipt and denies leaked, mismatched headSha, missing/extra fields, and forged HMAC",
+        "tests/board.test.mjs::EVT-0435 S2 board.mjs renders Real Time card with live elapsed and active build phase, safe empty state, HTML escaping, and forbidden telemetry exclusion",
+        "tests/board.test.mjs::EVT-0435 S2 realTimeFromState ignores untagged unit-close rows and reports idle when latest run is newer than live",
+        "tests/closeout.test.mjs::closeout liveProof falls through to kit-grants when brain transcript has no matching pop-up, and still fails closed on explicit brain No",
+        "tests/kit-hooks.test.mjs::U9 ci-fix and unit-lock wire C1 over-740 shard routing, curator 10-run graduation gate, M4b/M8 gates, and canary/intent guards",
+        "tests/memory-bridge.test.mjs::#141 T4 evaluateT4 wires trajectory-eval-core with locked threshold, determinism, and fail-closed malformed input handling",
+        "tests/memory-canary.test.mjs::U8 memory-canary.mjs exports exact 7-field 400B receipt API with zero sqlite or env bypasses",
+        "tests/memory-canary.test.mjs::U8 memory-canary.mjs fails closed on >400B, non-ASCII, hardlink, symlink/junction, missing file/key, and working-tree key paths",
+        "tests/memory-core.test.mjs::#172 S2 memory-dream.mjs enforces claude-haiku-5-5 only, $0 empty-queue skip, and isMemoryKilled L1 guard with no env override",
+        "tests/memory-core.test.mjs::#181 memory-core canary hooks verify metadata, block leaks in loadShelf, and loadShardedShelf handles >740 cards",
+        "tests/memory-curator.test.mjs::U7 curator graduation wires shadow-graduation receipt checks and fails closed on invalid, hardlinked, symlinked, or ungraduated receipts",
+        "tests/memory-curator.test.mjs::#181 memory-curator blocks canary leakage and tampered canary markers with 0 bytes on disk",
+        "tests/memory-intent.test.mjs::U8 memory-intent.mjs exports exact 6-field 512B owner intent card API with zero sqlite or env bypasses",
+        "tests/memory-intent.test.mjs::U8 memory-intent.mjs enforces exact 6 fields, strict TTL, explicit non-wildcard scope, and 64-hex owner-derived HMAC",
+        "tests/memory-intent.test.mjs::U8 memory-intent.mjs fails closed on >512B, non-ASCII, hardlink, symlink/junction, missing file/key, and non-kit-guard keys",
+        "tests/memory-kill.test.mjs::U8 triggerCanaryLeakKill trips L1 kill switch fail-closed on leaked or invalid canary with zero env-var bypass",
+        "tests/memory-lifecycle.test.mjs::U8 memory-lifecycle enforces memory-intent and memory-canary verification fail-closed on lifecycle transitions",
+        "tests/memory-shards.test.mjs::#176 C1 router enforces locked deterministic tie-break order and fails closed on corrupt shards.json",
+        "tests/memory-shards.test.mjs::#176 routeCardsOverCliff deterministically routes >740 cards across bounded shards <= 256 KB",
+        "tests/merge-gate.test.mjs::merge-gate: invokes ci-fix-gates M1+M3+M4+M4b+M5+M6+M8 pre-Push #2 and fails closed on missing/invalid receipt",
+        "tests/merge-gate.test.mjs::merge-gate: upgrades EVT-0404 sticky latch to owner-only config rollback with rollbackLatchPath null",
+        "tests/merge-gate.test.mjs::bypass: agent-writable latch file or local env override cannot bypass merge-gate or test-run checks",
+        "tests/merge-gate.test.mjs::repeat: running merge-gate pre-Push #2 twice on identical state yields identical verdict",
+        "tests/merge-gate.test.mjs::fail-closed: unreadable config or missing M4b/M8 receipt blocks merge-gate and is logged",
+        "tests/merge-gate.test.mjs::merge-gate: autofix pins authoritative baseSha against local ref tampering, scopes M5 to autofix delta, and consumes M8 nonce",
+        "tests/recovery-rail.test.mjs::U9 recovery-rail flips post-soak default to enforce mode while preserving owner-only rail-kill and M8 closeout gate",
+        "tests/recovery-rail.test.mjs::U9 ci-install-check keeps OTHER_GUARD tight, enforces active test-scope and agent-model parity, and checks U1/U3/U6/U7/U8 tools landed",
+        "tests/test-check-a1.test.mjs::test-check: --a1-only uses git cat-file --batch and allowlist env cleanly -> S182",
+        "tests/test-check-a1.test.mjs::bypass: forged or truncated non-64-hex HMAC receipt and --slice/--budget flags are rejected before timingSafeEqual -> S182",
+        "tests/test-check-a1.test.mjs::repeat: running M4b gate twice on identical tree and receipt yields identical verdict -> S182",
+        "tests/test-check-a1.test.mjs::fail-closed: missing/corrupt HMAC receipt or unreadable tree fails closed and is logged -> S182",
+        "tests/test-check-a1.test.mjs::bypass: committing ciFixGates off on HEAD cannot disable M4b or M8 without base config -> S182",
+        "tests/trajectory-eval.test.mjs::U6 shadow-graduation exports expected helpers and allows valid 10-run clean receipt",
+        "tests/trajectory-eval.test.mjs::U6 shadow-graduation fails closed on <10 runs, <10 consecutiveClean, passedRuns > runs, and non-null rollbackLatchPath",
+        "tests/trajectory-eval.test.mjs::U6 shadow-graduation fails closed on bad/missing rowSha256, non-ASCII, and >400B receipts",
+        "tests/trajectory-eval.test.mjs::U6 shadow-graduation fails closed on hardlink (nlink !== 1) and symlink/junction",
+        "tests/trajectory-eval.test.mjs::U6 evaluateShadowWindow tracks trailing consecutiveClean and rollbackLatchPath",
+        "tests/trajectory-eval.test.mjs::U6 contracts.mjs and event-log.mjs add trajectory row validation and logging without breaking existing exports",
+        "tests/trajectory-eval.test.mjs::U6 trajectory-eval-core computes deterministic scores, retry/rework penalties, and trigger threshold",
+        "tests/trajectory-eval.test.mjs::U6 trajectory-eval CLI evaluates trajectory files, event logs, and shadow receipts"
+      ]
+    },
+    {
+      "id": "recall-flips-and-calibration",
+      "kind": "changed",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Flips three recall shadow checks to active mode in kit.config.json, moves provider spend caps to config, wires the cross-vendor staple pair, records live calibration anchors, and updates rules within byte budgets.",
+      "evidence": "scripts/recall.mjs, scripts/recall-behave.mjs, kit.config.json, docs/evals/gate-anchors.json, rules/core.md, rules/evidence-and-failures.md, project/AGENTS.md",
+      "where": "Recall shadow flips, config spend caps, live calibration anchors, and rule budgets",
+      "before": "Passive recall shadow checks, hardcoded script spend caps, and pending cross-vendor calibration anchors",
+      "after": "Active recall checks, config-driven provider spend caps, live cross-vendor calibration anchors, and rules within byte ceilings",
+      "tests": [
+        "tests/recall-v250-flips.test.mjs::U10 Haiku 5.5 + Hydrogen K198 cross-family staple pair (50/50 even, majority to cheaper seat on odd)",
+        "tests/recall-v250-flips.test.mjs::U10 Tier-0 model policy refuses Claude 5.6, Opus, and Carbon in recall.mjs and recall-behave.mjs with logged fault",
+        "tests/recall-v250-flips.test.mjs::U10 #196 Inc 2 config spend caps: valid, repeat, zero env bypass, and fail-closed + logged on bad config",
+        "tests/recall-v250-flips.test.mjs::U10 #160 3 Recall shadow turn-ons + #169 recoveryRail enforce with rollbackLatchPath: null and preserved log/shadow guards",
+        "tests/recall-v250-flips.test.mjs::U10 docs/evals/gate-anchors.json drops Opus/Carbon/5.6, sets Haiku 5.5 + Hydrogen staple, and keeps ZERO fabricated scores",
+        "tests/recall-v250-flips.test.mjs::U10 #181 core.md <=116 B delta, #172 REM in evidence-and-failures.md <=14,000 B, and rebuilt AGENTS.md <=22,000 B CRLF",
+        "tests/recall-v250-flips.test.mjs::U10 P1-1..P1-4 & P2-2: runScenario Haiku default, alias ban, #160 live flip consumers, and strict spend-cap enforcement"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Enforce owner-only config rollback with null rollbackLatchPath across ci-shape and merge-gate",
+      "why": "Eliminates local sticky latches and env bypasses so security gates fail closed."
+    },
+    {
+      "decision": "Consolidate recall.yml candidate and baseline into one vendor-neutral arm matrix",
+      "why": "Cuts more than 150 lines from recall.yml and allows Google runs without single-vendor federation variables."
+    }
+  ],
+  "verification": [
+    "retest: 553ee25c, 8d014fb3, eb36fee8, 5f6d11b2, cae14499, 9d4a882d, da9d3bbf, 059b7110, 44425a50, 1ca5ec31",
+    "retest: 33a89b2e, 9963f496, 2a570683, d94fd558, 1756d619, 3ea7d6a5, 2bd09c18, 163441a3, 81982710, 76a54dd3",
+    "Local ci-parity passed 14 of 14 and full test-check minted with 0 findings across 118 changed tests."
+  ],
+  "upgrading": "Update to v2.5.0 from the tagged release copy (install user then install project) to enable the CI trust boundary, skill supply-chain scanner, workflow exfiltration guard, signed pre-push parity, memory guards, and active recall holds.",
+  "limits": "Follow-up fast-seat wording calibration and the standalone 3-file ruler-only PR follow immediately after v2.5.0 merges on main.",
+  "tests": {
+    "before": 4180,
+    "after": 4268,
+    "flips": "Added 88 net tests across CI trust boundary, skill scanner, workflow exfil, pre-push parity, trajectory evals, dreaming, memory canary, owner intent, shard routing, recovery rail, and recall flips"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.5.0 closes the CI trust boundary, adds skill and workflow scanners, ships signed pre-push parity and memory guards, and activates recall checks.",
+    "items": [
+      "Closes the CI PR-copy trust boundary, trims recall.yml by 152 lines into one neutral matrix, and adds skill supply-chain and workflow exfiltration scanners.",
+      "Adds signed M4b/M8 pre-push parity, trajectory evals, dreaming consolidation, over-740 shard routing, owner intent HMAC cards, memory canary checks, and enforced recovery rail.",
+      "Activates three recall shadow checks, moves spend caps to kit.config.json, and records live cross-vendor calibration anchors within rule byte ceilings."
+    ],
+    "safety": "Zero new dependencies, pure Node, fail-closed HMAC receipts, owner-rooted skill hashes, and owner-only config rollback with null rollbackLatchPath.",
+    "visualCaption": "Walkthrough of the scanners and recall layers and before-and-after memory guard lifecycle."
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive, public-text)",
+    "commit": "79fb98aaed04098501e4a50980d27302ca3e969e",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Environment scrubbing strips foreign credentials; pure ASCII and 400 B row caps enforced across receipts."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; owner-rooted 64-hex SHA-256 skill locks and base-copy workflow trust boundary."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across code, docs, and tests; rule-map and byte budgets verified."
+      },
+      {
+        "name": "Code security",
+        "result": "All 7 high findings from the 17-role sweep fixed and regression-tested; owner-only config rollback with null rollbackLatchPath."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "13 test-value gaps tightened and verified with 0 findings across 118 new or changed tests."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 7,
+      "medium": 0,
+      "low": 0
+    },
+    "fixes": [
+      {
+        "id": "fix-S-1",
+        "finding": "S-1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Skip retired or banned base anchors in loadGateAnchors while requiring at least one active valid anchor and rejecting banned PR seats",
+        "commit": "a458b5f0",
+        "test": "tests/recall-v250-flips.test.mjs::U10 Tier-0 model policy refuses Claude 5.6, Opus, and Carbon in recall.mjs and recall-behave.mjs with logged fault"
+      },
+      {
+        "id": "fix-S-3",
+        "finding": "S-3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Evaluate liveSpendCap against activeProvider outside common guard, check activeModel policy, and block bare aliases",
+        "commit": "a458b5f0",
+        "test": "tests/recall-v250-flips.test.mjs::U10 Haiku 5.5 + Hydrogen K198 cross-family staple pair (50/50 even, majority to cheaper seat on odd)"
+      },
+      {
+        "id": "fix-S-4",
+        "finding": "S-4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Emit R1_FILE_TOO_LARGE above scan cap, use overlapping 8192-char windows, case-fold win32 dir keys, and normalize multiline HTML/CSS tags in skill-scan-core",
+        "commit": "a458b5f0",
+        "test": "tests/skill-scan.test.mjs::skill-scan: R1 doc and asset allowlist passes clean while unhashed script fails closed with null deny"
+      },
+      {
+        "id": "fix-S-5",
+        "finding": "S-5",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Prevent docs-only M4b skip when closeout files change and fail closed on dirty code or test paths in verify.mjs",
+        "commit": "a458b5f0",
+        "test": "tests/test-check-a1.test.mjs::ci-fix-gates: M4b rejects --static-only, --a1-only sans static, --slice, --budget, deadlineHit true, and bad HMAC receipts while skipping docs-only diffs -> S182"
+      },
+      {
+        "id": "fix-S-6",
+        "finding": "S-6",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Bind M8 recovery-rail checks to pushed non-delete refs, read rail mode from main worktree and baseSha, and fail closed on nonce/file faults",
+        "commit": "a458b5f0",
+        "test": "tests/recovery-rail.test.mjs::U9 verify.mjs wires Push #1 M4b full test-check parity, M8 closeout gate, verified receipt minting, and --vendor-index hash verification"
+      },
+      {
+        "id": "fix-S-7",
+        "finding": "S-7",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Drive requireCanary and requireIntent from owner-controlled base kit.config.json memoryGuards in kit-gate, model hook, and ci-fix",
+        "commit": "77a9c924",
+        "test": "tests/kit-hooks.test.mjs::U9 kit-gate and agent-model wire memory canary and owner intent guards fail-closed with explicit scope and no caller keyPath or now override"
+      },
+      {
+        "id": "fix-S-8",
+        "finding": "S-8",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Tighten 13 test-value and regression assertions across workflow, guard, memory, skill-scan, and recall suites",
+        "commit": "2a570683",
+        "test": "tests/ci-workflows.test.mjs::ci-workflows: Layer 3 scanner flags a PR-copy node, bash, sh, npx or ./script step before the base judge, canaries RB1..RB5 each caught"
+      }
+    ]
+  }
+}

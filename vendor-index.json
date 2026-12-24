@@ -1,4 +1,8 @@
 {
+ "schemaVersion": 2,
+ "hashAlgorithm": "sha256",
+ "soakGate": "shadow-intake-183-skill-supply-chain",
+ "rollbackLatchPath": null,
  "plugins": {
   "audit-suite": {
    "version": "1.1.0",
@@ -26,7 +30,7 @@
     "web-design-guidelines"
    ],
    "rootSkill": false,
-   "hash": "141f56ec1a69d177d5050c5bd15c61db"
+   "hash": "141f56ec1a69d177d5050c5bd15c61db02ed36ac30fed01c4f4f57e2daf7347c"
   },
   "claude-code-setup": {
    "version": "1.0.0",
@@ -38,7 +42,7 @@
     "claude-automation-recommender"
    ],
    "rootSkill": false,
-   "hash": "570fec1b64bf4cd730695e32c24d510a"
+   "hash": "570fec1b64bf4cd730695e32c24d510a8d99bf383c0dc201d0e95ff22df58955"
   },
   "data-engineering": {
    "version": "0.1.0",
@@ -71,7 +75,7 @@
     "warehouse-init"
    ],
    "rootSkill": false,
-   "hash": "bece56a497d404b80661801942e829a6"
+   "hash": "bece56a497d404b80661801942e829a673d964afe2b610f9314f8d40602ee8bb"
   },
   "design": {
    "version": "1.2.0",
@@ -90,7 +94,7 @@
     "ux-copy"
    ],
    "rootSkill": false,
-   "hash": "1a6eff9440c0a9c50f5b7c2c5bd7f5c6"
+   "hash": "1a6eff9440c0a9c50f5b7c2c5bd7f5c6e1910c25541e93e5f01a2b648c83757e"
   },
   "frontend-design": {
    "version": "41f619d61b99",
@@ -102,7 +106,7 @@
     "frontend-design"
    ],
    "rootSkill": false,
-   "hash": "32f9e6088aefe94d64436632d3df7004"
+   "hash": "32f9e6088aefe94d64436632d3df700492863dd74a5b88bd07a953a8c8ab77c5"
   },
   "huggingface-skills": {
    "version": "1.0.35",
@@ -138,7 +142,7 @@
     "trl-training"
    ],
    "rootSkill": false,
-   "hash": "7455153a587f254d86d129bdb84d9199"
+   "hash": "7455153a587f254d86d129bdb84d91997c9a16d877b9dc33f63b2d3c9f7d3800"
   },
   "security-guidance": {
    "version": "2.0.17",
@@ -148,7 +152,7 @@
    "licenseFile": true,
    "skills": [],
    "rootSkill": false,
-   "hash": "a3c15b243d407083bab5bfd4730f937b"
+   "hash": "a3c15b243d407083bab5bfd4730f937b549adcffee2569282c87b7eee00f8d0d"
   },
   "skill-creator": {
    "version": "41f619d61b99",
@@ -160,7 +164,7 @@
     "skill-creator"
    ],
    "rootSkill": false,
-   "hash": "7b250704cbf3ec04fc1f34fcbab64661"
+   "hash": "7b250704cbf3ec04fc1f34fcbab6466172c569f02f2b3df297c638fd79f4ade3"
   },
   "superpowers": {
    "version": "7.0.0",
@@ -186,7 +190,7 @@
     "writing-skills"
    ],
    "rootSkill": false,
-   "hash": "93d7636c17be52033226db4ab72bdcd7"
+   "hash": "93d7636c17be52033226db4ab72bdcd7fec4d6375e6cd70a59606dfc6ca33976"
   },
   "ux-ui-audit": {
    "version": "1.0.0",
@@ -196,7 +200,7 @@
    "licenseFile": true,
    "skills": [],
    "rootSkill": true,
-   "hash": "af785ad2971a9e5874589fa127ea5a44"
+   "hash": "af785ad2971a9e5874589fa127ea5a44017a0889ebf047464c15321661cd6e0a"
   },
   "vectorlab-ux-skills": {
    "version": "1.0.0",
@@ -228,7 +232,7 @@
     "viewports"
    ],
    "rootSkill": false,
-   "hash": "e44394db0df638ade6082deed7482cd2"
+   "hash": "e44394db0df638ade6082deed7482cd2fcbb4288b62335dd96ba52820f02368c"
   }
  },
  "skillGroups": {
@@ -251,7 +255,7 @@
     "workers-best-practices",
     "wrangler"
    ],
-   "hash": "b7d2f955f8c0e815429aea1cccebc0b4"
+   "hash": "b7d2f955f8c0e815429aea1cccebc0b474862caa9bc4eb5dca9397952da1ab82"
   }
  }
 }

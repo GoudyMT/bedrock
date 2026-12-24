@@ -28,11 +28,21 @@ import { fileURLToPath } from 'node:url';
 import safeSpawn from '../user/kit-tools/safe-spawn.cjs';
 import kitTemp from '../user/kit-tools/kit-temp.cjs';
 import { isMain } from '../project/.claude/cli.mjs';
+import {
+	checkM4bPrePushParity,
+	checkM8CloseoutGate,
+	computeCodeTestsTreeSha,
+	DEFAULT_M4B_RECEIPT_REL,
+	mintM4bReceipt,
+	validateTestCheckFlags,
+} from '../user/kit-tools/ci-fix-gates.mjs';
 import { buildSeatTuple, checkCommonDir, hasSymlinkAncestor, readRedRunKey, signMemoryRow, validateMemoryOutcomeRow, verifyMemoryRow } from '../user/kit-tools/contracts.mjs';
 import { assertSafeRegularFile, formatDelivery, loadShelf, rankCards } from '../user/kit-tools/memory-core.mjs';
 import { isMemoryKilled } from '../user/kit-tools/memory-kill.mjs';
 import { rank } from '../user/kit-tools/model-table.mjs';
+import { EXIT_CODES, loadVendorIndex, scanSkillTree, verifyVendorEntry } from '../user/kit-tools/skill-scan-core.mjs';
 import { docFreshnessDiff } from './doc-freshness.mjs';
+import { check as runFullTestCheck } from './test-check.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RUNTIME_ROOT = path.join(HERE, 'runtime');
@@ -399,7 +409,204 @@ function treeChecks(root, baseDir, base, opts = {}) {
 		if (row.id === 'rule-map') continue;
 		results.push(row);
 	}
+	const push1 = checkPush1Parity(root, base, { receiptPath: opts.receiptPath || null });
+	results.push({
+		id: 'm4b-parity',
+		status: push1.m4b.ok ? (push1.m4b.skipped ? 'skip' : 'pass') : 'fail',
+		output: push1.m4b.ok ? '' : `${push1.m4b.code}: ${(push1.m4b.errors || []).join('; ')}`,
+	});
+	results.push({
+		id: 'm8-closeout',
+		status: push1.m8.ok ? (push1.m8.skipped ? 'skip' : 'pass') : 'fail',
+		output: push1.m8.ok ? '' : `${push1.m8.code}: ${(push1.m8.errors || []).join('; ')}`,
+	});
 	return results;
+}
+
+/**
+ * Intake #182 Push #1 parity check: verifies M4b full test-check pre-push parity (respecting
+ * docs-only skip when HEAD codeTestsTreeSha === base codeTestsTreeSha) and M8 closeout gate.
+ */
+export function checkPush1Parity(root, base, { receiptPath = null, key = null, nowMs = Date.now(), consumeM8Nonce = false, changedFiles = null } = {}) {
+	const absRoot = path.resolve(root);
+	const baseCommit = commitOf(absRoot, base);
+	const m4b = checkM4bPrePushParity(absRoot, {
+		baseSha: baseCommit,
+		receiptPath,
+		key,
+		nowMs,
+		log: true,
+	});
+	const m8 = checkM8CloseoutGate(absRoot, {
+		baseSha: baseCommit,
+		changedFiles,
+		receiptPath,
+		key,
+		consumeNonce: Boolean(consumeM8Nonce),
+		nowMs,
+		log: true,
+	});
+	return {
+		ok: Boolean(m4b.ok && m8.ok),
+		baseSha: baseCommit,
+		skipped: Boolean(m4b.skipped && m8.skipped),
+		m4b,
+		m8,
+	};
+}
+
+/**
+ * Intake #182 U3 carry-over: mint an M4b HMAC receipt ONLY after a verified passing full
+ * test-check check() result (staticChecked && a1Checked && plantedChecked && findings.length === 0).
+ */
+export function mintVerifiedM4bReceipt(root, { baseSha, receiptPath = null, key = null, checkFn = null, extraArgs = [] } = {}) {
+	const absRoot = path.resolve(root);
+	const flagCheck = validateTestCheckFlags(extraArgs);
+	if (!flagCheck.ok) {
+		return { ok: false, minted: false, skipped: false, exitCode: 1, code: 'FORBIDDEN_FLAGS', errors: flagCheck.errors, receipt: null };
+	}
+	const dirty = safeSpawn.gitRead(absRoot, ['status', '--porcelain', '--', 'scripts', 'user', 'project', 'tests', 'rules', 'kit.config.json'], { encoding: 'utf8' });
+	if (dirty.status !== 0 || String(dirty.stdout || '').trim() !== '') {
+		return { ok: false, minted: false, skipped: false, exitCode: 1, code: 'DIRTY_WORKTREE', errors: ['uncommitted changes in guarded paths; commit before minting M4b receipt'], receipt: null };
+	}
+	const baseCommit = commitOf(absRoot, baseSha);
+	const baseTreeSha = computeCodeTestsTreeSha(absRoot, baseCommit);
+	const headTreeSha = computeCodeTestsTreeSha(absRoot, 'HEAD');
+	if (baseTreeSha === headTreeSha) {
+		const diffNames = safeSpawn.gitRead(absRoot, ['diff', '--name-only', '--no-renames', `${baseCommit}...HEAD`], { encoding: 'utf8' });
+		const touchedCloseout = diffNames.status === 0
+			&& String(diffNames.stdout || '').split(/\r?\n/).some((f) => /^docs\/builds\/[^/]+\.closeout\.json$/i.test(f.trim()));
+		if (!touchedCloseout) {
+			return { ok: true, minted: false, skipped: true, exitCode: 0, code: 'SKIP_DOCS_ONLY_DIFF', codeTestsTreeSha: headTreeSha, errors: [], receipt: null };
+		}
+	}
+	const checkOpts = { strict: true, staticOnly: false, a1Only: false, slice: null, budget: null };
+	const res = typeof checkFn === 'function'
+		? checkFn(absRoot, baseCommit, checkOpts)
+		: runFullTestCheck(absRoot, baseCommit, checkOpts);
+	const errors = [];
+	if (!res || typeof res !== 'object') {
+		errors.push('full test-check returned no result object');
+	} else {
+		if (res.code !== 0) errors.push(`test-check exited with code ${res.code}`);
+		if (res.mode !== 'full') errors.push(`M4b requires mode==="full", got ${JSON.stringify(res.mode)}`);
+		if (res.staticOnly === true) errors.push('M4b refuses staticOnly test-check result');
+		if (res.a1Only === true) errors.push('M4b refuses a1Only test-check result');
+		if (res.staticChecked !== true) errors.push('M4b requires staticChecked: true');
+		if (res.a1Checked !== true) errors.push('M4b requires a1Checked: true');
+		if (res.plantedChecked !== true) errors.push('M4b requires plantedChecked: true');
+		if (res.deadlineHit !== false) errors.push('M4b refuses deadlineHit: true');
+		if (!Array.isArray(res.findings) || res.findings.length !== 0) errors.push(`test-check reported ${Array.isArray(res.findings) ? res.findings.length : 'invalid'} finding(s)`);
+	}
+	if (errors.length > 0) {
+		return { ok: false, minted: false, skipped: false, exitCode: 1, code: 'M4B_CHECK_FAILED', errors, receipt: null };
+	}
+	let targetPath = receiptPath ? path.resolve(receiptPath) : null;
+	if (!targetPath) {
+		const common = checkCommonDir(absRoot);
+		if (!common.ok) {
+			return { ok: false, minted: false, skipped: false, exitCode: 2, code: 'COMMON_DIR_FAULT', errors: common.errors, receipt: null };
+		}
+		targetPath = path.join(common.commonDir, DEFAULT_M4B_RECEIPT_REL);
+	}
+	const receipt = mintM4bReceipt({
+		repoRoot: absRoot,
+		baseSha: baseCommit,
+		codeTestsTreeSha: headTreeSha,
+		key,
+		receiptPath: targetPath,
+		mode: 'full',
+		staticChecked: true,
+		a1Checked: true,
+		plantedChecked: true,
+		slice: null,
+		budget: null,
+		deadlineHit: false,
+		findingsCount: 0,
+		exitCode: 0,
+	});
+	return { ok: true, minted: true, skipped: false, exitCode: 0, code: 'MINTED', path: targetPath, errors: [], receipt };
+}
+
+/**
+ * Weekly #8 (U1 carry-over): verify owner-rooted vendor-index.json tree hashes and
+ * script-hash locks fail-closed via skill-scan-core.mjs.
+ */
+export function verifyVendorIndex(root, { indexPath = null, vendorDir = null } = {}) {
+	const absRoot = path.resolve(root);
+	const indexFile = indexPath ? path.resolve(absRoot, indexPath) : path.join(absRoot, 'vendor-index.json');
+	const loaded = loadVendorIndex(indexFile, { cwd: absRoot });
+	if (!loaded.ok) {
+		return {
+			ok: false,
+			exitCode: loaded.exitCode || EXIT_CODES.ERROR,
+			indexPath: indexFile,
+			vendorDir: null,
+			checked: 0,
+			entries: [],
+			findings: [],
+			error: loaded.error,
+		};
+	}
+	let resolvedVendorDir = vendorDir ? path.resolve(absRoot, vendorDir) : null;
+	if (!resolvedVendorDir) {
+		try {
+			const cfg = JSON.parse(fs.readFileSync(path.join(absRoot, 'kit.config.json'), 'utf8'));
+			if (cfg && cfg.vendor && typeof cfg.vendor.dir === 'string' && cfg.vendor.dir.trim()) {
+				resolvedVendorDir = path.resolve(absRoot, cfg.vendor.dir);
+			}
+		} catch { /* fall back */ }
+	}
+	if (!resolvedVendorDir) resolvedVendorDir = path.resolve(absRoot, '../kit-vendor');
+
+	const entries = [];
+	const findings = [];
+	let checked = 0;
+	for (const [section, map] of [['plugins', loaded.index.plugins], ['skillGroups', loaded.index.skillGroups]]) {
+		const sub = section === 'plugins' ? 'plugins' : 'skills';
+		for (const [name, entry] of Object.entries(map)) {
+			checked += 1;
+			const vRes = verifyVendorEntry(resolvedVendorDir, loaded.index, section, name);
+			if (!vRes.ok) {
+				findings.push({ section, name, rule: 'VENDOR_TREE_HASH', detail: vRes.reason || 'vendor entry verification failed' });
+				entries.push({ section, name, ok: false, reason: vRes.reason });
+				continue;
+			}
+			const hasScriptMap = Object.hasOwn(entry, 'scriptHashes') && entry.scriptHashes !== undefined;
+			if (hasScriptMap && (entry.scriptHashes === null || typeof entry.scriptHashes !== 'object' || Array.isArray(entry.scriptHashes))) {
+				findings.push({ section, name, rule: 'R1_INVALID_SCRIPT_HASHES', detail: `${section}.${name} has invalid scriptHashes map` });
+				entries.push({ section, name, ok: false, reason: 'invalid scriptHashes map' });
+				continue;
+			}
+			const folder = path.join(resolvedVendorDir, sub, name);
+			const allowedScriptHashes = hasScriptMap ? entry.scriptHashes : null;
+			const scan = scanSkillTree(folder, { allowedScriptHashes });
+			const entryFindings = [...scan.findings];
+			if (hasScriptMap) {
+				for (const rel of Object.keys(entry.scriptHashes)) {
+					if (!Object.hasOwn(scan.fileHashes, rel)) {
+						entryFindings.push({ file: rel, line: 0, rule: 'R1_MISSING_HASHED_SCRIPT', detail: `hashed script missing from ${section}.${name}: ${rel}` });
+					}
+				}
+			}
+			if (entryFindings.length > 0) {
+				for (const f of entryFindings) findings.push({ section, name, ...f });
+				entries.push({ section, name, ok: false, findings: entryFindings });
+			} else {
+				entries.push({ section, name, ok: true, treeHash: vRes.treeHash });
+			}
+		}
+	}
+	const ok = findings.length === 0;
+	return {
+		ok,
+		exitCode: ok ? EXIT_CODES.CLEAN : EXIT_CODES.POLICY_BLOCK,
+		indexPath: indexFile,
+		vendorDir: resolvedVendorDir,
+		checked,
+		entries,
+		findings,
+	};
 }
 
 function ciParity(root, given, asJson, opts = {}) {
@@ -741,11 +948,50 @@ function main(args) {
 		return low ? 1 : 0;
 	}
 	if (args.includes('--base-parity')) return baseParity(root, need('--base-parity'));
+	if (args.includes('--vendor-index')) {
+		const idxArg = opt('--vendor-index');
+		const res = verifyVendorIndex(root, {
+			indexPath: idxArg && !idxArg.startsWith('-') ? idxArg : null,
+			vendorDir: opt('--vendor-dir') || null,
+		});
+		if (asJson) console.log(JSON.stringify(res));
+		else {
+			if (res.error) process.stderr.write(`verify --vendor-index fault: ${res.error}\n`);
+			for (const f of res.findings) process.stderr.write(`FAIL  ${f.section}/${f.name}  ${f.rule}: ${f.detail}\n`);
+			console.log(`verify --vendor-index: ${res.ok ? 'pass' : 'FAIL'} (${res.checked} entries, ${res.findings.length} findings)`);
+		}
+		return res.exitCode;
+	}
+	if (args.includes('--mint-m4b')) {
+		const given = opt('--mint-m4b');
+		const base = parityBase(root, given && !given.startsWith('-') ? given : undefined);
+		const res = mintVerifiedM4bReceipt(root, {
+			baseSha: base,
+			receiptPath: opt('--receipt') || null,
+			extraArgs: args,
+		});
+		if (asJson) console.log(JSON.stringify(res));
+		else if (!res.ok) process.stderr.write(`verify --mint-m4b FAIL (${res.code}): ${(res.errors || []).join('; ')}\n`);
+		else console.log(`verify --mint-m4b: ${res.skipped ? 'skip (docs-only)' : `minted ${res.path}`}`);
+		return res.exitCode;
+	}
+	if (args.includes('--m4b-parity')) {
+		const given = opt('--m4b-parity');
+		const base = parityBase(root, given && !given.startsWith('-') ? given : undefined);
+		const res = checkPush1Parity(root, base, {
+			receiptPath: opt('--receipt') || null,
+			consumeM8Nonce: args.includes('--consume-nonce'),
+		});
+		if (asJson) console.log(JSON.stringify(res));
+		else console.log(`verify --m4b-parity: ${res.ok ? 'pass' : 'FAIL'} (M4b=${res.m4b.code}, M8=${res.m8.code})`);
+		return res.ok ? 0 : 1;
+	}
 	if (args.includes('--ci-parity')) {
 		const given = opt('--ci-parity');
 		return ciParity(root, given && !given.startsWith('-') ? given : undefined, asJson, {
 			prBody: opt('--pr-body'),
 			prTitle: opt('--pr-title'),
+			receiptPath: opt('--receipt') || null,
 		});
 	}
 	if (args.includes('--delta-parity')) {

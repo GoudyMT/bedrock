@@ -37,8 +37,8 @@ function needsOf(job) {
 	return [];
 }
 
-// The download of the merged map: the step that resolves the test-map artifact for the PR base via ci-map-resolve.mjs.
-const isDownload = (s) => /node scripts\/ci-map-resolve\.mjs[^\n]*--mode selection/.test(s);
+// The download of the merged map: the step that resolves the test-map artifact for the PR base via base-copy ci-map-resolve.mjs.
+const isDownload = (s) => /\$RUNNER_TEMP\/base[\s\S]*ci-map-resolve\.mjs/.test(s) && /node "\$(?:RUNNER_TEMP\/base\/scripts\/ci-map-resolve\.mjs|[A-Za-z_]\w*(?:\/scripts\/ci-map-resolve\.mjs)?)"[^\n]*--mode selection/.test(s);
 
 // why: doc claim: ci.yml has the minimal-code job set its git identity and default branch, and fetch tags (CI-B S1)
 test('the job sets git identity and init.defaultBranch, and fetches tags', () => {
@@ -55,8 +55,8 @@ test('the job runs in parallel without waiting on unit-tests and downloads the m
 	const job = jobs(CI)['minimal-code'] || '';
 	assert.deepEqual(needsOf(job), [], 'the job still waits on unit-tests instead of running in parallel');
 	const dl = steps(job).find(isDownload) || '';
-	assert.ok(dl, 'the job does not resolve the test-map artifact with scripts/ci-map-resolve.mjs --mode selection');
-	assert.match(dl, /node scripts\/ci-map-resolve\.mjs --base "\$BASE_SHA" --mode selection --repo "\$REPO"/, 'the download does not invoke ci-map-resolve.mjs in selection mode'); // pin: 1
+	assert.ok(dl, 'the job does not resolve the test-map artifact with base-copy ci-map-resolve.mjs --mode selection');
+	assert.match(dl, /node "\$(?:RUNNER_TEMP\/base\/scripts\/ci-map-resolve\.mjs|[A-Za-z_]\w*(?:\/scripts\/ci-map-resolve\.mjs)?)" --base "\$BASE_SHA" --mode selection --repo "\$REPO"/, 'the download does not invoke base-copy ci-map-resolve.mjs in selection mode'); // pin: 1
 	assert.match(dl, /BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/, 'the download does not bind BASE_SHA env from PR base sha'); // pin: 1
 	assert.match(dl, /github\.event\.pull_request\.base\.sha/, 'the download does not name the PR base sha');
 	assert.doesNotMatch(job, /github\.run_id/, 'the download names the current run, not the base run');
