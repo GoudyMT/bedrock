@@ -665,8 +665,12 @@ export function computeSkillSnapshot(skillRoots) {
       };
       walkFiles(full, '');
       const dirKey = toPosix(full);
-      const entry = { skill: e.name, dir: dirKey, treeHash: hash, files };
-      skills[e.name] = { dir: dirKey, treeHash: hash, files };
+      const prev = skills[e.name];
+      const byDir = prev && prev.byDir
+        ? { ...prev.byDir, [dirKey]: hash }
+        : { ...(prev && prev.dir ? { [prev.dir]: prev.treeHash } : {}), [dirKey]: hash };
+      const entry = { skill: e.name, dir: dirKey, treeHash: hash, files, byDir };
+      skills[e.name] = { dir: dirKey, treeHash: hash, files, byDir };
       skillsByDir[dirKey] = entry;
     }
   }
@@ -697,6 +701,7 @@ export function verifySkillSnapshot(skillRoots, baseline) {
   const added = [];
   const removed = [];
   const seen = new Set();
+  const seenDirsBySkill = new Map();
   const roots = Array.isArray(skillRoots) ? skillRoots : [skillRoots];
   for (const r of roots) {
     if (!r || !fs.existsSync(r)) continue;
@@ -713,16 +718,26 @@ export function verifySkillSnapshot(skillRoots, baseline) {
       const dirKey = toPosix(full);
       const trackKey = useByDir ? dirKey : e.name;
       seen.add(trackKey);
+      if (!seenDirsBySkill.has(e.name)) seenDirsBySkill.set(e.name, new Set());
+      seenDirsBySkill.get(e.name).add(dirKey);
       const base = useByDir ? baseline.skillsByDir[dirKey] : baseline.skills[e.name];
       if (!base) {
         added.push(e.name);
         tampered.push({ skill: e.name, reason: 'skill added mid-session' });
         continue;
       }
+      const expectedHash = !useByDir && base.byDir && typeof base.byDir === 'object'
+        ? (Object.hasOwn(base.byDir, dirKey) ? base.byDir[dirKey] : null)
+        : base.treeHash;
+      if (!expectedHash) {
+        added.push(e.name);
+        tampered.push({ skill: e.name, reason: 'skill added mid-session' });
+        continue;
+      }
       try {
         const liveHash = treeHash64(full);
-        if (liveHash !== base.treeHash) {
-          tampered.push({ skill: e.name, reason: 'mid-session treeHash drift', expected: base.treeHash, actual: liveHash });
+        if (liveHash !== expectedHash) {
+          tampered.push({ skill: e.name, reason: 'mid-session treeHash drift', expected: expectedHash, actual: liveHash });
         }
       } catch (err) {
         tampered.push({ skill: e.name, reason: err.message });
@@ -738,10 +753,18 @@ export function verifySkillSnapshot(skillRoots, baseline) {
       }
     }
   } else {
-    for (const name of Object.keys(baseline.skills)) {
+    for (const [name, entry] of Object.entries(baseline.skills)) {
       if (!seen.has(name)) {
         removed.push(name);
         tampered.push({ skill: name, reason: 'skill removed mid-session' });
+      } else if (entry && entry.byDir && typeof entry.byDir === 'object') {
+        const seenDirs = seenDirsBySkill.get(name) || new Set();
+        for (const dirKey of Object.keys(entry.byDir)) {
+          if (!seenDirs.has(dirKey)) {
+            removed.push(name);
+            tampered.push({ skill: name, reason: 'skill removed mid-session' });
+          }
+        }
       }
     }
   }

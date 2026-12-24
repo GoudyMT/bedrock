@@ -451,3 +451,23 @@ test('R2 multi-root snapshot keys by full path so same-named skills across roots
   assert.equal(drifted.ok, false);
   assert.ok(drifted.tampered.some((t) => t.skill === 'pre-pr-sweep' && /treeHash drift/.test(t.reason)));
 });
+
+// why: guards signed SessionStart baselines that persist only snap.skills (carrying per-root byDir hashes)
+test('R2 multi-root skills.byDir survives skills-only baseline serialization', () => {
+  const rootA = kitTemp.makeTemp('skills-user-ser-');
+  const rootB = kitTemp.makeTemp('skills-proj-ser-');
+  fs.mkdirSync(path.join(rootA, 'pre-pr-sweep'), { recursive: true });
+  fs.mkdirSync(path.join(rootB, 'pre-pr-sweep'), { recursive: true });
+  fs.writeFileSync(path.join(rootA, 'pre-pr-sweep', 'SKILL.md'), '# User copy A\n');
+  fs.writeFileSync(path.join(rootB, 'pre-pr-sweep', 'SKILL.md'), '# Project copy B\n');
+
+  const snap = computeSkillSnapshot([rootA, rootB]);
+  const skillsOnlyBaseline = { schemaVersion: snap.schemaVersion, skills: snap.skills };
+  const clean = verifySkillSnapshot([rootA, rootB], skillsOnlyBaseline);
+  assert.equal(clean.ok, true, JSON.stringify(clean.tampered));
+
+  fs.writeFileSync(path.join(rootA, 'pre-pr-sweep', 'SKILL.md'), '# Tampered copy A\n');
+  const drifted = verifySkillSnapshot([rootA, rootB], skillsOnlyBaseline);
+  assert.equal(drifted.ok, false);
+  assert.ok(drifted.tampered.some((t) => t.skill === 'pre-pr-sweep' && /treeHash drift/.test(t.reason)));
+});
