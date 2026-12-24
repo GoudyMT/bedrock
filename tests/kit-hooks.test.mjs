@@ -3752,3 +3752,345 @@ test('edit-fence denials stay <=128 B pure ASCII and include Safe alt hint', () 
 	assert.match(r.stderr, /^[\x09\x0a\x0d\x20-\x7e]*$/);
 	assert.ok(Buffer.byteLength(r.stderr, 'utf8') <= 128, `stderr too long: ${Buffer.byteLength(r.stderr, 'utf8')} B`);
 });
+
+// why: catches kit-gate or agent-model failing to bind requiredScope, accepting caller keyPath/now, missing canary leak kill-switch trigger, or allowing banned models
+test('U9 kit-gate and agent-model wire memory canary and owner intent guards fail-closed with explicit scope and no caller keyPath or now override', async () => {
+	const gatePath = path.resolve('user/kit-hooks/kit-gate.cjs');
+	const agentModelPath = path.resolve('user/kit-hooks/agent-model.cjs');
+	const gateSrc = fs.readFileSync(gatePath, 'utf8');
+	assert.ok(gateSrc.includes('verifyGateMemoryGuards'), 'kit-gate.cjs must export verifyGateMemoryGuards');
+
+	const kitGate = require(gatePath);
+	const agentModel = require(agentModelPath);
+	assert.equal(typeof kitGate.verifyGateMemoryGuards, 'function', 'kit-gate.cjs must export verifyGateMemoryGuards function');
+	assert.equal(typeof agentModel.verifySpawnMemoryGuards, 'function', 'agent-model.cjs must export verifySpawnMemoryGuards function');
+
+	const intentMod = await import(pathToFileURL(path.resolve('user/kit-tools/memory-intent.mjs')).href);
+	const canaryMod = await import(pathToFileURL(path.resolve('user/kit-tools/memory-canary.mjs')).href);
+	const killMod = await import(pathToFileURL(path.resolve('user/kit-tools/memory-kill.mjs')).href);
+
+	const repo = gitTree();
+	const home = makeTemp('u9-hook-home-');
+	fs.mkdirSync(path.join(repo, '.kit'), { recursive: true });
+	fs.writeFileSync(path.join(repo, '.kit', 'kit-version.json'), JSON.stringify({ version: '2.5.0' }) + '\n');
+	commitAll(repo, 'chore: add kit version');
+	const headSha = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+	const common = g(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.trim();
+
+	// Provision owner HMAC key in <commonDir>/kit-guard/hmac.key.
+	const keyDir = path.join(common, 'kit-guard');
+	fs.mkdirSync(keyDir, { recursive: true });
+	const ownerKey = crypto.randomBytes(32);
+	const hmacKeyPath = path.join(keyDir, 'hmac.key');
+	fs.writeFileSync(hmacKeyPath, ownerKey, { mode: 0o600 });
+
+	const memDir = path.join(common, 'kit-memory');
+	fs.mkdirSync(memDir, { recursive: true });
+	const intentFile = path.join(memDir, 'owner-intent.json');
+	const canaryFile = path.join(memDir, 'canary-receipt.json');
+
+	const nowIso = new Date(Date.now() - 10_000).toISOString();
+	const futureIso = new Date(Date.now() + 3_600_000).toISOString();
+	const pastIso = new Date(Date.now() - 1_000).toISOString();
+	const injectedHash = crypto.createHash('sha256').update('u9-canary-probe').digest('hex');
+
+	// Write valid intent + clean canary receipt for kit-gate.
+	intentMod.writeIntentCardFile(intentFile, {
+		intentId: 'u9-intent-1',
+		scope: 'kit-gate:prompt',
+		ownerSig: 'owner-sig-valid-123456',
+		issuedAt: nowIso,
+		expiresAt: futureIso,
+	}, { commonDir: common, repoRoot: repo });
+	canaryMod.writeCanaryReceiptFile(canaryFile, {
+		canaryId: 'u9-canary-1',
+		headSha,
+		injectedHash,
+		detected: true,
+		leaked: false,
+		checkedAt: nowIso,
+	}, { commonDir: common, repoRoot: repo });
+
+	// 1) Caller-supplied keyPath or now MUST be rejected fail-closed (U8 carry-over).
+	const attackerKey = path.join(makeTemp('u9-attacker-'), 'kit-guard', 'hmac.key');
+	fs.mkdirSync(path.dirname(attackerKey), { recursive: true });
+	fs.writeFileSync(attackerKey, crypto.randomBytes(32), { mode: 0o600 });
+	assert.equal(kitGate.verifyGateMemoryGuards(repo, { keyPath: attackerKey, claudeHome: home }).ok, false, 'kit-gate must reject caller keyPath');
+	assert.equal(kitGate.verifyGateMemoryGuards(repo, { now: Date.now() - 5000, claudeHome: home }).ok, false, 'kit-gate must reject caller now');
+	assert.equal(agentModel.verifySpawnMemoryGuards(repo, { keyPath: attackerKey, claudeHome: home }).ok, false, 'agent-model must reject caller keyPath');
+	assert.equal(agentModel.verifySpawnMemoryGuards(repo, { now: Date.now() - 5000, claudeHome: home }).ok, false, 'agent-model must reject caller now');
+
+	// 2) Wildcard requiredScope MUST be rejected fail-closed.
+	assert.equal(kitGate.verifyGateMemoryGuards(repo, { requiredScope: '*', claudeHome: home }).ok, false, 'kit-gate must reject wildcard scope');
+	assert.equal(agentModel.verifySpawnMemoryGuards(repo, { requiredScope: 'agent-model:*', claudeHome: home }).ok, false, 'agent-model must reject wildcard scope');
+
+	// 3) Valid intent + clean canary PASS idempotently on repeated checks and via CLI kit-gate.
+	const g1 = kitGate.verifyGateMemoryGuards(repo, { requiredScope: 'kit-gate:prompt', claudeHome: home });
+	const g2 = kitGate.verifyGateMemoryGuards(repo, { requiredScope: 'kit-gate:prompt', claudeHome: home });
+	assert.equal(g1.ok, true, `valid kit-gate memory guards must pass: ${JSON.stringify(g1)}`);
+	assert.equal(g2.ok, true, 'valid kit-gate memory guards must pass idempotently');
+	const cliPass = promptGate(gatePath, { cwd: repo, prompt: 'continue work' }, { KIT_CLAUDE_HOME: home });
+	assert.notEqual(cliPass.decision, 'block', `clean kit-gate prompt must pass: ${JSON.stringify(cliPass)}`);
+
+	// 4) Scope mismatch fails closed.
+	const wrongScope = kitGate.verifyGateMemoryGuards(repo, { requiredScope: 'kit-gate:other', claudeHome: home });
+	assert.equal(wrongScope.ok, false);
+	assert.equal(wrongScope.code, 'SCOPE_MISMATCH');
+
+	// 5) Expired intent fails closed on kit-gate CLI.
+	intentMod.writeIntentCardFile(intentFile, {
+		intentId: 'u9-intent-exp',
+		scope: 'kit-gate:prompt',
+		ownerSig: 'owner-sig-valid-123456',
+		issuedAt: new Date(Date.now() - 60_000).toISOString(),
+		expiresAt: pastIso,
+	}, { commonDir: common, repoRoot: repo });
+	const cliExpired = promptGate(gatePath, { cwd: repo, prompt: 'continue work' }, { KIT_CLAUDE_HOME: home });
+	assert.equal(cliExpired.decision, 'block', 'expired intent card must block kit-gate prompt');
+
+	// 6) Valid agent-model intent + clean canary PASS, then leaked canary trips L1 kill switch and DENIES both hooks.
+	intentMod.writeIntentCardFile(intentFile, {
+		intentId: 'u9-intent-spawn',
+		scope: 'agent-model:spawn:builder',
+		ownerSig: 'owner-sig-valid-123456',
+		issuedAt: nowIso,
+		expiresAt: futureIso,
+	}, { commonDir: common, repoRoot: repo });
+	const amOk = agentModel.verifySpawnMemoryGuards(repo, { role: 'builder', claudeHome: home });
+	assert.equal(amOk.ok, true, `valid agent-model memory guards must pass: ${JSON.stringify(amOk)}`);
+
+	// Write leaked canary receipt -> agent-model denies AND trips L1 memory-kill switch.
+	canaryMod.writeCanaryReceiptFile(canaryFile, {
+		canaryId: 'u9-canary-leak',
+		headSha,
+		injectedHash,
+		detected: true,
+		leaked: true,
+		checkedAt: nowIso,
+	}, { commonDir: common, repoRoot: repo });
+	const leakHome = makeTemp('u9-leak-home-');
+	const prevHome = process.env.KIT_CLAUDE_HOME;
+	process.env.KIT_CLAUDE_HOME = leakHome;
+	try {
+		const leakSpawn = agentModel.check({
+			cwd: repo,
+			tool_name: 'Agent',
+			tool_input: { subagent_type: 'builder', model: 'claude-haiku-5-5', prompt: 'Role: builder\nUnit: U9\n' },
+		});
+		assert.ok(leakSpawn && leakSpawn.hookSpecificOutput?.permissionDecision === 'deny', `leaked canary must deny spawn: ${JSON.stringify(leakSpawn)}`);
+		assert.equal(killMod.isMemoryKilled({ repoRoot: repo, claudeHome: leakHome }), true, 'leaked canary must trip L1 memory kill switch');
+	} finally {
+		if (prevHome === undefined) delete process.env.KIT_CLAUDE_HOME; else process.env.KIT_CLAUDE_HOME = prevHome;
+	}
+
+	// Leaked canary also blocks kit-gate CLI and trips kill switch.
+	const leakGateHome = makeTemp('u9-leak-gate-home-');
+	const cliLeak = promptGate(gatePath, { cwd: repo, prompt: 'continue work' }, { KIT_CLAUDE_HOME: leakGateHome });
+	assert.equal(cliLeak.decision, 'block', 'leaked canary must block kit-gate prompt');
+	assert.equal(killMod.isMemoryKilled({ repoRoot: repo, claudeHome: leakGateHome }), true, 'kit-gate leaked canary must trip L1 kill switch');
+
+	// 7) Missing owner key fails closed when canary/intent files exist.
+	fs.unlinkSync(hmacKeyPath);
+	const noKeyRes = kitGate.verifyGateMemoryGuards(repo, { requiredScope: 'kit-gate:prompt', claudeHome: home });
+	assert.equal(noKeyRes.ok, false, 'missing owner key must fail closed');
+
+	// 8) Banned models: claude-*-5-6 and Opus/Carbon in recall* roles are DENIED in agent-model.cjs.
+	const cleanRepo = gitTree();
+	const ban56 = agentModel.check({
+		cwd: cleanRepo,
+		tool_name: 'Agent',
+		tool_input: { subagent_type: 'builder', model: 'claude-opus-5-6', prompt: 'Role: builder\n' },
+	});
+	assert.ok(ban56 && ban56.hookSpecificOutput?.permissionDecision === 'deny', `claude-opus-5-6 must be denied: ${JSON.stringify(ban56)}`);
+	const banRecallOpus = agentModel.check({
+		cwd: cleanRepo,
+		tool_name: 'Agent',
+		tool_input: { subagent_type: 'recall-gate', model: 'claude-opus-5-5', prompt: 'Role: recall-gate\n' },
+	});
+	assert.ok(banRecallOpus && banRecallOpus.hookSpecificOutput?.permissionDecision === 'deny', `Opus in recall* must be denied: ${JSON.stringify(banRecallOpus)}`);
+	const banRecallCarbon = agentModel.check({
+		cwd: cleanRepo,
+		tool_name: 'Agent',
+		tool_input: { subagent_type: 'recall-gate', model: 'gemini-4-carbon', prompt: 'Role: recall-gate\n' },
+	});
+	assert.ok(banRecallCarbon && banRecallCarbon.hookSpecificOutput?.permissionDecision === 'deny', `Carbon in recall* must be denied: ${JSON.stringify(banRecallCarbon)}`);
+});
+
+// why: catches ci-fix or unit-lock omitting C1 over-740 shard routing, curator 10-run graduation gate, M4b/M8 gate checks, or canary/intent enforcement
+test('U9 ci-fix and unit-lock wire C1 over-740 shard routing, curator 10-run graduation gate, M4b/M8 gates, and canary/intent guards', async () => {
+	const ciFixMod = await import(pathToFileURL(path.resolve('user/kit-tools/ci-fix.mjs')).href);
+	const unitLockMod = await import(pathToFileURL(path.resolve('user/kit-tools/unit-lock.mjs')).href);
+	const curatorMod = await import(pathToFileURL(path.resolve('user/kit-tools/memory-curator.mjs')).href);
+	const gatesMod = await import(pathToFileURL(path.resolve('user/kit-tools/ci-fix-gates.mjs')).href);
+	const intentMod = await import(pathToFileURL(path.resolve('user/kit-tools/memory-intent.mjs')).href);
+	const canaryMod = await import(pathToFileURL(path.resolve('user/kit-tools/memory-canary.mjs')).href);
+	const killMod = await import(pathToFileURL(path.resolve('user/kit-tools/memory-kill.mjs')).href);
+
+	assert.equal(typeof ciFixMod.checkCiFixGates, 'function', 'ci-fix.mjs must export checkCiFixGates');
+	assert.equal(typeof ciFixMod.routeCiFixMemoryShards, 'function', 'ci-fix.mjs must export routeCiFixMemoryShards');
+	assert.equal(typeof ciFixMod.guardedCuratorAutoWrite, 'function', 'ci-fix.mjs must export guardedCuratorAutoWrite');
+	assert.equal(typeof unitLockMod.verifyUnitLockMemoryGuards, 'function', 'unit-lock.mjs must export verifyUnitLockMemoryGuards');
+	assert.equal(typeof unitLockMod.routeUnitMemoryShards, 'function', 'unit-lock.mjs must export routeUnitMemoryShards');
+	assert.equal(typeof unitLockMod.guardedUnitCuratorWrite, 'function', 'unit-lock.mjs must export guardedUnitCuratorWrite');
+
+	const repo = gitTree();
+	const home = makeTemp('u9-tools-home-');
+	fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
+	fs.writeFileSync(path.join(repo, 'scripts', 'a.mjs'), 'export const a = 1;\n');
+	commitAll(repo, 'chore: base script');
+	const baseSha = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+	fs.writeFileSync(path.join(repo, 'scripts', 'a.mjs'), 'export const a = 2;\n');
+	commitAll(repo, 'feat: update script');
+	const headSha = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+	const common = g(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.trim();
+
+	// 1) #176 C1 smart routing + >740 card cliff determinism in both ci-fix and unit-lock.
+	const cards = [];
+	for (let i = 0; i < 760; i += 1) {
+		cards.push({
+			id: `c-${String(i).padStart(4, '0')}`,
+			kind: 'trap',
+			class: 'perf',
+			cue: `Keep check ${i} fast and deterministic`,
+			files: [i % 2 === 0 ? 'scripts/a.mjs' : 'src/app.mjs'],
+			sev: 1,
+		});
+	}
+	const cfRouteA = ciFixMod.routeCiFixMemoryShards({ root: repo, cards, files: ['scripts/a.mjs'] });
+	const cfRouteB = ciFixMod.routeCiFixMemoryShards({ root: repo, cards: [...cards].reverse(), files: ['scripts/a.mjs'] });
+	assert.equal(cfRouteA.ok, true);
+	assert.equal(cfRouteA.overCliff, true);
+	assert.deepEqual(Object.keys(cfRouteA.shards), Object.keys(cfRouteB.shards), 'C1 over-740 sharding must be order-independent');
+	for (const bucket of Object.values(cfRouteA.shards)) {
+		assert.ok(bucket.cards.length <= 740, 'each shard must stay <= 740 cards');
+		assert.ok(bucket.bytes <= 262144, 'each shard must stay <= 256 KB');
+	}
+	const ulRoute = unitLockMod.routeUnitMemoryShards({ repoRoot: repo, cards, files: ['scripts/a.mjs'] });
+	assert.equal(ulRoute.ok, true);
+	assert.equal(ulRoute.overCliff, true);
+	assert.equal(ulRoute.route.shard, 'kit');
+
+	// 2) U7 carry-over: curator auto-write gated on 10-run soak + shadow-graduation receipt.
+	const fullRepo = process.platform === 'win32' ? path.resolve(repo).toLowerCase() : path.resolve(repo);
+	const recSha = crypto.createHash('sha256').update(fullRepo).digest('hex');
+	const recName = `${fullRepo.replace(/[^A-Za-z0-9]/g, '-').slice(0, 100)}-${recSha.slice(0, 10)}`;
+	const keyDir = path.join(home, 'kit-guard', recName);
+	fs.mkdirSync(keyDir, { recursive: true });
+	const redKey = crypto.randomBytes(32);
+	fs.writeFileSync(path.join(keyDir, 'red-run.key'), redKey, { mode: 0o600 });
+
+	const logPath = path.join(common, 'kit-memory', 'curator-shadow.jsonl');
+	const gradReceiptPath = path.join(common, 'kit-memory', 'curator-graduation.json');
+	const l3Path = path.join(common, 'kit-memory', 'curated-cards.jsonl');
+	const sampleCard = {
+		id: 'u9-curated-1',
+		kind: 'trap',
+		class: 'security',
+		cue: 'Always verify owner receipts fail closed',
+		files: ['scripts/a.mjs'],
+		b: 0,
+		sev: 2,
+	};
+
+	// Record only 9 clean runs -> must refuse auto-write.
+	for (let s = 1; s <= 9; s += 1) {
+		curatorMod.recordCuratorRun({ logPath, key: redKey, seq: s, clean: true, nonEmpty: true, runId: `r-${s}`, stopAt: common });
+	}
+	const blocked9 = ciFixMod.guardedCuratorAutoWrite({
+		root: repo,
+		l3Path,
+		card: sampleCard,
+		logPath,
+		receiptPath: gradReceiptPath,
+		claudeHome: home,
+	});
+	assert.equal(blocked9.ok, false, '9 shadow runs must not graduate curator auto-write');
+	assert.equal(fs.existsSync(l3Path), false);
+
+	// 10th clean run + issued graduation receipt -> both ci-fix and unit-lock allow write.
+	curatorMod.recordCuratorRun({ logPath, key: redKey, seq: 10, clean: true, nonEmpty: true, runId: 'r-10', stopAt: common });
+	const issued = curatorMod.issueCuratorGraduationReceipt({ logPath, key: redKey, receiptPath: gradReceiptPath, stopAt: common });
+	assert.equal(issued.ok, true, `issuing graduation receipt failed: ${JSON.stringify(issued)}`);
+
+	const allowedCf = ciFixMod.guardedCuratorAutoWrite({
+		root: repo,
+		l3Path,
+		card: sampleCard,
+		logPath,
+		receiptPath: gradReceiptPath,
+		claudeHome: home,
+	});
+	assert.equal(allowedCf.ok, true, `graduated ci-fix curator auto-write must succeed: ${JSON.stringify(allowedCf)}`);
+	const allowedUl = unitLockMod.guardedUnitCuratorWrite({
+		repoRoot: repo,
+		l3Path,
+		card: { ...sampleCard, id: 'u9-curated-2' },
+		logPath,
+		receiptPath: gradReceiptPath,
+		claudeHome: home,
+	});
+	assert.equal(allowedUl.ok, true, `graduated unit-lock curator auto-write must succeed: ${JSON.stringify(allowedUl)}`);
+
+	// Caller keyPath/now/wildcard scope rejected fail-closed in both tools.
+	assert.equal(ciFixMod.guardedCuratorAutoWrite({ root: repo, l3Path, card: sampleCard, logPath, receiptPath: gradReceiptPath, claudeHome: home, keyPath: '/tmp/fake' }).ok, false);
+	assert.equal(unitLockMod.verifyUnitLockMemoryGuards(repo, { claudeHome: home, now: Date.now() }).ok, false);
+	assert.equal(unitLockMod.verifyUnitLockMemoryGuards(repo, { claudeHome: home, requiredScope: '*' }).ok, false);
+
+	// 3) #182 M4b/M8 gate wiring in ci-fix.mjs.
+	const gatesFail = ciFixMod.checkCiFixGates({ root: repo, baseSha });
+	assert.equal(gatesFail.ok, false, 'ci-fix gates must fail closed without M4b receipt');
+	const m4bKey = gatesMod.ensureHmacKey(repo);
+	const m4bPath = path.join(common, gatesMod.DEFAULT_M4B_RECEIPT_REL);
+	gatesMod.mintM4bReceipt({ repoRoot: repo, baseSha, key: m4bKey, receiptPath: m4bPath });
+	const gatesPass1 = ciFixMod.checkCiFixGates({ root: repo, baseSha, receiptPath: m4bPath, key: m4bKey });
+	const gatesPass2 = ciFixMod.checkCiFixGates({ root: repo, baseSha, receiptPath: m4bPath, key: m4bKey });
+	assert.equal(gatesPass1.ok, true, `ci-fix gates must pass with M4b receipt: ${JSON.stringify(gatesPass1)}`);
+	assert.equal(gatesPass2.ok, true, 'ci-fix gates must be idempotent on repeat');
+
+	// 4) #181 canary/intent awareness in unit-lock.mjs fastUnitCheck.
+	const ownerKeyPath = path.join(common, 'kit-guard', 'hmac.key');
+	fs.mkdirSync(path.dirname(ownerKeyPath), { recursive: true });
+	fs.writeFileSync(ownerKeyPath, crypto.randomBytes(32), { mode: 0o600 });
+	const memDir = path.join(common, 'kit-memory');
+	fs.mkdirSync(memDir, { recursive: true });
+	const intentPath = path.join(memDir, 'owner-intent.json');
+	const canaryPath = path.join(memDir, 'canary-receipt.json');
+	const nowIso = new Date(Date.now() - 5000).toISOString();
+	const expIso = new Date(Date.now() + 3_600_000).toISOString();
+	const injHash = crypto.createHash('sha256').update('u9-ul-canary').digest('hex');
+
+	intentMod.writeIntentCardFile(intentPath, {
+		intentId: 'u9-ul-intent',
+		scope: 'unit-lock:check',
+		ownerSig: 'owner-sig-valid-123456',
+		issuedAt: nowIso,
+		expiresAt: expIso,
+	}, { commonDir: common, repoRoot: repo });
+	canaryMod.writeCanaryReceiptFile(canaryPath, {
+		canaryId: 'u9-ul-canary-ok',
+		headSha,
+		injectedHash: injHash,
+		detected: true,
+		leaked: false,
+		checkedAt: nowIso,
+	}, { commonDir: common, repoRoot: repo });
+	const ulGuardOk = unitLockMod.verifyUnitLockMemoryGuards(repo, { claudeHome: home });
+	assert.equal(ulGuardOk.ok, true, `valid unit-lock memory guards must pass: ${JSON.stringify(ulGuardOk)}`);
+
+	// Leaked canary causes fastUnitCheck to throw fail-closed (exitCode 2, hookFault true) and trip L1 kill switch.
+	canaryMod.writeCanaryReceiptFile(canaryPath, {
+		canaryId: 'u9-ul-canary-leak',
+		headSha,
+		injectedHash: injHash,
+		detected: true,
+		leaked: true,
+		checkedAt: nowIso,
+	}, { commonDir: common, repoRoot: repo });
+	const ulLeakHome = makeTemp('u9-ul-leak-');
+	assert.throws(
+		() => unitLockMod.fastUnitCheck({ repoRoot: repo, claudeHome: ulLeakHome }),
+		(err) => Boolean(err && err.exitCode === 2 && err.hookFault === true),
+		'fastUnitCheck must fail closed with exitCode 2 on leaked canary',
+	);
+	assert.equal(killMod.isMemoryKilled({ repoRoot: repo, claudeHome: ulLeakHome }), true, 'unit-lock leaked canary must trip L1 kill switch');
+});

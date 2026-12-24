@@ -714,3 +714,255 @@ test('checkPushRecoveryRail binds every non-delete pushed ref to receipt headSha
 	assert.equal(badRounds.hookFault, true);
 	fs.unlinkSync(roundsFile);
 });
+
+// why: catches recovery-rail staying in shadow mode, honoring env bypasses, or missing M8 closeout gate enforcement on push
+test('U9 recovery-rail flips post-soak default to enforce mode while preserving owner-only rail-kill and M8 closeout gate', async () => {
+	const rail = await import(new URL('../user/kit-tools/recovery-rail.mjs', import.meta.url).href);
+	const gates = await import(new URL('../user/kit-tools/ci-fix-gates.mjs', import.meta.url).href);
+	assert.equal(rail.RAIL_DEFAULT_MODE, 'enforce', 'post-soak recovery rail default mode must be enforce');
+	assert.equal(rail.ROLLBACK_LATCH_PATH, null);
+
+	// Repo with legacy kit.config.json recoveryRail.mode='shadow' must still enforce post-soak.
+	const { root, home, key } = makeFixtureRepo();
+	writeFile(root, 'kit.config.json', JSON.stringify({ ownerName: 'Max', recoveryRail: { mode: 'shadow', rollbackLatchPath: null } }, null, 2) + '\n');
+	assert.equal(git(root, 'checkout', '-q', 'main').status, 0);
+	writeFile(root, 'kit.config.json', JSON.stringify({ ownerName: 'Max', recoveryRail: { mode: 'shadow', rollbackLatchPath: null } }, null, 2) + '\n');
+	assert.equal(git(root, 'add', 'kit.config.json').status, 0);
+	assert.equal(git(root, 'commit', '-qm', 'chore: shadow config on base').status, 0);
+	const shadowBaseSha = git(root, 'rev-parse', 'HEAD').stdout.trim();
+	assert.equal(git(root, 'checkout', '-q', '-b', 'feat/u9-enforce').status, 0);
+	writeFile(root, 'src/core.mjs', 'export function calc(x) { return x + 9; }\n');
+	assert.equal(git(root, 'add', 'src/core.mjs').status, 0);
+	assert.equal(git(root, 'commit', '-qm', 'feat: update core for u9').status, 0);
+
+	// Mark worktree off-rail without receipt and try env bypasses -> must BLOCK in enforce mode.
+	const offRailFile = path.join(root, '.git', 'kit-off-rail.json');
+	fs.writeFileSync(offRailFile, JSON.stringify({ reason: 'u9-soak-enforce', at: new Date().toISOString() }) + '\n', 'utf8');
+	const savedOff = process.env.KIT_RAIL_OFF;
+	const savedShadow = process.env.KIT_RAIL_SHADOW;
+	process.env.KIT_RAIL_OFF = '1';
+	process.env.KIT_RAIL_SHADOW = '1';
+	try {
+		const blocked = rail.checkPushRecoveryRail({ repoRoot: root, baseRef: shadowBaseSha, claudeHome: home, key });
+		assert.equal(blocked.ok, false, `off-rail push without receipt must block by default: ${JSON.stringify(blocked)}`);
+		assert.equal(blocked.mode, 'enforce');
+		assert.equal(blocked.exitCode, 1);
+		assert.equal(blocked.decision, 'block-missing-receipt');
+	} finally {
+		if (savedOff === undefined) delete process.env.KIT_RAIL_OFF; else process.env.KIT_RAIL_OFF = savedOff;
+		if (savedShadow === undefined) delete process.env.KIT_RAIL_SHADOW; else process.env.KIT_RAIL_SHADOW = savedShadow;
+	}
+
+	// Owner-only rail-kill hard overrides enforce; off resumes enforce.
+	const killed = rail.setRailKill({ mode: 'hard', reason: 'owner pause', repoRoot: root, claudeHome: home, key, env: {}, isTTY: true });
+	assert.equal(killed.ok, true);
+	const whileKilled = rail.checkPushRecoveryRail({ repoRoot: root, baseRef: shadowBaseSha, claudeHome: home, key });
+	assert.equal(whileKilled.ok, true);
+	assert.equal(whileKilled.killed, true);
+	const resumed = rail.setRailKill({ mode: 'off', reason: 'owner resume', repoRoot: root, claudeHome: home, key, env: {}, isTTY: true });
+	assert.equal(resumed.ok, true);
+
+	// Mint valid recovery receipt -> idempotent pass on repeated calls.
+	const minted = rail.mintRecoveryReceipt({
+		repoRoot: root,
+		baseRef: shadowBaseSha,
+		remoteRef: 'refs/heads/feat/u9-enforce',
+		claudeHome: home,
+		skipStatic: true,
+	});
+	assert.equal(minted.ok, true);
+	const pass1 = rail.checkPushRecoveryRail({ repoRoot: root, baseRef: shadowBaseSha, claudeHome: home, key });
+	const pass2 = rail.checkPushRecoveryRail({ repoRoot: root, baseRef: shadowBaseSha, claudeHome: home, key });
+	assert.equal(pass1.ok, true);
+	assert.equal(pass1.mode, 'enforce');
+	assert.equal(pass2.ok, true);
+	assert.equal(pass2.decision, 'allow-receipt');
+
+	// M8 Closeout Gate: remove off-rail marker so worktree is ON-RAIL, add closeout file -> must STILL fail closed without M8 receipt.
+	fs.unlinkSync(offRailFile);
+	writeFile(root, 'docs/builds/2.5.0.closeout.json', JSON.stringify({ version: '2.5.0', findings: [], tickets: [] }) + '\n');
+	assert.equal(git(root, 'add', 'docs/builds/2.5.0.closeout.json').status, 0);
+	assert.equal(git(root, 'commit', '-qm', 'chore: add closeout record').status, 0);
+
+	const m8Missing = rail.checkPushRecoveryRail({ repoRoot: root, baseRef: shadowBaseSha, claudeHome: home, key });
+	assert.equal(m8Missing.ok, false, `closeout diff without M8 receipt must fail closed: ${JSON.stringify(m8Missing)}`);
+	assert.equal(m8Missing.decision, 'block-m8-closeout');
+
+	// Provision HMAC key and mint M4b/M8 receipt -> idempotent repeat pass when consumeM8Nonce=false.
+	const m8Key = gates.ensureHmacKey(root);
+	const m8Path = path.join(root, '.git', gates.DEFAULT_M4B_RECEIPT_REL);
+	gates.mintM4bReceipt({ repoRoot: root, baseSha: shadowBaseSha, key: m8Key, receiptPath: m8Path });
+	const m8Pass1 = rail.checkPushRecoveryRail({ repoRoot: root, baseRef: shadowBaseSha, claudeHome: home, key, m8ReceiptPath: m8Path, m8Key });
+	const m8Pass2 = rail.checkPushRecoveryRail({ repoRoot: root, baseRef: shadowBaseSha, claudeHome: home, key, m8ReceiptPath: m8Path, m8Key });
+	assert.equal(m8Pass1.ok, true, `valid M8 receipt must pass: ${JSON.stringify(m8Pass1)}`);
+	assert.equal(m8Pass2.ok, true, 'valid M8 receipt must pass idempotently on repeat');
+
+	// Nonce consumption prevents replay on second call.
+	const m8Once = rail.checkPushRecoveryRail({ repoRoot: root, baseRef: shadowBaseSha, claudeHome: home, key, m8ReceiptPath: m8Path, m8Key, consumeM8Nonce: true });
+	assert.equal(m8Once.ok, true);
+	const m8Replay = rail.checkPushRecoveryRail({ repoRoot: root, baseRef: shadowBaseSha, claudeHome: home, key, m8ReceiptPath: m8Path, m8Key, consumeM8Nonce: true });
+	assert.equal(m8Replay.ok, false);
+	assert.equal(m8Replay.decision, 'block-m8-closeout');
+	assert.equal(m8Replay.m8?.code, 'NONCE_REPLAY');
+
+	// Non-null rollbackLatchPath in base kit.config.json fails closed with exitCode 2.
+	assert.equal(git(root, 'checkout', '-q', 'main').status, 0);
+	writeFile(root, 'kit.config.json', JSON.stringify({ ownerName: 'Max', recoveryRail: { mode: 'enforce', rollbackLatchPath: 'evil.json' } }, null, 2) + '\n');
+	assert.equal(git(root, 'add', 'kit.config.json').status, 0);
+	assert.equal(git(root, 'commit', '-qm', 'chore: bad rollback latch on base').status, 0);
+	const badBaseSha = git(root, 'rev-parse', 'HEAD').stdout.trim();
+	assert.equal(git(root, 'checkout', '-q', 'feat/u9-enforce').status, 0);
+	const latchFault = rail.checkPushRecoveryRail({ repoRoot: root, baseRef: badBaseSha, claudeHome: home, key });
+	assert.equal(latchFault.ok, false);
+	assert.equal(latchFault.exitCode, 2);
+	assert.equal(latchFault.hookFault, true);
+});
+
+// why: catches verify.mjs omitting Push #1 M4b/M8 parity, minting unverified M4b receipts, or skipping --vendor-index script hash enforcement
+test('U9 verify.mjs wires Push #1 M4b full test-check parity, M8 closeout gate, verified receipt minting, and --vendor-index hash verification', async () => {
+	const verifyMod = await import(new URL('../scripts/verify.mjs', import.meta.url).href);
+	const gates = await import(new URL('../user/kit-tools/ci-fix-gates.mjs', import.meta.url).href);
+	const scanCore = await import(new URL('../user/kit-tools/skill-scan-core.mjs', import.meta.url).href);
+
+	assert.equal(typeof verifyMod.checkPush1Parity, 'function', 'verify.mjs must export checkPush1Parity');
+	assert.equal(typeof verifyMod.mintVerifiedM4bReceipt, 'function', 'verify.mjs must export mintVerifiedM4bReceipt');
+	assert.equal(typeof verifyMod.verifyVendorIndex, 'function', 'verify.mjs must export verifyVendorIndex');
+
+	// 1) Docs-only skip when HEAD codeTestsTreeSha === base codeTestsTreeSha.
+	const { root, baseSha } = makeFixtureRepo();
+	const docsOnlyRes = verifyMod.checkPush1Parity(root, baseSha);
+	assert.equal(docsOnlyRes.ok, true, `src/core.mjs is outside CODE_TEST_PATHS so docs-only skip applies: ${JSON.stringify(docsOnlyRes)}`);
+	assert.equal(docsOnlyRes.m4b.skipped, true);
+	assert.equal(docsOnlyRes.m4b.code, 'SKIP_DOCS_ONLY_DIFF');
+
+	// 2) Code change inside CODE_TEST_PATHS (scripts/) requires full M4b receipt.
+	writeFile(root, 'scripts/helper.mjs', 'export const h = 1;\n');
+	assert.equal(git(root, 'add', 'scripts/helper.mjs').status, 0);
+	assert.equal(git(root, 'commit', '-qm', 'feat: add helper script').status, 0);
+
+	const missingM4b = verifyMod.checkPush1Parity(root, baseSha);
+	assert.equal(missingM4b.ok, false, 'code change without M4b receipt must fail closed');
+	assert.equal(missingM4b.m4b.ok, false);
+
+	// 3) U3 carry-over: mintVerifiedM4bReceipt NEVER mints without a verified passing full test-check result.
+	const key = gates.ensureHmacKey(root);
+	const receiptPath = path.join(root, '.git', gates.DEFAULT_M4B_RECEIPT_REL);
+	const staticOnlyMint = verifyMod.mintVerifiedM4bReceipt(root, {
+		baseSha,
+		key,
+		receiptPath,
+		checkFn: () => ({ code: 0, mode: 'static-only', staticOnly: true, a1Only: false, staticChecked: true, a1Checked: false, plantedChecked: false, deadlineHit: false, findings: [] }),
+	});
+	assert.equal(staticOnlyMint.ok, false, 'mintVerifiedM4bReceipt must refuse static-only check result');
+	assert.equal(fs.existsSync(receiptPath), false, 'refused mint must not write receipt file');
+
+	const failingMint = verifyMod.mintVerifiedM4bReceipt(root, {
+		baseSha,
+		key,
+		receiptPath,
+		checkFn: () => ({ code: 1, mode: 'full', staticOnly: false, a1Only: false, staticChecked: true, a1Checked: true, plantedChecked: true, deadlineHit: false, findings: [{ rule: 'A1' }] }),
+	});
+	assert.equal(failingMint.ok, false, 'mintVerifiedM4bReceipt must refuse failing test-check result');
+	assert.equal(fs.existsSync(receiptPath), false);
+
+	// CLI --mint-m4b rejects --static-only flag.
+	const cliBadFlag = spawnSync(process.execPath, [VERIFY, '--mint-m4b', baseSha, '--static-only', '--json'], { cwd: root, encoding: 'utf8', windowsHide: true });
+	assert.notEqual(cliBadFlag.status, 0, '--mint-m4b --static-only must fail closed');
+
+	// Verified passing full check result mints valid HMAC receipt; checkPush1Parity passes idempotently.
+	const minted = verifyMod.mintVerifiedM4bReceipt(root, {
+		baseSha,
+		key,
+		receiptPath,
+		checkFn: () => ({ code: 0, mode: 'full', staticOnly: false, a1Only: false, staticChecked: true, a1Checked: true, plantedChecked: true, deadlineHit: false, findings: [] }),
+	});
+	assert.equal(minted.ok, true, `verified full check must mint receipt: ${JSON.stringify(minted)}`);
+	assert.equal(fs.existsSync(receiptPath), true);
+
+	const pass1 = verifyMod.checkPush1Parity(root, baseSha, { receiptPath, key });
+	const pass2 = verifyMod.checkPush1Parity(root, baseSha, { receiptPath, key });
+	assert.equal(pass1.ok, true, `M4b parity must pass with verified receipt: ${JSON.stringify(pass1)}`);
+	assert.equal(pass2.ok, true, 'M4b parity must be idempotent on repeat');
+
+	// CLI --m4b-parity passes with valid receipt.
+	const cliM4b = spawnSync(process.execPath, [VERIFY, '--m4b-parity', baseSha, '--receipt', receiptPath, '--json'], { cwd: root, encoding: 'utf8', windowsHide: true });
+	assert.equal(cliM4b.status, 0, `CLI --m4b-parity should pass: ${cliM4b.stdout}${cliM4b.stderr}`);
+
+	// 4) Weekly #8 (U1 carry-over): --vendor-index script-hash verification.
+	const vRoot = fs.realpathSync.native(kitTemp.makeTemp('verify-vendor-'));
+	const pluginDir = path.join(vRoot, 'plugins', 'demo-plugin');
+	writeFile(pluginDir, 'SKILL.md', '# Demo Plugin\nSafe instructions.\n');
+	const scriptContent = 'export const ok = true;\n';
+	writeFile(pluginDir, 'run.mjs', scriptContent);
+	const pluginTreeHash = scanCore.treeHash64(pluginDir);
+	const scriptSha = crypto.createHash('sha256').update(scriptContent).digest('hex');
+
+	// Missing scriptHashes fails closed (R1_UNHASHED_SCRIPT, exitCode 2).
+	const idxPath = path.join(root, 'vendor-index-test.json');
+	fs.writeFileSync(idxPath, JSON.stringify({
+		schemaVersion: 2,
+		plugins: { 'demo-plugin': { hash: pluginTreeHash } },
+		skillGroups: {},
+	}), 'utf8');
+	const unhashed = verifyMod.verifyVendorIndex(root, { indexPath: idxPath, vendorDir: vRoot });
+	assert.equal(unhashed.ok, false, 'unverified script in vendor plugin must fail closed');
+	assert.equal(unhashed.exitCode, scanCore.EXIT_CODES.POLICY_BLOCK);
+
+	// Mismatched scriptHashes fails closed.
+	fs.writeFileSync(idxPath, JSON.stringify({
+		schemaVersion: 2,
+		plugins: { 'demo-plugin': { hash: pluginTreeHash, scriptHashes: { 'run.mjs': 'a'.repeat(64) } } },
+		skillGroups: {},
+	}), 'utf8');
+	const wrongScriptHash = verifyMod.verifyVendorIndex(root, { indexPath: idxPath, vendorDir: vRoot });
+	assert.equal(wrongScriptHash.ok, false, 'script hash mismatch must fail closed');
+	assert.equal(wrongScriptHash.exitCode, scanCore.EXIT_CODES.POLICY_BLOCK);
+
+	// Matching treeHash + scriptHashes passes via API and CLI --vendor-index.
+	fs.writeFileSync(idxPath, JSON.stringify({
+		schemaVersion: 2,
+		plugins: { 'demo-plugin': { hash: pluginTreeHash, scriptHashes: { 'run.mjs': scriptSha } } },
+		skillGroups: {},
+	}), 'utf8');
+	const cleanVendor = verifyMod.verifyVendorIndex(root, { indexPath: idxPath, vendorDir: vRoot });
+	assert.equal(cleanVendor.ok, true, `matching treeHash and scriptHashes must pass: ${JSON.stringify(cleanVendor)}`);
+	assert.equal(cleanVendor.exitCode, scanCore.EXIT_CODES.CLEAN);
+	const cliVendor = spawnSync(process.execPath, [VERIFY, '--vendor-index', idxPath, '--vendor-dir', vRoot, '--json'], { cwd: root, encoding: 'utf8', windowsHide: true });
+	assert.equal(cliVendor.status, 0, `CLI --vendor-index must exit 0 on clean vendor: ${cliVendor.stdout}${cliVendor.stderr}`);
+
+	// Corrupt vendor-index.json fails closed with EXIT_CODES.ERROR (4).
+	fs.writeFileSync(idxPath, '{corrupt-vendor-index', 'utf8');
+	const corruptVendor = verifyMod.verifyVendorIndex(root, { indexPath: idxPath, vendorDir: vRoot });
+	assert.equal(corruptVendor.ok, false);
+	assert.equal(corruptVendor.exitCode, scanCore.EXIT_CODES.ERROR);
+});
+
+// why: catches ci-install-check omitting OTHER_GUARD parity rows for kit-gate or agent-model or missing U1/U3/U6/U7/U8 installed tools
+test('U9 ci-install-check maintains OTHER_GUARD parity for test-scope, kit-gate, and agent-model and checks U1/U3/U6/U7/U8 tools landed', () => {
+	const ciSrc = fs.readFileSync(CI_INSTALL_CHECK, 'utf8');
+	const ogMatch = /const OTHER_GUARD = \[([\s\S]*?)\n\t\t\];/.exec(ciSrc);
+	assert.ok(ogMatch, 'OTHER_GUARD must exist in ci-install-check.mjs');
+	const rows = ogMatch[1].split('\n').filter((l) => /^\t\t\t\[\//.test(l));
+	assert.ok(rows.some((r) => /test-scope/.test(r)), 'OTHER_GUARD must have a row for test-scope.cjs');
+	assert.ok(rows.some((r) => /kit-gate/.test(r)), 'OTHER_GUARD must have a row for kit-gate.cjs');
+	assert.ok(rows.some((r) => /agent-model/.test(r)), 'OTHER_GUARD must have a row for agent-model.cjs');
+	for (const row of rows) {
+		assert.match(row, /^\t\t\t\[\/.*\/, \/.*\/, '[^']+'\],?$/, `OTHER_GUARD row must keep 3-part format: ${row}`);
+		assert.doesNotMatch(row, /^\t\t\t\[\/\.\*\/, \/\.\*\//, `OTHER_GUARD row must not weaken guard with wildcard: ${row}`);
+	}
+	const landedMatch = /for \(const rel of \[([^\]]*)\]\) \{/.exec(ciSrc);
+	assert.ok(landedMatch, 'landed-files loop must exist in ci-install-check.mjs');
+	for (const rel of [
+		'kit-hooks/kit-gate.cjs',
+		'kit-tools/skill-scan-core.mjs',
+		'kit-tools/ci-fix-gates.mjs',
+		'kit-tools/shadow-graduation.mjs',
+		'kit-tools/memory-shards.mjs',
+		'kit-tools/memory-curator.mjs',
+		'kit-tools/memory-intent.mjs',
+		'kit-tools/memory-canary.mjs',
+		'kit-tools/memory-lifecycle.mjs',
+	]) {
+		assert.ok(landedMatch[1].includes(`'${rel}'`), `ci-install-check.mjs must verify install user landed ${rel}`);
+	}
+});
