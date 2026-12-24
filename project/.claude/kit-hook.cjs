@@ -153,7 +153,11 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
 function skillBaselineFile(projectDir) {
 	const common = commonDirFs(projectDir);
-	return common ? path.join(common, 'kit-skill-hashes.json') : path.join(HOME, 'kit-skill-hashes.json');
+	if (common) return path.join(common, 'kit-skill-hashes.json');
+	const norm = path.resolve(String(projectDir || process.cwd())).replace(/\\/g, '/');
+	const key = process.platform === 'win32' ? norm.toLowerCase() : norm;
+	const hash = crypto.createHash('sha256').update(key).digest('hex').slice(0, 16);
+	return path.join(HOME, `kit-skill-hashes-${hash}.json`);
 }
 
 function skillHmacKeyFile() {
@@ -162,7 +166,7 @@ function skillHmacKeyFile() {
 
 function baselineCommonDirKey(projectDir) {
 	const common = commonDirFs(projectDir);
-	const resolved = path.resolve(common || HOME).replace(/\\/g, '/');
+	const resolved = path.resolve(common || String(projectDir || HOME)).replace(/\\/g, '/');
 	return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
