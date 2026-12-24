@@ -151,13 +151,18 @@ function skillRootsOf(projectDir) {
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
+function skillBaselineScopeKey(projectDir) {
+	const p = path.resolve(String(projectDir || process.cwd())).replace(/\\/g, '/');
+	const h = path.resolve(String(HOME || '')).replace(/\\/g, '/');
+	const raw = `${p}\0${h}`;
+	return process.platform === 'win32' ? raw.toLowerCase() : raw;
+}
+
 function skillBaselineFile(projectDir) {
 	const common = commonDirFs(projectDir);
-	if (common) return path.join(common, 'kit-skill-hashes.json');
-	const norm = path.resolve(String(projectDir || process.cwd())).replace(/\\/g, '/');
-	const key = process.platform === 'win32' ? norm.toLowerCase() : norm;
-	const hash = crypto.createHash('sha256').update(key).digest('hex').slice(0, 16);
-	return path.join(HOME, `kit-skill-hashes-${hash}.json`);
+	const baseDir = common || HOME;
+	const hash = crypto.createHash('sha256').update(skillBaselineScopeKey(projectDir)).digest('hex').slice(0, 16);
+	return path.join(baseDir, `kit-skill-hashes-${hash}.json`);
 }
 
 function skillHmacKeyFile() {
@@ -166,8 +171,9 @@ function skillHmacKeyFile() {
 
 function baselineCommonDirKey(projectDir) {
 	const common = commonDirFs(projectDir);
-	const resolved = path.resolve(common || String(projectDir || HOME)).replace(/\\/g, '/');
-	return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+	const base = path.resolve(common || HOME).replace(/\\/g, '/');
+	const scoped = `${base}\0${skillBaselineScopeKey(projectDir)}`;
+	return process.platform === 'win32' ? scoped.toLowerCase() : scoped;
 }
 
 function canonicalJson(v) {
