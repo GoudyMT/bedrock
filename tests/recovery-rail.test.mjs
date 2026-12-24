@@ -788,6 +788,13 @@ test('U9 recovery-rail flips post-soak default to enforce mode while preserving 
 	assert.equal(m8Missing.ok, false, `closeout diff without M8 receipt must fail closed: ${JSON.stringify(m8Missing)}`);
 	assert.equal(m8Missing.decision, 'block-m8-closeout');
 
+	// P1-3: rail-kill hard must NOT skip the M8 closeout gate.
+	assert.equal(rail.setRailKill({ mode: 'hard', reason: 'owner pause during closeout', repoRoot: root, claudeHome: home, key, env: {}, isTTY: true }).ok, true);
+	const m8WhileRailKilled = rail.checkPushRecoveryRail({ repoRoot: root, baseRef: shadowBaseSha, claudeHome: home, key });
+	assert.equal(m8WhileRailKilled.ok, false, `rail-kill hard must not skip M8 closeout gate: ${JSON.stringify(m8WhileRailKilled)}`);
+	assert.equal(m8WhileRailKilled.decision, 'block-m8-closeout');
+	assert.equal(rail.setRailKill({ mode: 'off', reason: 'owner resume', repoRoot: root, claudeHome: home, key, env: {}, isTTY: true }).ok, true);
+
 	// Provision HMAC key and mint M4b/M8 receipt -> idempotent repeat pass when consumeM8Nonce=false.
 	const m8Key = gates.ensureHmacKey(root);
 	const m8Path = path.join(root, '.git', gates.DEFAULT_M4B_RECEIPT_REL);
@@ -865,18 +872,32 @@ test('U9 verify.mjs wires Push #1 M4b full test-check parity, M8 closeout gate, 
 	assert.equal(failingMint.ok, false, 'mintVerifiedM4bReceipt must refuse failing test-check result');
 	assert.equal(fs.existsSync(receiptPath), false);
 
+	// Reject deadlineHit: true and forbidden flags (--slice, --budget, --a1-only, --static-only).
+	const deadlineMint = verifyMod.mintVerifiedM4bReceipt(root, {
+		baseSha,
+		key,
+		receiptPath,
+		checkFn: () => ({ code: 0, mode: 'full', staticOnly: false, a1Only: false, staticChecked: true, a1Checked: true, plantedChecked: true, deadlineHit: true, findings: [] }),
+	});
+	assert.equal(deadlineMint.ok, false, 'mintVerifiedM4bReceipt must refuse deadlineHit: true');
+	assert.equal(fs.existsSync(receiptPath), false);
+	for (const badExtra of [['--slice', '1/2'], ['--budget', '500'], ['--a1-only'], ['--static-only']]) {
+		const flagRefused = verifyMod.mintVerifiedM4bReceipt(root, { baseSha, key, receiptPath, extraArgs: badExtra });
+		assert.equal(flagRefused.ok, false, `mintVerifiedM4bReceipt must reject ${badExtra.join(' ')}`);
+		assert.equal(flagRefused.code, 'FORBIDDEN_FLAGS');
+	}
+
 	// CLI --mint-m4b rejects --static-only flag.
 	const cliBadFlag = spawnSync(process.execPath, [VERIFY, '--mint-m4b', baseSha, '--static-only', '--json'], { cwd: root, encoding: 'utf8', windowsHide: true });
 	assert.notEqual(cliBadFlag.status, 0, '--mint-m4b --static-only must fail closed');
 
-	// Verified passing full check result mints valid HMAC receipt; checkPush1Parity passes idempotently.
+	// Real production runFullTestCheck path (no checkFn mock) mints valid HMAC receipt; checkPush1Parity passes idempotently.
 	const minted = verifyMod.mintVerifiedM4bReceipt(root, {
 		baseSha,
 		key,
 		receiptPath,
-		checkFn: () => ({ code: 0, mode: 'full', staticOnly: false, a1Only: false, staticChecked: true, a1Checked: true, plantedChecked: true, deadlineHit: false, findings: [] }),
 	});
-	assert.equal(minted.ok, true, `verified full check must mint receipt: ${JSON.stringify(minted)}`);
+	assert.equal(minted.ok, true, `real runFullTestCheck must mint receipt: ${JSON.stringify(minted)}`);
 	assert.equal(fs.existsSync(receiptPath), true);
 
 	const pass1 = verifyMod.checkPush1Parity(root, baseSha, { receiptPath, key });
@@ -937,19 +958,19 @@ test('U9 verify.mjs wires Push #1 M4b full test-check parity, M8 closeout gate, 
 	assert.equal(corruptVendor.exitCode, scanCore.EXIT_CODES.ERROR);
 });
 
-// why: catches ci-install-check omitting OTHER_GUARD parity rows for kit-gate or agent-model or missing U1/U3/U6/U7/U8 installed tools
-test('U9 ci-install-check maintains OTHER_GUARD parity for test-scope, kit-gate, and agent-model and checks U1/U3/U6/U7/U8 tools landed', () => {
+// why: catches ci-install-check widening OTHER_GUARD or dropping active test-scope/agent-model launcher parity or U1/U3/U6/U7/U8 installed tools
+test('U9 ci-install-check keeps OTHER_GUARD tight, enforces active test-scope and agent-model parity, and checks U1/U3/U6/U7/U8 tools landed', () => {
 	const ciSrc = fs.readFileSync(CI_INSTALL_CHECK, 'utf8');
 	const ogMatch = /const OTHER_GUARD = \[([\s\S]*?)\n\t\t\];/.exec(ciSrc);
 	assert.ok(ogMatch, 'OTHER_GUARD must exist in ci-install-check.mjs');
 	const rows = ogMatch[1].split('\n').filter((l) => /^\t\t\t\[\//.test(l));
 	assert.ok(rows.some((r) => /test-scope/.test(r)), 'OTHER_GUARD must have a row for test-scope.cjs');
-	assert.ok(rows.some((r) => /kit-gate/.test(r)), 'OTHER_GUARD must have a row for kit-gate.cjs');
-	assert.ok(rows.some((r) => /agent-model/.test(r)), 'OTHER_GUARD must have a row for agent-model.cjs');
+	assert.equal(rows.some((r) => /agent-model|kit-gate/.test(r)), false, 'OTHER_GUARD must not add loose or dead excuses for kit-gate or agent-model');
 	for (const row of rows) {
 		assert.match(row, /^\t\t\t\[\/.*\/, \/.*\/, '[^']+'\],?$/, `OTHER_GUARD row must keep 3-part format: ${row}`);
 		assert.doesNotMatch(row, /^\t\t\t\[\/\.\*\/, \/\.\*\//, `OTHER_GUARD row must not weaken guard with wildcard: ${row}`);
 	}
+	assert.match(ciSrc, /agent-model holds banned claude-opus-5-6 spawn through launcher/, 'ci-install-check must actively probe agent-model banned spawn through launcher');
 	const landedMatch = /for \(const rel of \[([^\]]*)\]\) \{/.exec(ciSrc);
 	assert.ok(landedMatch, 'landed-files loop must exist in ci-install-check.mjs');
 	for (const rel of [

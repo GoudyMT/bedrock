@@ -3786,7 +3786,8 @@ test('U9 kit-gate and agent-model wire memory canary and owner intent guards fai
 
 	const memDir = path.join(common, 'kit-memory');
 	fs.mkdirSync(memDir, { recursive: true });
-	const intentFile = path.join(memDir, 'owner-intent.json');
+	const gateIntentFile = path.join(memDir, 'owner-intent-kit-gate_prompt.json');
+	const spawnIntentFile = path.join(memDir, 'owner-intent-agent-model_spawn_builder.json');
 	const canaryFile = path.join(memDir, 'canary-receipt.json');
 
 	const nowIso = new Date(Date.now() - 10_000).toISOString();
@@ -3794,10 +3795,17 @@ test('U9 kit-gate and agent-model wire memory canary and owner intent guards fai
 	const pastIso = new Date(Date.now() - 1_000).toISOString();
 	const injectedHash = crypto.createHash('sha256').update('u9-canary-probe').digest('hex');
 
-	// Write valid intent + clean canary receipt for kit-gate.
-	intentMod.writeIntentCardFile(intentFile, {
+	// Write valid per-scope intent cards + clean canary receipt for kit-gate and agent-model:spawn:builder.
+	intentMod.writeIntentCardFile(gateIntentFile, {
 		intentId: 'u9-intent-1',
 		scope: 'kit-gate:prompt',
+		ownerSig: 'owner-sig-valid-123456',
+		issuedAt: nowIso,
+		expiresAt: futureIso,
+	}, { commonDir: common, repoRoot: repo });
+	intentMod.writeIntentCardFile(spawnIntentFile, {
+		intentId: 'u9-intent-spawn',
+		scope: 'agent-model:spawn:builder',
 		ownerSig: 'owner-sig-valid-123456',
 		issuedAt: nowIso,
 		expiresAt: futureIso,
@@ -3832,13 +3840,30 @@ test('U9 kit-gate and agent-model wire memory canary and owner intent guards fai
 	const cliPass = promptGate(gatePath, { cwd: repo, prompt: 'continue work' }, { KIT_CLAUDE_HOME: home });
 	assert.notEqual(cliPass.decision, 'block', `clean kit-gate prompt must pass: ${JSON.stringify(cliPass)}`);
 
-	// 4) Scope mismatch fails closed.
-	const wrongScope = kitGate.verifyGateMemoryGuards(repo, { requiredScope: 'kit-gate:other', claudeHome: home });
+	// 4) Scope mismatch fails closed when card scope disagrees with requiredScope,
+	//    while per-scope files prevent one consumer's card from locking out another consumer.
+	const wrongScope = kitGate.verifyGateMemoryGuards(repo, { requiredScope: 'kit-gate:other', intentPath: gateIntentFile, claudeHome: home });
 	assert.equal(wrongScope.ok, false);
 	assert.equal(wrongScope.code, 'SCOPE_MISMATCH');
+	const amWithGateCardPresent = agentModel.verifySpawnMemoryGuards(repo, { role: 'builder', claudeHome: home });
+	assert.equal(amWithGateCardPresent.ok, true, `builder intent card must pass alongside kit-gate card: ${JSON.stringify(amWithGateCardPresent)}`);
+	const spawnWithFilesIntent = path.join(memDir, 'owner-intent-agent-model_spawn_research.json');
+	intentMod.writeIntentCardFile(spawnWithFilesIntent, {
+		intentId: 'u9-intent-research',
+		scope: 'agent-model:spawn:research',
+		ownerSig: 'owner-sig-valid-123456',
+		issuedAt: nowIso,
+		expiresAt: futureIso,
+	}, { commonDir: common, repoRoot: repo });
+	const spawnWithFiles = agentModel.check({
+		cwd: repo,
+		tool_name: 'Agent',
+		tool_input: { subagent_type: 'research', model: 'claude-haiku-5-5', prompt: 'Role: research\nUnit: U9\n', files: ['scripts/verify.mjs'] },
+	});
+	assert.notEqual(spawnWithFiles && spawnWithFiles.hookSpecificOutput?.permissionDecision, 'deny', `non-general spawn with files must pass both spawn guard and preTool memory delivery: ${JSON.stringify(spawnWithFiles)}`);
 
 	// 5) Expired intent fails closed on kit-gate CLI.
-	intentMod.writeIntentCardFile(intentFile, {
+	intentMod.writeIntentCardFile(gateIntentFile, {
 		intentId: 'u9-intent-exp',
 		scope: 'kit-gate:prompt',
 		ownerSig: 'owner-sig-valid-123456',
@@ -3849,13 +3874,6 @@ test('U9 kit-gate and agent-model wire memory canary and owner intent guards fai
 	assert.equal(cliExpired.decision, 'block', 'expired intent card must block kit-gate prompt');
 
 	// 6) Valid agent-model intent + clean canary PASS, then leaked canary trips L1 kill switch and DENIES both hooks.
-	intentMod.writeIntentCardFile(intentFile, {
-		intentId: 'u9-intent-spawn',
-		scope: 'agent-model:spawn:builder',
-		ownerSig: 'owner-sig-valid-123456',
-		issuedAt: nowIso,
-		expiresAt: futureIso,
-	}, { commonDir: common, repoRoot: repo });
 	const amOk = agentModel.verifySpawnMemoryGuards(repo, { role: 'builder', claudeHome: home });
 	assert.equal(amOk.ok, true, `valid agent-model memory guards must pass: ${JSON.stringify(amOk)}`);
 
@@ -3894,7 +3912,8 @@ test('U9 kit-gate and agent-model wire memory canary and owner intent guards fai
 	const noKeyRes = kitGate.verifyGateMemoryGuards(repo, { requiredScope: 'kit-gate:prompt', claudeHome: home });
 	assert.equal(noKeyRes.ok, false, 'missing owner key must fail closed');
 
-	// 8) Banned models: claude-*-5-6 and Opus/Carbon in recall* roles are DENIED in agent-model.cjs.
+	// 8) Banned models: claude-*-5-6 (prefixed or bare) and Opus/Carbon in recall* roles are DENIED,
+	//    while a valid Opus 5.5 verifier spawn outside recall* still passes.
 	const cleanRepo = gitTree();
 	const ban56 = agentModel.check({
 		cwd: cleanRepo,
@@ -3902,6 +3921,12 @@ test('U9 kit-gate and agent-model wire memory canary and owner intent guards fai
 		tool_input: { subagent_type: 'builder', model: 'claude-opus-5-6', prompt: 'Role: builder\n' },
 	});
 	assert.ok(ban56 && ban56.hookSpecificOutput?.permissionDecision === 'deny', `claude-opus-5-6 must be denied: ${JSON.stringify(ban56)}`);
+	const banBare56 = agentModel.check({
+		cwd: cleanRepo,
+		tool_name: 'Agent',
+		tool_input: { subagent_type: 'builder', model: 'opus-5-6', prompt: 'Role: builder\n' },
+	});
+	assert.ok(banBare56 && banBare56.hookSpecificOutput?.permissionDecision === 'deny', `bare opus-5-6 must be denied: ${JSON.stringify(banBare56)}`);
 	const banRecallOpus = agentModel.check({
 		cwd: cleanRepo,
 		tool_name: 'Agent',
@@ -3914,6 +3939,12 @@ test('U9 kit-gate and agent-model wire memory canary and owner intent guards fai
 		tool_input: { subagent_type: 'recall-gate', model: 'gemini-4-carbon', prompt: 'Role: recall-gate\n' },
 	});
 	assert.ok(banRecallCarbon && banRecallCarbon.hookSpecificOutput?.permissionDecision === 'deny', `Carbon in recall* must be denied: ${JSON.stringify(banRecallCarbon)}`);
+	const validOpusControl = agentModel.check({
+		cwd: cleanRepo,
+		tool_name: 'Agent',
+		tool_input: { subagent_type: 'general-purpose', model: 'claude-opus-5-5', prompt: 'Role: checker\nAudit unit U9.' },
+	});
+	assert.notEqual(validOpusControl && validOpusControl.hookSpecificOutput?.permissionDecision, 'deny', `valid claude-opus-5-5 outside recall* must pass: ${JSON.stringify(validOpusControl)}`);
 });
 
 // why: catches ci-fix or unit-lock omitting C1 over-740 shard routing, curator 10-run graduation gate, M4b/M8 gate checks, or canary/intent enforcement
@@ -4053,7 +4084,7 @@ test('U9 ci-fix and unit-lock wire C1 over-740 shard routing, curator 10-run gra
 	fs.writeFileSync(ownerKeyPath, crypto.randomBytes(32), { mode: 0o600 });
 	const memDir = path.join(common, 'kit-memory');
 	fs.mkdirSync(memDir, { recursive: true });
-	const intentPath = path.join(memDir, 'owner-intent.json');
+	const intentPath = path.join(memDir, 'owner-intent-unit-lock_check.json');
 	const canaryPath = path.join(memDir, 'canary-receipt.json');
 	const nowIso = new Date(Date.now() - 5000).toISOString();
 	const expIso = new Date(Date.now() + 3_600_000).toISOString();
