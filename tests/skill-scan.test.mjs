@@ -499,4 +499,32 @@ test('R2 multi-root skills.byDir survives skills-only baseline serialization', (
   const drifted = verifySkillSnapshot([rootA, rootB], skillsOnlyBaseline);
   assert.equal(drifted.ok, false);
   assert.ok(drifted.tampered.some((t) => t.skill === 'pre-pr-sweep' && /treeHash drift/.test(t.reason)));
+
+  // Concurrent non-git projects sharing HOME must isolate their kit-skill-hashes baselines per projectDir.
+  const sharedHome = kitTemp.makeTemp('shared-home-');
+  const projA = kitTemp.makeTemp('nongit-proj-a-');
+  const projB = kitTemp.makeTemp('nongit-proj-b-');
+  const repoRoot = path.resolve('.');
+  fs.mkdirSync(path.join(sharedHome, 'kit-tools'), { recursive: true });
+  fs.writeFileSync(path.join(sharedHome, 'kit-install.json'), JSON.stringify({ kitDir: repoRoot, version: '2.5.0', release: true }));
+  fs.copyFileSync(path.join(repoRoot, 'user', 'kit-tools', 'skill-scan-core.mjs'), path.join(sharedHome, 'kit-tools', 'skill-scan-core.mjs'));
+  fs.mkdirSync(path.join(projA, '.agents', 'skills', 'alpha'), { recursive: true });
+  fs.mkdirSync(path.join(projB, '.agents', 'skills', 'beta'), { recursive: true });
+  fs.writeFileSync(path.join(projA, '.agents', 'skills', 'alpha', 'SKILL.md'), '# Alpha A\n');
+  fs.writeFileSync(path.join(projB, '.agents', 'skills', 'beta', 'SKILL.md'), '# Beta B\n');
+  const hook = path.join(repoRoot, 'project', '.claude', 'kit-hook.cjs');
+  const runHook = (mode, projectDir, payload) => spawnSync(process.execPath, [hook, mode], {
+    cwd: projectDir,
+    env: { ...process.env, KIT_CLAUDE_HOME: sharedHome, CLAUDE_CONFIG_DIR: sharedHome, CLAUDE_PROJECT_DIR: projectDir },
+    input: JSON.stringify(payload),
+    encoding: 'utf8',
+  });
+  assert.equal(runHook('session-start', projA, { source: 'startup' }).status, 0);
+  assert.equal(runHook('session-start', projB, { source: 'startup' }).status, 0);
+  const rA = runHook('prompt', projA, { prompt: 'hello' });
+  assert.equal(rA.status, 0, rA.stderr || rA.stdout);
+  assert.doesNotMatch(rA.stdout + rA.stderr, /"decision"\s*:\s*"block"|Skill gate blocked|tampering/i);
+  fs.writeFileSync(path.join(projA, '.agents', 'skills', 'alpha', 'SKILL.md'), '# Tampered A\n');
+  const rTamper = runHook('prompt', projA, { prompt: 'hello' });
+  assert.match(rTamper.stdout + rTamper.stderr, /Skill gate blocked|tampering/i);
 });
