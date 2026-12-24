@@ -1258,3 +1258,51 @@ test('R2-F1 test-integrity flags a retest with return 0 above the assertion or a
 	const ok = retest(T0.replace(line, `  const one = () => { return 1; };\n  try {\n  ${line.replace('1 + 1', 'one() + 1')}\n  } finally {\n    String(one());\n  }`));
 	assert.equal(ok.code, 0, `a nested helper return and a cleanup finally pass: ${ok.out}`);
 });
+
+// why: guards rule:test-integrity (Intake #97 T2 blocks skipped/swallowed/early-return new tests, constant retest downgrades, ref option injection, and tight wall-clock asserts)
+test('test-integrity: enforces Tier-2 integrity locks cleanly -> S97', async () => {
+	const mod = await import(pathToFileURL(SCRIPT).href);
+	assert.equal(typeof mod.scanWallClockTight, 'function', 'scripts/test-integrity.mjs must export scanWallClockTight');
+
+	const added = (extra) => {
+		const { dir, base } = prRepo();
+		put(dir, { 'tests/add.test.mjs': T0 + extra });
+		commit(dir, 'test: add tier-2 case');
+		return integrity(dir, base);
+	};
+	for (const [label, extra] of [
+		['new test with skip option', "\ntest('skipped new', { skip: true }, () => {\n  assert.equal(Number('1'), 1);\n});\n"],
+		['new test with todo option', "\ntest('todo new', { todo: true }, () => {\n  assert.equal(Number('1'), 1);\n});\n"],
+		['new test with early return', "\ntest('early ret', () => {\n  return;\n  assert.equal(Number('1'), 1);\n});\n"],
+		['new test with swallowed assertion', "\ntest('swallow new', () => {\n  try {\n    assert.equal(Number('1'), 1);\n  } catch {}\n});\n"],
+		['new test with abrupt finally', "\ntest('abrupt finally', () => {\n  try {\n    assert.equal(Number('1'), 1);\n  } finally {\n    return;\n  }\n});\n"],
+	]) {
+		const r = added(extra);
+		assert.equal(r.code, 1, `${label} must fail test-integrity: ${r.out}`);
+	}
+
+	// Retest that downgrades a real assertion into a constant-only tautology must fail WEAKENED_ASSERTION.
+	const { dir: rDir, base: rBase } = prRepo();
+	put(rDir, { 'tests/add.test.mjs': T0.replace('assert.equal(1 + 1, 2);', 'assert.equal(1, 1);') });
+	commit(rDir, 'retest: replace check with constant');
+	const constRetest = integrity(rDir, rBase);
+	assert.equal(constRetest.code, 1, `constant-only retest downgrade must fail: ${constRetest.out}`);
+	assert.match(constRetest.out, /WEAKENED_ASSERTION/);
+
+	// Leading-dash ref option injection must fail closed (exit 2) without writing files.
+	const { dir: injDir } = prRepo();
+	const inj = integrity(injDir, '--output=evil.txt');
+	assert.equal(inj.code, 2, `option-like base ref must exit 2: ${inj.out}`);
+	assert.equal(fs.existsSync(path.join(injDir, 'evil.txt')), false);
+
+	// Tier-2 M5 tight wall-clock scanner catches < 10000ms forward/reversed/performance.now/hrtime and allows >= 10000ms.
+	const tightSrc = [
+		"test('t1', () => { const t0 = Date.now(); assert.ok(Date.now() - t0 < 5000); });",
+		"test('t2', () => { const t0 = Date.now(); assert.ok(3000 > Date.now() - t0); });",
+		"test('t3', () => { const t0 = performance.now(); assert.ok(performance.now() - t0 < 2000); });",
+		"test('t4', () => { const t0 = Date.now(); assert.ok(Date.now() - t0 < 60000); });",
+	].join('\n');
+	const hits = mod.scanWallClockTight(tightSrc);
+	assert.equal(hits.tight.length, 3, `expected 3 tight wall-clock hits, got ${JSON.stringify(hits)}`);
+	assert.equal(hits.loose.length, 1, `expected 1 loose wall-clock advisory, got ${JSON.stringify(hits)}`);
+});

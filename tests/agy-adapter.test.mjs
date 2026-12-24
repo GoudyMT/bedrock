@@ -1086,3 +1086,81 @@ test('U5 buildSessionStartLine is pure (provider, opts) with non-~ parity and 0 
 	const crlfBytes = Buffer.byteLength(agents.replace(/\r?\n/g, '\r\n'), 'utf8');
 	assert.ok(crlfBytes <= 22000, `project/AGENTS.md CRLF bytes ${crlfBytes} exceeds 22,000 B budget`);
 });
+
+// why: guards rule:security-standards (Intake #98 T2 hardens kit-agy-install and agy-adapter install paths against traversal, UNC, symlink, and hardlink bypasses)
+test('agy-adapter: hardens kit-agy-install and agy-adapter install paths against traversal -> S98', async () => {
+	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+	const adapter = require(ADAPTER);
+	const installer = await import('../scripts/kit-agy-install.mjs');
+	assert.equal(typeof installer.validateInstallPath, 'function', 'kit-agy-install.mjs must export validateInstallPath');
+	assert.equal(typeof adapter.validateInstallPath, 'function', 'agy-adapter.cjs must export validateInstallPath');
+
+	const baseTmp = kitTemp.makeTemp('agy-s98-');
+	const skillsDir = path.join(baseTmp, 'skills');
+	fs.mkdirSync(path.join(skillsDir, 'tdd'), { recursive: true });
+	fs.writeFileSync(path.join(skillsDir, 'tdd', 'SKILL.md'), 'tdd\n');
+
+	// 1) kit-agy-install rejects traversal, relative, UNC, and NUL paths before writing anything.
+	const badPaths = [
+		`${baseTmp}/a/../../escape`,
+		'relative/install/dir',
+		'\\\\evil-server\\share\\kit',
+		'//evil-server/share/kit',
+		`${baseTmp}\0null`,
+	];
+	for (const bad of badPaths) {
+		const ch = kitTemp.makeTemp('agy-s98-ch-');
+		await assert.rejects(
+			() => installer.installAgy({ projectDir: bad, claudeHome: ch, grokHome: kitTemp.makeTemp('agy-s98-gr-'), skillsDir, nodePath: process.execPath }),
+			/Refused|Held|invalid|traversal|relative|UNC/i,
+			`installAgy must reject projectDir=${JSON.stringify(bad)}`
+		);
+		assert.equal(fs.existsSync(path.join(ch, 'kit-tools', 'agy-adapter.cjs')), false, 'rejected install must write nothing');
+	}
+
+	// 2) kit-agy-install rejects a hardlinked target file (nlink > 1) in claudeHome.
+	const hlProj = kitTemp.makeTemp('agy-s98-hl-proj-');
+	const hlClaude = kitTemp.makeTemp('agy-s98-hl-ch-');
+	const decoy = path.join(baseTmp, 'decoy.cjs');
+	fs.writeFileSync(decoy, '// decoy\n');
+	fs.mkdirSync(path.join(hlClaude, 'kit-tools'), { recursive: true });
+	fs.linkSync(decoy, path.join(hlClaude, 'kit-tools', 'agy-adapter.cjs'));
+	await assert.rejects(
+		() => installer.installAgy({ projectDir: hlProj, claudeHome: hlClaude, grokHome: kitTemp.makeTemp('agy-s98-hl-gr-'), skillsDir, nodePath: process.execPath }),
+		/hardlink|symlink|Refused/i,
+		'installAgy must refuse hardlinked destination file'
+	);
+
+	// 3) agy-adapter rejects traversal/UNC claudeHome and traversal/UNC cwd fail-closed.
+	const badHomeRes = adapter.handle({
+		hookEventName: 'PreToolUse',
+		cwd: KIT,
+		conversationId: 'conv-12345678',
+		toolCall: { id: 'toolu_s98_1', name: 'read_file', args: { Path: path.join(KIT, 'README.md') } },
+	}, { projectDir: KIT, claudeHome: `${baseTmp}/x/../y`, now: NOW });
+	assert.equal(badHomeRes.decision, 'deny', `traversal claudeHome must be denied: ${JSON.stringify(badHomeRes)}`);
+
+	const uncCwdRes = adapter.handle({
+		hookEventName: 'PreToolUse',
+		cwd: '//evil-server/share/repo',
+		conversationId: 'conv-12345678',
+		toolCall: { id: 'toolu_s98_2', name: 'read_file', args: { Path: 'README.md' } },
+	}, { projectDir: KIT, now: NOW });
+	assert.equal(uncCwdRes.decision, 'deny', `UNC cwd must be denied: ${JSON.stringify(uncCwdRes)}`);
+
+	// 4) agy-adapter refuses a linked kit-hooks folder inside claudeHome on write/edit calls.
+	const symHome = kitTemp.makeTemp('agy-s98-sym-');
+	const extHooks = kitTemp.makeTemp('agy-s98-exthooks-');
+	fs.writeFileSync(path.join(extHooks, 'edit-fence.cjs'), 'process.exit(0);\n');
+	fs.writeFileSync(path.join(symHome, 'kit-install.json'), JSON.stringify({
+		files: { 'kit-hooks/edit-fence.cjs': crypto.createHash('sha256').update('process.exit(0);\n').digest('hex') },
+	}));
+	fs.symlinkSync(extHooks, path.join(symHome, 'kit-hooks'), process.platform === 'win32' ? 'junction' : 'dir');
+	const symRes = adapter.handle({
+		hookEventName: 'PreToolUse',
+		cwd: KIT,
+		conversationId: 'conv-12345678',
+		toolCall: { id: 'toolu_s98_3', name: 'write_file', args: { Path: path.join(KIT, 'src', 'a.js'), Content: 'x\n' } },
+	}, { projectDir: KIT, claudeHome: symHome, now: NOW });
+	assert.equal(symRes.decision, 'deny', `linked kit-hooks folder must be denied: ${JSON.stringify(symRes)}`);
+});

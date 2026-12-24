@@ -1466,3 +1466,31 @@ test('varBrace dead code is removed from the test-scope tokenizer', () => {
 	const src = fs.readFileSync(HOOK, 'utf8');
 	assert.equal(src.includes('varBrace'), false);
 });
+
+// why: guards rule:ci-gate (Intake #105 eliminates $var false positives in PS expressions and --test-name-pattern= while preserving out-of-scope and #98 T2 bypass blocking)
+test('test-scope: eliminates $var false positives while still blocking out-of-scope edits and shell bypasses -> S105', () => {
+	const repo = fixRepo();
+	const allowRows = [
+		{ id: 'S105-FP-01', cmd: 'node --test --test-name-pattern="^last$" tests/last.test.mjs', want: 'allow' },
+		{ id: 'S105-FP-02', cmd: 'node --test --test-name-pattern=$pat tests/last.test.mjs', want: 'allow' },
+		{ id: 'S105-FP-03', cmd: "foreach ($f in $files) { if ($f -match 'test-scope\\.test\\.mjs') { Write-Host $f } }", want: 'allow' },
+		{ id: 'S105-FP-04', cmd: "foreach ($f in $files) { if ($f -like '*.test.mjs') { Write-Host $f } }", want: 'allow' },
+		{ id: 'S105-FP-05', cmd: "Get-ChildItem tests | Where-Object { $_.Name -like 'tests/*.test.mjs' }", want: 'allow' },
+		{ id: 'S105-FP-06', cmd: "Get-Content log.jsonl | Where-Object { $_ -match '--test' }", want: 'allow' },
+		{ id: 'S105-FP-07', cmd: "foreach ($r in $rows) { if ($r.status -eq 'ok') { $r.name } }", want: 'allow' },
+		{ id: 'S105-FP-08', cmd: "foreach ($r in $rows) { $r.items | Where-Object { $r.id -eq $_.id } }", want: 'allow' },
+		{ id: 'S105-FP-09', cmd: "foreach ($i in $items) { if ($i.Count -gt 0) { $i } }", want: 'allow' },
+		{ id: 'S105-FP-10', cmd: "node scripts/tool.mjs --repo tests/old.test.mjs", want: 'allow' },
+	];
+	const denyRows = [
+		{ id: 'S105-BLK-01', cmd: 'node --test tests/old.test.mjs', want: 'deny' },
+		{ id: 'S105-BLK-02', cmd: 'wsl node --test', want: 'deny' },
+		{ id: 'S105-BLK-03', cmd: 'wsl -- node --test tests/old.test.mjs', want: 'deny' },
+		{ id: 'S105-BLK-04', cmd: 'node -e "require(\'child_process\').execSync(process.argv[1])" "node --test"', want: 'deny' },
+		{ id: 'S105-BLK-05', cmd: "S='node --test'; $S -eq foo", want: 'deny' },
+		{ id: 'S105-BLK-06', cmd: "foreach ($x in @('node --test')) { & $x -eq foo }", want: 'deny' },
+		{ id: 'S105-BLK-07', cmd: 'foreach ($v in $list) { $v tests/old.test.mjs }', want: 'deny' },
+		{ id: 'S105-BLK-08', cmd: 'node $var', want: 'deny' },
+	];
+	expectRows(repo, [...allowRows, ...denyRows]);
+});
