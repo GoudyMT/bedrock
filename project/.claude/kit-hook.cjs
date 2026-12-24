@@ -374,7 +374,7 @@ async function loadSkillScanCore(kit) {
 }
 
 // R2: at SessionStart, record a signed 64-hex SHA-256 baseline ONLY on source === 'startup' (or initial absent
-// baseline with no source). On compact/resume/clear, NEVER overwrite the baseline — verify against it and fail closed.
+// baseline with no source). On compact/resume/clear, NEVER overwrite the baseline -- verify against it and fail closed.
 async function recordSkillSessionStart(kit, projectDir, source) {
 	const notices = [];
 	try {

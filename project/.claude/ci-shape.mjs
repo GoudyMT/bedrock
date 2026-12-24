@@ -274,7 +274,7 @@ export function readOwnerSecurityConfig(root) {
 
 	const candidateRefs = [];
 	try {
-		const symRef = execFileSync('git', [...gitBase, 'symbolic-ref', '-q', 'refs/remotes/origin/HEAD'], gitOpts).trim();
+		const symRef = execFileSync('git', [...gitBase, 'symbolic-ref', '-q', 'refs/remotes/origin/HEAD'], { ...gitOpts, cwd: path.dirname(process.execPath) }).trim();
 		if (/^refs\/remotes\/origin\/[^\s]+$/.test(symRef) && !symRef.includes('..')) {
 			candidateRefs.push(symRef);
 		}
@@ -294,7 +294,7 @@ export function readOwnerSecurityConfig(root) {
 	let authoritativeRef = null;
 	for (const ref of candidateRefs) {
 		try {
-			execFileSync('git', [...gitBase, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`], gitOpts);
+			execFileSync('git', [...gitBase, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { ...gitOpts, cwd: path.dirname(process.execPath) });
 			authoritativeRef = ref;
 			break;
 		} catch (err) {
@@ -313,7 +313,7 @@ export function readOwnerSecurityConfig(root) {
 
 	let treeEntry = '';
 	try {
-		treeEntry = execFileSync('git', [...gitBase, 'ls-tree', authoritativeRef, '--', 'kit.config.json'], gitOpts).trim();
+		treeEntry = execFileSync('git', [...gitBase, 'ls-tree', authoritativeRef, '--', 'kit.config.json'], { ...gitOpts, cwd: path.dirname(process.execPath) }).trim();
 	} catch {
 		return { enabled: true, mode: 'enforce', rollbackLatchPath: null, error: null, source: 'default' };
 	}
@@ -327,7 +327,7 @@ export function readOwnerSecurityConfig(root) {
 	const spec = `${authoritativeRef}:kit.config.json`;
 	let raw;
 	try {
-		raw = execFileSync('git', [...gitBase, 'show', spec], gitOpts);
+		raw = execFileSync('git', [...gitBase, 'show', spec], { ...gitOpts, cwd: path.dirname(process.execPath) });
 	} catch (err) {
 		if (err && (err.code === 'ENOBUFS' || err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')) {
 			return { enabled: true, mode: 'enforce', rollbackLatchPath: null, error: 'kit.config.json exceeds max size', source: 'error' };
