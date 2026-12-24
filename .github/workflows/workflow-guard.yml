@@ -54,7 +54,9 @@ jobs:
           approvals="$(printf '%s\n' "$files" | grep -E '(^|/)\.claude/(approvals\.ya?ml$|classifiers/)' || true)"
           # CI runs the PR's own test runner and the temp module it imports, so a PR that rewrites either judges itself.
           runner="$(printf '%s\n' "$files" | grep -xE 'scripts/test-run\.mjs|scripts/ci-map-resolve\.mjs|scripts/ci-install-check\.mjs|project/\.claude/kit-temp\.cjs|project/\.claude/guard-outward-check\.cjs|project/\.claude/guard-delete-check\.cjs' || true)"
-          hit="$(printf '%s\n%s\n%s\n' "$hit" "$approvals" "$runner" | sed '/^$/d')"
+          # #214 Part 1: git hooks and kit/Claude hook scripts enforce guardrails, so a PR cannot edit them unlabeled.
+          hooks="$(printf '%s\n' "$files" | grep -E '^(\.githooks/|user/kit-hooks/[^/]+\.cjs$|project/\.claude/[^/]+\.cjs$)' || true)"
+          hit="$(printf '%s\n%s\n%s\n%s\n' "$hit" "$approvals" "$runner" "$hooks" | sed '/^$/d')"
           if [ -z "$hit" ]; then echo "no workflow, holds file or test runner file changed"; exit 0; fi
           # With a protected path changed, only the event that applies owner-approved passes, and only when the label was
           # applied by the repository owner or a listed approver and the PR's head is still the commit the event was sent for. A label from

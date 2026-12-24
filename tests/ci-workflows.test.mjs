@@ -206,22 +206,39 @@ test('workflow-guard fails a PR that changes scripts/test-run.mjs with no owner 
 	assert.equal(ok.status, 0, `a file outside the protected paths still passes: ${ok.stdout}${ok.stderr}`);
 });
 
-// why: guard proof: it catches a PR that rewrites project/.claude/kit-temp.cjs, which the runner imports from the PR tree, passing the guard unlabeled (sweep SE-C1)
+// why: guard proof: it catches a PR that rewrites project/.claude/kit-temp.cjs or protected hook files (.githooks/*, user/kit-hooks/*.cjs, project/.claude/*.cjs) passing the guard unlabeled (sweep SE-C1, #214 Part 1)
 test('workflow-guard fails a PR that changes project/.claude/kit-temp.cjs with no owner label event', async () => {
 	const { spawnSync } = await import('node:child_process');
 	assert.ok(fs.existsSync(path.resolve('.github/workflows/workflow-guard.yml')), 'workflow-guard.yml exists');
-	const g = read('.github/workflows/workflow-guard.yml');
+	const g = read('.github/workflows/workflow-guard.yml').replace(/\r\n/g, '\n');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
 	const lines = g.split('\n');
 	const at = lines.findIndex((l) => l === '        run: |');
 	const dir = kitTemp.makeTemp('guard-sec1-');
 	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
 	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
 	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'synchronize', LABEL: '', HEAD: 'aaa', SENDER: 'dev', OWNER: 'owner', STUB_ROWS: 'F project/.claude/kit-temp.cjs', STUB_NOW: 'aaa' };
-	const r = spawnSync('bash', ['run.sh'], { cwd: dir, env, encoding: 'utf8' });
+	const run = (rows, over = {}) => spawnSync(bash, ['run.sh'], { cwd: dir, env: { ...env, ...over, STUB_ROWS: rows }, encoding: 'utf8' });
+	const r = run('F project/.claude/kit-temp.cjs');
 	assert.equal(r.status, 1, `the runner's temp module is a protected path: ${r.stdout}${r.stderr}`);
 	assert.match(r.stdout, /project\/\.claude\/kit-temp\.cjs/, 'the protected path is named');
-	const ok = spawnSync('bash', ['run.sh'], { cwd: dir, env: { ...env, STUB_ROWS: 'F project/.claude/other.cjs' }, encoding: 'utf8' });
+	const ok = run('F project/.claude/other.md');
 	assert.equal(ok.status, 0, `a neighbouring file still passes: ${ok.stdout}${ok.stderr}`);
+	for (const p of ['.githooks/pre-push', 'user/kit-hooks/agent-model.cjs', 'project/.claude/owner-proof.cjs']) {
+		const editRes = run(`F ${p}`);
+		assert.equal(editRes.status, 1, `unlabeled edit to ${p} must exit 1: ${editRes.stdout}${editRes.stderr}`);
+		assert.ok(editRes.stdout.includes(p), `unlabeled edit output must name ${p}: ${editRes.stdout}`);
+		const renameRes = run(`F docs/moved.txt\nP ${p}`);
+		assert.equal(renameRes.status, 1, `unlabeled rename from ${p} must exit 1: ${renameRes.stdout}${renameRes.stderr}`);
+		assert.ok(renameRes.stdout.includes(p), `unlabeled rename output must name ${p}: ${renameRes.stdout}`);
+		const approvedRes = run(`F ${p}`, { ACTION: 'labeled', LABEL: 'owner-approved', SENDER: 'owner' });
+		assert.equal(approvedRes.status, 0, `owner-approved label on current head for ${p} must exit 0: ${approvedRes.stdout}${approvedRes.stderr}`);
+	}
+	assert.equal(run('F user/kit-hooks/readme.md').status, 0, 'unprotected sibling user/kit-hooks/readme.md still passes');
 });
 
 // why: pin: the shipped branch rule requires exactly the one gate check, not the workflow guard (sweep SE-C2)
