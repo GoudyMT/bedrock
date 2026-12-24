@@ -105,10 +105,17 @@ function trustedBaseSha(cwd) {
 // Always derives repoRoot+commonDir+HEAD from git, binds explicit non-wildcard requiredScope, passes killOpts,
 // and refuses caller-supplied keyPath or now overrides.
 function readOwnerMemoryGuardsConfig(repoRoot) {
+	const gitOpts = {
+		encoding: 'utf8',
+		timeout: 3000,
+		windowsHide: true,
+		cwd: path.dirname(process.execPath),
+		env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' },
+	};
 	for (const ref of ['origin/main', 'main', 'HEAD']) {
-		const rev = spawnSync('git', ['-C', repoRoot, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { encoding: 'utf8' });
+		const rev = spawnSync('git', ['-C', repoRoot, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { ...gitOpts, cwd: path.dirname(process.execPath) });
 		if (rev.status !== 0 || !String(rev.stdout || '').trim()) continue;
-		const shown = spawnSync('git', ['-C', repoRoot, 'show', `${String(rev.stdout).trim()}:kit.config.json`], { encoding: 'utf8' });
+		const shown = spawnSync('git', ['-C', repoRoot, 'show', `${String(rev.stdout).trim()}:kit.config.json`], { ...gitOpts, cwd: path.dirname(process.execPath) });
 		if (shown.status !== 0 || !shown.stdout) return { ok: true, requireCanary: false, requireIntent: false };
 		try {
 			const cfg = JSON.parse(shown.stdout);
