@@ -186,6 +186,7 @@
    "tests": [
     "tests/agy-adapter.test.mjs",
     "tests/ci-workflows.test.mjs",
+    "tests/closeout.test.mjs",
     "tests/comment-label.test.mjs",
     "tests/doc-freshness.test.mjs",
     "tests/escape-valve.test.mjs",
