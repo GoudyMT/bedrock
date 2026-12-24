@@ -513,18 +513,35 @@ test('R2 multi-root skills.byDir survives skills-only baseline serialization', (
   fs.writeFileSync(path.join(projA, '.agents', 'skills', 'alpha', 'SKILL.md'), '# Alpha A\n');
   fs.writeFileSync(path.join(projB, '.agents', 'skills', 'beta', 'SKILL.md'), '# Beta B\n');
   const hook = path.join(repoRoot, 'project', '.claude', 'kit-hook.cjs');
-  const runHook = (mode, projectDir, payload) => spawnSync(process.execPath, [hook, mode], {
+  const runHook = (mode, projectDir, homeDir, payload) => spawnSync(process.execPath, [hook, mode], {
     cwd: projectDir,
-    env: { ...process.env, KIT_CLAUDE_HOME: sharedHome, CLAUDE_CONFIG_DIR: sharedHome, CLAUDE_PROJECT_DIR: projectDir },
+    env: { ...process.env, KIT_CLAUDE_HOME: homeDir, CLAUDE_CONFIG_DIR: homeDir, CLAUDE_PROJECT_DIR: projectDir },
     input: JSON.stringify(payload),
     encoding: 'utf8',
   });
-  assert.equal(runHook('session-start', projA, { source: 'startup' }).status, 0);
-  assert.equal(runHook('session-start', projB, { source: 'startup' }).status, 0);
-  const rA = runHook('prompt', projA, { prompt: 'hello' });
+  assert.equal(runHook('session-start', projA, sharedHome, { source: 'startup' }).status, 0);
+  assert.equal(runHook('session-start', projB, sharedHome, { source: 'startup' }).status, 0);
+  const rA = runHook('prompt', projA, sharedHome, { prompt: 'hello' });
   assert.equal(rA.status, 0, rA.stderr || rA.stdout);
   assert.doesNotMatch(rA.stdout + rA.stderr, /"decision"\s*:\s*"block"|Skill gate blocked|tampering/i);
+  // Concurrent sessions in the same git repo with distinct HOME slots (e.g. recall C=4 pool) must also isolate baselines.
+  const gitProj = kitTemp.makeTemp('git-proj-');
+  const home1 = kitTemp.makeTemp('slot-home-1-');
+  const home2 = kitTemp.makeTemp('slot-home-2-');
+  fs.mkdirSync(path.join(gitProj, '.git'), { recursive: true });
+  for (const h of [home1, home2]) {
+    fs.mkdirSync(path.join(h, 'kit-tools'), { recursive: true });
+    fs.mkdirSync(path.join(h, 'skills', 'user-skill'), { recursive: true });
+    fs.writeFileSync(path.join(h, 'kit-install.json'), JSON.stringify({ kitDir: repoRoot, version: '2.5.0', release: true }));
+    fs.copyFileSync(path.join(repoRoot, 'user', 'kit-tools', 'skill-scan-core.mjs'), path.join(h, 'kit-tools', 'skill-scan-core.mjs'));
+    fs.writeFileSync(path.join(h, 'skills', 'user-skill', 'SKILL.md'), '# User skill\n');
+  }
+  assert.equal(runHook('session-start', gitProj, home1, { source: 'startup' }).status, 0);
+  assert.equal(runHook('session-start', gitProj, home2, { source: 'startup' }).status, 0);
+  const rGit1 = runHook('prompt', gitProj, home1, { prompt: 'hello' });
+  assert.equal(rGit1.status, 0, rGit1.stderr || rGit1.stdout);
+  assert.doesNotMatch(rGit1.stdout + rGit1.stderr, /"decision"\s*:\s*"block"|Skill gate blocked|tampering/i);
   fs.writeFileSync(path.join(projA, '.agents', 'skills', 'alpha', 'SKILL.md'), '# Tampered A\n');
-  const rTamper = runHook('prompt', projA, { prompt: 'hello' });
+  const rTamper = runHook('prompt', projA, sharedHome, { prompt: 'hello' });
   assert.match(rTamper.stdout + rTamper.stderr, /Skill gate blocked|tampering/i);
 });
