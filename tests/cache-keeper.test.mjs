@@ -255,8 +255,9 @@ test('kit.config.json declares goldenLine shadow 200/250K, warmLane 110K cap, an
 	assert.equal(cfg.warmLane.maxLanes, 4);
 
 	assert.ok(cfg.recallShadow && typeof cfg.recallShadow === 'object', 'kit.config.json must define recallShadow');
-	assert.equal(cfg.recallShadow.mode, 'shadow');
-	assert.equal(cfg.recallShadow.defaultModel, 'claude-opus-5-5');
+	assert.equal(cfg.recallShadow.mode, 'enforce');
+	assert.equal(cfg.recallShadow.defaultModel, 'claude-haiku-5-5');
+	assert.equal(cfg.recallShadow.rollbackLatchPath, null);
 	assert.equal(cfg.recallShadow.poolConcurrency, 4);
 	assert.equal(cfg.recallShadow.soakGate, 'shadow-evt-0418-recall-licence');
 });
