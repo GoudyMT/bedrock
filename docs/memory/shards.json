@@ -1,28 +1,49 @@
 {
-  "version": 1,
+  "version": 2,
+  "cardCliffThreshold": 740,
+  "shardMaxBytes": 262144,
+  "router": {
+    "id": "c1-deterministic-router",
+    "tieBreak": ["score:desc", "priority:desc", "specificity:desc", "shardId:asc"]
+  },
   "shards": [
     {
+      "id": "kit",
       "name": "kit",
+      "priority": 100,
+      "maxCards": 740,
       "globs": ["user/kit-tools/**", "user/kit-hooks/**", "user/skills/**", "rules/**", "standards/**"],
       "excludeGlobs": ["standards/project-adapter.md"]
     },
     {
+      "id": "scripts",
       "name": "scripts",
+      "priority": 90,
+      "maxCards": 740,
       "globs": ["scripts/**", ".githooks/**"],
       "excludeGlobs": []
     },
     {
+      "id": "tests",
       "name": "tests",
+      "priority": 80,
+      "maxCards": 740,
       "globs": ["tests/**"],
       "excludeGlobs": []
     },
     {
+      "id": "docs",
       "name": "docs",
+      "priority": 70,
+      "maxCards": 740,
       "globs": ["docs/**"],
       "excludeGlobs": ["docs/memory/archive*.jsonl"]
     },
     {
+      "id": "project",
       "name": "project",
+      "priority": 10,
+      "maxCards": 740,
       "globs": ["project/**", "standards/project-adapter.md", "**"],
       "excludeGlobs": ["docs/memory/archive*.jsonl"]
     }

@@ -9,8 +9,16 @@ import vm from 'node:vm';
 import { hasSymlinkAncestor, signMemoryRow, verifyMemoryRow } from './contracts.mjs';
 import { assertSafeRegularFile, L2_MAX_BYTES, MemorySecurityError } from './memory-core.mjs';
 import { findSecretShape, hasCombinedSecret, scanTextField, stripInvisible } from './memory-curator.mjs';
+import {
+	DEFAULT_TRIGGER_THRESHOLD,
+	evaluateTrajectory,
+	formatTrajectorySummary,
+	parseTrajectoryJsonl,
+	scoreTrajectoryFile,
+} from './trajectory-eval-core.mjs';
 
 export const BRIDGE_SHADOW_ID = 'shadow-evt-0461-p2-self-improvement-bridge';
+export const T4_TRIGGER_THRESHOLD = DEFAULT_TRIGGER_THRESHOLD;
 export const GRADUATION_MIN_RUNS = 10;
 export const SHADOW_ROW_MAX_BYTES = 400;
 export const PROPOSAL_FILE_RE = /^[a-zA-Z0-9._-]{1,64}\.json$/;
@@ -29,7 +37,7 @@ const CAND_STRING_FIELDS = new Set([
 	'pattern', 'redSample', 'greenSample', 'source', 'createdAt',
 ]);
 const CAND_BOOLEAN_FIELDS = new Set(['diffTouchedFix', 'ownerReviewRequired']);
-const CAND_NUMBER_FIELDS = new Set(['b', 'count', 'projectCount']);
+const CAND_NUMBER_FIELDS = new Set(['b', 'count', 'projectCount', 'score', 'triggerThreshold']);
 const CAND_ARRAY_FIELDS = new Set(['tags', 'files', 'syms', 'projects']);
 const CAND_ALLOWLIST = new Set([
 	...CAND_STRING_FIELDS,
@@ -680,6 +688,134 @@ export function evaluateT3(saves = []) {
 		proposals.push(cand);
 	}
 	return { ok: true, proposals, rejected };
+}
+
+/**
+ * #141 T4: trajectory-eval bridge wired to U6 trajectory-eval-core.mjs with a locked trigger threshold (0.7).
+ * Deterministic across repeated/reordered runs and fail-closed on malformed trajectory input or threshold overrides.
+ */
+export function evaluateT4(input, opts = {}) {
+	if (opts && Object.hasOwn(opts, 'threshold') && opts.threshold !== undefined && opts.threshold !== T4_TRIGGER_THRESHOLD) {
+		throw new MemorySecurityError(
+			`T4 trigger threshold is locked at ${T4_TRIGGER_THRESHOLD}`,
+			'T4_THRESHOLD_LOCKED',
+		);
+	}
+
+	const failClosed = (reason, evaluation = null, extra = {}) => ({
+		ok: false,
+		trigger: 'T4',
+		triggered: Boolean(evaluation && evaluation.triggered),
+		blocked: true,
+		threshold: T4_TRIGGER_THRESHOLD,
+		evaluation,
+		proposals: [],
+		rejected: [{ trigger: 'T4', reason, ...extra }],
+		summary: formatTrajectorySummary(evaluation),
+	});
+
+	let records = null;
+	let evalRes = null;
+
+	if (Array.isArray(input)) {
+		records = input;
+		evalRes = evaluateTrajectory(records, { threshold: T4_TRIGGER_THRESHOLD });
+	} else if (typeof input === 'string') {
+		const parsed = parseTrajectoryJsonl(input);
+		records = parsed.records;
+		evalRes = evaluateTrajectory(records, {
+			threshold: T4_TRIGGER_THRESHOLD,
+			malformedCount: parsed.malformedCount,
+		});
+	} else if (isPlainObject(input) && typeof input.filePath === 'string') {
+		evalRes = scoreTrajectoryFile(input.filePath, { threshold: T4_TRIGGER_THRESHOLD });
+		if (evalRes.ok) {
+			try {
+				records = parseTrajectoryJsonl(fs.readFileSync(input.filePath, 'utf8')).records;
+			} catch {
+				return failClosed('t4:file-reread-failed', evalRes);
+			}
+		}
+	} else {
+		return failClosed('t4:malformed-input');
+	}
+
+	if (!evalRes || !evalRes.ok) {
+		return failClosed(evalRes?.reason || 't4:insufficient-data', evalRes);
+	}
+	if (evalRes.malformedCount > 0) {
+		return failClosed('t4:malformed-trajectory-records', evalRes, { malformedCount: evalRes.malformedCount });
+	}
+
+	if (!evalRes.triggered) {
+		return {
+			ok: true,
+			trigger: 'T4',
+			triggered: false,
+			blocked: false,
+			threshold: T4_TRIGGER_THRESHOLD,
+			evaluation: evalRes,
+			proposals: [],
+			rejected: [],
+			summary: formatTrajectorySummary(evalRes),
+		};
+	}
+
+	// Canonical order-independent digest so repeated or reordered trajectory runs produce identical proposals.
+	const canonicalRows = (Array.isArray(records) ? records : [])
+		.filter((r) => isPlainObject(r))
+		.map((r) => JSON.stringify({
+			gateId: typeof r.gateId === 'string' ? r.gateId : '',
+			outcome: typeof r.outcome === 'string' ? r.outcome : '',
+			retries: Number.isInteger(r.retries) ? r.retries : 0,
+			rework: Number.isInteger(r.rework) ? r.rework : 0,
+			runId: typeof r.runId === 'string' ? r.runId : '',
+			score: typeof r.score === 'number' && Number.isFinite(r.score) ? r.score : null,
+		}))
+		.sort();
+	const digest12 = crypto.createHash('sha256').update(canonicalRows.join('\n'), 'utf8').digest('hex').slice(0, 12);
+	const gates = [...new Set((Array.isArray(records) ? records : [])
+		.map((r) => (isPlainObject(r) && typeof r.gateId === 'string' ? cleanAscii(r.gateId, 32) : ''))
+		.filter(Boolean))].sort();
+	const gateSlug = (gates[0] || 'trajectory').replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 28) || 'trajectory';
+
+	const cand = {
+		id: `t4-${gateSlug}-${digest12}`,
+		trigger: 'T4',
+		kind: 'trap',
+		class: cleanAscii(`t4-${gateSlug}`, 64),
+		cue: cleanAscii(
+			`Investigate recurring trajectory degradation on ${gateSlug} (score ${evalRes.score} below ${T4_TRIGGER_THRESHOLD})`,
+			CAND_MAX_STRING_LEN,
+		),
+		note: cleanAscii(formatTrajectorySummary(evalRes), CAND_MAX_STRING_LEN),
+		b: 0,
+		count: evalRes.validCount,
+		score: evalRes.score,
+		triggerThreshold: T4_TRIGGER_THRESHOLD,
+		ownerReviewRequired: true,
+	};
+
+	const schema = validateCandSchema(cand);
+	if (!schema.ok) {
+		return failClosed(schema.errors.join('; '), evalRes);
+	}
+	const scan = scanCandidateText(cand);
+	if (!scan.ok) {
+		return failClosed(scan.reason, evalRes);
+	}
+
+	return {
+		ok: true,
+		trigger: 'T4',
+		triggered: true,
+		blocked: false,
+		threshold: T4_TRIGGER_THRESHOLD,
+		evaluation: evalRes,
+		proposals: [cand],
+		rejected: [],
+		summary: formatTrajectorySummary(evalRes),
+	};
 }
 
 function readShadowRows(logPath, key, stopAt) {

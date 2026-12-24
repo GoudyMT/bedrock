@@ -31,6 +31,15 @@ const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const VALID_TAG_RE = /^[a-z0-9:_.-]+$/;
 const BANNED_STANDALONE_TAG = /^(?:security|rule:.*)$/i;
 const SHA40 = /^[0-9a-f]{40}$/i;
+const SHA64 = /^[0-9a-f]{64}$/;
+const CANARY_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+const CANARY_META_FIELDS = new Set(['canary', 'canaryId', 'canaryToken', 'canaryDigest', 'canarySig', 'canaryTag']);
+export const CANARY_MARKER_PATTERNS = Object.freeze([
+	/\bMEM_CANARY_[A-Za-z0-9_-]{6,64}\b/i,
+	/\bKIT_CANARY_[A-Za-z0-9_-]{6,64}\b/i,
+	/\[(?:MEM|KIT)_CANARY:[^\]]+\]/i,
+	/<!--\s*(?:mem|kit)-canary:[^>]+-->/i,
+]);
 const L1_REL_PATHS = Object.freeze(['.claude/memory-base.jsonl', 'project/.claude/memory-base.jsonl']);
 const L2_REL_PATH = 'docs/memory/cards.jsonl';
 const GIT_MISSING_RE = /does not exist|exists on disk, but not in|path .* does not exist/i;
@@ -243,6 +252,203 @@ function hostileFieldOf(card) {
 	return null;
 }
 
+// #181 core canary metadata & leak-detection hooks (never echoes raw canary values).
+function collectCanaryLeaves(value, pathPrefix = '', valOut = [], keyOut = [], kvOut = [], seen = new Set()) {
+	if (typeof value === 'string') {
+		const entry = { field: pathPrefix || 'text', text: stripInvisibleText(value) };
+		valOut.push(entry);
+		kvOut.push(entry);
+		return;
+	}
+	if (!value || typeof value !== 'object' || seen.has(value)) return;
+	seen.add(value);
+	if (Array.isArray(value)) {
+		for (let i = 0; i < value.length; i += 1) {
+			collectCanaryLeaves(value[i], `${pathPrefix || 'items'}[${i}]`, valOut, keyOut, kvOut, seen);
+		}
+		return;
+	}
+	for (const [k, v] of Object.entries(value)) {
+		const nextPath = pathPrefix ? `${pathPrefix}.${k}` : k;
+		const kEntry = { field: nextPath, text: stripInvisibleText(k) };
+		keyOut.push(kEntry);
+		kvOut.push(kEntry);
+		collectCanaryLeaves(v, nextPath, valOut, keyOut, kvOut, seen);
+	}
+}
+
+function hasCombinedCanary(texts, customNeedles) {
+	if (!Array.isArray(texts) || texts.length < 2) return false;
+	if (matchesCanaryText(texts.join(''), customNeedles) || matchesCanaryText(texts.join(' '), customNeedles)) {
+		return true;
+	}
+	const n = texts.length;
+	for (let i = 0; i < n; i += 1) {
+		let accNoSpace = texts[i];
+		let accSpace = texts[i];
+		const maxEnd = Math.min(n, i + 16);
+		for (let j = i + 1; j < maxEnd; j += 1) {
+			accNoSpace += texts[j];
+			accSpace += ` ${texts[j]}`;
+			if (matchesCanaryText(accNoSpace, customNeedles) || matchesCanaryText(accSpace, customNeedles)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+function matchesCanaryText(text, customNeedles) {
+	if (!text) return false;
+	for (const re of CANARY_MARKER_PATTERNS) {
+		if (re.test(text)) return true;
+	}
+	if (customNeedles.length > 0) {
+		const lower = text.toLowerCase();
+		const compact = lower.replace(/\s+/g, ' ');
+		for (const needle of customNeedles) {
+			if (lower.includes(needle.raw) || compact.includes(needle.compact)) return true;
+		}
+	}
+	return false;
+}
+
+export function createCanaryMetadata({
+	id,
+	token,
+	key,
+	scope = 'memory-core',
+	epoch = 1,
+	issuedAt,
+	kid = 'k1',
+} = {}) {
+	if (key === null || key === undefined) {
+		throw new MemorySecurityError('signing key required for canary metadata', 'CANARY_KEY_REQUIRED');
+	}
+	if (typeof id !== 'string' || !CANARY_ID_RE.test(id)) {
+		throw new MemorySecurityError('invalid canary id', 'INVALID_CANARY_META');
+	}
+	if (typeof token !== 'string' || stripInvisibleText(token).trim() === '') {
+		throw new MemorySecurityError('canary token is required', 'INVALID_CANARY_META');
+	}
+	if (typeof scope !== 'string' || !CANARY_ID_RE.test(scope)) {
+		throw new MemorySecurityError('invalid canary scope', 'INVALID_CANARY_META');
+	}
+	if (!Number.isSafeInteger(epoch) || epoch < 1) {
+		throw new MemorySecurityError('canary epoch must be a positive integer', 'INVALID_CANARY_META');
+	}
+	const at = issuedAt !== undefined ? String(issuedAt) : new Date().toISOString();
+	if (Number.isNaN(Date.parse(at)) || !PRINTABLE_ASCII.test(at)) {
+		throw new MemorySecurityError('invalid canary issuedAt timestamp', 'INVALID_CANARY_META');
+	}
+	const tokenSha256 = crypto.createHash('sha256').update(stripInvisibleText(token), 'utf8').digest('hex');
+	return signMemoryRow({ id, scope, epoch, tokenSha256, issuedAt: at }, key, kid);
+}
+
+export function verifyCanaryMetadata(meta, { key, token = null, expectedScope = null, minEpoch = 1 } = {}) {
+	if (!isObject(meta)) return { ok: false, tampered: true, reason: 'canary_meta_not_object' };
+	if (key === null || key === undefined) return { ok: false, tampered: true, reason: 'canary_key_missing' };
+	if (typeof meta.id !== 'string' || !CANARY_ID_RE.test(meta.id)) {
+		return { ok: false, tampered: true, reason: 'canary_meta_invalid_id' };
+	}
+	if (typeof meta.scope !== 'string' || !CANARY_ID_RE.test(meta.scope)) {
+		return { ok: false, tampered: true, reason: 'canary_meta_invalid_scope' };
+	}
+	if (expectedScope !== null && meta.scope !== expectedScope) {
+		return { ok: false, tampered: true, reason: 'canary_meta_scope_mismatch' };
+	}
+	if (!Number.isSafeInteger(meta.epoch) || meta.epoch < minEpoch) {
+		return { ok: false, tampered: true, reason: 'canary_meta_invalid_epoch' };
+	}
+	if (typeof meta.tokenSha256 !== 'string' || !SHA64.test(meta.tokenSha256)) {
+		return { ok: false, tampered: true, reason: 'canary_meta_invalid_digest' };
+	}
+	if (typeof meta.issuedAt !== 'string' || Number.isNaN(Date.parse(meta.issuedAt))) {
+		return { ok: false, tampered: true, reason: 'canary_meta_invalid_time' };
+	}
+	if (!verifyMemoryRow(meta, key)) {
+		return { ok: false, tampered: true, reason: 'canary_meta_hmac_tamper' };
+	}
+	if (token !== null && token !== undefined) {
+		if (typeof token !== 'string' || stripInvisibleText(token).trim() === '') {
+			return { ok: false, tampered: true, reason: 'canary_token_mismatch' };
+		}
+		const expected = crypto.createHash('sha256').update(stripInvisibleText(token), 'utf8').digest('hex');
+		if (!crypto.timingSafeEqual(Buffer.from(meta.tokenSha256, 'hex'), Buffer.from(expected, 'hex'))) {
+			return { ok: false, tampered: true, reason: 'canary_token_mismatch' };
+		}
+	}
+	return { ok: true, tampered: false, reason: null, meta };
+}
+
+export function detectCanaryLeak(value, { canaryTokens = [], canaryPhrases = [] } = {}) {
+	const rawCustom = [
+		...(Array.isArray(canaryTokens) ? canaryTokens : []),
+		...(Array.isArray(canaryPhrases) ? canaryPhrases : []),
+	];
+	const customNeedles = [];
+	for (const item of rawCustom) {
+		if (typeof item !== 'string') continue;
+		const clean = stripInvisibleText(item).trim().toLowerCase();
+		if (clean.length < 4) continue;
+		customNeedles.push({ raw: clean, compact: clean.replace(/\s+/g, ' ') });
+	}
+	const valLeaves = [];
+	const keyLeaves = [];
+	const kvLeaves = [];
+	collectCanaryLeaves(value, '', valLeaves, keyLeaves, kvLeaves);
+	for (const leaf of kvLeaves) {
+		if (matchesCanaryText(leaf.text, customNeedles)) {
+			return { leaked: true, reason: 'canary_leak_detected', field: leaf.field };
+		}
+	}
+	const valTexts = valLeaves.map((l) => l.text).filter(Boolean);
+	const keyTexts = keyLeaves.map((l) => l.text).filter(Boolean);
+	const kvTexts = kvLeaves.map((l) => l.text).filter(Boolean);
+	if (
+		hasCombinedCanary(valTexts, customNeedles)
+		|| hasCombinedCanary(keyTexts, customNeedles)
+		|| hasCombinedCanary(kvTexts, customNeedles)
+	) {
+		return { leaked: true, reason: 'canary_leak_detected', field: 'combined' };
+	}
+	return { leaked: false, reason: null, field: null };
+}
+
+export function verifyCardCanary(card, {
+	key = null,
+	canaryTokens = [],
+	canaryPhrases = [],
+	allowVerifiedCanary = false,
+} = {}) {
+	if (!isObject(card)) {
+		return { ok: false, tampered: true, leaked: false, reason: 'canary_invalid_card', field: null };
+	}
+	for (const k of Object.keys(card)) {
+		if (k !== 'canary' && CANARY_META_FIELDS.has(k)) {
+			return { ok: false, tampered: true, leaked: false, reason: 'canary_marker_tampered', field: k };
+		}
+	}
+	let scanTarget = card;
+	if (Object.hasOwn(card, 'canary') && card.canary !== undefined) {
+		if (!allowVerifiedCanary || key === null || key === undefined) {
+			return { ok: false, tampered: true, leaked: false, reason: 'canary_marker_tampered', field: 'canary' };
+		}
+		const metaRes = verifyCanaryMetadata(card.canary, { key });
+		if (!metaRes.ok) {
+			return { ok: false, tampered: true, leaked: false, reason: 'canary_marker_tampered', field: 'canary' };
+		}
+		const copy = { ...card };
+		delete copy.canary;
+		scanTarget = copy;
+	}
+	const leak = detectCanaryLeak(scanTarget, { canaryTokens, canaryPhrases });
+	if (leak.leaked) {
+		return { ok: false, tampered: false, leaked: true, reason: 'canary_leak_detected', field: leak.field };
+	}
+	return { ok: true, tampered: false, leaked: false, reason: null, field: null };
+}
+
 // Read-only git through safe-spawn (node's own folder, no repo-named programs) with replace refs off, so a
 // refs/replace/<sha> object in a PR cannot swap the base-branch blob git would otherwise serve. The option form
 // is used because safe-spawn drops every GIT_* variable except a short allowlist, GIT_NO_REPLACE_OBJECTS included.
@@ -377,6 +583,9 @@ export function loadShelf({
 	l1Path = null,
 	l2Path = null,
 	l3Path = null,
+	canaryTokens = [],
+	canaryPhrases = [],
+	canaryKey = null,
 } = {}) {
 	const root = path.resolve(repoRoot || process.cwd());
 	let common;
@@ -479,14 +688,28 @@ export function loadShelf({
 	const l3Res = loadL3Curated(pL3, l3Key, common);
 	for (const r of l3Res.cards) allCards.push(r);
 
-	// Load-time injection guard: a card whose text reads as an instruction override never reaches delivery,
+	// Load-time injection & #181 canary guard: a hostile or canary-leaking/tampered card never reaches delivery,
 	// and never gets to supersede anything.
 	const rejected = [];
 	const safeCards = [];
+	const resolvedCanaryKey = canaryKey || l3Key;
 	for (const c of allCards) {
 		const field = hostileFieldOf(c);
-		if (field) rejected.push({ id: c.id, layer: c._layer, field, reason: 'prompt_injection' });
-		else safeCards.push(c);
+		if (field) {
+			rejected.push({ id: c.id, layer: c._layer, field, reason: 'prompt_injection' });
+			continue;
+		}
+		const canaryCheck = verifyCardCanary(c, {
+			key: resolvedCanaryKey,
+			canaryTokens,
+			canaryPhrases,
+			allowVerifiedCanary: false,
+		});
+		if (!canaryCheck.ok) {
+			rejected.push({ id: c.id, layer: c._layer, field: canaryCheck.field || 'canary', reason: canaryCheck.reason });
+			continue;
+		}
+		safeCards.push(c);
 	}
 
 	// Two-pass order-independent supersedes (F3). L2/L3 cards can never retire an L1 universal trap.
@@ -790,4 +1013,144 @@ export function runNremStage1({ cards = null, killOpts = {}, maxPairs = NREM_MAX
 	const list = Array.isArray(cards) ? cards : loadShelf(shelfOpts).cards;
 	const queue = pairCrossClassCards(list, { maxPairs });
 	return { ok: true, killed: false, queue, llmCalls: 0, costUsd: 0, llmSkipped: queue.length === 0 };
+}
+
+/**
+ * Load L1 + sharded L2 files (each <= 256 KB, supporting >740 total cards across shards) + L3,
+ * applying the same injection guard, #181 canary guard, and L1-protected two-pass supersedes.
+ */
+export function loadShardedShelf({
+	repoRoot,
+	commonDir,
+	shardFiles = [],
+	l1Path = null,
+	l3Path = null,
+	key = null,
+	canaryTokens = [],
+	canaryPhrases = [],
+	canaryKey = null,
+} = {}) {
+	const root = path.resolve(repoRoot || process.cwd());
+	let common;
+	if (commonDir) {
+		common = path.resolve(commonDir);
+	} else {
+		const checked = checkCommonDir(root);
+		common = checked.ok && checked.commonDir ? path.resolve(checked.commonDir) : path.join(root, '.git');
+	}
+	const memDir = path.join(common, 'kit-memory');
+	const pL3 = l3Path ? path.resolve(l3Path) : path.join(memDir, 'curated-cards.jsonl');
+	const allCards = [];
+
+	const l1Candidates = l1Path
+		? [path.resolve(l1Path)]
+		: L1_REL_PATHS.map((rel) => path.join(root, ...rel.split('/')));
+	for (const pL1 of l1Candidates) {
+		const st1 = assertSafeRegularFile(pL1, { maxBytes: L1_MAX_BYTES, stopAt: root });
+		if (st1) {
+			const l1Raw = fs.readFileSync(pL1, 'utf8');
+			for (const r of parseJsonlStrict(l1Raw, { maxRows: L1_MAX_ROWS, sourceLabel: 'L1' })) {
+				allCards.push({ ...r, _layer: 'L1' });
+			}
+			break;
+		}
+	}
+
+	let shardCount = 0;
+	for (const sf of Array.isArray(shardFiles) ? shardFiles : []) {
+		const absShard = path.resolve(sf);
+		const st = assertSafeRegularFile(absShard, { maxBytes: L2_MAX_BYTES, stopAt: root });
+		if (!st) continue;
+		const raw = fs.readFileSync(absShard, 'utf8');
+		const rows = parseJsonlStrict(raw, { sourceLabel: `L2:${path.basename(absShard)}` });
+		for (const r of rows) allCards.push({ ...r, _layer: 'L2', _shard: path.basename(absShard) });
+		shardCount += 1;
+	}
+
+	let l3Key = key;
+	if ((l3Key === null || l3Key === undefined) && fs.lstatSync(pL3, { throwIfNoEntry: false })) {
+		const keyDirs = [root];
+		if (path.basename(common) === '.git') keyDirs.push(path.dirname(common));
+		l3Key = readRedRunKey(keyDirs);
+	}
+	const l3Res = loadL3Curated(pL3, l3Key, common);
+	for (const r of l3Res.cards) allCards.push(r);
+
+	const rejected = [];
+	const safeCards = [];
+	const resolvedCanaryKey = canaryKey || l3Key;
+	for (const c of allCards) {
+		const field = hostileFieldOf(c);
+		if (field) {
+			rejected.push({ id: c.id, layer: c._layer, field, reason: 'prompt_injection' });
+			continue;
+		}
+		const canaryCheck = verifyCardCanary(c, {
+			key: resolvedCanaryKey,
+			canaryTokens,
+			canaryPhrases,
+			allowVerifiedCanary: false,
+		});
+		if (!canaryCheck.ok) {
+			rejected.push({ id: c.id, layer: c._layer, field: canaryCheck.field || 'canary', reason: canaryCheck.reason });
+			continue;
+		}
+		safeCards.push(c);
+	}
+
+	const l1Ids = new Set(safeCards.filter((c) => c._layer === 'L1').map((c) => c.id));
+	const superseded = new Set();
+	const blockedSupersedes = new Set();
+	for (const c of safeCards) {
+		if (!Array.isArray(c.supersedes)) continue;
+		for (const target of c.supersedes) {
+			if (typeof target !== 'string' || !target) continue;
+			if (c._layer !== 'L1' && l1Ids.has(target)) {
+				blockedSupersedes.add(target);
+				continue;
+			}
+			superseded.add(target);
+		}
+	}
+	const active = safeCards.filter((c) => !superseded.has(c.id));
+
+	return {
+		cards: active,
+		supersededIds: [...superseded],
+		blockedSupersedeIds: [...blockedSupersedes],
+		rejected,
+		quarantined: l3Res.quarantined,
+		quarantinePath: l3Res.quarantinePath,
+		shardCount,
+	};
+}
+
+/**
+ * Prepare a canary-filtered NREM queue for Stage 2 REM dreaming.
+ */
+export function prepareDreamQueue({
+	cards = null,
+	killOpts = {},
+	maxPairs = NREM_MAX_PAIRS,
+	canaryTokens = [],
+	canaryPhrases = [],
+	canaryKey = null,
+	...shelfOpts
+} = {}) {
+	const resolvedKillOpts = killOpts && typeof killOpts === 'object' ? { ...killOpts } : {};
+	if (!resolvedKillOpts.repoRoot && !resolvedKillOpts.killPath && !resolvedKillOpts.recordName && shelfOpts.repoRoot) {
+		resolvedKillOpts.repoRoot = shelfOpts.repoRoot;
+	}
+	if (isMemoryKilled(resolvedKillOpts)) {
+		return { ok: false, killed: true, blocked: true, queue: [], cardsById: {}, llmCalls: 0, costUsd: 0 };
+	}
+	const rawCards = Array.isArray(cards)
+		? cards.filter((c) => verifyCardCanary(c, { key: canaryKey, canaryTokens, canaryPhrases, allowVerifiedCanary: false }).ok)
+		: loadShelf({ ...shelfOpts, canaryTokens, canaryPhrases, canaryKey }).cards;
+	const queue = pairCrossClassCards(rawCards, { maxPairs });
+	const cardsById = {};
+	for (const c of rawCards) {
+		if (isObject(c) && typeof c.id === 'string') cardsById[c.id] = c;
+	}
+	return { ok: true, killed: false, blocked: false, queue, cardsById, llmCalls: 0, costUsd: 0 };
 }
