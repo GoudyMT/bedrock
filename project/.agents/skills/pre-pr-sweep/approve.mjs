@@ -1564,7 +1564,7 @@ function redLogFaults(facts) {
 }
 
 function decide() {
-	const contractSafe = checkApprovalFileSafety(contractFile, { allowMissing: false });
+	const contractSafe = checkApprovalFileSafety(path.join(realOf(path.dirname(contractFile)), path.basename(contractFile)), { allowMissing: false });
 	if (!contractSafe.ok) {
 		logOpen(`contract file unsafe: ${contractSafe.error}`);
 		console.log(`ASK THE OWNER - contract file failed safety check: ${contractSafe.error}. Nothing logged.`);
@@ -2144,7 +2144,7 @@ const refusedBlind = (what) => { if (scopeFaults.length) logOpen(`${what}: ${sco
 // The owner said yes to a contract the script sent to them. Logged only for the contract and HEAD the script asked
 // about, so the reviewers' guard (sweep-guard) sees the owner's call and the order: script first, then the owner.
 function ownerYes() {
-	const contractSafe = checkApprovalFileSafety(contractFile, { allowMissing: false });
+	const contractSafe = checkApprovalFileSafety(path.join(realOf(path.dirname(contractFile)), path.basename(contractFile)), { allowMissing: false });
 	if (!contractSafe.ok) {
 		logOpen(`--owner-yes contract unsafe: ${contractSafe.error}`);
 		console.log(`Refused: contract file failed safety check (${contractSafe.error}). Nothing logged.`);

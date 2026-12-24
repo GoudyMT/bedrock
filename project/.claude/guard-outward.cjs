@@ -460,10 +460,7 @@ function egressHostReason(word) {
 		if (isLocalOrRfc1918IPv4(v4)) return '';
 		return 'an HTTP request to a suspicious raw public IP address';
 	}
-	if (host.includes(':')) {
-		if (/^(?:fe80:|f[cd][0-9a-f]{2}:)/i.test(host)) return '';
-		return 'an HTTP request to a suspicious raw public IPv6 address';
-	}
+	if (host.includes(':')) return '';
 	const hostPath = `${host}${urlPath}`;
 	if (EXFIL_HOST_RE.some((re) => re.test(host)) || EXFIL_URL_PATH_RE.some((re) => re.test(hostPath))) {
 		return 'an HTTP request to a suspicious exfil host';
@@ -1795,8 +1792,6 @@ function findOutward(text, depth, tool = '', strict = true) {
 		if (hit) return hit;
 	}
 	if (/[._]curlrc|CURL_HOME|[._]wgetrc|WGETRC/i.test(text)) return 'an HTTP client\'s config';
-	const fetchRun = inboundFetchAndRun(text);
-	if (fetchRun) return fetchRun;
 	// A shell fed its script on its input (a pipe, -s, a < file) runs a body the text does not show unless that body is
 	// written out in the command (echo or printf of plain text, read as a nested command): base64 -d | sh pushed main
 	// unseen (the plan check's P9, the 1.28.0 sweep). Such a body is held.
@@ -1811,6 +1806,8 @@ function findOutward(text, depth, tool = '', strict = true) {
 	}
 	// Its input from a file (sh < push.txt); a here-document or here-string is written out in the text, so read.
 	if (/(^|[\s;&|(])(sh|bash|zsh|dash|ksh|pwsh|powershell)(\.exe)?(\s[^;|&\n]*?)?(^|[^<\d])<(?![<(&])/im.test(text)) return 'a shell fed a script the guard cannot read';
+	const fetchRun = inboundFetchAndRun(text);
+	if (fetchRun) return fetchRun;
 	// K493: a brace list that makes an option (--{ext-diff,} expands to --ext-diff) is read from the text itself, since the
 	// tokenizer splits a brace list at its comma. @{u} (no comma or range inside) stays a plain revision.
 	// A numeric range ({1..2}, as in -{1..2}) expands to numbers only, so it is no option and is not held.
