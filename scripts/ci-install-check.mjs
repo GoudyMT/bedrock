@@ -188,7 +188,7 @@ function main(argv) {
 	// Install parity (v2.0.0): the owner-tap tool lands in the Claude folder; the retired shell start script does not.
 	say(fs.existsSync(path.join(home, 'kit-tools', 'kit-approve.cjs')), 'install user landed kit-tools/kit-approve.cjs');
 	// The guard files a hook or a git hook loads by path: missing, each fails closed or goes silent at run time.
-	for (const rel of ['kit-tools/lock-core.cjs', 'kit-tools/spof20-core.cjs', 'kit-hooks/judgment-guard.cjs', 'kit-hooks/agent-model.cjs', 'kit-hooks/edit-fence.cjs', 'kit-hooks/test-scope.cjs', 'kit-hooks/shell-lint.cjs', 'kit-tools/judgment-guard.mjs', 'kit-tools/event-log.mjs', 'kit-tools/owner-yes.cjs', 'kit-tools/board.mjs', 'kit-tools/memory-core.mjs', 'kit-tools/memory-kill.mjs', 'kit-tools/recovery-rail.mjs']) {
+	for (const rel of ['kit-tools/lock-core.cjs', 'kit-tools/spof20-core.cjs', 'kit-hooks/judgment-guard.cjs', 'kit-hooks/agent-model.cjs', 'kit-hooks/edit-fence.cjs', 'kit-hooks/test-scope.cjs', 'kit-hooks/shell-lint.cjs', 'kit-hooks/kit-gate.cjs', 'kit-tools/judgment-guard.mjs', 'kit-tools/event-log.mjs', 'kit-tools/owner-yes.cjs', 'kit-tools/board.mjs', 'kit-tools/memory-core.mjs', 'kit-tools/memory-kill.mjs', 'kit-tools/recovery-rail.mjs', 'kit-tools/skill-scan-core.mjs', 'kit-tools/ci-fix-gates.mjs', 'kit-tools/shadow-graduation.mjs', 'kit-tools/memory-shards.mjs', 'kit-tools/memory-curator.mjs', 'kit-tools/memory-dream.mjs', 'kit-tools/memory-bridge.mjs', 'kit-tools/memory-intent.mjs', 'kit-tools/memory-canary.mjs', 'kit-tools/memory-lifecycle.mjs']) {
 		say(fs.existsSync(path.join(home, ...rel.split('/'))), `install user landed ${rel}`);
 	}
 	// Project guard parity across edits.
@@ -308,7 +308,10 @@ function main(argv) {
 			[/(?:kit-memory(?:[\\/]|$)|lead-keys\.json|rail-kill|kit-recovery-receipt\.json)/, /Blocked: .*kit telemetry\/memory file/, 'edit-fence holds direct writes to kit-memory, lead-keys, rail-kill, and recovery receipts (by design)'],
 			// shell-lint: only excuse when every ' | '-merged deny reason comes from shell-lint (never mask a Tier-0 denial).
 			[/./, /^Blocked \(shell-lint\):(?:(?! \| (?!Blocked \(shell-lint\):))[\s\S])*$/, 'shell-lint holds malformed shell syntax or missing relative node script paths (by design)'],
-			// agent-model: spawn-model/effort-policy guard parity across v2.3.2 edits (never holds shell PASS commands).
+			// kit-gate: disabled slash prompts and failed memory canary/intent checks (otherGuardRisk: false).
+			[/^\/(?:ship|ship-local|steward|claude-approvals)\b/, /Blocked: \/ship, \/steward|kit-gate memory guard refused/, 'kit-gate holds disabled slash prompts and failed memory canary or intent checks (by design)'],
+			// agent-model: banned model ids, model-floor mismatches, and failed memory canary/intent checks (otherGuardRisk: false).
+			[/\b(?:invoke_subagent|delegate_task|agent-model)\b/, /memory guard refused:|banned model|a role runs on its own model family|below the role floor|over the role cap/, 'agent-model holds banned models, model-floor mismatches, and failed memory canary or intent checks (by design)'],
 		];
 		const stopped = [];
 		for (const command of PASS) {

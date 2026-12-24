@@ -16,9 +16,13 @@ import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import crypto from 'node:crypto';
 import safeSpawn from './safe-spawn.cjs';
-import { RETRY_DIGEST_MAX_BYTES, validateRetryDigest } from './contracts.mjs';
+import { readRedRunKey, RETRY_DIGEST_MAX_BYTES, validateRetryDigest } from './contracts.mjs';
+import { checkM7CiMirror, runPrePushGates } from './ci-fix-gates.mjs';
 import { formatDelivery, loadShelf, rankCards } from './memory-core.mjs';
+import { checkCuratorGraduation, writeCuratedCard } from './memory-curator.mjs';
 import { isMemoryKilled } from './memory-kill.mjs';
+import { verifyLifecycleGuards } from './memory-lifecycle.mjs';
+import { loadShardsConfig, routeCardsOverCliff, routeShardsC1, SHARD_CARD_CLIFF } from './memory-shards.mjs';
 import { digest, FAILED, gitDirs, headSha, readCifix, readText, ghRun, popUpAnswer, popUpFresh, attempt2Acts } from './ci-digest.mjs';
 
 const lockCore = createRequire(import.meta.url)('./lock-core.cjs');
@@ -188,6 +192,149 @@ function trustedBase(root) {
 	return '';
 }
 
+const DEFAULT_SHARDS_CONFIG = Object.freeze({
+	version: 1,
+	cardCliffThreshold: SHARD_CARD_CLIFF,
+	shards: [
+		{ id: 'kit', name: 'kit', globs: ['scripts/**', 'user/**', 'project/**', 'rules/**', '.githooks/**'], priority: 10 },
+		{ id: 'project', name: 'project', globs: ['**/*'], priority: 1 },
+	],
+});
+
+function resolveShardsCfg(root, shardsConfig, shardsConfigPath) {
+	if (shardsConfig && typeof shardsConfig === 'object') return shardsConfig;
+	const candidate = shardsConfigPath
+		? path.resolve(root, shardsConfigPath)
+		: path.join(root, '.claude', 'shards.json');
+	if (fs.existsSync(candidate)) return loadShardsConfig(candidate);
+	return DEFAULT_SHARDS_CONFIG;
+}
+
+/**
+ * #176 C1 smart memory shard routing + >740 card cliff partitioning for ci-fix.
+ */
+export function routeCiFixMemoryShards({ root = process.cwd(), cards = [], files = [], shardsConfig = null, shardsConfigPath = null } = {}) {
+	const cfg = resolveShardsCfg(path.resolve(root), shardsConfig, shardsConfigPath);
+	const route = Array.isArray(files) && files.length > 0
+		? routeShardsC1({ files }, cfg, { cardCount: Array.isArray(cards) ? cards.length : 0 })
+		: { ok: true, fenced: false, shard: 'project', routes: [], sharded: Array.isArray(cards) && cards.length > SHARD_CARD_CLIFF };
+	if (Array.isArray(cards) && cards.length > SHARD_CARD_CLIFF) {
+		const partitioned = routeCardsOverCliff(cards, cfg);
+		return { ...partitioned, route };
+	}
+	return {
+		ok: route.ok,
+		totalCards: Array.isArray(cards) ? cards.length : 0,
+		overCliff: false,
+		shardCount: 1,
+		shards: { [route.shard || 'project']: { cards: Array.isArray(cards) ? cards : [], bytes: 0, splitFrom: null } },
+		route,
+	};
+}
+
+/**
+ * #182 Diagnose/M4b/M8 gate verifier for ci-fix.mjs.
+ */
+export function checkCiFixGates({ root = process.cwd(), baseSha = null, headRef = 'HEAD', changedFiles = null, receipt = null, receiptPath = null, key = null, consumeM8Nonce = false, nowMs = Date.now() } = {}) {
+	const absRoot = path.resolve(root);
+	const resolvedBase = baseSha || trustedBase(absRoot);
+	if (!resolvedBase) {
+		return { ok: false, baseSha: null, gates: {}, error: 'cannot resolve baseSha for ci-fix gates' };
+	}
+	const res = runPrePushGates(absRoot, {
+		baseSha: resolvedBase,
+		headRef,
+		receipt,
+		receiptPath,
+		key,
+		changedFiles,
+		consumeM8Nonce,
+		nowMs,
+	});
+	const m7 = fs.existsSync(path.join(absRoot, '.github', 'workflows', 'ci.yml'))
+		? checkM7CiMirror(absRoot)
+		: { ok: true, gate: 'M7', skipped: true, scripts: [], missing: [] };
+	return { ...res, gates: { ...res.gates, M7: m7 }, baseSha: resolvedBase };
+}
+
+/**
+ * U7 + U8 carry-over: gate any curator auto-write path in ci-fix on checkCuratorGraduation
+ * (10-run soak log + verified graduation receipt) AND fail-closed canary/intent guards.
+ * Never accepts caller-supplied keyPath or now; always binds explicit non-wildcard requiredScope,
+ * derives repoRoot+commonDir from git, and passes killOpts.
+ */
+export function guardedCuratorAutoWrite(opts = {}) {
+	if (!opts || typeof opts !== 'object') {
+		return { ok: false, blocked: true, code: 'INVALID_OPTIONS', reason: 'options object is required' };
+	}
+	if ((Object.prototype.hasOwnProperty.call(opts, 'keyPath') && opts.keyPath !== undefined)
+		|| (Object.prototype.hasOwnProperty.call(opts, 'now') && opts.now !== undefined)) {
+		return { ok: false, blocked: true, code: 'FORBIDDEN_CALLER_OVERRIDE', reason: 'caller-supplied keyPath or now is forbidden' };
+	}
+	const requiredScope = opts.requiredScope !== undefined && opts.requiredScope !== null
+		? String(opts.requiredScope)
+		: 'ci-fix:curator-write';
+	if (!requiredScope.trim() || requiredScope !== requiredScope.trim() || requiredScope.includes('*')) {
+		return { ok: false, blocked: true, code: 'WILDCARD_SCOPE_REJECTED', reason: 'explicit non-wildcard requiredScope is required' };
+	}
+	const d = gitDirs(path.resolve(opts.root || process.cwd()));
+	if (!d) {
+		return { ok: false, blocked: true, code: 'MISSING_GIT_CONTEXT', reason: 'not inside a git repository' };
+	}
+	const repoRoot = d.root;
+	const commonDir = d.common;
+	const claudeHome = opts.claudeHome || null;
+	if (isMemoryKilled({ repoRoot, claudeHome })) {
+		return { ok: false, blocked: true, code: 'MEMORY_KILLED', reason: 'memory delivery and curator writes are killed' };
+	}
+	const canaryPath = opts.canaryReceiptPath ? path.resolve(opts.canaryReceiptPath) : path.join(commonDir, 'kit-memory', 'canary-receipt.json');
+	const intentPath = opts.intentPath ? path.resolve(opts.intentPath) : path.join(commonDir, 'kit-memory', 'owner-intent.json');
+	const hasCanary = Boolean(fs.lstatSync(canaryPath, { throwIfNoEntry: false }));
+	const hasIntent = Boolean(fs.lstatSync(intentPath, { throwIfNoEntry: false }));
+	const needCanary = Boolean(hasCanary || opts.requireCanary === true);
+	const needIntent = Boolean(hasIntent || opts.requireIntent === true);
+	if (needCanary || needIntent) {
+		const expectedHeadSha = headSha(repoRoot) || '';
+		const guard = verifyLifecycleGuards({
+			repoRoot,
+			commonDir,
+			claudeHome,
+			expectedHeadSha,
+			requiredScope,
+			requireCanary: needCanary,
+			requireIntent: needIntent,
+			canaryReceiptPath: needCanary ? canaryPath : undefined,
+			intentPath: needIntent ? intentPath : undefined,
+			killOpts: { repoRoot, claudeHome },
+		});
+		if (!guard.ok) {
+			return { ok: false, blocked: true, code: guard.code || 'MEMORY_GUARD_DENIED', reason: guard.reason, guard };
+		}
+	}
+	if (!opts.receiptPath || typeof opts.receiptPath !== 'string') {
+		return { ok: false, blocked: true, code: 'MISSING_GRADUATION_RECEIPT', reason: '10-run shadow graduation receipt path is required' };
+	}
+	const signingKey = readRedRunKey([repoRoot, commonDir], claudeHome ? { claudeHome: String(claudeHome) } : {});
+	if (!signingKey) {
+		return { ok: false, blocked: true, code: 'MISSING_SIGNING_KEY', reason: 'red-run.key missing; cannot verify curator graduation or sign L3 write' };
+	}
+	const grad = checkCuratorGraduation({
+		logPath: opts.logPath,
+		key: signingKey,
+		receiptPath: opts.receiptPath,
+		stopAt: commonDir,
+	});
+	if (!grad.graduated) {
+		return { ok: false, blocked: true, code: 'CURATOR_NOT_GRADUATED', reason: grad.reason || 'curator has not graduated 10-run soak', grad };
+	}
+	return writeCuratedCard({
+		l3Path: opts.l3Path,
+		card: opts.card,
+		key: signingKey,
+		stopAt: commonDir,
+	});
+}
+
 // Stage-1 active memory delivery for ci-fix CLI (<= 900 B, +0 B on cold/miss, 0 B when killed, exit 2 on tamper).
 export function deliverCiFixMemory({ root, commonDir, files = [], fps = [], text = '', claudeHome = null, seenIds = null, sessionBytesUsed = 0 } = {}) {
 	if (!root) return { text: '', bytes: 0, delivered: [] };
@@ -197,7 +344,21 @@ export function deliverCiFixMemory({ root, commonDir, files = [], fps = [], text
 	const baseSha = trustedBase(root);
 	if (!baseSha) return { text: '', bytes: 0, delivered: [] };
 	const shelf = loadShelf({ repoRoot: root, commonDir, baseSha });
-	const ranked = rankCards(shelf.cards, { files, fps, text });
+	let pool = shelf.cards;
+	if (pool.length > SHARD_CARD_CLIFF && Array.isArray(files) && files.length > 0) {
+		const routed = routeCiFixMemoryShards({ root, cards: pool, files });
+		if (routed.ok && routed.route && routed.route.shard) {
+			const prefix = routed.route.shard;
+			const picked = [];
+			for (const [name, bucket] of Object.entries(routed.shards)) {
+				if (name === prefix || name.startsWith(`${prefix}_part-`) || name.startsWith(`${prefix}--`)) {
+					picked.push(...bucket.cards);
+				}
+			}
+			if (picked.length > 0) pool = picked;
+		}
+	}
+	const ranked = rankCards(pool, { files, fps, text });
 	return formatDelivery(ranked, { stage: 'cli', seenIds, sessionBytesUsed });
 }
 
@@ -598,7 +759,19 @@ export function main(argv, { cwd = process.cwd() } = {}) {
 	if (cmd === 'list') return cmdList(d, root);
 	if (cmd === 'diagnose') return cmdDiagnose(d, root, rest);
 	if (cmd === 'fix') return cmdFix(d, root);
-	process.stderr.write('usage: node user/kit-tools/ci-fix.mjs list | digest (--jobs <file> --logs <dir> | --run <id> --repo <owner/name>) | diagnose <n> --cause code|pin|env --fix "<6 or more words>" --files <a,b> [--grant <id>] | gate-yes <file> <line> | fix\n');
+	if (cmd === 'gates') {
+		const { flags } = parse(rest);
+		const res = checkCiFixGates({
+			root,
+			baseSha: flags.base || null,
+			receiptPath: flags.receipt || null,
+			consumeM8Nonce: rest.includes('--consume-nonce'),
+		});
+		if (rest.includes('--json')) process.stdout.write(`${JSON.stringify(res)}\n`);
+		else process.stdout.write(`ci-fix gates: ${res.ok ? 'pass' : 'FAIL'}\n`);
+		return res.ok ? 0 : 1;
+	}
+	process.stderr.write('usage: node user/kit-tools/ci-fix.mjs list | digest (--jobs <file> --logs <dir> | --run <id> --repo <owner/name>) | diagnose <n> --cause code|pin|env --fix "<6 or more words>" --files <a,b> [--grant <id>] | gate-yes <file> <line> | fix | gates [--base <sha>] [--receipt <path>] [--json]\n');
 	return 2;
 }
 

@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import {
 	checkCommonDir,
@@ -20,8 +21,6 @@ import {
 	signMemoryRow,
 	verifyMemoryRow,
 } from './contracts.mjs';
-import { assertSafeRegularFile, MemorySecurityError, renameWithRetry } from './memory-core.mjs';
-import { findSecretShape, hasCombinedSecret, scanTextField, stripInvisible } from './memory-curator.mjs';
 import { buildCodeMap, queryTests } from './code-map.mjs';
 import { isKey, slugKey } from './build-key.mjs';
 import safeSpawn from './safe-spawn.cjs';
@@ -44,6 +43,86 @@ export const CONTEXT_METER_LIMIT = 235000;
 export const RECOVERY_SHADOW_BASENAME = 'shadow-intake-169-recovery-rail.jsonl';
 export const RECOVERY_SHADOW_ROW_MAX = 400;
 export const ROLLBACK_LATCH_PATH = null;
+export const RAIL_DEFAULT_MODE = 'enforce';
+
+const requireLocal = createRequire(import.meta.url);
+let memoryCore = null;
+try { memoryCore = requireLocal('./memory-core.mjs'); } catch { memoryCore = null; }
+class FallbackMemorySecurityError extends Error {
+	constructor(message, code = 'MEMORY_SECURITY_FAULT') {
+		super(message);
+		this.name = 'MemorySecurityError';
+		this.code = code;
+		this.exitCode = 2;
+		this.hookFault = true;
+	}
+}
+const MemorySecurityError = (memoryCore && memoryCore.MemorySecurityError) || FallbackMemorySecurityError;
+function assertSafeRegularFile(filePath, { maxBytes = 262144, stopAt = null } = {}) {
+	if (memoryCore && typeof memoryCore.assertSafeRegularFile === 'function') {
+		return memoryCore.assertSafeRegularFile(filePath, { maxBytes, stopAt });
+	}
+	const abs = path.resolve(filePath);
+	if (hasSymlinkAncestor(abs, stopAt) || isLinkPath(abs)) {
+		throw new MemorySecurityError(`symlink or junction rejected: ${abs}`, 'SYMLINK_REJECTED');
+	}
+	const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+	if (!st) return null;
+	if (!st.isFile()) throw new MemorySecurityError(`not a regular file: ${abs}`, 'NOT_REGULAR_FILE');
+	if (st.nlink !== 1) throw new MemorySecurityError(`hardlink rejected (nlink=${st.nlink}): ${abs}`, 'HARDLINK_REJECTED');
+	if (st.size > maxBytes) throw new MemorySecurityError(`file exceeds ${maxBytes} bytes (${st.size}): ${abs}`, 'FILE_OVERSIZE');
+	return st;
+}
+function renameWithRetry(src, dst) {
+	if (memoryCore && typeof memoryCore.renameWithRetry === 'function') {
+		return memoryCore.renameWithRetry(src, dst);
+	}
+	for (let attempt = 0; attempt < 8; attempt += 1) {
+		try { fs.renameSync(src, dst); return; } catch (err) {
+			if (!err || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code) || attempt === 7) throw err;
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15 * (attempt + 1));
+		}
+	}
+}
+let ciFixGates = null;
+try { ciFixGates = requireLocal('./ci-fix-gates.mjs'); } catch { ciFixGates = null; }
+let memoryCurator = null;
+try { memoryCurator = requireLocal('./memory-curator.mjs'); } catch { memoryCurator = null; }
+const FALLBACK_INVISIBLE_RE = /[\p{Cf}\p{Mn}\p{Me}\u115F\u1160\u3164\uFFA0\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F\uFEFF]/gu;
+function stripInvisible(text) {
+	if (memoryCurator && typeof memoryCurator.stripInvisible === 'function') return memoryCurator.stripInvisible(text);
+	return String(text ?? '').replace(FALLBACK_INVISIBLE_RE, '').normalize('NFKC').replace(FALLBACK_INVISIBLE_RE, '');
+}
+function findSecretShape(text, fieldName = 'text') {
+	if (!memoryCurator || typeof memoryCurator.findSecretShape !== 'function') {
+		throw new MemorySecurityError('memory-curator.mjs unavailable for secret scan', 'CURATOR_UNAVAILABLE');
+	}
+	return memoryCurator.findSecretShape(text, fieldName);
+}
+function hasCombinedSecret(leaves) {
+	if (!memoryCurator || typeof memoryCurator.hasCombinedSecret !== 'function') {
+		throw new MemorySecurityError('memory-curator.mjs unavailable for combined secret scan', 'CURATOR_UNAVAILABLE');
+	}
+	return memoryCurator.hasCombinedSecret(leaves);
+}
+function scanTextField(value, fieldName = 'text') {
+	if (!memoryCurator || typeof memoryCurator.scanTextField !== 'function') {
+		throw new MemorySecurityError('memory-curator.mjs unavailable for text scan', 'CURATOR_UNAVAILABLE');
+	}
+	return memoryCurator.scanTextField(value, fieldName);
+}
+const CLOSEOUT_FILE_RE = /^docs\/builds\/[^/]+\.closeout\.json$/i;
+const M8_FAULT_CODES = new Set([
+	'MISSING_HMAC_KEY',
+	'DIFF_UNREADABLE',
+	'TREE_UNREADABLE',
+	'SYMLINK_REJECTED',
+	'HARDLINK_REJECTED',
+	'CORRUPT_RECEIPT',
+	'NON_ASCII_FILE',
+	'FILE_OVERSIZE',
+	'M8_GATE_UNAVAILABLE',
+]);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const KIT_ROOT = path.resolve(HERE, '..', '..');
@@ -1302,12 +1381,13 @@ export function emitRecoveryShadowRow(commonDir, record = {}, opts = {}) {
 // ============================================================================
 
 function readRailMode(repoRoot, baseSha) {
-	if (!baseSha) return 'shadow';
+	const hasKitInstall = fs.existsSync(path.join(repoRoot, '.kit', 'kit-version.json'));
+	if (!baseSha) return hasKitInstall ? RAIL_DEFAULT_MODE : 'shadow';
 	const listed = gitRead(repoRoot, ['ls-tree', '--name-only', baseSha, '--', 'kit.config.json']);
 	if (listed.status !== 0) {
 		throw new MemorySecurityError(`git ls-tree failed for ${baseSha}:kit.config.json`, 'RAIL_MODE_FAULT');
 	}
-	if (!listed.stdout.trim()) return 'shadow';
+	if (!listed.stdout.trim()) return hasKitInstall ? RAIL_DEFAULT_MODE : 'shadow';
 	const shown = gitRead(repoRoot, ['show', `${baseSha}:kit.config.json`]);
 	if (shown.status !== 0 || !shown.stdout) {
 		throw new MemorySecurityError(`git show failed for ${baseSha}:kit.config.json`, 'RAIL_MODE_FAULT');
@@ -1319,8 +1399,39 @@ function readRailMode(repoRoot, baseSha) {
 	if (!isObject(j)) {
 		throw new MemorySecurityError(`invalid kit.config.json at ${baseSha}`, 'RAIL_MODE_FAULT');
 	}
-	const m = j.recoveryRail && j.recoveryRail.mode;
-	return m === 'enforce' ? 'enforce' : 'shadow';
+	if (j.recoveryRail && j.recoveryRail.rollbackLatchPath !== undefined && j.recoveryRail.rollbackLatchPath !== null) {
+		throw new MemorySecurityError(`non-null recoveryRail.rollbackLatchPath rejected at ${baseSha}`, 'RAIL_ROLLBACK_LATCH_FORBIDDEN');
+	}
+	return RAIL_DEFAULT_MODE;
+}
+
+function evaluateM8CloseoutGate(root, baseSha, { changedFiles = null, m8Receipt = null, m8ReceiptPath = null, m8Key = null, consumeM8Nonce = false, nowMs = Date.now() } = {}) {
+	if (ciFixGates && typeof ciFixGates.checkM8CloseoutGate === 'function') {
+		return ciFixGates.checkM8CloseoutGate(root, {
+			baseSha,
+			changedFiles,
+			receipt: m8Receipt,
+			receiptPath: m8ReceiptPath,
+			key: m8Key,
+			consumeNonce: Boolean(consumeM8Nonce),
+			nowMs,
+			log: true,
+		});
+	}
+	let diffFiles = [];
+	if (Array.isArray(changedFiles)) {
+		diffFiles = changedFiles.map((f) => String(f || '').replace(/\\/g, '/').replace(/^\.\//, ''));
+	} else if (baseSha) {
+		const df = gitRead(root, ['diff', '--name-only', '--no-renames', `${baseSha}...HEAD`]);
+		if (df.status !== 0) {
+			return { ok: false, gate: 'M8', skipped: false, code: 'DIFF_UNREADABLE', errors: ['cannot read diff for M8 closeout gate'] };
+		}
+		diffFiles = df.stdout.split(/\r?\n/).map((s) => s.trim().replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean);
+	}
+	if (!diffFiles.some((f) => CLOSEOUT_FILE_RE.test(f))) {
+		return { ok: true, gate: 'M8', skipped: true, code: 'NO_CLOSEOUT_CHANGE', errors: [] };
+	}
+	return { ok: false, gate: 'M8', skipped: false, code: 'M8_GATE_UNAVAILABLE', errors: ['M8 closeout gate unavailable: ci-fix-gates.mjs is missing'] };
 }
 
 function detectOffRail(repoRoot, commonDir) {
@@ -1384,6 +1495,12 @@ export function checkPushRecoveryRail({
 	requireReceipt = false,
 	claudeHome = null,
 	key = null,
+	m8Receipt = null,
+	m8ReceiptPath = null,
+	m8Key = null,
+	consumeM8Nonce = false,
+	changedFiles = null,
+	nowMs = Date.now(),
 } = {}) {
 	try {
 		const root = path.resolve(repoRoot || process.cwd());
@@ -1403,11 +1520,38 @@ export function checkPushRecoveryRail({
 			: [];
 		const effectiveRemoteRef = remoteRef || (nonDeleteRefs.length === 1 ? nonDeleteRefs[0].remoteRef : null);
 
+		// #182 M8 Closeout Gate: fail closed whenever docs/builds/*.closeout.json is touched without a verified receipt.
+		const m8 = evaluateM8CloseoutGate(root, resolvedBase, {
+			changedFiles,
+			m8Receipt,
+			m8ReceiptPath,
+			m8Key,
+			consumeM8Nonce,
+			nowMs,
+		});
+		if (!m8.ok) {
+			const isFault = M8_FAULT_CODES.has(m8.code);
+			if (commonDir) {
+				emitRecoveryShadowRow(commonDir, { sha: headSha, mode, offRail: isOffRail, decision: 'block-m8-closeout', hookFault: isFault });
+			}
+			return {
+				ok: false,
+				exitCode: isFault ? 2 : 1,
+				hookFault: isFault,
+				offRail: isOffRail,
+				mode,
+				decision: 'block-m8-closeout',
+				m8,
+				errors: m8.errors || ['M8 closeout gate failed'],
+			};
+		}
+
 		const receiptCheck = readAndVerifyRecoveryReceipt(root, {
 			baseRef: baseRef || null,
 			remoteRef: effectiveRemoteRef,
 			claudeHome,
 			key,
+			nowMs,
 		});
 
 		// Security tamper on an existing receipt file ALWAYS fails closed (exit 2), even on-rail or in shadow mode.
@@ -1421,12 +1565,13 @@ export function checkPushRecoveryRail({
 				hookFault: true,
 				offRail: isOffRail,
 				mode,
+				m8,
 				errors: receiptCheck.errors,
 			};
 		}
 
 		if (!isOffRail) {
-			return { ok: true, exitCode: 0, hookFault: false, offRail: false, mode, decision: 'on-rail' };
+			return { ok: true, exitCode: 0, hookFault: false, offRail: false, mode, decision: 'on-rail', m8 };
 		}
 
 		// Verify every non-delete pushed ref matches the receipt's bound headSha and remoteRef.
@@ -1453,7 +1598,7 @@ export function checkPushRecoveryRail({
 					hookFault: false,
 				});
 			}
-			return { ok: true, exitCode: 0, hookFault: false, offRail: true, mode, decision: 'allow-receipt', receipt: receiptCheck.receipt };
+			return { ok: true, exitCode: 0, hookFault: false, offRail: true, mode, decision: 'allow-receipt', receipt: receiptCheck.receipt, m8 };
 		}
 
 		const allErrors = [...(receiptCheck.errors || []), ...refErrors];
@@ -1470,6 +1615,7 @@ export function checkPushRecoveryRail({
 				mode,
 				decision,
 				reasons: offRailReasons,
+				m8,
 				errors: allErrors,
 			};
 		}
@@ -1481,6 +1627,7 @@ export function checkPushRecoveryRail({
 			mode,
 			decision,
 			reasons: offRailReasons,
+			m8,
 			warnings: allErrors,
 		};
 	} catch (err) {
@@ -1551,6 +1698,8 @@ export function runCli(argv) {
 			pushedRefs,
 			enforce: argv.includes('--enforce'),
 			requireReceipt: argv.includes('--require-receipt'),
+			m8ReceiptPath: opt('--m8-receipt') || null,
+			consumeM8Nonce: argv.includes('--consume-m8-nonce'),
 		});
 		return out(res);
 	}

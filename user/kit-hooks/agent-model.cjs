@@ -101,8 +101,75 @@ function trustedBaseSha(cwd) {
 	return null;
 }
 
+// #181 Memory Canary + #176 C2 Owner Intent fail-closed verifier for agent-model spawns (U8 carry-over).
+// Always derives repoRoot+commonDir+HEAD from git, binds explicit non-wildcard requiredScope, passes killOpts,
+// and refuses caller-supplied keyPath or now overrides.
+function verifySpawnMemoryGuards(cwd, opts = {}) {
+	if (!opts || typeof opts !== 'object') {
+		return { ok: false, allowed: false, hookFault: true, code: 'INVALID_OPTIONS', reason: 'invalid memory guard options' };
+	}
+	if ((Object.prototype.hasOwnProperty.call(opts, 'keyPath') && opts.keyPath !== undefined)
+		|| (Object.prototype.hasOwnProperty.call(opts, 'now') && opts.now !== undefined)) {
+		return { ok: false, allowed: false, hookFault: true, code: 'FORBIDDEN_CALLER_OVERRIDE', reason: 'caller-supplied keyPath or now is forbidden' };
+	}
+	const canonRole = String(opts.role || '').split(':').pop().trim().toLowerCase().replace(/[^a-z0-9._-]/g, '') || 'general';
+	const boundScope = opts.requiredScope !== undefined && opts.requiredScope !== null
+		? String(opts.requiredScope)
+		: `agent-model:spawn:${canonRole}`;
+	if (!boundScope.trim() || boundScope !== boundScope.trim() || boundScope.includes('*')) {
+		return { ok: false, allowed: false, hookFault: false, code: 'WILDCARD_SCOPE_REJECTED', reason: 'explicit non-wildcard requiredScope is required' };
+	}
+	const repoRoot = gitLine(cwd, ['--show-toplevel']);
+	const common = commonDir(cwd);
+	if (!repoRoot || !common) {
+		if (opts.requireCanary || opts.requireIntent) {
+			return { ok: false, allowed: false, hookFault: true, code: 'MISSING_GIT_CONTEXT', reason: 'cannot derive repoRoot and commonDir from git' };
+		}
+		return { ok: true, allowed: true, skipped: true, hookFault: false, code: null, reason: null };
+	}
+	const canaryPath = opts.canaryReceiptPath ? path.resolve(opts.canaryReceiptPath) : path.join(common, 'kit-memory', 'canary-receipt.json');
+	const intentPath = opts.intentPath ? path.resolve(opts.intentPath) : path.join(common, 'kit-memory', 'owner-intent.json');
+	const hasCanary = Boolean(fs.lstatSync(canaryPath, { throwIfNoEntry: false }));
+	const hasIntent = Boolean(fs.lstatSync(intentPath, { throwIfNoEntry: false }));
+	const needCanary = Boolean(hasCanary || opts.requireCanary === true);
+	const needIntent = Boolean(hasIntent || opts.requireIntent === true);
+	if (!needCanary && !needIntent) {
+		return { ok: true, allowed: true, skipped: true, hookFault: false, code: null, reason: null };
+	}
+	const claudeHome = opts.claudeHome || process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+	const expectedHeadSha = gitLine(repoRoot, ['--verify', 'HEAD']) || '';
+	let memoryLifecycle;
+	let memoryKill;
+	try {
+		memoryLifecycle = require('../kit-tools/memory-lifecycle.mjs');
+		memoryKill = require('../kit-tools/memory-kill.mjs');
+	} catch (err) {
+		return { ok: false, allowed: false, hookFault: true, code: 'MEMORY_GUARD_UNAVAILABLE', reason: String((err && err.message) || err) };
+	}
+	try {
+		memoryKill.isMemoryKilled({ repoRoot, claudeHome });
+	} catch (err) {
+		return { ok: false, allowed: false, hookFault: true, code: (err && err.code) || 'KILL_STATE_FAULT', reason: String((err && err.message) || err) };
+	}
+	const killOpts = { repoRoot, claudeHome };
+	const res = memoryLifecycle.verifyLifecycleGuards({
+		repoRoot,
+		commonDir: common,
+		claudeHome,
+		expectedHeadSha,
+		requiredScope: boundScope,
+		requireCanary: needCanary,
+		requireIntent: needIntent,
+		canaryReceiptPath: needCanary ? canaryPath : undefined,
+		intentPath: needIntent ? intentPath : undefined,
+		killOpts,
+	});
+	const faultCodes = new Set(['MISSING_KEY', 'MISSING_KEY_PATH', 'INVALID_KEY_PATH', 'WORKING_TREE_KEY_REJECTED', 'SYMLINK_REJECTED', 'HARDLINK_REJECTED', 'KEY_READ_FAULT']);
+	return { ...res, hookFault: Boolean(!res.ok && faultCodes.has(res.code)) };
+}
+
 // Ring 2 PreToolUse memory delivery (stage=preTool, <=600B, +0B cold / 0B miss, kill-switch respected).
-function deliverPreToolMemory({ cwd, baseSha = null, files = [], stage = 'preTool', claudeHome = null, seenIds = null, sessionBytesUsed = 0 } = {}) {
+function deliverPreToolMemory({ cwd, baseSha = null, files = [], stage = 'preTool', claudeHome = null, seenIds = null, sessionBytesUsed = 0, role = 'general' } = {}) {
 	if (!cwd || !Array.isArray(files) || files.length === 0) return { text: '', bytes: 0, delivered: [] };
 	let memoryCore = null;
 	let memoryKill = null;
@@ -116,6 +183,13 @@ function deliverPreToolMemory({ cwd, baseSha = null, files = [], stage = 'preToo
 	const common = commonDir(cwd);
 	const resolvedBase = /^[0-9a-f]{40}$/i.test(String(baseSha || '')) ? String(baseSha) : trustedBaseSha(cwd);
 	if (!resolvedBase || !/^[0-9a-f]{40}$/i.test(resolvedBase)) return { text: '', bytes: 0, delivered: [] };
+	const memGuard = verifySpawnMemoryGuards(cwd, { role, claudeHome });
+	if (!memGuard.ok) {
+		const err = new Error(`memory guard refused: ${memGuard.code || memGuard.reason}`);
+		err.exitCode = 2;
+		err.hookFault = true;
+		throw err;
+	}
 	if (memoryKill.isMemoryKilled({ repoRoot: root, claudeHome })) return { text: '', bytes: 0, delivered: [] };
 	const shelf = memoryCore.loadShelf({ repoRoot: root, commonDir: common, baseSha: resolvedBase });
 	const ranked = memoryCore.rankCards(shelf.cards, { files });
@@ -1344,6 +1418,23 @@ function tierWhy(type, prompt, call, model, want) {
 	return `${asciiCap(used, 48)} is a tier-4 model, for plan verification and the owner's advice only: a ${asciiCap(String(type).split(':').pop() || 'general', 24)} spawn runs on a lower tier`;
 }
 
+// Banned non-existent Claude 5.6 ids and Opus/Carbon bans in recall* roles.
+const BANNED_CLAUDE_56_RE = /^claude-[a-z0-9-]+-5-6$/i;
+const RECALL_ROLE_RE = /^recall/i;
+function bannedModelWhy(type, prompt, canonIds) {
+	const bareRole = String(type || '').split(':').pop().trim().toLowerCase();
+	const isRecall = RECALL_ROLE_RE.test(bareRole) || (GENERAL_TYPES.has(bareRole) && RECALL_ROLE_RE.test(roleOf(prompt)));
+	for (const id of canonIds) {
+		if (BANNED_CLAUDE_56_RE.test(id)) {
+			return `banned model: ${asciiCap(id, 48)} is not a valid Claude model`;
+		}
+		if (isRecall && (/^claude-opus(?:-|$)/i.test(id) || id === 'gemini-4-carbon' || id === 'gemini-pro-orchestrator')) {
+			return `banned model for recall*: ${asciiCap(id, 48)} is disallowed in recall*`;
+		}
+	}
+	return null;
+}
+
 // The model verdict of one call: the log reasons (whys) and the refusal text, a deny only under the agent-model hold's enforce
 // mode (the caller decides). It reads every model and effort slot, so a decoy slot never hides the real one. Conflicting model
 // slots, conflicting effort slots and a blank model fail closed; a tier-4 id, a model below the role file's floor and a model
@@ -1353,7 +1444,10 @@ function modelVerdict(tool, call, type, prompt, want) {
 	const eff = effortOf(tool, call);
 	const whys = [];
 	let text = null;
+	let hardDeny = null;
 	const flag = (why, say) => { whys.push(asciiCap(why, 200)); text = text || say || why; };
+	const banned = bannedModelWhy(type, prompt, slots.canon);
+	if (banned) { flag(banned, banned); hardDeny = banned; }
 	if (slots.canon.length >= 2) flag(`conflicting model fields: ${slots.canon.join(' vs ')}`, `conflicting model fields: ${slots.canon.slice(0, 2).join(' vs ')}`);
 	if (slots.blank && slots.canon.length === 0) flag('blank model field', 'blank model field: name a model or leave it out');
 	if (slots.malformed) flag('malformed model field', 'malformed model field: a model is one string');
@@ -1393,7 +1487,7 @@ function modelVerdict(tool, call, type, prompt, want) {
 			if (known.rank(id) === 0) { flag(`unranked model ${id}`, `unranked model: ${asciiCap(id, 60)} is no model the table ranks`); break; }
 		}
 	}
-	return { whys, text };
+	return { whys, text, hardDeny };
 }
 
 // K549: a create_threads call names each thread's model in threads[i].target.model and its effort in target.options, so each thread
@@ -1437,6 +1531,7 @@ function threadsVerdict(tool, call, cwd = process.cwd()) {
 		const prompt = own == null ? f.prompt : String(own);
 		const verdict = modelVerdict(tool, merged, f.type, prompt, roleModel(f.type));
 		for (const why of verdict.whys) whys.push(asciiCap(`thread ${n}: ${why}`, 200));
+		if (verdict.hardDeny) hardDeny = hardDeny || `thread ${n}: ${verdict.hardDeny}`;
 		if (verdict.text) text = text || `thread ${n}: ${verdict.text}`;
 		const tModels = modelSlots(merged).canon;
 		const tFiles = Array.isArray(merged.files) ? merged.files.filter((x) => typeof x === 'string') : [];
@@ -1835,6 +1930,20 @@ function check(input) {
 			return sweepMessage(cwd, input) || warmMessage(cwd, input);
 		}
 		const prompt = fields.prompt;
+		// #181 Memory Canary + #176 C2 Owner Intent fail-closed Tier-0 guard on spawns when canary/intent files exist or are required.
+		if (spawnTool) {
+			const bareTypeForMem = String(type || '').split(':').pop().trim().toLowerCase();
+			const memRole = GENERAL_TYPES.has(bareTypeForMem) ? (roleOf(prompt) || 'general') : (bareTypeForMem || 'general');
+			const memGuard = verifySpawnMemoryGuards(cwd, {
+				role: memRole,
+				requireCanary: Boolean(call.requireMemoryGuards === true),
+				requireIntent: Boolean(call.requireMemoryGuards === true),
+			});
+			if (!memGuard.ok) {
+				if (memGuard.hookFault) return hookError(cwd, null, new Error(`memory guard fault: ${memGuard.code || memGuard.reason}`));
+				return deny(asciiCap(`memory guard refused: ${memGuard.code || memGuard.reason || 'denied'}`));
+			}
+		}
 		// K399 (U20) runs before the other gates, so a refused review or check starts no later gate's log row.
 		if (spawnTool) {
 			gate = 'sweep-lock';
@@ -1872,6 +1981,7 @@ function check(input) {
 		gate = 'agent-model';
 		const verdict = modelVerdict(tool, call, type, prompt, want);
 		whys.push(...verdict.whys);
+		if (verdict.hardDeny) refuse = refuse || modelDeny(verdict.hardDeny);
 		if (verdict.text && hold.mode === 'enforce') refuse = refuse || modelDeny(verdict.text);
 		// EVT-0418 P1: evaluate vendor-neutral seatLicence on non-Claude spawns under agent-model hold (log mode during v2.3.0 soak).
 		let c4HookFault = false;
@@ -2581,4 +2691,4 @@ function emitEffortPolicyShadow(record = {}, opts = {}) {
 	}
 }
 
-module.exports = { check, lifted, GUARD_PATHS, idsOf, stageIsolatedUnitLock, normalizeTier4Id, isTier4, fallbackTable, evaluateSeatLicence, tripRecallLicenceLatch, emitC4PortabilityShadow, emitEffortPolicyShadow, SHADOW_CONFIG, isTier2OffloadExemptRole, TIER2_OFFLOAD_EXEMPT_ROLES, RANK1_STEPUP_OFFLOAD, deliverPreToolMemory, buildHookSeatTuple };
+module.exports = { check, lifted, GUARD_PATHS, idsOf, stageIsolatedUnitLock, normalizeTier4Id, isTier4, fallbackTable, evaluateSeatLicence, tripRecallLicenceLatch, emitC4PortabilityShadow, emitEffortPolicyShadow, SHADOW_CONFIG, isTier2OffloadExemptRole, TIER2_OFFLOAD_EXEMPT_ROLES, RANK1_STEPUP_OFFLOAD, deliverPreToolMemory, buildHookSeatTuple, verifySpawnMemoryGuards };
