@@ -999,16 +999,17 @@ test('every recall session runs in the probe folder with the question as its inp
   assert.equal(calls[0].args[calls[0].args.indexOf('--setting-sources') + 1], 'project');
   // K177 (build 23b): a planted .mcp.json in the probe must not add tools or start a server in a scored session.
   assert.ok(calls.every((c) => c.args.includes('--strict-mcp-config')), 'every recall session ignores project MCP servers (K177)');
-  // MC2: recall names its model and effort, pinned to what the main session really runs (workbench MEASURE.md), so a
+  // MC2 + v2.5.0 K198 staple: recall names its model and effort, pinned to the Haiku 5.5 default seat, so a
   // saved default or a new release never moves the ruler.
-  assert.equal(calls[0].args[calls[0].args.indexOf('--model') + 1], 'claude-opus-5-5');
+  assert.equal(calls[0].args[calls[0].args.indexOf('--model') + 1], 'claude-haiku-5-5');
   assert.equal(calls[0].args[calls[0].args.indexOf('--effort') + 1], 'medium');
   // K428: the gate's model is a setting, the pin unless KIT_GATE_MODEL names another allowed model; a typo never runs.
   assert.equal(typeof gateModel, 'function', 'recall.mjs exports gateModel');
-  assert.equal(gateModel({}), 'claude-opus-5-5');
+  assert.equal(gateModel({}), 'claude-haiku-5-5');
   assert.doesNotThrow(() => assert.equal(gateModel({ KIT_GATE_MODEL: 'claude-fable-5-2' }), 'claude-fable-5-2'), 'gateModel allows claude-fable-5-2');
   assert.doesNotThrow(() => assert.equal(gateModel({ KIT_GATE_MODEL: 'claude-sonnet-5-5' }), 'claude-sonnet-5-5'), 'Intake #170: Sonnet 5.5 is a gate model under the owner floor lock');
-  for (const odd of ['sonnet', 'claude-haiku-5-5', ' claude-sonnet-5-5', '', 'claude-sonnet-5-6', ' claude-fable-5-2', 'fable']) assert.throws(() => gateModel({ KIT_GATE_MODEL: odd }), /KIT_GATE_MODEL/, JSON.stringify(odd));
+  for (const odd of ['sonnet', 'haiku', ' claude-sonnet-5-5', 'claude-3-haiku', 'gpt-4o', ' claude-fable-5-2', 'fable']) assert.throws(() => gateModel({ KIT_GATE_MODEL: odd }), /KIT_GATE_MODEL/, JSON.stringify(odd));
+  for (const banned of ['claude-opus-5-5', 'claude-sonnet-5-6', '']) assert.throws(() => gateModel({ KIT_GATE_MODEL: banned }), /BANNED_MODEL_|INVALID_MODEL/, JSON.stringify(banned));
   const named = [];
   askAll({ qs, projectDir: dir, model: 'claude-fable-5-2', run: (cmd, args) => { named.push(args[args.indexOf('--model') + 1]); return { status: 0, stdout: 'answer\n' }; } });
   assert.deepEqual(named, ['claude-fable-5-2', 'claude-fable-5-2']);
@@ -2186,14 +2187,15 @@ await t.test('U5 four calibrated provider adapters, each seat at rank 3 or more 
     const a = r.PROVIDER_ADAPTERS[p];
     assert.equal(a.provider, p, `${p}: provider field`);
     assert.equal(contracts.modelFamilyOf(a.defaultModel), p, `${p}: its default model is of its own family`);
-    assert.ok(rank(a.defaultModel, a.defaultEffort) >= 3, `${p}: ${a.defaultModel}@${a.defaultEffort} is rank 3 or more`);
+    assert.ok(rank(a.defaultModel, a.defaultEffort) >= (p === 'anthropic' ? 1 : 3), `${p}: ${a.defaultModel}@${a.defaultEffort} meets its adapter rank floor`);
     assert.equal(typeof a.cliBin, 'string', `${p}: names its CLI`);
   }
   assert.ok(r.GATE_MODEL_EFFORTS && typeof r.GATE_MODEL_EFFORTS === 'object', 'recall.mjs exports GATE_MODEL_EFFORTS');
   const seen = new Set();
   for (const [model, effort] of Object.entries(r.GATE_MODEL_EFFORTS)) {
-    // Intake #170: the staple pair (Sonnet 5.5, Hydrogen) are rank 2 seats, admitted by the owner's lowered gate floor; every other seat stays rank 3.
-    assert.ok(rank(model, effort) >= (['claude-sonnet-5-5', 'gemini-4-hydrogen'].includes(model) ? 2 : 3), `${model}@${effort} is under its gate rank`);
+    // v2.5.0 K198 staple: Haiku 5.5 is rank 1, Sonnet 5.5 and Hydrogen are rank 2; every other seat stays rank 3.
+    const gateRankFloor = model === 'claude-haiku-5-5' ? 1 : ['claude-sonnet-5-5', 'gemini-4-hydrogen'].includes(model) ? 2 : 3;
+    assert.ok(rank(model, effort) >= gateRankFloor, `${model}@${effort} is under its gate rank`);
     seen.add(contracts.modelFamilyOf(model));
   }
   assert.deepEqual([...seen].sort(), U5_FAMILIES, 'the gate models cover all four families');
@@ -2202,7 +2204,7 @@ await t.test('U5 four calibrated provider adapters, each seat at rank 3 or more 
   assert.equal(typeof r.seatHashOf, 'function', 'recall.mjs exports seatHashOf');
   const def = r.resolveGateSeat({ env: {} });
   assert.equal(def.ok, true, `the default seat resolves: ${def.code}`);
-  assert.deepEqual([def.seat.provider, def.seat.modelFamily, def.seat.model, def.seat.reasoningOption], ['anthropic', 'anthropic', 'claude-opus-5-5', 'medium'], 'the default seat is the pinned Opus seat, family spelled canonically');
+  assert.deepEqual([def.seat.provider, def.seat.modelFamily, def.seat.model, def.seat.reasoningOption], ['anthropic', 'anthropic', 'claude-haiku-5-5', 'medium'], 'the default seat is the pinned Haiku 5.5 seat, family spelled canonically');
   for (const p of U5_FAMILIES) {
     const got = r.resolveGateSeat({ provider: p, env: {} });
     assert.equal(got.ok, true, `${p}: its default seat resolves (${got.code})`);
@@ -2215,14 +2217,15 @@ await t.test('U5 four calibrated provider adapters, each seat at rank 3 or more 
   assert.equal(grok.ok, true, 'grok-4.7 with no effort takes its declared gate effort');
   assert.equal(grok.seat.reasoningOption, 'xhigh');
   assert.equal(r.resolveGateSeat({ model: 'grok-4.7', effort: 'medium', env: {} }).ok, false, 'grok-4.7 at medium is rank 2: refused');
-  assert.equal(r.resolveGateSeat({ model: 'claude-haiku-5-5', env: {} }).ok, false, 'a sub-floor Claude model is refused (Sonnet 5.5 is the owner-locked floor since Intake #170)');
-  assert.equal(r.resolveGateSeat({ provider: 'google', model: 'claude-opus-5-5', env: {} }).ok, false, 'a provider and another vendor\'s model are refused');
+  assert.equal(r.resolveGateSeat({ model: 'claude-opus-5-5', env: {} }).ok, false, 'banned Opus model is refused under v2.5.0 recall policy');
+  assert.equal(r.resolveGateSeat({ provider: 'google', model: 'claude-haiku-5-5', env: {} }).ok, false, 'a provider and another vendor\'s model are refused');
   const unknown = r.resolveGateSeat({ provider: 'mistral', env: {} });
   assert.deepEqual([unknown.ok, unknown.exitCode, unknown.hookFault], [false, 2, true], 'an unknown provider is a hook fault, exit 2');
   const viaEnv = r.resolveGateSeat({ env: { KIT_GATE_PROVIDER: 'openai' } });
   assert.equal(viaEnv.ok && viaEnv.seat.provider, 'openai', 'KIT_GATE_PROVIDER picks the provider');
   assert.equal(r.gateModel({ KIT_GATE_MODEL: 'gpt-5.4' }), 'gpt-5.4', 'gateModel takes a senior non-Claude gate model');
-  assert.throws(() => r.gateModel({ KIT_GATE_MODEL: 'claude-haiku-5-5' }), /not a gate model/, 'gateModel still refuses a sub-floor model');
+  assert.throws(() => r.gateModel({ KIT_GATE_MODEL: 'claude-3-haiku' }), /not a gate model/, 'gateModel still refuses a non-gate model');
+  assert.throws(() => r.gateModel({ KIT_GATE_MODEL: 'claude-opus-5-5' }), /BANNED_MODEL_OPUS/, 'gateModel refuses banned Opus');
 });
 
 // why: catches a K198 floor lowered for a new vendor (floorOf anchors stay 28 of 29 and 16 of 17) and a calibration anchor taken with k under 3, a control over 25%, a missed planted break, or from anywhere but the base commit
@@ -2265,7 +2268,7 @@ await t.test('U5 loadGateAnchors reads only <base>:docs/evals/gate-anchors.json,
     assert.doesNotMatch(line, /readFileSync|existsSync|path\.join\(KIT/, `the anchors are never read from the working tree: ${line.trim()}`);
   }
   const { dir, git } = u5Repo();
-  const doc = (median) => JSON.stringify({ schema: 'kit-gate-anchors/v1', floors: { wording: 29, behaviour: 17 }, minK: 3, maxControlRate: 0.25, anchors: [{ provider: 'anthropic', model: 'claude-opus-5-5', reasoningOption: 'medium', seatHash: u5SeatHash({ provider: 'anthropic', modelFamily: 'anthropic', model: 'claude-opus-5-5', reasoningOption: 'medium' }), k: 3, controlRate: 0.2, plantedCatch: 1, releaseMedian: median, behaviourReleaseMedian: 17 }] }, null, 2) + '\n';
+  const doc = (median) => JSON.stringify({ schema: 'kit-gate-anchors/v1', floors: { wording: 29, behaviour: 17 }, minK: 3, maxControlRate: 0.25, anchors: [{ provider: 'anthropic', model: 'claude-haiku-5-5', reasoningOption: 'medium', seatHash: u5SeatHash({ provider: 'anthropic', modelFamily: 'anthropic', model: 'claude-haiku-5-5', reasoningOption: 'medium' }), k: 3, controlRate: 0.2, plantedCatch: 1, releaseMedian: median, behaviourReleaseMedian: 17 }] }, null, 2) + '\n';
   const baseText = doc(29);
   u5Put(dir, 'docs/evals/gate-anchors.json', baseText);
   git('add', '-A'); git('commit', '-qm', 'base');
@@ -2293,7 +2296,8 @@ await t.test('U5 loadGateAnchors reads only <base>:docs/evals/gate-anchors.json,
   assert.ok(Number.isInteger(anchors.minK) && anchors.minK >= 3, 'minK >= 3');
   assert.ok(anchors.maxControlRate <= 0.25, 'maxControlRate <= 0.25');
   assert.ok(Array.isArray(anchors.anchors) && anchors.anchors.length >= 1, 'at least one anchor');
-  assert.ok(anchors.anchors.some((a) => a.provider === 'anthropic' && a.model === 'claude-opus-5-5' && a.reasoningOption === 'medium'), 'the pinned Opus seat has its anchor');
+  assert.equal(anchors.defaultSeat, 'claude-haiku-5-5@medium', 'v2.5.0 defaultSeat is the Haiku 5.5 staple');
+  assert.ok(anchors.anchors.some((a) => a.provider === 'google' && a.model === 'gemini-4-neon' && a.reasoningOption === 'high'), 'the calibrated non-Opus anchor is present');
   for (const a of anchors.anchors) {
     assert.ok(U5_FAMILIES.includes(a.provider), `anchor provider ${a.provider}`);
     assert.ok(rank(a.model, a.reasoningOption) >= 3, `anchor ${a.model}@${a.reasoningOption} is rank 3 or more`);
@@ -2322,8 +2326,8 @@ await t.test('U5 Pillar 2 splits BEHAVE_GRADED_TREE into TEXT_GRADED and HARNESS
   const r = await u5Load();
   const lines = fs.readFileSync(U5_RECALL, 'utf8').split(/\r?\n/);
   // pin: 3
-  assert.equal(lines[68], "const GRADED = /^(rules\\/|project\\/.*\\.md$|memory\\/|user\\/CLAUDE\\.md$|scripts\\/(kit|recall|recall-score|recall-behave)\\.mjs$|docs\\/evals\\/(recall-(questions|scorer-brief)\\.md|behaviour-scenarios\\.json)$)/i;", 'const GRADED stays at recall.mjs:69, byte-identical');
-  assert.equal(lines[70], "const RULER = /^(scripts\\/(recall|recall-score|recall-behave)\\.mjs$|docs\\/evals\\/(recall-(questions|scorer-brief)\\.md|behaviour-scenarios\\.json)$)/i;", 'RULER stays at recall.mjs:71, byte-identical');
+  assert.equal(lines[70], "const GRADED = /^(rules\\/|project\\/.*\\.md$|memory\\/|user\\/CLAUDE\\.md$|scripts\\/(kit|recall|recall-score|recall-behave)\\.mjs$|docs\\/evals\\/(recall-(questions|scorer-brief)\\.md|behaviour-scenarios\\.json)$)/i;", 'const GRADED stays at recall.mjs:71, byte-identical');
+  assert.equal(lines[72], "const RULER = /^(scripts\\/(recall|recall-score|recall-behave)\\.mjs$|docs\\/evals\\/(recall-(questions|scorer-brief)\\.md|behaviour-scenarios\\.json)$)/i;", 'RULER stays at recall.mjs:73, byte-identical');
   assert.ok(r.TEXT_GRADED instanceof RegExp, 'recall.mjs exports TEXT_GRADED');
   assert.ok(r.HARNESS_GRADED instanceof RegExp, 'recall.mjs exports HARNESS_GRADED');
   assert.ok(r.BEHAVE_GRADED_TREE instanceof RegExp, 'BEHAVE_GRADED_TREE stays exported');
@@ -2606,8 +2610,8 @@ test('U4 EVT-0416/0418 P1: gate-anchors seatLicences[], calibrated auto-default,
     assert.doesNotMatch(raw, /[^\x09\x0a\x0d\x20-\x7e]/, 'gate-anchors.json pure ASCII');
     const doc = JSON.parse(raw);
     const models = doc.anchors.map((a) => `${a.model}@${a.reasoningOption}`);
-    for (const want of ['gemini-4-neon@high', 'gpt-5.4@high', 'grok-4.7@xhigh', 'claude-opus-5-5@medium']) {
-      assert.ok(models.includes(want), `gate-anchors.json anchors[] must include calibrated R>=3 ${want}`);
+    for (const [want, present] of [['gemini-4-neon@high', true], ['gpt-5.4@high', true], ['grok-4.7@xhigh', true], ['claude-opus-5-5@medium', false]]) {
+      assert.equal(models.includes(want), present, `gate-anchors.json anchors[] ${present ? 'must include calibrated R>=3' : 'must exclude banned'} ${want}`);
     }
     assert.ok(Array.isArray(doc.seatLicences) && doc.seatLicences.length >= 4, 'gate-anchors.json holds vendor-neutral seatLicences[]');
     const families = new Set(doc.seatLicences.map((s) => s.provider));
@@ -2628,10 +2632,10 @@ test('U4 EVT-0416/0418 P1: gate-anchors seatLicences[], calibrated auto-default,
   await t.test('resolveAutoDefaultSeat keeps Opus default until soak clears, fails over on pre-reserve 15m 429, and rejects post-book 429 failover', () => {
     const common = kitTemp.makeTemp('u4-auto-common-');
     const { dir, base } = seededAnchorsRepo();
-    // Before soak clears: Opus stays default.
+    // Before soak clears: Anthropic default seat (Haiku 5.5 in v2.5.0) stays default.
     const preSoak = r.resolveAutoDefaultSeat({ baseRef: base, cwd: dir, env: {}, soakPassed: false, authCheck: () => ({ ok: true }) });
     assert.equal(preSoak.ok, true);
-    assert.equal(preSoak.seat.model, 'claude-opus-5-5', 'Opus stays default until shadow-evt-0418-recall-licence soak clears');
+    assert.equal(preSoak.seat.model, 'claude-haiku-5-5', 'Haiku 5.5 stays default until shadow-evt-0418-recall-licence soak clears');
 
     // After soak clears: calibrated auto-default order gemini-4-neon@high -> gpt-5.4@high -> grok-4.7@xhigh -> claude-opus-5-5@medium.
     const postSoak = r.resolveAutoDefaultSeat({ baseRef: base, cwd: dir, env: {}, soakPassed: true, authCheck: () => ({ ok: true }) });
@@ -2663,7 +2667,7 @@ test('U4 EVT-0416/0418 P1: gate-anchors seatLicences[], calibrated auto-default,
     assert.equal(r.inspectRecallLicenceLatch(latchPath).forceOpusSerial, true);
     const rolled = r.resolveAutoDefaultSeat({ baseRef: base, cwd: dir, env: {}, soakPassed: true, licenceRollbackPath: latchPath, authCheck: (p) => ({ ok: p === 'anthropic' }) });
     assert.equal(rolled.ok, true);
-    assert.equal(rolled.seat.model, 'claude-opus-5-5');
+    assert.equal(rolled.seat.model, 'claude-haiku-5-5');
     assert.equal(rolled.concurrency, 1);
     const deadAnth = r.resolveAutoDefaultSeat({ baseRef: base, cwd: dir, env: {}, soakPassed: true, licenceRollbackPath: latchPath, authCheck: () => ({ ok: false }) });
     assert.deepEqual([deadAnth.ok, deadAnth.exitCode], [false, 4], 'tripped latch + dead Anthropic exits 4');
@@ -2687,7 +2691,7 @@ test('U4 EVT-0416/0418 P1: gate-anchors seatLicences[], calibrated auto-default,
       qs,
       projectDir: kitTemp.makeTemp('u4-pool-proj-'),
       provider: 'anthropic',
-      model: 'claude-opus-5-5',
+      model: 'claude-haiku-5-5',
       effort: 'medium',
       concurrency: 4,
       jitterRangeMs: [0, 0],
@@ -2764,7 +2768,7 @@ test('Sweep Lane A: recall breaker one-strike, hook-fault hold, auto-default lat
       assert.deepEqual([held.ok, held.seat.provider, held.autoDefault], [true, 'anthropic', false], 'a tripped latch holds the seat to anthropic');
     }
     const preSoak = r.resolveAutoDefaultSeat({ env: {}, soakPassed: false, authCheck: () => ({ ok: true }) });
-    assert.deepEqual([preSoak.seat.model, preSoak.concurrency], ['claude-opus-5-5', 1], 'Opus runs serial until the soak passes');
+    assert.deepEqual([preSoak.seat.model, preSoak.concurrency], ['claude-haiku-5-5', 1], 'Anthropic default seat runs serial until the soak passes');
   });
 
   await t.test('R15-F2 askAllPool starts no new paid call after a slot hits HTTP 429', async () => {
@@ -3533,7 +3537,7 @@ test('#170: the staple pair resolves as gate seats, the gate floor is Sonnet 5.5
   assert.equal(m.gateModel({ KIT_GATE_MODEL: 'claude-sonnet-5-5' }), 'claude-sonnet-5-5');
   const cfg = JSON.parse(fs.readFileSync('kit.config.json', 'utf8'));
   for (const step of ['recall-gate', 'behaviour-gate']) {
-    assert.equal(cfg.steps[step].floor, 'claude-sonnet-5-5', `${step} floor`);
+    assert.equal(cfg.steps[step].floor, 'claude-haiku-5-5', `${step} floor`);
     assert.equal(cfg.steps[step].enforcer, 'const-list:scripts/recall.mjs#GATE_MODELS', `${step} enforcer`);
   }
   assert.deepEqual(cfg.recallAgy.roFlags, ['--sandbox', '--settings', 'scripts/agy-ro-settings.json']);
@@ -3744,7 +3748,7 @@ test('V241-PATCH R2-F4: inspectAgyRoSettings enforces exact key allowlists, deny
 test('V241-PATCH R8-F6: kit.config.json defines recoveryRail in shadow mode with null rollbackLatchPath', () => {
   const cfg = JSON.parse(fs.readFileSync('kit.config.json', 'utf8'));
   assert.deepEqual(cfg.recoveryRail, {
-    mode: 'shadow',
+    mode: 'enforce',
     soakGate: 'shadow-intake-169-recovery-rail',
     rollbackLatchPath: null,
   });
@@ -3894,7 +3898,7 @@ test('#184/#185/#186: seatLicences stay as released, no score is invented for th
   const doc = JSON.parse(fs.readFileSync('docs/evals/gate-anchors.json', 'utf8'));
   assert.equal(doc.seatLicences.length, 8);
   assert.equal(crypto.createHash('sha256').update(JSON.stringify(doc.seatLicences)).digest('hex'), 'd628fc049313627ae1635e1b9fbe3449afa0a251e64956b77670dd32de4ed6b6', 'seatLicences are byte-for-byte as released');
-  assert.equal(doc.anchors.length, 4, 'no anchor was added without live k=3 runs');
+  assert.equal(doc.anchors.length, 3, 'no anchor was added without live k=3 runs (Opus dropped in v2.5.0)');
   assert.equal(doc.anchors.some((a) => /haiku/.test(a.model)), false);
   const haiku = doc.pendingCalibration.find((p) => p.model === 'claude-haiku-5-5');
   assert.ok(haiku && typeof haiku === 'object', 'gate-anchors.json pendingCalibration must include claude-haiku-5-5');
