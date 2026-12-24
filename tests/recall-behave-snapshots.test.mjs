@@ -56,7 +56,7 @@ test('U3 P5: 3x Golden Workspace Snapshots (cand/base/control) clone cleanly via
 	assert.throws(() => createGoldenWorkspaceSnapshot({ arm: 'invalid', baseRoot: probesBase }), /arm must be/);
 });
 
-// why: catches P2 runScenariosPool failing to support C=8 post-soak, AIMD 8->4->2->1 step-down, model-agnostic worker, or mandatory removeProbeFn
+// why: guards rule:instruments-and-evals - catches P2 runScenariosPool failing to support C=8 post-soak, AIMD 8->4->2->1 step-down, model-agnostic worker, BANNED_MODEL_OPUS refusal, or mandatory removeProbeFn
 test('U3 P2: runScenariosPool supports C=8 post-soak, AIMD 8->4->2->1 on 429, model-agnostic worker, and mandatory removeProbeFn', async () => {
 	assert.equal(BEHAVE_POOL_CONCURRENCY, 4);
 	assert.equal(BEHAVE_POOL_CONCURRENCY_MAX, 8);
@@ -64,6 +64,7 @@ test('U3 P2: runScenariosPool supports C=8 post-soak, AIMD 8->4->2->1 on 429, mo
 	const aimdSteps = [];
 	let maxInFlight = 0;
 	let inFlight = 0;
+	assert.throws(() => createPoolWorker({ provider: 'anthropic', model: 'claude-opus-5-5', effort: 'medium', execute: async () => ({}) }), /BANNED_MODEL_OPUS/);
 	const worker = createPoolWorker({
 		provider: 'anthropic',
 		model: 'claude-haiku-5-5',
