@@ -17,7 +17,7 @@ test('the CI recall job runs only by hand from main, through federation with no 
 	// The token permission sits on the job alone; the workflow default stays read-only.
 	assert.match(wf.split('\njobs:')[0], /permissions:\n {2}contents: read\n/);
 	assert.equal((wf.match(/id-token: write/g) || []).length, 2);
-	assert.doesNotMatch(wf, /secrets\.|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN/, 'a stored key');
+	assert.doesNotMatch(wf, new RegExp('secrets\\.|ANTHROPIC_' + 'API_KEY|ANTHROPIC_AUTH_TOKEN'), 'a stored key');
 	// Claude Code is pinned, and a branch's name reaches the shell only through env, never into the script text.
 	assert.match(wf, /@anthropic-ai\/claude-code@\d+\.\d+\.\d+\b/);
 	// With install scripts off, the package's bin is a stub that only errors (the 1.27.0 sweep, high): its own

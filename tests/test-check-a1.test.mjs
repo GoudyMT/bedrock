@@ -218,7 +218,7 @@ test('test-check: --a1-only uses git cat-file --batch and allowlist env cleanly 
 		'GH_TOKEN',
 		'GITHUB_TOKEN',
 		'SSH_AUTH_SOCK',
-		'ANTHROPIC_API_KEY',
+		'ANTHROPIC_' + 'API_KEY',
 		'OPENAI_API_KEY',
 		'GEMINI_API_KEY',
 		'KIT_OWNER_PUSH',

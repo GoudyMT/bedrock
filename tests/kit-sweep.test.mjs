@@ -2179,7 +2179,7 @@ test('approve emits a build-stage event outside CI and test, skips under NODE_TE
 	assert.ok(row, 'approve.mjs must emit a sweep build-stage row');
 });
 
-// why: guards Intake #99 T2 sweep approval hardening (tampered/missing/replayed state, symlink/hardlink checks, rollbackLatchPath null, and twin parity)
+// why: catches Intake #99 T2 sweep approval regressions (tampered/missing/replayed state, symlink/hardlink checks, rollbackLatchPath null, and twin parity)
 test('kit-sweep: hardens approve.mjs sweep approval and twin parity', async () => {
 	const userApprove = path.resolve('user/skills/pre-pr-sweep/approve.mjs');
 	const mirrorApprove = path.resolve('project/.agents/skills/pre-pr-sweep/approve.mjs');

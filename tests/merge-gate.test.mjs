@@ -1473,7 +1473,7 @@ test('sweep fixes: no-VERSION repo gets semverTier none, non-tests *.test.mjs st
 	assert.deepEqual(gate.readyPushFaults({ pr: 7, timeline: [ready, c('2026-12-15T10:05:00Z'), { event: 'head_ref_force_pushed', commit_id: 'b'.repeat(40), created_at: '2026-12-15T10:10:00Z' }], runs: runs2WithForce }), [], 'force-push whose SHA is in runs is not double-counted');
 });
 
-// why: guards Intake #182 pre-Push #2 wiring (M1+M3+M4+M4b+M5+M6+M8) so merge-gate autofix fails closed on missing or invalid receipts
+// why: catches Intake #182 pre-Push #2 wiring regressions (M1+M3+M4+M4b+M5+M6+M8) so merge-gate autofix fails closed on missing or invalid receipts
 test('merge-gate: invokes ci-fix-gates M1+M3+M4+M4b+M5+M6+M8 pre-Push #2 and fails closed on missing/invalid receipt', async () => {
 	const gate = await import('../user/kit-tools/merge-gate.mjs');
 	const ciGates = await import('../user/kit-tools/ci-fix-gates.mjs');
@@ -1548,7 +1548,7 @@ test('merge-gate: invokes ci-fix-gates M1+M3+M4+M4b+M5+M6+M8 pre-Push #2 and fai
 	assert.equal(m5Res.gates.M5.ok, false);
 });
 
-// why: guards EVT-0404 T2 owner-only config rollback with rollbackLatchPath null and trusted base git show --no-replace-objects
+// why: catches EVT-0404 T2 owner-only config rollback regressions with rollbackLatchPath null and trusted base git show --no-replace-objects
 test('merge-gate: upgrades EVT-0404 sticky latch to owner-only config rollback with rollbackLatchPath null', async () => {
 	const gate = await import('../user/kit-tools/merge-gate.mjs');
 	assert.equal(typeof gate.readOwnerMergeGateRollbackConfig, 'function', 'merge-gate.mjs must export readOwnerMergeGateRollbackConfig');
@@ -1587,7 +1587,7 @@ test('merge-gate: upgrades EVT-0404 sticky latch to owner-only config rollback w
 	assert.match(badLatch.error || '', /rollbackLatchPath/i);
 });
 
-// why: guards EVT-0404 T2 bypass resistance against agent-writable latch files, env overrides, and test-run symlink/flag bypasses
+// why: catches EVT-0404 T2 bypasses via agent-writable latch files, env overrides, and test-run symlink/flag bypasses
 test('bypass: agent-writable latch file or local env override cannot bypass merge-gate or test-run checks', async () => {
 	const gate = await import('../user/kit-tools/merge-gate.mjs');
 	const testRun = await import('../scripts/test-run.mjs');
@@ -1666,7 +1666,7 @@ test('bypass: agent-writable latch file or local env override cannot bypass merg
 	assert.match(hardRes.stderr, /hardlink|symlink|unsafe/i);
 });
 
-// why: guards Intake #182 repeatability so running merge-gate pre-Push #2 twice on identical state yields identical verdict
+// why: catches Intake #182 non-determinism so running merge-gate pre-Push #2 twice on identical state yields identical verdict
 test('repeat: running merge-gate pre-Push #2 twice on identical state yields identical verdict', async () => {
 	const gate = await import('../user/kit-tools/merge-gate.mjs');
 	const ciGates = await import('../user/kit-tools/ci-fix-gates.mjs');
@@ -1696,7 +1696,7 @@ test('repeat: running merge-gate pre-Push #2 twice on identical state yields ide
 	assert.deepEqual(pass2, pass1, 'repeated passing pre-Push #2 checks must yield identical verdict');
 });
 
-// why: guards Intake #182 fail-closed logging so unreadable base config or missing M4b/M8 receipt blocks merge-gate and logs to kit-guard-open.log
+// why: catches Intake #182 fail-open regressions so unreadable base config or missing M4b/M8 receipt blocks merge-gate and logs to kit-guard-open.log
 test('fail-closed: unreadable config or missing M4b/M8 receipt blocks merge-gate and is logged', async () => {
 	const gate = await import('../user/kit-tools/merge-gate.mjs');
 	assert.equal(typeof gate.prePush2GateCheck, 'function', 'merge-gate.mjs must export prePush2GateCheck');
@@ -1755,7 +1755,7 @@ test('fail-closed: unreadable config or missing M4b/M8 receipt blocks merge-gate
 	assert.equal(staleCheck.ok, false, 'stale codeTestsTreeSha M4b receipt must fail closed');
 });
 
-// why: guards P1-1, P2-1, and P2-3 so local ref tampering cannot bypass pre-Push #2, M5 scopes to the autofix delta, and autofix consumes M8 nonces
+// why: catches P1-1, P2-1, and P2-3 regressions so local ref tampering cannot bypass pre-Push #2, M5 scopes to the autofix delta, and autofix consumes M8 nonces
 test('merge-gate: autofix pins authoritative baseSha against local ref tampering, scopes M5 to autofix delta, and consumes M8 nonce', async () => {
 	const gate = await import('../user/kit-tools/merge-gate.mjs');
 	const ciGates = await import('../user/kit-tools/ci-fix-gates.mjs');
