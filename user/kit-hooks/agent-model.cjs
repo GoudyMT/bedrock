@@ -106,9 +106,9 @@ function trustedBaseSha(cwd) {
 // and refuses caller-supplied keyPath or now overrides.
 function readOwnerMemoryGuardsConfig(repoRoot) {
 	for (const ref of ['origin/main', 'main', 'HEAD']) {
-		const rev = safeSpawn.gitRead(repoRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { encoding: 'utf8' });
-		if (rev.status !== 0 || !rev.stdout.trim()) continue;
-		const shown = safeSpawn.gitRead(repoRoot, ['show', `${rev.stdout.trim()}:kit.config.json`], { encoding: 'utf8' });
+		const rev = spawnSync('git', ['-C', repoRoot, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { encoding: 'utf8' });
+		if (rev.status !== 0 || !String(rev.stdout || '').trim()) continue;
+		const shown = spawnSync('git', ['-C', repoRoot, 'show', `${String(rev.stdout).trim()}:kit.config.json`], { encoding: 'utf8' });
 		if (shown.status !== 0 || !shown.stdout) return { ok: true, requireCanary: false, requireIntent: false };
 		try {
 			const cfg = JSON.parse(shown.stdout);
