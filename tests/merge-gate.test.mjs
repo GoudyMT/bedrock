@@ -1734,3 +1734,108 @@ test('fail-closed: unreadable config or missing M4b/M8 receipt blocks merge-gate
 	assert.equal(fs.existsSync(log2), true, 'corrupt base config fault must be logged');
 	assert.match(fs.readFileSync(log2, 'utf8'), /kit\.config\.json|EVT-0404/i);
 });
+
+// why: guards P1-1, P2-1, and P2-3 so local ref tampering cannot bypass pre-Push #2, M5 scopes to the autofix delta, and autofix consumes M8 nonces
+test('merge-gate: autofix pins authoritative baseSha against local ref tampering, scopes M5 to autofix delta, and consumes M8 nonce', async () => {
+	const gate = await import('../user/kit-tools/merge-gate.mjs');
+	const ciGates = await import('../user/kit-tools/ci-fix-gates.mjs');
+
+	// 1. P1-1: prePush2GateCheck fails closed when baseSha is omitted or non-40-hex (no DEFAULT_BASE_REFS fallback).
+	const s1 = setup();
+	for (const badBase of [undefined, null, '', 'HEAD', 'refs/remotes/origin/main', 'deadbeef']) {
+		const res = gate.prePush2GateCheck({ cwd: s1.work, baseSha: badBase });
+		assert.equal(res.ok, false, `prePush2GateCheck must reject baseSha=${JSON.stringify(badBase)}`);
+		assert.match(res.faults.join('\n'), /40-hex|baseSha/i);
+	}
+	const log1 = path.join(s1.work, '.git', 'kit-guard-open.log');
+	assert.equal(fs.existsSync(log1), true, 'missing/invalid baseSha must log a fault');
+	assert.match(fs.readFileSync(log1, 'utf8'), /baseSha|40-hex/i);
+
+	// 2. P1-1: moving refs/remotes/origin/main (and local main) to HEAD with a forged ciFixGates=off commit cannot bypass autofix.
+	const s2 = setup();
+	const realBase2 = sh(s2.work, 'rev-parse', 'refs/remotes/origin/main');
+	s2.state.baseTip = realBase2;
+	fs.mkdirSync(path.join(s2.work, 'scripts'), { recursive: true });
+	fs.writeFileSync(path.join(s2.work, 'scripts', 'tamper-check.mjs'), 'export const tampered = true;\n');
+	fs.writeFileSync(path.join(s2.work, 'kit.config.json'), JSON.stringify({ ciFixGates: 'off', rollbackLatchPath: null }) + '\n');
+	sh(s2.work, 'add', 'scripts/tamper-check.mjs', 'kit.config.json');
+	sh(s2.work, 'commit', '-qm', 'feat: add code and forged rollback');
+	const forgedHead = sh(s2.work, 'rev-parse', 'HEAD');
+	sh(s2.work, 'config', '--unset-all', 'remote.origin.fetch');
+	sh(s2.work, 'update-ref', 'refs/remotes/origin/main', forgedHead);
+	sh(s2.work, 'update-ref', 'refs/heads/main', forgedHead);
+
+	const blockedTamper = autofix(s2.opts);
+	assert.equal(blockedTamper.pushed, false, 'moving refs/remotes/origin/main to HEAD must not bypass autofix');
+	assert.match(blockedTamper.faults.join('\n'), /M4b|hmac|receipt/i);
+
+	// Non-40-hex baseTip from GitHub API fails closed.
+	s2.state.baseTip = 'not-a-valid-sha';
+	const badTipRes = autofix(s2.opts);
+	assert.equal(badTipRes.pushed, false, 'non-40-hex baseTip must fail closed');
+	assert.match(badTipRes.faults.join('\n'), /could not read the tip|40-hex/i);
+
+	// 3. P2-1: M5 checks autofix delta p.headRefOid..local rather than blocking PRs that legitimately touched .github/ or AGENTS.md earlier.
+	const s3 = setup();
+	const realBase3 = sh(s3.work, 'rev-parse', 'refs/remotes/origin/main');
+	s3.state.baseTip = realBase3;
+	fs.mkdirSync(path.join(s3.work, '.github', 'workflows'), { recursive: true });
+	fs.writeFileSync(path.join(s3.work, '.github', 'workflows', 'ci.yml'), 'name: ci\n');
+	fs.writeFileSync(path.join(s3.work, 'AGENTS.md'), '# Agents\n');
+	sh(s3.work, 'add', '.github/workflows/ci.yml', 'AGENTS.md');
+	sh(s3.work, 'commit', '-qm', 'chore: legitimate PR workflow and AGENTS edit');
+	sh(s3.work, 'push', '-q', 'origin', 'feat/subtract');
+	s3.state.pr.headRefOid = sh(s3.work, 'rev-parse', 'HEAD');
+
+	// Clean autofix commit on top of PR head succeeds with valid M4b receipt.
+	fs.mkdirSync(path.join(s3.work, 'scripts'), { recursive: true });
+	fs.writeFileSync(path.join(s3.work, 'scripts', 'autofix-ok.mjs'), 'export const fixed = 1;\n');
+	sh(s3.work, 'add', 'scripts/autofix-ok.mjs');
+	sh(s3.work, 'commit', '-qm', 'fix: clean autofix commit');
+	const key3 = ciGates.ensureHmacKey(s3.work);
+	const receiptPath3 = path.join(s3.work, '.git', ciGates.DEFAULT_M4B_RECEIPT_REL);
+	const okReceipt3 = ciGates.mintM4bReceipt({ repoRoot: s3.work, baseSha: realBase3, key: key3, receiptPath: receiptPath3 });
+	const okAutofix3 = autofix({ ...s3.opts, receipt: okReceipt3, key: key3 });
+	assert.equal(okAutofix3.pushed, true, `autofix must allow clean delta on PR with prior protected edits: ${okAutofix3.faults.join('; ')}`);
+
+	// Autofix commit that itself modifies AGENTS.md is blocked by M5.
+	s3.state.pr.headRefOid = okAutofix3.sha;
+	fs.writeFileSync(path.join(s3.work, 'AGENTS.md'), '# Agents hijacked\n');
+	sh(s3.work, 'add', 'AGENTS.md');
+	sh(s3.work, 'commit', '-qm', 'fix: touch AGENTS in autofix');
+	const badM5Receipt = ciGates.mintM4bReceipt({ repoRoot: s3.work, baseSha: realBase3, key: key3, receiptPath: receiptPath3 });
+	const badM5Push = autofix({ ...s3.opts, receipt: badM5Receipt, key: key3 });
+	assert.equal(badM5Push.pushed, false, 'autofix delta touching AGENTS.md must fail M5');
+	assert.match(badM5Push.faults.join('\n'), /M5.*AGENTS\.md/i);
+
+	// Invalid m5BaseSha / headRefOid fails closed.
+	const badM5Base = gate.prePush2GateCheck({ cwd: s3.work, baseSha: realBase3, m5BaseSha: 'not-a-sha', receipt: badM5Receipt, key: key3 });
+	assert.equal(badM5Base.ok, false, 'invalid m5BaseSha must fail closed');
+	assert.match(badM5Base.faults.join('\n'), /M5.*40-hex/i);
+	s3.state.pr.headRefOid = '';
+	const missingHeadPush = autofix({ ...s3.opts, receipt: badM5Receipt, key: key3 });
+	assert.equal(missingHeadPush.pushed, false, 'missing headRefOid must fail closed');
+	assert.match(missingHeadPush.faults.join('\n'), /head commit/i);
+
+	// 4. P2-3: autofix consumes M8 nonce so replaying the same closeout receipt on a second autofix push fails closed.
+	const s4 = setup();
+	const realBase4 = sh(s4.work, 'rev-parse', 'refs/remotes/origin/main');
+	s4.state.baseTip = realBase4;
+	fs.mkdirSync(path.join(s4.work, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(s4.work, 'docs', 'builds', '2.5.0.closeout.json'), '{"version":"2.5.0"}\n');
+	sh(s4.work, 'add', 'docs/builds/2.5.0.closeout.json');
+	sh(s4.work, 'commit', '-qm', 'chore: add closeout');
+	const key4 = ciGates.ensureHmacKey(s4.work);
+	const receiptPath4 = path.join(s4.work, '.git', ciGates.DEFAULT_M4B_RECEIPT_REL);
+	const closeoutReceipt = ciGates.mintM4bReceipt({ repoRoot: s4.work, baseSha: realBase4, key: key4, receiptPath: receiptPath4 });
+	const firstCloseoutPush = autofix({ ...s4.opts, receipt: closeoutReceipt, key: key4 });
+	assert.equal(firstCloseoutPush.pushed, true, `first closeout autofix push must pass: ${firstCloseoutPush.faults.join('; ')}`);
+
+	s4.state.pr.headRefOid = firstCloseoutPush.sha;
+	fs.writeFileSync(path.join(s4.work, 'math.txt'), 'add\nsub\nreplay\n');
+	sh(s4.work, 'add', 'math.txt');
+	sh(s4.work, 'commit', '-qm', 'docs: second push reusing receipt');
+	const replayPush = autofix({ ...s4.opts, receipt: closeoutReceipt, key: key4 });
+	assert.equal(replayPush.pushed, false, 'replaying an M8 receipt across autofix pushes must fail closed');
+	assert.match(replayPush.faults.join('\n'), /NONCE_REPLAY|already consumed/i);
+});

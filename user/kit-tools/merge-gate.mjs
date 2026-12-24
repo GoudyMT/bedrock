@@ -187,6 +187,7 @@ export function readOwnerMergeGateRollbackConfig({ cwd, baseRef = null, run = re
 export function prePush2GateCheck({
 	cwd,
 	baseSha = null,
+	m5BaseSha = null,
 	headRef = 'HEAD',
 	receipt = null,
 	receiptPath = null,
@@ -204,6 +205,11 @@ export function prePush2GateCheck({
 		logMergeGateFault(root, 'M4b', msg, run);
 		return { ok: false, skipped: false, faults: [msg], gates: {}, rollbackLatchPath: null, envBypassAllowed: false, baseSha: null };
 	}
+	if (typeof baseSha !== 'string' || !SHA.test(baseSha)) {
+		const msg = 'pre-Push #2 blocked: explicit 40-hex pinned baseSha is required (local base-ref fallback is forbidden)';
+		logMergeGateFault(root, 'M4b', msg, run);
+		return { ok: false, skipped: false, faults: [msg], gates: {}, rollbackLatchPath: null, envBypassAllowed: false, baseSha: null };
+	}
 	const cfg = readOwnerMergeGateRollbackConfig({ cwd: root, baseRef: baseSha, run });
 	if (!cfg.ok) {
 		return { ok: false, skipped: false, faults: [cfg.error], gates: {}, rollbackLatchPath: null, envBypassAllowed: false, baseSha: cfg.baseSha };
@@ -212,8 +218,8 @@ export function prePush2GateCheck({
 		return { ok: true, skipped: true, faults: [], gates: {}, rollbackLatchPath: null, envBypassAllowed: false, baseSha: cfg.baseSha };
 	}
 	const effectiveBase = cfg.baseSha;
-	if (!effectiveBase) {
-		const msg = 'pre-Push #2 blocked: cannot resolve trusted base commit for ci-fix-gates';
+	if (!effectiveBase || !SHA.test(effectiveBase)) {
+		const msg = 'pre-Push #2 blocked: pinned baseSha does not resolve to a valid commit for ci-fix-gates';
 		logMergeGateFault(root, 'M4b', msg, run);
 		return { ok: false, skipped: false, faults: [msg], gates: {}, rollbackLatchPath: null, envBypassAllowed: false, baseSha: null };
 	}
@@ -228,7 +234,38 @@ export function prePush2GateCheck({
 
 	let filesForM5 = changedFiles;
 	if (!Array.isArray(filesForM5)) {
-		const df = run('git', [...NO_HOOKS, 'diff', '--name-only', '--no-renames', `${effectiveBase}...${headRef}`], root);
+		let m5Range = `${effectiveBase}...${headRef}`;
+		if (m5BaseSha !== null && m5BaseSha !== undefined) {
+			if (typeof m5BaseSha !== 'string' || !SHA.test(m5BaseSha)) {
+				const msg = 'M5: explicit 40-hex m5BaseSha is required when scoping autofix delta';
+				logMergeGateFault(root, 'M5', msg, run);
+				return {
+					ok: false,
+					skipped: false,
+					faults: [msg],
+					gates: { M1: m1, M3: m3, M4: m4, M4b: m4b, M5: { ok: false, gate: 'M5', protectedHits: [], error: msg }, M6: { ok: false, gate: 'M6', rollbackLatchPath: null }, M8: m8 },
+					rollbackLatchPath: null,
+					envBypassAllowed: false,
+					baseSha: effectiveBase,
+				};
+			}
+			const m5Check = run('git', [...NO_HOOKS, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${m5BaseSha}^{commit}`], root);
+			if (m5Check.status !== 0 || !SHA.test(m5Check.stdout.trim())) {
+				const msg = `M5: unreadable m5BaseSha commit ${m5BaseSha}`;
+				logMergeGateFault(root, 'M5', msg, run);
+				return {
+					ok: false,
+					skipped: false,
+					faults: [msg],
+					gates: { M1: m1, M3: m3, M4: m4, M4b: m4b, M5: { ok: false, gate: 'M5', protectedHits: [], error: msg }, M6: { ok: false, gate: 'M6', rollbackLatchPath: null }, M8: m8 },
+					rollbackLatchPath: null,
+					envBypassAllowed: false,
+					baseSha: effectiveBase,
+				};
+			}
+			m5Range = `${m5Check.stdout.trim()}..${headRef}`;
+		}
+		const df = run('git', [...NO_HOOKS, 'diff', '--name-only', '--no-renames', m5Range], root);
 		if (df.status !== 0) {
 			const msg = 'M5: git diff failed while classifying changed files for pre-Push #2';
 			logMergeGateFault(root, 'M5', msg, run);
@@ -1160,7 +1197,7 @@ function pinBase({ git, gh, repo, base, cwd }) {
 	const tracking = `refs/remotes/origin/${base}`;
 	if (git('fetch', '--quiet', 'origin', `+refs/heads/${base}:${tracking}`).status !== 0) return { fault: `could not fetch ${base} from origin, so the base would be stale` };
 	const tip = (json(gh('api', `repos/${repo}/branches/${encodeURIComponent(base)}`)) || {}).commit?.sha;
-	if (!tip) return { fault: `gh could not read the tip of ${base}, so nothing can be judged against it` };
+	if (typeof tip !== 'string' || !SHA.test(tip)) return { fault: `gh could not read the tip of ${base}, so nothing can be judged against it` };
 	const local = git('rev-parse', '--verify', '--quiet', tracking).stdout.trim();
 	if (tip !== local) return { fault: `origin/${base} is at ${local.slice(0, 12) || 'nothing'}, and GitHub's base is at ${tip.slice(0, 12)}: run the gate again in case it just moved, else check that origin is this repo` };
 	return { tip };
@@ -1322,16 +1359,19 @@ export function disarm({ pr, cwd, run = realRun, now = () => new Date().toISOStr
  * Returns:
  *     { pushed, sha, faults }
  */
-export function autofix({ pr, cwd, config = configDir(), run = realRun, now = () => new Date().toISOString(), localOrigin = false, enforceForwardWalk = false, baseSha = null, receipt = null, receiptPath = null, key = null, runM4 = false, testCheckPath = null, consumeM8Nonce = false, nowMs = Date.now() }) {
+export function autofix({ pr, cwd, config = configDir(), run = realRun, now = () => new Date().toISOString(), localOrigin = false, enforceForwardWalk = false, receipt = null, receiptPath = null, key = null, runM4 = false, testCheckPath = null, nowMs = Date.now() }) {
 	const no = (...faults) => ({ pushed: false, faults });
 	const git = (...a) => run('git', [...NO_HOOKS, ...a], cwd);
+	const gh = (...a) => run('gh', a, cwd);
 	// One spelling per PR: the log and the stop check match the number as written, and gh reads 07 as 7.
 	if (!/^[1-9]\d*$/.test(String(pr))) return no('the PR is a number, with no leading zero');
 	const planted = fs.readdirSync(cwd).filter((f) => ROOT_TOOL.test(f));
 	if (planted.length) return no(`a program named like a tool sits at the repo root, and would run in place of it: ${planted.join(', ')}`);
 	if (killed(config)) return no(`kill switch: ${path.join(config, killed(config))} exists; this push asks the owner`);
-	const p = json(run('gh', ['pr', 'view', String(pr), '--json', 'state,isCrossRepository,headRefName,headRefOid,autoMergeRequest,url'], cwd));
+	const p = json(gh('pr', 'view', String(pr), '--json', 'number,state,isDraft,isCrossRepository,headRefName,headRefOid,baseRefName,title,body,url,statusCheckRollup,reviewDecision,labels,autoMergeRequest'));
 	if (!p || p.state !== 'OPEN' || p.isCrossRepository !== false) return no(`PR ${pr} is not an open PR from this repo`);
+	if (!SHA.test(p.headRefOid || '')) return no(`PR ${pr} has no valid head commit`);
+	if (typeof p.baseRefName !== 'string' || !p.baseRefName.trim()) return no(`PR ${pr} has no base branch`);
 	// gh reads the PR from whichever remote it picks; the push goes to origin, so origin must be the PR's repo.
 	// git pushes to every push URL, so there must be one; it is read as host and owner/repo and must be the PR's
 	// exactly (a URL that only ends in that path is another host). A local folder named like the repo counts only
@@ -1350,6 +1390,11 @@ export function autofix({ pr, cwd, config = configDir(), run = realRun, now = ()
 	if (local === p.headRefOid) return no('nothing to push: the working copy is at the PR\'s head');
 	if (git('merge-base', '--is-ancestor', p.headRefOid, local).status !== 0) return no('the working copy does not build on the PR\'s head: pull first; a rewrite is the owner\'s');
 	if (!p.autoMergeRequest && stoppedOutside(cwd, run, pr)) return no(`PR ${pr} was armed and auto-merge is off with no disarm logged: someone stopped it, so this push is the owner's`);
+	const repo = json(gh('api', 'repos/{owner}/{repo}'));
+	if (!repo || !isPrRepo(repo, p.url)) return no(`the repo read (${JSON.stringify(repo?.html_url)}) is not the repo of PR ${pr} (${p.url})`);
+	const pinned = pinBase({ git, gh, repo: repo.full_name, base: p.baseRefName, cwd });
+	if (pinned.fault) return no(pinned.fault);
+	if (typeof pinned.tip !== 'string' || !SHA.test(pinned.tip)) return no(`could not pin a valid 40-hex base commit for ${p.baseRefName}`);
 	if (p.autoMergeRequest) {
 		const d = disarm({ pr, cwd, run, now });
 		if (!d.disarmed) return no(...d.faults);
@@ -1364,14 +1409,15 @@ export function autofix({ pr, cwd, config = configDir(), run = realRun, now = ()
 	// Intake #182 pre-Push #2 parity gate (M1, M3, M4, M4b, M5, M6, M8) + EVT-0404 owner-only config rollback.
 	const pre2 = prePush2GateCheck({
 		cwd,
-		baseSha: baseSha || null,
+		baseSha: pinned.tip,
+		m5BaseSha: p.headRefOid,
 		headRef: local,
 		receipt,
 		receiptPath,
 		key,
 		runM4,
 		testCheckPath,
-		consumeM8Nonce,
+		consumeM8Nonce: true,
 		nowMs,
 		run,
 	});
