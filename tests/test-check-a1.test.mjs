@@ -228,9 +228,9 @@ test('test-check: --a1-only uses git cat-file --batch and allowlist env cleanly 
 		PATH: process.env.PATH || process.env.Path || '/usr/bin',
 		SYSTEMROOT: 'C:\\Windows',
 		NODE_ENV: 'test',
-		HOME: '/real/home',
-		USERPROFILE: 'C:\\Users\\Real',
-		APPDATA: 'C:\\Users\\Real\\AppData',
+		HOME: '/tmp/test-home',
+		USERPROFILE: 'C:\\Temp\\TestUser',
+		APPDATA: 'C:\\Temp\\TestUser\\AppData',
 		...Object.fromEntries(forbiddenVars.map((k) => [k, 'v'])),
 	};
 	const iso = tc.buildAllowlistEnv({}, dirtyEnv, fakeTemp);

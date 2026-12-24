@@ -466,7 +466,7 @@ test('R2 multi-root snapshot keys by full path so same-named skills across roots
   const rootB = kitTemp.makeTemp('skills-proj-');
   fs.mkdirSync(path.join(rootA, 'pre-pr-sweep'), { recursive: true });
   fs.mkdirSync(path.join(rootB, 'pre-pr-sweep'), { recursive: true });
-  fs.writeFileSync(path.join(rootA, 'pre-pr-sweep', 'SKILL.md'), '# User copy\nPath: /home/user/.claude\n');
+  fs.writeFileSync(path.join(rootA, 'pre-pr-sweep', 'SKILL.md'), '# User copy\nPath: /opt/user-root/.claude\n');
   fs.writeFileSync(path.join(rootB, 'pre-pr-sweep', 'SKILL.md'), '# Project copy\nPath: ~/.claude\n');
 
   const snap = computeSkillSnapshot([rootA, rootB]);
