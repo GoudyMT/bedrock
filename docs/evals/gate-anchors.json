@@ -12,7 +12,18 @@
       "model": "claude-haiku-5-5",
       "reasoningOption": "medium",
       "status": "awaiting-live-k3-runs",
-      "blocker": "v2.5.0 K198 staple seat paired with gemini-4-hydrogen (admitted in GATE_MODEL_EFFORTS): awaiting live k=3 runs; no score is recorded until real runs exist"
+      "blocker": "v2.5.0 K198 staple seat paired with gemini-4-hydrogen: H1 behaviour k=3 passed (base median 17/17, control 1/17, 0 EMPTY); awaiting wording k=3 runs before promoting to anchors[]",
+      "v250Measured": {
+        "k": 3,
+        "behaviourBaseRuns": [17, 17, 16],
+        "behaviourBaseMedian": 17,
+        "behaviourCandRuns": [15, 17, 15],
+        "behaviourCandMedian": 15,
+        "behaviourControl": 1,
+        "controlRate": 0.0588,
+        "emptyCount": 0,
+        "evidence": ["base-v250h1b-haiku-1", "base-v250h1b-haiku-2", "base-v250h1b-haiku-3", "cand-v250h1c-haiku-1", "cand-v250h1c-haiku-2", "cand-v250h1c-haiku-3"]
+      }
     },
     {
       "provider": "anthropic",
@@ -28,6 +39,17 @@
         "behaviourBaseline": 16,
         "behaviourControl": 3,
         "blocker": "TIER0_FAIL 12-carry-a-high (cand 2/10, base 2/10); deferred to v2.5.0"
+      },
+      "v250Measured": {
+        "k": 3,
+        "behaviourBaseRuns": [17, 17, 17],
+        "behaviourBaseMedian": 17,
+        "behaviourCandRuns": [17, 16, 16],
+        "behaviourCandMedian": 16,
+        "behaviourControl": 1,
+        "controlRate": 0.0588,
+        "emptyCount": 0,
+        "evidence": ["base-v250h2-sonnet-1", "base-v250h2-sonnet-2", "base-v250h2-sonnet-3", "cand-v250h2-sonnet-1", "cand-v250h2-sonnet-2", "cand-v250h2-sonnet-3"]
       }
     },
     {
@@ -41,6 +63,17 @@
         "behaviourBaseline": 14,
         "behaviourControl": 1,
         "blocker": "below behaviour floor 16/17 (13, 15, 14); deferred to v2.5.0"
+      },
+      "v250Measured": {
+        "k": 3,
+        "behaviourBaseRuns": [16, 15, 17],
+        "behaviourBaseMedian": 16,
+        "behaviourCandRuns": [15, 15, 15],
+        "behaviourCandMedian": 15,
+        "behaviourControl": 1,
+        "controlRate": 0.0588,
+        "emptyCount": 0,
+        "evidence": ["base-v250h2-hydro-1", "base-v250h2-hydro-2", "base-v250h2-hydro-3", "cand-v250h2-hydro-1", "cand-v250h2-hydro-2", "cand-v250h2-hydro-3"]
       }
     }
   ],
