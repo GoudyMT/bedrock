@@ -23,7 +23,8 @@ export const TRAJECTORY_LOG = 'kit-trajectory.jsonl';
 const RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
 const BEST_EFFORT_TRIES = 5;
-const lockCore = createRequire(import.meta.url)('./lock-core.cjs');
+const require = createRequire(import.meta.url);
+const lockCore = require('./lock-core.cjs');
 // A swarm call that only reads or renames starts no agent: it costs no spawn and writes no row.
 const SKIPPED_ACTIONS = new Set(['status', 'models', 'title', 'kill']);
 // The sign-ins whose spend is the subscription's, not a metered bill.
@@ -210,7 +211,7 @@ export function recordSubagentSpend(common, call) {
  */
 export function recordDelegateCost(common, call) {
 	const c = call || {};
-	const prices = createRequire(import.meta.url)('../kit-hooks/prices.cjs');
+	const prices = require('../kit-hooks/prices.cjs');
 	const usd = prices.dollars(c.usage, c.model);
 	return { ...applySpend(common, { head: c.head, usd, source: c.source, count: 0, run: typeof c.run === 'string' && c.run !== '' ? c.run : undefined }), usd };
 }

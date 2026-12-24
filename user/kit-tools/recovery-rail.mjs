@@ -1433,9 +1433,19 @@ function evaluateM8CloseoutGate(root, baseSha, { headRef = 'HEAD', changedFiles 
 	} else if (baseSha) {
 		const df = gitRead(root, ['diff', '--name-only', '--no-renames', `${baseSha}...${headRef}`]);
 		if (df.status !== 0) {
-			return { ok: false, gate: 'M8', skipped: false, code: 'DIFF_UNREADABLE', errors: ['cannot read diff for M8 closeout gate'] };
+			const mb = gitRead(root, ['merge-base', baseSha, headRef]);
+			if (mb.status !== 0) {
+				const ls = gitRead(root, ['ls-tree', '-r', '--name-only', headRef]);
+				if (ls.status !== 0) {
+					return { ok: false, gate: 'M8', skipped: false, code: 'DIFF_UNREADABLE', errors: ['cannot read diff for M8 closeout gate'] };
+				}
+				diffFiles = ls.stdout.split(/\r?\n/).map((s) => s.trim().replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean);
+			} else {
+				return { ok: false, gate: 'M8', skipped: false, code: 'DIFF_UNREADABLE', errors: ['cannot read diff for M8 closeout gate'] };
+			}
+		} else {
+			diffFiles = df.stdout.split(/\r?\n/).map((s) => s.trim().replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean);
 		}
-		diffFiles = df.stdout.split(/\r?\n/).map((s) => s.trim().replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean);
 	} else {
 		return { ok: false, gate: 'M8', skipped: false, code: 'DIFF_UNREADABLE', errors: ['cannot read diff for M8 closeout gate: baseSha is missing'] };
 	}

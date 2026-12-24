@@ -282,6 +282,19 @@ function collapseMultilineConstructs(text, ext) {
   return out;
 }
 
+function hasShellVarRef(line, varName) {
+  const isWord = (ch) => Boolean(ch) && /[A-Za-z0-9_]/.test(ch);
+  for (const needle of [`$${varName}`, `\${${varName}`]) {
+    let idx = line.indexOf(needle);
+    while (idx !== -1) {
+      const next = line[idx + needle.length];
+      if (!isWord(next)) return true;
+      idx = line.indexOf(needle, idx + 1);
+    }
+  }
+  return false;
+}
+
 function detectTaintVarsInText(text) {
   const findings = [];
   const tainted = new Set();
@@ -303,8 +316,7 @@ function detectTaintVarsInText(text) {
     }
     if (tainted.size > 0 && sinkRe.test(rawLine)) {
       for (const v of tainted) {
-        const refRe = new RegExp(`(?:\\$\\{?${v}\\b|\\$${v}\\b)`);
-        if (refRe.test(rawLine)) {
+        if (hasShellVarRef(rawLine, v)) {
           findings.push({
             rule: 'A5_TAINT_VAR',
             line: idx + 1,
@@ -1008,7 +1020,8 @@ export function quarantineGitArchive({ repo, commitSha, destDir, quarantineRoot 
 
   const qParent = quarantineRoot ? path.resolve(quarantineRoot) : path.dirname(destAbs);
   fs.mkdirSync(qParent, { recursive: true });
-  const staging = fs.mkdtempSync(path.join(qParent, '.skill-quarantine-'));
+  const staging = path.join(qParent, `.skill-quarantine-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
+  fs.mkdirSync(staging, { mode: 0o700 });
   try {
     const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
     cleanEnv.GIT_CONFIG_NOSYSTEM = '1';

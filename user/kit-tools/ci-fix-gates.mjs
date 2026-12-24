@@ -7,7 +7,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const kitTemp = require('./kit-temp.cjs');
 
 export const CODE_TEST_PATHS = Object.freeze(['scripts', 'user', 'project', 'tests', 'rules', 'kit.config.json']);
 export const RECEIPT_MAX_BYTES = 1024;
@@ -50,7 +54,7 @@ const TEST_FILE_RE = /^(?:tests?\/|__tests__\/).*\.(?:test|spec)\.[cm]?[jt]sx?$/
 
 // Single-pass multi-character sanitization patterns (CodeQL js/incomplete-multi-character-sanitization).
 const MULTI_CHAR_REPLACE_RE = /\.replace\s*\(\s*\/((?:\\\/|[^/\r\n])+)\/([a-z]*)\s*,\s*(?:''|""|``)\s*\)/g;
-const MULTI_CHAR_TOKEN_RE = /<script|<\/script|<\/|<!--|-->|\.\.\/|\.\.\\|<iframe|<style|<object|<embed|javascript:/i;
+const MULTI_CHAR_TOKEN_RE = /<script|<\/script|<\/|<!--|--!?>|\.\.\/|\.\.\\|<iframe|<style|<object|<embed|javascript:/i;
 const UNSAFE_SHELL_RE = /\b(?:execSync|exec)\s*\(\s*`[^`]*\$\{|\bspawn(?:Sync)?\s*\([^)]*shell\s*:\s*true/;
 
 function isObject(v) {
@@ -714,7 +718,7 @@ export function runM4A1Only(repoRoot, { baseSha, strict = true, testCheckPath = 
 	if (!fs.existsSync(script) || isLinkPath(script)) {
 		return { ok: false, gate: 'M4', exitCode: 2, findings: [], error: `test-check.mjs missing or linked: ${script}` };
 	}
-	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-fix-m4-a1-'));
+	const tempDir = kitTemp.makeTemp('ci-fix-m4-a1-');
 	try {
 		const env = buildIsolatedA1Env({ baseEnv: process.env, tempDir });
 		const args = [script, String(baseSha), '--a1-only', '--json'];
@@ -829,8 +833,18 @@ export function checkM8CloseoutGate(repoRoot, {
 			diffFiles = changedFiles.map(posix);
 		} else {
 			const df = gitRun(root, ['diff', '--name-only', '--no-renames', `${baseCommit}...${headRef}`]);
-			if (df.status !== 0) throw new Error('cannot read diff for M8 closeout gate');
-			diffFiles = df.stdout.split(/\r?\n/).map((s) => posix(s.trim())).filter(Boolean);
+			if (df.status !== 0) {
+				const mb = gitRun(root, ['merge-base', baseCommit, headRef]);
+				if (mb.status !== 0) {
+					const ls = gitRun(root, ['ls-tree', '-r', '--name-only', headRef]);
+					if (ls.status !== 0) throw new Error('cannot read diff for M8 closeout gate');
+					diffFiles = ls.stdout.split(/\r?\n/).map((s) => posix(s.trim())).filter(Boolean);
+				} else {
+					throw new Error('cannot read diff for M8 closeout gate');
+				}
+			} else {
+				diffFiles = df.stdout.split(/\r?\n/).map((s) => posix(s.trim())).filter(Boolean);
+			}
 		}
 	} catch (err) {
 		return fail('DIFF_UNREADABLE', [String(err.message || err)]);

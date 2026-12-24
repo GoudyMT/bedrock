@@ -482,7 +482,7 @@ const RUNTIME_SCRIPTS = ['scripts/coherence-audit.mjs'];
 const RUNTIME_DATA = ['VERSION', 'kit.config.json', 'CHANGELOG.md', 'rules/cues.json'];
 const RUNTIME_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), RUNTIME_DIR);
 const resolveKit = (kit) => (kit && fs.existsSync(path.join(kit, 'VERSION')) ? kit : (fs.existsSync(path.join(RUNTIME_ROOT, 'VERSION')) ? RUNTIME_ROOT : kit));
-const RELATIVE_IMPORT = /(\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^import\s+)(['"])(\.{1,2}\/[^'"\n]+)\2/gm;
+const RELATIVE_IMPORT = /(\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bcreateRequire\s*\([^)]*\)\s*\(\s*|^import\s+)(['"])(\.{1,2}\/[^'"\n]+)\2/gm;
 
 function runtimeEntries(kit, home) {
   if (!RUNTIME_TOPS.every((rel) => fs.existsSync(path.join(kit, rel)))) return [];
