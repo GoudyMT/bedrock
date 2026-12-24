@@ -1,0 +1,64 @@
+{
+  "version": "2.5.0",
+  "head": "79fb98aaed04098501e4a50980d27302ca3e969e",
+  "findings": [
+    {
+      "id": "S-1",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Skip retired or banned base anchors in loadGateAnchors while requiring at least one active valid anchor and rejecting banned PR seats"
+    },
+    {
+      "id": "S-3",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Evaluate liveSpendCap against activeProvider outside common guard, check activeModel policy, and block bare sonnet/haiku aliases"
+    },
+    {
+      "id": "S-4",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Emit R1_FILE_TOO_LARGE above scan cap, use overlapping 8192-char windows, case-fold win32 dir keys, and normalize multiline HTML/CSS tags in skill-scan-core"
+    },
+    {
+      "id": "S-5",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Prevent docs-only M4b skip when closeout files change and fail closed on dirty code or test paths in verify.mjs"
+    },
+    {
+      "id": "S-6",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Bind M8 recovery-rail checks to pushed non-delete refs, read rail mode from main worktree and baseSha, and fail closed on nonce/file faults"
+    },
+    {
+      "id": "S-7",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Drive requireCanary and requireIntent from owner-controlled base kit.config.json memoryGuards in kit-gate, agent-model, and ci-fix"
+    },
+    {
+      "id": "S-8",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Tighten 13 test-value and regression assertions across workflow, guard, memory, skill-scan, and recall suites"
+    }
+  ],
+  "tickets": [
+    "S-1",
+    "S-3",
+    "S-4",
+    "S-5",
+    "S-6",
+    "S-7",
+    "S-8"
+  ]
+}
