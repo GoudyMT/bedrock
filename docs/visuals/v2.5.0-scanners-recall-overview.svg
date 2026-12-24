@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="552" viewBox="0 0 920 552" role="img" aria-label="Bedrock v2.5.0 Overview: 7-point add-on safety check, full check before upload, safe recovery always on, end-to-end quality scoring, safe review wall, vendor-free checks, and dual-AI verification">
+  <title>Bedrock v2.5.0: End-to-End Safety from Add-Ons to Release</title>
+  <desc>Plain-English overview of Bedrock v2.5.0: a 7-point safety scan for third-party add-ons, complete local checks before upload, always-on safe recovery, full-task quality scoring, a protective review wall separating proposed changes from approved code, streamlined vendor-free checks, and a 50/50 Claude Haiku 5.5 plus Gemini 4 Hydrogen quality check.</desc>
+  <defs>
+    <linearGradient id="bg250a" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1220"/>
+      <stop offset="100%" stop-color="#131e33"/>
+    </linearGradient>
+    <linearGradient id="zoneLeft" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#11222d"/>
+      <stop offset="100%" stop-color="#0e1a27"/>
+    </linearGradient>
+    <linearGradient id="zoneRight" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#152038"/>
+      <stop offset="100%" stop-color="#10182b"/>
+    </linearGradient>
+    <linearGradient id="barDual" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#16213b"/>
+      <stop offset="100%" stop-color="#102527"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="920" height="552" rx="14" fill="url(#bg250a)"/>
+
+  <!-- Header -->
+  <text x="32" y="34" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2">BEDROCK V2.5.0 | WHAT YOU GET</text>
+  <text x="32" y="60" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">End-to-End Safety: From Add-Ons to Final Release</text>
+  <text x="32" y="80" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">Six built-in safeguards screen third-party add-ons, protect automated checks, and verify quality at lower cost.</text>
+
+  <!-- ============================================================ -->
+  <!-- LEFT ZONE: LOCAL SAFETY CHECKS & QUALITY SCORING             -->
+  <!-- ============================================================ -->
+  <rect x="32" y="96" width="424" height="292" rx="12" fill="url(#zoneLeft)" stroke="#244852" stroke-width="1.5"/>
+  <text x="50" y="120" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.9">1. LOCAL SAFETY SHIELD (ON YOUR COMPUTER)</text>
+
+  <!-- 7-Point Add-On Safety Check Hero Box -->
+  <rect x="48" y="132" width="392" height="92" rx="9" fill="#0d1b24" stroke="#34d399" stroke-width="1.4"/>
+  <!-- Shield polygon with 7 dots -->
+  <polygon points="82,148 102,155 102,174 82,188 62,174 62,155" fill="#103329" stroke="#34d399" stroke-width="1.8"/>
+  <text x="82" y="172" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">7x</text>
+  <text x="116" y="156" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="13.5" font-weight="700">7-Point Add-On Safety Check</text>
+  <text x="116" y="174" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Verifies files stay untouched and blocks hidden data leaks</text>
+  <!-- 7 check dots -->
+  <circle cx="122" cy="196" r="4" fill="#34d399"/>
+  <circle cx="136" cy="196" r="4" fill="#34d399"/>
+  <circle cx="150" cy="196" r="4" fill="#34d399"/>
+  <circle cx="164" cy="196" r="4" fill="#38bdf8"/>
+  <circle cx="178" cy="196" r="4" fill="#38bdf8"/>
+  <circle cx="192" cy="196" r="4" fill="#38bdf8"/>
+  <circle cx="206" cy="196" r="4" fill="#a78bfa"/>
+  <text x="218" y="200" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10">Isolates new plugins; never trusts self-claims</text>
+
+  <!-- Down arrows into two local gate cards -->
+  <path d="M 144 224 L 144 240" fill="none" stroke="#34d399" stroke-width="1.8"/>
+  <polygon points="140,238 144,245 148,238" fill="#34d399"/>
+  <path d="M 344 224 L 344 240" fill="none" stroke="#38bdf8" stroke-width="1.8"/>
+  <polygon points="340,238 344,245 348,238" fill="#38bdf8"/>
+
+  <!-- Local Guard A -->
+  <rect x="48" y="246" width="190" height="68" rx="8" fill="#152638" stroke="#38bdf8" stroke-width="1.2"/>
+  <text x="62" y="268" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Full Check Before Upload</text>
+  <text x="62" y="285" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Confirms every check ran</text>
+  <text x="62" y="300" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.8">Blocks skipped or old runs</text>
+
+  <!-- Local Guard B -->
+  <rect x="250" y="246" width="190" height="68" rx="8" fill="#152638" stroke="#a78bfa" stroke-width="1.2"/>
+  <text x="264" y="268" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Safe Recovery Always On</text>
+  <text x="264" y="285" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Guides stalled updates safely</text>
+  <text x="264" y="300" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.8">Only the owner can disable</text>
+
+  <!-- Full-Task Quality Scoring footer bar -->
+  <rect x="48" y="326" width="392" height="48" rx="8" fill="#101f30" stroke="#2c4460" stroke-width="1.2"/>
+  <circle cx="72" cy="350" r="11" fill="#1d2c4a" stroke="#38bdf8" stroke-width="1.4"/>
+  <polyline points="66,353 70,349 74,351 78,345" fill="none" stroke="#7dd3fc" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="92" y="346" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">End-to-End Quality Scoring</text>
+  <text x="92" y="362" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10">Grades the whole task from start to finish, not just one reply.</text>
+
+  <!-- ============================================================ -->
+  <!-- CENTER CONNECTOR BRIDGE (LOCAL -> CLOUD)                     -->
+  <!-- ============================================================ -->
+  <line x1="458" y1="240" x2="486" y2="240" stroke="#38bdf8" stroke-width="2.6"/>
+  <polygon points="484,234 494,240 484,246" fill="#38bdf8"/>
+  <text x="475" y="226" text-anchor="middle" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="9" font-weight="700">upload</text>
+
+  <!-- ============================================================ -->
+  <!-- RIGHT ZONE: SAFE REVIEW WALL & VENDOR-FREE CHECKS            -->
+  <!-- ============================================================ -->
+  <rect x="496" y="96" width="392" height="292" rx="12" fill="url(#zoneRight)" stroke="#2c3f66" stroke-width="1.5"/>
+  <text x="514" y="120" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.9">2. SAFE CLOUD REVIEW &amp; SIMPLER CHECKS</text>
+
+  <!-- Firewall Diagram: Proposed Changes | Wall | Approved Code -->
+  <rect x="512" y="132" width="360" height="106" rx="9" fill="#0d1626" stroke="#f59e0b" stroke-width="1.3"/>
+  <text x="526" y="152" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Protective Review Wall</text>
+
+  <!-- Left proposed changes box -->
+  <rect x="526" y="164" width="128" height="58" rx="7" fill="#2c161d" stroke="#f87171" stroke-width="1.2"/>
+  <text x="590" y="186" text-anchor="middle" fill="#fca5a5" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">Proposed Edits</text>
+  <text x="590" y="202" text-anchor="middle" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">Unreviewed changes</text>
+  <text x="590" y="214" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9">Never runs the checks</text>
+
+  <!-- Vertical Trust Wall -->
+  <line x1="690" y1="160" x2="690" y2="226" stroke="#f59e0b" stroke-width="2.4" stroke-dasharray="5 3"/>
+  <rect x="664" y="183" width="52" height="18" rx="4" fill="#35250c" stroke="#f59e0b" stroke-width="1"/>
+  <text x="690" y="195" text-anchor="middle" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="8.5" font-weight="700">WALL</text>
+
+  <!-- Right approved code box -->
+  <rect x="726" y="164" width="132" height="58" rx="7" fill="#0f2b24" stroke="#34d399" stroke-width="1.3"/>
+  <text x="792" y="186" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">Approved Code</text>
+  <text x="792" y="202" text-anchor="middle" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">Runs all safety checks</text>
+  <text x="792" y="214" text-anchor="middle" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="9">Protected file reads</text>
+
+  <!-- Down arrow into Simpler Vendor-Free Checks -->
+  <line x1="692" y1="238" x2="692" y2="254" stroke="#38bdf8" stroke-width="1.8"/>
+  <polygon points="688,252 692,259 696,252" fill="#38bdf8"/>
+
+  <!-- Streamlined Vendor-Free Card -->
+  <rect x="512" y="260" width="360" height="114" rx="9" fill="#132138" stroke="#38bdf8" stroke-width="1.2"/>
+  <text x="526" y="282" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">Simpler, Vendor-Free Checks</text>
+  <rect x="760" y="268" width="98" height="20" rx="10" fill="#103028" stroke="#34d399" stroke-width="1"/>
+  <text x="809" y="282" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">150 fewer lines</text>
+
+  <!-- Visual slim-down bar -->
+  <text x="526" y="306" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.8">Before: duplicate test setups tied to one AI provider</text>
+  <rect x="526" y="313" width="328" height="8" rx="4" fill="#334155"/>
+  <rect x="526" y="313" width="184" height="8" rx="4" fill="#38bdf8"/>
+  <text x="526" y="338" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">Now: one streamlined setup works on Google or Anthropic</text>
+  <text x="526" y="356" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10">Fixes 5 false alarms and makes spend limits easy to adjust</text>
+
+  <!-- ============================================================ -->
+  <!-- BOTTOM FULL-WIDTH BANNER: EVERYDAY DUAL-AI QUALITY CHECK     -->
+  <!-- ============================================================ -->
+  <rect x="32" y="404" width="856" height="122" rx="12" fill="url(#barDual)" stroke="#3b4f7c" stroke-width="1.5"/>
+  <text x="50" y="428" fill="#c4b5fd" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.9">3. EVERYDAY DUAL-AI QUALITY CHECK</text>
+  <text x="50" y="452" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="15.5" font-weight="700">Faster, Lower-Cost Rule Checks Across Two AI Families</text>
+  <text x="50" y="472" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11">Two independent, affordable AI families double-check every release together in one shared run.</text>
+
+  <!-- 50/50 Visual Split Bar -->
+  <rect x="50" y="486" width="248" height="26" rx="6" fill="#1b3459" stroke="#38bdf8" stroke-width="1.3"/>
+  <text x="174" y="503" text-anchor="middle" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">50% Claude Haiku 5.5</text>
+
+  <circle cx="316" cy="499" r="14" fill="#1e2244" stroke="#a78bfa" stroke-width="1.4"/>
+  <text x="316" y="503" text-anchor="middle" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">+</text>
+
+  <rect x="334" y="486" width="248" height="26" rx="6" fill="#0f2f26" stroke="#34d399" stroke-width="1.3"/>
+  <text x="458" y="503" text-anchor="middle" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">50% Gemini 4 Hydrogen</text>
+
+  <!-- Right Policy Callout -->
+  <rect x="604" y="438" width="266" height="74" rx="9" fill="#0d1626" stroke="#475569" stroke-width="1.2"/>
+  <text x="620" y="460" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">1 Shared Release Check</text>
+  <text x="620" y="479" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">Fast, low-cost models (no pricey tiers)</text>
+  <text x="620" y="497" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10">Only the owner can roll back rules</text>
+</svg>
