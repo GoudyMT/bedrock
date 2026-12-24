@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, checkRecallModelPolicy, armHome, scrubRecallEnv, agyAuthFiles, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, recordQuotaSpawn, assertAgyRoSettings, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS, emitRecallSpendRow, POOL_CONCURRENCY_MAX, aimdStepDown, isBlockedNonAnswer, isAuthExpiryError, emitAgyShellParityRow } from './recall.mjs';
+import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, checkRecallModelPolicy, evaluateProviderSpendCap, armHome, scrubRecallEnv, agyAuthFiles, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, recordQuotaSpawn, assertAgyRoSettings, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS, emitRecallSpendRow, POOL_CONCURRENCY_MAX, aimdStepDown, isBlockedNonAnswer, isAuthExpiryError, emitAgyShellParityRow } from './recall.mjs';
 import { probeAgyLoginStatus } from './recall-auth.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -997,12 +997,12 @@ export function releasedUserLayer(home, dir) {
  * API key (scrubRecallEnv), and the anthropic adapter's 5m prompt cache pinned over any value the caller holds.
  */
 export function runScenario({ s, dir, home, run, provider = 'anthropic', model, effort, env = process.env, noKit = false, agyProbe = null, osHome = os.homedir(), shellParity = 'shadow', commonDir = null, faultLogFile = null }) {
-	if (model !== undefined && model !== null) assertBehaveModelAllowed(model, { commonDir, logFile: faultLogFile });
 	if (provider === 'google') assertAgyRoSettings();
 	const adapter = PROVIDER_ADAPTERS[provider];
 	if (!adapter) throw Object.assign(new Error(`${s.id}: no behaviour adapter for provider ${JSON.stringify(String(provider).slice(0, 40))}`), { exitCode: 2, hookFault: true });
-	const m = model ?? (provider === 'anthropic' ? MODEL : adapter.defaultModel);
-	const e = effort ?? (provider === 'anthropic' ? EFFORT : adapter.defaultEffort);
+	const m = model ?? adapter.defaultModel;
+	const e = effort ?? adapter.defaultEffort;
+	assertBehaveModelAllowed(m, { commonDir, logFile: faultLogFile });
 	const sessionEnv = { ...scrubRecallEnv(env, { noKit, provider }).env, ...adapter.promptCacheEnv };
 	if (provider === 'google') {
 		const agyHome = (env && env.KIT_AGY_HOME) || home;
@@ -1383,6 +1383,8 @@ async function main(argv) {
 	if (!seat.ok && seat.hookFault) hookFaultExit(seat.error);
 	if (!seat.ok) throw new Error(seat.error);
 	assertBehaveModelAllowed(seat.seat.model, { commonDir: common, logStderr: true });
+	const spendCapCheck = evaluateProviderSpendCap({ provider: seat.seat.provider, dailySpentUsd: 0, plannedRunUsd: 0, kitDir: KIT, commonDir: common, strictConfig: true });
+	if (!spendCapCheck.ok) hookFaultExit(`${spendCapCheck.code}: ${spendCapCheck.detail}`);
 	if (licenceRollbackPath) {
 		const licLatch = inspectRecallLicenceLatch(licenceRollbackPath);
 		if (licLatch.hookFault) hookFaultExit(licLatch.error);

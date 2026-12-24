@@ -184,8 +184,9 @@ export const K198_STAPLE_PAIR = Object.freeze([
 ]);
 
 const BANNED_RECALL_CLAUDE_56_RE = /\bclaude-[a-z0-9-]+-5[.-]6(?:\b|[^0-9])|\bclaude[-_ ]?5[.-]6(?:\b|[^0-9])/i;
-const BANNED_RECALL_OPUS_RE = /(?:^|[/:._-])(?:claude-)?opus(?:$|[/:._\-\d@])/i;
-const BANNED_RECALL_CARBON_RE = /(?:^|[/:._-])gemini-4-carbon(?:$|[/:._\-\d@])|(?:^|[/:._-])gemini-pro-orchestrator(?:$|[/:@])/i;
+const BANNED_RECALL_OPUS_RE = /(?:^|[/:._-])(?:claude-)?opus(?:$|[/:._\-\d@\[\]]|plan\b)/i;
+const BANNED_RECALL_CARBON_RE = /(?:^|[/:._-])gemini-4-carbon(?:$|[/:._\-\d@])|(?:^|[/:._-])gemini-pro-orchestrator(?:$|[/:@])|(?:^|[/:._-])carbon(?:$|[/:@])/i;
+const BANNED_RECALL_ALIAS_RE = /^(?:default|opus|opusplan|opus\[[^\]]+\]|sonnet\[[^\]]+\]|haiku\[[^\]]+\])$/i;
 const POLICY_FAULT_MAX_BYTES = 400;
 
 function appendRecallAuditLine(targetFile, record) {
@@ -247,6 +248,7 @@ export function checkRecallModelPolicy(model, { context = 'recall', commonDir = 
   if (BANNED_RECALL_CLAUDE_56_RE.test(raw)) return fail('BANNED_MODEL_CLAUDE_56', true, `Tier-0 recall policy forbids Claude 5.6 models: ${clean(raw, 60)}`);
   if (BANNED_RECALL_OPUS_RE.test(raw)) return fail('BANNED_MODEL_OPUS', true, `Tier-0 recall policy forbids Opus models in recall*: ${clean(raw, 60)}`);
   if (BANNED_RECALL_CARBON_RE.test(raw)) return fail('BANNED_MODEL_CARBON', true, `Tier-0 recall policy forbids Carbon models in recall*: ${clean(raw, 60)}`);
+  if (BANNED_RECALL_ALIAS_RE.test(raw)) return fail('BANNED_MODEL_ALIAS', true, `Tier-0 recall policy forbids unversioned model aliases in recall*: ${clean(raw, 60)}`);
   return { ok: true, banned: false, code: null, model: raw, reason: null, exitCode: 0, hookFault: false, logged: false, fault: null };
 }
 
@@ -1005,7 +1007,7 @@ export function readRecallProviderSpendCaps(kitDir = KIT, { logFile = null, comm
 /**
  * #196 Inc 2: evaluates planned spend against provider-neutral config caps (zero env bypass, fail-closed).
  */
-export function evaluateProviderSpendCap({ provider, dailySpentUsd = 0, plannedRunUsd = 0, kitDir = KIT, config = null, logFile = null, commonDir = null, onError = null } = {}) {
+export function evaluateProviderSpendCap({ provider, dailySpentUsd = 0, plannedRunUsd = 0, kitDir = KIT, config = null, logFile = null, commonDir = null, onError = null, strictConfig = false } = {}) {
   if (!PROVIDER_SPEND_CAP_VENDORS.includes(String(provider))) {
     return { ok: false, code: 'UNKNOWN_PROVIDER', provider: String(provider || ''), failClosed: true, rollbackLatchPath: null, detail: `unknown provider "${String(provider || '').slice(0, 32)}"` };
   }
@@ -1015,6 +1017,22 @@ export function evaluateProviderSpendCap({ provider, dailySpentUsd = 0, plannedR
     return { ok: false, code: 'INVALID_SPEND_AMOUNT', provider, failClosed: true, rollbackLatchPath: null, detail: 'spend amounts must be finite non-negative numbers' };
   }
   const cfg = config || readRecallProviderSpendCaps(kitDir, { logFile, commonDir, onError });
+  if (strictConfig && cfg.failClosed) {
+    return {
+      ok: false,
+      code: 'SPEND_CAP_CONFIG_INVALID',
+      provider,
+      dailySpentUsd: spent,
+      plannedRunUsd: planned,
+      runCapUsd: cfg.providers[provider]?.runUsd ?? 0,
+      dailyCapUsd: cfg.providers[provider]?.dailyUsd ?? 0,
+      failClosed: true,
+      configReason: cfg.reason,
+      logged: cfg.logged,
+      rollbackLatchPath: null,
+      detail: `provider spend cap config missing or corrupt (${cfg.reason || 'invalid'})`,
+    };
+  }
   const cap = cfg.providers[provider];
   if (planned > cap.runUsd) {
     return {
@@ -1844,6 +1862,28 @@ export function handleRateLimit429({ provider, booked = false, spawnedCalls = 0,
   return { failoverAllowed: false, strikeOne: true, provider, cooldownUntil: null, cooldownState: { ...(cooldownState || {}) } };
 }
 
+/** Reads kit.config.json recallNeutral.mode (fail-closed to 'shadow' on missing/corrupt; zero agent-writable latch). */
+export function readRecallNeutralMode(kitDir = KIT) {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(path.resolve(kitDir), 'kit.config.json'), 'utf8'));
+    const mode = cfg?.recallNeutral?.mode;
+    return mode === 'enforce' || mode === 'shadow' ? mode : 'shadow';
+  } catch {
+    return 'shadow';
+  }
+}
+
+/** Reads kit.config.json recallShadow.mode (fail-closed to 'shadow' on missing/corrupt; zero agent-writable latch). */
+export function readRecallShadowMode(kitDir = KIT) {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(path.resolve(kitDir), 'kit.config.json'), 'utf8'));
+    const mode = cfg?.recallShadow?.mode;
+    return mode === 'enforce' || mode === 'shadow' ? mode : 'shadow';
+  } catch {
+    return 'shadow';
+  }
+}
+
 /** Reads kit.config.json recallAuth.mode (rollback via recallAuth.mode="probe-file"; zero agent-writable latch). */
 export function readRecallAuthMode(kitDir = KIT) {
   try {
@@ -1855,7 +1895,7 @@ export function readRecallAuthMode(kitDir = KIT) {
   }
 }
 
-/** Resolves and strictly validates effective recall transport ('cli' or 'https'; defaults to 'https' when authMode === 'api'). */
+/** Resolves and strictly validates effective recall transport ('cli' or 'https'; defaults to 'https' when authMode === 'api', or when authMode === 'enforce' with API/OIDC credentials). */
 export function resolveEffectiveTransport({ authMode = 'shadow', transport = undefined, env = process.env } = {}) {
   const rawEnv = env?.KIT_RECALL_TRANSPORT;
   if (rawEnv !== undefined && rawEnv !== '' && rawEnv !== 'cli' && rawEnv !== 'https') {
@@ -1865,7 +1905,9 @@ export function resolveEffectiveTransport({ authMode = 'shadow', transport = und
     throw new Error(`transport "${String(transport).slice(0, 40)}" is invalid: expected cli or https`);
   }
   if (authMode === 'probe-file') return 'cli';
-  const chosen = transport || (rawEnv !== undefined && rawEnv !== '' ? rawEnv : null) || (authMode === 'api' ? 'https' : 'cli');
+  const hasApiCreds = Boolean(env?.ANTHROPIC_API_KEY || env?.GEMINI_API_KEY || env?.OPENAI_API_KEY || env?.XAI_API_KEY || env?.KIT_RECALL_VAULT_PATH);
+  const modeDefault = authMode === 'api' || (authMode === 'enforce' && hasApiCreds) ? 'https' : 'cli';
+  const chosen = transport || (rawEnv !== undefined && rawEnv !== '' ? rawEnv : null) || modeDefault;
   if (chosen !== 'cli' && chosen !== 'https') {
     throw new Error(`effective transport "${String(chosen).slice(0, 40)}" is invalid: expected cli or https`);
   }
@@ -1898,8 +1940,10 @@ export function resolveHttpsFailoverOrder({
   }
   if (anthropicOnly || forceOpusSerial) return ['anthropic'];
   const explicitSeat = Boolean(env?.KIT_GATE_PROVIDER || env?.KIT_GATE_MODEL);
+  const hasKitConfig = fs.existsSync(path.join(path.resolve(cwd), 'kit.config.json'));
+  const neutralMode = hasKitConfig ? readRecallNeutralMode(cwd) : 'enforce';
   const opusDefault = (autoDef && autoDef.autoDefault === false) || (!explicitSeat && !(autoDef && autoDef.autoDefault === true));
-  if (opusDefault) return ['anthropic'];
+  if (opusDefault || (neutralMode !== 'enforce' && !explicitSeat)) return ['anthropic'];
   const primary = seat?.provider || 'anthropic';
   const loaded = loadGateAnchors(baseRef, { cwd });
   const anchored = new Set();
@@ -3153,7 +3197,14 @@ function gate([base, head]) {
   // the base commit's calibration anchors hold, bound by seatHash; the two lines name one seat (K428). The head's own
   // anchors file is the PR under test, so it is never read.
   const modelOf = (re) => recordAdded.map((l) => l.match(re)).filter(Boolean).pop()?.[1];
-  const named = [['wording', modelOf(/^model: (\S+)$/)], ['behaviour', modelOf(/^behaviour model: (\S+)$/)]].filter(([, m]) => m);
+  const hasWordingGate = recordAdded.some((l) => /^gate:\s/.test(l));
+  const hasBehaveGate = recordAdded.some((l) => /^behaviour:\s/.test(l));
+  const explicitWording = modelOf(/^model: (\S+)$/);
+  const explicitBehave = modelOf(/^behaviour model: (\S+)$/);
+  const baseHasAnchors = hasWordingGate || hasBehaveGate ? spawnSync('git', ['cat-file', '-e', `${base}:${GATE_ANCHORS_REL}`], { cwd: KIT }).status === 0 : false;
+  const wordingModel = explicitWording || (hasWordingGate && baseHasAnchors ? GATE_PIN : null);
+  const behaveModel = explicitBehave || (hasBehaveGate && baseHasAnchors ? GATE_PIN : null);
+  const named = [['wording', wordingModel], ['behaviour', behaveModel]].filter(([, m]) => m);
   let anchorFault = null;
   if (named.length) {
     const models = [...new Set(named.map(([, m]) => m))];
@@ -3742,14 +3793,16 @@ async function main(argv) {
   const run = (cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', ...opts });
   try {
     // M1: all local preflights run BEFORE reserveQuota (!booked && spawnedCalls === 0 -> 0 burn).
+    const shadowMode = readRecallShadowMode(KIT);
     const autoDef = process.env.KIT_RECALL_AUTO_DEFAULT === '1'
-      ? resolveAutoDefaultSeat({ cwd: KIT, env: process.env, rollbackPath, licenceRollbackPath })
+      ? resolveAutoDefaultSeat({ cwd: KIT, env: process.env, rollbackPath, licenceRollbackPath, soakPassed: shadowMode === 'enforce' })
       : null;
     if (autoDef && autoDef.hookFault) hookFaultExit(autoDef.error);
     seat = autoDef && autoDef.ok ? { ok: true, seat: autoDef.seat } : resolveGateSeat({ env: process.env, rollbackPath, commonDir: common });
     if (!seat.ok && seat.hookFault) hookFaultExit(seat.error);
     if (!seat.ok) throw new Error(seat.error);
-    readRecallProviderSpendCaps(KIT, { commonDir: common, logStderr: true });
+    const spendCapCheck = evaluateProviderSpendCap({ provider: seat.seat.provider, dailySpentUsd: 0, plannedRunUsd: 0, kitDir: KIT, commonDir: common, strictConfig: true });
+    if (!spendCapCheck.ok) hookFaultExit(`${spendCapCheck.code}: ${spendCapCheck.detail}`);
     effectiveConcurrency = concurrency ?? (autoDef && autoDef.ok ? autoDef.concurrency : 1);
     if (licenceRollbackPath) {
       const licLatch = inspectRecallLicenceLatch(licenceRollbackPath);

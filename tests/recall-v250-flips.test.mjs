@@ -390,3 +390,67 @@ test('U10 #181 core.md <=116 B delta, #172 REM in evidence-and-failures.md <=14,
 	assert.equal(agents.replace(/\r\n/g, '\n'), fresh.get('project/AGENTS.md').replace(/\r\n/g, '\n'), 'project/AGENTS.md matches kit.mjs build');
 	assert.equal(builtEv.replace(/\r\n/g, '\n'), fresh.get('project/standards/evidence-and-failures.md').replace(/\r\n/g, '\n'), 'project/standards/evidence-and-failures.md matches kit.mjs build');
 });
+
+// why: guards rule:security-standards - verifies U10 Opus audit P1-1..P1-4 and P2-2 fixes (no Opus default in runScenario, unanchored pin refusal, live #160 flip consumers, strict spend cap enforcement, alias bans)
+test('U10 P1-1..P1-4 & P2-2: runScenario Haiku default, alias ban, #160 live flip consumers, and strict spend-cap enforcement', async () => {
+	const r = await import('../scripts/recall.mjs');
+	const behave = await import('../scripts/recall-behave.mjs');
+	// P1-1: runScenario with omitted model defaults to Haiku 5.5 (never Opus)
+	let argv = [];
+	behave.runScenario({
+		s: { id: 'x', prompt: 'p', checks: [] },
+		dir: makeTemp('u10-behave-'),
+		home: makeTemp('u10-behave-home-'),
+		run: (_cmd, args) => { argv = args; return { status: 0, stdout: JSON.stringify({ type: 'result', result: 'done' }), stderr: '' }; },
+	});
+	const opt = (name) => argv[argv.indexOf(name) + 1];
+	assert.equal(opt('--model'), 'claude-haiku-5-5', 'runScenario with omitted model must default to Haiku 5.5, never Opus');
+
+	// P2-2: unversioned CLI aliases are banned fail-closed (and plain 'sonnet' is refused by gateModel allowlist)
+	for (const alias of ['opus', 'opusplan', 'opus[1m]', 'sonnet[1m]', 'haiku[1m]', 'default']) {
+		const res = r.checkRecallModelPolicy(alias, { context: 'recall-alias-test' });
+		assert.equal(res.ok, false, `alias ${alias} must be rejected fail-closed`);
+		assert.equal(res.banned, true);
+	}
+	assert.throws(() => r.gateModel({ KIT_GATE_MODEL: 'sonnet' }), /not a gate model/);
+
+	// P1-3: #160 flips have real runtime consumers (not config-only)
+	assert.equal(r.readRecallNeutralMode(KIT), 'enforce');
+	assert.equal(r.readRecallShadowMode(KIT), 'enforce');
+	const corruptDir = makeTemp('u10-flip-corrupt-');
+	fs.writeFileSync(path.join(corruptDir, 'kit.config.json'), '{not-json', 'utf8');
+	assert.equal(r.readRecallNeutralMode(corruptDir), 'shadow', 'corrupt recallNeutral fails closed to shadow');
+	assert.equal(r.readRecallShadowMode(corruptDir), 'shadow', 'corrupt recallShadow fails closed to shadow');
+
+	// recallAuth.mode === 'enforce' defaults to 'https' when API creds are present, distinct from 'shadow' -> 'cli'
+	assert.equal(r.resolveEffectiveTransport({ authMode: 'enforce', env: { GEMINI_API_KEY: 'test' } }), 'https');
+	assert.equal(r.resolveEffectiveTransport({ authMode: 'shadow', env: { GEMINI_API_KEY: 'test' } }), 'cli');
+	assert.equal(r.resolveEffectiveTransport({ authMode: 'enforce', env: {} }), 'cli');
+	assert.equal(r.resolveEffectiveTransport({ authMode: 'enforce', transport: 'cli', env: { GEMINI_API_KEY: 'test' } }), 'cli');
+	assert.equal(r.resolveEffectiveTransport({ authMode: 'probe-file', transport: 'https', env: { GEMINI_API_KEY: 'test' } }), 'cli');
+
+	// recallNeutral.mode === 'shadow' constrains failover to ['anthropic'] when no explicit seat
+	const shadowDir = makeTemp('u10-neutral-shadow-');
+	fs.writeFileSync(path.join(shadowDir, 'kit.config.json'), JSON.stringify({ recallNeutral: { mode: 'shadow' } }), 'utf8');
+	assert.deepEqual(
+		r.resolveHttpsFailoverOrder({ seat: { provider: 'google' }, autoDef: { autoDefault: true }, cwd: shadowDir, env: {} }),
+		['anthropic'],
+		'recallNeutral=shadow restricts failover to anthropic',
+	);
+
+	// P1-4: strictConfig refuses corrupt/missing spend cap config before any process spawns
+	const strictFail = r.evaluateProviderSpendCap({ provider: 'anthropic', dailySpentUsd: 0, plannedRunUsd: 0, kitDir: corruptDir, strictConfig: true });
+	assert.equal(strictFail.ok, false);
+	assert.equal(strictFail.code, 'SPEND_CAP_CONFIG_INVALID');
+	assert.equal(strictFail.failClosed, true);
+	const strictPass = r.evaluateProviderSpendCap({ provider: 'anthropic', dailySpentUsd: 0, plannedRunUsd: 1, kitDir: KIT, strictConfig: true });
+	assert.equal(strictPass.ok, true);
+
+	// Both recall.mjs and recall-behave.mjs enforce evaluateProviderSpendCap(..., strictConfig: true) in main
+	const recallSrc = readUtf8('scripts/recall.mjs');
+	const behaveSrc = readUtf8('scripts/recall-behave.mjs');
+	assert.match(recallSrc, /evaluateProviderSpendCap\([^)]*strictConfig:\s*true/, 'recall.mjs main must enforce strictConfig spend caps');
+	assert.match(behaveSrc, /evaluateProviderSpendCap\([^)]*strictConfig:\s*true/, 'recall-behave.mjs main must enforce strictConfig spend caps');
+	assert.match(recallSrc, /soakPassed:\s*shadowMode === 'enforce'/, 'recall.mjs main must wire recallShadow.mode into resolveAutoDefaultSeat');
+	assert.match(recallSrc, /hasWordingGate && baseHasAnchors \? GATE_PIN : null/, 'recall.mjs gate must anchor-check omitted model against GATE_PIN');
+});
