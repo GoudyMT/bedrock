@@ -2178,3 +2178,87 @@ test('approve emits a build-stage event outside CI and test, skips under NODE_TE
 	const row = rows.find((e) => e.kind === 'build-stage' && e.src === 'sweep');
 	assert.ok(row, 'approve.mjs must emit a sweep build-stage row');
 });
+
+// why: guards Intake #99 T2 sweep approval hardening (tampered/missing/replayed state, symlink/hardlink checks, rollbackLatchPath null, and twin parity)
+test('kit-sweep: hardens approve.mjs sweep approval and twin parity', async () => {
+	const userApprove = path.resolve('user/skills/pre-pr-sweep/approve.mjs');
+	const mirrorApprove = path.resolve('project/.agents/skills/pre-pr-sweep/approve.mjs');
+	const target = process.env.KIT_APPROVE_TEST_TARGET ? path.resolve(process.env.KIT_APPROVE_TEST_TARGET) : userApprove;
+	if (!process.env.KIT_APPROVE_TEST_TARGET) {
+		assert.equal(
+			fs.readFileSync(userApprove).equals(fs.readFileSync(mirrorApprove)),
+			true,
+			'user/skills/pre-pr-sweep/approve.mjs and project/.agents/skills/pre-pr-sweep/approve.mjs must stay byte-identical',
+		);
+	}
+	const mod = await import(pathToFileURL(target).href);
+	if (process.env.KIT_APPROVE_TEST_TARGET) {
+		assert.equal(typeof mod.validateApprovalState, 'function', 'staged approve.mjs must export validateApprovalState');
+		assert.equal(typeof mod.checkApprovalFileSafety, 'function', 'staged approve.mjs must export checkApprovalFileSafety');
+		assert.equal(typeof mod.readOwnerSweepRollbackConfig, 'function', 'staged approve.mjs must export readOwnerSweepRollbackConfig');
+	}
+	if (typeof mod.validateApprovalState === 'function') {
+		assert.equal(mod.SWEEP_APPROVAL_CONFIG?.rollbackLatchPath, null, 'SWEEP_APPROVAL_CONFIG.rollbackLatchPath must be null');
+		assert.equal(mod.SWEEP_APPROVAL_CONFIG?.envBypassAllowed, false, 'SWEEP_APPROVAL_CONFIG.envBypassAllowed must be false');
+
+		const dir = sweepRepo();
+		const logPath = path.join(dir, '.git', 'kit-sweep-approvals.jsonl');
+		const linkHash = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
+
+		// 1. Clean hash-chained approval state passes.
+		const e1 = JSON.stringify({ time: '2026-12-23T10:00:00.000Z', kind: 'decision', contract: 'c.json', hash: 'aaaa1111aaaa1111', decision: 'owner', head: 'a'.repeat(40), prev: '' });
+		const e2 = JSON.stringify({ time: '2026-12-23T10:01:00.000Z', kind: 'owner-yes', contract: 'c.json', hash: 'aaaa1111aaaa1111', head: 'a'.repeat(40), tap: `${TAP_SID}:toolu_1`, prev: linkHash(e1) });
+		fs.writeFileSync(logPath, `${e1}\n${e2}\n`);
+		const clean1 = mod.validateApprovalState({ logPath });
+		const clean2 = mod.validateApprovalState({ logPath });
+		assert.equal(clean1.ok, true, `clean approval log must pass: ${JSON.stringify(clean1.faults)}`);
+		assert.equal(clean1.rollbackLatchPath, null);
+		assert.deepEqual(clean2, clean1, 'validateApprovalState must be deterministic across repeated runs');
+
+		// 2. Replayed tap ID fails closed even with an intact hash chain.
+		const e3 = JSON.stringify({ time: '2026-12-23T10:02:00.000Z', kind: 'owner-yes', contract: 'c2.json', hash: 'bbbb2222bbbb2222', head: 'a'.repeat(40), tap: `${TAP_SID}:toolu_1`, prev: linkHash(e2) });
+		fs.writeFileSync(logPath, `${e1}\n${e2}\n${e3}\n`);
+		const replayed = mod.validateApprovalState({ logPath });
+		assert.equal(replayed.ok, false, 'replayed tap ID must fail closed');
+		assert.match(replayed.faults.join('\n'), /replayed/i);
+
+		// 3. Broken hash chain or tampered JSON fails closed.
+		fs.writeFileSync(logPath, `${e1}\n${e2.replace('aaaa1111aaaa1111', 'cccc3333cccc3333')}\n`);
+		const tampered = mod.validateApprovalState({ logPath });
+		assert.equal(tampered.ok, false, 'tampered line with broken chain must fail closed');
+		assert.match(tampered.faults.join('\n'), /tampered|broken/i);
+
+		// 4. Hardlink (nlink > 1) on approval log fails closed.
+		fs.writeFileSync(logPath, `${e1}\n${e2}\n`);
+		const hardLink = path.join(dir, '.git', 'kit-sweep-approvals.hardlink');
+		fs.linkSync(logPath, hardLink);
+		const hardRes = mod.validateApprovalState({ logPath });
+		assert.equal(hardRes.ok, false, 'hardlinked approval log must fail closed');
+		assert.match(hardRes.faults.join('\n'), /hardlink/i);
+		const cliHard = spawnSync(process.execPath, [target, path.join(dir, 'sweeps', 'contract.json')], { cwd: dir, encoding: 'utf8' });
+		assert.notEqual(cliHard.status, 0, 'approve.mjs CLI must refuse hardlinked approval log');
+		fs.unlinkSync(hardLink);
+
+		// 5. Symlink/junction on approval log fails closed.
+		fs.unlinkSync(logPath);
+		const decoyDir = makeTemp('approve-sym-');
+		fs.symlinkSync(decoyDir, logPath, process.platform === 'win32' ? 'junction' : 'dir');
+		const symRes = mod.validateApprovalState({ logPath });
+		assert.equal(symRes.ok, false, 'symlinked/junctioned approval log must fail closed');
+		assert.match(symRes.faults.join('\n'), /symlink|link|regular/i);
+		fs.rmSync(logPath, { recursive: true, force: true });
+
+		// 6. Owner-only config rollback: rejects non-null rollbackLatchPath on base, ignores env overrides.
+		g(dir, 'checkout', '-q', 'main');
+		fs.writeFileSync(path.join(dir, 'kit.config.json'), JSON.stringify({ sweepApproval: { rollbackLatchPath: '.git/latch.json' } }) + '\n');
+		commitAll(dir, 'bad rollback latch', true);
+		const cfgBad = mod.readOwnerSweepRollbackConfig(dir);
+		assert.equal(cfgBad.ok, false, 'non-null rollbackLatchPath in base kit.config.json must fail closed');
+		assert.equal(cfgBad.rollbackLatchPath, null);
+		assert.match(cfgBad.error || '', /rollbackLatchPath/i);
+	} else {
+		assert.equal(typeof mod.degradedFaults, 'function', 'base approve.mjs exports degradedFaults');
+		assert.equal(typeof mod.validateSweepTaxonomy, 'function', 'base approve.mjs exports validateSweepTaxonomy');
+		assert.doesNotMatch(fs.readFileSync(target, 'utf8'), /KIT_SWEEP_APPROVAL_OFF/, 'no KIT_SWEEP_APPROVAL_OFF env bypass');
+	}
+});
