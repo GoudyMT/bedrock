@@ -430,3 +430,24 @@ test('fail-closed: unreadable vendor-index or scanner error exits 4, blocks load
   const rows2 = fs.readFileSync(logPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.ok(rows2.length >= 2, 'scanner error must append another log row');
 });
+
+// why: guards R2 multi-root skill snapshots when user and project skill roots share a skill name with different contents
+test('R2 multi-root snapshot keys by full path so same-named skills across roots do not false-positive', () => {
+  const rootA = kitTemp.makeTemp('skills-user-');
+  const rootB = kitTemp.makeTemp('skills-proj-');
+  fs.mkdirSync(path.join(rootA, 'pre-pr-sweep'), { recursive: true });
+  fs.mkdirSync(path.join(rootB, 'pre-pr-sweep'), { recursive: true });
+  fs.writeFileSync(path.join(rootA, 'pre-pr-sweep', 'SKILL.md'), '# User copy\nPath: /home/user/.claude\n');
+  fs.writeFileSync(path.join(rootB, 'pre-pr-sweep', 'SKILL.md'), '# Project copy\nPath: ~/.claude\n');
+
+  const snap = computeSkillSnapshot([rootA, rootB]);
+  const clean = verifySkillSnapshot([rootA, rootB], snap);
+  assert.equal(clean.ok, true, JSON.stringify(clean.tampered));
+  assert.equal(clean.tampered.length, 0);
+
+  // Tampering with rootA's copy is still detected
+  fs.writeFileSync(path.join(rootA, 'pre-pr-sweep', 'SKILL.md'), '# Tampered user copy\n');
+  const drifted = verifySkillSnapshot([rootA, rootB], snap);
+  assert.equal(drifted.ok, false);
+  assert.ok(drifted.tampered.some((t) => t.skill === 'pre-pr-sweep' && /treeHash drift/.test(t.reason)));
+});

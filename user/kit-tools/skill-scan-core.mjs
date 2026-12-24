@@ -641,6 +641,7 @@ export function scanSkillTree(dir, opts = {}) {
 
 export function computeSkillSnapshot(skillRoots) {
   const skills = {};
+  const skillsByDir = {};
   const roots = Array.isArray(skillRoots) ? skillRoots : [skillRoots];
   for (const r of roots) {
     if (!r || !fs.existsSync(r)) continue;
@@ -663,7 +664,10 @@ export function computeSkillSnapshot(skillRoots) {
         }
       };
       walkFiles(full, '');
-      skills[e.name] = { dir: toPosix(full), treeHash: hash, files };
+      const dirKey = toPosix(full);
+      const entry = { skill: e.name, dir: dirKey, treeHash: hash, files };
+      skills[e.name] = { dir: dirKey, treeHash: hash, files };
+      skillsByDir[dirKey] = entry;
     }
   }
   return {
@@ -672,6 +676,7 @@ export function computeSkillSnapshot(skillRoots) {
     rollbackLatchPath: ROLLBACK_LATCH_PATH,
     soakGate: SOAK_GATE,
     skills,
+    skillsByDir,
   };
 }
 
@@ -687,6 +692,7 @@ export function verifySkillSnapshot(skillRoots, baseline) {
       error: 'invalid or missing skill baseline snapshot',
     };
   }
+  const useByDir = Boolean(baseline.skillsByDir && typeof baseline.skillsByDir === 'object');
   const tampered = [];
   const added = [];
   const removed = [];
@@ -704,8 +710,10 @@ export function verifySkillSnapshot(skillRoots, baseline) {
       }
       if (!st.isDirectory()) continue;
       if (!fs.existsSync(path.join(full, 'SKILL.md'))) continue;
-      seen.add(e.name);
-      const base = baseline.skills[e.name];
+      const dirKey = toPosix(full);
+      const trackKey = useByDir ? dirKey : e.name;
+      seen.add(trackKey);
+      const base = useByDir ? baseline.skillsByDir[dirKey] : baseline.skills[e.name];
       if (!base) {
         added.push(e.name);
         tampered.push({ skill: e.name, reason: 'skill added mid-session' });
@@ -721,10 +729,20 @@ export function verifySkillSnapshot(skillRoots, baseline) {
       }
     }
   }
-  for (const name of Object.keys(baseline.skills)) {
-    if (!seen.has(name)) {
-      removed.push(name);
-      tampered.push({ skill: name, reason: 'skill removed mid-session' });
+  if (useByDir) {
+    for (const [dirKey, entry] of Object.entries(baseline.skillsByDir)) {
+      if (!seen.has(dirKey)) {
+        const name = entry?.skill || path.basename(dirKey);
+        removed.push(name);
+        tampered.push({ skill: name, reason: 'skill removed mid-session' });
+      }
+    }
+  } else {
+    for (const name of Object.keys(baseline.skills)) {
+      if (!seen.has(name)) {
+        removed.push(name);
+        tampered.push({ skill: name, reason: 'skill removed mid-session' });
+      }
     }
   }
   const ok = tampered.length === 0;
