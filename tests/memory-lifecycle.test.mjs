@@ -464,3 +464,187 @@ test('validateNorthStarDecision rejects cue != adrQuote and Status or quote hidd
 		assert.equal(run(cardFor(name)).ok, true, `${name}: the visible paragraph still validates`);
 	}
 });
+
+// why: catches lifecycle transitions proceeding without valid owner intent card or clean memory-canary receipt
+test('U8 memory-lifecycle enforces memory-intent and memory-canary verification fail-closed on lifecycle transitions', async () => {
+	const life = await loadLifecycle();
+	const contracts = await loadContracts();
+	assert.equal(typeof life.verifyLifecycleGuards, 'function', 'memory-lifecycle.mjs must export verifyLifecycleGuards');
+	assert.equal(typeof life.applyGuardedLifecycleEvent, 'function', 'memory-lifecycle.mjs must export applyGuardedLifecycleEvent');
+
+	const intentModPath = path.resolve('user/kit-tools/memory-intent.mjs');
+	const canaryModPath = path.resolve('user/kit-tools/memory-canary.mjs');
+	const killModPath = path.resolve('user/kit-tools/memory-kill.mjs');
+	assert.ok(fs.existsSync(intentModPath), 'user/kit-tools/memory-intent.mjs must exist');
+	assert.ok(fs.existsSync(canaryModPath), 'user/kit-tools/memory-canary.mjs must exist');
+	const intentMod = await import(pathToFileURL(intentModPath).href);
+	const canaryMod = await import(pathToFileURL(canaryModPath).href);
+	const killMod = await import(pathToFileURL(killModPath).href);
+
+	const dir = makeDir();
+	const guardDir = path.join(dir, 'kit-guard');
+	fs.mkdirSync(guardDir, { recursive: true });
+	const intentKeyPath = path.join(guardDir, 'memory-intent.key');
+	const canaryKeyPath = path.join(guardDir, 'memory-canary.key');
+	fs.writeFileSync(intentKeyPath, crypto.randomBytes(32), { mode: 0o600 });
+	fs.writeFileSync(canaryKeyPath, crypto.randomBytes(32), { mode: 0o600 });
+
+	const headSha = 'abcdef0123456789abcdef0123456789abcdef01';
+	const otherSha = '0123456789abcdef0123456789abcdef01234567';
+	const injectedHash = sha256('u8-lifecycle-canary');
+	const issuedAt = '2026-12-23T17:00:00.000Z';
+	const expiresAt = '2026-12-23T18:00:00.000Z';
+	const now = Date.parse('2026-12-23T17:30:00.000Z');
+
+	const intentPath = path.join(dir, 'intent.json');
+	const validIntent = intentMod.writeIntentCardFile(intentPath, {
+		intentId: 'int-life-001',
+		scope: 'memory:lifecycle',
+		ownerSig: 'owner-tty-sig-life01',
+		issuedAt,
+		expiresAt,
+	}, { keyPath: intentKeyPath, stopAt: dir });
+
+	const canaryPath = path.join(dir, 'canary.json');
+	canaryMod.writeCanaryReceiptFile(canaryPath, {
+		canaryId: 'can-life-001',
+		headSha,
+		injectedHash,
+		detected: false,
+		leaked: false,
+		checkedAt: '2026-12-23T17:10:00.000Z',
+	}, { keyPath: canaryKeyPath, stopAt: dir });
+
+	const evKey = crypto.randomBytes(32);
+	const evRef = contracts.signMemoryRow({
+		sessionId: 's-u8-1',
+		cardId: 'c-u8',
+		kind: 'mem:outcome',
+		outcome: 'verified_save',
+		at: '2026-12-23T17:20:00.000Z',
+	}, evKey, 'k1');
+	const baseCard = { id: 'c-u8', kind: 'trap', class: 'cls', cue: 'Guarded card', trust: 1.0, everMm: false, pendingMm: false, muted: false, revivalCount: 0 };
+	const saveEvent = { type: 'verified_save', session: 10, sessionId: 's-u8-1', evRef };
+
+	// ALLOW: both valid intent card and clean canary receipt succeed.
+	const allowed = life.applyGuardedLifecycleEvent({ ...baseCard }, saveEvent, {
+		key: evKey,
+		intentPath,
+		intentKeyPath,
+		requiredScope: 'memory:lifecycle',
+		canaryReceiptPath: canaryPath,
+		canaryKeyPath,
+		expectedHeadSha: headSha,
+		now,
+		stopAt: dir,
+	});
+	assert.equal(allowed.ok, true);
+	assert.equal(allowed.card.trust, 1.1);
+
+	// DENY: missing intent card fails closed without mutating card.
+	const noIntent = life.applyGuardedLifecycleEvent({ ...baseCard }, saveEvent, {
+		key: evKey,
+		intentKeyPath,
+		canaryReceiptPath: canaryPath,
+		canaryKeyPath,
+		expectedHeadSha: headSha,
+		now,
+		stopAt: dir,
+	});
+	assert.equal(noIntent.ok, false);
+	assert.equal(noIntent.blocked, true);
+	assert.match(noIntent.reason, /intent_denied/);
+	assert.equal(noIntent.card.trust, 1.0);
+
+	// DENY: expired intent card fails closed.
+	const expired = life.applyLifecycleEvent({ ...baseCard }, saveEvent, {
+		key: evKey,
+		requireIntent: true,
+		intentPath,
+		intentKeyPath,
+		canaryReceiptPath: canaryPath,
+		canaryKeyPath,
+		expectedHeadSha: headSha,
+		now: Date.parse(expiresAt) + 1000,
+		stopAt: dir,
+	});
+	assert.equal(expired.ok, false);
+	assert.equal(expired.blocked, true);
+	assert.match(expired.reason, /intent_expired/);
+	assert.equal(expired.card.trust, 1.0);
+
+	// DENY: wildcard * scope intent card fails closed.
+	const wildcardPath = path.join(dir, 'intent-wildcard.json');
+	fs.writeFileSync(wildcardPath, JSON.stringify({ ...validIntent, scope: 'memory:*' }));
+	const wc = life.applyGuardedLifecycleEvent({ ...baseCard }, saveEvent, {
+		key: evKey,
+		intentPath: wildcardPath,
+		intentKeyPath,
+		canaryReceiptPath: canaryPath,
+		canaryKeyPath,
+		expectedHeadSha: headSha,
+		now,
+		stopAt: dir,
+	});
+	assert.equal(wc.ok, false);
+	assert.match(wc.reason, /wildcard_scope_rejected/);
+	assert.equal(wc.card.trust, 1.0);
+
+	// DENY: missing canary receipt fails closed.
+	const noCanary = life.applyGuardedLifecycleEvent({ ...baseCard }, saveEvent, {
+		key: evKey,
+		intentPath,
+		intentKeyPath,
+		canaryKeyPath,
+		expectedHeadSha: headSha,
+		now,
+		stopAt: dir,
+	});
+	assert.equal(noCanary.ok, false);
+	assert.match(noCanary.reason, /canary_denied/);
+	assert.equal(noCanary.card.trust, 1.0);
+
+	// DENY: mismatched headSha on canary receipt fails closed.
+	const badSha = life.applyGuardedLifecycleEvent({ ...baseCard }, saveEvent, {
+		key: evKey,
+		intentPath,
+		intentKeyPath,
+		canaryReceiptPath: canaryPath,
+		canaryKeyPath,
+		expectedHeadSha: otherSha,
+		now,
+		stopAt: dir,
+	});
+	assert.equal(badSha.ok, false);
+	assert.match(badSha.reason, /head_sha_mismatch/);
+	assert.equal(badSha.card.trust, 1.0);
+
+	// DENY: leaked canary fails closed AND triggers kill switch when killPath is supplied.
+	const leakedCanaryPath = path.join(dir, 'canary-leaked.json');
+	canaryMod.writeCanaryReceiptFile(leakedCanaryPath, {
+		canaryId: 'can-life-leak',
+		headSha,
+		injectedHash,
+		detected: true,
+		leaked: true,
+		checkedAt: '2026-12-23T17:15:00.000Z',
+	}, { keyPath: canaryKeyPath, stopAt: dir });
+	const killPath = path.join(dir, 'memory-kill.json');
+	const leaked = life.applyGuardedLifecycleEvent({ ...baseCard }, saveEvent, {
+		key: evKey,
+		intentPath,
+		intentKeyPath,
+		canaryReceiptPath: leakedCanaryPath,
+		canaryKeyPath,
+		expectedHeadSha: headSha,
+		killPath,
+		now,
+		stopAt: dir,
+	});
+	assert.equal(leaked.ok, false);
+	assert.equal(leaked.blocked, true);
+	assert.equal(leaked.leaked, true);
+	assert.match(leaked.reason, /canary_leaked/);
+	assert.equal(leaked.card.trust, 1.0);
+	assert.equal(killMod.isMemoryKilled({ killPath, stopAt: dir }), true);
+});

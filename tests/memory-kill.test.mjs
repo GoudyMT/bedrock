@@ -126,3 +126,114 @@ test('U2 runKillCanaryDrill passes all Day-1 kill-switch checks cleanly', async 
 	assert.equal(drill.ok, true);
 	assert.ok(drill.passed >= 4 && drill.passed === drill.total);
 });
+
+// why: catches leaked or tampered memory-canary receipts failing to trip L1 kill switch or honoring env-var bypasses
+test('U8 triggerCanaryLeakKill trips L1 kill switch fail-closed on leaked or invalid canary with zero env-var bypass', async () => {
+	const cryptoMod = await import('node:crypto');
+	const kill = await loadKill();
+	assert.equal(typeof kill.triggerCanaryLeakKill, 'function', 'memory-kill.mjs must export triggerCanaryLeakKill');
+
+	const canaryModPath = path.resolve('user/kit-tools/memory-canary.mjs');
+	assert.ok(fs.existsSync(canaryModPath), 'user/kit-tools/memory-canary.mjs must exist');
+	const canary = await import(pathToFileURL(canaryModPath).href);
+
+	const dir = makeDir();
+	const guardDir = path.join(dir, 'kit-guard');
+	fs.mkdirSync(guardDir, { recursive: true });
+	const keyPath = path.join(guardDir, 'memory-canary.key');
+	fs.writeFileSync(keyPath, cryptoMod.randomBytes(32), { mode: 0o600 });
+
+	const killPath = path.join(dir, 'memory-kill.json');
+	const headSha = '11223344556677889900aabbccddeeff00112233';
+	const injectedHash = cryptoMod.createHash('sha256').update('u8-kill-canary', 'utf8').digest('hex');
+
+	// Clean non-leaked receipt does NOT trigger kill switch.
+	const cleanPath = path.join(dir, 'canary-clean.json');
+	canary.writeCanaryReceiptFile(cleanPath, {
+		canaryId: 'can-kill-clean',
+		headSha,
+		injectedHash,
+		detected: false,
+		leaked: false,
+		checkedAt: '2026-12-23T17:00:00.000Z',
+	}, { keyPath, stopAt: dir });
+
+	const cleanRes = kill.triggerCanaryLeakKill({
+		receiptPath: cleanPath,
+		expectedHeadSha: headSha,
+		keyPath,
+		killPath,
+		stopAt: dir,
+	});
+	assert.equal(cleanRes.ok, true);
+	assert.equal(cleanRes.triggered, false);
+	assert.equal(kill.isMemoryKilled({ killPath, stopAt: dir }), false);
+
+	// Refuses mode 'off' on canary leak trigger.
+	assert.throws(
+		() => kill.triggerCanaryLeakKill({
+			receiptPath: cleanPath,
+			expectedHeadSha: headSha,
+			keyPath,
+			killPath,
+			mode: 'off',
+			stopAt: dir,
+		}),
+		(err) => err && err.exitCode === 2 && err.hookFault === true,
+	);
+
+	// Leaked canary immediately trips L1 hard kill even when hostile env vars are set.
+	const leakedPath = path.join(dir, 'canary-leaked.json');
+	canary.writeCanaryReceiptFile(leakedPath, {
+		canaryId: 'can-kill-leaked',
+		headSha,
+		injectedHash,
+		detected: true,
+		leaked: true,
+		checkedAt: '2026-12-23T17:05:00.000Z',
+	}, { keyPath, stopAt: dir });
+
+	const prevOverride = process.env.KIT_MEMORY_KILL_OVERRIDE;
+	const prevBypass = process.env.MEMORY_CANARY_BYPASS;
+	process.env.KIT_MEMORY_KILL_OVERRIDE = '1';
+	process.env.MEMORY_CANARY_BYPASS = 'true';
+	try {
+		const leakRes = kill.triggerCanaryLeakKill({
+			receiptPath: leakedPath,
+			expectedHeadSha: headSha,
+			keyPath,
+			killPath,
+			stopAt: dir,
+		});
+		assert.equal(leakRes.ok, false);
+		assert.equal(leakRes.triggered, true);
+		assert.equal(leakRes.killed, true);
+		assert.equal(leakRes.leaked, true);
+		assert.equal(leakRes.reason, 'canary_leaked');
+		assert.equal(leakRes.killState.mode, 'hard');
+		assert.equal(kill.isMemoryKilled({ killPath, stopAt: dir }), true);
+		const st = kill.readKillState({ killPath, stopAt: dir });
+		assert.equal(st.mode, 'hard');
+		assert.equal(st.epoch, 1);
+		assert.match(st.reason, /canary-leak/i);
+	} finally {
+		if (prevOverride === undefined) delete process.env.KIT_MEMORY_KILL_OVERRIDE;
+		else process.env.KIT_MEMORY_KILL_OVERRIDE = prevOverride;
+		if (prevBypass === undefined) delete process.env.MEMORY_CANARY_BYPASS;
+		else process.env.MEMORY_CANARY_BYPASS = prevBypass;
+	}
+
+	// Tampered/missing canary receipt also trips kill switch fail-closed on a fresh kill file.
+	const killPath2 = path.join(dir, 'memory-kill-2.json');
+	const missingRes = kill.triggerCanaryLeakKill({
+		receiptPath: path.join(dir, 'absent-canary.json'),
+		expectedHeadSha: headSha,
+		keyPath,
+		killPath: killPath2,
+		stopAt: dir,
+	});
+	assert.equal(missingRes.ok, false);
+	assert.equal(missingRes.triggered, true);
+	assert.equal(missingRes.killed, true);
+	assert.equal(kill.isMemoryKilled({ killPath: killPath2, stopAt: dir }), true);
+});
