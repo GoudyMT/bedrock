@@ -527,11 +527,10 @@ test('R1-F8 hasCombinedSecret catches >4-leaf splits and key+value concatenated 
 // why: catches U7 curator graduation receipt wiring failing to reject ungraduated, tampered, oversize, non-ASCII, hardlinked, or symlinked receipts
 test('U7 curator graduation wires shadow-graduation receipt checks and fails closed on invalid, hardlinked, symlinked, or ungraduated receipts', async () => {
 	const mod = await loadCurator();
-	const sg = await import(pathToFileURL(path.resolve('user/kit-tools/shadow-graduation.mjs')).href);
-
 	for (const fn of ['verifyCuratorGraduationReceipt', 'verifyCuratorGraduationReceiptFile', 'issueCuratorGraduationReceipt']) {
 		assert.equal(typeof mod[fn], 'function', `memory-curator.mjs must export ${fn}`);
 	}
+	const sg = await import(pathToFileURL(path.resolve('user/kit-tools/shadow-graduation.mjs')).href);
 
 	const validInput = (over = {}) => ({
 		gateId: mod.CURATOR_SHADOW_ID,

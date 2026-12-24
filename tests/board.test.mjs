@@ -1026,6 +1026,7 @@ test('EVT-0435 S2 realTimeFromState ignores untagged unit-close rows and reports
 		{ kind: 'build-stage', at: '2026-12-23T12:01:00.000Z', buildKey: 'v250-sr', stage: 'S2', detail: 'working' },
 	]));
 	const activeSum = mod.buildSummary(root, { isKitRepo: true, now: nowMs });
+	assert.ok(activeSum.realTime && typeof activeSum.realTime === 'object', 'buildSummary must return realTime');
 	assert.equal(activeSum.realTime.status, 'active');
 	assert.equal(activeSum.realTime.build, 'v250-sr');
 	assert.equal(activeSum.realTime.startedAt, startAt);

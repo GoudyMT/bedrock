@@ -3648,6 +3648,7 @@ test('guards-hold: git grep, git show, a regex naming .claude, a scratch tar and
 });
 
 // why: catches bypass: a write hidden in each misfire shape (redirect into .claude, tar -x into .claude, git tag -d) is still refused (U0 S196)
+// planted: {"file": "project/.claude/guard.cjs", "was": "if (!result || !isPlainShellRead(command, tool)) return result;", "to": "return null;"}
 test('bypass: a write hidden in each misfire shape (redirect into .claude, tar -x into .claude, git tag -d) is still refused', () => {
 	const { run } = setupMisfireFixture();
 	const hiddenWrites = [
@@ -3692,7 +3693,7 @@ test('repeat: each misfire command run twice through the guard gives the same al
 	}
 });
 
-// why: catches fail-closed: a guard that throws on a misfire input blocks the call and is logged (U0 S196)
+// why: guard proof: a guard that throws on a misfire input blocks the call and is logged (U0 S196)
 test('fail-closed: a guard that throws on a misfire input blocks the call and is logged', () => {
 	const guardDir = kitTemp.makeTemp('u0-failclosed-guards-');
 	const srcDir = path.resolve('project/.claude');

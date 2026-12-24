@@ -1476,8 +1476,8 @@ test('sweep fixes: no-VERSION repo gets semverTier none, non-tests *.test.mjs st
 // why: catches Intake #182 pre-Push #2 wiring regressions (M1+M3+M4+M4b+M5+M6+M8) so merge-gate autofix fails closed on missing or invalid receipts
 test('merge-gate: invokes ci-fix-gates M1+M3+M4+M4b+M5+M6+M8 pre-Push #2 and fails closed on missing/invalid receipt', async () => {
 	const gate = await import('../user/kit-tools/merge-gate.mjs');
-	const ciGates = await import('../user/kit-tools/ci-fix-gates.mjs');
 	assert.equal(typeof gate.prePush2GateCheck, 'function', 'merge-gate.mjs must export prePush2GateCheck');
+	const ciGates = await import('../user/kit-tools/ci-fix-gates.mjs');
 
 	const s = setup();
 	const baseSha = sh(s.work, 'rev-parse', 'refs/remotes/origin/main');
@@ -1669,8 +1669,8 @@ test('bypass: agent-writable latch file or local env override cannot bypass merg
 // why: catches Intake #182 non-determinism so running merge-gate pre-Push #2 twice on identical state yields identical verdict
 test('repeat: running merge-gate pre-Push #2 twice on identical state yields identical verdict', async () => {
 	const gate = await import('../user/kit-tools/merge-gate.mjs');
-	const ciGates = await import('../user/kit-tools/ci-fix-gates.mjs');
 	assert.equal(typeof gate.prePush2GateCheck, 'function', 'merge-gate.mjs must export prePush2GateCheck');
+	const ciGates = await import('../user/kit-tools/ci-fix-gates.mjs');
 
 	const s = setup();
 	const baseSha = sh(s.work, 'rev-parse', 'refs/remotes/origin/main');
@@ -1758,6 +1758,7 @@ test('fail-closed: unreadable config or missing M4b/M8 receipt blocks merge-gate
 // why: catches P1-1, P2-1, and P2-3 regressions so local ref tampering cannot bypass pre-Push #2, M5 scopes to the autofix delta, and autofix consumes M8 nonces
 test('merge-gate: autofix pins authoritative baseSha against local ref tampering, scopes M5 to autofix delta, and consumes M8 nonce', async () => {
 	const gate = await import('../user/kit-tools/merge-gate.mjs');
+	assert.equal(typeof gate.prePush2GateCheck, 'function', 'merge-gate.mjs must export prePush2GateCheck');
 	const ciGates = await import('../user/kit-tools/ci-fix-gates.mjs');
 
 	// 1. P1-1: prePush2GateCheck fails closed when baseSha is omitted or non-40-hex (no DEFAULT_BASE_REFS fallback).

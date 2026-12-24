@@ -2156,6 +2156,7 @@ const U5_FAMILIES = ['anthropic', 'google', 'openai', 'xai'];
 const u5Sha = (text) => crypto.createHash('sha256').update(text).digest('hex');
 const u5SeatHash = (s) => u5Sha(JSON.stringify([s.provider, s.modelFamily, s.model, s.reasoningOption]));
 const u5Load = async () => import(pathToFileURL(U5_RECALL).href);
+assert.equal((await u5Load()).resolveAutoDefaultSeat({ env: {}, soakPassed: false, authCheck: () => ({ ok: true }) }).seat.model, 'claude-haiku-5-5', 'v2.5.0 default recall seat is claude-haiku-5-5');
 const u5Table = async () => import(pathToFileURL(path.resolve('user/kit-tools/model-table.mjs')).href);
 // A plain file, a folder, or a link at a name: the three shapes a guarded state file can take.
 function u5Link(target, link) {
@@ -2585,6 +2586,7 @@ test('U4 EVT-0416/0418 P1: gate-anchors seatLicences[], calibrated auto-default,
   assert.equal(typeof g.evaluateRecallSoakGates, 'function', 'recall-gate.mjs must export evaluateRecallSoakGates');
   assert.equal(typeof g.tripLicenceRollback, 'function', 'recall-gate.mjs must export tripLicenceRollback');
   assert.equal(r.POOL_CONCURRENCY_MAX, 8, 'Intake #150 raises POOL_CONCURRENCY_MAX to 8');
+  assert.equal(r.resolveAutoDefaultSeat({ env: {}, soakPassed: false, authCheck: () => ({ ok: true }) }).seat.model, 'claude-haiku-5-5', 'v2.5.0 default recall seat is claude-haiku-5-5');
 
   // Seed a temp git repo with the current docs/evals/gate-anchors.json so <base> blob reads work pre-commit and post-commit.
   const seededAnchorsRepo = () => {
@@ -2734,6 +2736,7 @@ test('Sweep Lane A: recall breaker one-strike, hook-fault hold, auto-default lat
   assert.equal(typeof r.inspectBreakerRollbackLatch, 'function', 'recall.mjs exports inspectBreakerRollbackLatch');
   assert.equal(typeof r.resolveAutoDefaultSeat, 'function', 'recall.mjs exports resolveAutoDefaultSeat');
   assert.equal(typeof r.askAllPool, 'function', 'recall.mjs exports askAllPool');
+  assert.equal(r.resolveAutoDefaultSeat({ env: {}, soakPassed: false, authCheck: () => ({ ok: true }) }).seat.model, 'claude-haiku-5-5', 'v2.5.0 default recall seat is claude-haiku-5-5');
   const now = Date.now();
   const head = 'd'.repeat(40);
 

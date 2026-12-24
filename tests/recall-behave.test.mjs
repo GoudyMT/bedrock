@@ -242,7 +242,11 @@ test('the behaviour line (K198) needs 5 runs a side from the same day and names 
 	const SON = 'claude-sonnet-5-5';
 	const sonnetLine = behaviourLine({ label: 'x', cand: onModel(five('cand'), SON), base: onModel(five('base'), SON), control: onModel([save('control', ['1-a', '2-b', '3-c'])], SON) });
 	assert.match(sonnetLine, /^behaviour model: claude-sonnet-5-5$/m);
-	assert.doesNotMatch(behaviourLine({ label: 'x', cand: onModel(five('cand'), 'claude-haiku-5-5'), base: five('base'), control }), /behaviour model:/);
+	let haikuLine = '';
+	assert.doesNotThrow(() => {
+		haikuLine = behaviourLine({ label: 'x', cand: onModel(five('cand'), 'claude-haiku-5-5'), base: five('base'), control });
+	}, 'default behave model must be claude-haiku-5-5');
+	assert.doesNotMatch(haikuLine, /behaviour model:/);
 	assert.throws(() => behaviourLine({ label: 'x', cand: onModel(five('cand'), 'claude-opus-5-5'), base: onModel(five('base'), 'claude-opus-5-5'), control: onModel([save('control', ['1-a', '2-b', '3-c'])], 'claude-opus-5-5') }), /BANNED_MODEL_OPUS/);
 	assert.throws(() => behaviourLine({ label: 'x', cand: onModel(five('cand'), SON), base: five('base'), control }), /more than one model/);
 	const late = [...five('base').slice(1), save('base', [], '2026-11-18T09:00:00.000Z')];

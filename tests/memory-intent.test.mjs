@@ -36,7 +36,7 @@ const ISSUED_AT = '2026-12-23T17:00:00.000Z';
 const EXPIRES_AT = '2026-12-23T18:00:00.000Z';
 const MID_NOW = Date.parse('2026-12-23T17:30:00.000Z');
 
-// why: catches missing memory-intent.mjs exports, wrong byte/field constants, or banned dependencies
+// why: guard proof: memory-intent.mjs exports exact 6-field 512B owner intent card API with zero sqlite or env bypasses
 test('U8 memory-intent.mjs exports exact 6-field 512B owner intent card API with zero sqlite or env bypasses', async () => {
 	const mod = await loadIntent();
 	assert.equal(mod.INTENT_CARD_MAX_BYTES, 512);

@@ -36,7 +36,7 @@ const HEAD_SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 const OTHER_SHA = '9876543210fedcba0987654321fedcba09876543';
 const INJECTED_HASH = crypto.createHash('sha256').update('canary-payload-v1', 'utf8').digest('hex');
 
-// why: catches missing memory-canary.mjs exports, wrong byte/field constants, or banned dependencies
+// why: guard proof: memory-canary.mjs exports exact 7-field 400B receipt API with zero sqlite or env bypasses
 test('U8 memory-canary.mjs exports exact 7-field 400B receipt API with zero sqlite or env bypasses', async () => {
 	const mod = await loadCanary();
 	assert.equal(mod.CANARY_RECEIPT_MAX_BYTES, 400);

@@ -3957,6 +3957,7 @@ test('U9 kit-gate and agent-model wire memory canary and owner intent guards fai
 
 // why: catches ci-fix or unit-lock omitting C1 over-740 shard routing, curator 10-run graduation gate, M4b/M8 gate checks, or canary/intent enforcement
 test('U9 ci-fix and unit-lock wire C1 over-740 shard routing, curator 10-run graduation gate, M4b/M8 gates, and canary/intent guards', async () => {
+	assert.equal(fs.existsSync(path.resolve('user/kit-tools/ci-fix-gates.mjs')), true, 'U9 requires ci-fix-gates.mjs');
 	const ciFixMod = await import(pathToFileURL(path.resolve('user/kit-tools/ci-fix.mjs')).href);
 	const unitLockMod = await import(pathToFileURL(path.resolve('user/kit-tools/unit-lock.mjs')).href);
 	const curatorMod = await import(pathToFileURL(path.resolve('user/kit-tools/memory-curator.mjs')).href);

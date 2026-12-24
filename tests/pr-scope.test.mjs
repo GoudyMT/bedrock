@@ -142,7 +142,7 @@ test('INSTALL_SAFE allows untagged test-harness files without opening unrelated 
 	}
 });
 
-// why: catches pr-scope: RISKY matches the 4 gate scripts, red at base (U0 S197)
+// why: guards rule:security-standards - pr-scope RISKY matches the 4 gate scripts (U0 S197)
 test('pr-scope: RISKY matches the 4 gate scripts, red at base', async () => {
 	const { RISKY, classifyFile } = await import('../scripts/pr-scope.mjs');
 	const gates = [

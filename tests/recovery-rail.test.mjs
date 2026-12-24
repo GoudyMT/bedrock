@@ -718,9 +718,9 @@ test('checkPushRecoveryRail binds every non-delete pushed ref to receipt headSha
 // why: catches recovery-rail staying in shadow mode, honoring env bypasses, or missing M8 closeout gate enforcement on push
 test('U9 recovery-rail flips post-soak default to enforce mode while preserving owner-only rail-kill and M8 closeout gate', async () => {
 	const rail = await import(new URL('../user/kit-tools/recovery-rail.mjs', import.meta.url).href);
-	const gates = await import(new URL('../user/kit-tools/ci-fix-gates.mjs', import.meta.url).href);
 	assert.equal(rail.RAIL_DEFAULT_MODE, 'enforce', 'post-soak recovery rail default mode must be enforce');
 	assert.equal(rail.ROLLBACK_LATCH_PATH, null);
+	const gates = await import(new URL('../user/kit-tools/ci-fix-gates.mjs', import.meta.url).href);
 
 	// Repo with legacy kit.config.json recoveryRail.mode='shadow' must still enforce post-soak.
 	const { root, home, key } = makeFixtureRepo();
@@ -828,12 +828,11 @@ test('U9 recovery-rail flips post-soak default to enforce mode while preserving 
 // why: catches verify.mjs omitting Push #1 M4b/M8 parity, minting unverified M4b receipts, or skipping --vendor-index script hash enforcement
 test('U9 verify.mjs wires Push #1 M4b full test-check parity, M8 closeout gate, verified receipt minting, and --vendor-index hash verification', async () => {
 	const verifyMod = await import(new URL('../scripts/verify.mjs', import.meta.url).href);
-	const gates = await import(new URL('../user/kit-tools/ci-fix-gates.mjs', import.meta.url).href);
-	const scanCore = await import(new URL('../user/kit-tools/skill-scan-core.mjs', import.meta.url).href);
-
 	assert.equal(typeof verifyMod.checkPush1Parity, 'function', 'verify.mjs must export checkPush1Parity');
 	assert.equal(typeof verifyMod.mintVerifiedM4bReceipt, 'function', 'verify.mjs must export mintVerifiedM4bReceipt');
 	assert.equal(typeof verifyMod.verifyVendorIndex, 'function', 'verify.mjs must export verifyVendorIndex');
+	const gates = await import(new URL('../user/kit-tools/ci-fix-gates.mjs', import.meta.url).href);
+	const scanCore = await import(new URL('../user/kit-tools/skill-scan-core.mjs', import.meta.url).href);
 
 	// 1) Docs-only skip when HEAD codeTestsTreeSha === base codeTestsTreeSha.
 	const { root, baseSha } = makeFixtureRepo();
@@ -958,7 +957,7 @@ test('U9 verify.mjs wires Push #1 M4b full test-check parity, M8 closeout gate, 
 	assert.equal(corruptVendor.exitCode, scanCore.EXIT_CODES.ERROR);
 });
 
-// why: catches ci-install-check widening OTHER_GUARD or dropping active test-scope/agent-model launcher parity or U1/U3/U6/U7/U8 installed tools
+// why: guard proof: ci-install-check keeps OTHER_GUARD tight, enforces active test-scope and agent-model parity, and checks U1/U3/U6/U7/U8 tools landed
 test('U9 ci-install-check keeps OTHER_GUARD tight, enforces active test-scope and agent-model parity, and checks U1/U3/U6/U7/U8 tools landed', () => {
 	const ciSrc = fs.readFileSync(CI_INSTALL_CHECK, 'utf8');
 	const ogMatch = /const OTHER_GUARD = \[([\s\S]*?)\n\t\t\];/.exec(ciSrc);

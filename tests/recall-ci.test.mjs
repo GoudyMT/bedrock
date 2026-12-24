@@ -66,7 +66,9 @@ test('the CI recall job runs the candidate, the baseline and the scorer on three
 
 // why: guards rule:security-standards and rule:outward-acts - EVT-0288 + SPOF-01 v2 Arm 3a (U5): the four-vendor recall job keeps federation with no stored key, leaves the OpenAI and xAI brokers off until the owner sets an https URL, installs the xAI CLI only from a pinned and hashed tarball, and blinds the scorer in bwrap (Carbon R2 V21-N1..N3)
 test('U5 recall.yml: four-vendor OIDC with 0 secrets, brokers off by default, pinned xAI tarball, fetch-depth 0 on cand, and bwrap scorer blinding', async (t) => {
-	assert.match(fs.readFileSync(path.resolve('.github/workflows/recall.yml'), 'utf8'), /OPENAI_OIDC_EXCHANGE_URL/);
+	const u5InitWf = fs.readFileSync(path.resolve('.github/workflows/recall.yml'), 'utf8');
+	assert.match(u5InitWf, /OPENAI_OIDC_EXCHANGE_URL/);
+	assert.equal((u5InitWf.match(/id-token: write/g) || []).length, 2, 'id-token on the matrix arm job and score alone');
 const U5_WF = () => fs.readFileSync(path.resolve('.github/workflows/recall.yml'), 'utf8');
 const u5Job = (wf, name) => (wf.split(`\n  ${name}:\n`)[1] || '').split(/\n  [a-z]+:\n/)[0];
 // Every run: body, block (| or >) or inline, so an expression on a one-line run: cannot hide.
@@ -184,7 +186,7 @@ test('V235 Sweep R1 recall.yml: --proto-redir https and strict agy_dir binary ch
 	assert.doesNotMatch(wf, /\|\|\s*agy --version/, 'no fallback to ambient agy on PATH');
 });
 
-// why: catches recall-ci: recall.yml has one matrix job with arm candidate and baseline feeding score, red at base (U0 S196)
+// why: guards rule:security-standards - recall.yml has one matrix job with arm candidate and baseline feeding score (U0 S196)
 test('recall-ci: recall.yml has one matrix job with arm candidate and baseline feeding score, red at base', () => {
 	const wf = fs.readFileSync(path.resolve('.github/workflows/recall.yml'), 'utf8').replace(/\r\n/g, '\n');
 	const parts = wf.slice(wf.search(/^jobs:$/m)).split(/^  ([a-z0-9_-]+):$/m);
@@ -199,7 +201,7 @@ test('recall-ci: recall.yml has one matrix job with arm candidate and baseline f
 	assert.match(jobsMap.score, new RegExp(`needs:\\s*(?:\\[${armId}\\]|${armId}\\b|\\n\\s+- ${armId}\\b)`), `score must feed from ${armId}`);
 });
 
-// why: catches recall-ci: provider google runs with no ANTHROPIC_FEDERATION_RULE_ID gate, red at base (U0 S196)
+// why: guards rule:security-standards - provider google runs with no ANTHROPIC_FEDERATION_RULE_ID gate (U0 S196)
 test('recall-ci: provider google runs with no ANTHROPIC_FEDERATION_RULE_ID gate, red at base', () => {
 	const wf = fs.readFileSync(path.resolve('.github/workflows/recall.yml'), 'utf8').replace(/\r\n/g, '\n');
 	const parts = wf.slice(wf.search(/^jobs:$/m)).split(/^  ([a-z0-9_-]+):$/m);
@@ -212,7 +214,7 @@ test('recall-ci: provider google runs with no ANTHROPIC_FEDERATION_RULE_ID gate,
 	assert.match(wf, /google\)\s*\[\[[^\n]*GOOGLE_WORKLOAD_IDENTITY_PROVIDER/, 'google provider setup checks Google WIF, not Anthropic federation');
 });
 
-// why: catches recall-ci: recall.yml is at least 150 lines shorter than base 538 (U0 S196)
+// why: guards rule:security-standards - recall.yml is at least 150 lines shorter than base 538 (U0 S196)
 test('recall-ci: recall.yml is at least 150 lines shorter than base 538', () => {
 	const wf = fs.readFileSync(path.resolve('.github/workflows/recall.yml'), 'utf8').replace(/\r\n/g, '\n');
 	const lineCount = wf.replace(/\n$/, '').split('\n').length;

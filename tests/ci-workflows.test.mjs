@@ -774,7 +774,7 @@ const U0_GATE_SCRIPTS = [
 	'project/.claude/guard-delete-check.cjs',
 ];
 
-// why: catches ci-workflows: each PR-path ci-map-resolve call runs the base copy, red while ci.yml:125 runs the PR copy (U0 S197)
+// why: guards rule:security-standards - each PR-path ci-map-resolve call runs the base copy (U0 S197)
 test('ci-workflows: each PR-path ci-map-resolve call runs the base copy, red while ci.yml:125 runs the PR copy', () => {
 	const ci = read('.github/workflows/ci.yml').replace(/\r\n/g, '\n');
 	const sites = [
@@ -797,7 +797,7 @@ test('ci-workflows: each PR-path ci-map-resolve call runs the base copy, red whi
 	assert.match(ktMap.split(/\belse\b/)[1] || '', /node scripts\/ci-map-resolve\.mjs --run-id "\$RUN_ID"/, 'kit-tests non-PR else branch stays on scripts/ci-map-resolve.mjs');
 });
 
-// why: catches ci-workflows: each git show step sets GIT_NO_REPLACE_OBJECTS 1, red on ci.yml:137 (U0 S197)
+// why: guards rule:security-standards - each git show step sets GIT_NO_REPLACE_OBJECTS 1 (U0 S197)
 test('ci-workflows: each git show step sets GIT_NO_REPLACE_OBJECTS 1, red on ci.yml:137', () => {
 	const ci = read('.github/workflows/ci.yml').replace(/\r\n/g, '\n');
 	const gitShowSteps = [];
@@ -814,7 +814,7 @@ test('ci-workflows: each git show step sets GIT_NO_REPLACE_OBJECTS 1, red on ci.
 	assert.deepEqual(missing, [], `git show steps missing GIT_NO_REPLACE_OBJECTS: '1'`);
 });
 
-// why: catches ci-workflows: Layer 3 scanner flags a PR-copy node, bash, sh, npx or ./script step before the base judge, canaries RB1..RB5 each caught (U0 S197)
+// why: guards rule:security-standards - Layer 3 scanner flags PR-copy script steps before the base judge, canaries RB1..RB5 (U0 S197)
 test('ci-workflows: Layer 3 scanner flags a PR-copy node, bash, sh, npx or ./script step before the base judge, canaries RB1..RB5 each caught', () => {
 	const wrap = (stepYaml) => `jobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n${stepYaml}\n      - name: Judge\n        run: node "$RUNNER_TEMP/base/scripts/test-check.mjs"\n`;
 	const canaries = [
@@ -841,7 +841,7 @@ test('ci-workflows: Layer 3 scanner flags a PR-copy node, bash, sh, npx or ./scr
 	assert.deepEqual(liveFindings, [], `live ci.yml has PR-copy execution before a base judge`);
 });
 
-// why: catches ci-workflows: a step writing BASH_ENV, GITHUB_ENV or GITHUB_PATH before the base judge is flagged (U0 S197)
+// why: guards rule:security-standards - a step writing BASH_ENV, GITHUB_ENV or GITHUB_PATH before the base judge is flagged (U0 S197)
 test('ci-workflows: a step writing BASH_ENV, GITHUB_ENV or GITHUB_PATH before the base judge is flagged', () => {
 	const wrap = (stepYaml) => `jobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n${stepYaml}\n      - name: Judge\n        run: node "$RUNNER_TEMP/base/scripts/test-check.mjs"\n`;
 	const poisonCanaries = [
@@ -863,7 +863,7 @@ test('ci-workflows: a step writing BASH_ENV, GITHUB_ENV or GITHUB_PATH before th
 	assert.deepEqual(scanWorkflowTrustBoundary(read('.github/workflows/ci.yml')), [], 'live ci.yml must pass Layer 3 trust-boundary scan');
 });
 
-// why: catches ci-workflows: RISKY and workflow-guard.yml name the same 4 gate scripts, red while either lacks one (U0 S197)
+// why: guards rule:security-standards - RISKY and workflow-guard.yml name the same 4 gate scripts (U0 S197)
 test('ci-workflows: RISKY and workflow-guard.yml name the same 4 gate scripts, red while either lacks one', async () => {
 	const { spawnSync } = await import('node:child_process');
 	const { RISKY } = await import('../scripts/pr-scope.mjs');
@@ -886,7 +886,7 @@ test('ci-workflows: RISKY and workflow-guard.yml name the same 4 gate scripts, r
 	}
 });
 
-// why: catches pins: kit-recall 539, minimal-code-job 41 and 59, mutation-job 245, pr-scope 43 follow the moved lines (U0 S197)
+// why: pin: kit-recall 539, minimal-code-job 41 and 59, mutation-job 245, pr-scope 43 follow the moved lines (U0 S197)
 test('pins: kit-recall 539, minimal-code-job 41 and 59, mutation-job 245, pr-scope 43 follow the moved lines', async () => {
 	const ci = read('.github/workflows/ci.yml').replace(/\r\n/g, '\n');
 	const { RISKY } = await import('../scripts/pr-scope.mjs');
