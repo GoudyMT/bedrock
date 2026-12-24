@@ -648,6 +648,7 @@
     "tests/memory-curator.test.mjs",
     "tests/memory-kill.test.mjs",
     "tests/owner-proof.test.mjs",
+    "tests/pr-scope.test.mjs",
     "tests/pre-grade.test.mjs",
     "tests/recall-agy-cutover.test.mjs",
     "tests/recall-api-runner.test.mjs",
