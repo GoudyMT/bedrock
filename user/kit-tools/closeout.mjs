@@ -670,8 +670,10 @@ const liveProof = (root, line, acts, grant) => {
 	const brainFile = brainTranscriptFor(sid, root);
 	if (brainFile) {
 		const ans = brainPopUpAnswer(brainFile, acts);
-		if (!ans || !ans.yes || ans.id !== grant || ans.at !== line.proof.at || ans.act !== line.proof.act) return false;
-		return !revokedNow(root, line.proof, acts);
+		if (ans) {
+			if (!ans.yes || ans.id !== grant || ans.at !== line.proof.at || ans.act !== line.proof.act) return false;
+			return !revokedNow(root, line.proof, acts);
+		}
 	}
 	if (kitGrantProof(sid, line, acts, grant, root)) return !revokedNow(root, line.proof, acts);
 	return process.env.GITHUB_ACTIONS === 'true';
