@@ -35,7 +35,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 
 const { makeTemp, removeTemp } = kitTemp;
@@ -809,7 +809,17 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 	};
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+function isMainModule() {
+	if (!process.argv[1]) return false;
+	const self = fileURLToPath(import.meta.url);
+	try {
+		return fs.realpathSync(process.argv[1]) === fs.realpathSync(self);
+	} catch {
+		return path.resolve(process.argv[1]) === path.resolve(self);
+	}
+}
+
+if (isMainModule()) {
 	const args = process.argv.slice(2);
 	const asJson = args.includes('--json');
 	const base = args.find((a, k) => !a.startsWith('--') && !['--slice', '--budget', '--record'].includes(args[k - 1]));

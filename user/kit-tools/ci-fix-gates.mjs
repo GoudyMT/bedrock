@@ -187,21 +187,22 @@ function writeAtomicAscii(filePath, content, { maxBytes = RECEIPT_MAX_BYTES, sto
 
 /**
  * Owner-only config rollback check (rollbackLatchPath: null, zero env bypasses).
+ * Reads kit.config.json strictly from the trusted base commit via --no-replace-objects.
  */
-export function isCiFixGatesDisabled(repoRoot, ref = 'HEAD') {
+export function isCiFixGatesDisabled(repoRoot, baseRef) {
 	try {
-		let raw = '';
-		if (ref && SAFE_REF_RE.test(ref)) {
-			const shown = gitRun(repoRoot, ['show', `${ref}:kit.config.json`]);
-			if (shown.status === 0) raw = shown.stdout;
+		if (typeof baseRef !== 'string' || !SAFE_REF_RE.test(baseRef)) return false;
+		let baseCommit = baseRef;
+		if (!SHA40_RE.test(baseCommit)) {
+			const resolved = gitRun(repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${baseRef}^{commit}`]);
+			if (resolved.status !== 0) return false;
+			baseCommit = resolved.stdout.trim();
+			if (!SHA40_RE.test(baseCommit)) return false;
 		}
-		if (!raw) {
-			const cfgPath = path.join(path.resolve(repoRoot), 'kit.config.json');
-			if (!isLinkPath(cfgPath) && fs.existsSync(cfgPath)) raw = fs.readFileSync(cfgPath, 'utf8');
-		}
-		if (!raw) return false;
-		const parsed = JSON.parse(raw);
-		return Boolean(parsed && parsed.ciFixGates === 'off');
+		const shown = gitRun(repoRoot, ['show', '--end-of-options', `${baseCommit}:kit.config.json`]);
+		if (shown.status !== 0 || !shown.stdout) return false;
+		const parsed = JSON.parse(shown.stdout);
+		return Boolean(isObject(parsed) && parsed.ciFixGates === 'off');
 	} catch {
 		return false;
 	}
@@ -530,18 +531,24 @@ export function checkM4bPrePushParity(repoRoot, {
 		return { ok: false, gate: 'M4b', skipped: false, code, errors };
 	};
 
-	if (isCiFixGatesDisabled(root, headRef)) {
-		return { ok: true, gate: 'M4b', skipped: true, code: 'DISABLED_BY_CONFIG', errors: [] };
-	}
-
 	let baseCommit;
-	let baseTreeSha;
-	let headTreeSha;
 	try {
 		if (typeof baseSha !== 'string' || !SAFE_REF_RE.test(baseSha)) throw new Error('missing or invalid baseSha');
 		const br = gitRun(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${baseSha}^{commit}`]);
 		if (br.status !== 0 || !SHA40_RE.test(br.stdout.trim())) throw new Error(`unreadable base commit ${baseSha}`);
 		baseCommit = br.stdout.trim();
+	} catch (err) {
+		return fail('TREE_UNREADABLE', [String(err.message || err)]);
+	}
+
+	if (isCiFixGatesDisabled(root, baseCommit)) {
+		logGateFault(root, 'M4b', `DISABLED_BY_CONFIG: ciFixGates=off in ${baseCommit.slice(0, 12)}:kit.config.json`);
+		return { ok: true, gate: 'M4b', skipped: true, code: 'DISABLED_BY_CONFIG', errors: [] };
+	}
+
+	let baseTreeSha;
+	let headTreeSha;
+	try {
 		baseTreeSha = computeCodeTestsTreeSha(root, baseCommit);
 		headTreeSha = computeCodeTestsTreeSha(root, headRef);
 	} catch (err) {
@@ -801,17 +808,23 @@ export function checkM8CloseoutGate(repoRoot, {
 		return { ok: false, gate: 'M8', skipped: false, code, errors };
 	};
 
-	if (isCiFixGatesDisabled(root, headRef)) {
-		return { ok: true, gate: 'M8', skipped: true, code: 'DISABLED_BY_CONFIG', errors: [] };
-	}
-
 	let baseCommit;
-	let diffFiles = [];
 	try {
 		if (typeof baseSha !== 'string' || !SAFE_REF_RE.test(baseSha)) throw new Error('missing or invalid baseSha');
 		const br = gitRun(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${baseSha}^{commit}`]);
 		if (br.status !== 0 || !SHA40_RE.test(br.stdout.trim())) throw new Error(`unreadable base commit ${baseSha}`);
 		baseCommit = br.stdout.trim();
+	} catch (err) {
+		return fail('DIFF_UNREADABLE', [String(err.message || err)]);
+	}
+
+	if (isCiFixGatesDisabled(root, baseCommit)) {
+		logGateFault(root, 'M8', `DISABLED_BY_CONFIG: ciFixGates=off in ${baseCommit.slice(0, 12)}:kit.config.json`);
+		return { ok: true, gate: 'M8', skipped: true, code: 'DISABLED_BY_CONFIG', errors: [] };
+	}
+
+	let diffFiles = [];
+	try {
 		if (Array.isArray(changedFiles)) {
 			diffFiles = changedFiles.map(posix);
 		} else {

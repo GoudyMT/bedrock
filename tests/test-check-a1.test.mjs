@@ -375,3 +375,68 @@ test('fail-closed: missing/corrupt HMAC receipt or unreadable tree fails closed 
 	assert.equal(badTree.ok, false);
 	assert.ok(fs.readFileSync(openLog, 'utf8').trim().split('\n').length > linesAfter, 'unreadable tree must append a log entry');
 });
+
+// why: guards rule:security-standards (committing ciFixGates off on HEAD or working tree cannot bypass M4b or M8; only base commit disables with fault log)
+test('bypass: committing ciFixGates off on HEAD cannot disable M4b or M8 without base config -> S182', async () => {
+	const gates = await loadGates();
+	const { dir, baseSha } = makeGateRepo();
+	const key = gates.ensureHmacKey(dir);
+
+	// Feature branch commits ciFixGates: "off" alongside a code change and closeout file while base does NOT disable it.
+	writeFile(dir, 'kit.config.json', '{"ciFixGates":"off"}\n');
+	writeFile(dir, 'scripts/app.mjs', 'export const isPos = (x) => x > 0;\n');
+	writeFile(dir, 'docs/builds/2.5.0.closeout.json', '{"version":"2.5.0","ok":true}\n');
+	git(dir, 'add', '-A');
+	git(dir, 'commit', '-q', '-m', 'chore: attempt ciFixGates off on feature branch');
+
+	assert.equal(gates.isCiFixGatesDisabled(dir, baseSha), false, 'base commit does not disable ciFixGates');
+
+	const missingReceiptPath = path.join(dir, '.git', 'kit-ci-fix', 'absent-receipt.json');
+	const m4bNoReceipt = gates.checkM4bPrePushParity(dir, { baseSha, receiptPath: missingReceiptPath, key });
+	assert.equal(m4bNoReceipt.ok, false, `M4b must fail closed when only HEAD sets ciFixGates off: ${JSON.stringify(m4bNoReceipt)}`);
+	assert.equal(m4bNoReceipt.skipped, false);
+	assert.notEqual(m4bNoReceipt.code, 'DISABLED_BY_CONFIG');
+
+	const m8NoReceipt = gates.checkM8CloseoutGate(dir, { baseSha, receiptPath: missingReceiptPath, key });
+	assert.equal(m8NoReceipt.ok, false, `M8 must fail closed when only HEAD sets ciFixGates off: ${JSON.stringify(m8NoReceipt)}`);
+	assert.equal(m8NoReceipt.skipped, false);
+	assert.notEqual(m8NoReceipt.code, 'DISABLED_BY_CONFIG');
+
+	// With a valid M4b receipt for HEAD, both M4b and M8 pass.
+	const headSha = git(dir, 'rev-parse', 'HEAD');
+	const treeSha = gates.computeCodeTestsTreeSha(dir, 'HEAD');
+	const validReceiptPath = path.join(dir, '.git', 'kit-ci-fix', 'valid-head-off.json');
+	gates.mintM4bReceipt({ repoRoot: dir, baseSha, headSha, codeTestsTreeSha: treeSha, key, receiptPath: validReceiptPath });
+	assert.equal(gates.checkM4bPrePushParity(dir, { baseSha, receiptPath: validReceiptPath, key }).ok, true);
+	assert.equal(gates.checkM8CloseoutGate(dir, { baseSha, receiptPath: validReceiptPath, key }).ok, true);
+
+	// Working-tree kit.config.json fallback is dropped: when base lacks kit.config.json, working tree cannot disable gates.
+	git(dir, 'rm', '-q', 'kit.config.json');
+	git(dir, 'commit', '-q', '-m', 'chore: remove kit.config.json');
+	const noCfgBase = git(dir, 'rev-parse', 'HEAD');
+	writeFile(dir, 'kit.config.json', '{"ciFixGates":"off"}\n');
+	assert.equal(gates.isCiFixGatesDisabled(dir, noCfgBase), false, 'working-tree kit.config.json must never disable gates');
+
+	// Control: when base commit itself sets ciFixGates: "off", rollback is honored AND logged via logGateFault.
+	git(dir, 'add', 'kit.config.json');
+	git(dir, 'commit', '-q', '-m', 'chore: owner rollback on base');
+	const offBase = git(dir, 'rev-parse', 'HEAD');
+	writeFile(dir, 'scripts/app.mjs', 'export const isPos = (x) => x > 1;\n');
+	writeFile(dir, 'docs/builds/2.5.1.closeout.json', '{"version":"2.5.1","ok":true}\n');
+	git(dir, 'add', '-A');
+	git(dir, 'commit', '-q', '-m', 'feat: change under owner rollback');
+
+	const openLog = path.join(dir, '.git', 'kit-guard-open.log');
+	const beforeLog = fs.existsSync(openLog) ? fs.readFileSync(openLog, 'utf8').trim().split('\n').filter(Boolean).length : 0;
+	const m4bOff = gates.checkM4bPrePushParity(dir, { baseSha: offBase, receiptPath: missingReceiptPath, key });
+	assert.equal(m4bOff.ok, true);
+	assert.equal(m4bOff.skipped, true);
+	assert.equal(m4bOff.code, 'DISABLED_BY_CONFIG');
+	const m8Off = gates.checkM8CloseoutGate(dir, { baseSha: offBase, receiptPath: missingReceiptPath, key });
+	assert.equal(m8Off.ok, true);
+	assert.equal(m8Off.skipped, true);
+	assert.equal(m8Off.code, 'DISABLED_BY_CONFIG');
+	const afterLines = fs.readFileSync(openLog, 'utf8').trim().split('\n').filter(Boolean);
+	assert.ok(afterLines.length >= beforeLog + 2, 'honoring base ciFixGates rollback must log both M4b and M8 faults');
+	assert.match(afterLines.slice(beforeLog).join('\n'), /DISABLED_BY_CONFIG/);
+});

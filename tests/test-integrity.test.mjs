@@ -1306,3 +1306,31 @@ test('test-integrity: enforces Tier-2 integrity locks cleanly -> S97', async () 
 	assert.equal(hits.tight.length, 3, `expected 3 tight wall-clock hits, got ${JSON.stringify(hits)}`);
 	assert.equal(hits.loose.length, 1, `expected 1 loose wall-clock advisory, got ${JSON.stringify(hits)}`);
 });
+
+// why: guards rule:test-integrity (invoking test-integrity or test-check through a junction or symlink still runs CLI main and exits 2 on missing args instead of silent 0)
+test('test-integrity and test-check run CLI main through a symlink or Windows junction -> S97', () => {
+	const tmp = kitTemp.makeTemp('integrity-link-');
+	const linkDir = path.join(tmp, 'scripts-link');
+	fs.symlinkSync(path.dirname(SCRIPT), linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+	try {
+		const rIntegrity = spawnSync(process.execPath, [path.join(linkDir, 'test-integrity.mjs')], {
+			cwd: tmp,
+			env: isolatedEnv(),
+			encoding: 'utf8',
+			windowsHide: true,
+		});
+		assert.equal(rIntegrity.status, 2, `linked test-integrity with no args must exit 2, not silent 0: stdout=${rIntegrity.stdout} stderr=${rIntegrity.stderr}`);
+		assert.match(rIntegrity.stderr, /usage:/i);
+
+		const rCheck = spawnSync(process.execPath, [path.join(linkDir, 'test-check.mjs')], {
+			cwd: tmp,
+			env: isolatedEnv(),
+			encoding: 'utf8',
+			windowsHide: true,
+		});
+		assert.equal(rCheck.status, 2, `linked test-check with no args must exit 2, not silent 0: stdout=${rCheck.stdout} stderr=${rCheck.stderr}`);
+		assert.match(rCheck.stderr, /usage:/i);
+	} finally {
+		fs.unlinkSync(linkDir);
+	}
+});
