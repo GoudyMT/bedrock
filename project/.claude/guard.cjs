@@ -439,6 +439,28 @@ function holdWithOwnerYes(input, what) {
 	}
 }
 
+function gitPlainSubcommand(w) {
+	// Skip safe read-only git global options before the subcommand; -c sets arbitrary config so never skip it.
+	if (w.some((a) => /^--output/.test(a) || /^(?:-c|--ext-diff|--textconv)$/.test(a) || /^-[^-]*O|^--open(?:[a-z-]*)(?:=|$)/.test(a) || /^--(?:upload|exec)/.test(a))) return '';
+	let i = 1;
+	while (i < w.length) {
+		const a = w[i];
+		if (/^(?:--no-pager|-P|--bare|--no-replace-objects|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs)$/.test(a)) { i++; continue; }
+		if (/^(?:-C|--git-dir|--work-tree)$/.test(a)) { i += 2; continue; }
+		if (/^(?:-C.|--git-dir=|--work-tree=)/.test(a)) { i++; continue; }
+		break;
+	}
+	const sub = w[i] || '';
+	const subArgs = w.slice(i + 1);
+	if (/^(?:status|diff|log|show|rev-parse|grep)$/.test(sub)) return sub;
+	if (sub === 'tag') {
+		const readOnly = subArgs.some((a) => /^(?:-l|--list|-v|--verify)$/.test(a));
+		const mutating = subArgs.some((a) => /^(?:-d|--delete|-f|--force|-a|--annotate|-s|--sign|-u|--local-user|-m|--message|-F|--file|--create-reflog)$/.test(a) || /^-[^-]*[dfasumF]/.test(a));
+		if (readOnly && !mutating) return 'tag-read';
+	}
+	return '';
+}
+
 function isPlainShellRead(command, tool) {
 	const raw = String(command || '');
 	if (/[>`]|\$\(|\|\||&&|Tee-Object|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item/i.test(raw)) return false;
@@ -451,8 +473,7 @@ function isPlainShellRead(command, tool) {
 			while (w.length && /^[A-Za-z_]\w*=/.test(w[0])) w.shift();
 			if (!w.length) return true;
 			const prog = path.basename(w[0].replace(/\\/g, '/')).toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
-			// git -c sets any config for the run, and --ext-diff and --textconv run a diff or filter program.
-			if (prog === 'git') return /^(status|diff|log|show|rev-parse)$/.test(w[1] || '') && !w.some((a) => /^--output/.test(a) || /^(?:-c|--ext-diff|--textconv)$/.test(a));
+			if (prog === 'git') return Boolean(gitPlainSubcommand(w));
 			// rg runs a program on each file it reads under --pre, --search-zip (-z) and --hostname-bin.
 			if (prog === 'rg' && w.some((a) => /^--(?:pre|pre-glob|search-zip|hostname-bin)(?:=|$)/i.test(a) || /^-[^-]*z/.test(a))) return false;
 			return PLAIN_SHELL_READERS.has(prog);
@@ -460,6 +481,30 @@ function isPlainShellRead(command, tool) {
 	} catch {
 		return false;
 	}
+}
+
+// U0 (#196 Inc 2): drop false-positive project-guard holds on verified single-segment plain read-only audit commands
+// (grep/rg regex naming .claude, git tag -l/--verify) while keeping all env-prefixed, write, and guard-outward holds intact.
+function dropReadOnlyMisfire(file, result, command, tool) {
+	if (!result || !isPlainShellRead(command, tool)) return result;
+	try {
+		const gr = require(path.join(__dirname, 'guard-read.cjs'));
+		const segs = gr.tokenize(gr.plainText(gr.joinContinuations(String(command || ''), tool), tool));
+		if (segs.length !== 1 || segs[0].some((x) => x.redirect)) return result;
+		const w = segs[0].map((x) => x.value);
+		// Never drop a hold when any VAR= prefix is present (e.g. RIPGREP_CONFIG_PATH, GIT_*, GREP_*).
+		if (!w.length || /^[A-Za-z_]\w*=/.test(w[0])) return result;
+		const prog = path.basename(w[0].replace(/\\/g, '/')).toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
+		const reason = String((result.hookSpecificOutput && result.hookSpecificOutput.permissionDecisionReason) || '');
+		// Never drop dash-file / glob holds or any unquoted glob argument (*, ?, [) that could expand to --pre=...
+		const hasUnquotedGlob = segs[0].some((x) => !x.quoted && /[*?[]/.test(x.value));
+		if (file === 'owner-proof.cjs' && (prog === 'grep' || prog === 'rg') && !hasUnquotedGlob && /\.claude/i.test(String(command || ''))
+			&& /Never by a tool|protected/i.test(reason) && !/dash|leading|glob|wildcard/i.test(reason)) return null;
+		if (file === 'task-gate.cjs' && prog === 'git' && gitPlainSubcommand(w) === 'tag-read') return null;
+	} catch {
+		return result;
+	}
+	return result;
 }
 
 // F1.2: the command with the strings a program joins at run time ('kit-unit-'+'close.jsonl') folded into the one string
@@ -757,6 +802,7 @@ function answers(called) {
 			if (held) out.push(['guard-read.cjs', held]);
 		}
 	} catch (e) {
+		writeOpenLog(called.cwd || input.cwd, { kind: 'hook-error', hook: 'guard-read.cjs', error: String((e && e.message) || e).slice(0, 120) });
 		out.push(['guard-read.cjs', refuse(`Held: the kit guard guard-read.cjs could not run (${String(e && e.message).slice(0, 120)}). The owner reinstalls the kit with install project.`)]);
 	}
 	checkPlatformControls(called, input, out);
@@ -789,6 +835,7 @@ function answers(called) {
 			const canon = require(path.join(__dirname, 'guard-read.cjs')).canonical(input.tool_input.command, tool);
 			if (canon !== input.tool_input.command) second = { ...input, tool_input: { ...input.tool_input, command: canon } };
 		} catch (e) {
+			writeOpenLog(called.cwd || input.cwd, { kind: 'hook-error', hook: 'guard-read.cjs', error: String((e && e.message) || e).slice(0, 120) });
 			return [['guard-read.cjs', refuse(`Held: the kit guard guard-read.cjs could not run (${String(e && e.message).slice(0, 120)}). The owner reinstalls the kit with install project.`)]];
 		}
 	}
@@ -805,11 +852,17 @@ function answers(called) {
 					const rest = require(path.join(__dirname, 'guard-read.cjs')).searchBlanked(input.tool_input.command, tool);
 					if (rest !== null) first = guard.check({ ...input, tool_input: { ...input.tool_input, command: rest } });
 				}
-				if (SHELLS.includes(tool) && input.tool_input && typeof input.tool_input.command === 'string') first = dropK515(first, input.tool_input.command);
+				if (SHELLS.includes(tool) && input.tool_input && typeof input.tool_input.command === 'string') {
+					first = dropK515(first, input.tool_input.command);
+					first = dropReadOnlyMisfire(file, first, input.tool_input.command, tool);
+				}
 				out.push([file, first]);
 				if (second && file !== 'guard-outward.cjs') {
 					let secondOut = guard.check(second);
-					if (second.tool_input && typeof second.tool_input.command === 'string') secondOut = dropK515(secondOut, second.tool_input.command);
+					if (second.tool_input && typeof second.tool_input.command === 'string') {
+						secondOut = dropK515(secondOut, second.tool_input.command);
+						secondOut = dropReadOnlyMisfire(file, secondOut, second.tool_input.command, tool);
+					}
 					const h = (secondOut || {}).hookSpecificOutput;
 					const firstDecision = first && first.hookSpecificOutput && first.hookSpecificOutput.permissionDecision;
 					const never = h && /^Never by a tool/.test(h.permissionDecisionReason || '');

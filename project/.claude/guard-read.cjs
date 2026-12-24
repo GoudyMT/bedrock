@@ -828,10 +828,52 @@ function recursiveReadDirs(words, cwd) {
 		if (!paths.length) return [cwd];
 		return paths.map(dirOf).filter(Boolean);
 	}
-	if (prog === 'tar' || prog === 'cp') {
-		if (prog === 'cp' && !rest.some((a) => /^--(?:recursive|archive)$/.test(a) || /^-[a-zA-Z]*[rRa]/.test(a))) return null;
+	if (prog === 'tar') {
+		// tar -t / --list only lists an archive's table of contents; it does not recursively read directories on disk.
+		const isList = rest.some((a) => a === '--list' || (/^-[a-zA-Z]+$/.test(a) && a.includes('t') && !/[crux]/.test(a)));
+		if (isList) return null;
+		let baseDir = cwd;
+		const extraDirs = [];
+		const inputs = [];
+		const applyTarDir = (target) => {
+			if (!target || UNREAD_WORD.test(target)) { extraDirs.push(cwd); baseDir = cwd; }
+			else {
+				const resolved = path.resolve(baseDir, expandUserPath(target));
+				baseDir = resolved;
+				extraDirs.push(resolved);
+			}
+		};
+		for (let i = 0; i < rest.length; i++) {
+			const a = rest[i];
+			if (a === '-f' || a === '--file' || /^-[a-zA-Z]*f$/.test(a)) { i++; continue; }
+			if (a === '-C' || /^--(?:dir[a-z]*|cd)$/.test(a)) { applyTarDir(rest[++i] || ''); continue; }
+			const joinedDir = /^(?:-C(.+)|--(?:dir[a-z]*|cd)=(.*))$/.exec(a);
+			if (joinedDir) { applyTarDir(joinedDir[1] ?? joinedDir[2] ?? ''); continue; }
+			if (a.startsWith('-')) continue;
+			inputs.push({ arg: a, base: baseDir });
+		}
+		const tarDirOf = ({ arg, base }) => {
+			if (!UNREAD_WORD.test(arg)) {
+				try { const p = path.resolve(base, expandUserPath(arg)); return fs.statSync(p).isDirectory() ? p : ''; } catch { return ''; }
+			}
+			// Only narrow to a static prefix when the rest is a pure *?[ glob with no $, %, `, .., or dot-glob segments.
+			if (/[$%`]/.test(arg)) return base;
+			const norm = arg.replace(/\\/g, '/');
+			if (norm.split('/').some((seg) => seg === '..' || (seg.startsWith('.') && /[*?[]/.test(seg)))) return base;
+			const firstWild = norm.search(/[*?[]/);
+			const slashBefore = firstWild > 0 ? norm.lastIndexOf('/', firstWild) : -1;
+			if (slashBefore > 0) {
+				const prefix = norm.slice(0, slashBefore);
+				try { const p = path.resolve(base, expandUserPath(prefix)); if (fs.statSync(p).isDirectory()) return p; } catch { /* fall through */ }
+			}
+			return base;
+		};
+		return [...extraDirs, ...inputs.map(tarDirOf)].filter(Boolean);
+	}
+	if (prog === 'cp') {
+		if (!rest.some((a) => /^--(?:recursive|archive)$/.test(a) || /^-[a-zA-Z]*[rRa]/.test(a))) return null;
 		const free = rest.filter((a) => !a.startsWith('-'));
-		return (prog === 'cp' ? free.slice(0, -1) : free).map(dirOf).filter(Boolean);
+		return free.slice(0, -1).map(dirOf).filter(Boolean);
 	}
 	return null;
 }

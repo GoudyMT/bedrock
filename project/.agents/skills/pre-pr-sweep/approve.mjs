@@ -405,8 +405,162 @@ const toplevel = () => { if (topCache === undefined) { const t = git('rev-parse'
 // The log: one per repo, in its git folder.
 const common = git('rev-parse', '--path-format=absolute', '--git-common-dir');
 const LOG = common.status === 0 ? path.join(common.stdout.trim(), 'kit-sweep-approvals.jsonl') : null;
-const rawLines = () => (LOG && fs.existsSync(LOG) ? fs.readFileSync(LOG, 'utf8').split('\n').filter(Boolean) : []);
+
+// Intake #99 T2: owner-only config rollback (rollbackLatchPath: null, zero env bypasses) and symlink/hardlink/replay hardening.
+export const SWEEP_APPROVAL_CONFIG = Object.freeze({
+	rollbackLatchPath: null,
+	envBypassAllowed: false,
+});
+const TRUSTED_SWEEP_BASE_REFS = Object.freeze([
+	'refs/remotes/origin/HEAD',
+	'refs/remotes/origin/main',
+	'refs/remotes/origin/master',
+	'refs/heads/main',
+	'refs/heads/master',
+]);
+const SAFE_SWEEP_REF = /^(?!-)[A-Za-z0-9._/@^~+-]{1,160}$/;
+
+/**
+ * Intake #99 T2: check that a sweep approval state or contract file is a plain regular file with nlink === 1
+ * and no symlink/junction ancestor. Fails closed on symlinks, junctions, non-files, and hardlinks.
+ */
+export function checkApprovalFileSafety(filePath, { allowMissing = true } = {}) {
+	if (!filePath || typeof filePath !== 'string') {
+		return { ok: false, code: 'INVALID_PATH', error: 'approval state path is missing or invalid' };
+	}
+	const abs = path.resolve(filePath);
+	if (hasLink(abs)) {
+		return { ok: false, code: 'SYMLINK_REJECTED', error: `symlink or junction rejected: ${abs}` };
+	}
+	let st;
+	try {
+		st = fs.lstatSync(abs);
+	} catch (e) {
+		if (e && e.code === 'ENOENT' && allowMissing) return { ok: true, missing: true };
+		return { ok: false, code: e && e.code === 'ENOENT' ? 'MISSING_FILE' : 'UNREADABLE_FILE', error: `file unreadable (${e?.code || 'error'}): ${abs}` };
+	}
+	if (st.isSymbolicLink() || !st.isFile()) {
+		return { ok: false, code: 'NOT_REGULAR_FILE', error: `not a regular file: ${abs}` };
+	}
+	if (st.nlink !== 1) {
+		return { ok: false, code: 'HARDLINK_REJECTED', error: `hardlink rejected (nlink=${st.nlink}): ${abs}` };
+	}
+	return { ok: true, missing: false, size: st.size };
+}
+
+/**
+ * Intake #99 T2: read owner-only rollback configuration strictly from committed base kit.config.json via
+ * --no-replace-objects. Agent-writable latch files and local env overrides are never honored.
+ */
+export function readOwnerSweepRollbackConfig(root, refs = []) {
+	if (!root) return { ok: true, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, source: 'default', baseSha: null };
+	const readGit = (...a) => safeSpawn.gitRead(root, ['--no-replace-objects', ...a], { encoding: 'utf8', env: { ...process.env, GIT_NO_LAZY_FETCH: '1' } });
+	const candidates = Array.isArray(refs) && refs.length ? [...refs, ...TRUSTED_SWEEP_BASE_REFS] : TRUSTED_SWEEP_BASE_REFS;
+	let baseSha = null;
+	for (const ref of candidates) {
+		if (typeof ref !== 'string' || !SAFE_SWEEP_REF.test(ref)) continue;
+		const r = readGit('rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`);
+		if (r.status === 0 && COMMIT_ID.test(r.stdout.trim())) { baseSha = r.stdout.trim(); break; }
+	}
+	if (!baseSha) {
+		return { ok: true, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, source: 'default', baseSha: null };
+	}
+	if (readGit('cat-file', '-e', `${baseSha}:kit.config.json`).status !== 0) {
+		return { ok: true, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, source: 'default', baseSha };
+	}
+	const shown = readGit('show', '--end-of-options', `${baseSha}:kit.config.json`);
+	if (shown.status !== 0) {
+		return { ok: false, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, error: `unreadable kit.config.json at trusted base ${baseSha.slice(0, 12)}`, baseSha };
+	}
+	let parsed;
+	try { parsed = JSON.parse(shown.stdout); } catch {
+		return { ok: false, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, error: `corrupt JSON in kit.config.json at trusted base ${baseSha.slice(0, 12)}`, baseSha };
+	}
+	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+		return { ok: false, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, error: `invalid kit.config.json at trusted base ${baseSha.slice(0, 12)}`, baseSha };
+	}
+	const badLatch = (Object.hasOwn(parsed, 'rollbackLatchPath') && parsed.rollbackLatchPath !== null)
+		|| ['sweepApproval', 'evt0404', 'mergeGate', 'ciFixGates'].some((k) => parsed[k] && typeof parsed[k] === 'object' && !Array.isArray(parsed[k]) && Object.hasOwn(parsed[k], 'rollbackLatchPath') && parsed[k].rollbackLatchPath !== null);
+	if (badLatch) {
+		return { ok: false, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, error: `non-null rollbackLatchPath rejected in ${baseSha.slice(0, 12)}:kit.config.json (owner-only config rollback required)`, baseSha };
+	}
+	return { ok: true, disabled: false, rollbackLatchPath: null, envBypassAllowed: false, source: `${baseSha.slice(0, 12)}:kit.config.json`, baseSha };
+}
+
+/**
+ * Intake #99 T2: validate sweep approval log state fail-closed against symlink/hardlink tampering,
+ * malformed JSON, broken hash chains, invalid owner-yes heads, and replayed tap IDs.
+ */
+export function validateApprovalState({ logPath, guardLogPath = null, resumeStore = null } = {}) {
+	const faults = [];
+	const logSafe = checkApprovalFileSafety(logPath, { allowMissing: true });
+	if (!logSafe.ok) faults.push(`approval log unsafe: ${logSafe.error}`);
+	if (guardLogPath) {
+		const gSafe = checkApprovalFileSafety(guardLogPath, { allowMissing: true });
+		if (!gSafe.ok) faults.push(`guard log unsafe: ${gSafe.error}`);
+	}
+	if (resumeStore) {
+		const rSafe = checkApprovalFileSafety(resumeStore, { allowMissing: true });
+		if (!rSafe.ok) faults.push(`resume store unsafe: ${rSafe.error}`);
+	}
+	if (faults.length || logSafe.missing) {
+		return { ok: faults.length === 0, faults, lineCount: 0, rollbackLatchPath: null, envBypassAllowed: false };
+	}
+	const lines = fs.readFileSync(logPath, 'utf8').split('\n').filter(Boolean);
+	const spentTaps = new Set();
+	if (guardLogPath) {
+		try {
+			for (const l of fs.readFileSync(guardLogPath, 'utf8').split('\n').filter(Boolean)) {
+				const row = JSON.parse(l);
+				if (row && row.hook === 'approve' && row.kind === 'resume' && typeof row.tap === 'string' && row.tap) {
+					spentTaps.add(tapId(row.tap));
+				}
+			}
+		} catch { /* guard log absent or partial */ }
+	}
+	const logTaps = new Set();
+	const decisions = [];
+	for (let i = 0; i < lines.length; i++) {
+		let e;
+		try { e = JSON.parse(lines[i]); } catch { e = null; }
+		if (!e || typeof e !== 'object' || Array.isArray(e)) {
+			faults.push(`tampered approval log at line ${i + 1}: not a valid JSON object`);
+			continue;
+		}
+		const wantPrev = i ? sha(lines[i - 1]) : '';
+		if (e.prev !== wantPrev) {
+			faults.push(`tampered approval log at line ${i + 1}: broken hash chain`);
+		}
+		if (e.kind === 'decision') {
+			decisions.push(e);
+		}
+		if (e.kind === 'owner-yes') {
+			if (!headOk(e.head)) {
+				faults.push(`tampered approval log at line ${i + 1}: owner-yes has unreadable head`);
+			} else if (!decisions.some((d) => d.contract === e.contract && d.hash === e.hash && d.head === e.head)) {
+				faults.push(`tampered approval log at line ${i + 1}: owner-yes does not match any prior decision`);
+			}
+		}
+		if ((e.kind === 'owner-yes' || e.kind === 'resume') && typeof e.tap === 'string' && e.tap) {
+			const tid = tapId(e.tap);
+			if (logTaps.has(tid) || (e.kind === 'owner-yes' && spentTaps.has(tid))) {
+				faults.push(`replayed approval tap "${tid}" at line ${i + 1}`);
+			}
+			logTaps.add(tid);
+		}
+	}
+	return { ok: faults.length === 0, faults, lineCount: lines.length, rollbackLatchPath: null, envBypassAllowed: false };
+}
+
+const rawLines = () => {
+	if (!LOG) return [];
+	const safe = checkApprovalFileSafety(LOG, { allowMissing: true });
+	if (!safe.ok || safe.missing) return [];
+	return fs.readFileSync(LOG, 'utf8').split('\n').filter(Boolean);
+};
 function write(entry) {
+	const safe = checkApprovalFileSafety(LOG, { allowMissing: true });
+	if (!safe.ok) throw new Error(`refusing to write approval log: ${safe.error}`);
 	const lines = rawLines();
 	fs.appendFileSync(LOG, JSON.stringify({ time: new Date().toISOString(), ...entry, prev: lines.length ? sha(lines[lines.length - 1]) : '' }) + '\n');
 }
@@ -416,6 +570,13 @@ function write(entry) {
 // the owner's own pop-up record bear it out.
 const brokenCause = (i) => `the log was changed by hand at line ${i + 1}`;
 function state() {
+	if (LOG) {
+		const safe = checkApprovalFileSafety(LOG, { allowMissing: true });
+		if (!safe.ok) {
+			logOpen(`approval log unsafe: ${safe.error}`);
+			return { log: [], lastResume: -1, paused: `approval log unsafe (${safe.error})`, pausedAt: new Date().toISOString(), tampered: true };
+		}
+	}
 	const lines = rawLines();
 	// Valid JSON that is no object (null, a number, a list) is a hand edit, as a broken line is.
 	const log = lines.map((l) => { try { const v = JSON.parse(l); return v && typeof v === 'object' && !Array.isArray(v) ? v : { kind: 'broken' }; } catch { return { kind: 'broken' }; } });
@@ -431,6 +592,20 @@ function state() {
 		const at = after.map((b) => guardAt(brokenCause(b), fullSha256(lines[b])));
 		const pausedAt = at.includes(undefined) ? undefined : at.sort((a, b) => Date.parse(a) - Date.parse(b)).pop();
 		return { log, broken, lastResume, paused: brokenCause(broken), pausedAt };
+	}
+	// Intake #99 T2: detect replayed tap IDs in owner-yes/resume lines after the last valid resume.
+	const seenTaps = new Set();
+	for (let i = 0; i < log.length; i++) {
+		const e = log[i];
+		if ((e.kind === 'owner-yes' || e.kind === 'resume') && typeof e.tap === 'string' && e.tap) {
+			const tid = tapId(e.tap);
+			if (seenTaps.has(tid) && i > lastResume) {
+				const cause = `replayed approval tap "${tid}" at line ${i + 1}`;
+				guardRow(cause, { line: i + 1, lineHash: fullSha256(lines[i]) });
+				return { log, broken: i, lastResume, paused: cause, pausedAt: guardAt(cause, fullSha256(lines[i])) || new Date().toISOString() };
+			}
+			seenTaps.add(tid);
+		}
 	}
 	const lastPause = log.map((e, i) => (e.kind === 'pause' ? i : -1)).reduce((a, b) => Math.max(a, b), -1);
 	const paused = lastPause > lastResume ? log[lastPause].reason : null;
@@ -458,9 +633,11 @@ function savedKeys(tap, act, at, rowOwnKeys, trustOwn) {
 	if (trustOwn && Array.isArray(rowOwnKeys)) own.push(...nonRoot(rowOwnKeys));
 	try {
 		const file = resumeStorePath();
-		// Read before the missing-store return: a linked folder with no store in it, or a dangling link, is not "no store".
+		// Read before the missing-store return: a linked folder with no store in it, a dangling link, or a hardlink is not "no store".
 		if (hasLink(file)) throw new Error('it is a link');
 		if (!fs.existsSync(file)) return { own, wide };
+		const st = fs.lstatSync(file);
+		if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) throw new Error('it is not a plain unlinked file');
 		for (const line of fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)) {
 			const row = JSON.parse(line);
 			if (row.tap !== tap || row.act !== act || row.at !== at) continue;
@@ -1000,8 +1177,8 @@ export function validateSweepTaxonomy({ round, findings } = {}) {
 export function preSweepGateFaults(root) {
 	const faults = [];
 	let lot = null;
-	// A .kit folder or a lot file that is a link, or a lot that cannot be read, is a fault: only a missing file is no lot.
-	const plain = (p, want) => { try { const st = fs.lstatSync(p); return st.isSymbolicLink() ? 'is a link' : (want === 'dir' ? st.isDirectory() : st.isFile()) ? null : 'is not a plain file or folder'; } catch (e) { return e.code === 'ENOENT' ? 'missing' : `cannot be read (${e.code || e.message})`; } };
+	// A .kit folder or a lot file that is a link or hardlink, or a lot that cannot be read, is a fault: only a missing file is no lot.
+	const plain = (p, want) => { try { const st = fs.lstatSync(p); return st.isSymbolicLink() ? 'is a link' : (want === 'dir' ? st.isDirectory() : st.isFile() && st.nlink === 1) ? null : (want === 'file' && st.isFile() && st.nlink !== 1 ? 'is a hardlink' : 'is not a plain file or folder'); } catch (e) { return e.code === 'ENOENT' ? 'missing' : `cannot be read (${e.code || e.message})`; } };
 	const kitProblem = plain(path.join(root, '.kit'), 'dir');
 	const lotFile = path.join(root, '.kit', 'parking-lot.jsonl');
 	const lotProblem = kitProblem === 'missing' ? 'missing' : kitProblem ? null : plain(lotFile, 'file');
@@ -1068,7 +1245,7 @@ function spof05LatchState(common) {
 	const file = path.join(common, 'spof05-degraded-seats-rollback.json');
 	let st;
 	try { st = fs.lstatSync(file); } catch (e) { return e && e.code === 'ENOENT' ? { on: false } : { fault: `spof05 rollback latch unreadable (${e.code || e.message})` }; }
-	if (st.isSymbolicLink() || !st.isFile()) return { fault: 'spof05-degraded-seats-rollback.json is a link or not a plain file' };
+	if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) return { fault: 'spof05-degraded-seats-rollback.json is a link, hardlink, or not a plain file' };
 	if (st.size > 4096) return { on: true };
 	try {
 		const buf = fs.readFileSync(file);
@@ -1088,14 +1265,14 @@ function loadDecideOutage(root) {
 	const receiptFile = path.join(common, 'kit-outage-receipt.json');
 	let st;
 	try { st = fs.lstatSync(receiptFile); } catch (e) { return e && e.code === 'ENOENT' ? undefined : { commonDir: common, receipt: null }; }
-	if (st.isSymbolicLink() || !st.isFile()) return { commonDir: common, receipt: null };
+	if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) return { commonDir: common, receipt: null };
 	let receipt;
 	try { receipt = JSON.parse(fs.readFileSync(receiptFile, 'utf8')); } catch { return { commonDir: common, receipt: null }; }
 	const key = proof && typeof proof.readRedRunKey === 'function' ? proof.readRedRunKey([root, ...repoRoots()]) : null;
 	const readPlainJson = (p) => {
 		try {
 			const s = fs.lstatSync(p);
-			if (s.isSymbolicLink() || !s.isFile()) return null;
+			if (s.isSymbolicLink() || !s.isFile() || s.nlink !== 1) return null;
 			return JSON.parse(fs.readFileSync(p, 'utf8'));
 		} catch { return null; }
 	};
@@ -1361,7 +1538,9 @@ function redLogFaults(facts) {
 	const fault = (why) => [`kit-red-runs.jsonl ${why}`];
 	let text = '';
 	try {
-		if (!fs.lstatSync(file).isFile()) return fault('is not a plain file');
+		if (hasLink(file)) return fault('is a link');
+		const st = fs.lstatSync(file);
+		if (!st.isFile() || st.nlink !== 1) return fault('is not a plain unlinked file');
 		text = fs.readFileSync(file, 'utf8');
 	} catch (e) { return e.code === 'ENOENT' ? [] : fault(`cannot be read (${e.code || e.message})`); }
 	if (!proof || typeof proof.validateRedLogRow !== 'function') return fault('cannot be verified: contracts.mjs is not in the installed kit-tools folder (run install user)');
@@ -1385,11 +1564,29 @@ function redLogFaults(facts) {
 }
 
 function decide() {
+	const contractSafe = checkApprovalFileSafety(contractFile, { allowMissing: false });
+	if (!contractSafe.ok) {
+		logOpen(`contract file unsafe: ${contractSafe.error}`);
+		console.log(`ASK THE OWNER - contract file failed safety check: ${contractSafe.error}. Nothing logged.`);
+		return 1;
+	}
+	const logSafe = checkApprovalFileSafety(LOG, { allowMissing: true });
+	if (!logSafe.ok) {
+		logOpen(`approval log unsafe: ${logSafe.error}`);
+		console.log(`ASK THE OWNER - approval log failed safety check: ${logSafe.error}. Nothing logged.`);
+		return 1;
+	}
 	const raw = fs.readFileSync(contractFile, 'utf8');
 	const c = JSON.parse(raw);
 	const s = state();
 	const facts = diffFacts();
 	const { why, fix, need, extras, cap, first, refused, budgets = [], total = 0 } = check(c, facts, s.log);
+	// Intake #99 T2: owner-only config rollback check (rollbackLatchPath: null, committed base only).
+	const sweepCfg = readOwnerSweepRollbackConfig(toplevel(), facts ? [facts.base] : []);
+	if (!sweepCfg.ok) {
+		logOpen(`sweep rollback config fault: ${sweepCfg.error}`);
+		why.push(sweepCfg.error);
+	}
 	// K357 S6: a folder git finds but gives no work tree for (a worktree's own folder) cannot show its rule files or its
 	// session, so it is a fix, logged, never an approval read from another checkout.
 	if (!toplevel()) fix.unshift(`the contract's folder (${rel(path.dirname(contractFile))}) is a worktree git cannot read: git gives no work tree there, so its untracked rule files and session cannot be read; run approve.mjs on the contract from the branch's own checkout`);
@@ -1947,6 +2144,18 @@ const refusedBlind = (what) => { if (scopeFaults.length) logOpen(`${what}: ${sco
 // The owner said yes to a contract the script sent to them. Logged only for the contract and HEAD the script asked
 // about, so the reviewers' guard (sweep-guard) sees the owner's call and the order: script first, then the owner.
 function ownerYes() {
+	const contractSafe = checkApprovalFileSafety(contractFile, { allowMissing: false });
+	if (!contractSafe.ok) {
+		logOpen(`--owner-yes contract unsafe: ${contractSafe.error}`);
+		console.log(`Refused: contract file failed safety check (${contractSafe.error}). Nothing logged.`);
+		return 1;
+	}
+	const logSafe = checkApprovalFileSafety(LOG, { allowMissing: true });
+	if (!logSafe.ok) {
+		logOpen(`--owner-yes approval log unsafe: ${logSafe.error}`);
+		console.log(`Refused: approval log failed safety check (${logSafe.error}). Nothing logged.`);
+		return 1;
+	}
 	const raw = fs.readFileSync(contractFile, 'utf8');
 	const s = state();
 	const last = s.log.filter((e) => e.kind === 'decision' && e.contract === contractFile).pop();
@@ -2690,9 +2899,10 @@ function main() {
 		const yes = sessionYesAny(act, { since });
 		if (!yes) { refusedBlind('--resume'); console.log(`Refused: this session holds no Yes from the owner to \`${act}\` since the pause.${unquotedNote(act, Date.parse(s.pausedAt))} Only the owner resumes: ${popUpHow(act)}; after their Yes, run this again. Nothing logged.`); return 1; }
 		if (tapUsed(s.log, yes.tap)) { console.log('Refused: that Yes already answered; one answer is for one pause. Nothing logged.'); return 1; }
-		// A resume saved through a link would never hold, so neither log gets a resume line. The check walks every parent.
+		// A resume saved through a link or hardlink would never hold, so neither log gets a resume line.
 		const store = resumeStorePath();
-		if (hasLink(store)) { logOpen('--resume: the resume store or a folder above it is a link'); console.log(`Refused: the resume store ${store}, or a folder above it, is a link, so the resume cannot be saved. Nothing resumed: remove the link, then run this again.`); return 1; }
+		const storeSafe = checkApprovalFileSafety(store, { allowMissing: true });
+		if (!storeSafe.ok) { logOpen(`--resume: ${storeSafe.error}`); console.log(`Refused: the resume store ${store} failed safety check (${storeSafe.error}), so the resume cannot be saved. Nothing resumed: remove the link, then run this again.`); return 1; }
 		const yesAt = new Date(yes.at).toISOString();
 		write({ kind: 'resume', proof: 'popup', tap: yes.tap, at: yesAt });
 		const roots = [...new Set([...repoRoots(), ...worktreeRoots()])];
