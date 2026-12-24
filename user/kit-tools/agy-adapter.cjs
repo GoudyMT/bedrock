@@ -81,6 +81,18 @@ const sha256File = (file) => sha256(fs.readFileSync(file));
 const posixOf = (p) => String(p).split('\\').join('/');
 const foldPath = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
 
+/**
+ * Validate an install/workspace path against empty, relative, traversal (..), UNC, and control-character bypasses (Intake #98 T2).
+ */
+function validateInstallPath(p, label = 'path') {
+  if (typeof p !== 'string' || p.trim() === '') return { ok: false, error: `invalid ${label}: path must be a non-empty string` };
+  if (/[\x00-\x1f\x7f]/.test(p)) return { ok: false, error: `invalid ${label}: control or NUL character in path` };
+  if (/^(?:\\\\|\/\/)/.test(p)) return { ok: false, error: `invalid ${label}: UNC network path is not permitted` };
+  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(p)) return { ok: false, error: `invalid ${label}: path traversal segment '..' is not permitted` };
+  if (!path.isAbsolute(p)) return { ok: false, error: `invalid ${label}: relative path is not permitted` };
+  return { ok: true, error: '' };
+}
+
 // The kit's name for a host tool: a T3 Code tool named bare or with the server's prefix.
 function bareOf(name) {
   return name.replace(MCP_PREFIX, '');
@@ -146,7 +158,12 @@ function normalizeInput(input, opts = {}) {
   const tc = input.toolCall || {};
   const name = String(tc.name || input.tool_name || '');
   const args = tc.args || input.tool_input || {};
-  const cwd = input.cwd || (Array.isArray(input.workspacePaths) && input.workspacePaths[0]) || process.cwd();
+  const rawCwd = input.cwd || (Array.isArray(input.workspacePaths) && input.workspacePaths[0]) || process.cwd();
+  const cwdBad = typeof rawCwd !== 'string'
+    || /[\x00-\x1f\x7f]/.test(rawCwd)
+    || /^(?:\\\\|\/\/)/.test(rawCwd)
+    || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rawCwd);
+  const cwd = cwdBad ? process.cwd() : rawCwd;
   const rawCid = String(input.conversationId || input.session_id || '').trim();
   const cidTraversal = /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rawCid);
   // A conversation id names a folder under the brain and the lead markers, so only the id shape is read: a short, odd or
@@ -161,7 +178,10 @@ function normalizeInput(input, opts = {}) {
   if (!transcriptPath && CONVERSATION_ID.test(cid) && (opts.appDataDir || process.env.ANTIGRAVITY_APP_DATA)) {
     transcriptPath = resolveBrainTranscript(cid, { appDataDir: opts.appDataDir || process.env.ANTIGRAVITY_APP_DATA });
   }
-  const out = { tool_name: '', tool_input: {}, cwd, cid, hasAgentField, agentId, agentRole, transcriptPath, rawName: name, rawArgs: args, tool_use_id: String(tc.id || input.tool_use_id || ''), outwardHold: '', denied: cidTraversal ? 'Held: invalid conversationId containing path traversal.' : (cidInvalid ? 'Held: invalid conversationId.' : '') };
+  const initialDenied = cwdBad
+    ? 'Held: invalid cwd path.'
+    : (cidTraversal ? 'Held: invalid conversationId containing path traversal.' : (cidInvalid ? 'Held: invalid conversationId.' : ''));
+  const out = { tool_name: '', tool_input: {}, cwd, cid, hasAgentField, agentId, agentRole, transcriptPath, rawName: name, rawArgs: args, tool_use_id: String(tc.id || input.tool_use_id || ''), outwardHold: '', denied: initialDenied };
   const bare = bareOf(name);
   if (name === 'run_command') {
     const command = oneArg(args, COMMAND_NAMES);
@@ -373,13 +393,26 @@ function hasLink(p) {
   let cur = path.resolve(p);
   for (;;) {
     try {
-      if (fs.lstatSync(cur).isSymbolicLink() && !systemLink(cur)) return true;
+      const st = fs.lstatSync(cur);
+      if (!systemLink(cur)) {
+        if (st.isSymbolicLink()) return true;
+        try { fs.readlinkSync(cur); return true; } catch { /* not a link */ }
+      }
     } catch (e) {
       if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return true;
     }
     const up = path.dirname(cur);
     if (up === cur) return false;
     cur = up;
+  }
+}
+
+function plainSingleFile(p) {
+  try {
+    const st = fs.lstatSync(p);
+    return !st.isSymbolicLink() && st.isFile() && st.nlink === 1;
+  } catch {
+    return false;
   }
 }
 
@@ -399,16 +432,20 @@ function agentsDirOf(wsBase) {
 // The SHA check: a changed adapter or a changed hooks file is refused before any guard runs.
 function shaFault(input, opts) {
   if (!opts.claudeHome) return null;
+  const homeCheck = validateInstallPath(opts.claudeHome, 'claudeHome');
+  if (!homeCheck.ok) return `Held: ${homeCheck.error}.`;
+  if (hasLink(opts.claudeHome)) return 'Held: the claudeHome install path is reached through a link.';
   const adapterSha = path.join(opts.claudeHome, 'kit-agy', 'adapter.sha');
   const hooksSha = path.join(opts.claudeHome, 'kit-agy', 'hooks.sha');
   if (hasLink(adapterSha) || hasLink(hooksSha)) return 'Held: the kit-agy record is reached through a link.';
   if (fs.existsSync(adapterSha)) {
+    if (!plainSingleFile(adapterSha)) return 'Held: adapter.sha is not a plain single-link file.';
     const actual = sha256File(__filename);
     if (fs.readFileSync(adapterSha, 'utf8').trim() !== actual) {
       let vouched = false;
       const inst = path.join(opts.claudeHome, 'kit-install.json');
       try {
-        if (!hasLink(inst) && fs.existsSync(inst) && fs.statSync(inst).mtimeMs >= fs.statSync(adapterSha).mtimeMs) {
+        if (!hasLink(inst) && plainSingleFile(inst) && fs.statSync(inst).mtimeMs >= fs.statSync(adapterSha).mtimeMs) {
           const rec = JSON.parse(fs.readFileSync(inst, 'utf8'));
           if (rec && rec.files && rec.files['kit-tools/agy-adapter.cjs'] === actual) vouched = true;
         }
@@ -417,12 +454,13 @@ function shaFault(input, opts) {
     }
   }
   if (!fs.existsSync(hooksSha)) return null;
+  if (!plainSingleFile(hooksSha)) return 'Held: hooks.sha is not a plain single-link file.';
   // A workspace with no .agents folder has no adapter wired to it. One that has the folder must hold the recorded file.
   const wsBase = input.cwd || (Array.isArray(input.workspacePaths) && input.workspacePaths[0]) || opts.projectDir || process.cwd();
   const agents = agentsDirOf(wsBase);
   if (!agents) return null;
   const hooks = path.join(agents, 'hooks.json');
-  if (hasLink(agents) || hasLink(hooks) || !fs.existsSync(hooks) || fs.readFileSync(hooksSha, 'utf8').trim() !== sha256File(hooks)) {
+  if (hasLink(agents) || hasLink(hooks) || !plainSingleFile(hooks) || fs.readFileSync(hooksSha, 'utf8').trim() !== sha256File(hooks)) {
     return 'Held: hooks sha mismatch. Run node scripts/kit-agy-install.mjs from the project.';
   }
   return null;
@@ -483,8 +521,13 @@ function recordedGuards(folders, claudeHome) {
 // A user-layer hook that install user recorded runs only with the recorded bytes: a changed or missing one is a fault.
 function hookFault(claudeHome, name, { requireEntry = false } = {}) {
   if (!claudeHome) return requireEntry ? `kit-hooks/${name} cannot be verified without a Claude home` : '';
+  const homeCheck = validateInstallPath(claudeHome, 'claudeHome');
+  if (!homeCheck.ok) return homeCheck.error;
+  if (hasLink(claudeHome)) return 'claudeHome is reached through a link';
   const record = path.join(claudeHome, 'kit-install.json');
+  if (hasLink(record)) return 'kit-install.json is reached through a link';
   if (!fs.existsSync(record)) return requireEntry ? 'kit-install.json install record is missing' : '';
+  if (!plainSingleFile(record)) return 'kit-install.json is not a plain single-link file';
   let want = '';
   try {
     want = (JSON.parse(fs.readFileSync(record, 'utf8')).files || {})[`kit-hooks/${name}`] || '';
@@ -493,7 +536,8 @@ function hookFault(claudeHome, name, { requireEntry = false } = {}) {
   }
   if (!want) return requireEntry ? `kit-hooks/${name} is not recorded in kit-install.json` : '';
   const file = path.join(claudeHome, 'kit-hooks', name);
-  return fs.existsSync(file) && sha256File(file) === want ? '' : `kit-hooks/${name} differs from kit-install.json`;
+  if (hasLink(file)) return `kit-hooks/${name} is reached through a link`;
+  return plainSingleFile(file) && sha256File(file) === want ? '' : `kit-hooks/${name} differs from kit-install.json`;
 }
 
 // A user-layer hook: skipped when it is not installed, or when it exports no check (an older shape the launcher runs).
@@ -1165,7 +1209,7 @@ function buildLauncherSeatTuple({ provider = '', model = '', reasoningOption = '
   return contracts.buildSeatTuple({ provider, model, reasoningOption, commitSha, timestamp, from: 'launcher' });
 }
 
-module.exports = { handle, preToolUse, normalizeInput, translateHookOutput, resolveBrainTranscript, buildLauncherSeatTuple, buildSessionStartLine };
+module.exports = { handle, preToolUse, normalizeInput, translateHookOutput, resolveBrainTranscript, buildLauncherSeatTuple, buildSessionStartLine, validateInstallPath };
 
 if (require.main === module) {
   let out;

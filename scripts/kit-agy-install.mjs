@@ -27,6 +27,28 @@ const TABLE_LINE = /^\s*\[\[?\s*[A-Za-z0-9_."' -]+\s*\]\]?\s*(#.*)?$/;
 const posix = (p) => String(p).split('\\').join('/');
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
+/**
+ * Validates an install path against empty, relative, traversal (..), UNC, and control-character bypasses (Intake #98 T2).
+ */
+export function validateInstallPath(p, label = 'path') {
+  if (typeof p !== 'string' || p.trim() === '') {
+    throw new Error(`Refused: invalid ${label}: path must be a non-empty string`);
+  }
+  if (/[\x00-\x1f\x7f]/.test(p)) {
+    throw new Error(`Refused: invalid ${label}: control or NUL character in path`);
+  }
+  if (/^(?:\\\\|\/\/)/.test(p)) {
+    throw new Error(`Refused: invalid ${label}: UNC network path is not permitted`);
+  }
+  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(p)) {
+    throw new Error(`Refused: invalid ${label}: path traversal segment '..' is not permitted`);
+  }
+  if (!path.isAbsolute(p)) {
+    throw new Error(`Refused: invalid ${label}: relative path is not permitted`);
+  }
+  return path.resolve(p);
+}
+
 // A path from the filesystem root to the target: every existing part must be a real folder or file, not a link. The
 // walk is the one the owner's grant uses, which lets a Windows short name and the macOS system links through.
 function refuseLinks(target) {
@@ -53,11 +75,18 @@ function writeSafe(file, data) {
   refuseLinks(path.dirname(file));
   let st = null;
   try { st = fs.lstatSync(file); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-  if (st && st.isSymbolicLink()) throw new Error('Refused: symlink or junction in install path');
+  if (st && (st.isSymbolicLink() || !st.isFile() || st.nlink > 1)) {
+    throw new Error('Refused: symlink, junction, hardlink, or non-file in install path');
+  }
   // The bytes go to a temp file in the checked folder, renamed over the target: a rename replaces a link and never writes through it.
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`);
   fs.writeFileSync(tmp, data, { flag: 'wx' });
-  fs.renameSync(tmp, file);
+  try {
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    throw err;
+  }
 }
 
 // The TOML array that opens at `from`, over as many lines as it takes: its strings, the last character before it closes
@@ -163,7 +192,10 @@ export function resolveNode({ pinned, env = process.env } = {}) {
 export async function installAgy({ projectDir, claudeHome, grokHome, skillsDir, nodePath = process.execPath }) {
   const kitSkills = path.resolve(HERE, '..', 'user', 'skills');
   const skills = skillsDir !== undefined ? skillsDir : fs.existsSync(kitSkills) ? kitSkills : path.join(claudeHome, 'skills');
-  // Every input is checked and every source read before the first write, so a failure never leaves half an install.
+  // Every input is validated and checked for links before the first write, so a failure never leaves half an install.
+  for (const [label, p] of [['projectDir', projectDir], ['claudeHome', claudeHome], ['grokHome', grokHome], ['skillsDir', skills], ['nodePath', nodePath]]) {
+    validateInstallPath(p, label);
+  }
   for (const p of [projectDir, claudeHome, grokHome, skills, ADAPTER_SOURCE]) refuseLinks(p);
 
   // K517: node itself often sits behind a link (an fnm, nvm-windows or Volta junction), which is how the owner installs it, so
@@ -188,6 +220,8 @@ export async function installAgy({ projectDir, claudeHome, grokHome, skillsDir, 
   let names;
   try { names = fs.readdirSync(skills); } catch (e) { throw new Error(`Held: the skills folder ${skills} cannot be read (${e.code || e.message})`); }
   const destSkills = path.join(projectDir, '.agents', 'skills');
+  const realSkillsRoot = fs.realpathSync.native(skills);
+  const foldPath = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
   const copies = [];
   for (const name of names) {
     if (!SKILL_NAME.test(name) || name.endsWith('-rules')) continue;
@@ -195,7 +229,12 @@ export async function installAgy({ projectDir, claudeHome, grokHome, skillsDir, 
     const folder = fs.lstatSync(path.join(skills, name));
     if (folder.isSymbolicLink() || !folder.isDirectory()) continue;
     const src = path.join(skills, name, 'SKILL.md');
-    if (!fs.existsSync(src) || fs.lstatSync(src).isSymbolicLink()) continue;
+    let srcStat;
+    try { srcStat = fs.lstatSync(src); } catch { continue; }
+    if (srcStat.isSymbolicLink() || !srcStat.isFile() || srcStat.nlink > 1) continue;
+    const realSrc = fs.realpathSync.native(src);
+    const relSrc = path.relative(foldPath(realSkillsRoot), foldPath(realSrc));
+    if (!relSrc || relSrc.startsWith('..') || path.isAbsolute(relSrc)) continue;
     copies.push([path.join(destSkills, name, 'SKILL.md'), fs.readFileSync(src)]);
   }
   if (copies.length === 0) throw new Error(`Held: the skills folder ${skills} holds no skill to copy`);
