@@ -186,7 +186,7 @@ export const K198_STAPLE_PAIR = Object.freeze([
 const BANNED_RECALL_CLAUDE_56_RE = /\bclaude-[a-z0-9-]+-5[.-]6(?:\b|[^0-9])|\bclaude[-_ ]?5[.-]6(?:\b|[^0-9])/i;
 const BANNED_RECALL_OPUS_RE = /(?:^|[/:._-])(?:claude-)?opus(?:$|[/:._\-\d@\[\]]|plan\b)/i;
 const BANNED_RECALL_CARBON_RE = /(?:^|[/:._-])gemini-4-carbon(?:$|[/:._\-\d@])|(?:^|[/:._-])gemini-pro-orchestrator(?:$|[/:@])|(?:^|[/:._-])carbon(?:$|[/:@])/i;
-const BANNED_RECALL_ALIAS_RE = /^(?:default|opus|opusplan|opus\[[^\]]+\]|sonnet\[[^\]]+\]|haiku\[[^\]]+\])$/i;
+const BANNED_RECALL_ALIAS_RE = /^(?:default|opus|opusplan|opus\[[^\]]+\]|sonnet|sonnet\[[^\]]+\]|haiku|haiku\[[^\]]+\])$/i;
 const POLICY_FAULT_MAX_BYTES = 400;
 
 function appendRecallAuditLine(targetFile, record) {
@@ -592,9 +592,12 @@ export function loadGateAnchors(baseRef, { cwd } = {}) {
   if (!(typeof doc?.maxControlRate === 'number' && doc.maxControlRate <= 0.25)) errors.push('maxControlRate is over 0.25');
   const anchors = Array.isArray(doc?.anchors) ? doc.anchors : [];
   if (!anchors.length) errors.push('it holds no anchor');
+  const activeAnchors = [];
   for (const a of anchors) {
-    const got = resolveGateSeat({ provider: a?.provider, model: a?.model, effort: a?.reasoningOption, env: {} });
     const id = `${String(a?.model).slice(0, 40)}@${String(a?.reasoningOption).slice(0, 20)}`;
+    const pol = checkRecallModelPolicy(a?.model, { context: 'loadGateAnchors' });
+    if (!pol.ok && pol.banned) continue;
+    const got = resolveGateSeat({ provider: a?.provider, model: a?.model, effort: a?.reasoningOption, env: {} });
     if (!got.ok) { errors.push(`anchor ${id}: ${got.error}`); continue; }
     // Every field is required: a missing one is a fault, never a check skipped (the U5 R1 security review).
     if (!/^[0-9a-f]{64}$/.test(String(a.seatHash)) || a.seatHash !== got.seat.seatHash) errors.push(`anchor ${id}: no 64-hex seatHash that binds its seat`);
@@ -605,6 +608,10 @@ export function loadGateAnchors(baseRef, { cwd } = {}) {
     const behaviourFloor = floorOf(17);
     if (!(typeof a.releaseMedian === 'number' && wordingFloor != null && a.releaseMedian >= wordingFloor)) errors.push(`anchor ${id}: release median missing or under the wording floor ${wordingFloor}`);
     if (!(typeof a.behaviourReleaseMedian === 'number' && behaviourFloor != null && a.behaviourReleaseMedian >= behaviourFloor)) errors.push(`anchor ${id}: behaviour release median missing or under the behaviour floor ${behaviourFloor}`);
+    activeAnchors.push(a);
+  }
+  if (anchors.length && !activeAnchors.length && !errors.length) {
+    errors.push('it holds no active unbanned anchor');
   }
   const seatLicences = Array.isArray(doc?.seatLicences) ? doc.seatLicences : [];
   if (doc?.seatLicences !== undefined && !Array.isArray(doc.seatLicences)) errors.push('seatLicences must be a list');
@@ -622,7 +629,7 @@ export function loadGateAnchors(baseRef, { cwd } = {}) {
     if (s?.lowerTwiceCount !== 0) errors.push(`seatLicence ${id}: lowerTwiceCount must be 0`);
   }
   if (errors.length) return { ok: false, errors };
-  return { ok: true, source: 'base', baseSha: sha, anchors, seatLicences, anchorSha256: crypto.createHash('sha256').update(bytes).digest('hex'), floors: doc.floors, minK: doc.minK, maxControlRate: doc.maxControlRate };
+  return { ok: true, source: 'base', baseSha: sha, anchors: activeAnchors, seatLicences, anchorSha256: crypto.createHash('sha256').update(bytes).digest('hex'), floors: doc.floors, minK: doc.minK, maxControlRate: doc.maxControlRate };
 }
 
 // Pillar 5 + Intake #133 M1..M7 + EVT-0416/0418 P1 + Intake #156 Option B-Revised:
@@ -3927,6 +3934,26 @@ async function main(argv) {
     // Loaded here so the gate command runs only this file's code.
     const kitTools = await import('./kit.mjs');
     const isReleasedBaseKit = !noKit && path.resolve(kit) !== path.resolve(KIT) && !kitTools.releaseState(kit).problems.length;
+    const totalQ = questionCount(text, currentVersion(text));
+    fullSweep = !only || only.length >= totalQ;
+    const planned = (only ? only.length : totalQ) + (effectiveTransport === 'https' ? 1 : 0);
+    const activeProvider = httpsSelection?.provider || seat.seat.provider;
+    const activeModel = (effectiveTransport === 'https' && httpsSelection && httpsSelection.provider !== seat.seat.provider)
+      ? PROVIDER_ADAPTERS[httpsSelection.provider].defaultModel
+      : seat.seat.model;
+    const activeModelPolicy = checkRecallModelPolicy(activeModel, { context: 'recall:activeModel', commonDir: common, logStderr: true });
+    if (!activeModelPolicy.ok) {
+      throw new Error(`${activeModelPolicy.code}: ${activeModelPolicy.reason}`);
+    }
+    const liveSpendCap = evaluateProviderSpendCap({
+      provider: activeProvider,
+      dailySpentUsd: readTodayProviderSpendUsd(activeProvider),
+      plannedRunUsd: estimatePlannedRunUsd(activeProvider, planned),
+      kitDir: KIT,
+      commonDir: common,
+      strictConfig: true,
+    });
+    if (!liveSpendCap.ok) hookFaultExit(`${liveSpendCap.code}: ${liveSpendCap.detail}`);
     if (common) {
       head = (spawnSync('git', ['rev-parse', 'HEAD'], { cwd: noKit ? KIT : kit, encoding: 'utf8' }).stdout || '').trim();
       // R15-F2: an unreadable head would book and key the breaker on '': refuse before any reserve.
@@ -3934,18 +3961,6 @@ async function main(argv) {
         process.stderr.write(`PREFLIGHT_LOCAL: the kit HEAD is not a commit sha (${JSON.stringify(head.slice(0, 20))})\n`);
         process.exit(PREFLIGHT_EXIT_CODE);
       }
-      const totalQ = questionCount(text, currentVersion(text));
-      fullSweep = !only || only.length >= totalQ;
-      const planned = (only ? only.length : totalQ) + (effectiveTransport === 'https' ? 1 : 0);
-      const liveSpendCap = evaluateProviderSpendCap({
-        provider: seat.seat.provider,
-        dailySpentUsd: readTodayProviderSpendUsd(seat.seat.provider),
-        plannedRunUsd: estimatePlannedRunUsd(seat.seat.provider, planned),
-        kitDir: KIT,
-        commonDir: common,
-        strictConfig: true,
-      });
-      if (!liveSpendCap.ok) hookFaultExit(`${liveSpendCap.code}: ${liveSpendCap.detail}`);
       try {
         treeHash = gradedTreeHash(head, { cwd: noKit ? KIT : kit });
       } catch (e) {

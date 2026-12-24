@@ -312,6 +312,27 @@ function phaseCard(root, input) {
 // #181 Memory Canary + #176 C2 Owner Intent fail-closed gate (U8 carry-over).
 // Always binds explicit non-wildcard requiredScope, derives repoRoot+commonDir+HEAD from git,
 // passes killOpts so leaked/invalid canaries trip L1 kill-switch, and rejects caller keyPath/now.
+function readOwnerMemoryGuardsConfig(spawn, repoRoot) {
+	for (const ref of ['origin/main', 'main', 'HEAD']) {
+		const rev = spawn.gitRead(repoRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { encoding: 'utf8' });
+		if (rev.status !== 0 || !rev.stdout.trim()) continue;
+		const shown = spawn.gitRead(repoRoot, ['show', `${rev.stdout.trim()}:kit.config.json`], { encoding: 'utf8' });
+		if (shown.status !== 0 || !shown.stdout) return { ok: true, requireCanary: false, requireIntent: false };
+		try {
+			const cfg = JSON.parse(shown.stdout);
+			const mg = cfg && typeof cfg === 'object' && cfg.memoryGuards && typeof cfg.memoryGuards === 'object' ? cfg.memoryGuards : null;
+			return {
+				ok: true,
+				requireCanary: Boolean(mg && mg.requireCanary === true),
+				requireIntent: Boolean(mg && mg.requireIntent === true),
+			};
+		} catch {
+			return { ok: false, code: 'CONFIG_FAULT', reason: `corrupt kit.config.json at ${ref}` };
+		}
+	}
+	return { ok: true, requireCanary: false, requireIntent: false };
+}
+
 function verifyGateMemoryGuards(cwd, opts = {}) {
 	if (!opts || typeof opts !== 'object') {
 		return { ok: false, allowed: false, code: 'INVALID_OPTIONS', reason: 'invalid guard options' };
@@ -336,13 +357,17 @@ function verifyGateMemoryGuards(cwd, opts = {}) {
 		}
 		return { ok: true, allowed: true, skipped: true, code: null, reason: null };
 	}
+	const ownerCfg = readOwnerMemoryGuardsConfig(spawn, repoRoot);
+	if (!ownerCfg.ok) {
+		return { ok: false, allowed: false, code: ownerCfg.code, reason: ownerCfg.reason };
+	}
 	const scopeSlug = requiredScope.replace(/[^a-zA-Z0-9._-]+/g, '_');
 	const canaryPath = opts.canaryReceiptPath ? path.resolve(opts.canaryReceiptPath) : path.join(commonDir, 'kit-memory', 'canary-receipt.json');
 	const intentPath = opts.intentPath ? path.resolve(opts.intentPath) : path.join(commonDir, 'kit-memory', `owner-intent-${scopeSlug}.json`);
 	const hasCanary = Boolean(fs.lstatSync(canaryPath, { throwIfNoEntry: false }));
 	const hasIntent = Boolean(fs.lstatSync(intentPath, { throwIfNoEntry: false }));
-	const needCanary = Boolean(hasCanary || opts.requireCanary === true);
-	const needIntent = Boolean(hasIntent || opts.requireIntent === true);
+	const needCanary = Boolean(hasCanary || opts.requireCanary === true || ownerCfg.requireCanary);
+	const needIntent = Boolean(hasIntent || opts.requireIntent === true || ownerCfg.requireIntent);
 	if (!needCanary && !needIntent) {
 		return { ok: true, allowed: true, skipped: true, code: null, reason: null };
 	}

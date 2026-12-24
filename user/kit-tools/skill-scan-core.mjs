@@ -249,10 +249,37 @@ function hasShebang(buf) {
   return Buffer.isBuffer(buf) && buf.length >= 2 && buf[0] === 0x23 && buf[1] === 0x21;
 }
 
+function scanWindows(text, maxLen = MAX_LINE_SCAN_CHARS, overlap = 512) {
+  const s = String(text || '');
+  if (s.length <= maxLen) return [s];
+  const step = Math.max(1, maxLen - Math.min(overlap, Math.floor(maxLen / 4)));
+  const limit = Math.min(s.length, MAX_FILE_SCAN_BYTES);
+  const out = [];
+  for (let start = 0; start < limit; start += step) {
+    out.push(s.slice(start, Math.min(limit, start + maxLen)));
+    if (start + maxLen >= limit) break;
+  }
+  return out;
+}
+
 function deobfuscateShellLine(line) {
   // Collapse empty inline quote pairs (c""url, s''h) and backslash-escaped word letters (c\url, b\ash) in bounded slices.
   const slice = String(line || '').slice(0, MAX_LINE_SCAN_CHARS);
   return slice.replace(/""|''/g, '').replace(/\\([A-Za-z])/g, '$1');
+}
+
+function collapseMultilineConstructs(text, ext) {
+  // Collapse backslash-newline continuations and multiline HTML/CSS tags into single-line forms (bounded, linear-time).
+  const noCont = String(text || '').replace(/\\\r?\n/g, '');
+  let out = noCont;
+  // Normalize multiline HTML tags (<script\n...> -> <script ...>) up to 512 chars per tag.
+  out = out.replace(/<([a-z][a-z0-9-]{0,31})\b([^>]{0,512})>/gi, (m) => (m.includes('\n') || m.includes('\r') ? m.replace(/\r?\n/g, ' ') : m));
+  if (ext === '.css') {
+    // Normalize multiline CSS url(...) and @import ...; declarations.
+    out = out.replace(/url\(([^)]{0,512})\)/gi, (m) => (m.includes('\n') || m.includes('\r') ? m.replace(/\r?\n/g, ' ') : m));
+    out = out.replace(/@import\b([^;]{0,512});/gi, (m) => (m.includes('\n') || m.includes('\r') ? m.replace(/\r?\n/g, ' ') : m));
+  }
+  return out;
 }
 
 function detectTaintVarsInText(text) {
@@ -379,7 +406,20 @@ export function checkCommandSupplyChain(command) {
   if (!raw.trim()) return { decision: 'allow', reason: '' };
   if (isReadOnlyTagCheck(raw)) return { decision: 'allow', reason: 'read-only tag check exempt' };
 
-  const forms = [raw, deobfuscateShellLine(raw)];
+  const rawCollapsed = raw.replace(/\\\r?\n/g, '');
+  const forms = [];
+  for (const w of scanWindows(raw)) {
+    forms.push(w);
+    const d = deobfuscateShellLine(w);
+    if (d !== w) forms.push(d);
+  }
+  if (rawCollapsed !== raw) {
+    for (const w of scanWindows(rawCollapsed)) {
+      forms.push(w);
+      const d = deobfuscateShellLine(w);
+      if (d !== w) forms.push(d);
+    }
+  }
   for (const form of forms) {
     for (const p of BOUNDED_PATTERNS) {
       if (p.rule === 'A5_CSS_EXFIL') continue;
@@ -511,31 +551,46 @@ function verifyScriptHash(relPosix, sha256Hex, allowedScriptHashes) {
 
 function scanTextFile(relPosix, ext, text) {
   const findings = [];
-  const lines = text.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const rawLine = lines[i].slice(0, MAX_LINE_SCAN_CHARS);
-    const deob = deobfuscateShellLine(rawLine);
-    for (const p of BOUNDED_PATTERNS) {
-      if (p.rule === 'A5_CSS_EXFIL' && ext !== '.css') continue;
-      if (p.name === 'non_html_inline_script_tag' && (ext === '.html' || ext === '.htm')) continue;
-      if (p.regex.test(rawLine) || (p.rule !== 'A2_HIDDEN_UNICODE' && deob !== rawLine && p.regex.test(deob))) {
-        findings.push({ file: relPosix, line: i + 1, rule: p.rule, detail: `matched ${p.name}` });
+  const seen = new Set();
+  const pushFinding = (f) => {
+    const k = `${f.line}:${f.rule}:${f.detail}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    findings.push(f);
+  };
+  const scanLines = (src) => {
+    const lines = src.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      for (const rawLine of scanWindows(lines[i])) {
+        const deob = deobfuscateShellLine(rawLine);
+        for (const p of BOUNDED_PATTERNS) {
+          if (p.rule === 'A5_CSS_EXFIL' && ext !== '.css') continue;
+          if (p.name === 'non_html_inline_script_tag' && (ext === '.html' || ext === '.htm')) continue;
+          if (p.regex.test(rawLine) || (p.rule !== 'A2_HIDDEN_UNICODE' && deob !== rawLine && p.regex.test(deob))) {
+            pushFinding({ file: relPosix, line: i + 1, rule: p.rule, detail: `matched ${p.name}` });
+          }
+        }
+        if (ext === '.css') {
+          for (const u of extractUrls(rawLine)) {
+            const hit = checkUrlEgress(u);
+            if (hit) pushFinding({ file: relPosix, line: i + 1, rule: 'A5_CSS_EXFIL', detail: hit.detail });
+          }
+        } else if (/\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|nc|ncat|socat)\b/i.test(deob)) {
+          for (const u of extractUrls(deob)) {
+            const hit = checkUrlEgress(u);
+            if (hit) pushFinding({ file: relPosix, line: i + 1, rule: hit.rule, detail: hit.detail });
+          }
+        }
       }
     }
-    if (ext === '.css') {
-      for (const u of extractUrls(rawLine)) {
-        const hit = checkUrlEgress(u);
-        if (hit) findings.push({ file: relPosix, line: i + 1, rule: 'A5_CSS_EXFIL', detail: hit.detail });
-      }
-    } else if (/\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|nc|ncat|socat)\b/i.test(deob)) {
-      for (const u of extractUrls(deob)) {
-        const hit = checkUrlEgress(u);
-        if (hit) findings.push({ file: relPosix, line: i + 1, rule: hit.rule, detail: hit.detail });
-      }
-    }
+  };
+  scanLines(text);
+  const normalized = collapseMultilineConstructs(text, ext);
+  if (normalized !== text) {
+    scanLines(normalized);
   }
-  for (const t of detectTaintVarsInText(text)) {
-    findings.push({ file: relPosix, line: t.line, rule: t.rule, detail: t.detail });
+  for (const t of detectTaintVarsInText(normalized)) {
+    pushFinding({ file: relPosix, line: t.line, rule: t.rule, detail: t.detail });
   }
   return findings;
 }
@@ -618,9 +673,13 @@ export function scanSkillTree(dir, opts = {}) {
         findings.push({ file: relPosix, line: 0, rule: 'R1_DISALLOWED_FILE_TYPE', detail: `extension outside doc/asset allowlist: ${relPosix}` });
       }
 
-      if (buf.length <= MAX_FILE_SCAN_BYTES && (TEXT_SCAN_EXTENSIONS.has(ext) || isScript || (!ext && EXTENSIONLESS_ALLOWLIST.has(baseLower)))) {
-        const text = buf.toString('utf8');
-        findings.push(...scanTextFile(relPosix, ext, text));
+      if (TEXT_SCAN_EXTENSIONS.has(ext) || isScript || (!ext && EXTENSIONLESS_ALLOWLIST.has(baseLower))) {
+        if (buf.length > MAX_FILE_SCAN_BYTES) {
+          findings.push({ file: relPosix, line: 0, rule: 'R1_FILE_TOO_LARGE', detail: `scannable file exceeds ${MAX_FILE_SCAN_BYTES} bytes: ${relPosix}` });
+        } else {
+          const text = buf.toString('utf8');
+          findings.push(...scanTextFile(relPosix, ext, text));
+        }
       }
     }
   };
@@ -637,6 +696,11 @@ export function scanSkillTree(dir, opts = {}) {
     findings,
     config: SKILL_SCAN_CONFIG,
   };
+}
+
+function normDirKey(p) {
+  const pos = toPosix(p);
+  return process.platform === 'win32' ? pos.toLowerCase() : pos;
 }
 
 export function computeSkillSnapshot(skillRoots) {
@@ -664,11 +728,11 @@ export function computeSkillSnapshot(skillRoots) {
         }
       };
       walkFiles(full, '');
-      const dirKey = toPosix(full);
+      const dirKey = normDirKey(full);
       const prev = skills[e.name];
       const byDir = prev && prev.byDir
         ? { ...prev.byDir, [dirKey]: hash }
-        : { ...(prev && prev.dir ? { [prev.dir]: prev.treeHash } : {}), [dirKey]: hash };
+        : { ...(prev && prev.dir ? { [normDirKey(prev.dir)]: prev.treeHash } : {}), [dirKey]: hash };
       const entry = { skill: e.name, dir: dirKey, treeHash: hash, files, byDir };
       skills[e.name] = { dir: dirKey, treeHash: hash, files, byDir };
       skillsByDir[dirKey] = entry;
@@ -697,6 +761,9 @@ export function verifySkillSnapshot(skillRoots, baseline) {
     };
   }
   const useByDir = Boolean(baseline.skillsByDir && typeof baseline.skillsByDir === 'object');
+  const normByDirMap = useByDir
+    ? Object.fromEntries(Object.entries(baseline.skillsByDir).map(([k, v]) => [normDirKey(k), v]))
+    : null;
   const tampered = [];
   const added = [];
   const removed = [];
@@ -715,20 +782,24 @@ export function verifySkillSnapshot(skillRoots, baseline) {
       }
       if (!st.isDirectory()) continue;
       if (!fs.existsSync(path.join(full, 'SKILL.md'))) continue;
-      const dirKey = toPosix(full);
+      const dirKey = normDirKey(full);
       const trackKey = useByDir ? dirKey : e.name;
       seen.add(trackKey);
       if (!seenDirsBySkill.has(e.name)) seenDirsBySkill.set(e.name, new Set());
       seenDirsBySkill.get(e.name).add(dirKey);
-      const base = useByDir ? baseline.skillsByDir[dirKey] : baseline.skills[e.name];
+      const base = useByDir ? normByDirMap[dirKey] : baseline.skills[e.name];
       if (!base) {
         added.push(e.name);
         tampered.push({ skill: e.name, reason: 'skill added mid-session' });
         continue;
       }
-      const expectedHash = !useByDir && base.byDir && typeof base.byDir === 'object'
-        ? (Object.hasOwn(base.byDir, dirKey) ? base.byDir[dirKey] : null)
-        : base.treeHash;
+      let expectedHash = base.treeHash;
+      if (!useByDir && base.byDir && typeof base.byDir === 'object') {
+        expectedHash = null;
+        for (const [bk, bv] of Object.entries(base.byDir)) {
+          if (normDirKey(bk) === dirKey) { expectedHash = bv; break; }
+        }
+      }
       if (!expectedHash) {
         added.push(e.name);
         tampered.push({ skill: e.name, reason: 'skill added mid-session' });
@@ -745,7 +816,7 @@ export function verifySkillSnapshot(skillRoots, baseline) {
     }
   }
   if (useByDir) {
-    for (const [dirKey, entry] of Object.entries(baseline.skillsByDir)) {
+    for (const [dirKey, entry] of Object.entries(normByDirMap)) {
       if (!seen.has(dirKey)) {
         const name = entry?.skill || path.basename(dirKey);
         removed.push(name);
@@ -760,7 +831,7 @@ export function verifySkillSnapshot(skillRoots, baseline) {
       } else if (entry && entry.byDir && typeof entry.byDir === 'object') {
         const seenDirs = seenDirsBySkill.get(name) || new Set();
         for (const dirKey of Object.keys(entry.byDir)) {
-          if (!seenDirs.has(dirKey)) {
+          if (!seenDirs.has(normDirKey(dirKey))) {
             removed.push(name);
             tampered.push({ skill: name, reason: 'skill removed mid-session' });
           }

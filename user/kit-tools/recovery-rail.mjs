@@ -121,6 +121,8 @@ const M8_FAULT_CODES = new Set([
 	'CORRUPT_RECEIPT',
 	'NON_ASCII_FILE',
 	'FILE_OVERSIZE',
+	'NONCE_FAULT',
+	'NOT_REGULAR_FILE',
 	'M8_GATE_UNAVAILABLE',
 ]);
 
@@ -1380,9 +1382,15 @@ export function emitRecoveryShadowRow(commonDir, record = {}, opts = {}) {
 // 7. Off-Rail Detection & Pre-Push / Bus-Emit Gate
 // ============================================================================
 
-function readRailMode(repoRoot, baseSha) {
-	const hasKitInstall = fs.existsSync(path.join(repoRoot, '.kit', 'kit-version.json'));
+function readRailMode(repoRoot, baseSha, commonDir = '') {
+	const mainRoot = commonDir ? path.dirname(commonDir) : '';
+	let hasKitInstall = fs.existsSync(path.join(repoRoot, '.kit', 'kit-version.json'))
+		|| Boolean(mainRoot && fs.existsSync(path.join(mainRoot, '.kit', 'kit-version.json')));
 	if (!baseSha) return hasKitInstall ? RAIL_DEFAULT_MODE : 'shadow';
+	if (!hasKitInstall) {
+		const baseKit = gitRead(repoRoot, ['ls-tree', '--name-only', baseSha, '--', '.kit/kit-version.json']);
+		if (baseKit.status === 0 && baseKit.stdout.trim()) hasKitInstall = true;
+	}
 	const listed = gitRead(repoRoot, ['ls-tree', '--name-only', baseSha, '--', 'kit.config.json']);
 	if (listed.status !== 0) {
 		throw new MemorySecurityError(`git ls-tree failed for ${baseSha}:kit.config.json`, 'RAIL_MODE_FAULT');
@@ -1405,10 +1413,11 @@ function readRailMode(repoRoot, baseSha) {
 	return RAIL_DEFAULT_MODE;
 }
 
-function evaluateM8CloseoutGate(root, baseSha, { changedFiles = null, m8Receipt = null, m8ReceiptPath = null, m8Key = null, consumeM8Nonce = false, nowMs = Date.now() } = {}) {
+function evaluateM8CloseoutGate(root, baseSha, { headRef = 'HEAD', changedFiles = null, m8Receipt = null, m8ReceiptPath = null, m8Key = null, consumeM8Nonce = false, nowMs = Date.now() } = {}) {
 	if (ciFixGates && typeof ciFixGates.checkM8CloseoutGate === 'function') {
 		return ciFixGates.checkM8CloseoutGate(root, {
 			baseSha,
+			headRef,
 			changedFiles,
 			receipt: m8Receipt,
 			receiptPath: m8ReceiptPath,
@@ -1422,11 +1431,13 @@ function evaluateM8CloseoutGate(root, baseSha, { changedFiles = null, m8Receipt 
 	if (Array.isArray(changedFiles)) {
 		diffFiles = changedFiles.map((f) => String(f || '').replace(/\\/g, '/').replace(/^\.\//, ''));
 	} else if (baseSha) {
-		const df = gitRead(root, ['diff', '--name-only', '--no-renames', `${baseSha}...HEAD`]);
+		const df = gitRead(root, ['diff', '--name-only', '--no-renames', `${baseSha}...${headRef}`]);
 		if (df.status !== 0) {
 			return { ok: false, gate: 'M8', skipped: false, code: 'DIFF_UNREADABLE', errors: ['cannot read diff for M8 closeout gate'] };
 		}
 		diffFiles = df.stdout.split(/\r?\n/).map((s) => s.trim().replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean);
+	} else {
+		return { ok: false, gate: 'M8', skipped: false, code: 'DIFF_UNREADABLE', errors: ['cannot read diff for M8 closeout gate: baseSha is missing'] };
 	}
 	if (!diffFiles.some((f) => CLOSEOUT_FILE_RE.test(f))) {
 		return { ok: true, gate: 'M8', skipped: true, code: 'NO_CLOSEOUT_CHANGE', errors: [] };
@@ -1507,7 +1518,7 @@ export function checkPushRecoveryRail({
 		const common = checkCommonDir(root);
 		const commonDir = common.ok ? common.commonDir : '';
 		const resolvedBase = resolveBaseCommit(root, baseRef);
-		const mode = enforce ? 'enforce' : readRailMode(root, resolvedBase);
+		const mode = enforce ? 'enforce' : readRailMode(root, resolvedBase, commonDir);
 		const offRailReasons = detectOffRail(root, commonDir);
 		const isOffRail = Boolean(requireReceipt || offRailReasons.length > 0);
 		const headSha = resolveCommit(root, 'HEAD') || '0'.repeat(40);
@@ -1517,14 +1528,38 @@ export function checkPushRecoveryRail({
 		const effectiveRemoteRef = remoteRef || (nonDeleteRefs.length === 1 ? nonDeleteRefs[0].remoteRef : null);
 
 		// #182 M8 Closeout Gate: runs independently of rail-kill so rail-kill never skips M8 closeout enforcement.
-		const m8 = evaluateM8CloseoutGate(root, resolvedBase, {
-			changedFiles,
-			m8Receipt,
-			m8ReceiptPath,
-			m8Key,
-			consumeM8Nonce,
-			nowMs,
-		});
+		let m8;
+		if (Array.isArray(pushedRefs)) {
+			if (nonDeleteRefs.length === 0) {
+				m8 = { ok: true, gate: 'M8', skipped: true, code: 'DELETE_ONLY_PUSH', errors: [] };
+			} else {
+				const targetShas = [...new Set(nonDeleteRefs.map((r) => r.localSha))];
+				m8 = { ok: true, gate: 'M8', skipped: true, code: 'NO_CLOSEOUT_CHANGE', errors: [] };
+				for (const targetSha of targetShas) {
+					const cur = evaluateM8CloseoutGate(root, resolvedBase, {
+						headRef: targetSha,
+						changedFiles,
+						m8Receipt,
+						m8ReceiptPath,
+						m8Key,
+						consumeM8Nonce,
+						nowMs,
+					});
+					m8 = cur;
+					if (!cur.ok) break;
+				}
+			}
+		} else {
+			m8 = evaluateM8CloseoutGate(root, resolvedBase, {
+				headRef: 'HEAD',
+				changedFiles,
+				m8Receipt,
+				m8ReceiptPath,
+				m8Key,
+				consumeM8Nonce,
+				nowMs,
+			});
+		}
 		if (!m8.ok) {
 			const isFault = M8_FAULT_CODES.has(m8.code);
 			if (commonDir) {

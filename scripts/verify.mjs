@@ -465,11 +465,20 @@ export function mintVerifiedM4bReceipt(root, { baseSha, receiptPath = null, key 
 	if (!flagCheck.ok) {
 		return { ok: false, minted: false, skipped: false, exitCode: 1, code: 'FORBIDDEN_FLAGS', errors: flagCheck.errors, receipt: null };
 	}
+	const dirty = safeSpawn.gitRead(absRoot, ['status', '--porcelain', '--', 'scripts', 'user', 'project', 'tests', 'rules', 'kit.config.json'], { encoding: 'utf8' });
+	if (dirty.status !== 0 || String(dirty.stdout || '').trim() !== '') {
+		return { ok: false, minted: false, skipped: false, exitCode: 1, code: 'DIRTY_WORKTREE', errors: ['uncommitted changes in guarded paths; commit before minting M4b receipt'], receipt: null };
+	}
 	const baseCommit = commitOf(absRoot, baseSha);
 	const baseTreeSha = computeCodeTestsTreeSha(absRoot, baseCommit);
 	const headTreeSha = computeCodeTestsTreeSha(absRoot, 'HEAD');
 	if (baseTreeSha === headTreeSha) {
-		return { ok: true, minted: false, skipped: true, exitCode: 0, code: 'SKIP_DOCS_ONLY_DIFF', codeTestsTreeSha: headTreeSha, errors: [], receipt: null };
+		const diffNames = safeSpawn.gitRead(absRoot, ['diff', '--name-only', '--no-renames', `${baseCommit}...HEAD`], { encoding: 'utf8' });
+		const touchedCloseout = diffNames.status === 0
+			&& String(diffNames.stdout || '').split(/\r?\n/).some((f) => /^docs\/builds\/[^/]+\.closeout\.json$/i.test(f.trim()));
+		if (!touchedCloseout) {
+			return { ok: true, minted: false, skipped: true, exitCode: 0, code: 'SKIP_DOCS_ONLY_DIFF', codeTestsTreeSha: headTreeSha, errors: [], receipt: null };
+		}
 	}
 	const checkOpts = { strict: true, staticOnly: false, a1Only: false, slice: null, budget: null };
 	const res = typeof checkFn === 'function'
