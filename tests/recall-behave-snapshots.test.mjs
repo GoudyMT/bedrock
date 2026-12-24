@@ -66,7 +66,7 @@ test('U3 P2: runScenariosPool supports C=8 post-soak, AIMD 8->4->2->1 on 429, mo
 	let inFlight = 0;
 	const worker = createPoolWorker({
 		provider: 'anthropic',
-		model: 'claude-opus-5-5',
+		model: 'claude-haiku-5-5',
 		effort: 'medium',
 		execute: async (s) => {
 			inFlight += 1;

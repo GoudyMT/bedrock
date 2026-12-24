@@ -99,7 +99,7 @@ test('U2 P1/P2: flat M/G/C pool C=8, AIMD 8->4->2->1, ~/kit-probes/ cpSync slots
 	let billable = 0;
 	const worker = createPoolWorker({
 		provider: 'anthropic',
-		model: 'claude-opus-5-5',
+		model: 'claude-haiku-5-5',
 		effort: 'medium',
 		execute: async (_cmd, _args, opts) => {
 			const cfgDir = opts.env.CLAUDE_CONFIG_DIR;
