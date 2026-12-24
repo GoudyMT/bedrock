@@ -98,7 +98,7 @@ test('a behaviour run allows no edit or shell, and seeds no file outside its fol
 	assert.equal(opt('--permission-mode'), 'default');
 	assert.equal(opt('--setting-sources'), 'project');
 	// K428: the session's model is the gate model setting; the pin when none is given.
-	assert.equal(opt('--model'), 'claude-opus-5-5');
+	assert.equal(opt('--model'), 'claude-haiku-5-5');
 	runScenario({ s: { id: 'x', prompt: 'p', checks: [] }, dir: makeTemp('behave-'), home: makeTemp('behave-home-'), model: 'claude-sonnet-5-5', run: (cmd, args) => { argv = args; return { status: 0, stdout: result('done'), stderr: '' }; } });
 	assert.equal(opt('--model'), 'claude-sonnet-5-5');
 	// K177 (build 23b): a scenario's planted .mcp.json must not start a server or add tools.
