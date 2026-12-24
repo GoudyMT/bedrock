@@ -1005,6 +1005,37 @@ export function readRecallProviderSpendCaps(kitDir = KIT, { logFile = null, comm
 }
 
 /**
+ * #196 Inc 2: reads today's UTC spend for one provider from recall-spend.jsonl (0 if absent; Infinity fail-closed if symlink/non-file).
+ */
+export function readTodayProviderSpendUsd(provider, { spendPath = defaultRecallSpendPath(), nowMs = Date.now() } = {}) {
+  const st = fs.lstatSync(spendPath, { throwIfNoEntry: false, bigint: true });
+  if (!st) return 0;
+  if (st.isSymbolicLink() || isLinkAt(spendPath) || !st.isFile() || st.nlink !== 1n) return Infinity;
+  const todayUtc = new Date(nowMs).toISOString().slice(0, 10);
+  let total = 0;
+  const raw = fs.readFileSync(spendPath, 'utf8');
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const row = JSON.parse(trimmed);
+      if (row && row.provider === provider && typeof row.at === 'string' && row.at.slice(0, 10) === todayUtc) {
+        const usd = Number(row.usd);
+        if (Number.isFinite(usd) && usd > 0) total += usd;
+      }
+    } catch { /* ignore malformed historical line */ }
+  }
+  return Number(total.toFixed(6));
+}
+
+/** Conservative per-call USD estimate for pre-reserve spend cap checks (#196 Inc 2). */
+export function estimatePlannedRunUsd(_provider, plannedCalls = 0) {
+  const n = Number(plannedCalls);
+  if (!Number.isFinite(n) || n < 0) return Infinity;
+  return Number((n * 0.05).toFixed(4));
+}
+
+/**
  * #196 Inc 2: evaluates planned spend against provider-neutral config caps (zero env bypass, fail-closed).
  */
 export function evaluateProviderSpendCap({ provider, dailySpentUsd = 0, plannedRunUsd = 0, kitDir = KIT, config = null, logFile = null, commonDir = null, onError = null, strictConfig = false } = {}) {
@@ -3906,6 +3937,15 @@ async function main(argv) {
       const totalQ = questionCount(text, currentVersion(text));
       fullSweep = !only || only.length >= totalQ;
       const planned = (only ? only.length : totalQ) + (effectiveTransport === 'https' ? 1 : 0);
+      const liveSpendCap = evaluateProviderSpendCap({
+        provider: seat.seat.provider,
+        dailySpentUsd: readTodayProviderSpendUsd(seat.seat.provider),
+        plannedRunUsd: estimatePlannedRunUsd(seat.seat.provider, planned),
+        kitDir: KIT,
+        commonDir: common,
+        strictConfig: true,
+      });
+      if (!liveSpendCap.ok) hookFaultExit(`${liveSpendCap.code}: ${liveSpendCap.detail}`);
       try {
         treeHash = gradedTreeHash(head, { cwd: noKit ? KIT : kit });
       } catch (e) {

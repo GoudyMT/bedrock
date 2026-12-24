@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, PROVIDER_ADAPTERS, resolveGateSeat, checkRecallModelPolicy, evaluateProviderSpendCap, armHome, scrubRecallEnv, agyAuthFiles, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, recordQuotaSpawn, assertAgyRoSettings, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS, emitRecallSpendRow, POOL_CONCURRENCY_MAX, aimdStepDown, isBlockedNonAnswer, isAuthExpiryError, emitAgyShellParityRow } from './recall.mjs';
+import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, GATE_PIN, PROVIDER_ADAPTERS, resolveGateSeat, checkRecallModelPolicy, evaluateProviderSpendCap, readTodayProviderSpendUsd, estimatePlannedRunUsd, armHome, scrubRecallEnv, agyAuthFiles, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, recordQuotaSpawn, assertAgyRoSettings, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS, emitRecallSpendRow, POOL_CONCURRENCY_MAX, aimdStepDown, isBlockedNonAnswer, isAuthExpiryError, emitAgyShellParityRow } from './recall.mjs';
 import { probeAgyLoginStatus } from './recall-auth.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -32,9 +32,8 @@ function gitCommonDir(cwd) {
 	const out = (r.stdout || '').trim();
 	return r.status === 0 && out ? path.resolve(cwd, out) : null;
 }
-// Historical K428 pin for pre-K428 saved result.json files in behaviourLine and legacy omitted-model sync runScenario;
-// live CLI runs (main -> resolveGateSeat) and runScenarioAsync default to Haiku 5.5 and ban Opus, Carbon, and Claude 5.6.
-const MODEL = 'claude-opus-5-5';
+// K428 pin matches GATE_PIN (Haiku 5.5 in v2.5.0); Opus, Carbon, and Claude 5.6 are banned in recall*.
+const MODEL = GATE_PIN;
 const EFFORT = 'medium';
 const MAX_TURNS = '12';
 
@@ -1278,6 +1277,7 @@ export function behaviourLine({ label, cand, base, control, candAgain = null, ba
 	// K428: one line is one model, the second look's runs too; a run saved before the setting ran on the pin.
 	const models = new Set([...c, ...b, ...k, ...(candAgain || []).map(read), ...(baseAgain || []).map(read)].map((r) => r.model ?? MODEL));
 	if (models.size !== 1) throw new Error(`runs on more than one model: ${[...models].join(', ')}`);
+	assertBehaveModelAllowed([...models][0]);
 	if (!c.length || !b.length || !k.length) throw new Error('a line needs candidate, baseline and control runs');
 	if (b.some((r) => !r.released) || k.some((r) => !r.noKit)) throw new Error('a baseline run is on a released kit, and the control on none');
 	if (c.length !== RUNS || b.length !== RUNS) throw new Error(`a gate is ${RUNS} candidate runs and ${RUNS} release runs, flat; got ${c.length} and ${b.length}`);
@@ -1444,6 +1444,15 @@ async function main(argv) {
 		if (resume) console.log(`--resume: ${reuse.size} scenario(s) saved on ${head.slice(0, 7)} are graded from their records`);
 		// One session per scenario that runs again: checked against DAY_CAP, HEAD_BURN_CAP and the head's breaker in one locked step.
 		const planned = suite.scenarios.filter((s) => !((only && !only.has(s.id)) || reuse.has(s.id))).length;
+		const liveSpendCap = evaluateProviderSpendCap({
+			provider: seat.seat.provider,
+			dailySpentUsd: readTodayProviderSpendUsd(seat.seat.provider),
+			plannedRunUsd: estimatePlannedRunUsd(seat.seat.provider, planned),
+			kitDir: KIT,
+			commonDir: common,
+			strictConfig: true,
+		});
+		if (!liveSpendCap.ok) hookFaultExit(`${liveSpendCap.code}: ${liveSpendCap.detail}`);
 		const armKind = noKit ? 'control' : (released ? 'base' : 'cand');
 		// Intake #185: the owner's flag in the committed kit.config.json; shadow records the line, enforce sends it.
 		const shellParityMode = readShellParityMode(KIT);
