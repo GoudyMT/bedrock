@@ -451,6 +451,30 @@ test('U10 P1-1..P1-4 & P2-2: runScenario Haiku default, alias ban, #160 live fli
 	const behaveSrc = readUtf8('scripts/recall-behave.mjs');
 	assert.match(recallSrc, /evaluateProviderSpendCap\([^)]*strictConfig:\s*true/, 'recall.mjs main must enforce strictConfig spend caps');
 	assert.match(behaveSrc, /evaluateProviderSpendCap\([^)]*strictConfig:\s*true/, 'recall-behave.mjs main must enforce strictConfig spend caps');
+	assert.match(recallSrc, /readTodayProviderSpendUsd\(/, 'recall.mjs main must pass live today spend to spend cap');
+	assert.match(behaveSrc, /readTodayProviderSpendUsd\(/, 'recall-behave.mjs main must pass live today spend to spend cap');
 	assert.match(recallSrc, /soakPassed:\s*shadowMode === 'enforce'/, 'recall.mjs main must wire recallShadow.mode into resolveAutoDefaultSeat');
 	assert.match(recallSrc, /hasWordingGate && baseHasAnchors \? GATE_PIN : null/, 'recall.mjs gate must anchor-check omitted model against GATE_PIN');
+
+	// R2 P1-B: readTodayProviderSpendUsd sums today's provider spend and trips PROVIDER_DAILY_SPEND_CAP
+	const spendDir = makeTemp('u10-spend-ledger-');
+	const spendPath = path.join(spendDir, 'recall-spend.jsonl');
+	const today = new Date().toISOString();
+	fs.writeFileSync(
+		spendPath,
+		[
+			JSON.stringify({ at: today, provider: 'anthropic', usd: 15.5 }),
+			JSON.stringify({ at: today, provider: 'anthropic', usd: 9.0 }),
+			JSON.stringify({ at: today, provider: 'google', usd: 2.0 }),
+			JSON.stringify({ at: '2020-01-01T00:00:00.000Z', provider: 'anthropic', usd: 99.0 }),
+		].join('\n') + '\n',
+		'utf8',
+	);
+	const todayAnthropic = r.readTodayProviderSpendUsd('anthropic', { spendPath });
+	assert.equal(todayAnthropic, 24.5);
+	const plannedUsd = r.estimatePlannedRunUsd('anthropic', 29);
+	assert.equal(plannedUsd, 1.45);
+	const tripped = r.evaluateProviderSpendCap({ provider: 'anthropic', dailySpentUsd: todayAnthropic, plannedRunUsd: plannedUsd, kitDir: KIT, strictConfig: true });
+	assert.equal(tripped.ok, false);
+	assert.equal(tripped.code, 'PROVIDER_DAILY_SPEND_CAP');
 });
