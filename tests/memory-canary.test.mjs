@@ -219,6 +219,16 @@ test('U8 memory-canary.mjs fails closed on >400B, non-ASCII, hardlink, symlink/j
 	assert.equal(symRes.ok, false);
 	assert.equal(symRes.reason, 'symlink_rejected');
 
+	// Symlink / junction under kit-guard for keyPath rejected.
+	const realGuardSub = path.join(dir, 'real-guard-key');
+	fs.mkdirSync(realGuardSub, { recursive: true });
+	fs.writeFileSync(path.join(realGuardSub, 'canary.key'), crypto.randomBytes(32));
+	const linkGuardSub = path.join(dir, 'kit-guard', 'linked');
+	fs.symlinkSync(realGuardSub, linkGuardSub, process.platform === 'win32' ? 'junction' : 'dir');
+	const symGuardKeyRes = mod.verifyCanaryReceiptFile(receiptPath, { expectedHeadSha: HEAD_SHA, keyPath: path.join(linkGuardSub, 'canary.key'), stopAt: dir });
+	assert.equal(symGuardKeyRes.ok, false);
+	assert.equal(symGuardKeyRes.reason, 'symlink_rejected');
+
 	// Missing receipt and missing key fail closed cleanly.
 	const logs = [];
 	const missRec = mod.verifyCanaryReceiptFile(path.join(dir, 'does-not-exist.json'), {

@@ -1733,6 +1733,26 @@ test('fail-closed: unreadable config or missing M4b/M8 receipt blocks merge-gate
 	const log2 = path.join(s2.work, '.git', 'kit-guard-open.log');
 	assert.equal(fs.existsSync(log2), true, 'corrupt base config fault must be logged');
 	assert.match(fs.readFileSync(log2, 'utf8'), /kit\.config\.json|EVT-0404/i);
+
+	// 3. Forged 64-hex HMAC and stale codeTestsTreeSha M4b receipts both fail closed.
+	const ciGates = await import('../user/kit-tools/ci-fix-gates.mjs');
+	const s3 = setup();
+	const base3 = sh(s3.work, 'rev-parse', 'refs/remotes/origin/main');
+	fs.mkdirSync(path.join(s3.work, 'scripts'), { recursive: true });
+	fs.writeFileSync(path.join(s3.work, 'scripts', 'forged.mjs'), 'export const f = 1;\n');
+	sh(s3.work, 'add', 'scripts/forged.mjs');
+	sh(s3.work, 'commit', '-qm', 'add forged.mjs');
+	const key3 = 'k'.repeat(64);
+	const forgedPath = path.join(s3.work, '.git', 'kit-m4b-receipt.json');
+	const realTree = ciGates.computeCodeTestsTreeSha(s3.work, 'HEAD');
+	const validRec = ciGates.mintM4bReceipt({ repoRoot: s3.work, baseSha: base3, codeTestsTreeSha: realTree, key: key3, receiptPath: forgedPath });
+	fs.writeFileSync(forgedPath, JSON.stringify({ ...validRec, hmac: 'a'.repeat(64) }) + '\n');
+	const forgedCheck = ciGates.checkM4bPrePushParity(s3.work, { baseSha: base3, receiptPath: forgedPath, key: key3 });
+	assert.equal(forgedCheck.ok, false, '64-hex forged HMAC M4b receipt must fail closed');
+	const staleTreeRec = ciGates.mintM4bReceipt({ repoRoot: s3.work, baseSha: base3, codeTestsTreeSha: 'b'.repeat(64), key: key3, receiptPath: forgedPath });
+	assert.ok(staleTreeRec && staleTreeRec.hmac);
+	const staleCheck = ciGates.checkM4bPrePushParity(s3.work, { baseSha: base3, receiptPath: forgedPath, key: key3 });
+	assert.equal(staleCheck.ok, false, 'stale codeTestsTreeSha M4b receipt must fail closed');
 });
 
 // why: guards P1-1, P2-1, and P2-3 so local ref tampering cannot bypass pre-Push #2, M5 scopes to the autofix delta, and autofix consumes M8 nonces

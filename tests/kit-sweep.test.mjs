@@ -2192,12 +2192,13 @@ test('kit-sweep: hardens approve.mjs sweep approval and twin parity', async () =
 		);
 	}
 	const mod = await import(pathToFileURL(target).href);
-	if (process.env.KIT_APPROVE_TEST_TARGET) {
-		assert.equal(typeof mod.validateApprovalState, 'function', 'staged approve.mjs must export validateApprovalState');
-		assert.equal(typeof mod.checkApprovalFileSafety, 'function', 'staged approve.mjs must export checkApprovalFileSafety');
-		assert.equal(typeof mod.readOwnerSweepRollbackConfig, 'function', 'staged approve.mjs must export readOwnerSweepRollbackConfig');
-	}
-	if (typeof mod.validateApprovalState === 'function') {
+	assert.equal(typeof mod.validateApprovalState, 'function', 'approve.mjs must export validateApprovalState');
+	assert.equal(typeof mod.checkApprovalFileSafety, 'function', 'approve.mjs must export checkApprovalFileSafety');
+	assert.equal(typeof mod.readOwnerSweepRollbackConfig, 'function', 'approve.mjs must export readOwnerSweepRollbackConfig');
+	assert.equal(typeof mod.degradedFaults, 'function', 'approve.mjs exports degradedFaults');
+	assert.equal(typeof mod.validateSweepTaxonomy, 'function', 'approve.mjs exports validateSweepTaxonomy');
+	assert.doesNotMatch(fs.readFileSync(target, 'utf8'), /KIT_SWEEP_APPROVAL_OFF/, 'no KIT_SWEEP_APPROVAL_OFF env bypass');
+	{
 		assert.equal(mod.SWEEP_APPROVAL_CONFIG?.rollbackLatchPath, null, 'SWEEP_APPROVAL_CONFIG.rollbackLatchPath must be null');
 		assert.equal(mod.SWEEP_APPROVAL_CONFIG?.envBypassAllowed, false, 'SWEEP_APPROVAL_CONFIG.envBypassAllowed must be false');
 
@@ -2222,11 +2223,11 @@ test('kit-sweep: hardens approve.mjs sweep approval and twin parity', async () =
 		assert.equal(replayed.ok, false, 'replayed tap ID must fail closed');
 		assert.match(replayed.faults.join('\n'), /replayed/i);
 
-		// 3. Broken hash chain or tampered JSON fails closed.
-		fs.writeFileSync(logPath, `${e1}\n${e2.replace('aaaa1111aaaa1111', 'cccc3333cccc3333')}\n`);
+		// 3. Broken hash chain (tampered e1 breaks e2.prev) fails closed.
+		fs.writeFileSync(logPath, `${e1.replace('aaaa1111aaaa1111', 'cccc3333cccc3333')}\n${e2}\n`);
 		const tampered = mod.validateApprovalState({ logPath });
-		assert.equal(tampered.ok, false, 'tampered line with broken chain must fail closed');
-		assert.match(tampered.faults.join('\n'), /tampered|broken/i);
+		assert.equal(tampered.ok, false, 'tampered e1 with broken chain must fail closed');
+		assert.match(tampered.faults.join('\n'), /broken hash chain/i);
 
 		// 4. Hardlink (nlink > 1) on approval log fails closed.
 		fs.writeFileSync(logPath, `${e1}\n${e2}\n`);
@@ -2256,9 +2257,5 @@ test('kit-sweep: hardens approve.mjs sweep approval and twin parity', async () =
 		assert.equal(cfgBad.ok, false, 'non-null rollbackLatchPath in base kit.config.json must fail closed');
 		assert.equal(cfgBad.rollbackLatchPath, null);
 		assert.match(cfgBad.error || '', /rollbackLatchPath/i);
-	} else {
-		assert.equal(typeof mod.degradedFaults, 'function', 'base approve.mjs exports degradedFaults');
-		assert.equal(typeof mod.validateSweepTaxonomy, 'function', 'base approve.mjs exports validateSweepTaxonomy');
-		assert.doesNotMatch(fs.readFileSync(target, 'utf8'), /KIT_SWEEP_APPROVAL_OFF/, 'no KIT_SWEEP_APPROVAL_OFF env bypass');
 	}
 });

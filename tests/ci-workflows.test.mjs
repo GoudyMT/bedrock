@@ -833,7 +833,11 @@ test('ci-workflows: Layer 3 scanner flags a PR-copy node, bash, sh, npx or ./scr
 	}
 	const shHits = scanWorkflowTrustBoundary(wrap('      - name: RB2-sh\n        run: sh ./prep.sh\n'));
 	assert.ok(shHits.some((h) => /PR-copy shell script/.test(h)), `sh ./prep.sh must be flagged: ${JSON.stringify(shHits)}`);
-	const liveFindings = scanWorkflowTrustBoundary(read('.github/workflows/ci.yml'));
+	const liveCi = read('.github/workflows/ci.yml');
+	for (const judgeJob of ['unit-tests', 'minimal-code', 'test-integrity']) {
+		assert.match(job(liveCi, judgeJob), /\$RUNNER_TEMP\/base/, `live ci.yml judge job ${judgeJob} must invoke base-copy runner`);
+	}
+	const liveFindings = scanWorkflowTrustBoundary(liveCi);
 	assert.deepEqual(liveFindings, [], `live ci.yml has PR-copy execution before a base judge`);
 });
 

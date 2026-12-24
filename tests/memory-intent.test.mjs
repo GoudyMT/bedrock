@@ -154,6 +154,19 @@ test('U8 memory-intent.mjs enforces exact 6 fields, strict TTL, explicit non-wil
 		assert.equal(res.reason, 'invalid_hmac');
 	}
 
+	// Field-tamper with valid original HMAC and verification with a wrong key both DENY with invalid_hmac.
+	const tamperedFieldPath = path.join(dir, 'tampered-field-card.json');
+	fs.writeFileSync(tamperedFieldPath, JSON.stringify({ ...signed, scope: 'memory:tampered' }));
+	const tamperRes = mod.verifyIntentCardFile(tamperedFieldPath, { keyPath, now: MID_NOW, stopAt: dir });
+	assert.equal(tamperRes.ok, false);
+	assert.equal(tamperRes.reason, 'invalid_hmac');
+
+	const wrongKeyPath = path.join(dir, 'kit-guard', 'wrong-intent.key');
+	fs.writeFileSync(wrongKeyPath, crypto.randomBytes(32));
+	const wrongKeyRes = mod.verifyIntentCardFile(cardPath, { keyPath: wrongKeyPath, now: MID_NOW, stopAt: dir });
+	assert.equal(wrongKeyRes.ok, false);
+	assert.equal(wrongKeyRes.reason, 'invalid_hmac');
+
 	// Owner-keyed derivation must differ from raw master key bytes.
 	const rawMaster = fs.readFileSync(keyPath);
 	const derived = mod.deriveIntentKey({ keyPath, stopAt: dir });

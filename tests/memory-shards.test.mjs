@@ -442,4 +442,26 @@ test('#176 routeCardsOverCliff deterministically routes >740 cards across bounde
 	for (const name of Object.keys(res1.shards)) {
 		assert.deepEqual(res2.shards[name].cards.map((c) => c.id), res1.shards[name].cards.map((c) => c.id));
 	}
+
+	// >=800 cards targeting a single shard must still split under the 740-card and 256 KB caps.
+	const singleShardCards = Array.from({ length: 810 }, (_, i) => ({
+		id: `mono-${String(i).padStart(4, '0')}`,
+		kind: 'trap',
+		class: `mono-${i}`,
+		cue: `Single-shard cliff card ${i} ${'z'.repeat(120)}`,
+		files: [`project/app/mono-${i}.mjs`],
+		sev: 1,
+		trust: 1,
+	}));
+	const monoRes = m.routeCardsOverCliff(singleShardCards, cfg);
+	assert.equal(monoRes.ok, true);
+	assert.equal(monoRes.overCliff, true);
+	assert.ok(monoRes.shardCount >= 2, `810 single-shard cards must split into >=2 buckets, got ${monoRes.shardCount}`);
+	let monoTotal = 0;
+	for (const [name, bucket] of Object.entries(monoRes.shards)) {
+		assert.ok(bucket.cards.length <= m.SHARD_CARD_CLIFF, `mono shard ${name} count (${bucket.cards.length}) must stay <= 740`);
+		assert.ok(bucket.bytes <= m.SHARD_MAX_BYTES, `mono shard ${name} bytes (${bucket.bytes}) must stay <= 256 KB`);
+		monoTotal += bucket.cards.length;
+	}
+	assert.equal(monoTotal, 810, 'every single-shard card must be preserved');
 });

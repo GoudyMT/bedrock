@@ -3927,12 +3927,20 @@ test('U9 kit-gate and agent-model wire memory canary and owner intent guards fai
 		tool_input: { subagent_type: 'builder', model: 'opus-5-6', prompt: 'Role: builder\n' },
 	});
 	assert.ok(banBare56 && banBare56.hookSpecificOutput?.permissionDecision === 'deny', `bare opus-5-6 must be denied: ${JSON.stringify(banBare56)}`);
+	const banRecall56 = agentModel.check({
+		cwd: cleanRepo,
+		tool_name: 'Agent',
+		tool_input: { subagent_type: 'recall-gate', model: 'claude-sonnet-5-6', prompt: 'Role: recall-gate\n' },
+	});
+	assert.ok(banRecall56 && banRecall56.hookSpecificOutput?.permissionDecision === 'deny', `claude-sonnet-5-6 in recall-gate must be denied: ${JSON.stringify(banRecall56)}`);
+	assert.match(String(banRecall56.hookSpecificOutput?.permissionDecisionReason || ''), /banned model/i);
 	const banRecallOpus = agentModel.check({
 		cwd: cleanRepo,
 		tool_name: 'Agent',
 		tool_input: { subagent_type: 'recall-gate', model: 'claude-opus-5-5', prompt: 'Role: recall-gate\n' },
 	});
 	assert.ok(banRecallOpus && banRecallOpus.hookSpecificOutput?.permissionDecision === 'deny', `Opus in recall* must be denied: ${JSON.stringify(banRecallOpus)}`);
+	assert.match(String(banRecallOpus.hookSpecificOutput?.permissionDecisionReason || ''), /banned model/i);
 	const banRecallCarbon = agentModel.check({
 		cwd: cleanRepo,
 		tool_name: 'Agent',

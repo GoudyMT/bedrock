@@ -119,13 +119,19 @@ test('U6 shadow-graduation fails closed on bad/missing rowSha256, non-ASCII, and
 
 	const dir = makeDir('u6-sg-badfile-');
 	try {
-		// Non-ASCII raw bytes in file
+		// Non-ASCII raw bytes in file (including high-byte 0xA0)
 		const nonAsciiFile = path.join(dir, 'nonascii.json');
 		const nonAsciiBuf = Buffer.from(`${JSON.stringify(valid)} /* \u00e9 */`, 'utf8');
 		fs.writeFileSync(nonAsciiFile, nonAsciiBuf);
 		const naVerdict = verifyGraduationReceiptFile(nonAsciiFile);
 		assert.equal(naVerdict.ok, false);
 		assert.equal(naVerdict.verdict, 'DENY');
+
+		const highByteFile = path.join(dir, 'highbyte-a0.json');
+		fs.writeFileSync(highByteFile, Buffer.concat([Buffer.from(JSON.stringify(valid), 'ascii'), Buffer.from([0x20, 0xa0])]));
+		const hbVerdict = verifyGraduationReceiptFile(highByteFile);
+		assert.equal(hbVerdict.ok, false);
+		assert.equal(hbVerdict.verdict, 'DENY');
 
 		// Oversize > 400 bytes file
 		const bigFile = path.join(dir, 'big.json');

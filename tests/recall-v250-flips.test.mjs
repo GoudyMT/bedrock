@@ -406,13 +406,13 @@ test('U10 P1-1..P1-4 & P2-2: runScenario Haiku default, alias ban, #160 live fli
 	const opt = (name) => argv[argv.indexOf(name) + 1];
 	assert.equal(opt('--model'), 'claude-haiku-5-5', 'runScenario with omitted model must default to Haiku 5.5, never Opus');
 
-	// P2-2: unversioned CLI aliases are banned fail-closed (and plain 'sonnet' is refused by gateModel allowlist)
-	for (const alias of ['opus', 'opusplan', 'opus[1m]', 'sonnet[1m]', 'haiku[1m]', 'default']) {
+	// P2-2: unversioned CLI aliases (including bare sonnet/haiku) are banned fail-closed
+	for (const alias of ['opus', 'opusplan', 'opus[1m]', 'sonnet', 'sonnet[1m]', 'haiku', 'haiku[1m]', 'default']) {
 		const res = r.checkRecallModelPolicy(alias, { context: 'recall-alias-test' });
 		assert.equal(res.ok, false, `alias ${alias} must be rejected fail-closed`);
 		assert.equal(res.banned, true);
 	}
-	assert.throws(() => r.gateModel({ KIT_GATE_MODEL: 'sonnet' }), /not a gate model/);
+	assert.throws(() => r.gateModel({ KIT_GATE_MODEL: 'sonnet' }), /BANNED_MODEL_ALIAS/);
 
 	// P1-3: #160 flips have real runtime consumers (not config-only)
 	assert.equal(r.readRecallNeutralMode(KIT), 'enforce');
@@ -449,7 +449,8 @@ test('U10 P1-1..P1-4 & P2-2: runScenario Haiku default, alias ban, #160 live fli
 	// Both recall.mjs and recall-behave.mjs enforce evaluateProviderSpendCap(..., strictConfig: true) in main
 	const recallSrc = readUtf8('scripts/recall.mjs');
 	const behaveSrc = readUtf8('scripts/recall-behave.mjs');
-	assert.match(recallSrc, /evaluateProviderSpendCap\([^)]*strictConfig:\s*true/, 'recall.mjs main must enforce strictConfig spend caps');
+	assert.match(recallSrc, /evaluateProviderSpendCap\([^)]*provider:\s*activeProvider[\s\S]*strictConfig:\s*true/, 'recall.mjs main must enforce strictConfig spend caps against activeProvider');
+	assert.match(recallSrc, /checkRecallModelPolicy\(activeModel/, 'recall.mjs main must policy-check activeModel');
 	assert.match(behaveSrc, /evaluateProviderSpendCap\([^)]*strictConfig:\s*true/, 'recall-behave.mjs main must enforce strictConfig spend caps');
 	assert.match(recallSrc, /readTodayProviderSpendUsd\(/, 'recall.mjs main must pass live today spend to spend cap');
 	assert.match(behaveSrc, /readTodayProviderSpendUsd\(/, 'recall-behave.mjs main must pass live today spend to spend cap');
