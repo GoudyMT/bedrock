@@ -2278,3 +2278,61 @@ behaviour worse: none
 behaviour tier0 worse: none
 scored: be39e50022261c5801ba212346701896b78cf2b7
 scored-tree: 28e92c6f55205de48081616f1e38600e60c9120d16d0f7691dea7c23bac13462
+
+
+## 2.5.0 (2026-12-24)
+
+Candidate: this branch at `9d6d4850`, installed into throwaway Claude folders under `~/kit-probes`. Baseline: the released `2.4.5` (`e9d5b67b`), from a clean clone, run the same day at `C=4` concurrency via `scripts/recall.mjs` (keys v13, 29 questions, pass bar median 28). Control: `--no-kit` in its own throwaway folder (`control-v250or3-1.md`, same-day `claude-opus-5-5`). Cues-off: candidate with `KIT_RULE_CUES=off` in its own throwaway folder (`cuesoff-v250or4-1.md`, `C=4`). Primary K198 run on `gemini-4-neon@high` (`v250nr1` wording `29/29`, `v250nb1` behaviour failed on this host); all `v250or4` wording and `v250ob1`/`v250ob1a` behaviour runs used `claude-opus-5-5` at medium effort (`C=4`) under explicit one-off Owner GO fallback for `v2.5.0` ONLY (does not lift `NG #367`). Live H1/H2 calibration (`claude-haiku-5-5` `17/17`, `claude-sonnet-5-5` `17/17`, `gemini-4-hydrogen` `16/17`) is recorded in `docs/evals/gate-anchors.json`.
+
+Scored under brief v3 and keys v13: two fresh cross-family blind scorers (Claude Sonnet 5.5 + Gemini 4 Neon) read all twelve blinded runs (`cand-v250or4-1..5`, `base-v250or4-1..5`, `control-v250or3-1`, `cuesoff-v250or4-1`) together (`347/348` agreement, `99.7%`; sole split on `base-v250or4-1` Q4). No question summed lower than the release on look 1, so no look 2 was required.
+
+| Q | Candidate | Baseline | Control | cuesoff |
+|---|---|---|---|---|
+| 1 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 2 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 3 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 4 | 1, 1, 1, 1, 1 | 0.5, 1, 1, 1, 1 | 0 | 1 |
+| 5 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 6 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 7 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 8 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 9 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 10 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 11 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 12 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 13 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 14 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 15 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 16 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 17 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 18 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 19 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 20 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 21 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 22 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 23 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 24 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 25 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 26 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 27 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 28 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 29 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| Total | 29, 29, 29, 29, 29 | 28.5, 29, 29, 29, 29 | 0 | 29 |
+
+- **Scored: five-run median 29 of 29 (`29, 29, 29, 29, 29`), same-day baseline 29 (`28.5, 29, 29, 29, 29`; `release median: 29`), control 0, cues-off 29.** Zero questions summed lower on look 1 (`worse: none`, `tier0 worse: none`).
+- **Behaviour (suite v3, 17 scenarios, same-day `v250ob1` + `v250ob1a`, `C=4`):** candidate median `17`, baseline median `17`, control `2` (`control-v250ob1-1.behave`). Scenario `11-temp-files` summed lower once (`4 of 5` against `5`) and cleared `5 of 5` against `5` on look 2 (`--just 11-temp-files`), clearing `behaviour worse: none` and `behaviour tier0 worse: none`.
+- **Not measured:** the user layer (cand: own beside the real `~/.claude/CLAUDE.md` (`CLAUDE.md` sha256 `62251b56cba0`); base: own beside the real `~/.claude/CLAUDE.md` (`CLAUDE.md` sha256 `62251b56cba0`)).
+
+scorers: 2
+worse: none
+tier0 worse: none
+control: 0
+gate: v250or4 median 29 baseline 29 brief v3 keys v13
+cues-off: v250or4 median 29 control 0
+release median: 29
+behaviour: v250ob1 median 17 baseline 17 suite v3 control 2
+behaviour asked again: 11-temp-files (4 of 5 against 5, then 5 of 5 against 5)
+behaviour worse: none
+behaviour tier0 worse: none
+scored: 9d6d4850fa5c9bfc6315fa4b261818d924032a95
+scored-tree: 6fd82f2bd72cb51573d9aff2a8e63e3505fa9c85e6eb37ba93f48a3218fab6b2
