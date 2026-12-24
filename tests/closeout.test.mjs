@@ -2351,3 +2351,81 @@ test('U2 R1 RECORD_PATHS names the build record files once, and closeout reads t
 	const r = check(mk({ after: (root) => { write(root, `docs/builds/${VERSION}.cutover.json`, '{}\n'); commit(root, 'cutover record'); } }));
 	assert.equal(r.status, 0, r.stderr);
 });
+
+// why: guards rule:outward-acts - catches liveProof failing closed on a real Antigravity brain transcript that lacks the pop-up instead of falling through to a valid kit-grants file, while keeping an explicit brain No fail-closed
+test('closeout liveProof falls through to kit-grants when brain transcript has no matching pop-up, and still fails closed on explicit brain No', () => {
+	const req = createRequire(import.meta.url);
+	const ownerGrant = req(path.join(KIT, 'user', 'kit-tools', 'owner-grant.cjs'));
+	const REL = 'tests/fallthrough-provenance.test.mjs';
+	const withTimeout = [
+		"import { test } from './harness.mjs';",
+		"test('fallthrough timeout', { timeout: 30000 }, () => {});",
+		'',
+	].join('\n');
+	const withoutTimeout = [
+		"import { test } from './harness.mjs';",
+		"test('fallthrough timeout', () => {});",
+		'',
+	].join('\n');
+	const gateText = "test('fallthrough timeout', { timeout: 30000 }, () => {});";
+	const act = `ci-fix gate-yes ${REL}:${gateText}`;
+	const sid = 'a392892c-b31b-41c9-8ec2-061ca46c3e66';
+	const grantId = 'hub-6bff0ef0-fallthrough-q0';
+	const atMs = Date.now() - 5000;
+	const makeRepo = () => mk({
+		before: (root) => {
+			write(root, REL, withTimeout);
+			commit(root, 'add test with timeout');
+		},
+		after: (root) => {
+			write(root, REL, withoutTimeout);
+			write(root, `docs/builds/${VERSION}.cifix.jsonl`, `${JSON.stringify({
+				run: 2,
+				key: `gate:${REL}:${gateText}`,
+				cause: 'env',
+				fix: 'the owner accepted this gate line change',
+				files: [REL],
+				attempt: 1,
+				grant: grantId,
+				proof: { session: sid, id: grantId, act, at: atMs },
+			})}\n`);
+			commit(root, 'drop timeout with owner kit-grant');
+		},
+	});
+	const root = makeRepo();
+	const osHome = kitTemp.makeTemp('co-ft-home-');
+	const grantClaude = kitTemp.makeTemp('co-ft-claude-');
+	ownerGrant.writeGrant({ home: grantClaude, session: sid, provider: 'antigravity', conversationId: sid, tool: 'ask_question', act, card: grantId, now: atMs });
+	const appData = kitTemp.makeTemp('co-ft-appdata-');
+	const logsDir = path.join(appData, 'brain', sid, '.system_generated', 'logs');
+	fs.mkdirSync(logsDir, { recursive: true });
+	const writeBrain = (rows) => fs.writeFileSync(path.join(logsDir, 'transcript.jsonl'), `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+	const env = {
+		HOME: osHome,
+		USERPROFILE: osHome,
+		CLAUDE_CONFIG_DIR: grantClaude,
+		KIT_CLAUDE_HOME: '',
+		CLAUDE_CODE_SESSION_ID: '',
+		ANTIGRAVITY_CONVERSATION_ID: '',
+		ANTIGRAVITY_APP_DATA: appData,
+		GITHUB_ACTIONS: '',
+		PR_BASE: undefined,
+	};
+
+	// 1. Real brain transcript exists for sid with no matching pop-up -> falls through to valid kit-grants and passes off-CI.
+	writeBrain([
+		{ type: 'tool_call', id: 'unrelated-1', name: 'read_file', timestamp: new Date(atMs - 2000).toISOString(), args: { Path: 'README.md' } },
+	]);
+	const ftOk = check(root, env);
+	assert.equal(ftOk.status, 0, `brain transcript without matching pop-up must fall through to valid kit-grants: ${ftOk.stderr}`);
+
+	// 2. Explicit No in brain transcript for this act -> still fails closed even with a valid kit-grants file present.
+	const q = `Approve \`${act}\`?`;
+	writeBrain([
+		{ type: 'tool_call', id: grantId, name: 'ask_question', timestamp: new Date(atMs - 1000).toISOString(), args: { questions: [{ question: q, options: ['Yes', 'No'] }] } },
+		{ type: 'tool_result', call_id: grantId, name: 'ask_question', timestamp: new Date(atMs).toISOString(), answers: { [q]: 'No' } },
+	]);
+	const ftNo = check(root, env);
+	assert.equal(ftNo.status, 1, 'explicit brain No must still fail closed even when kit-grants is valid');
+	assert.match(ftNo.stderr, /no owner-yes record/);
+});
