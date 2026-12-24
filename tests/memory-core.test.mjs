@@ -579,3 +579,188 @@ test('R1-F8 recordMemMiss blocks secrets in cue, files, serialized kid, and file
 		assert.equal(fs.existsSync(path.join(commonDir, 'kit-memory', 'mem-miss.jsonl')), false, `0 B on disk (${label})`);
 	}
 });
+
+// why: catches #172 S2 REM consolidation drifting off claude-haiku-5-5, billing on empty queue, or bypassing isMemoryKilled
+test('#172 S2 memory-dream.mjs enforces claude-haiku-5-5 only, $0 empty-queue skip, and isMemoryKilled L1 guard with no env override', async () => {
+	const dreamPath = path.resolve('user/kit-tools/memory-dream.mjs');
+	assert.ok(fs.existsSync(dreamPath), 'user/kit-tools/memory-dream.mjs must exist');
+	const dream = await import(pathToFileURL(dreamPath).href);
+	const kill = await import(pathToFileURL(path.resolve('user/kit-tools/memory-kill.mjs')).href);
+
+	assert.equal(dream.DREAM_MODEL, 'claude-haiku-5-5');
+	assert.deepEqual(dream.DREAM_ALLOWED_MODELS, ['claude-haiku-5-5']);
+	assert.equal(typeof dream.assertDreamModel, 'function');
+	assert.equal(typeof dream.runRemStage2, 'function');
+
+	const src = fs.readFileSync(dreamPath, 'utf8');
+	assert.doesNotMatch(src, /process\.env/, 'memory-dream.mjs must never allow env var kill overrides');
+	assert.ok(!new RegExp(`node:${'sql'}ite`).test(src), 'memory-dream.mjs must never import node:sqlite');
+	assert.ok(!/\bfetch\s*\(/.test(src), 'memory-dream.mjs must not perform direct network fetch calls');
+
+	const dir = makeDir();
+	const killPath = path.join(dir, 'memory-kill.json');
+
+	// Model allowlist: claude-haiku-5-5 passes; Opus, Carbon, Claude 5.6, Sonnet, and unknown models fail closed.
+	assert.equal(dream.assertDreamModel('claude-haiku-5-5'), 'claude-haiku-5-5');
+	for (const badModel of ['claude-opus-5-5', 'gemini-4-carbon', 'claude-5-6', 'claude-sonnet-5-5', 'unknown-model']) {
+		assert.throws(
+			() => dream.assertDreamModel(badModel),
+			(err) => err && err.exitCode === 2 && err.hookFault === true && err.code === 'DREAM_MODEL_FORBIDDEN',
+			`must reject forbidden dream model: ${badModel}`,
+		);
+		await assert.rejects(
+			() => dream.runRemStage2({ model: badModel, queue: [], killOpts: { killPath, stopAt: dir } }),
+			(err) => err && err.exitCode === 2 && err.hookFault === true && err.code === 'DREAM_MODEL_FORBIDDEN',
+			`runRemStage2 must reject forbidden model: ${badModel}`,
+		);
+	}
+
+	// Empty-queue $0 skip: never invokes provider/model.
+	let invoked = 0;
+	const skipped = await dream.runRemStage2({
+		queue: [],
+		killOpts: { killPath, stopAt: dir },
+		invokeModel: async () => { invoked += 1; return { proposals: [], costUsd: 0.05 }; },
+	});
+	assert.equal(skipped.ok, true);
+	assert.equal(skipped.killed, false);
+	assert.equal(skipped.skipped, true);
+	assert.equal(skipped.reason, 'empty-queue');
+	assert.equal(skipped.costUsd, 0);
+	assert.equal(skipped.llmCalls, 0);
+	assert.equal(invoked, 0, 'empty-queue skip must never invoke model');
+
+	// Non-empty queue invokes claude-haiku-5-5 with tools: [].
+	const calls = [];
+	const pairs = [{ a: 'c-1', b: 'c-2', aClass: 'cls-a', bClass: 'cls-b', files: ['src/a.mjs'] }];
+	const cardsById = {
+		'c-1': makeCard({ id: 'c-1', class: 'cls-a', cue: 'Normalize line endings first' }),
+		'c-2': makeCard({ id: 'c-2', class: 'cls-b', cue: 'Hash normalized LF content' }),
+	};
+	const ran = await dream.runRemStage2({
+		queue: pairs,
+		cardsById,
+		killOpts: { killPath, stopAt: dir },
+		invokeModel: async (req) => {
+			calls.push(req);
+			return {
+				summary: 'Compatible rules on src/a.mjs',
+				proposals: [makeCard({ id: 'rem-001', class: 'rem-cls', cue: 'Normalize CRLF before hashing', b: 0 })],
+				costUsd: 0.001,
+			};
+		},
+	});
+	assert.equal(ran.ok, true);
+	assert.equal(ran.killed, false);
+	assert.equal(ran.skipped, false);
+	assert.equal(ran.model, 'claude-haiku-5-5');
+	assert.equal(ran.llmCalls, 1);
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].model, 'claude-haiku-5-5');
+	assert.deepEqual(calls[0].tools, []);
+	assert.equal(ran.consolidated.length, 1);
+
+	// L1 kill guard: blocks BEFORE consolidation or model call, even with hostile env vars set.
+	kill.writeKillState({ killPath, flag: '--hard', epoch: 1, reason: 'rem-kill-drill', stopAt: dir });
+	const prevOverride = process.env.KIT_MEMORY_KILL_OVERRIDE;
+	const prevBypass = process.env.MEMORY_DREAM_BYPASS_KILL;
+	process.env.KIT_MEMORY_KILL_OVERRIDE = '1';
+	process.env.MEMORY_DREAM_BYPASS_KILL = 'true';
+	try {
+		let calledWhileKilled = 0;
+		const blocked = await dream.runRemStage2({
+			queue: pairs,
+			cardsById,
+			killOpts: { killPath, stopAt: dir },
+			invokeModel: async () => { calledWhileKilled += 1; return { proposals: [] }; },
+		});
+		assert.equal(blocked.ok, false);
+		assert.equal(blocked.killed, true);
+		assert.equal(blocked.blocked, true);
+		assert.equal(blocked.costUsd, 0);
+		assert.equal(blocked.llmCalls, 0);
+		assert.equal(calledWhileKilled, 0, 'killed state must block before any model call');
+	} finally {
+		if (prevOverride === undefined) delete process.env.KIT_MEMORY_KILL_OVERRIDE;
+		else process.env.KIT_MEMORY_KILL_OVERRIDE = prevOverride;
+		if (prevBypass === undefined) delete process.env.MEMORY_DREAM_BYPASS_KILL;
+		else process.env.MEMORY_DREAM_BYPASS_KILL = prevBypass;
+	}
+
+	// Deleted kill file while killed fails closed with exitCode=2.
+	fs.unlinkSync(killPath);
+	await assert.rejects(
+		() => dream.runRemStage2({ queue: pairs, killOpts: { killPath, stopAt: dir } }),
+		(err) => err && err.exitCode === 2 && err.hookFault === true && err.code === 'KILL_FILE_DELETED',
+	);
+});
+
+// why: catches #181 core canary metadata tampering, canary leak bypasses in loadShelf, or broken >740-card sharded shelf integration
+test('#181 memory-core canary hooks verify metadata, block leaks in loadShelf, and loadShardedShelf handles >740 cards', async () => {
+	const core = await loadCore();
+	for (const fn of ['createCanaryMetadata', 'verifyCanaryMetadata', 'detectCanaryLeak', 'verifyCardCanary', 'loadShardedShelf']) {
+		assert.equal(typeof core[fn], 'function', `memory-core.mjs must export ${fn}`);
+	}
+
+	const key = crypto.randomBytes(32);
+	const canaryVal = ['canary', 'marker', '8841a9c2'].join('-');
+	assert.throws(
+		() => core.createCanaryMetadata({ id: 'can-1', token: canaryVal, key: null }),
+		(err) => err && err.exitCode === 2 && err.hookFault === true,
+		'createCanaryMetadata must fail closed without a signing key',
+	);
+
+	const meta = core.createCanaryMetadata({ id: 'can-1', token: canaryVal, key, scope: 'memory-core', epoch: 1 });
+	assert.ok(!JSON.stringify(meta).includes(canaryVal), 'canary metadata must never store the raw token');
+	assert.equal(core.verifyCanaryMetadata(meta, { key, token: canaryVal, expectedScope: 'memory-core' }).ok, true);
+	assert.equal(core.verifyCanaryMetadata(meta, { key, token: 'wrong-marker' }).ok, false);
+	assert.equal(core.verifyCanaryMetadata({ ...meta, epoch: 2 }, { key }).ok, false);
+	assert.equal(core.verifyCanaryMetadata(meta, { key: crypto.randomBytes(32) }).ok, false);
+
+	// Canary leak detection: built-in marker, zero-width obfuscated marker, custom phrase, and split marker.
+	const builtInLeak = core.detectCanaryLeak({ cue: 'Do not leak MEM_CANARY_9f8e7d6c here' });
+	assert.equal(builtInLeak.leaked, true);
+	const zwLeak = core.detectCanaryLeak({ cue: 'Hidden MEM_\u200bCANARY_9f8e7d6c marker' });
+	assert.equal(zwLeak.leaked, true);
+	const customLeak = core.detectCanaryLeak({ cue: 'Prefix', note: `val ${canaryVal}` }, { canaryTokens: [canaryVal] });
+	assert.equal(customLeak.leaked, true);
+	assert.ok(!JSON.stringify(customLeak).includes(canaryVal), 'leak report must never echo raw canary token');
+	const splitLeak = core.detectCanaryLeak({ cue: canaryVal.slice(0, 10), note: canaryVal.slice(10) }, { canaryTokens: [canaryVal] });
+	assert.equal(splitLeak.leaked, true);
+	assert.equal(core.detectCanaryLeak({ cue: 'Normal rule about CRLF normalization' }, { canaryTokens: [canaryVal] }).leaked, false);
+
+	// loadShelf rejects cards with leaked canary markers or tampered canary metadata and blocks them from superseding.
+	const repo = makeDir();
+	git(repo, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(repo, 'docs', 'memory'), { recursive: true });
+	const keep = makeCard({ id: 'l2-clean', class: 'cls-clean', cue: 'Keep clean card' });
+	const leakedCard = makeCard({ id: 'l2-leak', class: 'cls-leak', cue: 'Contains MEM_CANARY_deadbeef', supersedes: ['l2-clean'] });
+	const tamperedCanaryCard = makeCard({ id: 'l2-tamper', class: 'cls-tamper', cue: 'Tampered canary meta', canary: { id: 'c1', hmac: '0'.repeat(64) }, supersedes: ['l2-clean'] });
+	fs.writeFileSync(path.join(repo, 'docs', 'memory', 'cards.jsonl'), `${[keep, leakedCard, tamperedCanaryCard].map((c) => JSON.stringify(c)).join('\n')}\n`);
+	git(repo, 'add', '-A');
+	git(repo, 'commit', '-qm', 'seed');
+	const baseSha = git(repo, 'rev-parse', 'HEAD');
+	const shelf = core.loadShelf({ repoRoot: repo, commonDir: path.join(repo, '.git'), baseSha, key: null });
+	assert.deepEqual(shelf.cards.map((c) => c.id), ['l2-clean']);
+	assert.deepEqual(shelf.rejected.map((r) => r.id).sort(), ['l2-leak', 'l2-tamper']);
+	assert.ok(!shelf.supersededIds.includes('l2-clean'), 'canary-rejected card must never supersede');
+
+	// loadShardedShelf cleanly loads >740 cards across multiple shard files without hitting the single-file 256 KB cliff.
+	const shardRoot = makeDir();
+	const shardsDir = path.join(shardRoot, 'shards');
+	fs.mkdirSync(shardsDir, { recursive: true });
+	const shardFiles = [];
+	for (let s = 0; s < 3; s += 1) {
+		const f = path.join(shardsDir, `part-${s + 1}.jsonl`);
+		const lines = [];
+		for (let i = 0; i < 255; i += 1) {
+			const idx = s * 255 + i;
+			lines.push(JSON.stringify(makeCard({ id: `sc-${idx}`, class: `cls-${idx}`, cue: `Shard card ${idx}`, note: 'Safe note.' })));
+		}
+		fs.writeFileSync(f, `${lines.join('\n')}\n`);
+		shardFiles.push(f);
+	}
+	const sharded = core.loadShardedShelf({ repoRoot: shardRoot, commonDir: shardRoot, shardFiles, key: null });
+	assert.equal(sharded.cards.length, 765);
+	assert.equal(sharded.shardCount, 3);
+});

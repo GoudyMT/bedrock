@@ -325,3 +325,121 @@ test('inShard globs: **/foo matches root-level and nested foo but not lookalikes
 		assert.equal(m.inShard('A/FOO', shard), false);
 	}
 });
+
+// why: catches #176 C1 router tie-break drift, non-determinism across shard orderings, or fail-open on corrupt shards.json
+test('#176 C1 router enforces locked deterministic tie-break order and fails closed on corrupt shards.json', async () => {
+	const m = await loadShards();
+	assert.equal(m.SHARD_CARD_CLIFF, 740);
+	assert.deepEqual(m.C1_ROUTER_TIE_BREAK, ['score:desc', 'priority:desc', 'specificity:desc', 'shardId:asc']);
+	assert.equal(typeof m.routeShardsC1, 'function');
+
+	const cfg = m.loadShardsConfig(SHARDS_JSON);
+	assert.equal(cfg.ok, true);
+	assert.equal(cfg.cardCliffThreshold, 740);
+	assert.deepEqual(cfg.router.tieBreak, m.C1_ROUTER_TIE_BREAK);
+
+	// Locked tie-break: score desc -> priority desc -> specificity desc -> shardId lex asc, regardless of input order.
+	const candidates = [
+		{ shardId: 'z-low-score', score: 5, priority: 999, specificity: 999 },
+		{ shardId: 'b-tie', score: 10, priority: 50, specificity: 20 },
+		{ shardId: 'a-tie', score: 10, priority: 50, specificity: 20 },
+		{ shardId: 'c-high-spec', score: 10, priority: 50, specificity: 30 },
+		{ shardId: 'd-high-prio', score: 10, priority: 80, specificity: 1 },
+		{ shardId: 'e-top-score', score: 12, priority: 1, specificity: 1 },
+	];
+	const r1 = m.routeShardsC1({ candidates }, cfg);
+	const r2 = m.routeShardsC1({ candidates: [...candidates].reverse() }, cfg);
+	assert.equal(r1.ok, true);
+	assert.deepEqual(r1.routes.map((r) => r.shardId), ['e-top-score', 'd-high-prio', 'c-high-spec', 'a-tie', 'b-tie', 'z-low-score']);
+	assert.deepEqual(r2.routes.map((r) => r.shardId), r1.routes.map((r) => r.shardId), 'C1 router must be deterministic across repeated/reordered runs');
+	assert.equal(r1.shard, 'e-top-score');
+
+	// Path-based routing stays deterministic even when shards array is reversed.
+	const shuffledCfg = { ...cfg, shards: [...cfg.shards].reverse() };
+	const p1 = m.routeShardsC1('user/kit-tools/memory-core.mjs', cfg);
+	const p2 = m.routeShardsC1('user/kit-tools/memory-core.mjs', shuffledCfg);
+	assert.equal(p1.ok, true);
+	assert.equal(p1.shard, 'kit');
+	assert.deepEqual(p2.routes, p1.routes);
+
+	// Path fence still blocks dangerous paths.
+	const fenced = m.routeShardsC1('../../etc/passwd', cfg);
+	assert.equal(fenced.ok, false);
+	assert.equal(fenced.fenced, true);
+	assert.equal(fenced.shard, null);
+
+	// Fail closed on corrupt shards.json variants.
+	const dir = makeDir();
+	const badConfigs = [
+		['invalid JSON', '{not-json'],
+		['non-ASCII', JSON.stringify({ version: 2, shards: [{ name: 'caf\u00e9', globs: ['**'] }] })],
+		['missing shards array', JSON.stringify({ version: 2 })],
+		['duplicate shard names', JSON.stringify({ version: 2, shards: [{ name: 'dup', globs: ['a/**'] }, { name: 'dup', globs: ['b/**'] }] })],
+		['tampered tieBreak', JSON.stringify({ version: 2, router: { tieBreak: ['shardId:desc'] }, shards: [{ name: 'kit', globs: ['**'] }] })],
+	];
+	for (const [label, body] of badConfigs) {
+		const f = path.join(dir, `${label.replace(/[^a-z0-9]/gi, '_')}.json`);
+		fs.writeFileSync(f, body, 'utf8');
+		assert.throws(
+			() => m.loadShardsConfig(f),
+			(err) => err && err.exitCode === 2 && err.hookFault === true,
+			`loadShardsConfig must fail closed on ${label}`,
+		);
+		assert.throws(
+			() => m.routeShardsC1('src/a.mjs', f),
+			(err) => err && err.exitCode === 2 && err.hookFault === true,
+			`routeShardsC1 must fail closed on ${label}`,
+		);
+	}
+});
+
+// why: catches >740-card routing failing to split past the 256 KB / 740-card cliff or producing non-deterministic shard partitions
+test('#176 routeCardsOverCliff deterministically routes >740 cards across bounded shards <= 256 KB', async () => {
+	const m = await loadShards();
+	assert.equal(typeof m.routeCardsOverCliff, 'function');
+	const cfg = m.loadShardsConfig(SHARDS_JSON);
+
+	const cards = [];
+	for (let i = 0; i < 760; i += 1) {
+		const id = `card-${String(i).padStart(4, '0')}`;
+		let file;
+		if (i < 40) file = `user/kit-tools/mod-${i}.mjs`;
+		else if (i < 80) file = `tests/t-${i}.test.mjs`;
+		else if (i < 120) file = `docs/d-${i}.md`;
+		else if (i < 170) file = `project/billing/b-${i}.mjs`;
+		else file = `project/app/item-${i}.mjs`;
+		cards.push({
+			id,
+			kind: 'trap',
+			class: `cls-${i}`,
+			cue: `Deterministic shard card ${i} with bounded payload ${'x'.repeat(240)}`,
+			files: [file],
+			sev: 1,
+			trust: 1,
+		});
+	}
+
+	const res1 = m.routeCardsOverCliff(cards, cfg);
+	const res2 = m.routeCardsOverCliff([...cards].reverse(), cfg);
+	assert.equal(res1.ok, true);
+	assert.equal(res1.overCliff, true);
+	assert.equal(res1.totalCards, 760);
+	assert.ok(res1.shardCount >= 5, `expected split across >=5 shards, got ${res1.shardCount}`);
+
+	const seen = new Set();
+	for (const [name, bucket] of Object.entries(res1.shards)) {
+		assert.ok(bucket.bytes <= m.SHARD_MAX_BYTES, `shard ${name} bytes (${bucket.bytes}) must stay <= 256 KB`);
+		assert.ok(bucket.cards.length <= m.SHARD_CARD_CLIFF, `shard ${name} count (${bucket.cards.length}) must stay <= 740`);
+		for (const c of bucket.cards) {
+			assert.equal(seen.has(c.id), false, `duplicate card ${c.id} across shards`);
+			seen.add(c.id);
+		}
+	}
+	assert.equal(seen.size, 760, 'every single card must be preserved across shards');
+
+	// Deterministic across reversed input order.
+	assert.deepEqual(Object.keys(res2.shards), Object.keys(res1.shards));
+	for (const name of Object.keys(res1.shards)) {
+		assert.deepEqual(res2.shards[name].cards.map((c) => c.id), res1.shards[name].cards.map((c) => c.id));
+	}
+});

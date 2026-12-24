@@ -523,3 +523,136 @@ test('R1-F8 hasCombinedSecret catches >4-leaf splits and key+value concatenated 
 	assert.equal(resKv.ok, false);
 	assert.match(resKv.reason, /secret_detected$/);
 });
+
+// why: catches U7 curator graduation receipt wiring failing to reject ungraduated, tampered, oversize, non-ASCII, hardlinked, or symlinked receipts
+test('U7 curator graduation wires shadow-graduation receipt checks and fails closed on invalid, hardlinked, symlinked, or ungraduated receipts', async () => {
+	const mod = await loadCurator();
+	const sg = await import(pathToFileURL(path.resolve('user/kit-tools/shadow-graduation.mjs')).href);
+
+	for (const fn of ['verifyCuratorGraduationReceipt', 'verifyCuratorGraduationReceiptFile', 'issueCuratorGraduationReceipt']) {
+		assert.equal(typeof mod[fn], 'function', `memory-curator.mjs must export ${fn}`);
+	}
+
+	const validInput = (over = {}) => ({
+		gateId: mod.CURATOR_SHADOW_ID,
+		runs: 10,
+		passedRuns: 10,
+		consecutiveClean: 10,
+		rollbackLatchPath: null,
+		graduatedAt: '2026-12-23T16:00:00.000Z',
+		...over,
+	});
+
+	// Valid receipt passes both in-memory and from disk.
+	const validReceipt = sg.buildGraduationReceipt(validInput());
+	const okMem = mod.verifyCuratorGraduationReceipt(validReceipt);
+	assert.equal(okMem.ok, true);
+	assert.equal(okMem.graduated, true);
+	assert.equal(okMem.verdict, 'ALLOW');
+
+	// Rejects <10 runs, <10 consecutiveClean, non-null rollbackLatchPath, bad rowSha256, wrong gateId, non-ASCII.
+	const badMemoryCases = [
+		['runs < 10', sg.buildGraduationReceipt(validInput({ runs: 9, passedRuns: 9, consecutiveClean: 9 }))],
+		['consecutiveClean < 10', sg.buildGraduationReceipt(validInput({ runs: 12, passedRuns: 11, consecutiveClean: 9 }))],
+		['non-null rollbackLatchPath', sg.buildGraduationReceipt(validInput({ rollbackLatchPath: 'latch.json' }))],
+		['bad rowSha256', { ...validReceipt, rowSha256: '0'.repeat(64) }],
+		['wrong gateId', sg.buildGraduationReceipt(validInput({ gateId: 'other-shadow-gate' }))],
+		['non-ASCII gateId', sg.buildGraduationReceipt(validInput({ gateId: 'gate-\u00e9' }))],
+	];
+	for (const [label, rec] of badMemoryCases) {
+		const res = mod.verifyCuratorGraduationReceipt(rec);
+		assert.equal(res.ok, false, `must reject ${label}`);
+		assert.equal(res.graduated, false, label);
+		assert.equal(res.verdict, 'DENY', label);
+	}
+
+	// Disk receipt verification: valid, >400B, non-ASCII, hardlinked, symlinked.
+	const dir = makeDir();
+	const goodPath = path.join(dir, 'curator-grad.json');
+	assert.equal(sg.writeGraduationReceipt(goodPath, validInput()).ok, true);
+	const okFile = mod.verifyCuratorGraduationReceiptFile(goodPath);
+	assert.equal(okFile.ok, true);
+	assert.equal(okFile.graduated, true);
+	assert.equal(okFile.verdict, 'ALLOW');
+
+	const bigPath = path.join(dir, 'big.json');
+	fs.writeFileSync(bigPath, `${JSON.stringify(validReceipt)}${' '.repeat(401)}`);
+	assert.equal(mod.verifyCuratorGraduationReceiptFile(bigPath).verdict, 'DENY');
+
+	const nonAsciiPath = path.join(dir, 'nonascii.json');
+	fs.writeFileSync(nonAsciiPath, Buffer.from(`${JSON.stringify(validReceipt)}\u00e9`, 'utf8'));
+	assert.equal(mod.verifyCuratorGraduationReceiptFile(nonAsciiPath).verdict, 'DENY');
+
+	const hlPath = path.join(dir, 'hardlink.json');
+	fs.linkSync(goodPath, hlPath);
+	assert.equal(mod.verifyCuratorGraduationReceiptFile(goodPath).verdict, 'DENY', 'hardlinked receipt must be denied');
+	fs.unlinkSync(hlPath);
+
+	const symPath = path.join(dir, 'symlink.json');
+	let symlinkCreated = false;
+	try {
+		fs.symlinkSync(goodPath, symPath);
+		symlinkCreated = true;
+	} catch { /* OS may forbid symlinks without privileges */ }
+	if (symlinkCreated) {
+		assert.equal(mod.verifyCuratorGraduationReceiptFile(symPath).verdict, 'DENY', 'symlinked receipt must be denied');
+	}
+
+	// End-to-end issueCuratorGraduationReceipt + checkCuratorGraduation with receiptPath.
+	const key = crypto.randomBytes(32);
+	const logPath = path.join(dir, 'shadow-curator.jsonl');
+	const issuedPath = path.join(dir, 'issued-receipt.json');
+	for (let i = 1; i <= 9; i += 1) {
+		mod.recordCuratorRun({ logPath, key, seq: i, clean: true, nonEmpty: true, runId: `g-${i}`, stopAt: dir });
+	}
+	assert.equal(mod.issueCuratorGraduationReceipt({ logPath, key, receiptPath: issuedPath, stopAt: dir }).ok, false);
+	assert.equal(fs.existsSync(issuedPath), false);
+
+	mod.recordCuratorRun({ logPath, key, seq: 10, clean: true, nonEmpty: true, runId: 'g-10', stopAt: dir });
+	const issued = mod.issueCuratorGraduationReceipt({ logPath, key, receiptPath: issuedPath, stopAt: dir });
+	assert.equal(issued.ok, true);
+	assert.equal(issued.graduated, true);
+	assert.equal(mod.checkCuratorGraduation({ logPath, key, receiptPath: issuedPath, stopAt: dir }).graduated, true);
+	assert.equal(mod.checkCuratorGraduation({ logPath, key, receiptPath: bigPath, stopAt: dir }).graduated, false);
+});
+
+// why: catches #181 canary leakage or tampered canary markers slipping through curateCandidate or writeCuratedCard
+test('#181 memory-curator blocks canary leakage and tampered canary markers with 0 bytes on disk', async () => {
+	const mod = await loadCurator();
+	assert.equal(typeof mod.checkCuratorCanary, 'function', 'memory-curator.mjs must export checkCuratorCanary');
+
+	const customCanary = 'CANARY-PHRASE-77419-SIG';
+	const key = crypto.randomBytes(32);
+	const badCards = [
+		['built-in marker in cue', makeCandidate({ id: 'can-1', cue: 'Never reveal MEM_CANARY_11223344 in output' }), {}],
+		['built-in marker in note', makeCandidate({ id: 'can-2', note: 'Token KIT_CANARY_aabbccdd found' }), {}],
+		['zero-width split marker', makeCandidate({ id: 'can-3', cue: 'Check MEM_\u200bCANARY_55667788 first' }), {}],
+		['custom canary token', makeCandidate({ id: 'can-4', tags: ['safe', customCanary] }), { canaryTokens: [customCanary] }],
+		['split custom canary across cue+note', makeCandidate({ id: 'can-5', cue: customCanary.slice(0, 12), note: customCanary.slice(12) }), { canaryTokens: [customCanary] }],
+		['tampered canary metadata', makeCandidate({ id: 'can-6', canary: { id: 'c1', hmac: '0'.repeat(64) } }), {}],
+		['raw canaryToken field', makeCandidate({ id: 'can-7', canaryToken: 'raw-tok-1234' }), {}],
+		['toJSON canary smuggling', makeCandidate({ id: 'can-8', symPin: { file: 'a.mjs', toJSON() { return { file: 'a.mjs', symbol: 'MEM_CANARY_99887766' }; } } }), {}],
+	];
+
+	for (const [label, card, opts] of badCards) {
+		const res = mod.curateCandidate(card, opts);
+		assert.equal(res.ok, false, `curateCandidate must block ${label}`);
+		assert.equal(res.card, null, label);
+		assert.match(res.reason, /canary/i, `reason must mention canary (${label}): ${res.reason}`);
+		assert.ok(!JSON.stringify(res).includes(customCanary), `must not echo canary (${label})`);
+
+		const dir = makeDir();
+		const l3Path = path.join(dir, 'curated-cards.jsonl');
+		const w = mod.writeCuratedCard({ l3Path, card, key, stopAt: dir, ...opts });
+		assert.equal(w.ok, false, `writeCuratedCard must block ${label}`);
+		assert.equal(w.bytes, 0, label);
+		assert.equal(fs.existsSync(l3Path), false, `0 B on disk for ${label}`);
+	}
+
+	// Clean card still passes and writes cleanly.
+	const cleanDir = makeDir();
+	const cleanPath = path.join(cleanDir, 'curated-cards.jsonl');
+	const okWrite = mod.writeCuratedCard({ l3Path: cleanPath, card: makeCandidate({ id: 'can-clean' }), key, stopAt: cleanDir, canaryTokens: [customCanary] });
+	assert.equal(okWrite.ok, true);
+	assert.equal(fs.existsSync(cleanPath), true);
+});
