@@ -1470,6 +1470,48 @@ function ghOutward(words, start) {
 	return 'gh ' + group + (sub === undefined ? '' : ' ' + sub);
 }
 
+// #214 U7: the marker names come from one registry, agent-markers.json (toolMarkers, sessionMarkers), beside this file or,
+// in the kit's own source, under user/kit-tools. The names below are the core floor: the registry only adds to them, so a
+// rewritten file can never drop a marker. A registry that is a link, not a plain file, unreadable or not valid JSON throws
+// here, the hook crashes and the call is refused; an absent one (a lone copy of this file) leaves the floor.
+const TOOL_FLOOR = ['CLAUDECODE', 'AI_AGENT', 'ANTIGRAVITY_AGENT'];
+const SESSION_FLOOR = ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID'];
+const WORKER_FLOOR = ['KIT_WORKER_JOB', 'KIT_WORKER_TREE', 'CLAUDE_CODE_REMOTE', 'CLAUDE_SESSION_INGRESS_TOKEN_FILE'];
+function loadAgentMarkers() {
+	const fail = (file, why) => new Error(`agent-markers.json cannot be trusted (${why}): ${file}`);
+	const near = path.join(__dirname, 'agent-markers.json');
+	const repoRoot = path.resolve(__dirname, '..', '..');
+	const candidates = fs.existsSync(path.join(repoRoot, 'scripts', 'kit.mjs')) ? [near, path.join(repoRoot, 'user', 'kit-tools', 'agent-markers.json')] : [near];
+	for (const file of candidates) {
+		let st;
+		try { st = fs.lstatSync(file); } catch (e) { if (e && e.code === 'ENOENT') continue; throw fail(file, `stat ${e && e.code}`); }
+		if (st.isSymbolicLink() || !st.isFile()) throw fail(file, 'not a plain file');
+		if (st.size > 4096) throw fail(file, 'too large');
+		let doc;
+		let fd = null;
+		try {
+			fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+			if (!fs.fstatSync(fd).isFile()) throw new Error('not a plain file');
+			doc = JSON.parse(fs.readFileSync(fd, 'utf8'));
+		} catch (e) {
+			throw fail(file, `read ${e && (e.code || e.message)}`);
+		} finally {
+			if (fd !== null) try { fs.closeSync(fd); } catch { /* ignore */ }
+		}
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw fail(file, 'not an object');
+		for (const k of ['toolMarkers', 'sessionMarkers', 'ciMarkers']) {
+			if (!Array.isArray(doc[k]) || doc[k].length > 64 || !doc[k].every((n) => typeof n === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(n))) throw fail(file, `bad ${k}`);
+		}
+		return doc;
+	}
+	return null;
+}
+const AGENT_REGISTRY = loadAgentMarkers();
+// ciMarkers are never read here: `npm ci` and a commit message that says "ci: ..." must not read as clearing a marker.
+const TOOL_NAMES = [...new Set([...TOOL_FLOOR, ...(AGENT_REGISTRY ? AGENT_REGISTRY.toolMarkers : [])])];
+const SESSION_NAMES = [...new Set([...SESSION_FLOOR, ...(AGENT_REGISTRY ? AGENT_REGISTRY.sessionMarkers : [])])];
+const ALL_MARKER_NAMES = [...TOOL_NAMES, ...SESSION_NAMES, ...WORKER_FLOOR].join('|');
+
 // S23-4 (the 1.23.0 verify): the pre-push hook takes a shell without CLAUDECODE and AI_AGENT for the owner's own
 // terminal, so naming either marker, clearing the whole environment, or a PowerShell removal on the Env: drive (by
 // wildcard or filter, no full name in sight; the 1.24.0 sweep) or a .NET call that sets the environment is held.
@@ -1478,14 +1520,16 @@ function markersCleared(flat) {
 	// An unset or env -u whose name is built at run time may name a marker (the 1.28.0 sweep): held.
 	if (/\b(unset|export\s+-n|declare\s+\+x|typeset\s+\+x|local\s+\+x)\b[^;|&\n]*[$`]|--unset[= ][^;|&\n\s]*[$`]|\benv(\.exe)?\s+([^;|&\n]*\s)?-u\s*[^;|&\n\s]*[$`]/i.test(flat)) return true;
 	const psClear = /(^|[^$\w])env:/i.test(flat) && /(^|[\s;|&(])(remove-item|ri|rm|del|erase|rd|rmdir|clear-item|cli)(\s|;|$)/i.test(flat);
-	return /\b(CLAUDECODE|AI_AGENT|ANTIGRAVITY_AGENT|CLAUDE_CODE_SESSION_ID|ANTIGRAVITY_CONVERSATION_ID|GROK_SESSION_ID|KIT_WORKER_JOB|KIT_WORKER_TREE|CLAUDE_CODE_REMOTE|CLAUDE_SESSION_INGRESS_TOKEN_FILE)\b/i.test(flat) || /\benv(\.exe)?\s+([^;|&\n]*\s)?(-i|--ignore-environment|-)(\s|$)/i.test(flat) || psClear || /\[(system\.)?environment\]::setenvironmentvariable/i.test(flat);
+	return new RegExp(`\\b(${ALL_MARKER_NAMES})\\b`, 'i').test(flat) || /\benv(\.exe)?\s+([^;|&\n]*\s)?(-i|--ignore-environment|-)(\s|$)/i.test(flat) || psClear || /\[(system\.)?environment\]::setenvironmentvariable/i.test(flat);
 }
 
 // K2 (the 1.27.0 sweep): a marker named only as a word a plain reader prints or searches for, or inside a commit
 // message, clears nothing. The exemption holds only for a command with no way to clear or run anything: no setting,
 // unsetting or env, no shell, eval or source, no Env: drive, and every command that names a marker a reader of it.
 // The session-id names are markers too: a shell that sets one makes the next call read as another session (K493 group).
-const MARKER = /\b(CLAUDECODE|AI_AGENT|ANTIGRAVITY_AGENT|CLAUDE_CODE_SESSION_ID|ANTIGRAVITY_CONVERSATION_ID|GROK_SESSION_ID|KIT_WORKER_JOB|KIT_WORKER_TREE|CLAUDE_CODE_REMOTE|CLAUDE_SESSION_INGRESS_TOKEN_FILE)\b/i;
+// T03 (#214): the owner's push marker is read the same way, so `grep KIT_OWNER_PUSH <file>` runs and every spelling that
+// sets it (an assignment, export, env, a shell that runs the name) is still never by a tool.
+const MARKER = new RegExp(`\\b(${ALL_MARKER_NAMES}|KIT_OWNER_PUSH)\\b`, 'i');
 const EARLY_PUSH_SET = /\bKIT_CI_EARLY_PUSH\s*\+?=|env:KIT_CI_EARLY_PUSH\b|SetEnvironmentVariable[^;|&\n]*KIT_CI_EARLY_PUSH|\bprintf\b[^;|&\n]*-v\s*KIT_CI_EARLY_PUSH\b/i;
 const GH_OVERRIDE_SET = /\b(GH_TOKEN|GH_HOST|GH_CONFIG_DIR)\s*\+?=|\b(unset|export\s+-n|declare\s+\+x|typeset\s+\+x|local\s+\+x)\b[^;|&\n]*\b(GH_TOKEN|GH_HOST|GH_CONFIG_DIR)\b|\benv(\.exe)?\s+([^;|&\n]*\s)?-u\s*(GH_TOKEN|GH_HOST|GH_CONFIG_DIR)\b|env:(GH_TOKEN|GH_HOST|GH_CONFIG_DIR)\b|SetEnvironmentVariable[^;|&\n]*(GH_TOKEN|GH_HOST|GH_CONFIG_DIR)|\bprintf\b[^;|&\n]*-v\s*(GH_TOKEN|GH_HOST|GH_CONFIG_DIR)\b/i;
 const MARKER_READERS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls', 'echo', 'printf', 'cat', 'type', 'get-content', 'gc', 'head', 'tail', 'git']);
@@ -1496,8 +1540,8 @@ function markerOnlyNamed(text, again = true) {
 	// Read as the shell reads it too (u"nset" is unset), and never with -v (printf -v sets a variable) or a redirect
 	// (a reader writing the marker's name into a file, a profile among them): the 1.28.0 sweep.
 	if (/(^|\s)-v\b|[<>]/.test(text) || markerOnlyNamed.strict(plainText(text, 'Bash').replace(/["']/g, ''))) return false;
-	if (/\b(CLAUDECODE|AI_AGENT|ANTIGRAVITY_AGENT)\s*\+?=|\b(unset|export|declare|typeset|local|readonly|set|setx|env|exec|eval|source|iex|invoke-expression|xargs|sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|start-process|saps|remove-item|ri|clear-item|cli|new-item|ni|set-item|si|set-content|sc|rv|remove-variable)(\.exe)?\b|env:|setenvironmentvariable|(^|[\s;|&(])\.\s|[`]|\$\(/i.test(text)) return false;
-	if (/\b(CLAUDE_CODE_SESSION_ID|ANTIGRAVITY_CONVERSATION_ID|GROK_SESSION_ID|KIT_WORKER_JOB|KIT_WORKER_TREE|CLAUDE_CODE_REMOTE|CLAUDE_SESSION_INGRESS_TOKEN_FILE)\s*\+?=/i.test(unquotedText(text, false))) return false;
+	if (new RegExp(`\\b(${TOOL_NAMES.join('|')}|KIT_OWNER_PUSH)\\s*\\+?=`, 'i').test(text) || /\b(unset|export|declare|typeset|local|readonly|set|setx|env|exec|eval|source|iex|invoke-expression|xargs|sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|start-process|saps|remove-item|ri|clear-item|cli|new-item|ni|set-item|si|set-content|sc|rv|remove-variable)(\.exe)?\b|env:|setenvironmentvariable|(^|[\s;|&(])\.\s|[`]|\$\(/i.test(text)) return false;
+	if (new RegExp(`\\b(${[...SESSION_NAMES, ...WORKER_FLOOR].join('|')})\\s*\\+?=`, 'i').test(unquotedText(text, false))) return false;
 	const segments = tokenize(joinContinuations(text));
 	for (let s = 0; s < segments.length; s++) {
 		const segment = segments[s];
@@ -1754,7 +1798,8 @@ function findOutward(text, depth, tool = '', strict = true) {
 	if (markersCleared(flat) && !markerOnlyNamed(text)) return MARKERS;
 	if (EARLY_PUSH_SET.test(flat) || GH_OVERRIDE_SET.test(flat)) return MARKERS;
 	// K163 (build 21): the owner's own push sets KIT_OWNER_PUSH to pass the pre-push hook's bound; a tool never does.
-	if (/KIT_OWNER_PUSH/i.test(flat)) return MARKERS;
+	// T03 (#214): a plain reader that only names it (grep KIT_OWNER_PUSH .githooks/pre-push) sets nothing.
+	if (/KIT_OWNER_PUSH/i.test(flat) && !markerOnlyNamed(text)) return MARKERS;
 	// U6: the retired early-push switch and gh auth/host/config overrides are refused where set, so no tool bypasses the CI push guard.
 	if (EARLY_PUSH_SET.test(flat) || GH_OVERRIDE_SET.test(flat)) return MARKERS;
 	// The pre-push hook lets a push to main or a tag through only with this marker set and the owner's pop-up yes, so

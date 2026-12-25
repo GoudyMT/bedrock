@@ -11,12 +11,46 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { isMain } from './cli.mjs';
 
 const ZERO = /^0+$/;
 const SHA = /^[0-9a-f]{40,64}$/i;
 const HEADS = 'refs/heads/';
-const AI_MARKERS = ['AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT', 'CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID'];
+// #214 U7: this list is the core floor. agent-markers.json (toolMarkers + sessionMarkers, never ciMarkers) can only add to
+// it. A registry that is a link, not a plain file, unreadable or not valid JSON fails closed (the push is held); an absent
+// one (a lone copy of this file) leaves the floor.
+const AI_MARKERS_FLOOR = ['AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT', 'CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID'];
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+function aiMarkerNames() {
+	const fail = (file, why) => new Error(`agent-markers.json cannot be trusted (${why}): ${file}`);
+	const near = path.join(HERE, 'agent-markers.json');
+	const repoRoot = path.resolve(HERE, '..', '..');
+	const candidates = fs.existsSync(path.join(repoRoot, 'scripts', 'kit.mjs')) ? [near, path.join(repoRoot, 'user', 'kit-tools', 'agent-markers.json')] : [near];
+	for (const file of candidates) {
+		let st;
+		try { st = fs.lstatSync(file); } catch (e) { if (e && e.code === 'ENOENT') continue; throw fail(file, `stat ${e && e.code}`); }
+		if (st.isSymbolicLink() || !st.isFile()) throw fail(file, 'not a plain file');
+		if (st.size > 4096) throw fail(file, 'too large');
+		let doc;
+		let fd = null;
+		try {
+			fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+			if (!fs.fstatSync(fd).isFile()) throw new Error('not a plain file');
+			doc = JSON.parse(fs.readFileSync(fd, 'utf8'));
+		} catch (e) {
+			throw fail(file, `read ${e && (e.code || e.message)}`);
+		} finally {
+			if (fd !== null) try { fs.closeSync(fd); } catch { /* ignore */ }
+		}
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw fail(file, 'not an object');
+		for (const k of ['toolMarkers', 'sessionMarkers', 'ciMarkers']) {
+			if (!Array.isArray(doc[k]) || doc[k].length > 64 || !doc[k].every((n) => typeof n === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(n))) throw fail(file, `bad ${k}`);
+		}
+		return [...new Set([...AI_MARKERS_FLOOR, ...doc.toolMarkers, ...doc.sessionMarkers])];
+	}
+	return AI_MARKERS_FLOOR;
+}
 const GITHUB_HOSTS = new Set(['github.com', 'ssh.github.com']);
 const SLUG_RE = /^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/[A-Za-z0-9._-]+?)(?:\.git)?\/?$/;
 const AUTH_CONFIG_ERR = /\b(auth|login|logged in|token|credential|config|unauthorized|forbidden|401|403|gh_token|gh_host|gh_config_dir)\b/i;
@@ -185,7 +219,13 @@ export function evaluatePushGuard({ refUpdates = [], gh, localState = null, env 
 		}
 	};
 
-	const isAiShell = AI_MARKERS.some((k) => env[k]);
+	let aiMarkers;
+	try {
+		aiMarkers = aiMarkerNames();
+	} catch (e) {
+		return out(false, false, e.message);
+	}
+	const isAiShell = aiMarkers.some((k) => env[k]);
 	const hasGhOverride = Boolean(env.GH_TOKEN || env.GH_HOST || env.GH_CONFIG_DIR);
 	if (env.KIT_OWNER_PUSH === '1') {
 		if (isAiShell) return out(false, false, 'KIT_OWNER_PUSH is the owner\'s own, from their own terminal; this shell is an AI\'s', true);

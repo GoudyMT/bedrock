@@ -140,7 +140,11 @@ const SAFE_TOKEN_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const SAFE_REF_RE = /^[A-Za-z0-9._/@^~+-]{1,160}$/;
 const SAFE_SLOT_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const FORBIDDEN_KEYS = new Set(['.', '..', '__proto__', 'constructor', 'prototype']);
-const AI_ENV_MARKERS = Object.freeze([
+// #214 U7: this 6-marker list is the core floor of the owner-only rail-kill. user/kit-tools/agent-markers.json
+// (toolMarkers + sessionMarkers, never ciMarkers: the CI shells are refused by the pattern below) can only add to it. A
+// registry that is a link, not a plain file, unreadable or not valid fails closed (aiEnvMarkers throws and rail-kill
+// refuses); an absent one (a lone copy of this file) leaves the floor.
+const AI_ENV_MARKERS_FLOOR = Object.freeze([
 	'AI_AGENT',
 	'CLAUDECODE',
 	'ANTIGRAVITY_AGENT',
@@ -148,6 +152,61 @@ const AI_ENV_MARKERS = Object.freeze([
 	'ANTIGRAVITY_CONVERSATION_ID',
 	'GROK_SESSION_ID',
 ]);
+const MARKERS_FILE = 'agent-markers.json';
+const MARKERS_MAX_BYTES = 4096;
+const MARKER_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const MARKER_CLASSES = ['toolMarkers', 'sessionMarkers', 'ciMarkers'];
+
+// The file beside this one first; the source repo's copy only when this file sits in the kit source repo itself, so an
+// installed copy never reads outside its own folder.
+function markerCandidates() {
+	const near = path.join(HERE, MARKERS_FILE);
+	const repoRoot = path.resolve(HERE, '..', '..');
+	if (!fs.existsSync(path.join(repoRoot, 'scripts', 'kit.mjs'))) return [near];
+	return [near, path.join(repoRoot, 'user', 'kit-tools', MARKERS_FILE)];
+}
+
+function loadAgentMarkers() {
+	const fault = (file, why) => new MemorySecurityError(`${MARKERS_FILE} cannot be trusted (${why}): ${file}`, 'AGENT_MARKERS_UNTRUSTED');
+	for (const file of markerCandidates()) {
+		let st;
+		try {
+			st = fs.lstatSync(file);
+		} catch (e) {
+			if (e && e.code === 'ENOENT') continue;
+			throw fault(file, `stat ${e && e.code}`);
+		}
+		if (st.isSymbolicLink() || !st.isFile()) throw fault(file, 'not a plain file');
+		if (st.size > MARKERS_MAX_BYTES) throw fault(file, 'too large');
+		let parsed;
+		let fd = null;
+		try {
+			fd = fs.openSync(file, OPEN_READ_FLAGS);
+			if (!fs.fstatSync(fd).isFile()) throw new Error('not a plain file');
+			parsed = JSON.parse(fs.readFileSync(fd, 'utf8'));
+		} catch (e) {
+			throw fault(file, `read ${e && (e.code || e.message)}`);
+		} finally {
+			if (fd !== null) try { fs.closeSync(fd); } catch { /* ignore */ }
+		}
+		if (!isObject(parsed)) throw fault(file, 'not an object');
+		for (const k of MARKER_CLASSES) {
+			const list = parsed[k];
+			if (!Array.isArray(list) || list.length > 64 || !list.every((n) => typeof n === 'string' && MARKER_NAME.test(n))) {
+				throw fault(file, `bad ${k}`);
+			}
+		}
+		return parsed;
+	}
+	return null;
+}
+
+// The floor plus whatever the registry adds. Throws when the registry cannot be trusted.
+function aiEnvMarkers() {
+	const reg = loadAgentMarkers();
+	if (!reg) return AI_ENV_MARKERS_FLOOR;
+	return [...new Set([...AI_ENV_MARKERS_FLOOR, ...reg.toolMarkers, ...reg.sessionMarkers])];
+}
 const OPEN_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
 const CODE_EXT_RE = /\.(?:[cm]?js|[cm]?ts)$/i;
 const TEST_FILE_RE = /^tests\/.*\.test\.mjs$/;
@@ -422,7 +481,7 @@ export function setRailKill({ mode, reason = '', killPath = null, claudeHome = n
 			};
 		}
 		const checkEnv = env || {};
-		for (const marker of AI_ENV_MARKERS) {
+		for (const marker of aiEnvMarkers()) {
 			if (Object.prototype.hasOwnProperty.call(checkEnv, marker) && checkEnv[marker] !== undefined) {
 				return {
 					ok: false,

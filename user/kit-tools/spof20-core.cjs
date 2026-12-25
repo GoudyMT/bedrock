@@ -14,7 +14,68 @@ const LATCH = 'spof20-instead-of-visuals-rollback.json';
 const SESSION_KEYS = ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID'];
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$/;
 // Any of these says a tool or a CI run holds the shell: the latch is the owner's to lift.
-const AGENT_ENV = [...SESSION_KEYS, 'CLAUDECODE', 'AI_AGENT', 'CODEX_THREAD_ID', 'CURSOR_AGENT', 'GEMINI_CLI', 'CI', 'GITHUB_ACTIONS', 'GITLAB_CI', 'TF_BUILD'];
+// #214 U7: this list is the core floor. user/kit-tools/agent-markers.json (toolMarkers + sessionMarkers + ciMarkers) can only
+// add to it. A registry that is a link, not a plain file, unreadable or not valid fails closed (agentEnv throws and the
+// latch stays); an absent one (a lone copy of this file) leaves the floor.
+const AGENT_ENV_FLOOR = [...SESSION_KEYS, 'CLAUDECODE', 'AI_AGENT', 'CODEX_THREAD_ID', 'CURSOR_AGENT', 'GEMINI_CLI', 'CI', 'GITHUB_ACTIONS', 'GITLAB_CI', 'TF_BUILD'];
+const MARKERS_FILE = 'agent-markers.json';
+const MARKERS_MAX_BYTES = 4096;
+const MARKER_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const MARKER_CLASSES = ['toolMarkers', 'sessionMarkers', 'ciMarkers'];
+
+function markerFileFault(file, why) {
+	return new Error(`${MARKERS_FILE} cannot be trusted (${why}): ${file}`);
+}
+
+// The file beside this one first; the source repo's copy only when this file sits in the kit source repo itself, so an
+// installed copy never reads outside its own folder.
+function markerCandidates() {
+	const near = path.join(__dirname, MARKERS_FILE);
+	const repoRoot = path.resolve(__dirname, '..', '..');
+	if (!fs.existsSync(path.join(repoRoot, 'scripts', 'kit.mjs'))) return [near];
+	return [near, path.join(repoRoot, 'user', 'kit-tools', MARKERS_FILE)];
+}
+
+function loadAgentMarkers() {
+	for (const file of markerCandidates()) {
+		let st;
+		try {
+			st = fs.lstatSync(file);
+		} catch (e) {
+			if (e && e.code === 'ENOENT') continue;
+			throw markerFileFault(file, `stat ${e && e.code}`);
+		}
+		if (st.isSymbolicLink() || !st.isFile()) throw markerFileFault(file, 'not a plain file');
+		if (st.size > MARKERS_MAX_BYTES) throw markerFileFault(file, 'too large');
+		let parsed;
+		let fd = null;
+		try {
+			fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+			if (!fs.fstatSync(fd).isFile()) throw new Error('not a plain file');
+			parsed = JSON.parse(fs.readFileSync(fd, 'utf8'));
+		} catch (e) {
+			throw markerFileFault(file, `read ${e && (e.code || e.message)}`);
+		} finally {
+			if (fd !== null) try { fs.closeSync(fd); } catch { /* ignore */ }
+		}
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw markerFileFault(file, 'not an object');
+		for (const k of MARKER_CLASSES) {
+			const list = parsed[k];
+			if (!Array.isArray(list) || list.length > 64 || !list.every((n) => typeof n === 'string' && MARKER_NAME.test(n))) {
+				throw markerFileFault(file, `bad ${k}`);
+			}
+		}
+		return parsed;
+	}
+	return null;
+}
+
+// The floor plus whatever the registry adds. Throws when the registry cannot be trusted.
+function agentEnv() {
+	const reg = loadAgentMarkers();
+	if (!reg) return AGENT_ENV_FLOOR;
+	return [...new Set([...AGENT_ENV_FLOOR, ...reg.toolMarkers, ...reg.sessionMarkers, ...reg.ciMarkers])];
+}
 const OVERRIDES = ['VISUALS_BROWSER', 'KIT_BROWSER_BIN', 'CHROME_PATH'];
 const BROWSERS = ['chrome', 'msedge', 'chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable', 'microsoft-edge', 'microsoft-edge-stable', 'chrome-headless-shell', 'google chrome', 'microsoft edge'];
 // What a distribution's own browser link resolves to.
@@ -341,7 +402,13 @@ function tripRollbackLatch({ commonDir, reason = '' } = {}) {
  */
 function resetRollbackLatch({ commonDir, env = process.env, isTTY = Boolean(process.stdin.isTTY && process.stdout.isTTY) } = {}) {
 	if (isTTY !== true) return { ok: false, reason: 'the latch is lifted at a terminal only' };
-	const marker = AGENT_ENV.find((k) => env[k]);
+	let markers;
+	try {
+		markers = agentEnv();
+	} catch (e) {
+		return { ok: false, exitCode: 2, hookFault: true, reason: e.message };
+	}
+	const marker = markers.find((k) => env[k]);
 	if (marker) return { ok: false, reason: `refused in an agent or CI shell (${marker} is set)` };
 	const at = latchPlace(commonDir);
 	if (at.fault) return { ok: false, ...at.fault };
