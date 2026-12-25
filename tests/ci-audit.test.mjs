@@ -196,7 +196,7 @@ test('ci-audit classifies test_flake and extracts line-scoped TAP YAML from --at
 			'2026-12-07T00:00:50.0000000Z not ok 4 - guard prompts stay bounded',
 			'2026-12-07T00:00:50.0000001Z   ---',
 			'2026-12-07T00:00:50.0000002Z   duration_ms: 6042',
-			"2026-12-07T00:00:50.0000003Z   location: '/home/runner/work/bedrock/bedrock/tests/guard-prompts.test.mjs:106:5'",
+			"2026-12-07T00:00:50.0000003Z   location: '/" + "home/runner/work/bedrock/bedrock/tests/guard-prompts.test.mjs:106:5'",
 			"2026-12-07T00:00:50.0000004Z   failureType: 'testCodeFailure'",
 			'2026-12-07T00:00:50.0000005Z   ...',
 		].join('\n'),

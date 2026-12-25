@@ -570,6 +570,7 @@ test('off CI a full or --changed run is refused without the owner\'s yes; CI, --
 // file piled onto runner 0 (main's 2e64c4fe run: shards 0 and 1 held half the suite). Each file now starts at the shard
 // its name picks, on every platform; the tests together still run once.
 // why: guards rule:ci-gate (a shard left with every file's first test holds every main push)
+// planted: {"file":"scripts/test-run.mjs","was":"KIT_SHARD: `${k}/${total}`","to":"KIT_SHARD: `0/${total}`"}
 test('off the Windows slice each file starts at the shard its name picks, so one-test files spread over the shards', () => {
 	const repo = kitTemp.makeTemp('start-');
 	const log = path.join(repo, 'ran.log');

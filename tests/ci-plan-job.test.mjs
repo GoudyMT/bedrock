@@ -162,7 +162,7 @@ test('a fixed-name job "test-check (all)" needs the sized test-check matrix and 
 
 // #219 (v2.5.2, Option A1): ten unit runners (40 shards) on the owner's lock, while the test-check slices keep their cap
 // of six, so one bound for both counts would either refuse ten unit runners or let seven check slices through.
-// why: catches one 1..6 bound still holding unit_n, or the cold plan still six unit runners (#219)
+// why: guards rule:security-standards (catches one 1..6 bound still holding unit_n, or the cold plan still six unit runners, #219)
 test('the lanes job holds unit_n to 1..10 and check_n to 1..6 apart, and its cold plan is ten unit runners', () => {
 	const lanes = jobs(CI).lanes || '';
 	const size = steps(lanes).find((s) => s.startsWith('name: Size the jobs\n')) || '';
@@ -185,7 +185,7 @@ test('the lanes job holds unit_n to 1..10 and check_n to 1..6 apart, and its col
 // #219 (v2.5.2, Gate 5 P0-1): lanes sized the jobs by a map it found (the base commit's or an ancestor's) and threw the
 // finding away, so each unit runner looked again and could find another map or none: a split brain where slices packed
 // by different times ran some tests twice and others never. lanes now hands on what it found.
-// why: catches lanes not exporting the sizing map's map_found, run_id and map_sha (#219 split brain)
+// why: guards rule:security-standards (catches lanes not exporting the sizing map's map_found, run_id and map_sha, #219 split brain)
 test('lanes exports map_found, run_id and map_sha from its sizing map step, which writes them to GITHUB_OUTPUT', () => {
 	const lanes = jobs(CI).lanes || '';
 	for (const key of ['map_found', 'run_id', 'map_sha']) {
@@ -199,7 +199,7 @@ test('lanes exports map_found, run_id and map_sha from its sizing map step, whic
 // #219 (v2.5.2, root cause 1): a main push ran its map slices with no --plan, so they never packed (packs is false for a
 // slice without --plan) and shards 0 and 1 carried half the suite. It now loads the very map lanes sized it by, by its
 // run id, after the spawn check, and packs by it; with no map found it runs by name as before.
-// why: catches a main push still running its map slices unpacked, or loading a map lanes did not size by (#219)
+// why: guards rule:security-standards (catches a main push still running its map slices unpacked, or loading a map lanes did not size by, #219)
 test('a main push loads the sizing map by its run id after Spawn check and packs its map slices by --plan "$MAP_SHA"', () => {
 	const ut = jobs(CI)['unit-tests'] || '';
 	const all = steps(ut);
@@ -223,7 +223,7 @@ test('a main push loads the sizing map by its run id after Spawn check and packs
 // runner whose lookup missed ran unpacked beside packed ones. A full lane now loads the map lanes sized it by (its run
 // id) and passes --plan "$MAP_SHA" on MAP_FOUND alone, so a missing map stops the run (exit 2) instead of splitting it.
 // The changed lane keeps the exact base map it selects by and packs only when that is the map lanes found.
-// why: catches a PR lane packing by a map lanes did not size by, or skipping --plan when its own lookup missed (#219)
+// why: guards rule:security-standards (catches a PR lane packing by a map lanes did not size by, or skipping --plan when its own lookup missed, #219)
 test('PR full-suite lanes load the sizing map by run id and pass --plan "$MAP_SHA" on MAP_FOUND; the changed lane only on the base map', () => {
 	const J = jobs(CI);
 	const runOf = (s) => s.split(/^        run:/m)[1] || '';

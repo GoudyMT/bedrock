@@ -1373,6 +1373,7 @@ test('the load guard clamps --sample-ms to 250-3000 ms and falls back to 3000 ms
 });
 
 // why: guards rule:outward-acts
+// planted: {"file":"project/.claude/load-guard.cjs","was":"const busy = await busyPercent(parseSampleMs(process.argv));","to":"const busy = -2;"}
 test('the load guard script accepts --sample-ms and still passes or blocks on the real machine', () => {
   const script = path.resolve('project/.claude/load-guard.cjs');
   const run = (max, ...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: { ...process.env, LOAD_GUARD_MAX: String(max) } });

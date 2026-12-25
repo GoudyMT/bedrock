@@ -396,6 +396,7 @@ test('K291 cache: a cache older than 5 seconds misses, so a busy machine is held
 });
 
 // why: guards the owner's machine load rule: a stamp from the future is no reading (K291).
+// planted: {"file":"user/kit-hooks/test-scope.cjs","was":"return age >= 0 && age <= LOAD_CACHE_TTL_MS;","to":"return age <= LOAD_CACHE_TTL_MS;"}
 test('K291 cache: a stamp from the future is rejected', () => {
 	const { put, go } = loadRig();
 	for (const skew of [1000, 60000, 3600000]) {
@@ -407,22 +408,23 @@ test('K291 cache: a stamp from the future is rejected', () => {
 });
 
 // why: guards the owner's machine load rule: a damaged or oversized cache is no reading (K291).
+// planted: {"file":"user/kit-hooks/test-scope.cjs","was":"if (text.length > LOAD_CACHE_MAX_BYTES || !/^[\\x00-\\x7f]*$/.test(text)) return false;","to":"if (false) return false;"}
 test('K291 cache: a corrupt, oversized, non-ASCII or wrongly shaped cache is rejected', () => {
 	const { put, go } = loadRig();
 	const fresh = () => Date.now();
-	const bad = {
-		'not json': 'not json',
-		'empty': '',
-		'truncated': `{"ts":${fresh()}`,
-		'no ts': '{"at":1}',
-		'ts as text': `{"ts":"${fresh()}"}`,
-		'ts not finite': '{"ts":null}',
-		'over 512 bytes': JSON.stringify({ ts: fresh(), pad: 'x'.repeat(600) }),
-		'non-ASCII': JSON.stringify({ ts: fresh(), note: '\u00e9' }),
-		'an array': `[${fresh()}]`,
-	};
-	for (const [name, text] of Object.entries(bad)) {
-		put(text);
+	const bad = [
+		['not json', () => 'not json'],
+		['empty', () => ''],
+		['truncated', () => `{"ts":${fresh()}`],
+		['no ts', () => '{"at":1}'],
+		['ts as text', () => `{"ts":"${fresh()}"}`],
+		['ts not finite', () => '{"ts":null}'],
+		['over 512 bytes', () => JSON.stringify({ ts: fresh(), pad: 'x'.repeat(600) })],
+		['non-ASCII', () => JSON.stringify({ ts: fresh(), note: '\u00e9' })],
+		['an array', () => `[${fresh()}]`],
+	];
+	for (const [name, make] of bad) {
+		put(make());
 		const r = go(BUSY);
 		assert.equal(verdict(r.answer), 'deny', `${name}: a bad cache was trusted`);
 		assert.ok(r.asked.length > 0, `${name}: the guard was skipped`);
@@ -430,6 +432,7 @@ test('K291 cache: a corrupt, oversized, non-ASCII or wrongly shaped cache is rej
 });
 
 // why: guards the owner's machine load rule: only a plain file is read or written, never a link or folder (K291).
+// planted: {"file":"user/kit-hooks/test-scope.cjs","was":"if (!st || st.isSymbolicLink() || !st.isFile() || st.size > LOAD_CACHE_MAX_BYTES) return false;","to":"if (!st) return false; if (st.isDirectory()) return true;"}
 test('K291 cache: a folder or a link in the cache path is neither read nor written through', () => {
 	const { repo, cache, go } = loadRig();
 	// A folder: not read (a busy machine is held), and a quiet run still passes without a throw.

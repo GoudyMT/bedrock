@@ -305,7 +305,7 @@ test('the committed corpus docs/evals/fleet-incidents.jsonl holds only the publi
 	assert.equal(inc.parseIncidents(jsonl(incidents)).length, incidents.length, 'eval-incidents reads the incident rows');
 });
 
-// why: catches the harvester gaining a dependency, a non-ASCII byte, a symlink-following read or an edit of the scorers
+// why: guards rule:security-standards (catches the harvester gaining a dependency, a non-ASCII byte, a symlink-following read or an edit of the scorers)
 test('the harvester source is zero-dependency, pure ASCII, lstat-guarded and leaves the two scorers alone', async () => {
 	await load();
 	const src = fs.readFileSync(MOD, 'utf8');

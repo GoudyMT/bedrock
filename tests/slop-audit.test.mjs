@@ -204,7 +204,7 @@ test('on the kit\'s own tree the audit exits 0 and every group sits in one layer
 	assert.ok(r.report.mirrors.some(([a, b]) => a === 'user/kit-tools/audits/safe-spawn.cjs' && b === 'user/kit-tools/safe-spawn.cjs'), JSON.stringify(r.report.mirrors));
 });
 
-// why: catches the audit wired as a gate (failing the static job) or placed among the PR-copy steps (#221-P6, ci-workflows C2)
+// why: guards rule:security-standards (catches the audit wired as a gate failing the static job or placed among the PR-copy steps, #221-P6, ci-workflows C2)
 test('the static job runs the slop audit report-only right after Order lint, before the PR-copy steps and Base-copy faults', () => {
 	const ci = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8').replace(/\r\n/g, '\n');
 	const start = ci.search(/^  static:$/m);

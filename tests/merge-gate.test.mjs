@@ -1032,6 +1032,7 @@ test('merge gate: autofix on a finished green head pushes with no state file, an
 	assert.ok(!s.state.calls.some((c) => /^run /.test(c)), 'no gh run call: the contract recorder pins --json lists');
 });
 // why: guards rule:standing-grants
+// planted: {"file":"user/kit-tools/merge-gate.mjs","was":"if (st.sha === headSha && st.settled !== true) return ['kit-ci-state.json is unsettled: wait for ci-wait settle'];","to":"if (st.settled !== true) return ['kit-ci-state.json is unsettled: wait for ci-wait settle'];"}
 test('merge gate: autofix on a green head is not held by a state file that names another commit', () => {
 	const s = armedFix();
 	stateFile(s, { sha: 'b'.repeat(40), settled: false, failed: [] });
@@ -1112,6 +1113,7 @@ test('merge gate: autofix on a red head holds for the settled state, whatever th
 	}
 });
 // why: guards rule:standing-grants
+// planted: {"file":"user/kit-tools/merge-gate.mjs","was":"if (red && (!st || st.sha !== headSha || st.settled !== true)) return ['red CI on PR head requires settled kit-ci-state.json before autofix'];","to":"if (red) return ['red CI on PR head requires settled kit-ci-state.json before autofix'];"}
 test('merge gate: autofix on a red head pushes once ci-wait has settled that very head', () => {
 	const s = armedFix();
 	s.state.ci.runs = [{ id: 101, status: 'completed', conclusion: 'failure' }];
