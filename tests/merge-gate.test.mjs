@@ -91,6 +91,8 @@ function setup() {
 		armOnMerge: true,
 		disarmHolds: true,
 		armed: false,
+		// The CI the head ran (#188): one finished run with one finished job, as on a green PR; a test overrides what it needs.
+		ci: { runs: [{ id: 101, status: 'completed', conclusion: 'success' }], total: undefined, jobs: undefined, jobsTotal: undefined, runsRes: null, jobsRes: null, queried: [] },
 		calls: [],
 	};
 	const run = (cmd, args, cwd, env) => {
@@ -115,6 +117,20 @@ function setup() {
 		if (args[0] === 'api' && args[1] === `repos/o/r/rules/branches/${b}?per_page=100`) return ok(state.rules);
 		if (args[0] === 'api' && args[1] === `repos/o/r/branches/${b}`) {
 			return ok({ commit: { sha: state.baseTip ?? spawnSync('git', ['rev-parse', `refs/remotes/origin/${state.pr.baseRefName}`], { cwd, encoding: 'utf8' }).stdout.trim() } });
+		}
+		// The runs are answered for the PR's head only, so a query for any other commit finds none, as on GitHub.
+		const ciRuns = args[0] === 'api' && /^repos\/o\/r\/actions\/runs\?head_sha=([0-9a-f]*)&per_page=100$/.exec(args[1] || '');
+		if (ciRuns) {
+			state.ci.queried.push(ciRuns[1]);
+			if (state.ci.runsRes) return state.ci.runsRes;
+			const live = ciRuns[1] === state.pr.headRefOid ? state.ci.runs : [];
+			return ok({ total_count: state.ci.total ?? live.length, workflow_runs: live });
+		}
+		const ciJobs = args[0] === 'api' && /^repos\/o\/r\/actions\/runs\/(\d+)\/jobs\?per_page=100$/.exec(args[1] || '');
+		if (ciJobs) {
+			if (state.ci.jobsRes) return state.ci.jobsRes;
+			const jobs = state.ci.jobs?.[ciJobs[1]] ?? [{ id: 1, status: 'completed', conclusion: 'success' }];
+			return ok({ total_count: state.ci.jobsTotal ?? jobs.length, jobs });
 		}
 		if (args[0] === 'pr' && args[1] === 'merge' && args.includes('--disable-auto')) { if (state.disarmHolds) state.armed = false; return { status: 0, stdout: '', stderr: '' }; }
 		if (args[0] === 'pr' && args[1] === 'merge') { state.armed = state.mergeStatus === 0 && state.armOnMerge; return { status: state.mergeStatus, stdout: '', stderr: state.mergeStatus ? 'refused' : '' }; }
@@ -977,6 +993,56 @@ test('merge gate: autofix stops on the kill switch, nothing to push, another bra
 	assert.equal(autofix({ ...s.opts, pr: 'x' }).pushed, false);
 	// A stop logged for PR 7 must hold 07 too: one spelling, so the stop check cannot be read past.
 	assert.match(autofix({ ...s.opts, pr: '07' }).faults[0], /leading zero/);
+});
+// #188: autofix holds until every CI run on the PR's own head, and each job in it, is finished; a red head also needs
+// the settled ci-wait state. A green head is never held for the state file (0% false-block on review-comment fixes).
+const armedFix = () => {
+	const s = setup();
+	assert.equal(arm(s.opts).armed, true);
+	fixCommit(s);
+	return s;
+};
+const stateFile = (s, body) => fs.writeFileSync(path.join(s.work, '.git', 'kit-ci-state.json'), typeof body === 'string' ? body : JSON.stringify(body));
+const heldFor = (s, re) => {
+	const before = originHead(s);
+	const r = autofix(s.opts);
+	assert.equal(r.pushed, false, 'the push is held');
+	assert.match(r.faults.join('\n'), re);
+	assert.equal(originHead(s), before, 'nothing went out');
+	assert.ok(!s.state.calls.includes('pr merge 7 --disable-auto'), 'the hold comes before the disarm: the PR stays armed');
+	assert.equal(s.state.armed, true);
+	return r;
+};
+const pushes = (s) => {
+	const r = autofix(s.opts);
+	assert.equal(r.pushed, true, r.faults.join('\n'));
+	return r;
+};
+const NOT_VERIFIED = /not verified as started and complete/;
+const RED_NEEDS_SETTLE = /red CI on PR head requires settled kit-ci-state\.json/;
+// why: guards rule:standing-grants
+test('merge gate: autofix on a finished green head pushes with no state file, and reads the PR head through gh api', () => {
+	const s = armedFix();
+	const head = s.state.pr.headRefOid;
+	assert.notEqual(sh(s.work, 'rev-parse', 'HEAD'), head, 'the working copy is ahead of the head GitHub ran');
+	pushes(s);
+	assert.deepEqual(s.state.ci.queried, [head], 'the runs are read for the PR head, never the unpushed local commit');
+	assert.ok(s.state.calls.includes(`api repos/o/r/actions/runs?head_sha=${head}&per_page=100`));
+	assert.ok(s.state.calls.includes('api repos/o/r/actions/runs/101/jobs?per_page=100'));
+	assert.ok(!s.state.calls.some((c) => /^run /.test(c)), 'no gh run call: the contract recorder pins --json lists');
+});
+// why: guards rule:standing-grants
+test('merge gate: autofix on a green head is not held by a state file that names another commit', () => {
+	const s = armedFix();
+	stateFile(s, { sha: 'b'.repeat(40), settled: false, failed: [] });
+	pushes(s);
+});
+// why: guards rule:standing-grants
+test('merge gate: autofix on a red head pushes once ci-wait has settled that very head', () => {
+	const s = armedFix();
+	s.state.ci.runs = [{ id: 101, status: 'completed', conclusion: 'failure' }];
+	stateFile(s, { sha: s.state.pr.headRefOid, settled: true, failed: [] });
+	pushes(s);
 });
 // why: guards rule:standing-grants
 test('merge gate: a disarm reads back rather than trusting gh, on a PR with nothing to turn off', () => {
