@@ -149,3 +149,268 @@ test('ci-audit with a control character in a job name and a null step entry', as
 	const json = JSON.parse(r.stdout.split(/\r?\n/).filter((l) => l.startsWith('ci-audit-json: ')).pop().slice('ci-audit-json: '.length));
 	assert.deepEqual(Object.keys(json.jobs), ['lint'], 'the whole ANSI sequence is stripped from a job name');
 });
+
+// why: catches missing test_flake classification or broken line-scoped TAP YAML extraction before clean() (U6 #221-P9)
+test('ci-audit classifies test_flake and extracts line-scoped TAP YAML from --attempts and --logs', async () => {
+	const fs = await import('node:fs');
+	const kitTemp = (await import('../project/.claude/kit-temp.cjs')).default;
+	kitTemp.sessionRoot();
+	const dir = kitTemp.makeTemp('ci-audit-flake-tap-');
+	const at = { started_at: '2026-12-24T00:00:05Z', completed_at: '2026-12-24T00:05:50Z' };
+	const runs = [
+		{ id: 51684169324, head_branch: 'main', head_sha: '2e64c4fe', event: 'push', status: 'completed', conclusion: 'success', run_attempt: 2, created_at: '2026-12-24T00:00:00Z', run_started_at: '2026-12-24T00:00:00Z', updated_at: '2026-12-24T00:10:00Z' },
+		{ id: 47731522565, head_branch: 'main', head_sha: 'e39f685d', event: 'push', status: 'completed', conclusion: 'success', run_attempt: 2, created_at: '2026-12-07T00:00:00Z', run_started_at: '2026-12-07T00:00:00Z', updated_at: '2026-12-07T00:10:00Z' },
+	];
+	const jobs = {
+		51684169324: { jobs: [{ id: 159771476619, name: 'slow-tests', status: 'completed', conclusion: 'success', created_at: '2026-12-24T00:06:00Z', started_at: '2026-12-24T00:06:05Z', completed_at: '2026-12-24T00:07:04Z', steps: [{ name: 'Run slow tests', conclusion: 'success', ...at }] }] },
+		47731522565: { jobs: [{ id: 146341999999, name: 'unit-tests (1)', status: 'completed', conclusion: 'success', created_at: '2026-12-07T00:06:00Z', started_at: '2026-12-07T00:06:05Z', completed_at: '2026-12-07T00:07:00Z', steps: [{ name: 'Every test', conclusion: 'success', ...at }] }] },
+	};
+	const attempts = {
+		51684169324: {
+			1: { jobs: [{ id: 159766701275, name: 'slow-tests', status: 'completed', conclusion: 'failure', created_at: '2026-12-24T00:00:00Z', started_at: '2026-12-24T00:00:05Z', completed_at: '2026-12-24T00:05:50Z', steps: [{ name: 'Run slow tests', conclusion: 'failure', ...at }] }] },
+			2: jobs[51684169324],
+		},
+		47731522565: {
+			1: { jobs: [{ id: 146341861967, name: 'unit-tests (1)', status: 'completed', conclusion: 'failure', created_at: '2026-12-07T00:00:00Z', started_at: '2026-12-07T00:00:05Z', completed_at: '2026-12-07T00:01:00Z', steps: [{ name: 'Every test', conclusion: 'failure', ...at }] }] },
+			2: jobs[47731522565],
+		},
+	};
+	const logs = {
+		159766701275: [
+			'2026-12-24T00:00:10.1234567Z \u001b[31m# Subtest: tests/slow/ci-install-check.test.mjs\u001b[0m',
+			'2026-12-24T00:05:49.0000000Z     not ok 1 - ci-install-check passes',
+			'2026-12-24T00:05:49.0000001Z       ---',
+			'2026-12-24T00:05:49.0000002Z       duration_ms: 342620',
+			"2026-12-24T00:05:49.0000003Z       type: 'test'",
+			"2026-12-24T00:05:49.0000004Z       location: 'file:///home/runner/work/bedrock/bedrock/tests/slow/ci-install-check.test.mjs:38:1'",
+			"2026-12-24T00:05:49.0000005Z       failureType: 'testCodeFailure'",
+			'2026-12-24T00:05:49.0000006Z       ...',
+			'2026-12-24T00:05:49.0000007Z not ok 1 - tests/slow/ci-install-check.test.mjs',
+			'2026-12-24T00:05:49.0000008Z   ---',
+			'2026-12-24T00:05:49.0000009Z   duration_ms: 342700',
+			"2026-12-24T00:05:49.0000010Z   location: 'file:///home/runner/work/bedrock/bedrock/tests/slow/ci-install-check.test.mjs:1:1'",
+			"2026-12-24T00:05:49.0000011Z   failureType: 'subtestsFailed'",
+			'2026-12-24T00:05:49.0000012Z   ...',
+		].join('\n'),
+		146341861967: [
+			'2026-12-07T00:00:50.0000000Z not ok 4 - guard prompts stay bounded',
+			'2026-12-07T00:00:50.0000001Z   ---',
+			'2026-12-07T00:00:50.0000002Z   duration_ms: 6042',
+			"2026-12-07T00:00:50.0000003Z   location: '/home/runner/work/bedrock/bedrock/tests/guard-prompts.test.mjs:106:5'",
+			"2026-12-07T00:00:50.0000004Z   failureType: 'testCodeFailure'",
+			'2026-12-07T00:00:50.0000005Z   ...',
+		].join('\n'),
+	};
+	fs.writeFileSync(path.join(dir, 'runs.json'), JSON.stringify(runs));
+	fs.writeFileSync(path.join(dir, 'jobs.json'), JSON.stringify(jobs));
+	fs.writeFileSync(path.join(dir, 'attempts.json'), JSON.stringify(attempts));
+	fs.writeFileSync(path.join(dir, 'logs.json'), JSON.stringify(logs));
+	const r = spawnSync(process.execPath, [
+		SCRIPT,
+		'--runs', path.join(dir, 'runs.json'),
+		'--jobs', path.join(dir, 'jobs.json'),
+		'--attempts', path.join(dir, 'attempts.json'),
+		'--logs', path.join(dir, 'logs.json'),
+	], { encoding: 'utf8' });
+	assert.equal(r.status, 0, (r.stderr || '').slice(0, 300));
+	const json = JSON.parse(r.stdout.split(/\r?\n/).filter((l) => l.startsWith('ci-audit-json: ')).pop().slice('ci-audit-json: '.length));
+	assert.ok(json.flakes, 'ci-audit-json must emit flakes');
+	assert.equal(json.flakes.summary.test_flake, 2);
+	const bySha = Object.fromEntries(json.flakes.items.map((x) => [x.sha, x]));
+	assert.equal(bySha['2e64c4fe'].classification, 'test_flake');
+	assert.deepEqual(bySha['2e64c4fe'].flakyJobs[0].tests, [
+		{ testName: 'ci-install-check passes', durationMs: 342620, location: 'tests/slow/ci-install-check.test.mjs:38' },
+	]);
+	assert.equal(bySha['e39f685d'].classification, 'test_flake');
+	assert.deepEqual(bySha['e39f685d'].flakyJobs[0].tests, [
+		{ testName: 'guard prompts stay bounded', durationMs: 6042, location: 'tests/guard-prompts.test.mjs:106' },
+	]);
+});
+
+// why: catches post_merge_static_flip or pr_base_moved misclassified as test_flake (U6 #221-P9)
+test('ci-audit classifies post_merge_static_flip and pr_base_moved without false test_flake', async () => {
+	const fs = await import('node:fs');
+	const kitTemp = (await import('../project/.claude/kit-temp.cjs')).default;
+	kitTemp.sessionRoot();
+	const dir = kitTemp.makeTemp('ci-audit-fp-traps-');
+	const at = { started_at: '2026-12-24T00:00:05Z', completed_at: '2026-12-24T00:00:20Z' };
+	const runs = [
+		// post_merge_static_flip: same head_sha dac95333, PR passed static then push failed Build record
+		{ id: 101, head_branch: 'feat/x', head_sha: 'dac95333', event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 1, created_at: '2026-12-24T00:00:00Z', run_started_at: '2026-12-24T00:00:00Z', updated_at: '2026-12-24T00:01:00Z' },
+		{ id: 102, head_branch: 'main', head_sha: 'dac95333', event: 'push', status: 'completed', conclusion: 'failure', run_attempt: 1, created_at: '2026-12-24T00:02:00Z', run_started_at: '2026-12-24T00:02:00Z', updated_at: '2026-12-24T00:03:00Z' },
+		// pr_base_moved via base_sha
+		{ id: 201, head_branch: 'feat/y', head_sha: 'base1111', event: 'pull_request', base_sha: 'main-old', status: 'completed', conclusion: 'failure', run_attempt: 1, created_at: '2026-12-24T01:00:00Z', run_started_at: '2026-12-24T01:00:00Z', updated_at: '2026-12-24T01:01:00Z' },
+		{ id: 202, head_branch: 'feat/y', head_sha: 'base1111', event: 'pull_request', base_sha: 'main-new', status: 'completed', conclusion: 'success', run_attempt: 1, created_at: '2026-12-24T01:05:00Z', run_started_at: '2026-12-24T01:05:00Z', updated_at: '2026-12-24T01:06:00Z' },
+		// pr_base_moved via merge_commit_sha
+		{ id: 301, head_branch: 'feat/z', head_sha: 'merge222', event: 'pull_request', merge_commit_sha: 'mc-old', status: 'completed', conclusion: 'failure', run_attempt: 1, created_at: '2026-12-24T02:00:00Z', run_started_at: '2026-12-24T02:00:00Z', updated_at: '2026-12-24T02:01:00Z' },
+		{ id: 302, head_branch: 'feat/z', head_sha: 'merge222', event: 'pull_request', merge_commit_sha: 'mc-new', status: 'completed', conclusion: 'success', run_attempt: 1, created_at: '2026-12-24T02:05:00Z', run_started_at: '2026-12-24T02:05:00Z', updated_at: '2026-12-24T02:06:00Z' },
+	];
+	const jobs = {
+		101: { jobs: [{ id: 1, name: 'static', status: 'completed', conclusion: 'success', created_at: '2026-12-24T00:00:00Z', started_at: '2026-12-24T00:00:05Z', completed_at: '2026-12-24T00:00:20Z', steps: [{ name: 'Build record', conclusion: 'success', ...at }] }] },
+		102: { jobs: [{ id: 2, name: 'static', status: 'completed', conclusion: 'failure', created_at: '2026-12-24T00:02:00Z', started_at: '2026-12-24T00:02:05Z', completed_at: '2026-12-24T00:02:20Z', steps: [{ name: 'Build record', conclusion: 'failure', ...at }] }] },
+		201: { jobs: [{ id: 3, name: 'unit-tests (1)', status: 'completed', conclusion: 'failure', created_at: '2026-12-24T01:00:00Z', started_at: '2026-12-24T01:00:05Z', completed_at: '2026-12-24T01:00:20Z', steps: [{ name: 'Every test', conclusion: 'failure', ...at }] }] },
+		202: { jobs: [{ id: 4, name: 'unit-tests (1)', status: 'completed', conclusion: 'success', created_at: '2026-12-24T01:05:00Z', started_at: '2026-12-24T01:05:05Z', completed_at: '2026-12-24T01:05:20Z', steps: [{ name: 'Every test', conclusion: 'success', ...at }] }] },
+		301: { jobs: [{ id: 5, name: 'unit-tests (1)', status: 'completed', conclusion: 'failure', created_at: '2026-12-24T02:00:00Z', started_at: '2026-12-24T02:00:05Z', completed_at: '2026-12-24T02:00:20Z', steps: [{ name: 'Every test', conclusion: 'failure', ...at }] }] },
+		302: { jobs: [{ id: 6, name: 'unit-tests (1)', status: 'completed', conclusion: 'success', created_at: '2026-12-24T02:05:00Z', started_at: '2026-12-24T02:05:05Z', completed_at: '2026-12-24T02:05:20Z', steps: [{ name: 'Every test', conclusion: 'success', ...at }] }] },
+	};
+	fs.writeFileSync(path.join(dir, 'runs.json'), JSON.stringify(runs));
+	fs.writeFileSync(path.join(dir, 'jobs.json'), JSON.stringify(jobs));
+	const r = spawnSync(process.execPath, [SCRIPT, '--runs', path.join(dir, 'runs.json'), '--jobs', path.join(dir, 'jobs.json')], { encoding: 'utf8' });
+	assert.equal(r.status, 0, (r.stderr || '').slice(0, 300));
+	const json = JSON.parse(r.stdout.split(/\r?\n/).filter((l) => l.startsWith('ci-audit-json: ')).pop().slice('ci-audit-json: '.length));
+	assert.ok(json.flakes, 'ci-audit-json must emit flakes');
+	assert.equal(json.flakes.summary.test_flake, 0, 'false-positive traps must never count as test_flake');
+	assert.equal(json.flakes.summary.post_merge_static_flip, 1);
+	assert.equal(json.flakes.summary.pr_base_moved, 2);
+	const bySha = Object.fromEntries(json.flakes.items.map((x) => [x.sha, x]));
+	assert.equal(bySha.dac95333.classification, 'post_merge_static_flip');
+	assert.equal(bySha.base1111.classification, 'pr_base_moved');
+	assert.equal(bySha.merge222.classification, 'pr_base_moved');
+});
+
+// why: catches deterministic_failure dropped or masked when co-failing alongside test_flake (U6 #221-P9)
+test('ci-audit classifies deterministic_failure and preserves co-failures alongside test_flake', async () => {
+	const fs = await import('node:fs');
+	const kitTemp = (await import('../project/.claude/kit-temp.cjs')).default;
+	kitTemp.sessionRoot();
+	const dir = kitTemp.makeTemp('ci-audit-det-');
+	const at = { started_at: '2026-12-24T00:00:05Z', completed_at: '2026-12-24T00:00:20Z' };
+	const runs = [
+		{ id: 51181875821, head_branch: 'main', head_sha: '2eb02fe3', event: 'push', status: 'completed', conclusion: 'failure', run_attempt: 2, created_at: '2026-12-24T00:00:00Z', run_started_at: '2026-12-24T00:00:00Z', updated_at: '2026-12-24T00:02:00Z' },
+		{ id: 51181875822, head_branch: 'main', head_sha: 'cofail99', event: 'push', status: 'completed', conclusion: 'failure', run_attempt: 2, created_at: '2026-12-24T01:00:00Z', run_started_at: '2026-12-24T01:00:00Z', updated_at: '2026-12-24T01:02:00Z' },
+	];
+	const job = (id, name, conclusion, stepName) => ({
+		id, name, status: 'completed', conclusion,
+		created_at: '2026-12-24T00:00:00Z', started_at: '2026-12-24T00:00:05Z', completed_at: '2026-12-24T00:00:20Z',
+		steps: [{ name: stepName, conclusion, ...at }],
+	});
+	const jobs = {
+		51181875821: { jobs: [job(12, 'static', 'failure', 'Tag parity')] },
+		51181875822: { jobs: [job(23, 'unit-tests (1)', 'success', 'Every test'), job(24, 'unit-tests (2)', 'failure', 'Every test')] },
+	};
+	const attempts = {
+		51181875821: {
+			1: { jobs: [job(11, 'static', 'failure', 'Tag parity')] },
+			2: jobs[51181875821],
+		},
+		51181875822: {
+			1: { jobs: [job(21, 'unit-tests (1)', 'failure', 'Every test'), job(22, 'unit-tests (2)', 'failure', 'Every test')] },
+			2: jobs[51181875822],
+		},
+	};
+	fs.writeFileSync(path.join(dir, 'runs.json'), JSON.stringify(runs));
+	fs.writeFileSync(path.join(dir, 'jobs.json'), JSON.stringify(jobs));
+	fs.writeFileSync(path.join(dir, 'attempts.json'), JSON.stringify(attempts));
+	const r = spawnSync(process.execPath, [SCRIPT, '--runs', path.join(dir, 'runs.json'), '--jobs', path.join(dir, 'jobs.json'), '--attempts', path.join(dir, 'attempts.json')], { encoding: 'utf8' });
+	assert.equal(r.status, 0, (r.stderr || '').slice(0, 300));
+	const json = JSON.parse(r.stdout.split(/\r?\n/).filter((l) => l.startsWith('ci-audit-json: ')).pop().slice('ci-audit-json: '.length));
+	assert.equal(json.flakes.summary.deterministic_failure, 2);
+	assert.equal(json.flakes.summary.test_flake, 1);
+	const bySha = Object.fromEntries(json.flakes.items.map((x) => [x.sha, x]));
+	assert.equal(bySha['2eb02fe3'].classification, 'deterministic_failure');
+	assert.deepEqual(bySha['2eb02fe3'].deterministicJobs.map((j) => j.job), ['static']);
+	assert.equal(bySha.cofail99.classification, 'test_flake');
+	assert.ok(bySha.cofail99.classifications.includes('test_flake'), 'co-failure item includes test_flake');
+	assert.ok(bySha.cofail99.classifications.includes('deterministic_failure'), 'co-failure item preserves deterministic_failure');
+	assert.deepEqual(bySha.cofail99.flakyJobs.map((j) => j.job), ['unit-tests (1)']);
+	assert.deepEqual(bySha.cofail99.deterministicJobs.map((j) => j.job), ['unit-tests (2)']);
+});
+
+// why: catches infra_or_setup_flake, cancelled, or clean runs misclassified (U6 #221-P9)
+test('ci-audit classifies infra_or_setup_flake, cancelled, and clean runs', async () => {
+	const fs = await import('node:fs');
+	const kitTemp = (await import('../project/.claude/kit-temp.cjs')).default;
+	kitTemp.sessionRoot();
+	const dir = kitTemp.makeTemp('ci-audit-classes-');
+	const at = { started_at: '2026-12-24T00:00:05Z', completed_at: '2026-12-24T00:00:20Z' };
+	const runs = [
+		{ id: 401, head_branch: 'main', head_sha: 'setup111', event: 'push', status: 'completed', conclusion: 'success', run_attempt: 2, created_at: '2026-12-24T00:00:00Z', run_started_at: '2026-12-24T00:00:00Z', updated_at: '2026-12-24T00:02:00Z' },
+		{ id: 402, head_branch: 'main', head_sha: 'infra222', event: 'push', status: 'completed', conclusion: 'success', run_attempt: 2, created_at: '2026-12-24T01:00:00Z', run_started_at: '2026-12-24T01:00:00Z', updated_at: '2026-12-24T01:02:00Z' },
+		{ id: 403, head_branch: 'main', head_sha: 'canc3333', event: 'push', status: 'completed', conclusion: 'cancelled', run_attempt: 1, created_at: '2026-12-24T02:00:00Z', run_started_at: '2026-12-24T02:00:00Z', updated_at: '2026-12-24T02:02:00Z' },
+		{ id: 404, head_branch: 'main', head_sha: 'clean444', event: 'push', status: 'completed', conclusion: 'success', run_attempt: 1, created_at: '2026-12-24T03:00:00Z', run_started_at: '2026-12-24T03:00:00Z', updated_at: '2026-12-24T03:02:00Z' },
+	];
+	const job = (id, name, conclusion, steps) => ({
+		id, name, status: 'completed', conclusion,
+		created_at: '2026-12-24T00:00:00Z', started_at: '2026-12-24T00:00:05Z', completed_at: '2026-12-24T00:00:20Z', steps,
+	});
+	const jobs = {
+		401: { jobs: [job(2, 'unit-tests (1)', 'success', [{ name: 'Set up job', conclusion: 'success', ...at }, { name: 'Every test', conclusion: 'success', ...at }])] },
+		402: { jobs: [job(4, 'unit-tests (1)', 'success', [{ name: 'Every test', conclusion: 'success', ...at }])] },
+		403: { jobs: [job(5, 'unit-tests (1)', 'cancelled', [])] },
+		404: { jobs: [job(6, 'unit-tests (1)', 'success', [{ name: 'Every test', conclusion: 'success', ...at }])] },
+	};
+	const attempts = {
+		401: {
+			1: { jobs: [job(1, 'unit-tests (1)', 'failure', [{ name: 'Checkout', conclusion: 'failure', ...at }])] },
+			2: jobs[401],
+		},
+		402: {
+			1: { jobs: [job(3, 'unit-tests (1)', 'failure', [])] },
+			2: jobs[402],
+		},
+	};
+	fs.writeFileSync(path.join(dir, 'runs.json'), JSON.stringify(runs));
+	fs.writeFileSync(path.join(dir, 'jobs.json'), JSON.stringify(jobs));
+	fs.writeFileSync(path.join(dir, 'attempts.json'), JSON.stringify(attempts));
+	const r = spawnSync(process.execPath, [SCRIPT, '--runs', path.join(dir, 'runs.json'), '--jobs', path.join(dir, 'jobs.json'), '--attempts', path.join(dir, 'attempts.json')], { encoding: 'utf8' });
+	assert.equal(r.status, 0, (r.stderr || '').slice(0, 300));
+	const json = JSON.parse(r.stdout.split(/\r?\n/).filter((l) => l.startsWith('ci-audit-json: ')).pop().slice('ci-audit-json: '.length));
+	assert.equal(json.flakes.summary.test_flake, 0);
+	assert.equal(json.flakes.summary.infra_or_setup_flake, 2);
+	assert.equal(json.flakes.summary.cancelled, 1);
+	assert.equal(json.flakes.summary.clean, 1);
+	const bySha = Object.fromEntries(json.flakes.items.map((x) => [x.sha, x]));
+	assert.equal(bySha.setup111.classification, 'infra_or_setup_flake');
+	assert.equal(bySha.infra222.classification, 'infra_or_setup_flake');
+	assert.equal(bySha.canc3333.classification, 'cancelled');
+	assert.equal(bySha.clean444.classification, 'clean');
+});
+
+// why: catches fail-open on symlinks, hardlinks, malformed JSON, or banned mutation flags (U6 #221-P9 NG #487..#490)
+test('ci-audit fails closed with exit 2 on symlinks, hardlinks, malformed JSON, and banned mutation flags', async () => {
+	const fs = await import('node:fs');
+	const kitTemp = (await import('../project/.claude/kit-temp.cjs')).default;
+	kitTemp.sessionRoot();
+	const dir = kitTemp.makeTemp('ci-audit-sec-');
+	const realDir = path.join(dir, 'real');
+	fs.mkdirSync(realDir, { recursive: true });
+	const runsFile = path.join(realDir, 'runs.json');
+	const jobsFile = path.join(realDir, 'jobs.json');
+	const attFile = path.join(realDir, 'attempts.json');
+	const logsFile = path.join(realDir, 'logs.json');
+	fs.writeFileSync(runsFile, '[]');
+	fs.writeFileSync(jobsFile, '{}');
+	fs.writeFileSync(attFile, '{}');
+	fs.writeFileSync(logsFile, '{}');
+
+	// Hardlink rejected with exit 2
+	const hardTarget = path.join(dir, 'hard-target.json');
+	const hardRuns = path.join(dir, 'runs-hard.json');
+	fs.writeFileSync(hardTarget, '[]');
+	fs.linkSync(hardTarget, hardRuns);
+	const rHard = spawnSync(process.execPath, [SCRIPT, '--runs', hardRuns, '--jobs', jobsFile], { encoding: 'utf8' });
+	assert.equal(rHard.status, 2, `hardlink must exit 2, got ${rHard.status}`);
+	assert.match(rHard.stderr, /hardlink/i);
+
+	// Directory symlink/junction rejected with exit 2
+	const linkDir = path.join(dir, 'link-dir');
+	fs.symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+	const rSymDir = spawnSync(process.execPath, [SCRIPT, '--runs', path.join(linkDir, 'runs.json'), '--jobs', jobsFile], { encoding: 'utf8' });
+	assert.equal(rSymDir.status, 2, `symlinked dir path must exit 2, got ${rSymDir.status}`);
+	assert.match(rSymDir.stderr, /symlink/i);
+
+	// Malformed JSON in --attempts and --logs rejected with exit 2
+	const badJson = path.join(dir, 'bad.json');
+	fs.writeFileSync(badJson, '{not-json');
+	const rBadAtt = spawnSync(process.execPath, [SCRIPT, '--runs', runsFile, '--jobs', jobsFile, '--attempts', badJson], { encoding: 'utf8' });
+	assert.equal(rBadAtt.status, 2, 'malformed --attempts must exit 2');
+	const rBadLog = spawnSync(process.execPath, [SCRIPT, '--runs', runsFile, '--jobs', jobsFile, '--logs', badJson], { encoding: 'utf8' });
+	assert.equal(rBadLog.status, 2, 'malformed --logs must exit 2');
+
+	// Banned mutation flags rejected with exit 2 (NG #487..#490)
+	for (const banned of ['--auto-delete', '--auto-skip', '--delete', '--purge', '--auto-delete=true']) {
+		const rBan = spawnSync(process.execPath, [SCRIPT, '--runs', runsFile, '--jobs', jobsFile, banned], { encoding: 'utf8' });
+		assert.equal(rBan.status, 2, `banned flag ${banned} must exit 2`);
+		assert.match(rBan.stderr, /refused|report-only|banned/i, `banned flag ${banned} stderr`);
+	}
+});
