@@ -1400,3 +1400,103 @@ test('unit-check emits a build-stage event outside CI and test and is a no-op un
 	assert.equal(row.buildKey, 'feat-uc-emit');
 	assert.equal(row.detail, 'pass');
 });
+
+// U7 (#221-P10 W1): a fixture harness that reads KIT_ONLY the way tests/harness.mjs does and logs each load and each
+// test it runs, so a test sees which names a run asked for and which tests ran. The corrupt one registers nothing when
+// KIT_ONLY is set, standing in for a list whose keys miss every test.
+const onlyHarness = (log, corrupt = false) => [
+	"import { test as nodeTest } from 'node:test';",
+	"import fs from 'node:fs';",
+	"import path from 'node:path';",
+	`const LOG = ${JSON.stringify(log)};`,
+	"const ONLY = process.env.KIT_ONLY ? JSON.parse(fs.readFileSync(process.env.KIT_ONLY, 'utf8')) : null;",
+	"const FILE = path.relative(fs.realpathSync(process.env.KIT_REPO || process.cwd()), fs.realpathSync(process.argv[1])).split(path.sep).join('/');",
+	"fs.appendFileSync(LOG, JSON.stringify({ only: process.env.KIT_ONLY || null, repo: process.env.KIT_REPO || null, keys: ONLY }) + '\\n');",
+	'export function test(name, fn) {',
+	corrupt ? '\tif (ONLY) return;' : "\tif (ONLY && !ONLY.includes(`${FILE}::${name}`) && !ONLY.includes(`${FILE}::*`)) return;",
+	"\treturn nodeTest(name, () => { fs.appendFileSync(LOG, JSON.stringify({ ran: name }) + '\\n'); return fn(); });",
+	'}',
+].join('\n') + '\n';
+const OTHER = ['other untouched', 'assert.ok(true);'];
+const PASSES_ON_BASE = ['already passes', 'assert.equal(add(4, 0), 4);'];
+const harnessFile = (...cases) => [
+	"import { test } from './h.mjs';",
+	"import assert from 'node:assert/strict';",
+	"import { add } from '../src/add.mjs';",
+	...cases.map(([name, body]) => `test(${JSON.stringify(name)}, () => { ${body} });`),
+].join('\n') + '\n';
+const readLog = (log) => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+const harnessRepo = (corrupt = false) => {
+	const log = path.join(kitTemp.makeTemp('uc-only-log-'), 'log.jsonl');
+	const dir = repo({ 'tests/h.mjs': onlyHarness(log, corrupt), 'tests/add.test.mjs': harnessFile(CASE_ONE, OTHER) });
+	return { dir, log };
+};
+const runCiMode = (dir) => spawnSync(process.execPath, [MODULE, 'base..HEAD', '--repo', dir, '--mode', 'ci-unit-check'], { encoding: 'utf8' });
+
+// why: catches unit-check running whole test files when KIT_ONLY could narrow each run to the touched literal tests
+test('KIT_ONLY: a red and green pair runs only the touched literal test, with the list written outside the commit tree', () => {
+	const { dir, log } = harnessRepo();
+	commit(dir, 'test: adds two numbers', { 'tests/add.test.mjs': harnessFile(CASE_ONE, OTHER, ADDS) });
+	featCommit(dir);
+	const r = runCiMode(dir);
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+	const rows = readLog(log);
+	const loads = rows.filter((x) => 'only' in x);
+	assert.ok(loads.length > 0, `the fixture harness loaded: ${JSON.stringify(rows)}`);
+	assert.ok(loads.every((x) => x.only !== null), `every run of the touched file sets KIT_ONLY: ${JSON.stringify(loads)}`);
+	for (const x of loads) {
+		assert.deepEqual(x.keys, ['tests/add.test.mjs::adds two numbers'], 'the list names the touched literal test alone');
+		assert.ok(x.repo, 'KIT_REPO names the tree');
+		assert.equal(path.dirname(x.only), path.dirname(x.repo), 'the list sits beside the tree, outside it');
+		assert.match(path.basename(x.only), /^\.uc-only-.*\.json$/, 'the list is a .uc-only-*.json file');
+		const rel = path.relative(x.repo, x.only);
+		assert.ok(rel.startsWith('..'), `the list is outside the commit tree: ${rel}`);
+	}
+	assert.equal(rows.some((x) => x.ran === 'other untouched'), false, 'an untouched test in the touched file never ran');
+	assert.ok(rows.some((x) => x.ran === 'adds two numbers'), 'the touched test ran');
+});
+
+// why: guards rule:test-integrity: a KIT_ONLY list that misses its tests reruns the whole file, so no fake red passes
+// planted: {"file":"user/kit-tools/unit-check.mjs","was":"if (!r.timedOut && only.some((n) => !states.has(n))) {","to":"if (false) {"}
+test('KIT_ONLY: a list that runs none of its tests falls back to the whole file, fail-closed', () => {
+	const good = harnessRepo(true);
+	commit(good.dir, 'test: adds two numbers', { 'tests/add.test.mjs': harnessFile(CASE_ONE, OTHER, ADDS) });
+	featCommit(good.dir);
+	const ok = runCiMode(good.dir);
+	assert.equal(ok.status, 0, `a real red and green pair still passes: ${ok.stdout}${ok.stderr}`);
+	const loads = readLog(good.log).filter((x) => 'only' in x);
+	assert.ok(loads.some((x) => x.only !== null), `a KIT_ONLY run was tried: ${JSON.stringify(loads)}`);
+	assert.ok(loads.some((x) => x.only === null), `the whole file was rerun after the list ran nothing: ${JSON.stringify(loads)}`);
+	// A test that passes on its own red tree is no red, even when the list misses it.
+	const fake = harnessRepo(true);
+	const h = commit(fake.dir, 'test: already passes', { 'tests/add.test.mjs': harnessFile(CASE_ONE, OTHER, PASSES_ON_BASE) });
+	const bad = runCiMode(fake.dir);
+	assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+	faultFor(bad, h, /use retest:/);
+	assert.ok(readLog(fake.log).some((x) => x.only !== null), 'a KIT_ONLY run was tried on the fake red');
+});
+
+// why: guards rule:test-integrity: a loop name with ${...} never goes into KIT_ONLY; its file runs whole (NG #499)
+// planted: {"file":"user/kit-tools/unit-check.mjs","was":"[...names].every((n) => n !== '' && !n.includes('${'))","to":"[...names].every((n) => n !== '')"}
+test('KIT_ONLY: a touched loop name with a ${...} slot runs its whole file, never a KIT_ONLY list', () => {
+	const { dir, log } = harnessRepo();
+	const loop = harnessFile(CASE_ONE, OTHER) + "for (const x of ['one', 'two']) {\n\ttest(`adds ${x}`, () => { assert.equal(add(1, 2), 3); });\n}\n";
+	commit(dir, 'test: adds in a loop', { 'tests/add.test.mjs': loop });
+	featCommit(dir);
+	const r = runCiMode(dir);
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+	const loads = readLog(log).filter((x) => 'only' in x);
+	assert.ok(loads.length > 0, 'the fixture harness loaded');
+	assert.ok(loads.every((x) => x.only === null), `no KIT_ONLY list for a loop name: ${JSON.stringify(loads)}`);
+});
+
+// why: catches a memoized KIT_ONLY run reused as a whole-file run, so a refactor after a red commit faults falsely
+// planted: {"file":"user/kit-tools/unit-check.mjs","was":"const key = `${rev}|${files.join(',')}|${JSON.stringify(only)}`;","to":"const key = `${rev}|${files.join(',')}`;"}
+test('KIT_ONLY: a refactor right after a red commit compares whole-file runs, not the red commit\'s narrowed run', () => {
+	const { dir, log } = harnessRepo();
+	commit(dir, 'test: adds two numbers', { 'tests/add.test.mjs': harnessFile(CASE_ONE, OTHER, ADDS) });
+	commit(dir, 'refactor: reword add', { 'src/add.mjs': 'export function add(a, b) {\n\treturn (a);\n}\n' });
+	const r = runCiMode(dir);
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+	assert.ok(readLog(log).some((x) => x.only !== null), 'the red commit ran a KIT_ONLY list');
+});
