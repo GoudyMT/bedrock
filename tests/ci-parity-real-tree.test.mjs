@@ -121,7 +121,6 @@ test('R3 verify.mjs wires advisory gate-dry-run, keeps --delta-parity 0-exec and
 			cwd,
 			env: cleanEnv(),
 			encoding: 'utf8',
-			timeout: 60000,
 		});
 		assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
 		return r.stdout.trim();
@@ -179,7 +178,6 @@ test('R3 verify.mjs wires advisory gate-dry-run, keeps --delta-parity 0-exec and
 		cwd: dir,
 		env: cleanEnv(),
 		encoding: 'utf8',
-		timeout: 60000,
 	});
 	assert.equal(dpJson.status, 0, `--delta-parity must exit 0: ${dpJson.stdout}${dpJson.stderr}`);
 	const dpParsed = JSON.parse(dpJson.stdout);
@@ -192,7 +190,6 @@ test('R3 verify.mjs wires advisory gate-dry-run, keeps --delta-parity 0-exec and
 		cwd: dir,
 		env: cleanEnv(),
 		encoding: 'utf8',
-		timeout: 60000,
 	});
 	assert.equal(ciHuman.status, 0, `--ci-parity with advisory gate-dry-run must still exit 0: ${ciHuman.stdout}${ciHuman.stderr}`);
 	assert.match(ciHuman.stdout, /WARN\s+gate-dry-run/, `human output must print advisory gate-dry-run warning: ${ciHuman.stdout}`);
@@ -204,7 +201,6 @@ test('R3 verify.mjs wires advisory gate-dry-run, keeps --delta-parity 0-exec and
 		cwd: dir,
 		env: cleanEnv(),
 		encoding: 'utf8',
-		timeout: 60000,
 	});
 	assert.equal(ciOfflineJson.status, 0, `offline --ci-parity --json must exit 0: ${ciOfflineJson.stdout}${ciOfflineJson.stderr}`);
 	assert.ok(ciOfflineJson.stdout.trim().startsWith('{') && ciOfflineJson.stdout.trim().endsWith('}'), `stdout must be pure JSON: ${ciOfflineJson.stdout}`);
@@ -220,9 +216,24 @@ test('R3 verify.mjs wires advisory gate-dry-run, keeps --delta-parity 0-exec and
 		cwd: dir,
 		env: cleanEnv(),
 		encoding: 'utf8',
-		timeout: 60000,
 	});
 	assert.equal(ciOfflineHuman.status, 0, `offline --ci-parity human mode must exit 0: ${ciOfflineHuman.stdout}${ciOfflineHuman.stderr}`);
 	assert.match(ciOfflineHuman.stdout, /WARN\s+fetch-origin-main/);
 	assert.match(ciOfflineHuman.stdout, /WARN\s+gate-dry-run/);
+
+	// 5. Base copy of closeout.mjs wins over SELF_ROOT when baseDir exports gateDryRun (R5-F7).
+	const fakeBaseDir = kitTemp.makeTemp('kit-r3-base-wins-');
+	try {
+		fs.mkdirSync(path.join(fakeBaseDir, 'user', 'kit-tools'), { recursive: true });
+		fs.writeFileSync(
+			path.join(fakeBaseDir, 'user', 'kit-tools', 'closeout.mjs'),
+			"export function gateDryRun() { return { ok: false, problems: ['BASE_SENTINEL'] }; }\n",
+		);
+		const baseWinsRes = deltaParityChecks(dir, fakeBaseDir, baseSha, { noExec: false });
+		const bwRow = baseWinsRes.find((r) => r.id === 'gate-dry-run');
+		assert.ok(bwRow && bwRow.status === 'warn', `expected warn from base sentinel: ${JSON.stringify(bwRow)}`);
+		assert.match(bwRow.output, /BASE_SENTINEL/);
+	} finally {
+		kitTemp.removeTemp(fakeBaseDir);
+	}
 });

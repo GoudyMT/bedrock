@@ -298,18 +298,19 @@ test('hotfix exemption passes small CI hotfix locally, in CI, with --v4-enforce,
 	const namedRes = runAudit(named.dir, hotfixDualBody(), 'fix: protect hook scripts in workflow-guard', ['--v4-enforce'], { PR_BASE: 'release/2.5' });
 	assert.equal(namedRes.status, 0, namedRes.out);
 
-	// Uncommitted working-tree edit against merge-base
+	// Unstaged working-tree edits are ignored (no working-tree clean filter runs; K61)
 	const uncomm = makeHotfixRepo({ commitChange: false, stageChange: false });
 	const uncommCheck = bump.hotfixVisualsExemptCheck(uncomm.dir, {});
-	assert.equal(uncommCheck.ok, true, uncommCheck.reason);
-	assert.equal(uncommCheck.exempt, true, uncommCheck.reason);
-	assert.equal(runAudit(uncomm.dir, hotfixDualBody()).status, 0);
+	assert.equal(uncommCheck.ok, false, 'unstaged working-tree diff must fail closed');
+	assert.equal(uncommCheck.exempt, false, 'unstaged working-tree diff must not trigger exemption');
+	assert.equal(uncommCheck.reason, 'no changed files against base');
 
 	// Staged-only edit against merge-base
 	const staged = makeHotfixRepo({ commitChange: false, stageChange: true });
 	const stagedCheck = bump.hotfixVisualsExemptCheck(staged.dir, {});
 	assert.equal(stagedCheck.ok, true, stagedCheck.reason);
 	assert.equal(stagedCheck.exempt, true, stagedCheck.reason);
+	assert.equal(runAudit(staged.dir, hotfixDualBody()).status, 0);
 });
 
 // why: catches hotfix exemption breaking when an exempt hotfix optionally carries Visuals or sits right at the 3f/30L boundary
@@ -419,6 +420,10 @@ test('strict test regex rejects scripts/evil.test.mjs and HOTFIX_PROTECTED match
 	assert.ok(m, 'could not locate const GRADED in scripts/recall.mjs');
 	const liveGraded = new RegExp(m[1], m[2]);
 	assert.ok(bump.HOTFIX_PROTECTED instanceof RegExp, 'version-bump-check.mjs must export HOTFIX_PROTECTED');
+	assert.ok(
+		bump.HOTFIX_PROTECTED.source.includes(m[1].replace(/\)$/, '')),
+		'HOTFIX_PROTECTED must structurally contain the full live GRADED regex from scripts/recall.mjs',
+	);
 
 	const gradedSamples = [
 		'rules/core.md',
@@ -598,15 +603,16 @@ test('router heading, L1.2/L1.4 enforcement, K184 preservation, --no-replace-obj
 	assert.equal(repChk.exempt, false, 'git replace must not spoof hotfixVisualsExemptCheck');
 	assert.match(repChk.reason, /VERSION/i);
 
-	// NG #461: env/marker opt-outs cannot bypass bounds
+	// NG #461: env/marker opt-outs cannot bypass bounds, and out-of-bounds diff still fails L1.2 lockedItems under --v4-enforce
 	const over = makeHotfixRepo({ changeFiles: { 'scripts/a.mjs': makeLines(40, 'a') + makeLines(35, 'more') } });
 	const optOutBody = `<!-- hotfix-exempt -->\n${hotfixDualBody()}`;
-	const optRes = runAudit(over.dir, optOutBody, 'fix: protect hook scripts in workflow-guard', [], {
+	const optRes = runAudit(over.dir, optOutBody, 'fix: protect hook scripts in workflow-guard', ['--v4-enforce'], {
 		HOTFIX_EXEMPT: '1',
 		KIT_HOTFIX_EXEMPT: 'true',
 		SHADOW_INTAKE_218_HOTFIX_PR_BODY: path.join(over.dir, 'shadow218-optout.jsonl'),
 	});
 	assert.equal(optRes.status, 1, 'env or marker must never opt out of hotfix bounds');
+	assert.match(optRes.stdout, /^FAIL\s+folded Machine receipts cover lockedItems.*missing lockedItems:/m, 'out-of-bounds diff must still fail L1.2 lockedItems under --v4-enforce');
 });
 
 // why: catches #149 emitter emitting ok:false on valid non-Dual catches or throwing ReferenceError, and validates #218 shadow JSONL contract
