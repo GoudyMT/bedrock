@@ -120,7 +120,7 @@ test('GH_CONFIG_DIR and the Ollama key are stripped for every vendor, and the in
 // why: another vendor's login and config folder must not reach a seat; the seat's own config folder is set
 test('login and config folders: other vendors go, the seat own folder is set, HOME is never dropped', async () => {
 	const m = await load();
-	const host = { CLAUDE_CONFIG_DIR: '/c', CLAUDE_CODE_OAUTH_TOKEN: 't', CODEX_HOME: '/x', XAI_CONFIG_DIR: '/g', GEMINI_HOME: '/m', KIT_AGY_HOME: '/a', AGY_X: '1', ANTIGRAVITY_Y: '1', CLOUDSDK_CONFIG: '/s', HOME: '/home/u', USERPROFILE: 'C:\\u' };
+	const host = { CLAUDE_CONFIG_DIR: '/c', CLAUDE_CODE_OAUTH_TOKEN: 't', CODEX_HOME: '/x', XAI_CONFIG_DIR: '/g', GEMINI_HOME: '/m', KIT_AGY_HOME: '/a', AGY_X: '1', ANTIGRAVITY_Y: '1', CLOUDSDK_CONFIG: '/s', HOME: '/tmp/u', USERPROFILE: 'C:\\u' };
 	const a = m.buildProviderChildEnv('anthropic', { hostEnv: host, configDir: '/own' });
 	assert.equal(a.env.CLAUDE_CONFIG_DIR, '/own');
 	assert.equal(a.env.CLAUDE_CODE_OAUTH_TOKEN, 't', 'the anthropic seat keeps its own pins');
@@ -128,7 +128,7 @@ test('login and config folders: other vendors go, the seat own folder is set, HO
 	const o = m.buildProviderChildEnv('openai', { hostEnv: host, configDir: '/own' });
 	assert.equal(o.env.CODEX_HOME, '/own');
 	for (const k of ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'XAI_CONFIG_DIR']) assert.equal(o.env[k], undefined, k);
-	assert.equal(o.env.HOME, '/home/u');
+	assert.equal(o.env.HOME, '/tmp/u');
 	const g = m.buildProviderChildEnv('google', { hostEnv: host, configDir: '/iso' });
 	assert.equal(g.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
 	assert.equal(g.env.HOME, '/iso');
