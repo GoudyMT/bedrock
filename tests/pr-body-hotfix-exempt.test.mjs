@@ -638,15 +638,29 @@ test('#149 emitter emits ok:true on valid non-Dual catches and ok:false on gateE
 	assert.equal(row149.dual, false);
 	assert.equal(row149.caught, true);
 	assert.equal(row149.rollbackLatchPath, null);
+	assert.ok(fs.existsSync(s218Path), 'shadow-218 row written on non-passing audit');
+	const row218Fail = JSON.parse(fs.readFileSync(s218Path, 'utf8').trim());
+	assert.equal(row218Fail.shadow, 'shadow-intake-218-hotfix-pr-body');
+	assert.equal(row218Fail.ok, true, 'valid non-passing audit without gate/config fault must emit ok:true');
+	assert.equal(row218Fail.canary, false);
+	assert.equal(row218Fail.rollbackLatchPath, null);
 
-	// gateErr === true via corrupt kit.config.json -> #149 emits ok:false
+	// gateErr === true via corrupt kit.config.json -> #149 and #218 emit ok:false
 	const dBadCfg = kitTemp.makeTemp('badcfg-');
 	fs.writeFileSync(path.join(dBadCfg, 'VERSION'), '2.5.0\n');
 	fs.writeFileSync(path.join(dBadCfg, 'kit.config.json'), '{not-json');
 	const s149BadCfg = path.join(dBadCfg, 'shadow-149-badcfg.jsonl');
-	const badCfgRes = runAudit(dBadCfg, legacyValueBody(), 'fix: tighten guard check', [], { KIT_DUAL_CARD_SHADOW: s149BadCfg });
+	const s218BadCfg = path.join(dBadCfg, 'shadow-218-badcfg.jsonl');
+	const badCfgRes = runAudit(dBadCfg, legacyValueBody(), 'fix: tighten guard check', [], {
+		KIT_DUAL_CARD_SHADOW: s149BadCfg,
+		SHADOW_INTAKE_218_HOTFIX_PR_BODY: s218BadCfg,
+	});
 	assert.equal(badCfgRes.status, 1);
 	assert.equal(JSON.parse(fs.readFileSync(s149BadCfg, 'utf8').trim()).ok, false);
+	const row218BadCfg = JSON.parse(fs.readFileSync(s218BadCfg, 'utf8').trim());
+	assert.equal(row218BadCfg.ok, false);
+	assert.equal(row218BadCfg.canary, false);
+	assert.equal(row218BadCfg.rollbackLatchPath, null);
 
 	// gateErr === true via corrupt v4 rollback latch on non-Dual path -> #149 emits ok:false (no ReferenceError)
 	const dBadLatch = makeHotfixRepo();
@@ -672,6 +686,7 @@ test('#149 emitter emits ok:true on valid non-Dual catches and ok:false on gateE
 	assert.equal(row218.rollbackLatchPath, null);
 	assert.equal(row218.exempt, true);
 	assert.equal(row218.ok, true);
+	assert.equal(row218.canary, false);
 	assert.match(row218.rowSha256, /^[0-9a-f]{64}$/);
 });
 
