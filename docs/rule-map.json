@@ -724,6 +724,7 @@
     "tests/model-override.test.mjs",
     "tests/model-table-enforcers.test.mjs",
     "tests/mutation-job.test.mjs",
+    "tests/pr-body-hotfix-exempt.test.mjs",
     "tests/pr-scope.test.mjs",
     "tests/pre-grade.test.mjs",
     "tests/recall-behave.test.mjs",

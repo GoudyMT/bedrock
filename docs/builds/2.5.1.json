@@ -96,9 +96,9 @@
     }
   ],
   "verification": [
-    "Ran CI-mode checks across 6 suites with both twins: 121/121 tests passed.",
-    "Verified test-integrity (0 findings; retest: 8e99903 update hotfix and ci-parity tests for gitRead and sentinel) and gateDryRun (0 problems).",
-    "Verified cutover-verify (311 checks), rule-map, word-check, spawn-check, and independent cross-family Pre-PR Sweep (CLEAN, 0 P0/P1)."
+    "Ran CI-mode checks across 6 suites with both twins: 121/121 tests passed; cutover-verify (311), rule-map, word-check, spawn-check, and Pre-PR Sweep (CLEAN).",
+    "Retest 1: retest: 8e99903 update hotfix and ci-parity tests for gitRead and sentinel; gateDryRun clean (0 problems).",
+    "Retest 2: retest: 41b15e8 assert hotfix export on base and tag twin parity rule; test-integrity clean (0 findings)."
   ],
   "items": [
     {
