@@ -163,7 +163,7 @@ test('the antigravity PreToolUse fallback prints a readable deny from a real she
 	const projectDir = kitTemp.makeTemp('agy-proj-');
 	await installAgy({ projectDir, claudeHome: kitTemp.makeTemp('agy-claude-'), grokHome: kitTemp.makeTemp('agy-grok-'), skillsDir: skillTree(), nodePath: process.execPath });
 	const hooks = JSON.parse(fs.readFileSync(path.join(projectDir, '.agents', 'hooks.json'), 'utf8'));
-	const guarded = String(hooks.hooks?.PreToolUse?.[0]?.hooks?.[0]?.command ?? '');
+	const guarded = String(hooks.hooks?.PreToolUse?.[0]?.command ?? '');
 	const at = guarded.indexOf('||');
 	assert.ok(at > 0, `the PreToolUse command has no fallback: ${guarded}`);
 	const ran = spawnSync('sh', ['-c', `false || ${guarded.slice(at + 2).trim()}`], { encoding: 'utf8', timeout: 20000 });
@@ -292,7 +292,7 @@ test('antigravity install wires the judgment guard hook and falls back only to a
 	const claudeHome = kitTemp.makeTemp('agy-judge-claude-');
 	await installAgy({ projectDir, claudeHome, grokHome: kitTemp.makeTemp('agy-judge-grok-'), skillsDir: skillTree(), nodePath: node });
 	const hooks = JSON.parse(fs.readFileSync(path.join(projectDir, '.agents', 'hooks.json'), 'utf8'));
-	const commands = (hooks.hooks?.PreToolUse ?? []).flatMap((e) => e.hooks.map((h) => String(h.command)));
+	const commands = (hooks.hooks?.PreToolUse ?? []).map((e) => String(e.command));
 	const installed = path.join(claudeHome, 'kit-hooks', 'judgment-guard.cjs');
 	const wired = commands.find((c) => c.split('\\').join('/').includes(installed.split('\\').join('/')));
 	assert.ok(wired, `PreToolUse does not run the judgment guard: ${commands.join(' ; ')}`);
@@ -335,4 +335,43 @@ test('kit-agy-install with a missing skills folder -> exit 1, no adapter or adap
 	const emptyCh = kitTemp.makeTemp('k514-empty-ch-');
 	await assert.rejects(() => installAgy({ projectDir: kitTemp.makeTemp('k514-empty-p-'), claudeHome: emptyCh, grokHome: kitTemp.makeTemp('k514-empty-gh-'), skillsDir: kitTemp.makeTemp('k514-empty-skills-'), nodePath: node }), /holds no skill/);
 	assert.equal(fs.existsSync(path.join(emptyCh, 'kit-tools', 'agy-adapter.cjs')), false, 'empty skills wrote the adapter');
+});
+
+// why: guards rule:security-standards (Intake #204 NG #443: flat AGY entries, matcher "*" on every event incl. PostToolUse, and global ~/.gemini/config/hooks.json)
+test('antigravity install writes flat entries with matcher "*" on every event and installs global gemini hooks.json', async () => {
+	const installAgy = await load();
+	const projectDir = kitTemp.makeTemp('agy-flat-proj-');
+	const claudeHome = kitTemp.makeTemp('agy-flat-claude-');
+	const grokHome = kitTemp.makeTemp('agy-flat-grok-');
+	const geminiHome = kitTemp.makeTemp('agy-flat-gemini-');
+	await installAgy({ projectDir, claudeHome, grokHome, geminiHome, skillsDir: skillTree(), nodePath: process.execPath });
+
+	const hooksPath = path.join(projectDir, '.agents', 'hooks.json');
+	const globalHooksPath = path.join(geminiHome, 'config', 'hooks.json');
+	assert.equal(fs.existsSync(globalHooksPath), true, 'global gemini config/hooks.json must be written');
+	const hooksText = fs.readFileSync(hooksPath, 'utf8');
+	assert.equal(fs.readFileSync(globalHooksPath, 'utf8'), hooksText, 'global and workspace hooks.json match');
+	const globalSha = crypto.createHash('sha256').update(hooksText).digest('hex');
+	assert.equal(fs.readFileSync(path.join(claudeHome, 'kit-agy', 'global-hooks.sha'), 'utf8').trim(), globalSha);
+
+	const doc = JSON.parse(hooksText);
+	assert.deepEqual(Object.keys(doc), ['hooks'], 'exactly one top-level key "hooks"');
+	for (const ev of ['SessionStart', 'PreInvocation', 'PreToolUse', 'PostToolUse', 'Stop']) {
+		const entries = doc.hooks[ev];
+		assert.ok(Array.isArray(entries) && entries.length >= 1, `${ev} must have entries`);
+		for (const entry of entries) {
+			assert.equal(Object.hasOwn(entry, 'hooks'), false, `${ev} must not use nested { hooks: [...] }`);
+			assert.equal(entry.matcher, '*', `${ev} must carry matcher "*"`);
+			assert.equal(entry.type, 'command', `${ev} must have type command`);
+			assert.equal(typeof entry.command, 'string');
+		}
+	}
+
+	const realGem = kitTemp.makeTemp('agy-flat-realgem-');
+	const linkGem = path.join(kitTemp.makeTemp('agy-flat-linkgem-'), 'gem');
+	fs.symlinkSync(realGem, linkGem, process.platform === 'win32' ? 'junction' : 'dir');
+	await assert.rejects(
+		() => installAgy({ projectDir: kitTemp.makeTemp('agy-flat-p2-'), claudeHome: kitTemp.makeTemp('agy-flat-c2-'), grokHome: kitTemp.makeTemp('agy-flat-g2-'), geminiHome: linkGem, skillsDir: skillTree(), nodePath: process.execPath }),
+		/symlink|junction|link/i,
+	);
 });
