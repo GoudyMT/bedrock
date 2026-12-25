@@ -17,6 +17,9 @@ const SIZE_BASELINE = 'project/.kit/size-baseline.json';
 // The locked caps: a config or a baseline may lower one, never raise it.
 const MAX_SKILL_CAP = 14000;
 const MAX_BASELINE_CAP = 22000;
+// #199: the AGENTS.md template (project/AGENTS.md) cap; kit.config.json caps.agentsMdTemplate may only tighten it, and an
+// absent key counts as this value, so the check holds before the config names it.
+export const MAX_AGENTS_TEMPLATE_CAP = 20000;
 // Records of past builds, plans and evals name retired rules as history; the rule set itself is never skipped.
 const SKIP_PREFIXES = ['docs/plans/', 'docs/migrations/', 'docs/evals/', 'docs/builds/', 'tests/', 'results/'];
 const SKIP_NAMES = new Set(['.git', 'node_modules']);
@@ -286,6 +289,29 @@ function check(root, opts, faults) {
 	// Step 7: the size baseline, where the tree, HEAD or the base has one: deleting it from the tree must not skip it (R2-F7).
 	const committed = (ref) => isRepo && git(root, ['cat-file', '-e', `${ref}:${SIZE_BASELINE}`]).ok;
 	if (fs.existsSync(path.join(root, SIZE_BASELINE)) || committed('HEAD') || (baseOk && committed(baseRef))) checkSizes(root, faults);
+
+	// Step 8 (#199): the shipped AGENTS.md template stays under MAX_AGENTS_TEMPLATE_CAP, counted with LF line ends. The
+	// config may lower the cap (caps.agentsMdTemplate), never raise it; a config with no such key gets the code's cap.
+	checkAgentsTemplate(root, caps, faults);
+}
+
+// The template (project/AGENTS.md) holds the installed rules every session loads; its cap sits under the 22,000 B baseline cap.
+function checkAgentsTemplate(root, caps, faults) {
+	const rel = 'project/AGENTS.md';
+	let raw;
+	try {
+		raw = fs.readFileSync(path.join(root, rel), 'utf8');
+	} catch {
+		return;
+	}
+	const given = caps?.agentsMdTemplate;
+	const cap = given === undefined ? MAX_AGENTS_TEMPLATE_CAP : given;
+	if (!(typeof cap === 'number' && cap > 0 && cap <= MAX_AGENTS_TEMPLATE_CAP)) {
+		faults.add(`caps.agentsMdTemplate in kit.config.json must be a number from 1 to ${MAX_AGENTS_TEMPLATE_CAP}, got ${JSON.stringify(given) ?? 'nothing'}`);
+		return;
+	}
+	const size = Buffer.byteLength(raw.replace(/\r\n/g, '\n'), 'utf8');
+	if (size > cap) faults.add(`${rel} is ${size} B against caps.agentsMdTemplate ${cap} (counted with LF line ends)`);
 }
 
 // One format for stderr and the log, so what is printed is what is kept.
