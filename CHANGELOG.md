@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.5.1 - Prep Patch (2026-12-24)
+
+Defers owed build-record checks on draft pull requests until ready, adds an advisory pre-push closeout gate dry-run with bounded origin refresh, aligns hotfix pull-request bodies with base-trusted configuration, and fixes dual-card shadow telemetry.
+
+### Fixed
+- Defers owed version-bump build-record failures on draft pull requests while enforcing ready and moved-version checks, and adds an advisory local closeout gate dry-run with timeout-bounded origin refresh in scripts/verify.mjs.
+- Reads kit.config.json from the trusted base commit, adds a bounded hotfix visuals exemption (up to 3 non-test files and 30 lines) without weakening small-body gate rules, and fixes dual-card shadow telemetry.
+
 ## 2.5.0 - Scanners and Recall (2026-12-23)
 
 Closes the CI pull-request trust boundary, adds zero-dependency skill supply-chain and workflow secret-exfiltration scanners, adds signed pre-push parity and memory guards, and flips three recall shadow checks.

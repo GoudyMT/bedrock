@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="552" viewBox="0 0 920 552" role="img" aria-label="Before and After Bedrock v2.5.1: Hotfix pull request deadlock and PR-branch config trust replaced by bounded exemption and base-trusted checks">
+  <title>Bedrock v2.5.1: Before and After Hotfix &amp; Parity Alignment</title>
+  <desc>Side-by-side comparison showing how v2.5.1 resolves the two-file hotfix deadlock, closes the pull-request branch config trust gap, defers draft release records until ready, and adds advisory local gate dry-runs.</desc>
+  <defs>
+    <linearGradient id="bg251b" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1220"/>
+      <stop offset="100%" stop-color="#131e33"/>
+    </linearGradient>
+    <linearGradient id="beforeBox" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2a141c"/>
+      <stop offset="100%" stop-color="#1b0f17"/>
+    </linearGradient>
+    <linearGradient id="afterBox" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0f2622"/>
+      <stop offset="100%" stop-color="#0c1c1c"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="920" height="552" rx="14" fill="url(#bg251b)"/>
+
+  <text x="32" y="34" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2">BEDROCK V2.5.1 | BEFORE &amp; AFTER</text>
+  <text x="32" y="60" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Hotfix Deadlock &amp; Late Gate Surprises vs. v2.5.1</text>
+  <text x="32" y="80" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">Every relaxation is strictly bounded and base-trusted so security floors never weaken.</text>
+
+  <!-- BEFORE COLUMN -->
+  <rect x="32" y="98" width="414" height="364" rx="12" fill="url(#beforeBox)" stroke="#7f1d1d" stroke-width="1.5"/>
+  <text x="52" y="124" fill="#fca5a5" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="0.9">BEFORE v2.5.1</text>
+
+  <rect x="48" y="140" width="382" height="68" rx="8" fill="#180d14" stroke="#991b1b" stroke-width="1"/>
+  <text x="64" y="162" fill="#fecaca" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">1. Two-File CI Hotfix Deadlock</text>
+  <text x="64" y="180" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Small body failed gate-file check; full body failed on</text>
+  <text x="64" y="196" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">missing release visuals and prior-release record items.</text>
+
+  <rect x="48" y="218" width="382" height="68" rx="8" fill="#180d14" stroke="#991b1b" stroke-width="1"/>
+  <text x="64" y="240" fill="#fecaca" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">2. PR-Branch Config Trust Gap</text>
+  <text x="64" y="258" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Audit read kit.config.json from the PR working tree,</text>
+  <text x="64" y="274" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">allowing a branch edit to opt out of dual-card rules.</text>
+
+  <rect x="48" y="296" width="382" height="68" rx="8" fill="#180d14" stroke="#991b1b" stroke-width="1"/>
+  <text x="64" y="318" fill="#fecaca" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">3. Draft PRs Blocked on Unmoved Version</text>
+  <text x="64" y="336" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Install-scoped draft PRs failed CI before release closeout,</text>
+  <text x="64" y="352" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">forcing premature version bumps during active drafting.</text>
+
+  <rect x="48" y="374" width="382" height="68" rx="8" fill="#180d14" stroke="#991b1b" stroke-width="1"/>
+  <text x="64" y="396" fill="#fecaca" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">4. Late Closeout Gate Surprises</text>
+  <text x="64" y="414" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Gate-line edits in tests or scripts were only caught late</text>
+  <text x="64" y="430" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">at merge closeout instead of during local parity checks.</text>
+
+  <!-- CENTER ARROW -->
+  <polygon points="452,272 468,282 452,292" fill="#38bdf8"/>
+
+  <!-- AFTER COLUMN -->
+  <rect x="474" y="98" width="414" height="364" rx="12" fill="url(#afterBox)" stroke="#065f46" stroke-width="1.5"/>
+  <text x="494" y="124" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="0.9">AFTER v2.5.1</text>
+
+  <rect x="490" y="140" width="382" height="68" rx="8" fill="#0b1a18" stroke="#10b981" stroke-width="1.2"/>
+  <text x="506" y="162" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">1. Bounded Hotfix Exemption (&lt;=3 files / &lt;=30L)</text>
+  <text x="506" y="180" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Exempts release visuals and prior locked items only within</text>
+  <text x="506" y="196" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">strict bounds; keeps Summary, receipts, and Why/Impact.</text>
+
+  <rect x="490" y="218" width="382" height="68" rx="8" fill="#0b1a18" stroke="#10b981" stroke-width="1.2"/>
+  <text x="506" y="240" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">2. Base-Commit Config &amp; Hardened Git Reads</text>
+  <text x="506" y="258" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Reads kit.config.json from resolved base via git show</text>
+  <text x="506" y="274" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">with --no-replace-objects; CI fails closed without PR_BASE.</text>
+
+  <rect x="490" y="296" width="382" height="68" rx="8" fill="#0b1a18" stroke="#10b981" stroke-width="1.2"/>
+  <text x="506" y="318" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">3. Draft-Owed Status, Ready Hard Gate</text>
+  <text x="506" y="336" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Draft PRs print owed notice and exit 0; Ready PRs re-run</text>
+  <text x="506" y="352" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">via ready_for_review and enforce the build record gate.</text>
+
+  <rect x="490" y="374" width="382" height="68" rx="8" fill="#0b1a18" stroke="#10b981" stroke-width="1.2"/>
+  <text x="506" y="396" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">4. Advisory Pre-Push Gate Dry-Run</text>
+  <text x="506" y="414" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">verify --ci-parity runs gateDryRun locally and prints</text>
+  <text x="506" y="430" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">warnings early with exit 0 while keeping --json pure.</text>
+
+  <!-- FOOTER -->
+  <rect x="32" y="476" width="856" height="48" rx="10" fill="#101c30" stroke="#243a5e" stroke-width="1.2"/>
+  <text x="52" y="505" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="12">Security invariants preserved: small-body gate rules unchanged  |  0 opt-out flags  |  121/121 CI-mode verification tests green</text>
+</svg>

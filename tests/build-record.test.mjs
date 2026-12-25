@@ -2756,3 +2756,108 @@ test('U2 testCounts counts test() lines at the merge base and at the head, and a
 	assert.equal(c.after, 3);
 	assert.match(mod.testCounts(dir, 'no-such-ref', 'HEAD').fault, /cannot be counted/);
 });
+
+// why: guards rule:ci-gate - Draft PRs defer owed VERSION/build-record until Ready while non-Draft PRs and moved VERSION on Draft still enforce
+test('R1 Build record step defers owed bump on Draft PR, fails on non-Draft, and still checks moved VERSION on Draft', async () => {
+	const { gateLine } = await import('../user/kit-tools/ci-digest.mjs');
+	const ci = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8').replace(/\r\n/g, '\n');
+	const staticJob = ci.split(/^  static:$/m)[1].split(/^  [a-z-]+:$/m)[0];
+	assert.ok(staticJob.includes('- name: Build record\n'), 'Build record step must remain inside static job');
+	const step = staticJob.split('- name: Build record\n')[1].split(/\n\s+- (?:name|uses):/)[0];
+	assert.match(step, /^\s+id:\s*record$/m, 'Build record step must keep id: record');
+	assert.match(step, /^\s+PR_DRAFT:\s*\$\{\{\s*github\.event\.pull_request\.draft\s*\}\}$/m, 'Build record step env must declare PR_DRAFT');
+	for (const line of step.split('\n')) {
+		assert.equal(gateLine('.github/workflows/ci.yml', line), null, `Build record line must not be a gate line: ${line}`);
+	}
+
+	// Extract the exact bash run block and execute it across Draft-owed, non-Draft fail, install=false, and moved VERSION on Draft.
+	const lines = step.split('\n');
+	const runAt = lines.findIndex((l) => /^\s+run: \|$/.test(l));
+	assert.ok(runAt >= 0, 'Build record step must have a run: | block');
+	const indent = lines[runAt].match(/^\s*/)[0].length + 2;
+	const scriptLines = [];
+	for (const l of lines.slice(runAt + 1)) {
+		if (l.trim() === '') { scriptLines.push(''); continue; }
+		if (l.length < indent || l.slice(0, indent).trim() !== '') break;
+		scriptLines.push(l.slice(indent));
+	}
+	const runScript = scriptLines.join('\n').trim();
+
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+
+	const repo = kitTemp.makeTemp('r1-draft-record-');
+	const runnerTemp = kitTemp.makeTemp('r1-runner-temp-');
+	const g = (...a) => {
+		const r = spawnSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: repo, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	g('init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
+	fs.writeFileSync(path.join(repo, 'VERSION'), '2.5.0\n');
+	fs.writeFileSync(path.join(repo, 'scripts', 'pr-scope.mjs'), "process.stdout.write(`install=${process.env.STUB_INSTALL || 'true'}\\n`);\n");
+	fs.writeFileSync(path.join(repo, 'scripts', 'app.mjs'), 'export const v = 1;\n');
+	g('add', '-A');
+	g('commit', '-q', '-m', 'base');
+	const baseSha = g('rev-parse', 'HEAD');
+
+	// Unpack a stub base build-record.mjs into $RUNNER_TEMP/base/scripts/build-record.mjs so moved VERSION is observable.
+	fs.mkdirSync(path.join(runnerTemp, 'base', 'scripts'), { recursive: true });
+	fs.writeFileSync(path.join(runnerTemp, 'base', 'scripts', 'build-record.mjs'), "console.log('BUILD_RECORD_CHECK_RAN'); process.exit(process.env.STUB_RECORD_OK === '1' ? 0 : 1);\n");
+
+	// PR commit: touches install surface without moving VERSION.
+	fs.writeFileSync(path.join(repo, 'scripts', 'app.mjs'), 'export const v = 2;\n');
+	g('add', '-A');
+	g('commit', '-q', '-m', 'feat: change app');
+	const prHead = g('rev-parse', 'HEAD');
+
+	const runStep = (extraEnv) => spawnSync(bash, ['-eo', 'pipefail', '-c', runScript], {
+		cwd: repo,
+		encoding: 'utf8',
+		env: {
+			...process.env,
+			RUNNER_TEMP: runnerTemp.replace(/\\/g, '/'),
+			PR_BASE: baseSha,
+			PR_HEAD: prHead,
+			GIT_NO_REPLACE_OBJECTS: '1',
+			STUB_INSTALL: 'true',
+			STUB_RECORD_OK: '0',
+			...extraEnv,
+		},
+	});
+
+	// 1. Draft PR with unchanged VERSION and install=true -> owed message + exit 0.
+	const draftOwed = runStep({ PR_DRAFT: 'true', STUB_INSTALL: 'true' });
+	assert.equal(draftOwed.status, 0, `Draft PR with owed build record must exit 0: ${draftOwed.stdout}${draftOwed.stderr}`);
+	// pin: 4 owner-locked words
+	assert.match(draftOwed.stdout, /owed: move VERSION and add its build record before Ready/);
+	assert.doesNotMatch(draftOwed.stdout, /VERSION unchanged: no build record owed/);
+
+	// 2. Non-Draft PR (PR_DRAFT=false and empty) with unchanged VERSION and install=true -> exit 1.
+	for (const val of ['false', '']) {
+		const readyFail = runStep({ PR_DRAFT: val, STUB_INSTALL: 'true' });
+		assert.equal(readyFail.status, 1, `Non-Draft PR (PR_DRAFT=${JSON.stringify(val)}) must exit 1: ${readyFail.stdout}${readyFail.stderr}`);
+		assert.match(readyFail.stdout, /move VERSION and add its build record/);
+	}
+
+	// 3. Unchanged VERSION with install=false -> passes on both Draft and Ready.
+	const nonInstall = runStep({ PR_DRAFT: 'false', STUB_INSTALL: 'false' });
+	assert.equal(nonInstall.status, 0, nonInstall.stdout + nonInstall.stderr);
+	assert.match(nonInstall.stdout, /VERSION unchanged: no build record owed/);
+
+	// 4. Moved VERSION on Draft PR -> still runs build-record check (does NOT skip on Draft).
+	fs.writeFileSync(path.join(repo, 'VERSION'), '2.5.1\n');
+	g('add', '-A');
+	g('commit', '-q', '-m', 'chore: bump version');
+	const movedHead = g('rev-parse', 'HEAD');
+	const draftMovedFail = runStep({ PR_DRAFT: 'true', PR_HEAD: movedHead, STUB_RECORD_OK: '0' });
+	assert.equal(draftMovedFail.status, 1, `Moved VERSION on Draft must still run build-record check and fail on bad record: ${draftMovedFail.stdout}${draftMovedFail.stderr}`);
+	assert.match(draftMovedFail.stdout, /BUILD_RECORD_CHECK_RAN/);
+	const draftMovedPass = runStep({ PR_DRAFT: 'true', PR_HEAD: movedHead, STUB_RECORD_OK: '1' });
+	assert.equal(draftMovedPass.status, 0, `Moved VERSION on Draft must pass when build-record check passes: ${draftMovedPass.stdout}${draftMovedPass.stderr}`);
+	assert.match(draftMovedPass.stdout, /BUILD_RECORD_CHECK_RAN/);
+});

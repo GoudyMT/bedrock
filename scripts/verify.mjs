@@ -233,6 +233,55 @@ import(pathToFileURL(script).href).then(({ build }) => {
 }).catch((e) => { console.error(e.message); process.exitCode = 1; });
 `;
 
+// Advisory closeout gate dry-run (#210 R3): loads trusted base closeout.mjs (when it exports gateDryRun), else SELF_ROOT's copy.
+const GATE_DRY_RUN = `
+const fs = require('node:fs');
+const { pathToFileURL } = require('node:url');
+const [, baseScript, selfScript, root, base] = process.argv.slice(1);
+(async () => {
+	let fn = null;
+	for (const cand of [baseScript, selfScript]) {
+		if (!cand || !fs.existsSync(cand)) continue;
+		try {
+			const mod = await import(pathToFileURL(cand).href);
+			if (typeof mod.gateDryRun === 'function') { fn = mod.gateDryRun; break; }
+		} catch { /* fall through to next trusted candidate */ }
+	}
+	if (!fn) {
+		console.log(JSON.stringify({ ok: true, skipped: true, problems: [] }));
+		return;
+	}
+	const res = fn({ root, base });
+	console.log(JSON.stringify({ ok: Boolean(res && res.ok), problems: Array.isArray(res && res.problems) ? res.problems : [] }));
+})().catch((e) => {
+	console.error(e && e.message ? e.message : String(e));
+	process.exitCode = 1;
+});
+`;
+
+const FETCH_TIMEOUT_MS = 15000;
+
+function fetchOriginMain(root) {
+	const ran = safeSpawn.git(root, [
+		'-c', 'credential.interactive=never',
+		'-c', 'http.lowSpeedLimit=1000',
+		'-c', 'http.lowSpeedTime=10',
+		'-c', 'protocol.ext.allow=never',
+		'fetch', '--no-tags', '--quiet', 'origin', 'main',
+	], {
+		encoding: 'utf8',
+		timeout: FETCH_TIMEOUT_MS,
+		stdio: ['ignore', 'pipe', 'pipe'],
+	});
+	if (ran.status === 0) return null;
+	const detail = `${ran.stderr || ''}${ran.error ? ran.error.message : ''}`.trim().split(/\r?\n/)[0] || `exit ${ran.status}`;
+	return {
+		id: 'fetch-origin-main',
+		status: 'warn',
+		output: `advisory: git fetch origin main failed (${detail}); falling back to local origin/main`,
+	};
+}
+
 function changedInDelta(root, base) {
 	const r = read(root, ['diff', '--name-only', '--no-renames', '--diff-filter=AM', `${base}...HEAD`]);
 	if (r.status !== 0) throw new CannotRun(`the diff from ${base} cannot be read: ${String(r.stderr || '').trim()}`);
@@ -313,7 +362,7 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 			}
 			if (!titleArg) titleArg = 'chore: pr body audit';
 		}
-		check('pr-body-audit', 'project/.claude/pr-body-audit.mjs', (s) => node([s, absBody, titleArg]));
+		check('pr-body-audit', 'project/.claude/pr-body-audit.mjs', (s) => node([s, absBody, titleArg], { PR_BASE: base }));
 	} else {
 		results.push({ id: 'pr-body-audit', status: 'skip', output: '' });
 	}
@@ -330,6 +379,36 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 		const ran = node([ucScript, `${base}..HEAD`, '--repo', root, '--mode', 'ci-unit-check']);
 		const note = ran.status === 0 ? '' : `unit-check backstop exit ${ran.status} is observe-only (as in CI): ${ran.stdout || ''}${ran.stderr || ''}${ran.error ? ran.error.message : ''}`.slice(-4000);
 		results.push({ id: 'unit-check', status: 'pass', output: note });
+	}
+
+	// #210 R3: advisory closeout gate dry-run against base..HEAD (0 grant/TTL reads, never fails exit code).
+	// Skipped under --delta-parity (noExec: true) which must remain pure 0-exec.
+	const coRel = path.join('user', 'kit-tools', 'closeout.mjs');
+	const baseCo = baseDir && path.join(baseDir, coRel);
+	const selfCo = path.join(SELF_ROOT, coRel);
+	const hasBaseCo = Boolean(baseCo && fs.existsSync(baseCo));
+	const hasSelfCo = fs.existsSync(selfCo);
+	if (noExec || (!hasBaseCo && !hasSelfCo)) {
+		results.push({ id: 'gate-dry-run', status: 'skip', output: '' });
+	} else {
+		// 'gate-dry-run' occupies process.argv[1] so closeout.mjs's CLI entry-point guard stays false on import.
+		const ran = node(['-e', GATE_DRY_RUN, 'gate-dry-run', hasBaseCo ? baseCo : '', hasSelfCo ? selfCo : '', root, base]);
+		if (ran.status !== 0) {
+			const msg = `${ran.stdout || ''}${ran.stderr || ''}${ran.error ? ran.error.message : ''}`.trim().slice(-4000);
+			results.push({ id: 'gate-dry-run', status: 'warn', output: `advisory gate-dry-run could not finish (exit ${ran.status}): ${msg}` });
+		} else {
+			let parsed = null;
+			try { parsed = JSON.parse((ran.stdout || '').trim().split(/\r?\n/).pop() || ''); } catch { parsed = null; }
+			if (!parsed) {
+				results.push({ id: 'gate-dry-run', status: 'warn', output: `advisory gate-dry-run returned unreadable output: ${String(ran.stdout || '').slice(-400)}` });
+			} else if (parsed.skipped) {
+				results.push({ id: 'gate-dry-run', status: 'skip', output: '' });
+			} else if (parsed.ok) {
+				results.push({ id: 'gate-dry-run', status: 'pass', output: '' });
+			} else {
+				results.push({ id: 'gate-dry-run', status: 'warn', output: (parsed.problems || []).join('\n').slice(-4000) });
+			}
+		}
 	}
 
 	return results;
@@ -613,6 +692,7 @@ function ciParity(root, given, asJson, opts = {}) {
 	// Only the kit's own tree has these checks: another project's same-named scripts are never run from here.
 	let results = [];
 	if (isKitTree(root)) {
+		const fetchWarn = (given || process.env.BASE_SHA) ? null : fetchOriginMain(root);
 		const base = parityBase(root, given);
 		const dir = fs.realpathSync.native(kitTemp.makeTemp('kit-ci-parity-'));
 		try {
@@ -621,12 +701,17 @@ function ciParity(root, given, asJson, opts = {}) {
 		} finally {
 			kitTemp.removeTemp(dir);
 		}
+		if (fetchWarn) results.unshift(fetchWarn);
 	}
 	const failed = results.filter((r) => r.status === 'fail');
+	const advised = results.filter((r) => r.status !== 'fail' && r.output && r.output.trim());
+	const warned = results.filter((r) => r.status === 'warn');
 	if (asJson) console.log(JSON.stringify({ ok: failed.length === 0, checks: results }));
 	else {
 		for (const r of failed) console.log(`FAIL  ${r.id}\n${r.output}`);
-		console.log(results.length ? `verify --ci-parity: ${failed.length ? 'FAIL' : 'pass'} (${results.filter((r) => r.status === 'pass').length} passed, ${failed.length} failed)` : 'verify --ci-parity: not the kit tree, no tracked-tree check to run');
+		for (const r of advised) console.log(`${r.status === 'warn' ? 'WARN' : 'NOTE'}  ${r.id}\n${r.output}`);
+		const warnTail = warned.length ? `, ${warned.length} warned` : '';
+		console.log(results.length ? `verify --ci-parity: ${failed.length ? 'FAIL' : 'pass'} (${results.filter((r) => r.status === 'pass').length} passed, ${failed.length} failed${warnTail})` : 'verify --ci-parity: not the kit tree, no tracked-tree check to run');
 	}
 	return failed.length ? 1 : 0;
 }
@@ -646,10 +731,14 @@ function deltaParity(root, given, asJson, opts = {}) {
 		results = deltaParityChecks(root, null, base, { ...opts, noExec: true });
 	}
 	const failed = results.filter((r) => r.status === 'fail');
+	const advised = results.filter((r) => r.status !== 'fail' && r.output && r.output.trim());
+	const warned = results.filter((r) => r.status === 'warn');
 	if (asJson) console.log(JSON.stringify({ ok: failed.length === 0, base, checks: results }));
 	else {
 		for (const r of failed) console.log(`FAIL  ${r.id}\n${r.output}`);
-		console.log(`verify --delta-parity: ${failed.length ? 'FAIL' : 'pass'} (${results.filter((r) => r.status === 'pass').length} passed, ${failed.length} failed)`);
+		for (const r of advised) console.log(`${r.status === 'warn' ? 'WARN' : 'NOTE'}  ${r.id}\n${r.output}`);
+		const warnTail = warned.length ? `, ${warned.length} warned` : '';
+		console.log(`verify --delta-parity: ${failed.length ? 'FAIL' : 'pass'} (${results.filter((r) => r.status === 'pass').length} passed, ${failed.length} failed${warnTail})`);
 	}
 	return failed.length ? 1 : 0;
 }

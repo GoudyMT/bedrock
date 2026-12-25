@@ -3,7 +3,7 @@ import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, 
 import path from 'node:path';
 import safeSpawn from './safe-spawn.cjs';
 import { carriesPhrase } from './canary-phrase.mjs';
-import { versionBumpCheck } from './version-bump-check.mjs';
+import { versionBumpCheck, resolveAuditBase, hotfixVisualsExemptCheck } from './version-bump-check.mjs';
 import { attributionFaults, entities } from './no-attribution.mjs';
 import { BESPOKE_FROM, checkSection, locateAll, claimedMoves, CHART_LINE, SHOT_LINE, SCREEN_LINE, PRIVATE, repoOf } from './visuals.mjs';
 
@@ -160,8 +160,11 @@ function isPatchSemver(ver) {
 	const p = semverParts(ver);
 	return Boolean(p && p[2] > 0);
 }
+function isCiEnv(env = process.env) {
+	return Boolean(env && (env.CI === '1' || env.CI === 'true' || env.GITHUB_ACTIONS === '1' || env.GITHUB_ACTIONS === 'true'));
+}
 function v4RollbackState(repoRoot) {
-	if (process.env.CI === '1' || process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true') return { rolled: false, fault: null };
+	if (isCiEnv(process.env)) return { rolled: false, fault: null };
 	const common = safeSpawn.gitRead(repoRoot, ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
 	if (common.status !== 0) return { rolled: false, fault: null };
 	const at = path.join(path.resolve(repoRoot, common.stdout.trim()), V4_ROLLBACK_FILE);
@@ -370,18 +373,71 @@ try {
 } catch (e) {
 	if (e && e.code !== 'ENOENT') versionFault = `hookFault: cannot read VERSION (${e.code || e.message})`;
 }
+const auditBase = resolveAuditBase(process.cwd(), process.env);
+const inCi = isCiEnv(process.env);
+const explicitPrBase = typeof process.env.PR_BASE === 'string' && process.env.PR_BASE.trim() !== '';
 let rootCfgFormat = undefined;
 let rootCfgFault = null;
-try {
-	const rawCfg = readPlainFile(path.join(root, 'kit.config.json'), 65536);
-	const parsedCfg = JSON.parse(rawCfg);
-	if (!parsedCfg || typeof parsedCfg !== 'object' || Array.isArray(parsedCfg)) rootCfgFault = 'hookFault: kit.config.json is not an object';
-	else rootCfgFormat = parsedCfg.cardFormat;
-} catch (e) {
-	if (e && e.code !== 'ENOENT') rootCfgFault = `hookFault: unreadable or corrupt kit.config.json (${e.code || e.message})`;
+const readDiskKitConfig = () => {
+	try {
+		const rawCfg = readPlainFile(path.join(root, 'kit.config.json'), 65536);
+		const parsedCfg = JSON.parse(rawCfg);
+		if (!parsedCfg || typeof parsedCfg !== 'object' || Array.isArray(parsedCfg)) rootCfgFault = 'hookFault: kit.config.json is not an object';
+		else rootCfgFormat = parsedCfg.cardFormat;
+	} catch (e) {
+		if (e && e.code !== 'ENOENT') rootCfgFault = `hookFault: unreadable or corrupt kit.config.json (${e.code || e.message})`;
+	}
+};
+if (!auditBase.inGit) {
+	// Outside git (non-git temp folders): read working tree so non-git suites stay green; hotfix exemption still fails closed.
+	readDiskKitConfig();
+} else if (auditBase.ok) {
+	// Inside git with a resolved base: read kit.config.json from the base commit via --no-replace-objects (F1).
+	const lsTree = safeSpawn.gitRead(root, ['--no-replace-objects', 'ls-tree', '-z', auditBase.base, '--', 'kit.config.json'], { encoding: 'utf8' });
+	if (lsTree.status !== 0) {
+		rootCfgFault = `hookFault: cannot inspect kit.config.json at ${auditBase.base}`;
+	} else {
+		const entry = lsTree.stdout.split('\0').find(Boolean);
+		if (entry) {
+			if (!/^100(?:644|755) blob [0-9a-f]{40,64}\tkit\.config\.json$/.test(entry)) {
+				rootCfgFault = `hookFault: kit.config.json at ${auditBase.base} is not a plain file`;
+			} else {
+				const rawBaseCfg = safeSpawn.gitRead(root, ['--no-replace-objects', 'show', '--end-of-options', `${auditBase.base}:kit.config.json`], { encoding: 'utf8' });
+				if (rawBaseCfg.status !== 0) {
+					rootCfgFault = `hookFault: cannot read kit.config.json from ${auditBase.base}`;
+				} else if (Buffer.byteLength(rawBaseCfg.stdout, 'utf8') > 65536) {
+					rootCfgFault = `hookFault: kit.config.json at ${auditBase.base} is over the size cap`;
+				} else {
+					try {
+						const parsedCfg = JSON.parse(rawBaseCfg.stdout);
+						if (!parsedCfg || typeof parsedCfg !== 'object' || Array.isArray(parsedCfg)) rootCfgFault = `hookFault: kit.config.json at ${auditBase.base} is not an object`;
+						else rootCfgFormat = parsedCfg.cardFormat;
+					} catch (e) {
+						rootCfgFault = `hookFault: unreadable or corrupt kit.config.json at ${auditBase.base} (${e.message})`;
+					}
+				}
+			}
+		}
+	}
+} else if (inCi || explicitPrBase) {
+	// Inside git under CI or explicit invalid PR_BASE: fail closed via FAIL row without throwing or exiting early.
+	rootCfgFault = `hookFault: cannot resolve base for kit.config.json (${auditBase.reason})`;
+} else {
+	readDiskKitConfig();
 }
+const v4Latch = v4RollbackState(root);
 if (versionFault) row('VERSION file is readable', false, versionFault);
 if (rootCfgFault) row('kit.config.json is valid JSON', false, rootCfgFault);
+const moves = claimedMoves(body);
+const hotfixDiff = DUAL ? hotfixVisualsExemptCheck(process.cwd(), process.env) : { ok: false, exempt: false, base: null, reason: 'not a dual body' };
+const hotfixVisualsExempt = Boolean(DUAL && hotfixDiff.ok && hotfixDiff.exempt && moves.length === 0);
+const hotfixDenyReason = hotfixVisualsExempt
+	? ''
+	: !hotfixDiff.ok
+		? hotfixDiff.reason
+		: moves.length > 0
+			? `claimed measured move (${moves[0]}) requires Visuals`
+			: 'not eligible for hotfix exemption';
 const h1VerEarly = /^## [^\n]+ \(v(\d+\.\d+\.\d+)\)$/.exec(written.split('\n')[0] || '');
 const gateVer234 = semverAtLeast(repoVersion, [2, 3, 4]) || semverAtLeast(h1VerEarly && h1VerEarly[1], [2, 3, 4]);
 const effectiveVer = (semverAtLeast(repoVersion, [2, 3, 4]) ? repoVersion : (h1VerEarly && h1VerEarly[1])) || repoVersion;
@@ -437,8 +493,9 @@ if (DUAL) {
 		&& /^[a-z][a-z0-9-]{1,31}$/.test(h1Slug);
 	const verMatch = !/^\d+\.\d+\.\d+$/.test(repoVersion) || h1Ver === repoVersion;
 	const recTitle = record && typeof record.buildTitle === 'string' && record.buildTitle.trim() ? record.buildTitle.trim() : '';
-	const titleMatch = !recTitle || h1Title === recTitle;
-	row('H1 is <Title> (v<version>)', titleShapeOk && verMatch && titleMatch, lines[0]);
+	const titleMatch = hotfixVisualsExempt || !recTitle || h1Title === recTitle;
+	row('H1 is <Title> (v<version>)', titleShapeOk && verMatch && titleMatch,
+		!titleMatch && hotfixDenyReason ? `${lines[0]} (prior record title "${recTitle}"; hotfix exempt denied: ${hotfixDenyReason})` : lines[0]);
 } else {
 	row('H1 is <Area>: <line>, no type prefix', /^## [A-Z][A-Za-z ]+: [a-z]/.test(lines[0]) && !/^## (feat|fix|chore|security|docs)/.test(lines[0]), lines[0]);
 	row('H1 line carries the title subject', lines[0].endsWith(subject), `subject: ${subject}`);
@@ -519,6 +576,7 @@ const origin = safeSpawn.gitRead(root, ['remote', 'get-url', 'origin'], { encodi
 const originRepo = origin.status === 0 ? repoOf(origin.stdout) : undefined;
 const visualsSections = locateAll(body.replace(/\r\n/g, '\n'));
 if (DUAL) {
+	if (v4Latch.fault) row('v4 rollback latch is valid', false, v4Latch.fault);
 	// A dual Visuals section is pictures with a What to look at line each, and the card's metric lines. It runs through the
 	// same section check as any other (leaks, HTML images, links, repo, record), in its pictures shape: every image pinned
 	// to a full commit under docs/visuals/, one "What to look at:" line per picture, and no table or chart block.
@@ -526,66 +584,71 @@ if (DUAL) {
 	const h1VerMatch = /^## [^\n]+ \(v(\d+\.\d+\.\d+)\)$/.exec(lines[0]);
 	const bodyVer = (h1VerMatch && h1VerMatch[1]) || repoVersion;
 	const cfgFormat = rootCfgFormat;
-	const v4Latch = v4RollbackState(root);
-	if (v4Latch.fault) row('v4 rollback latch is valid', false, v4Latch.fault);
 	const v4Active = semverAtLeast(bodyVer, [2, 3, 0]) && cfgFormat !== 'value' && !v4Latch.rolled;
 	// #168 L1.5/L1.6 (from 2.4.1) enforces rollbackLatchPath: null: evt-0422's local rollback latch only rolls back
 	// #160 (v4Active L1.1..L1.4), never L1.5 bespoke visuals or L1.6 Flowers First.
 	const bespokeActive = semverAtLeast(bodyVer, BESPOKE_FROM) && cfgFormat !== 'value';
-	const faults = checkSection(body.replace(/\r\n/g, '\n'), '###', {
-		require: true,
-		repo: originRepo,
-		record,
-		pictures: true,
-		look: true,
-		version: (v4Active || bespokeActive) ? bodyVer : undefined,
-		root: (v4Active || bespokeActive) ? root : null,
-		base: v4Active ? base : null,
-		v4Mode: v4Active ? (v4EnforceFlag ? 'enforce' : 'shadow') : 'shadow',
-		onShadow: v4Active ? (hits) => v4VisShadows.push(...hits) : undefined,
-	});
-	if (visualsSections.some((s) => s.fold) && !faults.some((f) => /never folded/.test(f))) {
-		faults.push('Visuals: a dual body shows its Visuals open, never folded');
-	}
-	row('Visuals: pinned pictures, each with What to look at', faults.length === 0, faults.join('; ') || `${visualsSections.length} section`);
-	if (v4Active && v4VisShadows.length) v4Row('Visuals (v4 L1.1): fresh release visuals', false, v4VisShadows.join('; '));
-	if (bespokeActive && visualsSections[0]) {
-		const stems = (s) => new Set((String(s || '').toLowerCase().match(/[a-z]{4,}/g) || []).map((w) => w.slice(0, 5)));
-		const h1Name = (/^## ([^\n]+) \(v\d+\.\d+\.\d+\)$/.exec(lines[0]) || [])[1] || '';
-		const titleStems = stems(h1Name);
-		const titleHit = h1Name.toLowerCase().match(PLUMBING_RE);
-		const exemptHeadline = (label) => {
-			if (record && (record.plumbingIsHeadline === true || (record.card && record.card.plumbingIsHeadline === true))) return true;
-			if ([...stems(label)].some((w) => titleStems.has(w))) return true;
-			const labelHit = String(label || '').toLowerCase().match(PLUMBING_RE);
-			return Boolean(titleHit && labelHit && titleHit[0].slice(0, 3) === labelHit[0].slice(0, 3));
-		};
-		const isPlumbing = (label) => PLUMBING_RE.test(label) && !exemptHeadline(label);
-		const visLines = visualsSections[0].body.split('\n');
-		const supportIdx = visLines.findIndex((l) => /^\*\*Supporting metrics:\*\*\s*$/i.test(l.trim()));
-		const headlineLines = supportIdx < 0 ? visLines : visLines.slice(0, supportIdx);
-		const headlineMetrics = [];
-		for (const ln of headlineLines) {
-			const m = /^\s*-\s+\*\*([^*\n]+?)\*\*/.exec(ln);
-			if (m) headlineMetrics.push(m[1].replace(/:$/, '').trim());
+	if (hotfixVisualsExempt && visualsSections.length === 0) {
+		row('Visuals: pinned pictures, each with What to look at', true, `hotfix exempt (${hotfixDiff.reason})`);
+	} else {
+		const faults = checkSection(body.replace(/\r\n/g, '\n'), '###', {
+			require: !hotfixVisualsExempt,
+			repo: originRepo,
+			record: hotfixVisualsExempt ? null : record,
+			pictures: true,
+			look: true,
+			version: !hotfixVisualsExempt && (v4Active || bespokeActive) ? bodyVer : undefined,
+			root: !hotfixVisualsExempt && (v4Active || bespokeActive) ? root : null,
+			base: !hotfixVisualsExempt && v4Active ? (auditBase.ok ? auditBase.base : base) : null,
+			v4Mode: v4Active ? (v4EnforceFlag ? 'enforce' : 'shadow') : 'shadow',
+			onShadow: !hotfixVisualsExempt && v4Active ? (hits) => v4VisShadows.push(...hits) : undefined,
+		});
+		if (visualsSections.some((s) => s.fold) && !faults.some((f) => /never folded/.test(f))) {
+			faults.push('Visuals: a dual body shows its Visuals open, never folded');
 		}
-		const l16Faults = [];
-		if (headlineMetrics.length > 0) {
-			if (headlineMetrics.every(isPlumbing)) {
-				l16Faults.push('L1.6 Flowers First: headline metrics hold only plumbing counters; lead with a user-facing outcome and move supporting counters under **Supporting metrics:**');
-			} else {
-				if (isPlumbing(headlineMetrics[0])) {
-					l16Faults.push(`L1.6 Flowers First: slot 0 metric ("${headlineMetrics[0]}") is plumbing; lead with a user-facing outcome and move plumbing under **Supporting metrics:**`);
-				}
-				for (const name of headlineMetrics.slice(1)) {
-					if (isPlumbing(name)) {
-						l16Faults.push(`L1.6 Dirt & Grass Below: metric "${name}" is plumbing; move it under **Supporting metrics:**`);
+		if (faults.length && !hotfixVisualsExempt && hotfixDenyReason) {
+			faults.push(`hotfix exempt denied: ${hotfixDenyReason}`);
+		}
+		row('Visuals: pinned pictures, each with What to look at', faults.length === 0, faults.join('; ') || `${visualsSections.length} section`);
+		if (!hotfixVisualsExempt && v4Active && v4VisShadows.length) v4Row('Visuals (v4 L1.1): fresh release visuals', false, v4VisShadows.join('; '));
+		if (bespokeActive && visualsSections[0]) {
+			const stems = (s) => new Set((String(s || '').toLowerCase().match(/[a-z]{4,}/g) || []).map((w) => w.slice(0, 5)));
+			const h1Name = (/^## ([^\n]+) \(v\d+\.\d+\.\d+\)$/.exec(lines[0]) || [])[1] || '';
+			const titleStems = stems(h1Name);
+			const titleHit = h1Name.toLowerCase().match(PLUMBING_RE);
+			const exemptHeadline = (label) => {
+				if (record && (record.plumbingIsHeadline === true || (record.card && record.card.plumbingIsHeadline === true))) return true;
+				if ([...stems(label)].some((w) => titleStems.has(w))) return true;
+				const labelHit = String(label || '').toLowerCase().match(PLUMBING_RE);
+				return Boolean(titleHit && labelHit && titleHit[0].slice(0, 3) === labelHit[0].slice(0, 3));
+			};
+			const isPlumbing = (label) => PLUMBING_RE.test(label) && !exemptHeadline(label);
+			const visLines = visualsSections[0].body.split('\n');
+			const supportIdx = visLines.findIndex((l) => /^\*\*Supporting metrics:\*\*\s*$/i.test(l.trim()));
+			const headlineLines = supportIdx < 0 ? visLines : visLines.slice(0, supportIdx);
+			const headlineMetrics = [];
+			for (const ln of headlineLines) {
+				const m = /^\s*-\s+\*\*([^*\n]+?)\*\*/.exec(ln);
+				if (m) headlineMetrics.push(m[1].replace(/:$/, '').trim());
+			}
+			const l16Faults = [];
+			if (headlineMetrics.length > 0) {
+				if (headlineMetrics.every(isPlumbing)) {
+					l16Faults.push('L1.6 Flowers First: headline metrics hold only plumbing counters; lead with a user-facing outcome and move supporting counters under **Supporting metrics:**');
+				} else {
+					if (isPlumbing(headlineMetrics[0])) {
+						l16Faults.push(`L1.6 Flowers First: slot 0 metric ("${headlineMetrics[0]}") is plumbing; lead with a user-facing outcome and move plumbing under **Supporting metrics:**`);
+					}
+					for (const name of headlineMetrics.slice(1)) {
+						if (isPlumbing(name)) {
+							l16Faults.push(`L1.6 Dirt & Grass Below: metric "${name}" is plumbing; move it under **Supporting metrics:**`);
+						}
 					}
 				}
 			}
+			flowersRow('Visuals (L1.6): Flowers First headline metrics', l16Faults.length === 0, l16Faults.join('; ') || 'ok');
+			emitAuditShadow(FLOWERS_SOAK.id, 'SHADOW_INTAKE_168_BESPOKE', { ok: l16Faults.length === 0, faults: l16Faults.length });
 		}
-		flowersRow('Visuals (L1.6): Flowers First headline metrics', l16Faults.length === 0, l16Faults.join('; ') || 'ok');
-		emitAuditShadow(FLOWERS_SOAK.id, 'SHADOW_INTAKE_168_BESPOKE', { ok: l16Faults.length === 0, faults: l16Faults.length });
 	}
 } else {
 	const visualsFaults = checkSection(body.replace(/\r\n/g, '\n'), '###', { repo: originRepo, record });
@@ -603,7 +666,6 @@ if (PRIVATE.test(outside)) hiding.push('a home folder, an email or a token');
 if (shownLines(outside.split('\n')).page.map((l) => entities(l)).some((l) => /<img\b|!\[[^\]\n]*\](?:\(|\[)/i.test(l))) hiding.push('an image outside the Visuals section');
 row('no private data or image outside the Visuals section', hiding.length === 0, hiding.join('; ') || 'none');
 // K149: a measured move claimed in the body needs the section (PR 55 claimed 13 MB with none).
-const moves = claimedMoves(body);
 row('a claimed measured move carries Visuals', !moves.length || visualsSections.length > 0, moves.length ? `${moves.length} claimed: ${moves[0]}` : 'none claimed');
 
 if (DUAL) {
@@ -698,7 +760,7 @@ row(`size: at most ${VISIBLE_MAX} words on screen`, visible <= VISIBLE_MAX, `${v
 // not prose.
 const h1VerForCap = (DUAL && (/^## [^\n]+ \(v(\d+\.\d+\.\d+)\)$/.exec(lines[0]) || [])[1]) || repoVersion;
 const PROSE_MAX = DUAL
-	? (semverAtLeast(h1VerForCap, [2, 3, 0]) && !isPatchSemver(h1VerForCap) && record && Array.isArray(record.lockedItems)
+	? (!hotfixVisualsExempt && semverAtLeast(h1VerForCap, [2, 3, 0]) && !isPatchSemver(h1VerForCap) && record && Array.isArray(record.lockedItems)
 		? Math.min(850, 600 + Math.max(0, record.lockedItems.length - 6) * 20)
 		: 600)
 	: 300;
@@ -774,9 +836,10 @@ if (DUAL) {
 	row('no Mermaid block', !/^ {0,3}(```|~~~)\s*mermaid/im.test(body), 'pictures are pinned images');
 	// The human half: Visuals, then ### 1. to ### N. (What, Why, Before, After), optional ### Supporting changes, then non-empty Safety checks and rollback.
 	const heads = human.split('\n').filter((l) => l.startsWith('### ')).map((l) => l.slice(4));
-	const midHeads = heads.slice(1, -1);
+	const hasVisualsHead = heads[0] === 'Visuals';
+	const midHeads = hasVisualsHead ? heads.slice(1, -1) : heads.slice(0, -1);
 	const numbered = midHeads.length > 1 && midHeads[midHeads.length - 1] === 'Supporting changes' ? midHeads.slice(0, -1) : midHeads;
-	const shapeOk = heads[0] === 'Visuals' && heads[heads.length - 1] === 'Safety checks and rollback' && numbered.length >= 1
+	const shapeOk = (hasVisualsHead || hotfixVisualsExempt) && heads[heads.length - 1] === 'Safety checks and rollback' && numbered.length >= 1
 		&& numbered.every((h, i) => h.startsWith(`${i + 1}. `) && h.length > `${i + 1}. `.length);
 	const parts = human.split(/\n(?=### )/).filter((p) => /^### \d+\. /.test(p));
 	const unlabelled = parts.filter((p) => !['What:', 'Why:', 'Before:', 'After:'].every((k) => new RegExp(`^- ${k} \\S`, 'm').test(p))).map((p) => p.split('\n')[0]);
@@ -785,7 +848,7 @@ if (DUAL) {
 	const safetySection = humanShown.split(/\n(?=### )/).find((p) => /^### Safety checks and rollback[ \t]*$/.test(p.split('\n')[0])) || '';
 	const safetyOk = /^- \S/m.test(safetySection.slice(safetySection.indexOf('\n') + 1));
 	row('human half: Visuals, numbered sections, Safety checks and rollback', shapeOk && unlabelled.length === 0 && safetyOk,
-		unlabelled.length ? `no What/Why/Before/After in ${unlabelled.join(', ')}` : !safetyOk ? 'empty Safety checks and rollback' : heads.join(' / '));
+		unlabelled.length ? `no What/Why/Before/After in ${unlabelled.join(', ')}` : !safetyOk ? 'empty Safety checks and rollback' : (!shapeOk && !hasVisualsHead && !hotfixVisualsExempt && hotfixDenyReason ? `${heads.join(' / ')} (hotfix exempt denied: ${hotfixDenyReason})` : heads.join(' / ')));
 	// No ASCII bars anywhere in PR-body prose. Non-path/non-flag code spans stay visible so a bar cannot hide in backticks,
 	// widened bar glyphs fail, and path/flag spans such as `[--dry-run]` stay exempt.
 	const pathOrFlagSpan = (s) => {
@@ -819,8 +882,7 @@ if (DUAL) {
 	// PR Body v4 Option B L1.2..L1.4 checks (>= 2.3.0; code-constant shadow mode unless --v4-enforce / graduated).
 	const dualVer = ((/^## [^\n]+ \(v(\d+\.\d+\.\d+)\)$/.exec(lines[0]) || [])[1]) || repoVersion;
 	const dualCfgFmt = rootCfgFormat;
-	const dualLatch = v4RollbackState(root);
-	if (semverAtLeast(dualVer, [2, 3, 0]) && dualCfgFmt !== 'value' && !dualLatch.rolled) {
+	if (semverAtLeast(dualVer, [2, 3, 0]) && dualCfgFmt !== 'value' && !v4Latch.rolled) {
 		const patchVer = isPatchSemver(dualVer);
 		const humanLines = pageLines.slice(0, endLineIdx < 0 ? pageLines.length : endLineIdx);
 		// L1.4: ban internal IDs and - Covers: above **End Human Review**.
@@ -874,14 +936,14 @@ if (DUAL) {
 			let receiptsOk = CATCH_UP !== null && !hasNestedFold && receiptsIdx >= 0;
 			if (hasNestedFold) receiptDetail = 'nested <details> inside Catch-up record';
 			else if (receiptsIdx < 0) receiptDetail = 'missing #### Machine receipts in Catch-up record';
-			else if (record && Array.isArray(record.lockedItems) && record.lockedItems.length) {
+			else if (!hotfixVisualsExempt && record && Array.isArray(record.lockedItems) && record.lockedItems.length) {
 				const missingIds = record.lockedItems.filter((id) => !parsedCovers.has(id));
 				if (missingIds.length) { receiptsOk = false; receiptDetail = `missing lockedItems: ${missingIds.join(', ')}`; }
 			}
 			v4Row('folded Machine receipts cover lockedItems with no nested folds', receiptsOk, receiptDetail);
 
 			// L1.3: >50% non-metric scope requires **Non-metric scope:** above and - No-metric: below.
-			if (record && record.card && Array.isArray(record.lockedItems) && record.lockedItems.length) {
+			if (!hotfixVisualsExempt && record && record.card && Array.isArray(record.lockedItems) && record.lockedItems.length) {
 				const allMetrics = [...(record.card.metrics || []), ...(record.card.supportingMetrics || [])];
 				const metricIds = new Set(allMetrics.filter((m) => m && ['measured', 'modeled'].includes(m.basis)).flatMap((m) => Array.isArray(m.itemIds) ? m.itemIds : []));
 				const noMetricIds = new Set((record.card.noMetricItems || []).map((x) => x && x.id).filter(Boolean));
@@ -959,8 +1021,13 @@ if (!opticalLatch.rolled && (OPTICAL_LENS_TRIGGER_RE.test(`${title}\n${written}\
 	else rows.push({ name: 'PR optical lens checks', ok: true, shadow: !lensOk, detail: lensFaults.join('; ') || 'ok' });
 	emitAuditShadow('shadow-intake-153-pr-optical-lens', 'KIT_OPTICAL_LENS_SHADOW', { ok: lensOk, faults: lensFaults.length });
 }
+const gateErr = Boolean(rootCfgFault || v4Latch.fault);
 if (!isLeanBody && gateVer234) {
-	emitAuditShadow('shadow-intake-149-dual-card-gate', 'KIT_DUAL_CARD_SHADOW', { ok: DUAL || rootCfgFormat === 'value', dual: DUAL });
+	emitAuditShadow('shadow-intake-149-dual-card-gate', 'KIT_DUAL_CARD_SHADOW', {
+		ok: !gateErr,
+		dual: DUAL,
+		caught: !DUAL && rootCfgFormat !== 'value',
+	});
 }
 
 // The agents' confirmation phrase never goes out (rule:agent-canary).
@@ -974,5 +1041,12 @@ for (const r of rows) console.log(`${r.shadow ? 'SHADOW' : r.ok ? 'PASS' : 'FAIL
 const passed = rows.every((r) => r.ok);
 console.log(passed ? 'AUDIT PASSED' : 'AUDIT FAILED');
 process.exitCode = passed ? 0 : 1;
+emitAuditShadow('shadow-intake-218-hotfix-pr-body', 'SHADOW_INTAKE_218_HOTFIX_PR_BODY', {
+	ok: passed,
+	dual: DUAL,
+	exempt: hotfixVisualsExempt,
+	moves: moves.length,
+	reason: String(hotfixDiff.reason || '').replace(/[^\x20-\x7e]/g, '?').slice(0, 80),
+});
 const verdict = SECRET_VALUE.some(([, re]) => re.test(body)) ? 'fail:[redacted]' : (passed ? 'pass' : 'fail');
 emitEvt0452(process.env, { at: new Date().toISOString(), canary: process.env.KIT_SHADOW_CANARY === '1', verdict, hookFault: false });

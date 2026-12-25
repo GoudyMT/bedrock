@@ -1,0 +1,213 @@
+{
+  "version": "2.5.1",
+  "date": "2026-12-24",
+  "level": "patch",
+  "buildTitle": "Prep Patch",
+  "brand": "Bedrock",
+  "area": "Draft pull-request build-record flow, advisory closeout gate dry-run, hotfix pull-request body alignment, base-trusted configuration, and shadow telemetry",
+  "title": "fix: draft record, hotfix PR body and base trust (v2.5.1)",
+  "headline": "Defers owed build-record checks on draft pull requests until ready, adds an advisory pre-push closeout gate dry-run with bounded origin refresh, aligns hotfix pull-request bodies with base-trusted configuration, and fixes dual-card shadow telemetry.",
+  "alignment": "Delivers the v2.5.1 prep patch across three disjoint units with zero recall runs, zero rule-sheet byte growth, zero new dependencies, and null rollback latches.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "draft-record-and-gate-dry-run",
+    "hotfix-pr-body-and-base-trust"
+  ],
+  "card": {
+    "brief": "Bedrock v2.5.1 removes draft pull-request and small-hotfix deadlocks while closing the branch configuration trust gap. It also warns early on local closeout gate drift before push and fixes dual-card shadow telemetry.",
+    "areas": [
+      {
+        "title": "Draft Build Record and Advisory Gate Dry-Run",
+        "what": "Defers owed version-bump build-record failures on draft pull requests until ready, exports a read-only gate dry-run in closeout.mjs, and wires advisory warnings with timeout-bounded origin refresh into verify.mjs.",
+        "why": "Install-scoped draft pull requests failed checks before release closeout, and gate-line changes in tests only surfaced late at merge closeout.",
+        "before": "Draft pull requests failed CI on an unchanged version, and local parity did not run a closeout gate dry-run or print advisory warnings when zero failures occurred.",
+        "after": "Draft pull requests report the owed version bump and pass until ready, moved versions still check on draft, and local parity prints advisory gate dry-run warnings with exit zero.",
+        "impact": "Eliminates premature draft failures and catches closeout gate issues locally before push.",
+        "itemIds": [
+          "draft-record-and-gate-dry-run"
+        ]
+      },
+      {
+        "title": "Hotfix Pull-Request Alignment, Base Trust, and Telemetry",
+        "what": "Reads kit.config.json from the resolved base commit via hardened git reads, adds a strictly bounded hotfix visuals exemption, preserves small-body gate rules, and fixes dual-card shadow telemetry.",
+        "why": "Small two-file workflow hotfixes deadlocked between small-body and dual-card checks, while reading kit.config.json from the pull-request tree let a branch disable dual-card rules.",
+        "before": "Two-file workflow hotfixes failed both body audits, kit.config.json came from the branch tree, and valid non-dual catches logged ok:false in shadow telemetry.",
+        "after": "Bounded hotfixes up to 3 non-test files and 30 lines pass with receipts enforced, kit.config.json is read from the base commit, and shadow telemetry reports ok:true on valid catches.",
+        "impact": "Unblocks urgent workflow hotfixes without weakening security floors and closes the branch config trust gap.",
+        "itemIds": [
+          "hotfix-pr-body-and-base-trust"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Hotfix PR-body verification scenarios passing",
+        "before": 18,
+        "after": 28,
+        "unit": "scenarios",
+        "basis": "measured",
+        "source": "tests/pr-body-hotfix-exempt.test.mjs",
+        "itemIds": [
+          "hotfix-pr-body-and-base-trust"
+        ]
+      }
+    ],
+    "supportingMetrics": [
+      {
+        "name": "Automated test suite count after prep patch",
+        "before": 4268,
+        "after": 4279,
+        "unit": "tests",
+        "basis": "code",
+        "source": "tests/",
+        "itemIds": [
+          "draft-record-and-gate-dry-run",
+          "hotfix-pr-body-and-base-trust"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: Bedrock v2.5.1 overview of draft build-record flow, advisory gate dry-run, base-trusted config, and bounded hotfix exemption",
+        "src": "https://github.com/GoudyMT/bedrock/raw/0896752e422eaad904b7486ebc92c91bd664920f/docs/visuals/v2.5.1-prep-patch-overview.svg",
+        "look": "Summarizes the two v2.5.1 tracks: draft-owed build records with advisory local gate dry-runs, and base-trusted configuration with bounded hotfix alignment."
+      },
+      {
+        "alt": "Chart: Bedrock v2.5.1 before and after comparison of hotfix deadlock, branch config trust, draft blocks, and late gate surprises",
+        "src": "https://github.com/GoudyMT/bedrock/raw/0896752e422eaad904b7486ebc92c91bd664920f/docs/visuals/v2.5.1-hotfix-pr-body-and-parity.svg",
+        "look": "Compares the v2.5.0 hotfix deadlock and branch config read against the v2.5.1 base-trusted bounded exemption and pre-push advisory gate warnings."
+      }
+    ]
+  },
+  "decisions": [
+    {
+      "decision": "Keep small-body gate rules intact and add a bounded Dual-card visuals exemption for small hotfixes.",
+      "why": "Preserves machine receipts on gate edits while bounding hotfixes to 3 files and 30 lines."
+    },
+    {
+      "decision": "Read kit.config.json from the base commit and fail closed in CI without an explicit PR_BASE.",
+      "why": "Stops branch opt-outs of dual-card rules while keeping non-git temp-folder tests green."
+    },
+    {
+      "decision": "Ship draft-owed build records and advisory gate dry-runs in v2.5.1; keep recall tree-hash in v2.6.0.",
+      "why": "Keeps v2.5.1 at zero recall cost and zero rule-sheet growth while removing draft friction."
+    }
+  ],
+  "verification": [
+    "Retest 1: retest: 8e99903 update hotfix and ci-parity tests for gitRead and sentinel; gateDryRun clean (0 problems).",
+    "Retest 2: retest: 41b15e8 assert hotfix export on base and tag twin parity rule; cutover-verify (311), rule-map, word-check, Pre-PR Sweep (CLEAN).",
+    "Retest 3: retest: 01d5f92 scrub base env in ci-parity test and tag pin assertions; test-integrity clean (0 findings)."
+  ],
+  "items": [
+    {
+      "id": "draft-record-and-gate-dry-run",
+      "kind": "fixed",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Defers owed version-bump build-record failures on draft pull requests while enforcing ready and moved-version checks, and adds an advisory local closeout gate dry-run with timeout-bounded origin refresh in scripts/verify.mjs.",
+      "evidence": ".github/workflows/ci.yml, user/kit-tools/closeout.mjs, scripts/verify.mjs, tests/build-record.test.mjs, tests/closeout.test.mjs, tests/ci-parity-real-tree.test.mjs",
+      "where": "Draft pull-request build-record check and local parity gate dry-run",
+      "before": "Draft pull requests failed on unchanged VERSION and local parity lacked an advisory closeout gate dry-run",
+      "after": "Draft pull requests print an owed notice with exit 0 until ready, and local parity prints advisory gate dry-run warnings with exit 0 while keeping static delta parity zero-exec",
+      "tests": [
+        "tests/build-record.test.mjs::R1 Build record step defers owed bump on Draft PR, fails on non-Draft, and still checks moved VERSION on Draft",
+        "tests/closeout.test.mjs::R3 closeout.mjs exports gateProblems and gateDryRun with zero grant or TTL reads and no CLI side effect on import",
+        "tests/ci-parity-real-tree.test.mjs::R3 verify.mjs wires advisory gate-dry-run, keeps --delta-parity 0-exec and --json pure, and handles offline origin fetch fallback"
+      ]
+    },
+    {
+      "id": "hotfix-pr-body-and-base-trust",
+      "kind": "fixed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Reads kit.config.json from the trusted base commit, adds a bounded hotfix visuals exemption (up to 3 non-test files and 30 lines) without weakening small-body gate rules, and fixes dual-card shadow telemetry.",
+      "evidence": "project/.claude/version-bump-check.mjs, user/kit-tools/audits/version-bump-check.mjs, project/.claude/pr-body-audit.mjs, user/kit-tools/audits/pr-body-audit.mjs, tests/pr-body-hotfix-exempt.test.mjs",
+      "where": "Pull-request body audit, version-bump helper, and shadow telemetry",
+      "before": "Small workflow hotfixes deadlocked between small-body and dual-card checks, kit.config.json read the PR tree, and valid non-dual catches logged ok:false",
+      "after": "Base-trusted config closes branch opt-outs, bounded hotfixes pass with receipts enforced, and shadow telemetry logs ok:true on valid non-dual catches",
+      "tests": [
+        "tests/pr-body-hotfix-exempt.test.mjs::hotfix exemption passes small CI hotfix locally, in CI, with --v4-enforce, named base, and uncommitted edits",
+        "tests/pr-body-hotfix-exempt.test.mjs::hotfix exemption passes optional Visuals (S15), tests-only changes, and exact 3-file/30-line boundary (S16)",
+        "tests/pr-body-hotfix-exempt.test.mjs::hotfix exemption rejects >3 files (S17), >30 lines (S18), VERSION, docs/builds, added/deleted/binary, empty diff, and measured moves",
+        "tests/pr-body-hotfix-exempt.test.mjs::strict test regex rejects scripts/evil.test.mjs and HOTFIX_PROTECTED matches live scripts/recall.mjs GRADED plus root AGENTS/CLAUDE",
+        "tests/pr-body-hotfix-exempt.test.mjs::F1 reads kit.config.json from base in git, fails closed in CI without PR_BASE, checks exact CI flags, and preserves non-git carve-out",
+        "tests/pr-body-hotfix-exempt.test.mjs::router heading, L1.2/L1.4 enforcement, K184 preservation, --no-replace-objects, and zero opt-outs all hold",
+        "tests/pr-body-hotfix-exempt.test.mjs::#149 emitter emits ok:true on valid non-Dual catches and ok:false on gateErr, and #218 shadow log writes <=400 B pure ASCII with rollbackLatchPath:null",
+        "tests/pr-body-hotfix-exempt.test.mjs::twin byte-parity holds for version-bump-check.mjs and pr-body-audit.mjs"
+      ]
+    }
+  ],
+  "upgrading": "Run install user from the tagged v2.5.1 release copy and install project in each repository so local installed audit copies receive the base-trust and hotfix PR-body alignment fixes.",
+  "limits": "Advisory gate dry-run is local and non-blocking; closeout and merge-gate enforce hard gates. Hotfix exemption logs shadow-intake-218-hotfix-pr-body with null rollbackLatchPath.",
+  "tests": {
+    "before": 4268,
+    "after": 4279,
+    "flips": "Added 11 net tests across draft build-record checks, closeout gate dry-run, verify parity, hotfix PR-body exemption, base config trust, and shadow telemetry"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.5.1 defers draft build-record checks until ready, adds advisory pre-push gate dry-runs, aligns hotfix PR bodies with base-trusted config, and fixes shadow telemetry.",
+    "items": [
+      "Defers owed version-bump build-record failures on draft pull requests until ready while keeping moved-version checks active.",
+      "Adds an advisory local closeout gate dry-run with timeout-bounded origin refresh while keeping static delta parity zero-exec.",
+      "Unblocks small workflow hotfixes within strict file and line bounds while reading trusted base configuration."
+    ],
+    "supportingItems": [
+      "Fixes dual-card shadow telemetry so valid non-dual catches report ok:true and real config or latch faults report ok:false."
+    ],
+    "safety": "Zero new dependencies, zero rule-sheet byte growth, hardened git reads with replace-objects disabled, and null rollbackLatchPath.",
+    "visualCaption": "Overview of v2.5.1 draft/parity and hotfix alignment tracks and before-and-after comparison."
+  },
+  "sweep": {
+    "tier": "Fix (security-sensitive)",
+    "commit": "0896752e422eaad904b7486ebc92c91bd664920f",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Pure ASCII JSONL shadow rows capped at 400 B; inherited git environment variables stripped in safeSpawn.gitRead."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; base-trusted kit.config.json read via hardened git show and plain-blob ls-tree check."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across all modified files and visuals; rule-map updated cleanly."
+      },
+      {
+        "name": "Code security",
+        "result": "Hardened all new git calls via safeSpawn.gitRead with staged/HEAD diffs only; zero repo clean-filter surface; zero P0/P1 findings in Pre-PR Sweep."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "121/121 CI-mode verification tests green across 6 suites; test-integrity and gateDryRun clean."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 1,
+      "medium": 0,
+      "low": 0
+    },
+    "fixes": [
+      {
+        "id": "fix-U2-P1-1",
+        "finding": "U2-P1-1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Route resolveAuditBase and hotfixVisualsExemptCheck git calls through safeSpawn.gitRead with staged and HEAD diffs only to prevent repo clean-filter execution",
+        "commit": "97d588c6",
+        "test": "tests/pr-body-hotfix-exempt.test.mjs::hotfix exemption passes small CI hotfix locally, in CI, with --v4-enforce, named base, and uncommitted edits"
+      }
+    ]
+  }
+}

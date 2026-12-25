@@ -869,7 +869,7 @@ function pairGateLines(was, now) {
 
 // A gate-file number that rises on a cap line or falls on a floor line, against the base, needs an owner-yes record:
 // a cifix line {key: "gate:<file>:<line text>", grant}. A line that is neither cap nor floor may change.
-function gateProblems(root, base, end, lines, main = null) {
+export function gateProblems(root, base, end, lines, main = null) {
 	const problems = [];
 	if (base === null) return problems;
 	// A file only main changed since the fork, held here as main has it, differs from the base by main's change alone. A
@@ -940,6 +940,20 @@ function gateProblems(root, base, end, lines, main = null) {
 		}
 	}
 	return problems;
+}
+
+/**
+ * Advisory closeout gate dry-run against `base..end` with no owner-yes grants or TTL reads.
+ *
+ * Args:
+ *     opts: { root, base, end = 'HEAD', main = null }
+ *
+ * Returns:
+ *     { ok: boolean, problems: string[] }
+ */
+export function gateDryRun({ root, base, end = 'HEAD', main = null } = {}) {
+	const problems = gateProblems(root, base ?? null, end, [], main);
+	return { ok: problems.length === 0, problems };
 }
 
 // Appends one line to the kit's fail log for this failing run; a repo that cannot say where its git folder is logs nothing.
