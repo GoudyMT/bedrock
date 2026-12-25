@@ -2,8 +2,9 @@
 // Zero SQLite, zero daemons, zero legacy flat index. Fail-closed exitCode=2 (hookFault=true) on FS/HMAC tamper.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { checkCommonDir, hasSymlinkAncestor, readRedRunKey, signMemoryRow, validateMemoryOutcomeRow, verifyMemoryRow } from './contracts.mjs';
+import { checkCommonDir, hasSymlinkAncestor, readRedRunKey, recordNameOf, signMemoryRow, validateMemoryOutcomeRow, validateTombstoneRow, verifyMemoryRow } from './contracts.mjs';
 import { lexSymbols } from './m4a-pyramid.mjs';
 import { clampEpoch } from './memory-episodes.mjs';
 import { isMemoryKilled } from './memory-kill.mjs';
@@ -525,13 +526,66 @@ function gitBlobIdOfText(text) {
 	return crypto.createHash('sha1').update(`blob ${body.length}\0`).update(body).digest('hex');
 }
 
-// #192 C5: the card ids <memDir>/tombstones.jsonl retires. Every row must verify under the key (a bad row stops the shelf, exit 2);
-// the chain, the epoch file and the anchor are memory-tombstone.mjs's checks (loadTombstones), which the CLI and install make.
-function readTombstonedIds(tombPath, key, stopAt) {
+const ZERO16 = '0'.repeat(16);
+const ZERO64 = '0'.repeat(64);
+
+function findTombstoneGuardDir(keyDirs, key) {
+	if (!key) return null;
+	const home = process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+	if (!path.isAbsolute(home) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(home)) return null;
+	const resolvedHome = path.resolve(home);
+	for (const d of keyDirs) {
+		if (typeof d !== 'string' || !d) continue;
+		const names = new Set([recordNameOf(d)]);
+		try { names.add(recordNameOf(fs.realpathSync.native(d))); } catch { /* gone folder */ }
+		for (const n of names) {
+			const guardDir = path.join(resolvedHome, 'kit-guard', n);
+			const keyFile = path.join(guardDir, 'red-run.key');
+			const st = fs.lstatSync(keyFile, { throwIfNoEntry: false });
+			if (st && st.isFile() && !st.isSymbolicLink() && fs.readFileSync(keyFile).equals(key)) return guardDir;
+		}
+	}
+	return null;
+}
+
+function readTombstoneMetaJson(file, stopAt) {
+	const st = assertSafeRegularFile(file, { maxBytes: 1024, stopAt });
+	if (!st) return null;
+	try {
+		const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+		if (!isObject(doc)) throw new Error('not an object');
+		return doc;
+	} catch {
+		throw new MemorySecurityError(`tombstone metadata is not valid JSON: ${file}`, 'CORRUPT_TOMBSTONES');
+	}
+}
+
+// #192 C5: the card ids <memDir>/tombstones.jsonl retires. Every row must verify under the key (a bad row stops the shelf, exit 2),
+// and when chained rows, epoch or guard anchor files exist, the chain, epoch and anchor must match (fail-closed exit 2).
+function readTombstonedIds(tombPath, key, stopAt, keyDirs = []) {
+	const memDir = path.dirname(tombPath);
+	const epochPath = path.join(memDir, 'tombstones.epoch.json');
+	const guardDir = findTombstoneGuardDir(keyDirs, key);
+	if (guardDir && fs.lstatSync(path.join(guardDir, 'commit-intent.json'), { throwIfNoEntry: false })) {
+		throw new MemorySecurityError('a tombstone write did not finish: run memory-tombstone.mjs --repair-anchors', 'UPGRADE_REPAIR_REQUIRED');
+	}
+	const anchor = guardDir ? readTombstoneMetaJson(path.join(guardDir, 'tombstones.anchor.json'), guardDir) : null;
+	const epochDoc = readTombstoneMetaJson(epochPath, stopAt);
 	const st = assertSafeRegularFile(tombPath, { maxBytes: L2_MAX_BYTES, stopAt });
-	if (!st) return new Set();
+	if (!st) {
+		if (anchor && anchor.count > 0) {
+			throw new MemorySecurityError(`tombstones.jsonl missing while anchor expects ${anchor.count} rows`, 'TOMBSTONE_ROLLBACK');
+		}
+		if (epochDoc && epochDoc.count > 0) {
+			throw new MemorySecurityError(`tombstones.jsonl missing while epoch expects ${epochDoc.count} rows`, 'EPOCH_MISMATCH');
+		}
+		return new Set();
+	}
 	if (key === null || key === undefined) throw new MemorySecurityError('tombstones.jsonl present but signing key is null', 'NULL_KEY');
 	const ids = new Set();
+	const rows = [];
+	let prev = ZERO16;
+	let hasChainFields = false;
 	for (const [i, line] of fs.readFileSync(tombPath, 'utf8').split('\n').entries()) {
 		const text = line.endsWith('\r') ? line.slice(0, -1) : line;
 		if (text === '') continue;
@@ -544,7 +598,40 @@ function readTombstonedIds(tombPath, key, stopAt) {
 		if (!isObject(row) || row.kind !== 'tombstone' || !Array.isArray(row.targetIds) || !verifyMemoryRow(row, key)) {
 			throw new MemorySecurityError(`tombstone HMAC verification failed at line ${i + 1}`, 'HMAC_TAMPER');
 		}
+		if (row.prev !== undefined || row.ep !== undefined || anchor !== null || epochDoc !== null) {
+			hasChainFields = true;
+			if (row.prev !== prev || row.ep !== rows.length + 1 || !validateTombstoneRow(row).ok) {
+				throw new MemorySecurityError(`tombstone line ${i + 1} breaks the chain`, 'CHAIN_BROKEN');
+			}
+			prev = String(row.hmac || '').slice(0, 16);
+		}
+		rows.push(row);
 		for (const id of row.targetIds) if (typeof id === 'string') ids.add(id);
+	}
+	const digest = rows.length ? rows[rows.length - 1].hmac : ZERO64;
+	if (anchor !== null) {
+		if (!Number.isSafeInteger(anchor.count) || anchor.count < 0 || typeof anchor.digest !== 'string') {
+			throw new MemorySecurityError('tombstone anchor is malformed', 'CORRUPT_TOMBSTONES');
+		}
+		if (rows.length < anchor.count) {
+			throw new MemorySecurityError(`tombstones shrank (${rows.length} rows, anchor ${anchor.count})`, 'TOMBSTONE_ROLLBACK');
+		}
+		const anchorDigest = anchor.count > 0 ? rows[anchor.count - 1].hmac : ZERO64;
+		if (anchorDigest !== anchor.digest) {
+			throw new MemorySecurityError('tombstones do not match their anchor', 'ANCHOR_MISMATCH');
+		}
+		if (rows.length !== anchor.count) {
+			throw new MemorySecurityError('tombstone rows exist past the anchor', 'ANCHOR_BEHIND');
+		}
+		if (!epochDoc || epochDoc.count !== rows.length || epochDoc.digest !== digest) {
+			throw new MemorySecurityError('tombstones.epoch.json does not match the rows', 'EPOCH_MISMATCH');
+		}
+	} else if (epochDoc !== null) {
+		if (epochDoc.count !== rows.length || epochDoc.digest !== digest) {
+			throw new MemorySecurityError('tombstones.epoch.json does not match the rows', 'EPOCH_MISMATCH');
+		}
+	} else if (hasChainFields && guardDir) {
+		throw new MemorySecurityError('the tombstone anchor is gone: run memory-tombstone.mjs --repair-anchors', 'UPGRADE_REPAIR_REQUIRED');
 	}
 	return ids;
 }
@@ -711,14 +798,14 @@ export function loadShelf({
 	// verifies L3 the same way instead of dying on NULL_KEY.
 	let l3Key = key;
 	const pTomb = path.join(memDir, 'tombstones.jsonl');
+	const keyDirs = [root];
+	if (path.basename(common) === '.git') keyDirs.push(path.dirname(common));
 	if ((l3Key === null || l3Key === undefined) && (fs.lstatSync(pL3, { throwIfNoEntry: false }) || fs.lstatSync(pTomb, { throwIfNoEntry: false }))) {
-		const keyDirs = [root];
-		if (path.basename(common) === '.git') keyDirs.push(path.dirname(common));
 		l3Key = readRedRunKey(keyDirs);
 	}
 	const l3Res = loadL3Curated(pL3, l3Key, common);
 	// A tombstone retires L3 cards only: an id that is an L1 or L2 card is never dropped by one.
-	const tombstoned = readTombstonedIds(pTomb, l3Key, common);
+	const tombstoned = readTombstonedIds(pTomb, l3Key, common, keyDirs);
 	const retired = [];
 	for (const r of l3Res.cards) {
 		if (tombstoned.has(r.id)) retired.push(r.id);
@@ -1147,13 +1234,13 @@ export function loadShardedShelf({
 
 	let l3Key = key;
 	const pTomb = path.join(memDir, 'tombstones.jsonl');
+	const keyDirs = [root];
+	if (path.basename(common) === '.git') keyDirs.push(path.dirname(common));
 	if ((l3Key === null || l3Key === undefined) && (fs.lstatSync(pL3, { throwIfNoEntry: false }) || fs.lstatSync(pTomb, { throwIfNoEntry: false }))) {
-		const keyDirs = [root];
-		if (path.basename(common) === '.git') keyDirs.push(path.dirname(common));
 		l3Key = readRedRunKey(keyDirs);
 	}
 	const l3Res = loadL3Curated(pL3, l3Key, common);
-	const tombstoned = readTombstonedIds(pTomb, l3Key, common);
+	const tombstoned = readTombstonedIds(pTomb, l3Key, common, keyDirs);
 	const retired = [];
 	for (const r of l3Res.cards) {
 		if (tombstoned.has(r.id)) retired.push(r.id);

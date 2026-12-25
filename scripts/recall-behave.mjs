@@ -343,10 +343,12 @@ export function behavePreflightOnly({ name = 'preflight', kit = KIT, noKit = fal
 	let hookFault = false;
 	const clean = (v) => String(v ?? '').replace(/[^\x20-\x7e]/g, '?').slice(0, 200);
 	const add = (n, ok, detail = '') => checks.push({ name: n, ok: Boolean(ok), detail: clean(detail) });
+	const samePath = (a, b) => (process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b));
+	const isRelBase = !noKit && !samePath(kit, KIT);
 	const head = String(spawnSync('git', ['rev-parse', 'HEAD'], { cwd: noKit ? KIT : kit, encoding: 'utf8' }).stdout || '').trim();
 	add('head', isHeadSha(head), isHeadSha(head) ? head.slice(0, 12) : 'the kit HEAD is not a commit sha');
 	if (isHeadSha(head)) {
-		const q = preflightQuotaCheck({ commonDir: common, plannedCalls: scenarioCount, headSha: head, seatHash: seat?.seatHash ?? null, arm: noKit ? 'control' : 'cand', fullSweep: false, env, nowMs, kitDir: KIT });
+		const q = preflightQuotaCheck({ commonDir: common, plannedCalls: scenarioCount, headSha: head, seatHash: seat?.seatHash ?? null, arm: noKit ? 'control' : (isRelBase ? 'base' : 'cand'), fullSweep: false, env, nowMs, kitDir: KIT });
 		if (q.hookFault) hookFault = true;
 		add('quota', q.ok, q.ok ? q.detail : `${q.code}: ${q.detail}`);
 	}
@@ -1435,6 +1437,36 @@ async function main(argv) {
 	const rollbackPath = common ? path.join(common, ROLLBACK_LATCH_FILE) : undefined;
 	const breakerRollbackPath = common ? path.join(common, BREAKER_ROLLBACK_FILE) : undefined;
 	const licenceRollbackPath = common ? path.join(common, RECALL_LICENCE_ROLLBACK_FILE) : undefined;
+	if (preflightOnly) {
+		const checks = [];
+		let hf = false;
+		const clean = (v) => String(v ?? '').replace(/[^\x20-\x7e]/g, '?').slice(0, 200);
+		const add = (n, ok, detail = '') => { checks.push({ name: n, ok: Boolean(ok), detail: clean(detail) }); return Boolean(ok); };
+		const emit = (headVal = '', seatVal = null) => {
+			const ok = checks.every((c) => c.ok);
+			const out = { preflightSchema: PREFLIGHT_SCHEMA, ok, exitCode: ok ? 0 : (hf ? 2 : 1), hookFault: hf, label: clean(name), head: headVal, provider: seatVal?.provider ?? '', model: seatVal?.model ?? '', readOnly: true, checks };
+			console.log(JSON.stringify(out));
+			process.exit(out.exitCode);
+		};
+		const sRes = resolveGateSeat({ env: process.env, rollbackPath, commonDir: null });
+		if (!sRes.ok) { hf = Boolean(sRes.hookFault); add('seat', false, sRes.error); emit(); }
+		const sObj = sRes.seat;
+		add('seat', true, `${sObj.provider} ${sObj.model}`);
+		try { assertBehaveModelAllowed(sObj.model, { commonDir: null, logStderr: false }); add('model-policy', true, sObj.model); } catch (e) { add('model-policy', false, e.message); emit('', sObj); }
+		const planned = suiteVersion().scenarios.length;
+		const spend = evaluateProviderSpendCap({ provider: sObj.provider, dailySpentUsd: readTodayProviderSpendUsd(sObj.provider), plannedRunUsd: estimatePlannedRunUsd(sObj.provider, planned), kitDir: KIT, commonDir: null, strictConfig: true });
+		if (!add('spend-cap', spend.ok, spend.ok ? '' : `${spend.code}: ${spend.detail}`)) { hf = true; emit('', sObj); }
+		if (licenceRollbackPath) {
+			const lic = inspectRecallLicenceLatch(licenceRollbackPath);
+			if (lic.hookFault) hf = true;
+			add('licence-latch', !lic.hookFault && !(lic.forceSerial && sObj.provider !== 'anthropic'), lic.error || (lic.forceSerial ? 'tripped: only anthropic C=1 runs' : ''));
+		}
+		const kit = path.resolve(kitDir || KIT);
+		const inner = behavePreflightOnly({ name, kit, noKit, seat: sObj, common, scenarioCount: planned, env: process.env });
+		if (inner.hookFault) hf = true;
+		for (const c of inner.checks) checks.push(c);
+		emit(inner.head, sObj);
+	}
 	const seat = resolveGateSeat({ env: process.env, rollbackPath, commonDir: common });
 	if (!seat.ok && seat.hookFault) hookFaultExit(seat.error);
 	if (!seat.ok) throw new Error(seat.error);

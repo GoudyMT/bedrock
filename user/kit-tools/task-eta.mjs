@@ -24,7 +24,7 @@ export const C_MAX = 16;
 export const ETA_NOTICE_MAX_BYTES = 400;
 const SEAT8_RE = /^[0-9a-f]{8}$/;
 // Tier-0: recall* holds no Opus, Carbon or Claude 5.6 seat, so an ETA is never given for one.
-const BANNED_SEAT_RE = /opus|carbon|gemini-pro-orchestrator|claude-[a-z]+-5-6/i;
+const BANNED_SEAT_RE = /opus|carbon|gemini-pro-orchestrator(?![-_](?:neon|argon))|(?:claude[-_]?)?(?:haiku|sonnet|opus|fable)[-_]?5[._-]6(?:$|[^0-9])/i;
 
 /**
  * Amdahl scaling factor of a run at c slots: the serial share plus the parallel share divided by c.
@@ -88,7 +88,9 @@ export function estimateEta({ history = [], expectedSeat, c = 4, rem = 1, kind =
 	const base = quantile(scaled, 0.5);
 	const worst = quantile(scaled, 0.95) * mult;
 	const round1 = (v) => Math.round(v * 10) / 10;
-	return { schema: ETA_SCHEMA, status: 'CALIBRATED', seat8: expectedSeat, c, rem, n: mine.length, baseMin: round1(base * rem), lowMin: round1(base * rem), highMin: round1(worst * rem), reason: '' };
+	const lowMin = Math.max(0.1, round1(base * rem));
+	const highMin = Math.max(lowMin, round1(worst * rem));
+	return { schema: ETA_SCHEMA, status: 'CALIBRATED', seat8: expectedSeat, c, rem, n: mine.length, baseMin: lowMin, lowMin, highMin, reason: '' };
 }
 
 /**
@@ -111,6 +113,8 @@ export function verifyUniversalEtaNotice(notice, { expectedSeat, c, rem, model =
 	if (notice.seat8 === '*' || notice.seat8 === undefined || notice.seat8 === null || notice.seat8 === '') return no('UNMEASURED', 'a wildcard notice is never calibrated');
 	if (notice.seat8 !== expectedSeat) return no('UNMEASURED', `the notice is for seat ${String(notice.seat8).slice(0, 8)}, the run is on ${expectedSeat}`);
 	if (notice.status !== 'CALIBRATED') return no('UNMEASURED', 'the notice itself is not calibrated');
+	if (!Number.isInteger(c) || c < C_MIN || c > C_MAX) return no('REFUSED', `live c=${c} must be an integer from ${C_MIN} to ${C_MAX}`);
+	if (!Number.isFinite(rem) || rem <= 0 || rem > 1) return no('REFUSED', `live rem=${rem} must be above 0 and at most 1`);
 	if (notice.c !== c) return no('REFUSED', `the notice is for C=${notice.c}, the run is at C=${c}`);
 	if (notice.rem !== rem) return no('REFUSED', `the notice is for rem=${notice.rem}, the run has rem=${rem}`);
 	if (!Number.isFinite(notice.lowMin) || !Number.isFinite(notice.highMin) || notice.lowMin <= 0 || notice.highMin < notice.lowMin) return no('REFUSED', 'the notice has no measured range');

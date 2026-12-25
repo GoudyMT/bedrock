@@ -510,19 +510,26 @@ function verifyKitAndUserEntries(doc, claudeHome, opts = {}) {
   const adapterPosix = posixOf(path.join(claudeHome, 'kit-tools', 'agy-adapter.cjs'));
   const guardPosix = posixOf(path.join(claudeHome, 'kit-hooks', 'judgment-guard.cjs'));
   const denyPosix = posixOf(path.join(claudeHome, 'kit-agy', 'deny.json'));
-  const hasFallback = (cmd) => cmd.includes('||') && cmd.includes(denyPosix);
-  const isKitAdapter = (e) => e.matcher === '*' && e.command.includes(adapterPosix);
-  const isKitGuard = (e) => e.matcher === '*' && e.command.includes(guardPosix);
+  const denyMsg = 'Held: hook launch failure. Run node scripts/kit-agy-install.mjs from the project.';
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const nodePrefix = '^(?:node|node\\.exe|"[^"&|^<>%\\r\\n\\0$;`\\\\\'\\t!()]+") ';
+  const fallbackRe = ` \\|\\| sort "${esc(denyPosix)}"(?: \\|\\| echo '${esc(JSON.stringify({ decision: 'deny', reason: denyMsg }))}')?`;
+  const adapterPlainRe = new RegExp(`${nodePrefix}"${esc(adapterPosix)}"$`);
+  const adapterPreRe = new RegExp(`${nodePrefix}"${esc(adapterPosix)}"${fallbackRe}$`);
+  const guardPreRe = new RegExp(`${nodePrefix}"${esc(guardPosix)}"${fallbackRe}$`);
+  const isKitAdapterPre = (e) => e.matcher === '*' && typeof e.command === 'string' && adapterPreRe.test(e.command);
+  const isKitAdapterPlain = (e) => e.matcher === '*' && typeof e.command === 'string' && adapterPlainRe.test(e.command);
+  const isKitGuardPre = (e) => e.matcher === '*' && typeof e.command === 'string' && guardPreRe.test(e.command);
   const pre = Array.isArray(doc.hooks.PreToolUse) ? doc.hooks.PreToolUse : [];
-  const hasAdapterPre = pre.some((e) => isKitAdapter(e) && hasFallback(e.command));
-  const hasGuardPre = pre.some((e) => isKitGuard(e) && hasFallback(e.command));
+  const hasAdapterPre = pre.some((e) => isKitAdapterPre(e));
+  const hasGuardPre = pre.some((e) => isKitGuardPre(e));
   if (!hasAdapterPre || !hasGuardPre) {
     return { ok: false, error: 'missing required kit PreToolUse entries or fallback' };
   }
   const allowlist = loadUserHookAllowlist(claudeHome, opts);
   for (const [evName, entries] of Object.entries(doc.hooks)) {
     for (const e of entries) {
-      if (isKitAdapter(e) || (evName === 'PreToolUse' && isKitGuard(e))) {
+      if (evName === 'PreToolUse' ? (isKitAdapterPre(e) || isKitGuardPre(e)) : isKitAdapterPlain(e)) {
         if (e.matcher !== '*') return { ok: false, error: `kit entry in ${evName} missing matcher "*"` };
         continue;
       }
@@ -579,7 +586,7 @@ function shaFault(input, opts) {
         const globalShaOk = fs.existsSync(globalShaFile) && !hasLink(globalShaFile) && plainSingleFile(globalShaFile)
           && fs.readFileSync(globalShaFile, 'utf8').trim() === sha256File(globalHooks);
         const kitOk = verifyKitAndUserEntries(gv.doc, opts.claudeHome, opts).ok;
-        if (globalShaOk || kitOk) return null;
+        if (globalShaOk && kitOk) return null;
       }
     }
     return 'Held: hooks sha mismatch. Run node scripts/kit-agy-install.mjs from the project.';

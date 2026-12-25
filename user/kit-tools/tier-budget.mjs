@@ -123,7 +123,7 @@ export function isValidHoldCode(code) {
 	return typeof code === 'string' && HOLD_CODES.includes(code);
 }
 
-/** Validates sweep count against the locked cap (<= 2). */
+/** Validates total sweep count for a build (including current) against the locked cap (<= 2). */
 export function checkSweepCount(sweepCount) {
 	if (typeof sweepCount !== 'number' || !Number.isInteger(sweepCount) || sweepCount < 0) {
 		return { ok: false, code: 'INVALID_SWEEP', sweepCount, max: SWEEP_MAX, reason: 'sweepCount must be a non-negative integer' };
@@ -242,24 +242,24 @@ export function checkTierBudget({
 		modelTier: entry.tier,
 		effectiveTier: entry.effectiveTier,
 	};
-	if (entry.effectiveTier <= target) {
+	if (entry.tier <= target) {
 		return { ok: true, code: 'OK', reason: '', ...detail };
 	}
-	if (entry.effectiveTier === target + 1) {
+	if (entry.tier === target + 1) {
 		if (fallback === true && sameTierTried === true) {
-			return { ok: true, code: 'FALLBACK_PLUS_ONE', reason: `approved +1 fallback from T${target} to T${entry.effectiveTier} after sameTierTried`, ...detail, fallbackUsed: true };
+			return { ok: true, code: 'FALLBACK_PLUS_ONE', reason: `approved +1 fallback from T${target} to T${entry.tier} after sameTierTried`, ...detail, fallbackUsed: true };
 		}
 		return {
 			ok: false,
 			code: 'TIER_CEILING',
-			reason: `${entry.id} (effective T${entry.effectiveTier}) exceeds T${target}; +1 fallback requires fallback=true and sameTierTried=true`,
+			reason: `${entry.id} (T${entry.tier}) exceeds T${target}; +1 fallback requires fallback=true and sameTierTried=true`,
 			...detail,
 		};
 	}
 	return {
 		ok: false,
 		code: 'TIER_CEILING',
-		reason: `${entry.id} (effective T${entry.effectiveTier}) exceeds T${target} by more than +1`,
+		reason: `${entry.id} (T${entry.tier}) exceeds T${target} by more than +1`,
 		...detail,
 	};
 }

@@ -53,6 +53,7 @@ const MODEL_FAMILIES = Object.freeze({
 	'grok-4.6': 'xai',
 	'grok-4.7': 'xai',
 });
+const BANNED_RECALL_MODEL_RE = /(?:opus|carbon|gemini-pro-orchestrator(?![-_](?:neon|argon))|(?:claude[-_]?)?(?:haiku|sonnet|opus|fable)[-_]?5[._-]6(?:$|[^0-9]))/i;
 const SHA_RE = /^[0-9a-f]{40,64}$/i;
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const ASCII_BYTES = (b) => b === 9 || b === 10 || b === 13 || (b >= 32 && b <= 126);
@@ -108,6 +109,11 @@ export function validateGateAnchorsDoc(doc) {
 		}
 		if (!VALID_PROVIDERS.includes(a.provider)) errors.push(`anchor ${id}: unknown provider`);
 		if (!SEAT_EFFORTS.includes(a.reasoningOption)) errors.push(`anchor ${id}: invalid reasoningOption`);
+		if (typeof a.model !== 'string' || !a.model.trim() || !Object.hasOwn(MODEL_FAMILIES, a.model)) {
+			errors.push(`anchor ${id}: unknown or empty model`);
+		} else if (BANNED_RECALL_MODEL_RE.test(a.model)) {
+			errors.push(`anchor ${id}: banned recall model ${a.model}`);
+		}
 		const knownFamily = Object.hasOwn(MODEL_FAMILIES, a.model) ? MODEL_FAMILIES[a.model] : null;
 		if (knownFamily && knownFamily !== a.provider) errors.push(`anchor ${id}: provider ${a.provider} does not match model family ${knownFamily}`);
 		if (Object.hasOwn(SENIOR_EFFORTS, a.model) && !SENIOR_EFFORTS[a.model].includes(a.reasoningOption)) {
@@ -149,6 +155,13 @@ export function validateGateAnchorsDoc(doc) {
 		}
 		if (!VALID_PROVIDERS.includes(s.provider)) errors.push(`seatLicence ${id}: unknown provider`);
 		if (!SEAT_EFFORTS.includes(s.reasoningOption)) errors.push(`seatLicence ${id}: invalid reasoningOption`);
+		if (typeof s.model !== 'string' || !s.model.trim() || !Object.hasOwn(MODEL_FAMILIES, s.model)) {
+			errors.push(`seatLicence ${id}: unknown or empty model`);
+		} else if (BANNED_RECALL_MODEL_RE.test(s.model)) {
+			errors.push(`seatLicence ${id}: banned recall model ${s.model}`);
+		} else if (MODEL_FAMILIES[s.model] !== s.provider) {
+			errors.push(`seatLicence ${id}: provider ${s.provider} does not match model family ${MODEL_FAMILIES[s.model]}`);
+		}
 		const wantHash = seatHashOf({
 			provider: String(s.provider ?? ''),
 			modelFamily: String(s.provider ?? ''),
@@ -333,7 +346,10 @@ export function checkLiveBase({
 		hints.push(`remediation: set ${VERSION_REL} to strict x.y.z (no leading v)`);
 	}
 
-	if (expectedVersion !== null && versionRaw && parseSemver(versionRaw) && expectedVersion !== versionRaw) {
+	if (expectedVersion !== null && !parseSemver(expectedVersion)) {
+		faults.push(`declared liveBaseVersion ${JSON.stringify(expectedVersion.slice(0, 32))} is not valid semver`);
+		hints.push(`remediation: set liveBaseVersion to strict x.y.z (e.g. ${versionRaw || LIVE_BASE_MIN_VERSION})`);
+	} else if (expectedVersion !== null && versionRaw && parseSemver(versionRaw) && expectedVersion !== versionRaw) {
 		faults.push(`declared liveBaseVersion ${expectedVersion} does not match ${baseSha.slice(0, 8)}:${VERSION_REL} (${versionRaw})`);
 		hints.push(`remediation: update liveBaseVersion to ${versionRaw} or rebase onto tag v${expectedVersion}`);
 	}
@@ -348,7 +364,7 @@ export function checkLiveBase({
 	let anchorSha256 = null;
 	let floors = null;
 	if (!hasGateAnchors) {
-		if (hasKitMjs || explicit) {
+		if (hasKitMjs) {
 			faults.push(`base commit ${baseSha.slice(0, 8)} holds no ${GATE_ANCHORS_REL}`);
 			hints.push(`remediation: ensure ${GATE_ANCHORS_REL} is committed on the base branch`);
 		}

@@ -245,14 +245,14 @@ function stripCommentsAndFences(text) {
 export function extractLiveBaseVersion(text) {
 	const clean = stripCommentsAndFences(text);
 	const patterns = [
-		/\bliveBaseVersion\s*:\s*v?([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)\b/,
-		/\bLive Base\s*:\s*v?([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)\b/,
+		/\bliveBaseVersion\s*:\s*v?([^\s,;)\]]+)/,
+		/\bLive Base\s*:\s*v?([^\s,;)\]]+)/,
 	];
 	for (const line of clean.split(/\n/)) {
 		const stripped = line.replace(/[*`]/g, '');
 		for (const re of patterns) {
 			const m = re.exec(stripped);
-			if (m) return m[1];
+			if (m) return m[1].replace(/[.)]+$/, '');
 		}
 	}
 	return null;
@@ -271,7 +271,7 @@ export function extractLiveBaseVersion(text) {
  */
 export function shouldCheckLiveBase({ explicitFlag = false, hasKitMjs = false, hasGateAnchors = false, versionText = '' } = {}) {
 	if (explicitFlag === true) return true;
-	if (hasKitMjs !== true || hasGateAnchors !== true) return false;
+	if (hasKitMjs !== true) return false;
 	const trimmed = String(versionText ?? '').trim();
 	if (!parseSemver(trimmed)) return true;
 	return isVersionAtLeast(trimmed, LIVE_BASE_MIN_VERSION);

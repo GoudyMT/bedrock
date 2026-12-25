@@ -4011,10 +4011,18 @@ export function preflightOnly({ label = 'preflight', kitDir = null, noKit = fals
     return { preflightSchema: PREFLIGHT_SCHEMA, ok, exitCode: ok ? 0 : 1, hookFault, label: clean(label), head, provider: seat ? seat.provider : '', model: seat ? seat.model : '', readOnly: true, checks };
   };
   const kit = path.resolve(kitDir || kitRoot);
+  const samePath = (a, b) => (process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b));
+  const isRelBase = !noKit && !samePath(kit, kitRoot);
   const common = gitCommonDir(kitRoot);
   const exec = typeof run === 'function' ? run : ((cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 15000, windowsHide: true, ...opts }));
   const rollbackPath = common ? path.join(common, ROLLBACK_LATCH_FILE) : undefined;
-  const seatRes = resolveGateSeat({ env, rollbackPath, commonDir: null });
+  const licenceRollbackPath = common ? path.join(common, RECALL_LICENCE_ROLLBACK_FILE) : undefined;
+  const shadowMode = readRecallShadowMode(kitRoot);
+  const autoDef = env && env.KIT_RECALL_AUTO_DEFAULT === '1'
+    ? resolveAutoDefaultSeat({ cwd: kitRoot, env, rollbackPath, licenceRollbackPath, soakPassed: shadowMode === 'enforce' })
+    : null;
+  if (autoDef && autoDef.hookFault) { hookFault = true; add('seat', false, autoDef.error); return done(); }
+  const seatRes = autoDef && autoDef.ok ? { ok: true, seat: autoDef.seat } : resolveGateSeat({ env, rollbackPath, commonDir: null });
   if (!seatRes.ok) { hookFault = Boolean(seatRes.hookFault); add('seat', false, seatRes.error); return done(); }
   const seat = seatRes.seat;
   add('seat', true, `${seat.provider} ${seat.model}`);
@@ -4025,11 +4033,11 @@ export function preflightOnly({ label = 'preflight', kitDir = null, noKit = fals
   const spend = evaluateProviderSpendCap({ provider: seat.provider, dailySpentUsd: readTodayProviderSpendUsd(seat.provider), plannedRunUsd: estimatePlannedRunUsd(seat.provider, planned), kitDir: kitRoot, commonDir: null, strictConfig: true });
   if (!add('spend-cap', spend.ok, spend.ok ? '' : `${spend.code}: ${spend.detail}`)) { hookFault = true; return done('', seat); }
   if (common) {
-    const lic = inspectRecallLicenceLatch(path.join(common, RECALL_LICENCE_ROLLBACK_FILE));
+    const lic = inspectRecallLicenceLatch(licenceRollbackPath);
     if (lic.hookFault) hookFault = true;
     add('licence-latch', !lic.hookFault && !(lic.forceSerial && seat.provider !== 'anthropic'), lic.error || (lic.forceSerial ? 'tripped: only anthropic C=1 runs' : ''));
   }
-  const caps = capFaults(kit);
+  const caps = noKit ? [] : capFaults(kit);
   add('rule-caps', caps.length === 0, caps.join('; '));
   const head = String((exec('git', ['rev-parse', 'HEAD'], { cwd: noKit ? kitRoot : kit }).stdout) || '').trim();
   if (!add('head', isHeadSha(head), isHeadSha(head) ? head.slice(0, 12) : 'the kit HEAD is not a commit sha')) return done('', seat);
@@ -4037,7 +4045,7 @@ export function preflightOnly({ label = 'preflight', kitDir = null, noKit = fals
   let ciTree = null;
   try { treeHash = gradedTreeHash(head, { cwd: noKit ? kitRoot : kit }); add('graded-tree', true, treeHash.slice(0, 12)); } catch (e) { add('graded-tree', noKit, e.message); }
   try { ciTree = ciTreeHash(head, { cwd: noKit ? kitRoot : kit }); add('ci-tree', true, ciTree.slice(0, 12)); } catch (e) { add('ci-tree', noKit, e.message); }
-  if (!noKit && path.resolve(kit) !== path.resolve(kitRoot)) {
+  if (isRelBase) {
     const origin = checkRelCloneOrigin(kit, { run });
     add('rel-clone-origin', origin.ok, origin.ok ? origin.url : origin.error);
   }
@@ -4046,7 +4054,7 @@ export function preflightOnly({ label = 'preflight', kitDir = null, noKit = fals
     if (ci.hookFault) hookFault = true;
     add('head-ci-green', ci.ok, ci.ok ? (ci.reusedGreenTree ? 'green (cached tree)' : 'green') : ci.error);
   }
-  const quota = preflightQuotaCheck({ commonDir: common, plannedCalls: planned, headSha: head, gradedTreeHash: treeHash, seatHash: seat.seatHash, arm: noKit ? 'control' : 'cand', fullSweep: !noKit, env, nowMs, kitDir: kitRoot });
+  const quota = preflightQuotaCheck({ commonDir: common, plannedCalls: planned, headSha: head, gradedTreeHash: treeHash, seatHash: seat.seatHash, arm: noKit ? 'control' : (isRelBase ? 'base' : 'cand'), fullSweep: !noKit && !isRelBase, env, nowMs, kitDir: kitRoot });
   if (quota.hookFault) hookFault = true;
   add('quota', quota.ok, quota.ok ? quota.detail : `${quota.code}: ${quota.detail}`);
   return done(head, seat);

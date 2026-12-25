@@ -397,6 +397,7 @@ export function evaluateShadowWindow(rows, opts = {}) {
 		if (!isPlainObject(row)) {
 			runs += 1;
 			consecutiveClean = 0;
+			cleanShas.clear();
 			continue;
 		}
 		runs += 1;
@@ -411,6 +412,7 @@ export function evaluateShadowWindow(rows, opts = {}) {
 			if (typeof row.sha === 'string' && SHA40_RE.test(row.sha)) cleanShas.add(row.sha);
 		} else {
 			consecutiveClean = 0;
+			cleanShas.clear();
 		}
 	}
 

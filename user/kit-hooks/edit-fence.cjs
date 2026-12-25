@@ -207,7 +207,7 @@ const leadPlanFile = (rel) => {
 function leadFenceMode(root) {
 	if (process.env.KIT_LEAD_EDIT_FENCE === 'enforce') return 'enforce';
 	try {
-		const r = safeSpawn.gitRead(root, ['show', 'origin/main:kit.config.json'], { encoding: 'utf8' });
+		const r = safeSpawn.gitRead(root, ['--no-replace-objects', 'show', 'origin/main:kit.config.json'], { encoding: 'utf8' });
 		if (r.status !== 0) return 'shadow';
 		const doc = JSON.parse(r.stdout);
 		return doc && doc.leadEditFence === 'enforce' ? 'enforce' : 'shadow';

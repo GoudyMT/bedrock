@@ -880,14 +880,32 @@ async function main(argv) {
     return EXIT_OK;
   }
   if (args.preflightOnly) {
-    // #215 Track B: the release's own recall.mjs is old and has no --preflight-only, so the base arm is checked by THIS kit's
-    // recall.mjs with --kit <release>. Nothing is refreshed, sampled, spawned for a model or written.
+    // #215 Track B: the release's own recall.mjs is old and has no --preflight-only, so both candidate and base arms are checked
+    // by THIS kit's recall.mjs (base with --kit <release>). Nothing is refreshed, sampled, spawned for a model or written.
     const candScript = recallScript(KIT);
     if (!fs.existsSync(candScript)) { console.error(`arms: no recall script at ${shown(candScript)}`); return EXIT_USAGE; }
-    const runs = [['--kit', args.release], ...(args.noKit ? [['--no-kit']] : [])];
+    let preProvider = args.provider;
+    if (args.autoDefault && !argv.includes('--provider')) {
+      const cr = spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd: KIT, encoding: 'utf8' });
+      const common = cr.status === 0 && (cr.stdout || '').trim() ? path.resolve(KIT, cr.stdout.trim()) : null;
+      const auto = resolveAutoDefaultSeat({
+        baseRef: 'HEAD',
+        cwd: KIT,
+        env: process.env,
+        soakPassed: false,
+        rollbackPath: common ? path.join(common, ROLLBACK_LATCH_FILE) : null,
+        licenceRollbackPath: common ? path.join(common, RECALL_LICENCE_ROLLBACK_FILE) : null,
+      });
+      if (auto.hookFault) { console.error(`arms: ${auto.error}`); return 2; }
+      if (auto.ok) preProvider = auto.seat.provider;
+    }
+    const probeFault = probeLoginFault(args.probe, preProvider);
+    if (probeFault) { console.error(`arms: ${probeFault}`); return EXIT_PREFLIGHT; }
+    const childEnv = { ...process.env, ...(preProvider ? { KIT_GATE_PROVIDER: preProvider } : {}) };
+    const runs = [[], ['--kit', args.release], ...(args.noKit ? [['--no-kit']] : [])];
     let worst = EXIT_OK;
     for (const tail of runs) {
-      const r = spawnSync(process.execPath, [candScript, args.label, '--preflight-only', ...tail], { encoding: 'utf8', timeout: 60000, windowsHide: true });
+      const r = spawnSync(process.execPath, [candScript, args.label, '--preflight-only', ...tail], { encoding: 'utf8', timeout: 60000, windowsHide: true, env: childEnv });
       if (r.stdout) process.stdout.write(r.stdout);
       if (r.stderr) process.stderr.write(r.stderr);
       const code = Number.isInteger(r.status) ? r.status : 1;

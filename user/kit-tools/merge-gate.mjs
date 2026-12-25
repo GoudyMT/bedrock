@@ -500,14 +500,36 @@ export function redMainFaults({ gh, repoName, base }) {
 }
 
 /**
- * K198 and Step 6 on a kit-source release PR (#202-E2E R3): a diff that bumps VERSION also carries the K198 recall receipt and a
- * closeout record. Only the owner's GitHub label `owner-approved` lifts it; no local record, and no HMAC (CI is keyless).
+ * Checks via GitHub issue events whether the `owner-approved` label on a PR was applied by the repository owner.
+ * Fails closed (false) if events cannot be read or the latest `owner-approved` label event was by another actor.
  */
-export function releaseReceiptFaults({ files, kitSource, labels = [] }) {
+export function verifyOwnerApprovedActor({ gh, repoName, pr }) {
+	const owner = String(repoName || '').split('/')[0];
+	if (!owner || !gh) return false;
+	const r = gh('api', `repos/${repoName}/issues/${pr}/events?per_page=100`);
+	const events = r.status === 0 ? json(r) : null;
+	if (!Array.isArray(events)) return false;
+	let lastActor = null;
+	for (const ev of events) {
+		if (ev && ev.event === 'labeled' && ev.label && ev.label.name === 'owner-approved') {
+			lastActor = ev.actor && typeof ev.actor.login === 'string' ? ev.actor.login : null;
+		} else if (ev && ev.event === 'unlabeled' && ev.label && ev.label.name === 'owner-approved') {
+			lastActor = null;
+		}
+	}
+	return lastActor !== null && lastActor.toLowerCase() === owner.toLowerCase();
+}
+
+/**
+ * K198 and Step 6 on a kit-source release PR (#202-E2E R3): a diff that bumps VERSION also carries the K198 recall receipt and a
+ * closeout record. Only the owner's GitHub label `owner-approved` (actor-verified in judge()) lifts it; no local record, and no HMAC.
+ */
+export function releaseReceiptFaults({ files, kitSource, labels = [], ownerApprovedVerified = null }) {
 	if (!kitSource || !Array.isArray(files)) return [];
 	const list = files.map(normDiffPath);
 	if (!list.includes('VERSION')) return [];
-	if ((labels || []).some((l) => l && l.name === 'owner-approved')) return [];
+	const hasLabel = (labels || []).some((l) => l && l.name === 'owner-approved');
+	if (ownerApprovedVerified === true || (ownerApprovedVerified === null && hasLabel)) return [];
 	const lacking = [];
 	if (!list.includes('docs/evals/results/recall-scores.md')) lacking.push('the K198 recall receipt (docs/evals/results/recall-scores.md)');
 	if (!list.some((f) => /^docs\/builds\/[^/]+\.closeout\.json$/.test(f))) lacking.push('the Step 6 closeout record (docs/builds/<version>.closeout.json)');
@@ -646,7 +668,9 @@ function judge({ pr, cwd, config = configDir(), run = realRun }) {
 			const hit = files.filter((f) => guarded.some((re) => re.test(f)));
 			if (hit.length) faults.push(`the diff touches gate or rule paths the owner merges by hand: ${hit.join(', ')}`);
 			// #217 Track B: UI, gate, manifest, rule, Step 6, empty and unknown diffs are a hard NO GO (not an ask), and so is a red base.
-			faults.push(...trackBFaults(files, { kitSource }), ...releaseReceiptFaults({ files, kitSource, labels: p.labels }));
+			const hasOwnerLabel = (p.labels || []).some((l) => l && l.name === 'owner-approved');
+			const ownerApprovedVerified = hasOwnerLabel ? verifyOwnerApprovedActor({ gh, repoName: repo.full_name, pr }) : false;
+			faults.push(...trackBFaults(files, { kitSource }), ...releaseReceiptFaults({ files, kitSource, labels: p.labels, ownerApprovedVerified }));
 		}
 		faults.push(...redMainFaults({ gh, repoName: repo.full_name, base: p.baseRefName }));
 	}
@@ -1570,10 +1594,10 @@ export function autofix({ pr, cwd, config = configDir(), run = realRun, now = ()
 	});
 	if (!pre2.ok) return no(...pre2.faults);
 	// #202-E2E R3 (NG #446): a push that runs with no hooks carries its provenance first, as a git note on the pushed commit under
-	// refs/notes/kit-lane (no commit trailer, no HMAC: CI is keyless). A push whose note cannot be written does not go out.
+	// refs/notes/kit-lane (no commit trailer, no HMAC: CI is keyless). A push whose note cannot be written or pushed does not go out.
 	const note = git('notes', '--ref=kit-lane', 'add', '-f', '-m', `autofix pr=${pr} from=${p.headRefOid} to=${local} at=${now()}`, local);
 	if (note.status !== 0) return no(`the provenance note could not be written, so the push is held: ${(note.stderr || note.stdout || '').trim().slice(0, 160)}`);
-	const out = git('push', 'origin', `${local}:refs/heads/${p.headRefName}`);
+	const out = git('push', 'origin', `${local}:refs/heads/${p.headRefName}`, '+refs/notes/kit-lane:refs/notes/kit-lane');
 	if (out.status !== 0) return no(`the push failed: ${(out.stderr || out.stdout).trim().slice(0, 200)}`);
 	fs.appendFileSync(gateLog(cwd, run), `${now()} AUTOFIX ${pr} ${local}\n`);
 	return { pushed: true, sha: local, faults: [] };

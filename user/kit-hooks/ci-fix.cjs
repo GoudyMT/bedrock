@@ -280,7 +280,7 @@ function headAncestor(repo, head) {
 function leadFenceEnforced(repo) {
 	if (process.env.KIT_LEAD_EDIT_FENCE === 'enforce') return true;
 	try {
-		const r = spawnSync('git', ['-C', repo.root, '-c', 'core.fsmonitor=false', 'show', 'origin/main:kit.config.json'], { cwd: path.dirname(process.execPath), timeout: 3000, windowsHide: true, encoding: 'utf8' });
+		const r = spawnSync('git', ['-C', repo.root, '-c', 'core.fsmonitor=false', '--no-replace-objects', 'show', 'origin/main:kit.config.json'], { cwd: path.dirname(process.execPath), timeout: 3000, windowsHide: true, encoding: 'utf8' });
 		if (r.status !== 0) return false;
 		const doc = JSON.parse(r.stdout);
 		return Boolean(doc && doc.leadEditFence === 'enforce');

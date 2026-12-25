@@ -1440,8 +1440,14 @@ function lifecycleFaults(args, text, base) {
 		priorRelease = prior.release;
 		priorRollover = prior.rollover;
 	}
-	// Intake #190 S2: live-base check gated ONLY on --check-live-base OR Bedrock (scripts/kit.mjs + docs/evals/gate-anchors.json + VERSION >= 2.5.1).
-	const live = checkLiveBase({ root, baseRef: base, planText: text, explicit: Boolean(args.checkLiveBase) });
+	// Intake #190 S2: live-base check gated ONLY on --check-live-base OR Bedrock (scripts/kit.mjs + VERSION >= 2.5.1).
+	const live = checkLiveBase({
+		root,
+		baseRef: base,
+		planText: text,
+		explicit: Boolean(args.checkLiveBase),
+		rollbackPath: common ? path.join(common, 'spof01-recall-neutral-rollback.json') : null,
+	});
 	if (!live.skipped) {
 		found.push(...live.faults);
 		notes.push(...live.notes, ...live.hints);

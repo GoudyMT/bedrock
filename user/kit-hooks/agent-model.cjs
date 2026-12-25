@@ -2384,8 +2384,9 @@ function stageIsolatedUnitLock(input) {
 }
 
 // EVT-0418 P1: vendor-neutral seatLicences[] policy (T1 GUARD_PATHS, T2 HAND_BACK, T3 live step-up) and
-// <git-common>/evt-0418-recall-rollback.json latch (wx tmp+rename, 0600, lstatSync fail-closed).
-const RECALL_LICENCE_LATCH = 'evt-0418-recall-rollback.json';
+// <git-common>/kit-evt-0418-recall-rollback.json (+ legacy evt-0418-recall-rollback.json) latch (wx tmp+rename, 0600, lstatSync fail-closed).
+const RECALL_LICENCE_LATCH = 'kit-evt-0418-recall-rollback.json';
+const RECALL_LICENCE_LATCH_LEGACY = 'evt-0418-recall-rollback.json';
 const RECALL_LICENCE_LATCH_MAX = 4096;
 const NG125_PARITY_WORDING = 0.9928;
 const NG125_PARITY_BEHAVE = 0.9877;
@@ -2411,9 +2412,7 @@ function isTier2OffloadExemptRole(role, extraText = '') {
 	return false;
 }
 
-function inspectRecallLicenceLatch(common) {
-	if (!common || typeof common !== 'string') return { tripped: false, exitCode: 0, hookFault: false };
-	const file = path.join(common, RECALL_LICENCE_LATCH);
+function inspectOneRecallLicenceLatch(file) {
 	let st;
 	try { st = fs.lstatSync(file); } catch (e) {
 		if (e && e.code === 'ENOENT') return { tripped: false, exitCode: 0, hookFault: false };
@@ -2436,6 +2435,16 @@ function inspectRecallLicenceLatch(common) {
 	} catch {
 		return { tripped: true, exitCode: 0, hookFault: false, reason: 'corrupt_json' };
 	}
+}
+
+function inspectRecallLicenceLatch(common) {
+	if (!common || typeof common !== 'string') return { tripped: false, exitCode: 0, hookFault: false };
+	const results = [RECALL_LICENCE_LATCH, RECALL_LICENCE_LATCH_LEGACY].map((name) => inspectOneRecallLicenceLatch(path.join(common, name)));
+	const fault = results.find((r) => r.hookFault);
+	if (fault) return fault;
+	const tripped = results.find((r) => r.tripped);
+	if (tripped) return tripped;
+	return { tripped: false, exitCode: 0, hookFault: false };
 }
 
 function tripRecallLicenceLatch(common, { reason = 'agent_model_trip', at = new Date().toISOString() } = {}) {
@@ -2715,7 +2724,7 @@ function emitC4PortabilityShadow(record = {}, opts = {}) {
 	try {
 		const override = opts.filePath || process.env.KIT_C4_SHADOW_PATH || '';
 		if (!override && isShadowTestIsolated()) return { ok: true, skipped: true, hookFault: false };
-		if (isUnresolvedShadowValue(record.role, 'unknown') && isUnresolvedShadowValue(record.model, 'default')) {
+		if (!record.wouldDeny && !record.hookFault && isUnresolvedShadowValue(record.role, 'unknown') && isUnresolvedShadowValue(record.model, 'default')) {
 			return { ok: true, skipped: true, hookFault: false, reason: 'unknown_default_fp' };
 		}
 		const file = override || path.join(os.homedir(), '.t3', 'scratch', C4_SHADOW_BASENAME);
@@ -2739,7 +2748,7 @@ function emitEffortPolicyShadow(record = {}, opts = {}) {
 		const override = opts.filePath || process.env.KIT_EFFORT_SHADOW_PATH || '';
 		if (!override && isShadowTestIsolated()) return { ok: true, skipped: true, hookFault: false };
 		// EVT-0732: the 6 Dec-19 rows were role 'unknown' with the default effort: no seat was judged, so no row is written.
-		if (isUnresolvedShadowValue(record.role, 'unknown') && isUnresolvedShadowValue(record.effort, 'medium')) {
+		if (!record.wouldDeny && !record.hookFault && isUnresolvedShadowValue(record.role, 'unknown') && isUnresolvedShadowValue(record.effort, 'medium')) {
 			return { ok: true, skipped: true, hookFault: false, reason: 'unknown_default_fp' };
 		}
 		const file = override || path.join(os.homedir(), '.t3', 'scratch', EFFORT_SHADOW_BASENAME);

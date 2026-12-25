@@ -341,9 +341,14 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          OWNER_APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'owner-approved') }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          OWNER: ${{ github.repository_owner }}
+          APPROVERS: ${{ vars.KIT_APPROVERS }}
+          HAS_OWNER_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'owner-approved') }}
         # #202 B1: keyless CI. The backstop is observe-only while the base kit.config.json has no laneEnforcement "enforce" (an absent key is
-        # shadow); once it does, a failure stops the job, and the only override is the owner's owner-approved label (no HMAC, no local record).
+        # shadow); once it does, a failure stops the job, and the only override is the owner-applied owner-approved label (actor-verified).
         run: |
           [[ "$SLICE" =~ ^[0-9]+$ ]] || { echo "the slice value is not an integer" >&2; exit 1; }
           [ "$SLICE" = "0" ] || exit 0
@@ -354,11 +359,19 @@ jobs:
           [ "$rc" -eq 0 ] && exit 0
           mode=shadow
           git show "$BASE_SHA:kit.config.json" 2> /dev/null | grep -Eq '"laneEnforcement"[[:space:]]*:[[:space:]]*"enforce"' && mode=enforce
-          if [ "$mode" = "enforce" ] && [ "$OWNER_APPROVED" != "true" ]; then
-            printf '%s\n' "WHY: the unit-check backstop failed (exit $rc) and laneEnforcement is enforce on the base." "FIX: fix the unit commits, or ask the owner for the owner-approved label." "SCOPE: every PR; CI is keyless, so the label is the only override." >&2
+          owner_approved=false
+          if [ "$HAS_OWNER_LABEL" = "true" ]; then
+            actor="$(gh api --paginate "repos/$REPO/issues/$PR/events?per_page=100" --jq '[.[] | select((.event == "labeled" or .event == "unlabeled") and .label.name == "owner-approved")] | last | if .event == "labeled" then (.actor.login // "") else "" end' 2> /dev/null || true)"
+            list=" $(printf '%s' "${APPROVERS:-}" | tr ',\r\n\t' '    ') "
+            if [ -n "$actor" ] && { [ "$actor" = "$OWNER" ] || [[ "$list" == *" $actor "* ]]; }; then
+              owner_approved=true
+            fi
+          fi
+          if [ "$mode" = "enforce" ] && [ "$owner_approved" != "true" ]; then
+            printf '%s\n' "WHY: the unit-check backstop failed (exit $rc) and laneEnforcement is enforce on the base." "FIX: fix the unit commits, or ask the owner for the owner-approved label." "SCOPE: every PR; CI is keyless, so the owner-applied label is the only override." >&2
             exit 1
           fi
-          echo "unit-check backstop exit $rc is observe-only (laneEnforcement $mode, owner-approved $OWNER_APPROVED), so this job still passes"
+          echo "unit-check backstop exit $rc is observe-only (laneEnforcement $mode, owner-approved $owner_approved), so this job still passes"
 
   # The one name the ruleset requires for the test check: it fails unless every slice passed, so the required check reports
   # whatever the slice count is. A slice that failed or was skipped fails it.

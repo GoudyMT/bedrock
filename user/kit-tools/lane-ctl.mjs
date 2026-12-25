@@ -170,7 +170,7 @@ function normEnforcement(v) {
 export function readLaneEnforcement(cwd, key = 'laneEnforcement') {
 	if (process.env.KIT_LANE_ENFORCEMENT === 'enforce') return 'enforce';
 	try {
-		const r = safeSpawn.gitRead(cwd || process.cwd(), ['show', 'origin/main:kit.config.json'], { encoding: 'utf8', timeout: 10000 });
+		const r = safeSpawn.gitRead(cwd || process.cwd(), ['--no-replace-objects', 'show', 'origin/main:kit.config.json'], { encoding: 'utf8', timeout: 10000 });
 		if (r.status !== 0) return 'shadow';
 		const doc = JSON.parse(String(r.stdout || ''));
 		return normEnforcement(doc && doc[key]);
@@ -821,10 +821,10 @@ export function closeLane(commonDir, { lane, files = null, env = process.env, en
 	return withLaneLock(commonDir, () => {
 		const state = readLaneState(commonDir);
 		const faults = [];
+		let ci = [];
+		try { ci = ciEnv(); } catch (e) { return { ok: false, exitCode: 2, hookFault: true, reason: e.message }; }
+		if (ci.some((k) => env && env[k])) faults.push('ci_close_denied');
 		if (Array.isArray(files)) {
-			let ci = [];
-			try { ci = ciEnv(); } catch (e) { return { ok: false, exitCode: 2, hookFault: true, reason: e.message }; }
-			if (ci.some((k) => env && env[k])) faults.push('ci_close_denied');
 			const entry = state.lanes[laneId];
 			if (!entry) {
 				faults.push('unknown_lane');
@@ -836,8 +836,8 @@ export function closeLane(commonDir, { lane, files = null, env = process.env, en
 					if (blocked.has(f) && !faults.includes('close_graded_blocked')) faults.push('close_graded_blocked');
 				}
 			}
-			if (faults.length > 0 && mode === 'enforce') return { ok: false, reason: faults[0], faults, lane: laneId };
 		}
+		if (faults.length > 0 && mode === 'enforce') return { ok: false, reason: faults[0], faults, lane: laneId };
 		delete state.lanes[laneId];
 		for (const [f, holder] of Object.entries(state.locks)) {
 			if (holder === laneId) delete state.locks[f];
