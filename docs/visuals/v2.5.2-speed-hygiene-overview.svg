@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540" role="img" aria-label="Bedrock v2.5.2 Speed and Hygiene Architecture: three vertical lanes for CI Throughput, Local Hook Speed, and Read-Only Hygiene plus Terminal Autofix Guard">
+  <title>Bedrock v2.5.2: Three-Pillar Speed and Hygiene Architecture</title>
+  <desc>Three-column architectural diagram of Bedrock v2.5.2 showing CI Throughput (10 runners, 40 shards, pool4 install check, KIT_ONLY unit check), Local Hook Speed (250 ms load guard sample and 5 s quiet cache), and Safety plus RO Hygiene (terminal CI autofix guard and four read-only auditors).</desc>
+  <defs>
+    <linearGradient id="canvas252" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#090f1d"/>
+      <stop offset="100%" stop-color="#111c30"/>
+    </linearGradient>
+    <linearGradient id="hdr252" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0f2937"/>
+      <stop offset="50%" stop-color="#132542"/>
+      <stop offset="100%" stop-color="#1c1f3d"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="960" height="540" rx="16" fill="url(#canvas252)"/>
+
+  <!-- TOP BANNER -->
+  <rect x="24" y="20" width="912" height="86" rx="12" fill="url(#hdr252)" stroke="#2c4a6b" stroke-width="1.4"/>
+  <text x="44" y="48" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4">BEDROCK V2.5.2 | SPEED AND HYGIENE ARCHITECTURE</text>
+  <text x="44" y="76" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="700">Faster CI Shards, Quieter Hooks, and Four Read-Only Auditors</text>
+  <polygon points="880,44 912,63 880,82" fill="#10b981" opacity="0.85"/>
+  <text x="866" y="68" text-anchor="end" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">$0 RECALL</text>
+
+  <!-- COLUMN 1: CI THROUGHPUT -->
+  <rect x="24" y="124" width="292" height="332" rx="12" fill="#0d1b28" stroke="#1e4a59" stroke-width="1.5"/>
+  <rect x="24" y="124" width="292" height="38" rx="12" fill="#12313d"/>
+  <text x="42" y="148" fill="#5eead4" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="0.8">PILLAR 1: CI THROUGHPUT</text>
+
+  <rect x="40" y="178" width="260" height="76" rx="8" fill="#0a1520" stroke="#2dd4bf" stroke-width="1.2"/>
+  <text x="54" y="200" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">10 Runners / 40 Shards</text>
+  <text x="54" y="219" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Hashed START offset, 0-ms tie-break,</text>
+  <text x="54" y="235" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">and exact run-id coverage map pinning.</text>
+
+  <rect x="40" y="268" width="260" height="76" rx="8" fill="#0a1520" stroke="#34d399" stroke-width="1.2"/>
+  <text x="54" y="290" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Install-Check Pool-4</text>
+  <text x="54" y="309" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">6 read-only D2 probe loops run 4-wide;</text>
+  <text x="54" y="325" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">7 state probes stay serial; 2.25x faster.</text>
+
+  <rect x="40" y="358" width="260" height="76" rx="8" fill="#0a1520" stroke="#38bdf8" stroke-width="1.2"/>
+  <text x="54" y="380" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Unit-Check KIT_ONLY</text>
+  <text x="54" y="399" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Narrows touched literal tests via outer</text>
+  <text x="54" y="415" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">temp list with fail-closed full fallback.</text>
+
+  <!-- COLUMN 2: LOCAL HOOK SPEED & TERMINAL GUARD -->
+  <rect x="334" y="124" width="292" height="332" rx="12" fill="#0f1b30" stroke="#28416b" stroke-width="1.5"/>
+  <rect x="334" y="124" width="292" height="38" rx="12" fill="#172b4d"/>
+  <text x="352" y="148" fill="#93c5fd" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="0.8">PILLAR 2: HOOKS &amp; GUARDS</text>
+
+  <rect x="350" y="178" width="260" height="120" rx="8" fill="#0b1526" stroke="#60a5fa" stroke-width="1.3"/>
+  <text x="364" y="202" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">250 ms Sample + 5 s Quiet Cache</text>
+  <text x="364" y="224" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Cuts 4-session burst wait from 12.6 s</text>
+  <text x="364" y="240" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">to 0.40 s and removes 8500 ms timeouts.</text>
+  <text x="364" y="262" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Standalone 3 s defaults stay untouched;</text>
+  <text x="364" y="278" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">busy states and symlinks never cache.</text>
+
+  <rect x="350" y="314" width="260" height="120" rx="8" fill="#0b1526" stroke="#818cf8" stroke-width="1.3"/>
+  <text x="364" y="338" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Terminal CI Autofix Guard</text>
+  <text x="364" y="360" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Checks all PR-head runs and jobs via</text>
+  <text x="364" y="376" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">gh api before autofix can disarm.</text>
+  <text x="364" y="398" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Zero false blocks on green heads;</text>
+  <text x="364" y="414" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">red heads require settled ci-wait state.</text>
+
+  <!-- COLUMN 3: RO HYGIENE AUDITORS -->
+  <rect x="644" y="124" width="292" height="332" rx="12" fill="#17192e" stroke="#42366e" stroke-width="1.5"/>
+  <rect x="644" y="124" width="292" height="38" rx="12" fill="#251f47"/>
+  <text x="662" y="148" fill="#c4b5fd" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="0.8">PILLAR 3: FOUR RO AUDITORS</text>
+
+  <rect x="660" y="178" width="260" height="54" rx="7" fill="#111326" stroke="#a78bfa" stroke-width="1.1"/>
+  <text x="674" y="199" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">1. Slop Audit (Static CI Warn)</text>
+  <text x="674" y="218" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10">Intra-layer JS duplication, report-only exit 0.</text>
+
+  <rect x="660" y="244" width="260" height="54" rx="7" fill="#111326" stroke="#c084fc" stroke-width="1.1"/>
+  <text x="674" y="265" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">2. Tool Latency Auditor</text>
+  <text x="674" y="284" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10">16 MB cap, p50/p95/p99, command-class only.</text>
+
+  <rect x="660" y="310" width="260" height="54" rx="7" fill="#111326" stroke="#f59e0b" stroke-width="1.1"/>
+  <text x="674" y="331" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">3. Fleet Failure Eval Harvester</text>
+  <text x="674" y="350" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10">6 classes, public allowlist, Tier-0 privacy scan.</text>
+
+  <rect x="660" y="376" width="260" height="58" rx="7" fill="#111326" stroke="#fbbf24" stroke-width="1.1"/>
+  <text x="674" y="397" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">4. CI Flake Classifier</text>
+  <text x="674" y="416" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10">7 flake classes + TAP YAML, refuses mutation.</text>
+
+  <!-- FOOTER STRIP -->
+  <line x1="24" y1="474" x2="936" y2="474" stroke="#243854" stroke-width="1.2"/>
+  <text x="42" y="502" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">38 Locked Files  |  +78 Tests (4279 -&gt; 4357)  |  0 Graded Edits  |  +0 B AGENTS.md  |  Null Rollback Latches</text>
+  <text x="42" y="522" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">All new hygiene tools run read-only and refuse symlinks, hardlinks, and mutation flags.</text>
+</svg>
