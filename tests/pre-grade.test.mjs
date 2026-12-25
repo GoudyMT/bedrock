@@ -480,13 +480,33 @@ test('fail-closed: pre-grade-check holds every size-baseline file to the cap, co
 	const { preGradeCheck } = await grader();
 	const BASE = 'project/.kit/size-baseline.json';
 	const verdict = (baseline, over = {}) => faultsOf(preGradeCheck(fixture({ [BASE]: typeof baseline === 'string' ? baseline : JSON.stringify(baseline), ...over }), { baseRef: 'HEAD' })).join('\n');
-	const held = { capBytes: 22000, files: { 'project/AGENTS.md': 1 } };
-	assert.equal(verdict(held, { 'project/AGENTS.md': 'abcdefghi\r\n'.repeat(2200) }), '', '22,000 B once CRLF is read as LF');
-	assert.match(verdict(held, { 'project/AGENTS.md': 'x'.repeat(22001) }), /project\/AGENTS\.md is 22001 B/, 'a file over the cap');
-	assert.match(verdict(held), /project\/AGENTS\.md.*missing|missing.*project\/AGENTS\.md/i, 'a listed file that is gone');
+	// #199: project/AGENTS.md also answers to the 20,000 B template cap, so the 22,000 B baseline boundary is read on project/CLAUDE.md.
+	const held = { capBytes: 22000, files: { 'project/CLAUDE.md': 1 } };
+	assert.equal(verdict(held, { 'project/CLAUDE.md': 'abcdefghi\r\n'.repeat(2200) }), '', '22,000 B once CRLF is read as LF');
+	assert.match(verdict(held, { 'project/CLAUDE.md': 'x'.repeat(22001) }), /project\/CLAUDE\.md is 22001 B/, 'a file over the cap');
+	assert.match(verdict(held), /project\/CLAUDE\.md.*missing|missing.*project\/CLAUDE\.md/i, 'a listed file that is gone');
 	for (const bad of ['{', 'null', '[]']) assert.match(verdict(bad), /size baseline/, `a baseline of ${bad}`);
-	for (const capBytes of [0, -1, 22001, '22000', undefined]) assert.match(verdict({ capBytes, files: held.files }, { 'project/AGENTS.md': 'x' }), /capBytes/, `capBytes ${capBytes}`);
+	for (const capBytes of [0, -1, 22001, '22000', undefined]) assert.match(verdict({ capBytes, files: held.files }, { 'project/CLAUDE.md': 'x' }), /capBytes/, `capBytes ${capBytes}`);
 	for (const files of [undefined, {}, []]) assert.match(verdict({ capBytes: 22000, files }), /names no files/, `files ${JSON.stringify(files)}`);
+});
+
+// why: guards rule:size-budgets (#199): the AGENTS.md template is held to MAX_AGENTS_TEMPLATE_CAP in LF bytes; the config may only tighten it
+test('#199 pre-grade-check holds project/AGENTS.md to a 20,000 B template cap in LF bytes that the config may only lower, and an absent key counts as 20,000', async () => {
+	const mod = await grader();
+	const { preGradeCheck, MAX_AGENTS_TEMPLATE_CAP } = mod;
+	assert.equal(MAX_AGENTS_TEMPLATE_CAP, 20000, 'the code constant is 20,000');
+	const cfg = (agentsMdTemplate) => JSON.stringify({ caps: { module: 14000, skill: 14000, ...(agentsMdTemplate === undefined ? {} : { agentsMdTemplate }) } });
+	const verdict = (agents, agentsMdTemplate) => faultsOf(preGradeCheck(fixture({ 'kit.config.json': cfg(agentsMdTemplate), 'project/AGENTS.md': agents }), { baseRef: 'HEAD' })).join('\n');
+	// No key: the code's cap applies, so U9 passes before U10 names the key; CRLF is read as LF.
+	assert.equal(verdict('x'.repeat(19999) + '\n'), '', 'exactly 20,000 B with no key passes');
+	assert.equal(verdict('abcdefghi\r\n'.repeat(2000)), '', '20,000 B once CRLF is read as LF passes');
+	assert.match(verdict('x'.repeat(20000) + '\n'), /project\/AGENTS\.md is 20001 B against caps\.agentsMdTemplate 20000/, '20,001 B with no key fails');
+	// A key may lower the cap, never raise it, and must be a real number.
+	assert.equal(verdict('x'.repeat(19999) + '\n', 20000), '', 'the key at the code cap passes');
+	assert.match(verdict('x'.repeat(5000), 4999), /is 5000 B against caps\.agentsMdTemplate 4999/, 'a lowered key holds');
+	for (const bad of [20001, 22000, 0, -1, '20000', null]) assert.match(verdict('x', bad), /caps\.agentsMdTemplate in kit\.config\.json must be a number from 1 to 20000/, `caps.agentsMdTemplate ${JSON.stringify(bad)}`);
+	// A tree with no project/AGENTS.md has nothing to hold.
+	assert.equal(faultsOf(preGradeCheck(fixture(), { baseRef: 'HEAD' })).join('\n'), '', 'no template, no fault');
 });
 
 // why: catches a retired rule whose preserved heading was renamed while the check still prints clean

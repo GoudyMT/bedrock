@@ -293,3 +293,23 @@ test('repeat: use-check session-limits run twice returns identical verdicts -> U
 	assert.deepEqual(second, first, 'the same tree gives the same verdict twice');
 	assert.equal(first.ok, true, `a window of 200000 in the environment passes: ${first.detail}`);
 });
+
+// #199: the cap counts LF line ends, as pre-grade-check does. A Windows checkout of AGENTS.md carries one CR per line (about
+// 190 B), which statSync billed against the 22,000 B cap, so a file the kit's own gate passes failed the owner's status.
+// The fix is in project/.claude/use-check.mjs, an owner-applied patch (U9-owner-tty.patch): this test fails until it lands.
+// why: guards rule:size-budgets
+test('the use check counts AGENTS.md with LF line ends: a CRLF copy over 22,000 B on disk but 21,900 B in LF passes', () => {
+	const dir = project();
+	const agents = path.join(dir, 'AGENTS.md');
+	const lf = fs.readFileSync(agents, 'utf8').replace(/\r\n/g, '\n');
+	const padded = `${lf}${'x'.repeat(21900 - Buffer.byteLength(lf, 'utf8') - 1)}\n`;
+	assert.equal(Buffer.byteLength(padded, 'utf8'), 21900);
+	fs.writeFileSync(agents, padded.replace(/\n/g, '\r\n'));
+	assert.ok(fs.statSync(agents).size > 22000, 'the CRLF copy is over the cap on disk');
+	const r = check(dir);
+	assert.equal(part(r.out, 'start-load').wired.ok, true, part(r.out, 'start-load').wired.detail);
+	assert.match(part(r.out, 'start-load').wired.detail, /21,900 B of 22,000/);
+	// A copy over the cap in LF still fails.
+	fs.writeFileSync(agents, `${padded}${'y'.repeat(200)}\n`.replace(/\n/g, '\r\n'));
+	assert.equal(part(check(dir).out, 'start-load').wired.ok, false);
+});
