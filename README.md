@@ -3,7 +3,7 @@
 Rules your AI coding agents cannot talk their way around: enforced outside the repo, proven test-first, and
 carried from one session and one project to the next.
 
-**v2.5.0** | **Zero-dep, Node 20.19+ / 22.12+** | **Local-only** | **Apache-2.0**
+**v2.5.1** | **Zero-dep, Node 20.19+ / 22.12+** | **Local-only** | **Apache-2.0**
 
 [Why Bedrock](#why-bedrock) - [How it works](#how-it-works) - [Quickstart](#quickstart) - [Safety](#safety) - [Agent and contributor reference](#agent-and-contributor-reference)
 

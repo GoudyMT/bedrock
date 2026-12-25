@@ -706,6 +706,7 @@
     "tests/ci-reset-s1.test.mjs",
     "tests/ci-size.test.mjs",
     "tests/ci-workflows.test.mjs",
+    "tests/closeout.test.mjs",
     "tests/cloud-skips.test.mjs",
     "tests/coherence-audit.test.mjs",
     "tests/diff-residue.test.mjs",

@@ -1,0 +1,13 @@
+{
+  "version": "2.5.1",
+  "defaultFlips": [
+    "Draft pull-request build-record check (#210 R1) is Day-1 Active in .github/workflows/ci.yml: draft PRs with unchanged VERSION report owed status and exit 0, while ready PRs and moved VERSION enforce the full check",
+    "Advisory local closeout gate dry-run (#210 R3) is Day-1 Active in scripts/verify.mjs --ci-parity (exit 0 advisory warnings, 15s bounded origin/main refresh when base is omitted, skipped under --delta-parity)",
+    "Base-trusted kit.config.json read (F1) and bounded hotfix PR-body visuals exemption (#218 Option A, <= 3 non-test files and <= 30 non-test lines) are active with shadow-intake-218-hotfix-pr-body telemetry (rollbackLatchPath: null) and #149 dual-card shadow emitter fix"
+  ],
+  "deprecatedFlags": [],
+  "requiredCmdUpdates": [
+    "Run install user from the tagged v2.5.1 release copy first, then install project in each project so local .claude/ installed copies receive the #218 base-trust and hotfix PR-body alignment fixes post-merge"
+  ],
+  "noDefaultFlipReason": ""
+}

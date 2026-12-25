@@ -1,0 +1,16 @@
+{
+  "version": "2.5.1",
+  "head": "0896752e422eaad904b7486ebc92c91bd664920f",
+  "findings": [
+    {
+      "id": "U2-P1-1",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Route resolveAuditBase and hotfixVisualsExemptCheck git calls through safeSpawn.gitRead with staged and HEAD diffs only to prevent repo clean-filter execution"
+    }
+  ],
+  "tickets": [
+    "U2-P1-1"
+  ]
+}
