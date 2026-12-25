@@ -1,0 +1,15 @@
+{
+  "version": "2.5.2",
+  "defaultFlips": [
+    "Spring-forward terminal CI autofix guard (#188) is Day-1 direct enforce in user/kit-tools/merge-gate.mjs (holds autofix until all PR-head runs and jobs are terminal; requires settled kit-ci-state.json only on red heads; 0% false-block on terminal-green heads; rollbackLatchPath: null)",
+    "CI unit-test shard cap (#219) raised from 6 to 10 runners (40 shards) with hashed shard starts, 0-ms tie-breaking, and exact run-id map validation (activates on main post-merge; shadow-intake-219-ci-shard-rebalance; rollbackLatchPath: null)",
+    "test-scope load-guard fast path (#221-P2) passes --sample-ms 250 with a 5 s quiet-only cache while keeping standalone load-guard defaults at 40% over 3000 ms (shadow-intake-221-p2-load-guard-hook; rollbackLatchPath: null)",
+    "Four read-only hygiene auditors (#221-P3 tool-latency-audit.mjs, #221-P5 harvest-fleet-evals.mjs, #221-P6 slop-audit.mjs static CI warn, #221-P9 ci-audit.mjs flake classification) ship report-only (exit 0; rollbackLatchPath: null)",
+    "CI speedup Option B (#221-P10) enables fail-closed KIT_ONLY narrowing in user/kit-tools/unit-check.mjs and 4-way read-only D2 probe pooling in scripts/ci-install-check.mjs (shadow-intake-221-p10-ci-win; rollbackLatchPath: null)"
+  ],
+  "deprecatedFlags": [],
+  "requiredCmdUpdates": [
+    "Run install user from the tagged v2.5.2 release copy first, then install project in each repository so installed merge-gate.mjs (#188), .claude/load-guard.cjs (#221-P2), and kit-hooks/test-scope.cjs (#221-P2) update post-merge"
+  ],
+  "noDefaultFlipReason": ""
+}

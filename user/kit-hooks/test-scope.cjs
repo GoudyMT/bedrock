@@ -1406,19 +1406,69 @@ function nextFolder(here, words) {
 	return path.resolve(here || '/', target);
 }
 
+// A quiet reading is reused for 5 s: parallel agents each paid a full guard run per test call, and a PreToolUse hook has
+// only a few seconds to answer. Only a quiet result is kept, so a busy machine is always measured fresh.
+const LOAD_CACHE_FILE = 'kit-load-cache.json';
+const LOAD_CACHE_TTL_MS = 5000;
+const LOAD_CACHE_MAX_BYTES = 512;
+const LOAD_SAMPLE_MS = '250';
+
+function loadCachePath(root) {
+	const common = git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+	return common.status === 0 && common.stdout.trim() ? path.join(common.stdout.trim(), LOAD_CACHE_FILE) : null;
+}
+
+// True only for a small ASCII stamp, on a plain file (never a link, folder or pipe), that is neither stale nor from the future.
+function loadCacheFresh(file) {
+	try {
+		const st = fs.lstatSync(file, { throwIfNoEntry: false });
+		if (!st || st.isSymbolicLink() || !st.isFile() || st.size > LOAD_CACHE_MAX_BYTES) return false;
+		const text = fs.readFileSync(file, 'latin1');
+		if (text.length > LOAD_CACHE_MAX_BYTES || !/^[\x00-\x7f]*$/.test(text)) return false;
+		const doc = JSON.parse(text);
+		const ts = doc && typeof doc === 'object' && !Array.isArray(doc) ? doc.ts : null;
+		if (typeof ts !== 'number' || !Number.isFinite(ts)) return false;
+		const age = Date.now() - ts;
+		return age >= 0 && age <= LOAD_CACHE_TTL_MS;
+	} catch {
+		return false;
+	}
+}
+
+// Writes the stamp to a temp name and renames it over the cache, so a link at the cache name is replaced, never written
+// through, and a reader never sees half a file. A cache that cannot be written only costs the next call a fresh sample.
+function writeLoadCache(file) {
+	const tmp = `${file}.${process.pid}.tmp`;
+	try {
+		const st = fs.lstatSync(file, { throwIfNoEntry: false });
+		if (st && (st.isSymbolicLink() || !st.isFile())) return;
+		fs.writeFileSync(tmp, JSON.stringify({ ts: Date.now() }), { flag: 'wx' });
+		fs.renameSync(tmp, file);
+	} catch {
+		try { fs.rmSync(tmp, { force: true }); } catch { /* nothing more to do */ }
+	}
+}
+
 function checkMachineLoad(root) {
 	if (process.env.CI || process.env.KIT_LOAD_GUARD_OFF === '1') return null;
 	const candidates = [path.join(root, '.claude', 'load-guard.cjs'), path.join(root, 'project', '.claude', 'load-guard.cjs')];
 	const guardFile = candidates.find((p) => fs.existsSync(p));
 	if (!guardFile) return null;
-	const res = spawnSync(process.execPath, [guardFile], {
+	// An owner limit (any LOAD_GUARD_* variable) must be read fresh, so it skips the cache both ways.
+	const cacheOk = !Object.keys(process.env).some((k) => k.startsWith('LOAD_GUARD_'));
+	const cacheFile = cacheOk ? loadCachePath(root) : null;
+	if (cacheFile && loadCacheFresh(cacheFile)) return null;
+	const res = spawnSync(process.execPath, [guardFile, '--sample-ms', LOAD_SAMPLE_MS], {
 		cwd: path.dirname(process.execPath),
 		shell: false,
 		windowsHide: true,
 		encoding: 'utf8',
 		timeout: 15000,
 	});
-	if (!res.error && res.status === 0) return null;
+	if (!res.error && res.status === 0) {
+		if (cacheFile) writeLoadCache(cacheFile);
+		return null;
+	}
 	const msg = String(res.stderr || res.stdout || (res.error && res.error.message) || 'the machine is busy').trim();
 	return {
 		kitWhat: `a local test run while the machine is busy (${msg})`,

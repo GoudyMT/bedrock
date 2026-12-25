@@ -1,0 +1,16 @@
+{
+  "version": "2.5.2",
+  "head": "515d0756a3e7e2f3e66d3208c43938b9a690ee66",
+  "findings": [
+    {
+      "id": "SWEEP-P0-1",
+      "severity": "critical",
+      "security": false,
+      "owner": false,
+      "text": "Restore all 23 heldFor(s, regex) call arguments in tests/merge-gate.test.mjs and verify 23/23 autofix tests and test-integrity pass"
+    }
+  ],
+  "tickets": [
+    "SWEEP-P0-1"
+  ]
+}

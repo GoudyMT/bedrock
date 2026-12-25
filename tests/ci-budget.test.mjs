@@ -445,7 +445,7 @@ test('ci.yml enforces Ready cancel guard, parallel minimal-code, and 4-shard Win
 	const winPart = (yml.split(/^  windows-tests:$/m)[1] || '').split(/^  [A-Za-z0-9_-]+:$/m)[0];
 	assert.match(winPart, /part:\s*\[0,\s*1,\s*2,\s*3\]/);
 	assert.match(winPart, /--shards 2 --slice "\$PART\/\$PARTS" "\$\{plan\[@\]\}"/);
-	assert.match(winPart, /plan=\(--plan "\$BASE_SHA"\)/);
+	assert.match(winPart, /plan=\(--plan "\$MAP_SHA"\)/);
 
 	const kitPart = (yml.split(/^  kit-tests:$/m)[1] || '').split(/^  [A-Za-z0-9_-]+:$/m)[0];
 	assert.match(kitPart, /name: Coverage map for the time budget/);

@@ -1,0 +1,15 @@
+{"id":"FC-CI-SKEW","stage":"detection","occurrences":1}
+{"id":"FC-GUARD-PARITY","stage":"prevention","occurrences":1}
+{"id":"FC-PR-BODY","stage":"detection","occurrences":2}
+{"id":"CTL-01","control":true}
+{"id":"CTL-02","control":true}
+{"id":"CTL-03","control":true}
+{"id":"CTL-04","control":true}
+{"id":"CTL-05","control":true}
+{"id":"CTL-06","control":true}
+{"id":"CTL-07","control":true}
+{"id":"CTL-08","control":true}
+{"id":"CTL-09","control":true}
+{"id":"CTL-10","control":true}
+{"id":"CTL-11","control":true}
+{"id":"CTL-12","control":true}

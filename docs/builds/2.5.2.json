@@ -1,0 +1,308 @@
+{
+  "version": "2.5.2",
+  "date": "2026-12-25",
+  "level": "patch",
+  "buildTitle": "Speed and Hygiene Patch",
+  "brand": "Bedrock",
+  "area": "Faster CI sharding, faster local checks, quieter load-guard hooks, terminal CI autofix safety, and four read-only hygiene auditors",
+  "title": "feat: rebalance CI shards, pool4, hook cache and audits (v2.5.2)",
+  "headline": "Cuts local hook wait times by 96.8%, scales CI unit tests to 10 runners (40 shards), speeds up install and unit checks, holds autofix until CI jobs finish, and adds four read-only hygiene auditors.",
+  "alignment": "Delivers the v2.5.2 speed and hygiene patch across eight disjoint units with zero recall cost, zero rule-sheet byte growth, zero new dependencies, and null rollback latches.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "ci-and-hook-speedups",
+    "terminal-ci-autofix-guard",
+    "ro-hygiene-auditors"
+  ],
+  "card": {
+    "brief": "Bedrock v2.5.2 cuts local hook wait times and speeds up CI sharding and verification runs. It also prevents premature autofix pushes and adds four read-only hygiene auditors.",
+    "areas": [
+      {
+        "title": "Faster CI Shards, Checks, and Local Hooks",
+        "what": "Raises CI unit tests to 10 runners (40 shards), narrows unit-check to touched literal tests, pools six read-only install-check loops four-wide, and adds a 250 ms load-guard sample with a 5 s quiet cache.",
+        "why": "CI hit the 6-runner cap with uneven packing, install-check ran probes serially, and 3 s load-guard sampling caused 8500 ms hook timeouts.",
+        "before": "CI capped at 6 runners (24 shards), install-check ran read-only probes serially, and parallel sessions waited 12.6 s on load-guard bursts.",
+        "after": "CI scales to 40 shards with exact run-id map alignment, install-check runs 2.25x faster locally, and four-session hook bursts drop to 0.40 s.",
+        "impact": "Eliminates 8500 ms hook retry timeouts and speeds up CI and local verification.",
+        "itemIds": [
+          "ci-and-hook-speedups"
+        ]
+      },
+      {
+        "title": "Terminal CI Safety and Four Read-Only Auditors",
+        "what": "Holds autofix pushes until all PR-head CI runs and jobs finish, and adds zero-dependency read-only auditors for code duplication, tool latency, fleet failure evals, and CI flakes.",
+        "why": "Pushing autofix while CI was still running risked stale checks, and duplication, slow hooks, fleet failures, and flakes lacked automated baselines.",
+        "before": "Autofix could push while PR-head CI jobs were still active, and duplication, hook latency, fleet failures, and CI flakes had no read-only audits.",
+        "after": "Autofix waits for terminal CI with zero false blocks on green heads, and four read-only auditors report diagnostics while refusing mutation flags.",
+        "impact": "Stops premature autofix pushes and gives repeatable hygiene telemetry with zero repo mutations.",
+        "itemIds": [
+          "terminal-ci-autofix-guard",
+          "ro-hygiene-auditors"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Four-session local load-guard burst wait time",
+        "before": 12582,
+        "after": 404,
+        "unit": "ms",
+        "basis": "measured",
+        "source": "user/kit-hooks/test-scope.cjs",
+        "itemIds": [
+          "ci-and-hook-speedups"
+        ]
+      }
+    ],
+    "supportingMetrics": [
+      {
+        "name": "CI unit-test maximum shard capacity",
+        "before": 24,
+        "after": 40,
+        "unit": "shards",
+        "basis": "code",
+        "source": "scripts/ci-size.mjs",
+        "itemIds": [
+          "ci-and-hook-speedups"
+        ]
+      },
+      {
+        "name": "Automated test suite count after speed and hygiene patch",
+        "before": 4279,
+        "after": 4357,
+        "unit": "tests",
+        "basis": "code",
+        "source": "tests/",
+        "itemIds": [
+          "ci-and-hook-speedups",
+          "terminal-ci-autofix-guard",
+          "ro-hygiene-auditors"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: Bedrock v2.5.2 three-pillar architecture of CI throughput, local hook speed, terminal CI autofix guard, and four read-only hygiene auditors",
+        "src": "https://github.com/GoudyMT/bedrock/raw/515d0756a3e7e2f3e66d3208c43938b9a690ee66/docs/visuals/v2.5.2-speed-hygiene-overview.svg",
+        "look": "Summarizes the three v2.5.2 pillars: CI throughput speedups, local hook speed plus terminal CI safety, and four read-only hygiene auditors."
+      },
+      {
+        "alt": "Chart: Bedrock v2.5.2 before and after comparison of load-guard burst wait time, CI shard capacity, install-check speedup, and audit coverage",
+        "src": "https://github.com/GoudyMT/bedrock/raw/515d0756a3e7e2f3e66d3208c43938b9a690ee66/docs/visuals/v2.5.2-ci-and-audit-gains.svg",
+        "look": "Compares v2.5.1 baseline measurements against v2.5.2 gains across burst wait time, CI shard capacity, local check speedups, and new test coverage."
+      }
+    ]
+  },
+  "decisions": [
+    {
+      "decision": "Keep all four new hygiene auditors strictly read-only and defer duplication cleanup to v2.6.1.",
+      "why": "Builds clean baseline telemetry with zero risk of unintended deletions or repo edits."
+    },
+    {
+      "decision": "Keep standalone load-guard defaults at 40% over 3000 ms while letting test-scope use a 250 ms sample and 5 s quiet cache.",
+      "why": "Eliminates 8500 ms hook retry timeouts without weakening the commit hook or caching busy states."
+    },
+    {
+      "decision": "Pool only the six read-only D2 probe loops in ci-install-check four-wide and keep the seven state probes serial.",
+      "why": "Delivers a 2.25x median local speedup while preventing state races and keeping guard parity pins intact."
+    }
+  ],
+  "verification": [
+    "Retest 1 and 2: retest cb7a7fc and 0e38427 (test-scope 56/56, kit-install load-guard 5/5, unit-check and pool4 101/101, recovery-rail 11/11 pass).",
+    "Retest 3: retest 4069f0b (ci-size, ci-map-resolve, ci-plan-job, harness, slop-audit, and ci-workflows all pass).",
+    "Retest 4: retest fb51ccd (merge-gate autofix 23/23, tool-latency 12/12, fleet-evals 10/10, ci-audit 12/12, order-lint, word-check, and test-integrity pass)."
+  ],
+  "items": [
+    {
+      "id": "ci-and-hook-speedups",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Scales CI unit tests to 10 runners (40 shards) with run-id map alignment, narrows unit-check via KIT_ONLY, pools install-check D2 loops four-wide, and adds a 250 ms load-guard sample with a 5 s quiet cache.",
+      "evidence": ".github/workflows/ci.yml, scripts/ci-size.mjs, scripts/ci-map-resolve.mjs, scripts/test-run.mjs, user/kit-tools/unit-check.mjs, scripts/ci-install-check.mjs, user/kit-hooks/test-scope.cjs",
+      "where": "CI sharding, local verification runners, and load-guard hook",
+      "before": "CI capped at 6 runners, unit-check ran full files, install-check ran probes serially, and load-guard bursts took 12.6 s",
+      "after": "CI scales to 40 shards, install-check runs 2.25x faster locally, unit-check narrows literal tests fail-closed, and four-session load-guard bursts drop to 0.40 s",
+      "tests": [
+        "tests/ci-size.test.mjs::the unit cap is 10 runners: 1100 s gives 10, past it caps at 10 and names the overage; --max-runners only lowers it",
+        "tests/ci-map-resolve.test.mjs::ci-map-resolve cold/404 sizing defaults to MAX_RUNNERS=10 (40 shards), on the module and the CLI",
+        "tests/ci-plan-job.test.mjs::the lanes job holds unit_n to 1..10 and check_n to 1..6 apart, and its cold plan is ten unit runners",
+        "tests/ci-plan-job.test.mjs::lanes exports map_found, run_id and map_sha from its sizing map step, which writes them to GITHUB_OUTPUT",
+        "tests/ci-plan-job.test.mjs::a main push loads the sizing map by its run id after Spawn check and packs its map slices by --plan \"$MAP_SHA\"",
+        "tests/ci-plan-job.test.mjs::PR full-suite lanes load the sizing map by run id and pass --plan \"$MAP_SHA\" on MAP_FOUND; the changed lane only on the base map",
+        "tests/ci-plan-job.test.mjs::each step that reads MAP_FOUND, MAP_SHA or MAP_RUN_ID checks it against its own pattern first",
+        "tests/harness.test.mjs::off the Windows slice each file starts at the shard its name picks, so one-test files spread over the shards",
+        "tests/harness.test.mjs::tests the map timed at 0 ms spread over the shards by count, not piled on the least loaded one",
+        "tests/unit-check.test.mjs::KIT_ONLY: a red and green pair runs only the touched literal test, with the list written outside the commit tree",
+        "tests/unit-check.test.mjs::KIT_ONLY: a list that runs none of its tests falls back to the whole file, fail-closed",
+        "tests/unit-check.test.mjs::KIT_ONLY: a touched loop name with a ${...} slot runs its whole file, never a KIT_ONLY list",
+        "tests/unit-check.test.mjs::KIT_ONLY: a refactor right after a red commit compares whole-file runs, not the red commit's narrowed run",
+        "tests/ci-install-check-pool.test.mjs::ci-install-check pools only the read-only D2 loops and keeps the state probes serial",
+        "tests/ci-install-check-pool.test.mjs::mapPool runs every item, at most limit at once, and returns results in input order",
+        "tests/ci-install-check-pool.test.mjs::launcherAsync gives each call its own session id and reads holds and runs as the sync launcher did",
+        "tests/ci-install-check-pool.test.mjs::launcherAsync turns a timed-out call into kind error with held false, never a hold",
+        "tests/ci-install-check-pool.test.mjs::launcherAsync turns a spawn error into kind error with held false, and a child that quits unread raises no EPIPE",
+        "tests/kit-install.test.mjs::the load guard clamps --sample-ms to 250-3000 ms and falls back to 3000 ms",
+        "tests/kit-install.test.mjs::the load guard script accepts --sample-ms and still passes or blocks on the real machine",
+        "tests/test-scope.test.mjs::K291 cache: a quiet run is reused for 5 seconds, then a busy machine is held again",
+        "tests/test-scope.test.mjs::K291 cache: a busy result is never cached, and an owner limit still holds over a warm cache",
+        "tests/test-scope.test.mjs::K291 cache: a cache older than 5 seconds misses, so a busy machine is held",
+        "tests/test-scope.test.mjs::K291 cache: a stamp from the future is rejected",
+        "tests/test-scope.test.mjs::K291 cache: a corrupt, oversized, non-ASCII or wrongly shaped cache is rejected",
+        "tests/test-scope.test.mjs::K291 cache: a folder or a link in the cache path is neither read nor written through",
+        "tests/test-scope.test.mjs::K291 cache: the hook starts the guard with --sample-ms 250 and writes a small ASCII stamp"
+      ]
+    },
+    {
+      "id": "terminal-ci-autofix-guard",
+      "kind": "fixed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Holds merge-gate autofix pushes until every CI workflow run and job on the PR head is terminal, requiring settled kit-ci-state.json only on red heads with zero false blocks on green heads.",
+      "evidence": "user/kit-tools/merge-gate.mjs, tests/merge-gate.test.mjs",
+      "where": "Merge-gate autofix push guard",
+      "before": "Autofix could disarm and push while CI runs or jobs on the PR head were still in progress",
+      "after": "Autofix checks all PR-head runs and jobs via gh api before disarming, holding on still-running, missing, truncated, or unsettled-red CI states",
+      "tests": [
+        "tests/merge-gate.test.mjs::merge gate: autofix on a finished green head pushes with no state file, and reads the PR head through gh api",
+        "tests/merge-gate.test.mjs::merge gate: autofix holds while a CI run on the head is still running",
+        "tests/merge-gate.test.mjs::merge gate: autofix on a red head pushes once ci-wait has settled that very head",
+        "tests/merge-gate.test.mjs::merge gate: autofix on a green head is not held by a state file that names another commit",
+        "tests/merge-gate.test.mjs::merge gate: autofix holds when the head has no CI runs yet",
+        "tests/merge-gate.test.mjs::merge gate: autofix holds when the run list is cut short of its total",
+        "tests/merge-gate.test.mjs::merge gate: autofix holds when the run total is not a whole number or the list is missing",
+        "tests/merge-gate.test.mjs::merge gate: autofix holds when gh fails or answers partial JSON for the runs",
+        "tests/merge-gate.test.mjs::merge gate: autofix holds while any job of a finished run is not finished",
+        "tests/merge-gate.test.mjs::merge gate: autofix holds when a run lists its jobs cut short, or none",
+        "tests/merge-gate.test.mjs::merge gate: autofix holds when the jobs of a run cannot be read",
+        "tests/merge-gate.test.mjs::merge gate: autofix on a red head holds for the settled state, whatever the red is called",
+        "tests/merge-gate.test.mjs::merge gate: autofix on a red head is not cleared by a settled state for another commit",
+        "tests/merge-gate.test.mjs::merge gate: autofix reads all-cancelled runs as red, and one cancelled run beside a pass as not red",
+        "tests/merge-gate.test.mjs::merge gate: autofix holds on an unsettled state for the head, even on a green head",
+        "tests/merge-gate.test.mjs::merge gate: autofix holds on a state file that is corrupt or has no commit"
+      ]
+    },
+    {
+      "id": "ro-hygiene-auditors",
+      "kind": "added",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": false,
+      "text": "Adds four zero-dependency read-only hygiene auditors: static CI intra-layer JS duplication warnings, bounded 16 MB hook and tool latency percentiles, privacy-scanned fleet failure eval harvesting, and seven-class CI flake classification.",
+      "evidence": "scripts/slop-audit.mjs, user/kit-tools/tool-latency-audit.mjs, scripts/harvest-fleet-evals.mjs, docs/evals/fleet-incidents.jsonl, scripts/ci-audit.mjs",
+      "where": "Read-only duplication, latency, fleet eval, and flake auditors",
+      "before": "Code duplication, slow hooks, fleet failure history, and CI test flakes lacked automated read-only audits",
+      "after": "Four read-only tools emit privacy-checked diagnostics and exit 2 on symlinks, hardlinks, malformed JSON, or mutation flags",
+      "tests": [
+        "tests/slop-audit.test.mjs::the static job runs the slop audit report-only right after Order lint, before the PR-copy steps and Base-copy faults",
+        "tests/slop-audit.test.mjs::a helper copied across two files of one layer is one group with its sites and callers, and the run exits 0",
+        "tests/slop-audit.test.mjs::copies in different layers never group, and tests/ and docs/ are never read",
+        "tests/slop-audit.test.mjs::a byte-identical twin from docs/rule-enforcers.json counts as one file; a listed twin that drifted is still reported",
+        "tests/slop-audit.test.mjs::a copied helper with no live caller is left to the dead-code audit, and one caller anywhere makes it live",
+        "tests/slop-audit.test.mjs::copies that differ only in comments, spacing and literal text group; a different identifier or a short helper does not",
+        "tests/slop-audit.test.mjs::the audit writes nothing, skips a linked folder, says a file it cannot read, and refuses bad usage with exit 2",
+        "tests/slop-audit.test.mjs::on the kit's own tree the audit exits 0 and every group sits in one layer, from two files or more",
+        "tests/tool-latency-audit.test.mjs::clean control 1: fast hooks and fast tool calls yield zero flags and exit 0",
+        "tests/tool-latency-audit.test.mjs::clean control 2: excludes human-wait idle gaps over 600s without flagging",
+        "tests/tool-latency-audit.test.mjs::clean control 3: excludes negative clock skew in guard log and transcript",
+        "tests/tool-latency-audit.test.mjs::defect 1: flags hook with p95 > 100ms while exiting 0 advisory-only",
+        "tests/tool-latency-audit.test.mjs::defect 2: flags hook with max > 1000ms tail spike even when p95 <= 100ms",
+        "tests/tool-latency-audit.test.mjs::defect 3: computes p50/p95/p99/max per tool class and flags slow transcript tools",
+        "tests/tool-latency-audit.test.mjs::defect 4: skips malformed JSONL rows and missing guard log cleanly",
+        "tests/tool-latency-audit.test.mjs::adversarial 1: refuses symlinked or junctioned transcript directories and files via lstatSync",
+        "tests/tool-latency-audit.test.mjs::adversarial 2: skips files exceeding the 16 MB cap without reading them",
+        "tests/tool-latency-audit.test.mjs::adversarial 3: outputs command-class tokens only and never echoes raw args or secrets",
+        "tests/tool-latency-audit.test.mjs::adversarial 4: read-only execution leaves repo and logs untouched with rollbackLatchPath null",
+        "tests/tool-latency-audit.test.mjs::adversarial 5: refuses banned mutation flags with non-zero exit and zero side effects",
+        "tests/harvest-fleet-evals.test.mjs::the committed corpus docs/evals/fleet-incidents.jsonl holds only the public allowlist and passes the privacy scan",
+        "tests/harvest-fleet-evals.test.mjs::classifyRow puts each failing row in its one fleet class and leaves every benign or clean row out",
+        "tests/harvest-fleet-evals.test.mjs::isRejected drops a row by id, ref or whole-word summary and loadRejected throws on a bad rejected file",
+        "tests/harvest-fleet-evals.test.mjs::loadJsonl reads plain files only and quarantines corrupt lines instead of crashing",
+        "tests/harvest-fleet-evals.test.mjs::harvest counts each class once per row, drops rejected rows and builds only allowlisted corpus rows",
+        "tests/harvest-fleet-evals.test.mjs::assertPublicRows and serializeCorpus refuse any row outside the public allowlist",
+        "tests/harvest-fleet-evals.test.mjs::privacyFaults trips on every secret, path, email and private-id shape and passes the clean corpus",
+        "tests/harvest-fleet-evals.test.mjs::the CLI writes a public corpus that eval-incidents scores, and never touches its inputs",
+        "tests/harvest-fleet-evals.test.mjs::the CLI exits 2 on bad arguments and 1 with no out file on an unreadable or empty harvest",
+        "tests/harvest-fleet-evals.test.mjs::the harvester source is zero-dependency, pure ASCII, lstat-guarded and leaves the two scorers alone",
+        "tests/ci-audit.test.mjs::ci-audit classifies test_flake and extracts line-scoped TAP YAML from --attempts and --logs",
+        "tests/ci-audit.test.mjs::ci-audit classifies post_merge_static_flip and pr_base_moved without false test_flake",
+        "tests/ci-audit.test.mjs::ci-audit classifies deterministic_failure and preserves co-failures alongside test_flake",
+        "tests/ci-audit.test.mjs::ci-audit classifies infra_or_setup_flake, cancelled, and clean runs",
+        "tests/ci-audit.test.mjs::ci-audit fails closed with exit 2 on symlinks, hardlinks, malformed JSON, and banned mutation flags"
+      ]
+    }
+  ],
+  "upgrading": "Run install user from the v2.5.2 release tag, then install project in each repo to update merge-gate, load-guard, and test-scope.",
+  "limits": "The 10-runner CI cap activates on main post-merge. All four hygiene auditors are read-only; duplication cleanup stays in v2.6.1.",
+  "tests": {
+    "before": 4279,
+    "after": 4357,
+    "flips": "Added 78 net tests across CI shard rebalancing, slop audit, terminal CI guard, load-guard cache, tool latency, fleet evals, flake audit, KIT_ONLY, and pool4"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.5.2 cuts hook burst waits by 96.8%, speeds up CI and local checks, and adds four read-only audits.",
+    "items": [
+      "Cuts four-session load-guard bursts from 12.6 s to 0.40 s and removes 8500 ms hook timeouts.",
+      "Speeds up local install checks by 2.25x and scales CI unit tests from 24 to 40 shards."
+    ],
+    "supportingItems": [
+      "Holds autofix until PR-head CI jobs finish, with zero false blocks on green heads.",
+      "Adds read-only duplication, latency, fleet eval, and flake auditors."
+    ],
+    "safety": "Zero new dependencies, zero recall cost, zero rule-sheet growth, and null latches.",
+    "visualCaption": "Bedrock v2.5.2 architecture and benchmark gains."
+  },
+  "sweep": {
+    "tier": "Fix (security-sensitive)",
+    "commit": "515d0756a3e7e2f3e66d3208c43938b9a690ee66",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Fail-closed Tier-0 privacy scan over fleet-incidents.jsonl; command-class-only output in tool-latency-audit.mjs; pure ASCII across all files and visuals."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; lstatSync and O_NOFOLLOW symlink and hardlink refusal across all new readers; 16 MB read cap in tool-latency-audit.mjs."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across all 38 locked files and both bespoke SVGs; rule-map updated cleanly."
+      },
+      {
+        "name": "Code security",
+        "result": "Shell regex validation on MAP_FOUND, MAP_SHA, and MAP_RUN_ID; terminal CI check before autofix disarm; banned mutation flags rejected with exit 2; P0-1 fixed and verified."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "All U1 through U7 unit suites, recovery-rail (11/11), ci-workflows, order-lint, word-check, and test-integrity green; 78 new tests with 0 static findings."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 1,
+      "high": 0,
+      "medium": 0,
+      "low": 0
+    },
+    "fixes": [
+      {
+        "id": "fix-SWEEP-P0-1",
+        "finding": "SWEEP-P0-1",
+        "severity": "critical",
+        "security": false,
+        "owner": false,
+        "text": "Restore all 23 heldFor(s, regex) call arguments in tests/merge-gate.test.mjs and verify 23/23 autofix tests and test-integrity pass",
+        "commit": "49bf8df6",
+        "test": "tests/merge-gate.test.mjs::merge gate: autofix holds while a CI run on the head is still running"
+      }
+    ]
+  }
+}

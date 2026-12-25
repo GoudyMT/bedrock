@@ -1352,6 +1352,47 @@ export function disarm({ pr, cwd, run = realRun, now = () => new Date().toISOStr
 }
 
 /**
+ * Intake #188: an auto-fix push waits until every CI run on the PR's own head, and every job in each, is finished, so a
+ * late red (a Windows lane) is not pushed over. The runs are read through gh api (the contract recorder pins every
+ * `--json` list) and the head is the PR's, never the local commit, which GitHub has not run yet. A red head also needs
+ * ci-wait's settled state for that head; a green head does not, so a review-comment fix is never held for a file that
+ * ci-wait has no reason to write.
+ *
+ * Args:
+ *     repo: the repo as owner/name
+ *     headSha: the PR's head commit (headRefOid)
+ *     git: runs git in the working copy
+ *     run: runs a command
+ *     cwd: the working copy
+ *
+ * Returns:
+ *     A list of faults; empty when the head is finished and clear to push over.
+ */
+export function allJobsTerminalFaults({ repo, headSha, git, run = realRun, cwd }) {
+	const runs = json(run('gh', ['api', `repos/${repo}/actions/runs?head_sha=${headSha}&per_page=100`], cwd));
+	const list = runs && Array.isArray(runs.workflow_runs) ? runs.workflow_runs : null;
+	if (!list || !Number.isInteger(runs.total_count) || runs.total_count > list.length || !list.length) return ['CI runs for PR head not verified as started and complete'];
+	if (list.some((r) => !r || r.status !== 'completed')) return ['CI still running on PR head: wait for settle'];
+	for (const r of list) {
+		const jd = json(run('gh', ['api', `repos/${repo}/actions/runs/${r.id}/jobs?per_page=100`], cwd));
+		const jobs = jd && Array.isArray(jd.jobs) ? jd.jobs : null;
+		if (!jobs || !Number.isInteger(jd.total_count) || jd.total_count > jobs.length || !jobs.length) return [`CI jobs for run ${r.id} unreadable or truncated`];
+		if (jobs.some((j) => !j || j.status !== 'completed')) return [`CI run ${r.id} has unfinished jobs: wait for settle`];
+	}
+	const common = path.resolve(cwd, git('rev-parse', '--path-format=absolute', '--git-common-dir').stdout.trim() || '.git');
+	const stateFile = path.join(common, 'kit-ci-state.json');
+	let st = null;
+	if (fs.existsSync(stateFile)) {
+		try { st = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { return ['kit-ci-state.json is unreadable JSON']; }
+		if (!st || typeof st.sha !== 'string') return ['kit-ci-state.json is malformed'];
+		if (st.sha === headSha && st.settled !== true) return ['kit-ci-state.json is unsettled: wait for ci-wait settle'];
+	}
+	const red = list.some((r) => /^(failure|timed_out|action_required|startup_failure|stale)$/.test(String(r.conclusion))) || list.every((r) => r.conclusion === 'cancelled');
+	if (red && (!st || st.sha !== headSha || st.settled !== true)) return ['red CI on PR head requires settled kit-ci-state.json before autofix'];
+	return [];
+}
+
+/**
  * One auto-fix push, inside the owner's grant: the kill switch stops it, an armed PR is disarmed first, it only moves
  * the PR's own branch forward, and the commit that went out is logged. Git runs with no hooks: the pre-push hook asks
  * for the owner's yes, this grant is that yes, and a branch must not ship code that runs inside it.
@@ -1395,6 +1436,9 @@ export function autofix({ pr, cwd, config = configDir(), run = realRun, now = ()
 	const pinned = pinBase({ git, gh, repo: repo.full_name, base: p.baseRefName, cwd });
 	if (pinned.fault) return no(pinned.fault);
 	if (typeof pinned.tip !== 'string' || !SHA.test(pinned.tip)) return no(`could not pin a valid 40-hex base commit for ${p.baseRefName}`);
+	// Intake #188: before the disarm, so a held push leaves an armed PR armed. The head is the PR's, not `local`.
+	const ciFaults = allJobsTerminalFaults({ repo: repo.full_name, headSha: p.headRefOid, git, run, cwd });
+	if (ciFaults.length) return no(...ciFaults);
 	if (p.autoMergeRequest) {
 		const d = disarm({ pr, cwd, run, now });
 		if (!d.disarmed) return no(...d.faults);

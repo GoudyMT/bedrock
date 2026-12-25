@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.5.2 - Speed and Hygiene Patch (2026-12-25)
+
+Cuts local hook wait times by 96.8%, scales CI unit tests to 10 runners (40 shards), speeds up install and unit checks, holds autofix until CI jobs finish, and adds four read-only hygiene auditors.
+
+### Added
+- Scales CI unit tests to 10 runners (40 shards) with run-id map alignment, narrows unit-check via KIT_ONLY, pools install-check D2 loops four-wide, and adds a 250 ms load-guard sample with a 5 s quiet cache.
+- Adds four zero-dependency read-only hygiene auditors: static CI intra-layer JS duplication warnings, bounded 16 MB hook and tool latency percentiles, privacy-scanned fleet failure eval harvesting, and seven-class CI flake classification.
+
+### Fixed
+- Holds merge-gate autofix pushes until every CI workflow run and job on the PR head is terminal, requiring settled kit-ci-state.json only on red heads with zero false blocks on green heads.
+
 ## 2.5.1 - Prep Patch (2026-12-24)
 
 Defers owed build-record checks on draft pull requests until ready, adds an advisory pre-push closeout gate dry-run with bounded origin refresh, aligns hotfix pull-request bodies with base-trusted configuration, and fixes dual-card shadow telemetry.
