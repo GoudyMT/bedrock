@@ -548,7 +548,7 @@ function treeChecks(root, baseDir, base, opts = {}) {
 	check('build-fresh', 'scripts/kit.mjs', (s) => {
 		const changed = read(root, ['diff', '--quiet', base, 'HEAD', '--', 'scripts']).status !== 0;
 		return kitTemp.withTemp('kit-build-fresh-', (headDir) => {
-			unpackBase(root, 'HEAD', headDir, ['rules', 'project', 'user', 'scripts', 'kit.config.json']);
+			unpackBase(root, 'HEAD', headDir, ['rules', 'project', 'user', 'scripts', 'standards', 'kit.config.json']);
 			const kitScript = changed ? path.join(headDir, 'scripts', 'kit.mjs') : s;
 			return node(['-e', BUILD_FRESH, kitScript, headDir]);
 		});
