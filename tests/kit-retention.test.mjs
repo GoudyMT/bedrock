@@ -76,7 +76,7 @@ test('retentionPeriodFaults: a settings.json that is a link is named and never r
   const outside = path.join(home, 'elsewhere.json');
   fs.writeFileSync(outside, '{"cleanupPeriodDays":365}');
   try {
-    try { fs.symlinkSync(outside, path.join(home, 'settings.json'), 'file'); } catch (e) { t.skip(`no file symlink here: ${e.code}`); return; }
+    try { fs.symlinkSync(outside, path.join(home, 'settings.json'), 'file'); } catch { fs.symlinkSync(path.dirname(outside), path.join(home, 'settings.json'), 'junction'); }
     const out = retentionPeriodFaults(home, { minDays: 180 });
     assert.equal(out.length, 1);
     assert.match(out[0], /link/);

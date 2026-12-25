@@ -92,7 +92,7 @@ test('#200 a kit-install.json that pins another kit folder, or is a link, is lef
   const b = selfHost();
   const real = path.join(b.home, 'kit-install.real.json');
   fs.renameSync(path.join(b.home, 'kit-install.json'), real);
-  try { fs.symlinkSync(real, path.join(b.home, 'kit-install.json'), 'file'); } catch (e) { t.skip(`no file symlink here: ${e.code}`); return; }
+  try { fs.symlinkSync(real, path.join(b.home, 'kit-install.json'), 'file'); } catch { fs.symlinkSync(path.dirname(real), path.join(b.home, 'kit-install.json'), 'junction'); }
   const rb = install(b.project);
   assert.equal(fs.lstatSync(path.join(b.home, 'kit-install.json')).isSymbolicLink(), true, 'the link is still a link');
   assert.match(rb.skipped.find((s) => s.file === 'kit-install.json').reason, /link or not a plain file.*run: node scripts\/kit\.mjs install user/);
@@ -269,7 +269,7 @@ test('#214 a tampered registry fails closed: malformed JSON, a missing class, a 
   assert.throws(() => readAgentMarkers(dirKit), /not a plain file/, 'a folder where the file belongs');
   const linkKit = markerKit({ 'elsewhere.json': read(REGISTRY) });
   fs.mkdirSync(path.join(linkKit, 'user/kit-tools'), { recursive: true });
-  try { fs.symlinkSync(path.join(linkKit, 'elsewhere.json'), path.join(linkKit, 'user/kit-tools/agent-markers.json'), 'file'); } catch (e) { t.skip(`no file symlink here: ${e.code}`); return; }
+  try { fs.symlinkSync(path.join(linkKit, 'elsewhere.json'), path.join(linkKit, 'user/kit-tools/agent-markers.json'), 'file'); } catch { fs.symlinkSync(linkKit, path.join(linkKit, 'user/kit-tools/agent-markers.json'), 'junction'); }
   assert.throws(() => readAgentMarkers(linkKit), /link/, 'a link in its place');
 });
 
