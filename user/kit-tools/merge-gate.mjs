@@ -19,7 +19,7 @@
 //   8. no report on the branch leaves a finding OPEN on a file the PR changes; the branch merges nothing but its base;
 //      every row of kit-red-runs.jsonl in the common git folder is signed with the project's proof key; and where the
 //      base has scripts/test-integrity.mjs, the base's own copy passes the branch
-//   9. (#217 Track B, #214 D4) the diff is none of: empty, unknown folder, UI or image, gate or protected path, manifest or lockfile,
+//   9. (#217 Track B, #214 D4) the diff is none of: empty, unknown folder, UI or image, gate or protected file, manifest or lockfile,
 //      loaded rule file, Step 6 record; the base branch's last CI run is green; a kit-source release (VERSION) carries the K198
 //      receipt and a closeout record unless the owner put the owner-approved label on it. Each is a hard NO GO in three lines
 //      (WHY, FIX, SCOPE). The only rollback is the base kit.config.json (rollbackLatchPath stays null); no agent-writable latch.
@@ -465,7 +465,7 @@ const KIND_TEXT = {
 	unreadable: ['git could not list what the PR changes', 'run the gate again once git can read the diff', 'every PR'],
 	empty: ['the diff is empty, so there is nothing to judge', 'push the change, or close the PR', 'every PR'],
 	step6: ['the diff touches a Step 6 record', 'Step 6 is the owner\'s: leave the merge to them', 'Step 6 records'],
-	gate: ['the diff touches a gate, a grant or a protected path', 'leave the merge to the owner', 'gates, hooks, workflows, rule loaders, the kit source'],
+	gate: ['the diff touches a gate, a grant or a protected file', 'leave the merge to the owner', 'gates, hooks, workflows, rule loaders, the kit source'],
 	manifest: ['the diff touches a package manifest or lockfile', 'leave the merge to the owner: a new dependency is theirs to read', 'manifests and lockfiles'],
 	rules: ['the diff touches a loaded rule file', 'leave the merge to the owner', 'AGENTS.md, CLAUDE*.md, standards/'],
 	ui: ['the diff touches a screen, a style or an image', 'a visual change is locked from a rendered view by the owner, so the merge is theirs', 'UI and image files'],
