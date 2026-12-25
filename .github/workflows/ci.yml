@@ -830,13 +830,14 @@ jobs:
         env:
           PR_BASE: origin/${{ github.base_ref }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
           GIT_NO_REPLACE_OBJECTS: '1'
         # K105 (the build 14 sweep): a change install reads moves VERSION, so its fix ledger is read; the base's own rule
         # says which changes those are (K9).
         run: |
           git show "$PR_BASE:scripts/pr-scope.mjs" > "$RUNNER_TEMP/pr-scope.mjs" 2>/dev/null || printf '%s\n' 'process.stdout.write("install=true\n")' > "$RUNNER_TEMP/pr-scope.mjs"
           B="$RUNNER_TEMP/base/scripts/build-record.mjs"; [ -f "$B" ] || { echo "the base has no build-record.mjs: this PR's copy runs"; B=scripts/build-record.mjs; }
-          if git diff --quiet "$PR_BASE" HEAD -- VERSION; then node "$RUNNER_TEMP/pr-scope.mjs" --install "$PR_BASE" | grep -qx 'install=false' || { echo "This PR changes what install reads: move VERSION and add its build record"; exit 1; }; echo "VERSION unchanged: no build record owed"; else KIT_RECORD_ROOT=. node "$B" check; fi
+          if git diff --quiet "$PR_BASE" HEAD -- VERSION; then node "$RUNNER_TEMP/pr-scope.mjs" --install "$PR_BASE" | grep -qx 'install=false' || { if [ "$PR_DRAFT" = "true" ]; then echo "owed: move VERSION and add its build record before Ready"; exit 0; fi; echo "This PR changes what install reads: move VERSION and add its build record"; exit 1; }; echo "VERSION unchanged: no build record owed"; else KIT_RECORD_ROOT=. node "$B" check; fi
 
       # K135 (build 18): the six content checks below run the base commit's copies too, over the PR's tree, so this job
       # runs none of the PR's code (on a push to main, each runs its own copy). The test check, which must run the PR's
