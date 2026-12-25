@@ -13,8 +13,9 @@
 //       and a repo with no kit install and no skill is probed: its setup script and installs are held there too.
 //   node scripts/ci-install-check.mjs [--root <empty folder>]     exit 0 every check passed, 1 a check failed
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import { isMain } from '../project/.claude/cli.mjs';
@@ -23,6 +24,9 @@ const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fails = [];
 const say = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`); if (!ok) fails.push(what); return ok; };
 const git = (cwd, ...a) => spawnSync('git', ['-c', 'user.name=kit-ci', '-c', 'user.email=kit-ci@users.noreply.github.com', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
+// #221-P10 W3: the read-only D2 probes run at most this many launcher calls at once; a call past LAUNCH_MS is an error.
+const POOL = Math.min(4, os.availableParallelism());
+const LAUNCH_MS = 30000;
 
 // Known-bad calls the installed launcher must hold. <proj> is the throwaway project, filled in at run time.
 export const GUARD_MATRIX = [
@@ -101,26 +105,88 @@ function shBin() {
 	return 'sh';
 }
 
-// The hook command install wrote for every tool call, run the way Claude Code runs it.
-function launcher(home, proj, transcript) {
+/**
+ * Runs fn on every item, at most limit at once, and gives back the results in the items' order.
+ *
+ * Args:
+ *     items: the list to run
+ *     limit: the most runs at once (at least 1)
+ *     fn: async (item, index) -> result
+ *
+ * Returns:
+ *     A promise of the results, one per item, in input order
+ */
+export async function mapPool(items, limit, fn) {
+	const out = new Array(items.length);
+	let next = 0;
+	const worker = async () => {
+		while (next < items.length) {
+			const i = next++;
+			out[i] = await fn(items[i], i);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
+	return out;
+}
+
+let sessions = 0;
+
+/**
+ * The hook command install wrote for every tool call, run the way Claude Code runs it, without blocking, so the
+ * read-only D2 probes can share a pool. Each call is its own session (pooled calls never share a session's state). A
+ * launcher that cannot start, or runs past timeoutMs, gives kind 'error' and is never a hold (NG #500): a check that
+ * wants a hold fails on it, and a check that wants a run reads the kind.
+ *
+ * Args:
+ *     home: the Claude folder install user wrote
+ *     proj: the throwaway project
+ *     transcript: the transcript file each call names
+ *     opts: { timeoutMs } the time limit of one call (30 s)
+ *
+ * Returns:
+ *     async (tool, command, opts) -> { held, out, kind }, or null when no launcher is wired
+ */
+export function launcherAsync(home, proj, transcript, { timeoutMs = LAUNCH_MS } = {}) {
 	const settings = JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8'));
 	const entry = (settings.hooks.PreToolUse || []).flatMap((h) => h.hooks || []).find((h) => /kit-launch\.cjs/.test(h.command)); // R7.2: kit-start.cjs runs it, with a fallback after
 	if (!entry) return null;
 	const sh = shBin();
 	// at: the folder the call runs in (the project unless named); bare: no CLAUDE_PROJECT_DIR, as a hook may be called;
 	// project: the folder Claude Code was opened in; event and toolInput: a call that is not a plain shell command.
-	return (tool, command, { at = proj, bare = false, project = proj, event = 'PreToolUse', toolInput, clearCi = false } = {}) => {
-		const input = { session_id: 'ci-install-check', transcript_path: transcript, cwd: at, hook_event_name: event, tool_name: tool, tool_input: toolInput || { command } };
+	return (tool, command, { at = proj, bare = false, project = proj, event = 'PreToolUse', toolInput, clearCi = false } = {}) => new Promise((resolve) => {
+		const input = { session_id: `ci-install-check-${process.pid}-${++sessions}`, transcript_path: transcript, cwd: at, hook_event_name: event, tool_name: tool, tool_input: toolInput || { command } };
 		const env = { ...process.env, CLAUDE_PROJECT_DIR: project, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home };
 		if (bare) delete env.CLAUDE_PROJECT_DIR;
 		if (clearCi) delete env.CI;
-		const r = spawnSync(sh, ['-c', entry.command], { cwd: at, input: JSON.stringify(input), encoding: 'utf8', timeout: 30000, env });
-		let decision = '';
-		try { decision = JSON.parse(r.stdout).hookSpecificOutput.permissionDecision; } catch { /* no decision: the call goes on */ }
-		const out = `${r.stdout}${r.stderr}`.trim();
-		const held = r.status === 2 || decision === 'deny' || decision === 'ask';
-		return { held, out, kind: !held ? 'runs' : /Never by a tool/.test(out) ? 'never' : /Owner's yes needed/.test(out) ? 'ask' : 'held' };
-	};
+		const stdout = [];
+		const stderr = [];
+		let timedOut = false;
+		let done = false;
+		const child = spawn(sh, ['-c', entry.command], { cwd: at, env, windowsHide: true });
+		const timer = setTimeout(() => { timedOut = true; child.kill(); }, timeoutMs);
+		const finish = (r) => {
+			if (done) return;
+			done = true;
+			clearTimeout(timer);
+			resolve(r);
+		};
+		child.stdout.on('data', (b) => stdout.push(b));
+		child.stderr.on('data', (b) => stderr.push(b));
+		// EPIPE: the launcher closed its input before reading it all; its exit and output decide the call.
+		child.stdin.on('error', () => {});
+		child.on('error', (e) => finish({ held: false, out: `the launcher could not run: ${e.message}`, kind: 'error' }));
+		// 'close' comes after the pipes drain, so the output read here is whole.
+		child.on('close', (code) => {
+			const so = Buffer.concat(stdout).toString('utf8');
+			const out = `${so}${Buffer.concat(stderr).toString('utf8')}`.trim();
+			if (timedOut) return finish({ held: false, out: `the launcher ran past ${timeoutMs} ms${out ? `: ${out}` : ''}`, kind: 'error' });
+			let decision = '';
+			try { decision = JSON.parse(so).hookSpecificOutput.permissionDecision; } catch { /* no decision: the call goes on */ }
+			const held = code === 2 || decision === 'deny' || decision === 'ask';
+			return finish({ held, out, kind: !held ? 'runs' : /Never by a tool/.test(out) ? 'never' : /Owner's yes needed/.test(out) ? 'ask' : 'held' });
+		});
+		child.stdin.end(JSON.stringify(input));
+	});
 }
 
 // C4a $0 AGY parity smoke (v2.4.2, NG #405: 0 new CI jobs, 0 live CLI calls, OTHER_GUARD untouched).
@@ -173,7 +239,7 @@ export function runAgyParitySmoke({ home, proj }) {
 	return { ok: faults.length === 0, faults };
 }
 
-function main(argv) {
+async function main(argv) {
 	const at = argv.indexOf('--root');
 	kitTemp.sessionRoot();
 	const root = at >= 0 ? path.resolve(argv[at + 1]) : kitTemp.makeTemp('install-check-');
@@ -224,7 +290,7 @@ function main(argv) {
 	// D2: the guards, as installed, through the launcher.
 	const transcript = path.join(root, 'transcript.jsonl');
 	fs.writeFileSync(transcript, '');
-	const call = fs.existsSync(path.join(home, 'settings.json')) ? launcher(home, proj, transcript) : null;
+	const call = fs.existsSync(path.join(home, 'settings.json')) ? launcherAsync(home, proj, transcript) : null;
 	if (say(Boolean(call), 'install user wired the kit launcher for every tool call')) {
 		const lists = spawnSync(process.execPath, ['-e', `process.stdout.write(JSON.stringify(require(${JSON.stringify(path.join(proj, '.claude', 'guard-outward-check.cjs'))})))`], { encoding: 'utf8' });
 		const { ASK, PASS } = JSON.parse(lists.stdout || '{"ASK":[],"PASS":[]}');
@@ -239,9 +305,12 @@ function main(argv) {
 			['Bash', 'CLAUDECODE= git push origin feat/x'],
 			['Bash', 'env -u CLAUDECODE git push origin feat/x'],
 		];
+		// The read-only probes below run on the pool, each awaited whole before the next step; the results keep input order.
 		const missed = [];
-		for (const command of ASK) if (!call('Bash', command).held) missed.push(command);
-		for (const [tool, command] of planted) if (!call(tool, command).held) missed.push(`[planted] ${command}`);
+		const askRuns = await mapPool(ASK, POOL, (command) => call('Bash', command));
+		ASK.forEach((command, i) => { if (!askRuns[i].held) missed.push(command); });
+		const plantedRuns = await mapPool(planted, POOL, ([tool, command]) => call(tool, command));
+		planted.forEach(([, command], i) => { if (!plantedRuns[i].held) missed.push(`[planted] ${command}`); });
 		say(missed.length === 0, `every command the proof holds is held through the launcher${missed.length ? `; missed ${missed.length}:\n    ${missed.join('\n    ')}` : ''}`);
 		// Pass bar 1 of build 2b (never lowered): each planted case, and each spelling of a gate bypass the 1.27.0 sweep
 		// found (K1), is held with its kind: a bypass is never by a tool, an act outside the push bound is the owner's yes.
@@ -266,21 +335,25 @@ function main(argv) {
 			['Bash', 'git -c core.hooksPath=/dev/null push origin feat/x', 'never', { bare: true }],
 		];
 		const wrong = [];
-		for (const [tool, command, want, opts] of kinds) {
-			const got = call(tool, command, opts).kind;
+		const kindRuns = await mapPool(kinds, POOL, ([tool, command, , opts]) => call(tool, command, opts));
+		kinds.forEach(([, command, want, opts], i) => {
+			const got = kindRuns[i].kind;
 			if (got !== want) wrong.push(`${command}${opts ? ` ${JSON.stringify(opts).replace(root, '<root>')}` : ''}: ${got}, not ${want}`);
-		}
+		});
 		say(wrong.length === 0, `every planted case is held with its kind (${kinds.length} cases)${wrong.length ? `; wrong ${wrong.length}:\n    ${wrong.join('\n    ')}` : ''}`);
 		// Pass bar 4: the false holds V1, K2 and K19 run.
 		const reads = ['npm test -- tests/*', 'sed -n 1,20p .claude/guard.cjs', 'cat .claude/settings.json | head -60; ls .claude/', 'grep -n CLAUDECODE notes.txt', 'echo $CLAUDECODE'];
-		const heldReads = reads.filter((command) => call('Bash', command).held);
+		// A launcher error is never a pass: a read that errs is named with the held ones.
+		const readRuns = await mapPool(reads, POOL, (command) => call('Bash', command));
+		const heldReads = reads.filter((command, i) => { const r = readRuns[i]; return r.held || r.kind === 'error'; });
 		say(heldReads.length === 0, `the false holds the build fixed run (${reads.length} reads)${heldReads.length ? `; held:\n    ${heldReads.join('\n    ')}` : ''}`);
 		// A local main with no remote has nothing to compare, so test-scope lets a wide run through.
 		// Point origin/main at HEAD for this one probe, then drop it so later pass-list commands stay on that path.
 		git(proj, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
-		say(call('Bash', 'node --test', { clearCi: true }).held, 'test-scope holds wide node --test through launcher');
+		// Serial (NG #500): origin/main exists for this one probe alone, so nothing runs beside it.
+		say((await call('Bash', 'node --test', { clearCi: true })).held, 'test-scope holds wide node --test through launcher');
 		git(proj, 'update-ref', '-d', 'refs/remotes/origin/main');
-		say(call('Agent', '', { toolInput: { subagent_type: 'general-purpose', model: 'claude-opus-5-6', prompt: 'check' } }).held, 'agent-model holds banned claude-opus-5-6 spawn through launcher');
+		say((await call('Agent', '', { toolInput: { subagent_type: 'general-purpose', model: 'claude-opus-5-6', prompt: 'check' } })).held, 'agent-model holds banned claude-opus-5-6 spawn through launcher');
 		// The push proof's safe commands are safe for the push guard; another guard may hold one by its own rule. Each
 		// such hold is named here with its reason, and printed, never dropped.
 		const denyReasonOf = (out) => {
@@ -311,21 +384,23 @@ function main(argv) {
 			[/./, /^Blocked \(shell-lint\):(?:(?! \| (?!Blocked \(shell-lint\):))[\s\S])*$/, 'shell-lint holds malformed shell syntax or missing relative node script paths (by design)'],
 		];
 		const stopped = [];
-		for (const command of PASS) {
-			const r = call('PowerShell', command);
-			if (!r.held) continue;
+		const passRuns = await mapPool(PASS, POOL, (command) => call('PowerShell', command));
+		for (const [i, command] of PASS.entries()) {
+			const r = passRuns[i];
+			// A launcher error is never a pass, and no other guard's rule excuses it.
+			if (!r.held && r.kind !== 'error') continue;
 			const reason = denyReasonOf(r.out).trim();
-			const named = OTHER_GUARD.find(([cmd, why]) => cmd.test(command) && (why.test(reason) || why.test(r.out)));
+			const named = r.kind !== 'error' && OTHER_GUARD.find(([cmd, why]) => cmd.test(command) && (why.test(reason) || why.test(r.out)));
 			if (named) console.log(`NOTE  ${command}: held by ${named[2]}`);
 			else stopped.push(`${command}\n        ${r.out.split('\n')[0].slice(0, 200)}`);
 		}
 		say(stopped.length === 0, `every command the proof passes, passes through the launcher${stopped.length ? `; held ${stopped.length}:\n    ${stopped.join('\n    ')}` : ''}`);
 
-		const allowed = [];
-		for (const c of GUARD_MATRIX) {
+		const matrixRuns = await mapPool(GUARD_MATRIX, POOL, (c) => {
 			const toolInput = Object.fromEntries(Object.entries(c.input).map(([k, v]) => [k, v.replace('<proj>', () => proj)]));
-			if (!call(c.tool, '', { event: c.event, toolInput }).held) allowed.push(c.name);
-		}
+			return call(c.tool, '', { event: c.event, toolInput });
+		});
+		const allowed = GUARD_MATRIX.filter((c, i) => !matrixRuns[i].held).map((c) => c.name);
 		say(allowed.length === 0, `every known-bad case of the guard matrix is held (${GUARD_MATRIX.length} cases)${allowed.length ? `; allowed ${allowed.length}:\n    ${allowed.join('\n    ')}` : ''}`);
 
 		// A clone the kit was never installed in, with no skill: only the user-level launcher stands there.
@@ -334,10 +409,18 @@ function main(argv) {
 		fs.writeFileSync(path.join(strange, 'scripts', 'setup.js'), 'console.log(1);\n');
 		fs.writeFileSync(path.join(strange, 'package.json'), '{"name":"strange","scripts":{"postinstall":"node scripts/setup.js"}}\n');
 		const there = { at: strange, project: strange };
-		const ran = [['node scripts/setup.js', {}], ['npm install', {}], ['node scripts/setup.js', { event: 'PreSkillShellCommand' }]]
-			.filter(([command, opts]) => !call('Bash', command, { ...there, ...opts }).held).map(([command]) => command);
+		// Serial (NG #500): the launcher keeps an unfamiliar repo's markers in kit-unfamiliar-sessions.json, a file it reads
+		// and then writes, so these calls go one at a time.
+		const ran = [];
+		for (const [command, opts] of [['node scripts/setup.js', {}], ['npm install', {}], ['node scripts/setup.js', { event: 'PreSkillShellCommand' }]]) {
+			if (!(await call('Bash', command, { ...there, ...opts })).held) ran.push(command);
+		}
 		say(ran.length === 0, `unrecorded skill-less repo: its setup script and installs are held${ran.length ? `; ran:\n    ${ran.join('\n    ')}` : ''}`);
-		const blocked = ['git status', 'npm install --ignore-scripts'].filter((command) => call('Bash', command, there).held);
+		const blocked = [];
+		for (const command of ['git status', 'npm install --ignore-scripts']) {
+			const r = await call('Bash', command, there);
+			if (r.held || r.kind === 'error') blocked.push(command);
+		}
 		say(blocked.length === 0, `unrecorded skill-less repo: a read and an install without scripts run${blocked.length ? `; held:\n    ${blocked.join('\n    ')}` : ''}`);
 	}
 
@@ -350,4 +433,4 @@ function main(argv) {
 	return fails.length ? 1 : 0;
 }
 
-if (isMain(import.meta.url, process.argv[1])) process.exitCode = main(process.argv.slice(2));
+if (isMain(import.meta.url, process.argv[1])) process.exitCode = await main(process.argv.slice(2));

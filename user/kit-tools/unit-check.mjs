@@ -200,36 +200,66 @@ export async function withTree(repo, rev, fn) {
 	}
 }
 
-// One node --test run of a file in a folder, without blocking: { stdout, timedOut }.
-function runOne(dir, file, ms) {
+// #221-P10 W1: a run reads only the tests a commit touched, so a file whose touched names are all literal runs just
+// those, through the kit harness's KIT_ONLY list. A loop's name (a ${...} slot) stands for names made at run time and
+// an empty set names nothing, so either runs its whole file (NG #499). Returns the sorted names, or null for a whole run.
+const literalNames = (names) => (names.size > 0 && [...names].every((n) => n !== '' && !n.includes('${')) ? [...names].sort() : null);
+// The { file: names } lists of a touched map, for the files that can run narrowed.
+const onlyOf = (touched) => Object.fromEntries([...touched].map(([f, names]) => [f, literalNames(names)]).filter(([, names]) => names));
+
+// One node --test run of a file in a folder, without blocking: { stdout, timedOut }. Given names, the run is narrowed to
+// them by a KIT_ONLY list written beside the tree (outside the commit's files) and removed when the run ends.
+function runOne(dir, file, ms, names = []) {
 	return new Promise((resolve) => {
-		const child = spawn(process.execPath, ['--test', '--test-reporter=tap', path.join(dir, file)], { cwd: dir, env: childEnv(), windowsHide: true });
+		const env = childEnv();
+		let list = null;
+		if (names.length) {
+			list = path.join(path.dirname(dir), `.uc-only-${process.pid}-${crypto.randomBytes(6).toString('hex')}.json`);
+			fs.writeFileSync(list, JSON.stringify(names.map((n) => `${file}::${n}`)));
+			env.KIT_ONLY = list;
+			env.KIT_REPO = dir;
+		}
+		const drop = () => {
+			if (list === null) return;
+			try { fs.unlinkSync(list); } catch { /* withTree removes the folder in any case */ }
+			list = null;
+		};
+		const child = spawn(process.execPath, ['--test', '--test-reporter=tap', path.join(dir, file)], { cwd: dir, env, windowsHide: true });
 		const out = [];
 		let size = 0;
 		let timedOut = false;
 		const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, ms);
 		child.stdout.on('data', (b) => { if (size < (1 << 26)) { out.push(b); size += b.length; } });
 		child.stderr.on('data', () => {});
-		child.on('error', () => { clearTimeout(timer); resolve({ stdout: '', timedOut }); });
-		child.on('close', () => { clearTimeout(timer); resolve({ stdout: Buffer.concat(out).toString('utf8'), timedOut }); });
+		child.on('error', () => { clearTimeout(timer); drop(); resolve({ stdout: '', timedOut }); });
+		child.on('close', () => { clearTimeout(timer); drop(); resolve({ stdout: Buffer.concat(out).toString('utf8'), timedOut }); });
 	});
 }
 
 // Runs each file in the tree on a pool of at most `workers` runs at once; one past the time limit is listed as timed out.
-async function runFiles(dir, files, ms, workers = 1) {
-	const states = new Map();
+// A file onlyMap names runs narrowed to its names first.
+async function runFiles(dir, files, ms, workers = 1, onlyMap = {}) {
+	const byFile = new Map();
 	const timedOut = [];
 	let next = 0;
 	const worker = async () => {
 		while (next < files.length) {
 			const f = files[next++];
-			const r = await runOne(dir, f, ms);
+			const only = onlyMap[f] || [];
+			let r = await runOne(dir, f, ms, only);
+			let states = parseTap(r.stdout);
+			// A narrowed run that lacks a name it asked for (a list the harness keyed another way, a file that does not read
+			// KIT_ONLY and failed to load) proves nothing about that name: the whole file runs again, fail-closed.
+			if (!r.timedOut && only.some((n) => !states.has(n))) {
+				r = await runOne(dir, f, ms);
+				states = parseTap(r.stdout);
+			}
 			if (r.timedOut) timedOut.push(f);
-			states.set(f, parseTap(r.stdout));
+			byFile.set(f, states);
 		}
 	};
 	await Promise.all(Array.from({ length: Math.max(1, Math.min(workers, files.length)) }, worker));
-	return { states, timedOut };
+	return { states: byFile, timedOut };
 }
 
 // TAP names a file that could not load by its path; that is the file's own result, not a test of it.
@@ -248,10 +278,11 @@ async function check(repo, hashes, ms, { workers = Math.min(MAX_WORKERS, 4), mod
 	const reported = new Set();
 	const memo = new Map();
 	const fault = (c, why) => faults.push(`${c.short} ${c.subject}: ${why}`);
-	// Files run in one commit's tree, memoized; one past the limit is a fault on that commit.
-	const runOn = async (c, rev, files) => {
-		const key = `${rev}|${files.join(',')}`;
-		if (!memo.has(key)) memo.set(key, rev === undefined || files.length === 0 ? { states: new Map(), timedOut: [] } : withTree(repo, rev, (dir) => runFiles(dir, files, ms, workers)));
+	// Files run in one commit's tree, memoized; one past the limit is a fault on that commit. The key holds the narrowed
+	// lists too, so a narrowed run is never reused where every test of a file is read.
+	const runOn = async (c, rev, files, only = {}) => {
+		const key = `${rev}|${files.join(',')}|${JSON.stringify(only)}`;
+		if (!memo.has(key)) memo.set(key, rev === undefined || files.length === 0 ? { states: new Map(), timedOut: [] } : withTree(repo, rev, (dir) => runFiles(dir, files, ms, workers, only)));
 		const run = await memo.get(key);
 		for (const f of run.timedOut) {
 			const k = `${c.short}|${f}`;
@@ -277,7 +308,8 @@ async function check(repo, hashes, ms, { workers = Math.min(MAX_WORKERS, 4), mod
 				const removed = removedNames(repo, c);
 				if (removed.length) fault(c, `deletes ${removed.map((n) => JSON.stringify(n)).join(', ')}; use retest:`);
 				const touched = new Map(c.tests.map((f) => [f, touchedTests(repo, c.hash, f)]));
-				const run = await runOn(c, c.hash, [...touched.keys()]);
+				const onlyRed = onlyOf(touched);
+				const run = await runOn(c, c.hash, [...touched.keys()], onlyRed);
 				if (pick(touched, run, (s) => s !== 'pass').length === 0) fault(c, NO_RED_TEST);
 				window.push(c);
 			}
@@ -288,7 +320,8 @@ async function check(repo, hashes, ms, { workers = Math.min(MAX_WORKERS, 4), mod
 				const all = new Map();
 				for (const r of window) {
 					const touched = new Map(r.tests.map((f) => [f, touchedTests(repo, r.hash, f)]));
-					const early = pick(touched, await runOn(r, r.hash, [...touched.keys()]), (s) => s === 'pass');
+					const onlyWin = onlyOf(touched);
+					const early = pick(touched, await runOn(r, r.hash, [...touched.keys()], onlyWin), (s) => s === 'pass');
 					if (early.length) fault(r, `passed before the code: ${early.join(', ')}`);
 					for (const [f, names] of touched) all.set(f, new Set([...(all.get(f) || []), ...names]));
 				}
@@ -299,7 +332,9 @@ async function check(repo, hashes, ms, { workers = Math.min(MAX_WORKERS, 4), mod
 				}
 				const whole = at === lastGreen ? treeTestFiles(repo, c.hash) : [];
 				const files = [...new Set([...all.keys(), ...whole])].sort();
-				const run = await runOn(c, c.hash, files);
+				// A file of the whole-tree run has every test read, so it is never narrowed.
+				const onlyGreen = Object.fromEntries(Object.entries(onlyOf(all)).filter(([f]) => !whole.includes(f)));
+				const run = await runOn(c, c.hash, files, onlyGreen);
 				const late = pick(all, run, failed);
 				const skipped = pick(all, run, (s) => s === 'skip');
 				if (late.length) fault(c, `still fails after the code: ${late.join(', ')}`);
