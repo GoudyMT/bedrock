@@ -188,7 +188,7 @@ jobs:
       # #219 (v2.5.2): a full PR run packs by the very map lanes sized it by, loaded by that run's id (the base commit's
       # map or an ancestor's), never by a lookup of its own that could find another map or none on this runner alone.
       - name: The sizing map for the packing, a full PR run
-        if: github.event_name == 'pull_request' && steps.scope.outputs.scope != 'changed'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.scope.outputs.scope != 'changed' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1083,6 +1083,7 @@ jobs:
       # #221-P6 (v2.5.2): helpers copied inside one code layer, a report only (exit 0, a warning); no step reads its
       # outcome, and the cleanup waits for its own owner-locked build.
       - name: Slop audit
+        id: slop
         if: ${{ !cancelled() }}
         shell: bash
         run: S="$RUNNER_TEMP/base/scripts/slop-audit.mjs"; [ -f "$S" ] || S=scripts/slop-audit.mjs; node "$S" --root .
@@ -1183,6 +1184,7 @@ jobs:
           if [ "${{ steps.unitcheck.outcome == 'failure' }}" = "true" ]; then faults="$faults unitcheck"; fi
           if [ "${{ steps.forwardwalk.outcome == 'failure' }}" = "true" ]; then faults="$faults forwardwalk"; fi
           if [ "${{ steps.orderlint.outcome == 'failure' }}" = "true" ]; then faults="$faults orderlint"; fi
+          if [ "${{ steps.slop.outcome == 'failure' }}" = "true" ]; then faults="$faults slop"; fi
           echo "base_faults=${faults# }" >> "$GITHUB_OUTPUT"
 
   # The required check. It runs even when a job it needs fails, and fails then: a job skipped because a job it needs

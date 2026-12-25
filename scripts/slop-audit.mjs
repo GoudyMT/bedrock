@@ -154,9 +154,11 @@ function functionsOf(code) {
 // Lexed code with import and export lists and require destructures blanked, so a name there is not counted as a call.
 const withoutBindings = (code) => code.replace(/\b(?:import|export)\s*\{[^}]*\}|\b(?:const|let|var)\s*\{[^}]*\}\s*=\s*require\b|\bmodule\s*\.\s*exports\s*=\s*\{[^}]*\}/g, (s) => s.replace(/[^\n]/g, ' '));
 
+const escapeRe = (s) => s.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+
 // Calls of a name: "name(" not after a dot and not its own declaration.
 function callsIn(code, name) {
-	const re = new RegExp(`(?<![\\w$.])${name.replace(/\$/g, '\\$')}\\s*\\(`, 'g');
+	const re = new RegExp(`(?<![\\w$.])${escapeRe(name)}\\s*\\(`, 'g');
 	let n = 0;
 	for (const m of code.matchAll(re)) {
 		const before = code.slice(Math.max(0, m.index - 40), m.index);
@@ -166,7 +168,7 @@ function callsIn(code, name) {
 }
 
 function isExported(code, name) {
-	const n = name.replace(/\$/g, '\\$');
+	const n = escapeRe(name);
 	return new RegExp(`\\bexport\\s+(?:default\\s+)?(?:async\\s+)?(?:function\\s*\\*?\\s*|(?:const|let|var)\\s+)${n}(?![\\w$])|\\bexport\\s*\\{[^}]*(?<![\\w$])${n}(?![\\w$])|\\bmodule\\s*\\.\\s*exports\\b[^;]*(?<![\\w$.])${n}(?![\\w$])|\\bexports\\s*\\.\\s*${n}(?![\\w$])`).test(code);
 }
 
