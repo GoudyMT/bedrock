@@ -77,7 +77,16 @@ const CURATED_ALLOWLIST = Object.freeze([
 	'files', 'syms', 'fps', 'ofps', 'tags', 'dirs',
 	'sev', 'trust', 'b', 'module', 'adrPath', 'adrRef',
 	'adrQuote', 'symPin', 'testPin',
+	// #192 C5: the four provenance keys the allowlist used to strip. A tombstone scope (--by-session, --by-file, --by-canary)
+	// and the anchor-clamped tie-break (rotationEpoch) read them, so a curated card keeps them, each held to its shape below.
+	'psid', 'pfile', 'pcanary', 'rotationEpoch',
 ]);
+const PROV_SHAPES = Object.freeze({
+	psid: (v) => typeof v === 'string' && /^[0-9a-f]{16}$/.test(v),
+	pfile: (v) => typeof v === 'string' && v !== '' && v.length <= 120 && !v.replace(/\\/g, '/').split('/').includes('..') && !/^(?:[A-Za-z]:|[\\/])/.test(v),
+	pcanary: (v) => typeof v === 'string' && CURATED_ID_RE.test(v),
+	rotationEpoch: (v) => Number.isSafeInteger(v) && v >= 0,
+});
 // Fields curateCandidate already runs through scanTextField (which holds the credential scan) or that are numbers.
 const TEXT_SCANNED_KEYS = new Set(['id', 'kind', 'class', 'cue', 'do', 'note', 'adrQuote', 'module', 'sev', 'trust', 'b']);
 const CURATED_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
@@ -298,6 +307,7 @@ export function curateCandidate(candidate, { requireBaselineZero = true, canaryT
 		if (!Object.hasOwn(candidate, key) || candidate[key] === undefined) continue;
 		if (key === 'id' || key === 'kind' || key === 'class' || key === 'cue' || key === 'do' || key === 'note' || key === 'adrQuote' || key === 'module' || key === 'sev' || key === 'trust') continue;
 		const val = candidate[key];
+		if (Object.hasOwn(PROV_SHAPES, key) && !PROV_SHAPES[key](val)) return { ok: false, reason: `invalid_${key}`, card: null };
 		sanitized[key] = Array.isArray(val) ? [...val] : (isObject(val) ? { ...val } : val);
 	}
 
@@ -503,6 +513,7 @@ export function writeCuratedCard({
 	requireBaselineZero = true,
 	canaryTokens = [],
 	canaryPhrases = [],
+	tombstonedIds = null,
 } = {}) {
 	if (key === null || key === undefined) {
 		throw new MemorySecurityError('signing key required for L3 curated card write', 'NULL_KEY');
@@ -515,6 +526,10 @@ export function writeCuratedCard({
 	const curated = curateCandidate(card, { requireBaselineZero, canaryTokens, canaryPhrases });
 	if (!curated.ok) {
 		return { ok: false, reason: curated.reason, quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
+	}
+	// #192 C5: a card the owner retired is not written back under the same id (the caller passes the tombstones in force).
+	if (tombstonedIds && typeof tombstonedIds.has === 'function' && tombstonedIds.has(curated.card.id)) {
+		return { ok: false, reason: 'tombstoned', quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
 	}
 
 	const existing = inspectExistingL3(abs, key, stopAt);

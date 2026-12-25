@@ -18,6 +18,7 @@ import crypto from 'node:crypto';
 import safeSpawn from './safe-spawn.cjs';
 import { readRedRunKey, RETRY_DIGEST_MAX_BYTES, validateRetryDigest } from './contracts.mjs';
 import { checkM7CiMirror, runPrePushGates } from './ci-fix-gates.mjs';
+import { appendEpisodeBestEffort } from './event-log.mjs';
 import { formatDelivery, loadShelf, rankCards } from './memory-core.mjs';
 import { checkCuratorGraduation, writeCuratedCard } from './memory-curator.mjs';
 import { isMemoryKilled } from './memory-kill.mjs';
@@ -647,6 +648,8 @@ function cmdDiagnose(d, root, argv) {
 						process.stderr.write(`ci-fix: note: the measured failure row was not written (${e.code || e.message})\n`);
 					}
 				}
+				// #192 C2: the round as one episode row, best effort (a fault of the episode log never changes a diagnosis).
+				appendEpisodeBestEffort(d.common, { kind: 'ci-fix', stage: 'diagnose', attempt: rounds.size + 1, ...(/^[0-9a-f]{40}$/.test(head) ? { head } : {}) });
 			}
 			return 0;
 		});

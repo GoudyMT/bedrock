@@ -14,7 +14,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import kitTemp from './kit-temp.cjs';
 import { BLANK, commitOf, countGate, gitOut, gitRun, gitShow, isTestFile, testsIn } from './count-gate.mjs';
 import { readRedRunKey, verifyProofRow } from './contracts.mjs';
-import { appendEventBestEffort } from './event-log.mjs';
+import { appendEpisodeBestEffort, appendEventBestEffort } from './event-log.mjs';
 import { formatSpringboard } from './springboard-core.mjs';
 
 const UNCHECKED = new Set(['chore', 'docs', 'build', 'ci']);
@@ -484,7 +484,11 @@ async function run(args) {
 	const commonRes = gitRun(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
 	const branchRes = gitRun(repo, ['symbolic-ref', '--short', 'HEAD']);
 	const buildKey = (branchRes.status === 0 ? branchRes.stdout.trim() : 'build').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/\.{2,}/g, '.').replace(/^-+/, '').slice(0, 64).replace(/-+$/, '') || 'build';
-	if (commonRes.status === 0) appendEventBestEffort(commonRes.stdout.trim(), { kind: 'build-stage', buildKey, stage: 'unit-check', src: 'unit', head: hashes[hashes.length - 1], detail: faults.length ? 'fail' : 'pass' });
+	if (commonRes.status === 0) {
+		appendEventBestEffort(commonRes.stdout.trim(), { kind: 'build-stage', buildKey, stage: 'unit-check', src: 'unit', head: hashes[hashes.length - 1], detail: faults.length ? 'fail' : 'pass' });
+		// #192 C2: the unit-check result as one episode row.
+		appendEpisodeBestEffort(commonRes.stdout.trim(), { kind: 'build-stage', stage: 'unit-check', head: hashes[hashes.length - 1], detail: faults.length ? 'fail' : 'pass' });
+	}
 	if (faults.length) {
 		process.stderr.write(`${faults.join('\n')}\n`);
 		// The springboard line (#38) goes to stdout: stderr stays one line per fault, which its readers count.

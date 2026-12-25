@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { checkCommonDir, hasSymlinkAncestor, readRedRunKey, signMemoryRow, validateMemoryOutcomeRow, verifyMemoryRow } from './contracts.mjs';
 import { lexSymbols } from './m4a-pyramid.mjs';
+import { clampEpoch } from './memory-episodes.mjs';
 import { isMemoryKilled } from './memory-kill.mjs';
 import { SECRET_VALUE } from './secret-patterns.mjs';
 import safeSpawn from './safe-spawn.cjs';
@@ -144,6 +145,11 @@ export function validateCardRow(card) {
 	if (cueText.trim() === '') errors.push('cue or do is required');
 	if (card.sev !== undefined && !(Number.isFinite(card.sev) && card.sev > 0 && card.sev <= 10)) errors.push('sev must be in (0, 10]');
 	if (card.trust !== undefined && !(Number.isFinite(card.trust) && card.trust >= 0 && card.trust <= 2)) errors.push('trust must be in [0, 2]');
+	// #192: the provenance a tombstone scope reads (psid session key, pfile file, pcanary canary id) and the epoch a tie-break reads.
+	if (card.rotationEpoch !== undefined && !(Number.isSafeInteger(card.rotationEpoch) && card.rotationEpoch >= 0)) errors.push('rotationEpoch must be a whole number >= 0');
+	if (card.psid !== undefined && !(typeof card.psid === 'string' && /^[0-9a-f]{16}$/.test(card.psid))) errors.push('psid must be 16 hex');
+	if (card.pfile !== undefined && !(typeof card.pfile === 'string' && card.pfile !== '' && card.pfile.length <= 120)) errors.push('pfile must be a short path');
+	if (card.pcanary !== undefined && !(typeof card.pcanary === 'string' && CANARY_ID_RE.test(card.pcanary))) errors.push('pcanary must be a canary id');
 	if (hasControlChar(card)) errors.push('card contains control characters');
 	const line = JSON.stringify(card);
 	if (/[\r\n]/.test(line)) errors.push('card row contains newline');
@@ -519,6 +525,30 @@ function gitBlobIdOfText(text) {
 	return crypto.createHash('sha1').update(`blob ${body.length}\0`).update(body).digest('hex');
 }
 
+// #192 C5: the card ids <memDir>/tombstones.jsonl retires. Every row must verify under the key (a bad row stops the shelf, exit 2);
+// the chain, the epoch file and the anchor are memory-tombstone.mjs's checks (loadTombstones), which the CLI and install make.
+function readTombstonedIds(tombPath, key, stopAt) {
+	const st = assertSafeRegularFile(tombPath, { maxBytes: L2_MAX_BYTES, stopAt });
+	if (!st) return new Set();
+	if (key === null || key === undefined) throw new MemorySecurityError('tombstones.jsonl present but signing key is null', 'NULL_KEY');
+	const ids = new Set();
+	for (const [i, line] of fs.readFileSync(tombPath, 'utf8').split('\n').entries()) {
+		const text = line.endsWith('\r') ? line.slice(0, -1) : line;
+		if (text === '') continue;
+		let row;
+		try {
+			row = JSON.parse(text);
+		} catch {
+			throw new MemorySecurityError(`tombstones corrupt JSON at line ${i + 1}`, 'CORRUPT_TOMBSTONES');
+		}
+		if (!isObject(row) || row.kind !== 'tombstone' || !Array.isArray(row.targetIds) || !verifyMemoryRow(row, key)) {
+			throw new MemorySecurityError(`tombstone HMAC verification failed at line ${i + 1}`, 'HMAC_TAMPER');
+		}
+		for (const id of row.targetIds) if (typeof id === 'string') ids.add(id);
+	}
+	return ids;
+}
+
 function loadL3Curated(l3Path, key, stopAt) {
 	const st = assertSafeRegularFile(l3Path, { maxBytes: L2_MAX_BYTES, stopAt });
 	if (!st) return { cards: [], quarantined: false, quarantinePath: null };
@@ -680,13 +710,20 @@ export function loadShelf({
 	// Layer 3: Local HMAC-signed curated cards. An omitted key is looked up where the launcher keeps it, so every caller
 	// verifies L3 the same way instead of dying on NULL_KEY.
 	let l3Key = key;
-	if ((l3Key === null || l3Key === undefined) && fs.lstatSync(pL3, { throwIfNoEntry: false })) {
+	const pTomb = path.join(memDir, 'tombstones.jsonl');
+	if ((l3Key === null || l3Key === undefined) && (fs.lstatSync(pL3, { throwIfNoEntry: false }) || fs.lstatSync(pTomb, { throwIfNoEntry: false }))) {
 		const keyDirs = [root];
 		if (path.basename(common) === '.git') keyDirs.push(path.dirname(common));
 		l3Key = readRedRunKey(keyDirs);
 	}
 	const l3Res = loadL3Curated(pL3, l3Key, common);
-	for (const r of l3Res.cards) allCards.push(r);
+	// A tombstone retires L3 cards only: an id that is an L1 or L2 card is never dropped by one.
+	const tombstoned = readTombstonedIds(pTomb, l3Key, common);
+	const retired = [];
+	for (const r of l3Res.cards) {
+		if (tombstoned.has(r.id)) retired.push(r.id);
+		else allCards.push(r);
+	}
 
 	// Load-time injection & #181 canary guard: a hostile or canary-leaking/tampered card never reaches delivery,
 	// and never gets to supersede anything.
@@ -712,8 +749,10 @@ export function loadShelf({
 		safeCards.push(c);
 	}
 
-	// Two-pass order-independent supersedes (F3). L2/L3 cards can never retire an L1 universal trap.
+	// Two-pass order-independent supersedes (F3). L2/L3 cards can never retire an L1 universal trap, and (#192 C5) an L3 curated
+	// card can never retire an L2 repo card: the lower layer yields to the higher one, never the other way round.
 	const l1Ids = new Set(safeCards.filter((c) => c._layer === 'L1').map((c) => c.id));
+	const l2Ids = new Set(safeCards.filter((c) => c._layer === 'L2').map((c) => c.id));
 	const superseded = new Set();
 	const blockedSupersedes = new Set();
 	for (const c of safeCards) {
@@ -721,6 +760,10 @@ export function loadShelf({
 		for (const target of c.supersedes) {
 			if (typeof target !== 'string' || !target) continue;
 			if (c._layer !== 'L1' && l1Ids.has(target)) {
+				blockedSupersedes.add(target);
+				continue;
+			}
+			if (c._layer === 'L3' && l2Ids.has(target)) {
 				blockedSupersedes.add(target);
 				continue;
 			}
@@ -733,6 +776,7 @@ export function loadShelf({
 		cards: active,
 		supersededIds: [...superseded],
 		blockedSupersedeIds: [...blockedSupersedes],
+		tombstonedIds: retired,
 		rejected,
 		quarantined: l3Res.quarantined,
 		quarantinePath: l3Res.quarantinePath,
@@ -807,8 +851,24 @@ export function rankCards(cards, query = {}, opts = {}) {
 		scored.push({ card, score: rawScore });
 	}
 
+	// #192 C3-lite: equal scores break by layer (L1 > L2 > L3), then by the card's rotation epoch held to the anchor
+	// (a valid epoch, at or under the anchor, beats none, and none beats an overbound one that no anchor vouches for), then newer
+	// epoch first, then by id. No anchor given: no epoch is trusted, so every epoch-bearing card is overbound.
+	const anchor = Number.isSafeInteger(opts.maxTrustedEpoch) ? opts.maxTrustedEpoch : null;
+	const layerRank = (c) => (c._layer === 'L1' ? 3 : c._layer === 'L2' ? 2 : c._layer === 'L3' ? 1 : 0);
+	const epochState = (c) => {
+		if (c.rotationEpoch === undefined) return { status: 1, epoch: 0 };
+		const clamp = clampEpoch(c.rotationEpoch, anchor === null ? -1 : anchor);
+		return clamp.ok && clamp.status === 'valid' ? { status: 2, epoch: clamp.epoch } : { status: 0, epoch: 0 };
+	};
 	scored.sort((a, b) => {
 		if (b.score !== a.score) return b.score - a.score;
+		const lr = layerRank(b.card) - layerRank(a.card);
+		if (lr !== 0) return lr;
+		const ea = epochState(a.card);
+		const eb = epochState(b.card);
+		if (eb.status !== ea.status) return eb.status - ea.status;
+		if (eb.epoch !== ea.epoch) return eb.epoch - ea.epoch;
 		const idA = String(a.card.id);
 		const idB = String(b.card.id);
 		return idA < idB ? -1 : (idA > idB ? 1 : 0);
@@ -826,8 +886,26 @@ export function rankCards(cards, query = {}, opts = {}) {
 	return picked;
 }
 
+/**
+ * The one selection every adapter (claude, agy, codex, t3, generic) shares, so a card that wins for one vendor wins for all (#204):
+ * the ranked cards, and whether the shelf abstains. A shelf abstains when no card clears ABSTAIN_THRESHOLD, and an abstaining
+ * shelf delivers 0 bytes.
+ *
+ * Args:
+ *     cards: the loaded shelf's cards
+ *     query: { files, syms, fps, twins, tags, dirs, text }
+ *     opts: rankCards' options, with maxTrustedEpoch the anchor's epoch
+ *
+ * Returns:
+ *     { ranked, abstain, threshold }
+ */
+export function selectWithAbstain(cards, query = {}, opts = {}) {
+	const ranked = rankCards(cards, query, opts);
+	return { ranked, abstain: ranked.length === 0, threshold: ABSTAIN_THRESHOLD };
+}
+
 export function selectCards(cards, query = {}, opts = {}) {
-	return rankCards(cards, query, opts);
+	return selectWithAbstain(cards, query, opts).ranked;
 }
 
 function renderCardBlock(card) {
@@ -1068,13 +1146,19 @@ export function loadShardedShelf({
 	}
 
 	let l3Key = key;
-	if ((l3Key === null || l3Key === undefined) && fs.lstatSync(pL3, { throwIfNoEntry: false })) {
+	const pTomb = path.join(memDir, 'tombstones.jsonl');
+	if ((l3Key === null || l3Key === undefined) && (fs.lstatSync(pL3, { throwIfNoEntry: false }) || fs.lstatSync(pTomb, { throwIfNoEntry: false }))) {
 		const keyDirs = [root];
 		if (path.basename(common) === '.git') keyDirs.push(path.dirname(common));
 		l3Key = readRedRunKey(keyDirs);
 	}
 	const l3Res = loadL3Curated(pL3, l3Key, common);
-	for (const r of l3Res.cards) allCards.push(r);
+	const tombstoned = readTombstonedIds(pTomb, l3Key, common);
+	const retired = [];
+	for (const r of l3Res.cards) {
+		if (tombstoned.has(r.id)) retired.push(r.id);
+		else allCards.push(r);
+	}
 
 	const rejected = [];
 	const safeCards = [];
@@ -1099,6 +1183,7 @@ export function loadShardedShelf({
 	}
 
 	const l1Ids = new Set(safeCards.filter((c) => c._layer === 'L1').map((c) => c.id));
+	const l2Ids = new Set(safeCards.filter((c) => c._layer === 'L2').map((c) => c.id));
 	const superseded = new Set();
 	const blockedSupersedes = new Set();
 	for (const c of safeCards) {
@@ -1106,6 +1191,10 @@ export function loadShardedShelf({
 		for (const target of c.supersedes) {
 			if (typeof target !== 'string' || !target) continue;
 			if (c._layer !== 'L1' && l1Ids.has(target)) {
+				blockedSupersedes.add(target);
+				continue;
+			}
+			if (c._layer === 'L3' && l2Ids.has(target)) {
 				blockedSupersedes.add(target);
 				continue;
 			}
@@ -1118,6 +1207,7 @@ export function loadShardedShelf({
 		cards: active,
 		supersededIds: [...superseded],
 		blockedSupersedeIds: [...blockedSupersedes],
+		tombstonedIds: retired,
 		rejected,
 		quarantined: l3Res.quarantined,
 		quarantinePath: l3Res.quarantinePath,
