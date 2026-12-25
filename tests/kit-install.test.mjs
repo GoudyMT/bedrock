@@ -1651,14 +1651,14 @@ test('kit-hook.cjs prompt resolves kit-prompt.mjs through kitDir, and runs its i
 test('holds.json carries 5 security, 16 high and 2 process holds, with grounding and warm-agents process and ci-fix enforce', () => {
   const holds = JSON.parse(fs.readFileSync(path.resolve('user/kit-hooks/holds.json'), 'utf8')).holds;
   const count = (t) => holds.filter((h) => h.tier === t).length;
-  assert.deepEqual([count('security'), count('high'), count('process')], [5, 20, 3]);
+  assert.deepEqual([count('security'), count('high'), count('process')], [5, 22, 3]);
   const tierOf = (id) => holds.find((h) => h.id === id)?.tier;
   assert.equal(tierOf('grounding'), 'process');
   assert.equal(tierOf('warm-agents'), 'process');
   assert.equal(tierOf('shell-lint'), 'process');
   for (const id of ['kit-gate', 'spawn-list', 'record-counts']) assert.equal(tierOf(id), 'high', id);
   assert.equal(holds.find((h) => h.id === 'ci-fix').mode, 'enforce');
-  assert.equal(holds.length, 28, 'no hold added or dropped by the flip');
+  assert.equal(holds.length, 30, 'no hold added or dropped by the flip');
 });
 
 // why: catches scripts/kit-prompt.mjs promptCheckReport drifting from scripts/kit.mjs promptCheckReport (U6)
@@ -2580,4 +2580,25 @@ test('EVT-0441 c13: scrub supports --include-ignored full walk, keeps SCRUB_SKIP
   const linkedTarget = path.join(linkShadowDir, 'shadow-evt-0441-scrub-gitignore.jsonl');
   scrub({ kit: dir, shadowPath: linkedTarget });
   assert.equal(fs.existsSync(path.join(outsideShadow, 'shadow-evt-0441-scrub-gitignore.jsonl')), false, 'must refuse writing shadow row through symlinked dir');
+});
+
+// why: guards rule:security-standards (#201: installing project keeps the narrow PreToolUse Skill -> kit-hook.cjs skill-gate hook intact and idempotent)
+test('install project (#201): keeps narrow PreToolUse Skill skill-gate hook idempotently', () => {
+  const home = makeTemp('kit-201-home-');
+  const proj = makeTemp('kit-201-proj-');
+  const kit = path.resolve('.');
+  install({ kit, home, target: 'user' });
+  install({ kit, home, target: 'project', projectDir: proj });
+  install({ kit, home, target: 'project', projectDir: proj });
+  const installedSettings = JSON.parse(read(path.join(proj, '.claude', 'settings.json')));
+  assert.deepEqual(installedSettings.hooks?.PreToolUse, [{
+    matcher: 'Skill',
+    hooks: [{
+      type: 'command',
+      command: 'node',
+      args: [`${proj.split(path.sep).join('/')}/.claude/kit-hook.cjs`, 'skill-gate'],
+      timeout: 10,
+      onFailure: 'block',
+    }],
+  }]);
 });

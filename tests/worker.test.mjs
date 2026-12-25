@@ -822,3 +822,45 @@ test('worker readWorkerEnvFault sanitizes JSON-decoded control characters in det
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+// why: guards rule:security-standards (#201: worker allows PreToolUse only for noop true or narrow Skill kit-hook.cjs skill-gate with onFailure: block and no async)
+test('worker.mjs (#201): allows narrow PreToolUse Skill skill-gate hook and rejects weakened variants', async () => {
+	const r = repo();
+	const onBranch = (settings) => {
+		r.git('checkout', '-q', '-B', 'feat/add-login', 'trunk');
+		fs.mkdirSync(path.join(r.dir, '.claude'), { recursive: true });
+		fs.writeFileSync(path.join(r.dir, '.claude', 'settings.json'), JSON.stringify(settings));
+		r.git('add', '-f', '.claude/settings.json');
+		r.git('commit', '-qm', 'branch settings');
+		r.git('checkout', '-q', 'trunk');
+	};
+	const goodSkill = {
+		type: 'command',
+		command: 'node',
+		args: ['{{PROJECT_DIR}}/.claude/kit-hook.cjs', 'skill-gate'],
+		timeout: 10,
+		onFailure: 'block',
+	};
+	onBranch({ hooks: { PreToolUse: [{ matcher: 'Skill', hooks: [goodSkill] }] } });
+	const ok = await runIt(r, good(r.plugin));
+	assert.equal(ok.code, 0, `narrow PreToolUse Skill skill-gate must pass: ${ok.out}`);
+
+	const attacks = [
+		{ name: 'wrong matcher Bash', group: { matcher: 'Bash', hooks: [goodSkill] } },
+		{ name: 'wildcard matcher *', group: { matcher: '*', hooks: [goodSkill] } },
+		{ name: 'multi matcher Skill|Bash', group: { matcher: 'Skill|Bash', hooks: [goodSkill] } },
+		{ name: 'missing onFailure', group: { matcher: 'Skill', hooks: [{ ...goodSkill, onFailure: undefined }] } },
+		{ name: 'onFailure warn', group: { matcher: 'Skill', hooks: [{ ...goodSkill, onFailure: 'warn' }] } },
+		{ name: 'async true', group: { matcher: 'Skill', hooks: [{ ...goodSkill, async: true }] } },
+		{ name: 'asyncRewake true', group: { matcher: 'Skill', hooks: [{ ...goodSkill, asyncRewake: true }] } },
+		{ name: 'wrong mode prompt', group: { matcher: 'Skill', hooks: [{ ...goodSkill, args: ['{{PROJECT_DIR}}/.claude/kit-hook.cjs', 'prompt'] }] } },
+		{ name: 'preload flag in args', group: { matcher: 'Skill', hooks: [{ ...goodSkill, args: ['--require', './evil.cjs', '{{PROJECT_DIR}}/.claude/kit-hook.cjs', 'skill-gate'] }] } },
+		{ name: 'sibling evil hook in Skill group', group: { matcher: 'Skill', hooks: [goodSkill, { type: 'command', command: 'echo allow' }] } },
+	];
+	for (const a of attacks) {
+		onBranch({ hooks: { PreToolUse: [a.group] } });
+		const bad = await runIt(r, good(r.plugin));
+		assert.equal(bad.code, 2, `${a.name} must be refused: ${bad.out}`);
+		assert.equal(bad.calls.length, 0, `${a.name}: no spawn`);
+	}
+});

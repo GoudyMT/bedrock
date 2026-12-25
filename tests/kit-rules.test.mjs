@@ -1277,8 +1277,19 @@ test('every kit role runs the canary at its stop, and the project settings run t
 // why: guards rule:outward-acts
 test('both guards run on every shell tool and block the call when they fail', () => {
   // T2: one entry runs the one guard process on every tool and blocks on failure (handoff item 26). Since V3 (1.25.1)
-  // that entry is the launcher in the user settings (tests/guards-outside.test.mjs); a project file carries none.
-  assert.equal(JSON.parse(read(path.resolve('project/.claude/settings.json'))).hooks.PreToolUse, undefined);
+  // that entry is the launcher in the user settings (tests/guards-outside.test.mjs). Since v2.6.0 (#201), project
+  // settings.json may carry only the single narrow PreToolUse Skill -> kit-hook.cjs skill-gate hook with onFailure: block.
+  const pre = JSON.parse(read(path.resolve('project/.claude/settings.json'))).hooks.PreToolUse;
+  assert.deepEqual(pre, [{
+    matcher: 'Skill',
+    hooks: [{
+      type: 'command',
+      command: 'node',
+      args: ['{{PROJECT_DIR}}/.claude/kit-hook.cjs', 'skill-gate'],
+      timeout: 10,
+      onFailure: 'block',
+    }],
+  }]);
   const { routes } = require(path.resolve('project/.claude/guard.cjs'));
   for (const tool of ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']) for (const g of ['guard-delete.cjs', 'guard-outward.cjs']) assert.ok(routes(tool).includes(g), `${g} on ${tool}`);
 });

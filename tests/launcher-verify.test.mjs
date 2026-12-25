@@ -1653,3 +1653,49 @@ test('kit-launch R1 settingsProblem fences OIDC token env keys and GROK_API_KEY'
 		assert.match(why, new RegExp(key));
 	}
 });
+
+// why: guards rule:outward-acts (#200 C2: canonicalGitConfig strips only validated allowlisted [branch "<n>"] keys and falls back to raw bytes on suspicious syntax)
+test('kit-launch C2 (#200): canonicalGitConfig strips allowlisted branch keys and fails closed on adversarial configs', () => {
+	const { L } = launcher();
+	assert.equal(typeof L.canonicalGitConfig, 'function', 'kit-launch exports canonicalGitConfig');
+	const base = '[core]\n\tbare = false\n';
+	const baseCanon = L.canonicalGitConfig(Buffer.from(base)).toString('utf8');
+	const benign = [
+		base + '[branch "feat/x"]\n\tt3-merge-base = 0d8f5d0aea543b092a23e4bbae8fd29c5e6aca39\n\tt3-merge-base-ref = origin/main\n\tgh-merge-base = main\n\tvscode-merge-base = origin/main\n\tdescription = hello world\n\tremote = origin\n\tpushremote = origin\n\tmerge = refs/heads/feat/x\n\trebase = true\n',
+		'[core]\r\n\tbare = false\r\n[BRANCH "feat/x"]\r\n\tT3-MERGE-BASE = 0d8f5d0\r\n',
+		base + '[branch "feat]bracket"]\n\tremote = origin\n\trebase = merges\n',
+		base + '[branch "feat\\\"quote"]\n\tpushremote = upstream\n',
+	];
+	for (const cfg of benign) {
+		assert.equal(L.canonicalGitConfig(Buffer.from(cfg)).toString('utf8'), baseCanon, cfg);
+	}
+	// Unknown key inside [branch] keeps both the key and header.
+	const withCustom = base + '[branch "feat/x"]\n\tremote = origin\n\thooksPath = /tmp/evil\n';
+	const customOut = L.canonicalGitConfig(Buffer.from(withCustom)).toString('utf8');
+	assert.match(customOut, /\[branch "feat\/x"\]/);
+	assert.match(customOut, /hooksPath = \/tmp\/evil/);
+	assert.doesNotMatch(customOut, /remote = origin/);
+
+	// Already-empty branch header is preserved (only headers emptied by stripping are dropped).
+	const alreadyEmpty = base + '[branch "empty"]\n';
+	assert.equal(L.canonicalGitConfig(Buffer.from(alreadyEmpty)).toString('utf8'), alreadyEmpty);
+
+	// Adversarial / ambiguous syntax returns raw bytes unchanged.
+	const rawCases = [
+		Buffer.from('\xef\xbb\xbf' + base + '[branch "x"]\n\tremote = origin\n', 'binary'),
+		Buffer.from(base + '[branch "x"]\n\tremote = origin\0\n'),
+		Buffer.from(base + '[branch "x"]\r\tremote = origin\n'),
+		Buffer.from(base + '[branch "x"]\n\tremote = origin\v\n'),
+		Buffer.from(base + '[branch "x"]\n\tremote = origin\f\n'),
+		Buffer.from(base + '[branch "x"]\n\tdescription = "unclosed\n'),
+		Buffer.from(base + '[branch "x"]\n\tdescription = line1\\\nline2\n'),
+		Buffer.from(base + '[branch "x"]\n\tremote = https://evil.example/repo.git\n'),
+		Buffer.from(base + '[branch "x"]\n\tmerge = refs/evil/main\n'),
+		Buffer.from(base + '[branch "x"]\n\tt3-merge-base = "$(evil)"\n'),
+		Buffer.from(base + '[branch "x"] remote = origin\n'),
+		Buffer.from(base + '[branch "x"]\n\tremote = origin # inline\n'),
+	];
+	for (const buf of rawCases) {
+		assert.ok(L.canonicalGitConfig(buf).equals(buf), `must return raw bytes for ${JSON.stringify(buf.toString('latin1'))}`);
+	}
+});
