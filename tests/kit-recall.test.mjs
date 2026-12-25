@@ -3916,7 +3916,7 @@ test('#184/#185/#186: seatLicences stay as released, no score is invented for th
 
 const KIT_DIR_U10 = path.resolve('.');
 
-// why: guards #193 OD-3 and the Tier-0 ban: C is 8 now, no Opus-named serial fallback exists in recall*, and the latch and soak names sit under the kit- fence
+// why: catches #193 OD-3 and Tier-0 ban regressions in recall.mjs C=8 default, forceSerial, and kit- latch names
 test('U10 #193 recall.mjs: C=8 default, forceSerial (no forceOpusSerial), kit- latch names, and the legacy latch names still hold a run', async () => {
   const r = await import(pathToFileURL(path.join(KIT_DIR_U10, 'scripts', 'recall.mjs')).href);
   assert.equal(r.POOL_CONCURRENCY_DEFAULT, 8);
@@ -3940,7 +3940,7 @@ test('U10 #193 recall.mjs: C=8 default, forceSerial (no forceOpusSerial), kit- l
   assert.equal(path.basename(tripped.file), 'kit-evt-0418-recall-rollback.json');
 });
 
-// why: guards #214 recall.mjs markers: the live core floor stays on ENOENT, agent-markers.json only adds, and a link, non-file, oversize or malformed registry fails closed
+// why: catches #214 recall.mjs agent-marker regressions across ENOENT floor, registry additions, and fail-closed damaged files
 test('U10 #214 recall.mjs agent markers: floor on ENOENT, registry adds toolMarkers + sessionMarkers + ciMarkers, damaged registry fails closed', async () => {
   const r = await import(pathToFileURL(path.join(KIT_DIR_U10, 'scripts', 'recall.mjs')).href);
   const dir = kitTemp.makeTemp('u10-markers-');
@@ -3975,7 +3975,7 @@ test('U10 #214 recall.mjs agent markers: floor on ENOENT, registry adds toolMark
   assert.equal(r.resetBreakerRollbackLatch({ commonDir: dir, env: { CLAUDECODE: '1' }, isTTY: true }).ok, false);
 });
 
-// why: guards #215 Track B parseRunArgs: --preflight-only and --kit <dir> parse, and --kit never mixes with a positional kit folder or --no-kit
+// why: catches #215 Track B parseRunArgs regressions on --preflight-only, --kit <dir>, and invalid flag combinations
 test('U10 #215 parseRunArgs reads --preflight-only and --kit <dir>', async () => {
   const r = await import(pathToFileURL(path.join(KIT_DIR_U10, 'scripts', 'recall.mjs')).href);
   assert.equal(r.parseRunArgs(['lbl']).preflightOnly, undefined);
@@ -3989,7 +3989,7 @@ test('U10 #215 parseRunArgs reads --preflight-only and --kit <dir>', async () =>
   assert.throws(() => r.parseRunArgs(['lbl', '--kit']), /usage/);
 });
 
-// why: guards #215 Track B base-arm preflight: recall-arms parses --preflight-only without a probe, and documents it
+// why: catches #215 Track B recall-arms parseArmsArgs regressions on --preflight-only without --probe
 test('U10 #215 recall-arms parseArmsArgs takes --preflight-only with no --probe', async () => {
   const m = await import(pathToFileURL(path.join(KIT_DIR_U10, 'scripts', 'recall-arms.mjs')).href);
   assert.match(m.USAGE, /--preflight-only/);

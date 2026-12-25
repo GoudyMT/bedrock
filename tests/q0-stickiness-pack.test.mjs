@@ -28,7 +28,7 @@ const json = (k) => {
 const clone = (o) => JSON.parse(JSON.stringify(o));
 const BANNED = /opus|carbon|5[.-]6/i;
 
-// why: the pack is data plus code; any non-ASCII byte, arrow glyph or banned model name breaks a kit rule
+// why: catches non-ASCII bytes, unicode arrows, banned Claude 5.6 names, or latch paths in the 8 pack files
 test('all 8 pack files exist, are pure ASCII, hold no unicode arrow, no Claude 5.6, and no latch path', () => {
 	for (const k of Object.keys(FILES)) {
 		assert.equal(fs.existsSync(abs(k)), true, `${FILES[k]} is missing`);
@@ -40,7 +40,7 @@ test('all 8 pack files exist, are pure ASCII, hold no unicode arrow, no Claude 5
 	for (const k of ['manifestJson', 'goals', 'waivers', 'calibration']) assert.equal(json(k).rollbackLatchPath, null, k);
 });
 
-// why: the real manifest must hold, and a check that runs lighter locally than in CI is the L3 cause of the churn
+// why: catches faults in the shipped manifest or local vs CI argument drift that causes L3 churn
 test('the shipped manifest has no faults and every check runs the same args locally and in CI', async () => {
 	const m = await load('manifest');
 	const doc = m.loadManifest();
@@ -51,7 +51,7 @@ test('the shipped manifest has no faults and every check runs the same args loca
 	assert.deepEqual(m.manifestDrift(doc, Object.fromEntries(doc.checks.map((c) => [c.id, c.ci])), 'ci'), []);
 });
 
-// why: unpinned negative controls - each fault is planted into a copy of the REAL manifest, one per class, and must be caught
+// why: catches uncaught planted fault classes in unpinned copies of the real manifest
 test('manifest negative controls: every planted fault class is caught, none pinned to a literal', async () => {
 	const m = await load('manifest');
 	const real = m.loadManifest();
@@ -92,7 +92,7 @@ test('manifest negative controls: every planted fault class is caught, none pinn
 	assert.throws(() => m.manifestDrift(real, all, 'both'), /side must be/);
 });
 
-// why: a manifest file that is not ASCII or not JSON must throw, never load
+// why: catches loadManifest accepting non-ASCII or non-JSON files instead of throwing
 test('loadManifest rejects non-ASCII and non-JSON files', async () => {
 	const m = await load('manifest');
 	const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.env.TMPDIR || '.', 'q0-'));
@@ -109,7 +109,7 @@ test('loadManifest rejects non-ASCII and non-JSON files', async () => {
 	}
 });
 
-// why: goals are the Q0 acceptance numbers; the break-even arithmetic must hold in the file itself
+// why: catches inconsistent Q0 goal numbers, weights not summing to 1, or missing NG bans
 test('goals: Q0 numbers are consistent, weights sum to 1, the six NG bans are named', () => {
 	const g = json('goals');
 	assert.equal(g.q0.totalFiles, 546);
@@ -123,7 +123,7 @@ test('goals: Q0 numbers are consistent, weights sum to 1, the six NG bans are na
 	assert.equal(g.northStar.hookEdits, 0);
 });
 
-// why: NG #423 allows at most 2 waivers, each fully named; the shipped ledger starts empty
+// why: catches a 3rd waiver, prose waiver, or non-empty shipped waiver ledger violating NG #423
 test('waiver ledger: max 2 waivers, shipped empty, a 3rd waiver or a prose waiver is refused', () => {
 	const w = json('waivers');
 	assert.equal(w.maxWaivers, 2);
@@ -132,7 +132,7 @@ test('waiver ledger: max 2 waivers, shipped empty, a 3rd waiver or a prose waive
 	assert.equal(w.waivers.length, 0);
 });
 
-// why: the calibration table must reproduce from its own inputs with the formulas, for all 4 regimes
+// why: catches calibration table drift where regime A, score, or grade fails to recompute from goals.json
 test('calibration: every regime A, score and grade recompute from goals.json', async () => {
 	const c = await load('calibrate');
 	const cal = json('calibration');
@@ -147,7 +147,7 @@ test('calibration: every regime A, score and grade recompute from goals.json', a
 	assert.ok(cal.recallModels.includes('claude-haiku-5-5'));
 });
 
-// why: unpinned controls on calibration - plant faults into a copy of the real table
+// why: catches banned seats, wrong score, grade, A, or latch path planted into copies of the calibration table
 test('calibration negative controls: banned seats, a wrong score, grade, A and latch are caught', async () => {
 	const c = await load('calibrate');
 	const cal = json('calibration');
@@ -177,7 +177,7 @@ test('calibration negative controls: banned seats, a wrong score, grade, A and l
 	assert.notDeepEqual(c.calibrationFaults(null, goals), []);
 });
 
-// why: the axis formulas are the contract; pin them to values the R4 table prints
+// why: catches axis formula drift in A, T, C, D and weighted score against the locked R4 table values
 test('calibrate axes: A, T, C, D and the weighted score match the locked formulas', async () => {
 	const c = await load('calibrate');
 	assert.equal(c.axisA(281.5 - 183.25), 82.0);
@@ -201,7 +201,7 @@ test('calibrate axes: A, T, C, D and the weighted score match the locked formula
 	assert.equal(c.gradeOf(51.6), 'RED');
 });
 
-// why: the CLI form must exit 0 on the shipped data
+// why: catches CLI failure of scripts/calibrate.mjs on the shipped calibration data
 test('node scripts/calibrate.mjs exits 0 on the shipped calibration', async () => {
 	const { spawnSync } = await import('node:child_process');
 	assert.equal(fs.existsSync(abs('calibrate')), true, 'scripts/calibrate.mjs is missing');
@@ -210,7 +210,7 @@ test('node scripts/calibrate.mjs exits 0 on the shipped calibration', async () =
 	assert.match(r.stdout, /Faults: 0/);
 });
 
-// why: a PR body never holds a Requested by line, an AI attribution line or non-ASCII text
+// why: catches Requested by lines, AI attribution lines, or non-ASCII text slipping into pr-body-render output
 test('pr-body-render: Lean shape, ASCII, and every banned line or glyph is refused', async () => {
 	const { renderPrBody } = await load('render');
 	const body = renderPrBody({ why: 'Because rework cost 2x.', changes: ['add manifest', 'add rollup'], tests: ['node --test tests/q0-stickiness-pack.test.mjs'], risks: ['none'] });
@@ -229,7 +229,7 @@ test('pr-body-render: Lean shape, ASCII, and every banned line or glyph is refus
 	assert.throws(() => renderPrBody(), /why is required/);
 });
 
-// why: unmeasured spend must show apart, never as $0 inside the measured total
+// why: catches unmeasured spend miscounted as $0 inside measured totals or bad rows dropped in spend-rollup
 test('spend-rollup: micro-dollar sums, unmeasured rows apart, bad rows counted', async () => {
 	const { rollupSpend } = await load('spend');
 	const rows = [

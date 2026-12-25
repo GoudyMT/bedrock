@@ -3729,7 +3729,7 @@ const U7_BASH = process.platform === 'win32' ? (() => {
 })() : 'bash';
 const u7Msys = (p) => (process.platform === 'win32' ? p.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (m, d) => `/${d.toLowerCase()}`) : p);
 
-// why: T01 a for-loop over an MSYS-form glob must be read by the guard as bash lists it, not held as an unlistable glob, and its write twins stay held
+// why: catches T01 regressions where a for-loop over an MSYS-form glob is held as an unlistable glob or its write twins slip past
 // planted: {"file":"project/.claude/owner-proof.cjs","was":"listed(dir) || listed(dir.replace(","to":"listed(dir) || false && listed(dir.replace("}
 test('U7 T01: a for-loop over an MSYS-form glob is read, and its write twin, an unlistable glob and a spaced name stay held', () => {
 	const plain = path.join(proj, 'u7-plain');
@@ -3745,7 +3745,7 @@ test('U7 T01: a for-loop over an MSYS-form glob is read, and its write twin, an 
 	assert.equal(bash(`for f in ${u7Msys(spaced)}/*.txt; do wc -l $f; done`), 'deny', 'a listed name with a space splits into two words, so it stays held');
 });
 
-// why: T02 git config <key> is a read: a .githooks read beside it is no longer held as a write beside a read, and the write forms stay held
+// why: catches T02 regressions where git config <key> beside a .githooks read is held or write forms slip past
 // planted: {"file":"project/.claude/owner-proof.cjs","was":"if (words[at] === 'config') return configReads(words.slice(at + 1));","to":""}
 test('U7 T02: git config <key> beside a .githooks read is allowed; set, unset, edit and a write beside it stay held', () => {
 	fs.mkdirSync(path.join(proj, '.githooks'), { recursive: true });
@@ -3754,7 +3754,7 @@ test('U7 T02: git config <key> beside a .githooks read is allowed; set, unset, e
 	for (const c of ['git config core.hooksPath ./x; cat .githooks/pre-push', 'git config --unset core.autocrlf; cat .githooks/pre-push', 'git config --add core.x y; cat .githooks/pre-push', 'git config -e; cat .githooks/pre-push', 'git config --replace-all core.x y; cat .githooks/pre-push', 'git config core.autocrlf; echo x >> .githooks/pre-push', 'git config core.autocrlf; sed -i s/x/y/ .githooks/pre-push']) assert.equal(bash(c), 'deny', c);
 });
 
-// why: T03 a read that only names KIT_OWNER_PUSH (grep) is allowed, and every form that sets, exports, pipes or runs it stays held
+// why: catches T03 regressions where grep KIT_OWNER_PUSH is held or set/export/pipe/exec forms slip past
 // planted: {"file":"project/.claude/guard-outward.cjs","was":"if (/KIT_OWNER_PUSH/i.test(flat) && !markerOnlyNamed(text)) return MARKERS;","to":"if (/KIT_OWNER_PUSH/i.test(flat)) return MARKERS;"}
 test('U7 T03: grep KIT_OWNER_PUSH is allowed; set, export, env, pipe-to-shell, redirect, -exec and xargs forms stay held', () => {
 	for (const c of ['grep KIT_OWNER_PUSH .githooks/pre-push', 'grep -rn KIT_OWNER_PUSH .', 'grep -d recurse KIT_OWNER_PUSH .', 'rg KIT_OWNER_PUSH']) assert.equal(bash(c), 'allow', c);
@@ -3766,7 +3766,7 @@ test('U7 T03: grep KIT_OWNER_PUSH is allowed; set, export, env, pipe-to-shell, r
 	for (const c of ["$env:KIT_OWNER_PUSH='1'", "Select-String KIT_OWNER_PUSH x; $env:KIT_OWNER_PUSH='1'", "[Environment]::SetEnvironmentVariable('KIT_OWNER_PUSH','1')"]) assert.equal(decide('PowerShell', { command: c }), 'deny', c);
 });
 
-// why: guardShape holds the installed registry (.claude/agent-markers.json) as it holds the guards: a tool never writes it, and a read stays open
+// why: catches guardShape regressions allowing writes to .claude/agent-markers.json or blocking reads
 // planted: {"file":"project/.claude/owner-proof.cjs","was":"|| fits(last, 'agent-markers.json')","to":""}
 test('U7 guardShape: no tool writes .claude/agent-markers.json, by Write, Edit, cp, redirect or link; a read is allowed', () => {
 	const f = 'project/.claude/agent-markers.json';
@@ -3778,7 +3778,7 @@ test('U7 guardShape: no tool writes .claude/agent-markers.json, by Write, Edit, 
 	assert.equal(bash(`cat ${f}`), 'allow', `read ${f}`);
 });
 
-// why: NG-214b every shell matcher change is gated on real Git Bash: each spelling below is proved to expand to the guarded path in real bash, then every write form of it must be held
+// why: catches NG-214b regressions where Git Bash spellings that expand to .githooks slip past write holds or junction checks
 test('U7 NG-214b: spellings that real Git Bash expands to .githooks are held for every write form, and the junction route too', () => {
 	const real = kitTemp.makeTemp('u7-spell-');
 	fs.mkdirSync(path.join(real, '.githooks'));

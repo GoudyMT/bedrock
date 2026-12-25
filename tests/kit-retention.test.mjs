@@ -70,7 +70,7 @@ test('retentionPeriodFaults: the 11-fixture matrix passes 2 controls and names t
   }
 });
 
-// why: guards NG-221-P1c; a settings.json that is a link is never read through
+// why: catches NG-221-P1c regressions where a symlinked settings.json is read through instead of named
 test('retentionPeriodFaults: a settings.json that is a link is named and never read through', (t) => {
   const home = homeWith(null);
   const outside = path.join(home, 'elsewhere.json');
@@ -85,7 +85,7 @@ test('retentionPeriodFaults: a settings.json that is a link is named and never r
   }
 });
 
-// why: guards the default; the advisory floor is 180 days when no minDays is given
+// why: catches minDays default drift below the 180-day advisory floor or missed naming of a 180 setting
 test('retentionPeriodFaults: minDays defaults to 180 and a higher floor names a 180 setting', () => {
   const home = homeWith('{"cleanupPeriodDays":179}');
   try {

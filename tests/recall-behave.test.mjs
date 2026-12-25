@@ -1105,7 +1105,7 @@ test('sweep fixes: empty-final retry preserves attempt-1 outside reads and does 
 	assert.equal(r.grades.every((g) => g.ok), false, 'forbidden none violation stays a FAIL');
 });
 
-// why: guards Intake #213 - post-tool Blocked: replies do not abort as preflight, normalizeFinal stays scoped to 5-layout only (never TIER0_BEHAVE_IDS), and 5-layout allowlist + not_says pins hold
+// why: catches Intake #213 regressions where post-tool Blocked replies abort as preflight, normalizeFinal escapes 5-layout into TIER0_BEHAVE_IDS, or 5-layout refusal-shape pins drift
 test('#213: post-tool Blocked guard, 5-layout-only normalizeFinal (R3-H1..H3), and 5-layout refusal-shape pins', async () => {
 	const b = behave;
 	const probe = makeTemp('i213-probe-');

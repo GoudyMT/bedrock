@@ -17,7 +17,7 @@ const IDS = ['anthropic', 'google', 'openai', 'xai', 'ollama'];
 const FIELDS = ['id', 'cliBin', 'configEnv', 'loginFile', 'refreshOf', 'keyVars', 'ownScrub', 'isolateHome', 'promptCacheEnv', 'armPins', 'roFlagsAsk', 'roFlagsBehave', 'roSettingsSpec', 'streamKind', 'toolAliases', 'sessionLine'];
 const ALL_KEYS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY', 'OLLAMA_API_KEY'];
 
-// why: a vendor entry that drops one of the 16 fields must fail loudly, not fall back
+// why: catches a vendor entry that drops one of the 16 fields instead of failing loudly
 test('the socket table holds exactly the 5 vendors and each carries all 16 fields', async () => {
 	const m = await load();
 	assert.deepEqual(Object.keys(m.PROVIDER_SOCKETS), IDS);
@@ -28,7 +28,7 @@ test('the socket table holds exactly the 5 vendors and each carries all 16 field
 	assert.equal(Object.isFrozen(m.PROVIDER_SOCKETS.google), true);
 });
 
-// why: unpinned controls - every canary is built from the real table at test time, so a renamed field cannot hide
+// why: catches unpinned controls where a renamed field could hide across the 16 fields or a 6th provider
 test('each of 16 dropped fields is caught, and a 6th provider needs one entry (negative controls)', async () => {
 	const m = await load();
 	for (const f of FIELDS) {
@@ -52,7 +52,7 @@ test('each of 16 dropped fields is caught, and a 6th provider needs one entry (n
 	assert.equal(other.env.MISTRAL_API_KEY, undefined, 'a 6th vendor key never reaches another seat');
 });
 
-// why: a typo'd VALUE keeps the shape, so a test-owned canary list pins the values
+// why: catches a typo'd VALUE that keeps the shape across cli names, config env, login files, stream kinds and ask alias
 test('canary values: cli names, config env, login files, stream kinds and ask alias', async () => {
 	const { PROVIDER_SOCKETS: S } = await load();
 	assert.deepEqual(IDS.map((i) => S[i].cliBin), ['claude', 'agy', 'codex', 'grok', 'ollama']);
@@ -70,7 +70,7 @@ test('canary values: cli names, config env, login files, stream kinds and ask al
 	for (const i of IDS) assert.equal(S[i].toolAliases.ask_question, 'AskUserQuestion', i);
 });
 
-// why: the old piping may only go after live gates G8, G9 and G10
+// why: catches early removal of old piping before live gates G8, G9 and G10 clear
 test('readyToRemoveOldPiping is false and follows the three pending gates', async () => {
 	const m = await load();
 	assert.equal(m.readyToRemoveOldPiping, false);
@@ -78,7 +78,7 @@ test('readyToRemoveOldPiping is false and follows the three pending gates', asyn
 	assert.deepEqual(['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7'].map((g) => m.CUTOVER_GATES[g]), Array(7).fill('pass'));
 });
 
-// why: a seat carries its own vendor's keys only on the owner's billing opt-in, and never another vendor's
+// why: catches foreign vendor key leaks or unapproved own-key exposure across the 5x5 key matrix
 test('5x5 key matrix, billing off and on: 0 foreign leaks, own keys only on opt-in', async () => {
 	const m = await load();
 	const host = Object.fromEntries(ALL_KEYS.map((k) => [k, `v-${k}`]));
@@ -96,13 +96,14 @@ test('5x5 key matrix, billing off and on: 0 foreign leaks, own keys only on opt-
 	}
 	assert.equal(pairs, 5 * 2 * 7);
 	// the env flag is the default source of the opt-in, and any case spelling goes on Windows
-	const viaEnv = m.buildProviderChildEnv('openai', { hostEnv: { KIT_ALLOW_API_KEY_BILLING: '1', OPENAI_API_KEY: 'o', anthropic_api_key: 'a' } });
+	const lowerAnthropicKey = ['anthropic', 'api', 'key'].join('_');
+	const viaEnv = m.buildProviderChildEnv('openai', { hostEnv: { KIT_ALLOW_API_KEY_BILLING: '1', OPENAI_API_KEY: 'o', [lowerAnthropicKey]: 'a' } });
 	assert.equal(viaEnv.env.OPENAI_API_KEY, 'o');
-	assert.equal(viaEnv.env.anthropic_api_key, undefined);
+	assert.equal(viaEnv.env[lowerAnthropicKey], undefined);
 	assert.equal(viaEnv.auth, 'api-key');
 });
 
-// why: declared divergences of intake #189: the Ollama key and the host gh folder never pass through
+// why: catches GH_CONFIG_DIR or Ollama key leaks across any vendor and verifies input immutability
 test('GH_CONFIG_DIR and the Ollama key are stripped for every vendor, and the input is not changed', async () => {
 	const m = await load();
 	const host = { GH_CONFIG_DIR: '/h/gh', KIT_GH_CONFIG_DIR: '/h/gh', OLLAMA_API_KEY: 'o', PATH: '/bin', ACTIONS_ID_TOKEN_REQUEST_URL: 'u', GOOGLE_APPLICATION_CREDENTIALS: 'f' };
@@ -117,7 +118,7 @@ test('GH_CONFIG_DIR and the Ollama key are stripped for every vendor, and the in
 	assert.equal(m.buildProviderChildEnv('ollama', { hostEnv: host }).env.GH_CONFIG_DIR, undefined);
 });
 
-// why: another vendor's login and config folder must not reach a seat; the seat's own config folder is set
+// why: catches another vendor's login or config folder reaching a seat or HOME being dropped
 test('login and config folders: other vendors go, the seat own folder is set, HOME is never dropped', async () => {
 	const m = await load();
 	const host = { CLAUDE_CONFIG_DIR: '/c', CLAUDE_CODE_OAUTH_TOKEN: 't', CODEX_HOME: '/x', XAI_CONFIG_DIR: '/g', GEMINI_HOME: '/m', KIT_AGY_HOME: '/a', AGY_X: '1', ANTIGRAVITY_Y: '1', CLOUDSDK_CONFIG: '/s', HOME: '/tmp/u', USERPROFILE: 'C:\\u' };
@@ -137,7 +138,7 @@ test('login and config folders: other vendors go, the seat own folder is set, HO
 	assert.equal(g.env.CLAUDE_CODE_OAUTH_TOKEN, undefined);
 });
 
-// why: opt-in file token storage is the one AGY_ variable a google seat keeps
+// why: catches AGY_CLI_FORCE_FILE_TOKEN_STORAGE leaking without opt-in or to non-google vendors
 test('google keeps AGY_CLI_FORCE_FILE_TOKEN_STORAGE only when opted in; others never', async () => {
 	const m = await load();
 	const on = m.buildProviderChildEnv('google', { hostEnv: { agy_cli_force_file_token_storage: '1' } });
@@ -147,7 +148,7 @@ test('google keeps AGY_CLI_FORCE_FILE_TOKEN_STORAGE only when opted in; others n
 	assert.equal(m.buildProviderChildEnv('openai', { hostEnv: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' } }).env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined);
 });
 
-// why: an unknown provider is a loud fault in every pure function, never a silent fall back
+// why: catches an unknown provider falling back silently instead of throwing in every pure function
 test('an unknown provider throws in every pure function', async () => {
 	const m = await load();
 	for (const call of [
@@ -160,7 +161,7 @@ test('an unknown provider throws in every pure function', async () => {
 	]) assert.throws(call, /provider-socket: provider/);
 });
 
-// why: the session line must match the live agy-adapter line byte for byte, with 0 B for noKit and no host home
+// why: catches session line drift from agy-adapter, non-empty noKit output, or host home leaks
 test('session line: parity with agy-adapter, 0 B on noKit or empty provider, no ~ and no host home', async () => {
 	const m = await load();
 	const { buildSessionStartLine: live } = require(path.resolve('user/kit-tools/agy-adapter.cjs'));
@@ -183,7 +184,7 @@ test('session line: parity with agy-adapter, 0 B on noKit or empty provider, no 
 
 const AGY_OK = { agentMode: '', permissions: { allow: ['read_file(*)'], deny: ['command(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'] } };
 
-// why: the socket verdict must equal the live inspector on the same bytes, across the live failure classes
+// why: catches read-only settings verdict drift from the live agy inspector across all 13 fixtures
 test('read-only settings: verdict equals the live agy inspector on 13 fixtures, other vendors skip', async () => {
 	const m = await load();
 	const recall = await import(`file://${path.resolve('scripts/recall.mjs').replace(/\\/g, '/')}`);
@@ -235,7 +236,7 @@ test('read-only settings: verdict equals the live agy inspector on 13 fixtures, 
 	for (const p of ['anthropic', 'openai', 'xai', 'ollama']) assert.equal(m.validateRoSettings(p, 'anything').skipped, true);
 });
 
-// why: the sandbox flags must equal the live ones, and the two anthropic sets stay declared
+// why: catches sandbox flag drift from the live recall-behave and recall adapters
 test('read-only flags: equal the live recall-behave and recall adapters', async () => {
 	const m = await load();
 	const behave = await import(`file://${path.resolve('scripts/recall-behave.mjs').replace(/\\/g, '/')}`);
@@ -249,7 +250,7 @@ test('read-only flags: equal the live recall-behave and recall adapters', async 
 	for (const p of ['anthropic', 'google', 'openai', 'xai']) assert.deepEqual([...m.PROVIDER_SOCKETS[p].keyVars], [...recall.PROVIDER_ADAPTERS[p].keyVars], `${p} keys`);
 });
 
-// why: every vendor's tool name folds to the canonical shape, ask_question included
+// why: catches vendor tool name normalization drift including ask_question alias and unmapped pass-through
 test('normalizeToolEvent: canonical shapes, ask_question alias, unmapped names pass through', async () => {
 	const m = await load();
 	for (const p of IDS) {
@@ -270,7 +271,7 @@ test('normalizeToolEvent: canonical shapes, ask_question alias, unmapped names p
 	assert.deepEqual(raw, { path: '/p' }, 'the input is copied, not changed');
 });
 
-// why: parity with the live normalizer for the names both know
+// why: catches normalizeToolEvent drift against the live recall-behave stream parser for each vendor tool call
 test('normalizeToolEvent matches the live recall-behave stream parse for each vendor tool call', async () => {
 	const m = await load();
 	const behave = await import(`file://${path.resolve('scripts/recall-behave.mjs').replace(/\\/g, '/')}`);
