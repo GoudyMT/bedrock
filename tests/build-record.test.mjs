@@ -2833,6 +2833,7 @@ test('R1 Build record step defers owed bump on Draft PR, fails on non-Draft, and
 	// 1. Draft PR with unchanged VERSION and install=true -> owed message + exit 0.
 	const draftOwed = runStep({ PR_DRAFT: 'true', STUB_INSTALL: 'true' });
 	assert.equal(draftOwed.status, 0, `Draft PR with owed build record must exit 0: ${draftOwed.stdout}${draftOwed.stderr}`);
+	// pin: 4 owner-locked words
 	assert.match(draftOwed.stdout, /owed: move VERSION and add its build record before Ready/);
 	assert.doesNotMatch(draftOwed.stdout, /VERSION unchanged: no build record owed/);
 

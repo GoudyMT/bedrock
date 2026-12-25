@@ -582,10 +582,12 @@ test('router heading, L1.2/L1.4 enforcement, K184 preservation, --no-replace-obj
 
 	const hollowWhy = runAudit(s1.dir, hotfixDualBody({ whyLine: '- Why: because it is needed.' }), 'fix: protect hook scripts in workflow-guard', ['--v4-enforce']);
 	assert.equal(hollowWhy.status, 1, hollowWhy.out);
+	// pin: 1 a machine reads it
 	assert.match(hollowWhy.stdout, /^FAIL\s+human areas have plain Why and Impact/m);
 
 	const leakId = runAudit(s1.dir, hotfixDualBody({ extraHuman: '- Note: tracks EVT-0452 directly.' }), 'fix: protect hook scripts in workflow-guard', ['--v4-enforce']);
 	assert.equal(leakId.status, 1, leakId.out);
+	// pin: 1 a machine reads it
 	assert.match(leakId.stdout, /^FAIL\s+no internal IDs above End Human Review/m);
 
 	// NG #458: K184 leanFitCheck() stays untouched and still rejects .github/workflows/workflow-guard.yml

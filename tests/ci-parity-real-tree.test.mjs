@@ -14,7 +14,7 @@ const VERIFY = path.join(KIT, 'scripts', 'verify.mjs');
 function cleanEnv() {
 	const env = {};
 	for (const [k, v] of Object.entries(process.env)) {
-		if (!/^(?:GIT_|KIT_|NODE_TEST_CONTEXT$)/i.test(k)) env[k] = v;
+		if (!/^(?:GIT_|KIT_|BASE_SHA$|PR_BASE$|PR_HEAD$|NODE_TEST_CONTEXT$)/i.test(k)) env[k] = v;
 	}
 	return env;
 }
