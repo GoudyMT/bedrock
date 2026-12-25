@@ -5,7 +5,7 @@
   "buildTitle": "Prep Patch",
   "brand": "Bedrock",
   "area": "Draft pull-request build-record flow, advisory closeout gate dry-run, hotfix pull-request body alignment, base-trusted configuration, and shadow telemetry",
-  "title": "fix: draft build record, hotfix PR body and F1 base trust (v2.5.1)",
+  "title": "fix: draft record, hotfix PR body and base trust (v2.5.1)",
   "headline": "Defers owed build-record checks on draft pull requests until ready, adds an advisory pre-push closeout gate dry-run with bounded origin refresh, aligns hotfix pull-request bodies with base-trusted configuration, and fixes dual-card shadow telemetry.",
   "alignment": "Delivers the v2.5.1 prep patch across three disjoint units with zero recall runs, zero rule-sheet byte growth, zero new dependencies, and null rollback latches.",
   "cardFormat": "dual",
@@ -83,22 +83,22 @@
   },
   "decisions": [
     {
-      "decision": "Keep small-body gate rules unchanged and grant a strictly bounded Dual-card visuals exemption for small hotfixes.",
-      "why": "Relaxing the small-body gate check would drop machine receipts on workflow and hook changes; bounding the Dual-card exemption to 3 non-test files and 30 lines preserves receipts and graded-path protection."
+      "decision": "Keep small-body gate rules intact and add a bounded Dual-card visuals exemption for small hotfixes.",
+      "why": "Preserves machine receipts on gate edits while bounding hotfixes to 3 files and 30 lines."
     },
     {
-      "decision": "Read kit.config.json from the resolved base commit via hardened git reads with replace-objects disabled, and fail closed in CI without an explicit PR_BASE.",
-      "why": "Reading kit.config.json from the pull-request tree allowed a branch to disable dual-card enforcement; base-commit reads close the trust gap while preserving non-git temp-folder test compatibility."
+      "decision": "Read kit.config.json from the base commit and fail closed in CI without an explicit PR_BASE.",
+      "why": "Stops branch opt-outs of dual-card rules while keeping non-git temp-folder tests green."
     },
     {
-      "decision": "Ship draft-owed build-record checks and advisory closeout gate dry-run in v2.5.1 while keeping recall tree-hash changes in v2.6.0.",
-      "why": "This keeps v2.5.1 at zero recall cost and zero rule-sheet byte growth while eliminating draft friction and late closeout surprises immediately."
+      "decision": "Ship draft-owed build records and advisory gate dry-runs in v2.5.1; keep recall tree-hash in v2.6.0.",
+      "why": "Keeps v2.5.1 at zero recall cost and zero rule-sheet growth while removing draft friction."
     }
   ],
   "verification": [
-    "Ran CI-mode verification across 6 suites with both audit twins applied: 121/121 tests passed (pr-body-hotfix-exempt + ci-parity-real-tree 10/10, visuals + lean-fit-holds 28/28, build-record + pr-body-optical-lens 83/83).",
-    "Verified test-integrity (0 findings), closeout gateDryRun (ok: true, 0 problems), cutover-verify (311 checks passed), rule-map check, word-check, and spawn-check.",
-    "Completed independent cross-family verification on U1 (R1 PASS), U2 (R2 PASS after safeSpawn.gitRead hardening), and Wave 1 Pre-PR Sweep (CLEAN, 0 P0/P1)."
+    "Ran CI-mode checks across 6 suites with both twins: 121/121 tests passed.",
+    "Verified test-integrity (0 findings; retest: 8e99903 update hotfix and ci-parity tests for gitRead and sentinel) and gateDryRun (0 problems).",
+    "Verified cutover-verify (311 checks), rule-map, word-check, spawn-check, and independent cross-family Pre-PR Sweep (CLEAN, 0 P0/P1)."
   ],
   "items": [
     {
@@ -139,7 +139,7 @@
     }
   ],
   "upgrading": "Run install user from the tagged v2.5.1 release copy and install project in each repository so local installed audit copies receive the base-trust and hotfix PR-body alignment fixes.",
-  "limits": "Advisory gate dry-run is local and non-blocking; release closeout and merge-gate remain the hard enforcement layer. Hotfix visuals exemption runs with shadow-intake-218-hotfix-pr-body telemetry and null rollbackLatchPath.",
+  "limits": "Advisory gate dry-run is local and non-blocking; closeout and merge-gate enforce hard gates. Hotfix exemption logs shadow-intake-218-hotfix-pr-body with null rollbackLatchPath.",
   "tests": {
     "before": 4268,
     "after": 4279,
