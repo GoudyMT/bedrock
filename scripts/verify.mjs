@@ -262,7 +262,13 @@ const [, baseScript, selfScript, root, base] = process.argv.slice(1);
 const FETCH_TIMEOUT_MS = 15000;
 
 function fetchOriginMain(root) {
-	const ran = safeSpawn.git(root, ['fetch', '--no-tags', '--quiet', 'origin', 'main'], {
+	const ran = safeSpawn.git(root, [
+		'-c', 'credential.interactive=never',
+		'-c', 'http.lowSpeedLimit=1000',
+		'-c', 'http.lowSpeedTime=10',
+		'-c', 'protocol.ext.allow=never',
+		'fetch', '--no-tags', '--quiet', 'origin', 'main',
+	], {
 		encoding: 'utf8',
 		timeout: FETCH_TIMEOUT_MS,
 		stdio: ['ignore', 'pipe', 'pipe'],
@@ -356,7 +362,7 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 			}
 			if (!titleArg) titleArg = 'chore: pr body audit';
 		}
-		check('pr-body-audit', 'project/.claude/pr-body-audit.mjs', (s) => node([s, absBody, titleArg]));
+		check('pr-body-audit', 'project/.claude/pr-body-audit.mjs', (s) => node([s, absBody, titleArg], { PR_BASE: base }));
 	} else {
 		results.push({ id: 'pr-body-audit', status: 'skip', output: '' });
 	}
@@ -385,6 +391,7 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 	if (noExec || (!hasBaseCo && !hasSelfCo)) {
 		results.push({ id: 'gate-dry-run', status: 'skip', output: '' });
 	} else {
+		// 'gate-dry-run' occupies process.argv[1] so closeout.mjs's CLI entry-point guard stays false on import.
 		const ran = node(['-e', GATE_DRY_RUN, 'gate-dry-run', hasBaseCo ? baseCo : '', hasSelfCo ? selfCo : '', root, base]);
 		if (ran.status !== 0) {
 			const msg = `${ran.stdout || ''}${ran.stderr || ''}${ran.error ? ran.error.message : ''}`.trim().slice(-4000);
@@ -685,7 +692,7 @@ function ciParity(root, given, asJson, opts = {}) {
 	// Only the kit's own tree has these checks: another project's same-named scripts are never run from here.
 	let results = [];
 	if (isKitTree(root)) {
-		const fetchWarn = given ? null : fetchOriginMain(root);
+		const fetchWarn = (given || process.env.BASE_SHA) ? null : fetchOriginMain(root);
 		const base = parityBase(root, given);
 		const dir = fs.realpathSync.native(kitTemp.makeTemp('kit-ci-parity-'));
 		try {

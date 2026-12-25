@@ -110,7 +110,7 @@ const isCiEnv = (env = process.env) => Boolean(env && (env.CI === '1' || env.CI 
  * Locally, an explicit PR_BASE is honored strictly; otherwise origin/main, main, origin/master, master are tried.
  */
 export function resolveAuditBase(cwd = process.cwd(), env = process.env) {
-	const git = (...a) => safeSpawn.tool('git', ['-C', cwd, ...GIT_SAFE, '--no-replace-objects', ...a], { encoding: 'utf8', env: GIT_ENV });
+	const git = (...a) => safeSpawn.gitRead(cwd, ['--no-replace-objects', ...a], { encoding: 'utf8' });
 	const top = git('rev-parse', '--show-toplevel');
 	if (top.status !== 0) return { ok: false, inGit: false, base: null, mergeBase: null, reason: 'not a git repository' };
 	if (git('rev-parse', '-q', '--verify', 'HEAD^{commit}').status !== 0) {
@@ -155,7 +155,9 @@ function checkHotfixDiffSnapshot(numstatRes, statusRes, base) {
 	for (let i = 0; i + 1 < statusTokens.length; i += 2) {
 		const st = statusTokens[i];
 		if (!st) break;
-		statuses.push({ status: st, file: statusTokens[i + 1].replace(/\\/g, '/') });
+		const rawFile = statusTokens[i + 1];
+		if (rawFile.includes('\\')) return { ok: false, exempt: false, base, totalFiles: statuses.length, reason: `invalid backslash in path: ${rawFile}` };
+		statuses.push({ status: st, file: rawFile });
 	}
 	for (const { status, file } of statuses) {
 		if (status === 'D') return { ok: false, exempt: false, base, totalFiles: statuses.length, reason: `deleted file: ${file}` };
@@ -164,10 +166,13 @@ function checkHotfixDiffSnapshot(numstatRes, statusRes, base) {
 		if (HOTFIX_PROTECTED.test(file)) return { ok: false, exempt: false, base, totalFiles: statuses.length, reason: `protected graded path touched: ${file}` };
 		if (status === 'A' && !HOTFIX_TEST_RE.test(file)) return { ok: false, exempt: false, base, totalFiles: statuses.length, reason: `added non-test file: ${file}` };
 	}
-	const numRows = numstatRes.stdout.split('\0').filter(Boolean).map((r) => {
+	const numRows = [];
+	for (const r of numstatRes.stdout.split('\0').filter(Boolean)) {
 		const [a, d, ...rest] = r.split('\t');
-		return [a, d, rest.join('\t').replace(/\\/g, '/')];
-	});
+		const rawFile = rest.join('\t');
+		if (rawFile.includes('\\')) return { ok: false, exempt: false, base, totalFiles: statuses.length, reason: `invalid backslash in path: ${rawFile}` };
+		numRows.push([a, d, rawFile]);
+	}
 	let nonTestFiles = 0;
 	let nonTestLines = 0;
 	for (const [a, d, file] of numRows) {
@@ -203,20 +208,20 @@ export function hotfixVisualsExemptCheck(cwd = process.cwd(), env = process.env)
 	if (!resolved.inGit || !resolved.ok) {
 		return { ok: false, exempt: false, base: null, reason: resolved.reason };
 	}
-	const git = (...a) => safeSpawn.tool('git', ['-C', cwd, ...GIT_SAFE, '--no-replace-objects', ...a], { encoding: 'utf8', env: GIT_ENV });
+	const git = (...a) => safeSpawn.gitRead(cwd, ['--no-replace-objects', ...a], { encoding: 'utf8' });
 	const mb = resolved.mergeBase;
-	const wtNum = git('diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--numstat', '-z', mb);
-	const wtStat = git('diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-status', '-z', mb);
-	const wt = checkHotfixDiffSnapshot(wtNum, wtStat, resolved.base);
-	if (!wt.ok) return { ok: false, exempt: false, base: resolved.base, reason: wt.reason };
+	const stagedNum = git('diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-renames', '--numstat', '-z', mb);
+	const stagedStat = git('diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-status', '-z', mb);
+	const st = checkHotfixDiffSnapshot(stagedNum, stagedStat, resolved.base);
+	if (!st.ok) return { ok: false, exempt: false, base: resolved.base, reason: st.reason };
 
 	const headNum = git('diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--numstat', '-z', mb, 'HEAD');
 	const headStat = git('diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-status', '-z', mb, 'HEAD');
 	const hd = checkHotfixDiffSnapshot(headNum, headStat, resolved.base);
 	if (!hd.ok) return { ok: false, exempt: false, base: resolved.base, reason: hd.reason };
 
-	if (wt.totalFiles === 0 && hd.totalFiles === 0) {
+	if (st.totalFiles === 0 && hd.totalFiles === 0) {
 		return { ok: false, exempt: false, base: resolved.base, reason: 'no changed files against base' };
 	}
-	return { ok: true, exempt: true, base: resolved.base, reason: wt.totalFiles > 0 ? wt.reason : hd.reason };
+	return { ok: true, exempt: true, base: resolved.base, reason: st.totalFiles > 0 ? st.reason : hd.reason };
 }

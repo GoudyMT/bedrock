@@ -399,7 +399,7 @@ if (!auditBase.inGit) {
 	} else {
 		const entry = lsTree.stdout.split('\0').find(Boolean);
 		if (entry) {
-			if (!/^100(?:644|755) blob [0-9a-f]{40}\tkit\.config\.json$/.test(entry)) {
+			if (!/^100(?:644|755) blob [0-9a-f]{40,64}\tkit\.config\.json$/.test(entry)) {
 				rootCfgFault = `hookFault: kit.config.json at ${auditBase.base} is not a plain file`;
 			} else {
 				const rawBaseCfg = safeSpawn.gitRead(root, ['--no-replace-objects', 'show', '--end-of-options', `${auditBase.base}:kit.config.json`], { encoding: 'utf8' });
@@ -428,7 +428,6 @@ if (!auditBase.inGit) {
 const v4Latch = v4RollbackState(root);
 if (versionFault) row('VERSION file is readable', false, versionFault);
 if (rootCfgFault) row('kit.config.json is valid JSON', false, rootCfgFault);
-if (v4Latch.fault) row('v4 rollback latch is valid', false, v4Latch.fault);
 const moves = claimedMoves(body);
 const hotfixDiff = DUAL ? hotfixVisualsExemptCheck(process.cwd(), process.env) : { ok: false, exempt: false, base: null, reason: 'not a dual body' };
 const hotfixVisualsExempt = Boolean(DUAL && hotfixDiff.ok && hotfixDiff.exempt && moves.length === 0);
@@ -577,6 +576,7 @@ const origin = safeSpawn.gitRead(root, ['remote', 'get-url', 'origin'], { encodi
 const originRepo = origin.status === 0 ? repoOf(origin.stdout) : undefined;
 const visualsSections = locateAll(body.replace(/\r\n/g, '\n'));
 if (DUAL) {
+	if (v4Latch.fault) row('v4 rollback latch is valid', false, v4Latch.fault);
 	// A dual Visuals section is pictures with a What to look at line each, and the card's metric lines. It runs through the
 	// same section check as any other (leaks, HTML images, links, repo, record), in its pictures shape: every image pinned
 	// to a full commit under docs/visuals/, one "What to look at:" line per picture, and no table or chart block.
