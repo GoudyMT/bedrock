@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="552" viewBox="0 0 920 552" role="img" aria-label="Bedrock v2.5.1 Prep Patch Overview: Draft-owed release record checks, advisory local gate dry-run, base-trusted configuration, and bounded hotfix exemption">
+  <title>Bedrock v2.5.1: Smooth Draft Checks, Safe Hotfixes, and Early Gate Warnings</title>
+  <desc>Plain-English overview of Bedrock v2.5.1: draft pull requests defer release record checks until ready, local parity runs an advisory gate dry-run before push, configuration is read from the trusted base branch, and small hotfixes get a bounded visuals exemption.</desc>
+  <defs>
+    <linearGradient id="bg251a" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1220"/>
+      <stop offset="100%" stop-color="#131e33"/>
+    </linearGradient>
+    <linearGradient id="zoneLeft251" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#11222d"/>
+      <stop offset="100%" stop-color="#0e1a27"/>
+    </linearGradient>
+    <linearGradient id="zoneRight251" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#152038"/>
+      <stop offset="100%" stop-color="#10182b"/>
+    </linearGradient>
+    <linearGradient id="bar251" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#16213b"/>
+      <stop offset="100%" stop-color="#102527"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="920" height="552" rx="14" fill="url(#bg251a)"/>
+
+  <text x="32" y="34" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2">BEDROCK V2.5.1 | PREP PATCH OVERVIEW</text>
+  <text x="32" y="60" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Smooth Draft Checks, Safe Hotfixes, and Early Warnings</text>
+  <text x="32" y="80" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">Removes draft and hotfix friction while tightening base-branch trust with zero rule-sheet growth.</text>
+
+  <!-- LEFT ZONE -->
+  <rect x="32" y="96" width="424" height="316" rx="12" fill="url(#zoneLeft251)" stroke="#244852" stroke-width="1.5"/>
+  <text x="50" y="120" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.9">1. DRAFT PR FLOW &amp; LOCAL GATE PARITY</text>
+
+  <rect x="48" y="134" width="392" height="80" rx="9" fill="#0d1b24" stroke="#34d399" stroke-width="1.4"/>
+  <circle cx="76" cy="174" r="16" fill="#103329" stroke="#34d399" stroke-width="1.6"/>
+  <text x="76" y="178" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">PR</text>
+  <text x="106" y="158" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Draft-Owed Release Record Check</text>
+  <text x="106" y="176" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Draft PRs report owed version bump and pass until Ready;</text>
+  <text x="106" y="192" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Ready PRs and moved versions still enforce the full check.</text>
+
+  <rect x="48" y="226" width="392" height="80" rx="9" fill="#0d1b24" stroke="#2dd4bf" stroke-width="1.2"/>
+  <circle cx="76" cy="266" r="16" fill="#102e33" stroke="#2dd4bf" stroke-width="1.6"/>
+  <text x="76" y="270" text-anchor="middle" fill="#5eead4" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">DRY</text>
+  <text x="106" y="250" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Advisory Local Gate Dry-Run</text>
+  <text x="106" y="268" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Local parity flags gate loosening early with exit 0 and</text>
+  <text x="106" y="284" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">zero grant reads; static delta parity stays zero-exec.</text>
+
+  <rect x="48" y="318" width="392" height="80" rx="9" fill="#0d1b24" stroke="#38bdf8" stroke-width="1.2"/>
+  <circle cx="76" cy="358" r="16" fill="#10253a" stroke="#38bdf8" stroke-width="1.6"/>
+  <text x="76" y="362" text-anchor="middle" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">15s</text>
+  <text x="106" y="342" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Bounded Base Refresh &amp; Offline Fallback</text>
+  <text x="106" y="360" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Best-effort origin/main refresh (15s cap, no prompts) when</text>
+  <text x="106" y="376" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">base is omitted; offline runs warn and use local ref.</text>
+
+  <!-- RIGHT ZONE -->
+  <rect x="468" y="96" width="420" height="316" rx="12" fill="url(#zoneRight251)" stroke="#2b3d63" stroke-width="1.5"/>
+  <text x="486" y="120" fill="#93c5fd" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.9">2. HOTFIX ALIGNMENT &amp; BASE TRUST</text>
+
+  <rect x="484" y="134" width="388" height="80" rx="9" fill="#0f172a" stroke="#60a5fa" stroke-width="1.4"/>
+  <circle cx="512" cy="174" r="16" fill="#172554" stroke="#60a5fa" stroke-width="1.6"/>
+  <text x="512" y="178" text-anchor="middle" fill="#93c5fd" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">CFG</text>
+  <text x="542" y="158" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Base-Trusted Configuration Read</text>
+  <text x="542" y="176" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Reads kit.config.json from the base commit with replace</text>
+  <text x="542" y="192" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">objects off; CI fails closed if PR_BASE is missing or invalid.</text>
+
+  <rect x="484" y="226" width="388" height="80" rx="9" fill="#0f172a" stroke="#a78bfa" stroke-width="1.2"/>
+  <circle cx="512" cy="266" r="16" fill="#231942" stroke="#a78bfa" stroke-width="1.6"/>
+  <text x="512" y="270" text-anchor="middle" fill="#c4b5fd" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">3/30</text>
+  <text x="542" y="250" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Bounded Hotfix Visuals Exemption</text>
+  <text x="542" y="268" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Up to 3 non-test files and 30 lines with zero graded, audit,</text>
+  <text x="542" y="284" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">config, delete, or binary edits; receipts stay enforced.</text>
+
+  <rect x="484" y="318" width="388" height="80" rx="9" fill="#0f172a" stroke="#f59e0b" stroke-width="1.2"/>
+  <circle cx="512" cy="358" r="16" fill="#35250b" stroke="#f59e0b" stroke-width="1.6"/>
+  <text x="512" y="362" text-anchor="middle" fill="#fcd34d" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">LOG</text>
+  <text x="542" y="342" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Accurate Shadow Telemetry &amp; Audit Parity</text>
+  <text x="542" y="360" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Valid non-dual catches emit ok:true; real config/latch faults</text>
+  <text x="542" y="376" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">emit ok:false. Both audit twins stay byte-identical.</text>
+
+  <!-- BOTTOM SUMMARY BAR -->
+  <rect x="32" y="428" width="856" height="92" rx="12" fill="url(#bar251)" stroke="#2b4560" stroke-width="1.4"/>
+  <text x="52" y="454" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.9">RELEASE FOOTPRINT</text>
+  <text x="52" y="478" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Zero rule-sheet growth (+0 bytes)  |  Zero new dependencies  |  4,277 automated tests</text>
+  <text x="52" y="500" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11.5">Hardened git reads strip inherited repo env and disable clean filters; rollback latches remain disabled (null).</text>
+</svg>
