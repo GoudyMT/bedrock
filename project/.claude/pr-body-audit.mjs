@@ -1042,7 +1042,8 @@ const passed = rows.every((r) => r.ok);
 console.log(passed ? 'AUDIT PASSED' : 'AUDIT FAILED');
 process.exitCode = passed ? 0 : 1;
 emitAuditShadow('shadow-intake-218-hotfix-pr-body', 'SHADOW_INTAKE_218_HOTFIX_PR_BODY', {
-	ok: passed,
+	ok: !gateErr,
+	canary: process.env.KIT_SHADOW_CANARY === '1',
 	dual: DUAL,
 	exempt: hotfixVisualsExempt,
 	moves: moves.length,
