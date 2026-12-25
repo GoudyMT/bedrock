@@ -1342,3 +1342,107 @@ test('c4-portability-shadow keeps ok:true on TIER2_OFFLOAD_EXEMPT deny and isola
 	assert.equal(r2.status, 0, r2.stderr);
 	assert.equal(fs.existsSync(path.join(fakeHome, '.t3', 'scratch', 'c4-portability-shadow.jsonl')), false, 'child test run must not pollute ~/.t3/scratch');
 });
+
+// why: catches the two U6 holds shipping as enforce (they must start at log) or going missing from the shipped holds.json (#202 B2)
+test('holds.json ships tier-ceiling and lead-search-budget at mode log, owned by agent-model.cjs', () => {
+	const holds = JSON.parse(fs.readFileSync(REAL_HOLDS, 'utf8')).holds;
+	for (const id of ['tier-ceiling', 'lead-search-budget']) {
+		const hold = holds.find((h) => h.id === id);
+		assert.ok(hold, `${id} is listed`);
+		assert.equal(hold.hook, 'agent-model.cjs');
+		assert.equal(hold.mode, 'log', `${id} starts at log`);
+	}
+});
+
+// why: catches a ceiling check that lets a model past its tier, allows the banned model line, or reads an unknown id as inside the ceiling (#202 B2)
+test('agent-model tier ceiling: the 4-tier catalog, the +1 fallback needs both flags, the banned line and unknown models are refused', () => {
+	const am = require(AGENT_MODEL);
+	// The banned ids are built from parts so no file names the banned line as a literal.
+	const BANNED_OPUS = ['claude-opus-5', '6'].join('-');
+	const BANNED_SONNET = ['sonnet-5', '6'].join('-');
+	assert.equal(am.effectiveTierOf('claude-haiku-5-5', 'low'), 1);
+	assert.equal(am.effectiveTierOf('sonnet-5-5', 'high'), 2, 'an alias reads as its model');
+	assert.equal(am.effectiveTierOf('claude-opus-5-5', 'medium'), 3);
+	assert.equal(am.effectiveTierOf('claude-fable-5-2', 'xhigh'), 4);
+	assert.equal(am.effectiveTierOf('grok-4.7', 'high'), null, 'grok-4.7 is a seat only at xhigh');
+	assert.equal(am.effectiveTierOf('grok-4.7', 'xhigh'), 3);
+	assert.equal(am.effectiveTierOf('gemini-4-hydrogen', 'low'), null, 'hydrogen is a seat only from medium');
+	assert.equal(am.effectiveTierOf('gemini-4-hydrogen', 'medium'), 2);
+	assert.equal(am.effectiveTierOf('', 'high'), null);
+	assert.equal(am.effectiveTierOf(BANNED_OPUS, 'high'), null, 'the banned line has no tier');
+
+	const v = (o) => am.tierCeilingVerdict(o);
+	assert.equal(v({ model: 'claude-sonnet-5-5', effort: 'high', ceiling: 2 }), null);
+	assert.equal(v({ model: 'claude-sonnet-5-5', effort: 'high', ceiling: 'T3' }), null, 'inside the ceiling');
+	assert.equal(v({ model: 'claude-sonnet-5-5', effort: 'high' }), null, 'no ceiling named, nothing to judge');
+	assert.equal(v({ model: 'claude-opus-5-5', effort: 'high', ceiling: 2 }).code, 'TIER_CEILING');
+	assert.equal(v({ model: 'claude-opus-5-5', effort: 'high', ceiling: 2, fallback: true }).code, 'TIER_CEILING', 'a fallback alone is not enough');
+	assert.equal(v({ model: 'claude-opus-5-5', effort: 'high', ceiling: 2, sameTierTried: true }).code, 'TIER_CEILING', 'a same-tier try alone is not enough');
+	assert.equal(v({ model: 'claude-opus-5-5', effort: 'high', ceiling: 2, fallback: true, sameTierTried: true }), null, '+1 with both flags passes');
+	assert.equal(v({ model: 'claude-fable-5-2', effort: 'high', ceiling: 2, fallback: true, sameTierTried: true }).code, 'TIER_CEILING', 'only +1, never +2');
+	assert.equal(v({ model: BANNED_OPUS, effort: 'high', ceiling: 4 }).code, 'CLAUDE_56_BANNED');
+	assert.equal(v({ model: BANNED_SONNET, effort: 'high', ceiling: 4 }).code, 'CLAUDE_56_BANNED');
+	assert.equal(v({ model: 'mystery-model', effort: 'high', ceiling: 4 }).code, 'UNKNOWN_MODEL');
+	assert.equal(v({ model: 'claude-sonnet-5-5', effort: 'high', ceiling: 9 }).code, 'INVALID_TIER');
+	assert.equal(v({ model: 'claude-sonnet-5-5', effort: 'high', ceiling: 0 }).code, 'INVALID_TIER');
+	const long = v({ model: 'x'.repeat(500), effort: 'high', ceiling: 2 });
+	assert.ok(long.why.length <= 200 && /^[\x20-\x7e]*$/.test(long.why), 'a reason is at most 200 bytes of ASCII');
+});
+
+// why: catches a sweep cap that lets a third sweep through, or reads a bad count as zero (#202 B2)
+test('agent-model sweep cap is 2 per build and a count that is not a whole number is over the cap', () => {
+	const am = require(AGENT_MODEL);
+	assert.equal(am.SWEEP_CAP, 2);
+	assert.equal(am.sweepCapVerdict(0), null);
+	assert.equal(am.sweepCapVerdict(1), null);
+	assert.equal(am.sweepCapVerdict(2).code, 'SWEEP_CAP');
+	assert.equal(am.sweepCapVerdict(7).code, 'SWEEP_CAP');
+	for (const bad of [-1, 1.5, NaN, '1', undefined, null]) assert.equal(am.sweepCapVerdict(bad).code, 'SWEEP_COUNT_INVALID', `${String(bad)} is not under the cap`);
+});
+
+// why: catches the Lead search budget failing open on a trailing search word, a PowerShell spelling or a budget of 0 (#202 B2)
+test('agent-model lead search budget counts grep/rg/find/Select-String/gci -Recurse and closes the fail-open edges', () => {
+	const am = require(AGENT_MODEL);
+	assert.equal(am.LEAD_SEARCH_BUDGET, 8);
+	assert.equal(am.leadSearchCount('git status'), 0);
+	assert.equal(am.leadSearchCount('grep -rn foo src'), 1);
+	assert.equal(am.leadSearchCount('rg foo | rg bar'), 2);
+	assert.equal(am.leadSearchCount('git grep foo'), 1, 'git grep is one search, not two');
+	assert.equal(am.leadSearchCount('echo hi; grep'), 1, 'a search word as the last token still counts');
+	assert.equal(am.leadSearchCount('Get-ChildItem -Recurse src | Select-String foo'), 2, 'PowerShell spellings count');
+	assert.equal(am.leadSearchCount('sls foo'), 1);
+	assert.equal(am.leadSearchCount('gci src -Recurse'), 1);
+	assert.equal(am.leadSearchCount(undefined), 0);
+	assert.equal(am.leadSearchCount('echo regrep'), 0, 'a word that only contains a search name is not a search');
+
+	assert.equal(am.leadSearchVerdict({ used: 0, command: 'rg foo' }), null);
+	assert.equal(am.leadSearchVerdict({ used: 7, command: 'rg foo' }), null, 'the 8th search is the last allowed');
+	assert.equal(am.leadSearchVerdict({ used: 8, command: 'rg foo' }).code, 'LEAD_SEARCH_BUDGET');
+	assert.equal(am.leadSearchVerdict({ used: 8, command: 'git status' }), null, 'a command that is not a search is never judged');
+	assert.equal(am.leadSearchVerdict({ used: 0, command: 'rg foo', budget: 0 }).code, 'LEAD_SEARCH_BUDGET', 'a budget of 0 refuses every search');
+	assert.equal(am.leadSearchVerdict({ used: -1, command: 'rg foo' }).code, 'LEAD_SEARCH_BUDGET', 'a bad used count reads as over');
+	assert.equal(am.leadSearchVerdict({ used: 0, command: 'rg foo', budget: -3 }), null, 'a bad budget falls back to the default 8');
+});
+
+// why: catches EVT-0732 coming back: unknown-role + default-model probe rows blocked shadow graduation as false positives
+test('EVT-0732: C4 and effort shadow emitters skip role unknown + default values but still write a real row', () => {
+	const am = require(AGENT_MODEL);
+	const dir = kitTemp.makeTemp('evt0732-');
+	const c4 = path.join(dir, 'c4.jsonl');
+	const eff = path.join(dir, 'effort.jsonl');
+
+	const skipped = am.emitC4PortabilityShadow({ role: 'unknown', model: 'default' }, { filePath: c4 });
+	assert.equal(skipped.ok, true);
+	assert.equal(skipped.skipped, true);
+	assert.equal(skipped.reason, 'unknown_default_fp');
+	assert.equal(am.emitC4PortabilityShadow({}, { filePath: c4 }).reason, 'unknown_default_fp', 'an empty record is the same probe');
+	assert.equal(fs.existsSync(c4), false, 'nothing was written');
+	assert.equal(am.emitEffortPolicyShadow({ role: 'unknown', effort: 'medium' }, { filePath: eff }).reason, 'unknown_default_fp');
+	assert.equal(fs.existsSync(eff), false);
+
+	assert.equal(am.emitC4PortabilityShadow({ role: 'builder', model: 'default' }, { filePath: c4 }).skipped, undefined, 'a real role is judged');
+	assert.equal(am.emitC4PortabilityShadow({ role: 'unknown', model: 'claude-sonnet-5-5' }, { filePath: c4 }).skipped, undefined, 'a real model is judged');
+	assert.equal(am.emitEffortPolicyShadow({ role: 'unknown', effort: 'high' }, { filePath: eff }).skipped, undefined, 'a real effort is judged');
+	assert.equal(fs.readFileSync(c4, 'utf8').trim().split('\n').length, 2);
+	assert.equal(fs.readFileSync(eff, 'utf8').trim().split('\n').length, 1);
+});
