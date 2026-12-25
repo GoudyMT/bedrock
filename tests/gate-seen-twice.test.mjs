@@ -763,3 +763,17 @@ test('U1 evaluateRecallSoakGates integrates shadow-intake-150-recall-pool with r
   assert.equal(res.poolConcurrency, 8);
   assert.equal(res.poolRollbackLatchPath, null);
 });
+
+// why: catches the pool soak judging every run ever recorded instead of the trailing 10 (#193 OD-2): an old dirty run must age out, and 9 clean runs behind a dirty one must not be ready
+test('U10 evaluateRecallSoakGates judges only the trailing 10 pool runs', async () => {
+  const { evaluateRecallSoakGates, RECALL_POOL_CLEAN_WINDOW } = await import('../scripts/recall-gate.mjs');
+  assert.equal(RECALL_POOL_CLEAN_WINDOW, 10);
+  const clean = (i) => ({ runId: `w-${i}`, canary: false, races: 0, blockedPrompts: 0, phantomCalls: 0, leaks: 0, w13Coverage: 1, bytes: 220, pureAscii: true, rowSha256: 'b'.repeat(64), nlink: 1 });
+  const canaries = { C1: true, C2: true, C3: true, C4: true, C5: true };
+  const aged = [{ ...clean(0), races: 1 }, ...Array.from({ length: 10 }, (_, i) => clean(i + 1))];
+  const agedRes = evaluateRecallSoakGates({ poolRuns: aged, poolCanaries: canaries, ownerApproved: true });
+  assert.equal(agedRes.poolReady, true, JSON.stringify(agedRes));
+  const behind = [{ ...clean(0), races: 1 }, ...Array.from({ length: 9 }, (_, i) => clean(i + 1))];
+  const behindRes = evaluateRecallSoakGates({ poolRuns: behind, poolCanaries: canaries, ownerApproved: true });
+  assert.equal(behindRes.poolReady, false, 'a dirty run inside the last 10 holds the gate');
+});

@@ -2346,7 +2346,8 @@ await t.test('U5 Pillar 4 same-day base cache: TTL <= 24h - cycle, never over DA
   const DAY = 24 * 60 * 60 * 1000;
   assert.equal(s.DAY_MS, DAY, 'recall-score.mjs exports DAY_MS');
   assert.equal(s.SCORERS, 2, 'two blind scorers stay');
-  assert.equal(s.SCORER_MODEL, 'claude-opus-5-5', 'the scorers stay Opus');
+  assert.equal(s.SCORER_MODEL, 'claude-sonnet-5-5', 'the scorers run on Sonnet 5.5: recall* holds no Opus (#193 P1-6)');
+  assert.doesNotMatch(s.SCORER_MODEL, /opus|carbon|5-6/i);
   assert.equal(typeof s.baseCacheTtl, 'function', 'recall-score.mjs exports baseCacheTtl');
   assert.equal(typeof s.baseCacheHit, 'function', 'recall-score.mjs exports baseCacheHit');
   const hour = 60 * 60 * 1000;
@@ -2451,7 +2452,7 @@ test('U4 Intake #133 recall breaker M1..M7: preflight exit 4, HEAD_BURN_CAP=400,
   }
   assert.equal(r.HEAD_BURN_CAP, 400, 'HEAD_BURN_CAP is 400 per head per 24h');
   assert.equal(r.POOL_CONCURRENCY_MAX, 8, 'Intake #150 raises POOL_CONCURRENCY_MAX to 8');
-  assert.equal(r.BREAKER_ROLLBACK_FILE, 'recall-breaker-rollback.json');
+  assert.equal(r.BREAKER_ROLLBACK_FILE, 'kit-recall-breaker-rollback.json', '#193: under the kit- fence');
   assert.equal(r.PREFLIGHT_EXIT_CODE, 4);
 
   await t.test('M1/M2: noKit skips checkUserLayer in prepare/recallRun and PREFLIGHT_LOCAL exits 4 only when !booked && spawnedCalls === 0', () => {
@@ -2663,10 +2664,11 @@ test('U4 EVT-0416/0418 P1: gate-anchors seatLicences[], calibrated auto-default,
     assert.equal(post429.failoverAllowed, false);
     assert.equal(post429.strikeOne, true);
 
-    // evt-0418-recall-rollback.json latch: RB1 link/non-file -> exit 2 hookFault; RB2 tripped/corrupt -> Opus C=1 (dead Anthropic -> exit 4).
+    // evt-0418-recall-rollback.json latch: RB1 link/non-file -> exit 2 hookFault; RB2 tripped/corrupt -> C=1 serial (dead Anthropic -> exit 4).
     g.tripLicenceRollback(common, { reason: 'parity_drop', at: '2026-12-14T12:00:00.000Z' });
     const latchPath = path.join(common, r.RECALL_LICENCE_ROLLBACK_FILE);
-    assert.equal(r.inspectRecallLicenceLatch(latchPath).forceOpusSerial, true);
+    assert.equal(r.RECALL_LICENCE_ROLLBACK_FILE, 'kit-evt-0418-recall-rollback.json');
+    assert.equal(r.inspectRecallLicenceLatch(latchPath).forceSerial, true);
     const rolled = r.resolveAutoDefaultSeat({ baseRef: base, cwd: dir, env: {}, soakPassed: true, licenceRollbackPath: latchPath, authCheck: (p) => ({ ok: p === 'anthropic' }) });
     assert.equal(rolled.ok, true);
     assert.equal(rolled.seat.model, 'claude-haiku-5-5');
@@ -3910,4 +3912,89 @@ test('#184/#185/#186: seatLicences stay as released, no score is invented for th
   const cfg = JSON.parse(fs.readFileSync('kit.config.json', 'utf8'));
   assert.deepEqual(cfg.recallShellParity, { mode: 'shadow', soakGate: 'shadow-agy-shell-parity', soakFile: 'agy-shell-parity.jsonl', soakMinRuns: 10, soakRowMaxBytes: 400, rollbackLatchPath: null });
   assert.doesNotMatch(JSON.stringify(cfg) + JSON.stringify(doc), /claude-(?:opus|sonnet|haiku|fable)-5-6/, 'no Claude 5.6');
+});
+
+const KIT_DIR_U10 = path.resolve('.');
+
+// why: guards #193 OD-3 and the Tier-0 ban: C is 8 now, no Opus-named serial fallback exists in recall*, and the latch and soak names sit under the kit- fence
+test('U10 #193 recall.mjs: C=8 default, forceSerial (no forceOpusSerial), kit- latch names, and the legacy latch names still hold a run', async () => {
+  const r = await import(pathToFileURL(path.join(KIT_DIR_U10, 'scripts', 'recall.mjs')).href);
+  assert.equal(r.POOL_CONCURRENCY_DEFAULT, 8);
+  assert.equal(r.POOL_CONCURRENCY_MAX, 8);
+  for (const name of ['recall.mjs', 'recall-gate.mjs', 'recall-behave.mjs', 'recall-score.mjs', 'recall-orchestrate.mjs', 'recall-arms.mjs']) {
+    const text = fs.readFileSync(path.join(KIT_DIR_U10, 'scripts', name), 'utf8');
+    assert.equal(text.includes('forceOpusSerial'), false, `${name} still names forceOpusSerial`);
+    assert.doesNotMatch(text, /SCORER_MODEL\s*=\s*'[^']*opus/i, `${name} sets an Opus scorer`);
+  }
+  const common = kitTemp.makeTemp('u10-latch-names-');
+  assert.equal(r.inspectRecallLicenceLatch(path.join(common, r.RECALL_LICENCE_ROLLBACK_FILE)).forceSerial, false, 'no latch, no hold');
+  fs.writeFileSync(path.join(common, 'evt-0418-recall-rollback.json'), JSON.stringify({ tripped: true, reason: 'hook', at: '2026-12-25T00:00:00Z' }));
+  assert.equal(r.inspectRecallLicenceLatch(path.join(common, r.RECALL_LICENCE_ROLLBACK_FILE)).forceSerial, true, 'the legacy licence name holds');
+  fs.writeFileSync(path.join(common, 'recall-breaker-rollback.json'), JSON.stringify({ tripped: true }));
+  assert.equal(r.inspectBreakerRollbackLatch(path.join(common, r.BREAKER_ROLLBACK_FILE)).strictOneStrike, true, 'the legacy breaker name holds');
+  // An owner reset takes both names away.
+  const reset = r.resetRecallLicenceLatch({ commonDir: common, env: {}, isTTY: true });
+  assert.equal(reset.ok, true);
+  assert.equal(fs.existsSync(path.join(common, 'evt-0418-recall-rollback.json')), false);
+  const tripped = r.tripRecallLicenceLatch(common, { reason: 'x', at: '2026-12-25T00:00:00Z' });
+  assert.equal(path.basename(tripped.file), 'kit-evt-0418-recall-rollback.json');
+});
+
+// why: guards #214 recall.mjs markers: the live core floor stays on ENOENT, agent-markers.json only adds, and a link, non-file, oversize or malformed registry fails closed
+test('U10 #214 recall.mjs agent markers: floor on ENOENT, registry adds toolMarkers + sessionMarkers + ciMarkers, damaged registry fails closed', async () => {
+  const r = await import(pathToFileURL(path.join(KIT_DIR_U10, 'scripts', 'recall.mjs')).href);
+  const dir = kitTemp.makeTemp('u10-markers-');
+  const missing = path.join(dir, 'absent.json');
+  assert.equal(r.loadAgentEnv(missing).fault, null);
+  assert.ok(r.loadAgentEnv(missing).names.includes('CLAUDE_CODE_ENTRYPOINT'), 'the floor holds without the file');
+  assert.equal(r.agentMarkerIn({ CODEX_SANDBOX: '1' }, missing), 'CODEX_SANDBOX');
+  assert.equal(r.agentMarkerIn({ PATH: 'x' }, missing), null);
+  const good = path.join(dir, 'good.json');
+  fs.writeFileSync(good, JSON.stringify({ toolMarkers: ['NEW_TOOL_MARK'], sessionMarkers: ['NEW_SESSION_MARK'], ciMarkers: ['NEW_CI_MARK'] }));
+  for (const k of ['NEW_TOOL_MARK', 'NEW_SESSION_MARK', 'NEW_CI_MARK']) assert.equal(r.agentMarkerIn({ [k.toLowerCase()]: '1' }, good), k, k);
+  assert.equal(r.agentMarkerIn({ CLAUDECODE: '1' }, good), 'CLAUDECODE', 'the floor stays when the file exists');
+  // The shipped registry loads clean and adds nothing the floor lacks that would shrink it.
+  const shipped = r.loadAgentEnv();
+  assert.equal(shipped.fault, null, String(shipped.fault));
+  for (const k of ['CLAUDECODE', 'CI', 'GITHUB_ACTIONS']) assert.ok(shipped.names.includes(k), k);
+  for (const [label, text] of [['not json', '{nope'], ['array', '[]'], ['missing list', JSON.stringify({ toolMarkers: [] })], ['bad name', JSON.stringify({ toolMarkers: ['bad name'], sessionMarkers: [], ciMarkers: [] })], ['oversize', JSON.stringify({ toolMarkers: [], sessionMarkers: [], ciMarkers: [], pad: 'x'.repeat(5000) })]]) {
+    const bad = path.join(dir, `bad-${label.replace(/\W/g, '')}.json`);
+    fs.writeFileSync(bad, text);
+    assert.ok(r.loadAgentEnv(bad).fault, `${label}: a damaged registry has a fault`);
+    assert.match(String(r.agentMarkerIn({}, bad)), /untrusted/, `${label}: fails closed (an agent is assumed)`);
+  }
+  const asDir = path.join(dir, 'asdir.json');
+  fs.mkdirSync(asDir);
+  assert.match(String(r.agentMarkerIn({}, asDir)), /untrusted/, 'a directory is not a registry');
+  const linkTarget = path.join(dir, 'real.json');
+  fs.writeFileSync(linkTarget, JSON.stringify({ toolMarkers: [], sessionMarkers: [], ciMarkers: [] }));
+  const link = path.join(dir, 'link.json');
+  try { fs.symlinkSync(linkTarget, link); } catch { /* no symlink right on this host */ }
+  if (fs.existsSync(link)) assert.match(String(r.agentMarkerIn({}, link)), /untrusted/, 'a link is not a registry');
+  // The owner-only acts consult it: an agent marker from the registry blocks a trip-latch lift, and a damaged registry blocks every owner act.
+  assert.equal(r.resetBreakerRollbackLatch({ commonDir: dir, env: { CLAUDECODE: '1' }, isTTY: true }).ok, false);
+});
+
+// why: guards #215 Track B parseRunArgs: --preflight-only and --kit <dir> parse, and --kit never mixes with a positional kit folder or --no-kit
+test('U10 #215 parseRunArgs reads --preflight-only and --kit <dir>', async () => {
+  const r = await import(pathToFileURL(path.join(KIT_DIR_U10, 'scripts', 'recall.mjs')).href);
+  assert.equal(r.parseRunArgs(['lbl']).preflightOnly, undefined);
+  const a = r.parseRunArgs(['lbl', '--preflight-only', '--kit', 'rel-folder']);
+  assert.equal(a.preflightOnly, true);
+  assert.equal(a.kitDir, 'rel-folder');
+  assert.equal(a.noKit, false);
+  assert.equal(r.parseRunArgs(['lbl', 'pos-folder', '--preflight-only']).kitDir, 'pos-folder');
+  assert.throws(() => r.parseRunArgs(['lbl', 'pos-folder', '--kit', 'rel-folder']), /usage/);
+  assert.throws(() => r.parseRunArgs(['lbl', '--no-kit', '--kit', 'rel-folder']), /usage/);
+  assert.throws(() => r.parseRunArgs(['lbl', '--kit']), /usage/);
+});
+
+// why: guards #215 Track B base-arm preflight: recall-arms parses --preflight-only without a probe, and documents it
+test('U10 #215 recall-arms parseArmsArgs takes --preflight-only with no --probe', async () => {
+  const m = await import(pathToFileURL(path.join(KIT_DIR_U10, 'scripts', 'recall-arms.mjs')).href);
+  assert.match(m.USAGE, /--preflight-only/);
+  assert.equal(m.parseArmsArgs(['lbl', '--release', '/tmp/rel']), null, 'a real run still needs a probe');
+  const p = m.parseArmsArgs(['lbl', '--release', '/tmp/rel', '--preflight-only']);
+  assert.equal(p.preflightOnly, true);
+  assert.equal(p.probe, null);
 });

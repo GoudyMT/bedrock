@@ -246,11 +246,11 @@ test('S2->S3 recall-gate evaluateRecallSoakGates gates 3N+2O on 10 clean neon-sp
   // Rollback file validation (owner schema + machine latch schema + malformed/oversize/non-ASCII)
   const dir = makeTemp('rollback-');
   assert.equal(readRollbackFile(dir).active, false);
-  const rbFile = path.join(dir, 'evt-0418-recall-rollback.json');
+  const rbFile = path.join(dir, 'kit-evt-0418-recall-rollback.json');
   fs.writeFileSync(rbFile, JSON.stringify({ reason: 'parity drop', createdAt: '2026-12-19T12:00:00.000Z', ownerConfirmed: true }));
   const rb = readRollbackFile(dir);
   assert.equal(rb.active, true);
-  assert.equal(rb.forceOpusSerial, true);
+  assert.equal(rb.forceSerial, true);
   assert.equal(rb.hookFault, false);
   assert.equal(rb.schema, 'owner');
 
@@ -264,9 +264,19 @@ test('S2->S3 recall-gate evaluateRecallSoakGates gates 3N+2O on 10 clean neon-sp
   fs.writeFileSync(rbFile, JSON.stringify({ tripped: true, reason: 'escape detected', at: '2026-12-19T12:00:00.000Z' }));
   const latchRb = readRollbackFile(dir);
   assert.equal(latchRb.active, true);
-  assert.equal(latchRb.forceOpusSerial, true);
+  assert.equal(latchRb.forceSerial, true);
   assert.equal(latchRb.hookFault, false);
   assert.equal(latchRb.schema, 'latch');
+
+  // #193: the legacy name the agent-model hook still writes holds the run as the kit- name does.
+  fs.unlinkSync(rbFile);
+  const legacyFile = path.join(dir, 'evt-0418-recall-rollback.json');
+  fs.writeFileSync(legacyFile, JSON.stringify({ tripped: true, reason: 'escape detected', at: '2026-12-19T12:00:00.000Z' }));
+  const legacyRb = readRollbackFile(dir);
+  assert.equal(legacyRb.active, true);
+  assert.equal(legacyRb.forceSerial, true);
+  assert.equal(legacyRb.file, legacyFile);
+  fs.unlinkSync(legacyFile);
 
   // Malformed JSON rollback -> active + hookFault
   fs.writeFileSync(rbFile, '{not json');

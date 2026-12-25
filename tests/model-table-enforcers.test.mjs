@@ -621,3 +621,25 @@ test('U4 agent-model.cjs: EVT-0401 L2 (B4 rotateCapsule, lane<=4, lookahead<=1, 
 		if (prev.b === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = prev.b;
 	}
 });
+
+// why: catches an Opus model id, the old forceOpusSerial name or an Opus scorer creeping back into the recall scripts the unit owns (#193 P1-6, Opus/Carbon/5.6 banned in recall*), and the new kit.config.json keys drifting
+test('U10 recall scripts hold no Opus model id and the config carries the #193 keys', async () => {
+	const owned = ['recall.mjs', 'recall-behave.mjs', 'recall-score.mjs', 'recall-gate.mjs', 'recall-orchestrate.mjs', 'recall-arms.mjs'];
+	for (const name of owned) {
+		const text = fs.readFileSync(path.resolve('scripts', name), 'utf8');
+		assert.equal(/claude-opus-[0-9]/i.test(text), false, `${name} names an Opus model id`);
+		assert.equal(/claude-[a-z]+-5-6/i.test(text), false, `${name} names a Claude 5.6 model id`);
+		assert.equal(text.includes('forceOpusSerial'), false, `${name} still carries forceOpusSerial`);
+	}
+	const score = await import('../scripts/recall-score.mjs');
+	assert.equal(/opus/i.test(score.SCORER_MODEL), false, 'the blind scorer is not Opus');
+	const cfg = JSON.parse(fs.readFileSync('kit.config.json', 'utf8'));
+	assert.equal(cfg.laneEnforcement, 'shadow');
+	assert.equal(cfg.leadEditFence, 'shadow');
+	assert.equal(cfg.memoryPromptRoute, 'shadow');
+	assert.equal(cfg.caps.agentsMdTemplate, 20000);
+	assert.equal(cfg.recallPool.shadowConcurrency, 8);
+	assert.equal(cfg.etaGate.mode, 'shadow');
+	assert.equal(cfg.etaGate.soakFile, 'kit-shadow-intake-193-eta-gate.jsonl');
+	assert.equal(cfg.etaGate.rollbackLatchPath, null);
+});
