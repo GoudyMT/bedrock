@@ -13,7 +13,7 @@
 // --list <tracking list> reads the list's JSON-lines rows (id, title): a row the plan's Rows line names whose title equals a
 // closed idea in docs/evals/rejected-ideas.jsonl, under another id, is a fault that names the row and the ledger id.
 // The plan must also carry the "Score gate:" line its units earn (gate-plan.mjs reads the repo's graded pattern).
-// U5 (build 4): a plan has at most 2 "tier: security" units, each with a "<id> Threat-Bar" line (K419b); a plan that adds a new
+// U5 (build 4): each wave has at most 2 "tier: security" units (computed over the whole-build graph), each with a "<id> Threat-Bar" line (K419b); a plan that adds a new
 // source module, or meets another horizon trigger, carries a "## Dual-Horizon" section (evaluateHorizon). --lock-rows on a plan of
 // two or more units needs a valid <git common>/kit-plan-lock.json for this plan, and --degraded-deliberation is taken only
 // where fewer than three model families are active. --preflight [--base <sha>] checks the units are disjoint, each new file is
@@ -22,14 +22,15 @@
 // DISPATCH_MODE line after "plan check:", built from the Units table alone. --check-coverage needs each Must-cover id in a test title.
 // --preflight also needs a base in HEAD's history, a whole "## Contracts" section where the plan has one, at most 15 units
 // (--p0-receipt <json> lifts the cap for the units it names), and, where scripts/round-zero.mjs is in the repo, a clean run
-// of it (--skip-local-gate leaves that run out). With --prior-version <x.y.z> the last release must be whole: its tag, its
+// of it (--skip-local-gate leaves that run out). --check-live-base enforces the #190 S2 live-base check (auto-enabled only
+// inside Bedrock scripts/kit.mjs + docs/evals/gate-anchors.json with VERSION >= 2.5.1, so adopter repos stay green). With --prior-version <x.y.z> the last release must be whole: its tag, its
 // kit-release-checks.jsonl row, a published GitHub release whose merge commit holds the tag's tree, and every deferred
 // sweep row of docs/builds/<x.y.z>.json decided in the plan. --gh-mock <json> reads the GitHub answers from a file.
 // --lock-rows on two or more units also starts the Build Dashboard (board.mjs ensure --wave0); a failure there is ignored.
 //   node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows [--degraded-deliberation]]
 //   node plan-check.mjs <plan.md> --whys
 //   node plan-check.mjs <plan.md> --brief <unit> --role tester|builder
-//   node plan-check.mjs <plan.md> --preflight [--base <sha>] [--prior-version <x.y.z> [--gh-mock <json>]] [--p0-receipt <json>] [--skip-local-gate]
+//   node plan-check.mjs <plan.md> --preflight [--base <sha>] [--prior-version <x.y.z> [--gh-mock <json>]] [--p0-receipt <json>] [--skip-local-gate] [--check-live-base]
 //   node plan-check.mjs <plan.md> --check-coverage
 // Exit 0 clean, 1 faults on stdout (or an unknown unit or role, or a unit with no lane, on stderr), 2 unreadable input or bad
 // usage (stderr).
@@ -40,6 +41,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { units, faults } from './plan-graph.mjs';
 import { contractFaults, rolloverAccounting, p0Faults, releaseRow } from './plan-preflight-core.mjs';
+import { checkLiveBase } from './live-base-check.mjs';
 import safeSpawn from './safe-spawn.cjs';
 import { check } from './handoff.mjs';
 import { budget, filesOf, readMap, InputError, CEILING, ORDER } from './test-budget.mjs';
@@ -348,10 +350,10 @@ function proseOf(text) {
 	return kept.join('\n').replace(/<!--[\s\S]*?-->/g, '');
 }
 
-// K419b: a security unit is a row that says "tier: security". The plan holds at most SECURITY_MAX of them, and each one
-// has its own "<id> Threat-Bar" line, so the scope of a hardening unit is written before it is built. F3.9: the row is
-// read with its markdown taken out (**tier:** security counts), and the bar must carry its scope in the prose: one in a
-// code block or a comment, or a bare heading with nothing under it, is no bar.
+// K419b + #202 B1: a security unit is a row that says "tier: security". Each wave (computed over the whole-build graph)
+// holds at most SECURITY_MAX of them, and each one has its own "<id> Threat-Bar" line, so the scope of a hardening unit
+// is written before it is built. F3.9: the row is read with its markdown taken out (**tier:** security counts), and the
+// bar must carry its scope in the prose: one in a code block or a comment, or a bare heading with nothing under it, is no bar.
 const SECURITY_UNIT = /\btier:\s*security\b/i;
 const SECURITY_MAX = 2;
 function threatBarBody(prose, id) {
@@ -366,10 +368,43 @@ function threatBarBody(prose, id) {
 	}
 	return '';
 }
-function securityFaults(text, raw) {
+function securityFaults(text, raw, graph = []) {
 	const found = [];
-	const secure = [...raw].filter(([, row]) => SECURITY_UNIT.test(row.replace(/[*_`]/g, ''))).map(([id]) => id);
-	if (secure.length > SECURITY_MAX) found.push(`the plan has ${secure.length} security units (${secure.join(', ')}); at most ${SECURITY_MAX} may be "tier: security": split the work across plans`);
+	const byId = new Map(graph.map((u) => [u.id.toUpperCase(), u]));
+	const memo = new Map();
+	const visiting = new Set();
+	const depthOfId = (idKey) => {
+		if (memo.has(idKey)) return memo.get(idKey);
+		if (visiting.has(idKey)) return 0;
+		const node = byId.get(idKey);
+		if (!node) return 0;
+		visiting.add(idKey);
+		const before = (node.after || []).map((a) => String(a).toUpperCase()).filter((a) => byId.has(a));
+		const d = before.length ? 1 + Math.max(...before.map(depthOfId)) : 0;
+		visiting.delete(idKey);
+		memo.set(idKey, d);
+		return d;
+	};
+	const waveOfRow = (node) => {
+		if (!node) return 0;
+		const before = (node.after || []).map((a) => String(a).toUpperCase()).filter((a) => byId.has(a));
+		return before.length ? 1 + Math.max(...before.map(depthOfId)) : 0;
+	};
+	const secure = [];
+	const byWave = new Map();
+	raw.forEach(([id, row], idx) => {
+		if (!SECURITY_UNIT.test(row.replace(/[*_`]/g, ''))) return;
+		secure.push(id);
+		const wave = waveOfRow(graph[idx]);
+		if (!byWave.has(wave)) byWave.set(wave, []);
+		byWave.get(wave).push(id);
+	});
+	for (const wave of [...byWave.keys()].sort((a, b) => a - b)) {
+		const ids = byWave.get(wave);
+		if (ids.length > SECURITY_MAX) {
+			found.push(`the plan has ${ids.length} security units in wave ${wave} (${ids.join(', ')}); at most ${SECURITY_MAX} may be "tier: security" per wave: order them (after) or split the work across plans`);
+		}
+	}
 	const prose = proseOf(text);
 	for (const id of secure) {
 		if (!threatBarBody(prose, id)) found.push(`security unit ${id} has no "${id} Threat-Bar" line with its scope written out`);
@@ -569,7 +604,10 @@ function checkPlan(text, map, repoRoot = process.cwd()) {
 		found.push(...budgetFaults(id, row, at, map, specRules(text, id), repoRoot));
 	});
 	if (ids.size === 0) found.push('the Units table has no units');
-	else found.push(...graphFaults(text, planGraph(text) || []), ...securityFaults(text, rawRows), ...evaluateHorizon(text).faults);
+	else {
+		const graph = planGraph(text) || [];
+		found.push(...graphFaults(text, graph), ...securityFaults(text, rawRows, graph), ...evaluateHorizon(text).faults);
+	}
 	// The plan must say whether the score gate fires, read from the repo's own graded pattern (null: the repo has none).
 	// A graded pattern that cannot be read is a fault, not a pass, so the gate is never skipped in silence.
 	try {
@@ -1401,6 +1439,12 @@ function lifecycleFaults(args, text, base) {
 		priorRelease = prior.release;
 		priorRollover = prior.rollover;
 	}
+	// Intake #190 S2: live-base check gated ONLY on --check-live-base OR Bedrock (scripts/kit.mjs + docs/evals/gate-anchors.json + VERSION >= 2.5.1).
+	const live = checkLiveBase({ root, baseRef: base, planText: text, explicit: Boolean(args.checkLiveBase) });
+	if (!live.skipped) {
+		found.push(...live.faults);
+		notes.push(...live.notes, ...live.hints);
+	}
 	// Intake #196 Inc 0: forward-walk runs on all plans including C7 hotfix escapes (zero size exemptions).
 	found.push(...forwardWalkFaults(root, base));
 	if (!args.skipLocalGate) found.push(...roundZeroFaults(root));
@@ -1534,6 +1578,7 @@ function parseArgs(argv) {
 	let degraded = false;
 	let readyQueueFlag = false;
 	let skipLocalGate = false;
+	let checkLiveBaseFlag = false;
 	for (let i = 0; i < argv.length; i++) {
 		if (['--records', '--lock', '--brief', '--role', '--list', '--base', '--merged', '--prior-version', '--p0-receipt', '--gh-mock'].includes(argv[i])) {
 			if (i + 1 >= argv.length) return null;
@@ -1556,6 +1601,8 @@ function parseArgs(argv) {
 			readyQueueFlag = true;
 		} else if (argv[i] === '--skip-local-gate') {
 			skipLocalGate = true;
+		} else if (argv[i] === '--check-live-base') {
+			checkLiveBaseFlag = true;
 		} else if (argv[i].startsWith('--')) {
 			return null;
 		} else {
@@ -1592,16 +1639,16 @@ function parseArgs(argv) {
 	const priorVersion = opt['prior-version'] ?? null;
 	const p0Receipt = opt['p0-receipt'] ?? null;
 	const ghMock = opt['gh-mock'] ?? null;
-	if (!preflight && (priorVersion !== null || p0Receipt !== null || ghMock !== null || skipLocalGate)) return null;
+	if (!preflight && (priorVersion !== null || p0Receipt !== null || ghMock !== null || skipLocalGate || checkLiveBaseFlag)) return null;
 	if (priorVersion !== null && !/^\d+\.\d+\.\d+$/.test(priorVersion)) return null;
 	if (ghMock !== null && priorVersion === null) return null;
-	return { plan: pos[0], records, list, lock, lockRows, whys, brief, role: opt.role ?? null, unlockGate, predictRetests, preflight, checkCoverage, degraded, base, readyQueue: readyQueueFlag, merged, priorVersion, p0Receipt, ghMock, skipLocalGate };
+	return { plan: pos[0], records, list, lock, lockRows, whys, brief, role: opt.role ?? null, unlockGate, predictRetests, preflight, checkCoverage, degraded, base, readyQueue: readyQueueFlag, merged, priorVersion, p0Receipt, ghMock, skipLocalGate, checkLiveBase: checkLiveBaseFlag };
 }
 
 function main(argv) {
 	const args = parseArgs(argv);
 	if (!args) {
-		process.stderr.write('plan-check: usage: node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows [--degraded-deliberation]] | <plan.md> --whys | <plan.md> --brief <unit> --role tester|builder | <plan.md> --unlock-gate | <plan.md> --predict-retests | <plan.md> --preflight [--base <sha>] [--prior-version <x.y.z> [--gh-mock <json>]] [--p0-receipt <json>] [--skip-local-gate] | <plan.md> --check-coverage | <plan.md> --ready-queue [--merged <ids>]\n');
+		process.stderr.write('plan-check: usage: node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows [--degraded-deliberation]] | <plan.md> --whys | <plan.md> --brief <unit> --role tester|builder | <plan.md> --unlock-gate | <plan.md> --predict-retests | <plan.md> --preflight [--base <sha>] [--prior-version <x.y.z> [--gh-mock <json>]] [--p0-receipt <json>] [--skip-local-gate] [--check-live-base] | <plan.md> --check-coverage | <plan.md> --ready-queue [--merged <ids>]\n');
 		return 2;
 	}
 	try {
