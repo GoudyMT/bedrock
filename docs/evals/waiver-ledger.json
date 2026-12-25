@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "rollbackLatchPath": null,
+  "maxWaivers": 2,
+  "note": "NG #423: at most 2 waivers, each with an owner, an id, a reason and an expiry; no prose waiver and no CI-only meta waiver.",
+  "waivers": []
+}
