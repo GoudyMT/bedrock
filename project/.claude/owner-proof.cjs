@@ -1064,7 +1064,7 @@ function globNamesSplit(words, from) {
 		// A wildcard in a folder part or a bracket class is more than this reading follows: held.
 		if (/[*?[]/.test(dir) || /\[/.test(w)) return true;
 		// The second commit review: a folder the guard cannot list (an MSYS /c/ path, a missing one) is held, not passed.
-		// T01 (#214): a folder written the way Git Bash writes it (/c/Users/x, ~/x) is listed where it is, not held because
+		// T01 (#214): a folder written the way Git Bash writes it (/d/work/x, ~/x) is listed where it is, not held because
 		// the plain path is no folder. The names are still read, so a split name still holds the loop.
 		const listed = (d) => { try { return fs.readdirSync(path.resolve(from, d)); } catch { return null; } };
 		const names = listed(dir) || listed(dir.replace(/^\/([a-z])(?=\/|$)/i, '$1:').replace(/^~(?=\/|$)/, os.homedir()));
