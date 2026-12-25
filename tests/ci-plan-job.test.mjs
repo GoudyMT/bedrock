@@ -193,7 +193,7 @@ test('lanes exports map_found, run_id and map_sha from its sizing map step, whic
 	}
 	const map = steps(lanes).find((s) => s.startsWith('name: Coverage map for the sizing\n')) || '';
 	assert.match(map, /^        id: map$/m, 'the sizing map step has no id: map');
-	assert.match(map, /node "\$M" --base "\$BASE_SHA" --mode sizing --repo "\$REPO" --github-output "\$GITHUB_OUTPUT"/, 'the sizing map step does not write its finding to GITHUB_OUTPUT');
+	assert.match(map, /node "\$M" --base "\$BASE_SHA" --mode sizing --repo "\$REPO" --github-output "\$GITHUB_OUTPUT"/, 'the sizing map step does not write its finding to GITHUB_OUTPUT'); // pin: 1
 });
 
 // #219 (v2.5.2, root cause 1): a main push ran its map slices with no --plan, so they never packed (packs is false for a
@@ -215,8 +215,8 @@ test('a main push loads the sizing map by its run id after Spawn check and packs
 	assert.match(loadStep, /^          REPO: \$\{\{ github\.repository \}\}$/m, 'the load has no REPO');
 	assert.match(loadStep, /^          GH_TOKEN: \$\{\{ github\.token \}\}$/m, 'the load has no GH_TOKEN');
 	const slice = runOf(all[mapRun]);
-	assert.match(slice, /plan=\(\);\s*if \[ "\$MAP_FOUND" = "true" \]; then plan=\(--plan "\$MAP_SHA"\); fi/, 'the map slices do not pack by --plan "$MAP_SHA" when lanes found a map');
-	assert.match(slice, /node scripts\/test-run\.mjs --map --slice "\$SHARD\/\$UNIT_N" --shards 4 "\$\{plan\[@\]\}"/, 'the map slice run does not pass the plan');
+	assert.match(slice, /plan=\(\);\s*if \[ "\$MAP_FOUND" = "true" \]; then plan=\(--plan "\$MAP_SHA"\); fi/, 'the map slices do not pack by --plan "$MAP_SHA" when lanes found a map'); // pin: 1
+	assert.match(slice, /node scripts\/test-run\.mjs --map --slice "\$SHARD\/\$UNIT_N" --shards 4 "\$\{plan\[@\]\}"/, 'the map slice run does not pass the plan'); // pin: 1
 });
 
 // #219 (v2.5.2, Gate 5 P1-1): a PR's full-suite lanes packed by the exact base map each runner found on its own, so a

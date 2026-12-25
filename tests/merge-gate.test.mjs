@@ -1027,8 +1027,8 @@ test('merge gate: autofix on a finished green head pushes with no state file, an
 	assert.notEqual(sh(s.work, 'rev-parse', 'HEAD'), head, 'the working copy is ahead of the head GitHub ran');
 	pushes(s);
 	assert.deepEqual(s.state.ci.queried, [head], 'the runs are read for the PR head, never the unpushed local commit');
-	assert.ok(s.state.calls.includes(`api repos/o/r/actions/runs?head_sha=${head}&per_page=100`));
-	assert.ok(s.state.calls.includes('api repos/o/r/actions/runs/101/jobs?per_page=100'));
+	assert.ok(s.state.calls.includes(`api repos/o/r/actions/runs?head_sha=${head}&per_page=100`)); // pin: 1
+	assert.ok(s.state.calls.includes('api repos/o/r/actions/runs/101/jobs?per_page=100')); // pin: 1
 	assert.ok(!s.state.calls.some((c) => /^run /.test(c)), 'no gh run call: the contract recorder pins --json lists');
 });
 // why: guards rule:standing-grants

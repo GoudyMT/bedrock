@@ -63,8 +63,8 @@ test('a helper copied across two files of one layer is one group with its sites 
 	// The text report names the group as a warning and says it reports only.
 	const text = spawnSync(process.execPath, [SCRIPT, '--root', root], { encoding: 'utf8' });
 	assert.equal(text.status, 0, text.stdout + text.stderr);
-	assert.match(text.stdout, /slop-audit: warn: scripts isPrintable x2 \(6 lines, 2 callers\): scripts\/a\.mjs:1, scripts\/b\.mjs:2/);
-	assert.match(text.stdout, /slop-audit: 1 duplicate group\(s\), 6 redundant line\(s\), 2 file\(s\) scanned \(report only\)/);
+	assert.match(text.stdout, /slop-audit: warn: scripts isPrintable x2 \(6 lines, 2 callers\): scripts\/a\.mjs:1, scripts\/b\.mjs:2/); // pin: 1
+	assert.match(text.stdout, /slop-audit: 1 duplicate group\(s\), 6 redundant line\(s\), 2 file\(s\) scanned \(report only\)/); // pin: 1
 });
 
 // why: catches a cross-layer compare (user/skills against project/.agents, scripts against kit-tools) reported as slop (#221-P6)
@@ -217,9 +217,9 @@ test('the static job runs the slop audit report-only right after Order lint, bef
 	const next = st.slice(order[0] + 1).search(/^      - name: /m) + order[0] + 1;
 	assert.equal(next, order[1], 'the slop audit is not the step right after Order lint');
 	const step = st.slice(order[1], order[2]);
+	assert.match(step, /^        id: slop$/m, 'the slop audit base-copy step has id: slop for Base-copy faults');
 	assert.match(step, /^        if: \$\{\{ !cancelled\(\) \}\}$/m);
-	assert.match(step, /S="\$RUNNER_TEMP\/base\/scripts\/slop-audit\.mjs"; \[ -f "\$S" \] \|\| S=scripts\/slop-audit\.mjs; node "\$S" --root \./);
-	assert.doesNotMatch(step, /^        id: /m, 'the slop audit has an id a fault report could read');
+	assert.match(step, /S="\$RUNNER_TEMP\/base\/scripts\/slop-audit\.mjs"; \[ -f "\$S" \] \|\| S=scripts\/slop-audit\.mjs; node "\$S" --root \./); // pin: 1
 	assert.doesNotMatch(step, /exit 1|continue-on-error/, 'the slop audit is wired to fail or to hide a failure');
-	assert.doesNotMatch(st.slice(order[3]), /slop/i, 'Base-copy faults reads the slop audit');
+	assert.match(st.slice(order[3]), /steps\.slop\.outcome == 'failure'/, 'Base-copy faults tracks the slop base-copy step');
 });

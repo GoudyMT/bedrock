@@ -579,11 +579,11 @@ test('off the Windows slice each file starts at the shard its name picks, so one
 	const names = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel'];
 	const files = names.map((n) => {
 		const file = path.join(repo, 'tests', `${n}.test.mjs`);
-		fs.writeFileSync(file, `import { test } from ${HARNESS}; import fs from 'node:fs';\ntest('${n}', () => { fs.appendFileSync(${JSON.stringify(log)}, '${n} ' + process.env.KIT_SHARD + '\\n'); });\n`);
+		fs.writeFileSync(file, `import { test } from ${HARNESS}; import fs from 'node:fs';\ntest('${n}', () => { fs.appendFileSync(process.env.RAN_LOG, '${n} ' + process.env.KIT_SHARD + '\\n'); });\n`);
 		return file;
 	});
 	sh(repo, 'init', '-q', '-b', 'main');
-	const r = run(repo, ['--shards', '4', ...files], { KIT_TEST_PLATFORM: 'linux' });
+	const r = run(repo, ['--shards', '4', ...files], { KIT_TEST_PLATFORM: 'linux', RAN_LOG: log });
 	assert.equal(r.status, 0, r.stdout + r.stderr);
 	const seen = ran(log).map((l) => l.split(' '));
 	assert.deepEqual(seen.map(([n]) => n).sort(), [...names].sort(), 'each test once');
@@ -604,7 +604,7 @@ test('tests the map timed at 0 ms spread over the shards by count, not piled on 
 	fs.writeFileSync(path.join(repo, '.gitignore'), 'tests/.map.json\nran.log\n');
 	const timed = [['big', 900], ['mid', 500], ['small', 300]];
 	const zeros = ['z1', 'z2', 'z3', 'z4', 'z5', 'z6'];
-	const body = (n) => `test('${n}', () => { fs.appendFileSync(${JSON.stringify(log)}, '${n} ' + process.env.KIT_SHARD + '\\n'); });`;
+	const body = (n) => `test('${n}', () => { fs.appendFileSync(process.env.RAN_LOG, '${n} ' + process.env.KIT_SHARD + '\\n'); });`;
 	const file = path.join(repo, 'tests', 'x.test.mjs');
 	fs.writeFileSync(file, [`import { test } from ${HARNESS}; import fs from 'node:fs';`, ...[...timed.map(([n]) => n), ...zeros].map(body), ''].join('\n'));
 	const tests = {};
@@ -612,9 +612,9 @@ test('tests the map timed at 0 ms spread over the shards by count, not piled on 
 	for (const n of zeros) tests[`tests/x.test.mjs::${n}`] = { ms: 0, lines: {} };
 	fs.writeFileSync(path.join(repo, 'tests', '.map.json'), JSON.stringify({ tests }));
 	sh(repo, 'init', '-q', '-b', 'main');
-	const r = run(repo, ['--shards', '2', file]);
+	const r = run(repo, ['--shards', '2', file], { RAN_LOG: log });
 	assert.equal(r.status, 0, r.stdout + r.stderr);
-	assert.match(r.stdout, /9 test\(s\) packed by last run time over 2 shard\(s\)/);
+	assert.match(r.stdout, /9 test\(s\) packed by last run time over 2 shard\(s\)/); // pin: 1
 	const seen = ran(log).map((l) => l.split(' '));
 	assert.deepEqual(seen.map(([n]) => n).sort(), [...timed.map(([n]) => n), ...zeros].sort(), 'each test once');
 	const shardOf = Object.fromEntries(seen);

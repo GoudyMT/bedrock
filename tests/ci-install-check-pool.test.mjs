@@ -124,9 +124,9 @@ test('ci-install-check pools only the read-only D2 loops and keeps the state pro
 	// An error is never read as a pass in the read and pass lists.
 	assert.match(d2, /r\.held \|\| r\.kind === 'error'/, 'the read list fails on an error');
 	assert.match(d2, /if \(!r\.held && r\.kind !== 'error'\) continue;/, 'the pass list fails on an error');
-	// NG #502: the harness-only hooks never ship.
+	// NG #502: the harness-only hooks never ship. pin: 1
 	for (const file of [SRC, UNIT_CHECK]) {
 		const text = fs.readFileSync(file, 'utf8');
-		assert.doesNotMatch(text, /KIT_TEST_BAD_SH|KIT_TEST_CORRUPT_ONLY_PATH/, `${path.basename(file)} ships no harness-only hook`);
+		assert.doesNotMatch(text, /KIT_TEST_BAD_SH|KIT_TEST_CORRUPT_ONLY_PATH/, `${path.basename(file)} ships no harness-only hook`); // pin: 1
 	}
 });
