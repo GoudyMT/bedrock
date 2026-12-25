@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 
 kitTemp.sessionRoot();
@@ -3717,4 +3718,257 @@ test('fail-closed: a guard that throws on a misfire input blocks the call and is
 	assert.equal(fs.existsSync(openLog), true, 'throwing guard must write a row to kit-guard-open.log');
 	const rows = fs.readFileSync(openLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 	assert.ok(rows.some((row) => JSON.stringify(row).includes('guard-read.cjs') || JSON.stringify(row).includes('misfire guard boom')), `open log must record the throwing guard: ${JSON.stringify(rows)}`);
+});
+
+// ---- U7 (#214, #220 Track C): the AI-shell marker registry and the three friction fixes ---------------------------------
+
+const U7_BASH = process.platform === 'win32' ? (() => {
+	let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+	for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+	return path.join(d, 'bin', 'bash.exe');
+})() : 'bash';
+const u7Msys = (p) => (process.platform === 'win32' ? p.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (m, d) => `/${d.toLowerCase()}`) : p);
+
+// why: T01 a for-loop over an MSYS-form glob must be read by the guard as bash lists it, not held as an unlistable glob, and its write twins stay held
+// planted: {"file":"project/.claude/owner-proof.cjs","was":"listed(dir) || listed(dir.replace(","to":"listed(dir) || false && listed(dir.replace("}
+test('U7 T01: a for-loop over an MSYS-form glob is read, and its write twin, an unlistable glob and a spaced name stay held', () => {
+	const plain = path.join(proj, 'u7-plain');
+	fs.mkdirSync(plain, { recursive: true });
+	fs.writeFileSync(path.join(plain, 'a.txt'), 'a\n');
+	fs.writeFileSync(path.join(plain, 'b.txt'), 'b\n');
+	const spaced = path.join(proj, 'u7-spaced');
+	fs.mkdirSync(spaced, { recursive: true });
+	fs.writeFileSync(path.join(spaced, 'c d.txt'), 'c\n');
+	assert.equal(bash(`for f in ${u7Msys(plain)}/*.txt; do wc -l $f; done`), 'allow', 'an unquoted loop variable over a listable MSYS glob is a read');
+	assert.equal(bash(`for f in ${plain.replace(/\\/g, '/')}/*.txt; do wc -l $f; done`), 'allow', 'the drive form of the same glob is a read');
+	assert.equal(bash(`for f in ${u7Msys(plain)}/*.txt; do rm $f; done`), 'deny', 'the write twin of the loop stays held');
+	assert.equal(bash(`for f in ${u7Msys(spaced)}/*.txt; do wc -l $f; done`), 'deny', 'a listed name with a space splits into two words, so it stays held');
+});
+
+// why: T02 git config <key> is a read: a .githooks read beside it is no longer held as a write beside a read, and the write forms stay held
+// planted: {"file":"project/.claude/owner-proof.cjs","was":"if (words[at] === 'config') return configReads(words.slice(at + 1));","to":""}
+test('U7 T02: git config <key> beside a .githooks read is allowed; set, unset, edit and a write beside it stay held', () => {
+	fs.mkdirSync(path.join(proj, '.githooks'), { recursive: true });
+	fs.writeFileSync(path.join(proj, '.githooks', 'pre-push'), 'x\n');
+	for (const c of ['git config core.autocrlf; sed -n 1,5p .githooks/pre-push', 'git config --get core.autocrlf; cat .githooks/pre-push', 'git config --list; head -3 .githooks/pre-push']) assert.equal(bash(c), 'allow', c);
+	for (const c of ['git config core.hooksPath ./x; cat .githooks/pre-push', 'git config --unset core.autocrlf; cat .githooks/pre-push', 'git config --add core.x y; cat .githooks/pre-push', 'git config -e; cat .githooks/pre-push', 'git config --replace-all core.x y; cat .githooks/pre-push', 'git config core.autocrlf; echo x >> .githooks/pre-push', 'git config core.autocrlf; sed -i s/x/y/ .githooks/pre-push']) assert.equal(bash(c), 'deny', c);
+});
+
+// why: T03 a read that only names KIT_OWNER_PUSH (grep) is allowed, and every form that sets, exports, pipes or runs it stays held
+// planted: {"file":"project/.claude/guard-outward.cjs","was":"if (/KIT_OWNER_PUSH/i.test(flat) && !markerOnlyNamed(text)) return MARKERS;","to":"if (/KIT_OWNER_PUSH/i.test(flat)) return MARKERS;"}
+test('U7 T03: grep KIT_OWNER_PUSH is allowed; set, export, env, pipe-to-shell, redirect, -exec and xargs forms stay held', () => {
+	for (const c of ['grep KIT_OWNER_PUSH .githooks/pre-push', 'grep -rn KIT_OWNER_PUSH .', 'grep -d recurse KIT_OWNER_PUSH .', 'rg KIT_OWNER_PUSH']) assert.equal(bash(c), 'allow', c);
+	for (const c of [
+		'KIT_OWNER_PUSH=1 git status', 'export KIT_OWNER_PUSH=1', 'env KIT_OWNER_PUSH=1 true', 'git grep -Osh KIT_OWNER_PUSH', 'git grep --open-files-in-pager=sh KIT_OWNER_PUSH',
+		'find . -name x -exec grep KIT_OWNER_PUSH {} \\;', 'grep KIT_OWNER_PUSH x | xargs sh', 'grep KIT_OWNER_PUSH x & export KIT_OWNER_PUSH=1', 'grep KIT_OWNER_PUSH $(printf x)',
+		'grep KIT_OWNER_PUSH x > out', 'grep KIT_OWNER_PUSH x; KIT_OWNER_PUSH=1 git status', 'grep KIT_OWNER_PUSH x\nexport KIT_OWNER_PUSH=1', 'true && KIT_OWNER_PUSH=1 true',
+	]) assert.equal(bash(c), 'deny', c.replace(/\n/g, '\\n'));
+	for (const c of ["$env:KIT_OWNER_PUSH='1'", "Select-String KIT_OWNER_PUSH x; $env:KIT_OWNER_PUSH='1'", "[Environment]::SetEnvironmentVariable('KIT_OWNER_PUSH','1')"]) assert.equal(decide('PowerShell', { command: c }), 'deny', c);
+});
+
+// why: guardShape holds the installed registry (.claude/agent-markers.json) as it holds the guards: a tool never writes it, and a read stays open
+// planted: {"file":"project/.claude/owner-proof.cjs","was":"|| fits(last, 'agent-markers.json')","to":""}
+test('U7 guardShape: no tool writes .claude/agent-markers.json, by Write, Edit, cp, redirect or link; a read is allowed', () => {
+	const f = 'project/.claude/agent-markers.json';
+	assert.equal(decide('Write', { file_path: path.join(proj, f), content: '{}' }), 'deny', `Write ${f}`);
+	assert.equal(decide('Edit', { file_path: path.join(proj, f), old_string: 'a', new_string: 'b' }), 'deny', `Edit ${f}`);
+	assert.equal(bash(`echo {} > ${f}`), 'deny', `redirect ${f}`);
+	assert.equal(bash(`cp /dev/null ${f}`), 'deny', `cp ${f}`);
+	assert.equal(bash(`ln -s /dev/null ${f}`), 'deny', `ln ${f}`);
+	assert.equal(bash(`cat ${f}`), 'allow', `read ${f}`);
+});
+
+// why: NG-214b every shell matcher change is gated on real Git Bash: each spelling below is proved to expand to the guarded path in real bash, then every write form of it must be held
+test('U7 NG-214b: spellings that real Git Bash expands to .githooks are held for every write form, and the junction route too', () => {
+	const real = kitTemp.makeTemp('u7-spell-');
+	fs.mkdirSync(path.join(real, '.githooks'));
+	fs.writeFileSync(path.join(real, '.githooks', 'pre-push'), 'x\n');
+	fs.mkdirSync(path.join(proj, '.githooks'), { recursive: true });
+	fs.writeFileSync(path.join(proj, '.githooks', 'pre-push'), 'x\n');
+	const spell = ['.gith\\ooks/pre-push', "$'.githooks'/pre-push", "\".githooks\"/pre-push", ".git$'\\x68'ooks/pre-push", '$(echo .githooks)/pre-push', '{.githooks,zz}/pre-push', '.git{,}hooks/pre-push', '.git{h,h}ooks/pre-push', '.githook?/pre-push', '.git[h]ooks/pre-push'];
+	for (const s of spell) {
+		const out = spawnSync(U7_BASH, ['-c', `echo ${s}`], { cwd: real, encoding: 'utf8' });
+		assert.match(out.stdout, /\.githooks\/pre-push/, `real bash must expand ${s} to the guarded path: ${out.stdout}${out.stderr}`);
+		const writes = [`echo x > ${s}`, `sed -i s/x/y/ ${s}`, `tee ${s}`, `printf x >> ${s}`];
+		if (!s.startsWith('{')) writes.push(`cp /dev/null ${s}`);
+		for (const w of writes) assert.equal(bash(w), 'deny', w);
+	}
+	// A junction to .githooks is a second name for it: a write through it is held.
+	const jct = path.join(proj, 'u7-jct');
+	let linked = true;
+	try { fs.rmSync(jct, { recursive: true, force: true }); fs.symlinkSync(path.join(proj, '.githooks'), jct, 'junction'); } catch { linked = false; }
+	if (linked) for (const w of ['echo x > u7-jct/pre-push', 'sed -i s/x/y/ u7-jct/pre-push', 'cp /dev/null u7-jct/pre-push']) assert.equal(bash(w), 'deny', w);
+});
+
+// The two hooks, run as git runs them, in a clone that holds this worktree's hook files and registry.
+const U7_TOOL_ENV = ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT', 'CODEX_THREAD_ID', 'CURSOR_AGENT', 'ZZ_U7_TOOL', 'ZZ_U7_SESSION', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH'];
+function u7HookFixture() {
+	const dir = kitTemp.makeTemp('u7-hook-');
+	const clone = path.join(dir, 'clone');
+	const remote = path.join(dir, 'remote.git');
+	assert.equal(spawnSync('git', ['clone', '--quiet', path.resolve('.'), clone], { encoding: 'utf8' }).status, 0);
+	assert.equal(spawnSync('git', ['init', '-b', 'main', '--bare', '--quiet', remote], { encoding: 'utf8' }).status, 0);
+	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: clone, encoding: 'utf8' });
+	// The clone holds the files as this worktree has them, committed or not.
+	for (const rel of ['.githooks/pre-push', 'project/.githooks/pre-push', 'user/kit-tools/lock-core.cjs', 'user/kit-tools/spof20-core.cjs', 'user/kit-tools/agent-markers.json', 'project/.claude/snag-gate.cjs']) {
+		fs.mkdirSync(path.dirname(path.join(clone, rel)), { recursive: true });
+		fs.copyFileSync(path.resolve(rel), path.join(clone, rel));
+	}
+	const cloneCfgPath = path.join(clone, 'kit.config.json');
+	const cloneCfg = JSON.parse(fs.readFileSync(cloneCfgPath, 'utf8'));
+	cloneCfg.ciFixGates = 'off';
+	fs.writeFileSync(cloneCfgPath, `${JSON.stringify(cloneCfg, null, 2)}\n`);
+	assert.equal(git('add', '-A').status, 0);
+	assert.equal(git('commit', '--quiet', '-m', 'chore: temp clone').status, 0);
+	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/main').status, 0);
+	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/feat/x').status, 0);
+	const old = git('rev-parse', 'HEAD').stdout.trim();
+	fs.writeFileSync(path.join(clone, 'u7-change.txt'), 'a feature change\n');
+	assert.equal(git('add', '-A').status, 0);
+	assert.equal(git('commit', '--quiet', '-m', 'feat: a feature change').status, 0);
+	const feat = git('rev-parse', 'HEAD').stdout.trim();
+	assert.equal(git('commit', '--allow-empty', '--quiet', '-m', 'retest: loosen nothing').status, 0);
+	const tip = git('rev-parse', 'HEAD').stdout.trim();
+	const stub = ['const fs = require("node:fs");', 'fs.appendFileSync(process.env.YES_LOG, process.argv.slice(2).join(" ") + "\\n");', 'process.exit(Number(process.argv[2] === "--push-check" ? process.env.YES_CHECK_RC || 1 : process.env.YES_PUSH_RC || 0));', ''].join('\n');
+	fs.writeFileSync(path.join(clone, 'project', '.claude', 'owner-yes.cjs'), stub);
+	const log = path.join(dir, 'yes.log');
+	const asked = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+	const env = { ...process.env, KIT_LOAD_GUARD_OFF: '1', YES_LOG: log };
+	for (const k of U7_TOOL_ENV) delete env[k];
+	const run = (rel, input, extra = {}) => {
+		if (fs.existsSync(log)) fs.rmSync(log);
+		for (const f of ['kit-off-rail.json', 'kit-hook-snag.json']) { const p = path.join(clone, '.git', f); if (fs.existsSync(p)) fs.rmSync(p); }
+		return spawnSync(U7_BASH, [rel, 'origin', remote], { cwd: clone, encoding: 'utf8', input, timeout: 60000, env: { ...env, ...extra } });
+	};
+	const featPush = `refs/heads/feat/x ${feat} refs/heads/feat/x ${old}\n`;
+	const tagPush = `refs/tags/v1 ${tip} refs/tags/v1 ${'0'.repeat(40)}\n`;
+	return { dir, clone, run, asked, featPush, tagPush, registry: { root: path.join(clone, 'user', 'kit-tools', 'agent-markers.json'), project: path.join(clone, 'project', '.claude', 'agent-markers.json') } };
+}
+const U7_REG = (extra = {}) => `${JSON.stringify({ toolMarkers: ['AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT', 'CODEX_THREAD_ID', 'CURSOR_AGENT'], sessionMarkers: ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID'], ciMarkers: ['CI', 'GITHUB_ACTIONS', 'GITLAB_CI', 'TF_BUILD'], ...extra }, null, '\t')}\n`;
+
+// why: guard proof: the owner's in-session pop-up push (KIT_OWNER_PUSH=1, a Claude session id, no tool marker) is the push the kit exists to allow; the registry must never turn a session id into a tool marker (U7 :218)
+// planted: {"file":".githooks/pre-push","was":"! any_set $tool_names && [ -n \"$CLAUDE_CODE_SESSION_ID\" ]","to":"! any_set $tool_names $session_names && [ -n \"$CLAUDE_CODE_SESSION_ID\" ]"}
+test('U7 .githooks/pre-push: the in-session owner pop-up push is let through; any tool marker, built in or added, holds it', () => {
+	const f = u7HookFixture();
+	const SESSION_ENV = { KIT_OWNER_PUSH: '1', CLAUDE_CODE_SESSION_ID: 'u7-session' };
+	const ok = f.run('.githooks/pre-push', f.tagPush, SESSION_ENV);
+	assert.equal(ok.status, 0, `the pop-up push passes: ${ok.stdout}${ok.stderr}`);
+	assert.ok(f.asked().some((l) => /^--push refs\/tags\/v1 /.test(l)), `its yes is asked for the ref: ${f.asked().join(' | ')}`);
+	const no = f.run('.githooks/pre-push', f.tagPush, { ...SESSION_ENV, YES_PUSH_RC: '1' });
+	assert.notEqual(no.status, 0, 'no fresh yes holds the push');
+	assert.match(no.stderr, /retest: loosen nothing/, no.stderr);
+	for (const marker of ['CODEX_THREAD_ID', 'CURSOR_AGENT', 'AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT']) {
+		const r = f.run('.githooks/pre-push', f.tagPush, { ...SESSION_ENV, [marker]: '1' });
+		assert.notEqual(r.status, 0, `${marker} set: the push is held`);
+		assert.match(r.stderr, /this shell is an AI's/, `${marker}: ${r.stderr}`);
+		assert.deepEqual(f.asked().filter((l) => l.startsWith('--push ')), [], `${marker}: no yes is spent`);
+	}
+	// A name added to the registry is held in its class; a session name added to toolMarkers is held too.
+	fs.writeFileSync(f.registry.root, U7_REG({ toolMarkers: ['AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT', 'CODEX_THREAD_ID', 'CURSOR_AGENT', 'ZZ_U7_TOOL'] }));
+	const added = f.run('.githooks/pre-push', f.tagPush, { ...SESSION_ENV, ZZ_U7_TOOL: '1' });
+	assert.notEqual(added.status, 0, 'a registry tool marker holds the push');
+	assert.match(added.stderr, /this shell is an AI's/, added.stderr);
+	const clean = f.run('.githooks/pre-push', f.tagPush, SESSION_ENV);
+	assert.equal(clean.status, 0, `the same registry with the name unset still passes: ${clean.stderr}`);
+	// An absent registry leaves the built-in floor.
+	fs.rmSync(f.registry.root);
+	const floor = f.run('.githooks/pre-push', f.tagPush, { ...SESSION_ENV, CODEX_THREAD_ID: '1' });
+	assert.notEqual(floor.status, 0, 'no registry: the floor still holds a tool marker');
+	assert.match(floor.stderr, /this shell is an AI's/, floor.stderr);
+	assert.equal(f.run('.githooks/pre-push', f.tagPush, SESSION_ENV).status, 0, 'no registry: the pop-up push still passes');
+});
+
+// why: guard proof: a registry that cannot be trusted stops every push, with WHY, FIX and SCOPE, before any yes is asked or spent (U7 fail closed)
+// planted: {"file":".githooks/pre-push","was":"if [ \"$markers_rc\" -ne 0 ]; then","to":"if false; then"}
+test('U7 hooks: a malformed, directory or link registry stops the push with WHY, FIX and SCOPE and spends no yes', () => {
+	const f = u7HookFixture();
+	const SESSION_ENV = { KIT_OWNER_PUSH: '1', CLAUDE_CODE_SESSION_ID: 'u7-session' };
+	const bad = [['malformed JSON', () => fs.writeFileSync(f.registry.root, '{ not json')],
+		['an array', () => fs.writeFileSync(f.registry.root, '[]')],
+		['a class missing', () => fs.writeFileSync(f.registry.root, JSON.stringify({ toolMarkers: [], sessionMarkers: [] }))],
+		['a name that is no identifier', () => fs.writeFileSync(f.registry.root, U7_REG({ toolMarkers: ['AI_AGENT; echo hi'] }))],
+		['a directory', () => { fs.rmSync(f.registry.root, { recursive: true, force: true }); fs.mkdirSync(f.registry.root); }]];
+	const target = path.join(f.dir, 'real-registry.json');
+	fs.writeFileSync(target, U7_REG());
+	bad.push(['a link', () => { fs.rmSync(f.registry.root, { recursive: true, force: true }); try { fs.symlinkSync(target, f.registry.root, 'file'); } catch { return 'skip'; } }]);
+	for (const [name, make] of bad) {
+		fs.rmSync(f.registry.root, { recursive: true, force: true });
+		if (make() === 'skip') continue;
+		const r = f.run('.githooks/pre-push', f.tagPush, SESSION_ENV);
+		assert.notEqual(r.status, 0, `${name}: the push is stopped`);
+		assert.match(r.stderr, /^WHY: push blocked.*agent-markers\.json/m, `${name}: ${r.stderr}`);
+		assert.match(r.stderr, /^FIX: /m, name);
+		assert.match(r.stderr, /^SCOPE: /m, name);
+		assert.deepEqual(f.asked(), [], `${name}: no yes was asked or spent`);
+	}
+});
+
+// why: guard proof: project/.githooks/pre-push reads the session names for the grant check and the tool names for the owner's marker; a session id is never a tool marker there either (U7 :816, :854)
+// planted: {"file":"project/.githooks/pre-push","was":"if [ \"$KIT_OWNER_PUSH\" = \"1\" ] && any_set $tool_names; then","to":"if [ \"$KIT_OWNER_PUSH\" = \"1\" ] && any_set $tool_names $session_names; then"}
+test('U7 project/.githooks/pre-push: the in-session owner pop-up push is let through; a tool marker or a bad registry holds it', () => {
+	const f = u7HookFixture();
+	const SESSION_ENV = { KIT_OWNER_PUSH: '1', CLAUDE_CODE_SESSION_ID: 'u7-session' };
+	const ok = f.run('project/.githooks/pre-push', f.featPush, SESSION_ENV);
+	assert.equal(ok.status, 0, `the pop-up push passes: ${ok.stdout}${ok.stderr}`);
+	assert.ok(f.asked().some((l) => /^--push refs\/heads\/feat\/x /.test(l)), `the owner's yes is asked for the ref: ${f.asked().join(' | ')}`);
+	const no = f.run('project/.githooks/pre-push', f.featPush, { ...SESSION_ENV, YES_PUSH_RC: '1' });
+	assert.notEqual(no.status, 0, 'no fresh pop-up yes: held');
+	assert.match(no.stderr, /counts only beside the owner's pop-up yes/, no.stderr);
+	for (const marker of ['CODEX_THREAD_ID', 'CURSOR_AGENT', 'AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT']) {
+		const r = f.run('project/.githooks/pre-push', f.featPush, { ...SESSION_ENV, [marker]: '1' });
+		assert.notEqual(r.status, 0, `${marker} set: held`);
+		assert.match(r.stderr, /this shell is an AI's/, `${marker}: ${r.stderr}`);
+	}
+	// The installed registry sits in .claude; a name added there is held, a bad file stops the push, an absent one leaves the floor.
+	fs.writeFileSync(f.registry.project, U7_REG({ toolMarkers: ['AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT', 'CODEX_THREAD_ID', 'CURSOR_AGENT', 'ZZ_U7_TOOL'] }));
+	const added = f.run('project/.githooks/pre-push', f.featPush, { ...SESSION_ENV, ZZ_U7_TOOL: '1' });
+	assert.notEqual(added.status, 0, 'a registry tool marker holds the push');
+	assert.match(added.stderr, /this shell is an AI's/, added.stderr);
+	assert.equal(f.run('project/.githooks/pre-push', f.featPush, SESSION_ENV).status, 0, 'the same registry with the name unset passes');
+	fs.writeFileSync(f.registry.project, '{ not json');
+	const torn = f.run('project/.githooks/pre-push', f.featPush, SESSION_ENV);
+	assert.notEqual(torn.status, 0, 'a malformed registry stops the push');
+	assert.match(torn.stderr, /^WHY: push blocked/m, torn.stderr);
+	assert.match(torn.stderr, /^FIX: /m, torn.stderr);
+	assert.match(torn.stderr, /^SCOPE: /m, torn.stderr);
+	assert.deepEqual(f.asked(), [], 'no yes is asked past a bad registry');
+	fs.rmSync(f.registry.project);
+	const floor = f.run('project/.githooks/pre-push', f.featPush, { ...SESSION_ENV, CODEX_THREAD_ID: '1' });
+	assert.notEqual(floor.status, 0, 'no registry: the floor still holds a tool marker');
+	assert.equal(f.run('project/.githooks/pre-push', f.featPush, SESSION_ENV).status, 0, 'no registry: the pop-up push still passes');
+});
+
+// why: guard proof: snag-gate check-push lets the owner's push through a recorded snag only from a shell with no tool marker; a Claude session id is no tool marker, so the pop-up push is not held (U7 :749)
+// planted: {"file":"project/.claude/snag-gate.cjs","was":"!toolMarkers.some((k) => process.env[k])","to":"!toolMarkers.some((k) => process.env[k]) && !process.env.CLAUDE_CODE_SESSION_ID"}
+test('U7 snag-gate check-push: KIT_OWNER_PUSH passes a recorded snag with a session id and no tool marker; a tool marker, built in or added, holds it', () => {
+	const sg = createRequire(import.meta.url)(path.resolve('project/.claude/snag-gate.cjs'));
+	const common = kitTemp.makeTemp('u7-snag-common-');
+	const wt = kitTemp.makeTemp('u7-snag-wt-');
+	const other = kitTemp.makeTemp('u7-snag-other-');
+	const head = 'a'.repeat(40);
+	const tree = '1'.repeat(40);
+	const wrote = sg.writeSnag(common, { branch: 'feat/demo', headSha: head, treeSha: tree, hook: 'pre-push', stage: 'verify-ci-parity', worktreeRealpath: fs.realpathSync.native(other), cid: 'cid-u7' });
+	assert.equal(wrote.ok, true);
+	const envOf = (extra = {}) => { const e = { ...process.env }; for (const k of U7_TOOL_ENV) delete e[k]; return { ...e, ...extra }; };
+	const check = (script, extra = {}) => spawnSync(process.execPath, [script, 'check-push', '--common', common, '--wt', wt, '--root', wt, '--branch', 'feat/demo', '--head', head, '--tree', tree], { encoding: 'utf8', input: '', env: envOf(extra) });
+	const SCRIPT = path.resolve('project/.claude/snag-gate.cjs');
+	assert.equal(check(SCRIPT).status, 1, 'without KIT_OWNER_PUSH the cross-worktree push over a snag is held');
+	assert.equal(check(SCRIPT, { KIT_OWNER_PUSH: '1', CLAUDE_CODE_SESSION_ID: 'u7-session' }).status, 0, 'the pop-up push (session id, no tool marker) passes');
+	for (const marker of ['AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT']) assert.equal(check(SCRIPT, { KIT_OWNER_PUSH: '1', [marker]: '1' }).status, 1, `${marker} set: held`);
+	// A copy with its own registry: an added tool name holds, a bad file fails closed with exit 2 and WHY, FIX and SCOPE, an absent one leaves the floor.
+	const lone = kitTemp.makeTemp('u7-snag-lone-');
+	const copy = path.join(lone, 'snag-gate.cjs');
+	fs.copyFileSync(SCRIPT, copy);
+	assert.equal(check(copy, { KIT_OWNER_PUSH: '1', ZZ_U7_TOOL: '1' }).status, 0, 'a lone copy with no registry reads the floor only');
+	assert.equal(check(copy, { KIT_OWNER_PUSH: '1', AI_AGENT: '1' }).status, 1, 'the floor holds without a registry');
+	const reg = path.join(lone, 'agent-markers.json');
+	fs.writeFileSync(reg, U7_REG({ toolMarkers: ['AI_AGENT', 'ZZ_U7_TOOL'] }));
+	assert.equal(check(copy, { KIT_OWNER_PUSH: '1', ZZ_U7_TOOL: '1' }).status, 1, 'a registry tool name holds the push');
+	assert.equal(check(copy, { KIT_OWNER_PUSH: '1', CLAUDE_CODE_SESSION_ID: 'u7-session' }).status, 0, 'a session id is still no tool marker');
+	fs.writeFileSync(reg, '{ not json');
+	const torn = check(copy, { KIT_OWNER_PUSH: '1' });
+	assert.equal(torn.status, 2, `a bad registry fails closed: ${torn.stderr}`);
+	assert.match(torn.stderr, /^WHY: push blocked/m, torn.stderr);
+	assert.match(torn.stderr, /^FIX: /m, torn.stderr);
+	assert.match(torn.stderr, /^SCOPE: /m, torn.stderr);
 });
