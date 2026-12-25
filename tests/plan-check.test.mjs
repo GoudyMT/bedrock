@@ -2599,3 +2599,136 @@ test('sweep fixes: C7 timed_out run opens hotfix lane and trailing-slash dir is 
 	assert.equal(blocked.status, 1, 'trailing-slash directory entry must not bypass the 5-file hotfix cap');
 	assert.match(out(blocked), /the next plan is frozen/);
 });
+
+// why: catches #202 B1 reverting SECURITY_MAX=2 back to per-plan or ignoring non-security steps in wave calculation
+test('U2 #202 B1 plan-check enforces SECURITY_MAX=2 per wave using the whole-build graph', () => {
+	const par = (id, file, over = {}) => unit(id, { Files: `\`${file}\``, Runs: 'parallel', ...over });
+	const sec = (id, over = {}) => par(id, `src/${id.toLowerCase()}.mjs`, { Title: 'hardening (tier: security)', ...over });
+	const bar = (id) => `- **${id} Threat-Bar (Security):** Scope: ${id} guard.`;
+	const withBars = (rows, ids) => `${planText(rows)}\n## Security Threat-Bars\n\n${ids.map(bar).join('\n')}\n\n## Dual-Horizon\n\n- Impact now: per-wave security check.\n`;
+
+	// 4 security units across 2 waves (2 in wave 0, 2 in wave 1) pass.
+	const twoWaves = run(withBars([
+		sec('U1'),
+		sec('U2'),
+		sec('U3', { Runs: 'after U1' }),
+		sec('U4', { Runs: 'after U2' }),
+	], ['U1', 'U2', 'U3', 'U4']));
+	assert.equal(twoWaves.status, 0, out(twoWaves));
+
+	// Whole-build graph: non-security U3 separates wave 0 (U1, U2) from wave 2 (U4, U5).
+	const thruCore = run(withBars([
+		sec('U1'),
+		sec('U2'),
+		par('U3', 'src/core.mjs', { Runs: 'after U1' }),
+		sec('U4', { Runs: 'after U3' }),
+		sec('U5', { Runs: 'after U3' }),
+	], ['U1', 'U2', 'U4', 'U5']));
+	assert.equal(thruCore.status, 0, out(thruCore));
+
+	// 3 security units in wave 1 fail and name wave 1.
+	const overWave1 = run(withBars([
+		par('U0', 'src/base.mjs'),
+		sec('U1', { Runs: 'after U0' }),
+		sec('U2', { Runs: 'after U0' }),
+		sec('U3', { Runs: 'after U0' }),
+	], ['U1', 'U2', 'U3']));
+	assert.equal(overWave1.status, 1, out(overWave1));
+	assert.match(out(overWave1), /the plan has 3 security units in wave 1/);
+	assert.match(out(overWave1), /per wave/);
+
+	// Threat-Bar is still mandatory on later waves.
+	const missingBar = run(withBars([
+		sec('U1'),
+		sec('U2', { Runs: 'after U1' }),
+	], ['U1']));
+	assert.equal(missingBar.status, 1, out(missingBar));
+	assert.match(out(missingBar), /security unit U2 has no "U2 Threat-Bar"/);
+});
+
+// why: catches #190 S2 gating adopter repos by default or failing to enforce --check-live-base and Bedrock >= 2.5.1
+test('U2 #190 S2 plan-check --preflight gates live-base check on --check-live-base or Bedrock >= 2.5.1 only', async () => {
+	const { seatHashOf, NG125_PARITY_WORDING, NG125_PARITY_BEHAVE } = await import('../user/kit-tools/live-base-check.mjs');
+	const g = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const make = (files) => {
+		const dir = kitTemp.makeTemp('plan-check-livebase-');
+		const put = (rel, body) => {
+			fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+			fs.writeFileSync(path.join(dir, rel), body);
+		};
+		g(dir, 'init', '-q', '-b', 'main');
+		put('src/keep.mjs', 'export const keep = 1;\n');
+		for (const [k, v] of Object.entries(files)) put(k, v);
+		g(dir, 'add', '-A');
+		g(dir, 'commit', '-q', '-m', 'init');
+		const sha = g(dir, 'rev-parse', 'HEAD');
+		put('.git/kit-baseline-head.json', JSON.stringify({ ok: true, baseSha: sha, baselineHeadSha: sha, checkedAt: '2026-12-03T00:00:00.000Z' }));
+		return { dir, sha, put };
+	};
+	const anchors = JSON.stringify({
+		schema: 'kit-gate-anchors/v1',
+		floors: { wording: 29, behaviour: 17 },
+		minK: 3,
+		maxControlRate: 0.25,
+		anchors: [{
+			provider: 'google',
+			model: 'gemini-4-neon',
+			reasoningOption: 'high',
+			seatHash: seatHashOf({ provider: 'google', modelFamily: 'google', model: 'gemini-4-neon', reasoningOption: 'high' }),
+			k: 3,
+			releaseMedian: 29,
+			behaviourReleaseMedian: 17,
+			controlRate: 0.1765,
+			plantedCatch: 1,
+		}],
+		seatLicences: [{
+			provider: 'anthropic',
+			model: 'claude-haiku-5-5',
+			reasoningOption: 'medium',
+			seatHash: seatHashOf({ provider: 'anthropic', modelFamily: 'anthropic', model: 'claude-haiku-5-5', reasoningOption: 'medium' }),
+			k: 3,
+			parityWording: NG125_PARITY_WORDING,
+			parityBehave: NG125_PARITY_BEHAVE,
+			lowerTwiceCount: 0,
+			controlRate: 0.1765,
+			plantedCatch: 1,
+		}],
+	});
+	const pre = (rig, text, extra = []) => {
+		rig.put('plan.md', text);
+		fs.rmSync(path.join(rig.dir, '.git', 'kit-preflight-lock.json'), { force: true });
+		return spawnSync(process.execPath, [CHECK, path.join(rig.dir, 'plan.md'), '--preflight', '--base', rig.sha, '--skip-local-gate', ...extra], { cwd: rig.dir, encoding: 'utf8', timeout: 60000, windowsHide: true });
+	};
+	const basePlan = (verLine = '') => `${planText([unit('U1', { Files: '`src/keep.mjs`', Runs: 'parallel' })])}\n${verLine}`;
+
+	// Adopter repos stay green under default --preflight (even with mismatched declared version).
+	for (const ver of ['1.0.0', '1.0.0-beta.1', 'v2.6.0']) {
+		const adopter = make({ VERSION: `${ver}\n` });
+		const ok = pre(adopter, basePlan('liveBaseVersion: 9.9.9\n'));
+		assert.equal(ok.status, 0, `${ver}: ${out(ok)}`);
+	}
+	// Explicit --check-live-base enforces on adopter repos.
+	const adopterFlag = make({ VERSION: '1.0.0\n' });
+	const badFlag = pre(adopterFlag, basePlan('liveBaseVersion: 2.0.0\n'), ['--check-live-base']);
+	assert.equal(badFlag.status, 1, out(badFlag));
+	assert.match(out(badFlag), /does not match/);
+
+	// Bedrock < 2.5.1 is skipped; Bedrock >= 2.5.1 auto-enforces.
+	const oldBedrock = make({ VERSION: '2.5.0\n', 'scripts/kit.mjs': '// kit\n', 'docs/evals/gate-anchors.json': anchors });
+	assert.equal(pre(oldBedrock, basePlan('liveBaseVersion: 9.9.9\n')).status, 0);
+
+	const bedrock = make({ VERSION: '2.5.1\n', 'scripts/kit.mjs': '// kit\n', 'docs/evals/gate-anchors.json': anchors });
+	assert.equal(pre(bedrock, basePlan('liveBaseVersion: 2.5.1\n')).status, 0);
+	const mismatch = pre(bedrock, basePlan('liveBaseVersion: 2.5.0\n'));
+	assert.equal(mismatch.status, 1, out(mismatch));
+	assert.match(out(mismatch), /does not match/);
+	assert.match(out(mismatch), /remediation:/);
+
+	// --check-live-base outside --preflight is bad usage (exit 2).
+	const badUsage = spawnSync(process.execPath, [CHECK, path.join(bedrock.dir, 'plan.md'), '--check-live-base'], { cwd: bedrock.dir, encoding: 'utf8' });
+	assert.equal(badUsage.status, 2, out(badUsage));
+});
