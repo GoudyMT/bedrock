@@ -1,13 +1,15 @@
 // The methodology kit's hooks, so the kit check cannot be missed by mistake.
-// Usage (settings.json): command "node", args [<this file>, "session-start" | "prompt" | "pre-compact"].
+// Usage (settings.json): command "node", args [<this file>, "session-start" | "prompt" | "pre-compact" | "skill-gate"].
 //   session-start: tells Claude (as context) when the kit has newer rules, and which skills apply to the cases this
 //                  project turned on; the same text is shown to the owner.
 //   prompt:        on each message, says once per new kit version that the kit was released while this session
 //                  ran (another project folded a rule back); silent otherwise, and silent on any failure, since
 //                  session start already reported those.
 //   pre-compact:   runs fold-back in report mode and shows the owner how many rule changes wait for the kit.
+//   skill-gate:    re-hashes live skills against the SessionStart HMAC baseline and denies Skill on tamper, missing
+//                  baseline, missing kit, or hook error (fail-closed; exit 2 on unexpected throw).
 // It finds the kit through ~/.claude/kit-install.json ("kitDir"), or under a plugin at <plugin root>/kit (K175). Any
-// failure is a warning: a hook that errors must never stop a session or a compact.
+// failure on session lifecycle modes is a warning (never stops a session or compact); skill-gate fails closed.
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
@@ -26,6 +28,18 @@ function emit(text) {
 	if (MODE === 'session-start') out.hookSpecificOutput = { hookEventName: 'SessionStart', additionalContext: text };
 	if (MODE === 'prompt') out.hookSpecificOutput = { hookEventName: 'UserPromptSubmit', additionalContext: text };
 	process.stdout.write(JSON.stringify(out));
+}
+
+function emitSkillDeny(reason) {
+	process.stdout.write(JSON.stringify({
+		decision: 'block',
+		reason,
+		hookSpecificOutput: {
+			hookEventName: 'PreToolUse',
+			permissionDecision: 'deny',
+			permissionDecisionReason: reason,
+		},
+	}));
 }
 
 // The resume packet is written first, in its own try and before the kit is looked up: a compact must leave a packet
@@ -563,9 +577,10 @@ async function installedLib() {
 }
 
 async function main() {
-	if (INPUT && INPUT.source === 'poll_event') return;
+	if (MODE !== 'skill-gate' && INPUT && INPUT.source === 'poll_event') return;
 	// First, so a missing kit never leaves an armed loop on; its two calls are cut at 3 seconds each, inside the hook's 10.
-	loopMode();
+	// Skill-gate is a read-only PreToolUse check and must never disarm an armed loop.
+	if (MODE !== 'skill-gate') loopMode();
 	if (MODE === 'prompt') {
 		const p = String(INPUT.prompt || '').trimStart();
 		if (BLOCKED_PROMPT_RE.test(p)) {
@@ -605,6 +620,14 @@ async function main() {
 	// The installed copy comes first; kitDir is the developer's fallback. Under a plugin its own copy stays in use.
 	const installed = pluginKit ? null : await installedLib();
 	if (!installed && (!kit || !fs.existsSync(path.join(kit, 'scripts', 'kit.mjs')))) {
+		if (MODE === 'skill-gate') {
+			const reason = pluginKit
+				? `Skill gate blocked: the kit plugin has no kit copy at ${pluginKit.split(path.sep).join('/')} (fail-closed).`
+				: `Skill gate blocked: methodology kit not found in ${HOME.split(path.sep).join('/')} (fail-closed).`;
+			logHookOpen(PROJECT, reason);
+			emitSkillDeny(reason);
+			return;
+		}
 		// A missing kit is a full stop (the owner, 2026-10-31): every prompt is refused with the fix, except a prompt
 		// that installs it.
 		if (MODE === 'prompt') {
@@ -638,17 +661,7 @@ async function main() {
 	const ctx = { kit, home: HOME, projectDir: PROJECT, source: INPUT.source, session: INPUT.session_id };
 	if (MODE === 'skill-gate') {
 		const gateErr = await checkSkillRehash(kit, PROJECT, true);
-		if (gateErr) {
-			process.stdout.write(JSON.stringify({
-				decision: 'block',
-				reason: gateErr,
-				hookSpecificOutput: {
-					hookEventName: 'PreToolUse',
-					permissionDecision: 'deny',
-					permissionDecisionReason: gateErr,
-				},
-			}));
-		}
+		if (gateErr) emitSkillDeny(gateErr);
 		return;
 	}
 	if (MODE === 'session-start') {
@@ -708,4 +721,16 @@ async function main() {
 	}
 }
 
-main().catch((e) => { if (MODE !== 'prompt') emit(`Methodology kit hook skipped: ${e.message}`); }).finally(() => { process.exitCode = 0; });
+main().catch((e) => {
+	const msg = e && e.message ? e.message : String(e);
+	if (MODE === 'skill-gate') {
+		const reason = `Skill gate blocked: hook error (${msg}) (fail-closed).`;
+		logHookOpen(PROJECT, reason);
+		emitSkillDeny(reason);
+		process.stderr.write(`${reason}\n`);
+		process.exitCode = 2;
+		return;
+	}
+	if (MODE !== 'prompt') emit(`Methodology kit hook skipped: ${msg}`);
+	process.exitCode = 0;
+});
