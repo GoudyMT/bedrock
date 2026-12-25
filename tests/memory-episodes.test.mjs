@@ -10,6 +10,7 @@ import { validateEpisodeRow } from '../user/kit-tools/contracts.mjs';
 kitTemp.sessionRoot();
 
 const MOD = pathToFileURL(path.resolve('user/kit-tools/memory-episodes.mjs')).href;
+const DREAM_MOD = pathToFileURL(path.resolve('user/kit-tools/memory-dream.mjs')).href;
 const PROV = { provider: 'claude', sessionId: 'abcdef12-3456-7890-abcd-ef1234567890' };
 const AT = '2026-12-25T10:00:00.000Z';
 const HEAD = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
@@ -100,6 +101,8 @@ test('#192 foldEpisodes closes on per-session idle over 15 minutes, abandons old
 	const wide = foldEpisodes(many, { now: Date.parse(t(MAX_OPEN + 4)) });
 	assert.equal(wide.open.length, MAX_OPEN);
 	assert.equal(wide.abandoned.length, 3);
+	const { groupEpisodesForDream } = await import(DREAM_MOD);
+	assert.deepEqual(groupEpisodesForDream(many, { now: Date.parse(t(MAX_OPEN + 4)) }), wide, 'groupEpisodesForDream delegates cleanly to foldEpisodes');
 });
 
 // why: catches the caller being read from anything but the shell's own session variable
