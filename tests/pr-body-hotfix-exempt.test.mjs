@@ -346,6 +346,7 @@ test('hotfix exemption passes optional Visuals (S15), tests-only changes, and ex
 
 // why: catches hotfix exemption leaking past file count, line count, add/delete/binary, empty diff, or measured-move limits
 test('hotfix exemption rejects >3 files (S17), >30 lines (S18), VERSION, docs/builds, added/deleted/binary, empty diff, and measured moves', () => {
+	assert.equal(typeof bump.hotfixVisualsExemptCheck, 'function', 'hotfixVisualsExemptCheck must be exported');
 	// S17: 4 non-test files (even with only 4 lines total)
 	const s17 = makeHotfixRepo({
 		changeFiles: {
@@ -561,6 +562,7 @@ test('F1 reads kit.config.json from base in git, fails closed in CI without PR_B
 
 // why: catches router fallback to Lean v4, L1.2/L1.4 weakening under --v4-enforce, K184 relaxation, git replace tampering, or env/marker opt-outs
 test('router heading, L1.2/L1.4 enforcement, K184 preservation, --no-replace-objects, and zero opt-outs all hold', () => {
+	assert.equal(typeof bump.hotfixVisualsExemptCheck, 'function', 'hotfixVisualsExemptCheck must be exported');
 	// Router test: exempt hotfix body carries ### Summary inside Catch-up record so pr-body.yml and guard-outward route to pr-body-audit.mjs
 	const body = hotfixDualBody();
 	assert.match(body, /^### (Summary|Visuals)$/m, 'exempt Dual-v4 body must match pr-body.yml / guard-outward router');
@@ -671,7 +673,7 @@ test('#149 emitter emits ok:true on valid non-Dual catches and ok:false on gateE
 	assert.match(row218.rowSha256, /^[0-9a-f]{64}$/);
 });
 
-// why: catches twin drift between user/kit-tools/audits/ and Owner-TTY project/.claude/ copies after U2 edits
+// why: guards rule:ci-gate - twin drift between user/kit-tools/audits/ and project/.claude/ audit copies
 test('twin byte-parity holds for version-bump-check.mjs and pr-body-audit.mjs', () => {
 	assert.equal(typeof bump.resolveAuditBase, 'function', 'version-bump-check.mjs exports resolveAuditBase');
 	assert.equal(typeof bump.hotfixVisualsExemptCheck, 'function', 'version-bump-check.mjs exports hotfixVisualsExemptCheck');
