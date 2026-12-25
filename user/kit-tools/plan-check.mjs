@@ -42,6 +42,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { units, faults } from './plan-graph.mjs';
 import { contractFaults, rolloverAccounting, p0Faults, releaseRow } from './plan-preflight-core.mjs';
 import { checkLiveBase } from './live-base-check.mjs';
+import { SECURITY_WAVE_MAX } from './tier-budget.mjs';
 import safeSpawn from './safe-spawn.cjs';
 import { check } from './handoff.mjs';
 import { budget, filesOf, readMap, InputError, CEILING, ORDER } from './test-budget.mjs';
@@ -355,7 +356,7 @@ function proseOf(text) {
 // is written before it is built. F3.9: the row is read with its markdown taken out (**tier:** security counts), and the
 // bar must carry its scope in the prose: one in a code block or a comment, or a bare heading with nothing under it, is no bar.
 const SECURITY_UNIT = /\btier:\s*security\b/i;
-const SECURITY_MAX = 2;
+const SECURITY_MAX = SECURITY_WAVE_MAX;
 function threatBarBody(prose, id) {
 	const lines = prose.split('\n');
 	const bar = new RegExp(`(?:^|[^A-Za-z0-9_])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+Threat-Bar\\b(.*)$`);
