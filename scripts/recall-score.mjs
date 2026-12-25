@@ -137,9 +137,9 @@ const median = (xs) => { if (xs.some((x) => !Number.isFinite(x))) return NaN; co
 
 export const RUNS = 5;
 export const SCORERS = 2;
-// U5: the two blind scorers stay Opus whichever vendor ran the arms; a cheaper or same-vendor scorer needs its own
-// calibration and the owner's lock first (NG #125).
-export const SCORER_MODEL = 'claude-opus-5-5';
+// #193 P1-6: the two blind scorers run on Sonnet 5.5 whichever vendor ran the arms; recall* holds no Opus, Carbon or Claude
+// 5.6 model (Tier-0). A different or same-vendor scorer needs its own calibration and the owner's lock first (NG #125).
+export const SCORER_MODEL = 'claude-sonnet-5-5';
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const BASE_CACHE_FILE = 'kit-recall-base-cache.json';
 const BASE_CACHE_MAX_BYTES = 65536;
@@ -258,7 +258,7 @@ export function emitScoreSpend(fields, opts = {}) {
 }
 
 /**
- * Intake #150 P2: Model-agnostic blind scorer worker interface (keeps Opus K198 default intact).
+ * Intake #150 P2: Model-agnostic blind scorer worker interface (K198 default scorer is SCORER_MODEL).
  */
 export function createBlindScorerWorker({ provider = 'anthropic', model = SCORER_MODEL, effort = 'medium', execute } = {}) {
   if (typeof execute !== 'function') throw new Error('createBlindScorerWorker: execute function is required');
@@ -266,7 +266,7 @@ export function createBlindScorerWorker({ provider = 'anthropic', model = SCORER
 }
 
 /**
- * Intake #150 P2: Overlapped blind scorers -- streams each completed arm into blind Opus K198
+ * Intake #150 P2: Overlapped blind scorers -- streams each completed arm into the blind K198
  * scorers immediately as arms finish instead of waiting for all arms to complete.
  */
 export async function overlapBlindScorers({ armStream, scorers, concurrency = SCORERS, onScored = null } = {}) {

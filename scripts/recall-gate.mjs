@@ -44,6 +44,10 @@ const LOCK_FILE = 'kit-gate-lock.json';
 // model and effort; the family read from the seat).
 const CONTRACTS = path.join(KIT, 'user', 'kit-tools', 'contracts.mjs');
 const contracts = fs.existsSync(CONTRACTS) ? await import(pathToFileURL(CONTRACTS).href) : null;
+// #194 S1b: the signed graduation receipt (HMAC under the red-run key, at least 10 unique commits). A copy of this runner made
+// without shadow-graduation.mjs cannot verify one, so a receipt it is handed is a DENY, never a pass.
+const GRADUATION = path.join(KIT, 'user', 'kit-tools', 'shadow-graduation.mjs');
+const graduation = fs.existsSync(GRADUATION) ? await import(pathToFileURL(GRADUATION).href) : null;
 const VALUE_FLAGS = ['--base', '--cand', '--probe'];
 const SWITCHES = ['--smoke', '--json', '--ruler-unlock'];
 const LABEL = /^\w[\w.-]*$/;
@@ -221,15 +225,22 @@ function seatTupleOf(seat, commitSha, timestamp) {
   return { ...facts, modelFamily: seat.modelFamily, seatHash: seatHashOf(seat) };
 }
 
-// EVT-0418 P1: trip <git-common>/evt-0418-recall-rollback.json atomically on escape, outsideRead, parity drop, or RB miss.
+// EVT-0418 P1: trip <git-common>/kit-evt-0418-recall-rollback.json atomically on escape, outsideRead, parity drop, or RB miss.
 export function tripLicenceRollback(commonDir, { reason = 'recall_gate_trip', at = new Date().toISOString() } = {}) {
   return tripRecallLicenceLatch(commonDir, { reason, at });
 }
 
 export const NEON_SPLIT_SOAK_FILE = 'shadow-intake-147-neon-50-50-recall';
 export const RECALL_POOL_SOAK_FILE = 'shadow-intake-150-recall-pool';
+// #193: the soak rows and the ETA gate rows live straight under the git common folder with a kit- name, which the edit fence
+// (owner-proof, /^kit-/i) holds; the old <git-common>/shadow/ names are no longer written or read.
+export const RECALL_POOL_SOAK_BASENAME = 'kit-shadow-intake-150-recall-pool.jsonl';
+export const ETA_GATE_SOAK_BASENAME = 'kit-shadow-intake-193-eta-gate.jsonl';
+// OD-2: only the newest 10 real runs are judged, so an old dirty run (16 of 121 on record) never holds the pool forever.
+export const RECALL_POOL_CLEAN_WINDOW = 10;
 export const RECALL_POOL_SOAK_MIN_RUNS = 10;
-export const RECALL_POOL_SHADOW_CONCURRENCY = 4;
+// OD-3: shadow C is 8 now; C=16 comes only after the post-soak owner yes, so graduated stays 8 until then.
+export const RECALL_POOL_SHADOW_CONCURRENCY = 8;
 export const RECALL_POOL_GRADUATED_CONCURRENCY = 8;
 export const RECALL_POOL_CANARIES = Object.freeze(['C1', 'C2', 'C3', 'C4', 'C5']);
 export const RECALL_POOL_ROW_MAX_BYTES = 400;
@@ -260,7 +271,7 @@ function isPlainDirChain(dir) {
 }
 
 /**
- * Intake #150 Step 1: Emits one shadow-intake-150-recall-pool.jsonl row.
+ * Intake #150 Step 1: Emits one kit-shadow-intake-150-recall-pool.jsonl row (#193: under the git common folder).
  * Format: {at, runId, canary, concurrency, aimdMin, races, blockedPrompts, phantomCalls, leaks, w13Coverage, rowSha256}
  * Enforces <= 400 B pure ASCII, regular file lstatSync nlink === 1, 0o600 POSIX mode, zero secrets, rollbackLatchPath: null.
  */
@@ -277,13 +288,14 @@ export function emitRecallPoolSoakRow({
   w13Coverage = 1,
 } = {}, { file = null, commonDir = null, env = process.env } = {}) {
   const rollbackLatchPath = null;
-  const opted = Boolean(file) || Boolean(env?.KIT_RECALL_POOL_SOAK_FILE) || env?.KIT_RECALL_POOL_SOAK_EMIT === '1';
+  // #193 P2-5: KIT_RECALL_POOL_SOAK_FILE is locked: an environment variable never picks the file the soak is judged from.
+  const opted = Boolean(file) || env?.KIT_RECALL_POOL_SOAK_EMIT === '1';
   if (env?.NODE_TEST_CONTEXT && !opted) {
     return { ok: true, skipped: true, hookFault: false, rollbackLatchPath };
   }
-  const target = file || env?.KIT_RECALL_POOL_SOAK_FILE || (commonDir
-    ? path.join(commonDir, 'shadow', `${RECALL_POOL_SOAK_FILE}.jsonl`)
-    : path.join(os.homedir(), '.t3', 'scratch', 'shadow', `${RECALL_POOL_SOAK_FILE}.jsonl`));
+  const target = file || (commonDir
+    ? path.join(commonDir, RECALL_POOL_SOAK_BASENAME)
+    : path.join(os.homedir(), '.t3', 'scratch', 'shadow', RECALL_POOL_SOAK_BASENAME));
   const fault = (error) => ({ ok: false, hookFault: true, rollbackLatchPath, error, file: target });
   if (!isPlainDirChain(path.dirname(target))) {
     return fault('shadow parent contains symlink/junction or non-directory');
@@ -393,9 +405,9 @@ function verifyPoolRowSha256(r) {
  * Intake #150 Step 1: Evaluates the 10-run shadow-intake-150-recall-pool graduation soak.
  * C=4 in shadow -> C=8 ONLY when n >= 10 clean runs (0 race, 0 blockedPrompts, 0 phantomCalls, 0 leaks,
  * 100% W13, <= 400 B ASCII, valid rowSha256, nlink === 1) + C1..C5 canaries + ownerApproved.
- * Fail-closed rollback via <git-common>/evt-0418-recall-rollback.json forces Opus C=1; rollbackLatchPath is always null.
+ * Fail-closed rollback via <git-common>/kit-evt-0418-recall-rollback.json forces C=1; rollbackLatchPath is always null.
  */
-export function evaluateRecallPoolSoak({ poolRuns = [], canaryResults = {}, commonDir = null, ownerApproved = false } = {}) {
+export function evaluateRecallPoolSoak({ poolRuns = [], canaryResults = {}, commonDir = null, ownerApproved = false, graduationReceiptFile = null, receiptKey = null } = {}) {
   const seen = new Set();
   const real = [];
   for (const r of Array.isArray(poolRuns) ? poolRuns : []) {
@@ -407,7 +419,9 @@ export function evaluateRecallPoolSoak({ poolRuns = [], canaryResults = {}, comm
     }
     real.push(r);
   }
-  const clean = real.filter((r) => (
+  // OD-2: the trailing window is what the soak judges; older runs are history.
+  const windowRuns = real.slice(-RECALL_POOL_CLEAN_WINDOW);
+  const clean = windowRuns.filter((r) => (
     r.races === 0
     && r.blockedPrompts === 0
     && r.phantomCalls === 0
@@ -422,8 +436,8 @@ export function evaluateRecallPoolSoak({ poolRuns = [], canaryResults = {}, comm
   if (clean.length < RECALL_POOL_SOAK_MIN_RUNS) {
     poolFaults.push(`${RECALL_POOL_SOAK_FILE} needs >= ${RECALL_POOL_SOAK_MIN_RUNS} clean runs, got ${clean.length}`);
   }
-  if (clean.length < real.length) {
-    poolFaults.push(`${RECALL_POOL_SOAK_FILE} has ${real.length - clean.length} dirty run(s)`);
+  if (clean.length < windowRuns.length) {
+    poolFaults.push(`${RECALL_POOL_SOAK_FILE} has ${windowRuns.length - clean.length} dirty run(s) in the trailing ${RECALL_POOL_CLEAN_WINDOW}`);
   }
   const missedCanaries = RECALL_POOL_CANARIES.filter((k) => !canaryResults || canaryResults[k] !== true);
   if (missedCanaries.length) {
@@ -433,6 +447,14 @@ export function evaluateRecallPoolSoak({ poolRuns = [], canaryResults = {}, comm
   const rollbackActive = Boolean(rollback && (rollback.active || rollback.hookFault));
   if (rollbackActive) {
     poolFaults.push(`rollback active or faulted: ${rollback.error || rollback.reason || RECALL_LICENCE_ROLLBACK_FILE}`);
+  }
+  // #194 S1b: a signed graduation receipt, when one is named, must verify (HMAC, 10 unique commits) or the pool is not ready.
+  let signedReceipt = null;
+  if (graduationReceiptFile) {
+    signedReceipt = graduation
+      ? graduation.verifySignedGraduationReceiptFile(graduationReceiptFile, { expectedGateId: RECALL_POOL_SOAK_FILE, ...(receiptKey ? { key: receiptKey } : { dirs: [KIT] }) })
+      : { ok: false, verdict: 'DENY', errors: ['shadow-graduation.mjs is not beside this runner'] };
+    if (!signedReceipt.ok) poolFaults.push(`${RECALL_POOL_SOAK_FILE} signed graduation receipt: ${(signedReceipt.errors || []).join('; ') || 'DENY'}`);
   }
   const poolReady = poolFaults.length === 0;
   const poolConcurrency = rollbackActive
@@ -446,46 +468,59 @@ export function evaluateRecallPoolSoak({ poolRuns = [], canaryResults = {}, comm
     rollbackLatchPath: null,
     cleanRuns: clean.length,
     totalRealRuns: real.length,
+    windowRuns: windowRuns.length,
+    ...(signedReceipt ? { signedReceipt: { ok: signedReceipt.ok, verdict: signedReceipt.verdict } } : {}),
   };
 }
 
 /**
- * S2/S3: Validates <git-common>/evt-0418-recall-rollback.json in either:
+ * S2/S3: Validates <git-common>/kit-evt-0418-recall-rollback.json (or its legacy name) in either:
  * - owner rollback schema: { reason, createdAt, ownerConfirmed: true } (<= 1024 B pure ASCII)
  * - machine latch schema: { tripped: true, reason, at } (<= 4096 B pure ASCII)
- * Regular file (not symlink, nlink === 1) -> forces Opus C=1.
+ * Regular file (not symlink, nlink === 1) -> forces C=1 serial.
  */
 export function readRollbackFile(commonDir) {
-  const file = path.join(commonDir, RECALL_LICENCE_ROLLBACK_FILE);
+  const now = readRollbackFileOne(commonDir, RECALL_LICENCE_ROLLBACK_FILE);
+  // The agent-model hook still writes the legacy name; either one tripped or faulted holds the pool.
+  const old = readRollbackFileOne(commonDir, LEGACY_LICENCE_ROLLBACK_FILE);
+  if (now.hookFault) return now;
+  if (old.hookFault) return old;
+  return old.active ? old : now;
+}
+
+const LEGACY_LICENCE_ROLLBACK_FILE = 'evt-0418-recall-rollback.json';
+
+function readRollbackFileOne(commonDir, name) {
+  const file = path.join(commonDir, name);
   let st = null;
   try { st = fs.lstatSync(file); } catch (e) {
-    if (e && e.code === 'ENOENT') return { active: false, forceOpusSerial: false, hookFault: false, file };
-    return { active: false, forceOpusSerial: false, hookFault: true, error: `rollback stat failed: ${e?.code || 'error'}`, file };
+    if (e && e.code === 'ENOENT') return { active: false, forceSerial: false, hookFault: false, file };
+    return { active: false, forceSerial: false, hookFault: true, error: `rollback stat failed: ${e?.code || 'error'}`, file };
   }
   if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) {
-    return { active: true, forceOpusSerial: true, hookFault: true, error: `${RECALL_LICENCE_ROLLBACK_FILE} is a symlink, non-file, or hard-linked`, file };
+    return { active: true, forceSerial: true, hookFault: true, error: `${name} is a symlink, non-file, or hard-linked`, file };
   }
   if (st.size > ROLLBACK_LATCH_MAX_BYTES) {
-    return { active: true, forceOpusSerial: true, hookFault: true, error: `${RECALL_LICENCE_ROLLBACK_FILE} exceeds ${ROLLBACK_LATCH_MAX_BYTES} B`, file };
+    return { active: true, forceSerial: true, hookFault: true, error: `${name} exceeds ${ROLLBACK_LATCH_MAX_BYTES} B`, file };
   }
   const raw = fs.readFileSync(file, 'utf8');
   if (/[^\x20-\x7e\r\n]/.test(raw)) {
-    return { active: true, forceOpusSerial: true, hookFault: true, error: `${RECALL_LICENCE_ROLLBACK_FILE} is not pure ASCII`, file };
+    return { active: true, forceSerial: true, hookFault: true, error: `${name} is not pure ASCII`, file };
   }
   let doc;
   try { doc = JSON.parse(raw); } catch {
-    return { active: true, forceOpusSerial: true, hookFault: true, error: `${RECALL_LICENCE_ROLLBACK_FILE} is not valid JSON`, file };
+    return { active: true, forceSerial: true, hookFault: true, error: `${name} is not valid JSON`, file };
   }
   if (doc && typeof doc.reason === 'string' && typeof doc.createdAt === 'string' && doc.ownerConfirmed === true) {
     if (st.size > ROLLBACK_FILE_MAX_BYTES) {
-      return { active: true, forceOpusSerial: true, hookFault: true, error: `${RECALL_LICENCE_ROLLBACK_FILE} exceeds ${ROLLBACK_FILE_MAX_BYTES} B`, file };
+      return { active: true, forceSerial: true, hookFault: true, error: `${name} exceeds ${ROLLBACK_FILE_MAX_BYTES} B`, file };
     }
-    return { active: true, forceOpusSerial: true, hookFault: false, reason: doc.reason, createdAt: doc.createdAt, ownerConfirmed: true, schema: 'owner', file };
+    return { active: true, forceSerial: true, hookFault: false, reason: doc.reason, createdAt: doc.createdAt, ownerConfirmed: true, schema: 'owner', file };
   }
   if (doc && doc.tripped === true && typeof doc.reason === 'string' && typeof doc.at === 'string') {
-    return { active: true, forceOpusSerial: true, hookFault: false, tripped: true, reason: doc.reason, at: doc.at, schema: 'latch', file };
+    return { active: true, forceSerial: true, hookFault: false, tripped: true, reason: doc.reason, at: doc.at, schema: 'latch', file };
   }
-  return { active: true, forceOpusSerial: true, hookFault: false, error: `${RECALL_LICENCE_ROLLBACK_FILE} missing required fields`, file };
+  return { active: true, forceSerial: true, hookFault: false, error: `${name} missing required fields`, file };
 }
 
 // EVT-0418 P1 + Intake #133 M7 + S2->S3 Neon 50/50 soak gate evaluator.
@@ -592,14 +627,14 @@ function check(args) {
   if (!args.rulerUnlock) refuseDirtyRuler();
   const common = refuseGateLock();
   refuseQuotaFile(common);
-  // Check recall-breaker and evt-0418 recall-licence latches for symlink/non-file hook faults (RB1).
+  // Check recall-breaker and kit-evt-0418 recall-licence latches for symlink/non-file hook faults (RB1).
   const bLatch = inspectBreakerRollbackLatch(path.join(common, BREAKER_ROLLBACK_FILE));
   if (bLatch.hookFault) throw new HookFault(bLatch.error);
   const lLatch = inspectRecallLicenceLatch(path.join(common, RECALL_LICENCE_ROLLBACK_FILE));
   if (lLatch.hookFault) throw new HookFault(lLatch.error);
   // R1-F2: the git-common latch always; resolveGateSeat adds the KIT_RECALL_PROVIDER_ROLLBACK_FILE one to it.
   const seat = seatOf(path.join(common, ROLLBACK_LATCH_FILE));
-  if (lLatch.forceOpusSerial && seat.provider !== 'anthropic') {
+  if (lLatch.forceSerial && seat.provider !== 'anthropic') {
     throw new Refused('evt-0418 recall rollback latch is tripped: only anthropic C=1 runs');
   }
   if (!args.smoke) refuseProbe(args.probe);

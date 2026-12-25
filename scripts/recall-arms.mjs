@@ -37,7 +37,7 @@ const LOGIN_STEP = 'run claude, then /login, with CLAUDE_CONFIG_DIR set to';
 export const KIT_PROBES_DIR_NAME = 'kit-probes';
 export const KIT_INSTALL_STAMP = 'kit-install.json';
 // EVT-0405 D2 + Intake #133 M4 + EVT-0416 + Intake #150 P2 + Intake #166: document --provider, native --no-kit/--cues-off/--out-dir/--concurrency/--auto-default, and --login.
-export const USAGE = 'usage: node scripts/recall-arms.mjs <label> --release <kit folder> --probe <probe config folder> [--provider <vendor>] [--no-kit] [--cues-off] [--out-dir <dir>] [--concurrency <1..8>] [--auto-default] | node scripts/recall-arms.mjs --login --provider google --probe <probe config folder>';
+export const USAGE = 'usage: node scripts/recall-arms.mjs <label> --release <kit folder> --probe <probe config folder> [--provider <vendor>] [--no-kit] [--cues-off] [--out-dir <dir>] [--concurrency <1..8>] [--auto-default] [--preflight-only] | node scripts/recall-arms.mjs --login --provider google --probe <probe config folder>';
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
 const EXIT_USAGE = 2;
@@ -115,6 +115,7 @@ export function parseArmsArgs(argv) {
   // --provider: the vendor both arms run on (K428: one seat a gate); anthropic when none is named.
   const provider = argv.includes('--provider') ? value('--provider') : 'anthropic';
   const noKit = argv.includes('--no-kit');
+  const preflightOnly = argv.includes('--preflight-only');
   const cuesOff = argv.includes('--cues-off');
   const outDirRaw = argv.includes('--out-dir') ? value('--out-dir') : undefined;
   if (argv.includes('--out-dir') && !outDirRaw) return null;
@@ -126,13 +127,14 @@ export function parseArmsArgs(argv) {
     if (c < 1 || c > POOL_CONCURRENCY_MAX) return null;
     concurrency = c;
   }
-  if (!label || !/^\w[\w.-]*$/.test(label) || !release || !probe || !Object.hasOwn(VENDOR_LOGIN, String(provider))) return null;
+  if (!label || !/^\w[\w.-]*$/.test(label) || !release || (!probe && !preflightOnly) || !Object.hasOwn(VENDOR_LOGIN, String(provider))) return null;
   return {
     label,
     release: path.resolve(release),
-    probe: path.resolve(probe),
+    probe: probe ? path.resolve(probe) : null,
     provider,
     noKit,
+    preflightOnly,
     cuesOff,
     autoDefault,
     outDir: outDirRaw ? path.resolve(outDirRaw) : null,
@@ -876,6 +878,22 @@ async function main(argv) {
     }
     console.log(`arms: signed in and verified isolated google probe at ${shown(res.probeDir)} (${res.authFiles.length} sign-in file${res.authFiles.length === 1 ? '' : 's'})`);
     return EXIT_OK;
+  }
+  if (args.preflightOnly) {
+    // #215 Track B: the release's own recall.mjs is old and has no --preflight-only, so the base arm is checked by THIS kit's
+    // recall.mjs with --kit <release>. Nothing is refreshed, sampled, spawned for a model or written.
+    const candScript = recallScript(KIT);
+    if (!fs.existsSync(candScript)) { console.error(`arms: no recall script at ${shown(candScript)}`); return EXIT_USAGE; }
+    const runs = [['--kit', args.release], ...(args.noKit ? [['--no-kit']] : [])];
+    let worst = EXIT_OK;
+    for (const tail of runs) {
+      const r = spawnSync(process.execPath, [candScript, args.label, '--preflight-only', ...tail], { encoding: 'utf8', timeout: 60000, windowsHide: true });
+      if (r.stdout) process.stdout.write(r.stdout);
+      if (r.stderr) process.stderr.write(r.stderr);
+      const code = Number.isInteger(r.status) ? r.status : 1;
+      if (code > worst) worst = code;
+    }
+    return worst;
   }
   let provider = args.provider;
   if (args.autoDefault && !argv.includes('--provider')) {
