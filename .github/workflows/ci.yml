@@ -341,12 +341,24 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          OWNER_APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'owner-approved') }}
+        # #202 B1: keyless CI. The backstop is observe-only while the base kit.config.json has no laneEnforcement "enforce" (an absent key is
+        # shadow); once it does, a failure stops the job, and the only override is the owner's owner-approved label (no HMAC, no local record).
         run: |
           [[ "$SLICE" =~ ^[0-9]+$ ]] || { echo "the slice value is not an integer" >&2; exit 1; }
           [ "$SLICE" = "0" ] || exit 0
           grep -qs -- 'ci-unit-check' "$RUNNER_TEMP/base/user/kit-tools/unit-check.mjs" || { echo "the base has no ci-unit-check mode: the PR's copy already ran"; exit 0; }
           if git diff --quiet "$BASE_SHA" HEAD -- user/kit-tools/unit-check.mjs user/kit-tools/count-gate.mjs; then exit 0; fi
-          node user/kit-tools/unit-check.mjs "$BASE_SHA..$PR_HEAD" --repo . --mode ci-unit-check || echo "unit-check backstop exit $? is observe-only during shadow-evt-0401-warm-lane soak, so this job still passes"
+          rc=0
+          node user/kit-tools/unit-check.mjs "$BASE_SHA..$PR_HEAD" --repo . --mode ci-unit-check || rc=$?
+          [ "$rc" -eq 0 ] && exit 0
+          mode=shadow
+          git show "$BASE_SHA:kit.config.json" 2> /dev/null | grep -Eq '"laneEnforcement"[[:space:]]*:[[:space:]]*"enforce"' && mode=enforce
+          if [ "$mode" = "enforce" ] && [ "$OWNER_APPROVED" != "true" ]; then
+            printf '%s\n' "WHY: the unit-check backstop failed (exit $rc) and laneEnforcement is enforce on the base." "FIX: fix the unit commits, or ask the owner for the owner-approved label." "SCOPE: every PR; CI is keyless, so the label is the only override." >&2
+            exit 1
+          fi
+          echo "unit-check backstop exit $rc is observe-only (laneEnforcement $mode, owner-approved $OWNER_APPROVED), so this job still passes"
 
   # The one name the ruleset requires for the test check: it fails unless every slice passed, so the required check reports
   # whatever the slice count is. A slice that failed or was skipped fails it.
@@ -392,6 +404,27 @@ jobs:
           git archive "$BASE_SHA" scripts | tar -x -C "$B"
           G="$RUNNER_TEMP/base"; [ -f "$G/scripts/test-integrity.mjs" ] || { echo "the base has no test-integrity script: this PR's copy runs"; G=.; }
           node "$G/scripts/test-integrity.mjs" "$BASE_SHA" --retests "$RUNNER_TEMP/retests.json"
+
+  # #214 D3 / #220 Track C: the Vendor-Parity Gate. Every agent tool the kit supports (Claude, Antigravity, Codex, Cursor, Grok) must read the
+  # same markers and the same git-hook doors, and the RawShell OS-sandbox boundary must stay written down, not faked as a pass. It runs the
+  # PR's own test on purpose: the test is the gate. The owner adds "vendor-parity" to the main ruleset's required checks.
+  vendor-parity:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Vendor-Parity Gate
+        shell: bash
+        run: node --test tests/vendor-parity.test.mjs
 
   # On a push to main, the parts of the coverage map from the unit runners, joined into the whole map (map-merge.mjs)
   # that the next PR selects by and that sizes the jobs.
@@ -981,10 +1014,22 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          OWNER_APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'owner-approved') }}
+        # #202 B1: keyless CI, as in the test-check job: shadow until the base kit.config.json reads laneEnforcement "enforce"; then only the
+        # owner-approved label lifts a failure.
         run: |
           U="$RUNNER_TEMP/base/user/kit-tools/unit-check.mjs"
           grep -qs -- 'ci-unit-check' "$U" || { echo "the base has no ci-unit-check mode in unit-check.mjs: this PR's copy runs"; U=user/kit-tools/unit-check.mjs; }
-          node "$U" "$BASE_SHA..$PR_HEAD" --repo . --mode ci-unit-check || echo "unit-check backstop exit $? is observe-only during shadow-evt-0401-warm-lane soak, so this job still passes"
+          rc=0
+          node "$U" "$BASE_SHA..$PR_HEAD" --repo . --mode ci-unit-check || rc=$?
+          [ "$rc" -eq 0 ] && exit 0
+          mode=shadow
+          git show "$BASE_SHA:kit.config.json" 2> /dev/null | grep -Eq '"laneEnforcement"[[:space:]]*:[[:space:]]*"enforce"' && mode=enforce
+          if [ "$mode" = "enforce" ] && [ "$OWNER_APPROVED" != "true" ]; then
+            printf '%s\n' "WHY: the unit-check backstop failed (exit $rc) and laneEnforcement is enforce on the base." "FIX: fix the unit commits, or ask the owner for the owner-approved label." "SCOPE: every PR; CI is keyless, so the label is the only override." >&2
+            exit 1
+          fi
+          echo "unit-check backstop exit $rc is observe-only (laneEnforcement $mode, owner-approved $OWNER_APPROVED), so this job still passes"
 
       # N11: every workflow is linted, its expressions and its shell steps. The release file is pinned by its sha256, so
       # a replaced download fails here before it runs.

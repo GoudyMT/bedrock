@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readRedRunKey } from './contracts.mjs';
+import { LEASE_HARD_CAP, readRedRunKey } from './contracts.mjs';
 import safeSpawn from './safe-spawn.cjs';
 import { verifyTwoPhaseRedReceipt } from './unit-check.mjs';
 
@@ -34,7 +34,10 @@ const SHA64_RE = /^[0-9a-f]{64}$/;
 const SHA40_RE = /^[0-9a-f]{40}$/i;
 const LANE_ID_RE = /^[A-Za-z0-9._-]{1,32}$/;
 const CHECKER_ROLE_RE = /^(?:checker|test-reviewer)$/i;
-const AGENT_ENV = [
+// #214 U7: this list is the always-on core floor. user/kit-tools/agent-markers.json (toolMarkers + sessionMarkers + ciMarkers) can only
+// add to it, so a rewritten registry never drops a marker. A registry that is a link, not a plain file, unreadable or not valid JSON
+// fails closed (agentEnv throws and the caller refuses); an absent one (a lone copy of this file) leaves the floor.
+const AGENT_ENV_FLOOR = [
 	'CLAUDE_CODE_SESSION_ID',
 	'ANTIGRAVITY_CONVERSATION_ID',
 	'ANTIGRAVITY_AGENT',
@@ -49,6 +52,132 @@ const AGENT_ENV = [
 	'GITLAB_CI',
 	'TF_BUILD',
 ];
+const CI_ENV_FLOOR = ['CI', 'GITHUB_ACTIONS', 'GITLAB_CI', 'TF_BUILD'];
+const MARKERS_FILE = 'agent-markers.json';
+const MARKERS_MAX_BYTES = 4096;
+const MARKER_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const MARKER_CLASSES = ['toolMarkers', 'sessionMarkers', 'ciMarkers'];
+
+function markerFileFault(file, why) {
+	return makeFault(`${MARKERS_FILE} cannot be trusted (${why}): ${path.basename(path.dirname(file))}/${MARKERS_FILE}`, 'LANE_MARKERS_FAULT');
+}
+
+// The file beside this one first; the source repo's copy only when this file sits in the kit source repo itself, so an installed copy
+// never reads outside its own folder.
+function markerCandidates() {
+	const here = path.dirname(fileURLToPath(import.meta.url));
+	const near = path.join(here, MARKERS_FILE);
+	const repoRoot = path.resolve(here, '..', '..');
+	if (!fs.existsSync(path.join(repoRoot, 'scripts', 'kit.mjs'))) return [near];
+	return [near, path.join(repoRoot, 'user', 'kit-tools', MARKERS_FILE)];
+}
+
+function loadAgentMarkers() {
+	for (const file of markerCandidates()) {
+		let st;
+		try {
+			st = fs.lstatSync(file);
+		} catch (e) {
+			if (e && e.code === 'ENOENT') continue;
+			throw markerFileFault(file, `stat ${e && e.code}`);
+		}
+		if (st.isSymbolicLink() || !st.isFile()) throw markerFileFault(file, 'not a plain file');
+		if (st.size > MARKERS_MAX_BYTES) throw markerFileFault(file, 'too large');
+		let parsed;
+		let fd = null;
+		try {
+			fd = fs.openSync(file, fs.constants.O_RDONLY | O_NOFOLLOW);
+			if (!fs.fstatSync(fd).isFile()) throw new Error('not a plain file');
+			parsed = JSON.parse(fs.readFileSync(fd, 'utf8'));
+		} catch (e) {
+			throw markerFileFault(file, `read ${e && (e.code || e.message)}`);
+		} finally {
+			if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+		}
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw markerFileFault(file, 'not an object');
+		for (const k of MARKER_CLASSES) {
+			const list = parsed[k];
+			if (!Array.isArray(list) || list.length > 64 || !list.every((n) => typeof n === 'string' && MARKER_NAME.test(n))) {
+				throw markerFileFault(file, `bad ${k}`);
+			}
+		}
+		return parsed;
+	}
+	return null;
+}
+
+/**
+ * Every environment variable that marks an agent or CI shell: the core floor plus what agent-markers.json adds.
+ *
+ * Returns:
+ *     array of names; throws a fault error when the registry is a link, a non-file, unreadable or not valid
+ */
+export function agentEnv() {
+	const reg = loadAgentMarkers();
+	if (!reg) return AGENT_ENV_FLOOR;
+	return [...new Set([...AGENT_ENV_FLOOR, ...reg.toolMarkers, ...reg.sessionMarkers, ...reg.ciMarkers])];
+}
+
+// The CI half of the same list, for the one rule that is CI-only (a CI shell may not close a lane).
+function ciEnv() {
+	const reg = loadAgentMarkers();
+	return reg ? [...new Set([...CI_ENV_FLOOR, ...reg.ciMarkers])] : CI_ENV_FLOOR;
+}
+
+// #202 B1: size tiers. A build's unit count sets how many lanes may be active together: <3u one serial lane, 3-4u two, >=5u three
+// (never past LEASE_HARD_CAP, the one cap contracts.mjs holds every role to). chore/release is the lane of a test-exempt release unit
+// (U11: VERSION and the records, a checker receipt, no two-phase RED receipt).
+export const LANE_KINDS = Object.freeze(['feature', 'chore/release']);
+export const CLOSE_BLOCKED_CLASSES = Object.freeze(['GRADED', 'RULER']);
+export const SIZE_TIERS = Object.freeze({
+	small: Object.freeze({ label: '<3u', cap: 1 }),
+	medium: Object.freeze({ label: '3-4u', cap: 2 }),
+	large: Object.freeze({ label: '>=5u', cap: LEASE_HARD_CAP }),
+});
+export { LEASE_HARD_CAP };
+
+/** The size tier name of a unit count ('small' <3u, 'medium' 3-4u, 'large' >=5u), or null for a count that is not a whole number >= 0. */
+export function sizeTier(units) {
+	if (typeof units !== 'number' || !Number.isInteger(units) || units < 0) return null;
+	if (units <= 2) return 'small';
+	if (units <= 4) return 'medium';
+	return 'large';
+}
+
+/** The most lanes a build of this many units may keep active together; never above LEASE_HARD_CAP or MAX_LANES. Null for a bad count. */
+export function laneCapFor(units) {
+	const tier = sizeTier(units);
+	if (tier === null) return null;
+	return Math.min(SIZE_TIERS[tier].cap, LEASE_HARD_CAP, MAX_LANES);
+}
+
+// The mode of a lane rule: only the exact word "enforce" turns it on. An absent key, a misspelling or an unreadable config reads as
+// "shadow", the default that matches memoryPromptRoute, so a missing key can never turn a gate on or off by accident.
+function normEnforcement(v) {
+	return v === 'enforce' ? 'enforce' : 'shadow';
+}
+
+/**
+ * The lane rule mode from the base kit.config.json (origin/main), the one place a rollback is read from.
+ *
+ * Args:
+ *     cwd: a folder inside the repo
+ *     key: 'laneEnforcement' (default) or 'leadEditFence'
+ *
+ * Returns:
+ *     'enforce' or 'shadow'. KIT_LANE_ENFORCEMENT=enforce in env can only tighten the result.
+ */
+export function readLaneEnforcement(cwd, key = 'laneEnforcement') {
+	if (process.env.KIT_LANE_ENFORCEMENT === 'enforce') return 'enforce';
+	try {
+		const r = safeSpawn.gitRead(cwd || process.cwd(), ['show', 'origin/main:kit.config.json'], { encoding: 'utf8', timeout: 10000 });
+		if (r.status !== 0) return 'shadow';
+		const doc = JSON.parse(String(r.stdout || ''));
+		return normEnforcement(doc && doc[key]);
+	} catch {
+		return 'shadow';
+	}
+}
 
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 function sleepMs(ms) {
@@ -292,7 +421,13 @@ export function tripRollbackLatch({ commonDir, reason = 'manual_trip', at = new 
 export function resetRollbackLatch({ commonDir, env = process.env, isTTY = Boolean(process.stdin && process.stdin.isTTY && process.stdout && process.stdout.isTTY) } = {}) {
 	if (!commonDir || typeof commonDir !== 'string') return { ok: false, reason: 'missing_common_dir' };
 	if (isTTY !== true) return { ok: false, reason: 'tty_required' };
-	for (const k of AGENT_ENV) {
+	let markers;
+	try {
+		markers = agentEnv();
+	} catch (e) {
+		return { ok: false, exitCode: 2, hookFault: true, reason: e.message };
+	}
+	for (const k of markers) {
 		if (env && env[k]) return { ok: false, reason: `agent_or_ci_env:${k}` };
 	}
 	const file = path.join(commonDir, LATCH_FILE);
@@ -578,7 +713,14 @@ export function openLane(commonDir, {
 	deps = [],
 	pinnedInterfaces = {},
 	provisional = false,
+	kind = 'feature',
+	units = null,
+	classes = {},
+	session = '',
+	enforcement = 'shadow',
 } = {}) {
+	if (!LANE_KINDS.includes(kind)) return { ok: false, reason: 'invalid_lane_kind' };
+	const mode = normEnforcement(enforcement);
 	const latch = readRollbackLatch(commonDir);
 	if (latch.active) {
 		return { ok: false, coldMode: true, reason: latch.reason || 'rollback_active', exitCode: latch.exitCode, hookFault: latch.hookFault };
@@ -614,6 +756,13 @@ export function openLane(commonDir, {
 		if (activeCount >= MAX_LANES) {
 			return { ok: false, reason: 'max_lanes_exceeded', maxLanes: MAX_LANES };
 		}
+		// B1: the build's size tier caps its active lanes. Shadow reports the breach and lets the lane open; enforce refuses it.
+		const shadow = [];
+		const cap = units === null || units === undefined ? null : laneCapFor(Number(units));
+		if (cap !== null && activeCount >= cap) {
+			if (mode === 'enforce') return { ok: false, reason: 'size_tier_cap_exceeded', tier: SIZE_TIERS[sizeTier(Number(units))].label, cap };
+			shadow.push('size_tier_cap_exceeded');
+		}
 		// All-or-none file lock conflict check.
 		const conflicts = [];
 		for (const f of normFiles) {
@@ -647,24 +796,55 @@ export function openLane(commonDir, {
 			freshCheckerRequired: false,
 			usedCheckers: [],
 			openedAt: new Date().toISOString(),
+			kind,
+			session: cleanAscii(session, 64),
+			...(units !== null && units !== undefined && sizeTier(Number(units)) ? { units: Number(units) } : {}),
+			// The file class comes from the unit lock the Lead wrote (class GRADED or RULER), never from an extension: only the
+			// paths of a blocked class are kept, so `close` can refuse them without the state growing past its cap.
+			blocked: Object.entries(classes && typeof classes === 'object' ? classes : {})
+				.filter(([, c]) => CLOSE_BLOCKED_CLASSES.includes(String(c).toUpperCase()))
+				.map(([p]) => normRelPath(p)).filter(Boolean).slice(0, 24),
 		};
 		writeLaneState(commonDir, state);
-		return { ok: true, lane: laneId, epoch: state.epoch };
+		return { ok: true, lane: laneId, epoch: state.epoch, ...(shadow.length ? { shadow } : {}) };
 	});
 }
 
-export function closeLane(commonDir, { lane } = {}) {
+// R3 P1-1: a `close` stays strictly inside its unit fence. A close that names its files (`files`) is refused, under `enforcement:
+// 'enforce'`, when a file is outside the lane's fence (out_of_fence), is of a GRADED or RULER class in the unit lock (graded_blocked),
+// or when the shell is a CI shell (ci_close_denied: CI never closes a lane, it has no key). Shadow reports the same codes in `shadow`
+// and closes. A close with no `files` is the plain bookkeeping close it always was.
+export function closeLane(commonDir, { lane, files = null, env = process.env, enforcement = 'shadow' } = {}) {
 	const laneId = String(lane || '').trim();
 	if (!laneId) return { ok: false, reason: 'invalid_lane_id' };
+	const mode = normEnforcement(enforcement);
 	return withLaneLock(commonDir, () => {
 		const state = readLaneState(commonDir);
+		const faults = [];
+		if (Array.isArray(files)) {
+			let ci = [];
+			try { ci = ciEnv(); } catch (e) { return { ok: false, exitCode: 2, hookFault: true, reason: e.message }; }
+			if (ci.some((k) => env && env[k])) faults.push('ci_close_denied');
+			const entry = state.lanes[laneId];
+			if (!entry) {
+				faults.push('unknown_lane');
+			} else {
+				const fence = new Set(Array.isArray(entry.files) ? entry.files : []);
+				const blocked = new Set(Array.isArray(entry.blocked) ? entry.blocked : []);
+				for (const f of files.map(normRelPath).filter(Boolean)) {
+					if (!fence.has(f) && !faults.includes('close_out_of_fence')) faults.push('close_out_of_fence');
+					if (blocked.has(f) && !faults.includes('close_graded_blocked')) faults.push('close_graded_blocked');
+				}
+			}
+			if (faults.length > 0 && mode === 'enforce') return { ok: false, reason: faults[0], faults, lane: laneId };
+		}
 		delete state.lanes[laneId];
 		for (const [f, holder] of Object.entries(state.locks)) {
 			if (holder === laneId) delete state.locks[f];
 		}
 		state.epoch += 1;
 		writeLaneState(commonDir, state);
-		return { ok: true, lane: laneId, epoch: state.epoch };
+		return { ok: true, lane: laneId, epoch: state.epoch, ...(faults.length ? { shadow: faults } : {}) };
 	});
 }
 
@@ -880,6 +1060,143 @@ export function verifyAndConsumeRotateCapsule(commonDir, { receipt, expectedOldA
 	});
 }
 
+// #202-E2E R2: <git-common>/kit-guard/<rec>/rec.json, a local owner override. One line of at most 400 bytes of ASCII, one hard link, HMAC
+// signed with the repo's red-run key (the same key the rotate receipts use). A step-up, a fallback and an override bind the head
+// commit and live at most 24 hours; a waiver binds the plan's sha256 and its own expiresAt. Only an owner shell issues one: no agent,
+// tool or CI marker may be set and KIT_OWNER_EDIT=1 must be. CI holds no key, so CI never verifies one (R3: keyless CI overrides go
+// through the owner-approved PR label instead). The HMAC is a slip guard, not a boundary: a host-readable key can forge, which
+// EVT-0394 (Ed25519) closes.
+export const GUARD_DIR = 'kit-guard';
+export const GUARD_REC_FILE = 'rec.json';
+export const GUARD_REC_MAX_BYTES = 400;
+export const GUARD_REC_TTL_MS = 24 * 60 * 60 * 1000;
+export const GUARD_WAIVER_MAX_MS = 30 * 24 * 60 * 60 * 1000;
+export const GUARD_KINDS = Object.freeze(['override', 'step-up', 'fallback', 'waiver']);
+const GUARD_ID_RE = /^gr-[0-9a-f]{16}$/;
+
+function guardMacPayload(r) {
+	return JSON.stringify({
+		id: r.id,
+		kind: r.kind,
+		lane: r.lane,
+		headSha: r.headSha || '',
+		planSha256: r.planSha256 || '',
+		issuedAt: r.issuedAt,
+		expiresAt: r.expiresAt || '',
+	});
+}
+
+function ensurePlainDir(dir) {
+	const st = lstatOrNull(dir);
+	if (st) return !st.isSymbolicLink() && st.isDirectory();
+	try { fs.mkdirSync(dir, { mode: 0o700 }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
+	const post = fs.lstatSync(dir);
+	return !post.isSymbolicLink() && post.isDirectory();
+}
+
+/**
+ * Writes a signed guard record. Owner shell only.
+ *
+ * Args:
+ *     commonDir: the git common dir
+ *     opts: { kind, lane, headSha (override, step-up, fallback), planSha256 + expiresAt (waiver), secret, env, now }
+ *
+ * Returns:
+ *     { ok: true, id, path } or { ok: false, reason }
+ */
+export function issueGuardRecord(commonDir, { kind, lane, headSha, planSha256, expiresAt, secret, env = process.env, now = Date.now() } = {}) {
+	if (!commonDir || typeof commonDir !== 'string') return { ok: false, reason: 'missing_common_dir' };
+	let markers;
+	try {
+		markers = agentEnv();
+	} catch (e) {
+		return { ok: false, exitCode: 2, hookFault: true, reason: e.message };
+	}
+	for (const k of markers) {
+		if (env && env[k]) return { ok: false, reason: `agent_or_ci_env:${k}` };
+	}
+	if (!env || env.KIT_OWNER_EDIT !== '1') return { ok: false, reason: 'owner_edit_required' };
+	if (!GUARD_KINDS.includes(kind)) return { ok: false, reason: 'invalid_guard_kind' };
+	const laneId = String(lane || '').trim();
+	if (!LANE_ID_RE.test(laneId)) return { ok: false, reason: 'invalid_lane_id' };
+	const base = { kind, lane: laneId, issuedAt: new Date(now).toISOString() };
+	if (kind === 'waiver') {
+		if (typeof planSha256 !== 'string' || !SHA64_RE.test(planSha256)) return { ok: false, reason: 'invalid_plan_sha' };
+		const exp = Date.parse(String(expiresAt || ''));
+		if (!Number.isFinite(exp) || exp <= now || exp - now > GUARD_WAIVER_MAX_MS) return { ok: false, reason: 'invalid_expires_at' };
+		base.planSha256 = planSha256;
+		base.expiresAt = new Date(exp).toISOString();
+	} else {
+		if (typeof headSha !== 'string' || !SHA40_RE.test(headSha)) return { ok: false, reason: 'invalid_head_sha' };
+		base.headSha = headSha.toLowerCase();
+	}
+	const key = resolveSigningKey(commonDir, secret);
+	if (!key) return { ok: false, reason: 'missing_signing_key' };
+	const id = `gr-${crypto.randomBytes(8).toString('hex')}`;
+	const rec = { id, ...base, alg: 'hmac-sha256' };
+	rec.hmac = crypto.createHmac('sha256', key).update(guardMacPayload(rec)).digest('hex');
+	const line = `${JSON.stringify(rec)}\n`;
+	const buf = Buffer.from(line, 'utf8');
+	if (buf.length > GUARD_REC_MAX_BYTES || !isPrintableAsciiBuffer(buf)) return { ok: false, reason: 'record_oversize_or_non_ascii' };
+	const root = path.join(commonDir, GUARD_DIR);
+	const dir = path.join(root, id);
+	if (!ensurePlainDir(root) || !ensurePlainDir(dir)) return { ok: false, exitCode: 2, hookFault: true, reason: 'guard_dir_not_plain' };
+	const file = path.join(dir, GUARD_REC_FILE);
+	const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o600);
+	try {
+		fs.writeSync(fd, buf);
+	} finally {
+		fs.closeSync(fd);
+	}
+	return { ok: true, id, path: file };
+}
+
+/**
+ * Verifies a guard record against what a caller is about to do.
+ *
+ * Args:
+ *     commonDir: the git common dir
+ *     opts: { id, kind, lane, headSha (non-waiver), planSha256 (waiver), secret, now }
+ *
+ * Returns:
+ *     { ok: true, record } or { ok: false, reason }; a link, a second hard link or an oversize file is a hook fault
+ */
+export function verifyGuardRecord(commonDir, { id, kind, lane, headSha, planSha256, secret, now = Date.now() } = {}) {
+	if (!commonDir || typeof commonDir !== 'string') return { ok: false, reason: 'missing_common_dir' };
+	if (typeof id !== 'string' || !GUARD_ID_RE.test(id)) return { ok: false, reason: 'invalid_record_id' };
+	const file = path.join(commonDir, GUARD_DIR, id, GUARD_REC_FILE);
+	const st = lstatOrNull(file);
+	if (!st) return { ok: false, reason: 'unknown_record' };
+	if (st.isSymbolicLink() || !st.isFile()) return { ok: false, exitCode: 2, hookFault: true, reason: 'record_symlink_or_non_file' };
+	if (st.nlink !== 1) return { ok: false, exitCode: 2, hookFault: true, reason: 'record_nlink' };
+	if (st.size > GUARD_REC_MAX_BYTES) return { ok: false, reason: 'record_oversize' };
+	const res = readRegularFileSafe(file, GUARD_REC_MAX_BYTES);
+	if (!res.buf) return { ok: false, exitCode: 2, hookFault: true, reason: 'record_unreadable' };
+	if (!isPrintableAsciiBuffer(res.buf)) return { ok: false, reason: 'record_non_ascii' };
+	let rec;
+	try { rec = JSON.parse(res.buf.toString('utf8')); } catch { return { ok: false, reason: 'record_corrupt' }; }
+	if (!rec || typeof rec !== 'object' || rec.id !== id || rec.alg !== 'hmac-sha256' || typeof rec.hmac !== 'string' || !SHA64_RE.test(rec.hmac)) {
+		return { ok: false, reason: 'record_corrupt' };
+	}
+	if (!GUARD_KINDS.includes(rec.kind) || rec.kind !== kind) return { ok: false, reason: 'kind_mismatch' };
+	if (rec.lane !== String(lane || '').trim()) return { ok: false, reason: 'lane_mismatch' };
+	const key = resolveSigningKey(commonDir, secret);
+	if (!key) return { ok: false, reason: 'missing_signing_key' };
+	const want = Buffer.from(crypto.createHmac('sha256', key).update(guardMacPayload(rec)).digest('hex'), 'hex');
+	const got = Buffer.from(rec.hmac, 'hex');
+	if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) return { ok: false, reason: 'hmac_mismatch' };
+	if (rec.kind === 'waiver') {
+		if (typeof planSha256 !== 'string' || rec.planSha256 !== planSha256) return { ok: false, reason: 'plan_mismatch' };
+		const exp = Date.parse(String(rec.expiresAt || ''));
+		if (!Number.isFinite(exp) || now >= exp) return { ok: false, reason: 'expired_record' };
+		return { ok: true, record: rec };
+	}
+	if (typeof headSha !== 'string' || !SHA40_RE.test(headSha) || rec.headSha !== headSha.toLowerCase()) return { ok: false, reason: 'head_mismatch' };
+	const issued = Date.parse(String(rec.issuedAt || ''));
+	if (!Number.isFinite(issued) || now - issued > GUARD_REC_TTL_MS || issued - now > 60000) return { ok: false, reason: 'expired_record' };
+	return { ok: true, record: rec };
+}
+
 function commonDirFs(startDir) {
 	let dir = path.resolve(String(startDir || process.cwd()));
 	for (;;) {
@@ -910,10 +1227,23 @@ function parseListMeta(listPath) {
 	for (const line of fs.readFileSync(listPath, 'utf8').split(/\r?\n/)) {
 		const t = line.trim();
 		if (!t.startsWith('#')) continue;
-		const m = /^#\s*(lane|role|epoch|worktree)\s+(.+)$/i.exec(t);
+		const m = /^#\s*(lane|role|epoch|worktree|kind|session)\s+(.+)$/i.exec(t);
 		if (m) meta[m[1].toLowerCase()] = m[2].trim();
+		// "# class GRADED path/to/file": the unit lock names a file's class; an extension never decides it (R3 P1-1).
+		const c = /^#\s*class\s+(GRADED|RULER|TEXT_GRADED|TEST|SRC)\s+(\S.*)$/i.exec(t);
+		if (c) {
+			if (!meta.classes) meta.classes = {};
+			meta.classes[normRelPath(c[2])] = c[1].toUpperCase();
+		}
 	}
 	return Object.keys(meta).length ? meta : null;
+}
+
+/** The class a unit lock gives a file: GRADED, RULER, TEXT_GRADED or TEST when the lock says so, else SRC. Never read from the extension. */
+export function fileClassOf(rel, classes) {
+	const key = normRelPath(rel);
+	const c = classes && typeof classes === 'object' ? classes[key] : undefined;
+	return typeof c === 'string' ? c.toUpperCase() : 'SRC';
 }
 
 function gitRevParse(cwd, rev) {
@@ -924,18 +1254,41 @@ function gitRevParse(cwd, rev) {
 }
 
 // commit-msg verifier invoked by .githooks/commit-msg and project/.githooks/commit-msg twins.
-export function verifyCommitMsg(msgFile, { cwd = process.cwd(), commonDir = null, baseSha = '', headSha = '', key = null } = {}) {
+export function verifyCommitMsg(msgFile, { cwd = process.cwd(), commonDir = null, baseSha = '', headSha = '', key = null, enforcement = 'shadow', env = process.env } = {}) {
 	if (!msgFile || !fs.existsSync(msgFile)) {
 		return { exitCode: 2, reason: 'commit message file is missing' };
 	}
 	const info = commonDirFs(cwd);
 	const common = commonDir || (info && info.common) || null;
 	if (!common) return { exitCode: 0 };
+	const mode = normEnforcement(enforcement);
 
 	const listPath = info ? path.join(info.gitDir, 'kit-unit-files.txt') : null;
 	const meta = parseListMeta(listPath);
+
+	// #202 B1 / R2: an owner's signed override (KIT_GUARD_REC=<id>, kind override, bound to this head and lane, <= 24 h) lifts the two
+	// new lane rules below, and only those. It never lifts the latch, the epoch, the flush or the /compact rule.
+	const overridden = (laneName) => {
+		const id = env && env.KIT_GUARD_REC;
+		if (!id) return false;
+		const head = SHA40_RE.test(String(headSha)) ? String(headSha).toLowerCase() : gitRevParse(cwd, 'HEAD');
+		return verifyGuardRecord(common, { id, kind: 'override', lane: laneName, headSha: head, secret: key }).ok;
+	};
+
 	if (!meta || !meta.lane) {
-		// Non-warm-lane checkout: pass cleanly, whatever the rollback latch reads.
+		// Non-warm-lane checkout: pass cleanly, whatever the rollback latch reads. One exception, only under enforce: a commit in a
+		// linked worktree that has no unit list while lanes are active is a commit that skipped lane-ctl (the 2-commit bypass).
+		if (mode === 'enforce' && info && info.gitDir !== info.common) {
+			let st;
+			try {
+				st = readLaneState(common);
+			} catch (e) {
+				return { exitCode: 2, reason: `lane state fault: ${e.message}` };
+			}
+			if (Object.keys(st.lanes).length > 0 && !overridden('none')) {
+				return { exitCode: 1, reason: 'WHY: this worktree has no unit list while lanes are active. FIX: open a lane with lane-ctl.mjs open. SCOPE: commits in a linked worktree.' };
+			}
+		}
 		return { exitCode: 0 };
 	}
 
@@ -975,6 +1328,18 @@ export function verifyCommitMsg(msgFile, { cwd = process.cwd(), commonDir = null
 	if (/(?:^|\s)\/compact(?:\s|$)/i.test(text)) {
 		return { exitCode: 1, reason: 'warm-lane commits must not reference /compact' };
 	}
+	// A chore/release lane (U11) carries VERSION and the records under a checker receipt, with no two-phase RED receipt: its commits are
+	// chore commits, and a test commit there is a lane in the wrong kind. Under shadow the miss is reported and the commit passes.
+	if (entry.kind === 'chore/release') {
+		const subject = text.split(/\r?\n/).find((l) => l.trim() && !l.startsWith('#')) || '';
+		if (!/^chore(?:\([^)]*\))?:/.test(subject) && !overridden(meta.lane)) {
+			if (mode === 'enforce') {
+				return { exitCode: 1, reason: `WHY: lane ${meta.lane} is a chore/release lane. FIX: write the commit as "chore: <subject>". SCOPE: release units only.` };
+			}
+			return { exitCode: 0, shadow: ['release_lane_non_chore'] };
+		}
+		return { exitCode: 0 };
+	}
 	if (entry.provisional && /^test(?:\([^)]*\))?:/m.test(text)) {
 		const resolvedHead = SHA40_RE.test(String(headSha)) ? String(headSha).toLowerCase() : gitRevParse(cwd, 'HEAD');
 		const resolvedBase = SHA40_RE.test(String(baseSha))
@@ -996,7 +1361,7 @@ function flagVal(args, flag) {
 function cli(argv) {
 	const [cmd, ...rest] = argv;
 	if (cmd === 'commit-msg' && rest[0]) {
-		const r = verifyCommitMsg(rest[0], { cwd: process.cwd() });
+		const r = verifyCommitMsg(rest[0], { cwd: process.cwd(), enforcement: readLaneEnforcement(process.cwd()) });
 		try { emitEvt0401Shadow({ source: 'lane-ctl', op: 'commit-msg', ok: r.exitCode === 0, canary: false, hookFault: Boolean(r.hookFault) }); } catch { /* fail-open */ }
 		if (r.exitCode !== 0 && r.reason) {
 			process.stderr.write(`lane-ctl: commit blocked: ${r.reason}\n`);
@@ -1029,6 +1394,14 @@ function cli(argv) {
 			deps: depsRaw ? depsRaw.split(',').filter(Boolean) : [],
 			pinnedInterfaces: pinnedRaw ? JSON.parse(pinnedRaw) : {},
 			provisional: rest.includes('--provisional'),
+			kind: flagVal(rest, '--kind') || 'feature',
+			units: flagVal(rest, '--units') === '' ? null : Number(flagVal(rest, '--units')),
+			session: flagVal(rest, '--session') || process.env.CLAUDE_CODE_SESSION_ID || '',
+			classes: Object.fromEntries((flagVal(rest, '--classes') || '').split(',').filter(Boolean).map((p) => {
+				const i = p.indexOf(':');
+				return i > 0 ? [p.slice(i + 1), p.slice(0, i)] : [p, 'SRC'];
+			})),
+			enforcement: readLaneEnforcement(process.cwd()),
 		});
 		try { emitEvt0401Shadow({ source: 'lane-ctl', op: 'open', lane, role, ok: Boolean(r.ok), canary: false, hookFault: Boolean(r.hookFault) }); } catch { /* fail-open */ }
 		process.stdout.write(`${JSON.stringify(r)}\n`);
@@ -1036,7 +1409,12 @@ function cli(argv) {
 	}
 	if (cmd === 'close' && common) {
 		const lane = flagVal(rest, '--lane');
-		const r = closeLane(common, { lane });
+		const filesRaw = flagVal(rest, '--files');
+		const r = closeLane(common, {
+			lane,
+			files: filesRaw ? filesRaw.split(',').filter(Boolean) : null,
+			enforcement: readLaneEnforcement(process.cwd()),
+		});
 		try { emitEvt0401Shadow({ source: 'lane-ctl', op: 'close', lane, ok: Boolean(r.ok), canary: false, hookFault: Boolean(r.hookFault) }); } catch { /* fail-open */ }
 		process.stdout.write(`${JSON.stringify(r)}\n`);
 		return r.ok ? 0 : (r.exitCode || 1);
@@ -1090,7 +1468,29 @@ function cli(argv) {
 		process.stdout.write(`${JSON.stringify(r)}\n`);
 		return r.ok ? 0 : (r.exitCode || 1);
 	}
-	process.stderr.write('usage: node lane-ctl.mjs commit-msg <msg> | --reset-latch <common> | open | close | freeze-check | review | rotate | verify-rotate\n');
+	if (cmd === 'guard-issue' && common) {
+		const r = issueGuardRecord(common, {
+			kind: flagVal(rest, '--kind'),
+			lane: flagVal(rest, '--lane'),
+			headSha: flagVal(rest, '--head'),
+			planSha256: flagVal(rest, '--plan'),
+			expiresAt: flagVal(rest, '--expires'),
+		});
+		process.stdout.write(`${JSON.stringify(r)}\n`);
+		return r.ok ? 0 : (r.exitCode || 1);
+	}
+	if (cmd === 'guard-verify' && common) {
+		const r = verifyGuardRecord(common, {
+			id: flagVal(rest, '--rec'),
+			kind: flagVal(rest, '--kind'),
+			lane: flagVal(rest, '--lane'),
+			headSha: flagVal(rest, '--head'),
+			planSha256: flagVal(rest, '--plan'),
+		});
+		process.stdout.write(`${JSON.stringify({ ok: r.ok, reason: r.reason || '' })}\n`);
+		return r.ok ? 0 : (r.exitCode || 1);
+	}
+	process.stderr.write('usage: node lane-ctl.mjs commit-msg <msg> | --reset-latch <common> | open | close | freeze-check | review | rotate | verify-rotate | guard-issue | guard-verify\n');
 	return 2;
 }
 

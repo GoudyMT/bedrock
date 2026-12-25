@@ -16,6 +16,8 @@
 //       that creates a gate file is held; an Edit to a gate file whose old text does not match it is held (numbers unchecked)
 //   (d) an edit to the files of an item red a second time is refused, with an owner-ask row in the open log; the item
 //       leaves (a)'s count
+//   (e) #202-E2E R1: with leadEditFence "enforce" in the base kit.config.json, the lead (a call with no agent_id) edits no file after a
+//       sweep or while CI is red, a named file or a free write included; with the key absent or "shadow" the row is only logged
 //   docs/builds/*.cifix.jsonl is written only by ci-fix.mjs: refused for every caller, by any tool
 //   Shell write forms (Bash, PowerShell, Monitor, the terminal tool) get the same rules, best effort; each target is
 //   resolved to an absolute path and judged by its own nearest repo; an unresolvable target is refused only where that
@@ -271,6 +273,20 @@ function headAncestor(repo, head) {
 	if (typeof head !== 'string' || !/^[0-9a-f]{4,64}$/i.test(head)) return false;
 	const r = spawnSync('git', ['-C', repo.root, '-c', 'core.fsmonitor=false', 'merge-base', '--is-ancestor', head, 'HEAD'], { cwd: path.dirname(process.execPath), timeout: 3000, windowsHide: true });
 	return r.status !== 1;
+}
+
+// #202-E2E R1: true when the base kit.config.json (origin/main) reads leadEditFence "enforce". An absent key, an unreadable file or any
+// other value reads as shadow, the shipped default. KIT_LEAD_EDIT_FENCE=enforce in env can only tighten it (edit-fence.cjs reads the same).
+function leadFenceEnforced(repo) {
+	if (process.env.KIT_LEAD_EDIT_FENCE === 'enforce') return true;
+	try {
+		const r = spawnSync('git', ['-C', repo.root, '-c', 'core.fsmonitor=false', 'show', 'origin/main:kit.config.json'], { cwd: path.dirname(process.execPath), timeout: 3000, windowsHide: true, encoding: 'utf8' });
+		if (r.status !== 0) return false;
+		const doc = JSON.parse(r.stdout);
+		return Boolean(doc && doc.leadEditFence === 'enforce');
+	} catch {
+		return false;
+	}
 }
 
 // The branch's recorded sweep: {since} (the newest such decision's time in ms) for a decision with an outcome that is not noneRan, on this
@@ -876,6 +892,14 @@ function judge(ctx, w) {
 		logRow(info.repo.common, `owner-ask: ${held.name} is red a second time (${held.key}); its files are held until the owner says yes`);
 		tellOwner(info.repo.common, held, info.red.run);
 		return `Held for the owner: ${held.name} is red a second time (${held.key}). Stop and ask the owner: a grant id (ci-fix.mjs diagnose <n> --grant <id>) allows attempt 2.`;
+	}
+	// R1 (B5, B6): the lead is read-only after a sweep and while CI is red: a diagnosis that names a file, and the free writes (the
+	// changelog), no longer unlock it for the lead; a builder or tester edits it. Shadow (the default) logs the row and lets it pass.
+	if (ctx.lead && (info.sweep || info.red) && (FREE.some((re) => re.test(k)) || info.named.has(k))) {
+		if (leadFenceEnforced(info.repo)) {
+			return `the lead is read-only after a sweep or while CI is red: ${w.rel} goes to a builder or tester, a diagnosis does not unlock it for the lead`;
+		}
+		logRow(info.repo.common, `lead-ro-shadow: the lead's edit of ${w.rel} would be refused (leadEditFence enforce)`);
 	}
 	// (b)
 	if (info.sweep) {
