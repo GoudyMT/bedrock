@@ -408,6 +408,28 @@ function verifyGateMemoryGuards(cwd, opts = {}) {
 	return guard;
 }
 
+// Intake #204: delegate Claude prompt-stage memory hook routing to the thin vendor-neutral adapter.
+// Default origin/main:kit.config.json memoryPromptRoute is "shadow" (0 B delivered); kill tamper/del exits 2.
+function delegateClaudeMemoryHook(root, gateHome, input) {
+	let adapter;
+	try {
+		adapter = require('../kit-tools/memory-adapters/claude.mjs');
+	} catch (err) {
+		if (err && (err.code === 'MODULE_NOT_FOUND' || /Cannot find module/.test(String(err.message || '')))) {
+			return { ok: true, skipped: true, text: '', bytes: 0, output: null };
+		}
+		const common = commonDirFs(root);
+		if (common) logRow(common, `claude memory adapter load fault: ${err && err.message}`);
+		return { ok: false, fault: true, ch1: 'mem:off(fault)', text: '', bytes: 0, output: null };
+	}
+	return adapter.runClaudeMemoryHook({
+		hook_event_name: (input && typeof input.hook_event_name === 'string' && input.hook_event_name) || 'UserPromptSubmit',
+		cwd: root,
+		prompt: String((input && input.prompt) || ''),
+		session_id: String((input && input.session_id) || ''),
+	}, { claudeHome: gateHome });
+}
+
 function main() {
 	const input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
 	callCwd = input.cwd || callCwd;
@@ -467,6 +489,12 @@ function main() {
 			const notice = unfamiliarGateNotice(root, gateHome, input);
 			if (notice) process.stdout.write(`${notice}\n`);
 		}
+		if (!has('.kit/no-kit')) {
+			const memHook = delegateClaudeMemoryHook(root, gateHome, input);
+			if (memHook && memHook.bytes > 0 && memHook.output) {
+				process.stdout.write(`${JSON.stringify(memHook.output)}\n`);
+			}
+		}
 		return;
 	}
 	const where = root.split(path.sep).join('/');
@@ -485,7 +513,7 @@ function main() {
 	}));
 }
 
-module.exports = { verifyGateMemoryGuards };
+module.exports = { verifyGateMemoryGuards, delegateClaudeMemoryHook };
 
 // A crash obeys the tier: small lets the prompt through (the row is logged); a tier that denies writes exit 2 and the reason.
 if (require.main === module) {
@@ -493,6 +521,12 @@ if (require.main === module) {
 		safeSpawn = require('./safe-spawn.cjs');
 		main();
 	} catch (error) {
+		if (error && error.exitCode === 2 && error.hookFault === true) {
+			logCrash(error, 'memory kill switch fault');
+			process.stderr.write(`${String(error.message || error)}\n`);
+			process.exitCode = 2;
+			return;
+		}
 		const reason = failed(error);
 		if (reason) {
 			process.stderr.write(`${reason}\n`);

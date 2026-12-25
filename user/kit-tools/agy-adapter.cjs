@@ -429,6 +429,112 @@ function agentsDirOf(wsBase) {
   }
 }
 
+const AGY_KNOWN_EVENTS = Object.freeze(['SessionStart', 'PreInvocation', 'PreToolUse', 'PostToolUse', 'Stop', 'SubagentStop']);
+const AGY_KNOWN_EVENT_SET = new Set(AGY_KNOWN_EVENTS);
+
+function validateAgyHooksDoc(doc) {
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    return { ok: false, error: 'hooks.json must be a JSON object' };
+  }
+  const topKeys = Object.keys(doc);
+  if (topKeys.length === 0) {
+    return { ok: false, error: 'hooks.json is empty' };
+  }
+  if (topKeys.length !== 1 || topKeys[0] !== 'hooks') {
+    return { ok: false, error: `unexpected top-level key(s) beside hooks: ${topKeys.join(', ')}` };
+  }
+  const eventMap = doc.hooks;
+  if (!eventMap || typeof eventMap !== 'object' || Array.isArray(eventMap)) {
+    return { ok: false, error: 'hooks.json "hooks" must be an object' };
+  }
+  for (const [eventName, entries] of Object.entries(eventMap)) {
+    if (!AGY_KNOWN_EVENT_SET.has(eventName)) {
+      return { ok: false, error: `unknown AGY hook event: ${eventName}` };
+    }
+    if (!Array.isArray(entries)) {
+      return { ok: false, error: `event ${eventName} must be an array` };
+    }
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        return { ok: false, error: `event ${eventName} contains a non-object entry` };
+      }
+      if (Object.prototype.hasOwnProperty.call(entry, 'hooks')) {
+        return { ok: false, error: `event ${eventName} uses nested hooks array` };
+      }
+      if (entry.type !== 'command' || typeof entry.command !== 'string' || !entry.command.trim()) {
+        return { ok: false, error: `event ${eventName} entry must be a command with non-empty command string` };
+      }
+      if (eventName === 'PostToolUse' && entry.matcher !== '*') {
+        return { ok: false, error: 'PostToolUse entry must specify matcher "*"' };
+      }
+      if (entry.matcher !== undefined && (typeof entry.matcher !== 'string' || !entry.matcher.trim())) {
+        return { ok: false, error: `event ${eventName} entry has invalid matcher` };
+      }
+    }
+  }
+  return { ok: true, error: '' };
+}
+
+function validateAgyHooksFile(hooksPath) {
+  if (hasLink(hooksPath) || !plainSingleFile(hooksPath)) {
+    return { ok: false, error: 'hooks.json is a symlink, hardlink, or non-regular file', doc: null };
+  }
+  let doc;
+  try {
+    doc = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
+  } catch {
+    return { ok: false, error: 'hooks.json is unreadable or invalid JSON', doc: null };
+  }
+  const v = validateAgyHooksDoc(doc);
+  return { ok: v.ok, error: v.error, doc: v.ok ? doc : null };
+}
+
+function loadUserHookAllowlist(claudeHome, opts = {}) {
+  if (Array.isArray(opts.allowedUserHooks)) {
+    return new Set(opts.allowedUserHooks.map((x) => String(x).trim().toLowerCase()).filter(Boolean));
+  }
+  if (!claudeHome) return new Set();
+  const allowPath = path.join(claudeHome, 'kit-agy', 'user-hooks-allow.json');
+  try {
+    if (!fs.existsSync(allowPath) || hasLink(allowPath) || !plainSingleFile(allowPath)) return new Set();
+    const rec = JSON.parse(fs.readFileSync(allowPath, 'utf8'));
+    if (!rec || !Array.isArray(rec.allowedCommandSha256)) return new Set();
+    return new Set(rec.allowedCommandSha256.map((x) => String(x).trim().toLowerCase()).filter((h) => /^[0-9a-f]{64}$/.test(h)));
+  } catch {
+    return new Set();
+  }
+}
+
+function verifyKitAndUserEntries(doc, claudeHome, opts = {}) {
+  if (!doc || !doc.hooks) return { ok: false, error: 'missing hooks object' };
+  const adapterPosix = posixOf(path.join(claudeHome, 'kit-tools', 'agy-adapter.cjs'));
+  const guardPosix = posixOf(path.join(claudeHome, 'kit-hooks', 'judgment-guard.cjs'));
+  const denyPosix = posixOf(path.join(claudeHome, 'kit-agy', 'deny.json'));
+  const hasFallback = (cmd) => cmd.includes('||') && cmd.includes(denyPosix);
+  const isKitAdapter = (e) => e.matcher === '*' && e.command.includes(adapterPosix);
+  const isKitGuard = (e) => e.matcher === '*' && e.command.includes(guardPosix);
+  const pre = Array.isArray(doc.hooks.PreToolUse) ? doc.hooks.PreToolUse : [];
+  const hasAdapterPre = pre.some((e) => isKitAdapter(e) && hasFallback(e.command));
+  const hasGuardPre = pre.some((e) => isKitGuard(e) && hasFallback(e.command));
+  if (!hasAdapterPre || !hasGuardPre) {
+    return { ok: false, error: 'missing required kit PreToolUse entries or fallback' };
+  }
+  const allowlist = loadUserHookAllowlist(claudeHome, opts);
+  for (const [evName, entries] of Object.entries(doc.hooks)) {
+    for (const e of entries) {
+      if (isKitAdapter(e) || (evName === 'PreToolUse' && isKitGuard(e))) {
+        if (e.matcher !== '*') return { ok: false, error: `kit entry in ${evName} missing matcher "*"` };
+        continue;
+      }
+      const cmdHash = sha256(e.command).toLowerCase();
+      if (e.matcher !== '*' || !allowlist.has(cmdHash)) {
+        return { ok: false, error: `unallowlisted hook entry in ${evName}` };
+      }
+    }
+  }
+  return { ok: true, error: '' };
+}
+
 // The SHA check: a changed adapter or a changed hooks file is refused before any guard runs.
 function shaFault(input, opts) {
   if (!opts.claudeHome) return null;
@@ -455,15 +561,42 @@ function shaFault(input, opts) {
   }
   if (!fs.existsSync(hooksSha)) return null;
   if (!plainSingleFile(hooksSha)) return 'Held: hooks.sha is not a plain single-link file.';
-  // A workspace with no .agents folder has no adapter wired to it. One that has the folder must hold the recorded file.
+  // A workspace with no .agents folder has no adapter wired to it. One that has the folder must hold the recorded file
+  // (or, if .agents/hooks.json is absent, have verified global kit wiring in ~/.gemini/config/hooks.json).
   const wsBase = input.cwd || (Array.isArray(input.workspacePaths) && input.workspacePaths[0]) || opts.projectDir || process.cwd();
   const agents = agentsDirOf(wsBase);
   if (!agents) return null;
+  if (hasLink(agents)) return 'Held: hooks sha mismatch. Run node scripts/kit-agy-install.mjs from the project.';
   const hooks = path.join(agents, 'hooks.json');
-  if (hasLink(agents) || hasLink(hooks) || !plainSingleFile(hooks) || fs.readFileSync(hooksSha, 'utf8').trim() !== sha256File(hooks)) {
+  if (!fs.existsSync(hooks)) {
+    const globalHooks = opts.globalHooksPath
+      ? path.resolve(opts.globalHooksPath)
+      : path.join(process.env.GEMINI_HOME || path.join(os.homedir(), '.gemini'), 'config', 'hooks.json');
+    if (fs.existsSync(globalHooks)) {
+      const gv = validateAgyHooksFile(globalHooks);
+      if (gv.ok) {
+        const globalShaFile = path.join(opts.claudeHome, 'kit-agy', 'global-hooks.sha');
+        const globalShaOk = fs.existsSync(globalShaFile) && !hasLink(globalShaFile) && plainSingleFile(globalShaFile)
+          && fs.readFileSync(globalShaFile, 'utf8').trim() === sha256File(globalHooks);
+        const kitOk = verifyKitAndUserEntries(gv.doc, opts.claudeHome, opts).ok;
+        if (globalShaOk || kitOk) return null;
+      }
+    }
     return 'Held: hooks sha mismatch. Run node scripts/kit-agy-install.mjs from the project.';
   }
-  return null;
+  if (hasLink(hooks) || !plainSingleFile(hooks)) {
+    return 'Held: hooks sha mismatch. Run node scripts/kit-agy-install.mjs from the project.';
+  }
+  const parsed = validateAgyHooksFile(hooks);
+  if (!parsed.ok) {
+    return `Held: hooks.json rejected (${parsed.error}). Run node scripts/kit-agy-install.mjs from the project.`;
+  }
+  if (fs.readFileSync(hooksSha, 'utf8').trim() === sha256File(hooks)) {
+    return null;
+  }
+  const allowCheck = verifyKitAndUserEntries(parsed.doc, opts.claudeHome, opts);
+  if (allowCheck.ok) return null;
+  return 'Held: hooks sha mismatch. Run node scripts/kit-agy-install.mjs from the project.';
 }
 
 // The lead check: a session that SessionStart registered (in memory, or by its marker file from an earlier process).
@@ -1209,7 +1342,7 @@ function buildLauncherSeatTuple({ provider = '', model = '', reasoningOption = '
   return contracts.buildSeatTuple({ provider, model, reasoningOption, commitSha, timestamp, from: 'launcher' });
 }
 
-module.exports = { handle, preToolUse, normalizeInput, translateHookOutput, resolveBrainTranscript, buildLauncherSeatTuple, buildSessionStartLine, validateInstallPath };
+module.exports = { handle, preToolUse, normalizeInput, translateHookOutput, resolveBrainTranscript, buildLauncherSeatTuple, buildSessionStartLine, validateInstallPath, AGY_KNOWN_EVENTS, validateAgyHooksDoc, validateAgyHooksFile, shaFault };
 
 if (require.main === module) {
   let out;
