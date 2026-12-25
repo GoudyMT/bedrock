@@ -118,7 +118,8 @@ test('ci-map-resolve separates cold/404 MAX_RUNNERS=6 fallback from 5xx INFRA ex
 			if (cmd === 'git') return { status: 0, stdout: `${SHA_HEAD}\n`, stderr: '' };
 			return { status: 0, stdout: '[]', stderr: '' };
 		};
-		const coldOpts = parseArgs(['--base', SHA_HEAD, '--mode', 'sizing', '--repo', 'o/r', '--github-output', outFile, '--retry-ms', '0']);
+		// #219 (v2.5.2): the default is ten runners; --max-runners 6 holds this six-runner case.
+		const coldOpts = parseArgs(['--base', SHA_HEAD, '--mode', 'sizing', '--repo', 'o/r', '--github-output', outFile, '--retry-ms', '0', '--max-runners', '6']);
 		const cold = resolveMap(coldOpts, { exec: coldExec, cwd: dir, sleep: () => {} });
 		assert.equal(cold.code, 0, JSON.stringify(cold));
 		assert.equal(cold.found, false);

@@ -83,8 +83,9 @@ function mapped(name, idx, fn) {
 const WINDOWS_SLICE = process.env.KIT_WINDOWS_SLICE === '1';
 const PLATFORM = process.env.KIT_TEST_PLATFORM || process.platform;
 // L3 (the 1.51.3 sweep): most files hold one Windows test, so a round robin from shard 0 put them all on the first
-// runner; in the Windows slice each file starts at a shard its name picks, and every test still runs once.
-const START = WINDOWS_SLICE ? [...FILE].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % SHARDS : 0;
+// runner; each file starts at a shard its name picks, and every test still runs once. #219 (v2.5.2): the same pile-up
+// held on Linux, where every file's first test went to shard 0, so the start holds on every platform.
+const START = [...FILE].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % SHARDS;
 // E32: a fast-lane test runs on one machine, so it has the medium size's time limit (300 s, the reference Bazel
 // sets); one over it fails with node:test's own message naming the limit, and is fixed or moved to the slow lane.
 const LIMIT_MS = Number(process.env.KIT_TEST_LIMIT_MS) || 300000;

@@ -35,13 +35,14 @@ test('predicted 330 s gives 3 unit runners, 100 s gives 1, cap 6', () => {
 	// 331 s is the first figure past 3 runners (ceil(331 / 110) = 4); 660 s is the last that fits 6; 661 s is over.
 	for (const [seconds, shards] of [[330, '[0,1,2]'], [100, '[0]'], [331, '[0,1,2,3]'], [650, '[0,1,2,3,4,5]'], [660, '[0,1,2,3,4,5]']]) {
 		const m = map([['tests/a.test.mjs::one', seconds * 1000]]);
-		const r = run(m.dir, m.file);
+		const r = run(m.dir, m.file, ['--max-runners', '6']);
 		assert.equal(r.status, 0, `${seconds} s: exit ${r.status}, stderr: ${r.stderr}`);
 		assert.ok(r.lines.includes(`unit={"shard":${shards}}`), `${seconds} s: output ${JSON.stringify(r.lines)}`);
 	}
 	const over = map([['tests/a.test.mjs::one', 661000]]);
 	// Past six runners it never fails the lanes job (M9): it names the overage, caps at 6 and exits 0.
-	const past = run(over.dir, over.file);
+	// #219 (v2.5.2): the default cap is ten runners; --max-runners 6 holds this six-runner case.
+	const past = run(over.dir, over.file, ['--max-runners', '6']);
 	assert.equal(past.status, 0, `661 s: exit ${past.status}, stderr: ${past.stderr}`);
 	assert.ok(past.lines.includes('unit={"shard":[0,1,2,3,4,5]}'), `661 s: output ${JSON.stringify(past.lines)}`);
 	assert.match(past.stderr, /\b661\b[^\n]*\bover\b/, `661 s: overage not named: ${past.stderr}`);
@@ -100,7 +101,8 @@ test('prediction over 6x110 s exits 0 with 6 runners and names the 5 slowest tes
 		['tests/c.test.mjs::t6', 80000],
 		['tests/d.test.mjs::t7', 70000],
 	]);
-	const r = run(m.dir, m.file);
+	// #219 (v2.5.2): the default cap is ten runners; --max-runners 6 holds this six-runner case.
+	const r = run(m.dir, m.file, ['--max-runners', '6']);
 	assert.equal(r.status, 0, `over 660 s: exit ${r.status}, stderr: ${r.stderr}`);
 	assert.ok(r.lines.includes('unit={"shard":[0,1,2,3,4,5]}'), `over 660 s: output ${JSON.stringify(r.lines)}`);
 	const slowest = ['tests/a.test.mjs::t1', 'tests/a.test.mjs::t2', 'tests/b.test.mjs::t3', 'tests/b.test.mjs::t4', 'tests/c.test.mjs::t5'];

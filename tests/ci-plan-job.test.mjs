@@ -119,8 +119,11 @@ test('the lanes job runs the base commit\'s ci-size and no matrix value reaches 
 		const text = J[job] || '';
 		const vars = [...text.matchAll(/^\s+([A-Za-z_][A-Za-z0-9_]*): \$\{\{\s*(?:matrix\.|needs\.lanes\.outputs\.)[^}]*\}\}\s*$/gm)].map((m) => m[1]);
 		assert.ok(vars.length > 0, job + ' passes no matrix or lanes value through an env entry');
+		// #219 (v2.5.2): the lanes map values are checked against their own shapes; every other value stays an integer.
+		const SHAPE = { MAP_FOUND: '\\^\\(true\\|false\\)\\$', MAP_SHA: '\\^\\(\\[0-9a-f\\]\\{40\\}\\)\\?\\$', MAP_RUN_ID: '\\^\\[0-9\\]\\*\\$' };
 		for (const v of vars) {
-			assert.match(text, new RegExp('^.*\\b' + v + '\\b.*\\^\\[0-9\\]\\+\\$|^.*\\^\\[0-9\\]\\+\\$.*\\b' + v + '\\b', 'm'), job + ' does not check ' + v + ' against ^[0-9]+$');
+			const shape = SHAPE[v] || '\\^\\[0-9\\]\\+\\$';
+			assert.match(text, new RegExp('^.*\\b' + v + '\\b.*' + shape + '|^.*' + shape + '.*\\b' + v + '\\b', 'm'), job + ' does not check ' + v + ' against ' + (SHAPE[v] ? 'its own shape' : '^[0-9]+$'));
 		}
 	}
 });
