@@ -565,3 +565,61 @@ test('off CI a full or --changed run is refused without the owner\'s yes; CI, --
 		if (!args.length || args[0] === file) assert.equal(r.status, 0, `${args.join(' ')} CI=${env.CI}: ${r.stdout}${r.stderr}`);
 	}
 });
+
+// #219 (v2.5.2): off the Windows slice every file's round robin started at shard 0, so on Linux the first test of each
+// file piled onto runner 0 (main's 2e64c4fe run: shards 0 and 1 held half the suite). Each file now starts at the shard
+// its name picks, on every platform; the tests together still run once.
+// why: guards rule:ci-gate (a shard left with every file's first test holds every main push)
+test('off the Windows slice each file starts at the shard its name picks, so one-test files spread over the shards', () => {
+	const repo = kitTemp.makeTemp('start-');
+	const log = path.join(repo, 'ran.log');
+	fs.mkdirSync(path.join(repo, 'tests'));
+	fs.writeFileSync(path.join(repo, '.gitignore'), 'ran.log\n');
+	const names = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel'];
+	const files = names.map((n) => {
+		const file = path.join(repo, 'tests', `${n}.test.mjs`);
+		fs.writeFileSync(file, `import { test } from ${HARNESS}; import fs from 'node:fs';\ntest('${n}', () => { fs.appendFileSync(${JSON.stringify(log)}, '${n} ' + process.env.KIT_SHARD + '\\n'); });\n`);
+		return file;
+	});
+	sh(repo, 'init', '-q', '-b', 'main');
+	const r = run(repo, ['--shards', '4', ...files], { KIT_TEST_PLATFORM: 'linux' });
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+	const seen = ran(log).map((l) => l.split(' '));
+	assert.deepEqual(seen.map(([n]) => n).sort(), [...names].sort(), 'each test once');
+	// The shard each file starts at: the hash of its path in the repo, as the Windows slice has used since 1.51.3.
+	const start = (rel) => [...rel].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 4;
+	for (const [n, shard] of seen) assert.equal(shard, `${start(`tests/${n}.test.mjs`)}/4`, `${n} ran in shard ${shard}`);
+	assert.ok(new Set(seen.map(([, s]) => s)).size > 1, `every file started in one shard: ${JSON.stringify(seen)}`);
+});
+
+// #219 (v2.5.2): the packing put each test on the least loaded shard, and a test the map timed at 0 ms adds no load, so
+// all of them (117 on main's 2e64c4fe map) landed on the one least loaded shard. A 0 ms test now goes to the shard with
+// the fewest tests, and a tie on load goes to the shard with fewer tests.
+// why: guards rule:ci-gate (a pile of 0 ms tests on one shard still costs each test's setup there)
+test('tests the map timed at 0 ms spread over the shards by count, not piled on the least loaded one', () => {
+	const repo = kitTemp.makeTemp('zero-');
+	const log = path.join(repo, 'ran.log');
+	fs.mkdirSync(path.join(repo, 'tests'));
+	fs.writeFileSync(path.join(repo, '.gitignore'), 'tests/.map.json\nran.log\n');
+	const timed = [['big', 900], ['mid', 500], ['small', 300]];
+	const zeros = ['z1', 'z2', 'z3', 'z4', 'z5', 'z6'];
+	const body = (n) => `test('${n}', () => { fs.appendFileSync(${JSON.stringify(log)}, '${n} ' + process.env.KIT_SHARD + '\\n'); });`;
+	const file = path.join(repo, 'tests', 'x.test.mjs');
+	fs.writeFileSync(file, [`import { test } from ${HARNESS}; import fs from 'node:fs';`, ...[...timed.map(([n]) => n), ...zeros].map(body), ''].join('\n'));
+	const tests = {};
+	for (const [n, ms] of timed) tests[`tests/x.test.mjs::${n}`] = { ms, lines: {} };
+	for (const n of zeros) tests[`tests/x.test.mjs::${n}`] = { ms: 0, lines: {} };
+	fs.writeFileSync(path.join(repo, 'tests', '.map.json'), JSON.stringify({ tests }));
+	sh(repo, 'init', '-q', '-b', 'main');
+	const r = run(repo, ['--shards', '2', file]);
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+	assert.match(r.stdout, /9 test\(s\) packed by last run time over 2 shard\(s\)/);
+	const seen = ran(log).map((l) => l.split(' '));
+	assert.deepEqual(seen.map(([n]) => n).sort(), [...timed.map(([n]) => n), ...zeros].sort(), 'each test once');
+	const shardOf = Object.fromEntries(seen);
+	// Longest first: big alone on one shard, mid and small on the other (800 ms), then the 0 ms tests by count: 3 and 3.
+	assert.notEqual(shardOf.big, shardOf.mid);
+	assert.equal(shardOf.mid, shardOf.small);
+	const perShard = (s) => zeros.filter((n) => shardOf[n] === s).length;
+	assert.deepEqual([perShard(shardOf.big), perShard(shardOf.mid)], [3, 3], `0 ms tests by shard: ${JSON.stringify(shardOf)}`);
+});

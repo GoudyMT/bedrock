@@ -264,3 +264,35 @@ test('ci-size reads tests() from why-rule.cjs directly and ci.yml tars whole bas
 	const yml = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8');
 	assert.match(yml, /git archive "\$BASE_SHA" scripts project\/\.claude user\/kit-hooks user\/kit-tools/); // pin: 1
 });
+
+// #219 (v2.5.2, Option A1, the owner's lock): six runners left main's unit-tests at 279-324 s a leg; the cap is ten
+// runners (40 shards). --max-runners lowers it for a run that wants fewer, never past ten. The test-check cap stays 6.
+// why: catches the unit cap still at 6 runners (1100 s gives 6, not 10) or --max-runners lifting it past 10 (#219)
+test('the unit cap is 10 runners: 1100 s gives 10, past it caps at 10 and names the overage; --max-runners only lowers it', () => {
+	const ten = '[0,1,2,3,4,5,6,7,8,9]';
+	for (const [seconds, shards] of [[661, '[0,1,2,3,4,5,6]'], [990, '[0,1,2,3,4,5,6,7,8]'], [1100, ten]]) {
+		const m = map([['tests/a.test.mjs::one', seconds * 1000]]);
+		const r = run(m.dir, m.file);
+		assert.equal(r.status, 0, `${seconds} s: exit ${r.status}, stderr: ${r.stderr}`);
+		assert.ok(r.lines.includes(`unit={"shard":${shards}}`), `${seconds} s: output ${JSON.stringify(r.lines)}`);
+		assert.equal(r.stderr, '', `${seconds} s fits ten runners, so nothing is named: ${r.stderr}`);
+	}
+	const over = map([['tests/a.test.mjs::one', 1101000]]);
+	const past = run(over.dir, over.file);
+	assert.equal(past.status, 0, `1101 s: exit ${past.status}, stderr: ${past.stderr}`);
+	assert.ok(past.lines.includes(`unit={"shard":${ten}}`), `1101 s: output ${JSON.stringify(past.lines)}`);
+	assert.match(past.stderr, /\b1101\b[^\n]*\bover 10 runners\b/, `1101 s: overage not named: ${past.stderr}`);
+	// The test-check slices keep their own cap of 6 (one per 100 changed tests).
+	const checks = run(over.dir, over.file, ['--changed-tests', '1000']);
+	assert.ok(checks.lines.includes('check={"slice":[0,1,2,3,4,5]}'), `1000 changed: output ${JSON.stringify(checks.lines)}`);
+	// --max-runners 6 holds the old cap; a value past 10, zero or not a number is a usage error.
+	const six = run(over.dir, over.file, ['--max-runners', '6']);
+	assert.equal(six.status, 0, `--max-runners 6: exit ${six.status}, stderr: ${six.stderr}`);
+	assert.ok(six.lines.includes('unit={"shard":[0,1,2,3,4,5]}'), `--max-runners 6: output ${JSON.stringify(six.lines)}`);
+	assert.match(six.stderr, /over 6 runners/);
+	for (const bad of ['11', '0', 'x']) {
+		const r = run(over.dir, over.file, ['--max-runners', bad]);
+		assert.equal(r.status, 2, `--max-runners ${bad}: exit ${r.status}, output ${JSON.stringify(r.lines)}`);
+		assert.deepEqual(r.lines, [], `--max-runners ${bad} wrote a plan`);
+	}
+});

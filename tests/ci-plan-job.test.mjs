@@ -156,3 +156,126 @@ test('a fixed-name job "test-check (all)" needs the sized test-check matrix and 
 	assert.doesNotMatch(gate.match(/^        if: (.*)$/m)[1], /skipped|cancelled/, 'the failing step passes a skipped or cancelled test-check');
 	assert.match(gate, /^        run: exit 1$/m, 'the failing step does not exit 1');
 });
+
+// #219 (v2.5.2, Option A1): ten unit runners (40 shards) on the owner's lock, while the test-check slices keep their cap
+// of six, so one bound for both counts would either refuse ten unit runners or let seven check slices through.
+// why: catches one 1..6 bound still holding unit_n, or the cold plan still six unit runners (#219)
+test('the lanes job holds unit_n to 1..10 and check_n to 1..6 apart, and its cold plan is ten unit runners', () => {
+	const lanes = jobs(CI).lanes || '';
+	const size = steps(lanes).find((s) => s.startsWith('name: Size the jobs\n')) || '';
+	assert.ok(size, 'the lanes job has no Size the jobs step');
+	const lines = size.split('\n');
+	const bound = (name) => lines.find((l) => new RegExp('"\\$' + name + '" -le \\d+').test(l)) || '';
+	const unit = bound('unit_n');
+	assert.match(unit, /"\$unit_n" =~ \^\[0-9\]\+\$/, 'unit_n is not checked as an integer on its bound line: ' + unit);
+	assert.match(unit, /"\$unit_n" -ge 1\b/, 'unit_n is not held above 0: ' + unit);
+	assert.match(unit, /"\$unit_n" -le 10\b/, 'unit_n is not held to 10: ' + unit);
+	const check = bound('check_n');
+	assert.match(check, /"\$check_n" =~ \^\[0-9\]\+\$/, 'check_n is not checked as an integer on its bound line: ' + check);
+	assert.match(check, /"\$check_n" -ge 1\b/, 'check_n is not held above 0: ' + check);
+	assert.match(check, /"\$check_n" -le 6\b/, 'check_n is not held to 6: ' + check);
+	assert.doesNotMatch(size, /for n in "\$unit_n" "\$check_n"/, 'one bound still holds both counts');
+	assert.match(size, /'unit=\{"shard":\[0,1,2,3,4,5,6,7,8,9\]\}'/, 'the cold plan is not ten unit runners');
+	assert.match(size, /'check=\{"slice":\[0,1,2,3\]\}'/, 'the cold plan changed its check slices');
+});
+
+// #219 (v2.5.2, Gate 5 P0-1): lanes sized the jobs by a map it found (the base commit's or an ancestor's) and threw the
+// finding away, so each unit runner looked again and could find another map or none: a split brain where slices packed
+// by different times ran some tests twice and others never. lanes now hands on what it found.
+// why: catches lanes not exporting the sizing map's map_found, run_id and map_sha (#219 split brain)
+test('lanes exports map_found, run_id and map_sha from its sizing map step, which writes them to GITHUB_OUTPUT', () => {
+	const lanes = jobs(CI).lanes || '';
+	for (const key of ['map_found', 'run_id', 'map_sha']) {
+		assert.match(lanes, new RegExp('^      ' + key + ': \\$\\{\\{ steps\\.map\\.outputs\\.' + key + ' \\}\\}$', 'm'), 'lanes does not export ' + key + ' from steps.map');
+	}
+	const map = steps(lanes).find((s) => s.startsWith('name: Coverage map for the sizing\n')) || '';
+	assert.match(map, /^        id: map$/m, 'the sizing map step has no id: map');
+	assert.match(map, /node "\$M" --base "\$BASE_SHA" --mode sizing --repo "\$REPO" --github-output "\$GITHUB_OUTPUT"/, 'the sizing map step does not write its finding to GITHUB_OUTPUT');
+});
+
+// #219 (v2.5.2, root cause 1): a main push ran its map slices with no --plan, so they never packed (packs is false for a
+// slice without --plan) and shards 0 and 1 carried half the suite. It now loads the very map lanes sized it by, by its
+// run id, after the spawn check, and packs by it; with no map found it runs by name as before.
+// why: catches a main push still running its map slices unpacked, or loading a map lanes did not size by (#219)
+test('a main push loads the sizing map by its run id after Spawn check and packs its map slices by --plan "$MAP_SHA"', () => {
+	const ut = jobs(CI)['unit-tests'] || '';
+	const all = steps(ut);
+	const runOf = (s) => s.split(/^        run:/m)[1] || '';
+	const spawn = all.findIndex((s) => s.startsWith('name: Spawn check\n'));
+	const mapRun = all.findIndex((s) => /test-run\.mjs --map --slice/.test(s));
+	const load = all.findIndex((s) => /ci-map-resolve\.mjs"? --run-id "\$MAP_RUN_ID" --repo "\$REPO"/.test(runOf(s)) && /^        if: github\.event_name != 'pull_request'( && needs\.lanes\.outputs\.map_found == 'true')?$/m.test(s));
+	assert.ok(spawn >= 0 && mapRun >= 0, 'unit-tests lacks Spawn check or the map slice step');
+	assert.ok(load >= 0, 'no main-only step loads the sizing map by --run-id "$MAP_RUN_ID"');
+	assert.ok(spawn < load && load < mapRun, 'the sizing map load is not between Spawn check and the map slice step: ' + [spawn, load, mapRun]);
+	const loadStep = all[load];
+	assert.ok(/needs\.lanes\.outputs\.map_found == 'true'/.test(loadStep) || /if \[ "\$MAP_FOUND" != "true" \]; then [^\n]*exit 0; fi/.test(runOf(loadStep)), 'the load runs with no map found');
+	assert.match(loadStep, /^          REPO: \$\{\{ github\.repository \}\}$/m, 'the load has no REPO');
+	assert.match(loadStep, /^          GH_TOKEN: \$\{\{ github\.token \}\}$/m, 'the load has no GH_TOKEN');
+	const slice = runOf(all[mapRun]);
+	assert.match(slice, /plan=\(\);\s*if \[ "\$MAP_FOUND" = "true" \]; then plan=\(--plan "\$MAP_SHA"\); fi/, 'the map slices do not pack by --plan "$MAP_SHA" when lanes found a map');
+	assert.match(slice, /node scripts\/test-run\.mjs --map --slice "\$SHARD\/\$UNIT_N" --shards 4 "\$\{plan\[@\]\}"/, 'the map slice run does not pass the plan');
+});
+
+// #219 (v2.5.2, Gate 5 P1-1): a PR's full-suite lanes packed by the exact base map each runner found on its own, so a
+// runner whose lookup missed ran unpacked beside packed ones. A full lane now loads the map lanes sized it by (its run
+// id) and passes --plan "$MAP_SHA" on MAP_FOUND alone, so a missing map stops the run (exit 2) instead of splitting it.
+// The changed lane keeps the exact base map it selects by and packs only when that is the map lanes found.
+// why: catches a PR lane packing by a map lanes did not size by, or skipping --plan when its own lookup missed (#219)
+test('PR full-suite lanes load the sizing map by run id and pass --plan "$MAP_SHA" on MAP_FOUND; the changed lane only on the base map', () => {
+	const J = jobs(CI);
+	const runOf = (s) => s.split(/^        run:/m)[1] || '';
+	const named = (job, name) => steps(job).find((s) => s.startsWith('name: ' + name + '\n')) || '';
+	const PLAN = /plan=\(\);\s*if [^\n]*\[ "\$MAP_FOUND" = "true" \][^\n]*then plan=\(--plan "\$MAP_SHA"\); fi/;
+	const ut = J['unit-tests'] || '';
+	const all = steps(ut);
+	const every = all.findIndex((s) => s.startsWith('name: Every test\n'));
+	const load = all.findIndex((s) => /node "\$M" --run-id "\$MAP_RUN_ID" --repo "\$REPO"/.test(runOf(s)) && /^        if: .*github\.event_name == 'pull_request'/m.test(s));
+	assert.ok(load >= 0 && load < every, 'no PR step loads the sizing map by run id before Every test');
+	assert.match(all[load], /^        if: [^\n]*steps\.scope\.outputs\.scope != 'changed'/m, 'the run-id load is not held to the full-suite lane');
+	assert.match(runOf(all[load]), /M="\$RUNNER_TEMP\/base\/scripts\/ci-map-resolve\.mjs"/, 'the run-id load does not run the base copy');
+	const full = runOf(all[every]);
+	assert.match(full, PLAN, 'Every test does not pass --plan "$MAP_SHA" on MAP_FOUND');
+	assert.doesNotMatch(full, /-f tests\/\.map\.json|--plan "\$BASE_SHA"/, 'Every test still packs by whatever map its own lookup found');
+	const changed = runOf(named(ut, 'The tests the change reaches'));
+	assert.match(changed, PLAN, 'the changed lane does not pass --plan "$MAP_SHA" on MAP_FOUND');
+	assert.match(changed, /plan=\(\);\s*if [^\n]*\[ "\$MAP_SHA" = "\$BASE_SHA" \][^\n]*then plan=/, 'the changed lane packs by a map that is not the base commit\'s');
+	assert.doesNotMatch(changed, /-f tests\/\.map\.json/, 'the changed lane still packs by whatever map its own lookup found');
+	assert.match(runOf(named(ut, 'Load the coverage map for the base commit')), /--mode selection/, 'the changed lane no longer selects by the exact base map');
+	const win = J['windows-tests'] || '';
+	assert.ok(needsOf(win).includes('lanes'), 'windows-tests does not need lanes');
+	const winLoad = runOf(named(win, 'Load the coverage map for the base commit'));
+	assert.match(winLoad, /node "\$M" --run-id "\$MAP_RUN_ID" --repo "\$REPO"/, 'the Windows lanes do not load the sizing map by run id');
+	assert.doesNotMatch(winLoad, /--mode selection/, 'the Windows lanes still look up a map of their own');
+	const winRun = runOf(named(win, 'Windows tests'));
+	assert.match(winRun, PLAN, 'the Windows tests do not pass --plan "$MAP_SHA" on MAP_FOUND');
+	assert.doesNotMatch(winRun, /-f tests\/\.map\.json|--plan "\$BASE_SHA"/, 'the Windows tests still pack by whatever map their own lookup found');
+});
+
+// #219 (v2.5.2, H1): map_found, map_sha and run_id reach a run line only through env, and each step that reads one
+// checks it first against its own shape: true or false, a full sha or nothing, digits or nothing.
+// why: guards rule:security-standards (a lanes value reaching a shell line unchecked, H1)
+test('each step that reads MAP_FOUND, MAP_SHA or MAP_RUN_ID checks it against its own pattern first', () => {
+	const J = jobs(CI);
+	const PAT = { MAP_FOUND: '^(true|false)$', MAP_SHA: '^([0-9a-f]{40})?$', MAP_RUN_ID: '^[0-9]*$' };
+	const SRC = { MAP_FOUND: 'map_found', MAP_SHA: 'map_sha', MAP_RUN_ID: 'run_id' };
+	const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	for (const name of ['unit-tests', 'windows-tests']) {
+		const text = J[name] || '';
+		for (const [v, out] of Object.entries(SRC)) {
+			assert.match(text, new RegExp('^\\s+' + v + ': \\$\\{\\{ needs\\.lanes\\.outputs\\.' + out + ' \\}\\}$', 'm'), name + ' does not take ' + v + ' from needs.lanes.outputs.' + out + ' through env');
+		}
+		let reading = 0;
+		for (const s of steps(text)) {
+			const lines = (s.split(/^        run:/m)[1] || '').split('\n');
+			let reads = false;
+			for (const v of Object.keys(PAT)) {
+				const use = lines.findIndex((l) => new RegExp('\\$\\{?' + v + '\\b').test(l));
+				if (use < 0) continue;
+				reads = true;
+				assert.match(lines[use], new RegExp('"\\$' + v + '" =~ ' + esc(PAT[v]) + '(?= |$)'), name + ' / ' + s.split('\n')[0] + ': ' + v + ' is read before it is checked against ' + PAT[v]);
+			}
+			if (reads) reading++;
+		}
+		assert.ok(reading >= 2, name + ': ' + reading + ' step(s) read the lanes map values');
+	}
+});
