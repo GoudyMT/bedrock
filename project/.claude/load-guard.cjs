@@ -10,6 +10,20 @@ const { spawnSync } = require('child_process');
 const DEFAULT_MAX = 40;
 const DEFAULT_GPU_MAX = 50;
 const SAMPLE_MS = 3000;
+const MIN_SAMPLE_MS = 250;
+
+/** Parse --sample-ms <n> (or --sample-ms=<n>) from argv, clamped to [MIN_SAMPLE_MS, SAMPLE_MS], defaulting to SAMPLE_MS. */
+function parseSampleMs(argv = process.argv) {
+	let raw;
+	for (let i = 0; i < argv.length; i++) {
+		if (argv[i] === '--sample-ms' && i + 1 < argv.length) { raw = argv[i + 1]; break; }
+		if (typeof argv[i] === 'string' && argv[i].startsWith('--sample-ms=')) { raw = argv[i].slice(12); break; }
+	}
+	if (raw === undefined || raw === '') return SAMPLE_MS;
+	const n = Number(raw);
+	if (!Number.isFinite(n)) return SAMPLE_MS;
+	return Math.max(MIN_SAMPLE_MS, Math.min(SAMPLE_MS, Math.round(n)));
+}
 
 /** Percent of CPU time spent busy across all cores over one sample window. */
 async function busyPercent(ms = SAMPLE_MS) {
@@ -76,7 +90,7 @@ async function main() {
 	const gpuThreshold = process.env.LOAD_GUARD_GPU_MAX !== undefined
 		? Number(process.env.LOAD_GUARD_GPU_MAX)
 		: process.env.LOAD_GUARD_MAX !== undefined ? Math.max(DEFAULT_GPU_MAX, threshold) : DEFAULT_GPU_MAX;
-	const busy = await busyPercent();
+	const busy = await busyPercent(parseSampleMs(process.argv));
 	const gpus = gpuBusy();
 	const r = checkLoad({ busy, threshold, top: busy > threshold ? topProcesses() : [], gpus, gpuThreshold });
 	if (!r.ok) {
@@ -85,5 +99,5 @@ async function main() {
 	}
 }
 
-module.exports = { psArgs, checkLoad,busyPercent, gpuBusy, topProcesses, DEFAULT_MAX, DEFAULT_GPU_MAX, SAMPLE_MS };
+module.exports = { psArgs, checkLoad, busyPercent, gpuBusy, topProcesses, parseSampleMs, DEFAULT_MAX, DEFAULT_GPU_MAX, SAMPLE_MS, MIN_SAMPLE_MS };
 if (require.main === module) main();
