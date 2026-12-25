@@ -96,9 +96,9 @@
     }
   ],
   "verification": [
-    "Ran CI-mode checks across 6 suites with both twins: 121/121 tests passed; cutover-verify (311), rule-map, word-check, spawn-check, and Pre-PR Sweep (CLEAN).",
     "Retest 1: retest: 8e99903 update hotfix and ci-parity tests for gitRead and sentinel; gateDryRun clean (0 problems).",
-    "Retest 2: retest: 41b15e8 assert hotfix export on base and tag twin parity rule; test-integrity clean (0 findings)."
+    "Retest 2: retest: 41b15e8 assert hotfix export on base and tag twin parity rule; cutover-verify (311), rule-map, word-check, Pre-PR Sweep (CLEAN).",
+    "Retest 3: retest: 01d5f92 scrub base env in ci-parity test and tag pin assertions; test-integrity clean (0 findings)."
   ],
   "items": [
     {
@@ -131,8 +131,11 @@
       "after": "Base-trusted config closes branch opt-outs, bounded hotfixes pass with receipts enforced, and shadow telemetry logs ok:true on valid non-dual catches",
       "tests": [
         "tests/pr-body-hotfix-exempt.test.mjs::hotfix exemption passes small CI hotfix locally, in CI, with --v4-enforce, named base, and uncommitted edits",
+        "tests/pr-body-hotfix-exempt.test.mjs::hotfix exemption passes optional Visuals (S15), tests-only changes, and exact 3-file/30-line boundary (S16)",
+        "tests/pr-body-hotfix-exempt.test.mjs::hotfix exemption rejects >3 files (S17), >30 lines (S18), VERSION, docs/builds, added/deleted/binary, empty diff, and measured moves",
         "tests/pr-body-hotfix-exempt.test.mjs::strict test regex rejects scripts/evil.test.mjs and HOTFIX_PROTECTED matches live scripts/recall.mjs GRADED plus root AGENTS/CLAUDE",
         "tests/pr-body-hotfix-exempt.test.mjs::F1 reads kit.config.json from base in git, fails closed in CI without PR_BASE, checks exact CI flags, and preserves non-git carve-out",
+        "tests/pr-body-hotfix-exempt.test.mjs::router heading, L1.2/L1.4 enforcement, K184 preservation, --no-replace-objects, and zero opt-outs all hold",
         "tests/pr-body-hotfix-exempt.test.mjs::#149 emitter emits ok:true on valid non-Dual catches and ok:false on gateErr, and #218 shadow log writes <=400 B pure ASCII with rollbackLatchPath:null",
         "tests/pr-body-hotfix-exempt.test.mjs::twin byte-parity holds for version-bump-check.mjs and pr-body-audit.mjs"
       ]
