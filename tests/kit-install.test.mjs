@@ -1347,6 +1347,32 @@ test('the load guard defaults to 40% over a 3-second average', async () => {
 });
 
 // why: guards rule:outward-acts
+test('the load guard clamps --sample-ms to 250-3000 ms and falls back to 3000 ms', async () => {
+  const { createRequire } = await import('node:module');
+  const guard = createRequire(import.meta.url)(path.resolve('project/.claude/load-guard.cjs'));
+  assert.equal(guard.MIN_SAMPLE_MS, 250);
+  assert.equal(guard.SAMPLE_MS, 3000);
+  const parse = (...args) => guard.parseSampleMs(['node', 'load-guard.cjs', ...args]);
+  assert.equal(parse('--sample-ms', '250'), 250);
+  assert.equal(parse('--sample-ms', '500'), 500);
+  assert.equal(parse('--sample-ms=500'), 500);
+  assert.equal(parse('--sample-ms', '3000'), 3000);
+  // Below the floor and above the ceiling are pulled to the nearest limit.
+  assert.equal(parse('--sample-ms', '1'), 250);
+  assert.equal(parse('--sample-ms', '0'), 250);
+  assert.equal(parse('--sample-ms=100'), 250);
+  assert.equal(parse('--sample-ms', '99999'), 3000);
+  assert.equal(parse('--sample-ms=3001'), 3000);
+  // Missing, empty or unreadable values keep the 3 s default.
+  assert.equal(parse(), 3000);
+  assert.equal(parse('--sample-ms'), 3000);
+  assert.equal(parse('--sample-ms='), 3000);
+  assert.equal(parse('--sample-ms', 'abc'), 3000);
+  assert.equal(parse('--sample-ms=Infinity'), 3000);
+  assert.equal(parse('--force'), 3000);
+});
+
+// why: guards rule:outward-acts
 test('the load guard script accepts --sample-ms and still passes or blocks on the real machine', () => {
   const script = path.resolve('project/.claude/load-guard.cjs');
   const run = (max, ...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: { ...process.env, LOAD_GUARD_MAX: String(max) } });
