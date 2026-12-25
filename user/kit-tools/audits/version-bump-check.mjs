@@ -94,3 +94,129 @@ export function versionBumpCheck(body, cwd = process.cwd()) {
 			: `${shipped.length} shipped file(s) (${shipped[0]}...) and no version bump: bump ${cfg.versionFile} or say "No user-facing change"`,
 	};
 }
+
+const HOTFIX_MAX_FILES = 3;
+const HOTFIX_MAX_LINES = 30;
+const HOTFIX_TEST_RE = /^tests\/.*\.test\.mjs$/;
+// Mirrors the full live GRADED regex from scripts/recall.mjs plus root AGENTS.md and CLAUDE.md.
+export const HOTFIX_PROTECTED = /^(rules\/|project\/.*\.md$|memory\/|user\/CLAUDE\.md$|scripts\/(kit|recall|recall-score|recall-behave)\.mjs$|docs\/evals\/(recall-(questions|scorer-brief)\.md|behaviour-scenarios\.json)$|AGENTS\.md$|CLAUDE\.md$)/i;
+const HOTFIX_BLOCKED = /^(?:VERSION$|docs\/builds\/|kit\.config\.json$|\.kit\/)|(?:^|\/)(?:pr-body-audit[^/]*\.mjs|version-bump-check\.mjs|visuals\.mjs|pr-body\.yml)$/i;
+
+const isCiEnv = (env = process.env) => Boolean(env && (env.CI === '1' || env.CI === 'true' || env.GITHUB_ACTIONS === '1' || env.GITHUB_ACTIONS === 'true'));
+
+/**
+ * Resolves the trusted audit base ref and merge-base commit using --no-replace-objects.
+ * In CI (exact '1'/'true' on CI or GITHUB_ACTIONS), explicit valid PR_BASE with a merge-base is required.
+ * Locally, an explicit PR_BASE is honored strictly; otherwise origin/main, main, origin/master, master are tried.
+ */
+export function resolveAuditBase(cwd = process.cwd(), env = process.env) {
+	const git = (...a) => safeSpawn.tool('git', ['-C', cwd, ...GIT_SAFE, '--no-replace-objects', ...a], { encoding: 'utf8', env: GIT_ENV });
+	const top = git('rev-parse', '--show-toplevel');
+	if (top.status !== 0) return { ok: false, inGit: false, base: null, mergeBase: null, reason: 'not a git repository' };
+	if (git('rev-parse', '-q', '--verify', 'HEAD^{commit}').status !== 0) {
+		return { ok: false, inGit: true, base: null, mergeBase: null, reason: 'no commit at HEAD' };
+	}
+	const ci = isCiEnv(env);
+	const prBase = typeof env?.PR_BASE === 'string' ? env.PR_BASE.trim() : '';
+	const verifyRef = (ref) => {
+		if (!ref || ref.startsWith('-') || /[\0\r\n]/.test(ref)) {
+			return { ok: false, inGit: true, base: null, mergeBase: null, reason: `invalid PR_BASE ref: ${ref}` };
+		}
+		if (git('rev-parse', '-q', '--verify', `${ref}^{commit}`).status !== 0) {
+			return { ok: false, inGit: true, base: null, mergeBase: null, reason: `PR_BASE "${ref}" does not resolve to a commit` };
+		}
+		const mb = git('merge-base', ref, 'HEAD');
+		if (mb.status !== 0 || !mb.stdout.trim()) {
+			return { ok: false, inGit: true, base: null, mergeBase: null, reason: `no merge-base between "${ref}" and HEAD` };
+		}
+		return { ok: true, inGit: true, base: ref, mergeBase: mb.stdout.trim(), reason: 'ok' };
+	};
+	if (ci) {
+		if (!prBase) return { ok: false, inGit: true, base: null, mergeBase: null, reason: 'CI requires explicit PR_BASE' };
+		return verifyRef(prBase);
+	}
+	if (prBase) return verifyRef(prBase);
+	for (const cand of ['origin/main', 'main', 'origin/master', 'master']) {
+		if (git('rev-parse', '-q', '--verify', `${cand}^{commit}`).status !== 0) continue;
+		const mb = git('merge-base', cand, 'HEAD');
+		if (mb.status === 0 && mb.stdout.trim()) {
+			return { ok: true, inGit: true, base: cand, mergeBase: mb.stdout.trim(), reason: 'ok' };
+		}
+	}
+	return { ok: false, inGit: true, base: null, mergeBase: null, reason: 'no base branch with merge-base found' };
+}
+
+function checkHotfixDiffSnapshot(numstatRes, statusRes, base) {
+	if (numstatRes.status !== 0 || statusRes.status !== 0) {
+		return { ok: false, exempt: false, base, totalFiles: 0, reason: `git diff against ${base} failed` };
+	}
+	const statusTokens = statusRes.stdout.split('\0');
+	const statuses = [];
+	for (let i = 0; i + 1 < statusTokens.length; i += 2) {
+		const st = statusTokens[i];
+		if (!st) break;
+		statuses.push({ status: st, file: statusTokens[i + 1].replace(/\\/g, '/') });
+	}
+	for (const { status, file } of statuses) {
+		if (status === 'D') return { ok: false, exempt: false, base, totalFiles: statuses.length, reason: `deleted file: ${file}` };
+		if (status !== 'M' && status !== 'A') return { ok: false, exempt: false, base, totalFiles: statuses.length, reason: `unsupported diff status ${status}: ${file}` };
+		if (HOTFIX_BLOCKED.test(file)) return { ok: false, exempt: false, base, totalFiles: statuses.length, reason: `blocked path touched: ${file}` };
+		if (HOTFIX_PROTECTED.test(file)) return { ok: false, exempt: false, base, totalFiles: statuses.length, reason: `protected graded path touched: ${file}` };
+		if (status === 'A' && !HOTFIX_TEST_RE.test(file)) return { ok: false, exempt: false, base, totalFiles: statuses.length, reason: `added non-test file: ${file}` };
+	}
+	const numRows = numstatRes.stdout.split('\0').filter(Boolean).map((r) => {
+		const [a, d, ...rest] = r.split('\t');
+		return [a, d, rest.join('\t').replace(/\\/g, '/')];
+	});
+	let nonTestFiles = 0;
+	let nonTestLines = 0;
+	for (const [a, d, file] of numRows) {
+		if (a === '-' || d === '-') return { ok: false, exempt: false, base, totalFiles: statuses.length, reason: `binary file changed: ${file}` };
+		if (HOTFIX_BLOCKED.test(file)) return { ok: false, exempt: false, base, totalFiles: statuses.length, reason: `blocked path touched: ${file}` };
+		if (HOTFIX_PROTECTED.test(file)) return { ok: false, exempt: false, base, totalFiles: statuses.length, reason: `protected graded path touched: ${file}` };
+		if (!HOTFIX_TEST_RE.test(file)) {
+			nonTestFiles += 1;
+			nonTestLines += (Number(a) || 0) + (Number(d) || 0);
+		}
+	}
+	if (nonTestFiles > HOTFIX_MAX_FILES) {
+		return { ok: false, exempt: false, base, totalFiles: statuses.length, reason: `${nonTestFiles} non-test files changed (max ${HOTFIX_MAX_FILES})` };
+	}
+	if (nonTestLines > HOTFIX_MAX_LINES) {
+		return { ok: false, exempt: false, base, totalFiles: statuses.length, reason: `${nonTestLines} non-test lines changed (max ${HOTFIX_MAX_LINES})` };
+	}
+	return {
+		ok: true,
+		exempt: true,
+		base,
+		totalFiles: statuses.length,
+		reason: `${nonTestFiles} non-test file(s), ${nonTestLines} non-test line(s) against ${base}`,
+	};
+}
+
+/**
+ * Checks whether the current branch/working-tree diff qualifies for the Dual-v4 hotfix Visuals exemption.
+ * Always fails closed outside git, on missing/invalid base, on any blocked/graded path, or above 3 files / 30 lines.
+ */
+export function hotfixVisualsExemptCheck(cwd = process.cwd(), env = process.env) {
+	const resolved = resolveAuditBase(cwd, env);
+	if (!resolved.inGit || !resolved.ok) {
+		return { ok: false, exempt: false, base: null, reason: resolved.reason };
+	}
+	const git = (...a) => safeSpawn.tool('git', ['-C', cwd, ...GIT_SAFE, '--no-replace-objects', ...a], { encoding: 'utf8', env: GIT_ENV });
+	const mb = resolved.mergeBase;
+	const wtNum = git('diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--numstat', '-z', mb);
+	const wtStat = git('diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-status', '-z', mb);
+	const wt = checkHotfixDiffSnapshot(wtNum, wtStat, resolved.base);
+	if (!wt.ok) return { ok: false, exempt: false, base: resolved.base, reason: wt.reason };
+
+	const headNum = git('diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--numstat', '-z', mb, 'HEAD');
+	const headStat = git('diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-status', '-z', mb, 'HEAD');
+	const hd = checkHotfixDiffSnapshot(headNum, headStat, resolved.base);
+	if (!hd.ok) return { ok: false, exempt: false, base: resolved.base, reason: hd.reason };
+
+	if (wt.totalFiles === 0 && hd.totalFiles === 0) {
+		return { ok: false, exempt: false, base: resolved.base, reason: 'no changed files against base' };
+	}
+	return { ok: true, exempt: true, base: resolved.base, reason: wt.totalFiles > 0 ? wt.reason : hd.reason };
+}
