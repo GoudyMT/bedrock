@@ -125,7 +125,7 @@ function machine() {
 		fs.rmSync(log, { force: true });
 		const full = { ...process.env, CI: '', FAKE_CPU: String(cpu), FAKE_GPU: gpu, FAKE_LOG: log, NODE_OPTIONS: `--require "${slash(fake)}"` };
 		delete full.KIT_LOAD_GUARD_OFF;
-		delete full.LOAD_GUARD_MAX;
+		for (const k of Object.keys(full)) if (k.startsWith('LOAD_GUARD_')) delete full[k];
 		delete full.NODE_TEST_CONTEXT;
 		const r = spawnSync(process.execPath, args, { cwd, encoding: 'utf8', env: { ...full, ...env }, timeout: 60000 });
 		const asked = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
@@ -338,6 +338,156 @@ test('K291: the test-scope hook holds an allowed local run while the machine is 
 		assert.equal(r.answer, null, command);
 		assert.deepEqual(r.asked, [], `${command}: no load is sampled for a call that runs no test`);
 	}
+});
+
+// A fresh repo that holds the load guard where an installed project has it, and a way to call the hook on a machine with a
+// given load. The cache the hook keeps sits in the repo's git folder.
+function loadRig(guardText = fs.readFileSync(LOAD_GUARD, 'utf8')) {
+	const m = machine();
+	const repo = fixRepo({ '.claude/load-guard.cjs': guardText, '.claude/safe-spawn.cjs': fs.readFileSync(SAFE_SPAWN, 'utf8') });
+	const caller = path.join(m.dir, 'call-hook.cjs');
+	fs.writeFileSync(caller, 'process.stdout.write(JSON.stringify(require(process.argv[2]).check(JSON.parse(process.argv[3]))));\n');
+	const cache = path.join(repo, '.git', 'kit-load-cache.json');
+	const go = (load, { env = {} } = {}) => {
+		const input = { tool_name: 'Bash', tool_input: { command: 'node --test tests/dirty1.test.mjs' }, cwd: repo };
+		const r = m.run([caller, HOOK, JSON.stringify(input)], { cwd: repo, ...load, env: { CLAUDE_PROJECT_DIR: repo, ...env } });
+		assert.equal(r.status, 0, `the hook call failed: ${r.text}`);
+		return { answer: JSON.parse(r.stdout), asked: r.asked };
+	};
+	const put = (text) => fs.writeFileSync(cache, text);
+	return { m, repo, cache, go, put };
+}
+const QUIET = { cpu: 5, gpu: '0' };
+const BUSY = { cpu: 90, gpu: '0' };
+const stamp = (ts) => JSON.stringify({ ts });
+
+// why: guards the owner's machine load rule: a cache never hides a busy machine and never stores one (K291).
+test('K291 cache: a busy result is never cached, and an owner limit still holds over a warm cache', () => {
+	const { cache, go } = loadRig();
+	assert.equal(verdict(go(BUSY).answer), 'deny');
+	assert.equal(fs.existsSync(cache), false, 'a busy result was cached');
+	assert.equal(go(QUIET).answer, null);
+	assert.equal(fs.existsSync(cache), true, 'a quiet result was not cached');
+	const warm = fs.readFileSync(cache, 'utf8');
+	// Any LOAD_GUARD_* variable skips the cache both ways, so the owner's limit is read fresh and holds.
+	const held = go(QUIET, { env: { LOAD_GUARD_MAX: '-1' } });
+	assert.equal(verdict(held.answer), 'deny');
+	assert.match(held.answer.hookSpecificOutput.permissionDecisionReason, /CPU is \d+% busy \(limit -1%\)/);
+	assert.ok(held.asked.length > 0, 'the guard was not asked');
+	assert.equal(fs.readFileSync(cache, 'utf8'), warm, 'a run with a LOAD_GUARD_* variable rewrote the cache');
+	const other = go(BUSY, { env: { LOAD_GUARD_GPU_MAX: '90' } });
+	assert.equal(verdict(other.answer), 'deny', 'LOAD_GUARD_GPU_MAX did not bypass the cache');
+});
+
+// why: guards the owner's machine load rule: a cache older than 5 s is no reading (K291).
+test('K291 cache: a cache older than 5 seconds misses, so a busy machine is held', () => {
+	const { cache, put, go } = loadRig();
+	const staleTs = Date.now() - 6000;
+	put(stamp(staleTs));
+	const stale = go(BUSY);
+	assert.equal(verdict(stale.answer), 'deny');
+	assert.ok(stale.asked.length > 0, 'a stale cache was trusted');
+	assert.equal(JSON.parse(fs.readFileSync(cache, 'utf8')).ts, staleTs, 'a busy run rewrote the cache');
+	// A quiet run past 5 s asks again and renews the stamp.
+	const renewed = go(QUIET);
+	assert.equal(renewed.answer, null);
+	assert.ok(renewed.asked.length > 0);
+	assert.ok(Date.now() - JSON.parse(fs.readFileSync(cache, 'utf8')).ts < 5000, 'a quiet run did not renew the stamp');
+});
+
+// why: guards the owner's machine load rule: a stamp from the future is no reading (K291).
+test('K291 cache: a stamp from the future is rejected', () => {
+	const { put, go } = loadRig();
+	for (const skew of [1000, 60000, 3600000]) {
+		put(stamp(Date.now() + skew));
+		const r = go(BUSY);
+		assert.equal(verdict(r.answer), 'deny', `skew +${skew} ms was trusted`);
+		assert.ok(r.asked.length > 0, `skew +${skew} ms skipped the guard`);
+	}
+});
+
+// why: guards the owner's machine load rule: a damaged or oversized cache is no reading (K291).
+test('K291 cache: a corrupt, oversized, non-ASCII or wrongly shaped cache is rejected', () => {
+	const { put, go } = loadRig();
+	const fresh = () => Date.now();
+	const bad = {
+		'not json': 'not json',
+		'empty': '',
+		'truncated': `{"ts":${fresh()}`,
+		'no ts': '{"at":1}',
+		'ts as text': `{"ts":"${fresh()}"}`,
+		'ts not finite': '{"ts":null}',
+		'over 512 bytes': JSON.stringify({ ts: fresh(), pad: 'x'.repeat(600) }),
+		'non-ASCII': JSON.stringify({ ts: fresh(), note: '\u00e9' }),
+		'an array': `[${fresh()}]`,
+	};
+	for (const [name, text] of Object.entries(bad)) {
+		put(text);
+		const r = go(BUSY);
+		assert.equal(verdict(r.answer), 'deny', `${name}: a bad cache was trusted`);
+		assert.ok(r.asked.length > 0, `${name}: the guard was skipped`);
+	}
+});
+
+// why: guards the owner's machine load rule: only a plain file is read or written, never a link or folder (K291).
+test('K291 cache: a folder or a link in the cache path is neither read nor written through', () => {
+	const { repo, cache, go } = loadRig();
+	// A folder: not read (a busy machine is held), and a quiet run still passes without a throw.
+	fs.mkdirSync(cache);
+	assert.equal(verdict(go(BUSY).answer), 'deny', 'a folder was read as a cache');
+	assert.equal(go(QUIET).answer, null);
+	assert.ok(fs.statSync(cache).isDirectory(), 'the folder was replaced');
+	fs.rmSync(cache, { recursive: true, force: true });
+	// A link to a fresh stamp: not read, and a quiet run does not write through it.
+	const target = path.join(repo, 'elsewhere.json');
+	const fresh = stamp(Date.now());
+	fs.writeFileSync(target, fresh);
+	let linked = true;
+	try { fs.symlinkSync(target, cache, 'file'); } catch { linked = false; }
+	if (linked) {
+		const r = go(BUSY);
+		assert.equal(verdict(r.answer), 'deny', 'a link was read as a cache');
+		assert.ok(r.asked.length > 0);
+		assert.equal(go(QUIET).answer, null);
+		assert.equal(fs.readFileSync(target, 'utf8'), fresh, 'a quiet run wrote through the link');
+	}
+});
+
+// why: guards the owner's machine load rule: a quiet reading holds for 5 s, and a busy turn after it waits for expiry (K291).
+test('K291 cache: a quiet run is reused for 5 seconds, then a busy machine is held again', () => {
+	const { cache, put, go } = loadRig();
+	assert.equal(go(QUIET).answer, null);
+	// Quiet, then busy within 5 s: the cached quiet reading answers, and the guard is not started.
+	const hit = go(BUSY);
+	assert.equal(hit.answer, null, 'a warm cache did not answer');
+	assert.deepEqual(hit.asked, [], 'the guard started on a cache hit');
+	// The same stamp aged past 5 s no longer answers.
+	const ts = JSON.parse(fs.readFileSync(cache, 'utf8')).ts;
+	put(stamp(ts - 6000));
+	const late = go(BUSY);
+	assert.equal(verdict(late.answer), 'deny', 'a stamp past 5 s still answered');
+	assert.ok(late.asked.length > 0);
+});
+
+// why: guards the owner's speed rule: the hook samples 250 ms, not 3 s, and writes a small ASCII stamp (K291).
+test('K291 cache: the hook starts the guard with --sample-ms 250 and writes a small ASCII stamp', () => {
+	// A stand-in guard records how it was started, so the sample window is read from the real call.
+	const stub = "require('fs').appendFileSync(process.env.STUB_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');\n";
+	const { m, cache, go } = loadRig(stub);
+	const log = path.join(m.dir, 'stub.log');
+	const env = { STUB_LOG: log };
+	const before = Date.now();
+	assert.equal(go(QUIET, { env }).answer, null);
+	const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	assert.equal(calls.length, 1);
+	assert.deepEqual(calls[0], ['--sample-ms', '250']);
+	const text = fs.readFileSync(cache, 'utf8');
+	assert.ok(text.length <= 512 && /^[\x20-\x7e\r\n]*$/.test(text), `the stamp is not small ASCII: ${text}`);
+	const { ts } = JSON.parse(text);
+	assert.ok(Number.isFinite(ts) && ts >= before - 1000 && ts <= Date.now() + 1000, `the stamp is not now: ${ts}`);
+	// The second quiet run within 5 s starts no guard at all.
+	assert.equal(go(QUIET, { env }).answer, null);
+	assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1, 'a cache hit started the guard');
 });
 
 // why: catches a whole-suite run hidden in an encoded PowerShell command passing with no yes.

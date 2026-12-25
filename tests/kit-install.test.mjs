@@ -1347,6 +1347,17 @@ test('the load guard defaults to 40% over a 3-second average', async () => {
 });
 
 // why: guards rule:outward-acts
+test('the load guard script accepts --sample-ms and still passes or blocks on the real machine', () => {
+  const script = path.resolve('project/.claude/load-guard.cjs');
+  const run = (max, ...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: { ...process.env, LOAD_GUARD_MAX: String(max) } });
+  assert.equal(run(101, '--sample-ms', '250').status, 0);
+  assert.equal(run(101, '--sample-ms=1').status, 0);
+  const block = run(-1, '--sample-ms', '250');
+  assert.equal(block.status, 1);
+  assert.match(block.stderr, /CPU is \d+% busy \(limit -1%\)/);
+});
+
+// why: guards rule:outward-acts
 test('an update retires a script once the edited audit that needed it is put back; a non-guard file still waits on an edited heir', () => {
   const { kit, home, proj } = makeKit();
   const put = (f, text) => { fs.mkdirSync(path.dirname(path.join(kit, f)), { recursive: true }); fs.writeFileSync(path.join(kit, f), text); };
