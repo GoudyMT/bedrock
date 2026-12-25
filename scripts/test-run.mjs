@@ -860,8 +860,21 @@ export async function main(argv) {
 			const timed = Object.entries(times).filter(([k, t]) => typeof t.ms === 'number' && files.has(k.slice(0, k.indexOf('::'))) && runs(k)).sort((a, b) => b[1].ms - a[1].ms || (a[0] < b[0] ? -1 : 1));
 			if (timed.length) {
 				const load = new Array(totalShards).fill(0);
+				const count = new Array(totalShards).fill(0);
 				const pack = {};
-				for (const [k, t] of timed) { const s = load.indexOf(Math.min(...load)); pack[k] = s; load[s] += t.ms; }
+				// #219 (v2.5.2): a 0 ms test adds no load, so least-loaded-first put every one on a single shard; it goes to
+				// the shard with the fewest tests instead (then the least loaded), and a tie on load goes to the fewer tests.
+				const better = (ms) => (i, s) => (ms === 0
+					? count[i] < count[s] || (count[i] === count[s] && load[i] < load[s])
+					: load[i] < load[s] || (load[i] === load[s] && count[i] < count[s]));
+				for (const [k, t] of timed) {
+					const wins = better(t.ms);
+					let s = 0;
+					for (let i = 1; i < totalShards; i++) if (wins(i, s)) s = i;
+					pack[k] = s;
+					load[s] += t.ms;
+					count[s]++;
+				}
 				fs.writeFileSync(path.join(work, 'pack.json'), JSON.stringify(pack));
 				env.KIT_PACK = path.join(work, 'pack.json');
 				process.stdout.write(`test-run: ${timed.length} test(s) packed by last run time over ${totalShards} shard(s)\n`);

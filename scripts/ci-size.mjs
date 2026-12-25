@@ -5,22 +5,23 @@
 // The map is test-run.mjs's: { tests: { "<file>::<name>": { ms } } }. A --tests file the map does not hold counts the
 // median of the map's per-file totals, so a new test file is not sized as free. With --base <sha> the changed-test count is
 // the tests whose body differs between that commit and HEAD (new or changed, a loop one unit), read with why-rule.cjs's
-// tests() parser over each changed tests/*.test.mjs, run from the repo. Exit 0 with a plan (past six runners it caps at six
-// and names the overage and the slowest tests on stderr), 2 on bad input.
+// tests() parser over each changed tests/*.test.mjs, run from the repo. Exit 0 with a plan (past ten runners it caps at ten
+// and names the overage and the slowest tests on stderr), 2 on bad input. #219 (v2.5.2): the cap is ten unit runners (40
+// shards); --max-runners <n> lowers it for one run, never past ten. The test-check slices keep their own cap of six.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
 const RUNNER_SECONDS = 110;
-const MAX_RUNNERS = 6;
+const MAX_RUNNERS = 10;
 const CHANGED_PER_SLICE = 100;
 const MAX_CHECK_SLICES = 6;
 const FLIPS_PER_SLICE = 200;
 const MAX_MUTATION_SLICES = 4;
 const SLOWEST_NAMED = 5;
-const FLAGS = ['--map', '--tests', '--changed-tests', '--flips', '--base', '--github-output'];
-const USAGE = 'usage: node scripts/ci-size.mjs --map <map.json> [--tests <files>] [--changed-tests <n>] [--flips <n>] [--base <sha>] [--github-output <path>]';
+const FLAGS = ['--map', '--tests', '--changed-tests', '--flips', '--base', '--max-runners', '--github-output'];
+const USAGE = 'usage: node scripts/ci-size.mjs --map <map.json> [--tests <files>] [--changed-tests <n>] [--flips <n>] [--base <sha>] [--max-runners <1-10>] [--github-output <path>]';
 
 // Every flag takes exactly one value; a flag with no value, or one that is another flag, is refused rather than read.
 function parseArgs(args) {
@@ -115,15 +116,17 @@ async function main(args) {
 	const tests = opts.tests === undefined ? null : listFiles(opts.tests);
 	const changed = opts.base === undefined ? count(opts, 'changed-tests') : await changedSince(opts.base);
 	const flips = count(opts, 'flips');
+	const most = opts['max-runners'] === undefined ? MAX_RUNNERS : count(opts, 'max-runners');
+	if (most < 1 || most > MAX_RUNNERS) throw new Error(`--max-runners takes 1 to ${MAX_RUNNERS}, got ${opts['max-runners']}`);
 	const { ms, named } = predict(entries, tests);
-	if (ms > MAX_RUNNERS * RUNNER_SECONDS * 1000) {
-		// Past the cap the plan is still six runners: the overage and the slowest tests are named, and the job passes (M9).
+	if (ms > most * RUNNER_SECONDS * 1000) {
+		// Past the cap the plan is still the cap's runners: the overage and the slowest tests are named, and the job passes (M9).
 		// Named from the tests this job runs; a job whose every file is the median has no keys, so the whole map is named.
 		const slowest = (named.length ? named : entries).slice().sort((a, b) => b.ms - a.ms).slice(0, SLOWEST_NAMED);
 		const names = slowest.map((e) => `${e.key} (${e.ms / 1000} s)`).join(', ');
-		process.stderr.write(`ci-size: predicted ${ms / 1000} s is over ${MAX_RUNNERS} runners at ${RUNNER_SECONDS} s; slowest: ${names}\n`);
+		process.stderr.write(`ci-size: predicted ${ms / 1000} s is over ${most} runners at ${RUNNER_SECONDS} s; slowest: ${names}\n`);
 	}
-	const unit = clamp(Math.ceil(ms / (RUNNER_SECONDS * 1000)), MAX_RUNNERS);
+	const unit = clamp(Math.ceil(ms / (RUNNER_SECONDS * 1000)), most);
 	const check = clamp(Math.ceil(changed / CHANGED_PER_SLICE), MAX_CHECK_SLICES);
 	const mutation = clamp(Math.ceil(flips / FLIPS_PER_SLICE), MAX_MUTATION_SLICES);
 	const lines = [

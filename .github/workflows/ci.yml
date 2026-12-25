@@ -36,9 +36,14 @@ jobs:
       matrix: ${{ fromJSON(needs.lanes.outputs.unit) }}
       fail-fast: false
     # H1: a matrix or lanes value reaches a run line only through these, and each run checks it as an integer first.
+    # #219: the map lanes sized the run by (found or not, its commit, its run id), so every runner packs by that one map;
+    # each run checks these against their own shapes first.
     env:
       SHARD: ${{ matrix.shard }}
       UNIT_N: ${{ needs.lanes.outputs.unit_n }}
+      MAP_FOUND: ${{ needs.lanes.outputs.map_found }}
+      MAP_SHA: ${{ needs.lanes.outputs.map_sha }}
+      MAP_RUN_ID: ${{ needs.lanes.outputs.run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,6 +87,23 @@ jobs:
           S="$RUNNER_TEMP/base/scripts/spawn-check.mjs"; [ -f "$S" ] || { echo "the base has no spawn-check.mjs: this PR's copy runs"; S=scripts/spawn-check.mjs; }
           node "$S" .
 
+      # #219 (v2.5.2): a push to main packs its map slices by the map lanes sized the run by, loaded by that run's id, so
+      # the slices finish together. Gated in the run on MAP_FOUND, so the step's if stays the plain non-PR one. No map
+      # found, and the slices run by name as before.
+      - name: The sizing map for the packing
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          [[ "$MAP_FOUND" =~ ^(true|false)$ ]] || { echo "map_found is not true or false" >&2; exit 1; }
+          [[ "$MAP_SHA" =~ ^([0-9a-f]{40})?$ ]] || { echo "map_sha is not a commit sha" >&2; exit 1; }
+          [[ "$MAP_RUN_ID" =~ ^[0-9]*$ ]] || { echo "run_id is not a number" >&2; exit 1; }
+          if [ "$MAP_FOUND" != "true" ]; then echo "lanes found no sizing map: the map slices run by name"; exit 0; fi
+          [ -n "$MAP_SHA" ] && [ -n "$MAP_RUN_ID" ] || { echo "map_found is true with no map sha or run id" >&2; exit 1; }
+          node scripts/ci-map-resolve.mjs --run-id "$MAP_RUN_ID" --repo "$REPO"
+
       # EVT-0421: give PR runners a local main ref at GITHUB_SHA (matching main pushes) while staying detached.
       - name: PR main ref parity
         if: github.event_name == 'pull_request'
@@ -96,12 +118,16 @@ jobs:
           git branch -f main "$GITHUB_SHA"
 
       # Push to main: this runner's slice of every test, through the guarded runner, recording its part of the coverage map.
-      # The map-merge job joins the parts into the whole map.
+      # The map-merge job joins the parts into the whole map. #219: with a sizing map the slices pack by it (--plan), and a
+      # map that did not load stops the run (exit 2) rather than leave this slice unpacked beside packed ones.
       - name: Every test, with the coverage map
         if: github.event_name != 'pull_request'
         run: |
           [[ "$SHARD" =~ ^[0-9]+$ && "$UNIT_N" =~ ^[0-9]+$ ]] || { echo "the shard values are not integers" >&2; exit 1; }
-          node scripts/test-run.mjs --map --slice "$SHARD/$UNIT_N" --shards 4
+          [[ "$MAP_FOUND" =~ ^(true|false)$ ]] || { echo "map_found is not true or false" >&2; exit 1; }
+          [[ "$MAP_SHA" =~ ^([0-9a-f]{40})?$ ]] || { echo "map_sha is not a commit sha" >&2; exit 1; }
+          plan=(); if [ "$MAP_FOUND" = "true" ]; then plan=(--plan "$MAP_SHA"); fi
+          node scripts/test-run.mjs --map --slice "$SHARD/$UNIT_N" --shards 4 "${plan[@]}"
 
       - name: Keep the coverage map part
         if: github.event_name != 'pull_request'
@@ -159,14 +185,32 @@ jobs:
           H="$RUNNER_TEMP/base/user/kit-tools/hold-check.mjs"; [ -f "$H" ] || { echo "the base has no hold-check.mjs: this run's copy runs"; H=user/kit-tools/hold-check.mjs; }
           node "$H" .
 
+      # #219 (v2.5.2): a full PR run packs by the very map lanes sized it by, loaded by that run's id (the base commit's
+      # map or an ancestor's), never by a lookup of its own that could find another map or none on this runner alone.
+      - name: The sizing map for the packing, a full PR run
+        if: github.event_name == 'pull_request' && steps.scope.outputs.scope != 'changed'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          [[ "$MAP_FOUND" =~ ^(true|false)$ ]] || { echo "map_found is not true or false" >&2; exit 1; }
+          [[ "$MAP_SHA" =~ ^([0-9a-f]{40})?$ ]] || { echo "map_sha is not a commit sha" >&2; exit 1; }
+          [[ "$MAP_RUN_ID" =~ ^[0-9]*$ ]] || { echo "run_id is not a number" >&2; exit 1; }
+          if [ "$MAP_FOUND" != "true" ]; then echo "lanes found no sizing map: the slices run by name"; exit 0; fi
+          [ -n "$MAP_SHA" ] && [ -n "$MAP_RUN_ID" ] || { echo "map_found is true with no map sha or run id" >&2; exit 1; }
+          M="$RUNNER_TEMP/base/scripts/ci-map-resolve.mjs"; [ -f "$M" ] || { echo "the base has no ci-map-resolve.mjs: this PR's copy runs"; M=scripts/ci-map-resolve.mjs; }
+          node "$M" --run-id "$MAP_RUN_ID" --repo "$REPO"
+
       - name: Every test
         if: github.event_name == 'pull_request' && steps.scope.outputs.scope != 'changed'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           [[ "$SHARD" =~ ^[0-9]+$ && "$UNIT_N" =~ ^[0-9]+$ ]] || { echo "the shard values are not integers" >&2; exit 1; }
-          # M11: the slices pack by the base map's times only when the map was loaded; --plan without it exits 2.
-          plan=(); if [ -f tests/.map.json ]; then plan=(--plan "$BASE_SHA"); fi
+          [[ "$MAP_FOUND" =~ ^(true|false)$ ]] || { echo "map_found is not true or false" >&2; exit 1; }
+          [[ "$MAP_SHA" =~ ^([0-9a-f]{40})?$ ]] || { echo "map_sha is not a commit sha" >&2; exit 1; }
+          # M11 + #219: the slices pack by the sizing map's times when lanes found one; a map that did not load stops the
+          # run (--plan exits 2), so no slice runs unpacked beside packed ones.
+          plan=(); if [ "$MAP_FOUND" = "true" ]; then plan=(--plan "$MAP_SHA"); fi
           node scripts/test-run.mjs --shards 4 --slice "$SHARD/$UNIT_N" "${plan[@]}"
 
       # The security set runs on every PR whatever the change reaches (E32 rule 4: security tests never move for speed).
@@ -178,7 +222,10 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           [[ "$SHARD" =~ ^[0-9]+$ && "$UNIT_N" =~ ^[0-9]+$ ]] || { echo "the shard values are not integers" >&2; exit 1; }
-          plan=(); if [ -f tests/.map.json ]; then plan=(--plan "$BASE_SHA"); fi
+          [[ "$MAP_FOUND" =~ ^(true|false)$ ]] || { echo "map_found is not true or false" >&2; exit 1; }
+          [[ "$MAP_SHA" =~ ^([0-9a-f]{40})?$ ]] || { echo "map_sha is not a commit sha" >&2; exit 1; }
+          # #219: the changed run selects by the exact base map, so it packs only when that is the map lanes sized by.
+          plan=(); if [ "$MAP_FOUND" = "true" ] && [ "$MAP_SHA" = "$BASE_SHA" ]; then plan=(--plan "$MAP_SHA"); fi
           node scripts/test-run.mjs --changed --shards 4 --slice "$SHARD/$UNIT_N" "${plan[@]}" --always tests/guards-hold.test.mjs --always tests/guards-outside.test.mjs --always tests/owner-proof.test.mjs --always tests/task-gate.test.mjs --always tests/guard-dispatch.test.mjs --always tests/guard-prompts.test.mjs
 
   # T15 Part A: each test the PR adds or changes, held to the bar for a new test. Strict since K24 (the owner,
@@ -390,12 +437,19 @@ jobs:
   # What only the owner's machine shows: drive paths, Git for Windows' sh running the git hooks, junctions; and the
   # guards' own proofs, since the guards guard a Windows machine. The suite runs over 4 runners packed with --plan when
   # the base coverage map is present; the test check's Windows part and the guard proofs run once, on part 0.
+  # #219 (v2.5.2): it needs lanes for the map lanes sized the run by, so its parts pack by the same map as the Linux ones.
   windows-tests:
+    needs: [lanes]
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
       contents: read
       actions: read
+    # H1: the lanes values reach a run line only through these, and each run checks them against their own shapes first.
+    env:
+      MAP_FOUND: ${{ needs.lanes.outputs.map_found }}
+      MAP_SHA: ${{ needs.lanes.outputs.map_sha }}
+      MAP_RUN_ID: ${{ needs.lanes.outputs.run_id }}
     strategy:
       fail-fast: false
       matrix:
@@ -462,16 +516,22 @@ jobs:
           G="$RUNNER_TEMP/base"; [ -f "$G/scripts/test-check.mjs" ] || { echo "the base has no scripts/test-check.mjs: this PR's copy runs"; G=.; }
           node "$G/scripts/test-check.mjs" "$BASE_SHA" --strict --windows --budget 120 "${record[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # #219 (v2.5.2): the Windows parts run every Windows test, so they pack by the map lanes sized the run by, loaded
+      # by that run's id (the base commit's map or an ancestor's), not by a lookup of their own.
       - name: Load the coverage map for the base commit
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          [[ "$MAP_FOUND" =~ ^(true|false)$ ]] || { echo "map_found is not true or false" >&2; exit 1; }
+          [[ "$MAP_SHA" =~ ^([0-9a-f]{40})?$ ]] || { echo "map_sha is not a commit sha" >&2; exit 1; }
+          [[ "$MAP_RUN_ID" =~ ^[0-9]*$ ]] || { echo "run_id is not a number" >&2; exit 1; }
+          if [ "$MAP_FOUND" != "true" ]; then echo "lanes found no sizing map: the Windows parts run by name"; exit 0; fi
+          [ -n "$MAP_SHA" ] && [ -n "$MAP_RUN_ID" ] || { echo "map_found is true with no map sha or run id" >&2; exit 1; }
           M="$RUNNER_TEMP/base/scripts/ci-map-resolve.mjs"; [ -f "$M" ] || { echo "the base has no ci-map-resolve.mjs: this PR's copy runs"; M=scripts/ci-map-resolve.mjs; }
-          node "$M" --base "$BASE_SHA" --mode selection --repo "$REPO"
+          node "$M" --run-id "$MAP_RUN_ID" --repo "$REPO"
 
       # The 30 s per-test cap is a report on every lane (K401), so Windows needs no cap of its own.
       - name: Windows tests
@@ -482,11 +542,13 @@ jobs:
           # cannot leave tests unrun.
           PART: ${{ strategy.job-index }}
           PARTS: ${{ strategy.job-total }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           # EVT-0368 M3: main records each test file's time on Windows, what a duration-balanced split reads.
           KIT_TIMES_OUT: ${{ github.event_name != 'pull_request' && 'win-times.json' || '' }}
         run: |
-          plan=(); if [ "${{ github.event_name }}" = "pull_request" ] && [ -f tests/.map.json ]; then plan=(--plan "$BASE_SHA"); fi
+          [[ "$MAP_FOUND" =~ ^(true|false)$ ]] || { echo "map_found is not true or false" >&2; exit 1; }
+          [[ "$MAP_SHA" =~ ^([0-9a-f]{40})?$ ]] || { echo "map_sha is not a commit sha" >&2; exit 1; }
+          # #219: a PR's parts pack by the sizing map when lanes found one; a map that did not load stops the run (exit 2).
+          plan=(); if [ "${{ github.event_name }}" = "pull_request" ] && [ "$MAP_FOUND" = "true" ]; then plan=(--plan "$MAP_SHA"); fi
           node scripts/test-run.mjs --shards 2 --slice "$PART/$PARTS" "${plan[@]}"
 
       - name: Keep the Windows test times
@@ -526,6 +588,10 @@ jobs:
       check: ${{ steps.size.outputs.check }}
       check_n: ${{ steps.size.outputs.check_n }}
       mutation: ${{ steps.size.outputs.mutation }}
+      # #219 (v2.5.2): the map the sizing read, handed on so every unit and Windows runner packs by that same map.
+      map_found: ${{ steps.map.outputs.map_found }}
+      run_id: ${{ steps.map.outputs.run_id }}
+      map_sha: ${{ steps.map.outputs.map_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -554,6 +620,7 @@ jobs:
           echo "${lane:-install=true}" >> "$GITHUB_OUTPUT"
 
       - name: Coverage map for the sizing
+        id: map
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -564,9 +631,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/base"
           git archive "$BASE_SHA" scripts 2>/dev/null | tar -x -C "$RUNNER_TEMP/base" || true
           M="$RUNNER_TEMP/base/scripts/ci-map-resolve.mjs"; [ -f "$M" ] || { echo "the base has no ci-map-resolve.mjs: this PR's copy runs"; M=scripts/ci-map-resolve.mjs; }
-          node "$M" --base "$BASE_SHA" --mode sizing --repo "$REPO"
+          node "$M" --base "$BASE_SHA" --mode sizing --repo "$REPO" --github-output "$GITHUB_OUTPUT"
 
-      # Runner and slice counts from the map's measured time (scripts/ci-size.mjs, base copy). Cold/404 defaults to MAX_RUNNERS=6 (24 shards).
+      # Runner and slice counts from the map's measured time (scripts/ci-size.mjs, base copy). Cold/404 defaults to MAX_RUNNERS=10 (40 shards).
       - name: Size the jobs
         id: size
         shell: bash
@@ -576,7 +643,7 @@ jobs:
           GIT_NO_REPLACE_OBJECTS: '1'
         run: |
           OUT="$RUNNER_TEMP/size.txt"
-          fixed() { printf '%s\n' 'unit={"shard":[0,1,2,3,4,5]}' 'check={"slice":[0,1,2,3]}' 'mutation={"slice":[1]}' > "$OUT"; }
+          fixed() { printf '%s\n' 'unit={"shard":[0,1,2,3,4,5,6,7,8,9]}' 'check={"slice":[0,1,2,3]}' 'mutation={"slice":[1]}' > "$OUT"; }
           if [ -f tests/.map.json ]; then
             S="$RUNNER_TEMP/size-base"; mkdir -p "$S/scripts"
             git archive "$BASE_SHA" scripts project/.claude user/kit-hooks user/kit-tools 2> /dev/null | tar -x -C "$S" || true
@@ -592,7 +659,7 @@ jobs:
           unit="$(sed -n 's/^unit=//p' "$OUT")"
           check="$(sed -n 's/^check=//p' "$OUT")"
           mutation="$(sed -n 's/^mutation=//p' "$OUT")"
-          # Each output is {"shard":[0,...]} or {"slice":[0,...]}, with 1 to 6 entries; anything else stops the run here.
+          # Each output is {"shard":[0,...]} with 1 to 10 entries or {"slice":[0,...]} with 1 to 6; anything else stops the run here.
           unit_re='^\{"shard":\[0(,[0-9]+)*\]\}$'
           check_re='^\{"slice":\[0(,[0-9]+)*\]\}$'
           mutation_re='^\{"slice":\[[0-9]+(,[0-9]+)*\]\}$'
@@ -602,9 +669,9 @@ jobs:
           printf '%s' "$check" | jq -e '.slice == [range(0; .slice | length)]' > /dev/null || { echo "the check runner list is not 0 to n-1" >&2; exit 1; }
           unit_n="$(printf '%s' "$unit" | jq '.shard | length')"
           check_n="$(printf '%s' "$check" | jq '.slice | length')"
-          for n in "$unit_n" "$check_n"; do
-            [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le 6 ] || { echo "a plan of $n runners is not 1 to 6" >&2; exit 1; }
-          done
+          # #219 (v2.5.2): ten unit runners (40 shards); the test-check slices keep their cap of six.
+          [[ "$unit_n" =~ ^[0-9]+$ ]] && [ "$unit_n" -ge 1 ] && [ "$unit_n" -le 10 ] || { echo "a plan of $unit_n unit runners is not 1 to 10" >&2; exit 1; }
+          [[ "$check_n" =~ ^[0-9]+$ ]] && [ "$check_n" -ge 1 ] && [ "$check_n" -le 6 ] || { echo "a plan of $check_n check runners is not 1 to 6" >&2; exit 1; }
           { echo "unit=$unit"; echo "unit_n=$unit_n"; echo "check=$check"; echo "check_n=$check_n"; echo "mutation=$mutation"; } >> "$GITHUB_OUTPUT"
 
   # T15 D1 and D2: install, upgrade and the guards, on both systems the kit runs on.
@@ -1012,6 +1079,13 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: O="$RUNNER_TEMP/base/scripts/order-lint.mjs"; [ -f "$O" ] || O=scripts/order-lint.mjs; node "$O" --root .
+
+      # #221-P6 (v2.5.2): helpers copied inside one code layer, a report only (exit 0, a warning); no step reads its
+      # outcome, and the cleanup waits for its own owner-locked build.
+      - name: Slop audit
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: S="$RUNNER_TEMP/base/scripts/slop-audit.mjs"; [ -f "$S" ] || S=scripts/slop-audit.mjs; node "$S" --root .
 
       # E-3: the PR's own copies run here, after every step that judges by the base's copy (and after the lint), since
       # they run the PR's code, which could swap the unpacked copy or the tools. A leak or a weakened check is held by
