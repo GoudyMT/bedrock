@@ -1038,11 +1038,122 @@ test('merge gate: autofix on a green head is not held by a state file that names
 	pushes(s);
 });
 // why: guards rule:standing-grants
+test('merge gate: autofix holds while a CI run on the head is still running', () => {
+	const s = armedFix();
+	for (const status of ['in_progress', 'queued', 'waiting', 'pending', undefined]) {
+		s.state.ci.runs = [{ id: 101, status: 'completed', conclusion: 'success' }, { id: 102, status, conclusion: null }];
+		assert.equal(heldFor(s, /CI still running on PR head/).pushed, false);
+	}
+});
+// why: guards rule:standing-grants
+test('merge gate: autofix holds when the head has no CI runs yet', () => {
+	const s = armedFix();
+	s.state.ci.runs = [];
+	assert.equal(heldFor(s, NOT_VERIFIED).pushed, false);
+});
+// why: guards rule:standing-grants
+test('merge gate: autofix holds when the run list is cut short of its total', () => {
+	const s = armedFix();
+	s.state.ci.total = 150;
+	assert.equal(heldFor(s, NOT_VERIFIED).pushed, false);
+});
+// why: guards rule:standing-grants
+test('merge gate: autofix holds when the run total is not a whole number or the list is missing', () => {
+	const s = armedFix();
+	const done = [{ id: 101, status: 'completed', conclusion: 'success' }];
+	for (const total of ['1', null, 1.5]) {
+		s.state.ci.runsRes = { status: 0, stdout: JSON.stringify({ total_count: total, workflow_runs: done }), stderr: '' };
+		assert.equal(heldFor(s, NOT_VERIFIED).pushed, false);
+	}
+	s.state.ci.runsRes = { status: 0, stdout: JSON.stringify({ total_count: 1 }), stderr: '' };
+	assert.equal(heldFor(s, NOT_VERIFIED).pushed, false);
+});
+// why: guards rule:standing-grants
+test('merge gate: autofix holds when gh fails or answers partial JSON for the runs', () => {
+	const s = armedFix();
+	s.state.ci.runsRes = { status: 1, stdout: '', stderr: 'HTTP 502' };
+	assert.equal(heldFor(s, NOT_VERIFIED).pushed, false);
+	s.state.ci.runsRes = { status: 0, stdout: '{"total_count":1,"workflow_ru', stderr: '' };
+	assert.equal(heldFor(s, NOT_VERIFIED).pushed, false);
+	s.state.ci.runsRes = { status: 124, stdout: '', stderr: 'timed out' };
+	assert.equal(heldFor(s, NOT_VERIFIED).pushed, false);
+});
+// why: guards rule:standing-grants
+test('merge gate: autofix holds while any job of a finished run is not finished', () => {
+	const s = armedFix();
+	for (const status of ['in_progress', 'queued', 'waiting', undefined]) {
+		s.state.ci.jobs = { 101: [{ id: 1, status: 'completed', conclusion: 'success' }, { id: 2, status, conclusion: null }] };
+		assert.equal(heldFor(s, /unfinished jobs/).pushed, false);
+	}
+});
+// why: guards rule:standing-grants
+test('merge gate: autofix holds when a run lists its jobs cut short, or none', () => {
+	const s = armedFix();
+	s.state.ci.jobsTotal = 130;
+	assert.equal(heldFor(s, /unreadable or truncated/).pushed, false);
+	s.state.ci.jobsTotal = undefined;
+	s.state.ci.jobs = { 101: [] };
+	assert.equal(heldFor(s, /unreadable or truncated/).pushed, false);
+});
+// why: guards rule:standing-grants
+test('merge gate: autofix holds when the jobs of a run cannot be read', () => {
+	const s = armedFix();
+	s.state.ci.jobsRes = { status: 1, stdout: '', stderr: 'HTTP 404' };
+	assert.equal(heldFor(s, /unreadable or truncated/).pushed, false);
+	s.state.ci.jobsRes = { status: 0, stdout: '{"total_count":1,"jobs":[{"id"', stderr: '' };
+	assert.equal(heldFor(s, /unreadable or truncated/).pushed, false);
+});
+// why: guards rule:standing-grants
+test('merge gate: autofix on a red head holds for the settled state, whatever the red is called', () => {
+	for (const conclusion of ['failure', 'timed_out', 'action_required', 'startup_failure', 'stale']) {
+		const s = armedFix();
+		s.state.ci.runs = [{ id: 101, status: 'completed', conclusion: 'success' }, { id: 102, status: 'completed', conclusion }];
+		assert.equal(heldFor(s, RED_NEEDS_SETTLE).pushed, false);
+	}
+});
+// why: guards rule:standing-grants
 test('merge gate: autofix on a red head pushes once ci-wait has settled that very head', () => {
 	const s = armedFix();
 	s.state.ci.runs = [{ id: 101, status: 'completed', conclusion: 'failure' }];
 	stateFile(s, { sha: s.state.pr.headRefOid, settled: true, failed: [] });
 	pushes(s);
+});
+// why: guards rule:standing-grants
+test('merge gate: autofix on a red head is not cleared by a settled state for another commit', () => {
+	const s = armedFix();
+	s.state.ci.runs = [{ id: 101, status: 'completed', conclusion: 'failure' }];
+	stateFile(s, { sha: 'b'.repeat(40), settled: true, failed: [] });
+	assert.equal(heldFor(s, RED_NEEDS_SETTLE).pushed, false);
+});
+// why: guards rule:standing-grants
+test('merge gate: autofix reads all-cancelled runs as red, and one cancelled run beside a pass as not red', () => {
+	const s = armedFix();
+	s.state.ci.runs = [{ id: 101, status: 'completed', conclusion: 'cancelled' }, { id: 102, status: 'completed', conclusion: 'cancelled' }];
+	assert.equal(heldFor(s, RED_NEEDS_SETTLE).pushed, false);
+	s.state.ci.runs = [{ id: 101, status: 'completed', conclusion: 'cancelled' }, { id: 102, status: 'completed', conclusion: 'success' }];
+	pushes(s);
+});
+// why: guards rule:standing-grants
+test('merge gate: autofix holds on an unsettled state for the head, even on a green head', () => {
+	const s = armedFix();
+	stateFile(s, { sha: s.state.pr.headRefOid, settled: false, failed: [] });
+	assert.equal(heldFor(s, /unsettled/).pushed, false);
+	stateFile(s, { sha: s.state.pr.headRefOid, failed: [] });
+	assert.equal(heldFor(s, /unsettled/).pushed, false);
+	stateFile(s, { sha: s.state.pr.headRefOid, settled: 'true', failed: [] });
+	assert.equal(heldFor(s, /unsettled/).pushed, false);
+});
+// why: guards rule:standing-grants
+test('merge gate: autofix holds on a state file that is corrupt or has no commit', () => {
+	const s = armedFix();
+	stateFile(s, '{"sha": "abc", "sett');
+	assert.equal(heldFor(s, /unreadable JSON/).pushed, false);
+	stateFile(s, '[]');
+	assert.equal(heldFor(s, /malformed/).pushed, false);
+	stateFile(s, { settled: true });
+	assert.equal(heldFor(s, /malformed/).pushed, false);
+	stateFile(s, 'null');
+	assert.equal(heldFor(s, /malformed/).pushed, false);
 });
 // why: guards rule:standing-grants
 test('merge gate: a disarm reads back rather than trusting gh, on a PR with nothing to turn off', () => {
