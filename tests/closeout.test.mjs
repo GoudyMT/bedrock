@@ -2429,3 +2429,74 @@ test('closeout liveProof falls through to kit-grants when brain transcript has n
 	assert.equal(ftNo.status, 1, 'explicit brain No must still fail closed even when kit-grants is valid');
 	assert.match(ftNo.stderr, /no owner-yes record/);
 });
+
+// why: guards rule:ci-gate - R3 gateDryRun exports gateProblems/gateDryRun, detects loosened gates with 0 grant/TTL reads, and stays silent on import
+test('R3 closeout.mjs exports gateProblems and gateDryRun with zero grant or TTL reads and no CLI side effect on import', () => {
+	assert.equal(typeof closeoutMod.gateProblems, 'function', 'closeout.mjs must export gateProblems');
+	assert.equal(typeof closeoutMod.gateDryRun, 'function', 'closeout.mjs must export gateDryRun');
+
+	const dir = kitTemp.makeTemp('co-r3-dryrun-');
+	git(dir, 'init', '-q', '-b', 'main');
+	write(dir, 'VERSION', `${VERSION}\n`);
+	write(dir, 'tests/sample.test.mjs', [
+		"import { test } from './harness.mjs';",
+		'// why: catches sample timeout regression in fixture repo',
+		"test('sample', { timeout: 5000 }, () => {});",
+		'',
+	].join('\n'));
+	commit(dir, 'base');
+	const baseSha = git(dir, 'rev-parse', 'HEAD');
+
+	// Clean diff: no gate loosening -> ok: true, problems: [].
+	const clean = closeoutMod.gateDryRun({ root: dir, base: baseSha });
+	assert.equal(clean.ok, true, `clean dry-run should be ok: ${JSON.stringify(clean)}`);
+	assert.deepEqual(clean.problems, []);
+
+	// Loosen timeout cap AND plant a cifix grant + unreadable/bogus CLAUDE_CONFIG_DIR: gateDryRun uses lines=[] (0 grant/TTL reads).
+	write(dir, 'tests/sample.test.mjs', [
+		"import { test } from './harness.mjs';",
+		'// why: catches sample timeout regression in fixture repo',
+		"test('sample', { timeout: 9000 }, () => {});",
+		'',
+	].join('\n'));
+	const gateText = "test('sample', { timeout: 9000 }, () => {});";
+	write(dir, `docs/builds/${VERSION}.cifix.jsonl`, `${JSON.stringify({
+		run: 1,
+		key: `gate:tests/sample.test.mjs:${gateText}`,
+		cause: 'env',
+		fix: 'the owner accepted raising this timeout cap',
+		files: ['tests/sample.test.mjs'],
+		attempt: 1,
+		grant: 'grant-r3-ignored',
+		proof: { session: 'a392892c-b31b-41c9-8ec2-061ca46c3e66', id: 'grant-r3-ignored', act: `ci-fix gate-yes tests/sample.test.mjs:${gateText}`, at: Date.now() },
+	})}\n`);
+	commit(dir, 'raise timeout cap');
+
+	const savedClaude = process.env.CLAUDE_CONFIG_DIR;
+	const savedGh = process.env.GITHUB_ACTIONS;
+	process.env.CLAUDE_CONFIG_DIR = path.join(dir, 'nonexistent-claude-home');
+	process.env.GITHUB_ACTIONS = 'true';
+	let res;
+	try {
+		res = closeoutMod.gateDryRun({ root: dir, base: baseSha });
+	} finally {
+		if (savedClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+		else process.env.CLAUDE_CONFIG_DIR = savedClaude;
+		if (savedGh === undefined) delete process.env.GITHUB_ACTIONS;
+		else process.env.GITHUB_ACTIONS = savedGh;
+	}
+	assert.equal(res.ok, false, 'gateDryRun must flag loosened gate even when cifix grant and GITHUB_ACTIONS=true exist');
+	assert.ok(Array.isArray(res.problems) && res.problems.length === 1, `expected 1 problem, got: ${JSON.stringify(res)}`);
+	assert.match(res.problems[0], /tests\/sample\.test\.mjs.*raises a cap from 5000 to 9000/);
+
+	// Importing closeout.mjs in a fresh node -e process must not execute CLI main().
+	const imp = spawnSync(process.execPath, [
+		'-e',
+		"import(process.argv[2]).then((m) => console.log(JSON.stringify({ gp: typeof m.gateProblems, gdr: typeof m.gateDryRun })));",
+		'import-check',
+		pathToFileURL(CLOSEOUT).href,
+	], { cwd: dir, encoding: 'utf8' });
+	assert.equal(imp.status, 0, `importing closeout.mjs must not invoke CLI: ${imp.stdout}${imp.stderr}`);
+	assert.equal(imp.stderr.trim(), '', `importing closeout.mjs must not write usage to stderr: ${imp.stderr}`);
+	assert.deepEqual(JSON.parse(imp.stdout.trim()), { gp: 'function', gdr: 'function' });
+});
