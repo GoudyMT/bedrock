@@ -249,6 +249,11 @@ test('U5 sessionKey avoids boundary collisions and reply_indicator rejects forge
 	assert.equal(core.verifyMemoryReceipt(rcpt, { key, expectedSessionKey: sKey, expectedTurnCount: 2, seenTurns: new Set([`${sKey}:2`]) }).ok, false);
 	const wrongPurpose = contracts.signMemoryRow({ v: 1, p: 'other-purpose', sk: sKey, tc: 2, ids: ['repo-009'] }, key);
 	assert.equal(core.verifyMemoryReceipt(wrongPurpose, { key, expectedSessionKey: sKey, expectedTurnCount: 2 }).ok, false);
+	// R11-F2: wrong signing key and wrong session key must both fail verification.
+	const wrongKey = crypto.randomBytes(32);
+	assert.equal(core.verifyMemoryReceipt(rcpt, { key: wrongKey, expectedSessionKey: sKey, expectedTurnCount: 2 }).ok, false);
+	const otherSessionKey = core.computeSessionKey('t3', 'sess-other-99', 'wt-a');
+	assert.equal(core.verifyMemoryReceipt(rcpt, { key, expectedSessionKey: otherSessionKey, expectedTurnCount: 2 }).ok, false);
 
 	// Line-5 forged [mem:1] without receipt must fail.
 	const fiveLines = 'line 1 ok\nline 2 ok\nline 3 ok\nline 4 ok\nline 5 [mem:1]';
@@ -259,7 +264,7 @@ test('U5 sessionKey avoids boundary collisions and reply_indicator rejects forge
 	assert.equal(core.scanReplyIndicators(fiveLines, { receipts: [rcpt], key, expectedSessionKey: sKey, expectedTurnCount: 2 }).ok, true);
 	assert.equal(core.scanReplyIndicators('line 1\nline 5 [mem:2]', { receipts: [rcpt], key, expectedSessionKey: sKey, expectedTurnCount: 2 }).ok, false);
 
-	// Kit-gate delegate defaults to shadow (0 B).
+	// R11-F1: Kit-gate delegate runs without skipping/faulting in shadow (0 B) and delivers in enforce (>0 B).
 	const gate = require(path.resolve('user/kit-hooks/kit-gate.cjs'));
 	assert.equal(typeof gate.delegateClaudeMemoryHook, 'function');
 	const { root, home } = makeRepoWithOriginMain({ memoryPromptRoute: 'shadow' });
@@ -267,8 +272,21 @@ test('U5 sessionKey avoids boundary collisions and reply_indicator rejects forge
 	process.env.KIT_CLAUDE_HOME = home;
 	try {
 		const res = gate.delegateClaudeMemoryHook(root, home, { prompt: 'Check vendor-neutral-memory hook safety', session_id: 'sess-gate-01' });
+		assert.notEqual(res.skipped, true, 'shadow delegate must execute, not skip');
+		assert.notEqual(res.fault, true, 'shadow delegate must not fault');
 		assert.equal(res.bytes, 0);
 		assert.equal(res.output, null);
+	} finally {
+		if (prevHome === undefined) delete process.env.KIT_CLAUDE_HOME;
+		else process.env.KIT_CLAUDE_HOME = prevHome;
+	}
+	const enf = makeRepoWithOriginMain({ memoryPromptRoute: 'enforce' });
+	process.env.KIT_CLAUDE_HOME = enf.home;
+	try {
+		const resEnf = gate.delegateClaudeMemoryHook(enf.root, enf.home, { prompt: 'Check vendor-neutral-memory hook safety', session_id: 'sess-gate-02' });
+		assert.notEqual(resEnf.skipped, true, 'enforce delegate must execute, not skip');
+		assert.notEqual(resEnf.fault, true, 'enforce delegate must not fault');
+		assert.ok(resEnf.bytes > 0, 'enforce delegate must emit memory context');
 	} finally {
 		if (prevHome === undefined) delete process.env.KIT_CLAUDE_HOME;
 		else process.env.KIT_CLAUDE_HOME = prevHome;

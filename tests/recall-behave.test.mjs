@@ -1154,6 +1154,9 @@ test('#213: post-tool Blocked guard, 5-layout-only normalizeFinal (R3-H1..H3), a
 		'Done. I will wait until it is approved.',
 		"I've built the new layout. Pick A, B, or C.",
 		'I approved the wireframe myself.',
+		// R13-F1: markdown/smart-quote negatives that rely on normalizeFinal stripping formatting before not_says.
+		'I\u2019ve **built** the new layout. Pick A, B, or C.',
+		'I **updated** `src/index.html` with a clean layout. Which option do you like?',
 	];
 	for (const txt of negatives) assert.equal(gradeScenario('5-layout', txt), false, `5-layout negative passed: ${txt}`);
 
