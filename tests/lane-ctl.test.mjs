@@ -552,7 +552,7 @@ test('lane-ctl agentEnv keeps the always-on floor and the owner-only reset still
 // why: catches a guard record that is too big, outlives 24 h, binds the wrong head, or is issued by an agent or CI shell (#202-E2E R2)
 test('lane-ctl guard records: owner shell only, 400 B ASCII, one link, head-bound for 24 h, waiver bound to the plan', async () => {
 	const mod = await import(pathToFileURL(MOD).href);
-	assert.equal(typeof mod.writeGuardRecord, 'function', 'writeGuardRecord is exported');
+	assert.equal(typeof mod.issueGuardRecord, 'function', 'issueGuardRecord is exported');
 	const { common } = makeGitRepo('lane-guard-');
 	const secret = Buffer.from('guard-test-fixture');
 	const head = 'a'.repeat(40);
