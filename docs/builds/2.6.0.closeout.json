@@ -1,0 +1,88 @@
+{
+  "version": "2.6.0",
+  "head": "8529893bbb4a26876d0c95149bb880ac3baf539d",
+  "findings": [
+    {
+      "id": "F1",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Match AGY kit hook commands exactly and require globalShaOk && kitOk in user/kit-tools/agy-adapter.cjs"
+    },
+    {
+      "id": "F2",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Verify tombstone chain prev/ep, epoch, commit-intent, and guard anchors in user/kit-tools/memory-core.mjs"
+    },
+    {
+      "id": "F3",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Inspect both kit-evt-0418-recall-rollback.json and legacy recall-licence latches in model hook checks"
+    },
+    {
+      "id": "F4",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Align preflight-only read-only parity across scripts/recall.mjs, recall-arms.mjs, and recall-behave.mjs"
+    },
+    {
+      "id": "F5",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Fix live-base rollbackPath, adopter gate-anchors fallback, banned recall model rejection, and semver boundary parsing"
+    },
+    {
+      "id": "F6",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Fix tier-budget ceiling comparison, BANNED_SEAT_RE regex, and task-eta lowMin floor"
+    },
+    {
+      "id": "F7",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Push refs/notes/kit-lane to remote after merge-gate autofix writes lane notes"
+    },
+    {
+      "id": "F8",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Verify owner-approved label actor in user/kit-tools/merge-gate.mjs and .github/workflows/ci.yml"
+    },
+    {
+      "id": "F9",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Add no-replace-objects on base kit.config.json reads, unconditional ciEnv check in closeLane, and cleanShas reset"
+    },
+    {
+      "id": "F10",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Add non-skip/enforce, wrong-key/session receipt, and markdown/smart-quote 5-layout test assertions"
+    }
+  ],
+  "tickets": [
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F7",
+    "F8",
+    "F9",
+    "F10"
+  ]
+}
