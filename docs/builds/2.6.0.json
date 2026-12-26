@@ -257,7 +257,7 @@
         "owner": false,
         "text": "Match AGY kit hook commands exactly and require globalShaOk && kitOk in user/kit-tools/agy-adapter.cjs",
         "commit": "4bface14",
-        "test": "tests/agy-adapter.test.mjs::win32 run_command is PowerShell and blocks a holds file write, and POSIX run_command is Bash (K284)"
+        "test": "tests/agy-adapter.test.mjs::agy-adapter R2-P1 rejects extra top-level keys, unknown events, nested entries, matcher-less PostToolUse, and hardlinks while allowing verified global fallback and allowlisted user entries"
       },
       {
         "id": "fix-F2",
@@ -267,7 +267,7 @@
         "owner": false,
         "text": "Verify tombstone chain prev/ep, epoch, commit-intent, and guard anchors in user/kit-tools/memory-core.mjs",
         "commit": "4bface14",
-        "test": "tests/memory-core.test.mjs::U1 memory-core.mjs exports pure-Node brain API and seed JSONL files meet ASCII/size contracts"
+        "test": "tests/lane-ctl.test.mjs::lane-ctl guard records: owner shell only, 400 B ASCII, one link, head-bound for 24 h, waiver bound to the plan"
       },
       {
         "id": "fix-F3",
@@ -277,7 +277,7 @@
         "owner": false,
         "text": "Inspect both kit-evt-0418-recall-rollback.json and legacy recall-licence latches in model hook checks",
         "commit": "4bface14",
-        "test": "tests/vendor-parity.test.mjs::agent-markers.json holds the three locked marker classes and nothing else (U7 schema split)"
+        "test": "tests/hold-modes.test.mjs::holds.json ships tier-ceiling and lead-search-budget at mode log, owned by agent-model.cjs"
       },
       {
         "id": "fix-F4",
@@ -287,7 +287,7 @@
         "owner": false,
         "text": "Align preflight-only read-only parity across scripts/recall.mjs, recall-arms.mjs, and recall-behave.mjs",
         "commit": "4bface14",
-        "test": "tests/recall-preflight.test.mjs::U10 #215 preflightOnly in a clone leaves the .git common folder byte for byte unchanged and writes no quota, cache or shadow file"
+        "test": "tests/recall-behave.test.mjs::U10 #215 behavePreflightOnly: exit 0 on an empty ledger, 1 over the head burn cap, and the common folder stays empty"
       },
       {
         "id": "fix-F5",
@@ -297,7 +297,7 @@
         "owner": false,
         "text": "Fix live-base rollbackPath, adopter gate-anchors fallback, banned recall model rejection, and semver boundary parsing",
         "commit": "4bface14",
-        "test": "tests/provider-socket.test.mjs::the socket table holds exactly the 5 vendors and each carries all 16 fields"
+        "test": "tests/plan-check.test.mjs::U2 #190 S2 plan-check --preflight gates live-base check on --check-live-base or Bedrock >= 2.5.1 only"
       },
       {
         "id": "fix-F6",
@@ -307,7 +307,7 @@
         "owner": false,
         "text": "Fix tier-budget ceiling comparison, BANNED_SEAT_RE regex, and task-eta lowMin floor",
         "commit": "4bface14",
-        "test": "tests/task-eta.test.mjs::U10 #193 amdahl and scaleToC: more slots are faster, c=1 is 1, and a c outside 1..16 throws"
+        "test": "tests/hold-modes.test.mjs::agent-model tier ceiling: the 4-tier catalog, the +1 fallback needs both flags, the banned line and unknown models are refused"
       },
       {
         "id": "fix-F7",
@@ -317,7 +317,7 @@
         "owner": false,
         "text": "Push refs/notes/kit-lane to remote after merge-gate autofix writes lane notes",
         "commit": "4bface14",
-        "test": "tests/merge-gate.test.mjs::merge gate: a PR that passes every check is armed, pinned to the checked head, read back and logged"
+        "test": "tests/merge-gate.test.mjs::merge gate: an autofix push writes its provenance as a git note first, with no commit trailer"
       },
       {
         "id": "fix-F8",
@@ -327,7 +327,7 @@
         "owner": false,
         "text": "Verify owner-approved label actor in user/kit-tools/merge-gate.mjs and .github/workflows/ci.yml",
         "commit": "4bface14",
-        "test": "tests/merge-gate.test.mjs::merge gate: a branch brought up to date with main after its sweep still arms, unless the merge edits something"
+        "test": "tests/merge-gate.test.mjs::releaseReceiptFaults asks a kit-source VERSION bump for the K198 receipt and a closeout record, and only the owner-approved label lifts it"
       },
       {
         "id": "fix-F9",
@@ -337,7 +337,7 @@
         "owner": false,
         "text": "Add no-replace-objects on base kit.config.json reads, unconditional ciEnv check in closeLane, and cleanShas reset",
         "commit": "4bface14",
-        "test": "tests/edit-fence.test.mjs::edit-fence enforce: the lead is refused a tracked file, and keeps its three plan files, scratch and auto-memory"
+        "test": "tests/lane-ctl.test.mjs::lane-ctl close stays inside the unit fence: out-of-fence, GRADED and CI closes are refused under enforce and reported under shadow"
       },
       {
         "id": "fix-F10",
@@ -347,7 +347,7 @@
         "owner": false,
         "text": "Add non-skip/enforce, wrong-key/session receipt, and markdown/smart-quote 5-layout test assertions",
         "commit": "b1276f19",
-        "test": "tests/memory-hook-core.test.mjs::U5 kill switch ignores caller killOpts, returns 0 B when killed, and exits 2 on tamper or delete"
+        "test": "tests/recall-behave.test.mjs::#213: post-tool Blocked guard, 5-layout-only normalizeFinal (R3-H1..H3), and 5-layout refusal-shape pins"
       }
     ]
   }
