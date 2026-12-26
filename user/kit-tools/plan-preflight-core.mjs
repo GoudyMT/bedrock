@@ -229,7 +229,13 @@ function stripCommentsAndFences(text) {
 			fence = null;
 		}
 	}
-	return kept.join('\n').replace(/<!--[\s\S]*?-->/g, '');
+	let out = kept.join('\n');
+	let prev;
+	do {
+		prev = out;
+		out = out.replace(/<!--[\s\S]*?-->/g, '');
+	} while (out !== prev);
+	return out;
 }
 
 /**
