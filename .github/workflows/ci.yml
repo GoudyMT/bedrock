@@ -339,6 +339,7 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         env:
+          GIT_NO_REPLACE_OBJECTS: '1'
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ github.token }}
@@ -1025,6 +1026,7 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         shell: bash
         env:
+          GIT_NO_REPLACE_OBJECTS: '1'
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           OWNER_APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'owner-approved') }}
@@ -1034,7 +1036,7 @@ jobs:
           U="$RUNNER_TEMP/base/user/kit-tools/unit-check.mjs"
           grep -qs -- 'ci-unit-check' "$U" || { echo "the base has no ci-unit-check mode in unit-check.mjs: this PR's copy runs"; U=user/kit-tools/unit-check.mjs; }
           rc=0
-          node "$U" "$BASE_SHA..$PR_HEAD" --repo . --mode ci-unit-check || rc=$?
+          node "$U" "$BASE_SHA..$PR_HEAD" --repo . --mode ci-unit-check || rc=$? # observe-only during shadow-evt-0401-warm-lane soak
           [ "$rc" -eq 0 ] && exit 0
           mode=shadow
           git show "$BASE_SHA:kit.config.json" 2> /dev/null | grep -Eq '"laneEnforcement"[[:space:]]*:[[:space:]]*"enforce"' && mode=enforce
