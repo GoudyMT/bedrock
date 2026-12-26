@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.6.0 - Open Rails (2026-12-25)
+
+Moves memory hooks, lanes, and marker guards onto vendor-neutral rails across five providers, trims the startup guide from 21,673 B to 19,952 B under the 20,000 B cap, and adds non-mutating recall preflight checks with bounded-slot ETA scaling.
+
+### Added
+- Adds a 16-field provider socket registry across five vendors, shared kill-switch-first memory hook core with five thin adapters, memory episodes and tombstones, signed 10-run shadow graduation, Q0 stickiness checks, and AGY parity.
+
+### Changed
+- Consolidates nine scattered marker lists into one additive-only 3-class registry, wires bounded pipeline lanes and a 3-ring lead read-only fence, wires PreToolUse Skill to skill-gate, fixes three Tier-0 bugs, and adds CI vendor parity.
+- Trims the startup guide from 21,673 B to 19,952 B under the 20,000 B cap, adds non-mutating recall preflight-only checks, ciTreeHash cache binding, bounded-slot ETA scaling, precompiled scrub(), and 180-day retention checks.
+
 ## 2.5.2 - Speed and Hygiene Patch (2026-12-25)
 
 Cuts local hook wait times by 96.8%, scales CI unit tests to 10 runners (40 shards), speeds up install and unit checks, holds autofix until CI jobs finish, and adds four read-only hygiene auditors.
