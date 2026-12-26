@@ -98,14 +98,24 @@
     ],
     "visuals": [
       {
-        "alt": "Chart: Bedrock v2.6.0 Open Rails overview showing 5 providers on 1 shared core, bounded 4-lane pipeline with 3-ring lead fence, 9 to 1 marker registry with 6 hard doors, and startup guide trimmed from 21,673 B to 19,952 B",
-        "src": "https://github.com/GoudyMT/bedrock/raw/8529893bbb4a26876d0c95149bb880ac3baf539d/docs/visuals/v2.6.0-open-rails-overview.svg",
-        "look": "Four connected pillars show how five providers share one core, how the 3-ring fence keeps the lead read-only, how 9 scattered marker lists merge into 1 registry feeding 6 hard doors, and how the startup guide drops from 21,673 B to 19,952 B under the 20,000 B cap alongside 17/17 recall and 4 to 8 slot ETA scaling."
+        "alt": "Chart: One Rulebook for Any AI Assistant showing five AI assistants (Claude, Google, OpenAI, xAI, and Ollama) plugging through one master off-switch into a single shared rulebook and memory system",
+        "src": "https://github.com/GoudyMT/bedrock/raw/740e84375256b694cc586b7b1093a20d4e834e96/docs/visuals/v2.6.0-one-rulebook-any-ai.svg",
+        "look": "Compare left and right. Before v2.6.0, only one AI tool had your rules and memory while four others stood outside. Now all five connect through one instant master off-switch into the same rulebook and memory, starting quiet by default with zero vendor lock-in."
       },
       {
-        "alt": "Chart: Bedrock v2.6.0 vendor-neutral rails flow from 5 thin memory adapters and 16-field provider socket through shared memory hook core and 3-class marker registry to lane controller, 3-ring edit fence, and CI vendor-parity gate",
-        "src": "https://github.com/GoudyMT/bedrock/raw/8529893bbb4a26876d0c95149bb880ac3baf539d/docs/visuals/v2.6.0-vendor-neutral-lanes.svg",
-        "look": "Follow left to right as five thin adapters and the 16-field provider socket normalize every vendor into one kill-switch-first memory core and a single 3-class registry (5 tool, 3 session, 4 CI markers), then feed identical checks across the lane controller, 3-ring edit fence, and CI vendor-parity gate."
+        "alt": "Chart: Memory That Stays Safe, Organized, and Reversible showing chapter grouping after 15-minute breaks, chained signed proof-of-deletion receipts, and a 10-clean-run trial before new rules turn on",
+        "src": "https://github.com/GoudyMT/bedrock/raw/740e84375256b694cc586b7b1093a20d4e834e96/docs/visuals/v2.6.0-safe-clean-memory.svg",
+        "look": "Follow steps 1 to 3 across the top rail. Past work groups into clean chapters with secrets stripped automatically, erased notes leave chained signed proofs of deletion so they never return after updates, and every new rule proves itself across 10 separate clean runs before going live."
+      },
+      {
+        "alt": "Chart: Clear Work Lanes and One Master Safety Checklist showing a view-only coordinator over four separate AI work lanes, plus nine scattered safety checklists merged into one protected master list feeding five checkpoints",
+        "src": "https://github.com/GoudyMT/bedrock/raw/740e84375256b694cc586b7b1093a20d4e834e96/docs/visuals/v2.6.0-clear-lanes-and-safety-doors.svg",
+        "look": "In part A, the coordinator stays view-only so it cannot accidentally edit code while up to four AI helpers work in separate file-locked lanes. In part B, nine old checklists funnel into one owner-protected master list feeding five everyday checkpoints, each giving a clear 3-line reason and fix whenever it stops an action."
+      },
+      {
+        "alt": "Chart: Lighter Startup, Faster Scans, and Honest Time Estimates showing the startup guide trimmed from 21.7 KB to 20.0 KB under its limit, cleanup scans roughly 4x faster, untouched practice checks, and honest Unmeasured wait times",
+        "src": "https://github.com/GoudyMT/bedrock/raw/740e84375256b694cc586b7b1093a20d4e834e96/docs/visuals/v2.6.0-lighter-faster-honest-checks.svg",
+        "look": "Check the four everyday wins. The startup guide drops from 21.7 KB to 20.0 KB (under its size limit), cleanup scans run roughly 4x faster with identical accuracy, practice checks test readiness without touching a single file, and wait-time estimates honestly say Unmeasured until at least 3 real runs are recorded while quality checks run twice as wide (4 to 8 at once) and pass 17 of 17 tests."
       }
     ]
   },
@@ -352,7 +362,7 @@
       "Speeds up scrub() with exact parity and cleaner shadow telemetry."
     ],
     "safety": "Zero new dependencies, fail-closed floors, and null latches.",
-    "visualCaption": "Open Rails overview and vendor-neutral flow."
+    "visualCaption": "Four plain-English Open Rails diagrams."
   },
   "sweep": {
     "tier": "Feature (security-sensitive)",
@@ -368,7 +378,7 @@
       },
       {
         "name": "Legal",
-        "result": "Pure ASCII across all 140 locked files and both bespoke SVGs; rule-map refreshed cleanly."
+        "result": "Pure ASCII across all 140 locked files and all four bespoke SVGs; rule-map refreshed cleanly."
       },
       {
         "name": "Code security",
