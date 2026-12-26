@@ -52,7 +52,7 @@ test('each of 16 dropped fields is caught, and a 6th provider needs one entry (n
 	assert.equal(other.env.MISTRAL_API_KEY, undefined, 'a 6th vendor key never reaches another seat');
 });
 
-// why: catches a typo'd VALUE that keeps the shape across cli names, config env, login files, stream kinds and ask alias
+// why: pin: catches a typo'd VALUE that keeps the shape across cli names, config env, login files, stream kinds and ask alias
 test('canary values: cli names, config env, login files, stream kinds and ask alias', async () => {
 	const { PROVIDER_SOCKETS: S } = await load();
 	assert.deepEqual(IDS.map((i) => S[i].cliBin), ['claude', 'agy', 'codex', 'grok', 'ollama']);
