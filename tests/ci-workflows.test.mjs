@@ -396,6 +396,43 @@ test('U3a K487 K505 ci.yml and workflow-guard.yml enforce protected .claude/appr
 	assert.equal(run('F .claude/approvals.yml', { ACTION: 'labeled', LABEL: 'owner-approved', SENDER: 'owner' }).status, 0, 'the owner label passes it');
 });
 
+// #214 U7: user/kit-tools/agent-markers.json is the one list every guard's AI-shell test reads, so a PR that edits it needs the
+// owner's label like the hooks it feeds. The first protected-path line (workflows and the holds file) stays as it is.
+// why: guard proof: catches a PR that empties or rewrites the agent-marker registry with no owner label
+// planted: {"file":".github/workflows/workflow-guard.yml","was":"|user/kit-tools/agent-markers\\.json$)","to":")"}
+test('U7 workflow-guard.yml holds a PR that changes user/kit-tools/agent-markers.json until the owner applies owner-approved', async () => {
+	const { spawnSync } = await import('node:child_process');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const g = read('.github/workflows/workflow-guard.yml').replace(/\r\n/g, '\n');
+	assert.ok(g.includes("grep -E '^(\\.github/workflows/|user/kit-hooks/holds\\.json$)'"), 'the first protected-path line stays as it is');
+	const hooks = g.split('\n').find((l) => l.includes('hooks="$(printf'));
+	assert.ok(hooks, 'the hooks= line is found');
+	assert.ok(hooks.includes('user/kit-tools/agent-markers\\.json$'), 'the registry is on the hooks= line');
+	for (const kept of ['\\.githooks/', 'user/kit-hooks/[^/]+\\.cjs$', 'project/\\.claude/[^/]+\\.cjs$']) assert.ok(hooks.includes(kept), `the hooks= line still holds ${kept}`);
+	const lines = g.split('\n');
+	const at = lines.findIndex((l) => l === '        run: |');
+	assert.ok(at >= 0, 'workflow-guard run block found');
+	const dir = kitTemp.makeTemp('guard-u7-');
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
+	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'synchronize', LABEL: '', HEAD: 'aaa', SENDER: 'dev', OWNER: 'owner', STUB_NOW: 'aaa' };
+	const run = (rows, over = {}) => spawnSync(bash, ['run.sh'], { cwd: dir, env: { ...env, ...over, STUB_ROWS: rows }, encoding: 'utf8' });
+	for (const rows of ['F user/kit-tools/agent-markers.json', 'F docs/old.json\nP user/kit-tools/agent-markers.json']) {
+		const r = run(rows);
+		assert.equal(r.status, 1, `${rows}: needs the owner label: ${r.stdout}${r.stderr}`);
+		assert.match(r.stdout, /user\/kit-tools\/agent-markers\.json/, `${rows}: the path is named`);
+	}
+	for (const rows of ['F user/kit-tools/agent-markers.json.md', 'F user/kit-tools/agent-markers.jsonl', 'F user/kit-tools/other.json', 'F docs/user/kit-tools/agent-markers.json', 'F user/kit-tools/sub/agent-markers.json']) {
+		assert.equal(run(rows).status, 0, `${rows}: not a protected path`);
+	}
+	assert.equal(run('F user/kit-tools/agent-markers.json', { ACTION: 'labeled', LABEL: 'owner-approved', SENDER: 'owner' }).status, 0, 'the owner label passes it');
+	assert.equal(run('F user/kit-tools/agent-markers.json', { ACTION: 'labeled', LABEL: 'owner-approved', SENDER: 'dev' }).status, 1, 'a label from anyone else does not');
+});
+
 // why: guards rule:kit-standards (ci.yml EVT-0368 M3, EVT-0369 M6, and RETRO-G1 wiring)
 test('U6 ci.yml wires EVT-0368 M3 win-times.json, EVT-0369 M6 PR-copy dry-runs, and RETRO-G1 parity', () => {
 	const ci = read('.github/workflows/ci.yml').replace(/\r\n/g, '\n');

@@ -544,3 +544,112 @@ export function verifyCanaryReceiptFile(receiptPath, opts = {}) {
 	}
 	return verifyCanaryReceipt(parsed, opts);
 }
+
+// #192 C5: the tombstone receipt, the non-owner path of memory-tombstone.mjs. One receipt retires one scope: it names the scope
+// hash (the sorted ids it retires), carries a nonce spent once, lives 15 minutes, and is signed with the same owner-only
+// kit-guard key under its own domain, so a canary receipt can never pass as a tombstone one or the other way round.
+export const TOMBSTONE_RECEIPT_FIELDS = Object.freeze(['scopeHash', 'nonce', 'issuedAt', 'canaryId', 'hmac']);
+export const TOMBSTONE_RECEIPT_TTL_MS = 15 * 60 * 1000;
+const TOMBSTONE_NONCE_RE = /^[0-9a-f]{32}$/;
+
+function tombstoneMac(doc, derivedKey) {
+	return crypto.createHmac('sha256', derivedKey).update(JSON.stringify(['kit-tombstone-receipt/1', doc.scopeHash, doc.nonce, doc.issuedAt, doc.canaryId]), 'utf8').digest('hex');
+}
+
+function tombstoneShape(doc) {
+	if (!isObject(doc)) return 'receipt_not_object';
+	const keys = Object.keys(doc);
+	if (keys.length !== TOMBSTONE_RECEIPT_FIELDS.length || !TOMBSTONE_RECEIPT_FIELDS.every((k) => Object.hasOwn(doc, k))) return 'invalid_fields';
+	if (typeof doc.scopeHash !== 'string' || !SHA64.test(doc.scopeHash)) return 'invalid_scope_hash';
+	if (typeof doc.nonce !== 'string' || !TOMBSTONE_NONCE_RE.test(doc.nonce)) return 'invalid_nonce';
+	if (typeof doc.issuedAt !== 'string' || !ISO_TS_RE.test(doc.issuedAt) || Number.isNaN(Date.parse(doc.issuedAt))) return 'invalid_issued_at';
+	if (typeof doc.canaryId !== 'string' || !CANARY_ID_RE.test(doc.canaryId)) return 'invalid_canary_id';
+	if (typeof doc.hmac !== 'string' || !HMAC64.test(doc.hmac)) return 'invalid_hmac';
+	const line = JSON.stringify(doc);
+	if (!PRINTABLE_ASCII.test(line)) return 'non_ascii';
+	if (Buffer.byteLength(line, 'utf8') > CANARY_RECEIPT_MAX_BYTES) return 'file_oversize';
+	return null;
+}
+
+/**
+ * Create and sign a tombstone receipt with the owner-only kit-guard key.
+ *
+ * Args:
+ *     fields: { scopeHash, canaryId, nonce, issuedAt } (nonce and issuedAt default to fresh ones)
+ *     opts: key options as readCanaryKey takes them
+ *
+ * Returns:
+ *     the 5-field receipt
+ */
+export function signTombstoneReceipt(fields, opts = {}) {
+	if (!isObject(fields)) throw new MemorySecurityError('tombstone receipt fields must be an object', 'INVALID_TOMBSTONE_RECEIPT');
+	const keyRes = readCanaryKey(opts);
+	if (!keyRes.ok) throw new MemorySecurityError(`cannot read owner canary key: ${keyRes.reason}`, keyRes.code);
+	const doc = {
+		scopeHash: fields.scopeHash,
+		nonce: fields.nonce === undefined ? crypto.randomBytes(16).toString('hex') : fields.nonce,
+		issuedAt: fields.issuedAt === undefined ? new Date().toISOString() : fields.issuedAt,
+		canaryId: fields.canaryId,
+		hmac: '0'.repeat(64),
+	};
+	const bad = tombstoneShape(doc);
+	if (bad) throw new MemorySecurityError(`invalid tombstone receipt: ${bad}`, 'INVALID_TOMBSTONE_RECEIPT');
+	return { ...doc, hmac: tombstoneMac(doc, keyRes.key) };
+}
+
+/**
+ * Verify an in-memory tombstone receipt fail-closed: exact 5 fields, <= 400 B ASCII, strict 64-hex hmac checked before
+ * crypto.timingSafeEqual, the scope hash the caller expects, and no older than 15 minutes (nor from the future).
+ *
+ * Args:
+ *     doc: the receipt
+ *     opts: key options plus { scopeHash, now }
+ *
+ * Returns:
+ *     { ok, reason, receipt }
+ */
+export function verifyTombstoneReceipt(doc, opts = {}) {
+	const no = (reason) => ({ ok: false, reason, receipt: null });
+	const bad = tombstoneShape(doc);
+	if (bad) return no(bad);
+	if (typeof opts.scopeHash !== 'string' || !SHA64.test(opts.scopeHash) || doc.scopeHash !== opts.scopeHash) return no('scope_mismatch');
+	const keyRes = readCanaryKey(opts);
+	if (!keyRes.ok) return no(keyRes.reason);
+	if (!crypto.timingSafeEqual(Buffer.from(doc.hmac, 'hex'), Buffer.from(tombstoneMac(doc, keyRes.key), 'hex'))) return no('invalid_hmac');
+	const now = Number.isFinite(opts.now) ? opts.now : Date.now();
+	const at = Date.parse(doc.issuedAt);
+	if (at > now + 30000) return no('issued_in_future');
+	if (now - at > TOMBSTONE_RECEIPT_TTL_MS) return no('receipt_expired');
+	return { ok: true, reason: null, receipt: doc };
+}
+
+/**
+ * Read and verify a tombstone receipt file: a single plain file (no link, nlink 1, no link ancestor), O_NOFOLLOW, <= 400 B ASCII.
+ */
+export function verifyTombstoneReceiptFile(receiptPath, opts = {}) {
+	const no = (reason) => ({ ok: false, reason, receipt: null });
+	if (typeof receiptPath !== 'string' || receiptPath.trim() === '') return no('missing_receipt');
+	const abs = path.resolve(receiptPath);
+	if (hasSymlinkAncestor(abs, opts.stopAt ? path.resolve(opts.stopAt) : null) || isLinkPath(abs)) return no('symlink_rejected');
+	const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+	if (!st) return no('missing_receipt');
+	if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) return no('not_regular_file');
+	if (st.size > CANARY_RECEIPT_MAX_BYTES) return no('file_oversize');
+	let buf;
+	let fd;
+	try {
+		fd = fs.openSync(abs, OPEN_READ_FLAGS);
+		const fst = fs.fstatSync(fd);
+		if (!fst.isFile() || fst.nlink !== 1 || fst.size > CANARY_RECEIPT_MAX_BYTES) return no('not_regular_file');
+		buf = Buffer.alloc(fst.size);
+		fs.readSync(fd, buf, 0, fst.size, 0);
+	} catch {
+		return no('receipt_read_fault');
+	} finally {
+		if (fd !== undefined) try { fs.closeSync(fd); } catch { /* ignore close fault */ }
+	}
+	if (!isPureAsciiBuffer(buf)) return no('non_ascii');
+	let parsed;
+	try { parsed = JSON.parse(buf.toString('ascii')); } catch { return no('corrupt_json'); }
+	return verifyTombstoneReceipt(parsed, opts);
+}

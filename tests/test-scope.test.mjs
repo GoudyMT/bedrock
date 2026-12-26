@@ -1647,3 +1647,93 @@ test('test-scope: eliminates $var false positives while still blocking out-of-sc
 	];
 	expectRows(repo, [...allowRows, ...denyRows]);
 });
+
+// why: guards rule:ci-gate (#200 C1: exempts only pinned non-symlink unit-lock.mjs matching kit-install.json SHA-256; rejects tampered, symlinked, junctioned, preloaded, and sibling test runs)
+test('test-scope C1 (#200): exempts trusted pinned unit-lock.mjs and fails closed on attacks and sibling runs', () => {
+	const crypto = require('crypto');
+	const repo = fixRepo();
+	const home = tempDir('c1-home-');
+	const toolsDir = path.join(home, 'kit-tools');
+	fs.mkdirSync(toolsDir, { recursive: true });
+	const ulBody = '// pinned unit-lock stub\n';
+	const ulPath = path.join(toolsDir, 'unit-lock.mjs');
+	fs.writeFileSync(ulPath, ulBody);
+	const ulSha = crypto.createHash('sha256').update(ulBody).digest('hex');
+	const installPath = path.join(home, 'kit-install.json');
+	fs.writeFileSync(installPath, JSON.stringify({ kitDir: repo, files: { 'kit-tools/unit-lock.mjs': ulSha } }));
+
+	const runWithHome = (cmd, tool = 'Bash', opts = {}) => {
+		const saved = {
+			CI: process.env.CI,
+			KIT_LOAD_GUARD_OFF: process.env.KIT_LOAD_GUARD_OFF,
+			KIT_CLAUDE_HOME: process.env.KIT_CLAUDE_HOME,
+			CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+		};
+		process.env.CI = '';
+		process.env.KIT_LOAD_GUARD_OFF = opts.loadGuardOff === false ? '' : '1';
+		process.env.KIT_CLAUDE_HOME = opts.home === undefined ? home : opts.home;
+		process.env.CLAUDE_CONFIG_DIR = opts.home === undefined ? home : opts.home;
+		try {
+			return hook.check({ tool_name: tool, tool_input: { command: cmd }, cwd: opts.cwd || repo });
+		} finally {
+			for (const [k, v] of Object.entries(saved)) {
+				if (v === undefined) delete process.env[k];
+				else process.env[k] = v;
+			}
+		}
+	};
+
+	const ulPosix = slash(ulPath);
+	// Benign pinned invocations pass (incl. --tester --files, --stage --tester --files, --expand, PowerShell).
+	assert.equal(verdict(runWithHome(`node "${ulPosix}" --tester --files tests/old.test.mjs`)), 'allow');
+	assert.equal(verdict(runWithHome(`node "${ulPosix}" --stage u3 --tester --files tests/old.test.mjs tests/first.test.mjs`)), 'allow');
+	assert.equal(verdict(runWithHome(`node "${ulPosix}" --tester --expand --reason "tests/old.test.mjs"`)), 'allow');
+	assert.equal(verdict(runWithHome(`node "${ulPath}" --tester --files tests/old.test.mjs`, 'PowerShell')), 'allow');
+	assert.equal(verdict(runWithHome('node unit-lock.mjs --tester --files tests/old.test.mjs', 'Bash', { cwd: toolsDir })), 'allow');
+
+	// Sibling test command in the same line is still enforced.
+	assert.equal(verdict(runWithHome(`node "${ulPosix}" --tester --files tests/old.test.mjs && node --test tests/old.test.mjs`)), 'deny');
+	assert.equal(verdict(runWithHome(`node "${ulPosix}" --tester --files tests/old.test.mjs; node --test tests/old.test.mjs`)), 'deny');
+
+	// Safe misses: repo copy, nodeOpts preload, unresolved cd, missing/wrong hash.
+	write(repo, 'user/kit-tools/unit-lock.mjs', ulBody);
+	assert.equal(verdict(runWithHome('node user/kit-tools/unit-lock.mjs --tester --files tests/old.test.mjs')), 'deny');
+	assert.equal(verdict(runWithHome(`node --import ./x.mjs "${ulPosix}" --tester --files tests/old.test.mjs`)), 'deny');
+	assert.equal(verdict(runWithHome(`node --require ./x.mjs "${ulPosix}" --tester --files tests/old.test.mjs`)), 'deny');
+	assert.equal(verdict(runWithHome(`cd "$UNKNOWN" && node "${ulPosix}" --tester --files tests/old.test.mjs`)), 'deny');
+
+	// Tampered unit-lock.mjs bytes fail closed.
+	fs.writeFileSync(ulPath, '// tampered\n');
+	assert.equal(verdict(runWithHome(`node "${ulPosix}" --tester --files tests/old.test.mjs`)), 'deny');
+	fs.writeFileSync(ulPath, ulBody);
+
+	// Missing hash or uppercase non-canonical hex fails closed.
+	fs.writeFileSync(installPath, JSON.stringify({ kitDir: repo, files: {} }));
+	assert.equal(verdict(runWithHome(`node "${ulPosix}" --tester --files tests/old.test.mjs`)), 'deny');
+	fs.writeFileSync(installPath, JSON.stringify({ kitDir: repo, files: { 'kit-tools/unit-lock.mjs': ulSha.toUpperCase() } }));
+	assert.equal(verdict(runWithHome(`node "${ulPosix}" --tester --files tests/old.test.mjs`)), 'deny');
+	fs.writeFileSync(installPath, JSON.stringify({ kitDir: repo, files: { 'kit-tools/unit-lock.mjs': ulSha } }));
+
+	// Junction pointing to kit-tools fails closed.
+	const juncDir = path.join(tempDir('c1-junc-'), 'linked-tools');
+	fs.symlinkSync(toolsDir, juncDir, 'junction');
+	assert.equal(verdict(runWithHome(`node "${slash(path.join(juncDir, 'unit-lock.mjs'))}" --tester --files tests/old.test.mjs`)), 'deny');
+
+	// Symlink kit-install.json fails closed (if OS permits file symlink creation).
+	const linkHome = tempDir('c1-link-home-');
+	fs.mkdirSync(path.join(linkHome, 'kit-tools'), { recursive: true });
+	const linkUl = path.join(linkHome, 'kit-tools', 'unit-lock.mjs');
+	fs.writeFileSync(linkUl, ulBody);
+	let madeLink = false;
+	try {
+		fs.symlinkSync(installPath, path.join(linkHome, 'kit-install.json'), 'file');
+		madeLink = true;
+	} catch { /* Windows without symlink privilege */ }
+	if (madeLink) {
+		assert.equal(verdict(runWithHome(`node "${slash(linkUl)}" --tester --files tests/old.test.mjs`, 'Bash', { home: linkHome })), 'deny');
+	}
+
+	// Deterministic boolean / null check: unit-lock check never returns truthy non-deny junk.
+	const okRes = runWithHome(`node "${ulPosix}" --tester --files tests/old.test.mjs`);
+	assert.equal(okRes, null);
+});

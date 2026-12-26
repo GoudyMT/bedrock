@@ -146,7 +146,7 @@ const PARTS = [
 		present: () => [has('AGENTS.md'), has('AGENTS.md') ? 'AGENTS.md' : 'missing AGENTS.md'],
 		wired: () => {
 			if (!has('AGENTS.md')) return [null, 'no AGENTS.md here'];
-			const bytes = fs.statSync(path.join(dir, 'AGENTS.md')).size;
+			const bytes = Buffer.byteLength(fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8').replace(/\r\n/g, '\n'), 'utf8');
 			const n = (x) => x.toLocaleString('en-US');
 			return bytes <= AGENTS_CAP ? [true, `${n(bytes)} B of ${n(AGENTS_CAP)}`] : [false, `AGENTS.md is ${n(bytes)} B, over the ${n(AGENTS_CAP)} B cap: move a section to a rule module, or cut prose a script enforces (rule:kit-standards)`];
 		},

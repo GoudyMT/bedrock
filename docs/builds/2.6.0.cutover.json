@@ -1,0 +1,19 @@
+{
+  "version": "2.6.0",
+  "defaultFlips": [
+    "First vendor-neutral Bedrock build: shared 16-field provider socket (user/kit-tools/provider-socket.mjs) and five thin memory adapters delegate to user/kit-tools/memory-hook-core.mjs with memoryPromptRoute defaulting to shadow (rollbackLatchPath: null)",
+    "Nine scattered agent-marker lists consolidate into one additive-only 3-class registry (user/kit-tools/agent-markers.json: toolMarkers, sessionMarkers, ciMarkers) protected by workflow-guard.yml and owner-proof.cjs guardShape, with CI vendor-parity enforcement (tests/vendor-parity.test.mjs)",
+    "AGENTS.md template cap tightens to 20,000 B LF (caps.agentsMdTemplate: 20000 in kit.config.json; project/AGENTS.md trimmed from 21,673 B to 19,952 B LF)",
+    "PreToolUse Skill hook wires to project/.claude/kit-hook.cjs skill-gate (fail-closed, timeout 10) and Claude unit-lock self-host re-pinning activates in scripts/kit.mjs and user/kit-hooks/test-scope.cjs",
+    "Pipeline lanes and 3-ring lead read-only edit fence ship with laneEnforcement and leadEditFence defaulting to shadow in kit.config.json, while EVT-0732 eliminates unknown+default false positives in agent-model.cjs and pr-body-audit.mjs",
+    "Recall hardens with ciTreeHash full-tree cache binding (#210 R2), non-mutating --preflight-only mode (#215 Track B), 17/17 behaviour scenario updates (#213), google.dailyUsd raised from 25 to 100, and non-Opus Amdahl ETA scaling (etaGate.mode: shadow, C=4->8)",
+    "Read-only agent retention check (#221-P1, 180-day floor) and precompiled non-\\b scrub() fast path (#221-P4) activate in scripts/kit.mjs"
+  ],
+  "deprecatedFlags": [
+    "forceOpusSerial recall flag removed in favor of non-Opus staple concurrency (C=4->8)"
+  ],
+  "requiredCmdUpdates": [
+    "Run install user from the tagged v2.6.0 release copy first, then install project in each project to pick up .claude/agent-markers.json, PreToolUse Skill skill-gate wiring, updated AGENTS.md (19,952 B LF), memory-hook-core adapters, and hardened Tier-0 hooks"
+  ],
+  "noDefaultFlipReason": ""
+}

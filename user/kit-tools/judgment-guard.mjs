@@ -38,7 +38,69 @@ const PIN_LABEL = 'owner-intent-pin\0';
 const KEY_NAME = 'red-run.key';
 const PIN_LINE = /^pin: ?([0-9a-f]{64})$/m;
 const PIN_LINES = /^pin:.*\n/gm;
-const AGENT_ENV = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'AI_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'CI', 'GITHUB_ACTIONS'];
+// #214 U7: this list is the core floor. user/kit-tools/agent-markers.json (toolMarkers + sessionMarkers + ciMarkers) can only
+// add to it, so a rewritten registry can never drop a marker. A registry that is a link, not a plain file, unreadable or
+// not valid fails closed (agentEnv throws and the pin is refused); an absent one (a lone copy of this file) leaves the floor.
+const AGENT_ENV_FLOOR = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'AI_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'CI', 'GITHUB_ACTIONS'];
+const MARKERS_FILE = 'agent-markers.json';
+const MARKERS_MAX_BYTES = 4096;
+const MARKER_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const MARKER_CLASSES = ['toolMarkers', 'sessionMarkers', 'ciMarkers'];
+const MARKERS_DIR = path.dirname(fileURLToPath(import.meta.url));
+
+function markerFileFault(file, why) {
+	return new Error(`${MARKERS_FILE} cannot be trusted (${why}): ${file}`);
+}
+
+// The file beside this one first; the source repo's copy only when this file sits in the kit source repo itself, so an
+// installed copy never reads outside its own folder.
+function markerCandidates() {
+	const near = path.join(MARKERS_DIR, MARKERS_FILE);
+	const repoRoot = path.resolve(MARKERS_DIR, '..', '..');
+	if (!fs.existsSync(path.join(repoRoot, 'scripts', 'kit.mjs'))) return [near];
+	return [near, path.join(repoRoot, 'user', 'kit-tools', MARKERS_FILE)];
+}
+
+function loadAgentMarkers() {
+	for (const file of markerCandidates()) {
+		let st;
+		try {
+			st = fs.lstatSync(file);
+		} catch (e) {
+			if (e && e.code === 'ENOENT') continue;
+			throw markerFileFault(file, `stat ${e && e.code}`);
+		}
+		if (st.isSymbolicLink() || !st.isFile()) throw markerFileFault(file, 'not a plain file');
+		if (st.size > MARKERS_MAX_BYTES) throw markerFileFault(file, 'too large');
+		let parsed;
+		let fd = null;
+		try {
+			fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+			if (!fs.fstatSync(fd).isFile()) throw new Error('not a plain file');
+			parsed = JSON.parse(fs.readFileSync(fd, 'utf8'));
+		} catch (e) {
+			throw markerFileFault(file, `read ${e && (e.code || e.message)}`);
+		} finally {
+			if (fd !== null) try { fs.closeSync(fd); } catch { /* ignore */ }
+		}
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw markerFileFault(file, 'not an object');
+		for (const k of MARKER_CLASSES) {
+			const list = parsed[k];
+			if (!Array.isArray(list) || list.length > 64 || !list.every((n) => typeof n === 'string' && MARKER_NAME.test(n))) {
+				throw markerFileFault(file, `bad ${k}`);
+			}
+		}
+		return parsed;
+	}
+	return null;
+}
+
+// The floor plus whatever the registry adds. Throws when the registry cannot be trusted.
+function agentEnv() {
+	const reg = loadAgentMarkers();
+	if (!reg) return AGENT_ENV_FLOOR;
+	return [...new Set([...AGENT_ENV_FLOOR, ...reg.toolMarkers, ...reg.sessionMarkers, ...reg.ciMarkers])];
+}
 const LIMIT = { quotaActionPct: 2, quotaStepPct: 8, callsStep: 1000, activeStepMin: 180, jaccard: 0.34, loopRuns: 3, minutes: 30 };
 
 /** Planned model calls of one run of each paid gate, the high end (Quota Freedom Recall v2 spec, P5). */
@@ -419,7 +481,14 @@ function pinKeyFor(dir, env) {
  *     { ok, code, pin }; a refusal writes nothing
  */
 export function pinCapsule({ file, env = process.env, isTTY = false, key } = {}) {
-	if (isTTY !== true || AGENT_ENV.some((k) => env[k])) return { ok: false, code: 'PIN_OWNER_ONLY' };
+	if (isTTY !== true) return { ok: false, code: 'PIN_OWNER_ONLY' };
+	let markers;
+	try {
+		markers = agentEnv();
+	} catch {
+		return { ok: false, code: 'AGENT_MARKERS_UNTRUSTED' };
+	}
+	if (markers.some((k) => env[k])) return { ok: false, code: 'PIN_OWNER_ONLY' };
 	const got = intentBody(file);
 	if (got.code) return { ok: false, code: got.code };
 	let body = got.text.replace(/^pin:.*(\n|$)/gm, '');

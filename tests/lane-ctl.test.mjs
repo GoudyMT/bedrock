@@ -427,3 +427,235 @@ test('lane-ctl rotateCapsule receipt expires past RECEIPT_TTL_MS', async () => {
 	const fresh = mod.issueRotateCapsule(common, { lane: 'L1', role: 'builder', oldAgentId: 'a2', capsule: 'cap2', secret });
 	assert.equal(mod.verifyAndConsumeRotateCapsule(common, { receipt: fresh.receipt, expectedOldAgentId: 'a2', lane: 'L1', role: 'builder', secret }).ok, true, 'a fresh receipt is consumed');
 });
+
+// why: catches a size-tier cap that is wrong, past the one hard cap, or enforced while the key reads shadow (#202 B1)
+test('lane-ctl size tiers cap active lanes at 1, 2 and 3, never past LEASE_HARD_CAP, and shadow reports where enforce refuses', async () => {
+	const mod = await import(pathToFileURL(MOD).href);
+	assert.equal(typeof mod.sizeTier, 'function', 'sizeTier is exported');
+	assert.equal(mod.sizeTier(2), 'small');
+	assert.equal(mod.sizeTier(3), 'medium');
+	assert.equal(mod.sizeTier(4), 'medium');
+	assert.equal(mod.sizeTier(5), 'large');
+	assert.equal(mod.sizeTier(-1), null);
+	assert.equal(mod.sizeTier(2.5), null);
+	assert.equal(mod.sizeTier('5'), null);
+	assert.deepEqual([1, 3, 5, 12].map((u) => mod.laneCapFor(u)), [1, 2, mod.LEASE_HARD_CAP, mod.LEASE_HARD_CAP]);
+	assert.ok(mod.laneCapFor(99) <= mod.MAX_LANES, 'no tier passes MAX_LANES');
+
+	const shadowRepo = makeGitRepo('lane-tier-shadow-');
+	const wt = (n) => path.join(shadowRepo.dir, `wt${n}`);
+	assert.equal(mod.openLane(shadowRepo.common, { lane: 'L1', worktree: wt(1), role: 'builder', files: ['src/a.js'], units: 2 }).ok, true);
+	const over = mod.openLane(shadowRepo.common, { lane: 'L2', worktree: wt(2), role: 'builder', files: ['src/b.js'], units: 2 });
+	assert.equal(over.ok, true, 'shadow lets the lane open');
+	assert.deepEqual(over.shadow, ['size_tier_cap_exceeded'], 'shadow reports the breach');
+	assert.equal(mod.readLaneState(shadowRepo.common).lanes.L2.units, 2, 'the lane keeps its unit count');
+
+	const hard = makeGitRepo('lane-tier-enforce-');
+	const wh = (n) => path.join(hard.dir, `wt${n}`);
+	assert.equal(mod.openLane(hard.common, { lane: 'L1', worktree: wh(1), role: 'builder', files: ['src/a.js'], units: 2, enforcement: 'enforce' }).ok, true);
+	const refused = mod.openLane(hard.common, { lane: 'L2', worktree: wh(2), role: 'builder', files: ['src/b.js'], units: 2, enforcement: 'enforce' });
+	assert.equal(refused.ok, false);
+	assert.equal(refused.reason, 'size_tier_cap_exceeded');
+	assert.equal(refused.cap, 1);
+	assert.equal(mod.readLaneState(hard.common).lanes.L2, undefined, 'a refused lane writes nothing');
+	assert.equal(mod.openLane(hard.common, { lane: 'L2', worktree: wh(2), role: 'builder', files: ['src/b.js'], units: 3, enforcement: 'enforce' }).ok, true, 'a 3-unit build gets a second lane');
+	assert.equal(mod.openLane(hard.common, { lane: 'L3', worktree: wh(3), role: 'builder', files: ['src/c.js'], units: 3, enforcement: 'enforce' }).ok, false, '3-4 units stop at two lanes');
+	assert.equal(mod.openLane(hard.common, { lane: 'L9', worktree: wh(9), role: 'builder', files: ['src/z.js'], kind: 'nonsense' }).reason, 'invalid_lane_kind');
+});
+
+// why: catches readLaneEnforcement turning a gate on from a typo, a missing key or an unreadable config instead of reading shadow
+test('lane-ctl readLaneEnforcement defaults to shadow and only the exact word enforce (or the env) turns it on', async () => {
+	const mod = await import(pathToFileURL(MOD).href);
+	assert.equal(typeof mod.readLaneEnforcement, 'function', 'readLaneEnforcement is exported');
+	const saved = process.env.KIT_LANE_ENFORCEMENT;
+	delete process.env.KIT_LANE_ENFORCEMENT;
+	try {
+		const { dir, g } = makeGitRepo('lane-mode-');
+		assert.equal(mod.readLaneEnforcement(dir), 'shadow', 'no origin/main reads shadow');
+		const setBase = (cfg) => {
+			fs.writeFileSync(path.join(dir, 'kit.config.json'), cfg);
+			assert.equal(g('add', 'kit.config.json').status, 0);
+			assert.equal(g('commit', '-q', '-m', 'chore: config').status, 0);
+			assert.equal(g('update-ref', 'refs/remotes/origin/main', 'HEAD').status, 0);
+		};
+		setBase('{}\n');
+		assert.equal(mod.readLaneEnforcement(dir), 'shadow', 'an absent key reads shadow');
+		setBase('{"laneEnforcement":"Enforce"}\n');
+		assert.equal(mod.readLaneEnforcement(dir), 'shadow', 'a misspelling reads shadow');
+		setBase('not json\n');
+		assert.equal(mod.readLaneEnforcement(dir), 'shadow', 'an unreadable config reads shadow');
+		setBase('{"laneEnforcement":"enforce","leadEditFence":"shadow"}\n');
+		assert.equal(mod.readLaneEnforcement(dir), 'enforce');
+		assert.equal(mod.readLaneEnforcement(dir, 'leadEditFence'), 'shadow', 'each key reads on its own');
+		setBase('{"laneEnforcement":"shadow"}\n');
+		process.env.KIT_LANE_ENFORCEMENT = 'enforce';
+		assert.equal(mod.readLaneEnforcement(dir), 'enforce', 'the env can only tighten');
+		process.env.KIT_LANE_ENFORCEMENT = 'shadow';
+		assert.equal(mod.readLaneEnforcement(dir), 'shadow', 'the env never loosens a key that reads shadow either way');
+		setBase('{"laneEnforcement":"enforce"}\n');
+		assert.equal(mod.readLaneEnforcement(dir), 'enforce', 'the env never loosens an enforced key');
+	} finally {
+		if (saved === undefined) delete process.env.KIT_LANE_ENFORCEMENT; else process.env.KIT_LANE_ENFORCEMENT = saved;
+	}
+});
+
+// why: catches a close that leaves its unit fence, closes a GRADED/RULER file, or runs from CI (#202-E2E R3 P1-1)
+test('lane-ctl close stays inside the unit fence: out-of-fence, GRADED and CI closes are refused under enforce and reported under shadow', async () => {
+	const mod = await import(pathToFileURL(MOD).href);
+	const open = (name) => {
+		const r = makeGitRepo(`lane-close-${name}-`);
+		const o = mod.openLane(r.common, { lane: 'L1', worktree: r.dir, role: 'builder', files: ['src/a.js', 'rules/core.md'], classes: { 'rules/core.md': 'GRADED', 'src/a.js': 'SRC' } });
+		assert.equal(o.ok, true, JSON.stringify(o));
+		return r;
+	};
+	assert.deepEqual(mod.readLaneState(open('state').common).lanes.L1.blocked, ['rules/core.md'], 'only GRADED and RULER paths are kept');
+
+	const a = open('enf');
+	const outFence = mod.closeLane(a.common, { lane: 'L1', files: ['src/a.js', 'rules/other.md'], enforcement: 'enforce', env: {} });
+	assert.equal(outFence.ok, false);
+	assert.equal(outFence.reason, 'close_out_of_fence');
+	assert.ok(mod.readLaneState(a.common).lanes.L1, 'a refused close leaves the lane open');
+	const graded = mod.closeLane(a.common, { lane: 'L1', files: ['rules/core.md'], enforcement: 'enforce', env: {} });
+	assert.equal(graded.ok, false);
+	assert.deepEqual(graded.faults, ['close_graded_blocked']);
+	const ci = mod.closeLane(a.common, { lane: 'L1', files: ['src/a.js'], enforcement: 'enforce', env: { GITHUB_ACTIONS: 'true' } });
+	assert.equal(ci.ok, false);
+	assert.equal(ci.reason, 'ci_close_denied');
+	assert.equal(mod.closeLane(a.common, { lane: 'L9', files: ['src/a.js'], enforcement: 'enforce', env: {} }).reason, 'unknown_lane');
+	assert.equal(mod.closeLane(a.common, { lane: 'L1', files: ['src/a.js'], enforcement: 'enforce', env: {} }).ok, true, 'an in-fence, non-graded, non-CI close passes');
+
+	const b = open('shadow');
+	const shadow = mod.closeLane(b.common, { lane: 'L1', files: ['rules/core.md', 'rules/other.md'], enforcement: 'shadow', env: {} });
+	assert.equal(shadow.ok, true, 'shadow still closes');
+	assert.deepEqual([...shadow.shadow].sort(), ['close_graded_blocked', 'close_out_of_fence']);
+
+	const c = open('plain');
+	assert.equal(mod.closeLane(c.common, { lane: 'L1', enforcement: 'enforce', env: {} }).ok, true, 'a close that names no files is the plain bookkeeping close');
+});
+
+// why: catches an agent marker dropped from the list, or a registry that fails open when it is a link or not JSON (#214 U7)
+test('lane-ctl agentEnv keeps the always-on floor and the owner-only reset still refuses every marker', async () => {
+	const mod = await import(pathToFileURL(MOD).href);
+	assert.equal(typeof mod.agentEnv, 'function', 'agentEnv is exported');
+	const list = mod.agentEnv();
+	for (const k of ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'GEMINI_CLI', 'GROK_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'CI', 'GITHUB_ACTIONS', 'TF_BUILD']) {
+		assert.ok(list.includes(k), `the floor keeps ${k}`);
+	}
+	assert.equal(new Set(list).size, list.length, 'no marker is listed twice');
+	const { common } = makeGitRepo('lane-agentenv-');
+	mod.tripRollbackLatch({ commonDir: common, reason: 'soak_abort' });
+	for (const k of ['CODEX_THREAD_ID', 'GEMINI_CLI', 'GITHUB_ACTIONS']) {
+		assert.equal(mod.resetRollbackLatch({ commonDir: common, env: { [k]: '1' }, isTTY: true }).ok, false, `${k} blocks a reset`);
+	}
+});
+
+// why: catches a guard record that is too big, outlives 24 h, binds the wrong head, or is issued by an agent or CI shell (#202-E2E R2)
+test('lane-ctl guard records: owner shell only, 400 B ASCII, one link, head-bound for 24 h, waiver bound to the plan', async () => {
+	const mod = await import(pathToFileURL(MOD).href);
+	assert.equal(typeof mod.issueGuardRecord, 'function', 'issueGuardRecord is exported');
+	const { common } = makeGitRepo('lane-guard-');
+	const secret = Buffer.from('guard-test-fixture');
+	const head = 'a'.repeat(40);
+	const owner = { KIT_OWNER_EDIT: '1' };
+	const now = Date.now();
+
+	assert.equal(mod.issueGuardRecord(common, { kind: 'override', lane: 'L1', headSha: head, secret, env: {} }).reason, 'owner_edit_required');
+	assert.match(mod.issueGuardRecord(common, { kind: 'override', lane: 'L1', headSha: head, secret, env: { ...owner, CLAUDECODE: '1' } }).reason, /^agent_or_ci_env:/);
+	assert.match(mod.issueGuardRecord(common, { kind: 'override', lane: 'L1', headSha: head, secret, env: { ...owner, GITHUB_ACTIONS: 'true' } }).reason, /^agent_or_ci_env:/, 'CI holds no key and issues nothing');
+	assert.equal(mod.issueGuardRecord(common, { kind: 'bogus', lane: 'L1', headSha: head, secret, env: owner }).reason, 'invalid_guard_kind');
+	assert.equal(mod.issueGuardRecord(common, { kind: 'override', lane: 'L1', headSha: 'zz', secret, env: owner }).reason, 'invalid_head_sha');
+
+	const issued = mod.issueGuardRecord(common, { kind: 'override', lane: 'L1', headSha: head, secret, env: owner, now });
+	assert.equal(issued.ok, true, JSON.stringify(issued));
+	const size = fs.statSync(issued.path).size;
+	assert.ok(size <= mod.GUARD_REC_MAX_BYTES, `record is ${size} B, cap ${mod.GUARD_REC_MAX_BYTES}`);
+	assert.equal(/^[\x20-\x7e\n]+$/.test(fs.readFileSync(issued.path, 'utf8')), true, 'ASCII only');
+
+	const base = { id: issued.id, kind: 'override', lane: 'L1', headSha: head, secret, now };
+	assert.equal(mod.verifyGuardRecord(common, base).ok, true);
+	assert.equal(mod.verifyGuardRecord(common, { ...base, headSha: 'b'.repeat(40) }).reason, 'head_mismatch');
+	assert.equal(mod.verifyGuardRecord(common, { ...base, lane: 'L2' }).reason, 'lane_mismatch');
+	assert.equal(mod.verifyGuardRecord(common, { ...base, kind: 'step-up' }).reason, 'kind_mismatch');
+	assert.equal(mod.verifyGuardRecord(common, { ...base, secret: Buffer.from('other-fixture') }).reason, 'hmac_mismatch');
+	assert.equal(mod.verifyGuardRecord(common, { ...base, now: now + mod.GUARD_REC_TTL_MS + 60000 }).reason, 'expired_record');
+	assert.equal(mod.verifyGuardRecord(common, { ...base, id: 'gr-0000000000000000' }).reason, 'unknown_record');
+	assert.equal(mod.verifyGuardRecord(common, { ...base, id: '../x' }).reason, 'invalid_record_id');
+
+	// A second hard link is a hook fault, not a pass.
+	const twin = `${issued.path}.twin`;
+	let linked = true;
+	try { fs.linkSync(issued.path, twin); } catch { linked = false; }
+	if (linked) {
+		const fault = mod.verifyGuardRecord(common, base);
+		assert.equal(fault.ok, false);
+		assert.equal(fault.hookFault, true);
+		fs.rmSync(twin, { force: true });
+	}
+	// A record whose bytes were edited fails its HMAC.
+	fs.writeFileSync(issued.path, fs.readFileSync(issued.path, 'utf8').replace('"lane":"L1"', '"lane":"L2"'));
+	assert.equal(mod.verifyGuardRecord(common, { ...base, lane: 'L2' }).reason, 'hmac_mismatch');
+
+	// A waiver binds the plan's sha and its own expiry (at most 30 days).
+	const plan = crypto.createHash('sha256').update('plan-v1').digest('hex');
+	const soon = new Date(now + 3 * 24 * 60 * 60 * 1000).toISOString();
+	assert.equal(mod.issueGuardRecord(common, { kind: 'waiver', lane: 'L1', planSha256: plan, expiresAt: new Date(now + 31 * 24 * 60 * 60 * 1000).toISOString(), secret, env: owner, now }).reason, 'invalid_expires_at');
+	assert.equal(mod.issueGuardRecord(common, { kind: 'waiver', lane: 'L1', planSha256: 'nope', expiresAt: soon, secret, env: owner, now }).reason, 'invalid_plan_sha');
+	const waiver = mod.issueGuardRecord(common, { kind: 'waiver', lane: 'L1', planSha256: plan, expiresAt: soon, secret, env: owner, now });
+	assert.equal(waiver.ok, true, JSON.stringify(waiver));
+	const w = { id: waiver.id, kind: 'waiver', lane: 'L1', planSha256: plan, secret, now };
+	assert.equal(mod.verifyGuardRecord(common, w).ok, true);
+	assert.equal(mod.verifyGuardRecord(common, { ...w, planSha256: crypto.createHash('sha256').update('plan-v2').digest('hex') }).reason, 'plan_mismatch');
+	assert.equal(mod.verifyGuardRecord(common, { ...w, now: now + 4 * 24 * 60 * 60 * 1000 }).reason, 'expired_record');
+});
+
+// why: catches a chore/release lane that demands a RED receipt or lets a non-chore commit through under enforce, and the no-list commit bypass (#202 B1, U11)
+test('lane-ctl commit-msg: chore/release lane takes chore commits with no RED receipt, and enforce refuses a no-list linked-worktree commit', async () => {
+	const mod = await import(pathToFileURL(MOD).href);
+	const { dir, common, g } = makeGitRepo('lane-chore-');
+	const o = mod.openLane(common, { lane: 'R1', worktree: dir, role: 'builder', files: ['VERSION'], kind: 'chore/release', provisional: true });
+	assert.equal(o.ok, true, JSON.stringify(o));
+	const listPath = g('rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt').stdout.trim();
+	fs.writeFileSync(listPath, `# lane R1\n# role builder\n# epoch ${o.epoch}\n# worktree ${dir}\nVERSION\n`);
+	const msg = path.join(dir, 'COMMIT_MSG');
+
+	fs.writeFileSync(msg, 'chore: bump version\n');
+	assert.equal(mod.verifyCommitMsg(msg, { cwd: dir, commonDir: common, enforcement: 'enforce', env: {} }).exitCode, 0, 'a chore commit passes with no RED receipt');
+	fs.writeFileSync(msg, 'test: add a thing\n');
+	const refused = mod.verifyCommitMsg(msg, { cwd: dir, commonDir: common, enforcement: 'enforce', env: {} });
+	assert.equal(refused.exitCode, 1);
+	assert.match(refused.reason, /WHY:.*FIX:.*SCOPE:/);
+	const shadow = mod.verifyCommitMsg(msg, { cwd: dir, commonDir: common, enforcement: 'shadow', env: {} });
+	assert.equal(shadow.exitCode, 0, 'shadow lets it through');
+	assert.deepEqual(shadow.shadow, ['release_lane_non_chore']);
+
+	// An owner's signed override for this lane and head lifts the chore-only rule.
+	const head = g('rev-parse', 'HEAD').stdout.trim();
+	const secret = Buffer.from('chore-override-fixture');
+	const rec = mod.issueGuardRecord(common, { kind: 'override', lane: 'R1', headSha: head, secret, env: { KIT_OWNER_EDIT: '1' } });
+	assert.equal(rec.ok, true, JSON.stringify(rec));
+	assert.equal(mod.verifyCommitMsg(msg, { cwd: dir, commonDir: common, key: secret, headSha: head, enforcement: 'enforce', env: { KIT_GUARD_REC: rec.id } }).exitCode, 0, 'a valid override lifts the rule');
+	assert.equal(mod.verifyCommitMsg(msg, { cwd: dir, commonDir: common, key: 'wrong', headSha: head, enforcement: 'enforce', env: { KIT_GUARD_REC: rec.id } }).exitCode, 1, 'a record that does not verify lifts nothing');
+
+	// A linked worktree with no unit list, lanes active: shadow passes, enforce refuses.
+	const linked = path.join(path.dirname(dir), `${path.basename(dir)}-linked`);
+	assert.equal(g('worktree', 'add', '-q', '-b', 'feat/x', linked).status, 0);
+	fs.writeFileSync(msg, 'feat: something\n');
+	assert.equal(mod.verifyCommitMsg(msg, { cwd: linked, commonDir: common, enforcement: 'shadow', env: {} }).exitCode, 0);
+	const noList = mod.verifyCommitMsg(msg, { cwd: linked, commonDir: common, enforcement: 'enforce', env: {} });
+	assert.equal(noList.exitCode, 1);
+	assert.match(noList.reason, /WHY:.*FIX:.*SCOPE:/);
+	assert.equal(mod.closeLane(common, { lane: 'R1' }).ok, true);
+	assert.equal(mod.verifyCommitMsg(msg, { cwd: linked, commonDir: common, enforcement: 'enforce', env: {} }).exitCode, 0, 'with no active lane the commit passes');
+});
+
+// why: catches the unit lock's class lines being read from the extension or dropped, so GRADED files slip past close (#202-E2E R3)
+test('lane-ctl fileClassOf reads the class from the unit lock only, never the extension', async () => {
+	const mod = await import(pathToFileURL(MOD).href);
+	assert.equal(typeof mod.fileClassOf, 'function', 'fileClassOf is exported');
+	const classes = { 'rules/core.md': 'GRADED', 'tests/a.test.mjs': 'test' };
+	assert.equal(mod.fileClassOf('rules/core.md', classes), 'GRADED');
+	assert.equal(mod.fileClassOf('./rules/core.md', classes), 'GRADED', 'a leading ./ is normalised');
+	assert.equal(mod.fileClassOf('tests/a.test.mjs', classes), 'TEST');
+	assert.equal(mod.fileClassOf('src/x.test.mjs', classes), 'SRC', 'a .test. name is SRC unless the lock says otherwise');
+	assert.equal(mod.fileClassOf('rules/core.md', null), 'SRC');
+});

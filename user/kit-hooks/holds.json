@@ -2,6 +2,8 @@
   "holds": [
     { "id": "agent-model", "hook": "agent-model.cjs", "mode": "log", "tier": "high" },
     { "id": "effort-policy", "hook": "agent-model.cjs", "mode": "log", "tier": "high" },
+    { "id": "tier-ceiling", "hook": "agent-model.cjs", "mode": "log", "tier": "high" },
+    { "id": "lead-search-budget", "hook": "agent-model.cjs", "mode": "log", "tier": "high" },
     { "id": "spend-breaker", "hook": "agent-model.cjs", "mode": "enforce", "tier": "high" },
     { "id": "handoff-gate", "hook": "handoff-gate.cjs", "mode": "enforce", "tier": "high" },
     { "id": "spawn-list", "hook": "agent-model.cjs", "mode": "enforce", "tier": "high" },

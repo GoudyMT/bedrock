@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { check } from './handoff.mjs';
 import { checklist, InputError } from './checklist.mjs';
 import { readRedRunKey, shaIsAncestor, signProofRow, verifyMemoryOutcomeRow, verifyProofRow } from './contracts.mjs';
-import { appendEvent, appendEventBestEffort } from './event-log.mjs';
+import { appendEpisodeBestEffort, appendEvent, appendEventBestEffort } from './event-log.mjs';
 import kitTemp from './kit-temp.cjs';
 
 const UNIT_BAD = /[\\/]|\.\./;
@@ -560,6 +560,8 @@ async function closeCmd(unit, flags) {
 	const br = gitIn(top, ['symbolic-ref', '--short', 'HEAD']);
 	const buildKey = (br.status === 0 ? br.stdout.trim() : 'build').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/\.{2,}/g, '.').replace(/^-+/, '').slice(0, 64).replace(/-+$/, '') || 'build';
 	appendEventBestEffort(common, { kind: 'build-stage', buildKey, stage: 'unit-close', src: 'unit', head, detail: `close ${unit}`.slice(0, 64) });
+	// #192 C2: the same close as one episode row (caller from the shell's own session variable, epoch held to the anchor).
+	appendEpisodeBestEffort(common, { kind: 'unit-close', unit, base, head, at: row.at });
 	return note(`close: ${unit} closed at ${head.slice(0, 12)}`);
 }
 

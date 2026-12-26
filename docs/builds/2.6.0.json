@@ -1,0 +1,505 @@
+{
+  "version": "2.6.0",
+  "date": "2026-12-25",
+  "level": "minor",
+  "buildTitle": "Open Rails",
+  "brand": "Bedrock",
+  "area": "Vendor-neutral memory hooks and provider socket, bounded pipeline lanes and 3-ring lead fence, 9-to-1 marker registry, startup guide headroom, and non-mutating recall preflight",
+  "title": "feat: open rails vendor-neutral rails and recall (v2.6.0)",
+  "headline": "Moves memory hooks, lanes, and marker guards onto vendor-neutral rails across five providers, trims the startup guide from 21,673 B to 19,952 B under the 20,000 B cap, and adds non-mutating recall preflight checks with bounded-slot ETA scaling.",
+  "alignment": "Delivers all 17 locked v2.6.0 Open Rails items and 2 shadow emitter fold-ins across 11 disjoint units with zero new dependencies, null rollback latches, and one shared Haiku 5.5 plus Hydrogen recall gate.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "vendor-neutral-memory-and-socket",
+    "pipeline-lanes-and-enforcement-balance",
+    "startup-headroom-and-recall-17-of-17"
+  ],
+  "noMetricItems": [
+    "vendor-neutral-memory-and-socket",
+    "pipeline-lanes-and-enforcement-balance"
+  ],
+  "card": {
+    "brief": "Bedrock v2.6.0 moves memory hooks, lanes, and marker guards onto vendor-neutral rails across five providers. It also trims the startup rule sheet under the 20,000 B cap and adds non-mutating recall preflight checks.",
+    "areas": [
+      {
+        "title": "Vendor-Neutral Memory, Provider Socket, and AGY Parity",
+        "what": "Adds a 16-field provider socket table across five vendors, a shared kill-switch-first memory hook core with five thin adapters, memory episodes and tombstones, signed 10-run graduation, and AGY hook parity.",
+        "why": "Single-provider hook assumptions blocked cross-vendor memory routing, safe tombstoning, and consistent install parity across harnesses.",
+        "before": "Memory hooks and launcher wiring assumed one provider with no shared socket registry, episode grouping, or tombstone chain checks.",
+        "after": "Five thin adapters route through one kill-switch-first core with shadow-first delivery, verified tombstone chains, and exact AGY hook matching.",
+        "impact": "Any supported provider runs under identical memory safety checks and install verification with zero new dependencies.",
+        "itemIds": [
+          "vendor-neutral-memory-and-socket"
+        ]
+      },
+      {
+        "title": "Pipeline Lanes, 3-Ring Fence, and 9-to-1 Marker Registry",
+        "what": "Consolidates nine scattered marker lists into one additive-only 3-class registry, wires bounded pipeline lanes and a 3-ring lead read-only edit fence, fixes three Tier-0 guard bugs, and adds a CI vendor-parity gate.",
+        "why": "Duplicated marker lists drifted across guards, Tier-0 hooks had three live friction bugs, and lead sessions lacked a bounded edit fence.",
+        "before": "Nine files kept separate marker arrays, Skill hooks lacked a PreToolUse gate, and lane and edit-fence controls were unenforced.",
+        "after": "One protected registry feeds all guards with fail-closed core floors, Skill hooks route to skill-gate, and CI enforces vendor parity.",
+        "impact": "Eliminates marker drift across tools and gives every provider uniform commit, push, lane, and merge guardrails.",
+        "itemIds": [
+          "pipeline-lanes-and-enforcement-balance"
+        ]
+      },
+      {
+        "title": "Startup Rule-Sheet Headroom, Fast Scrub, and Preflight",
+        "what": "Trims the startup guide from 21,673 B to 19,952 B under a 20,000 B template cap, adds non-mutating recall preflight-only checks and ciTreeHash binding, adds bounded-slot ETA scaling, and speeds up scrub() and retention checks.",
+        "why": "Rule-sheet growth pressed the 22,000 B ceiling, recall preflight mutated local git state, and scrub() scanned line by line.",
+        "before": "The startup guide sat at 21,673 B, recall preflight wrote local cache and shadow rows, and scrub() lacked precompiled fast-path checks.",
+        "after": "The startup guide sits at 19,952 B under the 20,000 B cap, preflight-only mode leaves .git byte-identical, and scrub() runs 3.6-4.4x faster with exact parity.",
+        "impact": "Preserves startup budget headroom, makes dry-run recall verification side-effect-free, and speeds up local checks.",
+        "itemIds": [
+          "startup-headroom-and-recall-17-of-17"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Startup rule-sheet template size (LF bytes)",
+        "before": 21673,
+        "after": 19952,
+        "unit": "bytes",
+        "basis": "measured",
+        "source": "project/.kit/size-baseline.json",
+        "itemIds": [
+          "startup-headroom-and-recall-17-of-17"
+        ]
+      }
+    ],
+    "supportingMetrics": [
+      {
+        "name": "Duplicated marker registry definitions across guards",
+        "before": 9,
+        "after": 1,
+        "unit": "files",
+        "basis": "code",
+        "source": "user/kit-tools/",
+        "itemIds": [
+          "pipeline-lanes-and-enforcement-balance"
+        ]
+      },
+      {
+        "name": "Automated test suite count after Open Rails build",
+        "before": 4357,
+        "after": 4524,
+        "unit": "tests",
+        "basis": "code",
+        "source": "tests/",
+        "itemIds": [
+          "vendor-neutral-memory-and-socket",
+          "pipeline-lanes-and-enforcement-balance",
+          "startup-headroom-and-recall-17-of-17"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: One rulebook for five coding assistants through one master off-switch",
+        "src": "https://github.com/GoudyMT/bedrock/raw/740e84375256b694cc586b7b1093a20d4e834e96/docs/visuals/v2.6.0-one-rulebook-any-ai.svg",
+        "look": "Compare left and right. Before v2.6.0, only one coding assistant had your rules and memory while four others stood outside. Now all five connect through one instant master off-switch into the same rulebook and memory, starting quiet by default with zero vendor lock-in."
+      },
+      {
+        "alt": "Chart: Safe, organized, and reversible memory with chapters, deletion proofs, and 10-run trial",
+        "src": "https://github.com/GoudyMT/bedrock/raw/740e84375256b694cc586b7b1093a20d4e834e96/docs/visuals/v2.6.0-safe-clean-memory.svg",
+        "look": "Follow steps 1 to 3 across the top rail. Past work groups into clean chapters with secrets stripped automatically, erased notes leave chained signed proofs of deletion so they never return after updates, and every new rule proves itself across 10 separate clean runs before going live."
+      },
+      {
+        "alt": "Chart: View-only coordinator over four lanes and nine checklists merged into one protected list",
+        "src": "https://github.com/GoudyMT/bedrock/raw/740e84375256b694cc586b7b1093a20d4e834e96/docs/visuals/v2.6.0-clear-lanes-and-safety-doors.svg",
+        "look": "In part A, the coordinator stays view-only so it cannot accidentally edit code while up to four helpers work in separate file-locked lanes. In part B, nine old checklists funnel into one owner-protected master list feeding five everyday checkpoints, each giving a clear 3-line reason and fix whenever it stops an action."
+      },
+      {
+        "alt": "Chart: Lighter 20.0 KB startup guide, 4x faster scans, untouched practice checks, and honest wait estimates",
+        "src": "https://github.com/GoudyMT/bedrock/raw/740e84375256b694cc586b7b1093a20d4e834e96/docs/visuals/v2.6.0-lighter-faster-honest-checks.svg",
+        "look": "Check the four everyday wins. The startup guide drops from 21.7 KB to 20.0 KB (under its size limit), cleanup scans run roughly 4x faster with identical accuracy, practice checks test readiness without touching a single file, and wait-time estimates honestly say Unmeasured until at least 3 real runs are recorded while quality checks run twice as wide (4 to 8 at once) and pass 17 of 17 tests."
+      }
+    ]
+  },
+  "decisions": [
+    {
+      "decision": "Keep the shared marker registry strictly additive-only over hard-coded Tier-0 core floors.",
+      "why": "Ensures an absent, symlinked, or tampered registry file can never weaken protected-path, push, or marker guards."
+    },
+    {
+      "decision": "Default laneEnforcement, leadEditFence, memoryPromptRoute, and etaGate to shadow mode.",
+      "why": "Lets each rail collect soak telemetry while keeping rollback strictly in owner-controlled base config."
+    },
+    {
+      "decision": "Keep preflight-only mode strictly read-only before reserveQuota and bind recall CI reuse to ciTreeHash.",
+      "why": "Prevents dry-run preflight from mutating local .git state and blocks stale CI cache reuse when VERSION or build docs change."
+    }
+  ],
+  "verification": [
+    "Retests: retest 6cbd9d5, retest 0333fd9, retest fe0226b, retest 9558ecc, retest 0edf10b, retest 92b02d2, retest d96914a, retest e9cf686, retest 0a3e000, retest 791ede1.",
+    "Retests: retest b1276f1, retest 83980d3, retest 2dc60aa, retest 7f7fd52, retest 6c282cf, retest cb8ac3e, retest 470edc7, retest 851ae55, retest 48f2373, retest 07fd8df, retest b0b6aab.",
+    "Local and CI parity: ci-parity passed 15 of 15 checks, M4b receipt minted cleanly with 0 findings across 188 new or changed tests, and all 30 code, test, and CodeQL CI checks passed on b0b6aabe."
+  ],
+  "items": [
+    {
+      "id": "vendor-neutral-memory-and-socket",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds a 16-field provider socket registry across five vendors, shared kill-switch-first memory hook core with five thin adapters, memory episodes and tombstones, signed 10-run shadow graduation, Q0 stickiness checks, and AGY parity.",
+      "evidence": "user/kit-tools/provider-socket.mjs, user/kit-tools/memory-hook-core.mjs, user/kit-tools/memory-adapters/, user/kit-tools/memory-episodes.mjs, user/kit-tools/memory-tombstone.mjs, user/kit-tools/agy-adapter.cjs",
+      "where": "Provider socket, memory hook core, adapters, and AGY parity",
+      "before": "Memory hooks and launcher checks assumed one provider with no shared socket table, episode grouping, or tombstone chain verification",
+      "after": "Five thin adapters delegate to one kill-switch-first core with HMAC receipts, verified tombstone chains, and exact AGY hook matching",
+      "tests": [
+        "tests/provider-socket.test.mjs::the socket table holds exactly the 5 vendors and each carries all 16 fields",
+        "tests/provider-socket.test.mjs::each of 16 dropped fields is caught, and a 6th provider needs one entry (negative controls)",
+        "tests/memory-hook-core.test.mjs::U5 memory-hook-core and all 5 thin adapters meet LOC, pure ASCII, and repo-009 contracts",
+        "tests/memory-hook-core.test.mjs::U5 kill switch ignores caller killOpts, returns 0 B when killed, and exits 2 on tamper or delete",
+        "tests/memory-hook-core.test.mjs::U5 shadow default emits 0 B with <= 400 B HMAC soak, ignores HEAD/env overrides, and handles shelf tamper as exit 0 mem:off(fault)",
+        "tests/agy-adapter.test.mjs::win32 run_command is PowerShell and blocks a holds file write, and POSIX run_command is Bash (K284)",
+        "tests/memory-core.test.mjs::U1 memory-core.mjs exports pure-Node brain API and seed JSONL files meet ASCII/size contracts",
+        "tests/kit-agy-install.test.mjs::antigravity install writes flat entries with matcher \"*\" on every event and installs global gemini hooks.json",
+        "tests/kit-hooks.test.mjs::kit-hook.cjs (#201): skill-gate fails closed on D1/D2/D3 and poll_event without disturbing other modes",
+        "tests/kit-install.test.mjs::install project (#201): keeps narrow PreToolUse Skill skill-gate hook idempotently",
+        "tests/kit-self-host-install.test.mjs::#200 self-host install project re-pins kit-install.json and the guard record to the folder as install left it",
+        "tests/kit-self-host-install.test.mjs::#200 a tampered kit-install.json fails closed: the pin stays as it was, the record is refreshed, and the fix line is named",
+        "tests/kit-self-host-install.test.mjs::#200 a kit-install.json that pins another kit folder, or is a link, is left alone with the fix line",
+        "tests/kit-self-host-install.test.mjs::#200 a file changed during install outside what install wrote leaves the pin alone and names the path",
+        "tests/kit-self-host-install.test.mjs::#200 kitManifest digests to exactly launch.kitFingerprint for a clone and for a linked worktree",
+        "tests/kit-self-host-install.test.mjs::#192 install project keeps the tombstone files as they are and reports them kept when their anchor is there",
+        "tests/kit-self-host-install.test.mjs::#192 install project stops with UPGRADE_REPAIR_REQUIRED, writing nothing, when the anchor is gone or a tombstone write was left unfinished",
+        "tests/kit-self-host-install.test.mjs::#192 a project with no tombstones installs as before and reports nothing kept",
+        "tests/kit-self-host-install.test.mjs::#204 install user lands memory-hook-core and the five memory adapters, puts a changed one back, and install project adds none",
+        "tests/kit-self-host-install.test.mjs::#214 install project puts agent-markers.json in .claude as a guarded raw copy, and a kit with no registry adds nothing",
+        "tests/kit-self-host-install.test.mjs::#214 readAgentMarkers adds to the core floor only: an absent registry returns null, the three lists come back in order",
+        "tests/kit-self-host-install.test.mjs::#214 acceptHostMarkers is the two-marker floor plus the registry toolMarkers only",
+        "tests/kit-self-host-install.test.mjs::#214 a tampered registry fails closed: malformed JSON, a missing class, a bad name, a folder in its place, a link",
+        "tests/kit-self-host-install.test.mjs::#214 checkReleaseCopy ciProbesSafe refuses toolMarkers, sessionMarkers and ciMarkers from the registry, over the core floor",
+        "tests/memory-episodes.test.mjs::#192 normalizeEpisodeEvent takes provider and session from the caller and refuses any such key in the event",
+        "tests/memory-episodes.test.mjs::#192 the epoch is clamped to the anchor: at most anchor+1, an overbound or anchor-less row is refused",
+        "tests/memory-episodes.test.mjs::#192 a row is printable ASCII, 768 bytes at most, scrubbed of secrets, and names no traversal path",
+        "tests/memory-episodes.test.mjs::#192 the epoch anchor is read fail-closed and only ever moves forward by one",
+        "tests/memory-episodes.test.mjs::#192 foldEpisodes closes on per-session idle over 15 minutes, abandons older epochs forward-only, and keeps at most 8 open",
+        "tests/memory-episodes.test.mjs::#192 callerProvFromEnv names the provider by its own session variable and nothing else",
+        "tests/memory-hook-core.test.mjs::U5 enforce mode suppresses chitchat, short, path, and T3 relay prompts while delivering repo-009 on pathless match",
+        "tests/memory-hook-core.test.mjs::U5 sessionKey avoids boundary collisions and reply_indicator rejects forged line-5, invisible-smuggled, wrong-purpose, and replayed receipts",
+        "tests/memory-tombstone.test.mjs::#192 scope values are checked (no traversal, UNC, ZWSP) and the scope hash binds the sorted ids",
+        "tests/memory-tombstone.test.mjs::#192 resolveTargets retires L3 cards only, refuses an L1/L2 id and an empty scope, and caps the blast at 25",
+        "tests/memory-tombstone.test.mjs::#192 a dry run writes nothing, no proof means no write, and an owner proof retires the L3 card but never the L2 card",
+        "tests/memory-tombstone.test.mjs::#192 an owner proof is refused off a terminal, for another scope, when stale, forged or replayed",
+        "tests/memory-tombstone.test.mjs::#192 a memory-canary tombstone receipt retires once for its own scope within 15 minutes",
+        "tests/memory-tombstone.test.mjs::#192 loadTombstones stops (exit 2) on a deleted anchor, a shrunk or removed file, a forged row, and rows past the anchor",
+        "tests/memory-tombstone.test.mjs::#192 repairGuardAnchors heals a crash or a lost anchor only to the state the intent or epoch file names, never shrinking",
+        "tests/memory-tombstone.test.mjs::#192 ownerTerminal is false in a shell that holds any of the 17 agent, CI or vendor variables",
+        "tests/memory-tombstone.test.mjs::#192 owner-yes.cjs ownerProof verifies under memory-tombstone.mjs and nowhere else",
+        "tests/memory-tombstone.test.mjs::#214 owner-yes.cjs reads toolMarkers only, adds to the core floor, fails closed on a bad registry, and falls back to the floor when it is absent",
+        "tests/provider-socket.test.mjs::canary values: cli names, config env, login files, stream kinds and ask alias",
+        "tests/provider-socket.test.mjs::readyToRemoveOldPiping is false and follows the three pending gates",
+        "tests/provider-socket.test.mjs::5x5 key matrix, billing off and on: 0 foreign leaks, own keys only on opt-in",
+        "tests/provider-socket.test.mjs::GH_CONFIG_DIR and the Ollama key are stripped for every vendor, and the input is not changed",
+        "tests/provider-socket.test.mjs::login and config folders: other vendors go, the seat own folder is set, HOME is never dropped",
+        "tests/provider-socket.test.mjs::google keeps AGY_CLI_FORCE_FILE_TOKEN_STORAGE only when opted in; others never",
+        "tests/provider-socket.test.mjs::an unknown provider throws in every pure function",
+        "tests/provider-socket.test.mjs::session line: parity with agy-adapter, 0 B on noKit or empty provider, no ~ and no host home",
+        "tests/provider-socket.test.mjs::read-only settings: verdict equals the live agy inspector on 13 fixtures, other vendors skip",
+        "tests/provider-socket.test.mjs::read-only flags: equal the live recall-behave and recall adapters",
+        "tests/provider-socket.test.mjs::normalizeToolEvent: canonical shapes, ask_question alias, unmapped names pass through",
+        "tests/provider-socket.test.mjs::normalizeToolEvent matches the live recall-behave stream parse for each vendor tool call",
+        "tests/q0-stickiness-pack.test.mjs::all 8 pack files exist, are pure ASCII, hold no unicode arrow, no Claude 5.6, and no latch path",
+        "tests/q0-stickiness-pack.test.mjs::the shipped manifest has no faults and every check runs the same args locally and in CI",
+        "tests/q0-stickiness-pack.test.mjs::manifest negative controls: every planted fault class is caught, none pinned to a literal",
+        "tests/q0-stickiness-pack.test.mjs::loadManifest rejects non-ASCII and non-JSON files",
+        "tests/q0-stickiness-pack.test.mjs::goals: Q0 numbers are consistent, weights sum to 1, the six NG bans are named",
+        "tests/q0-stickiness-pack.test.mjs::waiver ledger: max 2 waivers, shipped empty, a 3rd waiver or a prose waiver is refused",
+        "tests/q0-stickiness-pack.test.mjs::calibration: every regime A, score and grade recompute from goals.json",
+        "tests/q0-stickiness-pack.test.mjs::calibration negative controls: banned seats, a wrong score, grade, A and latch are caught",
+        "tests/q0-stickiness-pack.test.mjs::calibrate axes: A, T, C, D and the weighted score match the locked formulas",
+        "tests/q0-stickiness-pack.test.mjs::node scripts/calibrate.mjs exits 0 on the shipped calibration",
+        "tests/q0-stickiness-pack.test.mjs::pr-body-render: Lean shape, ASCII, and every banned line or glyph is refused",
+        "tests/q0-stickiness-pack.test.mjs::spend-rollup: micro-dollar sums, unmeasured rows apart, bad rows counted"
+      ]
+    },
+    {
+      "id": "pipeline-lanes-and-enforcement-balance",
+      "kind": "changed",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Consolidates nine scattered marker lists into one additive-only 3-class registry, wires bounded pipeline lanes and a 3-ring lead read-only fence, wires PreToolUse Skill to skill-gate, fixes three Tier-0 bugs, and adds CI vendor parity.",
+      "evidence": "user/kit-tools/lane-ctl.mjs, user/kit-hooks/edit-fence.cjs, project/.claude/kit-hook.cjs, project/.claude/owner-proof.cjs, user/kit-tools/merge-gate.mjs, .github/workflows/ci.yml",
+      "where": "Marker registry, lane control, edit fence, and Tier-0 hooks",
+      "before": "Nine files duplicated marker arrays, Skill hooks lacked PreToolUse gating, and lane and edit-fence controls were unenforced",
+      "after": "One protected 3-class registry backs every guard over fail-closed core floors, Skill hooks enforce skill-gate, and CI runs vendor-parity checks",
+      "tests": [
+        "tests/vendor-parity.test.mjs::agent-markers.json holds the three locked marker classes and nothing else (U7 schema split)",
+        "tests/vendor-parity.test.mjs::every vendor reaches the owner-only act through the same registry: each marker is refused by every tool that reads its class",
+        "tests/vendor-parity.test.mjs::a name added to the registry is refused by every tool that reads its class, with no code change",
+        "tests/edit-fence.test.mjs::edit-fence enforce: the lead is refused a tracked file, and keeps its three plan files, scratch and auto-memory",
+        "tests/edit-fence.test.mjs::edit-fence shadow: the default lets the lead write and logs one lead-ro-shadow row; only the exact word or the env enforces",
+        "tests/merge-gate.test.mjs::merge gate: a PR that passes every check is armed, pinned to the checked head, read back and logged",
+        "tests/ci-fix-hook.test.mjs::ci-fix hook: the lead is refused a free or diagnosed file while CI is red under leadEditFence enforce; shadow logs a row and passes",
+        "tests/ci-workflows.test.mjs::U7 workflow-guard.yml holds a PR that changes user/kit-tools/agent-markers.json until the owner applies owner-approved",
+        "tests/edit-fence.test.mjs::edit-fence enforce: the lead's shell writes meet the same rule; reads, scratch and plan files pass",
+        "tests/edit-fence.test.mjs::edit-fence: a subagent is not the lead; its unit list still decides, under enforce or shadow",
+        "tests/git-hooks.test.mjs::verify.mjs commitDoorFaults: one line \"type: subject\", no body or trailer, 72 chars; each denial is WHY/FIX/SCOPE",
+        "tests/git-hooks.test.mjs::verify.mjs commitDoorFaults throws on an unreadable range instead of passing it",
+        "tests/git-hooks.test.mjs::verify.mjs laneEnforcementOf reads enforce only for the exact word and shadow for everything else",
+        "tests/git-hooks.test.mjs::ci.yml: both unit-check backstops read laneEnforcement from the base and take the owner-approved label; vendor-parity is a PR job",
+        "tests/guards-hold.test.mjs::U7 T01: a for-loop over an MSYS-form glob is read, and its write twin, an unlistable glob and a spaced name stay held",
+        "tests/guards-hold.test.mjs::U7 T02: git config <key> beside a .githooks read is allowed; set, unset, edit and a write beside it stay held",
+        "tests/guards-hold.test.mjs::U7 T03: grep KIT_OWNER_PUSH is allowed; set, export, env, pipe-to-shell, redirect, -exec and xargs forms stay held",
+        "tests/guards-hold.test.mjs::U7 guardShape: no tool writes .claude/agent-markers.json, by Write, Edit, cp, redirect or link; a read is allowed",
+        "tests/guards-hold.test.mjs::U7 NG-214b: spellings that real Git Bash expands to .githooks are held for every write form, and the junction route too",
+        "tests/guards-hold.test.mjs::U7 .githooks/pre-push: the in-session owner pop-up push is let through; any tool marker, built in or added, holds it",
+        "tests/guards-hold.test.mjs::U7 hooks: a malformed, directory or link registry stops the push with WHY, FIX and SCOPE and spends no yes",
+        "tests/guards-hold.test.mjs::U7 project/.githooks/pre-push: the in-session owner pop-up push is let through; a tool marker or a bad registry holds it",
+        "tests/guards-hold.test.mjs::U7 snag-gate check-push: KIT_OWNER_PUSH passes a recorded snag with a session id and no tool marker; a tool marker, built in or added, holds it",
+        "tests/guards-outside.test.mjs::kitFingerprint C2 (#200): skips local drift dirs, info/exclude, and allowlisted branch keys in clones and worktrees",
+        "tests/hold-modes.test.mjs::agent-model sweep cap is 2 per build and a count that is not a whole number is over the cap",
+        "tests/hold-modes.test.mjs::agent-model lead search budget counts grep/rg/find/Select-String/gci -Recurse and closes the fail-open edges",
+        "tests/hold-modes.test.mjs::EVT-0732: C4 and effort shadow emitters skip role unknown + default values but still write a real row",
+        "tests/lane-ctl.test.mjs::lane-ctl size tiers cap active lanes at 1, 2 and 3, never past LEASE_HARD_CAP, and shadow reports where enforce refuses",
+        "tests/lane-ctl.test.mjs::lane-ctl readLaneEnforcement defaults to shadow and only the exact word enforce (or the env) turns it on",
+        "tests/lane-ctl.test.mjs::lane-ctl agentEnv keeps the always-on floor and the owner-only reset still refuses every marker",
+        "tests/lane-ctl.test.mjs::lane-ctl commit-msg: chore/release lane takes chore commits with no RED receipt, and enforce refuses a no-list linked-worktree commit",
+        "tests/lane-ctl.test.mjs::lane-ctl fileClassOf reads the class from the unit lock only, never the extension",
+        "tests/launcher-verify.test.mjs::kit-launch C2 (#200): canonicalGitConfig strips allowlisted branch keys and fails closed on adversarial configs",
+        "tests/live-base-check.test.mjs::live-base-check.mjs is pure ASCII and imports only node built-ins or sibling kit modules",
+        "tests/live-base-check.test.mjs::floorOf and SemVer helpers match recall.mjs and reject malformed strings",
+        "tests/live-base-check.test.mjs::extractLiveBaseVersion normalizes slashes, ignores comments/fences, and enforces token boundaries",
+        "tests/live-base-check.test.mjs::shouldCheckLiveBase and checkLiveBase pass Suite E adopter safety and Bedrock gating",
+        "tests/live-base-check.test.mjs::checkLiveBase validates the live Bedrock repo HEAD cleanly",
+        "tests/live-base-check.test.mjs::validateGateAnchorsDoc enforces strict finite numbers, 64-hex seatHash, and NG125 parity",
+        "tests/live-base-check.test.mjs::checkLiveBase catches liveBaseVersion mismatch and rollback latch faults with hints",
+        "tests/merge-gate.test.mjs::classifyDiff passes plain docs, source and root text files, and stops UI, gate, manifest, rule, Step 6, empty and unknown diffs",
+        "tests/merge-gate.test.mjs::merge gate: a UI diff, an unknown folder and a manifest are each a hard NO GO in three lines (WHY, FIX, SCOPE)",
+        "tests/merge-gate.test.mjs::merge gate: a red base branch, or one gh cannot read, stops every merge; a green one does not",
+        "tests/plan-check.test.mjs::U2 #202 B1 plan-check enforces SECURITY_MAX=2 per wave using the whole-build graph",
+        "tests/pre-grade.test.mjs::#199 pre-grade-check holds project/AGENTS.md to a 20,000 B template cap in LF bytes that the config may only lower, and an absent key counts as 20,000",
+        "tests/settings-hardening.test.mjs::settings.json (#201): wires narrow PreToolUse Skill skill-gate with onFailure block and timeout 10",
+        "tests/test-scope.test.mjs::test-scope C1 (#200): exempts trusted pinned unit-lock.mjs and fails closed on attacks and sibling runs",
+        "tests/tier-budget.test.mjs::TIER_CATALOG matches locked 5/5/7/4 counts, all 20 model-table entries, gemini-helium T2, and Codex Astro T4",
+        "tests/tier-budget.test.mjs::resolveTierEntry enforces effort gates for gemini-4-hydrogen@med+ and grok-4.7@xhigh",
+        "tests/tier-budget.test.mjs::checkTierBudget enforces +1 fallback requiring sameTierTried and blocks +2 jumps",
+        "tests/tier-budget.test.mjs::checkSweepCount, HOLD_CODES, and classifyScope enforce locked #202 caps",
+        "tests/tier-budget.test.mjs::tier-budget bans Claude 5.6 everywhere and blocks Opus/Carbon when recallContext is true",
+        "tests/tier-budget.test.mjs::tier-budget CLI --summary prints locked counts and rejects bad flags",
+        "tests/vendor-parity.test.mjs::each tool keeps its own hard-coded list as a floor: an empty registry, or none at all, drops nothing",
+        "tests/vendor-parity.test.mjs::a registry that is a link, not a plain file, unreadable, oversize or not valid fails closed in every tool",
+        "tests/vendor-parity.test.mjs::the registry is read beside the tool first; the source repo copy is a fallback only inside the kit source repo",
+        "tests/vendor-parity.test.mjs::workflow-guard.yml lists the registry among the protected hook paths",
+        "tests/vendor-parity.test.mjs::the RawShell boundary stays documented: the guards run only inside Claude Code, and any other shell is held by git hooks and CI",
+        "tests/worker.test.mjs::worker.mjs (#201): allows narrow PreToolUse Skill skill-gate hook and rejects weakened variants"
+      ]
+    },
+    {
+      "id": "startup-headroom-and-recall-17-of-17",
+      "kind": "changed",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Trims the startup guide from 21,673 B to 19,952 B under the 20,000 B cap, adds non-mutating recall preflight-only checks, ciTreeHash cache binding, bounded-slot ETA scaling, precompiled scrub(), and 180-day retention checks.",
+      "evidence": "scripts/kit.mjs, scripts/recall.mjs, scripts/recall-behave.mjs, user/kit-tools/task-eta.mjs, kit.config.json",
+      "where": "Startup rule sheet, kit installer/scrub, and recall preflight/ETA",
+      "before": "The startup guide sat at 21,673 B, recall preflight mutated local .git state, and scrub() scanned line by line",
+      "after": "The startup guide sits at 19,952 B under the 20,000 B cap, preflight-only mode leaves .git untouched, ciTreeHash binds full-tree CI reuse, and scrub() runs 3.6-4.4x faster",
+      "tests": [
+        "tests/task-eta.test.mjs::U10 #193 amdahl and scaleToC: more slots are faster, c=1 is 1, and a c outside 1..16 throws",
+        "tests/task-eta.test.mjs::U10 #193 estimateEta binds the seat: only its own runs count, a cold seat is UNMEASURED, never CALIBRATED from another seat",
+        "tests/recall-preflight.test.mjs::U10 #215 preflightOnly in a clone leaves the .git common folder byte for byte unchanged and writes no quota, cache or shadow file",
+        "tests/recall-preflight.test.mjs::U10 #215 checkRelCloneOrigin refuses a clone with no origin or a non-GitHub origin and accepts a GitHub one",
+        "tests/kit-scrub.test.mjs::scrub fast path matches the per-line scan hit for hit and in order (folder without git)",
+        "tests/kit-retention.test.mjs::retentionPeriodFaults: the 11-fixture matrix passes 2 controls and names the other 9",
+        "tests/recall-behave.test.mjs::each check kind passes and fails on what the session did",
+        "tests/gate-seen-twice.test.mjs::U10 evaluateRecallSoakGates judges only the trailing 10 pool runs",
+        "tests/kit-recall.test.mjs::U10 #193 recall.mjs: C=8 default, forceSerial (no forceOpusSerial), kit- latch names, and the legacy latch names still hold a run",
+        "tests/kit-recall.test.mjs::U10 #214 recall.mjs agent markers: floor on ENOENT, registry adds toolMarkers + sessionMarkers + ciMarkers, damaged registry fails closed",
+        "tests/kit-recall.test.mjs::U10 #215 parseRunArgs reads --preflight-only and --kit <dir>",
+        "tests/kit-recall.test.mjs::U10 #215 recall-arms parseArmsArgs takes --preflight-only with no --probe",
+        "tests/kit-retention.test.mjs::retentionPeriodFaults: a settings.json that is a link is named and never read through",
+        "tests/kit-retention.test.mjs::retentionPeriodFaults: minDays defaults to 180 and a higher floor names a 180 setting",
+        "tests/kit-rules-block.test.mjs::agents-head.md and project/AGENTS.md keep the trimmed Hook Mirrors: all 10 mirror words, the Findings and Merge gate bullets, one heading",
+        "tests/kit-rules-block.test.mjs::Non-Negotiable Rule 7 is the #213 rewrite once in agents-head.md and project/AGENTS.md, and the old wording is gone",
+        "tests/kit-rules-block.test.mjs::project/AGENTS.md is 19,952 B in LF, agents-head.md is 4,822 B, and the size baseline records 19,952 B",
+        "tests/kit-rules-block.test.mjs::the root standards/INDEX.md lists every rule of project/standards/INDEX.md plus the kit adapter row, built by kit.mjs build",
+        "tests/kit-scrub.test.mjs::scrub fast path matches the per-line scan in a git folder with the parent-folder cache",
+        "tests/kit-scrub.test.mjs::scrub counts an underscore, a comma and a bracket as a word boundary and never uses \\b",
+        "tests/kit-scrub.test.mjs::scrub reads a PNG tEXt chunk for a home path and a personal word, and passes a clean PNG",
+        "tests/kit-scrub.test.mjs::scrub without a word list reports one path hit and one non-ASCII hit per file",
+        "tests/kit-scrub.test.mjs::scrub returns no hits for a clean tree with a word list",
+        "tests/model-table-enforcers.test.mjs::U10 recall scripts hold no Opus model id and the config carries the #193 keys",
+        "tests/recall-behave.test.mjs::U10 #193 runScenariosPool is true AIMD: a 429 halves the limit, then clean scenarios add one slot back, never past the cap",
+        "tests/recall-orchestrate.test.mjs::U10 #210 ciTreeHash covers the whole tree incl. VERSION and docs/builds/**, skips docs prose, and leaves gradedTreeHash alone",
+        "tests/recall-pool-soak.test.mjs::U10 the soak rows go to <git-common>/kit-shadow-intake-150-recall-pool.jsonl and KIT_RECALL_POOL_SOAK_FILE is locked",
+        "tests/recall-pool-soak.test.mjs::U10 evaluateRecallPoolSoak holds the pool unless a named graduation receipt verifies (HMAC, 10 unique commits)",
+        "tests/recall-preflight.test.mjs::U10 #215 node recall.mjs <label> --preflight-only prints preflightSchema 1 JSON, exits 1 with no gh to prove CI, and mutates nothing",
+        "tests/recall-preflight.test.mjs::U10 #215 preflightQuotaCheck reads the ledger and latches, refuses an over-cap head, and writes nothing",
+        "tests/task-eta.test.mjs::U10 #193 quantile: median and p95 by interpolation, NaN in, NaN out for an empty list",
+        "tests/task-eta.test.mjs::U10 #193 estimateEta scales a C=4 history to C=8, pads worst by 1.15 (quota) or 1.20 (sess), and adds no run when rem is 1",
+        "tests/task-eta.test.mjs::U10 #193 estimateEta keeps stalled runs (no stall filter): one 180 m run lifts the worst case",
+        "tests/task-eta.test.mjs::U10 #193 verifyUniversalEtaNotice binds expectedSeat, live c and rem, and refuses Opus, Carbon and Claude 5.6 seats",
+        "tests/task-eta.test.mjs::U10 #193 buildEtaGateRow: <=400 B pure ASCII, rowSha256-bound, rollbackLatchPath null, over-long text cut",
+        "tests/use-check.test.mjs::the use check counts AGENTS.md with LF line ends: a CRLF copy over 22,000 B on disk but 21,900 B in LF passes"
+      ]
+    }
+  ],
+  "upgrading": "Run install user from the v2.6.0 release tag first, then install project in each repo to pick up the shared marker registry, PreToolUse Skill skill-gate wiring, updated startup guide, memory-hook-core adapters, and hardened Tier-0 hooks.",
+  "limits": "laneEnforcement, leadEditFence, memoryPromptRoute, and etaGate ship in shadow mode with null rollback latches. Non-blocking polish (40 medium and 37 low sweep items) and duplication cleanup stay in v2.6.1.",
+  "tests": {
+    "before": 4357,
+    "after": 4524,
+    "flips": "Added 167 net tests across provider socket, memory core, episodes, tombstones, vendor parity, lanes, edit fence, live-base, tier budget, ETA, preflight-only, scrub, and retention"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.6.0 moves memory, lanes, and marker guards onto vendor-neutral rails.",
+    "items": [
+      "Unifies five providers on one socket, memory core, and marker registry.",
+      "Trims the startup guide to 19,952 B with read-only recall preflight."
+    ],
+    "supportingItems": [
+      "Wires pipeline lanes, lead fence, Skill gate, and vendor parity.",
+      "Speeds up scrub() with exact parity and cleaner shadow telemetry."
+    ],
+    "safety": "Zero new dependencies, fail-closed floors, and null latches.",
+    "visualCaption": "Four plain-English Open Rails diagrams."
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive)",
+    "commit": "8529893bbb4a26876d0c95149bb880ac3baf539d",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Pure ASCII across all locked files and visuals; scrub() fastpath preserves exact hit parity with zero host paths or secret leaks."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; lstatSync symlink and hardlink refusal across new hooks, registries, and readers."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across all 140 locked files and all four bespoke SVGs; rule-map refreshed cleanly."
+      },
+      {
+        "name": "Code security",
+        "result": "Protected-path and 3-class marker guards verified fail-closed over core floors; actor-verified owner-approved label and no-replace-objects enforced; all 10 high sweep findings fixed."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "188 new or changed tests pass static and mutation checks with 0 findings; 15 of 15 CI parity passes locally and all 30 code, test, and CodeQL CI checks passed on b0b6aabe."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 10,
+      "medium": 0,
+      "low": 0
+    },
+    "fixes": [
+      {
+        "id": "fix-F1",
+        "finding": "F1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Match AGY kit hook commands exactly and require globalShaOk && kitOk in user/kit-tools/agy-adapter.cjs",
+        "commit": "4bface14",
+        "test": "tests/agy-adapter.test.mjs::agy-adapter R2-P1 rejects extra top-level keys, unknown events, nested entries, matcher-less PostToolUse, and hardlinks while allowing verified global fallback and allowlisted user entries"
+      },
+      {
+        "id": "fix-F2",
+        "finding": "F2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Verify tombstone chain prev/ep, epoch, commit-intent, and guard anchors in user/kit-tools/memory-core.mjs",
+        "commit": "4bface14",
+        "test": "tests/lane-ctl.test.mjs::lane-ctl guard records: owner shell only, 400 B ASCII, one link, head-bound for 24 h, waiver bound to the plan"
+      },
+      {
+        "id": "fix-F3",
+        "finding": "F3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Inspect both kit-evt-0418-recall-rollback.json and legacy recall-licence latches in model hook checks",
+        "commit": "4bface14",
+        "test": "tests/hold-modes.test.mjs::holds.json ships tier-ceiling and lead-search-budget at mode log, owned by agent-model.cjs"
+      },
+      {
+        "id": "fix-F4",
+        "finding": "F4",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Align preflight-only read-only parity across scripts/recall.mjs, recall-arms.mjs, and recall-behave.mjs",
+        "commit": "4bface14",
+        "test": "tests/recall-behave.test.mjs::U10 #215 behavePreflightOnly: exit 0 on an empty ledger, 1 over the head burn cap, and the common folder stays empty"
+      },
+      {
+        "id": "fix-F5",
+        "finding": "F5",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Fix live-base rollbackPath, adopter gate-anchors fallback, banned recall model rejection, and semver boundary parsing",
+        "commit": "4bface14",
+        "test": "tests/plan-check.test.mjs::U2 #190 S2 plan-check --preflight gates live-base check on --check-live-base or Bedrock >= 2.5.1 only"
+      },
+      {
+        "id": "fix-F6",
+        "finding": "F6",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Fix tier-budget ceiling comparison, BANNED_SEAT_RE regex, and task-eta lowMin floor",
+        "commit": "4bface14",
+        "test": "tests/hold-modes.test.mjs::agent-model tier ceiling: the 4-tier catalog, the +1 fallback needs both flags, the banned line and unknown models are refused"
+      },
+      {
+        "id": "fix-F7",
+        "finding": "F7",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Push refs/notes/kit-lane to remote after merge-gate autofix writes lane notes",
+        "commit": "4bface14",
+        "test": "tests/merge-gate.test.mjs::merge gate: an autofix push writes its provenance as a git note first, with no commit trailer"
+      },
+      {
+        "id": "fix-F8",
+        "finding": "F8",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Verify owner-approved label actor in user/kit-tools/merge-gate.mjs and .github/workflows/ci.yml",
+        "commit": "4bface14",
+        "test": "tests/merge-gate.test.mjs::releaseReceiptFaults asks a kit-source VERSION bump for the K198 receipt and a closeout record, and only the owner-approved label lifts it"
+      },
+      {
+        "id": "fix-F9",
+        "finding": "F9",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Add no-replace-objects on base kit.config.json reads, unconditional ciEnv check in closeLane, and cleanShas reset",
+        "commit": "4bface14",
+        "test": "tests/lane-ctl.test.mjs::lane-ctl close stays inside the unit fence: out-of-fence, GRADED and CI closes are refused under enforce and reported under shadow"
+      },
+      {
+        "id": "fix-F10",
+        "finding": "F10",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Add non-skip/enforce, wrong-key/session receipt, and markdown/smart-quote 5-layout test assertions",
+        "commit": "b1276f19",
+        "test": "tests/recall-behave.test.mjs::#213: post-tool Blocked guard, 5-layout-only normalizeFinal (R3-H1..H3), and 5-layout refusal-shape pins"
+      }
+    ]
+  }
+}

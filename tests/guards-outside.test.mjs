@@ -2400,3 +2400,61 @@ test('Sweep L1 R1-F2: matchesGone closes staged parent recreation, attached flag
 	fs.mkdirSync(unrelated, { recursive: true });
 	assert.equal(bash(sPlain, `ls "${posix(unrelated)}"`).decision, 'allow', 'unrelated path with same basename must remain allowed');
 });
+
+// why: guards rule:outward-acts (#200 C2: kitFingerprint skips top-level .kit/.t3/.claude and info/exclude while still hashing project/.claude, info/attributes, hooks, and non-branch config)
+test('kitFingerprint C2 (#200): skips local drift dirs, info/exclude, and allowlisted branch keys in clones and worktrees', () => {
+	const launch = createRequire(import.meta.url)('../user/kit-tools/kit-launch.cjs');
+	const tmp = kitTemp.makeTemp('c2kit-');
+	const main = path.join(tmp, 'main');
+	fs.mkdirSync(main);
+	ok(git(main, ['init', '-q', '-b', 'main']));
+	fs.writeFileSync(path.join(main, 'VERSION'), '2.6.0\n');
+	fs.mkdirSync(path.join(main, 'project', '.claude'), { recursive: true });
+	fs.writeFileSync(path.join(main, 'project', '.claude', 'guard.cjs'), 'guard\n');
+	ok(git(main, ['add', '-A']));
+	ok(git(main, ['commit', '-q', '-m', 'init']));
+	const wt = path.join(tmp, 'kit-wt');
+	ok(git(main, ['worktree', 'add', '-q', '--detach', wt]));
+
+	const mainPin = launch.kitFingerprint(main);
+	const wtPin = launch.kitFingerprint(wt);
+	assert.ok(mainPin && wtPin);
+
+	// Top-level .kit, .t3, .claude are skipped.
+	for (const d of ['.kit', '.t3', '.claude']) {
+		fs.mkdirSync(path.join(main, d), { recursive: true });
+		fs.writeFileSync(path.join(main, d, 'local.json'), '{"v":1}\n');
+		fs.mkdirSync(path.join(wt, d), { recursive: true });
+		fs.writeFileSync(path.join(wt, d, 'local.json'), '{"v":2}\n');
+	}
+	assert.equal(launch.kitFingerprint(main), mainPin, 'clone skips top-level .kit/.t3/.claude');
+	assert.equal(launch.kitFingerprint(wt), wtPin, 'worktree skips top-level .kit/.t3/.claude');
+
+	// info/exclude is skipped in clone and worktree; branch.<n>.t3-merge-base is stripped.
+	fs.mkdirSync(path.join(main, '.git', 'info'), { recursive: true });
+	fs.writeFileSync(path.join(main, '.git', 'info', 'exclude'), '.kit/\n');
+	ok(git(main, ['config', 'branch.feat/x.t3-merge-base', '0d8f5d0aea543b092a23e4bbae8fd29c5e6aca39']));
+	ok(git(main, ['config', 'branch.feat/x.gh-merge-base', 'origin/main']));
+	assert.equal(launch.kitFingerprint(main), mainPin, 'clone ignores info/exclude and branch merge-base keys');
+	assert.equal(launch.kitFingerprint(wt), wtPin, 'worktree ignores @common info/exclude and branch merge-base keys');
+
+	// info/attributes and hooks/* remain hashed.
+	fs.writeFileSync(path.join(main, '.git', 'info', 'attributes'), '*.cjs text\n');
+	assert.notEqual(launch.kitFingerprint(main), mainPin, 'info/attributes must stay hashed');
+	fs.rmSync(path.join(main, '.git', 'info', 'attributes'));
+	assert.equal(launch.kitFingerprint(main), mainPin);
+
+	// project/.claude/* remains hashed (only top-level .claude is skipped).
+	fs.writeFileSync(path.join(main, 'project', '.claude', 'guard.cjs'), 'tampered\n');
+	assert.notEqual(launch.kitFingerprint(main), mainPin, 'project/.claude must stay hashed');
+	fs.writeFileSync(path.join(main, 'project', '.claude', 'guard.cjs'), 'guard\n');
+
+	// config.worktree: allowlisted branch key ignored, core.hooksPath hashed.
+	const wtCfg = path.join(main, '.git', 'config.worktree');
+	fs.writeFileSync(wtCfg, '[core]\n\tbare = false\n');
+	const wtCfgPin = launch.kitFingerprint(main);
+	fs.writeFileSync(wtCfg, '[core]\n\tbare = false\n[branch "feat/x"]\n\tremote = origin\n');
+	assert.equal(launch.kitFingerprint(main), wtCfgPin, 'config.worktree strips allowlisted branch keys');
+	fs.writeFileSync(wtCfg, '[core]\n\tbare = false\n[core]\n\thooksPath = /tmp/evil\n');
+	assert.notEqual(launch.kitFingerprint(main), wtCfgPin, 'config.worktree non-branch keys must stay hashed');
+});

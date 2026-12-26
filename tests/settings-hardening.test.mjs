@@ -1232,3 +1232,23 @@ test('K527 settings.json allows read-only core.hooksPath while guard-outward den
 		for (const write of ['git config core.hooksPath .evil', 'git config --unset core.hooksPath']) assert.equal(decide(tool, write), 'deny', `${tool}: ${write} is held`);
 	}
 });
+
+// why: guards rule:security-standards (#201: project settings.json wires PreToolUse Skill -> kit-hook.cjs skill-gate with timeout 10 and onFailure block, accepted by kit-launch settingsProblem)
+test('settings.json (#201): wires narrow PreToolUse Skill skill-gate with onFailure block and timeout 10', () => {
+	const text = fs.readFileSync(SETTINGS, 'utf8');
+	const s = JSON.parse(text);
+	const pre = s.hooks && s.hooks.PreToolUse;
+	assert.deepEqual(pre, [{
+		matcher: 'Skill',
+		hooks: [{
+			type: 'command',
+			command: 'node',
+			args: ['{{PROJECT_DIR}}/.claude/kit-hook.cjs', 'skill-gate'],
+			timeout: 10,
+			onFailure: 'block',
+		}],
+	}]);
+	const L = require(LAUNCH);
+	assert.equal(L.settingsProblem(text), '', 'kit-launch accepts settings.json with narrow Skill skill-gate hook');
+	assert.deepEqual(L.oldGuardEntries(text), [], 'kit-hook.cjs skill-gate is not flagged as an old direct tool guard');
+});

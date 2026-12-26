@@ -1789,7 +1789,8 @@ test('pre-push records snag on non-zero exit and blocks cross-worktree push by b
 	const treeSha = g(repo, 'rev-parse', 'HEAD^{tree}').stdout.trim();
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, 'project', '.claude'), { recursive: true });
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
-	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(repo, 'user', 'kit-tools', f));
 	}
 	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(repo, '.githooks', 'pre-push'));
@@ -1813,7 +1814,8 @@ test('pre-push records snag on non-zero exit and blocks cross-worktree push by b
 	fs.cpSync(path.resolve('project/.claude'), path.join(wt2, '.claude'), { recursive: true });
 	fs.mkdirSync(path.join(wt2, '.githooks'), { recursive: true });
 	fs.mkdirSync(path.join(wt2, 'user', 'kit-tools'), { recursive: true });
-	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(wt2, 'user', 'kit-tools', f));
 	}
 	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(wt2, '.githooks', 'pre-push'));
@@ -1833,7 +1835,7 @@ test('pre-push records snag on non-zero exit and blocks cross-worktree push by b
 	assert.equal(after.status, 'cleared', 'same-WT retry success must clear snag');
 });
 
-// why: catches false positives on unrelated parallel branches in another worktree and verifies kit.config.json shadow rollback in project pre-push
+// why: guard proof: catches false positives on unrelated parallel branches in another worktree and verifies kit.config.json shadow rollback in project pre-push
 test('pre-push allows unrelated parallel branch push in another worktree and respects kit.config.json shadow rollback', async () => {
 	const { g, commitAll } = await import('./kit-helpers.mjs');
 	const bash = process.platform === 'win32' ? (() => {
@@ -1860,7 +1862,8 @@ test('pre-push allows unrelated parallel branch push in another worktree and res
 	const snagTree = g(repo, 'rev-parse', 'HEAD^{tree}').stdout.trim();
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, 'project', '.claude'), { recursive: true });
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
-	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(repo, 'user', 'kit-tools', f));
 	}
 	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(repo, '.githooks', 'pre-push'));
@@ -1887,7 +1890,8 @@ test('pre-push allows unrelated parallel branch push in another worktree and res
 	fs.cpSync(path.resolve('project/.claude'), path.join(wtPar, '.claude'), { recursive: true });
 	fs.mkdirSync(path.join(wtPar, '.githooks'), { recursive: true });
 	fs.mkdirSync(path.join(wtPar, 'user', 'kit-tools'), { recursive: true });
-	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(wtPar, 'user', 'kit-tools', f));
 	}
 	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(wtPar, '.githooks', 'pre-push'));
@@ -1949,7 +1953,8 @@ test('pre-push respects committed kit.config.json snagGate shadow mode on main w
 	fs.cpSync(path.resolve('project/.claude'), path.join(wt2, '.claude'), { recursive: true });
 	fs.mkdirSync(path.join(wt2, '.githooks'), { recursive: true });
 	fs.mkdirSync(path.join(wt2, 'user', 'kit-tools'), { recursive: true });
-	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(wt2, 'user', 'kit-tools', f));
 	}
 	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(wt2, '.githooks', 'pre-push'));
@@ -2005,7 +2010,8 @@ test('pre-push and commit-msg emit build-stage events via appendEventBestEffort 
 	const headSha = g(repo, 'rev-parse', 'HEAD').stdout.trim();
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, 'project', '.claude'), { recursive: true });
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
-	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(repo, 'user', 'kit-tools', f));
 	}
 	fs.copyFileSync(path.resolve('.githooks/commit-msg'), path.join(repo, '.githooks', 'commit-msg'));
@@ -2240,4 +2246,77 @@ test('verify.mjs --delta-parity catches a broken new test file via test-check --
 	const parsedPass = JSON.parse(resPass.stdout);
 	const tcPass = parsedPass.checks.find((c) => c.id === 'test-check-static');
 	assert.ok(tcPass && tcPass.status === 'pass', `test-check-static must pass on clean test: ${JSON.stringify(parsedPass.checks)}`);
+});
+
+// A repo with one base commit and the given later commit messages (each an empty commit), for the commit door.
+function doorRepo(messages) {
+	const dir = kitTemp.makeTemp('commit-door-');
+	const env = { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.com' };
+	const noHooks = kitTemp.makeTemp('commit-door-hooks-');
+	const g = (...a) => {
+		const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', `core.hooksPath=${noHooks}`, ...a], { cwd: dir, env, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	g('init', '-q', '-b', 'main');
+	g('commit', '-q', '--allow-empty', '-m', 'chore: base');
+	const base = g('rev-parse', 'HEAD');
+	for (const m of messages) g('commit', '-q', '--allow-empty', '-m', m);
+	return { dir, base };
+}
+
+// why: catches the commit door passing a long subject, a body, a trailer or an untyped message, or denying a clean one (#214 D1/D2, #202-E2E R2)
+test('verify.mjs commitDoorFaults: one line "type: subject", no body or trailer, 72 chars; each denial is WHY/FIX/SCOPE', async () => {
+	const { commitDoorFaults } = await import(new URL('../scripts/verify.mjs', import.meta.url).href);
+	assert.equal(typeof commitDoorFaults, 'function', 'commitDoorFaults is exported');
+	const clean = doorRepo(['feat: add the thing', 'fix(lane): close the gap', 'retest: use a tmp path']);
+	assert.deepEqual(commitDoorFaults(clean.dir, clean.base), [], 'clean commits pass');
+
+	const bad = doorRepo([
+		'feat: ok subject',
+		'Add the thing',
+		'feat: ' + 'x'.repeat(80),
+		'fix: ends with a period.',
+		'feat: a subject\n\nwith a body line',
+		'feat: a subject\n\nCo-Authored-By: Some Tool <t@example.com>',
+		'Feat: wrong case',
+	]);
+	const faults = commitDoorFaults(bad.dir, bad.base);
+	assert.equal(faults.length, 6, `six bad commits, one denial each: ${faults.join('\n--\n')}`);
+	for (const f of faults) assert.match(f, /^WHY: .*\n {2}FIX: .*\n {2}SCOPE: .*$/s, 'three-line denial');
+	assert.ok(faults.some((f) => /past 72/.test(f)), 'the long subject is named');
+	assert.ok(faults.some((f) => /carries a trailer/.test(f)), 'the trailer is named');
+	assert.ok(faults.some((f) => /has a body/.test(f)), 'the body is named');
+	assert.equal(faults.filter((f) => /feat: ok subject/.test(f)).length, 0, 'the clean commit is never named');
+});
+
+// why: catches an unreadable range failing open as "no faults", which would let every bad commit through
+test('verify.mjs commitDoorFaults throws on an unreadable range instead of passing it', async () => {
+	const { commitDoorFaults } = await import(new URL('../scripts/verify.mjs', import.meta.url).href);
+	const { dir } = doorRepo([]);
+	assert.throws(() => commitDoorFaults(dir, 'no-such-ref'), /cannot be read/);
+});
+
+// why: catches laneEnforcement turning on from a missing key, a misspelling or damaged JSON, which would fail every fixture repo
+test('verify.mjs laneEnforcementOf reads enforce only for the exact word and shadow for everything else', async () => {
+	const { laneEnforcementOf } = await import(new URL('../scripts/verify.mjs', import.meta.url).href);
+	assert.equal(typeof laneEnforcementOf, 'function', 'laneEnforcementOf is exported');
+	assert.equal(laneEnforcementOf('{"laneEnforcement":"enforce"}'), 'enforce');
+	for (const text of ['{}', '{"laneEnforcement":"Enforce"}', '{"laneEnforcement":true}', '{"laneEnforcement":"shadow"}', 'not json', '', 'null']) {
+		assert.equal(laneEnforcementOf(text), 'shadow', JSON.stringify(text));
+	}
+});
+
+// why: guard proof: catches the CI unit-check backstop failing every PR before the owner turns enforcement on, or ignoring the owner-approved label (#202-E2E R3, NG #447)
+test('ci.yml: both unit-check backstops read laneEnforcement from the base and take the owner-approved label; vendor-parity is a PR job', () => {
+	const yml = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8');
+	const label = /(?:OWNER_APPROVED|HAS_OWNER_LABEL): \$\{\{ contains\(github\.event\.pull_request\.labels\.\*\.name, 'owner-approved'\) \}\}/g;
+	assert.equal((yml.match(label) || []).length, 2, 'the label reaches both backstop steps');
+	assert.equal((yml.match(/git show "\$BASE_SHA:kit\.config\.json"/g) || []).length >= 2, true, 'the mode is read from the base, never from the PR');
+	assert.equal((yml.match(/observe-only \(laneEnforcement/g) || []).length, 2, 'the observe-only note names the mode');
+	const job = /\n {2}vendor-parity:\n([\s\S]*?)(?=\n {2}[a-z][a-z0-9-]*:\n|\n# |$)/.exec(yml);
+	assert.ok(job, 'a vendor-parity job exists');
+	assert.match(job[1], /pull_request/, 'it runs on pull requests');
+	assert.match(job[1], /node --test tests\/vendor-parity\.test\.mjs/);
+	assert.match(job[1], /uses: actions\/checkout@[0-9a-f]{40}/, 'the checkout is pinned to a full sha');
 });

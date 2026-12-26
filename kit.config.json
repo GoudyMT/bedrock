@@ -4,6 +4,9 @@
   "cardFormat": "dual",
   "dashboardSurface": "auto",
   "buildRecordParity": { "mode": "shadow", "rollback": false },
+  "laneEnforcement": "shadow",
+  "leadEditFence": "shadow",
+  "memoryPromptRoute": "shadow",
   "recall": {
     "dayCap": 10000,
     "tripLatchPath": "kit-recall-trip-latch.json",
@@ -16,7 +19,7 @@
       "defaultRunUsd": 10,
       "providers": {
         "anthropic": { "dailyUsd": 25, "runUsd": 10 },
-        "google": { "dailyUsd": 25, "runUsd": 10 },
+        "google": { "dailyUsd": 100, "runUsd": 10 },
         "openai": { "dailyUsd": 25, "runUsd": 10 },
         "xai": { "dailyUsd": 25, "runUsd": 10 }
       }
@@ -181,7 +184,7 @@
     }
   },
   "contextLimits": { "worker": 110000, "warm": 150000, "lead": 250000, "reviewerCloseout": 315000, "calibrated": false },
-  "caps": { "module": 14000, "skill": 14000, "agentsMd": 22000, "sessionStart": 45500, "realLoad": 80000, "ledgerRowBytes": 512, "ledgerMaxBytes": 65536, "ledgerKeepRecent": 10 },
+  "caps": { "module": 14000, "skill": 14000, "agentsMd": 22000, "agentsMdTemplate": 20000, "sessionStart": 45500, "realLoad": 80000, "ledgerRowBytes": 512, "ledgerMaxBytes": 65536, "ledgerKeepRecent": 10 },
   "board": { "visualLockApproved": true, "visualSpecRef": "docs/plans/build-dashboard/LOCK-WRITEUP.md", "visualSpecSha256": "0a4ae9ecffa25148b8525cc917f6ea4a7f0b860710302bc163d1a4b99e5c250a", "viewMode": "auto", "autoStart": true, "autoOpenBrowser": true, "port": 4718, "lanPort": 4719, "postCloseoutGraceMs": 1800000, "lanAllowed": false, "cleanRunStreakTarget": 10 },
   "goldenLine": {
     "mode": "shadow",
@@ -229,11 +232,20 @@
     "mode": "shadow",
     "soakGate": "shadow-intake-150-recall-pool",
     "soakMinRuns": 10,
-    "shadowConcurrency": 4,
+    "shadowConcurrency": 8,
     "graduatedConcurrency": 8,
     "aimdSteps": [8, 4, 2, 1],
     "canaries": ["C1", "C2", "C3", "C4", "C5"],
-    "rollbackFile": "evt-0418-recall-rollback.json",
+    "rollbackFile": "kit-evt-0418-recall-rollback.json",
+    "rollbackLatchPath": null
+  },
+  "etaGate": {
+    "mode": "shadow",
+    "soakGate": "shadow-intake-193-eta-gate",
+    "soakFile": "kit-shadow-intake-193-eta-gate.jsonl",
+    "soakMinNotices": 10,
+    "soakRowMaxBytes": 400,
+    "concurrency": 8,
     "rollbackLatchPath": null
   },
   "recallAuth": {
@@ -252,7 +264,7 @@
     "soakGate": "shadow-intake-151-agy-cutover",
     "soakMinRuns": 5,
     "soakRowMaxBytes": 400,
-    "rollbackFile": "evt-0418-recall-rollback.json",
+    "rollbackFile": "kit-evt-0418-recall-rollback.json",
     "rollbackLatchPath": null
   },
   "recallShellParity": {

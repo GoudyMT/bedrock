@@ -182,6 +182,7 @@ export function resolveNode({ pinned, env = process.env } = {}) {
  *     projectDir: the project folder that gets .agents/
  *     claudeHome: the Claude folder that gets kit-tools/ and kit-agy/ (the adapter and its recorded shas)
  *     grokHome: the Grok folder (config.toml and hooks/)
+ *     geminiHome: optional global Gemini folder (writes config/hooks.json when supplied; CLI defaults to ~/.gemini)
  *     skillsDir: the user-layer skills folder to copy from; by default the kit's own user/skills beside this script,
  *         else <claudeHome>/skills, never a folder read from where the command was started
  *     nodePath: the node binary the hook command runs
@@ -189,14 +190,18 @@ export function resolveNode({ pinned, env = process.env } = {}) {
  * Returns:
  *     { guide }: the push-setup line the owner reads after install
  */
-export async function installAgy({ projectDir, claudeHome, grokHome, skillsDir, nodePath = process.execPath }) {
+export async function installAgy({ projectDir, claudeHome, grokHome, geminiHome, skillsDir, nodePath = process.execPath }) {
   const kitSkills = path.resolve(HERE, '..', 'user', 'skills');
   const skills = skillsDir !== undefined ? skillsDir : fs.existsSync(kitSkills) ? kitSkills : path.join(claudeHome, 'skills');
   // Every input is validated and checked for links before the first write, so a failure never leaves half an install.
-  for (const [label, p] of [['projectDir', projectDir], ['claudeHome', claudeHome], ['grokHome', grokHome], ['skillsDir', skills], ['nodePath', nodePath]]) {
+  const toCheck = [['projectDir', projectDir], ['claudeHome', claudeHome], ['grokHome', grokHome], ['skillsDir', skills], ['nodePath', nodePath]];
+  if (geminiHome !== undefined) toCheck.push(['geminiHome', geminiHome]);
+  for (const [label, p] of toCheck) {
     validateInstallPath(p, label);
   }
-  for (const p of [projectDir, claudeHome, grokHome, skills, ADAPTER_SOURCE]) refuseLinks(p);
+  const linkCheck = [projectDir, claudeHome, grokHome, skills, ADAPTER_SOURCE];
+  if (geminiHome !== undefined) linkCheck.push(geminiHome);
+  for (const p of linkCheck) refuseLinks(p);
 
   // K517: node itself often sits behind a link (an fnm, nvm-windows or Volta junction), which is how the owner installs it, so
   // it is not refused as a link. The hook records the real path the link leads to, and that path gets the metacharacter check.
@@ -259,18 +264,27 @@ export async function installAgy({ projectDir, claudeHome, grokHome, skillsDir, 
   const denyPosix = posix(denyFile);
   const run = `"${nodePosix}" "${adapterPosix}"`;
   const fallback = ` || sort "${denyPosix}" || echo '${JSON.stringify({ decision: 'deny', reason: denyMsg })}'`;
+  // Flat AGY entries (Intake #204): no nested { hooks: [...] } wrapper, and matcher: "*" on every event.
   const hooks = {
     hooks: {
-      SessionStart: [{ hooks: [{ type: 'command', command: run }] }],
-      PreInvocation: [{ hooks: [{ type: 'command', command: run }] }],
-      PreToolUse: [{ matcher: '*', hooks: [run, `"${nodePosix}" "${guardPosix}"`].map((c) => ({ type: 'command', command: c + fallback })) }],
-      PostToolUse: [{ hooks: [{ type: 'command', command: run }] }],
-      Stop: [{ hooks: [{ type: 'command', command: run }] }],
+      SessionStart: [{ matcher: '*', type: 'command', command: run }],
+      PreInvocation: [{ matcher: '*', type: 'command', command: run }],
+      PreToolUse: [
+        { matcher: '*', type: 'command', command: run + fallback },
+        { matcher: '*', type: 'command', command: `"${nodePosix}" "${guardPosix}"` + fallback },
+      ],
+      PostToolUse: [{ matcher: '*', type: 'command', command: run }],
+      Stop: [{ matcher: '*', type: 'command', command: run }],
     },
   };
   const hooksText = `${JSON.stringify(hooks, null, 2)}\n`;
   writeSafe(path.join(projectDir, '.agents', 'hooks.json'), hooksText);
   writeSafe(path.join(claudeHome, 'kit-agy', 'hooks.sha'), sha256(hooksText));
+  if (geminiHome !== undefined) {
+    const globalHooksPath = path.join(geminiHome, 'config', 'hooks.json');
+    writeSafe(globalHooksPath, hooksText);
+    writeSafe(path.join(claudeHome, 'kit-agy', 'global-hooks.sha'), sha256(hooksText));
+  }
 
   // The Grok config: the Claude hooks stay off and the rule packs are ignored; every other key is kept as it is.
   writeSafe(tomlPath, toml);
@@ -294,7 +308,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const homeDir = process.env.USERPROFILE || process.env.HOME || '';
   const claudeHome = process.env.KIT_CLAUDE_HOME || path.join(homeDir, '.claude');
   const grokHome = process.env.GROK_HOME || path.join(homeDir, '.grok');
-  installAgy({ projectDir: process.cwd(), claudeHome, grokHome })
+  const geminiHome = process.env.GEMINI_HOME || path.join(homeDir, '.gemini');
+  installAgy({ projectDir: process.cwd(), claudeHome, grokHome, geminiHome })
     .then((r) => process.stdout.write(`${r.guide}\n`))
     .catch((e) => {
       process.stderr.write(`${e.message}\n`);

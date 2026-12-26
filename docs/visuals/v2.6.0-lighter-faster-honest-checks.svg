@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="560" viewBox="0 0 960 560" role="img" aria-label="Lighter Startup, Faster Scans, and Honest Time Estimates: Four everyday speed and reliability wins in Bedrock v2.6.0 showing the startup guide trimmed from 21.7 KB to 20.0 KB under its size limit, cleanup scans running roughly 4 times faster, practice checks leaving all project files untouched, and wait-time estimates honestly saying Unmeasured until at least 3 real runs are recorded alongside 2x parallel quality checks.">
+  <title>Bedrock v2.6.0: Lighter Startup, Faster Scans, and Honest Time Estimates</title>
+  <desc>Four-panel everyday speed and reliability summary for Bedrock v2.6.0: (1) Startup guide trimmed from 21.7 KB to 20.0 KB (19,952 B) to sit cleanly under the 20.0 KB limit; (2) Cleanup scans running roughly 4x faster end-to-end with identical detection accuracy; (3) Practice checks that verify readiness while leaving every file and history record untouched; and (4) Honest wait times that say Unmeasured until 3 real runs exist, paired with 2x wider quality checks (4 to 8 at once) passing 17 of 17 tests on fast, affordable AI.</desc>
+  <defs>
+    <linearGradient id="bgV4" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#09101f"/>
+      <stop offset="100%" stop-color="#131f35"/>
+    </linearGradient>
+    <linearGradient id="goodBarV4" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="fastBarV4" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#6ee7b7"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="960" height="560" rx="16" fill="url(#bgV4)"/>
+
+  <!-- Header -->
+  <text x="28" y="34" fill="#fbbf24" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4">BEDROCK V2.6.0 | EVERYDAY SPEED &amp; RELIABILITY</text>
+  <text x="28" y="62" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Lighter Startup, Faster Scans, and Honest Time Estimates</text>
+  <text x="28" y="83" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">Four practical upgrades that make daily sessions lighter, quicker, safer to test, and honest about wait times.</text>
+
+  <!-- ================================================== -->
+  <!-- PANEL 1 (TOP-LEFT): LIGHTER STARTUP GUIDE          -->
+  <!-- ================================================== -->
+  <rect x="28" y="100" width="444" height="186" rx="14" fill="#0e1b2d" stroke="#244c6a" stroke-width="1.5"/>
+  <text x="48" y="126" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="13.5" font-weight="700">1. Lighter Startup Guide</text>
+  <rect x="356" y="111" width="98" height="22" rx="11" fill="#0f2f26" stroke="#34d399" stroke-width="1"/>
+  <text x="405" y="126" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">-7.9% Smaller</text>
+
+  <text x="48" y="148" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">Every session reads less text at start while keeping all rules.</text>
+
+  <!-- Bar chart with 20.0 KB cap line -->
+  <text x="310" y="169" text-anchor="middle" fill="#fca5a5" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">20.0 KB limit</text>
+
+  <text x="48" y="193" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Before</text>
+  <rect x="102" y="179" width="227" height="20" rx="5" fill="#475569"/>
+  <text x="336" y="193" fill="#fca5a5" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">21.7 KB (over)</text>
+
+  <text x="48" y="225" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">Now</text>
+  <rect x="102" y="211" width="205" height="20" rx="5" fill="url(#goodBarV4)"/>
+  <text x="318" y="225" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">20.0 KB (under)</text>
+
+  <line x1="310" y1="174" x2="310" y2="237" stroke="#f87171" stroke-width="2" stroke-dasharray="4 3"/>
+
+  <text x="48" y="266" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Trimmed 1,721 bytes (21,673 B -&gt; 19,952 B) for extra headroom.</text>
+
+  <!-- ================================================== -->
+  <!-- PANEL 2 (TOP-RIGHT): ~4X FASTER CLEANUP SCANS      -->
+  <!-- ================================================== -->
+  <rect x="488" y="100" width="444" height="186" rx="14" fill="#0d1f24" stroke="#1f534c" stroke-width="1.5"/>
+  <text x="508" y="126" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="13.5" font-weight="700">2. ~4x Faster Cleanup Scans</text>
+  <rect x="810" y="111" width="104" height="22" rx="11" fill="#10362b" stroke="#34d399" stroke-width="1"/>
+  <text x="862" y="126" text-anchor="middle" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">3.6x to 4.4x</text>
+
+  <text x="508" y="148" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">Scans every project file for leaks without repeating wasted work.</text>
+
+  <!-- Relative Duration Bar Chart -->
+  <text x="508" y="185" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Before</text>
+  <rect x="562" y="171" width="276" height="20" rx="5" fill="#475569"/>
+  <text x="846" y="185" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">1.0x time</text>
+
+  <text x="508" y="219" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">Now</text>
+  <rect x="562" y="205" width="70" height="20" rx="5" fill="url(#fastBarV4)"/>
+  <text x="642" y="219" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">~4x faster (same exact matches)</text>
+
+  <text x="508" y="250" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="10">Reuses compiled patterns instead of rebuilding them on every line.</text>
+  <text x="508" y="268" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.8">Verified 100% match accuracy across 1,100+ project files.</text>
+
+  <!-- ================================================== -->
+  <!-- PANEL 3 (BOTTOM-LEFT): UNTOUCHED PRACTICE CHECKS   -->
+  <!-- ================================================== -->
+  <rect x="28" y="302" width="444" height="192" rx="14" fill="#15182e" stroke="#42366e" stroke-width="1.5"/>
+  <text x="48" y="328" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="13.5" font-weight="700">3. Practice Checks Touch Nothing</text>
+  <rect x="348" y="313" width="106" height="22" rx="11" fill="#231c45" stroke="#a78bfa" stroke-width="1"/>
+  <text x="401" y="328" text-anchor="middle" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">0 Files Edited</text>
+
+  <!-- Drawn Glass Barrier Visual: Practice Check -> Shield -> Workspace -->
+  <rect x="48" y="346" width="144" height="84" rx="9" fill="#1b1a3c" stroke="#a78bfa" stroke-width="1.3"/>
+  <circle cx="80" cy="378" r="14" fill="none" stroke="#c4b5fd" stroke-width="2"/>
+  <line x1="90" y1="388" x2="100" y2="398" stroke="#c4b5fd" stroke-width="2.4" stroke-linecap="round"/>
+  <text x="108" y="376" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">Practice</text>
+  <text x="108" y="391" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">Check</text>
+  <text x="120" y="416" text-anchor="middle" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="9.2">Tests setup first</text>
+
+  <!-- Look-only connector -->
+  <line x1="192" y1="388" x2="246" y2="388" stroke="#a78bfa" stroke-width="2" stroke-dasharray="4 3"/>
+  <polygon points="244,383 252,388 244,393" fill="#a78bfa"/>
+  <text x="220" y="376" text-anchor="middle" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="8.8" font-weight="700">reads only</text>
+
+  <!-- Protected Workspace Box -->
+  <rect x="254" y="346" width="200" height="84" rx="9" fill="#0d2224" stroke="#34d399" stroke-width="1.3"/>
+  <text x="354" y="368" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Your Workspace</text>
+  <text x="272" y="388" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="9.8">0 code files modified</text>
+  <text x="272" y="404" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="9.8">0 saved history changed</text>
+  <text x="272" y="420" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">0 AI budget spent yet</text>
+
+  <text x="48" y="456" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">Catches missing settings or stale checks before a real run begins.</text>
+  <text x="48" y="474" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.8">Dry-run checks verify readiness and leave your folder spotless.</text>
+
+  <!-- ================================================== -->
+  <!-- PANEL 4 (BOTTOM-RIGHT): HONEST TIME ESTIMATES      -->
+  <!-- ================================================== -->
+  <rect x="488" y="302" width="444" height="192" rx="14" fill="#1a1a28" stroke="#594828" stroke-width="1.5"/>
+  <text x="508" y="328" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="13.5" font-weight="700">4. Honest Time Estimates &amp; 2x Checks</text>
+  <rect x="816" y="313" width="98" height="22" rx="11" fill="#2e230d" stroke="#fbbf24" stroke-width="1"/>
+  <text x="865" y="328" text-anchor="middle" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">No Guessing</text>
+
+  <!-- Two-State Honest ETA Cards -->
+  <rect x="508" y="346" width="188" height="80" rx="9" fill="#261d12" stroke="#fbbf24" stroke-width="1.3"/>
+  <text x="602" y="366" text-anchor="middle" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">Fewer than 3 real runs</text>
+  <rect x="542" y="376" width="120" height="24" rx="5" fill="#3a2a12" stroke="#fbbf24" stroke-width="1"/>
+  <text x="602" y="392" text-anchor="middle" fill="#fef3c7" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">"UNMEASURED"</text>
+  <text x="602" y="417" text-anchor="middle" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="9">Refuses to invent a wait time</text>
+
+  <line x1="696" y1="386" x2="718" y2="386" stroke="#34d399" stroke-width="2"/>
+  <polygon points="716,381 724,386 716,391" fill="#34d399"/>
+
+  <rect x="726" y="346" width="188" height="80" rx="9" fill="#0f2520" stroke="#34d399" stroke-width="1.3"/>
+  <text x="820" y="366" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">3+ measured runs</text>
+  <rect x="760" y="376" width="120" height="24" rx="5" fill="#103b2e" stroke="#34d399" stroke-width="1"/>
+  <text x="820" y="392" text-anchor="middle" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">Real Time Range</text>
+  <text x="820" y="417" text-anchor="middle" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="9">Scales with parallel workers</text>
+
+  <!-- Quality Check Parallel Speedup Footer Inside Panel 4 -->
+  <rect x="508" y="438" width="406" height="42" rx="8" fill="#101b30" stroke="#2d456b" stroke-width="1.1"/>
+  <text x="524" y="456" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="10.2" font-weight="700">Quality checks run 2x wider (4 -&gt; 8 at once)</text>
+  <text x="524" y="472" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="9.6">Passes 17 of 17 behavior tests using fast, affordable AI models.</text>
+
+  <!-- Footer -->
+  <rect x="28" y="510" width="904" height="36" rx="9" fill="#0d1729" stroke="#253b59" stroke-width="1.2"/>
+  <text x="480" y="532" text-anchor="middle" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">Every speed and size win is measured directly on real project runs, with zero guessed numbers and zero safety shortcuts.</text>
+</svg>

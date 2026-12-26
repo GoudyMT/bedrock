@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "source": "intake 194 R4 locked, 2026-12-22",
+  "rollbackLatchPath": null,
+  "q0": {
+    "totalFiles": 546,
+    "reworkFiles": 281.5,
+    "reworkRate": 51.6,
+    "greenMaxRate": 25,
+    "greenMaxFiles": 136.5,
+    "breakEvenPreventedFiles": 145.0
+  },
+  "weights": { "A": 0.45, "T": 0.25, "C": 0.2, "D": 0.1 },
+  "regimes": ["Low", "Base", "Base+30%", "High"],
+  "northStar": {
+    "compactCalls": 0,
+    "opusOrCarbonInRecall": 0,
+    "hookEdits": 0,
+    "pureNode": true
+  },
+  "ngBans": ["NG #420", "NG #421", "NG #422", "NG #423", "NG #424", "NG #425"]
+}

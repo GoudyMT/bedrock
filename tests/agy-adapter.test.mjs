@@ -1164,3 +1164,91 @@ test('agy-adapter: hardens kit-agy-install and agy-adapter install paths against
 	}, { projectDir: KIT, claudeHome: symHome, now: NOW });
 	assert.equal(symRes.decision, 'deny', `linked kit-hooks folder must be denied: ${JSON.stringify(symRes)}`);
 });
+
+// why: guards rule:security-standards (Intake #204 R2-P1 + NG #443 + #220 Track C: reject extra top-level keys, unknown events, nested hooks, matcher-less PostToolUse, hardlinks; allow verified global fallback and allowlisted user entries)
+test('agy-adapter R2-P1 rejects extra top-level keys, unknown events, nested entries, matcher-less PostToolUse, and hardlinks while allowing verified global fallback and allowlisted user entries', () => {
+	const adapter = require(ADAPTER);
+	assert.equal(typeof adapter.validateAgyHooksDoc, 'function');
+	assert.equal(typeof adapter.validateAgyHooksFile, 'function');
+	assert.deepEqual([...adapter.AGY_KNOWN_EVENTS], ['SessionStart', 'PreInvocation', 'PreToolUse', 'PostToolUse', 'Stop', 'SubagentStop']);
+
+	const sum = (s) => crypto.createHash('sha256').update(s).digest('hex');
+	const home = kitTemp.makeTemp('agy-r2p1-home-');
+	const proj = kitTemp.makeTemp('agy-r2p1-proj-');
+	fs.mkdirSync(path.join(home, 'kit-agy'), { recursive: true });
+	fs.mkdirSync(path.join(home, 'kit-tools'), { recursive: true });
+	fs.mkdirSync(path.join(home, 'kit-hooks'), { recursive: true });
+	fs.mkdirSync(path.join(proj, '.agents'), { recursive: true });
+
+	const adapterPosix = path.join(home, 'kit-tools', 'agy-adapter.cjs').split('\\').join('/');
+	const guardPosix = path.join(home, 'kit-hooks', 'judgment-guard.cjs').split('\\').join('/');
+	const denyPosix = path.join(home, 'kit-agy', 'deny.json').split('\\').join('/');
+	const baseHooks = {
+		hooks: {
+			SessionStart: [{ matcher: '*', type: 'command', command: `node "${adapterPosix}"` }],
+			PreToolUse: [
+				{ matcher: '*', type: 'command', command: `node "${adapterPosix}" || sort "${denyPosix}"` },
+				{ matcher: '*', type: 'command', command: `node "${guardPosix}" || sort "${denyPosix}"` },
+			],
+			PostToolUse: [{ matcher: '*', type: 'command', command: `node "${adapterPosix}"` }],
+		},
+	};
+	const call = (extraOpts = {}) => adapter.handle({
+		hookEventName: 'PreToolUse', cwd: proj, conversationId: 'conv-r2p1-0001',
+		toolCall: { id: 'toolu_r2p1', name: 'read_file', args: { Path: 'README.md' } },
+	}, { projectDir: KIT, claudeHome: home, now: NOW, ...extraOpts });
+
+	const writeHooks = (obj) => {
+		const text = `${JSON.stringify(obj)}\n`;
+		const file = path.join(proj, '.agents', 'hooks.json');
+		fs.rmSync(file, { force: true });
+		fs.writeFileSync(file, text);
+		// Even when hooks.sha matches the mutated file, R2-P1 structural checks MUST still reject!
+		fs.writeFileSync(path.join(home, 'kit-agy', 'hooks.sha'), sum(text));
+	};
+
+	// R2-P1 #1: extra top-level key beside hooks.
+	writeHooks({ ...baseHooks, extra: {} });
+	assert.equal(call().decision, 'deny', 'extra top-level key beside hooks must be rejected');
+
+	// R2-P1 #2: unknown event outside the 6 known events.
+	writeHooks({ hooks: { ...baseHooks.hooks, CustomUnknownEvent: [{ matcher: '*', type: 'command', command: 'echo hi' }] } });
+	assert.equal(call().decision, 'deny', 'unknown event outside 6 known must be rejected');
+
+	// NG #443: nested { hooks: [...] } entry rejected.
+	writeHooks({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo hi' }] }] } });
+	assert.equal(call().decision, 'deny', 'nested hooks entry must be rejected');
+
+	// NG #443: matcher-less PostToolUse rejected.
+	writeHooks({ hooks: { PostToolUse: [{ type: 'command', command: 'echo hi' }] } });
+	assert.equal(call().decision, 'deny', 'matcher-less PostToolUse must be rejected');
+
+	// Hardlinked hooks.json (nlink > 1) rejected.
+	const goodText = `${JSON.stringify(baseHooks)}\n`;
+	const decoy = path.join(kitTemp.makeTemp('agy-r2p1-hl-'), 'decoy.json');
+	fs.writeFileSync(decoy, goodText);
+	const hooksFile = path.join(proj, '.agents', 'hooks.json');
+	fs.rmSync(hooksFile, { force: true });
+	fs.linkSync(decoy, hooksFile);
+	fs.writeFileSync(path.join(home, 'kit-agy', 'hooks.sha'), sum(goodText));
+	assert.equal(call().decision, 'deny', 'hardlinked hooks.json must be rejected');
+
+	// Allowlisted user entry alongside intact kit entries passes; unallowlisted fails.
+	fs.rmSync(hooksFile, { force: true });
+	const userCmd = 'node "/opt/tools/my-lint.mjs"';
+	const merged = { hooks: { ...baseHooks.hooks, PostToolUse: [...baseHooks.hooks.PostToolUse, { matcher: '*', type: 'command', command: userCmd }] } };
+	fs.writeFileSync(hooksFile, `${JSON.stringify(merged)}\n`);
+	fs.writeFileSync(path.join(home, 'kit-agy', 'hooks.sha'), sum(goodText));
+	assert.equal(call().decision, 'deny', 'unallowlisted user entry must be denied');
+	assert.equal(call({ allowedUserHooks: [sum(userCmd)] }).decision, 'allow', 'allowlisted user entry with intact kit entries must pass');
+
+	// Missing .agents/hooks.json (skills-only .agents/) allowed only when verified global hooks.json has kit wiring.
+	fs.rmSync(hooksFile, { force: true });
+	const globalDir = path.join(kitTemp.makeTemp('agy-r2p1-gem-'), 'config');
+	fs.mkdirSync(globalDir, { recursive: true });
+	const globalHooks = path.join(globalDir, 'hooks.json');
+	fs.writeFileSync(globalHooks, goodText);
+	fs.writeFileSync(path.join(home, 'kit-agy', 'global-hooks.sha'), sum(goodText));
+	assert.equal(call({ globalHooksPath: path.join(globalDir, 'absent.json') }).decision, 'deny', 'missing workspace and global hooks must deny');
+	assert.equal(call({ globalHooksPath: globalHooks }).decision, 'allow', 'missing workspace hooks ok with verified global kit wiring');
+});

@@ -1,4 +1,5 @@
-// The builder's edit fence (rule:agent-role-table): a PreToolUse hook on Edit and Write in the builder role file.
+// The builder's edit fence (rule:agent-role-table): a PreToolUse hook on Edit and Write in the builder role file. #202-E2E R1 adds
+// the top-level Lead's read-only rule (leadReadOnly below; shadow until leadEditFence reads "enforce" in the base kit.config.json).
 // A builder works in its own git worktree; an edit outside it would land in someone else's checkout. When the
 // worktree has a unit file list (one path per line, relative to the worktree) at `git rev-parse --git-path
 // kit-unit-files.txt`, edits are also kept to that list, shell writes included. That path is inside the worktree's own
@@ -191,6 +192,46 @@ function leadFolder(target) {
 	const rel = path.relative(real(os.homedir()), target).replace(/\\/g, '/');
 	const spelled = process.platform === 'win32' ? rel.toLowerCase() : rel;
 	return /^\.claude\/projects\/[^/]+\/memory\/[^/]/.test(spelled) || /^\.t3\/scratch\/[^/]/.test(spelled);
+}
+
+// #202-E2E R1: the Lead is read-only on the worktree. Its own folders (leadFolder above) and its three plan state files stay
+// writable; every other write is a builder's. The mode comes from the base kit.config.json (origin/main) key leadEditFence, where an
+// absent key, an unreadable file or any value but "enforce" reads as "shadow" (a row is logged, the write passes). The env value
+// KIT_LEAD_EDIT_FENCE=enforce can only tighten, so a test or a cautious owner can turn it on; nothing in env turns it off.
+const LEAD_PLAN_RE = /^plans\/[^/]+\/(?:lead-state\.json|flow\.jsonl|lead-checklist\.jsonl)$/;
+const leadPlanFile = (rel) => {
+	const s = String(rel || '').replace(/\\/g, '/');
+	return LEAD_PLAN_RE.test(process.platform === 'win32' ? s.toLowerCase() : s);
+};
+
+function leadFenceMode(root) {
+	if (process.env.KIT_LEAD_EDIT_FENCE === 'enforce') return 'enforce';
+	try {
+		const r = safeSpawn.gitRead(root, ['--no-replace-objects', 'show', 'origin/main:kit.config.json'], { encoding: 'utf8' });
+		if (r.status !== 0) return 'shadow';
+		const doc = JSON.parse(r.stdout);
+		return doc && doc.leadEditFence === 'enforce' ? 'enforce' : 'shadow';
+	} catch {
+		return 'shadow';
+	}
+}
+
+// One row in kit-guard-open.log for a Lead write the fence would refuse under enforce; a failure to write it passes the call.
+function leadShadowRow(root, what, tool) {
+	try {
+		const dir = commonDirFs(root);
+		if (dir) fs.appendFileSync(path.join(dir, 'kit-guard-open.log'), `${JSON.stringify({ at: new Date().toISOString(), hook: 'edit-fence', cause: 'lead-ro-shadow', file: String(what).slice(0, 160), tool: String(tool || '').slice(0, 40), wouldDeny: true })}\n`);
+	} catch { /* a shadow row never blocks */ }
+}
+
+// The Lead's write to `what` (a path relative to the worktree, or a note for a target the fence cannot read): 0 to let it through.
+function leadReadOnly(root, what, tool) {
+	if (leadPlanFile(what)) return 0;
+	if (leadFenceMode(root) !== 'enforce') {
+		leadShadowRow(root, what, tool);
+		return 0;
+	}
+	return refuse('Blocked: ', what, ' is tracked work and the lead is read-only.\nSafe alt: hand it to a builder.');
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -401,7 +442,27 @@ function shellCall(input, cwd) {
 			return refuse('Blocked: ', String(input.tool_name), ' targets a fenced kit telemetry/memory/rail file dynamically.');
 		}
 	}
-	if (!LISTED_ROLE.test(String(input.agent_type))) return 0;
+	if (!LISTED_ROLE.test(String(input.agent_type))) {
+		// #202-E2E R1: the top-level Lead's shell writes meet the same read-only rule as its Edit and Write calls (B1-B4, B8, B10).
+		if (input.agent_id || typeof command !== 'string') return 0;
+		const opaque = [...(targets.blind || []), ...(targets.dynamic || [])];
+		if (!opaque.length && !targets.writes.length) return 0;
+		const leadTop = safeSpawn.gitRead(cwd, ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+		if (leadTop.status !== 0) return 0;
+		const leadRoot = real(path.resolve(leadTop.stdout.trim()));
+		if (opaque.length) {
+			const fault = leadReadOnly(leadRoot, `${String(input.tool_name)} write to ${String(opaque[0]).slice(0, 60)}`, input.tool_name);
+			if (fault) return fault;
+		}
+		for (const abs of targets.writes) {
+			const target = real(abs);
+			if (leadFolder(target)) continue;
+			const rel = path.relative(leadRoot, target);
+			const fault = leadReadOnly(leadRoot, rel || target, input.tool_name);
+			if (fault) return fault;
+		}
+		return 0;
+	}
 	const top = safeSpawn.gitRead(cwd, ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
 	if (top.status !== 0) {
 		// The same answer the Edit path gives: no git top level means no worktree to hold the list against.
@@ -501,6 +562,11 @@ function main(input) {
 	if (LISTED_ROLE.test(String(input.agent_type)) && (hasHardLinks(abs) || (target !== abs && hasHardLinks(target)))) {
 		process.stderr.write(`Blocked: ${rel} has multiple hard links (nlink > 1); refuse editing a shared inode.\n`);
 		return 2;
+	}
+	// #202-E2E R1: the top-level Lead edits no file of the worktree outside its plan state files (shadow by default).
+	if (isLead) {
+		const fault = leadReadOnly(root, rel, input.tool_name);
+		if (fault) return fault;
 	}
 	const listFile = listPath(root);
 	hydrateIsolatedUnitList(input, path.resolve(top.stdout.trim()), listFile);

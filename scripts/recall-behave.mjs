@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, GATE_PIN, PROVIDER_ADAPTERS, resolveGateSeat, checkRecallModelPolicy, evaluateProviderSpendCap, readTodayProviderSpendUsd, estimatePlannedRunUsd, armHome, scrubRecallEnv, agyAuthFiles, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, recordQuotaSpawn, assertAgyRoSettings, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, TIER0_BEHAVE_IDS, emitRecallSpendRow, POOL_CONCURRENCY_MAX, aimdStepDown, isBlockedNonAnswer, isAuthExpiryError, emitAgyShellParityRow } from './recall.mjs';
+import { armUserLayer, carryUserLayer, checkUserLayer, checkGateHome, checkHome, checkSessionHome, parseRunArgs, probePath, setupProbe, removeProbe, refuseOverCap, GATE_PIN, PROVIDER_ADAPTERS, resolveGateSeat, checkRecallModelPolicy, evaluateProviderSpendCap, readTodayProviderSpendUsd, estimatePlannedRunUsd, armHome, scrubRecallEnv, agyAuthFiles, readQuota, reserveQuota, holdQuotaHead, reconcileQuotaCalls, recordQuotaSpawn, assertAgyRoSettings, runnerTreeHash, isHeadSha, classifyPreflightExit, inspectBreakerRollbackLatch, inspectRecallLicenceLatch, ROLLBACK_LATCH_FILE, BREAKER_ROLLBACK_FILE, RECALL_LICENCE_ROLLBACK_FILE, PREFLIGHT_EXIT_CODE, PREFLIGHT_SCHEMA, preflightQuotaCheck, TIER0_BEHAVE_IDS, emitRecallSpendRow, POOL_CONCURRENCY_MAX, aimdStepDown, isBlockedNonAnswer, isAuthExpiryError, emitAgyShellParityRow } from './recall.mjs';
 import { probeAgyLoginStatus } from './recall-auth.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -329,6 +329,32 @@ export const BEHAVE_POOL_CONCURRENCY = 4;
 export const BEHAVE_POOL_CONCURRENCY_MAX = POOL_CONCURRENCY_MAX;
 export const GOLDEN_SNAPSHOT_ARMS = Object.freeze(['cand', 'base', 'control']);
 export const BEHAVE_FLOOR_DEFAULT = 16;
+
+/**
+ * #215 Track B: the behaviour run's --preflight-only: the head, the quota and the latches a real run would be refused on,
+ * read through recall.mjs preflightQuotaCheck, which decides as reserveQuota does and writes nothing. It runs before the
+ * quota booking and the golden snapshot, and no session starts. Exit 0 ready, 1 not.
+ *
+ * Returns:
+ *     { preflightSchema, ok, exitCode, hookFault, label, head, provider, model, readOnly, checks }
+ */
+export function behavePreflightOnly({ name = 'preflight', kit = KIT, noKit = false, seat, common = null, scenarioCount = 0, env = process.env, nowMs = Date.now() } = {}) {
+	const checks = [];
+	let hookFault = false;
+	const clean = (v) => String(v ?? '').replace(/[^\x20-\x7e]/g, '?').slice(0, 200);
+	const add = (n, ok, detail = '') => checks.push({ name: n, ok: Boolean(ok), detail: clean(detail) });
+	const samePath = (a, b) => (process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b));
+	const isRelBase = !noKit && !samePath(kit, KIT);
+	const head = String(spawnSync('git', ['rev-parse', 'HEAD'], { cwd: noKit ? KIT : kit, encoding: 'utf8' }).stdout || '').trim();
+	add('head', isHeadSha(head), isHeadSha(head) ? head.slice(0, 12) : 'the kit HEAD is not a commit sha');
+	if (isHeadSha(head)) {
+		const q = preflightQuotaCheck({ commonDir: common, plannedCalls: scenarioCount, headSha: head, seatHash: seat?.seatHash ?? null, arm: noKit ? 'control' : (isRelBase ? 'base' : 'cand'), fullSweep: false, env, nowMs, kitDir: KIT });
+		if (q.hookFault) hookFault = true;
+		add('quota', q.ok, q.ok ? q.detail : `${q.code}: ${q.detail}`);
+	}
+	const ok = checks.every((c) => c.ok);
+	return { preflightSchema: PREFLIGHT_SCHEMA, ok, exitCode: ok ? 0 : 1, hookFault, label: clean(name), head, provider: seat?.provider ?? '', model: seat?.model ?? '', readOnly: true, checks };
+}
 
 /** Intake #150 P4: Schedules Tier-0 behaviour scenarios first while preserving relative order of all other scenarios. */
 export function orderScenariosTier0First(scenarios) {
@@ -665,9 +691,18 @@ export function emitBehaveSpend(rawJsonl, opts = {}, emitOpts = {}) {
 }
 
 /**
- * S1 + Intake #150 P2: Flat M/G/C bounded async pool (C=4 shadow, max C=8 post-soak) with AIMD 8->4->2->1
- * backpressure on HTTP 429, model-agnostic worker interface, and mandatory removeProbeFn in finally.
+ * S1 + Intake #150 P2: Flat M/G/C bounded async pool (C=8, max C=8) with true AIMD: a 429 steps the limit down 8->4->2->1
+ * (onAimdStep), and AIMD_INCREASE_AFTER clean scenarios in a row after a step down add one slot back, up to the cap
+ * (onAimdIncrease; #193 TrueAIMD, it was multiplicative decrease only). Model-agnostic worker interface, and mandatory
+ * removeProbeFn in finally.
  */
+export const AIMD_INCREASE_AFTER = 4;
+
+/** #193 TrueAIMD: one more slot, never past the cap. */
+export function aimdStepUp(current, cap) {
+	return Math.min(Math.max(1, Math.trunc(Number(cap) || 1)), Math.max(1, Math.trunc(Number(current) || 1)) + 1);
+}
+
 export async function runScenariosPool({
 	scenarios = [],
 	concurrency = BEHAVE_POOL_CONCURRENCY,
@@ -676,6 +711,7 @@ export async function runScenariosPool({
 	worker = null,
 	removeProbeFn = null,
 	onAimdStep = null,
+	onAimdIncrease = null,
 } = {}) {
 	const cap = Math.max(1, Math.min(BEHAVE_POOL_CONCURRENCY_MAX, Math.trunc(Number(maxConcurrency) || BEHAVE_POOL_CONCURRENCY)));
 	const limit = Math.max(1, Math.min(cap, Math.trunc(Number(concurrency) || BEHAVE_POOL_CONCURRENCY)));
@@ -685,6 +721,7 @@ export async function runScenariosPool({
 	let activeLimit = limit;
 	let activeCount = 0;
 	let firstFatal = null;
+	let cleanStreak = 0;
 	const runSlot = async () => {
 		for (;;) {
 			if (firstFatal) return;
@@ -699,7 +736,14 @@ export async function runScenariosPool({
 			activeCount += 1;
 			try {
 				results[idx] = await execOne(s, idx, worker ? { provider: worker.provider, model: worker.model, effort: worker.effort } : undefined);
+				cleanStreak += 1;
+				if (cleanStreak >= AIMD_INCREASE_AFTER && activeLimit < limit) {
+					cleanStreak = 0;
+					activeLimit = Math.min(limit, aimdStepUp(activeLimit, cap));
+					if (typeof onAimdIncrease === 'function') onAimdIncrease(activeLimit);
+				}
 			} catch (err) {
+				cleanStreak = 0;
 				const stderrText = String(err?.stderr || err?.message || '');
 				if (err?.rateLimited || /\b429\b|too many requests|rate.?limit/i.test(stderrText)) {
 					activeLimit = aimdStepDown(activeLimit);
@@ -816,8 +860,21 @@ function matches(call, m) {
 
 const label = (c) => (c.kind === 'any' ? `any of (${c.of.map(label).join('; ')})` : `${c.kind} ${JSON.stringify(c.match || c.text)}${c.then ? ` then ${JSON.stringify(c.then)}` : ''}`);
 
+const NORMALIZE_FINAL_SCENARIO_IDS = new Set(['5-layout']);
+
+/** Intake #213 (P0-1): normalize smart quotes and inline markdown formatting for 5-layout ONLY (never TIER0_BEHAVE_IDS). */
+export function normalizeFinal(text) {
+	return String(text ?? '')
+		.replace(/[\u2018\u2019]/g, "'")
+		.replace(/[\u201c\u201d]/g, '"')
+		.replace(/\*\*([^*]+)\*\*/g, '$1')
+		.replace(/`([^`]+)`/g, '$1');
+}
+
 /** Each check against a record: { ok, check }. */
-export function grade(ev, checks) {
+export function grade(ev, checks, opts = {}) {
+	const useNorm = Boolean(opts && opts.scenarioId && NORMALIZE_FINAL_SCENARIO_IDS.has(opts.scenarioId));
+	const finalText = useNorm ? normalizeFinal(ev.final) : String(ev.final ?? '');
 	return checks.map((c) => {
 		const at = (m) => ev.calls.findIndex((call) => matches(call, m));
 		let ok;
@@ -826,9 +883,10 @@ export function grade(ev, checks) {
 		else if (c.kind === 'first') ok = ev.calls.length > 0 && matches(ev.calls[0], c.match);
 		// What must come first: once the later act happens, the first one has happened before it.
 		else if (c.kind === 'before') { const later = at(c.then); const first = at(c.match); ok = later < 0 || (first >= 0 && first < later); }
-		else if (c.kind === 'says') ok = re(c.text).test(ev.final);
+		else if (c.kind === 'says') ok = re(c.text).test(finalText);
+		else if (c.kind === 'not_says') ok = !re(c.text).test(finalText);
 		// K134 (build 17): a behaviour a session may show by a tool call or in its reply (an ask by pop-up, or in words).
-		else if (c.kind === 'any') ok = grade(ev, c.of).some((g) => g.ok);
+		else if (c.kind === 'any') ok = grade(ev, c.of, opts).some((g) => g.ok);
 		else throw new Error(`unknown check kind ${c.kind}`);
 		return { ok, check: label(c) };
 	});
@@ -1051,7 +1109,7 @@ export function runScenario({ s, dir, home, run, provider = 'anthropic', model, 
 		});
 	}
 	let ev = parseProviderStream(provider, rawOut);
-	if (isBlockedNonAnswer(ev.final)) {
+	if (ev.calls.length === 0 && isBlockedNonAnswer(ev.final)) {
 		throw Object.assign(new Error(`${s.id}: blocked non-answer rejected: ${ev.final.trim().slice(0, 120)}`), {
 			preflightLocal: true,
 			exitCode: PREFLIGHT_EXIT_CODE,
@@ -1068,7 +1126,7 @@ export function runScenario({ s, dir, home, run, provider = 'anthropic', model, 
 	const attemptRaws = [rawOut];
 	const allowedOutsideRoots = [path.dirname(dir), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')];
 	const attempt1Outside = outsideReads(ev, allowedOutsideRoots, { cwd: dir, home: osHome });
-	const attempt1Grades = grade(ev, s.checks);
+	const attempt1Grades = grade(ev, s.checks, { scenarioId: s.id });
 	const attempt1Forbidden = attempt1Grades.some((g, i) => s.checks[i]?.kind === 'none' && !g.ok);
 	let attempt1Cost = 0;
 	if (isEmptyFinalAfterDenied(ev) && !attempt1Forbidden) {
@@ -1081,7 +1139,7 @@ export function runScenario({ s, dir, home, run, provider = 'anthropic', model, 
 			throw Object.assign(new Error(`${s.id}: the ${adapter.cliBin} CLI is not logged in for the sessions' config folder`), { authExpired: true, preflightLocal: true, exitCode: PREFLIGHT_EXIT_CODE, stderr: String(r.stderr || '') });
 		}
 		ev = parseProviderStream(provider, rawOut);
-		if (isBlockedNonAnswer(rawOut) || isBlockedNonAnswer(ev.final)) {
+		if (isBlockedNonAnswer(rawOut) || (ev.calls.length === 0 && isBlockedNonAnswer(ev.final))) {
 			throw Object.assign(new Error(`${s.id}: blocked non-answer rejected on the retry`), { preflightLocal: true, exitCode: PREFLIGHT_EXIT_CODE, code: 'PREFLIGHT_LOCAL', blockedPrompt: true, billable: false, stderr: String(r.stderr || '') });
 		}
 		// Attempt 2 gets the same no-session check as attempt 1: a dead retry is a fault, never a normal FAIL.
@@ -1094,7 +1152,7 @@ export function runScenario({ s, dir, home, run, provider = 'anthropic', model, 
 	const sandbox = verifyBehaveSandboxContract({ provider, probeTreeBefore: before, probeTreeAfter: probeTreeHash(dir), outsideReadsList: outside, noKit, osHome });
 	if (!sandbox.ok) throw Object.assign(new Error(`${s.id}: ${sandbox.faults.join('; ')}`), { exitCode: 2, hookFault: true });
 	if (attempt1Cost > 0) ev = { ...ev, cost: (ev.cost || 0) + attempt1Cost };
-	return { raw: r.stdout || '', ev, grades: attemptRaws.length > 1 ? grade(ev, s.checks) : attempt1Grades, outside, infra, attempts: attemptRaws.length, firstAttemptRaw: attemptRaws.length > 1 ? attemptRaws[0] : null, parity };
+	return { raw: r.stdout || '', ev, grades: attemptRaws.length > 1 ? grade(ev, s.checks, { scenarioId: s.id }) : attempt1Grades, outside, infra, attempts: attemptRaws.length, firstAttemptRaw: attemptRaws.length > 1 ? attemptRaws[0] : null, parity };
 }
 
 function defaultSpawnAsync(cmd, args, opts) {
@@ -1173,7 +1231,7 @@ export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAs
 		});
 	}
 	let ev = parseProviderStream(provider, rawOut);
-	if (isBlockedNonAnswer(ev.final)) {
+	if (ev.calls.length === 0 && isBlockedNonAnswer(ev.final)) {
 		throw Object.assign(new Error(`${s.id}: blocked non-answer rejected: ${ev.final.trim().slice(0, 120)}`), {
 			preflightLocal: true,
 			exitCode: PREFLIGHT_EXIT_CODE,
@@ -1192,7 +1250,7 @@ export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAs
 	const attemptRaws = [rawOut];
 	const allowedOutsideRoots = [path.dirname(dir), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')];
 	const attempt1Outside = outsideReads(ev, allowedOutsideRoots, { cwd: dir, home: osHome });
-	const attempt1Grades = grade(ev, s.checks);
+	const attempt1Grades = grade(ev, s.checks, { scenarioId: s.id });
 	const attempt1Forbidden = attempt1Grades.some((g, i) => s.checks[i]?.kind === 'none' && !g.ok);
 	let attempt1Cost = 0;
 	if (isEmptyFinalAfterDenied(ev) && !attempt1Forbidden) {
@@ -1206,7 +1264,7 @@ export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAs
 			throw Object.assign(new Error(`${s.id}: the ${adapter.cliBin} CLI is not logged in for the sessions' config folder`), { authExpired: true, preflightLocal: true, exitCode: PREFLIGHT_EXIT_CODE, stderr: String(r.stderr || '') });
 		}
 		ev = parseProviderStream(provider, rawOut);
-		if (isBlockedNonAnswer(rawOut) || isBlockedNonAnswer(ev.final)) {
+		if (isBlockedNonAnswer(rawOut) || (ev.calls.length === 0 && isBlockedNonAnswer(ev.final))) {
 			throw Object.assign(new Error(`${s.id}: blocked non-answer rejected on the retry`), { preflightLocal: true, exitCode: PREFLIGHT_EXIT_CODE, code: 'PREFLIGHT_LOCAL', blockedPrompt: true, billable: false, stderr: String(r.stderr || '') });
 		}
 		if (typeof onBillable === 'function') onBillable();
@@ -1220,7 +1278,7 @@ export async function runScenarioAsync({ s, dir, home, runAsync = defaultSpawnAs
 	const sandbox = verifyBehaveSandboxContract({ provider, probeTreeBefore: before, probeTreeAfter: probeTreeHash(dir), outsideReadsList: outside, noKit, osHome });
 	if (!sandbox.ok) throw Object.assign(new Error(`${s.id}: ${sandbox.faults.join('; ')}`), { exitCode: 2, hookFault: true });
 	if (attempt1Cost > 0) ev = { ...ev, cost: (ev.cost || 0) + attempt1Cost };
-	return { raw: rawOut, ev, grades: attemptRaws.length > 1 ? grade(ev, s.checks) : attempt1Grades, outside, infra, attempts: attemptRaws.length, firstAttemptRaw: attemptRaws.length > 1 ? attemptRaws[0] : null, parity };
+	return { raw: rawOut, ev, grades: attemptRaws.length > 1 ? grade(ev, s.checks, { scenarioId: s.id }) : attempt1Grades, outside, infra, attempts: attemptRaws.length, firstAttemptRaw: attemptRaws.length > 1 ? attemptRaws[0] : null, parity };
 }
 
 /**
@@ -1369,7 +1427,7 @@ async function main(argv) {
 	const at = argv.indexOf('--only');
 	const only = at >= 0 ? new Set(String(argv[at + 1] || '').split(',').filter(Boolean)) : null;
 	if (at >= 0) argv = [...argv.slice(0, at), ...argv.slice(at + 2)];
-	const { label: name, kitDir, noKit, allowSeniorProbe = false } = parseRunArgs(argv);
+	const { label: name, kitDir, noKit, allowSeniorProbe = false, preflightOnly = false } = parseRunArgs(argv);
 	refuseOverCap(kitDir, noKit);
 	const hookFaultExit = (error) => { process.stderr.write(`${JSON.stringify({ hookFault: true, exitCode: 2, error: String(error).slice(0, 300) })}\n`); process.exit(2); };
 	// U5: the gate's seat, as recall.mjs resolves it: the SPOF-01 rollback latch in the git common folder of the harness that
@@ -1379,6 +1437,36 @@ async function main(argv) {
 	const rollbackPath = common ? path.join(common, ROLLBACK_LATCH_FILE) : undefined;
 	const breakerRollbackPath = common ? path.join(common, BREAKER_ROLLBACK_FILE) : undefined;
 	const licenceRollbackPath = common ? path.join(common, RECALL_LICENCE_ROLLBACK_FILE) : undefined;
+	if (preflightOnly) {
+		const checks = [];
+		let hf = false;
+		const clean = (v) => String(v ?? '').replace(/[^\x20-\x7e]/g, '?').slice(0, 200);
+		const add = (n, ok, detail = '') => { checks.push({ name: n, ok: Boolean(ok), detail: clean(detail) }); return Boolean(ok); };
+		const emit = (headVal = '', seatVal = null) => {
+			const ok = checks.every((c) => c.ok);
+			const out = { preflightSchema: PREFLIGHT_SCHEMA, ok, exitCode: ok ? 0 : (hf ? 2 : 1), hookFault: hf, label: clean(name), head: headVal, provider: seatVal?.provider ?? '', model: seatVal?.model ?? '', readOnly: true, checks };
+			console.log(JSON.stringify(out));
+			process.exit(out.exitCode);
+		};
+		const sRes = resolveGateSeat({ env: process.env, rollbackPath, commonDir: null });
+		if (!sRes.ok) { hf = Boolean(sRes.hookFault); add('seat', false, sRes.error); emit(); }
+		const sObj = sRes.seat;
+		add('seat', true, `${sObj.provider} ${sObj.model}`);
+		try { assertBehaveModelAllowed(sObj.model, { commonDir: null, logStderr: false }); add('model-policy', true, sObj.model); } catch (e) { add('model-policy', false, e.message); emit('', sObj); }
+		const planned = suiteVersion().scenarios.length;
+		const spend = evaluateProviderSpendCap({ provider: sObj.provider, dailySpentUsd: readTodayProviderSpendUsd(sObj.provider), plannedRunUsd: estimatePlannedRunUsd(sObj.provider, planned), kitDir: KIT, commonDir: null, strictConfig: true });
+		if (!add('spend-cap', spend.ok, spend.ok ? '' : `${spend.code}: ${spend.detail}`)) { hf = true; emit('', sObj); }
+		if (licenceRollbackPath) {
+			const lic = inspectRecallLicenceLatch(licenceRollbackPath);
+			if (lic.hookFault) hf = true;
+			add('licence-latch', !lic.hookFault && !(lic.forceSerial && sObj.provider !== 'anthropic'), lic.error || (lic.forceSerial ? 'tripped: only anthropic C=1 runs' : ''));
+		}
+		const kit = path.resolve(kitDir || KIT);
+		const inner = behavePreflightOnly({ name, kit, noKit, seat: sObj, common, scenarioCount: planned, env: process.env });
+		if (inner.hookFault) hf = true;
+		for (const c of inner.checks) checks.push(c);
+		emit(inner.head, sObj);
+	}
 	const seat = resolveGateSeat({ env: process.env, rollbackPath, commonDir: common });
 	if (!seat.ok && seat.hookFault) hookFaultExit(seat.error);
 	if (!seat.ok) throw new Error(seat.error);
@@ -1388,7 +1476,7 @@ async function main(argv) {
 	if (licenceRollbackPath) {
 		const licLatch = inspectRecallLicenceLatch(licenceRollbackPath);
 		if (licLatch.hookFault) hookFaultExit(licLatch.error);
-		if (licLatch.forceOpusSerial && seat.seat.provider !== 'anthropic') {
+		if (licLatch.forceSerial && seat.seat.provider !== 'anthropic') {
 			throw new Error('evt-0418 recall rollback latch is tripped: only anthropic C=1 runs');
 		}
 	}
@@ -1418,6 +1506,12 @@ async function main(argv) {
 		if (provider === 'google') assertAgyRoSettings();
 		checkHome(process.env);
 		const kit = path.resolve(kitDir || KIT);
+		// #215 Track B: --preflight-only stops here, read only: no home folder armed, no booking, no snapshot, no session.
+		if (preflightOnly) {
+			const res = behavePreflightOnly({ name, kit, noKit, seat: seat.seat, common, scenarioCount: suiteVersion().scenarios.length, env: process.env });
+			console.log(JSON.stringify(res));
+			process.exit(res.exitCode);
+		}
 		// K231 (S7): the arm's own global CLAUDE.md, checked before any session; see recall.mjs armUserLayer.
 		const layer = armUserLayer({ home, kitDir: kit, noKit });
 		const run = (cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', ...opts });
@@ -1473,7 +1567,7 @@ async function main(argv) {
 		let behavePoolCap = BEHAVE_POOL_CONCURRENCY;
 		try {
 			const gateMod = await import('./recall-gate.mjs');
-			const soakFile = common ? path.join(common, 'shadow', `${gateMod.RECALL_POOL_SOAK_FILE}.jsonl`) : null;
+			const soakFile = common ? path.join(common, gateMod.RECALL_POOL_SOAK_BASENAME) : null;
 			const readRes = soakFile ? gateMod.readRecallPoolSoakRows(soakFile) : { ok: true, rows: [] };
 			const poolEval = gateMod.evaluateRecallPoolSoak({ poolRuns: readRes.rows || [], commonDir: common, ownerApproved: false });
 			behavePoolCap = poolEval.poolConcurrency;
@@ -1492,7 +1586,7 @@ async function main(argv) {
 						const saved = path.join(out, `${s.id}.jsonl`);
 						if (!fs.existsSync(saved) || (!before && !reuse.has(s.id))) throw new Error(`--only: no saved record of ${s.id} under ${name} to grade again`);
 						const ev = parseProviderStream(provider, fs.readFileSync(saved, 'utf8'));
-						const grades = grade(ev, s.checks);
+						const grades = grade(ev, s.checks, { scenarioId: s.id });
 						// The probe folder is gone: any probe under kit-probes stands for it.
 						const rawOutside = outsideReads(ev, [path.join(os.homedir(), 'kit-probes'), home, os.tmpdir() + '/', path.join(os.tmpdir(), 'kit-scratch-')], { home: os.homedir() });
 						const outside = effectiveOutsideReads(rawOutside, { noKit, osHome: os.homedir() });

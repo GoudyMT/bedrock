@@ -8,6 +8,41 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
+// #214 U7: the owner's-terminal test below reads the tool markers only (never sessionMarkers, so an owner pop-up push from a
+// Claude session, with its session id set, is never held on a recorded snag). This list is the core floor; agent-markers.json
+// can only add to it. A registry that is a link, not a plain file, unreadable or not valid JSON fails closed (the push is
+// held with exit 2); an absent one (a lone copy of this file) leaves the floor, which is never ownerTerminal.
+const TOOL_FLOOR = ['AI_AGENT', 'CLAUDECODE', 'ANTIGRAVITY_AGENT'];
+function toolMarkerNames() {
+	const fail = (file, why) => new Error(`agent-markers.json cannot be trusted (${why}): ${file}`);
+	const near = path.join(__dirname, 'agent-markers.json');
+	const repoRoot = path.resolve(__dirname, '..', '..');
+	const candidates = fs.existsSync(path.join(repoRoot, 'scripts', 'kit.mjs')) ? [near, path.join(repoRoot, 'user', 'kit-tools', 'agent-markers.json')] : [near];
+	for (const file of candidates) {
+		let st;
+		try { st = fs.lstatSync(file); } catch (e) { if (e && e.code === 'ENOENT') continue; throw fail(file, `stat ${e && e.code}`); }
+		if (st.isSymbolicLink() || !st.isFile()) throw fail(file, 'not a plain file');
+		if (st.size > 4096) throw fail(file, 'too large');
+		let doc;
+		let fd = null;
+		try {
+			fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+			if (!fs.fstatSync(fd).isFile()) throw new Error('not a plain file');
+			doc = JSON.parse(fs.readFileSync(fd, 'utf8'));
+		} catch (e) {
+			throw fail(file, `read ${e && (e.code || e.message)}`);
+		} finally {
+			if (fd !== null) try { fs.closeSync(fd); } catch { /* ignore */ }
+		}
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw fail(file, 'not an object');
+		for (const k of ['toolMarkers', 'sessionMarkers', 'ciMarkers']) {
+			if (!Array.isArray(doc[k]) || doc[k].length > 64 || !doc[k].every((n) => typeof n === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(n))) throw fail(file, `bad ${k}`);
+		}
+		return [...new Set([...TOOL_FLOOR, ...doc.toolMarkers])];
+	}
+	return TOOL_FLOOR;
+}
+
 const SNAG_FILE = 'kit-hook-snag.json';
 const SNAG_MAX_BYTES = 4096;
 const CARD_MAX_BYTES = 600;
@@ -746,7 +781,14 @@ function runCli(argv) {
 			}
 		}
 		if (!matched) return 0;
-		const ownerTerminal = process.env.KIT_OWNER_PUSH === '1' && !process.env.AI_AGENT && !process.env.CLAUDECODE && !process.env.ANTIGRAVITY_AGENT;
+		let toolMarkers;
+		try {
+			toolMarkers = toolMarkerNames();
+		} catch (e) {
+			process.stderr.write(`WHY: push blocked, ${e.message}\nFIX: restore agent-markers.json from the kit, or ask the owner to reinstall it.\nSCOPE: every push over a recorded snag, until the file is whole.\n`);
+			return 2;
+		}
+		const ownerTerminal = process.env.KIT_OWNER_PUSH === '1' && !toolMarkers.some((k) => process.env[k]);
 		if (ownerTerminal || hasNonceWaiver(state.snag, { repo: root })) return 0;
 		process.stderr.write(`${formatEscalationCard({ snag: state.snag, verb: 'git push (cross-worktree)' })}\n`);
 		return 1;

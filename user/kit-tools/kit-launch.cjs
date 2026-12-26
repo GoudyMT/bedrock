@@ -1,8 +1,9 @@
 'use strict';
 // The guard launcher (V3, 1.25.1). A project cannot guard itself: in 1.25.0 a patch, a branch, a stash or a script the
 // agent wrote replaced the project's guard files, and the next call ran the replaced guard (workbench
-// results/v3-proof/RESULT.md). So the one PreToolUse entry lives in the Claude config folder's settings.json, which a
-// project file cannot rewrite, and it runs from here. Before every call it hashes the project's guard files against
+// results/v3-proof/RESULT.md). So the tool-guard PreToolUse entry lives in the Claude config folder's settings.json,
+// which a project file cannot rewrite, and it runs from here. (Since v2.6.0 / #201, project settings.json also wires
+// one narrow PreToolUse Skill hook to kit-hook.cjs skill-gate with onFailure: "block"; no tool guard runs there.) Before every call it hashes the project's guard files against
 // the record `kit.mjs install project` wrote beside it, outside the project. Any difference holds every call until
 // install puts the kit's copies back; with none, it runs the project's guard in this process, from the bytes it just
 // hashed, so a file swapped after the check is never the one that runs.
@@ -473,8 +474,195 @@ function describe(v, rec, dir) {
 // record a swapped guard as good (the second pass on 0772397). A link anywhere in it leaves it unpinned: no fix line.
 // Of its git folder, the parts that name programs git runs or what it reads count (config, info, hooks); a .git file
 // (a worktree whose git folder is elsewhere) leaves it unpinned.
-const KIT_SKIP = new Set(['reports', 'node_modules', 'tests', 'scrub.local.json']);
+const KIT_SKIP = new Set(['reports', 'node_modules', 'tests', 'scrub.local.json', '.kit', '.t3', '.claude']);
 const GIT_KEEP = new Set(['config', 'config.worktree', 'commondir', 'info', 'hooks']);
+const GIT_EXCLUDE = new Set(['.git/info/exclude', '@gitdir/info/exclude', '@common/info/exclude']);
+const GIT_CONFIG = new Set(['.git/config', '.git/config.worktree', '@gitdir/config', '@gitdir/config.worktree', '@common/config', '@common/config.worktree']);
+const BRANCH_STRIP_KEYS = new Set([
+	't3-merge-base',
+	't3-merge-base-ref',
+	'gh-merge-base',
+	'vscode-merge-base',
+	'description',
+	'remote',
+	'pushremote',
+	'merge',
+	'rebase',
+]);
+const REBASE_VAL_RE = /^(?:true|false|merges|interactive|preserve|i|m|p|f|t|yes|no|on|off|1|0)$/i;
+const REMOTE_VAL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const REF_VAL_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$/;
+
+function isSafeRefValue(val) {
+	if (!REF_VAL_RE.test(val)) return false;
+	if (val.includes('..') || val.includes('//') || val.includes('/.') || val.includes('@{')) return false;
+	if (val.endsWith('/') || val.endsWith('.') || val.endsWith('.lock')) return false;
+	return true;
+}
+
+function unquoteGitVal(raw) {
+	const s = raw.trim();
+	if (!s) return null;
+	let out = '';
+	let inQuote = false;
+	for (let i = 0; i < s.length; i++) {
+		const ch = s[i];
+		if (ch === '\\') {
+			if (i + 1 >= s.length) return null;
+			const next = s[++i];
+			if (next === '\\' || next === '"') out += next;
+			else return null;
+			continue;
+		}
+		if (ch === '"') { inQuote = !inQuote; continue; }
+		if (!inQuote && (ch === '#' || ch === ';')) return null;
+		out += ch;
+	}
+	if (inQuote) return null;
+	return out;
+}
+
+function isAllowedBranchValue(key, rawVal) {
+	const val = unquoteGitVal(rawVal);
+	if (val === null || val === '') return false;
+	if (/[\x00-\x1f\x7f]/.test(val)) return false;
+	if (key === 'rebase') return REBASE_VAL_RE.test(val);
+	if (key === 'remote' || key === 'pushremote') return REMOTE_VAL_RE.test(val) && !val.includes('..');
+	if (key === 'merge') return val.startsWith('refs/heads/') && isSafeRefValue(val);
+	if (key === 'description') return val.length <= 4096;
+	return isSafeRefValue(val);
+}
+
+function parseConfigHeader(content) {
+	if (!content.startsWith('[')) return null;
+	let i = 1;
+	while (i < content.length && /[A-Za-z0-9.-]/.test(content[i])) i++;
+	if (i === 1) return { valid: false };
+	const secName = content.slice(1, i).toLowerCase();
+	if (content[i] === ']') {
+		const rest = content.slice(i + 1).trim();
+		if (rest && rest[0] !== '#' && rest[0] !== ';') {
+			return { valid: true, isBranch: false, secName, hasSub: false, hasInlineRest: true };
+		}
+		return { valid: true, isBranch: false, secName, hasSub: false, hasInlineRest: false };
+	}
+	if (content[i] !== ' ' && content[i] !== '\t') return { valid: false };
+	while (i < content.length && (content[i] === ' ' || content[i] === '\t')) i++;
+	if (content[i] !== '"') return { valid: false };
+	i++;
+	let sub = '';
+	let closed = false;
+	for (; i < content.length; i++) {
+		const ch = content[i];
+		if (ch === '\\') {
+			if (i + 1 >= content.length) return { valid: false };
+			const next = content[++i];
+			if (next === '\\' || next === '"') sub += next;
+			else return { valid: false };
+			continue;
+		}
+		if (ch === '"') { closed = true; i++; break; }
+		sub += ch;
+	}
+	if (!closed || !sub) return { valid: false };
+	while (i < content.length && (content[i] === ' ' || content[i] === '\t')) i++;
+	if (content[i] !== ']') return { valid: false };
+	const rest = content.slice(i + 1).trim();
+	const isBranch = secName === 'branch';
+	if (rest && rest[0] !== '#' && rest[0] !== ';') {
+		if (isBranch) return { valid: false };
+		return { valid: true, isBranch: false, secName, hasSub: true, hasInlineRest: true };
+	}
+	return { valid: true, isBranch, secName, hasSub: true, hasInlineRest: false };
+}
+
+function lineHasBadQuotesOrCont(line) {
+	let inQuote = false;
+	let i = 0;
+	while (i < line.length) {
+		const ch = line[i];
+		if (!inQuote && (ch === '#' || ch === ';')) return false;
+		if (ch === '\\') {
+			if (i + 1 >= line.length) return true;
+			i += 2;
+			continue;
+		}
+		if (ch === '"') inQuote = !inQuote;
+		i++;
+	}
+	return inQuote;
+}
+
+/**
+ * Canonicalize git config bytes by stripping only allowlisted [branch "<n>"] keys with validated values
+ * and dropping headers that become empty after stripping. Returns raw bytes on any suspicious or ambiguous syntax.
+ */
+function canonicalGitConfig(buf) {
+	if (!Buffer.isBuffer(buf)) buf = Buffer.from(buf);
+	if (buf.length === 0) return buf;
+	if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) return buf;
+	if (buf.length >= 2 && ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff))) return buf;
+	for (let i = 0; i < buf.length; i++) {
+		const b = buf[i];
+		if (b === 0x00 || b === 0x0b || b === 0x0c) return buf;
+		if (b === 0x0d && (i + 1 >= buf.length || buf[i + 1] !== 0x0a)) return buf;
+	}
+	const text = buf.toString('utf8');
+	if (!Buffer.from(text, 'utf8').equals(buf)) return buf;
+	const norm = text.replace(/\r\n/g, '\n');
+	const rawLines = norm.split('\n');
+	const hadTrailingNl = norm.endsWith('\n');
+	if (hadTrailingNl) rawLines.pop();
+
+	const sections = [];
+	let cur = { header: null, isBranch: false, lines: [] };
+	sections.push(cur);
+
+	for (const line of rawLines) {
+		if (lineHasBadQuotesOrCont(line)) return buf;
+		const trimmed = line.trimStart();
+		if (trimmed.startsWith('[')) {
+			const hdr = parseConfigHeader(trimmed);
+			if (!hdr || !hdr.valid) return buf;
+			cur = { header: line, isBranch: hdr.isBranch, lines: [] };
+			sections.push(cur);
+			continue;
+		}
+		if (!trimmed || trimmed[0] === '#' || trimmed[0] === ';') {
+			cur.lines.push({ text: line, stripped: false });
+			continue;
+		}
+		const eq = trimmed.indexOf('=');
+		if (eq < 0) {
+			if (!/^[A-Za-z][A-Za-z0-9-]*$/.test(trimmed.trim())) return buf;
+			cur.lines.push({ text: line, stripped: false });
+			continue;
+		}
+		const key = trimmed.slice(0, eq).trim().toLowerCase();
+		const val = trimmed.slice(eq + 1);
+		if (!/^[A-Za-z][A-Za-z0-9-]*$/.test(key)) return buf;
+		if (cur.isBranch && BRANCH_STRIP_KEYS.has(key)) {
+			if (!isAllowedBranchValue(key, val)) return buf;
+			cur.lines.push({ text: line, stripped: true });
+		} else {
+			cur.lines.push({ text: line, stripped: false });
+		}
+	}
+
+	const outLines = [];
+	for (const sec of sections) {
+		const strippedCount = sec.lines.filter((l) => l.stripped).length;
+		const kept = sec.lines.filter((l) => !l.stripped);
+		const keptNonBlank = kept.filter((l) => l.text.trim() !== '').length;
+		if (sec.header !== null) {
+			if (sec.isBranch && strippedCount > 0 && keptNonBlank === 0) continue;
+			outLines.push(sec.header);
+		}
+		for (const l of kept) outLines.push(l.text);
+	}
+	return Buffer.from(outLines.join('\n') + (hadTrailingNl && outLines.length > 0 ? '\n' : ''), 'utf8');
+}
+
 function kitFingerprint(kitDir) {
 	const h = crypto.createHash('sha256');
 	// A git folder counts only its parts that name programs git runs or what it reads.
@@ -485,8 +673,13 @@ function kitFingerprint(kitDir) {
 			if (gitTop(rel) && !GIT_KEEP.has(e.name)) continue;
 			const r = rel + e.name;
 			if (e.isSymbolicLink()) throw new Error('link');
+			if (GIT_EXCLUDE.has(r)) continue;
 			if (e.isDirectory()) walk(path.join(abs, e.name), r + '/');
-			else if (e.isFile()) h.update(`${r}\0${sha(fs.readFileSync(path.join(abs, e.name)))}\n`);
+			else if (e.isFile()) {
+				const raw = fs.readFileSync(path.join(abs, e.name));
+				const data = GIT_CONFIG.has(r) ? canonicalGitConfig(raw) : raw;
+				h.update(`${r}\0${sha(data)}\n`);
+			}
 		}
 	};
 	try {
@@ -499,11 +692,16 @@ function kitFingerprint(kitDir) {
 			const m = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(dotGit, 'utf8'));
 			if (!m) throw new Error('a .git file that names no git folder');
 			const own = path.resolve(top, m[1]);
+			if (fs.lstatSync(own).isSymbolicLink()) throw new Error('link');
 			h.update(`@gitdir\0${posix(own)}\n`);
 			walk(own, '@gitdir/');
 			let common = null;
 			try { common = path.resolve(own, fs.readFileSync(path.join(own, 'commondir'), 'utf8').trim()); } catch { /* none */ }
-			if (common) { h.update(`@common\0${posix(common)}\n`); walk(common, '@common/'); }
+			if (common) {
+				if (fs.lstatSync(common).isSymbolicLink()) throw new Error('link');
+				h.update(`@common\0${posix(common)}\n`);
+				walk(common, '@common/');
+			}
 		}
 	} catch { return null; }
 	return h.digest('hex');
@@ -1370,6 +1568,44 @@ function runLifted(input) {
 		}
 	} catch (e) { cause = `agent-model.cjs lifted() failed: ${e && e.message}`; }
 	if (cause) logLiftFailure(input, cause);
+	recordLiftEpisode(input);
+}
+
+// #192 best-effort episode writer seam: appends a hook episode when a hold is lifted; skips in CI/tests/no-dashboard.
+function recordLiftEpisode(input) {
+	try {
+		if (process.env.CI || process.env.GITHUB_ACTIONS || process.env.NODE_TEST_CONTEXT || process.env.KIT_NO_DASHBOARD === '1') return { ok: false, skipped: true };
+		const common = gitCommonDirFs((input && input.cwd) || process.cwd());
+		if (!common) return { ok: false, skipped: true };
+		const mod = require('./event-log.mjs');
+		if (!mod || typeof mod.appendEpisodeBestEffort !== 'function') return { ok: false, skipped: true };
+		return mod.appendEpisodeBestEffort(common, { kind: 'hook', detail: String((input && input.tool_name) || 'lifted').slice(0, 80) });
+	} catch {
+		return { ok: false, skipped: true };
+	}
+}
+
+// #204 guarded Claude memory adapter seam: skips on missing adapter, propagates kill-switch faults (exitCode 2).
+function runClaudeMemoryAdapter(input, opts = {}) {
+	let adapter;
+	try {
+		adapter = require('./memory-adapters/claude.mjs');
+	} catch (err) {
+		if (err && (err.code === 'MODULE_NOT_FOUND' || /Cannot find module/.test(String(err.message || '')))) {
+			return { ok: true, skipped: true, text: '', bytes: 0, output: null };
+		}
+		return { ok: false, fault: true, ch1: 'mem:off(fault)', text: '', bytes: 0, output: null };
+	}
+	if (!adapter || typeof adapter.runClaudeMemoryHook !== 'function') {
+		return { ok: true, skipped: true, text: '', bytes: 0, output: null };
+	}
+	return adapter.runClaudeMemoryHook({
+		hook_event_name: (input && typeof input.hook_event_name === 'string' && input.hook_event_name) || 'PreToolUse',
+		cwd: (input && input.cwd) || process.cwd(),
+		tool_name: String((input && input.tool_name) || ''),
+		tool_input: (input && input.tool_input && typeof input.tool_input === 'object') ? input.tool_input : {},
+		session_id: String((input && input.session_id) || ''),
+	}, { claudeHome: HOME, ...opts });
 }
 
 // macOS keeps /var, /tmp and /etc as the system's own links into /private.
@@ -2737,4 +2973,4 @@ if (require.main === module) {
 	else if (ackEligible) process.stdout.write(JSON.stringify({ kitAck: true }));
 }
 
-module.exports = { resolveNode, START_FALLBACK,CONFIG_FALLBACK, configChangeNodeCheck, UNFAMILIAR_NOTICE,configChangeAnswer, otherHomeTool, gone, kitFingerprint, runGuard, verify, settingsProblem, oldGuardEntries, runsKitGuard, recordName, legacyRecordName, recordDir, findProject, isFix, launchCommand, launcherWired, installedNode, shellDir, shq, hooksPathNow, validateHookOnFailure, userLayerLag, extractClaudeImports, detectAgentsMdShadow, skillShellDirectives, checkUnrecordedSetupGate, selfHostingKitRepo, runInstalledTestScope, m7Approved, blocksApproveCeremony, PROOF_RECORD };
+module.exports = { resolveNode, START_FALLBACK,CONFIG_FALLBACK, configChangeNodeCheck, UNFAMILIAR_NOTICE,configChangeAnswer, otherHomeTool, gone, canonicalGitConfig, kitFingerprint, runGuard, verify, settingsProblem, oldGuardEntries, runsKitGuard, recordName, legacyRecordName, recordDir, findProject, isFix, launchCommand, launcherWired, installedNode, shellDir, shq, hooksPathNow, validateHookOnFailure, userLayerLag, extractClaudeImports, detectAgentsMdShadow, skillShellDirectives, checkUnrecordedSetupGate, selfHostingKitRepo, runInstalledTestScope, m7Approved, blocksApproveCeremony, recordLiftEpisode, runClaudeMemoryAdapter, PROOF_RECORD };

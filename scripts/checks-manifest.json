@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "rollbackLatchPath": null,
+  "note": "One list of the checks a push must pass. local and ci must be the same args: a check that runs lighter on a machine than in CI is the drift that cost build churn (intake 194, cause L3).",
+  "checks": [
+    { "id": "verify", "script": "scripts/verify.mjs", "local": ["--strict"], "ci": ["--strict"], "required": true },
+    { "id": "pre-grade", "script": "scripts/pre-grade-check.mjs", "local": [], "ci": [], "required": true },
+    { "id": "coherence", "script": "scripts/coherence-audit.mjs", "local": [], "ci": [], "required": true },
+    { "id": "test-check", "script": "scripts/test-check.mjs", "local": [], "ci": [], "required": true }
+  ]
+}

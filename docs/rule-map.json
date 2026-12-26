@@ -122,11 +122,14 @@
     "tests/board-ledger.test.mjs",
     "tests/kit-helpers.mjs",
     "tests/kit-install.test.mjs",
+    "tests/kit-rules-block.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/kit-sweep.test.mjs",
     "tests/overwatch.test.mjs",
+    "tests/pre-grade.test.mjs",
     "tests/recall-v250-flips.test.mjs",
-    "tests/size-band.test.mjs"
+    "tests/size-band.test.mjs",
+    "tests/use-check.test.mjs"
    ],
    "workflows": []
   },
@@ -203,6 +206,7 @@
     "tests/kit-plugin.test.mjs",
     "tests/kit-recall.test.mjs",
     "tests/kit-report.test.mjs",
+    "tests/kit-rules-block.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/kit-sweep-budget.test.mjs",
     "tests/kit-sweep-outcome.test.mjs",
@@ -232,6 +236,7 @@
     "tests/test-value.test.mjs",
     "tests/tool-latency-audit.test.mjs",
     "tests/use-check.test.mjs",
+    "tests/vendor-parity.test.mjs",
     "tests/watch.test.mjs"
    ],
    "workflows": []
@@ -490,6 +495,7 @@
     "tests/kit-plugin.test.mjs",
     "tests/kit-recall.test.mjs",
     "tests/kit-report.test.mjs",
+    "tests/kit-rules-block.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/kit-sweep-outcome.test.mjs",
     "tests/loop.test.mjs",
@@ -643,14 +649,19 @@
     "tests/judgment-guard.test.mjs",
     "tests/kit-agy-install.test.mjs",
     "tests/kit-approve.test.mjs",
+    "tests/kit-hooks.test.mjs",
     "tests/kit-install.test.mjs",
     "tests/kit-plugin.test.mjs",
     "tests/kit-push-secrets.test.mjs",
     "tests/kit-recall.test.mjs",
     "tests/kit-report.test.mjs",
+    "tests/kit-retention.test.mjs",
+    "tests/kit-scrub.test.mjs",
+    "tests/kit-self-host-install.test.mjs",
     "tests/launcher-verify.test.mjs",
     "tests/link-scan.test.mjs",
     "tests/memory-curator.test.mjs",
+    "tests/memory-hook-core.test.mjs",
     "tests/memory-kill.test.mjs",
     "tests/owner-proof.test.mjs",
     "tests/pr-scope.test.mjs",
@@ -665,12 +676,14 @@
     "tests/recall-pool-soak.test.mjs",
     "tests/recall-v250-flips.test.mjs",
     "tests/resume-packet.test.mjs",
+    "tests/settings-hardening.test.mjs",
     "tests/slop-audit.test.mjs",
     "tests/spof20-core.test.mjs",
     "tests/springboard-core.test.mjs",
     "tests/sweep-s2-hardening.test.mjs",
     "tests/test-check-a1.test.mjs",
     "tests/test-lock.test.mjs",
+    "tests/vendor-parity.test.mjs",
     "tests/what-holds.test.mjs",
     "tests/worker.test.mjs"
    ],
@@ -827,6 +840,7 @@
    "tests": [
     "tests/kit-hooks.test.mjs",
     "tests/kit-install.test.mjs",
+    "tests/kit-rules-block.test.mjs",
     "tests/state.test.mjs"
    ],
    "workflows": []

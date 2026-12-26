@@ -2083,6 +2083,26 @@ function check(input) {
 			emitEffortPolicyShadow({ role: shadowRole, effort: effVal, wouldDeny: Boolean(effortWhy || effortErr), ok: !effortErr, hookFault: Boolean(effortErr), canary: false });
 			gate = 'agent-model';
 		}
+		// #202 B2: the 4-tier ceiling and the sweep cap, under the tier-ceiling hold (shadow until holds.json says enforce). The
+		// brief names them in labelled lines: Tier-Ceiling: T2, Fallback: true, Same-Tier-Tried: true, Sweep-Count: 1. The session
+		// id rides on the row so lane-ctl can bind a lane to the session that spawned it.
+		if (spawnTool) {
+			gate = 'tier-ceiling';
+			const tierHold = holdMode('tier-ceiling');
+			const enforceTier = tierHold.mode === 'enforce';
+			const tv = tierCeilingVerdict({
+				model, effort: seatEffortOf(tool, call), ceiling: lineValue(prompt, 'tier-ceiling'),
+				fallback: /^true$/i.test(lineValue(prompt, 'fallback') || ''), sameTierTried: /^true$/i.test(lineValue(prompt, 'same-tier-tried') || ''),
+			});
+			const sweepRaw = lineValue(prompt, 'sweep-count');
+			const sv = sweepRaw === null ? null : sweepCapVerdict(/^\d+$/.test(sweepRaw) ? Number(sweepRaw) : NaN);
+			for (const v of [tv, sv]) {
+				if (!v) continue;
+				logRow(cwd, { type, model: logModel, want: null, why: asciiCap(v.why, 200), code: v.code, session: asciiCap(String((input && input.session_id) || ''), 64), ...(enforceTier ? {} : { wouldDeny: true }) }, tierHold);
+				if (enforceTier) refuse = refuse || deny(asciiCap(v.why));
+			}
+			gate = 'agent-model';
+		}
 		// The list gate: a tester, writer or builder spawn waits for kit-unit-files.txt in the worktree its brief names. Isolated
 		// spawns pass (their worktree does not exist until the spawn); a worktree git cannot read passes and is logged.
 		const role = listRole(type, prompt, ['tester', 'writer', 'builder']);
@@ -2364,8 +2384,9 @@ function stageIsolatedUnitLock(input) {
 }
 
 // EVT-0418 P1: vendor-neutral seatLicences[] policy (T1 GUARD_PATHS, T2 HAND_BACK, T3 live step-up) and
-// <git-common>/evt-0418-recall-rollback.json latch (wx tmp+rename, 0600, lstatSync fail-closed).
-const RECALL_LICENCE_LATCH = 'evt-0418-recall-rollback.json';
+// <git-common>/kit-evt-0418-recall-rollback.json (+ legacy evt-0418-recall-rollback.json) latch (wx tmp+rename, 0600, lstatSync fail-closed).
+const RECALL_LICENCE_LATCH = 'kit-evt-0418-recall-rollback.json';
+const RECALL_LICENCE_LATCH_LEGACY = 'evt-0418-recall-rollback.json';
 const RECALL_LICENCE_LATCH_MAX = 4096;
 const NG125_PARITY_WORDING = 0.9928;
 const NG125_PARITY_BEHAVE = 0.9877;
@@ -2391,9 +2412,7 @@ function isTier2OffloadExemptRole(role, extraText = '') {
 	return false;
 }
 
-function inspectRecallLicenceLatch(common) {
-	if (!common || typeof common !== 'string') return { tripped: false, exitCode: 0, hookFault: false };
-	const file = path.join(common, RECALL_LICENCE_LATCH);
+function inspectOneRecallLicenceLatch(file) {
 	let st;
 	try { st = fs.lstatSync(file); } catch (e) {
 		if (e && e.code === 'ENOENT') return { tripped: false, exitCode: 0, hookFault: false };
@@ -2416,6 +2435,16 @@ function inspectRecallLicenceLatch(common) {
 	} catch {
 		return { tripped: true, exitCode: 0, hookFault: false, reason: 'corrupt_json' };
 	}
+}
+
+function inspectRecallLicenceLatch(common) {
+	if (!common || typeof common !== 'string') return { tripped: false, exitCode: 0, hookFault: false };
+	const results = [RECALL_LICENCE_LATCH, RECALL_LICENCE_LATCH_LEGACY].map((name) => inspectOneRecallLicenceLatch(path.join(common, name)));
+	const fault = results.find((r) => r.hookFault);
+	if (fault) return fault;
+	const tripped = results.find((r) => r.tripped);
+	if (tripped) return tripped;
+	return { tripped: false, exitCode: 0, hookFault: false };
 }
 
 function tripRecallLicenceLatch(common, { reason = 'agent_model_trip', at = new Date().toISOString() } = {}) {
@@ -2684,10 +2713,20 @@ function isShadowTestIsolated() {
 	if (path.resolve(__dirname).toLowerCase().startsWith(tmp)) return true;
 	return false;
 }
+// EVT-0732 (MK 542e3a0): a spawn whose role and model are both unresolved (role 'unknown' and model 'default') is a probe with no
+// seat to judge. 23 of 39 live rows were exactly that, and they blocked graduation as false positives. Such a row is skipped, never
+// written; a row with either a real role or a real model still goes out, so a genuine miss is still counted.
+function isUnresolvedShadowValue(v, placeholder) {
+	const s = String(v == null ? '' : v).trim().toLowerCase();
+	return s === '' || s === placeholder;
+}
 function emitC4PortabilityShadow(record = {}, opts = {}) {
 	try {
 		const override = opts.filePath || process.env.KIT_C4_SHADOW_PATH || '';
 		if (!override && isShadowTestIsolated()) return { ok: true, skipped: true, hookFault: false };
+		if (!record.wouldDeny && !record.hookFault && isUnresolvedShadowValue(record.role, 'unknown') && isUnresolvedShadowValue(record.model, 'default')) {
+			return { ok: true, skipped: true, hookFault: false, reason: 'unknown_default_fp' };
+		}
 		const file = override || path.join(os.homedir(), '.t3', 'scratch', C4_SHADOW_BASENAME);
 		const payload = {
 			at: shadowRedact(record.at || new Date().toISOString(), 40),
@@ -2708,6 +2747,10 @@ function emitEffortPolicyShadow(record = {}, opts = {}) {
 	try {
 		const override = opts.filePath || process.env.KIT_EFFORT_SHADOW_PATH || '';
 		if (!override && isShadowTestIsolated()) return { ok: true, skipped: true, hookFault: false };
+		// EVT-0732: the 6 Dec-19 rows were role 'unknown' with the default effort: no seat was judged, so no row is written.
+		if (!record.wouldDeny && !record.hookFault && isUnresolvedShadowValue(record.role, 'unknown') && isUnresolvedShadowValue(record.effort, 'medium')) {
+			return { ok: true, skipped: true, hookFault: false, reason: 'unknown_default_fp' };
+		}
 		const file = override || path.join(os.homedir(), '.t3', 'scratch', EFFORT_SHADOW_BASENAME);
 		const payload = {
 			at: shadowRedact(record.at || new Date().toISOString(), 40),
@@ -2725,4 +2768,95 @@ function emitEffortPolicyShadow(record = {}, opts = {}) {
 	}
 }
 
-module.exports = { check, lifted, GUARD_PATHS, idsOf, stageIsolatedUnitLock, normalizeTier4Id, isTier4, fallbackTable, evaluateSeatLicence, tripRecallLicenceLatch, emitC4PortabilityShadow, emitEffortPolicyShadow, SHADOW_CONFIG, isTier2OffloadExemptRole, TIER2_OFFLOAD_EXEMPT_ROLES, RANK1_STEPUP_OFFLOAD, deliverPreToolMemory, buildHookSeatTuple, verifySpawnMemoryGuards };
+// ---------------------------------------------------------------------------------------------------------------------
+// #202 B2: the locked 4-tier ceiling, the sweep cap and the Lead search budget. Every verdict is pure; the hold ids tier-ceiling,
+// and lead-search-budget in holds.json decide whether a verdict only logs (shadow, the default) or refuses (enforce).
+// A copy of the catalog in user/kit-tools/tier-budget.mjs (this file is CommonJS and cannot load an ES module on a hot path).
+const TIER_IDS = Object.freeze({
+	1: ['claude-haiku-5-5', 'gemini-3.8-flash', 'grok-4.5', 'grok-4.7-build-fast', 'codex-mini'],
+	2: ['claude-sonnet-5-5', 'gemini-4-hydrogen', 'gemini-helium', 'grok-4.6', 'gpt-5.4-mini'],
+	3: ['claude-opus-5-5', 'gemini-4-neon', 'gemini-pro-orchestrator-neon', 'gemini-4-argon', 'gemini-pro-orchestrator-argon', 'grok-4.7', 'gpt-5.4'],
+	4: ['claude-fable-5-2', 'gemini-4-carbon', 'gemini-pro-orchestrator', 'codex-astro'],
+});
+const TIER_OF = new Map();
+for (const n of [1, 2, 3, 4]) for (const id of TIER_IDS[n]) TIER_OF.set(id, n);
+const TIER_ALIASES = Object.freeze({ 'haiku-5-5': 'claude-haiku-5-5', 'sonnet-5-5': 'claude-sonnet-5-5', 'opus-5-5': 'claude-opus-5-5', 'fable-5-2': 'claude-fable-5-2', astro: 'codex-astro' });
+const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh'];
+const SWEEP_CAP = 2;
+const LEAD_SEARCH_BUDGET = 8;
+const CLAUDE_56 = /(?:^|[/\s_-])(?:claude[-_]?)?(?:haiku|sonnet|opus|fable)[-_]?5[._-]6(?:$|[^0-9])/i;
+
+// The tier of a model at an effort. gemini-4-hydrogen is a seat only from medium up, and grok-4.7 only at xhigh, so below those
+// efforts the model is not in the catalog at all (null). Null too for an unknown or Claude 5.6 id.
+function effectiveTierOf(model, effort) {
+	const raw = String(model || '').trim().toLowerCase();
+	if (!raw || CLAUDE_56.test(raw)) return null;
+	const id = Object.hasOwn(TIER_ALIASES, raw) ? TIER_ALIASES[raw] : raw;
+	const base = TIER_OF.get(id);
+	if (!base) return null;
+	const eff = EFFORT_ORDER.indexOf(String(effort || 'medium').toLowerCase());
+	if (id === 'gemini-4-hydrogen' && eff >= 0 && eff < EFFORT_ORDER.indexOf('medium')) return null;
+	if (id === 'grok-4.7' && eff >= 0 && eff < EFFORT_ORDER.indexOf('xhigh')) return null;
+	return base;
+}
+
+/**
+ * The 4-tier ceiling for one spawn.
+ *
+ * Args:
+ *     opts: { model, effort, ceiling (1-4 or "T2"), fallback (boolean), sameTierTried (boolean) }
+ *
+ * Returns:
+ *     null when the spawn is inside its ceiling (or names none); else { code, why } with a refusal reason of at most 200 bytes
+ */
+function tierCeilingVerdict({ model, effort, ceiling, fallback = false, sameTierTried = false } = {}) {
+	if (ceiling == null || ceiling === '') return null;
+	const want = Number(String(ceiling).replace(/^t/i, ''));
+	if (!Number.isInteger(want) || want < 1 || want > 4) return { code: 'INVALID_TIER', why: asciiCap(`tier ceiling ${String(ceiling)} is not one of T1..T4`, 200) };
+	if (CLAUDE_56.test(String(model || ''))) return { code: 'CLAUDE_56_BANNED', why: 'a Claude 5.6 model is banned: 5.5 only' };
+	const got = effectiveTierOf(model, effort);
+	if (got === null) return { code: 'UNKNOWN_MODEL', why: asciiCap(`model ${String(model || 'default')} is not in the locked 4-tier catalog at this effort`, 200) };
+	if (got <= want) return null;
+	if (got === want + 1 && fallback === true && sameTierTried === true) return null;
+	return { code: 'TIER_CEILING', why: asciiCap(`model ${String(model)} is T${got}, above the T${want} ceiling; a +1 fallback needs Fallback: true and Same-Tier-Tried: true`, 200) };
+}
+
+// Sweeps per build: at most 2. A count that is not a whole number reads as over the cap, never as zero.
+function sweepCapVerdict(count) {
+	if (!Number.isInteger(count) || count < 0) return { code: 'SWEEP_COUNT_INVALID', why: 'the sweep count is not a whole number, so it is not under the cap of 2' };
+	if (count >= SWEEP_CAP) return { code: 'SWEEP_CAP', why: `a build holds at most ${SWEEP_CAP} sweeps; this would be sweep ${count + 1}` };
+	return null;
+}
+
+// The Lead's own searches (grep, rg, find, Select-String, git grep) in a shell command. The fail-open edges are closed: a search word
+// that is the last token of the command (no trailing space), a PowerShell spelling (Select-String, sls, gci -Recurse) and a budget of 0.
+const SEARCH_WORD = /(?:^|[\s;&|(])(?:git\s+grep|grep|egrep|fgrep|rg|ag|ack|find|fd|select-string|sls|findstr)(?=$|[\s;&|)])/gi;
+function leadSearchCount(command) {
+	const text = String(command == null ? '' : command);
+	let n = (text.match(SEARCH_WORD) || []).length;
+	if (/(?:^|[\s;&|(])(?:get-childitem|gci|dir|ls)\b[^;&|]*-recurse\b/i.test(text)) n += 1;
+	return n;
+}
+function leadSearchVerdict({ used = 0, command = '', budget = LEAD_SEARCH_BUDGET } = {}) {
+	const cap = Number.isInteger(budget) && budget >= 0 ? budget : LEAD_SEARCH_BUDGET;
+	const now = leadSearchCount(command);
+	if (now === 0) return null;
+	if (!Number.isInteger(used) || used < 0 || used + now > cap) return { code: 'LEAD_SEARCH_BUDGET', why: asciiCap(`the lead's search budget is ${cap}; hand the search to a scanner or researcher`, 200) };
+	return null;
+}
+
+// The mode of a lane or fence key in the base kit.config.json (origin/main), the one place a rollback is read from. An absent key,
+// an unreadable file or any value but "enforce" reads as "shadow", the shipped default, so a missing key can never turn a gate on.
+function baseConfigMode(cwd, key) {
+	try {
+		if (!cwd) return 'shadow';
+		const r = gitRun(cwd, ['--no-replace-objects', 'show', 'origin/main:kit.config.json']);
+		if (r.status !== 0) return 'shadow';
+		const doc = JSON.parse(r.stdout);
+		return doc && doc[key] === 'enforce' ? 'enforce' : 'shadow';
+	} catch {
+		return 'shadow';
+	}
+}
+
+module.exports = { effectiveTierOf, tierCeilingVerdict, sweepCapVerdict, leadSearchCount, leadSearchVerdict, baseConfigMode, RECALL_LICENCE_LATCH, SWEEP_CAP, LEAD_SEARCH_BUDGET, check, lifted, GUARD_PATHS, idsOf, stageIsolatedUnitLock, normalizeTier4Id, isTier4, fallbackTable, evaluateSeatLicence, tripRecallLicenceLatch, emitC4PortabilityShadow, emitEffortPolicyShadow, SHADOW_CONFIG, isTier2OffloadExemptRole, TIER2_OFFLOAD_EXEMPT_ROLES, RANK1_STEPUP_OFFLOAD, deliverPreToolMemory, buildHookSeatTuple, verifySpawnMemoryGuards };

@@ -44,3 +44,51 @@ test('the shipped rules/agent-teams.md block still holds its template slot, so i
 	// The kit's own block is a different file, so filling it never empties the template.
 	assert.notEqual(path.resolve(ROOT, adapterFile()), path.resolve(ROOT, SHIPPED),'the kit repo names a block of its own, not the shipped template');
 });
+
+const lf = (s) => s.replace(/\r\n/g, '\n');
+const read = (rel) => lf(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
+const MIRROR_WORDS = ['.env', 'owner-proof', 'guard-delete', 'guard-outward', 'test-scope', 'ci-fix', '--no-verify', '$35', '20 spawns', 'unit-lock.mjs'];
+const RULE_7 = '7. **Temp files:** delete ONLY served files this session made in its own session folder -- never by wildcard, and never shared or uploaded copies or other system temp files (list those for the owner instead; rule:tracking-file-functions).';
+
+// why: guards rule:size-budgets (#199): the pin-safe trim keeps every word the hook-mirror check looks for and the two pinned bullets
+test('agents-head.md and project/AGENTS.md keep the trimmed Hook Mirrors: all 10 mirror words, the Findings and Merge gate bullets, one heading', () => {
+	for (const rel of ['rules/_parts/agents-head.md', 'project/AGENTS.md']) {
+		const text = read(rel);
+		assert.equal(text.split('## Hook Mirrors (Turn-0 Parity)').length - 1, 1, `${rel}: one Hook Mirrors heading`);
+		const section = text.slice(text.indexOf('## Hook Mirrors (Turn-0 Parity)')).split('\n## ')[0];
+		for (const w of MIRROR_WORDS) assert.ok(section.includes(w), `${rel}: the mirrors name ${w}`);
+		// pin: 3 frozen text (kept Hook Mirrors bullets in AGENTS.md)
+		assert.match(section, /- \*\*Findings:\*\* a high or critical never carries \(`state\.mjs add carry` refuses it\): fix it first or ask the owner by pop-up\./, `${rel}: Findings bullet`);
+		assert.match(section, /- \*\*Merge gate:\*\* `node <Claude folder>\/kit-tools\/merge-gate\.mjs check <n>`; run the asked command first, never probe `\.git\/HEAD`, end each turn with text\./, `${rel}: Merge gate bullet`);
+		// The cut bullets stay cut: the trim is the point (-1,695 B).
+		assert.doesNotMatch(section, /\*\*Setup scripts:\*\*|\*\*Spend caps:\*\*|\*\*Reviewers:\*\*/, `${rel}: the cut bullets are gone`);
+	}
+});
+
+// why: guards rule:outward-acts and the temp-file rule (#213): Rule 7 is the one rewritten sentence, in the head and in the built AGENTS.md
+test('Non-Negotiable Rule 7 is the #213 rewrite once in agents-head.md and project/AGENTS.md, and the old wording is gone', () => {
+	for (const rel of ['rules/_parts/agents-head.md', 'project/AGENTS.md']) {
+		const text = read(rel);
+		assert.equal(text.split(RULE_7).length - 1, 1, `${rel}: Rule 7 rewritten`);
+		// pin: 3 frozen text (retired Rule 7 wording must not return)
+		assert.equal(text.includes('a session deletes only files it made that have served'), false, `${rel}: old wording gone`);
+	}
+});
+
+// why: guards rule:size-budgets (#199): the template stays at 19,952 B in LF, under the 20,000 B template cap, and the baseline records it
+test('project/AGENTS.md is 19,952 B in LF, agents-head.md is 4,822 B, and the size baseline records 19,952 B', () => {
+	assert.equal(Buffer.byteLength(read('project/AGENTS.md'), 'utf8'), 19952);
+	assert.equal(Buffer.byteLength(read('rules/_parts/agents-head.md'), 'utf8'), 4822);
+	assert.equal(JSON.parse(read('project/.kit/size-baseline.json')).files['project/AGENTS.md'], 19952);
+});
+
+// why: guards rule:kit-standards (#199): the kit repo's standards/INDEX.md lists every rule, as AGENTS.md and the README say, with its own adapter row first
+test('the root standards/INDEX.md lists every rule of project/standards/INDEX.md plus the kit adapter row, built by kit.mjs build', () => {
+	const rows = (rel) => read(rel).split('\n').filter((l) => /^\| [a-z0-9-]+ \|/.test(l) && !l.startsWith('| ID |'));
+	const root = rows('standards/INDEX.md');
+	const proj = rows('project/standards/INDEX.md');
+	assert.ok(proj.length >= 40, `the project index holds every rule (${proj.length})`);
+	assert.equal(root.length, proj.length + 1, 'the root index is the project index plus one row');
+	assert.match(root[0], /^\| agent-team-adapter \|[^|]*\| `standards\/agent-team-adapter\.md` \|/, 'the adapter row comes first');
+	assert.deepEqual(root.slice(1), proj, 'every other row matches the project index');
+});

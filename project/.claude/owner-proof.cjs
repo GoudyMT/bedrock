@@ -75,10 +75,27 @@ const GIT_READS = new Set(['add', 'diff', 'log', 'show', 'status', 'blame', 'ls-
 // git hash-object prints a file's id and stores nothing without -w, so it reads when each of its options only changes
 // how that id is worked out.
 const HASH_OBJECT_OPTIONS = /^(--no-filters|--literally|--stdin|--path=.*)$/;
+// T02 (#214): git config reads its settings when it is given a key alone, or --get*/--list with options that only choose
+// what is shown; a second plain word is the value it sets, and any other option (--add, --unset, --edit, --file, -e, -f,
+// --replace-all, --rename-section, --remove-section, --default) can write, so each of those stays held. A .githooks read
+// beside `git config core.autocrlf` was held as "beside another command" for want of this.
+const CONFIG_READ_OPTIONS = /^(--get|--get-all|--get-regexp|--get-urlmatch|--list|-l|--show-origin|--show-scope|--null|-z|--name-only|--local|--global|--system|--worktree|--includes|--no-includes|--bool|--int|--bool-or-int|--path)$/;
+function configReads(args) {
+	let listing = false;
+	let named = 0;
+	for (const a of args) {
+		if (a.startsWith('-')) {
+			if (!CONFIG_READ_OPTIONS.test(a)) return false;
+			if (/^(--get|--get-all|--get-regexp|--get-urlmatch|--list|-l)$/.test(a)) listing = true;
+		} else named++;
+	}
+	return listing || named === 1;
+}
 // Whether a git command's subcommand writes none of the files it names. -C <folder> only moves where it runs.
 function gitReads(words) {
 	const at = words[1] === '-C' ? 3 : 1;
 	if (GIT_READS.has(words[at])) return true;
+	if (words[at] === 'config') return configReads(words.slice(at + 1));
 	if (words[at] !== 'hash-object') return false;
 	const args = words.slice(at + 1);
 	for (let i = 0; i < args.length && args[i] !== '--'; i++) {
@@ -763,7 +780,8 @@ function guardShape(p) {
 		const last = rest[rest.length - 1];
 		// A wildcard may name any guard the shell finds there (owner-pro* is owner-proof.cjs): it fails closed (S23-1, the
 		// mutation check showed only guard.cjs was matched).
-		if (CODE.test(last) || fits(last, 'memory-base.jsonl') || /[*?[]/.test(last)) return true;
+		// #214 U7: the agent-marker registry the guards read; a tool that rewrote or linked it would unmark an AI shell.
+		if (CODE.test(last) || fits(last, 'memory-base.jsonl') || fits(last, 'agent-markers.json') || /[*?[]/.test(last)) return true;
 	}
 	return false;
 }
@@ -1046,8 +1064,11 @@ function globNamesSplit(words, from) {
 		// A wildcard in a folder part or a bracket class is more than this reading follows: held.
 		if (/[*?[]/.test(dir) || /\[/.test(w)) return true;
 		// The second commit review: a folder the guard cannot list (an MSYS /c/ path, a missing one) is held, not passed.
-		let names;
-		try { names = fs.readdirSync(path.resolve(from, dir)); } catch { return true; }
+		// T01 (#214): a folder written the way Git Bash writes it (/d/work/x, ~/x) is listed where it is, not held because
+		// the plain path is no folder. The names are still read, so a split name still holds the loop.
+		const listed = (d) => { try { return fs.readdirSync(path.resolve(from, d)); } catch { return null; } };
+		const names = listed(dir) || listed(dir.replace(/^\/([a-z])(?=\/|$)/i, '$1:').replace(/^~(?=\/|$)/, os.homedir()));
+		if (!names) return true;
 		if (names.length > 4096) return true;
 		const re = globRe(path.basename(w));
 		if (names.some((n) => re.test(n) && /[\s*?[\]'"\\$`]/.test(n))) return true;

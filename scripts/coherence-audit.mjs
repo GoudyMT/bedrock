@@ -443,6 +443,18 @@ function agentsMdImportParity(t, fault) {
 	const imports = (file) => /(^|[\s(])@(?:\.\/)?AGENTS\.md(?=$|[\s).,#])/m.test(prose(t.read(file) ?? '').replace(/(`+)[\s\S]*?\1/g, '').replace(/^(?: {4}|\t).*$/gm, ''));
 	if (!imports('project/CLAUDE.md')) fault('project/CLAUDE.md', 'does not import @AGENTS.md outside a code block');
 	const cap = t.json('kit.config.json').caps?.agentsMd;
+	// #199: the shipped template answers to the tighter caps.agentsMdTemplate when the config names one, counted with LF line ends.
+	const tplCap = t.json('kit.config.json').caps?.agentsMdTemplate;
+	const tpl = t.read('project/AGENTS.md');
+	if (tplCap > 0 && tpl != null && Buffer.byteLength(tpl.replace(/\r\n/g, '\n'), 'utf8') > tplCap) fault('project/AGENTS.md', `is over its template cap of ${tplCap} bytes (counted with LF line ends)`);
+	// #199: AGENTS.md and the README say standards/INDEX.md lists every rule ID, so the kit repo's own index holds each one the project's does.
+	const indexIds = (text) => new Set([...String(text ?? '').matchAll(/^\| ([a-z0-9-]+) \|/gm)].map((m) => m[1]).filter((id) => id !== 'id'));
+	const rootIndex = t.read('standards/INDEX.md');
+	const projectIndex = t.read('project/standards/INDEX.md');
+	if (rootIndex != null && projectIndex != null) {
+		const have = indexIds(rootIndex);
+		for (const id of indexIds(projectIndex)) if (!have.has(id)) fault('standards/INDEX.md', `does not list rule ${id}, which project/standards/INDEX.md lists (run node scripts/kit.mjs build)`);
+	}
 	for (const file of t.under(/(^|\/)AGENTS\.md$/)) {
 		const dir = path.posix.dirname(file) === '.' ? '' : `${path.posix.dirname(file)}/`;
 		if (cap > 0 && t.bytes(file) > cap) fault(file, `is over its cap of ${cap} bytes`);

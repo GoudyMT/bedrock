@@ -104,18 +104,36 @@ function noopPreToolHook(h) {
 	return Boolean(h && h.type === 'command' && h.command === 'true' && (!h.args || (Array.isArray(h.args) && h.args.length === 0)));
 }
 
+// Narrow PreToolUse Skill gate hook (#201): only node [KIT_HOOK_SCRIPT, 'skill-gate'] with onFailure: 'block' and no async.
+function kitSkillGateHook(h) {
+	if (!h || h.type !== 'command' || h.command !== 'node') return false;
+	if (!Array.isArray(h.args) || h.args.length !== 2) return false;
+	if (typeof h.args[0] !== 'string' || typeof h.args[1] !== 'string') return false;
+	if (!KIT_HOOK_SCRIPT.test(h.args[0]) || h.args[1] !== 'skill-gate') return false;
+	if (h.onFailure !== 'block' || h.async || h.asyncRewake) return false;
+	return true;
+}
+
 const KIT_PROJECT_EVENTS = new Set(['SessionStart', 'PreCompact', 'UserPromptSubmit']);
 
 // A branch's hooks run in the worker. Committed settings.json may carry only the kit's own project hooks on its three
-// lifecycle events (plus the no-output "true" PreToolUse hook used by stream-audit tests); all other hooks are refused.
+// lifecycle events (plus the no-output "true" PreToolUse hook and narrow Skill kit-hook.cjs skill-gate hook); all other hooks are refused.
 function hookFaults(hooks, file) {
 	if (hooks === undefined) return [];
 	if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return [`${file} has hooks the runner cannot read`];
 	const local = /settings\.local\.json$/.test(file);
 	const out = [];
 	for (const [event, groups] of Object.entries(hooks)) {
-		const list = Array.isArray(groups) ? groups.flatMap((g) => (Array.isArray(g?.hooks) ? g.hooks : [g])) : [groups];
-		const ok = !local && list.length > 0 && list.every((h) => (event === 'PreToolUse' ? noopPreToolHook(h) : (KIT_PROJECT_EVENTS.has(event) && kitProjectHook(h))));
+		let ok = !local && Array.isArray(groups) && groups.length > 0;
+		if (ok) {
+			ok = groups.every((g) => {
+				if (!g || typeof g !== 'object' || !Array.isArray(g.hooks) || g.hooks.length === 0) return false;
+				if (event === 'PreToolUse') {
+					return g.hooks.every((h) => noopPreToolHook(h) || (g.matcher === 'Skill' && kitSkillGateHook(h)));
+				}
+				return KIT_PROJECT_EVENTS.has(event) && g.hooks.every((h) => kitProjectHook(h));
+			});
+		}
 		if (!ok) out.push(`${file} adds a ${event} hook`);
 	}
 	return out;

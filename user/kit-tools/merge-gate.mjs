@@ -19,6 +19,10 @@
 //   8. no report on the branch leaves a finding OPEN on a file the PR changes; the branch merges nothing but its base;
 //      every row of kit-red-runs.jsonl in the common git folder is signed with the project's proof key; and where the
 //      base has scripts/test-integrity.mjs, the base's own copy passes the branch
+//   9. (#217 Track B, #214 D4) the diff is none of: empty, unknown folder, UI or image, gate or protected file, manifest or lockfile,
+//      loaded rule file, Step 6 record; the base branch's last CI run is green; a kit-source release (VERSION) carries the K198
+//      receipt and a closeout record unless the owner put the owner-approved label on it. Each is a hard NO GO in three lines
+//      (WHY, FIX, SCOPE). The only rollback is the base kit.config.json (rollbackLatchPath stays null); no agent-writable latch.
 // A sweep record a draft still lacks is returned as owed, not as a fault; either one is a NO GO.
 // A check stops only what is true when it runs: a check that fails later, or a kill switch set later, does not reach an
 // armed PR. `disarm` does, and it needs no check.
@@ -414,6 +418,124 @@ export function check(opts) {
 	return { owed: [], ...judge(opts) };
 }
 
+// #217 Track B / #214 D4: the merge door reads the diff by kind, and a kind the owner merges by hand is a hard NO GO, never an ask.
+// A denial is three lines, WHY / FIX / SCOPE (#214), so a reader sees the cause, the next step and how far the rule reaches.
+const denial = (why, fix, scope) => `WHY: ${why}\n  FIX: ${fix}\n  SCOPE: ${scope}`;
+const UI_FILE = /\.(tsx|jsx|vue|svelte|css|scss|sass|less|mdx|html?|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf)$/i;
+const GATE_FILE = [/(^|\/)gate-lib\//i, /(^|\/)hub-gate\.mjs$/i, /(^|\/)rework95-scanners\.mjs$/i, /(^|\/)shadow-registry\.json$/i, /(^|\/)\.shadow-epoch\.json$/i, /^docs\/evals\//i, /(^|\/)kit\.config\.json$/i, /(^|\/)model-floors\.json$/i];
+const MANIFEST_FILE = /(^|\/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|\.npmrc|\.yarnrc(\.yml)?|\.nvmrc|\.node-version|requirements[\w.-]*\.txt|poetry\.lock|Pipfile(\.lock)?|pyproject\.toml|Cargo\.(toml|lock)|go\.(mod|sum)|Gemfile(\.lock)?|composer\.(json|lock)|Dockerfile[\w.-]*)$/i;
+const RULE_FILE = [/(^|\/)(AGENTS|CLAUDE[\w.-]*)\.md$/i, /(^|\/)standards\//i];
+const STEP6_FILE = /(^|\/)(step-?6|pre-pr-step6)[\w.-]*$|\.step6\./i;
+const SAFE_DIR = /^(docs|src|lib|app|tests?|reports|examples)\//i;
+const normDiffPath = (f) => String(f).replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+
+/**
+ * Sorts a PR's changed files by what the owner merges by hand.
+ *
+ * Args:
+ *     files: the changed paths against the merge base
+ *     opts: { kitSource } true when the base is the kit's own source, where the kit paths are protected too
+ *
+ * Returns:
+ *     { go, stops: [{ file, kind }] } where kind is one of unreadable, empty, step6, gate, manifest, rules, ui, unknown. A diff with
+ *     no files, or a path the classifier cannot place, stops: unknown is never safe.
+ */
+export function classifyDiff(files, { kitSource = false } = {}) {
+	if (!Array.isArray(files)) return { go: false, stops: [{ file: '', kind: 'unreadable' }] };
+	if (files.length === 0) return { go: false, stops: [{ file: '', kind: 'empty' }] };
+	const guarded = kitSource ? [...PROTECTED, ...KIT_SOURCE_PROTECTED] : PROTECTED;
+	const stops = [];
+	for (const raw of files) {
+		const f = normDiffPath(raw);
+		let kind = null;
+		if (!f) kind = 'unknown';
+		else if (STEP6_FILE.test(f)) kind = 'step6';
+		else if (RULE_FILE.some((re) => re.test(f))) kind = 'rules';
+		else if (guarded.some((re) => re.test(f)) || GATE_FILE.some((re) => re.test(f))) kind = 'gate';
+		else if (MANIFEST_FILE.test(f)) kind = 'manifest';
+		else if (UI_FILE.test(f)) kind = 'ui';
+		else if (!f.includes('/')) kind = f.startsWith('.') ? 'unknown' : null;
+		else if (!SAFE_DIR.test(f)) kind = 'unknown';
+		if (kind) stops.push({ file: f, kind });
+	}
+	return { go: stops.length === 0, stops };
+}
+
+const KIND_TEXT = {
+	unreadable: ['git could not list what the PR changes', 'run the gate again once git can read the diff', 'every PR'],
+	empty: ['the diff is empty, so there is nothing to judge', 'push the change, or close the PR', 'every PR'],
+	step6: ['the diff touches a Step 6 record', 'Step 6 is the owner\'s: leave the merge to them', 'Step 6 records'],
+	gate: ['the diff touches a gate, a grant or a protected file', 'leave the merge to the owner', 'gates, hooks, workflows, rule loaders, the kit source'],
+	manifest: ['the diff touches a package manifest or lockfile', 'leave the merge to the owner: a new dependency is theirs to read', 'manifests and lockfiles'],
+	rules: ['the diff touches a loaded rule file', 'leave the merge to the owner', 'AGENTS.md, CLAUDE*.md, standards/'],
+	ui: ['the diff touches a screen, a style or an image', 'a visual change is locked from a rendered view by the owner, so the merge is theirs', 'UI and image files'],
+	unknown: ['the diff touches a path the gate cannot place', 'leave the merge to the owner, or move the change into a known folder (docs, src, lib, app, tests)', 'unknown folders fail closed'],
+};
+
+/** The NO GO lines for a diff: one three-line denial per kind that stopped, naming up to 5 files. */
+export function trackBFaults(files, opts = {}) {
+	const r = classifyDiff(files, opts);
+	if (r.go) return [];
+	const byKind = new Map();
+	for (const s of r.stops) byKind.set(s.kind, [...(byKind.get(s.kind) || []), s.file]);
+	return [...byKind].map(([kind, list]) => {
+		const [why, fix, scope] = KIND_TEXT[kind];
+		const named = list.filter(Boolean).slice(0, 5).join(', ');
+		return denial(named ? `${why}: ${named}` : why, fix, scope);
+	});
+}
+
+/** The base branch's last finished push run: red (or unreadable) stops every merge, since a PR cannot prove itself on a broken base. */
+export function redMainFaults({ gh, repoName, base }) {
+	const r = gh('api', `repos/${repoName}/actions/runs?branch=${encodeURIComponent(base)}&event=push&status=completed&per_page=1`);
+	const doc = r.status === 0 ? json(r) : null;
+	if (!doc || !Array.isArray(doc.workflow_runs)) {
+		return [denial(`gh could not read the last CI run on ${base}`, 'run the gate again once gh can read it', 'the base branch CI')];
+	}
+	const last = doc.workflow_runs[0];
+	if (last && last.conclusion !== 'success') {
+		return [denial(`the last CI run on ${base} is ${String(last.conclusion || 'unfinished').replace(/[^\w-]/g, '').slice(0, 20)}`, `fix ${base} first: a PR is not proved on a red base`, 'red main')];
+	}
+	return [];
+}
+
+/**
+ * Checks via GitHub issue events whether the `owner-approved` label on a PR was applied by the repository owner.
+ * Fails closed (false) if events cannot be read or the latest `owner-approved` label event was by another actor.
+ */
+export function verifyOwnerApprovedActor({ gh, repoName, pr }) {
+	const owner = String(repoName || '').split('/')[0];
+	if (!owner || !gh) return false;
+	const r = gh('api', `repos/${repoName}/issues/${pr}/events?per_page=100`);
+	const events = r.status === 0 ? json(r) : null;
+	if (!Array.isArray(events)) return false;
+	let lastActor = null;
+	for (const ev of events) {
+		if (ev && ev.event === 'labeled' && ev.label && ev.label.name === 'owner-approved') {
+			lastActor = ev.actor && typeof ev.actor.login === 'string' ? ev.actor.login : null;
+		} else if (ev && ev.event === 'unlabeled' && ev.label && ev.label.name === 'owner-approved') {
+			lastActor = null;
+		}
+	}
+	return lastActor !== null && lastActor.toLowerCase() === owner.toLowerCase();
+}
+
+/**
+ * K198 and Step 6 on a kit-source release PR (#202-E2E R3): a diff that bumps VERSION also carries the K198 recall receipt and a
+ * closeout record. Only the owner's GitHub label `owner-approved` (actor-verified in judge()) lifts it; no local record, and no HMAC.
+ */
+export function releaseReceiptFaults({ files, kitSource, labels = [], ownerApprovedVerified = null }) {
+	if (!kitSource || !Array.isArray(files)) return [];
+	const list = files.map(normDiffPath);
+	if (!list.includes('VERSION')) return [];
+	const hasLabel = (labels || []).some((l) => l && l.name === 'owner-approved');
+	if (ownerApprovedVerified === true || (ownerApprovedVerified === null && hasLabel)) return [];
+	const lacking = [];
+	if (!list.includes('docs/evals/results/recall-scores.md')) lacking.push('the K198 recall receipt (docs/evals/results/recall-scores.md)');
+	if (!list.some((f) => /^docs\/builds\/[^/]+\.closeout\.json$/.test(f))) lacking.push('the Step 6 closeout record (docs/builds/<version>.closeout.json)');
+	return lacking.length ? [denial(`a release PR lacks ${lacking.join(' and ')}`, 'run the recall and Step 6, commit the record, or ask the owner for the owner-approved label', 'PRs that change VERSION in the kit source')] : [];
+}
+
 function judge({ pr, cwd, config = configDir(), run = realRun }) {
 	const faults = [];
 	const facts = {};
@@ -545,7 +667,12 @@ function judge({ pr, cwd, config = configDir(), run = realRun }) {
 		else {
 			const hit = files.filter((f) => guarded.some((re) => re.test(f)));
 			if (hit.length) faults.push(`the diff touches gate or rule paths the owner merges by hand: ${hit.join(', ')}`);
+			// #217 Track B: UI, gate, manifest, rule, Step 6, empty and unknown diffs are a hard NO GO (not an ask), and so is a red base.
+			const hasOwnerLabel = (p.labels || []).some((l) => l && l.name === 'owner-approved');
+			const ownerApprovedVerified = hasOwnerLabel ? verifyOwnerApprovedActor({ gh, repoName: repo.full_name, pr }) : false;
+			faults.push(...trackBFaults(files, { kitSource }), ...releaseReceiptFaults({ files, kitSource, labels: p.labels, ownerApprovedVerified }));
 		}
+		faults.push(...redMainFaults({ gh, repoName: repo.full_name, base: p.baseRefName }));
 	}
 
 	// The grant is the owner's allow rule, and it reaches every repo; the project names its own consent in adapter row
@@ -1466,7 +1593,11 @@ export function autofix({ pr, cwd, config = configDir(), run = realRun, now = ()
 		run,
 	});
 	if (!pre2.ok) return no(...pre2.faults);
-	const out = git('push', 'origin', `${local}:refs/heads/${p.headRefName}`);
+	// #202-E2E R3 (NG #446): a push that runs with no hooks carries its provenance first, as a git note on the pushed commit under
+	// refs/notes/kit-lane (no commit trailer, no HMAC: CI is keyless). A push whose note cannot be written or pushed does not go out.
+	const note = git('notes', '--ref=kit-lane', 'add', '-f', '-m', `autofix pr=${pr} from=${p.headRefOid} to=${local} at=${now()}`, local);
+	if (note.status !== 0) return no(`the provenance note could not be written, so the push is held: ${(note.stderr || note.stdout || '').trim().slice(0, 160)}`);
+	const out = git('push', 'origin', `${local}:refs/heads/${p.headRefName}`, '+refs/notes/kit-lane:refs/notes/kit-lane');
 	if (out.status !== 0) return no(`the push failed: ${(out.stderr || out.stdout).trim().slice(0, 200)}`);
 	fs.appendFileSync(gateLog(cwd, run), `${now()} AUTOFIX ${pr} ${local}\n`);
 	return { pushed: true, sha: local, faults: [] };

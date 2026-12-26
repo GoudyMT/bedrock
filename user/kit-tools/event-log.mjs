@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { BUILD_STAGE_MAX_BYTES, EVENT_MAX_BYTES, MSG_MAX, activeLeases, leaseCap, validateEvent, validateTrajectoryRow } from './contracts.mjs';
+import { BUILD_STAGE_MAX_BYTES, EVENT_MAX_BYTES, MSG_MAX, activeLeases, hasSymlinkAncestor, leaseCap, recordNameOf, validateEpisodeRow, validateEvent, validateTrajectoryRow } from './contracts.mjs';
+import { advanceLatchAnchor, callerProvFromEnv, normalizeEpisodeEvent, readLatchAnchor } from './memory-episodes.mjs';
 
 export const LEASE_TTL_MS = 15 * 60 * 1000;
 export const LOCK_TIMEOUT_MS = 3000;
@@ -362,6 +363,88 @@ export function releaseSlot(common, slotId) {
 	});
 }
 
+export const EPISODES_LOG = 'kit-episodes.jsonl';
+
+/**
+ * #192 C2: the guard folder an episode anchor lives in: <claude home>/kit-guard/<record of the project>, the folder the red-run
+ * key is kept in. The project is the one whose .git is the common folder.
+ *
+ * Args:
+ *     common: the git common folder
+ *     env: where the claude home is read from
+ *
+ * Returns:
+ *     the folder's path (it may not exist yet)
+ */
+export function episodeGuardDir(common, env = process.env) {
+	const top = path.basename(common) === '.git' ? path.dirname(common) : common;
+	const home = env.KIT_CLAUDE_HOME || env.CLAUDE_CONFIG_DIR || path.join(process.env.USERPROFILE || process.env.HOME || '', '.claude');
+	return path.join(path.resolve(home), 'kit-guard', recordNameOf(top));
+}
+
+/**
+ * #192 C2 and the #194 S2 / #189 seam: appends one episode row to <common>/kit-memory/kit-episodes.jsonl under the events lock.
+ * Who called is read from the caller's own shell (callerProv, or the provider session variables), never from the event, and the
+ * row's epoch is held to the anchor. A missing or damaged anchor, or a folder behind a link, throws (exit 2, hookFault).
+ *
+ * Args:
+ *     common: the git common folder
+ *     ev: the event (memory-episodes.mjs lists its keys)
+ *     opts: { callerProv, env, guardDir }
+ *
+ * Returns:
+ *     { ok: true, row }, or { ok: false, reason } when the caller or the event is refused
+ */
+export function appendEpisode(common, ev, opts = {}) {
+	const env = opts && opts.env ? opts.env : process.env;
+	const prov = opts && opts.callerProv ? opts.callerProv : callerProvFromEnv(env);
+	if (!prov) return { ok: false, reason: 'no provider session variable is set' };
+	const guardDir = opts && opts.guardDir ? opts.guardDir : episodeGuardDir(common, env);
+	const anchor = readLatchAnchor(guardDir);
+	const full = { ...ev, at: ev && ev.at !== undefined ? ev.at : isoNow() };
+	const res = normalizeEpisodeEvent(prov, full, { maxTrustedEpoch: anchor.epoch });
+	if (!res.ok) return { ok: false, reason: res.errors.join('; ') };
+	const shape = validateEpisodeRow(res.row);
+	if (!shape.ok) return { ok: false, reason: shape.errors.join('; ') };
+	const dir = path.join(common, 'kit-memory');
+	if (hasSymlinkAncestor(dir, common)) throw Object.assign(new Error(`kit-memory is behind a link: ${dir}`), { code: 'SYMLINK_REJECTED', hookFault: true, exitCode: 2 });
+	fs.mkdirSync(dir, { recursive: true });
+	withEventsLock(common, () => appendLineWithRetry(path.join(dir, EPISODES_LOG), `${JSON.stringify(res.row)}\n`));
+	return { ok: true, row: res.row };
+}
+
+/**
+ * The episode writer for a tool that must never fail because of it (unit-close, build stage, ci-fix, phase-handoff): skips under
+ * CI, tests and KIT_NO_DASHBOARD=1 like appendEventBestEffort, and returns a reason instead of throwing, a fault included.
+ */
+export function appendEpisodeBestEffort(common, ev, opts = {}) {
+	try {
+		const env = opts && opts.env ? opts.env : process.env;
+		if (env.CI || env.GITHUB_ACTIONS || env.NODE_TEST_CONTEXT || env.KIT_NO_DASHBOARD === '1') return { ok: false, skipped: true };
+		if (typeof common !== 'string' || common === '') return { ok: false, reason: 'no common directory' };
+		return appendEpisode(common, ev, opts);
+	} catch (e) {
+		return { ok: false, reason: e ? String(e.message || e.code || 'write failed') : 'write failed' };
+	}
+}
+
+/**
+ * Creates the epoch anchor at epoch 0 on a fresh project only (no anchor and no episode log yet): the owner's install step. An
+ * anchor that was there and is gone is a fault for every writer, never recreated here.
+ */
+export function initEpisodeAnchor(common, opts = {}) {
+	const guardDir = opts && opts.guardDir ? opts.guardDir : episodeGuardDir(common, opts && opts.env ? opts.env : process.env);
+	if (fs.existsSync(path.join(common, 'kit-memory', EPISODES_LOG))) return { ok: false, reason: 'episodes exist: a missing anchor is repaired by the owner, not recreated' };
+	try {
+		readLatchAnchor(guardDir);
+		return { ok: true, created: false };
+	} catch (e) {
+		if (!e || e.code !== 'ANCHOR_MISSING') throw e;
+	}
+	advanceLatchAnchor(guardDir, 0);
+	return { ok: true, created: true };
+}
+
 /**
  * Intake #141: appends one validated trajectory row to <common>/kit-trajectory.jsonl under the events lock.
  */
@@ -410,14 +493,14 @@ export function readTrajectoryEvents(common, opts = {}) {
 	return { rows, malformed };
 }
 
-const CLI_USAGE = 'usage: node event-log.mjs append <common> <json> | tail <common> [offset] | acquire <common> <json> | release <common> <slotId> | spend <common> <json> | cost <common> <json>';
+const CLI_USAGE = 'usage: node event-log.mjs append <common> <json> | tail <common> [offset] | acquire <common> <json> | release <common> <slotId> | spend <common> <json> | cost <common> <json> | episode <common> <json> | episode-init <common>';
 
 // The command line: each verb is one export, its result printed as JSON. Exit 0 when the result is not { ok: false }, 1 when it is,
 // 2 for a usage, parse or runtime error.
 function cli(argv) {
 	const [verb, common, arg] = argv;
-	const verbs = { append: 1, tail: 1, acquire: 1, release: 1, spend: 1, cost: 1 };
-	if (!verbs[verb] || !common || (verb !== 'tail' && arg === undefined)) {
+	const verbs = { append: 1, tail: 1, acquire: 1, release: 1, spend: 1, cost: 1, episode: 1, 'episode-init': 1 };
+	if (!verbs[verb] || !common || (verb !== 'tail' && verb !== 'episode-init' && arg === undefined)) {
 		process.stderr.write(`${CLI_USAGE}\n`);
 		return 2;
 	}
@@ -427,10 +510,11 @@ function cli(argv) {
 			if (arg !== undefined && !/^\d+$/.test(arg)) throw new Error('the offset is a whole number of bytes');
 			out = tailEvents(common, arg === undefined ? 0 : Number(arg));
 		} else if (verb === 'release') out = releaseSlot(common, arg);
+		else if (verb === 'episode-init') out = initEpisodeAnchor(common);
 		else {
 			const doc = JSON.parse(arg);
 			if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) throw new Error('the json argument is not an object');
-			out = { append: appendEvent, acquire: acquireSlot, spend: recordSpawn, cost: recordDelegateCost }[verb](common, doc);
+			out = { append: appendEvent, acquire: acquireSlot, spend: recordSpawn, cost: recordDelegateCost, episode: appendEpisode }[verb](common, doc);
 		}
 		process.stdout.write(`${JSON.stringify(out)}\n`);
 		return out && out.ok === false ? 1 : 0;

@@ -6,6 +6,9 @@ check="$(dirname "$0")/../.claude/name-check.mjs"
 # Both checks run, so a refused author does not hide a refused message (the build 23a sweep).
 node "$check" ident; who=$?
 node "$check" message "$1"; what=$?
+# #202-E2E R2: no trailer of any kind; past the subject, a "Key: value" line is one (git's own comment lines do not count).
+trailer=0
+if sed '1d' "$1" | grep -v '^#' | grep -Eq '^[A-Za-z][A-Za-z-]*: '; then trailer=1; fi
 lane_ctl="${KIT_CLAUDE_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}/kit-tools/lane-ctl.mjs"
 if [ -f "$lane_ctl" ]; then
 	node "$lane_ctl" commit-msg "$1"; lane=$?
@@ -18,7 +21,11 @@ if [ -f "$ti" ]; then
 else
 	integrity=0
 fi
-[ "$who" -eq 0 ] && [ "$what" -eq 0 ] && [ "$lane" -eq 0 ] && [ "$integrity" -eq 0 ]; rc=$?
+[ "$who" -eq 0 ] && [ "$what" -eq 0 ] && [ "$lane" -eq 0 ] && [ "$integrity" -eq 0 ] && [ "$trailer" -eq 0 ]; rc=$?
+if [ "$rc" -ne 0 ]; then
+	[ "$trailer" -eq 0 ] || echo "Commit blocked: the message carries a trailer (a Key: value line after the subject)." >&2
+	printf '%s\n' "WHY: the commit failed a commit door check (the lines above name which)." "FIX: one line, \"type: subject\", no body or trailer, a human author, a lane opened with lane-ctl.mjs." "SCOPE: every commit here; --no-verify is the owner's alone." >&2
+fi
 if [ -z "$CI$GITHUB_ACTIONS$NODE_TEST_CONTEXT" ] && [ "$KIT_NO_DASHBOARD" != "1" ]; then
 	el="$(dirname "$0")/../../user/kit-tools/event-log.mjs"
 	[ -f "$el" ] || el="${KIT_CLAUDE_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}/kit-tools/event-log.mjs"

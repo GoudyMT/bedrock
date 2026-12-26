@@ -33,7 +33,7 @@ function installed() {
 // A throwaway copy of what build() reads, for a case that breaks one of those files.
 function kitCopy() {
 	const dir = kitTemp.makeTemp('kit-copy-');
-	for (const rel of ['rules', 'user', 'project/.claude', 'kit.config.json']) fs.cpSync(path.join(KIT, rel), path.join(dir, rel), { recursive: true });
+	for (const rel of ['rules', 'standards', 'user', 'project/.claude', 'kit.config.json']) fs.cpSync(path.join(KIT, rel), path.join(dir, rel), { recursive: true });
 	return dir;
 }
 

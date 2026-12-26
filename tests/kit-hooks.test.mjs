@@ -4134,3 +4134,58 @@ test('U9 ci-fix and unit-lock wire C1 over-740 shard routing, curator 10-run gra
 	);
 	assert.equal(killMod.isMemoryKilled({ repoRoot: repo, claudeHome: ulLeakHome }), true, 'unit-lock leaked canary must trip L1 kill switch');
 });
+
+// why: guards rule:security-standards (#201 D1-D3: kit-hook.cjs skill-gate skips loopMode, denies on missing kit with logHookOpen, exits 2 with deny+stderr+logHookOpen on throw, ignores poll_event bypass, and leaves other modes unchanged)
+test('kit-hook.cjs (#201): skill-gate fails closed on D1/D2/D3 and poll_event without disturbing other modes', () => {
+	const hook = path.resolve('project/.claude/kit-hook.cjs');
+	const proj = localProject();
+	const emptyHome = makeTemp('sg-empty-');
+	const loopMarker = path.join(proj, '.kit-loop-called');
+	fs.mkdirSync(path.join(proj, '.claude'), { recursive: true });
+	fs.writeFileSync(path.join(proj, '.claude', 'loop.mjs'), `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(loopMarker)}, 'called');\n`);
+
+	const run = (mode, input, homeDir) => spawnSync(process.execPath, [hook, mode], {
+		cwd: proj,
+		input: JSON.stringify(input),
+		encoding: 'utf8',
+		env: { ...process.env, KIT_CLAUDE_HOME: homeDir, CLAUDE_CONFIG_DIR: homeDir, CLAUDE_PROJECT_DIR: proj, CLAUDE_PLUGIN_ROOT: '' },
+	});
+
+	// D1 + D2: missing kit in skill-gate denies PreToolUse, logs kit-guard-open.log, and does NOT call loop.mjs.
+	const d2 = run('skill-gate', { tool_name: 'Skill', tool_input: { skill: 'x' } }, emptyHome);
+	assert.equal(d2.status, 0, `D2 exit 0: ${d2.stderr}`);
+	const d2Out = JSON.parse(d2.stdout);
+	assert.equal(d2Out.hookSpecificOutput?.hookEventName, 'PreToolUse');
+	assert.equal(d2Out.hookSpecificOutput?.permissionDecision, 'deny');
+	assert.equal(fs.existsSync(loopMarker), false, 'D1: skill-gate must not invoke loop.mjs');
+	const openLog = path.join(proj, '.git', 'kit-guard-open.log');
+	assert.equal(fs.existsSync(openLog), true, 'D2: must append kit-guard-open.log');
+	assert.match(fs.readFileSync(openLog, 'utf8'), /methodology kit not found/i);
+
+	// poll_event must NOT bypass skill-gate.
+	const poll = run('skill-gate', { source: 'poll_event' }, emptyHome);
+	assert.equal(JSON.parse(poll.stdout).hookSpecificOutput?.permissionDecision, 'deny', 'poll_event must not bypass skill-gate');
+
+	// D3: thrown error inside main() (broken kit.mjs) exits 2 with PreToolUse deny, stderr, and logHookOpen.
+	const throwHome = makeTemp('sg-throw-');
+	const brokenKit = makeTemp('sg-broken-kit-');
+	fs.mkdirSync(path.join(brokenKit, 'scripts'), { recursive: true });
+	fs.writeFileSync(path.join(brokenKit, 'scripts', 'kit.mjs'), 'throw new Error("boom-skill-gate");\n');
+	fs.writeFileSync(path.join(throwHome, 'kit-install.json'), JSON.stringify({ kitDir: brokenKit, files: {} }));
+	fs.rmSync(openLog, { force: true });
+	const d3 = run('skill-gate', { tool_name: 'Skill' }, throwHome);
+	assert.equal(d3.status, 2, `D3 must exit 2: status=${d3.status} stdout=${d3.stdout} stderr=${d3.stderr}`);
+	const d3Out = JSON.parse(d3.stdout);
+	assert.equal(d3Out.hookSpecificOutput?.hookEventName, 'PreToolUse');
+	assert.equal(d3Out.hookSpecificOutput?.permissionDecision, 'deny');
+	assert.match(d3.stderr, /boom-skill-gate/);
+	assert.equal(fs.existsSync(openLog), true, 'D3: must append kit-guard-open.log');
+	assert.match(fs.readFileSync(openLog, 'utf8'), /boom-skill-gate/);
+	assert.equal(fs.existsSync(loopMarker), false, 'D1: D3 path must not invoke loop.mjs');
+
+	// Non-skill-gate mode keeps exit 0 warning behavior and still invokes loop.mjs.
+	const ss = run('session-start', { source: 'startup' }, emptyHome);
+	assert.equal(ss.status, 0);
+	assert.match(JSON.parse(ss.stdout).systemMessage || '', /not found/i);
+	assert.equal(fs.existsSync(loopMarker), true, 'session-start still calls loop.mjs');
+});

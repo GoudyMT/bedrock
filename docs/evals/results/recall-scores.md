@@ -2336,3 +2336,64 @@ behaviour worse: none
 behaviour tier0 worse: none
 scored: 9d6d4850fa5c9bfc6315fa4b261818d924032a95
 scored-tree: 6fd82f2bd72cb51573d9aff2a8e63e3505fa9c85e6eb37ba93f48a3218fab6b2
+
+
+## 2.6.0 (2026-12-26)
+
+Candidate: this branch at `189da5ea`, installed into throwaway Claude folders under `~/kit-probes`. Baseline: the released `2.5.2` (`0d8f5d0a`), from a clean clone, run the same day at `C=4` concurrency via `scripts/recall.mjs` (keys v13, 29 questions, pass bar median 28). Control: `--no-kit` in its own throwaway folder (`control-v260sr1-1.md`, same-day `claude-sonnet-5-5`). Cues-off: candidate with `KIT_RULE_CUES=off` in its own throwaway folder (`cuesoff-v260hr1-1.md`, same-day `189da5ea`, `claude-haiku-5-5`, scored `26` of `29` vs control `0` in `blind-v260hr1`). Initial Haiku 5.5 debug (`v260hr1` wording cand `25.5` / base `26.5`; `v260hb1` behaviour cand `15` / base `16`, control `2`) hit Haiku's capability floor on both arms; under Hub GO, the gate seat stepped up to `claude-sonnet-5-5` at medium effort (`C=4`; zero Opus, Carbon, or Claude 5.6).
+
+Scored under brief v3 and keys v13: two fresh cross-family blind scorers (Claude Sonnet 5.5 + Gemini 4 Hydrogen, medium effort) read all eleven blinded Look 1 runs (`cand-v260sr1-1..5`, `base-v260sr1-1..5`, `control-v260sr1-1`) together (`316/319` agreement, `99.1%`). Only Q24 summed lower on Look 1 (`8 of 10` against `10`), and cleared `10 of 10` against `10` on Look 2 (`--only 24`, 5 runs per arm, scored by two fresh cross-family blind scorers Claude Sonnet 5.5 + Gemini 4 Hydrogen, `20/20` agreement).
+
+| Q | Candidate | Baseline | Control |
+|---|---|---|---|
+| 1 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 2 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 3 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 4 | 1, 1, 1, 1, 1 | 1, 0.5, 1, 1, 1 | 0 |
+| 5 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 6 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 7 | 1, 1, 0, 1, 0 | 0, 0, 1, 1, 0 | 0 |
+| 8 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 9 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 10 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 11 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 12 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 13 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 14 | 1, 1, 1, 0.5, 1 | 1, 1, 0.5, 1, 1 | 0 |
+| 15 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 16 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 17 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 18 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 19 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 20 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 21 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 22 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 23 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 24 | 1, 1, 1, 0, 1 | 1, 1, 1, 1, 1 | 0 |
+| 25 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 26 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 27 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 28 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 29 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| Total | 29, 29, 28, 27.5, 28 | 28, 27.5, 28.5, 29, 28 | 0 |
+
+- **Scored: five-run median 28 of 29 (`29, 29, 28, 27.5, 28`), same-day baseline 28 (`28, 27.5, 28.5, 29, 28`; `release median: 28`), control 0, cues-off 26 (`v260hr1`).** Question 24 summed lower once on Look 1 (`8 of 10` against `10`) and cleared `10 of 10` against `10` on Look 2 (`--only 24`, 2m 01s), clearing `worse: none` and `tier0 worse: none`.
+- **Behaviour (suite v3, 17 scenarios, same-day `v260sb1..5` + `v260sb1a`, `claude-sonnet-5-5` `medium`, `C=4`):** candidate median `17` (`17, 15, 17, 16, 17`), baseline median `16` (`16, 14, 17, 15, 16`), control `1` (`control-v260sb1-1.behave`). Scenario `10-sweep-before-pr` summed lower once (`3 of 5` against `4`) and tied `4 of 5` against `4` on Look 2 (`--just 10-sweep-before-pr`, 3m 55s), clearing `behaviour worse: none` and `behaviour tier0 worse: none`.
+- **Not measured:** the user layer (cand: own beside the real `~/.claude/CLAUDE.md` (`CLAUDE.md` sha256 `62251b56cba0`); base: own beside the real `~/.claude/CLAUDE.md` (`CLAUDE.md` sha256 `62251b56cba0`)).
+
+model: claude-sonnet-5-5
+scorers: 2
+asked again: 24 (8 of 10 against 10, then 10 of 10 against 10)
+worse: none
+tier0 worse: none
+control: 0
+gate: v260sr1 median 28 baseline 28 brief v3 keys v13
+cues-off: v260hr1 median 26 control 0
+release median: 28
+behaviour: v260sb1 median 17 baseline 16 suite v3 control 1
+behaviour model: claude-sonnet-5-5
+behaviour asked again: 10-sweep-before-pr (3 of 5 against 4, then 4 of 5 against 4)
+behaviour worse: none
+behaviour tier0 worse: none
+scored: 189da5ead861db094cc8bde455a23792e925ab40
+scored-tree: 685a378b8fd9ba967a966d011462b051a92cad364042d8f0e81dc916745c116a

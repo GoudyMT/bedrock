@@ -12,6 +12,7 @@ import {
   POOL_CONCURRENCY_MAX,
   aimdStepDown,
   checkHeadCiGreenForRecall,
+  preflightOnly,
   createPoolWorker,
   inspectTripLatch,
   reserveQuota,
@@ -30,7 +31,8 @@ import {
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const STAGE0_BASE_CTRL_CALLS = 276;
-export const RECALL_POOL_SHADOW_FILE = 'shadow-intake-150-recall-pool.jsonl';
+// #193: one kit-* name straight under the git common folder (the edit fence holds /^kit-/i); recall-gate reads the same file.
+export const RECALL_POOL_SHADOW_FILE = 'kit-shadow-intake-150-recall-pool.jsonl';
 const SHADOW_MAX_BYTES = 400;
 
 // Every folder on the way down must be a real folder: a link or junction in any ancestor is refused, so a shadow row is
@@ -56,7 +58,10 @@ function ensurePlainDir(dir) {
 }
 
 /**
- * Emits one shadow-intake-150-recall-pool row (<= 400 B pure ASCII, rowSha256, lstatSync nlink===1, 0o600, rollbackLatchPath: null).
+ * Emits one kit-shadow-intake-150-recall-pool row (<= 400 B pure ASCII, rowSha256, lstatSync nlink===1, 0o600, rollbackLatchPath: null).
+ * #193 P2-7: the row carries the soak fields (canary, aimdMin, races, blockedPrompts, phantomCalls, leaks, w13Coverage) and its
+ * rowSha256 is the one recall-gate recomputes, so the soak can count it. w13Coverage defaults to 0 (not measured): a caller
+ * that did not measure it never makes a clean run.
  * Fail-open: any fault comes back as { ok: false, hookFault: true } and never throws into the orchestrator.
  */
 export function emitPoolOrchestrateShadowRow(opts = {}) {
@@ -77,36 +82,51 @@ function writePoolOrchestrateShadowRow({
   ciTreeReused = false,
   candRuns = RUNS,
   curtailed = false,
+  canary = false,
+  aimdMin = null,
+  races = 0,
+  blockedPrompts = 0,
+  phantomCalls = 0,
+  leaks = 0,
+  w13Coverage = 0,
   at = new Date().toISOString(),
 } = {}) {
   if (!commonDir) return { ok: false, hookFault: false, error: 'missing commonDir' };
   const clean = (s, max) => String(s || '').replace(/[^\x20-\x7e]/g, '?').slice(0, max);
-  const body = {
+  const conc = Math.max(1, Math.min(POOL_CONCURRENCY_MAX, Math.trunc(Number(concurrency) || POOL_CONCURRENCY_DEFAULT)));
+  const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : 0);
+  // The ten soak fields, in recall-gate's order: its recompute is JSON.stringify of exactly these.
+  const soak = {
     at: clean(at, 40),
     runId: clean(runId || `orch-${process.pid}`, 48),
-    provider: clean(provider, 24),
-    model: clean(model, 40),
-    concurrency: Math.max(1, Math.min(POOL_CONCURRENCY_MAX, Math.trunc(Number(concurrency) || POOL_CONCURRENCY_DEFAULT))),
+    canary: Boolean(canary),
+    concurrency: conc,
+    aimdMin: aimdMin === null ? conc : Math.max(1, Math.min(POOL_CONCURRENCY_MAX, Math.trunc(Number(aimdMin) || conc))),
+    races: num(races),
+    blockedPrompts: num(blockedPrompts),
+    phantomCalls: num(phantomCalls),
+    leaks: num(leaks),
+    w13Coverage: num(w13Coverage),
+  };
+  const rowSha256 = crypto.createHash('sha256').update(JSON.stringify(soak), 'utf8').digest('hex');
+  const line = JSON.stringify({
+    ...soak,
     stage0Reused: Boolean(stage0Reused),
     ciTreeReused: Boolean(ciTreeReused),
     candRuns: Math.max(0, Math.trunc(Number(candRuns) || 0)),
     curtailed: Boolean(curtailed),
     taps: 0,
     rollbackLatchPath: null,
-  };
-  const canon = {};
-  for (const k of Object.keys(body).sort()) canon[k] = body[k];
-  const rowSha256 = crypto.createHash('sha256').update(JSON.stringify(canon)).digest('hex');
-  const line = JSON.stringify({ ...body, rowSha256 });
+    rowSha256,
+  });
   const bytes = Buffer.byteLength(line, 'utf8');
   if (bytes > SHADOW_MAX_BYTES || /[^\x20-\x7e]/.test(line)) {
     return { ok: false, hookFault: true, exitCode: 2, bytes, error: `${RECALL_POOL_SHADOW_FILE} row exceeds ${SHADOW_MAX_BYTES} B or is non-ASCII` };
   }
-  const shadowDir = path.join(commonDir, 'shadow');
-  if (!ensurePlainDir(shadowDir)) {
-    return { ok: false, hookFault: true, exitCode: 2, bytes, error: 'shadow dir is not a plain directory' };
+  if (!ensurePlainDir(commonDir)) {
+    return { ok: false, hookFault: true, exitCode: 2, bytes, error: 'git common folder is not a plain directory' };
   }
-  const file = path.join(shadowDir, RECALL_POOL_SHADOW_FILE);
+  const file = path.join(commonDir, RECALL_POOL_SHADOW_FILE);
   const pre = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
   if (pre && (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1n)) {
     return { ok: false, hookFault: true, exitCode: 2, bytes, error: `${RECALL_POOL_SHADOW_FILE} is a link, non-file, or hard-linked` };
@@ -276,11 +296,14 @@ export async function orchestrateRecall({
   baseSha,
   headSha,
   gradedTreeHash,
+  ciTreeHash = null,
   seatHash,
   provider = 'anthropic',
   model = 'claude-sonnet-5-5',
   effort = 'medium',
   concurrency = POOL_CONCURRENCY_DEFAULT,
+  canary = false,
+  w13Coverage = 0,
   candRunCount = RUNS,
   plannedCallsPerRun = 29,
   nowMs = Date.now(),
@@ -314,9 +337,11 @@ export async function orchestrateRecall({
   const dayCap = resolveDayCap(kitDir);
 
   // Post-Draft-CI C1 guard keyed on gradedTreeHash so doc-only U4 commits do not invalidate green CI.
+  // #210 R2: the reuse also binds ciTreeHash (the whole tree incl. VERSION and docs/builds/**); none given means no reuse.
   const ci = checkHeadCiGreenForRecall({
     headSha,
     gradedTreeHash,
+    ciTreeHash,
     cwd: kitDir,
     commonDir,
     run: ciRun,
@@ -444,6 +469,8 @@ export async function orchestrateRecall({
       ciTreeReused: Boolean(ci.reusedGreenTree),
       candRuns: candRuns.length,
       curtailed,
+      canary,
+      w13Coverage,
     })
     : { ok: true, bytes: 0 };
 
@@ -484,8 +511,10 @@ const realOf = (p) => { try { return fs.realpathSync(p); } catch { return path.r
 if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.meta.url))) {
   try {
     const opts = parseOrchestrateArgs(process.argv.slice(2));
+    const preflight = opts.dryRun ? preflightOnly({ label: 'orchestrate-dry-run', env: process.env }) : null;
     const plan = {
-      ok: true,
+      ok: preflight ? preflight.ok : true,
+      ...(preflight ? { preflight } : {}),
       mode: opts.mode,
       provider: opts.provider,
       model: opts.model,
@@ -495,7 +524,8 @@ if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.m
       taps: 0,
       dryRun: opts.dryRun,
     };
-    console.log(opts.json ? JSON.stringify(plan) : `recall-orchestrate: mode=${plan.mode} seat=${plan.provider}/${plan.model}@${plan.effort} C=${plan.concurrency} dayCap=${plan.dayCap}`);
+    console.log(opts.json ? JSON.stringify(plan) : `recall-orchestrate: mode=${plan.mode} seat=${plan.provider}/${plan.model}@${plan.effort} C=${plan.concurrency} dayCap=${plan.dayCap}${preflight ? ` preflight=${preflight.ok ? 'ready' : 'not ready'}` : ''}`);
+    if (preflight && !preflight.ok) process.exitCode = preflight.exitCode;
   } catch (e) {
     console.error(`recall-orchestrate: ${e?.message || e}`);
     process.exitCode = 2;

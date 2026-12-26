@@ -38,6 +38,7 @@ const SCRUB_SKIP = new Set(['kit.config.json', 'scrub.local.json', '.git']);
 const SCRUB_SKIP_DIRS = new Set(['.git', 'node_modules', 'reports', 'vendor']);
 const SNAPSHOT_SKIP = new Set(['.git', 'node_modules', '.in_use']);
 const PATH_PATTERN = /[A-Za-z]:\\+Users\\+|\/Users\/[^/\s]+|\/home\/[^/\s]+/;
+const NON_ASCII = /[^\x00-\x7F]/;
 
 const sha = (text) => crypto.createHash('sha256').update(text).digest('hex');
 const toPosix = (p) => p.split(path.sep).join('/');
@@ -191,7 +192,65 @@ const RELEASE_PATHS = ['user', 'project', 'memory', 'scripts', 'VERSION', 'kit.c
 
 // Release-copy install guard: ships in code-constant shadow mode (no env override).
 export const RELEASE_COPY_GUARD_MODE = 'shadow';
+// The always-on core floor: the markers this guard has always held. #214: user/kit-tools/agent-markers.json only ADDS
+// to it (toolMarkers + sessionMarkers + ciMarkers here), so a missing file (a standalone fixture, an old kit folder)
+// leaves exactly these, and a file that is a link, not a plain file, unreadable or malformed stops the command.
 const RELEASE_COPY_AGENT_ENV = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'AI_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'CI', 'GITHUB_ACTIONS'];
+// --accept-host asks a shell's tool markers only (a session id alone is not a tool's shell): its floor is the two it checked.
+const ACCEPT_HOST_TOOL_FLOOR = ['AI_AGENT', 'CLAUDECODE'];
+const AGENT_MARKERS_REL = ['user', 'kit-tools', 'agent-markers.json'];
+const AGENT_MARKER_CLASSES = ['toolMarkers', 'sessionMarkers', 'ciMarkers'];
+const AGENT_MARKER_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+/**
+ * Read the shared marker registry in the kit folder (#214).
+ *
+ * Args:
+ *     kit: the kit folder (or its runtime copy)
+ *
+ * Returns:
+ *     { toolMarkers, sessionMarkers, ciMarkers }, or null when the file is absent (the caller keeps its core floor).
+ *     Throws (fails closed) when the file or a folder above it is a link, the file is not a plain file, cannot be read, or is
+ *     not an object holding the three classes as arrays of upper-case names.
+ */
+export function readAgentMarkers(kit) {
+  if (typeof kit !== 'string' || !kit) return null;
+  const top = path.resolve(kit);
+  const file = path.join(top, ...AGENT_MARKERS_REL);
+  const stop = (why) => new Error(`agent-markers.json ${why}: nothing was done (fail closed). Put the kit's copy of user/kit-tools/agent-markers.json back, then run the command again.`);
+  const chain = [path.join(top, AGENT_MARKERS_REL[0]), path.join(top, AGENT_MARKERS_REL[0], AGENT_MARKERS_REL[1]), file];
+  for (const p of chain) {
+    let st;
+    try { st = fs.lstatSync(p); } catch (e) {
+      if (e && e.code === 'ENOENT') return null;
+      throw stop('cannot be read');
+    }
+    if (st.isSymbolicLink()) throw stop('is, or sits under, a link');
+    if (p === file ? !st.isFile() : !st.isDirectory()) throw stop('is not a plain file');
+  }
+  let doc;
+  try { doc = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { throw stop('cannot be read as JSON'); }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw stop('is not a JSON object');
+  const out = {};
+  for (const cls of AGENT_MARKER_CLASSES) {
+    const list = doc[cls];
+    if (!Array.isArray(list) || !list.every((n) => typeof n === 'string' && AGENT_MARKER_NAME.test(n))) throw stop(`has no valid ${cls} list`);
+    out[cls] = list;
+  }
+  return out;
+}
+
+/** The release-copy guard's marker list: its core floor plus every class of the registry (a CI shell can never lift it). */
+export function releaseCopyAgentEnv(kit) {
+  const f = readAgentMarkers(kit);
+  return [...new Set([...RELEASE_COPY_AGENT_ENV, ...(f ? [...f.toolMarkers, ...f.sessionMarkers, ...f.ciMarkers] : [])])];
+}
+
+/** The tool markers --accept-host refuses: its core floor plus the registry's toolMarkers only. */
+export function acceptHostMarkers(kit) {
+  const f = readAgentMarkers(kit);
+  return [...new Set([...ACCEPT_HOST_TOOL_FLOOR, ...(f ? f.toolMarkers : [])])];
+}
 
 function realCanonicalPath(p) {
   const abs = path.resolve(String(p || '.'));
@@ -261,15 +320,17 @@ export function checkReleaseCopy({
   // The probes folder must be a plain directory (not a link or junction), the home must not be or sit under a real
   // Claude folder, and no agent marker may be set (only CI and GITHUB_ACTIONS are expected here).
   const notLink = (p) => { try { return !fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
+  // #214: toolMarkers + sessionMarkers + ciMarkers from the registry, over the core floor; a tampered registry throws.
+  const agentEnvNames = releaseCopyAgentEnv(kit);
   const ciProbesSafe = env.GITHUB_ACTIONS === 'true'
-    && RELEASE_COPY_AGENT_ENV.every((k) => k === 'CI' || k === 'GITHUB_ACTIONS' || !env[k])
+    && agentEnvNames.every((k) => k === 'CI' || k === 'GITHUB_ACTIONS' || !env[k])
     && !realClaudeDirs.some((rc) => sameCanonicalPath(canonHome, rc) || isUnderCanonical(canonHome, rc))
     && uniqHomes.some((uh) => notLink(path.join(uh, 'kit-probes')) && isUnderCanonical(canonHome, path.join(uh, 'kit-probes')));
   if (ciProbesSafe) {
     return { carvedOut: 'ci-probes', signals: [], reasons: [], wouldBlock: false, blocked: false, shadow: resolvedMode === 'shadow', mode: resolvedMode, role: '' };
   }
 
-  const ownerTty = Boolean(isTTY) && !RELEASE_COPY_AGENT_ENV.some((k) => Boolean(env[k]));
+  const ownerTty = Boolean(isTTY) && !agentEnvNames.some((k) => Boolean(env[k]));
   // kit.role comes from the repo's own config only: no include file, and no GIT_CONFIG_* variable can set it.
   const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_CONFIG')));
   const git = (...a) => spawnSync('git', ['-C', kit, ...NO_PROGRAMS, ...a], { encoding: 'utf8', cwd: SAFE_CWD, env: gitEnv });
@@ -479,7 +540,7 @@ function verifiedProgram(name, folders = String(process.env.PATH ?? process.env.
 const RUNTIME_DIR = 'runtime';
 const RUNTIME_TOPS = ['scripts/kit.mjs', 'scripts/verify.mjs'];
 const RUNTIME_SCRIPTS = ['scripts/coherence-audit.mjs'];
-const RUNTIME_DATA = ['VERSION', 'kit.config.json', 'CHANGELOG.md', 'rules/cues.json'];
+const RUNTIME_DATA = ['VERSION', 'kit.config.json', 'CHANGELOG.md', 'rules/cues.json', 'user/kit-tools/agent-markers.json'];
 const RUNTIME_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), RUNTIME_DIR);
 const resolveKit = (kit) => (kit && fs.existsSync(path.join(kit, 'VERSION')) ? kit : (fs.existsSync(path.join(RUNTIME_ROOT, 'VERSION')) ? RUNTIME_ROOT : kit));
 const RELATIVE_IMPORT = /(\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bcreateRequire\s*\([^)]*\)\s*\(\s*|^import\s+)(['"])(\.{1,2}\/[^'"\n]+)\2/gm;
@@ -529,6 +590,10 @@ function plan({ kit, home, target, projectDir, withTemplates = [] }) {
   const app = withTemplates.includes('web') || showsUi(projectDir) || APP_TEMPLATES.some((t) => fs.existsSync(path.join(projectDir, t)));
   if (!app) entries.splice(0, entries.length, ...entries.filter((e) => !APP_TEMPLATES.includes(e.key)));
   add(path.join(kit, 'memory'), memoryDir, 'memory/');
+  // #214: the project's hooks read the shared marker registry from .claude/ (the kit keeps one copy, under user/kit-tools).
+  // A kit folder with no registry (a synthetic fixture) adds nothing. Raw: it is data the hooks parse, never rendered.
+  const markersSrc = path.join(kit, 'user', 'kit-tools', 'agent-markers.json');
+  if (fs.existsSync(markersSrc)) entries.push({ key: '.claude/agent-markers.json', src: markersSrc, dest: path.join(projectDir, '.claude', 'agent-markers.json'), raw: true });
   return { entries, stampPath: path.join(projectDir, STAMP_PROJECT), memoryDir };
 }
 
@@ -665,11 +730,11 @@ function addMissingLimits(dest, want, dryRun, keep, offeredBefore = []) {
   }
   return { changed: true, offered };
 }
-export const isGuarded = (key) => /^\.claude\/[^/]+\.(cjs|mjs)$/.test(key) || key === '.claude/memory-base.jsonl' || /^\.githooks\/[^/]+$/.test(key);
+export const isGuarded = (key) => /^\.claude\/[^/]+\.(cjs|mjs)$/.test(key) || key === '.claude/memory-base.jsonl' || key === '.claude/agent-markers.json' || /^\.githooks\/[^/]+$/.test(key);
 // K120 (1.42.0): in the Claude folder the kit's tools and hooks (the guard launcher among them) are its guard files: a
 // changed one is put back, never kept or merged.
 // The 1.42.0 sweep: every script the kit runs from there, a PowerShell one and a skill's own scripts included.
-export const isUserTool = (key) => /^(kit-(tools|hooks)|skills\/[^/]+)\/.+\.(cjs|mjs|js|ps1|sh)$/.test(key);
+export const isUserTool = (key) => /^(kit-(tools|hooks)|skills\/[^/]+)\/.+\.(cjs|mjs|js|ps1|sh)$/.test(key) || key === 'kit-tools/agent-markers.json';
 // The kit's own git hooks, which the shims check the guard files before. Every other hook git knows gets a shim that
 // runs the project's own hook of that name, so a host that keeps its hooks in .githooks keeps every one (1.25.1 sweep).
 const GIT_HOOKS = ['pre-commit', 'commit-msg', 'pre-push'];
@@ -1034,6 +1099,42 @@ function sessionLimitFaults(home) {
   return out;
 }
 
+/**
+ * #221-P1: Claude Code prunes session history after cleanupPeriodDays (30 when unset). Reads that one integer from the
+ * Claude folder's settings.json and names a setting under minDays, so history is kept long enough to learn from.
+ * Advisory and read-only: it never writes the file, reads no other key, echoes no value but the integer, and never reads
+ * through a link or a non-regular file (a symlink or junction on the folder or the file reads as a fault).
+ *
+ * Args:
+ *     home: the Claude config folder
+ *     opts.minDays: the least days of history that passes (default 180)
+ *
+ * Returns:
+ *     Array of advisory lines, empty when cleanupPeriodDays is an integer of at least minDays
+ */
+export function retentionPeriodFaults(home, { minDays = 180 } = {}) {
+  const fix = `set "cleanupPeriodDays": ${minDays} in ${toPosix(path.join(String(home || ''), 'settings.json'))} yourself (the kit never writes it)`;
+  const file = path.join(String(home || ''), 'settings.json');
+  let text;
+  try {
+    if (fs.lstatSync(String(home || '')).isSymbolicLink()) return [`cleanupPeriodDays not read: the Claude folder is a link, which is never followed; ${fix}`];
+    const st = fs.lstatSync(file);
+    if (st.isSymbolicLink() || !st.isFile()) return [`cleanupPeriodDays not read: settings.json is a link or not a plain file, which is never followed; ${fix}`];
+    text = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return [`cleanupPeriodDays is unset (Claude Code then prunes history after 30 days): ${fix}`];
+    return [`cleanupPeriodDays not read: settings.json could not be read; ${fix}`];
+  }
+  let s;
+  try { s = JSON.parse(text); } catch { return [`cleanupPeriodDays not read: settings.json is not valid JSON; ${fix}`]; }
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return [`cleanupPeriodDays not read: settings.json is not a JSON object; ${fix}`];
+  if (!Object.hasOwn(s, 'cleanupPeriodDays')) return [`cleanupPeriodDays is unset (Claude Code then prunes history after 30 days): ${fix}`];
+  const v = s.cleanupPeriodDays;
+  if (typeof v !== 'number' || !Number.isInteger(v)) return [`cleanupPeriodDays is not a whole number (it is a ${typeof v === 'number' ? 'fraction' : typeof v}): ${fix}`];
+  if (v < minDays) return [`cleanupPeriodDays is ${v}, so history older than ${v} days is pruned (the kit wants at least ${minDays}): ${fix}`];
+  return [];
+}
+
 /** The env-clearing line that starts a launcher through kit-start.cjs beside it (U1, v1.56.0). */
 function startLine(launcher, nodePath, mode = '') {
   const start = toPosix(path.join(path.dirname(launcher), 'kit-start.cjs'));
@@ -1176,6 +1277,177 @@ function modelOverrideGate(ctx, kitInfo) {
  * Returns:
  *     { created, updated, replaced, retired, skipped: [{ file, reason }], merged, threeWayMerged, hostOwned, backupDir, version }
  */
+// #200: install project on the kit folder itself (self-host) rewrites files the kit pin hashes (AGENTS.md, .githooks,
+// core.hooksPath in .git/config), so the pin install user wrote, and the guard record's copy, are stale the moment
+// install ends. The pin is refreshed only when it matched at the start AND the per-path changes since the start are all
+// files install itself wrote; any other change, a link, or a pin that did not match leaves it alone (fail closed).
+// These mirror the launcher's own fingerprint walk (user/kit-tools/kit-launch.cjs KIT_SKIP, GIT_KEEP, GIT_EXCLUDE,
+// GIT_CONFIG); kitManifest's digest is checked against launch.kitFingerprint every time, so a drift in either is caught.
+const PIN_KIT_SKIP = new Set(['reports', 'node_modules', 'tests', 'scrub.local.json', '.kit', '.t3', '.claude']);
+const PIN_GIT_KEEP = new Set(['config', 'config.worktree', 'commondir', 'info', 'hooks']);
+const PIN_GIT_EXCLUDE = new Set(['.git/info/exclude', '@gitdir/info/exclude', '@common/info/exclude']);
+const PIN_GIT_CONFIG = new Set(['.git/config', '.git/config.worktree', '@gitdir/config', '@gitdir/config.worktree', '@common/config', '@common/config.worktree']);
+// What install project may change in the git folder or beside the kit's own files without being a file it listed.
+const PIN_OWN_WRITES = new Set(['.git/config', '.git/config.worktree', '.git/info/attributes', '@gitdir/config', '@gitdir/config.worktree', '@gitdir/info/attributes', '@common/config', '@common/config.worktree', '@common/info/attributes', '.gitattributes', 'CLAUDE.local.md']);
+
+/**
+ * The per-path manifest behind launch.kitFingerprint: every file the fingerprint hashes, by path.
+ *
+ * Args:
+ *     kitDir: the kit folder
+ *
+ * Returns:
+ *     { rows: Map of path to hash (or a folder line), digest } where digest equals launch.kitFingerprint(kitDir); null when a link is in the way
+ */
+export function kitManifest(kitDir) {
+  const rows = new Map();
+  const gitTop = (rel) => ['.git/', '@gitdir/', '@common/'].includes(rel);
+  const walkTree = (abs, rel) => {
+    for (const e of fs.readdirSync(abs, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      if (!rel && PIN_KIT_SKIP.has(e.name)) continue;
+      if (gitTop(rel) && !PIN_GIT_KEEP.has(e.name)) continue;
+      const r = rel + e.name;
+      if (e.isSymbolicLink()) throw new Error('link');
+      if (PIN_GIT_EXCLUDE.has(r)) continue;
+      if (e.isDirectory()) walkTree(path.join(abs, e.name), r + '/');
+      else if (e.isFile()) {
+        const raw = fs.readFileSync(path.join(abs, e.name));
+        rows.set(r, sha(PIN_GIT_CONFIG.has(r) ? launch.canonicalGitConfig(raw) : raw));
+      }
+    }
+  };
+  try {
+    const top = path.resolve(kitDir);
+    walkTree(top, '');
+    const dotGit = path.join(top, '.git');
+    if (fs.existsSync(dotGit) && fs.lstatSync(dotGit).isFile()) {
+      const m = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(dotGit, 'utf8'));
+      if (!m) throw new Error('a .git file that names no git folder');
+      const own = path.resolve(top, m[1]);
+      if (fs.lstatSync(own).isSymbolicLink()) throw new Error('link');
+      rows.set('@gitdir', toPosix(own));
+      walkTree(own, '@gitdir/');
+      let common = null;
+      try { common = path.resolve(own, fs.readFileSync(path.join(own, 'commondir'), 'utf8').trim()); } catch { /* none */ }
+      if (common) {
+        if (fs.lstatSync(common).isSymbolicLink()) throw new Error('link');
+        rows.set('@common', toPosix(common));
+        walkTree(common, '@common/');
+      }
+    }
+  } catch { return null; }
+  const h = crypto.createHash('sha256');
+  for (const [k, v] of rows) h.update(`${k}\0${v}\n`);
+  return { rows, digest: h.digest('hex') };
+}
+
+/**
+ * Self-host start: whether install user's pin of the kit folder still matches it, and the manifest to compare the end with.
+ *
+ * Returns:
+ *     { start (manifest or null), pin: { ok, why, stampFile, stampSha } }
+ */
+export function selfHostPinStart(ctx) {
+  const stampFile = path.join(ctx.home, STAMP_USER);
+  const start = kitManifest(ctx.kit);
+  const no = (why) => ({ start, pin: { ok: false, why, stampFile, stampSha: null } });
+  let st;
+  try { st = fs.lstatSync(stampFile); } catch { return no('no install user record is there yet'); }
+  if (st.isSymbolicLink() || !st.isFile()) return no('kit-install.json is a link or not a plain file');
+  let raw, stamp;
+  try { raw = fs.readFileSync(stampFile); stamp = JSON.parse(raw.toString('utf8')); } catch { return no('kit-install.json cannot be read'); }
+  if (!stamp || typeof stamp.kitFingerprint !== 'string' || typeof stamp.kitDir !== 'string') return no('kit-install.json holds no kit folder pin');
+  if (!sameCanonicalPath(stamp.kitDir, ctx.kit)) return no('kit-install.json pins another kit folder');
+  if (!start) return no('the kit folder holds a link, so it cannot be pinned');
+  if (start.digest !== launch.kitFingerprint(ctx.kit)) return no('the kit folder cannot be fingerprinted the way the launcher does');
+  if (start.digest !== stamp.kitFingerprint) return no('the kit folder changed since install user pinned it');
+  return { start, pin: { ok: true, why: '', stampFile, stampSha: sha(raw) } };
+}
+
+// A temp file renamed into place: a reader sees the old file or the new one, never half of one.
+function writeJsonAtomic(file, doc) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(doc, null, 2) + '\n', { flag: 'wx' });
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+/**
+ * Self-host end: refresh the guard record's fingerprint and, only if the pin matched at the start, kit-install.json's.
+ * Fails closed: a change outside the files install wrote, a link, or a stamp that changed under us leaves both alone and says why.
+ *
+ * Args:
+ *     ctx: the install context
+ *     started: selfHostPinStart's result
+ *     written: the kit-relative paths install wrote (annotations after a space are ignored)
+ *     skipped: the install's skipped list, which gets a line when a pin is left as it was
+ *
+ * Returns:
+ *     { recordRefreshed, pinRefreshed }
+ */
+export function selfHostRepin(ctx, started, written, skipped) {
+  const out = { recordRefreshed: false, pinRefreshed: false };
+  const fixLine = 'run: node scripts/kit.mjs install user';
+  const hold = (why) => { skipped.push({ file: 'kit-install.json', reason: `${why}, so the kit pin was left as it is; ${fixLine}` }); return out; };
+  const end = kitManifest(ctx.kit);
+  const fp = launch.kitFingerprint(ctx.kit);
+  if (!started.start || !end || end.digest !== fp) return hold('the kit folder could not be fingerprinted after install');
+  const own = new Set([...written.map((k) => String(k).split(' (')[0]), ...PIN_OWN_WRITES]);
+  const stray = [...new Set([...started.start.rows.keys(), ...end.rows.keys()])].filter((p) => started.start.rows.get(p) !== end.rows.get(p) && !own.has(p));
+  if (stray.length) return hold(`the kit folder changed during install outside the files install wrote (${stray.slice(0, 3).join(', ')}${stray.length > 3 ? ', ...' : ''})`);
+  const recFile = path.join(guardDir(ctx.home, ctx.projectDir), 'record.json');
+  try {
+    const rst = fs.lstatSync(recFile);
+    if (!rst.isSymbolicLink() && rst.isFile()) {
+      writeJsonAtomic(recFile, { ...JSON.parse(fs.readFileSync(recFile, 'utf8')), kitFingerprint: fp });
+      out.recordRefreshed = true;
+    }
+  } catch { /* no record: no guard file was recorded */ }
+  if (!started.pin.ok) return hold(started.pin.why);
+  try {
+    const st = fs.lstatSync(started.pin.stampFile);
+    const raw = fs.readFileSync(started.pin.stampFile);
+    if (st.isSymbolicLink() || !st.isFile() || sha(raw) !== started.pin.stampSha) return hold('kit-install.json changed while install ran');
+    writeJsonAtomic(started.pin.stampFile, { ...JSON.parse(raw.toString('utf8')), kitFingerprint: fp });
+    out.pinRefreshed = true;
+  } catch { return hold('kit-install.json could not be rewritten'); }
+  return out;
+}
+
+/**
+ * #192: tombstones retire memory cards and live outside the project tree (<git common dir>/kit-memory), with an anchor
+ * beside the guard record that stops them being cut short. Install never writes them. It stops (UPGRADE_REPAIR_REQUIRED)
+ * before writing anything when tombstones exist and their anchor is gone, or a tombstone write was left unfinished: a
+ * reinstall then would carry on over state only the owner's repair can vouch for.
+ *
+ * Returns:
+ *     Array of the tombstone files kept as they are (names under kit-memory/), empty when there are none
+ */
+export function tombstoneUpgradeCheck({ home, projectDir }) {
+  const r = spawnSync('git', ['-C', projectDir, ...NO_PROGRAMS, 'rev-parse', '--git-common-dir'], { encoding: 'utf8', cwd: SAFE_CWD });
+  if (r.status !== 0 || !String(r.stdout).trim()) return [];
+  const common = path.resolve(projectDir, String(r.stdout).trim());
+  const memDir = path.join(common, 'kit-memory');
+  const present = [];
+  for (const name of ['tombstones.jsonl', 'tombstones.epoch.json']) {
+    let st = null;
+    try { st = fs.lstatSync(path.join(memDir, name)); } catch { /* none */ }
+    if (!st) continue;
+    if (st.isSymbolicLink() || !st.isFile()) throw Object.assign(new Error(`UPGRADE_REPAIR_REQUIRED: kit-memory/${name} is a link or not a plain file, so nothing was installed. Restore it, then run node scripts/kit.mjs install project again.`), { code: 'UPGRADE_REPAIR_REQUIRED' });
+    present.push(`kit-memory/${name}`);
+  }
+  const guard = guardDir(home, projectDir);
+  const hasIntent = fs.existsSync(path.join(guard, 'commit-intent.json'));
+  const hasAnchor = fs.existsSync(path.join(guard, 'tombstones.anchor.json'));
+  if (hasIntent || (present.length && !hasAnchor)) {
+    throw Object.assign(new Error(`UPGRADE_REPAIR_REQUIRED: ${hasIntent ? 'a tombstone write did not finish' : 'the tombstones have no anchor'}, so nothing was installed. The owner runs node memory-tombstone.mjs --repair-anchors in their own terminal, then install project again.`), { code: 'UPGRADE_REPAIR_REQUIRED' });
+  }
+  return present;
+}
+
 export function install(ctx) {
   const { entries, stampPath } = plan(ctx);
   // A release install copies only bytes that match the release tag (B20), and refuses when the release check found no
@@ -1186,6 +1458,11 @@ export function install(ctx) {
   const checked = releaseRun ? releaseBytes(ctx.kit, ctx.release.tree, [...entries, ...kitInputs(ctx.kit)]) : null;
   const kitInfo = loadKit(ctx.kit, checked, ctx.home);
   guardProfile(ctx, kitInfo);
+  // #192: stops before any write when tombstones have lost their anchor; the files themselves are never written here.
+  const keptTombstones = ctx.target === 'project' && ctx.home ? tombstoneUpgradeCheck({ home: ctx.home, projectDir: ctx.projectDir }) : [];
+  // #200: the kit folder installing itself; the pin is read now, before install changes the files it hashes.
+  const selfHost = ctx.target === 'project' && Boolean(ctx.home) && !ctx.dryRun && sameCanonicalPath(ctx.projectDir, ctx.kit);
+  const pinStart = selfHost ? selfHostPinStart(ctx) : null;
   modelOverrideGate(ctx, kitInfo);
   const stamp = readStamp(stampPath);
   const files = { ...stamp.files };
@@ -1502,6 +1779,8 @@ export function install(ctx) {
         const recFile = path.join(guardDir(ctx.home, ctx.projectDir), 'record.json');
         fs.writeFileSync(recFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(recFile, 'utf8')), hooksPath: shims }, null, 2) + '\n');
       }
+      // #200: after keepKitLocal has written .git/config, the last file install touches in the kit folder.
+      if (pinStart) selfHostRepin(ctx, pinStart, [...created, ...updated, ...replaced, ...retired, ...merged, ...threeWayMerged], skipped);
       let user = null;
       try { user = JSON.parse(fs.readFileSync(path.join(ctx.home, 'settings.json'), 'utf8')); } catch { /* none */ }
       if (guards && (!launcher || !launch.launcherWired(user, path.join(ctx.home, 'kit-tools', 'kit-launch.cjs'), homeNode(ctx.home)))) {
@@ -1509,7 +1788,7 @@ export function install(ctx) {
       }
     }
   }
-  return { created, updated, replaced, retired, skipped, merged, threeWayMerged, hostOwned: [...hostOwned].sort(), backupDir: kept || replaced.length || retired.length || threeWayMerged.length ? backupDir : null, version: kitInfo.version, ownerProfile: kitInfo.profile };
+  return { created, updated, replaced, retired, skipped, merged, threeWayMerged, hostOwned: [...hostOwned].sort(), backupDir: kept || replaced.length || retired.length || threeWayMerged.length ? backupDir : null, version: kitInfo.version, ownerProfile: kitInfo.profile, ...(keptTombstones.length ? { kept: keptTombstones } : {}) };
 }
 
 const LF_BEGIN = '# kit:lf:begin - keeps the kit guard files LF when git rewrites line ends (autocrlf); install rewrites this block';
@@ -1938,6 +2217,17 @@ function scrubFileList(kit, { includeIgnored = false, env = process.env } = {}) 
   };
   const candidates = [...new Set([...lsEntries, ...headEntries])].sort();
   const out = [];
+  // #221-P4: one realpath per parent folder, not per file (1,158 calls over 142 folders in the live kit). The per-file
+  // lstat below stays: a link or a non-file is still skipped one by one.
+  const dirOkCache = new Map();
+  const parentInside = (dir) => {
+    if (!dirOkCache.has(dir)) {
+      let ok = false;
+      try { ok = inside(fs.realpathSync.native(dir)); } catch { ok = false; }
+      dirOkCache.set(dir, ok);
+    }
+    return dirOkCache.get(dir);
+  };
   for (const rel of candidates) {
     const parts = rel.split('/');
     if (!parts.length || parts.some((seg) => !seg || seg === '.' || seg === '..' || SCRUB_SKIP_DIRS.has(seg))) continue;
@@ -1945,9 +2235,7 @@ function scrubFileList(kit, { includeIgnored = false, env = process.env } = {}) 
     let st;
     try { st = fs.lstatSync(full); } catch { continue; }
     if (st.isSymbolicLink() || !st.isFile()) continue;
-    let realParent;
-    try { realParent = fs.realpathSync.native(path.dirname(full)); } catch { continue; }
-    if (!inside(realParent)) continue;
+    if (!parentInside(path.dirname(full))) continue;
     out.push(full);
   }
   return { files: out, fallback: false, hookFault: 0, commonDir };
@@ -2004,21 +2292,30 @@ export function scrub({ kit, includeIgnored = false, shadowPath = null, canary =
   const listed = scrubFileList(kit, { includeIgnored, env });
   const hits = [];
   const scannedRels = new Set();
+  // #221-P4: the word patterns are compiled once, outside the file loop. The boundary is [^A-Za-z0-9] (an underscore or a
+  // comma is a boundary), never \b, so a word beside an underscore is still a hit. A file whose whole text holds no hit is
+  // never split into lines; one that does is scanned line by line for only the kinds its text holds, in the old order.
+  const escWord = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const wordRes = words.map((w) => ({ kind: `word:${w}`, re: new RegExp(`(^|[^A-Za-z0-9])${escWord(w)}([^A-Za-z0-9]|$)`) }));
   for (const file of listed.files) {
     const rel = toPosix(path.relative(kit, file));
     if (SCRUB_SKIP.has(rel)) continue;
     scannedRels.add(rel);
-    const lines = (/\.png$/i.test(rel) ? pngText(fs.readFileSync(file)) : fs.readFileSync(file, 'utf8')).split('\n');
+    const text = /\.png$/i.test(rel) ? pngText(fs.readFileSync(file)) : fs.readFileSync(file, 'utf8');
+    const need = wordRes.filter((w) => w.re.test(text));
+    const needPath = PATH_PATTERN.test(text);
+    const needAscii = NON_ASCII.test(text);
+    const needCount = need.length + (needPath ? 1 : 0) + (needAscii ? 1 : 0);
+    if (!needCount) continue;
     const seen = new Set();
     const hit = (kind, i) => { if (!seen.has(kind)) { seen.add(kind); hits.push({ file: rel, line: i + 1, kind }); } };
-    lines.forEach((line, i) => {
-      for (const w of words) {
-        const esc = w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        if (new RegExp(`(^|[^A-Za-z0-9])${esc}([^A-Za-z0-9]|$)`).test(line)) hit(`word:${w}`, i);
-      }
-      if (PATH_PATTERN.test(line)) hit('path', i);
-      if (/[^\x00-\x7F]/.test(line)) hit('non-ascii', i);
-    });
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length && seen.size < needCount; i++) {
+      const line = lines[i];
+      for (const w of need) if (w.re.test(line)) hit(w.kind, i);
+      if (needPath && PATH_PATTERN.test(line)) hit('path', i);
+      if (needAscii && NON_ASCII.test(line)) hit('non-ascii', i);
+    }
   }
   const autoShadow = !shadowPath && !includeIgnored && listed.commonDir && !listed.fallback
     && !(env && (env.NODE_TEST_CONTEXT || env.CI || env.GITHUB_ACTIONS));
@@ -3261,10 +3558,16 @@ export function build({ kit }) {
   // memory-curator.mjs scans secrets with the same patterns as project/.claude/secret-patterns.mjs (#174): exact copy.
   out.set('user/kit-tools/secret-patterns.mjs', fs.readFileSync(path.join(kit, 'project', '.claude', 'secret-patterns.mjs'), 'utf8'));
   for (const [rel, text] of roleFiles(kit)) out.set(rel, text);
-  out.set('project/standards/INDEX.md', stamp('rules/ (every module)') + ['', '# Rule Index', '',
+  const indexText = (srcs, firstRows = []) => stamp(srcs) + ['', '# Rule Index', '',
     'Every rule by its fixed ID. A pointer `rule:<id>` anywhere in this project means: find the ID here, then read',
     'that rule in the file named. To search, look for your words in the Rule and Also called columns.', '',
-    '| ID | Rule | File | Also called |', '|---|---|---|---|', ...rows, ''].join('\n'));
+    '| ID | Rule | File | Also called |', '|---|---|---|---|', ...firstRows, ...rows, ''].join('\n');
+  out.set('project/standards/INDEX.md', indexText('rules/ (every module)'));
+  // #199: the kit repo's own standards/INDEX.md was a hand-kept one-row file while AGENTS.md and the README say it lists
+  // every rule. It is built beside the project's, with the kit's own adapter row (the file approve.mjs reads) first.
+  const adapterRow = fs.existsSync(path.join(kit, 'standards', 'agent-team-adapter.md'))
+    ? ['| agent-team-adapter | Agent-Team Build: Project Adapter | `standards/agent-team-adapter.md` | agent team, builders, checkers, brief rules |'] : [];
+  out.set('standards/INDEX.md', indexText('rules/ (every module) and standards/agent-team-adapter.md', adapterRow));
   // Each agent role that starts with rules gets them as a skill its role file preloads (rule:agent-role-table).
   // A rule's text runs from its heading to the next heading of the same or a higher level.
   const sectionText = (id) => {
@@ -3900,7 +4203,13 @@ function main(argv) {
   }
   if (cmd === 'uninstall') {
     // It takes the guards off, so it is the owner's own act, held like --accept-host below.
-    const agentEnv = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'AI_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'CI', 'GITHUB_ACTIONS'];
+    // #214: the registry adds markers to the core floor; a tampered registry refuses the uninstall (fail closed).
+    let agentEnv;
+    try { agentEnv = releaseCopyAgentEnv(kit); } catch (e) {
+      console.error(`uninstall: ${e.message}`);
+      process.exitCode = 1;
+      return;
+    }
     if (agentEnv.some((k) => process.env[k]) || !process.stdin.isTTY || !process.stdout.isTTY) {
       console.error('uninstall is the owner\'s, typed in their own terminal: this is a tool\'s shell or has no terminal, so nothing was removed.');
       process.exitCode = 1;
@@ -3927,7 +4236,16 @@ function main(argv) {
   // spelling was (the review of the recorded folder list: a guard that matches the flag's text can be spelled round).
   // A marker is an environment value a program can clear before it starts this one, so a terminal is asked for too:
   // a tool's shell gives its commands a pipe, never a terminal (the review of this check).
-  if (acceptAt >= 0 && (process.env.AI_AGENT || process.env.CLAUDECODE || !process.stdin.isTTY)) {
+  let acceptMarkers = ACCEPT_HOST_TOOL_FLOOR;
+  if (acceptAt >= 0) {
+    // #214: the registry's toolMarkers add to the two it always checked; a tampered registry refuses (fail closed).
+    try { acceptMarkers = acceptHostMarkers(kit); } catch (e) {
+      console.error(`install: ${e.message}`);
+      process.exitCode = 1;
+      return;
+    }
+  }
+  if (acceptAt >= 0 && (acceptMarkers.some((k) => process.env[k]) || !process.stdin.isTTY)) {
     console.error('install: --accept-host is the owner\'s, typed in their own terminal: this is a tool\'s shell or has no terminal, so nothing was accepted or installed.');
     process.exitCode = 1;
     return;
@@ -3972,6 +4290,7 @@ function main(argv) {
     for (const f of r.merged) console.log(`    recorded as merged by hand: ${f}`);
     for (const f of r.threeWayMerged || []) console.log(`    ${dryRun ? "would merge" : "merged"} with your edits: ${f} (your lines and the kit's changes, line by line${dryRun ? "" : "; your copy is in the backup folder"})`);
     for (const f of r.replaced) console.log(`    replaced ${f}`);
+    for (const f of r.kept || []) console.log(`    kept ${f} (tombstones are never rewritten by install)`);
     for (const f of r.retired) console.log(`    retired ${f} (a copy is in the backup folder)`);
     // T13: say when the app templates were left out, and name a --with-templates value install does not know.
     for (const w of withTemplates.filter((x) => x !== 'web')) console.log(`    --with-templates ${w}: not a template set install knows (only web); nothing added for it`);
@@ -4088,6 +4407,8 @@ function main(argv) {
   } else if (cmd === 'status') {
     const r = status({ kit, home, projectDir: target || process.cwd() });
     console.log(r.text);
+    // #221-P1: advisory only; it never changes the exit code and never writes the owner's settings.
+    for (const why of retentionPeriodFaults(home, { minDays: 180 })) console.log(`    note: ${why}`);
     process.exitCode = r.current ? 0 : 1;
   } else if (cmd === 'scratch') {
     // node scripts/kit.mjs scratch new <thread> <label> | keep <folder> "<why>" | clean <thread>

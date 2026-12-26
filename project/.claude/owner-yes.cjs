@@ -803,8 +803,140 @@ function typedAtTerminal(prompt) {
 	try { while (s.length < 300 && fs.readSync(fd, one, 0, 1, null) === 1 && one[0] !== 10) s += String.fromCharCode(one[0]); } finally { fs.closeSync(fd); }
 	return s.replace(/\r$/, '');
 }
+// #214 U4: the AI shell markers a yes record refuses. These two are the core floor, and they stay: agent-markers.json (its
+// toolMarkers class ONLY, never sessionMarkers or ciMarkers) can only add to them, so a rewritten registry can never drop one. A
+// registry that is a link, not a plain file, unreadable or not valid JSON of the right shape fails closed (the writer throws and
+// writes nothing); an absent one (this file copied alone) leaves the floor and nothing else: never open, never an owner terminal.
+const TOOL_MARKERS_FLOOR = ['CLAUDECODE', 'AI_AGENT'];
+const MARKERS_FILE = 'agent-markers.json';
+const MARKERS_MAX_BYTES = 4096;
+const MARKER_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const MARKER_CLASSES = ['toolMarkers', 'sessionMarkers', 'ciMarkers'];
+const markerFault = (file, why) => new Error(`${MARKERS_FILE} cannot be trusted (${why}): ${file}`);
+// The file beside this one first; the kit source repo's copy only when this file sits in that repo itself (its scripts/kit.mjs is
+// there), so an installed <project>/.claude/owner-yes.cjs never reads outside its own project.
+function markerCandidates() {
+	const near = path.join(__dirname, MARKERS_FILE);
+	const repoRoot = path.resolve(__dirname, '..', '..');
+	if (!fs.existsSync(path.join(repoRoot, 'scripts', 'kit.mjs'))) return [near];
+	return [near, path.join(repoRoot, 'user', 'kit-tools', MARKERS_FILE)];
+}
+function loadAgentMarkers() {
+	for (const file of markerCandidates()) {
+		let st;
+		try {
+			st = fs.lstatSync(file);
+		} catch (e) {
+			if (e && e.code === 'ENOENT') continue;
+			throw markerFault(file, `stat ${e && e.code}`);
+		}
+		if (st.isSymbolicLink() || !st.isFile()) throw markerFault(file, 'not a plain file');
+		if (st.size > MARKERS_MAX_BYTES) throw markerFault(file, 'too large');
+		let parsed;
+		let fd = null;
+		try {
+			fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+			if (!fs.fstatSync(fd).isFile()) throw new Error('not a plain file');
+			parsed = JSON.parse(fs.readFileSync(fd, 'utf8'));
+		} catch (e) {
+			throw markerFault(file, `read ${e && (e.code || e.message)}`);
+		} finally {
+			if (fd !== null) try { fs.closeSync(fd); } catch { /* ignore */ }
+		}
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw markerFault(file, 'not an object');
+		for (const k of MARKER_CLASSES) {
+			const list = parsed[k];
+			if (!Array.isArray(list) || list.length > 64 || !list.every((n) => typeof n === 'string' && MARKER_NAME.test(n))) throw markerFault(file, `bad ${k}`);
+		}
+		return parsed;
+	}
+	return null;
+}
+// The floor plus the registry's toolMarkers. Throws when the registry cannot be trusted.
+function toolMarkers() {
+	const reg = loadAgentMarkers();
+	return reg ? [...new Set([...TOOL_MARKERS_FLOOR, ...reg.toolMarkers])] : TOOL_MARKERS_FLOOR;
+}
+function assertOwnerShell(what) {
+	for (const m of toolMarkers()) if (process.env[m]) throw new Error('the AI shell marker ' + m + ' is set here: this is an agent shell, and ' + what + ' is written only from the owner own terminal');
+}
+
+// #192 C5: the owner's proof for one memory tombstone scope. The project copy ships without contracts.mjs, so the red-run key is
+// read here by the same rules (<claude home>/kit-guard/<record>/red-run.key, 32 bytes, a plain single-link file, no link on the
+// way). The proof is HMAC-SHA256 over ['kit-owner-proof/1', act, scope, at, nonce, recordId] with an ASCII recordId, and
+// memory-tombstone.mjs verifies the same bytes. No owner-grant is involved.
+const PROOF_ACT = 'tombstone';
+const recordNameOf = (dir) => {
+	const full = process.platform === 'win32' ? path.resolve(dir).toLowerCase() : path.resolve(dir);
+	return `${full.replace(/[^A-Za-z0-9]/g, '-').slice(0, 100)}-${crypto.createHash('sha256').update(full).digest('hex').slice(0, 10)}`;
+};
+function linkOnTheWay(target) {
+	let cur = path.resolve(target);
+	for (;;) {
+		try {
+			if (fs.lstatSync(cur).isSymbolicLink()) return true;
+			fs.readlinkSync(cur);
+			return true;
+		} catch { /* not a link here */ }
+		const up = path.dirname(cur);
+		if (up === cur) return false;
+		cur = up;
+	}
+}
+function readRedRunKey(dirs, opts = {}) {
+	const claude = opts.claudeHome || (INSTALLED_HOME.startsWith('{' + '{') ? process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude') : INSTALLED_HOME);
+	if (!path.isAbsolute(claude) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(claude)) return null;
+	const guard = path.join(path.resolve(claude), 'kit-guard');
+	if (linkOnTheWay(guard)) return null;
+	const names = new Set();
+	for (const d of [].concat(dirs)) {
+		if (typeof d !== 'string' || d === '') continue;
+		names.add(recordNameOf(d));
+		try { names.add(recordNameOf(fs.realpathSync.native(d))); } catch { /* a gone folder names no record */ }
+	}
+	for (const name of names) {
+		const file = path.join(guard, name, 'red-run.key');
+		try {
+			if (linkOnTheWay(path.join(guard, name)) || linkOnTheWay(file)) return null;
+			const st = fs.lstatSync(file, { throwIfNoEntry: false });
+			if (!st || st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) continue;
+			const buf = fs.readFileSync(file);
+			if (buf.length === 32) return buf;
+		} catch { /* an unreadable key is no key */ }
+	}
+	return null;
+}
+/**
+ * The owner's signed proof for one tombstone scope.
+ *
+ * Args:
+ *     scope: the 64-hex scope hash memory-tombstone.mjs --dry-run prints
+ *     opts: { dirs, key, now, claudeHome } (key defaults to readRedRunKey(dirs))
+ *
+ * Returns:
+ *     { p, act, scope, at, nonce, recordId, alg, hmac }; throws when the key cannot be read
+ */
+function ownerProof(scope, { dirs = [process.cwd()], key, now = Date.now(), claudeHome } = {}) {
+	if (!/^[0-9a-f]{64}$/.test(String(scope))) throw new Error('the scope is a 64-hex scope hash');
+	const k = key || readRedRunKey(dirs, claudeHome ? { claudeHome } : {});
+	if (!k) throw new Error('the red-run key cannot be read, so no proof is signed');
+	const at = new Date(now).toISOString();
+	const nonce = crypto.randomBytes(16).toString('hex');
+	const recordId = crypto.createHash('sha256').update(`${PROOF_ACT}|${scope}|${at}|${nonce}`).digest('hex').slice(0, 16);
+	const hmac = crypto.createHmac('sha256', k).update(JSON.stringify(['kit-owner-proof/1', PROOF_ACT, scope, at, nonce, recordId]), 'utf8').digest('hex');
+	return { p: 'owner-proof', act: PROOF_ACT, scope, at, nonce, recordId, alg: 'hmac-sha256', hmac };
+}
+function ownerProofCli(args) {
+	assertOwnerShell('an owner proof');
+	const [act, scope] = args;
+	if (act !== PROOF_ACT || !/^[0-9a-f]{64}$/.test(String(scope))) throw new Error(`usage: owner-yes.cjs --owner-proof ${PROOF_ACT} <64-hex scope hash>`);
+	const want = `${PROOF_ACT} ${scope.slice(0, 16)}`;
+	if (typedAtTerminal(`Owner proof: type "${want}" to say yes to retiring that memory scope once: `) !== want) throw new Error('the name typed was not ' + want);
+	const top = gitOut(process.cwd(), ['rev-parse', '--show-toplevel']);
+	process.stdout.write(`${JSON.stringify(ownerProof(scope, { dirs: top ? [process.cwd(), top] : [process.cwd()] }))}\n`);
+}
 function recordCli(args) {
-	for (const m of ['CLAUDECODE', 'AI_AGENT']) if (process.env[m]) throw new Error('the AI shell marker ' + m + ' is set here: this is an agent shell, and a yes record is written only from the owner own terminal');
+	assertOwnerShell('a yes record');
 	const [act, target, head0] = args;
 	const head = String(head0 || '').toLowerCase();
 	if (['tag', 'delete', 'force'].includes(act)) throw new Error(`${act} is not a record act: a ${act} push keeps the pre-push hook's typed-name path (the hook asks for the ref's name); the writer takes ${ACTS.join(', ')} only`);
@@ -819,6 +951,9 @@ function recordCli(args) {
 }
 if (require.main === module && process.argv[2] === '--record') {
 	try { recordCli(process.argv.slice(3)); } catch (e) { process.stderr.write(`Not recorded: ${e.message}\n`); process.exitCode = 1; }
+}
+if (require.main === module && process.argv[2] === '--owner-proof') {
+	try { ownerProofCli(process.argv.slice(3)); } catch (e) { process.stderr.write(`No proof: ${e.message}\n`); process.exitCode = 1; }
 }
 if (require.main === module && process.argv[2] === '--push') {
 	const [ref, kind, common, remote, age] = process.argv.slice(3);
@@ -843,4 +978,4 @@ if (require.main === module && process.argv[2] === '--push-spend') {
 	process.exitCode = shellSessions().some(({ sessionId, provider }) => pushSpend({ ids, sessionId, provider }).ok) ? 0 : 1;
 }
 
-module.exports = { YES_RECORD, yesCanary, home, ownerYes, actText, howToAsk, askText, yesText, neverText, heldText, pushGrant, grantsRef, sessionYeses, sessionYes, passkeyApproval, passkeyApproved, sessionAnswers, sessionLatest, sessionCut, unquotedYes, sessionGap, tailLines, FRESH_MS, recordOf, parseAct, recordYes, logOpen, OUTWARD_TOOLS, MCP_PREFIX, GRANT_FILE, CONVERSATION_ID, SKEW_MS, throughLink, pushCheck, pushSpend };
+module.exports = { YES_RECORD, yesCanary, home, ownerYes, actText, howToAsk, askText, yesText, neverText, heldText, pushGrant, grantsRef, sessionYeses, sessionYes, passkeyApproval, passkeyApproved, sessionAnswers, sessionLatest, sessionCut, unquotedYes, sessionGap, tailLines, FRESH_MS, recordOf, parseAct, recordYes, logOpen, OUTWARD_TOOLS, MCP_PREFIX, GRANT_FILE, CONVERSATION_ID, SKEW_MS, throughLink, pushCheck, pushSpend, toolMarkers, loadAgentMarkers, TOOL_MARKERS_FLOOR, readRedRunKey, ownerProof, recordCli };

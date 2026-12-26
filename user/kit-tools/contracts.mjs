@@ -763,6 +763,55 @@ export function validateMemoryOutcomeRow(row) {
 	return result(errors);
 }
 
+// #192 C2/C5: the shape of an episode row (memory-episodes.mjs writes it) and of a tombstone row (memory-tombstone.mjs signs it).
+export const EPISODE_ROW_MAX_BYTES = 768;
+export const TOMBSTONE_ROW_MAX_BYTES = 768;
+const EPISODE_ROW_KEYS = new Set(['v', 'p', 'sk', 'ev', 'at', 'ep', 'u', 'h', 'b', 'st', 'n', 'f', 'd']);
+const TOMBSTONE_BY = Object.freeze(['id', 'file', 'session', 'canary']);
+
+/**
+ * One episode row: version 1, a provider name and a 16-hex session key (both set by the caller, never by the event), an event
+ * kind, an ISO time, a whole-number epoch, and only the short keys above; one line of printable ASCII, 768 bytes at most.
+ */
+export function validateEpisodeRow(row) {
+	if (!isObject(row)) return result(['the episode row is not an object']);
+	const errors = [];
+	for (const k of Object.keys(row)) if (!EPISODE_ROW_KEYS.has(k)) errors.push(`key ${k} is not an episode field`);
+	if (row.v !== 1) errors.push('v is not 1');
+	if (typeof row.p !== 'string' || !/^[a-z][a-z0-9-]{1,23}$/.test(row.p)) errors.push('p is not a provider name');
+	if (typeof row.sk !== 'string' || !/^[0-9a-f]{16}$/.test(row.sk)) errors.push('sk is not a 16-hex session key');
+	if (typeof row.ev !== 'string' || row.ev === '') errors.push('ev is not an event kind');
+	if (!isoOk(row.at)) errors.push('at is not an ISO time');
+	if (!Number.isSafeInteger(row.ep) || row.ep < 0) errors.push('ep is not a whole number');
+	if (hasLineBreak(row)) errors.push('a field holds a newline');
+	const line = JSON.stringify(row);
+	if (!PRINTABLE.test(line)) errors.push('the episode row holds non-ASCII text');
+	if (Buffer.byteLength(line, 'utf8') > EPISODE_ROW_MAX_BYTES) errors.push(`the episode row is over ${EPISODE_ROW_MAX_BYTES} bytes`);
+	return result(errors);
+}
+
+/**
+ * One tombstone row's shape (the signature is verifyMemoryRow's): kind tombstone, a scope kind, 1 to 8 ids, a 64-hex scope hash, a
+ * chain link to the row before, an epoch of 1 or more, and the hmac fields; pure ASCII, 768 bytes at most.
+ */
+export function validateTombstoneRow(row) {
+	if (!isObject(row)) return result(['the tombstone row is not an object']);
+	const errors = [];
+	if (row.kind !== 'tombstone') errors.push('kind is not tombstone');
+	if (!TOMBSTONE_BY.includes(row.by)) errors.push('by is not id, file, session or canary');
+	if (!Array.isArray(row.targetIds) || row.targetIds.length < 1 || row.targetIds.length > 8 || !row.targetIds.every((i) => typeof i === 'string' && /^[A-Za-z0-9._:-]{1,64}$/.test(i))) errors.push('targetIds is not 1 to 8 plain ids');
+	if (typeof row.scope !== 'string' || !SHA64.test(row.scope)) errors.push('scope is not 64 hex');
+	if (typeof row.prev !== 'string' || !/^[0-9a-f]{16}$/.test(row.prev)) errors.push('prev is not 16 hex');
+	if (!Number.isSafeInteger(row.ep) || row.ep < 1) errors.push('ep is not a whole number of 1 or more');
+	if (!isoOk(row.at)) errors.push('at is not an ISO time');
+	if (row.alg !== PROOF_ALG) errors.push(`alg is not ${PROOF_ALG}`);
+	if (typeof row.hmac !== 'string' || !HMAC64.test(row.hmac)) errors.push('hmac is not 64 hex');
+	const line = JSON.stringify(row);
+	if (!PRINTABLE.test(line)) errors.push('the tombstone row holds non-ASCII text');
+	if (Buffer.byteLength(line, 'utf8') > TOMBSTONE_ROW_MAX_BYTES) errors.push(`the tombstone row is over ${TOMBSTONE_ROW_MAX_BYTES} bytes`);
+	return result(errors);
+}
+
 export function verifyMemoryOutcomeRow(row, keyOrRing) {
 	const shape = validateMemoryOutcomeRow(row);
 	if (!shape.ok) return shape;

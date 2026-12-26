@@ -1,0 +1,44 @@
+// Thin T3 dual-channel memory hook adapter (v2.6.0 U5, Intake #204).
+// Pure ASCII, <= 150 LOC, delegates all logic to memory-hook-core.mjs.
+// Emits dual-channel output (ch1 indicator + ch2 context) and runs full-reply indicator scans.
+import fs from 'node:fs';
+import path from 'node:path';
+import { handleMemoryHook } from '../memory-hook-core.mjs';
+
+export const PROVIDER = 't3';
+
+export function runT3MemoryHook(event = {}, opts = {}) {
+	const evName = String(event.event || event.hook_event_name || 'prompt');
+	const res = handleMemoryHook(
+		{
+			...event,
+			provider: PROVIDER,
+			event: evName,
+			session_id: event.threadId ?? event.session_id ?? '',
+		},
+		{ ...opts, provider: PROVIDER },
+	);
+	const output = {
+		ch1: res.ch1,
+		ch2: res.bytes > 0 ? res.text : '',
+		bytes: res.bytes,
+		receipt: res.receipt,
+		mismatch: Boolean(res.mismatch),
+		rollbackLatchPath: null,
+	};
+	return { ...res, output };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))) {
+	try {
+		const raw = fs.readFileSync(0, 'utf8');
+		const input = JSON.parse(raw || '{}');
+		const res = runT3MemoryHook(input);
+		process.stdout.write(`${JSON.stringify(res.output)}\n`);
+	} catch (err) {
+		if (err && err.exitCode === 2) {
+			process.stderr.write(`${String(err.message || err)}\n`);
+			process.exitCode = 2;
+		}
+	}
+}

@@ -10,6 +10,7 @@ import {
 	verifyCardCanary,
 } from './memory-core.mjs';
 import { curateCandidate } from './memory-curator.mjs';
+import { foldEpisodes } from './memory-episodes.mjs';
 
 export const DREAM_MODEL = 'claude-haiku-5-5';
 export const DREAM_ALLOWED_MODELS = Object.freeze([DREAM_MODEL]);
@@ -29,6 +30,38 @@ function resolveKillOpts(killOpts, shelfOpts) {
 		resolved.repoRoot = shelfOpts.repoRoot;
 	}
 	return resolved;
+}
+
+/**
+ * #192 C2: the $0 grouper. Episode rows (memory-episodes.mjs) fold into per-session episodes by a deterministic rule (idle over
+ * 15 minutes closes one, a newer epoch abandons an older one, at most 8 stay open), with no model call and no window, so a
+ * dream can read what finished before it asks a model anything.
+ *
+ * Args:
+ *     rows: episode rows in file order
+ *     opts: { now } epoch ms
+ *
+ * Returns:
+ *     { open, closed, abandoned } as foldEpisodes gives them
+ */
+export function groupEpisodesForDream(rows, opts = {}) {
+	return foldEpisodes(rows, opts);
+}
+
+/**
+ * Drop every queued pair that names a tombstoned card, so a retired card never reaches a model prompt.
+ *
+ * Args:
+ *     queue: the pairs ({ a, b, files })
+ *     tombstonedIds: a Set (or list) of retired card ids, or null
+ *
+ * Returns:
+ *     the queue without those pairs
+ */
+export function dropTombstonedPairs(queue, tombstonedIds) {
+	const gone = tombstonedIds instanceof Set ? tombstonedIds : new Set(Array.isArray(tombstonedIds) ? tombstonedIds : []);
+	if (gone.size === 0 || !Array.isArray(queue)) return queue;
+	return queue.filter((p) => !(isObject(p) && (gone.has(p.a) || gone.has(p.b))));
 }
 
 /**
@@ -90,6 +123,7 @@ export async function runRemStage2({
 	canaryTokens = [],
 	canaryPhrases = [],
 	canaryKey = null,
+	tombstonedIds = null,
 	...shelfOpts
 } = {}) {
 	const resolvedKillOpts = resolveKillOpts(killOpts, shelfOpts);
@@ -150,6 +184,9 @@ export async function runRemStage2({
 		activeQueue = prep.queue;
 		cardMap = { ...prep.cardsById, ...cardMap };
 	}
+
+	// 3b. #192 C5: a pair naming a tombstoned card is never prompted.
+	activeQueue = dropTombstonedPairs(activeQueue, tombstonedIds);
 
 	// 4. Empty-queue $0 skip without invoking any model/provider.
 	if (activeQueue.length === 0) {

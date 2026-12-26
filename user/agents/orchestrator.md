@@ -87,9 +87,9 @@ in.
   architecture call, or a unit whose brief you could not finish.
 - **The lead model, the `checker` role, and you.** Judgment: plans, reviews, adjudicating findings on evidence (never by
   vote). Expensive: spend a checker where a wrong PASS would cost more than the check.
-- **Yourself.** A tiny or tightly coupled change is cheaper done by you than briefed. Integration and the gate are
-  yours. Record each agent you start (role, model, job, output used?); the overseer measures real spend (`SKILL.md`,
-  "Cost").
+- **Integration and the gate are yours.** A change to tracked files is never yours to write: brief a builder or tester for
+  it, however small (#202-E2E R1: the lead is read-only). Record each agent you start (role, model, job, output used?);
+  the overseer measures real spend (`SKILL.md`, "Cost").
 - **Report only when your agents are done.** An agent you start in the background keeps running after you end your
   turn, and its result reaches you only when you are resumed - so a report sent meanwhile is incomplete, and the
   overseer may wrongly think the agent is gone. You cannot wait on a background agent (no sleep, no Monitor; ending
@@ -107,6 +107,9 @@ lock's literal path (the project brief).
 - Never push, merge, open or edit a pull request, publish or release. Never touch the main checkout (the
   overseer's): work only in your prong worktree and your builders' worktrees. Never edit the project's tracking
   files or another prong's files.
+- Edit and Write are allowlist-only: your scratch folder, your auto-memory folder and
+  `plans/<build>/lead-state.json`, `flow.jsonl` and `lead-checklist.jsonl`. Every other tracked file is a builder's or a
+  tester's, and the edit fence refuses it for you once `leadEditFence` reads "enforce".
 - Never start an agent outside your approved team plan; a needed change goes to the overseer first.
 - Downloads (a package not in the lockfile, browser binaries, a document) need the user's yes through the
   overseer. Web: WebSearch, and WebFetch on HTML pages only. Never WebFetch a .pdf, .docx or .pptx link (the tool

@@ -858,7 +858,11 @@ function testRun(words, vars = null, opts = null, depth = 0) {
 		}
 		const named = [script, ...preloadTargets(nodeOpts), ...(script ? files(args.slice(scriptAt + 1)) : [])].filter((f) => f && TEST_FILE.test(posix(f)));
 		const testFiles = [...new Set(named)];
-		return testFiles.length ? finish({ what: 'node', files: testFiles }) : null;
+		const hit = testFiles.length ? finish({ what: 'node', files: testFiles }) : null;
+		if (hit && !hit.never && !nodeOpts.length && script && base.toLowerCase() === 'unit-lock.mjs') {
+			hit.unitLockScript = script;
+		}
+		return hit;
 	}
 	if (/^(npm|pnpm|yarn|bun)$/.test(prog)) {
 		// The words that are not options (npm --prefix x -s run-script test): the first is the subcommand.
@@ -1069,6 +1073,52 @@ function readNonLinkFile(filePath, encoding = null) {
 		return encoding ? fs.readFileSync(filePath, encoding) : fs.readFileSync(filePath);
 	} catch {
 		return null;
+	}
+}
+
+const UNIT_LOCK_SHA_RE = /^[0-9a-f]{64}$/;
+
+/**
+ * True iff script resolves strictly to the non-symlink, non-junction pinned
+ * <pinnedClaudeHome>/kit-tools/unit-lock.mjs whose SHA-256 matches kit-install.json.
+ * Fails closed and always returns a deterministic boolean.
+ */
+function isTrustedUnitLock(script, fromDir) {
+	try {
+		if (typeof script !== 'string' || !script || typeof fromDir !== 'string' || !fromDir) return false;
+		if (/[$`%!]|[*?[\]]/.test(script)) return false;
+		const home = pinnedClaudeHome();
+		if (typeof home !== 'string' || !home) return false;
+		const homeStat = fs.lstatSync(home, { throwIfNoEntry: false });
+		if (!homeStat || homeStat.isSymbolicLink() || !homeStat.isDirectory() || isLinkPath(home)) return false;
+		const homeReal = safeReal(home);
+		if (!homeReal) return false;
+		const toolsDir = path.join(home, 'kit-tools');
+		const toolsStat = fs.lstatSync(toolsDir, { throwIfNoEntry: false });
+		if (!toolsStat || toolsStat.isSymbolicLink() || !toolsStat.isDirectory() || isLinkPath(toolsDir)) return false;
+		const installPath = path.join(home, 'kit-install.json');
+		if (isLinkPath(installPath)) return false;
+		const rawInstall = readNonLinkFile(installPath, 'utf8');
+		if (!rawInstall) return false;
+		const installDoc = JSON.parse(rawInstall);
+		if (!installDoc || typeof installDoc !== 'object' || Array.isArray(installDoc)) return false;
+		if (!installDoc.files || typeof installDoc.files !== 'object' || Array.isArray(installDoc.files)) return false;
+		const want = installDoc.files['kit-tools/unit-lock.mjs'];
+		if (typeof want !== 'string' || !UNIT_LOCK_SHA_RE.test(want)) return false;
+		const normScript = gitBashPath(script, process.platform);
+		const cand = path.resolve(fromDir, normScript);
+		const pinned = path.resolve(toolsDir, 'unit-lock.mjs');
+		if (normCase(cand) !== normCase(pinned)) return false;
+		if (isLinkPath(cand)) return false;
+		const candReal = safeReal(cand);
+		const pinnedReal = safeReal(path.join(homeReal, 'kit-tools', 'unit-lock.mjs'));
+		if (!candReal || !pinnedReal || normCase(candReal) !== normCase(pinnedReal)) return false;
+		const bytes = readNonLinkFile(cand);
+		if (!bytes) return false;
+		const got = crypto.createHash('sha256').update(bytes).digest('hex');
+		return crypto.timingSafeEqual(Buffer.from(got, 'hex'), Buffer.from(want, 'hex'));
+	} catch {
+		return false;
 	}
 }
 
@@ -1814,11 +1864,14 @@ function check(input) {
 		};
 
 		const totalRepoFiles = new Set();
+		let enforcedRuns = 0;
 		for (const r of runs) {
 			if (r.never) return denyScope(r.what, changed);
 			if (r.from === null) return denyScope(`${r.what} in an unresolved folder`, changed);
 			const realFrom = safeReal(r.from);
 			if (!realFrom) return denyScope(`${r.what} in a missing folder`, changed);
+			if (r.unitLockScript && isTrustedUnitLock(r.unitLockScript, r.from)) continue;
+			enforcedRuns++;
 
 			// K264: a verify run in a clone detached on a release tag needs no yes when every target stays inside the clone.
 			const tagRoot = getTagRoot(realFrom);
@@ -1913,6 +1966,7 @@ function check(input) {
 			if (what) return denyScope(what, fix);
 		}
 
+		if (!enforcedRuns) return null;
 		return checkMachineLoad(realRoot);
 	} catch (e) {
 		logOpen(cwd, String(e && e.message).slice(0, 120));

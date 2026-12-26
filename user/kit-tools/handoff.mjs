@@ -368,6 +368,7 @@ function phaseMain(cmd, rest) {
 		const hash = opt['canary-hash'];
 		if (!/^[0-9a-f]{64}$/i.test(hash || '')) { console.error('--canary-hash needs 64 hex characters'); return 2; }
 		fs.appendFileSync(file, `${JSON.stringify({ kind: 'phase-handoff', unit, canaryHash: hash, at: new Date().toISOString(), msg: 'phase-write' })}\n`);
+		episode(common, unit, 'phase-write');
 		return 0;
 	}
 	if (!(lastHandoff > lastAck)) { console.error('phase-ack refused: no phase-write handoff is waiting'); return 1; }
@@ -379,7 +380,17 @@ function phaseMain(cmd, rest) {
 	const fault = closeLogFault(common);
 	if (fault && ackHeld(fault)) return 1;
 	fs.appendFileSync(file, `${JSON.stringify({ kind: 'phase-ack', unit, at: new Date().toISOString(), msg: 'ok' })}\n`);
+	episode(common, unit, 'phase-ack');
 	return 0;
+}
+
+// #192 C2: the handoff as one episode row. event-log.mjs is loaded only here, on the CLI path, so a hook that imports this
+// file for its checks does not pay for it; a fault of the episode log never changes a handoff.
+function episode(common, unit, stage) {
+	try {
+		const r = createRequire(import.meta.url)('./event-log.mjs');
+		if (r && typeof r.appendEpisodeBestEffort === 'function') r.appendEpisodeBestEffort(common, { kind: 'phase-handoff', unit, stage });
+	} catch { /* an unwritten episode never changes a handoff */ }
 }
 
 function roleLine(text) {

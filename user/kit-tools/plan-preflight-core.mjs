@@ -9,6 +9,9 @@ const CONTRACT_KEYS = ['CI 6.1a', 'CI 6.1b', 'Budgets', 'Pre-build Micro-PR', 'm
 const CHECK_E_FIELDS = ['schema', 'producer', 'consumer', 'producer_fields', 'consumer_reads'];
 const ROW_MAX = 512;
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const SEMVER_PARTS = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/;
+export const LIVE_BASE_MIN_VERSION = '2.5.1';
+export const RECALL_FLOOR_MIN = 14;
 
 // The lines under a level-2 heading, up to the next heading of level 1 or 2; null when the plan has no such heading.
 function sectionLines(text, heading) {
@@ -129,6 +132,155 @@ function receiptFault(receipt, ids) {
 	if (unknown.length) return `addedUnitIds names ${unknown.join(', ')}, which the plan has no unit for`;
 	if (ids.length - named.size > UNIT_CAP) return `it covers ${named.size} of the ${ids.length - UNIT_CAP} units past the cap`;
 	return null;
+}
+
+/**
+ * The K198 pass floor for a set of size n (mirror of scripts/recall.mjs floorOf): half-point rounding of 95%,
+ * never under min. 29 -> 28, 17 -> 16.
+ *
+ * Args:
+ *     n: whole set size
+ *     min: minimum floor (default 14)
+ *
+ * Returns:
+ *     integer floor, or null when n or min is not a whole number or n < min
+ */
+export function floorOf(n, min = RECALL_FLOOR_MIN) {
+	if (!Number.isInteger(n) || !Number.isInteger(min) || n < min) return null;
+	return Math.max(min, Math.ceil(n * 0.95 - 0.5));
+}
+
+/**
+ * Parses a strict SemVer 2.0.0 string (no leading "v", no trailing junk).
+ *
+ * Args:
+ *     text: version string
+ *
+ * Returns:
+ *     { major, minor, patch, prerelease, build } or null
+ */
+export function parseSemver(text) {
+	if (typeof text !== 'string') return null;
+	const trimmed = text.trim();
+	const m = SEMVER_PARTS.exec(trimmed);
+	if (!m) return null;
+	return {
+		major: Number(m[1]),
+		minor: Number(m[2]),
+		patch: Number(m[3]),
+		prerelease: m[4] || '',
+		build: m[5] || '',
+	};
+}
+
+/**
+ * Compares two SemVer strings or parsed objects per SemVer 2.0.0 precedence.
+ *
+ * Returns:
+ *     -1, 0, 1, or null when either side is invalid
+ */
+export function compareSemver(a, b) {
+	const pa = typeof a === 'object' && a !== null ? a : parseSemver(a);
+	const pb = typeof b === 'object' && b !== null ? b : parseSemver(b);
+	if (!pa || !pb) return null;
+	for (const k of ['major', 'minor', 'patch']) {
+		if (pa[k] !== pb[k]) return pa[k] < pb[k] ? -1 : 1;
+	}
+	if (pa.prerelease === pb.prerelease) return 0;
+	if (!pa.prerelease) return 1;
+	if (!pb.prerelease) return -1;
+	const la = pa.prerelease.split('.');
+	const lb = pb.prerelease.split('.');
+	for (let i = 0; i < Math.max(la.length, lb.length); i++) {
+		if (i >= la.length) return -1;
+		if (i >= lb.length) return 1;
+		const na = /^\d+$/.test(la[i]);
+		const nb = /^\d+$/.test(lb[i]);
+		if (na && nb) {
+			const diff = Number(la[i]) - Number(lb[i]);
+			if (diff !== 0) return diff < 0 ? -1 : 1;
+		} else if (na !== nb) {
+			return na ? -1 : 1;
+		} else if (la[i] !== lb[i]) {
+			return la[i] < lb[i] ? -1 : 1;
+		}
+	}
+	return 0;
+}
+
+/**
+ * Returns true iff versionText is valid strict SemVer and >= minVersion.
+ */
+export function isVersionAtLeast(versionText, minVersion = LIVE_BASE_MIN_VERSION) {
+	const cmp = compareSemver(versionText, minVersion);
+	return cmp !== null && cmp >= 0;
+}
+
+// Strips fenced code blocks and HTML comments so examples never act as declared metadata.
+function stripCommentsAndFences(text) {
+	const kept = [];
+	let fence = null;
+	for (const line of String(text || '').replace(/\\/g, '/').split(/\r?\n/)) {
+		const m = /^\s*(`{3,}|~{3,})/.exec(line);
+		if (fence === null) {
+			if (m) fence = m[1];
+			else kept.push(line);
+		} else if (m && m[1][0] === fence[0] && m[1].length >= fence.length && line.trim() === m[1]) {
+			fence = null;
+		}
+	}
+	let out = kept.join('\n');
+	let prev;
+	do {
+		prev = out;
+		out = out.replace(/<!--[\s\S]*?-->/g, '');
+	} while (out !== prev);
+	return out;
+}
+
+/**
+ * Extracts a declared liveBaseVersion (or "Live Base:") value from plan/brief prose, normalizing slashes and
+ * ignoring HTML comments and fenced code blocks. Enforces token boundaries.
+ *
+ * Args:
+ *     text: plan or brief markdown text
+ *
+ * Returns:
+ *     normalized version string (leading "v" stripped), or null when absent
+ */
+export function extractLiveBaseVersion(text) {
+	const clean = stripCommentsAndFences(text);
+	const patterns = [
+		/\bliveBaseVersion\s*:\s*v?([^\s,;)\]]+)/,
+		/\bLive Base\s*:\s*v?([^\s,;)\]]+)/,
+	];
+	for (const line of clean.split(/\n/)) {
+		const stripped = line.replace(/[*`]/g, '');
+		for (const re of patterns) {
+			const m = re.exec(stripped);
+			if (m) return m[1].replace(/[.)]+$/, '');
+		}
+	}
+	return null;
+}
+
+/**
+ * Adopter-safe gate for the #190 S2 live-base check. Never gates default --preflight on an adopter's VERSION.
+ * Enforces ONLY when explicitFlag is true OR inside Bedrock (scripts/kit.mjs + docs/evals/gate-anchors.json
+ * AND VERSION >= 2.5.1, or corrupt/unreadable VERSION inside Bedrock so tampering fails closed).
+ *
+ * Args:
+ *     opts: { explicitFlag, hasKitMjs, hasGateAnchors, versionText }
+ *
+ * Returns:
+ *     boolean
+ */
+export function shouldCheckLiveBase({ explicitFlag = false, hasKitMjs = false, hasGateAnchors = false, versionText = '' } = {}) {
+	if (explicitFlag === true) return true;
+	if (hasKitMjs !== true) return false;
+	const trimmed = String(versionText ?? '').trim();
+	if (!parseSemver(trimmed)) return true;
+	return isVersionAtLeast(trimmed, LIVE_BASE_MIN_VERSION);
 }
 
 /**

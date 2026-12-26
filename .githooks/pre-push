@@ -25,6 +25,37 @@ while read -r lref lsha rref rsha extra; do
 done <<EOF
 $refs
 EOF
+# #214 U7: the AI-shell markers. tool_names and session_names are the core floor; user/kit-tools/agent-markers.json
+# (toolMarkers, sessionMarkers) can only add to them. A registry that is a link, not a plain file, unreadable or not valid
+# JSON stops the push; an absent one (a lone copy of this hook) leaves the floor. Each name is checked to be a plain
+# identifier before the shell reads a variable by it. tool_names never holds a session id: the owner's pop-up push from a
+# Claude session sets CLAUDE_CODE_SESSION_ID and must stay a push the owner can make.
+tool_names="AI_AGENT CLAUDECODE ANTIGRAVITY_AGENT CODEX_THREAD_ID CURSOR_AGENT"
+session_names="CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID GROK_SESSION_ID"
+markers_out=$(node -e 'const fs=require("fs");const f=process.argv[1];let st;try{st=fs.lstatSync(f)}catch(e){process.exit(e.code==="ENOENT"?0:3)}if(st.isSymbolicLink()||!st.isFile()||st.size>4096)process.exit(3);let j;try{const fd=fs.openSync(f,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0));try{if(!fs.fstatSync(fd).isFile())process.exit(3);j=JSON.parse(fs.readFileSync(fd,"utf8"))}finally{fs.closeSync(fd)}}catch{process.exit(3)}const re=/^[A-Za-z_][A-Za-z0-9_]{0,63}$/,out=[];for(const k of ["toolMarkers","sessionMarkers","ciMarkers"]){const l=j&&j[k];if(!Array.isArray(l)||l.length>64||!l.every((n)=>typeof n==="string"&&re.test(n)))process.exit(3);out.push(k+"="+l.join(" "))}process.stdout.write(out.join("\n")+"\n")' "$(dirname "$0")/../user/kit-tools/agent-markers.json")
+markers_rc=$?
+if [ "$markers_rc" -ne 0 ]; then
+  echo "WHY: push blocked, user/kit-tools/agent-markers.json is a link, not a plain file, unreadable or not valid JSON, so the AI-shell markers cannot be trusted." >&2
+  echo "FIX: restore it from the kit (git restore user/kit-tools/agent-markers.json), or ask the owner to reinstall the kit." >&2
+  echo "SCOPE: every push from this clone, until the file is whole." >&2
+  exit 1
+fi
+while IFS== read -r markers_key markers_val; do
+  case "$markers_key" in
+    toolMarkers) tool_names="$tool_names $markers_val" ;;
+    sessionMarkers) session_names="$session_names $markers_val" ;;
+  esac
+done <<EOF
+$markers_out
+EOF
+# any_set NAME...: whether any of the named variables is set and not empty.
+any_set() {
+  for am_name in "$@"; do
+    eval "am_val=\${$am_name:-}"
+    [ -z "$am_val" ] || return 0
+  done
+  return 1
+}
 # R2-F8: as project/.githooks/pre-push. A url.insteadOf rewrite of the push URL would send every ls-remote to a decoy:
 # refused, whoever runs it. SPOF-20: spof20-core.cjs passes a rewrite to the same canonical repo (https <-> ssh) over a
 # clean transport; without it any rewrite is refused.
@@ -115,7 +146,7 @@ if [ -f "$snag_gate" ] && [ -n "$snag_common" ]; then
 fi
 # KIT_OWNER_PUSH is the owner's own marker (project/.githooks/pre-push holds it the same way): in a shell with an AI
 # marker it is refused, and with no session the owner types the ref's name at their own terminal; no terminal, no push.
-if [ "$KIT_OWNER_PUSH" = "1" ] && [ -n "$AI_AGENT$CLAUDECODE$ANTIGRAVITY_AGENT" ]; then
+if [ "$KIT_OWNER_PUSH" = "1" ] && any_set $tool_names; then
   echo "Push blocked: KIT_OWNER_PUSH is the owner's own, from their own terminal; this shell is an AI's. Ask the owner; after a yes, run the push with KIT_PUSH_APPROVED=1." >&2
   exit 1
 elif [ "$KIT_OWNER_PUSH" = "1" ]; then
@@ -169,7 +200,7 @@ yes="$(dirname "$0")/../.claude/owner-yes.cjs"
 [ -f "$yes" ] || yes="$(dirname "$0")/../project/.claude/owner-yes.cjs"
 common=$(git rev-parse --git-common-dir 2>/dev/null) || common=""
 grant_ids=""
-if [ "$KIT_OWNER_PUSH" != "1" ] && [ -f "$yes" ] && [ -n "$CLAUDE_CODE_SESSION_ID$ANTIGRAVITY_CONVERSATION_ID$GROK_SESSION_ID" ]; then
+if [ "$KIT_OWNER_PUSH" != "1" ] && [ -f "$yes" ] && any_set $session_names; then
   specs=$(while read -r lref lsha rref rsha extra; do
     [ -n "$rref" ] || continue
     kind=""
@@ -201,7 +232,7 @@ fi
 # EVT-0070: the owner's own terminal, with no AI marker and no session, has no pop-up to ask: the ref names typed above
 # are the yes. A session or a marker of any tool keeps the pop-up check below.
 owner_terminal=0
-if [ "$KIT_OWNER_PUSH" = "1" ] && [ -z "$AI_AGENT$CLAUDECODE$ANTIGRAVITY_AGENT$CLAUDE_CODE_SESSION_ID$ANTIGRAVITY_CONVERSATION_ID$GROK_SESSION_ID" ]; then
+if [ "$KIT_OWNER_PUSH" = "1" ] && ! any_set $tool_names $session_names; then
   owner_terminal=1
 fi
 common=$(git rev-parse --git-common-dir) || { echo "Push blocked: the git folder cannot be read, so the owner's yes cannot be spent." >&2; exit 1; }
@@ -215,7 +246,7 @@ if [ -n "$retests" ] && [ -z "$grant_ids" ] && [ "$owner_terminal" != 1 ]; then
   common=$(git rev-parse --git-common-dir)
   owned=1
   if [ "$KIT_OWNER_PUSH" = "1" ]; then
-    [ -z "$AI_AGENT$CLAUDECODE$ANTIGRAVITY_AGENT" ] && [ -n "$CLAUDE_CODE_SESSION_ID" ] && [ -f "$yes" ] || owned=0
+    ! any_set $tool_names && [ -n "$CLAUDE_CODE_SESSION_ID" ] && [ -f "$yes" ] || owned=0
   else
     [ "$KIT_PUSH_APPROVED" = "1" ] && [ -n "$CLAUDE_CODE_SESSION_ID" ] && [ -f "$yes" ] || owned=0
   fi

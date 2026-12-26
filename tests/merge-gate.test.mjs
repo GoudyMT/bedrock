@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import { check, arm, disarm, autofix, live, status, PROTECTED, toolPath } from '../user/kit-tools/merge-gate.mjs';
+import * as trackB from '../user/kit-tools/merge-gate.mjs';
 import { writeShims } from '../scripts/kit.mjs';
 
 // Every temp folder a test makes lands under this one root, removed at exit: os.tmpdir() reads these on each call and children inherit them.
@@ -117,6 +118,11 @@ function setup() {
 		if (args[0] === 'api' && args[1] === `repos/o/r/rules/branches/${b}?per_page=100`) return ok(state.rules);
 		if (args[0] === 'api' && args[1] === `repos/o/r/branches/${b}`) {
 			return ok({ commit: { sha: state.baseTip ?? spawnSync('git', ['rev-parse', `refs/remotes/origin/${state.pr.baseRefName}`], { cwd, encoding: 'utf8' }).stdout.trim() } });
+		}
+		// #217 Track B: the base branch's last finished push run. Green unless a test sets state.mainRuns; a test may also set it to a 404.
+		if (args[0] === 'api' && args[1] === `repos/o/r/actions/runs?branch=${b}&event=push&status=completed&per_page=1`) {
+			if (state.mainRuns === 'unreadable') return no;
+			return ok(state.mainRuns ?? { total_count: 1, workflow_runs: [{ id: 99, status: 'completed', conclusion: 'success' }] });
 		}
 		// The runs are answered for the PR's head only, so a query for any other commit finds none, as on GitHub.
 		const ciRuns = args[0] === 'api' && /^repos\/o\/r\/actions\/runs\?head_sha=([0-9a-f]*)&per_page=100$/.exec(args[1] || '');
@@ -2038,4 +2044,93 @@ test('merge-gate: autofix pins authoritative baseSha against local ref tampering
 	const replayPush = autofix({ ...s4.opts, receipt: closeoutReceipt, key: key4 });
 	assert.equal(replayPush.pushed, false, 'replaying an M8 receipt across autofix pushes must fail closed');
 	assert.match(replayPush.faults.join('\n'), /NONCE_REPLAY|already consumed/i);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// #217 Track B (v2.6.0 U6): the merge door reads the diff by kind. Hard NO GO, three-line denials, base config only.
+
+// why: guards rule:standing-grants
+test('classifyDiff passes plain docs, source and root text files, and stops UI, gate, manifest, rule, Step 6, empty and unknown diffs', () => {
+	assert.equal(typeof trackB.classifyDiff, 'function', 'classifyDiff is exported');
+	for (const ok of [['docs/guide.md'], ['README.md', 'VERSION', 'CHANGELOG.md'], ['src/app.js', 'tests/app.test.mjs'], ['math.txt']]) {
+		assert.equal(trackB.classifyDiff(ok).go, true, `${ok.join(',')} is a plain change`);
+	}
+	const kind = (f, opts) => trackB.classifyDiff([f], opts).stops[0].kind;
+	assert.equal(kind('src/App.tsx'), 'ui');
+	assert.equal(kind('docs/shot.png'), 'ui');
+	assert.equal(kind('docs/visuals/v2.6.0-overview.svg'), 'ui');
+	assert.equal(kind('.github/workflows/ci.yml'), 'gate');
+	assert.equal(kind('gate-lib/tty-preflight.mjs'), 'gate');
+	assert.equal(kind('hub-gate.mjs'), 'gate');
+	assert.equal(kind('docs/evals/gate-anchors.json'), 'gate');
+	assert.equal(kind('kit.config.json'), 'gate');
+	assert.equal(kind('user/kit-tools/merge-gate.mjs', { kitSource: true }), 'gate');
+	assert.equal(kind('package.json'), 'manifest');
+	assert.equal(kind('web/package-lock.json'), 'manifest');
+	assert.equal(kind('.npmrc'), 'manifest');
+	assert.equal(kind('AGENTS.md'), 'rules');
+	assert.equal(kind('standards/security.md'), 'rules');
+	assert.equal(kind('docs/builds/2.6.0.step6.json'), 'step6');
+	assert.equal(kind('pre-pr-step6.mjs'), 'step6');
+	assert.equal(kind('mystery/file.dat'), 'unknown');
+	assert.equal(kind('.hidden-root-file'), 'unknown');
+	assert.deepEqual(trackB.classifyDiff([]).stops, [{ file: '', kind: 'empty' }]);
+	assert.deepEqual(trackB.classifyDiff(null).stops, [{ file: '', kind: 'unreadable' }]);
+	// A path in another spelling is still the same path.
+	assert.equal(kind('.\\docs\\Shot.PNG'), 'ui');
+});
+
+// why: guards rule:standing-grants
+test('merge gate: a UI diff, an unknown folder and a manifest are each a hard NO GO in three lines (WHY, FIX, SCOPE)', () => {
+	for (const [file, want] of [['src/style.css', /screen, a style or an image/], ['mystery/data.bin', /path the gate cannot place/], ['package.json', /package manifest or lockfile/]]) {
+		const s = setup();
+		commitOnBranch(s, file, 'x\n');
+		const r = check(s.opts);
+		assert.equal(r.go, false, file);
+		const hit = r.faults.find((f) => want.test(f));
+		assert.ok(hit, `${file}: ${r.faults.join(' | ')}`);
+		assert.match(hit, /^WHY: .*\n {2}FIX: .*\n {2}SCOPE: .*$/s, 'a denial is WHY, FIX, SCOPE');
+		assert.equal(arm(s.opts).armed, false);
+	}
+});
+
+// why: guards rule:standing-grants
+test('merge gate: a red base branch, or one gh cannot read, stops every merge; a green one does not', () => {
+	const red = setup();
+	red.state.mainRuns = { total_count: 1, workflow_runs: [{ id: 5, status: 'completed', conclusion: 'failure' }] };
+	const r = check(red.opts);
+	assert.equal(r.go, false);
+	assert.match(r.faults.join('\n'), /last CI run on main is failure/);
+	const gone = setup();
+	gone.state.mainRuns = 'unreadable';
+	assert.match(check(gone.opts).faults.join('\n'), /could not read.*CI run on main/);
+	const none = setup();
+	none.state.mainRuns = { total_count: 0, workflow_runs: [] };
+	assert.equal(check(none.opts).go, true, 'a base with no finished push run yet is not red');
+});
+
+// why: guards rule:standing-grants
+test('releaseReceiptFaults asks a kit-source VERSION bump for the K198 receipt and a closeout record, and only the owner-approved label lifts it', () => {
+	assert.equal(typeof trackB.releaseReceiptFaults, 'function', 'releaseReceiptFaults is exported');
+	const lacking = trackB.releaseReceiptFaults({ files: ['VERSION', 'CHANGELOG.md'], kitSource: true, labels: [] });
+	assert.equal(lacking.length, 1);
+	assert.match(lacking[0], /K198 recall receipt.*Step 6 closeout record/s);
+	const files = ['VERSION', 'docs/evals/results/recall-scores.md', 'docs/builds/2.6.0.closeout.json'];
+	assert.deepEqual(trackB.releaseReceiptFaults({ files, kitSource: true, labels: [] }), []);
+	assert.deepEqual(trackB.releaseReceiptFaults({ files: ['VERSION'], kitSource: true, labels: [{ name: 'owner-approved' }] }), []);
+	assert.deepEqual(trackB.releaseReceiptFaults({ files: ['VERSION'], kitSource: false, labels: [] }), [], 'an adopter repo has no K198');
+	assert.deepEqual(trackB.releaseReceiptFaults({ files: ['docs/a.md'], kitSource: true, labels: [] }), [], 'no VERSION bump, no release');
+	assert.equal(trackB.MERGE_GATE_ROLLBACK_CONFIG.rollbackLatchPath, null, 'no agent-writable latch');
+});
+
+// why: guards rule:standing-grants
+test('merge gate: an autofix push writes its provenance as a git note first, with no commit trailer', () => {
+	const s = setup();
+	fixCommit(s);
+	const r = autofix(s.opts);
+	assert.equal(r.pushed, true, r.faults.join('; '));
+	let note;
+	assert.doesNotThrow(() => { note = sh(s.work, 'notes', '--ref=kit-lane', 'show', r.sha); }, 'kit-lane git note exists');
+	assert.match(note, new RegExp(`^autofix pr=7 from=${s.sha} to=${r.sha} at=`));
+	assert.doesNotMatch(sh(s.work, 'log', '-1', '--format=%B', r.sha), /Co-Authored-By|Generated with/i);
 });

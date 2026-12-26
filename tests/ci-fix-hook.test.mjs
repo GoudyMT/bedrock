@@ -1074,3 +1074,29 @@ test('U4 ci-fix.cjs appends one medium builder failure row per red CI run it rea
 		assert.ok(logRows(root).some((r) => /kit-effort-escalations/.test(String(r.cause))), 'the fault is logged by hook ci-fix');
 	});
 }); // U4
+
+// #202-E2E R1 (B5, B6): the lead is read-only after a sweep and while CI is red; a diagnosis or a free write no longer unlocks it.
+// why: catches a diagnosis (or the free changelog) still unlocking the lead's own edits once the lead fence is enforced
+test('ci-fix hook: the lead is refused a free or diagnosed file while CI is red under leadEditFence enforce; shadow logs a row and passes', () => {
+	const enforce = { KIT_LEAD_EDIT_FENCE: 'enforce' };
+	const root = mkRepo({ state: 'red', cifix: [cifixLine(ITEM_A, ['src/a.mjs']), cifixLine(ITEM_B, ['src/a.mjs'])] });
+	assert.ok(deny(check(root, ...editOf(root, 'src/a.mjs'), enforce)), 'a diagnosed file is refused to the lead under enforce');
+	assert.match(why(check(root, ...editOf(root, 'src/a.mjs'), enforce)), /the lead is read-only/);
+	assert.ok(deny(check(root, ...editOf(root, 'docs/CHANGELOG.md', '# changes', '# changes\nx'), enforce)), 'the free changelog is refused to the lead under enforce');
+	assert.ok(!deny(check(root, ...editOf(root, 'src/a.mjs'), enforce, SUBAGENT)), 'a builder still edits the diagnosed file');
+	assert.ok(!deny(check(root, ...editOf(root, 'docs/CHANGELOG.md', '# changes', '# changes\nx'), enforce, SUBAGENT)), 'a builder still writes the free changelog');
+
+	// Shadow, the default: the same lead edits pass, and each writes a lead-ro-shadow row.
+	assert.ok(!deny(check(root, ...editOf(root, 'src/a.mjs'))), 'shadow lets the diagnosed edit through');
+	assert.ok(!deny(check(root, ...editOf(root, 'docs/CHANGELOG.md', '# changes', '# changes\nx'))), 'shadow lets the free write through');
+	const shadowRows = logRows(root).filter((r) => /lead-ro-shadow/.test(String(r.cause)));
+	assert.ok(shadowRows.length >= 2, `one shadow row per would-be refusal, got ${shadowRows.length}`);
+	assert.ok(shadowRows.some((r) => /src\/a\.mjs/.test(String(r.cause))));
+	assert.ok(shadowRows.some((r) => /CHANGELOG/i.test(String(r.cause))));
+	assert.equal(logRows(root).filter((r) => /lead-ro-shadow/.test(String(r.cause)) && /src\/b\.mjs/.test(String(r.cause))).length, 0, 'no row for a file nobody touched');
+
+	// After a sweep with CI not red the same rule holds (the sweep half of B5).
+	const swept = mkRepo({ state: 'none', sweep: true, cifix: [cifixLine(ITEM_A, ['src/a.mjs'])] });
+	assert.ok(deny(check(swept, ...editOf(swept, 'docs/CHANGELOG.md', '# changes', '# changes\nx'), enforce)), 'the free changelog is refused to the lead after a sweep under enforce');
+	assert.ok(!deny(check(swept, ...editOf(swept, 'docs/CHANGELOG.md', '# changes', '# changes\nx'), {}, {})), 'shadow leaves it as it was');
+});

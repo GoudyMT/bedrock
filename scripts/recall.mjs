@@ -35,7 +35,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const QUESTIONS = path.join(KIT, 'docs', 'evals', 'recall-questions.md');
@@ -650,13 +650,21 @@ export const TRIP_LATCH_FILE = 'kit-recall-trip-latch.json';
 export const CI_GREEN_CACHE_FILE = 'kit-recall-ci-green.json';
 export const RECALL_DAY_CAP_SHADOW = 'shadow-intake-156-recall-day-cap.jsonl';
 export const ROLLBACK_LATCH_FILE = 'spof01-recall-neutral-rollback.json';
-export const BREAKER_ROLLBACK_FILE = 'recall-breaker-rollback.json';
-export const RECALL_LICENCE_ROLLBACK_FILE = 'evt-0418-recall-rollback.json';
+// #193: both latches live under kit-* names so the edit fence (owner-proof, /^kit-/i) holds them. The legacy names are still
+// READ (the agent-model hook writes the old licence name until it moves): either name tripped or faulted holds the run.
+export const BREAKER_ROLLBACK_FILE = 'kit-recall-breaker-rollback.json';
+export const RECALL_LICENCE_ROLLBACK_FILE = 'kit-evt-0418-recall-rollback.json';
+const LEGACY_LATCH_FILES = Object.freeze({ [BREAKER_ROLLBACK_FILE]: 'recall-breaker-rollback.json', [RECALL_LICENCE_ROLLBACK_FILE]: 'evt-0418-recall-rollback.json' });
+const legacyLatchSibling = (file) => {
+  const old = LEGACY_LATCH_FILES[path.basename(String(file || ''))];
+  return old ? path.join(path.dirname(file), old) : null;
+};
 export const RECALL_PARKED_FILE = 'recall-parked.json';
 const RECALL_ISOLATION_SHADOW = 'shadow-evt-0436-v2-recall-isolation.jsonl';
 export const RECALL_ORDER_SHADOW = 'shadow-evt-0445-order-flip.jsonl';
 export const PREFLIGHT_EXIT_CODE = 4;
-export const POOL_CONCURRENCY_DEFAULT = 4;
+// #193 OD-3: C=4 -> 8 (C=16 only after the post-soak owner yes).
+export const POOL_CONCURRENCY_DEFAULT = 8;
 export const POOL_CONCURRENCY_MAX = 8;
 export const SWEEP_MIN_ARMS = 6;
 export const AIMD_STEPS = Object.freeze([8, 4, 2, 1]);
@@ -1206,7 +1214,7 @@ export function writeTripLatch(commonDir, { code = 'DAY_CAP', reason = '', headS
 export function liftTripLatch({ commonDir, resolution = '', note = '', isTTY = false, env = process.env, kitDir = KIT, at = new Date().toISOString() } = {}) {
   if (isTTY !== true) return { ok: false, detail: 'trip latch lift requires a local TTY' };
   if (env.CI || env.GITHUB_ACTIONS) return { ok: false, detail: 'CI never lifts the recall trip latch' };
-  const agent = AGENT_ENV.find((k) => Object.keys(env || {}).some((n) => n.toUpperCase() === k && env[n]));
+  const agent = agentMarkerIn(env);
   if (agent) return { ok: false, detail: `agent session (${agent}) never lifts the recall trip latch` };
   if (resolution !== 'fixed' && resolution !== 'planned') {
     return { ok: false, detail: 'trip latch lift requires resolution "fixed" or "planned"' };
@@ -1427,7 +1435,7 @@ export function quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash = 
     && (s.completedArms === undefined || Number(s.completedArms) >= SWEEP_MIN_ARMS)
   ));
   if (!isBaseArm && fullSweep && gradedTreeHash && completedSweep) {
-    const hasAgent = AGENT_ENV.some((k) => Object.keys(env || {}).some((n) => n.toUpperCase() === k && env[n]));
+    const hasAgent = Boolean(agentMarkerIn(env));
     const ownerOk = isTTY === true && secondSweepApproved === true && !hasAgent;
     if (!ownerOk) {
       return { ...base, ok: false, code: 'SECOND_SWEEP_LOCK', detail: `tree ${String(gradedTreeHash).slice(0, 8)} already had 1 full sweep: owner local-TTY approval is required for a 2nd sweep` };
@@ -1437,15 +1445,56 @@ export function quotaDecision({ ledger, plannedCalls, headSha, gradedTreeHash = 
   return { ...base, ok: true, code: null, detail: `${used} + ${planned} of ${effectiveDayCap} calls` };
 }
 
-// The variables an agent session, a CI runner or another vendor's CLI sets (the judgment guard's and spof20-core's lists,
-// as plain literals: CI runs this file alone). A TTY alone is no proof of the owner: an agent's shell can hold one.
-const AGENT_ENV = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_LS_ADDRESS', 'ANTIGRAVITY_ROOT_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CURSOR_AGENT', 'GEMINI_CLI', 'CI', 'GITHUB_ACTIONS', 'GITLAB_CI', 'TF_BUILD'];
+// The variables an agent session, a CI runner or another vendor's CLI sets. A TTY alone is no proof of the owner: an agent's
+// shell can hold one. #214: this list is the file's own core floor (CI runs this file alone); user/kit-tools/agent-markers.json
+// (toolMarkers + sessionMarkers + ciMarkers) can only ADD to it. An absent registry (ENOENT) leaves the floor. A registry that
+// is a link, not a plain file, unreadable, too big or not valid JSON fails closed: every owner-only act is then refused.
+const AGENT_ENV_FLOOR = Object.freeze(['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_LS_ADDRESS', 'ANTIGRAVITY_ROOT_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CURSOR_AGENT', 'GEMINI_CLI', 'CI', 'GITHUB_ACTIONS', 'GITLAB_CI', 'TF_BUILD']);
+export const AGENT_MARKERS_FILE = path.join(KIT, 'user', 'kit-tools', 'agent-markers.json');
+const AGENT_MARKERS_MAX_BYTES = 4096;
+
+/** #214: the marker names an agent session sets: the floor plus agent-markers.json; { names, fault } (fault set = untrusted file). */
+export function loadAgentEnv(file = AGENT_MARKERS_FILE) {
+  const floor = [...AGENT_ENV_FLOOR];
+  let st;
+  try { st = fs.lstatSync(file); } catch (e) {
+    if (e && e.code === 'ENOENT') return { names: floor, fault: null };
+    return { names: floor, fault: `stat ${e && e.code}` };
+  }
+  if (st.isSymbolicLink() || !st.isFile()) return { names: floor, fault: 'not a plain file' };
+  if (st.size > AGENT_MARKERS_MAX_BYTES) return { names: floor, fault: 'too large' };
+  let doc;
+  let fd = null;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    if (!fs.fstatSync(fd).isFile()) return { names: floor, fault: 'not a plain file' };
+    doc = JSON.parse(fs.readFileSync(fd, 'utf8'));
+  } catch (e) {
+    return { names: floor, fault: `read ${e && (e.code || e.message)}` };
+  } finally {
+    if (fd !== null) try { fs.closeSync(fd); } catch { /* ignore */ }
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return { names: floor, fault: 'not an object' };
+  const added = [];
+  for (const k of ['toolMarkers', 'sessionMarkers', 'ciMarkers']) {
+    if (!Array.isArray(doc[k]) || doc[k].length > 64 || !doc[k].every((n) => typeof n === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(n))) return { names: floor, fault: `bad ${k}` };
+    added.push(...doc[k]);
+  }
+  return { names: [...new Set([...floor, ...added.map((n) => n.toUpperCase())])], fault: null };
+}
+
+/** #214: the first agent marker set in env, or a fail-closed stand-in when the registry cannot be trusted; null when none. */
+export function agentMarkerIn(env, file = AGENT_MARKERS_FILE) {
+  const { names, fault } = loadAgentEnv(file);
+  if (fault) return `agent-markers.json untrusted (${fault})`;
+  return names.find((k) => Object.keys(env || {}).some((n) => n.toUpperCase() === k && env[n])) || null;
+}
 
 /** The owner's reset of a held head: only at a local terminal, never in CI, Actions or an agent's shell. */
 export function resetQuotaBreaker({ ledger, headSha, isTTY = false, env = process.env } = {}) {
   if (isTTY !== true) return { ok: false, detail: 'the breaker is reset only at a local terminal' };
   if (env.CI || env.GITHUB_ACTIONS) return { ok: false, detail: 'CI never resets the breaker' };
-  const agent = AGENT_ENV.find((k) => Object.keys(env || {}).some((n) => n.toUpperCase() === k && env[n]));
+  const agent = agentMarkerIn(env);
   if (agent) return { ok: false, detail: `an agent session never resets the breaker (${agent} is set): the owner runs it at their own terminal` };
   return {
     ok: true,
@@ -1807,8 +1856,18 @@ export function holdQuotaHead(commonDir, headSha, opts = null) {
   return outcome;
 }
 
-/** Intake #133 M7: recall-breaker-rollback.json latch (symlink/non-file -> exit 2 hookFault; tripped/corrupt -> strict 1-strike). */
+/** Intake #133 M7: kit-recall-breaker-rollback.json latch (symlink/non-file -> exit 2 hookFault; tripped/corrupt -> strict 1-strike). */
 export function inspectBreakerRollbackLatch(file) {
+  const now = inspectBreakerRollbackLatchOne(file);
+  const old = legacyLatchSibling(file);
+  if (!old) return now;
+  const prior = inspectBreakerRollbackLatchOne(old);
+  if (prior.hookFault) return prior;
+  if (now.hookFault) return now;
+  return prior.strictOneStrike ? prior : now;
+}
+
+function inspectBreakerRollbackLatchOne(file) {
   const got = plainState(file);
   if (got.absent) return { strictOneStrike: false, tripped: false, exitCode: 0, hookFault: false };
   if (got.fault) return { strictOneStrike: true, tripped: null, exitCode: 2, hookFault: true, error: `recall breaker rollback latch: ${got.fault}` };
@@ -1821,35 +1880,49 @@ export function inspectBreakerRollbackLatch(file) {
   return { strictOneStrike: doc.tripped, tripped: doc.tripped, exitCode: 0, hookFault: false };
 }
 
-/** Intake #133 M7: local-TTY-only reset of <git-common>/recall-breaker-rollback.json. */
+/** Intake #133 M7: local-TTY-only reset of <git-common>/kit-recall-breaker-rollback.json (and its legacy name). */
 export function resetBreakerRollbackLatch({ commonDir, env = process.env, isTTY = false } = {}) {
   if (isTTY !== true) return { ok: false, detail: 'breaker latch reset requires a local TTY' };
   if (env.CI || env.GITHUB_ACTIONS) return { ok: false, detail: 'CI never resets the breaker latch' };
-  const agent = AGENT_ENV.find((k) => Object.keys(env || {}).some((n) => n.toUpperCase() === k && env[n]));
+  const agent = agentMarkerIn(env);
   if (agent) return { ok: false, detail: `agent session (${agent}) never resets the breaker latch` };
   const file = path.join(commonDir, BREAKER_ROLLBACK_FILE);
-  const got = plainState(file);
-  if (got.absent) return { ok: true, existed: false };
-  if (got.fault) return { ok: false, exitCode: 2, hookFault: true, detail: got.fault };
-  fs.unlinkSync(file);
-  return { ok: true, existed: true };
+  let existed = false;
+  for (const target of [file, legacyLatchSibling(file)]) {
+    const got = plainState(target);
+    if (got.absent) continue;
+    if (got.fault) return { ok: false, exitCode: 2, hookFault: true, detail: got.fault };
+    fs.unlinkSync(target);
+    existed = true;
+  }
+  return { ok: true, existed };
 }
 
-/** EVT-0418 P1: evt-0418-recall-rollback.json latch (symlink/non-file -> exit 2 hookFault; tripped/corrupt -> Opus C=1). */
+/** EVT-0418 P1: kit-evt-0418-recall-rollback.json latch (symlink/non-file -> exit 2 hookFault; tripped/corrupt -> C=1 serial). */
 export function inspectRecallLicenceLatch(file) {
+  const now = inspectRecallLicenceLatchOne(file);
+  const old = legacyLatchSibling(file);
+  if (!old) return now;
+  const prior = inspectRecallLicenceLatchOne(old);
+  if (prior.hookFault) return prior;
+  if (now.hookFault) return now;
+  return prior.forceSerial ? prior : now;
+}
+
+function inspectRecallLicenceLatchOne(file) {
   const got = plainState(file);
-  if (got.absent) return { forceOpusSerial: false, tripped: false, exitCode: 0, hookFault: false };
-  if (got.fault) return { forceOpusSerial: true, tripped: null, exitCode: 2, hookFault: true, error: `recall licence rollback latch: ${got.fault}` };
+  if (got.absent) return { forceSerial: false, tripped: false, exitCode: 0, hookFault: false };
+  if (got.fault) return { forceSerial: true, tripped: null, exitCode: 2, hookFault: true, error: `recall licence rollback latch: ${got.fault}` };
   if (Buffer.byteLength(got.text, 'utf8') > LATCH_MAX_BYTES || /[^\x09\x0a\x0d\x20-\x7e]/.test(got.text)) {
-    return { forceOpusSerial: true, tripped: true, exitCode: 0, hookFault: false, error: 'recall licence rollback latch oversize or non-ASCII: Opus C=1' };
+    return { forceSerial: true, tripped: true, exitCode: 0, hookFault: false, error: 'recall licence rollback latch oversize or non-ASCII: C=1 serial' };
   }
   let doc;
-  try { doc = JSON.parse(got.text); } catch { return { forceOpusSerial: true, tripped: true, exitCode: 0, hookFault: false, error: 'recall licence rollback latch corrupt: Opus C=1' }; }
-  if (typeof doc?.tripped !== 'boolean') return { forceOpusSerial: true, tripped: true, exitCode: 0, hookFault: false, error: 'recall licence rollback latch invalid: Opus C=1' };
-  return { forceOpusSerial: doc.tripped, tripped: doc.tripped, reason: doc.reason || '', at: doc.at || '', exitCode: 0, hookFault: false };
+  try { doc = JSON.parse(got.text); } catch { return { forceSerial: true, tripped: true, exitCode: 0, hookFault: false, error: 'recall licence rollback latch corrupt: C=1 serial' }; }
+  if (typeof doc?.tripped !== 'boolean') return { forceSerial: true, tripped: true, exitCode: 0, hookFault: false, error: 'recall licence rollback latch invalid: C=1 serial' };
+  return { forceSerial: doc.tripped, tripped: doc.tripped, reason: doc.reason || '', at: doc.at || '', exitCode: 0, hookFault: false };
 }
 
-/** EVT-0418 P1: writes <git-common>/evt-0418-recall-rollback.json atomically (wx tmp+rename, 0600, lstatSync, pure ASCII <= 4096 B). */
+/** EVT-0418 P1: writes <git-common>/kit-evt-0418-recall-rollback.json atomically (wx tmp+rename, 0600, lstatSync, pure ASCII <= 4096 B). */
 export function tripRecallLicenceLatch(commonDir, { reason = 'rollback_tripped', at = new Date().toISOString() } = {}) {
   const file = path.join(commonDir, RECALL_LICENCE_ROLLBACK_FILE);
   const got = plainState(file);
@@ -1868,18 +1941,22 @@ export function tripRecallLicenceLatch(commonDir, { reason = 'rollback_tripped',
   return { ok: true, file };
 }
 
-/** EVT-0418 P1: owner local-TTY-only reset of <git-common>/evt-0418-recall-rollback.json (n=0). */
+/** EVT-0418 P1: owner local-TTY-only reset of <git-common>/kit-evt-0418-recall-rollback.json and its legacy name (n=0). */
 export function resetRecallLicenceLatch({ commonDir, env = process.env, isTTY = false } = {}) {
   if (isTTY !== true) return { ok: false, detail: 'recall licence latch reset requires a local TTY' };
   if (env.CI || env.GITHUB_ACTIONS) return { ok: false, detail: 'CI never resets the recall licence latch' };
-  const agent = AGENT_ENV.find((k) => Object.keys(env || {}).some((n) => n.toUpperCase() === k && env[n]));
+  const agent = agentMarkerIn(env);
   if (agent) return { ok: false, detail: `agent session (${agent}) never resets the recall licence latch` };
   const file = path.join(commonDir, RECALL_LICENCE_ROLLBACK_FILE);
-  const got = plainState(file);
-  if (got.absent) return { ok: true, existed: false, n: 0 };
-  if (got.fault) return { ok: false, exitCode: 2, hookFault: true, detail: got.fault };
-  fs.unlinkSync(file);
-  return { ok: true, existed: true, n: 0 };
+  let existed = false;
+  for (const target of [file, legacyLatchSibling(file)]) {
+    const got = plainState(target);
+    if (got.absent) continue;
+    if (got.fault) return { ok: false, exitCode: 2, hookFault: true, detail: got.fault };
+    fs.unlinkSync(target);
+    existed = true;
+  }
+  return { ok: true, existed, n: 0 };
 }
 
 /**
@@ -1970,13 +2047,13 @@ export function resolveHttpsFailoverOrder({
     if (l1.hookFault) throw Object.assign(new Error(l1.error), { exitCode: 2, hookFault: true });
     anthropicOnly = anthropicOnly || l1.anthropicOnly;
   }
-  let forceOpusSerial = false;
+  let forceSerial = false;
   if (licenceRollbackPath) {
     const l2 = inspectRecallLicenceLatch(licenceRollbackPath);
     if (l2.hookFault) throw Object.assign(new Error(l2.error), { exitCode: 2, hookFault: true });
-    forceOpusSerial = l2.forceOpusSerial;
+    forceSerial = l2.forceSerial;
   }
-  if (anthropicOnly || forceOpusSerial) return ['anthropic'];
+  if (anthropicOnly || forceSerial) return ['anthropic'];
   const explicitSeat = Boolean(env?.KIT_GATE_PROVIDER || env?.KIT_GATE_MODEL);
   const hasKitConfig = fs.existsSync(path.join(path.resolve(cwd), 'kit.config.json'));
   const neutralMode = hasKitConfig ? readRecallNeutralMode(cwd) : 'enforce';
@@ -2100,9 +2177,45 @@ function writeOrderShadowRow(commonDir, { build = 'local', head = '', ciGreenAtR
   return { ok: true, file };
 }
 
-// The cache row is bound to its own fields: a hand-written or edited file does not match and is never trusted.
+// The cache row is bound to its own four fields: a hand-written or edited file, or a row written before ciTreeHash existed,
+// does not match and is never trusted (#210 R2).
 function ciGreenRowSha(doc) {
-  return crypto.createHash('sha256').update(JSON.stringify({ at: doc.at, gradedTreeHash: doc.gradedTreeHash, headSha: doc.headSha })).digest('hex');
+  return crypto.createHash('sha256').update(JSON.stringify({ at: doc.at, ciTreeHash: doc.ciTreeHash ?? null, gradedTreeHash: doc.gradedTreeHash, headSha: doc.headSha })).digest('hex');
+}
+
+/**
+ * #210 R2: the hash of the whole tree CI ran on: SHA-256 of "ci-tree-v1\0" and, for every file in path order,
+ * "<mode> <type> <oid>\0<path>\0", less docs/**\/*.md outside docs/builds (a prose edit costs one CI wait, never a false
+ * green). VERSION and docs/builds/** are in it. gradedTreeHash() and BEHAVE_GRADED_TREE are untouched. Fails closed like it:
+ * a ref git cannot resolve or an entry it cannot read is an error, never a hash.
+ *
+ * Args:
+ *     ref: a commit-ish
+ *     opts: { cwd } the repository folder; the process's own by default
+ *
+ * Returns:
+ *     the 64-character hex hash
+ */
+export function ciTreeHash(ref, { cwd } = {}) {
+  const name = String(ref ?? '');
+  if (name === '' || name.startsWith('-')) throw new Error(`ci tree: ${JSON.stringify(name.slice(0, 40))} is no commit name`);
+  const git = (...a) => spawnSync('git', ['--no-replace-objects', ...a], { encoding: 'buffer', maxBuffer: 1 << 30, cwd });
+  const resolved = git('rev-parse', '--verify', '--quiet', '--end-of-options', `${name}^{tree}`);
+  const tree = resolved.stdout ? resolved.stdout.toString('utf8').trim() : '';
+  if (resolved.status !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) throw new Error(`ci tree: git cannot resolve ${JSON.stringify(name.slice(0, 40))} to a tree`);
+  const listed = git('ls-tree', '-r', '-z', '--full-tree', tree);
+  if (listed.status !== 0) throw new Error(`ci tree: git ls-tree failed with ${listed.status}`);
+  const lines = [];
+  for (const raw of listed.stdout.toString('utf8').split('\0')) {
+    if (raw === '') continue;
+    const m = /^(\d{6}) (blob|commit|tree) ([0-9a-f]{40,64})\t([\s\S]+)$/.exec(raw);
+    if (!m) throw new Error('ci tree: git ls-tree gave an entry that cannot be read');
+    if (/^docs\/(?!builds\/).*\.md$/.test(m[4])) continue;
+    lines.push({ rel: m[4], line: `${m[1]} ${m[2]} ${m[3]}\0${m[4]}\0` });
+  }
+  if (!lines.length) throw new Error('ci tree: the tree holds no file');
+  lines.sort((a, b) => Buffer.compare(Buffer.from(a.rel), Buffer.from(b.rel)));
+  return crypto.createHash('sha256').update(`ci-tree-v1\0${lines.map((e) => e.line).join('')}`).digest('hex');
 }
 
 function readCiGreenCache(commonDir) {
@@ -2129,12 +2242,12 @@ function readCiGreenCache(commonDir) {
   }
 }
 
-function writeCiGreenCache(commonDir, { gradedTreeHash, headSha, nowMs }) {
-  if (!commonDir || !/^[0-9a-f]{64}$/.test(String(gradedTreeHash || ''))) return;
+function writeCiGreenCache(commonDir, { gradedTreeHash, ciTreeHash, headSha, nowMs }) {
+  if (!commonDir || !/^[0-9a-f]{64}$/.test(String(gradedTreeHash || '')) || !/^[0-9a-f]{64}$/.test(String(ciTreeHash || ''))) return;
   const file = path.join(commonDir, CI_GREEN_CACHE_FILE);
   const existing = readCiGreenCache(commonDir);
   if (existing.hookFault) throw Object.assign(new Error(existing.error), { exitCode: 2, hookFault: true });
-  const row = { gradedTreeHash, headSha, at: nowMs };
+  const row = { gradedTreeHash, ciTreeHash, headSha, at: nowMs };
   const payload = `${JSON.stringify({ ...row, rowSha256: ciGreenRowSha(row) })}\n`;
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
@@ -2170,12 +2283,17 @@ export function ghSpawnEnv(env = process.env) {
  * into <commonDir>/shadow/shadow-evt-0445-order-flip.jsonl (lstatSync nlink===1, <=400 B pure ASCII).
  * Intake #150 P3: keys green CI cache on gradedTreeHash (<=24h) so doc-only U4 headSha bumps
  * overlap candidate recall without redundant CI wait, while any gradedTreeHash change fails closed.
+ * #210 R2: the reuse also binds ciTreeHash (the whole tree incl. VERSION and docs/builds/**), so an edit outside the graded
+ * files (a test-check script, VERSION) never rides a cached green. #215 Track B: readOnly: true reads the cache and never
+ * writes the cache or the order shadow row.
  */
 export function checkHeadCiGreenForRecall({
   headSha = '',
   gradedTreeHash = null,
+  ciTreeHash: ciTree = null,
   cwd = KIT,
   commonDir = null,
+  readOnly = false,
   run = null,
   ciStatus = null,
   env = process.env,
@@ -2229,10 +2347,10 @@ export function checkHeadCiGreenForRecall({
       detail = `unable to verify head CI for ${headSha.slice(0, 7)}`;
     }
   }
-  const hasTreeHash = typeof gradedTreeHash === 'string' && /^[0-9a-f]{64}$/.test(gradedTreeHash);
-  if (green && hasTreeHash && commonDir) {
+  const hasTreeHash = typeof gradedTreeHash === 'string' && /^[0-9a-f]{64}$/.test(gradedTreeHash) && typeof ciTree === 'string' && /^[0-9a-f]{64}$/.test(ciTree);
+  if (green && hasTreeHash && commonDir && !readOnly) {
     try {
-      writeCiGreenCache(commonDir, { gradedTreeHash, headSha, nowMs });
+      writeCiGreenCache(commonDir, { gradedTreeHash, ciTreeHash: ciTree, headSha, nowMs });
     } catch (e) {
       if (e && e.hookFault) return { ok: false, ciGreenAtRecall: false, code: 'CI_CACHE_FAULT', exitCode: 2, hookFault: true, error: e.message };
     }
@@ -2242,12 +2360,12 @@ export function checkHeadCiGreenForRecall({
       return { ok: false, ciGreenAtRecall: false, code: 'CI_CACHE_FAULT', exitCode: 2, hookFault: true, error: cached.error };
     }
     const age = cached.doc ? nowMs - Number(cached.doc.at) : NaN;
-    if (cached.doc && cached.doc.gradedTreeHash === gradedTreeHash && Number.isFinite(age) && age >= 0 && age <= DAY) {
+    if (cached.doc && cached.doc.gradedTreeHash === gradedTreeHash && cached.doc.ciTreeHash === ciTree && Number.isFinite(age) && age >= 0 && age <= DAY) {
       green = true;
       reusedGreenTree = true;
     }
   }
-  const shouldLog = Boolean(commonDir) && (recordShadow || !(env.CI || env.GITHUB_ACTIONS));
+  const shouldLog = Boolean(commonDir) && !readOnly && (recordShadow || !(env.CI || env.GITHUB_ACTIONS));
   if (shouldLog) {
     const logged = appendOrderShadowRow(commonDir, { build, head: headSha.slice(0, 12), ciGreenAtRecall: green, canary });
     if (!logged.ok) return { ok: false, ciGreenAtRecall: green, code: 'SHADOW_FAULT', exitCode: logged.exitCode, hookFault: logged.hookFault, error: logged.error };
@@ -2263,7 +2381,7 @@ export function checkHeadCiGreenForRecall({
       error: `Refused (C1): ${detail}; wait for full draft PR CI green before starting recall.`,
     };
   }
-  return { ok: true, ciGreenAtRecall: true, reusedGreenTree, ...(reusedGreenTree ? { matchedGradedTreeHash: gradedTreeHash } : {}), code: null, exitCode: 0, hookFault: false };
+  return { ok: true, ciGreenAtRecall: true, reusedGreenTree, ...(reusedGreenTree ? { matchedGradedTreeHash: gradedTreeHash, matchedCiTreeHash: ciTree } : {}), code: null, exitCode: 0, hookFault: false };
 }
 
 /**
@@ -2282,7 +2400,7 @@ export function resolveAutoDefaultSeat({
   nowMs = Date.now(),
 } = {}) {
   let anthropicOnly = false;
-  let forceOpusSerial = false;
+  let forceSerial = false;
   // R2-F3: the same latch set resolveGateSeat reads: the git-common latch and the KIT_RECALL_PROVIDER_ROLLBACK_FILE one.
   const latchFiles = [...new Set([].concat(rollbackPath ?? [], (env && env[ROLLBACK_ENV]) || []).filter((f) => typeof f === 'string' && f !== ''))];
   for (const latchFile of latchFiles) {
@@ -2293,16 +2411,16 @@ export function resolveAutoDefaultSeat({
   if (licenceRollbackPath) {
     const l2 = inspectRecallLicenceLatch(licenceRollbackPath);
     if (l2.hookFault) return { ok: false, code: 'LATCH_FAULT', exitCode: 2, hookFault: true, error: l2.error };
-    forceOpusSerial = l2.forceOpusSerial;
+    forceSerial = l2.forceSerial;
   }
   const authOk = (p) => (typeof authCheck === 'function' ? Boolean(authCheck(p)?.ok) : true);
-  if (forceOpusSerial || anthropicOnly || !soakPassed) {
+  if (forceSerial || anthropicOnly || !soakPassed) {
     if (!authOk('anthropic')) {
       return { ok: false, code: 'PREFLIGHT_AUTH', exitCode: PREFLIGHT_EXIT_CODE, hookFault: false, error: 'anthropic auth unavailable under Opus default/rollback' };
     }
     const baseSeat = resolveGateSeat({ provider: 'anthropic', env: {} });
     // R15-F2: Opus stays C=1 until the soak passes, so --resume checkpoints (serial path only) are kept.
-    return { ok: true, seat: baseSeat.seat, concurrency: forceOpusSerial || !soakPassed ? 1 : POOL_CONCURRENCY_DEFAULT, autoDefault: false };
+    return { ok: true, seat: baseSeat.seat, concurrency: forceSerial || !soakPassed ? 1 : POOL_CONCURRENCY_DEFAULT, autoDefault: false };
   }
   const loaded = loadGateAnchors(baseRef, { cwd });
   if (!loaded.ok) {
@@ -2502,7 +2620,7 @@ export function installFacts({ projectDir, home, osHome = os.homedir() }) {
 
 /** The run's arguments, or a refusal. The old "<folder> <label>" call fails here: a label is one plain word. */
 export function parseRunArgs(argv) {
-  const usage = 'usage: node scripts/recall.mjs <label> [kit folder] [--only <n,...>] [--resume] [--out-dir <dir>] [--concurrency <1..8>] [--allow-senior-probe] | <label> --no-kit';
+  const usage = 'usage: node scripts/recall.mjs <label> [kit folder] [--only <n,...>] [--resume] [--out-dir <dir>] [--concurrency <1..8>] [--allow-senior-probe] [--preflight-only] [--kit <dir>] | <label> --no-kit';
   const list = [...argv];
   // --allow-senior-probe (Pillar 5): a probe run on a senior seat, counted against the shared day cap like any run.
   const takeFlag = (flag) => {
@@ -2520,6 +2638,8 @@ export function parseRunArgs(argv) {
     return v;
   };
   const allowSeniorProbe = takeFlag('--allow-senior-probe');
+  const preflightOnly = takeFlag('--preflight-only');
+  const kitFlag = takeValue('--kit');
   const secondSweep = takeFlag('--second-sweep');
   const resume = takeFlag('--resume');
   const outDirRaw = takeValue('--out-dir');
@@ -2544,10 +2664,12 @@ export function parseRunArgs(argv) {
   const [label, second] = list;
   if (list.length < 1 || list.length > 2 || !/^\w[\w.-]*$/.test(label)) throw new Error(usage);
   const noKit = second === '--no-kit';
+  if (kitFlag !== undefined && (second !== undefined || noKit)) throw new Error(usage);
   return {
     label,
-    kitDir: second && !noKit ? second : null,
+    kitDir: kitFlag !== undefined ? kitFlag : (second && !noKit ? second : null),
     noKit,
+    ...(preflightOnly ? { preflightOnly } : {}),
     ...(only ? { only } : {}),
     ...(allowSeniorProbe ? { allowSeniorProbe } : {}),
     ...(secondSweep ? { secondSweep } : {}),
@@ -3079,6 +3201,28 @@ export function gradedTreeHash(ref, { cwd } = {}) {
   if (!entries.length) throw new Error('graded tree: the tree holds no graded file');
   entries.sort((a, b) => Buffer.compare(Buffer.from(a.rel), Buffer.from(b.rel)));
   return crypto.createHash('sha256').update(`graded-tree-v1\0${entries.map((e) => e.line).join('')}`).digest('hex');
+}
+
+// #193 eta --seat <8 hex> [--c <1..16>] [--rem <0..1>] [--kind quota|sess] --history <file.json>: the minutes left, from the
+// measured runs of that seat only (user/kit-tools/task-eta.mjs). A seat with too few runs of its own is UNMEASURED, never
+// borrowed from another seat. Reads one plain JSON file; writes nothing.
+async function etaCli(argv) {
+  try {
+    const take = (flag) => { const i = argv.indexOf(flag); return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : undefined; };
+    const seat = take('--seat');
+    const histFile = take('--history');
+    if (!seat || !histFile) throw new Error('usage: node scripts/recall.mjs eta --seat <8 hex> --history <file.json> [--c <1..16>] [--rem <0..1>] [--kind quota|sess]');
+    const st = fs.lstatSync(histFile);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > 1048576) throw new Error('the history file must be a plain file under 1 MiB');
+    const history = JSON.parse(fs.readFileSync(histFile, 'utf8'));
+    const eta = await import(pathToFileURL(path.join(KIT, 'user', 'kit-tools', 'task-eta.mjs')).href);
+    const res = eta.estimateEta({ history, expectedSeat: seat, c: Number(take('--c') ?? POOL_CONCURRENCY_DEFAULT), rem: Number(take('--rem') ?? 1), kind: take('--kind') ?? 'quota' });
+    console.log(JSON.stringify(res));
+    return res.status === 'CALIBRATED' ? 0 : 1;
+  } catch (e) {
+    console.error(String((e && e.message) || e));
+    return 1;
+  }
 }
 
 // graded-hash [ref] [--raw]: the two lines a record carries (scored: and scored-tree:), or only the hash with --raw.
@@ -3804,8 +3948,127 @@ function liftTripLatchCli(argv = []) {
   return 0;
 }
 
+export const PREFLIGHT_SCHEMA = 1;
+
+/**
+ * #215 Track B: a release clone made for a base arm must carry a GitHub origin, or gh cannot name the repo whose CI the run
+ * waits on (the relClone that had none reached the C1 guard blind). Reads only: git remote get-url.
+ *
+ * Args:
+ *     kitDir: the clone's folder
+ *     opts: { run } the spawn, for tests
+ *
+ * Returns:
+ *     { ok, url, error }
+ */
+export function checkRelCloneOrigin(kitDir, { run = null } = {}) {
+  const exec = typeof run === 'function' ? run : ((cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 5000, windowsHide: true, ...opts }));
+  const r = exec('git', ['remote', 'get-url', 'origin'], { cwd: kitDir });
+  const url = String((r && r.stdout) || '').trim();
+  if (!r || r.status !== 0 || !url) return { ok: false, url: '', error: 'the kit clone has no origin remote' };
+  if (!/^(?:https:\/\/|git@|ssh:\/\/git@)github\.com[/:][\w.-]+\/[\w.-]+?(?:\.git)?\/?$/.test(url)) return { ok: false, url: url.slice(0, 120), error: 'the kit clone origin is not a GitHub repository' };
+  return { ok: true, url: url.slice(0, 120), error: null };
+}
+
+/**
+ * #215 Track B: the quota and latch half of --preflight-only, shared with recall-behave. It reads the ledger, the trip latch
+ * and the breaker latch and decides exactly as reserveQuota would, and writes nothing: no booking, no trip latch row, no
+ * prune, no shadow row.
+ *
+ * Returns:
+ *     { ok, code, detail, hookFault }
+ */
+export function preflightQuotaCheck({ commonDir, plannedCalls, headSha, gradedTreeHash = null, seatHash = null, arm = null, fullSweep = true, env = process.env, nowMs = Date.now(), kitDir = KIT } = {}) {
+  if (!commonDir) return { ok: true, code: null, detail: 'no git common folder: no shared ledger to read', hookFault: false };
+  const q = readQuota(commonDir);
+  if (!q.ok) return { ok: false, code: q.hookFault ? 'QUOTA_FAULT' : 'QUOTA_BAD', detail: String(q.error), hookFault: Boolean(q.hookFault) };
+  const trip = inspectTripLatch(tripLatchFileFor(commonDir));
+  if (trip.hookFault) return { ok: false, code: trip.code || 'TRIP_LATCH_FAULT', detail: String(trip.error), hookFault: true };
+  const breaker = inspectBreakerRollbackLatch(path.join(commonDir, BREAKER_ROLLBACK_FILE));
+  if (breaker.hookFault) return { ok: false, code: 'BREAKER_LATCH_FAULT', detail: String(breaker.error), hookFault: true };
+  const d = quotaDecision({ ledger: q.ledger, plannedCalls, headSha, gradedTreeHash, seatHash, runnerHash: runnerTreeHash(kitDir), arm, nowMs, breakerRollback: breaker.strictOneStrike, fullSweep, isTTY: false, env, dayCap: resolveDayCap(kitDir), tripLatch: trip });
+  return { ok: Boolean(d.ok), code: d.code || null, detail: String(d.detail || ''), hookFault: false };
+}
+
+/**
+ * #215 Track B: --preflight-only. Every refusal a real run would make before it books a call, with nothing written: no
+ * latch, no cache, no shadow row, no booking, no session, no home folder touched. commonDir is null on the seat and the model
+ * policy (so neither appends an audit line), and the CI check is readOnly. Exit 0 ready, 1 not (4 is folded into 1).
+ *
+ * Args:
+ *     opts: { label, kitDir, noKit, env, run, ciStatus, nowMs, kitRoot }
+ *
+ * Returns:
+ *     { preflightSchema, ok, exitCode, hookFault, label, head, provider, model, readOnly, checks }
+ */
+export function preflightOnly({ label = 'preflight', kitDir = null, noKit = false, env = process.env, run = null, ciStatus = null, nowMs = Date.now(), kitRoot = KIT } = {}) {
+  const checks = [];
+  let hookFault = false;
+  const clean = (v) => String(v ?? '').replace(/[^\x20-\x7e]/g, '?').slice(0, 200);
+  const add = (name, ok, detail = '') => { checks.push({ name, ok: Boolean(ok), detail: clean(detail) }); return Boolean(ok); };
+  const done = (head = '', seat = null) => {
+    const ok = checks.every((c) => c.ok);
+    return { preflightSchema: PREFLIGHT_SCHEMA, ok, exitCode: ok ? 0 : 1, hookFault, label: clean(label), head, provider: seat ? seat.provider : '', model: seat ? seat.model : '', readOnly: true, checks };
+  };
+  const kit = path.resolve(kitDir || kitRoot);
+  const samePath = (a, b) => (process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b));
+  const isRelBase = !noKit && !samePath(kit, kitRoot);
+  const common = gitCommonDir(kitRoot);
+  const exec = typeof run === 'function' ? run : ((cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 15000, windowsHide: true, ...opts }));
+  const rollbackPath = common ? path.join(common, ROLLBACK_LATCH_FILE) : undefined;
+  const licenceRollbackPath = common ? path.join(common, RECALL_LICENCE_ROLLBACK_FILE) : undefined;
+  const shadowMode = readRecallShadowMode(kitRoot);
+  const autoDef = env && env.KIT_RECALL_AUTO_DEFAULT === '1'
+    ? resolveAutoDefaultSeat({ cwd: kitRoot, env, rollbackPath, licenceRollbackPath, soakPassed: shadowMode === 'enforce' })
+    : null;
+  if (autoDef && autoDef.hookFault) { hookFault = true; add('seat', false, autoDef.error); return done(); }
+  const seatRes = autoDef && autoDef.ok ? { ok: true, seat: autoDef.seat } : resolveGateSeat({ env, rollbackPath, commonDir: null });
+  if (!seatRes.ok) { hookFault = Boolean(seatRes.hookFault); add('seat', false, seatRes.error); return done(); }
+  const seat = seatRes.seat;
+  add('seat', true, `${seat.provider} ${seat.model}`);
+  const policy = checkRecallModelPolicy(seat.model, { context: 'recall:preflight', commonDir: null });
+  if (!add('model-policy', policy.ok, policy.ok ? seat.model : `${policy.code}: ${policy.reason}`)) return done('', seat);
+  const text = fs.readFileSync(QUESTIONS, 'utf8');
+  const planned = questionCount(text, currentVersion(text));
+  const spend = evaluateProviderSpendCap({ provider: seat.provider, dailySpentUsd: readTodayProviderSpendUsd(seat.provider), plannedRunUsd: estimatePlannedRunUsd(seat.provider, planned), kitDir: kitRoot, commonDir: null, strictConfig: true });
+  if (!add('spend-cap', spend.ok, spend.ok ? '' : `${spend.code}: ${spend.detail}`)) { hookFault = true; return done('', seat); }
+  if (common) {
+    const lic = inspectRecallLicenceLatch(licenceRollbackPath);
+    if (lic.hookFault) hookFault = true;
+    add('licence-latch', !lic.hookFault && !(lic.forceSerial && seat.provider !== 'anthropic'), lic.error || (lic.forceSerial ? 'tripped: only anthropic C=1 runs' : ''));
+  }
+  const caps = noKit ? [] : capFaults(kit);
+  add('rule-caps', caps.length === 0, caps.join('; '));
+  const head = String((exec('git', ['rev-parse', 'HEAD'], { cwd: noKit ? kitRoot : kit }).stdout) || '').trim();
+  if (!add('head', isHeadSha(head), isHeadSha(head) ? head.slice(0, 12) : 'the kit HEAD is not a commit sha')) return done('', seat);
+  let treeHash = null;
+  let ciTree = null;
+  try { treeHash = gradedTreeHash(head, { cwd: noKit ? kitRoot : kit }); add('graded-tree', true, treeHash.slice(0, 12)); } catch (e) { add('graded-tree', noKit, e.message); }
+  try { ciTree = ciTreeHash(head, { cwd: noKit ? kitRoot : kit }); add('ci-tree', true, ciTree.slice(0, 12)); } catch (e) { add('ci-tree', noKit, e.message); }
+  if (isRelBase) {
+    const origin = checkRelCloneOrigin(kit, { run });
+    add('rel-clone-origin', origin.ok, origin.ok ? origin.url : origin.error);
+  }
+  if (!noKit) {
+    const ci = checkHeadCiGreenForRecall({ headSha: head, gradedTreeHash: treeHash, ciTreeHash: ciTree, cwd: kit, commonDir: common, readOnly: true, run, ciStatus, env, build: label, nowMs });
+    if (ci.hookFault) hookFault = true;
+    add('head-ci-green', ci.ok, ci.ok ? (ci.reusedGreenTree ? 'green (cached tree)' : 'green') : ci.error);
+  }
+  const quota = preflightQuotaCheck({ commonDir: common, plannedCalls: planned, headSha: head, gradedTreeHash: treeHash, seatHash: seat.seatHash, arm: noKit ? 'control' : (isRelBase ? 'base' : 'cand'), fullSweep: !noKit && !isRelBase, env, nowMs, kitDir: kitRoot });
+  if (quota.hookFault) hookFault = true;
+  add('quota', quota.ok, quota.ok ? quota.detail : `${quota.code}: ${quota.detail}`);
+  return done(head, seat);
+}
+
 async function main(argv) {
-  const { label, kitDir, noKit, only, allowSeniorProbe, secondSweep = false, resume = false, outDir = OUT_DIR, concurrency, transport } = parseRunArgs(argv);
+  const parsedArgs = parseRunArgs(argv);
+  if (parsedArgs.preflightOnly) {
+    const res = preflightOnly({ label: parsedArgs.label, kitDir: parsedArgs.kitDir, noKit: parsedArgs.noKit, env: process.env });
+    console.log(JSON.stringify(res));
+    process.exitCode = res.exitCode;
+    return;
+  }
+  const { label, kitDir, noKit, only, allowSeniorProbe, secondSweep = false, resume = false, outDir = OUT_DIR, concurrency, transport } = parsedArgs;
   refuseOverCap(kitDir, noKit);
   // Pillar 5 + Intake #133 M1/M2/M3/M6/M7 + EVT-0418 latches in the git common folder.
   const common = gitCommonDir(KIT);
@@ -3845,7 +4108,7 @@ async function main(argv) {
     if (licenceRollbackPath) {
       const licLatch = inspectRecallLicenceLatch(licenceRollbackPath);
       if (licLatch.hookFault) hookFaultExit(licLatch.error);
-      if (licLatch.forceOpusSerial) {
+      if (licLatch.forceSerial) {
         effectiveConcurrency = 1;
         if (seat.seat.provider !== 'anthropic') {
           throw new Error('evt-0418 recall rollback latch is tripped: only anthropic C=1 runs');
@@ -3968,7 +4231,9 @@ async function main(argv) {
         treeHash = null;
       }
       if (!noKit) {
-        const ciGuard = checkHeadCiGreenForRecall({ headSha: head, gradedTreeHash: treeHash, cwd: kit, commonDir: common, run, env: process.env, build: label });
+        let ciTree = null;
+        try { ciTree = ciTreeHash(head, { cwd: kit }); } catch { ciTree = null; }
+        const ciGuard = checkHeadCiGreenForRecall({ headSha: head, gradedTreeHash: treeHash, ciTreeHash: ciTree, cwd: kit, commonDir: common, run, env: process.env, build: label });
         if (ciGuard.hookFault) hookFaultExit(ciGuard.error);
         if (!ciGuard.ok) throw new Error(ciGuard.error);
       }
@@ -3992,9 +4257,7 @@ async function main(argv) {
     let poolCap = POOL_CONCURRENCY_DEFAULT;
     try {
       const gateMod = await import('./recall-gate.mjs');
-      const cfg = JSON.parse(fs.readFileSync(path.join(KIT, 'kit.config.json'), 'utf8'));
-      const soakName = cfg?.recallPool?.soakGate || gateMod.RECALL_POOL_SOAK_FILE;
-      const soakFile = common ? path.join(common, 'shadow', `${soakName}.jsonl`) : null;
+      const soakFile = common ? path.join(common, gateMod.RECALL_POOL_SOAK_BASENAME) : null;
       const readRes = soakFile ? gateMod.readRecallPoolSoakRows(soakFile) : { ok: true, rows: [] };
       const poolEval = gateMod.evaluateRecallPoolSoak({ poolRuns: readRes.rows || [], commonDir: common, ownerApproved: false });
       poolCap = poolEval.poolConcurrency;
@@ -4558,6 +4821,7 @@ if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.m
   const args = process.argv.slice(2);
   if (args[0] === 'gate') gate(args.slice(1));
   else if (args[0] === 'graded-hash') process.exitCode = gradedHashCli(args.slice(1));
+  else if (args[0] === 'eta') etaCli(args.slice(1)).then((code) => { process.exitCode = code; });
   else if (args[0] === 'quota-reset') process.exitCode = quotaResetCli(args.slice(1));
   else if (args[0] === 'lift-trip-latch') process.exitCode = liftTripLatchCli(args.slice(1));
   else if (args[0] === 'reset-breaker-latch' || args[0] === 'reset-licence-latch') process.exitCode = resetLatchCli(args[0]);

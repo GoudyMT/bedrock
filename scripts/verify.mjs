@@ -282,6 +282,58 @@ function fetchOriginMain(root) {
 	};
 }
 
+/**
+ * The mode of the lane rules in a kit.config.json text: "enforce" only for that exact word. An absent key, a misspelling or text that
+ * is not JSON reads as "shadow", the shipped default, so a missing or damaged config never turns a gate on.
+ *
+ * Args:
+ *     text: the kit.config.json contents
+ *
+ * Returns:
+ *     'enforce' or 'shadow'
+ */
+export function laneEnforcementOf(text) {
+	try {
+		const doc = JSON.parse(String(text));
+		return doc && doc.laneEnforcement === 'enforce' ? 'enforce' : 'shadow';
+	} catch {
+		return 'shadow';
+	}
+}
+
+// The commit types and the subject cap name-check.mjs holds (the commit-msg hook and CI use the same two).
+const COMMIT_TYPES = ['feat', 'fix', 'refactor', 'test', 'docs', 'chore', 'security', 'perf', 'retest'];
+const COMMIT_SUBJECT_MAX = 72;
+
+/**
+ * The commit door (#214 D1/D2, #202-E2E R2): each non-merge commit in base..HEAD is one line, "type: subject", with no body and no trailer.
+ *
+ * Args:
+ *     root: the repo folder
+ *     base: the ref or commit the range starts after
+ *
+ * Returns:
+ *     array of three-line denials (WHY, FIX, SCOPE), one per bad commit; empty when every commit is clean. Throws CannotRun on an unreadable range.
+ */
+export function commitDoorFaults(root, base) {
+	const r = read(root, ['log', '--no-merges', '--format=%h%x1f%B%x1e', `${base}..HEAD`]);
+	if (r.status !== 0) throw new CannotRun(`the commits of ${base}..HEAD cannot be read: ${String(r.stderr || '').trim()}`);
+	const faults = [];
+	for (const rec of r.stdout.split('\x1e')) {
+		const [sha, message = ''] = rec.replace(/^\s+/, '').split('\x1f');
+		if (!sha) continue;
+		const lines = message.split(/\r?\n/);
+		const subject = lines[0].trim();
+		const rest = lines.slice(1).filter((l) => l.trim() !== '');
+		const why = [];
+		if (!new RegExp(`^(${COMMIT_TYPES.join('|')})(\\([a-z0-9-]+\\))?: [a-z0-9\`]`).test(subject) || /\.$/.test(subject)) why.push(`the subject "${subject.slice(0, 60)}" is not "type: subject" (types ${COMMIT_TYPES.join(', ')}; lowercase; no period)`);
+		if (subject.length > COMMIT_SUBJECT_MAX) why.push(`the subject is ${subject.length} characters, past ${COMMIT_SUBJECT_MAX}`);
+		if (rest.length) why.push(rest.some((l) => /^[A-Za-z][A-Za-z-]*: \S/.test(l)) ? 'it carries a trailer' : 'it has a body');
+		if (why.length) faults.push(`WHY: commit ${sha} ${why.join('; ')}\n  FIX: reword it to one line, "type: subject", with no body or trailer (git rebase -r, or git commit --amend)\n  SCOPE: every commit pushed or opened in a PR`);
+	}
+	return faults;
+}
+
 function changedInDelta(root, base) {
 	const r = read(root, ['diff', '--name-only', '--no-renames', '--diff-filter=AM', `${base}...HEAD`]);
 	if (r.status !== 0) throw new CannotRun(`the diff from ${base} cannot be read: ${String(r.stderr || '').trim()}`);
@@ -367,8 +419,21 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 		results.push({ id: 'pr-body-audit', status: 'skip', output: '' });
 	}
 
+	// #214 D1/D2 (the commit and push doors): every commit in base..HEAD is one line "type: subject" with no trailer, the same rule
+	// the commit-msg hook holds at commit time and CI holds on a PR. A pure git read, so --delta-parity (noExec) runs it too.
+	try {
+		const faults = commitDoorFaults(root, base);
+		// Shadow (the default, an absent laneEnforcement key included) only warns; the base's "enforce" makes it a failure.
+		const cfg = read(root, ['show', `${base}:kit.config.json`]);
+		const mode = cfg.status === 0 ? laneEnforcementOf(cfg.stdout) : 'shadow';
+		results.push({ id: 'commit-door', status: faults.length ? (mode === 'enforce' ? 'fail' : 'warn') : 'pass', output: faults.join('\n').slice(-4000) });
+	} catch (e) {
+		results.push({ id: 'commit-door', status: 'warn', output: `WHY: the commits of ${base}..HEAD cannot be read (${String(e && e.message).slice(0, 160)})\n  FIX: fetch the base and run again\n  SCOPE: the push door` });
+	}
+
 	// Push #3 parity: ci.yml's unit-check backstop (base copy when it has ci-unit-check, else the PR's own) runs over
-	// BASE..HEAD and is observe-only there (a nonzero exit is echoed, the job passes), so it is never a 'fail' here either.
+	// BASE..HEAD. In CI it is observe-only until the base kit.config.json reads laneEnforcement "enforce" (#202 B1), and so is it
+	// here; under enforce a nonzero exit is a 'fail' (CI's only override is the owner-approved label, which a local run has not).
 	// Skipped under --delta-parity (noExec: true) which must never execute tests.
 	const ucRel = 'user/kit-tools/unit-check.mjs';
 	const ucCands = [baseDir && path.join(baseDir, ucRel), path.join(root, ucRel), path.join(SELF_ROOT, ucRel)].filter((p) => p && fs.existsSync(p));
@@ -377,8 +442,15 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 		results.push({ id: 'unit-check', status: 'skip', output: '' });
 	} else {
 		const ran = node([ucScript, `${base}..HEAD`, '--repo', root, '--mode', 'ci-unit-check']);
-		const note = ran.status === 0 ? '' : `unit-check backstop exit ${ran.status} is observe-only (as in CI): ${ran.stdout || ''}${ran.stderr || ''}${ran.error ? ran.error.message : ''}`.slice(-4000);
-		results.push({ id: 'unit-check', status: 'pass', output: note });
+		const cfg = read(root, ['show', `${base}:kit.config.json`]);
+		const mode = cfg.status === 0 ? laneEnforcementOf(cfg.stdout) : 'shadow';
+		const detail = `${ran.stdout || ''}${ran.stderr || ''}${ran.error ? ran.error.message : ''}`;
+		if (ran.status !== 0 && mode === 'enforce') {
+			results.push({ id: 'unit-check', status: 'fail', output: `WHY: the unit-check backstop failed (exit ${ran.status}) and laneEnforcement is enforce on the base\n  FIX: fix the unit commits; on GitHub only the owner-approved label lifts it\n  SCOPE: every PR\n${detail}`.slice(-4000) });
+		} else {
+			const note = ran.status === 0 ? '' : `unit-check backstop exit ${ran.status} is observe-only (laneEnforcement ${mode}, as in CI): ${detail}`.slice(-4000);
+			results.push({ id: 'unit-check', status: 'pass', output: note });
+		}
 	}
 
 	// #210 R3: advisory closeout gate dry-run against base..HEAD (0 grant/TTL reads, never fails exit code).
@@ -476,7 +548,7 @@ function treeChecks(root, baseDir, base, opts = {}) {
 	check('build-fresh', 'scripts/kit.mjs', (s) => {
 		const changed = read(root, ['diff', '--quiet', base, 'HEAD', '--', 'scripts']).status !== 0;
 		return kitTemp.withTemp('kit-build-fresh-', (headDir) => {
-			unpackBase(root, 'HEAD', headDir, ['rules', 'project', 'user', 'scripts', 'kit.config.json']);
+			unpackBase(root, 'HEAD', headDir, ['rules', 'project', 'user', 'scripts', 'standards', 'kit.config.json']);
 			const kitScript = changed ? path.join(headDir, 'scripts', 'kit.mjs') : s;
 			return node(['-e', BUILD_FRESH, kitScript, headDir]);
 		});
