@@ -21,7 +21,6 @@ const {
 	readRecallPoolSoakRows,
 	evaluateRecallPoolSoak,
 } = recallGate;
-import { signGraduationReceipt, buildGraduationReceipt } from '../user/kit-tools/shadow-graduation.mjs';
 
 kitTemp.sessionRoot();
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -227,7 +226,9 @@ test('U10 the soak rows go to <git-common>/kit-shadow-intake-150-recall-pool.jso
 });
 
 // why: catches a graduation that a missing, forged or unsigned receipt could still pass, and the S1b unique-commit floor (#194 S1b)
-test('U10 evaluateRecallPoolSoak holds the pool unless a named graduation receipt verifies (HMAC, 10 unique commits)', () => {
+test('U10 evaluateRecallPoolSoak holds the pool unless a named graduation receipt verifies (HMAC, 10 unique commits)', async () => {
+	assert.equal(fs.existsSync(path.join(KIT, 'user', 'kit-tools', 'shadow-graduation.mjs')), true, 'shadow-graduation.mjs exists');
+	const { signGraduationReceipt, buildGraduationReceipt } = await import('../user/kit-tools/shadow-graduation.mjs');
 	const key = Buffer.from('u10-test-signing-key-material-0123456789');
 	const tenRuns = Array.from({ length: 10 }, (_, i) => makeCleanRun(i + 1));
 	const dir = kitTemp.makeTemp('recall-pool-receipt-');
