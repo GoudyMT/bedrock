@@ -2310,7 +2310,7 @@ test('verify.mjs laneEnforcementOf reads enforce only for the exact word and sha
 // why: catches the CI unit-check backstop failing every PR before the owner turns enforcement on, or ignoring the owner-approved label (#202-E2E R3, NG #447)
 test('ci.yml: both unit-check backstops read laneEnforcement from the base and take the owner-approved label; vendor-parity is a PR job', () => {
 	const yml = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8');
-	const label = /OWNER_APPROVED: \$\{\{ contains\(github\.event\.pull_request\.labels\.\*\.name, 'owner-approved'\) \}\}/g;
+	const label = /(?:OWNER_APPROVED|HAS_OWNER_LABEL): \$\{\{ contains\(github\.event\.pull_request\.labels\.\*\.name, 'owner-approved'\) \}\}/g;
 	assert.equal((yml.match(label) || []).length, 2, 'the label reaches both backstop steps');
 	assert.equal((yml.match(/git show "\$BASE_SHA:kit\.config\.json"/g) || []).length >= 2, true, 'the mode is read from the base, never from the PR');
 	assert.equal((yml.match(/observe-only \(laneEnforcement/g) || []).length, 2, 'the observe-only note names the mode');
