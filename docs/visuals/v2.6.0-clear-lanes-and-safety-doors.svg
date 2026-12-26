@@ -1,0 +1,160 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="950" height="568" viewBox="0 0 950 568" role="img" aria-label="Clear Work Lanes and One Master Safety Checklist: Top band shows a view-only coordinator who plans and assigns without editing code while up to four AI helpers work in separate file-locked lanes. Bottom band shows nine scattered safety checklists merging into one protected master checklist feeding five everyday safety doors with clear 3-line explanations.">
+  <title>Bedrock v2.6.0: Clear Work Lanes and One Master Safety Checklist</title>
+  <desc>Two-part architectural picture in plain English. Top: a view-only coordinator oversees up to four separate work lanes so AI helpers only edit their own assigned files and never collide. Bottom: nine scattered safety checklists merge into one owner-protected master list that feeds every safety door from saving work through final cloud checks, with clear 3-line explanations whenever a door stops an action.</desc>
+  <defs>
+    <linearGradient id="bgV3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#09101e"/>
+      <stop offset="100%" stop-color="#121e33"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="950" height="568" rx="16" fill="url(#bgV3)"/>
+
+  <!-- Header -->
+  <text x="28" y="34" fill="#a78bfa" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4">BEDROCK V2.6.0 | TEAMWORK WITHOUT COLLISIONS</text>
+  <text x="28" y="62" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Clear Work Lanes and One Master Safety Checklist</text>
+  <text x="28" y="83" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">AI helpers stay in separate lanes, the coordinator cannot edit code by mistake, and one master list guards every door.</text>
+
+  <!-- ================================================== -->
+  <!-- TOP BAND: SEPARATE WORK LANES + VIEW-ONLY LEAD     -->
+  <!-- ================================================== -->
+  <rect x="28" y="98" width="894" height="196" rx="14" fill="#0d1c29" stroke="#244d63" stroke-width="1.5"/>
+  <text x="48" y="122" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.9">A. SEPARATE WORK LANES WITH A VIEW-ONLY COORDINATOR</text>
+
+  <!-- Left: View-Only Coordinator Control Tower -->
+  <rect x="48" y="136" width="224" height="142" rx="10" fill="#181c30" stroke="#fbbf24" stroke-width="1.5"/>
+  <rect x="174" y="146" width="86" height="20" rx="10" fill="#35250c" stroke="#fbbf24" stroke-width="1"/>
+  <text x="217" y="159" text-anchor="middle" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="9" font-weight="700">VIEW-ONLY</text>
+  <text x="64" y="160" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">Coordinator</text>
+
+  <text x="64" y="185" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">Plans tasks and assigns lanes</text>
+  <text x="64" y="203" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">Reviews finished work</text>
+
+  <!-- Clear Red Cannot Edit Pill -->
+  <rect x="64" y="218" width="192" height="46" rx="7" fill="#2c151d" stroke="#f87171" stroke-width="1.2"/>
+  <circle cx="84" cy="241" r="9" fill="#471825" stroke="#f87171" stroke-width="1.3"/>
+  <line x1="78" y1="235" x2="90" y2="247" stroke="#fca5a5" stroke-width="1.8"/>
+  <text x="102" y="237" fill="#fecaca" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">Cannot edit code directly</text>
+  <text x="102" y="252" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="9">Prevents accidental late-night edits</text>
+
+  <!-- Assignment Arrows From Coordinator to 4 Lanes -->
+  <path d="M 272 184 L 304 152 L 326 152" fill="none" stroke="#38bdf8" stroke-width="1.8"/>
+  <polygon points="324,148 332,152 324,156" fill="#38bdf8"/>
+  <path d="M 272 198 L 304 188 L 326 188" fill="none" stroke="#34d399" stroke-width="1.8"/>
+  <polygon points="324,184 332,188 324,192" fill="#34d399"/>
+  <path d="M 272 212 L 304 224 L 326 224" fill="none" stroke="#a78bfa" stroke-width="1.8"/>
+  <polygon points="324,220 332,224 324,228" fill="#a78bfa"/>
+  <path d="M 272 226 L 304 260 L 326 260" fill="none" stroke="#fbbf24" stroke-width="1.8"/>
+  <polygon points="324,256 332,260 324,264" fill="#fbbf24"/>
+  <text x="298" y="138" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9" font-weight="700">assigns</text>
+
+  <!-- Right: 4 Parallel File-Locked Highway Lanes -->
+  <rect x="334" y="136" width="568" height="30" rx="6" fill="#0f2336" stroke="#38bdf8" stroke-width="1.2"/>
+  <text x="350" y="155" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">Lane 1</text>
+  <text x="414" y="155" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">AI Helper A works only on its locked file list</text>
+  <rect x="780" y="142" width="110" height="18" rx="9" fill="#13334c" stroke="#38bdf8" stroke-width="0.9"/>
+  <text x="835" y="154" text-anchor="middle" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="8.8" font-weight="700">Own Files Only</text>
+
+  <rect x="334" y="173" width="568" height="30" rx="6" fill="#0f2622" stroke="#34d399" stroke-width="1.2"/>
+  <text x="350" y="192" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">Lane 2</text>
+  <text x="414" y="192" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">AI Helper B works in parallel without touching Lane 1</text>
+  <rect x="780" y="179" width="110" height="18" rx="9" fill="#10362b" stroke="#34d399" stroke-width="0.9"/>
+  <text x="835" y="191" text-anchor="middle" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="8.8" font-weight="700">Zero Overlaps</text>
+
+  <rect x="334" y="210" width="568" height="30" rx="6" fill="#1a1a38" stroke="#a78bfa" stroke-width="1.2"/>
+  <text x="350" y="229" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">Lane 3</text>
+  <text x="414" y="229" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">AI Helper C stays in its lane; out-of-bounds edits are blocked</text>
+  <rect x="780" y="216" width="110" height="18" rx="9" fill="#27204d" stroke="#a78bfa" stroke-width="0.9"/>
+  <text x="835" y="228" text-anchor="middle" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="8.8" font-weight="700">Auto-Blocked</text>
+
+  <rect x="334" y="247" width="568" height="30" rx="6" fill="#241f14" stroke="#fbbf24" stroke-width="1.2"/>
+  <text x="350" y="266" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">Lane 4</text>
+  <text x="414" y="266" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">Final polish &amp; release notes stay separate from rule edits</text>
+  <rect x="780" y="253" width="110" height="18" rx="9" fill="#362810" stroke="#fbbf24" stroke-width="0.9"/>
+  <text x="835" y="265" text-anchor="middle" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="8.8" font-weight="700">Up to 4 Lanes</text>
+
+  <!-- ================================================== -->
+  <!-- BOTTOM BAND: 9 CHECKLISTS -> 1 MASTER -> 5 DOORS   -->
+  <!-- ================================================== -->
+  <rect x="28" y="310" width="894" height="196" rx="14" fill="#15172d" stroke="#42366e" stroke-width="1.5"/>
+  <text x="48" y="334" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.9">B. 9 SCATTERED SAFETY CHECKLISTS MERGED INTO 1 PROTECTED MASTER LIST</text>
+
+  <!-- Left: 9 Scattered Small Lists -->
+  <rect x="48" y="348" width="54" height="10" rx="2" fill="#334155"/>
+  <rect x="48" y="361" width="54" height="10" rx="2" fill="#334155"/>
+  <rect x="48" y="374" width="54" height="10" rx="2" fill="#334155"/>
+  <rect x="48" y="387" width="54" height="10" rx="2" fill="#334155"/>
+  <rect x="48" y="400" width="54" height="10" rx="2" fill="#334155"/>
+  <rect x="48" y="413" width="54" height="10" rx="2" fill="#334155"/>
+  <rect x="48" y="426" width="54" height="10" rx="2" fill="#334155"/>
+  <rect x="48" y="439" width="54" height="10" rx="2" fill="#334155"/>
+  <rect x="48" y="452" width="54" height="10" rx="2" fill="#334155"/>
+  <text x="75" y="479" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">9 Old Lists</text>
+  <text x="75" y="492" text-anchor="middle" fill="#64748b" font-family="Segoe UI, Arial, sans-serif" font-size="8.5">(easy to drift)</text>
+
+  <!-- Funnel Polygon -->
+  <polygon points="108,350 156,386 156,426 108,462" fill="#231c42" stroke="#8b5cf6" stroke-width="1.3"/>
+  <text x="130" y="409" text-anchor="middle" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">9 -&gt; 1</text>
+
+  <!-- Center: 1 Protected Master Checklist -->
+  <rect x="162" y="352" width="212" height="122" rx="10" fill="#1a1738" stroke="#a78bfa" stroke-width="1.6"/>
+  <text x="268" y="374" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">1 Master Safety List</text>
+  <text x="268" y="390" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="9.3" font-weight="700">Owner-protected; stops tampering</text>
+  <rect x="176" y="400" width="184" height="18" rx="4" fill="#10253a" stroke="#38bdf8" stroke-width="0.9"/>
+  <text x="268" y="412" text-anchor="middle" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="8.8">Recognizes all 5 AI assistant tools</text>
+  <rect x="176" y="422" width="184" height="18" rx="4" fill="#1e1942" stroke="#a78bfa" stroke-width="0.9"/>
+  <text x="268" y="434" text-anchor="middle" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="8.8">Separates active sessions &amp; owners</text>
+  <rect x="176" y="444" width="184" height="18" rx="4" fill="#2b2112" stroke="#fbbf24" stroke-width="0.9"/>
+  <text x="268" y="456" text-anchor="middle" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="8.8">Locks down automated cloud servers</text>
+
+  <!-- Arrow from Master List to Safety Doors -->
+  <line x1="374" y1="412" x2="404" y2="412" stroke="#34d399" stroke-width="2.2"/>
+  <polygon points="402,407 410,412 402,417" fill="#34d399"/>
+  <text x="392" y="398" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="9" font-weight="700">feeds</text>
+
+  <!-- Right: 5 Everyday Safety Doors -->
+  <rect x="412" y="352" width="490" height="138" rx="10" fill="#0d1324" stroke="#34507a" stroke-width="1.3"/>
+  <text x="428" y="373" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Checks Run at Real Checkpoints (Less Constant Nagging)</text>
+
+  <!-- 5 Connected Door Arches -->
+  <rect x="428" y="386" width="76" height="50" rx="8" fill="#12243b" stroke="#38bdf8" stroke-width="1.2"/>
+  <text x="466" y="408" text-anchor="middle" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="10.2" font-weight="700">1. Save</text>
+  <text x="466" y="423" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="8.5">Clean note</text>
+
+  <line x1="504" y1="411" x2="518" y2="411" stroke="#64748b" stroke-width="1.6"/>
+  <polygon points="516,408 522,411 516,414" fill="#64748b"/>
+
+  <rect x="523" y="386" width="76" height="50" rx="8" fill="#12243b" stroke="#38bdf8" stroke-width="1.2"/>
+  <text x="561" y="408" text-anchor="middle" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="10.2" font-weight="700">2. Upload</text>
+  <text x="561" y="423" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="8.5">Owner check</text>
+
+  <line x1="599" y1="411" x2="613" y2="411" stroke="#64748b" stroke-width="1.6"/>
+  <polygon points="611,408 617,411 611,414" fill="#64748b"/>
+
+  <rect x="618" y="386" width="76" height="50" rx="8" fill="#112926" stroke="#34d399" stroke-width="1.2"/>
+  <text x="656" y="408" text-anchor="middle" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="10.2" font-weight="700">3. Review</text>
+  <text x="656" y="423" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="8.5">Full tests</text>
+
+  <line x1="694" y1="411" x2="708" y2="411" stroke="#64748b" stroke-width="1.6"/>
+  <polygon points="706,408 712,411 706,414" fill="#64748b"/>
+
+  <rect x="713" y="386" width="76" height="50" rx="8" fill="#112926" stroke="#34d399" stroke-width="1.2"/>
+  <text x="751" y="408" text-anchor="middle" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="10.2" font-weight="700">4. Merge</text>
+  <text x="751" y="423" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="8.5">Owner yes</text>
+
+  <line x1="789" y1="411" x2="803" y2="411" stroke="#64748b" stroke-width="1.6"/>
+  <polygon points="801,408 807,411 801,414" fill="#64748b"/>
+
+  <rect x="808" y="386" width="80" height="50" rx="8" fill="#292112" stroke="#fbbf24" stroke-width="1.2"/>
+  <text x="848" y="408" text-anchor="middle" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="10.2" font-weight="700">5. Cloud</text>
+  <text x="848" y="423" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="8.5">All AIs equal</text>
+
+  <!-- Clear 3-line Denial Callout -->
+  <rect x="428" y="446" width="460" height="32" rx="6" fill="#192136" stroke="#475569" stroke-width="1"/>
+  <text x="658" y="466" text-anchor="middle" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">Every block explains in 3 clear lines: WHY it stopped | HOW to fix it | WHAT it covers</text>
+
+  <!-- Footer -->
+  <rect x="28" y="518" width="894" height="36" rx="9" fill="#0d1729" stroke="#253b59" stroke-width="1.2"/>
+  <text x="475" y="540" text-anchor="middle" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">Fixed 3 annoying false-alarm blocks in core safety checks with zero reduction in protection.</text>
+</svg>
