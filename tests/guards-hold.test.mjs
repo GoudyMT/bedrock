@@ -3730,7 +3730,7 @@ const U7_BASH = process.platform === 'win32' ? (() => {
 const u7Msys = (p) => (process.platform === 'win32' ? p.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (m, d) => `/${d.toLowerCase()}`) : p);
 
 // why: catches T01 regressions where a for-loop over an MSYS-form glob is held as an unlistable glob or its write twins slip past
-// planted: {"file":"project/.claude/owner-proof.cjs","was":"listed(dir) || listed(dir.replace(","to":"listed(dir) || false && listed(dir.replace("}
+// planted: {"file":"project/.claude/owner-proof.cjs","was":"const names = listed(dir) || listed(dir.replace(/^\\/([a-z])(?=\\/|$)/i, '$1:').replace(/^~(?=\\/|$)/, os.homedir()));","to":"const names = null;"}
 test('U7 T01: a for-loop over an MSYS-form glob is read, and its write twin, an unlistable glob and a spaced name stay held', () => {
 	const plain = path.join(proj, 'u7-plain');
 	fs.mkdirSync(plain, { recursive: true });
