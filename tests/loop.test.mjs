@@ -1127,13 +1127,14 @@ test('loop start --scope scoped derives a normalized wave0 build key when --buil
 	assert.ok(bkIdx >= 0 && /^[A-Za-z0-9._-]{1,64}$/.test(argv[bkIdx + 1]), `derived --build-key must be valid, got ${JSON.stringify(argv)}`);
 });
 
-// why: catches loop start failing to emit build-stage events via appendEventBestEffort outside CI and test
+// why: guard proof: catches loop start failing to emit build-stage events via appendEventBestEffort outside CI and test
 test('loop start and done emit build-stage events via appendEventBestEffort outside CI and test', () => {
 	const r = repo();
 	const tools = path.join(r.cfg, 'kit-tools');
 	fs.mkdirSync(tools, { recursive: true });
 	for (const f of ['event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'lock-core.cjs', 'safe-spawn.cjs']) {
-		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(tools, f));
+		const src = path.resolve('user/kit-tools', f);
+		if (fs.existsSync(src)) fs.copyFileSync(src, path.join(tools, f));
 	}
 	fs.writeFileSync(path.join(tools, 'board.mjs'), 'process.exit(0);\n');
 	const envLive = { ...process.env, CLAUDE_CONFIG_DIR: r.cfg, CLAUDE_CODE_SESSION_ID: OTHER };

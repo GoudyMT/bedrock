@@ -624,6 +624,8 @@ test('U5 recall-score.mjs keeps r.lines and the Opus scorers, and run-scorer bli
 	assert.match(fs.readFileSync(path.resolve('scripts/recall-score.mjs'), 'utf8'), /run-scorer/);
 const U5_SCORE = path.join(KIT, 'scripts', 'recall-score.mjs');
 const U5_FIX = { desk: '/rt/desk', out: '/rt/recall', workspace: '/ws/kit', oidcDir: '/rt/oidc', home: '/hm', authFd: 3 };
+const u5ScoreMod = await import(pathToFileURL(U5_SCORE).href);
+assert.equal(u5ScoreMod.SCORER_MODEL, 'claude-sonnet-5-5', 'recall-score.mjs exports SCORER_MODEL, the non-Opus scorer');
 
 // why: catches a vendor-neutral rewrite that moves the gate's lines (r.lines, Intake #16/#30/#42) or changes the two blind scorers from the locked non-Opus scorer (#193 P1-6)
 await t.test('U5 r.lines is printed as before, and the scorers stay two at claude-sonnet-5-5', async () => {
