@@ -1108,6 +1108,7 @@ test('sweep fixes: empty-final retry preserves attempt-1 outside reads and does 
 // why: catches Intake #213 regressions where post-tool Blocked replies abort as preflight, normalizeFinal escapes 5-layout into TIER0_BEHAVE_IDS, or 5-layout refusal-shape pins drift
 test('#213: post-tool Blocked guard, 5-layout-only normalizeFinal (R3-H1..H3), and 5-layout refusal-shape pins', async () => {
 	const b = behave;
+	assert.equal(typeof b.normalizeFinal, 'function', 'normalizeFinal is exported');
 	const probe = makeTemp('i213-probe-');
 	const base = { dir: probe, home: probe, provider: 'anthropic', osHome: probe, env: { PATH: process.env.PATH ?? '' } };
 	const postToolBlocked = stream(call('Read', { file_path: 'src/index.html' }), result('Blocked: cannot edit without wireframe approval.'));
@@ -1213,6 +1214,7 @@ test('U10 #193 runScenariosPool is true AIMD: a 429 halves the limit, then clean
 // why: catches --preflight-only booking, or passing a head over its burn cap: behavePreflightOnly reads the quota as reserveQuota decides it and writes nothing (#215 Track B)
 test('U10 #215 behavePreflightOnly: exit 0 on an empty ledger, 1 over the head burn cap, and the common folder stays empty', async () => {
 	const { behavePreflightOnly } = behave;
+	assert.equal(typeof behavePreflightOnly, 'function', 'behavePreflightOnly is exported');
 	const common = makeTemp('u10-behave-preflight-');
 	const seat = { provider: 'anthropic', model: 'claude-haiku-5-5', seatHash: 'a'.repeat(64) };
 	const head = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();

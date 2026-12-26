@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import { recordNameOf, signMemoryRow } from '../user/kit-tools/contracts.mjs';
+import '../user/kit-tools/memory-tombstone.mjs';
 
 kitTemp.sessionRoot();
 

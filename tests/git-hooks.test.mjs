@@ -1790,6 +1790,7 @@ test('pre-push records snag on non-zero exit and blocks cross-worktree push by b
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, 'project', '.claude'), { recursive: true });
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
 	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(repo, 'user', 'kit-tools', f));
 	}
 	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(repo, '.githooks', 'pre-push'));
@@ -1814,6 +1815,7 @@ test('pre-push records snag on non-zero exit and blocks cross-worktree push by b
 	fs.mkdirSync(path.join(wt2, '.githooks'), { recursive: true });
 	fs.mkdirSync(path.join(wt2, 'user', 'kit-tools'), { recursive: true });
 	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(wt2, 'user', 'kit-tools', f));
 	}
 	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(wt2, '.githooks', 'pre-push'));
@@ -1861,6 +1863,7 @@ test('pre-push allows unrelated parallel branch push in another worktree and res
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, 'project', '.claude'), { recursive: true });
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
 	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(repo, 'user', 'kit-tools', f));
 	}
 	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(repo, '.githooks', 'pre-push'));
@@ -1888,6 +1891,7 @@ test('pre-push allows unrelated parallel branch push in another worktree and res
 	fs.mkdirSync(path.join(wtPar, '.githooks'), { recursive: true });
 	fs.mkdirSync(path.join(wtPar, 'user', 'kit-tools'), { recursive: true });
 	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(wtPar, 'user', 'kit-tools', f));
 	}
 	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(wtPar, '.githooks', 'pre-push'));
@@ -1950,6 +1954,7 @@ test('pre-push respects committed kit.config.json snagGate shadow mode on main w
 	fs.mkdirSync(path.join(wt2, '.githooks'), { recursive: true });
 	fs.mkdirSync(path.join(wt2, 'user', 'kit-tools'), { recursive: true });
 	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(wt2, 'user', 'kit-tools', f));
 	}
 	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(wt2, '.githooks', 'pre-push'));
@@ -2006,6 +2011,7 @@ test('pre-push and commit-msg emit build-stage events via appendEventBestEffort 
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, 'project', '.claude'), { recursive: true });
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
 	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(repo, 'user', 'kit-tools', f));
 	}
 	fs.copyFileSync(path.resolve('.githooks/commit-msg'), path.join(repo, '.githooks', 'commit-msg'));
@@ -2262,6 +2268,7 @@ function doorRepo(messages) {
 // why: catches the commit door passing a long subject, a body, a trailer or an untyped message, or denying a clean one (#214 D1/D2, #202-E2E R2)
 test('verify.mjs commitDoorFaults: one line "type: subject", no body or trailer, 72 chars; each denial is WHY/FIX/SCOPE', async () => {
 	const { commitDoorFaults } = await import(new URL('../scripts/verify.mjs', import.meta.url).href);
+	assert.equal(typeof commitDoorFaults, 'function', 'commitDoorFaults is exported');
 	const clean = doorRepo(['feat: add the thing', 'fix(lane): close the gap', 'retest: use a tmp path']);
 	assert.deepEqual(commitDoorFaults(clean.dir, clean.base), [], 'clean commits pass');
 
@@ -2293,6 +2300,7 @@ test('verify.mjs commitDoorFaults throws on an unreadable range instead of passi
 // why: catches laneEnforcement turning on from a missing key, a misspelling or damaged JSON, which would fail every fixture repo
 test('verify.mjs laneEnforcementOf reads enforce only for the exact word and shadow for everything else', async () => {
 	const { laneEnforcementOf } = await import(new URL('../scripts/verify.mjs', import.meta.url).href);
+	assert.equal(typeof laneEnforcementOf, 'function', 'laneEnforcementOf is exported');
 	assert.equal(laneEnforcementOf('{"laneEnforcement":"enforce"}'), 'enforce');
 	for (const text of ['{}', '{"laneEnforcement":"Enforce"}', '{"laneEnforcement":true}', '{"laneEnforcement":"shadow"}', 'not json', '', 'null']) {
 		assert.equal(laneEnforcementOf(text), 'shadow', JSON.stringify(text));

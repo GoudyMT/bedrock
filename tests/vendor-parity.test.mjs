@@ -80,6 +80,7 @@ const TOOLS = Object.keys(FLOORS);
 
 // why: guards rule:security-standards (the registry is the one list every guard's AI-shell test reads, so its shape is locked)
 test('agent-markers.json holds the three locked marker classes and nothing else (U7 schema split)', () => {
+	assert.equal(fs.existsSync(REGISTRY), true, 'agent-markers.json exists');
 	const raw = fs.readFileSync(REGISTRY, 'utf8');
 	assert.match(raw, /^[\x09\x0a\x20-\x7e]*$/, 'pure ASCII');
 	assert.ok(Buffer.byteLength(raw) <= 4096, 'inside the 4096 B every reader allows');
@@ -120,6 +121,7 @@ test('a name added to the registry is refused by every tool that reads its class
 });
 
 // why: guards rule:security-standards (the registry is additive-only: a rewritten file can never drop a core marker)
+// planted: {"file":"user/kit-tools/cache-keeper.mjs","was":"'CLAUDECODE',","to":"'CLAUDECODE_PLANTED',"}
 test('each tool keeps its own hard-coded list as a floor: an empty registry, or none at all, drops nothing', async () => {
 	for (const shape of ['empty', 'absent']) {
 		if (shape === 'empty') setRegistry({ toolMarkers: [], sessionMarkers: [], ciMarkers: [] });
@@ -207,6 +209,7 @@ test('the RawShell boundary stays documented: the guards run only inside Claude 
 	assert.match(agents, /guards and hooks run only inside Claude Code\. Any other tool, script or clone is held only by git hooks \(where installed\) and CI/);
 	assert.match(agents, /a rule that must hold on every machine needs a CI check/);
 	// The registry makes no claim of sandboxing: it is three lists of names.
+	assert.equal(fs.existsSync(REGISTRY), true, 'agent-markers.json exists');
 	const doc = JSON.parse(fs.readFileSync(REGISTRY, 'utf8'));
 	assert.ok(!Object.keys(doc).some((k) => /sandbox|isolat/i.test(k)));
 });

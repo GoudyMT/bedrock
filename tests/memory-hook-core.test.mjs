@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
+import '../user/kit-tools/memory-hook-core.mjs';
 
 kitTemp.sessionRoot();
 const require = createRequire(import.meta.url);

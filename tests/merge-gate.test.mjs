@@ -2051,6 +2051,7 @@ test('merge-gate: autofix pins authoritative baseSha against local ref tampering
 
 // why: guards rule:standing-grants
 test('classifyDiff passes plain docs, source and root text files, and stops UI, gate, manifest, rule, Step 6, empty and unknown diffs', () => {
+	assert.equal(typeof trackB.classifyDiff, 'function', 'classifyDiff is exported');
 	for (const ok of [['docs/guide.md'], ['README.md', 'VERSION', 'CHANGELOG.md'], ['src/app.js', 'tests/app.test.mjs'], ['math.txt']]) {
 		assert.equal(trackB.classifyDiff(ok).go, true, `${ok.join(',')} is a plain change`);
 	}
@@ -2110,6 +2111,7 @@ test('merge gate: a red base branch, or one gh cannot read, stops every merge; a
 
 // why: guards rule:standing-grants
 test('releaseReceiptFaults asks a kit-source VERSION bump for the K198 receipt and a closeout record, and only the owner-approved label lifts it', () => {
+	assert.equal(typeof trackB.releaseReceiptFaults, 'function', 'releaseReceiptFaults is exported');
 	const lacking = trackB.releaseReceiptFaults({ files: ['VERSION', 'CHANGELOG.md'], kitSource: true, labels: [] });
 	assert.equal(lacking.length, 1);
 	assert.match(lacking[0], /K198 recall receipt.*Step 6 closeout record/s);
@@ -2127,7 +2129,8 @@ test('merge gate: an autofix push writes its provenance as a git note first, wit
 	fixCommit(s);
 	const r = autofix(s.opts);
 	assert.equal(r.pushed, true, r.faults.join('; '));
-	const note = sh(s.work, 'notes', '--ref=kit-lane', 'show', r.sha);
+	let note;
+	assert.doesNotThrow(() => { note = sh(s.work, 'notes', '--ref=kit-lane', 'show', r.sha); }, 'kit-lane git note exists');
 	assert.match(note, new RegExp(`^autofix pr=7 from=${s.sha} to=${r.sha} at=`));
 	assert.doesNotMatch(sh(s.work, 'log', '-1', '--format=%B', r.sha), /Co-Authored-By|Generated with/i);
 });

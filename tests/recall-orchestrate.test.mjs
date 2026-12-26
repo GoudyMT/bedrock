@@ -401,6 +401,7 @@ test('kit-recall-ci-green cache expires after 24h, never overrides explicit red 
 // why: catches ciTreeHash drifting from the whole tree it names: VERSION and docs/builds/** must move it, prose under docs/ must not, and gradedTreeHash must stay untouched by either
 test('U10 #210 ciTreeHash covers the whole tree incl. VERSION and docs/builds/**, skips docs prose, and leaves gradedTreeHash alone', async () => {
   const recall = await import(RECALL_MOD);
+  assert.equal(typeof recall.ciTreeHash, 'function', 'ciTreeHash is exported');
   const { spawnSync } = await import('node:child_process');
   const dir = kitTemp.makeTemp('u10-ci-tree-');
   const git = (...a) => { const r = spawnSync('git', a, { cwd: dir, encoding: 'utf8' }); assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };

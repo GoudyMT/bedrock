@@ -2648,6 +2648,7 @@ test('U2 #202 B1 plan-check enforces SECURITY_MAX=2 per wave using the whole-bui
 
 // why: catches #190 S2 gating adopter repos by default or failing to enforce --check-live-base and Bedrock >= 2.5.1
 test('U2 #190 S2 plan-check --preflight gates live-base check on --check-live-base or Bedrock >= 2.5.1 only', async () => {
+	assert.equal(fs.existsSync(path.resolve('user/kit-tools/live-base-check.mjs')), true, 'live-base-check.mjs exists');
 	const { seatHashOf, NG125_PARITY_WORDING, NG125_PARITY_BEHAVE } = await import('../user/kit-tools/live-base-check.mjs');
 	const g = (cwd, ...args) => {
 		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });

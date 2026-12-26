@@ -2452,6 +2452,7 @@ test('U4 Intake #133 recall breaker M1..M7: preflight exit 4, HEAD_BURN_CAP=400,
   }
   assert.equal(r.HEAD_BURN_CAP, 400, 'HEAD_BURN_CAP is 400 per head per 24h');
   assert.equal(r.POOL_CONCURRENCY_MAX, 8, 'Intake #150 raises POOL_CONCURRENCY_MAX to 8');
+  assert.equal(r.RECALL_LICENCE_ROLLBACK_FILE, 'kit-evt-0418-recall-rollback.json', 'v2.6.0 uses kit- prefix for recall licence latch');
   assert.equal(r.BREAKER_ROLLBACK_FILE, 'kit-recall-breaker-rollback.json', '#193: under the kit- fence');
   assert.equal(r.PREFLIGHT_EXIT_CODE, 4);
 
@@ -2587,6 +2588,7 @@ test('U4 EVT-0416/0418 P1: gate-anchors seatLicences[], calibrated auto-default,
   assert.equal(typeof g.evaluateRecallSoakGates, 'function', 'recall-gate.mjs must export evaluateRecallSoakGates');
   assert.equal(typeof g.tripLicenceRollback, 'function', 'recall-gate.mjs must export tripLicenceRollback');
   assert.equal(r.POOL_CONCURRENCY_MAX, 8, 'Intake #150 raises POOL_CONCURRENCY_MAX to 8');
+  assert.equal(r.RECALL_LICENCE_ROLLBACK_FILE, 'kit-evt-0418-recall-rollback.json', 'v2.6.0 uses kit- prefix for recall licence latch');
   assert.equal(r.resolveAutoDefaultSeat({ env: {}, soakPassed: false, authCheck: () => ({ ok: true }) }).seat.model, 'claude-haiku-5-5', 'v2.5.0 default recall seat is claude-haiku-5-5');
 
   // Seed a temp git repo with the current docs/evals/gate-anchors.json so <base> blob reads work pre-commit and post-commit.
@@ -3943,6 +3945,7 @@ test('U10 #193 recall.mjs: C=8 default, forceSerial (no forceOpusSerial), kit- l
 // why: catches #214 recall.mjs agent-marker regressions across ENOENT floor, registry additions, and fail-closed damaged files
 test('U10 #214 recall.mjs agent markers: floor on ENOENT, registry adds toolMarkers + sessionMarkers + ciMarkers, damaged registry fails closed', async () => {
   const r = await import(pathToFileURL(path.join(KIT_DIR_U10, 'scripts', 'recall.mjs')).href);
+  assert.equal(typeof r.loadAgentEnv, 'function', 'loadAgentEnv is exported');
   const dir = kitTemp.makeTemp('u10-markers-');
   const missing = path.join(dir, 'absent.json');
   assert.equal(r.loadAgentEnv(missing).fault, null);
@@ -3979,7 +3982,8 @@ test('U10 #214 recall.mjs agent markers: floor on ENOENT, registry adds toolMark
 test('U10 #215 parseRunArgs reads --preflight-only and --kit <dir>', async () => {
   const r = await import(pathToFileURL(path.join(KIT_DIR_U10, 'scripts', 'recall.mjs')).href);
   assert.equal(r.parseRunArgs(['lbl']).preflightOnly, undefined);
-  const a = r.parseRunArgs(['lbl', '--preflight-only', '--kit', 'rel-folder']);
+  let a;
+  assert.doesNotThrow(() => { a = r.parseRunArgs(['lbl', '--preflight-only', '--kit', 'rel-folder']); }, 'parseRunArgs accepts --preflight-only and --kit');
   assert.equal(a.preflightOnly, true);
   assert.equal(a.kitDir, 'rel-folder');
   assert.equal(a.noKit, false);

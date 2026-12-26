@@ -104,6 +104,7 @@ function buildFixture(dir) {
 }
 
 // why: guards rule:security-standards; the #221-P4 fast path must report what the per-line scan reported, hit for hit and in order
+// planted: {"file":"scripts/kit.mjs","was":"if (!needCount) continue;","to":"if (needCount) continue;"}
 test('scrub fast path matches the per-line scan hit for hit and in order (folder without git)', () => {
   const dir = tmp('plain');
   try {
@@ -140,6 +141,7 @@ test('scrub fast path matches the per-line scan in a git folder with the parent-
 });
 
 // why: guards rule:security-standards; a \b boundary would miss a word beside an underscore, a dot or a plus sign
+// planted: {"file":"scripts/kit.mjs","was":"(^|[^A-Za-z0-9])${escWord(w)}([^A-Za-z0-9]|$)","to":"\\\\b${escWord(w)}\\\\b"}
 test('scrub counts an underscore, a comma and a bracket as a word boundary and never uses \\b', () => {
   const dir = tmp('boundary');
   try {
@@ -156,6 +158,7 @@ test('scrub counts an underscore, a comma and a bracket as a word boundary and n
 });
 
 // why: guards rule:security-standards; a PNG is read by its text chunks, and the fast path must still read them
+// planted: {"file":"scripts/kit.mjs","was":"/\\.png$/i.test(rel) ? pngText(fs.readFileSync(file))","to":"false ? pngText(fs.readFileSync(file))"}
 test('scrub reads a PNG tEXt chunk for a home path and a personal word, and passes a clean PNG', () => {
   const dir = tmp('png');
   try {
@@ -170,6 +173,7 @@ test('scrub reads a PNG tEXt chunk for a home path and a personal word, and pass
 });
 
 // why: guards rule:security-standards; a tree with no personal word list still reports paths and non-ASCII, one per file and kind
+// planted: {"file":"scripts/kit.mjs","was":"const needAscii = NON_ASCII.test(text);","to":"const needAscii = false;"}
 test('scrub without a word list reports one path hit and one non-ASCII hit per file', () => {
   const dir = tmp('nowords');
   try {
@@ -185,6 +189,7 @@ test('scrub without a word list reports one path hit and one non-ASCII hit per f
 });
 
 // why: guards rule:security-standards; a clean tree stays clean on the fast path (exit-0 case of the CLI)
+// planted: {"file":"scripts/kit.mjs","was":"if (!needCount) continue;","to":"hits.push({ file: rel, line: 1, kind: 'word:clean' }); if (!needCount) continue;"}
 test('scrub returns no hits for a clean tree with a word list', () => {
   const dir = tmp('clean');
   try {

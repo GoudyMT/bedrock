@@ -46,7 +46,10 @@ function makeClone() {
 	fs.rmSync(dest, { recursive: true, force: true });
 	const r = spawnSync('git', ['clone', '-q', '--depth', '1', '--no-tags', pathToFileURL(ROOT).href, dest], { encoding: 'utf8' });
 	assert.equal(r.status, 0, `clone: ${r.stderr}`);
-	for (const rel of COPY) fs.copyFileSync(path.join(ROOT, rel), path.join(dest, rel));
+	for (const rel of COPY) {
+		assert.equal(fs.existsSync(path.join(ROOT, rel)), true, `missing ${rel}`);
+		fs.copyFileSync(path.join(ROOT, rel), path.join(dest, rel));
+	}
 	return dest;
 }
 
@@ -102,6 +105,7 @@ test('U10 #215 node recall.mjs <label> --preflight-only prints preflightSchema 1
 // why: catches a release clone with no GitHub origin reaching the CI guard blind (the relClone with no C1_BASE origin, deconflict ledger 2026-12-24): the check reads the origin and refuses a missing or non-GitHub one
 test('U10 #215 checkRelCloneOrigin refuses a clone with no origin or a non-GitHub origin and accepts a GitHub one', async () => {
 	const mod = await import(pathToFileURL(path.join(ROOT, 'scripts', 'recall.mjs')).href);
+	assert.equal(typeof mod.checkRelCloneOrigin, 'function', 'checkRelCloneOrigin is exported');
 	const rel = kitTemp.makeTemp('u10-relclone-');
 	git(rel, ['init', '-q', '-b', 'main']);
 	assert.equal(mod.checkRelCloneOrigin(rel).ok, false, 'no origin');
@@ -121,6 +125,7 @@ test('U10 #215 checkRelCloneOrigin refuses a clone with no origin or a non-GitHu
 // why: catches the shared quota half of the cut booking or tripping a latch: preflightQuotaCheck decides as reserveQuota does and writes nothing, even when it refuses
 test('U10 #215 preflightQuotaCheck reads the ledger and latches, refuses an over-cap head, and writes nothing', async () => {
 	const mod = await import(pathToFileURL(path.join(ROOT, 'scripts', 'recall.mjs')).href);
+	assert.equal(typeof mod.preflightQuotaCheck, 'function', 'preflightQuotaCheck is exported');
 	const common = kitTemp.makeTemp('u10-quota-ro-');
 	const head = 'a'.repeat(40);
 	const now = Date.now();

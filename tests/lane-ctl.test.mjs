@@ -431,6 +431,7 @@ test('lane-ctl rotateCapsule receipt expires past RECEIPT_TTL_MS', async () => {
 // why: catches a size-tier cap that is wrong, past the one hard cap, or enforced while the key reads shadow (#202 B1)
 test('lane-ctl size tiers cap active lanes at 1, 2 and 3, never past LEASE_HARD_CAP, and shadow reports where enforce refuses', async () => {
 	const mod = await import(pathToFileURL(MOD).href);
+	assert.equal(typeof mod.sizeTier, 'function', 'sizeTier is exported');
 	assert.equal(mod.sizeTier(2), 'small');
 	assert.equal(mod.sizeTier(3), 'medium');
 	assert.equal(mod.sizeTier(4), 'medium');
@@ -465,6 +466,7 @@ test('lane-ctl size tiers cap active lanes at 1, 2 and 3, never past LEASE_HARD_
 // why: catches readLaneEnforcement turning a gate on from a typo, a missing key or an unreadable config instead of reading shadow
 test('lane-ctl readLaneEnforcement defaults to shadow and only the exact word enforce (or the env) turns it on', async () => {
 	const mod = await import(pathToFileURL(MOD).href);
+	assert.equal(typeof mod.readLaneEnforcement, 'function', 'readLaneEnforcement is exported');
 	const saved = process.env.KIT_LANE_ENFORCEMENT;
 	delete process.env.KIT_LANE_ENFORCEMENT;
 	try {
@@ -534,6 +536,7 @@ test('lane-ctl close stays inside the unit fence: out-of-fence, GRADED and CI cl
 // why: catches an agent marker dropped from the list, or a registry that fails open when it is a link or not JSON (#214 U7)
 test('lane-ctl agentEnv keeps the always-on floor and the owner-only reset still refuses every marker', async () => {
 	const mod = await import(pathToFileURL(MOD).href);
+	assert.equal(typeof mod.agentEnv, 'function', 'agentEnv is exported');
 	const list = mod.agentEnv();
 	for (const k of ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'GEMINI_CLI', 'GROK_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'CI', 'GITHUB_ACTIONS', 'TF_BUILD']) {
 		assert.ok(list.includes(k), `the floor keeps ${k}`);
@@ -549,6 +552,7 @@ test('lane-ctl agentEnv keeps the always-on floor and the owner-only reset still
 // why: catches a guard record that is too big, outlives 24 h, binds the wrong head, or is issued by an agent or CI shell (#202-E2E R2)
 test('lane-ctl guard records: owner shell only, 400 B ASCII, one link, head-bound for 24 h, waiver bound to the plan', async () => {
 	const mod = await import(pathToFileURL(MOD).href);
+	assert.equal(typeof mod.writeGuardRecord, 'function', 'writeGuardRecord is exported');
 	const { common } = makeGitRepo('lane-guard-');
 	const secret = Buffer.from('guard-test-fixture');
 	const head = 'a'.repeat(40);
@@ -647,6 +651,7 @@ test('lane-ctl commit-msg: chore/release lane takes chore commits with no RED re
 // why: catches the unit lock's class lines being read from the extension or dropped, so GRADED files slip past close (#202-E2E R3)
 test('lane-ctl fileClassOf reads the class from the unit lock only, never the extension', async () => {
 	const mod = await import(pathToFileURL(MOD).href);
+	assert.equal(typeof mod.fileClassOf, 'function', 'fileClassOf is exported');
 	const classes = { 'rules/core.md': 'GRADED', 'tests/a.test.mjs': 'test' };
 	assert.equal(mod.fileClassOf('rules/core.md', classes), 'GRADED');
 	assert.equal(mod.fileClassOf('./rules/core.md', classes), 'GRADED', 'a leading ./ is normalised');

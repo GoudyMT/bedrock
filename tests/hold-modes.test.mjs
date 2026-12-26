@@ -1357,6 +1357,7 @@ test('holds.json ships tier-ceiling and lead-search-budget at mode log, owned by
 // why: catches a ceiling check that lets a model past its tier, allows the banned model line, or reads an unknown id as inside the ceiling (#202 B2)
 test('agent-model tier ceiling: the 4-tier catalog, the +1 fallback needs both flags, the banned line and unknown models are refused', () => {
 	const am = require(AGENT_MODEL);
+	assert.equal(typeof am.effectiveTierOf, 'function', 'effectiveTierOf is exported');
 	// The banned ids are built from parts so no file names the banned line as a literal.
 	const BANNED_OPUS = ['claude-opus-5', '6'].join('-');
 	const BANNED_SONNET = ['sonnet-5', '6'].join('-');

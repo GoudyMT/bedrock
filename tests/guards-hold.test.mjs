@@ -3779,6 +3779,7 @@ test('U7 guardShape: no tool writes .claude/agent-markers.json, by Write, Edit, 
 });
 
 // why: catches NG-214b regressions where Git Bash spellings that expand to .githooks slip past write holds or junction checks
+// planted: {"file":"project/.claude/owner-proof.cjs","was":"if (fits(p[i], '.githooks')) return true;","to":"if (false && fits(p[i], '.githooks')) return true;"}
 test('U7 NG-214b: spellings that real Git Bash expands to .githooks are held for every write form, and the junction route too', () => {
 	const real = kitTemp.makeTemp('u7-spell-');
 	fs.mkdirSync(path.join(real, '.githooks'));
@@ -3811,6 +3812,7 @@ function u7HookFixture() {
 	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: clone, encoding: 'utf8' });
 	// The clone holds the files as this worktree has them, committed or not.
 	for (const rel of ['.githooks/pre-push', 'project/.githooks/pre-push', 'user/kit-tools/lock-core.cjs', 'user/kit-tools/spof20-core.cjs', 'user/kit-tools/agent-markers.json', 'project/.claude/snag-gate.cjs']) {
+		assert.equal(fs.existsSync(path.resolve(rel)), true, `missing ${rel}`);
 		fs.mkdirSync(path.dirname(path.join(clone, rel)), { recursive: true });
 		fs.copyFileSync(path.resolve(rel), path.join(clone, rel));
 	}

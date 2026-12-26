@@ -3,6 +3,7 @@ import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import '../user/kit-tools/task-eta.mjs';
 
 const MOD = pathToFileURL(path.resolve('user/kit-tools/task-eta.mjs')).href;
 const HAIKU = 'a1b2c3d4';

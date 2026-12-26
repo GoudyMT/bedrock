@@ -6,7 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
-import {
+import * as recallGate from '../scripts/recall-gate.mjs';
+const {
 	RECALL_POOL_SOAK_FILE,
 	RECALL_POOL_SOAK_BASENAME,
 	ETA_GATE_SOAK_BASENAME,
@@ -19,7 +20,7 @@ import {
 	emitRecallPoolSoakRow,
 	readRecallPoolSoakRows,
 	evaluateRecallPoolSoak,
-} from '../scripts/recall-gate.mjs';
+} = recallGate;
 import { signGraduationReceipt, buildGraduationReceipt } from '../user/kit-tools/shadow-graduation.mjs';
 
 kitTemp.sessionRoot();
