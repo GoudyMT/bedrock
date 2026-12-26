@@ -1132,7 +1132,7 @@ test('loop start and done emit build-stage events via appendEventBestEffort outs
 	const r = repo();
 	const tools = path.join(r.cfg, 'kit-tools');
 	fs.mkdirSync(tools, { recursive: true });
-	for (const f of ['event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'lock-core.cjs', 'safe-spawn.cjs']) {
+	for (const f of ['event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'lock-core.cjs', 'safe-spawn.cjs']) {
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(tools, f));
 	}
 	fs.writeFileSync(path.join(tools, 'board.mjs'), 'process.exit(0);\n');

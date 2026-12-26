@@ -5,6 +5,8 @@ import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
+const kitTemp = createRequire(import.meta.url)('../project/.claude/kit-temp.cjs');
 
 const FILES = {
 	manifestJson: 'scripts/checks-manifest.json',
@@ -95,7 +97,7 @@ test('manifest negative controls: every planted fault class is caught, none pinn
 // why: pin: catches loadManifest accepting non-ASCII or non-JSON files instead of throwing
 test('loadManifest rejects non-ASCII and non-JSON files', async () => {
 	const m = await load('manifest');
-	const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.env.TMPDIR || '.', 'q0-'));
+	const dir = kitTemp.makeTemp('q0-');
 	try {
 		const a = path.join(dir, 'a.json');
 		fs.writeFileSync(a, '{"x":"caf\u00e9"}');
@@ -214,6 +216,7 @@ test('node scripts/calibrate.mjs exits 0 on the shipped calibration', async () =
 test('pr-body-render: Lean shape, ASCII, and every banned line or glyph is refused', async () => {
 	const { renderPrBody } = await load('render');
 	const body = renderPrBody({ why: 'Because rework cost 2x.', changes: ['add manifest', 'add rollup'], tests: ['node --test tests/q0-stickiness-pack.test.mjs'], risks: ['none'] });
+	// pin: 1 a machine reads it (Lean PR body renderer output contract)
 	assert.equal(body, '## Why\n\nBecause rework cost 2x.\n\n## Changes\n\n- add manifest\n- add rollup\n\n## Tests\n\n- node --test tests/q0-stickiness-pack.test.mjs\n\n## Risks\n\n- none\n');
 	assert.equal(/[^\x09\x0a\x0d\x20-\x7e]/.test(body), false);
 	assert.equal(renderPrBody({ why: 'w', changes: ['c'] }), '## Why\n\nw\n\n## Changes\n\n- c\n');

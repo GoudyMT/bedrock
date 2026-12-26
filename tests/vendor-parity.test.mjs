@@ -206,6 +206,7 @@ test('the RawShell boundary stays documented: the guards run only inside Claude 
 	// An un-sandboxed raw shell has no pre-tool layer and cannot be stopped from reading a local .env: the answer is an OS
 	// sandbox, OS permissions, no .env in the repo and a CI scan, not a marker list. The standards say so in one sentence.
 	const agents = fs.readFileSync(path.resolve('project/AGENTS.md'), 'utf8');
+	// pin: 4 owner-locked words (security boundary statements in project/AGENTS.md)
 	assert.match(agents, /guards and hooks run only inside Claude Code\. Any other tool, script or clone is held only by git hooks \(where installed\) and CI/);
 	assert.match(agents, /a rule that must hold on every machine needs a CI check/);
 	// The registry makes no claim of sandboxing: it is three lists of names.

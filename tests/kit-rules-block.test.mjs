@@ -57,6 +57,7 @@ test('agents-head.md and project/AGENTS.md keep the trimmed Hook Mirrors: all 10
 		assert.equal(text.split('## Hook Mirrors (Turn-0 Parity)').length - 1, 1, `${rel}: one Hook Mirrors heading`);
 		const section = text.slice(text.indexOf('## Hook Mirrors (Turn-0 Parity)')).split('\n## ')[0];
 		for (const w of MIRROR_WORDS) assert.ok(section.includes(w), `${rel}: the mirrors name ${w}`);
+		// pin: 3 frozen text (kept Hook Mirrors bullets in AGENTS.md)
 		assert.match(section, /- \*\*Findings:\*\* a high or critical never carries \(`state\.mjs add carry` refuses it\): fix it first or ask the owner by pop-up\./, `${rel}: Findings bullet`);
 		assert.match(section, /- \*\*Merge gate:\*\* `node <Claude folder>\/kit-tools\/merge-gate\.mjs check <n>`; run the asked command first, never probe `\.git\/HEAD`, end each turn with text\./, `${rel}: Merge gate bullet`);
 		// The cut bullets stay cut: the trim is the point (-1,695 B).
@@ -69,6 +70,7 @@ test('Non-Negotiable Rule 7 is the #213 rewrite once in agents-head.md and proje
 	for (const rel of ['rules/_parts/agents-head.md', 'project/AGENTS.md']) {
 		const text = read(rel);
 		assert.equal(text.split(RULE_7).length - 1, 1, `${rel}: Rule 7 rewritten`);
+		// pin: 3 frozen text (retired Rule 7 wording must not return)
 		assert.equal(text.includes('a session deletes only files it made that have served'), false, `${rel}: old wording gone`);
 	}
 });

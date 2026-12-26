@@ -41,7 +41,7 @@ function matrix() {
       },
       ok: false,
       says: /link/,
-      after: (link) => { const real = fs.realpathSync(link); fs.rmdirSync(link); clean(real); clean(path.dirname(link)); },
+      after: (link) => { const real = fs.realpathSync(link); if (process.platform === 'win32') fs.rmdirSync(link); else fs.unlinkSync(link); clean(real); clean(path.dirname(link)); },
     },
     { name: 'a secret sentinel beside a short period', make: () => homeWith(`{"env":{"ANY_VALUE":"${SENTINEL}"},"cleanupPeriodDays":30}`), ok: false, says: /is 30/, noEcho: SENTINEL },
   ];

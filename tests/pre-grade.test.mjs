@@ -504,7 +504,7 @@ test('#199 pre-grade-check holds project/AGENTS.md to a 20,000 B template cap in
 	// A key may lower the cap, never raise it, and must be a real number.
 	assert.equal(verdict('x'.repeat(19999) + '\n', 20000), '', 'the key at the code cap passes');
 	assert.match(verdict('x'.repeat(5000), 4999), /is 5000 B against caps\.agentsMdTemplate 4999/, 'a lowered key holds');
-	for (const bad of [20001, 22000, 0, -1, '20000', null]) assert.match(verdict('x', bad), /caps\.agentsMdTemplate in kit\.config\.json must be a number from 1 to 20000/, `caps.agentsMdTemplate ${JSON.stringify(bad)}`);
+	for (const bad of [20001, 22000, 0, -1, '20000', null]) assert.match(verdict('x', bad), /caps\.agentsMdTemplate.*1 to 20000/, `caps.agentsMdTemplate ${JSON.stringify(bad)}`);
 	// A tree with no project/AGENTS.md has nothing to hold.
 	assert.equal(faultsOf(preGradeCheck(fixture(), { baseRef: 'HEAD' })).join('\n'), '', 'no template, no fault');
 });

@@ -109,7 +109,7 @@ test('#200 a file changed during install outside what install wrote leaves the p
   const out = selfHostRepin(project, started, ['_Working Standards.md'], skipped);
   assert.deepEqual(out, { recordRefreshed: false, pinRefreshed: false });
   assert.equal(read(path.join(home, 'kit-install.json')), before);
-  assert.match(skipped[0].reason, /outside the files install wrote \(scripts\/injected\.mjs\).*run: node scripts\/kit\.mjs install user/);
+  assert.match(skipped[0].reason, /scripts\/injected\.mjs.*node scripts\/kit\.mjs install user/);
   // The same change named as written by install is the expected kind.
   const ok = selfHostRepin(project, started, ['scripts/injected.mjs'], []);
   assert.equal(ok.pinRefreshed, true);

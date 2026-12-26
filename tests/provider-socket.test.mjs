@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
+const kitTemp = require('../project/.claude/kit-temp.cjs');
 const FILE = path.resolve('user/kit-tools/provider-socket.mjs');
 const load = async () => {
 	assert.equal(fs.existsSync(FILE), true, 'user/kit-tools/provider-socket.mjs is missing');
@@ -188,7 +189,7 @@ const AGY_OK = { agentMode: '', permissions: { allow: ['read_file(*)'], deny: ['
 test('read-only settings: verdict equals the live agy inspector on 13 fixtures, other vendors skip', async () => {
 	const m = await load();
 	const recall = await import(`file://${path.resolve('scripts/recall.mjs').replace(/\\/g, '/')}`);
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ro-fixture-'));
+	const dir = kitTemp.makeTemp('ro-fixture-');
 	try {
 		const wrongDeny = { ...AGY_OK, permissions: { ...AGY_OK.permissions, deny: ['command(*)'] } };
 		const fixtures = {

@@ -625,11 +625,11 @@ test('U5 recall-score.mjs keeps r.lines and the Opus scorers, and run-scorer bli
 const U5_SCORE = path.join(KIT, 'scripts', 'recall-score.mjs');
 const U5_FIX = { desk: '/rt/desk', out: '/rt/recall', workspace: '/ws/kit', oidcDir: '/rt/oidc', home: '/hm', authFd: 3 };
 
-// why: catches a vendor-neutral rewrite that moves the gate's lines (r.lines, Intake #16/#30/#42) or swaps the two Opus blind scorers for a cheaper or same-vendor model
-await t.test('U5 r.lines is printed as before, and the scorers stay two at claude-opus-5-5', async () => {
+// why: catches a vendor-neutral rewrite that moves the gate's lines (r.lines, Intake #16/#30/#42) or changes the two blind scorers from the locked non-Opus scorer (#193 P1-6)
+await t.test('U5 r.lines is printed as before, and the scorers stay two at claude-sonnet-5-5', async () => {
 	const s = await import(pathToFileURL(U5_SCORE).href);
 	assert.equal(s.SCORERS, 2, 'two blind scorers');
-	assert.equal(s.SCORER_MODEL, 'claude-opus-5-5', 'recall-score.mjs exports SCORER_MODEL, the Opus scorer');
+	assert.equal(s.SCORER_MODEL, 'claude-sonnet-5-5', 'recall-score.mjs exports SCORER_MODEL, the non-Opus scorer');
 	assert.equal(typeof s.score, 'function');
 	assert.equal(typeof s.summarize, 'function');
 	const src = fs.readFileSync(U5_SCORE, 'utf8');

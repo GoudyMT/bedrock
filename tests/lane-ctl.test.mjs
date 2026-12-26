@@ -530,7 +530,7 @@ test('lane-ctl close stays inside the unit fence: out-of-fence, GRADED and CI cl
 	assert.deepEqual([...shadow.shadow].sort(), ['close_graded_blocked', 'close_out_of_fence']);
 
 	const c = open('plain');
-	assert.equal(mod.closeLane(c.common, { lane: 'L1', enforcement: 'enforce' }).ok, true, 'a close that names no files is the plain bookkeeping close');
+	assert.equal(mod.closeLane(c.common, { lane: 'L1', enforcement: 'enforce', env: {} }).ok, true, 'a close that names no files is the plain bookkeeping close');
 });
 
 // why: catches an agent marker dropped from the list, or a registry that fails open when it is a link or not JSON (#214 U7)

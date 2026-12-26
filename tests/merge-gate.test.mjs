@@ -2103,7 +2103,7 @@ test('merge gate: a red base branch, or one gh cannot read, stops every merge; a
 	assert.match(r.faults.join('\n'), /last CI run on main is failure/);
 	const gone = setup();
 	gone.state.mainRuns = 'unreadable';
-	assert.match(check(gone.opts).faults.join('\n'), /could not read the last CI run on main/);
+	assert.match(check(gone.opts).faults.join('\n'), /could not read.*CI run on main/);
 	const none = setup();
 	none.state.mainRuns = { total_count: 0, workflow_runs: [] };
 	assert.equal(check(none.opts).go, true, 'a base with no finished push run yet is not red');

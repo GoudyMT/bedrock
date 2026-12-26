@@ -426,6 +426,7 @@ test('U2 fail-closed: merge-gate missing contracts or verify.mjs decoy in consum
 			if (args[0] === 'api' && args[1] === 'repos/o/r/branches/main/protection/required_status_checks') return ok({ contexts: ['kit-tests'], checks: [], strict: true });
 			if (args[0] === 'api' && args[1] === 'repos/o/r/rules/branches/main?per_page=100') return ok([]);
 			if (args[0] === 'api' && args[1] === 'repos/o/r/branches/main') return ok({ commit: { sha: git(cwd, 'rev-parse', 'refs/remotes/origin/main') } });
+			if (args[0] === 'api' && args[1].startsWith('repos/o/r/actions/runs?branch=main')) return ok({ total_count: 1, workflow_runs: [{ conclusion: 'success' }] });
 			if (args[0] === 'pr' && args[1] === 'merge') { armed = !args.includes('--disable-auto'); return { status: 0, stdout: '', stderr: '' }; }
 			if (args[0] === 'release') return only({ tagName: 'v1.2.0', body: 'Plans now sync between devices.\n' });
 			return { status: 1, stdout: '', stderr: 'HTTP 404' };
