@@ -1835,7 +1835,7 @@ test('pre-push records snag on non-zero exit and blocks cross-worktree push by b
 	assert.equal(after.status, 'cleared', 'same-WT retry success must clear snag');
 });
 
-// why: catches false positives on unrelated parallel branches in another worktree and verifies kit.config.json shadow rollback in project pre-push
+// why: guard proof: catches false positives on unrelated parallel branches in another worktree and verifies kit.config.json shadow rollback in project pre-push
 test('pre-push allows unrelated parallel branch push in another worktree and respects kit.config.json shadow rollback', async () => {
 	const { g, commitAll } = await import('./kit-helpers.mjs');
 	const bash = process.platform === 'win32' ? (() => {
@@ -2307,7 +2307,7 @@ test('verify.mjs laneEnforcementOf reads enforce only for the exact word and sha
 	}
 });
 
-// why: catches the CI unit-check backstop failing every PR before the owner turns enforcement on, or ignoring the owner-approved label (#202-E2E R3, NG #447)
+// why: guard proof: catches the CI unit-check backstop failing every PR before the owner turns enforcement on, or ignoring the owner-approved label (#202-E2E R3, NG #447)
 test('ci.yml: both unit-check backstops read laneEnforcement from the base and take the owner-approved label; vendor-parity is a PR job', () => {
 	const yml = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8');
 	const label = /(?:OWNER_APPROVED|HAS_OWNER_LABEL): \$\{\{ contains\(github\.event\.pull_request\.labels\.\*\.name, 'owner-approved'\) \}\}/g;

@@ -70,7 +70,7 @@ test('canary values: cli names, config env, login files, stream kinds and ask al
 	for (const i of IDS) assert.equal(S[i].toolAliases.ask_question, 'AskUserQuestion', i);
 });
 
-// why: catches early removal of old piping before live gates G8, G9 and G10 clear
+// why: pin: catches early removal of old piping before live gates G8, G9 and G10 clear
 test('readyToRemoveOldPiping is false and follows the three pending gates', async () => {
 	const m = await load();
 	assert.equal(m.readyToRemoveOldPiping, false);
@@ -236,7 +236,7 @@ test('read-only settings: verdict equals the live agy inspector on 13 fixtures, 
 	for (const p of ['anthropic', 'openai', 'xai', 'ollama']) assert.equal(m.validateRoSettings(p, 'anything').skipped, true);
 });
 
-// why: catches sandbox flag drift from the live recall-behave and recall adapters
+// why: pin: catches sandbox flag drift from the live recall-behave and recall adapters
 test('read-only flags: equal the live recall-behave and recall adapters', async () => {
 	const m = await load();
 	const behave = await import(`file://${path.resolve('scripts/recall-behave.mjs').replace(/\\/g, '/')}`);

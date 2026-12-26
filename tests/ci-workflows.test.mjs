@@ -398,7 +398,7 @@ test('U3a K487 K505 ci.yml and workflow-guard.yml enforce protected .claude/appr
 
 // #214 U7: user/kit-tools/agent-markers.json is the one list every guard's AI-shell test reads, so a PR that edits it needs the
 // owner's label like the hooks it feeds. The first protected-path line (workflows and the holds file) stays as it is.
-// why: catches a PR that empties or rewrites the agent-marker registry with no owner label
+// why: guard proof: catches a PR that empties or rewrites the agent-marker registry with no owner label
 // planted: {"file":".github/workflows/workflow-guard.yml","was":"|user/kit-tools/agent-markers\\.json$)","to":")"}
 test('U7 workflow-guard.yml holds a PR that changes user/kit-tools/agent-markers.json until the owner applies owner-approved', async () => {
 	const { spawnSync } = await import('node:child_process');

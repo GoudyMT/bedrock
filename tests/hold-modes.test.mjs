@@ -1343,7 +1343,7 @@ test('c4-portability-shadow keeps ok:true on TIER2_OFFLOAD_EXEMPT deny and isola
 	assert.equal(fs.existsSync(path.join(fakeHome, '.t3', 'scratch', 'c4-portability-shadow.jsonl')), false, 'child test run must not pollute ~/.t3/scratch');
 });
 
-// why: catches the two U6 holds shipping as enforce (they must start at log) or going missing from the shipped holds.json (#202 B2)
+// why: pin: catches the two U6 holds shipping as enforce (they must start at log) or going missing from the shipped holds.json (#202 B2)
 test('holds.json ships tier-ceiling and lead-search-budget at mode log, owned by agent-model.cjs', () => {
 	const holds = JSON.parse(fs.readFileSync(REAL_HOLDS, 'utf8')).holds;
 	for (const id of ['tier-ceiling', 'lead-search-budget']) {

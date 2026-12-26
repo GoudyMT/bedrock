@@ -121,7 +121,7 @@ test('edit-fence shadow: the default lets the lead write and logs one lead-ro-sh
 	assert.ok(rows(shell).length >= 1, 'and is logged');
 });
 
-// why: catches a builder or tester being judged by the lead rule, or a subagent being handed the lead's own-folder allowlist
+// why: guard proof: catches a builder or tester being judged by the lead rule, or a subagent being handed the lead's own-folder allowlist
 // planted: {"file":"user/kit-hooks/edit-fence.cjs","was":"const isLead = !input.agent_id && !LISTED_ROLE.test(String(input.agent_type));","to":"const isLead = true;"}
 test('edit-fence: a subagent is not the lead; its unit list still decides, under enforce or shadow', () => {
 	const repo = mkRepo('{"leadEditFence":"enforce"}\n');

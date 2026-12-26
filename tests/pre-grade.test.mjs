@@ -475,7 +475,7 @@ test('fail-closed: a missing user/skills, a skill folder with no SKILL.md or a r
 	}
 });
 
-// why: catches a standing-rule file grown past its byte cap with no gate reading the baseline
+// why: pin: catches a standing-rule file grown past its byte cap with no gate reading the baseline
 test('fail-closed: pre-grade-check holds every size-baseline file to the cap, counted with LF line ends', async () => {
 	const { preGradeCheck } = await grader();
 	const BASE = 'project/.kit/size-baseline.json';

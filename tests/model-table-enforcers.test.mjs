@@ -622,7 +622,7 @@ test('U4 agent-model.cjs: EVT-0401 L2 (B4 rotateCapsule, lane<=4, lookahead<=1, 
 	}
 });
 
-// why: catches an Opus model id, the old forceOpusSerial name or an Opus scorer creeping back into the recall scripts the unit owns (#193 P1-6, Opus/Carbon/5.6 banned in recall*), and the new kit.config.json keys drifting
+// why: pin: catches an Opus model id, the old forceOpusSerial name or an Opus scorer creeping back into the recall scripts the unit owns (#193 P1-6, Opus/Carbon/5.6 banned in recall*), and the new kit.config.json keys drifting
 test('U10 recall scripts hold no Opus model id and the config carries the #193 keys', async () => {
 	const owned = ['recall.mjs', 'recall-behave.mjs', 'recall-score.mjs', 'recall-gate.mjs', 'recall-orchestrate.mjs', 'recall-arms.mjs'];
 	for (const name of owned) {

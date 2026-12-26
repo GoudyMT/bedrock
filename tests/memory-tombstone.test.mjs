@@ -264,7 +264,7 @@ test('#192 owner-yes.cjs ownerProof verifies under memory-tombstone.mjs and nowh
 	assert.ok(!tools.includes('CI'), 'a CI marker is never in toolMarkers');
 });
 
-// why: catches agent-markers.json dropping a core marker, or a tampered registry (link, folder, bad JSON) failing open
+// why: guard proof: catches agent-markers.json dropping a core marker, or a tampered registry (link, folder, bad JSON) failing open
 test('#214 owner-yes.cjs reads toolMarkers only, adds to the core floor, fails closed on a bad registry, and falls back to the floor when it is absent', async () => {
 	// Two folders down, so the copy's repo-root fallback (two levels up, kit.mjs present) points at a folder with no kit in it.
 	const dir = path.join(makeDir(), 'a', 'b');

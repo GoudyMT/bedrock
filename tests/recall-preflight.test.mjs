@@ -53,7 +53,7 @@ function makeClone() {
 	return dest;
 }
 
-// why: catches --preflight-only booking a call, writing a latch, a cache, a shadow row or any git object: the clone's whole .git common folder must hash the same after (#215 NG-215b)
+// why: guard proof: catches --preflight-only booking a call, writing a latch, a cache, a shadow row or any git object: the clone's whole .git common folder must hash the same after (#215 NG-215b)
 test('U10 #215 preflightOnly in a clone leaves the .git common folder byte for byte unchanged and writes no quota, cache or shadow file', async () => {
 	const clone = makeClone();
 	const common = path.join(clone, '.git');
@@ -79,7 +79,7 @@ test('U10 #215 preflightOnly in a clone leaves the .git common folder byte for b
 	assert.equal(hashTree(common), before, 'a refused preflight writes nothing either');
 });
 
-// why: catches the CLI form writing before its cut, or exiting with the old 4: --preflight-only prints one JSON line with preflightSchema 1 and exits 0 or 1
+// why: guard proof: catches the CLI form writing before its cut, or exiting with the old 4: --preflight-only prints one JSON line with preflightSchema 1 and exits 0 or 1
 test('U10 #215 node recall.mjs <label> --preflight-only prints preflightSchema 1 JSON, exits 1 with no gh to prove CI, and mutates nothing', () => {
 	const clone = makeClone();
 	const common = path.join(clone, '.git');

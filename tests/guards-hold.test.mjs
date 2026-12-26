@@ -3778,7 +3778,7 @@ test('U7 guardShape: no tool writes .claude/agent-markers.json, by Write, Edit, 
 	assert.equal(bash(`cat ${f}`), 'allow', `read ${f}`);
 });
 
-// why: catches NG-214b regressions where Git Bash spellings that expand to .githooks slip past write holds or junction checks
+// why: guard proof: catches NG-214b regressions where Git Bash spellings that expand to .githooks slip past write holds or junction checks
 // planted: {"file":"project/.claude/owner-proof.cjs","was":"if (fits(p[i], '.githooks')) return true;","to":"if (false && fits(p[i], '.githooks')) return true;"}
 test('U7 NG-214b: spellings that real Git Bash expands to .githooks are held for every write form, and the junction route too', () => {
 	const real = kitTemp.makeTemp('u7-spell-');

@@ -85,7 +85,7 @@ function validAnchorsDoc(over = {}) {
 	};
 }
 
-// why: catches non-ASCII bytes or external dependencies creeping into live-base-check.mjs
+// why: pin: catches non-ASCII bytes or external dependencies creeping into live-base-check.mjs
 test('live-base-check.mjs is pure ASCII and imports only node built-ins or sibling kit modules', () => {
 	const src = fs.readFileSync(CLI, 'utf8');
 	assert.ok([...src].every((c) => c.charCodeAt(0) < 128), 'live-base-check.mjs must be pure ASCII');

@@ -28,7 +28,7 @@ const json = (k) => {
 const clone = (o) => JSON.parse(JSON.stringify(o));
 const BANNED = /opus|carbon|5[.-]6/i;
 
-// why: catches non-ASCII bytes, unicode arrows, banned Claude 5.6 names, or latch paths in the 8 pack files
+// why: pin: catches non-ASCII bytes, unicode arrows, banned Claude 5.6 names, or latch paths in the 8 pack files
 test('all 8 pack files exist, are pure ASCII, hold no unicode arrow, no Claude 5.6, and no latch path', () => {
 	for (const k of Object.keys(FILES)) {
 		assert.equal(fs.existsSync(abs(k)), true, `${FILES[k]} is missing`);
@@ -92,7 +92,7 @@ test('manifest negative controls: every planted fault class is caught, none pinn
 	assert.throws(() => m.manifestDrift(real, all, 'both'), /side must be/);
 });
 
-// why: catches loadManifest accepting non-ASCII or non-JSON files instead of throwing
+// why: pin: catches loadManifest accepting non-ASCII or non-JSON files instead of throwing
 test('loadManifest rejects non-ASCII and non-JSON files', async () => {
 	const m = await load('manifest');
 	const dir = fs.mkdtempSync(path.join(process.env.TEMP || process.env.TMPDIR || '.', 'q0-'));
@@ -109,7 +109,7 @@ test('loadManifest rejects non-ASCII and non-JSON files', async () => {
 	}
 });
 
-// why: catches inconsistent Q0 goal numbers, weights not summing to 1, or missing NG bans
+// why: pin: catches inconsistent Q0 goal numbers, weights not summing to 1, or missing NG bans
 test('goals: Q0 numbers are consistent, weights sum to 1, the six NG bans are named', () => {
 	const g = json('goals');
 	assert.equal(g.q0.totalFiles, 546);
@@ -123,7 +123,7 @@ test('goals: Q0 numbers are consistent, weights sum to 1, the six NG bans are na
 	assert.equal(g.northStar.hookEdits, 0);
 });
 
-// why: catches a 3rd waiver, prose waiver, or non-empty shipped waiver ledger violating NG #423
+// why: pin: catches a 3rd waiver, prose waiver, or non-empty shipped waiver ledger violating NG #423
 test('waiver ledger: max 2 waivers, shipped empty, a 3rd waiver or a prose waiver is refused', () => {
 	const w = json('waivers');
 	assert.equal(w.maxWaivers, 2);
