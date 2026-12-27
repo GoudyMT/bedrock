@@ -113,8 +113,8 @@
     }
   ],
   "verification": [
-    "retest: 1a066ef, retest: 27d54f9, retest: e3daf99, retest: ce0681b, retest: 3eb61c1,\n  retest: 17c98cf, retest: 54837e7, retest: 5c1c7c8, retest: 6eb259d, retest: 82babdd.",
-    "retest: 5b7cf16, retest: a3cbbfd, retest: bcbcdee, retest: 36e6393, retest: 15be4a5,\n  retest: 9268c7c, retest: 4352dac, retest: 6a6f240; coherence 15/15, slop-audit 40.",
+    "retest: da24034, retest: 1a066ef, retest: 27d54f9, retest: e3daf99, retest: ce0681b,\n  retest: 3eb61c1, retest: 17c98cf, retest: 54837e7, retest: 5c1c7c8, retest: 6eb259d.",
+    "retest: 82babdd, retest: 5b7cf16, retest: a3cbbfd, retest: bcbcdee, retest: 36e6393,\n  retest: 15be4a5, retest: 9268c7c, retest: 4352dac, retest: 6a6f240; coherence 15/15.",
     "Pre-PR Sweep 78c93b0bd00b1b14: 11 blind review roles completed across security, novel-lens, and test-value; all 10 high findings fixed in 5b68842f and 54837e76; sweep report audit clean."
   ],
   "items": [
@@ -259,6 +259,7 @@
       "before": "Build-record parity, cross-OS/CodeQL patterns, per-unit test-check, and REL-SVG pins ran only late in CI or release, and pre-existing skill symlinks were unpinned",
       "after": "Local verify.mjs and unit-check.mjs enforce parity before push, REL-SVG pins release visuals to the tag SHA, skill symlinks pin in signed baselines, and recall-arms enforces SECOND_SWEEP_LOCK",
       "tests": [
+        "tests/cross-os-codeql-check.test.mjs::CODEQL_SINGLE_PASS_SANITIZE flags a one-pass replace of a markup, script, ../ or block-comment pattern, in code only",
         "tests/cross-os-codeql-check.test.mjs::CROSS_OS_JUNCTION_UNLINK flags rmdirSync in a junction test with no win32 guard, and nothing else",
         "tests/cross-os-codeql-check.test.mjs::CROSS_OS_PLANTED_WIN32_UNTAGGED flags a planted bug that drops only a path || fallback unless it is tagged for win32 or the test is windows-only",
         "tests/cross-os-codeql-check.test.mjs::CROSS_OS_RAW_TMPDIR flags tmpdir() and a mkdtempSync built on TEMP, TMP or TMPDIR in tests, and exempts kit-temp.test.mjs",
