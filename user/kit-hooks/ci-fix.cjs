@@ -931,7 +931,7 @@ function gateChange(rel, before, after) {
 		}
 	}
 	for (const [x, y] of pairs) {
-		if (y.untrustedTimeout && !x.untrustedTimeout) return { text: y.text, kind: y.kind, from: x.nums[0], to: y.nums[0], why: 'changed' };
+		if ((y.untrustedTimeout && !x.untrustedTimeout) || (y.untrustedTimeout && x.untrustedTimeout && y.text !== x.text)) return { text: y.text, kind: y.kind, from: x.nums[0], to: y.nums[0], why: 'changed' };
 		const i = loosened(x.kind, x.nums, y.nums);
 		if (i >= 0) return { text: y.text, kind: y.kind, from: x.nums[i], to: y.nums[i], why: 'changed' };
 	}

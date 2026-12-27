@@ -3,6 +3,8 @@
 // Every export is a pure function of its arguments and nothing here reads the time, so two runs on one plan agree.
 // plan-check.mjs --preflight turns the faults into refusals.
 
+import { scrubText } from './safe-read.mjs';
+
 export const UNIT_CAP = 15;
 export const DISPOSITIONS = Object.freeze(['carried', 'deferred-horizon', 'closed-invalid']);
 const CONTRACT_KEYS = ['CI 6.1a', 'CI 6.1b', 'Budgets', 'Pre-build Micro-PR', 'mustCoverIds'];
@@ -372,5 +374,6 @@ export function formatUntrustedVerifyDetail(stdout, stderr) {
 		.filter(Boolean);
 	const picked = lines.find((l) => /^FAIL\b/.test(l)) || lines[0] || '';
 	if (!picked) return '';
-	return `${UNTRUSTED_VERIFY_PREFIX}${picked.slice(0, UNTRUSTED_VERIFY_MAX - UNTRUSTED_VERIFY_PREFIX.length)}`;
+	const clean = scrubText(picked);
+	return `${UNTRUSTED_VERIFY_PREFIX}${clean.slice(0, UNTRUSTED_VERIFY_MAX - UNTRUSTED_VERIFY_PREFIX.length)}`;
 }

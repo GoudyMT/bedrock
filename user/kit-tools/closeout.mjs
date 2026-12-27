@@ -810,6 +810,9 @@ function liveProofResult(root, line, acts, grant, binding = null) {
 		if (`m7:${receipt.challenge}` !== grant) return { ok: false, reason: 'passkey_signature_invalid' };
 		const closeoutBase = resolveCloseoutBase(root);
 		const pins = reqState.pins && reqState.pins.length > 0 ? reqState.pins : [];
+		if (isCi && pins.length === 0) {
+			return { ok: false, reason: 'passkey_pin_required_in_ci' };
+		}
 		const v = kitApprove.verifyOwnerActReceipt({
 			receipt,
 			acts,
@@ -1109,7 +1112,7 @@ export function gateProblems(root, base, end, lines, main = null, bindBase = nul
 			if (!ownedBy(g.text)) problems.push(`gate: ${f} "${g.text}" ${g.kind === 'mixed' ? 'mixes a cap and a floor' : 'is a gate line with no base line'} and is changed with no owner-yes record ${GRANT_NEED(g.text)}`);
 		}
 		for (const [o, g] of pairs) {
-			if (g.untrustedTimeout && !o.untrustedTimeout) {
+			if ((g.untrustedTimeout && !o.untrustedTimeout) || (g.untrustedTimeout && o.untrustedTimeout && g.text !== o.text)) {
 				if (!ownedBy(g.text)) problems.push(`gate: ${f} "${g.text}" changes a cap to an untrusted expression with no owner-yes record ${GRANT_NEED(g.text)}`);
 				continue;
 			}

@@ -850,9 +850,19 @@ if (isMainModule()) {
 		const slice = m && Number(m[1]) < Number(m[2]) ? { i: Number(m[1]), n: Number(m[2]) } : null;
 		const bt = args.indexOf('--budget');
 		const secs = bt >= 0 && /^\d+$/.test(args[bt + 1] || '') ? Number(args[bt + 1]) : null;
-		// --files <csv>: the unit's own test files (#225-C1). A missing value or an empty entry is refused in check() (exit 2).
-		const ft = args.indexOf('--files');
-		const files = ft < 0 ? null : (args[ft + 1] === undefined || args[ft + 1].startsWith('--') ? [] : args[ft + 1].split(','));
+		// --files <csv|path>: the unit's own test files (#225-C1). Supports repeated --files <path> (safe for commas in filenames) or comma-separated CSV.
+		const fileValues = [];
+		let hasFilesFlag = false;
+		let badFilesFlag = false;
+		for (let i = 0; i < args.length; i++) {
+			if (args[i] !== '--files') continue;
+			hasFilesFlag = true;
+			const val = args[i + 1];
+			if (val === undefined || val.startsWith('--')) { badFilesFlag = true; break; }
+			fileValues.push(val);
+			i++;
+		}
+		const files = !hasFilesFlag ? null : badFilesFlag ? [] : fileValues.length > 1 ? fileValues : (fileValues[0].includes(',') && !fs.existsSync(path.join(top, fileValues[0])) ? fileValues[0].split(',') : [fileValues[0]]);
 		// --record <build record>: the fix ledger whose tests get a verdict (K105).
 		const rt = args.indexOf('--record');
 		let record = null;

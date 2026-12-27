@@ -35,6 +35,37 @@ function git(root, args) {
 	return r;
 }
 
+function decodeGitQuoted(raw) {
+	if (!raw.startsWith('"') || !raw.endsWith('"')) return raw;
+	const inner = raw.slice(1, -1);
+	const bytes = [];
+	const map = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
+	for (let i = 0; i < inner.length; i++) {
+		if (inner[i] !== '\\') {
+			bytes.push(...Buffer.from(inner[i], 'utf8'));
+			continue;
+		}
+		const next = inner[++i];
+		if (next === undefined) throw new CannotRun(`truncated escape in diff path ${raw}`);
+		if (next >= '0' && next <= '7') {
+			const oct = inner.slice(i, i + 3);
+			if (!/^[0-7]{3}$/.test(oct)) throw new CannotRun(`bad octal escape in diff path ${raw}`);
+			bytes.push(parseInt(oct, 8));
+			i += 2;
+		} else if (next === 'u') {
+			const hex = inner.slice(i + 1, i + 5);
+			if (!/^[0-9a-fA-F]{4}$/.test(hex)) throw new CannotRun(`bad unicode escape in diff path ${raw}`);
+			bytes.push(...Buffer.from(String.fromCharCode(parseInt(hex, 16)), 'utf8'));
+			i += 4;
+		} else if (map[next] !== undefined) {
+			bytes.push(map[next]);
+		} else {
+			throw new CannotRun(`unknown escape \\${next} in diff path ${raw}`);
+		}
+	}
+	return Buffer.from(bytes).toString('utf8');
+}
+
 /**
  * The lines a unified diff adds, per file.
  *
@@ -47,21 +78,34 @@ function git(root, args) {
 export function parseDiff(diffText) {
 	const files = new Map();
 	let current = null;
-	for (const line of String(diffText).split('\n')) {
+	let inHunk = false;
+	let plusLeft = 0;
+	let minusLeft = 0;
+	for (const rawLine of String(diffText).split('\n')) {
+		const line = rawLine.replace(/\r$/, '');
+		if (inHunk) {
+			if (line.startsWith('+') && plusLeft > 0) { plusLeft--; if (plusLeft === 0 && minusLeft === 0) inHunk = false; continue; }
+			if (line.startsWith('-') && minusLeft > 0) { minusLeft--; if (plusLeft === 0 && minusLeft === 0) inHunk = false; continue; }
+			if (line.startsWith('\\ ')) continue;
+			inHunk = false;
+		}
+		if (line.startsWith('diff --git ')) { current = null; continue; }
 		if (line.startsWith('+++ ')) {
-			let name = line.slice(4).replace(/\r$/, '');
+			let name = line.slice(4).replace(/\t$/, '');
 			if (name === '/dev/null') { current = null; continue; }
-			if (name.startsWith('"')) { try { name = JSON.parse(name); } catch { current = null; continue; } }
+			if (name.startsWith('"')) name = decodeGitQuoted(name);
 			if (name.startsWith('b/')) name = name.slice(2);
 			current = name;
 			if (!files.has(current)) files.set(current, new Set());
 			continue;
 		}
-		const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+		const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
 		if (m && current) {
-			const start = Number(m[1]);
-			const count = m[2] === undefined ? 1 : Number(m[2]);
-			for (let k = 0; k < count; k++) files.get(current).add(start + k);
+			minusLeft = m[2] === undefined ? 1 : Number(m[2]);
+			const start = Number(m[3]);
+			plusLeft = m[4] === undefined ? 1 : Number(m[4]);
+			inHunk = plusLeft > 0 || minusLeft > 0;
+			for (let k = 0; k < plusLeft; k++) files.get(current).add(start + k);
 		}
 	}
 	return files;
@@ -271,7 +315,7 @@ export function check(root, base) {
 	if (!base || String(base).startsWith('-')) throw new CannotRun(`the base "${base}" is not a ref or commit`);
 	const resolved = git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${base}^{commit}`]);
 	if (resolved.status !== 0) throw new CannotRun(`the base ${base} does not resolve to a commit in ${root}`);
-	const diff = git(root, ['-c', 'color.diff=false', '-c', 'diff.noprefix=false', '-c', 'core.quotepath=false', 'diff', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--diff-filter=AM', '--src-prefix=a/', '--dst-prefix=b/', `${resolved.stdout.trim()}...HEAD`, '--']);
+	const diff = git(root, ['-c', 'color.diff=false', '-c', 'diff.noprefix=false', '-c', 'core.quotepath=false', 'diff', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--diff-filter=AMT', '--src-prefix=a/', '--dst-prefix=b/', `${resolved.stdout.trim()}...HEAD`, '--']);
 	if (diff.status !== 0) throw new CannotRun(`the diff from ${base} cannot be read: ${String(diff.stderr || '').trim().slice(0, 200)}`);
 	const found = [];
 	for (const [rel, added] of parseDiff(diff.stdout)) {

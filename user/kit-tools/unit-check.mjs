@@ -536,15 +536,19 @@ export function unitTestCheckFaults(repo, { files = [], explicitBase, candidates
 	if (based.base === null) return [`unit test check: no default branch (${DEFAULT_MAIN_REFS.join(', ')}) to take the base from; fetch it or pass --test-check-base`];
 	const rel = path.relative(realOf(repo), realOf(script));
 	if (rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)) {
-		// The copy sits inside the repo under test: it, or a helper it loads, must be the base's own, never this unit's edit.
+		// The copy sits inside the repo under test: it, or a helper it loads, must be the default main merge-base's own,
+		// never this unit's edit (even when --test-check-base points to a later commit on the branch).
+		const trustBase = defaultMainBase(repo);
+		if (trustBase === null) return ['unit test check: the trusted test-check.mjs sits inside this repo and no default branch merge-base exists to verify it is unmodified (run unit-check from the installed kit)'];
 		const moved = new Set([
-			...gitRun(repo, ['diff', '--name-only', based.base, '--', ...TEST_CHECK_DEPS]).stdout.split('\n'),
+			...gitRun(repo, ['diff', '--name-only', trustBase, '--', ...TEST_CHECK_DEPS]).stdout.split('\n'),
 			...gitRun(repo, ['status', '--porcelain', '--untracked-files=all', '--', ...TEST_CHECK_DEPS]).stdout.split('\n').map((l) => l.slice(3)),
 		].map((s) => s.trim()).filter(Boolean));
-		if (moved.size) return [`unit test check: the trusted test-check.mjs sits inside this repo and ${[...moved].sort().join(', ')} changed since ${based.base.slice(0, 9)} or is dirty; a change cannot grade itself (run unit-check from the installed kit)`];
+		if (moved.size) return [`unit test check: the trusted test-check.mjs sits inside this repo and ${[...moved].sort().join(', ')} changed since ${trustBase.slice(0, 9)} or is dirty; a change cannot grade itself (run unit-check from the installed kit)`];
 	}
 	const budget = Math.floor(timeoutMs * 0.8 / 1000);
-	const r = spawnSync(process.execPath, [script, based.base, '--strict', '--budget', String(budget), '--files', files.join(',')], { cwd: repo, env: childEnv(), encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+	const fileArgs = files.flatMap((f) => ['--files', f]);
+	const r = spawnSync(process.execPath, [script, based.base, '--strict', '--budget', String(budget), ...fileArgs], { cwd: repo, env: childEnv(), encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
 	if (r.status === 0) return [];
 	const tail = `${r.stdout || ''}${r.stderr || ''}`.trim().slice(-4000);
 	if (r.error?.code === 'ETIMEDOUT' || (r.status === null && r.signal)) return [`unit test check: timed out, killed after ${timeoutMs / 1000}s (budget ${budget}s): the unit's tests were not fully measured`, ...(tail ? [tail] : [])];

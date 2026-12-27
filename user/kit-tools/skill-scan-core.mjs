@@ -960,10 +960,7 @@ export function verifySkillSnapshot(skillRoots, baseline) {
       error: 'invalid or missing skill baseline snapshot',
     };
   }
-  const useByDir = Boolean(baseline.skillsByDir && typeof baseline.skillsByDir === 'object');
-  const normByDirMap = useByDir
-    ? Object.fromEntries(Object.entries(baseline.skillsByDir).map(([k, v]) => [normDirKey(k), v]))
-    : null;
+  // Only HMAC-signed baseline.skills is consulted; unsigned baseline.skillsByDir is never trusted (#227 / sweep R2-F3).
   const tampered = [];
   const added = [];
   const removed = [];
@@ -988,7 +985,7 @@ export function verifySkillSnapshot(skillRoots, baseline) {
           continue;
         }
         seenPins.add(`${e.name}\0${linkKey}`);
-        seen.add(useByDir ? linkKey : e.name);
+        seen.add(e.name);
         const bad = checkPinnedSymlink(full, pin);
         if (bad) tampered.push({ skill: e.name, reason: bad });
         continue;
@@ -996,18 +993,17 @@ export function verifySkillSnapshot(skillRoots, baseline) {
       if (!st.isDirectory()) continue;
       if (!fs.existsSync(path.join(full, 'SKILL.md'))) continue;
       const dirKey = normDirKey(full);
-      const trackKey = useByDir ? dirKey : e.name;
-      seen.add(trackKey);
+      seen.add(e.name);
       if (!seenDirsBySkill.has(e.name)) seenDirsBySkill.set(e.name, new Set());
       seenDirsBySkill.get(e.name).add(dirKey);
-      const base = useByDir ? normByDirMap[dirKey] : baseline.skills[e.name];
+      const base = Object.hasOwn(baseline.skills, e.name) ? baseline.skills[e.name] : null;
       if (!base) {
         added.push(e.name);
         tampered.push({ skill: e.name, reason: 'skill added mid-session' });
         continue;
       }
       let expectedHash = base.treeHash;
-      if (!useByDir && base.byDir && typeof base.byDir === 'object') {
+      if (base.byDir && typeof base.byDir === 'object') {
         expectedHash = null;
         for (const [bk, bv] of Object.entries(base.byDir)) {
           if (normDirKey(bk) === dirKey) { expectedHash = bv; break; }
@@ -1028,26 +1024,16 @@ export function verifySkillSnapshot(skillRoots, baseline) {
       }
     }
   }
-  if (useByDir) {
-    for (const [dirKey, entry] of Object.entries(normByDirMap)) {
-      if (!seen.has(dirKey)) {
-        const name = entry?.skill || path.basename(dirKey);
-        removed.push(name);
-        tampered.push({ skill: name, reason: 'skill removed mid-session' });
-      }
-    }
-  } else {
-    for (const [name, entry] of Object.entries(baseline.skills)) {
-      if (!seen.has(name)) {
-        removed.push(name);
-        tampered.push({ skill: name, reason: 'skill removed mid-session' });
-      } else if (entry && entry.byDir && typeof entry.byDir === 'object') {
-        const seenDirs = seenDirsBySkill.get(name) || new Set();
-        for (const dirKey of Object.keys(entry.byDir)) {
-          if (!seenDirs.has(normDirKey(dirKey))) {
-            removed.push(name);
-            tampered.push({ skill: name, reason: 'skill removed mid-session' });
-          }
+  for (const [name, entry] of Object.entries(baseline.skills)) {
+    if (!seen.has(name)) {
+      removed.push(name);
+      tampered.push({ skill: name, reason: 'skill removed mid-session' });
+    } else if (entry && entry.byDir && typeof entry.byDir === 'object') {
+      const seenDirs = seenDirsBySkill.get(name) || new Set();
+      for (const dirKey of Object.keys(entry.byDir)) {
+        if (!seenDirs.has(normDirKey(dirKey))) {
+          removed.push(name);
+          tampered.push({ skill: name, reason: 'skill removed mid-session' });
         }
       }
     }

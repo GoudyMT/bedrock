@@ -87,6 +87,7 @@ export function hasSymlinkAncestor(targetPath, stopAt = null, opts = {}) {
 }
 
 function capFor(maxBytes) {
+	if (maxBytes == null || maxBytes === '' || typeof maxBytes === 'boolean') return SAFE_READ_MAX_BYTES;
 	const n = Number(maxBytes);
 	return Number.isFinite(n) && n >= 0 ? Math.min(Math.floor(n), SAFE_READ_MAX_BYTES) : SAFE_READ_MAX_BYTES;
 }
@@ -94,7 +95,7 @@ function capFor(maxBytes) {
 /**
  * Read a plain, single-link regular file of at most maxBytes (never more than 512 KiB). No link in the path, opened with
  * O_NOFOLLOW where the OS has it, and the opened handle must be the same file (dev and ino) the lstat saw, still plain,
- * still one link, still under the cap. A swap between the check and the open is refused, not followed.
+ * still one link, still under the cap, with a post-open ancestor and realpath re-check to catch parent swaps.
  *
  * Args:
  *     file: path to read
@@ -108,13 +109,14 @@ function capFor(maxBytes) {
  *     FILE_CHANGED or READ_FAULT
  */
 export function readBoundedFile(file, opts = {}) {
-	const { stopAt = null } = opts || {};
+	const { stopAt = null, platform = process.platform } = opts || {};
+	const fsImpl = (opts && opts.fs) || fs;
 	const max = capFor(opts && opts.maxBytes);
 	const abs = path.resolve(file);
 	if (hasSymlinkAncestor(abs, stopAt, opts)) throw new SafeReadError(`symlink or junction rejected: ${abs}`, 'SYMLINK_REJECTED');
 	let st;
 	try {
-		st = fs.lstatSync(abs);
+		st = fsImpl.lstatSync(abs);
 	} catch (err) {
 		if (err && err.code === 'ENOENT') throw new SafeReadError(`file is missing: ${abs}`, 'MISSING_FILE');
 		throw new SafeReadError(`cannot stat ${abs}: ${err && err.message}`, 'READ_FAULT');
@@ -124,16 +126,31 @@ export function readBoundedFile(file, opts = {}) {
 	if (st.size > max) throw new SafeReadError(`file exceeds ${max} bytes (${st.size}): ${abs}`, 'FILE_OVERSIZE');
 	let fd;
 	try {
-		fd = fs.openSync(abs, OPEN_READ_FLAGS);
-		const fst = fs.fstatSync(fd);
+		fd = fsImpl.openSync(abs, OPEN_READ_FLAGS);
+		const fst = fsImpl.fstatSync(fd);
 		if (!fst.isFile()) throw new SafeReadError(`not a regular file: ${abs}`, 'NOT_REGULAR_FILE');
 		if (fst.nlink !== 1) throw new SafeReadError(`hardlink rejected (nlink=${fst.nlink}): ${abs}`, 'HARDLINK_REJECTED');
 		if (fst.size > max) throw new SafeReadError(`file exceeds ${max} bytes (${fst.size}): ${abs}`, 'FILE_OVERSIZE');
 		if (fst.dev !== st.dev || fst.ino !== st.ino) throw new SafeReadError(`file changed between check and open: ${abs}`, 'FILE_CHANGED');
+		if (hasSymlinkAncestor(abs, stopAt, opts)) throw new SafeReadError(`ancestor changed between check and open: ${abs}`, 'FILE_CHANGED');
+		const realNative = fsImpl.realpathSync && (fsImpl.realpathSync.native || fsImpl.realpathSync);
+		if (typeof realNative === 'function' && typeof fsImpl.statSync === 'function') {
+			let realAbs;
+			let rst;
+			try {
+				realAbs = realNative(abs);
+				rst = fsImpl.statSync(realAbs);
+			} catch {
+				throw new SafeReadError(`file changed between check and open: ${abs}`, 'FILE_CHANGED');
+			}
+			const fold = (p) => (platform === 'win32' || platform === 'darwin' ? p.toLowerCase() : p);
+			if (stopAt === null && fold(realAbs) !== fold(abs)) throw new SafeReadError(`path resolved outside checked location: ${abs}`, 'FILE_CHANGED');
+			if (rst.dev !== fst.dev || rst.ino !== fst.ino) throw new SafeReadError(`file changed between check and open: ${abs}`, 'FILE_CHANGED');
+		}
 		const buf = Buffer.allocUnsafe(fst.size);
 		let off = 0;
 		while (off < fst.size) {
-			const n = fs.readSync(fd, buf, off, fst.size - off, off);
+			const n = fsImpl.readSync(fd, buf, off, fst.size - off, off);
 			if (n <= 0) break;
 			off += n;
 		}
@@ -145,7 +162,7 @@ export function readBoundedFile(file, opts = {}) {
 		throw new SafeReadError(`failed reading ${abs}: ${err && err.message}`, 'READ_FAULT');
 	} finally {
 		if (fd !== undefined) {
-			try { fs.closeSync(fd); } catch { /* a failed close leaves nothing to read */ }
+			try { fsImpl.closeSync(fd); } catch { /* a failed close leaves nothing to read */ }
 		}
 	}
 }

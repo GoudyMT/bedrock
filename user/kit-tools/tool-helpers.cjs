@@ -86,14 +86,25 @@ function sameRepo(a, b) {
 	return norm(a) === norm(b);
 }
 
+const NOT_A_LINK_CODES = new Set(['EINVAL', 'UNKNOWN', 'ENOENT', 'ENOTDIR', 'EISDIR']);
+
 function isLinkPath(p) {
 	try {
 		if (fs.lstatSync(p).isSymbolicLink()) return true;
-		fs.readlinkSync(p);
+	} catch (err) {
+		if (err && err.code === 'ENOENT') return false;
 		return true;
-	} catch {
-		return false;
 	}
+	if (process.platform === 'win32') {
+		try {
+			fs.readlinkSync(p);
+			return true;
+		} catch (err) {
+			if (err && NOT_A_LINK_CODES.has(err.code)) return false;
+			return true;
+		}
+	}
+	return false;
 }
 
 // Writes beside the target, then renames over it, so a reader never sees a half-written file.
@@ -101,13 +112,18 @@ function writeAtomic(filePath, content) {
 	const dir = path.dirname(filePath);
 	fs.mkdirSync(dir, { recursive: true });
 	const tmp = `${filePath}.${crypto.randomBytes(8).toString('hex')}.tmp`;
-	const fd = fs.openSync(tmp, 'wx', 0o600);
 	try {
-		fs.writeFileSync(fd, content, 'utf8');
-	} finally {
-		fs.closeSync(fd);
+		const fd = fs.openSync(tmp, 'wx', 0o600);
+		try {
+			fs.writeFileSync(fd, content, 'utf8');
+		} finally {
+			fs.closeSync(fd);
+		}
+		fs.renameSync(tmp, filePath);
+	} catch (err) {
+		try { fs.unlinkSync(tmp); } catch { /* ignore cleanup failure */ }
+		throw err;
 	}
-	fs.renameSync(tmp, filePath);
 }
 
 function foldCase(s) {
@@ -156,7 +172,8 @@ function isWorkingTreeKeyPath(absKeyPath, { repoRoot = null, commonDir = null, s
 }
 
 // hasSymlinkAncestor is the caller's own (contracts.mjs is ESM, which this CommonJS file cannot load), passed in.
-function validateKitGuardKeyPath(rawPath, opts, hasSymlinkAncestor) {
+function validateKitGuardKeyPath(rawPath, opts = {}, hasSymlinkAncestor) {
+	const safeOpts = opts || {};
 	if (typeof rawPath !== 'string' || rawPath.trim() === '') {
 		return { ok: false, reason: 'missing_key_path', code: 'MISSING_KEY_PATH', keyPath: null };
 	}
@@ -164,7 +181,7 @@ function validateKitGuardKeyPath(rawPath, opts, hasSymlinkAncestor) {
 		return { ok: false, reason: 'invalid_key_path', code: 'INVALID_KEY_PATH', keyPath: null };
 	}
 	const abs = path.resolve(rawPath);
-	const stopAt = opts.stopAt ? path.resolve(opts.stopAt) : null;
+	const stopAt = safeOpts.stopAt ? path.resolve(safeOpts.stopAt) : null;
 	if (hasSymlinkAncestor(abs, stopAt) || isLinkPath(abs)) {
 		return { ok: false, reason: 'symlink_rejected', code: 'SYMLINK_REJECTED', keyPath: null };
 	}
@@ -172,7 +189,7 @@ function validateKitGuardKeyPath(rawPath, opts, hasSymlinkAncestor) {
 	if (!dirParts.some((seg) => foldCase(seg) === 'kit-guard')) {
 		return { ok: false, reason: 'key_path_outside_kit_guard', code: 'INVALID_KEY_PATH', keyPath: null };
 	}
-	if (isWorkingTreeKeyPath(abs, opts)) {
+	if (isWorkingTreeKeyPath(abs, safeOpts)) {
 		return { ok: false, reason: 'working_tree_key_rejected', code: 'WORKING_TREE_KEY_REJECTED', keyPath: null };
 	}
 	return { ok: true, reason: null, code: null, keyPath: abs };
