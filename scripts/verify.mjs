@@ -301,6 +301,57 @@ export function laneEnforcementOf(text) {
 	}
 }
 
+/**
+ * The mode of the cross-OS and CodeQL parity check in a kit.config.json text: "enforce" only for that exact word on
+ * crossOsCodeqlParity.mode. An absent key, a misspelling or text that is not JSON reads as "shadow", the shipped default.
+ *
+ * Args:
+ *     text: the kit.config.json contents
+ *
+ * Returns:
+ *     'enforce' or 'shadow'
+ */
+export function crossOsCodeqlModeOf(text) {
+	try {
+		const doc = JSON.parse(String(text));
+		return doc && doc.crossOsCodeqlParity && doc.crossOsCodeqlParity.mode === 'enforce' ? 'enforce' : 'shadow';
+	} catch {
+		return 'shadow';
+	}
+}
+
+/**
+ * The hunk-scoped cross-OS and CodeQL parity row (#225-C3): the base commit's copy of scripts/cross-os-codeql-check.mjs, else
+ * this kit's own (never the checked tree's), run over base...HEAD. The mode is read from the base's kit.config.json, so a PR
+ * cannot soften the check it is judged by. Exit 1 is a warning in shadow and a failure in enforce; exit 2 (the check could not
+ * run) is a warning in both, as CI's Linux jobs still hold what it would have caught.
+ *
+ * Args:
+ *     root: the repo folder
+ *     baseDir: the unpacked base commit's scripts, or null
+ *     base: the ref or commit the change starts from
+ *
+ * Returns:
+ *     one row { id, status: 'pass'|'warn'|'fail'|'skip', output }
+ */
+export function crossOsCodeqlRow(root, baseDir, base) {
+	const id = 'cross-os-codeql';
+	const rel = path.join('scripts', 'cross-os-codeql-check.mjs');
+	const script = [baseDir && path.join(baseDir, rel), path.join(SELF_ROOT, rel)].find((p) => p && fs.existsSync(p));
+	if (!script) return { id, status: 'skip', output: '' };
+	const cfg = read(root, ['show', `${base}:kit.config.json`]);
+	const mode = cfg.status === 0 ? crossOsCodeqlModeOf(cfg.stdout) : 'shadow';
+	const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^KIT_|^NODE_TEST_CONTEXT$|^GIT_(DIR|WORK_TREE|INDEX_FILE)$/.test(k)));
+	const ran = spawnSync(process.execPath, [script, base, '--root', root], { cwd: root, env, encoding: 'utf8', timeout: 120000, maxBuffer: MAX_BUFFER, windowsHide: true });
+	const detail = `${ran.stdout || ''}${ran.stderr || ''}${ran.error ? ran.error.message : ''}`.trim();
+	if (ran.status === 0) return { id, status: 'pass', output: '' };
+	if (ran.status === 1) {
+		const head = mode === 'enforce' ? 'WHY: the lines this change adds carry a cross-OS or CodeQL pattern that cost a push before, and crossOsCodeqlParity is enforce on the base' : 'WHY: the lines this change adds carry a cross-OS or CodeQL pattern that cost a push before (crossOsCodeqlParity is shadow on the base, so this is a warning)';
+		return { id, status: mode === 'enforce' ? 'fail' : 'warn', output: `${head}\n  FIX: fix each finding below, or set it aside with the owner\n  SCOPE: tests and scripts this change adds or edits\n${detail}`.slice(-4000) };
+	}
+	return { id, status: 'warn', output: `WHY: the cross-OS and CodeQL check could not run (exit ${ran.status === null ? 'none' : ran.status}), so its four patterns are unchecked here\n  FIX: fetch origin and run against origin/main (the Linux CI jobs still hold the checks)\n  SCOPE: the push door\n${detail}`.slice(-4000) };
+}
+
 // The commit types and the subject cap name-check.mjs holds (the commit-msg hook and CI use the same two).
 const COMMIT_TYPES = ['feat', 'fix', 'refactor', 'test', 'docs', 'chore', 'security', 'perf', 'retest'];
 const COMMIT_SUBJECT_MAX = 72;
@@ -458,6 +509,10 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 	} finally {
 		if (renderedDir) kitTemp.removeTemp(renderedDir);
 	}
+
+	// #225-C3: the added lines carry none of the four cross-OS and CodeQL patterns (a pure git read plus one node child, so
+	// --delta-parity (noExec) runs it too).
+	results.push(crossOsCodeqlRow(root, baseDir, base));
 
 	// #214 D1/D2 (the commit and push doors): every commit in base..HEAD is one line "type: subject" with no trailer, the same rule
 	// the commit-msg hook holds at commit time and CI holds on a PR. A pure git read, so --delta-parity (noExec) runs it too.
