@@ -1375,7 +1375,9 @@ const relVisPath = (relPath, version) => {
 	const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
 	const under = norm.startsWith('docs/visuals/') ? norm.slice('docs/visuals/'.length) : norm;
 	if (!under || under.includes('..') || /^readme-.*\.(?:svg|png)$/i.test(under.split('/').pop())) return false;
-	return new RegExp(`^v${ver.replace(/\./g, '\\.')}(?:-|/)[^/].*\\.(?:svg|png)$`, 'i').test(under);
+	const prefix = `v${ver}`;
+	const rest = under.toLowerCase().startsWith(`${prefix}-`) || under.toLowerCase().startsWith(`${prefix}/`) ? under.slice(prefix.length + 1) : '';
+	return Boolean(rest) && !rest.startsWith('/') && /\.(?:svg|png)$/i.test(rest);
 };
 
 /**
