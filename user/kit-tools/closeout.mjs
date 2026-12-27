@@ -491,10 +491,15 @@ function problemsIn(root) {
 }
 
 const CAUSES = ['code', 'pin', 'env'];
-// The proof ci-fix.mjs wrote into a line: a session, the grant as its id, an act quoting the line, and the answer time.
+const isPasskeyGrant = (grant) => typeof grant === 'string' && grant.startsWith('m7:');
+// The proof ci-fix.mjs wrote into a line: a passkey m7 receipt or a legacy session pop-up proof.
 const proofOk = (line, acts, grant) => {
 	const p = line.proof;
-	return !!p && typeof p === 'object' && typeof p.session === 'string' && p.session !== '' && p.id === grant && acts.includes(p.act) && Number.isFinite(p.at);
+	if (!p || typeof p !== 'object' || p.id !== grant || !acts.includes(p.act) || !Number.isFinite(p.at)) return false;
+	if (isPasskeyGrant(grant) || p.kind === 'm7') {
+		return p.kind === 'm7' && isPasskeyGrant(grant) && !!p.receipt && typeof p.receipt === 'object';
+	}
+	return typeof p.session === 'string' && p.session !== '';
 };
 const YES_LABEL = /^yes(\s*\(recommended\))?$/i;
 const ISO_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -741,16 +746,92 @@ function kitGrantProof(sid, line, acts, grant, root = '', now = Date.now(), bind
 	return false;
 }
 
+function resolvePasskeyHomeForCloseout(root) {
+	const cfgDir = process.env.CLAUDE_CONFIG_DIR;
+	if (cfgDir !== undefined && cfgDir !== '') {
+		if (!path.isAbsolute(cfgDir) || isInsideRoot(cfgDir, root)) {
+			return { ok: false, homeDir: '', reason: 'passkey_home_invalid' };
+		}
+		const st = fs.lstatSync(cfgDir, { throwIfNoEntry: false });
+		if (st && (st.isSymbolicLink() || !st.isDirectory())) {
+			return { ok: false, homeDir: '', reason: 'passkey_home_invalid' };
+		}
+		return { ok: true, homeDir: cfgDir, reason: '' };
+	}
+	const homeDir = path.join(os.homedir(), '.claude');
+	if (isInsideRoot(homeDir, root)) {
+		return { ok: false, homeDir: '', reason: 'passkey_home_invalid' };
+	}
+	return { ok: true, homeDir, reason: '' };
+}
+
+function resolveCloseoutBase(root) {
+	const refs = [];
+	const ghBase = typeof process.env.GITHUB_BASE_REF === 'string' ? process.env.GITHUB_BASE_REF.trim() : '';
+	if (ghBase && /^[A-Za-z0-9._/-]+$/.test(ghBase)) {
+		refs.push(`origin/${ghBase}`, ghBase);
+	}
+	refs.push('origin/main', 'main', 'origin/master', 'master');
+	for (const ref of refs) {
+		const r = safeSpawn.gitRead(root, ['merge-base', 'HEAD', ref], { encoding: 'utf8' });
+		const sha = r.status === 0 ? r.stdout.trim() : '';
+		if (/^[0-9a-f]{40}$/i.test(sha)) return sha;
+	}
+	const h = safeSpawn.gitRead(root, ['rev-parse', '--verify', '-q', 'HEAD'], { encoding: 'utf8' });
+	return h.status === 0 && /^[0-9a-f]{40}$/i.test(h.stdout.trim()) ? h.stdout.trim() : '';
+}
+
+// Verify a proof line (passkey m7 or legacy pop-up) and return { ok, reason }.
+// When enrolled or pinned, passkey-only (zero downgrade); ES256 verification is never skipped under GITHUB_ACTIONS=true.
 // The pop-up the proof names is re-read from proof.session: first from Claude Code's ~/.claude/projects transcript, else
 // off-CI from T3/Antigravity brain transcript or hash-verified kit-grants provenance, else consistency-only in GitHub Actions
 // (K399 U22 ruling 4/6; v2.3.0 Step 6 F2).
 // binding is the (branch, baseSha, hunkSha) of the gate hunk under judgment, or null for attempt 2: only a kit-grant/3 reads it.
-const liveProof = (root, line, acts, grant, binding = null) => {
+function liveProofResult(root, line, acts, grant, binding = null) {
+	let kitApprove;
+	try { kitApprove = require('./kit-approve.cjs'); } catch { kitApprove = null; }
+	const isCi = process.env.GITHUB_ACTIONS === 'true';
+	const homeInfo = isCi ? { ok: true, homeDir: '', reason: '' } : resolvePasskeyHomeForCloseout(root);
+	if (!homeInfo.ok) {
+		return { ok: false, reason: homeInfo.reason };
+	}
+	const reqState = kitApprove ? kitApprove.isPasskeyRequired(root, { homeDir: homeInfo.homeDir }) : { required: false, ok: true, pins: [] };
+	if (!reqState.ok) {
+		return { ok: false, reason: reqState.reason };
+	}
+	const isM7 = isPasskeyGrant(grant) || (line.proof && line.proof.kind === 'm7');
+	if (reqState.required && !isM7) {
+		return { ok: false, reason: 'passkey_required_no_downgrade' };
+	}
+	if (isM7) {
+		if (!kitApprove) return { ok: false, reason: 'passkey_verifier_unavailable' };
+		const receipt = line.proof && line.proof.receipt;
+		if (!receipt || typeof receipt !== 'object') return { ok: false, reason: 'passkey_missing_receipt' };
+		if (`m7:${receipt.challenge}` !== grant) return { ok: false, reason: 'passkey_signature_invalid' };
+		const closeoutBase = resolveCloseoutBase(root);
+		const pins = reqState.pins && reqState.pins.length > 0 ? reqState.pins : [];
+		const v = kitApprove.verifyOwnerActReceipt({
+			receipt,
+			acts,
+			expectedBaseSha: closeoutBase,
+			pins,
+			checkExpiry: false,
+		});
+		if (!v.ok) return { ok: false, reason: v.reason };
+		if (!inHistory(root, receipt.payload.headSha)) {
+			return { ok: false, reason: 'passkey_head_not_in_history' };
+		}
+		if (!isCi && !reqState.required) {
+			// Local unpinned + unenrolled (or rolled back) must not accept an untrusted m7 receipt.
+			return { ok: false, reason: reqState.rolledBack ? 'passkey_rolled_back' : 'passkey_not_enrolled' };
+		}
+		return { ok: true, reason: '' };
+	}
 	const sid = line.proof.session;
 	if (popUpReadable(root, sid)) {
 		const ans = popUpAnswer(acts, root, sid);
-		if (!ans || !ans.yes || ans.id !== grant || ans.at !== line.proof.at || ans.act !== line.proof.act) return false;
-		return !revokedNow(root, line.proof, acts);
+		if (!ans || !ans.yes || ans.id !== grant || ans.at !== line.proof.at || ans.act !== line.proof.act) return { ok: false, reason: 'popup_mismatch' };
+		return !revokedNow(root, line.proof, acts) ? { ok: true, reason: '' } : { ok: false, reason: 'popup_revoked' };
 	}
 	const brainFile = brainTranscriptFor(sid, root);
 	if (brainFile) {
@@ -758,13 +839,17 @@ const liveProof = (root, line, acts, grant, binding = null) => {
 		// kitGrantProof (it never short-circuits a valid kit-grant/3), while an explicit No fails closed right here.
 		const ans = brainPopUpAnswer(brainFile, acts);
 		if (ans && !ans.expired) {
-			if (!ans.yes || ans.id !== grant || ans.at !== line.proof.at || ans.act !== line.proof.act) return false;
-			return !revokedNow(root, line.proof, acts);
+			if (!ans.yes || ans.id !== grant || ans.at !== line.proof.at || ans.act !== line.proof.act) return { ok: false, reason: 'brain_popup_mismatch' };
+			return !revokedNow(root, line.proof, acts) ? { ok: true, reason: '' } : { ok: false, reason: 'popup_revoked' };
 		}
 	}
-	if (kitGrantProof(sid, line, acts, grant, root, Date.now(), binding)) return !revokedNow(root, line.proof, acts);
-	return process.env.GITHUB_ACTIONS === 'true';
-};
+	if (kitGrantProof(sid, line, acts, grant, root, Date.now(), binding)) {
+		return !revokedNow(root, line.proof, acts) ? { ok: true, reason: '' } : { ok: false, reason: 'popup_revoked' };
+	}
+	return isCi ? { ok: true, reason: '' } : { ok: false, reason: 'popup_unreadable' };
+}
+
+const liveProof = (root, line, acts, grant, binding = null) => liveProofResult(root, line, acts, grant, binding).ok;
 // A newer answer in the current session's record that is not a Yes, to any spelling the grant accepts, revokes the proof
 // (K399 U22, 06:52Z ruling 7; K445). No current session, or one whose record cannot be read, revokes nothing.
 const revokedNow = (root, proof, acts) => {
@@ -815,7 +900,10 @@ function cifixLineProblems(root, { rel, lines }) {
 			if (grant === '') problems.push(`cifix: ${rel} line ${i + 1} is attempt 2 with no grant: the grant is the id of the owner's accepted pop-up quoting the item`);
 			else if (!proofOk(l, acts, grant)) problems.push(`cifix: ${rel} line ${i + 1} is attempt 2 whose proof does not match: it needs the grant ${grant} as its id and an act quoting ${l.key}`);
 			else if (lines.some((o, k) => k !== i && o && o.grant === grant)) problems.push(`cifix: ${rel} line ${i + 1} reuses grant ${grant}: a pop-up yes is spent once`);
-			else if (!liveProof(root, l, acts, grant)) problems.push(`cifix: ${rel} line ${i + 1} is attempt 2 whose proof does not match the owner's accepted Yes at proof.session, grant ${grant}, ${l.key}`);
+			else {
+				const lp = liveProofResult(root, l, acts, grant);
+				if (!lp.ok) problems.push(`cifix: ${rel} line ${i + 1} is attempt 2 whose proof does not match the owner's accepted Yes at proof.session, grant ${grant}, ${l.key} [${lp.reason}]`);
+			}
 		} else if (l.attempt !== 1) problems.push(`cifix: ${rel} line ${i + 1} has attempt ${JSON.stringify(l.attempt)}: 1, or 2 with a grant`);
 	});
 	return problems;
@@ -957,20 +1045,37 @@ export function gateProblems(root, base, end, lines, main = null, bindBase = nul
 		// Ruling 1, with the proof (K399 U22 ruling 1, 05:25Z): a gate grant is the id ci-fix.mjs wrote in the line's proof, the
 		// proof's act quotes this gate line (the full act, or the line alone), and no other line uses that id. Where this
 		// session's record can be read, the pop-up is re-read live too.
-		const ownedBy = (text) => lines.some((l, k) => {
-			if (!l || l.key !== `gate:${f}:${text}` || typeof l.grant !== 'string' || l.grant.trim() === '') return false;
-			const grant = l.grant.trim();
-			const full = `ci-fix gate-yes ${f}:${text}`;
-			const acts = [full, text];
-			if (!proofOk(l, acts, grant) || lines.some((o, j) => j !== k && o && typeof o.grant === 'string' && o.grant.trim() === grant)) return false;
-			// A bare-line act (the line alone, no file) binds to a file only through proof.file, which must be this line's file.
-			if (l.proof.act !== full && (l.proof.file !== f || !inHistory(root, l.proof.sha))) return false;
-			const bindSha = bindBase ? commitOf(root, bindBase) : null;
-			const effBase = bindSha && bindSha !== commitOf(root, base) && sameGateKeyLines(root, base, bindBase, f, text) ? bindBase : base;
-			const binding = { branch: currentBranch(root), baseSha: commitOf(root, effBase), hunkSha: computeGateHunkSha(root, effBase, end, f, text) };
-			return liveProof(root, l, acts, grant, binding);
-		});
-		const GRANT_NEED = (text) => `(a cifix line {key: "gate:${f}:${text}", grant: the id of the owner's accepted pop-up quoting ci-fix gate-yes ${f}:${text}, with its proof, used by no other line})`;
+		const ownedStatus = (text) => {
+			let lastReason = '';
+			for (let k = 0; k < lines.length; k++) {
+				const l = lines[k];
+				if (!l || l.key !== `gate:${f}:${text}` || typeof l.grant !== 'string' || l.grant.trim() === '') continue;
+				const grant = l.grant.trim();
+				const full = `ci-fix gate-yes ${f}:${text}`;
+				const acts = [full, text];
+				if (!proofOk(l, acts, grant)) { lastReason = isPasskeyGrant(grant) ? 'passkey_missing_receipt' : 'proof_invalid'; continue; }
+				if (lines.some((o, j) => j !== k && o && typeof o.grant === 'string' && o.grant.trim() === grant)) { lastReason = 'grant_reused'; continue; }
+				// A bare-line act (the line alone, no file) binds to a file only through proof.file, which must be this line's file.
+				if (l.proof.act !== full && (l.proof.file !== f || !inHistory(root, l.proof.sha))) { lastReason = 'bare_line_unbound'; continue; }
+				// The (branch, baseSha, hunkSha) binding only a legacy kit-grant/3 reads; a passkey m7 receipt carries its own.
+				let binding = null;
+				if (!isPasskeyGrant(grant) && l.proof.kind !== 'm7') {
+					const bindSha = bindBase ? commitOf(root, bindBase) : null;
+					const effBase = bindSha && bindSha !== commitOf(root, base) && sameGateKeyLines(root, base, bindBase, f, text) ? bindBase : base;
+					binding = { branch: currentBranch(root), baseSha: commitOf(root, effBase), hunkSha: computeGateHunkSha(root, effBase, end, f, text) };
+				}
+				const lp = liveProofResult(root, l, acts, grant, binding);
+				if (lp.ok) return { ok: true, reason: '' };
+				lastReason = lp.reason;
+			}
+			return { ok: false, reason: lastReason };
+		};
+		const ownedBy = (text) => ownedStatus(text).ok;
+		const reasonTag = (text) => {
+			const r = ownedStatus(text).reason;
+			return r ? ` [${r}]` : '';
+		};
+		const GRANT_NEED = (text) => `(a cifix line {key: "gate:${f}:${text}", grant: the id of the owner's accepted pop-up quoting ci-fix gate-yes ${f}:${text}, with its proof, used by no other line})${reasonTag(text)}`;
 		// First pair each new gate line with its base line by (scope, key). A gate file holds every unpaired line, removed or new, as the
 		// hook's gateChange does (K399 U22 ruling 27.05Z), whether or not the other side changed.
 		const strict = GATE_FILE.test(f);
