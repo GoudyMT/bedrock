@@ -128,7 +128,7 @@ test('scanSource reports only calls that touch an added line, including one line
 	assert.deepEqual(rulesOf('tests/a.test.mjs', src, new Set()), []);
 	assert.deepEqual(rulesOf('tests/a.test.mjs', src, new Set([2])), [], 'an unrelated added line');
 	assert.deepEqual(rulesOf('tests/a.test.mjs', src, new Set([1])), ['1 CODEQL_SINGLE_PASS_SANITIZE']);
-	assert.deepEqual(rulesOf('tests/a.test.mjs', src, new Set([5])), ['5 CROSS_OS_JUNCTION_UNLINK']);
+	assert.deepEqual(rulesOf('tests/a.test.mjs', src, new Set([4])), ['4 CROSS_OS_JUNCTION_UNLINK']);
 	assert.deepEqual(rulesOf('scripts/a.mjs', "const t = s\n\t.replace(\n\t\t/<!--x-->/g,\n\t\t'',\n\t);", new Set([4])), ['2 CODEQL_SINGLE_PASS_SANITIZE'], 'an added line inside the call');
 	assert.deepEqual(rulesOf('README.md', SANITIZE_BAD), [], 'a file that is not JavaScript is not read');
 	assert.deepEqual(RULES, ['CODEQL_SINGLE_PASS_SANITIZE', 'CROSS_OS_JUNCTION_UNLINK', 'CROSS_OS_RAW_TMPDIR', 'CROSS_OS_PLANTED_WIN32_UNTAGGED']);
