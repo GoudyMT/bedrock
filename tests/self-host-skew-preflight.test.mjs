@@ -242,6 +242,7 @@ test('self-host S0 SPOF-04: a branch that ships its own verify scripts never has
 test('self-host fail closed: plan-check and both approve.mjs shapes stop when trusted-verify.mjs is missing or does not parse, and run when it is whole', () => {
 	const tools = kitTemp.makeTemp('skew-tools-');
 	fs.cpSync(path.resolve('user/kit-tools'), path.join(tools, 'kit-tools'), { recursive: true });
+	fs.cpSync(path.resolve('user/kit-hooks'), path.join(tools, 'kit-hooks'), { recursive: true });
 	const tool = path.join(tools, 'kit-tools');
 	const runCheck = () => spawnSync(process.execPath, [path.join(tool, 'plan-check.mjs'), '--help'], { cwd: tools, encoding: 'utf8' });
 	const control = runCheck();
