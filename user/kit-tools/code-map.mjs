@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import safeSpawn from './safe-spawn.cjs';
+import { hasSymlinkAncestor } from './safe-read.mjs';
 import { fileURLToPath } from 'node:url';
 
 export const MAX_FILE_BYTES = 512 * 1024;
@@ -1295,23 +1296,6 @@ function runGit(cwd, args, opts = {}) {
 	});
 	if (r.status !== 0) return null;
 	return opts.buffer ? r.stdout : (r.stdout || '');
-}
-
-function hasSymlinkAncestor(absPath) {
-	if (typeof absPath !== 'string' || !absPath) return true;
-	let cur = path.resolve(absPath);
-	for (;;) {
-		try {
-			const st = fs.lstatSync(cur);
-			if (st.isSymbolicLink()) return true;
-		} catch (err) {
-			if (!err || err.code !== 'ENOENT') return true;
-		}
-		const parent = path.dirname(cur);
-		if (parent === cur) break;
-		cur = parent;
-	}
-	return false;
 }
 
 function checkCommonDir(dirPath) {

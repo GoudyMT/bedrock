@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { hasSymlinkAncestor, readBoundedText } from './safe-read.mjs';
 
 export const MAX_INPUT_BYTES = 2048;
 export const MAX_AUDIT_FILE_BYTES = 65536;
@@ -147,41 +148,6 @@ export function auditPreferences(entries = [], opts = {}) {
 	return { deduped, duplicatesRemoved, escalations, autoEdits: 0, blocked, disabled: false };
 }
 
-function hasSymlinkAncestor(target) {
-	const abs = path.resolve(target);
-	const parsed = path.parse(abs);
-	let cur = parsed.root;
-	for (const part of abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean)) {
-		cur = path.join(cur, part);
-		if (process.platform === 'darwin' && (cur === '/var' || cur === '/tmp' || cur === '/etc')) continue;
-		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
-		if (!st) return false;
-		if (st.isSymbolicLink()) return true;
-	}
-	return false;
-}
-
-function assertSafeRegularFile(file, maxBytes) {
-	const st = fs.lstatSync(file);
-	if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) throw new Error('not a plain single-link regular file');
-	if (st.size > maxBytes) throw new Error(`file exceeds ${maxBytes} byte cap`);
-	let fd = null;
-	try {
-		fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-		const fst = fs.fstatSync(fd);
-		if (!fst.isFile() || fst.nlink !== 1 || fst.size > maxBytes || fst.dev !== st.dev || fst.ino !== st.ino) throw new Error('file changed or is not a plain regular file');
-		const buf = Buffer.alloc(fst.size);
-		let off = 0;
-		while (off < fst.size) {
-			const n = fs.readSync(fd, buf, off, fst.size - off, off);
-			if (n <= 0) break;
-			off += n;
-		}
-		return buf.subarray(0, off).toString('utf8');
-	} finally {
-		if (fd !== null) fs.closeSync(fd);
-	}
-}
 
 export function emitShiftLeftShadow(dir, payload = {}) {
 	try {
@@ -233,7 +199,7 @@ function main() {
 		}
 		let list;
 		try {
-			list = JSON.parse(assertSafeRegularFile(args[auditAt + 1], MAX_AUDIT_FILE_BYTES));
+			list = JSON.parse(readBoundedText(args[auditAt + 1], { maxBytes: MAX_AUDIT_FILE_BYTES }));
 		} catch (err) {
 			console.error(`shift-left audit refused: ${(err && err.message) || err}`);
 			process.exitCode = 1;

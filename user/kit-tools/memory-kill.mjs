@@ -6,7 +6,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { hasSymlinkAncestor, readRedRunKey, recordNameOf, signMemoryRow, verifyMemoryRow } from './contracts.mjs';
+import { readRedRunKey, recordNameOf, signMemoryRow, verifyMemoryRow } from './contracts.mjs';
+import { hasSymlinkAncestor, readBoundedText, SafeReadError } from './safe-read.mjs';
 import { assertSafeRegularFile, MemorySecurityError, writeAtomic } from './memory-core.mjs';
 import { verifyCanaryReceipt, verifyCanaryReceiptFile } from './memory-canary.mjs';
 import safeSpawn from './safe-spawn.cjs';
@@ -20,7 +21,6 @@ export const KILL_MAX_EPOCH = 2147483647;
 export const KILL_MAX_EPOCH_JUMP = 1024;
 
 const PRINTABLE_ASCII_TEXT = /^[\x20-\x7e\r\n\t]*$/;
-const OPEN_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
 
 function isObject(v) {
 	return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -53,51 +53,29 @@ function readSafeJsonNoFollow(filePath, stopAt) {
 	const st = assertSafeRegularFile(abs, { maxBytes: KILL_MAX_BYTES, stopAt });
 	if (!st) return { exists: false, value: null };
 
-	let fd;
+	let text;
 	try {
-		fd = fs.openSync(abs, OPEN_READ_FLAGS);
-		const fst = fs.fstatSync(fd);
-		if (!fst.isFile()) {
-			throw new MemorySecurityError(`kill file is not a regular file: ${abs}`, 'NOT_REGULAR_FILE');
-		}
-		if (fst.nlink !== 1) {
-			throw new MemorySecurityError(`kill file hardlink rejected (nlink=${fst.nlink}): ${abs}`, 'HARDLINK_REJECTED');
-		}
-		if (fst.size > KILL_MAX_BYTES) {
-			throw new MemorySecurityError(`kill file exceeds ${KILL_MAX_BYTES} bytes (${fst.size}): ${abs}`, 'FILE_OVERSIZE');
-		}
-		const buf = Buffer.allocUnsafe(fst.size);
-		let offset = 0;
-		while (offset < fst.size) {
-			const read = fs.readSync(fd, buf, offset, fst.size - offset, offset);
-			if (read === 0) break;
-			offset += read;
-		}
-		const text = buf.subarray(0, offset).toString('utf8');
-		if (!PRINTABLE_ASCII_TEXT.test(text)) {
-			throw new MemorySecurityError(`kill file contains non-ASCII or control bytes: ${abs}`, 'NON_ASCII_KILL_FILE');
-		}
-		let parsed;
-		try {
-			parsed = JSON.parse(text);
-		} catch {
-			throw new MemorySecurityError(`corrupt kill JSON: ${abs}`, 'CORRUPT_KILL_JSON');
-		}
-		if (!isObject(parsed)) {
-			throw new MemorySecurityError(`kill file JSON must be an object: ${abs}`, 'INVALID_KILL_DOC');
-		}
-		return { exists: true, value: parsed };
+		text = readBoundedText(abs, { maxBytes: KILL_MAX_BYTES, stopAt });
 	} catch (err) {
-		if (err instanceof MemorySecurityError) throw err;
-		if (err && (err.code === 'ELOOP' || err.code === 'EINVAL')) {
-			throw new MemorySecurityError(`O_NOFOLLOW rejected symlink: ${abs}`, 'SYMLINK_REJECTED');
-		}
-		throw new MemorySecurityError(`failed reading kill file ${abs}: ${err.message}`, 'KILL_READ_FAULT');
-	} finally {
-		if (fd !== undefined) {
-			try { fs.closeSync(fd); } catch { /* ignore close fault */ }
-		}
+		if (!(err instanceof SafeReadError)) throw new MemorySecurityError(`failed reading kill file ${abs}: ${err.message}`, 'KILL_READ_FAULT');
+		if (err.code === 'MISSING_FILE') return { exists: false, value: null };
+		// The shared reader's codes are the kill file's own, except its two read faults, which keep the kill file's name.
+		const code = err.code === 'READ_FAULT' || err.code === 'FILE_CHANGED' ? 'KILL_READ_FAULT' : err.code;
+		throw new MemorySecurityError(`kill file ${err.message}`, code);
 	}
+	if (!PRINTABLE_ASCII_TEXT.test(text)) {
+		throw new MemorySecurityError(`kill file contains non-ASCII or control bytes: ${abs}`, 'NON_ASCII_KILL_FILE');
+	}
+	let parsed;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		throw new MemorySecurityError(`corrupt kill JSON: ${abs}`, 'CORRUPT_KILL_JSON');
+	}
+	if (!isObject(parsed)) {
+		throw new MemorySecurityError(`kill file JSON must be an object: ${abs}`, 'INVALID_KILL_DOC');
+	}
+	return { exists: true, value: parsed };
 }
 
 function validateKillDoc(doc, label = 'memory-kill.json') {
