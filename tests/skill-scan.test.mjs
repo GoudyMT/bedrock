@@ -710,7 +710,7 @@ test('227 skillPathHostileReason rejects .., control chars, UNC, NT, device name
     'C:\\skills\\SKILL~1', 'C:\\Users\\RUNNER~1\\skills\\x', 'skill~1',
   ];
   for (const p of bad) assert.ok(skillCore.skillPathHostileReason(p), `must reject: ${JSON.stringify(p)}`);
-  const good = ['C:\\Users\\max\\.claude\\skills\\alpha', '/home/max/.claude/skills/alpha', 'my-long-skill-name~2', 'com10', 'console', 'tilde~name'];
+  const good = ['C:\\Users\\example\\.claude\\skills\\alpha', '/home/example/.claude/skills/alpha', 'my-long-skill-name~2', 'com10', 'console', 'tilde~name'];
   for (const p of good) assert.equal(skillCore.skillPathHostileReason(p), null, `must accept: ${JSON.stringify(p)}`);
 
   // A link whose own name is an 8.3 name is rejected even though it resolves cleanly.

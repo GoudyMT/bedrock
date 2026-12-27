@@ -6,8 +6,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
+import kitTemp from '../project/.claude/kit-temp.cjs';
 import { test } from './harness.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -22,7 +22,7 @@ function loaded() {
 }
 
 function tmp() {
-	return fs.mkdtempSync(path.join(os.tmpdir(), 'tool-helpers-'));
+	return kitTemp.makeTemp('tool-helpers-');
 }
 
 // why: catches missing exports in tool-helpers.cjs across all 15 deduplicated shared helpers
@@ -134,7 +134,7 @@ test('sameRepo: one folder by two spellings is the same; strings only', () => {
 	const dir = tmp();
 	try {
 		assert.equal(h.sameRepo(dir, path.join(dir, '.', 'x', '..')), true);
-		assert.equal(h.sameRepo(dir, os.tmpdir()), false);
+		assert.equal(h.sameRepo(dir, path.dirname(dir)), false);
 		assert.equal(h.sameRepo('', dir), false);
 		assert.equal(h.sameRepo(dir, null), false);
 		assert.equal(h.sameRepo(path.join(dir, 'gone'), path.join(dir, 'gone')), true);

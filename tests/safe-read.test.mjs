@@ -5,8 +5,8 @@
 // invariants run through the module's { platform, fs } seam so they are checked on every OS the suite runs on.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import kitTemp from '../project/.claude/kit-temp.cjs';
 import { test } from './harness.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -20,7 +20,7 @@ const {
 } = mod;
 
 function tmp() {
-	return fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'safe-read-')));
+	return fs.realpathSync.native(kitTemp.makeTemp('safe-read-'));
 }
 
 // A symlink that works on every OS: a junction for a folder on Windows (no privilege needed), a plain symlink elsewhere.
@@ -140,7 +140,7 @@ test('a caller maxBytes below the ceiling wins; one above it is clamped to 512 K
 
 // why: catches TOCTOU dev/ino swap, O_NOFOLLOW ELOOP, post-open ancestor swap, and READ_FAULT through opts.fs
 test('readBoundedFile honors opts.fs and catches TOCTOU swap, O_NOFOLLOW ELOOP, parent swap, and READ_FAULT', () => {
-	const target = path.resolve(os.tmpdir(), 'sr-toctou', 'a.txt');
+	const target = path.resolve(path.parse(HERE).root, 'sr-toctou', 'a.txt');
 	const plainStat = (over = {}) => ({ isSymbolicLink: () => false, isFile: () => true, nlink: 1, size: 3, dev: 1, ino: 10, ...over });
 	const baseMock = (over = {}) => ({
 		lstatSync: (p) => (p === target ? plainStat() : { isSymbolicLink: () => false }),
@@ -307,7 +307,7 @@ test('hasSymlinkAncestor: stopAt is inclusive and ends the walk', { windows: 'al
 
 // why: guards rule:security-standards hasSymlinkAncestor fails closed on every non-ENOENT error
 test('invariant 1: fail closed on any error that is not ENOENT', () => {
-	const base = path.resolve(os.tmpdir(), 'sr-fail');
+	const base = path.resolve(path.parse(HERE).root, 'sr-fail');
 	const leaf = path.join(base, 'a', 'b');
 	for (const code of ['EACCES', 'EPERM', 'EIO', 'ELOOP', 'ENOTDIR', 'UNKNOWN']) {
 		const fsImpl = fakeFs({ [path.join(base, 'a')]: { lstatCode: code } });
@@ -322,7 +322,7 @@ test('invariant 1: fail closed on any error that is not ENOENT', () => {
 
 // why: guards rule:security-standards hasSymlinkAncestor detects Windows junctions through readlink
 test('invariant 2: a Windows junction that lstat calls plain is found through readlink', () => {
-	const base = path.resolve(os.tmpdir(), 'sr-junction');
+	const base = path.resolve(path.parse(HERE).root, 'sr-junction');
 	const junction = path.join(base, 'jct');
 	const leaf = path.join(junction, 'file.txt');
 	const fsImpl = fakeFs({ [junction]: { junction: true } });
@@ -375,7 +375,7 @@ test('invariant 3: macOS /var, /tmp and /etc are skipped on darwin and only ther
 
 // why: guards rule:security-standards stopAt compares case-insensitively on win32 and darwin only
 test('invariant 4: stopAt compares case-insensitively on win32 and darwin only', () => {
-	const base = path.resolve(os.tmpdir(), 'sr-case');
+	const base = path.resolve(path.parse(HERE).root, 'sr-case');
 	const target = path.join(base, 'stop', 'leaf.txt');
 	const stopUpper = path.join(base, 'STOP');
 	const fsImpl = fakeFs({ [base]: { link: true } });
@@ -390,7 +390,7 @@ test('invariant 4: stopAt compares case-insensitively on win32 and darwin only',
 
 // why: guards rule:security-standards HOST_PATH_RE matches drive, UNC, and home paths while ignoring relative paths
 test('HOST_PATH_RE matches drive, UNC and home-folder paths and leaves relative paths alone', () => {
-	for (const p of ['C:\\Users\\Max\\Desktop\\x.txt', 'c:/Users/max/x', '\\\\server\\share\\dir\\f', '/Users/max/Desktop/x', '/home/max/.ssh/id', '/root/.bashrc']) {
+	for (const p of ['C:\\Users\\Example\\Desktop\\x.txt', 'c:/Users/example/x', '\\\\server\\share\\dir\\f', '/Users/example/Desktop/x', '/home/example/.ssh/id', '/root/.bashrc']) {
 		assert.ok(HOST_PATH_RE.test(`opened ${p} ok`), p);
 	}
 	for (const p of ['tests/safe-read.test.mjs', './user/kit-tools/a.mjs', 'user/kit-tools/Users/x', 'https://example.com/home/page', 'a:b', 'v2.6.1']) {
@@ -431,14 +431,14 @@ test('scrubText removes every secret shape secret-patterns.mjs knows, and none l
 
 // why: catches global-regex lastIndex state carry-over across repeated scrubText calls
 test('scrubText is stateless across calls (no global-regex lastIndex carry-over)', () => {
-	const line = `token ghp_${'x9Y8'.repeat(9)} at C:\\Users\\Max\\f`;
+	const line = `token ghp_${'x9Y8'.repeat(9)} at C:\\Users\\Example\\f`;
 	const first = scrubText(line);
 	for (let i = 0; i < 5; i += 1) assert.equal(scrubText(line), first);
 	assert.ok(!SECRET_RE_LEAK(first));
 });
 
 function SECRET_RE_LEAK(text) {
-	return /ghp_|Max/.test(text);
+	return /ghp_|Example/.test(text);
 }
 
 // why: catches secret prefix leakage when scrubText truncates output with maxLength
