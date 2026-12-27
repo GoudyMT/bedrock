@@ -715,7 +715,187 @@ function normDirKey(p) {
   return process.platform === 'win32' ? pos.toLowerCase() : pos;
 }
 
-export function computeSkillSnapshot(skillRoots) {
+// Pre-existing skill symlink pinning (Intake #227).
+// WHY: a symlinked skill folder cannot be hashed in place (treeHash64 refuses a symlink root), so SessionStart pins what
+// the link was at startup (resolved path, exact raw target text, SKILL.md hash, tree hash) and verify compares live state
+// to that pin. The pin lives in snap.skills[n].pinsByDir, the only part of the snapshot the hook HMAC-signs; the unsigned
+// skillsByDir is never read for a link, so a forged copy of it cannot launder a planted link.
+const DEVICE_NAME_RE = /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+// Real 8.3 short names: up to 6 base chars, then ~N, then an optional extension of up to 3 chars (RUNNER~1, SKILL~1).
+const SHORT_NAME_RE = /^[^~]{1,6}~[0-9]+(?:\.[^.]{0,3})?$/;
+const TOOL_SAFE_DIRS = ['.claude', '.agents', '.gemini', '.codex', '.orca', '.t3'];
+
+/**
+ * Explain why a path string is hostile for a skill symlink, or return null.
+ * Applied to the link's own entry name and to its resolved path only, never to the raw target text: a runner whose
+ * raw target is a short-path alias (RUNNER~1) that resolves cleanly must not be blocked.
+ *
+ * Args:
+ *     p: entry name or resolved path
+ *
+ * Returns:
+ *     A short reason string, or null when the path is acceptable.
+ */
+export function skillPathHostileReason(p) {
+  const s = String(p);
+  if (/[\x00-\x1F\x7F]/.test(s)) return 'control character in path';
+  if (/^\\\\\?\\UNC\\/i.test(s)) return 'UNC path (\\\\?\\UNC\\)';
+  if (/^\\\?\?\\/.test(s)) return 'NT object path (\\??\\)';
+  if (/^\\\\[?.]\\/.test(s)) return 'NT or device namespace path';
+  if (/^[\\/]{2}/.test(s)) return 'UNC path';
+  for (const seg of s.split(/[\\/]+/)) {
+    if (seg === '..') return 'parent traversal (..)';
+    if (DEVICE_NAME_RE.test(seg)) return `device name (${seg})`;
+    if (SHORT_NAME_RE.test(seg)) return `8.3 short name (${seg})`;
+  }
+  return null;
+}
+
+function realOr(p) {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+function pathWithin(child, root) {
+  const fold = (x) => (process.platform === 'win32' ? x.toLowerCase() : x);
+  const rel = path.relative(fold(root), fold(child));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+function tempRoots() {
+  const home = os.homedir();
+  const list = [os.tmpdir(), process.env.TEMP, process.env.TMP, process.env.TMPDIR, path.join(home, 'AppData', 'Local', 'Temp'), '/var/tmp', '/tmp'];
+  if (process.platform === 'win32') list.push(path.join(process.env.SystemRoot || process.env.windir || 'C:\\Windows', 'Temp'));
+  return list.filter(Boolean).map(realOr);
+}
+
+function defaultSafeRoots(skillRoots) {
+  const home = os.homedir();
+  const roots = TOOL_SAFE_DIRS.map((d) => path.join(home, d));
+  for (const base of ['Roaming', 'Local']) {
+    for (const app of ['Orca', 'T3', 'T3 Code']) roots.push(path.join(home, 'AppData', base, app));
+  }
+  const homeReal = realOr(home);
+  for (const r of skillRoots || []) {
+    if (!r || !fs.existsSync(r)) continue;
+    const real = realOr(r);
+    roots.push(real);
+    // Parents of a skill root count as safe only while they are not the home folder or anything above it.
+    let parent = path.dirname(real);
+    while (parent !== path.dirname(parent) && !pathWithin(homeReal, parent)) {
+      roots.push(parent);
+      parent = path.dirname(parent);
+    }
+  }
+  return roots.map(realOr);
+}
+
+/**
+ * Validate one skill symlink at SessionStart before it is pinned.
+ * Fails closed on hostile names, unresolvable links (ELOOP/ENOENT/ENOTDIR), temp and outside-root targets,
+ * and targets whose SKILL.md is missing or not a regular file.
+ *
+ * Args:
+ *     linkPath: the symlink (or junction) entry inside a skills root
+ *     opts: { safeRoots } an explicit list that replaces the defaults (temp exclusion included);
+ *           { skillRoots } the roots being snapshotted, used for the default safe roots
+ *
+ * Returns:
+ *     { ok: true, realPath, rawTargetExact, skillMdSha256 } or { ok: false, reason }
+ */
+export function validateSkillSymlink(linkPath, opts = {}) {
+  const fail = (reason) => ({ ok: false, reason });
+  const link = path.resolve(linkPath);
+  let st;
+  try {
+    st = fs.lstatSync(link);
+  } catch (e) {
+    return fail(`symlink unreadable (${e && e.code ? e.code : 'error'})`);
+  }
+  if (!st.isSymbolicLink()) return fail('entry is not a symlink');
+  const nameBad = skillPathHostileReason(path.basename(link));
+  if (nameBad) return fail(`entry name rejected: ${nameBad}`);
+  let rawTargetExact;
+  let realPath;
+  try {
+    rawTargetExact = fs.readlinkSync(link);
+    realPath = fs.realpathSync.native(link);
+  } catch (e) {
+    return fail(`symlink does not resolve (${e && e.code ? e.code : 'error'})`);
+  }
+  const pathBad = skillPathHostileReason(realPath);
+  if (pathBad) return fail(`resolved path rejected: ${pathBad}`);
+  try {
+    if (!fs.statSync(realPath).isDirectory()) return fail('symlink target is not a directory');
+  } catch (e) {
+    return fail(`symlink target unreadable (${e && e.code ? e.code : 'error'})`);
+  }
+  const explicit = Array.isArray(opts.safeRoots);
+  // Temp exclusion runs FIRST, before any safe root: a temp folder is writable by any process, so a link into it is never trusted.
+  if (!explicit && tempRoots().some((t) => pathWithin(realPath, t))) return fail('symlink target is inside a temp folder');
+  const safe = explicit ? opts.safeRoots.map(realOr) : defaultSafeRoots(opts.skillRoots);
+  if (!safe.some((r) => pathWithin(realPath, r))) return fail('symlink target is outside every safe root');
+  const skillMd = path.join(realPath, 'SKILL.md');
+  let mst;
+  try {
+    mst = fs.lstatSync(skillMd);
+  } catch {
+    return fail('symlink target has no SKILL.md');
+  }
+  if (mst.isSymbolicLink() || !mst.isFile()) return fail('SKILL.md in symlink target is not a regular file');
+  const skillMdSha256 = crypto.createHash('sha256').update(fs.readFileSync(skillMd)).digest('hex');
+  return { ok: true, realPath, rawTargetExact, skillMdSha256 };
+}
+
+function collectFileHashes(dir) {
+  const files = {};
+  const walkFiles = (d, rel) => {
+    for (const ent of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      const fp = path.join(d, ent.name);
+      const rp = rel ? `${rel}/${ent.name}` : ent.name;
+      const fst = fs.lstatSync(fp);
+      if (fst.isDirectory()) walkFiles(fp, rp);
+      else if (fst.isFile()) files[rp] = crypto.createHash('sha256').update(fs.readFileSync(fp)).digest('hex');
+    }
+  };
+  walkFiles(dir, '');
+  return files;
+}
+
+/**
+ * Compare a live skill symlink to its signed pin.
+ *
+ * Args:
+ *     full: the symlink path in the skills root
+ *     pin: the pin from baseline.skills[n].pinsByDir[dir]
+ *
+ * Returns:
+ *     A tamper reason string, or null when the link still matches its pin.
+ */
+function checkPinnedSymlink(full, pin) {
+  for (const k of ['realPath', 'rawTargetExact', 'skillMdSha256', 'treeHash']) {
+    if (typeof pin[k] !== 'string') return 'symlink pin malformed';
+  }
+  try {
+    // rawTargetExact is compared byte for byte, so a case-variant retarget to the same folder is still caught.
+    if (fs.readlinkSync(full) !== pin.rawTargetExact) return 'symlink retargeted (raw target changed)';
+    const real = fs.realpathSync.native(full);
+    if (real !== pin.realPath) return 'symlink retargeted (resolved path changed)';
+    const skillMd = path.join(real, 'SKILL.md');
+    const mst = fs.lstatSync(skillMd);
+    if (mst.isSymbolicLink() || !mst.isFile()) return 'SKILL.md in symlink target is not a regular file';
+    if (crypto.createHash('sha256').update(fs.readFileSync(skillMd)).digest('hex') !== pin.skillMdSha256) return 'mid-session SKILL.md drift';
+    if (treeHash64(real) !== pin.treeHash) return 'mid-session treeHash drift';
+  } catch (err) {
+    return `symlink target check failed: ${err && err.message ? err.message : err}`;
+  }
+  return null;
+}
+
+export function computeSkillSnapshot(skillRoots, opts = {}) {
   const skills = {};
   const skillsByDir = {};
   const roots = Array.isArray(skillRoots) ? skillRoots : [skillRoots];
@@ -726,27 +906,35 @@ export function computeSkillSnapshot(skillRoots) {
     for (const e of entries) {
       const full = path.join(rootAbs, e.name);
       const st = fs.lstatSync(full);
-      if (st.isSymbolicLink() || !st.isDirectory()) continue;
+      if (st.isSymbolicLink()) {
+        // A link that fails validation (or whose target tree cannot be hashed) is left unpinned: verify then denies it.
+        const v = validateSkillSymlink(full, { ...opts, skillRoots: roots });
+        if (!v.ok) continue;
+        let linkHash;
+        try {
+          linkHash = treeHash64(v.realPath);
+        } catch {
+          continue;
+        }
+        const linkKey = normDirKey(full);
+        const pin = { realPath: v.realPath, rawTargetExact: v.rawTargetExact, skillMdSha256: v.skillMdSha256, treeHash: linkHash };
+        const before = skills[e.name];
+        skills[e.name] = before
+          ? { ...before, pinsByDir: { ...(before.pinsByDir || {}), [linkKey]: pin } }
+          : { dir: linkKey, treeHash: linkHash, files: collectFileHashes(v.realPath), byDir: {}, pinsByDir: { [linkKey]: pin } };
+        continue;
+      }
+      if (!st.isDirectory()) continue;
       if (!fs.existsSync(path.join(full, 'SKILL.md'))) continue;
       const hash = treeHash64(full);
-      const files = {};
-      const walkFiles = (d, rel) => {
-        for (const ent of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
-          const fp = path.join(d, ent.name);
-          const rp = rel ? `${rel}/${ent.name}` : ent.name;
-          const fst = fs.lstatSync(fp);
-          if (fst.isDirectory()) walkFiles(fp, rp);
-          else if (fst.isFile()) files[rp] = crypto.createHash('sha256').update(fs.readFileSync(fp)).digest('hex');
-        }
-      };
-      walkFiles(full, '');
+      const files = collectFileHashes(full);
       const dirKey = normDirKey(full);
       const prev = skills[e.name];
       const byDir = prev && prev.byDir
         ? { ...prev.byDir, [dirKey]: hash }
         : { ...(prev && prev.dir ? { [normDirKey(prev.dir)]: prev.treeHash } : {}), [dirKey]: hash };
       const entry = { skill: e.name, dir: dirKey, treeHash: hash, files, byDir };
-      skills[e.name] = { dir: dirKey, treeHash: hash, files, byDir };
+      skills[e.name] = { dir: dirKey, treeHash: hash, files, byDir, ...(prev && prev.pinsByDir ? { pinsByDir: prev.pinsByDir } : {}) };
       skillsByDir[dirKey] = entry;
     }
   }
@@ -781,6 +969,7 @@ export function verifySkillSnapshot(skillRoots, baseline) {
   const removed = [];
   const seen = new Set();
   const seenDirsBySkill = new Map();
+  const seenPins = new Set();
   const roots = Array.isArray(skillRoots) ? skillRoots : [skillRoots];
   for (const r of roots) {
     if (!r || !fs.existsSync(r)) continue;
@@ -789,7 +978,19 @@ export function verifySkillSnapshot(skillRoots, baseline) {
       const full = path.join(rootAbs, e.name);
       const st = fs.lstatSync(full);
       if (st.isSymbolicLink()) {
-        tampered.push({ skill: e.name, reason: 'symlink planted in skills directory' });
+        // Only the HMAC-signed baseline.skills pin can vouch for a link; the unsigned skillsByDir is never consulted here.
+        const linkKey = normDirKey(full);
+        const signed = Object.hasOwn(baseline.skills, e.name) ? baseline.skills[e.name] : null;
+        const pins = signed && signed.pinsByDir && typeof signed.pinsByDir === 'object' ? signed.pinsByDir : null;
+        const pin = pins && Object.hasOwn(pins, linkKey) && pins[linkKey] && typeof pins[linkKey] === 'object' ? pins[linkKey] : null;
+        if (!pin) {
+          tampered.push({ skill: e.name, reason: 'symlink planted in skills directory' });
+          continue;
+        }
+        seenPins.add(`${e.name}\0${linkKey}`);
+        seen.add(useByDir ? linkKey : e.name);
+        const bad = checkPinnedSymlink(full, pin);
+        if (bad) tampered.push({ skill: e.name, reason: bad });
         continue;
       }
       if (!st.isDirectory()) continue;
@@ -849,6 +1050,16 @@ export function verifySkillSnapshot(skillRoots, baseline) {
           }
         }
       }
+    }
+  }
+  // A pinned link that is gone (removed, or swapped for a directory) is a removal even when the skill name is still present.
+  for (const [name, entry] of Object.entries(baseline.skills)) {
+    if (!entry || !entry.pinsByDir || typeof entry.pinsByDir !== 'object') continue;
+    for (const pinKey of Object.keys(entry.pinsByDir)) {
+      if (seenPins.has(`${name}\0${normDirKey(pinKey)}`)) continue;
+      if (tampered.some((t) => t.skill === name && t.reason === 'skill removed mid-session')) continue;
+      removed.push(name);
+      tampered.push({ skill: name, reason: 'skill removed mid-session' });
     }
   }
   const ok = tampered.length === 0;
