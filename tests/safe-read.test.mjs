@@ -166,6 +166,19 @@ test('readBoundedFile honors opts.fs and catches TOCTOU swap, O_NOFOLLOW ELOOP, 
 		openSync: () => { opened = true; return 42; },
 	});
 	assert.equal(codeOf(() => readBoundedFile(target, { fs: swapMock })), 'FILE_CHANGED');
+	// Unresolved OS aliases (macOS /var -> /private/var, Win32 8.3 short names) with stopAt=null must succeed when realpath stays stable, and fail closed if realpath shifts across open.
+	const stableAliasMock = baseMock({
+		realpathSync: () => path.join(path.dirname(target), '..', 'private', 'sr-toctou', 'a.txt'),
+		statSync: () => plainStat(),
+	});
+	assert.equal(readBoundedText(target, { platform: 'darwin', fs: stableAliasMock }), 'abc');
+	assert.equal(readBoundedText(target, { platform: 'win32', fs: stableAliasMock }), 'abc');
+	let realCalls = 0;
+	const shiftedRealMock = baseMock({
+		realpathSync: () => (++realCalls === 1 ? target : path.join(path.dirname(target), 'other.txt')),
+		statSync: () => plainStat(),
+	});
+	assert.equal(codeOf(() => readBoundedFile(target, { platform: 'darwin', fs: shiftedRealMock })), 'FILE_CHANGED');
 });
 
 // why: guards rule:security-standards symlinked leaf files are refused before reading
