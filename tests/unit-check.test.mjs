@@ -1500,3 +1500,243 @@ test('KIT_ONLY: a refactor right after a red commit compares whole-file runs, no
 	assert.equal(r.status, 0, r.stdout + r.stderr);
 	assert.ok(readLog(log).some((x) => x.only !== null), 'the red commit ran a KIT_ONLY list');
 });
+
+// #225-C1 (Per-Unit test-check): at unit exit, a kit tree's own test files are graded by the TRUSTED test-check.mjs
+// (R5-F7: never repo/scripts), from the default main's merge-base, with a K24 --budget, and no switch turns it off.
+const TC_DEPS = ['scripts/test-check.mjs', 'scripts/mutation-check.mjs', 'scripts/test-run.mjs', 'user/kit-hooks/why-rule.cjs', 'project/.claude/kit-temp.cjs', 'user/kit-tools/unit-check.mjs'];
+const UC_URL = new URL('../user/kit-tools/unit-check.mjs', import.meta.url).href;
+
+// A stand-in for test-check.mjs: logs its arguments, prints a line on each stream, then exits with `exit` or hangs.
+const stubSource = (log, { exit = 0, hang = false } = {}) => [
+	"import fs from 'node:fs';",
+	`fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv: process.argv.slice(2) }) + '\\n');`,
+	"console.log('stub out');",
+	"console.error('stub err');",
+	hang ? 'setInterval(() => {}, 1000);' : `process.exitCode = ${exit};`,
+].join('\n') + '\n';
+const outsideStub = (opts) => {
+	const d = kitTemp.makeTemp('uc-stub-');
+	const log = path.join(d, 'log.jsonl');
+	const script = path.join(d, 'test-check.mjs');
+	fs.writeFileSync(script, stubSource(log, opts));
+	return { script, log };
+};
+const stubRows = (log) => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+
+// A kit-shaped repo: main holds the six trusted-tool files, then branch `unit` holds one red test commit and is checked out.
+function tcRepo({ config = '{}\n', deps = {} } = {}) {
+	const dir = kitTemp.makeTemp('unit-check-tc-');
+	gitOut(dir, 'init', '-q', '-b', 'main');
+	commit(dir, 'chore: base', {
+		'kit.config.json': config,
+		'scripts/kit.mjs': '// kit\n',
+		'rules/README.md': 'rules\n',
+		'src/add.mjs': BASE_SRC,
+		'tests/add.test.mjs': BASE_FILE,
+		...Object.fromEntries(TC_DEPS.map((f) => [f, `// ${f}\n`])),
+		...deps,
+	});
+	gitOut(dir, 'checkout', '-q', '-b', 'unit');
+	commit(dir, 'test: adds two numbers', { 'tests/add.test.mjs': RED_FILE });
+	return dir;
+}
+
+// why: catches the trusted test-check run on the wrong base or files, or without the K24 --budget that lets a big suite degrade instead of being killed
+// planted: {"file":"user/kit-tools/unit-check.mjs","was":"const budget = Math.floor(timeoutMs * 0.8 / 1000);","to":"const budget = Math.floor(timeoutMs / 1000);"}
+test('unitTestCheckFaults runs the trusted test-check at the main merge-base, strict, with --budget 80 percent of the timeout and the unit\'s files', async () => {
+	const mod = await import(UC_URL);
+	const dir = tcRepo();
+	const pointOfBranch = gitOut(dir, 'rev-parse', 'main');
+	// main moves on after the unit branched: the base stays the branch point, not main's new tip.
+	gitOut(dir, 'checkout', '-q', 'main');
+	commit(dir, 'chore: main moves on', { 'NOTES.md': 'later\n' });
+	gitOut(dir, 'checkout', '-q', 'unit');
+	const stub = outsideStub();
+	assert.deepEqual(mod.unitTestCheckFaults(dir, { files: ['tests/add.test.mjs', 'tests/sum.test.mjs'], candidates: [stub.script] }), []);
+	assert.deepEqual(stubRows(stub.log).map((r) => r.argv), [[pointOfBranch, '--strict', '--budget', '144', '--files', 'tests/add.test.mjs,tests/sum.test.mjs']], '180 s -> 144 s');
+	const other = outsideStub();
+	assert.deepEqual(mod.unitTestCheckFaults(dir, { files: ['tests/add.test.mjs'], candidates: [other.script], timeoutMs: 100000 }), []);
+	assert.equal(stubRows(other.log)[0].argv[3], '80', 'floor(100000 * 0.8 / 1000)');
+	const idle = outsideStub();
+	assert.deepEqual(mod.unitTestCheckFaults(dir, { files: [], candidates: [idle.script] }), []);
+	assert.equal(stubRows(idle.log).length, 0, 'a unit with no test file under tests/ grades nothing');
+});
+
+// why: catches a timed-out run reported as findings or as "could not run", so a slow suite looks like a bad test
+// planted: {"file":"user/kit-tools/unit-check.mjs","was":"if (r.error?.code === 'ETIMEDOUT' || (r.status === null && r.signal)) return [","to":"if (false) return ["}
+test('unitTestCheckFaults names findings (exit 1), a run that could not start (exit 2) and a timeout each on its own line', async () => {
+	const mod = await import(UC_URL);
+	const dir = tcRepo();
+	const found = mod.unitTestCheckFaults(dir, { files: ['tests/add.test.mjs'], candidates: [outsideStub({ exit: 1 }).script] });
+	assert.match(found[0], /^unit test check: findings in the unit's tests/);
+	assert.match(found.join('\n'), /stub out/, 'the check\'s own output is kept');
+	const broke = mod.unitTestCheckFaults(dir, { files: ['tests/add.test.mjs'], candidates: [outsideStub({ exit: 2 }).script] });
+	assert.match(broke[0], /^unit test check: could not run \(exit 2\)/);
+	const slow = mod.unitTestCheckFaults(dir, { files: ['tests/add.test.mjs'], candidates: [outsideStub({ hang: true }).script], timeoutMs: 2000 });
+	assert.match(slow[0], /^unit test check: timed out, killed after 2s \(budget 1s\)/);
+	assert.doesNotMatch(slow[0], /findings|could not run/, 'a timeout has its own line');
+});
+
+// why: catches a missing trusted test-check.mjs passing the unit instead of failing closed
+// planted: {"file":"user/kit-tools/unit-check.mjs","was":"if (!script) return [","to":"if (false) return ["}
+test('unitTestCheckFaults fails closed when no trusted test-check.mjs exists beside the tool', async () => {
+	const mod = await import(UC_URL);
+	const dir = tcRepo();
+	const faults = mod.unitTestCheckFaults(dir, { files: ['tests/add.test.mjs'], candidates: [path.join(dir, 'nowhere', 'test-check.mjs')] });
+	assert.equal(faults.length, 1);
+	assert.match(faults[0], /no trusted test-check\.mjs beside unit-check\.mjs/);
+});
+
+// why: catches R5-F7 self-grading: a unit that edits test-check.mjs or one of its 5 helpers being graded by its own edit
+// planted: {"file":"user/kit-tools/unit-check.mjs","was":"if (moved.size) return [","to":"if (false) return ["}
+test('R5-F7: a trusted copy inside the repo is refused when any of its 6 files changed since the base or is dirty', async () => {
+	const mod = await import(UC_URL);
+	const run = (dir, script) => mod.unitTestCheckFaults(dir, { files: ['tests/add.test.mjs'], candidates: [script] });
+	const inRepo = () => {
+		const log = path.join(kitTemp.makeTemp('uc-stub-'), 'log.jsonl');
+		const dir = tcRepo({ deps: { 'scripts/test-check.mjs': stubSource(log) } });
+		return { dir, log, script: path.join(dir, 'scripts', 'test-check.mjs') };
+	};
+	// Control: nothing changed, so the in-repo copy is the base's own and runs.
+	const clean = inRepo();
+	assert.deepEqual(run(clean.dir, clean.script), []);
+	assert.equal(stubRows(clean.log).length, 1, 'an unchanged in-repo copy runs');
+	for (const dep of TC_DEPS) {
+		const committed = inRepo();
+		commit(committed.dir, 'chore: touch a trusted file', { [dep]: `${fs.readFileSync(path.join(committed.dir, dep), 'utf8')}// unit edit\n` });
+		const a = run(committed.dir, committed.script);
+		assert.match(a.join('\n'), /cannot grade itself/, `${dep} changed in a commit`);
+		assert.ok(a.join('\n').includes(dep), `names ${dep}`);
+		assert.equal(stubRows(committed.log).length, 0, `${dep}: the edited tool never ran`);
+		const dirty = inRepo();
+		fs.appendFileSync(path.join(dirty.dir, dep), '// dirty edit\n');
+		const b = run(dirty.dir, dirty.script);
+		assert.match(b.join('\n'), /cannot grade itself/, `${dep} dirty in the working tree`);
+		assert.equal(stubRows(dirty.log).length, 0, `${dep}: dirty, the tool never ran`);
+	}
+	// A copy outside the repo is the installed kit's own: the unit's edits to the repo's copies do not matter.
+	const outside = outsideStub();
+	const edited = tcRepo();
+	commit(edited, 'chore: touch a trusted file', { 'scripts/test-check.mjs': '// unit edit\n' });
+	assert.deepEqual(run(edited, outside.script), []);
+	assert.equal(stubRows(outside.log).length, 1, 'an installed copy runs whatever the repo edited');
+});
+
+// why: catches --test-check-base accepting HEAD or a commit off HEAD's history, which grades no change or the wrong one
+// planted: {"file":"user/kit-tools/unit-check.mjs","was":"if (sha === head.stdout.trim()) return {","to":"if (false) return {"}
+test('resolveTestCheckBase takes the main merge-base by default and refuses HEAD, a non-ancestor and a non-commit', async () => {
+	const mod = await import(UC_URL);
+	const dir = tcRepo();
+	const tip = gitOut(dir, 'rev-parse', 'main');
+	assert.deepEqual(mod.resolveTestCheckBase(dir, undefined), { base: tip });
+	assert.deepEqual(mod.resolveTestCheckBase(dir, 'main'), { base: tip });
+	assert.match(mod.resolveTestCheckBase(dir, 'HEAD').error, /is HEAD/);
+	assert.match(mod.resolveTestCheckBase(dir, gitOut(dir, 'rev-parse', 'HEAD')).error, /is HEAD/);
+	gitOut(dir, 'checkout', '-q', '-b', 'side', 'main');
+	const sibling = commit(dir, 'chore: side work', { 'SIDE.md': 'x\n' });
+	gitOut(dir, 'checkout', '-q', 'unit');
+	assert.match(mod.resolveTestCheckBase(dir, sibling).error, /not an ancestor of HEAD/);
+	assert.match(mod.resolveTestCheckBase(dir, 'no-such-ref').error, /not a commit/);
+	const stub = outsideStub();
+	const faults = mod.unitTestCheckFaults(dir, { files: ['tests/add.test.mjs'], candidates: [stub.script], explicitBase: 'HEAD' });
+	assert.match(faults[0], /--test-check-base is HEAD/);
+	assert.equal(stubRows(stub.log).length, 0, 'a refused base never runs the check');
+});
+
+// why: catches the rollback read from HEAD or from --test-check-base, which lets a unit switch off the check that grades it
+// planted: {"file":"user/kit-tools/unit-check.mjs","was":"const shown = gitRun(repo, ['show', `${mb}:kit.config.json`]);","to":"const shown = gitRun(repo, ['show', 'HEAD:kit.config.json']);"}
+test('unitTestCheck: false rolls the check back only when the default main\'s merge-base says so', async () => {
+	const mod = await import(UC_URL);
+	const files = ['tests/add.test.mjs'];
+	// Main says false: nothing runs.
+	const off = tcRepo({ config: '{ "unitTestCheck": false }\n' });
+	const offStub = outsideStub();
+	assert.deepEqual(mod.unitTestCheckFaults(off, { files, candidates: [offStub.script] }), []);
+	assert.equal(stubRows(offStub.log).length, 0, 'rolled back at main: not run');
+	// The unit sets false on its own branch: main still says nothing, so it runs.
+	const own = tcRepo();
+	commit(own, 'chore: switch the check off', { 'kit.config.json': '{ "unitTestCheck": false }\n' });
+	const ownStub = outsideStub();
+	mod.unitTestCheckFaults(own, { files, candidates: [ownStub.script] });
+	assert.equal(stubRows(ownStub.log).length, 1, 'false on the unit\'s own HEAD is no rollback');
+	// An explicit base whose config says false is never read for the rollback.
+	const viaBase = tcRepo();
+	gitOut(viaBase, 'checkout', '-q', 'main');
+	gitOut(viaBase, 'checkout', '-q', '-b', 'mid');
+	const mid = commit(viaBase, 'chore: config false on a branch commit', { 'kit.config.json': '{ "unitTestCheck": false }\n' });
+	commit(viaBase, 'test: adds two numbers again', { 'tests/add.test.mjs': RED_FILE });
+	const baseStub = outsideStub();
+	mod.unitTestCheckFaults(viaBase, { files, candidates: [baseStub.script], explicitBase: mid });
+	assert.equal(stubRows(baseStub.log).length, 1, '--test-check-base cannot carry the rollback');
+	// Anything but a plain false keeps the check on: true, absent, a string, a broken file.
+	for (const config of ['{ "unitTestCheck": true }\n', '{}\n', '{ "unitTestCheck": "false" }\n', '{ not json\n']) {
+		const on = tcRepo({ config });
+		const onStub = outsideStub();
+		mod.unitTestCheckFaults(on, { files, candidates: [onStub.script] });
+		assert.equal(stubRows(onStub.log).length, 1, `${JSON.stringify(config)} keeps the check on`);
+	}
+});
+
+// why: catches --no-test-check read as a harmless flag, which lets a unit skip the check that grades its tests
+// planted: {"file":"user/kit-tools/unit-check.mjs","was":"if (a === '--no-test-check') return {","to":"if (false) return {"}
+test('CLI: --no-test-check exits 2 and runs no check', () => {
+	const dir = repo();
+	redCommit(dir);
+	featCommit(dir);
+	const r = spawnSync(process.execPath, [MODULE, 'base..HEAD', '--repo', dir, '--no-test-check'], { encoding: 'utf8' });
+	assert.equal(r.status, 2, r.stdout + r.stderr);
+	assert.match(r.stderr, /--no-test-check is refused/);
+	assert.equal(runCheck(dir).status, 0, 'the same range passes without the flag');
+});
+
+// why: catches KIT_UNIT_TEST_CHECK in the environment switching the unit test check off or being ignored
+// planted: {"file":"user/kit-tools/unit-check.mjs","was":"if (process.env.KIT_UNIT_TEST_CHECK !== undefined) {","to":"if (false) {"}
+test('CLI: KIT_UNIT_TEST_CHECK in the environment exits 1, whatever its value', () => {
+	const dir = repo();
+	redCommit(dir);
+	featCommit(dir);
+	for (const value of ['0', '1', 'off']) {
+		const r = spawnSync(process.execPath, [MODULE, 'base..HEAD', '--repo', dir], { encoding: 'utf8', env: { ...process.env, KIT_UNIT_TEST_CHECK: value } });
+		assert.equal(r.status, 1, `${JSON.stringify(value)}: ${r.stdout}${r.stderr}`);
+		assert.match(r.stderr, /KIT_UNIT_TEST_CHECK is refused/);
+	}
+});
+
+// why: catches --test-check-base at HEAD, off HEAD's history or with no value passing as a base for the unit test check
+// planted: {"file":"user/kit-tools/unit-check.mjs","was":"if (gitRun(repo, ['merge-base', '--is-ancestor', sha, 'HEAD']).status !== 0) return {","to":"if (false) return {"}
+test('CLI: --test-check-base at HEAD, off the history, not a commit or with no value exits 2; an ancestor is accepted', () => {
+	const dir = repo();
+	redCommit(dir);
+	featCommit(dir);
+	gitOut(dir, 'checkout', '-q', '-b', 'side', 'base');
+	const sibling = commit(dir, 'chore: side work', { 'SIDE.md': 'x\n' });
+	gitOut(dir, 'checkout', '-q', 'main');
+	const withBase = (...extra) => spawnSync(process.execPath, [MODULE, 'base..HEAD', '--repo', dir, ...extra], { encoding: 'utf8' });
+	const head = withBase('--test-check-base', 'HEAD');
+	assert.equal(head.status, 2, head.stdout + head.stderr);
+	assert.match(head.stderr, /is HEAD/);
+	const off = withBase('--test-check-base', sibling);
+	assert.equal(off.status, 2, off.stdout + off.stderr);
+	assert.match(off.stderr, /not an ancestor of HEAD/);
+	assert.equal(withBase('--test-check-base', 'no-such-ref').status, 2);
+	assert.equal(withBase('--test-check-base').status, 2, 'no value is bad use');
+	const ok = withBase('--test-check-base', 'base');
+	assert.equal(ok.status, 0, `an ancestor of HEAD is a valid base: ${ok.stdout}${ok.stderr}`);
+});
+
+// why: catches the test check never being wired into unit exit on a kit tree, so the trusted check is defined but unused
+// planted: {"file":"user/kit-tools/unit-check.mjs","was":"if (isKitTree(repo)) faults.push(...unitTestCheckFaults(","to":"if (false) faults.push(...unitTestCheckFaults("}
+test('CLI: a kit tree reaches the unit test check at unit exit, and main\'s unitTestCheck: false is its one rollback', () => {
+	const kit = { 'kit.config.json': '{ "unitTestCheck": false }\n', 'scripts/kit.mjs': '// kit\n', 'rules/README.md': 'rules\n' };
+	const dir = repo(kit);
+	redCommit(dir);
+	featCommit(dir);
+	const r = runCheck(dir);
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+	assert.match(r.stdout, /unit test check: rolled back by kit\.config\.json unitTestCheck: false/);
+	// A tree that is no kit tree never reaches it.
+	const plain = repo();
+	redCommit(plain);
+	featCommit(plain);
+	assert.doesNotMatch(runCheck(plain).stdout, /unit test check/);
+});
