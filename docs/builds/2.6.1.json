@@ -87,14 +87,14 @@
     ],
     "visuals": [
       {
-        "alt": "Chart: v2.6.1 Gate Hygiene overview showing 23 helper dedup groups, safe-read, and pre-push parity doors",
-        "src": "https://github.com/GoudyMT/bedrock/raw/b3fdb9b373d3ef221f971aefbbfdbcf2ef900aeb/docs/visuals/v2.6.1-gate-hygiene-overview.svg",
-        "look": "Follow the left-to-right rail: 23 duplicate helper groups collapse into shared zero-dep modules feeding one bounded O_NOFOLLOW safe reader, self-host S0 preflight, and four shift-left pre-push gates."
+        "alt": "Chart: Clean Internals and Catch Bugs Before You Push showing one shared toolbox, hardened file reads, and fast local checks",
+        "src": "https://github.com/GoudyMT/bedrock/raw/f4b82969319a8d882528ed6d0e3bdf86fa582566/docs/visuals/v2.6.1-gate-hygiene-overview.svg",
+        "look": "Scan the three columns left to right: 23 copy-pasted helper clusters merge into one shared toolbox (-36% duplicate code), one hardened file reader blocks unsafe paths, and local checks catch broken changes in seconds before they reach GitHub."
       },
       {
-        "alt": "Chart: v2.6.1 Passkey owner-act, 4-hour bound kit-grant/3, and pre-push parity rails",
-        "src": "https://github.com/GoudyMT/bedrock/raw/b3fdb9b373d3ef221f971aefbbfdbcf2ef900aeb/docs/visuals/v2.6.1-passkey-and-parity-rails.svg",
-        "look": "Compare the two rails: WebAuthn ES256 passkey receipts and 4-hour hunk-bound grants verify locally and in CI with zero downgrade, while REL-SVG, skill-symlink pinning, and recall-arms owner locks enforce fail-closed boundaries."
+        "alt": "Chart: Tap to Approve AI Actions From Your Phone or Laptop showing four steps from AI request to passkey tap, exact-change lock, and auto-expiry",
+        "src": "https://github.com/GoudyMT/bedrock/raw/f4b82969319a8d882528ed6d0e3bdf86fa582566/docs/visuals/v2.6.1-passkey-and-parity-rails.svg",
+        "look": "Follow the four numbered steps across the top: any AI assistant pauses for permission, you confirm with Face ID, Touch ID, or a PIN on your phone or laptop, the signature locks to the exact change with no bait-and-switch, and the approval auto-expires."
       }
     ]
   },
