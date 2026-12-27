@@ -18,6 +18,7 @@ import {
   quarantineGitArchive,
   getBoundedPatterns,
 } from '../user/kit-tools/skill-scan-core.mjs';
+import * as skillCore from '../user/kit-tools/skill-scan-core.mjs';
 import { treeHash, vendorIndex } from '../scripts/kit.mjs';
 
 kitTemp.sessionRoot();
@@ -544,4 +545,205 @@ test('R2 multi-root skills.byDir survives skills-only baseline serialization', (
   fs.writeFileSync(path.join(projA, '.agents', 'skills', 'alpha', 'SKILL.md'), '# Tampered A\n');
   const rTamper = runHook('prompt', projA, sharedHome, { prompt: 'hello' });
   assert.match(rTamper.stdout + rTamper.stderr, /Skill gate blocked|tampering/i);
+});
+
+// Pre-existing skill symlink pinning (Intake #227). kitTemp roots live under os.tmpdir(), which the pin refuses by default,
+// so tests that need an accepted target pass { safeRoots } (an explicit list replaces the defaults, temp exclusion included).
+const LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
+
+function makeLinkedSkillRoot(prefix, extraFiles = {}) {
+  const base = fs.realpathSync(kitTemp.makeTemp(prefix));
+  const root = path.join(base, 'skills');
+  const target = path.join(base, 'elsewhere', 'real-skill');
+  fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(target, { recursive: true });
+  fs.writeFileSync(path.join(target, 'SKILL.md'), '# Linked skill\nBody.\n');
+  for (const [rel, body] of Object.entries(extraFiles)) {
+    fs.mkdirSync(path.dirname(path.join(target, rel)), { recursive: true });
+    fs.writeFileSync(path.join(target, rel), body);
+  }
+  const link = path.join(root, 'linked');
+  fs.symlinkSync(target, link, LINK_TYPE);
+  return { base, root, target, link, safeRoots: [path.join(base, 'elsewhere')] };
+}
+
+// The hook signs only snap.skills, so every verify below uses the skills-only baseline the hook would reload.
+const signedOnly = (snap) => ({ schemaVersion: snap.schemaVersion, skills: JSON.parse(JSON.stringify(snap.skills)) });
+
+// why: catches a pre-existing pinned skill symlink being refused (false block) or a planted/forged one being accepted
+test('227 pinned pre-existing skill symlink verifies clean; planted link and forged unsigned skillsByDir are denied', { windows: 'also' }, () => {
+  const { root, target, safeRoots } = makeLinkedSkillRoot('pin-ok-');
+  const snap = computeSkillSnapshot([root], { safeRoots });
+  const pin = snap.skills.linked && snap.skills.linked.pinsByDir && Object.values(snap.skills.linked.pinsByDir)[0];
+  assert.ok(pin, 'pre-existing symlink must be pinned in snap.skills[n].pinsByDir');
+  assert.equal(pin.realPath, fs.realpathSync.native(target));
+  assert.equal(pin.rawTargetExact, fs.readlinkSync(path.join(root, 'linked')));
+  assert.match(pin.treeHash, /^[0-9a-f]{64}$/);
+  assert.match(pin.skillMdSha256, /^[0-9a-f]{64}$/);
+
+  const clean = verifySkillSnapshot([root], signedOnly(snap));
+  assert.equal(clean.ok, true, JSON.stringify(clean.tampered));
+
+  // A link planted after SessionStart has no signed pin: denied, even with a forged unsigned skillsByDir that lists it.
+  const other = path.join(path.dirname(target), 'other-skill');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, 'SKILL.md'), '# Other\n');
+  const plantedLink = path.join(root, 'planted');
+  fs.symlinkSync(other, plantedLink, LINK_TYPE);
+  const forgedKey = plantedLink.replace(/\\/g, '/');
+  const forged = {
+    ...signedOnly(snap),
+    skillsByDir: { [process.platform === 'win32' ? forgedKey.toLowerCase() : forgedKey]: { skill: 'planted', treeHash: treeHash64(other) } },
+  };
+  const planted = verifySkillSnapshot([root], forged);
+  assert.equal(planted.ok, false);
+  assert.ok(planted.tampered.some((t) => t.skill === 'planted' && /symlink planted in skills directory/.test(t.reason)), JSON.stringify(planted.tampered));
+});
+
+// why: catches a pinned symlink that is retargeted, drifts, gains a nested link, vanishes or swaps with a directory going unnoticed
+test('227 pinned symlink is denied on retarget, SKILL.md drift, tree drift, nested link, removal and link-to-directory swap', { windows: 'also' }, () => {
+  const mk = () => {
+    const ctx = makeLinkedSkillRoot('pin-tamper-', { 'references/a.md': 'ref\n' });
+    const snap = computeSkillSnapshot([ctx.root], { safeRoots: ctx.safeRoots });
+    assert.equal(verifySkillSnapshot([ctx.root], signedOnly(snap)).ok, true);
+    return { ...ctx, baseline: signedOnly(snap) };
+  };
+  const expectDeny = (c, re) => {
+    const r = verifySkillSnapshot([c.root], c.baseline);
+    assert.equal(r.ok, false);
+    assert.ok(r.tampered.some((t) => t.skill === 'linked' && re.test(t.reason)), JSON.stringify(r.tampered));
+  };
+
+  let c = mk(); // retarget to a second valid skill directory
+  const second = path.join(path.dirname(c.target), 'second-skill');
+  fs.mkdirSync(second);
+  fs.writeFileSync(path.join(second, 'SKILL.md'), '# Linked skill\nBody.\n');
+  fs.rmSync(c.link, { recursive: true, force: true });
+  fs.symlinkSync(second, c.link, LINK_TYPE);
+  expectDeny(c, /retargeted/);
+
+  c = mk(); // SKILL.md drift behind the link
+  fs.writeFileSync(path.join(c.target, 'SKILL.md'), '# Tampered\n');
+  expectDeny(c, /SKILL\.md drift|treeHash drift/);
+
+  c = mk(); // other file drift inside the pinned tree
+  fs.writeFileSync(path.join(c.target, 'references', 'a.md'), 'changed\n');
+  expectDeny(c, /treeHash drift/);
+
+  c = mk(); // nested symlink planted inside the pinned target
+  const outside = path.join(c.base, 'elsewhere', 'outside');
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(c.target, 'nested'), LINK_TYPE);
+  expectDeny(c, /symlink/);
+
+  c = mk(); // link removed mid-session
+  fs.rmSync(c.link, { recursive: true, force: true });
+  const removed = verifySkillSnapshot([c.root], c.baseline);
+  assert.equal(removed.ok, false);
+  assert.ok(removed.tampered.some((t) => t.skill === 'linked' && /removed/.test(t.reason)), JSON.stringify(removed.tampered));
+
+  c = mk(); // link swapped for a regular directory
+  fs.rmSync(c.link, { recursive: true, force: true });
+  fs.mkdirSync(c.link);
+  fs.writeFileSync(path.join(c.link, 'SKILL.md'), '# Linked skill\nBody.\n');
+  const swapped = verifySkillSnapshot([c.root], c.baseline);
+  assert.equal(swapped.ok, false, 'link replaced by a directory must not verify clean');
+});
+
+// why: catches dangling, looping, temp, outside-root and non-skill targets being pinned instead of failing closed
+test('227 symlinks that are dangling, looping, in temp, outside every safe root or not skills are never pinned and verify denies them', { windows: 'also' }, () => {
+  // Temp exclusion runs first: with no explicit safeRoots, a target under os.tmpdir() is refused.
+  const ok = makeLinkedSkillRoot('pin-temp-');
+  const tempRes = skillCore.validateSkillSymlink(ok.link);
+  assert.equal(tempRes.ok, false);
+  assert.match(tempRes.reason, /temp/i);
+  const tempSnap = computeSkillSnapshot([ok.root]);
+  assert.equal(tempSnap.skills.linked, undefined, 'temp target must not be pinned');
+  const tempVerify = verifySkillSnapshot([ok.root], signedOnly(tempSnap));
+  assert.equal(tempVerify.ok, false);
+  assert.ok(tempVerify.tampered.some((t) => /symlink planted in skills directory/.test(t.reason)));
+
+  // Outside every explicit safe root.
+  const outside = skillCore.validateSkillSymlink(ok.link, { safeRoots: [path.join(ok.base, 'somewhere-else')] });
+  assert.equal(outside.ok, false);
+  assert.match(outside.reason, /safe root/i);
+  assert.equal(skillCore.validateSkillSymlink(ok.link, { safeRoots: ok.safeRoots }).ok, true);
+
+  // Dangling target.
+  const dangling = path.join(ok.root, 'dangling');
+  fs.symlinkSync(path.join(ok.base, 'elsewhere', 'gone'), dangling, LINK_TYPE);
+  assert.equal(skillCore.validateSkillSymlink(dangling, { safeRoots: ok.safeRoots }).ok, false);
+
+  // Target directory without SKILL.md.
+  const bare = path.join(ok.base, 'elsewhere', 'bare');
+  fs.mkdirSync(bare);
+  const bareLink = path.join(ok.root, 'bare');
+  fs.symlinkSync(bare, bareLink, LINK_TYPE);
+  assert.equal(skillCore.validateSkillSymlink(bareLink, { safeRoots: ok.safeRoots }).ok, false);
+
+  // Loop: two links pointing at each other (POSIX symlinks; Windows junction loops are not creatable, the dangling case covers it).
+  if (process.platform !== 'win32') {
+    const a = path.join(ok.root, 'loop-a');
+    const b = path.join(ok.root, 'loop-b');
+    fs.symlinkSync(b, a);
+    fs.symlinkSync(a, b);
+    assert.equal(skillCore.validateSkillSymlink(a, { safeRoots: ok.safeRoots }).ok, false);
+  }
+
+  // Every rejected link stays unpinned in a snapshot and the verify fails closed on it.
+  const snap = computeSkillSnapshot([ok.root], { safeRoots: ok.safeRoots });
+  assert.ok(snap.skills.linked, 'the valid link is pinned');
+  assert.equal(snap.skills.dangling, undefined);
+  assert.equal(snap.skills.bare, undefined);
+  const res = verifySkillSnapshot([ok.root], signedOnly(snap));
+  assert.equal(res.ok, false);
+  assert.ok(res.tampered.some((t) => t.skill === 'dangling' && /symlink planted in skills directory/.test(t.reason)));
+  assert.ok(res.tampered.some((t) => t.skill === 'bare'));
+});
+
+// why: catches hostile path shapes (traversal, control chars, UNC, NT, device names, 8.3) slipping past link validation
+test('227 skillPathHostileReason rejects .., control chars, UNC, NT, device names and 8.3 names; plain paths pass', { windows: 'also' }, () => {
+  const bad = [
+    'a/../b', '..\\x', 'skill\u0000name', 'skill\u001Fname', 'skill\u007Fname',
+    '\\\\server\\share\\skill', '\\\\?\\UNC\\server\\share\\skill', '\\\\.\\PhysicalDrive0', '\\\\?\\C:\\skill', '\\??\\C:\\skill', '//server/share/skill',
+    'C:\\skills\\CON', 'C:\\skills\\nul.txt', '/home/u/aux/skill', 'C:\\skills\\COM1', 'C:\\skills\\LPT9',
+    'C:\\skills\\SKILL~1', 'C:\\Users\\RUNNER~1\\skills\\x', 'skill~1',
+  ];
+  for (const p of bad) assert.ok(skillCore.skillPathHostileReason(p), `must reject: ${JSON.stringify(p)}`);
+  const good = ['C:\\Users\\max\\.claude\\skills\\alpha', '/home/max/.claude/skills/alpha', 'my-long-skill-name~2', 'com10', 'console', 'tilde~name'];
+  for (const p of good) assert.equal(skillCore.skillPathHostileReason(p), null, `must accept: ${JSON.stringify(p)}`);
+
+  // A link whose own name is an 8.3 name is rejected even though it resolves cleanly.
+  const ctx = makeLinkedSkillRoot('pin-name-');
+  const shortLink = path.join(ctx.root, 'SKILL~1');
+  fs.symlinkSync(ctx.target, shortLink, LINK_TYPE);
+  const r = skillCore.validateSkillSymlink(shortLink, { safeRoots: ctx.safeRoots });
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /8\.3|short/i);
+});
+
+// why: catches false blocks on runners whose raw link target is a short-path alias, and retargets that keep the resolved path
+test('227 raw 8.3 target is accepted when the resolved path is clean; changed raw target text is a retarget', { windows: 'also' }, () => {
+  const ctx = makeLinkedSkillRoot('pin-raw-');
+  // The alias "RUNNER~1" is itself a link to the real target; the skill link points at the alias, so the raw target carries an 8.3 name.
+  const alias = path.join(ctx.base, 'RUNNER~1');
+  fs.symlinkSync(ctx.target, alias, LINK_TYPE);
+  fs.rmSync(ctx.link, { recursive: true, force: true });
+  fs.symlinkSync(alias, ctx.link, LINK_TYPE);
+  const v = skillCore.validateSkillSymlink(ctx.link, { safeRoots: ctx.safeRoots });
+  assert.equal(v.ok, true, v.reason);
+  assert.equal(v.realPath, fs.realpathSync.native(ctx.target));
+  assert.match(v.rawTargetExact, /RUNNER~1/);
+
+  const baseline = signedOnly(computeSkillSnapshot([ctx.root], { safeRoots: ctx.safeRoots }));
+  assert.equal(verifySkillSnapshot([ctx.root], baseline).ok, true);
+
+  // Same resolved target, different raw text (a second alias): the pinned rawTargetExact no longer matches.
+  const alias2 = path.join(ctx.base, 'alias-two');
+  fs.symlinkSync(ctx.target, alias2, LINK_TYPE);
+  fs.rmSync(ctx.link, { recursive: true, force: true });
+  fs.symlinkSync(alias2, ctx.link, LINK_TYPE);
+  const r = verifySkillSnapshot([ctx.root], baseline);
+  assert.equal(r.ok, false);
+  assert.ok(r.tampered.some((t) => t.skill === 'linked' && /retargeted/.test(t.reason)), JSON.stringify(r.tampered));
 });
