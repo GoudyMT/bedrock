@@ -1406,57 +1406,13 @@ function outsideFaults(roles) {
 	return faults;
 }
 
-const SHA64 = /^[0-9a-f]{64}$/;
 const claudeHome = () => (IS_MIRROR ? KIT_ROOT : process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
-const installRecord = (home) => { try { return JSON.parse(fs.readFileSync(path.join(home, 'kit-install.json'), 'utf8')) || {}; } catch { return {}; } };
-
-// SPOF-04 (NG #115): the runtime bundle's verify.mjs, <home>/kit-tools/verify.mjs, when the install record hashes it under
-// files["kit-tools/verify.mjs"] and every kit-tools/runtime/* entry on disk still has its recorded hash. A moved or edited
-// kit folder then never decides a sweep. A changed copy, a link (including home), a copy under .agents or .codex, or a
-// Claude folder inside the reviewed repo is none.
-function bundledVerify(record, home, repoRoot) {
-	try {
-		const files = record.files && typeof record.files === 'object' ? record.files : null;
-		if (!files) return null;
-		const resolvedHome = path.resolve(home);
-		const homeSt = fs.lstatSync(resolvedHome);
-		if (homeSt.isSymbolicLink() || !homeSt.isDirectory()) return null;
-		const runtimeKeys = Object.keys(files).filter((k) => k.startsWith('kit-tools/runtime/'));
-		const must = ['kit-tools/verify.mjs', ...runtimeKeys];
-		const repo = repoRoot ? realOf(repoRoot) : null;
-		if (repo && insideDir(realOf(resolvedHome), repo)) return null;
-		let verifyReal = null;
-		for (const key of must) {
-			const want = files[key];
-			if (!SHA64.test(String(want))) return null;
-			const parts = key.split('/');
-			if (parts.some((p) => p === '' || p === '.' || p === '..')) return null;
-			let cur = resolvedHome;
-			for (let i = 0; i < parts.length - 1; i++) {
-				cur = path.join(cur, parts[i]);
-				const dSt = fs.lstatSync(cur);
-				if (dSt.isSymbolicLink() || !dSt.isDirectory()) return null;
-			}
-			const file = path.join(cur, parts[parts.length - 1]);
-			const st = fs.lstatSync(file);
-			if (st.isSymbolicLink() || !st.isFile()) return null;
-			const real = fs.realpathSync.native(file);
-			if (AGENTS_DIR_RE.test(toPosix(file)) || AGENTS_DIR_RE.test(toPosix(real))) return null;
-			if (repo && insideDir(real, repo)) return null;
-			if (fullSha256(fs.readFileSync(real)) !== want) return null;
-			if (key === 'kit-tools/verify.mjs') verifyReal = real;
-		}
-		return verifyReal;
-	} catch {
-		return null;
-	}
-}
+// SPOF-04 (NG #115): one resolver for approve.mjs, its twin and plan-check.mjs. Imported unconditionally, with no catch: a
+// missing or broken trusted-verify.mjs stops the sweep (fail closed, like model-table.mjs above).
+const { resolveTrustedVerify: resolveTrusted, installRecord } = await import(pathToFileURL(kitPath('kit-tools', 'trusted-verify.mjs')).href);
 
 /**
- * The installed kit's verify script. First the hashed runtime bundle copy, <home>/kit-tools/verify.mjs (SPOF-04); else
- * <kitRoot>/scripts/verify.mjs as the install record in the Claude folder names it, with the SHA-256 the record holds. A file
- * the reviewed repo chooses is never one: not under .agents or .codex, not inside the repo (unless the record names that repo
- * as the kit), and not from a record kept inside the repo.
+ * The installed kit's verify script (hashed runtime bundle first, else the recorded kit folder); see trusted-verify.mjs.
  *
  * Args:
  *     repoRoot: the checkout under review
@@ -1466,25 +1422,24 @@ function bundledVerify(record, home, repoRoot) {
  *     the script's real path, or null
  */
 export function resolveTrustedVerify({ repoRoot, home = claudeHome() } = {}) {
-	const bundled = bundledVerify(installRecord(home), home, repoRoot);
-	if (bundled) return bundled;
-	try {
-		const record = installRecord(home);
-		const want = record.kitScripts && record.kitScripts['scripts/verify.mjs'];
-		if (typeof record.kitRoot !== 'string' || !path.isAbsolute(record.kitRoot) || !SHA64.test(String(want))) return null;
-		const file = path.join(path.resolve(record.kitRoot), 'scripts', 'verify.mjs');
-		if (fs.lstatSync(path.dirname(file)).isSymbolicLink() || !fs.lstatSync(file).isFile()) return null;
-		const real = fs.realpathSync.native(file);
-		if (AGENTS_DIR_RE.test(toPosix(file)) || AGENTS_DIR_RE.test(toPosix(real))) return null;
-		if (repoRoot) {
-			const repo = realOf(repoRoot);
-			if (insideDir(realOf(home), repo)) return null;
-			if (insideDir(real, repo) && fold(realOf(record.kitRoot)) !== fold(repo)) return null;
-		}
-		return fullSha256(fs.readFileSync(real)) === want ? real : null;
-	} catch {
-		return null;
-	}
+	return resolveTrusted({ repoRoot, home });
+}
+
+const VERIFY_DETAIL_PREFIX = '[untrusted verify output]: ';
+const VERIFY_DETAIL_MAX = 200;
+
+/**
+ * Pick one diagnostic line from verify.mjs output: first /^FAIL\b/ line across stdout+stderr, else first non-empty line,
+ * stripped to printable ASCII, capped to 200 bytes including the untrusted-output prefix.
+ */
+export function pickVerifyDetail(stdout, stderr) {
+	const lines = `${stdout || ''}\n${stderr || ''}`
+		.split(/\r?\n/)
+		.map((l) => l.replace(/[^\x20-\x7e]+/g, ' ').trim())
+		.filter(Boolean);
+	const picked = lines.find((l) => /^FAIL\b/.test(l)) || lines[0] || '';
+	if (!picked) return '';
+	return `${VERIFY_DETAIL_PREFIX}${picked.slice(0, VERIFY_DETAIL_MAX - VERIFY_DETAIL_PREFIX.length)}`;
 }
 
 const booted = new Map();
@@ -1497,14 +1452,18 @@ const booted = new Map();
  *     home: the Claude folder holding kit-install.json
  *
  * Returns:
- *     { ok, ran }
+ *     { ok, ran, detail }
  */
 export function bootVerifyQuick(repoRoot, { home = claudeHome() } = {}) {
 	const key = fold(realOf(repoRoot));
 	if (booted.has(key)) return booted.get(key);
 	const script = resolveTrustedVerify({ repoRoot, home });
 	const done = script ? spawnSync(process.execPath, [script, '--quick'], { cwd: repoRoot, encoding: 'utf8', timeout: 120000, windowsHide: true }) : null;
-	const out = { ok: Boolean(done) && done.status === 0, ran: Boolean(done) };
+	const out = {
+		ok: Boolean(done) && done.status === 0,
+		ran: Boolean(done),
+		detail: done && done.status !== 0 ? pickVerifyDetail(done.stdout, done.stderr) : '',
+	};
 	if (!out.ok) {
 		const dir = safeSpawn.gitRead(repoRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
 		const cause = out.ran ? 'verify.mjs --quick failed' : 'no trusted verify.mjs: the install record names none that matches, so nothing was run';
@@ -1525,8 +1484,9 @@ function verifyFaults(root) {
 	const scriptHint = typeof record.kitRoot === 'string' && record.kitRoot
 		? toPosix(path.join(record.kitRoot, 'scripts', 'verify.mjs'))
 		: toPosix(path.join(claudeHome(), 'kit-tools', 'verify.mjs'));
+	const tail = got.detail ? ` (${got.detail})` : '';
 	return [got.ran
-		? `the kit's quick verify fails here: run node ${scriptHint} --quick from the checkout and fix what it names`
+		? `the kit's quick verify fails here: run node ${scriptHint} --quick from the checkout and fix what it names${tail}`
 		: 'the installed verify script does not match its install record, so it was not run: run install user again from a released kit'];
 }
 

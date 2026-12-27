@@ -707,7 +707,14 @@ function throughLink(target) {
 }
 
 // The grant's content hash, as owner-grant.cjs writes it (the project's copy of this file ships without that one).
-const grantHash = (g) => crypto.createHash('sha256').update(JSON.stringify(['kit-grant/2', g.id, g.session, g.provider || '', g.conversationId || '', g.tool, g.act, g.card, g.at])).digest('hex');
+// A bound grant (kit-grant/3) signs its branch, base commit and gate hunk too; the push check keeps its one-hour window for it.
+const grantHash = (g) => {
+	const base = [g.id, g.session, g.provider || '', g.conversationId || '', g.tool, g.act, g.card, g.at];
+	if (g.branch !== undefined || g.baseSha !== undefined || g.hunkSha !== undefined) {
+		return crypto.createHash('sha256').update(JSON.stringify(['kit-grant/3', ...base, String(g.branch || ''), String(g.baseSha || ''), String(g.hunkSha || '')])).digest('hex');
+	}
+	return crypto.createHash('sha256').update(JSON.stringify(['kit-grant/2', ...base])).digest('hex');
+};
 // The pre-push hook reads grants from the account's own Claude folder: no variable the pushing shell sets moves it.
 const pushHome = () => (INSTALLED_HOME.startsWith('{' + '{') ? path.join(os.userInfo().homedir, '.claude') : INSTALLED_HOME);
 
