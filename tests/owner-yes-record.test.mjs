@@ -586,3 +586,61 @@ test('pushAct stops at shell separators, keeps quoted push-option spaces out of 
 	assert.equal(OWNER_YES.pushCheck({ home, refs: [{ ref: 'refs/heads/feat/x', kind: '' }], sessionId: 'conv-12345678', provider: 'antigravity', remote: 'origin', now: FIXED + 1000 }).ok, false, 'provider mismatch rejected by pushCheck');
 	assert.equal(OWNER_YES.pushCheck({ home, refs: [{ ref: 'refs/heads/feat/x', kind: '' }], sessionId: 'conv-12345678', provider: 'grok', remote: 'origin', now: FIXED + 1000 }).ok, true, 'matching provider accepted by pushCheck');
 });
+
+// why: guards against V8 heap OOM when approve.mjs scans thousands of historical transcripts via owner-yes.cjs
+test('sessionYeses/sessionLatest skips files older than since, preserves unreadable faults, pre-filters lines, and bounds memory', () => {
+	const userOwnerYes = require(path.resolve('user/kit-tools/owner-yes.cjs'));
+	const cfg = kitTemp.makeTemp('oy-oom-');
+	const key = 'c--oy-oom-proj';
+	const projDir = path.join(cfg, 'projects', key);
+	fs.mkdirSync(projDir, { recursive: true });
+	const sidOld = 'aaaaaaaa-1111-2222-3333-444444444444';
+	const sidNew = 'bbbbbbbb-1111-2222-3333-444444444444';
+	const sidBad = 'cccccccc-1111-2222-3333-444444444444';
+	const act = 'sweep resume dead01';
+	const qText = `Run \`${act}\`?`;
+	const makeRows = (ts) => [
+		JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'x'.repeat(2048) }] } }),
+		JSON.stringify({ type: 'assistant', timestamp: new Date(ts - 1000).toISOString(), message: { content: [{ type: 'tool_use', id: 'tu_1', name: 'AskUserQuestion', input: { questions: [{ question: qText, options: [{ label: 'Yes' }, { label: 'No' }] }] } }] } }),
+		JSON.stringify({ type: 'user', timestamp: new Date(ts).toISOString(), permissionDecision: { decision: 'accept', source: 'user' }, toolUseResult: { answers: { [qText]: 'Yes' } }, message: { content: [{ type: 'tool_result', tool_use_id: 'tu_1' }] } }),
+	].join('\n') + '\n';
+
+	const nowMs = Date.now();
+	const oldTs = nowMs - 120000;
+	const oldFile = path.join(projDir, `${sidOld}.jsonl`);
+	fs.writeFileSync(oldFile, makeRows(nowMs));
+	fs.utimesSync(oldFile, new Date(oldTs), new Date(oldTs));
+
+	const newFile = path.join(projDir, `${sidNew}.jsonl`);
+	fs.writeFileSync(newFile, makeRows(nowMs));
+
+	// Directory at transcript path simulates an unreadable file; must still record a fault even when since > 0.
+	const badDir = path.join(projDir, `${sidBad}.jsonl`);
+	fs.mkdirSync(badDir);
+	fs.utimesSync(badDir, new Date(oldTs), new Date(oldTs));
+
+	const saved = process.env.CLAUDE_CONFIG_DIR;
+	process.env.CLAUDE_CONFIG_DIR = cfg;
+	try {
+		const since = nowMs - 30000;
+		assert.deepEqual(userOwnerYes.sessionYeses(sidOld, cfg, { keys: [key], since }), [], 'mtime < since skips stale transcript');
+		const gotNew = userOwnerYes.sessionLatest(act, { sessionId: sidNew, repo: cfg, keys: [key], since });
+		assert.ok(gotNew && gotNew.yes && gotNew.single, 'fresh transcript matching since is read and parsed');
+
+		const faults = [];
+		assert.equal(userOwnerYes.sessionLatest(act, { sessionId: sidBad, repo: cfg, keys: [key], since, faults }), null);
+		assert.ok(faults.length >= 1, 'non-file unreadable transcript still records a fault with since > 0');
+
+		// Scanning many distinct large transcripts must not retain raw line arrays in memory.
+		const noiseLine = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'n'.repeat(4096) }] } });
+		const bigBody = Array.from({ length: 16 }, () => noiseLine).join('\n') + '\n';
+		for (let i = 0; i < 40; i++) {
+			const sid = `dddddddd-0000-0000-0000-${String(i).padStart(12, '0')}`;
+			fs.writeFileSync(path.join(projDir, `${sid}.jsonl`), bigBody);
+			assert.deepEqual(userOwnerYes.sessionYeses(sid, cfg, { keys: [key] }), []);
+		}
+	} finally {
+		if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+		else process.env.CLAUDE_CONFIG_DIR = saved;
+	}
+});

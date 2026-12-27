@@ -76,24 +76,46 @@ function stable(v) {
 // transcript past V8's string limit could otherwise never be read at all (the 1.25.0 sweep, R7.3). The first line of
 // a cut read is a partial one and is dropped.
 const TAIL_BYTES = 64 * 1024 * 1024;
-// One guard process asks the same transcript several times for a call, so a read is kept while the file's size and time
-// are the same: the file is read once, and a transcript that grew is read again.
+// Keep raw tail lines only for a small window (single-session guards ask the same transcript several times), never
+// unbounded across thousands of historical project transcripts (Relock R2 OOM fix).
 const TAIL_MEMO = new Map();
+const TAIL_MEMO_MAX = 4;
+const YESES_MEMO = new Map();
+const YESES_MEMO_MAX = 4096;
+
+function readTailLines(file, st, cap = TAIL_BYTES) {
+	if (st.size <= cap) return fs.readFileSync(file, 'utf8').split('\n');
+	const buf = Buffer.alloc(cap);
+	const fd = fs.openSync(file, 'r');
+	try { fs.readSync(fd, buf, 0, cap, st.size - cap); } finally { fs.closeSync(fd); }
+	return buf.toString('utf8').split('\n').slice(1);
+}
+
 function tailLines(file, cap = TAIL_BYTES) {
 	const st = fs.statSync(file);
 	const stamp = `${cap}:${st.size}:${st.mtimeMs}`;
 	const kept = TAIL_MEMO.get(file);
 	if (kept && kept.stamp === stamp) return kept.lines;
-	let lines;
-	if (st.size <= cap) lines = fs.readFileSync(file, 'utf8').split('\n');
-	else {
-		const buf = Buffer.alloc(cap);
-		const fd = fs.openSync(file, 'r');
-		try { fs.readSync(fd, buf, 0, cap, st.size - cap); } finally { fs.closeSync(fd); }
-		lines = buf.toString('utf8').split('\n').slice(1);
-	}
+	const lines = readTailLines(file, st, cap);
+	if (TAIL_MEMO.size >= TAIL_MEMO_MAX) TAIL_MEMO.delete(TAIL_MEMO.keys().next().value);
 	TAIL_MEMO.set(file, { stamp, lines });
 	return lines;
+}
+
+// Parse and cache only the tiny yeses() output per (file, stamp), letting raw transcript lines be garbage-collected
+// immediately so scanning thousands of historical session transcripts never exhausts V8 heap.
+function fileYeses(file, { all = false, cap = TAIL_BYTES, since = 0 } = {}) {
+	const st = fs.statSync(file);
+	if (since > 0 && st.isFile() && st.mtimeMs < since) return [];
+	const stamp = `${cap}:${st.size}:${st.mtimeMs}`;
+	let parsed = YESES_MEMO.get(file);
+	if (!parsed || parsed.stamp !== stamp) {
+		const lines = readTailLines(file, st, cap);
+		parsed = { stamp, rows: yeses(lines, { all: true }) };
+		if (YESES_MEMO.size >= YESES_MEMO_MAX) YESES_MEMO.delete(YESES_MEMO.keys().next().value);
+		YESES_MEMO.set(file, parsed);
+	}
+	return all ? parsed.rows : parsed.rows.filter((y) => y.yes);
 }
 
 // R7.1 (build 23a): the record shape a person's answer must carry to count, in one place, so the readers here and the
@@ -111,9 +133,11 @@ function yeses(lines, { all = false } = {}) {
 	const asked = new Map();
 	const out = [];
 	for (let n = 0; n < lines.length; n++) {
-		if (!lines[n]) continue;
+		const raw = lines[n];
+		if (!raw) continue;
+		if (!raw.includes('AskUserQuestion') && !(raw.includes('tool_result') && raw.includes('permissionDecision'))) continue;
 		let e;
-		try { e = JSON.parse(lines[n]); } catch { continue; }
+		try { e = JSON.parse(raw); } catch { continue; }
 		if (e.isSidechain) continue;
 		const c = e.message && Array.isArray(e.message.content) ? e.message.content : [];
 		for (const b of c) {
@@ -376,9 +400,9 @@ function pushGrant(ref, sessionId, kind = '', common = '', repo = process.cwd(),
 	const kinds = [ref, `refs/heads/${name}`, `refs/tags/${name}`];
 	try { used = fs.readFileSync(log, 'utf8').split('\n').map((l) => l.split(' ')).filter((p) => (p[1] === 'owner' || p[1] === 'owner-hand') && kinds.includes(p[2])).map((p) => Date.parse(p[0])); } catch (e) { if (e.code !== 'ENOENT') return false; }
 	for (const d of dirs) {
-		let lines;
-		try { lines = tailLines(path.join(root, d, `${sessionId}.jsonl`)); } catch { continue; }
-		for (const y of yeses(lines)) {
+		let rows;
+		try { rows = fileYeses(path.join(root, d, `${sessionId}.jsonl`)); } catch { continue; }
+		for (const y of rows) {
 			if (now - y.at < 0 || now - y.at > Math.min(FRESH_MS, maxAge * 60000) || used.some((t) => !Number.isFinite(t) || t >= y.at)) continue;
 			for (const a of y.acts) if (grantsRef(a, ref, kind, remote)) return true;
 		}
@@ -391,7 +415,7 @@ function pushGrant(ref, sessionId, kind = '', common = '', repo = process.cwd(),
 // prints the act ("sweep yes <code>"), the lead quotes it in a pop-up, and the owner's tap is the yes.
 // keys: precomputed folder keys read as given (lowercase, no walk above, no realpath of a built path); faults: an array that
 // receives each read error other than ENOENT. Without them the folder and each one above it are read, as before.
-function sessionYeses(sessionId, repo, { all = false, keys: given, faults, exact = false, claudeHome } = {}) {
+function sessionYeses(sessionId, repo, { all = false, keys: given, faults, exact = false, claudeHome, since = 0 } = {}) {
 	if (!/^[0-9a-f-]{36}$/i.test(String(sessionId || ''))) return [];
 	const base = INSTALLED_HOME.startsWith('{' + '{') && claudeHome ? claudeHome : home();
 	const root = path.join(base, 'projects');
@@ -402,11 +426,10 @@ function sessionYeses(sessionId, repo, { all = false, keys: given, faults, exact
 	const fault = (e) => { if (Array.isArray(faults) && e && e.code !== 'ENOENT') faults.push(e.code || 'error'); };
 	let dirs = [];
 	try { dirs = fs.readdirSync(root).filter((d) => keys.includes(d.toLowerCase())); } catch (e) { fault(e); return []; }
+	const minMtime = typeof since === 'number' && Number.isFinite(since) && since > 0 ? since : 0;
 	const out = [];
 	for (const d of dirs) {
-		let lines;
-		try { lines = tailLines(path.join(root, d, `${sessionId}.jsonl`)); } catch (e) { fault(e); continue; }
-		out.push(...yeses(lines, { all }));
+		try { out.push(...fileYeses(path.join(root, d, `${sessionId}.jsonl`), { all, since: minMtime })); } catch (e) { fault(e); continue; }
 	}
 	return out;
 }
@@ -415,7 +438,7 @@ function sessionYeses(sessionId, repo, { all = false, keys: given, faults, exact
 // disagreement, and (K210) reads what a No said to match it against the risks the verdict named.
 function sessionAnswers(act, { since = 0, sessionId = process.env.CLAUDE_CODE_SESSION_ID, repo = process.cwd(), keys, faults, exact = false } = {}) {
 	if (typeof since !== 'number' || !Number.isFinite(since)) return [];
-	return sessionYeses(sessionId, repo, { all: true, keys, faults, exact }).filter((y) => y.at > since && (act === null || y.acts.includes(squash(act)))).map((y) => ({ at: y.at, yes: y.yes, answer: y.answer })).sort((a, b) => a.at - b.at);
+	return sessionYeses(sessionId, repo, { all: true, keys, faults, exact, since }).filter((y) => y.at > since && (act === null || y.acts.includes(squash(act)))).map((y) => ({ at: y.at, yes: y.yes, answer: y.answer })).sort((a, b) => a.at - b.at);
 }
 // The owner's latest answer to one act after a time, as the guards read it: { at, yes, single, tap } or null. single is
 // whether the question quoted this act alone (the build 13 sweep: the loop took any Yes, the newest even after a No, and
@@ -423,7 +446,7 @@ function sessionAnswers(act, { since = 0, sessionId = process.env.CLAUDE_CODE_SE
 function sessionLatest(act, { since = 0, sessionId = process.env.CLAUDE_CODE_SESSION_ID, repo = process.cwd(), keys, faults, exact = false } = {}) {
 	if (typeof since !== 'number' || !Number.isFinite(since)) return null;
 	let best = null;
-	for (const y of sessionYeses(sessionId, repo, { all: true, keys, faults, exact })) if (y.at > since && y.acts.includes(squash(act)) && (!best || y.at >= best.at)) best = { at: y.at, yes: y.yes, single: y.acts.length === 1, tap: `${sessionId}:${y.id}` };
+	for (const y of sessionYeses(sessionId, repo, { all: true, keys, faults, exact, since })) if (y.at > since && y.acts.includes(squash(act)) && (!best || y.at >= best.at)) best = { at: y.at, yes: y.yes, single: y.acts.length === 1, tap: `${sessionId}:${y.id}` };
 	return best;
 }
 // Whether this session's transcript is longer than the part the readers read, so an old answer may be out of sight.
@@ -442,7 +465,7 @@ function sessionYes(act, { since = 0, sessionId = process.env.CLAUDE_CODE_SESSIO
 	if (typeof since !== 'number' || !Number.isFinite(since) || typeof now !== 'number' || !Number.isFinite(now)) return null;
 	const target = squash(act);
 	let best = null;
-	for (const y of sessionYeses(sessionId, repo, { all: true, keys, faults, exact, claudeHome })) if (y.at > since && y.acts.includes(target) && (!best || y.at >= best.at)) best = y;
+	for (const y of sessionYeses(sessionId, repo, { all: true, keys, faults, exact, claudeHome, since })) if (y.at > since && y.acts.includes(target) && (!best || y.at >= best.at)) best = y;
 	if (!best || !best.yes || best.acts.length !== 1 || now - best.at < 0 || now - best.at > FRESH_MS) return null;
 	return { at: best.at, tap: `${sessionId}:${best.id}`, id: best.id, text: best.text };
 }
