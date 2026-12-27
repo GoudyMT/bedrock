@@ -124,6 +124,15 @@ export function readBoundedFile(file, opts = {}) {
 	if (st.isSymbolicLink() || !st.isFile()) throw new SafeReadError(`not a regular file: ${abs}`, 'NOT_REGULAR_FILE');
 	if (st.nlink !== 1) throw new SafeReadError(`hardlink rejected (nlink=${st.nlink}): ${abs}`, 'HARDLINK_REJECTED');
 	if (st.size > max) throw new SafeReadError(`file exceeds ${max} bytes (${st.size}): ${abs}`, 'FILE_OVERSIZE');
+	const realNative = fsImpl.realpathSync && (fsImpl.realpathSync.native || fsImpl.realpathSync);
+	let preRealAbs = null;
+	if (typeof realNative === 'function' && typeof fsImpl.statSync === 'function') {
+		try {
+			preRealAbs = realNative(abs);
+		} catch {
+			throw new SafeReadError(`file changed between check and open: ${abs}`, 'FILE_CHANGED');
+		}
+	}
 	let fd;
 	try {
 		fd = fsImpl.openSync(abs, OPEN_READ_FLAGS);
@@ -133,8 +142,7 @@ export function readBoundedFile(file, opts = {}) {
 		if (fst.size > max) throw new SafeReadError(`file exceeds ${max} bytes (${fst.size}): ${abs}`, 'FILE_OVERSIZE');
 		if (fst.dev !== st.dev || fst.ino !== st.ino) throw new SafeReadError(`file changed between check and open: ${abs}`, 'FILE_CHANGED');
 		if (hasSymlinkAncestor(abs, stopAt, opts)) throw new SafeReadError(`ancestor changed between check and open: ${abs}`, 'FILE_CHANGED');
-		const realNative = fsImpl.realpathSync && (fsImpl.realpathSync.native || fsImpl.realpathSync);
-		if (typeof realNative === 'function' && typeof fsImpl.statSync === 'function') {
+		if (preRealAbs !== null) {
 			let realAbs;
 			let rst;
 			try {
@@ -144,7 +152,7 @@ export function readBoundedFile(file, opts = {}) {
 				throw new SafeReadError(`file changed between check and open: ${abs}`, 'FILE_CHANGED');
 			}
 			const fold = (p) => (platform === 'win32' || platform === 'darwin' ? p.toLowerCase() : p);
-			if (stopAt === null && fold(realAbs) !== fold(abs)) throw new SafeReadError(`path resolved outside checked location: ${abs}`, 'FILE_CHANGED');
+			if (fold(realAbs) !== fold(preRealAbs)) throw new SafeReadError(`path resolved outside checked location: ${abs}`, 'FILE_CHANGED');
 			if (rst.dev !== fst.dev || rst.ino !== fst.ino) throw new SafeReadError(`file changed between check and open: ${abs}`, 'FILE_CHANGED');
 		}
 		const buf = Buffer.allocUnsafe(fst.size);
