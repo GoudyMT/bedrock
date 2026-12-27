@@ -326,3 +326,51 @@ export function releaseRow(jsonlText, version) {
 	}
 	return null;
 }
+
+// Files whose change in a kit tree makes the installed (older) verify.mjs judge the branch by old rules: the installed
+// quick verify runs its own coherence-audit and behaviour grader on the branch's copy of these.
+export const SELF_HOST_COUPLED_FILES = Object.freeze([
+	'scripts/verify.mjs',
+	'scripts/coherence-audit.mjs',
+	'scripts/recall-behave.mjs',
+	'docs/evals/behaviour-scenarios.json',
+	'user/kit-tools/model-table.mjs',
+]);
+
+/**
+ * The self-host coupled files among a list of paths.
+ *
+ * Args:
+ *     files: repo-relative paths (any slash style, optional leading ./)
+ *
+ * Returns:
+ *     the coupled paths named, each once, in SELF_HOST_COUPLED_FILES order
+ */
+export function selfHostSkewFiles(files) {
+	const seen = new Set((Array.isArray(files) ? files : []).map((f) => String(f).replace(/\\/g, '/').replace(/^\.\//, '')));
+	return SELF_HOST_COUPLED_FILES.filter((f) => seen.has(f));
+}
+
+const UNTRUSTED_VERIFY_PREFIX = '[untrusted verify output]: ';
+const UNTRUSTED_VERIFY_MAX = 200;
+
+/**
+ * One diagnostic line from an installed verify.mjs run, safe to show: first /^FAIL\b/ line across stdout then stderr, else
+ * the first non-empty line, stripped to printable ASCII, at most 200 bytes with the untrusted-output prefix.
+ *
+ * Args:
+ *     stdout: the script's stdout
+ *     stderr: the script's stderr
+ *
+ * Returns:
+ *     the line, or '' when the output holds none
+ */
+export function formatUntrustedVerifyDetail(stdout, stderr) {
+	const lines = `${stdout || ''}\n${stderr || ''}`
+		.split(/\r?\n/)
+		.map((l) => l.replace(/[^\x20-\x7e]+/g, ' ').trim())
+		.filter(Boolean);
+	const picked = lines.find((l) => /^FAIL\b/.test(l)) || lines[0] || '';
+	if (!picked) return '';
+	return `${UNTRUSTED_VERIFY_PREFIX}${picked.slice(0, UNTRUSTED_VERIFY_MAX - UNTRUSTED_VERIFY_PREFIX.length)}`;
+}
