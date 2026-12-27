@@ -5,10 +5,12 @@
 //
 // Usage: node scripts/order-lint.mjs [--root <dir>] [--shadow <path>] [--json]
 // Exit: 0 clean, 1 lint/replay/security fault, 2 bad arguments.
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { computeRowSha256 } from './script-helpers.mjs';
+
+export { computeRowSha256 };
 
 export const ORDER_NODES = Object.freeze([
 	'draft-pr',
@@ -328,14 +330,6 @@ export function checkMergeGateF1(root) {
 		faults.push('merge-gate.mjs: F1 check missing headRefOid kit-tests check-runs lookup');
 	}
 	return { ok: faults.length === 0, faults };
-}
-
-/** Compute canonical SHA-256 hex for a shadow row object (excluding rowSha256). */
-export function computeRowSha256(row) {
-	const keys = Object.keys(row || {}).filter((k) => k !== 'rowSha256').sort();
-	const canon = {};
-	for (const k of keys) canon[k] = row[k];
-	return crypto.createHash('sha256').update(JSON.stringify(canon)).digest('hex');
 }
 
 /** Validate a single raw JSONL line against the shadow-evt-0445-order-flip contract. */
