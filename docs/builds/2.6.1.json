@@ -113,7 +113,7 @@
     }
   ],
   "verification": [
-    "retest: e3daf99, retest: ce0681b, retest: 3eb61c1, retest: 17c98cf, retest: 54837e7,\n  retest: 5c1c7c8, retest: 6eb259d, retest: 82babdd, retest: 5b7cf16.",
+    "retest: 27d54f9, retest: e3daf99, retest: ce0681b, retest: 3eb61c1, retest: 17c98cf,\n  retest: 54837e7, retest: 5c1c7c8, retest: 6eb259d, retest: 82babdd, retest: 5b7cf16.",
     "retest: a3cbbfd, retest: bcbcdee, retest: 36e6393, retest: 15be4a5, retest: 9268c7c,\n  retest: 4352dac, retest: 6a6f240; coherence 15/15, slop-audit 40, test-check 0/188.",
     "Pre-PR Sweep 78c93b0bd00b1b14: 11 blind review roles completed across security, novel-lens, and test-value; all 10 high findings fixed in 5b68842f and 54837e76; sweep report audit clean."
   ],
@@ -195,7 +195,7 @@
         "tests/ci-fix-hook.test.mjs::#223-C2: YAML fail-closed blocks Opus R2/R3 flow, explicit-key, merge, anchor, duplicate, and quote-decoy attacks",
         "tests/ci-fix-hook.test.mjs::#223-C2: YAML job/step scoping blocks job-to-step relocation, zero-indent step, block scalar, and expression swap",
         "tests/ci-fix-hook.test.mjs::#223-C2: exact-match-first pairing allows bounded new workflow job timeout and tighter test cap without spilling unchanged lines",
-        "tests/ci-fix-hook.test.mjs::#223-C2: tighterTestCap blocks timeout: 0, mid-range cap above min, S3F1 decoy, and keeps strict JS files 100% strict",
+        "tests/ci-fix-hook.test.mjs::#223-C2: tighterTestCap blocks zero timeout, mid-range cap above min, S3F1 decoy, and keeps strict JS files 100% strict",
         "tests/ci-fix-hook.test.mjs::#223-C2: workflow ceiling holds >30m in recall/test-value, >maxBase in pr-body, 0-timeout, and non-numeric expressions",
         "tests/ci-fix-vendor-neutral.test.mjs::1. owner-act allowlist accepts ci-fix gate-yes/attempt-2 and refuses control chars, backticks and other acts",
         "tests/ci-fix-vendor-neutral.test.mjs::10. R2 2-key rotation list in approvePubkeySha256 accepts both keys and enforces intersection on PR rotation",
@@ -232,7 +232,7 @@
         "tests/closeout.test.mjs::#223-C2: closeout gateDryRun blocks job-to-step relocation, zero-indent step, block scalar decoy, and expression swap",
         "tests/closeout.test.mjs::#223-C2: closeout gateDryRun enforces workflow ceiling (30m cap on recall, maxBase on pr-body, blocks 0 and expressions)",
         "tests/closeout.test.mjs::#223-C2: closeout gateDryRun fails closed on Opus R2/R3 flow, explicit-key, merge, anchor, duplicate, and quote-decoy YAML",
-        "tests/closeout.test.mjs::#223-C2: closeout gateDryRun tighterTestCap blocks timeout: 0, mid-range > min, S3F1 decoy, and keeps strict JS files strict",
+        "tests/closeout.test.mjs::#223-C2: closeout gateDryRun tighterTestCap blocks zero timeout, mid-range > min, S3F1 decoy, and keeps strict JS files strict",
         "tests/closeout.test.mjs::#225-C4: a bound kit-grant/3 fails closed on a detached HEAD and on another branch",
         "tests/closeout.test.mjs::#225-C4: a bound kit-grant/3 on a ci-fix gate-yes act is good for 4h, and every unbound, unmatched or tampered grant stays at 60m",
         "tests/closeout.test.mjs::#225-C4: a brain transcript Yes stays at 60m, an expired brain Yes falls through to a bound grant, and a later No revokes it",
@@ -447,9 +447,9 @@
         "severity": "high",
         "security": false,
         "owner": false,
-        "text": "Add non-converging loop cases to CODEQL_SINGLE_PASS_SANITIZE and fix parseDiff tab/hunk/octal bugs in scripts/cross-os-codeql-check.mjs",
+        "text": "Fix parseDiff tab/hunk/octal/AMT diff handling in scripts/cross-os-codeql-check.mjs",
         "commit": "5b68842f",
-        "test": "tests/cross-os-codeql-check.test.mjs::CODEQL_SINGLE_PASS_SANITIZE flags a one-pass replace of a markup, script, ../ or block-comment pattern, in code only"
+        "test": "tests/cross-os-codeql-check.test.mjs::parseDiff reads the added line numbers of each hunk, skips pure deletions and deleted files, handles spaces/octal escapes, and ignores forged ++ lines inside hunks"
       },
       {
         "id": "fix-R9-F2",
