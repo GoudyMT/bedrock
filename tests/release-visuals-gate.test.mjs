@@ -169,7 +169,7 @@ test('R2: a picture pinned to the PR sha, a branch, a short sha or an upper-case
 	for (const m of [mg, rc]) {
 		const f = faultsOf(notes({ section: `cap\n\n${embed(P1, 'Chart: a', PR_SHA)}\n\n${embed(P2)}\n` }), {}, m);
 		assert.equal(f.length, 2, f.join('\n'));
-		assert.match(f[0], /pinned to 740e84370000, not v2\.6\.1's commit 123456789012: pin it to 1234567890abcdef1234567890abcdef12345678/);
+		assert.match(f[0], /pinned to 740e84370000, not v2\.6\.1's commit 1234567890ab: pin it to 1234567890abcdef1234567890abcdef12345678/);
 		assert.match(f[1], /docs\/visuals\/v2\.6\.1-first\.svg is at v2\.6\.1 and not embedded: add /, 'the wrongly pinned picture does not count as embedded');
 		for (const bad of ['main', TAG_SHA.slice(0, 7), TAG_SHA.toUpperCase(), TAG_SHA.slice(0, 39), `${TAG_SHA}0`]) {
 			const g = faultsOf(notes({ section: `cap\n\n${embed(P1, 'Chart: a', bad)}\n\n${embed(P2)}\n` }), {}, m);
@@ -383,7 +383,7 @@ test('merge-gate live release: notes pinned to the tag commit pass; the PR sha, 
 	const pr = liveSetup({ body: notes({ section: `cap\n\n${embed(P1, 'Chart: a', PR_SHA)}\n\n${embed(P2, 'Chart: b', PR_SHA)}\n` }) });
 	const f = liveOf(pr);
 	assert.equal(f.ok, false);
-	assert.match(f.faults.join('\n'), /pinned to 740e84370000, not v2\.6\.1's commit 123456789012/);
+	assert.match(f.faults.join('\n'), /pinned to 740e84370000, not v2\.6\.1's commit 1234567890ab/);
 
 	const short = liveSetup({ body: notes({ section: `cap\n\n${embed(P1)}\n` }) });
 	assert.match(liveOf(short).faults.join('\n'), /is at v2\.6\.1 and not embedded/);
