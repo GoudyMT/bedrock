@@ -328,7 +328,7 @@
   "limits": "crossOsCodeqlParity ships in shadow mode (soakGate shadow-intake-225-c3-cross-os-codeql, rollbackLatchPath null). The 40 protected/graded duplicate groups and kit.mjs RUNTIME_SCRIPTS bundling stay deferred to v2.7.1.",
   "tests": {
     "before": 4524,
-    "after": 4712,
+    "after": 4698,
     "flips": "Added 188 new or changed tests across all 14 Gate Hygiene units (dedup, safe-read, self-host S0, exact gate pairing, kit-grant/3, ES256 passkeys, parity, visuals, and symlinks)"
   },
   "release": {
