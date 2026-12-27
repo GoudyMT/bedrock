@@ -664,3 +664,64 @@ test('EVT-0421 check #15 main-ci-parity reports missing git branch -f main acros
 		});
 	}
 });
+
+// why: guards rule:pre-pr-deep-sweep - vN coherence-audit must statically allow declared vN+1 check kinds pessimistically on idle while failing closed on undeclared, spoofed, bad-shape, or unlexable kinds
+// planted: {"file":"scripts/coherence-audit.mjs","was":"return { ok: true, check: c.kind };","to":"return { ok: false, check: c.kind };"}
+test('Intake #222 eval-and-floor handles declared future check kinds pessimistically on idle and fails closed on spoofed or undeclared kinds', async () => {
+	const mod = await import(pathToFileURL(AUDIT).href);
+	assert.equal(typeof mod.gradeIdleSafe, 'function', 'coherence-audit.mjs must export gradeIdleSafe');
+	assert.equal(typeof mod.readBehaveDeclaredKinds, 'function', 'coherence-audit.mjs must export readBehaveDeclaredKinds');
+	// Direct unit checks on gradeIdleSafe: nested any with empty of preserves exact vN false without throwing.
+	const emptyAny = mod.gradeIdleSafe([{ kind: 'any', of: [] }], () => new Set(['forbids_tool']), () => {});
+	assert.deepEqual(emptyAny.map((g) => g.ok), [false], 'empty any must return false without throwing');
+	const warned = [];
+	const declared = mod.gradeIdleSafe([{ kind: 'forbids_tool', tool: 'Bash' }], () => new Set(['forbids_tool']), (k) => warned.push(k));
+	assert.deepEqual(declared.map((g) => g.ok), [true], 'declared future check kind must be pessimistic pass on idle');
+	assert.deepEqual(warned, ['forbids_tool']);
+	assert.throws(() => mod.gradeIdleSafe([{ kind: 'undeclared_kind' }], () => new Set(['forbids_tool'])), /unknown check kind/);
+	for (const bad of ['123', '../evil', 'UPPER']) {
+		assert.throws(() => mod.gradeIdleSafe([{ kind: bad }], () => new Set([bad])), /unknown check kind/);
+	}
+
+	// Declared future kind guarded by a failing idle check passes with warning.
+	await overlaid({
+		'scripts/recall-behave.mjs': (t) => t.replace("else if (c.kind === 'not_says')", "else if (c.kind === 'forbids_tool') ok = true;\n\t\telse if (c.kind === 'not_says')"),
+		'docs/evals/behaviour-scenarios.json': (t) => {
+			const s = JSON.parse(t);
+			s.scenarios[0].checks.push({ kind: 'forbids_tool', tool: 'Bash' });
+			return `${JSON.stringify(s, null, 2)}\n`;
+		},
+	}, async (dir) => {
+		const res = await mod.runAudit(dir);
+		assert.deepEqual(res.faults.filter((f) => f.check === 'eval-and-floor'), [], JSON.stringify(res.faults));
+		assert.ok(res.warnings.some((w) => w.check === 'eval-and-floor' && w.detail.includes('forbids_tool')), JSON.stringify(res.warnings));
+	});
+
+	// Declared future kind unguarded on idle MUST fault (pessimistic on idle, NG-222b).
+	await caught('eval-and-floor', {
+		'scripts/recall-behave.mjs': (t) => t.replace("else if (c.kind === 'not_says')", "else if (c.kind === 'forbids_tool') ok = true;\n\t\telse if (c.kind === 'not_says')"),
+		'docs/evals/behaviour-scenarios.json': (t) => {
+			const s = JSON.parse(t);
+			s.scenarios[0].checks = [{ kind: 'forbids_tool', tool: 'Bash' }];
+			return `${JSON.stringify(s, null, 2)}\n`;
+		},
+	});
+
+	// Comment/string spoof and lex error must fail closed.
+	await caught('eval-and-floor', {
+		'scripts/recall-behave.mjs': (t) => `${t}\n// c.kind === 'spoof_comment'\nconst _s = "c.kind === 'spoof_string'";\n`,
+		'docs/evals/behaviour-scenarios.json': (t) => {
+			const s = JSON.parse(t);
+			s.scenarios[0].checks.push({ kind: 'spoof_comment' });
+			return `${JSON.stringify(s, null, 2)}\n`;
+		},
+	});
+	await caught('eval-and-floor', {
+		'scripts/recall-behave.mjs': (t) => `${t}\nconst broken = "unterminated\n`,
+		'docs/evals/behaviour-scenarios.json': (t) => {
+			const s = JSON.parse(t);
+			s.scenarios[0].checks.push({ kind: 'forbids_tool' });
+			return `${JSON.stringify(s, null, 2)}\n`;
+		},
+	});
+});
