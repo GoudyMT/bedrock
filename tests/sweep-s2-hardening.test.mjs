@@ -188,7 +188,7 @@ function effortRig() {
 	fs.copyFileSync(path.resolve('user/kit-hooks/agent-model.cjs'), path.join(hookDir, 'agent-model.cjs'));
 	fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode(id) { return id === 'effort-policy' ? 'enforce' : 'log'; } };\n");
 	fs.mkdirSync(path.join(root, 'kit-tools'));
-	for (const f of ['model-table.mjs', 'contracts.mjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(root, 'kit-tools', f));
+	for (const f of ['model-table.mjs', 'contracts.mjs', 'tool-helpers.cjs', 'safe-read.mjs', 'secret-patterns.mjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(root, 'kit-tools', f));
 	const script = "const path = require('node:path'); const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(path.join(a.hookDir, 'agent-model.cjs')); process.stdout.write(JSON.stringify(a.calls.map(([tool, c]) => m.check({ tool_name: tool, tool_input: c, cwd: a.dir }))));";
 	const run = (calls) => {
 		const out = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: cfg, CLAUDE_CONFIG_DIR: cfg, KIT_TEST_ARGS: JSON.stringify({ hookDir, dir: r.dir, calls }) } });

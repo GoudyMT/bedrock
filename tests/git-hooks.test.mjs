@@ -1789,7 +1789,7 @@ test('pre-push records snag on non-zero exit and blocks cross-worktree push by b
 	const treeSha = g(repo, 'rev-parse', 'HEAD^{tree}').stdout.trim();
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, 'project', '.claude'), { recursive: true });
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
-	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs', 'tool-helpers.cjs', 'safe-read.mjs']) {
 		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(repo, 'user', 'kit-tools', f));
 	}
@@ -1814,7 +1814,7 @@ test('pre-push records snag on non-zero exit and blocks cross-worktree push by b
 	fs.cpSync(path.resolve('project/.claude'), path.join(wt2, '.claude'), { recursive: true });
 	fs.mkdirSync(path.join(wt2, '.githooks'), { recursive: true });
 	fs.mkdirSync(path.join(wt2, 'user', 'kit-tools'), { recursive: true });
-	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs', 'tool-helpers.cjs', 'safe-read.mjs']) {
 		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(wt2, 'user', 'kit-tools', f));
 	}
@@ -1862,7 +1862,7 @@ test('pre-push allows unrelated parallel branch push in another worktree and res
 	const snagTree = g(repo, 'rev-parse', 'HEAD^{tree}').stdout.trim();
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, 'project', '.claude'), { recursive: true });
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
-	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs', 'tool-helpers.cjs', 'safe-read.mjs']) {
 		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(repo, 'user', 'kit-tools', f));
 	}
@@ -1890,7 +1890,7 @@ test('pre-push allows unrelated parallel branch push in another worktree and res
 	fs.cpSync(path.resolve('project/.claude'), path.join(wtPar, '.claude'), { recursive: true });
 	fs.mkdirSync(path.join(wtPar, '.githooks'), { recursive: true });
 	fs.mkdirSync(path.join(wtPar, 'user', 'kit-tools'), { recursive: true });
-	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs', 'tool-helpers.cjs', 'safe-read.mjs']) {
 		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(wtPar, 'user', 'kit-tools', f));
 	}
@@ -1953,7 +1953,7 @@ test('pre-push respects committed kit.config.json snagGate shadow mode on main w
 	fs.cpSync(path.resolve('project/.claude'), path.join(wt2, '.claude'), { recursive: true });
 	fs.mkdirSync(path.join(wt2, '.githooks'), { recursive: true });
 	fs.mkdirSync(path.join(wt2, 'user', 'kit-tools'), { recursive: true });
-	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs', 'tool-helpers.cjs', 'safe-read.mjs']) {
 		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(wt2, 'user', 'kit-tools', f));
 	}
@@ -2010,7 +2010,7 @@ test('pre-push and commit-msg emit build-stage events via appendEventBestEffort 
 	const headSha = g(repo, 'rev-parse', 'HEAD').stdout.trim();
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, 'project', '.claude'), { recursive: true });
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
-	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs']) {
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs', 'tool-helpers.cjs', 'safe-read.mjs']) {
 		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(repo, 'user', 'kit-tools', f));
 	}
@@ -2168,7 +2168,7 @@ test('pre-push integrates off-rail recovery-rail check-push once Owner-TTY hook 
 	const headSha = g(repo, 'rev-parse', 'HEAD').stdout.trim();
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, 'project', '.claude'), { recursive: true });
 	fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
-	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs', 'recovery-rail.mjs', 'code-map.mjs', 'memory-core.mjs', 'memory-curator.mjs', 'memory-kill.mjs', 'secret-patterns.mjs', 'build-key.mjs', 'm4a-pyramid.mjs', 'kit-temp.cjs']) {
+	for (const f of ['spof20-core.cjs', 'lock-core.cjs', 'event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'safe-spawn.cjs', 'recovery-rail.mjs', 'code-map.mjs', 'memory-core.mjs', 'memory-curator.mjs', 'memory-kill.mjs', 'secret-patterns.mjs', 'build-key.mjs', 'm4a-pyramid.mjs', 'kit-temp.cjs', 'tool-helpers.cjs', 'safe-read.mjs']) {
 		if (fs.existsSync(path.resolve('user/kit-tools', f))) {
 			fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(repo, 'user', 'kit-tools', f));
 		}

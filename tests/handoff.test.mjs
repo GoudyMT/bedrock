@@ -1859,7 +1859,7 @@ test('U1 loop.mjs records design audit before done checks --evidence and verifie
 	fs.writeFileSync(path.join(dir, 'docs', 'proof.md'), 'proof\n');
 	fs.writeFileSync(path.join(root, 'outside.txt'), 'outside\n');
 	fs.mkdirSync(path.join(cfg, 'kit-tools'), { recursive: true });
-	for (const f of ['contracts.mjs', 'model-table.mjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(cfg, 'kit-tools', f));
+	for (const f of ['contracts.mjs', 'model-table.mjs', 'tool-helpers.cjs', 'safe-read.mjs', 'secret-patterns.mjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(cfg, 'kit-tools', f));
 	const key = randomBytes(32);
 	for (const d of [dir, fs.realpathSync.native(dir)]) {
 		const at = path.join(cfg, 'kit-guard', contracts.recordNameOf(d));

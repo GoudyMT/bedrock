@@ -907,7 +907,7 @@ function u3EffortRig({ realHolds = false } = {}) {
 	if (realHolds) for (const f of ['hold-mode.cjs', 'holds.json']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hookDir, f));
 	else fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode() { return 'enforce'; } };\n");
 	fs.mkdirSync(path.join(root, 'kit-tools'));
-	for (const f of ['model-table.mjs', 'contracts.mjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(root, 'kit-tools', f));
+	for (const f of ['model-table.mjs', 'contracts.mjs', 'tool-helpers.cjs', 'safe-read.mjs', 'secret-patterns.mjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(root, 'kit-tools', f));
 	const script = "const path = require('node:path'); const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(path.join(a.hookDir, 'agent-model.cjs')); process.stdout.write(JSON.stringify(a.calls.map((c) => m.check({ tool_name: 'Agent', tool_input: c, cwd: a.dir }))));";
 	const run = (calls) => {
 		const r = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: cfg, CLAUDE_CONFIG_DIR: cfg, KIT_TEST_ARGS: JSON.stringify({ hookDir, dir: repoDir, calls }) } });

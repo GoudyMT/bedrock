@@ -429,6 +429,7 @@ test('a warm-agents spawn lifted by the owner yes still writes its sweep ticket 
 		for (const f of fs.readdirSync(src)) if (f.endsWith('.cjs')) fs.copyFileSync(path.join(src, f), path.join(guards, f));
 		for (const f of ['agent-model.cjs', 'hold-mode.cjs', 'holds.json', 'safe-spawn.cjs', 'hook-error.cjs']) if (fs.existsSync(path.join(hookSrc, f))) fs.copyFileSync(path.join(hookSrc, f), path.join(hooks, f));
 		fs.copyFileSync(path.resolve('user/kit-tools/warm.mjs'), path.join(cfg, 'kit-tools', 'warm.mjs'));
+		fs.copyFileSync(path.resolve('user/kit-tools/tool-helpers.cjs'), path.join(cfg, 'kit-tools', 'tool-helpers.cjs'));
 		const files = {};
 		for (const f of fs.readdirSync(hooks)) files[`kit-hooks/${f}`] = crypto.createHash('sha256').update(fs.readFileSync(path.join(hooks, f))).digest('hex');
 		fs.writeFileSync(path.join(cfg, 'kit-install.json'), JSON.stringify({ files }));

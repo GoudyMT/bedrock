@@ -168,6 +168,7 @@ test('the registry is read beside the tool first; the source repo copy is a fall
 		const dir = path.join(root, 'a', 'b');
 		fs.mkdirSync(dir, { recursive: true });
 		fs.copyFileSync(path.resolve('user/kit-tools/cache-keeper.mjs'), path.join(dir, 'cache-keeper.mjs'));
+		fs.copyFileSync(path.resolve('user/kit-tools/tool-helpers.cjs'), path.join(dir, 'tool-helpers.cjs'));
 		return dir;
 	};
 	const reset = async (dir, env) => (await import(pathToFileURL(path.join(dir, 'cache-keeper.mjs')).href)).resetRollbackLatch({ commonDir: common, env, isTTY: true });

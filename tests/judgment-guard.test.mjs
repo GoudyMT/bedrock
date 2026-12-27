@@ -355,6 +355,7 @@ test('S1 C2 guard.cjs runs the judgment guard hook on a paid shell run and honor
 		fs.copyFileSync(path.resolve('user/kit-hooks/hold-mode.cjs'), path.join(home, 'kit-hooks', 'hold-mode.cjs'));
 		fs.writeFileSync(path.join(home, 'kit-hooks', 'holds.json'), JSON.stringify({ holds: [{ id: 'judgment-guard', hook: 'judgment-guard.cjs', mode, tier: 'high' }] }));
 		fs.copyFileSync(TOOL, path.join(home, 'kit-tools', 'judgment-guard.mjs'));
+		fs.copyFileSync(path.resolve('user/kit-tools/tool-helpers.cjs'), path.join(home, 'kit-tools', 'tool-helpers.cjs'));
 		const files = Object.fromEntries(['judgment-guard.cjs', 'hold-mode.cjs', 'holds.json'].map((f) => [`kit-hooks/${f}`, sha(fs.readFileSync(path.join(home, 'kit-hooks', f)))]));
 		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files }));
 		const root = repo();

@@ -707,7 +707,7 @@ test('loop kit-events.lock serializes <= 512 B event rows and keeps horizon stdo
 	// What install puts in the config folder: the event log with the modules it loads, the horizon tool, the closeout audit.
 	const tools = path.join(r.cfg, 'kit-tools');
 	fs.mkdirSync(tools, { recursive: true });
-	for (const f of ['event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'horizon-trigger.mjs', 'safe-spawn.cjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(tools, f));
+	for (const f of ['event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'horizon-trigger.mjs', 'safe-spawn.cjs', 'tool-helpers.cjs', 'safe-read.mjs', 'secret-patterns.mjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(tools, f));
 	fs.mkdirSync(path.join(r.cfg, 'skills', 'closeout'), { recursive: true });
 	fs.copyFileSync(path.resolve('user/skills/closeout/audit.mjs'), path.join(r.cfg, 'skills', 'closeout', 'audit.mjs'));
 	const lock = path.join(r.dir, '.git', 'kit-events.lock');
@@ -1132,7 +1132,7 @@ test('loop start and done emit build-stage events via appendEventBestEffort outs
 	const r = repo();
 	const tools = path.join(r.cfg, 'kit-tools');
 	fs.mkdirSync(tools, { recursive: true });
-	for (const f of ['event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'lock-core.cjs', 'safe-spawn.cjs']) {
+	for (const f of ['event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'lock-core.cjs', 'safe-spawn.cjs', 'tool-helpers.cjs', 'safe-read.mjs']) {
 		const src = path.resolve('user/kit-tools', f);
 		if (fs.existsSync(src)) fs.copyFileSync(src, path.join(tools, f));
 	}
