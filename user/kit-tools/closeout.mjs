@@ -4,6 +4,9 @@
 // the closeout commit or a later one adds needs its own ticket: one fix row in the build record whose finding is a ticket.
 //   node user/kit-tools/closeout.mjs check [--root <repo>]
 //   node user/kit-tools/closeout.mjs defer "<text>" [--root <repo>]
+//   node user/kit-tools/closeout.mjs gate-hunk <file> "<gate line>" --base <rev> [--end <rev>] [--root <repo>]
+//   node user/kit-tools/closeout.mjs gate-row <file> "<gate line>" --base <rev> --session <id> --grant <card id> --at <iso|ms> [--root <repo>]
+// gate-hunk prints the (branch, baseSha, hunkSha) a bound kit-grant/3 carries; gate-row writes the cifix owner-yes line with it.
 // The root is --root, else KIT_RECORD_ROOT, else the repo top of the cwd. Problems go to stderr, one per line, and exit 1;
 // a clean check exits 0. A failing check appends one line {at, hook, cause} to <git common dir>/kit-guard-open.log.
 import fs from 'node:fs';
@@ -479,7 +482,9 @@ function problemsIn(root) {
 		const bases = squash !== null
 			? [[prBase || squash, null]]
 			: [[head, prBase], ...(prBase ? [[prBase, null]] : []), ...(own ? [[named, null]] : [])];
-		for (const [base, baseMain] of bases) problems.push(...gateProblems(root, base, end, owned, baseMain));
+		// A grant is bound to the swept head, so a PR_BASE run (which also compares from main) names it as the canonical base.
+		const bindBase = squash === null ? head : null;
+		for (const [base, baseMain] of bases) problems.push(...gateProblems(root, base, end, owned, baseMain, bindBase));
 	}
 	// Two tips of one tier may share a fault: it is told once.
 	return [...new Set(problems)];
@@ -495,7 +500,72 @@ const YES_LABEL = /^yes(\s*\(recommended\))?$/i;
 const ISO_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const squashText = (s) => String(s).replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').trim();
 const codeSpans = (q) => [...String(q || '').matchAll(/`([^`]+)`/g)].map((m) => squashText(m[1]));
-const kitGrantHash = (g) => crypto.createHash('sha256').update(JSON.stringify(['kit-grant/2', g.id, g.session, g.provider || '', g.conversationId || '', g.tool, g.act, g.card, g.at])).digest('hex');
+// The 4h window of an Owner-signed kit-grant/3 only: it is bound to (branch, baseSha, hunkSha) and to a ci-fix gate-yes act, so it
+// outlives the 60m pop-up window for the one gate hunk it names and nothing else. The brain transcript, kit-grant/2, the push
+// check and the tool lift all keep 60m, so the longer window never reaches a grant that carries no binding.
+export const SESSION_GRANT_TTL_MS = 4 * 60 * 60 * 1000;
+const SHA40_RE = /^[0-9a-f]{40}$/i;
+const SHA64_RE = /^[0-9a-f]{64}$/i;
+const isBoundGrant = (g) => g.branch !== undefined || g.baseSha !== undefined || g.hunkSha !== undefined;
+const isBoundCifixAct = (act) => /^ci-fix\s+gate-yes\b/.test(squashText(act || ''));
+// owner-grant.cjs writes the same hash (kit-grant/2 unbound, kit-grant/3 with the binding signed in).
+const kitGrantHash = (g) => {
+	const base = [g.id, g.session, g.provider || '', g.conversationId || '', g.tool, g.act, g.card, g.at];
+	if (isBoundGrant(g)) return crypto.createHash('sha256').update(JSON.stringify(['kit-grant/3', ...base, String(g.branch || ''), String(g.baseSha || ''), String(g.hunkSha || '')])).digest('hex');
+	return crypto.createHash('sha256').update(JSON.stringify(['kit-grant/2', ...base])).digest('hex');
+};
+
+/** The branch HEAD is on, or '' on a detached HEAD (a bound grant never matches one). */
+export function currentBranch(root) {
+	const r = safeSpawn.gitRead(root, ['rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' });
+	if (r.status !== 0) return '';
+	const b = r.stdout.trim();
+	return b && b !== 'HEAD' ? b : '';
+}
+
+// The gate lines of file at rev that share the key of lineText (numbers masked), as sorted texts; with no key (lineText is no
+// gate line) the whole blob stands in. null when the file is not there.
+function gateKeyLinesAt(root, rev, file, lineText) {
+	const r = safeSpawn.gitRead(root, ['show', `${rev}:${file}`], { encoding: 'utf8' });
+	if (r.status !== 0) return null;
+	const gl = gateLine(file, lineText);
+	const key = gl ? gl.key : '';
+	return { key, lines: r.stdout.replace(/\r\n/g, '\n').split('\n').map((l) => gateLine(file, l)).filter((g) => g && (!key || g.key === key)).map((g) => g.text).sort() };
+}
+
+// Whether two revisions hold the same gate lines of that key, so a grant bound at one is canonical at the other.
+function sameGateKeyLines(root, revA, revB, file, lineText) {
+	const a = gateKeyLinesAt(root, revA, file, lineText);
+	const b = gateKeyLinesAt(root, revB, file, lineText);
+	if (!a || !b) return false;
+	if (!a.key) return blobOf(root, revA, file) === blobOf(root, revB, file);
+	return JSON.stringify(a.lines) === JSON.stringify(b.lines);
+}
+
+/**
+ * The hash a bound grant signs: the gate lines of one key in a file as the base holds them and as the end holds them.
+ *
+ * Args:
+ *     root: the repo
+ *     base: the commit the grant is bound to
+ *     end: the commit the gate change is judged at
+ *     file: the gate file
+ *     lineText: the changed gate line (its key picks the lines)
+ *
+ * Returns:
+ *     64-hex SHA-256, or '' when base or end names no commit or the file is missing at either
+ */
+export function computeGateHunkSha(root, base, end, file, lineText) {
+	const baseSha = commitOf(root, base);
+	if (!baseSha) return '';
+	const was = gateKeyLinesAt(root, base, file, lineText);
+	const now = gateKeyLinesAt(root, end, file, lineText);
+	if (!was || !now) return '';
+	const payload = was.key
+		? ['cifix-gate-hunk/1', baseSha, file, String(lineText), was.lines, now.lines]
+		: ['cifix-gate-blob/1', baseSha, file, String(lineText), blobOf(root, base, file), blobOf(root, end, file)];
+	return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
 
 function isInsideRoot(candidate, root) {
 	if (!candidate || !root) return false;
@@ -567,7 +637,9 @@ function brainPopUpAnswer(file, acts, now = Date.now()) {
 			const matched = want.find((w) => qActs.includes(w.norm));
 			if (!matched) continue;
 			const id = qs.length > 1 ? `${callId}_q${k}` : String(callId);
-			if (!best || at >= best.at) best = { yes: isYes && qActs.length === 1, id, at, act: matched.raw };
+			// A Yes past the 60m window is marked expired, so it is no No: liveProof lets a bound kit-grant/3 answer for it.
+			const expiredYes = !withinWindow && allowYes && !twin && YES_LABEL.test(answer) && labels.includes(answer) && labels.some((l) => /^no\b/i.test(l)) && qActs.length === 1;
+			if (!best || at >= best.at) best = { yes: isYes && qActs.length === 1, expired: expiredYes, id, at, act: matched.raw };
 		}
 	};
 	for (const raw of lines) {
@@ -624,7 +696,8 @@ function brainPopUpAnswer(file, acts, now = Date.now()) {
 }
 
 // Verify a hash-checked T3/Antigravity owner grant file under <claudeHome>/kit-grants/ when ~/.claude/projects lacks a transcript.
-function kitGrantProof(sid, line, acts, grant, root = '', now = Date.now()) {
+// binding is { branch, baseSha, hunkSha } as this checkout computes it, or null (attempt 2, no gate hunk): a kit-grant/3 then never matches.
+function kitGrantProof(sid, line, acts, grant, root = '', now = Date.now(), binding = null) {
 	let ownerYes;
 	try { ownerYes = require('./owner-yes.cjs'); } catch { return false; }
 	if (!ownerYes.CONVERSATION_ID.test(String(sid || ''))) return false;
@@ -650,7 +723,18 @@ function kitGrantProof(sid, line, acts, grant, root = '', now = Date.now()) {
 				if (gAct !== wantAct || !wantActs.includes(gAct)) continue;
 				if (typeof g.at !== 'string' || !ISO_TS.test(g.at)) continue;
 				const at = Date.parse(g.at);
-				if (Number.isFinite(at) && at === line.proof.at && now >= at - skewMs && now - at <= freshMs) return true;
+				let effectiveTtl = freshMs;
+				if (isBoundGrant(g)) {
+					// The grant and the cifix row both carry the same (branch, baseSha, hunkSha), and this checkout must compute it too:
+					// a detached HEAD, another branch, a rebased base or an altered hunk is no match. A bound grant is 4h only for a
+					// ci-fix gate-yes act; for any other act it keeps 60m.
+					if (!binding || !binding.branch || !SHA40_RE.test(String(binding.baseSha || '')) || !SHA64_RE.test(String(binding.hunkSha || ''))) continue;
+					const same = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
+					if (g.branch !== binding.branch || !same(g.baseSha, binding.baseSha) || !same(g.hunkSha, binding.hunkSha)) continue;
+					if (line.proof.branch !== binding.branch || !same(line.proof.baseSha, binding.baseSha) || !same(line.proof.hunkSha, binding.hunkSha)) continue;
+					if (isBoundCifixAct(g.act)) effectiveTtl = SESSION_GRANT_TTL_MS;
+				}
+				if (Number.isFinite(at) && at === line.proof.at && now >= at - skewMs && now - at <= effectiveTtl) return true;
 			} catch { /* skip unreadable grant file */ }
 		}
 	} catch { return false; }
@@ -660,7 +744,8 @@ function kitGrantProof(sid, line, acts, grant, root = '', now = Date.now()) {
 // The pop-up the proof names is re-read from proof.session: first from Claude Code's ~/.claude/projects transcript, else
 // off-CI from T3/Antigravity brain transcript or hash-verified kit-grants provenance, else consistency-only in GitHub Actions
 // (K399 U22 ruling 4/6; v2.3.0 Step 6 F2).
-const liveProof = (root, line, acts, grant) => {
+// binding is the (branch, baseSha, hunkSha) of the gate hunk under judgment, or null for attempt 2: only a kit-grant/3 reads it.
+const liveProof = (root, line, acts, grant, binding = null) => {
 	const sid = line.proof.session;
 	if (popUpReadable(root, sid)) {
 		const ans = popUpAnswer(acts, root, sid);
@@ -669,13 +754,15 @@ const liveProof = (root, line, acts, grant) => {
 	}
 	const brainFile = brainTranscriptFor(sid, root);
 	if (brainFile) {
+		// A brain transcript carries no Owner-signed binding, so its Yes stays at 60m. A Yes older than that falls through to
+		// kitGrantProof (it never short-circuits a valid kit-grant/3), while an explicit No fails closed right here.
 		const ans = brainPopUpAnswer(brainFile, acts);
-		if (ans) {
+		if (ans && !ans.expired) {
 			if (!ans.yes || ans.id !== grant || ans.at !== line.proof.at || ans.act !== line.proof.act) return false;
 			return !revokedNow(root, line.proof, acts);
 		}
 	}
-	if (kitGrantProof(sid, line, acts, grant, root)) return !revokedNow(root, line.proof, acts);
+	if (kitGrantProof(sid, line, acts, grant, root, Date.now(), binding)) return !revokedNow(root, line.proof, acts);
 	return process.env.GITHUB_ACTIONS === 'true';
 };
 // A newer answer in the current session's record that is not a Yes, to any spelling the grant accepts, revokes the proof
@@ -691,7 +778,7 @@ const revokedNow = (root, proof, acts) => {
 		const brainFile = brainTranscriptFor(agyCur, root);
 		if (brainFile) {
 			const later = brainPopUpAnswer(brainFile, acts);
-			if (later && !later.yes && later.at > proof.at) return true;
+			if (later && !later.yes && !later.expired && later.at > proof.at) return true;
 		}
 	}
 	return false;
@@ -845,7 +932,9 @@ function pairProblems(root, { rel }, from, end, verified, main) {
 
 // A gate-file number that rises on a cap line or falls on a floor line, against the base, needs an owner-yes record:
 // a cifix line {key: "gate:<file>:<line text>", grant}. A line that is neither cap nor floor may change.
-export function gateProblems(root, base, end, lines, main = null) {
+// bindBase is the commit a kit-grant/3 is canonically bound to when base is not it (PR_BASE runs, K198 Recall): it stands in for base
+// in the binding only when it and base hold the same gate lines of the changed line's key.
+export function gateProblems(root, base, end, lines, main = null, bindBase = null) {
 	const problems = [];
 	if (base === null) return problems;
 	// A file only main changed since the fork, held here as main has it, differs from the base by main's change alone. A
@@ -876,7 +965,10 @@ export function gateProblems(root, base, end, lines, main = null) {
 			if (!proofOk(l, acts, grant) || lines.some((o, j) => j !== k && o && typeof o.grant === 'string' && o.grant.trim() === grant)) return false;
 			// A bare-line act (the line alone, no file) binds to a file only through proof.file, which must be this line's file.
 			if (l.proof.act !== full && (l.proof.file !== f || !inHistory(root, l.proof.sha))) return false;
-			return liveProof(root, l, acts, grant);
+			const bindSha = bindBase ? commitOf(root, bindBase) : null;
+			const effBase = bindSha && bindSha !== commitOf(root, base) && sameGateKeyLines(root, base, bindBase, f, text) ? bindBase : base;
+			const binding = { branch: currentBranch(root), baseSha: commitOf(root, effBase), hunkSha: computeGateHunkSha(root, effBase, end, f, text) };
+			return liveProof(root, l, acts, grant, binding);
 		});
 		const GRANT_NEED = (text) => `(a cifix line {key: "gate:${f}:${text}", grant: the id of the owner's accepted pop-up quoting ci-fix gate-yes ${f}:${text}, with its proof, used by no other line})`;
 		// First pair each new gate line with its base line by (scope, key). A gate file holds every unpaired line, removed or new, as the
@@ -1017,18 +1109,84 @@ function defer(root, text) {
 	return 0;
 }
 
+// The three values a bound kit-grant/3 and its cifix row carry for one gate line change: the branch, the base commit and the hunk hash.
+// Never prints a half-bound set: a detached HEAD, a base or end that is no commit, or a file missing at either side is refused.
+function gateBinding(root, opts, file, lineText) {
+	const base = opts.base;
+	const end = opts.end || 'HEAD';
+	if (!base || !file || String(lineText ?? '').trim() === '') throw new Unreadable('needs <file> "<gate line>" and --base <rev>');
+	if (file.startsWith('../') || path.isAbsolute(file)) throw new Unreadable(`${file} is no path inside the repo`);
+	const branch = currentBranch(root);
+	if (!branch) throw new Unreadable('HEAD is detached: a bound grant names a branch');
+	const baseSha = commitOf(root, base);
+	if (!baseSha) throw new Unreadable(`--base ${base} names no commit`);
+	const line = String(lineText).trim();
+	const hunkSha = computeGateHunkSha(root, baseSha, end, file, line);
+	if (!hunkSha) throw new Unreadable(`${file} is missing at ${base} or ${end}, or ${end} names no commit`);
+	return { branch, baseSha, hunkSha, file, line };
+}
+
+// gate-hunk: prints the binding as one JSON line, ready for grant.mjs --branch/--base-sha/--hunk-sha and for gate-row.
+function gateHunk(root, opts, pos) {
+	try {
+		const { branch, baseSha, hunkSha } = gateBinding(root, opts, pos[0], pos[1]);
+		process.stdout.write(`${JSON.stringify({ branch, baseSha, hunkSha })}\n`);
+		return 0;
+	} catch (e) {
+		if (!(e instanceof Unreadable)) throw e;
+		process.stderr.write(`closeout: gate-hunk: ${e.message}\n`);
+		return 1;
+	}
+}
+
+// gate-row: appends the owner-yes line of one gate change to the build's cifix record, with the same binding the grant was
+// written with. The act defaults to the full act the pop-up quotes; --at is the grant's time (ISO text or epoch ms).
+function gateRow(root, opts, pos) {
+	try {
+		const b = gateBinding(root, opts, pos[0], pos[1]);
+		const at = /^\d+$/.test(String(opts.at || '')) ? Number(opts.at) : (ISO_TS.test(String(opts.at || '')) ? Date.parse(opts.at) : NaN);
+		if (!opts.session || !opts.grant || !Number.isFinite(at)) throw new Unreadable('gate-row needs --session <id> --grant <card id> --at <iso or epoch ms>');
+		const act = squashText(opts.act || `ci-fix gate-yes ${b.file}:${b.line}`);
+		if (!isBoundCifixAct(act)) throw new Unreadable('a bound row is for a ci-fix gate-yes act');
+		const rec = {
+			run: Number.isInteger(Number(opts.run)) ? Number(opts.run) : 0,
+			key: `gate:${b.file}:${b.line}`,
+			cause: 'env',
+			fix: 'the owner accepted this gate line change',
+			files: [b.file],
+			attempt: 1,
+			grant: opts.grant,
+			proof: { session: opts.session, id: opts.grant, act, at, branch: b.branch, baseSha: b.baseSha, hunkSha: b.hunkSha },
+		};
+		const file = path.join(root, 'docs', 'builds', `${versionOf(root)}.cifix.jsonl`);
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.appendFileSync(file, `${JSON.stringify(rec)}\n`);
+		process.stdout.write(`owner-yes written for ${rec.key}\n`);
+		return 0;
+	} catch (e) {
+		if (!(e instanceof Unreadable)) throw e;
+		process.stderr.write(`closeout: gate-row: ${e.message}\n`);
+		return 1;
+	}
+}
+
+const VALUE_OPTS = new Set(['--root', '--base', '--end', '--session', '--grant', '--act', '--at', '--run']);
+
 function main(argv) {
 	const usage = () => {
-		process.stderr.write('usage: node user/kit-tools/closeout.mjs check [--root <repo>] | defer "<text>" [--root <repo>]\n');
+		process.stderr.write('usage: node user/kit-tools/closeout.mjs check [--root <repo>] | defer "<text>" [--root <repo>] | gate-hunk <file> "<gate line>" --base <rev> [--end <rev>] [--root <repo>] | gate-row <file> "<gate line>" --base <rev> --session <id> --grant <card id> --at <iso|ms> [--act <act>] [--end <rev>] [--run <n>] [--root <repo>]\n');
 		return 2;
 	};
 	const cmd = argv[0];
 	const pos = [];
+	const opts = {};
 	let rootArg = null;
 	for (let i = 1; i < argv.length; i++) {
-		if (argv[i] === '--root') {
-			rootArg = argv[++i];
-			if (rootArg === undefined) return usage();
+		if (VALUE_OPTS.has(argv[i])) {
+			const v = argv[++i];
+			if (v === undefined) return usage();
+			if (argv[i - 1] === '--root') rootArg = v;
+			else opts[argv[i - 1].slice(2)] = v;
 		} else {
 			pos.push(argv[i]);
 		}
@@ -1046,6 +1204,8 @@ function main(argv) {
 	}
 	if (cmd === 'check' && pos.length === 0) return check(root);
 	if (cmd === 'defer' && pos.length === 1 && pos[0].trim() !== '') return defer(root, pos[0]);
+	if (cmd === 'gate-hunk' && pos.length === 2) return gateHunk(root, opts, pos);
+	if (cmd === 'gate-row' && pos.length === 2) return gateRow(root, opts, pos);
 	return usage();
 }
 

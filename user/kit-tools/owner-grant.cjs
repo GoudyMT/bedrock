@@ -2,7 +2,7 @@
 // K176 (build 23b): the owner's yes from a card, for a cloud worker. A cloud worker has no pop-up, so the owner taps
 // Yes on the lead thread's card, and the lead turns that tap into a one-time grant (grant.mjs): bound to one worker
 // session (and, when given, a provider and its conversation id), one tool and the exact act the guard quoted, good for
-// one hour (the pop-up yes's own limit), spent on first use. A tool call spends <hash>.tool-spent; the pre-push hook
+// one hour (the pop-up yes's own limit; 4h for a ci-fix gate-yes grant bound to branch, baseSha and hunkSha, which only the closeout check reads that long), spent on first use. A tool call spends <hash>.tool-spent; the pre-push hook
 // spends <hash>.push-spent through owner-yes.cjs, so one tool lift still covers the push that call runs. The launcher (kit-launch.cjs, and the plugin launcher) lifts one "Owner's yes needed" hold with it, never a
 // subagent's call and never any other refusal.
 // Limits: the grants folder is on the same machine and user as the worker. The guards refuse a tool write there and
@@ -28,11 +28,38 @@ const ASK = "Owner's yes needed: ";
 // The same squash the guards match an act by (owner-yes.cjs): runs of spaces and tabs read as one, ends trimmed.
 const squash = (s) => String(s).replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').trim();
 const homeOf = (env = process.env) => env.KIT_CLAUDE_HOME || env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+// A bound grant (kit-grant/3) also signs the branch, the base commit and the hash of the one gate hunk it was tapped for, so a
+// grant cannot move to another branch, base or hunk. The 4h window is only the closeout check's, and only for a bound
+// ci-fix gate-yes act (closeout.mjs kitGrantProof); lift() and the push check keep the one-hour limit for every grant.
+const SESSION_GRANT_TTL_MS = 4 * 60 * 60 * 1000;
+const BRANCH_REF = /^(?!-)[A-Za-z0-9._/@+-]{1,160}$/;
+const SHA40 = /^[0-9a-f]{40}$/i;
+const SHA64 = /^[0-9a-f]{64}$/i;
+const isBoundCifixAct = (act) => /^ci-fix\s+gate-yes\b/.test(squash(act || ''));
+const isBound = (g) => g.branch !== undefined || g.baseSha !== undefined || g.hunkSha !== undefined;
 // owner-yes.cjs carries the same hash for the pre-push check (its own standalone reader).
-const hashOf = (g) => crypto.createHash('sha256').update(JSON.stringify(['kit-grant/2', g.id, g.session, g.provider || '', g.conversationId || '', g.tool, g.act, g.card, g.at])).digest('hex');
+const hashOf = (g) => {
+	const base = [g.id, g.session, g.provider || '', g.conversationId || '', g.tool, g.act, g.card, g.at];
+	if (isBound(g)) return crypto.createHash('sha256').update(JSON.stringify(['kit-grant/3', ...base, String(g.branch || ''), String(g.baseSha || ''), String(g.hunkSha || '')])).digest('hex');
+	return crypto.createHash('sha256').update(JSON.stringify(['kit-grant/2', ...base])).digest('hex');
+};
+function validateBind({ branch, baseSha, hunkSha }) {
+	if (typeof branch !== 'string' || !BRANCH_REF.test(branch) || branch === 'HEAD') throw new Error('the branch name is not a valid bound branch');
+	if (typeof baseSha !== 'string' || !SHA40.test(baseSha)) throw new Error('the baseSha is not a 40-hex commit SHA');
+	if (typeof hunkSha !== 'string' || !SHA64.test(hunkSha)) throw new Error('the hunkSha is not a 64-hex SHA-256');
+}
+// The card text the owner reads before the tap: what is bound and for how long, so the owner never taps a window the card did not say.
+function formatOwnerCardPrompt({ act, branch, baseSha, hunkSha }) {
+	if (branch !== undefined || baseSha !== undefined || hunkSha !== undefined) {
+		validateBind({ branch, baseSha, hunkSha });
+		const ttl = isBoundCifixAct(act) ? '4h' : '60m';
+		return `Approve \`${act}\` on branch \`${branch}\` (base \`${baseSha}\`, hunk \`${hunkSha}\`, TTL ${ttl})?`;
+	}
+	return `Approve \`${act}\` (TTL 60m)?`;
+}
 
 // The lead's side: one grant, written whole or not at all (a temp file renamed into place).
-function writeGrant({ home = homeOf(), session, tool, act, card, now = Date.now(), provider, conversationId }) {
+function writeGrant({ home = homeOf(), session, tool, act, card, now = Date.now(), provider, conversationId, branch, baseSha, hunkSha }) {
 	const a = squash(act || '');
 	const bound = provider !== undefined || conversationId !== undefined;
 	// Another provider names its sessions by its own conversation ids, which are not UUIDs.
@@ -43,12 +70,14 @@ function writeGrant({ home = homeOf(), session, tool, act, card, now = Date.now(
 	if (!TOOL.test(String(tool || ''))) throw new Error('the tool is not a tool name');
 	if (!CARD.test(String(card || ''))) throw new Error('the card id holds a sign a card id never has');
 	if (!a || a.includes('`')) throw new Error('the act is empty or holds a backtick, which no guard can quote');
+	const hasBind = branch !== undefined || baseSha !== undefined || hunkSha !== undefined;
+	if (hasBind) validateBind({ branch, baseSha, hunkSha });
 	const dir = path.join(home, DIR);
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 	if (throughLink(dir)) throw new Error(`${dir} is reached through a link`);
 	// A bound grant is named by a SHA-256 of its own random bytes; an unbound one keeps the shorter name.
 	const id = bound ? crypto.createHash('sha256').update(crypto.randomBytes(32)).digest('hex') : crypto.randomBytes(16).toString('hex');
-	const g = { id, session: String(session), ...(bound ? { provider, conversationId: String(conversationId) } : {}), tool: String(tool), act: a, card: String(card), at: new Date(now).toISOString() };
+	const g = { id, session: String(session), ...(bound ? { provider, conversationId: String(conversationId) } : {}), tool: String(tool), act: a, card: String(card), at: new Date(now).toISOString(), ...(hasBind ? { branch, baseSha: baseSha.toLowerCase(), hunkSha: hunkSha.toLowerCase() } : {}) };
 	g.hash = hashOf(g);
 	const tmp = path.join(dir, `.${g.id}.tmp`);
 	fs.writeFileSync(tmp, JSON.stringify(g), { flag: 'wx', mode: 0o600 });
@@ -128,4 +157,4 @@ function runsGrantTool(input) {
 	return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Never by a tool: grant.mjs records the owner\'s tap on a card, so only the lead thread runs it, never a session the kit guards. Hand the act back to the lead, quoted exactly.' } };
 }
 
-module.exports = { lift, writeGrant, hashOf, runsGrantTool, homeOf, onlyAsks, FRESH_MS, DIR };
+module.exports = { lift, writeGrant, hashOf, formatOwnerCardPrompt, isBoundCifixAct, runsGrantTool, homeOf, onlyAsks, FRESH_MS, SESSION_GRANT_TTL_MS, DIR };
