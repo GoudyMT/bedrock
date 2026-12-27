@@ -25,7 +25,7 @@ function tmp() {
 	return kitTemp.makeTemp('tool-helpers-');
 }
 
-// why: catches missing exports in tool-helpers.cjs across all 15 deduplicated shared helpers
+// why: pin: tool-helpers.cjs exports all 15 deduplicated shared helpers
 test('exports every shared helper', () => {
 	const h = loaded();
 	for (const name of [
@@ -35,7 +35,7 @@ test('exports every shared helper', () => {
 	]) assert.equal(typeof h[name], 'function', name);
 });
 
-// why: catches broken ESM or CJS loading of tool-helpers.cjs
+// why: pin: tool-helpers.cjs loads cleanly from both ESM import and CJS require
 test('both .mjs and .cjs callers load it (named import and require)', async () => {
 	loaded();
 	const esm = await import(pathToFileURL(HELPERS).href);
@@ -262,7 +262,7 @@ test('loadAgentMarkers and agentEnv: floor alone without a registry; floor plus 
 	}
 });
 
-// why: catches broken sibling tool-helpers.cjs loading in installed spof20-core, spof22-core, and lock-core
+// why: pin: installed spof20-core.cjs, spof22-core.cjs, and lock-core.cjs load sibling tool-helpers.cjs cleanly
 test('install layout: spof20-core.cjs, spof22-core.cjs and lock-core.cjs load tool-helpers.cjs from a lone copy of the tool folder', () => {
 	loaded();
 	const dir = tmp();

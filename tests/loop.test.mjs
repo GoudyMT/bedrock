@@ -701,13 +701,16 @@ test('kit-run.mjs runs a tracking script with cwd = the worktree when the worktr
 
 // The event rows the loop writes share the kit's event lock (kit-events.lock, taken and released as event-log.mjs does)
 // and stay 512 bytes at most; the horizon line is still the tool's own, byte for byte; and what chain prints fits a phone.
-// why: catches a loop write that ignores kit-events.lock, a log row over 512 bytes, a horizon line the loop rewrites, or a chain notice too wide for a phone
+// why: pin: loop.mjs event writes serialize on kit-events.lock, stay <= 512 B, and preserve horizon stdout with installed kit-tools
 test('loop kit-events.lock serializes <= 512 B event rows and keeps horizon stdout identical', () => {
 	const r = repo();
 	// What install puts in the config folder: the event log with the modules it loads, the horizon tool, the closeout audit.
 	const tools = path.join(r.cfg, 'kit-tools');
 	fs.mkdirSync(tools, { recursive: true });
-	for (const f of ['event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'horizon-trigger.mjs', 'safe-spawn.cjs', 'tool-helpers.cjs', 'safe-read.mjs', 'secret-patterns.mjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(tools, f));
+	for (const f of ['event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'horizon-trigger.mjs', 'safe-spawn.cjs', 'tool-helpers.cjs', 'safe-read.mjs', 'secret-patterns.mjs']) {
+		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
+		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(tools, f));
+	}
 	fs.mkdirSync(path.join(r.cfg, 'skills', 'closeout'), { recursive: true });
 	fs.copyFileSync(path.resolve('user/skills/closeout/audit.mjs'), path.join(r.cfg, 'skills', 'closeout', 'audit.mjs'));
 	const lock = path.join(r.dir, '.git', 'kit-events.lock');

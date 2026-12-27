@@ -652,6 +652,7 @@ test('227 pinned symlink is denied on retarget, SKILL.md drift, tree drift, nest
 
 // why: catches dangling, looping, temp, outside-root and non-skill targets being pinned instead of failing closed
 test('227 symlinks that are dangling, looping, in temp, outside every safe root or not skills are never pinned and verify denies them', { windows: 'also' }, () => {
+  assert.equal(typeof skillCore.validateSkillSymlink, 'function', 'validateSkillSymlink is exported');
   // Temp exclusion runs first: with no explicit safeRoots, a target under os.tmpdir() is refused.
   const ok = makeLinkedSkillRoot('pin-temp-');
   const tempRes = skillCore.validateSkillSymlink(ok.link);
@@ -703,6 +704,7 @@ test('227 symlinks that are dangling, looping, in temp, outside every safe root 
 
 // why: catches hostile path shapes (traversal, control chars, UNC, NT, device names, 8.3) slipping past link validation
 test('227 skillPathHostileReason rejects .., control chars, UNC, NT, device names and 8.3 names; plain paths pass', { windows: 'also' }, () => {
+  assert.equal(typeof skillCore.skillPathHostileReason, 'function', 'skillPathHostileReason is exported');
   const bad = [
     'a/../b', '..\\x', 'skill\u0000name', 'skill\u001Fname', 'skill\u007Fname',
     '\\\\server\\share\\skill', '\\\\?\\UNC\\server\\share\\skill', '\\\\.\\PhysicalDrive0', '\\\\?\\C:\\skill', '\\??\\C:\\skill', '//server/share/skill',
@@ -724,6 +726,7 @@ test('227 skillPathHostileReason rejects .., control chars, UNC, NT, device name
 
 // why: catches false blocks on runners whose raw link target is a short-path alias, and retargets that keep the resolved path
 test('227 raw 8.3 target is accepted when the resolved path is clean; changed raw target text is a retarget', { windows: 'also' }, () => {
+  assert.equal(typeof skillCore.validateSkillSymlink, 'function', 'validateSkillSymlink is exported');
   const ctx = makeLinkedSkillRoot('pin-raw-');
   // The alias "RUNNER~1" is itself a link to the real target; the skill link points at the alias, so the raw target carries an 8.3 name.
   const alias = path.join(ctx.base, 'RUNNER~1');

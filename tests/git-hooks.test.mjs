@@ -1760,7 +1760,7 @@ test('SPOF-12 kit pre-push takes over a dead holder after 15 s, honors a live ho
 	assert.match(missing.stderr, /lock-core\.cjs/, `the refusal names lock-core.cjs: ${missing.stderr}`);
 });
 
-// why: catches pre-push failing to record a snag on non-zero exit, letting cross-WT amended same-tree pushes escape, or not clearing on same-WT retry
+// why: guard proof: pre-push records snag on non-zero exit, blocks cross-WT escape pushes, and clears on same-WT retry
 test('pre-push records snag on non-zero exit and blocks cross-worktree push by branch, headSha, or amended same-tree while same-worktree retry clears', async () => {
 	const { g, commitAll } = await import('./kit-helpers.mjs');
 	const bash = process.platform === 'win32' ? (() => {
@@ -1906,7 +1906,7 @@ test('pre-push allows unrelated parallel branch push in another worktree and res
 	assert.match(projHook, /snag-gate\.cjs/, 'project/.githooks/pre-push must wire snag-gate.cjs');
 });
 
-// why: catches pre-push ignoring committed kit.config.json snagGate.mode=shadow on main or trusting dirty working-tree shadow edits
+// why: guard proof: pre-push honors committed kit.config.json snagGate.mode=shadow on main while blocking dirty shadow edits
 test('pre-push respects committed kit.config.json snagGate shadow mode on main while blocking dirty shadow edit', async () => {
 	const { g, commitAll } = await import('./kit-helpers.mjs');
 	const bash = process.platform === 'win32' ? (() => {

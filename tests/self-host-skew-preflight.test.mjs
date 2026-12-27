@@ -244,7 +244,7 @@ test('self-host S0 SPOF-04: a branch that ships its own verify scripts never has
 	assert.equal(fs.existsSync(marker), true);
 });
 
-// why: catches approve.mjs and plan-check.mjs that go on without trusted-verify.mjs (a try/catch around its import), a mirror copy that runs on a broken one, or a resolver that passes only because the module was never really loaded
+// why: guard proof: plan-check.mjs and both approve.mjs shapes fail closed when trusted-verify.mjs is missing or corrupt
 test('self-host fail closed: plan-check and both approve.mjs shapes stop when trusted-verify.mjs is missing or does not parse, and run when it is whole', () => {
 	const tools = kitTemp.makeTemp('skew-tools-');
 	fs.cpSync(path.resolve('user/kit-tools'), path.join(tools, 'kit-tools'), { recursive: true });

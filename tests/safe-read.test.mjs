@@ -245,7 +245,7 @@ test('stopAt ends the ancestor walk: a link above it does not refuse the read', 
 	}
 });
 
-// why: catches SafeReadError code defaults and Error inheritance
+// why: pin: SafeReadError carries a structured code and inherits from Error
 test('SafeReadError carries a code and is an Error', () => {
 	const err = new SafeReadError('boom', 'FILE_OVERSIZE');
 	assert.ok(err instanceof Error);
@@ -429,7 +429,7 @@ test('scrubText removes every secret shape secret-patterns.mjs knows, and none l
 	}
 });
 
-// why: catches global-regex lastIndex state carry-over across repeated scrubText calls
+// why: pin: scrubText stays stateless across repeated calls with no global-regex lastIndex carry-over
 test('scrubText is stateless across calls (no global-regex lastIndex carry-over)', () => {
 	const line = `token ghp_${'x9Y8'.repeat(9)} at C:\\Users\\Example\\f`;
 	const first = scrubText(line);

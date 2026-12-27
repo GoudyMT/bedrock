@@ -1022,6 +1022,7 @@ test('--files value is never taken for the base, and the base may follow the fla
 // planted: {"file":"scripts/test-check.mjs","was":"if (path.isAbsolute(rel) || rel.startsWith('/') || /^[A-Za-z]:/.test(rel))","to":"if (false)"}
 test('scopeFiles normalizes the list to a set of forward-slash paths and names the first bad entry', async () => {
 	const { scopeFiles } = await import(pathToFileURL(CHECK).href);
+	assert.equal(typeof scopeFiles, 'function', 'scopeFiles is exported');
 	const ok = scopeFiles(['tests/a.test.mjs', './tests/b.test.mjs', 'tests\\c.test.mjs']);
 	assert.deepEqual([...ok], ['tests/a.test.mjs', 'tests/b.test.mjs', 'tests/c.test.mjs']);
 	for (const bad of [[], [''], ['  '], [7], ['tests/a.test.mjs', ''], ['tests/a.test.mjs', '/abs.test.mjs'], ['D:x.test.mjs'], ['a/../b.test.mjs'], ['..']]) {

@@ -31,7 +31,10 @@ const embed = (p, alt = 'Chart: a picture', sha = TAG_SHA) => `![${alt}](${pin(p
 // A v2 notes body that passes the gate; a test changes one thing.
 const notes = ({ pre = '', section = `One caption line for the pictures.\n\n${embed(P1)}\n\n${embed(P2)}\n`, post = '## Upgrading & safety\n\nNothing to do.\n' } = {}) =>
 	`# Methodology Kit: Visual Gate (v${VER})\n\n${pre}## What's new\n\n- A thing.\n\n## Visuals\n\n${section}\n${post}`;
-const faultsOf = (body, extra = {}, mod = mg) => mod.releaseVisualsFaults({ body, version: VER, slug: SLUG, sha: TAG_SHA, paths: PATHS, ...extra });
+const faultsOf = (body, extra = {}, mod = mg) => {
+	assert.equal(typeof mod.releaseVisualsFaults, 'function', 'releaseVisualsFaults is exported');
+	return mod.releaseVisualsFaults({ body, version: VER, slug: SLUG, sha: TAG_SHA, paths: PATHS, ...extra });
+};
 
 // ---- the twin: one text in two standalone scripts --------------------------------------------------------------------
 
@@ -68,6 +71,7 @@ test('REL-SVG twin: both modules export the same functions and give the same ans
 // why: guards rule:post-merge-check (releases shipped before the gate were pinned to a PR sha and are not re-judged)
 test('the gate applies from 2.6.1 only, as a code constant', () => {
 	for (const m of [mg, rc]) {
+		assert.equal(typeof m.releaseVisualsApplies, 'function', 'releaseVisualsApplies is exported');
 		assert.equal(m.releaseVisualsApplies('2.6.0'), false);
 		assert.equal(m.releaseVisualsApplies('v2.6.0'), false);
 		assert.equal(m.releaseVisualsApplies('2.6.1'), true);
@@ -105,6 +109,7 @@ function fakeTrees(names, { docs = true, visuals = true, truncatedDeep = false, 
 test('listReleaseVisualsAtTag: .svg and .png under v<ver>- or v<ver>/, never readme-*, other versions or other types', () => {
 	const names = ['v2.6.1-first.svg', 'v2.6.1/second.png', 'v2.6.1/deep/third.PNG', 'v2.6.1-chart.png', 'v2.6.1-notes.txt', 'v2.6.1.svg', 'v2.6.10-x.svg', 'v2.6.0-old.svg', 'readme-hero.svg', 'v2.6.1/readme-x.png', 'other.svg'];
 	for (const m of [mg, rc]) {
+		assert.equal(typeof m.listReleaseVisualsAtTag, 'function', 'listReleaseVisualsAtTag is exported');
 		const { readTree } = fakeTrees(names);
 		const r = m.listReleaseVisualsAtTag(readTree, ROOT, `v${VER}`);
 		assert.equal(r.ok, true);
@@ -115,6 +120,7 @@ test('listReleaseVisualsAtTag: .svg and .png under v<ver>- or v<ver>/, never rea
 // why: guards rule:post-merge-check (a tag with no picture asks for none; an unreadable tree never reads as "none")
 test('listReleaseVisualsAtTag: no docs or no visuals folder is an empty list; an unreadable or truncated tree is a fault', () => {
 	for (const m of [mg, rc]) {
+		assert.equal(typeof m.listReleaseVisualsAtTag, 'function', 'listReleaseVisualsAtTag is exported');
 		assert.deepEqual(m.listReleaseVisualsAtTag(fakeTrees([], { docs: false }).readTree, ROOT, VER), { ok: true, paths: [] });
 		assert.deepEqual(m.listReleaseVisualsAtTag(fakeTrees([], { visuals: false }).readTree, ROOT, VER), { ok: true, paths: [] });
 		assert.equal(m.listReleaseVisualsAtTag(fakeTrees(['v2.6.1-a.svg'], { truncatedDeep: true }).readTree, ROOT, VER).ok, false);
@@ -134,6 +140,7 @@ test('listReleaseVisualsAtTag: no docs or no visuals folder is an empty list; an
 
 // why: guards rule:post-merge-check (the deep read is the visuals folder only, so a big repo cannot truncate it)
 test('listReleaseVisualsAtTag: reads root, docs and visuals one level each, and only visuals deep', () => {
+	assert.equal(typeof mg.listReleaseVisualsAtTag, 'function', 'listReleaseVisualsAtTag is exported');
 	const { readTree, calls } = fakeTrees(['v2.6.1-a.svg']);
 	mg.listReleaseVisualsAtTag(readTree, ROOT, VER);
 	assert.deepEqual(calls, [[ROOT, false], [DOCS, false], [VIS, true]]);
@@ -157,6 +164,7 @@ test('notes pinned to the tag commit, one picture each, alone in their paragraph
 // why: guards rule:post-merge-check (a release that holds no v<ver> picture is not asked for any)
 test('a tag with no v<ver> picture asks for nothing, whatever the notes say', () => {
 	for (const m of [mg, rc]) {
+		assert.equal(typeof m.releaseVisualsFaults, 'function', 'releaseVisualsFaults is exported');
 		assert.deepEqual(m.releaseVisualsFaults({ body: '<!-- x -->\n```\n![x](y)', version: VER, slug: '', sha: 'nope', paths: [] }), []);
 		assert.deepEqual(m.releaseVisualsFaults({ body: 'x', version: VER, slug: SLUG, sha: TAG_SHA, paths: undefined }), []);
 	}
@@ -395,6 +403,7 @@ test('merge-gate live release: notes pinned to the tag commit pass; the PR sha, 
 });
 
 // why: guards rule:post-merge-check (a tag that holds no v<ver> picture is not asked for any)
+// planted: {"file":"user/kit-tools/merge-gate.mjs","was":"if (!releaseVisualsApplies(ver)) return [];","to":"if (false) return [];"}
 test('merge-gate live release: a tag with no v<ver> picture, or an older release, adds no visuals fault', () => {
 	const bare = liveSetup({ visuals: ['readme-hero.svg', 'v2.6.0-old.svg'], body: 'Plans now sync between devices.\n' });
 	assert.equal(liveOf(bare).ok, true);

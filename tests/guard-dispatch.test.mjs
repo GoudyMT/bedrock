@@ -888,6 +888,7 @@ test('U4 agent-model fails closed on unranked ids and malformed model slots, cap
 // why: guards rule:agent-role-table (Effort Default = Medium NG #127 in agent-model.cjs and holds.json)
 test('U3 effort-policy in agent-model.cjs and holds.json', async (t) => {
 	assert.match(fs.readFileSync(path.resolve('user/kit-hooks/holds.json'), 'utf8'), /effort-policy/);
+	for (const f of ['tool-helpers.cjs', 'safe-read.mjs']) assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
 function u3EffortRig({ realHolds = false } = {}) {
 	const repoDir = kitTemp.makeTemp('u3-effort-repo-');
 	const g = (...a) => spawnSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
@@ -907,7 +908,10 @@ function u3EffortRig({ realHolds = false } = {}) {
 	if (realHolds) for (const f of ['hold-mode.cjs', 'holds.json']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hookDir, f));
 	else fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode() { return 'enforce'; } };\n");
 	fs.mkdirSync(path.join(root, 'kit-tools'));
-	for (const f of ['model-table.mjs', 'contracts.mjs', 'tool-helpers.cjs', 'safe-read.mjs', 'secret-patterns.mjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(root, 'kit-tools', f));
+	for (const f of ['model-table.mjs', 'contracts.mjs', 'tool-helpers.cjs', 'safe-read.mjs', 'secret-patterns.mjs']) {
+		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
+		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(root, 'kit-tools', f));
+	}
 	const script = "const path = require('node:path'); const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(path.join(a.hookDir, 'agent-model.cjs')); process.stdout.write(JSON.stringify(a.calls.map((c) => m.check({ tool_name: 'Agent', tool_input: c, cwd: a.dir }))));";
 	const run = (calls) => {
 		const r = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: cfg, CLAUDE_CONFIG_DIR: cfg, KIT_TEST_ARGS: JSON.stringify({ hookDir, dir: repoDir, calls }) } });

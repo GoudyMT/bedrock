@@ -2653,6 +2653,7 @@ function c4Case({ ageMin = 95, grantMode = 'bound', grantAct = C4_ACT, proofAct 
 			write(at, C4_REL, C4_WITHOUT);
 			commit(at, 'remove timeout with grant');
 			const baseSha = JSON.parse(fs.readFileSync(path.join(at, 'docs', 'builds', `${VERSION}.closeout.json`), 'utf8')).head;
+			assert.equal(typeof closeoutMod.computeGateHunkSha, 'function', 'closeout exports computeGateHunkSha');
 			bind = { branch: 'main', baseSha, hunkSha: closeoutMod.computeGateHunkSha(at, baseSha, 'HEAD', C4_REL, C4_LINE), ...bindOver };
 			write(at, cifixRel, `${JSON.stringify({ run: 0, key: `gate:${C4_REL}:${C4_LINE}`, cause: 'env', fix: 'the owner accepted this gate line change', files: [C4_REL], attempt: 1, grant: C4_CARD, proof: { session: C4_SID, id: C4_CARD, act: proofAct, at: atMs, ...bind, ...(typeof proofExtra === 'function' ? proofExtra(bind) : proofExtra) }, ...rowOver })}\n`);
 			commit(at, 'record cifix');

@@ -1545,6 +1545,7 @@ function tcRepo({ config = '{}\n', deps = {} } = {}) {
 // planted: {"file":"user/kit-tools/unit-check.mjs","was":"const budget = Math.floor(timeoutMs * 0.8 / 1000);","to":"const budget = Math.floor(timeoutMs / 1000);"}
 test('unitTestCheckFaults runs the trusted test-check at the main merge-base, strict, with --budget 80 percent of the timeout and the unit\'s files', async () => {
 	const mod = await import(UC_URL);
+	assert.equal(typeof mod.unitTestCheckFaults, 'function', 'unitTestCheckFaults is exported');
 	const dir = tcRepo();
 	const pointOfBranch = gitOut(dir, 'rev-parse', 'main');
 	// main moves on after the unit branched: the base stays the branch point, not main's new tip.
@@ -1566,6 +1567,7 @@ test('unitTestCheckFaults runs the trusted test-check at the main merge-base, st
 // planted: {"file":"user/kit-tools/unit-check.mjs","was":"if (r.error?.code === 'ETIMEDOUT' || (r.status === null && r.signal)) return [","to":"if (false) return ["}
 test('unitTestCheckFaults names findings (exit 1), a run that could not start (exit 2) and a timeout each on its own line', async () => {
 	const mod = await import(UC_URL);
+	assert.equal(typeof mod.unitTestCheckFaults, 'function', 'unitTestCheckFaults is exported');
 	const dir = tcRepo();
 	const found = mod.unitTestCheckFaults(dir, { files: ['tests/add.test.mjs'], candidates: [outsideStub({ exit: 1 }).script] });
 	assert.match(found[0], /^unit test check: findings in the unit's tests/);
@@ -1581,6 +1583,7 @@ test('unitTestCheckFaults names findings (exit 1), a run that could not start (e
 // planted: {"file":"user/kit-tools/unit-check.mjs","was":"if (!script) return [","to":"if (false) return ["}
 test('unitTestCheckFaults fails closed when no trusted test-check.mjs exists beside the tool', async () => {
 	const mod = await import(UC_URL);
+	assert.equal(typeof mod.unitTestCheckFaults, 'function', 'unitTestCheckFaults is exported');
 	const dir = tcRepo();
 	const faults = mod.unitTestCheckFaults(dir, { files: ['tests/add.test.mjs'], candidates: [path.join(dir, 'nowhere', 'test-check.mjs')] });
 	assert.equal(faults.length, 1);
@@ -1591,6 +1594,7 @@ test('unitTestCheckFaults fails closed when no trusted test-check.mjs exists bes
 // planted: {"file":"user/kit-tools/unit-check.mjs","was":"if (moved.size) return [","to":"if (false) return ["}
 test('R5-F7: a trusted copy inside the repo is refused when any of its 6 files changed since the base or is dirty', async () => {
 	const mod = await import(UC_URL);
+	assert.equal(typeof mod.unitTestCheckFaults, 'function', 'unitTestCheckFaults is exported');
 	const run = (dir, script) => mod.unitTestCheckFaults(dir, { files: ['tests/add.test.mjs'], candidates: [script] });
 	const inRepo = () => {
 		const log = path.join(kitTemp.makeTemp('uc-stub-'), 'log.jsonl');
@@ -1626,6 +1630,7 @@ test('R5-F7: a trusted copy inside the repo is refused when any of its 6 files c
 // planted: {"file":"user/kit-tools/unit-check.mjs","was":"if (sha === head.stdout.trim()) return {","to":"if (false) return {"}
 test('resolveTestCheckBase takes the main merge-base by default and refuses HEAD, a non-ancestor and a non-commit', async () => {
 	const mod = await import(UC_URL);
+	assert.equal(typeof mod.resolveTestCheckBase, 'function', 'resolveTestCheckBase is exported');
 	const dir = tcRepo();
 	const tip = gitOut(dir, 'rev-parse', 'main');
 	assert.deepEqual(mod.resolveTestCheckBase(dir, undefined), { base: tip });
@@ -1647,6 +1652,7 @@ test('resolveTestCheckBase takes the main merge-base by default and refuses HEAD
 // planted: {"file":"user/kit-tools/unit-check.mjs","was":"const shown = gitRun(repo, ['show', `${mb}:kit.config.json`]);","to":"const shown = gitRun(repo, ['show', 'HEAD:kit.config.json']);"}
 test('unitTestCheck: false rolls the check back only when the default main\'s merge-base says so', async () => {
 	const mod = await import(UC_URL);
+	assert.equal(typeof mod.unitTestCheckFaults, 'function', 'unitTestCheckFaults is exported');
 	const files = ['tests/add.test.mjs'];
 	// Main says false: nothing runs.
 	const off = tcRepo({ config: '{ "unitTestCheck": false }\n' });

@@ -168,6 +168,7 @@ test('the registry is read beside the tool first; the source repo copy is a fall
 		const dir = path.join(root, 'a', 'b');
 		fs.mkdirSync(dir, { recursive: true });
 		fs.copyFileSync(path.resolve('user/kit-tools/cache-keeper.mjs'), path.join(dir, 'cache-keeper.mjs'));
+		assert.equal(fs.existsSync(path.resolve('user/kit-tools/tool-helpers.cjs')), true, 'missing tool-helpers.cjs');
 		fs.copyFileSync(path.resolve('user/kit-tools/tool-helpers.cjs'), path.join(dir, 'tool-helpers.cjs'));
 		return dir;
 	};

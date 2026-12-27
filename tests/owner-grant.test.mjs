@@ -512,6 +512,8 @@ test('#225-C4 a bound grant lifts a tool call and covers a push for 60m only, ne
 // why: pin: the owner reads the window and the binding before the tap; a card that says 60m for a 4h grant or 4h for a 60m one misleads the owner
 test('#225-C4 the card text names the binding and says 4h only for a bound ci-fix gate-yes act', () => {
 	const lib = grantLib();
+	assert.equal(typeof lib.formatOwnerCardPrompt, 'function', 'formatOwnerCardPrompt is exported');
+	assert.equal(typeof lib.isBoundCifixAct, 'function', 'isBoundCifixAct is exported');
 	const bound = lib.formatOwnerCardPrompt({ act: GATE_ACT, ...BIND });
 	assert.match(bound, /TTL 4h/);
 	for (const v of Object.values(BIND)) assert.ok(bound.includes(v), `the card names ${v}`);
