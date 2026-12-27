@@ -103,7 +103,7 @@ export function parseArmsArgs(argv) {
     return v && !v.startsWith('--') ? v : null;
   };
   // #224-C2: --second-sweep is a bare flag. Any =value spelling is refused, and a login run never carries it, so a typo
-  // exits 2 instead of silently dropping the owner's approval or reaching a run it was not meant for.
+  // exits 2 instead of silently dropping the owner's yes or reaching a run it was not meant for.
   if (argv.some((a) => a.startsWith('--second-sweep='))) return null;
   const secondSweep = argv.includes('--second-sweep');
   if (argv.includes('--login')) {
