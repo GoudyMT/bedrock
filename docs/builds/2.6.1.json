@@ -92,9 +92,9 @@
         "look": "Scan the three columns left to right: 23 copy-pasted helper clusters merge into one shared toolbox (-36% duplicate code), one hardened file reader blocks unsafe paths, and local checks catch broken changes in seconds before they reach GitHub."
       },
       {
-        "alt": "Chart: Tap to Approve AI Actions From Your Phone or Laptop showing four steps from AI request to passkey tap, exact-change lock, and auto-expiry",
+        "alt": "Chart: Tap to Approve Actions From Your Phone or Laptop showing four steps from assistant request to passkey tap, exact-change lock, and auto-expiry",
         "src": "https://github.com/GoudyMT/bedrock/raw/f4b82969319a8d882528ed6d0e3bdf86fa582566/docs/visuals/v2.6.1-passkey-and-parity-rails.svg",
-        "look": "Follow the four numbered steps across the top: any AI assistant pauses for permission, you confirm with Face ID, Touch ID, or a PIN on your phone or laptop, the signature locks to the exact change with no bait-and-switch, and the approval auto-expires."
+        "look": "Follow the four numbered steps across the top: any coding assistant pauses for permission, you confirm with Face ID, Touch ID, or a PIN on your phone or laptop, the signature locks to the exact change with no bait-and-switch, and the approval auto-expires."
       }
     ]
   },
