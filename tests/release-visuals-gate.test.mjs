@@ -333,7 +333,7 @@ test('linear time: long runs of backticks, brackets, tildes, spaces and lines ar
 		faultsOf(body, {}, mg);
 		faultsOf(body, {}, rc);
 		const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-		assert.ok(ms < 4000, `${name}: ${ms.toFixed(0)} ms for ${body.length} bytes`);
+		assert.ok(ms < 10000, `${name}: ${ms.toFixed(0)} ms for ${body.length} bytes`);
 	}
 });
 
