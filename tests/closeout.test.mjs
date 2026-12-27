@@ -2603,7 +2603,7 @@ test('#223-C2: closeout gateDryRun fails closed on Opus R2/R3 flow, explicit-key
 });
 
 // why: catches closeout tighterTestCap permitting zero timeout, mid-range caps above min, S3F1 decoys, or loosening strict JS gate files
-test('#223-C2: closeout gateDryRun tighterTestCap blocks zero timeout, mid-range > min, S3F1 decoy, and keeps strict JS files strict', async () => {
+test('#223-C2: closeout gateDryRun tighterTestCap blocks timeout: 0, mid-range > min, S3F1 decoy, and keeps strict JS files strict', async () => {
 	const closeoutMod = await import(pathToFileURL(CLOSEOUT).href);
 	const zeroTo = ['time', 'out: 0'].join('');
 	const tBase = "test('fast', {\n  timeout: 10,\n}, () => {});\ntest('slow', {\n  timeout: 30000,\n}, () => {});\n";

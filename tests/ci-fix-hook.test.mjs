@@ -1198,7 +1198,7 @@ test('#223-C2: YAML fail-closed blocks Opus R2/R3 flow, explicit-key, merge, anc
 });
 
 // why: catches tighterTestCap permitting zero timeout, mid-range caps above min, S3F1 decoys, or loosening strict JS gate files
-test('#223-C2: tighterTestCap blocks zero timeout, mid-range cap above min, S3F1 decoy, and keeps strict JS files 100% strict', () => {
+test('#223-C2: tighterTestCap blocks timeout: 0, mid-range cap above min, S3F1 decoy, and keeps strict JS files 100% strict', () => {
 	const root = mkRepo({ state: 'none' });
 	const zeroTo = ['time', 'out: 0'].join('');
 	const testBase = "test('fast', {\n  timeout: 10,\n}, () => {});\ntest('slow', {\n  timeout: 30000,\n}, () => {});\n";
