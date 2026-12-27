@@ -120,7 +120,7 @@ test('lock-core.cjs is zero-dependency CommonJS with the locked constants and pe
 	assert.deepEqual(L.kindPolicy('push'), { leaseMs: 180000, deadMs: 15000 }, 'push: a 180 s lease, a dead holder reclaimed past 15 s');
 	assert.throws(() => L.kindPolicy('no-such-kind'), 'an unknown kind is refused');
 	const deps = [...src.matchAll(/\brequire\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1].replace(/^node:/, ''));
-	assert.ok(deps.length > 0 && deps.every((d) => ['fs', 'path', 'os', 'crypto', 'child_process'].includes(d)), `only node built-ins are required, got ${deps.join(', ')}`);
+	assert.ok(deps.length > 0 && deps.every((d) => ['fs', 'path', 'os', 'crypto', 'child_process', './tool-helpers.cjs'].includes(d)), `only node built-ins or sibling tool-helpers.cjs are required, got ${deps.join(', ')}`);
 	assert.doesNotMatch(src, /^\s*import\s/m, 'CommonJS: no import statement, so a hook can require it');
 	assert.equal([...src].filter((c) => c.charCodeAt(0) > 126 || (c.charCodeAt(0) < 32 && c !== '\n' && c !== '\r' && c !== '\t')).length, 0, 'the file is pure ASCII');
 	assert.doesNotMatch(src, /[A-Za-z]:\\Users\\|\/home\/[a-z]|\/Users\/[A-Za-z]/, 'no host path in the file');

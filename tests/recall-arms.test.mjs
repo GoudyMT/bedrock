@@ -1263,7 +1263,7 @@ test('#224-C2: live --second-sweep exits 1 SECOND_SWEEP_LOCK before the login pr
 	writeLogin(d, login(Date.now() + HOUR));
 	const dRun = runWith(d, ['--preflight-only', '--second-sweep'], { CLAUDECODE: '1', ANTIGRAVITY_AGENT: '1' });
 	assert.equal(dRun.status, 0, `--preflight-only: not locked\n${out(dRun)}`);
-	assert.match(dRun.stderr, /secondSweep=true \(requires Owner local TTY on live run\)/, 'the preflight logs the flag on stderr');
+	assert.match(dRun.stderr, /secondSweep=true \(requires Owner local TTY on live run\)/, 'the preflight logs the flag on stderr'); // pin: 2
 	assert.ok(!dRun.stdout.includes('secondSweep'), 'the preflight line never reaches stdout');
 	assert.ok(!out(dRun).includes('SECOND_SWEEP_LOCK'));
 	// E: --preflight-only without the flag says nothing about it.

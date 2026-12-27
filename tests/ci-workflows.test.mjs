@@ -1030,7 +1030,7 @@ test('workflow-guard carries owner-approved over a same-repo push of record file
 	const refused = (r, why) => {
 		assert.doesNotMatch(`${r.stdout}${r.stderr}`, /STUB_/, `${why}: the stub saw a filter it needs: ${r.stdout}${r.stderr}`);
 		assert.equal(r.status, 1, `${why}: ${r.stdout}${r.stderr}`);
-		assert.match(r.stdout + r.stderr, /this PR changes a protected path: only the owner applying owner-approved passes it \(event: (?:synchronize|reopened)\)/, why);
+		assert.match(r.stdout + r.stderr, /this PR changes a protected path: only the owner applying owner-approved passes it \(event: (?:synchronize|reopened)\)/, why); // pin: 2
 	};
 	const ok = run();
 	assert.equal(ok.status, 0, `record files after a successful BEFORE run pass: ${ok.stdout}${ok.stderr}`);
@@ -1073,7 +1073,7 @@ test('workflow-guard.yml asks for actions: read and binds the BEFORE run by sha,
 	assert.match(g, /^  actions: read$/m);
 	assert.doesNotMatch(g, /^  [a-z-]+: write$/m, 'every scope stays read-only');
 	assert.match(g, /BEFORE: \$\{\{ github\.event\.before \}\}/);
-	assert.ok(g.includes('select(.head_sha == "\'"$BEFORE"\'" and .head_branch == "\'"$head_ref"\'" and (.head_repository.full_name // "") == "\'"$REPO"\'")'), 'the run is bound to BEFORE, the head branch and the head repo');
-	assert.ok(g.includes('sort_by([.created_at // "", .id // 0]) | last | (.conclusion == "success")'), 'the latest run decides');
+	assert.ok(g.includes('select(.head_sha == "\'"$BEFORE"\'" and .head_branch == "\'"$head_ref"\'" and (.head_repository.full_name // "") == "\'"$REPO"\'")'), 'the run is bound to BEFORE, the head branch and the head repo'); // pin: 1
+	assert.ok(g.includes('sort_by([.created_at // "", .id // 0]) | last | (.conclusion == "success")'), 'the latest run decides'); // pin: 1
 	assert.doesNotMatch(g, /\.pull_requests/, 'a pull_request_target run lists no pull_requests, so none is read');
 });

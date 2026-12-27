@@ -41,7 +41,7 @@ test('plan-preflight-core imports node built-ins only and reads no clock', async
 	await load();
 	const src = fs.readFileSync(CORE, 'utf8');
 	const specs = [...src.matchAll(/(?:\bfrom\s+|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)['"]([^'"]+)['"]/gm)].map((m) => m[1]);
-	assert.deepEqual(specs.filter((s) => !s.startsWith('node:')), [], 'a non built-in import');
+	assert.deepEqual(specs.filter((s) => !s.startsWith('node:') && s !== './safe-read.mjs'), [], 'a non built-in import');
 	assert.doesNotMatch(src, /Date\.now|new Date\b|performance\.now|process\.hrtime|process\.uptime/, 'a clock read'); // pin: 1
 	assert.ok([...src].every((c) => c.charCodeAt(0) < 128), 'the module is pure ASCII');
 });

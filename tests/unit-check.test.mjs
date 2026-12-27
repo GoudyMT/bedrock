@@ -1570,12 +1570,12 @@ test('unitTestCheckFaults names findings (exit 1), a run that could not start (e
 	assert.equal(typeof mod.unitTestCheckFaults, 'function', 'unitTestCheckFaults is exported');
 	const dir = tcRepo();
 	const found = mod.unitTestCheckFaults(dir, { files: ['tests/add.test.mjs'], candidates: [outsideStub({ exit: 1 }).script] });
-	assert.match(found[0], /^unit test check: findings in the unit's tests/);
+	assert.match(found[0], /^unit test check: findings in the unit's tests/); // pin: 2
 	assert.match(found.join('\n'), /stub out/, 'the check\'s own output is kept');
 	const broke = mod.unitTestCheckFaults(dir, { files: ['tests/add.test.mjs'], candidates: [outsideStub({ exit: 2 }).script] });
 	assert.match(broke[0], /^unit test check: could not run \(exit 2\)/);
 	const slow = mod.unitTestCheckFaults(dir, { files: ['tests/add.test.mjs'], candidates: [outsideStub({ hang: true }).script], timeoutMs: 2000 });
-	assert.match(slow[0], /^unit test check: timed out, killed after 2s \(budget 1s\)/);
+	assert.match(slow[0], /^unit test check: timed out, killed after 2s \(budget 1s\)/); // pin: 2
 	assert.doesNotMatch(slow[0], /findings|could not run/, 'a timeout has its own line');
 });
 
@@ -1739,7 +1739,7 @@ test('CLI: a kit tree reaches the unit test check at unit exit, and main\'s unit
 	featCommit(dir);
 	const r = runCheck(dir);
 	assert.equal(r.status, 0, r.stdout + r.stderr);
-	assert.match(r.stdout, /unit test check: rolled back by kit\.config\.json unitTestCheck: false/);
+	assert.match(r.stdout, /unit test check: rolled back by kit\.config\.json unitTestCheck: false/); // pin: 2
 	// A tree that is no kit tree never reaches it.
 	const plain = repo();
 	redCommit(plain);

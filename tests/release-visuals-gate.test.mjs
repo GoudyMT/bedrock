@@ -3,6 +3,7 @@
 // The release notes go live after the merge, so their pictures must be pinned to the tag's own commit and cover every
 // v<ver> picture that commit holds; docs/builds/<ver>.json is written before the merge and holds the PR's sha.
 import { test } from './harness.mjs';
+import { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,7 +17,9 @@ const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MG_FILE = path.join(KIT, 'user/kit-tools/merge-gate.mjs');
 const RC_FILE = path.join(KIT, 'project/.claude/release-check.mjs');
 const AUDIT = path.join(KIT, 'user/skills/release-notes/audit.mjs');
-const { makeTemp } = kitTemp;
+const TEMPS = [];
+const makeTemp = (prefix) => { const d = kitTemp.makeTemp(prefix); TEMPS.push(d); return d; };
+after(() => { for (const d of TEMPS) kitTemp.removeTemp(d); });
 
 const SLUG = 'o/r';
 const TAG_SHA = '1234567890abcdef1234567890abcdef12345678';
@@ -177,8 +180,8 @@ test('R2: a picture pinned to the PR sha, a branch, a short sha or an upper-case
 	for (const m of [mg, rc]) {
 		const f = faultsOf(notes({ section: `cap\n\n${embed(P1, 'Chart: a', PR_SHA)}\n\n${embed(P2)}\n` }), {}, m);
 		assert.equal(f.length, 2, f.join('\n'));
-		assert.match(f[0], /pinned to 740e84370000, not v2\.6\.1's commit 1234567890ab: pin it to 1234567890abcdef1234567890abcdef12345678/);
-		assert.match(f[1], /docs\/visuals\/v2\.6\.1-first\.svg is at v2\.6\.1 and not embedded: add /, 'the wrongly pinned picture does not count as embedded');
+		assert.match(f[0], /pinned to 740e84370000, not v2\.6\.1's commit 1234567890ab: pin it to 1234567890abcdef1234567890abcdef12345678/); // pin: 2
+		assert.match(f[1], /docs\/visuals\/v2\.6\.1-first\.svg is at v2\.6\.1 and not embedded: add /, 'the wrongly pinned picture does not count as embedded'); // pin: 2
 		for (const bad of ['main', TAG_SHA.slice(0, 7), TAG_SHA.toUpperCase(), TAG_SHA.slice(0, 39), `${TAG_SHA}0`]) {
 			const g = faultsOf(notes({ section: `cap\n\n${embed(P1, 'Chart: a', bad)}\n\n${embed(P2)}\n` }), {}, m);
 			assert.ok(g.some((x) => /pinned to|not embedded/.test(x)), `${bad}: ${g.join('\n')}`);
@@ -429,7 +432,7 @@ test('merge-gate live release: a repo, tag commit or tree it cannot read is a fa
 	s.run = (cmd, args, dir) => (cmd === 'gh' && /git\/trees\/c{40}\?recursive=1/.test(args[1] || '') ? { status: 1, stdout: '', stderr: 'HTTP 500' } : real(cmd, args, dir));
 	const r = liveOf(s);
 	assert.equal(r.ok, false);
-	assert.match(r.faults.join('\n'), /docs\/visuals of v2\.6\.1 could not be read in full/);
+	assert.match(r.faults.join('\n'), /docs\/visuals of v2\.6\.1 could not be read in full/); // pin: 2
 });
 
 // why: guards rule:post-merge-check (the visuals gate and the audit both speak; neither hides the other)

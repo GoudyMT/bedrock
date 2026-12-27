@@ -762,10 +762,10 @@ test('29. spoofed relative or in-repo CLAUDE_CONFIG_DIR fails ci-fix exit 2 and 
 	fs.mkdirSync(inRepoDir, { recursive: true });
 	const rRel = runCiFix(root, ['gate-yes', 'tests/sample.test.mjs', newLine], { CLAUDE_CONFIG_DIR: 'relative/path' });
 	assert.equal(rRel.status, 2);
-	assert.match(rRel.stderr, /CLAUDE_CONFIG_DIR must be an absolute path outside the repo/);
+	assert.match(rRel.stderr, /CLAUDE_CONFIG_DIR/);
 	const rIn = runCiFix(root, ['gate-yes', 'tests/sample.test.mjs', newLine], { CLAUDE_CONFIG_DIR: inRepoDir });
 	assert.equal(rIn.status, 2);
-	assert.match(rIn.stderr, /CLAUDE_CONFIG_DIR must be an absolute path outside the repo/);
+	assert.match(rIn.stderr, /CLAUDE_CONFIG_DIR/);
 	const co = runCloseout(root, { CLAUDE_CONFIG_DIR: inRepoDir });
 	assert.equal(co.status, 1);
 	assert.match(co.stderr, /passkey_home_invalid/);

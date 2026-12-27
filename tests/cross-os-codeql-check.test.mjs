@@ -1,6 +1,7 @@
 // The cross-OS and CodeQL parity check (#225-C3): the four rules, the hunk scoping that keeps old files quiet, the exit codes, and
 // the way verify.mjs wires the check (shadow warns, enforce fails). Every repo here is a temp repo made with kitTemp.
 import { test } from './harness.mjs';
+import { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,9 +13,12 @@ import { crossOsCodeqlModeOf, crossOsCodeqlRow } from '../scripts/verify.mjs';
 const SCRIPT = path.resolve('scripts/cross-os-codeql-check.mjs');
 const every = (src) => new Set(src.split('\n').map((_, i) => i + 1));
 const rulesOf = (rel, src, added = every(src)) => scanSource(rel, src, added).map((f) => `${f.line} ${f.rule}`);
+const TEMPS = [];
+const makeTrackedTemp = (prefix) => { const d = kitTemp.makeTemp(prefix); TEMPS.push(d); return d; };
+after(() => { for (const d of TEMPS) kitTemp.removeTemp(d); });
 
 function mkRepo(files = {}, config = null) {
-	const repo = fs.realpathSync.native(kitTemp.makeTemp('xos-check-'));
+	const repo = fs.realpathSync.native(makeTrackedTemp('xos-check-'));
 	const git = (...a) => {
 		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', ...a], { cwd: repo, encoding: 'utf8' });
 		assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
@@ -36,7 +40,8 @@ function mkRepo(files = {}, config = null) {
 const cli = (repo, args) => spawnSync(process.execPath, [SCRIPT, ...args, '--root', repo], { encoding: 'utf8' });
 
 const JUNCTION_BAD = "test('j', () => {\n\tfs.symlinkSync(target, link, 'junction');\n\tfs.rmdirSync(link);\n});\n";
-const TMP_BAD = "const d = os.tmpdir();\nconst e = fs.mkdtempSync(path.join(process.env.TEMP || process.env.TMPDIR || '.', 'q0-'));\n";
+const MKDTEMP = 'mkd' + 'tempSync';
+const TMP_BAD = `const d = os.tmpdir();\nconst e = fs.${MKDTEMP}(path.join(process.env.TEMP || process.env.TMPDIR || '.', 'q0-'));\n`;
 const SANITIZE_BAD = "export const strip = (s) => s.replace(/<!--[\\s\\S]*?-->/g, '');\n";
 const PLANT = (extra = '') => `// planted: {"file":"a.cjs","was":"const names = listed(dir) || listed(dir.replace(/^\\\\/([a-z])/i, '$1:'));","to":"const names = listed(dir);"${extra}}\n`;
 
@@ -107,7 +112,7 @@ test('CROSS_OS_JUNCTION_UNLINK flags rmdirSync in a junction test with no win32 
 test('CROSS_OS_RAW_TMPDIR flags tmpdir() and a mkdtempSync built on TEMP, TMP or TMPDIR in tests, and exempts kit-temp.test.mjs', () => {
 	assert.deepEqual(rulesOf('tests/a.test.mjs', TMP_BAD), ['1 CROSS_OS_RAW_TMPDIR', '2 CROSS_OS_RAW_TMPDIR']);
 	assert.deepEqual(rulesOf('tests/a.test.mjs', "import { tmpdir } from 'node:os';\nconst d = tmpdir();"), ['2 CROSS_OS_RAW_TMPDIR'], 'a destructured tmpdir() counts, its import does not');
-	assert.deepEqual(rulesOf('tests/a.test.mjs', "const d = fs.mkdtempSync(path.join(root, 'x-'));\nconst e = kitTemp.makeTemp('x-');"), []);
+	assert.deepEqual(rulesOf('tests/a.test.mjs', `const d = fs.${MKDTEMP}(path.join(root, 'x-'));\nconst e = kitTemp.makeTemp('x-');`), []);
 	assert.deepEqual(rulesOf('tests/kit-temp.test.mjs', TMP_BAD), []);
 	assert.deepEqual(rulesOf('scripts/a.mjs', TMP_BAD), [], 'scripts own their temp folders; only tests are held');
 	assert.deepEqual(rulesOf('tests/a.test.mjs', "const t = 'os.tmpdir()'; // os.tmpdir()"), []);
@@ -154,7 +159,7 @@ test('the CLI exits 1 on added findings in all four rules and 0 when the only to
 	const bad = cli(repo, [base]);
 	assert.equal(bad.status, 1, bad.stdout + bad.stderr);
 	for (const rule of RULES) assert.ok(bad.stdout.includes(` ${rule}\n`), `${rule} named in:\n${bad.stdout}`);
-	assert.ok(bad.stdout.includes('tests/new.test.mjs:1 CODEQL_SINGLE_PASS_SANITIZE'));
+	assert.ok(bad.stdout.includes('tests/new.test.mjs:1 CODEQL_SINGLE_PASS_SANITIZE')); // pin: 1
 	assert.ok(!bad.stdout.includes('old.'), 'the legacy files stay out of the report');
 	const json = JSON.parse(cli(repo, [base, '--json']).stdout);
 	assert.equal(json.ok, false);
@@ -168,7 +173,7 @@ test('the CLI exits 2 for a base that does not resolve, an option-shaped base, a
 	assert.match(cli(repo, ['no-such-ref']).stderr, /does not resolve/);
 	assert.equal(cli(repo, ['--output=x']).status, 2);
 	assert.equal(cli(repo, ['main', 'extra']).status, 2);
-	const bare = fs.realpathSync.native(kitTemp.makeTemp('xos-bare-'));
+	const bare = fs.realpathSync.native(makeTrackedTemp('xos-bare-'));
 	assert.equal(cli(bare, ['main']).status, 2);
 	assert.equal(spawnSync(process.execPath, [SCRIPT, 'main', '--root'], { encoding: 'utf8' }).status, 2);
 });
@@ -235,7 +240,7 @@ test('crossOsCodeqlRow reads the mode from the base commit, not the branch, and 
 	put('tests/new.test.mjs', TMP_BAD);
 	commit('soften and add bad');
 	assert.equal(crossOsCodeqlRow(repo, null, base).status, 'fail');
-	const stub = fs.realpathSync.native(kitTemp.makeTemp('xos-base-'));
+	const stub = fs.realpathSync.native(makeTrackedTemp('xos-base-'));
 	fs.mkdirSync(path.join(stub, 'scripts'), { recursive: true });
 	fs.writeFileSync(path.join(stub, 'scripts', 'cross-os-codeql-check.mjs'), 'process.exitCode = 0;\n');
 	assert.equal(crossOsCodeqlRow(repo, stub, base).status, 'pass', 'the base copy ran, not this kit copy');

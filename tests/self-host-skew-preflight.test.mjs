@@ -11,8 +11,18 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import { gitTree } from './kit-helpers.mjs';
-import { SELF_HOST_COUPLED_FILES, selfHostSkewFiles, formatUntrustedVerifyDetail } from '../user/kit-tools/plan-preflight-core.mjs';
-import { resolveTrustedVerify, hasVerifyRecord, installRecord, defaultClaudeHome } from '../user/kit-tools/trusted-verify.mjs';
+import * as ppcMod from '../user/kit-tools/plan-preflight-core.mjs';
+const TV_PATH = path.resolve('user/kit-tools/trusted-verify.mjs');
+const tvMod = fs.existsSync(TV_PATH) ? await import(pathToFileURL(TV_PATH).href) : null;
+const needTv = (name) => { assert.ok(tvMod && typeof tvMod[name] === 'function', `${name} is exported`); return tvMod[name]; };
+const needPpc = (name) => { assert.equal(typeof ppcMod[name], 'function', `${name} is exported`); return ppcMod[name]; };
+const SELF_HOST_COUPLED_FILES = ppcMod.SELF_HOST_COUPLED_FILES;
+const selfHostSkewFiles = (...a) => needPpc('selfHostSkewFiles')(...a);
+const formatUntrustedVerifyDetail = (...a) => needPpc('formatUntrustedVerifyDetail')(...a);
+const resolveTrustedVerify = (...a) => needTv('resolveTrustedVerify')(...a);
+const hasVerifyRecord = (...a) => needTv('hasVerifyRecord')(...a);
+const installRecord = (...a) => needTv('installRecord')(...a);
+const defaultClaudeHome = (...a) => needTv('defaultClaudeHome')(...a);
 
 kitTemp.sessionRoot();
 const CHECK = path.resolve('user/kit-tools/plan-check.mjs');
@@ -195,7 +205,7 @@ test('self-host S0: an installed not_says rejection fails S0 with the detail and
 	write(tree.dir, 'fail.txt', NOT_SAYS);
 	const red = preflight(tree, home, '`src/a.mjs`<br>`scripts/coherence-audit.mjs`');
 	assert.equal(red.status, 1, `the not_says skew passed S0: ${out(red)}`);
-	assert.match(out(red), /self-host verify: the installed kit's quick verify fails/);
+	assert.match(out(red), /self-host verify: the installed kit's quick verify fails/); // pin: 2
 	assert.match(out(red), /\[untrusted verify output\]: FAIL {1,2}behaviour-scenarios/);
 	assert.match(out(red), /1\.9\.0.*older than this tree 2\.0\.0/);
 	assert.match(out(red), /scripts\/coherence-audit\.mjs/);
@@ -207,7 +217,7 @@ test('self-host S0: an installed not_says rejection fails S0 with the detail and
 	const tampered = claudeHome({ tamper: true });
 	const bad = preflight(tree, tampered);
 	assert.equal(bad.status, 1, `a tampered install passed S0: ${out(bad)}`);
-	assert.match(out(bad), /does not match its install record, so it was not run/);
+	assert.match(out(bad), /does not match its install record, so it was not run/); // pin: 2
 	assert.deepEqual(runsOf(tampered), [], 'a changed copy was never run');
 });
 
@@ -252,7 +262,7 @@ test('self-host fail closed: plan-check and both approve.mjs shapes stop when tr
 	const tool = path.join(tools, 'kit-tools');
 	const runCheck = () => spawnSync(process.execPath, [path.join(tool, 'plan-check.mjs'), '--help'], { cwd: tools, encoding: 'utf8' });
 	const control = runCheck();
-	assert.doesNotMatch(out(control), /ERR_MODULE_NOT_FOUND|Cannot find module|SyntaxError/, `control: a whole copy of kit-tools loaded: ${out(control)}`);
+	assert.doesNotMatch(out(control), /ERR_MODULE_NOT_FOUND|Cannot find module|SyntaxError/, `control: a whole copy of kit-tools loaded: ${out(control)}`); // pin: 1
 	const mine = path.join(tool, 'trusted-verify.mjs');
 	const whole = fs.readFileSync(mine, 'utf8');
 	fs.rmSync(mine);

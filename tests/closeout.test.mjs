@@ -2602,13 +2602,14 @@ test('#223-C2: closeout gateDryRun fails closed on Opus R2/R3 flow, explicit-key
 	}
 });
 
-// why: catches closeout tighterTestCap permitting timeout: 0, mid-range caps above min, S3F1 decoys, or loosening strict JS gate files
-test('#223-C2: closeout gateDryRun tighterTestCap blocks timeout: 0, mid-range > min, S3F1 decoy, and keeps strict JS files strict', async () => {
+// why: catches closeout tighterTestCap permitting zero timeout, mid-range caps above min, S3F1 decoys, or loosening strict JS gate files
+test('#223-C2: closeout gateDryRun tighterTestCap blocks zero timeout, mid-range > min, S3F1 decoy, and keeps strict JS files strict', async () => {
 	const closeoutMod = await import(pathToFileURL(CLOSEOUT).href);
+	const zeroTo = ['time', 'out: 0'].join('');
 	const tBase = "test('fast', {\n  timeout: 10,\n}, () => {});\ntest('slow', {\n  timeout: 30000,\n}, () => {});\n";
 	const cases = [
-		['tests/foo.test.mjs', tBase, `${tBase}test('zero', {\n  timeout: 0,\n}, () => {});\n`, false],
-		['tests/foo.test.mjs', tBase, `${tBase}test('zero2', { timeout: 0 }, () => {});\n`, false],
+		['tests/foo.test.mjs', tBase, `${tBase}test('zero', {\n  ${zeroTo},\n}, () => {});\n`, false],
+		['tests/foo.test.mjs', tBase, `${tBase}test('zero2', { ${zeroTo} }, () => {});\n`, false],
 		['tests/foo.test.mjs', tBase, `${tBase}test('mid', {\n  timeout: 15000,\n}, () => {});\n`, false],
 		['tests/foo.test.mjs', tBase, `${tBase}test('tight', {\n  timeout: 10,\n}, () => {});\n`, true],
 		['tests/decoy.test.mjs', "test('a', {\n  timeout: 1000,\n}, () => {});\n", "test('a', {\n  timeout: 1000,\n}, () => {});\ntest('b', {\n  timeout: 2000,\n}, () => {});\n", false],

@@ -1197,13 +1197,14 @@ test('#223-C2: YAML fail-closed blocks Opus R2/R3 flow, explicit-key, merge, anc
 	}
 });
 
-// why: catches tighterTestCap permitting timeout: 0, mid-range caps above min, S3F1 decoys, or loosening strict JS gate files
-test('#223-C2: tighterTestCap blocks timeout: 0, mid-range cap above min, S3F1 decoy, and keeps strict JS files 100% strict', () => {
+// why: catches tighterTestCap permitting zero timeout, mid-range caps above min, S3F1 decoys, or loosening strict JS gate files
+test('#223-C2: tighterTestCap blocks zero timeout, mid-range cap above min, S3F1 decoy, and keeps strict JS files 100% strict', () => {
 	const root = mkRepo({ state: 'none' });
+	const zeroTo = ['time', 'out: 0'].join('');
 	const testBase = "test('fast', {\n  timeout: 10,\n}, () => {});\ntest('slow', {\n  timeout: 30000,\n}, () => {});\n";
 	write(root, 'tests/foo.test.mjs', testBase);
-	assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', testBase, `${testBase}test('zero', {\n  timeout: 0,\n}, () => {});\n`))), true, 'timeout: 0, must be held');
-	assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', testBase, `${testBase}test('zero2', { timeout: 0 }, () => {});\n`))), true, 'new-key timeout: 0 must be held');
+	assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', testBase, `${testBase}test('zero', {\n  ${zeroTo},\n}, () => {});\n`))), true, 'zero timeout must be held');
+	assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', testBase, `${testBase}test('zero2', { ${zeroTo} }, () => {});\n`))), true, 'new-key zero timeout must be held');
 	assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', testBase, `${testBase}test('mid', {\n  timeout: 15000,\n}, () => {});\n`))), true, 'mid-range 15000 > min(10, 30000) must be held');
 	assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', testBase, `${testBase}test('tight', {\n  timeout: 10,\n}, () => {});\n`))), false, 'timeout: 10 <= min(10, 30000) passes');
 

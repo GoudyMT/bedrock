@@ -785,6 +785,9 @@ test('loop start takes over a dead lock holder 5 s old and a hung live one 70 s 
 		if (fs.existsSync(CORE)) {
 			fs.mkdirSync(path.join(r.cfg, 'kit-tools'), { recursive: true });
 			fs.copyFileSync(CORE, path.join(r.cfg, 'kit-tools', 'lock-core.cjs'));
+			const helpers = path.resolve('user/kit-tools/tool-helpers.cjs');
+			assert.equal(fs.existsSync(helpers), true, 'missing tool-helpers.cjs');
+			fs.copyFileSync(helpers, path.join(r.cfg, 'kit-tools', 'tool-helpers.cjs'));
 		}
 		return r;
 	};
@@ -823,6 +826,9 @@ test('loop start with a symlink at kit-events.lock exits 2, writes no row and le
 	if (fs.existsSync(CORE)) {
 		fs.mkdirSync(path.join(r.cfg, 'kit-tools'), { recursive: true });
 		fs.copyFileSync(CORE, path.join(r.cfg, 'kit-tools', 'lock-core.cjs'));
+		const helpers = path.resolve('user/kit-tools/tool-helpers.cjs');
+		assert.equal(fs.existsSync(helpers), true, 'missing tool-helpers.cjs');
+		fs.copyFileSync(helpers, path.join(r.cfg, 'kit-tools', 'tool-helpers.cjs'));
 	}
 	const target = path.join(r.dir, '.git', 'link-target');
 	if (process.platform === 'win32') fs.mkdirSync(target); else fs.writeFileSync(target, 'precious');
@@ -849,6 +855,9 @@ test('with spof12-lock-resilience-rollback.json active the loop keeps the v1 30 
 		if (fs.existsSync(CORE)) {
 			fs.mkdirSync(path.join(r.cfg, 'kit-tools'), { recursive: true });
 			fs.copyFileSync(CORE, path.join(r.cfg, 'kit-tools', 'lock-core.cjs'));
+			const helpers = path.resolve('user/kit-tools/tool-helpers.cjs');
+			assert.equal(fs.existsSync(helpers), true, 'missing tool-helpers.cjs');
+			fs.copyFileSync(helpers, path.join(r.cfg, 'kit-tools', 'tool-helpers.cjs'));
 		}
 		return r;
 	};

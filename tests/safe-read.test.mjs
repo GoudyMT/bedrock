@@ -13,11 +13,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SAFE_READ = path.join(HERE, '..', 'user', 'kit-tools', 'safe-read.mjs');
 const SECRET_PATTERNS = path.join(HERE, '..', 'user', 'kit-tools', 'secret-patterns.mjs');
-const mod = await import(pathToFileURL(SAFE_READ).href);
-const {
-	SAFE_READ_MAX_BYTES, SafeReadError, HOST_PATH_RE, REDACTED_PATH, REDACTED_SECRET,
-	hasSymlinkAncestor, isDarwinSystemLink, readBoundedFile, readBoundedText, scrubText,
-} = mod;
+const mod = fs.existsSync(SAFE_READ) ? await import(pathToFileURL(SAFE_READ).href) : null;
+const { SAFE_READ_MAX_BYTES, SafeReadError, HOST_PATH_RE, REDACTED_PATH, REDACTED_SECRET } = mod || {};
+const needSr = (name) => { assert.ok(mod && typeof mod[name] === 'function', `${name} is exported`); return mod[name]; };
+const hasSymlinkAncestor = (...a) => needSr('hasSymlinkAncestor')(...a);
+const isDarwinSystemLink = (...a) => needSr('isDarwinSystemLink')(...a);
+const readBoundedFile = (...a) => needSr('readBoundedFile')(...a);
+const readBoundedText = (...a) => needSr('readBoundedText')(...a);
+const scrubText = (...a) => needSr('scrubText')(...a);
 
 function tmp() {
 	return fs.realpathSync.native(kitTemp.makeTemp('safe-read-'));
@@ -71,6 +74,7 @@ test('exports the reader, the ancestor check and the scrub; the cap is 512 KiB',
 
 // why: guards rule:security-standards safe-read imports SECRET_VALUE from secret-patterns.mjs with zero duplicate regexes
 test('the secret patterns come from secret-patterns.mjs: the module declares no secret regex of its own', () => {
+	assert.equal(fs.existsSync(SAFE_READ), true, 'safe-read.mjs exists');
 	const src = fs.readFileSync(SAFE_READ, 'utf8');
 	assert.match(src, /import \{ SECRET_VALUE \} from '\.\/secret-patterns\.mjs'/);
 	for (const shape of ['sk-ant-', 'AKIA', 'ghp_', 'BEGIN [A-Z ]*PRIVATE KEY', 'xox[abposr]']) assert.ok(!src.includes(shape), `no copy of the ${shape} pattern`);
@@ -130,7 +134,9 @@ test('a caller maxBytes below the ceiling wins; one above it is clamped to 512 K
 		assert.equal(codeOf(() => readBoundedFile(small, { maxBytes: 99 })), 'FILE_OVERSIZE');
 		assert.equal(codeOf(() => readBoundedFile(big, { maxBytes: 10 * 1024 * 1024 })), 'FILE_OVERSIZE', 'a 10 MiB ask is still 512 KiB');
 		for (const bad of [null, '', false, Number.NaN, -1, Infinity, 'abc']) {
-			assert.equal(readBoundedFile(small, { maxBytes: bad }).length, 100, `small reads with maxBytes=${String(bad)}`);
+			let got;
+			assert.doesNotThrow(() => { got = readBoundedFile(small, { maxBytes: bad }); }, `small reads with maxBytes=${String(bad)}`);
+			assert.equal(got.length, 100, `small reads with maxBytes=${String(bad)}`);
 			assert.equal(codeOf(() => readBoundedFile(big, { maxBytes: bad })), 'FILE_OVERSIZE', `big rejected with maxBytes=${String(bad)}`);
 		}
 	} finally {
@@ -247,6 +253,7 @@ test('stopAt ends the ancestor walk: a link above it does not refuse the read', 
 
 // why: pin: SafeReadError carries a structured code and inherits from Error
 test('SafeReadError carries a code and is an Error', () => {
+	assert.equal(typeof SafeReadError, 'function', 'SafeReadError is exported');
 	const err = new SafeReadError('boom', 'FILE_OVERSIZE');
 	assert.ok(err instanceof Error);
 	assert.equal(err.code, 'FILE_OVERSIZE');
@@ -390,6 +397,7 @@ test('invariant 4: stopAt compares case-insensitively on win32 and darwin only',
 
 // why: guards rule:security-standards HOST_PATH_RE matches drive, UNC, and home paths while ignoring relative paths
 test('HOST_PATH_RE matches drive, UNC and home-folder paths and leaves relative paths alone', () => {
+	assert.ok(HOST_PATH_RE instanceof RegExp, 'HOST_PATH_RE is exported');
 	const winU = ['C:', 'Users', 'Example', 'Desktop', 'x.txt'].join('\\');
 	const winSlash = ['c:', 'Users', 'example', 'x'].join('/');
 	const macU = ['', 'Users', 'example', 'Desktop', 'x'].join('/');

@@ -1,6 +1,7 @@
 // U9 (#225-C2 Part 1, U11 pre-push parity): the trusted base, static A5, --parity-static and --sync-tests of build-record.mjs,
 // and the two local pre-push checks verify.mjs adds. Every repo here is a temp repo with a planted origin/main.
 import { test } from './harness.mjs';
+import { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,9 +13,12 @@ const SCRIPT = path.resolve('scripts/build-record.mjs');
 const VERIFY = fs.readFileSync(path.resolve('scripts/verify.mjs'), 'utf8');
 const NO_TEST = 'no test: no real input';
 const META = 'none: metadata-only';
+const TEMPS = [];
+const makeTrackedTemp = (prefix) => { const d = kitTemp.makeTemp(prefix); TEMPS.push(d); return d; };
+after(() => { for (const d of TEMPS) kitTemp.removeTemp(d); });
 
 function mkRepo() {
-	const repo = kitTemp.makeTemp('u11-parity-');
+	const repo = makeTrackedTemp('u11-parity-');
 	const git = (...a) => {
 		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', ...a], { cwd: repo, encoding: 'utf8' });
 		assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
@@ -56,7 +60,7 @@ test('U9 resolveTrustedParityBase accepts origin/main and its SHA, and refuses H
 // why: guards rule:ci-gate the remote's own refs/heads/main SHA is the second trusted base, and --offline never asks the remote
 test('U9 resolveTrustedParityBase takes the ls-remote SHA when online, and asks no remote when offline', () => {
 	const { repo, git, base } = mkRepo();
-	const remote = kitTemp.makeTemp('u11-remote-');
+	const remote = makeTrackedTemp('u11-remote-');
 	spawnSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
 	git('remote', 'add', 'origin', remote);
 	git('push', '-q', 'origin', 'main');
