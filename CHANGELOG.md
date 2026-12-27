@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.6.1 - Gate Hygiene (2026-12-26)
+
+Eliminates 23 helper duplicates, adds a shared bounded safe file reader and WebAuthn ES256 passkey owner-act, and shifts build-record, cross-OS, per-unit test-check, release-visuals, and skill-symlink gates left before push.
+
+### Added
+- Consolidates 23 duplicate helper groups into tool-helpers.cjs and script-helpers.mjs, adds bounded safe-read.mjs, adds idle-safe future-kind checks in coherence-audit.mjs, and wires trusted-verify.mjs into S0 preflight.
+- Adds vendor-neutral WebAuthn ES256 passkey owner-act, 4-hour hunk-bound grants with sole-PR workflow-guard carry-over, bounded owner-yes.cjs transcript scanning, and exact-match YAML-scoped gate pairing.
+- Adds static build-record parity and sync-tests, hunk-scoped cross-OS and CodeQL checks, per-unit test-check scoping, live release visuals checks, pinned skill symlinks, and recall-arms owner locking.
+
 ## 2.6.0 - Open Rails (2026-12-25)
 
 Moves memory hooks, lanes, and marker guards onto vendor-neutral rails across five providers, trims the startup guide from 21,673 B to 19,952 B under the 20,000 B cap, and adds non-mutating recall preflight checks with bounded-slot ETA scaling.

@@ -1,0 +1,17 @@
+{
+  "version": "2.6.1",
+  "defaultFlips": [
+    "23 non-graded duplicate helper groups consolidate into user/kit-tools/tool-helpers.cjs and scripts/script-helpers.mjs (40 protected/bootstrap/frozen/graded groups deferred to v2.7.1)",
+    "Shared bounded O_NOFOLLOW file reader and redactor (user/kit-tools/safe-read.mjs) activates across kit-tools callers with post-open ancestor re-checks",
+    "Self-host S0 verify preflight activates via user/kit-tools/trusted-verify.mjs in plan-check.mjs and approve.mjs (shadow soak shadow-intake-225-c5-self-host-s0, rollbackLatchPath: null)",
+    "WebAuthn ES256 passkey owner-act activates in kit-approve.cjs, ci-fix.mjs, and closeout.mjs with ES256 verification never skipped under GITHUB_ACTIONS and CI pin enforcement",
+    "4-hour hunk-bound kit-grant/3 and sole-PR workflow-guard.yml record carry-over activate alongside bounded owner-yes.cjs transcript scanning (shadow soak shadow-intake-225-c4-grant-binding, rollbackLatchPath: null)",
+    "Hunk-scoped cross-OS and CodeQL parity check (scripts/cross-os-codeql-check.mjs) ships in kit.config.json under crossOsCodeqlParity.mode: shadow (soakGate: shadow-intake-225-c3-cross-os-codeql, rollbackLatchPath: null)",
+    "Per-unit test-check --files activates in user/kit-tools/unit-check.mjs, REL-SVG release visuals gate activates in release-check.mjs and merge-gate.mjs, pre-existing skill symlink pinning activates in skill-scan-core.mjs, and recall-arms --second-sweep enforces SECOND_SWEEP_LOCK"
+  ],
+  "deprecatedFlags": [],
+  "requiredCmdUpdates": [
+    "Run install user from the tagged v2.6.1 release copy first, then install project in each project to pick up tool-helpers.cjs, safe-read.mjs, trusted-verify.mjs, bounded owner-yes.cjs, hardened approve.mjs, and the REL-SVG release-check.mjs gate"
+  ],
+  "noDefaultFlipReason": ""
+}
