@@ -397,7 +397,44 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 		results.push({ id: 'build-record', status: 'skip', output: '' });
 	}
 
-	const bodyFile = prBody || deltaFiles.find((f) => /^docs\/builds\/[^/]+\.pr-body\.md$/.test(f)) || null;
+	// U11 pre-push parity (#225-C2): the record's static A5, A7 and E-4 checks, with 0 network I/O. A local trust pre-check
+	// first: the base must be this repo's own origin/main commit. An older or stacked base, or a repo with no origin/main, is a
+	// warning and a skip here (CI still holds the check), never a run against a base it cannot trust.
+	if (buildRecordTouched) {
+		const brRel = 'scripts/build-record.mjs';
+		const brBase = baseDir && path.join(baseDir, brRel);
+		const brSelf = path.join(SELF_ROOT, brRel);
+		const supports = (p) => { try { return fs.readFileSync(p, 'utf8').includes('--parity-static'); } catch { return false; } };
+		const brRunner = brBase && fs.existsSync(brBase) && supports(brBase) ? brBase : (fs.existsSync(brSelf) && supports(brSelf) ? brSelf : null);
+		const rev = (ref) => { const r = read(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]); return r.status === 0 ? String(r.stdout).trim() : ''; };
+		const tracking = rev('refs/remotes/origin/main');
+		const baseSha = rev(base);
+		if (!brRunner) {
+			results.push({ id: 'build-record-parity', status: 'skip', output: '' });
+		} else if (!tracking || !baseSha || baseSha !== tracking) {
+			results.push({ id: 'build-record-parity', status: 'warn', output: `WHY: the base ${String(base).slice(0, 60)} is not this repo's origin/main commit, so the static A5, A7 and E-4 pass is skipped here\n  FIX: fetch origin and run against origin/main (CI still checks it)\n  SCOPE: the push door` });
+		} else {
+			const ran = node([brRunner, '--parity-static', '--base', baseSha, '--offline']);
+			const ok = ran.status === 0;
+			results.push({ id: 'build-record-parity', status: ok ? 'pass' : 'fail', output: ok ? '' : `${ran.stdout || ''}${ran.stderr || ''}${ran.error ? ran.error.message : ''}`.slice(-4000) });
+		}
+	}
+
+	let bodyFile = prBody || deltaFiles.find((f) => /^docs\/builds\/[^/]+\.pr-body\.md$/.test(f)) || null;
+	// No body named, but the VERSION or the build record moved: render the Standard body from the record and audit that, so a
+	// record that writes a body the audit refuses fails here and not after the push (#225-C2). A record that is not whole renders
+	// no body; build-record check names that.
+	let renderedDir = null;
+	if (!bodyFile && buildRecordTouched) {
+		const brScript = scriptFor(baseDir, root, 'scripts/build-record.mjs') || path.join(SELF_ROOT, 'scripts', 'build-record.mjs');
+		const rendered = fs.existsSync(brScript) ? node([brScript, 'pr'], { PR_BASE: base }) : null;
+		if (rendered && rendered.status === 0 && rendered.stdout) {
+			renderedDir = fs.realpathSync.native(kitTemp.makeTemp('kit-pr-body-'));
+			bodyFile = path.join(renderedDir, 'rendered.pr-body.md');
+			fs.writeFileSync(bodyFile, rendered.stdout);
+		}
+	}
+	try {
 	if (bodyFile) {
 		const absBody = path.resolve(root, bodyFile);
 		let titleArg = prTitle;
@@ -417,6 +454,9 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 		check('pr-body-audit', 'project/.claude/pr-body-audit.mjs', (s) => node([s, absBody, titleArg], { PR_BASE: base }));
 	} else {
 		results.push({ id: 'pr-body-audit', status: 'skip', output: '' });
+	}
+	} finally {
+		if (renderedDir) kitTemp.removeTemp(renderedDir);
 	}
 
 	// #214 D1/D2 (the commit and push doors): every commit in base..HEAD is one line "type: subject" with no trailer, the same rule
