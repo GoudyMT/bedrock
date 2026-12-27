@@ -20,7 +20,7 @@ const TEST_FILE = /^tests\/.+\.test\.mjs$/;
 const require = createRequire(import.meta.url);
 // The one reading of a test file's tests, shared with the CI fix hook (K441, K446, K447): what why-rule.cjs reads at
 // save (indented, aliased, named-array and loop tests), plus the further forms and starts on a line.
-const { startsOf, newNamesIn, timeoutLossOk } = require('../kit-hooks/ci-fix.cjs');
+const { startsOf, newNamesIn, timeoutLossOk, pairGateLines, gateEntriesWith, newWorkflowTimeoutOk, tighterTestCap } = require('../kit-hooks/ci-fix.cjs');
 const RENAMED = /^\s*\/\/ renamed from: (.+?)\s*$/;
 // The paths a new script, hook or CI file lives under.
 // Under project/.claude/ and user/skills/ only scripts count; the docs there need no ticket.
@@ -843,30 +843,6 @@ function pairProblems(root, { rel }, from, end, verified, main) {
 	return problems;
 }
 
-// The base and new gate lines paired as multisets, per key (K399 S3F1, as ci-fix.cjs gateChange): the lines of one key are
-// sorted by their numbers and paired in order. The base lines left over are lost, the new lines left over are added.
-function pairGateLines(was, now) {
-	const byNums = (a, b) => {
-		for (let i = 0; i < Math.max(a.nums.length, b.nums.length); i++) {
-			const d = (a.nums[i] ?? -1) - (b.nums[i] ?? -1);
-			if (d !== 0) return d;
-		}
-		return 0;
-	};
-	const pairs = [];
-	const lost = [];
-	const added = [];
-	for (const key of new Set([...was, ...now].map((x) => x.key))) {
-		const xs = was.filter((x) => x.key === key).sort(byNums);
-		const ys = now.filter((y) => y.key === key).sort(byNums);
-		const n = Math.min(xs.length, ys.length);
-		for (let i = 0; i < n; i++) pairs.push([xs[i], ys[i]]);
-		lost.push(...xs.slice(n));
-		added.push(...ys.slice(n));
-	}
-	return { pairs, lost, added };
-}
-
 // A gate-file number that rises on a cap line or falls on a floor line, against the base, needs an owner-yes record:
 // a cifix line {key: "gate:<file>:<line text>", grant}. A line that is neither cap nor floor may change.
 export function gateProblems(root, base, end, lines, main = null) {
@@ -886,8 +862,9 @@ export function gateProblems(root, base, end, lines, main = null) {
 		const was = showOf(base, f);
 		const now = showOf(end, f);
 		if (was === null || now === null) continue;
-		// The lines of the file as gate lines (the shared reader: comments left out, every number kept), matched by their key.
-		const oldG = was.replace(/\r\n/g, '\n').split('\n').map((o) => gateLine(f, o)).filter(Boolean);
+		// The lines of the file as gate lines (the shared reader: comments left out, every number kept), matched by (scope, key).
+		const wasRes = gateEntriesWith(f, was, false);
+		const oldG = wasRes.entries;
 		// Ruling 1, with the proof (K399 U22 ruling 1, 05:25Z): a gate grant is the id ci-fix.mjs wrote in the line's proof, the
 		// proof's act quotes this gate line (the full act, or the line alone), and no other line uses that id. Where this
 		// session's record can be read, the pop-up is re-read live too.
@@ -902,11 +879,12 @@ export function gateProblems(root, base, end, lines, main = null) {
 			return liveProof(root, l, acts, grant);
 		});
 		const GRANT_NEED = (text) => `(a cifix line {key: "gate:${f}:${text}", grant: the id of the owner's accepted pop-up quoting ci-fix gate-yes ${f}:${text}, with its proof, used by no other line})`;
-		// First pair each new gate line with its base line by key. A gate file holds every unpaired line, removed or new, as the
+		// First pair each new gate line with its base line by (scope, key). A gate file holds every unpaired line, removed or new, as the
 		// hook's gateChange does (K399 U22 ruling 27.05Z), whether or not the other side changed.
 		const strict = GATE_FILE.test(f);
-		// Paired as multisets per key (K399 S3F1): a decoy line with the old number cannot take the pairing from a raised one.
-		const newG = now.replace(/\r\n/g, '\n').split('\n').map((raw) => gateLine(f, raw)).filter(Boolean);
+		// Paired as multisets per (scope, key) (K399 S3F1 + #223-C2): exact matches cancel first; a decoy line with the old number cannot take the pairing from a raised one.
+		const nowRes = gateEntriesWith(f, now, true);
+		const newG = nowRes.entries;
 		const { pairs, lost, added } = pairGateLines(oldG, newG);
 		if (strict) {
 			for (const o of lost) {
@@ -925,13 +903,19 @@ export function gateProblems(root, base, end, lines, main = null) {
 		}
 		// A new line past the base's lines of its key is held (a decoy cannot hide a raised one); a line holding both kinds is
 		// held on any change. In a test file a new line whose key the base lacks is a new test's own line, held only beside a
-		// lost line (a rewrite such as 6e4, ruling 9); a gate file holds every new line.
+		// lost line (a rewrite such as 6e4, ruling 9); a gate file holds every new line except a bounded new workflow job timeout (#223-C2).
 		const baseKeys = new Set(oldG.map((o) => o.key));
 		for (const g of added) {
-			if (!strict && !baseKeys.has(g.key) && lost.length === 0 && g.kind !== 'mixed') continue;
+			if (strict && newWorkflowTimeoutOk(f, g, wasRes.workflow, nowRes.workflow, lost)) continue;
+			if (!strict && !baseKeys.has(g.key) && lost.length === 0 && g.kind !== 'mixed' && !(g.kind === 'cap' && g.nums.some((n) => n <= 0))) continue;
+			if (!strict && tighterTestCap(g, oldG, lost)) continue;
 			if (!ownedBy(g.text)) problems.push(`gate: ${f} "${g.text}" ${g.kind === 'mixed' ? 'mixes a cap and a floor' : 'is a gate line with no base line'} and is changed with no owner-yes record ${GRANT_NEED(g.text)}`);
 		}
 		for (const [o, g] of pairs) {
+			if (g.untrustedTimeout && !o.untrustedTimeout) {
+				if (!ownedBy(g.text)) problems.push(`gate: ${f} "${g.text}" changes a cap to an untrusted expression with no owner-yes record ${GRANT_NEED(g.text)}`);
+				continue;
+			}
 			// Every number on the line counts: a two-number cap line is loosened by its second number too (F10).
 			const at = loosened(g.kind, o.nums, g.nums);
 			if (at < 0) continue;
