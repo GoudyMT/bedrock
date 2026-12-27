@@ -13,10 +13,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
 import { checkCommonDir, hasSymlinkAncestor, readRedRunKey, recordNameOf, signMemoryRow, validateTombstoneRow, verifyMemoryRow } from './contracts.mjs';
 import { MemorySecurityError, loadShelf, renameWithRetry } from './memory-core.mjs';
 import { verifyTombstoneReceiptFile } from './memory-canary.mjs';
+import { runDirectly as runDirectlyOf } from './tool-helpers.cjs';
 
 const require = createRequire(import.meta.url);
 
@@ -491,11 +491,7 @@ export function runTombstone(argv, { env = process.env, tty = ownerTerminal({ en
 }
 
 function runDirectly() {
-	try {
-		return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
-	} catch {
-		return false;
-	}
+	return runDirectlyOf(import.meta.url);
 }
 
 if (runDirectly()) {

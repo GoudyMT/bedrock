@@ -682,3 +682,22 @@ await t.test('U3 SPOF-05 approve.mjs degradedFaults takes degradedDeliberation o
 	assert.match(JSON.stringify(shrunk), /HEAD:kit\.config\.json/);
 });
 });
+
+// why: guards rule:pre-pr-deep-sweep - approve.mjs surfaces a sanitized 2-pass FAIL detail line (<=200 B printable ASCII, prefixed) without relaxing SPOF-04
+// planted: {"file":"user/skills/pre-pr-sweep/approve.mjs","was":"const picked = lines.find((l) => /^FAIL\\b/.test(l)) || lines[0] || '';","to":"const picked = lines[0] || '';"}
+test('Intake #222 approve.mjs pickVerifyDetail prefers FAIL lines, strips control chars, caps at 200 B, and keeps twin byte-identical', async () => {
+	const mod = await import(pathToFileURL(APPROVE).href);
+	assert.equal(typeof mod.pickVerifyDetail, 'function', 'approve.mjs must export pickVerifyDetail');
+	const twin = path.resolve('project/.agents/skills/pre-pr-sweep/approve.mjs');
+	assert.equal(fs.readFileSync(APPROVE).equals(fs.readFileSync(twin)), true, 'approve.mjs twin must be byte-identical');
+	// Prefers /^FAIL\b/ across stdout+stderr over earlier non-FAIL lines.
+	const failLine = mod.pickVerifyDetail('verify: starting...\n', 'notice\nFAIL  eval-and-floor  bad\x1b[31m\x07\n');
+	assert.ok(failLine.startsWith('[untrusted verify output]: FAIL  eval-and-floor'), failLine);
+	assert.ok(!/[^\x20-\x7e]/.test(failLine), `non-printable leaked: ${JSON.stringify(failLine)}`);
+	assert.ok(Buffer.byteLength(failLine, 'utf8') <= 200, `detail exceeded 200 B: ${failLine.length}`);
+	// Falls back to first non-empty line when no FAIL line exists, and caps at 200 B.
+	const longFirst = mod.pickVerifyDetail('', `\n${'x'.repeat(300)}\nsecond line\n`);
+	assert.ok(longFirst.startsWith('[untrusted verify output]: xxx'), longFirst);
+	assert.equal(Buffer.byteLength(longFirst, 'utf8'), 200);
+	assert.equal(mod.pickVerifyDetail('   \n\t', '\r\n'), '');
+});

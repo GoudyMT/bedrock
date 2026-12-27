@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { hasSymlinkAncestor, readRedRunKey } from './contracts.mjs';
+import { isLinkPath } from './tool-helpers.cjs';
 
 export const GRADUATION_MIN_RUNS = 10;
 export const UNIQUE_SHA_MIN = 10;
@@ -36,16 +37,6 @@ function isPureAsciiBuffer(buf) {
 		if (buf[i] > 0x7f) return false;
 	}
 	return true;
-}
-
-function isLinkPath(p) {
-	try {
-		if (fs.lstatSync(p).isSymbolicLink()) return true;
-		fs.readlinkSync(p);
-		return true;
-	} catch {
-		return false;
-	}
 }
 
 /**

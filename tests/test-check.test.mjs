@@ -957,3 +957,78 @@ test('U6 test-check.mjs M3 rejects none: metadata-only on high, security, or own
 	assert.equal(rbCfg.status, 1, `kit.config.json rollback: true must reject none: metadata-only: ${rbCfg.stdout}${rbCfg.stderr}`);
 	assert.match(rbCfg.stdout, /A5 F1: "none: metadata-only" is accepted only from 2\.2\.0 with buildRecordParity\.mode enforce and rollback false/); // pin: 1
 });
+
+// #225-C1 (Per-Unit test-check): --files narrows the checked test files to a unit's own, before A1..A6 read them.
+// why: catches a --files list that still checks the other changed test files, so a unit is graded on its neighbours' tests
+// planted: {"file":"scripts/test-check.mjs","was":"(scoped === null || scoped.has(f))","to":"(true)"}
+test('--files checks only the listed changed test files and leaves the other changed ones unread', () => {
+	const dir = repo();
+	const run = (list) => spawnSync(process.execPath, [CHECK, 'HEAD~1', '--static-only', '--files', list], { cwd: dir, encoding: 'utf8' });
+	const onlyB = run('tests/b.test.mjs');
+	assert.equal(onlyB.status, 0, `report mode exits 0: ${onlyB.stdout}${onlyB.stderr}`);
+	assert.match(onlyB.stdout, /Test check: 1 new or changed test\(s\)/, 'only the one test of b.test.mjs is counted');
+	assert.match(onlyB.stdout, /tests\/b\.test\.mjs::two is two/, 'the listed file is checked (its test has no why line)');
+	assert.doesNotMatch(onlyB.stdout, /tests\/a\.test\.mjs/, 'the unlisted changed file is not read');
+	const onlyA = run('tests/a.test.mjs');
+	assert.match(onlyA.stdout, /tests\/a\.test\.mjs::/, 'a.test.mjs is checked when listed');
+	assert.doesNotMatch(onlyA.stdout, /tests\/b\.test\.mjs/, 'b.test.mjs is not read when unlisted');
+	const both = run('tests/a.test.mjs,tests/b.test.mjs');
+	assert.match(both.stdout, /tests\/a\.test\.mjs::/);
+	assert.match(both.stdout, /tests\/b\.test\.mjs::two is two/);
+	// A listed file this change did not touch has nothing to find; a ./ prefix and a backslash name the same file.
+	const none = spawnSync(process.execPath, [CHECK, 'HEAD~1', '--static-only', '--strict', '--files', 'tests/zzz.test.mjs'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(none.status, 0, `no listed file changed, so nothing to find: ${none.stdout}${none.stderr}`);
+	assert.match(none.stdout, /Test check: 0 new or changed test\(s\)/);
+	const dotted = run('./tests\\b.test.mjs');
+	assert.match(dotted.stdout, /Test check: 1 new or changed test\(s\)/, 'a ./ prefix and a backslash name the same file');
+	// --strict still fails on a finding in a listed file.
+	assert.equal(spawnSync(process.execPath, [CHECK, 'HEAD~1', '--static-only', '--strict', '--files', 'tests/a.test.mjs'], { cwd: dir, encoding: 'utf8' }).status, 1, 'strict fails on a finding in the listed file');
+});
+
+// why: catches an empty, absolute, drive or .. entry read as "every test" or as a path outside the repo instead of exit 2
+// planted: {"file":"scripts/test-check.mjs","was":"if (rel.split('/').includes('..'))","to":"if (false)"}
+test('--files refuses an empty list, an empty entry, an absolute or drive path and a .. segment with exit 2', () => {
+	const dir = repo();
+	const bad = [
+		['--files'],
+		['--files', '--strict'],
+		['--files', ''],
+		['--files', 'tests/a.test.mjs,,tests/b.test.mjs'],
+		['--files', 'tests/a.test.mjs,'],
+		['--files', '/etc/x.test.mjs'],
+		['--files', 'C:/x/tests/a.test.mjs'],
+		['--files', 'C:\\x\\a.test.mjs'],
+		['--files', 'tests/../scripts/x.test.mjs'],
+		['--files', '..\\x.test.mjs'],
+	];
+	for (const extra of bad) {
+		const r = spawnSync(process.execPath, [CHECK, 'HEAD~1', '--static-only', ...extra], { cwd: dir, encoding: 'utf8' });
+		assert.equal(r.status, 2, `${JSON.stringify(extra)} must exit 2: ${r.stdout}${r.stderr}`);
+		assert.match(r.stdout, /--files/, `${JSON.stringify(extra)} names --files`);
+		assert.doesNotMatch(r.stdout, /Test check:/, `${JSON.stringify(extra)} read no test`);
+	}
+});
+
+// why: catches --files list parsing that takes its value for the base commit when the flag comes before the base
+test('--files value is never taken for the base, and the base may follow the flag', () => {
+	const dir = repo();
+	const r = spawnSync(process.execPath, [CHECK, '--files', 'tests/b.test.mjs', 'HEAD~1', '--static-only'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+	assert.match(r.stdout, /since [0-9a-f]{9}, /, 'the base was HEAD~1');
+	assert.match(r.stdout, /Test check: 1 new or changed test\(s\)/);
+});
+
+// why: catches scopeFiles accepting what the CLI refuses, or letting a bad entry through when a good one is also listed
+// planted: {"file":"scripts/test-check.mjs","was":"if (path.isAbsolute(rel) || rel.startsWith('/') || /^[A-Za-z]:/.test(rel))","to":"if (false)"}
+test('scopeFiles normalizes the list to a set of forward-slash paths and names the first bad entry', async () => {
+	const { scopeFiles } = await import(pathToFileURL(CHECK).href);
+	assert.equal(typeof scopeFiles, 'function', 'scopeFiles is exported');
+	const ok = scopeFiles(['tests/a.test.mjs', './tests/b.test.mjs', 'tests\\c.test.mjs']);
+	assert.deepEqual([...ok], ['tests/a.test.mjs', 'tests/b.test.mjs', 'tests/c.test.mjs']);
+	for (const bad of [[], [''], ['  '], [7], ['tests/a.test.mjs', ''], ['tests/a.test.mjs', '/abs.test.mjs'], ['D:x.test.mjs'], ['a/../b.test.mjs'], ['..']]) {
+		const r = scopeFiles(bad);
+		assert.equal(r instanceof Set, false, `${JSON.stringify(bad)} is refused`);
+		assert.match(r.error, /--files/);
+	}
+	assert.equal(scopeFiles('tests/a.test.mjs').error !== undefined, true, 'a string is not a list');
+});

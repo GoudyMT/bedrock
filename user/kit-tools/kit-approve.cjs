@@ -8,7 +8,7 @@
 //
 //   node kit-approve.cjs status
 //   node kit-approve.cjs enroll [--port N]                      serve the one-time enrollment page
-//   node kit-approve.cjs approve --kind run-script|test-scope [--cwd DIR] [--port N] -- <command words>
+//   node kit-approve.cjs approve --kind run-script|test-scope|owner-act [--cwd DIR] [--port N] -- <command words>
 //
 // Where it keeps its files: <Claude folder>/kit-guard/ (this file sits in <Claude folder>/kit-tools/). The Claude
 // folder is the one above this file; no environment variable, flag or argument moves any of it (R3: no injected
@@ -31,14 +31,17 @@ const MAX_FILES = 200;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_DIRTY = 5000;
 // The only kinds the owner's tap can approve. test-scope:* (any sub-kind) is refused, as is any other.
-const KINDS = new Set(['run-script', 'test-scope']);
+const KINDS = new Set(['run-script', 'test-scope', 'owner-act']);
+const OWNER_ACT_RE = /^ci-fix (?:gate-yes|attempt-2) [^\x00-\x1f\x7f`]+$/;
+const SHA64_RE = /^[0-9a-f]{64}$/i;
+const SAFE_REF_RE = /^[A-Za-z0-9._/-]+$/;
 const FLAG_UP = 0x01;
 const FLAG_UV = 0x04;
 const FLAG_BE = 0x08;
 const FLAG_BS = 0x10;
 const FLAG_AT = 0x40;
 
-const FILES = { key: 'kit-approve-pubkey.json', state: 'kit-approve-state.json', rollback: 'kit-approve-rollback.json', config: 'kit-approve-config.json', lock: 'kit-approve.lock' };
+const FILES = { key: 'kit-approve-pubkey.json', state: 'kit-approve-state.json', rollback: 'kit-approve-rollback.json', config: 'kit-approve-config.json', lock: 'kit-approve.lock', receipts: 'kit-approve-receipts' };
 
 // What no tap approves, whatever the kind: a command that destroys, reaches outward, or switches a guard off.
 const BANS = [
@@ -269,6 +272,10 @@ function parseCommand(text) {
 function banReason(kind, args) {
 	if (typeof kind === 'string' && kind.startsWith('test-scope:')) return 'test-scope:* is never approved by a tap';
 	if (!KINDS.has(kind)) return `kind ${JSON.stringify(String(kind).slice(0, 40))} is not one a tap approves`;
+	if (kind === 'owner-act') {
+		const act = Array.isArray(args) ? (args.length === 1 ? String(args[0]) : args.join(' ')) : '';
+		return OWNER_ACT_RE.test(act) ? '' : 'owner-act only approves ci-fix gate-yes or ci-fix attempt-2 acts';
+	}
 	const text = args.join(' ');
 	for (const [what, re] of BANS) if (re.test(text)) return `a ${what} command is never approved by a tap`;
 	return '';
@@ -382,12 +389,236 @@ function worktreeDirtySha256(repoRoot) {
 
 const SAFE_NODE_FLAGS = new Set(['--no-warnings', '--enable-source-maps', '--trace-warnings', '--experimental-vm-modules']);
 
+/** The live repo for an owner-act: top folder, hashed common dir, HEAD, and merge-base with the base ref. */
+function liveOwnerActGit(cwd) {
+	const top = gitRun(cwd, ['rev-parse', '--show-toplevel']);
+	const common = gitRun(cwd, ['rev-parse', '--git-common-dir']);
+	const head = gitRun(cwd, ['rev-parse', '--verify', '-q', 'HEAD']);
+	if (top.status !== 0 || common.status !== 0 || head.status !== 0 || !/^[0-9a-f]{40}$/.test(head.stdout.trim())) {
+		throw new Refuse('git could not name the repo, common dir and HEAD');
+	}
+	const rootRaw = posix(fs.realpathSync.native(top.stdout.trim()));
+	const repoRoot = WIN ? rootRaw.toLowerCase() : rootRaw;
+	const commonResolved = path.resolve(cwd, common.stdout.trim());
+	const commonRaw = posix(fs.realpathSync.native(commonResolved));
+	const repoCommonDirSha256 = sha256(WIN ? commonRaw.toLowerCase() : commonRaw);
+	const headSha = head.stdout.trim();
+	const refs = [];
+	const ghBase = typeof process.env.GITHUB_BASE_REF === 'string' ? process.env.GITHUB_BASE_REF.trim() : '';
+	if (ghBase && SAFE_REF_RE.test(ghBase)) {
+		refs.push(`origin/${ghBase}`, ghBase);
+	}
+	refs.push('origin/main', 'main', 'origin/master', 'master');
+	let baseRef = '';
+	let baseSha = '';
+	for (const ref of refs) {
+		const mb = gitRun(cwd, ['merge-base', 'HEAD', ref]);
+		if (mb.status === 0 && /^[0-9a-f]{40}$/.test(mb.stdout.trim())) {
+			baseRef = ref.replace(/^origin\//, '');
+			baseSha = mb.stdout.trim();
+			break;
+		}
+	}
+	if (!baseSha) {
+		baseRef = 'HEAD';
+		baseSha = headSha;
+	}
+	return { repoRoot, repoCommonDirSha256, headSha, baseSha, baseRef };
+}
+
+/** SHA-256 hex digest of a base64url-encoded DER SPKI public key, or '' when invalid. */
+function spkiSha256(spkiB64u) {
+	const buf = fromB64u(spkiB64u);
+	return buf && buf.length > 0 ? sha256(buf) : '';
+}
+
+/** Parse approvePubkeySha256 from kit.config.json: a 64-hex string or a 1..2 distinct 64-hex rotation list. */
+function parsePinValue(raw) {
+	if (raw === undefined || raw === null) return { present: false, ok: true, pins: [], reason: '' };
+	if (typeof raw === 'string') {
+		if (!SHA64_RE.test(raw)) return { present: true, ok: false, pins: [], reason: 'passkey_pin_malformed' };
+		return { present: true, ok: true, pins: [raw.toLowerCase()], reason: '' };
+	}
+	if (Array.isArray(raw)) {
+		if (raw.length < 1 || raw.length > 2) return { present: true, ok: false, pins: [], reason: 'passkey_pin_malformed' };
+		const norm = [];
+		for (const item of raw) {
+			if (typeof item !== 'string' || !SHA64_RE.test(item)) return { present: true, ok: false, pins: [], reason: 'passkey_pin_malformed' };
+			norm.push(item.toLowerCase());
+		}
+		if (new Set(norm).size !== norm.length) return { present: true, ok: false, pins: [], reason: 'passkey_pin_malformed' };
+		return { present: true, ok: true, pins: [...norm].sort(), reason: '' };
+	}
+	return { present: true, ok: false, pins: [], reason: 'passkey_pin_malformed' };
+}
+
+/**
+ * Scan approvePubkeySha256 across origin/main, main, origin/master, master, HEAD, and GITHUB_BASE_REF.
+ * Fails closed on malformed JSON/pin or disjoint conflicting pins across refs; supports 2-key rotation lists.
+ */
+function pinnedPubkeySha256(cwd) {
+	const refs = ['origin/main', 'main', 'origin/master', 'master', 'HEAD'];
+	const ghBase = typeof process.env.GITHUB_BASE_REF === 'string' ? process.env.GITHUB_BASE_REF.trim() : '';
+	if (ghBase && SAFE_REF_RE.test(ghBase)) {
+		refs.push(`origin/${ghBase}`, ghBase);
+	}
+	const seenRefs = new Set();
+	const found = [];
+	for (const ref of refs) {
+		if (seenRefs.has(ref)) continue;
+		seenRefs.add(ref);
+		const exists = gitRun(cwd, ['rev-parse', '--verify', '-q', ref]);
+		if (exists.status !== 0) continue;
+		const shown = gitRun(cwd, ['show', `${ref}:kit.config.json`]);
+		if (shown.status !== 0) continue;
+		let cfg;
+		try { cfg = JSON.parse(shown.stdout); } catch {
+			return { ok: false, pinned: true, pins: [], malformed: true, conflict: false, reason: 'passkey_pin_malformed' };
+		}
+		if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) {
+			return { ok: false, pinned: true, pins: [], malformed: true, conflict: false, reason: 'passkey_pin_malformed' };
+		}
+		const parsed = parsePinValue(cfg.approvePubkeySha256);
+		if (!parsed.ok) {
+			return { ok: false, pinned: true, pins: [], malformed: true, conflict: false, reason: 'passkey_pin_malformed' };
+		}
+		if (parsed.present) found.push({ ref, pins: parsed.pins });
+	}
+	if (!found.length) return { ok: true, pinned: false, pins: [], malformed: false, conflict: false, reason: '' };
+	let common = new Set(found[0].pins);
+	for (let i = 1; i < found.length; i++) {
+		const next = new Set(found[i].pins);
+		common = new Set([...common].filter((h) => next.has(h)));
+	}
+	if (common.size === 0) {
+		return { ok: false, pinned: true, pins: [], malformed: false, conflict: true, reason: 'passkey_pin_conflict' };
+	}
+	return { ok: true, pinned: true, pins: [...common].sort(), malformed: false, conflict: false, reason: '' };
+}
+
+/**
+ * Cryptographic + structural verification of an archived/embedded owner-act receipt.
+ * Always runs ES256 checkAssertion locally and in CI (zero GITHUB_ACTIONS bypass).
+ */
+function verifyOwnerActReceipt({ receipt, acts, expectedBaseSha = '', expectedCommonDirSha256 = '', pins = [], now = Date.now(), checkExpiry = false } = {}) {
+	if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return { ok: false, reason: 'passkey_missing_receipt' };
+	if (receipt.v !== SCHEMA || receipt.kind !== 'owner-act') return { ok: false, reason: 'passkey_missing_receipt' };
+	const p = receipt.payload;
+	if (!p || typeof p !== 'object' || Array.isArray(p) || p.v !== SCHEMA || p.kind !== 'owner-act') return { ok: false, reason: 'passkey_missing_receipt' };
+	if (typeof p.act !== 'string' || !OWNER_ACT_RE.test(p.act) || !Array.isArray(acts) || !acts.includes(p.act)) {
+		return { ok: false, reason: 'passkey_act_mismatch' };
+	}
+	let computedChallenge;
+	try { computedChallenge = challengeOf(p); } catch { return { ok: false, reason: 'passkey_signature_invalid' }; }
+	if (typeof receipt.challenge !== 'string' || receipt.challenge !== computedChallenge) {
+		return { ok: false, reason: 'passkey_signature_invalid' };
+	}
+	if (!Number.isFinite(p.issuedAt) || !Number.isFinite(p.expiresAt) || p.expiresAt - p.issuedAt > TTL_MS || p.expiresAt < p.issuedAt) {
+		return { ok: false, reason: 'passkey_signature_invalid' };
+	}
+	if (!Number.isFinite(receipt.approvedAt)) return { ok: false, reason: 'passkey_signature_invalid' };
+	if (checkExpiry && (now > p.expiresAt || now < p.issuedAt - SKEW_MS)) {
+		return { ok: false, reason: 'passkey_expired' };
+	}
+	if (typeof receipt.spki !== 'string' || typeof receipt.rpId !== 'string' || typeof receipt.origin !== 'string') {
+		return { ok: false, reason: 'passkey_signature_invalid' };
+	}
+	let originHost = '';
+	try { originHost = new URL(receipt.origin).hostname; } catch { return { ok: false, reason: 'passkey_signature_invalid' }; }
+	if (originHost !== receipt.rpId || /\.local$/i.test(originHost) || !(originHost === 'localhost' || originHost.endsWith('.ts.net'))) {
+		return { ok: false, reason: 'passkey_signature_invalid' };
+	}
+	const keyHash = spkiSha256(receipt.spki);
+	if (!keyHash) return { ok: false, reason: 'passkey_signature_invalid' };
+	if (Array.isArray(pins) && pins.length > 0 && !pins.includes(keyHash)) {
+		return { ok: false, reason: 'passkey_pin_mismatch' };
+	}
+	if (typeof p.baseSha !== 'string' || !/^[0-9a-f]{40}$/i.test(p.baseSha)) {
+		return { ok: false, reason: 'passkey_base_sha_mismatch' };
+	}
+	if (expectedBaseSha && p.baseSha.toLowerCase() !== String(expectedBaseSha).toLowerCase()) {
+		return { ok: false, reason: 'passkey_base_sha_mismatch' };
+	}
+	if (expectedCommonDirSha256 && p.repoCommonDirSha256 !== expectedCommonDirSha256) {
+		return { ok: false, reason: 'passkey_repo_mismatch' };
+	}
+	const got = checkAssertion({
+		assertion: { response: receipt.assertion },
+		challenge: receipt.challenge,
+		key: { spki: receipt.spki, rpId: receipt.rpId, origin: receipt.origin },
+		rpId: receipt.rpId,
+		origins: [receipt.origin],
+	});
+	if (got.why) return { ok: false, reason: `passkey_signature_invalid: ${got.why}` };
+	return { ok: true, reason: '', challenge: receipt.challenge, act: p.act, spkiSha256: keyHash, approvedAt: receipt.approvedAt };
+}
+
+/**
+ * Determine whether passkey-only owner-act verification is required (fail-closed on enrolled OR pinned).
+ * Returns { required, ok, hookFault, enrolled, pinned, rolledBack, pins, localSpkiSha256, reason }.
+ */
+function isPasskeyRequired(cwd, { homeDir = '' } = {}) {
+	const pin = pinnedPubkeySha256(cwd);
+	if (!pin.ok) {
+		return { required: true, ok: false, hookFault: true, enrolled: false, pinned: true, rolledBack: false, pins: [], localSpkiSha256: '', reason: pin.reason };
+	}
+	let enrolled = false;
+	let rolledBack = false;
+	let localSpkiSha256 = '';
+	if (homeDir) {
+		const dir = path.join(homeDir, 'kit-guard');
+		try {
+			const dirSt = fs.lstatSync(dir, { throwIfNoEntry: false });
+			if (dirSt && (dirSt.isSymbolicLink() || !dirSt.isDirectory())) {
+				return { required: true, ok: false, hookFault: true, enrolled: false, pinned: pin.pinned, rolledBack: false, pins: pin.pins, localSpkiSha256: '', reason: 'passkey_guard_dir_invalid' };
+			}
+			if (dirSt) {
+				try { rolledBack = fs.lstatSync(path.join(dir, FILES.rollback), { throwIfNoEntry: false }) !== undefined; } catch { rolledBack = true; }
+				const keyObj = readJson(path.join(dir, FILES.key));
+				if (keyObj) {
+					if (keyObj.v !== 1 || typeof keyObj.spki !== 'string') {
+						return { required: true, ok: false, hookFault: true, enrolled: false, pinned: pin.pinned, rolledBack, pins: pin.pins, localSpkiSha256: '', reason: 'passkey_key_malformed' };
+					}
+					enrolled = true;
+					localSpkiSha256 = spkiSha256(keyObj.spki);
+				}
+			}
+		} catch {
+			return { required: true, ok: false, hookFault: true, enrolled: false, pinned: pin.pinned, rolledBack: false, pins: pin.pins, localSpkiSha256: '', reason: 'passkey_guard_dir_invalid' };
+		}
+	}
+	if (rolledBack) {
+		if (pin.pinned) {
+			return { required: true, ok: false, hookFault: true, enrolled, pinned: true, rolledBack: true, pins: pin.pins, localSpkiSha256, reason: 'passkey_rolled_back' };
+		}
+		return { required: false, ok: true, hookFault: false, enrolled, pinned: false, rolledBack: true, pins: [], localSpkiSha256, reason: '' };
+	}
+	if (pin.pinned) {
+		if (homeDir && !enrolled) {
+			return { required: true, ok: false, hookFault: true, enrolled: false, pinned: true, rolledBack: false, pins: pin.pins, localSpkiSha256: '', reason: 'passkey_pinned_but_not_enrolled' };
+		}
+		if (enrolled && (!localSpkiSha256 || !pin.pins.includes(localSpkiSha256))) {
+			return { required: true, ok: false, hookFault: true, enrolled: true, pinned: true, rolledBack: false, pins: pin.pins, localSpkiSha256, reason: 'passkey_pin_mismatch' };
+		}
+		return { required: true, ok: true, hookFault: false, enrolled, pinned: true, rolledBack: false, pins: pin.pins, localSpkiSha256, reason: '' };
+	}
+	if (enrolled) {
+		return { required: true, ok: true, hookFault: false, enrolled: true, pinned: false, rolledBack: false, pins: localSpkiSha256 ? [localSpkiSha256] : [], localSpkiSha256, reason: '' };
+	}
+	return { required: false, ok: true, hookFault: false, enrolled: false, pinned: false, rolledBack: false, pins: [], localSpkiSha256: '', reason: '' };
+}
+
 /**
  * The action a command is: its kind, words, working folder and the script files it runs. Null when it is not one
  * plain script or test run (fail closed).
  */
 function actionOf(kind, args, cwd) {
 	if (!Array.isArray(args) || !args.length || !args.every((a) => typeof a === 'string')) return null;
+	if (kind === 'owner-act') {
+		const act = args.length === 1 ? args[0] : args.join(' ');
+		if (!OWNER_ACT_RE.test(act)) return null;
+		return { kind: 'owner-act', act, args: [act], cwd: path.resolve(String(cwd || process.cwd())), files: [] };
+	}
 	const prog = path.basename(args[0].replace(/\\/g, '/')).toLowerCase().replace(/\.exe$/, '');
 	if (prog !== 'node' && prog !== 'nodejs') return null;
 	const rest = args.slice(1);
@@ -548,6 +779,7 @@ function makeApprover(deps = {}) {
 	const dir = path.join(home, 'kit-guard');
 	const now = deps.now || (() => Date.now());
 	const git = deps.gitResolver || liveGit;
+	const ownerActGit = deps.ownerActGitResolver || liveOwnerActGit;
 	const fault = deps.faultInjector || (() => {});
 	const file = (name) => (name === 'key' && deps.pubkeyPath ? deps.pubkeyPath : path.join(dir, FILES[name]));
 
@@ -667,12 +899,22 @@ function makeApprover(deps = {}) {
 				if (!key) refuse('no key is enrolled yet (node kit-approve.cjs enroll)');
 				const why = banReason(action.kind, action.args);
 				if (why) refuse(why);
-				const f = facts(action);
 				const t = now();
-				const payload = { v: SCHEMA, kind: action.kind, argsHash: argsHashOf(action.args), repoRoot: f.repoRoot, headSha: f.headSha, baseRef: f.baseRef, closureSha256: f.closureSha256, worktreeDirtySha256: f.worktreeDirtySha256, issuedAt: t, expiresAt: t + TTL_MS, nonce: b64u(crypto.randomBytes(16)) };
+				let payload;
+				let displayCmd;
+				if (action.kind === 'owner-act') {
+					const g = ownerActGit(action.cwd);
+					const act = action.act || (action.args.length === 1 ? action.args[0] : action.args.join(' '));
+					payload = { v: SCHEMA, kind: 'owner-act', act, argsHash: argsHashOf([act]), repoRoot: g.repoRoot, repoCommonDirSha256: g.repoCommonDirSha256, baseSha: g.baseSha, headSha: g.headSha, baseRef: g.baseRef, issuedAt: t, expiresAt: t + TTL_MS, nonce: b64u(crypto.randomBytes(16)) };
+					displayCmd = act.slice(0, 300);
+				} else {
+					const f = facts(action);
+					payload = { v: SCHEMA, kind: action.kind, argsHash: argsHashOf(action.args), repoRoot: f.repoRoot, headSha: f.headSha, baseRef: f.baseRef, closureSha256: f.closureSha256, worktreeDirtySha256: f.worktreeDirtySha256, issuedAt: t, expiresAt: t + TTL_MS, nonce: b64u(crypto.randomBytes(16)) };
+					displayCmd = action.args.join(' ').slice(0, 300);
+				}
 				const challenge = challengeOf(payload);
 				const s = prune(loadState());
-				s.pending[challenge] = { payload, expiresAt: payload.expiresAt, display: { kind: action.kind, command: action.args.join(' ').slice(0, 300) } };
+				s.pending[challenge] = { payload, expiresAt: payload.expiresAt, display: { kind: action.kind, command: displayCmd } };
 				writeAtomic(file('state'), s);
 				return { ok: true, challenge, payload, rpId: key.rpId, credentialId: key.credentialId };
 			}));
@@ -714,8 +956,15 @@ function makeApprover(deps = {}) {
 				const bad = counterVerdict({ stored: s.counter, counterRequired: key.counterRequired, enrolledBe: key.be, be: got.be, bs: got.bs, signCount: got.signCount });
 				if (bad) refuse(bad);
 				// The yes holds only for the repo as it was asked: read it again now, after the tap.
-				const live = git(payload.repoRoot);
-				if (live.repoRoot !== payload.repoRoot || live.headSha !== payload.headSha || live.baseRef !== payload.baseRef) refuse('the repo moved while the request waited');
+				if (payload.kind === 'owner-act') {
+					const live = ownerActGit(payload.repoRoot);
+					if (live.repoCommonDirSha256 !== payload.repoCommonDirSha256 || live.headSha !== payload.headSha || live.baseSha !== payload.baseSha) {
+						refuse('the repo moved while the request waited');
+					}
+				} else {
+					const live = git(payload.repoRoot);
+					if (live.repoRoot !== payload.repoRoot || live.headSha !== payload.headSha || live.baseRef !== payload.baseRef) refuse('the repo moved while the request waited');
+				}
 				fault('verified');
 				delete s.pending[challenge];
 				s.spent[challenge] = payload.expiresAt;
@@ -724,6 +973,25 @@ function makeApprover(deps = {}) {
 				s.counter = got.signCount;
 				fault('before-write');
 				writeAtomic(file('state'), s);
+				if (payload.kind === 'owner-act') {
+					const rDir = file('receipts');
+					fs.mkdirSync(rDir, { recursive: true });
+					const rDirSt = fs.lstatSync(rDir);
+					if (rDirSt.isSymbolicLink() || !rDirSt.isDirectory()) refuse('the receipts folder is a link or not a folder');
+					const receipt = {
+						v: SCHEMA,
+						kind: 'owner-act',
+						challenge,
+						approvedAt: t,
+						spki: key.spki,
+						credentialId: key.credentialId,
+						rpId: key.rpId,
+						origin: key.origin,
+						payload,
+						assertion: { authenticatorData, clientDataJSON, signature },
+					};
+					writeAtomic(path.join(rDir, `${challenge}.json`), receipt);
+				}
 				fault('after-write');
 				emitApproveShadow({ at: new Date(t).toISOString(), canary: false, action: 'submit', decision: 'allow', verified: true, kind: payload.kind, hookFault: false }, { filePath: deps.shadowLogPath, mode: deps.shadowMode });
 				emitShadowTelemetry({ at: new Date(t).toISOString(), canary: false, shadowId: 'shadow-101-m7-approve', ok: true, fp: 0, hookFault: false }, { filePath: deps.telemetryLogPath, mode: deps.shadowMode });
@@ -757,6 +1025,41 @@ function makeApprover(deps = {}) {
 		/** Whether the owner approved exactly this action, on exactly this repo and these bytes, and the yes is still live. */
 		isApproved(action) {
 			return Boolean(this.approvalOf(action));
+		},
+		/** The newest live, unspent, ES256-verified owner-act receipt for one of acts on cwd, or null. */
+		ownerActApproval(acts, cwd, { pins = [], spentChallenges = new Set() } = {}) {
+			try {
+				if (!Array.isArray(acts) || !acts.length || !dirOk() || rolledBack()) return null;
+				const key = loadKey();
+				if (!key) return null;
+				const live = ownerActGit(cwd);
+				const t = now();
+				const rDir = file('receipts');
+				const rSt = fs.lstatSync(rDir, { throwIfNoEntry: false });
+				if (!rSt || rSt.isSymbolicLink() || !rSt.isDirectory()) return null;
+				const usePins = Array.isArray(pins) && pins.length > 0 ? pins : [spkiSha256(key.spki)];
+				let best = null;
+				for (const name of fs.readdirSync(rDir).filter((n) => n.endsWith('.json')).sort()) {
+					const f = path.join(rDir, name);
+					let receipt;
+					try { receipt = readJson(f); } catch { continue; }
+					if (!receipt || typeof receipt.challenge !== 'string' || spentChallenges.has(receipt.challenge)) continue;
+					const v = verifyOwnerActReceipt({
+						receipt,
+						acts,
+						expectedBaseSha: live.baseSha,
+						expectedCommonDirSha256: live.repoCommonDirSha256,
+						pins: usePins,
+						now: t,
+						checkExpiry: true,
+					});
+					if (!v.ok) continue;
+					if (!best || v.approvedAt > best.approvedAt) {
+						best = { challenge: v.challenge, act: v.act, approvedAt: v.approvedAt, receipt };
+					}
+				}
+				return best;
+			} catch { return null; }
 		},
 	};
 }
@@ -883,7 +1186,7 @@ function startServer(approver, { port = DEFAULT_PORT, mode = 'approve', enrollCo
 const HELP = `kit-approve (${SCHEMA}): the owner's yes as a passkey tap
   node kit-approve.cjs status
   node kit-approve.cjs enroll [--port N]
-  node kit-approve.cjs approve --kind run-script|test-scope [--cwd DIR] [--port N] -- <command words>
+  node kit-approve.cjs approve --kind run-script|test-scope|owner-act [--cwd DIR] [--port N] -- <command words>
 Phone: set "tailscaleHost" (a name ending .ts.net) in kit-guard/kit-approve-config.json, then tailscale serve to this port. Never a public tunnel.
 `;
 
@@ -909,7 +1212,7 @@ function main(argv, out = (s) => process.stdout.write(s)) {
 		const dash = argv.indexOf('--');
 		const words = dash > -1 ? argv.slice(dash + 1) : [];
 		const action = actionOf(flag('--kind'), words, flag('--cwd') || process.cwd());
-		if (!action) { out('refused: give --kind run-script|test-scope and, after --, one node script or node --test run\n'); return 2; }
+		if (!action) { out('refused: give --kind run-script|test-scope|owner-act and, after --, one node script, node --test run, or ci-fix owner-act\n'); return 2; }
 		const r = approver.request(action);
 		if (!r.ok) { out(`refused: ${r.why}\n`); return 1; }
 		server = startServer(approver, { port, mode: 'approve', onDone: () => finish(0) });
@@ -923,14 +1226,20 @@ function main(argv, out = (s) => process.stdout.write(s)) {
 const FROM_SOURCE = path.basename(__dirname) === 'kit-tools' && path.basename(path.dirname(__dirname)) === 'user' && fs.existsSync(path.join(__dirname, '..', '..', 'scripts', 'kit.mjs'));
 
 module.exports = {
-	SCHEMA, TTL_MS, KINDS, DEFAULT_PORT,
+	SCHEMA, TTL_MS, KINDS, DEFAULT_PORT, OWNER_ACT_RE,
 	// The hook's call: one input and a kind. A third argument is ignored; nothing here reads an environment variable.
 	ownerApproved: (input, kind) => ownerApproved(input, kind),
 	ownerApproval: (input, kind) => ownerApproval(input, kind),
+	pinnedPubkeySha256,
+	isPasskeyRequired,
+	verifyOwnerActReceipt,
+	spkiSha256,
+	liveOwnerActGit,
+	ownerActApprovalForHome: (home, acts, cwd, opts) => makeApprover({ home }).ownerActApproval(acts, cwd, opts),
 	main,
 	// Test-only seam (R3): the launcher and the CLI never reach for it, and only the kit's source copy (user/kit-tools/ beside
 	// scripts/kit.mjs) hands it out; an installed copy in a Claude folder exports none.
-	testing: FROM_SOURCE ? { makeApprover, canon, challengeOf, argsHashOf, closureSha256, worktreeDirtySha256, counterVerdict, checkAssertion, checkAttestation, cbor, parseCommand, banReason, actionOf, liveGit, pageHtml, startServer, esc, FILES, emitApproveShadow, emitShadowTelemetry, SHADOW_CONFIG } : undefined,
+	testing: FROM_SOURCE ? { makeApprover, canon, challengeOf, argsHashOf, closureSha256, worktreeDirtySha256, counterVerdict, checkAssertion, checkAttestation, cbor, parseCommand, banReason, actionOf, liveGit, liveOwnerActGit, parsePinValue, pinnedPubkeySha256, isPasskeyRequired, verifyOwnerActReceipt, spkiSha256, pageHtml, startServer, esc, FILES, emitApproveShadow, emitShadowTelemetry, SHADOW_CONFIG } : undefined,
 };
 
 if (require.main === module) {

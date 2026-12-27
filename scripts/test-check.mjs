@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // The test check (T15 Part A, the owner 2026-11-10): holds each test a change adds or edits to the kit's bar for a new
 // test (rule:test-value): it fails first, it earns its place, it sits in the right lane, and it is owed at all.
-//   node scripts/test-check.mjs <base> [--strict] [--static-only] [--a1-only] [--slice i/n] [--budget <seconds>] [--record <build record>]
+//   node scripts/test-check.mjs <base> [--strict] [--static-only] [--a1-only] [--slice i/n] [--budget <seconds>] [--record <build record>] [--files <csv>]
+//   --files <csv> narrows the changed test files to the listed repo-relative paths (a unit's own tests, #225-C1), before
+//   A1..A6 read them; an empty, absolute, drive or `..` entry exits 2.
 //   --static-only reads the files and runs no test and no mutation, so it answers in under a second; --strict still
 //   fails on what it finds.
 //   A1 fails first      the change's test files run against the base commit's code: a new test must fail there, on an
@@ -42,6 +44,20 @@ const { makeTemp, removeTemp } = kitTemp;
 const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 const TEST_FILE = /^tests\/.*\.test\.mjs$/;
+// The --files list as a set of repo-relative forward-slash paths, or { error } naming the bad entry (#225-C1): an empty
+// list or entry, an absolute or drive path, or a `..` segment is refused, never read as "every test".
+export function scopeFiles(files) {
+	if (!Array.isArray(files) || files.length === 0) return { error: '--files takes a non-empty list of test files' };
+	const out = new Set();
+	for (const raw of files) {
+		const rel = typeof raw === 'string' ? raw.trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '') : '';
+		if (!rel) return { error: '--files takes a non-empty list of test files (an entry is empty)' };
+		if (path.isAbsolute(rel) || rel.startsWith('/') || /^[A-Za-z]:/.test(rel)) return { error: `--files takes repo-relative paths, got ${JSON.stringify(rel)}` };
+		if (rel.split('/').includes('..')) return { error: `--files takes paths inside the repo, got ${JSON.stringify(rel)}` };
+		out.add(rel);
+	}
+	return out;
+}
 // A planted bug goes only into a source file inside the temp checkout (R2-F4): a relative path with no `..`, no link,
 // that still resolves inside the checkout, and never a test file, which could plant its own bug and pass vacuously.
 // Returns the absolute path, or null when the tag is refused.
@@ -310,10 +326,12 @@ function metaOnlyOpen(root, version, base) {
 	} catch { return false; }
 }
 
-export function check(root, base, { strict = false, slice = null, budget = null, record = null, items = [], version = null, sweepCommit = null, windowsPart = false, mustCoverIds = [], staticOnly = false, a1Only = false, allowlistEnv = false } = {}) {
+export function check(root, base, { strict = false, slice = null, budget = null, record = null, items = [], version = null, sweepCommit = null, windowsPart = false, mustCoverIds = [], staticOnly = false, a1Only = false, allowlistEnv = false, files = null } = {}) {
 	staticOnly = staticOnly || cliStaticOnly;
 	a1Only = a1Only || cliA1Only;
 	const useAllowlistEnv = Boolean(allowlistEnv || a1Only);
+	const scoped = files === null ? null : scopeFiles(files);
+	if (scoped !== null && !(scoped instanceof Set)) return { code: 2, text: `test check: ${scoped.error}` };
 	if (staticOnly && a1Only) return { code: 2, text: 'test check: --a1-only and --static-only cannot be combined' };
 	// K95 (build 12): a step that would run past the budget is not started or is stopped, and its tests are named.
 	const deadline = budget === null ? Infinity : Date.now() + budget;
@@ -333,7 +351,8 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 	const baseSha = git(root, 'rev-parse', '--verify', '--end-of-options', `${base}^{commit}`).stdout.trim();
 	if (!/^[0-9a-f]{40,64}$/.test(baseSha)) return { code: 2, text: `test check: base "${base}" is not a commit` };
 	const changed = git(root, 'diff', '--name-status', '--no-renames', `${baseSha}...HEAD`).stdout.split('\n').filter(Boolean).map((l) => l.split('\t'));
-	const testFiles = changed.filter(([s, f]) => s !== 'D' && TEST_FILE.test(f)).map(([, f]) => f);
+	// #225-C1: with --files, only the listed test files are read by A1..A6 (the rest of the change is left to the full run).
+	const testFiles = changed.filter(([s, f]) => s !== 'D' && TEST_FILE.test(f) && (scoped === null || scoped.has(f))).map(([, f]) => f);
 	// A copy of the repo at a commit, with this change's test files and the harness laid over it.
 	const checkoutAt = (dir, sha) => {
 		const c = git(path.dirname(dir), 'clone', '--quiet', '--no-hardlinks', '--no-checkout', root, dir);
@@ -822,8 +841,8 @@ function isMainModule() {
 if (isMainModule()) {
 	const args = process.argv.slice(2);
 	const asJson = args.includes('--json');
-	const base = args.find((a, k) => !a.startsWith('--') && !['--slice', '--budget', '--record'].includes(args[k - 1]));
-	if (!base) { process.stderr.write('usage: node scripts/test-check.mjs <base> [--strict] [--static-only] [--a1-only] [--json]\n'); process.exitCode = 2; }
+	const base = args.find((a, k) => !a.startsWith('--') && !['--slice', '--budget', '--record', '--files'].includes(args[k - 1]));
+	if (!base) { process.stderr.write('usage: node scripts/test-check.mjs <base> [--strict] [--static-only] [--a1-only] [--files <csv>] [--json]\n'); process.exitCode = 2; }
 	else {
 		const top = git(process.cwd(), 'rev-parse', '--show-toplevel').stdout.trim();
 		const at = args.indexOf('--slice');
@@ -831,6 +850,19 @@ if (isMainModule()) {
 		const slice = m && Number(m[1]) < Number(m[2]) ? { i: Number(m[1]), n: Number(m[2]) } : null;
 		const bt = args.indexOf('--budget');
 		const secs = bt >= 0 && /^\d+$/.test(args[bt + 1] || '') ? Number(args[bt + 1]) : null;
+		// --files <csv|path>: the unit's own test files (#225-C1). Supports repeated --files <path> (safe for commas in filenames) or comma-separated CSV.
+		const fileValues = [];
+		let hasFilesFlag = false;
+		let badFilesFlag = false;
+		for (let i = 0; i < args.length; i++) {
+			if (args[i] !== '--files') continue;
+			hasFilesFlag = true;
+			const val = args[i + 1];
+			if (val === undefined || val.startsWith('--')) { badFilesFlag = true; break; }
+			fileValues.push(val);
+			i++;
+		}
+		const files = !hasFilesFlag ? null : badFilesFlag ? [] : fileValues.length > 1 ? fileValues : (fileValues[0].includes(',') && !fs.existsSync(path.join(top, fileValues[0])) ? fileValues[0].split(',') : [fileValues[0]]);
 		// --record <build record>: the fix ledger whose tests get a verdict (K105).
 		const rt = args.indexOf('--record');
 		let record = null;
@@ -857,7 +889,7 @@ if (isMainModule()) {
 			: bt >= 0 && secs === null ? { code: 2, text: 'test check: --budget takes whole seconds' }
 				: bad ? { code: 2, text: bad }
 					: args.includes('--windows') && process.platform !== 'win32' ? { code: 2, text: 'test check: --windows measures what only Windows shows, so it runs on Windows' }
-							: check(path.resolve(top || '.'), base, { strict: args.includes('--strict'), slice, budget: secs === null ? null : secs * 1000, record, items, version, sweepCommit, windowsPart: args.includes('--windows'), mustCoverIds, staticOnly: cliStaticOnly, a1Only: cliA1Only });
+							: check(path.resolve(top || '.'), base, { strict: args.includes('--strict'), slice, budget: secs === null ? null : secs * 1000, record, items, version, sweepCommit, windowsPart: args.includes('--windows'), mustCoverIds, staticOnly: cliStaticOnly, a1Only: cliA1Only, files });
 		} finally {
 			cliStaticOnly = false;
 			cliA1Only = false;

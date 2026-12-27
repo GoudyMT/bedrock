@@ -5,7 +5,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { hasSymlinkAncestor, signMemoryRow, verifyMemoryRow } from './contracts.mjs';
+import { hasSymlinkAncestor, signMemoryRow } from './contracts.mjs';
 import {
 	assertSafeRegularFile,
 	CARD_MAX_BYTES,
@@ -13,9 +13,11 @@ import {
 	L1_MAX_ROWS,
 	L2_MAX_BYTES,
 	MemorySecurityError,
+	readShadowRows as readShadowRowsLabeled,
 	validateCardRow,
 } from './memory-core.mjs';
 import { stripInvisible } from './memory-curator.mjs';
+import { writeAtomic } from './tool-helpers.cjs';
 
 export const PACK_SHADOW_ID = 'shadow-evt-0461-p3-domain-lang-packs';
 export const PACK_MAX_CARDS = L1_MAX_ROWS;
@@ -56,19 +58,6 @@ function escapeRegex(s) {
 
 function cleanAscii(v, maxLen) {
 	return stripInvisible(String(v || '')).replace(/[^\x20-\x7e]/g, '').trim().slice(0, maxLen);
-}
-
-function writeAtomic(filePath, content) {
-	const dir = path.dirname(filePath);
-	fs.mkdirSync(dir, { recursive: true });
-	const tmp = `${filePath}.${crypto.randomBytes(8).toString('hex')}.tmp`;
-	const fd = fs.openSync(tmp, 'wx', 0o600);
-	try {
-		fs.writeFileSync(fd, content, 'utf8');
-	} finally {
-		fs.closeSync(fd);
-	}
-	fs.renameSync(tmp, filePath);
 }
 
 /**
@@ -226,30 +215,7 @@ export function buildDomainPack(cards, { packName, domain, lang = null, knownNam
 }
 
 function readShadowRows(logPath, key, stopAt) {
-	const abs = path.resolve(logPath);
-	const st = assertSafeRegularFile(abs, { maxBytes: L2_MAX_BYTES, stopAt });
-	if (!st) return [];
-	const raw = fs.readFileSync(abs, 'utf8');
-	const lines = raw.split('\n');
-	const rows = [];
-	for (let i = 0; i < lines.length; i += 1) {
-		const line = lines[i].endsWith('\r') ? lines[i].slice(0, -1) : lines[i];
-		if (line === '') continue;
-		if (!PRINTABLE_ASCII.test(line) || Buffer.byteLength(line, 'utf8') > SHADOW_ROW_MAX_BYTES) {
-			throw new MemorySecurityError(`pack shadow row ${i + 1} violates ASCII/400B contract`, 'INVALID_SHADOW_ROW');
-		}
-		let parsed;
-		try {
-			parsed = JSON.parse(line);
-		} catch {
-			throw new MemorySecurityError(`pack shadow row ${i + 1} is invalid JSON`, 'CORRUPT_SHADOW_LOG');
-		}
-		if (!verifyMemoryRow(parsed, key)) {
-			throw new MemorySecurityError(`pack shadow row ${i + 1} HMAC verification failed`, 'SHADOW_HMAC_TAMPER');
-		}
-		rows.push({ rawLine: line, obj: parsed });
-	}
-	return rows;
+	return readShadowRowsLabeled(logPath, key, stopAt, 'pack ');
 }
 
 /**

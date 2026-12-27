@@ -15,15 +15,16 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import {
 	checkCommonDir,
-	hasSymlinkAncestor,
 	readRedRunKey,
 	recordNameOf,
 	signMemoryRow,
 	verifyMemoryRow,
 } from './contracts.mjs';
+import { hasSymlinkAncestor, readBoundedText, SafeReadError } from './safe-read.mjs';
 import { buildCodeMap, queryTests } from './code-map.mjs';
 import { isKey, slugKey } from './build-key.mjs';
 import safeSpawn from './safe-spawn.cjs';
+import { canonJson, isLinkPath } from './tool-helpers.cjs';
 
 export const RECEIPT_FILE = 'kit-recovery-receipt.json';
 export const RECEIPT_MAX_BYTES = 1536;
@@ -217,14 +218,6 @@ function isObject(v) {
 	return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
-function canonJson(v) {
-	if (Array.isArray(v)) return `[${v.map((x) => (x === undefined ? 'null' : canonJson(x))).join(',')}]`;
-	if (isObject(v)) {
-		return `{${Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonJson(v[k])}`).join(',')}}`;
-	}
-	return JSON.stringify(v === undefined ? null : v);
-}
-
 function sha256Hex(text) {
 	return crypto.createHash('sha256').update(String(text), 'utf8').digest('hex');
 }
@@ -243,16 +236,6 @@ function normReal(p) {
 		return process.platform === 'win32' ? real.toLowerCase() : real;
 	} catch {
 		return process.platform === 'win32' ? abs.toLowerCase() : abs;
-	}
-}
-
-function isLinkPath(p) {
-	try {
-		if (fs.lstatSync(p).isSymbolicLink()) return true;
-		fs.readlinkSync(p);
-		return true;
-	} catch {
-		return false;
 	}
 }
 
@@ -315,36 +298,18 @@ function readSafeAsciiFile(filePath, { maxBytes, stopAt = null } = {}) {
 	const st = assertSafeRegularFile(abs, { maxBytes, stopAt });
 	if (!st) return { exists: false, text: '' };
 
-	let fd;
+	let text;
 	try {
-		fd = fs.openSync(abs, OPEN_READ_FLAGS);
-		const fst = fs.fstatSync(fd);
-		if (!fst.isFile()) throw new MemorySecurityError(`not a regular file: ${abs}`, 'NOT_REGULAR_FILE');
-		if (fst.nlink !== 1) throw new MemorySecurityError(`hardlink rejected (nlink=${fst.nlink}): ${abs}`, 'HARDLINK_REJECTED');
-		if (fst.size > maxBytes) throw new MemorySecurityError(`file exceeds ${maxBytes} bytes (${fst.size}): ${abs}`, 'FILE_OVERSIZE');
-		const buf = Buffer.allocUnsafe(fst.size);
-		let offset = 0;
-		while (offset < fst.size) {
-			const n = fs.readSync(fd, buf, offset, fst.size - offset, offset);
-			if (n === 0) break;
-			offset += n;
-		}
-		const text = buf.subarray(0, offset).toString('utf8');
-		if (!PRINTABLE_ASCII_TEXT.test(text)) {
-			throw new MemorySecurityError(`non-ASCII or control bytes rejected: ${abs}`, 'NON_ASCII_FILE');
-		}
-		return { exists: true, text };
+		text = readBoundedText(abs, { maxBytes, stopAt });
 	} catch (err) {
-		if (err instanceof MemorySecurityError) throw err;
-		if (err && (err.code === 'ELOOP' || err.code === 'EINVAL')) {
-			throw new MemorySecurityError(`O_NOFOLLOW rejected symlink: ${abs}`, 'SYMLINK_REJECTED');
-		}
-		throw new MemorySecurityError(`failed reading ${abs}: ${err.message}`, 'READ_FAULT');
-	} finally {
-		if (fd !== undefined) {
-			try { fs.closeSync(fd); } catch { /* ignore */ }
-		}
+		if (!(err instanceof SafeReadError)) throw new MemorySecurityError(`failed reading ${abs}: ${err.message}`, 'READ_FAULT');
+		if (err.code === 'MISSING_FILE') return { exists: false, text: '' };
+		throw new MemorySecurityError(err.message, err.code === 'FILE_CHANGED' ? 'READ_FAULT' : err.code);
 	}
+	if (!PRINTABLE_ASCII_TEXT.test(text)) {
+		throw new MemorySecurityError(`non-ASCII or control bytes rejected: ${abs}`, 'NON_ASCII_FILE');
+	}
+	return { exists: true, text };
 }
 
 function resolveSigningKey(repoRoot, { key = null, claudeHome = null } = {}) {

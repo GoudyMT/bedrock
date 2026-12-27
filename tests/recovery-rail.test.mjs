@@ -415,7 +415,7 @@ test('recovery-rail enforces composite-keyed HMAC lead-keys and owner-only rail-
 	// R3-F1: outside NODE_TEST_CONTEXT, installed recovery-rail.mjs pins claudeHome to its parent dir and ignores attacker KIT_CLAUDE_HOME.
 	const installedToolsDir = path.join(home, 'kit-tools');
 	fs.mkdirSync(installedToolsDir, { recursive: true });
-	for (const f of ['recovery-rail.mjs', 'contracts.mjs', 'model-table.mjs', 'memory-core.mjs', 'memory-curator.mjs', 'memory-kill.mjs', 'code-map.mjs', 'build-key.mjs', 'safe-spawn.cjs', 'secret-patterns.mjs', 'm4a-pyramid.mjs', 'kit-temp.cjs']) {
+	for (const f of ['recovery-rail.mjs', 'contracts.mjs', 'model-table.mjs', 'memory-core.mjs', 'memory-curator.mjs', 'memory-kill.mjs', 'code-map.mjs', 'build-key.mjs', 'safe-spawn.cjs', 'secret-patterns.mjs', 'm4a-pyramid.mjs', 'kit-temp.cjs', 'tool-helpers.cjs', 'safe-read.mjs']) {
 		if (fs.existsSync(path.join(REPO, 'user', 'kit-tools', f))) {
 			fs.copyFileSync(path.join(REPO, 'user', 'kit-tools', f), path.join(installedToolsDir, f));
 		}

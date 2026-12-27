@@ -11,10 +11,11 @@ import {
 	detectCanaryLeak,
 	L2_MAX_BYTES,
 	MemorySecurityError,
-	renameWithRetry,
+	readShadowRows as readShadowRowsLabeled,
 	serializeCardRow,
 	validateCardRow,
 	verifyCardCanary,
+	writeAtomic,
 } from './memory-core.mjs';
 import { SECRET_VALUE } from './secret-patterns.mjs';
 import {
@@ -94,14 +95,6 @@ const SIGN_OVERHEAD_BYTES = 110;
 
 function isObject(v) {
 	return v !== null && typeof v === 'object' && !Array.isArray(v);
-}
-
-function writeAtomic(filePath, content) {
-	const dir = path.dirname(filePath);
-	fs.mkdirSync(dir, { recursive: true });
-	const tmp = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-	fs.writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
-	renameWithRetry(tmp, filePath);
 }
 
 function cleanAscii(v, maxLen) {
@@ -603,30 +596,7 @@ export function writeCuratedCard({
 }
 
 function readShadowRows(logPath, key, stopAt) {
-	const abs = path.resolve(logPath);
-	const st = assertSafeRegularFile(abs, { maxBytes: L2_MAX_BYTES, stopAt });
-	if (!st) return [];
-	const raw = fs.readFileSync(abs, 'utf8');
-	const lines = raw.split('\n');
-	const rows = [];
-	for (let i = 0; i < lines.length; i += 1) {
-		const line = lines[i].endsWith('\r') ? lines[i].slice(0, -1) : lines[i];
-		if (line === '') continue;
-		if (!PRINTABLE_ASCII.test(line) || Buffer.byteLength(line, 'utf8') > SHADOW_ROW_MAX_BYTES) {
-			throw new MemorySecurityError(`shadow row ${i + 1} violates ASCII/400B contract`, 'INVALID_SHADOW_ROW');
-		}
-		let parsed;
-		try {
-			parsed = JSON.parse(line);
-		} catch {
-			throw new MemorySecurityError(`shadow row ${i + 1} is invalid JSON`, 'CORRUPT_SHADOW_LOG');
-		}
-		if (!verifyMemoryRow(parsed, key)) {
-			throw new MemorySecurityError(`shadow row ${i + 1} HMAC verification failed`, 'SHADOW_HMAC_TAMPER');
-		}
-		rows.push({ rawLine: line, obj: parsed });
-	}
-	return rows;
+	return readShadowRowsLabeled(logPath, key, stopAt, '');
 }
 
 /**

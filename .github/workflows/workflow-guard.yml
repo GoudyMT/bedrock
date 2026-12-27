@@ -11,6 +11,7 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  actions: read
 
 concurrency:
   group: workflow-guard-${{ github.event.pull_request.number }}
@@ -31,6 +32,7 @@ jobs:
           CHANGED: ${{ github.event.pull_request.changed_files }}
           ACTION: ${{ github.event.action }}
           LABEL: ${{ github.event.label.name }}
+          BEFORE: ${{ github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           SENDER: ${{ github.event.sender.login }}
           OWNER: ${{ github.repository_owner }}
@@ -60,7 +62,7 @@ jobs:
           if [ -z "$hit" ]; then echo "no workflow, holds file or test runner file changed"; exit 0; fi
           # With a protected path changed, only the event that applies owner-approved passes, and only when the label was
           # applied by the repository owner or a listed approver and the PR's head is still the commit the event was sent for. A label from
-          # before the latest push, a reopen, an edit or a re-run never carries over.
+          # before the latest push, a reopen, an edit or a re-run never carries over, except the one same-repo push below (#225-C4).
           if [ "$ACTION" = "labeled" ] && [ "$LABEL" = "owner-approved" ]; then
             # Whole names only: the list is split on commas and white space, and the sender is matched literally.
             list=" $(printf '%s' "${APPROVERS:-}" | tr ',\r\n\t' '    ') "
@@ -74,6 +76,34 @@ jobs:
               exit 1
             fi
             echo "owner-approved was just applied by the owner to the current head: the protected paths below may change"; printf '%s\n' "$hit"; exit 0
+          fi
+          # #225-C4: a push (synchronize) keeps the owner-approved label, so the build's own record files can follow the approved head
+          # (the K198 Recall scores, the cifix and closeout records) without a second label toggle. Every one of these must hold, else
+          # it falls through to the error below: (1) BEFORE and HEAD are 40-hex shas; (2) the PR still carries owner-approved, its head
+          # repo is this repo (a fork never carries over) and its head ref is a plain branch name; (3) the LATEST completed
+          # pull_request_target run of this workflow at BEFORE, for this head branch and head repo, succeeded (the runs list leaves
+          # pull_requests empty for these runs, so the match is on head_sha, head_branch and head_repository, never on the PR number);
+          # (4) BEFORE...HEAD is ahead or identical, under 300 files and holds no control character; (5) every file of it, and every
+          # name a rename left behind, is one of the allowlisted record paths.
+          if [ "$ACTION" = "synchronize" ] && [[ "${BEFORE:-}" =~ ^[0-9a-f]{40}$ ]] && [[ "${HEAD:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            pr_meta="$(gh api "repos/$REPO/pulls/$PR" --jq '([.labels[].name] | index("owner-approved") != null | tostring) + "\t" + (.head.repo.full_name // "") + "\t" + (.head.ref // "")' || true)"
+            IFS=$'\t' read -r has_label head_repo head_ref <<< "$pr_meta"
+            if [ "$has_label" = "true" ] && [ "$head_repo" = "$REPO" ] && [[ "${head_ref:-}" =~ ^[A-Za-z0-9._/@+-]+$ ]]; then
+              sole_pr="$(gh api "repos/$REPO/pulls?head=${REPO%%/*}:$head_ref&state=all&per_page=10" --jq '(length == 1) and (.[0].number == ('"$PR"' | tonumber))' || true)"
+              prev_ok="$(gh api "repos/$REPO/actions/workflows/workflow-guard.yml/runs?head_sha=$BEFORE&event=pull_request_target&status=completed&per_page=20" --jq '[.workflow_runs[] | select(.head_sha == "'"$BEFORE"'" and .head_branch == "'"$head_ref"'" and (.head_repository.full_name // "") == "'"$REPO"'")] | sort_by([.created_at // "", .id // 0]) | last | (.conclusion == "success")' || true)"
+              if [ "$sole_pr" = "true" ] && [ "$prev_ok" = "true" ]; then
+                cmp="$(gh api "repos/$REPO/compare/$BEFORE...$HEAD" --jq 'if (.status != "ahead" and .status != "identical") or ((.files | length) >= 300) then "BAD" else (.files[] | if ((.filename + (.previous_filename // "")) | (test("[\u0001-\u001f\u007f]") or contains("\u0000"))) then "BAD" else (.filename, (.previous_filename // empty)) end) end' || echo "BAD")"
+                if ! grep -qx 'BAD' <<< "$cmp"; then
+                  delta="$(printf '%s\n' "$cmp" | sed '/^$/d')"
+                  disallowed="$(printf '%s\n' "$delta" | grep -Ev '^(docs/evals/results/recall-scores\.md|docs/builds/[0-9]+\.[0-9]+\.[0-9]+\.(cifix\.jsonl|closeout\.json|json))$' || true)"
+                  if [ -n "$delta" ] && [ -z "$disallowed" ]; then
+                    echo "owner-approved carried over from $BEFORE: the follow-up push touches allowlisted record files only"
+                    printf '%s\n' "$delta"
+                    exit 0
+                  fi
+                fi
+              fi
+            fi
           fi
           echo "::error::this PR changes a protected path: only the owner applying owner-approved passes it (event: $ACTION)"
           printf '%s\n' "$hit"

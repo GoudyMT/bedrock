@@ -10,6 +10,7 @@
 //   node user/kit-tools/ci-fix.mjs gate-yes <file> <line>
 //   node user/kit-tools/ci-fix.mjs fix
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -26,7 +27,9 @@ import { verifyLifecycleGuards } from './memory-lifecycle.mjs';
 import { loadShardsConfig, routeCardsOverCliff, routeShardsC1, SHARD_CARD_CLIFF } from './memory-shards.mjs';
 import { digest, FAILED, gitDirs, headSha, readCifix, readText, ghRun, popUpAnswer, popUpFresh, attempt2Acts } from './ci-digest.mjs';
 
-const lockCore = createRequire(import.meta.url)('./lock-core.cjs');
+const req = createRequire(import.meta.url);
+const lockCore = req('./lock-core.cjs');
+const kitApprove = req('./kit-approve.cjs');
 
 const CAUSES = ['code', 'pin', 'env'];
 const TEST_FILE = /^tests\/.+\.test\.mjs$/;
@@ -128,8 +131,138 @@ function acceptedYes(root, acts, lines) {
 	return lines.some((l) => l && l.grant === ans.id) ? null : { id: ans.id, act: ans.act, at: ans.at };
 }
 
-// The proof a line carries: the session the pop-up was read from, the pop-up id (the grant), the act it quoted, the answer time.
-const proofOf = (ok) => ({ session: process.env.CLAUDE_CODE_SESSION_ID, id: ok.id, act: ok.act, at: ok.at });
+// The proof a line carries: for m7 passkey grants, the signed receipt; else the legacy pop-up proof.
+const proofOf = (ok) => (ok && ok.receipt
+	? { kind: 'm7', id: ok.id, act: ok.act, at: ok.at, receipt: ok.receipt }
+	: { session: process.env.CLAUDE_CODE_SESSION_ID, id: ok.id, act: ok.act, at: ok.at });
+
+const SPENT_LEDGER_REL = path.join('kit-guard', 'kit-approve-spent.jsonl');
+
+function hookFaultError(message) {
+	const err = new Error(message);
+	err.hookFault = true;
+	err.exitCode = 2;
+	return err;
+}
+
+function isInsideRepoRoot(candidate, root) {
+	if (!candidate || !root) return false;
+	const norm = (p) => {
+		const r = path.resolve(p);
+		return process.platform === 'win32' ? r.toLowerCase() : r;
+	};
+	const rel = path.relative(norm(root), norm(candidate));
+	return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function resolvePasskeyHome(root) {
+	const cfgDir = process.env.CLAUDE_CONFIG_DIR;
+	if (cfgDir !== undefined && cfgDir !== '') {
+		if (!path.isAbsolute(cfgDir) || isInsideRepoRoot(cfgDir, root)) {
+			throw hookFaultError('CLAUDE_CONFIG_DIR must be an absolute path outside the repo');
+		}
+		const st = fs.lstatSync(cfgDir, { throwIfNoEntry: false });
+		if (st && (st.isSymbolicLink() || !st.isDirectory())) {
+			throw hookFaultError('CLAUDE_CONFIG_DIR is a link or not a directory');
+		}
+		return cfgDir;
+	}
+	const homeDir = path.join(os.homedir(), '.claude');
+	if (isInsideRepoRoot(homeDir, root)) {
+		throw hookFaultError('HOME/.claude must be outside the repo');
+	}
+	return homeDir;
+}
+
+function readSpentChallenges(commonDir) {
+	const dir = path.join(commonDir, 'kit-guard');
+	const file = path.join(commonDir, SPENT_LEDGER_REL);
+	const dirSt = fs.lstatSync(dir, { throwIfNoEntry: false });
+	if (dirSt && (dirSt.isSymbolicLink() || !dirSt.isDirectory())) {
+		throw hookFaultError('kit-guard in git common dir is a link or not a directory');
+	}
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (!st) return new Set();
+	if (st.isSymbolicLink() || !st.isFile()) {
+		throw hookFaultError('kit-approve-spent.jsonl is a link or not a plain file');
+	}
+	let raw;
+	try { raw = fs.readFileSync(file, 'utf8'); } catch (e) {
+		throw hookFaultError(`kit-approve-spent.jsonl cannot be read (${e.code || e.message})`);
+	}
+	const spent = new Set();
+	const lines = raw.split(/\r?\n/);
+	for (let i = 0; i < lines.length; i++) {
+		if (!lines[i].trim()) continue;
+		let row;
+		try { row = JSON.parse(lines[i]); } catch {
+			throw hookFaultError(`kit-approve-spent.jsonl line ${i + 1} is not JSON`);
+		}
+		if (!row || typeof row !== 'object' || typeof row.challenge !== 'string' || !row.challenge) {
+			throw hookFaultError(`kit-approve-spent.jsonl line ${i + 1} has no challenge`);
+		}
+		spent.add(row.challenge);
+	}
+	return spent;
+}
+
+function appendSpentChallenge(commonDir, receipt) {
+	const dir = path.join(commonDir, 'kit-guard');
+	const file = path.join(commonDir, SPENT_LEDGER_REL);
+	const dirSt = fs.lstatSync(dir, { throwIfNoEntry: false });
+	if (dirSt && (dirSt.isSymbolicLink() || !dirSt.isDirectory())) {
+		throw hookFaultError('kit-guard in git common dir is a link or not a directory');
+	}
+	if (!dirSt) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const postDir = fs.lstatSync(dir);
+	if (postDir.isSymbolicLink() || !postDir.isDirectory()) {
+		throw hookFaultError('kit-guard in git common dir is a link or not a directory');
+	}
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (st && (st.isSymbolicLink() || !st.isFile())) {
+		throw hookFaultError('kit-approve-spent.jsonl is a link or not a plain file');
+	}
+	const row = {
+		challenge: receipt.challenge,
+		act: receipt.payload.act,
+		repoCommonDirSha256: receipt.payload.repoCommonDirSha256,
+		baseSha: receipt.payload.baseSha,
+		headSha: receipt.payload.headSha,
+		spentAt: Date.now(),
+	};
+	try {
+		fs.appendFileSync(file, `${JSON.stringify(row)}\n`, 'utf8');
+	} catch (e) {
+		throw hookFaultError(`kit-approve-spent.jsonl could not be written (${e.code || e.message})`);
+	}
+}
+
+function acceptedPasskeyYes(d, root, acts, lines) {
+	const homeDir = resolvePasskeyHome(root);
+	const reqState = kitApprove.isPasskeyRequired(root, { homeDir });
+	if (!reqState.ok) {
+		throw hookFaultError(`passkey requirement fault: ${reqState.reason}`);
+	}
+	if (!reqState.required) {
+		return { mode: 'legacy', ok: null };
+	}
+	const spent = readSpentChallenges(d.common);
+	const usedGrants = new Set(lines.map((l) => (l && typeof l.grant === 'string' ? l.grant : '')).filter(Boolean));
+	for (const g of usedGrants) {
+		if (g.startsWith('m7:')) spent.add(g.slice(3));
+	}
+	const hit = kitApprove.ownerActApprovalForHome(homeDir, acts, root, {
+		pins: reqState.pins,
+		spentChallenges: spent,
+	});
+	if (!hit) return { mode: 'passkey', ok: null };
+	const id = `m7:${hit.challenge}`;
+	if (usedGrants.has(id)) return { mode: 'passkey', ok: null };
+	return {
+		mode: 'passkey',
+		ok: { id, act: hit.act, at: hit.approvedAt, challenge: hit.challenge, receipt: hit.receipt },
+	};
+}
 
 // The origin remote's owner/name, read from the repo's config with fs; null when there is none.
 function originRepo(common) {
@@ -622,10 +755,16 @@ function cmdDiagnose(d, root, argv) {
 			attempt = earlier.length + 1;
 			grant = typeof flags.grant === 'string' ? flags.grant.trim() : '';
 			if (attempt === 2 && !grant) return refuse(root, 'diagnose', `${item.key} was diagnosed in an earlier run: attempt 2 needs --grant <id> (the owner's yes)`);
-			// The grant is the id of the owner's accepted pop-up quoting this item's key; a made-up id is no yes (F6). Its proof is written with it.
+			// The grant is the id of the owner's accepted passkey tap (when required) or pop-up quoting this item's key (F6).
 			if (attempt === 2) {
-				ok = acceptedYes(root, attempt2Acts(item.key), cf.lines);
-				if (!ok || ok.id !== grant) return refuse(root, 'diagnose', `grant ${grant} is not an accepted pop-up from the owner quoting ${item.key}: ask first`);
+				const pk = acceptedPasskeyYes(d, root, attempt2Acts(item.key), cf.lines);
+				if (pk.mode === 'passkey') {
+					ok = pk.ok;
+					if (!ok || ok.id !== grant) return refuse(root, 'diagnose', `grant ${grant} is not a fresh unspent passkey owner-act quoting ${item.key}: tap passkey first`);
+				} else {
+					ok = acceptedYes(root, attempt2Acts(item.key), cf.lines);
+					if (!ok || ok.id !== grant) return refuse(root, 'diagnose', `grant ${grant} is not an accepted pop-up from the owner quoting ${item.key}: ask first`);
+				}
 			}
 			line = { run: s.run, key: item.key, cause, fix, files, attempt, ...(grant ? { grant } : {}), ...(ok ? { proof: proofOf(ok) } : {}) };
 			if (!rounds.has(thisRun)) {
@@ -662,6 +801,17 @@ function cmdDiagnose(d, root, argv) {
 	}
 	if (locked === null) return refuse(root, 'diagnose', `${LOCK_FILE} is held by another diagnosis: nothing is diagnosed, try again`);
 	if (locked !== 0) return locked;
+	if (ok && ok.receipt) {
+		try {
+			appendSpentChallenge(d.common, ok.receipt);
+		} catch (e) {
+			if (e && e.hookFault && e.exitCode === 2) {
+				refuse(root, 'diagnose', e.message);
+				return 2;
+			}
+			return refuse(root, 'diagnose', e && e.message ? e.message : String(e));
+		}
+	}
 	fs.mkdirSync(path.dirname(cf.file), { recursive: true });
 	fs.appendFileSync(cf.file, `${JSON.stringify(line)}\n`);
 	process.stdout.write(`${item.name}: ${cause}, ${fix}\n`);
@@ -716,8 +866,33 @@ function cmdGateYes(d, root, argv) {
 	// The act names the file and the line. A pop-up that quotes the line alone binds to a file only when the red run's own
 	// failing item names that file (the gate item the change answers), and only for the red state of HEAD.
 	const acts = [`ci-fix gate-yes ${file}:${line}`, ...(bareOk && named.includes(file) ? [line] : [])];
-	const ok = acceptedYes(root, acts, cf.lines);
-	if (ok === null) return refuse(root, 'gate-yes', `no fresh accepted pop-up from the owner quotes \`ci-fix gate-yes ${file}:${line}\`: ask first`);
+	let pk;
+	try {
+		pk = acceptedPasskeyYes(d, root, acts, cf.lines);
+	} catch (e) {
+		if (e && e.hookFault && e.exitCode === 2) {
+			refuse(root, 'gate-yes', e.message);
+			return 2;
+		}
+		return refuse(root, 'gate-yes', e && e.message ? e.message : String(e));
+	}
+	let ok = null;
+	if (pk.mode === 'passkey') {
+		ok = pk.ok;
+		if (ok === null) return refuse(root, 'gate-yes', `no fresh unspent passkey owner-act quotes \`ci-fix gate-yes ${file}:${line}\`: tap passkey first`);
+		try {
+			appendSpentChallenge(d.common, ok.receipt);
+		} catch (e) {
+			if (e && e.hookFault && e.exitCode === 2) {
+				refuse(root, 'gate-yes', e.message);
+				return 2;
+			}
+			return refuse(root, 'gate-yes', e && e.message ? e.message : String(e));
+		}
+	} else {
+		ok = acceptedYes(root, acts, cf.lines);
+		if (ok === null) return refuse(root, 'gate-yes', `no fresh accepted pop-up from the owner quotes \`ci-fix gate-yes ${file}:${line}\`: ask first`);
+	}
 	// A bare-line proof carries the file it binds to and the CI state's head at write time; closeout accepts it only for that file.
 	const proof = ok.act === line ? { ...proofOf(ok), file, sha: stateSha } : proofOf(ok);
 	const rec = { run, key: `gate:${file}:${line}`, cause: 'env', fix: 'the owner accepted this gate line change', files: [file], attempt: 1, grant: ok.id, proof };

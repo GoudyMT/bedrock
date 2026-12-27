@@ -645,15 +645,200 @@ function shellWrites(ctx, command) {
 	return out;
 }
 
+const WORKFLOW_FILE = /^\.github\/workflows\/.+\.ya?ml$/i;
+
 // The gate lines of a file's text (ci-digest.mjs gateLine: the one reader of cap, floor and mixed lines).
 function gateEntries(rel, text) {
 	const { gateLine } = lib();
 	return lf(text).split('\n').map((line) => gateLine(rel, line)).filter(Boolean);
 }
 
-// The base and new gate lines paired as multisets, per key (K399 S3F1): the lines of one key are sorted by their numbers and
-// paired in order, so a decoy line with the old number cannot take the pairing from a raised one. The base lines left over
-// are lost, the new lines left over are added.
+// Checks whether a non-block-scalar YAML line under jobs: contains any unclosed double or single quote
+// (excluding plain-scalar apostrophes inside words such as Main's or PR's).
+function hasUnclosedYamlQuote(s) {
+	for (let i = 0; i < s.length; i++) {
+		const c = s[i];
+		if (c === '"') {
+			let closed = false;
+			for (let j = i + 1; j < s.length; j++) {
+				if (s[j] === '\\') { j++; continue; }
+				if (s[j] === '"') { i = j; closed = true; break; }
+			}
+			if (!closed) return true;
+		} else if (c === "'") {
+			if (i > 0 && i + 1 < s.length && /\w/.test(s[i - 1]) && /\w/.test(s[i + 1])) continue;
+			let closed = false;
+			for (let j = i + 1; j < s.length; j++) {
+				if (s[j] === "'" && s[j + 1] === "'") { j++; continue; }
+				if (s[j] === "'") { i = j; closed = true; break; }
+			}
+			if (!closed) return true;
+		}
+	}
+	return false;
+}
+
+// Job/step YAML scoping for .github/workflows/*.yml: tracks (jobId, level) per line and fails closed
+// (trusted = false) on any YAML construct that could spoof or shadow a job-level timeout-minutes key.
+function yamlJobScopes(text) {
+	const { codeOf } = lib();
+	const rawLines = lf(text).split('\n');
+	const lines = new Array(rawLines.length);
+	const jobs = new Set();
+	let trusted = true;
+	let sawJobs = false;
+	let inJobs = false;
+	let jobsIndent = -1;
+	let jobIndent = -1;
+	let curJob = null;
+	let propIndent = -1;
+	let inSteps = false;
+	let hasJobTimeout = false;
+	let blockIndent = -1;
+	let maxJobTimeout = 0;
+
+	for (let i = 0; i < rawLines.length; i++) {
+		const raw = rawLines[i];
+		if (raw.includes('\t')) trusted = false;
+		if (/^(?:---|\.\.\.)(?:\s|$)/.test(raw)) trusted = false;
+		const trimmed = raw.trim();
+		const indent = raw.match(/^ */)[0].length;
+
+		if (blockIndent >= 0) {
+			if (!trimmed || indent > blockIndent) {
+				lines[i] = { jobId: curJob, level: 'block', inBlockScalar: true, raw, code: '' };
+				continue;
+			}
+			blockIndent = -1;
+		}
+
+		if (!trimmed || trimmed.startsWith('#')) {
+			lines[i] = { jobId: curJob, level: inJobs ? (inSteps ? 'step' : 'nested') : 'top', inBlockScalar: false, raw, code: '' };
+			continue;
+		}
+
+		const code = codeOf('.github/workflows/x.yml', raw).trim();
+		if (!inJobs) {
+			if (/^jobs\s*:/.test(code)) {
+				if (sawJobs || /^jobs\s*:\s*\S/.test(code)) trusted = false;
+				sawJobs = true;
+				inJobs = true;
+				jobsIndent = indent;
+				lines[i] = { jobId: null, level: 'top', inBlockScalar: false, raw, code };
+				continue;
+			}
+			if (/(?:^|:\s+|-\s+)[|>][+-]?\d*\s*$/.test(code)) blockIndent = indent;
+			lines[i] = { jobId: null, level: 'top', inBlockScalar: false, raw, code };
+			continue;
+		}
+
+		if (indent <= jobsIndent) {
+			inJobs = false;
+			curJob = null;
+			propIndent = -1;
+			inSteps = false;
+			if (/^jobs\s*:/.test(code)) trusted = false;
+			if (/(?:^|:\s+|-\s+)[|>][+-]?\d*\s*$/.test(code)) blockIndent = indent;
+			lines[i] = { jobId: null, level: 'top', inBlockScalar: false, raw, code };
+			continue;
+		}
+
+		// Under jobs:, outside block scalars: fail closed on merge keys, explicit keys/values, anchors/aliases,
+		// flow mappings/sequences, leading quotes, and unclosed quotes (Opus R2/R3 fold-in).
+		const noExpr = code.replace(/\$\{\{[^}]*\}\}/g, '');
+		if (/(?:^|[\s,{])<<\s*:/.test(noExpr)) trusted = false;
+		if (/^[?:](?:\s|$)/.test(noExpr)) trusted = false;
+		if (/(?:^|:\s+|-\s+)[&*][^\s,}\]]+/.test(noExpr)) trusted = false;
+		if (noExpr.includes('{')) trusted = false;
+		if (/(?:^|:\s+|-\s+)\[/.test(noExpr) && !/^[A-Za-z0-9_-]+\s*:\s*\[\s*[A-Za-z0-9_-]+(?:\s*,\s*[A-Za-z0-9_-]+)*\s*\]\s*$/.test(noExpr)) trusted = false;
+		if (/^["']/.test(noExpr) || hasUnclosedYamlQuote(noExpr)) trusted = false;
+
+		if (jobIndent === -1) jobIndent = indent;
+		let level = 'nested';
+
+		if (indent === jobIndent) {
+			const jm = code.match(/^([A-Za-z0-9_-]+)\s*:(.*)$/);
+			if (!jm || jm[2].trim() !== '') {
+				trusted = false;
+				curJob = null;
+			} else {
+				curJob = jm[1];
+				if (jobs.has(curJob)) trusted = false;
+				jobs.add(curJob);
+			}
+			propIndent = -1;
+			inSteps = false;
+			hasJobTimeout = false;
+			level = 'job';
+		} else if (indent < jobIndent) {
+			trusted = false;
+		} else {
+			if (propIndent === -1) propIndent = indent;
+			if (indent < propIndent) {
+				trusted = false;
+			} else if (indent === propIndent) {
+				if (inSteps && /^-(?:\s|$)/.test(code)) {
+					level = 'step';
+				} else {
+					inSteps = false;
+					if (/^steps\s*:/.test(code)) {
+						if (/^steps\s*:\s*\S/.test(code)) trusted = false;
+						inSteps = true;
+						level = 'job';
+					} else {
+						level = 'job';
+						const tm = code.match(/^timeout-minutes\s*:\s*(.*)$/);
+						if (tm) {
+							if (hasJobTimeout) trusted = false;
+							hasJobTimeout = true;
+							const v = tm[1].trim();
+							if (/^\d+(?:\.\d+)?$/.test(v)) maxJobTimeout = Math.max(maxJobTimeout, Number(v));
+						}
+					}
+				}
+			} else {
+				level = inSteps ? 'step' : 'nested';
+			}
+		}
+
+		if (/(?:^|:\s+|-\s+)[|>][+-]?\d*\s*$/.test(code)) blockIndent = indent;
+		lines[i] = { jobId: curJob, level, inBlockScalar: false, raw, code };
+	}
+
+	if (!sawJobs) trusted = false;
+	return { trusted, lines, jobs, maxJobTimeout };
+}
+
+// Reads gate entries with YAML job/step scopes when rel is a GitHub Actions workflow.
+function gateEntriesWith(rel, text, isNew = false) {
+	if (!WORKFLOW_FILE.test(rel)) return { entries: gateEntries(rel, text), workflow: null };
+	const { gateLine } = lib();
+	const wf = yamlJobScopes(text);
+	const rawLines = lf(text).split('\n');
+	const entries = [];
+	for (let i = 0; i < rawLines.length; i++) {
+		const raw = rawLines[i];
+		const sc = wf.lines[i] || { jobId: null, level: 'top', inBlockScalar: false, code: '' };
+		let g = gateLine(rel, raw);
+		let untrustedTimeout = false;
+		if (!sc.inBlockScalar && sc.code) {
+			const tm = sc.code.match(/^(?:-\s+)?timeout-minutes\s*:\s*(.*)$/);
+			if (tm && !/^\d+(?:\.\d+)?$/.test(tm[1].trim())) {
+				untrustedTimeout = true;
+				if (!g) g = { kind: 'cap', text: raw.trim(), key: 'timeout-minutes: #', nums: [Infinity] };
+				else g = { ...g, kind: 'cap', nums: [Infinity] };
+			}
+		}
+		if (!g) continue;
+		const scope = !wf.trusted ? (isNew ? '__untrusted__' : '__untrusted_base__') : `${sc.jobId || ''}:${sc.level}`;
+		entries.push({ ...g, scope, jobId: sc.jobId, level: sc.level, inBlockScalar: sc.inBlockScalar, untrustedTimeout });
+	}
+	return { entries, workflow: wf };
+}
+
+// The base and new gate lines paired as multisets, per (scope, key) (K399 S3F1 + #223-C2): exact matches cancel
+// 1-for-1 first so an added tighter cap or removed line cannot spill an unchanged line; remainders are sorted by
+// numbers and zipped in order. Base leftovers are lost, new leftovers are added.
 function pairGateLines(was, now) {
 	const byNums = (a, b) => {
 		for (let i = 0; i < Math.max(a.nums.length, b.nums.length); i++) {
@@ -662,18 +847,59 @@ function pairGateLines(was, now) {
 		}
 		return 0;
 	};
+	const groupOf = (x) => `${x.scope ?? ''}\0${x.key}`;
+	const numSig = (x) => x.nums.join(',');
 	const pairs = [];
 	const lost = [];
 	const added = [];
-	for (const key of new Set([...was, ...now].map((x) => x.key))) {
-		const xs = was.filter((x) => x.key === key).sort(byNums);
-		const ys = now.filter((y) => y.key === key).sort(byNums);
-		const n = Math.min(xs.length, ys.length);
-		for (let i = 0; i < n; i++) pairs.push([xs[i], ys[i]]);
-		lost.push(...xs.slice(n));
-		added.push(...ys.slice(n));
+	for (const group of new Set([...was, ...now].map(groupOf))) {
+		const xsAll = was.filter((x) => groupOf(x) === group);
+		const ysAll = now.filter((y) => groupOf(y) === group);
+		const bySig = new Map();
+		for (const x of xsAll) {
+			const k = numSig(x);
+			if (!bySig.has(k)) bySig.set(k, []);
+			bySig.get(k).push(x);
+		}
+		const ysRem = [];
+		for (const y of ysAll) {
+			const bucket = bySig.get(numSig(y));
+			if (bucket && bucket.length > 0) pairs.push([bucket.shift(), y]);
+			else ysRem.push(y);
+		}
+		const xsRem = [];
+		for (const bucket of bySig.values()) xsRem.push(...bucket);
+		xsRem.sort(byNums);
+		ysRem.sort(byNums);
+		const n = Math.min(xsRem.length, ysRem.length);
+		for (let i = 0; i < n; i++) pairs.push([xsRem[i], ysRem[i]]);
+		lost.push(...xsRem.slice(n));
+		added.push(...ysRem.slice(n));
 	}
 	return { pairs, lost, added };
+}
+
+// Auto-allows an added job-level timeout-minutes on a brand-new workflow job iff both versions parse cleanly,
+// no gate line was lost, and 0 < timeout <= min(maxBaseTimeout, 30) (Owner-Locked P2-3).
+function newWorkflowTimeoutOk(rel, g, wasWf, nowWf, lost) {
+	if (!WORKFLOW_FILE.test(rel) || !wasWf || !nowWf || !wasWf.trusted || !nowWf.trusted) return false;
+	if (lost.length > 0 || g.kind !== 'cap' || g.key !== 'timeout-minutes: #') return false;
+	if (g.level !== 'job' || g.inBlockScalar || g.untrustedTimeout) return false;
+	if (!g.jobId || wasWf.jobs.has(g.jobId)) return false;
+	if (g.nums.length !== 1 || !Number.isFinite(g.nums[0]) || g.nums[0] <= 0) return false;
+	const ceiling = Math.min(wasWf.maxJobTimeout, 30);
+	return ceiling > 0 && g.nums[0] <= ceiling;
+}
+
+// In tests/*.test.mjs, allows an added cap of an existing key iff no gate line was lost, all numbers are > 0,
+// and the added cap is at most every base line of that key (<= min).
+function tighterTestCap(g, wasEntries, lost) {
+	const { loosened } = lib();
+	if (lost.length > 0 || g.kind !== 'cap' || g.nums.length === 0) return false;
+	if (!g.nums.every((n) => Number.isFinite(n) && n > 0)) return false;
+	const sameKeyBase = wasEntries.filter((o) => o.key === g.key);
+	if (sameKeyBase.length === 0) return false;
+	return sameKeyBase.every((o) => loosened('cap', o.nums, g.nums) < 0);
 }
 
 // The loosening in a gate file against its text before: a cap or floor line removed or added (gate files only), or on a
@@ -682,16 +908,19 @@ function pairGateLines(was, now) {
 function gateChange(rel, before, after) {
 	const { loosened } = lib();
 	const strict = inGate(rel);
-	const { pairs, lost, added } = pairGateLines(gateEntries(rel, before), gateEntries(rel, after));
+	const wasRes = gateEntriesWith(rel, before, false);
+	const nowRes = gateEntriesWith(rel, after, true);
+	const { pairs, lost, added } = pairGateLines(wasRes.entries, nowRes.entries);
 	if (strict) {
 		if (lost.length) return { text: lost[0].text, kind: lost[0].kind, why: 'removed' };
-		if (added.length) return { text: added[0].text, kind: added[0].kind, why: 'added' };
+		const held = added.find((y) => !newWorkflowTimeoutOk(rel, y, wasRes.workflow, nowRes.workflow, lost));
+		if (held) return { text: held.text, kind: held.kind, why: 'added' };
 	} else {
 		// A test file's timeout: lines (K399 U22, 05:33Z; ruling 3, 06:17Z): more new lines of a key than the base has is a rewrite,
-		// held; a lost one is held unless the test it sat in is gone from the new text (ruling 8, 06:52Z). A new line whose key
+		// held unless it is a tighter cap (<= min, #223-C2); a lost one is held unless the test it sat in is gone from the new text (ruling 8, 06:52Z). A new line whose key
 		// the base lacks is a new test's own line, held only beside a lost line (a rewrite such as 6e4) or when mixed.
 		const baseKeys = new Set(pairs.map(([x]) => x.key).concat(lost.map((x) => x.key)));
-		const held = added.find((y) => baseKeys.has(y.key) || lost.length > 0 || y.kind === 'mixed');
+		const held = added.find((y) => ((baseKeys.has(y.key) || lost.length > 0 || y.kind === 'mixed') && !tighterTestCap(y, wasRes.entries, lost)) || (y.kind === 'cap' && y.nums.some((n) => n <= 0)));
 		if (held) return { text: held.text, kind: held.kind, why: 'added' };
 		const gone = lost.filter((x) => TIMEOUT.test(x.text));
 		if (gone.length) {
@@ -702,6 +931,7 @@ function gateChange(rel, before, after) {
 		}
 	}
 	for (const [x, y] of pairs) {
+		if ((y.untrustedTimeout && !x.untrustedTimeout) || (y.untrustedTimeout && x.untrustedTimeout && y.text !== x.text)) return { text: y.text, kind: y.kind, from: x.nums[0], to: y.nums[0], why: 'changed' };
 		const i = loosened(x.kind, x.nums, y.nums);
 		if (i >= 0) return { text: y.text, kind: y.kind, from: x.nums[i], to: y.nums[i], why: 'changed' };
 	}
@@ -960,4 +1190,4 @@ function check(input) {
 	return null;
 }
 
-module.exports = { check, scanJs, startsOf, newNamesIn, timeoutLossOk };
+module.exports = { check, scanJs, startsOf, newNamesIn, timeoutLossOk, pairGateLines, yamlJobScopes, gateEntriesWith, newWorkflowTimeoutOk, tighterTestCap };

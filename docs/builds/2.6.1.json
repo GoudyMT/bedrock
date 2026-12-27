@@ -1,0 +1,497 @@
+{
+  "version": "2.6.1",
+  "date": "2026-12-26",
+  "level": "patch",
+  "buildTitle": "Gate Hygiene",
+  "brand": "Bedrock",
+  "area": "Non-graded helper dedup, shared bounded safe file reader, WebAuthn ES256 passkey owner-act, bound 4h kit-grant/3, exact-match gate pairing, self-host S0 verify preflight, and pre-push parity gates",
+  "title": "feat: gate hygiene, dedup, safe-read and passkeys (v2.6.1)",
+  "headline": "Eliminates 23 helper duplicates, adds a shared bounded safe file reader and WebAuthn ES256 passkey owner-act, and shifts build-record, cross-OS, per-unit test-check, release-visuals, and skill-symlink gates left before push.",
+  "alignment": "Delivers all 14 locked v2.6.1 Gate Hygiene units plus two relocks across six waves with zero new dependencies, null rollback latches, zero board.mjs edits, and zero recall cost.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "dedup-safe-read-and-self-host",
+    "passkey-grants-and-exact-gate-pairing",
+    "prepush-parity-visuals-and-skill-symlinks"
+  ],
+  "noMetricItems": [
+    "passkey-grants-and-exact-gate-pairing",
+    "prepush-parity-visuals-and-skill-symlinks"
+  ],
+  "card": {
+    "brief": "Bedrock v2.6.1 consolidates 23 helper duplicates into shared modules and adds WebAuthn ES256 passkey owner-act with 4-hour bound grants. It also shifts build-record, cross-OS, test-check, visuals, and symlink checks left.",
+    "areas": [
+      {
+        "title": "Helper Dedup, Safe Reader, and Self-Host Preflight",
+        "what": "Consolidates 23 duplicate helper groups into shared modules, adds bounded O_NOFOLLOW safe-read.mjs, adds idle-safe future-kind checks in coherence-audit.mjs, and wires trusted-verify.mjs into S0 preflight.",
+        "why": "Duplicated helpers drifted across tools, ad-hoc file reads lacked uniform symlink and redaction invariants, and self-host verify skew was caught late.",
+        "before": "63 duplicate helper groups existed across repo scripts and tools, callers duplicated bounded read logic, and S0 preflight did not verify self-host coupled files.",
+        "after": "23 clean non-graded groups drop to 40 deferred groups, callers share safe-read.mjs with post-open ancestor re-checks, and plan-check S0 runs trusted-verify.mjs before work starts.",
+        "impact": "Reduces maintenance drift, enforces one fail-closed file-reading boundary, and catches self-host skew at S0.",
+        "itemIds": [
+          "dedup-safe-read-and-self-host"
+        ]
+      },
+      {
+        "title": "Passkey Owner-Act, Bound Grants, and Exact Gate Pairing",
+        "what": "Adds vendor-neutral ES256 passkey owner-act in kit-approve.cjs, ci-fix.mjs, and closeout.mjs, 4-hour hunk-bound grants with sole-PR record carry-over, bounded transcript scanning, and YAML-scoped gate pairing.",
+        "why": "Single-vendor pop-up proofs blocked other hosts, short grant windows caused churn during closeout, and loose gate pairing or unbounded transcript memos caused false blocks and OOMs.",
+        "before": "Owner-act required single-vendor transcripts, workflow-guard required a second label toggle for record pushes, and owner-yes.cjs retained unbounded raw transcript lines in memory.",
+        "after": "Any host can verify owner-signed ES256 passkey receipts locally and in CI, bound 4h grants and sole-PR record carry-over avoid redundant prompts, and owner-yes.cjs stays bounded in RAM.",
+        "impact": "Enables vendor-neutral cryptographic owner approval while closing replay, downgrade, and OOM failure paths.",
+        "itemIds": [
+          "passkey-grants-and-exact-gate-pairing"
+        ]
+      },
+      {
+        "title": "Pre-Push Parity, Visuals Gate, Symlinks, and Recall Lock",
+        "what": "Adds static build-record parity and sync-tests, hunk-scoped cross-OS and CodeQL checks in shadow mode, per-unit test-check scoping, live release visuals verification, pinned skill symlinks, and recall-arms owner locks.",
+        "why": "CI-only parity, CodeQL, release-visuals, and per-unit test-check failures wasted push cycles, and pre-existing skill symlinks lacked signed pinning.",
+        "before": "Build-record A5/A7/E-4 parity, cross-OS/CodeQL patterns, per-unit test-check, and REL-SVG tag pins were caught only after push or release, and skill symlinks were unpinned.",
+        "after": "Local verify.mjs and unit-check.mjs catch parity and test defects before push, release visuals pin to the tag SHA, skill symlinks pin in signed baselines, and recall-arms locks second sweeps to the owner TTY.",
+        "impact": "Shifts four classes of CI failures left to local pre-push doors with zero external dependencies.",
+        "itemIds": [
+          "prepush-parity-visuals-and-skill-symlinks"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Duplicate JS helper groups reported by slop-audit",
+        "before": 63,
+        "after": 40,
+        "unit": "groups",
+        "basis": "measured",
+        "source": "scripts/slop-audit.mjs",
+        "itemIds": [
+          "dedup-safe-read-and-self-host"
+        ]
+      }
+    ],
+    "supportingMetrics": [
+      {
+        "name": "New or changed automated tests verified clean",
+        "before": 0,
+        "after": 188,
+        "unit": "tests",
+        "basis": "measured",
+        "source": "scripts/test-check.mjs",
+        "itemIds": [
+          "dedup-safe-read-and-self-host",
+          "passkey-grants-and-exact-gate-pairing",
+          "prepush-parity-visuals-and-skill-symlinks"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: Clean Internals and Catch Bugs Before You Push showing one shared toolbox, hardened file reads, and fast local checks",
+        "src": "https://github.com/GoudyMT/bedrock/raw/f4b82969319a8d882528ed6d0e3bdf86fa582566/docs/visuals/v2.6.1-gate-hygiene-overview.svg",
+        "look": "Scan the three columns left to right: 23 copy-pasted helper clusters merge into one shared toolbox (-36% duplicate code), one hardened file reader blocks unsafe paths, and local checks catch broken changes in seconds before they reach GitHub."
+      },
+      {
+        "alt": "Chart: Tap to Approve Actions From Your Phone or Laptop showing four steps from assistant request to passkey tap, exact-change lock, and auto-expiry",
+        "src": "https://github.com/GoudyMT/bedrock/raw/f4b82969319a8d882528ed6d0e3bdf86fa582566/docs/visuals/v2.6.1-passkey-and-parity-rails.svg",
+        "look": "Follow the four numbered steps across the top: any coding assistant pauses for permission, you confirm with Face ID, Touch ID, or a PIN on your phone or laptop, the signature locks to the exact change with no bait-and-switch, and the approval auto-expires."
+      }
+    ]
+  },
+  "decisions": [
+    {
+      "decision": "Scope v2.6.1 dedup to 23 clean non-graded groups and defer 40 protected, bootstrap, frozen, and graded groups to v2.7.1.",
+      "why": "Keeps v2.6.1 at $0 K198 recall cost and zero board.mjs edits while eliminating all safe non-graded duplication."
+    },
+    {
+      "decision": "Ship crossOsCodeqlParity in shadow mode with rollbackLatchPath null alongside fail-closed base-config reads.",
+      "why": "Collects 10-run soak telemetry before promotion to enforce while ensuring no writable rollback latch exists."
+    },
+    {
+      "decision": "Refuse unpinned m7 passkey receipts in CI and require sole-PR head matching on workflow-guard.yml record carry-over.",
+      "why": "Closes self-signed CI receipt forgery and cross-PR carry-over bypasses found during the 11-role Pre-PR Sweep."
+    }
+  ],
+  "verification": [
+    "retest: 2c36fd5, retest: da24034, retest: 1a066ef, retest: 27d54f9, retest: e3daf99,\n  retest: ce0681b, retest: 3eb61c1, retest: 17c98cf, retest: 54837e7, retest: 5c1c7c8.",
+    "retest: 6eb259d, retest: 82babdd, retest: 5b7cf16, retest: a3cbbfd, retest: bcbcdee,\n  retest: 36e6393, retest: 15be4a5, retest: 9268c7c, retest: 4352dac, retest: 6a6f240.",
+    "Pre-PR Sweep 78c93b0bd00b1b14: 11 blind review roles completed across security, novel-lens, and test-value; all 10 high findings fixed in 5b68842f and 54837e76; sweep report audit clean."
+  ],
+  "items": [
+    {
+      "id": "dedup-safe-read-and-self-host",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Consolidates 23 duplicate helper groups into tool-helpers.cjs and script-helpers.mjs, adds bounded safe-read.mjs, adds idle-safe future-kind checks in coherence-audit.mjs, and wires trusted-verify.mjs into S0 preflight.",
+      "evidence": "user/kit-tools/tool-helpers.cjs, scripts/script-helpers.mjs, user/kit-tools/safe-read.mjs, scripts/coherence-audit.mjs, user/kit-tools/trusted-verify.mjs, user/kit-tools/plan-check.mjs",
+      "where": "Shared helpers, bounded safe reader, coherence audit, and S0 self-host preflight",
+      "before": "63 duplicate helper groups existed across tools and scripts, file readers duplicated symlink/size checks, and S0 preflight skipped self-host verify",
+      "after": "23 clean non-graded groups consolidate into shared zero-dep modules, callers use safe-read.mjs, and plan-check S0 runs trusted-verify.mjs",
+      "tests": [
+        "tests/aligned-2r-sweep.test.mjs::Intake #222 approve.mjs pickVerifyDetail prefers FAIL lines, strips control chars, caps at 200 B, and keeps twin byte-identical",
+        "tests/coherence-audit.test.mjs::Intake #222 eval-and-floor handles declared future check kinds pessimistically on idle and fails closed on spoofed or undeclared kinds",
+        "tests/safe-read.test.mjs::HOST_PATH_RE matches drive, UNC and home-folder paths and leaves relative paths alone",
+        "tests/safe-read.test.mjs::SafeReadError carries a code and is an Error",
+        "tests/safe-read.test.mjs::a file behind a symlinked or junctioned folder is refused",
+        "tests/safe-read.test.mjs::a file that is a symlink is refused and its target is never read",
+        "tests/safe-read.test.mjs::a hardlinked file (nlink 2) is HARDLINK_REJECTED, on the path and not only by a later check",
+        "tests/safe-read.test.mjs::a missing file is MISSING_FILE, a folder is NOT_REGULAR_FILE",
+        "tests/safe-read.test.mjs::exports the reader, the ancestor check and the scrub; the cap is 512 KiB",
+        "tests/safe-read.test.mjs::hasSymlinkAncestor: a link on the path, or as the target itself, is found",
+        "tests/safe-read.test.mjs::hasSymlinkAncestor: a plain chain and a missing leaf are not links",
+        "tests/safe-read.test.mjs::hasSymlinkAncestor: stopAt is inclusive and ends the walk",
+        "tests/safe-read.test.mjs::invariant 1: fail closed on any error that is not ENOENT",
+        "tests/safe-read.test.mjs::invariant 2 (live): on Windows a real junction is found and a real folder is not",
+        "tests/safe-read.test.mjs::invariant 2: a Windows junction that lstat calls plain is found through readlink",
+        "tests/safe-read.test.mjs::invariant 3: macOS /var, /tmp and /etc are skipped on darwin and only there",
+        "tests/safe-read.test.mjs::invariant 4: stopAt compares case-insensitively on win32 and darwin only",
+        "tests/safe-read.test.mjs::reads a plain file whole, as a Buffer and as text",
+        "tests/safe-read.test.mjs::scrubText is stateless across calls (no global-regex lastIndex carry-over)",
+        "tests/safe-read.test.mjs::scrubText removes every secret shape secret-patterns.mjs knows, and none leaks",
+        "tests/safe-read.test.mjs::scrubText takes any value and can cut the result after scrubbing",
+        "tests/safe-read.test.mjs::stopAt ends the ancestor walk: a link above it does not refuse the read",
+        "tests/safe-read.test.mjs::the 512 KiB ceiling holds: the last allowed byte reads, one more is FILE_OVERSIZE",
+        "tests/safe-read.test.mjs::the secret patterns come from secret-patterns.mjs: the module declares no secret regex of its own",
+        "tests/script-helpers.test.mjs::computeRowSha256 excludes rowSha256 field from digest",
+        "tests/script-helpers.test.mjs::computeRowSha256 handles null, undefined, empty object, and edge values",
+        "tests/script-helpers.test.mjs::computeRowSha256 is deterministic and canonicalizes top-level key order",
+        "tests/self-host-skew-preflight.test.mjs::self-host S0: a clean kit tree passes under a populated bundle and a kitScripts-only home, and an empty, record-less or non-kit case is a no-op",
+        "tests/self-host-skew-preflight.test.mjs::self-host S0: an installed not_says rejection fails S0 with the detail and passes once cleared, a tampered install fails closed, and skew is noted",
+        "tests/self-host-skew-preflight.test.mjs::self-host core: selfHostSkewFiles names each coupled file once in any spelling and formatUntrustedVerifyDetail picks one safe line",
+        "tests/self-host-skew-preflight.test.mjs::self-host fail closed: plan-check and both approve.mjs shapes stop when trusted-verify.mjs is missing or does not parse, and run when it is whole",
+        "tests/self-host-skew-preflight.test.mjs::self-host parity: approve.mjs resolveTrustedVerify matches trusted-verify.mjs, bootVerifyQuick still reports the #222 detail, and pickVerifyDetail matches formatUntrustedVerifyDetail",
+        "tests/self-host-skew-preflight.test.mjs::trusted-verify.mjs resolves only the hashed bundle or recorded kit script and refuses a changed, linked, .agents or in-repo one",
+        "tests/tool-helpers.test.mjs::both .mjs and .cjs callers load it (named import and require)",
+        "tests/tool-helpers.test.mjs::canonJson: keys sorted at every depth, undefined dropped, arrays keep order",
+        "tests/tool-helpers.test.mjs::exports every shared helper",
+        "tests/tool-helpers.test.mjs::install layout: spof20-core.cjs, spof22-core.cjs and lock-core.cjs load tool-helpers.cjs from a lone copy of the tool folder",
+        "tests/tool-helpers.test.mjs::isPrintableAsciiBuffer and isPureAsciiBuffer: tab, LF, CR and 0x20-0x7e only",
+        "tests/tool-helpers.test.mjs::loadAgentMarkers and agentEnv: floor alone without a registry; floor plus registry; fail closed on a bad one",
+        "tests/tool-helpers.test.mjs::lstatOrNull: a missing path is null, a present one a Stats, another error throws",
+        "tests/tool-helpers.test.mjs::makeFault: exitCode 2, hookFault, the given code",
+        "tests/tool-helpers.test.mjs::markerCandidates: the folder beside the caller; the repo copy only inside a kit source repo",
+        "tests/tool-helpers.test.mjs::pidAlive: this process is alive; a bad pid or a gone process is not",
+        "tests/tool-helpers.test.mjs::runDirectly: true only for the module node was started on",
+        "tests/tool-helpers.test.mjs::sameRepo: one folder by two spellings is the same; strings only",
+        "tests/tool-helpers.test.mjs::the shared agent-env helper gives the cores the same list as their own floor and the repo registry",
+        "tests/tool-helpers.test.mjs::validateKitGuardKeyPath: the same fail-closed reasons the canary and intent copies gave",
+        "tests/tool-helpers.test.mjs::writeAtomic: creates folders, writes the content, leaves no tmp file, replaces an existing file"
+      ]
+    },
+    {
+      "id": "passkey-grants-and-exact-gate-pairing",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds vendor-neutral WebAuthn ES256 passkey owner-act, 4-hour hunk-bound grants with sole-PR workflow-guard carry-over, bounded owner-yes.cjs transcript scanning, and exact-match YAML-scoped gate pairing.",
+      "evidence": "user/kit-hooks/ci-fix.cjs, user/kit-tools/closeout.mjs, user/kit-tools/owner-grant.cjs, user/kit-tools/grant.mjs, user/kit-tools/owner-yes.cjs, .github/workflows/workflow-guard.yml, user/kit-tools/kit-approve.cjs, user/kit-tools/ci-fix.mjs",
+      "where": "Passkey owner-act, bound grants, workflow-guard carry-over, and ci-fix gate pairing",
+      "before": "Owner-act required single-vendor pop-up transcripts, workflow-guard blocked follow-up record pushes, and owner-yes.cjs retained unbounded raw transcript lines",
+      "after": "ES256 passkey receipts verify locally and in CI, 4h bound grants and sole-PR carry-over hold protected boundaries, and owner-yes.cjs scans in bounded RAM",
+      "tests": [
+        "tests/ci-fix-hook.test.mjs::#223-C2: YAML fail-closed blocks Opus R2/R3 flow, explicit-key, merge, anchor, duplicate, and quote-decoy attacks",
+        "tests/ci-fix-hook.test.mjs::#223-C2: YAML job/step scoping blocks job-to-step relocation, zero-indent step, block scalar, and expression swap",
+        "tests/ci-fix-hook.test.mjs::#223-C2: exact-match-first pairing allows bounded new workflow job timeout and tighter test cap without spilling unchanged lines",
+        "tests/ci-fix-hook.test.mjs::#223-C2: tighterTestCap blocks timeout: 0, mid-range cap above min, S3F1 decoy, and keeps strict JS files 100% strict",
+        "tests/ci-fix-hook.test.mjs::#223-C2: workflow ceiling holds >30m in recall/test-value, >maxBase in pr-body, 0-timeout, and non-numeric expressions",
+        "tests/ci-fix-vendor-neutral.test.mjs::1. owner-act allowlist accepts ci-fix gate-yes/attempt-2 and refuses control chars, backticks and other acts",
+        "tests/ci-fix-vendor-neutral.test.mjs::10. R2 2-key rotation list in approvePubkeySha256 accepts both keys and enforces intersection on PR rotation",
+        "tests/ci-fix-vendor-neutral.test.mjs::11. kit-approve CLI approve --kind owner-act validates acts and refuses disallowed acts with exit 2",
+        "tests/ci-fix-vendor-neutral.test.mjs::12. linked git worktree shares repoCommonDirSha256 and spent-grants ledger with main worktree",
+        "tests/ci-fix-vendor-neutral.test.mjs::13. R2 passing control for P1-5b: original branch with receipt headSha in history passes closeout",
+        "tests/ci-fix-vendor-neutral.test.mjs::14. P0-1a: ci-fix blocks downgrade to legacy pop-up when passkey is enrolled",
+        "tests/ci-fix-vendor-neutral.test.mjs::15. P0-1b: closeout blocks downgrade to legacy proof with exact reason passkey_required_no_downgrade",
+        "tests/ci-fix-vendor-neutral.test.mjs::16. P0-2a: swapping CLAUDE_CONFIG_DIR to unenrolled dir while pinned fails ci-fix exit 2 and closeout exit 1",
+        "tests/ci-fix-vendor-neutral.test.mjs::17. P0-2b: swapping CLAUDE_CONFIG_DIR to attacker key while pinned fails ci-fix exit 2 and closeout exit 1 local+CI",
+        "tests/ci-fix-vendor-neutral.test.mjs::18. P1-3a: rewound unpinned local main still enforces origin/main pin in closeout",
+        "tests/ci-fix-vendor-neutral.test.mjs::19. P1-3b: conflicting approvePubkeySha256 pins across refs fail ci-fix exit 2 and closeout exit 1 with passkey_pin_conflict",
+        "tests/ci-fix-vendor-neutral.test.mjs::2. kit-approve owner-act archives signed receipts in kit-approve-receipts for DER and P1363 signatures",
+        "tests/ci-fix-vendor-neutral.test.mjs::20. P1-3c: malformed approvePubkeySha256 pins fail ci-fix exit 2 and closeout exit 1 with passkey_pin_malformed",
+        "tests/ci-fix-vendor-neutral.test.mjs::21. P1-4: faked GITHUB_ACTIONS=true still runs ES256 checkAssertion and fails on bad signature",
+        "tests/ci-fix-vendor-neutral.test.mjs::22. P1-5a: kit-approve-spent.jsonl blocks reusing the same passkey receipt in ci-fix",
+        "tests/ci-fix-vendor-neutral.test.mjs::23. P1-5b: cross-branch replay blocked by closeout with exact reason passkey_head_not_in_history",
+        "tests/ci-fix-vendor-neutral.test.mjs::24. P1-5c: later-version post-merge replay blocked by closeout with exact reason passkey_base_sha_mismatch",
+        "tests/ci-fix-vendor-neutral.test.mjs::25. forged m7 grant missing proof.receipt fails closeout with exact reason passkey_missing_receipt",
+        "tests/ci-fix-vendor-neutral.test.mjs::26. tampered payload.act or authenticatorData in m7 receipt fails closeout with passkey_signature_invalid",
+        "tests/ci-fix-vendor-neutral.test.mjs::27. rollback latch while pinned fails ci-fix exit 2 and closeout exit 1 with passkey_rolled_back",
+        "tests/ci-fix-vendor-neutral.test.mjs::28. rollback latch while unpinned turns passkey off and local closeout refuses m7 receipt with passkey_rolled_back",
+        "tests/ci-fix-vendor-neutral.test.mjs::3. ci-fix gate-yes succeeds with passkey m7 grant without CLAUDE_CODE_SESSION_ID and embeds receipt",
+        "tests/ci-fix-vendor-neutral.test.mjs::30. spoofed in-repo HOME/USERPROFILE fails ci-fix exit 2 and closeout exit 1 with passkey_home_invalid",
+        "tests/ci-fix-vendor-neutral.test.mjs::31. corrupt kit-approve-spent.jsonl fails closed with hookFault exit 2 in ci-fix",
+        "tests/ci-fix-vendor-neutral.test.mjs::4. ci-fix diagnose attempt 2 succeeds with passkey --grant m7:<challenge> without CLAUDE_CODE_SESSION_ID",
+        "tests/ci-fix-vendor-neutral.test.mjs::5. phone .ts.net tailnet passkey enrollment and owner-act tap passes ci-fix and closeout",
+        "tests/ci-fix-vendor-neutral.test.mjs::6. closeout accepts valid passkey m7 gate-yes locally and under GITHUB_ACTIONS=true when pinned",
+        "tests/ci-fix-vendor-neutral.test.mjs::7. closeout accepts valid passkey m7 attempt-2 locally and under GITHUB_ACTIONS=true when pinned",
+        "tests/ci-fix-vendor-neutral.test.mjs::8. owner-act survives dirty worktree edits and follow-up commits on the same PR branch",
+        "tests/ci-fix-vendor-neutral.test.mjs::9. unenrolled and unpinned repo reports isPasskeyRequired=false for legacy fallback parity",
+        "tests/ci-workflows.test.mjs::workflow-guard.yml asks for actions: read and binds the BEFORE run by sha, head branch and head repository, never by pull_requests",
+        "tests/closeout.test.mjs::#223-C2: closeout gateDryRun allows bounded new workflow job timeout <= min(maxBase, 30) and tighter test cap <= min",
+        "tests/closeout.test.mjs::#223-C2: closeout gateDryRun blocks job-to-step relocation, zero-indent step, block scalar decoy, and expression swap",
+        "tests/closeout.test.mjs::#223-C2: closeout gateDryRun enforces workflow ceiling (30m cap on recall, maxBase on pr-body, blocks 0 and expressions)",
+        "tests/closeout.test.mjs::#223-C2: closeout gateDryRun fails closed on Opus R2/R3 flow, explicit-key, merge, anchor, duplicate, and quote-decoy YAML",
+        "tests/closeout.test.mjs::#223-C2: closeout gateDryRun tighterTestCap blocks timeout: 0, mid-range > min, S3F1 decoy, and keeps strict JS files strict",
+        "tests/closeout.test.mjs::#225-C4: a bound kit-grant/3 fails closed on a detached HEAD and on another branch",
+        "tests/closeout.test.mjs::#225-C4: a bound kit-grant/3 on a ci-fix gate-yes act is good for 4h, and every unbound, unmatched or tampered grant stays at 60m",
+        "tests/closeout.test.mjs::#225-C4: a brain transcript Yes stays at 60m, an expired brain Yes falls through to a bound grant, and a later No revokes it",
+        "tests/closeout.test.mjs::#225-C4: attempt 2 never accepts a bound kit-grant/3, and still accepts an unbound grant inside 60m",
+        "tests/closeout.test.mjs::#225-C4: gate-hunk, grant.mjs --prompt, grant.mjs, gate-row and check agree end to end through the shipped commands",
+        "tests/closeout.test.mjs::#225-C4: only a bound grant on a ci-fix gate-yes act gets 4h: a bound grant on a bare-line act stays at 60m",
+        "tests/owner-grant.test.mjs::#225-C4 a bound grant lifts a tool call and covers a push for 60m only, never 4h",
+        "tests/owner-grant.test.mjs::#225-C4 a bound grant signs branch, baseSha and hunkSha in a kit-grant/3 hash, and an unbound grant keeps the kit-grant/2 hash",
+        "tests/owner-grant.test.mjs::#225-C4 grant.mjs --prompt prints the card and writes nothing, a bound gate-yes grant says 4h, and a half-bound grant is refused",
+        "tests/owner-grant.test.mjs::#225-C4 the card text names the binding and says 4h only for a bound ci-fix gate-yes act",
+        "tests/owner-grant.test.mjs::#225-C4 writeGrant refuses a half-bound grant, a bad branch, a short sha and a detached HEAD, and lowercases the shas",
+        "tests/owner-yes-record.test.mjs::sessionYeses/sessionLatest skips files older than since, preserves unreadable faults, pre-filters lines, and bounds memory"
+      ]
+    },
+    {
+      "id": "prepush-parity-visuals-and-skill-symlinks",
+      "kind": "added",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds static build-record parity and sync-tests, hunk-scoped cross-OS and CodeQL checks, per-unit test-check scoping, live release visuals checks, pinned skill symlinks, and recall-arms owner locking.",
+      "evidence": "scripts/build-record.mjs, scripts/verify.mjs, scripts/cross-os-codeql-check.mjs, scripts/test-check.mjs, user/kit-tools/unit-check.mjs, project/.claude/release-check.mjs, user/kit-tools/merge-gate.mjs, user/kit-tools/skill-scan-core.mjs, scripts/recall-arms.mjs",
+      "where": "Pre-push parity gates, release visuals gate, skill symlink pinning, and recall-arms lock",
+      "before": "Build-record parity, cross-OS/CodeQL patterns, per-unit test-check, and REL-SVG pins ran only late in CI or release, and pre-existing skill symlinks were unpinned",
+      "after": "Local verify.mjs and unit-check.mjs enforce parity before push, REL-SVG pins release visuals to the tag SHA, skill symlinks pin in signed baselines, and recall-arms enforces SECOND_SWEEP_LOCK",
+      "tests": [
+        "tests/cross-os-codeql-check.test.mjs::CODEQL_SINGLE_PASS_SANITIZE flags a one-pass replace of a markup, script, ../ or block-comment pattern, in code only",
+        "tests/cross-os-codeql-check.test.mjs::CROSS_OS_JUNCTION_UNLINK flags rmdirSync in a junction test with no win32 guard, and nothing else",
+        "tests/cross-os-codeql-check.test.mjs::CROSS_OS_PLANTED_WIN32_UNTAGGED flags a planted bug that drops only a path || fallback unless it is tagged for win32 or the test is windows-only",
+        "tests/cross-os-codeql-check.test.mjs::CROSS_OS_RAW_TMPDIR flags tmpdir() and a mkdtempSync built on TEMP, TMP or TMPDIR in tests, and exempts kit-temp.test.mjs",
+        "tests/cross-os-codeql-check.test.mjs::crossOsCodeqlModeOf is enforce only for the exact word and shadow for everything else",
+        "tests/cross-os-codeql-check.test.mjs::crossOsCodeqlRow reads the mode from the base commit, not the branch, and prefers the base copy of the script",
+        "tests/cross-os-codeql-check.test.mjs::crossOsCodeqlRow warns under shadow, fails under enforce, passes when clean and warns when the check cannot run",
+        "tests/cross-os-codeql-check.test.mjs::mask blanks comments and the inside of strings but keeps code and offsets",
+        "tests/cross-os-codeql-check.test.mjs::scanSource reports only calls that touch an added line, including one line of a call that spans several",
+        "tests/cross-os-codeql-check.test.mjs::the CLI exits 1 on added findings in all four rules and 0 when the only touches are unrelated lines of old files",
+        "tests/cross-os-codeql-check.test.mjs::the CLI exits 2 for a base that does not resolve, an option-shaped base, a folder that is not a repo and a bad flag",
+        "tests/cross-os-codeql-check.test.mjs::the CLI reads the committed file, not the working tree, and survives color.diff=always and diff.noprefix=true",
+        "tests/recall-arms.test.mjs::#224-C2: armChildArgs forwards --second-sweep to the candidate and cues-off arms only, never base or control",
+        "tests/recall-arms.test.mjs::#224-C2: checkSecondSweepOwner passes only a TTY with no agent marker, unconfounded, on the unscrubbed host env",
+        "tests/recall-arms.test.mjs::#224-C2: parseArmsArgs accepts --second-sweep, and refuses --second-sweep=* and --login --second-sweep with exit 2",
+        "tests/release-visuals-gate.test.mjs::R1: notes with no \"## Visuals\" section, or two, are refused when the tag holds pictures",
+        "tests/release-visuals-gate.test.mjs::R2..R6 bypass matrix: every way to make the section look right while the page does not is refused",
+        "tests/release-visuals-gate.test.mjs::R2: a picture pinned to the PR sha, a branch, a short sha or an upper-case sha is refused, with the pin that fixes it",
+        "tests/release-visuals-gate.test.mjs::REL-SVG twin: both modules export the same functions and give the same answers",
+        "tests/release-visuals-gate.test.mjs::REL-SVG twin: release-check.mjs and merge-gate.mjs hold the same text, byte for byte",
+        "tests/release-visuals-gate.test.mjs::a picture the tag holds that the notes leave out is named, with the link to add",
+        "tests/release-visuals-gate.test.mjs::a raw.githubusercontent.com link, another repo, another host or another path is refused",
+        "tests/release-visuals-gate.test.mjs::a tag with no v<ver> picture asks for nothing, whatever the notes say",
+        "tests/release-visuals-gate.test.mjs::an empty or invalid repo name, or a tag sha that is not 40 lower-case hex, fails closed",
+        "tests/release-visuals-gate.test.mjs::audit.mjs parity: a raw-host or upper-case-sha link is refused by the audit and by the gate",
+        "tests/release-visuals-gate.test.mjs::linear time: long runs of backticks, brackets, tildes, spaces and lines are judged without backtracking",
+        "tests/release-visuals-gate.test.mjs::listReleaseVisualsAtTag: .svg and .png under v<ver>- or v<ver>/, never readme-*, other versions or other types",
+        "tests/release-visuals-gate.test.mjs::listReleaseVisualsAtTag: no docs or no visuals folder is an empty list; an unreadable or truncated tree is a fault",
+        "tests/release-visuals-gate.test.mjs::listReleaseVisualsAtTag: reads root, docs and visuals one level each, and only visuals deep",
+        "tests/release-visuals-gate.test.mjs::merge-gate live release: a repo, tag commit or tree it cannot read is a fault",
+        "tests/release-visuals-gate.test.mjs::merge-gate live release: a tag with no v<ver> picture, or an older release, adds no visuals fault",
+        "tests/release-visuals-gate.test.mjs::merge-gate live release: notes pinned to the tag commit pass; the PR sha, a missing picture or no section fail",
+        "tests/release-visuals-gate.test.mjs::merge-gate live release: visuals faults and audit faults are reported together",
+        "tests/release-visuals-gate.test.mjs::notes pinned to the tag commit, one picture each, alone in their paragraph, pass in both twins",
+        "tests/release-visuals-gate.test.mjs::prose, bullets, links, tables and a footer outside the section never fault; tags and fences outside it only count before its end",
+        "tests/release-visuals-gate.test.mjs::the gate applies from 2.6.1 only, as a code constant",
+        "tests/skill-scan.test.mjs::227 pinned pre-existing skill symlink verifies clean; planted link and forged unsigned skillsByDir are denied",
+        "tests/skill-scan.test.mjs::227 pinned symlink is denied on retarget, SKILL.md drift, tree drift, nested link, removal and link-to-directory swap",
+        "tests/skill-scan.test.mjs::227 raw 8.3 target is accepted when the resolved path is clean; changed raw target text is a retarget",
+        "tests/skill-scan.test.mjs::227 skillPathHostileReason rejects .., control chars, UNC, NT, device names and 8.3 names; plain paths pass",
+        "tests/skill-scan.test.mjs::227 symlinks that are dangling, looping, in temp, outside every safe root or not skills are never pinned and verify denies them",
+        "tests/test-check.test.mjs::--files checks only the listed changed test files and leaves the other changed ones unread",
+        "tests/test-check.test.mjs::--files refuses an empty list, an empty entry, an absolute or drive path and a .. segment with exit 2",
+        "tests/test-check.test.mjs::--files value is never taken for the base, and the base may follow the flag",
+        "tests/test-check.test.mjs::scopeFiles normalizes the list to a set of forward-slash paths and names the first bad entry",
+        "tests/u11-prepush-parity.test.mjs::U9 --parity-static exits 0 when whole, 1 on an A5 fault, and 2 on an untrusted or malformed base",
+        "tests/u11-prepush-parity.test.mjs::U9 --sync-tests matches fix ids on whole tokens, keeps valid rows, and writes only with --write",
+        "tests/u11-prepush-parity.test.mjs::U9 --sync-tests partitions on sweep.commit: a pre-sweep test joins its item, a post-sweep test is only reported",
+        "tests/u11-prepush-parity.test.mjs::U9 --sync-tests refuses an untrusted base with exit 2 and writes nothing",
+        "tests/u11-prepush-parity.test.mjs::U9 resolveTrustedParityBase accepts origin/main and its SHA, and refuses HEAD, a bare main, and a SHA that is not origin/main",
+        "tests/u11-prepush-parity.test.mjs::U9 resolveTrustedParityBase takes the ls-remote SHA when online, and asks no remote when offline",
+        "tests/u11-prepush-parity.test.mjs::U9 staticParity A5 refuses a fix test that is skipped, missing or unchanged, and keeps NO_TEST and metadata-only rows",
+        "tests/u11-prepush-parity.test.mjs::U9 verify.mjs keeps build-record check, adds build-record-parity with no network, and renders a pr-body-audit body from the record",
+        "tests/unit-check.test.mjs::CLI: --no-test-check exits 2 and runs no check",
+        "tests/unit-check.test.mjs::CLI: --test-check-base at HEAD, off the history, not a commit or with no value exits 2; an ancestor is accepted",
+        "tests/unit-check.test.mjs::CLI: KIT_UNIT_TEST_CHECK in the environment exits 1, whatever its value",
+        "tests/unit-check.test.mjs::CLI: a kit tree reaches the unit test check at unit exit, and main's unitTestCheck: false is its one rollback",
+        "tests/unit-check.test.mjs::R5-F7: a trusted copy inside the repo is refused when any of its 6 files changed since the base or is dirty",
+        "tests/unit-check.test.mjs::resolveTestCheckBase takes the main merge-base by default and refuses HEAD, a non-ancestor and a non-commit",
+        "tests/unit-check.test.mjs::unitTestCheck: false rolls the check back only when the default main's merge-base says so",
+        "tests/unit-check.test.mjs::unitTestCheckFaults fails closed when no trusted test-check.mjs exists beside the tool",
+        "tests/unit-check.test.mjs::unitTestCheckFaults names findings (exit 1), a run that could not start (exit 2) and a timeout each on its own line",
+        "tests/unit-check.test.mjs::unitTestCheckFaults runs the trusted test-check at the main merge-base, strict, with --budget 80 percent of the timeout and the unit's files"
+      ]
+    }
+  ],
+  "upgrading": "Run install user from the v2.6.1 release tag first, then install project in each repo to pick up tool-helpers.cjs, safe-read.mjs, trusted-verify.mjs, bounded owner-yes.cjs, hardened approve.mjs, and the REL-SVG release-check.mjs gate.",
+  "limits": "crossOsCodeqlParity ships in shadow mode (soakGate shadow-intake-225-c3-cross-os-codeql, rollbackLatchPath null). The 40 protected/graded duplicate groups and kit.mjs RUNTIME_SCRIPTS bundling stay deferred to v2.7.1.",
+  "tests": {
+    "before": 4524,
+    "after": 4698,
+    "flips": "Added 188 new or changed tests across all 14 Gate Hygiene units (dedup, safe-read, self-host S0, exact gate pairing, kit-grant/3, ES256 passkeys, parity, visuals, and symlinks)"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.6.1 consolidates helper duplication, adds passkey owner-act, and shifts four CI gates left.",
+    "items": [
+      "Eliminates 23 helper duplicates and adds shared O_NOFOLLOW safe-read.mjs.",
+      "Adds WebAuthn ES256 passkey owner-act, 4h bound grants, and OOM-safe owner-yes."
+    ],
+    "supportingItems": [
+      "Shifts build-record, cross-OS, per-unit test-check, and visuals checks left.",
+      "Pins pre-existing skill symlinks and locks second sweeps to the owner TTY."
+    ],
+    "safety": "Zero new dependencies, fail-closed checks, and null latches.",
+    "visualCaption": "Two plain-English Gate Hygiene and Passkey Rail diagrams."
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive)",
+    "commit": "17c98cff7897bc96a10be29f360a72e675480903",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Pure ASCII across all locked files and bespoke visuals; formatUntrustedVerifyDetail wraps untrusted verify output in scrubText; secret-shapes exited 0."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new runtime dependencies; safe-read.mjs enforces O_NOFOLLOW, nlink=1, and post-open ancestor/realpath re-checks."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across all files and both bespoke SVGs; rule-map refreshed cleanly."
+      },
+      {
+        "name": "Code security",
+        "result": "Three security roles audited all 14 units; unpinned CI passkey refusal, sole-PR workflow-guard carry-over, untrusted timeout pairing, safe-read parent-swap, unsigned skillsByDir removal, diff parsing, and unit-check base fixes landed in 5b68842f."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "owner-yes.cjs OOM fix landed in Relock R2; 188 new or changed tests pass static test-check with 0 findings after 54837e76."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 10,
+      "medium": 1,
+      "low": 0
+    },
+    "fixes": [
+      {
+        "id": "fix-R1-F1",
+        "finding": "R1-F1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Refuse unpinned m7 passkey receipts in CI (GITHUB_ACTIONS=true) with passkey_pin_required_in_ci in user/kit-tools/closeout.mjs",
+        "commit": "5b68842f",
+        "test": "tests/ci-fix-vendor-neutral.test.mjs::32. unpinned m7 passkey receipt fails closed under GITHUB_ACTIONS=true with passkey_pin_required_in_ci"
+      },
+      {
+        "id": "fix-R1-F2",
+        "finding": "R1-F2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Require sole-PR head match before carrying over owner-approved on synchronize in .github/workflows/workflow-guard.yml",
+        "commit": "5b68842f",
+        "test": "tests/ci-workflows.test.mjs::workflow-guard carries owner-approved over a same-repo push of record files only, and fails closed on every other push (#225-C4)"
+      },
+      {
+        "id": "fix-R9-F1",
+        "finding": "R9-F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Import test from ./harness.mjs and add valid // why: lines to all tests in tests/safe-read.test.mjs",
+        "commit": "54837e76",
+        "test": "tests/safe-read.test.mjs::scrubText replaces host paths and keeps the rest of the line"
+      },
+      {
+        "id": "fix-R11-F5",
+        "finding": "R11-F5",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Import test from ./harness.mjs and add valid // why: lines and fail-closed link/opts tests in tests/tool-helpers.test.mjs",
+        "commit": "54837e76",
+        "test": "tests/tool-helpers.test.mjs::isLinkPath: a link is true, a plain file or a missing path is false"
+      },
+      {
+        "id": "fix-R6-F2",
+        "finding": "R6-F2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Assert exact stderr messages on spoofed CLAUDE_CONFIG_DIR/HOME exit 2 and relative CLAUDE_CONFIG_DIR in closeout",
+        "commit": "54837e76",
+        "test": "tests/ci-fix-vendor-neutral.test.mjs::29. spoofed relative or in-repo CLAUDE_CONFIG_DIR fails ci-fix exit 2 and closeout exit 1 with passkey_home_invalid"
+      },
+      {
+        "id": "fix-R7-F1",
+        "finding": "R7-F1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Assert host marker name and local terminal reason in live recall-arms second-sweep lock tests",
+        "commit": "54837e76",
+        "test": "tests/recall-arms.test.mjs::#224-C2: live --second-sweep exits 1 SECOND_SWEEP_LOCK before the login probe and any arm; --preflight-only runs first and logs to stderr only"
+      },
+      {
+        "id": "fix-R7-F3",
+        "finding": "R7-F3",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Fix parseDiff tab/hunk/octal/AMT diff handling in scripts/cross-os-codeql-check.mjs",
+        "commit": "5b68842f",
+        "test": "tests/cross-os-codeql-check.test.mjs::parseDiff reads the added line numbers of each hunk, skips pure deletions and deleted files, handles spaces/octal escapes, and ignores forged ++ lines inside hunks"
+      },
+      {
+        "id": "fix-R9-F2",
+        "finding": "R9-F2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Thread opts.fs through readBoundedFile and add post-open ancestor/realpath TOCTOU guard in user/kit-tools/safe-read.mjs",
+        "commit": "5b68842f",
+        "test": "tests/safe-read.test.mjs::readBoundedFile honors opts.fs and catches TOCTOU swap, O_NOFOLLOW ELOOP, parent swap, and READ_FAULT"
+      },
+      {
+        "id": "fix-R9-F4",
+        "finding": "R9-F4",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "Fix capFor(null) coercion in safe-read.mjs and assert FILE_OVERSIZE on oversize files for bad maxBytes values",
+        "commit": "5b68842f",
+        "test": "tests/safe-read.test.mjs::a caller maxBytes below the ceiling wins; one above it is clamped to 512 KiB"
+      },
+      {
+        "id": "fix-R10-F1",
+        "finding": "R10-F1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Assert fail-closed exit status and output in self-host S0 SPOF-04 test loop and tag with windows also",
+        "commit": "54837e76",
+        "test": "tests/self-host-skew-preflight.test.mjs::self-host S0 SPOF-04: a branch that ships its own verify scripts never has them run by the preflight"
+      },
+      {
+        "id": "fix-R3-F1",
+        "finding": "R3-F1",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "Fix parseDiff trailing tab, forged ++ hunk line, and Git C-octal escape handling in scripts/cross-os-codeql-check.mjs",
+        "commit": "5b68842f",
+        "test": "tests/cross-os-codeql-check.test.mjs::parseDiff reads the added line numbers of each hunk, skips pure deletions and deleted files, handles spaces/octal escapes, and ignores forged ++ lines inside hunks"
+      }
+    ]
+  }
+}

@@ -701,13 +701,16 @@ test('kit-run.mjs runs a tracking script with cwd = the worktree when the worktr
 
 // The event rows the loop writes share the kit's event lock (kit-events.lock, taken and released as event-log.mjs does)
 // and stay 512 bytes at most; the horizon line is still the tool's own, byte for byte; and what chain prints fits a phone.
-// why: catches a loop write that ignores kit-events.lock, a log row over 512 bytes, a horizon line the loop rewrites, or a chain notice too wide for a phone
+// why: pin: loop.mjs event writes serialize on kit-events.lock, stay <= 512 B, and preserve horizon stdout with installed kit-tools
 test('loop kit-events.lock serializes <= 512 B event rows and keeps horizon stdout identical', () => {
 	const r = repo();
 	// What install puts in the config folder: the event log with the modules it loads, the horizon tool, the closeout audit.
 	const tools = path.join(r.cfg, 'kit-tools');
 	fs.mkdirSync(tools, { recursive: true });
-	for (const f of ['event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'horizon-trigger.mjs', 'safe-spawn.cjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(tools, f));
+	for (const f of ['event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'horizon-trigger.mjs', 'safe-spawn.cjs', 'tool-helpers.cjs', 'safe-read.mjs', 'secret-patterns.mjs']) {
+		assert.equal(fs.existsSync(path.resolve('user/kit-tools', f)), true, `missing ${f}`);
+		fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(tools, f));
+	}
 	fs.mkdirSync(path.join(r.cfg, 'skills', 'closeout'), { recursive: true });
 	fs.copyFileSync(path.resolve('user/skills/closeout/audit.mjs'), path.join(r.cfg, 'skills', 'closeout', 'audit.mjs'));
 	const lock = path.join(r.dir, '.git', 'kit-events.lock');
@@ -782,6 +785,9 @@ test('loop start takes over a dead lock holder 5 s old and a hung live one 70 s 
 		if (fs.existsSync(CORE)) {
 			fs.mkdirSync(path.join(r.cfg, 'kit-tools'), { recursive: true });
 			fs.copyFileSync(CORE, path.join(r.cfg, 'kit-tools', 'lock-core.cjs'));
+			const helpers = path.resolve('user/kit-tools/tool-helpers.cjs');
+			assert.equal(fs.existsSync(helpers), true, 'missing tool-helpers.cjs');
+			fs.copyFileSync(helpers, path.join(r.cfg, 'kit-tools', 'tool-helpers.cjs'));
 		}
 		return r;
 	};
@@ -820,6 +826,9 @@ test('loop start with a symlink at kit-events.lock exits 2, writes no row and le
 	if (fs.existsSync(CORE)) {
 		fs.mkdirSync(path.join(r.cfg, 'kit-tools'), { recursive: true });
 		fs.copyFileSync(CORE, path.join(r.cfg, 'kit-tools', 'lock-core.cjs'));
+		const helpers = path.resolve('user/kit-tools/tool-helpers.cjs');
+		assert.equal(fs.existsSync(helpers), true, 'missing tool-helpers.cjs');
+		fs.copyFileSync(helpers, path.join(r.cfg, 'kit-tools', 'tool-helpers.cjs'));
 	}
 	const target = path.join(r.dir, '.git', 'link-target');
 	if (process.platform === 'win32') fs.mkdirSync(target); else fs.writeFileSync(target, 'precious');
@@ -846,6 +855,9 @@ test('with spof12-lock-resilience-rollback.json active the loop keeps the v1 30 
 		if (fs.existsSync(CORE)) {
 			fs.mkdirSync(path.join(r.cfg, 'kit-tools'), { recursive: true });
 			fs.copyFileSync(CORE, path.join(r.cfg, 'kit-tools', 'lock-core.cjs'));
+			const helpers = path.resolve('user/kit-tools/tool-helpers.cjs');
+			assert.equal(fs.existsSync(helpers), true, 'missing tool-helpers.cjs');
+			fs.copyFileSync(helpers, path.join(r.cfg, 'kit-tools', 'tool-helpers.cjs'));
 		}
 		return r;
 	};
@@ -1132,7 +1144,7 @@ test('loop start and done emit build-stage events via appendEventBestEffort outs
 	const r = repo();
 	const tools = path.join(r.cfg, 'kit-tools');
 	fs.mkdirSync(tools, { recursive: true });
-	for (const f of ['event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'lock-core.cjs', 'safe-spawn.cjs']) {
+	for (const f of ['event-log.mjs', 'memory-episodes.mjs', 'secret-patterns.mjs', 'contracts.mjs', 'model-table.mjs', 'lock-core.cjs', 'safe-spawn.cjs', 'tool-helpers.cjs', 'safe-read.mjs']) {
 		const src = path.resolve('user/kit-tools', f);
 		if (fs.existsSync(src)) fs.copyFileSync(src, path.join(tools, f));
 	}

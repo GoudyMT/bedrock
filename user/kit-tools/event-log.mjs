@@ -7,9 +7,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
 import { BUILD_STAGE_MAX_BYTES, EVENT_MAX_BYTES, MSG_MAX, activeLeases, hasSymlinkAncestor, leaseCap, recordNameOf, validateEpisodeRow, validateEvent, validateTrajectoryRow } from './contracts.mjs';
 import { advanceLatchAnchor, callerProvFromEnv, normalizeEpisodeEvent, readLatchAnchor } from './memory-episodes.mjs';
+import { runDirectly as runDirectlyOf } from './tool-helpers.cjs';
 
 export const LEASE_TTL_MS = 15 * 60 * 1000;
 export const LOCK_TIMEOUT_MS = 3000;
@@ -526,11 +526,7 @@ function cli(argv) {
 
 // Run as a command, not when another file imports this one.
 function runDirectly() {
-	try {
-		return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
-	} catch {
-		return false;
-	}
+	return runDirectlyOf(import.meta.url);
 }
 
 if (runDirectly()) process.exitCode = cli(process.argv.slice(2));

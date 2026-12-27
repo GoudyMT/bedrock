@@ -18,6 +18,10 @@
 //                                                        git blobs (one cat-file --batch); a body file always adds the
 //                                                        base's body audit, and adds its build-record body check only when
 //                                                        VERSION changed against origin/main
+//   node scripts/build-record.mjs --parity-static [--base <trusted>] [--offline]  the static A5, A7 and E-4 checks alone, from git,
+//                                                        against origin/main or its verified SHA (no tar copy; --offline asks no remote)
+//   node scripts/build-record.mjs --sync-tests [<record>] [--base <trusted>] [--offline] [--write]  names new tests in the record's
+//                                                        fix rows and items; a test added after the sweep is only reported
 //   node scripts/build-record.mjs --draft-counts          prints the test() counts at merge-base(PR_BASE, PR_HEAD) and at
 //                                                        PR_HEAD as JSON (defaults origin/main and HEAD)
 // From 2.2.0 check also holds the record to the release notes audit, to those two counts (CI needs PR_BASE and PR_HEAD),
@@ -1727,7 +1731,7 @@ function catBatch(root, env, specs) {
 //       is a test at HEAD, and when the record's sweep commit is a commit, one the sweep already had.
 //   E-4: each id in the record's mustCoverIds is a whole token in the name of a test that runs, in any tests/*.test.mjs at HEAD.
 // A repo with no build record for its VERSION at HEAD has nothing to check. Returns the findings as text lines.
-function staticParity(root, env) {
+export function staticParity(root, env, base = PARITY_BASE) {
 	const git = (args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', env, windowsHide: true, maxBuffer: 1 << 28 });
 	const ver = git(['show', 'HEAD:VERSION']);
 	if (ver.status !== 0 || !/^[0-9A-Za-z.+-]+$/.test(ver.stdout.trim())) return [];
@@ -1745,11 +1749,12 @@ function staticParity(root, env) {
 	const named = new Set([...itemKeys, ...fixes.map((f) => f.test).filter((k) => typeof k === 'string')]);
 	const split = (key) => { const c = key.indexOf('::'); return c > 0 && c + 2 < key.length ? { file: key.slice(0, c), name: key.slice(c + 2) } : null; };
 	const realKey = (key) => { const s = split(key); return s && TEST_PATH.test(s.file) && !s.file.split('/').includes('..') ? s : null; };
-	const changed = git(['diff', '--name-only', '-z', '--end-of-options', PARITY_BASE, 'HEAD', '--', 'tests']).stdout.split('\0').filter((p) => TEST_PATH.test(p));
+	const changed = git(['diff', '--name-only', '-z', '--end-of-options', base, 'HEAD', '--', 'tests']).stdout.split('\0').filter((p) => TEST_PATH.test(p));
 	const allTests = must.length ? git(['ls-tree', '-r', '--name-only', '-z', 'HEAD', '--', 'tests']).stdout.split('\0').filter((p) => TEST_PATH.test(p)) : [];
 	// Every blob either check needs, asked for once.
 	const specs = new Set();
-	for (const f of changed) { specs.add(`HEAD:${f}`); specs.add(`${PARITY_BASE}:${f}`); }
+	for (const f of changed) { specs.add(`HEAD:${f}`); specs.add(`${base}:${f}`); }
+	for (const fx of fixes) { const fk = typeof fx.test === 'string' && fx.test !== NO_TEST && fx.test !== META_ONLY ? realKey(fx.test) : null; if (fk) specs.add(`HEAD:${fk.file}`); }
 	for (const k of itemKeys) { const s = realKey(k); if (s) { specs.add(`HEAD:${s.file}`); if (sweepSha) specs.add(`${sweepSha}:${s.file}`); } }
 	for (const f of allTests) specs.add(`HEAD:${f}`);
 	const blobs = specs.size ? catBatch(root, env, [...specs]) : new Map();
@@ -1760,13 +1765,29 @@ function staticParity(root, env) {
 	const faults = [];
 	for (const f of changed) {
 		const now = parsedAt(`HEAD:${f}`);
-		const was = parsedAt(`${PARITY_BASE}:${f}`) || new Map();
+		const was = parsedAt(`${base}:${f}`) || new Map();
 		for (const name of now ? now.keys() : []) if (!was.has(name) && !named.has(`${f}::${name}`)) faults.push(`A7 ${f}::${name}: a new test the build record does not name: name it under the item or sweep fix it serves`);
 	}
 	for (const k of itemKeys) {
 		const s = realKey(k);
 		if (!s || !hasParsed(parsedAt(`HEAD:${s.file}`), s.name)) { faults.push(`A7 ${k}: names no test at HEAD: name a test the file holds`); continue; }
 		if (sweepSha && !hasParsed(parsedAt(`${sweepSha}:${s.file}`), s.name)) faults.push(`A7 ${k}: a test added after the sweep: name it under its fix row`);
+	}
+	// A5 (static): each fix row's test is a test that runs at HEAD, in a file this change adds or changes. NO_TEST and META_ONLY
+	// rows are kept as they are; a skip or todo test is not a test that runs.
+	for (const fx of fixes) {
+		const k = fx.test;
+		if (typeof k !== 'string' || k === NO_TEST || k === META_ONLY) continue;
+		const id = typeof fx.id === 'string' ? fx.id : '?';
+		const s = realKey(k);
+		if (!s) { faults.push(`A5 ${id}: "${k.slice(0, 120)}" is not a tests/*.test.mjs::name key`); continue; }
+		const ran = namesAt(`HEAD:${s.file}`);
+		if (ran === null) { faults.push(`A5 ${id}: ${s.file} is not a test file at HEAD`); continue; }
+		if (!changed.includes(s.file)) { faults.push(`A5 ${id}: ${k}: not added or changed here: name a test this change adds or changes`); continue; }
+		if (ran.has(s.name)) continue;
+		const parsed = parsedAt(`HEAD:${s.file}`);
+		if (parsed && parsed.has(s.name)) faults.push(`A5 ${id}: ${k}: the test is skipped, todo or not at the margin, so it does not run`);
+		else if (!hasParsed(parsed, s.name)) faults.push(`A5 ${id}: ${k}: names no test at HEAD`);
 	}
 	if (must.length) {
 		const names = allTests.flatMap((f) => [...(namesAt(`HEAD:${f}`) || [])]);
@@ -1819,6 +1840,146 @@ function parityMain(args) {
 	} finally {
 		kitTemp.removeTemp(dir);
 	}
+}
+
+// The base a static parity run may trust: origin/main's tracking ref, or the SHA `git ls-remote -- origin refs/heads/main` reports
+// (never asked when offline). A named base must be that ref or one of those two SHAs: a bare main when origin/main exists, HEAD,
+// a branch or any other SHA is refused, so a local ref cannot move the base under the check (#225-C2).
+// Returns { ok: true, sha } or { ok: false, problem }; the caller exits 2 on a problem.
+export function resolveTrustedParityBase(root, { base, offline = false, env = process.env } = {}) {
+	const genv = { ...env, GIT_NO_REPLACE_OBJECTS: '1' };
+	const g = (args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', env: genv, windowsHide: true, timeout: 20000 });
+	const commitOf = (ref) => { const r = g(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]); const out = r.status === 0 ? String(r.stdout).trim() : ''; return /^[0-9a-f]{40}$/.test(out) ? out : ''; };
+	const tracking = commitOf('refs/remotes/origin/main');
+	let remote = '';
+	if (!offline) {
+		const r = g(['ls-remote', '--', 'origin', 'refs/heads/main']);
+		const m = r.status === 0 ? /^([0-9a-f]{40})\trefs\/heads\/main$/m.exec(String(r.stdout)) : null;
+		remote = m ? m[1] : '';
+	}
+	const trusted = new Set([tracking, remote].filter(Boolean));
+	if (!trusted.size) return { ok: false, problem: 'no trusted base: there is no origin/main ref, and no remote answer for refs/heads/main' };
+	const want = base === undefined || base === 'origin/main' || base === 'refs/remotes/origin/main' ? (tracking || remote) : String(base);
+	if (/^[0-9a-f]{40}$/i.test(want)) {
+		const sha = want.toLowerCase();
+		if (!trusted.has(sha)) return { ok: false, problem: `base ${sha.slice(0, 12)} is not origin/main or the remote's refs/heads/main` };
+		if (!commitOf(sha)) return { ok: false, problem: `base ${sha.slice(0, 12)} is not a commit here: fetch origin` };
+		return { ok: true, sha };
+	}
+	return { ok: false, problem: `base "${want.slice(0, 60)}" is not origin/main or a full SHA of it (a bare main, HEAD and other refs are refused)` };
+}
+
+// --parity-static [--base <trusted>] [--offline]: the record's static A5, A7 and E-4 checks from git alone, with no tar copy.
+function parityStaticMain(args) {
+	let base;
+	let offline = false;
+	for (let i = 0; i < args.length; i++) {
+		if (args[i] === '--base' && args[i + 1] !== undefined && base === undefined) base = args[++i];
+		else if (args[i] === '--offline') offline = true;
+		else { process.stderr.write('usage: node scripts/build-record.mjs --parity-static [--base <trusted>] [--offline]\n'); return 2; }
+	}
+	const root = process.env.KIT_RECORD_ROOT ? path.resolve(process.env.KIT_RECORD_ROOT) : ROOT;
+	const trust = resolveTrustedParityBase(root, { base, offline });
+	if (!trust.ok) { process.stderr.write(`build-record --parity-static: ${trust.problem}\n`); return 2; }
+	const found = staticParity(root, { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' }, trust.sha);
+	if (found.length) { process.stderr.write(`${found.map((l) => `build-record --parity-static: ${l}`).join('\n')}\n`); return 1; }
+	process.stdout.write(`build-record --parity-static: A5, A7 and E-4 hold against ${trust.sha.slice(0, 12)}\n`);
+	return 0;
+}
+
+// --sync-tests [<record>] [--base <trusted>] [--offline] [--write]: names this change's new tests in the record.
+//   A new test whose name holds a sweep fix's id or finding as a whole token (F1 never matches F10) becomes that fix row's test,
+//   when the row has none that runs. Other new tests go to the one item that already names a test of the same file, only when
+//   the sweep commit already had the test; a test added after the sweep is reported as skippedPostSweep and never put in an
+//   item (A7). Valid rows, NO_TEST and META_ONLY rows are kept. Without --write the report is printed and nothing changes.
+function syncTestsMain(args) {
+	let recFile = null;
+	let base;
+	let offline = false;
+	let write = false;
+	for (let i = 0; i < args.length; i++) {
+		if (args[i] === '--base' && args[i + 1] !== undefined && base === undefined) base = args[++i];
+		else if (args[i] === '--offline') offline = true;
+		else if (args[i] === '--write') write = true;
+		else if (!args[i].startsWith('-') && recFile === null) recFile = args[i];
+		else { process.stderr.write('usage: node scripts/build-record.mjs --sync-tests [<record>] [--base <trusted>] [--offline] [--write]\n'); return 2; }
+	}
+	const root = process.env.KIT_RECORD_ROOT ? path.resolve(process.env.KIT_RECORD_ROOT) : ROOT;
+	const fail = (m) => { process.stderr.write(`build-record --sync-tests: ${m}\n`); return 2; };
+	const trust = resolveTrustedParityBase(root, { base, offline });
+	if (!trust.ok) return fail(trust.problem);
+	const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' };
+	const git = (a) => spawnSync('git', ['-C', root, ...a], { encoding: 'utf8', env, windowsHide: true, maxBuffer: 1 << 28 });
+	let at = recFile ? path.resolve(recFile) : null;
+	if (!at) {
+		const ver = git(['show', 'HEAD:VERSION']);
+		if (ver.status !== 0 || !/^\d+\.\d+\.\d+$/.test(ver.stdout.trim())) return fail('VERSION at HEAD is not a plain x.y.z version');
+		at = path.join(root, 'docs', 'builds', `${ver.stdout.trim()}.json`);
+	}
+	const st = fs.lstatSync(at, { throwIfNoEntry: false });
+	if (!st || st.isSymbolicLink() || !st.isFile()) return fail(`${at} is not a plain file`);
+	const raw = fs.readFileSync(at, 'utf8');
+	let rec;
+	try { rec = JSON.parse(raw); } catch (e) { return fail(`the record is not JSON (${e.message.split('\n')[0]})`); }
+	if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return fail('the record is not a JSON object');
+	const items = Array.isArray(rec.items) ? rec.items.filter((i) => i && typeof i === 'object') : [];
+	const fixes = rec.sweep && Array.isArray(rec.sweep.fixes) ? rec.sweep.fixes.filter((f) => f && typeof f === 'object') : [];
+	const sweepSha = rec.sweep && /^[0-9a-f]{40}$/.test(String(rec.sweep.commit || '')) && git(['cat-file', '-e', `${rec.sweep.commit}^{commit}`]).status === 0 ? rec.sweep.commit : null;
+	const diff = git(['diff', '--name-only', '-z', '--end-of-options', trust.sha, 'HEAD', '--', 'tests']);
+	if (diff.status !== 0) return fail(`git diff failed: ${String(diff.stderr).trim()}`);
+	const changed = diff.stdout.split('\0').filter((p) => TEST_PATH.test(p)).sort();
+	const specs = [];
+	for (const f of changed) { specs.push(`HEAD:${f}`, `${trust.sha}:${f}`); if (sweepSha) specs.push(`${sweepSha}:${f}`); }
+	const blobs = specs.length ? catBatch(root, env, specs) : new Map();
+	if (blobs === null) return fail('git cat-file --batch failed');
+	const parsedAt = (spec) => { const t = blobs.get(spec); return t === undefined || t === null ? null : whyRule.tests(t); };
+	const newKeys = [];
+	const runs = new Map();
+	for (const f of changed) {
+		const text = blobs.get(`HEAD:${f}`);
+		if (typeof text !== 'string') continue;
+		const now = parsedAt(`HEAD:${f}`);
+		const was = parsedAt(`${trust.sha}:${f}`) || new Map();
+		const exec = new Set(executingNamesOf(text));
+		runs.set(f, exec);
+		for (const name of [...now.keys()].sort()) if (!was.has(name) && exec.has(name)) newKeys.push(`${f}::${name}`);
+	}
+	const runsKey = (k) => { const c = k.indexOf('::'); const s = runs.get(k.slice(0, c)); return !!s && s.has(k.slice(c + 2)); };
+	const named = new Set([...items.flatMap((i) => [i.test, ...(Array.isArray(i.tests) ? i.tests : [])]), ...fixes.map((f) => f.test)].filter((k) => typeof k === 'string'));
+	const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const tokenIn = (id, name) => new RegExp(`(?<![A-Za-z0-9._-])${esc(id)}(?![A-Za-z0-9._-])`).test(name);
+	// A fix row needs a test when its own does not run: missing, a bad key, or a skip. NO_TEST and META_ONLY rows are valid as they are.
+	const needs = (f) => typeof f.test !== 'string' || (f.test !== NO_TEST && f.test !== META_ONLY && !(TEST_KEY.test(f.test) && runsKey(f.test)));
+	const out = { fixes: [], items: [], skippedPostSweep: [], unmatched: [] };
+	const used = new Set();
+	for (const f of fixes) {
+		if (!needs(f)) continue;
+		const ids = [f.id, f.finding].filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim());
+		const hit = newKeys.filter((k) => !named.has(k) && !used.has(k) && ids.some((id) => tokenIn(id, k.slice(k.indexOf('::') + 2))));
+		if (hit.length === 1) { used.add(hit[0]); out.fixes.push({ id: f.id, test: hit[0] }); }
+		else if (hit.length > 1) out.unmatched.push(...hit.map((k) => `${k} (several tests name fix ${f.id})`));
+	}
+	const owner = (file) => { const who = items.filter((i) => (Array.isArray(i.tests) ? i.tests : []).some((t) => typeof t === 'string' && t.startsWith(`${file}::`))); return who.length === 1 ? who[0] : null; };
+	for (const k of newKeys) {
+		if (named.has(k) || used.has(k)) continue;
+		const c = k.indexOf('::');
+		const file = k.slice(0, c);
+		if (sweepSha && !hasName(parsedAt(`${sweepSha}:${file}`), k.slice(c + 2))) { out.skippedPostSweep.push(k); continue; }
+		const it = owner(file);
+		if (it) { out.items.push({ id: it.id, test: k }); used.add(k); } else out.unmatched.push(k);
+	}
+	if (write) {
+		for (const x of out.fixes) fixes.find((f) => f.id === x.id).test = x.test;
+		for (const x of out.items) { const it = items.find((i) => i.id === x.id); it.tests = [...it.tests, x.test]; }
+		const unit = /\n\t"/.test(raw) ? '\t' : 2;
+		fs.writeFileSync(at, `${JSON.stringify(rec, null, unit)}${raw.endsWith('\n') ? '\n' : ''}`);
+	}
+	process.stdout.write(`${JSON.stringify({ written: write, ...out }, null, 2)}\n`);
+	return 0;
+}
+// A parsed test map holds the name, or a loop template that matches it.
+function hasName(m, name) {
+	return !!m && (m.has(name) || [...m.loops].some((l) => new RegExp(`^${l.split(/\$\{[^}]*\}/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*?')}$`).test(name)));
 }
 
 // --draft-tests: new test names on origin/main..HEAD, mapped to plan units by a disjoint Files cell, else unmapped.
@@ -2155,6 +2316,10 @@ if (RUN_DIRECTLY && process.argv[2] === '--tag-parity') {
 	process.exitCode = fromPlanMain(process.argv.slice(3));
 } else if (RUN_DIRECTLY && process.argv[2] === '--parity') {
 	process.exitCode = parityMain(process.argv.slice(3));
+} else if (RUN_DIRECTLY && process.argv[2] === '--parity-static') {
+	process.exitCode = parityStaticMain(process.argv.slice(3));
+} else if (RUN_DIRECTLY && process.argv[2] === '--sync-tests') {
+	process.exitCode = syncTestsMain(process.argv.slice(3));
 } else if (RUN_DIRECTLY && process.argv[2] === '--draft-tests') {
 	process.exitCode = draftTestsMain(process.argv.slice(3));
 } else if (RUN_DIRECTLY) {

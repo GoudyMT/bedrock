@@ -12,12 +12,14 @@
 //   1 : enforce-mode walk fault (emits sb.v1 springboard within 250 B CLI / 128 B hook)
 //   2 : bad arguments
 //   3 : INFRA (GitHub API 5xx / network failure when checking live main health)
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { formatSpringboard } from '../user/kit-tools/springboard-core.mjs';
+import { computeRowSha256 } from './script-helpers.mjs';
+
+export { computeRowSha256 };
 
 export const SHADOW_ID = 'shadow-intake-196-ci-parity-forward-walk';
 export const SHADOW_REL_PATH = `shadow/${SHADOW_ID}.jsonl`;
@@ -67,13 +69,6 @@ export function parseArgs(args) {
 function defaultExec(cmd, args, cwd) {
 	const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 4500, maxBuffer: 8 * 1024 * 1024 });
 	return { status: r.status ?? 1, stdout: r.stdout || '', stderr: r.stderr || (r.error ? r.error.message : '') };
-}
-
-export function computeRowSha256(row) {
-	const keys = Object.keys(row || {}).filter((k) => k !== 'rowSha256').sort();
-	const canon = {};
-	for (const k of keys) canon[k] = row[k];
-	return crypto.createHash('sha256').update(JSON.stringify(canon)).digest('hex');
 }
 
 function safeAppendShadowRow(logPath, rowObj) {

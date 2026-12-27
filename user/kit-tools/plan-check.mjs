@@ -40,7 +40,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { units, faults } from './plan-graph.mjs';
-import { contractFaults, rolloverAccounting, p0Faults, releaseRow } from './plan-preflight-core.mjs';
+import { contractFaults, rolloverAccounting, p0Faults, releaseRow, compareSemver, selfHostSkewFiles, formatUntrustedVerifyDetail } from './plan-preflight-core.mjs';
+import { resolveTrustedVerify, installRecord, hasVerifyRecord, defaultClaudeHome } from './trusted-verify.mjs';
 import { checkLiveBase } from './live-base-check.mjs';
 import { SECURITY_WAVE_MAX } from './tier-budget.mjs';
 import safeSpawn from './safe-spawn.cjs';
@@ -1399,6 +1400,33 @@ function roundZeroFaults(root) {
 	return [`round zero (${ROUND_ZERO.join('/')}) does not pass: ${first.slice(0, 160)}`];
 }
 
+const SELF_HOST_VERIFY_MS = 120000;
+const isKitTree = (root) => fs.existsSync(path.join(root, 'kit.config.json')) && fs.existsSync(path.join(root, 'scripts', 'kit.mjs')) && fs.existsSync(path.join(root, 'rules'));
+
+// Intake #225-C5: on a kit tree, run the INSTALLED quick verify at S0, the way the sweep will, so an installed kit that is
+// older than this tree fails here and not 26 minutes later in the sweep. The script is the one the install record hashes
+// (trusted-verify.mjs, SPOF-04): never the branch's own scripts/verify.mjs. No kit tree, or an install record that names no
+// verify script (CI, an adopter), is no check. A record that names one the disk does not match fails closed.
+function selfHostVerifyPreflight(root, text, notes) {
+	if (!root || !isKitTree(root)) return [];
+	const home = defaultClaudeHome();
+	const record = installRecord(home);
+	if (!hasVerifyRecord(record)) return [];
+	let treeVersion = '';
+	try { treeVersion = fs.readFileSync(path.join(root, 'VERSION'), 'utf8').trim(); } catch { /* no VERSION file: no version note */ }
+	if (typeof record.version === 'string' && compareSemver(record.version, treeVersion) === -1) {
+		notes.push(`self-host verify: the installed kit ${record.version} is older than this tree ${treeVersion}; its verify may reject the new files`);
+	}
+	const coupled = selfHostSkewFiles(unitFileRows(text).flatMap((u) => fileMarks(u.files).map((f) => f.file)));
+	if (coupled.length) notes.push(`self-host verify: this plan touches files the installed verify reads: ${coupled.join(', ')}`);
+	const script = resolveTrustedVerify({ repoRoot: root, home });
+	if (!script) return ['self-host verify: the installed verify script does not match its install record, so it was not run: run install user again from a released kit'];
+	const ran = spawnSync(process.execPath, [script, '--quick'], { cwd: root, encoding: 'utf8', timeout: SELF_HOST_VERIFY_MS, windowsHide: true, maxBuffer: 1 << 24 });
+	if (ran.status === 0) return [];
+	const detail = formatUntrustedVerifyDetail(ran.stdout, ran.stderr || (ran.error ? ran.error.message : ''));
+	return [`self-host verify: the installed kit's quick verify fails on this tree: run node ${script.split(path.sep).join('/')} --quick from the checkout and fix what it names${detail ? ` (${detail})` : ''}`];
+}
+
 // The checks --preflight makes beside the unit checks: the base, the Contracts section, the unit cap, the last release and
 // round zero. Returns the faults and the parts of the lock they fill.
 function lifecycleFaults(args, text, base) {
@@ -1454,6 +1482,7 @@ function lifecycleFaults(args, text, base) {
 	}
 	// Intake #196 Inc 0: forward-walk runs on all plans including C7 hotfix escapes (zero size exemptions).
 	found.push(...forwardWalkFaults(root, base));
+	found.push(...selfHostVerifyPreflight(root, text, notes));
 	if (!args.skipLocalGate) found.push(...roundZeroFaults(root));
 	return { found, notes, priorRelease, priorRollover, p0Overrides: cap.overrides };
 }

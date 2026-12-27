@@ -340,8 +340,7 @@ test('S1 C2 judgment guard hook reads every shell tool and spelling of a paid ru
 	assert.deepEqual(faults, []);
 });
 
-// why: catches the judgment guard hook missing from the guard's user hooks, so no shell paid run is ever judged, or one
-// that ignores its hold's log mode
+// why: guard proof: judgment guard hook routes paid shell runs and honors its hold mode with installed kit-tools
 test('S1 C2 guard.cjs runs the judgment guard hook on a paid shell run and honors its hold mode', () => {
 	const { routes } = createRequire(import.meta.url)(path.resolve('project/.claude/guard.cjs'));
 	assert.ok(routes('Bash', { tool_input: { command: 'c"laude" -p x' } }).includes('judgment-guard.cjs'), 'a paid Bash run routes to the hook');
@@ -355,6 +354,8 @@ test('S1 C2 guard.cjs runs the judgment guard hook on a paid shell run and honor
 		fs.copyFileSync(path.resolve('user/kit-hooks/hold-mode.cjs'), path.join(home, 'kit-hooks', 'hold-mode.cjs'));
 		fs.writeFileSync(path.join(home, 'kit-hooks', 'holds.json'), JSON.stringify({ holds: [{ id: 'judgment-guard', hook: 'judgment-guard.cjs', mode, tier: 'high' }] }));
 		fs.copyFileSync(TOOL, path.join(home, 'kit-tools', 'judgment-guard.mjs'));
+		assert.equal(fs.existsSync(path.resolve('user/kit-tools/tool-helpers.cjs')), true, 'missing tool-helpers.cjs');
+		fs.copyFileSync(path.resolve('user/kit-tools/tool-helpers.cjs'), path.join(home, 'kit-tools', 'tool-helpers.cjs'));
 		const files = Object.fromEntries(['judgment-guard.cjs', 'hold-mode.cjs', 'holds.json'].map((f) => [`kit-hooks/${f}`, sha(fs.readFileSync(path.join(home, 'kit-hooks', f)))]));
 		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files }));
 		const root = repo();

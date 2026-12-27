@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isPrintableAsciiBuffer } from './tool-helpers.cjs';
 
 const _require = createRequire(import.meta.url);
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -143,16 +144,6 @@ export function emitEvt0401Shadow(record = {}, opts = {}) {
 	}
 }
 
-function isAsciiBuf(buf) {
-	for (let i = 0; i < buf.length; i += 1) {
-		const b = buf[i];
-		if (b >= 0x20 && b <= 0x7e) continue;
-		if (b === 0x0a || b === 0x0d || b === 0x09) continue;
-		return false;
-	}
-	return true;
-}
-
 export function readWarmLaneRollbackLatch(commonDir) {
 	try {
 		const mod = _require('./lane-ctl.mjs');
@@ -172,7 +163,7 @@ export function readWarmLaneRollbackLatch(commonDir) {
 		fd = fs.openSync(file, fs.constants.O_RDONLY | O_NOFOLLOW);
 		const buf = fs.readFileSync(fd);
 		if (buf.length > 4096) return { active: true, present: true, reason: 'size_exceeded' };
-		if (!isAsciiBuf(buf)) return { active: true, present: true, reason: 'non_ascii' };
+		if (!isPrintableAsciiBuffer(buf)) return { active: true, present: true, reason: 'non_ascii' };
 		const doc = JSON.parse(buf.toString('utf8'));
 		if (!doc || typeof doc !== 'object' || Array.isArray(doc) || typeof doc.active !== 'boolean') {
 			return { active: true, present: true, reason: 'corrupt_json' };

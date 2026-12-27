@@ -8,7 +8,7 @@
 // zero auto-PR/merge, rollbackLatchPath: null). Pure ASCII, Node built-ins only.
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { lstatOrNull, runDirectly as runDirectlyOf } from './tool-helpers.cjs';
 
 export const MAX_FILE_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_IDLE_GAP_MS = 600_000;
@@ -47,15 +47,6 @@ const PS_CMDLET_RE = /^[A-Z][a-z]+-[A-Z][A-Za-z]{1,32}$/;
 
 function round1(n) {
 	return Math.round(n * 10) / 10;
-}
-
-function lstatOrNull(p) {
-	try {
-		return fs.lstatSync(p);
-	} catch (e) {
-		if (e && e.code === 'ENOENT') return null;
-		throw e;
-	}
 }
 
 function toAscii(s) {
@@ -617,11 +608,7 @@ export function main(argv) {
 }
 
 function runDirectly() {
-	try {
-		return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
-	} catch {
-		return false;
-	}
+	return runDirectlyOf(import.meta.url);
 }
 
 if (runDirectly()) {

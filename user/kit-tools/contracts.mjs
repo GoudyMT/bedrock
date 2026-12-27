@@ -8,6 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { MODEL_CATALOG, canonicalModelId, modelFamilyOf as catalogFamilyOf, rank as catalogRank } from './model-table.mjs';
+import { canonJson, isLinkPath, sameRepo } from './tool-helpers.cjs';
+import { hasSymlinkAncestor } from './safe-read.mjs';
 
 export const EVENT_MAX_BYTES = 512;
 export const BUILD_STAGE_MAX_BYTES = 400;
@@ -539,11 +541,6 @@ const SKEW_MS = 30 * 1000;
 // An owner's ack is a local terminal or a passkey tap; an agent's or a prompt's word is no ack.
 const OWNER_ACK_METHODS = Object.freeze(['local-tty', 'm7-passkey']);
 
-function canonJson(v) {
-	if (Array.isArray(v)) return `[${v.map((x) => (x === undefined ? 'null' : canonJson(x))).join(',')}]`;
-	if (isObject(v)) return `{${Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonJson(v[k])}`).join(',')}}`;
-	return JSON.stringify(v === undefined ? null : v);
-}
 const receiptMac = (doc, key) => {
 	const body = { ...doc };
 	delete body.hmac;
@@ -573,18 +570,6 @@ function receiptSigned(doc, key) {
 	} catch {
 		return false;
 	}
-}
-
-// Two repo folders are one when their real paths match (case folded on Windows, either slash).
-function sameRepo(a, b) {
-	if (typeof a !== 'string' || typeof b !== 'string' || a === '' || b === '') return false;
-	const norm = (p) => {
-		let full = path.resolve(p);
-		try { full = fs.realpathSync.native(full); } catch { /* a folder that is gone is read as written */ }
-		full = full.replace(/\\/g, '/');
-		return process.platform === 'win32' ? full.toLowerCase() : full;
-	};
-	return norm(a) === norm(b);
 }
 
 /**
@@ -643,29 +628,8 @@ export function recordNameOf(dir) {
 	return `${full.replace(/[^A-Za-z0-9]/g, '-').slice(0, 100)}-${sha256Hex(full).slice(0, 10)}`;
 }
 
-function isLinkPath(p) {
-	try {
-		if (fs.lstatSync(p).isSymbolicLink()) return true;
-		fs.readlinkSync(p);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
-export function hasSymlinkAncestor(targetPath, stopAt = null) {
-	const abs = path.resolve(targetPath);
-	const stop = stopAt ? path.resolve(stopAt) : null;
-	let cur = abs;
-	while (true) {
-		if (isLinkPath(cur)) return true;
-		if (stop && cur.toLowerCase() === stop.toLowerCase()) break;
-		const parent = path.dirname(cur);
-		if (parent === cur) break;
-		cur = parent;
-	}
-	return false;
-}
+// The ancestor check lives in safe-read.mjs; this export keeps every existing import from contracts.mjs working.
+export { hasSymlinkAncestor };
 
 function regularFile(file) {
 	const st = fs.lstatSync(file, { throwIfNoEntry: false });

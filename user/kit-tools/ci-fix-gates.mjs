@@ -9,6 +9,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { canonJson } from './tool-helpers.cjs';
+import { hasSymlinkAncestor, readBoundedFile, SAFE_READ_MAX_BYTES, SafeReadError } from './safe-read.mjs';
 
 const require = createRequire(import.meta.url);
 const kitTemp = require('./kit-temp.cjs');
@@ -69,14 +71,6 @@ function sha256Hex(input) {
 	return crypto.createHash('sha256').update(input).digest('hex');
 }
 
-function canonJson(v) {
-	if (Array.isArray(v)) return `[${v.map((x) => (x === undefined ? 'null' : canonJson(x))).join(',')}]`;
-	if (isObject(v)) {
-		return `{${Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonJson(v[k])}`).join(',')}}`;
-	}
-	return JSON.stringify(v === undefined ? null : v);
-}
-
 const systemLink = (p) => process.platform === 'darwin' && ['/var', '/tmp', '/etc'].includes(p);
 
 function isLinkPath(p) {
@@ -88,21 +82,6 @@ function isLinkPath(p) {
 	} catch {
 		return false;
 	}
-}
-
-function hasSymlinkAncestor(targetPath, stopAt = null) {
-	const abs = path.resolve(targetPath);
-	const stop = stopAt ? path.resolve(stopAt) : null;
-	const fold = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
-	let cur = abs;
-	for (;;) {
-		if (isLinkPath(cur)) return true;
-		if (stop && fold(cur) === fold(stop)) break;
-		const up = path.dirname(cur);
-		if (up === cur) break;
-		cur = up;
-	}
-	return false;
 }
 
 function gitRun(cwd, args, { timeout = 30000 } = {}) {
@@ -148,15 +127,14 @@ export function logGateFault(repoRoot, gate, cause) {
 
 function readSafeRegularAscii(filePath, { maxBytes = RECEIPT_MAX_BYTES, stopAt = null } = {}) {
 	const abs = path.resolve(filePath);
-	if (hasSymlinkAncestor(abs, stopAt) || isLinkPath(abs)) {
-		return { ok: false, exists: true, code: 'SYMLINK_REJECTED', error: `symlink or junction rejected: ${abs}` };
+	let text;
+	try {
+		text = readBoundedFile(abs, { maxBytes, stopAt }).toString('utf8');
+	} catch (err) {
+		if (!(err instanceof SafeReadError)) throw err;
+		// The same result shape as before the shared reader; only MISSING_FILE reports exists: false.
+		return { ok: false, exists: err.code !== 'MISSING_FILE', code: err.code, error: err.message };
 	}
-	const st = fs.lstatSync(abs, { throwIfNoEntry: false });
-	if (!st) return { ok: false, exists: false, code: 'MISSING_FILE', error: `file is missing: ${abs}` };
-	if (st.isSymbolicLink() || !st.isFile()) return { ok: false, exists: true, code: 'NOT_REGULAR_FILE', error: `not a regular file: ${abs}` };
-	if (st.nlink !== 1) return { ok: false, exists: true, code: 'HARDLINK_REJECTED', error: `hardlink rejected (nlink=${st.nlink}): ${abs}` };
-	if (st.size > maxBytes) return { ok: false, exists: true, code: 'FILE_OVERSIZE', error: `file exceeds ${maxBytes} bytes: ${abs}` };
-	const text = fs.readFileSync(abs, 'utf8');
 	if (!PRINTABLE_ASCII_TEXT.test(text)) {
 		return { ok: false, exists: true, code: 'NON_ASCII_FILE', error: `non-ASCII or control bytes rejected: ${abs}` };
 	}
@@ -350,7 +328,7 @@ export function isNonceUsed(repoRoot, nonce, { nonceLogPath = null } = {}) {
 	const file = nonceLogPath ? path.resolve(nonceLogPath) : (common ? path.join(common, USED_NONCES_REL) : null);
 	if (!file) return { ok: false, used: true, error: 'cannot resolve nonce log path' };
 	const stopAt = nonceLogPath ? null : common;
-	const read = readSafeRegularAscii(file, { maxBytes: 1024 * 1024, stopAt });
+	const read = readSafeRegularAscii(file, { maxBytes: SAFE_READ_MAX_BYTES, stopAt });
 	if (!read.exists) return { ok: true, used: false };
 	if (!read.ok) return { ok: false, used: true, error: read.error };
 	for (const line of read.text.split(/\r?\n/)) {

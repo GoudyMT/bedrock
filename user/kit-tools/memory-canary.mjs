@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { hasSymlinkAncestor } from './contracts.mjs';
 import { MemorySecurityError, renameWithRetry } from './memory-core.mjs';
+import { isLinkPath, isPureAsciiBuffer, validateKitGuardKeyPath as validateKeyPathWith } from './tool-helpers.cjs';
 
 export const CANARY_RECEIPT_MAX_BYTES = 400;
 export const CANARY_RECEIPT_FIELDS = Object.freeze([
@@ -44,29 +45,6 @@ function isObject(v) {
 	return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
-function foldCase(s) {
-	return process.platform === 'win32' ? String(s).toLowerCase() : String(s);
-}
-
-function isLinkPath(p) {
-	try {
-		if (fs.lstatSync(p).isSymbolicLink()) return true;
-		fs.readlinkSync(p);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
-function isPureAsciiBuffer(buf) {
-	for (let i = 0; i < buf.length; i += 1) {
-		const b = buf[i];
-		if (b === 0x09 || b === 0x0a || b === 0x0d) continue;
-		if (b < 0x20 || b > 0x7e) return false;
-	}
-	return true;
-}
-
 function emitLog(logger, entry) {
 	if (typeof logger !== 'function') return;
 	try {
@@ -94,69 +72,8 @@ function makeDecision({ ok, leaked = false, reason = null, code = null, receipt 
 	};
 }
 
-function isInsideDir(targetAbs, dirAbs) {
-	const rel = path.relative(dirAbs, targetAbs);
-	return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-}
-
-function isWorkingTreeKeyPath(absKeyPath, { repoRoot = null, commonDir = null, stopAt = null } = {}) {
-	if (repoRoot) {
-		const absRepo = path.resolve(repoRoot);
-		if (isInsideDir(absKeyPath, absRepo)) {
-			const allowedCommon = commonDir ? path.resolve(commonDir) : path.join(absRepo, '.git');
-			const allowedGuard = path.join(allowedCommon, 'kit-guard');
-			if (!isInsideDir(absKeyPath, allowedGuard)) {
-				return true;
-			}
-		}
-	}
-
-	// Walk up from parent of the kit-guard directory: reject if inside a git working tree (outside .git).
-	let cur = path.dirname(absKeyPath);
-	while (true) {
-		const base = foldCase(path.basename(cur));
-		if (base === 'kit-guard') {
-			cur = path.dirname(cur);
-			break;
-		}
-		const parent = path.dirname(cur);
-		if (parent === cur) return false;
-		cur = parent;
-	}
-
-	const stopAbs = stopAt ? path.resolve(stopAt) : null;
-	while (true) {
-		if (foldCase(path.basename(cur)) === '.git') return false;
-		const dotGit = fs.lstatSync(path.join(cur, '.git'), { throwIfNoEntry: false });
-		if (dotGit) return true;
-		if (stopAbs && foldCase(cur) === foldCase(stopAbs)) break;
-		const parent = path.dirname(cur);
-		if (parent === cur) break;
-		cur = parent;
-	}
-	return false;
-}
-
 function validateKitGuardKeyPath(rawPath, opts = {}) {
-	if (typeof rawPath !== 'string' || rawPath.trim() === '') {
-		return { ok: false, reason: 'missing_key_path', code: 'MISSING_KEY_PATH', keyPath: null };
-	}
-	if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rawPath) || !path.isAbsolute(rawPath)) {
-		return { ok: false, reason: 'invalid_key_path', code: 'INVALID_KEY_PATH', keyPath: null };
-	}
-	const abs = path.resolve(rawPath);
-	const stopAt = opts.stopAt ? path.resolve(opts.stopAt) : null;
-	if (hasSymlinkAncestor(abs, stopAt) || isLinkPath(abs)) {
-		return { ok: false, reason: 'symlink_rejected', code: 'SYMLINK_REJECTED', keyPath: null };
-	}
-	const dirParts = abs.split(path.sep).filter(Boolean).slice(0, -1);
-	if (!dirParts.some((seg) => foldCase(seg) === 'kit-guard')) {
-		return { ok: false, reason: 'key_path_outside_kit_guard', code: 'INVALID_KEY_PATH', keyPath: null };
-	}
-	if (isWorkingTreeKeyPath(abs, opts)) {
-		return { ok: false, reason: 'working_tree_key_rejected', code: 'WORKING_TREE_KEY_REJECTED', keyPath: null };
-	}
-	return { ok: true, reason: null, code: null, keyPath: abs };
+	return validateKeyPathWith(rawPath, opts, hasSymlinkAncestor);
 }
 
 /**

@@ -16,12 +16,13 @@ import { BLANK, commitOf, countGate, gitOut, gitRun, gitShow, isTestFile, testsI
 import { readRedRunKey, verifyProofRow } from './contracts.mjs';
 import { appendEpisodeBestEffort, appendEventBestEffort } from './event-log.mjs';
 import { formatSpringboard } from './springboard-core.mjs';
+import { runDirectly as runDirectlyOf } from './tool-helpers.cjs';
 
 const UNCHECKED = new Set(['chore', 'docs', 'build', 'ci']);
 const MIXED = 'mixed: the commit touches source and test files; split it';
 const NO_RED = 'no red commit before it';
 const NO_RED_TEST = 'test changed without a red test; use retest:';
-const USAGE = 'usage: node unit-check.mjs <base>..<head> [--repo <dir>] [--timeout <ms>] [--plan <plan.md> --unit <id>] [--workers <n>] [--mode hybrid-sharded|kit-only|ci-unit-check] [--ci-parity] (node:test projects only)\n';
+const USAGE = 'usage: node unit-check.mjs <base>..<head> [--repo <dir>] [--timeout <ms>] [--plan <plan.md> --unit <id>] [--workers <n>] [--mode hybrid-sharded|kit-only|ci-unit-check] [--ci-parity] [--test-check-base <rev>] (node:test projects only)\n';
 const MODES = new Set(['hybrid-sharded', 'kit-only', 'ci-unit-check']);
 const MAX_WORKERS = Math.min(os.cpus().length, 8);
 // A node:test file of a tree: the files the full run takes, not the helpers that sit in a tests folder.
@@ -380,9 +381,13 @@ function parseArgs(argv) {
 	const out = { repo: process.cwd(), timeout: 120000, mode: 'hybrid-sharded', workers: Math.min(MAX_WORKERS, 4) };
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i];
-		if (['--repo', '--timeout', '--plan', '--unit', '--workers', '--mode'].includes(a)) {
+		if (a === '--no-test-check') return { error: '--no-test-check is refused: the unit test check cannot be turned off' };
+		if (['--repo', '--timeout', '--plan', '--unit', '--workers', '--mode', '--test-check-base'].includes(a)) {
 			const v = argv[++i];
-			if (a === '--workers') {
+			if (a === '--test-check-base') {
+				if (v === undefined || v === '' || v.startsWith('-')) return { error: '--test-check-base takes a commit or ref' };
+				out.testCheckBase = v;
+			} else if (a === '--workers') {
 				if (v === undefined || !/^\d+$/.test(v) || Number(v) < 1 || Number(v) > MAX_WORKERS) return { error: `--workers takes a whole number from 1 to ${MAX_WORKERS} (min of the cpus and 8), got ${JSON.stringify(v)}` };
 				out.workers = Number(v);
 			} else if (a === '--mode') {
@@ -450,6 +455,107 @@ export function parityFaults(repo, base, verifyOverride) {
 	return [`ci-parity: CI's tracked-tree checks did not pass (exit ${r.status ?? r.signal})`, `${r.stdout || ''}${r.stderr || ''}`.trim().slice(-4000)];
 }
 
+// #225-C1: the unit's test files are graded by the kit's test-check (A1..A6) at unit exit, from a TRUSTED copy only (R5-F7):
+// a unit that edits test-check.mjs or its helpers must never grade itself with them. The tool is never switched off by a
+// flag or an env var; its one rollback is kit.config.json unitTestCheck:false read at the default main's merge-base (not
+// from HEAD, not from --test-check-base), or git revert (rollbackLatchPath: null).
+const TEST_CHECK_TIMEOUT_MS = 180000;
+const TEST_CHECK_FILE = /^tests\/.*\.test\.mjs$/;
+const DEFAULT_MAIN_REFS = ['origin/main', 'main', 'origin/master', 'master'];
+// The tool and its 5 helpers: a change to any of them, in a repo the trusted copy sits inside, voids the check.
+const TEST_CHECK_DEPS = ['scripts/test-check.mjs', 'scripts/mutation-check.mjs', 'scripts/test-run.mjs', 'user/kit-hooks/why-rule.cjs', 'project/.claude/kit-temp.cjs', 'user/kit-tools/unit-check.mjs'];
+
+// The merge-base of HEAD and the first default branch that exists, or null.
+export function defaultMainBase(repo) {
+	for (const ref of DEFAULT_MAIN_REFS) {
+		const tip = gitRun(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
+		if (tip.status !== 0) continue;
+		const mb = gitRun(repo, ['merge-base', 'HEAD', tip.stdout.trim()]);
+		if (mb.status === 0 && /^[0-9a-f]{40,64}$/.test(mb.stdout.trim())) return mb.stdout.trim();
+	}
+	return null;
+}
+
+// The unit's test files of a range that test-check.mjs reads (tests/**/*.test.mjs), sorted.
+export function rangeTestFiles(repo, hashes) {
+	return [...new Set(hashes.flatMap((h) => commitOf(repo, h).tests))].filter((f) => TEST_CHECK_FILE.test(f)).sort();
+}
+
+// The base the unit's tests are graded against: --test-check-base when given (a strict ancestor of HEAD, never HEAD),
+// else the default main's merge-base. Returns { base } or { error } (exit 2).
+export function resolveTestCheckBase(repo, explicit) {
+	if (explicit === undefined) return { base: defaultMainBase(repo) };
+	const rev = gitRun(repo, ['rev-parse', '--verify', '--quiet', `${explicit}^{commit}`]);
+	const head = gitRun(repo, ['rev-parse', 'HEAD']);
+	if (rev.status !== 0 || head.status !== 0) return { error: `--test-check-base ${JSON.stringify(explicit)} is not a commit` };
+	const sha = rev.stdout.trim();
+	if (sha === head.stdout.trim()) return { error: '--test-check-base is HEAD: that grades no change' };
+	if (gitRun(repo, ['merge-base', '--is-ancestor', sha, 'HEAD']).status !== 0) return { error: `--test-check-base ${JSON.stringify(explicit)} is not an ancestor of HEAD` };
+	return { base: sha };
+}
+
+// True when kit.config.json at the default main's merge-base says unitTestCheck: false (the one rollback).
+function rolledBackAtMain(repo) {
+	const mb = defaultMainBase(repo);
+	if (mb === null) return false;
+	const shown = gitRun(repo, ['show', `${mb}:kit.config.json`]);
+	if (shown.status !== 0) return false;
+	try { return JSON.parse(shown.stdout).unitTestCheck === false; } catch { return false; }
+}
+
+const realOf = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+
+/**
+ * Faults from running the trusted test-check.mjs on a unit's own test files (#225-C1, R5-F7).
+ *
+ * Args:
+ *     repo: the unit's repo
+ *     opts.files: the unit's test files (repo-relative); none means nothing to grade
+ *     opts.explicitBase: a --test-check-base the caller already validated, else the default main's merge-base
+ *     opts.candidates: trusted copies of test-check.mjs in order (default: beside this tool, never repo/scripts)
+ *     opts.timeoutMs: kill time of the run; --budget is floor(timeoutMs * 0.8 / 1000) so K24 degrades before a kill
+ *
+ * Returns:
+ *     A list of fault lines, empty when the check passed, was rolled back at main or had nothing to grade
+ */
+export function unitTestCheckFaults(repo, { files = [], explicitBase, candidates, timeoutMs = TEST_CHECK_TIMEOUT_MS } = {}) {
+	if (files.length === 0) return [];
+	if (rolledBackAtMain(repo)) {
+		process.stdout.write('unit test check: rolled back by kit.config.json unitTestCheck: false at the default main\'s merge-base\n');
+		return [];
+	}
+	const list = candidates ?? [
+		fileURLToPath(new URL('../../scripts/test-check.mjs', import.meta.url)),
+		fileURLToPath(new URL('./runtime/scripts/test-check.mjs', import.meta.url)),
+		fileURLToPath(new URL('./test-check.mjs', import.meta.url)),
+	];
+	const script = list.find((p) => fs.existsSync(p));
+	if (!script) return [`unit test check: no trusted test-check.mjs beside unit-check.mjs (looked for ${list.join(', ')}); reinstall the kit`];
+	const based = resolveTestCheckBase(repo, explicitBase);
+	if (based.error) return [`unit test check: ${based.error}`];
+	if (based.base === null) return [`unit test check: no default branch (${DEFAULT_MAIN_REFS.join(', ')}) to take the base from; fetch it or pass --test-check-base`];
+	const rel = path.relative(realOf(repo), realOf(script));
+	if (rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+		// The copy sits inside the repo under test: it, or a helper it loads, must be the default main merge-base's own,
+		// never this unit's edit (even when --test-check-base points to a later commit on the branch).
+		const trustBase = defaultMainBase(repo);
+		if (trustBase === null) return ['unit test check: the trusted test-check.mjs sits inside this repo and no default branch merge-base exists to verify it is unmodified (run unit-check from the installed kit)'];
+		const moved = new Set([
+			...gitRun(repo, ['diff', '--name-only', trustBase, '--', ...TEST_CHECK_DEPS]).stdout.split('\n'),
+			...gitRun(repo, ['status', '--porcelain', '--untracked-files=all', '--', ...TEST_CHECK_DEPS]).stdout.split('\n').map((l) => l.slice(3)),
+		].map((s) => s.trim()).filter(Boolean));
+		if (moved.size) return [`unit test check: the trusted test-check.mjs sits inside this repo and ${[...moved].sort().join(', ')} changed since ${trustBase.slice(0, 9)} or is dirty; a change cannot grade itself (run unit-check from the installed kit)`];
+	}
+	const budget = Math.floor(timeoutMs * 0.8 / 1000);
+	const fileArgs = files.flatMap((f) => ['--files', f]);
+	const r = spawnSync(process.execPath, [script, based.base, '--strict', '--budget', String(budget), ...fileArgs], { cwd: repo, env: childEnv(), encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+	if (r.status === 0) return [];
+	const tail = `${r.stdout || ''}${r.stderr || ''}`.trim().slice(-4000);
+	if (r.error?.code === 'ETIMEDOUT' || (r.status === null && r.signal)) return [`unit test check: timed out, killed after ${timeoutMs / 1000}s (budget ${budget}s): the unit's tests were not fully measured`, ...(tail ? [tail] : [])];
+	if (r.status === 1) return [`unit test check: findings in the unit's tests (test-check.mjs ${based.base.slice(0, 9)} --strict --files)`, tail];
+	return [`unit test check: could not run (exit ${r.status ?? r.signal})`, tail];
+}
+
 async function run(args) {
 	const { range, repo, timeout } = args;
 	if (gitRun(repo, ['rev-parse', '--git-dir']).status !== 0) {
@@ -470,6 +576,14 @@ async function run(args) {
 		process.stderr.write(`merge commit ${gitOut(repo, ['rev-parse', '--short', m]).trim()}: a merge is not checked; check the commits it brings in\n`);
 		return 2;
 	}
+	// A --test-check-base at HEAD or off HEAD's history grades nothing real: bad use, whatever the tree.
+	if (args.testCheckBase !== undefined) {
+		const based = resolveTestCheckBase(repo, args.testCheckBase);
+		if (based.error) {
+			process.stderr.write(`unit-check: ${based.error}\n`);
+			return 2;
+		}
+	}
 	if (args.mode === 'kit-only') {
 		const why = precheckRefusal(repo, args.unit);
 		if (why !== null) {
@@ -481,6 +595,8 @@ async function run(args) {
 	if (args.plan !== undefined) faults.push(...countGate(repo, hashes, args.plan, args.unit));
 	for (const n of notes) process.stdout.write(`${n}\n`);
 	if (args.ciParity) faults.push(...parityFaults(repo, range.split('..')[0]));
+	// #225-C1: on a kit tree, the unit's own test files get the trusted test-check (A1..A6) at unit exit.
+	if (isKitTree(repo)) faults.push(...unitTestCheckFaults(repo, { files: rangeTestFiles(repo, hashes), explicitBase: args.testCheckBase }));
 	const commonRes = gitRun(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
 	const branchRes = gitRun(repo, ['symbolic-ref', '--short', 'HEAD']);
 	const buildKey = (branchRes.status === 0 ? branchRes.stdout.trim() : 'build').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/\.{2,}/g, '.').replace(/^-+/, '').slice(0, 64).replace(/-+$/, '') || 'build';
@@ -504,6 +620,11 @@ async function main(argv) {
 		process.stderr.write(`${args ? `unit-check: ${args.error}\n` : ''}${USAGE}`);
 		return 2;
 	}
+	// #225-C1: an env switch is no way to turn the unit test check off; its presence is a fault, whatever its value.
+	if (process.env.KIT_UNIT_TEST_CHECK !== undefined) {
+		process.stderr.write('unit-check: KIT_UNIT_TEST_CHECK is refused: the unit test check cannot be turned off by the environment\n');
+		return 1;
+	}
 	try {
 		return await run(args);
 	} catch (e) {
@@ -514,11 +635,7 @@ async function main(argv) {
 
 // Runs only when started directly; real paths, so a junction or symlink still runs it.
 function runDirectly() {
-	try {
-		return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
-	} catch {
-		return false;
-	}
+	return runDirectlyOf(import.meta.url);
 }
 // Two-Phase RED assertion re-prove receipt: runs rebased test files and requires every target test to fail on an
 // assertion (never pass, skip, or crash) before signing a receipt row in <git-common>/kit-two-phase-red.jsonl.

@@ -33,6 +33,7 @@
   "testIntegrityHook": "enforce",
   "testIntegrityGate": { "mode": "shadow", "soakGate": "shadow-intake-155-test-integrity-gate", "rollbackLatchPath": null },
   "recoveryRail": { "mode": "enforce", "soakGate": "shadow-intake-169-recovery-rail", "rollbackLatchPath": null },
+  "crossOsCodeqlParity": { "mode": "shadow", "soakGate": "shadow-intake-225-c3-cross-os-codeql", "rollbackLatchPath": null },
   "shadow-intake-152-model-downshift": {
     "mode": "shadow",
     "rollbackLatchPath": null,

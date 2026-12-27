@@ -1100,3 +1100,119 @@ test('ci-fix hook: the lead is refused a free or diagnosed file while CI is red 
 	assert.ok(deny(check(swept, ...editOf(swept, 'docs/CHANGELOG.md', '# changes', '# changes\nx'), enforce)), 'the free changelog is refused to the lead after a sweep under enforce');
 	assert.ok(!deny(check(swept, ...editOf(swept, 'docs/CHANGELOG.md', '# changes', '# changes\nx'), {}, {})), 'shadow leaves it as it was');
 });
+
+// why: catches pairGateLines spilling unchanged 30m/30000ms lines when a tighter new job timeout or test timeout is added
+test('#223-C2: exact-match-first pairing allows bounded new workflow job timeout and tighter test cap without spilling unchanged lines', () => {
+	const root = mkRepo({ state: 'none' });
+	const wfBase = [
+		'name: CI',
+		'on: [pull_request]',
+		'jobs:',
+		'  a:',
+		'    runs-on: ubuntu-latest',
+		'    timeout-minutes: 15',
+		'    steps:',
+		'      - run: echo ok',
+		'  b:',
+		'    runs-on: ubuntu-latest',
+		'    timeout-minutes: 30',
+		'    steps:',
+		'      - run: echo ok',
+		'',
+	].join('\n');
+	const wfAdd10 = `${wfBase}  c:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n`;
+	const wfAdd30 = `${wfBase}  c:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n`;
+	write(root, '.github/workflows/ci.yml', wfBase);
+	assert.equal(deny(check(root, ...editOf(root, '.github/workflows/ci.yml', wfBase, wfAdd10))), false, 'new job with timeout-minutes: 10 <= 30 passes');
+	assert.equal(deny(check(root, ...editOf(root, '.github/workflows/ci.yml', wfBase, wfAdd30))), false, 'new job with timeout-minutes: 30 <= 30 passes');
+
+	const testBase = "test('slow', { timeout: 30000 }, () => {});\n";
+	const testAdd10 = `${testBase}test('fast', { timeout: 10 }, () => {});\n`;
+	write(root, 'tests/foo.test.mjs', testBase);
+	assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', testBase, testAdd10))), false, 'adding tighter timeout: 10 beside 30000 passes');
+
+	const testTwo = "test('short', { timeout: 1000 }, () => {});\ntest('slow', { timeout: 30000 }, () => {});\n";
+	write(root, 'tests/bar.test.mjs', testTwo);
+	assert.equal(deny(check(root, ...editOf(root, 'tests/bar.test.mjs', testTwo, testBase))), false, 'deleting short test with timeout: 1000 beside 30000 passes');
+});
+
+// why: catches new workflow job timeouts exceeding min(maxBaseTimeout, 30), 0-timeout, or non-numeric expressions bypassing the ceiling
+test('#223-C2: workflow ceiling holds >30m in recall/test-value, >maxBase in pr-body, 0-timeout, and non-numeric expressions', () => {
+	const root = mkRepo({ state: 'none' });
+	const recallBase = 'name: Recall\non: [workflow_dispatch]\njobs:\n  arm:\n    runs-on: ubuntu-latest\n    timeout-minutes: 120\n    steps:\n      - run: echo ok\n';
+	write(root, '.github/workflows/recall.yml', recallBase);
+	assert.equal(deny(check(root, ...editOf(root, '.github/workflows/recall.yml', recallBase, `${recallBase}  extra:\n    runs-on: ubuntu-latest\n    timeout-minutes: 120\n    steps:\n      - run: echo ok\n`))), true, 'new 120m job in recall.yml is held by 30m cap');
+	assert.equal(deny(check(root, ...editOf(root, '.github/workflows/recall.yml', recallBase, `${recallBase}  extra:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n`))), false, 'new 30m job in recall.yml passes');
+
+	const prBase = 'name: PR\non: [pull_request]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps:\n      - run: echo ok\n';
+	write(root, '.github/workflows/pr-body.yml', prBase);
+	assert.equal(deny(check(root, ...editOf(root, '.github/workflows/pr-body.yml', prBase, `${prBase}  extra:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n`))), true, 'new 10m job in pr-body.yml (>5m maxBase) is held');
+
+	const ciBase = 'name: CI\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n';
+	write(root, '.github/workflows/ci.yml', ciBase);
+	for (const bad of ['60', '0', '${{ fromJSON(env.T) }}', '${{ inputs.t || 10 }}', '"10"']) {
+		const next = `${ciBase}  extra:\n    runs-on: ubuntu-latest\n    timeout-minutes: ${bad}\n    steps:\n      - run: echo ok\n`;
+		assert.equal(deny(check(root, ...editOf(root, '.github/workflows/ci.yml', ciBase, next))), true, `new job with timeout-minutes: ${bad} must be held`);
+	}
+});
+
+// why: catches job-to-step relocation, zero-indent step decoy, block scalar decoy, or expression swap hiding a raised job timeout
+test('#223-C2: YAML job/step scoping blocks job-to-step relocation, zero-indent step, block scalar, and expression swap', () => {
+	const root = mkRepo({ state: 'none' });
+	const base = 'name: CI\non: [pull_request]\njobs:\n  minimal:\n    runs-on: ubuntu-latest\n    timeout-minutes: 4\n    steps:\n      - run: echo ok\n';
+	write(root, '.github/workflows/ci.yml', base);
+
+	const stepReloc = 'name: CI\non: [pull_request]\njobs:\n  minimal:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n        timeout-minutes: 4\n';
+	assert.equal(deny(check(root, ...editOf(root, '.github/workflows/ci.yml', base, stepReloc))), true, 'moving job timeout-minutes into a step must be held');
+
+	const zeroIndentStep = 'name: CI\non: [pull_request]\njobs:\n  minimal:\n    runs-on: ubuntu-latest\n    steps:\n    - timeout-minutes: 4\n      run: echo ok\n';
+	assert.equal(deny(check(root, ...editOf(root, '.github/workflows/ci.yml', base, zeroIndentStep))), true, 'zero-indent step - timeout-minutes: 4 must be held');
+
+	const exprSwap = 'name: CI\non: [pull_request]\njobs:\n  minimal:\n    runs-on: ubuntu-latest\n    timeout-minutes: ${{ fromJSON(env.T) }}\n    steps:\n      - run: echo ok\n        timeout-minutes: 4\n';
+	assert.equal(deny(check(root, ...editOf(root, '.github/workflows/ci.yml', base, exprSwap))), true, 'replacing job timeout with expression + step decoy must be held');
+
+	const blockDecoy = 'name: CI\non: [pull_request]\njobs:\n  minimal:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          timeout-minutes: 4\n';
+	assert.equal(deny(check(root, ...editOf(root, '.github/workflows/ci.yml', base, blockDecoy))), true, 'block scalar timeout-minutes decoy must be held');
+});
+
+// planted: {"file":"user/kit-hooks/ci-fix.cjs","was":"if (/^[\"']/.test(noExpr) || hasUnclosedYamlQuote(noExpr)) trusted = false;","to":"if (false) trusted = false;"}
+// why: guard proof: catches Opus R2/R3 YAML bypasses (flow collections, explicit keys, merges, anchors, dup jobs, and quote-decoys)
+test('#223-C2: YAML fail-closed blocks Opus R2/R3 flow, explicit-key, merge, anchor, duplicate, and quote-decoy attacks', () => {
+	const root = mkRepo({ state: 'none' });
+	const base = 'name: CI\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n';
+	write(root, '.github/workflows/ci.yml', base);
+
+	const attacks = [
+		['flow + explicit key', 'name: CI\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    env: { timeout-minutes: 10 }\n    ? timeout-minutes\n    : 360\n    steps:\n      - run: echo ok\n'],
+		['multiline flow brace', `${base}  b:\n    runs-on: ubuntu-latest\n    env: {\n      X: 1\n    }\n    timeout-minutes: 5\n    steps:\n      - run: echo ok\n`],
+		['multiline flow bracket', `${base}  b:\n    runs-on: ubuntu-latest\n    needs: [\n      a\n    ]\n    timeout-minutes: 5\n    steps:\n      - run: echo ok\n`],
+		['merge key <<:', `${base}  b:\n    <<: *a\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps:\n      - run: echo ok\n`],
+		['duplicate job id', `${base}  a:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps:\n      - run: echo ok\n`],
+		['Opus R3 double-quote decoy on new job', `${base}  b:\n    runs-on: ubuntu-latest\n    name: "decoy\n    timeout-minutes: 5\n    "\n    steps:\n      - run: echo ok\n`],
+		['Opus R3 single-quote decoy on new job', `${base}  b:\n    runs-on: ubuntu-latest\n    name: 'decoy\n    timeout-minutes: 5\n    '\n    steps:\n      - run: echo ok\n`],
+		['Opus R3 leading-quote key', 'name: CI\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    "timeout-minutes": 360\n    steps:\n      - run: echo ok\n'],
+	];
+	for (const [label, next] of attacks) {
+		assert.equal(deny(check(root, ...editOf(root, '.github/workflows/ci.yml', base, next))), true, `attack "${label}" must be held`);
+	}
+});
+
+// why: catches tighterTestCap permitting zero timeout, mid-range caps above min, S3F1 decoys, or loosening strict JS gate files
+test('#223-C2: tighterTestCap blocks timeout: 0, mid-range cap above min, S3F1 decoy, and keeps strict JS files 100% strict', () => {
+	const root = mkRepo({ state: 'none' });
+	const zeroTo = ['time', 'out: 0'].join('');
+	const testBase = "test('fast', {\n  timeout: 10,\n}, () => {});\ntest('slow', {\n  timeout: 30000,\n}, () => {});\n";
+	write(root, 'tests/foo.test.mjs', testBase);
+	assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', testBase, `${testBase}test('zero', {\n  ${zeroTo},\n}, () => {});\n`))), true, 'zero timeout must be held');
+	assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', testBase, `${testBase}test('zero2', { ${zeroTo} }, () => {});\n`))), true, 'new-key zero timeout must be held');
+	assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', testBase, `${testBase}test('mid', {\n  timeout: 15000,\n}, () => {});\n`))), true, 'mid-range 15000 > min(10, 30000) must be held');
+	assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', testBase, `${testBase}test('tight', {\n  timeout: 10,\n}, () => {});\n`))), false, 'timeout: 10 <= min(10, 30000) passes');
+
+	const decoyBase = "test('a', {\n  timeout: 1000,\n}, () => {});\n";
+	write(root, 'tests/decoy.test.mjs', decoyBase);
+	assert.equal(deny(check(root, ...editOf(root, 'tests/decoy.test.mjs', decoyBase, `${decoyBase}test('b', {\n  timeout: 2000,\n}, () => {});\n`))), true, 'S3F1 decoy adding 2000 beside 1000 must be held');
+
+	const strictBase = 'const FAST_CAP_MS = 100;\n';
+	write(root, 'scripts/test-run.mjs', strictBase);
+	assert.equal(deny(check(root, ...editOf(root, 'scripts/test-run.mjs', strictBase, `${strictBase}const FAST_CAP_MS = 50;\n`))), true, 'strict JS gate file still holds added cap even when tighter');
+});

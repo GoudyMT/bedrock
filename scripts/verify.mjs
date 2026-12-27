@@ -301,6 +301,57 @@ export function laneEnforcementOf(text) {
 	}
 }
 
+/**
+ * The mode of the cross-OS and CodeQL parity check in a kit.config.json text: "enforce" only for that exact word on
+ * crossOsCodeqlParity.mode. An absent key, a misspelling or text that is not JSON reads as "shadow", the shipped default.
+ *
+ * Args:
+ *     text: the kit.config.json contents
+ *
+ * Returns:
+ *     'enforce' or 'shadow'
+ */
+export function crossOsCodeqlModeOf(text) {
+	try {
+		const doc = JSON.parse(String(text));
+		return doc && doc.crossOsCodeqlParity && doc.crossOsCodeqlParity.mode === 'enforce' ? 'enforce' : 'shadow';
+	} catch {
+		return 'shadow';
+	}
+}
+
+/**
+ * The hunk-scoped cross-OS and CodeQL parity row (#225-C3): the base commit's copy of scripts/cross-os-codeql-check.mjs, else
+ * this kit's own (never the checked tree's), run over base...HEAD. The mode is read from the base's kit.config.json, so a PR
+ * cannot soften the check it is judged by. Exit 1 is a warning in shadow and a failure in enforce; exit 2 (the check could not
+ * run) is a warning in both, as CI's Linux jobs still hold what it would have caught.
+ *
+ * Args:
+ *     root: the repo folder
+ *     baseDir: the unpacked base commit's scripts, or null
+ *     base: the ref or commit the change starts from
+ *
+ * Returns:
+ *     one row { id, status: 'pass'|'warn'|'fail'|'skip', output }
+ */
+export function crossOsCodeqlRow(root, baseDir, base) {
+	const id = 'cross-os-codeql';
+	const rel = path.join('scripts', 'cross-os-codeql-check.mjs');
+	const script = [baseDir && path.join(baseDir, rel), path.join(SELF_ROOT, rel)].find((p) => p && fs.existsSync(p));
+	if (!script) return { id, status: 'skip', output: '' };
+	const cfg = read(root, ['show', `${base}:kit.config.json`]);
+	const mode = cfg.status === 0 ? crossOsCodeqlModeOf(cfg.stdout) : 'shadow';
+	const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^KIT_|^NODE_TEST_CONTEXT$|^GIT_(DIR|WORK_TREE|INDEX_FILE)$/.test(k)));
+	const ran = spawnSync(process.execPath, [script, base, '--root', root], { cwd: root, env, encoding: 'utf8', timeout: 120000, maxBuffer: MAX_BUFFER, windowsHide: true });
+	const detail = `${ran.stdout || ''}${ran.stderr || ''}${ran.error ? ran.error.message : ''}`.trim();
+	if (ran.status === 0) return { id, status: 'pass', output: '' };
+	if (ran.status === 1) {
+		const head = mode === 'enforce' ? 'WHY: the lines this change adds carry a cross-OS or CodeQL pattern that cost a push before, and crossOsCodeqlParity is enforce on the base' : 'WHY: the lines this change adds carry a cross-OS or CodeQL pattern that cost a push before (crossOsCodeqlParity is shadow on the base, so this is a warning)';
+		return { id, status: mode === 'enforce' ? 'fail' : 'warn', output: `${head}\n  FIX: fix each finding below, or set it aside with the owner\n  SCOPE: tests and scripts this change adds or edits\n${detail}`.slice(-4000) };
+	}
+	return { id, status: 'warn', output: `WHY: the cross-OS and CodeQL check could not run (exit ${ran.status === null ? 'none' : ran.status}), so its four patterns are unchecked here\n  FIX: fetch origin and run against origin/main (the Linux CI jobs still hold the checks)\n  SCOPE: the push door\n${detail}`.slice(-4000) };
+}
+
 // The commit types and the subject cap name-check.mjs holds (the commit-msg hook and CI use the same two).
 const COMMIT_TYPES = ['feat', 'fix', 'refactor', 'test', 'docs', 'chore', 'security', 'perf', 'retest'];
 const COMMIT_SUBJECT_MAX = 72;
@@ -397,7 +448,44 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 		results.push({ id: 'build-record', status: 'skip', output: '' });
 	}
 
-	const bodyFile = prBody || deltaFiles.find((f) => /^docs\/builds\/[^/]+\.pr-body\.md$/.test(f)) || null;
+	// U11 pre-push parity (#225-C2): the record's static A5, A7 and E-4 checks, with 0 network I/O. A local trust pre-check
+	// first: the base must be this repo's own origin/main commit. An older or stacked base, or a repo with no origin/main, is a
+	// warning and a skip here (CI still holds the check), never a run against a base it cannot trust.
+	if (buildRecordTouched) {
+		const brRel = 'scripts/build-record.mjs';
+		const brBase = baseDir && path.join(baseDir, brRel);
+		const brSelf = path.join(SELF_ROOT, brRel);
+		const supports = (p) => { try { return fs.readFileSync(p, 'utf8').includes('--parity-static'); } catch { return false; } };
+		const brRunner = brBase && fs.existsSync(brBase) && supports(brBase) ? brBase : (fs.existsSync(brSelf) && supports(brSelf) ? brSelf : null);
+		const rev = (ref) => { const r = read(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]); return r.status === 0 ? String(r.stdout).trim() : ''; };
+		const tracking = rev('refs/remotes/origin/main');
+		const baseSha = rev(base);
+		if (!brRunner) {
+			results.push({ id: 'build-record-parity', status: 'skip', output: '' });
+		} else if (!tracking || !baseSha || baseSha !== tracking) {
+			results.push({ id: 'build-record-parity', status: 'warn', output: `WHY: the base ${String(base).slice(0, 60)} is not this repo's origin/main commit, so the static A5, A7 and E-4 pass is skipped here\n  FIX: fetch origin and run against origin/main (CI still checks it)\n  SCOPE: the push door` });
+		} else {
+			const ran = node([brRunner, '--parity-static', '--base', baseSha, '--offline']);
+			const ok = ran.status === 0;
+			results.push({ id: 'build-record-parity', status: ok ? 'pass' : 'fail', output: ok ? '' : `${ran.stdout || ''}${ran.stderr || ''}${ran.error ? ran.error.message : ''}`.slice(-4000) });
+		}
+	}
+
+	let bodyFile = prBody || deltaFiles.find((f) => /^docs\/builds\/[^/]+\.pr-body\.md$/.test(f)) || null;
+	// No body named, but the VERSION or the build record moved: render the Standard body from the record and audit that, so a
+	// record that writes a body the audit refuses fails here and not after the push (#225-C2). A record that is not whole renders
+	// no body; build-record check names that.
+	let renderedDir = null;
+	if (!bodyFile && buildRecordTouched) {
+		const brScript = scriptFor(baseDir, root, 'scripts/build-record.mjs') || path.join(SELF_ROOT, 'scripts', 'build-record.mjs');
+		const rendered = fs.existsSync(brScript) ? node([brScript, 'pr'], { PR_BASE: base }) : null;
+		if (rendered && rendered.status === 0 && rendered.stdout) {
+			renderedDir = fs.realpathSync.native(kitTemp.makeTemp('kit-pr-body-'));
+			bodyFile = path.join(renderedDir, 'rendered.pr-body.md');
+			fs.writeFileSync(bodyFile, rendered.stdout);
+		}
+	}
+	try {
 	if (bodyFile) {
 		const absBody = path.resolve(root, bodyFile);
 		let titleArg = prTitle;
@@ -418,6 +506,13 @@ export function deltaParityChecks(root, baseDir, base, { prBody = null, prTitle 
 	} else {
 		results.push({ id: 'pr-body-audit', status: 'skip', output: '' });
 	}
+	} finally {
+		if (renderedDir) kitTemp.removeTemp(renderedDir);
+	}
+
+	// #225-C3: the added lines carry none of the four cross-OS and CodeQL patterns (a pure git read plus one node child, so
+	// --delta-parity (noExec) runs it too).
+	results.push(crossOsCodeqlRow(root, baseDir, base));
 
 	// #214 D1/D2 (the commit and push doors): every commit in base..HEAD is one line "type: subject" with no trailer, the same rule
 	// the commit-msg hook holds at commit time and CI holds on a PR. A pure git read, so --delta-parity (noExec) runs it too.

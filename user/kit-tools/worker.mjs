@@ -17,6 +17,7 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { isPrintableAsciiBuffer } from './tool-helpers.cjs';
 
 const SELF = fileURLToPath(import.meta.url);
 // The start-up text the kit's SessionStart hook always gives (scripts/kit.mjs kitToolsLine).
@@ -345,16 +346,6 @@ export function emitHarnessSignalsShadow(record = {}, opts = {}) {
 	}
 }
 
-function isAsciiBuf(buf) {
-	for (let i = 0; i < buf.length; i += 1) {
-		const b = buf[i];
-		if (b >= 0x20 && b <= 0x7e) continue;
-		if (b === 0x0a || b === 0x0d || b === 0x09) continue;
-		return false;
-	}
-	return true;
-}
-
 // Fail-closed reader for <git-common>/harness-signals-rollback.json.
 export function readHarnessSignalsRollback(commonDir) {
 	if (!commonDir || typeof commonDir !== 'string') return { active: false, present: false };
@@ -373,7 +364,7 @@ export function readHarnessSignalsRollback(commonDir) {
 		fd = fs.openSync(file, fs.constants.O_RDONLY | O_NOFOLLOW);
 		const buf = fs.readFileSync(fd);
 		if (buf.length > HARNESS_LATCH_MAX_BYTES) return { active: true, present: true, reason: 'size_exceeded' };
-		if (!isAsciiBuf(buf)) return { active: true, present: true, reason: 'non_ascii' };
+		if (!isPrintableAsciiBuffer(buf)) return { active: true, present: true, reason: 'non_ascii' };
 		const doc = JSON.parse(buf.toString('utf8'));
 		if (!doc || typeof doc !== 'object' || Array.isArray(doc) || typeof doc.active !== 'boolean') {
 			return { active: true, present: true, reason: 'corrupt_json' };
@@ -432,7 +423,7 @@ export function readWorkerEnvFault(tree, { commonDir = null, rollback = null } =
 		fd = fs.openSync(faultFile, fs.constants.O_RDONLY | O_NOFOLLOW);
 		const buf = fs.readFileSync(fd);
 		if (buf.length > ENV_FAULT_MAX_BYTES) return { present: true, ok: false, reason: 'size_exceeded', fault: null };
-		if (!isAsciiBuf(buf)) return { present: true, ok: false, reason: 'non_ascii', fault: null };
+		if (!isPrintableAsciiBuffer(buf)) return { present: true, ok: false, reason: 'non_ascii', fault: null };
 		const doc = JSON.parse(buf.toString('utf8'));
 		if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
 			return { present: true, ok: false, reason: 'corrupt_json', fault: null };

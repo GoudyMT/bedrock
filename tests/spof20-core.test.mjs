@@ -255,12 +255,11 @@ test('spof20 resetRollbackLatch is refused without a terminal and in agent or CI
 });
 
 // why: guards rule:security-standards (SPOF-09: the core is required by CommonJS guards and hooks, and ships no dependency)
-// planted: {"invariant":"spof20-core.cjs is pure ASCII, requires only node built-ins and names no host path"}
 test('spof20-core.cjs is ASCII CommonJS with node built-ins only', () => {
 	core();
 	const text = fs.readFileSync(CORE, 'utf8');
 	assert.ok(![...text].some((c) => c.charCodeAt(0) > 126), 'ASCII');
-	for (const m of text.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)) assert.match(m[1], /^node:|^(fs|path|os|child_process|crypto)$/, m[1]);
+	for (const m of text.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)) assert.match(m[1], /^node:|^(fs|path|os|child_process|crypto)$|^\.\/tool-helpers\.cjs$/, m[1]); // pin: 1
 	assert.doesNotMatch(text, /[A-Za-z]:[\\/]+Users[\\/]|\/home\/[a-z]/);
 	const r = spawnSync(process.execPath, ['-e', 'require(process.argv[1])', CORE], { cwd: os.tmpdir(), encoding: 'utf8' });
 	assert.equal(r.status, 0, r.stderr);

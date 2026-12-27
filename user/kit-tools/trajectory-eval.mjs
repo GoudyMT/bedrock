@@ -5,10 +5,10 @@
 //   node user/kit-tools/trajectory-eval.mjs events <common-dir> [--run <id>] [--gate <id>] [--threshold <0..1>] [--json]
 //   node user/kit-tools/trajectory-eval.mjs shadow <receipt-file> [--gate <id>]
 import fs from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { readTrajectoryEvents } from './event-log.mjs';
 import { verifyGraduationReceiptFile } from './shadow-graduation.mjs';
 import { evaluateTrajectory, formatTrajectorySummary, scoreTrajectoryFile } from './trajectory-eval-core.mjs';
+import { runDirectly as runDirectlyOf } from './tool-helpers.cjs';
 
 const USAGE = 'usage: node trajectory-eval.mjs eval <jsonl-file> [--threshold <0..1>] [--json] | events <common-dir> [--run <id>] [--gate <id>] [--threshold <0..1>] [--json] | shadow <receipt-file> [--gate <id>]';
 
@@ -64,11 +64,7 @@ function cli(argv) {
 }
 
 function runDirectly() {
-	try {
-		return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
-	} catch {
-		return false;
-	}
+	return runDirectlyOf(import.meta.url);
 }
 
 if (runDirectly()) process.exitCode = cli(process.argv.slice(2));
