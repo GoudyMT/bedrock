@@ -985,6 +985,10 @@ if (endpoint.includes('/files')) {
 		if (ctrl(f.filename + (f.previous_filename || ''))) console.log('BAD');
 		else { console.log(f.filename); if (f.previous_filename) console.log(f.previous_filename); }
 	}
+} else if (/\/pulls\?head=/.test(endpoint)) {
+	const list = json('STUB_HEAD_PULLS', '[]');
+	const prNum = Number(process.env.PR);
+	console.log(list.length === 1 && list[0] && Number(list[0].number) === prNum ? 'true' : 'false');
 } else if (/\/pulls\/\d+$/.test(endpoint)) {
 	const p = json('STUB_PULL', '{}');
 	if (expr.trim() === '.head.sha') console.log(p.head.sha);
@@ -1017,6 +1021,7 @@ test('workflow-guard carries owner-approved over a same-repo push of record file
 			ACTION: o.action || 'synchronize', LABEL: '', BEFORE: o.before ?? BEFORE, HEAD, SENDER: 'dev', OWNER: 'owner',
 			STUB_FILES: JSON.stringify(files),
 			STUB_PULL: JSON.stringify(o.pull || { head: { sha: HEAD, ref: 'feat/v260', repo: { full_name: 'o/r' } }, labels: ['owner-approved'] }),
+			STUB_HEAD_PULLS: JSON.stringify(o.headPulls || [{ number: 5 }]),
 			STUB_RUNS: JSON.stringify(o.runs || [{ id: 100, created_at: '2026-12-26T01:00:00Z', head_sha: BEFORE, head_branch: 'feat/v260', head_repository: { full_name: 'o/r' }, conclusion: 'success', pull_requests: [] }]),
 			STUB_COMPARE: JSON.stringify(o.compare || { status: 'ahead', files: [{ filename: 'docs/evals/results/recall-scores.md' }, { filename: 'docs/builds/2.6.0.cifix.jsonl' }] }),
 		};
@@ -1043,6 +1048,7 @@ test('workflow-guard carries owner-approved over a same-repo push of record file
 		['a fork PR', { pull: pulls.fork }],
 		['no owner-approved label', { pull: pulls.noLabel }],
 		['a head ref with shell syntax', { pull: pulls.oddRef }],
+		['a second PR from the same branch', { headPulls: [{ number: 5 }, { number: 99 }] }],
 		['a failing BEFORE run', { runs: [runOf('failure')] }],
 		['a BEFORE run of another branch', { runs: [runOf('success', { head_branch: 'feat/other' })] }],
 		['a BEFORE run of another repo', { runs: [runOf('success', { head_repository: { full_name: 'fork/r' } })] }],

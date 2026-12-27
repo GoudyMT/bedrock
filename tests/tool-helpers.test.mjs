@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { test } from './harness.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -25,6 +25,7 @@ function tmp() {
 	return fs.mkdtempSync(path.join(os.tmpdir(), 'tool-helpers-'));
 }
 
+// why: catches missing exports in tool-helpers.cjs across all 15 deduplicated shared helpers
 test('exports every shared helper', () => {
 	const h = loaded();
 	for (const name of [
@@ -34,6 +35,7 @@ test('exports every shared helper', () => {
 	]) assert.equal(typeof h[name], 'function', name);
 });
 
+// why: catches broken ESM or CJS loading of tool-helpers.cjs
 test('both .mjs and .cjs callers load it (named import and require)', async () => {
 	loaded();
 	const esm = await import(pathToFileURL(HELPERS).href);
@@ -42,6 +44,7 @@ test('both .mjs and .cjs callers load it (named import and require)', async () =
 	assert.equal(esm.canonJson, require(HELPERS).canonJson);
 });
 
+// why: catches runDirectly returning true when imported instead of executed directly
 test('runDirectly: true only for the module node was started on', () => {
 	const h = loaded();
 	const dir = tmp();
@@ -60,6 +63,7 @@ test('runDirectly: true only for the module node was started on', () => {
 	}
 });
 
+// why: guards rule:security-standards ASCII buffer checks accept tab, LF, CR, and 0x20-0x7e only
 test('isPrintableAsciiBuffer and isPureAsciiBuffer: tab, LF, CR and 0x20-0x7e only', () => {
 	const h = loaded();
 	for (const fn of [h.isPrintableAsciiBuffer, h.isPureAsciiBuffer]) {
@@ -71,6 +75,7 @@ test('isPrintableAsciiBuffer and isPureAsciiBuffer: tab, LF, CR and 0x20-0x7e on
 	}
 });
 
+// why: guards rule:security-standards makeFault sets exitCode 2 and hookFault true
 test('makeFault: exitCode 2, hookFault, the given code', () => {
 	const h = loaded();
 	const e = h.makeFault('boom', 'X_FAULT');
@@ -82,6 +87,7 @@ test('makeFault: exitCode 2, hookFault, the given code', () => {
 	assert.equal(typeof h.makeFault('m').code, 'string');
 });
 
+// why: catches lstatOrNull swallowing non-ENOENT errors instead of rethrowing
 test('lstatOrNull: a missing path is null, a present one a Stats, another error throws', () => {
 	const h = loaded();
 	const dir = tmp();
@@ -99,6 +105,7 @@ test('lstatOrNull: a missing path is null, a present one a Stats, another error 
 	}
 });
 
+// why: catches pidAlive treating invalid or exited PIDs as alive
 test('pidAlive: this process is alive; a bad pid or a gone process is not', () => {
 	const h = loaded();
 	assert.equal(h.pidAlive(process.pid), true);
@@ -110,6 +117,7 @@ test('pidAlive: this process is alive; a bad pid or a gone process is not', () =
 	assert.equal(h.pidAlive(done.pid), false);
 });
 
+// why: catches key-order or array-order regressions in canonJson
 test('canonJson: keys sorted at every depth, undefined dropped, arrays keep order', () => {
 	const h = loaded();
 	assert.equal(h.canonJson({ b: 1, a: { d: 2, c: [3, undefined, { z: 1, y: undefined }] }, u: undefined }), '{"a":{"c":[3,null,{"z":1}],"d":2},"b":1}');
@@ -120,6 +128,7 @@ test('canonJson: keys sorted at every depth, undefined dropped, arrays keep orde
 	assert.equal(h.canonJson({}), '{}');
 });
 
+// why: catches path-normalization or non-string regressions in sameRepo
 test('sameRepo: one folder by two spellings is the same; strings only', () => {
 	const h = loaded();
 	const dir = tmp();
@@ -134,7 +143,8 @@ test('sameRepo: one folder by two spellings is the same; strings only', () => {
 	}
 });
 
-test('isLinkPath: a link is true, a plain file or a missing path is false', (t) => {
+// why: guards rule:security-standards isLinkPath detects links and fails closed on non-ENOENT stat errors
+test('isLinkPath: a link is true, a plain file or a missing path is false', { windows: 'also' }, (t) => {
 	const h = loaded();
 	const dir = tmp();
 	try {
@@ -142,6 +152,7 @@ test('isLinkPath: a link is true, a plain file or a missing path is false', (t) 
 		fs.writeFileSync(file, 'x');
 		assert.equal(h.isLinkPath(file), false);
 		assert.equal(h.isLinkPath(path.join(dir, 'missing')), false);
+		assert.equal(h.isLinkPath('bad\0path'), true, 'non-ENOENT lstat errors fail closed');
 		const targetDir = path.join(dir, 'sub');
 		fs.mkdirSync(targetDir);
 		const link = path.join(dir, 'l');
@@ -157,6 +168,7 @@ test('isLinkPath: a link is true, a plain file or a missing path is false', (t) 
 	}
 });
 
+// why: catches temp-file leaks or non-atomic replacement in writeAtomic
 test('writeAtomic: creates folders, writes the content, leaves no tmp file, replaces an existing file', () => {
 	const h = loaded();
 	const dir = tmp();
@@ -172,6 +184,7 @@ test('writeAtomic: creates folders, writes the content, leaves no tmp file, repl
 	}
 });
 
+// why: guards rule:security-standards validateKitGuardKeyPath fails closed on invalid, symlinked, working-tree, and omitted-opts paths
 test('validateKitGuardKeyPath: the same fail-closed reasons the canary and intent copies gave', () => {
 	const h = loaded();
 	const dir = tmp();
@@ -182,6 +195,8 @@ test('validateKitGuardKeyPath: the same fail-closed reasons the canary and inten
 		assert.equal(bad('rel/kit-guard/k', {}).code, 'INVALID_KEY_PATH');
 		assert.equal(bad(path.join(dir, 'kit-guard', '..', 'k'), {}).code, 'INVALID_KEY_PATH');
 		assert.equal(bad(path.join(dir, 'k'), {}).reason, 'key_path_outside_kit_guard');
+		assert.equal(bad(path.join(dir, 'kit-guard', 'k'), undefined, noLink).ok, true, 'undefined opts defaults cleanly');
+		assert.equal(bad(path.join(dir, 'kit-guard', 'k'), null, noLink).ok, true, 'null opts defaults cleanly');
 		assert.equal(bad(path.join(dir, 'kit-guard', 'k'), {}, () => true).code, 'SYMLINK_REJECTED');
 		fs.mkdirSync(path.join(dir, 'tree', '.git'), { recursive: true });
 		fs.mkdirSync(path.join(dir, 'tree', 'kit-guard'), { recursive: true });
@@ -198,6 +213,7 @@ test('validateKitGuardKeyPath: the same fail-closed reasons the canary and inten
 	}
 });
 
+// why: guards rule:security-standards markerCandidates resolves the caller dir and repo fallback in kit source repos only
 test('markerCandidates: the folder beside the caller; the repo copy only inside a kit source repo', () => {
 	const h = loaded();
 	const dir = tmp();
@@ -208,15 +224,16 @@ test('markerCandidates: the folder beside the caller; the repo copy only inside 
 		const src = path.join(dir, 'src');
 		fs.mkdirSync(path.join(src, 'scripts'), { recursive: true });
 		fs.writeFileSync(path.join(src, 'scripts', 'kit.mjs'), '');
-		const kitTools = path.join(src, 'user', 'kit-tools');
-		fs.mkdirSync(kitTools, { recursive: true });
-		assert.deepEqual(h.markerCandidates(kitTools), [path.join(kitTools, 'agent-markers.json'), path.join(kitTools, 'agent-markers.json')]);
-		assert.equal(h.markerCandidates().length >= 1, true);
+		const projClaude = path.join(src, 'project', '.claude');
+		fs.mkdirSync(projClaude, { recursive: true });
+		assert.deepEqual(h.markerCandidates(projClaude), [path.join(projClaude, 'agent-markers.json'), path.join(src, 'user', 'kit-tools', 'agent-markers.json')]);
+		assert.equal(h.markerCandidates().length, 2);
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
 });
 
+// why: guards rule:security-standards loadAgentMarkers and agentEnv fail closed on corrupt, oversized, or non-file registries
 test('loadAgentMarkers and agentEnv: floor alone without a registry; floor plus registry; fail closed on a bad one', () => {
 	const h = loaded();
 	const dir = tmp();
@@ -245,6 +262,7 @@ test('loadAgentMarkers and agentEnv: floor alone without a registry; floor plus 
 	}
 });
 
+// why: catches broken sibling tool-helpers.cjs loading in installed spof20-core, spof22-core, and lock-core
 test('install layout: spof20-core.cjs, spof22-core.cjs and lock-core.cjs load tool-helpers.cjs from a lone copy of the tool folder', () => {
 	loaded();
 	const dir = tmp();
@@ -280,6 +298,7 @@ test('install layout: spof20-core.cjs, spof22-core.cjs and lock-core.cjs load to
 	}
 });
 
+// why: guards rule:security-standards shared agentEnv gives the cores the full floor plus agent-markers.json registry
 test('the shared agent-env helper gives the cores the same list as their own floor and the repo registry', () => {
 	const h = loaded();
 	const spof20 = require(path.join(TOOLS, 'spof20-core.cjs'));

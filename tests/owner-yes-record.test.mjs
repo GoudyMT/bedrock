@@ -587,7 +587,7 @@ test('pushAct stops at shell separators, keeps quoted push-option spaces out of 
 	assert.equal(OWNER_YES.pushCheck({ home, refs: [{ ref: 'refs/heads/feat/x', kind: '' }], sessionId: 'conv-12345678', provider: 'grok', remote: 'origin', now: FIXED + 1000 }).ok, true, 'matching provider accepted by pushCheck');
 });
 
-// why: guards against V8 heap OOM when approve.mjs scans thousands of historical transcripts via owner-yes.cjs
+// why: catches V8 heap OOM when approve.mjs scans thousands of historical transcripts via owner-yes.cjs
 test('sessionYeses/sessionLatest skips files older than since, preserves unreadable faults, pre-filters lines, and bounds memory', () => {
 	const userOwnerYes = require(path.resolve('user/kit-tools/owner-yes.cjs'));
 	const cfg = kitTemp.makeTemp('oy-oom-');

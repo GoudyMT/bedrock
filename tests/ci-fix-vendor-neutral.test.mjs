@@ -762,11 +762,16 @@ test('29. spoofed relative or in-repo CLAUDE_CONFIG_DIR fails ci-fix exit 2 and 
 	fs.mkdirSync(inRepoDir, { recursive: true });
 	const rRel = runCiFix(root, ['gate-yes', 'tests/sample.test.mjs', newLine], { CLAUDE_CONFIG_DIR: 'relative/path' });
 	assert.equal(rRel.status, 2);
+	assert.match(rRel.stderr, /CLAUDE_CONFIG_DIR must be an absolute path outside the repo/);
 	const rIn = runCiFix(root, ['gate-yes', 'tests/sample.test.mjs', newLine], { CLAUDE_CONFIG_DIR: inRepoDir });
 	assert.equal(rIn.status, 2);
+	assert.match(rIn.stderr, /CLAUDE_CONFIG_DIR must be an absolute path outside the repo/);
 	const co = runCloseout(root, { CLAUDE_CONFIG_DIR: inRepoDir });
 	assert.equal(co.status, 1);
 	assert.match(co.stderr, /passkey_home_invalid/);
+	const coRel = runCloseout(root, { CLAUDE_CONFIG_DIR: 'relative/path' });
+	assert.equal(coRel.status, 1);
+	assert.match(coRel.stderr, /passkey_home_invalid/);
 });
 
 // why: guards rule:security-standards (spoofed in-repo HOME fails closed in ci-fix and closeout)
@@ -781,9 +786,25 @@ test('30. spoofed in-repo HOME/USERPROFILE fails ci-fix exit 2 and closeout exit
 	git(root, 'commit', '-qm', 'fix(ci): valid tap');
 	const r = runCiFix(root, ['gate-yes', 'tests/sample.test.mjs', newLine], { HOME: root, USERPROFILE: root });
 	assert.equal(r.status, 2);
+	assert.match(r.stderr, /HOME\/\.claude must be outside the repo/);
 	const co = runCloseout(root, { HOME: root, USERPROFILE: root });
 	assert.equal(co.status, 1);
 	assert.match(co.stderr, /passkey_home_invalid/);
+});
+
+// why: guards rule:security-standards (unpinned m7 receipt in GITHUB_ACTIONS=true fails closed with passkey_pin_required_in_ci)
+test('32. unpinned m7 passkey receipt fails closed under GITHUB_ACTIONS=true with passkey_pin_required_in_ci', () => {
+	const auth = makeAuthenticator();
+	const { home, ap } = enrollHome(auth);
+	const { root } = makeBuildRepo({});
+	const newLine = raiseSampleTimeout(root, 84000);
+	tapOwnerAct(ap, auth, root, `ci-fix gate-yes tests/sample.test.mjs:${newLine}`);
+	assert.equal(runCiFix(root, ['gate-yes', 'tests/sample.test.mjs', newLine], { CLAUDE_CONFIG_DIR: home }).status, 0);
+	git(root, 'add', '.');
+	git(root, 'commit', '-qm', 'fix(ci): unpinned m7');
+	const coCi = runCloseout(root, { GITHUB_ACTIONS: 'true' });
+	assert.equal(coCi.status, 1);
+	assert.match(coCi.stderr, /passkey_pin_required_in_ci/);
 });
 
 // why: guards rule:security-standards (corrupt kit-approve-spent.jsonl fails closed with hookFault exit 2 in ci-fix)

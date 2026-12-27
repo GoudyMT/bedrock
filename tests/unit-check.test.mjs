@@ -1553,7 +1553,7 @@ test('unitTestCheckFaults runs the trusted test-check at the main merge-base, st
 	gitOut(dir, 'checkout', '-q', 'unit');
 	const stub = outsideStub();
 	assert.deepEqual(mod.unitTestCheckFaults(dir, { files: ['tests/add.test.mjs', 'tests/sum.test.mjs'], candidates: [stub.script] }), []);
-	assert.deepEqual(stubRows(stub.log).map((r) => r.argv), [[pointOfBranch, '--strict', '--budget', '144', '--files', 'tests/add.test.mjs,tests/sum.test.mjs']], '180 s -> 144 s');
+	assert.deepEqual(stubRows(stub.log).map((r) => r.argv), [[pointOfBranch, '--strict', '--budget', '144', '--files', 'tests/add.test.mjs', '--files', 'tests/sum.test.mjs']], '180 s -> 144 s');
 	const other = outsideStub();
 	assert.deepEqual(mod.unitTestCheckFaults(dir, { files: ['tests/add.test.mjs'], candidates: [other.script], timeoutMs: 100000 }), []);
 	assert.equal(stubRows(other.log)[0].argv[3], '80', 'floor(100000 * 0.8 / 1000)');

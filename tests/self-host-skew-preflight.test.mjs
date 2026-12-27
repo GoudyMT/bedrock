@@ -212,7 +212,7 @@ test('self-host S0: an installed not_says rejection fails S0 with the detail and
 });
 
 // why: catches an S0 preflight that runs the reviewed branch's own scripts/verify.mjs, coherence-audit.mjs or a .agents copy of verify, so a branch decides its own gate (SPOF-04, NG #115)
-test('self-host S0 SPOF-04: a branch that ships its own verify scripts never has them run by the preflight', () => {
+test('self-host S0 SPOF-04: a branch that ships its own verify scripts never has them run by the preflight', { windows: 'also' }, () => {
 	const tree = kitTree();
 	const marker = path.join(kitTemp.makeTemp('skew-marker-'), 'branch-ran.txt');
 	const evil = `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(marker)}, 'ran');\nprocess.exit(0);\n`;
@@ -230,8 +230,14 @@ test('self-host S0 SPOF-04: a branch that ships its own verify scripts never has
 	record.kitScripts['scripts/verify.mjs'] = sha(evil);
 	write(homes.underAgents, 'kit-install.json', JSON.stringify(record));
 	for (const [name, home] of Object.entries(homes)) {
-		preflight(tree, home);
+		const r = preflight(tree, home);
 		assert.equal(fs.existsSync(marker), false, `${name}: the branch's own verify script ran`);
+		if (name === 'tampered' || name === 'underAgents') {
+			assert.equal(r.status, 1, `${name}: expected fail-closed exit 1, got ${r.status}\n${out(r)}`);
+			assert.match(out(r), /does not match its install record/);
+		} else {
+			assert.equal(r.status, 0, `${name}: expected exit 0, got ${r.status}\n${out(r)}`);
+		}
 	}
 	// Positive control: the marker is writable, so a branch script that did run would have shown it.
 	fs.writeFileSync(marker, 'ran');

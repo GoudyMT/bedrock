@@ -40,20 +40,23 @@ const TMP_BAD = "const d = os.tmpdir();\nconst e = fs.mkdtempSync(path.join(proc
 const SANITIZE_BAD = "export const strip = (s) => s.replace(/<!--[\\s\\S]*?-->/g, '');\n";
 const PLANT = (extra = '') => `// planted: {"file":"a.cjs","was":"const names = listed(dir) || listed(dir.replace(/^\\\\/([a-z])/i, '$1:'));","to":"const names = listed(dir);"${extra}}\n`;
 
-// why: guards the line numbers every rule reports; a wrong hunk header read would flag an old line or miss a new one
-test('parseDiff reads the added line numbers of each hunk, skips pure deletions and deleted files, and unquotes a quoted name', () => {
+// why: guards rule:ci-gate the line numbers every rule reports; a wrong hunk header read would flag an old line or miss a new one
+test('parseDiff reads the added line numbers of each hunk, skips pure deletions and deleted files, handles spaces/octal escapes, and ignores forged ++ lines inside hunks', () => {
 	const diff = [
-		'diff --git a/x.mjs b/x.mjs', '--- a/x.mjs', '+++ b/x.mjs', '@@ -1,0 +2,3 @@', '+a', '+b', '+c', '@@ -5 +7 @@', '+d', '@@ -9,2 +8,0 @@', '-e', '-f',
-		'--- a/gone.mjs', '+++ /dev/null', '@@ -1 +0,0 @@', '-g',
-		'--- a/sp ace.mjs', '+++ "b/sp\\u00e9ce.mjs"', '@@ -1 +1 @@', '+h',
+		'diff --git a/x.mjs b/x.mjs', '--- a/x.mjs', '+++ b/x.mjs', '@@ -1,0 +2,3 @@', '+a', '+++ b/README.md', '+c', '@@ -5 +7 @@', '+d', '@@ -9,2 +8,0 @@', '-e', '-f',
+		'diff --git a/gone.mjs b/gone.mjs', '--- a/gone.mjs', '+++ /dev/null', '@@ -1 +0,0 @@', '-g',
+		'diff --git a/scripts/my tool.mjs b/scripts/my tool.mjs', '--- a/scripts/my tool.mjs', '+++ b/scripts/my tool.mjs\t', '@@ -1 +1 @@', '+h',
+		'diff --git a/sp ace.mjs b/sp ace.mjs', '--- a/sp ace.mjs', '+++ "b/sp\\303\\251ce.mjs"', '@@ -1 +1 @@', '+i',
 	].join('\n');
 	const files = parseDiff(diff);
 	assert.deepEqual([...files.get('x.mjs')], [2, 3, 4, 7]);
+	assert.equal(files.has('README.md'), false, 'forged ++ b/README.md inside hunk must not start a new file');
 	assert.equal(files.has('gone.mjs'), false);
+	assert.deepEqual([...files.get('scripts/my tool.mjs')], [1]);
 	assert.deepEqual([...files.get('sp\u00e9ce.mjs')], [1]);
 });
 
-// why: guards the shared masking the rules read; text inside a comment or a string must never count as code
+// why: guards rule:ci-gate the shared masking the rules read; text inside a comment or a string must never count as code
 test('mask blanks comments and the inside of strings but keeps code and offsets', () => {
 	const src = "const a = '<!-- x -->'; // s.replace(/<!--/g, '')\nb.replace(/<!--/g, '');\n";
 	const out = mask(src);
@@ -72,6 +75,8 @@ test('CODEQL_SINGLE_PASS_SANITIZE flags a one-pass replace of a markup, script, 
 		"const t = s.replace(/\\.\\.\\//g, '');",
 		"const t = s.replace(/\\/\\*[\\s\\S]*?\\*\\//g, '');",
 		"const t = s\n\t.trim()\n\t.replace(/<!--x-->/g, '');",
+		"for (const x of arr) { out.push(x.replace(/<!--/g, '')); }",
+		"for (let i = 0; i !== n; i++) { out.push(arr[i].replace(/<!--/g, '')); }",
 	];
 	for (const src of bad) assert.deepEqual(rulesOf('scripts/a.mjs', src).map((r) => r.split(' ')[1]), ['CODEQL_SINGLE_PASS_SANITIZE'], src);
 	const good = [
@@ -122,7 +127,7 @@ test('CROSS_OS_PLANTED_WIN32_UNTAGGED flags a planted bug that drops only a path
 	assert.deepEqual(rulesOf('tests/a.test.mjs', `${body.replace('{});', '{\n' + PLANT() + '});')}`), ['2 CROSS_OS_PLANTED_WIN32_UNTAGGED'], 'a tag inside the test head counts');
 });
 
-// why: guards the 0-false-positive claim; an old line the change does not add must never be reported, however bad
+// why: guards rule:ci-gate the 0-false-positive claim; an old line the change does not add must never be reported, however bad
 test('scanSource reports only calls that touch an added line, including one line of a call that spans several', () => {
 	const src = `${SANITIZE_BAD}${JUNCTION_BAD}`;
 	assert.deepEqual(rulesOf('tests/a.test.mjs', src, new Set()), []);
@@ -134,7 +139,7 @@ test('scanSource reports only calls that touch an added line, including one line
 	assert.deepEqual(RULES, ['CODEQL_SINGLE_PASS_SANITIZE', 'CROSS_OS_JUNCTION_UNLINK', 'CROSS_OS_RAW_TMPDIR', 'CROSS_OS_PLANTED_WIN32_UNTAGGED']);
 });
 
-// why: guards the CLI that verify.mjs and the pre-push door run; exit 1 for added bad lines, exit 0 for a legacy file touched elsewhere
+// why: guards rule:ci-gate the CLI that verify.mjs and the pre-push door run; exit 1 for added bad lines, exit 0 for a legacy file touched elsewhere
 test('the CLI exits 1 on added findings in all four rules and 0 when the only touches are unrelated lines of old files', () => {
 	const legacy = `${SANITIZE_BAD}${JUNCTION_BAD}${TMP_BAD}export const keep = 1;\n`;
 	const { repo, put, commit, base } = mkRepo({ 'scripts/old.mjs': legacy, 'tests/old.test.mjs': legacy });
@@ -156,7 +161,7 @@ test('the CLI exits 1 on added findings in all four rules and 0 when the only to
 	assert.deepEqual([...new Set(json.findings.map((f) => f.file))], ['tests/new.test.mjs']);
 });
 
-// why: guards the exit-2 contract; a check that cannot read its input must say so and never pass quietly
+// why: guards rule:ci-gate the exit-2 contract; a check that cannot read its input must say so and never pass quietly
 test('the CLI exits 2 for a base that does not resolve, an option-shaped base, a folder that is not a repo and a bad flag', () => {
 	const { repo } = mkRepo();
 	assert.equal(cli(repo, ['no-such-ref']).status, 2);
@@ -168,7 +173,7 @@ test('the CLI exits 2 for a base that does not resolve, an option-shaped base, a
 	assert.equal(spawnSync(process.execPath, [SCRIPT, 'main', '--root'], { encoding: 'utf8' }).status, 2);
 });
 
-// why: guards the dirty-tree and diff-config claims; HEAD:<path> decides, whatever the working tree or the user's git config says
+// why: guards rule:ci-gate the dirty-tree and diff-config claims; HEAD:<path> decides, whatever the working tree or the user's git config says
 test('the CLI reads the committed file, not the working tree, and survives color.diff=always and diff.noprefix=true', () => {
 	const { repo, git, put, commit, base } = mkRepo({ 'tests/a.test.mjs': 'export const a = 1;\n' });
 	git('config', 'color.diff', 'always');
@@ -190,7 +195,7 @@ test('the CLI reads the committed file, not the working tree, and survives color
 	assert.equal(cli(r2, [base2]).status, 0, 'an uncommitted bad line is not in HEAD, so not in this check');
 });
 
-// why: guards the mode read; only the exact word enforce turns the check into a failure
+// why: guards rule:ci-gate the mode read; only the exact word enforce turns the check into a failure
 test('crossOsCodeqlModeOf is enforce only for the exact word and shadow for everything else', () => {
 	const cfg = (v) => JSON.stringify({ crossOsCodeqlParity: v });
 	assert.equal(crossOsCodeqlModeOf(cfg({ mode: 'enforce' })), 'enforce');
@@ -201,7 +206,7 @@ test('crossOsCodeqlModeOf is enforce only for the exact word and shadow for ever
 	assert.deepEqual(shipped.crossOsCodeqlParity, { mode: 'shadow', soakGate: 'shadow-intake-225-c3-cross-os-codeql', rollbackLatchPath: null });
 });
 
-// why: guards the shadow-to-enforce wiring in verify.mjs; shadow must warn at exit 1 and enforce must fail, and exit 2 must never fail either way
+// why: guards rule:ci-gate the shadow-to-enforce wiring in verify.mjs; shadow must warn at exit 1 and enforce must fail, and exit 2 must never fail either way
 test('crossOsCodeqlRow warns under shadow, fails under enforce, passes when clean and warns when the check cannot run', () => {
 	const cfg = (mode) => JSON.stringify({ crossOsCodeqlParity: { mode } });
 	for (const [mode, want] of [['shadow', 'warn'], ['enforce', 'fail'], [null, 'warn']]) {
@@ -223,7 +228,7 @@ test('crossOsCodeqlRow warns under shadow, fails under enforce, passes when clea
 	assert.deepEqual(crossOsCodeqlRow(repo, null, base), { id: 'cross-os-codeql', status: 'pass', output: '' });
 });
 
-// why: guards trust; the mode comes from the base's config, so a branch that flips its own config to shadow cannot soften the check
+// why: guards rule:ci-gate trust; the mode comes from the base's config, so a branch that flips its own config to shadow cannot soften the check
 test('crossOsCodeqlRow reads the mode from the base commit, not the branch, and prefers the base copy of the script', () => {
 	const { repo, put, commit, base } = mkRepo({}, JSON.stringify({ crossOsCodeqlParity: { mode: 'enforce' } }));
 	put('kit.config.json', JSON.stringify({ crossOsCodeqlParity: { mode: 'shadow' } }));

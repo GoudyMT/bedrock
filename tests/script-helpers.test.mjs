@@ -8,7 +8,7 @@ function expectedHash(obj) {
 	return crypto.createHash('sha256').update(JSON.stringify(obj)).digest('hex');
 }
 
-// why: guarantees computeRowSha256 produces a deterministic 64-char lowercase hex SHA-256 independent of top-level key insertion order
+// why: catches key-order drift in computeRowSha256 so top-level key insertion order never changes the 64-char hex digest
 test('computeRowSha256 is deterministic and canonicalizes top-level key order', () => {
 	const a = { z: 1, a: 'ok', m: true };
 	const b = { m: true, z: 1, a: 'ok' };
@@ -24,7 +24,7 @@ test('computeRowSha256 is deterministic and canonicalizes top-level key order', 
 	assert.equal(hA, expectedHash({ a: 'ok', m: true, z: 1 }));
 });
 
-// why: ensures re-hashing a signed shadow row ignores the existing rowSha256 field so verify matches sign
+// why: guards rule:security-standards re-hashing a signed shadow row ignores the existing rowSha256 field without mutating the row
 test('computeRowSha256 excludes rowSha256 field from digest', () => {
 	const base = { at: '2026-12-26T00:00:00.000Z', lint: 'pass', recallRuns: 1 };
 	const baseHash = computeRowSha256(base);
@@ -33,11 +33,12 @@ test('computeRowSha256 excludes rowSha256 field from digest', () => {
 	const withOther = { rowSha256: 'not-even-hex', recallRuns: 1, lint: 'pass', at: '2026-12-26T00:00:00.000Z' };
 
 	assert.equal(computeRowSha256(withSame), baseHash);
+	assert.equal(withSame.rowSha256, baseHash, 'input row must not be mutated in place');
 	assert.equal(computeRowSha256(withTampered), baseHash);
 	assert.equal(computeRowSha256(withOther), baseHash);
 });
 
-// why: prevents regressions on null, undefined, empty object, and value-level edge cases matching forward-walk and order-lint
+// why: catches regressions on null, undefined, empty object, and value-level edge cases matching forward-walk and order-lint
 test('computeRowSha256 handles null, undefined, empty object, and edge values', () => {
 	const emptyHash = expectedHash({});
 	assert.equal(computeRowSha256(null), emptyHash);

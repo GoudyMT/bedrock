@@ -1239,6 +1239,7 @@ test('#224-C2: live --second-sweep exits 1 SECOND_SWEEP_LOCK before the login pr
 	const aRun = runWith(a, ['--second-sweep'], {});
 	assert.equal(aRun.status, 1, `non-TTY: exit 1 expected\n${out(aRun)}`);
 	assert.match(aRun.stderr, /SECOND_SWEEP_LOCK/, 'the lock is named');
+	assert.match(aRun.stderr, /local terminal/, 'non-TTY reason is named');
 	assert.ok(!out(aRun).includes(LOGIN_PHRASE), 'the lock fires before the login probe');
 	assert.deepEqual(armsStarted(a), [], 'no arm started');
 	// B: agent marker set: locked, no arm. The run is a pipe too, so this proves the marker path is wired; the matrix test proves each cause alone.
@@ -1248,6 +1249,7 @@ test('#224-C2: live --second-sweep exits 1 SECOND_SWEEP_LOCK before the login pr
 		const bRun = runWith(b, ['--second-sweep'], { [name]: '1' });
 		assert.equal(bRun.status, 1, `${name}: exit 1 expected\n${out(bRun)}`);
 		assert.match(bRun.stderr, /SECOND_SWEEP_LOCK/, `${name}: the lock is named`);
+		assert.match(bRun.stderr, new RegExp(name), `${name}: the host marker name is reported before TTY`);
 		assert.deepEqual(armsStarted(b), [], `${name}: no arm started`);
 	}
 	// C: without the flag the same run is not locked by this check (a live run starts both arms).
