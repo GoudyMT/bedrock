@@ -2500,3 +2500,130 @@ test('R3 closeout.mjs exports gateProblems and gateDryRun with zero grant or TTL
 	assert.equal(imp.stderr.trim(), '', `importing closeout.mjs must not write usage to stderr: ${imp.stderr}`);
 	assert.deepEqual(JSON.parse(imp.stdout.trim()), { gp: 'function', gdr: 'function' });
 });
+
+// why: catches closeout gateDryRun spilling unchanged 30m/30000ms lines when a tighter new job timeout or test timeout is added
+test('#223-C2: closeout gateDryRun allows bounded new workflow job timeout <= min(maxBase, 30) and tighter test cap <= min', async () => {
+	const closeoutMod = await import(pathToFileURL(CLOSEOUT).href);
+	const dir = kitTemp.makeTemp('co-223-c2-ok-');
+	git(dir, 'init', '-q', '-b', 'main');
+	git(dir, 'config', 'core.autocrlf', 'false');
+	write(dir, 'VERSION', `${VERSION}\n`);
+	const wfBase = 'name: CI\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    steps:\n      - run: echo ok\n  b:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n';
+	const testBase = "test('slow', { timeout: 30000 }, () => {});\n";
+	write(dir, '.github/workflows/ci.yml', wfBase);
+	write(dir, 'tests/sample.test.mjs', testBase);
+	commit(dir, 'base');
+	const baseSha = git(dir, 'rev-parse', 'HEAD');
+
+	write(dir, '.github/workflows/ci.yml', `${wfBase}  c:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n`);
+	write(dir, 'tests/sample.test.mjs', `${testBase}test('fast', { timeout: 10 }, () => {});\n`);
+	commit(dir, 'add bounded job timeout and tighter test cap');
+
+	const res = closeoutMod.gateDryRun({ root: dir, base: baseSha });
+	assert.equal(res.ok, true, `expected ok, got: ${JSON.stringify(res)}`);
+	assert.deepEqual(res.problems, []);
+});
+
+// why: catches closeout gateDryRun permitting >30m in recall.yml, >maxBase in pr-body.yml, 0-timeout, or non-numeric expressions
+test('#223-C2: closeout gateDryRun enforces workflow ceiling (30m cap on recall, maxBase on pr-body, blocks 0 and expressions)', async () => {
+	const closeoutMod = await import(pathToFileURL(CLOSEOUT).href);
+	const cases = [
+		['.github/workflows/recall.yml', 120, '120'],
+		['.github/workflows/pr-body.yml', 5, '10'],
+		['.github/workflows/ci.yml', 30, '60'],
+		['.github/workflows/ci.yml', 30, '0'],
+		['.github/workflows/ci.yml', 30, '${{ fromJSON(env.T) }}'],
+		['.github/workflows/ci.yml', 30, '${{ inputs.t || 10 }}'],
+	];
+	for (const [rel, baseVal, addedVal] of cases) {
+		const dir = kitTemp.makeTemp('co-223-c2-ceil-');
+		git(dir, 'init', '-q', '-b', 'main');
+		git(dir, 'config', 'core.autocrlf', 'false');
+		const baseTxt = `name: W\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    timeout-minutes: ${baseVal}\n    steps:\n      - run: echo ok\n`;
+		write(dir, rel, baseTxt);
+		commit(dir, 'base');
+		const baseSha = git(dir, 'rev-parse', 'HEAD');
+		write(dir, rel, `${baseTxt}  extra:\n    runs-on: ubuntu-latest\n    timeout-minutes: ${addedVal}\n    steps:\n      - run: echo ok\n`);
+		commit(dir, 'add');
+		const res = closeoutMod.gateDryRun({ root: dir, base: baseSha });
+		assert.equal(res.ok, false, `${rel} base=${baseVal} added=${addedVal} must be held`);
+	}
+});
+
+// why: catches closeout gateDryRun allowing job-to-step relocation, zero-indent step, block scalar decoy, or expression swap
+test('#223-C2: closeout gateDryRun blocks job-to-step relocation, zero-indent step, block scalar decoy, and expression swap', async () => {
+	const closeoutMod = await import(pathToFileURL(CLOSEOUT).href);
+	const baseTxt = 'name: CI\non: [pull_request]\njobs:\n  minimal:\n    runs-on: ubuntu-latest\n    timeout-minutes: 4\n    steps:\n      - run: echo ok\n';
+	const variants = [
+		['step-reloc', 'name: CI\non: [pull_request]\njobs:\n  minimal:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n        timeout-minutes: 4\n'],
+		['zero-indent-step', 'name: CI\non: [pull_request]\njobs:\n  minimal:\n    runs-on: ubuntu-latest\n    steps:\n    - timeout-minutes: 4\n      run: echo ok\n'],
+		['expr-swap', 'name: CI\non: [pull_request]\njobs:\n  minimal:\n    runs-on: ubuntu-latest\n    timeout-minutes: ${{ fromJSON(env.T) }}\n    steps:\n      - run: echo ok\n        timeout-minutes: 4\n'],
+		['block-decoy', 'name: CI\non: [pull_request]\njobs:\n  minimal:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          timeout-minutes: 4\n'],
+	];
+	for (const [label, nextTxt] of variants) {
+		const dir = kitTemp.makeTemp('co-223-c2-scope-');
+		git(dir, 'init', '-q', '-b', 'main');
+		git(dir, 'config', 'core.autocrlf', 'false');
+		write(dir, '.github/workflows/ci.yml', baseTxt);
+		commit(dir, 'base');
+		const baseSha = git(dir, 'rev-parse', 'HEAD');
+		write(dir, '.github/workflows/ci.yml', nextTxt);
+		commit(dir, label);
+		const res = closeoutMod.gateDryRun({ root: dir, base: baseSha });
+		assert.equal(res.ok, false, `closeout must hold ${label}`);
+	}
+});
+
+// planted: {"file":"user/kit-hooks/ci-fix.cjs","was":"if (/^[\"']/.test(noExpr) || hasUnclosedYamlQuote(noExpr)) trusted = false;","to":"if (false) trusted = false;"}
+// why: guard proof: catches closeout gateDryRun allowing Opus R2/R3 flow, explicit-key, merge, duplicate, or quote-decoy YAML bypasses
+test('#223-C2: closeout gateDryRun fails closed on Opus R2/R3 flow, explicit-key, merge, anchor, duplicate, and quote-decoy YAML', async () => {
+	const closeoutMod = await import(pathToFileURL(CLOSEOUT).href);
+	const baseTxt = 'name: CI\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n';
+	const attacks = [
+		['flow + explicit key', 'name: CI\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    env: { timeout-minutes: 10 }\n    ? timeout-minutes\n    : 360\n    steps:\n      - run: echo ok\n'],
+		['multiline flow {', `${baseTxt}  b:\n    runs-on: ubuntu-latest\n    env: {\n      X: 1\n    }\n    timeout-minutes: 5\n    steps:\n      - run: echo ok\n`],
+		['multiline flow [', `${baseTxt}  b:\n    runs-on: ubuntu-latest\n    needs: [\n      a\n    ]\n    timeout-minutes: 5\n    steps:\n      - run: echo ok\n`],
+		['merge key <<:', `${baseTxt}  b:\n    <<: *a\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps:\n      - run: echo ok\n`],
+		['Opus R3 double-quote decoy on new job', `${baseTxt}  b:\n    runs-on: ubuntu-latest\n    name: "decoy\n    timeout-minutes: 5\n    "\n    steps:\n      - run: echo ok\n`],
+		['Opus R3 single-quote decoy on new job', `${baseTxt}  b:\n    runs-on: ubuntu-latest\n    name: 'decoy\n    timeout-minutes: 5\n    '\n    steps:\n      - run: echo ok\n`],
+		['Opus R3 leading-quote key', 'name: CI\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    "timeout-minutes": 360\n    steps:\n      - run: echo ok\n'],
+	];
+	for (const [label, nextTxt] of attacks) {
+		const dir = kitTemp.makeTemp('co-223-c2-r3-');
+		git(dir, 'init', '-q', '-b', 'main');
+		git(dir, 'config', 'core.autocrlf', 'false');
+		write(dir, '.github/workflows/ci.yml', baseTxt);
+		commit(dir, 'base');
+		const baseSha = git(dir, 'rev-parse', 'HEAD');
+		write(dir, '.github/workflows/ci.yml', nextTxt);
+		commit(dir, label);
+		const res = closeoutMod.gateDryRun({ root: dir, base: baseSha });
+		assert.equal(res.ok, false, `closeout must hold attack "${label}"`);
+	}
+});
+
+// why: catches closeout tighterTestCap permitting timeout: 0, mid-range caps above min, S3F1 decoys, or loosening strict JS gate files
+test('#223-C2: closeout gateDryRun tighterTestCap blocks timeout: 0, mid-range > min, S3F1 decoy, and keeps strict JS files strict', async () => {
+	const closeoutMod = await import(pathToFileURL(CLOSEOUT).href);
+	const tBase = "test('fast', {\n  timeout: 10,\n}, () => {});\ntest('slow', {\n  timeout: 30000,\n}, () => {});\n";
+	const cases = [
+		['tests/foo.test.mjs', tBase, `${tBase}test('zero', {\n  timeout: 0,\n}, () => {});\n`, false],
+		['tests/foo.test.mjs', tBase, `${tBase}test('zero2', { timeout: 0 }, () => {});\n`, false],
+		['tests/foo.test.mjs', tBase, `${tBase}test('mid', {\n  timeout: 15000,\n}, () => {});\n`, false],
+		['tests/foo.test.mjs', tBase, `${tBase}test('tight', {\n  timeout: 10,\n}, () => {});\n`, true],
+		['tests/decoy.test.mjs', "test('a', {\n  timeout: 1000,\n}, () => {});\n", "test('a', {\n  timeout: 1000,\n}, () => {});\ntest('b', {\n  timeout: 2000,\n}, () => {});\n", false],
+		['scripts/test-run.mjs', 'const FAST_CAP_MS = 100;\n', 'const FAST_CAP_MS = 100;\nconst FAST_CAP_MS = 50;\n', false],
+	];
+	for (const [rel, baseTxt, nextTxt, expectOk] of cases) {
+		const dir = kitTemp.makeTemp('co-223-c2-cap-');
+		git(dir, 'init', '-q', '-b', 'main');
+		git(dir, 'config', 'core.autocrlf', 'false');
+		write(dir, rel, baseTxt);
+		commit(dir, 'base');
+		const baseSha = git(dir, 'rev-parse', 'HEAD');
+		write(dir, rel, nextTxt);
+		commit(dir, 'change');
+		const res = closeoutMod.gateDryRun({ root: dir, base: baseSha });
+		assert.equal(res.ok, expectOk, `${rel} expected ok=${expectOk}, got: ${JSON.stringify(res)}`);
+	}
+});
