@@ -110,6 +110,7 @@ test('a missing file is MISSING_FILE, a folder is NOT_REGULAR_FILE', () => {
 
 // why: guards rule:security-standards the 512 KiB hard ceiling rejects oversize files
 test('the 512 KiB ceiling holds: the last allowed byte reads, one more is FILE_OVERSIZE', () => {
+	assert.equal(typeof SAFE_READ_MAX_BYTES, 'number', 'SAFE_READ_MAX_BYTES is exported');
 	const dir = tmp();
 	try {
 		const at = path.join(dir, 'at-cap.bin');
@@ -125,6 +126,7 @@ test('the 512 KiB ceiling holds: the last allowed byte reads, one more is FILE_O
 
 // why: guards rule:security-standards maxBytes clamps above 512 KiB and treats null, empty, boolean, NaN, negative, and Infinity as 512 KiB
 test('a caller maxBytes below the ceiling wins; one above it is clamped to 512 KiB', () => {
+	assert.equal(typeof SAFE_READ_MAX_BYTES, 'number', 'SAFE_READ_MAX_BYTES is exported');
 	const dir = tmp();
 	try {
 		const small = path.join(dir, 's.txt');

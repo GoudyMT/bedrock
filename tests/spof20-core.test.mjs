@@ -255,7 +255,6 @@ test('spof20 resetRollbackLatch is refused without a terminal and in agent or CI
 });
 
 // why: guards rule:security-standards (SPOF-09: the core is required by CommonJS guards and hooks, and ships no dependency)
-// planted: {"file":"user/kit-tools/spof20-core.cjs","was":"require('./tool-helpers.cjs')","to":"require('evil-dep')"}
 test('spof20-core.cjs is ASCII CommonJS with node built-ins only', () => {
 	core();
 	const text = fs.readFileSync(CORE, 'utf8');
