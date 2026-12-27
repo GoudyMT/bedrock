@@ -4,6 +4,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isPrintableAsciiBuffer, makeFault as sharedMakeFault } from './tool-helpers.cjs';
 
 export const INVARIANT_MAX_BYTES = 4096;
 export const DUP_WINDOW_TURNS = 15;
@@ -14,27 +15,13 @@ const SHA256_RE = /^[0-9a-f]{64}$/;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 
 function makeFault(message, code = 'INVARIANT_SYMLINK_FAULT') {
-	const err = new Error(message);
-	err.code = code;
-	err.exitCode = 2;
-	err.hookFault = true;
-	return err;
+	return sharedMakeFault(message, code);
 }
 
 function makeCodeError(message, code) {
 	const err = new Error(message);
 	err.code = code;
 	return err;
-}
-
-function isPrintableAsciiBuffer(buf) {
-	for (let i = 0; i < buf.length; i += 1) {
-		const b = buf[i];
-		if (b >= 0x20 && b <= 0x7e) continue;
-		if (b === 0x0a || b === 0x0d || b === 0x09) continue;
-		return false;
-	}
-	return true;
 }
 
 function sha256Hex(content) {

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { hasSymlinkAncestor, readRedRunKey, recordNameOf, signMemoryRow, verifyMemoryRow } from './contracts.mjs';
-import { assertSafeRegularFile, MemorySecurityError, renameWithRetry } from './memory-core.mjs';
+import { assertSafeRegularFile, MemorySecurityError, writeAtomic } from './memory-core.mjs';
 import { verifyCanaryReceipt, verifyCanaryReceiptFile } from './memory-canary.mjs';
 import safeSpawn from './safe-spawn.cjs';
 import kitTemp from './kit-temp.cjs';
@@ -43,14 +43,6 @@ function sentinelPathFor(killPath) {
 	}
 	const stem = base.endsWith('.json') ? base.slice(0, -5) : base;
 	return path.join(dir, `${stem}.epoch.json`);
-}
-
-function writeAtomic(filePath, content) {
-	const dir = path.dirname(filePath);
-	fs.mkdirSync(dir, { recursive: true });
-	const tmp = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-	fs.writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
-	renameWithRetry(tmp, filePath);
 }
 
 function readSafeJsonNoFollow(filePath, stopAt) {

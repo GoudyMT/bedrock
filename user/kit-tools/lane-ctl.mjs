@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { LEASE_HARD_CAP, readRedRunKey } from './contracts.mjs';
 import safeSpawn from './safe-spawn.cjs';
 import { verifyTwoPhaseRedReceipt } from './unit-check.mjs';
+import { agentEnv as sharedAgentEnv, isPrintableAsciiBuffer, loadAgentMarkers as sharedLoadAgentMarkers, lstatOrNull, makeFault as sharedMakeFault, pidAlive, runDirectly as runDirectlyOf } from './tool-helpers.cjs';
 
 export const MAX_LANES = 4;
 export const MAX_LOOKAHEAD = 1;
@@ -54,56 +55,14 @@ const AGENT_ENV_FLOOR = [
 ];
 const CI_ENV_FLOOR = ['CI', 'GITHUB_ACTIONS', 'GITLAB_CI', 'TF_BUILD'];
 const MARKERS_FILE = 'agent-markers.json';
-const MARKERS_MAX_BYTES = 4096;
-const MARKER_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
-const MARKER_CLASSES = ['toolMarkers', 'sessionMarkers', 'ciMarkers'];
+const MARKERS_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 function markerFileFault(file, why) {
 	return makeFault(`${MARKERS_FILE} cannot be trusted (${why}): ${path.basename(path.dirname(file))}/${MARKERS_FILE}`, 'LANE_MARKERS_FAULT');
 }
 
-// The file beside this one first; the source repo's copy only when this file sits in the kit source repo itself, so an installed copy
-// never reads outside its own folder.
-function markerCandidates() {
-	const here = path.dirname(fileURLToPath(import.meta.url));
-	const near = path.join(here, MARKERS_FILE);
-	const repoRoot = path.resolve(here, '..', '..');
-	if (!fs.existsSync(path.join(repoRoot, 'scripts', 'kit.mjs'))) return [near];
-	return [near, path.join(repoRoot, 'user', 'kit-tools', MARKERS_FILE)];
-}
-
 function loadAgentMarkers() {
-	for (const file of markerCandidates()) {
-		let st;
-		try {
-			st = fs.lstatSync(file);
-		} catch (e) {
-			if (e && e.code === 'ENOENT') continue;
-			throw markerFileFault(file, `stat ${e && e.code}`);
-		}
-		if (st.isSymbolicLink() || !st.isFile()) throw markerFileFault(file, 'not a plain file');
-		if (st.size > MARKERS_MAX_BYTES) throw markerFileFault(file, 'too large');
-		let parsed;
-		let fd = null;
-		try {
-			fd = fs.openSync(file, fs.constants.O_RDONLY | O_NOFOLLOW);
-			if (!fs.fstatSync(fd).isFile()) throw new Error('not a plain file');
-			parsed = JSON.parse(fs.readFileSync(fd, 'utf8'));
-		} catch (e) {
-			throw markerFileFault(file, `read ${e && (e.code || e.message)}`);
-		} finally {
-			if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
-		}
-		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw markerFileFault(file, 'not an object');
-		for (const k of MARKER_CLASSES) {
-			const list = parsed[k];
-			if (!Array.isArray(list) || list.length > 64 || !list.every((n) => typeof n === 'string' && MARKER_NAME.test(n))) {
-				throw markerFileFault(file, `bad ${k}`);
-			}
-		}
-		return parsed;
-	}
-	return null;
+	return sharedLoadAgentMarkers(MARKERS_DIR, markerFileFault);
 }
 
 /**
@@ -113,9 +72,7 @@ function loadAgentMarkers() {
  *     array of names; throws a fault error when the registry is a link, a non-file, unreadable or not valid
  */
 export function agentEnv() {
-	const reg = loadAgentMarkers();
-	if (!reg) return AGENT_ENV_FLOOR;
-	return [...new Set([...AGENT_ENV_FLOOR, ...reg.toolMarkers, ...reg.sessionMarkers, ...reg.ciMarkers])];
+	return sharedAgentEnv(AGENT_ENV_FLOOR, MARKERS_DIR, markerFileFault);
 }
 
 // The CI half of the same list, for the one rule that is CI-only (a CI shell may not close a lane).
@@ -185,27 +142,13 @@ function sleepMs(ms) {
 }
 
 function makeFault(message, code = 'LANE_SYMLINK_FAULT') {
-	const err = new Error(message);
-	err.code = code;
-	err.exitCode = 2;
-	err.hookFault = true;
-	return err;
+	return sharedMakeFault(message, code);
 }
 
 function makeCodeError(message, code) {
 	const err = new Error(message);
 	err.code = code;
 	return err;
-}
-
-function isPrintableAsciiBuffer(buf) {
-	for (let i = 0; i < buf.length; i += 1) {
-		const b = buf[i];
-		if (b >= 0x20 && b <= 0x7e) continue;
-		if (b === 0x0a || b === 0x0d || b === 0x09) continue;
-		return false;
-	}
-	return true;
 }
 
 function cleanAscii(text, maxLen = 256) {
@@ -309,15 +252,6 @@ function normRelPath(p) {
 	return process.platform === 'win32' ? raw.toLowerCase() : raw;
 }
 
-function lstatOrNull(file) {
-	try {
-		return fs.lstatSync(file);
-	} catch (e) {
-		if (e && e.code === 'ENOENT') return null;
-		throw e;
-	}
-}
-
 function readRegularFileSafe(file, maxBytes) {
 	let st;
 	try {
@@ -346,16 +280,6 @@ function readRegularFileSafe(file, maxBytes) {
 		if (fd !== undefined) {
 			try { fs.closeSync(fd); } catch { /* ignore */ }
 		}
-	}
-}
-
-function pidAlive(pid) {
-	if (!Number.isInteger(pid) || pid <= 0) return false;
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (e) {
-		return Boolean(e && e.code === 'EPERM');
 	}
 }
 
@@ -1495,10 +1419,6 @@ function cli(argv) {
 }
 
 function runDirectly() {
-	try {
-		return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
-	} catch {
-		return false;
-	}
+	return runDirectlyOf(import.meta.url);
 }
 if (runDirectly()) process.exitCode = cli(process.argv.slice(2));

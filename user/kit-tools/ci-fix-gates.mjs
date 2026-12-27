@@ -9,6 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { canonJson } from './tool-helpers.cjs';
 
 const require = createRequire(import.meta.url);
 const kitTemp = require('./kit-temp.cjs');
@@ -67,14 +68,6 @@ function posix(p) {
 
 function sha256Hex(input) {
 	return crypto.createHash('sha256').update(input).digest('hex');
-}
-
-function canonJson(v) {
-	if (Array.isArray(v)) return `[${v.map((x) => (x === undefined ? 'null' : canonJson(x))).join(',')}]`;
-	if (isObject(v)) {
-		return `{${Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonJson(v[k])}`).join(',')}}`;
-	}
-	return JSON.stringify(v === undefined ? null : v);
 }
 
 const systemLink = (p) => process.platform === 'darwin' && ['/var', '/tmp', '/etc'].includes(p);

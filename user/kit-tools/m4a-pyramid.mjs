@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { makeFault as sharedMakeFault } from './tool-helpers.cjs';
 
 export const THRESHOLD_LINES = 250;
 export const THRESHOLD_BYTES = 8192;
@@ -13,11 +14,7 @@ const SHA256_RE = /^[0-9a-f]{64}$/;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 
 function makeFault(message, code = 'PYRAMID_SYMLINK_FAULT') {
-	const err = new Error(message);
-	err.code = code;
-	err.exitCode = 2;
-	err.hookFault = true;
-	return err;
+	return sharedMakeFault(message, code);
 }
 
 function sha256Hex(text) {

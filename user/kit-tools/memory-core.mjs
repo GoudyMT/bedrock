@@ -229,13 +229,45 @@ export function renameWithRetry(from, to) {
 	}
 }
 
-function writeAtomic(filePath, content) {
+export function writeAtomic(filePath, content) {
 	const dir = path.dirname(filePath);
 	fs.mkdirSync(dir, { recursive: true });
 	const tmp = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
 	fs.writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
 	renameWithRetry(tmp, filePath);
 }
+
+const SHADOW_ROW_MAX_BYTES = 400;
+
+// One shadow log read: every row ASCII, at most SHADOW_ROW_MAX_BYTES, valid JSON and signed by key. label names the log in an error
+// ('pack ', 'bridge ' or '' for the curator's own), so each caller keeps its own message.
+export function readShadowRows(logPath, key, stopAt, label = '') {
+	const abs = path.resolve(logPath);
+	const st = assertSafeRegularFile(abs, { maxBytes: L2_MAX_BYTES, stopAt });
+	if (!st) return [];
+	const raw = fs.readFileSync(abs, 'utf8');
+	const lines = raw.split('\n');
+	const rows = [];
+	for (let i = 0; i < lines.length; i += 1) {
+		const line = lines[i].endsWith('\r') ? lines[i].slice(0, -1) : lines[i];
+		if (line === '') continue;
+		if (!PRINTABLE_ASCII.test(line) || Buffer.byteLength(line, 'utf8') > SHADOW_ROW_MAX_BYTES) {
+			throw new MemorySecurityError(`${label}shadow row ${i + 1} violates ASCII/400B contract`, 'INVALID_SHADOW_ROW');
+		}
+		let parsed;
+		try {
+			parsed = JSON.parse(line);
+		} catch {
+			throw new MemorySecurityError(`${label}shadow row ${i + 1} is invalid JSON`, 'CORRUPT_SHADOW_LOG');
+		}
+		if (!verifyMemoryRow(parsed, key)) {
+			throw new MemorySecurityError(`${label}shadow row ${i + 1} HMAC verification failed`, 'SHADOW_HMAC_TAMPER');
+		}
+		rows.push({ rawLine: line, obj: parsed });
+	}
+	return rows;
+}
+
 
 function stripInvisibleText(text) {
 	return String(text ?? '').replace(INVISIBLE_RE, '').normalize('NFKC').replace(INVISIBLE_RE, '');

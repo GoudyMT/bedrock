@@ -24,6 +24,7 @@ import { checkCuratorGraduation, writeCuratedCard } from './memory-curator.mjs';
 import { isMemoryKilled } from './memory-kill.mjs';
 import { verifyLifecycleGuards } from './memory-lifecycle.mjs';
 import { loadShardsConfig, routeCardsOverCliff, routeShardsC1, SHARD_CARD_CLIFF } from './memory-shards.mjs';
+import { runDirectly as runDirectlyOf } from './tool-helpers.cjs';
 
 const LIST = 'kit-unit-files.txt';
 const UNIT_NAME = /^[A-Za-z0-9._-]{1,64}$/;
@@ -780,11 +781,7 @@ function main(argv) {
 
 // Run as a command, not when a test or another script imports this file.
 function runDirectly() {
-	try {
-		return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
-	} catch {
-		return false;
-	}
+	return runDirectlyOf(import.meta.url);
 }
 
 if (runDirectly()) process.exitCode = main(process.argv.slice(2));

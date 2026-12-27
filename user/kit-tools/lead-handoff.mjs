@@ -5,6 +5,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isPrintableAsciiBuffer, lstatOrNull } from './tool-helpers.cjs';
 
 export const STATE_REL_PATH = '.kit/lead-handoff-state.json';
 export const STATE_MAX_BYTES = 4096;
@@ -12,25 +13,6 @@ export const LEAD_ADVISORY_CAP = 250000;
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const TAIL_BYTES = 512 * 1024;
-
-function isPrintableAsciiBuffer(buf) {
-	for (let i = 0; i < buf.length; i += 1) {
-		const b = buf[i];
-		if (b >= 0x20 && b <= 0x7e) continue;
-		if (b === 0x0a || b === 0x0d || b === 0x09) continue;
-		return false;
-	}
-	return true;
-}
-
-function lstatOrNull(p) {
-	try {
-		return fs.lstatSync(p);
-	} catch (e) {
-		if (e && e.code === 'ENOENT') return null;
-		throw e;
-	}
-}
 
 function count(x) {
 	return Math.max(0, Number(x) || 0);

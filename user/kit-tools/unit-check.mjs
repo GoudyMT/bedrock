@@ -16,6 +16,7 @@ import { BLANK, commitOf, countGate, gitOut, gitRun, gitShow, isTestFile, testsI
 import { readRedRunKey, verifyProofRow } from './contracts.mjs';
 import { appendEpisodeBestEffort, appendEventBestEffort } from './event-log.mjs';
 import { formatSpringboard } from './springboard-core.mjs';
+import { runDirectly as runDirectlyOf } from './tool-helpers.cjs';
 
 const UNCHECKED = new Set(['chore', 'docs', 'build', 'ci']);
 const MIXED = 'mixed: the commit touches source and test files; split it';
@@ -514,11 +515,7 @@ async function main(argv) {
 
 // Runs only when started directly; real paths, so a junction or symlink still runs it.
 function runDirectly() {
-	try {
-		return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
-	} catch {
-		return false;
-	}
+	return runDirectlyOf(import.meta.url);
 }
 // Two-Phase RED assertion re-prove receipt: runs rebased test files and requires every target test to fail on an
 // assertion (never pass, skip, or crash) before signing a receipt row in <git-common>/kit-two-phase-red.jsonl.

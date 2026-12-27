@@ -3,8 +3,8 @@
 // 5m AGY idle bounds, >30% 5-unit flush breaker disabling lookahead, capsuleDrop cold-mode fallback, and fail-closed
 // <git-common>/evt-0401-rollback.json latch reader. Pure ASCII, Node built-ins only.
 import fs from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { readRollbackLatch } from './lane-ctl.mjs';
+import { runDirectly as runDirectlyOf } from './tool-helpers.cjs';
 
 export const MAX_CLAUDE_PINGS = 9;
 export const CLAUDE_MAX_IDLE_MS = 40.5 * 60 * 1000;
@@ -138,11 +138,7 @@ export function reapSession({ commonDir = null, workers = [], history = [], caps
 }
 
 function runDirectly() {
-	try {
-		return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
-	} catch {
-		return false;
-	}
+	return runDirectlyOf(import.meta.url);
 }
 
 if (runDirectly()) {

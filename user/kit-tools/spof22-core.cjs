@@ -2,12 +2,13 @@
 // Quota Freedom v2.1.0 U3 (SPOF-22, NG #124): the canonical 4-family senior pool and the kit-ruler-promotion/v1 quorum.
 // A ruler (a measured gate) is promoted only when 3 of the 4 senior families pass it. A real outage would deadlock a fixed
 // 3, so 2 of 4 is taken, but only with a verified kit-outage-receipt/v1 the owner acked and deferredThirdFamilyCheck set;
-// under 2 live senior families nothing promotes. Pure CommonJS with no dependency but node:crypto, node:fs and node:path,
-// so a hook can require it. Its receipts share one wire format with contracts.mjs (signOutageReceipt): the HMAC-SHA256 of
+// under 2 live senior families nothing promotes. Pure CommonJS with no dependency but node:crypto, node:fs, node:path and
+// the sibling tool-helpers.cjs (zero-dep itself), so a hook can require it. Its receipts share one wire format with contracts.mjs (signOutageReceipt): the HMAC-SHA256 of
 // the receipt's JSON with keys sorted at every depth and hmac left out.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { canonJson, sameRepo } = require('./tool-helpers.cjs');
 
 const SENIOR_FAMILIES = Object.freeze(['anthropic', 'google', 'openai', 'xai']);
 // The policy modes a trusted caller may run the gate under. The receipt's own policyMode must equal the caller's: a receipt
@@ -103,11 +104,6 @@ function upFamilies(models) {
 	return out;
 }
 
-function canonJson(v) {
-	if (Array.isArray(v)) return `[${v.map((x) => (x === undefined ? 'null' : canonJson(x))).join(',')}]`;
-	if (isObject(v)) return `{${Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonJson(v[k])}`).join(',')}}`;
-	return JSON.stringify(v === undefined ? null : v);
-}
 function macOf(doc, key) {
 	const body = { ...doc };
 	delete body.hmac;
@@ -145,17 +141,6 @@ function tooDeep(v, max, depth = 1) {
 	if (depth > max) return true;
 	for (const x of Object.values(v)) if (tooDeep(x, max, depth + 1)) return true;
 	return false;
-}
-
-function sameRepo(a, b) {
-	if (typeof a !== 'string' || typeof b !== 'string' || a === '' || b === '') return false;
-	const norm = (p) => {
-		let full = path.resolve(p);
-		try { full = fs.realpathSync.native(full); } catch { /* a folder that is gone is read as written */ }
-		full = full.replace(/\\/g, '/');
-		return process.platform === 'win32' ? full.toLowerCase() : full;
-	};
-	return norm(a) === norm(b);
 }
 
 // A receipt's TTL faults: issued no later than now + 30 s, not expired past 30 s, and living at most ttl.

@@ -27,6 +27,7 @@ import { checklist, InputError } from './checklist.mjs';
 import { readRedRunKey, shaIsAncestor, signProofRow, verifyMemoryOutcomeRow, verifyProofRow } from './contracts.mjs';
 import { appendEpisodeBestEffort, appendEvent, appendEventBestEffort } from './event-log.mjs';
 import kitTemp from './kit-temp.cjs';
+import { runDirectly as runDirectlyOf } from './tool-helpers.cjs';
 
 const UNIT_BAD = /[\\/]|\.\./;
 const MAX_UNITS = 3;
@@ -758,11 +759,7 @@ async function main(argv) {
 
 // Run as a command, not when a test or another script imports this file.
 function runDirectly() {
-	try {
-		return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
-	} catch {
-		return false;
-	}
+	return runDirectlyOf(import.meta.url);
 }
 
 if (runDirectly()) {
