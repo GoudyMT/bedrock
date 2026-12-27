@@ -94,6 +94,7 @@ function approveChild(body, args, { file = APPROVE, cwd = null, env = {} } = {})
 
 // why: catches a coupled-file list that misses a file the installed verify reads, a path spelling (backslash, ./) that slips past it, or a verify detail line that keeps control bytes, runs past 200 bytes or hides a FAIL line behind an earlier line
 test('self-host core: selfHostSkewFiles names each coupled file once in any spelling and formatUntrustedVerifyDetail picks one safe line', () => {
+	assert.ok(Array.isArray(SELF_HOST_COUPLED_FILES), 'SELF_HOST_COUPLED_FILES is exported');
 	assert.ok(SELF_HOST_COUPLED_FILES.includes('scripts/coherence-audit.mjs') && SELF_HOST_COUPLED_FILES.includes('docs/evals/behaviour-scenarios.json'), 'the coherence audit and the behaviour suite are coupled');
 	assert.deepEqual(selfHostSkewFiles(['src/a.mjs', 'scripts\\coherence-audit.mjs', './docs/evals/behaviour-scenarios.json', 'scripts/coherence-audit.mjs']), ['scripts/coherence-audit.mjs', 'docs/evals/behaviour-scenarios.json']);
 	assert.deepEqual(selfHostSkewFiles(['src/a.mjs', 'README.md']), []);
@@ -264,6 +265,7 @@ test('self-host fail closed: plan-check and both approve.mjs shapes stop when tr
 	const control = runCheck();
 	assert.doesNotMatch(out(control), /ERR_MODULE_NOT_FOUND|Cannot find module|SyntaxError/, `control: a whole copy of kit-tools loaded: ${out(control)}`); // pin: 1
 	const mine = path.join(tool, 'trusted-verify.mjs');
+	assert.equal(fs.existsSync(mine), true, 'trusted-verify.mjs exists');
 	const whole = fs.readFileSync(mine, 'utf8');
 	fs.rmSync(mine);
 	const missing = runCheck();

@@ -38,6 +38,7 @@ function link(target, at, kind) {
 }
 
 function codeOf(fn) {
+	assert.equal(typeof SafeReadError, 'function', 'SafeReadError is exported');
 	try { fn(); } catch (err) { return err instanceof SafeReadError ? err.code : `other:${err && err.code}`; }
 	return null;
 }
@@ -189,6 +190,7 @@ test('readBoundedFile honors opts.fs and catches TOCTOU swap, O_NOFOLLOW ELOOP, 
 
 // why: guards rule:security-standards symlinked leaf files are refused before reading
 test('a file that is a symlink is refused and its target is never read', (t) => {
+	assert.equal(typeof SafeReadError, 'function', 'SafeReadError is exported');
 	const dir = tmp();
 	try {
 		const real = path.join(dir, 'real.txt');

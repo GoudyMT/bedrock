@@ -107,6 +107,7 @@ const codeErr = (code) => Object.assign(new Error(`${code}: injected`), { code }
 const isWx = (flag) => flag === 'wx' || flag === (fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
 
 // why: catches SPOF-12 (the lock core is zero-dependency CommonJS, pure ASCII, and names the numbers the brief locked)
+// why: guards rule:security-standards lock-core.cjs is zero-dep ASCII CommonJS with locked lease constants
 test('lock-core.cjs is zero-dependency CommonJS with the locked constants and per-kind lease and dead-holder windows', () => {
 	const L = load(['kindPolicy', 'getOsBootId', 'identity', 'buildLock']);
 	const src = fs.readFileSync(CORE, 'utf8');
