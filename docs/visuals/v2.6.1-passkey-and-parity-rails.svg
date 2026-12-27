@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="568" viewBox="0 0 980 568" role="img" aria-label="Bedrock v2.6.1 Passkey Approvals and Automated Parity Rails: Left track shows phone-friendly device passkey approvals, 4-hour bound grants with safe label carry-over, and exact-match rule pairing. Right track shows per-unit test checks, cross-OS and security scan parity, and pre-existing add-on shortcut pinning, both converging into a zero-surprise release rail.">
+  <title>Bedrock v2.6.1: Phone-Friendly Passkey Approvals and Automated Safety Parity</title>
+  <desc>Two-track architecture diagram for Bedrock v2.6.1. Left track covers human approval rails: phone-friendly biometric or PIN device passkeys with 30-minute single-use receipts, 4-hour owner-signed grants bound to one branch and change with safe workflow label carry-over, and exact-match rule pairing that allows tighter caps while blocking loopholes. Right track covers automated quality rails: per-unit test quality checks from the trusted checker copy, hunk-scoped cross-OS and security scan parity across four static checks, and pre-existing add-on shortcut pinning locked to target and content hash.</desc>
+  <defs>
+    <linearGradient id="bg261b" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#09101e"/>
+      <stop offset="100%" stop-color="#121d33"/>
+    </linearGradient>
+    <linearGradient id="trackABg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#121c33"/>
+      <stop offset="100%" stop-color="#0d1527"/>
+    </linearGradient>
+    <linearGradient id="trackBBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0e2126"/>
+      <stop offset="100%" stop-color="#0b1721"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="980" height="568" rx="16" fill="url(#bg261b)"/>
+
+  <!-- Header -->
+  <text x="28" y="34" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4">BEDROCK V2.6.1 | APPROVALS &amp; AUTOMATED PARITY RAILS</text>
+  <text x="28" y="62" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Phone-Friendly Passkey Approvals and Automated Safety Parity</text>
+  <text x="28" y="83" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11.8">Approve sensitive actions from a phone passkey, keep grants locked to exact changes, and catch OS or security bugs before upload.</text>
+
+  <!-- ================================================== -->
+  <!-- LEFT TRACK: HUMAN APPROVALS & EXACT GATE PAIRING   -->
+  <!-- ================================================== -->
+  <rect x="28" y="100" width="452" height="398" rx="14" fill="url(#trackABg)" stroke="#2b4570" stroke-width="1.5"/>
+  <rect x="28" y="100" width="452" height="32" rx="14" fill="#17294a"/>
+  <text x="48" y="121" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="700" letter-spacing="0.9">A. OWNER APPROVALS &amp; EXACT RULE MATCHING</text>
+
+  <!-- Station 1: Phone-Friendly Passkey Approvals -->
+  <rect x="44" y="144" width="420" height="98" rx="10" fill="#0b1424" stroke="#38bdf8" stroke-width="1.3"/>
+  <!-- Mini Drawn Phone + Passkey Icon -->
+  <rect x="58" y="158" width="42" height="68" rx="7" fill="#13263f" stroke="#38bdf8" stroke-width="1.4"/>
+  <line x1="72" y1="164" x2="86" y2="164" stroke="#64748b" stroke-width="1.4"/>
+  <circle cx="79" cy="190" r="10" fill="#0f2f26" stroke="#34d399" stroke-width="1.5"/>
+  <circle cx="79" cy="190" r="4" fill="#34d399"/>
+  <text x="79" y="218" text-anchor="middle" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="7.5" font-weight="700">TAP OK</text>
+
+  <text x="114" y="166" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">1. Phone-Friendly Passkey Approvals</text>
+  <text x="114" y="185" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Tap Face ID, fingerprint, or PIN on phone or desktop</text>
+  <text x="114" y="201" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Works with any AI assistant; verified locally and in cloud</text>
+  <text x="114" y="220" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">30-min single-use receipt; locked to exact change (no replay)</text>
+
+  <!-- Connector A1 -> A2 -->
+  <line x1="254" y1="242" x2="254" y2="258" stroke="#38bdf8" stroke-width="2"/>
+  <polygon points="250,256 254,262 258,256" fill="#38bdf8"/>
+
+  <!-- Station 2: 4-Hour Bound Grants & Carry-Over -->
+  <rect x="44" y="262" width="420" height="104" rx="10" fill="#0b1424" stroke="#a78bfa" stroke-width="1.3"/>
+  <text x="60" y="284" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">2. 4-Hour Bound Grants &amp; Label Carry-Over</text>
+
+  <rect x="60" y="294" width="112" height="24" rx="5" fill="#231c45" stroke="#a78bfa" stroke-width="1"/>
+  <text x="116" y="310" text-anchor="middle" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">4h Exact-Bound</text>
+
+  <rect x="182" y="294" width="112" height="24" rx="5" fill="#182236" stroke="#64748b" stroke-width="1"/>
+  <text x="238" y="310" text-anchor="middle" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">60m Unbound</text>
+
+  <rect x="304" y="294" width="144" height="24" rx="5" fill="#0f2d25" stroke="#34d399" stroke-width="1"/>
+  <text x="376" y="310" text-anchor="middle" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Safe Label Carry-Over</text>
+
+  <text x="60" y="337" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="9.8">Bound to one branch and exact change; any edit voids the grant.</text>
+  <text x="60" y="354" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">Safe release wrap-up commits keep owner approval; forks stay blocked.</text>
+
+  <!-- Connector A2 -> A3 -->
+  <line x1="254" y1="366" x2="254" y2="382" stroke="#a78bfa" stroke-width="2"/>
+  <polygon points="250,380 254,386 258,380" fill="#a78bfa"/>
+
+  <!-- Station 3: Exact-Match Gate Pairing -->
+  <rect x="44" y="386" width="420" height="98" rx="10" fill="#0b1424" stroke="#fbbf24" stroke-width="1.3"/>
+  <text x="60" y="408" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">3. Exact-Match Safety Rule Pairing</text>
+  <text x="60" y="428" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Matches unchanged safety lines first before judging edits</text>
+  <text x="60" y="445" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Allows stricter test caps and bounded timeouts automatically</text>
+  <text x="60" y="466" fill="#fca5a5" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Blocks tricky config formatting, split lines, or hidden loopholes</text>
+
+  <!-- ================================================== -->
+  <!-- RIGHT TRACK: AUTOMATED QUALITY & ADD-ON SAFETY     -->
+  <!-- ================================================== -->
+  <rect x="500" y="100" width="452" height="398" rx="14" fill="url(#trackBBg)" stroke="#1f534c" stroke-width="1.5"/>
+  <rect x="500" y="100" width="452" height="32" rx="14" fill="#123136"/>
+  <text x="520" y="121" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="700" letter-spacing="0.9">B. LOCAL-TO-CLOUD QUALITY &amp; ADD-ON SAFETY</text>
+
+  <!-- Station 4: Per-Unit Test Quality Checks -->
+  <rect x="516" y="144" width="420" height="98" rx="10" fill="#0a1620" stroke="#34d399" stroke-width="1.3"/>
+  <text x="532" y="166" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">4. Per-Unit Test Quality Checks</text>
+  <text x="532" y="186" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Checks only the test files touched by the current work unit</text>
+  <text x="532" y="203" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Runs from the trusted checker copy with built-in time budgets</text>
+  <text x="532" y="224" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Catches weak or broken tests locally before pushing to cloud</text>
+
+  <!-- Connector B1 -> B2 -->
+  <line x1="726" y1="242" x2="726" y2="258" stroke="#34d399" stroke-width="2"/>
+  <polygon points="722,256 726,262 730,256" fill="#34d399"/>
+
+  <!-- Station 5: Cross-OS & Security Scan Parity -->
+  <rect x="516" y="262" width="420" height="104" rx="10" fill="#0a1620" stroke="#38bdf8" stroke-width="1.3"/>
+  <text x="532" y="284" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">5. Cross-OS &amp; Security Scan Parity (4 Rules)</text>
+
+  <rect x="532" y="294" width="188" height="22" rx="4" fill="#112438" stroke="#38bdf8" stroke-width="0.9"/>
+  <text x="626" y="309" text-anchor="middle" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="9.2">Multi-pass text cleaning</text>
+
+  <rect x="730" y="294" width="190" height="22" rx="4" fill="#112438" stroke="#38bdf8" stroke-width="0.9"/>
+  <text x="825" y="309" text-anchor="middle" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="9.2">Safe Linux folder cleanup</text>
+
+  <rect x="532" y="321" width="188" height="22" rx="4" fill="#112438" stroke="#38bdf8" stroke-width="0.9"/>
+  <text x="626" y="336" text-anchor="middle" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="9.2">Managed temp folders</text>
+
+  <rect x="730" y="321" width="190" height="22" rx="4" fill="#112438" stroke="#38bdf8" stroke-width="0.9"/>
+  <text x="825" y="336" text-anchor="middle" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="9.2">Tagged Windows test paths</text>
+
+  <text x="532" y="357" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.4">Scans newly added lines only; warns during trial before strict mode.</text>
+
+  <!-- Connector B2 -> B3 -->
+  <line x1="726" y1="366" x2="726" y2="382" stroke="#38bdf8" stroke-width="2"/>
+  <polygon points="722,380 726,386 730,380" fill="#38bdf8"/>
+
+  <!-- Station 6: Pre-Existing Add-On Shortcut Pinning -->
+  <rect x="516" y="386" width="420" height="98" rx="10" fill="#0a1620" stroke="#f87171" stroke-width="1.3"/>
+  <text x="532" y="408" fill="#fca5a5" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">6. Pre-Existing Add-On Shortcut Pinning</text>
+  <text x="532" y="428" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Pins existing add-on shortcuts to their exact folder and file hash</text>
+  <text x="532" y="445" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Rejects temp folders, traversal tricks, or surprise target swaps</text>
+  <text x="532" y="466" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Verified on every run against the signed safety baseline</text>
+
+  <!-- CONVERGING ARROWS INTO BOTTOM FINISH RAIL -->
+  <line x1="254" y1="498" x2="254" y2="514" stroke="#38bdf8" stroke-width="2.2"/>
+  <polygon points="249,511 254,518 259,511" fill="#38bdf8"/>
+  <line x1="726" y1="498" x2="726" y2="514" stroke="#34d399" stroke-width="2.2"/>
+  <polygon points="721,511 726,518 731,511" fill="#34d399"/>
+
+  <!-- Bottom Finish Rail -->
+  <rect x="28" y="518" width="924" height="36" rx="9" fill="#0d1729" stroke="#253b59" stroke-width="1.3"/>
+  <text x="490" y="540" text-anchor="middle" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11">Result: Approve from phone or desktop, keep grants locked to exact changes, and catch OS or security surprises before pushing.</text>
+</svg>
