@@ -19,7 +19,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { install, releaseState } from './kit.mjs';
-import { POOL_CONCURRENCY_MAX, resolveAutoDefaultSeat, ROLLBACK_LATCH_FILE, RECALL_LICENCE_ROLLBACK_FILE, agyAuthFiles, seedAgyAuthFiles } from './recall.mjs';
+import { POOL_CONCURRENCY_MAX, agentMarkerIn, resolveAutoDefaultSeat, ROLLBACK_LATCH_FILE, RECALL_LICENCE_ROLLBACK_FILE, agyAuthFiles, seedAgyAuthFiles } from './recall.mjs';
 import { singleFlightRefreshCredentials, probeAgyLoginStatus } from './recall-auth.mjs';
 export { agyAuthFiles, seedAgyAuthFiles };
 
@@ -37,7 +37,7 @@ const LOGIN_STEP = 'run claude, then /login, with CLAUDE_CONFIG_DIR set to';
 export const KIT_PROBES_DIR_NAME = 'kit-probes';
 export const KIT_INSTALL_STAMP = 'kit-install.json';
 // EVT-0405 D2 + Intake #133 M4 + EVT-0416 + Intake #150 P2 + Intake #166: document --provider, native --no-kit/--cues-off/--out-dir/--concurrency/--auto-default, and --login.
-export const USAGE = 'usage: node scripts/recall-arms.mjs <label> --release <kit folder> --probe <probe config folder> [--provider <vendor>] [--no-kit] [--cues-off] [--out-dir <dir>] [--concurrency <1..8>] [--auto-default] [--preflight-only] | node scripts/recall-arms.mjs --login --provider google --probe <probe config folder>';
+export const USAGE = 'usage: node scripts/recall-arms.mjs <label> --release <kit folder> --probe <probe config folder> [--provider <vendor>] [--no-kit] [--cues-off] [--out-dir <dir>] [--concurrency <1..8>] [--auto-default] [--preflight-only] [--second-sweep] | node scripts/recall-arms.mjs --login --provider google --probe <probe config folder>';
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
 const EXIT_USAGE = 2;
@@ -102,7 +102,12 @@ export function parseArmsArgs(argv) {
     const v = at >= 0 ? argv[at + 1] : undefined;
     return v && !v.startsWith('--') ? v : null;
   };
+  // #224-C2: --second-sweep is a bare flag. Any =value spelling is refused, and a login run never carries it, so a typo
+  // exits 2 instead of silently dropping the owner's approval or reaching a run it was not meant for.
+  if (argv.some((a) => a.startsWith('--second-sweep='))) return null;
+  const secondSweep = argv.includes('--second-sweep');
   if (argv.includes('--login')) {
+    if (secondSweep) return null;
     const probe = value('--probe');
     const provider = argv.includes('--provider') ? value('--provider') : null;
     if (!probe) return null;
@@ -135,6 +140,7 @@ export function parseArmsArgs(argv) {
     provider,
     noKit,
     preflightOnly,
+    secondSweep,
     cuesOff,
     autoDefault,
     outDir: outDirRaw ? path.resolve(outDirRaw) : null,
@@ -819,13 +825,44 @@ export function buildArmChildEnv(provider, { hostEnv = process.env, configDir, c
   return { env, stripped: arm.stripped, loginFile: arm.loginFile, configEnv: arm.configEnv };
 }
 
+/**
+ * The 2nd-sweep owner check for a live run, read on the host's own env before anything is refreshed or spawned.
+ *
+ * Why the host env: buildArmChildEnv strips ANTIGRAVITY_* from every arm child, so recall.mjs inside an arm can no longer
+ * see that an Antigravity agent started the run. Forwarding --second-sweep without this check would let that agent past
+ * recall.mjs's SECOND_SWEEP_LOCK (NG #308). A real terminal and no agent marker are both required, and each alone fails.
+ *
+ * Args:
+ *     isTTY: true only when stdin and stdout are both a terminal
+ *     env: the host environment, never the scrubbed arm env
+ *
+ * Returns:
+ *     { ok, code, detail }: code is SECOND_SWEEP_LOCK when not ok, else null
+ */
+export function checkSecondSweepOwner({ isTTY = false, env } = {}) {
+  const agent = agentMarkerIn(env);
+  if (agent) return { ok: false, code: 'SECOND_SWEEP_LOCK', detail: `a 2nd sweep never runs in an agent session (${agent} is set): the owner runs it at their own terminal` };
+  if (isTTY !== true) return { ok: false, code: 'SECOND_SWEEP_LOCK', detail: 'a 2nd sweep needs the owner at a local terminal' };
+  return { ok: true, code: null, detail: 'owner local terminal' };
+}
+
+/**
+ * The argv one arm's recall script gets. --second-sweep rides only to the candidate and cues-off arms: the base arm is
+ * the older release (its recall.mjs is left alone) and the control arm holds no kit, so neither is a full-sweep arm.
+ */
+export function armChildArgs(arm) {
+  const childArgs = [arm.script, arm.name, ...(arm.noKit ? ['--no-kit'] : [arm.kit])];
+  if (arm.outDir) childArgs.push('--out-dir', arm.outDir);
+  if (arm.concurrency) childArgs.push('--concurrency', String(arm.concurrency));
+  if (arm.secondSweep && !arm.noKit && !arm.isBase) childArgs.push('--second-sweep');
+  return childArgs;
+}
+
 function startArm(arm) {
   // Every vendor's arm, anthropic included, is built by buildArmChildEnv (recallArmEnvForProvider underneath): the anthropic
   // arm keeps recallArmEnv's pins and its own folder, and loses every other vendor's key, home and federated sign-in.
   const { env } = buildArmChildEnv(arm.provider, { hostEnv: process.env, configDir: arm.configDir, cuesOff: arm.cuesOff });
-  const childArgs = [arm.script, arm.name, ...(arm.noKit ? ['--no-kit'] : [arm.kit])];
-  if (arm.outDir) childArgs.push('--out-dir', arm.outDir);
-  if (arm.concurrency) childArgs.push('--concurrency', String(arm.concurrency));
+  const childArgs = armChildArgs(arm);
   const child = spawn(process.execPath, childArgs, {
     cwd: SAFE_CWD,
     windowsHide: true,
@@ -880,6 +917,9 @@ async function main(argv) {
     return EXIT_OK;
   }
   if (args.preflightOnly) {
+    // #224-C2: a preflight runs before the owner check on purpose: it starts no model and spends nothing, so an agent or a
+    // pipe may run it. The flag is only noted, on stderr, so a wrapper reading stdout sees nothing new.
+    if (args.secondSweep) console.error('arms: secondSweep=true (requires Owner local TTY on live run)');
     // #215 Track B: the release's own recall.mjs is old and has no --preflight-only, so both candidate and base arms are checked
     // by THIS kit's recall.mjs (base with --kit <release>). Nothing is refreshed, sampled, spawned for a model or written.
     const candScript = recallScript(KIT);
@@ -912,6 +952,14 @@ async function main(argv) {
       if (code > worst) worst = code;
     }
     return worst;
+  }
+  if (args.secondSweep) {
+    // #224-C2 / NG #308: the owner check reads the unscrubbed host env, before autoDefault, the pre-refresh or any spawn.
+    const owner = checkSecondSweepOwner({ isTTY: Boolean(process.stdin.isTTY && process.stdout.isTTY), env: process.env });
+    if (!owner.ok) {
+      console.error(`arms: ${owner.code}: ${owner.detail}`);
+      return EXIT_FAILED;
+    }
   }
   let provider = args.provider;
   if (args.autoDefault && !argv.includes('--provider')) {
@@ -988,15 +1036,16 @@ async function main(argv) {
   const root = path.join(kitProbes, `arms-${randomBytes(6).toString('hex')}`);
   fs.mkdirSync(root, { mode: 0o700 });
   const sharedOpts = { provider, outDir: args.outDir, concurrency: args.concurrency };
+  // #224-C2: only the candidate and cues-off arms carry --second-sweep; base and control never do.
   const arms = [
-    { name: `cand-${args.label}-${n}`, script: candScript, kit: KIT, configDir: path.join(root, 'cand'), ...sharedOpts },
-    { name: `base-${args.label}-${n}`, script: baseScript, kit: args.release, configDir: path.join(root, 'base'), ...sharedOpts },
+    { name: `cand-${args.label}-${n}`, script: candScript, kit: KIT, configDir: path.join(root, 'cand'), secondSweep: args.secondSweep, ...sharedOpts },
+    { name: `base-${args.label}-${n}`, script: baseScript, kit: args.release, configDir: path.join(root, 'base'), isBase: true, ...sharedOpts },
   ];
   if (args.noKit) {
     arms.push({ name: `control-${args.label}-${n}`, script: candScript, kit: null, noKit: true, configDir: path.join(root, 'control'), ...sharedOpts });
   }
   if (args.cuesOff) {
-    arms.push({ name: `cuesoff-${args.label}-${n}`, script: candScript, kit: KIT, cuesOff: true, configDir: path.join(root, 'cuesoff'), ...sharedOpts });
+    arms.push({ name: `cuesoff-${args.label}-${n}`, script: candScript, kit: KIT, cuesOff: true, configDir: path.join(root, 'cuesoff'), secondSweep: args.secondSweep, ...sharedOpts });
   }
   try {
     for (const arm of arms) {
