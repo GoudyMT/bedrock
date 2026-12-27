@@ -267,9 +267,68 @@ const constMap = (text, name) => {
 	return Object.keys(out).length ? out : null;
 };
 
+const BEHAVE_KIND_RE = /^[a-z][a-z0-9_]*$/;
+const BEHAVE_MAX_BYTES = 512 * 1024;
+
+/**
+ * Statically read check kinds declared via `c.kind === '<k>'` in branch scripts/recall-behave.mjs without executing it.
+ * Fails closed (returns null) on symlinks, non-files, files over 512 KB, or any lex error.
+ */
+export function readBehaveDeclaredKinds(root) {
+	try {
+		const scriptsDir = path.join(root, 'scripts');
+		const dSt = fs.lstatSync(scriptsDir);
+		if (dSt.isSymbolicLink() || !dSt.isDirectory()) return null;
+		const file = path.join(scriptsDir, 'recall-behave.mjs');
+		const fSt = fs.lstatSync(file);
+		if (fSt.isSymbolicLink() || !fSt.isFile() || fSt.size > BEHAVE_MAX_BYTES) return null;
+		const src = fs.readFileSync(file, 'utf8');
+		const lex = lexJs(src);
+		if (lex.error) return null;
+		const kinds = new Set();
+		const re = /\bc\.kind\s*===/g;
+		let m;
+		while ((m = re.exec(lex.code)) !== null) {
+			let pos = m.index + m[0].length;
+			while (pos < src.length && /\s/.test(src[pos])) pos++;
+			const lit = /^(['"])([a-z][a-z0-9_]*)\1/.exec(src.slice(pos));
+			if (lit && /^ +$/.test(lex.code.slice(pos, pos + lit[0].length))) kinds.add(lit[2]);
+		}
+		return kinds;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Grade checks against an idle session, delegating known kinds to vN grade() and treating future kinds declared in the
+ * branch's recall-behave.mjs as pessimistic pass ({ ok: true }) on idle so vN verify.mjs never false-fails vN+1 branches.
+ */
+export function gradeIdleSafe(checks, getBehaveKinds, onUnknown) {
+	if (!Array.isArray(checks)) throw new Error('scenario checks must be an array');
+	return checks.map((c) => {
+		if (!c || typeof c !== 'object' || typeof c.kind !== 'string') throw new Error('scenario check missing kind');
+		if (c.kind === 'any') {
+			if (!Array.isArray(c.of)) throw new Error('any check requires an array of');
+			return { ok: gradeIdleSafe(c.of, getBehaveKinds, onUnknown).some((g) => g.ok), check: 'any' };
+		}
+		try {
+			return grade({ calls: [], final: '' }, [c])[0];
+		} catch (e) {
+			if (!/^unknown check kind /.test(String(e?.message)) || !BEHAVE_KIND_RE.test(c.kind)) throw e;
+			const kinds = typeof getBehaveKinds === 'function' ? getBehaveKinds() : null;
+			if (kinds && kinds.has(c.kind)) {
+				onUnknown?.(c.kind);
+				return { ok: true, check: c.kind };
+			}
+			throw e;
+		}
+	});
+}
+
 // Check 6: the ruler is on its versions, a session that does nothing passes nothing, the gate models meet their floor,
 // the cue arm can be switched off, and a drifted build never counts as a clean one.
-function evalAndFloor(t, fault) {
+function evalAndFloor(t, fault, warn) {
 	const keys = 'docs/evals/recall-questions.md';
 	const brief = 'docs/evals/recall-scorer-brief.md';
 	for (const [file, floor] of [[keys, RULER_FLOOR.keys], [brief, RULER_FLOOR.brief]]) {
@@ -280,7 +339,16 @@ function evalAndFloor(t, fault) {
 	const suite = t.json(suiteFile);
 	if (!(suite.version >= RULER_FLOOR.suite)) fault(suiteFile, `is on v${suite.version}, under v${RULER_FLOOR.suite}`);
 	if (suite.pass !== suite.scenarios.length) fault(suiteFile, `passes at ${suite.pass} of ${suite.scenarios.length}: the bar is the whole suite`);
-	const idle = suite.scenarios.filter((s) => grade({ calls: [], final: '' }, s.checks).every((g) => g.ok)).map((s) => s.id);
+	let behaveKinds;
+	const getBehaveKinds = () => (behaveKinds === undefined ? (behaveKinds = readBehaveDeclaredKinds(t.root)) : behaveKinds);
+	const warnedKinds = new Set();
+	const onUnknown = (k) => {
+		if (!warnedKinds.has(k)) {
+			warnedKinds.add(k);
+			warn?.(suiteFile, `unknown check kind ${k} is declared in branch scripts/recall-behave.mjs; treating as pessimistic pass on idle`);
+		}
+	};
+	const idle = suite.scenarios.filter((s) => gradeIdleSafe(s.checks, getBehaveKinds, onUnknown).every((g) => g.ok)).map((s) => s.id);
 	if (idle.length) fault(suiteFile, `a session that does nothing passes ${idle.join(', ')}, so the control is not 0`);
 
 	const recall = 'scripts/recall.mjs';

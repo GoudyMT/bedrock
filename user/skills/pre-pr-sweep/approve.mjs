@@ -1487,6 +1487,23 @@ export function resolveTrustedVerify({ repoRoot, home = claudeHome() } = {}) {
 	}
 }
 
+const VERIFY_DETAIL_PREFIX = '[untrusted verify output]: ';
+const VERIFY_DETAIL_MAX = 200;
+
+/**
+ * Pick one diagnostic line from verify.mjs output: first /^FAIL\b/ line across stdout+stderr, else first non-empty line,
+ * stripped to printable ASCII, capped to 200 bytes including the untrusted-output prefix.
+ */
+export function pickVerifyDetail(stdout, stderr) {
+	const lines = `${stdout || ''}\n${stderr || ''}`
+		.split(/\r?\n/)
+		.map((l) => l.replace(/[^\x20-\x7e]+/g, ' ').trim())
+		.filter(Boolean);
+	const picked = lines.find((l) => /^FAIL\b/.test(l)) || lines[0] || '';
+	if (!picked) return '';
+	return `${VERIFY_DETAIL_PREFIX}${picked.slice(0, VERIFY_DETAIL_MAX - VERIFY_DETAIL_PREFIX.length)}`;
+}
+
 const booted = new Map();
 /**
  * Run the trusted verify script's quick mode in a checkout, once per checkout in this process. With no trusted script
@@ -1497,14 +1514,18 @@ const booted = new Map();
  *     home: the Claude folder holding kit-install.json
  *
  * Returns:
- *     { ok, ran }
+ *     { ok, ran, detail }
  */
 export function bootVerifyQuick(repoRoot, { home = claudeHome() } = {}) {
 	const key = fold(realOf(repoRoot));
 	if (booted.has(key)) return booted.get(key);
 	const script = resolveTrustedVerify({ repoRoot, home });
 	const done = script ? spawnSync(process.execPath, [script, '--quick'], { cwd: repoRoot, encoding: 'utf8', timeout: 120000, windowsHide: true }) : null;
-	const out = { ok: Boolean(done) && done.status === 0, ran: Boolean(done) };
+	const out = {
+		ok: Boolean(done) && done.status === 0,
+		ran: Boolean(done),
+		detail: done && done.status !== 0 ? pickVerifyDetail(done.stdout, done.stderr) : '',
+	};
 	if (!out.ok) {
 		const dir = safeSpawn.gitRead(repoRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
 		const cause = out.ran ? 'verify.mjs --quick failed' : 'no trusted verify.mjs: the install record names none that matches, so nothing was run';
@@ -1525,8 +1546,9 @@ function verifyFaults(root) {
 	const scriptHint = typeof record.kitRoot === 'string' && record.kitRoot
 		? toPosix(path.join(record.kitRoot, 'scripts', 'verify.mjs'))
 		: toPosix(path.join(claudeHome(), 'kit-tools', 'verify.mjs'));
+	const tail = got.detail ? ` (${got.detail})` : '';
 	return [got.ran
-		? `the kit's quick verify fails here: run node ${scriptHint} --quick from the checkout and fix what it names`
+		? `the kit's quick verify fails here: run node ${scriptHint} --quick from the checkout and fix what it names${tail}`
 		: 'the installed verify script does not match its install record, so it was not run: run install user again from a released kit'];
 }
 
