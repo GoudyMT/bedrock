@@ -156,10 +156,11 @@ test('workflow-guard.yml judges workflow and holds changes from the base branch 
 	assert.ok(fs.existsSync(path.resolve('.github/workflows/workflow-guard.yml')), 'workflow-guard.yml exists');
 	const g = read('.github/workflows/workflow-guard.yml');
 	assert.match(g, /^on:\n  pull_request_target:\n    branches: \[main\]\n    types: \[opened, synchronize, reopened, labeled, unlabeled\]$/m); // pin: 1 (GitHub reads these lines)
-	assert.match(g, /^permissions:\n  contents: read\n  pull-requests: read$/m, 'the token reads only');
+	// actions: read lets the guard list its own earlier runs for the same-repo push carry-over (#225-C4); every scope is read-only.
+	assert.match(g, /^permissions:\n  contents: read\n  pull-requests: read\n  actions: read$/m, 'the token reads only');
 	assert.doesNotMatch(g, /actions\/checkout|setup-node|^\s+ref:|\bnpm /m, 'the PR\'s code is never checked out or run');
 	assert.ok(g.includes("grep -E '^(\\.github/workflows/|user/kit-hooks/holds\\.json$)'"), 'the protected paths are workflows and the holds file');
-	assert.ok(g.includes('[ "$ACTION" = "labeled" ] && [ "$LABEL" = "owner-approved" ]'), 'only the owner-approved label event passes');
+	assert.ok(g.includes('[ "$ACTION" = "labeled" ] && [ "$LABEL" = "owner-approved" ]'), 'the owner-approved label event is the one that applies the approval (a same-repo push carries it over only for record files)');
 	assert.ok(g.includes('[ "$SENDER" = "$OWNER" ]'), 'the label must come from the repository owner');
 	assert.ok(g.includes('[ "$now" = "$HEAD" ]'), 'the label counts only for the head it was applied to');
 	assert.match(g, /exit 1\s*$/, 'any other event with a protected path changed fails');
@@ -948,4 +949,125 @@ test('pins: kit-recall 539, minimal-code-job 41 and 59, mutation-job 245, pr-sco
 	assert.match(step(job(ci, 'unit-tests'), 'Load the coverage map for the base commit'), baseMapRe, 'kit-recall:539 pin follows moved base-copy ci-map-resolve');
 	assert.match(step(job(ci, 'minimal-code'), 'Coverage map for the base commit'), baseMapRe, 'minimal-code-job:41,59 and mutation-job:245 pins follow moved base-copy ci-map-resolve');
 	for (const f of U0_GATE_SCRIPTS) assert.equal(RISKY.test(f), true, `pr-scope:43 pin follows moved RISKY entry ${f}`);
+});
+
+// #225-C4: a same-repo push keeps owner-approved for the build's own record files, never for anything else. The stub gh below
+// answers each endpoint from JSON env vars and refuses (exit 2) a jq filter that lacks the binding a case relies on, so a guard
+// that drops the head_branch, head_repository, latest-run, ahead, 300-file or previous_filename check goes red here.
+const GUARD_GH_STUB = String.raw`
+const args = process.argv.slice(2);
+let endpoint = '';
+let expr = '';
+for (let i = 0; i < args.length; i++) {
+	if (args[i] === '--jq') expr = args[++i] || '';
+	else if (!args[i].startsWith('-') && args[i] !== 'api' && !endpoint) endpoint = args[i];
+}
+const json = (k, d) => JSON.parse(process.env[k] || d);
+const ctrl = (s) => /[\x00-\x1f\x7f]/.test(s);
+const need = (...parts) => { for (const p of parts) if (!expr.includes(p)) { console.error('STUB_EXPR_MISSING ' + p + ' in ' + expr); process.exit(2); } };
+if (endpoint.includes('/files')) {
+	for (const f of json('STUB_FILES', '[]')) console.log('F ' + f);
+} else if (endpoint.includes('/actions/workflows/workflow-guard.yml/runs')) {
+	need('head_sha ==', 'head_branch ==', 'head_repository.full_name', 'sort_by', 'last', '.conclusion == "success"');
+	const sha = /head_sha == "([0-9a-f]{40})"/.exec(expr)[1];
+	const branch = /head_branch == "([^"]+)"/.exec(expr)[1];
+	const repo = /head_repository\.full_name \/\/ ""\) == "([^"]+)"/.exec(expr)[1];
+	const hit = (json('STUB_RUNS', '[]')).filter((r) => r.head_sha === sha && r.head_branch === branch && ((r.head_repository || {}).full_name || '') === repo);
+	hit.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id - b.id));
+	const latest = hit[hit.length - 1];
+	console.log(latest && latest.conclusion === 'success' ? 'true' : 'false');
+} else if (endpoint.includes('/compare/')) {
+	need('"ahead"', '"identical"', '300', 'previous_filename');
+	const c = json('STUB_COMPARE', '{}');
+	const files = c.files || [];
+	if ((c.status !== 'ahead' && c.status !== 'identical') || files.length >= 300) console.log('BAD');
+	else for (const f of files) {
+		if (ctrl(f.filename + (f.previous_filename || ''))) console.log('BAD');
+		else { console.log(f.filename); if (f.previous_filename) console.log(f.previous_filename); }
+	}
+} else if (/\/pulls\/\d+$/.test(endpoint)) {
+	const p = json('STUB_PULL', '{}');
+	if (expr.trim() === '.head.sha') console.log(p.head.sha);
+	else { need('owner-approved', '.head.repo.full_name', '.head.ref'); console.log(((p.labels || []).includes('owner-approved') ? 'true' : 'false') + '\t' + ((p.head.repo || {}).full_name || '') + '\t' + (p.head.ref || '')); }
+} else { console.error('STUB_UNKNOWN ' + endpoint); process.exit(2); }
+`;
+
+// why: guards rule:outward-acts (a push of a PR with protected paths keeps owner-approved only for the allowlisted record files, same repo, after a successful BEFORE run)
+test('workflow-guard carries owner-approved over a same-repo push of record files only, and fails closed on every other push (#225-C4)', async () => {
+	const { spawnSync } = await import('node:child_process');
+	const g = read('.github/workflows/workflow-guard.yml').replace(/\r\n/g, '\n');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const lines = g.split('\n');
+	const at = lines.findIndex((l) => l === '        run: |');
+	const dir = kitTemp.makeTemp('guard-c4-');
+	const posix = (p) => p.replace(/\\/g, '/');
+	fs.writeFileSync(path.join(dir, 'stub.cjs'), GUARD_GH_STUB);
+	fs.writeFileSync(path.join(dir, 'gh'), `#!/bin/bash\nexec "${posix(process.execPath)}" "${posix(path.join(dir, 'stub.cjs'))}" "$@"\n`, { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
+	const BEFORE = '1'.repeat(40);
+	const HEAD = '2'.repeat(40);
+	const run = (o = {}) => {
+		const files = o.files || ['.github/workflows/ci.yml'];
+		const env = {
+			...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: String(files.length),
+			ACTION: o.action || 'synchronize', LABEL: '', BEFORE: o.before ?? BEFORE, HEAD, SENDER: 'dev', OWNER: 'owner',
+			STUB_FILES: JSON.stringify(files),
+			STUB_PULL: JSON.stringify(o.pull || { head: { sha: HEAD, ref: 'feat/v260', repo: { full_name: 'o/r' } }, labels: ['owner-approved'] }),
+			STUB_RUNS: JSON.stringify(o.runs || [{ id: 100, created_at: '2026-12-26T01:00:00Z', head_sha: BEFORE, head_branch: 'feat/v260', head_repository: { full_name: 'o/r' }, conclusion: 'success', pull_requests: [] }]),
+			STUB_COMPARE: JSON.stringify(o.compare || { status: 'ahead', files: [{ filename: 'docs/evals/results/recall-scores.md' }, { filename: 'docs/builds/2.6.0.cifix.jsonl' }] }),
+		};
+		return spawnSync(bash, ['run.sh'], { cwd: dir, env, encoding: 'utf8' });
+	};
+	const refused = (r, why) => {
+		assert.doesNotMatch(`${r.stdout}${r.stderr}`, /STUB_/, `${why}: the stub saw a filter it needs: ${r.stdout}${r.stderr}`);
+		assert.equal(r.status, 1, `${why}: ${r.stdout}${r.stderr}`);
+		assert.match(r.stdout + r.stderr, /this PR changes a protected path: only the owner applying owner-approved passes it \(event: (?:synchronize|reopened)\)/, why);
+	};
+	const ok = run();
+	assert.equal(ok.status, 0, `record files after a successful BEFORE run pass: ${ok.stdout}${ok.stderr}`);
+	assert.match(ok.stdout, /carried over from 1{40}/);
+	const pulls = {
+		fork: { head: { sha: HEAD, ref: 'feat/v260', repo: { full_name: 'fork/r' } }, labels: ['owner-approved'] },
+		noLabel: { head: { sha: HEAD, ref: 'feat/v260', repo: { full_name: 'o/r' } }, labels: [] },
+		oddRef: { head: { sha: HEAD, ref: 'feat/$(x)', repo: { full_name: 'o/r' } }, labels: ['owner-approved'] },
+	};
+	const runOf = (conclusion, over = {}) => ({ id: 100, created_at: '2026-12-26T01:00:00Z', head_sha: BEFORE, head_branch: 'feat/v260', head_repository: { full_name: 'o/r' }, conclusion, pull_requests: [], ...over });
+	const cases = [
+		['no BEFORE sha (the old behaviour)', { before: '' }],
+		['a BEFORE that is not 40-hex', { before: 'abc' }],
+		['a reopened event is no push', { action: 'reopened' }],
+		['a fork PR', { pull: pulls.fork }],
+		['no owner-approved label', { pull: pulls.noLabel }],
+		['a head ref with shell syntax', { pull: pulls.oddRef }],
+		['a failing BEFORE run', { runs: [runOf('failure')] }],
+		['a BEFORE run of another branch', { runs: [runOf('success', { head_branch: 'feat/other' })] }],
+		['a BEFORE run of another repo', { runs: [runOf('success', { head_repository: { full_name: 'fork/r' } })] }],
+		['a newer failed run at BEFORE after an older success', { runs: [runOf('success'), runOf('failure', { id: 101, created_at: '2026-12-26T02:00:00Z' })] }],
+		['no BEFORE run at all', { runs: [] }],
+		['a diverged compare', { compare: { status: 'diverged', files: [{ filename: 'docs/evals/results/recall-scores.md' }] } }],
+		['an identical compare with no files', { compare: { status: 'identical', files: [] } }],
+		['300 files', { compare: { status: 'ahead', files: Array.from({ length: 300 }, (_, i) => ({ filename: `docs/builds/2.6.${i}.json` })) } }],
+		['a file outside the allowlist', { compare: { status: 'ahead', files: [{ filename: 'docs/evals/results/recall-scores.md' }, { filename: 'user/kit-hooks/agent-model.cjs' }] } }],
+		['a protected path in the push', { compare: { status: 'ahead', files: [{ filename: '.github/workflows/ci.yml' }] } }],
+		['a rename from a protected path into an allowlisted one', { compare: { status: 'ahead', files: [{ filename: 'docs/evals/results/recall-scores.md', previous_filename: '.github/workflows/ci.yml' }] } }],
+		['a control character in a file name', { compare: { status: 'ahead', files: [{ filename: 'docs/evals/results/recall-scores.md\x07' }] } }],
+		['a nested path that only ends like an allowlisted one', { compare: { status: 'ahead', files: [{ filename: 'x/docs/evals/results/recall-scores.md' }] } }],
+		['a build record of another shape', { compare: { status: 'ahead', files: [{ filename: 'docs/builds/2.6.0.cifix.jsonl.sh' }] } }],
+	];
+	for (const [why, over] of cases) refused(run(over), why);
+});
+
+// why: pin: the carry-over reads the runs list, so the guard asks for actions: read and binds the run to BEFORE, head_branch and head_repository (#225-C4)
+test('workflow-guard.yml asks for actions: read and binds the BEFORE run by sha, head branch and head repository, never by pull_requests', () => {
+	const g = read('.github/workflows/workflow-guard.yml').replace(/\r\n/g, '\n');
+	assert.match(g, /^  actions: read$/m);
+	assert.doesNotMatch(g, /^  [a-z-]+: write$/m, 'every scope stays read-only');
+	assert.match(g, /BEFORE: \$\{\{ github\.event\.before \}\}/);
+	assert.ok(g.includes('select(.head_sha == "\'"$BEFORE"\'" and .head_branch == "\'"$head_ref"\'" and (.head_repository.full_name // "") == "\'"$REPO"\'")'), 'the run is bound to BEFORE, the head branch and the head repo');
+	assert.ok(g.includes('sort_by([.created_at // "", .id // 0]) | last | (.conclusion == "success")'), 'the latest run decides');
+	assert.doesNotMatch(g, /\.pull_requests/, 'a pull_request_target run lists no pull_requests, so none is read');
 });

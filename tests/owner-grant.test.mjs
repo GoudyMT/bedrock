@@ -440,3 +440,112 @@ test('lift enforces provider binding, rejects edited conversationId hash, and de
 	const afterHeld = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: askText('outside push bound', afterPush, pushAct) } };
 	assert.equal(decision(lib.lift(afterHeld, afterPush, pushHome, FIXED + 1000)), 'deny', 'push-spent grant cannot lift a tool call');
 });
+
+// #225-C4: a kit-grant/3 signs the branch, the base commit and the gate hunk it was tapped for. The 4h window is the closeout
+// check's alone (closeout.test.mjs); here the tool lift and the push check keep the one-hour limit, and the CLI says so before the tap.
+const BIND = { branch: 'feat/v261', baseSha: 'a'.repeat(40), hunkSha: 'b'.repeat(64) };
+const GATE_ACT = 'ci-fix gate-yes .github/workflows/ci.yml:timeout-minutes: 30';
+
+// why: guards rule:outward-acts (a grant that carries a binding but whose hash does not sign it can be moved to another branch, base or hunk)
+test('#225-C4 a bound grant signs branch, baseSha and hunkSha in a kit-grant/3 hash, and an unbound grant keeps the kit-grant/2 hash', () => {
+	const FIXED = 1700000000000;
+	const lib = grantLib();
+	const plain = lib.writeGrant({ home: newHome(), session: SESSION, tool: 'Bash', act: ACT, card: 'cmsg_card1', now: FIXED });
+	assert.equal(plain.branch, undefined, 'an unbound grant carries no binding');
+	const fields = [plain.id, plain.session, '', '', plain.tool, plain.act, plain.card, plain.at];
+	assert.equal(plain.hash, require('node:crypto').createHash('sha256').update(JSON.stringify(['kit-grant/2', ...fields])).digest('hex'), 'the unbound hash is the kit-grant/2 hash');
+	const bound = lib.writeGrant({ home: newHome(), session: SESSION, tool: 'Bash', act: GATE_ACT, card: 'cmsg_card1', now: FIXED, ...BIND });
+	assert.deepEqual({ branch: bound.branch, baseSha: bound.baseSha, hunkSha: bound.hunkSha }, BIND);
+	const boundFields = [bound.id, bound.session, '', '', bound.tool, bound.act, bound.card, bound.at, BIND.branch, BIND.baseSha, BIND.hunkSha];
+	assert.equal(bound.hash, require('node:crypto').createHash('sha256').update(JSON.stringify(['kit-grant/3', ...boundFields])).digest('hex'), 'the bound hash is the kit-grant/3 hash');
+	for (const [k, v] of [['branch', 'feat/other'], ['baseSha', 'c'.repeat(40)], ['hunkSha', 'd'.repeat(64)]]) assert.notEqual(lib.hashOf({ ...bound, [k]: v }), bound.hash, `${k} is signed`);
+	const without = (g, ...keys) => { const c = { ...g }; for (const k of keys) delete c[k]; return c; };
+	for (const k of ['branch', 'baseSha', 'hunkSha']) assert.notEqual(lib.hashOf(without(bound, k)), bound.hash, `dropping ${k} breaks the hash`);
+	assert.notEqual(lib.hashOf(without(bound, 'branch', 'baseSha', 'hunkSha')), bound.hash, 'a grant stripped of its binding is no kit-grant/3');
+	assert.notEqual(lib.hashOf({ ...plain, ...BIND }), plain.hash, 'a binding added to a kit-grant/2 breaks it');
+	assert.equal(lib.SESSION_GRANT_TTL_MS, 4 * 60 * 60 * 1000);
+	assert.equal(lib.FRESH_MS, 60 * 60 * 1000);
+});
+
+// why: guards rule:outward-acts (a half-bound or malformed binding written into a grant)
+test('#225-C4 writeGrant refuses a half-bound grant, a bad branch, a short sha and a detached HEAD, and lowercases the shas', () => {
+	const lib = grantLib();
+	const write = (over) => lib.writeGrant({ home: newHome(), session: SESSION, tool: 'Bash', act: GATE_ACT, card: 'cmsg_card1', ...BIND, ...over });
+	for (const bad of [{ branch: undefined }, { baseSha: undefined }, { hunkSha: undefined }, { branch: 'HEAD' }, { branch: '-x' }, { branch: 'a b' }, { branch: '' }, { branch: 'x'.repeat(161) }, { baseSha: 'a'.repeat(39) }, { baseSha: 'g'.repeat(40) }, { hunkSha: 'b'.repeat(40) }, { hunkSha: 'b'.repeat(65) }]) {
+		assert.throws(() => write(bad), /branch|baseSha|hunkSha/, JSON.stringify(bad));
+	}
+	const up = write({ baseSha: 'A'.repeat(40), hunkSha: 'B'.repeat(64) });
+	assert.equal(up.baseSha, 'a'.repeat(40));
+	assert.equal(up.hunkSha, 'b'.repeat(64));
+});
+
+// why: guards rule:outward-acts (the 4h window leaking to the tool lift or the push check, which keep the pop-up's own hour)
+test('#225-C4 a bound grant lifts a tool call and covers a push for 60m only, never 4h', () => {
+	const FIXED = 1700000000000;
+	const lib = grantLib();
+	const yes = require('../user/kit-tools/owner-yes.cjs');
+	const lifts = (ageMs, act) => {
+		const home = newHome();
+		lib.writeGrant({ home, session: SESSION, tool: 'Bash', act, card: 'cmsg_card1', now: FIXED - ageMs, ...BIND });
+		const c = call({ tool_input: { command: act } });
+		return decision(lib.lift({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: askText('outside the push bound', c, act) } }, c, home, FIXED));
+	};
+	assert.equal(lifts(30 * 60 * 1000, ACT), 'allow', 'a bound grant lifts inside 60m');
+	assert.equal(lifts(61 * 60 * 1000, ACT), 'deny', 'a bound grant does not lift at 61m');
+	assert.equal(lifts(95 * 60 * 1000, ACT), 'deny', 'nor at 95m');
+	const pushAct = 'git push origin refs/heads/feat/v261';
+	const covered = (ageMs, mutate) => {
+		const home = newHome();
+		const g = lib.writeGrant({ home, session: SESSION, tool: 'Bash', act: pushAct, card: 'cmsg_card1', now: FIXED - ageMs, provider: 'claude', conversationId: SESSION, ...BIND });
+		if (mutate) {
+			const f = path.join(home, 'kit-grants', `${g.id}.json`);
+			fs.writeFileSync(f, JSON.stringify(mutate(JSON.parse(fs.readFileSync(f, 'utf8')))));
+		}
+		return yes.pushCheck({ home, refs: ['refs/heads/feat/v261'], now: FIXED, sessionId: SESSION, provider: 'claude', remote: 'origin' }).ok;
+	};
+	assert.equal(covered(30 * 60 * 1000), true, 'the push check reads a kit-grant/3 inside 60m');
+	assert.equal(covered(61 * 60 * 1000), false, 'and not past it');
+	assert.equal(covered(30 * 60 * 1000, (g) => ({ ...g, hunkSha: 'f'.repeat(64) })), false, 'a tampered hunk breaks the push check hash');
+	assert.equal(covered(30 * 60 * 1000, (g) => { const c = { ...g }; delete c.branch; return c; }), false, 'a grant with its branch removed breaks the hash');
+});
+
+// why: pin: the owner reads the window and the binding before the tap; a card that says 60m for a 4h grant or 4h for a 60m one misleads the owner
+test('#225-C4 the card text names the binding and says 4h only for a bound ci-fix gate-yes act', () => {
+	const lib = grantLib();
+	const bound = lib.formatOwnerCardPrompt({ act: GATE_ACT, ...BIND });
+	assert.match(bound, /TTL 4h/);
+	for (const v of Object.values(BIND)) assert.ok(bound.includes(v), `the card names ${v}`);
+	assert.match(lib.formatOwnerCardPrompt({ act: 'KIT_PUSH_APPROVED=1 git push origin main', ...BIND }), /TTL 60m/);
+	assert.match(lib.formatOwnerCardPrompt({ act: ACT }), /TTL 60m/);
+	assert.doesNotMatch(lib.formatOwnerCardPrompt({ act: ACT }), /4h/);
+	assert.throws(() => lib.formatOwnerCardPrompt({ act: GATE_ACT, branch: BIND.branch }), /baseSha|hunkSha/, 'a half-bound card is refused');
+	assert.equal(lib.isBoundCifixAct('ci-fix   gate-yes x:1'), true);
+	assert.equal(lib.isBoundCifixAct('ci-fix attempt-2 x'), false);
+	assert.equal(lib.isBoundCifixAct('timeout: 30000,'), false);
+});
+
+// why: guards rule:outward-acts (grant.mjs writing a half-bound grant, writing before the card text, or printing a window the closeout check will not give)
+test('#225-C4 grant.mjs --prompt prints the card and writes nothing, a bound gate-yes grant says 4h, and a half-bound grant is refused', () => {
+	const flags = ['--branch', BIND.branch, '--base-sha', BIND.baseSha, '--hunk-sha', BIND.hunkSha];
+	const home = newHome();
+	const run = (args) => spawnSync(process.execPath, [GRANT_CLI, ...args], { encoding: 'utf8', env: { ...ENV, KIT_CLAUDE_HOME: home } });
+	const prompt = run(['--prompt', SESSION, 'Bash', GATE_ACT, ...flags]);
+	assert.equal(prompt.status, 0, prompt.stderr);
+	assert.match(prompt.stdout, /Owner card prompt \(before tap\): .*TTL 4h/);
+	assert.equal(fs.existsSync(path.join(home, 'kit-grants')), false, '--prompt needs no card id and writes no grant');
+	const noCard = run([SESSION, 'Bash', GATE_ACT]);
+	assert.equal(noCard.status, 2, 'a grant with no card id is a usage error');
+	const half = run([SESSION, 'Bash', GATE_ACT, 'cmsg_card1', 'claude', SESSION, '--branch', BIND.branch]);
+	assert.equal(half.status, 1, half.stdout + half.stderr);
+	assert.equal(fs.existsSync(path.join(home, 'kit-grants')) && fs.readdirSync(path.join(home, 'kit-grants')).length > 0, false, 'a refused grant writes nothing');
+	const tap = run([SESSION, 'Bash', GATE_ACT, 'cmsg_card1', 'claude', SESSION, ...flags]);
+	assert.equal(tap.status, 0, tap.stderr);
+	assert.ok(tap.stdout.indexOf('Owner card prompt') < tap.stdout.indexOf('Grant '), 'the card text prints before the grant record');
+	assert.match(tap.stdout, /granted at \S+, good until \S+ \(4h\)/);
+	const unbound = run([SESSION, 'Bash', ACT, 'cmsg_card2']);
+	assert.equal(unbound.status, 0, unbound.stderr);
+	assert.match(unbound.stdout, /\(60m\)/);
+	assert.doesNotMatch(unbound.stdout, /4h/);
+	const boundOther = run([SESSION, 'Bash', ACT, 'cmsg_card3', 'claude', SESSION, ...flags]);
+	assert.match(boundOther.stdout, /\(60m\)/, 'a bound grant on any other act stays at 60m');
+});

@@ -2627,3 +2627,227 @@ test('#223-C2: closeout gateDryRun tighterTestCap blocks timeout: 0, mid-range >
 		assert.equal(res.ok, expectOk, `${rel} expected ok=${expectOk}, got: ${JSON.stringify(res)}`);
 	}
 });
+
+// #225-C4: an Owner-signed kit-grant/3 bound to (branch, baseSha, hunkSha) keeps a ci-fix gate-yes good for 4h at the closeout check.
+// The grant, the cifix row and this checkout must all name the same branch, base commit and gate hunk; everything unbound stays at 60m.
+const C4_REL = 'tests/c4-bound.test.mjs';
+const C4_LINE = 'timeout: 30000,';
+const C4_WITH = ["import { test } from './harness.mjs';", '// why: catches a bound grant fixture', "test('bound grant case', () => {", '\tconst opts = {', `\t\t${C4_LINE}`, '\t};', '\tvoid opts;', '});', ''].join('\n');
+const C4_WITHOUT = C4_WITH.replace(`\t\t${C4_LINE}\n`, '');
+const C4_SID = 'cc4f5d92-d75e-41ea-bb7c-fd98ddad8539';
+const C4_CARD = 'hub-gate-yes-c4-1';
+const C4_ACT = `ci-fix gate-yes ${C4_REL}:${C4_LINE}`;
+const C4_MIN = 60 * 1000;
+
+// A repo whose build removed the timeout line, a cifix owner-yes row for it, and the grant home. ageMin is how old the tap is.
+// bind is what the row carries and what the grant signs; grantBind, rowBind and bindOver change one side or both.
+// grantMode is 'bound' (a kit-grant/3), 'unbound' (a kit-grant/2) or 'none'; proofExtra may be a function of the binding.
+function c4Case({ ageMin = 95, grantMode = 'bound', grantAct = C4_ACT, proofAct = grantAct, bindOver = {}, grantOver = {}, rowOver = {}, proofExtra = {} } = {}) {
+	const ownerGrant = createRequire(import.meta.url)(path.join(KIT, 'user', 'kit-tools', 'owner-grant.cjs'));
+	const atMs = Date.now() - ageMin * C4_MIN;
+	const cifixRel = `docs/builds/${VERSION}.cifix.jsonl`;
+	let bind;
+	const root = mk({
+		before: (at) => { write(at, C4_REL, C4_WITH); commit(at, 'add timeout test'); },
+		after: (at) => {
+			write(at, C4_REL, C4_WITHOUT);
+			commit(at, 'remove timeout with grant');
+			const baseSha = JSON.parse(fs.readFileSync(path.join(at, 'docs', 'builds', `${VERSION}.closeout.json`), 'utf8')).head;
+			bind = { branch: 'main', baseSha, hunkSha: closeoutMod.computeGateHunkSha(at, baseSha, 'HEAD', C4_REL, C4_LINE), ...bindOver };
+			write(at, cifixRel, `${JSON.stringify({ run: 0, key: `gate:${C4_REL}:${C4_LINE}`, cause: 'env', fix: 'the owner accepted this gate line change', files: [C4_REL], attempt: 1, grant: C4_CARD, proof: { session: C4_SID, id: C4_CARD, act: proofAct, at: atMs, ...bind, ...(typeof proofExtra === 'function' ? proofExtra(bind) : proofExtra) }, ...rowOver })}\n`);
+			commit(at, 'record cifix');
+		},
+	});
+	const home = kitTemp.makeTemp('co-c4-claude-');
+	const grant = grantMode === 'none' ? null : ownerGrant.writeGrant({ home, session: C4_SID, provider: 'antigravity', conversationId: C4_SID, tool: 'Bash', act: grantAct, card: C4_CARD, now: atMs, ...(grantMode === 'bound' ? { ...bind, ...grantOver } : {}) });
+	const appData = kitTemp.makeTemp('co-c4-appdata-');
+	const osHome = kitTemp.makeTemp('co-c4-os-home-');
+	const env = { HOME: osHome, USERPROFILE: osHome, CLAUDE_CONFIG_DIR: home, KIT_CLAUDE_HOME: '', CLAUDE_CODE_SESSION_ID: '', ANTIGRAVITY_CONVERSATION_ID: '', ANTIGRAVITY_APP_DATA: appData, GITHUB_ACTIONS: '', PR_BASE: undefined };
+	return { root, home, grant, bind, atMs, appData, env, ownerGrant };
+}
+const C4_NO_RECORD = /gate: tests\/c4-bound\.test\.mjs "timeout: 30000," removes a timeout line whose test is kept, with no owner-yes record/;
+const c4Brain = (appData, rows) => {
+	const dir = path.join(appData, 'brain', C4_SID, '.system_generated', 'logs');
+	fs.mkdirSync(dir, { recursive: true });
+	fs.writeFileSync(path.join(dir, 'transcript.jsonl'), `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+};
+const c4Ask = (id, at, answer) => {
+	const q = `Approve \`${C4_ACT}\`?`;
+	return [
+		{ type: 'tool_call', id, name: 'ask_question', timestamp: new Date(at - 1000).toISOString(), args: { questions: [{ question: q, options: ['Yes', 'No'] }] } },
+		{ type: 'tool_result', call_id: id, name: 'ask_question', timestamp: new Date(at).toISOString(), answers: { [q]: answer } },
+	];
+};
+
+// why: catches a bound kit-grant/3 not carrying a ci-fix gate-yes past 60m (it expired during the 91m K198 Recall), or a grant that is not bound, signed and matched being read for 4h
+test('#225-C4: a bound kit-grant/3 on a ci-fix gate-yes act is good for 4h, and every unbound, unmatched or tampered grant stays at 60m', () => {
+	const ok = c4Case({ ageMin: 95 });
+	assert.match(JSON.stringify(ok.grant), /"hunkSha":"[0-9a-f]{64}"/, 'the grant carries the hunk');
+	const pass = check(ok.root, ok.env);
+	assert.equal(pass.status, 0, `a bound grant at 95m passes: ${pass.stderr}`);
+	const late = c4Case({ ageMin: 245 });
+	assert.match(check(late.root, late.env).stderr, C4_NO_RECORD, 'past 4h fails closed');
+	const unbound = c4Case({ ageMin: 95, grantMode: 'unbound' });
+	assert.match(check(unbound.root, unbound.env).stderr, C4_NO_RECORD, 'a kit-grant/2 stays at 60m');
+	const unboundFresh = c4Case({ ageMin: 30, grantMode: 'unbound' });
+	const freshRes = check(unboundFresh.root, unboundFresh.env);
+	assert.equal(freshRes.status, 0, `a kit-grant/2 inside 60m still passes: ${freshRes.stderr}`);
+	// The tamper: the grant file's hunk is edited, so its hash no longer holds.
+	const tampered = c4Case({ ageMin: 95 });
+	const gFile = path.join(tampered.home, 'kit-grants', `${tampered.grant.id}.json`);
+	fs.writeFileSync(gFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(gFile, 'utf8')), hunkSha: 'f'.repeat(64) }));
+	assert.match(check(tampered.root, tampered.env).stderr, C4_NO_RECORD, 'an edited hunk breaks the hash');
+	// The binding stripped from a bound grant is a kit-grant/2 body with a kit-grant/3 hash: it breaks too.
+	const stripped = c4Case({ ageMin: 95 });
+	const sFile = path.join(stripped.home, 'kit-grants', `${stripped.grant.id}.json`);
+	const sBody = JSON.parse(fs.readFileSync(sFile, 'utf8'));
+	delete sBody.branch; delete sBody.baseSha; delete sBody.hunkSha;
+	fs.writeFileSync(sFile, JSON.stringify(sBody));
+	assert.match(check(stripped.root, stripped.env).stderr, C4_NO_RECORD, 'a stripped binding breaks the hash');
+	// The row and the grant must carry the same binding as this checkout computes.
+	const other = 'a'.repeat(64);
+	const rowHunk = c4Case({ ageMin: 95, proofExtra: { hunkSha: other } });
+	assert.match(check(rowHunk.root, rowHunk.env).stderr, C4_NO_RECORD, 'a row that names another hunk fails');
+	const grantHunk = c4Case({ ageMin: 95, grantOver: { hunkSha: other } });
+	assert.match(check(grantHunk.root, grantHunk.env).stderr, C4_NO_RECORD, 'a grant that names another hunk fails');
+	const rebased = c4Case({ ageMin: 95, bindOver: { baseSha: 'b'.repeat(40) } });
+	assert.match(check(rebased.root, rebased.env).stderr, C4_NO_RECORD, 'a grant bound to another base (a rebase) fails');
+	const otherBranch = c4Case({ ageMin: 95, bindOver: { branch: 'feat-other' } });
+	assert.match(check(otherBranch.root, otherBranch.env).stderr, C4_NO_RECORD, 'a grant bound to another branch fails');
+});
+
+// why: catches a bound grant read on a detached HEAD or a branch it was not signed for
+test('#225-C4: a bound kit-grant/3 fails closed on a detached HEAD and on another branch', () => {
+	const detached = c4Case({ ageMin: 95 });
+	assert.equal(check(detached.root, detached.env).status, 0, 'control: the signed branch passes');
+	git(detached.root, 'checkout', '-q', '--detach');
+	assert.match(check(detached.root, detached.env).stderr, C4_NO_RECORD, 'a detached HEAD names no branch');
+	const wrong = c4Case({ ageMin: 95 });
+	git(wrong.root, 'checkout', '-q', '-b', 'feat-other-branch');
+	assert.match(check(wrong.root, wrong.env).stderr, C4_NO_RECORD, 'another branch fails');
+});
+
+// why: catches the 4h window reaching a grant that is not a bound ci-fix gate-yes (a bare-line act keeps 60m), P2-2 of the 4th review
+test('#225-C4: only a bound grant on a ci-fix gate-yes act gets 4h: a bound grant on a bare-line act stays at 60m', () => {
+	// A bare-line act binds to its file through proof.file and a commit of the branch, so the row names both.
+	const bareRow = (bind) => ({ file: C4_REL, sha: bind.baseSha });
+	const fresh = c4Case({ ageMin: 30, grantAct: C4_LINE, proofAct: C4_LINE, proofExtra: bareRow });
+	const freshRes = check(fresh.root, fresh.env);
+	assert.equal(freshRes.status, 0, `control: the bound bare-line grant inside 60m passes: ${freshRes.stderr}`);
+	const bare = c4Case({ ageMin: 95, grantAct: C4_LINE, proofAct: C4_LINE, proofExtra: bareRow });
+	assert.match(check(bare.root, bare.env).stderr, C4_NO_RECORD, 'the same bound bare-line grant at 95m fails');
+	const full = c4Case({ ageMin: 95 });
+	assert.equal(check(full.root, full.env).status, 0, 'the same binding on the full ci-fix gate-yes act passes at 95m');
+});
+
+// why: catches a brain Yes past 60m being given 4h, an expired brain Yes shadowing a valid bound grant, or a later No not revoking one
+test('#225-C4: a brain transcript Yes stays at 60m, an expired brain Yes falls through to a bound grant, and a later No revokes it', () => {
+	// 55m inside the window: the brain Yes passes. 61m past it, with a bound row but no grant file: fails closed.
+	const fresh = c4Case({ ageMin: 55, grantMode: 'none' });
+	c4Brain(fresh.appData, c4Ask(C4_CARD, fresh.atMs, 'Yes'));
+	const freshRes = check(fresh.root, fresh.env);
+	assert.equal(freshRes.status, 0, `a brain Yes at 55m passes: ${freshRes.stderr}`);
+	const stale = c4Case({ ageMin: 61, grantMode: 'none' });
+	c4Brain(stale.appData, c4Ask(C4_CARD, stale.atMs, 'Yes'));
+	assert.match(check(stale.root, stale.env).stderr, C4_NO_RECORD, 'a brain Yes at 61m fails, bound row or not');
+	// An expired brain Yes in the same session does not short-circuit a valid bound grant.
+	const both = c4Case({ ageMin: 95 });
+	c4Brain(both.appData, c4Ask(C4_CARD, both.atMs, 'Yes'));
+	const bothRes = check(both.root, { ...both.env, ANTIGRAVITY_CONVERSATION_ID: C4_SID });
+	assert.equal(bothRes.status, 0, `an expired brain Yes still lets the bound grant answer: ${bothRes.stderr}`);
+	// A later No in the current session revokes it, and an expired Yes later than the grant does not.
+	const revoked = c4Case({ ageMin: 95 });
+	c4Brain(revoked.appData, [...c4Ask(C4_CARD, revoked.atMs, 'Yes'), ...c4Ask('hub-gate-no-2', Date.now() - 10 * C4_MIN, 'No')]);
+	assert.match(check(revoked.root, { ...revoked.env, ANTIGRAVITY_CONVERSATION_ID: C4_SID }).stderr, C4_NO_RECORD, 'a later No revokes the bound grant');
+});
+
+// why: catches attempt 2 (no gate hunk, so no binding) accepting a kit-grant/3, which would give a CI-item retry the 4h window
+test('#225-C4: attempt 2 never accepts a bound kit-grant/3, and still accepts an unbound grant inside 60m', () => {
+	const ownerGrant = createRequire(import.meta.url)(path.join(KIT, 'user', 'kit-tools', 'owner-grant.cjs'));
+	const KEY = 'tests/unit.test.mjs::the item';
+	const act = `ci-fix attempt-2 ${KEY}`;
+	const cifixRel = `docs/builds/${VERSION}.cifix.jsonl`;
+	const build = (ageMin, bound) => {
+		const atMs = Date.now() - ageMin * C4_MIN;
+		const root = mk({
+			after: (at) => {
+				write(at, cifixRel, `${JSON.stringify({ run: 3, key: KEY, cause: 'code', fix: 'the item was retried after the owner said yes', files: ['tests/a.test.mjs'], attempt: 2, grant: C4_CARD, proof: { session: C4_SID, id: C4_CARD, act, at: atMs } })}\n`);
+				commit(at, 'record cifix attempt 2');
+			},
+		});
+		const home = kitTemp.makeTemp('co-c4-a2-claude-');
+		const sha = git(root, 'rev-parse', 'HEAD');
+		ownerGrant.writeGrant({ home, session: C4_SID, provider: 'antigravity', conversationId: C4_SID, tool: 'Bash', act, card: C4_CARD, now: atMs, ...(bound ? { branch: 'main', baseSha: sha, hunkSha: 'c'.repeat(64) } : {}) });
+		const osHome = kitTemp.makeTemp('co-c4-a2-os-');
+		return { root, env: { HOME: osHome, USERPROFILE: osHome, CLAUDE_CONFIG_DIR: home, KIT_CLAUDE_HOME: '', CLAUDE_CODE_SESSION_ID: '', ANTIGRAVITY_CONVERSATION_ID: '', ANTIGRAVITY_APP_DATA: kitTemp.makeTemp('co-c4-a2-app-'), GITHUB_ACTIONS: '', PR_BASE: undefined } };
+	};
+	const NOT_MATCH = /is attempt 2 whose proof does not match the owner's accepted Yes/;
+	const control = build(10, false);
+	assert.doesNotMatch(check(control.root, control.env).stderr, NOT_MATCH, 'an unbound grant inside 60m answers attempt 2');
+	const bound = build(10, true);
+	assert.match(check(bound.root, bound.env).stderr, NOT_MATCH, 'a bound grant never answers attempt 2, even fresh');
+});
+
+// why: catches a gate-hunk or gate-row command that prints or writes a binding the closeout check then reads differently, P2-1 of the 4th review (grant -> row -> check through the shipped commands)
+test('#225-C4: gate-hunk, grant.mjs --prompt, grant.mjs, gate-row and check agree end to end through the shipped commands', () => {
+	const GRANT = path.join(KIT, 'user', 'kit-tools', 'grant.mjs');
+	const root = mk({
+		before: (at) => { write(at, C4_REL, C4_WITH); commit(at, 'add timeout test'); },
+		after: (at) => { write(at, C4_REL, C4_WITHOUT); commit(at, 'remove timeout with grant'); },
+	});
+	const baseSha = JSON.parse(fs.readFileSync(path.join(root, 'docs', 'builds', `${VERSION}.closeout.json`), 'utf8')).head;
+	const sh = (script, args, extra = {}) => run(script, args, root, extra);
+	// The print command: one JSON line with the three values, equal to what the library computes.
+	const printed = sh(CLOSEOUT, ['gate-hunk', C4_REL, C4_LINE, '--base', baseSha, '--root', root]);
+	assert.equal(printed.status, 0, printed.stderr);
+	const bind = JSON.parse(printed.stdout.trim());
+	assert.deepEqual(bind, { branch: 'main', baseSha, hunkSha: closeoutMod.computeGateHunkSha(root, baseSha, 'HEAD', C4_REL, C4_LINE) });
+	assert.match(bind.hunkSha, /^[0-9a-f]{64}$/);
+	for (const bad of [['gate-hunk', C4_REL, C4_LINE, '--base', 'no-such-ref', '--root', root], ['gate-hunk', 'missing/file.mjs', C4_LINE, '--base', baseSha, '--root', root], ['gate-hunk', C4_REL, C4_LINE, '--root', root]]) {
+		const r = sh(CLOSEOUT, bad);
+		assert.equal(r.status === 0, false, `${bad.join(' ')} is refused: ${r.stdout}`);
+		assert.equal(r.stdout.trim(), '', 'a refusal prints no binding');
+	}
+	// The card text before the tap writes nothing; a ci-fix gate-yes card says 4h, any other act says 60m.
+	const home = kitTemp.makeTemp('co-c4-e2e-claude-');
+	const flags = ['--branch', bind.branch, '--base-sha', bind.baseSha, '--hunk-sha', bind.hunkSha];
+	const gEnv = { KIT_CLAUDE_HOME: home, CLAUDE_CODE_SESSION_ID: '', GROK_SESSION_ID: '', ANTIGRAVITY_CONVERSATION_ID: '' };
+	const prompt = sh(GRANT, ['--prompt', C4_SID, 'Bash', C4_ACT, ...flags], gEnv);
+	assert.equal(prompt.status, 0, prompt.stderr);
+	assert.match(prompt.stdout, /Owner card prompt \(before tap\): .*TTL 4h/);
+	assert.ok(prompt.stdout.includes(bind.branch) && prompt.stdout.includes(bind.baseSha) && prompt.stdout.includes(bind.hunkSha), 'the card names the branch, base and hunk');
+	assert.equal(fs.existsSync(path.join(home, 'kit-grants')), false, '--prompt writes no grant');
+	const plain = sh(GRANT, ['--prompt', C4_SID, 'Bash', 'KIT_PUSH_APPROVED=1 git push origin main', ...flags], gEnv);
+	assert.match(plain.stdout, /TTL 60m/);
+	assert.doesNotMatch(plain.stdout, /4h/);
+	assert.equal(sh(GRANT, ['--prompt', C4_SID, 'Bash', C4_ACT, '--branch', bind.branch], gEnv).status === 0, false, 'a half-bound card is refused');
+	// The grant itself: card text first, then the record, 4h for the bound gate-yes.
+	const before = Date.now();
+	const tap = sh(GRANT, [C4_SID, 'Bash', C4_ACT, C4_CARD, 'antigravity', C4_SID, ...flags], gEnv);
+	assert.equal(tap.status, 0, tap.stderr);
+	assert.ok(tap.stdout.indexOf('Owner card prompt (before tap)') >= 0 && tap.stdout.indexOf('Owner card prompt (before tap)') < tap.stdout.indexOf('Grant '), 'the card text comes first');
+	const until = /good until (\S+) \(4h\)/.exec(tap.stdout);
+	assert.ok(until, `a bound ci-fix gate-yes grant prints 4h: ${tap.stdout}`);
+	const hours = (Date.parse(until[1]) - before) / 3600000;
+	assert.ok(hours > 3.9 && hours < 4.1, `the expiry is 4h out: ${hours}`);
+	const at = /granted at (\S+),/.exec(tap.stdout)[1];
+	// The row writer: the same binding, the grant's own time; the check reads the row against the grant.
+	const wrote = sh(CLOSEOUT, ['gate-row', C4_REL, C4_LINE, '--base', baseSha, '--session', C4_SID, '--grant', C4_CARD, '--at', at, '--root', root]);
+	assert.equal(wrote.status, 0, wrote.stderr);
+	commit(root, 'record cifix');
+	const env = { HOME: kitTemp.makeTemp('co-c4-e2e-os-'), USERPROFILE: kitTemp.makeTemp('co-c4-e2e-os2-'), CLAUDE_CONFIG_DIR: home, KIT_CLAUDE_HOME: '', CLAUDE_CODE_SESSION_ID: '', ANTIGRAVITY_CONVERSATION_ID: '', ANTIGRAVITY_APP_DATA: kitTemp.makeTemp('co-c4-e2e-app-'), GITHUB_ACTIONS: '', PR_BASE: undefined };
+	const rowText = fs.readFileSync(path.join(root, 'docs', 'builds', `${VERSION}.cifix.jsonl`), 'utf8');
+	const rec = JSON.parse(rowText.trim());
+	assert.deepEqual({ branch: rec.proof.branch, baseSha: rec.proof.baseSha, hunkSha: rec.proof.hunkSha }, bind, 'the row carries the printed binding');
+	assert.equal(rec.proof.at, Date.parse(at));
+	assert.equal(rec.proof.act, C4_ACT);
+	assert.equal(check(root, env).status, 0, `the grant, the row and the check agree: ${check(root, env).stderr}`);
+	// A line that is no gate line leaves the hunk the same; a new line of the same key moves it, and the grant no longer covers it.
+	write(root, C4_REL, `${C4_WITHOUT}// another line\n`);
+	commit(root, 'touch the gated file');
+	assert.equal(closeoutMod.computeGateHunkSha(root, baseSha, 'HEAD', C4_REL, C4_LINE), bind.hunkSha, 'a comment line leaves the hunk the same');
+	write(root, C4_REL, `${C4_WITHOUT}const extra = {\n\t\ttimeout: 99999,\n};\n`);
+	commit(root, 'add a line of the same key');
+	assert.notEqual(closeoutMod.computeGateHunkSha(root, baseSha, 'HEAD', C4_REL, C4_LINE), bind.hunkSha, 'a new line of the key moves the hunk');
+	assert.equal(check(root, env).status, 1, 'the moved hunk is no longer covered by the grant');
+});
