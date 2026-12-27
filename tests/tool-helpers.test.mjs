@@ -88,9 +88,12 @@ test('lstatOrNull: a missing path is null, a present one a Stats, another error 
 	try {
 		assert.equal(h.lstatOrNull(path.join(dir, 'nope')), null);
 		assert.ok(h.lstatOrNull(dir).isDirectory());
-		const file = path.join(dir, 'f');
-		fs.writeFileSync(file, 'x');
-		assert.throws(() => h.lstatOrNull(path.join(file, 'child')), (e) => e.code === 'ENOTDIR');
+		assert.throws(() => h.lstatOrNull('bad\0path'), (e) => e.code !== 'ENOENT');
+		if (process.platform !== 'win32') {
+			const file = path.join(dir, 'f');
+			fs.writeFileSync(file, 'x');
+			assert.throws(() => h.lstatOrNull(path.join(file, 'child')), (e) => e.code === 'ENOTDIR');
+		}
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
@@ -139,9 +142,11 @@ test('isLinkPath: a link is true, a plain file or a missing path is false', (t) 
 		fs.writeFileSync(file, 'x');
 		assert.equal(h.isLinkPath(file), false);
 		assert.equal(h.isLinkPath(path.join(dir, 'missing')), false);
+		const targetDir = path.join(dir, 'sub');
+		fs.mkdirSync(targetDir);
 		const link = path.join(dir, 'l');
 		try {
-			fs.symlinkSync(file, link);
+			fs.symlinkSync(process.platform === 'win32' ? targetDir : file, link, process.platform === 'win32' ? 'junction' : undefined);
 		} catch {
 			t.skip('symlinks are not allowed here');
 			return;
