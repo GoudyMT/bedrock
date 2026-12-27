@@ -1348,6 +1348,180 @@ function bodyFaults({ cwd, config, body, title, number = '', baseRef, git, run }
 	}
 }
 
+// REL-SVG twin begin
+// The same text sits in project/.claude/release-check.mjs and user/kit-tools/merge-gate.mjs: each is a standalone script, so
+// neither imports the other. tests/release-visuals-gate.test.mjs fails if the two differ by one byte.
+// Why it exists: docs/builds/<ver>.json is written before the merge, so a picture pinned from it holds the PR's sha; the
+// notes go live after the merge, against the tag's own commit. The live notes are judged against the v<ver> pictures the
+// tag's commit holds. Raw lines only, no markdown parse and no comment tracking: a comment, a fence or an odd heading
+// cannot move where the Visuals section is judged to sit. It applies from REL_VIS_FLOOR (a code constant, no env override);
+// older releases were pinned to a PR sha and stay as shipped.
+export const REL_VIS_FLOOR = [2, 6, 1];
+const REL_VIS_SHA = /^[0-9a-f]{40}$/;
+
+/** True when a release version is at or above REL_VIS_FLOOR. */
+export function releaseVisualsApplies(version) {
+	const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(version ?? ''));
+	if (!m) return false;
+	const p = [Number(m[1]), Number(m[2]), Number(m[3])];
+	for (let i = 0; i < 3; i++) if (p[i] !== REL_VIS_FLOOR[i]) return p[i] > REL_VIS_FLOOR[i];
+	return true;
+}
+
+// visuals.mjs isReleaseVisualPath, inline: .svg or .png under v<ver>- or v<ver>/, never a readme-* file.
+const relVisPath = (relPath, version) => {
+	const ver = String(version || '').replace(/^v/, '');
+	if (!/^\d+\.\d+\.\d+$/.test(ver)) return false;
+	const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+	const under = norm.startsWith('docs/visuals/') ? norm.slice('docs/visuals/'.length) : norm;
+	if (!under || under.includes('..') || /^readme-.*\.(?:svg|png)$/i.test(under.split('/').pop())) return false;
+	return new RegExp(`^v${ver.replace(/\./g, '\\.')}(?:-|/)[^/].*\\.(?:svg|png)$`, 'i').test(under);
+};
+
+/**
+ * The v<ver> pictures one tag's commit holds, read from GitHub's tree API (no clone, no fetch).
+ *
+ * Args:
+ *     readTree: (treeSha, deep) => the tree API's JSON ({ tree, truncated }), or null when it cannot be read
+ *     rootTree: the tag commit's tree sha
+ *     version: the release version
+ *
+ * Returns:
+ *     { ok: true, paths } (docs/visuals/... paths, sorted; none is a valid answer), or { ok: false, why, paths: [] }
+ */
+export function listReleaseVisualsAtTag(readTree, rootTree, version) {
+	const ver = String(version ?? '').replace(/^v/, '');
+	const bad = (why) => ({ ok: false, why, paths: [] });
+	if (!/^\d+\.\d+\.\d+$/.test(ver)) return bad('the release version is not X.Y.Z, so its pictures cannot be listed');
+	if (!REL_VIS_SHA.test(String(rootTree))) return bad(`the commit of v${ver} has no readable tree, so its pictures cannot be listed`);
+	// One folder level at a time, so the deep read is only docs/visuals and a huge repo cannot truncate it.
+	const child = (sha, name) => {
+		const t = readTree(sha, false);
+		if (!t || t.truncated || !Array.isArray(t.tree)) return null;
+		const e = t.tree.find((x) => x && x.path === name);
+		if (!e) return { sha: null };
+		return e.type === 'tree' && REL_VIS_SHA.test(String(e.sha)) ? { sha: e.sha } : null;
+	};
+	const docs = child(rootTree, 'docs');
+	if (!docs) return bad(`the tree of v${ver} could not be read, so its pictures cannot be listed`);
+	if (!docs.sha) return { ok: true, paths: [] };
+	const vis = child(docs.sha, 'visuals');
+	if (!vis) return bad(`docs of v${ver} could not be read, so its pictures cannot be listed`);
+	if (!vis.sha) return { ok: true, paths: [] };
+	const deep = readTree(vis.sha, true);
+	if (!deep || deep.truncated || !Array.isArray(deep.tree)) return bad(`docs/visuals of v${ver} could not be read in full, so its pictures cannot be listed`);
+	const paths = deep.tree.filter((x) => x && x.type === 'blob' && typeof x.path === 'string').map((x) => `docs/visuals/${x.path}`).filter((p) => relVisPath(p, ver)).sort();
+	return { ok: true, paths };
+}
+
+/**
+ * Judge live release notes against the tag's own commit. When the tag holds no v<ver> picture, nothing is asked. When it
+ * holds some, the notes carry exactly one "## Visuals" line, every picture in it sits alone in its paragraph pinned to
+ * https://github.com/<slug>/raw/<sha>/<path> (sha: the tag's commit; path: a picture the tag holds), and every picture the
+ * tag holds is embedded. Everything from the first line to the end of the section is free of "<" and code fences.
+ *
+ * Args:
+ *     opts: { body, version, slug, sha, paths }; paths comes from listReleaseVisualsAtTag
+ *
+ * Returns:
+ *     The faults, plain lines (empty when the notes pass), each with the pin that would fix it where one is known.
+ */
+export function releaseVisualsFaults({ body, version, slug, sha, paths }) {
+	const ver = String(version ?? '').replace(/^v/, '');
+	const list = Array.isArray(paths) ? paths : [];
+	if (!list.length) return [];
+	const faults = [];
+	const say = (n, why) => faults.push(n ? `line ${n}: Visuals: ${why}` : `Visuals: ${why}`);
+	if (!REL_VIS_SHA.test(String(sha))) say(0, `the commit of v${ver} is not a full lowercase sha, so no picture can be pinned to it`);
+	if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(String(slug ?? ''))) say(0, 'the repo is empty or not owner/name, so no picture can be pinned to it');
+	if (faults.length) return faults;
+	const owner = slug.toLowerCase();
+	const have = new Set(list);
+	const pin = (p) => `https://github.com/${slug}/raw/${sha}/${p}`;
+	const lines = String(body ?? '').split(/\r\n|\r|\n/);
+	const blank = (l) => /^[ \t]*$/.test(l);
+	const heads = [];
+	lines.forEach((l, i) => {
+		if (/^## Visuals[ \t]*$/.test(l)) heads.push(i);
+		else if (/^ {0,3}#{1,6}[ \t]*Visuals\b/i.test(l)) say(i + 1, 'only a plain "## Visuals" line starts the section, not this heading');
+	});
+	if (heads.length !== 1) {
+		say(heads.length > 1 ? heads[1] + 1 : 0, `${heads.length} "## Visuals" sections: v${ver}'s notes carry exactly one, with ![Chart: <what it shows>](${pin(list[0])}) for each picture the tag holds`);
+		return faults;
+	}
+	const h = heads[0];
+	// The section ends at the next H1 or H2 line (a bare ## included) or at a setext underline, judged on raw lines.
+	let end = -1;
+	let endKind = '';
+	for (let i = h + 1; i < lines.length; i++) {
+		if (/^ {0,3}#{1,2}(?:[ \t]|$)/.test(lines[i])) { end = i; endKind = 'heading'; break; }
+		if (/^ {0,3}(?:=+|-{2,})[ \t]*$/.test(lines[i])) { end = i; endKind = 'heading underline'; break; }
+	}
+	const last = end < 0 ? lines.length - 1 : end;
+	// The prefix is held too: a "<" or a fence opener before the section can hide or reshape it.
+	for (let i = 0; i <= last; i++) {
+		if (lines[i].includes('<')) say(i + 1, 'a "<" at or before the end of the Visuals section: HTML, a comment or an autolink can hide a picture');
+		if (lines[i].split(/[\u2028\u2029]/).some((s) => /^ {0,3}(?:`{3,}|~{3,})/.test(s))) say(i + 1, 'a code fence at or before the end of the Visuals section can hide the section');
+	}
+	if (end >= 0 && !blank(lines[end - 1])) say(end + 1, `no blank line before the ${endKind} that ends the Visuals section`);
+	const stop = end < 0 ? lines.length : end;
+	const seen = new Set();
+	for (let i = h + 1; i < stop;) {
+		if (blank(lines[i])) { i++; continue; }
+		let j = i;
+		while (j < stop && !blank(lines[j])) j++;
+		const para = lines.slice(i, j);
+		para.forEach((l, k) => {
+			const n = i + k + 1;
+			if (/[\u2028\u2029]/.test(l)) say(n, 'a line separator character inside the section');
+			if (l.includes('`')) say(n, 'a backtick inside the section');
+			if (l.includes('~~~')) say(n, 'a ~~~ inside the section');
+			if (/^ {0,3}\[[^\]]*\]:/.test(l)) say(n, 'a link reference definition inside the section');
+			if (/^ {0,3}>/.test(l)) say(n, 'a quote inside the section');
+			if (/^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/.test(l)) say(n, 'a list inside the section');
+			if (/^(?: {4}| {0,3}\t)/.test(l)) say(n, 'an indented line inside the section');
+		});
+		if (para.some((l) => l.includes('!['))) {
+			const m = para.length === 1 ? /^!\[([^\[\]\\\r\n\u2028\u2029]+)\]\(([^\s()<>`\\]+)\)$/.exec(para[0]) : null;
+			if (!m) say(i + 1, 'a picture sits alone in its own paragraph as ![alt](url) at column 0, with a plain alt (no [ ] or \\) and no link, title or text around it');
+			else {
+				const url = m[2];
+				const parts = url.startsWith('https://github.com/') ? url.slice('https://github.com/'.length).split('/') : null;
+				let why = null;
+				if (!parts) why = 'a picture is a https://github.com/<owner>/<repo>/raw/<sha>/<path> link (raw.githubusercontent.com is refused)';
+				else if (parts.length < 5 || parts[2] !== 'raw') why = 'a picture is a https://github.com/<owner>/<repo>/raw/<sha>/<path> link';
+				else if (`${parts[0]}/${parts[1]}`.toLowerCase() !== owner) why = `a picture from ${parts[0].slice(0, 40)}/${parts[1].slice(0, 40)}, not ${slug}`;
+				else if (parts[3] !== sha) why = `a picture pinned to ${parts[3].slice(0, 12)}, not v${ver}'s commit ${sha.slice(0, 12)}: pin it to ${sha}`;
+				else if (!have.has(parts.slice(4).join('/'))) why = `${parts.slice(4).join('/').slice(0, 80)} is not a v${ver} picture the tag holds`;
+				else seen.add(parts.slice(4).join('/'));
+				if (why) say(i + 1, why);
+			}
+		}
+		i = j;
+	}
+	for (const p of list) if (!seen.has(p)) say(h + 1, `${p} is at v${ver} and not embedded: add ![Chart: <what it shows>](${pin(p)})`);
+	return faults;
+}
+// REL-SVG twin end
+
+// REL-SVG: the live notes' pictures against the tag's own commit (releaseVisualsFaults, above). It applies from REL_VIS_FLOOR;
+// a read it cannot make is a fault, never a pass.
+function visualsFaultsOf({ gh, tag, body }) {
+	const ver = tag.replace(/^v/, '');
+	if (!releaseVisualsApplies(ver)) return [];
+	if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(tag) || tag.includes('..')) return ['Visuals: the tag name is not a plain name, so its commit cannot be read'];
+	const repo = json(gh('api', 'repos/{owner}/{repo}'));
+	const slug = repo && typeof repo.full_name === 'string' ? repo.full_name : '';
+	if (!REPO_NAME.test(slug)) return [`Visuals: the repo of release ${tag} could not be read, so its pictures cannot be checked`];
+	const c = json(gh('api', `repos/${slug}/commits/refs/tags/${tag}`));
+	const sha = c && c.sha;
+	const tree = c && c.commit && c.commit.tree && c.commit.tree.sha;
+	if (!SHA.test(String(sha)) || !SHA.test(String(tree))) return [`Visuals: the commit of tag ${tag} could not be read from GitHub, so its pictures cannot be checked`];
+	const listed = listReleaseVisualsAtTag((t, deep) => json(gh('api', `repos/${slug}/git/trees/${t}${deep ? '?recursive=1' : ''}`)), tree, ver);
+	if (!listed.ok) return [`Visuals: ${listed.why}`];
+	return releaseVisualsFaults({ body, version: ver, slug, sha, paths: listed.paths });
+}
+
 /**
  * Audit a published body as it reads live (I21).
  *
@@ -1373,14 +1547,17 @@ export function live({ kind, id, cwd, config = configDir(), run = realRun }) {
 	if (kind === 'release') {
 		const r = json(gh('release', 'view', String(id), '--json', 'body,tagName'));
 		if (!r) return { ok: false, faults: [`gh could not read release ${id}`] };
+		// REL-SVG: pictures are judged against the tag's own commit as well as by the audit; both are reported at once.
+		const visual = visualsFaultsOf({ gh, tag: String(r.tagName), body: r.body || '' });
 		const audit = path.join(config, 'skills', 'release-notes', 'audit.mjs');
-		if (!fs.existsSync(audit)) return { ok: false, faults: [`no release-notes audit at ${audit}`] };
+		if (!fs.existsSync(audit)) return { ok: false, faults: [`no release-notes audit at ${audit}`, ...visual] };
 		const tmp = kitTemp.makeTemp('merge-gate-');
 		try {
 			const file = path.join(tmp, 'release.md');
 			fs.writeFileSync(file, r.body || '');
 			const a = run(process.execPath, [audit, file, String(r.tagName).replace(/^v/, '')], cwd);
-			return a.status === 0 ? { ok: true, faults: [] } : { ok: false, faults: a.stdout.trim().split('\n') };
+			const faults = [...visual, ...(a.status === 0 ? [] : a.stdout.trim().split('\n'))];
+			return { ok: faults.length === 0, faults };
 		} finally {
 			kitTemp.removeTemp(tmp);
 		}
