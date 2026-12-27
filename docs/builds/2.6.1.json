@@ -113,7 +113,7 @@
     }
   ],
   "verification": [
-    "retest: ce0681b, retest: 3eb61c1, retest: 17c98cf, retest: 54837e7, retest: 5c1c7c8,\n  retest: 6eb259d, retest: 82babdd, retest: 5b7cf16.",
+    "retest: e3daf99, retest: ce0681b, retest: 3eb61c1, retest: 17c98cf, retest: 54837e7,\n  retest: 5c1c7c8, retest: 6eb259d, retest: 82babdd, retest: 5b7cf16.",
     "retest: a3cbbfd, retest: bcbcdee, retest: 36e6393, retest: 15be4a5, retest: 9268c7c,\n  retest: 4352dac, retest: 6a6f240; coherence 15/15, slop-audit 40, test-check 0/188.",
     "Pre-PR Sweep 78c93b0bd00b1b14: 11 blind review roles completed across security, novel-lens, and test-value; all 10 high findings fixed in 5b68842f and 54837e76; sweep report audit clean."
   ],
