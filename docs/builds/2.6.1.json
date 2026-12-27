@@ -5,7 +5,7 @@
   "buildTitle": "Gate Hygiene",
   "brand": "Bedrock",
   "area": "Non-graded helper dedup, shared bounded safe file reader, WebAuthn ES256 passkey owner-act, bound 4h kit-grant/3, exact-match gate pairing, self-host S0 verify preflight, and pre-push parity gates",
-  "title": "feat: gate hygiene, dedup, safe-read, passkeys and parity (v2.6.1)",
+  "title": "feat: gate hygiene, dedup, safe-read and passkeys (v2.6.1)",
   "headline": "Eliminates 23 helper duplicates, adds a shared bounded safe file reader and WebAuthn ES256 passkey owner-act, and shifts build-record, cross-OS, per-unit test-check, release-visuals, and skill-symlink gates left before push.",
   "alignment": "Delivers all 14 locked v2.6.1 Gate Hygiene units plus two relocks across six waves with zero new dependencies, null rollback latches, zero board.mjs edits, and zero recall cost.",
   "cardFormat": "dual",
@@ -329,7 +329,7 @@
   "tests": {
     "before": 4524,
     "after": 4712,
-    "flips": "Added 188 new or changed tests across tool-helpers, script-helpers, safe-read, coherence-audit, self-host S0, ci-fix exact pairing, kit-grant/3, WebAuthn ES256 passkeys, U11 pre-push parity, cross-OS/CodeQL, per-unit test-check, REL-SVG, skill symlinks, and recall-arms"
+    "flips": "Added 188 new or changed tests across all 14 Gate Hygiene units (dedup, safe-read, self-host S0, exact gate pairing, kit-grant/3, ES256 passkeys, parity, visuals, and symlinks)"
   },
   "release": {
     "brand": "Bedrock",
