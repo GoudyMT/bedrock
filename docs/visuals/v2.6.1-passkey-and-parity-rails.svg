@@ -1,135 +1,179 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="980" height="568" viewBox="0 0 980 568" role="img" aria-label="Bedrock v2.6.1 Passkey Approvals and Automated Parity Rails: Left track shows phone-friendly device passkey approvals, 4-hour bound grants with safe label carry-over, and exact-match rule pairing. Right track shows per-unit test checks, cross-OS and security scan parity, and pre-existing add-on shortcut pinning, both converging into a zero-surprise release rail.">
-  <title>Bedrock v2.6.1: Phone-Friendly Passkey Approvals and Automated Safety Parity</title>
-  <desc>Two-track architecture diagram for Bedrock v2.6.1. Left track covers human approval rails: phone-friendly biometric or PIN device passkeys with 30-minute single-use receipts, 4-hour owner-signed grants bound to one branch and change with safe workflow label carry-over, and exact-match rule pairing that allows tighter caps while blocking loopholes. Right track covers automated quality rails: per-unit test quality checks from the trusted checker copy, hunk-scoped cross-OS and security scan parity across four static checks, and pre-existing add-on shortcut pinning locked to target and content hash.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540" role="img" aria-label="Bedrock v2.6.1 Tap-to-Approve Passkeys From Your Phone or Laptop: Four-step human walkthrough showing any AI assistant requesting permission, approving with Face ID, Touch ID, or a PIN on your phone or laptop, locking the approval strictly to the exact reviewed change where any edit instantly voids it, and expiring automatically after single use">
+  <title>Bedrock v2.6.1: Tap to Approve AI Actions From Your Phone or Laptop</title>
+  <desc>Clean four-step visual walkthrough showing how Bedrock v2.6.1 lets you approve sensitive AI actions using Face ID, Touch ID, or a PIN on your phone or laptop: (1) any AI assistant pauses and requests approval for a specific change; (2) you tap your device passkey on phone or desktop; (3) the approval locks strictly to the exact change you saw so any edit voids it immediately; and (4) the single-use receipt expires automatically after 30 minutes.</desc>
   <defs>
-    <linearGradient id="bg261b" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#09101e"/>
-      <stop offset="100%" stop-color="#121d33"/>
+    <linearGradient id="galleryBg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f9fbfd"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
     </linearGradient>
-    <linearGradient id="trackABg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#121c33"/>
-      <stop offset="100%" stop-color="#0d1527"/>
-    </linearGradient>
-    <linearGradient id="trackBBg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#0e2126"/>
-      <stop offset="100%" stop-color="#0b1721"/>
+    <linearGradient id="phoneScreen2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#eef7f3"/>
     </linearGradient>
   </defs>
 
-  <!-- Canvas -->
-  <rect width="980" height="568" rx="16" fill="url(#bg261b)"/>
+  <!-- Crisp Gallery-Paper Canvas -->
+  <rect width="960" height="540" rx="14" fill="url(#galleryBg2)"/>
+  <rect x="0.75" y="0.75" width="958.5" height="538.5" rx="13.5" fill="none" stroke="#dbe3ec" stroke-width="1.5"/>
 
-  <!-- Header -->
-  <text x="28" y="34" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4">BEDROCK V2.6.1 | APPROVALS &amp; AUTOMATED PARITY RAILS</text>
-  <text x="28" y="62" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Phone-Friendly Passkey Approvals and Automated Safety Parity</text>
-  <text x="28" y="83" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11.8">Approve sensitive actions from a phone passkey, keep grants locked to exact changes, and catch OS or security bugs before upload.</text>
+  <!-- Editorial Masthead -->
+  <text x="42" y="42" fill="#2e5eaa" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.8">BEDROCK V2.6.1  |  HUMAN-IN-THE-LOOP APPROVALS</text>
+  <text x="42" y="76" fill="#14213d" font-family="Georgia, Times New Roman, serif" font-size="27" font-weight="700">Tap to Approve AI Actions From Your Phone or Laptop</text>
+  <text x="42" y="99" fill="#4f5d73" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">Use Face ID, Touch ID, or a PIN to confirm sensitive changes. Works with any AI assistant and locks strictly to what you reviewed.</text>
+  <line x1="42" y1="118" x2="918" y2="118" stroke="#d9e2ec" stroke-width="1.2"/>
 
-  <!-- ================================================== -->
-  <!-- LEFT TRACK: HUMAN APPROVALS & EXACT GATE PAIRING   -->
-  <!-- ================================================== -->
-  <rect x="28" y="100" width="452" height="398" rx="14" fill="url(#trackABg)" stroke="#2b4570" stroke-width="1.5"/>
-  <rect x="28" y="100" width="452" height="32" rx="14" fill="#17294a"/>
-  <text x="48" y="121" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="700" letter-spacing="0.9">A. OWNER APPROVALS &amp; EXACT RULE MATCHING</text>
+  <!-- ======================================================== -->
+  <!-- CURVED FLOW CONNECTORS ACROSS THE 4 WALKTHROUGH STEPS    -->
+  <!-- ======================================================== -->
+  <path d="M 218 256 C 234 256, 240 256, 256 256" fill="none" stroke="#2e5eaa" stroke-width="2.2"/>
+  <polygon points="253,251 262,256 253,261" fill="#2e5eaa"/>
 
-  <!-- Station 1: Phone-Friendly Passkey Approvals -->
-  <rect x="44" y="144" width="420" height="98" rx="10" fill="#0b1424" stroke="#38bdf8" stroke-width="1.3"/>
-  <!-- Mini Drawn Phone + Passkey Icon -->
-  <rect x="58" y="158" width="42" height="68" rx="7" fill="#13263f" stroke="#38bdf8" stroke-width="1.4"/>
-  <line x1="72" y1="164" x2="86" y2="164" stroke="#64748b" stroke-width="1.4"/>
-  <circle cx="79" cy="190" r="10" fill="#0f2f26" stroke="#34d399" stroke-width="1.5"/>
-  <circle cx="79" cy="190" r="4" fill="#34d399"/>
-  <text x="79" y="218" text-anchor="middle" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="7.5" font-weight="700">TAP OK</text>
+  <path d="M 480 256 C 496 256, 502 256, 518 256" fill="none" stroke="#1b7a5c" stroke-width="2.2"/>
+  <polygon points="515,251 524,256 515,261" fill="#1b7a5c"/>
 
-  <text x="114" y="166" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">1. Phone-Friendly Passkey Approvals</text>
-  <text x="114" y="185" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Tap Face ID, fingerprint, or PIN on phone or desktop</text>
-  <text x="114" y="201" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Works with any AI assistant; verified locally and in cloud</text>
-  <text x="114" y="220" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">30-min single-use receipt; locked to exact change (no replay)</text>
+  <path d="M 730 256 C 746 256, 752 256, 768 256" fill="none" stroke="#c98a1c" stroke-width="2.2"/>
+  <polygon points="765,251 774,256 765,261" fill="#c98a1c"/>
 
-  <!-- Connector A1 -> A2 -->
-  <line x1="254" y1="242" x2="254" y2="258" stroke="#38bdf8" stroke-width="2"/>
-  <polygon points="250,256 254,262 258,256" fill="#38bdf8"/>
+  <!-- ======================================================== -->
+  <!-- STEP 01: AI ASKS PERMISSION                              -->
+  <!-- ======================================================== -->
+  <text x="42" y="152" fill="#2e5eaa" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">01</text>
+  <text x="66" y="152" fill="#14213d" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">AI Asks Permission</text>
 
-  <!-- Station 2: 4-Hour Bound Grants & Carry-Over -->
-  <rect x="44" y="262" width="420" height="104" rx="10" fill="#0b1424" stroke="#a78bfa" stroke-width="1.3"/>
-  <text x="60" y="284" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">2. 4-Hour Bound Grants &amp; Label Carry-Over</text>
+  <!-- Drawn Chat Prompt + Change Document -->
+  <rect x="44" y="176" width="168" height="104" rx="12" fill="#ffffff" stroke="#c5d3e3" stroke-width="1.5"/>
+  <path d="M 68 280 L 78 294 L 92 280 Z" fill="#ffffff" stroke="#c5d3e3" stroke-width="1.5"/>
+  <line x1="69" y1="280" x2="91" y2="280" stroke="#ffffff" stroke-width="2.4"/>
 
-  <rect x="60" y="294" width="112" height="24" rx="5" fill="#231c45" stroke="#a78bfa" stroke-width="1"/>
-  <text x="116" y="310" text-anchor="middle" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">4h Exact-Bound</text>
+  <circle cx="66" cy="199" r="9" fill="#e8f0fb" stroke="#2e5eaa" stroke-width="1.3"/>
+  <text x="66" y="203" text-anchor="middle" fill="#2e5eaa" font-family="Segoe UI, Arial, sans-serif" font-size="9" font-weight="700">AI</text>
+  <text x="82" y="198" fill="#14213d" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">Any AI Assistant</text>
+  <text x="82" y="211" fill="#64748b" font-family="Segoe UI, Arial, sans-serif" font-size="8.8">Claude, Codex, Gemini...</text>
 
-  <rect x="182" y="294" width="112" height="24" rx="5" fill="#182236" stroke="#64748b" stroke-width="1"/>
-  <text x="238" y="310" text-anchor="middle" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">60m Unbound</text>
+  <rect x="58" y="224" width="140" height="42" rx="6" fill="#f5f8fc" stroke="#d5e0ed" stroke-width="1"/>
+  <text x="68" y="241" fill="#2e5eaa" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Paused for your yes:</text>
+  <text x="68" y="256" fill="#475569" font-family="Segoe UI, Arial, sans-serif" font-size="9.2">Shows exact files &amp; action</text>
 
-  <rect x="304" y="294" width="144" height="24" rx="5" fill="#0f2d25" stroke="#34d399" stroke-width="1"/>
-  <text x="376" y="310" text-anchor="middle" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Safe Label Carry-Over</text>
+  <!-- Step 1 Copy -->
+  <text x="42" y="346" fill="#14213d" font-family="Georgia, Times New Roman, serif" font-size="14" font-weight="700">Works with any AI tool</text>
+  <text x="42" y="366" fill="#4f5d73" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">When an AI wants to touch a</text>
+  <text x="42" y="382" fill="#4f5d73" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">sensitive check or retry a fix,</text>
+  <text x="42" y="398" fill="#4f5d73" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">it stops and asks you first.</text>
 
-  <text x="60" y="337" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="9.8">Bound to one branch and exact change; any edit voids the grant.</text>
-  <text x="60" y="354" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">Safe release wrap-up commits keep owner approval; forks stay blocked.</text>
+  <!-- ======================================================== -->
+  <!-- STEP 02: TAP YOUR PASSKEY (HERO SMARTPHONE ILLUSTRATION) -->
+  <!-- ======================================================== -->
+  <text x="266" y="152" fill="#1b7a5c" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">02</text>
+  <text x="290" y="152" fill="#14213d" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Tap Your Passkey</text>
 
-  <!-- Connector A2 -> A3 -->
-  <line x1="254" y1="366" x2="254" y2="382" stroke="#a78bfa" stroke-width="2"/>
-  <polygon points="250,380 254,386 258,380" fill="#a78bfa"/>
+  <!-- Soft Sage Halo Behind Phone -->
+  <circle cx="370" cy="248" r="78" fill="#e6f4ee"/>
 
-  <!-- Station 3: Exact-Match Gate Pairing -->
-  <rect x="44" y="386" width="420" height="98" rx="10" fill="#0b1424" stroke="#fbbf24" stroke-width="1.3"/>
-  <text x="60" y="408" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">3. Exact-Match Safety Rule Pairing</text>
-  <text x="60" y="428" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Matches unchanged safety lines first before judging edits</text>
-  <text x="60" y="445" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Allows stricter test caps and bounded timeouts automatically</text>
-  <text x="60" y="466" fill="#fca5a5" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Blocks tricky config formatting, split lines, or hidden loopholes</text>
+  <!-- Drawn Smartphone -->
+  <rect x="314" y="168" width="112" height="162" rx="18" fill="#1e293b"/>
+  <rect x="321" y="176" width="98" height="146" rx="12" fill="url(#phoneScreen2)"/>
+  <!-- Phone top speaker notch -->
+  <rect x="354" y="182" width="32" height="4" rx="2" fill="#cbd5e1"/>
 
-  <!-- ================================================== -->
-  <!-- RIGHT TRACK: AUTOMATED QUALITY & ADD-ON SAFETY     -->
-  <!-- ================================================== -->
-  <rect x="500" y="100" width="452" height="398" rx="14" fill="url(#trackBBg)" stroke="#1f534c" stroke-width="1.5"/>
-  <rect x="500" y="100" width="452" height="32" rx="14" fill="#123136"/>
-  <text x="520" y="121" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="700" letter-spacing="0.9">B. LOCAL-TO-CLOUD QUALITY &amp; ADD-ON SAFETY</text>
+  <!-- Biometric Face ID / Touch ID Ring -->
+  <circle cx="370" cy="224" r="24" fill="#dcf2e9" stroke="#1b7a5c" stroke-width="1.8"/>
+  <circle cx="370" cy="224" r="16" fill="none" stroke="#1b7a5c" stroke-width="1.6" stroke-dasharray="14 6"/>
+  <polyline points="362,224 368,230 379,218" fill="none" stroke="#1b7a5c" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
 
-  <!-- Station 4: Per-Unit Test Quality Checks -->
-  <rect x="516" y="144" width="420" height="98" rx="10" fill="#0a1620" stroke="#34d399" stroke-width="1.3"/>
-  <text x="532" y="166" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">4. Per-Unit Test Quality Checks</text>
-  <text x="532" y="186" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Checks only the test files touched by the current work unit</text>
-  <text x="532" y="203" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Runs from the trusted checker copy with built-in time budgets</text>
-  <text x="532" y="224" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Catches weak or broken tests locally before pushing to cloud</text>
+  <text x="370" y="264" text-anchor="middle" fill="#14213d" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Face ID / Touch ID</text>
+  <text x="370" y="276" text-anchor="middle" fill="#526074" font-family="Segoe UI, Arial, sans-serif" font-size="8.5">or device PIN</text>
 
-  <!-- Connector B1 -> B2 -->
-  <line x1="726" y1="242" x2="726" y2="258" stroke="#34d399" stroke-width="2"/>
-  <polygon points="722,256 726,262 730,256" fill="#34d399"/>
+  <!-- Tactile Approve Button -->
+  <rect x="336" y="287" width="68" height="22" rx="11" fill="#1b7a5c"/>
+  <text x="370" y="301.5" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Approve</text>
 
-  <!-- Station 5: Cross-OS & Security Scan Parity -->
-  <rect x="516" y="262" width="420" height="104" rx="10" fill="#0a1620" stroke="#38bdf8" stroke-width="1.3"/>
-  <text x="532" y="284" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">5. Cross-OS &amp; Security Scan Parity (4 Rules)</text>
+  <!-- Step 2 Copy -->
+  <text x="266" y="346" fill="#14213d" font-family="Georgia, Times New Roman, serif" font-size="14" font-weight="700">One tap, phone or laptop</text>
+  <text x="266" y="366" fill="#4f5d73" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">Confirm right from your phone</text>
+  <text x="266" y="382" fill="#4f5d73" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">or desktop passkey, with zero</text>
+  <text x="266" y="398" fill="#4f5d73" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">passwords or copy-paste.</text>
 
-  <rect x="532" y="294" width="188" height="22" rx="4" fill="#112438" stroke="#38bdf8" stroke-width="0.9"/>
-  <text x="626" y="309" text-anchor="middle" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="9.2">Multi-pass text cleaning</text>
+  <!-- ======================================================== -->
+  <!-- STEP 03: LOCKED STRICTLY TO EXACT REVIEWED CHANGE        -->
+  <!-- ======================================================== -->
+  <text x="528" y="152" fill="#1b7a5c" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">03</text>
+  <text x="552" y="152" fill="#14213d" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Locked to Exact Change</text>
 
-  <rect x="730" y="294" width="190" height="22" rx="4" fill="#112438" stroke="#38bdf8" stroke-width="0.9"/>
-  <text x="825" y="309" text-anchor="middle" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="9.2">Safe Linux folder cleanup</text>
+  <!-- Top Branch: Exact Match -> Proceeds -->
+  <rect x="528" y="178" width="194" height="62" rx="10" fill="#ffffff" stroke="#1b7a5c" stroke-width="1.5"/>
+  <!-- Drawn Padlock Closed -->
+  <path d="M 546 204 L 546 198 C 546 193, 556 193, 556 198 L 556 204" fill="none" stroke="#1b7a5c" stroke-width="2"/>
+  <rect x="542" y="204" width="18" height="15" rx="3" fill="#1b7a5c"/>
+  <circle cx="551" cy="211" r="2" fill="#ffffff"/>
+  <text x="570" y="203" fill="#175745" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="700">Exact same change</text>
+  <text x="570" y="218" fill="#475569" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">Matches what you tapped:</text>
+  <text x="570" y="231" fill="#1b7a5c" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Verified &amp; allowed</text>
 
-  <rect x="532" y="321" width="188" height="22" rx="4" fill="#112438" stroke="#38bdf8" stroke-width="0.9"/>
-  <text x="626" y="336" text-anchor="middle" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="9.2">Managed temp folders</text>
+  <!-- Bottom Branch: Any Edit -> Voided -->
+  <rect x="528" y="256" width="194" height="62" rx="10" fill="#fff7f7" stroke="#d1495b" stroke-width="1.5"/>
+  <!-- Drawn Red Cross Circle -->
+  <circle cx="551" cy="287" r="10" fill="#fde2e6" stroke="#d1495b" stroke-width="1.6"/>
+  <line x1="546" y1="282" x2="556" y2="292" stroke="#d1495b" stroke-width="2"/>
+  <line x1="556" y1="282" x2="546" y2="292" stroke="#d1495b" stroke-width="2"/>
+  <text x="570" y="281" fill="#a62639" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="700">Even 1 line edited?</text>
+  <text x="570" y="296" fill="#5c4b51" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">Fingerprint no longer matches:</text>
+  <text x="570" y="309" fill="#d1495b" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Approval instantly voided</text>
 
-  <rect x="730" y="321" width="190" height="22" rx="4" fill="#112438" stroke="#38bdf8" stroke-width="0.9"/>
-  <text x="825" y="336" text-anchor="middle" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="9.2">Tagged Windows test paths</text>
+  <!-- Step 3 Copy -->
+  <text x="528" y="346" fill="#14213d" font-family="Georgia, Times New Roman, serif" font-size="14" font-weight="700">No bait-and-switch</text>
+  <text x="528" y="366" fill="#4f5d73" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">Your passkey signs the exact</text>
+  <text x="528" y="382" fill="#4f5d73" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">diff you reviewed. Any further</text>
+  <text x="528" y="398" fill="#4f5d73" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">edit cancels it automatically.</text>
 
-  <text x="532" y="357" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.4">Scans newly added lines only; warns during trial before strict mode.</text>
+  <!-- ======================================================== -->
+  <!-- STEP 04: EXPIRES AUTOMATICALLY                           -->
+  <!-- ======================================================== -->
+  <text x="778" y="152" fill="#b87612" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">04</text>
+  <text x="802" y="152" fill="#14213d" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">Auto-Expires</text>
 
-  <!-- Connector B2 -> B3 -->
-  <line x1="726" y1="366" x2="726" y2="382" stroke="#38bdf8" stroke-width="2"/>
-  <polygon points="722,380 726,386 730,380" fill="#38bdf8"/>
+  <!-- Drawn Clean Minimal Timer Dial -->
+  <circle cx="846" cy="242" r="54" fill="#fffdf8" stroke="#d9c6a3" stroke-width="1.8"/>
+  <!-- 30-min shaded timer arc (12 to 6 o'clock) -->
+  <path d="M 846 196 A 46 46 0 0 1 846 288 L 846 242 Z" fill="#faebd0"/>
+  <path d="M 846 196 A 46 46 0 0 1 846 288" fill="none" stroke="#c98a1c" stroke-width="2.4" stroke-linecap="round"/>
+  <!-- Clock hands -->
+  <line x1="846" y1="242" x2="846" y2="210" stroke="#14213d" stroke-width="2.4" stroke-linecap="round"/>
+  <line x1="846" y1="242" x2="868" y2="254" stroke="#c98a1c" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="846" cy="242" r="4" fill="#14213d"/>
+  <!-- Tick marks -->
+  <line x1="846" y1="191" x2="846" y2="197" stroke="#8a795d" stroke-width="1.6"/>
+  <line x1="846" y1="287" x2="846" y2="293" stroke="#8a795d" stroke-width="1.6"/>
+  <line x1="795" y1="242" x2="801" y2="242" stroke="#8a795d" stroke-width="1.6"/>
+  <line x1="891" y1="242" x2="897" y2="242" stroke="#8a795d" stroke-width="1.6"/>
+  <text x="846" y="314" text-anchor="middle" fill="#a0650c" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">30 min max, single-use</text>
 
-  <!-- Station 6: Pre-Existing Add-On Shortcut Pinning -->
-  <rect x="516" y="386" width="420" height="98" rx="10" fill="#0a1620" stroke="#f87171" stroke-width="1.3"/>
-  <text x="532" y="408" fill="#fca5a5" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">6. Pre-Existing Add-On Shortcut Pinning</text>
-  <text x="532" y="428" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Pins existing add-on shortcuts to their exact folder and file hash</text>
-  <text x="532" y="445" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10">Rejects temp folders, traversal tricks, or surprise target swaps</text>
-  <text x="532" y="466" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Verified on every run against the signed safety baseline</text>
+  <!-- Step 4 Copy -->
+  <text x="778" y="346" fill="#14213d" font-family="Georgia, Times New Roman, serif" font-size="14" font-weight="700">Never left open</text>
+  <text x="778" y="366" fill="#4f5d73" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">Used once and burned, or</text>
+  <text x="778" y="382" fill="#4f5d73" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">expired automatically after</text>
+  <text x="778" y="398" fill="#4f5d73" font-family="Segoe UI, Arial, sans-serif" font-size="10.8">30 minutes. Zero replay risk.</text>
 
-  <!-- CONVERGING ARROWS INTO BOTTOM FINISH RAIL -->
-  <line x1="254" y1="498" x2="254" y2="514" stroke="#38bdf8" stroke-width="2.2"/>
-  <polygon points="249,511 254,518 259,511" fill="#38bdf8"/>
-  <line x1="726" y1="498" x2="726" y2="514" stroke="#34d399" stroke-width="2.2"/>
-  <polygon points="721,511 726,518 731,511" fill="#34d399"/>
+  <!-- ======================================================== -->
+  <!-- BOTTOM EDITORIAL GUARANTEE STRIP (OPEN, NO BOXES)        -->
+  <!-- ======================================================== -->
+  <line x1="42" y1="436" x2="918" y2="436" stroke="#d9e2ec" stroke-width="1.2"/>
 
-  <!-- Bottom Finish Rail -->
-  <rect x="28" y="518" width="924" height="36" rx="9" fill="#0d1729" stroke="#253b59" stroke-width="1.3"/>
-  <text x="490" y="540" text-anchor="middle" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="11">Result: Approve from phone or desktop, keep grants locked to exact changes, and catch OS or security surprises before pushing.</text>
+  <circle cx="52" cy="466" r="5" fill="#2e5eaa"/>
+  <text x="66" y="464" fill="#14213d" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Vendor-Neutral</text>
+  <text x="66" y="481" fill="#526074" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">Same passkey flow across every AI tool</text>
+  <text x="66" y="497" fill="#526074" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">and verified again in GitHub checks.</text>
+
+  <line x1="332" y1="452" x2="332" y2="508" stroke="#dce4ee" stroke-width="1.2"/>
+
+  <circle cx="358" cy="466" r="5" fill="#1b7a5c"/>
+  <text x="372" y="464" fill="#14213d" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Zero Replay Risk</text>
+  <text x="372" y="481" fill="#526074" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">Every passkey receipt works once for the</text>
+  <text x="372" y="497" fill="#526074" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">exact change and branch you approved.</text>
+
+  <line x1="646" y1="452" x2="646" y2="508" stroke="#dce4ee" stroke-width="1.2"/>
+
+  <circle cx="672" cy="466" r="5" fill="#c98a1c"/>
+  <text x="686" y="464" fill="#14213d" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Always Your Call</text>
+  <text x="686" y="481" fill="#526074" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">Standard approvals expire quickly, and you</text>
+  <text x="686" y="497" fill="#526074" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">can revoke passkeys anytime.</text>
 </svg>

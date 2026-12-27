@@ -1,134 +1,177 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="568" viewBox="0 0 960 568" role="img" aria-label="Bedrock v2.6.1 Gate Hygiene Overview: 23 duplicate helper groups consolidated from 63 down to 40, one shared safe file reader with 512 KB cap plus shortcut and secret guards, a start-of-build self-check that catches version drift early, and a live release visuals check pinned to each release tag">
-  <title>Bedrock v2.6.1: Cleaner Internals, Safer File Reads, and Early Release Checks</title>
-  <desc>Overview of Bedrock v2.6.1 gate hygiene improvements: (1) consolidating 23 duplicate helper groups from 63 to 40 across shared files at zero recall cost; (2) one shared safe file reader enforcing a 512 KB limit, shortcut and swap blocking, and automatic secret redaction; (3) a start-of-build self-check running from a trusted copy to catch version drift early; and (4) a live release visuals check ensuring published release notes show verified, tag-pinned pictures.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540" role="img" aria-label="Bedrock v2.6.1 Clean Internals and Catch Bugs Before Pushing: Three upgrades on a clean editorial layout showing 23 copy-pasted helper clusters collapsed into one shared toolbox (63 down to 40, minus 36 percent), one safe file reader blocking files over 512 KB plus sneaky folder shortcuts and secret leaks, and local laptop checks catching OS, security, and broken-link bugs before pushing to GitHub">
+  <title>Bedrock v2.6.1: Clean Internals and Catch Bugs Before You Push</title>
+  <desc>Editorial triptych illustrating three everyday improvements in Bedrock v2.6.1: (1) collapsing 23 copy-pasted helper clusters into a single shared toolbox (63 to 40, 36 percent less duplicate code); (2) routing every tool through one safe file reader that blocks oversized files above 512 KB, sneaky folder shortcuts, and accidental secret leaks; and (3) running local checks on your laptop to catch Windows-vs-Linux issues, security traps, and broken release links before pushing to GitHub.</desc>
   <defs>
-    <linearGradient id="bg261a" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#09101f"/>
-      <stop offset="100%" stop-color="#121e33"/>
+    <linearGradient id="paperBg1" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fcfaf5"/>
+      <stop offset="100%" stop-color="#f5f1e8"/>
     </linearGradient>
-    <linearGradient id="shrinkBar261" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#10b981"/>
-      <stop offset="100%" stop-color="#38bdf8"/>
+    <linearGradient id="funnelFill1" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#e9e2d3"/>
+      <stop offset="100%" stop-color="#d7ebe3"/>
     </linearGradient>
   </defs>
 
-  <!-- Canvas -->
-  <rect width="960" height="568" rx="16" fill="url(#bg261a)"/>
+  <!-- Warm Editorial Paper Canvas -->
+  <rect width="960" height="540" rx="14" fill="url(#paperBg1)"/>
+  <rect x="0.75" y="0.75" width="958.5" height="538.5" rx="13.5" fill="none" stroke="#e2dbd0" stroke-width="1.5"/>
 
-  <!-- Header -->
-  <text x="28" y="34" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4">BEDROCK V2.6.1 | GATE HYGIENE &amp; CLEANUP OVERVIEW</text>
-  <text x="28" y="62" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Cleaner Internals, Safer File Reads, and Early Release Checks</text>
-  <text x="28" y="83" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11.8">Merges 23 duplicate helper groups, adds one bounded safe file reader, catches version drift early, and verifies release pictures live.</text>
+  <!-- Editorial Masthead -->
+  <text x="42" y="42" fill="#1f6e58" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.8">BEDROCK V2.6.1  |  WHAT IMPROVED UNDER THE HOOD</text>
+  <text x="42" y="76" fill="#182026" font-family="Georgia, Times New Roman, serif" font-size="27" font-weight="700">Clean Internals. Catch Bugs Before You Push.</text>
+  <text x="42" y="99" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">Three practical upgrades that cut copy-pasted code, lock down file reads, and stop broken changes from reaching GitHub.</text>
+  <line x1="42" y1="118" x2="918" y2="118" stroke="#dcd4c6" stroke-width="1.2"/>
 
-  <!-- PANEL 1 (TOP-LEFT): CONSOLIDATING DUPLICATE HELPERS (63 -> 40) -->
-  <rect x="28" y="102" width="474" height="194" rx="14" fill="#0d1c2b" stroke="#244d69" stroke-width="1.5"/>
-  <text x="48" y="128" fill="#7dd3fc" font-family="Segoe UI, Arial, sans-serif" font-size="13.5" font-weight="700">1. Duplicate Helpers Consolidated</text>
-  <rect x="378" y="113" width="106" height="22" rx="11" fill="#0f2f26" stroke="#34d399" stroke-width="1"/>
-  <text x="431" y="128" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">-23 Groups</text>
+  <!-- Subtle Editorial Vertical Dividers -->
+  <line x1="332" y1="138" x2="332" y2="468" stroke="#e3dccf" stroke-width="1.2"/>
+  <line x1="634" y1="138" x2="634" y2="468" stroke="#e3dccf" stroke-width="1.2"/>
 
-  <!-- Before vs After Shrink Bars -->
-  <text x="48" y="158" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">Before</text>
-  <rect x="102" y="144" width="290" height="20" rx="5" fill="#475569"/>
-  <text x="400" y="158" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">63 groups</text>
+  <!-- ======================================================== -->
+  <!-- SECTION 1 (LEFT): COLLAPSED COPY-PASTED HELPERS          -->
+  <!-- ======================================================== -->
+  <text x="42" y="168" fill="#1f6e58" font-family="Segoe UI, Arial, sans-serif" font-size="34" font-weight="700">-36%</text>
+  <text x="142" y="156" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Less duplicate code</text>
+  <text x="142" y="172" fill="#636d79" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">63 clusters -&gt; 40 left</text>
 
-  <text x="48" y="190" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="10.2" font-weight="700">Now</text>
-  <rect x="102" y="176" width="184" height="20" rx="5" fill="url(#shrinkBar261)"/>
-  <text x="296" y="190" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">40 remaining (-36.5%)</text>
+  <!-- Drawn Illustration: Scattered Copy-Pasted Scraps Funneling Into One Shared Toolbox -->
+  <!-- Scattered top paper scraps -->
+  <rect x="64" y="198" width="38" height="24" rx="3" fill="#fffdf9" stroke="#c85a32" stroke-width="1.3"/>
+  <line x1="71" y1="206" x2="94" y2="206" stroke="#d8b9ac" stroke-width="1.6"/>
+  <line x1="71" y1="213" x2="88" y2="213" stroke="#d8b9ac" stroke-width="1.6"/>
 
-  <!-- Split Detail Cards -->
-  <rect x="48" y="212" width="212" height="68" rx="8" fill="#0a1523" stroke="#38bdf8" stroke-width="1.1"/>
-  <text x="60" y="232" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">23 Safe Groups Merged</text>
-  <text x="60" y="249" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">30+ internal tools now share</text>
-  <text x="60" y="264" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">one clean copy of common helpers</text>
+  <rect x="112" y="192" width="38" height="24" rx="3" fill="#fffdf9" stroke="#c85a32" stroke-width="1.3"/>
+  <line x1="119" y1="200" x2="142" y2="200" stroke="#d8b9ac" stroke-width="1.6"/>
+  <line x1="119" y1="207" x2="136" y2="207" stroke="#d8b9ac" stroke-width="1.6"/>
 
-  <rect x="272" y="212" width="212" height="68" rx="8" fill="#0a1523" stroke="#475569" stroke-width="1.1"/>
-  <text x="284" y="232" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">40 Sensitive Groups Deferred</text>
-  <text x="284" y="249" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">Protected and rule-graded files</text>
-  <text x="284" y="264" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">stay untouched for $0 AI recall cost</text>
+  <rect x="160" y="200" width="38" height="24" rx="3" fill="#fffdf9" stroke="#c85a32" stroke-width="1.3"/>
+  <line x1="167" y1="208" x2="190" y2="208" stroke="#d8b9ac" stroke-width="1.6"/>
+  <line x1="167" y1="215" x2="184" y2="215" stroke="#d8b9ac" stroke-width="1.6"/>
 
-  <!-- PANEL 2 (TOP-RIGHT): SHARED SAFE FILE READER -->
-  <rect x="518" y="102" width="414" height="194" rx="14" fill="#0d1e24" stroke="#1f534c" stroke-width="1.5"/>
-  <text x="538" y="128" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="13.5" font-weight="700">2. One Shared Safe File Reader</text>
-  <rect x="816" y="113" width="98" height="22" rx="11" fill="#10362b" stroke="#34d399" stroke-width="1"/>
-  <text x="865" y="128" text-anchor="middle" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="9.8" font-weight="700">3 Guards</text>
+  <rect x="208" y="194" width="38" height="24" rx="3" fill="#fffdf9" stroke="#c85a32" stroke-width="1.3"/>
+  <line x1="215" y1="202" x2="238" y2="202" stroke="#d8b9ac" stroke-width="1.6"/>
+  <line x1="215" y1="209" x2="232" y2="209" stroke="#d8b9ac" stroke-width="1.6"/>
 
-  <!-- Vertical 3-Shield Pipeline -->
-  <rect x="538" y="144" width="374" height="38" rx="7" fill="#0b1622" stroke="#38bdf8" stroke-width="1.1"/>
-  <circle cx="558" cy="163" r="9" fill="#12304a" stroke="#38bdf8" stroke-width="1.2"/>
-  <text x="558" y="166.5" text-anchor="middle" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">1</text>
-  <text x="576" y="160" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">512 KB Size Ceiling</text>
-  <text x="576" y="174" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.2">Refuses oversized or runaway files before loading them</text>
+  <rect x="256" y="201" width="38" height="24" rx="3" fill="#fffdf9" stroke="#c85a32" stroke-width="1.3"/>
+  <line x1="263" y1="209" x2="286" y2="209" stroke="#d8b9ac" stroke-width="1.6"/>
+  <line x1="263" y1="216" x2="280" y2="216" stroke="#d8b9ac" stroke-width="1.6"/>
 
-  <line x1="558" y1="182" x2="558" y2="192" stroke="#64748b" stroke-width="1.5"/>
+  <text x="179" y="242" text-anchor="middle" fill="#a04525" font-family="Segoe UI, Arial, sans-serif" font-size="9.8" font-weight="700">23 copy-pasted helper clusters</text>
 
-  <rect x="538" y="192" width="374" height="38" rx="7" fill="#0b1622" stroke="#fbbf24" stroke-width="1.1"/>
-  <circle cx="558" cy="211" r="9" fill="#33250e" stroke="#fbbf24" stroke-width="1.2"/>
-  <text x="558" y="214.5" text-anchor="middle" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">2</text>
-  <text x="576" y="208" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">Shortcut &amp; Link-Swap Blocking</text>
-  <text x="576" y="222" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.2">Stops hidden folder redirects across Windows, Mac, and Linux</text>
+  <!-- Curved Editorial Funnel -->
+  <path d="M 80 250 C 110 278, 152 278, 158 302 L 200 302 C 206 278, 248 278, 278 250 Z" fill="url(#funnelFill1)" stroke="#9fb8ad" stroke-width="1.2"/>
+  <line x1="179" y1="262" x2="179" y2="294" stroke="#1f6e58" stroke-width="2"/>
+  <polygon points="174,291 179,299 184,291" fill="#1f6e58"/>
 
-  <line x1="558" y1="230" x2="558" y2="240" stroke="#64748b" stroke-width="1.5"/>
+  <!-- Drawn Shared Toolbox -->
+  <path d="M 155 316 L 155 308 C 155 305, 158 303, 161 303 L 197 303 C 200 303, 203 305, 203 308 L 203 316" fill="none" stroke="#1f6e58" stroke-width="2.4"/>
+  <rect x="108" y="316" width="142" height="58" rx="8" fill="#1f6e58"/>
+  <line x1="108" y1="338" x2="250" y2="338" stroke="#3c8d75" stroke-width="1.4"/>
+  <rect x="169" y="331" width="20" height="12" rx="3" fill="#f3efe6"/>
+  <text x="179" y="362" text-anchor="middle" fill="#f9fafb" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">1 Shared Toolbox</text>
 
-  <rect x="538" y="240" width="374" height="38" rx="7" fill="#0b1622" stroke="#34d399" stroke-width="1.1"/>
-  <circle cx="558" cy="259" r="9" fill="#0f352a" stroke="#34d399" stroke-width="1.2"/>
-  <text x="558" y="262.5" text-anchor="middle" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">3</text>
-  <text x="576" y="256" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">Automatic Secret &amp; Path Scrubbing</text>
-  <text x="576" y="270" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.2">Removes tokens and private paths before anything is logged</text>
+  <!-- Section 1 Editorial Copy -->
+  <text x="42" y="408" fill="#182026" font-family="Georgia, Times New Roman, serif" font-size="15" font-weight="700">One toolbox instead of copies</text>
+  <text x="42" y="429" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Dozens of internal tools now share one</text>
+  <text x="42" y="446" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="11">tested copy of common helpers, so a bug</text>
+  <text x="42" y="463" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="11">fixed once stays fixed everywhere.</text>
 
-  <!-- PANEL 3 (BOTTOM-LEFT): START-OF-BUILD SELF-CHECK -->
-  <rect x="28" y="312" width="424" height="190" rx="14" fill="#15172e" stroke="#453872" stroke-width="1.5"/>
-  <text x="48" y="338" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="13.5" font-weight="700">3. Start-of-Build Self-Check</text>
-  <rect x="336" y="323" width="98" height="22" rx="11" fill="#231c45" stroke="#a78bfa" stroke-width="1"/>
-  <text x="385" y="338" text-anchor="middle" fill="#ddd6fe" font-family="Segoe UI, Arial, sans-serif" font-size="9.8" font-weight="700">Before Work</text>
+  <!-- ======================================================== -->
+  <!-- SECTION 2 (CENTER): ONE SAFE FILE READER                 -->
+  <!-- ======================================================== -->
+  <text x="356" y="168" fill="#2c5aa0" font-family="Segoe UI, Arial, sans-serif" font-size="34" font-weight="700">1</text>
+  <text x="386" y="156" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Shared safe file reader</text>
+  <text x="386" y="172" fill="#636d79" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Every file read screened the same way</text>
 
-  <!-- Trust Wall Diagram -->
-  <rect x="48" y="356" width="150" height="78" rx="8" fill="#29151e" stroke="#f87171" stroke-width="1.2"/>
-  <text x="123" y="378" text-anchor="middle" fill="#fca5a5" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="700">Proposed Edits</text>
-  <text x="123" y="396" text-anchor="middle" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="9.3">Untrusted branch</text>
-  <text x="123" y="411" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9">Never runs its own check</text>
+  <!-- Drawn Illustration: Vertical 3-Filter Inspection Pipeline -->
+  <!-- Incoming File Node -->
+  <rect x="444" y="192" width="76" height="24" rx="5" fill="#fffdf9" stroke="#7c8794" stroke-width="1.3"/>
+  <text x="482" y="208" text-anchor="middle" fill="#2d3748" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">Any File</text>
+  <line x1="482" y1="216" x2="482" y2="338" stroke="#2c5aa0" stroke-width="2.2"/>
+  <polygon points="477,335 482,343 487,335" fill="#2c5aa0"/>
 
-  <line x1="224" y1="352" x2="224" y2="438" stroke="#fbbf24" stroke-width="2.2" stroke-dasharray="5 3"/>
-  <rect x="200" y="385" width="48" height="18" rx="4" fill="#35250c" stroke="#fbbf24" stroke-width="1"/>
-  <text x="224" y="397" text-anchor="middle" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="8.2" font-weight="700">WALL</text>
+  <!-- Filter 1: Size Cap -->
+  <circle cx="482" cy="240" r="10" fill="#c85a32"/>
+  <text x="482" y="244" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">1</text>
+  <line x1="492" y1="240" x2="508" y2="240" stroke="#c85a32" stroke-width="1.4"/>
+  <text x="514" y="236" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="700">Blocks huge files</text>
+  <text x="514" y="250" fill="#636d79" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">Hard 512 KB ceiling</text>
 
-  <rect x="250" y="356" width="184" height="78" rx="8" fill="#0f2822" stroke="#34d399" stroke-width="1.2"/>
-  <text x="342" y="378" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="700">Trusted Checker</text>
-  <text x="342" y="396" text-anchor="middle" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="9.3">Catches version drift early</text>
-  <text x="342" y="411" text-anchor="middle" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="9">Fails closed if missing</text>
+  <!-- Filter 2: Shortcut / Link Trap -->
+  <circle cx="482" cy="280" r="10" fill="#c98a1c"/>
+  <text x="482" y="284" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">2</text>
+  <line x1="472" y1="280" x2="456" y2="280" stroke="#c98a1c" stroke-width="1.4"/>
+  <text x="450" y="276" text-anchor="end" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="700">Stops shortcuts</text>
+  <text x="450" y="290" text-anchor="end" fill="#636d79" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">No sneaky redirects</text>
 
-  <text x="48" y="460" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="10">Stops mismatched installs before any build work starts.</text>
-  <text x="48" y="478" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.6">Trims noisy failure logs to clean, safe 200-byte summaries.</text>
+  <!-- Filter 3: Secret Scrub -->
+  <circle cx="482" cy="318" r="10" fill="#2c5aa0"/>
+  <text x="482" y="322" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">3</text>
+  <line x1="492" y1="318" x2="508" y2="318" stroke="#2c5aa0" stroke-width="1.4"/>
+  <text x="514" y="314" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="700">Scrubs secrets</text>
+  <text x="514" y="328" fill="#636d79" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">Hides keys &amp; paths</text>
 
-  <!-- CONNECTOR BETWEEN PANEL 3 AND PANEL 4 -->
-  <line x1="454" y1="407" x2="500" y2="407" stroke="#34d399" stroke-width="2.4"/>
-  <polygon points="498,401 508,407 498,413" fill="#34d399"/>
-  <text x="481" y="394" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="9" font-weight="700">ships</text>
+  <!-- Clean Safe Output Stamp -->
+  <rect x="424" y="346" width="116" height="28" rx="14" fill="#e2f2ec" stroke="#1f6e58" stroke-width="1.4"/>
+  <text x="482" y="364" text-anchor="middle" fill="#175745" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="700">Clean, Safe Text</text>
 
-  <!-- PANEL 4 (BOTTOM-RIGHT): LIVE RELEASE VISUALS GATE -->
-  <rect x="510" y="312" width="422" height="190" rx="14" fill="#1a1927" stroke="#5b4928" stroke-width="1.5"/>
-  <text x="530" y="338" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="13.5" font-weight="700">4. Live Release Visuals Check</text>
-  <rect x="812" y="323" width="102" height="22" rx="11" fill="#2e230d" stroke="#fbbf24" stroke-width="1"/>
-  <text x="863" y="338" text-anchor="middle" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="9.8" font-weight="700">Tag-Pinned</text>
+  <!-- Section 2 Editorial Copy -->
+  <text x="356" y="408" fill="#182026" font-family="Georgia, Times New Roman, serif" font-size="15" font-weight="700">Hardened file reads everywhere</text>
+  <text x="356" y="429" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Blocks runaway files, swapped folder</text>
+  <text x="356" y="446" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="11">shortcuts, and accidental secret leaks</text>
+  <text x="356" y="463" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="11">across Windows, Mac, and Linux.</text>
 
-  <!-- Release Notes -> Tag Check -> Live Merge Gate -->
-  <rect x="530" y="356" width="154" height="78" rx="8" fill="#121c30" stroke="#38bdf8" stroke-width="1.2"/>
-  <text x="607" y="378" text-anchor="middle" fill="#bae6fd" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">Release Notes</text>
-  <text x="607" y="396" text-anchor="middle" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="9.3">Visuals section</text>
-  <text x="607" y="411" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9">Strict clean links only</text>
+  <!-- ======================================================== -->
+  <!-- SECTION 3 (RIGHT): CATCH BUGS BEFORE PUSHING TO GITHUB   -->
+  <!-- ======================================================== -->
+  <text x="658" y="168" fill="#c85a32" font-family="Segoe UI, Arial, sans-serif" font-size="34" font-weight="700">0</text>
+  <text x="690" y="156" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Push surprises</text>
+  <text x="690" y="172" fill="#636d79" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">Caught locally before GitHub runs</text>
 
-  <line x1="684" y1="395" x2="718" y2="395" stroke="#fbbf24" stroke-width="2"/>
-  <polygon points="716,390 724,395 716,400" fill="#fbbf24"/>
-  <text x="703" y="384" text-anchor="middle" fill="#fde68a" font-family="Segoe UI, Arial, sans-serif" font-size="8.5" font-weight="700">checks</text>
+  <!-- Drawn Illustration: Laptop -> Local Checkpoint Arch -> GitHub Cloud -->
+  <!-- Minimalist Laptop -->
+  <rect x="662" y="216" width="60" height="40" rx="4" fill="#fffdf9" stroke="#2c3e50" stroke-width="1.8"/>
+  <rect x="668" y="222" width="48" height="28" rx="2" fill="#e8eef4"/>
+  <path d="M 654 256 L 730 256 L 724 264 L 660 264 Z" fill="#2c3e50"/>
+  <text x="692" y="279" text-anchor="middle" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Your Laptop</text>
 
-  <rect x="726" y="356" width="188" height="78" rx="8" fill="#102924" stroke="#34d399" stroke-width="1.2"/>
-  <text x="820" y="378" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">Live Release Gate</text>
-  <text x="820" y="396" text-anchor="middle" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="9.3">Links match exact release tag</text>
-  <text x="820" y="411" text-anchor="middle" fill="#a7f3d0" font-family="Segoe UI, Arial, sans-serif" font-size="9">Blocks broken or hidden HTML</text>
+  <!-- Bridge line into Checkpoint Arch -->
+  <line x1="726" y1="238" x2="758" y2="238" stroke="#1f6e58" stroke-width="2"/>
+  <polygon points="755,233 763,238 755,243" fill="#1f6e58"/>
 
-  <text x="530" y="460" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="10">Runs the exact same picture audit locally and at the merge gate.</text>
-  <text x="530" y="478" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="9.6">Ensures every published release displays fresh, verified charts.</text>
+  <!-- Checkpoint Arch -->
+  <path d="M 766 266 L 766 226 C 766 206, 822 206, 822 226 L 822 266" fill="#e2f2ec" stroke="#1f6e58" stroke-width="2.2"/>
+  <polyline points="783,240 791,248 806,231" fill="none" stroke="#1f6e58" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="794" y="279" text-anchor="middle" fill="#1f6e58" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">Pre-Push Check</text>
 
-  <!-- Footer -->
-  <rect x="28" y="518" width="904" height="34" rx="9" fill="#0d1729" stroke="#253b59" stroke-width="1.2"/>
-  <text x="480" y="539" text-anchor="middle" fill="#6ee7b7" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">14 Disjoint Units Across 6 Waves  |  $0 AI Recall Cost  |  +0 B Startup Growth  |  0 Agent Rollback Switches</text>
+  <!-- Bridge line to GitHub Cloud -->
+  <line x1="825" y1="238" x2="854" y2="238" stroke="#2c5aa0" stroke-width="2" stroke-dasharray="4 3"/>
+  <polygon points="851,233 859,238 851,243" fill="#2c5aa0"/>
+
+  <!-- Minimalist Cloud Icon -->
+  <path d="M 870 256 L 906 256 C 915 256, 919 248, 916 241 C 914 236, 909 234, 905 234 C 903 224, 892 220, 884 225 C 878 221, 868 226, 868 235 C 861 236, 859 245, 863 251 C 865 254, 867 256, 870 256 Z" fill="#eaf1fa" stroke="#2c5aa0" stroke-width="1.8"/>
+  <text x="888" y="279" text-anchor="middle" fill="#2c5aa0" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">GitHub</text>
+
+  <!-- Three Clean Caught-Locally Rows Underneath Arch -->
+  <line x1="664" y1="296" x2="914" y2="296" stroke="#e3dccf" stroke-width="1"/>
+  <circle cx="672" cy="314" r="4" fill="#1f6e58"/>
+  <text x="684" y="318" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">Cross-OS traps</text>
+  <text x="774" y="318" fill="#636d79" font-family="Segoe UI, Arial, sans-serif" font-size="10">(Windows vs Linux)</text>
+
+  <circle cx="672" cy="338" r="4" fill="#2c5aa0"/>
+  <text x="684" y="342" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">Security glitches</text>
+  <text x="782" y="342" fill="#636d79" font-family="Segoe UI, Arial, sans-serif" font-size="10">(incomplete cleaning)</text>
+
+  <circle cx="672" cy="362" r="4" fill="#c85a32"/>
+  <text x="684" y="366" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">Broken visuals</text>
+  <text x="772" y="366" fill="#636d79" font-family="Segoe UI, Arial, sans-serif" font-size="10">(dead or mismatched links)</text>
+
+  <!-- Section 3 Editorial Copy -->
+  <text x="658" y="408" fill="#182026" font-family="Georgia, Times New Roman, serif" font-size="15" font-weight="700">Verify locally in seconds</text>
+  <text x="658" y="429" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="11">Catches OS differences, stale installs,</text>
+  <text x="658" y="446" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="11">and broken release links on your laptop</text>
+  <text x="658" y="463" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="11">before waiting on remote builds.</text>
+
+  <!-- Bottom Editorial Rule & Colophon -->
+  <line x1="42" y1="488" x2="918" y2="488" stroke="#dcd4c6" stroke-width="1.2"/>
+  <text x="42" y="513" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11">Bedrock v2.6.1  |  Cleaner shared internals, one hardened file reader, and local checks that catch bugs before you push.</text>
 </svg>
