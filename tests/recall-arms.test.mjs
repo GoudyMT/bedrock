@@ -1148,3 +1148,126 @@ test('#184/#189: buildArmChildEnv hands the gh folder on as KIT_GH_CONFIG_DIR on
 	const probe = m.recallArmEnvForProvider('google', { GH_CONFIG_DIR: 'a', KIT_GH_CONFIG_DIR: 'b', PATH: 'p' }, { configDir: 'C:\\arm' });
 	assert.equal(Object.hasOwn(probe.env, 'GH_CONFIG_DIR') || Object.hasOwn(probe.env, 'KIT_GH_CONFIG_DIR'), false);
 });
+
+// why: guards rule:security-standards and NG #308 - catches a --second-sweep spelling or mix that slips past parsing (=1, --login) instead of exiting 2, and a default parse that turns the flag on
+test('#224-C2: parseArmsArgs accepts --second-sweep, and refuses --second-sweep=* and --login --second-sweep with exit 2', async () => {
+	const m = await import('../scripts/recall-arms.mjs');
+	const base = ['lbl1', '--release', '/tmp/rel', '--probe', '/tmp/prb'];
+	assert.equal(m.parseArmsArgs(base).secondSweep, false, 'the flag is off unless it is named');
+	assert.equal(m.parseArmsArgs([...base, '--second-sweep']).secondSweep, true, '--second-sweep is accepted');
+	assert.equal(m.parseArmsArgs([...base, '--preflight-only', '--second-sweep']).secondSweep, true, 'the flag parses beside --preflight-only');
+	for (const bad of ['--second-sweep=1', '--second-sweep=', '--second-sweep=true']) {
+		assert.equal(m.parseArmsArgs([...base, bad]), null, `${bad} is refused`);
+		assert.equal(m.parseArmsArgs([...base, '--preflight-only', bad]), null, `${bad} is refused even with --preflight-only`);
+	}
+	assert.equal(m.parseArmsArgs(['--login', '--provider', 'google', '--probe', '/tmp/prb', '--second-sweep']), null, '--login with --second-sweep is refused');
+	assert.equal(m.parseArmsArgs(['--login', '--provider', 'google', '--probe', '/tmp/prb', '--second-sweep=1']), null, '--login with --second-sweep=1 is refused');
+	const ctx = setup(LABEL());
+	writeLogin(ctx, login(Date.now() + HOUR));
+	const env = { ...process.env, HOME: ctx.home, USERPROFILE: ctx.home, KIT_RECALL_SCRIPT: ctx.stub, STUB_DIR: ctx.stubDir };
+	for (const tail of [['--second-sweep=1'], ['--preflight-only', '--second-sweep=1']]) {
+		const r = spawnSync(process.execPath, [RUNNER, ctx.label, '--release', ctx.release, '--probe', ctx.probe, ...tail], { encoding: 'utf8', env, timeout: 60000 });
+		assert.equal(r.status, 2, `${tail.join(' ')}: exit 2 expected\n${out(r)}`);
+		assert.match(r.stderr, /usage: node scripts\/recall-arms\.mjs/, 'the usage line is printed');
+	}
+	const loginRun = spawnSync(process.execPath, [RUNNER, '--login', '--provider', 'google', '--probe', ctx.probe, '--second-sweep'], { encoding: 'utf8', env, timeout: 60000 });
+	assert.equal(loginRun.status, 2, `--login --second-sweep: exit 2 expected\n${out(loginRun)}`);
+	assert.deepEqual(armsStarted(ctx), [], 'a refused spelling started nothing');
+});
+
+// why: guards rule:security-standards and NG #308 - catches the host owner check confounding TTY with the agent marker: only a TTY with no marker passes, and each one alone fails, a marker the arm scrub would strip included
+test('#224-C2: checkSecondSweepOwner passes only a TTY with no agent marker, unconfounded, on the unscrubbed host env', async () => {
+	const m = await import('../scripts/recall-arms.mjs');
+	assert.equal(typeof m.checkSecondSweepOwner, 'function', 'recall-arms.mjs exports checkSecondSweepOwner');
+	const clean = { PATH: 'p' };
+	const markers = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'CI', 'GITHUB_ACTIONS'];
+	const pass = m.checkSecondSweepOwner({ isTTY: true, env: clean });
+	assert.equal(pass.ok, true, 'TTY with no marker passes');
+	assert.equal(pass.code, null);
+	const noTty = m.checkSecondSweepOwner({ isTTY: false, env: clean });
+	assert.equal(noTty.ok, false, 'no TTY and no marker fails');
+	assert.equal(noTty.code, 'SECOND_SWEEP_LOCK');
+	assert.match(noTty.detail, /terminal/, 'the TTY reason is named');
+	for (const name of markers) {
+		const env = { ...clean, [name]: '1' };
+		for (const isTTY of [true, false]) {
+			const r = m.checkSecondSweepOwner({ isTTY, env });
+			assert.equal(r.ok, false, `${name} set, isTTY ${isTTY}: fails`);
+			assert.equal(r.code, 'SECOND_SWEEP_LOCK');
+			assert.match(r.detail, new RegExp(name), `${name}: the marker is named`);
+		}
+	}
+	assert.equal(m.checkSecondSweepOwner({ isTTY: true, env: { ...clean, claudecode: '1' } }).ok, false, 'a lower-case marker name still fails');
+	assert.equal(m.checkSecondSweepOwner({ isTTY: true, env: { ...clean, CLAUDECODE: '' } }).ok, true, 'an empty marker is not set');
+	assert.equal(m.checkSecondSweepOwner({ isTTY: 'yes', env: clean }).ok, false, 'only a real true counts as a TTY');
+	assert.equal(m.checkSecondSweepOwner({ isTTY: true, env: undefined }).ok, true, 'a missing env holds no marker');
+	// The Antigravity scrub removes ANTIGRAVITY_* from the arm child, so the check must read the host env, not the child's.
+	const host = { ...clean, ANTIGRAVITY_AGENT: '1', ANTIGRAVITY_CONVERSATION_ID: 'c' };
+	const child = m.buildArmChildEnv('google', { hostEnv: host, configDir: path.join(KIT_SOURCE, 'nope-arm') }).env;
+	assert.equal(Object.keys(child).some((k) => k.startsWith('ANTIGRAVITY_')), false, 'the arm scrub strips ANTIGRAVITY_*');
+	assert.equal(m.checkSecondSweepOwner({ isTTY: true, env: host }).ok, false, 'the host env still locks');
+	assert.equal(m.checkSecondSweepOwner({ isTTY: true, env: child }).ok, true, 'only the scrubbed child env would have passed');
+});
+
+// why: guards rule:security-standards and NG #308 - catches --second-sweep forwarded to the base or control arm, or dropped from the candidate and cues-off arms
+test('#224-C2: armChildArgs forwards --second-sweep to the candidate and cues-off arms only, never base or control', async () => {
+	const m = await import('../scripts/recall-arms.mjs');
+	assert.equal(typeof m.armChildArgs, 'function', 'recall-arms.mjs exports armChildArgs');
+	const arm = (extra) => ({ name: 'x-lbl-1', script: 's.mjs', kit: '/k', ...extra });
+	assert.deepEqual(m.armChildArgs(arm({})), ['s.mjs', 'x-lbl-1', '/k'], 'no flag, no forward');
+	assert.deepEqual(m.armChildArgs(arm({ secondSweep: true })), ['s.mjs', 'x-lbl-1', '/k', '--second-sweep'], 'the candidate arm gets the flag');
+	assert.deepEqual(m.armChildArgs(arm({ secondSweep: true, cuesOff: true })), ['s.mjs', 'x-lbl-1', '/k', '--second-sweep'], 'the cues-off arm gets the flag');
+	assert.equal(m.armChildArgs(arm({ secondSweep: true, isBase: true })).includes('--second-sweep'), false, 'the base arm never gets the flag');
+	const control = m.armChildArgs(arm({ secondSweep: true, kit: null, noKit: true }));
+	assert.equal(control.includes('--second-sweep'), false, 'the control arm never gets the flag');
+	assert.ok(control.includes('--no-kit'), 'the control arm still gets --no-kit');
+	assert.deepEqual(m.armChildArgs(arm({ secondSweep: true, outDir: '/o', concurrency: 3 })), ['s.mjs', 'x-lbl-1', '/k', '--out-dir', '/o', '--concurrency', '3', '--second-sweep'], 'the flag rides after the other options');
+});
+
+// why: guards rule:security-standards and NG #308 - catches a live --second-sweep from a non-TTY or agent-marked run starting any arm, or the lock firing after the login probe, and a --preflight-only run being locked or leaking the line to stdout
+test('#224-C2: live --second-sweep exits 1 SECOND_SWEEP_LOCK before the login probe and any arm; --preflight-only runs first and logs to stderr only', () => {
+	const marker = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'GROK_SESSION_ID', 'AI_AGENT', 'CURSOR_AGENT', 'GEMINI_CLI', 'CI', 'GITHUB_ACTIONS', 'GITLAB_CI', 'TF_BUILD'];
+	const runWith = (ctx, tail, extraEnv) => {
+		const env = { ...process.env, HOME: ctx.home, USERPROFILE: ctx.home, KIT_LOAD_SAMPLE: JSON.stringify(QUIET), KIT_RECALL_SCRIPT: ctx.stub, KIT_RECALL_RUNS: ctx.runs, STUB_DIR: ctx.stubDir };
+		for (const k of Object.keys(env)) if (marker.includes(k.toUpperCase()) || k.toUpperCase().startsWith('ANTIGRAVITY_')) delete env[k];
+		delete env.CLAUDE_CONFIG_DIR;
+		delete env.KIT_CLAUDE_HOME;
+		return spawnSync(process.execPath, [RUNNER, ctx.label, '--release', ctx.release, '--probe', ctx.probe, ...tail], { encoding: 'utf8', env: { ...env, ...extraEnv }, timeout: 60000 });
+	};
+	// A: no marker, no TTY (a pipe): locked, and the lock comes before the login probe (the probe login is missing here).
+	const a = setup(LABEL());
+	const aRun = runWith(a, ['--second-sweep'], {});
+	assert.equal(aRun.status, 1, `non-TTY: exit 1 expected\n${out(aRun)}`);
+	assert.match(aRun.stderr, /SECOND_SWEEP_LOCK/, 'the lock is named');
+	assert.ok(!out(aRun).includes(LOGIN_PHRASE), 'the lock fires before the login probe');
+	assert.deepEqual(armsStarted(a), [], 'no arm started');
+	// B: agent marker set: locked, no arm. The run is a pipe too, so this proves the marker path is wired; the matrix test proves each cause alone.
+	for (const name of ['CLAUDECODE', 'ANTIGRAVITY_AGENT']) {
+		const b = setup(LABEL());
+		writeLogin(b, login(Date.now() + HOUR));
+		const bRun = runWith(b, ['--second-sweep'], { [name]: '1' });
+		assert.equal(bRun.status, 1, `${name}: exit 1 expected\n${out(bRun)}`);
+		assert.match(bRun.stderr, /SECOND_SWEEP_LOCK/, `${name}: the lock is named`);
+		assert.deepEqual(armsStarted(b), [], `${name}: no arm started`);
+	}
+	// C: without the flag the same run is not locked by this check (a live run starts both arms).
+	const c = setup(LABEL());
+	writeLogin(c, login(Date.now() + HOUR));
+	const cRun = runWith(c, [], {});
+	assert.equal(cRun.status, 0, `no flag: the run is not locked\n${out(cRun)}`);
+	assert.ok(!out(cRun).includes('SECOND_SWEEP_LOCK'));
+	// D: --preflight-only runs before the owner check: an agent-marked non-TTY run is not locked, and the line goes to stderr only.
+	const d = setup(LABEL());
+	writeLogin(d, login(Date.now() + HOUR));
+	const dRun = runWith(d, ['--preflight-only', '--second-sweep'], { CLAUDECODE: '1', ANTIGRAVITY_AGENT: '1' });
+	assert.equal(dRun.status, 0, `--preflight-only: not locked\n${out(dRun)}`);
+	assert.match(dRun.stderr, /secondSweep=true \(requires Owner local TTY on live run\)/, 'the preflight logs the flag on stderr');
+	assert.ok(!dRun.stdout.includes('secondSweep'), 'the preflight line never reaches stdout');
+	assert.ok(!out(dRun).includes('SECOND_SWEEP_LOCK'));
+	// E: --preflight-only without the flag says nothing about it.
+	const e = setup(LABEL());
+	writeLogin(e, login(Date.now() + HOUR));
+	const eRun = runWith(e, ['--preflight-only'], {});
+	assert.equal(eRun.status, 0, out(eRun));
+	assert.ok(!out(eRun).includes('secondSweep'));
+});
