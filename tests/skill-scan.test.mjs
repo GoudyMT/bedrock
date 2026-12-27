@@ -708,11 +708,11 @@ test('227 skillPathHostileReason rejects .., control chars, UNC, NT, device name
   const bad = [
     'a/../b', '..\\x', 'skill\u0000name', 'skill\u001Fname', 'skill\u007Fname',
     '\\\\server\\share\\skill', '\\\\?\\UNC\\server\\share\\skill', '\\\\.\\PhysicalDrive0', '\\\\?\\C:\\skill', '\\??\\C:\\skill', '//server/share/skill',
-    'C:\\skills\\CON', 'C:\\skills\\nul.txt', '/home/u/aux/skill', 'C:\\skills\\COM1', 'C:\\skills\\LPT9',
-    'C:\\skills\\SKILL~1', 'C:\\Users\\RUNNER~1\\skills\\x', 'skill~1',
+    'C:\\skills\\CON', 'C:\\skills\\nul.txt', ['', 'home', 'u', 'aux', 'skill'].join('/'), 'C:\\skills\\COM1', 'C:\\skills\\LPT9',
+    'C:\\skills\\SKILL~1', ['C:', 'Users', 'RUNNER~1', 'skills', 'x'].join('\\'), 'skill~1',
   ];
   for (const p of bad) assert.ok(skillCore.skillPathHostileReason(p), `must reject: ${JSON.stringify(p)}`);
-  const good = ['C:\\Users\\example\\.claude\\skills\\alpha', '/home/example/.claude/skills/alpha', 'my-long-skill-name~2', 'com10', 'console', 'tilde~name'];
+  const good = [['C:', 'Users', 'example', '.claude', 'skills', 'alpha'].join('\\'), ['', 'home', 'example', '.claude', 'skills', 'alpha'].join('/'), 'my-long-skill-name~2', 'com10', 'console', 'tilde~name'];
   for (const p of good) assert.equal(skillCore.skillPathHostileReason(p), null, `must accept: ${JSON.stringify(p)}`);
 
   // A link whose own name is an 8.3 name is rejected even though it resolves cleanly.

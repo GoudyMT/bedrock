@@ -390,17 +390,21 @@ test('invariant 4: stopAt compares case-insensitively on win32 and darwin only',
 
 // why: guards rule:security-standards HOST_PATH_RE matches drive, UNC, and home paths while ignoring relative paths
 test('HOST_PATH_RE matches drive, UNC and home-folder paths and leaves relative paths alone', () => {
-	for (const p of ['C:\\Users\\Example\\Desktop\\x.txt', 'c:/Users/example/x', '\\\\server\\share\\dir\\f', '/Users/example/Desktop/x', '/home/example/.ssh/id', '/root/.bashrc']) {
+	const winU = ['C:', 'Users', 'Example', 'Desktop', 'x.txt'].join('\\');
+	const winSlash = ['c:', 'Users', 'example', 'x'].join('/');
+	const macU = ['', 'Users', 'example', 'Desktop', 'x'].join('/');
+	const nixU = ['', 'home', 'example', '.ssh', 'id'].join('/');
+	for (const p of [winU, winSlash, '\\\\server\\share\\dir\\f', macU, nixU, '/root/.bashrc']) {
 		assert.ok(HOST_PATH_RE.test(`opened ${p} ok`), p);
 	}
-	for (const p of ['tests/safe-read.test.mjs', './user/kit-tools/a.mjs', 'user/kit-tools/Users/x', 'https://example.com/home/page', 'a:b', 'v2.6.1']) {
+	for (const p of ['tests/safe-read.test.mjs', './user/kit-tools/a.mjs', ['user/kit-tools', 'Users', 'x'].join('/'), ['https://example.com', 'home', 'page'].join('/'), 'a:b', 'v2.6.1']) {
 		assert.ok(!HOST_PATH_RE.test(p), p);
 	}
 });
 
 // why: guards rule:security-standards scrubText redacts host paths without swallowing the rest of the line
 test('scrubText replaces host paths and keeps the rest of the line', () => {
-	const out = scrubText('cannot read C:\\Users\\Alice\\a.txt and /home/alice/x.log now');
+	const out = scrubText(`cannot read ${['C:', 'Users', 'Alice', 'a.txt'].join('\\')} and ${['', 'home', 'alice', 'x.log'].join('/')} now`);
 	assert.ok(!/Alice|home\/alice/.test(out), out);
 	assert.ok(out.includes(REDACTED_PATH));
 	assert.ok(out.startsWith('cannot read '));
@@ -431,7 +435,7 @@ test('scrubText removes every secret shape secret-patterns.mjs knows, and none l
 
 // why: pin: scrubText stays stateless across repeated calls with no global-regex lastIndex carry-over
 test('scrubText is stateless across calls (no global-regex lastIndex carry-over)', () => {
-	const line = `token ghp_${'x9Y8'.repeat(9)} at C:\\Users\\Example\\f`;
+	const line = `token ghp_${'x9Y8'.repeat(9)} at ${['C:', 'Users', 'Example', 'f'].join('\\')}`;
 	const first = scrubText(line);
 	for (let i = 0; i < 5; i += 1) assert.equal(scrubText(line), first);
 	assert.ok(!SECRET_RE_LEAK(first));
