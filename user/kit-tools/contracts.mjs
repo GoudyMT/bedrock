@@ -13,8 +13,14 @@ import { hasSymlinkAncestor } from './safe-read.mjs';
 
 export const EVENT_MAX_BYTES = 512;
 export const BUILD_STAGE_MAX_BYTES = 400;
+export const STAGE_GRADE_MAX_BYTES = 400;
+export const STAGE_GRADE_STAGES = Object.freeze(['Build', 'Sweep', 'CI', 'Release']);
+export const STAGE_GRADE_STATES = Object.freeze(['start', 'complete']);
+export const STAGE_GRADE_VALUES = Object.freeze(['A+', 'A', 'A-', 'B+', 'B', 'B-', 'C+', 'C', 'C-', 'D+', 'D', 'F']);
+export const STAGE_GRADE_SPLIT_TARGETS = Object.freeze(['80/20', '85/15', '90/10']);
+export const STAGE_GRADE_KEYS = Object.freeze(['v', 'schemaVersion', 'kind', 'stream', 'at', 'buildKey', 'stage', 'state', 'grade', 'score', 'durMin', 'files', 'units', 'pushes', 'splitTarget', 'head']);
 export const MSG_MAX = 160;
-export const EVENT_KINDS = Object.freeze(['hook', 'spawn', 'handback', 'lease', 'ctx-knee', 'contract', 'static', 'verify', 'round', 'ask', 'drift', 'gate', 'calib', 'phase-handoff', 'phase-ack', 'auto-compact-airbag', 'plan-lock', 'fence-expand', 'unit-close', 'build-stage']);
+export const EVENT_KINDS = Object.freeze(['hook', 'spawn', 'handback', 'lease', 'ctx-knee', 'contract', 'static', 'verify', 'round', 'ask', 'drift', 'gate', 'calib', 'phase-handoff', 'phase-ack', 'auto-compact-airbag', 'plan-lock', 'fence-expand', 'unit-close', 'build-stage', 'stage-grade']);
 export const AUTH_SOURCES = Object.freeze(['sub', 'oauth-tok', 'api', 'auth-tok', 'helper', 'wif', 'cloud', 'mixed']);
 export const PROOF_ALG = 'hmac-sha256';
 
@@ -25,6 +31,8 @@ const PRINTABLE = /^[\x20-\x7e]*$/;
 const BUILD_STAGE_KEYS = Object.freeze(['at', 'kind', 'buildKey', 'build', 'stage', 'detail', 'src', 'head', 'msg']);
 const BUILD_STAGE_SRC = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 const BUILD_STAGE_HEAD = /^[0-9a-f]{7,40}$/i;
+const STAGE_GRADE_BUILD_KEY = /^[A-Za-z0-9._-]{1,64}$/;
+const FORBIDDEN_BUILD_KEYS = new Set(['.', '..', '__proto__', 'constructor', 'prototype']);
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const result = (errors) => ({ ok: errors.length === 0, errors });
 const isoOk = (v) => typeof v === 'string' && v !== '' && !Number.isNaN(Date.parse(v));
@@ -86,9 +94,53 @@ export function validateEvent(row) {
 		if (row.head !== undefined && (typeof row.head !== 'string' || !BUILD_STAGE_HEAD.test(row.head))) errors.push('head is not 7 to 40 hex');
 		if (!PRINTABLE.test(line)) errors.push('the build-stage row holds non-ASCII text');
 		if (Buffer.byteLength(line) > BUILD_STAGE_MAX_BYTES) errors.push(`the build-stage row is over ${BUILD_STAGE_MAX_BYTES} bytes`);
+	} else if (row.kind === 'stage-grade') {
+		errors.push(...validateStageGradeEvent(row).errors);
 	} else if (Buffer.byteLength(line) > EVENT_MAX_BYTES) {
 		errors.push(`the row is over ${EVENT_MAX_BYTES} bytes`);
 	}
+	return result(errors);
+}
+
+/**
+ * Intake #228 Part 1 (v2.6.2): fail-closed validator for stage-grade rows (<= 400 B ASCII JSONL, zero free-text fields).
+ * Forward-compatible with v2.6.1 U2: accepts optional schemaVersion:1 and optional stream:'scorecard'.
+ */
+export function validateStageGradeEvent(row) {
+	if (!isObject(row)) return result(['the stage-grade event is not an object']);
+	const errors = [];
+	for (const k of Object.keys(row)) {
+		if (!STAGE_GRADE_KEYS.includes(k)) errors.push(`key ${k} is not a stage-grade field`);
+	}
+	if (row.v !== undefined && row.v !== 1) errors.push('v must be 1');
+	if (row.schemaVersion !== undefined && row.schemaVersion !== 1) errors.push('schemaVersion must be 1');
+	if (row.v === undefined && row.schemaVersion === undefined) errors.push('v or schemaVersion must be 1');
+	if (row.kind !== 'stage-grade') errors.push('kind must be stage-grade');
+	if (row.stream !== undefined && row.stream !== 'scorecard') errors.push('stream must be scorecard');
+	if (!isoOk(row.at)) errors.push('at is not an ISO time');
+	if (typeof row.buildKey !== 'string' || !STAGE_GRADE_BUILD_KEY.test(row.buildKey) || row.buildKey.includes('..') || row.buildKey.startsWith('-') || FORBIDDEN_BUILD_KEYS.has(row.buildKey)) {
+		errors.push('buildKey is not a safe 1..64 char key');
+	}
+	if (!STAGE_GRADE_STAGES.includes(row.stage)) errors.push('stage must be Build, Sweep, CI, or Release');
+	const state = row.state === undefined ? 'complete' : row.state;
+	if (!STAGE_GRADE_STATES.includes(state)) errors.push('state must be start or complete');
+	if (state === 'start') {
+		if (row.grade !== undefined && row.grade !== null && !STAGE_GRADE_VALUES.includes(row.grade)) errors.push('grade must be null or A+..F for start state');
+		if (row.score !== undefined && row.score !== null && (!Number.isInteger(row.score) || row.score < 0 || row.score > 100)) errors.push('score must be null or integer 0..100 for start state');
+	} else {
+		if (!STAGE_GRADE_VALUES.includes(row.grade)) errors.push('grade must be A+..F');
+		if (!Number.isInteger(row.score) || row.score < 0 || row.score > 100) errors.push('score must be an integer 0..100');
+	}
+	if (typeof row.durMin !== 'number' || !Number.isFinite(row.durMin) || row.durMin < 0 || row.durMin > 100000) errors.push('durMin must be a finite number in [0, 100000]');
+	if (!Number.isInteger(row.files) || row.files < 0) errors.push('files must be a non-negative integer');
+	if (!Number.isInteger(row.units) || row.units < 0) errors.push('units must be a non-negative integer');
+	if (!Number.isInteger(row.pushes) || row.pushes < 0) errors.push('pushes must be a non-negative integer');
+	if (!STAGE_GRADE_SPLIT_TARGETS.includes(row.splitTarget)) errors.push('splitTarget must be 80/20, 85/15, or 90/10');
+	if (row.head !== undefined && (typeof row.head !== 'string' || !BUILD_STAGE_HEAD.test(row.head))) errors.push('head is not 7 to 40 hex');
+	if (hasLineBreak(row)) errors.push('a field holds a newline');
+	const line = JSON.stringify(row);
+	if (!PRINTABLE.test(line)) errors.push('the stage-grade row holds non-ASCII text');
+	if (Buffer.byteLength(line) > STAGE_GRADE_MAX_BYTES) errors.push(`the stage-grade row is over ${STAGE_GRADE_MAX_BYTES} bytes`);
 	return result(errors);
 }
 

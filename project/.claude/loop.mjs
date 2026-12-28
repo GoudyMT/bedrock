@@ -385,7 +385,7 @@ function read() {
 		if (!e || typeof e !== 'object' || e.prev !== (i ? sha(lines[i - 1]) : '')) { s.broken = { at: i }; if (s.run && !s.halt) s.halt = handEdit(i); if (e && e.kind === 'chain') s.chains.push(e.time); return; }
 		if (e.tap) s.taps.add(e.tap);
 		if (e.kind === 'mode') s.mode = { state: e.state, why: e.why || '', time: e.time };
-		else if (e.kind === 'start') { Object.assign(s, { run: { item: e.item, id: e.run, bounds: e.bounds }, done: [], counts: {}, visualSince: 0, checks: 0, halt: null, opened: e.time, shadow: null }); s.lastBounds = e.bounds; }
+		else if (e.kind === 'start') { Object.assign(s, { run: { item: e.item, id: e.run, bounds: e.bounds, ...(e.buildKey ? { buildKey: e.buildKey } : {}) }, done: [], counts: {}, visualSince: 0, checks: 0, halt: null, opened: e.time, shadow: null }); s.lastBounds = e.bounds; }
 		else if (e.kind === 'chain') { s.chains.push(e.time); if (e.bounds) s.lastBounds = e.bounds; }
 		// The owner accepts the log as it stood: an edit made later to a line above the acceptance is a new break (the
 		// build 13 sweep: an edit at an index accepted before stayed hidden).
@@ -432,6 +432,15 @@ function normalizeBuildKey(raw, fallback = 'build') {
 		return slug;
 	}
 	return fallback;
+}
+
+function branchBuildKey() {
+	try {
+		const b = safeSpawn.gitRead(ROOT, ['symbolic-ref', '--short', 'HEAD'], { encoding: 'utf8' });
+		const name = b.status === 0 ? String(b.stdout || '').trim() : '';
+		if (!name || name === 'main' || name === 'master' || name === 'HEAD') return '';
+		return normalizeBuildKey(name, '');
+	} catch { return ''; }
 }
 
 let appendEventBestEffort = null;
@@ -754,10 +763,13 @@ function main(argv) {
 			if (!yes.tap) { out(`loop: no run started: .claude/bounds.json differs from the last run's, so the owner reads it first: ask in the pop-up, the question quoting \`${act}\`, then run this again (${yes.why}). Nothing written.`); return 1; }
 			tap = yes.tap;
 		}
-		write({ kind: 'start', item: String(item), run: sha(`${item}:${Date.now()}:${crypto.randomBytes(8).toString('hex')}`), bounds: b.hash, ...(tap ? { tap } : {}) });
+		const branchKey = branchBuildKey();
+		const effectiveBuildKey = normalizeBuildKey(buildKey || branchKey || item);
+		write({ kind: 'start', item: String(item), buildKey: effectiveBuildKey, run: sha(`${item}:${Date.now()}:${crypto.randomBytes(8).toString('hex')}`), bounds: b.hash, ...(tap ? { tap } : {}) });
 		s = read();
-		startDashboard({ scope, buildKey, item });
-		emitLoopStage('S0', buildKey || item, 'wave0', 'loop start');
+		startDashboard({ scope, buildKey: effectiveBuildKey, item });
+		const startDetail = branchKey && branchKey !== effectiveBuildKey ? `loop start branch:${branchKey}` : 'loop start';
+		emitLoopStage('S0', effectiveBuildKey, 'wave0', startDetail);
 	}
 	if (cmd === 'chain' && (!rest[0] || rest[0].startsWith('--'))) { out('usage: node .claude/loop.mjs chain <handoff.md> [--open]'); return 2; }
 	if (b.why) { out(`${cmd === 'chain' ? 'STOP: ' : 'loop: '}${b.why}.`); return 1; }
@@ -886,7 +898,7 @@ function main(argv) {
 		const unaudited = step.step === b.shadow.step ? recordDesignAuditTelemetry('loop', s.run.item, step.step, s.run.id) : null;
 		if (unaudited) { out(`loop: refused: ${unaudited}. Nothing written.`); return 1; }
 		write({ kind: 'done', step: step.step, evidence: String(evidence), ...(tap ? { tap } : {}), ...(shadowed ? { shadow: shadowed } : {}) });
-		emitLoopStage(step.step, s.run.item, 'lead', 'loop done');
+		emitLoopStage(step.step, s.run.buildKey || s.run.item, 'lead', 'loop done');
 		// A green CI ends the red streak in the shared ledger as it does in this log, or an old streak would cap a new one.
 		if (step.step === 'ci' && ledgerProblem() === null && ciStateGreen()) ledgerAppend(s, 'reset', 'ciFix', 1);
 		const next = nextStep(read(), b);
