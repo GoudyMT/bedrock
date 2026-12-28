@@ -594,7 +594,7 @@ export function recordBuildRun({ root, events, eventsFile, drift, baseRef, build
 			}
 		}
 		const duplicate = existingRows.find((r) => r.ver === resolvedVer && r.evRef === resolvedEvRef)
-			?? (!hasScopeFlag && evRef === undefined && preScoped.length === 0 ? [...existingRows].reverse().find((r) => r.ver === resolvedVer) : undefined);
+			?? (!hasScopeFlag && evRef === undefined ? [...existingRows].reverse().find((r) => r.ver === resolvedVer) : undefined);
 		if (duplicate && (!hasScopeFlag || scopedEvents.length > 0)) {
 			return { ok: true, appended: false, duplicate: true, row: duplicate, kpis: computeKpis(duplicate), bytes: rowBytes(duplicate) };
 		}

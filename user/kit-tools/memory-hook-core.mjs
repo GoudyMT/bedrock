@@ -754,28 +754,52 @@ function tryAcquireMemLock(lockPath, boundMs, stopAt) {
 				return { acquired: false, reason: 'IO_FAULT' };
 			}
 			// N2: inspect lock target; reject non-file/symlink/hardlink immediately (LOCK_UNSAFE)
-			// and atomically reclaim dead-PID or expired stale locks via unique rename.
+			// and atomically reclaim dead-PID or expired stale locks via unique rename with identity verify.
 			try {
-				const st = fs.lstatSync(lockPath);
-				if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) {
+				const st = fs.lstatSync(lockPath, { bigint: true });
+				if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1n) {
 					return { acquired: false, reason: 'LOCK_UNSAFE' };
 				}
-				let stale = Date.now() - st.mtimeMs > MEM_LOCK_STALE_MS;
+				const staleIno = st.ino;
+				const mtimeMs = Number(st.mtimeMs);
+				let stale = Date.now() - mtimeMs > MEM_LOCK_STALE_MS;
+				let staleToken = null;
 				if (!stale) {
 					try {
 						const info = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+						if (info && typeof info.token === 'string') staleToken = info.token;
 						if (info && Number.isInteger(info.pid) && !isPidAlive(info.pid)) stale = true;
 						else if (info && Number.isFinite(info.at) && Date.now() - info.at > MEM_LOCK_STALE_MS) stale = true;
 					} catch {
-						if (Date.now() - st.mtimeMs > 50) stale = true;
+						if (Date.now() - mtimeMs > 50) stale = true;
 					}
+				} else {
+					try {
+						const info = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+						if (info && typeof info.token === 'string') staleToken = info.token;
+					} catch { /* corrupt stale lock */ }
 				}
 				if (stale) {
 					const reclaimPath = `${lockPath}.reclaim.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
 					try {
 						fs.renameSync(lockPath, reclaimPath);
-						try { fs.rmSync(reclaimPath, { force: true }); } catch { /* best effort */ }
-						continue;
+						let identityMatch = true;
+						try {
+							const rst = fs.lstatSync(reclaimPath, { bigint: true });
+							if (rst.ino !== staleIno) identityMatch = false;
+							if (identityMatch && staleToken !== null) {
+								const rInfo = JSON.parse(fs.readFileSync(reclaimPath, 'utf8'));
+								if (!rInfo || rInfo.token !== staleToken) identityMatch = false;
+							}
+						} catch {
+							if (staleToken !== null) identityMatch = false;
+						}
+						if (!identityMatch) {
+							try { fs.renameSync(reclaimPath, lockPath); } catch { /* contender already replaced */ }
+						} else {
+							try { fs.rmSync(reclaimPath, { force: true }); } catch { /* best effort */ }
+							continue;
+						}
 					} catch {
 						// Another contender reclaimed or removed it first.
 					}
@@ -927,6 +951,9 @@ export function recordMemHit(params = {}) {
 		}
 		const localPatterns = scrubCfg.patterns;
 		const key = p.key !== undefined ? p.key : loadSigningKey(repoRoot, absCommon, claudeHome);
+		if (!key) {
+			return { ok: false, dropped: true, hookFault: false, reason: 'NULL_KEY', elapsedMs: Date.now() - t0 };
+		}
 
 		const row = {
 			at: p.at && !Number.isNaN(Date.parse(p.at)) ? String(p.at) : new Date().toISOString(),
@@ -960,7 +987,7 @@ export function recordMemHit(params = {}) {
 		if (p.role !== undefined) row.role = scrubField(p.role, localPatterns, 32);
 		if (p.layer !== undefined) row.layer = scrubField(p.layer, localPatterns, 32);
 
-		const stamped = key ? signMemoryRow(row, key, kid) : { ...row, kid };
+		const stamped = signMemoryRow(row, key, kid);
 		const verdict = validateMemoryOutcomeRow(stamped);
 		if (!verdict.ok) {
 			return { ok: false, dropped: true, hookFault: false, reason: 'contract_refused', errors: verdict.errors, elapsedMs: Date.now() - t0 };

@@ -2345,9 +2345,11 @@ export function isStateGateTamperCommand(cmd) {
   const s = String(cmd || '');
   const flat = s.replace(/['"\\\x60^]/g, '');
   if (/\bkit-state-gate(?:\.armed)?\b/i.test(flat)) return true;
+  if (/(?:^|[\s/\\'"=])kit-state(?:-[a-z0-9.*?\[\]{}_-]*|[*?\[\]])/i.test(s) || /kit-state(?:-[a-z0-9.*?\[\]{}_-]*|[*?\[\]])/i.test(flat)) return true;
   if (/\b(?:unset\b|remove-item\b)[^\n;|&]*\bKIT_(?:AUTONOMOUS_FIX|STATE_GATE_ARMED)\b/i.test(flat)) return true;
   if (/(?:^|[\s;|&(])(?:-u|--unset)(?:=|\s+)\s*KIT_(?:AUTONOMOUS_FIX|STATE_GATE_ARMED)\b/i.test(flat)) return true;
-  if (/\bKIT_(?:AUTONOMOUS_FIX|STATE_GATE_ARMED)\s*=\s*(?:0|false|''|""|\s|$)/i.test(s)) return true;
+  if (/(?:\$env:)?\bKIT_(?:AUTONOMOUS_FIX|STATE_GATE_ARMED)\s*=\s*(?:\$null|0|false|''|""|\s|$)/i.test(s)) return true;
+  if (/(?:^|[\s;|&(])env\s+(?:-[a-zA-Z]*i[a-zA-Z]*|--ignore-environment)\b[^\n;|&]*(?:\bgit\b|\bgh\b|\bnode\b)/i.test(flat)) return true;
   return false;
 }
 
@@ -2866,7 +2868,15 @@ export function resolveLiveBaseSha(repoDir, opts = {}) {
   if (opts.requireCleanHead) {
     const unstaged = runGitSafe(repoDir, ['diff', '--no-renames', '--name-only', '-z', headSha]);
     const staged = runGitSafe(repoDir, ['diff', '--no-renames', '--cached', '--name-only', '-z', headSha]);
-    if (unstaged.status !== 0 || staged.status !== 0 || String(unstaged.stdout || '').replace(/\0/g, '').trim() || String(staged.stdout || '').replace(/\0/g, '').trim()) {
+    const untracked = runGitSafe(repoDir, ['ls-files', '--others', '--exclude-standard', '-z']);
+    if (
+      unstaged.status !== 0
+      || staged.status !== 0
+      || untracked.status !== 0
+      || String(unstaged.stdout || '').replace(/\0/g, '').trim()
+      || String(staged.stdout || '').replace(/\0/g, '').trim()
+      || String(untracked.stdout || '').replace(/\0/g, '').trim()
+    ) {
       return { ok: false, reason: 'DIRTY_WORKTREE_DURING_PUSH' };
     }
   }
@@ -2989,6 +2999,31 @@ function isInsideTmpOutsideRepo(isoPath, repoDir) {
   return true;
 }
 
+function stateGateRecordName(dir) {
+  let resolved = path.resolve(dir);
+  try { resolved = fs.realpathSync.native(resolved); } catch { /* fallback to resolved */ }
+  const full = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  const h = crypto.createHash('sha256').update(full).digest('hex').slice(0, 10);
+  return `${full.replace(/[^A-Za-z0-9]/g, '-').slice(0, 100)}-${h}`;
+}
+
+function isPathInsideDir(child, parent) {
+  const rel = path.relative(path.resolve(parent), path.resolve(child));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+export function s6HmacKeyPath(repoDir, opts = {}) {
+  const env = (opts && opts.env) || process.env;
+  const rawHome = (opts && typeof opts.claudeHome === 'string' && opts.claudeHome.trim())
+    ? opts.claudeHome.trim()
+    : (env.KIT_CLAUDE_HOME || env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
+  if (!path.isAbsolute(rawHome) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rawHome)) return null;
+  const absHome = path.resolve(rawHome);
+  const guardDir = path.join(absHome, 'kit-guard');
+  const recDir = path.join(guardDir, stateGateRecordName(repoDir));
+  return path.join(recDir, 's6-hmac.key');
+}
+
 export function verifySevenStageGate(repoDir, opts = {}) {
   if (typeof repoDir !== 'string' || !repoDir.trim() || !path.isAbsolute(repoDir)) {
     return { decision: 'DENY', gateOpen: false, reason: 'INVALID_REPO_DIR' };
@@ -3040,7 +3075,24 @@ export function verifySevenStageGate(repoDir, opts = {}) {
   let rows;
   try {
     config = JSON.parse(readRegularFileSafe(path.join(gateDir, 'config.json'), 64 * 1024).toString('utf8'));
-    keyHex = readRegularFileSafe(path.join(gateDir, 's6-hmac.key'), 1024).toString('utf8').trim();
+    if (fs.lstatSync(path.join(gateDir, 's6-hmac.key'), { throwIfNoEntry: false })) {
+      return { decision: 'DENY', gateOpen: false, reason: 'KEY_INSIDE_REPO_FORBIDDEN' };
+    }
+    const keyFile = s6HmacKeyPath(repoDir, opts);
+    if (!keyFile) {
+      return { decision: 'DENY', gateOpen: false, reason: 'INVALID_S6_KEY_PATH' };
+    }
+    if (isPathInsideDir(keyFile, repoDir) || isPathInsideDir(keyFile, gitDir)) {
+      return { decision: 'DENY', gateOpen: false, reason: 'KEY_INSIDE_REPO_FORBIDDEN' };
+    }
+    const guardDir = path.dirname(path.dirname(keyFile));
+    const recDir = path.dirname(keyFile);
+    const guardSt = fs.lstatSync(guardDir, { throwIfNoEntry: false });
+    const recSt = fs.lstatSync(recDir, { throwIfNoEntry: false });
+    if (!guardSt || guardSt.isSymbolicLink() || !guardSt.isDirectory() || !recSt || recSt.isSymbolicLink() || !recSt.isDirectory()) {
+      return { decision: 'DENY', gateOpen: false, reason: 'S6_KEY_DIR_UNSAFE_OR_MISSING' };
+    }
+    keyHex = readRegularFileSafe(keyFile, 1024).toString('utf8').trim();
     const rawLedger = readRegularFileSafe(path.join(gateDir, 'ledger.jsonl'), 512 * 1024).toString('utf8');
     rows = rawLedger.split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
   } catch (err) {
@@ -3300,14 +3352,20 @@ export function evaluateHookInput(input, env = process.env) {
   const envRepo = typeof (env && env.CLAUDE_PROJECT_DIR) === 'string' ? env.CLAUDE_PROJECT_DIR.trim() : '';
   const cwdRepo = typeof safeInput.cwd === 'string' ? safeInput.cwd.trim() : '';
   const repoDir = envRepo || cwdRepo;
-  const armed = isStateGateArmed(repoDir, env) || Boolean(cwdRepo && cwdRepo !== repoDir && isStateGateArmed(cwdRepo, env));
-  if (!armed) {
+  const repoArmed = Boolean(repoDir && isStateGateArmed(repoDir, env));
+  const cwdArmed = Boolean(cwdRepo && cwdRepo !== repoDir && isStateGateArmed(cwdRepo, env));
+  if (!repoArmed && !cwdArmed) {
     return { decision: 'PASS_THROUGH', gateOpen: false, armed: false };
   }
   if (tamper) {
     return { decision: 'DENY', gateOpen: false, reason: 'TAMPER_STATE_GATE_BLOCKED' };
   }
-  return verifySevenStageGate(repoDir);
+  if (cwdArmed) {
+    const cwdRes = verifySevenStageGate(cwdRepo, { env });
+    if (!cwdRes.gateOpen) return cwdRes;
+    if (!repoArmed) return cwdRes;
+  }
+  return verifySevenStageGate(repoDir, { env });
 }
 
 function runCiClassifyCli(baseRootArg, ciBundleDirArg) {

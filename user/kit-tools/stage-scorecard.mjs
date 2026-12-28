@@ -1134,7 +1134,7 @@ function collectBuildBuckets(common, opts = {}) {
 						bucket.lastAt = boundary.mergeAt;
 					}
 				}
-				const minTagMs = Number.isFinite(mergeMs) ? mergeMs : earliestMs;
+				const minTagMs = Number.isFinite(mergeMs) ? Math.max(earliestMs, mergeMs) : earliestMs;
 				if (Number.isFinite(tagMs) && tagMs >= minTagMs) {
 					bucket.buildStages.push({
 						kind: 'build-stage',

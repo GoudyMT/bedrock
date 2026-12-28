@@ -513,7 +513,12 @@ export function emitFindingRow(root, input, opts = {}) {
 	if (fs.existsSync(file)) {
 		const existing = readLedger(file, 'findings');
 		if (!existing.ok) throw new Error(`drift-emit: findings.jsonl is corrupt: ${existing.errors[0]}`);
-		const dup = existing.rows.find((r) => r.build === row.build && r.stage === row.stage && (r.rootId === row.rootId || (input.id && r.id === row.id)));
+		const dup = existing.rows.find((r) => (
+			r.build === row.build
+			&& r.stage === row.stage
+			&& (r.rootId === row.rootId || (input.id && r.id === row.id))
+			&& !(r.verdict === 'confirmed' && row.verdict === 'fixed')
+		));
 		if (dup) return { emitted: false, duplicate: true, row: dup };
 	}
 	ensureLedgerCap(root, file, 'findings', row);

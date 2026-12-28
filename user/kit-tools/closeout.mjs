@@ -549,7 +549,8 @@ function hasPersistentRevocation(root, grantKey) {
 		const claudeHome = ownerYes.home();
 		if (!claudeHome || !path.isAbsolute(claudeHome) || isInsideRoot(claudeHome, root)) return false;
 		const dir = path.join(claudeHome, 'kit-grants');
-		if (!fs.existsSync(dir) || ownerYes.throughLink(dir)) return false;
+		if (!fs.existsSync(dir)) return false;
+		if (ownerYes.throughLink(dir)) return true;
 		const key = String(grantKey || '').trim();
 		if (!key) return false;
 		if (/^[0-9a-f]{32,64}$/i.test(key) && fs.existsSync(path.join(dir, `${key.toLowerCase()}.revoked`))) return true;
@@ -563,7 +564,9 @@ function hasPersistentRevocation(root, grantKey) {
 				}
 			} catch { /* skip unreadable */ }
 		}
-	} catch { /* unreadable grants dir */ }
+	} catch {
+		return true; // fail closed if an existing kit-grants dir cannot be read
+	}
 	return false;
 }
 
@@ -894,7 +897,10 @@ function liveProofResult(root, line, acts, grant, binding = null, now = Date.now
 	if (brainFile) {
 		const ans = brainPopUpAnswer(brainFile, acts, now);
 		if (ans) {
-			if (ans.revokingAnswer) return { ok: false, reason: 'popup_revoked' };
+			if (ans.revokingAnswer && ans.at > line.proof.at) {
+				persistGrantRevocation(root, grant, ans.at);
+				return { ok: false, reason: 'popup_revoked' };
+			}
 			if (ans.unverifiedYes) brainUnverified = true;
 			if (!ans.expired && ans.yes && ans.id === grant && ans.at === line.proof.at && ans.act === line.proof.act) {
 				return !revokedNow(root, line.proof, acts, grant) ? { ok: true, reason: '' } : { ok: false, reason: 'popup_revoked' };

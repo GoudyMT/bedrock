@@ -140,9 +140,11 @@ function isStateGateTamperCommand(cmd) {
   const s = String(cmd || '');
   const flat = s.replace(/['"\\\x60^]/g, '');
   if (/\bkit-state-gate(?:\.armed)?\b/i.test(flat)) return true;
+  if (/(?:^|[\s/\\'"=])kit-state(?:-[a-z0-9.*?\[\]{}_-]*|[*?\[\]])/i.test(s) || /kit-state(?:-[a-z0-9.*?\[\]{}_-]*|[*?\[\]])/i.test(flat)) return true;
   if (/\b(?:unset\b|remove-item\b)[^\n;|&]*\bKIT_(?:AUTONOMOUS_FIX|STATE_GATE_ARMED)\b/i.test(flat)) return true;
   if (/(?:^|[\s;|&(])(?:-u|--unset)(?:=|\s+)\s*KIT_(?:AUTONOMOUS_FIX|STATE_GATE_ARMED)\b/i.test(flat)) return true;
-  if (/\bKIT_(?:AUTONOMOUS_FIX|STATE_GATE_ARMED)\s*=\s*(?:0|false|''|""|\s|$)/i.test(s)) return true;
+  if (/(?:\$env:)?\bKIT_(?:AUTONOMOUS_FIX|STATE_GATE_ARMED)\s*=\s*(?:\$null|0|false|''|""|\s|$)/i.test(s)) return true;
+  if (/(?:^|[\s;|&(])env\s+(?:-[a-zA-Z]*i[a-zA-Z]*|--ignore-environment)\b[^\n;|&]*(?:\bgit\b|\bgh\b|\bnode\b)/i.test(flat)) return true;
   return false;
 }
 
