@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { assertLedgerSafe, buildSweepFindingInput, emitFindingRow, isFsSecurityError, isValidSemver, readRepoVersion } from './drift-emit.mjs';
 
 const RANK = { critical: 4, high: 3, medium: 2, low: 1 };
 const DONE = new Set(['fixed', 'dropped']);
@@ -194,6 +195,9 @@ function parseArgs(argv) {
 	let dispatch = false;
 	let maxFindings = null;
 	let maxProd = null;
+	let emitLedger = null;
+	let build = null;
+	let evRef = null;
 	for (let i = 0; i < argv.length; i++) {
 		if (argv[i] === '--files') {
 			const val = argv[++i];
@@ -215,6 +219,13 @@ function parseArgs(argv) {
 				if (maxProd !== null) return null;
 				maxProd = n;
 			}
+		} else if (argv[i] === '--emit-ledger' || argv[i] === '--build' || argv[i] === '--evref') {
+			const flag = argv[i];
+			const val = argv[++i];
+			if (val === undefined || val === '' || val.startsWith('--')) return null;
+			if (flag === '--emit-ledger') { if (emitLedger !== null) return null; emitLedger = val; }
+			else if (flag === '--build') { if (build !== null) return null; build = val; }
+			else { if (evRef !== null) return null; evRef = val; }
 		} else if (argv[i].startsWith('--')) {
 			return null;
 		} else {
@@ -222,7 +233,7 @@ function parseArgs(argv) {
 		}
 	}
 	if ((maxFindings !== null) !== (maxProd !== null)) return null;
-	return pos.length === 1 ? { findings: pos[0], files, dispatch, maxFindings, maxProd } : null;
+	return pos.length === 1 ? { findings: pos[0], files, dispatch, maxFindings, maxProd, emitLedger, build, evRef } : null;
 }
 
 const fail = (msg) => {
@@ -232,7 +243,7 @@ const fail = (msg) => {
 
 function main(argv) {
 	const args = parseArgs(argv);
-	if (!args) return fail('usage: node lanes.mjs <findings.jsonl> [--files <files.json>] [--dispatch] [--max-findings <n> --max-prod <n>]');
+	if (!args) return fail('usage: node lanes.mjs <findings.jsonl> [--files <files.json>] [--dispatch] [--max-findings <n> --max-prod <n>] [--emit-ledger <repo>] [--build <ver>] [--evref <id>]');
 	try {
 		let text;
 		try {
@@ -244,6 +255,30 @@ function main(argv) {
 		const extra = args.files === null ? {} : filesMap(args.files);
 		let lanes = lanesOf(all, extra);
 		if (args.maxFindings !== null && args.maxProd !== null) lanes = packLanes(lanes, args.maxFindings, args.maxProd);
+		if (args.build !== null && !isValidSemver(args.build)) {
+			return fail(`invalid --build version (expected semver): ${args.build}`);
+		}
+		if (args.emitLedger) {
+			const ver = args.build || readRepoVersion(args.emitLedger);
+			if (!ver || !isValidSemver(ver)) return fail('emit-ledger requires a valid semver --build <ver> or VERSION file in the target repo');
+			try {
+				assertLedgerSafe(args.emitLedger, 'findings');
+			} catch (e) {
+				return fail(`emit-ledger failed: ${e.message}`);
+			}
+			const openFindings = all.filter((f) => !DONE.has(f.status ?? 'open'));
+			const ref = args.evRef || `build-${ver}`;
+			for (const f of openFindings) {
+				try {
+					const fList = filesIn(f.where);
+					const input = buildSweepFindingInput({ ...f, where: fList[0] || f.where }, { build: ver, evRef: ref, verdict: 'confirmed' });
+					emitFindingRow(args.emitLedger, input);
+				} catch (e) {
+					if (isFsSecurityError(e)) return fail(`emit-ledger failed: ${e.message}`);
+					process.stderr.write(`lanes: note: the drift ledger row was not written (${e.code || e.message})\n`);
+				}
+			}
+		}
 		process.stdout.write(lanes.map((l) => `${JSON.stringify(l)}\n`).join(''));
 		if (args.dispatch) process.stdout.write(`${dispatchForLanes(lanes).line}\n`);
 		return 0;

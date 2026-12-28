@@ -17,6 +17,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import safeSpawn from './safe-spawn.cjs';
 import { readLedger, validateLedgerRow } from './ledger.mjs';
+import { syncBuildLedgers } from './drift-emit.mjs';
 import { GATE_FILE, gateLine, loosened, popUpAnswer, popUpReadable, attempt2Acts } from './ci-digest.mjs';
 
 const TEST_FILE = /^tests\/.+\.test\.mjs$/;
@@ -1515,7 +1516,7 @@ const VALUE_OPTS = new Set(['--root', '--base', '--end', '--session', '--grant',
 
 function main(argv) {
 	const usage = () => {
-		process.stderr.write('usage: node user/kit-tools/closeout.mjs check [--root <repo>] | defer "<text>" [--root <repo>] | gate-hunk <file> "<gate line>" --base <rev> [--end <rev>] [--root <repo>] | gate-row <file> "<gate line>" --base <rev> --session <id> --grant <card id> --at <iso|ms> [--act <act>] [--end <rev>] [--run <n>] [--root <repo>]\n');
+		process.stderr.write('usage: node user/kit-tools/closeout.mjs check [--root <repo>] | defer "<text>" [--root <repo>] | gate-hunk <file> "<gate line>" --base <rev> [--end <rev>] [--root <repo>] | gate-row <file> "<gate line>" --base <rev> --session <id> --grant <card id> --at <iso|ms> [--act <act>] [--end <rev>] [--run <n>] [--root <repo>] | sync [--root <repo>]\n');
 		return 2;
 	};
 	const cmd = argv[0];
@@ -1547,6 +1548,16 @@ function main(argv) {
 	if (cmd === 'defer' && pos.length === 1 && pos[0].trim() !== '') return defer(root, pos[0]);
 	if (cmd === 'gate-hunk' && pos.length === 2) return gateHunk(root, opts, pos);
 	if (cmd === 'gate-row' && pos.length === 2) return gateRow(root, opts, pos);
+	if (cmd === 'sync' && pos.length === 0) {
+		try {
+			const res = syncBuildLedgers(root);
+			process.stdout.write(`closeout: synced ${res.build || 'none'} (findings +${res.findingsEmitted}, asks +${res.asksEmitted})\n`);
+			return 0;
+		} catch (e) {
+			process.stderr.write(`closeout: sync failed: ${e.message}\n`);
+			return 1;
+		}
+	}
 	return usage();
 }
 
