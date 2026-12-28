@@ -7,12 +7,19 @@ import { handleMemoryHook } from '../memory-hook-core.mjs';
 export const PROVIDER = 'claude';
 
 export function runClaudeMemoryHook(event = {}, opts = {}) {
-	const evName = String(event.hook_event_name || 'UserPromptSubmit');
+	const src = event && typeof event === 'object' ? event : {};
+	const evName = String(src.hook_event_name || 'UserPromptSubmit');
+	const rawTurnId = src.turnId ?? src.turn_id;
+	const rawRole = src.role ?? src.agent_role;
+	const rawToolName = src.tool_name ?? src.toolName;
 	const res = handleMemoryHook(
 		{
-			...event,
+			...src,
 			provider: PROVIDER,
 			hook_event_name: evName,
+			...(rawTurnId !== undefined && rawTurnId !== null && String(rawTurnId) !== '' ? { turnId: String(rawTurnId) } : {}),
+			...(rawRole !== undefined && rawRole !== null && String(rawRole) !== '' ? { role: String(rawRole) } : {}),
+			...(rawToolName !== undefined && rawToolName !== null && String(rawToolName) !== '' ? { tool_name: String(rawToolName) } : {}),
 		},
 		{ ...opts, provider: PROVIDER },
 	);
