@@ -40,7 +40,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { units, faults } from './plan-graph.mjs';
-import { contractFaults, rolloverAccounting, p0Faults, releaseRow, compareSemver, selfHostSkewFiles, formatUntrustedVerifyDetail } from './plan-preflight-core.mjs';
+import { contractFaults, rolloverAccounting, p0Faults, releaseRow, compareSemver, selfHostSkewFiles, formatUntrustedVerifyDetail, gateApprovalPlanFaults } from './plan-preflight-core.mjs';
+import { gateLine } from './ci-digest.mjs';
 import { resolveTrustedVerify, installRecord, hasVerifyRecord, defaultClaudeHome } from './trusted-verify.mjs';
 import { checkLiveBase } from './live-base-check.mjs';
 import { SECURITY_WAVE_MAX } from './tier-budget.mjs';
@@ -526,6 +527,10 @@ function unitFileRows(text) {
 	})).filter((u) => u.id);
 }
 
+function gateRowsOfPlan(text) {
+	return unitFileRows(text).map((u) => ({ id: u.id, files: fileMarks(u.files).map((f) => f.file) }));
+}
+
 // The Dual-Horizon block a plan carries when its files meet a horizon trigger (horizon-trigger.mjs reads the same seven on a
 // diff). The plan only knows paths and "(new)" marks, so a new file counts as added and the rest as changed; the trigger that
 // reads added lines (a public export) cannot fire from a plan.
@@ -617,6 +622,7 @@ function checkPlan(text, map, repoRoot = process.cwd()) {
 	} catch (e) {
 		found.push(`the score gate lines cannot be checked: ${e.message}`);
 	}
+	found.push(...gateApprovalPlanFaults(text, gateRowsOfPlan(text)).faults);
 	return { faults: found, ids, raw, rowCount: rawRows.length };
 }
 
@@ -1482,9 +1488,19 @@ function lifecycleFaults(args, text, base) {
 	}
 	// Intake #196 Inc 0: forward-walk runs on all plans including C7 hotfix escapes (zero size exemptions).
 	found.push(...forwardWalkFaults(root, base));
+	const gatePlan = gateApprovalPlanFaults(text, gateRowsOfPlan(text));
+	found.push(...gatePlan.faults);
+	notes.push(...gatePlan.notes);
+	for (const gf of [...new Set(gatePlan.hits.flatMap((h) => h.files))]) {
+		const baseSrc = showAt(root, base, gf);
+		if (baseSrc !== null) {
+			const cnt = baseSrc.replace(/\r\n/g, '\n').split('\n').map((l) => gateLine(gf, l)).filter(Boolean).length;
+			notes.push(`gate-yes baseline: ${gf} holds ${cnt} active cap/floor gate line(s) at ${base.slice(0, 12)}`);
+		}
+	}
 	found.push(...selfHostVerifyPreflight(root, text, notes));
 	if (!args.skipLocalGate) found.push(...roundZeroFaults(root));
-	return { found, notes, priorRelease, priorRollover, p0Overrides: cap.overrides };
+	return { found, notes, priorRelease, priorRollover, p0Overrides: cap.overrides, plannedGateFiles: gatePlan.hits };
 }
 
 // The sha256 of each unit's row, and the unit ids of each layer the Units table names.
@@ -1790,6 +1806,7 @@ function main(argv) {
 					priorRelease: life.priorRelease,
 					priorRollover: life.priorRollover,
 					p0Overrides: life.p0Overrides,
+					plannedGateFiles: life.plannedGateFiles,
 					skipLocalGate: Boolean(args.skipLocalGate),
 					ghMock: args.ghMock !== null,
 					checkedAt: new Date().toISOString(),
@@ -1889,6 +1906,7 @@ function main(argv) {
 		for (const f of lines) process.stdout.write(`fault: ${f}\n`);
 		const notice = scoredNotice(args.plan, text);
 		if (notice !== null) process.stdout.write(`${notice}\n`);
+		for (const gn of gateApprovalPlanFaults(text, gateRowsOfPlan(text)).notes) process.stdout.write(`note: ${gn}\n`);
 		process.stdout.write(`plan check: ${plan.ids.size} units, ${rec.read} records, ${lines.length} fault(s)\n`);
 		// A plan with any fault is never dispatched as a swarm, whatever its Units table alone says.
 		process.stdout.write(`${lines.length === 0 ? dispatchSummary(text).line : 'DISPATCH_MODE: DIRECT_SERIAL'}\n`);

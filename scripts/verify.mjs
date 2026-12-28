@@ -181,26 +181,96 @@ function scriptFor(baseDir, root, rel) {
 
 // The base commit's scripts, project, tests and user folders, written from git's own objects: no tar, and no replace ref
 // that would hand this branch's blob back as the base's.
+function gitObjectSha1(type, body) {
+	return crypto.createHash('sha1').update(`${type} ${body.length}\0`, 'latin1').update(body).digest('hex');
+}
+
+function parseRawGitTree(body, prefix, childMap) {
+	let pos = 0;
+	while (pos < body.length) {
+		const sp = body.indexOf(32, pos);
+		const nul = sp >= 0 ? body.indexOf(0, sp + 1) : -1;
+		if (sp < 0 || nul < 0 || nul + 21 > body.length) throw new CannotRun('corrupt git tree object in base unpack');
+		const name = body.toString('utf8', sp + 1, nul);
+		if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) throw new CannotRun('unsafe tree entry name in base unpack');
+		const oid = body.subarray(nul + 1, nul + 21).toString('hex');
+		childMap.set(prefix ? `${prefix}/${name}` : name, oid);
+		pos = nul + 21;
+	}
+}
+
 function unpackBase(root, commit, dir, paths = ['scripts', 'project', 'tests', 'user']) {
+	const commitSha = commitOf(root, commit).toLowerCase();
 	const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' };
-	const listed = read(root, ['ls-tree', '-r', '-z', '--full-tree', commit, '--', ...paths]);
+	const listed = read(root, ['ls-tree', '-r', '-t', '-z', '--full-tree', commitSha, '--', ...paths]);
 	if (listed.status !== 0) throw new CannotRun(`the base commit's files cannot be listed: ${String(listed.stderr).trim()}`);
-	const rows = listed.stdout.split('\0')
-		.map((row) => /^100(?:644|755) blob ([0-9a-f]+)\t([\s\S]+)$/.exec(row))
-		.filter((m) => m && !m[2].split(/[\\/]/).includes('..'));
-	if (!rows.length) return;
+	const trees = [];
+	const blobs = [];
+	for (const row of listed.stdout.split('\0')) {
+		if (!row) continue;
+		const m = /^(040000|100644|100755) (tree|blob) ([0-9a-f]{40})\t([\s\S]+)$/.exec(row);
+		if (!m) continue;
+		const [, mode, kind, oid, rel] = m;
+		if (!rel || rel.startsWith('/') || rel.includes('\\') || rel.split('/').some((s) => !s || s === '.' || s === '..')) {
+			throw new CannotRun(`unsafe path in base commit: ${rel}`);
+		}
+		if (kind === 'tree') trees.push({ oid: oid.toLowerCase(), rel });
+		else blobs.push({ mode, oid: oid.toLowerCase(), rel });
+	}
+	if (!blobs.length) return;
+	const requests = [
+		{ spec: commitSha, expectOid: commitSha, kind: 'commit', rel: '<commit>' },
+		{ spec: `${commitSha}^{tree}`, expectOid: '', kind: 'tree', rel: '' },
+		...trees.map((t) => ({ spec: t.oid, expectOid: t.oid, kind: 'tree', rel: t.rel })),
+		...blobs.map((b) => ({ spec: b.oid, expectOid: b.oid, kind: 'blob', rel: b.rel, mode: b.mode })),
+	];
 	// From node's own folder, so a git.exe planted in the tree is not the one found first on Windows.
-	const got = spawnSync('git', ['--no-replace-objects', '-C', root, 'cat-file', '--batch'], { cwd: path.dirname(process.execPath), input: rows.map((m) => `${m[1]}\n`).join(''), env, timeout: 90000, maxBuffer: 4 * MAX_BUFFER, windowsHide: true });
-	if (got.status !== 0) throw new CannotRun('the base commit\'s files cannot be read');
+	const got = spawnSync('git', ['--no-replace-objects', '-C', root, 'cat-file', '--batch'], { cwd: path.dirname(process.execPath), input: requests.map((r) => `${r.spec}\n`).join(''), env, timeout: 90000, maxBuffer: 4 * MAX_BUFFER, windowsHide: true });
+	if (got.status !== 0 || !Buffer.isBuffer(got.stdout)) throw new CannotRun('the base commit\'s files cannot be read');
 	let at = 0;
-	for (const [, , rel] of rows) {
+	let rootTreeSha = '';
+	const childMap = new Map();
+	const verifiedWrites = [];
+	for (const req of requests) {
 		const eol = got.stdout.indexOf(10, at);
-		const size = Number(got.stdout.toString('latin1', at, eol).split(' ')[2]);
-		if (eol < 0 || !Number.isInteger(size) || size < 0 || eol + 1 + size > got.stdout.length) throw new CannotRun(`the base commit's ${rel} cannot be read`);
-		const file = path.join(dir, rel);
-		fs.mkdirSync(path.dirname(file), { recursive: true });
-		fs.writeFileSync(file, got.stdout.subarray(eol + 1, eol + 1 + size));
+		if (eol < 0) throw new CannotRun(`the base commit's ${req.rel || '<root-tree>'} header cannot be read`);
+		const hdr = got.stdout.toString('latin1', at, eol).split(' ');
+		const gotOid = String(hdr[0] || '').toLowerCase();
+		const gotKind = hdr[1] || '';
+		const size = Number(hdr[2]);
+		if (hdr.length !== 3 || gotKind !== req.kind || !Number.isInteger(size) || size < 0 || eol + 2 + size > got.stdout.length || got.stdout[eol + 1 + size] !== 10) {
+			throw new CannotRun(`the base commit's ${req.rel || '<root-tree>'} cannot be read`);
+		}
+		const body = got.stdout.subarray(eol + 1, eol + 1 + size);
 		at = eol + 2 + size;
+		const wantOid = req.expectOid || rootTreeSha;
+		const actualSha1 = gitObjectSha1(req.kind, body);
+		if (!wantOid || gotOid !== wantOid || actualSha1 !== wantOid) {
+			throw new CannotRun(`git object SHA-1 mismatch on ${req.kind} ${req.rel || '<root-tree>'} (expected ${wantOid || 'unknown'}, got ${actualSha1})`);
+		}
+		if (req.kind === 'commit') {
+			const tm = /^tree ([0-9a-f]{40})\r?$/m.exec(body.toString('latin1'));
+			if (!tm) throw new CannotRun('base commit object has no tree header');
+			rootTreeSha = tm[1].toLowerCase();
+		} else if (req.kind === 'tree') {
+			if (req.rel && childMap.get(req.rel) !== wantOid) {
+				throw new CannotRun(`git tree lineage mismatch on ${req.rel}`);
+			}
+			parseRawGitTree(body, req.rel, childMap);
+		} else {
+			if (childMap.get(req.rel) !== wantOid) {
+				throw new CannotRun(`git blob lineage mismatch on ${req.rel}`);
+			}
+			verifiedWrites.push({ rel: req.rel, mode: req.mode, body });
+		}
+	}
+	if (at !== got.stdout.length) {
+		throw new CannotRun('unexpected trailing bytes in cat-file --batch stream');
+	}
+	for (const w of verifiedWrites) {
+		const file = path.join(dir, w.rel);
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, w.body, w.mode === '100755' ? { mode: 0o755 } : undefined);
 	}
 }
 
