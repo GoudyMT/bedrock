@@ -1512,11 +1512,38 @@ function gateRow(root, opts, pos) {
 	}
 }
 
-const VALUE_OPTS = new Set(['--root', '--base', '--end', '--session', '--grant', '--act', '--at', '--run']);
+const VALUE_OPTS = new Set(['--root', '--base', '--end', '--session', '--grant', '--act', '--at', '--run', '--events', '--build', '--ver', '--evref', '--since', '--build-key']);
 
-function main(argv) {
+const RECORD_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
+
+// Appends one build's verified runs.jsonl row at closeout (idempotent per ver+evRef; lazy-loads build-totals so check stays lean and read-only).
+async function recordRun(root, opts) {
+	if (opts.since !== undefined && (!RECORD_ISO.test(opts.since) || !Number.isFinite(Date.parse(opts.since)))) {
+		process.stderr.write('closeout: --since must be a valid ISO-8601 timestamp\n');
+		return 2;
+	}
+	if (opts.base !== undefined && (opts.base.trim() === '' || opts.base.trim().startsWith('-'))) {
+		process.stderr.write('closeout: --base must be a non-empty git ref that does not start with a dash\n');
+		return 2;
+	}
+	if (opts['build-key'] !== undefined && opts['build-key'].trim() === '') {
+		process.stderr.write('closeout: --build-key must be a non-empty string\n');
+		return 2;
+	}
+	try {
+		const { recordBuildRun } = await import('./build-totals.mjs');
+		const res = recordBuildRun({ root, eventsFile: opts.events, build: opts.build, ver: opts.ver, evRef: opts.evref, baseRef: opts.base, since: opts.since, buildKey: opts['build-key'] });
+		process.stdout.write(opts.json ? `${JSON.stringify(res)}\n` : `closeout: ${res.duplicate ? 'already recorded' : 'recorded'} ${res.row.build} ${res.row.evRef} (${res.bytes} B)\n`);
+		return 0;
+	} catch (e) {
+		process.stderr.write(`closeout: ${e.message}\n`);
+		return e && e.exitCode === 2 ? 2 : 1;
+	}
+}
+
+async function main(argv) {
 	const usage = () => {
-		process.stderr.write('usage: node user/kit-tools/closeout.mjs check [--root <repo>] | defer "<text>" [--root <repo>] | gate-hunk <file> "<gate line>" --base <rev> [--end <rev>] [--root <repo>] | gate-row <file> "<gate line>" --base <rev> --session <id> --grant <card id> --at <iso|ms> [--act <act>] [--end <rev>] [--run <n>] [--root <repo>] | sync [--root <repo>]\n');
+		process.stderr.write('usage: node user/kit-tools/closeout.mjs check [--root <repo>] | defer "<text>" [--root <repo>] | gate-hunk <file> "<gate line>" --base <rev> [--end <rev>] [--root <repo>] | gate-row <file> "<gate line>" --base <rev> --session <id> --grant <card id> --at <iso|ms> [--act <act>] [--end <rev>] [--run <n>] [--root <repo>] | sync [--root <repo>] | record [--root <repo>] [--events <file>] [--build <b>] [--ver <v>] [--evref <id>] [--base <ref>] [--since <iso>] [--build-key <k>] [--json]\n');
 		return 2;
 	};
 	const cmd = argv[0];
@@ -1524,7 +1551,9 @@ function main(argv) {
 	const opts = {};
 	let rootArg = null;
 	for (let i = 1; i < argv.length; i++) {
-		if (VALUE_OPTS.has(argv[i])) {
+		if (cmd === 'record' && argv[i] === '--json') {
+			opts.json = true;
+		} else if (VALUE_OPTS.has(argv[i])) {
 			const v = argv[++i];
 			if (v === undefined) return usage();
 			if (argv[i - 1] === '--root') rootArg = v;
@@ -1558,7 +1587,8 @@ function main(argv) {
 			return 1;
 		}
 	}
+	if (cmd === 'record' && pos.length === 0) return recordRun(root, opts);
 	return usage();
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) process.exitCode = main(process.argv.slice(2));
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) process.exitCode = await main(process.argv.slice(2));
