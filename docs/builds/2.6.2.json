@@ -25,33 +25,33 @@
     "areas": [
       {
         "title": "4-Tier Trust Rails, Gate Hygiene, and Verified Base",
-        "what": "Adds 4-tier file trust tiers across local guard, pre-push, and trusted-main CI, rename-safe gate pairing with 1-for-1 claims and revocation tombstones, proof fallthrough, gate-file preflight, and Merkle base checks.",
-        "why": "Flat guards blocked safe low-risk edits while leaving upstream inheritance implicit, test renames caused false blocks, revoked grants lacked tombstones, and base unpack needed pre-write tree checks.",
-        "before": "Protected checks treated tiers uniformly, test renames tripped gate holds, transcripts lacked safe proof fallthrough and sticky revocation, gate files checked late, and unpackBase skipped Merkle checks.",
-        "after": "LOW and MEDIUM edits run autonomously while CRITICAL files stay owner-locked across three layers, pure renames pair cleanly with 1-for-1 claims and tombstones, and preflight plus Merkle checks fail closed.",
-        "impact": "Speeds safe autonomous work while locking security-critical surfaces from laptop to cloud with zero bypass paths.",
+        "what": "Adds 4-tier trust rails across guard, pre-push, and CI, rename-safe gate pairing with 1-for-1 claims and tombstones, proof fallthrough, gate-file preflight, and Merkle base checks.",
+        "why": "Flat guards blocked safe edits, test renames caused false holds, revoked grants lacked tombstones, and base unpack skipped tree checks.",
+        "before": "Checks treated tiers uniformly, test renames tripped holds, transcripts lacked safe fallthrough and sticky revocation, and unpackBase skipped Merkle checks.",
+        "after": "LOW and MEDIUM run autonomously while CRITICAL stays owner-locked across three layers; renames pair cleanly; preflight and Merkle checks fail closed.",
+        "impact": "Speeds safe autonomous work while locking critical surfaces from laptop to cloud.",
         "itemIds": [
           "trust-rails-gate-hygiene-and-preflight"
         ]
       },
       {
         "title": "Pipeline Stage Scorecard, Memory Seam, and Provenance",
-        "what": "Adds deterministic Build/Sweep/CI/Release grading in stage-scorecard.mjs, event schemaVersion=1 and 8 MEMORY_EVENT_VERBS, non-blocking recordMemHit with adapter forwarding, L3 provenance, and safe tailEvents with cooldown.",
-        "why": "Stage wrap-up ratios were unmeasured, memory hooks needed a shared canonical session key and non-blocking hit writer to prove curated-note value without self-citation, and event tailing needed rotation and symlink safety.",
-        "before": "No stage rubric tracked build-versus-wrap splits, curated cards lacked cross-session reuse attribution, and event-log tailing and watch notifications lacked rotation draining and alert cooldowns.",
-        "after": "stage-scorecard.mjs grades every stage deterministically at zero token cost, canonical keys link curated cards to verified cross-session reuse, and tailEvents plus watch.mjs enforce symlink caps and cooldowns.",
-        "impact": "Measures build velocity and memory value objectively at zero token cost while hardening every file-tailing and memory-hook seam.",
+        "what": "Adds deterministic Build/Sweep/CI/Release grading in stage-scorecard.mjs, schemaVersion=1 and 8 MEMORY_EVENT_VERBS, non-blocking recordMemHit, L3 provenance, and safe tailEvents with cooldown.",
+        "why": "Wrap-up splits were unmeasured, memory hooks needed canonical session keys for cross-session reuse proof, and tailing needed rotation safety.",
+        "before": "No rubric tracked build-versus-wrap splits, curated cards lacked reuse attribution, and event tailing lacked rotation draining and cooldowns.",
+        "after": "stage-scorecard.mjs grades stages at zero token cost, canonical keys link cards to cross-session reuse, and tailEvents enforces symlink caps and cooldowns.",
+        "impact": "Measures velocity and memory value objectively while hardening event-tailing and memory seams.",
         "itemIds": [
           "scorecard-memory-seam-and-provenance"
         ]
       },
       {
         "title": "Unified Drift Schema, Live Emitters, and Runs KPIs",
-        "what": "Unifies RECORD_PATHS and AFTER_SWEEP across merge-gate.mjs and closeout.mjs, adds closed-loop drift closure in ledger.mjs, live drift-emit.mjs with passkey-safe locks, and recordBuildRun KPIs in build-totals.mjs.",
-        "why": "Recurring findings lacked deterministic open/tracked/verified/regressed closure, post-sweep ledger appends risked breaking codeTreeSha parity, and build runs lacked scoped elapsed-time and first-pass KPI recording.",
-        "before": "Findings and asks were not grouped into closed-loop root IDs, ci-fix lock failures risked burning passkeys on hardlinked ledgers, and runs.jsonl lacked automated scoped KPI rollups.",
-        "after": "All four ledgers share unified post-sweep allow-lists, drift-emit.mjs and closeout sync track root IDs through closure with passkey-safe locks, and closeout record appends idempotent 512 B KPI rows.",
-        "impact": "Closes the loop from recurring faults to verified fixes and records accurate per-build KPIs without breaking merge-gate integrity.",
+        "what": "Unifies RECORD_PATHS and AFTER_SWEEP across merge-gate and closeout, adds closed-loop drift closure in ledger.mjs, live drift-emit with passkey-safe locks, and recordBuildRun KPIs.",
+        "why": "Recurring findings lacked closure status, ledger appends risked codeTreeSha drift, and runs.jsonl lacked scoped KPI rollups.",
+        "before": "Findings were not grouped into root IDs, hardlinked ledgers risked burning passkeys, and runs.jsonl lacked automated KPI rollups.",
+        "after": "Four ledgers share post-sweep allow-lists, drift-emit and closeout sync close root IDs safely, and closeout record writes 512 B KPI rows.",
+        "impact": "Closes recurring faults to verified fixes and records accurate build KPIs without breaking merge-gate integrity.",
         "itemIds": [
           "unified-ledger-drift-and-runs-kpis"
         ]
@@ -100,16 +100,16 @@
   },
   "decisions": [
     {
-      "decision": "Front-load all CRITICAL and UPSTREAM_OF_CRITICAL trust rails and plumbing into v2.6.2 while excluding scripts/kit.mjs 6L and board.mjs.",
-      "why": "Keeps v2.6.2 at $0 K198 recall cost and allows successor builds v2.6.3, v2.6.4, and v2.7.0 to touch zero CRITICAL files."
+      "decision": "Front-load all CRITICAL trust rails into v2.6.2 without scripts/kit.mjs or board.mjs",
+      "why": "Keeps recall cost at $0 and lets v2.6.3, v2.6.4, and v2.7.0 touch zero CRITICAL files."
     },
     {
-      "decision": "Adopt R10 Option C and Fix #1 in state-gate.mjs without a temp-dir JS scope parser.",
-      "why": "Keeps board.mjs and plan-drift.mjs in promotable HIGH while preserving 100% CRITICAL sealing on direct locked docs, CRITICAL imports, loop.mjs, and protected hook/rule/gate refs."
+      "decision": "Use R10 Option C and Fix #1 in state-gate.mjs without a temp-dir JS scope parser",
+      "why": "Keeps board.mjs and plan-drift.mjs in HIGH while sealing direct locked docs, CRITICAL imports, loop.mjs, and hook refs."
     },
     {
-      "decision": "Move s6-hmac.key into claudeHome/kit-guard and prefer installed kit-tools/state-gate.mjs in pre-push hooks.",
-      "why": "Closes both code-level high findings from the 23-role Pre-PR Sweep so neither the branch nor the pushed working tree can self-judge or self-forge S6 receipts."
+      "decision": "Move s6-hmac.key to kit-guard and prefer installed state-gate.mjs in pre-push hooks",
+      "why": "Closes both code-level sweep highs so neither the branch nor working tree can self-judge or self-forge receipts."
     }
   ],
   "verification": [
@@ -259,8 +259,8 @@
       ]
     }
   ],
-  "upgrading": "Run install user from the v2.6.2 release tag first, then install project in each repo to pick up state-gate.mjs, state-gate.cjs, holds.json, stage-scorecard.mjs, memory-contrib.mjs, drift-emit.mjs, hardened pre-push hooks, and updated closeout and ledger tools.",
-  "limits": "Shadow soaks track drift schema (shadow-intake-226-c2-drift-schema), memory contribution attribution (shadow-intake-230-mem-contrib), and runs ledger (shadow-intake-229-c1-runs-ledger) with rollbackLatchPath null. Live board UI, stream readers, and scripts/kit.mjs 6L closeoutCue emit stay deferred to v2.6.3..v2.7.1.",
+  "upgrading": "Run install user from the v2.6.2 tag first, then install project in each repo to pick up state-gate, stage-scorecard, memory-contrib, drift-emit, and hardened hooks.",
+  "limits": "Drift schema, memory-contrib, and runs-ledger run in shadow soak with rollbackLatchPath null. Live board UI, stream readers, and scripts/kit.mjs emit defer to v2.6.3..v2.7.1.",
   "tests": {
     "before": 4698,
     "after": 4790,
@@ -298,11 +298,11 @@
       },
       {
         "name": "Code security",
-        "result": "Eleven Opus 5.5 roles audited all 12 units and 7 multi-touch chains; pre-push installed state-gate resolution (05161734) and s6-hmac.key relocation plus top security mediums (0fd55ac7) landed cleanly."
+        "result": "Eleven security and novel-lens roles audited all 12 units and 7 chains; pre-push installed state-gate resolution (05161734) and s6-hmac.key relocation plus security mediums (0fd55ac7) landed."
       },
       {
         "name": "Gaps, scaling, test value",
-        "result": "Twelve Sonnet 5.5 test-value roles audited all suites; all 14 test-value high findings tightened with concrete negative, tamper, symlink, and e2e assertions in e561c93d."
+        "result": "Twelve test-value review roles audited all suites; all 14 test-value highs were tightened with negative, tamper, symlink, and e2e assertions in e561c93d."
       },
       {
         "name": "Alignment",
