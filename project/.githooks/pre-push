@@ -1059,6 +1059,36 @@ else
       exit 1 ;;
   esac
 fi
+# #232-D (R4): git-layer 7-stage autonomous fix state gate with live ls-remote origin/main resolution,
+# scoped strictly to armed autonomous-fix runs and honoring verified owner-approved (KIT_PUSH_APPROVED/KIT_OWNER_PUSH) & $grant_ids pushes.
+snag_stage="state-gate"
+sg_git_dir=$(git rev-parse --git-dir 2>/dev/null) || sg_git_dir="$common"
+sg_armed=0
+if [ -e "$common/kit-state-gate" ] || [ -L "$common/kit-state-gate" ] || [ -e "$sg_git_dir/kit-state-gate" ] || [ -L "$sg_git_dir/kit-state-gate" ] || [ -e "$common/kit-state-gate.armed" ] || [ -L "$common/kit-state-gate.armed" ] || [ -e "$sg_git_dir/kit-state-gate.armed" ] || [ -L "$sg_git_dir/kit-state-gate.armed" ]; then
+  sg_armed=1
+elif [ -n "${KIT_AUTONOMOUS_FIX:-}" ] && [ "${KIT_AUTONOMOUS_FIX:-}" != "0" ]; then
+  sg_armed=1
+elif [ -n "${KIT_STATE_GATE_ARMED:-}" ] && [ "${KIT_STATE_GATE_ARMED:-}" != "0" ]; then
+  sg_armed=1
+fi
+sg_approved=0
+if [ "$KIT_OWNER_PUSH" = "1" ] || [ "$KIT_PUSH_APPROVED" = "1" ] || [ -n "$grant_ids" ]; then
+  sg_approved=1
+fi
+if [ "$sg_armed" = 1 ] && [ "$sg_approved" != 1 ]; then
+  state_gate=""
+  case "$up" in
+    */project) [ -f "$up/../user/kit-tools/state-gate.mjs" ] && state_gate="$up/../user/kit-tools/state-gate.mjs" ;;
+    */kit-guard/*/run/*) [ -f "$up/../../../../kit-tools/state-gate.mjs" ] && state_gate="$up/../../../../kit-tools/state-gate.mjs" ;;
+  esac
+  [ -n "$state_gate" ] || { [ -f "$up/user/kit-tools/state-gate.mjs" ] && state_gate="$up/user/kit-tools/state-gate.mjs"; }
+  [ -n "$state_gate" ] || { [ -n "$lock_home" ] && [ -f "$lock_home/kit-tools/state-gate.mjs" ] && state_gate="$lock_home/kit-tools/state-gate.mjs"; }
+  if [ -z "$state_gate" ] || [ ! -f "$state_gate" ]; then
+    echo "Push blocked: the autonomous fix state gate (kit-tools/state-gate.mjs) is missing; reinstall the kit." >&2
+    exit 1
+  fi
+  printf '%s\n' "$refs" | node "$state_gate" --pre-push "$1" "$2" || exit 1
+fi
 # The kit source also passes CI's tracked-tree checks here first, run whole on every push. An installed project has none:
 # its own scripts/ folder is never run from this hook (only a hook inside the kit's checkout gets here), and the tree
 # checked is the one being pushed, with a base to measure from. A push that only deletes sends no tree to check.

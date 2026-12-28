@@ -373,6 +373,52 @@ else
       exit 1 ;;
   esac
 fi
+# #232-D (R4): git-layer 7-stage autonomous fix state gate with live ls-remote origin/main resolution,
+# scoped strictly to armed autonomous-fix runs and honoring verified owner-approved ($owned/KIT_PUSH_APPROVED) & $grant_ids pushes.
+snag_stage="state-gate"
+sg_git_dir=$(git rev-parse --git-dir 2>/dev/null) || sg_git_dir="$common"
+sg_armed=0
+if [ -e "$common/kit-state-gate" ] || [ -L "$common/kit-state-gate" ] || [ -e "$sg_git_dir/kit-state-gate" ] || [ -L "$sg_git_dir/kit-state-gate" ] || [ -e "$common/kit-state-gate.armed" ] || [ -L "$common/kit-state-gate.armed" ] || [ -e "$sg_git_dir/kit-state-gate.armed" ] || [ -L "$sg_git_dir/kit-state-gate.armed" ]; then
+  sg_armed=1
+elif [ -n "${KIT_AUTONOMOUS_FIX:-}" ] && [ "${KIT_AUTONOMOUS_FIX:-}" != "0" ]; then
+  sg_armed=1
+elif [ -n "${KIT_STATE_GATE_ARMED:-}" ] && [ "${KIT_STATE_GATE_ARMED:-}" != "0" ]; then
+  sg_armed=1
+fi
+if [ "$sg_armed" = 1 ] && [ "$owner_terminal" != 1 ] && [ "$owned" != 1 ] && [ -z "$grant_ids" ] && { [ "$KIT_PUSH_APPROVED" = "1" ] || [ "$KIT_OWNER_PUSH" = "1" ]; }; then
+  sg_owned=1
+  if [ "$KIT_OWNER_PUSH" = "1" ]; then
+    ! any_set $tool_names && [ -n "$CLAUDE_CODE_SESSION_ID" ] && [ -f "$yes" ] || sg_owned=0
+  else
+    [ "$KIT_PUSH_APPROVED" = "1" ] && [ -n "$CLAUDE_CODE_SESSION_ID" ] && [ -f "$yes" ] || sg_owned=0
+  fi
+  while read -r lref lsha rref rsha; do
+    [ -n "$rref" ] || continue
+    [ "$sg_owned" = 1 ] || break
+    kind=""
+    case "$lsha" in *[!0]*) ;; *) kind=delete ;; esac
+    case "$rsha" in *[!0]*)
+      [ -z "$kind" ] && ! git merge-base --is-ancestor "$rsha" "$lsha" 2>/dev/null && kind=force ;;
+    esac
+    node "$yes" --push "$rref" "$kind" "$common" "$1" 10 || sg_owned=0
+  done <<EOF
+$refs
+EOF
+  if [ "$sg_owned" = 1 ]; then
+    owned=1
+  else
+    echo "Push blocked: KIT_PUSH_APPROVED is set during an armed autonomous-fix run, but this session holds no fresh pop-up yes from the owner." >&2
+    exit 1
+  fi
+fi
+if [ "$sg_armed" = 1 ] && [ "$owner_terminal" != 1 ] && [ "$owned" != 1 ] && [ -z "$grant_ids" ]; then
+  state_gate="$(dirname "$0")/../user/kit-tools/state-gate.mjs"
+  if [ ! -f "$state_gate" ]; then
+    echo "Push blocked: the autonomous fix state gate (user/kit-tools/state-gate.mjs) is missing; reinstall the kit." >&2
+    exit 1
+  fi
+  printf '%s\n' "$refs" | node "$state_gate" --pre-push "$1" "$2" || exit 1
+fi
 # The tree checked is the one being pushed, with a base to measure from. A push that only deletes sends no tree to check.
 parity_base=""
 ls_main=$(git ls-remote -- "$2" refs/heads/main 2>/dev/null | awk '$2 == "refs/heads/main" { print $1; exit }')
