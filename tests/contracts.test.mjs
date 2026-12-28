@@ -953,6 +953,18 @@ test('U5 contracts.mjs enforces EVENT_SCHEMA_VERSION, stream slug, 12 MEMORY_OUT
 	]) {
 		assert.equal(mod.validateMemoryOutcomeRow(bad).ok, false, `validateMemoryOutcomeRow must reject ${JSON.stringify(bad)}`);
 	}
+	// R14 F1: verifyMemoryOutcomeRow negative cases (tampered payload, wrong key, unknown kid, stripped hmac/kid).
+	const signedMemCheck = mod.signMemoryRow(baseMem, key, 'k2');
+	assert.equal(mod.verifyMemoryOutcomeRow(signedMemCheck, { k2: key }).ok, true);
+	assert.equal(mod.verifyMemoryOutcomeRow({ ...signedMemCheck, score: 0.1 }, { k2: key }).ok, false, 'tampered score must fail verify');
+	assert.equal(mod.verifyMemoryOutcomeRow({ ...signedMemCheck, kind: 'mem:pull' }, { k2: key }).ok, false, 'tampered kind must fail verify');
+	assert.equal(mod.verifyMemoryOutcomeRow({ ...signedMemCheck, sk: 'fedcba9876543210' }, { k2: key }).ok, false, 'tampered sk must fail verify');
+	assert.equal(mod.verifyMemoryOutcomeRow(signedMemCheck, { k2: crypto.randomBytes(32) }).ok, false, 'wrong key must fail verify');
+	assert.equal(mod.verifyMemoryOutcomeRow(signedMemCheck, { k9: key }).ok, false, 'unknown kid must fail verify');
+	const { hmac: _dropHmac, ...noHmacMem } = signedMemCheck;
+	assert.equal(mod.verifyMemoryOutcomeRow(noHmacMem, { k2: key }).ok, false, 'stripped hmac must fail verify');
+	const { kid: _dropKid, ...noKidMem } = signedMemCheck;
+	assert.equal(mod.verifyMemoryOutcomeRow(noKidMem, { k2: key }).ok, false, 'stripped kid must fail verify');
 
 	// 4. Canonical normalizeProvider() and deriveCanonicalSessionKey() parity (#230).
 	assert.equal(mod.normalizeProvider('agy'), 'antigravity');

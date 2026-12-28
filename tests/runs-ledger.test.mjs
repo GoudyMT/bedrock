@@ -518,7 +518,14 @@ test('C1 closeout.mjs record is idempotent per ver+evRef while closeout.mjs chec
 	const rec2Bare = spawnSync(process.execPath, [CLOSEOUT, 'record', '--root', root, '--json'], { cwd: root, encoding: 'utf8', windowsHide: true });
 	assert.equal(rec2Bare.status, 0, rec2Bare.stderr);
 	assert.equal(JSON.parse(rec2Bare.stdout).duplicate, true);
+	// R4 F1: trailing untagged event after prior row must NOT cause a bare closeout record rerun to append a duplicate ver row
+	const savedEventsBeforeTrailing = fs.readFileSync(eventsPath, 'utf8');
+	fs.appendFileSync(eventsPath, jsonl([{ kind: 'spawn', at: '2026-12-26T10:30:00.000Z', apiUsd: 0.1 }]));
+	const rec2Trailing = spawnSync(process.execPath, [CLOSEOUT, 'record', '--root', root, '--json'], { cwd: root, encoding: 'utf8', windowsHide: true });
+	assert.equal(rec2Trailing.status, 0, rec2Trailing.stderr);
+	assert.equal(JSON.parse(rec2Trailing.stdout).duplicate, true);
 	assert.equal(readLedger(path.join(root, 'docs', 'ledger', 'runs.jsonl'), 'runs').rows.length, 1);
+	fs.writeFileSync(eventsPath, savedEventsBeforeTrailing);
 
 	fs.appendFileSync(eventsPath, jsonl([
 		{ kind: 'spawn', at: '2026-12-26T11:00:00.000Z', evRef: 'EVT-263', apiUsd: 0.5, subEqUsd: 1.0 },

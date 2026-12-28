@@ -441,7 +441,7 @@ test('U7 recordMemHit checks kill switch first and fails closed exitCode=2 on de
 		assert.equal(blocked.hookFault, false);
 		assert.equal(fs.existsSync(path.join(commonDir, 'kit-memory', core.MEM_EVENTS_FILE)), false);
 
-		// Delete kill file while killed -> exitCode=2 fail-closed.
+		// Delete kill file while killed -> exitCode=2 fail-closed and writes nothing.
 		const killPath = kill.resolveKillPath({ repoRoot: root, claudeHome: home });
 		fs.unlinkSync(killPath);
 		let delErr = null;
@@ -451,6 +451,7 @@ test('U7 recordMemHit checks kill switch first and fails closed exitCode=2 on de
 			delErr = e;
 		}
 		assert.ok(delErr && delErr.exitCode === 2, 'deleted kill file must throw exitCode=2');
+		assert.equal(fs.existsSync(path.join(commonDir, 'kit-memory', core.MEM_EVENTS_FILE)), false);
 
 		// N5 KILL_UNSIGNED: write unsigned kill doc while red-run.key is present -> exitCode=2 fail-closed.
 		fs.writeFileSync(killPath, `${JSON.stringify({ mode: 'off', epoch: 5, reason: 'unsigned-tamper', at: new Date().toISOString() })}\n`);
@@ -461,6 +462,35 @@ test('U7 recordMemHit checks kill switch first and fails closed exitCode=2 on de
 			unsignedErr = e;
 		}
 		assert.ok(unsignedErr && unsignedErr.exitCode === 2 && unsignedErr.code === 'KILL_UNSIGNED', `expected KILL_UNSIGNED exitCode=2, got ${unsignedErr && unsignedErr.code}`);
+		assert.equal(fs.existsSync(path.join(commonDir, 'kit-memory', core.MEM_EVENTS_FILE)), false);
+
+		// R18 F2: hard-mode kill blocks recordMemHit; signed-then-tampered kill doc throws exitCode=2 and writes nothing.
+		kill.writeKillState({ repoRoot: root, claudeHome: home, mode: 'hard', reason: 'u7-hard-kill', key });
+		const hardBlocked = core.recordMemHit({
+			repoRoot: root,
+			commonDir,
+			claudeHome: home,
+			adapter: 'claude',
+			kind: 'mem:use',
+			mode: 'enforce',
+			cardId: 'repo-009',
+			key,
+		});
+		assert.equal(hardBlocked.ok, false);
+		assert.equal(hardBlocked.killed, true);
+		assert.equal(fs.existsSync(path.join(commonDir, 'kit-memory', core.MEM_EVENTS_FILE)), false);
+
+		const signedKillRaw = JSON.parse(fs.readFileSync(killPath, 'utf8').trim());
+		signedKillRaw.mode = 'off';
+		fs.writeFileSync(killPath, `${JSON.stringify(signedKillRaw)}\n`);
+		let tamperedKillErr = null;
+		try {
+			core.recordMemHit({ repoRoot: root, commonDir, claudeHome: home, adapter: 'claude', kind: 'mem:use', key });
+		} catch (e) {
+			tamperedKillErr = e;
+		}
+		assert.ok(tamperedKillErr && tamperedKillErr.exitCode === 2, 'tampered signed kill doc must throw exitCode=2');
+		assert.equal(fs.existsSync(path.join(commonDir, 'kit-memory', core.MEM_EVENTS_FILE)), false);
 	});
 });
 
@@ -526,6 +556,24 @@ test('U7 recordMemHit enforces secret/host-path scrubbing, N1 IO_FAULT, N2 <=200
 		assert.equal(scrubbed.row.reason.includes('[redacted]'), true);
 		assert.equal(scrubbed.row.turnId.includes('PRIVATE_CORP_XYZ'), false);
 		assert.equal(scrubbed.row.turnId.includes('bob'), false);
+		// R18 F1: verify scrubbed bytes persisted on disk and valid HMAC signature on the persisted row.
+		const diskText = fs.readFileSync(activePath, 'utf8');
+		for (const rawSecret of ['ghp_', 'alice', 'bob', 'LOCAL_SECRET_999', 'PRIVATE_CORP_XYZ']) {
+			assert.equal(diskText.includes(rawSecret), false, `persisted mem-events.jsonl must not contain ${rawSecret}`);
+		}
+		const diskRow = JSON.parse(diskText.trim().split(/\r?\n/).pop());
+		assert.equal(contracts.verifyMemoryOutcomeRow(diskRow, { k3: key }).ok, true, 'persisted scrubbed row HMAC must verify');
+		// R3/R9 F1: null signing key must fail closed with NULL_KEY (never write unsigned verified:true).
+		const nullKeyRes = core.recordMemHit({
+			repoRoot: root,
+			commonDir,
+			adapter: 'claude',
+			kind: 'mem:check',
+			key: null,
+		});
+		assert.equal(nullKeyRes.ok, false);
+		assert.equal(nullKeyRes.dropped, true);
+		assert.equal(nullKeyRes.reason, 'NULL_KEY');
 
 		// N2: directory at mem-events.lock -> immediate LOCK_UNSAFE drop (does not wait out lockBoundMs).
 		fs.mkdirSync(lockPath);

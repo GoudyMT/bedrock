@@ -28,6 +28,7 @@ import {
   resolveLiveBaseSha,
   deriveTouchedFiles,
   liveTreeFingerprint,
+  s6HmacKeyPath,
   signStage6Receipt,
   verifySevenStageGate,
   evaluatePrePush,
@@ -38,6 +39,8 @@ import {
 kitTemp.sessionRoot();
 const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve('.');
+const TEST_CLAUDE_HOME = kitTemp.makeTemp('sg-claude-home-');
+process.env.KIT_CLAUDE_HOME = TEST_CLAUDE_HOME;
 
 const VALID_LEAN_PR_BODY = [
   '## Guide: update guide heading',
@@ -208,13 +211,15 @@ function seedStandingPushGrant(claudeHome, sessionId, actCmd) {
   return grantId;
 }
 
-function seedGate(dir, builderFamily = 'gemini') {
+function seedGate(dir, builderFamily = 'gemini', claudeHome = TEST_CLAUDE_HOME) {
   const gateDir = path.join(dir, '.git', 'kit-state-gate');
   fs.mkdirSync(gateDir, { recursive: true });
   const keyHex = crypto.randomBytes(32).toString('hex');
   fs.writeFileSync(path.join(gateDir, 'config.json'), JSON.stringify({ builderFamily }), 'utf8');
-  fs.writeFileSync(path.join(gateDir, 's6-hmac.key'), keyHex + '\n', 'utf8');
-  return { gateDir, keyHex };
+  const keyFile = s6HmacKeyPath(dir, { claudeHome });
+  fs.mkdirSync(path.dirname(keyFile), { recursive: true });
+  fs.writeFileSync(keyFile, keyHex + '\n', 'utf8');
+  return { gateDir, keyHex, keyFile };
 }
 
 function writeValidLedger(gateDir, { baseSha, keyHex, preFp, finalFp, files, s1Cmd = 'node --test tests/docs/sample.test.mjs', s4Cmd = 'node --test tests/docs/sample.test.mjs', anchor = 'docs/guide.md:1', s1Exit = 1 }) {
@@ -239,7 +244,7 @@ function writeValidLedger(gateDir, { baseSha, keyHex, preFp, finalFp, files, s1C
 }
 
 function baseAiGitEnv(extra = {}) {
-  const env = { ...process.env, AI_AGENT: '1', KIT_LOAD_GUARD_OFF: '1' };
+  const env = { ...process.env, AI_AGENT: '1', KIT_LOAD_GUARD_OFF: '1', KIT_CLAUDE_HOME: TEST_CLAUDE_HOME };
   for (const k of ['KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH', 'KIT_AUTONOMOUS_FIX', 'KIT_STATE_GATE_ARMED', 'CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID']) {
     delete env[k];
   }
@@ -627,22 +632,52 @@ test('HIGH_BUCKETS (memory & factory-runners) are Owner-gated Day-1, flip to aut
     assert.equal(gradRes.decision, 'GATE_OPEN');
     assert.equal(gradRes.tier, 'HIGH');
 
-    // 1-line manifest toggle in user/kit-tools/state-gate.mjs also flips real armed pre-push AND --ci-classify with ZERO edits to pre-push or workflow-guard.yml!
+    // 1-line manifest toggle in user/kit-tools/state-gate.mjs genuinely flips --ci-classify with ZERO edits to pre-push or workflow-guard.yml!
     const sgInRepo = path.join(dir, 'user', 'kit-tools', 'state-gate.mjs');
     const origSg = fs.readFileSync(sgInRepo, 'utf8');
-    fs.writeFileSync(
-      sgInRepo,
-      origSg.replace('export const PROMOTED_HIGH_BUCKETS = new Set();', "export const PROMOTED_HIGH_BUCKETS = new Set(['factory-runners']);"),
-      'utf8',
-    );
-    const armedEnv = baseAiGitEnv({ KIT_AUTONOMOUS_FIX: '1' });
-    // Note: keep worktree clean for pre-push by staging nothing on sgInRepo (move modified state-gate to temp main dir for --ci-classify, and test evaluatePrePush)
+    const promotedSg = origSg.replace('export const PROMOTED_HIGH_BUCKETS = new Set();', "export const PROMOTED_HIGH_BUCKETS = new Set(['factory-runners']);");
+    assert.notEqual(promotedSg, origSg, 'PROMOTED_HIGH_BUCKETS toggle must actually modify state-gate.mjs');
+    const ciBundle = kitTemp.makeTemp('sg-promo-ci-');
+    fs.writeFileSync(path.join(ciBundle, 'changed.txt'), 'user/kit-tools/board.mjs\n', 'utf8');
+    const unpromCli = cp.spawnSync(process.execPath, [sgInRepo, '--ci-classify', dir, ciBundle], { encoding: 'utf8', windowsHide: true });
+    assert.equal(unpromCli.status, 0, unpromCli.stderr);
+    assert.equal(unpromCli.stdout.trim(), 'user/kit-tools/board.mjs', 'unpromoted HIGH bucket must appear in --ci-classify owner-required output');
+
+    const promoCopy = path.join(kitTemp.makeTemp('sg-promo-copy-'), 'state-gate.mjs');
+    fs.writeFileSync(promoCopy, promotedSg, 'utf8');
+    const promCli = cp.spawnSync(process.execPath, [promoCopy, '--ci-classify', dir, ciBundle], { encoding: 'utf8', windowsHide: true });
+    assert.equal(promCli.status, 0, promCli.stderr);
+    assert.equal(promCli.stdout.trim(), '', '1-line PROMOTED_HIGH_BUCKETS toggle must clear --ci-classify owner-required output');
+
     const headSha = g('rev-parse', 'HEAD').stdout.trim();
-    fs.writeFileSync(sgInRepo, origSg, 'utf8');
     assert.equal(
       evaluatePrePush(dir, 'refs/heads/feat/allowlisted-test ' + headSha + ' refs/heads/feat/allowlisted-test ' + '0'.repeat(40) + '\n', { remoteName: 'origin', remoteUrl: bare }).decision,
       'GATE_OPEN',
     );
+    // R11 F2: untracked file during push must fail DIRTY_WORKTREE_DURING_PUSH
+    const stray = path.join(dir, 'untracked-stray.txt');
+    fs.writeFileSync(stray, 'stray\n', 'utf8');
+    try {
+      const dirtyRes = evaluatePrePush(dir, 'refs/heads/feat/allowlisted-test ' + headSha + ' refs/heads/feat/allowlisted-test ' + '0'.repeat(40) + '\n', { remoteName: 'origin', remoteUrl: bare });
+      assert.equal(dirtyRes.decision, 'DENY');
+      assert.equal(dirtyRes.reason, 'DIRTY_WORKTREE_DURING_PUSH');
+    } finally {
+      fs.rmSync(stray, { force: true });
+    }
+    // R11 F1: s6-hmac.key planted inside .git/kit-state-gate must be refused fail-closed
+    const plantedKey = path.join(gateDir, 's6-hmac.key');
+    fs.writeFileSync(plantedKey, keyHex + '\n', 'utf8');
+    try {
+      const plantedRes = verifySevenStageGate(dir);
+      assert.equal(plantedRes.decision, 'DENY');
+      assert.equal(plantedRes.reason, 'KEY_INSIDE_REPO_FORBIDDEN');
+    } finally {
+      fs.rmSync(plantedKey, { force: true });
+    }
+    // R1 F2/F3: glob/wildcard and env-clear tamper commands must be blocked
+    for (const badCmd of ['rm .git/kit-state-ga?e', 'mv .git/kit-state-* /tmp/', 'Remove-Item .git\\kit-state-g*', '$env:KIT_AUTONOMOUS_FIX=$null', 'env -i git push origin HEAD']) {
+      assert.equal(isStateGateTamperCommand(badCmd), true, 'tamper check must catch: ' + badCmd);
+    }
   } finally {
     PROMOTED_HIGH_BUCKETS.clear();
   }

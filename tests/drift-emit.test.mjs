@@ -286,6 +286,18 @@ test('lanes.mjs --emit-ledger defaults build from VERSION, matches closeout sync
 	const syncRes = drift.syncBuildLedgers(dir, { build: '2.6.2' });
 	assert.equal(syncRes.findingsEmitted, 0, 'paraphrased closeout finding dedupes against lanes finding by rootId');
 
+	// R7 F1: closeout sync fixing a finding previously emitted as confirmed MUST append the fixed row (not drop as duplicate).
+	write(dir, 'docs/builds/2.6.2.closeout.json', JSON.stringify({
+		version: '2.6.2',
+		head: 'a'.repeat(40),
+		findings: [{ id: 'F1', severity: 'high', status: 'fixed', security: false, owner: false, text: 'Tighten timeout-minutes ceiling in .github/workflows/ci.yml' }],
+		tickets: [],
+	}));
+	const fixSync = drift.syncBuildLedgers(dir, { build: '2.6.2' });
+	assert.equal(fixSync.findingsEmitted, 1, 'confirmed -> fixed transition must emit the fixed finding row');
+	const afterFixRows = ledger.readLedger(path.join(dir, 'docs/ledger/findings.jsonl'), 'findings').rows;
+	assert.equal(afterFixRows[afterFixRows.length - 1].verdict, 'fixed');
+
 	// Missing VERSION without --build fails cleanly with exit 2 and no raw stack trace
 	const noVer = kitTemp.makeTemp('drift-lanes-nover-');
 	write(noVer, 'docs/ledger/findings.jsonl', '');
@@ -311,21 +323,15 @@ test('lanes.mjs --emit-ledger defaults build from VERSION, matches closeout sync
 	assert.equal(capOut.length, 1);
 	assert.deepEqual(capOut[0].findings, ['F1']);
 
-	// Security error (hardlink on findings.jsonl) STILL fails closed with exit 2 and no stdout
+	// Security error (hardlink on findings.jsonl) STILL fails closed with exit 2 and no stdout (never silently skipped)
 	const hlLaneDir = makeLedgerRepo('drift-lanes-hl-', '2.6.2');
 	const hlLaneOut = path.join(kitTemp.makeTemp('drift-lanes-hl-out-'), 'other.jsonl');
 	fs.writeFileSync(hlLaneOut, '');
 	fs.rmSync(path.join(hlLaneDir, 'docs/ledger/findings.jsonl'));
-	let laneHardlinked = false;
-	try {
-		fs.linkSync(hlLaneOut, path.join(hlLaneDir, 'docs/ledger/findings.jsonl'));
-		laneHardlinked = true;
-	} catch { /* cross-device fallback */ }
-	if (laneHardlinked) {
-		const hlRun = node(hlLaneDir, [LANES, sweepFile, '--emit-ledger', hlLaneDir]);
-		assert.equal(hlRun.status, 2, 'hardlinked ledger must fail closed in lanes --emit-ledger');
-		assert.equal(hlRun.stdout, '', 'failed-closed lanes must not emit lane stdout');
-	}
+	fs.linkSync(hlLaneOut, path.join(hlLaneDir, 'docs/ledger/findings.jsonl'));
+	const hlRun = node(hlLaneDir, [LANES, sweepFile, '--emit-ledger', hlLaneDir]);
+	assert.equal(hlRun.status, 2, 'hardlinked ledger must fail closed in lanes --emit-ledger');
+	assert.equal(hlRun.stdout, '', 'failed-closed lanes must not emit lane stdout');
 });
 
 // why: guards rule:fix-round-limit - catches ci-fix.mjs diagnose and gate-yes failing to emit ledger rows, writing half-done cifix state on symlink/hardlink, or silently swallowing emit errors
@@ -424,18 +430,12 @@ test('ci-fix.mjs diagnose and gate-yes emit ledger rows, block symlinks before c
 	const lockTarget = path.join(lockDir, '.git', 'link-target');
 	if (process.platform === 'win32') fs.mkdirSync(lockTarget);
 	else fs.writeFileSync(lockTarget, 'precious');
-	let lockLinked = false;
-	try {
-		fs.symlinkSync(lockTarget, path.join(lockDir, '.git', 'kit-fix-rounds.lock'), process.platform === 'win32' ? 'junction' : 'file');
-		lockLinked = true;
-	} catch { /* OS symlink restriction */ }
-	if (lockLinked) {
-		const lockEnv = writeAnsweredYes(lockDir, sid, act1);
-		const l1 = node(lockDir, [CIFIX, 'gate-yes', '.github/workflows/ci.yml', 'timeout-minutes: 30'], lockEnv);
-		assert.equal(l1.status, 2, `cmdGateYes SPOF-12 lock fault must exit 2: ${l1.stdout}${l1.stderr}`);
-		assert.equal(fs.existsSync(path.join(lockDir, 'docs/builds/2.6.2.cifix.jsonl')), false);
-		assert.equal(ledger.readLedger(path.join(lockDir, 'docs/ledger/asks.jsonl'), 'asks').rows.length, 0);
-	}
+	fs.symlinkSync(lockTarget, path.join(lockDir, '.git', 'kit-fix-rounds.lock'), process.platform === 'win32' ? 'junction' : 'file');
+	const lockEnv = writeAnsweredYes(lockDir, sid, act1);
+	const l1 = node(lockDir, [CIFIX, 'gate-yes', '.github/workflows/ci.yml', 'timeout-minutes: 30'], lockEnv);
+	assert.equal(l1.status, 2, `cmdGateYes SPOF-12 lock fault must exit 2: ${l1.stdout}${l1.stderr}`);
+	assert.equal(fs.existsSync(path.join(lockDir, 'docs/builds/2.6.2.cifix.jsonl')), false);
+	assert.equal(ledger.readLedger(path.join(lockDir, 'docs/ledger/asks.jsonl'), 'asks').rows.length, 0);
 
 	// 3. Corrupt ledger prints stderr note instead of silently swallowing
 	const cDir = makeGitLedgerRepo('drift-cifix-corrupt-', '2.6.2');
@@ -458,17 +458,11 @@ test('ci-fix.mjs diagnose and gate-yes emit ledger rows, block symlinks before c
 	const outsideFile = path.join(outside, 'other.jsonl');
 	fs.writeFileSync(outsideFile, '');
 	fs.rmSync(path.join(hDir, 'docs/ledger/asks.jsonl'));
-	let hardlinked = false;
-	try {
-		fs.linkSync(outsideFile, path.join(hDir, 'docs/ledger/asks.jsonl'));
-		hardlinked = true;
-	} catch { /* cross-device fallback */ }
-	if (hardlinked) {
-		const hEnv = writeAnsweredYes(hDir, sid, act1);
-		const h1 = node(hDir, [CIFIX, 'gate-yes', '.github/workflows/ci.yml', 'timeout-minutes: 30'], hEnv);
-		assert.notEqual(h1.status, 0, 'hardlinked asks.jsonl must be refused');
-		assert.equal(fs.existsSync(path.join(hDir, 'docs/builds/2.6.2.cifix.jsonl')), false, 'cifix.jsonl must not be written when ledger check fails');
-	}
+	fs.linkSync(outsideFile, path.join(hDir, 'docs/ledger/asks.jsonl'));
+	const hEnv = writeAnsweredYes(hDir, sid, act1);
+	const h1 = node(hDir, [CIFIX, 'gate-yes', '.github/workflows/ci.yml', 'timeout-minutes: 30'], hEnv);
+	assert.notEqual(h1.status, 0, 'hardlinked asks.jsonl must be refused');
+	assert.equal(fs.existsSync(path.join(hDir, 'docs/builds/2.6.2.cifix.jsonl')), false, 'cifix.jsonl must not be written when ledger check fails');
 });
 
 // why: guards rule:security-standards - catches hardlinked ledger refusal burning an ES256 passkey receipt in ci-fix gate-yes or diagnose
@@ -481,27 +475,21 @@ test('ci-fix.mjs passkey lock refuses hardlinked ledgers without burning kit-app
 	const extAsks = path.join(outside, 'asks-ext.jsonl');
 	fs.writeFileSync(extAsks, '');
 	fs.rmSync(path.join(gDir, 'docs/ledger/asks.jsonl'));
-	let linked = false;
-	try {
-		fs.linkSync(extAsks, path.join(gDir, 'docs/ledger/asks.jsonl'));
-		linked = true;
-	} catch { /* cross-device fallback */ }
-	if (linked) {
-		const refused = node(gDir, [CIFIX, 'gate-yes', '.github/workflows/ci.yml', 'timeout-minutes: 30'], { CLAUDE_CONFIG_DIR: gHome });
-		assert.equal(refused.status, 1, `hardlinked asks.jsonl must refuse: ${refused.stdout}${refused.stderr}`);
-		assert.equal(fs.existsSync(path.join(gDir, '.git/kit-guard/kit-approve-spent.jsonl')), false, 'hardlink refusal must NOT burn passkey challenge');
-		assert.equal(fs.existsSync(path.join(gDir, 'docs/builds/2.6.2.cifix.jsonl')), false, 'hardlink refusal must NOT write cifix.jsonl');
-		// Restore plain asks.jsonl and verify the unspent passkey still works and emits both cifix.jsonl and asks.jsonl
-		fs.rmSync(path.join(gDir, 'docs/ledger/asks.jsonl'));
-		write(gDir, 'docs/ledger/asks.jsonl', '');
-		const ok = node(gDir, [CIFIX, 'gate-yes', '.github/workflows/ci.yml', 'timeout-minutes: 30'], { CLAUDE_CONFIG_DIR: gHome });
-		assert.equal(ok.status, 0, `unburned passkey must succeed after hardlink removed: ${ok.stdout}${ok.stderr}`);
-		assert.equal(fs.existsSync(path.join(gDir, '.git/kit-guard/kit-approve-spent.jsonl')), true);
-		const aRows = ledger.readLedger(path.join(gDir, 'docs/ledger/asks.jsonl'), 'asks');
-		assert.equal(aRows.ok, true);
-		assert.equal(aRows.rows.length, 1);
-		assert.equal(aRows.rows[0].id, drift.askIdForGrant('2.6.2', `m7:${gCh}`));
-	}
+	fs.linkSync(extAsks, path.join(gDir, 'docs/ledger/asks.jsonl'));
+	const refused = node(gDir, [CIFIX, 'gate-yes', '.github/workflows/ci.yml', 'timeout-minutes: 30'], { CLAUDE_CONFIG_DIR: gHome });
+	assert.equal(refused.status, 1, `hardlinked asks.jsonl must refuse: ${refused.stdout}${refused.stderr}`);
+	assert.equal(fs.existsSync(path.join(gDir, '.git/kit-guard/kit-approve-spent.jsonl')), false, 'hardlink refusal must NOT burn passkey challenge');
+	assert.equal(fs.existsSync(path.join(gDir, 'docs/builds/2.6.2.cifix.jsonl')), false, 'hardlink refusal must NOT write cifix.jsonl');
+	// Restore plain asks.jsonl and verify the unspent passkey still works and emits both cifix.jsonl and asks.jsonl
+	fs.rmSync(path.join(gDir, 'docs/ledger/asks.jsonl'));
+	write(gDir, 'docs/ledger/asks.jsonl', '');
+	const ok = node(gDir, [CIFIX, 'gate-yes', '.github/workflows/ci.yml', 'timeout-minutes: 30'], { CLAUDE_CONFIG_DIR: gHome });
+	assert.equal(ok.status, 0, `unburned passkey must succeed after hardlink removed: ${ok.stdout}${ok.stderr}`);
+	assert.equal(fs.existsSync(path.join(gDir, '.git/kit-guard/kit-approve-spent.jsonl')), true);
+	const aRows = ledger.readLedger(path.join(gDir, 'docs/ledger/asks.jsonl'), 'asks');
+	assert.equal(aRows.ok, true);
+	assert.equal(aRows.rows.length, 1);
+	assert.equal(aRows.rows[0].id, drift.askIdForGrant('2.6.2', `m7:${gCh}`));
 
 	// 2. cmdDiagnose attempt-2 passkey-safe lock check
 	const { dir: dDir, home: dHome, tap: dTap } = makePasskeyFixture('drift-pk-diag-', '2.6.2');
@@ -519,24 +507,18 @@ test('ci-fix.mjs passkey lock refuses hardlinked ledgers without burning kit-app
 	const extDiag = path.join(outside, 'diag-asks-ext.jsonl');
 	fs.writeFileSync(extDiag, '');
 	fs.rmSync(path.join(dDir, 'docs/ledger/asks.jsonl'));
-	let diagLinked = false;
-	try {
-		fs.linkSync(extDiag, path.join(dDir, 'docs/ledger/asks.jsonl'));
-		diagLinked = true;
-	} catch { /* cross-device fallback */ }
-	if (diagLinked) {
-		const refused = node(dDir, [CIFIX, 'diagnose', '1', '--cause', 'code', '--fix', 'second attempt fix for timeout check in src.mjs', '--files', 'src.mjs', '--grant', `m7:${dCh}`], { CLAUDE_CONFIG_DIR: dHome });
-		assert.equal(refused.status, 1, `hardlinked asks.jsonl must refuse diagnose attempt 2: ${refused.stdout}${refused.stderr}`);
-		assert.equal(fs.existsSync(path.join(dDir, '.git/kit-guard/kit-approve-spent.jsonl')), false, 'diagnose hardlink refusal must NOT burn passkey challenge');
-		assert.equal(fs.existsSync(path.join(dDir, '.git/kit-fix-rounds.jsonl')), false, 'diagnose hardlink refusal must NOT write rounds ledger');
-		fs.rmSync(path.join(dDir, 'docs/ledger/asks.jsonl'));
-		write(dDir, 'docs/ledger/asks.jsonl', '');
-		const ok = node(dDir, [CIFIX, 'diagnose', '1', '--cause', 'code', '--fix', 'second attempt fix for timeout check in src.mjs', '--files', 'src.mjs', '--grant', `m7:${dCh}`], { CLAUDE_CONFIG_DIR: dHome });
-		assert.equal(ok.status, 0, `unburned passkey must succeed in diagnose after hardlink removed: ${ok.stdout}${ok.stderr}`);
-		assert.equal(fs.existsSync(path.join(dDir, '.git/kit-guard/kit-approve-spent.jsonl')), true);
-		assert.equal(ledger.readLedger(path.join(dDir, 'docs/ledger/findings.jsonl'), 'findings').rows.length, 1);
-		assert.equal(ledger.readLedger(path.join(dDir, 'docs/ledger/asks.jsonl'), 'asks').rows.length, 1);
-	}
+	fs.linkSync(extDiag, path.join(dDir, 'docs/ledger/asks.jsonl'));
+	const refusedDiag = node(dDir, [CIFIX, 'diagnose', '1', '--cause', 'code', '--fix', 'second attempt fix for timeout check in src.mjs', '--files', 'src.mjs', '--grant', `m7:${dCh}`], { CLAUDE_CONFIG_DIR: dHome });
+	assert.equal(refusedDiag.status, 1, `hardlinked asks.jsonl must refuse diagnose attempt 2: ${refusedDiag.stdout}${refusedDiag.stderr}`);
+	assert.equal(fs.existsSync(path.join(dDir, '.git/kit-guard/kit-approve-spent.jsonl')), false, 'diagnose hardlink refusal must NOT burn passkey challenge');
+	assert.equal(fs.existsSync(path.join(dDir, '.git/kit-fix-rounds.jsonl')), false, 'diagnose hardlink refusal must NOT write rounds ledger');
+	fs.rmSync(path.join(dDir, 'docs/ledger/asks.jsonl'));
+	write(dDir, 'docs/ledger/asks.jsonl', '');
+	const okDiag = node(dDir, [CIFIX, 'diagnose', '1', '--cause', 'code', '--fix', 'second attempt fix for timeout check in src.mjs', '--files', 'src.mjs', '--grant', `m7:${dCh}`], { CLAUDE_CONFIG_DIR: dHome });
+	assert.equal(okDiag.status, 0, `unburned passkey must succeed in diagnose after hardlink removed: ${okDiag.stdout}${okDiag.stderr}`);
+	assert.equal(fs.existsSync(path.join(dDir, '.git/kit-guard/kit-approve-spent.jsonl')), true);
+	assert.equal(ledger.readLedger(path.join(dDir, 'docs/ledger/findings.jsonl'), 'findings').rows.length, 1);
+	assert.equal(ledger.readLedger(path.join(dDir, 'docs/ledger/asks.jsonl'), 'asks').rows.length, 1);
 });
 
 // why: guards rule:ci-gate - catches post-sweep docs/ledger appends and rollupLedger archive outputs breaking merge-gate codeTreeSha or sweepBindFaults
@@ -590,6 +572,19 @@ test('merge-gate bindKey and sweepBindFaults allow post-sweep ledger appends and
 	assert.equal(gate.bindKey(gitRun, afterLedger, base).codeTreeSha, gate.bindKey(gitRun, swept, base).codeTreeSha, 'ledger appends and rollup archives must not move codeTreeSha');
 	assert.deepEqual(gate.sweepBindFaults({ git: gitRun, head: afterLedger, sweepSha: swept, baseRef: base }).faults, [], 'ledger appends and rollup archives must not fault sweepBindFaults');
 
+	// R15 F1: non-ledger code files placed under docs/ledger/ MUST move codeTreeSha and fault sweepBindFaults, and non-record files under docs/builds/ MUST fault sweepBindFaults.
+	for (const [smuggled, movesCodeSha] of [['docs/ledger/evil.mjs', true], ['docs/ledger/archive/payload.js', true], ['docs/builds/2.6.2.hook.mjs', false]]) {
+		write(dir, smuggled, '// smuggled code\n');
+		git(dir, 'add', '-A');
+		git(dir, 'commit', '-q', '-m', `smuggle ${smuggled}`);
+		const smuggledHead = git(dir, 'rev-parse', 'HEAD');
+		if (movesCodeSha) {
+			assert.notEqual(gate.bindKey(gitRun, smuggledHead, base).codeTreeSha, gate.bindKey(gitRun, swept, base).codeTreeSha, `${smuggled} must move codeTreeSha`);
+		}
+		assert.ok(gate.sweepBindFaults({ git: gitRun, head: smuggledHead, sweepSha: swept, baseRef: base }).faults.length > 0, `${smuggled} must fault sweepBindFaults`);
+		git(dir, 'reset', '--hard', afterLedger);
+	}
+
 	// A post-sweep code change MUST still move codeTreeSha and fault sweepBindFaults.
 	write(dir, 'src.mjs', '// sneaky post-sweep edit\n');
 	git(dir, 'add', '-A');
@@ -626,47 +621,35 @@ test('drift-emit blocks secrets, strips host paths, respects 512B cap, and fails
 	assert.equal(res.row.guardTarget, '-');
 	assert.ok(Buffer.byteLength(JSON.stringify(res.row)) <= 512);
 
-	// Hardlink fail-closed
+	// Hardlink fail-closed (never silently skipped)
 	const hlRepo = makeLedgerRepo('drift-hl-', '2.6.2');
 	const hlOther = path.join(kitTemp.makeTemp('drift-hl-out-'), 'target.jsonl');
 	fs.writeFileSync(hlOther, '');
 	fs.rmSync(path.join(hlRepo, 'docs/ledger/findings.jsonl'));
-	let hardlinked = false;
-	try {
-		fs.linkSync(hlOther, path.join(hlRepo, 'docs/ledger/findings.jsonl'));
-		hardlinked = true;
-	} catch { /* cross-device fallback */ }
-	if (hardlinked) {
-		assert.throws(() => drift.emitFindingRow(hlRepo, {
-			build: '2.6.2',
-			evRef: 'EVT-226',
-			stage: 'ci',
-			severity: 'medium',
-			guardTarget: 'user/kit-tools/board.mjs',
-			signature: 'hardlink escape test',
-		}), /hardlink|nlink/i);
-	}
+	fs.linkSync(hlOther, path.join(hlRepo, 'docs/ledger/findings.jsonl'));
+	assert.throws(() => drift.emitFindingRow(hlRepo, {
+		build: '2.6.2',
+		evRef: 'EVT-226',
+		stage: 'ci',
+		severity: 'medium',
+		guardTarget: 'user/kit-tools/board.mjs',
+		signature: 'hardlink escape test',
+	}), /hardlink|nlink/i);
 
-	// Symlink/junction fail-closed
+	// Symlink/junction fail-closed (never silently skipped)
 	const symRepo = kitTemp.makeTemp('drift-sym-');
 	const outside = kitTemp.makeTemp('drift-outside-');
 	write(outside, 'findings.jsonl', '');
 	fs.mkdirSync(path.join(symRepo, 'docs'), { recursive: true });
-	let linked = false;
-	try {
-		fs.symlinkSync(outside, path.join(symRepo, 'docs', 'ledger'), process.platform === 'win32' ? 'junction' : 'dir');
-		linked = true;
-	} catch { /* OS symlink restriction */ }
-	if (linked) {
-		assert.throws(() => drift.emitFindingRow(symRepo, {
-			build: '2.6.2',
-			evRef: 'EVT-226',
-			stage: 'ci',
-			severity: 'medium',
-			guardTarget: 'user/kit-tools/board.mjs',
-			signature: 'symlink escape test',
-		}), /symlink|junction/i);
-	}
+	fs.symlinkSync(outside, path.join(symRepo, 'docs', 'ledger'), process.platform === 'win32' ? 'junction' : 'dir');
+	assert.throws(() => drift.emitFindingRow(symRepo, {
+		build: '2.6.2',
+		evRef: 'EVT-226',
+		stage: 'ci',
+		severity: 'medium',
+		guardTarget: 'user/kit-tools/board.mjs',
+		signature: 'symlink escape test',
+	}), /symlink|junction/i);
 });
 
 // why: guards rule:security-standards - catches path traversal in --build or symlinked docs/builds inputs escaping the repo during sync
@@ -682,14 +665,8 @@ test('drift-emit sync rejects non-semver traversal in --build and fails closed o
 	const symBuildRepo = makeLedgerRepo('drift-symbuild-', '2.6.2');
 	const outsideBuilds = kitTemp.makeTemp('drift-outbuilds-');
 	write(outsideBuilds, '2.6.2.closeout.json', JSON.stringify({ version: '2.6.2', findings: [{ id: 'F1', severity: 'high', text: 'escaped file' }] }));
-	let linkedBuilds = false;
-	try {
-		fs.symlinkSync(outsideBuilds, path.join(symBuildRepo, 'docs', 'builds'), process.platform === 'win32' ? 'junction' : 'dir');
-		linkedBuilds = true;
-	} catch { /* OS symlink restriction */ }
-	if (linkedBuilds) {
-		assert.throws(() => drift.syncBuildLedgers(symBuildRepo, { build: '2.6.2' }), /symlink|junction|escapes/i);
-	}
+	fs.symlinkSync(outsideBuilds, path.join(symBuildRepo, 'docs', 'builds'), process.platform === 'win32' ? 'junction' : 'dir');
+	assert.throws(() => drift.syncBuildLedgers(symBuildRepo, { build: '2.6.2' }), /symlink|junction|escapes/i);
 });
 
 // why: guards rule:instruments-and-evals - catches unbounded ledger appends exceeding caps.ledgerMaxBytes instead of rolling up or refusing cleanly
@@ -727,12 +704,6 @@ test('drift-emit enforces caps.ledgerMaxBytes by rolling up via rollupLedger and
 	drift.emitFindingRow(sibRepo, { id: 'F-S1', build: '2.6.1', evRef: 'b1', stage: 'sweep', severity: 'low', guardTarget: 'user/kit-tools/a.mjs', signature: 'first sibling safety finding' });
 	const sibOut = path.join(kitTemp.makeTemp('drift-sib-out-'), 'ext.json');
 	fs.writeFileSync(sibOut, '{}');
-	let sibLinked = false;
-	try {
-		fs.linkSync(sibOut, path.join(sibRepo, 'docs', 'ledger', 'findings.jsonl.archive.json'));
-		sibLinked = true;
-	} catch { /* cross-device fallback */ }
-	if (sibLinked) {
-		assert.throws(() => drift.emitFindingRow(sibRepo, { id: 'F-S2', build: '2.6.2', evRef: 'b2', stage: 'sweep', severity: 'low', guardTarget: 'user/kit-tools/b.mjs', signature: 'second sibling safety finding triggering rollup' }), /hardlink|nlink/i);
-	}
+	fs.linkSync(sibOut, path.join(sibRepo, 'docs', 'ledger', 'findings.jsonl.archive.json'));
+	assert.throws(() => drift.emitFindingRow(sibRepo, { id: 'F-S2', build: '2.6.2', evRef: 'b2', stage: 'sweep', severity: 'low', guardTarget: 'user/kit-tools/b.mjs', signature: 'second sibling safety finding triggering rollup' }), /hardlink|nlink/i);
 });

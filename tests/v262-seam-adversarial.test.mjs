@@ -122,6 +122,13 @@ test('U4+U5 seam: stage-grade coexists with schemaVersion:1, stream slug, 8 MEMO
 	}, key, 'k2');
 	assert.equal(c.validateMemoryOutcomeRow(validMem).ok, true);
 	assert.equal(c.verifyMemoryOutcomeRow(validMem, { k2: key }).ok, true);
+	// R23 F1: verifyMemoryOutcomeRow negative cases (tampered fields, wrong key, unknown/swapped kid).
+	assert.equal(c.verifyMemoryOutcomeRow({ ...validMem, score: 0.1 }, { k2: key }).ok, false, 'tampered score must fail verify');
+	assert.equal(c.verifyMemoryOutcomeRow({ ...validMem, reason: 'forged' }, { k2: key }).ok, false, 'tampered reason must fail verify');
+	assert.equal(c.verifyMemoryOutcomeRow({ ...validMem, verified: false }, { k2: key }).ok, false, 'tampered verified must fail verify');
+	assert.equal(c.verifyMemoryOutcomeRow(validMem, { k2: crypto.randomBytes(32) }).ok, false, 'wrong key must fail verify');
+	assert.equal(c.verifyMemoryOutcomeRow(validMem, {}).ok, false, 'unknown kid must fail verify');
+	assert.equal(c.verifyMemoryOutcomeRow({ ...validMem, kid: 'k3' }, { k2: key, k3: key }).ok, false, 'swapped kid must fail verify');
 	assert.equal(c.validateMemoryOutcomeRow({ ...validMem, sk: 'not-16-hex' }).ok, false);
 	assert.equal(c.validateMemoryOutcomeRow({ ...validMem, kid: 'badkid' }).ok, false);
 	assert.equal(c.validateMemoryOutcomeRow({ ...validMem, verified: 'yes' }).ok, false);

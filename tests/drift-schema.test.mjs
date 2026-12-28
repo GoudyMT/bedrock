@@ -119,41 +119,41 @@ test('DRIFT-SCHEMA rejects private paths, host paths, traversal, static status, 
 	const posixHostPath = ['', ['Us', 'ers'].join(''), 'owner', 'hub.json'].join('/');
 
 	const badCases = [
-		['private hub-state in trackedIn', finding({ trackedIn: 'hub-state.json' })],
-		['private .t3 in trackedIn', finding({ trackedIn: '.t3/scratch/eval.json' })],
-		['private Method-Kit in trackedIn', finding({ trackedIn: 'Method-Kit/hub-state.json' })],
-		['host Windows path in trackedIn', finding({ trackedIn: winHostPath })],
-		['host POSIX path in guardTarget', finding({ guardTarget: posixHostPath })],
-		['traversal in trackedIn', finding({ trackedIn: '../docs/plan.md' })],
-		['bad trackedIn format with space', finding({ trackedIn: 'Intake #226' })],
-		['overlong trackedIn over 80 chars', finding({ trackedIn: 'docs/' + 'a'.repeat(76) })],
-		['private hub-state in guardTarget', finding({ guardTarget: 'hub-state.json' })],
-		['whole-word Method-Kit in guardTarget', finding({ guardTarget: 'see Method-Kit board' })],
-		['traversal in guardTarget', finding({ guardTarget: '../../etc/passwd' })],
-		['private hub-state in fixToPrevent', finding({ fixToPrevent: 'update hub-state.json manually' })],
-		['whole-word Method-Kit in fixToPrevent', finding({ fixToPrevent: 'see Method-Kit board for status' })],
-		['traversal in fixToPrevent', finding({ fixToPrevent: 'edit ../kit/guard.mjs to block drift' })],
-		['invalid category uppercase', finding({ category: 'Bad_Cat' })],
-		['static status exploring', finding({ status: 'exploring' })],
-		['static status verified', finding({ status: 'verified', trackedIn: 'pr#12', verifiedInBuild: 'v2.6.2' })],
-		['static status open', finding({ status: 'open' })],
-		['static status tracked', finding({ status: 'tracked', trackedIn: 'pr#12' })],
-		['static status regressed', finding({ status: 'regressed' })],
-		['self-verified non-fixed same build', finding({ build: 'v2.6.1', verdict: 'confirmed', trackedIn: 'pr#12', verifiedInBuild: 'v2.6.1' })],
-		['self-verified non-fixed normalized v prefix', finding({ build: '2.6.1', verdict: 'confirmed', trackedIn: 'pr#12', verifiedInBuild: 'v2.6.1' })],
+		['private hub-state in trackedIn', finding({ trackedIn: 'hub-state.json' }), /private hub-state/i],
+		['private .t3 in trackedIn', finding({ trackedIn: '.t3/scratch/eval.json' }), /private hub-state/i],
+		['private Method-Kit in trackedIn', finding({ trackedIn: 'Method-Kit/hub-state.json' }), /private hub-state/i],
+		['host Windows path in trackedIn', finding({ trackedIn: winHostPath }), /host path/i],
+		['host POSIX path in guardTarget', finding({ guardTarget: posixHostPath }), /host path/i],
+		['traversal in trackedIn', finding({ trackedIn: '../docs/plan.md' }), /traverses parent/i],
+		['bad trackedIn format with space', finding({ trackedIn: 'Intake #226' }), /valid repo-local or public tracker ref/i],
+		['overlong trackedIn over 80 chars', finding({ trackedIn: 'docs/' + 'a'.repeat(76) }), /1\.\.80 char/i],
+		['private hub-state in guardTarget', finding({ guardTarget: 'hub-state.json' }), /private hub-state/i],
+		['whole-word Method-Kit in guardTarget', finding({ guardTarget: 'see Method-Kit board' }), /private hub-state/i],
+		['traversal in guardTarget', finding({ guardTarget: '../../etc/passwd' }), /traverses parent/i],
+		['private hub-state in fixToPrevent', finding({ fixToPrevent: 'update hub-state.json manually' }), /private hub-state/i],
+		['whole-word Method-Kit in fixToPrevent', finding({ fixToPrevent: 'see Method-Kit board for status' }), /private hub-state/i],
+		['traversal in fixToPrevent', finding({ fixToPrevent: 'edit ../kit/guard.mjs to block drift' }), /traverses parent/i],
+		['invalid category uppercase', finding({ category: 'Bad_Cat' }), /lowercase slug/i],
+		['static status exploring', finding({ status: 'exploring' }), /status cannot be stored/i],
+		['static status verified', finding({ status: 'verified', trackedIn: 'pr#12', verifiedInBuild: 'v2.6.2' }), /status cannot be stored/i],
+		['static status open', finding({ status: 'open' }), /status cannot be stored/i],
+		['static status tracked', finding({ status: 'tracked', trackedIn: 'pr#12' }), /status cannot be stored/i],
+		['static status regressed', finding({ status: 'regressed' }), /status cannot be stored/i],
+		['self-verified non-fixed same build', finding({ build: 'v2.6.1', verdict: 'confirmed', trackedIn: 'pr#12', verifiedInBuild: 'v2.6.1' }), /only allowed when verdict is fixed/i],
+		['self-verified non-fixed normalized v prefix', finding({ build: '2.6.1', verdict: 'confirmed', trackedIn: 'pr#12', verifiedInBuild: 'v2.6.1' }), /only allowed when verdict is fixed/i],
 		// Bypass cases: non-fixed or mismatched build vs verifiedInBuild
-		['confirmed row with future verifiedInBuild', finding({ build: 'v2.6.0', verdict: 'confirmed', trackedIn: 'pr#1', verifiedInBuild: 'v2.6.5' })],
-		['fixed row with future verifiedInBuild !== build', finding({ build: 'v2.6.0', verdict: 'fixed', trackedIn: 'pr#1', verifiedInBuild: 'v9.9.9' })],
-		['recurrence row in v2.6.3 carrying stale verifiedInBuild', finding({ build: 'v2.6.3', verdict: 'confirmed', trackedIn: 'pr#1', verifiedInBuild: 'v2.6.2' })],
+		['confirmed row with future verifiedInBuild', finding({ build: 'v2.6.0', verdict: 'confirmed', trackedIn: 'pr#1', verifiedInBuild: 'v2.6.5' }), /only allowed when verdict is fixed/i],
+		['fixed row with future verifiedInBuild !== build', finding({ build: 'v2.6.0', verdict: 'fixed', trackedIn: 'pr#1', verifiedInBuild: 'v9.9.9' }), /must equal build/i],
+		['recurrence row in v2.6.3 carrying stale verifiedInBuild', finding({ build: 'v2.6.3', verdict: 'confirmed', trackedIn: 'pr#1', verifiedInBuild: 'v2.6.2' }), /only allowed when verdict is fixed/i],
 		// Non-semver verifiedInBuild
-		['non-semver B7 in verifiedInBuild', finding({ build: 'B7', verdict: 'fixed', trackedIn: 'pr#12', verifiedInBuild: 'B7' })],
-		['verifiedInBuild without trackedIn or fixToPrevent', finding({ build: 'v2.6.2', verdict: 'fixed', verifiedInBuild: 'v2.6.2' })],
-		['invalid verifiedInBuild format', finding({ build: 'v2.6.2', verdict: 'fixed', trackedIn: 'pr#12', verifiedInBuild: 'later' })],
+		['non-semver B7 in verifiedInBuild', finding({ build: 'B7', verdict: 'fixed', trackedIn: 'pr#12', verifiedInBuild: 'B7' }), /valid semver ref/i],
+		['verifiedInBuild without trackedIn or fixToPrevent', finding({ build: 'v2.6.2', verdict: 'fixed', verifiedInBuild: 'v2.6.2' }), /requires fixToPrevent or trackedIn/i],
+		['invalid verifiedInBuild format', finding({ build: 'v2.6.2', verdict: 'fixed', trackedIn: 'pr#12', verifiedInBuild: 'later' }), /valid semver ref/i],
 	];
-	for (const [label, row] of badCases) {
+	for (const [label, row, expectedRe] of badCases) {
 		const res = validateLedgerRow('findings', row);
 		assert.equal(res.ok, false, `expected refusal for ${label}`);
-		assert.ok(res.errors.length > 0, `expected error text for ${label}`);
+		assert.ok(res.errors.some((e) => expectedRe.test(e)), `expected error matching ${expectedRe} for ${label}, got: ${JSON.stringify(res.errors)}`);
 	}
 	// Also refuse private Method-Kit, static status, and non-fixed verifiedInBuild on asks rows
 	assert.equal(validateLedgerRow('asks', ask({ guardTarget: 'Method-Kit/hub-state.json' })).ok, false);
@@ -388,10 +388,23 @@ test('Target 2 unified RECORD_PATHS and AFTER_SWEEP keep merge-gate and closeout
 	assert.equal(bindKey(gitRun, ledgerHead, base).codeTreeSha, beforeBind.codeTreeSha);
 	assert.deepEqual(sweepBindFaults({ git: gitRun, head: ledgerHead, sweepSha, baseRef: base }).faults, []);
 
-	// Post-sweep code edit still moves codeTreeSha and faults sweepBindFaults
+	// R16 F2: near-miss ledger paths, mixed ledger+code commits, and code renamed into ledger paths MUST fault sweepBindFaults.
+	for (const nearMiss of ['docs/ledger/runs.jsonl.bak', 'docs/ledger/other.jsonl', 'docs/ledger/archive/x.gz']) {
+		write(nearMiss, 'sneaky\n');
+		git('add', '-A');
+		git('commit', '-qm', `near miss ${nearMiss}`);
+		const nmHead = git('rev-parse', 'HEAD');
+		assert.notEqual(bindKey(gitRun, nmHead, base).codeTreeSha, beforeBind.codeTreeSha, `${nearMiss} must move codeTreeSha`);
+		const nmFaults = sweepBindFaults({ git: gitRun, head: nmHead, sweepSha, baseRef: base }).faults.join('\n');
+		assert.ok(nmFaults.includes(nearMiss), `near-miss path ${nearMiss} must fault sweepBindFaults`);
+		git('reset', '--hard', ledgerHead);
+	}
+
+	// Post-sweep mixed ledger + code edit still moves codeTreeSha and faults sweepBindFaults
+	write('docs/ledger/runs.jsonl', '{}\n{}\n');
 	write('src.mjs', 'export const v = 3;\n');
 	git('add', '-A');
-	git('commit', '-qm', 'post-sweep code edit');
+	git('commit', '-qm', 'post-sweep mixed ledger and code edit');
 	const codeHead = git('rev-parse', 'HEAD');
 	assert.notEqual(bindKey(gitRun, codeHead, base).codeTreeSha, beforeBind.codeTreeSha);
 	const faults = sweepBindFaults({ git: gitRun, head: codeHead, sweepSha, baseRef: base }).faults.join('\n');

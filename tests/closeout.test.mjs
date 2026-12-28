@@ -2845,10 +2845,13 @@ test('#225-C4: gate-hunk, grant.mjs --prompt, grant.mjs, gate-row and check agre
 	}
 	const home = kitTemp.makeTemp('co-c4-e2e-claude-');
 	const gEnv = { KIT_CLAUDE_HOME: home, CLAUDE_CODE_SESSION_ID: '', GROK_SESSION_ID: '', ANTIGRAVITY_CONVERSATION_ID: '' };
-	for (const callerFlags of [['--branch', 'main'], ['--branch=main'], ['--base-sha', baseSha], [`--base-sha=${baseSha}`], ['--hunk-sha', bind.hunkSha], ['--head-sha', headSha], [`--head-sha=${headSha}`], ['--end', 'HEAD'], ['--end=HEAD']]) {
-		assert.notEqual(sh(GRANT, ['--prompt', C4_SID, 'Bash', C4_ACT, ...callerFlags], gEnv).status, 0, `caller flag ${callerFlags[0]} is refused`);
-	}
 	const liveFlags = ['--repo', root, '--base', baseSha, '--file', C4_REL];
+	for (const callerFlags of [['--branch', 'main'], ['--branch=main'], ['--base-sha', baseSha], [`--base-sha=${baseSha}`], ['--hunk-sha', bind.hunkSha], ['--head-sha', headSha], [`--head-sha=${headSha}`], ['--end', 'HEAD'], ['--end=HEAD']]) {
+		const res = sh(GRANT, ['--prompt', C4_SID, 'Bash', C4_ACT, ...liveFlags, ...callerFlags], gEnv);
+		assert.notEqual(res.status, 0, `caller flag ${callerFlags[0]} is refused even with full valid liveFlags`);
+		assert.match(res.stderr + res.stdout, /refused|caller|unknown|not allowed|computed/i, `caller flag ${callerFlags[0]} prints refusal reason`);
+		assert.equal(fs.existsSync(path.join(home, 'kit-grants')), false, `refused caller flag ${callerFlags[0]} creates no kit-grants`);
+	}
 	const prompt = sh(GRANT, ['--prompt', C4_SID, 'Bash', C4_ACT, ...liveFlags], gEnv);
 	assert.equal(prompt.status, 0, prompt.stderr);
 	assert.match(prompt.stdout, /Owner card prompt \(before tap\): .*TTL 4h/);
@@ -2929,6 +2932,14 @@ test('#232-A/B: closeout batch-reports all lost timeout lines, allows pure renam
 	try {
 		const remProbs = closeoutMod.gateProblems(root, baseSha, headSha, [oneRow]);
 		assert.equal(remProbs.length, 2, `1 grant covers only 1 of 3 tests, leaving 2 held: ${JSON.stringify(remProbs)}`);
+		// R13 F2: feeding two rows sharing the exact same grant must fail closed with grant_reused across all 3 tests.
+		const dupRowProbs = closeoutMod.gateProblems(root, baseSha, headSha, [oneRow, { ...oneRow }]);
+		assert.equal(dupRowProbs.length, 3, `duplicate rows sharing 1 grant must fail closed: ${JSON.stringify(dupRowProbs)}`);
+		assert.ok(dupRowProbs.every((p) => /grant_reused/.test(p)), 'reused grant must be flagged grant_reused');
+		const sameProofRow = { key: `gate:${rel}:t2:${lineText}`, grant: g.id, proof: { ...oneRow.proof } };
+		const sharedIdProbs = closeoutMod.gateProblems(root, baseSha, headSha, [oneRow, sameProofRow]);
+		assert.equal(sharedIdProbs.length, 3, `second row reusing proof.id must fail closed: ${JSON.stringify(sharedIdProbs)}`);
+		assert.ok(sharedIdProbs.every((p) => /grant_reused/.test(p)), 'reused proof.id must be flagged grant_reused');
 	} finally {
 		if (savedCfg === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = savedCfg;
 		if (savedKit === undefined) delete process.env.KIT_CLAUDE_HOME; else process.env.KIT_CLAUDE_HOME = savedKit;

@@ -141,27 +141,45 @@ test('emitStageGrade, readStageScorecard, and resolveSplitTarget refuse symlinks
 	const eventsLink = path.join(c, 'kit-events.jsonl');
 	if (process.platform === 'win32') fs.mkdirSync(target);
 	else fs.writeFileSync(target, 'precious');
-	let linked = false;
-	try {
-		fs.symlinkSync(target, eventsLink, process.platform === 'win32' ? 'junction' : 'file');
-		linked = true;
-	} catch (e) {
-		if (e.code !== 'EPERM' && e.code !== 'EACCES') throw e;
+	fs.symlinkSync(target, eventsLink, process.platform === 'win32' ? 'junction' : 'file');
+	const sample = { buildKey: 'v2.6.2', stage: 'Build', durMin: 40, files: 10, units: 2, pushes: 0 };
+	for (const [name, fn] of [
+		['assertSafeEventsPath', () => sc.assertSafeEventsPath(c)],
+		['emitStageGrade', () => sc.emitStageGrade(c, sample)],
+		['readStageScorecard', () => sc.readStageScorecard(c)],
+	]) {
+		let err = null;
+		try { fn(); } catch (e) { err = e; }
+		assert.ok(err && err.exitCode === 2 && err.hookFault === true, `${name} must fail closed on symlink`);
 	}
-	if (linked) {
-		const sample = { buildKey: 'v2.6.2', stage: 'Build', durMin: 40, files: 10, units: 2, pushes: 0 };
-		for (const [name, fn] of [
-			['assertSafeEventsPath', () => sc.assertSafeEventsPath(c)],
-			['emitStageGrade', () => sc.emitStageGrade(c, sample)],
-			['readStageScorecard', () => sc.readStageScorecard(c)],
-		]) {
-			let err = null;
-			try { fn(); } catch (e) { err = e; }
-			assert.ok(err && err.exitCode === 2 && err.hookFault === true, `${name} must fail closed on symlink`);
-		}
-		if (process.platform === 'win32') assert.deepEqual(fs.readdirSync(target), []);
-		else assert.equal(fs.readFileSync(target, 'utf8'), 'precious');
-	}
+	if (process.platform === 'win32') assert.deepEqual(fs.readdirSync(target), []);
+	else assert.equal(fs.readFileSync(target, 'utf8'), 'precious');
+
+	// R21 F2: resolveSplitTarget must fail closed on symlinked kit.config.json (or junction on win32) + symlinked common dir
+	const cfgRepo = commonDir();
+	const cfgTarget = path.join(cfgRepo, 'cfg-target');
+	if (process.platform === 'win32') fs.mkdirSync(cfgTarget);
+	else fs.writeFileSync(cfgTarget, '{"board":{"stageSplitTarget":"80/20"}}');
+	fs.symlinkSync(cfgTarget, path.join(cfgRepo, 'kit.config.json'), process.platform === 'win32' ? 'junction' : 'file');
+	let cfgErr = null;
+	try { sc.resolveSplitTarget({ repoRoot: cfgRepo }); } catch (e) { cfgErr = e; }
+	assert.ok(cfgErr && cfgErr.exitCode === 2 && cfgErr.hookFault === true, 'resolveSplitTarget must fail closed on symlinked kit.config.json');
+
+	const linkParent = commonDir();
+	const realCommon = path.join(linkParent, 'real-common');
+	fs.mkdirSync(realCommon);
+	const symCommon = path.join(linkParent, 'sym-common');
+	fs.symlinkSync(realCommon, symCommon, process.platform === 'win32' ? 'junction' : 'dir');
+	let symCommonErr = null;
+	try { sc.readStageScorecard(symCommon); } catch (e) { symCommonErr = e; }
+	assert.ok(symCommonErr && symCommonErr.exitCode === 2 && symCommonErr.hookFault === true, 'readStageScorecard must fail closed on symlinked common dir');
+
+	// Non-file plain directory at kit-events.jsonl must also fail closed
+	const dirEvtCommon = commonDir();
+	fs.mkdirSync(path.join(dirEvtCommon, 'kit-events.jsonl'));
+	let dirEvtErr = null;
+	try { sc.assertSafeEventsPath(dirEvtCommon); } catch (e) { dirEvtErr = e; }
+	assert.ok(dirEvtErr && dirEvtErr.exitCode === 2 && dirEvtErr.hookFault === true, 'plain directory at kit-events.jsonl must fail closed');
 });
 
 // why: catches P1-A / P1-1 mechanical event wiring: real loop.mjs bounds.json step names + hook rows must classify Build, Sweep, CI, Release accurately (never mapping every loop done to Release)
@@ -920,8 +938,8 @@ test('P1-C live emitters: pre-push fallbacks and refs/tags/* tag buildKey emit c
 		timeout: 30000,
 		windowsHide: true,
 	});
-	// Even if project/.githooks/pre-push refuses an unprotected tag push without owner-yes, on_hook_exit MUST emit stage:'tag' with buildKey:'v2.6.2' (not 'main')!
-	assert.ok(r2.status === 0 || r2.status === 1, r2.stdout + r2.stderr);
+	// R21 F1: unprotected tag push without owner-yes MUST be refused (status 1) and on_hook_exit MUST still emit stage:'tag' with buildKey:'v2.6.2' (not 'main')!
+	assert.equal(r2.status, 1, `unprotected tag push must be refused: ${r2.stdout}${r2.stderr}`);
 
 	// Also push tag through root-pre-push via KIT_HOOK_PROJECT fallback (passes on local bare remote) to verify pass tag row
 	const r3 = spawnSync(bash, [path.join(hookDir, 'root-pre-push'), 'origin', remote], {
@@ -996,23 +1014,22 @@ test('P1-C fallback: real git merge/tag fallback completes Release, kit-push.log
 	assert.equal(snap.scorecardTab.split.met, false);
 	assert.deepEqual(snap.scorecardTab.history.map((h) => h.buildKey), ['feat-v262-fallback'], 'unrelated branch in kit-push.log must not create ghost bucket');
 
-	// Symlinked kit-push.log must fail closed with exitCode 2
+	// R10 F1: a later post-tag same-version hotfix branch must NOT inherit the earlier v2.6.2 tag release boundary.
+	el.appendEvent(gitDir, { kind: 'build-stage', buildKey: 'fix-v262-post-tag', stage: 'commit-msg', src: 'commit-msg', detail: 'pass', at: '2026-12-28T09:00:00.000Z' });
+	el.appendEvent(gitDir, { kind: 'build-stage', buildKey: 'fix-v262-post-tag', stage: 'commit-msg', src: 'commit-msg', detail: 'pass', at: '2026-12-28T10:00:00.000Z' });
+	const postTagSnap = sc.readStageScorecard(gitDir, { buildKey: 'fix-v262-post-tag' });
+	assert.equal(postTagSnap.scorecardTab.stages[0].status, 'active', 'post-tag hotfix branch must stay in Build, not inherit older tag');
+	assert.equal(postTagSnap.scorecardTab.stages[3].status, 'pending', 'older tag must not latch Release on post-tag branch');
+
+	// Symlinked kit-push.log must fail closed with exitCode 2 (never silently skipped)
 	const symDir = commonDir();
 	const target = path.join(symDir, 'target-dir');
 	if (process.platform === 'win32') fs.mkdirSync(target);
 	else fs.writeFileSync(target, 'secret');
-	let linked = false;
-	try {
-		fs.symlinkSync(target, path.join(symDir, 'kit-push.log'), process.platform === 'win32' ? 'junction' : 'file');
-		linked = true;
-	} catch (e) {
-		if (e.code !== 'EPERM' && e.code !== 'EACCES') throw e;
-	}
-	if (linked) {
-		let err = null;
-		try { sc.readStageScorecard(symDir); } catch (e) { err = e; }
-		assert.ok(err && err.exitCode === 2 && err.hookFault === true, 'symlinked kit-push.log must fail closed');
-	}
+	fs.symlinkSync(target, path.join(symDir, 'kit-push.log'), process.platform === 'win32' ? 'junction' : 'file');
+	let err = null;
+	try { sc.readStageScorecard(symDir); } catch (e) { err = e; }
+	assert.ok(err && err.exitCode === 2 && err.hookFault === true, 'symlinked kit-push.log must fail closed');
 });
 
 // why: catches P1-C real-log regressions against actual v2.6.0 (feat-v260-open-rails) and v2.6.1 (feat-v261-gate-hygiene) event + push + merge/tag timelines

@@ -670,6 +670,20 @@ test('summarizeContributions rejects tampered card prole in curated-cards.jsonl,
 	assert.equal(res.totals.ignoredTombstoned, 1);
 	assert.equal(res.totals.ignoredUnknownCard, 1);
 
+	// R17 F2: tampering psid, pprov, or id on a signed card to dodge self-cite must fail HMAC verification.
+	for (const [field, badVal] of [['psid', S_BUILD_2], ['pprov', 'codex'], ['id', 'c-spoofed']]) {
+		const forgedCard = { ...signedCard({ id: 'c-psid-check', kind: 'trap', class: 'a', cue: 'Author psid bound', b: 0, psid: S_BUILD_1, prole: 'builder', pprov: 'claude' }), [field]: badVal };
+		const tRes = summarizeContributions({
+			cards: [forgedCard],
+			events: [signedUse(forgedCard.id, S_BUILD_1)],
+			key: KEY,
+			requireSigned: true,
+		});
+		assert.equal(tRes.totals.ignoredTampered, 1, `tampered ${field} must be caught by HMAC`);
+		assert.equal(tRes.totals.contributed, 0, `tampered ${field} must not credit contribution`);
+		assert.equal(tRes.totals.reused, 0, `tampered ${field} must not dodge self-cite`);
+	}
+
 	// 3. Prototype-polluting card ids, prole, pprov, and event cardIds produce 0 inflation and never touch Object.prototype.
 	const protoCards = [
 		signedCard({ id: '__proto__', kind: 'trap', class: 'p', cue: 'Proto id', b: 0, psid: S_BUILD_1, prole: 'builder', pprov: 'claude' }),
