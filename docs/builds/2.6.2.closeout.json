@@ -1,0 +1,136 @@
+{
+  "version": "2.6.2",
+  "head": "2abb8ba6cb12c33b4cd27ee1434d6fae3033b281",
+  "findings": [
+    {
+      "id": "R1-F1",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Prefer installed kit-tools/state-gate.mjs over working tree and fail closed on uncommitted state-gate.mjs edits in .githooks/pre-push and project/.githooks/pre-push"
+    },
+    {
+      "id": "R11-F1",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Relocate s6-hmac.key to claudeHome/kit-guard and forbid s6-hmac.key inside .git/kit-state-gate in user/kit-tools/state-gate.mjs"
+    },
+    {
+      "id": "R13-F1",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Pass required --repo/--base/--file flags in caller-flag refusal loop in tests/closeout.test.mjs"
+    },
+    {
+      "id": "R13-F2",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Feed the same grant through two gate rows to prove 1-for-1 claimedRowByIdx enforcement in tests/closeout.test.mjs"
+    },
+    {
+      "id": "R14-F1",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Add tampered row, wrong-key, and unknown-kid negative assertions for verifyMemoryOutcomeRow in tests/contracts.test.mjs"
+    },
+    {
+      "id": "R15-F1",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Assert non-ledger files under docs/ledger and docs/builds still move codeTreeSha in tests/drift-emit.test.mjs"
+    },
+    {
+      "id": "R15-F2",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Enforce non-vacuous symlink, junction, and hardlink security assertions in tests/drift-emit.test.mjs"
+    },
+    {
+      "id": "R16-F1",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Assert exact rejection reason strings in bad-row validation loop in tests/drift-schema.test.mjs"
+    },
+    {
+      "id": "R16-F2",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Test non-ledger files under docs/ledger and docs/builds against RECORD_PATHS and AFTER_SWEEP in tests/drift-schema.test.mjs"
+    },
+    {
+      "id": "R17-F2",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Add psid and pprov tampering negative cases alongside prole tampering in tests/memory-contrib.test.mjs"
+    },
+    {
+      "id": "R18-F1",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Assert scrubbed bytes persisted to mem-events.jsonl and verify persisted row HMAC signature in tests/memory-hook-core.test.mjs"
+    },
+    {
+      "id": "R18-F2",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Add hard-kill and unsigned kill-switch cases and assert zero writes on throwing paths in tests/memory-hook-core.test.mjs"
+    },
+    {
+      "id": "R21-F1",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Replace tautological status 0-or-1 tag-push hook assertion with exact exit and event assertions in tests/stage-scorecard.test.mjs"
+    },
+    {
+      "id": "R21-F2",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Replace vacuous symlink checks with non-vacuous file and ancestor symlink assertions in tests/stage-scorecard.test.mjs"
+    },
+    {
+      "id": "R22-F1",
+      "severity": "high",
+      "security": false,
+      "owner": false,
+      "text": "Exercise 1-line PROMOTED_HIGH_BUCKETS toggle via child process --ci-classify and pre-push in tests/state-gate.test.mjs"
+    },
+    {
+      "id": "R23-F1",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "Add tampered field, wrong-key, and wrong-kid negative assertions for verifyMemoryOutcomeRow in tests/v262-seam-adversarial.test.mjs"
+    }
+  ],
+  "tickets": [
+    "R1-F1",
+    "R11-F1",
+    "R13-F1",
+    "R13-F2",
+    "R14-F1",
+    "R15-F1",
+    "R15-F2",
+    "R16-F1",
+    "R16-F2",
+    "R17-F2",
+    "R18-F1",
+    "R18-F2",
+    "R21-F1",
+    "R21-F2",
+    "R22-F1",
+    "R23-F1"
+  ]
+}
