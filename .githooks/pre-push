@@ -414,9 +414,20 @@ EOF
   fi
 fi
 if [ "$sg_armed" = 1 ] && [ "$owner_terminal" != 1 ] && [ "$owned" != 1 ] && [ -z "$grant_ids" ]; then
-  state_gate="$(dirname "$0")/../user/kit-tools/state-gate.mjs"
+  sg_home="${KIT_CLAUDE_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}"
+  sg_installed=0
+  if [ -n "$sg_home" ] && [ -f "$sg_home/kit-tools/state-gate.mjs" ]; then
+    state_gate="$sg_home/kit-tools/state-gate.mjs"
+    sg_installed=1
+  else
+    state_gate="$(dirname "$0")/../user/kit-tools/state-gate.mjs"
+  fi
   if [ ! -f "$state_gate" ]; then
     echo "Push blocked: the autonomous fix state gate (user/kit-tools/state-gate.mjs) is missing; reinstall the kit." >&2
+    exit 1
+  fi
+  if [ "$sg_installed" != 1 ] && ! git diff --quiet -- user/kit-tools/state-gate.mjs 2>/dev/null; then
+    echo "Push blocked: working-tree state-gate.mjs has uncommitted edits and no installed kit copy exists." >&2
     exit 1
   fi
   printf '%s\n' "$refs" | node "$state_gate" --pre-push "$1" "$2" || exit 1

@@ -1079,14 +1079,23 @@ if [ "$KIT_OWNER_PUSH" = "1" ] || [ "$KIT_PUSH_APPROVED" = "1" ] || [ -n "$grant
 fi
 if [ "$sg_armed" = 1 ] && [ "$sg_approved" != 1 ]; then
   state_gate=""
+  sg_installed=0
   case "$up" in
-    */project) [ -f "$up/../user/kit-tools/state-gate.mjs" ] && state_gate="$up/../user/kit-tools/state-gate.mjs" ;;
-    */kit-guard/*/run/*) [ -f "$up/../../../../kit-tools/state-gate.mjs" ] && state_gate="$up/../../../../kit-tools/state-gate.mjs" ;;
+    */kit-guard/*/run/*) [ -f "$up/../../../../kit-tools/state-gate.mjs" ] && state_gate="$up/../../../../kit-tools/state-gate.mjs" && sg_installed=1 ;;
   esac
+  [ -n "$state_gate" ] || { [ -n "$lock_home" ] && [ -f "$lock_home/kit-tools/state-gate.mjs" ] && state_gate="$lock_home/kit-tools/state-gate.mjs" && sg_installed=1; }
+  if [ -z "$state_gate" ]; then
+    case "$up" in
+      */project) [ -f "$up/../user/kit-tools/state-gate.mjs" ] && state_gate="$up/../user/kit-tools/state-gate.mjs" ;;
+    esac
+  fi
   [ -n "$state_gate" ] || { [ -f "$up/user/kit-tools/state-gate.mjs" ] && state_gate="$up/user/kit-tools/state-gate.mjs"; }
-  [ -n "$state_gate" ] || { [ -n "$lock_home" ] && [ -f "$lock_home/kit-tools/state-gate.mjs" ] && state_gate="$lock_home/kit-tools/state-gate.mjs"; }
   if [ -z "$state_gate" ] || [ ! -f "$state_gate" ]; then
     echo "Push blocked: the autonomous fix state gate (kit-tools/state-gate.mjs) is missing; reinstall the kit." >&2
+    exit 1
+  fi
+  if [ "$sg_installed" != 1 ] && ! git diff --quiet -- user/kit-tools/state-gate.mjs 2>/dev/null; then
+    echo "Push blocked: working-tree state-gate.mjs has uncommitted edits and no installed kit copy exists." >&2
     exit 1
   fi
   printf '%s\n' "$refs" | node "$state_gate" --pre-push "$1" "$2" || exit 1
