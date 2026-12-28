@@ -90,8 +90,8 @@ test('NEW-13 K390a contracts.mjs validates 19-kind EVENT_KINDS at 512 B max, lea
 	need(mod, ['validateEvent', 'validateLeases', 'validateCatalog', 'validateFixRoundRow', 'validateSeatTuple']);
 	assert.equal(mod.EVENT_MAX_BYTES, 512);
 	const kinds = [...mod.EVENT_KINDS];
-	assert.equal(kinds.length, 20, 'EVENT_KINDS is a closed list of 20 kinds');
-	assert.equal(new Set(kinds).size, 20, 'no kind is listed twice');
+	assert.equal(kinds.length, 21, 'EVENT_KINDS is a closed list of 21 kinds');
+	assert.equal(new Set(kinds).size, 21, 'no kind is listed twice');
 	for (const k of ['phase-handoff', 'phase-ack', 'auto-compact-airbag', 'plan-lock', 'fence-expand', 'unit-close']) assert.ok(kinds.includes(k), `EVENT_KINDS names ${k}`);
 	assert.ok(kinds.every((k) => /^[a-z][a-z0-9-]*$/.test(k)), 'every kind is a lower-case word with hyphens');
 	assert.ok(!new RegExp(`node:${'sql'}ite`).test(fs.readFileSync(MOD, 'utf8')), 'contracts.mjs imports no sqlite module');
@@ -675,7 +675,8 @@ test('#38 contracts.mjs validates runs.jsonl <=512 B pure ASCII with additive no
 // why: catches build-stage missing from 20-kind EVENT_KINDS, exceeding 400 B, holding non-ASCII, or breaking build-totals
 test('EVT-0434 contracts.mjs adds 20th build-stage kind at <=400 B pure ASCII without affecting build-totals', async () => {
 	const mod = await load();
-	assert.equal(mod.EVENT_KINDS.length, 20, 'EVENT_KINDS has 20 closed kinds');
+	assert.equal(mod.EVENT_KINDS.length, 21, 'EVENT_KINDS has 21 closed kinds');
+	assert.ok(mod.EVENT_KINDS.includes('stage-grade'), 'EVENT_KINDS includes stage-grade');
 	assert.ok(mod.EVENT_KINDS.includes('build-stage'), 'EVENT_KINDS includes build-stage');
 	assert.equal(mod.BUILD_STAGE_MAX_BYTES, 400, 'contracts.mjs exports BUILD_STAGE_MAX_BYTES = 400');
 
@@ -788,4 +789,71 @@ test('U1 contracts.mjs hardens readRedRunKey, exports #21 HMAC+kid shim, MemoryO
 	assert.equal(tLauncher.from, 'launcher');
 	const tSelf = mod.buildSeatTuple({ provider: 'claude', model: 'claude-sonnet-5-5', reasoningOption: 'medium', commitSha: 'a'.repeat(40), from: 'self' });
 	assert.notEqual(tSelf.from, 'self', 'buildSeatTuple must drop from:self');
+});
+
+// why: catches #228 stage-grade contract drift (21st EVENT_KINDS, 16-key allowlist, <=400 B ASCII, forward-compat schemaVersion/stream, FORBIDDEN_BUILD_KEYS)
+test('#228 contracts.mjs exports 21st stage-grade kind, STAGE_GRADE_KEYS 16-key allowlist, and fail-closed validateStageGradeEvent', async () => {
+	const mod = await load();
+	assert.equal(mod.EVENT_KINDS.length, 21);
+	assert.ok(mod.EVENT_KINDS.includes('stage-grade'));
+	assert.equal(mod.STAGE_GRADE_MAX_BYTES, 400);
+	assert.equal(mod.STAGE_GRADE_KEYS.length, 16);
+	assert.deepEqual([...mod.STAGE_GRADE_KEYS], ['v', 'schemaVersion', 'kind', 'stream', 'at', 'buildKey', 'stage', 'state', 'grade', 'score', 'durMin', 'files', 'units', 'pushes', 'splitTarget', 'head']);
+
+	const valid = {
+		v: 1,
+		schemaVersion: 1,
+		kind: 'stage-grade',
+		stream: 'scorecard',
+		at: AT,
+		buildKey: 'feat-v262-trust-rails',
+		stage: 'CI',
+		state: 'complete',
+		grade: 'A+',
+		score: 100,
+		durMin: 12.5,
+		files: 8,
+		units: 2,
+		pushes: 1,
+		splitTarget: '80/20',
+		head: '59cbcdb1',
+	};
+	assert.equal(mod.validateStageGradeEvent(valid).ok, true);
+	assert.equal(mod.validateEvent(valid).ok, true);
+
+	// Forward-compat: v:1 alone, schemaVersion:1 alone, and omitted stream all pass.
+	const onlyV = { ...valid };
+	delete onlyV.schemaVersion;
+	delete onlyV.stream;
+	assert.equal(mod.validateStageGradeEvent(onlyV).ok, true);
+
+	const onlySchema = { ...valid };
+	delete onlySchema.v;
+	assert.equal(mod.validateStageGradeEvent(onlySchema).ok, true);
+
+	const neitherVersion = { ...valid };
+	delete neitherVersion.v;
+	delete neitherVersion.schemaVersion;
+	assert.equal(mod.validateStageGradeEvent(neitherVersion).ok, false);
+
+	// Fail closed on free-text/secret fields, FORBIDDEN_BUILD_KEYS, traversal, non-ASCII, and >400 B.
+	for (const bad of [
+		{ ...valid, msg: 'free text' },
+		{ ...valid, secret: 'sk-live-abc' },
+		{ ...valid, buildKey: '.' },
+		{ ...valid, buildKey: '..' },
+		{ ...valid, buildKey: '__proto__' },
+		{ ...valid, buildKey: 'constructor' },
+		{ ...valid, buildKey: 'prototype' },
+		{ ...valid, buildKey: 'a..b' },
+		{ ...valid, buildKey: '-flag' },
+		{ ...valid, buildKey: `bad-${String.fromCharCode(0x2014)}` },
+		{ ...valid, stream: 'memory' },
+		{ ...valid, stage: 'Deploy' },
+		{ ...valid, splitTarget: '75/25' },
+		{ ...valid, score: 101 },
+	]) {
+		assert.equal(mod.validateStageGradeEvent(bad).ok, false, `must reject ${JSON.stringify(bad)}`);
+		assert.equal(mod.validateEvent(bad).ok, false, `validateEvent must reject ${JSON.stringify(bad)}`);
+	}
 });
