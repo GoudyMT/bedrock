@@ -60,7 +60,7 @@ import kitTemp from './kit-temp.cjs';
 
 // A gate copied alone (the sweep tests copy merge-gate.mjs + kit-temp.cjs only) must run, so this list is local, not
 // imported. Keep it equal to closeout.mjs RECORD_PATHS (a test holds the two together).
-export const RECORD_PATHS = (version) => [`docs/builds/${version}.closeout.json`, `docs/builds/${version}.json`, `docs/builds/${version}.cifix.jsonl`, `docs/builds/${version}.cutover.json`, 'docs/rule-map.json', '.kit/project-map.json', 'CHANGELOG.md', 'VERSION'];
+export const RECORD_PATHS = (version) => [`docs/builds/${version}.closeout.json`, `docs/builds/${version}.json`, `docs/builds/${version}.cifix.jsonl`, `docs/builds/${version}.cutover.json`, 'docs/ledger/runs.jsonl', 'docs/ledger/findings.jsonl', 'docs/ledger/asks.jsonl', 'docs/ledger/findings.jsonl.archive.json', 'docs/ledger/asks.jsonl.archive.json', 'docs/ledger/archive/findings.jsonl.gz', 'docs/ledger/archive/asks.jsonl.gz', 'docs/rule-map.json', '.kit/project-map.json', 'CHANGELOG.md', 'VERSION'];
 
 // Loaded when it is there: a gate copied without it still runs, and refuses any red run it cannot check.
 let contracts = null;
@@ -354,7 +354,7 @@ export const KIT_SOURCE_PROTECTED = [/^user\//i, /^project\//i, /^rules\//i, /^s
 // settings live in the repo too, and each can change what a commit or a diff reads as.
 const NO_HOOKS = ['--no-replace-objects', '-c', 'core.hooksPath=/dev/null', '-c', 'diff.ignoreSubmodules=none', '-c', 'diff.relative=false'];
 // What may change after the swept commit: the release bump.
-export const AFTER_SWEEP = ['VERSION', 'CHANGELOG.md'];
+export const AFTER_SWEEP = ['VERSION', 'CHANGELOG.md', 'docs/ledger/runs.jsonl', 'docs/ledger/findings.jsonl', 'docs/ledger/asks.jsonl', 'docs/ledger/findings.jsonl.archive.json', 'docs/ledger/asks.jsonl.archive.json', 'docs/ledger/archive/findings.jsonl.gz', 'docs/ledger/archive/asks.jsonl.gz'];
 const SHA = /^[0-9a-f]{40}$/;
 // STALE: GitHub marks a result it no longer counts; it is not a pass.
 const BAD_CHECK = /^(FAILURE|ERROR|TIMED_OUT|CANCELLED|ACTION_REQUIRED|STARTUP_FAILURE|STALE)$/;

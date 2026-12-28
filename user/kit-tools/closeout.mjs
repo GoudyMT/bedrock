@@ -108,7 +108,7 @@ export function findingsOf(root, version) {
 
 // The files a build's own record may carry unlike the swept branch: a squash compare leaves them out.
 // R1: one list of them, exported so the merge gate and the tests read the same paths (RECORD_PATHS).
-export const RECORD_PATHS = (version) => [`docs/builds/${version}.closeout.json`, `docs/builds/${version}.json`, `docs/builds/${version}.cifix.jsonl`, `docs/builds/${version}.cutover.json`, 'docs/rule-map.json', '.kit/project-map.json', 'CHANGELOG.md', 'VERSION'];
+export const RECORD_PATHS = (version) => [`docs/builds/${version}.closeout.json`, `docs/builds/${version}.json`, `docs/builds/${version}.cifix.jsonl`, `docs/builds/${version}.cutover.json`, 'docs/ledger/runs.jsonl', 'docs/ledger/findings.jsonl', 'docs/ledger/asks.jsonl', 'docs/ledger/findings.jsonl.archive.json', 'docs/ledger/asks.jsonl.archive.json', 'docs/ledger/archive/findings.jsonl.gz', 'docs/ledger/archive/asks.jsonl.gz', 'docs/rule-map.json', '.kit/project-map.json', 'CHANGELOG.md', 'VERSION'];
 const recordFiles = (version) => new Set(RECORD_PATHS(version));
 
 // What commit b changes against commit a: path -> its status, new mode and new blob. The paths in skip are left out.

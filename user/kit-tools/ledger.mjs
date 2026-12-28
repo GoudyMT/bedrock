@@ -13,12 +13,18 @@ export const LEDGER_FILES = Object.freeze({ runs: 'runs.jsonl', findings: 'findi
 // Where a row's facts came from: an event row, a script's own measure, or a person's ruling.
 export const PROVENANCES = Object.freeze(['event', 'script', 'owner']);
 export const ROW_MAX_BYTES = 512;
+// Intake #226-C2 (DRIFT-SCHEMA): repo-local closed-loop drift tracking fields (never private hub-state.json).
+export const DRIFT_CLOSED_LOOP_FIELDS = Object.freeze(['guardTarget', 'category', 'fixToPrevent', 'trackedIn', 'verifiedInBuild']);
+// Canonical computed drift statuses shared by ledger.mjs and board.mjs.
+// Static 'status' is refused on committed rows; 'exploring' is out of scope until a live tracker keyed by rootId exists.
+export const DRIFT_STATUSES = Object.freeze(['open', 'tracked', 'verified', 'regressed']);
+export const TRACKED_IN_MAX_CHARS = 80;
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low'];
 const STAGES = ['plan', 'test-review', 'build', 'check', 'review', 'sweep', 'ci', 'gate', 'release', 'step6', 'closeout'];
 const VERDICTS = ['confirmed', 'plausible', 'refuted', 'duplicate', 'deferred', 'accepted', 'fixed'];
 // The runs fields that hold a number, or null when nothing measured it.
-const RUN_NUMBERS = ['cleanChecksTotal', 'streak', 'repN', 'repUsd', 'repPct', 'hookP50', 'hookP95', 'contractFaults', 'kneeMaxPct', 'airbags', 'handoffs', 'singleFamilyRoots', 'redRejectedFp', 'add', 'del', 'codeAdd', 'testAdd', 'apiUsd', 'subEqUsd', 'tokTurn', 'callTurn', 'shChars', 'subHitPct', 'subCwTok', 'exp', 'l4'];
+const RUN_NUMBERS = ['cleanChecksTotal', 'streak', 'repN', 'repUsd', 'repPct', 'hookP50', 'hookP95', 'contractFaults', 'kneeMaxPct', 'airbags', 'handoffs', 'singleFamilyRoots', 'redRejectedFp', 'add', 'del', 'codeAdd', 'testAdd', 'apiUsd', 'subEqUsd', 'tokTurn', 'callTurn', 'shChars', 'subHitPct', 'subCwTok', 'exp', 'l4', 'elapsedMs', 'firstPassPct'];
 // The fields each kind must hold as non-empty text.
 const REQUIRED = {
 	runs: ['ver', 'build', 'ts', 'evRef'],
@@ -29,6 +35,76 @@ const REQUIRED = {
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
 const PRINTABLE = /^[\x20-\x7e]*$/;
 const HOST_PATH = /(^|[^A-Za-z])[A-Za-z]:[\\/]|(^|[\s"'=(:,])\/(home|Users|root|tmp|var\/folders|mnt\/[a-z])\/|^\\\\[^\\]/;
+export const PRIVATE_TRACKER_RE = /(?:^|[\s\\/._"'=(:,-])hub-state\.json\b|(?:^|[\s\\/"'=(:,])\.t3(?:[\\/]|$)|(?:^|[\s\\/"'=(:,])\.claude[\\/]kit-guard(?:[\\/]|$)|\bMethod-Kit\b/i;
+export const PATH_TRAVERSAL_RE = /(?:^|[\s\\/"'=(:,])\.\.(?:[\\/]|$)/;
+const CATEGORY_SLUG_RE = /^[a-z][a-z0-9._-]{1,47}$/;
+// Canonical trackedIn refs (<=80 chars): intake#<n>, pr#<n>/PR#<n>, issue#<n>, v<X.Y.Z>, ADR-<n>, or repo-relative path.
+const TRACKED_IN_RE = /^(?:(?:PR|pr|issue|intake)#\d+(?:-[A-Za-z0-9]+)*|v\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?|ADR-\d+[A-Za-z0-9._-]*|[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+(?:#[A-Za-z0-9._:-]+)?)$/;
+const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([A-Za-z0-9.]+))?$/;
+const NON_ACTIVE_VERDICTS = new Set(['refuted', 'duplicate']);
+
+export function normBuildRef(v) {
+	return String(v || '').trim().toLowerCase().replace(/^v(?=\d)/, '');
+}
+
+export function parseSemver(build) {
+	const m = SEMVER_RE.exec(String(build || '').trim());
+	if (!m) return null;
+	return {
+		major: Number(m[1]),
+		minor: Number(m[2]),
+		patch: Number(m[3]),
+		pre: m[4] ? m[4].split('.').map((p) => (/^\d+$/.test(p) ? Number(p) : p)) : null,
+	};
+}
+
+export function compareSemver(a, b) {
+	if (a.major !== b.major) return a.major > b.major ? 1 : -1;
+	if (a.minor !== b.minor) return a.minor > b.minor ? 1 : -1;
+	if (a.patch !== b.patch) return a.patch > b.patch ? 1 : -1;
+	if (a.pre === null && b.pre === null) return 0;
+	if (a.pre === null) return 1;
+	if (b.pre === null) return -1;
+	const len = Math.max(a.pre.length, b.pre.length);
+	for (let i = 0; i < len; i++) {
+		if (i >= a.pre.length) return -1;
+		if (i >= b.pre.length) return 1;
+		const ai = a.pre[i];
+		const bi = b.pre[i];
+		if (ai === bi) continue;
+		if (typeof ai === 'number' && typeof bi === 'number') return ai > bi ? 1 : -1;
+		if (typeof ai === 'number') return -1;
+		if (typeof bi === 'number') return 1;
+		return ai > bi ? 1 : -1;
+	}
+	return 0;
+}
+
+export function compareBuildRefs(a, b) {
+	const sa = parseSemver(a);
+	const sb = parseSemver(b);
+	if (!sa || !sb) return null;
+	return compareSemver(sa, sb);
+}
+
+/**
+ * Canonical grouping key for drift closure across ledger.mjs and board.mjs.
+ * Groups strictly by rootId ('root:<id>') with no guardTarget or kind fallback; returns null when rootId is absent.
+ */
+export function driftGroupKey(row) {
+	return row && typeof row === 'object' && isText(row.rootId) ? `root:${row.rootId.trim()}` : null;
+}
+
+export function isVerifyDriftRow(row) {
+	return Boolean(
+		row &&
+		typeof row === 'object' &&
+		row.verdict === 'fixed' &&
+		isText(row.verifiedInBuild) &&
+		parseSemver(row.verifiedInBuild) !== null &&
+		(!isText(row.build) || normBuildRef(row.verifiedInBuild) === normBuildRef(row.build))
+	);
+}
 // The secret shapes a ledger value is refused for. A short list: the commit and push scans hold the full one.
 const SECRET = [
 	/sk-(ant-|proj-|svcacct-)?[A-Za-z0-9_-]{20,}/,
@@ -78,6 +154,10 @@ export function validateLedgerRow(kind, row) {
 	if (kind === 'runs') {
 		need(typeof row.cleanRun === 'boolean', 'cleanRun is not true or false');
 		for (const key of RUN_NUMBERS) need(row[key] === undefined || row[key] === null || typeof row[key] === 'number', `${key} is not a number`);
+		if (typeof row.elapsedMs === 'number') need(row.elapsedMs >= 0, 'elapsedMs is negative');
+		if (typeof row.firstPassPct === 'number') need(row.firstPassPct >= 0 && row.firstPassPct <= 100, 'firstPassPct is outside 0..100');
+		if (typeof row.apiUsd === 'number') need(row.apiUsd >= 0, 'apiUsd is negative');
+		if (typeof row.subEqUsd === 'number') need(row.subEqUsd >= 0, 'subEqUsd is negative');
 	} else if (kind === 'findings') {
 		need(STAGES.includes(row.stage), 'stage is not a known stage');
 		need(SEVERITIES.includes(row.severity), `severity is not ${SEVERITIES.join(', ')}`);
@@ -90,6 +170,44 @@ export function validateLedgerRow(kind, row) {
 		// An echo of the ask is no cause.
 		need(![cause, cause.trim()].some((t) => sha256(t) === String(row.askSha256).toLowerCase()), 'rootCause repeats the ask');
 		if (['correction', 'ruling'].includes(row.kind)) need(isText(row.guardTarget), `a ${row.kind} row names no guardTarget`);
+	}
+	if (kind === 'findings' || kind === 'asks') {
+		if (row.guardTarget !== undefined) {
+			need(isText(row.guardTarget) && row.guardTarget.length <= 120, 'guardTarget is not a 1..120 char string');
+			if (typeof row.guardTarget === 'string') {
+				need(!PRIVATE_TRACKER_RE.test(row.guardTarget), 'guardTarget references private hub-state.json or local harness state');
+				need(!PATH_TRAVERSAL_RE.test(row.guardTarget), 'guardTarget traverses parent directories');
+			}
+		}
+		if (row.category !== undefined) {
+			need(typeof row.category === 'string' && CATEGORY_SLUG_RE.test(row.category), 'category is not a valid lowercase slug');
+		}
+		if (row.fixToPrevent !== undefined) {
+			need(isText(row.fixToPrevent) && row.fixToPrevent.length <= 160, 'fixToPrevent is not a 1..160 char string');
+			if (typeof row.fixToPrevent === 'string') {
+				need(!PRIVATE_TRACKER_RE.test(row.fixToPrevent), 'fixToPrevent references private hub-state.json or local harness state');
+				need(!PATH_TRAVERSAL_RE.test(row.fixToPrevent), 'fixToPrevent traverses parent directories');
+			}
+		}
+		if (row.trackedIn !== undefined) {
+			need(isText(row.trackedIn) && row.trackedIn.length <= TRACKED_IN_MAX_CHARS, `trackedIn is not a 1..${TRACKED_IN_MAX_CHARS} char string`);
+			if (typeof row.trackedIn === 'string') {
+				need(!PRIVATE_TRACKER_RE.test(row.trackedIn), 'trackedIn references private hub-state.json or local harness state');
+				need(!PATH_TRAVERSAL_RE.test(row.trackedIn), 'trackedIn traverses parent directories');
+				need(TRACKED_IN_RE.test(row.trackedIn), 'trackedIn is not a valid repo-local or public tracker ref');
+			}
+		}
+		if (row.verifiedInBuild !== undefined) {
+			need(row.verdict === 'fixed', 'verifiedInBuild is only allowed when verdict is fixed');
+			need(typeof row.verifiedInBuild === 'string' && SEMVER_RE.test(row.verifiedInBuild), 'verifiedInBuild must be a valid semver ref');
+			if (typeof row.verifiedInBuild === 'string' && typeof row.build === 'string') {
+				need(normBuildRef(row.verifiedInBuild) === normBuildRef(row.build), 'verifiedInBuild must equal build on fixed verification rows');
+			}
+			need(isText(row.trackedIn) || isText(row.fixToPrevent), 'verifiedInBuild requires fixToPrevent or trackedIn');
+		}
+		if (row.status !== undefined) {
+			errors.push('status cannot be stored on committed ledger rows; compute it via evaluateDriftClosure');
+		}
 	}
 	need(Buffer.byteLength(JSON.stringify(row)) <= ROW_MAX_BYTES, `the row is over ${ROW_MAX_BYTES} bytes`);
 	return { ok: errors.length === 0, errors };
@@ -225,6 +343,174 @@ export function rollupLedger({ file, kind, archiveDir, keepRecent = 10, openEvRe
 		throw e;
 	}
 	return { ok: true, archived: moved.length, kept: kept.length };
+}
+
+function parseDriftTsMs(ts) {
+	return isTime(ts) ? Date.parse(ts) : Number.NaN;
+}
+
+function compareDriftRows(a, b) {
+	const cmp = compareBuildRefs(a.buildRef, b.buildRef);
+	if (cmp !== null && cmp !== 0) return cmp;
+	if (Number.isFinite(a.tsMs) && Number.isFinite(b.tsMs) && a.tsMs !== b.tsMs) return a.tsMs > b.tsMs ? 1 : -1;
+	if (Number.isFinite(a.tsMs) !== Number.isFinite(b.tsMs)) return Number.isFinite(a.tsMs) ? 1 : -1;
+	return a.idx - b.idx;
+}
+
+function compareDriftBuildEntries(a, b) {
+	const cmp = compareBuildRefs(a.label, b.label);
+	if (cmp !== null && cmp !== 0) return cmp;
+	if (Number.isFinite(a.firstTsMs) && Number.isFinite(b.firstTsMs) && a.firstTsMs !== b.firstTsMs) return a.firstTsMs > b.firstTsMs ? 1 : -1;
+	if (Number.isFinite(a.firstTsMs) !== Number.isFinite(b.firstTsMs)) return Number.isFinite(a.firstTsMs) ? 1 : -1;
+	if (a.firstIdx !== b.firstIdx) return a.firstIdx - b.firstIdx;
+	return a.normKey.localeCompare(b.normKey);
+}
+
+function isDriftRowAtOrBefore(r, v) {
+	const cmp = compareBuildRefs(r.buildRef, v.buildRef);
+	if (cmp !== null) return cmp <= 0;
+	if (Number.isFinite(r.tsMs) && Number.isFinite(v.tsMs) && r.tsMs !== v.tsMs) return r.tsMs <= v.tsMs;
+	return r.idx < v.idx;
+}
+
+function isDriftRowStrictlyAfter(r, v) {
+	const cmp = compareBuildRefs(r.buildRef, v.buildRef);
+	if (cmp !== null) return cmp > 0;
+	if (Number.isFinite(r.tsMs) && Number.isFinite(v.tsMs) && r.tsMs !== v.tsMs) return r.tsMs > v.tsMs;
+	return r.idx > v.idx;
+}
+
+/**
+ * Deterministic O(N log N) closed-loop drift evaluator over findings/asks rows.
+ * Groups strictly by driftGroupKey(row) ('root:<id>'); rows without rootId are skipped.
+ * Append-only verification rows (isVerifyDriftRow) close prior occurrences without inflating counts,
+ * while standalone/found-and-fixed verify rows in a strictly newer build count as occurrences.
+ * Plain verdict==='fixed' rows without verifiedInBuild are active occurrences and mark 'regressed'
+ * when their build is strictly newer than verifiedInBuild (semver first, Date.parse(ts) fallback).
+ * Builds are deduplicated by normBuildRef(build).
+ *
+ * Args:
+ *     rows: array of validated findings/asks rows
+ *
+ * Returns:
+ *     Array of grouped drift records sorted by occurrences desc, then key asc
+ */
+export function evaluateDriftClosure(rows) {
+	if (!Array.isArray(rows)) return [];
+	const groups = new Map();
+	rows.forEach((row, idx) => {
+		const key = driftGroupKey(row);
+		if (!key) return;
+		if (NON_ACTIVE_VERDICTS.has(row.verdict)) return;
+		let g = groups.get(key);
+		if (!g) {
+			g = { key, rootId: row.rootId.trim(), rows: [] };
+			groups.set(key, g);
+		}
+		const isVerify = isVerifyDriftRow(row);
+		const buildRef = isVerify
+			? (isText(row.build) ? row.build.trim() : row.verifiedInBuild.trim())
+			: (isText(row.build) ? row.build.trim() : '');
+		const tsMs = parseDriftTsMs(row.ts);
+		const count = Number.isInteger(row.count) && row.count >= 1 ? row.count : 1;
+		g.rows.push({ row, idx, tsMs, isVerify, buildRef, count });
+	});
+
+	const out = [];
+	for (const g of groups.values()) {
+		const activeRows = g.rows.filter((r) => !r.isVerify);
+		const verifyRows = g.rows.filter((r) => r.isVerify).sort(compareDriftRows);
+		const latestVerify = verifyRows.length ? verifyRows[verifyRows.length - 1] : null;
+		const verifiedInBuild = latestVerify ? latestVerify.row.verifiedInBuild.trim() : null;
+
+		const countedVerifyRows = [];
+		let prevVerify = null;
+		for (const v of verifyRows) {
+			if (prevVerify === null) {
+				const closesPrior = activeRows.some((r) => isDriftRowAtOrBefore(r, v));
+				if (!closesPrior) countedVerifyRows.push(v);
+				prevVerify = v;
+			} else {
+				const cmp = compareBuildRefs(v.buildRef, prevVerify.buildRef);
+				if (cmp !== null && cmp > 0) {
+					const closesRecurrence = activeRows.some((r) => isDriftRowStrictlyAfter(r, prevVerify) && isDriftRowAtOrBefore(r, v));
+					if (!closesRecurrence) countedVerifyRows.push(v);
+					prevVerify = v;
+				}
+			}
+		}
+
+		const countedRows = [...activeRows, ...countedVerifyRows];
+		let occurrences = 0;
+		const buildMap = new Map();
+		for (const r of countedRows) {
+			occurrences += r.count;
+			if (r.buildRef) {
+				const nk = normBuildRef(r.buildRef);
+				const prev = buildMap.get(nk);
+				if (!prev) {
+					buildMap.set(nk, { normKey: nk, label: r.buildRef, firstTsMs: r.tsMs, firstIdx: r.idx });
+				} else {
+					if (Number.isFinite(r.tsMs) && (!Number.isFinite(prev.firstTsMs) || r.tsMs < prev.firstTsMs)) {
+						prev.firstTsMs = r.tsMs;
+					}
+					if (r.idx < prev.firstIdx) prev.firstIdx = r.idx;
+				}
+			}
+		}
+		const seenInBuilds = [...buildMap.values()].sort(compareDriftBuildEntries).map((b) => b.label);
+
+		const orderedAll = [...g.rows].sort(compareDriftRows);
+		let category = null;
+		let guardTarget = null;
+		let fixToPrevent = null;
+		let trackedIn = null;
+		let lastTs = null;
+		let lastTsMs = -Infinity;
+		for (const r of orderedAll) {
+			if (isText(r.row.category)) category = r.row.category.trim();
+			if (isText(r.row.guardTarget)) guardTarget = r.row.guardTarget.trim();
+			if (isText(r.row.fixToPrevent)) fixToPrevent = r.row.fixToPrevent.trim();
+			if (isText(r.row.trackedIn)) trackedIn = r.row.trackedIn.trim();
+			if (isText(r.row.ts)) {
+				if (Number.isFinite(r.tsMs)) {
+					if (r.tsMs >= lastTsMs) { lastTsMs = r.tsMs; lastTs = r.row.ts; }
+				} else if (lastTs === null) {
+					lastTs = r.row.ts;
+				}
+			}
+		}
+
+		let status = 'open';
+		if (latestVerify !== null) {
+			const regressed = g.rows.some(({ isVerify, ...r }) => {
+				if (isVerify) return false;
+				return isDriftRowStrictlyAfter(r, latestVerify);
+			});
+			status = regressed ? 'regressed' : 'verified';
+		} else if (trackedIn !== null) {
+			status = 'tracked';
+		}
+
+		out.push({
+			key: g.key,
+			rootId: g.rootId,
+			category,
+			guardTarget,
+			fixToPrevent,
+			trackedIn,
+			verifiedInBuild,
+			occurrences,
+			seenInBuilds,
+			firstSeenBuild: seenInBuilds.length ? seenInBuilds[0] : null,
+			lastSeenBuild: seenInBuilds.length ? seenInBuilds[seenInBuilds.length - 1] : null,
+			lastTs,
+			status,
+			liveExploring: false,
+			liveOwner: null,
+		});
+	}
+	return out.sort((a, b) => (b.occurrences - a.occurrences) || a.key.localeCompare(b.key));
 }
 
 function main(argv) {
