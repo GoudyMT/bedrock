@@ -283,7 +283,6 @@ test('classifyTier and isTier0Protected enforce 4-tier Trust Rails, Locked Plans
     'user/kit-tools/trajectory-eval-core.mjs',
     'user/kit-tools/kit-generalize.mjs',
     'user/kit-tools/shift-left-check.mjs',
-    'user/kit-tools/build-totals.mjs',
     'user/kit-tools/pr-size.mjs',
     'user/kit-tools/gear-dispatch.mjs',
     'user/kit-tools/spend-rollup.mjs',
@@ -308,7 +307,6 @@ test('classifyTier and isTier0Protected enforce 4-tier Trust Rails, Locked Plans
     ['user/kit-tools/memory-eval.mjs', 'memory'],
     ['user/kit-tools/memory-adapters/generic.mjs', 'memory'],
     ['user/kit-tools/board.mjs', 'factory-runners'],
-    ['user/kit-tools/plan-drift.mjs', 'factory-runners'],
     ['user/kit-tools/worktree-pool.mjs', 'factory-runners'],
     ['user/kit-tools/pre-b6-engine.mjs', 'factory-runners'],
     ['user/kit-tools/lanes.mjs', 'factory-runners'],
@@ -354,6 +352,8 @@ test('classifyTier and isTier0Protected enforce 4-tier Trust Rails, Locked Plans
     'user/kit-tools/contracts.mjs',
     'user/kit-tools/safe-read.mjs',
     'user/kit-tools/build-key.mjs',
+    'user/kit-tools/build-totals.mjs',
+    'user/kit-tools/plan-drift.mjs',
     'user/kit-tools/model-table.mjs',
     'user/kit-tools/unit-check.mjs',
     'user/kit-tools/recovery-rail.mjs',
@@ -1121,7 +1121,8 @@ test('R10 Option C & Fix #1: board.mjs/plan-drift.mjs stay HIGH (loop.mjs CRITIC
   assert.equal(boardInfo.tier, 'HIGH', 'user/kit-tools/board.mjs must classify HIGH, got: ' + JSON.stringify(boardInfo));
   assert.equal(boardInfo.bucket, 'factory-runners');
   assert.equal(boardInfo.autonomous, false, 'HIGH board.mjs remains Owner-gated Day 1');
-  assert.equal(classifyTier('user/kit-tools/plan-drift.mjs', REPO_ROOT), 'HIGH');
+  assert.equal(classifyTier('user/kit-tools/build-totals.mjs', REPO_ROOT), 'CRITICAL', 'closeout.mjs-imported build-totals.mjs is sealed CRITICAL');
+  assert.equal(classifyTier('user/kit-tools/plan-drift.mjs', REPO_ROOT), 'CRITICAL', 'plan-drift.mjs is sealed CRITICAL transitively via closeout.mjs -> build-totals.mjs');
   assert.equal(classifyTier('project/.claude/loop.mjs', REPO_ROOT), 'CRITICAL', 'project/.claude/loop.mjs remains CRITICAL');
   assert.equal(classifyTier('user/kit-tools/event-log.mjs', REPO_ROOT), 'CRITICAL', 'dynamically imported event-log.mjs remains CRITICAL');
   assert.equal(classifyTier('user/kit-tools/ledger.mjs', REPO_ROOT), 'CRITICAL', 'closeout.mjs-imported ledger.mjs remains CRITICAL');
@@ -1339,7 +1340,8 @@ test('R10 Option C & Fix #1: board.mjs/plan-drift.mjs stay HIGH (loop.mjs CRITIC
     else fs.rmSync(boardPath, { force: true });
   }
   assert.equal(classifyTier('user/kit-tools/board.mjs', REPO_ROOT), 'HIGH', 'live repo board.mjs remains HIGH');
-  assert.equal(classifyTier('user/kit-tools/plan-drift.mjs', REPO_ROOT), 'HIGH', 'live repo plan-drift.mjs remains HIGH');
+  assert.equal(classifyTier('user/kit-tools/plan-drift.mjs', dir, { baseSha }), 'HIGH', 'unsealed sandbox plan-drift.mjs stays HIGH via Fix #1');
+  assert.equal(classifyTier('user/kit-tools/plan-drift.mjs', REPO_ROOT), 'CRITICAL', 'live repo plan-drift.mjs is sealed CRITICAL via closeout.mjs -> build-totals.mjs');
   assert.equal(classifyTier('project/.claude/loop.mjs', REPO_ROOT), 'CRITICAL', 'live repo loop.mjs remains CRITICAL');
 
   fs.rmSync(streamTestPath);
