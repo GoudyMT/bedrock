@@ -1014,42 +1014,6 @@ function tighterTestCap(g, wasEntries, lost) {
 	return sameKeyBase.every((o) => loosened('cap', o.nums, g.nums) < 0);
 }
 
-// The loosening in a gate file against its text before: a cap or floor line removed or added (gate files only), or on a
-// matched line any number that a cap raised or a floor lowered (every number on the line counts), or any number of a line that
-// holds both kinds. Null when none.
-function gateChange(rel, before, after) {
-	const { loosened } = lib();
-	const strict = inGate(rel);
-	const wasRes = gateEntriesWith(rel, before, false);
-	const nowRes = gateEntriesWith(rel, after, true);
-	const { pairs, lost, added } = pairGateLines(wasRes.entries, nowRes.entries);
-	if (strict) {
-		if (lost.length) return { text: lost[0].text, kind: lost[0].kind, why: 'removed' };
-		const held = added.find((y) => !newWorkflowTimeoutOk(rel, y, wasRes.workflow, nowRes.workflow, lost));
-		if (held) return { text: held.text, kind: held.kind, why: 'added' };
-	} else {
-		// A test file's timeout: lines (K399 U22, 05:33Z; ruling 3, 06:17Z): more new lines of a key than the base has is a rewrite,
-		// held unless it is a tighter cap (<= min, #223-C2); a lost one is held unless the test it sat in is gone from the new text (ruling 8, 06:52Z). A new line whose key
-		// the base lacks is a new test's own line, held only beside a lost line (a rewrite such as 6e4) or when mixed.
-		const baseKeys = new Set(pairs.map(([x]) => x.key).concat(lost.map((x) => x.key)));
-		const held = added.find((y) => ((baseKeys.has(y.key) || lost.length > 0 || y.kind === 'mixed') && !tighterTestCap(y, wasRes.entries, lost)) || (y.kind === 'cap' && y.nums.some((n) => n <= 0)));
-		if (held) return { text: held.text, kind: held.kind, why: 'added' };
-		const gone = lost.filter((x) => TIMEOUT.test(x.text));
-		if (gone.length) {
-			// Ruling 9: the lost lines are no more than the drop in test starts, and no new name appears (a rename).
-			const countOk = gone.length <= startsOf(before).length - startsOf(after).length && !newNamesIn(before, after);
-			const kept = gone.find((x) => !(countOk && timeoutLossOk(before, after, x.text)));
-			if (kept) return { text: kept.text, kind: kept.kind, why: 'removed' };
-		}
-	}
-	for (const [x, y] of pairs) {
-		if ((y.untrustedTimeout && !x.untrustedTimeout) || (y.untrustedTimeout && x.untrustedTimeout && y.text !== x.text)) return { text: y.text, kind: y.kind, from: x.nums[0], to: y.nums[0], why: 'changed' };
-		const i = loosened(x.kind, x.nums, y.nums);
-		if (i >= 0) return { text: y.text, kind: y.kind, from: x.nums[i], to: y.nums[i], why: 'changed' };
-	}
-	return null;
-}
-
 const countOf = (re, text) => (text.match(re) || []).length;
 const TIMEOUT = /timeout:\s*\d/;
 

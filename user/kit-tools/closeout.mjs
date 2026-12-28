@@ -575,16 +575,6 @@ export function currentBranch(root) {
 	return b && b !== 'HEAD' ? b : '';
 }
 
-// The gate lines of file at rev that share the key of lineText (numbers masked), as sorted texts; with no key (lineText is no
-// gate line) the whole blob stands in. null when the file is not there.
-function gateKeyLinesAt(root, rev, file, lineText) {
-	const r = safeSpawn.gitRead(root, ['show', `${rev}:${file}`], { encoding: 'utf8' });
-	if (r.status !== 0) return null;
-	const gl = gateLine(file, lineText);
-	const key = gl ? gl.key : '';
-	return { key, lines: r.stdout.replace(/\r\n/g, '\n').split('\n').map((l) => gateLine(file, l)).filter((g) => g && (!key || g.key === key)).map((g) => g.text).sort() };
-}
-
 // Whether two revisions hold the same gate lines of that key, so a grant bound at one is canonical at the other.
 function sameGateKeyLines(root, revA, revB, file, lineText) {
 	void lineText;
