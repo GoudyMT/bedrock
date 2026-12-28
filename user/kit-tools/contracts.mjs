@@ -11,6 +11,7 @@ import { MODEL_CATALOG, canonicalModelId, modelFamilyOf as catalogFamilyOf, rank
 import { canonJson, isLinkPath, sameRepo } from './tool-helpers.cjs';
 import { hasSymlinkAncestor } from './safe-read.mjs';
 
+export const EVENT_SCHEMA_VERSION = 1;
 export const EVENT_MAX_BYTES = 512;
 export const BUILD_STAGE_MAX_BYTES = 400;
 export const STAGE_GRADE_MAX_BYTES = 400;
@@ -28,7 +29,8 @@ const SHA40 = /^[0-9a-f]{40}$/;
 const SHA64 = /^[0-9a-f]{64}$/;
 const HMAC64 = /^[0-9a-f]{64}$/;
 const PRINTABLE = /^[\x20-\x7e]*$/;
-const BUILD_STAGE_KEYS = Object.freeze(['at', 'kind', 'buildKey', 'build', 'stage', 'detail', 'src', 'head', 'msg']);
+const EVENT_STREAM_SLUG = /^[a-z][a-z0-9_-]{0,31}$/;
+const BUILD_STAGE_KEYS = Object.freeze(['at', 'kind', 'schemaVersion', 'stream', 'buildKey', 'build', 'stage', 'detail', 'src', 'head', 'msg']);
 const BUILD_STAGE_SRC = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 const BUILD_STAGE_HEAD = /^[0-9a-f]{7,40}$/i;
 const STAGE_GRADE_BUILD_KEY = /^[A-Za-z0-9._-]{1,64}$/;
@@ -78,6 +80,8 @@ export function validateEvent(row) {
 	const errors = [];
 	if (!EVENT_KINDS.includes(row.kind)) errors.push(`kind ${JSON.stringify(row.kind)} is not one of the ${EVENT_KINDS.length} event kinds`);
 	if (!isoOk(row.at)) errors.push('at is not an ISO time');
+	if (row.schemaVersion !== undefined && row.schemaVersion !== EVENT_SCHEMA_VERSION) errors.push(`schemaVersion must be ${EVENT_SCHEMA_VERSION}`);
+	if (row.stream !== undefined && (typeof row.stream !== 'string' || !EVENT_STREAM_SLUG.test(row.stream))) errors.push('stream is not a valid stream slug');
 	if (row.msg !== undefined && (typeof row.msg !== 'string' || row.msg.length > MSG_MAX)) errors.push(`msg is longer than ${MSG_MAX} characters`);
 	if (hasLineBreak(row)) errors.push('a field holds a newline');
 	const line = JSON.stringify(row);
@@ -729,9 +733,36 @@ export function readRedRunKey(dirs, opts = {}) {
 	return null;
 }
 
-// #21 HMAC+kid shim for memory cards, indexes, and outcome rows.
+// #21 HMAC+kid shim for memory cards, indexes, and outcome rows (#208 verbs + #230 canonical session keys).
 export const MEMORY_OUTCOME_MAX_BYTES = 512;
-export const MEMORY_OUTCOME_KINDS = Object.freeze(['mem:hit', 'mem:miss', 'mem:inject', 'mem:ack', 'mem:outcome']);
+export const MEMORY_EVENT_VERBS = Object.freeze(['mem:check', 'mem:pull', 'mem:use', 'mem:update', 'mem:dream_start', 'mem:dream_done', 'mem:miss', 'mem:abstain']);
+export const MEMORY_OUTCOME_KINDS = Object.freeze(['mem:hit', 'mem:miss', 'mem:inject', 'mem:ack', 'mem:outcome', 'mem:check', 'mem:pull', 'mem:use', 'mem:update', 'mem:dream_start', 'mem:dream_done', 'mem:abstain']);
+const PROVIDER_RE = /^[a-z][a-z0-9-]{1,23}$/;
+const PROVIDER_ALIASES = Object.freeze({ agy: 'antigravity' });
+const PROHIBITED_PROVIDER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MEMORY_OUTCOME_MODES = Object.freeze(['off', 'shadow', 'enforce']);
+
+/**
+ * Normalize provider aliases (e.g. 'agy' -> 'antigravity') so hook adapters and episode/card writers
+ * agree on one canonical provider name (#230).
+ */
+export function normalizeProvider(prov) {
+	if (typeof prov !== 'string') return null;
+	const trimmed = prov.trim().toLowerCase();
+	if (!trimmed) return null;
+	const mapped = Object.hasOwn(PROVIDER_ALIASES, trimmed) ? PROVIDER_ALIASES[trimmed] : trimmed;
+	return PROVIDER_RE.test(mapped) && !PROHIBITED_PROVIDER_KEYS.has(mapped) ? mapped : null;
+}
+
+/**
+ * Single shared canonical 16-hex session key helper (#192/#230):
+ * normalizes provider aliases ('agy' -> 'antigravity') and computes sha256("${provider}|${rawSession}")[:16].
+ */
+export function deriveCanonicalSessionKey(provider, rawSession) {
+	const normProv = normalizeProvider(provider);
+	if (!normProv || typeof rawSession !== 'string' || rawSession.trim() === '') return null;
+	return crypto.createHash('sha256').update(`${normProv}|${rawSession.trim()}`, 'utf8').digest('hex').slice(0, 16);
+}
 
 export function signMemoryRow(row, key, kid = 'k1') {
 	if (!isObject(row)) throw new TypeError('memory row must be an object');
@@ -767,7 +798,21 @@ export function validateMemoryOutcomeRow(row) {
 	const errors = [];
 	if (!isoOk(row.at)) errors.push('at is not an ISO time');
 	if (!MEMORY_OUTCOME_KINDS.includes(row.kind)) errors.push(`kind ${JSON.stringify(row.kind)} is not a memory outcome kind`);
-	if (typeof row.sessionId !== 'string' || row.sessionId.trim() === '') errors.push('sessionId is not a non-empty string');
+	if (row.sk === undefined) {
+		if (typeof row.sessionId !== 'string' || row.sessionId.trim() === '') errors.push('sessionId is not a non-empty string');
+	} else {
+		if (typeof row.sk !== 'string' || !/^[0-9a-f]{16}$/.test(row.sk)) errors.push('sk is not a 16-hex session key');
+		if (row.sessionId !== undefined && (typeof row.sessionId !== 'string' || row.sessionId.trim() === '')) errors.push('sessionId is not a non-empty string');
+	}
+	if (row.verified !== undefined && typeof row.verified !== 'boolean') errors.push('verified is not a boolean');
+	if (row.adapter !== undefined && (typeof row.adapter !== 'string' || !PROVIDER_RE.test(row.adapter) || PROHIBITED_PROVIDER_KEYS.has(row.adapter))) errors.push('adapter is not a valid adapter name');
+	if (row.mode !== undefined && !MEMORY_OUTCOME_MODES.includes(row.mode)) errors.push('mode is not off, shadow, or enforce');
+	if (row.score !== undefined && !(typeof row.score === 'number' && Number.isFinite(row.score) && row.score >= 0)) errors.push('score is not a non-negative number');
+	if (row.reason !== undefined && (typeof row.reason !== 'string' || row.reason.length > 64)) errors.push('reason is not a <=64 char string');
+	if (row.turnId !== undefined && (typeof row.turnId !== 'string' || row.turnId.length > 64)) errors.push('turnId is not a <=64 char string');
+	if (row.role !== undefined && (typeof row.role !== 'string' || row.role.length > 32)) errors.push('role is not a <=32 char string');
+	if (row.layer !== undefined && (typeof row.layer !== 'string' || row.layer.length > 32)) errors.push('layer is not a <=32 char string');
+	if (row.kid !== undefined && (typeof row.kid !== 'string' || !/^k\d+$/.test(row.kid))) errors.push('kid is not ^k\\d+$');
 	if (row.cardId !== undefined && typeof row.cardId !== 'string') errors.push('cardId is not a string');
 	if (row.stage !== undefined && typeof row.stage !== 'string') errors.push('stage is not a string');
 	if (row.outcome !== undefined && typeof row.outcome !== 'string') errors.push('outcome is not a string');
