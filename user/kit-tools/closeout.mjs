@@ -659,6 +659,7 @@ function brainTranscriptFor(sid, root = '') {
 }
 
 // Parse an Antigravity/T3 brain transcript JSONL for the latest answered ask_question / AskUserQuestion pop-up matching acts.
+// NG #93: source==="MODEL" rows are NEVER trusted, and any Yes strictly requires ownerYes.YES_RECORD(e).
 function brainPopUpAnswer(file, acts, now = Date.now()) {
 	let lines;
 	let ownerYes;
@@ -669,10 +670,11 @@ function brainPopUpAnswer(file, acts, now = Date.now()) {
 	const freshMs = Number.isFinite(ownerYes.FRESH_MS) ? ownerYes.FRESH_MS : 60 * 60 * 1000;
 	const skewMs = Number.isFinite(ownerYes.SKEW_MS) ? ownerYes.SKEW_MS : 30 * 1000;
 	const parseIso = (ts) => (typeof ts === 'string' && ISO_TS.test(ts) ? Date.parse(ts) : NaN);
+	const isModelRow = (e) => typeof e.source === 'string' && e.source.trim().toUpperCase() === 'MODEL';
 	const want = acts.map((a) => ({ raw: a, norm: squashText(a) }));
 	const asked = new Map();
 	let best = null;
-	const recordAnswer = (callId, entry, answers, at, allowYes) => {
+	const recordAnswer = (callId, entry, answers, at, hasHumanYesRecord, isExplicitDeny) => {
 		const qs = entry && entry.questions;
 		if (!Array.isArray(qs) || !answers || typeof answers !== 'object' || !Number.isFinite(at)) return;
 		if (Number.isFinite(entry.at) && at < entry.at) return;
@@ -682,21 +684,26 @@ function brainPopUpAnswer(file, acts, now = Date.now()) {
 			const labels = (Array.isArray(q.options) ? q.options : []).map((o) => (typeof o === 'string' ? o : String((o && o.label) || '')));
 			const answer = Array.isArray(answers) ? String(answers[k] ?? '') : String(answers[q.question] ?? '');
 			const twin = qs.filter((x) => x && x.question === q.question).length > 1;
-			const isYes = allowYes && withinWindow && !twin && YES_LABEL.test(answer) && labels.includes(answer) && labels.some((l) => /^no\b/i.test(l));
 			const qActs = codeSpans(q.question);
 			const matched = want.find((w) => qActs.includes(w.norm));
 			if (!matched) continue;
 			const id = qs.length > 1 ? `${callId}_q${k}` : String(callId);
-			// A Yes past the 60m window is marked expired, so it is no No: liveProof lets a bound kit-grant/3 answer for it.
-			const expiredYes = !withinWindow && allowYes && !twin && YES_LABEL.test(answer) && labels.includes(answer) && labels.some((l) => /^no\b/i.test(l)) && qActs.length === 1;
-			if (!best || at >= best.at) best = { yes: isYes && qActs.length === 1, expired: expiredYes, id, at, act: matched.raw };
+			const hasNoLabel = labels.some((l) => /^no\b/i.test(l));
+			const rawYes = !isExplicitDeny && !twin && hasNoLabel && YES_LABEL.test(answer) && labels.includes(answer) && qActs.length === 1;
+			const revokingAnswer = !rawYes;
+			const isYes = rawYes && hasHumanYesRecord && withinWindow;
+			const expiredYes = rawYes && hasHumanYesRecord && !withinWindow;
+			const unverifiedYes = rawYes && !hasHumanYesRecord;
+			if (!best || (at >= best.at && !(best.revokingAnswer && unverifiedYes))) {
+				best = { yes: isYes, expired: expiredYes, revokingAnswer, explicitNo: revokingAnswer, unverifiedYes, id, at, act: matched.raw };
+			}
 		}
 	};
 	for (const raw of lines) {
 		if (!raw) continue;
 		let e;
 		try { e = JSON.parse(raw); } catch { continue; }
-		if (!e || typeof e !== 'object' || e.isSidechain) continue;
+		if (!e || typeof e !== 'object' || e.isSidechain || isModelRow(e)) continue;
 		// Antigravity/T3 native tool_call / tool_result rows: require a prior ask_question call, matching non-empty call_id, and ISO timestamp.
 		const isNativeAsk = (e.type === 'tool_call' || e.type === 'assistant' || e.role === 'assistant' || (e.toolCall && typeof e.toolCall === 'object')) && e.type !== 'tool_result' && e.role !== 'tool';
 		const topName = String(e.name || (e.toolCall && e.toolCall.name) || '');
@@ -713,12 +720,14 @@ function brainPopUpAnswer(file, acts, now = Date.now()) {
 		const topAnswers = e.answers || (e.toolUseResult && e.toolUseResult.answers) || (e.response && e.response.answers);
 		if (e.type === 'tool_result' && typeof resCallId === 'string' && resCallId.trim() !== '' && asked.has(resCallId)) {
 			const entry = asked.get(resCallId);
-			if (entry.native && !entry.answered && (!resName || resName === 'ask_question' || resName === 'AskUserQuestion') && topAnswers && typeof topAnswers === 'object') {
+			const isDeny = e.isError === true || Boolean(e.error) || e.rejected === true || e.decision === 'deny' || Boolean(e.permissionDecision && !ownerYes.YES_RECORD(e));
+			const hasAnswers = Boolean(topAnswers && typeof topAnswers === 'object');
+			if (entry.native && !entry.answered && (!resName || resName === 'ask_question' || resName === 'AskUserQuestion') && (hasAnswers || isDeny)) {
 				const at = parseIso(e.timestamp);
 				if (Number.isFinite(at)) {
 					entry.answered = true;
-					const rejected = e.isError === true || Boolean(e.error) || e.rejected === true || e.decision === 'deny' || (e.permissionDecision !== undefined && !ownerYes.YES_RECORD(e));
-					recordAnswer(resCallId, entry, topAnswers, at, !rejected);
+					const hasYesRec = !isDeny && Boolean(ownerYes.YES_RECORD(e));
+					recordAnswer(resCallId, entry, hasAnswers ? topAnswers : {}, at, hasYesRec, isDeny);
 				}
 			}
 		}
@@ -733,11 +742,14 @@ function brainPopUpAnswer(file, acts, now = Date.now()) {
 			if (b.type === 'tool_result' && e.type === 'user' && typeof b.tool_use_id === 'string' && asked.has(b.tool_use_id)) {
 				const entry = asked.get(b.tool_use_id);
 				const r = e.toolUseResult || {};
-				if (entry.native || entry.answered || !ownerYes.YES_RECORD(e) || !r.answers || typeof r.answers !== 'object') continue;
+				const isDeny = e.isError === true || b.is_error === true || Boolean(e.error) || e.rejected === true || e.decision === 'deny' || Boolean(e.permissionDecision && !ownerYes.YES_RECORD(e));
+				const hasAnswers = Boolean(r.answers && typeof r.answers === 'object');
+				if (entry.native || entry.answered || (!hasAnswers && !isDeny)) continue;
 				const at = parseIso(e.timestamp);
 				if (Number.isFinite(at)) {
 					entry.answered = true;
-					recordAnswer(b.tool_use_id, entry, r.answers, at, true);
+					const hasYesRec = !isDeny && Boolean(ownerYes.YES_RECORD(e));
+					recordAnswer(b.tool_use_id, entry, hasAnswers ? r.answers : {}, at, hasYesRec, isDeny);
 				}
 			}
 		}
@@ -887,19 +899,22 @@ function liveProofResult(root, line, acts, grant, binding = null, now = Date.now
 		return !revokedNow(root, line.proof, acts) ? { ok: true, reason: '' } : { ok: false, reason: 'popup_revoked' };
 	}
 	const brainFile = brainTranscriptFor(sid, root);
+	let brainUnverified = false;
 	if (brainFile) {
-		// A brain transcript carries no Owner-signed binding, so its Yes stays at 60m. A Yes older than that falls through to
-		// kitGrantProof (it never short-circuits a valid kit-grant/3), while an explicit No fails closed right here.
-		const ans = brainPopUpAnswer(brainFile, acts);
-		if (ans && !ans.expired) {
-			if (!ans.yes || ans.id !== grant || ans.at !== line.proof.at || ans.act !== line.proof.act) return { ok: false, reason: 'brain_popup_mismatch' };
-			return !revokedNow(root, line.proof, acts) ? { ok: true, reason: '' } : { ok: false, reason: 'popup_revoked' };
+		const ans = brainPopUpAnswer(brainFile, acts, now);
+		if (ans) {
+			if (ans.revokingAnswer) return { ok: false, reason: 'popup_revoked' };
+			if (ans.unverifiedYes) brainUnverified = true;
+			if (!ans.expired && ans.yes && ans.id === grant && ans.at === line.proof.at && ans.act === line.proof.act) {
+				return !revokedNow(root, line.proof, acts, grant) ? { ok: true, reason: '' } : { ok: false, reason: 'popup_revoked' };
+			}
 		}
 	}
 	if (kitGrantProof(sid, line, acts, grant, root, now, binding)) {
 		return !revokedNow(root, line.proof, acts, grant) ? { ok: true, reason: '' } : { ok: false, reason: 'popup_revoked' };
 	}
-	return isCi ? { ok: true, reason: '' } : { ok: false, reason: 'popup_unreadable' };
+	if (!isCi && revokedNow(root, line.proof, acts, grant)) return { ok: false, reason: 'popup_revoked' };
+	return isCi ? { ok: true, reason: '' } : { ok: false, reason: brainUnverified ? 'brain_yes_unverified_ng93' : 'popup_unreadable' };
 }
 
 const liveProof = (root, line, acts, grant, binding = null) => liveProofResult(root, line, acts, grant, binding).ok;
@@ -921,7 +936,7 @@ const revokedNow = (root, proof, acts, grant = '') => {
 		const brainFile = brainTranscriptFor(agyCur, root);
 		if (brainFile) {
 			const later = brainPopUpAnswer(brainFile, acts);
-			if (later && !later.yes && !later.expired && later.at > proof.at) {
+			if (later && later.revokingAnswer && later.at > proof.at) {
 				persistGrantRevocation(root, gKey, later.at);
 				return true;
 			}
@@ -1313,14 +1328,167 @@ function gateHunk(root, opts, pos) {
 	}
 }
 
+function readCloseoutSpentChallenges(root, existingLines) {
+	const spent = new Set();
+	for (const l of existingLines) {
+		if (l && typeof l.grant === 'string' && l.grant.startsWith('m7:')) spent.add(l.grant.slice(3));
+	}
+	const r = safeSpawn.gitRead(root, ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
+	if (r.status !== 0 || !r.stdout.trim()) throw new Unreadable('cannot resolve git common dir for passkey spent ledger');
+	const commonDir = path.resolve(root, r.stdout.trim());
+	const guardDir = path.join(commonDir, 'kit-guard');
+	const guardSt = fs.lstatSync(guardDir, { throwIfNoEntry: false });
+	if (guardSt && (guardSt.isSymbolicLink() || !guardSt.isDirectory())) throw new Unreadable('kit-guard in git common dir is a link or not a directory');
+	const file = path.join(guardDir, 'kit-approve-spent.jsonl');
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (!st) return { spent, commonDir, guardDir, file };
+	if (st.isSymbolicLink() || !st.isFile()) throw new Unreadable('kit-approve-spent.jsonl is a link or not a plain file');
+	for (const raw of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+		if (!raw.trim()) continue;
+		let row;
+		try { row = JSON.parse(raw); } catch { throw new Unreadable('kit-approve-spent.jsonl contains invalid JSON'); }
+		if (!row || typeof row.challenge !== 'string' || !row.challenge) throw new Unreadable('kit-approve-spent.jsonl row missing challenge');
+		spent.add(row.challenge);
+	}
+	return { spent, commonDir, guardDir, file };
+}
+
+function appendCloseoutSpentChallenge(info, receipt) {
+	if (!fs.existsSync(info.guardDir)) fs.mkdirSync(info.guardDir, { recursive: true, mode: 0o700 });
+	const pst = fs.lstatSync(info.guardDir);
+	if (pst.isSymbolicLink() || !pst.isDirectory()) throw new Unreadable('kit-guard in git common dir is a link or not a directory');
+	const fst = fs.lstatSync(info.file, { throwIfNoEntry: false });
+	if (fst && (fst.isSymbolicLink() || !fst.isFile())) throw new Unreadable('kit-approve-spent.jsonl is a link or not a plain file');
+	const row = {
+		challenge: receipt.challenge,
+		act: receipt.payload.act,
+		repoCommonDirSha256: receipt.payload.repoCommonDirSha256,
+		baseSha: receipt.payload.baseSha,
+		headSha: receipt.payload.headSha,
+		spentAt: Date.now(),
+	};
+	fs.appendFileSync(info.file, `${JSON.stringify(row)}\n`, 'utf8');
+}
+
+function autoDiscoverGateRowProof(root, b, act, opts, existingLines, now = Date.now()) {
+	const usedGrants = new Set(existingLines.map((l) => (l && typeof l.grant === 'string' ? l.grant.trim() : '')).filter(Boolean));
+	let kitApprove = null;
+	try { kitApprove = require('./kit-approve.cjs'); } catch { kitApprove = null; }
+	const homeInfo = resolvePasskeyHomeForCloseout(root);
+	if (!homeInfo.ok) throw new Unreadable(homeInfo.reason);
+	const reqState = kitApprove ? kitApprove.isPasskeyRequired(root, { homeDir: homeInfo.homeDir }) : { required: false, ok: true, pins: [] };
+	if (!reqState.ok) throw new Unreadable(reqState.reason);
+	const explicitGrant = typeof opts.grant === 'string' ? opts.grant.trim() : '';
+	if (kitApprove && reqState.required && (!explicitGrant || isPasskeyGrant(explicitGrant))) {
+		const spentInfo = readCloseoutSpentChallenges(root, existingLines);
+		const hit = kitApprove.ownerActApprovalForHome(homeInfo.homeDir, [act], root, {
+			pins: reqState.pins,
+			spentChallenges: spentInfo.spent,
+		});
+		if (hit && (!explicitGrant || `m7:${hit.challenge}` === explicitGrant) && !usedGrants.has(`m7:${hit.challenge}`)) {
+			appendCloseoutSpentChallenge(spentInfo, hit.receipt);
+			const gid = `m7:${hit.challenge}`;
+			return { grant: gid, proof: { kind: 'm7', id: gid, act: hit.act, at: hit.approvedAt, receipt: hit.receipt } };
+		}
+	}
+	if (reqState.required) {
+		throw new Unreadable(`passkey_required_no_downgrade: tap ES256 passkey for ${act} first`);
+	}
+	const bindExtra = b.bindFile ? { bindFile: b.bindFile, file: b.file } : {};
+	const parsedAt = /^\d+$/.test(String(opts.at || '')) ? Number(opts.at) : (ISO_TS.test(String(opts.at || '')) ? Date.parse(opts.at) : NaN);
+	if (opts.session && explicitGrant && Number.isFinite(parsedAt)) {
+		return {
+			grant: explicitGrant,
+			proof: { session: opts.session, id: explicitGrant, act, at: parsedAt, branch: b.branch, baseSha: b.baseSha, hunkSha: b.hunkSha, ...bindExtra },
+		};
+	}
+	if (opts.session || explicitGrant || opts.at !== undefined) {
+		throw new Unreadable('gate-row needs all of --session <id> --grant <card id> --at <iso or epoch ms>, or omit all three for auto-discovery');
+	}
+	let ownerYes = null;
+	try { ownerYes = require('./owner-yes.cjs'); } catch { ownerYes = null; }
+	if (ownerYes) {
+		const claudeHome = ownerYes.home();
+		const freshMs = Number.isFinite(ownerYes.FRESH_MS) ? ownerYes.FRESH_MS : 60 * 60 * 1000;
+		const skewMs = Number.isFinite(ownerYes.SKEW_MS) ? ownerYes.SKEW_MS : 30 * 1000;
+		const wantSid = String(process.env.ANTIGRAVITY_CONVERSATION_ID || process.env.CLAUDE_CODE_SESSION_ID || '').trim();
+		if (claudeHome && path.isAbsolute(claudeHome) && !isInsideRoot(claudeHome, root)) {
+			const dir = path.join(claudeHome, 'kit-grants');
+			if (fs.existsSync(dir) && !ownerYes.throughLink(dir) && fs.lstatSync(dir).isDirectory()) {
+				let bestG = null;
+				for (const name of fs.readdirSync(dir).filter((n) => ownerYes.GRANT_FILE.test(n)).sort()) {
+					try {
+						const fp = path.join(dir, name);
+						const st = fs.lstatSync(fp);
+						if (!st.isFile() || st.isSymbolicLink() || st.size > 64 * 1024) continue;
+						const g = JSON.parse(fs.readFileSync(fp, 'utf8'));
+						if (!g || g.id !== name.slice(0, -5) || g.hash !== kitGrantHash(g) || typeof g.act !== 'string' || typeof g.card !== 'string') continue;
+						if (ownerYes.isGrantRevoked && ownerYes.isGrantRevoked(dir, g)) continue;
+						if (squashText(g.act) !== act) continue;
+						if (usedGrants.has(g.card) || usedGrants.has(g.id)) continue;
+						const gSid = String(g.conversationId || g.session || '');
+						if (!ownerYes.CONVERSATION_ID.test(gSid)) continue;
+						if (wantSid && g.session !== wantSid && g.conversationId !== wantSid) continue;
+						if (typeof g.at !== 'string' || !ISO_TS.test(g.at)) continue;
+						const atMs = Date.parse(g.at);
+						let ttl = freshMs;
+						if (isBoundGrant(g)) {
+							if (g.headSha !== undefined) continue;
+							const actFile = parseCifixGateActFile(g.act);
+							if (!actFile || typeof g.bindFile !== 'string' || !isCanonicalCloseoutRelPath(g.bindFile) || g.bindFile !== actFile) continue;
+							const same = (x, y) => String(x || '').toLowerCase() === String(y || '').toLowerCase();
+							if (g.branch !== b.branch || !same(g.baseSha, b.baseSha) || !same(g.hunkSha, b.hunkSha)) continue;
+							if (b.bindFile && g.bindFile !== b.bindFile) continue;
+							if (isBoundCifixAct(g.act)) ttl = SESSION_GRANT_TTL_MS;
+						}
+						if (!Number.isFinite(atMs) || now < atMs - skewMs || now - atMs > ttl) continue;
+						if (revokedNow(root, { session: gSid, id: g.card, act, at: atMs }, [act], g.card)) continue;
+						if (!bestG || atMs >= bestG.atMs) bestG = { g, gSid, atMs };
+					} catch { /* skip unreadable grant */ }
+				}
+				if (bestG) {
+					return {
+						grant: bestG.g.card,
+						proof: { session: bestG.gSid, id: bestG.g.card, act, at: bestG.atMs, branch: b.branch, baseSha: b.baseSha, hunkSha: b.hunkSha, ...bindExtra },
+					};
+				}
+			}
+		}
+		const candSids = [process.env.CLAUDE_CODE_SESSION_ID, process.env.ANTIGRAVITY_CONVERSATION_ID].map((s) => String(s || '').trim()).filter(Boolean);
+		for (const sid of candSids) {
+			if (popUpReadable(root, sid)) {
+				const ans = popUpAnswer([act], root, sid);
+				if (ans && ans.yes && !usedGrants.has(ans.id) && now >= ans.at - skewMs && now - ans.at <= freshMs && !revokedNow(root, { session: sid, id: ans.id, act, at: ans.at }, [act], ans.id)) {
+					return {
+						grant: ans.id,
+						proof: { session: sid, id: ans.id, act, at: ans.at, branch: b.branch, baseSha: b.baseSha, hunkSha: b.hunkSha, ...bindExtra },
+					};
+				}
+			}
+			const bf = brainTranscriptFor(sid, root);
+			if (bf) {
+				const ans = brainPopUpAnswer(bf, [act], now);
+				if (ans && ans.yes && !ans.expired && !usedGrants.has(ans.id) && !revokedNow(root, { session: sid, id: ans.id, act, at: ans.at }, [act], ans.id)) {
+					return {
+						grant: ans.id,
+						proof: { session: sid, id: ans.id, act, at: ans.at, branch: b.branch, baseSha: b.baseSha, hunkSha: b.hunkSha, ...bindExtra },
+					};
+				}
+			}
+		}
+	}
+	throw new Unreadable(`no live ES256 owner-act receipt, bound kit-grant/3, or YES_RECORD pop-up found for ${act}`);
+}
+
 // gate-row: appends the owner-yes line of one gate change to the build's cifix record, with the live binding.
 function gateRow(root, opts, pos) {
 	try {
 		const b = gateBinding(root, opts, pos[0], pos[1]);
-		const at = /^\d+$/.test(String(opts.at || '')) ? Number(opts.at) : (ISO_TS.test(String(opts.at || '')) ? Date.parse(opts.at) : NaN);
-		if (!opts.session || !opts.grant || !Number.isFinite(at)) throw new Unreadable('gate-row needs --session <id> --grant <card id> --at <iso or epoch ms>');
 		const act = squashText(opts.act || `ci-fix gate-yes ${b.file}:${b.line}`);
 		if (parseCifixGateActFile(act) !== b.bindFile) throw new Unreadable('a bound row is for a ci-fix gate-yes act matching the bound file');
+		const ver = versionOf(root);
+		const existing = cifixOf(root, ver);
+		const resolved = autoDiscoverGateRowProof(root, b, act, opts, existing ? existing.lines : []);
 		const rec = {
 			run: Number.isInteger(Number(opts.run)) ? Number(opts.run) : 0,
 			key: `gate:${b.file}:${b.line}`,
@@ -1328,10 +1496,10 @@ function gateRow(root, opts, pos) {
 			fix: 'the owner accepted this gate line change',
 			files: [b.file],
 			attempt: 1,
-			grant: opts.grant,
-			proof: { session: opts.session, id: opts.grant, act, at, branch: b.branch, baseSha: b.baseSha, hunkSha: b.hunkSha, bindFile: b.bindFile, file: b.file },
+			grant: resolved.grant,
+			proof: resolved.proof,
 		};
-		const file = path.join(root, 'docs', 'builds', `${versionOf(root)}.cifix.jsonl`);
+		const file = path.join(root, 'docs', 'builds', `${ver}.cifix.jsonl`);
 		fs.mkdirSync(path.dirname(file), { recursive: true });
 		fs.appendFileSync(file, `${JSON.stringify(rec)}\n`);
 		process.stdout.write(`owner-yes written for ${rec.key}\n`);
