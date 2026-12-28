@@ -184,6 +184,7 @@
     "scripts/doc-freshness.mjs",
     "user/kit-tools/agy-adapter.cjs",
     "user/kit-tools/audits/visuals.mjs",
+    "user/kit-tools/owner-grant.cjs",
     "user/skills/release-notes/audit.mjs"
    ],
    "tests": [
@@ -274,6 +275,7 @@
    "scripts": [],
    "tests": [
     "tests/ci-fix.test.mjs",
+    "tests/drift-emit.test.mjs",
     "tests/handoff.test.mjs"
    ],
    "workflows": []
@@ -285,6 +287,7 @@
     "tests/ci-shape.test.mjs",
     "tests/claim-anchor-lint.test.mjs",
     "tests/coherence-audit.test.mjs",
+    "tests/drift-emit.test.mjs",
     "tests/gate-seen-twice.test.mjs",
     "tests/gate-set.test.mjs",
     "tests/judgment-guard.test.mjs",
@@ -451,6 +454,7 @@
    "tests": [
     "tests/agy-adapter.test.mjs",
     "tests/aligned-2r-sweep.test.mjs",
+    "tests/drift-schema.test.mjs",
     "tests/kit-hooks.test.mjs",
     "tests/kit-install.test.mjs",
     "tests/launcher-verify.test.mjs",
@@ -564,6 +568,7 @@
     "user/skills/pre-pr-sweep/audit.mjs"
    ],
    "tests": [
+    "tests/drift-emit.test.mjs",
     "tests/handoff.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/kit-sweep-budget.test.mjs",
@@ -646,6 +651,8 @@
     "tests/ci-workflows.test.mjs",
     "tests/coherence-audit.test.mjs",
     "tests/doc-freshness.test.mjs",
+    "tests/drift-emit.test.mjs",
+    "tests/event-log.test.mjs",
     "tests/guards-hold.test.mjs",
     "tests/guards-outside.test.mjs",
     "tests/harvest-fleet-evals.test.mjs",
@@ -664,6 +671,7 @@
     "tests/launcher-verify.test.mjs",
     "tests/link-scan.test.mjs",
     "tests/lock-core.test.mjs",
+    "tests/memory-contrib.test.mjs",
     "tests/memory-curator.test.mjs",
     "tests/memory-hook-core.test.mjs",
     "tests/memory-kill.test.mjs",
@@ -691,6 +699,7 @@
     "tests/test-check-a1.test.mjs",
     "tests/test-lock.test.mjs",
     "tests/tool-helpers.test.mjs",
+    "tests/v262-seam-adversarial.test.mjs",
     "tests/vendor-parity.test.mjs",
     "tests/what-holds.test.mjs",
     "tests/worker.test.mjs"
@@ -737,6 +746,7 @@
     "tests/coherence-audit.test.mjs",
     "tests/cross-os-codeql-check.test.mjs",
     "tests/diff-residue.test.mjs",
+    "tests/drift-emit.test.mjs",
     "tests/forward-walk.test.mjs",
     "tests/gate-seen-twice.test.mjs",
     "tests/gate-set.test.mjs",
@@ -863,6 +873,7 @@
    ],
    "tests": [
     "tests/agents-cold-start.test.mjs",
+    "tests/drift-emit.test.mjs",
     "tests/kit-install.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/resume-packet.test.mjs"

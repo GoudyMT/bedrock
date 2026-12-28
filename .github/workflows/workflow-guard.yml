@@ -103,7 +103,7 @@ jobs:
                     continue
                   fi
                   idx=$((idx + 1))
-                  meta="$(gh api "repos/$REPO/contents/$jf?ref=$HEAD" --jq 'if .type == "file" and .encoding == "base64" then ("FILE\t" + ((.content // "") | gsub("[\r\n]"; ""))) elif .message == "Not Found" then "REMOVED\t" else "BAD\t" end' 2>/dev/null || echo "BAD	")"
+                  meta="$(gh api "repos/$REPO/contents/$jf?ref=$HEAD" --jq 'if .type == "file" and .encoding == "base64" then ("FILE\t" + ((.content // "") | gsub("[\r\n]"; ""))) elif .message == "Not Found" then "REMOVED\t" else "BAD\t" end' 2>/dev/null || printf 'BAD\t')"
                   kind="${meta%%$'\t'*}"
                   b64="${meta#*$'\t'}"
                   if [ "$kind" = "FILE" ]; then
