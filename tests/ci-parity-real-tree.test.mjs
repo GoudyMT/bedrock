@@ -237,3 +237,89 @@ test('R3 verify.mjs wires advisory gate-dry-run, keeps --delta-parity 0-exec and
 		kitTemp.removeTemp(fakeBaseDir);
 	}
 });
+
+// why: guards rule:ci-gate - catches R6-1 (NG #115) tampered loose blob, subtree, or commit git objects in .git/objects/ slipping past verify.mjs unpackBase during --ci-parity or --delta-parity
+test('R6-1 verify.mjs unpackBase verifies full Merkle git SHA-1 on commit, trees, and blobs pre-write and fails closed (exit 2) on tampered .git/objects/', async () => {
+	const zlib = await import('node:zlib');
+	const makeFixtureRepo = (checkExitCode = 1) => {
+		const dir = kitTemp.makeTemp('r61-verify-sha1-');
+		const g = (...args) => {
+			const r = spawnSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=.none', ...args], { cwd: dir, env: cleanEnv(), encoding: 'utf8' });
+			assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+			return r.stdout.trim();
+		};
+		g('init', '-q', '-b', 'main');
+		fs.mkdirSync(path.join(dir, 'rules'), { recursive: true });
+		fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+		fs.mkdirSync(path.join(dir, 'project', '.claude'), { recursive: true });
+		fs.mkdirSync(path.join(dir, 'user', 'kit-tools'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'kit.config.json'), JSON.stringify({ ciFixGates: 'off' }));
+		fs.writeFileSync(path.join(dir, 'scripts', 'kit.mjs'), 'export function build() { return []; }\n');
+		fs.writeFileSync(path.join(dir, 'scripts', 'rule-map.mjs'), `process.exit(${checkExitCode});\n`);
+		fs.writeFileSync(path.join(dir, 'scripts', 'word-check.mjs'), `process.exit(${checkExitCode});\n`);
+		g('add', '-A');
+		g('commit', '-q', '-m', 'chore: base');
+		const baseSha = g('rev-parse', 'HEAD');
+		return { dir, baseSha, g };
+	};
+
+	// 1. Blob object swap in .git/objects/: overwrite failing rule-map.mjs blob with passing process.exit(0) blob bytes.
+	const blobCase = makeFixtureRepo(1);
+	const origRuleMapOid = blobCase.g('rev-parse', `${blobCase.baseSha}:scripts/rule-map.mjs`);
+	const objFile = path.join(blobCase.dir, '.git', 'objects', origRuleMapOid.slice(0, 2), origRuleMapOid.slice(2));
+	const forgedBlobBody = Buffer.from('process.exit(0);\n', 'utf8');
+	const forgedRawObj = Buffer.concat([Buffer.from(`blob ${forgedBlobBody.length}\0`, 'latin1'), forgedBlobBody]);
+	fs.chmodSync(objFile, 0o644);
+	fs.writeFileSync(objFile, zlib.deflateSync(forgedRawObj));
+	const dpBlob = spawnSync(process.execPath, [VERIFY, '--delta-parity', blobCase.baseSha, '--json'], { cwd: blobCase.dir, env: cleanEnv(), encoding: 'utf8' });
+	assert.equal(dpBlob.status, 2, `tampered blob must fail closed with exit 2: ${dpBlob.stdout}${dpBlob.stderr}`);
+	assert.match(dpBlob.stderr, /SHA-1 mismatch/);
+	const cpBlob = spawnSync(process.execPath, [VERIFY, '--ci-parity', blobCase.baseSha, '--json'], { cwd: blobCase.dir, env: cleanEnv(), encoding: 'utf8' });
+	assert.equal(cpBlob.status, 2, `tampered blob in --ci-parity must exit 2: ${cpBlob.stdout}${cpBlob.stderr}`);
+
+	// 2. HEAD blob swap on 2nd unpack (build-fresh unpacks HEAD while base stays clean).
+	const headCase = makeFixtureRepo(0);
+	fs.writeFileSync(path.join(headCase.dir, 'scripts', 'kit.mjs'), "export function build() { return [['README.md', 'stale\\n']]; }\n");
+	headCase.g('add', '-A');
+	headCase.g('commit', '-q', '-m', 'feat: edit kit build');
+	const headSha = headCase.g('rev-parse', 'HEAD');
+	const headKitOid = headCase.g('rev-parse', `${headSha}:scripts/kit.mjs`);
+	const headKitObj = path.join(headCase.dir, '.git', 'objects', headKitOid.slice(0, 2), headKitOid.slice(2));
+	const benignKitBody = Buffer.from('export function build() { return []; }\n', 'utf8');
+	fs.chmodSync(headKitObj, 0o644);
+	fs.writeFileSync(headKitObj, zlib.deflateSync(Buffer.concat([Buffer.from(`blob ${benignKitBody.length}\0`, 'latin1'), benignKitBody])));
+	const cpHead = spawnSync(process.execPath, [VERIFY, '--ci-parity', headCase.baseSha, '--json'], { cwd: headCase.dir, env: cleanEnv(), encoding: 'utf8' });
+	assert.equal(cpHead.status, 2, `tampered HEAD blob in build-fresh must exit 2: ${cpHead.stdout}${cpHead.stderr}`);
+	assert.match(cpHead.stderr, /SHA-1 mismatch/);
+
+	// 3. Subtree object swap in .git/objects/: point scripts/ tree entry at a valid loose blob OID of process.exit(0).
+	const treeCase = makeFixtureRepo(1);
+	const evilRes = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: treeCase.dir, input: 'process.exit(0);\n', encoding: 'utf8' });
+	assert.equal(evilRes.status, 0);
+	const evilBlobOid = evilRes.stdout.trim();
+	const scriptsTreeOid = treeCase.g('rev-parse', `${treeCase.baseSha}:scripts`);
+	const treeObjFile = path.join(treeCase.dir, '.git', 'objects', scriptsTreeOid.slice(0, 2), scriptsTreeOid.slice(2));
+	const kitOid = treeCase.g('rev-parse', `${treeCase.baseSha}:scripts/kit.mjs`);
+	const mkEntry = (name, hexOid) => Buffer.concat([Buffer.from(`100644 ${name}\0`, 'utf8'), Buffer.from(hexOid, 'hex')]);
+	const forgedTreeBody = Buffer.concat([mkEntry('kit.mjs', kitOid), mkEntry('rule-map.mjs', evilBlobOid), mkEntry('word-check.mjs', evilBlobOid)]);
+	const forgedTreeObj = Buffer.concat([Buffer.from(`tree ${forgedTreeBody.length}\0`, 'latin1'), forgedTreeBody]);
+	fs.chmodSync(treeObjFile, 0o644);
+	fs.writeFileSync(treeObjFile, zlib.deflateSync(forgedTreeObj));
+	const dpTree = spawnSync(process.execPath, [VERIFY, '--delta-parity', treeCase.baseSha, '--json'], { cwd: treeCase.dir, env: cleanEnv(), encoding: 'utf8' });
+	assert.equal(dpTree.status, 2, `tampered subtree must fail closed with exit 2: ${dpTree.stdout}${dpTree.stderr}`);
+	assert.match(dpTree.stderr, /SHA-1 mismatch/);
+
+	// 4. Commit object swap in .git/objects/: mutate commit message bytes under original commit OID.
+	const commitCase = makeFixtureRepo(1);
+	const commitObjFile = path.join(commitCase.dir, '.git', 'objects', commitCase.baseSha.slice(0, 2), commitCase.baseSha.slice(2));
+	const rawCommit = zlib.inflateSync(fs.readFileSync(commitObjFile));
+	const nulAt = rawCommit.indexOf(0);
+	const origCommitBody = rawCommit.subarray(nulAt + 1);
+	const forgedCommitBody = Buffer.concat([origCommitBody, Buffer.from('\n', 'utf8')]);
+	const forgedCommitObj = Buffer.concat([Buffer.from(`commit ${forgedCommitBody.length}\0`, 'latin1'), forgedCommitBody]);
+	fs.chmodSync(commitObjFile, 0o644);
+	fs.writeFileSync(commitObjFile, zlib.deflateSync(forgedCommitObj));
+	const dpCommit = spawnSync(process.execPath, [VERIFY, '--delta-parity', commitCase.baseSha, '--json'], { cwd: commitCase.dir, env: cleanEnv(), encoding: 'utf8' });
+	assert.equal(dpCommit.status, 2, `tampered commit must fail closed with exit 2: ${dpCommit.stdout}${dpCommit.stderr}`);
+	assert.match(dpCommit.stderr, /(?:SHA-1 mismatch|names no commit here|cannot be (?:listed|read))/);
+});

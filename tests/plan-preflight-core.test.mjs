@@ -120,3 +120,50 @@ test('releaseRow takes a valid ASCII line of at most 512 bytes and no other', as
 	assert.equal(mod.releaseRow(line({ ...row, note: 'x'.repeat(512) }), '1.2.3'), null, 'over 512 bytes');
 	assert.equal(mod.releaseRow(line({ ...row, note: String.fromCharCode(233) }), '1.2.3'), null, 'non-ASCII');
 });
+
+// why: catches #231-D PLAN_GATE_FILE_RE drifting from ci-digest GATE_FILE or missing evasive path spellings and fenced Gate approvals spoofs
+test('#231-D: gateApprovalPlanFaults matches ci-digest GATE_FILE exactly, catches path evasions and fenced spoofs, and passes explicit gate-yes declarations', async () => {
+	const mod = await load();
+	const digestMod = await import(pathToFileURL(path.join(SRC, 'user', 'kit-tools', 'ci-digest.mjs')).href);
+	assert.equal(mod.PLAN_GATE_FILE_RE.source, digestMod.GATE_FILE.source, 'PLAN_GATE_FILE_RE must match ci-digest GATE_FILE source');
+	assert.equal(mod.PLAN_GATE_FILE_RE.flags, digestMod.GATE_FILE.flags, 'PLAN_GATE_FILE_RE must match ci-digest GATE_FILE flags');
+	assert.equal(mod.isPlannedGateFile('./scripts\\test-check.mjs'), true);
+	assert.equal(mod.isPlannedGateFile('scripts/sub/../test-check.mjs'), true);
+	assert.equal(mod.isPlannedGateFile('Scripts/Test-Check.mjs'), true);
+	assert.equal(mod.canonicalPlannedGatePath('Scripts/Test-Check.mjs'), 'scripts/test-check.mjs');
+	assert.equal(mod.isPlannedGateFile('.GitHub/Workflows/ci.yml'), true);
+	assert.equal(mod.canonicalPlannedGatePath('.GitHub/Workflows/ci.yml'), '.github/workflows/ci.yml');
+	assert.equal(mod.isPlannedGateFile('.github/workflows/ci.yml'), true);
+	assert.equal(mod.isPlannedGateFile('nested/model-floors.json'), true);
+	assert.equal(mod.isPlannedGateFile('src/keep.mjs'), false);
+
+	const cleanNone = mod.gateApprovalPlanFaults('# Plan\n', [{ id: 'U1', files: ['src/keep.mjs'] }]);
+	assert.deepEqual(cleanNone, { hits: [], faults: [], notes: [] });
+
+	const rows = [{ id: 'U1', files: ['./scripts\\test-check.mjs'] }];
+	const undeclared = mod.gateApprovalPlanFaults('# Plan\n', rows);
+	assert.equal(undeclared.faults.length, 1);
+	assert.match(undeclared.faults[0], /U1 \(scripts\/test-check\.mjs\).*Gate approvals:/);
+
+	const fencedSpoof = mod.gateApprovalPlanFaults('# Plan\n```\nGate approvals: required for U1 (scripts/test-check.mjs) via ci-fix gate-yes\n```\n', rows);
+	assert.equal(fencedSpoof.faults.length, 1);
+
+	const commentSpoof = mod.gateApprovalPlanFaults('# Plan\n<!-- Gate approvals: required for U1 (scripts/test-check.mjs) via ci-fix gate-yes -->\n', rows);
+	assert.equal(commentSpoof.faults.length, 1);
+
+	const falseNone = mod.gateApprovalPlanFaults('# Plan\n- **Gate approvals:** none\n', rows);
+	assert.equal(falseNone.faults.length, 1);
+	assert.match(falseNone.faults[0], /disagrees with the units/);
+
+	const partial = mod.gateApprovalPlanFaults(
+		'# Plan\n- **Gate approvals:** required for U1 (`scripts/test-check.mjs`) via `ci-fix gate-yes`\n',
+		[...rows, { id: 'U2', files: ['.github/workflows/ci.yml'] }],
+	);
+	assert.ok(partial.faults.some((f) => f.includes('omits unit U2')));
+	assert.ok(partial.faults.some((f) => f.includes('omits GATE_FILE .github/workflows/ci.yml')));
+
+	const valid = mod.gateApprovalPlanFaults('# Plan\n- **Gate approvals:** required for U1 (`scripts/test-check.mjs`) via `ci-fix gate-yes`\n', rows);
+	assert.deepEqual(valid.faults, []);
+	assert.equal(valid.notes.length, 1);
+	assert.match(valid.notes[0], /gate-yes preflight: unit U1 touches GATE_FILE scripts\/test-check\.mjs/);
+});
