@@ -441,72 +441,126 @@ test('lift enforces provider binding, rejects edited conversationId hash, and de
 	assert.equal(decision(lib.lift(afterHeld, afterPush, pushHome, FIXED + 1000)), 'deny', 'push-spent grant cannot lift a tool call');
 });
 
-// #225-C4: a kit-grant/3 signs the branch, the base commit and the gate hunk it was tapped for. The 4h window is the closeout
-// check's alone (closeout.test.mjs); here the tool lift and the push check keep the one-hour limit, and the CLI says so before the tap.
-const BIND = { branch: 'feat/v261', baseSha: 'a'.repeat(40), hunkSha: 'b'.repeat(64) };
+// #225-C4 -> #232-C (Option A): kit-grant/3 is ci-fix gate-yes ONLY and live-git bound to (branch, baseSha, hunkSha, bindFile) at branch tip HEAD.
+// The 4h window belongs to closeout.mjs alone; lift() and git push (kit-grant/2) strictly keep the 60m FRESH_MS ceiling.
+const GATE_FILE_REL = '.github/workflows/ci.yml';
 const GATE_ACT = 'ci-fix gate-yes .github/workflows/ci.yml:timeout-minutes: 30';
 
+function mkBoundGrantRepo(branchName = 'feat/v261') {
+	const dir = kitTemp.makeTemp('grant-bound-repo-');
+	const g = (args) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: dir, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+		return r.stdout;
+	};
+	g(['init', '-q', '-b', branchName]);
+	const wfAbs = path.join(dir, '.github', 'workflows', 'ci.yml');
+	fs.mkdirSync(path.dirname(wfAbs), { recursive: true });
+	fs.writeFileSync(wfAbs, 'name: ci\njobs:\n  test:\n    timeout-minutes: 30\n', 'utf8');
+	g(['add', GATE_FILE_REL]);
+	g(['commit', '-q', '-m', 'add workflow timeout']);
+	const baseSha = g(['rev-parse', 'HEAD']).trim().toLowerCase();
+	fs.writeFileSync(wfAbs, 'name: ci\njobs:\n  test:\n    timeout-minutes: 60\n', 'utf8');
+	g(['add', GATE_FILE_REL]);
+	g(['commit', '-q', '-m', 'raise workflow timeout with owner yes']);
+	const headSha = g(['rev-parse', 'HEAD']).trim().toLowerCase();
+	const diffOut = g(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--full-index', '--src-prefix=a/', '--dst-prefix=b/', baseSha, headSha, '--', GATE_FILE_REL]);
+	const hunkSha = require('node:crypto').createHash('sha256').update(diffOut, 'utf8').digest('hex');
+	return { dir, branch: branchName, baseSha, headSha, hunkSha, git: g };
+}
+
 // why: guards rule:outward-acts (a grant that carries a binding but whose hash does not sign it can be moved to another branch, base or hunk)
-test('#225-C4 a bound grant signs branch, baseSha and hunkSha in a kit-grant/3 hash, and an unbound grant keeps the kit-grant/2 hash', () => {
+test('#225-C4 a bound grant signs branch, baseSha, hunkSha and bindFile in a kit-grant/3 hash, and an unbound grant keeps the kit-grant/2 hash', () => {
 	const FIXED = 1700000000000;
 	const lib = grantLib();
+	const repo = mkBoundGrantRepo();
 	const plain = lib.writeGrant({ home: newHome(), session: SESSION, tool: 'Bash', act: ACT, card: 'cmsg_card1', now: FIXED });
 	assert.equal(plain.branch, undefined, 'an unbound grant carries no binding');
 	const fields = [plain.id, plain.session, '', '', plain.tool, plain.act, plain.card, plain.at];
 	assert.equal(plain.hash, require('node:crypto').createHash('sha256').update(JSON.stringify(['kit-grant/2', ...fields])).digest('hex'), 'the unbound hash is the kit-grant/2 hash');
-	const bound = lib.writeGrant({ home: newHome(), session: SESSION, tool: 'Bash', act: GATE_ACT, card: 'cmsg_card1', now: FIXED, ...BIND });
-	assert.deepEqual({ branch: bound.branch, baseSha: bound.baseSha, hunkSha: bound.hunkSha }, BIND);
-	const boundFields = [bound.id, bound.session, '', '', bound.tool, bound.act, bound.card, bound.at, BIND.branch, BIND.baseSha, BIND.hunkSha];
+	const bound = lib.writeGrant({ home: newHome(), session: SESSION, tool: 'Bash', act: GATE_ACT, card: 'cmsg_card1', now: FIXED, bind: { root: repo.dir, base: repo.baseSha, relFile: GATE_FILE_REL } });
+	const expectedBind = { branch: repo.branch, baseSha: repo.baseSha, hunkSha: repo.hunkSha, bindFile: GATE_FILE_REL };
+	assert.deepEqual({ branch: bound.branch, baseSha: bound.baseSha, hunkSha: bound.hunkSha, bindFile: bound.bindFile }, expectedBind);
+	const boundFields = [bound.id, bound.session, '', '', bound.tool, bound.act, bound.card, bound.at, repo.branch, repo.baseSha, repo.hunkSha, GATE_FILE_REL];
 	assert.equal(bound.hash, require('node:crypto').createHash('sha256').update(JSON.stringify(['kit-grant/3', ...boundFields])).digest('hex'), 'the bound hash is the kit-grant/3 hash');
-	for (const [k, v] of [['branch', 'feat/other'], ['baseSha', 'c'.repeat(40)], ['hunkSha', 'd'.repeat(64)]]) assert.notEqual(lib.hashOf({ ...bound, [k]: v }), bound.hash, `${k} is signed`);
+	for (const [k, v] of [['branch', 'feat/other'], ['baseSha', 'c'.repeat(40)], ['hunkSha', 'd'.repeat(64)], ['bindFile', '.github/workflows/other.yml']]) {
+		assert.notEqual(lib.hashOf({ ...bound, [k]: v }), bound.hash, `${k} is signed`);
+	}
 	const without = (g, ...keys) => { const c = { ...g }; for (const k of keys) delete c[k]; return c; };
-	for (const k of ['branch', 'baseSha', 'hunkSha']) assert.notEqual(lib.hashOf(without(bound, k)), bound.hash, `dropping ${k} breaks the hash`);
-	assert.notEqual(lib.hashOf(without(bound, 'branch', 'baseSha', 'hunkSha')), bound.hash, 'a grant stripped of its binding is no kit-grant/3');
-	assert.notEqual(lib.hashOf({ ...plain, ...BIND }), plain.hash, 'a binding added to a kit-grant/2 breaks it');
+	for (const k of ['branch', 'baseSha', 'hunkSha', 'bindFile']) assert.notEqual(lib.hashOf(without(bound, k)), bound.hash, `dropping ${k} breaks the hash`);
+	assert.notEqual(lib.hashOf(without(bound, 'schema', 'branch', 'baseSha', 'hunkSha', 'bindFile')), bound.hash, 'a grant stripped of its binding is no kit-grant/3');
+	assert.notEqual(lib.hashOf({ ...plain, ...expectedBind }), plain.hash, 'a binding added to a kit-grant/2 breaks it');
 	assert.equal(lib.SESSION_GRANT_TTL_MS, 4 * 60 * 60 * 1000);
 	assert.equal(lib.FRESH_MS, 60 * 60 * 1000);
 });
 
 // why: guards rule:outward-acts (a half-bound or malformed binding written into a grant)
-test('#225-C4 writeGrant refuses a half-bound grant, a bad branch, a short sha and a detached HEAD, and lowercases the shas', () => {
+test('#225-C4 writeGrant refuses caller-supplied bind fields, non-ci-fix acts, half-bound or non-canonical paths, and detached HEAD, and lowercases the shas', () => {
 	const lib = grantLib();
-	const write = (over) => lib.writeGrant({ home: newHome(), session: SESSION, tool: 'Bash', act: GATE_ACT, card: 'cmsg_card1', ...BIND, ...over });
-	for (const bad of [{ branch: undefined }, { baseSha: undefined }, { hunkSha: undefined }, { branch: 'HEAD' }, { branch: '-x' }, { branch: 'a b' }, { branch: '' }, { branch: 'x'.repeat(161) }, { baseSha: 'a'.repeat(39) }, { baseSha: 'g'.repeat(40) }, { hunkSha: 'b'.repeat(40) }, { hunkSha: 'b'.repeat(65) }]) {
-		assert.throws(() => write(bad), /branch|baseSha|hunkSha/, JSON.stringify(bad));
+	const repo = mkBoundGrantRepo();
+	for (const callerOver of [{ branch: repo.branch }, { baseSha: repo.baseSha }, { hunkSha: repo.hunkSha }, { headSha: repo.headSha }, { bindFile: GATE_FILE_REL }]) {
+		assert.throws(() => lib.writeGrant({ home: newHome(), session: SESSION, tool: 'Bash', act: GATE_ACT, card: 'cmsg_card1', ...callerOver }), /caller-supplied/, JSON.stringify(callerOver));
 	}
-	const up = write({ baseSha: 'A'.repeat(40), hunkSha: 'B'.repeat(64) });
-	assert.equal(up.baseSha, 'a'.repeat(40));
-	assert.equal(up.hunkSha, 'b'.repeat(64));
+	assert.throws(() => lib.writeGrant({ home: newHome(), session: SESSION, tool: 'Bash', act: GATE_ACT, card: 'cmsg_card1', bind: { root: repo.dir, base: repo.baseSha, end: 'HEAD', relFile: GATE_FILE_REL } }), /caller-shaped/, 'bind.end refused');
+	for (const nonGateAct of [ACT, 'git push origin refs/heads/feat/v261', 'ci-fix attempt-2 x']) {
+		assert.throws(() => lib.writeGrant({ home: newHome(), session: SESSION, tool: 'Bash', act: nonGateAct, card: 'cmsg_card1', bind: { root: repo.dir, base: repo.baseSha, relFile: GATE_FILE_REL } }), /only for ci-fix gate-yes/, nonGateAct);
+	}
+	for (const badBind of [
+		{ base: repo.baseSha, relFile: GATE_FILE_REL },
+		{ root: repo.dir, relFile: GATE_FILE_REL },
+		{ root: repo.dir, base: 'g'.repeat(40), relFile: GATE_FILE_REL },
+		{ root: repo.dir, base: repo.baseSha },
+		{ root: repo.dir, base: repo.baseSha, relFile: 'other.yml' },
+		{ root: repo.dir, base: repo.baseSha, relFile: './.github/workflows/ci.yml' },
+		{ root: repo.dir, base: repo.baseSha, relFile: '../ci.yml' },
+	]) {
+		assert.throws(() => lib.writeGrant({ home: newHome(), session: SESSION, tool: 'Bash', act: GATE_ACT, card: 'cmsg_card1', bind: badBind }), /kit-grant\/3|bindFile/, JSON.stringify(badBind));
+	}
+	const up = lib.writeGrant({ home: newHome(), session: SESSION, tool: 'Bash', act: GATE_ACT, card: 'cmsg_card1', bind: { root: repo.dir, base: repo.baseSha.toUpperCase(), relFile: GATE_FILE_REL } });
+	assert.equal(up.baseSha, repo.baseSha);
+	assert.equal(up.hunkSha, repo.hunkSha);
+	const detachedRepo = mkBoundGrantRepo();
+	detachedRepo.git(['checkout', '-q', '--detach']);
+	assert.throws(() => lib.writeGrant({ home: newHome(), session: SESSION, tool: 'Bash', act: GATE_ACT, card: 'cmsg_card1', bind: { root: detachedRepo.dir, base: detachedRepo.baseSha, relFile: GATE_FILE_REL } }), /branch tip HEAD|bind context/, 'detached HEAD refused');
 });
 
 // why: guards rule:outward-acts (the 4h window leaking to the tool lift or the push check, which keep the pop-up's own hour)
-test('#225-C4 a bound grant lifts a tool call and covers a push for 60m only, never 4h', () => {
+test('#225-C4 a bound ci-fix gate-yes grant lifts for 60m only, git push stays kit-grant/2 60m only, and v3 push grants are refused', () => {
 	const FIXED = 1700000000000;
 	const lib = grantLib();
 	const yes = require('../user/kit-tools/owner-yes.cjs');
-	const lifts = (ageMs, act) => {
+	const repo = mkBoundGrantRepo();
+	const lifts = (ageMs) => {
 		const home = newHome();
-		lib.writeGrant({ home, session: SESSION, tool: 'Bash', act, card: 'cmsg_card1', now: FIXED - ageMs, ...BIND });
-		const c = call({ tool_input: { command: act } });
-		return decision(lib.lift({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: askText('outside the push bound', c, act) } }, c, home, FIXED));
+		lib.writeGrant({ home, session: SESSION, tool: 'Bash', act: GATE_ACT, card: 'cmsg_card1', now: FIXED - ageMs, bind: { root: repo.dir, base: repo.baseSha, relFile: GATE_FILE_REL } });
+		const c = call({ cwd: repo.dir, tool_input: { command: GATE_ACT } });
+		return decision(lib.lift({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: askText('outside the push bound', c, GATE_ACT) } }, c, home, FIXED));
 	};
-	assert.equal(lifts(30 * 60 * 1000, ACT), 'allow', 'a bound grant lifts inside 60m');
-	assert.equal(lifts(61 * 60 * 1000, ACT), 'deny', 'a bound grant does not lift at 61m');
-	assert.equal(lifts(95 * 60 * 1000, ACT), 'deny', 'nor at 95m');
+	assert.equal(lifts(30 * 60 * 1000), 'allow', 'a bound ci-fix gate-yes grant lifts inside 60m');
+	assert.equal(lifts(61 * 60 * 1000), 'deny', 'a bound grant does not lift at 61m');
+	assert.equal(lifts(95 * 60 * 1000), 'deny', 'nor at 95m');
 	const pushAct = 'git push origin refs/heads/feat/v261';
-	const covered = (ageMs, mutate) => {
+	const coveredV2 = (ageMs, mutate) => {
 		const home = newHome();
-		const g = lib.writeGrant({ home, session: SESSION, tool: 'Bash', act: pushAct, card: 'cmsg_card1', now: FIXED - ageMs, provider: 'claude', conversationId: SESSION, ...BIND });
+		const g = lib.writeGrant({ home, session: SESSION, tool: 'Bash', act: pushAct, card: 'cmsg_card1', now: FIXED - ageMs, provider: 'claude', conversationId: SESSION });
 		if (mutate) {
 			const f = path.join(home, 'kit-grants', `${g.id}.json`);
 			fs.writeFileSync(f, JSON.stringify(mutate(JSON.parse(fs.readFileSync(f, 'utf8')))));
 		}
 		return yes.pushCheck({ home, refs: ['refs/heads/feat/v261'], now: FIXED, sessionId: SESSION, provider: 'claude', remote: 'origin' }).ok;
 	};
-	assert.equal(covered(30 * 60 * 1000), true, 'the push check reads a kit-grant/3 inside 60m');
-	assert.equal(covered(61 * 60 * 1000), false, 'and not past it');
-	assert.equal(covered(30 * 60 * 1000, (g) => ({ ...g, hunkSha: 'f'.repeat(64) })), false, 'a tampered hunk breaks the push check hash');
-	assert.equal(covered(30 * 60 * 1000, (g) => { const c = { ...g }; delete c.branch; return c; }), false, 'a grant with its branch removed breaks the hash');
+	assert.equal(coveredV2(30 * 60 * 1000), true, 'the push check reads an unbound kit-grant/2 inside 60m');
+	assert.equal(coveredV2(61 * 60 * 1000), false, 'and not past 60m');
+	assert.equal(coveredV2(30 * 60 * 1000, (g) => ({ ...g, card: 'cmsg_tampered' })), false, 'a tampered grant breaks the push check hash');
+	const plantedHome = newHome();
+	const plantedDir = path.join(plantedHome, 'kit-grants');
+	fs.mkdirSync(plantedDir, { recursive: true, mode: 0o700 });
+	const plantedPushV3 = { schema: 'kit-grant/3', id: 'e'.repeat(64), session: SESSION, provider: 'claude', conversationId: SESSION, tool: 'Bash', act: pushAct, card: 'cmsg_card1', at: new Date(FIXED - 10 * 60 * 1000).toISOString(), branch: repo.branch, baseSha: repo.baseSha, hunkSha: repo.hunkSha };
+	plantedPushV3.hash = lib.hashOf(plantedPushV3);
+	fs.writeFileSync(path.join(plantedDir, `${plantedPushV3.id}.json`), JSON.stringify(plantedPushV3));
+	assert.equal(yes.pushCheck({ home: plantedHome, refs: ['refs/heads/feat/v261'], now: FIXED, sessionId: SESSION, provider: 'claude', remote: 'origin' }).ok, false, 'pushCheck rejects planted v3 push grant even inside 60m');
+	const pushCall = call({ cwd: repo.dir, provider: 'claude', tool_input: { command: pushAct } });
+	assert.equal(decision(lib.lift({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: askText('outside the push bound', pushCall, pushAct) } }, pushCall, plantedHome, FIXED)), 'deny', 'lift rejects planted v3 push grant even inside 60m');
 });
 
 // why: pin: the owner reads the window and the binding before the tap; a card that says 60m for a 4h grant or 4h for a 60m one misleads the owner
@@ -514,33 +568,38 @@ test('#225-C4 the card text names the binding and says 4h only for a bound ci-fi
 	const lib = grantLib();
 	assert.equal(typeof lib.formatOwnerCardPrompt, 'function', 'formatOwnerCardPrompt is exported');
 	assert.equal(typeof lib.isBoundCifixAct, 'function', 'isBoundCifixAct is exported');
-	const bound = lib.formatOwnerCardPrompt({ act: GATE_ACT, ...BIND });
+	const sampleBind = { branch: 'feat/v261', baseSha: 'a'.repeat(40), hunkSha: 'b'.repeat(64), bindFile: GATE_FILE_REL };
+	const bound = lib.formatOwnerCardPrompt({ act: GATE_ACT, ...sampleBind });
 	assert.match(bound, /TTL 4h/);
-	for (const v of Object.values(BIND)) assert.ok(bound.includes(v), `the card names ${v}`);
-	assert.match(lib.formatOwnerCardPrompt({ act: 'KIT_PUSH_APPROVED=1 git push origin main', ...BIND }), /TTL 60m/);
+	for (const v of Object.values(sampleBind)) assert.ok(bound.includes(v), `the card names ${v}`);
+	assert.throws(() => lib.formatOwnerCardPrompt({ act: 'KIT_PUSH_APPROVED=1 git push origin main', ...sampleBind }), /only for ci-fix gate-yes/, 'bound git push card is refused');
 	assert.match(lib.formatOwnerCardPrompt({ act: ACT }), /TTL 60m/);
 	assert.doesNotMatch(lib.formatOwnerCardPrompt({ act: ACT }), /4h/);
-	assert.throws(() => lib.formatOwnerCardPrompt({ act: GATE_ACT, branch: BIND.branch }), /baseSha|hunkSha/, 'a half-bound card is refused');
+	assert.throws(() => lib.formatOwnerCardPrompt({ act: GATE_ACT, branch: sampleBind.branch }), /baseSha|hunkSha/, 'a half-bound card is refused');
+	assert.throws(() => lib.formatOwnerCardPrompt({ act: GATE_ACT, branch: sampleBind.branch, baseSha: sampleBind.baseSha, hunkSha: sampleBind.hunkSha }), /bindFile/, 'missing bindFile is refused');
 	assert.equal(lib.isBoundCifixAct('ci-fix   gate-yes x:1'), true);
 	assert.equal(lib.isBoundCifixAct('ci-fix attempt-2 x'), false);
 	assert.equal(lib.isBoundCifixAct('timeout: 30000,'), false);
 });
 
 // why: guards rule:outward-acts (grant.mjs writing a half-bound grant, writing before the card text, or printing a window the closeout check will not give)
-test('#225-C4 grant.mjs --prompt prints the card and writes nothing, a bound gate-yes grant says 4h, and a half-bound grant is refused', () => {
-	const flags = ['--branch', BIND.branch, '--base-sha', BIND.baseSha, '--hunk-sha', BIND.hunkSha];
+test('#225-C4 grant.mjs --prompt prints the card and writes nothing, a bound gate-yes grant says 4h, and caller-bind or bound non-gate acts are refused', () => {
+	const repo = mkBoundGrantRepo();
+	const liveFlags = ['--repo', repo.dir, '--base', repo.baseSha, '--file', GATE_FILE_REL];
 	const home = newHome();
 	const run = (args) => spawnSync(process.execPath, [GRANT_CLI, ...args], { encoding: 'utf8', env: { ...ENV, KIT_CLAUDE_HOME: home } });
-	const prompt = run(['--prompt', SESSION, 'Bash', GATE_ACT, ...flags]);
+	const prompt = run(['--prompt', SESSION, 'Bash', GATE_ACT, ...liveFlags]);
 	assert.equal(prompt.status, 0, prompt.stderr);
 	assert.match(prompt.stdout, /Owner card prompt \(before tap\): .*TTL 4h/);
 	assert.equal(fs.existsSync(path.join(home, 'kit-grants')), false, '--prompt needs no card id and writes no grant');
 	const noCard = run([SESSION, 'Bash', GATE_ACT]);
 	assert.equal(noCard.status, 2, 'a grant with no card id is a usage error');
-	const half = run([SESSION, 'Bash', GATE_ACT, 'cmsg_card1', 'claude', SESSION, '--branch', BIND.branch]);
-	assert.equal(half.status, 1, half.stdout + half.stderr);
+	for (const refusedFlags of [['--branch', repo.branch], [`--branch=${repo.branch}`], ['--end', 'HEAD'], ['--end=HEAD'], ['--repo', repo.dir, '--base', repo.baseSha]]) {
+		const r = run([SESSION, 'Bash', GATE_ACT, 'cmsg_card1', 'claude', SESSION, ...refusedFlags]);
+		assert.equal(r.status, 1, r.stdout + r.stderr);
+	}
 	assert.equal(fs.existsSync(path.join(home, 'kit-grants')) && fs.readdirSync(path.join(home, 'kit-grants')).length > 0, false, 'a refused grant writes nothing');
-	const tap = run([SESSION, 'Bash', GATE_ACT, 'cmsg_card1', 'claude', SESSION, ...flags]);
+	const tap = run([SESSION, 'Bash', GATE_ACT, 'cmsg_card1', 'claude', SESSION, ...liveFlags]);
 	assert.equal(tap.status, 0, tap.stderr);
 	assert.ok(tap.stdout.indexOf('Owner card prompt') < tap.stdout.indexOf('Grant '), 'the card text prints before the grant record');
 	assert.match(tap.stdout, /granted at \S+, good until \S+ \(4h\)/);
@@ -548,6 +607,66 @@ test('#225-C4 grant.mjs --prompt prints the card and writes nothing, a bound gat
 	assert.equal(unbound.status, 0, unbound.stderr);
 	assert.match(unbound.stdout, /\(60m\)/);
 	assert.doesNotMatch(unbound.stdout, /4h/);
-	const boundOther = run([SESSION, 'Bash', ACT, 'cmsg_card3', 'claude', SESSION, ...flags]);
-	assert.match(boundOther.stdout, /\(60m\)/, 'a bound grant on any other act stays at 60m');
+	const boundOther = run([SESSION, 'Bash', ACT, 'cmsg_card3', 'claude', SESSION, ...liveFlags]);
+	assert.equal(boundOther.status, 1, 'a bound grant on any non-ci-fix act is refused');
+});
+
+// why: catches #232-C bound kit-grant/3 staying valid in lift() after a 1-line edit, branch switch, detached HEAD, or base rebase
+test('#232-C 1-line edit, branch switch, detached HEAD, and base rebase void bound kit-grant/3 in lift() even inside 30m', () => {
+	const FIXED = 1700000000000;
+	const lib = grantLib();
+	const repo = mkBoundGrantRepo('feat/u2-lift-void');
+	const home = newHome();
+	lib.writeGrant({ home, session: SESSION, tool: 'Bash', act: GATE_ACT, card: 'cmsg_u2_void', now: FIXED, bind: { root: repo.dir, base: repo.baseSha, relFile: GATE_FILE_REL } });
+	const tryLift = (id) => {
+		const c = call({ cwd: repo.dir, tool_use_id: id, tool_input: { command: GATE_ACT } });
+		return decision(lib.lift({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: askText('outside the gate bound', c, GATE_ACT) } }, c, home, FIXED + 10 * 60 * 1000));
+	};
+	const wfAbs = path.join(repo.dir, '.github', 'workflows', 'ci.yml');
+	fs.appendFileSync(wfAbs, '# 1-line comment edit voids hunkSha\n');
+	repo.git(['add', GATE_FILE_REL]);
+	repo.git(['commit', '-q', '-m', '1-line edit']);
+	assert.equal(tryLift('toolu_u2_edit'), 'deny', '1-line edit voids bound grant in lift');
+	repo.git(['reset', '--hard', repo.headSha]);
+
+	repo.git(['checkout', '-q', '-b', 'feat/other-branch']);
+	assert.equal(tryLift('toolu_u2_branch'), 'deny', 'branch switch voids bound grant in lift');
+
+	repo.git(['checkout', '-q', '--detach', repo.headSha]);
+	assert.equal(tryLift('toolu_u2_detach'), 'deny', 'detached HEAD voids bound grant in lift');
+
+	repo.git(['checkout', '-q', '-B', repo.branch, repo.headSha]);
+	assert.equal(tryLift('toolu_u2_restored'), 'allow', 'restoring exact branch and hunk allows once');
+});
+
+// why: catches #232-C grant.mjs revoke tombstones failing to block lift() and both owner-yes.cjs copies across sessions
+test('#232-C grant.mjs revoke writes id, hash, and card tombstones blocking lift() and both owner-yes.cjs copies', () => {
+	const FIXED = 1700000000000;
+	const lib = grantLib();
+	const userYes = require('../user/kit-tools/owner-yes.cjs');
+	const projYes = require('../project/.claude/owner-yes.cjs');
+	const repo = mkBoundGrantRepo('feat/u2-revoke');
+	const home = newHome();
+	const pushAct = 'git push origin refs/heads/feat/u2-revoke';
+	const pushG = lib.writeGrant({ home, session: SESSION, provider: 'claude', conversationId: SESSION, tool: 'Bash', act: pushAct, card: 'card-u2-push-rev', now: FIXED });
+	const gateG = lib.writeGrant({ home, session: SESSION, provider: 'claude', conversationId: SESSION, tool: 'Bash', act: GATE_ACT, card: 'card-u2-gate-rev', now: FIXED, bind: { root: repo.dir, base: repo.baseSha, relFile: GATE_FILE_REL } });
+	assert.equal(userYes.pushCheck({ home, refs: ['refs/heads/feat/u2-revoke'], now: FIXED + 5 * 60 * 1000, sessionId: SESSION, provider: 'claude', remote: 'origin' }).ok, true);
+	assert.equal(projYes.pushCheck({ home, refs: ['refs/heads/feat/u2-revoke'], now: FIXED + 5 * 60 * 1000, sessionId: SESSION, provider: 'claude', remote: 'origin' }).ok, true);
+
+	const runCli = (args) => spawnSync(process.execPath, [GRANT_CLI, ...args], { encoding: 'utf8', env: { ...ENV, KIT_CLAUDE_HOME: home } });
+	const revPush = runCli(['revoke', pushG.hash]);
+	assert.equal(revPush.status, 0, revPush.stderr);
+	const revGate = runCli(['revoke', gateG.card]);
+	assert.equal(revGate.status, 0, revGate.stderr);
+	const gDir = path.join(home, 'kit-grants');
+	assert.equal(fs.existsSync(path.join(gDir, `${pushG.hash}.revoked`)), true, 'push hash tombstone exists');
+	assert.equal(fs.existsSync(path.join(gDir, `${pushG.id}.revoked`)), true, 'push id tombstone exists');
+	assert.equal(fs.existsSync(path.join(gDir, `${gateG.hash}.revoked`)), true, 'gate hash tombstone exists');
+	assert.equal(fs.existsSync(path.join(gDir, `${gateG.id}.revoked`)), true, 'gate id tombstone exists');
+	assert.equal(fs.existsSync(path.join(gDir, userYes.cardTombstoneName(gateG.card))), true, 'gate card tombstone exists');
+
+	assert.equal(userYes.pushCheck({ home, refs: ['refs/heads/feat/u2-revoke'], now: FIXED + 5 * 60 * 1000, sessionId: SESSION, provider: 'claude', remote: 'origin' }).ok, false, 'user owner-yes.cjs blocks revoked push grant');
+	assert.equal(projYes.pushCheck({ home, refs: ['refs/heads/feat/u2-revoke'], now: FIXED + 5 * 60 * 1000, sessionId: SESSION, provider: 'claude', remote: 'origin' }).ok, false, 'project owner-yes.cjs blocks revoked push grant');
+	const c = call({ cwd: repo.dir, provider: 'claude', tool_use_id: 'toolu_u2_rev_lift', tool_input: { command: GATE_ACT } });
+	assert.equal(decision(lib.lift({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: askText('outside the gate bound', c, GATE_ACT) } }, c, home, FIXED + 5 * 60 * 1000)), 'deny', 'lift() blocks revoked bound gate grant');
 });
