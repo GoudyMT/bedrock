@@ -540,3 +540,118 @@ test('EVT-0434 appendEventBestEffort never throws, skips CI/test/KIT_NO_DASHBOAR
 	});
 	assert.equal(exhausted.ok, false, 'returns ok false when retries exhaust without throwing');
 });
+
+// why: guards rule:security-standards (U9 #207-P1/#208 Seam 3: lock-free tailEvents filter/drainRotated/512 KiB cap and rotateEventsIfNeeded under withEventsLock)
+test('U9 tailEvents supports options/filter/drainRotated, caps reads at 512 KiB, and rotateEventsIfNeeded rotates under withEventsLock', async () => {
+	const mod = await load();
+	need(mod, ['appendEvent', 'tailEvents', 'rotateEventsIfNeeded']);
+	const c = commonDir();
+
+	// No-op when file does not exist
+	assert.deepEqual(mod.rotateEventsIfNeeded(c, 100), { rotated: false });
+	assert.deepEqual(mod.tailEvents(c, { offset: 0, drainRotated: true }), { rows: [], offset: 0 });
+
+	mod.appendEvent(c, { kind: 'hook', schemaVersion: 1, stream: 'alpha', msg: 'row-1' });
+	mod.appendEvent(c, { kind: 'hook', schemaVersion: 1, stream: 'beta', msg: 'row-2' });
+	mod.appendEvent(c, { kind: 'build-stage', schemaVersion: 1, stream: 'pipeline', buildKey: 'v2.6.2', stage: 'Build', detail: 'start' });
+
+	// Size <= maxBytes does not rotate
+	assert.deepEqual(mod.rotateEventsIfNeeded(c, 1024 * 1024), { rotated: false });
+
+	// Filter by stream, kind, buildKey, and function predicate
+	const byStream = mod.tailEvents(c, 0, { filter: { stream: 'alpha' } });
+	assert.deepEqual(byStream.rows.map((r) => r.msg), ['row-1']);
+	const byKind = mod.tailEvents(c, { offset: 0, filter: { kind: 'build-stage' } });
+	assert.equal(byKind.rows.length, 1);
+	assert.equal(byKind.rows[0].buildKey, 'v2.6.2');
+	const byBuildKey = mod.tailEvents(c, { offset: 0, filter: { buildKey: 'v2.6.2' } });
+	assert.equal(byBuildKey.rows.length, 1);
+	const byFn = mod.tailEvents(c, 0, { filter: (r) => r.stream === 'beta' });
+	assert.deepEqual(byFn.rows.map((r) => r.msg), ['row-2']);
+
+	// Incremental offset with filter
+	mod.appendEvent(c, { kind: 'hook', schemaVersion: 1, stream: 'alpha', msg: 'row-4' });
+	const inc = mod.tailEvents(c, byStream.offset, { filter: { stream: 'alpha' } });
+	assert.deepEqual(inc.rows.map((r) => r.msg), ['row-4']);
+
+	// Rotate under withEventsLock and drain .1.jsonl + active
+	const activePath = path.join(c, 'kit-events.jsonl');
+	const beforeSt = fs.lstatSync(activePath, { bigint: true });
+	const rot = mod.rotateEventsIfNeeded(c, 1);
+	assert.equal(rot.rotated, true);
+	assert.equal(rot.swappedOk, true);
+	assert.ok(rot.bytes > 0);
+	const rotSt = fs.lstatSync(path.join(c, 'kit-events.1.jsonl'), { bigint: true });
+	assert.equal(rotSt.dev, beforeSt.dev);
+	assert.equal(rotSt.ino, beforeSt.ino);
+
+	mod.appendEvent(c, { kind: 'hook', schemaVersion: 1, stream: 'alpha', msg: 'row-5' });
+	const drainedAll = mod.tailEvents(c, { offset: 0, drainRotated: true });
+	assert.equal(drainedAll.rows.length, 5);
+	assert.equal(drainedAll.rows[4].msg, 'row-5');
+	const drainedAlpha = mod.tailEvents(c, { offset: 0, drainRotated: true, filter: { stream: 'alpha' } });
+	assert.deepEqual(drainedAlpha.rows.map((r) => r.msg), ['row-1', 'row-4', 'row-5']);
+	// drainRotated only drains at offset 0 (incremental reads read active only)
+	const afterDrain = mod.tailEvents(c, { offset: drainedAll.offset, drainRotated: true });
+	assert.equal(afterDrain.rows.length, 0);
+
+	// 512 KiB hard read cap: write > 600 KiB of rows, verify first read <= 512 KiB and second read finishes cleanly
+	const cCap = commonDir();
+	const bigFile = path.join(cCap, 'kit-events.jsonl');
+	const oneLine = `${JSON.stringify({ kind: 'hook', at: AT, schemaVersion: 1, stream: 'cap', msg: 'm'.repeat(120) })}\n`;
+	const lineBytes = Buffer.byteLength(oneLine, 'utf8');
+	const count = Math.ceil((600 * 1024) / lineBytes);
+	fs.writeFileSync(bigFile, oneLine.repeat(count), 'utf8');
+	const chunk1 = mod.tailEvents(cCap, 0, { maxBytes: 1024 * 1024 });
+	assert.ok(chunk1.offset > 0 && chunk1.offset <= 512 * 1024, `512 KiB cap must bound read, got offset=${chunk1.offset}`);
+	assert.ok(chunk1.rows.length < count, 'first read must stop at <= 512 KiB');
+	const chunk2 = mod.tailEvents(cCap, chunk1.offset);
+	assert.equal(chunk1.rows.length + chunk2.rows.length, count, 'incremental reads drain all rows without loss');
+	assert.equal(chunk2.offset, fs.statSync(bigFile).size);
+});
+
+// why: guards rule:security-standards (U9 fail-closed exitCode=2 on symlink/junction ancestors, hardlinks, and non-regular files in tailEvents and rotateEventsIfNeeded)
+test('U9 tailEvents and rotateEventsIfNeeded fail closed with exitCode 2 and hookFault on symlink, junction, hardlink, and directory', async () => {
+	const mod = await load();
+	need(mod, ['appendEvent', 'tailEvents', 'rotateEventsIfNeeded']);
+
+	const assertFault = (fn, label) => {
+		let err = null;
+		try { fn(); } catch (e) { err = e; }
+		assert.ok(err && err.exitCode === 2 && err.hookFault === true, `${label}: expected exitCode=2 and hookFault=true, got ${err && err.message}`);
+	};
+
+	// 1. Hardlink (nlink > 1) at kit-events.jsonl -> tailEvents and rotateEventsIfNeeded both fail closed
+	const cHard = commonDir();
+	mod.appendEvent(cHard, { kind: 'hook', at: AT, msg: 'hard-1' });
+	const hardTwin = path.join(cHard, 'twin-events.jsonl');
+	fs.linkSync(path.join(cHard, 'kit-events.jsonl'), hardTwin);
+	assertFault(() => mod.tailEvents(cHard, 0), 'tailEvents hardlinked active');
+	assertFault(() => mod.rotateEventsIfNeeded(cHard, 1), 'rotateEventsIfNeeded hardlinked active');
+	fs.rmSync(hardTwin, { force: true });
+
+	// 2. Hardlink at kit-events.1.jsonl -> drainRotated and rotateEventsIfNeeded both fail closed
+	mod.rotateEventsIfNeeded(cHard, 1);
+	mod.appendEvent(cHard, { kind: 'hook', at: AT, msg: 'hard-2' });
+	const rotTwin = path.join(cHard, 'twin-rot.jsonl');
+	fs.linkSync(path.join(cHard, 'kit-events.1.jsonl'), rotTwin);
+	assertFault(() => mod.tailEvents(cHard, { offset: 0, drainRotated: true }), 'tailEvents hardlinked rotated');
+	assertFault(() => mod.rotateEventsIfNeeded(cHard, 1), 'rotateEventsIfNeeded hardlinked rotated');
+	fs.rmSync(rotTwin, { force: true });
+
+	// 3. Directory in place of kit-events.jsonl -> fail closed
+	const cDir = commonDir();
+	fs.mkdirSync(path.join(cDir, 'kit-events.jsonl'));
+	assertFault(() => mod.tailEvents(cDir, 0), 'tailEvents directory');
+	assertFault(() => mod.rotateEventsIfNeeded(cDir, 1), 'rotateEventsIfNeeded directory');
+
+	// 4. Junction/symlink at common folder -> hasSymlinkAncestor fails closed
+	const cBase = commonDir();
+	const realTarget = path.join(cBase, 'real-common');
+	fs.mkdirSync(realTarget);
+	mod.appendEvent(realTarget, { kind: 'hook', at: AT, msg: 'through-link' });
+	const linkCommon = path.join(cBase, 'linked-common');
+	fs.symlinkSync(realTarget, linkCommon, process.platform === 'win32' ? 'junction' : 'dir');
+	assertFault(() => mod.tailEvents(linkCommon, 0), 'tailEvents linked common');
+	assertFault(() => mod.rotateEventsIfNeeded(linkCommon, 1), 'rotateEventsIfNeeded linked common');
+});

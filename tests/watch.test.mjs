@@ -385,3 +385,76 @@ test('EVT-0289 SPOF-18 notifyCommand passes the text as one argument on macOS an
 	const none = () => { throw new Error('not found'); };
 	assert.equal(notifyCommand(text, { platform: 'linux', find: none }), null);
 });
+
+// why: guards rule:outward-acts (U9 #207-P1/#208 Seam 3: opt-in cooldownMs/groupKey skips on watch-off/KIT_NO_DASHBOARD=1/CI/test while keeping permanent-once, deliver CLI, and linkedPath intact)
+test('U9 escalate supports opt-in cooldownMs and groupKey, skips on watch-off/KIT_NO_DASHBOARD/CI/test, and keeps permanent-once and linkedPath intact', async () => {
+	const { escalate } = await import('../user/kit-tools/watch.mjs');
+	const dir = kitTemp.makeTemp('watch-cooldown-');
+	let nowMs = NOW;
+	const alerts = [];
+	const pushes = [];
+	const deps = { dir, alert: (t) => alerts.push(t), push: (t) => pushes.push(t), now: () => nowMs, env: {} };
+
+	// First cooldown alert fires; second within window for same groupKey is suppressed; after window fires again
+	assert.equal(escalate({ act: 'cd-1', groupKey: 'grp-a', cooldownMs: 5000, text: 'first' }, deps), true);
+	nowMs += 2000;
+	assert.equal(escalate({ act: 'cd-2', groupKey: 'grp-a', cooldownMs: 5000, text: 'suppressed' }, deps), false);
+	// Different groupKey fires independently
+	assert.equal(escalate({ act: 'cd-other', groupKey: 'grp-b', cooldownMs: 5000, text: 'other-group' }, deps), true);
+	nowMs += 3000;
+	// Exactly at 5000ms boundary for grp-a, cooldown has elapsed (same act or new act both allowed)
+	assert.equal(escalate({ act: 'cd-1', groupKey: 'grp-a', cooldownMs: 5000, text: 'after-window' }, deps), true);
+	assert.deepEqual(alerts, ['first', 'other-group', 'after-window']);
+	assert.equal(pushes.length, 3);
+
+	// Missing groupKey defaults to act
+	nowMs += 10000;
+	assert.equal(escalate({ act: 'solo-cd', cooldownMs: 4000, text: 'solo-1' }, deps), true);
+	nowMs += 1000;
+	assert.equal(escalate({ act: 'solo-cd', cooldownMs: 4000, text: 'solo-2' }, deps), false);
+	nowMs += 3500;
+	assert.equal(escalate({ act: 'solo-cd', cooldownMs: 4000, text: 'solo-3' }, deps), true);
+	assert.equal(alerts.length, 5);
+
+	// Skip env gates: KIT_NO_DASHBOARD=1, CI, GITHUB_ACTIONS, NODE_TEST_CONTEXT
+	nowMs += 10000;
+	for (const skipEnv of [{ KIT_NO_DASHBOARD: '1' }, { CI: 'true' }, { GITHUB_ACTIONS: 'true' }, { NODE_TEST_CONTEXT: 'child-v8' }]) {
+		assert.equal(
+			escalate({ act: 'cd-skip', groupKey: 'grp-skip', cooldownMs: 5000, text: 'skipped' }, { ...deps, env: skipEnv }),
+			false,
+			`cooldown escalate must skip under ${JSON.stringify(skipEnv)}`,
+		);
+	}
+	assert.equal(alerts.length, 5);
+
+	// Prototype pollution keys rejected safely
+	for (const badKey of ['__proto__', 'constructor', 'prototype']) {
+		assert.equal(escalate({ act: 'cd-proto', groupKey: badKey, cooldownMs: 5000, text: 'bad' }, deps), false);
+	}
+	assert.equal(alerts.length, 5);
+
+	// Permanent-once default still works without cooldownMs even when env has NODE_TEST_CONTEXT
+	assert.equal(escalate({ act: 'perm-1', text: 'once-only' }, { ...deps, env: { NODE_TEST_CONTEXT: '1' } }), true);
+	assert.equal(escalate({ act: 'perm-1', text: 'once-only' }, { ...deps, env: { NODE_TEST_CONTEXT: '1' } }), false);
+	assert.equal(alerts.length, 6);
+
+	// watch-off suppresses cooldown alerts and logs alerted:false
+	nowMs += 10000;
+	fs.writeFileSync(path.join(dir, 'watch-off'), '');
+	assert.equal(escalate({ act: 'cd-off', groupKey: 'grp-off', cooldownMs: 5000, text: 'muted' }, deps), false);
+	assert.equal(alerts.length, 6);
+	const logRows = fs.readFileSync(path.join(dir, 'watch.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	const lastLog = logRows[logRows.length - 1];
+	assert.equal(lastLog.act, 'cd-off');
+	assert.equal(lastLog.groupKey, 'grp-off');
+	assert.equal(lastLog.alerted, false);
+
+	// linkedPath junction guard blocks cooldown mode with 0 writes to link target
+	const base = kitTemp.makeTemp('watch-cd-link-');
+	const target = path.join(base, 'target');
+	fs.mkdirSync(target);
+	const linked = path.join(base, 'linked-watch');
+	fs.symlinkSync(target, linked, process.platform === 'win32' ? 'junction' : 'dir');
+	assert.equal(escalate({ act: 'cd-link', groupKey: 'grp-link', cooldownMs: 5000, text: 'blocked' }, { ...deps, dir: linked }), false);
+	assert.deepEqual(fs.readdirSync(target), [], 'no files written through linked watch folder');
+});
