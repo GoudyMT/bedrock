@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.6.2 - Trust Rails (2026-12-28)
+
+Front-loads 4-tier trust rails, rename-safe gate hygiene, sticky revocation, Merkle base verification, pipeline stage scorecards, memory value attribution, and unified drift and runs ledgers into one critical release.
+
+### Added
+- Adds 4-tier trust rails across local guard, pre-push, and trusted-main CI, rename-safe gate pairing with 1-for-1 claims and tombstones, safe proof fallthrough, gate-file preflight, and Merkle base checks.
+- Adds stage-scorecard.mjs grading with emitters, event schemaVersion=1 and 8 MEMORY_EVENT_VERBS, non-blocking recordMemHit with adapter forwarding, L3 provenance in memory-contrib.mjs, and safe tailEvents with watch cooldown.
+- Unifies RECORD_PATHS and AFTER_SWEEP across merge-gate.mjs and closeout.mjs, adds closed-loop drift closure in ledger.mjs, live drift-emit.mjs with passkey-safe locks, and recordBuildRun KPIs in build-totals.mjs.
+
 ## 2.6.1 - Gate Hygiene (2026-12-26)
 
 Eliminates 23 helper duplicates, adds a shared bounded safe file reader and WebAuthn ES256 passkey owner-act, and shifts build-record, cross-OS, per-unit test-check, release-visuals, and skill-symlink gates left before push.
