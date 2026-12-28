@@ -333,7 +333,7 @@ test('closeout.mjs askProblems enforces DRIFT-SCHEMA on docs/ledger/asks.jsonl',
 	assert.equal(gotGood.problems.some((p) => /asks\.jsonl/i.test(p)), false, JSON.stringify(gotGood.problems));
 });
 
-// why: catches Target 2 RECORD_PATHS/AFTER_SWEEP drift between merge-gate and closeout or post-sweep code edits bypassing codeTreeSha
+// why: guards rule:standing-grants - catches Target 2 RECORD_PATHS/AFTER_SWEEP drift between merge-gate and closeout or post-sweep code edits bypassing codeTreeSha
 test('Target 2 unified RECORD_PATHS and AFTER_SWEEP keep merge-gate and closeout in lockstep while faulting code edits', () => {
 	const expectedLedgerPaths = [
 		'docs/ledger/runs.jsonl',

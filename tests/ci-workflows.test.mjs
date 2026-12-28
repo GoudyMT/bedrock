@@ -324,14 +324,14 @@ test('workflow-guard run block exits as the owner label rules say, under bash wi
 	const lines = g.split('\n');
 	const at = lines.findIndex((l) => l === '        run: |');
 	const dir = kitTemp.makeTemp('guard-s8f1-');
-	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *"/git/trees/"*) printf \'OK\\n%s\\n\' "$STUB_TREE_SYMLINKS" | sed \'/^$/d\' ;;\n *"/tarball/"*) [ -f "$PWD/stub-main.tgz" ] || git -C "' + path.resolve('.').replace(/\\/g, '/') + '" archive --format=tar.gz --prefix=repo/ HEAD > "$PWD/stub-main.tgz"; cat "$PWD/stub-main.tgz" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
 	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
 	const base = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'labeled', LABEL: 'owner-approved', HEAD: 'aaa', SENDER: 'owner', OWNER: 'owner', STUB_ROWS: 'F .github/workflows/ci.yml', STUB_NOW: 'aaa' };
 	const code = (over) => spawnSync('bash', ['run.sh'], { cwd: dir, env: { ...base, ...over }, encoding: 'utf8' }).status;
 	assert.equal(code({}), 0, 'the owner label on the current head passes');
 	assert.equal(code({ SENDER: 'dev' }), 1, 'a label from a non-owner fails');
 	assert.equal(code({ STUB_NOW: 'bbb' }), 1, 'a head that moved since the label fails');
-	assert.equal(code({ STUB_ROWS: 'F docs/guide.md' }), 0, 'allowlisted path passes with no label');
+	assert.equal(code({ STUB_ROWS: 'F src/app.js' }), 0, 'no protected path passes with no label');
 	assert.equal(code({ ACTION: 'synchronize' }), 1, 'a protected path on a non-label event fails');
 });
 
@@ -362,8 +362,7 @@ test('U3a ci-install-check D2 covers 21/21 known-bad guard matrix and unrecorded
 	assert.match(src, /say\([^\n]*unrecorded[^\n]*skill-less|say\([^\n]*skill-less[^\n]*unrecorded/, 'D2 reports the probe of an unrecorded repo with no skill'); // pin: 1 (CI prints it)
 });
 
-// why: catches a PR that loosens its own merge approvals with no owner label
-// planted: {"file":".github/workflows/workflow-guard.yml","was":"(^|/)\\.claude/(approvals\\.ya?ml$|classifiers/)","to":"^\\.claude/(approvals\\.ya?ml$|classifiers/)"}
+// why: guards rule:outward-acts - catches a PR that loosens its own merge approvals with no owner label
 test('U3a K487 K505 ci.yml and workflow-guard.yml enforce protected .claude/approvals and ci-budget envelopes -> U3a-S6', async () => {
 	const { spawnSync } = await import('node:child_process');
 	const bash = process.platform === 'win32' ? (() => {

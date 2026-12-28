@@ -125,6 +125,7 @@ test('releaseRow takes a valid ASCII line of at most 512 bytes and no other', as
 test('#231-D: gateApprovalPlanFaults matches ci-digest GATE_FILE exactly, catches path evasions and fenced spoofs, and passes explicit gate-yes declarations', async () => {
 	const mod = await load();
 	const digestMod = await import(pathToFileURL(path.join(SRC, 'user', 'kit-tools', 'ci-digest.mjs')).href);
+	assert.ok(mod.PLAN_GATE_FILE_RE instanceof RegExp, 'PLAN_GATE_FILE_RE must be exported');
 	assert.equal(mod.PLAN_GATE_FILE_RE.source, digestMod.GATE_FILE.source, 'PLAN_GATE_FILE_RE must match ci-digest GATE_FILE source');
 	assert.equal(mod.PLAN_GATE_FILE_RE.flags, digestMod.GATE_FILE.flags, 'PLAN_GATE_FILE_RE must match ci-digest GATE_FILE flags');
 	assert.equal(mod.isPlannedGateFile('./scripts\\test-check.mjs'), true);

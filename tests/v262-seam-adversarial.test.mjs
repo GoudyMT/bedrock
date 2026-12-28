@@ -142,6 +142,8 @@ test('U5+U7 seam: canonical sk, kill-first tamper, N2 lock bound/reclaim, scrubb
 	const kill = await import(pathToFileURL(MEM_KILL).href);
 	const contracts = await import(pathToFileURL(CONTRACTS).href);
 	const claude = await import(pathToFileURL(CLAUDE_ADAPTER).href);
+	assert.equal(typeof m.recordMemHit, 'function', 'recordMemHit must be exported');
+	assert.equal(typeof contracts.deriveCanonicalSessionKey, 'function', 'deriveCanonicalSessionKey must be exported');
 
 	const dir = tmpDir('v262-u7-');
 	const common = path.join(dir, '.git');
@@ -322,6 +324,7 @@ test('U5+U7 seam: canonical sk, kill-first tamper, N2 lock bound/reclaim, scrubb
 test('U4+U5+U9 seam: event-log safe tail/rotate/512 KiB cap/symlink+hardlink fail-closed and watch.mjs cooldown/linkedPath', async () => {
 	const el = await import(pathToFileURL(EVENT_LOG).href);
 	const w = await import(pathToFileURL(WATCH).href);
+	assert.equal(typeof el.rotateEventsIfNeeded, 'function', 'rotateEventsIfNeeded must be exported');
 	const c = tmpDir('v262-u9-');
 
 	// Write U4 stage-grade + U5 schemaVersion/stream rows

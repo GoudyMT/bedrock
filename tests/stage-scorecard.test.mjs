@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
+import * as sc from '../user/kit-tools/stage-scorecard.mjs';
 
 kitTemp.sessionRoot();
 const MOD = path.resolve('user/kit-tools/stage-scorecard.mjs');
@@ -16,7 +17,6 @@ const commonDir = () => fs.realpathSync.native(kitTemp.makeTemp('v262-scorecard-
 
 // why: catches rubric drift against results/v2.6.0-wrapup-timelapse.md calibration (Build A+, Sweep A+, CI D+, Release D+, 80/20 split)
 test('gradeStage and computeTimeSplit calibrate against v2.6.0 wrapup timelapse (including Release 62m/3p -> 64 D+) and healthy v2.6.1 target', async () => {
-	const sc = await import(pathToFileURL(MOD).href);
 	assert.equal(sc.STAGE_GRADE_SCHEMA_VERSION, 1);
 	assert.deepEqual([...sc.STAGE_ORDER], ['Build', 'Sweep', 'CI', 'Release']);
 	assert.equal(sc.DEFAULT_SPLIT_TARGET, '80/20');
@@ -69,7 +69,6 @@ test('gradeStage and computeTimeSplit calibrate against v2.6.0 wrapup timelapse 
 // why: catches fail-closed validation regressions, v2.6.1 U2 schemaVersion/stream forward-compat, and single-source-of-truth split enforcement
 test('validateStageGradeEvent fails closed on secrets/free-text/buildPct and is forward-compatible with v2.6.1 U2 schemaVersion + stream', async () => {
 	const contracts = await import(pathToFileURL(CONTRACTS).href);
-	const sc = await import(pathToFileURL(MOD).href);
 	const valid = sc.buildStageGradeEvent({
 		buildKey: 'v2.6.2',
 		stage: 'CI',
@@ -137,7 +136,6 @@ test('validateStageGradeEvent fails closed on secrets/free-text/buildPct and is 
 
 // why: catches symlink/junction attacks on kit-events.jsonl or kit.config.json failing open instead of exitCode 2 hookFault
 test('emitStageGrade, readStageScorecard, and resolveSplitTarget refuse symlinks fail-closed with exitCode 2', async () => {
-	const sc = await import(pathToFileURL(MOD).href);
 	const c = commonDir();
 	const target = path.join(c, 'precious-target');
 	const eventsLink = path.join(c, 'kit-events.jsonl');
@@ -168,7 +166,6 @@ test('emitStageGrade, readStageScorecard, and resolveSplitTarget refuse symlinks
 
 // why: catches P1-A / P1-1 mechanical event wiring: real loop.mjs bounds.json step names + hook rows must classify Build, Sweep, CI, Release accurately (never mapping every loop done to Release)
 test('real loop.mjs bounds.json steps and hook rows derive Build, Sweep, CI, Release spans, active state, and complete flag accurately', async () => {
-	const sc = await import(pathToFileURL(MOD).href);
 	const el = await import(pathToFileURL(EVENT_LOG).href);
 	const c = commonDir();
 
@@ -261,7 +258,6 @@ test('real loop.mjs bounds.json steps and hook rows derive Build, Sweep, CI, Rel
 // why: catches P2-A buildKey split between loop.mjs (item/--build-key) and git hooks (branch slug)
 // Note: exercises real project/.claude/loop.mjs (requires Batch 2 Owner-TTY patch 03-u4-owner-tty.patch applied).
 test('P2-A: loop.mjs start and done emit one unified buildKey and scorecard links branch-slug + bare item buckets', async () => {
-	const sc = await import(pathToFileURL(MOD).href);
 	const el = await import(pathToFileURL(EVENT_LOG).href);
 
 	// 1. Real loop.mjs entrypoint test: start + done proof both emit the exact same buildKey
@@ -321,7 +317,6 @@ test('P2-A: loop.mjs start and done emit one unified buildKey and scorecard link
 
 // why: catches P2-B wrap-up leak: fix commits (commit-msg/unit-check/name-check) and dashboard open (S0/src:open) during Sweep/CI must NOT switch clock back to Build
 test('P2-B: fix commits and dashboard open during Sweep or CI stay in wrap-up and never inflate Build duration', async () => {
-	const sc = await import(pathToFileURL(MOD).href);
 	const el = await import(pathToFileURL(EVENT_LOG).href);
 	const c = commonDir();
 
@@ -358,7 +353,6 @@ test('P2-B: fix commits and dashboard open during Sweep or CI stay in wrap-up an
 
 // why: catches P2-C sync freezing stage values so subsequent CI/Sweep retries never update the scorecard
 test('P2-C: sync does not freeze stage values; subsequent CI retry updates live read and delta re-sync without double counting', async () => {
-	const sc = await import(pathToFileURL(MOD).href);
 	const el = await import(pathToFileURL(EVENT_LOG).href);
 	const c = commonDir();
 
@@ -407,7 +401,6 @@ test('P2-C: sync does not freeze stage values; subsequent CI retry updates live 
 
 // why: catches P2-5 retry accumulation, P2-6 numeric timestamp comparison (+05:00 vs Z), P2-7 partial build met=null, and P2-8 active stage pill state
 test('retries accumulate durations/pushes, timestamps sort numerically across offsets, partial builds report met:null, and active state works', async () => {
-	const sc = await import(pathToFileURL(MOD).href);
 	const c = commonDir();
 
 	// Partial build: only Build complete -> complete:false, met:null (never falsely green mid-build)
@@ -450,7 +443,6 @@ test('retries accumulate durations/pushes, timestamps sort numerically across of
 
 // why: catches drift between emitter and BOTH v2.7.0 consumers (Tab 6 Scorecard plug-in + 4th Top-Bar Health Pill)
 test('emitStageGrade + readStageScorecard serve both Tab 6 Scorecard and 4th Top-Bar Health Pill with history and malformed-line tolerance', async () => {
-	const sc = await import(pathToFileURL(MOD).href);
 	const c = commonDir();
 
 	// Empty state
@@ -505,7 +497,6 @@ test('emitStageGrade + readStageScorecard serve both Tab 6 Scorecard and 4th Top
 
 // why: catches P2-4 CLI repoRoot propagation for kit.config.json 85/15 and 90/10 targets, plus bestEffort CI skip
 test('CLI emit/read/sync honor --repo-root kit.config.json splitTarget (85/15 and 90/10) and bestEffort skips in CI', async () => {
-	const sc = await import(pathToFileURL(MOD).href);
 	const c = commonDir();
 	const repo85 = commonDir();
 	const repo90 = commonDir();
@@ -533,7 +524,6 @@ test('CLI emit/read/sync honor --repo-root kit.config.json splitTarget (85/15 an
 
 // why: catches P1-B: an early draft PR push during Build (CLAUDE.md:25, reviews-and-findings.md:32) must stay in Build and never flip sticky inWrapUp into CI
 test('P1-B: early draft PR push during Build stays in Build until build loop done, keeping Build time, 80/20 split, and active pill accurate', async () => {
-	const sc = await import(pathToFileURL(MOD).href);
 	const el = await import(pathToFileURL(EVENT_LOG).href);
 	const c = commonDir();
 
@@ -597,7 +587,6 @@ test('P1-B: early draft PR push during Build stays in Build until build loop don
 
 // why: catches P2-D: approve.mjs emits stage:'sweep' detail:'pass' on contract approval (Sweep START) and stage:'sweep-outcome' detail:'pass' when Sweep ENDS
 test('P2-D: approve.mjs sweep+pass keeps Sweep active during the sweep run and closes only on sweep-outcome+pass (or sweep loop done)', async () => {
-	const sc = await import(pathToFileURL(MOD).href);
 	const el = await import(pathToFileURL(EVENT_LOG).href);
 	const c = commonDir();
 
@@ -642,7 +631,6 @@ test('P2-D: approve.mjs sweep+pass keeps Sweep active during the sweep run and c
 // why: catches P2-E: default branchBuildKey() path when --build-key is omitted AND mismatched custom --build-key linking with branch hook rows
 // Note: exercises real project/.claude/loop.mjs (requires Batch 2 Owner-TTY patch 03-u4-owner-tty.patch applied).
 test('P2-E: real loop.mjs omitting --build-key executes branchBuildKey() and links hook rows; mismatched custom --build-key links via S0 branch tag', async () => {
-	const sc = await import(pathToFileURL(MOD).href);
 	const el = await import(pathToFileURL(EVENT_LOG).href);
 
 	const makeLoopRepo = (branchName) => {
@@ -729,7 +717,6 @@ test('P2-E: real loop.mjs omitting --build-key executes branchBuildKey() and lin
 
 // why: catches P2-F: refused pushes from project/.githooks/pre-push (detail:'fail:<stage>') must NOT count as real pushes or add push penalties
 test('P2-F: failed pre-push rows (detail fail:<stage>) never count as pushes or add CI/Release/Build push penalties', async () => {
-	const sc = await import(pathToFileURL(MOD).href);
 	const el = await import(pathToFileURL(EVENT_LOG).href);
 	const c = commonDir();
 
@@ -794,7 +781,6 @@ test('P2-F: failed pre-push rows (detail fail:<stage>) never count as pushes or 
 
 // why: catches P2-G wrap-up latch regressions (Fable R4 traces): mid-build sweep must yield Build 105m + Sweep 15m, and pre-loop-start push must not turn Build into 0m / CI 125m
 test('P2-G: loop run wrap-up latch holds until build closes (mid-build sweep -> Build 105m, Sweep 15m; pre-loop-start push reopens Build)', async () => {
-	const sc = await import(pathToFileURL(MOD).href);
 	const el = await import(pathToFileURL(EVENT_LOG).href);
 
 	// Trace 1 (Fable R4): mid-build sweep during a loop run
@@ -836,7 +822,6 @@ test('P2-G: loop run wrap-up latch holds until build closes (mid-build sweep -> 
 
 // why: catches P2-H: trailing main/master/build rows must never hijack default selectedKey or pollute history[], while --build main remains queryable
 test('P2-H: non-build keys (main, master, build) are excluded from default selection, history[], and default sync, but explicit --build main works', async () => {
-	const sc = await import(pathToFileURL(MOD).href);
 	const el = await import(pathToFileURL(EVENT_LOG).href);
 	const c = commonDir();
 
@@ -961,7 +946,6 @@ test('P1-C live emitters: pre-push fallbacks and refs/tags/* tag buildKey emit c
 
 // why: catches P1-C real-git Release boundary fallback, kit-push.log dedup against live pre-push rows, and symlink refusal on kit-push.log
 test('P1-C fallback: real git merge/tag fallback completes Release, kit-push.log dedupes against live pre-push rows, and symlinked kit-push.log fails closed', async () => {
-	const sc = await import(pathToFileURL(MOD).href);
 	const el = await import(pathToFileURL(EVENT_LOG).href);
 
 	const git = (cwd, args, envExtra = {}) => {
@@ -1033,7 +1017,6 @@ test('P1-C fallback: real git merge/tag fallback completes Release, kit-push.log
 
 // why: catches P1-C real-log regressions against actual v2.6.0 (feat-v260-open-rails) and v2.6.1 (feat-v261-gate-hygiene) event + push + merge/tag timelines
 test('Real-log replay (v2.6.0 + v2.6.1): both sanitized real timelines reach complete:true across all 4 stages with calibrated CI/Sweep metrics', async () => {
-	const sc = await import(pathToFileURL(MOD).href);
 	const el = await import(pathToFileURL(EVENT_LOG).href);
 	const c = commonDir();
 
@@ -1131,7 +1114,6 @@ test('Real-log replay (v2.6.0 + v2.6.1): both sanitized real timelines reach com
 
 // why: catches FORBIDDEN_BUILD_KEYS / prototype pollution / traversal buildKeys slipping into stage-grade rows or CLI grade/flag faults
 test('FORBIDDEN_BUILD_KEYS and traversal buildKeys are rejected fail-closed and CLI grade returns deterministic output', async () => {
-	const sc = await import(pathToFileURL(MOD).href);
 	for (const badKey of ['.', '..', '__proto__', 'constructor', 'prototype', 'a..b', '-lead']) {
 		assert.throws(
 			() => sc.buildStageGradeEvent({ buildKey: badKey, stage: 'Build', durMin: 10, files: 1, units: 1, pushes: 0 }),
