@@ -26,6 +26,7 @@
 // The gate words and the per-line compare are read from ci-digest.mjs, the one home closeout.mjs reads too.
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 
 const OPEN = 'kit-guard-open.log';
@@ -648,9 +649,119 @@ function shellWrites(ctx, command) {
 const WORKFLOW_FILE = /^\.github\/workflows\/.+\.ya?ml$/i;
 
 // The gate lines of a file's text (ci-digest.mjs gateLine: the one reader of cap, floor and mixed lines).
+function stripStartTitle232(lineStr, title) {
+	if (typeof lineStr !== 'string' || typeof title !== 'string' || !title || title === '?') return String(lineStr || '');
+	for (const q of ["'", '"', '`']) {
+		const esc = title.replace(/\\/g, '\\\\').split(q).join(`\\${q}`);
+		const lit = `${q}${esc}${q}`;
+		const pos = lineStr.indexOf(lit);
+		if (pos >= 0) return `${lineStr.slice(0, pos)}${q}${q}${lineStr.slice(pos + lit.length)}`;
+	}
+	return lineStr;
+}
+
+function enclosingTestMeta(spans, rawLines, lineIdx) {
+	if (!Array.isArray(spans) || spans.length === 0) {
+		return { enclosingTitle: '', testIndex: -1, spanFrom: -1, spanBodyHash: '' };
+	}
+	let hitIdx = -1;
+	for (let k = 0; k < spans.length; k++) {
+		const s = spans[k];
+		if (s && typeof s.from === 'number' && typeof s.to === 'number' && s.from <= lineIdx && lineIdx <= s.to) {
+			hitIdx = k;
+		}
+	}
+	if (hitIdx < 0) return { enclosingTitle: '', testIndex: -1, spanFrom: -1, spanBodyHash: '' };
+	const s = spans[hitIdx];
+	const enclosingTitle = String(s.name || '');
+	const spanLines = Array.isArray(rawLines) ? rawLines.slice(s.from, s.to + 1) : [];
+	if (spanLines.length > 0) spanLines[0] = stripStartTitle232(spanLines[0], enclosingTitle);
+	const normBody = spanLines
+		.join('\n')
+		.replace(/timeout\s*:\s*\d+(?:\.\d+)?/g, 'timeout: #')
+		.replace(/[ \t]+/g, ' ')
+		.trim();
+	const spanBodyHash = crypto.createHash('sha256').update(normBody, 'utf8').digest('hex').slice(0, 16);
+	return { enclosingTitle, testIndex: hitIdx, spanFrom: s.from, spanBodyHash };
+}
+
+function pairRenamedTestLines(pairs, lost, added, wasStarts, nowStarts) {
+	if (!Array.isArray(lost) || !Array.isArray(added) || lost.length === 0 || added.length === 0) {
+		return { pairs, lost, added };
+	}
+	const ws = Array.isArray(wasStarts) ? wasStarts : [];
+	const ns = Array.isArray(nowStarts) ? nowStarts : [];
+	if (ws.length === 0 || ws.length !== ns.length) {
+		return { pairs, lost, added };
+	}
+	const wasNames = new Set(ws.map((s) => s && String(s.name || '')).filter(Boolean));
+	const nowNames = new Set(ns.map((s) => s && String(s.name || '')).filter(Boolean));
+	const usedLost = new Set();
+	const usedAdded = new Set();
+	const extraPairs = [];
+	for (let li = 0; li < lost.length; li++) {
+		const x = lost[li];
+		const oldT = x && x.enclosingTitle ? String(x.enclosingTitle) : '';
+		const xRKey = x && (x.renameKey || x.baseKey);
+		if (!oldT || oldT === '?' || nowNames.has(oldT) || !xRKey || typeof x.testIndex !== 'number' || x.testIndex < 0 || !x.spanBodyHash) continue;
+		for (let ai = 0; ai < added.length; ai++) {
+			if (usedAdded.has(ai)) continue;
+			const y = added[ai];
+			const newT = y && y.enclosingTitle ? String(y.enclosingTitle) : '';
+			const yRKey = y && (y.renameKey || y.baseKey);
+			if (!newT || newT === '?' || wasNames.has(newT) || !yRKey || typeof y.testIndex !== 'number' || y.testIndex < 0 || !y.spanBodyHash) continue;
+			if (x.testIndex !== y.testIndex) continue;
+			if (x.spanBodyHash !== y.spanBodyHash) continue;
+			if (x.kind !== y.kind || xRKey !== yRKey) continue;
+			usedLost.add(li);
+			usedAdded.add(ai);
+			extraPairs.push([x, y]);
+			break;
+		}
+	}
+	if (extraPairs.length === 0) return { pairs, lost, added };
+	return {
+		pairs: pairs.concat(extraPairs),
+		lost: lost.filter((_, i) => !usedLost.has(i)),
+		added: added.filter((_, i) => !usedAdded.has(i)),
+	};
+}
+
 function gateEntries(rel, text) {
 	const { gateLine } = lib();
-	return lf(text).split('\n').map((line) => gateLine(rel, line)).filter(Boolean);
+	const rawLines = lf(text).split('\n');
+	if (!TEST_FILE.test(rel)) return rawLines.map((line) => gateLine(rel, line)).filter(Boolean);
+	let spans = [];
+	try { spans = spansOf(text); } catch { spans = []; }
+	const nameCounts = new Map();
+	for (const s of spans) {
+		const nm = s && s.name ? String(s.name) : '';
+		nameCounts.set(nm, (nameCounts.get(nm) || 0) + 1);
+	}
+	return rawLines.map((line, idx) => {
+		const g = gateLine(rel, line);
+		if (!g) return null;
+		const meta = enclosingTestMeta(spans, rawLines, idx);
+		const baseKey = g.key;
+		const renameKey = (meta.spanFrom === idx && meta.enclosingTitle && meta.enclosingTitle !== '?')
+			? stripStartTitle232(baseKey, meta.enclosingTitle).replace(/[ \t]+/g, ' ').trim()
+			: baseKey;
+		let titleTag = '';
+		if (meta.testIndex >= 0 || meta.enclosingTitle) {
+			const dupOrAnon = !meta.enclosingTitle || meta.enclosingTitle === '?' || (nameCounts.get(meta.enclosingTitle) || 0) > 1;
+			const sig = dupOrAnon ? `${meta.enclosingTitle}\u0000${meta.spanBodyHash}` : meta.enclosingTitle;
+			titleTag = `::t=${crypto.createHash('sha256').update(sig, 'utf8').digest('hex').slice(0, 12)}`;
+		}
+		return {
+			...g,
+			baseKey,
+			renameKey,
+			scopedKey: baseKey + titleTag,
+			enclosingTitle: meta.enclosingTitle,
+			testIndex: meta.testIndex,
+			spanBodyHash: meta.spanBodyHash,
+		};
+	}).filter(Boolean);
 }
 
 // Checks whether a non-block-scalar YAML line under jobs: contains any unclosed double or single quote
@@ -847,7 +958,7 @@ function pairGateLines(was, now) {
 		}
 		return 0;
 	};
-	const groupOf = (x) => `${x.scope ?? ''}\0${x.key}`;
+	const groupOf = (x) => `${x.scope ?? ''}\0${x.scopedKey ?? x.key}`;
 	const numSig = (x) => x.nums.join(',');
 	const pairs = [];
 	const lost = [];
@@ -897,7 +1008,8 @@ function tighterTestCap(g, wasEntries, lost) {
 	const { loosened } = lib();
 	if (lost.length > 0 || g.kind !== 'cap' || g.nums.length === 0) return false;
 	if (!g.nums.every((n) => Number.isFinite(n) && n > 0)) return false;
-	const sameKeyBase = wasEntries.filter((o) => o.key === g.key);
+	const gBaseKey = g.baseKey ?? g.key;
+	const sameKeyBase = wasEntries.filter((o) => (o.baseKey ?? o.key) === gBaseKey);
 	if (sameKeyBase.length === 0) return false;
 	return sameKeyBase.every((o) => loosened('cap', o.nums, g.nums) < 0);
 }
@@ -1163,8 +1275,8 @@ function judge(ctx, w) {
 	if (!w.bash && gate && !w.exists) return `Held for the owner: ${w.rel} is a new gate file. Fix the cost at its source first, or put a separate cap to the owner as a choice.`;
 	if (!w.bash && gate && w.unmatched) return `Held for the owner: the edit to ${w.rel} does not match its text, so its numbers cannot be checked. Fix the cost at its source first, or put a separate cap to the owner as a choice.`;
 	if (!w.bash && (gate || timeoutEdit)) {
-		const change = gateChange(k, w.before, w.after);
-		if (change) return gateText(w.rel, change, ctx.input);
+		const changes = gateChanges(k, w.before, w.after);
+		if (changes.length) return gateTextBatch(w.rel, changes, ctx.input);
 	}
 	return null;
 }
@@ -1190,4 +1302,55 @@ function check(input) {
 	return null;
 }
 
-module.exports = { check, scanJs, startsOf, newNamesIn, timeoutLossOk, pairGateLines, yamlJobScopes, gateEntriesWith, newWorkflowTimeoutOk, tighterTestCap };
+function gateChanges(rel, before, after) {
+	const { loosened } = lib();
+	const strict = inGate(rel);
+	const wasRes = gateEntriesWith(rel, before, false);
+	const nowRes = gateEntriesWith(rel, after, true);
+	const rawPaired = pairGateLines(wasRes.entries, nowRes.entries);
+	const { pairs, lost, added } = (!strict && TEST_FILE.test(rel))
+		? pairRenamedTestLines(rawPaired.pairs, rawPaired.lost, rawPaired.added, startsOf(before), startsOf(after))
+		: rawPaired;
+	const out = [];
+	if (strict) {
+		for (const x of lost) out.push({ text: x.text, kind: x.kind, why: 'removed' });
+		for (const y of added) {
+			if (!newWorkflowTimeoutOk(rel, y, wasRes.workflow, nowRes.workflow, lost)) out.push({ text: y.text, kind: y.kind, why: 'added' });
+		}
+	} else {
+		const baseKeys = new Set(pairs.map(([x]) => x.baseKey ?? x.key).concat(lost.map((x) => x.baseKey ?? x.key)));
+		for (const y of added) {
+			if (((baseKeys.has(y.baseKey ?? y.key) || lost.length > 0 || y.kind === 'mixed') && !tighterTestCap(y, wasRes.entries, lost)) || (y.kind === 'cap' && y.nums.some((n) => n <= 0))) {
+				out.push({ text: y.text, kind: y.kind, why: 'added' });
+			}
+		}
+		const gone = lost.filter((x) => TIMEOUT.test(x.text));
+		if (gone.length) {
+			const countOk = gone.length <= startsOf(before).length - startsOf(after).length && !newNamesIn(before, after);
+			for (const x of gone) {
+				if (!(countOk && timeoutLossOk(before, after, x.text))) out.push({ text: x.text, kind: x.kind, why: 'removed' });
+			}
+		}
+	}
+	for (const [x, y] of pairs) {
+		if ((y.untrustedTimeout && !x.untrustedTimeout) || (y.untrustedTimeout && x.untrustedTimeout && y.text !== x.text)) {
+			out.push({ text: y.text, kind: y.kind, from: x.nums[0], to: y.nums[0], why: 'changed' });
+			continue;
+		}
+		const i = loosened(x.kind, x.nums, y.nums);
+		if (i >= 0) out.push({ text: y.text, kind: y.kind, from: x.nums[i], to: y.nums[i], why: 'changed' });
+	}
+	return out;
+}
+
+function gateTextBatch(rel, changes, input) {
+	if (changes.length === 1) return gateText(rel, changes[0], input);
+	const parts = changes.map((change) => (
+		change.why === 'removed' ? `removes a ${change.kind} line "${change.text}"`
+			: change.why === 'added' ? `adds a ${change.kind} line "${change.text}"`
+				: `changes a ${change.kind} from ${change.from} to ${change.to}`
+	));
+	const { askText } = require('../kit-tools/owner-yes.cjs');
+	return askText(`${rel} [${changes.length} gate changes]: ${parts.join(' | ')}; fix the cost at its source first, or put a separate cap to the owner as a choice`, input);
+}
+module.exports = { check, scanJs, startsOf, newNamesIn, timeoutLossOk, pairGateLines, yamlJobScopes, gateEntriesWith, newWorkflowTimeoutOk, tighterTestCap, gateChanges, enclosingTestMeta, pairRenamedTestLines };

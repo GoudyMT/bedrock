@@ -23,7 +23,7 @@ const TEST_FILE = /^tests\/.+\.test\.mjs$/;
 const require = createRequire(import.meta.url);
 // The one reading of a test file's tests, shared with the CI fix hook (K441, K446, K447): what why-rule.cjs reads at
 // save (indented, aliased, named-array and loop tests), plus the further forms and starts on a line.
-const { startsOf, newNamesIn, timeoutLossOk, pairGateLines, gateEntriesWith, newWorkflowTimeoutOk, tighterTestCap } = require('../kit-hooks/ci-fix.cjs');
+const { startsOf, newNamesIn, timeoutLossOk, pairGateLines, gateEntriesWith, newWorkflowTimeoutOk, tighterTestCap, pairRenamedTestLines } = require('../kit-hooks/ci-fix.cjs');
 const RENAMED = /^\s*\/\/ renamed from: (.+?)\s*$/;
 // The paths a new script, hook or CI file lives under.
 // Under project/.claude/ and user/skills/ only scripts count; the docs there need no ticket.
@@ -511,14 +511,60 @@ const codeSpans = (q) => [...String(q || '').matchAll(/`([^`]+)`/g)].map((m) => 
 export const SESSION_GRANT_TTL_MS = 4 * 60 * 60 * 1000;
 const SHA40_RE = /^[0-9a-f]{40}$/i;
 const SHA64_RE = /^[0-9a-f]{64}$/i;
-const isBoundGrant = (g) => g.branch !== undefined || g.baseSha !== undefined || g.hunkSha !== undefined;
-const isBoundCifixAct = (act) => /^ci-fix\s+gate-yes\b/.test(squashText(act || ''));
-// owner-grant.cjs writes the same hash (kit-grant/2 unbound, kit-grant/3 with the binding signed in).
+const isBoundGrant = (g) => Boolean(g && (g.schema === 'kit-grant/3' || g.branch !== undefined || g.baseSha !== undefined || g.headSha !== undefined || g.hunkSha !== undefined || g.bindFile !== undefined));
+function isCanonicalCloseoutRelPath(p) {
+	if (typeof p !== 'string' || p.length === 0 || p.length > 512) return false;
+	if (p !== p.trim() || p.startsWith('/') || p.endsWith('/') || p.includes('\\') || p.includes('//')) return false;
+	if (/^[A-Za-z]:/.test(p) || /[\x00-\x1f\x7f]/.test(p)) return false;
+	const parts = p.split('/');
+	if (!parts.every((seg) => seg.length > 0 && seg !== '.' && seg !== '..')) return false;
+	return path.posix.normalize(p) === p;
+}
+function parseCifixGateActFile(act) {
+	const sq = squashText(act || '');
+	const m = /^ci-fix\s+gate-yes\s+([^:\s]+):([\s\S]+)$/.exec(sq);
+	if (!m || !m[2].trim()) return '';
+	return isCanonicalCloseoutRelPath(m[1]) ? m[1] : '';
+}
+const isBoundCifixAct = (act) => Boolean(parseCifixGateActFile(act));
 const kitGrantHash = (g) => {
 	const base = [g.id, g.session, g.provider || '', g.conversationId || '', g.tool, g.act, g.card, g.at];
-	if (isBoundGrant(g)) return crypto.createHash('sha256').update(JSON.stringify(['kit-grant/3', ...base, String(g.branch || ''), String(g.baseSha || ''), String(g.hunkSha || '')])).digest('hex');
+	if (isBoundGrant(g)) return crypto.createHash('sha256').update(JSON.stringify(['kit-grant/3', ...base, String(g.branch || ''), String(g.baseSha || ''), String(g.hunkSha || ''), String(g.bindFile || '')])).digest('hex');
 	return crypto.createHash('sha256').update(JSON.stringify(['kit-grant/2', ...base])).digest('hex');
 };
+function persistGrantRevocation(root, grantKey, atMs) {
+	try {
+		const ownerYes = require('./owner-yes.cjs');
+		const claudeHome = ownerYes.home();
+		if (!claudeHome || !path.isAbsolute(claudeHome) || isInsideRoot(claudeHome, root)) return;
+		if (typeof ownerYes.revokeGrant === 'function' && String(grantKey || '').trim()) {
+			ownerYes.revokeGrant(claudeHome, String(grantKey).trim(), { at: atMs, reason: 'transcript-no-revocation' });
+		}
+	} catch { /* best-effort tombstone persistence */ }
+}
+function hasPersistentRevocation(root, grantKey) {
+	try {
+		const ownerYes = require('./owner-yes.cjs');
+		const claudeHome = ownerYes.home();
+		if (!claudeHome || !path.isAbsolute(claudeHome) || isInsideRoot(claudeHome, root)) return false;
+		const dir = path.join(claudeHome, 'kit-grants');
+		if (!fs.existsSync(dir) || ownerYes.throughLink(dir)) return false;
+		const key = String(grantKey || '').trim();
+		if (!key) return false;
+		if (/^[0-9a-f]{32,64}$/i.test(key) && fs.existsSync(path.join(dir, `${key.toLowerCase()}.revoked`))) return true;
+		if (typeof ownerYes.cardTombstoneName === 'function' && /^[A-Za-z0-9_.:-]{1,200}$/.test(key) && fs.existsSync(path.join(dir, ownerYes.cardTombstoneName(key)))) return true;
+		for (const fname of fs.readdirSync(dir).filter((n) => ownerYes.GRANT_FILE.test(n)).sort()) {
+			try {
+				const g = JSON.parse(fs.readFileSync(path.join(dir, fname), 'utf8'));
+				if (!g || typeof g !== 'object') continue;
+				if (g.id === key || g.hash === key || g.card === key) {
+					if (ownerYes.isGrantRevoked && ownerYes.isGrantRevoked(dir, g)) return true;
+				}
+			} catch { /* skip unreadable */ }
+		}
+	} catch { /* unreadable grants dir */ }
+	return false;
+}
 
 /** The branch HEAD is on, or '' on a detached HEAD (a bound grant never matches one). */
 export function currentBranch(root) {
@@ -540,11 +586,10 @@ function gateKeyLinesAt(root, rev, file, lineText) {
 
 // Whether two revisions hold the same gate lines of that key, so a grant bound at one is canonical at the other.
 function sameGateKeyLines(root, revA, revB, file, lineText) {
-	const a = gateKeyLinesAt(root, revA, file, lineText);
-	const b = gateKeyLinesAt(root, revB, file, lineText);
-	if (!a || !b) return false;
-	if (!a.key) return blobOf(root, revA, file) === blobOf(root, revB, file);
-	return JSON.stringify(a.lines) === JSON.stringify(b.lines);
+	void lineText;
+	const ba = blobOf(root, revA, file);
+	const bb = blobOf(root, revB, file);
+	return Boolean(ba && bb && ba === bb);
 }
 
 /**
@@ -561,15 +606,15 @@ function sameGateKeyLines(root, revA, revB, file, lineText) {
  *     64-hex SHA-256, or '' when base or end names no commit or the file is missing at either
  */
 export function computeGateHunkSha(root, base, end, file, lineText) {
+	void lineText;
 	const baseSha = commitOf(root, base);
-	if (!baseSha) return '';
-	const was = gateKeyLinesAt(root, base, file, lineText);
-	const now = gateKeyLinesAt(root, end, file, lineText);
-	if (!was || !now) return '';
-	const payload = was.key
-		? ['cifix-gate-hunk/1', baseSha, file, String(lineText), was.lines, now.lines]
-		: ['cifix-gate-blob/1', baseSha, file, String(lineText), blobOf(root, base, file), blobOf(root, end, file)];
-	return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+	const endSha = commitOf(root, end);
+	if (!baseSha || !endSha || !isCanonicalCloseoutRelPath(file)) return '';
+	if (safeSpawn.gitRead(root, ['cat-file', '-e', `${baseSha}:${file}`], { encoding: 'utf8' }).status !== 0) return '';
+	if (safeSpawn.gitRead(root, ['cat-file', '-e', `${endSha}:${file}`], { encoding: 'utf8' }).status !== 0) return '';
+	const diffRes = safeSpawn.gitRead(root, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--full-index', '--src-prefix=a/', '--dst-prefix=b/', baseSha, endSha, '--', String(file)], { encoding: 'utf8' });
+	if (diffRes.status !== 0) return '';
+	return crypto.createHash('sha256').update(String(diffRes.stdout || ''), 'utf8').digest('hex');
 }
 
 function isInsideRoot(candidate, root) {
@@ -702,7 +747,7 @@ function brainPopUpAnswer(file, acts, now = Date.now()) {
 
 // Verify a hash-checked T3/Antigravity owner grant file under <claudeHome>/kit-grants/ when ~/.claude/projects lacks a transcript.
 // binding is { branch, baseSha, hunkSha } as this checkout computes it, or null (attempt 2, no gate hunk): a kit-grant/3 then never matches.
-function kitGrantProof(sid, line, acts, grant, root = '', now = Date.now(), binding = null) {
+export function kitGrantProof(sid, line, acts, grant, root = '', now = Date.now(), binding = null) {
 	let ownerYes;
 	try { ownerYes = require('./owner-yes.cjs'); } catch { return false; }
 	if (!ownerYes.CONVERSATION_ID.test(String(sid || ''))) return false;
@@ -722,6 +767,7 @@ function kitGrantProof(sid, line, acts, grant, root = '', now = Date.now(), bind
 				if (!st.isFile() || st.isSymbolicLink() || st.size > 64 * 1024) continue;
 				const g = JSON.parse(fs.readFileSync(file, 'utf8'));
 				if (!g || g.id !== name.slice(0, -5) || g.hash !== kitGrantHash(g) || typeof g.act !== 'string' || g.act.trim() === '' || typeof g.card !== 'string' || g.card.trim() === '' || typeof g.tool !== 'string' || g.tool.trim() === '') continue;
+				if (ownerYes.isGrantRevoked && ownerYes.isGrantRevoked(dir, g)) continue;
 				if (g.session !== sid && g.conversationId !== sid) continue;
 				if (g.id !== grant && g.card !== grant) continue;
 				const gAct = squashText(g.act);
@@ -730,14 +776,18 @@ function kitGrantProof(sid, line, acts, grant, root = '', now = Date.now(), bind
 				const at = Date.parse(g.at);
 				let effectiveTtl = freshMs;
 				if (isBoundGrant(g)) {
-					// The grant and the cifix row both carry the same (branch, baseSha, hunkSha), and this checkout must compute it too:
-					// a detached HEAD, another branch, a rebased base or an altered hunk is no match. A bound grant is 4h only for a
-					// ci-fix gate-yes act; for any other act it keeps 60m.
-					if (!binding || !binding.branch || !SHA40_RE.test(String(binding.baseSha || '')) || !SHA64_RE.test(String(binding.hunkSha || ''))) continue;
+					if (g.headSha !== undefined) continue;
+					const actFile = parseCifixGateActFile(g.act);
+					if (!actFile) continue;
+					if (typeof g.bindFile !== 'string' || !isCanonicalCloseoutRelPath(g.bindFile) || g.bindFile !== actFile) continue;
+					if (!binding || !binding.branch || !SHA40_RE.test(String(binding.baseSha || '')) || !SHA64_RE.test(String(binding.hunkSha || '')) || !isCanonicalCloseoutRelPath(binding.bindFile)) continue;
+					if (g.bindFile !== binding.bindFile) continue;
 					const same = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
 					if (g.branch !== binding.branch || !same(g.baseSha, binding.baseSha) || !same(g.hunkSha, binding.hunkSha)) continue;
 					if (line.proof.branch !== binding.branch || !same(line.proof.baseSha, binding.baseSha) || !same(line.proof.hunkSha, binding.hunkSha)) continue;
-					if (isBoundCifixAct(g.act)) effectiveTtl = SESSION_GRANT_TTL_MS;
+					if (line.proof.bindFile !== undefined && line.proof.bindFile !== binding.bindFile) continue;
+					if (line.proof.file !== undefined && line.proof.file !== binding.bindFile) continue;
+					effectiveTtl = SESSION_GRANT_TTL_MS;
 				}
 				if (Number.isFinite(at) && at === line.proof.at && now >= at - skewMs && now - at <= effectiveTtl) return true;
 			} catch { /* skip unreadable grant file */ }
@@ -787,7 +837,7 @@ function resolveCloseoutBase(root) {
 // off-CI from T3/Antigravity brain transcript or hash-verified kit-grants provenance, else consistency-only in GitHub Actions
 // (K399 U22 ruling 4/6; v2.3.0 Step 6 F2).
 // binding is the (branch, baseSha, hunkSha) of the gate hunk under judgment, or null for attempt 2: only a kit-grant/3 reads it.
-function liveProofResult(root, line, acts, grant, binding = null) {
+function liveProofResult(root, line, acts, grant, binding = null, now = Date.now()) {
 	let kitApprove;
 	try { kitApprove = require('./kit-approve.cjs'); } catch { kitApprove = null; }
 	const isCi = process.env.GITHUB_ACTIONS === 'true';
@@ -846,8 +896,8 @@ function liveProofResult(root, line, acts, grant, binding = null) {
 			return !revokedNow(root, line.proof, acts) ? { ok: true, reason: '' } : { ok: false, reason: 'popup_revoked' };
 		}
 	}
-	if (kitGrantProof(sid, line, acts, grant, root, Date.now(), binding)) {
-		return !revokedNow(root, line.proof, acts) ? { ok: true, reason: '' } : { ok: false, reason: 'popup_revoked' };
+	if (kitGrantProof(sid, line, acts, grant, root, now, binding)) {
+		return !revokedNow(root, line.proof, acts, grant) ? { ok: true, reason: '' } : { ok: false, reason: 'popup_revoked' };
 	}
 	return isCi ? { ok: true, reason: '' } : { ok: false, reason: 'popup_unreadable' };
 }
@@ -855,18 +905,26 @@ function liveProofResult(root, line, acts, grant, binding = null) {
 const liveProof = (root, line, acts, grant, binding = null) => liveProofResult(root, line, acts, grant, binding).ok;
 // A newer answer in the current session's record that is not a Yes, to any spelling the grant accepts, revokes the proof
 // (K399 U22, 06:52Z ruling 7; K445). No current session, or one whose record cannot be read, revokes nothing.
-const revokedNow = (root, proof, acts) => {
+const revokedNow = (root, proof, acts, grant = '') => {
+	const gKey = grant || (proof && proof.id);
+	if (hasPersistentRevocation(root, gKey)) return true;
 	const cur = process.env.CLAUDE_CODE_SESSION_ID;
 	if (cur && popUpReadable(root, cur)) {
 		const later = popUpAnswer(acts, root, cur);
-		if (later && !later.yes && later.at > proof.at) return true;
+		if (later && !later.yes && later.at > proof.at) {
+			persistGrantRevocation(root, gKey, later.at);
+			return true;
+		}
 	}
 	const agyCur = process.env.ANTIGRAVITY_CONVERSATION_ID;
 	if (agyCur) {
 		const brainFile = brainTranscriptFor(agyCur, root);
 		if (brainFile) {
 			const later = brainPopUpAnswer(brainFile, acts);
-			if (later && !later.yes && !later.expired && later.at > proof.at) return true;
+			if (later && !later.yes && !later.expired && later.at > proof.at) {
+				persistGrantRevocation(root, gKey, later.at);
+				return true;
+			}
 		}
 	}
 	return false;
@@ -1025,7 +1083,7 @@ function pairProblems(root, { rel }, from, end, verified, main) {
 // a cifix line {key: "gate:<file>:<line text>", grant}. A line that is neither cap nor floor may change.
 // bindBase is the commit a kit-grant/3 is canonically bound to when base is not it (PR_BASE runs, K198 Recall): it stands in for base
 // in the binding only when it and base hold the same gate lines of the changed line's key.
-export function gateProblems(root, base, end, lines, main = null, bindBase = null) {
+export function gateProblems(root, base, end, lines, main = null, bindBase = null, nowMs = Date.now()) {
 	const problems = [];
 	if (base === null) return problems;
 	// A file only main changed since the fork, held here as main has it, differs from the base by main's change alone. A
@@ -1048,11 +1106,16 @@ export function gateProblems(root, base, end, lines, main = null, bindBase = nul
 		// Ruling 1, with the proof (K399 U22 ruling 1, 05:25Z): a gate grant is the id ci-fix.mjs wrote in the line's proof, the
 		// proof's act quotes this gate line (the full act, or the line alone), and no other line uses that id. Where this
 		// session's record can be read, the pop-up is re-read live too.
-		const ownedStatus = (text) => {
+		const claimedRowByIdx = new Map();
+		const ownedStatus = (text, entry = null, consume = false) => {
 			let lastReason = '';
+			const entryScope = entry && typeof entry === 'object' ? String(entry.scopedKey || entry.key || '') : '';
 			for (let k = 0; k < lines.length; k++) {
+				if (claimedRowByIdx.has(k)) continue;
 				const l = lines[k];
 				if (!l || l.key !== `gate:${f}:${text}` || typeof l.grant !== 'string' || l.grant.trim() === '') continue;
+				if (entryScope && l.scopedKey && String(l.scopedKey) !== entryScope) continue;
+				if (entryScope && l.proof && l.proof.scopedKey && String(l.proof.scopedKey) !== entryScope) continue;
 				const grant = l.grant.trim();
 				const full = `ci-fix gate-yes ${f}:${text}`;
 				const acts = [full, text];
@@ -1065,15 +1128,18 @@ export function gateProblems(root, base, end, lines, main = null, bindBase = nul
 				if (!isPasskeyGrant(grant) && l.proof.kind !== 'm7') {
 					const bindSha = bindBase ? commitOf(root, bindBase) : null;
 					const effBase = bindSha && bindSha !== commitOf(root, base) && sameGateKeyLines(root, base, bindBase, f, text) ? bindBase : base;
-					binding = { branch: currentBranch(root), baseSha: commitOf(root, effBase), hunkSha: computeGateHunkSha(root, effBase, end, f, text) };
+					binding = { branch: currentBranch(root), baseSha: commitOf(root, effBase), hunkSha: computeGateHunkSha(root, effBase, end, f, text), bindFile: f };
 				}
-				const lp = liveProofResult(root, l, acts, grant, binding);
-				if (lp.ok) return { ok: true, reason: '' };
+				const lp = liveProofResult(root, l, acts, grant, binding, nowMs);
+				if (lp.ok) {
+					if (consume) claimedRowByIdx.set(k, entryScope || text);
+					return { ok: true, reason: '' };
+				}
 				lastReason = lp.reason;
 			}
 			return { ok: false, reason: lastReason };
 		};
-		const ownedBy = (text) => ownedStatus(text).ok;
+		const claimOwned = (entry) => ownedStatus(entry.text, entry, true).ok;
 		const reasonTag = (text) => {
 			const r = ownedStatus(text).reason;
 			return r ? ` [${r}]` : '';
@@ -1085,42 +1151,39 @@ export function gateProblems(root, base, end, lines, main = null, bindBase = nul
 		// Paired as multisets per (scope, key) (K399 S3F1 + #223-C2): exact matches cancel first; a decoy line with the old number cannot take the pairing from a raised one.
 		const nowRes = gateEntriesWith(f, now, true);
 		const newG = nowRes.entries;
-		const { pairs, lost, added } = pairGateLines(oldG, newG);
+		const rawPaired232 = pairGateLines(oldG, newG);
+		const { pairs, lost, added } = (!strict && /^tests\/.+\.test\.mjs$/.test(f))
+			? pairRenamedTestLines(rawPaired232.pairs, rawPaired232.lost, rawPaired232.added, startsOf(was), startsOf(now))
+			: rawPaired232;
 		if (strict) {
 			for (const o of lost) {
-				if (!ownedBy(o.text)) problems.push(`gate: ${f} "${o.text}" removes a ${o.kind} line with no owner-yes record ${GRANT_NEED(o.text)}`);
+				if (!claimOwned(o)) problems.push(`gate: ${f} "${o.text}" removes a ${o.kind} line with no owner-yes record ${GRANT_NEED(o.text)}`);
 			}
 		} else {
-			// A test file's timeout: lines (K399 U22, 05:33Z; ruling 3, 06:17Z): the lost ones are held unless their number is no
-			// greater than the drop in the count of test( calls, so one deleted test covers one timeout: line. A rewrite (a new
-			// one unpaired) is held by the new-line rule below.
 			const lostT = lost.filter((o) => /timeout:\s*\d/.test(o.text));
 			const newT = added.some((g) => /timeout:\s*\d/.test(g.text));
-			// Ruling 9: the lost lines are no more than the drop in test starts, and no new name appears (a rename).
 			const countOk = lostT.length <= startsOf(was).length - startsOf(now).length && !newNamesIn(was, now);
-			const unowned = lostT.find((o) => !(countOk && timeoutLossOk(was, now, o.text)) && !ownedBy(o.text));
-			if (lostT.length && !newT && unowned) problems.push(`gate: ${f} "${unowned.text}" removes a timeout line whose test is kept, with no owner-yes record ${GRANT_NEED(unowned.text)}`);
+			const unownedAll = lostT.filter((o) => !(countOk && timeoutLossOk(was, now, o.text)) && !claimOwned(o));
+			if (lostT.length && !newT) {
+				for (const u of unownedAll) problems.push(`gate: ${f} "${u.text}" removes a timeout line whose test is kept, with no owner-yes record ${GRANT_NEED(u.text)}`);
+			}
 		}
-		// A new line past the base's lines of its key is held (a decoy cannot hide a raised one); a line holding both kinds is
-		// held on any change. In a test file a new line whose key the base lacks is a new test's own line, held only beside a
-		// lost line (a rewrite such as 6e4, ruling 9); a gate file holds every new line except a bounded new workflow job timeout (#223-C2).
-		const baseKeys = new Set(oldG.map((o) => o.key));
+		const baseKeys = new Set(oldG.map((o) => o.baseKey ?? o.key));
 		for (const g of added) {
 			if (strict && newWorkflowTimeoutOk(f, g, wasRes.workflow, nowRes.workflow, lost)) continue;
-			if (!strict && !baseKeys.has(g.key) && lost.length === 0 && g.kind !== 'mixed' && !(g.kind === 'cap' && g.nums.some((n) => n <= 0))) continue;
+			if (!strict && !baseKeys.has(g.baseKey ?? g.key) && lost.length === 0 && g.kind !== 'mixed' && !(g.kind === 'cap' && g.nums.some((n) => n <= 0))) continue;
 			if (!strict && tighterTestCap(g, oldG, lost)) continue;
-			if (!ownedBy(g.text)) problems.push(`gate: ${f} "${g.text}" ${g.kind === 'mixed' ? 'mixes a cap and a floor' : 'is a gate line with no base line'} and is changed with no owner-yes record ${GRANT_NEED(g.text)}`);
+			if (!claimOwned(g)) problems.push(`gate: ${f} "${g.text}" ${g.kind === 'mixed' ? 'mixes a cap and a floor' : 'is a gate line with no base line'} and is changed with no owner-yes record ${GRANT_NEED(g.text)}`);
 		}
 		for (const [o, g] of pairs) {
 			if ((g.untrustedTimeout && !o.untrustedTimeout) || (g.untrustedTimeout && o.untrustedTimeout && g.text !== o.text)) {
-				if (!ownedBy(g.text)) problems.push(`gate: ${f} "${g.text}" changes a cap to an untrusted expression with no owner-yes record ${GRANT_NEED(g.text)}`);
+				if (!claimOwned(g)) problems.push(`gate: ${f} "${g.text}" changes a cap to an untrusted expression with no owner-yes record ${GRANT_NEED(g.text)}`);
 				continue;
 			}
-			// Every number on the line counts: a two-number cap line is loosened by its second number too (F10).
 			const at = loosened(g.kind, o.nums, g.nums);
 			if (at < 0) continue;
 			const verb = g.kind === 'cap' ? 'raises a cap' : g.kind === 'floor' ? 'lowers a floor' : 'changes a mixed cap and floor';
-			if (!ownedBy(g.text)) problems.push(`gate: ${f} "${g.text}" ${verb} from ${o.nums[at]} to ${g.nums[at]} with no owner-yes record ${GRANT_NEED(g.text)}`);
+			if (!claimOwned(g)) problems.push(`gate: ${f} "${g.text}" ${verb} from ${o.nums[at]} to ${g.nums[at]} with no owner-yes record ${GRANT_NEED(g.text)}`);
 		}
 	}
 	return problems;
@@ -1221,24 +1284,27 @@ function defer(root, text) {
 // Never prints a half-bound set: a detached HEAD, a base or end that is no commit, or a file missing at either side is refused.
 function gateBinding(root, opts, file, lineText) {
 	const base = opts.base;
-	const end = opts.end || 'HEAD';
+	if (opts.end !== undefined) throw new Unreadable('--end is refused: gate-hunk and gate-row always bind HEAD at the branch tip');
 	if (!base || !file || String(lineText ?? '').trim() === '') throw new Unreadable('needs <file> "<gate line>" and --base <rev>');
-	if (file.startsWith('../') || path.isAbsolute(file)) throw new Unreadable(`${file} is no path inside the repo`);
+	if (!isCanonicalCloseoutRelPath(file)) throw new Unreadable(`${file} is no canonical path inside the repo`);
 	const branch = currentBranch(root);
 	if (!branch) throw new Unreadable('HEAD is detached: a bound grant names a branch');
+	const headSha = commitOf(root, 'HEAD');
+	const tipSha = commitOf(root, `refs/heads/${branch}`);
+	if (!headSha || headSha !== tipSha) throw new Unreadable('HEAD does not match the branch tip');
 	const baseSha = commitOf(root, base);
 	if (!baseSha) throw new Unreadable(`--base ${base} names no commit`);
 	const line = String(lineText).trim();
-	const hunkSha = computeGateHunkSha(root, baseSha, end, file, line);
-	if (!hunkSha) throw new Unreadable(`${file} is missing at ${base} or ${end}, or ${end} names no commit`);
-	return { branch, baseSha, hunkSha, file, line };
+	const hunkSha = computeGateHunkSha(root, baseSha, 'HEAD', file, line);
+	if (!hunkSha) throw new Unreadable(`${file} is missing at ${base} or HEAD`);
+	return { branch, baseSha, hunkSha, bindFile: file, file, line };
 }
 
-// gate-hunk: prints the binding as one JSON line, ready for grant.mjs --branch/--base-sha/--hunk-sha and for gate-row.
+// gate-hunk: prints the live binding as one JSON line, ready for verification and gate-row.
 function gateHunk(root, opts, pos) {
 	try {
-		const { branch, baseSha, hunkSha } = gateBinding(root, opts, pos[0], pos[1]);
-		process.stdout.write(`${JSON.stringify({ branch, baseSha, hunkSha })}\n`);
+		const { branch, baseSha, hunkSha, bindFile } = gateBinding(root, opts, pos[0], pos[1]);
+		process.stdout.write(`${JSON.stringify({ branch, baseSha, hunkSha, bindFile })}\n`);
 		return 0;
 	} catch (e) {
 		if (!(e instanceof Unreadable)) throw e;
@@ -1247,15 +1313,14 @@ function gateHunk(root, opts, pos) {
 	}
 }
 
-// gate-row: appends the owner-yes line of one gate change to the build's cifix record, with the same binding the grant was
-// written with. The act defaults to the full act the pop-up quotes; --at is the grant's time (ISO text or epoch ms).
+// gate-row: appends the owner-yes line of one gate change to the build's cifix record, with the live binding.
 function gateRow(root, opts, pos) {
 	try {
 		const b = gateBinding(root, opts, pos[0], pos[1]);
 		const at = /^\d+$/.test(String(opts.at || '')) ? Number(opts.at) : (ISO_TS.test(String(opts.at || '')) ? Date.parse(opts.at) : NaN);
 		if (!opts.session || !opts.grant || !Number.isFinite(at)) throw new Unreadable('gate-row needs --session <id> --grant <card id> --at <iso or epoch ms>');
 		const act = squashText(opts.act || `ci-fix gate-yes ${b.file}:${b.line}`);
-		if (!isBoundCifixAct(act)) throw new Unreadable('a bound row is for a ci-fix gate-yes act');
+		if (parseCifixGateActFile(act) !== b.bindFile) throw new Unreadable('a bound row is for a ci-fix gate-yes act matching the bound file');
 		const rec = {
 			run: Number.isInteger(Number(opts.run)) ? Number(opts.run) : 0,
 			key: `gate:${b.file}:${b.line}`,
@@ -1264,7 +1329,7 @@ function gateRow(root, opts, pos) {
 			files: [b.file],
 			attempt: 1,
 			grant: opts.grant,
-			proof: { session: opts.session, id: opts.grant, act, at, branch: b.branch, baseSha: b.baseSha, hunkSha: b.hunkSha },
+			proof: { session: opts.session, id: opts.grant, act, at, branch: b.branch, baseSha: b.baseSha, hunkSha: b.hunkSha, bindFile: b.bindFile, file: b.file },
 		};
 		const file = path.join(root, 'docs', 'builds', `${versionOf(root)}.cifix.jsonl`);
 		fs.mkdirSync(path.dirname(file), { recursive: true });
