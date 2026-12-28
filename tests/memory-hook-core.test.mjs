@@ -527,9 +527,8 @@ test('U7 recordMemHit enforces secret/host-path scrubbing, N1 IO_FAULT, N2 <=200
 		assert.equal(scrubbed.row.turnId.includes('PRIVATE_CORP_XYZ'), false);
 		assert.equal(scrubbed.row.turnId.includes('bob'), false);
 
-		// N2: directory at mem-events.lock -> immediate LOCK_UNSAFE drop (< 250ms).
+		// N2: directory at mem-events.lock -> immediate LOCK_UNSAFE drop (does not wait out lockBoundMs).
 		fs.mkdirSync(lockPath);
-		const dirLockT0 = Date.now();
 		const dirLockRes = core.recordMemHit({
 			repoRoot: root,
 			commonDir,
@@ -540,7 +539,7 @@ test('U7 recordMemHit enforces secret/host-path scrubbing, N1 IO_FAULT, N2 <=200
 		assert.equal(dirLockRes.ok, false);
 		assert.equal(dirLockRes.hookFault, false);
 		assert.equal(dirLockRes.reason, 'LOCK_UNSAFE');
-		assert.ok(Date.now() - dirLockT0 < 2000, 'LOCK_UNSAFE must fail fast');
+		assert.ok(typeof dirLockRes.lockElapsedMs === 'number' && dirLockRes.lockElapsedMs <= 200, 'LOCK_UNSAFE must fail fast');
 		fs.rmSync(lockPath, { recursive: true, force: true });
 
 		// N2: live PID holding lock -> bounded <=200ms lock_timeout (both explicit 120ms and default 200ms).
