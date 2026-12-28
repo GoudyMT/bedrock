@@ -158,37 +158,60 @@ function home() {
 }
 
 /**
- * Tells the owner once that an item waits for them (K437).
+ * Tells the owner once that an item waits for them (K437), or rate-limited by groupKey when opt-in cooldownMs > 0 is given.
  *
  * Args:
- *     item: { act, text } - act names the item once and for all; text is what the alert says
- *     deps: { dir, alert, push, now } - the watch folder, and the ways out and clock tests inject
+ *     item: { act, text, groupKey, cooldownMs } - act names the item once and for all (permanent-once default);
+ *           opt-in cooldownMs > 0 groups notifications by groupKey (defaulting to act) and skips on
+ *           watch-off / KIT_NO_DASHBOARD=1 / CI / test environments.
+ *     deps: { dir, alert, push, now, env } - the watch folder, ways out, clock, and env tests inject
  *
  * Returns:
- *     true when it alerted. false for an act already raised, for a watch folder that is or sits under a link (nothing is
- *     written there), and under watch-off, where the act is still recorded and logged. A failed write throws.
+ *     true when it alerted. false for an act already raised (or inside cooldown), for a watch folder that is or sits
+ *     under a link (nothing is written there), when skipped by CI/test/KIT_NO_DASHBOARD=1 in cooldown mode, and under
+ *     watch-off, where the act is still recorded and logged. A failed write throws.
  */
-export function escalate({ act, text }, { dir = path.join(home(), 'kit-watch'), alert = toast, push = (t) => phonePush(dir, t), now = Date.now } = {}) {
+export function escalate({ act, text, groupKey, cooldownMs }, { dir = path.join(home(), 'kit-watch'), alert = toast, push = (t) => phonePush(dir, t), now = Date.now, env = process.env } = {}) {
 	if (linkedPath(dir)) return false;
+	const useCooldown = typeof cooldownMs === 'number' && Number.isFinite(cooldownMs) && cooldownMs > 0;
+	if (useCooldown && env && (env.KIT_NO_DASHBOARD === '1' || env.CI || env.GITHUB_ACTIONS || env.NODE_TEST_CONTEXT)) return false;
+	const cKey = useCooldown ? String(groupKey || act) : null;
+	if (useCooldown && (!cKey || cKey === '__proto__' || cKey === 'constructor' || cKey === 'prototype')) return false;
 	fs.mkdirSync(dir, { recursive: true });
 	const file = path.join(dir, 'escalations-seen.json');
 	let acts = [];
+	const cooldowns = Object.create(null);
 	try {
 		const held = JSON.parse(fs.readFileSync(file, 'utf8'));
 		if (Array.isArray(held.acts)) acts = held.acts;
+		if (held && typeof held.cooldowns === 'object' && held.cooldowns !== null && !Array.isArray(held.cooldowns)) {
+			for (const [k, v] of Object.entries(held.cooldowns)) {
+				if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+				if (Number.isFinite(Number(v))) cooldowns[k] = Number(v);
+			}
+		}
 	} catch (e) {
 		// None yet, or one that is not JSON: it is written anew, at the cost of one repeated alert.
 		if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e;
 	}
-	if (acts.includes(act)) return false;
+	const ts = now();
+	if (useCooldown) {
+		const prev = Object.hasOwn(cooldowns, cKey) ? cooldowns[cKey] : NaN;
+		if (Number.isFinite(prev) && ts - prev < cooldownMs) return false;
+		cooldowns[cKey] = ts;
+	} else if (acts.includes(act)) {
+		return false;
+	}
+	const nextActs = acts.includes(act) ? acts : [...acts, act];
 	// The new file is made under a name of its own, by an exclusive create, then renamed over the old one: nothing is
 	// written through a link planted at either name.
 	const tmp = `${file}.tmp`;
 	fs.rmSync(tmp, { force: true });
-	fs.writeFileSync(tmp, JSON.stringify({ acts: [...acts, act] }), { flag: 'wx' });
+	const payload = Object.keys(cooldowns).length ? { acts: nextActs, cooldowns } : { acts: nextActs };
+	fs.writeFileSync(tmp, JSON.stringify(payload), { flag: 'wx' });
 	fs.renameSync(tmp, file);
 	const off = fs.existsSync(path.join(dir, 'watch-off'));
-	logLine(dir, now, { event: 'owner-ask', act, text, alerted: !off });
+	logLine(dir, now, { event: 'owner-ask', act, ...(cKey ? { groupKey: cKey, cooldownMs } : {}), text, alerted: !off });
 	if (off) return false;
 	const said = clean(text);
 	for (const send of [alert, push]) {
