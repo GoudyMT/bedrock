@@ -1094,7 +1094,7 @@ if [ "$sg_armed" = 1 ] && [ "$sg_approved" != 1 ]; then
     echo "Push blocked: the autonomous fix state gate (kit-tools/state-gate.mjs) is missing; reinstall the kit." >&2
     exit 1
   fi
-  if [ "$sg_installed" != 1 ] && ! git diff --quiet -- user/kit-tools/state-gate.mjs 2>/dev/null; then
+  if [ "$sg_installed" != 1 ] && ! git diff --quiet -- "$state_gate" 2>/dev/null; then
     echo "Push blocked: working-tree state-gate.mjs has uncommitted edits and no installed kit copy exists." >&2
     exit 1
   fi
