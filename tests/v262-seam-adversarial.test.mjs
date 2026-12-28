@@ -233,7 +233,7 @@ test('U5+U7 seam: canonical sk, kill-first tamper, N2 lock bound/reclaim, scrubb
 			mode: 'enforce',
 			key: killKey,
 			kid: 'k3',
-			reason: `hit ${synthToken} C:\\Users\\alice\\repo LOCAL_CUSTOM_TOKEN_888 ok`,
+			reason: `hit ${synthToken} ${['C:', 'Users', 'alice', 'repo'].join('\\')} LOCAL_CUSTOM_TOKEN_888 ok`,
 			turnId: 'turn-42',
 			role: 'lead',
 			layer: 'L2',

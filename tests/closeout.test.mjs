@@ -2997,7 +2997,7 @@ test('#232-C: grant.mjs revoke and transcript No tombstones persist across sessi
 	assert.match(check(trCase.root, { ...trCase.env, CLAUDE_CODE_SESSION_ID: nextSid }).stderr, C4_NO_RECORD, 'persisted tombstone keeps grant revoked in a brand-new session');
 });
 
-// why: guards NG #93 - catches closeout trusting source==="MODEL" or non-YES_RECORD brain rows as Yes, or deadlocking valid kit-grant/3 fallthrough when Antigravity transcript.jsonl exists
+// why: catches closeout trusting source==="MODEL" or non-YES_RECORD brain rows as Yes (NG #93), or deadlocking valid kit-grant/3 fallthrough when Antigravity transcript.jsonl exists
 test('#231-C: closeout enforces NG #93 on brain transcripts (rejects source==="MODEL" and missing YES_RECORD) while falling through cleanly to valid kit-grant/3', () => {
 	const ownerGrant = createRequire(import.meta.url)(path.join(KIT, 'user', 'kit-tools', 'owner-grant.cjs'));
 	const REL = 'tests/c231-ng93.test.mjs';
@@ -3154,7 +3154,7 @@ test('#231-C: closeout gate-row auto-discovers live bound kit-grant/3, YES_RECOR
 	assert.equal(verifiedM7.status, 0, `closeout check after auto gate-row (m7) failed: ${verifiedM7.stderr}`);
 });
 
-// why: guards R2 Track C revocation parity - catches Cancel, empty/dismissed, or refused permissionDecision failing to revoke a valid bound kit-grant/3
+// why: catches Cancel, empty/dismissed, or refused permissionDecision failing to revoke a valid bound kit-grant/3 (R2 Track C revocation parity)
 test('#231-C: newer Cancel, empty/dismissed answer, or refused permissionDecision (even with answer Yes) revokes a valid bound kit-grant/3 as popup_revoked', () => {
 	const ownerGrant = createRequire(import.meta.url)(path.join(KIT, 'user', 'kit-tools', 'owner-grant.cjs'));
 	const REL = 'tests/c231-revoke-parity.test.mjs';

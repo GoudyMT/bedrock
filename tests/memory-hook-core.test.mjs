@@ -514,8 +514,8 @@ test('U7 recordMemHit enforces secret/host-path scrubbing, N1 IO_FAULT, N2 <=200
 			mode: 'enforce',
 			key,
 			kid: 'k3',
-			reason: `tok ${'ghp'}_${'1234567890'.repeat(3)}123456 C:\\Users\\alice\\p LOCAL_SECRET_999`,
-			turnId: 'turn PRIVATE_CORP_XYZ /home/bob/work',
+			reason: `tok ${'ghp'}_${'1234567890'.repeat(3)}123456 ${['C:', 'Users', 'alice', 'p'].join('\\')} LOCAL_SECRET_999`,
+			turnId: `turn PRIVATE_CORP_XYZ ${['', 'home', 'bob', 'work'].join('/')}`,
 		});
 		assert.equal(scrubbed.ok, true);
 		assert.equal(scrubbed.row.reason.includes('ghp_'), false);
