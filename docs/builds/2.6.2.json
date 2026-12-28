@@ -184,7 +184,7 @@
         "tests/memory-contrib.test.mjs::writeCuratedCard rejects duplicate card.id and summarizeContributions enforces first-writer-wins with all-author self-cite blocking",
         "tests/memory-contrib.test.mjs::summarizeContributions attributes cross-session mem:use and blocks self-cite, raw non-16-hex sk, dedup spam, and non-use rows",
         "tests/memory-contrib.test.mjs::summarizeContributions rejects tampered card prole in curated-cards.jsonl, NULL_KEY, forged HMAC, proto-keys, and un-reused spam",
-        "tests/memory-hook-core.test.mjs::U7 recordMemHit enforces canonical sk parity, ALLOWED_ADAPTERS, ^k\\\\d+$ kid, and shelf cardId pin",
+        "tests/memory-hook-core.test.mjs::U7 recordMemHit enforces canonical sk parity, ALLOWED_ADAPTERS, ^k\\d+$ kid, and shelf cardId pin",
         "tests/memory-hook-core.test.mjs::U7 recordMemHit checks kill switch first and fails closed exitCode=2 on delete-while-killed or KILL_UNSIGNED",
         "tests/memory-hook-core.test.mjs::U7 recordMemHit enforces secret/host-path scrubbing, N1 IO_FAULT, N2 <=200ms lock/reclaim, and N3 rotation dev/ino swap",
         "tests/memory-hook-core.test.mjs::U7 handleMemoryHook wires mem:abstain and mem:use and claude.mjs forwards turnId, role, and tool_name within <=150 LOC",
