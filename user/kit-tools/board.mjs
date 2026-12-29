@@ -17,11 +17,40 @@ import { claimOpen, releaseOpen, readSharedBuilds, updateSharedBuild } from './b
 import { LEDGER_FILES, readLedger } from './ledger.mjs';
 import { fenceExpandSummary } from './plan-drift.mjs';
 
+let streamRegistryMod = null;
+let eventLogMod = null;
+let safeReadMod = null;
+let memoryCoreMod = null;
+let memoryKillMod = null;
+let contractsMod = null;
+try { streamRegistryMod = await import('./stream-registry.mjs'); } catch { /* optional sibling */ }
+try { eventLogMod = await import('./event-log.mjs'); } catch { /* optional sibling */ }
+try { safeReadMod = await import('./safe-read.mjs'); } catch { /* optional sibling */ }
+try { memoryCoreMod = await import('./memory-core.mjs'); } catch { /* optional sibling */ }
+try { memoryKillMod = await import('./memory-kill.mjs'); } catch { /* optional sibling */ }
+try { contractsMod = await import('./contracts.mjs'); } catch { /* optional sibling */ }
+
 export const DASHBOARD_TITLE = 'Build Dashboard';
 export const FORBIDDEN_TELEMETRY_FILES = Object.freeze(['triage-spans.jsonl', 'b5b-shadow.jsonl']);
 export const BUILD_KEY_RE = /^[A-Za-z0-9._-]{1,64}$/;
 export const LAUNCH_CONFIG_FILE = 'board-launch-config.json';
 export const LAUNCH_CONFIG_MAX_BYTES = 2048;
+export const BOARD_SCHEMA_VERSION = 1;
+export const SSE_MAX_CLIENTS = streamRegistryMod?.SSE_MAX_CLIENTS ?? 8;
+export const SSE_PING_MS = streamRegistryMod?.SSE_PING_MS ?? 15000;
+export const SSE_DRAIN_TIMEOUT_MS = streamRegistryMod?.SSE_DRAIN_TIMEOUT_MS ?? 5000;
+export const IDLE_SNAPSHOT_FILE = 'kit-idle.json';
+export const IDLE_SNAPSHOT_MAX_BYTES = 64 * 1024;
+export const MEM_EVENTS_FILE = 'mem-events.jsonl';
+export const MEM_EVENTS_ROT_FILE = 'mem-events.1.jsonl';
+export const MEM_FEED_READ_CAP_BYTES = 512 * 1024;
+export const MEM_FEED_RECENT_CAP = 100;
+export const ALLOWED_MEMORY_ADAPTERS = Object.freeze(['claude', 'agy', 'codex', 't3', 'generic']);
+const STREAM_SLUG_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const KID_RE = /^k\d+$/;
+const SCRUB_LOCAL_MAX_BYTES = 16 * 1024;
+const PROHIBITED_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const OPEN_RDONLY_NOFOLLOW = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
 
 const FORBIDDEN_BUILD_KEYS = new Set(['.', '..', '__proto__', 'constructor', 'prototype']);
 const LAUNCH_CONFIG_KEYS = Object.freeze(['execPath', 'boardScript', 'port', 'buildKey', 'repoRoot', 'commonDir']);
@@ -313,8 +342,9 @@ function hasBuildStage(common, buildKey) {
 
 async function emitBuildStageBestEffort(common, row) {
 	try {
-		const mod = await import('./event-log.mjs');
-		if (typeof mod.appendEventBestEffort === 'function') return mod.appendEventBestEffort(common, row);
+		if (eventLogMod && typeof eventLogMod.appendEventBestEffort === 'function') {
+			return eventLogMod.appendEventBestEffort(common, row);
+		}
 	} catch { /* optional sibling */ }
 	return { ok: false, skipped: true };
 }
@@ -382,6 +412,10 @@ export function renderCsv(summary) {
 const ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = (value) => String(value).replace(/[&<>"']/g, (c) => ENTITIES[c]);
 const shown = (value, unit = '') => (value === null || value === undefined ? 'not measured' : `${value}${unit}`);
+const INLINE_VIEW_SCRIPT = "\nfor (const b of document.querySelectorAll('button[data-set]')) b.addEventListener('click', () => { document.body.dataset.view = b.dataset.set; });\n";
+const INLINE_SCRIPT_HASH = crypto.createHash('sha256').update(INLINE_VIEW_SCRIPT, 'utf8').digest('base64');
+// Matches the HTML meta CSP (intentionally omits connect-src in v2.6.4; v2.7.0 UI adds connect-src 'self').
+export const BOARD_CSP_HEADER = `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${INLINE_SCRIPT_HASH}'`;
 
 /**
  * The page: Needs you, the four cards, the four health pills, planned against expanded files and the Simple | Dev switch.
@@ -409,14 +443,12 @@ export function renderHtml(summary, opts = {}) {
 		? `<ol>${summary.needsYou.map((line) => `<li>${esc(line)}</li>`).join('')}</ol>`
 		: '<p class="quiet">&#10003; Nothing is waiting on you</p>';
 	const files = summary.drift.expandedFiles.map((f) => `<li>${esc(f)}</li>`).join('');
-	const inlineScript = "\nfor (const b of document.querySelectorAll('button[data-set]')) b.addEventListener('click', () => { document.body.dataset.view = b.dataset.set; });\n";
-	const scriptHash = crypto.createHash('sha256').update(inlineScript, 'utf8').digest('base64');
 	return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${scriptHash}'">
+<meta http-equiv="Content-Security-Policy" content="${BOARD_CSP_HEADER}">
 <title>${DASHBOARD_TITLE}</title>
 <style>
 :root { color-scheme: dark; --bg: #0f1216; --panel: #181d24; --text: #e6e9ee; --muted: #9aa4b2; --line: #2a313b; }
@@ -452,7 +484,7 @@ ${pill('Asks the rules required', summary.counts.asks)}
 </ul>
 <section class="box"><h2>Planned against expanded files</h2><p>planned: ${esc(summary.drift.plannedCount || 'not recorded')} | expanded: ${esc(summary.drift.expandedCount)}</p><ul>${files}</ul></section>
 <p class="note">from kit-events.jsonl and docs/ledger; confirmed findings and moves on record: ${esc(summary.counts.findings)} and ${esc(summary.counts.listMoves)}</p>
-<script>${inlineScript}</script>
+<script>${INLINE_VIEW_SCRIPT}</script>
 </body>
 </html>
 `;
@@ -850,9 +882,77 @@ export function startMethodOf(root, platform = process.platform) {
 }
 
 /** Which surface shows the dashboard: kit.config.json dashboardSurface "t3" or "os", else "auto". */
-export function dashboardSurface(root) {
+export function dashboardSurface(root, opts = null) {
 	const value = jsonAt(path.join(root, 'kit.config.json'))?.dashboardSurface;
-	return value === 't3' || value === 'os' ? value : 'auto';
+	const configured = value === 't3' || value === 'os' ? value : 'auto';
+	if (opts && opts.probe === true) return probeDashboardSurface(root, opts);
+	return configured;
+}
+
+/**
+ * #132 T3 iframe / dashboardSurface probe: evaluates kit.config.json dashboardSurface ("t3" | "os" | "auto"),
+ * T3 host/iframe environment signals, loopback URL, headless/CI/KIT_NO_DASHBOARD=1 suppression, and OS launch
+ * availability without gating desktop browser launch on isTTY.
+ */
+export function probeDashboardSurface(root, opts = {}) {
+	const env = opts && opts.env ? opts.env : process.env;
+	const platform = opts && opts.platform ? opts.platform : process.platform;
+	const url = opts && typeof opts.url === 'string' && opts.url ? opts.url : `http://127.0.0.1:${DEFAULT_PORT}/`;
+	const configured = dashboardSurface(root);
+	const names = Object.keys(env || {});
+	const get = (name) => {
+		const k = names.find((x) => x.toUpperCase() === name.toUpperCase());
+		return k === undefined ? '' : String(env[k] ?? '');
+	};
+	const disabledByEnv = get('KIT_NO_DASHBOARD') === '1';
+	const isCi = Boolean(get('CI') || get('GITHUB_ACTIONS'));
+	const isTest = Boolean(get('NODE_TEST_CONTEXT'));
+	const hasDesktopScope = Boolean(get('T3CODE_DESKTOP_HOST_SCOPE'));
+	const hasT3Thread = Boolean(get('T3CODE_THREAD_ID') || get('T3_THREAD_ID') || get('T3_ACP_MCP_NODE') || get('T3_ACP_MCP_CALL'));
+	const t3HostDetected = hasDesktopScope || hasT3Thread || Boolean(get('T3CODE_HOST') || get('T3_CODE_HOST'));
+	const rawIframe = get('T3CODE_IFRAME') || get('T3_CODE_IFRAME') || get('T3CODE_PREVIEW_IFRAME');
+	const iframeExplicitOn = rawIframe === '1' || rawIframe.toLowerCase() === 'true';
+	const iframeExplicitOff = rawIframe === '0' || rawIframe.toLowerCase() === 'false';
+	const iframeSupported = !iframeExplicitOff && iframeExplicitOn;
+	const osLaunchAvailable = launchPlan({ url, platform, env }) !== null;
+	const headless = !osLaunchAvailable && !iframeSupported;
+	const loopbackOnly = LOOPBACK_URL.test(String(url));
+	let resolved;
+	let reason;
+	if (disabledByEnv) {
+		resolved = 'none';
+		reason = 'kit_no_dashboard';
+	} else if (configured === 't3') {
+		resolved = 't3';
+		reason = iframeSupported ? 'configured_t3_iframe' : (t3HostDetected ? 'configured_t3_host' : 'configured_t3');
+	} else if (configured === 'os') {
+		resolved = osLaunchAvailable ? 'os' : 'none';
+		reason = osLaunchAvailable ? 'configured_os' : (isCi ? 'ci' : (isTest ? 'test' : 'headless'));
+	} else if (iframeSupported && !isCi && !isTest) {
+		resolved = 't3';
+		reason = 'auto_t3_iframe';
+	} else if (osLaunchAvailable) {
+		resolved = 'os';
+		reason = t3HostDetected ? 'auto_os_in_t3_host' : 'auto_os';
+	} else {
+		resolved = 'none';
+		reason = isCi ? 'ci' : (isTest ? 'test' : 'headless');
+	}
+	return {
+		configured,
+		resolved,
+		surface: resolved === 't3' ? 't3' : (resolved === 'os' ? 'os' : configured),
+		reason,
+		t3HostDetected,
+		iframeSupported,
+		osLaunchAvailable,
+		headless,
+		isCi,
+		isTest,
+		disabledByEnv,
+		loopbackOnly,
+		gatedOnTty: false,
+	};
 }
 
 // The state is written only as a plain file in a real .kit folder: a link is never followed or replaced.
@@ -1021,33 +1121,1167 @@ export function fallbackPort(root) {
 	return DEFAULT_PORT + (hash.readUInt32BE(0) % (LAST_PORT - DEFAULT_PORT + 1));
 }
 
-function serve(root, port, common) {
-	if (!isValidPort(port)) throw new Error('board: port must be an integer between 1 and 65535');
+/** True if any HTTP request header is Forwarded or X-Forwarded-* (case-insensitive). */
+export function hasForwardedHeader(headers) {
+	if (!headers || typeof headers !== 'object') return false;
+	for (const key of Object.keys(headers)) {
+		const lower = key.toLowerCase();
+		if (lower === 'forwarded' || lower.startsWith('x-forwarded-')) return true;
+	}
+	return false;
+}
+
+function scrubBoardString(raw, localPatterns = [], maxLen = 256) {
+	let s = String(raw ?? '');
+	if (safeReadMod && typeof safeReadMod.scrubText === 'function') {
+		s = safeReadMod.scrubText(s);
+	}
+	for (const re of SHADOW_SECRET_PATTERNS) {
+		re.lastIndex = 0;
+		s = s.replace(re, '[redacted]');
+	}
+	for (const pat of localPatterns) {
+		if (typeof pat === 'string' && pat.length >= 3 && s.includes(pat)) {
+			s = s.split(pat).join('[redacted]');
+		}
+	}
+	s = s.replace(/[^\x20-\x7e]/g, ' ').replace(/\s+/g, ' ').trim();
+	return Number.isFinite(maxLen) && maxLen >= 0 && s.length > maxLen ? s.slice(0, maxLen) : s;
+}
+
+/** Recursively scrubs secret tokens and host paths from values emitted over JSON/SSE (:4719 scrub). */
+export function scrubBoardValue(value, opts = {}, depth = 0) {
+	if (depth > 8) return null;
+	const localPatterns = Array.isArray(opts.localPatterns) ? opts.localPatterns : [];
+	const maxLen = Number.isFinite(opts.maxLen) ? opts.maxLen : 256;
+	if (value === null || value === undefined) return value;
+	if (typeof value === 'boolean') return value;
+	if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+	if (typeof value === 'bigint') return String(value);
+	if (typeof value === 'string') return scrubBoardString(value, localPatterns, maxLen);
+	if (Array.isArray(value)) return value.map((item) => scrubBoardValue(item, opts, depth + 1));
+	if (isObject(value)) {
+		const out = Object.create(null);
+		for (const k of Object.keys(value)) {
+			if (PROHIBITED_PROTO_KEYS.has(k)) continue;
+			const safeKey = scrubBoardString(k, localPatterns, 64);
+			if (!safeKey || PROHIBITED_PROTO_KEYS.has(safeKey)) continue;
+			out[safeKey] = scrubBoardValue(value[k], opts, depth + 1);
+		}
+		return out;
+	}
+	return null;
+}
+
+function loadLocalScrubPatternsSafe(memDir, repoRoot, absCommon) {
+	const candidates = [];
+	if (memDir && absCommon) candidates.push({ file: path.join(memDir, 'scrub.local.json'), stopAt: absCommon });
+	if (repoRoot) {
+		candidates.push({ file: path.join(repoRoot, '.claude', 'scrub.local.json'), stopAt: repoRoot });
+		candidates.push({ file: path.join(repoRoot, 'scrub.local.json'), stopAt: repoRoot });
+	}
+	const seen = new Set();
+	const patterns = new Set();
+	for (const { file, stopAt } of candidates) {
+		const k = process.platform === 'win32' ? file.toLowerCase() : file;
+		if (seen.has(k)) continue;
+		seen.add(k);
+		if (!safeReadMod || typeof safeReadMod.readBoundedText !== 'function') {
+			return { ok: false, fault: 'SAFE_READ_UNAVAILABLE', patterns: [] };
+		}
+		let text;
+		try {
+			text = safeReadMod.readBoundedText(file, { maxBytes: SCRUB_LOCAL_MAX_BYTES, stopAt });
+		} catch (err) {
+			if (err && err.code === 'MISSING_FILE') continue;
+			return { ok: false, fault: 'SCRUB_CONFIG_FAULT', patterns: [] };
+		}
+		let parsed;
+		try { parsed = JSON.parse(text); } catch { return { ok: false, fault: 'SCRUB_CONFIG_FAULT', patterns: [] }; }
+		let list = null;
+		if (Array.isArray(parsed)) {
+			list = parsed;
+		} else if (isObject(parsed)) {
+			if (parsed.patterns !== undefined && !Array.isArray(parsed.patterns)) return { ok: false, fault: 'SCRUB_CONFIG_FAULT', patterns: [] };
+			if (parsed.words !== undefined && !Array.isArray(parsed.words)) return { ok: false, fault: 'SCRUB_CONFIG_FAULT', patterns: [] };
+			list = [...(parsed.patterns || []), ...(parsed.words || [])];
+		} else {
+			return { ok: false, fault: 'SCRUB_CONFIG_FAULT', patterns: [] };
+		}
+		for (const item of list) {
+			if (typeof item === 'string' && item.length >= 3 && item.length <= 128) {
+				patterns.add(item);
+				if (patterns.size >= 64) break;
+			}
+		}
+	}
+	return { ok: true, fault: null, patterns: [...patterns] };
+}
+
+/**
+ * Read-only reader for <common>/kit-idle.json via safe-read.mjs (O_NOFOLLOW, lstat/fstat dev/ino + nlink===1
+ * + hasSymlinkAncestor). Returns parsed scrubbed object when valid, null when absent (ENOENT), and fail-closed
+ * ok: false + fault code when symlink/hardlink/oversize/corrupt.
+ */
+export function readIdleSnapshot(common, opts = {}) {
+	if (!common && !opts.filePath) {
+		return { ok: true, present: false, idle: null, data: null, fault: null };
+	}
+	if (!safeReadMod || typeof safeReadMod.readBoundedText !== 'function') {
+		return { ok: false, present: false, idle: null, data: null, fault: 'SAFE_READ_UNAVAILABLE' };
+	}
+	const absCommon = common ? path.resolve(String(common)) : null;
+	const file = opts.filePath ? path.resolve(String(opts.filePath)) : path.join(absCommon, IDLE_SNAPSHOT_FILE);
+	const stopAt = opts.stopAt !== undefined ? opts.stopAt : absCommon;
+	const maxBytes = Number.isInteger(opts.maxBytes) && opts.maxBytes > 0
+		? Math.min(opts.maxBytes, IDLE_SNAPSHOT_MAX_BYTES)
+		: IDLE_SNAPSHOT_MAX_BYTES;
+	let text;
+	try {
+		text = safeReadMod.readBoundedText(file, { maxBytes, stopAt });
+	} catch (err) {
+		if (err && err.code === 'MISSING_FILE') {
+			return { ok: true, present: false, idle: null, data: null, fault: null };
+		}
+		const code = (err && typeof err.code === 'string' && err.code) || 'READ_FAULT';
+		return { ok: false, present: false, idle: null, data: null, fault: code };
+	}
+	let parsed;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		return { ok: false, present: false, idle: null, data: null, fault: 'CORRUPT_IDLE_JSON' };
+	}
+	if (!isObject(parsed)) {
+		return { ok: false, present: false, idle: null, data: null, fault: 'INVALID_IDLE_JSON' };
+	}
+	const clean = scrubBoardValue(parsed, { maxLen: 256 });
+	return { ok: true, present: true, idle: clean, data: clean, fault: null };
+}
+
+/** Loads the 32-byte red-run signing key for memory verification (read-only; never invents a fallback key). */
+export function loadSigningKey(repoRoot, commonDir = null, claudeHome = null) {
+	if (!contractsMod || typeof contractsMod.readRedRunKey !== 'function') return null;
+	try {
+		const dirs = [];
+		if (commonDir && path.basename(String(commonDir)) === '.git') dirs.push(path.dirname(path.resolve(String(commonDir))));
+		if (repoRoot) dirs.push(path.resolve(String(repoRoot)));
+		const uniqueDirs = [...new Set(dirs)];
+		if (uniqueDirs.length === 0) return null;
+		const keyOpts = typeof claudeHome === 'string' && claudeHome !== '' ? { claudeHome } : {};
+		return contractsMod.readRedRunKey(uniqueDirs, keyOpts);
+	} catch {
+		return null;
+	}
+}
+
+function emptyMemoryCounts() {
+	return {
+		byKind: Object.create(null),
+		byAdapter: Object.create(null),
+		byLayer: Object.create(null),
+		byCardId: Object.create(null),
+	};
+}
+
+function cloneNullMap(map) {
+	const out = Object.create(null);
+	if (!map) return out;
+	for (const k of Object.keys(map)) {
+		if (PROHIBITED_PROTO_KEYS.has(k)) continue;
+		out[k] = map[k];
+	}
+	return out;
+}
+
+function bumpNullMap(map, key) {
+	if (typeof key !== 'string' || key === '' || PROHIBITED_PROTO_KEYS.has(key)) return;
+	map[key] = (map[key] || 0) + 1;
+}
+
+function statSafeMemFile(filePath, stopAt) {
+	if (!safeReadMod || typeof safeReadMod.hasSymlinkAncestor !== 'function') {
+		return { ok: false, missing: false, st: null, fault: 'SAFE_READ_UNAVAILABLE' };
+	}
+	if (safeReadMod.hasSymlinkAncestor(filePath, stopAt)) {
+		return { ok: false, missing: false, st: null, fault: 'SYMLINK_REJECTED' };
+	}
+	let st;
+	try {
+		st = fs.lstatSync(filePath, { bigint: true });
+	} catch (err) {
+		if (err && err.code === 'ENOENT') return { ok: true, missing: true, st: null, fault: null };
+		return { ok: false, missing: false, st: null, fault: 'READ_FAULT' };
+	}
+	if (st.isSymbolicLink()) return { ok: false, missing: false, st: null, fault: 'SYMLINK_REJECTED' };
+	if (!st.isFile()) return { ok: false, missing: false, st: null, fault: 'NOT_REGULAR_FILE' };
+	if (st.nlink !== 1n) return { ok: false, missing: false, st: null, fault: 'HARDLINK_REJECTED' };
+	return { ok: true, missing: false, st, fault: null };
+}
+
+function readSafeMemRange(filePath, stopAt, expectedSt, startOffset, maxRemainingBytes, maxFileBytes) {
+	let fd;
+	try {
+		fd = fs.openSync(filePath, OPEN_RDONLY_NOFOLLOW);
+	} catch (err) {
+		if (err && err.code === 'ENOENT') return { ok: true, missing: true, lines: [], newOffset: 0, bytesRead: 0, fault: null, heldTornTail: false };
+		if (err && ['ELOOP', 'EMLINK', 'EINVAL'].includes(err.code)) {
+			return { ok: false, missing: false, lines: [], newOffset: startOffset, bytesRead: 0, fault: 'SYMLINK_REJECTED', heldTornTail: false };
+		}
+		return { ok: false, missing: false, lines: [], newOffset: startOffset, bytesRead: 0, fault: 'READ_FAULT', heldTornTail: false };
+	}
+	try {
+		const fst = fs.fstatSync(fd, { bigint: true });
+		if (!fst.isFile()) return { ok: false, missing: false, lines: [], newOffset: startOffset, bytesRead: 0, fault: 'NOT_REGULAR_FILE', heldTornTail: false };
+		if (fst.nlink !== 1n) return { ok: false, missing: false, lines: [], newOffset: startOffset, bytesRead: 0, fault: 'HARDLINK_REJECTED', heldTornTail: false };
+		if (fst.dev !== expectedSt.dev || fst.ino !== expectedSt.ino) {
+			return { ok: false, missing: false, lines: [], newOffset: startOffset, bytesRead: 0, fault: 'FILE_CHANGED', heldTornTail: false };
+		}
+		if (safeReadMod.hasSymlinkAncestor(filePath, stopAt)) {
+			return { ok: false, missing: false, lines: [], newOffset: startOffset, bytesRead: 0, fault: 'SYMLINK_REJECTED', heldTornTail: false };
+		}
+		const actualSize = Number(fst.size);
+		if (maxFileBytes !== null && actualSize > maxFileBytes) {
+			return { ok: false, missing: false, lines: [], newOffset: startOffset, bytesRead: 0, fault: 'LOG_OVERSIZE', heldTornTail: false };
+		}
+		const from = startOffset > actualSize ? 0 : Math.max(0, startOffset);
+		const unread = actualSize - from;
+		if (unread > maxRemainingBytes) {
+			return { ok: false, missing: false, lines: [], newOffset: from, bytesRead: 0, fault: 'READ_CAP_EXCEEDED', heldTornTail: false };
+		}
+		if (unread === 0) {
+			return { ok: true, missing: false, lines: [], newOffset: from, bytesRead: 0, fault: null, heldTornTail: false };
+		}
+		const buf = Buffer.allocUnsafe(unread);
+		let got = 0;
+		while (got < unread) {
+			const n = fs.readSync(fd, buf, got, unread - got, from + got);
+			if (n <= 0) break;
+			got += n;
+		}
+		const slice = buf.subarray(0, got);
+		const lastNl = slice.lastIndexOf(0x0a);
+		if (lastNl === -1) {
+			return { ok: true, missing: false, lines: [], newOffset: from, bytesRead: got, fault: null, heldTornTail: true };
+		}
+		const complete = slice.subarray(0, lastNl + 1);
+		const lines = complete.toString('utf8').split('\n').map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l)).filter((l) => l.length > 0);
+		return { ok: true, missing: false, lines, newOffset: from + lastNl + 1, bytesRead: got, fault: null, heldTornTail: (lastNl + 1) < got };
+	} finally {
+		try { fs.closeSync(fd); } catch { /* ignore close error */ }
+	}
+}
+
+/**
+ * Stateful read-only #208 memory feed reader with .1.jsonl rotation drain, <= 512 KiB per-poll read cap,
+ * torn trailing line hold, NULL_KEY fail-closed, HMAC + contract re-verification, Object.create(null) maps,
+ * RO loadShelf() join, :4719 scrubbing, kill-switch awareness, and memory:reset recovery.
+ */
+export function createMemoryFeedReader(opts = {}) {
+	const repoRoot = opts.repoRoot ? path.resolve(String(opts.repoRoot)) : null;
+	const commonDir = opts.commonDir ? path.resolve(String(opts.commonDir)) : (repoRoot ? commonDirOf(repoRoot) : null);
+	const hasExplicitKey = Object.prototype.hasOwnProperty.call(opts, 'key');
+	const explicitKey = hasExplicitKey ? opts.key : undefined;
+	const claudeHome = typeof opts.claudeHome === 'string' && opts.claudeHome !== '' ? opts.claudeHome : null;
+	const killPath = typeof opts.killPath === 'string' && opts.killPath !== '' ? opts.killPath : null;
+	const maxReadBytes = Number.isInteger(opts.maxReadBytes) && opts.maxReadBytes > 0
+		? Math.min(opts.maxReadBytes, MEM_FEED_READ_CAP_BYTES)
+		: MEM_FEED_READ_CAP_BYTES;
+	const maxFileBytes = Number.isInteger(opts.maxFileBytes) && opts.maxFileBytes > 0
+		? Math.min(opts.maxFileBytes, MEM_FEED_READ_CAP_BYTES)
+		: null;
+	const recentCap = Number.isInteger(opts.recentCap) && opts.recentCap > 0 ? Math.min(opts.recentCap, 1000) : MEM_FEED_RECENT_CAP;
+	const shelfCap = Number.isInteger(opts.shelfCap) && opts.shelfCap > 0 ? Math.min(opts.shelfCap, 1000) : 250;
+	const includeArchive = opts.includeArchive !== false;
+
+	const state = {
+		lastDev: null,
+		lastIno: null,
+		offset: 0,
+		drainedArchIno: null,
+		drainedArchOffset: 0,
+		streamFault: null,
+		verifiedRows: [],
+		totalVerified: 0,
+		totalRejected: 0,
+		counts: emptyMemoryCounts(),
+		lastResetAt: null,
+		heldTornTail: false,
+	};
+
+	const snapshotCursor = () => ({
+		dev: state.lastDev !== null ? String(state.lastDev) : null,
+		ino: state.lastIno !== null ? String(state.lastIno) : null,
+		offset: state.offset,
+		drainedArchIno: state.drainedArchIno !== null ? String(state.drainedArchIno) : null,
+		heldTornTail: state.heldTornTail,
+	});
+
+	const cloneCounts = () => ({
+		byKind: cloneNullMap(state.counts.byKind),
+		byAdapter: cloneNullMap(state.counts.byAdapter),
+		byLayer: cloneNullMap(state.counts.byLayer),
+		byCardId: cloneNullMap(state.counts.byCardId),
+	});
+
+	const failResult = (fault, extra = {}) => ({
+		ok: false,
+		enabled: true,
+		schemaVersion: BOARD_SCHEMA_VERSION,
+		killed: Boolean(extra.killed),
+		killMode: extra.killMode || 'off',
+		killEpoch: extra.killEpoch ?? 0,
+		streamFault: fault,
+		rows: [],
+		newRows: [],
+		totalVerified: state.totalVerified,
+		totalRejected: state.totalRejected,
+		counts: cloneCounts(),
+		shelf: null,
+		cursor: snapshotCursor(),
+		lastResetAt: state.lastResetAt,
+	});
+
+	function reset(resetOpts = {}) {
+		const clearedFault = state.streamFault;
+		state.lastDev = null;
+		state.lastIno = null;
+		state.offset = 0;
+		state.drainedArchIno = null;
+		state.drainedArchOffset = 0;
+		state.streamFault = null;
+		state.verifiedRows = [];
+		state.totalVerified = 0;
+		state.totalRejected = 0;
+		state.counts = emptyMemoryCounts();
+		state.heldTornTail = false;
+		state.lastResetAt = new Date().toISOString();
+		if (resetOpts && resetOpts.seekToEnd === true && commonDir && safeReadMod) {
+			const absCommon = path.resolve(commonDir);
+			const memDir = path.join(absCommon, 'kit-memory');
+			if (!safeReadMod.hasSymlinkAncestor(memDir, absCommon)) {
+				const activeStat = statSafeMemFile(path.join(memDir, MEM_EVENTS_FILE), absCommon);
+				const archStat = statSafeMemFile(path.join(memDir, MEM_EVENTS_ROT_FILE), absCommon);
+				if (archStat.ok && !archStat.missing) {
+					state.drainedArchIno = archStat.st.ino;
+					state.drainedArchOffset = Number(archStat.st.size);
+				}
+				if (activeStat.ok && !activeStat.missing) {
+					state.lastDev = activeStat.st.dev;
+					state.lastIno = activeStat.st.ino;
+					state.offset = Number(activeStat.st.size);
+				}
+			}
+		}
+		return {
+			ok: true,
+			event: 'memory:reset',
+			schemaVersion: BOARD_SCHEMA_VERSION,
+			clearedFault,
+			at: state.lastResetAt,
+			cursor: snapshotCursor(),
+		};
+	}
+
+	function poll(pollOpts = {}) {
+		const checkConfig = pollOpts.checkConfig !== false;
+		if (checkConfig && repoRoot && boardConfig(repoRoot).memoryTab === 'off') {
+			return {
+				ok: true,
+				enabled: false,
+				schemaVersion: BOARD_SCHEMA_VERSION,
+				killed: false,
+				killMode: 'off',
+				killEpoch: 0,
+				streamFault: null,
+				rows: [],
+				newRows: [],
+				totalVerified: 0,
+				totalRejected: 0,
+				counts: emptyMemoryCounts(),
+				shelf: null,
+				cursor: snapshotCursor(),
+				lastResetAt: state.lastResetAt,
+			};
+		}
+
+		// 1. Check Carbon kill-switch state fail-closed.
+		let killState = { killed: false, mode: 'off', epoch: 0 };
+		if (memoryKillMod && typeof memoryKillMod.readKillState === 'function') {
+			try {
+				const kOpts = {};
+				const effKillPath = pollOpts.killPath || killPath;
+				if (effKillPath) kOpts.killPath = effKillPath;
+				else if (repoRoot) kOpts.repoRoot = repoRoot;
+				if (claudeHome) kOpts.claudeHome = claudeHome;
+				const ks = memoryKillMod.readKillState(kOpts);
+				if (ks && typeof ks === 'object') {
+					killState = { killed: Boolean(ks.killed), mode: ks.mode || 'off', epoch: ks.epoch || 0 };
+				}
+			} catch (err) {
+				const code = (err && typeof err.code === 'string' && err.code) || 'KILL_FAULT';
+				return failResult(code, { killed: true, killMode: 'fault' });
+			}
+		}
+		if (killState.killed) {
+			return {
+				ok: true,
+				enabled: true,
+				schemaVersion: BOARD_SCHEMA_VERSION,
+				killed: true,
+				killMode: killState.mode,
+				killEpoch: killState.epoch,
+				streamFault: null,
+				rows: [],
+				newRows: [],
+				totalVerified: 0,
+				totalRejected: 0,
+				counts: emptyMemoryCounts(),
+				shelf: null,
+				cursor: snapshotCursor(),
+				lastResetAt: state.lastResetAt,
+			};
+		}
+
+		// 2. Load signing key (NULL_KEY fail-closed, 0 rows, never invent a fallback).
+		const hasPollKey = Object.prototype.hasOwnProperty.call(pollOpts, 'key');
+		const resolvedKey = hasPollKey
+			? pollOpts.key
+			: (hasExplicitKey ? explicitKey : loadSigningKey(repoRoot, commonDir, claudeHome));
+		if (!resolvedKey) {
+			return failResult('NULL_KEY', { killMode: killState.mode, killEpoch: killState.epoch });
+		}
+
+		// 3. Respect sticky READ_CAP_EXCEEDED / LOG_OVERSIZE fault until memory:reset clears it
+		//    (auto-recovers if external CLI memory:reset truncated both log files to 0 bytes).
+		if (state.streamFault === 'READ_CAP_EXCEEDED' || state.streamFault === 'LOG_OVERSIZE') {
+			let externallyCleared = false;
+			if (commonDir && safeReadMod) {
+				const absC = path.resolve(commonDir);
+				const mDir = path.join(absC, 'kit-memory');
+				if (!safeReadMod.hasSymlinkAncestor(mDir, absC)) {
+					const aSt = statSafeMemFile(path.join(mDir, MEM_EVENTS_FILE), absC);
+					const rSt = statSafeMemFile(path.join(mDir, MEM_EVENTS_ROT_FILE), absC);
+					const aEmpty = aSt.ok && (aSt.missing || Number(aSt.st.size) === 0);
+					const rEmpty = rSt.ok && (rSt.missing || Number(rSt.st.size) === 0);
+					if (aEmpty && rEmpty) {
+						reset();
+						externallyCleared = true;
+					}
+				}
+			}
+			if (!externallyCleared) {
+				return failResult(state.streamFault, { killMode: killState.mode, killEpoch: killState.epoch });
+			}
+		}
+
+		if (!contractsMod || !memoryCoreMod || !safeReadMod) {
+			return failResult('MEMORY_MODULES_UNAVAILABLE', { killMode: killState.mode, killEpoch: killState.epoch });
+		}
+
+		const absCommon = commonDir ? path.resolve(commonDir) : null;
+		const memDir = absCommon ? path.join(absCommon, 'kit-memory') : null;
+		if (memDir && safeReadMod.hasSymlinkAncestor(memDir, absCommon)) {
+			return failResult('SYMLINK_REJECTED', { killMode: killState.mode, killEpoch: killState.epoch });
+		}
+
+		// 4. Optional local scrub patterns (fail-closed on symlink/hardlink/corrupt).
+		const scrubCfg = loadLocalScrubPatternsSafe(memDir, repoRoot, absCommon);
+		if (!scrubCfg.ok) {
+			return failResult(scrubCfg.fault, { killMode: killState.mode, killEpoch: killState.epoch });
+		}
+		const localPatterns = scrubCfg.patterns;
+
+		// 5. Load shelf RO and build Object.create(null) lookup tables.
+		let shelf;
+		try {
+			shelf = memoryCoreMod.loadShelf({
+				repoRoot: repoRoot || process.cwd(),
+				commonDir: absCommon || undefined,
+				key: resolvedKey,
+				l1Path: opts.l1Path,
+				l2Path: opts.l2Path,
+				l3Path: opts.l3Path,
+			});
+		} catch (err) {
+			const code = (err && typeof err.code === 'string' && err.code) || 'SHELF_FAULT';
+			return failResult(code, { killMode: killState.mode, killEpoch: killState.epoch });
+		}
+
+		const cardsById = Object.create(null);
+		const shelfByLayer = Object.create(null);
+		const shelfCards = [];
+		for (const c of Array.isArray(shelf.cards) ? shelf.cards : []) {
+			if (!isObject(c) || typeof c.id !== 'string' || c.id === '' || PROHIBITED_PROTO_KEYS.has(c.id)) continue;
+			cardsById[c.id] = c;
+			const layer = typeof c._layer === 'string' ? c._layer : 'unknown';
+			bumpNullMap(shelfByLayer, layer);
+			if (shelfCards.length < shelfCap) {
+				shelfCards.push({
+					id: scrubBoardString(c.id, localPatterns, 64),
+					layer,
+					kind: typeof c.kind === 'string' ? c.kind : null,
+					class: scrubBoardString(c.class || '', localPatterns, 64),
+					cue: scrubBoardString(c.cue || c.do || '', localPatterns, 160),
+				});
+			}
+		}
+		const shelfSummary = {
+			totalCards: Array.isArray(shelf.cards) ? shelf.cards.length : 0,
+			byLayer: shelfByLayer,
+			tombstonedCount: Array.isArray(shelf.tombstonedIds) ? shelf.tombstonedIds.length : 0,
+			supersededCount: Array.isArray(shelf.supersededIds) ? shelf.supersededIds.length : 0,
+			rejectedCount: Array.isArray(shelf.rejected) ? shelf.rejected.length : 0,
+			quarantined: Boolean(shelf.quarantined),
+			cards: shelfCards,
+		};
+
+		// 6. Read mem-events.jsonl and .1.jsonl archive RO with rotation drain & read cap.
+		const rawLines = [];
+		let rotatedDrained = false;
+		if (memDir) {
+			const activePath = path.join(memDir, MEM_EVENTS_FILE);
+			const archPath = path.join(memDir, MEM_EVENTS_ROT_FILE);
+			const activeStat = statSafeMemFile(activePath, absCommon);
+			if (!activeStat.ok) {
+				return failResult(activeStat.fault, { killMode: killState.mode, killEpoch: killState.epoch });
+			}
+			const archStat = statSafeMemFile(archPath, absCommon);
+			if (!archStat.ok) {
+				return failResult(archStat.fault, { killMode: killState.mode, killEpoch: killState.epoch });
+			}
+
+			// Enforce optional per-file oversize check before reading.
+			if (maxFileBytes !== null) {
+				if ((!activeStat.missing && Number(activeStat.st.size) > maxFileBytes)
+					|| (!archStat.missing && Number(archStat.st.size) > maxFileBytes)) {
+					state.streamFault = 'LOG_OVERSIZE';
+					return failResult('LOG_OVERSIZE', { killMode: killState.mode, killEpoch: killState.epoch });
+				}
+			}
+
+			let drainArchFrom = null;
+			let readActiveFrom = null;
+			const sameActive = !activeStat.missing && state.lastIno !== null
+				&& activeStat.st.ino === state.lastIno && activeStat.st.dev === state.lastDev;
+			const archMatchesLast = !archStat.missing && state.lastIno !== null
+				&& archStat.st.ino === state.lastIno && archStat.st.dev === state.lastDev;
+
+			if (state.lastIno === null) {
+				// Cold start or post-reset: drain archive first (when present & enabled), then active from 0.
+				if (includeArchive && !archStat.missing) {
+					if (state.drainedArchIno !== archStat.st.ino) drainArchFrom = 0;
+					else if (Number(archStat.st.size) > state.drainedArchOffset) drainArchFrom = state.drainedArchOffset;
+				}
+				if (!activeStat.missing) readActiveFrom = 0;
+			} else if (sameActive) {
+				const activeSize = Number(activeStat.st.size);
+				readActiveFrom = activeSize < state.offset ? 0 : state.offset;
+			} else if (activeStat.missing) {
+				// Active rotated away and new active not yet created: drain archive tail from cursor.offset.
+				if (archMatchesLast && Number(archStat.st.size) > state.offset) {
+					drainArchFrom = state.offset;
+				}
+			} else {
+				// Active inode changed: rotation happened! Drain .1.jsonl tail BEFORE reading active from 0.
+				if (archMatchesLast) {
+					drainArchFrom = state.offset;
+				}
+				readActiveFrom = 0;
+			}
+
+			const archUnread = drainArchFrom !== null ? Math.max(0, Number(archStat.st.size) - drainArchFrom) : 0;
+			const activeUnread = readActiveFrom !== null ? Math.max(0, Number(activeStat.st.size) - readActiveFrom) : 0;
+			if (archUnread + activeUnread > maxReadBytes) {
+				state.streamFault = 'READ_CAP_EXCEEDED';
+				return failResult('READ_CAP_EXCEEDED', { killMode: killState.mode, killEpoch: killState.epoch });
+			}
+
+			let remainingBudget = maxReadBytes;
+			let heldTorn = false;
+
+			if (drainArchFrom !== null) {
+				const archRead = readSafeMemRange(archPath, absCommon, archStat.st, drainArchFrom, remainingBudget, maxFileBytes);
+				if (!archRead.ok) {
+					if (archRead.fault === 'READ_CAP_EXCEEDED' || archRead.fault === 'LOG_OVERSIZE') {
+						state.streamFault = archRead.fault;
+					}
+					return failResult(archRead.fault, { killMode: killState.mode, killEpoch: killState.epoch });
+				}
+				remainingBudget -= archRead.bytesRead;
+				for (const line of archRead.lines) rawLines.push(line);
+				rotatedDrained = true;
+				state.drainedArchIno = archStat.st.ino;
+				state.drainedArchOffset = archRead.newOffset;
+				if (activeStat.missing) {
+					state.offset = archRead.newOffset;
+					heldTorn = heldTorn || archRead.heldTornTail;
+				}
+			}
+
+			if (readActiveFrom !== null) {
+				const activeRead = readSafeMemRange(activePath, absCommon, activeStat.st, readActiveFrom, remainingBudget, maxFileBytes);
+				if (!activeRead.ok) {
+					if (activeRead.fault === 'READ_CAP_EXCEEDED' || activeRead.fault === 'LOG_OVERSIZE') {
+						state.streamFault = activeRead.fault;
+					}
+					return failResult(activeRead.fault, { killMode: killState.mode, killEpoch: killState.epoch });
+				}
+				for (const line of activeRead.lines) rawLines.push(line);
+				state.lastDev = activeStat.st.dev;
+				state.lastIno = activeStat.st.ino;
+				state.offset = activeRead.newOffset;
+				heldTorn = activeRead.heldTornTail;
+			}
+			state.heldTornTail = heldTorn;
+		}
+
+		// 7. Re-verify every row (validateMemoryOutcomeRow + verifyMemoryOutcomeRow + adapter/cardId/kid pins),
+		//    join with RO shelf, scrub strings, and aggregate into Object.create(null) maps.
+		const newRows = [];
+		for (const line of rawLines) {
+			let parsed;
+			try { parsed = JSON.parse(line); } catch { state.totalRejected += 1; continue; }
+			if (!isObject(parsed)) { state.totalRejected += 1; continue; }
+			if (!contractsMod.validateMemoryOutcomeRow(parsed).ok) { state.totalRejected += 1; continue; }
+			if (!contractsMod.verifyMemoryOutcomeRow(parsed, resolvedKey).ok) { state.totalRejected += 1; continue; }
+			if (parsed.adapter !== undefined && (PROHIBITED_PROTO_KEYS.has(parsed.adapter) || !ALLOWED_MEMORY_ADAPTERS.includes(parsed.adapter))) {
+				state.totalRejected += 1;
+				continue;
+			}
+			if (parsed.kid !== undefined && !KID_RE.test(parsed.kid)) {
+				state.totalRejected += 1;
+				continue;
+			}
+			if (parsed.cardId !== undefined && (PROHIBITED_PROTO_KEYS.has(parsed.cardId) || parsed.cardId.length > 64)) {
+				state.totalRejected += 1;
+				continue;
+			}
+
+			const card = parsed.cardId && Object.hasOwn(cardsById, parsed.cardId) ? cardsById[parsed.cardId] : null;
+			const resolvedLayer = card && typeof card._layer === 'string'
+				? card._layer
+				: (typeof parsed.layer === 'string' && !PROHIBITED_PROTO_KEYS.has(parsed.layer) ? scrubBoardString(parsed.layer, localPatterns, 32) : null);
+
+			const cleanRow = {
+				at: scrubBoardString(parsed.at, localPatterns, 40),
+				kind: parsed.kind,
+				sk: typeof parsed.sk === 'string' ? parsed.sk : null,
+				sessionId: typeof parsed.sessionId === 'string' ? scrubBoardString(parsed.sessionId, localPatterns, 64) : null,
+				adapter: typeof parsed.adapter === 'string' ? parsed.adapter : null,
+				mode: typeof parsed.mode === 'string' ? parsed.mode : null,
+				kid: typeof parsed.kid === 'string' ? parsed.kid : null,
+				verified: true,
+				cardId: typeof parsed.cardId === 'string' ? scrubBoardString(parsed.cardId, localPatterns, 64) : null,
+				layer: resolvedLayer,
+				score: Number.isFinite(parsed.score) ? parsed.score : null,
+				bytes: Number.isFinite(parsed.bytes) ? parsed.bytes : null,
+				stage: typeof parsed.stage === 'string' ? scrubBoardString(parsed.stage, localPatterns, 32) : null,
+				reason: typeof parsed.reason === 'string' ? scrubBoardString(parsed.reason, localPatterns, 64) : null,
+				turnId: typeof parsed.turnId === 'string' ? scrubBoardString(parsed.turnId, localPatterns, 64) : null,
+				role: typeof parsed.role === 'string' ? scrubBoardString(parsed.role, localPatterns, 32) : null,
+				onShelf: Boolean(card),
+				cardKind: card && typeof card.kind === 'string' ? card.kind : null,
+				cardClass: card ? scrubBoardString(card.class || '', localPatterns, 64) : null,
+				cardCue: card ? scrubBoardString(card.cue || card.do || '', localPatterns, 160) : null,
+			};
+
+			bumpNullMap(state.counts.byKind, cleanRow.kind);
+			if (cleanRow.adapter) bumpNullMap(state.counts.byAdapter, cleanRow.adapter);
+			if (cleanRow.layer) bumpNullMap(state.counts.byLayer, cleanRow.layer);
+			if (cleanRow.cardId) bumpNullMap(state.counts.byCardId, cleanRow.cardId);
+
+			state.totalVerified += 1;
+			state.verifiedRows.push(cleanRow);
+			if (state.verifiedRows.length > recentCap) state.verifiedRows.shift();
+			newRows.push(cleanRow);
+		}
+
+		return {
+			ok: true,
+			enabled: true,
+			schemaVersion: BOARD_SCHEMA_VERSION,
+			killed: false,
+			killMode: killState.mode,
+			killEpoch: killState.epoch,
+			streamFault: null,
+			rotatedDrained,
+			rows: [...state.verifiedRows],
+			newRows,
+			totalVerified: state.totalVerified,
+			totalRejected: state.totalRejected,
+			counts: cloneCounts(),
+			shelf: shelfSummary,
+			cursor: snapshotCursor(),
+			lastResetAt: state.lastResetAt,
+		};
+	}
+
+	return {
+		poll,
+		reset,
+		getState: () => ({
+			streamFault: state.streamFault,
+			totalVerified: state.totalVerified,
+			totalRejected: state.totalRejected,
+			cursor: snapshotCursor(),
+			lastResetAt: state.lastResetAt,
+		}),
+	};
+}
+
+/** One-shot RO memory feed reader (creates a temporary reader unless opts.reader is provided). */
+export function readMemoryFeed(opts = {}) {
+	const reader = opts && opts.reader && typeof opts.reader.poll === 'function'
+		? opts.reader
+		: createMemoryFeedReader(opts);
+	return reader.poll(opts);
+}
+
+const OPEN_WRONLY_NOFOLLOW = fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW || 0);
+
+function truncateMemLogsSafe(commonDir) {
+	if (!commonDir || !safeReadMod) return { truncated: [], fault: null };
+	const absCommon = path.resolve(commonDir);
+	const memDir = path.join(absCommon, 'kit-memory');
+	if (safeReadMod.hasSymlinkAncestor(memDir, absCommon)) return { truncated: [], fault: 'SYMLINK_REJECTED' };
+	const truncated = [];
+	for (const name of [MEM_EVENTS_FILE, MEM_EVENTS_ROT_FILE]) {
+		const filePath = path.join(memDir, name);
+		const stRes = statSafeMemFile(filePath, absCommon);
+		if (!stRes.ok) return { truncated, fault: stRes.fault };
+		if (stRes.missing) continue;
+		let fd = null;
+		try {
+			fd = fs.openSync(filePath, OPEN_WRONLY_NOFOLLOW);
+			const fst = fs.fstatSync(fd, { bigint: true });
+			if (!fst.isFile()) return { truncated, fault: 'NOT_REGULAR_FILE' };
+			if (fst.nlink !== 1n) return { truncated, fault: 'UNSAFE_FILE' };
+			if (fst.dev !== stRes.st.dev || fst.ino !== stRes.st.ino) return { truncated, fault: 'SWAP_DETECTED' };
+			if (safeReadMod.hasSymlinkAncestor(filePath, absCommon)) return { truncated, fault: 'SYMLINK_REJECTED' };
+			fs.ftruncateSync(fd, 0);
+			truncated.push(name);
+		} catch (err) {
+			if (err && err.code === 'ELOOP') return { truncated, fault: 'SYMLINK_REJECTED' };
+			if (err && err.code !== 'ENOENT') return { truncated, fault: err.code || 'TRUNCATE_FAULT' };
+		} finally {
+			if (fd !== null) {
+				try { fs.closeSync(fd); } catch { /* ignore close errors */ }
+			}
+		}
+	}
+	return { truncated, fault: null };
+}
+
+/** Handles memory:reset by clearing reader cursor/fault state (including READ_CAP_EXCEEDED/LOG_OVERSIZE) and broadcasting SSE reset if attached. */
+export function resetMemoryFeed(target, opts = {}) {
+	let truncated = [];
+	if (opts && opts.truncate === true && opts.common) {
+		const truncRes = truncateMemLogsSafe(opts.common);
+		if (truncRes.fault) {
+			return {
+				ok: false,
+				event: 'memory:reset',
+				schemaVersion: BOARD_SCHEMA_VERSION,
+				clearedFault: null,
+				fault: truncRes.fault,
+				truncated: truncRes.truncated,
+				at: new Date().toISOString(),
+			};
+		}
+		truncated = truncRes.truncated;
+	}
+	let res;
+	if (target && typeof target.reset === 'function') {
+		res = target.reset(opts);
+	} else if (isObject(target)) {
+		const clearedFault = target.streamFault || null;
+		target.lastDev = null;
+		target.lastIno = null;
+		target.offset = 0;
+		target.drainedArchIno = null;
+		target.drainedArchOffset = 0;
+		target.streamFault = null;
+		target.heldTornTail = false;
+		if (Array.isArray(target.verifiedRows)) target.verifiedRows.length = 0;
+		res = {
+			ok: true,
+			event: 'memory:reset',
+			schemaVersion: BOARD_SCHEMA_VERSION,
+			clearedFault,
+			at: new Date().toISOString(),
+		};
+	} else {
+		res = {
+			ok: true,
+			event: 'memory:reset',
+			schemaVersion: BOARD_SCHEMA_VERSION,
+			clearedFault: null,
+			at: new Date().toISOString(),
+		};
+	}
+	if (opts && opts.truncate === true) res = { ...res, truncated };
+	const registry = (opts && opts.registry) || (target && target.registry) || null;
+	if (registry && typeof registry.broadcast === 'function') {
+		registry.broadcast({
+			kind: 'memory:reset',
+			stream: 'memory',
+			schemaVersion: BOARD_SCHEMA_VERSION,
+			clearedFault: res.clearedFault,
+			at: res.at,
+		}, { stream: 'memory', eventName: 'memory:reset' });
+	}
+	return res;
+}
+
+/** Builds the /api/snapshot JSON payload (schemaVersion: 1). */
+export function buildBoardSnapshot(root, opts = {}) {
+	const common = opts.common !== undefined ? opts.common : commonDirOf(root);
+	const summary = buildSummary(root, opts);
+	const idleRes = readIdleSnapshot(common, opts.idleOpts || {});
+	const memoryReader = opts.memoryReader || null;
+	const memory = opts.memorySnapshot !== undefined
+		? opts.memorySnapshot
+		: (memoryReader
+			? memoryReader.poll(opts.memoryOpts || {})
+			: readMemoryFeed({
+				repoRoot: root,
+				commonDir: common,
+				...(Object.prototype.hasOwnProperty.call(opts, 'memoryKey') ? { key: opts.memoryKey } : {}),
+				...(opts.claudeHome ? { claudeHome: opts.claudeHome } : {}),
+				...(opts.memoryOpts || {}),
+			}));
+	const streamStats = opts.registry && typeof opts.registry.getStats === 'function'
+		? opts.registry.getStats()
+		: {
+			activeClients: 0,
+			maxClients: SSE_MAX_CLIENTS,
+			droppedStalledIds: [],
+			totalDropped: 0,
+			schemaVersion: BOARD_SCHEMA_VERSION,
+			closed: false,
+		};
+	const surfaceProbe = probeDashboardSurface(root, {
+		env: opts.env || process.env,
+		platform: opts.platform || process.platform,
+		url: opts.url || `http://127.0.0.1:${boardConfig(root).port ?? DEFAULT_PORT}/`,
+	});
+	return {
+		ok: true,
+		schemaVersion: BOARD_SCHEMA_VERSION,
+		at: new Date().toISOString(),
+		summary,
+		idle: idleRes.ok ? idleRes.idle : null,
+		idleFault: idleRes.ok ? null : idleRes.fault,
+		memory,
+		stream: streamStats,
+		dashboardSurface: surfaceProbe,
+	};
+}
+
+function parseStreamQuery(rawStream) {
+	if (rawStream === null || rawStream === undefined || rawStream === '') return { ok: true, stream: null };
+	const parts = String(rawStream).split(',').map((s) => s.trim()).filter(Boolean);
+	if (parts.length === 0) return { ok: true, stream: null };
+	for (const p of parts) {
+		if (p === 'all' || p === '*') continue;
+		if (!STREAM_SLUG_RE.test(p)) return { ok: false, stream: null };
+	}
+	return { ok: true, stream: parts.join(',') };
+}
+
+function initialEventsOffset(common, startFromBeginning) {
+	if (startFromBeginning || !common) return 0;
+	try {
+		const st = fs.lstatSync(path.join(common, 'kit-events.jsonl'));
+		if (!st.isSymbolicLink() && st.isFile() && st.nlink === 1) return st.size;
+	} catch { /* absent */ }
+	return 0;
+}
+
+/**
+ * Creates the Build Dashboard HTTP + SSE server without listening yet (reused by serve() and tests).
+ * Exposes { server, registry, memoryReader, pollOnce, resetMemory, close } so tests and callers can
+ * drive deterministic polls, inspect SSE stats, and close with zero leaked timers/handles.
+ */
+export function createBoardServer(root, opts = {}) {
 	const realRoot = fs.realpathSync.native(root);
-	const realCommon = common !== null ? fs.realpathSync.native(common) : null;
+	const common = opts.common !== undefined ? opts.common : commonDirOf(root);
+	const realCommon = common !== null && common !== undefined ? fs.realpathSync.native(common) : null;
+	const registry = streamRegistryMod && typeof streamRegistryMod.createStreamRegistry === 'function'
+		? streamRegistryMod.createStreamRegistry({
+			maxClients: opts.maxClients,
+			pingMs: opts.pingMs,
+			drainTimeoutMs: opts.drainTimeoutMs,
+			defaultHeaders: { 'Content-Security-Policy': BOARD_CSP_HEADER },
+		})
+		: null;
+	const memoryReader = createMemoryFeedReader({
+		repoRoot: realRoot,
+		commonDir: realCommon,
+		...(Object.prototype.hasOwnProperty.call(opts, 'memoryKey') ? { key: opts.memoryKey } : {}),
+		...(opts.claudeHome ? { claudeHome: opts.claudeHome } : {}),
+		...(opts.killPath ? { killPath: opts.killPath } : {}),
+		...(opts.memoryMaxReadBytes ? { maxReadBytes: opts.memoryMaxReadBytes } : {}),
+		...(opts.memoryMaxFileBytes ? { maxFileBytes: opts.memoryMaxFileBytes } : {}),
+	});
+
 	let lastAsk = Date.now();
+	let eventOffset = initialEventsOffset(realCommon, opts.startFromBeginning === true);
+	let lastMemoryFault = null;
+	let lastMemorySnapshot = null;
+	let pollTimer = null;
+	let idleTimer = null;
+	const pollMs = opts.pollMs === 0 || opts.pollMs === false
+		? 0
+		: (Number.isFinite(opts.pollMs) && opts.pollMs > 0 ? opts.pollMs : 500);
+
+	function stopPollTimer() {
+		if (pollTimer !== null) {
+			clearInterval(pollTimer);
+			pollTimer = null;
+		}
+	}
+
+	function clearIdleTimer() {
+		if (idleTimer !== null) {
+			clearInterval(idleTimer);
+			idleTimer = null;
+		}
+	}
+
+	function pollOnce() {
+		const out = { eventsSent: 0, memorySent: 0, eventOffset, memoryFault: null };
+		if (!registry || registry.getStats().closed) return out;
+		if (realCommon && eventLogMod && typeof eventLogMod.tailEvents === 'function') {
+			try {
+				const tailed = eventLogMod.tailEvents(realCommon, eventOffset);
+				eventOffset = tailed.offset;
+				out.eventOffset = eventOffset;
+				for (const row of tailed.rows) {
+					const clean = scrubBoardValue(row, { maxLen: 256 });
+					const slug = typeof row.stream === 'string' && STREAM_SLUG_RE.test(row.stream)
+						? row.stream
+						: (typeof row.kind === 'string' && STREAM_SLUG_RE.test(row.kind) ? row.kind : 'events');
+					const res = registry.broadcast(clean, { stream: slug, eventName: row.kind || 'event' });
+					out.eventsSent += res.sent;
+				}
+			} catch { /* fail-closed: skip broadcasting tampered log */ }
+		}
+		if (boardConfig(root).memoryTab !== 'off') {
+			const mem = memoryReader.poll();
+			lastMemorySnapshot = mem;
+			out.memoryFault = mem.streamFault;
+			if (mem.ok && Array.isArray(mem.newRows) && mem.newRows.length > 0) {
+				lastMemoryFault = null;
+				for (const row of mem.newRows) {
+					const res = registry.broadcast({ ...row, stream: 'memory' }, { stream: 'memory', eventName: row.kind || 'mem:event' });
+					out.memorySent += res.sent;
+				}
+			} else if (!mem.ok && mem.streamFault && mem.streamFault !== lastMemoryFault) {
+				lastMemoryFault = mem.streamFault;
+				registry.broadcast({
+					kind: 'memory:fault',
+					stream: 'memory',
+					fault: mem.streamFault,
+					at: new Date().toISOString(),
+				}, { stream: 'memory', eventName: 'memory:fault' });
+			}
+		} else {
+			lastMemorySnapshot = null;
+		}
+		if (registry.getStats().activeClients === 0) stopPollTimer();
+		return out;
+	}
+
+	function ensurePollTimer() {
+		if (pollMs <= 0 || pollTimer !== null || !registry || registry.getStats().activeClients === 0) return;
+		pollTimer = setInterval(() => {
+			pollOnce();
+		}, pollMs);
+		if (typeof pollTimer.unref === 'function') pollTimer.unref();
+	}
+
+	function resetMemory(resetOpts = {}) {
+		lastMemoryFault = null;
+		lastMemorySnapshot = null;
+		return resetMemoryFeed(memoryReader, { registry, seekToEnd: true, ...resetOpts });
+	}
+
 	const server = http.createServer((req, res) => {
 		lastAsk = Date.now();
 		const send = (status, type, body) => {
-			res.writeHead(status, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+			res.writeHead(status, {
+				'content-type': `${type}; charset=utf-8`,
+				'cache-control': 'no-store',
+				'x-content-type-options': 'nosniff',
+				'content-security-policy': BOARD_CSP_HEADER,
+			});
 			res.end(body);
 		};
-		const bound = server.address().port;
-		// Another host name that resolves here (DNS rebinding) is refused.
+		const sendJson = (status, obj) => send(status, 'application/json', JSON.stringify(obj));
+		const addr = server.address();
+		const bound = addr && typeof addr === 'object' ? addr.port : null;
+		// Another host name that resolves here (DNS rebinding) or proxy forwarding header is refused.
 		if (![`127.0.0.1:${bound}`, `localhost:${bound}`].includes(req.headers.host)) return send(403, 'text/plain', 'forbidden\n');
+		if (hasForwardedHeader(req.headers)) return send(403, 'text/plain', 'forbidden\n');
 		if (req.method !== 'GET') return send(405, 'text/plain', 'read only\n');
+
+		let parsedUrl;
 		try {
-			if (req.url === '/api/health') return send(200, 'application/json', JSON.stringify({ ok: true, root: realRoot, commonDir: realCommon, pid: process.pid }));
-			if (req.url === '/') return send(200, 'text/html', renderHtml(buildSummary(root)));
-			if (req.url === '/report.csv') return send(200, 'text/csv', renderCsv(buildSummary(root)));
+			parsedUrl = new URL(req.url || '/', `http://127.0.0.1:${bound || DEFAULT_PORT}`);
+		} catch {
+			return send(400, 'text/plain', 'bad request\n');
+		}
+		const pathname = parsedUrl.pathname;
+
+		try {
+			if (pathname === '/api/health') {
+				return sendJson(200, { ok: true, root: realRoot, commonDir: realCommon, pid: process.pid });
+			}
+			if (pathname === '/') {
+				return send(200, 'text/html', renderHtml(buildSummary(root)));
+			}
+			if (pathname === '/report.csv') {
+				return send(200, 'text/csv', renderCsv(buildSummary(root)));
+			}
+			if (pathname === '/api/snapshot') {
+				pollOnce();
+				const snap = buildBoardSnapshot(root, {
+					common: realCommon,
+					registry,
+					memorySnapshot: lastMemorySnapshot ?? memoryReader.poll(),
+					url: `http://127.0.0.1:${bound || DEFAULT_PORT}/`,
+					env: opts.env,
+					platform: opts.platform,
+				});
+				return sendJson(200, snap);
+			}
+			if (pathname === '/api/events') {
+				const rawSince = parsedUrl.searchParams.get('since');
+				let since = 0;
+				if (rawSince !== null && rawSince !== '') {
+					if (!/^\d+$/.test(rawSince)) {
+						return sendJson(400, { ok: false, schemaVersion: BOARD_SCHEMA_VERSION, error: 'INVALID_SINCE' });
+					}
+					since = Number(rawSince);
+					if (!Number.isSafeInteger(since) || since < 0) {
+						return sendJson(400, { ok: false, schemaVersion: BOARD_SCHEMA_VERSION, error: 'INVALID_SINCE' });
+					}
+				}
+				const rawStream = parsedUrl.searchParams.get('stream');
+				let streamFilter = null;
+				if (rawStream !== null && rawStream !== '') {
+					if (!STREAM_SLUG_RE.test(rawStream)) {
+						return sendJson(400, { ok: false, schemaVersion: BOARD_SCHEMA_VERSION, error: 'INVALID_STREAM' });
+					}
+					streamFilter = rawStream;
+				}
+				const rawDrain = parsedUrl.searchParams.get('drainRotated');
+				const drainRotated = rawDrain === '1' || rawDrain === 'true';
+				if (!realCommon || !eventLogMod || typeof eventLogMod.tailEvents !== 'function') {
+					return sendJson(200, { ok: true, schemaVersion: BOARD_SCHEMA_VERSION, events: [], nextOffset: 0, rotated: false, stream: streamFilter });
+				}
+				try {
+					const filter = streamFilter
+						? (row) => (row.stream === streamFilter || row.kind === streamFilter)
+						: null;
+					const tailed = eventLogMod.tailEvents(realCommon, since, { drainRotated, filter });
+					const rotated = since > 0 && tailed.offset < since;
+					const events = tailed.rows.map((row) => {
+						const clean = scrubBoardValue(row, { maxLen: 256 });
+						return clean && clean.schemaVersion === undefined
+							? { ...clean, schemaVersion: BOARD_SCHEMA_VERSION }
+							: clean;
+					});
+					return sendJson(200, {
+						ok: true,
+						schemaVersion: BOARD_SCHEMA_VERSION,
+						events,
+						nextOffset: tailed.offset,
+						rotated,
+						stream: streamFilter,
+					});
+				} catch (err) {
+					const safeFault = (err && typeof err.code === 'string' && /^[A-Z0-9_]+$/.test(err.code))
+						? err.code
+						: 'EVENT_LOG_FAULT';
+					return sendJson(500, {
+						ok: false,
+						schemaVersion: BOARD_SCHEMA_VERSION,
+						fault: safeFault,
+						events: [],
+						nextOffset: since,
+						rotated: false,
+						stream: streamFilter,
+					});
+				}
+			}
+			if (pathname === '/api/stream') {
+				if (boardConfig(root).stream === 'off' || !registry) {
+					return sendJson(503, { ok: false, schemaVersion: BOARD_SCHEMA_VERSION, error: 'STREAM_DISABLED' });
+				}
+				const parsedStream = parseStreamQuery(parsedUrl.searchParams.get('stream'));
+				if (!parsedStream.ok) {
+					return sendJson(400, { ok: false, schemaVersion: BOARD_SCHEMA_VERSION, error: 'INVALID_STREAM' });
+				}
+				const added = registry.addClient(res, {
+					stream: parsedStream.stream,
+					writeError: false,
+					headers: { 'Content-Security-Policy': BOARD_CSP_HEADER },
+				});
+				if (!added.ok) {
+					return sendJson(added.status || 503, {
+						ok: false,
+						schemaVersion: BOARD_SCHEMA_VERSION,
+						error: added.reason || 'SSE_MAX_CLIENTS',
+						maxClients: SSE_MAX_CLIENTS,
+					});
+				}
+				if (typeof res.setTimeout === 'function') res.setTimeout(0);
+				ensurePollTimer();
+				return undefined;
+			}
 			return send(404, 'text/plain', 'not found\n');
 		} catch (e) {
 			process.stderr.write(`board: ${e.message}\n`);
 			return send(500, 'text/plain', 'internal error\n');
 		}
 	});
+
+	server.on('close', () => {
+		stopPollTimer();
+		clearIdleTimer();
+		if (registry) registry.close();
+	});
+
+	function close(cb) {
+		stopPollTimer();
+		clearIdleTimer();
+		if (registry) registry.close();
+		return server.close(cb);
+	}
+
+	return {
+		server,
+		registry,
+		memoryReader,
+		pollOnce,
+		resetMemory,
+		close,
+		getLastAsk: () => lastAsk,
+		setIdleTimer: (t) => { idleTimer = t; },
+	};
+}
+
+export function serve(root, port, common, opts = {}) {
+	if (!isValidPort(port)) throw new Error('board: port must be an integer between 1 and 65535');
+	const realRoot = fs.realpathSync.native(root);
+	const realCommon = common !== null && common !== undefined ? fs.realpathSync.native(common) : null;
+	const ctrl = createBoardServer(root, { ...opts, common: realCommon });
+	const { server } = ctrl;
 	// A held port moves to the repo's own port, then to any free one (0); this repo's own server is never doubled.
-	const spare = [fallbackPort(realRoot), 0].filter((p) => p !== port);
+	const spare = opts.exactPort ? [] : [fallbackPort(realRoot), 0].filter((p) => p !== port);
 	// The port just tried is the one rechecked: a start that moved on must not look at the first port again, or two starts
 	// can leave two servers.
 	let tried = port;
@@ -1063,23 +2297,28 @@ function serve(root, port, common) {
 	server.once('listening', () => {
 		const bound = server.address().port;
 		const url = `http://127.0.0.1:${bound}/`;
-		if (common !== null) {
-			const tmp = path.join(common, `${STATE_FILE}.${process.pid}.tmp`);
+		if (realCommon !== null && opts.writeState !== false) {
+			const tmp = path.join(realCommon, `${STATE_FILE}.${process.pid}.tmp`);
 			fs.writeFileSync(tmp, `${JSON.stringify({ pid: process.pid, port: bound, url, root: realRoot, commonDir: realCommon })}\n`);
-			fs.renameSync(tmp, path.join(common, STATE_FILE));
+			fs.renameSync(tmp, path.join(realCommon, STATE_FILE));
 		}
-		process.stdout.write(`${DASHBOARD_TITLE}: ${url}\n`);
+		if (opts.silent !== true) process.stdout.write(`${DASHBOARD_TITLE}: ${url}\n`);
 		// postCloseoutGraceMs: after the build closes out, the server stops once the page has sat unasked for that long.
-		const graceMs = Number.isFinite(boardConfig(root).postCloseoutGraceMs) ? boardConfig(root).postCloseoutGraceMs : DEFAULT_GRACE_MS;
-		setInterval(() => {
-			const runs = loopRuns(common);
-			if (!runs.everRan || !idleExitDue({ runOpen: runs.runId !== null, idleMs: Date.now() - lastAsk, graceMs })) return;
-			if (common !== null) fs.rmSync(path.join(common, STATE_FILE), { force: true });
-			server.close(() => process.exit(0));
-			setTimeout(() => process.exit(0), 2000).unref();
-		}, IDLE_CHECK_MS).unref();
+		if (opts.disableIdleExit !== true) {
+			const graceMs = Number.isFinite(boardConfig(root).postCloseoutGraceMs) ? boardConfig(root).postCloseoutGraceMs : DEFAULT_GRACE_MS;
+			const timer = setInterval(() => {
+				const runs = loopRuns(realCommon);
+				if (!runs.everRan || !idleExitDue({ runOpen: runs.runId !== null, idleMs: Date.now() - ctrl.getLastAsk(), graceMs })) return;
+				if (realCommon !== null) fs.rmSync(path.join(realCommon, STATE_FILE), { force: true });
+				ctrl.close(() => process.exit(0));
+				setTimeout(() => process.exit(0), 2000).unref();
+			}, IDLE_CHECK_MS);
+			timer.unref();
+			ctrl.setIdleTimer(timer);
+		}
 	});
 	server.listen(port, '127.0.0.1');
+	return ctrl;
 }
 
 // Why an automatic start is held back, or null.
@@ -1224,7 +2463,8 @@ async function ensureWave0(root, port, key, { open, reopen }) {
 	if (!hasBuildStage(common, key)) {
 		await emitBuildStageBestEffort(common, { kind: 'build-stage', buildKey: key, stage: 'S0', src: 'wave0', detail: 'wave0 ensure' });
 	}
-	const surface = dashboardSurface(root);
+	const surfaceProbe = probeDashboardSurface(root, { url: state.url, env: process.env, platform: process.platform });
+	const surface = surfaceProbe.configured;
 	let entry = updateBuild(root, key, (e) => {
 		if (reopen) { e.openedAt = null; e.dismissedAt = null; }
 		Object.assign(e, { port: state.port, pid: state.pid, surface });
@@ -1237,7 +2477,7 @@ async function ensureWave0(root, port, key, { open, reopen }) {
 	// itself, or the page would come back on every wave.
 	let openReason = '';
 	if (!open) {
-		if (surface === 't3') openReason = 'surface_t3';
+		if (surfaceProbe.resolved === 't3') openReason = 'surface_t3';
 		else if (boardConfig(root).autoOpenBrowser === false) openReason = 'auto_open_off';
 		else if (entry === null) openReason = 'state_unwritable';
 		else if (entry.dismissedAt || shared?.dismissedAt) openReason = 'dismissed';
@@ -1262,7 +2502,7 @@ async function ensureWave0(root, port, key, { open, reopen }) {
 	const nowShared = readSharedBuilds(common).builds[key] || null;
 	emitDashboardShadow(common, { buildKey: key, event: 'wave0', method: state.method || 'running' });
 	process.stdout.write(`${state.url}\n`);
-	process.stdout.write(`${JSON.stringify({ event: 'dashboard_ready', url: state.url, buildKey: key, method: state.method, dismissed: Boolean(entry?.dismissedAt || nowShared?.dismissedAt), opened: Boolean(entry?.openedAt || nowShared?.openedAt), openReason })}\n`);
+	process.stdout.write(`${JSON.stringify({ event: 'dashboard_ready', url: state.url, buildKey: key, method: state.method, dismissed: Boolean(entry?.dismissedAt || nowShared?.dismissedAt), opened: Boolean(entry?.openedAt || nowShared?.openedAt), openReason, dashboardSurface: surfaceProbe.resolved, iframeProbe: surfaceProbe })}\n`);
 	return 0;
 }
 
@@ -1335,8 +2575,8 @@ function main(argv) {
 	const records = ['mark-opened', 'dismiss'].includes(cmd);
 	const wave0 = flags.has('--wave0') || flags.has('--reopen');
 	const needsKey = records || wave0 || cmd === 'open';
-	if (!['summary', 'report', 'ensure', 'open', 'stop', 'ui', 'mark-opened', 'dismiss'].includes(cmd) || flags.has('unknown') || (needsKey && buildKey === null)) {
-		process.stderr.write('usage: node user/kit-tools/board.mjs summary | report [--json | --csv] | ensure [--auto | --wave0 --build-key <id>] [--open] [--reopen] | open --build-key <id> | mark-opened --build-key <id> | dismiss --build-key <id> | stop | ui  [--root <dir>] [--port <n>]\n');
+	if (!['summary', 'report', 'ensure', 'open', 'stop', 'ui', 'mark-opened', 'dismiss', 'memory:reset'].includes(cmd) || flags.has('unknown') || (needsKey && buildKey === null)) {
+		process.stderr.write('usage: node user/kit-tools/board.mjs summary | report [--json | --csv] | ensure [--auto | --wave0 --build-key <id>] [--open] [--reopen] | open --build-key <id> | mark-opened --build-key <id> | dismiss --build-key <id> | memory:reset | stop | ui  [--root <dir>] [--port <n>]\n');
 		return 2;
 	}
 	if (buildKey !== null && !isValidBuildKey(buildKey)) {
@@ -1344,6 +2584,11 @@ function main(argv) {
 		return 2;
 	}
 	root = path.resolve(root);
+	if (cmd === 'memory:reset') {
+		const res = resetMemoryFeed(null, { common: commonDirOf(root), truncate: true });
+		process.stdout.write(`${JSON.stringify(res)}\n`);
+		return res.ok ? 0 : 1;
+	}
 	if (records) return record(root, buildKey, cmd);
 	const rawPort = port !== null ? port : boardConfig(root).port;
 	if (rawPort !== undefined && !isValidPort(rawPort)) {
