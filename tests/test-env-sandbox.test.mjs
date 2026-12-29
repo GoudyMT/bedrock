@@ -438,7 +438,7 @@ test('sandboxEnv refuses symlink or junction at sandbox subdirs and .gitconfig w
 	);
 	assert.equal(fs.existsSync(path.join(outsideDir, 'roaming')), false, 'linked appdata must not create roaming outside sandbox');
 
-	// 3) Dangling symlink (or junction fallback on win32 without SeCreateSymbolicLinkPrivilege) at <sandbox>/home/.gitconfig must throw and write nothing outside.
+	// 3) Dangling symlink (or junction fallback on win32 without SeCreateSymbolicLinkPrivilege) at sandbox home .gitconfig must throw and write nothing outside.
 	const boxGitLink = path.join(fixture, 'box-git-link');
 	const homeDir = path.join(boxGitLink, 'home');
 	fs.mkdirSync(homeDir, { recursive: true });
