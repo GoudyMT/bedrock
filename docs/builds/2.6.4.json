@@ -102,9 +102,9 @@
         "look": "How live updates flow from active work to up to 8 local dashboard windows and how Bedrock chooses between your workspace preview and web browser."
       },
       {
-        "alt": "Chart: Consistent Memory Across All 5 AI Tools and Faster Checks showing uniform memory quality, strict safety checks, and faster project health checks",
+        "alt": "Chart: Consistent Memory Across All 5 Coding Assistants and Faster Checks showing uniform memory quality, strict safety checks, and faster project health checks",
         "src": "https://github.com/GoudyMT/bedrock/raw/ec9cc71f8dc1cfb940b670dc4a1cde73ab54876a/docs/visuals/v2.6.4-memory-feed-adapters.svg",
-        "look": "How all 5 AI tools record consistent memory details, how untrusted records are blocked on any doubt, and how project checks run faster as the codebase grows."
+        "look": "How all 5 coding assistants record consistent memory details, how untrusted records are blocked on any doubt, and how project checks run faster as the codebase grows."
       }
     ]
   },
