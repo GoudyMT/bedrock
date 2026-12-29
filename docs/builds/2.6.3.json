@@ -19,7 +19,7 @@
     "memory-broad-class-deshadow-and-title-boost"
   ],
   "card": {
-    "brief": "Bedrock v2.6.3 stops broad curated memory cards from hiding each other and boosts exact title matches safely. It also adds a two-layer sandbox so automated tests never write to your real home folder.",
+    "brief": "Bedrock v2.6.3 stops broad curated memory cards from hiding each other and boosts exact title matches safely. It also adds a two-layer sandbox to isolate test runs and guard installer writes from your real home folder.",
     "areas": [
       {
         "title": "Curated Memory De-Shadowing and Exact Title Boost",
@@ -34,11 +34,11 @@
       },
       {
         "title": "Two-Layer Vendor-Neutral Test Sandbox",
-        "what": "Redirects home, temp, git, and provider environment variables into an isolated test root and blocks any test write targeting the real home directory.",
+        "what": "Redirects home, temp, git, and provider environment variables into an isolated test root and guards installer test writes against targeting the real home directory.",
         "why": "Tests that forgot to override an environment variable or followed a link could write into the user's real home folder for current or future tools.",
         "before": "Test isolation relied on per-test overrides and could miss real-home writes through unredirected variables, aliases, or links.",
-        "after": "Both the test runner and shared harness isolate environment variables automatically, and a vendor-neutral guard stops every real-home write attempt before disk changes.",
-        "impact": "Keeps every test run strictly contained inside temporary scratch folders with zero hardcoded tool lists.",
+        "after": "Both the test runner and shared harness isolate environment variables automatically, and a vendor-neutral installer guard stops real-home write attempts before disk changes.",
+        "impact": "Keeps test runs contained inside temporary scratch folders with zero hardcoded tool lists.",
         "itemIds": [
           "vendor-neutral-test-env-sandbox"
         ]
@@ -79,8 +79,8 @@
       },
       {
         "alt": "Chart: Two-Layer Vendor-Neutral Test Env Sandbox showing environment variable redirection and the real user home write shield deflecting adversarial probes",
-        "src": "https://github.com/GoudyMT/bedrock/raw/39a035653ca5525a5091d938e7c4ff490d284216/docs/visuals/v2.6.3-test-sandbox-layers.svg",
-        "look": "How test runs route every home and temp variable into a clean scratch folder while a second vendor-neutral guard blocks any write aimed at your real home folder."
+        "src": "https://github.com/GoudyMT/bedrock/raw/102b0875c8fa81b92600fdca4bd06fe65fc89bce/docs/visuals/v2.6.3-test-sandbox-layers.svg",
+        "look": "How test runs route home and temp variables into a clean scratch folder while a second vendor-neutral guard blocks installer writes aimed at your real home folder."
       }
     ]
   },
@@ -99,7 +99,7 @@
     }
   ],
   "verification": [
-    "retest: f5b857d6, retest: bc8305f8, retest: b32ed3c5, retest: 0db8f5b6, retest: 253c0e23.",
+    "retest: f5b857d6, retest: bc8305f8, retest: b32ed3c5, retest: 0db8f5b6, retest: 253c0e23, retest: 275800aa.",
     "Pre-PR Sweep 2abaca1867e40836: 6 blind review roles completed across security, novel-lens, and test-value; 1 high, 8 medium, and 10 low findings fixed in b32ed3c5, b7e72a98, and 0db8f5b6; sweep report audit clean."
   ],
   "items": [
@@ -129,11 +129,11 @@
       "reach": "kit",
       "rollback": true,
       "humanCheck": true,
-      "text": "Adds two-layer vendor-neutral test environment sandboxing in scripts/test-env-sandbox.mjs wired into scripts/test-run.mjs, tests/harness.mjs, and scripts/kit-agy-install.mjs to block all real-home test writes.",
+      "text": "Adds two-layer vendor-neutral test sandboxing in scripts/test-env-sandbox.mjs wired into scripts/test-run.mjs, tests/harness.mjs, and scripts/kit-agy-install.mjs to isolate test runs and guard installer writes.",
       "evidence": "scripts/test-env-sandbox.mjs, scripts/test-run.mjs, tests/harness.mjs, scripts/kit-agy-install.mjs, tests/test-env-sandbox.test.mjs, tests/kit-agy-install.test.mjs",
       "where": "Test runner environment redirection, synchronous harness sandboxing, and vendor-neutral write guard",
       "before": "Test runs relied on per-test env overrides and could leak writes into real user home through unredirected home, temp, git, XDG, or provider paths and links",
-      "after": "Layer 1 redirects 14+ home, temp, git, XDG, and provider variables into canonical sandbox roots while Layer 2 blocks every test write to real user home with symlink, dangling-link, sibling-prefix, and UNC protection",
+      "after": "Layer 1 redirects 14+ home, temp, git, XDG, and provider variables into canonical sandbox roots while Layer 2 guards installer test writes against real user home escapes with symlink, dangling-link, sibling-prefix, and UNC protection",
       "tests": [
         "tests/test-env-sandbox.test.mjs::sandboxEnv redirects all 14 OS/temp/provider vars inside KIT_TEST_SANDBOX_ROOT and strips mixed-case keys",
         "tests/test-env-sandbox.test.mjs::isInside resists ..foo sibling prefix traps, handles trailing separators, symlinks, and Windows normalization",
@@ -160,7 +160,7 @@
   },
   "release": {
     "brand": "Bedrock",
-    "headline": "Bedrock v2.6.3 stops broad memory cards from hiding each other and blocks test writes to real user home.",
+    "headline": "Bedrock v2.6.3 stops broad memory cards from hiding each other and guards test runs from real-home writes.",
     "items": [
       "Scopes broad curated memory categories by card identity and boosts exact title matches safely.",
       "Adds a two-layer vendor-neutral test sandbox across runner, harness, and installer."
@@ -270,7 +270,7 @@
         "owner": false,
         "text": "Load scripts/test-env-sandbox.mjs dynamically in tests/kit-agy-install.test.mjs so base-clone strict test checks succeed",
         "commit": "b32ed3c5",
-        "test": "tests/kit-agy-install.test.mjs::the antigravity PreToolUse fallback prints a readable deny from a real shell (K298)"
+        "test": "tests/kit-agy-install.test.mjs::kit-agy-install with a missing skills folder -> exit 1, no adapter or adapter.sha written"
       },
       {
         "id": "fix-R5-F2",
@@ -280,7 +280,7 @@
         "owner": false,
         "text": "Assert zero default provider config writes under sandbox HOME in tests/kit-agy-install.test.mjs",
         "commit": "b32ed3c5",
-        "test": "tests/kit-agy-install.test.mjs::the antigravity PreToolUse fallback prints a readable deny from a real shell (K298)"
+        "test": "tests/kit-agy-install.test.mjs::kit-agy-install run from a consumer project with no skillsDir -> uses the kit's user/skills and exits 0"
       },
       {
         "id": "fix-R6-F1",
@@ -290,7 +290,8 @@
         "owner": false,
         "text": "Switch scripts/test-run.mjs runner integration probe to plain node:test and assert TEMP inside KIT_TEST_SANDBOX_ROOT in tests/test-env-sandbox.test.mjs",
         "commit": "b32ed3c5",
-        "test": "tests/test-env-sandbox.test.mjs::ADV-1..5 real installAgy probes and test-run.mjs isolate all writes from fake real home"
+        "test": "tests/test-env-sandbox.test.mjs::ADV-1..5 real installAgy probes and test-run.mjs isolate all writes from fake real home",
+        "reason": "Tightened probe in new sandbox suite; no prior test covered scripts/test-env-sandbox.mjs"
       },
       {
         "id": "fix-R6-F2",
@@ -300,7 +301,8 @@
         "owner": false,
         "text": "Add unredirected USERPROFILE-only CLI refusal probe ADV-3b in tests/test-env-sandbox.test.mjs",
         "commit": "b32ed3c5",
-        "test": "tests/test-env-sandbox.test.mjs::ADV-1..5 real installAgy probes and test-run.mjs isolate all writes from fake real home"
+        "test": "tests/test-env-sandbox.test.mjs::ADV-1..5 real installAgy probes and test-run.mjs isolate all writes from fake real home",
+        "reason": "Added USERPROFILE refusal probe in new sandbox suite; no prior test covered scripts/test-env-sandbox.mjs"
       }
     ]
   }
