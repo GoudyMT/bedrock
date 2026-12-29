@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.6.4 - Board and Memory Plane (2026-12-29)
+
+Adds live SSE and HTTP dashboard streaming, hub-bus cursors, five-adapter memory parity with AGY prompt stripping, a fail-closed read-only memory feed, a T3 surface probe, and faster coherence audits.
+
+### Added
+- Adds bounded SSE stream registry (#207-P1), hub-bus cursors and cooldown dedup (#242), live board endpoints with fail-closed RO memory feed (#208), and T3 surface probe (#132).
+- Adds 4-adapter metadata parity (turnId, role, tool_name) across agy.mjs, codex.mjs, generic.mjs, and t3.mjs (#208), linear-time AGY <t3_code_instructions> prompt stripping (#239), and PreToolUse zero-inject guarding (#443).
+
+### Fixed
+- Auto-scales LEX_CACHE capacity and adds an O(N) mention index in scripts/coherence-audit.mjs (#246 Pt1) while preserving exact substring mention semantics and overlay fault detection.
+
 ## 2.6.3 - Memory and Sandbox Patch (2026-12-29)
 
 De-shadows broad curated memory categories with bounded exact-title boosting and closes test environment home-folder leaks with a two-layer vendor-neutral sandbox.

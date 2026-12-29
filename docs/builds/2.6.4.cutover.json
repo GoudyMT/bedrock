@@ -1,0 +1,14 @@
+{
+  "version": "2.6.4",
+  "defaultFlips": [
+    "Live Build Dashboard SSE/HTTP data plane (/api/stream, /api/snapshot, /api/events) activates on loopback with 8-client cap (503 SSE_MAX_CLIENTS), keepalive pings, stalled-client eviction, board.stream opt-out, and T3/OS dashboardSurface probe (#207-P1, #132)",
+    "Read-only memory feed in board.mjs activates fail-closed with NULL_KEY guard, HMAC verification, .1.jsonl rotation drain, torn-line hold, 512 KiB per-poll read cap, symlink/hardlink refusal, and secret/path scrubbing (#208)",
+    "Four non-critical memory adapters (agy, codex, generic, t3) forward turnId, role, and tool_name with kill-file tamper exitCode 2, AGY strips <t3_code_instructions> blocks in linear time with 0 injectSteps on PreToolUse (#208, #239, #443)",
+    "Hub-bus adds byteOffset, sinceOffset, and afterSeq cursor replay, optional requestId and threadId within the 400 B cap, and cooldown dedup (#242); coherence-audit.mjs auto-scales LEX_CACHE with an O(N) mention index (#246 Pt1); rollbackLatchPath: null"
+  ],
+  "deprecatedFlags": [],
+  "requiredCmdUpdates": [
+    "Run install user from the tagged v2.6.4 release copy first, then install project in each project to pick up updated board.mjs, stream-registry.mjs, hub-bus.mjs, and memory adapters"
+  ],
+  "noDefaultFlipReason": ""
+}

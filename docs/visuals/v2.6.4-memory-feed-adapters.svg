@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" width="960" height="560" role="img" aria-label="Bedrock v2.6.4 Consistent AI Tool Memory, Safety Checks, and Faster Audits">
+  <rect width="960" height="560" fill="#f7f4ee"/>
+  <rect x="20" y="20" width="920" height="520" rx="14" fill="#ffffff" stroke="#d8cfc0" stroke-width="1.5"/>
+
+  <!-- HEADER -->
+  <text x="44" y="58" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Consistent Memory Across All 5 AI Tools + Faster Checks</text>
+  <text x="44" y="82" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="13">Bedrock v2.6.4 keeps memory history uniform across every assistant, blocks tampered data, and speeds up project checks.</text>
+  <line x1="44" y="98" x2="916" y2="98" stroke="#e4ddd0" stroke-width="1.2"/>
+
+  <!-- LEFT CARD: CONSISTENT MEMORY -->
+  <rect x="44" y="118" width="424" height="290" rx="10" fill="#f9fafc" stroke="#c8d4e3" stroke-width="1.2"/>
+  <text x="64" y="148" fill="#1e4976" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">1. Same Memory Quality in Every AI Tool</text>
+  <text x="64" y="174" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12.2">Previously, only one assistant recorded full turn details.</text>
+  <text x="64" y="194" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12.2">Now all 5 supported assistants record the exact same info:</text>
+
+  <rect x="64" y="212" width="384" height="82" rx="8" fill="#ffffff" stroke="#dce3ec" stroke-width="1"/>
+  <text x="80" y="236" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Which turn and role created each note</text>
+  <text x="80" y="258" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Which tool action ran during that step</text>
+  <text x="80" y="280" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Clean prompts with extra tool boilerplate removed</text>
+
+  <text x="64" y="324" fill="#1e6b52" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">Zero extra lookup cost</text>
+  <text x="64" y="346" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">Memory lookups stay fast and never add extra AI model calls</text>
+  <text x="64" y="366" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">or clutter your assistant while it runs tools.</text>
+
+  <!-- RIGHT CARD: SAFETY CHECKS -->
+  <rect x="492" y="118" width="424" height="290" rx="10" fill="#f9fafc" stroke="#c8d4e3" stroke-width="1.2"/>
+  <text x="512" y="148" fill="#1e6b52" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">2. Strict Safety Checks on Memory Feed</text>
+  <text x="512" y="174" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12.2">Before showing any memory event on your dashboard,</text>
+  <text x="512" y="194" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12.2">Bedrock checks every single row from start to finish:</text>
+
+  <rect x="512" y="212" width="384" height="82" rx="8" fill="#ffffff" stroke="#dce3ec" stroke-width="1"/>
+  <text x="528" y="236" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Blocks forged, unsigned, or tampered records</text>
+  <text x="528" y="258" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Removes private paths, secrets, and unsafe code</text>
+  <text x="528" y="280" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Stops safely if a file is linked, missing, or too large</text>
+
+  <text x="512" y="324" fill="#9a3a1d" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">Blocks access on any doubt</text>
+  <text x="512" y="346" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">If a signature is missing or invalid, Bedrock hides the</text>
+  <text x="512" y="366" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">untrusted data instead of guessing or showing raw text.</text>
+
+  <!-- BOTTOM STRIP: FASTER PROJECT CHECKS -->
+  <rect x="44" y="426" width="872" height="94" rx="10" fill="#eef6f2" stroke="#9ecbb9" stroke-width="1.2"/>
+  <text x="64" y="454" fill="#1e6b52" font-family="Segoe UI, Arial, sans-serif" font-size="14.5" font-weight="700">3. Faster Project Health Checks as Your Codebase Grows</text>
+  <text x="64" y="478" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.3">Project checks now resize their saved speed list automatically and look up file references in a single pass.</text>
+  <text x="64" y="500" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12">Measured on this repository: under 1 second on a repeat check and under 2 seconds on a first-time check (33 new automated tests).</text>
+</svg>

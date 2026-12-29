@@ -33,7 +33,8 @@ export const CHECK_IDS = Object.freeze(['mode-to-doc', 'ledger-honesty', 'cli-me
 // or a copy is no caller, and no check judges these.
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.kit', 'reports', '.claude', 'results', 'docs/builds', 'docs/plans', 'docs/sweeps',
 	'docs/migrations', 'docs/visuals', 'project/.agents', 'vendor']);
-const SKIP_FILES = new Set(['CHANGELOG.md', '.git']);
+const SKIP_FILES = new Set(['CHANGELOG.md', '.git', 'tests/.map.json']);
+const SKIP_MAP_PART = /^tests\/\.map-part-\d+\.json$/;
 const TEXT_FILE = /(\.(md|mjs|cjs|js|json|jsonl|yml|yaml|sh|ps1|html|txt|ts)|(^|\/)(\.githooks\/[^/.]+))$/i;
 const JS_FILE = /\.(mjs|cjs|js)$/i;
 
@@ -51,7 +52,7 @@ const MIRROR_HEAD = '## Hook Mirrors (Turn-0 Parity)';
 
 const normRel = (rel) => path.posix.normalize(String(rel).replace(/\\/g, '/')).replace(/\/+$/, '');
 const isSkipped = (norm) => {
-	if (SKIP_FILES.has(norm) || /(^|\/)node_modules(\/|$)/.test(norm)) return true;
+	if (SKIP_FILES.has(norm) || SKIP_MAP_PART.test(norm) || /(^|\/)node_modules(\/|$)/.test(norm)) return true;
 	for (const d of SKIP_DIRS) if (norm === d || norm.startsWith(`${d}/`)) return true;
 	return false;
 };
@@ -76,8 +77,108 @@ function preload(root, rels) {
 }
 
 const LEX_CACHE = new Map();
-const CACHE_MAX = 500;
-const cacheSet = (map, k, v) => { if (map.size >= CACHE_MAX) map.clear(); map.set(k, v); return v; };
+const LEX_CACHE_MIN = 500;
+let lexCacheMax = LEX_CACHE_MIN;
+const cacheSet = (map, k, v) => { if (map.size >= lexCacheMax) map.clear(); map.set(k, v); return v; };
+
+/** Current auto-scaled maximum entry capacity of the JS lexer cache. */
+export function getLexCacheCapacity() {
+	return lexCacheMax;
+}
+
+const MENTION_TARGET = /(^docs\/evals\/[^/]+\.(json|jsonl)$|^user\/kit-tools\/[^/]+$|\.(mjs|cjs|js)$)/i;
+
+/** Single-pass exact substring mention index for candidate file basenames across uniqueTexts. */
+function buildMentionIndex(files, uniqueTexts, textToIdx) {
+	const hits = new Map();
+	const extSet = new Set();
+	const buckets = new Map();
+	const seenNeedles = new Set();
+	for (const file of files) {
+		if (!MENTION_TARGET.test(file)) continue;
+		const needle = path.posix.basename(file);
+		if (seenNeedles.has(needle)) continue;
+		seenNeedles.add(needle);
+		const dot = needle.lastIndexOf('.');
+		if (dot <= 0) continue;
+		const ext = needle.slice(dot);
+		const prefix = needle.slice(0, dot);
+		extSet.add(ext);
+		let b = buckets.get(ext);
+		if (!b) { b = { one: new Map(), two: new Map() }; buckets.set(ext, b); }
+		const entry = { needle, prefix, len: prefix.length, hit: -1 };
+		hits.set(needle, entry);
+		if (prefix.length === 1) {
+			const k = prefix;
+			let list = b.one.get(k);
+			if (!list) { list = []; b.one.set(k, list); }
+			list.push(entry);
+		} else {
+			const k = prefix.slice(-2);
+			let list = b.two.get(k);
+			if (!list) { list = []; b.two.set(k, list); }
+			list.push(entry);
+		}
+	}
+	if (extSet.size > 0) {
+		const exts = [...extSet].sort((a, b) => b.length - a.length);
+		const chain = new Map();
+		for (const ext of exts) chain.set(ext, exts.filter((e) => ext.startsWith(e)));
+		const extRe = new RegExp(`(?:${exts.map(esc).join('|')})`, 'g');
+		const checkList = (text, pos, list, idx) => {
+			for (let j = list.length - 1; j >= 0; j--) {
+				const e = list[j];
+				if (pos < e.len || !text.startsWith(e.prefix, pos - e.len)) continue;
+				if (e.hit === -1) e.hit = idx;
+				else if (e.hit !== idx) {
+					e.hit = -2;
+					list[j] = list[list.length - 1];
+					list.pop();
+				}
+			}
+		};
+		for (let i = 0; i < uniqueTexts.length; i++) {
+			const text = uniqueTexts[i];
+			extRe.lastIndex = 0;
+			let m;
+			while ((m = extRe.exec(text)) !== null) {
+				const pos = m.index;
+				if (pos === 0) continue;
+				const c1 = text[pos - 1];
+				const c2 = pos >= 2 ? text.slice(pos - 2, pos) : null;
+				const matchExts = chain.get(m[0]);
+				for (let k = 0; k < matchExts.length; k++) {
+					const b = buckets.get(matchExts[k]);
+					const l1 = b.one.get(c1);
+					if (l1 && l1.length) checkList(text, pos, l1, i);
+					if (c2 !== null) {
+						const l2 = b.two.get(c2);
+						if (l2 && l2.length) checkList(text, pos, l2, i);
+					}
+				}
+			}
+		}
+	}
+	return (ownText, needle) => {
+		const ownIdx = ownText === null ? -1 : (textToIdx.get(ownText) ?? -1);
+		const cached = hits.get(needle);
+		if (cached !== undefined) {
+			if (cached.hit === -2) return true;
+			if (cached.hit === -1) return false;
+			return cached.hit !== ownIdx;
+		}
+		let hit = -1;
+		for (let i = 0; i < uniqueTexts.length; i++) {
+			if (!uniqueTexts[i].includes(needle)) continue;
+			if (hit === -1) hit = i;
+			else { hit = -2; break; }
+		}
+		hits.set(needle, { needle, prefix: '', len: 0, hit });
+		if (hit === -2) return true;
+		if (hit === -1) return false;
+		return hit !== ownIdx;
+	};
+}
 
 /** One read of the tree: the file list once, each file's text the first time a check asks for it. */
 async function scan(root) {
@@ -91,15 +192,25 @@ async function scan(root) {
 			const at = rel ? `${rel}/${e.name}` : e.name;
 			// A kit's own .claude folder is skipped at the top only: project/.claude is shipped code.
 			if (e.isDirectory()) { if (!SKIP_DIRS.has(at) && e.name !== 'node_modules') walk(at); }
-			else if (e.isFile() && !SKIP_FILES.has(at)) files.push(at);
+			else if (e.isFile() && !SKIP_FILES.has(at) && !SKIP_MAP_PART.test(at)) files.push(at);
 		}
 	};
 	walk('');
 	files.sort();
 	const fileSet = new Set(files);
 	const textFiles = files.filter((f) => TEXT_FILE.test(f));
+	lexCacheMax = Math.max(LEX_CACHE_MIN, Math.ceil(files.length * 2));
 	const { cache, rawBytes } = preload(root, textFiles);
-	const uniqueTexts = [...new Set(textFiles.map((f) => cache.get(f)).filter((s) => s !== null))];
+	const textToIdx = new Map();
+	const uniqueTexts = [];
+	for (const f of textFiles) {
+		const s = cache.get(f);
+		if (s !== null && !textToIdx.has(s)) {
+			textToIdx.set(s, uniqueTexts.length);
+			uniqueTexts.push(s);
+		}
+	}
+	const isMentioned = buildMentionIndex(files, uniqueTexts, textToIdx);
 	const read = (rel) => {
 		const norm = normRel(rel);
 		if (!cache.has(norm)) {
@@ -128,6 +239,7 @@ async function scan(root) {
 		root,
 		files,
 		uniqueTexts,
+		isMentioned,
 		read,
 		code,
 		exists: (rel) => {
@@ -228,8 +340,7 @@ function guardPrecision(t, fault) {
 
 /** Whether any file but the one named (and its byte-identical copies) holds the text. */
 function mentioned(t, rel, needle) {
-	const own = t.read(rel);
-	return t.uniqueTexts.some((text) => text !== own && text.includes(needle));
+	return t.isMentioned(t.read(rel), needle);
 }
 
 // Check 5: the required CI job waits on every gate, no step is allowed to fail quietly, and no data file or tool is
@@ -653,6 +764,66 @@ const CJS_DECL = /^(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=/gm;
 const CJS_LIST = /^module\.exports\s*=\s*\{([^{}]*)\}/gm;
 const LOCAL_FN = /^[ \t]*(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/gm;
 
+const IDENT_START = new Uint8Array(128);
+const IDENT_CHAR = new Uint8Array(128);
+for (let c = 65; c <= 90; c++) { IDENT_START[c] = 1; IDENT_CHAR[c] = 1; }
+for (let c = 97; c <= 122; c++) { IDENT_START[c] = 1; IDENT_CHAR[c] = 1; }
+for (let c = 48; c <= 57; c++) IDENT_CHAR[c] = 1;
+IDENT_START[95] = 1; IDENT_CHAR[95] = 1;
+IDENT_START[36] = 1; IDENT_CHAR[36] = 1;
+
+const IDENT_MASK = new Uint8Array(65536);
+
+function buildIdentFilter(target, mask = new Uint8Array(65536)) {
+	let minLen = Infinity;
+	let maxLen = 0;
+	const slots = [];
+	for (const name of target.keys ? target.keys() : target) {
+		const len = name.length;
+		if (len < minLen) minLen = len;
+		if (len > maxLen) maxLen = len;
+		const h = (name.charCodeAt(0) * 2053 + name.charCodeAt(len - 1) * 1031 + (len > 1 ? name.charCodeAt(1) * 257 : 0) + len * 131) & 0xFFFF;
+		if (!mask[h]) { mask[h] = 1; slots.push(h); }
+	}
+	return { minLen, maxLen, mask, slots };
+}
+
+function clearIdentFilter(filter) {
+	const { mask, slots } = filter;
+	for (let i = 0; i < slots.length; i++) mask[slots[i]] = 0;
+}
+
+function addIdentCounts(text, target, filter, out, standalone) {
+	const { minLen, maxLen, mask } = filter;
+	if (maxLen === 0) return;
+	const len = text.length;
+	let i = 0;
+	while (i < len) {
+		const c = text.charCodeAt(i);
+		if (c < 128 && IDENT_START[c]) {
+			const start = i;
+			i++;
+			while (i < len) {
+				const d = text.charCodeAt(i);
+				if (d < 128 && IDENT_CHAR[d]) i++;
+				else break;
+			}
+			const wLen = i - start;
+			if (wLen < minLen || wLen > maxLen) continue;
+			const h = (c * 2053 + text.charCodeAt(i - 1) * 1031 + (wLen > 1 ? text.charCodeAt(start + 1) * 257 : 0) + wLen * 131) & 0xFFFF;
+			if (!mask[h]) continue;
+			if (standalone && start > 0) {
+				const prev = text.charCodeAt(start - 1);
+				if (prev < 128 && IDENT_CHAR[prev]) continue;
+			}
+			const w = text.slice(start, i);
+			if (target.has(w)) out.set(w, (out.get(w) || 0) + 1);
+		} else {
+			i++;
+		}
+	}
+}
+
 const isIdent = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
 function countIdentUpTo(src, name, limit) {
 	let n = 0;
@@ -667,6 +838,181 @@ function countIdentUpTo(src, name, limit) {
 	return n;
 }
 
+/** Fast charCode JS comment/string/regex blanker; returns null on ambiguous syntax so caller falls back to lexJs. */
+function fastStripJs(src) {
+	const n = src.length;
+	const out = new Array(n);
+	const tplDepth = [];
+	let braceDepth = 0;
+	let i = 0;
+	let lastNonWs = 0;
+	let prevWord = '';
+	const regexOk = () => lastNonWs === 0 || lastNonWs === 40 || lastNonWs === 91 || lastNonWs === 123 || lastNonWs === 44
+		|| lastNonWs === 59 || lastNonWs === 58 || lastNonWs === 61 || lastNonWs === 33 || lastNonWs === 63 || lastNonWs === 38
+		|| lastNonWs === 124 || lastNonWs === 43 || lastNonWs === 45 || lastNonWs === 42 || lastNonWs === 37 || lastNonWs === 94
+		|| lastNonWs === 126 || lastNonWs === 60 || lastNonWs === 62 || lastNonWs === 10
+		|| prevWord === 'return' || prevWord === 'case' || prevWord === 'throw' || prevWord === 'typeof'
+		|| prevWord === 'void' || prevWord === 'delete' || prevWord === 'in' || prevWord === 'of' || prevWord === 'await' || prevWord === 'yield';
+	if (n >= 2 && src.charCodeAt(0) === 35 && src.charCodeAt(1) === 33) {
+		while (i < n && src.charCodeAt(i) !== 10) { out[i++] = ' '; }
+	}
+	while (i < n) {
+		const c = src.charCodeAt(i);
+		if (c === 47 && i + 1 < n) {
+			const next = src.charCodeAt(i + 1);
+			if (next === 47) {
+				while (i < n && src.charCodeAt(i) !== 10) { out[i++] = ' '; }
+				continue;
+			}
+			if (next === 42) {
+				out[i++] = ' '; out[i++] = ' ';
+				let closed = false;
+				while (i < n) {
+					const d = src.charCodeAt(i);
+					if (d === 42 && i + 1 < n && src.charCodeAt(i + 1) === 47) { out[i++] = ' '; out[i++] = ' '; closed = true; break; }
+					out[i++] = d === 10 ? '\n' : ' ';
+				}
+				if (!closed) return null;
+				continue;
+			}
+			if (regexOk()) {
+				out[i++] = ' ';
+				let inClass = false;
+				let closed = false;
+				while (i < n) {
+					const d = src.charCodeAt(i);
+					if (d === 10) return null;
+					if (d === 92 && i + 1 < n) { out[i++] = ' '; out[i++] = src.charCodeAt(i) === 10 ? '\n' : ' '; continue; }
+					if (d === 91) inClass = true;
+					else if (d === 93) inClass = false;
+					else if (d === 47 && !inClass) { out[i++] = ' '; closed = true; break; }
+					out[i++] = ' ';
+				}
+				if (!closed) return null;
+				while (i < n && isIdent(src.charCodeAt(i))) { out[i++] = ' '; }
+				lastNonWs = 41; prevWord = '';
+				continue;
+			}
+		}
+		if (c === 39 || c === 34) {
+			const q = c;
+			out[i++] = ' ';
+			let closed = false;
+			while (i < n) {
+				const d = src.charCodeAt(i);
+				if (d === 92 && i + 1 < n) { out[i++] = ' '; out[i++] = src.charCodeAt(i) === 10 ? '\n' : ' '; continue; }
+				out[i++] = d === 10 ? '\n' : ' ';
+				if (d === q) { closed = true; break; }
+			}
+			if (!closed) return null;
+			lastNonWs = 41; prevWord = '';
+			continue;
+		}
+		if (c === 96) {
+			out[i++] = ' ';
+			let closed = false;
+			while (i < n) {
+				const d = src.charCodeAt(i);
+				if (d === 92 && i + 1 < n) { out[i++] = ' '; out[i++] = src.charCodeAt(i) === 10 ? '\n' : ' '; continue; }
+				if (d === 36 && i + 1 < n && src.charCodeAt(i + 1) === 123) {
+					out[i++] = ' '; out[i++] = ' ';
+					tplDepth.push(braceDepth);
+					braceDepth++;
+					lastNonWs = 123; prevWord = '';
+					closed = true;
+					break;
+				}
+				out[i++] = d === 10 ? '\n' : ' ';
+				if (d === 96) { closed = true; lastNonWs = 41; prevWord = ''; break; }
+			}
+			if (!closed) return null;
+			continue;
+		}
+		if (c === 123) { braceDepth++; out[i++] = '{'; lastNonWs = 123; prevWord = ''; continue; }
+		if (c === 125) {
+			braceDepth--;
+			if (tplDepth.length > 0 && braceDepth === tplDepth[tplDepth.length - 1]) {
+				tplDepth.pop();
+				out[i++] = ' ';
+				let closed = false;
+				while (i < n) {
+					const d = src.charCodeAt(i);
+					if (d === 92 && i + 1 < n) { out[i++] = ' '; out[i++] = src.charCodeAt(i) === 10 ? '\n' : ' '; continue; }
+					if (d === 36 && i + 1 < n && src.charCodeAt(i + 1) === 123) {
+						out[i++] = ' '; out[i++] = ' ';
+						tplDepth.push(braceDepth);
+						braceDepth++;
+						lastNonWs = 123; prevWord = '';
+						closed = true;
+						break;
+					}
+					out[i++] = d === 10 ? '\n' : ' ';
+					if (d === 96) { closed = true; lastNonWs = 41; prevWord = ''; break; }
+				}
+				if (!closed) return null;
+				continue;
+			}
+			out[i++] = '}'; lastNonWs = 125; prevWord = ''; continue;
+		}
+		if (c < 128 && IDENT_START[c]) {
+			const start = i;
+			out[i] = src[i]; i++;
+			while (i < n) {
+				const d = src.charCodeAt(i);
+				if (d < 128 && IDENT_CHAR[d]) { out[i] = src[i]; i++; } else break;
+			}
+			prevWord = i - start <= 8 ? src.slice(start, i) : '';
+			lastNonWs = 65;
+			continue;
+		}
+		out[i] = src[i];
+		if (c !== 32 && c !== 9 && c !== 13) {
+			lastNonWs = c;
+			prevWord = '';
+		}
+		i++;
+	}
+	return out.join('');
+}
+
+const PROD_META_CACHE = new Map();
+
+/** Pure per-file prod metadata cached by exact file text (bounded by lexCacheMax). */
+function getProdMeta(text) {
+	let meta = PROD_META_CACHE.get(text);
+	if (meta !== undefined) return meta;
+	const exportNames = [...[...text.matchAll(EXPORT_DECL), ...text.matchAll(CJS_DECL)].map((m) => m[1]),
+		...[...text.matchAll(CJS_LIST)].flatMap((m) => m[1].split(',').map((s) => /^\s*([A-Za-z_$][\w$]*)\s*$/.exec(s)?.[1]).filter(Boolean))];
+	const fnNames = [];
+	for (const m of text.matchAll(LOCAL_FN)) fnNames.push(m[1]);
+	let fast = undefined;
+	const getFast = () => { if (fast === undefined) fast = fastStripJs(text); return fast; };
+	const fnCandidates = [];
+	if (fnNames.length) {
+		const fnSet = new Set(fnNames);
+		const counts = new Map();
+		const fnFilter = buildIdentFilter(fnSet, IDENT_MASK);
+		try {
+			addIdentCounts(text, fnSet, fnFilter, counts, true);
+		} finally {
+			clearIdentFilter(fnFilter);
+		}
+		for (const name of fnNames) {
+			if ((counts.get(name) || 0) > 2) continue;
+			const fCode = getFast();
+			if (fCode !== null && countIdentUpTo(fCode, name, 1) > 1) continue;
+			fnCandidates.push(name);
+		}
+	}
+	let deadBranchCandidate = false;
+	if (DEAD_BRANCH.test(text)) {
+		const fCode = getFast();
+		deadBranchCandidate = fCode === null || DEAD_BRANCH.test(fCode);
+	}
+	meta = { exportNames, fnCandidates, deadBranchCandidate };
+	return cacheSet(PROD_META_CACHE, text, meta);
+}
+
 // Check 13: no shipped script, export or function that nothing uses, and no branch a literal has switched off. A cheap
 // read of the raw text picks the candidates; each is confirmed on the lexed code, so a name in a string or a comment
 // raises no finding.
@@ -675,22 +1021,23 @@ function deadSurfaceAudit(t, fault) {
 	const declared = new Map();
 	const exportsOf = [];
 	const counted = new Set();
-	for (const file of prod) {
+	const metas = new Array(prod.length);
+	for (let i = 0; i < prod.length; i++) {
+		const file = prod[i];
 		const text = t.read(file);
-		const names = [...[...text.matchAll(EXPORT_DECL), ...text.matchAll(CJS_DECL)].map((m) => m[1]),
-			...[...text.matchAll(CJS_LIST)].flatMap((m) => m[1].split(',').map((s) => /^\s*([A-Za-z_$][\w$]*)\s*$/.exec(s)?.[1]).filter(Boolean))];
+		const meta = getProdMeta(text);
+		metas[i] = meta;
+		const names = meta.exportNames;
 		for (const name of names) exportsOf.push([file, name]);
 		if (!counted.has(text)) for (const name of names) declared.set(name, (declared.get(name) || 0) + 1);
 		counted.add(text);
 	}
 	const words = new Map();
-	for (const text of t.uniqueTexts) {
-		const m = text.match(/[A-Za-z_$][\w$]*/g);
-		if (!m) continue;
-		for (let i = 0; i < m.length; i++) {
-			const w = m[i];
-			if (declared.has(w)) words.set(w, (words.get(w) || 0) + 1);
-		}
+	const declaredFilter = buildIdentFilter(declared, IDENT_MASK);
+	try {
+		for (const text of t.uniqueTexts) addIdentCounts(text, declared, declaredFilter, words, false);
+	} finally {
+		clearIdentFilter(declaredFilter);
 	}
 	for (const file of prod) {
 		if (!mentioned(t, file, path.posix.basename(file))) fault(file, 'nothing names this file');
@@ -705,14 +1052,19 @@ function deadSurfaceAudit(t, fault) {
 	for (const [file, name] of exportsOf) {
 		if ((words.get(name) || 0) <= (declared.get(name) || 0) && new RegExp(`(?<![\\w$])${esc(name)}(?![\\w$])`).test(t.code(file))) report(file, name, `exports ${name}, which nothing calls`);
 	}
-	for (const file of prod) {
-		const text = t.read(file);
-		for (const m of text.matchAll(LOCAL_FN)) {
-			if (countIdentUpTo(text, m[1], 2) > 2) continue;
-			const code = t.code(file);
-			if (new RegExp(`^[ \\t]*(?:async\\s+)?function\\s*\\*?\\s*${esc(m[1])}\\s*\\(`, 'm').test(code) && countIdentUpTo(code, m[1], 1) <= 1) report(file, m[1], `${m[1]} is never called`);
+	for (let i = 0; i < prod.length; i++) {
+		const file = prod[i];
+		const { fnCandidates, deadBranchCandidate } = metas[i];
+		let code = null;
+		if (fnCandidates.length) {
+			code = t.code(file);
+			for (const name of fnCandidates) {
+				if (new RegExp(`^[ \\t]*(?:async\\s+)?function\\s*\\*?\\s*${esc(name)}\\s*\\(`, 'm').test(code) && countIdentUpTo(code, name, 1) <= 1) report(file, name, `${name} is never called`);
+			}
 		}
-		if (DEAD_BRANCH.test(text) && DEAD_BRANCH.test(t.code(file))) report(file, 'branch', 'a literal switches a branch off or on for good');
+		if (deadBranchCandidate && DEAD_BRANCH.test(code ?? (code = t.code(file)))) {
+			report(file, 'branch', 'a literal switches a branch off or on for good');
+		}
 	}
 }
 

@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" width="960" height="560" role="img" aria-label="Bedrock v2.6.4 Live Build Dashboard Updates and Automatic View">
+  <rect width="960" height="560" fill="#f7f4ee"/>
+  <rect x="20" y="20" width="920" height="520" rx="14" fill="#ffffff" stroke="#d8cfc0" stroke-width="1.5"/>
+
+  <!-- HEADER -->
+  <text x="44" y="58" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Live Build Updates on Your Screen</text>
+  <text x="44" y="82" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="13">Bedrock v2.6.4 streams progress as work happens, picks the right window automatically, and stays local to your computer.</text>
+  <line x1="44" y="98" x2="916" y2="98" stroke="#e4ddd0" stroke-width="1.2"/>
+
+  <!-- BEFORE VS AFTER STRIP -->
+  <rect x="44" y="114" width="424" height="86" rx="10" fill="#fbf5f2" stroke="#e2bfb2" stroke-width="1.2"/>
+  <text x="62" y="138" fill="#9a3a1d" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">BEFORE</text>
+  <text x="62" y="160" fill="#2f3942" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">You had to refresh the page by hand to see progress.</text>
+  <text x="62" y="180" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">Embedded workspaces could not choose the best view on their own.</text>
+
+  <rect x="492" y="114" width="424" height="86" rx="10" fill="#eef6f2" stroke="#9ecbb9" stroke-width="1.2"/>
+  <text x="510" y="138" fill="#1e6b52" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">NOW IN BEDROCK v2.6.4</text>
+  <text x="510" y="160" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.5">Live updates arrive automatically in up to 8 open windows.</text>
+  <text x="510" y="180" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12">Bedrock opens inside your workspace or your web browser automatically.</text>
+
+  <!-- THREE-STEP USER FLOW -->
+  <rect x="44" y="220" width="272" height="194" rx="10" fill="#f9fafc" stroke="#c8d4e3" stroke-width="1.2"/>
+  <circle cx="72" cy="248" r="14" fill="#1e4976"/>
+  <text x="72" y="253" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">1</text>
+  <text x="96" y="253" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Work Happens</text>
+  <text x="62" y="284" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12.2">Builds, checks, and alerts record</text>
+  <text x="62" y="302" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12.2">each step in order as it finishes.</text>
+  <text x="62" y="332" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11.8">- Replays missed updates cleanly</text>
+  <text x="62" y="352" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11.8">- Groups repeated alerts together</text>
+  <text x="62" y="372" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11.8">- Never slows down active work</text>
+
+  <line x1="316" y1="317" x2="342" y2="317" stroke="#525c68" stroke-width="2"/>
+  <polygon points="342,312 352,317 342,322" fill="#525c68"/>
+
+  <rect x="354" y="220" width="252" height="194" rx="10" fill="#f9fafc" stroke="#c8d4e3" stroke-width="1.2"/>
+  <circle cx="382" cy="248" r="14" fill="#1e6b52"/>
+  <text x="382" y="253" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">2</text>
+  <text x="406" y="253" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Safe Local Stream</text>
+  <text x="372" y="284" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12.2">Your computer sends live updates</text>
+  <text x="372" y="302" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12.2">only to local windows you open.</text>
+  <text x="372" y="332" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11.8">- Up to 8 live viewers at once</text>
+  <text x="372" y="352" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11.8">- Drops stuck tabs automatically</text>
+  <text x="372" y="372" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11.8">- Blocks outside network access</text>
+
+  <line x1="606" y1="317" x2="632" y2="317" stroke="#525c68" stroke-width="2"/>
+  <polygon points="632,312 642,317 632,322" fill="#525c68"/>
+
+  <rect x="644" y="220" width="272" height="194" rx="10" fill="#f9fafc" stroke="#c8d4e3" stroke-width="1.2"/>
+  <circle cx="672" cy="248" r="14" fill="#8b5a2b"/>
+  <text x="672" y="253" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700">3</text>
+  <text x="696" y="253" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="700">Smart Window Choice</text>
+  <text x="662" y="284" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12.2">Bedrock checks where you are</text>
+  <text x="662" y="302" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12.2">working and opens the right view.</text>
+  <text x="662" y="332" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11.8">- Uses workspace preview if present</text>
+  <text x="662" y="352" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11.8">- Falls back to your web browser</text>
+  <text x="662" y="372" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="11.8">- Stays quiet during background runs</text>
+
+  <!-- BOTTOM GUARANTEES -->
+  <line x1="44" y1="436" x2="916" y2="436" stroke="#e4ddd0" stroke-width="1.2"/>
+  <text x="44" y="462" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">BUILT-IN SAFETY FOR EVERYDAY USE</text>
+  <text x="44" y="486" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12.2">Read-only by design: viewing the dashboard can never edit your project files or change build settings.</text>
+  <text x="44" y="508" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">Works on your machine only, adds zero extra packages, and can be switched off at any time.</text>
+</svg>
