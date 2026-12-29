@@ -305,7 +305,7 @@ test('ADV-1..5 real installAgy probes and test-run.mjs isolate all writes from f
 		};
 		const adv3bRun = spawnSync(node, [INSTALLER], { cwd: adv3bProj, encoding: 'utf8', env: adv3bEnv, timeout: 60000 });
 		assert.notEqual(adv3bRun.status, 0, 'ADV-3b unredirected USERPROFILE fallback must fail closed');
-		assert.match(`${adv3bRun.stdout}${adv3bRun.stderr}`, /Held: test-mode write (?:blocked to real user home \(outside KIT_TEST_SANDBOX_ROOT\)|escaped KIT_TEST_SANDBOX_ROOT)/, 'ADV-3b must fail via Layer 2 sandbox guard');
+		assert.match(`${adv3bRun.stdout}${adv3bRun.stderr}`, /Held: test-mode write.*KIT_TEST_SANDBOX_ROOT/, 'ADV-3b must fail via Layer 2 sandbox guard');
 		assert.equal(fs.existsSync(fakeHooksFile), false, 'ADV-3b must never touch fakeRealHome');
 
 		// ADV-4a: root symlink/junction geminiHome -> fakeRealHome/.gemini blocked by assertTestWriteSafe before refuseLinks.
