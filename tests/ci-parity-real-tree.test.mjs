@@ -321,5 +321,5 @@ test('R6-1 verify.mjs unpackBase verifies full Merkle git SHA-1 on commit, trees
 	fs.writeFileSync(commitObjFile, zlib.deflateSync(forgedCommitObj));
 	const dpCommit = spawnSync(process.execPath, [VERIFY, '--delta-parity', commitCase.baseSha, '--json'], { cwd: commitCase.dir, env: cleanEnv(), encoding: 'utf8' });
 	assert.equal(dpCommit.status, 2, `tampered commit must fail closed with exit 2: ${dpCommit.stdout}${dpCommit.stderr}`);
-	assert.match(dpCommit.stderr, /(?:SHA-1 mismatch|names no commit here|cannot be (?:listed|read))/);
+	assert.match(dpCommit.stderr, /(?:SHA-1 mismatch|names no commit here|cannot be (?:listed|read))/); // pin: 1
 });

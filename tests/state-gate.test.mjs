@@ -7,40 +7,26 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
-import {
-  OFFICIAL_NAME,
-  TRUST_TIERS,
-  AUTONOMOUS_DAY1_TIERS,
-  HIGH_BUCKETS,
-  PROMOTED_HIGH_BUCKETS,
-  lexJsForSeal,
-  isCriticalManifestPath,
-  isTier0ManifestPath,
-  classifyTier,
-  classifyPath,
-  isTier0Protected,
-  classifyPaths,
-  isStateGateArmed,
-  isStateGateTamperCommand,
-  isOutwardGateCommand,
-  isPinnedCanonicalCommand,
-  resolveLiveBaseSha,
-  deriveTouchedFiles,
-  liveTreeFingerprint,
-  s6HmacKeyPath,
-  signStage6Receipt,
-  verifySevenStageGate,
-  evaluatePrePush,
-  validatePatchBundle,
-  evaluateHookInput,
-} from '../user/kit-tools/state-gate.mjs';
 
 kitTemp.sessionRoot();
 const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve('.');
+const SG_PATH = path.join(REPO_ROOT, 'user', 'kit-tools', 'state-gate.mjs');
 const TEST_CLAUDE_HOME = kitTemp.makeTemp('sg-claude-home-');
 process.env.KIT_CLAUDE_HOME = TEST_CLAUDE_HOME;
+
+let sg;
+async function loadSg() {
+  if (!sg) {
+    assert.ok(fs.existsSync(SG_PATH), 'user/kit-tools/state-gate.mjs must exist');
+    const mod = await import(pathToFileURL(SG_PATH).href);
+    assert.equal(typeof mod.s6HmacKeyPath, 'function', 's6HmacKeyPath must be exported');
+    sg = mod;
+  }
+  return sg;
+}
 
 const VALID_LEAN_PR_BODY = [
   '## Guide: update guide heading',
@@ -216,14 +202,14 @@ function seedGate(dir, builderFamily = 'gemini', claudeHome = TEST_CLAUDE_HOME) 
   fs.mkdirSync(gateDir, { recursive: true });
   const keyHex = crypto.randomBytes(32).toString('hex');
   fs.writeFileSync(path.join(gateDir, 'config.json'), JSON.stringify({ builderFamily }), 'utf8');
-  const keyFile = s6HmacKeyPath(dir, { claudeHome });
+  const keyFile = sg.s6HmacKeyPath(dir, { claudeHome });
   fs.mkdirSync(path.dirname(keyFile), { recursive: true });
   fs.writeFileSync(keyFile, keyHex + '\n', 'utf8');
   return { gateDir, keyHex, keyFile };
 }
 
 function writeValidLedger(gateDir, { baseSha, keyHex, preFp, finalFp, files, s1Cmd = 'node --test tests/docs/sample.test.mjs', s4Cmd = 'node --test tests/docs/sample.test.mjs', anchor = 'docs/guide.md:1', s1Exit = 1 }) {
-  const s6 = signStage6Receipt({
+  const s6 = sg.signStage6Receipt({
     stage: 'S6:BLIND_XFAM_AUDIT',
     zeroContext: true,
     auditorFamily: 'claude',
@@ -255,7 +241,8 @@ function baseAiGitEnv(extra = {}) {
 }
 
 // why: catches R6 4-Tier Trust Rails classifier regressions across LOW, MEDIUM, HIGH, CRITICAL, locked plans, upstream seal, and dynamic evasion
-test('classifyTier and isTier0Protected enforce 4-tier Trust Rails, Locked Plans CRITICAL, Upstream-Only Critical Seal, Subject-Test Inheritance, and dynamic evasion fail-closed', () => {
+test('classifyTier and isTier0Protected enforce 4-tier Trust Rails, Locked Plans CRITICAL, Upstream-Only Critical Seal, Subject-Test Inheritance, and dynamic evasion fail-closed', async () => {
+  const { OFFICIAL_NAME, TRUST_TIERS, AUTONOMOUS_DAY1_TIERS, HIGH_BUCKETS, PROMOTED_HIGH_BUCKETS, isCriticalManifestPath, isTier0ManifestPath, classifyTier, classifyPath, isTier0Protected } = await loadSg();
   assert.equal(OFFICIAL_NAME, 'Intake #232-D -- Trust Rails');
   assert.deepEqual(TRUST_TIERS, ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
   assert.deepEqual([...AUTONOMOUS_DAY1_TIERS], ['LOW', 'MEDIUM']);
@@ -474,7 +461,8 @@ test('classifyTier and isTier0Protected enforce 4-tier Trust Rails, Locked Plans
 });
 
 // why: catches R6 (a) downstream MEDIUM tool importing contracts.mjs or safe-read.mjs being misclassified instead of passing S1..S7 Day-1
-test('downstream MEDIUM tool importing contracts.mjs (trajectory-eval-core.mjs) stays MEDIUM and auto-passes S1..S7, pre-push, and --ci-classify Day-1', () => {
+test('downstream MEDIUM tool importing contracts.mjs (trajectory-eval-core.mjs) stays MEDIUM and auto-passes S1..S7, pre-push, and --ci-classify Day-1', async () => {
+  const { classifyTier, liveTreeFingerprint, verifySevenStageGate } = await loadSg();
   const { dir, bare, baseSha, g } = mkRepo({ withHooks: true, projectHook: false });
   const armedEnv = baseAiGitEnv({ KIT_AUTONOMOUS_FIX: '1' });
   const medFiles = ['tests/trajectory-eval-core.test.mjs', 'user/kit-tools/trajectory-eval-core.mjs'];
@@ -501,12 +489,13 @@ test('downstream MEDIUM tool importing contracts.mjs (trajectory-eval-core.mjs) 
   // S3: Apply scoped code fix in user/kit-tools/trajectory-eval-core.mjs:17 (still importing ./contracts.mjs!)
   const trajPath = path.join(dir, 'user', 'kit-tools', 'trajectory-eval-core.mjs');
   const trajSrc = fs.readFileSync(trajPath, 'utf8');
+  const origLine = "if (typeof row.outcome === 'string' && OUTCOME_SET.has(row.outcome)) return row.outcome;";
   assert.ok(trajSrc.includes("from './contracts.mjs'"));
-  assert.ok(trajSrc.includes('if (typeof row.outcome === \'string\' && OUTCOME_SET.has(row.outcome)) return row.outcome;'));
+  assert.ok(trajSrc.includes(origLine));
   fs.writeFileSync(
     trajPath,
     trajSrc.replace(
-      "if (typeof row.outcome === 'string' && OUTCOME_SET.has(row.outcome)) return row.outcome;",
+      origLine,
       "if (typeof row.outcome === 'string' && OUTCOME_SET.has(row.outcome.trim())) return row.outcome.trim();",
     ),
     'utf8',
@@ -563,7 +552,8 @@ test('downstream MEDIUM tool importing contracts.mjs (trajectory-eval-core.mjs) 
 });
 
 // why: catches R6 (c) HIGH_BUCKETS failing Day-1 Owner-gating or PROMOTED_HIGH_BUCKETS failing 1-line graduation or promoting CRITICAL
-test('HIGH_BUCKETS (memory & factory-runners) are Owner-gated Day-1, flip to autonomous via 1-line PROMOTED_HIGH_BUCKETS toggle without hook/CI edits, and CRITICAL is NEVER promotable', () => {
+test('HIGH_BUCKETS (memory & factory-runners) are Owner-gated Day-1, flip to autonomous via 1-line PROMOTED_HIGH_BUCKETS toggle without hook/CI edits, and CRITICAL is NEVER promotable', async () => {
+  const { PROMOTED_HIGH_BUCKETS, classifyPath, isTier0Protected, liveTreeFingerprint, verifySevenStageGate, evaluatePrePush, isStateGateTamperCommand } = await loadSg();
   const { dir, bare, baseSha, g } = mkRepo({ withHooks: true, projectHook: false });
   const highFiles = ['tests/worktree-pool.test.mjs', 'user/kit-tools/worktree-pool.mjs'];
 
@@ -684,7 +674,8 @@ test('HIGH_BUCKETS (memory & factory-runners) are Owner-gated Day-1, flip to aut
 });
 
 // why: guards the owner's AGENTS.md Non-Negotiable #6 push bound on normal non-armed AI sessions while failing closed on armed autonomous-fix runs
-test('scoping honors AGENTS.md #6: normal non-armed AI feature-branch push and gh pr create succeed, while armed runs fail closed', () => {
+test('scoping honors AGENTS.md #6: normal non-armed AI feature-branch push and gh pr create succeed, while armed runs fail closed', async () => {
+  const { isStateGateArmed, evaluateHookInput } = await loadSg();
   const shim = require('../user/kit-hooks/state-gate.cjs');
   for (const projectHook of [false, true]) {
     const { dir, bare, g } = mkRepo({ withHooks: true, projectHook });
@@ -733,7 +724,8 @@ test('scoping honors AGENTS.md #6: normal non-armed AI feature-branch push and g
 });
 
 // why: catches P2-1 shell wrapper bypasses (xargs, eval, $(), and backticks wrapping gh, merge-gate, release-check, update-ref, and alias.)
-test('isOutwardGateCommand and state-gate.cjs detect xargs, eval, $(), and backticks wrapping outward or ref/alias commands when armed', () => {
+test('isOutwardGateCommand and state-gate.cjs detect xargs, eval, $(), and backticks wrapping outward or ref/alias commands when armed', async () => {
+  const { isOutwardGateCommand, isStateGateTamperCommand } = await loadSg();
   const { dir } = mkRepo();
   seedGate(dir, 'gemini'); // directory-armed without complete ledger
   const shim = require('../user/kit-hooks/state-gate.cjs');
@@ -852,7 +844,9 @@ test('isOutwardGateCommand and state-gate.cjs detect xargs, eval, $(), and backt
 });
 
 // why: catches P1-1 git update-ref origin/main spoofing and armed kit-state-gate deletion bypasses
-test('7-stage gate resolves live ls-remote origin/main, defeats git update-ref refs/remotes/origin/main HEAD, and fails closed if deleted while env-armed', () => {
+test('7-stage gate resolves live ls-remote origin/main, defeats git update-ref refs/remotes/origin/main HEAD, and fails closed if deleted while env-armed', async () => {
+  const { resolveLiveBaseSha, liveTreeFingerprint, deriveTouchedFiles, verifySevenStageGate, evaluateHookInput, isPinnedCanonicalCommand, evaluatePrePush, classifyPaths } = await loadSg();
+  assert.equal(typeof sg.s6HmacKeyPath, 'function');
   const { dir, bare, baseSha, g } = mkRepo();
   const { gateDir, keyHex } = seedGate(dir, 'gemini');
   assert.equal(resolveLiveBaseSha(dir).baseSha, baseSha);
@@ -867,6 +861,15 @@ test('7-stage gate resolves live ls-remote origin/main, defeats git update-ref r
   writeValidLedger(gateDir, { baseSha, keyHex, preFp, finalFp, files: allowFiles });
 
   assert.equal(verifySevenStageGate(dir).decision, 'GATE_OPEN');
+  const plantedKeyInRepo = path.join(gateDir, 's6-hmac.key');
+  fs.writeFileSync(plantedKeyInRepo, keyHex + '\n', 'utf8');
+  try {
+    const plantedRes = verifySevenStageGate(dir);
+    assert.equal(plantedRes.decision, 'DENY');
+    assert.equal(plantedRes.reason, 'KEY_INSIDE_REPO_FORBIDDEN');
+  } finally {
+    fs.rmSync(plantedKeyInRepo, { force: true });
+  }
   assert.equal(evaluateHookInput({ tool_name: 'Bash', cwd: dir, tool_input: { command: 'git status' } }).decision, 'PASS_THROUGH');
   assert.equal(isPinnedCanonicalCommand('node -e 0'), false);
 
@@ -906,7 +909,12 @@ test('7-stage gate resolves live ls-remote origin/main, defeats git update-ref r
 });
 
 // why: catches armed pre-push wrapper/alias bypasses while preserving verified $owned/KIT_PUSH_APPROVED and $grant_ids bypass
-test('.githooks/pre-push and project/.githooks/pre-push block push wrappers when armed, honor verified $owned / KIT_PUSH_APPROVED and $grant_ids, and allow valid 7-stage pushes', () => {
+test('.githooks/pre-push and project/.githooks/pre-push block push wrappers when armed, honor verified $owned / KIT_PUSH_APPROVED and $grant_ids, and allow valid 7-stage pushes', async () => {
+  const { liveTreeFingerprint } = await loadSg();
+  const rootHookSrc = fs.readFileSync(path.join(REPO_ROOT, '.githooks', 'pre-push'), 'utf8');
+  assert.doesNotMatch(rootHookSrc, /KIT_CLAUDE_HOME/);
+  assert.doesNotMatch(rootHookSrc, /CLAUDE_CONFIG_DIR/);
+  assert.doesNotMatch(rootHookSrc, /\$HOME\/\.claude/);
   for (const projectHook of [false, true]) {
     const label = projectHook ? 'project/.githooks/pre-push' : '.githooks/pre-push';
     const { dir, bare, claudeHome, baseSha, g } = mkRepo({ withHooks: true, projectHook });
@@ -1005,11 +1013,25 @@ test('.githooks/pre-push and project/.githooks/pre-push block push wrappers when
 
     const rAutoOk = cp.spawnSync('git', ['push', 'origin', 'feat/clean-s7'], { cwd: dir, env: armedGitEnv, encoding: 'utf8' });
     assert.equal(rAutoOk.status, 0, label + ': valid 7-stage allowlisted push must pass: ' + rAutoOk.stdout + rAutoOk.stderr);
+
+    // 5. Uncommitted edit to working-tree user/kit-tools/state-gate.mjs while armed with no installed copy must be refused.
+    const wtSg = path.join(dir, 'user', 'kit-tools', 'state-gate.mjs');
+    const origWtSg = fs.readFileSync(wtSg, 'utf8');
+    fs.writeFileSync(wtSg, origWtSg + '\n// uncommitted tamper test\n', 'utf8');
+    try {
+      const rDirtySg = cp.spawnSync('git', ['push', 'origin', 'feat/clean-s7:refs/heads/feat/clean-s7-dirty'], { cwd: dir, env: armedGitEnv, encoding: 'utf8' });
+      assert.notEqual(rDirtySg.status, 0, label + ': uncommitted working-tree state-gate.mjs edit must be refused when armed with no installed copy');
+      assert.match(rDirtySg.stderr, /uncommitted edits/);
+    } finally {
+      fs.writeFileSync(wtSg, origWtSg, 'utf8');
+      fs.rmSync(path.join(dir, '.git', 'kit-hook-snag.json'), { force: true });
+    }
   }
 });
 
 // why: catches Tier-0 .patch batch x&calc.patch shell injection, binary, 120000 symlink, C-quote, and -p1 smuggling
-test('validatePatchBundle accepts clean Tier-0 batch with single-quoted cmd and rejects x&calc.patch, binary, 120000, C-quote, -p1', () => {
+test('validatePatchBundle accepts clean Tier-0 batch with single-quoted cmd and rejects x&calc.patch, binary, 120000, C-quote, -p1', async () => {
+  const { validatePatchBundle } = await loadSg();
   const { dir, g } = mkRepo();
   fs.writeFileSync(path.join(dir, 'rules', 'core.md'), '# Core patched\n');
   const diff = g('diff', '--', 'rules/core.md').stdout;
@@ -1043,7 +1065,8 @@ test('validatePatchBundle accepts clean Tier-0 batch with single-quoted cmd and 
 });
 
 // why: catches R7 P1-1 (exec-invoked workflow/githook gate scripts + helpers), P2-4 (approve.mjs pin), P2-2 (>512 KB / unlexable CRITICAL fail-closed), P2-3 (120000 non-JS symlink parity), and P2-1 (.constructor & aliased createRequire/require)
-test('R7 audit closures: workflow/githook exec-root seal (pr-scope, word-check, script-helpers), approve.mjs manifest pin, >512 KB CRITICAL fail-closed, 120000 docs symlink parity, and tightened .constructor / aliased createRequire/require lexical checks', () => {
+test('R7 audit closures: workflow/githook exec-root seal (pr-scope, word-check, script-helpers), approve.mjs manifest pin, >512 KB CRITICAL fail-closed, 120000 docs symlink parity, and tightened .constructor / aliased createRequire/require lexical checks', async () => {
+  const { classifyTier, isTier0Protected, isCriticalManifestPath, lexJsForSeal } = await loadSg();
   // 1. P1-1: Live workflow/githook exec-referenced scripts AND their transitive JS helpers (scripts/script-helpers.mjs) classify as CRITICAL & block without owner-approved
   for (const execCrit of [
     'scripts/pr-scope.mjs',
@@ -1150,7 +1173,8 @@ test('R7 audit closures: workflow/githook exec-root seal (pr-scope, word-check, 
 });
 
 // why: catches R10 Option C (non-critical tests mentioning docs/{builds,ledger,migrations,plans}/ strings stay MEDIUM/HIGH while direct locked-docs paths, CRITICAL writer/gate imports, and hook/rule/gate refs stay CRITICAL) and Fix #1 (board.mjs & plan-drift.mjs HIGH while loop.mjs stays CRITICAL & dynamic createRequire caught)
-test('R10 Option C & Fix #1: board.mjs/plan-drift.mjs stay HIGH (loop.mjs CRITICAL), non-critical tests referencing locked-docs strings stay MEDIUM/HIGH, while direct locked-docs paths, CRITICAL imports, and protected hook/rule/gate refs stay CRITICAL', () => {
+test('R10 Option C & Fix #1: board.mjs/plan-drift.mjs stay HIGH (loop.mjs CRITICAL), non-critical tests referencing locked-docs strings stay MEDIUM/HIGH, while direct locked-docs paths, CRITICAL imports, and protected hook/rule/gate refs stay CRITICAL', async () => {
+  const { classifyPath, classifyTier, isTier0Protected, lexJsForSeal } = await loadSg();
   // --- (e) Fix #1: user/kit-tools/board.mjs & plan-drift.mjs -> HIGH (factory-runners), loop.mjs -> CRITICAL ---
   const boardInfo = classifyPath('user/kit-tools/board.mjs', REPO_ROOT);
   assert.equal(boardInfo.tier, 'HIGH', 'user/kit-tools/board.mjs must classify HIGH, got: ' + JSON.stringify(boardInfo));
@@ -1215,7 +1239,7 @@ test('R10 Option C & Fix #1: board.mjs/plan-drift.mjs stay HIGH (loop.mjs CRITIC
       "import { evaluateTrajectory } from '../user/kit-tools/trajectory-eval-core.mjs';",
       '// why: verifies Option C MEDIUM reader test mentioning docs/{ledger,builds,plans,migrations}/ strings stays MEDIUM',
       "test('reads locked-docs string fixtures without inheriting CRITICAL', () => {",
-      "  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sr-'));",
+      "  const tmp = '/tmp/sr-fixture';",
       "  const refs = ['docs/ledger/findings.jsonl', 'docs/ledger/runs.jsonl', 'docs/builds/2.6.1.md', 'docs/plans/locked.md', 'docs/migrations/001.md'];",
       "  const joined = path.join(tmp, 'docs', 'ledger', 'runs.jsonl');",
       '  assert.equal(refs.length, 5);',

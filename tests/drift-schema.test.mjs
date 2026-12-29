@@ -5,24 +5,37 @@ import fs from 'node:fs';
 import path from 'node:path';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import { git as safeGit } from '../user/kit-tools/safe-spawn.cjs';
-import {
-	DRIFT_CLOSED_LOOP_FIELDS,
-	DRIFT_STATUSES,
-	PATH_TRAVERSAL_RE,
-	PRIVATE_TRACKER_RE,
-	ROW_MAX_BYTES,
-	TRACKED_IN_MAX_CHARS,
-	compareBuildRefs,
-	compareSemver,
-	driftGroupKey,
-	evaluateDriftClosure,
-	isVerifyDriftRow,
-	normBuildRef,
-	parseSemver,
-	validateLedgerRow,
-} from '../user/kit-tools/ledger.mjs';
-import { RECORD_PATHS as CLOSEOUT_RECORD_PATHS, checkResult } from '../user/kit-tools/closeout.mjs';
-import { AFTER_SWEEP, RECORD_PATHS as GATE_RECORD_PATHS, bindKey, sweepBindFaults } from '../user/kit-tools/merge-gate.mjs';
+import * as ledgerMod from '../user/kit-tools/ledger.mjs';
+import * as closeoutMod from '../user/kit-tools/closeout.mjs';
+import * as gateMod from '../user/kit-tools/merge-gate.mjs';
+
+function getExports() {
+	assert.equal(typeof ledgerMod.evaluateDriftClosure, 'function', 'ledger.mjs must export evaluateDriftClosure');
+	assert.ok(Array.isArray(gateMod.AFTER_SWEEP), 'merge-gate.mjs must export AFTER_SWEEP');
+	assert.equal(typeof closeoutMod.RECORD_PATHS, 'function', 'closeout.mjs must export RECORD_PATHS');
+	return {
+		DRIFT_CLOSED_LOOP_FIELDS: ledgerMod.DRIFT_CLOSED_LOOP_FIELDS,
+		DRIFT_STATUSES: ledgerMod.DRIFT_STATUSES,
+		PATH_TRAVERSAL_RE: ledgerMod.PATH_TRAVERSAL_RE,
+		PRIVATE_TRACKER_RE: ledgerMod.PRIVATE_TRACKER_RE,
+		ROW_MAX_BYTES: ledgerMod.ROW_MAX_BYTES,
+		TRACKED_IN_MAX_CHARS: ledgerMod.TRACKED_IN_MAX_CHARS,
+		compareBuildRefs: ledgerMod.compareBuildRefs,
+		compareSemver: ledgerMod.compareSemver,
+		driftGroupKey: ledgerMod.driftGroupKey,
+		evaluateDriftClosure: ledgerMod.evaluateDriftClosure,
+		isVerifyDriftRow: ledgerMod.isVerifyDriftRow,
+		normBuildRef: ledgerMod.normBuildRef,
+		parseSemver: ledgerMod.parseSemver,
+		validateLedgerRow: ledgerMod.validateLedgerRow,
+		CLOSEOUT_RECORD_PATHS: closeoutMod.RECORD_PATHS,
+		checkResult: closeoutMod.checkResult,
+		AFTER_SWEEP: gateMod.AFTER_SWEEP,
+		GATE_RECORD_PATHS: gateMod.RECORD_PATHS,
+		bindKey: gateMod.bindKey,
+		sweepBindFaults: gateMod.sweepBindFaults,
+	};
+}
 
 const TS1 = '2026-12-20T00:00:00Z';
 const TS2 = '2026-12-22T00:00:00Z';
@@ -47,6 +60,7 @@ const runRow = (extra = {}) => ({
 
 // why: catches closed-loop drift exports, strict rootId grouping, or valid verification rows failing ledger validation
 test('DRIFT-SCHEMA accepts optional closed-loop fields, canonical trackedIn refs, and append-only fixed rows', () => {
+	const { DRIFT_CLOSED_LOOP_FIELDS, DRIFT_STATUSES, PATH_TRAVERSAL_RE, PRIVATE_TRACKER_RE, ROW_MAX_BYTES, TRACKED_IN_MAX_CHARS, driftGroupKey, validateLedgerRow } = getExports();
 	assert.deepEqual([...DRIFT_CLOSED_LOOP_FIELDS], ['guardTarget', 'category', 'fixToPrevent', 'trackedIn', 'verifiedInBuild']);
 	assert.deepEqual([...DRIFT_STATUSES], ['open', 'tracked', 'verified', 'regressed']);
 	assert.equal(ROW_MAX_BYTES, 512);
@@ -102,6 +116,7 @@ test('DRIFT-SCHEMA accepts optional closed-loop fields, canonical trackedIn refs
 
 // why: catches private tracker paths, host paths, traversal, static status, verifiedInBuild bypasses, or non-semver verify refs being accepted
 test('DRIFT-SCHEMA rejects private paths, host paths, traversal, static status, verifiedInBuild bypasses, and non-semver verify refs', () => {
+	const { PATH_TRAVERSAL_RE, PRIVATE_TRACKER_RE, validateLedgerRow } = getExports();
 	for (const hit of ['hub-state.json', '.t3/scratch/eval.json', '.claude/kit-guard/state.json', 'Method-Kit/hub-state.json', 'see Method-Kit board']) {
 		assert.equal(PRIVATE_TRACKER_RE.test(hit), true, `PRIVATE_TRACKER_RE should match ${hit}`);
 	}
@@ -163,6 +178,7 @@ test('DRIFT-SCHEMA rejects private paths, host paths, traversal, static status, 
 
 // why: catches plain fixed recurrence masking, second verify row drop, mixed build prefix double-count, or timezone tie-break errors
 test('evaluateDriftClosure orders by semver, catches plain fixed regressions, counts verify recurrences, normalizes build prefixes, and handles mixed timezones', () => {
+	const { compareBuildRefs, compareSemver, evaluateDriftClosure, isVerifyDriftRow, normBuildRef, parseSemver } = getExports();
 	assert.deepEqual(parseSemver('v2.6.2'), { major: 2, minor: 6, patch: 2, pre: null });
 	assert.equal(parseSemver('not-semver'), null);
 	assert.equal(normBuildRef('v2.6.0'), '2.6.0');
@@ -292,6 +308,7 @@ test('evaluateDriftClosure orders by semver, catches plain fixed regressions, co
 
 // why: catches ledger.mjs accepting negative elapsedMs, apiUsd, subEqUsd, or out-of-range firstPassPct on runs rows
 test('runs ledger bounds accept valid elapsedMs/firstPassPct/cost fields and reject negative or >100 values', () => {
+	const { validateLedgerRow } = getExports();
 	assert.equal(validateLedgerRow('runs', runRow()).ok, true);
 	assert.equal(validateLedgerRow('runs', runRow({ elapsedMs: 0, firstPassPct: 0, apiUsd: 0, subEqUsd: 0 })).ok, true);
 	assert.equal(validateLedgerRow('runs', runRow({ elapsedMs: 750500, firstPassPct: 100, apiUsd: 4.5, subEqUsd: 10.5 })).ok, true);
@@ -315,6 +332,7 @@ test('runs ledger bounds accept valid elapsedMs/firstPassPct/cost fields and rej
 
 // why: catches closeout.mjs failing to reject invalid closed-loop drift rows in docs/ledger/asks.jsonl
 test('closeout.mjs askProblems enforces DRIFT-SCHEMA on docs/ledger/asks.jsonl', () => {
+	const { checkResult } = getExports();
 	kitTemp.sessionRoot();
 	const repo = kitTemp.makeTemp('drift-closeout-');
 	const git = (...a) => safeGit(repo, ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -335,6 +353,7 @@ test('closeout.mjs askProblems enforces DRIFT-SCHEMA on docs/ledger/asks.jsonl',
 
 // why: guards rule:standing-grants - catches Target 2 RECORD_PATHS/AFTER_SWEEP drift between merge-gate and closeout or post-sweep code edits bypassing codeTreeSha
 test('Target 2 unified RECORD_PATHS and AFTER_SWEEP keep merge-gate and closeout in lockstep while faulting code edits', () => {
+	const { AFTER_SWEEP, CLOSEOUT_RECORD_PATHS, GATE_RECORD_PATHS, bindKey, sweepBindFaults } = getExports();
 	const expectedLedgerPaths = [
 		'docs/ledger/runs.jsonl',
 		'docs/ledger/findings.jsonl',

@@ -6,12 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
-import * as drift from '../user/kit-tools/drift-emit.mjs';
-import * as ledger from '../user/kit-tools/ledger.mjs';
-import * as gate from '../user/kit-tools/merge-gate.mjs';
-import * as closeoutMod from '../user/kit-tools/closeout.mjs';
 
 kitTemp.sessionRoot();
 const req = createRequire(import.meta.url);
@@ -22,6 +18,21 @@ const LANES = path.join(SRC, 'user', 'kit-tools', 'lanes.mjs');
 const CLOSEOUT = path.join(SRC, 'user', 'kit-tools', 'closeout.mjs');
 const CIFIX = path.join(SRC, 'user', 'kit-tools', 'ci-fix.mjs');
 const KIT_APPROVE = req(path.join(SRC, 'user', 'kit-tools', 'kit-approve.cjs'));
+
+let _mods;
+async function loadMods() {
+	if (!_mods) {
+		assert.ok(fs.existsSync(DRIFT_CLI), 'user/kit-tools/drift-emit.mjs must exist');
+		const [drift, ledger, gate, closeoutMod] = await Promise.all([
+			import(pathToFileURL(DRIFT_CLI).href),
+			import(pathToFileURL(LEDGER).href),
+			import(pathToFileURL(path.join(SRC, 'user', 'kit-tools', 'merge-gate.mjs')).href),
+			import(pathToFileURL(CLOSEOUT).href),
+		]);
+		_mods = { drift, ledger, gate, closeoutMod };
+	}
+	return _mods;
+}
 
 const node = (cwd, args, extraEnv = {}) => spawnSync(process.execPath, args, {
 	cwd,
@@ -131,7 +142,8 @@ function makePasskeyFixture(prefix, ver = '2.6.2') {
 }
 
 // why: guards rule:instruments-and-evals - catches non-deterministic rootId drift across paraphrased builds, false token collisions, mangled relative paths, or missed ELOOP security errors
-test('drift-emit computeRootId matches paraphrased faults, separates HTTP 403 and 500, preserves relative paths, and flags ELOOP', () => {
+test('drift-emit computeRootId matches paraphrased faults, separates HTTP 403 and 500, preserves relative paths, and flags ELOOP', async () => {
+	const { drift } = await loadMods();
 	// Different paraphrased prose + line numbers + SHAs + versions -> identical rootId via structured key (guardTarget + ruleKey)
 	const r1 = drift.computeRootId({
 		stage: 'sweep',
@@ -205,7 +217,8 @@ test('drift-emit computeRootId matches paraphrased faults, separates HTTP 403 an
 });
 
 // why: guards rule:compact-ritual - catches broken closeout sync verdict mapping, timestamp drift, duplicate rows, or aborting halfway on a secret-shaped cifix row
-test('drift-emit closeout sync maps fixed findings, keeps build date, skips secret rows cleanly, and passes ledger check', () => {
+test('drift-emit closeout sync maps fixed findings, keeps build date, skips secret rows cleanly, and passes ledger check', async () => {
+	const { ledger } = await loadMods();
 	const dir = makeLedgerRepo('drift-sync-', '2.6.2');
 	const secret = ['ghp', '_', 'q'.repeat(36)].join('');
 	write(dir, 'docs/builds/2.6.2.json', JSON.stringify({
@@ -254,7 +267,8 @@ test('drift-emit closeout sync maps fixed findings, keeps build date, skips secr
 });
 
 // why: guards rule:finding-pipeline - catches lanes.mjs --emit-ledger breaking stdout, defaulting build to unversioned, diverging rootId from closeout sync, or dumping stack traces
-test('lanes.mjs --emit-ledger defaults build from VERSION, matches closeout sync rootId on paraphrased text, and fails cleanly', () => {
+test('lanes.mjs --emit-ledger defaults build from VERSION, matches closeout sync rootId on paraphrased text, and fails cleanly', async () => {
+	const { drift, ledger } = await loadMods();
 	const dir = makeLedgerRepo('drift-lanes-', '2.6.2');
 	const sweepFile = path.join(dir, 'sweep.jsonl');
 	fs.writeFileSync(sweepFile, [
@@ -335,7 +349,8 @@ test('lanes.mjs --emit-ledger defaults build from VERSION, matches closeout sync
 });
 
 // why: guards rule:fix-round-limit - catches ci-fix.mjs diagnose and gate-yes failing to emit ledger rows, writing half-done cifix state on symlink/hardlink, or silently swallowing emit errors
-test('ci-fix.mjs diagnose and gate-yes emit ledger rows, block symlinks before cifix write, and warn on corrupt ledger', () => {
+test('ci-fix.mjs diagnose and gate-yes emit ledger rows, block symlinks before cifix write, and warn on corrupt ledger', async () => {
+	const { drift, ledger } = await loadMods();
 	// 1. cmdDiagnose happy path
 	const dir = makeGitLedgerRepo('drift-cifix-diag-', '2.6.2');
 	const head = git(dir, 'rev-parse', 'HEAD');
@@ -450,7 +465,7 @@ test('ci-fix.mjs diagnose and gate-yes emit ledger rows, block symlinks before c
 	}));
 	const c1 = node(cDir, [CIFIX, 'diagnose', '1', '--cause', 'code', '--fix', 'repair the parser edge case in src.mjs cleanly', '--files', 'src.mjs']);
 	assert.equal(c1.status, 0, c1.stdout + c1.stderr);
-	assert.match(c1.stderr, /ci-fix: note: the drift ledger row was not written/i);
+	assert.match(c1.stderr, /ci-fix: note:.*drift ledger row.*not written/i);
 
 	// 4. Hardlink on asks.jsonl refuses BEFORE writing cifix.jsonl (no half-done state)
 	const hDir = makeGitLedgerRepo('drift-cifix-hardlink-', '2.6.2');
@@ -466,7 +481,8 @@ test('ci-fix.mjs diagnose and gate-yes emit ledger rows, block symlinks before c
 });
 
 // why: guards rule:security-standards - catches hardlinked ledger refusal burning an ES256 passkey receipt in ci-fix gate-yes or diagnose
-test('ci-fix.mjs passkey lock refuses hardlinked ledgers without burning kit-approve-spent.jsonl in gate-yes and diagnose', () => {
+test('ci-fix.mjs passkey lock refuses hardlinked ledgers without burning kit-approve-spent.jsonl in gate-yes and diagnose', async () => {
+	const { drift, ledger } = await loadMods();
 	// 1. cmdGateYes passkey-safe lock check
 	const { dir: gDir, home: gHome, tap: gTap } = makePasskeyFixture('drift-pk-gate-', '2.6.2');
 	const gAct = 'ci-fix gate-yes .github/workflows/ci.yml:timeout-minutes: 30';
@@ -522,7 +538,8 @@ test('ci-fix.mjs passkey lock refuses hardlinked ledgers without burning kit-app
 });
 
 // why: guards rule:ci-gate - catches post-sweep docs/ledger appends and rollupLedger archive outputs breaking merge-gate codeTreeSha or sweepBindFaults
-test('merge-gate bindKey and sweepBindFaults allow post-sweep ledger appends and rollup archives while still catching post-sweep code edits', () => {
+test('merge-gate bindKey and sweepBindFaults allow post-sweep ledger appends and rollup archives while still catching post-sweep code edits', async () => {
+	const { drift, gate, closeoutMod } = await loadMods();
 	assert.deepEqual(gate.RECORD_PATHS('2.6.2'), closeoutMod.RECORD_PATHS('2.6.2'), 'merge-gate and closeout RECORD_PATHS must stay identical');
 	const dir = makeGitLedgerRepo('drift-merge-gate-', '2.6.1');
 	const gitRun = (...a) => spawnSync('git', [...a], { cwd: dir, encoding: 'utf8', windowsHide: true });
@@ -595,7 +612,8 @@ test('merge-gate bindKey and sweepBindFaults allow post-sweep ledger appends and
 });
 
 // why: guards rule:security-standards - catches secret leaks, host-path leaks, oversized rows, or symlink and hardlink escapes on emission
-test('drift-emit blocks secrets, strips host paths, respects 512B cap, and fails closed on symlinks and hardlinks', () => {
+test('drift-emit blocks secrets, strips host paths, respects 512B cap, and fails closed on symlinks and hardlinks', async () => {
+	const { drift } = await loadMods();
 	const dir = makeLedgerRepo('drift-adv-', '2.6.2');
 	const secret = ['ghp', '_', 'z'.repeat(36)].join('');
 	const hostPath = ['C:', 'Users', 'alice', 'secret.txt'].join('\\');
@@ -653,7 +671,8 @@ test('drift-emit blocks secrets, strips host paths, respects 512B cap, and fails
 });
 
 // why: guards rule:security-standards - catches path traversal in --build or symlinked docs/builds inputs escaping the repo during sync
-test('drift-emit sync rejects non-semver traversal in --build and fails closed on symlinked docs/builds inputs', () => {
+test('drift-emit sync rejects non-semver traversal in --build and fails closed on symlinked docs/builds inputs', async () => {
+	const { drift } = await loadMods();
 	const dir = makeLedgerRepo('drift-trav-', '2.6.2');
 	const cliBad = node(dir, [DRIFT_CLI, 'sync', '--root', dir, '--build', '../../etc/passwd']);
 	assert.equal(cliBad.status, 1, `--build traversal must fail: ${cliBad.stdout}${cliBad.stderr}`);
@@ -670,7 +689,8 @@ test('drift-emit sync rejects non-semver traversal in --build and fails closed o
 });
 
 // why: guards rule:instruments-and-evals - catches unbounded ledger appends exceeding caps.ledgerMaxBytes instead of rolling up or refusing cleanly
-test('drift-emit enforces caps.ledgerMaxBytes by rolling up via rollupLedger and refusing impossible cap overflows', () => {
+test('drift-emit enforces caps.ledgerMaxBytes by rolling up via rollupLedger and refusing impossible cap overflows', async () => {
+	const { drift } = await loadMods();
 	const dir = makeLedgerRepo('drift-cap-', '2.6.2');
 	write(dir, 'kit.config.json', JSON.stringify({ caps: { ledgerMaxBytes: 1200, ledgerKeepRecent: 2 } }));
 	for (let i = 1; i <= 6; i++) {

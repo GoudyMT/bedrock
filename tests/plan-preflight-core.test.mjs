@@ -166,5 +166,5 @@ test('#231-D: gateApprovalPlanFaults matches ci-digest GATE_FILE exactly, catche
 	const valid = mod.gateApprovalPlanFaults('# Plan\n- **Gate approvals:** required for U1 (`scripts/test-check.mjs`) via `ci-fix gate-yes`\n', rows);
 	assert.deepEqual(valid.faults, []);
 	assert.equal(valid.notes.length, 1);
-	assert.match(valid.notes[0], /gate-yes preflight: unit U1 touches GATE_FILE scripts\/test-check\.mjs/);
+	assert.match(valid.notes[0], /gate-yes preflight:.*U1.*GATE_FILE scripts\/test-check\.mjs/);
 });

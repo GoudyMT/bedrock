@@ -5,31 +5,62 @@ import cp from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
-import {
-	deriveCanonicalSessionKey as contractsDeriveCanonicalSessionKey,
-	normalizeProvider as contractsNormalizeProvider,
-	signMemoryRow,
-} from '../user/kit-tools/contracts.mjs';
-import { loadShelf, validateCardRow } from '../user/kit-tools/memory-core.mjs';
-import { curateCandidate, issueCuratorGraduationReceipt, recordCuratorRun, writeCuratedCard } from '../user/kit-tools/memory-curator.mjs';
-import { callerProvFromEnv, normalizeEpisodeEvent } from '../user/kit-tools/memory-episodes.mjs';
-import { computeSessionKey } from '../user/kit-tools/memory-hook-core.mjs';
-import { PROVIDER as AGY_PROVIDER } from '../user/kit-tools/memory-adapters/agy.mjs';
-import { PROVIDER as T3_PROVIDER } from '../user/kit-tools/memory-adapters/t3.mjs';
-import { PROVIDER as GENERIC_PROVIDER } from '../user/kit-tools/memory-adapters/generic.mjs';
-import { guardedCuratorAutoWrite } from '../user/kit-tools/ci-fix.mjs';
-import { guardedUnitCuratorWrite } from '../user/kit-tools/unit-lock.mjs';
-import {
-	deriveCanonicalSessionKey,
-	deriveSessionKey192,
-	formatContribCell,
-	normalizeProvider,
-	ROLLBACK_LATCH_PATH,
-	summarizeContributions,
-} from '../user/kit-tools/memory-contrib.mjs';
+import * as contractsMod from '../user/kit-tools/contracts.mjs';
+import * as memoryCoreMod from '../user/kit-tools/memory-core.mjs';
+import * as memoryCuratorMod from '../user/kit-tools/memory-curator.mjs';
+import * as memoryEpisodesMod from '../user/kit-tools/memory-episodes.mjs';
+import * as memoryHookCoreMod from '../user/kit-tools/memory-hook-core.mjs';
+import * as agyMod from '../user/kit-tools/memory-adapters/agy.mjs';
+import * as t3Mod from '../user/kit-tools/memory-adapters/t3.mjs';
+import * as genericMod from '../user/kit-tools/memory-adapters/generic.mjs';
+import * as ciFixMod from '../user/kit-tools/ci-fix.mjs';
+import * as unitLockMod from '../user/kit-tools/unit-lock.mjs';
 
 kitTemp.sessionRoot();
+
+const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CONTRIB_PATH = path.join(SRC, 'user', 'kit-tools', 'memory-contrib.mjs');
+
+let _contribMods;
+async function loadContribMods() {
+	if (!_contribMods) {
+		assert.ok(fs.existsSync(CONTRIB_PATH), 'user/kit-tools/memory-contrib.mjs must exist');
+		assert.equal(typeof contractsMod.deriveCanonicalSessionKey, 'function', 'contracts.mjs must export deriveCanonicalSessionKey');
+		assert.equal(typeof contractsMod.normalizeProvider, 'function', 'contracts.mjs must export normalizeProvider');
+		assert.equal(typeof contractsMod.signMemoryRow, 'function', 'contracts.mjs must export signMemoryRow');
+		assert.equal(typeof ciFixMod.guardedCuratorAutoWrite, 'function', 'ci-fix.mjs must export guardedCuratorAutoWrite');
+		assert.equal(typeof unitLockMod.guardedUnitCuratorWrite, 'function', 'unit-lock.mjs must export guardedUnitCuratorWrite');
+		const contrib = await import(pathToFileURL(CONTRIB_PATH).href);
+		_contribMods = {
+			contractsDeriveCanonicalSessionKey: contractsMod.deriveCanonicalSessionKey,
+			contractsNormalizeProvider: contractsMod.normalizeProvider,
+			signMemoryRow: contractsMod.signMemoryRow,
+			loadShelf: memoryCoreMod.loadShelf,
+			validateCardRow: memoryCoreMod.validateCardRow,
+			curateCandidate: memoryCuratorMod.curateCandidate,
+			issueCuratorGraduationReceipt: memoryCuratorMod.issueCuratorGraduationReceipt,
+			recordCuratorRun: memoryCuratorMod.recordCuratorRun,
+			writeCuratedCard: memoryCuratorMod.writeCuratedCard,
+			callerProvFromEnv: memoryEpisodesMod.callerProvFromEnv,
+			normalizeEpisodeEvent: memoryEpisodesMod.normalizeEpisodeEvent,
+			computeSessionKey: memoryHookCoreMod.computeSessionKey,
+			AGY_PROVIDER: agyMod.PROVIDER,
+			T3_PROVIDER: t3Mod.PROVIDER,
+			GENERIC_PROVIDER: genericMod.PROVIDER,
+			guardedCuratorAutoWrite: ciFixMod.guardedCuratorAutoWrite,
+			guardedUnitCuratorWrite: unitLockMod.guardedUnitCuratorWrite,
+			deriveCanonicalSessionKey: contrib.deriveCanonicalSessionKey,
+			deriveSessionKey192: contrib.deriveSessionKey192,
+			formatContribCell: contrib.formatContribCell,
+			normalizeProvider: contrib.normalizeProvider,
+			ROLLBACK_LATCH_PATH: contrib.ROLLBACK_LATCH_PATH,
+			summarizeContributions: contrib.summarizeContributions,
+		};
+	}
+	return _contribMods;
+}
 
 const KEY = crypto.randomBytes(32);
 const S_BUILD_1 = '1111111111111111';
@@ -39,11 +70,11 @@ const S_REV_1 = '4444444444444444';
 const SAFE_CWD = path.dirname(process.execPath);
 
 function signedCard(card) {
-	return signMemoryRow(card, KEY, 'k1');
+	return contractsMod.signMemoryRow(card, KEY, 'k1');
 }
 
 function signedUse(cardId, sk, extra = {}, key = KEY) {
-	return signMemoryRow({
+	return contractsMod.signMemoryRow({
 		at: '2026-12-26T12:00:00.000Z',
 		kind: 'mem:use',
 		cardId,
@@ -56,7 +87,7 @@ function signedUse(cardId, sk, extra = {}, key = KEY) {
 function setupGraduatedRepo() {
 	const repo = kitTemp.makeTemp('mem-contrib-repo-');
 	const home = kitTemp.makeTemp('mem-contrib-home-');
-	cp.spawnSync('git', ['-C', repo, 'init', '-q'], { cwd: SAFE_CWD, windowsHide: true });
+	cp.spawnSync('git', ['-C', repo, 'init', '-q', '-b', 'main'], { cwd: SAFE_CWD, windowsHide: true });
 	cp.spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-q', '-m', 'init'], { cwd: SAFE_CWD, windowsHide: true });
 	const common = cp.spawnSync('git', ['-C', repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: SAFE_CWD, encoding: 'utf8', windowsHide: true }).stdout.trim();
 	const fullRepo = process.platform === 'win32' ? path.resolve(repo).toLowerCase() : path.resolve(repo);
@@ -71,9 +102,9 @@ function setupGraduatedRepo() {
 	const receiptPath = path.join(common, 'kit-memory', 'curator-graduation.json');
 	const l3Path = path.join(common, 'kit-memory', 'curated-cards.jsonl');
 	for (let s = 1; s <= 10; s += 1) {
-		recordCuratorRun({ logPath, key: redKey, seq: s, clean: true, nonEmpty: true, runId: `r-${s}`, stopAt: common });
+		memoryCuratorMod.recordCuratorRun({ logPath, key: redKey, seq: s, clean: true, nonEmpty: true, runId: `r-${s}`, stopAt: common });
 	}
-	const issued = issueCuratorGraduationReceipt({ logPath, key: redKey, receiptPath, stopAt: common });
+	const issued = memoryCuratorMod.issueCuratorGraduationReceipt({ logPath, key: redKey, receiptPath, stopAt: common });
 	assert.equal(issued.ok, true);
 	return { repo, home, common, redKey, logPath, receiptPath, l3Path };
 }
@@ -94,7 +125,8 @@ function withCallerEnv(vars, fn) {
 }
 
 // why: guards rule:security-standards by proving writeCuratedCard overwrites spoofed provenance, strips unauthenticated prole/pprov, and rejects prototype-polluting keys
-test('curateCandidate, validateCardRow, and writeCuratedCard enforce caller provenance and reject prototype keys', () => {
+test('curateCandidate, validateCardRow, and writeCuratedCard enforce caller provenance and reject prototype keys', async () => {
+	const { curateCandidate, validateCardRow, writeCuratedCard } = await loadContribMods();
 	const dir = kitTemp.makeTemp('mem-contrib-');
 	const l3Path = path.join(dir, 'curated-cards.jsonl');
 
@@ -161,7 +193,23 @@ test('curateCandidate, validateCardRow, and writeCuratedCard enforce caller prov
 });
 
 // why: guards rule:security-standards by proving cross-module session-key parity and canonical contracts.mjs re-export identity across Claude, Antigravity, Codex, and t3/generic adapters
-test('cross-module canonical session key matches card.psid to mem:use sk across Claude, Antigravity (agy/antigravity), Codex, and t3/generic adapters', () => {
+test('cross-module canonical session key matches card.psid to mem:use sk across Claude, Antigravity (agy/antigravity), Codex, and t3/generic adapters', async () => {
+	const {
+		AGY_PROVIDER,
+		GENERIC_PROVIDER,
+		T3_PROVIDER,
+		callerProvFromEnv,
+		computeSessionKey,
+		contractsDeriveCanonicalSessionKey,
+		contractsNormalizeProvider,
+		deriveCanonicalSessionKey,
+		deriveSessionKey192,
+		guardedCuratorAutoWrite,
+		guardedUnitCuratorWrite,
+		normalizeEpisodeEvent,
+		normalizeProvider,
+		summarizeContributions,
+	} = await loadContribMods();
 	const env = setupGraduatedRepo();
 	// Re-export parity: memory-contrib.mjs MUST re-export canonical helpers from contracts.mjs with zero duplicates.
 	assert.strictEqual(normalizeProvider, contractsNormalizeProvider);
@@ -307,7 +355,8 @@ test('cross-module canonical session key matches card.psid to mem:use sk across 
 });
 
 // why: guards rule:security-standards by proving summarizeContributions verifies live loadShelf() L3 cards without weakening persisted-field HMAC checks
-test('summarizeContributions works end-to-end with live loadShelf() L1/L2/L3 cards without weakening HMAC checks', () => {
+test('summarizeContributions works end-to-end with live loadShelf() L1/L2/L3 cards without weakening HMAC checks', async () => {
+	const { guardedCuratorAutoWrite, guardedUnitCuratorWrite, loadShelf, summarizeContributions } = await loadContribMods();
 	const env = setupGraduatedRepo();
 
 	// Seed L1 and L2 cards in the isolated repo alongside L3 curated cards.
@@ -389,7 +438,8 @@ test('summarizeContributions works end-to-end with live loadShelf() L1/L2/L3 car
 });
 
 // why: guards rule:security-standards by refusing L3 cards that squat live L1/L2 seed IDs and blocking non-L3 mem:use events
-test('summarizeContributions refuses L3 cards squatting live L1/L2 seed IDs via loadShelf() and ignores non-L3 mem:use events', () => {
+test('summarizeContributions refuses L3 cards squatting live L1/L2 seed IDs via loadShelf() and ignores non-L3 mem:use events', async () => {
+	const { guardedCuratorAutoWrite, guardedUnitCuratorWrite, loadShelf, summarizeContributions } = await loadContribMods();
 	const env = setupGraduatedRepo();
 
 	// Seed live L1 and L2 cards (including repo-001 from docs/memory/cards.jsonl:1).
@@ -499,7 +549,8 @@ test('summarizeContributions refuses L3 cards squatting live L1/L2 seed IDs via 
 });
 
 // why: guards rule:security-standards by preventing duplicate card.id attribution hijacking and retroactive self-citation unblock
-test('writeCuratedCard rejects duplicate card.id and summarizeContributions enforces first-writer-wins with all-author self-cite blocking', () => {
+test('writeCuratedCard rejects duplicate card.id and summarizeContributions enforces first-writer-wins with all-author self-cite blocking', async () => {
+	const { summarizeContributions, writeCuratedCard } = await loadContribMods();
 	const dir = kitTemp.makeTemp('mem-contrib-dup-');
 	const l3Path = path.join(dir, 'curated-cards.jsonl');
 
@@ -558,7 +609,8 @@ test('writeCuratedCard rejects duplicate card.id and summarizeContributions enfo
 });
 
 // why: guards rule:security-standards by blocking self-citation inflation, raw non-16-hex session keys, loop spam, and passive mem:pull
-test('summarizeContributions attributes cross-session mem:use and blocks self-cite, raw non-16-hex sk, dedup spam, and non-use rows', () => {
+test('summarizeContributions attributes cross-session mem:use and blocks self-cite, raw non-16-hex sk, dedup spam, and non-use rows', async () => {
+	const { ROLLBACK_LATCH_PATH, formatContribCell, signMemoryRow, summarizeContributions } = await loadContribMods();
 	assert.equal(ROLLBACK_LATCH_PATH, null);
 	const cards = [
 		signedCard({ id: 'c-1', kind: 'trap', class: 'a', cue: 'Trap one', b: 0, psid: S_BUILD_1, prole: 'builder', pprov: 'claude' }),
@@ -607,7 +659,8 @@ test('summarizeContributions attributes cross-session mem:use and blocks self-ci
 });
 
 // why: guards rule:security-standards by failing closed on missing signing key, tampered card prole in curated-cards.jsonl, forged event HMAC, tombstoned cards, and prototype-polluting keys
-test('summarizeContributions rejects tampered card prole in curated-cards.jsonl, NULL_KEY, forged HMAC, proto-keys, and un-reused spam', () => {
+test('summarizeContributions rejects tampered card prole in curated-cards.jsonl, NULL_KEY, forged HMAC, proto-keys, and un-reused spam', async () => {
+	const { signMemoryRow, summarizeContributions, writeCuratedCard } = await loadContribMods();
 	const dir = kitTemp.makeTemp('mem-contrib-tamper-');
 	const l3Path = path.join(dir, 'curated-cards.jsonl');
 
