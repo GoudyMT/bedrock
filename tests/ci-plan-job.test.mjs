@@ -135,7 +135,13 @@ test('main push builds the map in slices and a map-merge job uploads tests/.map.
 	assert.ok(slicer, 'no job runs test-run.mjs --map --slice');
 	const sliceStep = steps(J[slicer]).find((s) => /test-run\.mjs --map --slice/.test(s)) || '';
 	assert.match(sliceStep, /^        if: .*github\.event_name (!= 'pull_request'|== 'push')/m, 'the sliced map step is not gated to a push to main');
-	assert.doesNotMatch(CI, /test-run\.mjs --map --shards/, 'a step still builds the whole map with test-run.mjs --map --shards');
+	const unslicedMapSteps = Object.keys(J).flatMap((k) => steps(J[k])).filter((s) => /test-run\.mjs --map --shards/.test(s));
+	for (const s of unslicedMapSteps) {
+		assert.match(s, /^        if: .*github\.event_name == 'pull_request'/m, 'a non-PR step still builds the whole map with test-run.mjs --map --shards');
+		assert.match(s, /changed_tests/, 'an unsliced --map step is not scoped to changed tests');
+	}
+	assert.equal(unslicedMapSteps.length, 1, 'unit-tests should have the single PR changed-tests --map parity step');
+	assert.doesNotMatch(unslicedMapSteps[0], /upload-artifact/, 'the PR --map parity step must not upload map artifacts');
 	const merger = Object.keys(J).find((k) => /map-merge\.mjs/.test(J[k]));
 	assert.ok(merger, 'no job runs scripts/map-merge.mjs');
 	assert.ok(needsOf(J[merger]).includes(slicer), 'the map-merge job does not wait for the ' + slicer + ' job');
@@ -160,10 +166,11 @@ test('a fixed-name job "test-check (all)" needs the sized test-check matrix and 
 	assert.match(gate, /^        run: exit 1$/m, 'the failing step does not exit 1');
 });
 
-// #219 (v2.5.2, Option A1): ten unit runners (40 shards) on the owner's lock, while the test-check slices keep their cap
-// of six, so one bound for both counts would either refuse ten unit runners or let seven check slices through.
-// why: guards rule:security-standards (catches one 1..6 bound still holding unit_n, or the cold plan still six unit runners, #219)
-test('the lanes job holds unit_n to 1..10 and check_n to 1..6 apart, and its cold plan is ten unit runners', () => {
+// v2.6.4: twenty unit runners (80 shards) ceiling, while the test-check slices keep their cap
+// of six, so one bound for both counts would either refuse twenty unit runners or let seven check slices through.
+// renamed from: the lanes job holds unit_n to 1..10 and check_n to 1..6 apart, and its cold plan is ten unit runners
+// why: guards rule:security-standards (catches one 1..10 bound still holding unit_n, or the cold plan still ten unit runners)
+test('the lanes job holds unit_n to 1..20 and check_n to 1..6 apart, and its cold plan is twenty unit runners', () => {
 	const lanes = jobs(CI).lanes || '';
 	const size = steps(lanes).find((s) => s.startsWith('name: Size the jobs\n')) || '';
 	assert.ok(size, 'the lanes job has no Size the jobs step');
@@ -172,13 +179,13 @@ test('the lanes job holds unit_n to 1..10 and check_n to 1..6 apart, and its col
 	const unit = bound('unit_n');
 	assert.match(unit, /"\$unit_n" =~ \^\[0-9\]\+\$/, 'unit_n is not checked as an integer on its bound line: ' + unit);
 	assert.match(unit, /"\$unit_n" -ge 1\b/, 'unit_n is not held above 0: ' + unit);
-	assert.match(unit, /"\$unit_n" -le 10\b/, 'unit_n is not held to 10: ' + unit);
+	assert.match(unit, /"\$unit_n" -le 20\b/, 'unit_n is not held to 20: ' + unit);
 	const check = bound('check_n');
 	assert.match(check, /"\$check_n" =~ \^\[0-9\]\+\$/, 'check_n is not checked as an integer on its bound line: ' + check);
 	assert.match(check, /"\$check_n" -ge 1\b/, 'check_n is not held above 0: ' + check);
 	assert.match(check, /"\$check_n" -le 6\b/, 'check_n is not held to 6: ' + check);
 	assert.doesNotMatch(size, /for n in "\$unit_n" "\$check_n"/, 'one bound still holds both counts');
-	assert.match(size, /'unit=\{"shard":\[0,1,2,3,4,5,6,7,8,9\]\}'/, 'the cold plan is not ten unit runners');
+	assert.match(size, /'unit=\{"shard":\[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19\]\}'/, 'the cold plan is not twenty unit runners');
 	assert.match(size, /'check=\{"slice":\[0,1,2,3\]\}'/, 'the cold plan changed its check slices');
 });
 

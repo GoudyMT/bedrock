@@ -267,32 +267,53 @@ test('ci-size reads tests() from why-rule.cjs directly and ci.yml tars whole bas
 	assert.match(yml, /git archive "\$BASE_SHA" scripts project\/\.claude user\/kit-hooks user\/kit-tools/); // pin: 1
 });
 
-// #219 (v2.5.2, Option A1, the owner's lock): six runners left main's unit-tests at 279-324 s a leg; the cap is ten
-// runners (40 shards). --max-runners lowers it for a run that wants fewer, never past ten. The test-check cap stays 6.
-// why: catches the unit cap still at 6 runners (1100 s gives 6, not 10) or --max-runners lifting it past 10 (#219)
-test('the unit cap is 10 runners: 1100 s gives 10, past it caps at 10 and names the overage; --max-runners only lowers it', () => {
-	const ten = '[0,1,2,3,4,5,6,7,8,9]';
-	for (const [seconds, shards] of [[661, '[0,1,2,3,4,5,6]'], [990, '[0,1,2,3,4,5,6,7,8]'], [1100, ten]]) {
+// v2.6.4: auto-scale CI runner ceiling to 20 runners (80 shards) with an 80% early warning (>= 16/20 on stderr).
+// --max-runners lowers it for a run that wants fewer, never past twenty. The test-check cap stays 6.
+// renamed from: the unit cap is 10 runners: 1100 s gives 10, past it caps at 10 and names the overage; --max-runners only lowers it
+// why: catches the unit cap still at 10 runners (2200 s gives 10, not 20), missing 80% capacity warning, or --max-runners lifting it past 20
+test('the unit cap is 20 runners with 80% early warning: 2200 s gives 20, >= 16 warns on stderr, past it caps at 20; --max-runners only lowers it', () => {
+	const rangeStr = (n) => `[${Array.from({ length: n }, (_, i) => i).join(',')}]`;
+	const twenty = rangeStr(20);
+	for (const [seconds, n] of [[661, 7], [1100, 10], [1650, 15]]) {
 		const m = map([['tests/a.test.mjs::one', seconds * 1000]]);
 		const r = run(m.dir, m.file);
 		assert.equal(r.status, 0, `${seconds} s: exit ${r.status}, stderr: ${r.stderr}`);
-		assert.ok(r.lines.includes(`unit={"shard":${shards}}`), `${seconds} s: output ${JSON.stringify(r.lines)}`);
-		assert.equal(r.stderr, '', `${seconds} s fits ten runners, so nothing is named: ${r.stderr}`);
+		assert.ok(r.lines.includes(`unit={"shard":${rangeStr(n)}}`), `${seconds} s: output ${JSON.stringify(r.lines)}`);
+		assert.equal(r.stderr, '', `${seconds} s (${n}/20, < 80%) should not warn: ${r.stderr}`);
 	}
-	const over = map([['tests/a.test.mjs::one', 1101000]]);
+	// 1651 s -> 16/20 runners (80% capacity, Math.ceil(20 * 0.8) = 16): emits early warning on stderr.
+	const warn16 = map([['tests/a.test.mjs::one', 1651000]]);
+	const r16 = run(warn16.dir, warn16.file);
+	assert.equal(r16.status, 0, `1651 s: exit ${r16.status}, stderr: ${r16.stderr}`);
+	assert.ok(r16.lines.includes(`unit={"shard":${rangeStr(16)}}`), `1651 s: output ${JSON.stringify(r16.lines)}`);
+	assert.match(r16.stderr, /::warning::ci-size: planned 16\/20 unit runners \(>= 80% capacity, threshold 16\/20\)/, `1651 s: missing 80% warning: ${r16.stderr}`);
+	assert.doesNotMatch(r16.stderr, /is over 20 runners/, `1651 s: fits 20 runners, should not report overage: ${r16.stderr}`);
+
+	const at20 = map([['tests/a.test.mjs::one', 2200000]]);
+	const r20 = run(at20.dir, at20.file);
+	assert.equal(r20.status, 0, `2200 s: exit ${r20.status}, stderr: ${r20.stderr}`);
+	assert.ok(r20.lines.includes(`unit={"shard":${twenty}}`), `2200 s: output ${JSON.stringify(r20.lines)}`);
+	assert.match(r20.stderr, /::warning::ci-size: planned 20\/20 unit runners/, `2200 s: missing 80% warning: ${r20.stderr}`);
+
+	const over = map([['tests/a.test.mjs::one', 2201000]]);
 	const past = run(over.dir, over.file);
-	assert.equal(past.status, 0, `1101 s: exit ${past.status}, stderr: ${past.stderr}`);
-	assert.ok(past.lines.includes(`unit={"shard":${ten}}`), `1101 s: output ${JSON.stringify(past.lines)}`);
-	assert.match(past.stderr, /\b1101\b[^\n]*\bover 10 runners\b/, `1101 s: overage not named: ${past.stderr}`);
+	assert.equal(past.status, 0, `2201 s: exit ${past.status}, stderr: ${past.stderr}`);
+	assert.ok(past.lines.includes(`unit={"shard":${twenty}}`), `2201 s: output ${JSON.stringify(past.lines)}`);
+	assert.match(past.stderr, /\b2201\b[^\n]*\bover 20 runners\b/, `2201 s: overage not named: ${past.stderr}`);
+	assert.match(past.stderr, /::warning::ci-size: planned 20\/20 unit runners/, `2201 s: missing capacity warning: ${past.stderr}`);
 	// The test-check slices keep their own cap of 6 (one per 100 changed tests).
 	const checks = run(over.dir, over.file, ['--changed-tests', '1000']);
 	assert.ok(checks.lines.includes('check={"slice":[0,1,2,3,4,5]}'), `1000 changed: output ${JSON.stringify(checks.lines)}`);
-	// --max-runners 6 holds the old cap; a value past 10, zero or not a number is a usage error.
+	// --max-runners 10 and 6 hold lower caps; a value past 20, zero or not a number is a usage error.
+	const ten = run(over.dir, over.file, ['--max-runners', '10']);
+	assert.equal(ten.status, 0, `--max-runners 10: exit ${ten.status}, stderr: ${ten.stderr}`);
+	assert.ok(ten.lines.includes(`unit={"shard":${rangeStr(10)}}`), `--max-runners 10: output ${JSON.stringify(ten.lines)}`);
+	assert.match(ten.stderr, /over 10 runners/);
 	const six = run(over.dir, over.file, ['--max-runners', '6']);
 	assert.equal(six.status, 0, `--max-runners 6: exit ${six.status}, stderr: ${six.stderr}`);
 	assert.ok(six.lines.includes('unit={"shard":[0,1,2,3,4,5]}'), `--max-runners 6: output ${JSON.stringify(six.lines)}`);
 	assert.match(six.stderr, /over 6 runners/);
-	for (const bad of ['11', '0', 'x']) {
+	for (const bad of ['21', '0', 'x']) {
 		const r = run(over.dir, over.file, ['--max-runners', bad]);
 		assert.equal(r.status, 2, `--max-runners ${bad}: exit ${r.status}, output ${JSON.stringify(r.lines)}`);
 		assert.deepEqual(r.lines, [], `--max-runners ${bad} wrote a plan`);

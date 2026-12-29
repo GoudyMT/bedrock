@@ -624,3 +624,32 @@ test('tests the map timed at 0 ms spread over the shards by count, not piled on 
 	const perShard = (s) => zeros.filter((n) => shardOf[n] === s).length;
 	assert.deepEqual([perShard(shardOf.big), perShard(shardOf.mid)], [3, 3], `0 ms tests by shard: ${JSON.stringify(shardOf)}`);
 });
+
+// v2.6.4: tight wall-clock assertions keep exact ms on normal runs and scale only when V8 precise coverage (MAP) is active.
+// why: guards rule:ci-gate (catches timeLimit scaling normal runs or failing to scale under --map V8 coverage)
+// planted: {"file":"tests/harness.mjs","was":"return MAP ? Math.ceil(ms * mapFactor) : ms;","to":"return ms;"}
+test('timeLimit returns exact ms normally and scales by mapFactor only when KIT_MAP_DIR is active', () => {
+	const repo = kitTemp.makeTemp('timelimit-');
+	const out = path.join(repo, 'limits.json');
+	fs.mkdirSync(path.join(repo, 'tests'));
+	fs.writeFileSync(path.join(repo, '.gitignore'), 'tests/.map.json\nlimits.json\n');
+	fs.writeFileSync(path.join(repo, 'tests', 'x.test.mjs'), [
+		`import { test, timeLimit } from ${HARNESS};`,
+		"import fs from 'node:fs';",
+		"test('check', () => { fs.writeFileSync(process.env.OUT_FILE, JSON.stringify({ def: timeLimit(200), custom: timeLimit(100, { mapFactor: 2.5 }), ceil: timeLimit(101, { mapFactor: 1.5 }) })); });",
+		'',
+	].join('\n'));
+	sh(repo, 'init', '-q', '-b', 'main');
+	sh(repo, 'add', '.');
+	sh(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'fixture');
+	const file = path.join(repo, 'tests', 'x.test.mjs');
+
+	const plain = run(repo, ['--shards', '1', file], { OUT_FILE: out });
+	assert.equal(plain.status, 0, plain.stdout + plain.stderr);
+	assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), { def: 200, custom: 100, ceil: 101 }, 'normal run must return exact ms');
+
+	fs.rmSync(out, { force: true });
+	const mapped = run(repo, ['--map', '--shards', '1', file], { OUT_FILE: out });
+	assert.equal(mapped.status, 0, mapped.stdout + mapped.stderr);
+	assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), { def: 600, custom: 250, ceil: 152 }, '--map run must scale by Math.ceil(ms * mapFactor)');
+});

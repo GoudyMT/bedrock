@@ -5,7 +5,7 @@
 // Modes:
 //   --mode sizing    : walks `git rev-list --first-parent -n <lookback> <base>` against completed
 //                      --status success --limit 100 main push runs (artifact name=="test-map",
-//                      expired==false, map.sha===ancSha). Cold/404 -> MAX_RUNNERS=10 (40 shards, #219)
+//                      expired==false, map.sha===ancSha). Cold/404 -> MAX_RUNNERS=20 (80 shards)
 //                      + cold-bootstrap warning (never fixed=4). With --github-output it writes map_found,
 //                      map_sha and run_id, which the lanes job hands on so every runner packs by this one map.
 //   --mode selection : exact <base> SHA only (never uses a stale ancestor map for test selection;
@@ -22,7 +22,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 export const EXIT_INFRA = 3;
-export const DEFAULT_MAX_RUNNERS = 10;
+export const DEFAULT_MAX_RUNNERS = 20;
 export const DEFAULT_LOOKBACK = 10;
 export const DEFAULT_RETRIES = 3;
 export const DEFAULT_RETRY_MS = 1500;

@@ -6,7 +6,7 @@
 //   runAudit(root)  may be async; checks is [{ id, ok }] in CHECK_IDS order; a fault row is { check: <check id>, ... }
 // No fault is laid for mode-to-doc, ledger-honesty or cli-memory-perms: the plan gives no grammar for them, so they
 // are held only to being listed and clean.
-import { test } from './harness.mjs';
+import { test, timeLimit } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -90,7 +90,7 @@ async function caught(check, files) {
 	const res = await overlaid(files, (dir) => runAudit(dir));
 	assert.equal(res.ok, false, `${check}: the laid fault passed`);
 	assert.ok(res.faults.some((f) => f.check === check), `${check}: no fault under its id: ${JSON.stringify(res.faults).slice(0, 400)}`);
-	assert.ok(res.elapsedMs < 2000, `${check}: ${res.elapsedMs} ms`);
+	assert.ok(res.elapsedMs < timeLimit(2000), `${check}: ${res.elapsedMs} ms`);
 }
 
 // Names built at run time, so no copy of this file in the fixture mentions them.
@@ -100,6 +100,7 @@ const ORPHAN_REF = `user/skills/adr/references/${['zz', 'unlinked'].join('-')}.m
 const deadExport = { 'user/kit-tools/warm.mjs': (t) => `${t}\nexport function ${DEAD}() { return 1; }\n` };
 
 // why: guards rule:ci-gate
+// planted: {"file":"scripts/coherence-audit.mjs","was":"export const CHECK_IDS = Object.freeze(","to":"export const CHECK_IDS = ("}
 test('U5 NEW-11 coherence-audit.mjs passes 6 base + Weekly #6/#11/#14/#19 + Intake #2/#12/#15/#16 checks in <2s -> U5-S4', async () => {
 	const mod = await audit();
 	assert.deepEqual(mod.CHECK_IDS, IDS);
@@ -111,7 +112,7 @@ test('U5 NEW-11 coherence-audit.mjs passes 6 base + Weekly #6/#11/#14/#19 + Inta
 	assert.deepEqual(res.checks.map((c) => c.id), IDS);
 	assert.deepEqual(res.checks.filter((c) => c.ok !== true), []);
 	assert.ok(res.summary, 'a summary');
-	assert.ok(res.elapsedMs < 2000, `${res.elapsedMs} ms`);
+	assert.ok(res.elapsedMs < timeLimit(2000), `${res.elapsedMs} ms`);
 	const cli = (...a) => spawnSync(process.execPath, [AUDIT, ...a], { cwd: KIT, env: cleanEnv(), encoding: 'utf8', timeout: 60000 });
 	const clean = cli('--root', fixture(), '--json');
 	assert.equal(clean.status, 0, `${clean.stdout}${clean.stderr}`.slice(0, 600));
@@ -210,7 +211,7 @@ test('coherence-audit holds no DEAD_SINCE_LEGACY list and checks hook-output-cha
 	});
 });
 
-// why: catches R7-F6/R6-F8 coherence-audit CRLF/ledgerMaxBytes/exists-escape/.git-file gaps, EVT-0192 Opt K1 hookOutputChannels 4 rules, and R4-F3..F6 test-value gaps
+// why: guards rule:ci-gate - catches R7-F6/R6-F8 coherence-audit CRLF/ledgerMaxBytes/exists-escape/.git-file gaps, EVT-0192 Opt K1 hookOutputChannels 4 rules, and R4-F3..F6 test-value gaps
 // planted: {"file":"scripts/coherence-audit.mjs","was":"if (path.posix.isAbsolute(raw) || /^[A-Za-z]:/.test(raw) || raw.startsWith('//')) return false;","to":"if (false) return false;"}
 test('R7-F6 R6-F8 EVT-0192 K1 and R4-F3..F6 coherence-audit confines exists, enforces ledgerMaxBytes/LF, audits kit.mjs/agent hooks, and pins all 14 checks', async () => {
 	const { runAudit } = await audit();
@@ -264,8 +265,9 @@ test('R7-F6 R6-F8 EVT-0192 K1 and R4-F3..F6 coherence-audit confines exists, enf
 	const timed = await runAudit(fixture());
 	const wallMs = performance.now() - t0;
 	assert.equal(timed.ok, true, JSON.stringify(timed.faults));
-	assert.ok(timed.elapsedMs < 2000, `elapsedMs ${timed.elapsedMs}ms >= 2000ms`);
-	assert.ok(wallMs - timed.elapsedMs < 1500, `uncounted delay ${Math.round(wallMs - timed.elapsedMs)}ms`);
+	const auditLimit = timeLimit(2000);
+	assert.ok(timed.elapsedMs < auditLimit, `elapsedMs ${timed.elapsedMs}ms >= ${auditLimit}ms`);
+	assert.ok(wallMs - timed.elapsedMs < timeLimit(1500), `uncounted delay ${Math.round(wallMs - timed.elapsedMs)}ms`);
 });
 
 // why: guards rule:kit-standards - the README told readers four roles, a short skill list and an old brand; a reader trusts it first

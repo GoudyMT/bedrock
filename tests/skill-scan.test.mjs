@@ -1,4 +1,4 @@
-import { test } from './harness.mjs';
+import { test, timeLimit } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -305,7 +305,8 @@ test('skill-scan: R6 atomic git-archive commit-SHA quarantine rejects branch ref
   assert.equal(fs.readFileSync(path.join(cleanDest, 'SKILL.md'), 'utf8'), '# Clean Archive Skill\nSafe content.\n');
 });
 
-// why: catches regressions across all 5 R2 P2 polish items (bidi chars, process-sub curl, css scan, dollar taint var, bounded quantifiers)
+// why: guards rule:security-standards - catches regressions across all 5 R2 P2 polish items (bidi chars, process-sub curl, css scan, dollar taint var, bounded quantifiers)
+// planted: {"file":"user/kit-tools/skill-scan-core.mjs","was":"rule: 'A5_TAINT_VAR',","to":"rule: 'A5_NONE',"}
 test('skill-scan: R2 P2 polish catches bidi U+200E/200F/061C/3164, bash process-sub curl, css scan, dollar taint var and bounded quantifiers', () => {
   // 1. Bidi & invisible chars: U+200E, U+200F, U+061C, U+3164
   for (const [label, ch] of [['U+200E', '\u200E'], ['U+200F', '\u200F'], ['U+061C', '\u061C'], ['U+3164', '\u3164']]) {
@@ -355,7 +356,7 @@ test('skill-scan: R2 P2 polish catches bidi U+200E/200F/061C/3164, bash process-
   const t0 = performance.now();
   scanSkillTree(big);
   const elapsed = performance.now() - t0;
-  assert.ok(elapsed < 500, `bounded scan took too long (ReDoS risk): ${elapsed.toFixed(1)}ms`);
+  assert.ok(elapsed < timeLimit(500), `bounded scan took too long (ReDoS risk): ${elapsed.toFixed(1)}ms`);
 });
 
 // why: catches wrong CLI exit codes (must return 0 clean, 2 policy block, 4 corrupt vendor-index)

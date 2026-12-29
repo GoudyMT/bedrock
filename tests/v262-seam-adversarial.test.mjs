@@ -1,5 +1,5 @@
 // Cross-Seam Adversarial Verification (v2.6.2 U9): #207-P1 + #208 (U5 + U7 + U9) layered over U4 (#228 Pt1 stage-grade).
-import { test } from './harness.mjs';
+import { test, timeLimit } from './harness.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -144,6 +144,7 @@ test('U4+U5 seam: stage-grade coexists with schemaVersion:1, stream slug, 8 MEMO
 });
 
 // why: guards rule:security-standards (U5+U7 seam: canonical sk via callerProvFromEnv+deriveCanonicalSessionKey, kill-first exitCode=2, N2 <=200ms lock/reclaim/LOCK_UNSAFE, scrub.local.json, N3 dev/ino rotation, hardlink rejection, claude.mjs forwarding)
+// planted: {"file":"user/kit-tools/memory-hook-core.mjs","was":"return { acquired: false, reason: 'lock_timeout' };","to":"return { acquired: false, reason: 'lock_other' };"}
 test('U5+U7 seam: canonical sk, kill-first tamper, N2 lock bound/reclaim, scrubbing, N3 dev/ino ring swap, hardlink refusal, and claude.mjs', async () => {
 	const m = await import(pathToFileURL(MEM_CORE).href);
 	const kill = await import(pathToFileURL(MEM_KILL).href);
@@ -226,7 +227,8 @@ test('U5+U7 seam: canonical sk, kill-first tamper, N2 lock bound/reclaim, scrubb
 		assert.equal(resBound.ok, false);
 		assert.equal(resBound.hookFault, false);
 		assert.equal(resBound.reason, 'lock_timeout');
-		assert.ok(resBound.lockElapsedMs <= 200, `N2 lock wait bound exceeded: ${resBound.lockElapsedMs}ms`);
+		const lockBoundLimit = timeLimit(200);
+		assert.ok(resBound.lockElapsedMs <= lockBoundLimit, `N2 lock wait bound exceeded: ${resBound.lockElapsedMs}ms (limit ${lockBoundLimit}ms)`);
 		fs.rmSync(lockPath, { force: true });
 
 		// 4. N2 stale dead-PID reclaim + canonical sk (not worktree computeSessionKey) + scrub.local.json + synthetic token

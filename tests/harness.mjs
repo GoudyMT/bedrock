@@ -129,6 +129,11 @@ const IN_MAP_ROOT = !MAP_ROOT || (() => {
 })();
 const MAP = process.env.KIT_MAP_OFF || !IN_MAP_ROOT ? '' : process.env.KIT_MAP_DIR || '';
 
+// Returns exact ms on normal runs, and Math.ceil(ms * mapFactor) only when V8 precise coverage (MAP) is active.
+export function timeLimit(ms, { mapFactor = 3 } = {}) {
+	return MAP ? Math.ceil(ms * mapFactor) : ms;
+}
+
 let count = 0;
 let session = null;
 
