@@ -7,10 +7,17 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
-import { sandboxEnv } from '../scripts/test-env-sandbox.mjs';
 
 kitTemp.sessionRoot();
 const INSTALLER = path.resolve('scripts/kit-agy-install.mjs');
+const SANDBOX_MOD = path.resolve('scripts/test-env-sandbox.mjs');
+
+const loadSandboxEnv = async () => {
+	assert.equal(fs.existsSync(SANDBOX_MOD), true, 'scripts/test-env-sandbox.mjs is missing');
+	const mod = await import(pathToFileURL(SANDBOX_MOD).href);
+	assert.equal(typeof mod.sandboxEnv, 'function', 'test-env-sandbox.mjs exports sandboxEnv');
+	return mod.sandboxEnv;
+};
 
 const load = async () => {
 	const mod = await import(pathToFileURL(INSTALLER).href);
@@ -251,13 +258,19 @@ test('kit-agy-install run from a consumer project with no skillsDir -> uses the 
 	fs.mkdirSync(project, { recursive: true });
 	fs.mkdirSync(claudeHome, { recursive: true });
 	fs.mkdirSync(grokHome, { recursive: true });
-	const r = spawnSync(node, [INSTALLER], { cwd: project, encoding: 'utf8', env: { ...sandboxEnv(sandboxRoot, process.env), KIT_CLAUDE_HOME: claudeHome, GROK_HOME: grokHome }, timeout: 60000 });
+	const sandboxEnv = await loadSandboxEnv();
+	const sbEnv = sandboxEnv(sandboxRoot, process.env);
+	const r = spawnSync(node, [INSTALLER], { cwd: project, encoding: 'utf8', env: { ...sbEnv, KIT_CLAUDE_HOME: claudeHome, GROK_HOME: grokHome }, timeout: 60000 });
 	assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
 	const copied = path.join(project, '.agents', 'skills', 'tdd', 'SKILL.md');
 	assert.equal(fs.existsSync(copied), true, 'the kit skills were not copied into the project');
 	assert.equal(fs.readFileSync(copied, 'utf8'), fs.readFileSync(path.resolve('user/skills/tdd/SKILL.md'), 'utf8'));
 	assert.equal(fs.existsSync(path.join(project, '.agents', 'skills', 'builder-rules')), false, 'control: a rule pack was copied');
 	assert.equal(fs.existsSync(path.join(claudeHome, 'kit-tools', 'agy-adapter.cjs')), true);
+	assert.equal(fs.existsSync(path.join(sbEnv.GEMINI_HOME, 'config', 'hooks.json')), true, 'global hooks must land inside sandboxed GEMINI_HOME');
+	for (const dot of ['.claude', '.gemini', '.codex']) {
+		assert.equal(fs.existsSync(path.join(sbEnv.HOME, dot)), false, `installer must not leak writes into default HOME/${dot}`);
+	}
 });
 
 // why: guards the owner's junction nodePath check so a link to a metacharacter target or missing node fails closed with Held:
@@ -337,6 +350,7 @@ test('kit-agy-install with a missing skills folder -> exit 1, no adapter or adap
 	fs.mkdirSync(claudeHome, { recursive: true });
 	fs.mkdirSync(grokHome, { recursive: true });
 	fs.mkdirSync(project, { recursive: true });
+	const sandboxEnv = await loadSandboxEnv();
 	const r = spawnSync(node, [path.join(kit, 'scripts', 'kit-agy-install.mjs')], { cwd: project, encoding: 'utf8', env: { ...sandboxEnv(sandboxRoot, process.env), KIT_CLAUDE_HOME: claudeHome, GROK_HOME: grokHome }, timeout: 60000 });
 	assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
 	assert.equal(fs.existsSync(path.join(claudeHome, 'kit-tools', 'agy-adapter.cjs')), false, 'a half-install adapter was written');

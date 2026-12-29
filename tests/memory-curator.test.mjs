@@ -748,6 +748,27 @@ test('#238 writeCuratedCard surfaces classScoped and classCollision flags while 
 	assert.equal(dup.reason, 'duplicate_card_id');
 	assert.equal(dup.bytes, 0);
 
+	// Sweep R2-F3: crafted id or raw class colliding with another card's scoped broad class must be refused.
+	const craftedId = writeCuratedCard({
+		l3Path,
+		card: makeCandidate({ id: 'owner-pref:op-1', class: 'owner-pref', cue: 'Crafted id hijack', files: ['src/pref.mjs'] }),
+		key,
+		stopAt: dir,
+	});
+	assert.equal(craftedId.ok, false);
+	assert.equal(craftedId.reason, 'broad_class_collision');
+	assert.equal(craftedId.bytes, 0);
+
+	const craftedClass = writeCuratedCard({
+		l3Path,
+		card: makeCandidate({ id: 'zz-hijack', class: 'owner-pref:op-1', cue: 'Crafted class hijack', files: ['src/pref.mjs'] }),
+		key,
+		stopAt: dir,
+	});
+	assert.equal(craftedClass.ok, false);
+	assert.equal(craftedClass.reason, 'broad_class_collision');
+	assert.equal(craftedClass.bytes, 0);
+
 	// Non-broad class collision still surfaces classCollision=true with classScoped=false.
 	const nb1 = writeCuratedCard({
 		l3Path,
