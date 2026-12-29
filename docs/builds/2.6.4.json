@@ -71,7 +71,7 @@
       {
         "name": "Coherence audit warm run latency (measured, budget <500ms)",
         "before": 1500,
-        "after": 352,
+        "after": 179,
         "unit": "ms",
         "basis": "measured",
         "source": "tests/coherence-audit-perf.test.mjs",
@@ -98,13 +98,13 @@
     "visuals": [
       {
         "alt": "Chart: Live Build Updates on Your Screen showing how Bedrock v2.6.4 streams progress locally to up to 8 open windows and picks the right view automatically",
-        "src": "https://github.com/GoudyMT/bedrock/raw/aaf605ae6217b0de8b56ed385dd96b3c66f9a3e7/docs/visuals/v2.6.4-board-sse-data-plane.svg",
+        "src": "https://github.com/GoudyMT/bedrock/raw/ec9cc71f8dc1cfb940b670dc4a1cde73ab54876a/docs/visuals/v2.6.4-board-sse-data-plane.svg",
         "look": "How live updates flow from active work to up to 8 local dashboard windows and how Bedrock chooses between your workspace preview and web browser."
       },
       {
-        "alt": "Chart: Consistent Memory Across All 5 Coding Assistants and Faster Checks showing uniform memory quality, fail-closed safety checks, and faster project health checks",
-        "src": "https://github.com/GoudyMT/bedrock/raw/aaf605ae6217b0de8b56ed385dd96b3c66f9a3e7/docs/visuals/v2.6.4-memory-feed-adapters.svg",
-        "look": "How all 5 coding assistants record consistent memory details, how untrusted records are blocked fail-closed, and how project checks run faster as the repo grows."
+        "alt": "Chart: Consistent Memory Across All 5 AI Tools and Faster Checks showing uniform memory quality, strict safety checks, and faster project health checks",
+        "src": "https://github.com/GoudyMT/bedrock/raw/ec9cc71f8dc1cfb940b670dc4a1cde73ab54876a/docs/visuals/v2.6.4-memory-feed-adapters.svg",
+        "look": "How all 5 AI tools record consistent memory details, how untrusted records are blocked on any doubt, and how project checks run faster as the codebase grows."
       }
     ]
   },
@@ -197,7 +197,7 @@
       "evidence": "scripts/coherence-audit.mjs, tests/coherence-audit-perf.test.mjs",
       "where": "Coherence audit cache sizing and rule mention indexing",
       "before": "Fixed cache sizing and repeated substring scans slowed coherence-audit.mjs as rule and file counts grew",
-      "after": "LEX_CACHE auto-scales with corpus size and mention lookups use an O(N) index, measured at cold 886ms (<2000ms) and warm 352ms (<500ms) while preserving exact mention semantics",
+      "after": "LEX_CACHE auto-scales with corpus size and mention lookups use an O(N) index, measured at cold 429ms (<2000ms) and warm 179ms (<500ms) while preserving exact mention semantics",
       "tests": [
         "tests/coherence-audit-perf.test.mjs::U3 coherence-audit auto-scales LEX_CACHE capacity and stays under cold <2000ms and warm <500ms",
         "tests/coherence-audit-perf.test.mjs::U3 coherence-audit preserves exact substring mention semantics and overlay fault detection"
