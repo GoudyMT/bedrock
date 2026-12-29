@@ -636,7 +636,7 @@ test('timeLimit returns exact ms normally and scales by mapFactor only when KIT_
 	fs.writeFileSync(path.join(repo, 'tests', 'x.test.mjs'), [
 		`import { test, timeLimit } from ${HARNESS};`,
 		"import fs from 'node:fs';",
-		`test('check', () => { fs.writeFileSync(${JSON.stringify(out)}, JSON.stringify({ def: timeLimit(200), custom: timeLimit(100, { mapFactor: 2.5 }), ceil: timeLimit(101, { mapFactor: 1.5 }) })); });`,
+		"test('check', () => { fs.writeFileSync(process.env.OUT_FILE, JSON.stringify({ def: timeLimit(200), custom: timeLimit(100, { mapFactor: 2.5 }), ceil: timeLimit(101, { mapFactor: 1.5 }) })); });",
 		'',
 	].join('\n'));
 	sh(repo, 'init', '-q', '-b', 'main');
@@ -644,12 +644,12 @@ test('timeLimit returns exact ms normally and scales by mapFactor only when KIT_
 	sh(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'fixture');
 	const file = path.join(repo, 'tests', 'x.test.mjs');
 
-	const plain = run(repo, ['--shards', '1', file]);
+	const plain = run(repo, ['--shards', '1', file], { OUT_FILE: out });
 	assert.equal(plain.status, 0, plain.stdout + plain.stderr);
 	assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), { def: 200, custom: 100, ceil: 101 }, 'normal run must return exact ms');
 
 	fs.rmSync(out, { force: true });
-	const mapped = run(repo, ['--map', '--shards', '1', file]);
+	const mapped = run(repo, ['--map', '--shards', '1', file], { OUT_FILE: out });
 	assert.equal(mapped.status, 0, mapped.stdout + mapped.stderr);
 	assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), { def: 600, custom: 250, ceil: 152 }, '--map run must scale by Math.ceil(ms * mapFactor)');
 });
