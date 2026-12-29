@@ -1,4 +1,4 @@
-// Thin generic (6th+) vendor memory hook adapter (v2.6.0 U5, Intake #204).
+// Thin generic (6th+) vendor memory hook adapter (v2.6.0 U5, Intake #204; v2.6.4 U2).
 // Pure ASCII, <= 150 LOC, delegates all logic to memory-hook-core.mjs with zero core edits per vendor.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,13 +7,21 @@ import { handleMemoryHook } from '../memory-hook-core.mjs';
 export const PROVIDER = 'generic';
 
 export function runGenericMemoryHook(event = {}, opts = {}) {
-	const provider = String(opts.provider || event.provider || PROVIDER).trim().toLowerCase() || PROVIDER;
+	const src = event && typeof event === 'object' ? event : {};
+	const safeOpts = opts && typeof opts === 'object' ? opts : {};
+	const provider = String(safeOpts.provider || src.provider || PROVIDER).trim().toLowerCase() || PROVIDER;
+	const rawTurnId = src.turnId ?? src.turn_id;
+	const rawRole = src.role ?? src.agent_role ?? src.agentRole;
+	const rawToolName = src.tool_name ?? src.toolName;
 	const res = handleMemoryHook(
 		{
-			...event,
+			...src,
 			provider,
+			...(rawTurnId !== undefined && rawTurnId !== null && String(rawTurnId) !== '' ? { turnId: String(rawTurnId) } : {}),
+			...(rawRole !== undefined && rawRole !== null && String(rawRole) !== '' ? { role: String(rawRole) } : {}),
+			...(rawToolName !== undefined && rawToolName !== null && String(rawToolName) !== '' ? { tool_name: String(rawToolName) } : {}),
 		},
-		{ ...opts, provider },
+		{ ...safeOpts, provider },
 	);
 	const output = res.bytes > 0
 		? { provider: res.provider, indicator: res.ch1, context: res.text, receipt: res.receipt }

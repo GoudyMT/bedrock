@@ -1,4 +1,4 @@
-// Thin Antigravity memory hook adapter (v2.6.0 U5, Intake #204).
+// Thin Antigravity memory hook adapter (v2.6.0 U5, Intake #204; v2.6.4 U2, Intake #239).
 // Pure ASCII, <= 150 LOC, delegates all logic to memory-hook-core.mjs.
 // NG #443: never emits injectSteps on PreToolUse; routes prompt context to PreInvocation.
 import fs from 'node:fs';
@@ -7,15 +7,50 @@ import { handleMemoryHook } from '../memory-hook-core.mjs';
 
 export const PROVIDER = 'agy';
 
+const T3_OPEN_TAG = '<t3_code_instructions>';
+const T3_CLOSE_TAG = '</t3_code_instructions>';
+
+// Linear-time (ReDoS-safe) strip of <t3_code_instructions>...</t3_code_instructions> blocks.
+export function stripT3CodeInstructions(text) {
+	if (typeof text !== 'string' || text === '') return '';
+	const lower = text.replace(/[A-Z]+/g, (s) => s.toLowerCase());
+	const firstOpen = lower.indexOf(T3_OPEN_TAG);
+	if (firstOpen === -1) return text;
+	const chunks = [];
+	let cursor = 0;
+	let stripped = false;
+	let open = firstOpen;
+	while (open !== -1) {
+		const close = lower.indexOf(T3_CLOSE_TAG, open + T3_OPEN_TAG.length);
+		if (close === -1) break;
+		chunks.push(text.slice(cursor, open));
+		cursor = close + T3_CLOSE_TAG.length;
+		stripped = true;
+		open = lower.indexOf(T3_OPEN_TAG, cursor);
+	}
+	if (!stripped) return text;
+	chunks.push(text.slice(cursor));
+	return chunks.join('').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 export function runAgyMemoryHook(event = {}, opts = {}) {
-	const evName = String(event.hookEventName || event.hook_event_name || 'PreInvocation');
+	const src = event && typeof event === 'object' ? event : {};
+	const evName = String(src.hookEventName || src.hook_event_name || 'PreInvocation');
+	const rawTurnId = src.turnId ?? src.turn_id;
+	const rawRole = src.role ?? src.agent_role ?? src.agentRole;
+	const rawToolName = src.tool_name ?? src.toolName ?? (src.toolCall && typeof src.toolCall === 'object' ? src.toolCall.name : undefined);
+	const rawPrompt = src.lastUserInput ?? src.prompt ?? src.text ?? '';
+	const prompt = stripT3CodeInstructions(typeof rawPrompt === 'string' ? rawPrompt : String(rawPrompt));
 	const res = handleMemoryHook(
 		{
-			...event,
+			...src,
 			provider: PROVIDER,
 			hookEventName: evName,
-			prompt: event.lastUserInput ?? event.prompt ?? '',
-			session_id: event.conversationId ?? event.session_id ?? '',
+			prompt,
+			session_id: src.conversationId ?? src.session_id ?? '',
+			...(rawTurnId !== undefined && rawTurnId !== null && String(rawTurnId) !== '' ? { turnId: String(rawTurnId) } : {}),
+			...(rawRole !== undefined && rawRole !== null && String(rawRole) !== '' ? { role: String(rawRole) } : {}),
+			...(rawToolName !== undefined && rawToolName !== null && String(rawToolName) !== '' ? { tool_name: String(rawToolName) } : {}),
 		},
 		{ ...opts, provider: PROVIDER },
 	);
