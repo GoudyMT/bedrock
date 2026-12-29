@@ -388,3 +388,224 @@ test('ADV-1..5 real installAgy probes and test-run.mjs isolate all writes from f
 		assert.equal(isInside(fakeRealHome, snap[key]), false, `test-run.mjs ${key} must not point into fakeRealHome`);
 	}
 });
+
+// why: guards rule:security-standards (R1 P0-1: sandboxEnv refuses symlink/junction at sandbox subdirs, intermediate appdata, and .gitconfig with 0 writes outside sandbox)
+test('sandboxEnv refuses symlink or junction at sandbox subdirs and .gitconfig without writing outside sandbox', async () => {
+	const { sandboxEnv } = await loadSandbox();
+	const fixture = kitTemp.makeTemp('sb-p0-1-');
+	const outsideDir = path.join(fixture, 'outside-target');
+	const outsideGitconfig = path.join(outsideDir, 'escaped.gitconfig');
+	fs.mkdirSync(outsideDir, { recursive: true });
+
+	// 1) Junction/symlink planted at <sandbox>/home must throw and write 0 bytes to outsideDir/.gitconfig.
+	const boxHomeLink = path.join(fixture, 'box-home-link');
+	fs.mkdirSync(boxHomeLink, { recursive: true });
+	fs.symlinkSync(outsideDir, path.join(boxHomeLink, 'home'), process.platform === 'win32' ? 'junction' : 'dir');
+	assert.throws(
+		() => sandboxEnv(boxHomeLink, { PATH: process.env.PATH || process.env.Path || '' }),
+		/symlink|junction|refused/i,
+		'sandboxEnv must reject linked home subdir'
+	);
+	assert.equal(fs.existsSync(path.join(outsideDir, '.gitconfig')), false, 'linked home must not write .gitconfig outside sandbox');
+
+	// 2) Junction/symlink planted at intermediate <sandbox>/appdata must throw before creating roaming/local.
+	const boxAppdataLink = path.join(fixture, 'box-appdata-link');
+	fs.mkdirSync(boxAppdataLink, { recursive: true });
+	fs.symlinkSync(outsideDir, path.join(boxAppdataLink, 'appdata'), process.platform === 'win32' ? 'junction' : 'dir');
+	assert.throws(
+		() => sandboxEnv(boxAppdataLink, { PATH: process.env.PATH || process.env.Path || '' }),
+		/symlink|junction|refused/i,
+		'sandboxEnv must reject linked intermediate appdata dir'
+	);
+	assert.equal(fs.existsSync(path.join(outsideDir, 'roaming')), false, 'linked appdata must not create roaming outside sandbox');
+
+	// 3) Dangling symlink (or junction fallback on win32 without SeCreateSymbolicLinkPrivilege) at <sandbox>/home/.gitconfig must throw and write nothing outside.
+	const boxGitLink = path.join(fixture, 'box-git-link');
+	const homeDir = path.join(boxGitLink, 'home');
+	fs.mkdirSync(homeDir, { recursive: true });
+	const gitLinkPath = path.join(homeDir, '.gitconfig');
+	let linkCreated = false;
+	try {
+		fs.symlinkSync(outsideGitconfig, gitLinkPath, 'file');
+		linkCreated = true;
+	} catch (e) {
+		if (process.platform !== 'win32' || (e?.code !== 'EPERM' && e?.code !== 'EACCES')) throw e;
+	}
+	if (!linkCreated) {
+		fs.symlinkSync(outsideDir, gitLinkPath, 'junction');
+	}
+	assert.throws(
+		() => sandboxEnv(boxGitLink, { PATH: process.env.PATH || process.env.Path || '' }),
+		/symlink|junction|unsafe|refused/i,
+		'sandboxEnv must reject symlinked .gitconfig'
+	);
+	assert.equal(fs.existsSync(outsideGitconfig), false, 'symlinked .gitconfig must write 0 bytes outside sandbox');
+});
+
+// why: guards rule:security-standards (R1 P1-1: harness.mjs loads sandbox synchronously so sibling static imports observe sandboxed os.homedir())
+test('harness.mjs applies sandbox synchronously before a sibling static import captures os.homedir()', async () => {
+	const { isInside } = await loadSandbox();
+	const fixture = kitTemp.makeTemp('sb-p1-1-');
+	const fakeHome = path.join(fixture, 'fake-home');
+	const reportFile = path.join(fixture, 'captured.json');
+	fs.mkdirSync(fakeHome, { recursive: true });
+
+	const siblingPath = path.join(fixture, 'sibling.mjs');
+	fs.writeFileSync(
+		siblingPath,
+		[
+			"import os from 'node:os';",
+			'export const capturedHome = os.homedir();',
+			'export const capturedSandboxRoot = process.env.KIT_TEST_SANDBOX_ROOT || "";',
+			'export const capturedGeminiHome = process.env.GEMINI_HOME || "";',
+			'',
+		].join('\n'),
+		'utf8'
+	);
+
+	const entryTest = path.join(fixture, 'sync-order.test.mjs');
+	fs.writeFileSync(
+		entryTest,
+		[
+			`import { test } from ${JSON.stringify(HARNESS_URL)};`,
+			"import fs from 'node:fs';",
+			"import { capturedHome, capturedSandboxRoot, capturedGeminiHome } from './sibling.mjs';",
+			"test('records sibling capture', () => {",
+			`  fs.writeFileSync(${JSON.stringify(reportFile)}, JSON.stringify({ capturedHome, capturedSandboxRoot, capturedGeminiHome }), 'utf8');`,
+			'});',
+			'',
+		].join('\n'),
+		'utf8'
+	);
+
+	const env = {
+		PATH: process.env.PATH || process.env.Path || '',
+		SystemRoot: process.env.SystemRoot || '',
+		HOME: fakeHome,
+		USERPROFILE: fakeHome,
+		TEMP: fixture,
+		TMP: fixture,
+		TMPDIR: fixture,
+	};
+	const run = spawnSync(fs.realpathSync.native(process.execPath), ['--test', entryTest], {
+		cwd: fixture,
+		encoding: 'utf8',
+		env,
+		timeout: 30000,
+	});
+	assert.equal(run.status, 0, `sync-order subprocess failed: ${run.stdout}${run.stderr}`);
+	const data = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
+	assert.ok(data.capturedSandboxRoot, 'sibling import must see KIT_TEST_SANDBOX_ROOT set synchronously');
+	assert.equal(isInside(data.capturedSandboxRoot, data.capturedHome), true, 'sibling os.homedir() must land inside KIT_TEST_SANDBOX_ROOT');
+	assert.equal(isInside(fakeHome, data.capturedHome), false, 'sibling os.homedir() must not leak fakeHome');
+	assert.equal(isInside(data.capturedSandboxRoot, data.capturedGeminiHome), true, 'sibling GEMINI_HOME must land inside KIT_TEST_SANDBOX_ROOT');
+});
+
+// why: guards rule:security-standards (R1 P1-2: sandboxEnv and assertTestWriteSafe reject any sandbox root or allowedRoot enclosing real user home)
+test('sandboxEnv and assertTestWriteSafe reject sandbox roots containing real user home', async () => {
+	const { sandboxEnv, assertTestWriteSafe } = await loadSandbox();
+	const fixture = kitTemp.makeTemp('sb-p1-2-');
+	const fakeRealHome = path.join(fixture, 'users', 'alice');
+	const parentOfHome = path.join(fixture, 'users');
+	const validSandbox = path.join(fixture, 'sandbox');
+	fs.mkdirSync(fakeRealHome, { recursive: true });
+	fs.mkdirSync(validSandbox, { recursive: true });
+
+	assert.throws(
+		() => sandboxEnv(fakeRealHome, {}, { realHome: fakeRealHome }),
+		/real user home/i,
+		'sandboxEnv must reject sandboxRoot === realHome'
+	);
+	assert.throws(
+		() => sandboxEnv(parentOfHome, {}, { realHome: fakeRealHome }),
+		/real user home/i,
+		'sandboxEnv must reject sandboxRoot enclosing realHome'
+	);
+	assert.throws(
+		() => sandboxEnv(validSandbox, {}, { sandboxRoot: parentOfHome, realHome: fakeRealHome }),
+		/real user home/i,
+		'sandboxEnv must reject opts.sandboxRoot enclosing realHome'
+	);
+
+	const targetInHome = path.join(fakeRealHome, '.future-vendor', 'config.json');
+	assert.throws(
+		() => assertTestWriteSafe(targetInHome, {
+			env: { KIT_TEST_MODE: '1', KIT_TEST_SANDBOX_ROOT: fakeRealHome },
+			realHome: fakeRealHome,
+		}),
+		/real user home/i,
+		'assertTestWriteSafe must reject KIT_TEST_SANDBOX_ROOT === realHome'
+	);
+	assert.throws(
+		() => assertTestWriteSafe(targetInHome, {
+			env: { KIT_TEST_MODE: '1', KIT_TEST_SANDBOX_ROOT: parentOfHome },
+			realHome: fakeRealHome,
+		}),
+		/real user home/i,
+		'assertTestWriteSafe must reject KIT_TEST_SANDBOX_ROOT enclosing realHome'
+	);
+	assert.throws(
+		() => assertTestWriteSafe(path.join(validSandbox, 'ok.json'), {
+			env: { KIT_TEST_MODE: '1', KIT_TEST_SANDBOX_ROOT: validSandbox },
+			realHome: fakeRealHome,
+			allowedRoots: [parentOfHome],
+		}),
+		/real user home/i,
+		'assertTestWriteSafe must reject allowedRoots entry enclosing realHome'
+	);
+});
+
+// why: guards rule:security-standards (R1 P1-3: seeded sandbox .gitconfig preserves CI core.longpaths and init.defaultBranch settings)
+test('sandboxEnv seeded .gitconfig preserves core.longpaths = true and init.defaultBranch = main', async () => {
+	const { sandboxEnv } = await loadSandbox();
+	const box = path.join(kitTemp.makeTemp('sb-p1-3-'), 'box');
+	const env = sandboxEnv(box, {});
+	const gitconfigPath = path.join(env.HOME, '.gitconfig');
+	assert.equal(fs.existsSync(gitconfigPath), true, 'seeded .gitconfig must exist in sandbox HOME');
+	const body = fs.readFileSync(gitconfigPath, 'utf8');
+	assert.match(body, /\[core\][\s\S]*longpaths\s*=\s*true/, 'seeded .gitconfig must set core.longpaths = true');
+	assert.match(body, /\[init\][\s\S]*defaultBranch\s*=\s*main/, 'seeded .gitconfig must set init.defaultBranch = main');
+	assert.match(body, /\[commit\][\s\S]*gpgsign\s*=\s*false/, 'seeded .gitconfig must keep commit.gpgsign = false');
+});
+
+// why: guards rule:security-standards (R1 P2-1: unset KIT_TEST_SANDBOX_ROOT on win32 ignores poisoned TEMP/TMP and pins exemption strictly to realHome/AppData/Local/Temp)
+test('assertTestWriteSafe ignores poisoned TEMP/TMP when KIT_TEST_SANDBOX_ROOT is unset on win32', async () => {
+	const { assertTestWriteSafe } = await loadSandbox();
+	const fixture = kitTemp.makeTemp('sb-p2-1-');
+	const fakeRealHome = path.join(fixture, 'fake-home');
+	const poisonedVendorDir = path.join(fakeRealHome, '.v');
+	const winAppDataTemp = path.join(fakeRealHome, 'AppData', 'Local', 'Temp');
+	fs.mkdirSync(poisonedVendorDir, { recursive: true });
+	fs.mkdirSync(winAppDataTemp, { recursive: true });
+
+	const prevTemp = process.env.TEMP;
+	const prevTmp = process.env.TMP;
+	const prevTmpdir = process.env.TMPDIR;
+	process.env.TEMP = poisonedVendorDir;
+	process.env.TMP = poisonedVendorDir;
+	process.env.TMPDIR = poisonedVendorDir;
+	try {
+		assert.throws(
+			() => assertTestWriteSafe(path.join(poisonedVendorDir, 'payload.json'), {
+				env: { NODE_TEST_CONTEXT: 'child-v8', TEMP: poisonedVendorDir, TMP: poisonedVendorDir },
+				realHome: fakeRealHome,
+				platform: 'win32',
+			}),
+			/test-mode write blocked to real user home/,
+			'poisoning TEMP/TMP to fakeHome/.v must NOT bypass unset-sandbox guard'
+		);
+		assert.deepEqual(
+			assertTestWriteSafe(path.join(winAppDataTemp, 'legit.tmp'), {
+				env: { NODE_TEST_CONTEXT: 'child-v8', TEMP: poisonedVendorDir, TMP: poisonedVendorDir },
+				realHome: fakeRealHome,
+				platform: 'win32',
+			}),
+			{ checked: true, allowed: true },
+			'canonical realHome/AppData/Local/Temp stays allowed when KIT_TEST_SANDBOX_ROOT is unset on win32'
+		);
+	} finally {
+		if (prevTemp === undefined) delete process.env.TEMP; else process.env.TEMP = prevTemp;
+		if (prevTmp === undefined) delete process.env.TMP; else process.env.TMP = prevTmp;
+		if (prevTmpdir === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = prevTmpdir;
+	}
+});
