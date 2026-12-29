@@ -111,6 +111,10 @@ export function sandboxEnv(sandboxRoot, baseEnv = process.env, opts = {}) {
 	for (const d of Object.values(dirs)) {
 		fs.mkdirSync(d, { recursive: true });
 	}
+	const gitconfig = path.join(dirs.home, '.gitconfig');
+	if (!fs.existsSync(gitconfig)) {
+		fs.writeFileSync(gitconfig, '[user]\n\tname = Kit Test\n\temail = kit-test@example.invalid\n[commit]\n\tgpgsign = false\n', 'utf8');
+	}
 
 	const overrides = {
 		HOME: dirs.home,
