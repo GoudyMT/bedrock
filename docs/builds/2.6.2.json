@@ -114,7 +114,7 @@
   ],
   "verification": [
     "retest: e561c93d, retest: da2adfd4, retest: 19cf0750, retest: bc068b42, retest: 0d57fb3f,\n  retest: cf73b87a, retest: 42691920, retest: 1cbe4ad5, retest: 2e2bd6e0, retest: eaf5e9da.",
-    "retest: c0a2a2cf, retest: 3fa4f4bd, retest: 1966cc8f.",
+    "retest: 09ac1efb, retest: c0a2a2cf, retest: 3fa4f4bd, retest: 1966cc8f.",
     "Pre-PR Sweep 41af7b2d04e1c4dd: 23 blind review roles completed across security, novel-lens, and test-value; all 16 high findings fixed in 0fd55ac7, e561c93d, and 05161734; sweep report audit clean."
   ],
   "items": [
