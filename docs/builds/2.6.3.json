@@ -99,7 +99,8 @@
     }
   ],
   "verification": [
-    "retest: f5b857d6, retest: bc8305f8, retest: b32ed3c5, retest: 0db8f5b6, retest: 253c0e23, retest: 275800aa.",
+    "retest: f5b857d6, retest: bc8305f8, retest: b32ed3c5, retest: 0db8f5b6.",
+    "retest: 253c0e23, retest: 275800aa, retest: f1ebdd6d.",
     "Pre-PR Sweep 2abaca1867e40836: 6 blind review roles completed across security, novel-lens, and test-value; 1 high, 8 medium, and 10 low findings fixed in b32ed3c5, b7e72a98, and 0db8f5b6; sweep report audit clean."
   ],
   "items": [
