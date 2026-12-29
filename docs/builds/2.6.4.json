@@ -1,0 +1,267 @@
+{
+  "version": "2.6.4",
+  "date": "2026-12-29",
+  "level": "patch",
+  "buildTitle": "Board and Memory Plane",
+  "brand": "Bedrock",
+  "area": "live board SSE data plane, hub-bus cursor replay, five-adapter memory parity with AGY prompt strip, fail-closed read-only memory feed, T3 surface probe, and auto-scaling coherence-audit performance",
+  "title": "feat: live board SSE data plane and memory feed (v2.6.4)",
+  "headline": "Adds live SSE and HTTP dashboard streaming, hub-bus cursors, five-adapter memory parity with AGY prompt stripping, a fail-closed read-only memory feed, a T3 surface probe, and faster coherence audits.",
+  "alignment": "Delivers all 5 non-critical V264-BOARD-MEM units (U1..U5) across 13 unique files from baseSha 61c58f23b5c75be77bd2bbd691273f62d16e5fbf with 0 CRITICAL files, $0 K198 recall cost, zero new dependencies, and rollbackLatchPath null.",
+  "cardFormat": "dual",
+  "valueCard": true,
+  "foldDetails": true,
+  "lockedItems": [
+    "live-board-sse-and-surface-probe",
+    "four-adapter-memory-parity-and-agy-strip",
+    "coherence-audit-autoscaling-perf"
+  ],
+  "noMetricItems": [
+    "four-adapter-memory-parity-and-agy-strip"
+  ],
+  "card": {
+    "brief": "Bedrock v2.6.4 adds live local dashboard streaming with automatic surface detection and a fail-closed read-only memory feed. It also brings all five memory adapters to metadata parity and speeds up coherence audits.",
+    "areas": [
+      {
+        "title": "Live Board SSE Data Plane and Surface Probe",
+        "what": "Adds a bounded SSE stream registry, live dashboard endpoints, hub-bus cursors, a fail-closed read-only memory feed, and automatic T3 or OS browser surface selection.",
+        "why": "Watching build units and memory events previously required manual refreshes, and embedded sessions lacked a clean surface probe.",
+        "before": "The Build Dashboard had no live SSE stream, no read-only signed memory feed, no hub-bus cursor replay, and no T3 surface probe.",
+        "after": "Up to 8 local clients stream live events with keepalive pings and stalled-client eviction, memory rows verify signatures fail-closed across log rotations, and surface selection adapts automatically.",
+        "impact": "Gives operators live visibility into builds and memory events over a hardened loopback-only server.",
+        "itemIds": [
+          "live-board-sse-and-surface-probe"
+        ]
+      },
+      {
+        "title": "Five-Adapter Memory Parity and AGY Prompt Strip",
+        "what": "Forwards turn, role, and tool metadata across all four non-critical adapters and strips injected AGY instruction wrappers in linear time.",
+        "why": "Four adapters missed structured event fields and AGY prompts carried large instruction wrappers into memory lookup.",
+        "before": "Only one adapter forwarded full metadata, and AGY wrapper blocks polluted prompt matching.",
+        "after": "All five adapters emit uniform metadata and fail closed on kill-file tamper, while AGY strips wrapper blocks cleanly in linear time.",
+        "impact": "Keeps memory attribution consistent across every provider with zero recall cost increase.",
+        "itemIds": [
+          "four-adapter-memory-parity-and-agy-strip"
+        ]
+      },
+      {
+        "title": "Auto-Scaling Coherence Audit Performance",
+        "what": "Auto-scales the coherence audit cache capacity and builds a linear-time mention index while preserving exact substring matching and overlay fault checks.",
+        "why": "Growing rule and document counts caused repeated full scans and cache evictions during local and CI audits.",
+        "before": "Coherence audits used a fixed cache size and repeated linear scans across files.",
+        "after": "Cache capacity scales with repository size and mention lookups run in linear time, staying well under cold and warm latency targets.",
+        "impact": "Keeps documentation and rule-map audits fast as the repository grows.",
+        "itemIds": [
+          "coherence-audit-autoscaling-perf"
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "Concurrent live SSE dashboard clients supported",
+        "before": 0,
+        "after": 8,
+        "unit": "clients",
+        "basis": "measured",
+        "source": "tests/board-sse.test.mjs",
+        "itemIds": [
+          "live-board-sse-and-surface-probe"
+        ]
+      },
+      {
+        "name": "Coherence audit warm run latency target",
+        "before": 2000,
+        "after": 500,
+        "unit": "ms",
+        "basis": "measured",
+        "source": "tests/coherence-audit-perf.test.mjs",
+        "itemIds": [
+          "coherence-audit-autoscaling-perf"
+        ]
+      }
+    ],
+    "supportingMetrics": [
+      {
+        "name": "Automated tests verified across all five units",
+        "before": 4809,
+        "after": 4842,
+        "unit": "tests",
+        "basis": "measured",
+        "source": "scripts/build-record.mjs",
+        "itemIds": [
+          "live-board-sse-and-surface-probe",
+          "four-adapter-memory-parity-and-agy-strip",
+          "coherence-audit-autoscaling-perf"
+        ]
+      }
+    ],
+    "visuals": [
+      {
+        "alt": "Chart: Live Board SSE and HTTP Data Plane showing loopback security guards, 8-client stream registry, cursor replay, and automatic T3 or OS surface probe",
+        "src": "https://github.com/GoudyMT/bedrock/raw/c1f80257cf52a5a5bf0bb0a59f162caa6865a5ca/docs/visuals/v2.6.4-board-sse-data-plane.svg",
+        "look": "How live dashboard updates flow from hub events through the bounded 8-client SSE stream and how the surface probe picks between T3 and the OS browser."
+      },
+      {
+        "alt": "Chart: Five-Adapter Memory Parity and Read-Only Memory Feed showing uniform metadata forwarding, AGY prompt wrapper stripping, and fail-closed HMAC log verification",
+        "src": "https://github.com/GoudyMT/bedrock/raw/c1f80257cf52a5a5bf0bb0a59f162caa6865a5ca/docs/visuals/v2.6.4-memory-feed-adapters.svg",
+        "look": "How all five memory adapters report uniform metadata, how AGY strips instruction wrappers cleanly, and how the board verifies every memory row fail-closed."
+      }
+    ]
+  },
+  "decisions": [
+    {
+      "decision": "Keep all 13 files across U1..U5 strictly non-critical",
+      "why": "Delivers the live board and memory plane with 0 CRITICAL files, $0 recall cost, and clean git-revert rollback."
+    },
+    {
+      "decision": "Fail closed on all RO memory feed and idle-state checks",
+      "why": "Rejects NULL_KEY, bad HMAC, symlinks, hardlinks, and >512 KiB polls so untrusted files never leak or corrupt state."
+    },
+    {
+      "decision": "Use rollbackLatchPath null across all five units",
+      "why": "All features are additive, loopback-guarded, and cleanly reversible via git revert or config switches."
+    }
+  ],
+  "verification": [
+    "U1 (1accb354) + U2 (1341584b): stream-registry.mjs, hub-bus.mjs, 4 memory adapters, and 18 unit tests.",
+    "U3 (e5268448): coherence-audit.mjs auto-scaling LEX_CACHE and O(N) mention index with perf regression tests.",
+    "U4 (020aa332) + U5 (4daecdb5) + retest: ccf7b49d: board.mjs SSE, RO memory feed, surface probe, 13 board-sse tests, and test-check alignment (baseSha 61c58f23, 13 files, 0 CRITICAL, $0 K198, rollbackLatchPath null)."
+  ],
+  "items": [
+    {
+      "id": "live-board-sse-and-surface-probe",
+      "kind": "added",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds bounded SSE stream registry (#207-P1), hub-bus cursors and cooldown dedup (#242), live board endpoints with fail-closed RO memory feed (#208), and T3 surface probe (#132).",
+      "evidence": "user/kit-tools/stream-registry.mjs, user/kit-tools/hub-bus.mjs, user/kit-tools/board.mjs, tests/stream-registry.test.mjs, tests/hub-bus-v264.test.mjs, tests/board-sse.test.mjs",
+      "where": "Build Dashboard HTTP/SSE server, stream registry, hub-bus cursors, RO memory feed, and T3 surface probe",
+      "before": "board.mjs lacked live SSE streaming, cursor replay, a fail-closed read-only signed memory feed, and T3 surface detection",
+      "after": "Loopback-guarded board server streams up to 8 SSE clients with keepalive and eviction, replays hub-bus cursors, verifies RO memory rows fail-closed across rotations, and probes T3 vs OS surface",
+      "tests": [
+        "tests/stream-registry.test.mjs::stream-registry is zero-dep, static-import only, and pure ASCII",
+        "tests/stream-registry.test.mjs::enforces <= 8 concurrent SSE clients and rejects 9th with 503 SSE_MAX_CLIENTS",
+        "tests/stream-registry.test.mjs::sends periodic :ping keepalive frames at configured pingMs and stops cleanly",
+        "tests/stream-registry.test.mjs::stalled client drops after drainTimeoutMs while 7 healthy clients receive latest event",
+        "tests/stream-registry.test.mjs::client that emits drain before drainTimeoutMs stays connected (including writableNeedDrain)",
+        "tests/stream-registry.test.mjs::stamps schemaVersion: 1, filters by stream slug, and sanitizes SSE frames",
+        "tests/stream-registry.test.mjs::close() ends all clients, clears all listeners and timers, and refuses new clients",
+        "tests/stream-registry.test.mjs::client-ID collisions never overwrite existing sockets or bypass maxClients cap",
+        "tests/hub-bus-v264.test.mjs::backward compatibility: classic 7-field events persist exact 7 fields and keep bus constants",
+        "tests/hub-bus-v264.test.mjs::validates and persists optional requestId and threadId and counts them toward 400 B cap",
+        "tests/hub-bus-v264.test.mjs::busInbox supports byteOffset, sinceOffset, and afterSeq cursor replay and resume",
+        "tests/hub-bus-v264.test.mjs::C2/ask/gate cooldown dedup coalesces bursts in busEmit and createCooldownRouter",
+        "tests/hub-bus-v264.test.mjs::pathFault fails closed on non-plain files and symlinks (including cooldown-state.json)",
+        "tests/board-sse.test.mjs::1. HTTP security headers, loopback bind, Host, Forwarded/X-Forwarded-*, and read-only method guards",
+        "tests/board-sse.test.mjs::2a. /api/snapshot schemaVersion: 1 and does NOT steal new memory rows from connected SSE clients",
+        "tests/board-sse.test.mjs::2b. /api/events?since= reads kit-events.jsonl, advances offset, filters stream, and rejects invalid since/stream",
+        "tests/board-sse.test.mjs::2c. SSE /api/stream enforces 8-client cap (9th -> 503 SSE_MAX_CLIENTS), emits :ping keepalive, and closes cleanly",
+        "tests/board-sse.test.mjs::2d. SSE /api/stream evicts stalled client after drainTimeoutMs while 7 healthy clients receive latest broadcast",
+        "tests/board-sse.test.mjs::2e. SSE /api/stream respects board.stream: \"off\" with 503 STREAM_DISABLED",
+        "tests/board-sse.test.mjs::3. RO kit-idle.json: absent, valid scrubbed, corrupt JSON, hardlink (nlink>1), and symlink/junction fail-closed",
+        "tests/board-sse.test.mjs::4a. RO memory feed NULL_KEY fail-closed (0 rows) and loadSigningKey isolated lookup",
+        "tests/board-sse.test.mjs::4b. RO memory feed valid HMAC rows, .1.jsonl rotation drain (arch.ino === lastIno), and archive-only cold start (0 dupes)",
+        "tests/board-sse.test.mjs::4c. RO memory feed holds torn trailing line without skipping until completed",
+        "tests/board-sse.test.mjs::4d. RO memory feed <= 512 KiB per-poll read cap (READ_CAP_EXCEEDED) and memory:reset recovery (API, SSE, CLI)",
+        "tests/board-sse.test.mjs::4e. Adversarial memory feed: bad HMAC, unknown adapter, proto-keys, XSS escaping, secret/path scrub, hardlink/symlink, memoryTab off",
+        "tests/board-sse.test.mjs::5. #132 T3 iframe / dashboardSurface probe: t3|os|auto, T3 host env, no isTTY gate, KIT_NO_DASHBOARD=1, headless/CI, and /api/snapshot"
+      ]
+    },
+    {
+      "id": "four-adapter-memory-parity-and-agy-strip",
+      "kind": "added",
+      "reach": "projects",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Adds 4-adapter metadata parity (turnId, role, tool_name) across agy.mjs, codex.mjs, generic.mjs, and t3.mjs (#208), linear-time AGY <t3_code_instructions> prompt stripping (#239), and PreToolUse zero-inject guarding (#443).",
+      "evidence": "user/kit-tools/memory-adapters/agy.mjs, user/kit-tools/memory-adapters/codex.mjs, user/kit-tools/memory-adapters/generic.mjs, user/kit-tools/memory-adapters/t3.mjs, tests/memory-adapters.test.mjs",
+      "where": "Non-critical memory hook adapters for AGY, Codex, Generic, and T3 providers",
+      "before": "Four non-critical memory adapters did not forward turnId, role, and tool_name consistently, and AGY passed raw instruction wrappers into lookup",
+      "after": "All 4 adapters stay <= 150 LOC pure ASCII LF-only, forward turnId/role/tool_name, fail closed with exitCode 2 on tamper, and AGY strips wrappers in linear time with 0 PreToolUse injects",
+      "tests": [
+        "tests/memory-adapters.test.mjs::all 4 memory adapters stay <= 150 LOC, pure ASCII, and LF-only",
+        "tests/memory-adapters.test.mjs::all 4 adapters forward turnId, role, and tool_name into memory hook core and mem-events",
+        "tests/memory-adapters.test.mjs::AGY #239 strips <t3_code_instructions> blocks safely in linear time without altering untagged prompts",
+        "tests/memory-adapters.test.mjs::NG #443: agy emits 0 injectSteps on PreToolUse while emitting injectSteps on PreInvocation and SessionStart",
+        "tests/memory-adapters.test.mjs::all 4 adapters fail closed with exitCode = 2 on kill-file tamper in-process and via CLI"
+      ]
+    },
+    {
+      "id": "coherence-audit-autoscaling-perf",
+      "kind": "fixed",
+      "reach": "kit",
+      "rollback": true,
+      "humanCheck": true,
+      "text": "Auto-scales LEX_CACHE capacity and adds an O(N) mention index in scripts/coherence-audit.mjs (#246 Pt1) while preserving exact substring mention semantics and overlay fault detection.",
+      "evidence": "scripts/coherence-audit.mjs, tests/coherence-audit-perf.test.mjs",
+      "where": "Coherence audit cache sizing and rule mention indexing",
+      "before": "Fixed cache sizing and repeated substring scans slowed coherence-audit.mjs as rule and file counts grew",
+      "after": "LEX_CACHE auto-scales with corpus size and mention lookups use an O(N) index, staying under cold <2000ms and warm <500ms while preserving exact mention semantics",
+      "tests": [
+        "tests/coherence-audit-perf.test.mjs::U3 coherence-audit auto-scales LEX_CACHE capacity and stays under cold <2000ms and warm <500ms",
+        "tests/coherence-audit-perf.test.mjs::U3 coherence-audit preserves exact substring mention semantics and overlay fault detection"
+      ]
+    }
+  ],
+  "upgrading": "Run install user from the v2.6.4 tag first, then install project in each repo to pick up the live board SSE server, stream registry, hub-bus cursors, and updated memory adapters.",
+  "limits": "All 5 units ship Day-1 active across 13 non-critical files with zero critical files, zero recall cost, and rollbackLatchPath null (rollback via git revert or board config).",
+  "tests": {
+    "before": 4809,
+    "after": 4842,
+    "flips": "Added 33 new tests across 5 test suites covering SSE stream registry, hub-bus cursors, 4-adapter parity and AGY prompt strip, coherence-audit scaling, and live board SSE/RO memory feed/surface probe"
+  },
+  "release": {
+    "brand": "Bedrock",
+    "headline": "Bedrock v2.6.4 adds live dashboard streaming, five-adapter memory parity, and faster audits.",
+    "items": [
+      "Streams live dashboard updates over loopback SSE with automatic surface detection.",
+      "Brings all five memory adapters to metadata parity with a fail-closed read-only feed."
+    ],
+    "supportingItems": [
+      "Adds hub-bus cursor replay, cooldown deduplication, and auto-scaling coherence audit speed.",
+      "Ships across 13 non-critical files with zero dependencies and null rollback latches."
+    ],
+    "safety": "Loopback-only server, fail-closed signature checks, and null latches.",
+    "visualCaption": "Two plain-English dashboard streaming and memory feed diagrams."
+  },
+  "sweep": {
+    "tier": "Feature (non-critical)",
+    "commit": "c1f80257cf52a5a5bf0bb0a59f162caa6865a5ca",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Pure ASCII across all 13 unit files and both bespoke visuals; RO memory feed scrubs secrets and paths and escapes XSS; loopback-only bind."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new runtime dependencies; static imports and Node builtins only; hardlink, symlink, and junction checks fail closed."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII across all files and both bespoke SVGs; Apache-2.0 preserved; docs/rule-map.json verified clean."
+      },
+      {
+        "name": "Code security",
+        "result": "Loopback bind, Host and Forwarded header guards, read-only method enforcement, 8-client SSE cap, NULL_KEY and HMAC fail-closed checks, and kill-file tamper exitCode 2 verified."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "33 targeted tests verify backpressure eviction, rotation drain, torn lines, 512 KiB poll caps, AGY linear-time strip, and coherence-audit cold/warm latency budgets."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0
+    },
+    "deferred": [],
+    "accepted": [],
+    "fixes": []
+  }
+}
