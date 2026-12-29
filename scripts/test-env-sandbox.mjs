@@ -77,6 +77,34 @@ export function isInside(parentDir, childPath) {
 	return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
 }
 
+function assertNoSymlinkFrom(anchorDir, targetDir, mustExist = false) {
+	if (!isInside(anchorDir, targetDir)) {
+		throw new Error(`Held: sandboxEnv refused path outside sandbox root: ${targetDir}`);
+	}
+	const realAnchor = resolveCanonical(anchorDir);
+	const absTarget = path.resolve(stripWinExtendedDrive(targetDir));
+	const rel = path.relative(realAnchor, absTarget);
+	if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
+		throw new Error(`Held: sandboxEnv refused path escaping sandbox root: ${targetDir}`);
+	}
+	const segs = rel ? rel.split(path.sep).filter((s) => s && s !== '.') : [];
+	let cur = realAnchor;
+	for (const seg of segs) {
+		cur = path.join(cur, seg);
+		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+		if (!st) {
+			if (mustExist) throw new Error(`Held: sandboxEnv missing expected sandbox dir: ${cur}`);
+			break;
+		}
+		if (st.isSymbolicLink()) {
+			throw new Error(`Held: sandboxEnv refused symlink or junction in sandbox path: ${cur}`);
+		}
+		if (!st.isDirectory()) {
+			throw new Error(`Held: sandboxEnv expected directory in sandbox path: ${cur}`);
+		}
+	}
+}
+
 export function sandboxEnv(sandboxRoot, baseEnv = process.env, opts = {}) {
 	if (typeof sandboxRoot !== 'string' || sandboxRoot.trim() === '') {
 		throw new Error('sandboxEnv: sandboxRoot must be a non-empty path');
@@ -85,11 +113,21 @@ export function sandboxEnv(sandboxRoot, baseEnv = process.env, opts = {}) {
 	if (checkedRoot.includes('\0') || /^(?:\\\\|\/\/)/.test(checkedRoot)) {
 		throw new Error('sandboxEnv: invalid sandboxRoot path');
 	}
+	const realHome = resolveCanonical(opts.realHome !== undefined ? opts.realHome : os.userInfo().homedir);
+	const candidateRoot = resolveCanonical(checkedRoot);
+	const candidateEffective = opts.sandboxRoot ? resolveCanonical(opts.sandboxRoot) : candidateRoot;
+	if (isInside(candidateEffective, realHome) || isInside(candidateRoot, realHome)) {
+		throw new Error('Held: sandboxEnv refused sandboxRoot containing real user home');
+	}
+
 	fs.mkdirSync(checkedRoot, { recursive: true });
 	const realRoot = resolveCanonical(checkedRoot);
 	const effectiveSandboxRoot = opts.sandboxRoot ? resolveCanonical(opts.sandboxRoot) : realRoot;
 	const tmpDir = opts.tmpDir ? path.resolve(opts.tmpDir) : path.join(realRoot, 'tmp');
 
+	if (isInside(effectiveSandboxRoot, realHome) || isInside(realRoot, realHome)) {
+		throw new Error('Held: sandboxEnv refused sandboxRoot containing real user home');
+	}
 	if (!isInside(effectiveSandboxRoot, realRoot)) {
 		throw new Error('sandboxEnv: sandboxRoot must sit inside opts.sandboxRoot');
 	}
@@ -108,12 +146,29 @@ export function sandboxEnv(sandboxRoot, baseEnv = process.env, opts = {}) {
 		codex: path.join(realRoot, 'codex'),
 		grok: path.join(realRoot, 'grok'),
 	};
-	for (const d of Object.values(dirs)) {
+	for (const [key, d] of Object.entries(dirs)) {
+		const anchor = key === 'tmp' && opts.tmpDir ? effectiveSandboxRoot : realRoot;
+		assertNoSymlinkFrom(anchor, d, false);
 		fs.mkdirSync(d, { recursive: true });
+		assertNoSymlinkFrom(anchor, d, true);
 	}
 	const gitconfig = path.join(dirs.home, '.gitconfig');
-	if (!fs.existsSync(gitconfig)) {
-		fs.writeFileSync(gitconfig, '[user]\n\tname = Kit Test\n\temail = kit-test@example.invalid\n[commit]\n\tgpgsign = false\n', 'utf8');
+	const gitconfigSt = fs.lstatSync(gitconfig, { throwIfNoEntry: false });
+	if (gitconfigSt && (gitconfigSt.isSymbolicLink() || !gitconfigSt.isFile() || gitconfigSt.nlink > 1)) {
+		throw new Error(`Held: sandboxEnv refused unsafe .gitconfig in sandbox: ${gitconfig}`);
+	}
+	const gitconfigBody = '[user]\n\tname = Kit Test\n\temail = kit-test@example.invalid\n[core]\n\tlongpaths = true\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n';
+	try {
+		fs.writeFileSync(gitconfig, gitconfigBody, { encoding: 'utf8', flag: 'wx' });
+	} catch (e) {
+		if (e && e.code === 'EEXIST') {
+			const existing = fs.lstatSync(gitconfig, { throwIfNoEntry: false });
+			if (!existing || existing.isSymbolicLink() || !existing.isFile() || existing.nlink > 1) {
+				throw new Error(`Held: sandboxEnv refused unsafe existing .gitconfig in sandbox: ${gitconfig}`);
+			}
+		} else {
+			throw e;
+		}
 	}
 
 	const overrides = {
@@ -168,6 +223,11 @@ export function assertTestWriteSafe(targetPath, opts = {}) {
 
 	if (sandboxRootEnv) {
 		const allowed = [sandboxRootEnv, ...(opts.allowedRoots || [])];
+		for (const root of allowed) {
+			if (isInside(root, realHome)) {
+				throw new Error('Held: test-mode write blocked: sandbox root cannot contain real user home');
+			}
+		}
 		const inSandbox = allowed.some((root) => isInside(root, resolvedTarget));
 		if (!inSandbox) {
 			if (isInside(realHome, resolvedTarget)) {
@@ -179,7 +239,10 @@ export function assertTestWriteSafe(targetPath, opts = {}) {
 	}
 
 	if (isInside(realHome, resolvedTarget)) {
-		const tmpRoot = opts.tmpRoot !== undefined ? opts.tmpRoot : os.tmpdir();
+		const platform = opts.platform || process.platform;
+		const tmpRoot = opts.tmpRoot !== undefined
+			? opts.tmpRoot
+			: (platform === 'win32' ? path.join(realHome, 'AppData', 'Local', 'Temp') : null);
 		const safeTmp = Boolean(tmpRoot) && !isInside(tmpRoot, realHome) && isInside(tmpRoot, resolvedTarget);
 		if (!safeTmp) {
 			throw new Error(`Held: test-mode write blocked to real user home: ${resolvedTarget}`);

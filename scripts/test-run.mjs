@@ -39,7 +39,9 @@ let sandboxEnv = null;
 try {
 	({ sandboxEnv } = await import('./test-env-sandbox.mjs'));
 } catch (e) {
-	if (e?.code !== 'ERR_MODULE_NOT_FOUND') throw e;
+	const missing = e?.code === 'ERR_MODULE_NOT_FOUND'
+		&& String(e?.url || e?.message || '').includes('test-env-sandbox.mjs');
+	if (!missing) throw e;
 }
 
 const { inodeUse, sweepStale, sessionRoot, makeTemp, removeTemp } = kitTemp;
