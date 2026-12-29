@@ -8,45 +8,106 @@
 // With none of them set it is node:test's test(), unchanged.
 import { test as nodeTest } from 'node:test';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import inspector from 'node:inspector';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import kitTemp from '../project/.claude/kit-temp.cjs';
 
-const SANDBOX_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/test-env-sandbox.mjs');
-if (fs.existsSync(SANDBOX_PATH)) {
-	let sandboxMod = null;
+const SANDBOX_FAST_KEYS = [
+	'HOME',
+	'USERPROFILE',
+	'APPDATA',
+	'LOCALAPPDATA',
+	'XDG_CONFIG_HOME',
+	'TEMP',
+	'TMP',
+	'TMPDIR',
+	'CLAUDE_HOME',
+	'KIT_CLAUDE_HOME',
+	'CLAUDE_CONFIG_DIR',
+	'GEMINI_HOME',
+	'CODEX_HOME',
+	'GROK_HOME',
+];
+const WIN32 = process.platform === 'win32';
+const foldCase = (p) => (WIN32 ? p.toLowerCase() : p);
+const stripWinExt = (p) => (WIN32 && /^\\\\\?\\[A-Za-z]:[\\/]/.test(p) ? p.slice(4) : p);
+const isInsideCanonical = (realParent, realChild) => {
+	const rel = path.relative(foldCase(realParent), foldCase(realChild));
+	return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
+};
+const isFastSandboxActive = (env) => {
+	if (!env || env.KIT_TEST_MODE !== '1') return false;
+	const root = env.KIT_TEST_SANDBOX_ROOT;
+	if (typeof root !== 'string' || root.trim() === '' || root.includes('\0')) return false;
+	const normRoot = stripWinExt(root);
+	if (/^(?:\\\\|\/\/)/.test(normRoot)) return false;
 	try {
-		sandboxMod = createRequire(import.meta.url)('../scripts/test-env-sandbox.mjs');
-	} catch (e) {
-		if (e?.code === 'ERR_REQUIRE_ESM') {
-			throw new Error('Held: tests/harness.mjs requires Node >=22.12 with require(esm) enabled');
+		const realRoot = stripWinExt(fs.realpathSync.native(normRoot));
+		let rawHome = '';
+		try { rawHome = os.userInfo().homedir || ''; } catch { /* container without passwd entry */ }
+		if (!rawHome) {
+			try { rawHome = os.homedir() || ''; } catch { rawHome = ''; }
 		}
-		throw e;
+		if (!rawHome || rawHome.includes('\0')) return false;
+		const normHome = stripWinExt(rawHome);
+		if (/^(?:\\\\|\/\/)/.test(normHome)) return false;
+		const realHome = stripWinExt(fs.realpathSync.native(normHome));
+		if (isInsideCanonical(realRoot, realHome)) return false;
+		const checked = new Set([root, realRoot]);
+		for (const key of SANDBOX_FAST_KEYS) {
+			const val = env[key];
+			if (typeof val !== 'string' || val.trim() === '' || val.includes('\0')) return false;
+			if (checked.has(val)) continue;
+			const normVal = stripWinExt(val);
+			if (/^(?:\\\\|\/\/)/.test(normVal)) return false;
+			const realVal = stripWinExt(fs.realpathSync.native(normVal));
+			if (!isInsideCanonical(realRoot, realVal)) return false;
+			checked.add(val);
+		}
+		return true;
+	} catch {
+		return false;
 	}
-	if (!sandboxMod.isSandboxEnvActive(process.env)) {
-		const runRoot = kitTemp.sessionRoot();
-		const sandboxDir = kitTemp.makeTemp('kit-sandbox-');
-		const nextEnv = sandboxMod.sandboxEnv(sandboxDir, process.env, { sandboxRoot: runRoot, tmpDir: runRoot });
-		const sandboxKeys = new Set([
-			...sandboxMod.SANDBOX_ENV_KEYS,
-			'XDG_DATA_HOME',
-			'XDG_CACHE_HOME',
-			'XDG_STATE_HOME',
-			'GIT_CONFIG_GLOBAL',
-			'HOMEDRIVE',
-			'HOMEPATH',
-			'KIT_TEST_MODE',
-			'KIT_TEST_SANDBOX_ROOT',
-		]);
-		const stripKeys = new Set(['NPM_CONFIG_CACHE', 'NPM_CONFIG_USERCONFIG']);
-		for (const k of Object.keys(process.env)) {
-			const upper = k.toUpperCase();
-			if (stripKeys.has(upper) || (sandboxKeys.has(upper) && k !== upper)) delete process.env[k];
+};
+
+if (!isFastSandboxActive(process.env)) {
+	const SANDBOX_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/test-env-sandbox.mjs');
+	if (fs.existsSync(SANDBOX_PATH)) {
+		const req = createRequire(import.meta.url);
+		let sandboxMod = null;
+		try {
+			sandboxMod = req('../scripts/test-env-sandbox.mjs');
+		} catch (e) {
+			if (e?.code === 'ERR_REQUIRE_ESM') {
+				throw new Error('Held: tests/harness.mjs requires Node >=22.12 with require(esm) enabled');
+			}
+			throw e;
 		}
-		for (const k of sandboxKeys) {
-			if (nextEnv[k] !== undefined) process.env[k] = nextEnv[k];
+		if (!sandboxMod.isSandboxEnvActive(process.env)) {
+			const kitTemp = req('../project/.claude/kit-temp.cjs');
+			const runRoot = kitTemp.sessionRoot();
+			const sandboxDir = kitTemp.makeTemp('kit-sandbox-');
+			const nextEnv = sandboxMod.sandboxEnv(sandboxDir, process.env, { sandboxRoot: runRoot, tmpDir: runRoot });
+			const sandboxKeys = new Set([
+				...sandboxMod.SANDBOX_ENV_KEYS,
+				'XDG_DATA_HOME',
+				'XDG_CACHE_HOME',
+				'XDG_STATE_HOME',
+				'GIT_CONFIG_GLOBAL',
+				'HOMEDRIVE',
+				'HOMEPATH',
+				'KIT_TEST_MODE',
+				'KIT_TEST_SANDBOX_ROOT',
+			]);
+			const stripKeys = new Set(['NPM_CONFIG_CACHE', 'NPM_CONFIG_USERCONFIG']);
+			for (const k of Object.keys(process.env)) {
+				const upper = k.toUpperCase();
+				if (stripKeys.has(upper) || (sandboxKeys.has(upper) && k !== upper)) delete process.env[k];
+			}
+			for (const k of sandboxKeys) {
+				if (nextEnv[k] !== undefined) process.env[k] = nextEnv[k];
+			}
 		}
 	}
 }
@@ -83,6 +144,7 @@ function post(method, params = {}) {
 }
 
 if (MAP) {
+	const inspector = createRequire(import.meta.url)('node:inspector');
 	session = new inspector.Session();
 	session.connect();
 	post('Profiler.enable');
