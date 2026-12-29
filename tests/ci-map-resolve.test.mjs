@@ -152,11 +152,12 @@ test('ci-map-resolve separates cold/404 MAX_RUNNERS=6 fallback from 5xx INFRA ex
 	}
 });
 
-// #219 (v2.5.2, Option A1): the cold fallback follows ci-size's cap, ten runners (40 shards), and the lanes job's
-// cold plan lists shards 0 to 9. The CLI's run writes the same fallback to GITHUB_OUTPUT.
-// why: guards rule:ci-gate (a cold map sizing six runners after the cap moved to ten leaves the suite on six legs)
-test('ci-map-resolve cold/404 sizing defaults to MAX_RUNNERS=10 (40 shards), on the module and the CLI', () => {
-	const dir = kitTemp.makeTemp('ci-map-resolve-ten-');
+// v2.6.4: the cold fallback follows ci-size's cap, twenty runners (80 shards), and the lanes job's
+// cold plan lists shards 0 to 19. The CLI's run writes the same fallback to GITHUB_OUTPUT.
+// renamed from: ci-map-resolve cold/404 sizing defaults to MAX_RUNNERS=10 (40 shards), on the module and the CLI
+// why: guards rule:ci-gate (a cold map sizing ten runners after the cap moved to twenty leaves the suite on ten legs)
+test('ci-map-resolve cold/404 sizing defaults to MAX_RUNNERS=20 (80 shards), on the module and the CLI', () => {
+	const dir = kitTemp.makeTemp('ci-map-resolve-twenty-');
 	fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
 	const outFile = path.join(dir, 'gh-out.txt');
 	try {
@@ -165,18 +166,18 @@ test('ci-map-resolve cold/404 sizing defaults to MAX_RUNNERS=10 (40 shards), on 
 			return { status: 0, stdout: '[]', stderr: '' };
 		};
 		const opts = parseArgs(['--base', SHA_HEAD, '--mode', 'sizing', '--repo', 'o/r', '--github-output', outFile, '--retry-ms', '0']);
-		assert.equal(opts.maxRunners, 10, 'the default cap is not 10 runners');
+		assert.equal(opts.maxRunners, 20, 'the default cap is not 20 runners');
 		const cold = resolveMap(opts, { exec: coldExec, cwd: dir, sleep: () => {} });
 		assert.equal(cold.code, 0, JSON.stringify(cold));
 		assert.equal(cold.coldFallback, true);
-		assert.equal(cold.fallbackRunners, 10);
-		assert.ok(cold.warnings.some((w) => /MAX_RUNNERS=10 \(40 shards\)/.test(w)), `missing cold-bootstrap warning: ${cold.warnings}`);
-		assert.match(fs.readFileSync(outFile, 'utf8'), /^fallback_runners=10$/m);
-		// The CLI with no repo is cold too, and says ten runners.
+		assert.equal(cold.fallbackRunners, 20);
+		assert.ok(cold.warnings.some((w) => /MAX_RUNNERS=20 \(80 shards\)/.test(w)), `missing cold-bootstrap warning: ${cold.warnings}`);
+		assert.match(fs.readFileSync(outFile, 'utf8'), /^fallback_runners=20$/m);
+		// The CLI with no repo is cold too, and says twenty runners.
 		const env = { ...process.env, REPO: '', GITHUB_REPOSITORY: '' };
 		const cli = spawnSync(process.execPath, [path.resolve('scripts/ci-map-resolve.mjs'), '--base', SHA_HEAD, '--mode', 'sizing', '--out', path.join(dir, 'tests', '.map.json')], { cwd: dir, encoding: 'utf8', env });
 		assert.equal(cli.status, 0, `${cli.stdout}${cli.stderr}`);
-		assert.match(cli.stdout, /MAX_RUNNERS=10 \(40 shards\)/);
+		assert.match(cli.stdout, /MAX_RUNNERS=20 \(80 shards\)/);
 	} finally {
 		kitTemp.removeTemp(dir);
 	}

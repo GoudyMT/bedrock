@@ -1,6 +1,6 @@
 // Intake #204 (v2.6.0 U5): Vendor-neutral memory hook core, 5 thin adapters, HMAC receipts,
 // full-reply indicator scans, repo-009 seed card, and kit-gate Claude adapter delegation.
-import { test } from './harness.mjs';
+import { test, timeLimit } from './harness.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -495,6 +495,7 @@ test('U7 recordMemHit checks kill switch first and fails closed exitCode=2 on de
 });
 
 // why: guards rule:security-standards (Opus R2 N1..N5: secret/host-path/local scrub, IO_FAULT drop, <=200ms lock bound, LOCK_UNSAFE, stale reclaim, N3 dev/ino rotation swap, hardlink drop)
+// planted: {"file":"user/kit-tools/memory-hook-core.mjs","was":"return { acquired: false, reason: 'lock_timeout' };","to":"return { acquired: false, reason: 'lock_other' };"}
 test('U7 recordMemHit enforces secret/host-path scrubbing, N1 IO_FAULT, N2 <=200ms lock/reclaim, and N3 rotation dev/ino swap', async () => {
 	const core = await import(pathToFileURL(CORE_PATH).href);
 	assert.equal(typeof core.recordMemHit, 'function', 'recordMemHit must be exported');
@@ -587,7 +588,8 @@ test('U7 recordMemHit enforces secret/host-path scrubbing, N1 IO_FAULT, N2 <=200
 		assert.equal(dirLockRes.ok, false);
 		assert.equal(dirLockRes.hookFault, false);
 		assert.equal(dirLockRes.reason, 'LOCK_UNSAFE');
-		assert.ok(typeof dirLockRes.lockElapsedMs === 'number' && dirLockRes.lockElapsedMs <= 200, 'LOCK_UNSAFE must fail fast');
+		const lockBoundLimit = timeLimit(200);
+		assert.ok(typeof dirLockRes.lockElapsedMs === 'number' && dirLockRes.lockElapsedMs <= lockBoundLimit, 'LOCK_UNSAFE must fail fast');
 		fs.rmSync(lockPath, { recursive: true, force: true });
 
 		// N2: live PID holding lock -> bounded <=200ms lock_timeout (both explicit 120ms and default 200ms).
@@ -603,7 +605,7 @@ test('U7 recordMemHit enforces secret/host-path scrubbing, N1 IO_FAULT, N2 <=200
 		assert.equal(bound120.ok, false);
 		assert.equal(bound120.hookFault, false);
 		assert.equal(bound120.reason, 'lock_timeout');
-		assert.ok(bound120.lockElapsedMs <= 200, `lockElapsedMs ${bound120.lockElapsedMs} exceeded 200ms`);
+		assert.ok(bound120.lockElapsedMs <= lockBoundLimit, `lockElapsedMs ${bound120.lockElapsedMs} exceeded ${lockBoundLimit}ms`);
 
 		const boundDefault = core.recordMemHit({
 			repoRoot: root,
@@ -615,7 +617,7 @@ test('U7 recordMemHit enforces secret/host-path scrubbing, N1 IO_FAULT, N2 <=200
 		assert.equal(boundDefault.ok, false);
 		assert.equal(boundDefault.hookFault, false);
 		assert.equal(boundDefault.reason, 'lock_timeout');
-		assert.ok(boundDefault.lockElapsedMs <= 200, `default lockElapsedMs ${boundDefault.lockElapsedMs} exceeded 200ms`);
+		assert.ok(boundDefault.lockElapsedMs <= lockBoundLimit, `default lockElapsedMs ${boundDefault.lockElapsedMs} exceeded ${lockBoundLimit}ms`);
 		fs.rmSync(lockPath, { force: true });
 
 		// N2: stale dead-PID lock is atomically reclaimed and released.

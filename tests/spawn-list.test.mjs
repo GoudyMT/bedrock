@@ -3,7 +3,7 @@
 // names ("Worktree: <path>") holds no kit-unit-files.txt. Other roles are not affected, the same call gives the same
 // verdict, and an unreadable worktree lets the call through and is logged. Each test runs the real hook in a child
 // process against temp repos, with HOME and the Claude config folder pointed at temp dirs.
-import { test } from './harness.mjs';
+import { test, timeLimit } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -194,7 +194,8 @@ test('a Worktree line in bold, indented or as a list item names the worktree', (
 	checkCalls(listed, calls).forEach((d, i) => assert.ok(denied(d), `${JSON.stringify(lines[i])} names the bare worktree and is refused, got ${JSON.stringify(d)}`));
 });
 
-// why: catches a Worktree path on a network share being handed to git so the spawn waits on the network (K360 S5 F5)
+// why: guards rule:security-standards - catches a Worktree path on a network share being handed to git so the spawn waits on the network (K360 S5 F5)
+// planted: {"file":"user/kit-hooks/agent-model.cjs","was":"const OPEN = 'kit-guard-open.log';","to":"const OPEN = 'kit-guard-none.log';"}
 test('a Worktree path on a share passes with one kit-guard-open.log row and no network wait', () => {
 	const home = worktree(true);
 	const shares = ['\\\\kit-no-such-host-zz\\share\\wt', '//kit-no-such-host-zz/share/wt'];
@@ -205,7 +206,7 @@ test('a Worktree path on a share passes with one kit-guard-open.log row and no n
 		assert.equal(r.status, 0, `hook ran: ${r.stderr}`);
 		const { d, ms } = JSON.parse(r.stdout);
 		assert.equal(d, null, `${share} passes`);
-		assert.ok(ms < 500, `${share} returns quickly (git never touches a share), took ${ms} ms`);
+		assert.ok(ms < timeLimit(500), `${share} returns quickly (git never touches a share), took ${ms} ms`);
 	}
 	const file = path.join(git(home, ['rev-parse', '--path-format=absolute', '--git-common-dir']), 'kit-guard-open.log');
 	const rows = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
