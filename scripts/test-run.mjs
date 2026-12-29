@@ -35,17 +35,13 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 let sandboxEnv = null;
-try {
+if (fs.existsSync(path.join(HERE, 'test-env-sandbox.mjs'))) {
 	({ sandboxEnv } = await import('./test-env-sandbox.mjs'));
-} catch (e) {
-	const missing = e?.code === 'ERR_MODULE_NOT_FOUND'
-		&& String(e?.url || e?.message || '').includes('test-env-sandbox.mjs');
-	if (!missing) throw e;
 }
 
 const { inodeUse, sweepStale, sessionRoot, makeTemp, removeTemp } = kitTemp;
-const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TRACE = path.join(HERE, '..', 'tests', 'map-trace.cjs');
 const LOAD_GUARD = path.join(HERE, '..', 'project', '.claude', 'load-guard.cjs');
 const MAP_FILE = path.join('tests', '.map.json');

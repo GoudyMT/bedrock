@@ -581,6 +581,16 @@ export function writeCuratedCard({
 
 	const classScoped = Boolean(curated.classScoped);
 	const origClass = curated.originalClass || curated.card.class;
+	let isScopedBroadClass = false;
+	for (const broad of BROAD_L3_CLASSES) {
+		if (curated.card.class.startsWith(`${broad}:`)) {
+			isScopedBroadClass = true;
+			break;
+		}
+	}
+	if (isScopedBroadClass && existing.completeLines.some((entry) => entry.obj && entry.obj.class === curated.card.class)) {
+		return { ok: false, reason: 'broad_class_collision', quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
+	}
 	const classCollision = existing.completeLines.some((entry) => {
 		if (!entry.obj || typeof entry.obj.class !== 'string') return false;
 		if (entry.obj.class === curated.card.class) return true;

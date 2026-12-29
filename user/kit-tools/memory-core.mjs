@@ -172,7 +172,8 @@ function hasExactTokenSpan(haystack, needle) {
 function directTitleRatio(qLower, qTokens, card) {
 	if (!qLower || qTokens.size === 0) return 0;
 	const idLower = String(card.id || '').toLowerCase().trim();
-	if (hasExactTokenSpan(qLower, idLower)) return 1;
+	const idTokens = titleTokensOf(idLower);
+	if ((/[^a-z0-9]/.test(idLower) || idTokens.size >= 2) && hasExactTokenSpan(qLower, idLower)) return 1;
 	const titleTokens = titleTokensOf(`${card.id || ''} ${card.cue || card.do || ''}`);
 	if (titleTokens.size === 0) return 0;
 	let matched = 0;
@@ -1078,10 +1079,24 @@ export function rankCards(cards, query = {}, opts = {}) {
 	});
 
 	// 1 card per class, deterministic tie-break by id; broad L3 classes key on class:id.
+	// Higher layers (L1 > L2 > L3) reserve their non-broad class keys so lower layers never shadow them.
+	const l1Classes = new Set();
+	const l12Classes = new Set();
+	for (const item of scored) {
+		const cls = effectiveClassKey(item.card);
+		if (item.card._layer === 'L1') {
+			l1Classes.add(cls);
+			l12Classes.add(cls);
+		} else if (item.card._layer === 'L2') {
+			l12Classes.add(cls);
+		}
+	}
 	const seenClass = new Set();
 	const picked = [];
 	for (const item of scored) {
 		const cls = effectiveClassKey(item.card);
+		if (item.card._layer === 'L3' && l12Classes.has(cls)) continue;
+		if (item.card._layer === 'L2' && l1Classes.has(cls)) continue;
 		if (seenClass.has(cls)) continue;
 		seenClass.add(cls);
 		picked.push(item);
