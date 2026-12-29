@@ -123,9 +123,9 @@
     }
   ],
   "verification": [
-    "U1 (1accb354) + U2 (1341584b) + U3 (e5268448): stream-registry, hub-bus cursors, 4 memory adapters, and coherence-audit auto-scaling.",
-    "U4 (020aa332) + U5 (4daecdb5) + Push 2 (6f013cc0, aaf605ae): board SSE, RO memory feed, surface probe, map skip, and plain-English visuals.",
-    "retest: ccf7b49 align why comments, kitTemp roots, path strings, and map scale; retest: 421855f tighten perf warm cap, fix board-sse and state-gate fixture."
+    "U1-U5 + Push 2 (6f013cc0, aaf605ae): SSE stream, hub-bus cursors, 4 adapters, audit map skip, plain-English visuals.",
+    "retest: ccf7b49 align why comments, kitTemp roots, path strings, and map scale",
+    "retest: 421855f tighten perf warm cap, fix board-sse and state-gate fixture"
   ],
   "items": [
     {
