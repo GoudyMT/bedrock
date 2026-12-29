@@ -10,14 +10,17 @@ import { test as nodeTest } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import inspector from 'node:inspector';
+import { createRequire } from 'node:module';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 
 if (!process.env.KIT_TEST_SANDBOX_ROOT) {
 	let sandboxMod = null;
 	try {
-		sandboxMod = await import('../scripts/test-env-sandbox.mjs');
+		sandboxMod = createRequire(import.meta.url)('../scripts/test-env-sandbox.mjs');
 	} catch (e) {
-		if (e?.code !== 'ERR_MODULE_NOT_FOUND') throw e;
+		const missing = (e?.code === 'MODULE_NOT_FOUND' || e?.code === 'ERR_MODULE_NOT_FOUND')
+			&& String(e?.url || e?.message || '').includes('test-env-sandbox.mjs');
+		if (!missing) throw e;
 	}
 	if (sandboxMod) {
 		const runRoot = kitTemp.sessionRoot();
