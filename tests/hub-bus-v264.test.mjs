@@ -2,8 +2,8 @@
 import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import kitTemp from '../user/kit-tools/kit-temp.cjs';
 import {
 	EVENT_MAX_BYTES,
 	INDEX_MAX_BYTES,
@@ -22,11 +22,11 @@ import {
 } from '../user/kit-tools/hub-bus.mjs';
 
 function withTempDir(fn) {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-bus-v264-'));
+	const dir = kitTemp.makeTemp('hub-bus-v264-');
 	try {
 		return fn(dir);
 	} finally {
-		fs.rmSync(dir, { recursive: true, force: true });
+		kitTemp.removeTemp(dir);
 	}
 }
 
@@ -41,6 +41,7 @@ const baseEvent = (overrides = {}) => ({
 	...overrides,
 });
 
+// why: catches regressions in classic 7-field bus event persistence or bus size constants
 test('backward compatibility: classic 7-field events persist exact 7 fields and keep bus constants', () => {
 	assert.equal(EVENT_MAX_BYTES, 400);
 	assert.equal(INDEX_MAX_BYTES, 800);
@@ -69,6 +70,7 @@ test('backward compatibility: classic 7-field events persist exact 7 fields and 
 	});
 });
 
+// why: catches invalid requestId/threadId acceptance or 400 B event cap bypass
 test('validates and persists optional requestId and threadId and counts them toward 400 B cap', () => {
 	assert.ok(REQUEST_ID_RE.test('req_01.ab-CD'));
 	assert.ok(THREAD_ID_RE.test('thr_01.ab-CD'));
@@ -117,6 +119,7 @@ test('validates and persists optional requestId and threadId and counts them tow
 	});
 });
 
+// why: catches broken byteOffset/sinceOffset/afterSeq cursor replay, torn-line skips, or invalid cursor acceptance
 test('busInbox supports byteOffset, sinceOffset, and afterSeq cursor replay and resume', () => {
 	withTempDir((dir) => {
 		const empty = busInbox(dir);
@@ -188,6 +191,7 @@ test('busInbox supports byteOffset, sinceOffset, and afterSeq cursor replay and 
 	});
 });
 
+// why: catches broken C2/ask/gate cooldown coalescing in busEmit or createCooldownRouter
 test('C2/ask/gate cooldown dedup coalesces bursts in busEmit and createCooldownRouter', () => {
 	assert.equal(isCooldownEligible(baseEvent({ cls: 'C2', key: 'any' })), true);
 	assert.equal(isCooldownEligible(baseEvent({ cls: 'C1', key: 'ask:owner' })), true);
@@ -272,6 +276,7 @@ test('C2/ask/gate cooldown dedup coalesces bursts in busEmit and createCooldownR
 	assert.equal(router.getStats().totalSuppressed, 1);
 });
 
+// why: catches fail-open bus reads or writes when cooldown-state.json is a non-plain file or symlink
 test('pathFault fails closed on non-plain files and symlinks (including cooldown-state.json)', () => {
 	// Cross-platform non-plain file fault: planting a directory where a bus file belongs.
 	withTempDir((dir) => {

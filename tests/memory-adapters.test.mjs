@@ -98,7 +98,7 @@ function readMemEvents(commonDir) {
 	return fs.readFileSync(p, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
 }
 
-// why: keeps all 4 thin memory adapters within 150 LOC, pure ASCII, and LF-only
+// why: guard proof: thin memory adapters stay <= 150 LOC, pure ASCII, and LF-only
 test('all 4 memory adapters stay <= 150 LOC, pure ASCII, and LF-only', () => {
 	assert.equal(AGY_PROVIDER, 'agy');
 	assert.equal(CODEX_PROVIDER, 'codex');
@@ -116,7 +116,7 @@ test('all 4 memory adapters stay <= 150 LOC, pure ASCII, and LF-only', () => {
 	}
 });
 
-// why: verifies turnId, role, and tool_name forwarding (and aliases) across agy, codex, t3, and generic adapters
+// why: catches missing turnId, role, or tool_name forwarding across agy, codex, t3, and generic adapters
 test('all 4 adapters forward turnId, role, and tool_name into memory hook core and mem-events', () => {
 	const { root, home, commonDir } = makeSandboxRepo({ memoryPromptRoute: 'enforce' });
 	const envOpts = { CLAUDE_CODE_SESSION_ID: 'sess-u2-forward-0001' };
@@ -209,7 +209,7 @@ test('all 4 adapters forward turnId, role, and tool_name into memory hook core a
 	});
 });
 
-// why: verifies #239 AGY <t3_code_instructions> stripping edge cases and linear-time ReDoS safety
+// why: catches broken #239 AGY <t3_code_instructions> stripping or super-linear ReDoS backtracking
 test('AGY #239 strips <t3_code_instructions> blocks safely in linear time without altering untagged prompts', () => {
 	// Prompt with no tags is returned unchanged.
 	const plain = '  Keep this prompt unchanged without tags  ';
@@ -308,7 +308,7 @@ test('AGY #239 strips <t3_code_instructions> blocks safely in linear time withou
 	});
 });
 
-// why: enforces NG #443 (0 injectSteps on PreToolUse; injectSteps preserved on PreInvocation and SessionStart)
+// why: catches NG #443 regression if agy emits injectSteps on PreToolUse or drops them on PreInvocation/SessionStart
 test('NG #443: agy emits 0 injectSteps on PreToolUse while emitting injectSteps on PreInvocation and SessionStart', () => {
 	const { root, home } = makeSandboxRepo({ memoryPromptRoute: 'enforce' });
 
@@ -359,7 +359,7 @@ test('NG #443: agy emits 0 injectSteps on PreToolUse while emitting injectSteps 
 	});
 });
 
-// why: proves fail-closed kill-tamper exitCode=2 parity across all 4 adapters in an isolated temp sandbox
+// why: catches fail-open behavior instead of exitCode=2 on kill-file tamper across all 4 adapters
 test('all 4 adapters fail closed with exitCode = 2 on kill-file tamper in-process and via CLI', () => {
 	const { root, home, recDir } = makeSandboxRepo({ memoryPromptRoute: 'enforce' });
 	// Tamper scenario: corrupt kill JSON under isolated sandbox recDir (never touches real user home).

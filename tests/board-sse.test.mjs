@@ -7,10 +7,10 @@ import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import kitTemp from '../user/kit-tools/kit-temp.cjs';
 import {
 	BOARD_CSP_HEADER,
 	BOARD_SCHEMA_VERSION,
@@ -37,17 +37,13 @@ const TEST_KEY = crypto.createHash('sha256').update('board-sse-u5-test-key-v264'
 const WRONG_KEY = crypto.createHash('sha256').update('board-sse-u5-wrong-key-v264').digest();
 const SAMPLE_SK = '0123456789abcdef';
 
-function sandboxBase() {
+function makeTempDir(prefix = 'board-sse-') {
 	const root = process.env.KIT_TEST_SANDBOX_ROOT;
 	if (typeof root === 'string' && root.trim() !== '') {
 		fs.mkdirSync(root, { recursive: true });
-		return root;
+		return fs.mkdtempSync(path.join(root, prefix));
 	}
-	return os.tmpdir();
-}
-
-function makeTempDir(prefix = 'board-sse-') {
-	return fs.mkdtempSync(path.join(sandboxBase(), prefix));
+	return kitTemp.makeTemp(prefix);
 }
 
 function rmSafe(dir) {
@@ -258,6 +254,7 @@ function createLinkOrJunction(targetFile, linkPath, fallbackDirParent, fallbackL
 	}
 }
 
+// why: catches missing CSP/nosniff headers, non-loopback binds, bad Host/Forwarded acceptance, or mutating HTTP methods
 test('1. HTTP security headers, loopback bind, Host, Forwarded/X-Forwarded-*, and read-only method guards', async () => {
 	assert.ok(BOARD_CSP_HEADER.startsWith("default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-"));
 	assert.equal(BOARD_CSP_HEADER.includes('connect-src'), false, 'v2.6.4 CSP must omit connect-src');
@@ -324,6 +321,7 @@ test('1. HTTP security headers, loopback bind, Host, Forwarded/X-Forwarded-*, an
 	}
 });
 
+// why: catches /api/snapshot schema drift or snapshot polls stealing new memory rows from live SSE clients
 test('2a. /api/snapshot schemaVersion: 1 and does NOT steal new memory rows from connected SSE clients', async () => {
 	const ws = makeTempWorkspace('board-sse-snap-');
 	fs.mkdirSync(ws.memDir, { recursive: true });
@@ -373,6 +371,7 @@ test('2a. /api/snapshot schemaVersion: 1 and does NOT steal new memory rows from
 	}
 });
 
+// why: catches broken /api/events offset pagination, stream filtering, or acceptance of invalid since/stream queries
 test('2b. /api/events?since= reads kit-events.jsonl, advances offset, filters stream, and rejects invalid since/stream', async () => {
 	const ws = makeTempWorkspace('board-sse-ev-');
 	const evFile = path.join(ws.common, 'kit-events.jsonl');
@@ -428,6 +427,7 @@ test('2b. /api/events?since= reads kit-events.jsonl, advances offset, filters st
 	}
 });
 
+// why: catches 9th SSE client bypassing the 8-client 503 cap, missing :ping keepalives, or unclosed registry state
 test('2c. SSE /api/stream enforces 8-client cap (9th -> 503 SSE_MAX_CLIENTS), emits :ping keepalive, and closes cleanly', async () => {
 	assert.equal(SSE_MAX_CLIENTS, 8);
 	assert.equal(SSE_SCHEMA_VERSION, 1);
@@ -471,6 +471,7 @@ test('2c. SSE /api/stream enforces 8-client cap (9th -> 503 SSE_MAX_CLIENTS), em
 	}
 });
 
+// why: catches stalled SSE clients not evicted after drainTimeoutMs or blocking broadcasts to healthy clients
 test('2d. SSE /api/stream evicts stalled client after drainTimeoutMs while 7 healthy clients receive latest broadcast', async () => {
 	const ws = makeTempWorkspace('board-sse-stall-');
 	const evFile = path.join(ws.common, 'kit-events.jsonl');
@@ -537,6 +538,7 @@ test('2d. SSE /api/stream evicts stalled client after drainTimeoutMs while 7 hea
 	}
 });
 
+// why: catches /api/stream ignoring board.stream: "off" instead of returning 503 STREAM_DISABLED
 test('2e. SSE /api/stream respects board.stream: "off" with 503 STREAM_DISABLED', async () => {
 	const ws = makeTempWorkspace('board-sse-off-', { config: { board: { stream: 'off' } } });
 	const ctrl = createBoardServer(ws.root, { common: ws.common, memoryKey: TEST_KEY, pollMs: 0, pingMs: 0 });
@@ -553,6 +555,7 @@ test('2e. SSE /api/stream respects board.stream: "off" with 503 STREAM_DISABLED'
 	}
 });
 
+// why: catches unscrubbed idle snapshots or fail-open reads on corrupt JSON, hardlinks, or symlinks/junctions
 test('3. RO kit-idle.json: absent, valid scrubbed, corrupt JSON, hardlink (nlink>1), and symlink/junction fail-closed', async () => {
 	const ws = makeTempWorkspace('board-sse-idle-');
 	const idlePath = path.join(ws.common, 'kit-idle.json');
@@ -573,10 +576,11 @@ test('3. RO kit-idle.json: absent, valid scrubbed, corrupt JSON, hardlink (nlink
 
 		// Present valid JSON with secret & host path -> returned scrubbed.
 		const fakeTok = ['ghp_', 'a'.repeat(36)].join('');
+		const fakeWinPath = ['C:', 'Users', 'alice', 'work', 'secret.key'].join('\\');
 		fs.writeFileSync(idlePath, JSON.stringify({
 			status: 'idle',
 			idleMinutes: 12,
-			note: `leak ${fakeTok} at C:\\Users\\alice\\work\\secret.key`,
+			note: `leak ${fakeTok} at ${fakeWinPath}`,
 		}) + '\n', 'utf8');
 		const validUnit = readIdleSnapshot(ws.common);
 		assert.equal(validUnit.ok, true);
@@ -638,6 +642,7 @@ test('3. RO kit-idle.json: absent, valid scrubbed, corrupt JSON, hardlink (nlink
 	}
 });
 
+// why: catches fail-open memory feed reads when signing key is null or missing
 test('4a. RO memory feed NULL_KEY fail-closed (0 rows) and loadSigningKey isolated lookup', () => {
 	const ws = makeTempWorkspace('board-sse-nullkey-');
 	fs.mkdirSync(ws.memDir, { recursive: true });
@@ -672,6 +677,7 @@ test('4a. RO memory feed NULL_KEY fail-closed (0 rows) and loadSigningKey isolat
 	}
 });
 
+// why: catches dropped or duplicated memory rows across .1.jsonl log rotation or archive-only cold starts
 test('4b. RO memory feed valid HMAC rows, .1.jsonl rotation drain (arch.ino === lastIno), and archive-only cold start (0 dupes)', () => {
 	const ws = makeTempWorkspace('board-sse-rot-');
 	fs.mkdirSync(ws.memDir, { recursive: true });
@@ -728,6 +734,7 @@ test('4b. RO memory feed valid HMAC rows, .1.jsonl rotation drain (arch.ino === 
 	}
 });
 
+// why: catches torn trailing JSONL lines being skipped or falsely rejected before write completion
 test('4c. RO memory feed holds torn trailing line without skipping until completed', () => {
 	const ws = makeTempWorkspace('board-sse-torn-');
 	fs.mkdirSync(ws.memDir, { recursive: true });
@@ -759,6 +766,7 @@ test('4c. RO memory feed holds torn trailing line without skipping until complet
 	}
 });
 
+// why: catches missing 512 KiB per-poll read cap enforcement or broken memory:reset recovery across API, SSE, and CLI
 test('4d. RO memory feed <= 512 KiB per-poll read cap (READ_CAP_EXCEEDED) and memory:reset recovery (API, SSE, CLI)', async () => {
 	assert.equal(MEM_FEED_READ_CAP_BYTES, 512 * 1024);
 	const ws = makeTempWorkspace('board-sse-cap512-', { gitInit: true });
@@ -842,6 +850,7 @@ test('4d. RO memory feed <= 512 KiB per-poll read cap (READ_CAP_EXCEEDED) and me
 	}
 });
 
+// why: catches bad HMAC, unknown adapters, prototype pollution, unescaped XSS, secret/path leaks, or symlink/hardlink bypasses
 test('4e. Adversarial memory feed: bad HMAC, unknown adapter, proto-keys, XSS escaping, secret/path scrub, hardlink/symlink, memoryTab off', async () => {
 	const ws = makeTempWorkspace('board-sse-adv-', { gitInit: true });
 	fs.mkdirSync(ws.memDir, { recursive: true });
@@ -849,8 +858,8 @@ test('4e. Adversarial memory feed: bad HMAC, unknown adapter, proto-keys, XSS es
 	const evFile = path.join(ws.common, 'kit-events.jsonl');
 
 	const fakeVal = ['ghp_', '0123456789', 'b'.repeat(26)].join('');
-	const winPath = 'C:\\Users\\alice\\private\\id_rsa';
-	const posixPath = '/Users/alice/private/id_rsa';
+	const winPath = ['C:', 'Users', 'alice', 'private', 'id_rsa'].join('\\');
+	const posixPath = ['', 'Users', 'alice', 'private', 'id_rsa'].join('/');
 	const xssPayload = '<script>alert("xss")</script>';
 
 	const validRow = makeMemRow({
@@ -986,6 +995,7 @@ test('4e. Adversarial memory feed: bad HMAC, unknown adapter, proto-keys, XSS es
 	}
 });
 
+// why: catches broken #132 dashboardSurface resolution across t3/os/auto, T3 host env, KIT_NO_DASHBOARD, CI, and headless modes
 test('5. #132 T3 iframe / dashboardSurface probe: t3|os|auto, T3 host env, no isTTY gate, KIT_NO_DASHBOARD=1, headless/CI, and /api/snapshot', async () => {
 	const wsAuto = makeTempWorkspace('board-sse-surf-auto-');
 	const wsT3 = makeTempWorkspace('board-sse-surf-t3-', { config: { dashboardSurface: 't3' } });

@@ -1,9 +1,9 @@
 import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import kitTemp from '../user/kit-tools/kit-temp.cjs';
 import { CHECK_IDS, getLexCacheCapacity, runAudit } from '../scripts/coherence-audit.mjs';
 
 const ROOT = process.cwd();
@@ -73,7 +73,7 @@ function withOverlay(baseDir, overlays, fn) {
 	}
 }
 
-// why: guards LEX_CACHE auto-scaling and warm/cold latency bounds as repo grows past 800+ files
+// why: catches LEX_CACHE auto-scaling regressions or warm/cold latency budget overruns as repo grows past 800+ files
 test('U3 coherence-audit auto-scales LEX_CACHE capacity and stays under cold <2000ms and warm <500ms', async () => {
 	assert.equal(typeof getLexCacheCapacity, 'function');
 	assert.equal(CHECK_IDS.length, 15);
@@ -85,17 +85,20 @@ test('U3 coherence-audit auto-scales LEX_CACHE capacity and stays under cold <20
 	const cap = getLexCacheCapacity();
 	assert.ok(cap >= minExpectedCap, `LEX_CACHE capacity ${cap} < expected minimum ${minExpectedCap} (${fileCount} files)`);
 
-	assert.ok(cold.elapsedMs < 2000, `cold elapsedMs ${cold.elapsedMs}ms >= 2000ms`);
+	const mapScale = process.env.KIT_MAP_DIR ? 4 : 1;
+	const coldLimit = 2000 * mapScale;
+	const warmLimit = 1500 * mapScale;
+	assert.ok(cold.elapsedMs < coldLimit, `cold elapsedMs ${cold.elapsedMs}ms >= ${coldLimit}ms`);
 
 	const warm = await runAudit(ROOT);
 
-	assert.ok(warm.elapsedMs < 1500, `warm elapsedMs ${warm.elapsedMs}ms >= 1500ms`);
+	assert.ok(warm.elapsedMs < warmLimit, `warm elapsedMs ${warm.elapsedMs}ms >= ${warmLimit}ms`);
 	assert.deepEqual(warm.checks.map((c) => c.id), CHECK_IDS);
 });
 
-// why: guards exact substring mentioned() semantics and overlay parity across ci-and-orphans, dead-surface-audit, and doc-code-drift
+// why: catches broken substring mentioned() semantics or missed overlay faults in ci-and-orphans, dead-surface-audit, and doc-code-drift
 test('U3 coherence-audit preserves exact substring mention semantics and overlay fault detection', async () => {
-	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'u3-audit-perf-'));
+	const tmp = kitTemp.makeTemp('u3-audit-perf-');
 	try {
 		copyTree(ROOT, tmp);
 

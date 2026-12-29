@@ -64,6 +64,7 @@ function makeMockRes({ stall = false, useNeedDrainProp = false, throwOnWrite = f
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// why: guard proof: stream-registry.mjs stays zero-dep, static-import only, pure ASCII, and pins SSE constants
 test('stream-registry is zero-dep, static-import only, and pure ASCII', () => {
 	const src = fs.readFileSync(MOD_PATH, 'utf8');
 	assert.ok([...src].every((c) => c.charCodeAt(0) < 128), 'module must be pure ASCII');
@@ -75,6 +76,7 @@ test('stream-registry is zero-dep, static-import only, and pure ASCII', () => {
 	assert.equal(SSE_SCHEMA_VERSION, 1);
 });
 
+// why: catches missing 8-client SSE cap enforcement, 503 rejection, or listener leaks on rejected clients
 test('enforces <= 8 concurrent SSE clients and rejects 9th with 503 SSE_MAX_CLIENTS', () => {
 	const reg = createStreamRegistry({
 		pingMs: 0,
@@ -126,6 +128,7 @@ test('enforces <= 8 concurrent SSE clients and rejects 9th with 503 SSE_MAX_CLIE
 	}
 });
 
+// why: catches missing :ping keepalive frames or leaked ping timers after close()
 test('sends periodic :ping keepalive frames at configured pingMs and stops cleanly', async () => {
 	const reg = createStreamRegistry({ pingMs: 25 });
 	const res = makeMockRes();
@@ -143,6 +146,7 @@ test('sends periodic :ping keepalive frames at configured pingMs and stops clean
 	assert.equal(res.chunks.length, afterCloseCount, 'no pings written after close()');
 });
 
+// why: catches stalled SSE clients not evicted after drainTimeoutMs or blocking healthy broadcasts
 test('stalled client drops after drainTimeoutMs while 7 healthy clients receive latest event', async () => {
 	const drops = [];
 	const reg = createStreamRegistry({
@@ -202,6 +206,7 @@ test('stalled client drops after drainTimeoutMs while 7 healthy clients receive 
 	}
 });
 
+// why: catches premature eviction of a recovering SSE client that emits drain before drainTimeoutMs
 test('client that emits drain before drainTimeoutMs stays connected (including writableNeedDrain)', async () => {
 	const drops = [];
 	const reg = createStreamRegistry({
@@ -230,6 +235,7 @@ test('client that emits drain before drainTimeoutMs stays connected (including w
 	}
 });
 
+// why: catches missing schemaVersion stamp, broken stream filtering, or unsanitized CRLF in SSE frames
 test('stamps schemaVersion: 1, filters by stream slug, and sanitizes SSE frames', () => {
 	const stamped = stampEvent({ kind: 'gate', msg: 'ok' });
 	assert.equal(stamped.schemaVersion, 1);
@@ -268,6 +274,7 @@ test('stamps schemaVersion: 1, filters by stream slug, and sanitizes SSE frames'
 	}
 });
 
+// why: catches leaked sockets, listeners, or timers after close() or post-close client acceptance
 test('close() ends all clients, clears all listeners and timers, and refuses new clients', () => {
 	const reg = createStreamRegistry({ pingMs: 30, drainTimeoutMs: 5000 });
 	const r1 = makeMockRes({ stall: true });
@@ -295,6 +302,7 @@ test('close() ends all clients, clears all listeners and timers, and refuses new
 	assert.equal(denied.reason, 'REGISTRY_CLOSED');
 });
 
+// why: catches client-ID collisions overwriting live sockets or bypassing the maxClients cap
 test('client-ID collisions never overwrite existing sockets or bypass maxClients cap', () => {
 	const reg = createStreamRegistry({ maxClients: 50, pingMs: 0 });
 	try {
