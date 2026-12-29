@@ -7,11 +7,13 @@ import path from 'node:path';
 import { hasSymlinkAncestor, signMemoryRow, verifyMemoryRow } from './contracts.mjs';
 import {
 	assertSafeRegularFile,
+	BROAD_L3_CLASSES,
 	CARD_MAX_BYTES,
 	detectCanaryLeak,
 	L2_MAX_BYTES,
 	MemorySecurityError,
 	readShadowRows as readShadowRowsLabeled,
+	scopeBroadL3Class,
 	serializeCardRow,
 	validateCardRow,
 	verifyCardCanary,
@@ -295,10 +297,13 @@ export function curateCandidate(candidate, { requireBaselineZero = true, canaryT
 	}
 
 	// Build curated card strictly from allowlist - NEVER spread {...candidate}.
+	const rawClass = classScan.cleaned;
+	const scopedClass = scopeBroadL3Class(rawClass, idScan.cleaned);
+	const classScoped = scopedClass !== rawClass;
 	const sanitized = {
 		id: idScan.cleaned,
 		kind: candidate.kind,
-		class: classScan.cleaned,
+		class: scopedClass,
 	};
 	for (const key of CURATED_ALLOWLIST) {
 		if (!Object.hasOwn(candidate, key) || candidate[key] === undefined) continue;
@@ -450,7 +455,7 @@ export function curateCandidate(candidate, { requireBaselineZero = true, canaryT
 	if (!parsedCanary.ok) {
 		return { ok: false, reason: parsedCanary.reason, card: null };
 	}
-	return { ok: true, reason: null, card: parsedLine };
+	return { ok: true, reason: null, card: parsedLine, classScoped, originalClass: classScoped ? rawClass : null };
 }
 
 function inspectExistingL3(l3Path, key, stopAt) {
@@ -574,6 +579,27 @@ export function writeCuratedCard({
 		return { ok: false, reason: 'duplicate_card_id', quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
 	}
 
+	const classScoped = Boolean(curated.classScoped);
+	const origClass = curated.originalClass || curated.card.class;
+	let isScopedBroadClass = false;
+	for (const broad of BROAD_L3_CLASSES) {
+		if (curated.card.class.startsWith(`${broad}:`)) {
+			isScopedBroadClass = true;
+			break;
+		}
+	}
+	if (isScopedBroadClass && existing.completeLines.some((entry) => entry.obj && entry.obj.class === curated.card.class)) {
+		return { ok: false, reason: 'broad_class_collision', quarantined: false, quarantinePath: null, exitCode: 0, bytes: 0 };
+	}
+	const classCollision = existing.completeLines.some((entry) => {
+		if (!entry.obj || typeof entry.obj.class !== 'string') return false;
+		if (entry.obj.class === curated.card.class) return true;
+		if (classScoped && BROAD_L3_CLASSES.has(origClass)) {
+			return entry.obj.class === origClass || entry.obj.class.startsWith(`${origClass}:`);
+		}
+		return false;
+	});
+
 	const signed = signMemoryRow(curated.card, key, kid);
 	let line;
 	try {
@@ -622,6 +648,8 @@ export function writeCuratedCard({
 		quarantinePath: null,
 		exitCode: 0,
 		bytes: Buffer.byteLength(line, 'utf8'),
+		classScoped,
+		classCollision,
 	};
 }
 

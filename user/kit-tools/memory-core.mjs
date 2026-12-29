@@ -19,6 +19,9 @@ export const INJECT_CARD_MAX_BYTES = 450;
 export const INJECT_CARD_HARD_BYTES = 600;
 export const SESSION_CAP_BYTES = 3000;
 export const ABSTAIN_THRESHOLD = 4.0;
+export const TITLE_BOOST_MAX = 0.5;
+const BROAD_L3_CLASS_SET = new Set(['owner-pref', 'mk-record', 'mk-locked-intake', 'bus-c1']);
+export const BROAD_L3_CLASSES = Object.freeze(new Set(BROAD_L3_CLASS_SET));
 export const STAGE_CAPS = Object.freeze({
 	preEdit: 600,
 	preTool: 600,
@@ -134,6 +137,71 @@ function jaccard3(aSet, bSet) {
 	for (const g of small) if (big.has(g)) inter += 1;
 	const union = aSet.size + bSet.size - inter;
 	return union === 0 ? 0 : inter / union;
+}
+
+const TITLE_STOPWORDS = new Set([
+	'the', 'and', 'for', 'with', 'from', 'that', 'this', 'are', 'was', 'were',
+	'been', 'have', 'has', 'had', 'its', 'but', 'our', 'your', 'you', 'can',
+	'will', 'into', 'than', 'then',
+]);
+
+function titleTokensOf(text) {
+	const tokens = new Set();
+	const parts = String(text || '').toLowerCase().split(/[^a-z0-9]+/);
+	for (const p of parts) {
+		if (p.length >= 2 && !TITLE_STOPWORDS.has(p)) tokens.add(p);
+	}
+	return tokens;
+}
+
+function hasExactTokenSpan(haystack, needle) {
+	if (!needle || needle.length < 3 || !haystack) return false;
+	const isWord = (ch) => ch !== undefined && ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'));
+	let from = 0;
+	while (from <= haystack.length - needle.length) {
+		const idx = haystack.indexOf(needle, from);
+		if (idx < 0) return false;
+		const beforeOk = idx === 0 || !isWord(haystack[idx - 1]);
+		const afterOk = idx + needle.length === haystack.length || !isWord(haystack[idx + needle.length]);
+		if (beforeOk && afterOk) return true;
+		from = idx + 1;
+	}
+	return false;
+}
+
+function directTitleRatio(qLower, qTokens, card) {
+	if (!qLower || qTokens.size === 0) return 0;
+	const idLower = String(card.id || '').toLowerCase().trim();
+	const idTokens = titleTokensOf(idLower);
+	if ((/[^a-z0-9]/.test(idLower) || idTokens.size >= 2) && hasExactTokenSpan(qLower, idLower)) return 1;
+	const titleTokens = titleTokensOf(`${card.id || ''} ${card.cue || card.do || ''}`);
+	if (titleTokens.size === 0) return 0;
+	let matched = 0;
+	for (const tok of qTokens) {
+		if (titleTokens.has(tok)) matched += 1;
+	}
+	if (matched === 0) return 0;
+	const qCov = matched / qTokens.size;
+	if (qTokens.size === 1) return qCov * 0.75;
+	const tCov = matched / titleTokens.size;
+	return Math.min(1, qCov * 0.5 + (matched >= 2 ? tCov * 0.5 : 0));
+}
+
+export function scopeBroadL3Class(cls, id) {
+	const c = String(cls || '').trim();
+	const cid = String(id || '').trim();
+	if (!c || !cid) return c || cid;
+	if (!BROAD_L3_CLASS_SET.has(c)) return c;
+	if (cid.startsWith(`${c}:`)) return cid;
+	return `${c}:${cid}`;
+}
+
+function effectiveClassKey(card) {
+	const rawCls = String(card.class || card.id);
+	if (card._layer === 'L3' && BROAD_L3_CLASS_SET.has(rawCls)) {
+		return scopeBroadL3Class(rawCls, card.id);
+	}
+	return rawCls;
 }
 
 export function validateCardRow(card) {
@@ -934,6 +1002,12 @@ export function rankCards(cards, query = {}, opts = {}) {
 		if (qGrams === null) qGrams = qText ? char3Grams(qText) : new Set();
 		return qGrams;
 	};
+	const qLower = qText ? qText.toLowerCase() : '';
+	let qTitleTokens = null;
+	const getQueryTitleTokens = () => {
+		if (qTitleTokens === null) qTitleTokens = qLower ? titleTokensOf(qLower) : new Set();
+		return qTitleTokens;
+	};
 
 	const scored = [];
 	for (const card of cards) {
@@ -968,8 +1042,15 @@ export function rankCards(cards, query = {}, opts = {}) {
 
 		const sev = Number.isFinite(card.sev) ? card.sev : 1.0;
 		const trust = Number.isFinite(card.trust) ? card.trust : 1.0;
-		const rawScore = (8 * fpHit + 5 * fileHit + 2 * symHit + 4 * twinHit + 3 * tagHit + 2 * dirHit + 2 * j3) * sev * trust;
-		if (rawScore < ABSTAIN_THRESHOLD) continue;
+		const baseHard = 8 * fpHit + 5 * fileHit + 2 * symHit + 4 * twinHit + 3 * tagHit + 2 * dirHit;
+		const baseScore = (baseHard + 2 * j3) * sev * trust;
+		if (baseScore < ABSTAIN_THRESHOLD) continue;
+		const titleRatio = qLower ? directTitleRatio(qLower, getQueryTitleTokens(), card) : 0;
+		const maxTextWeight = TITLE_BOOST_MAX * baseHard;
+		const titleBonus = titleRatio > 0
+			? Math.max(0, Math.min(maxTextWeight, 2 * j3 + maxTextWeight * titleRatio) - 2 * j3)
+			: 0;
+		const rawScore = baseScore + titleBonus * sev * trust;
 
 		scored.push({ card, score: rawScore });
 	}
@@ -997,11 +1078,25 @@ export function rankCards(cards, query = {}, opts = {}) {
 		return idA < idB ? -1 : (idA > idB ? 1 : 0);
 	});
 
-	// 1 card per class, deterministic tie-break by id.
+	// 1 card per class, deterministic tie-break by id; broad L3 classes key on class:id.
+	// Higher layers (L1 > L2 > L3) reserve their non-broad class keys so lower layers never shadow them.
+	const l1Classes = new Set();
+	const l12Classes = new Set();
+	for (const item of scored) {
+		const cls = effectiveClassKey(item.card);
+		if (item.card._layer === 'L1') {
+			l1Classes.add(cls);
+			l12Classes.add(cls);
+		} else if (item.card._layer === 'L2') {
+			l12Classes.add(cls);
+		}
+	}
 	const seenClass = new Set();
 	const picked = [];
 	for (const item of scored) {
-		const cls = String(item.card.class || item.card.id);
+		const cls = effectiveClassKey(item.card);
+		if (item.card._layer === 'L3' && l12Classes.has(cls)) continue;
+		if (item.card._layer === 'L2' && l1Classes.has(cls)) continue;
 		if (seenClass.has(cls)) continue;
 		seenClass.add(cls);
 		picked.push(item);
@@ -1169,7 +1264,7 @@ export function pairCrossClassCards(cards, { maxPairs = NREM_MAX_PAIRS } = {}) {
 	const byFile = new Map();
 	for (const c of cards) {
 		if (!isObject(c) || typeof c.id !== 'string' || !Array.isArray(c.files)) continue;
-		const cls = String(c.class || c.id);
+		const cls = effectiveClassKey(c);
 		for (const f of new Set(c.files.map(normRel).filter(Boolean))) {
 			if (!byFile.has(f)) byFile.set(f, new Map());
 			byFile.get(f).set(c.id, cls);

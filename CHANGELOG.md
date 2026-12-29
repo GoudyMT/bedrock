@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.6.3 - Memory and Sandbox Patch (2026-12-29)
+
+De-shadows broad curated memory categories with bounded exact-title boosting and closes test environment home-folder leaks with a two-layer vendor-neutral sandbox.
+
+### Added
+- Adds two-layer vendor-neutral test sandboxing in scripts/test-env-sandbox.mjs wired into scripts/test-run.mjs, tests/harness.mjs, and scripts/kit-agy-install.mjs to isolate test runs and guard installer writes.
+
+### Fixed
+- De-shadows broad curated memory classes in memory-core.mjs and memory-curator.mjs, adds bounded post-gate direct title-match boost, preserves L1/L2 precedence and abstain threshold 4.0, and rejects broad-class collision hijacks.
+
 ## 2.6.2 - Trust Rails (2026-12-28)
 
 Front-loads 4-tier trust rails, rename-safe gate hygiene, sticky revocation, Merkle base verification, pipeline stage scorecards, memory value attribution, and unified drift and runs ledgers into one critical release.

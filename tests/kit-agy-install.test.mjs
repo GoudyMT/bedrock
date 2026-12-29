@@ -10,6 +10,14 @@ import kitTemp from '../project/.claude/kit-temp.cjs';
 
 kitTemp.sessionRoot();
 const INSTALLER = path.resolve('scripts/kit-agy-install.mjs');
+const SANDBOX_MOD = path.resolve('scripts/test-env-sandbox.mjs');
+
+const loadSandboxEnv = async () => {
+	assert.equal(fs.existsSync(SANDBOX_MOD), true, 'scripts/test-env-sandbox.mjs is missing');
+	const mod = await import(pathToFileURL(SANDBOX_MOD).href);
+	assert.equal(typeof mod.sandboxEnv, 'function', 'test-env-sandbox.mjs exports sandboxEnv');
+	return mod.sandboxEnv;
+};
 
 const load = async () => {
 	const mod = await import(pathToFileURL(INSTALLER).href);
@@ -243,15 +251,33 @@ test('kit-agy-install run from a consumer project with no skillsDir -> uses the 
 	const { spawnSync } = await import('node:child_process');
 	// process.execPath can sit behind an fnm junction, which the installer refuses as a link in the hook path.
 	const node = fs.realpathSync.native(process.execPath);
+	const sandboxEnv = await loadSandboxEnv();
+	const sbDir = kitTemp.makeTemp('k514-sb-');
+	const sandboxRoot = process.env.KIT_TEST_SANDBOX_ROOT || sbDir;
 	const project = kitTemp.makeTemp('k514-proj-');
 	const claudeHome = kitTemp.makeTemp('k514-claude-');
-	const r = spawnSync(node, [INSTALLER], { cwd: project, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: claudeHome, GROK_HOME: kitTemp.makeTemp('k514-grok-') }, timeout: 60000 });
-	assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+	const sbEnv = sandboxEnv(sbDir, process.env, { sandboxRoot });
+	const prevEnv = { ...process.env };
+	let result;
+	try {
+		for (const k of Object.keys(process.env)) if (!(k in sbEnv)) delete process.env[k];
+		Object.assign(process.env, sbEnv);
+		const r = spawnSync(node, [INSTALLER], { cwd: project, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: claudeHome, GROK_HOME: kitTemp.makeTemp('k514-grok-') }, timeout: 60000 });
+		result = r;
+	} finally {
+		for (const k of Object.keys(process.env)) if (!(k in prevEnv)) delete process.env[k];
+		Object.assign(process.env, prevEnv);
+	}
+	assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
 	const copied = path.join(project, '.agents', 'skills', 'tdd', 'SKILL.md');
 	assert.equal(fs.existsSync(copied), true, 'the kit skills were not copied into the project');
 	assert.equal(fs.readFileSync(copied, 'utf8'), fs.readFileSync(path.resolve('user/skills/tdd/SKILL.md'), 'utf8'));
 	assert.equal(fs.existsSync(path.join(project, '.agents', 'skills', 'builder-rules')), false, 'control: a rule pack was copied');
 	assert.equal(fs.existsSync(path.join(claudeHome, 'kit-tools', 'agy-adapter.cjs')), true);
+	assert.equal(fs.existsSync(path.join(sbEnv.GEMINI_HOME, 'config', 'hooks.json')), true, 'global hooks must land inside sandboxed GEMINI_HOME');
+	for (const dot of ['.claude', '.gemini', '.codex']) {
+		assert.equal(fs.existsSync(path.join(sbEnv.HOME, dot)), false, `installer must not leak writes into default HOME/${dot}`);
+	}
 });
 
 // why: guards the owner's junction nodePath check so a link to a metacharacter target or missing node fails closed with Held:
@@ -318,15 +344,30 @@ test('antigravity install wires the judgment guard hook and falls back only to a
 test('kit-agy-install with a missing skills folder -> exit 1, no adapter or adapter.sha written', async () => {
 	const { spawnSync } = await import('node:child_process');
 	const node = fs.realpathSync.native(process.execPath);
+	const sandboxEnv = await loadSandboxEnv();
+	const sbDir = kitTemp.makeTemp('k514-miss-sb-');
+	const sandboxRoot = process.env.KIT_TEST_SANDBOX_ROOT || sbDir;
 	const kit = kitTemp.makeTemp('k514-kit-');
-	fs.mkdirSync(path.join(kit, 'scripts'));
+	fs.mkdirSync(path.join(kit, 'scripts'), { recursive: true });
 	fs.mkdirSync(path.join(kit, 'user', 'kit-tools'), { recursive: true });
 	fs.copyFileSync(INSTALLER, path.join(kit, 'scripts', 'kit-agy-install.mjs'));
+	fs.copyFileSync(SANDBOX_MOD, path.join(kit, 'scripts', 'test-env-sandbox.mjs'));
 	for (const f of ['agy-adapter.cjs', 'owner-yes.cjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(kit, 'user', 'kit-tools', f));
 	const claudeHome = kitTemp.makeTemp('k514-claude-');
 	const project = kitTemp.makeTemp('k514-proj-');
-	const r = spawnSync(node, [path.join(kit, 'scripts', 'kit-agy-install.mjs')], { cwd: project, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: claudeHome, GROK_HOME: kitTemp.makeTemp('k514-grok-') }, timeout: 60000 });
-	assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+	const sbEnv = sandboxEnv(sbDir, process.env, { sandboxRoot });
+	const prevEnv = { ...process.env };
+	let result;
+	try {
+		for (const k of Object.keys(process.env)) if (!(k in sbEnv)) delete process.env[k];
+		Object.assign(process.env, sbEnv);
+		const r = spawnSync(node, [path.join(kit, 'scripts', 'kit-agy-install.mjs')], { cwd: project, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: claudeHome, GROK_HOME: kitTemp.makeTemp('k514-grok-') }, timeout: 60000 });
+		result = r;
+	} finally {
+		for (const k of Object.keys(process.env)) if (!(k in prevEnv)) delete process.env[k];
+		Object.assign(process.env, prevEnv);
+	}
+	assert.equal(result.status, 1, `${result.stdout}${result.stderr}`);
 	assert.equal(fs.existsSync(path.join(claudeHome, 'kit-tools', 'agy-adapter.cjs')), false, 'a half-install adapter was written');
 	assert.equal(fs.existsSync(path.join(claudeHome, 'kit-agy', 'adapter.sha')), false, 'a half-install sha was written');
 	assert.equal(fs.existsSync(path.join(project, '.agents')), false, 'a half-install project folder was written');

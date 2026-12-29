@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { assertTestWriteSafe } from './test-env-sandbox.mjs';
 
 const { throughLink } = createRequire(import.meta.url)('../user/kit-tools/owner-yes.cjs');
 
@@ -199,6 +200,9 @@ export async function installAgy({ projectDir, claudeHome, grokHome, geminiHome,
   for (const [label, p] of toCheck) {
     validateInstallPath(p, label);
   }
+  const writeRoots = [projectDir, claudeHome, grokHome];
+  if (geminiHome !== undefined) writeRoots.push(geminiHome);
+  for (const p of writeRoots) assertTestWriteSafe(p);
   const linkCheck = [projectDir, claudeHome, grokHome, skills, ADAPTER_SOURCE];
   if (geminiHome !== undefined) linkCheck.push(geminiHome);
   for (const p of linkCheck) refuseLinks(p);

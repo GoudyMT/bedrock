@@ -764,3 +764,228 @@ test('#181 memory-core canary hooks verify metadata, block leaks in loadShelf, a
 	assert.equal(sharded.cards.length, 765);
 	assert.equal(sharded.shardCount, 3);
 });
+
+// why: catches #238 broad L3 class shadowing in rankCards and pairCrossClassCards while keeping strict 1/class for L1, L2, and non-broad classes
+test('#238 rankCards and pairCrossClassCards de-shadow broad L3 classes while preserving strict 1/class for L1, L2, and non-broad classes', async () => {
+	const core = await loadCore();
+	assert.ok(core.BROAD_L3_CLASSES instanceof Set, 'memory-core.mjs must export BROAD_L3_CLASSES Set');
+	const broadClasses = ['owner-pref', 'mk-record', 'mk-locked-intake', 'bus-c1'];
+	for (const cls of broadClasses) {
+		assert.equal(core.BROAD_L3_CLASSES.has(cls), true, `BROAD_L3_CLASSES must include ${cls}`);
+	}
+	// Mutating the exported Set must not alter internal rankCards broad-class enforcement.
+	core.BROAD_L3_CLASSES.add('x-mutated-cls');
+	try {
+		const mutRanked = core.rankCards([
+			makeCard({ id: 'mut-a', class: 'x-mutated-cls', _layer: 'L3', files: ['src/mut.mjs'], sev: 1.5 }),
+			makeCard({ id: 'mut-b', class: 'x-mutated-cls', _layer: 'L3', files: ['src/mut.mjs'], sev: 1.5 }),
+		], { files: ['src/mut.mjs'] });
+		assert.equal(mutRanked.length, 1, 'mutating exported BROAD_L3_CLASSES must not relax internal 1/class');
+	} finally {
+		core.BROAD_L3_CLASSES.delete('x-mutated-cls');
+	}
+
+	// All 4 broad L3 classes must de-shadow sibling L3 cards in rankCards and selectWithAbstain.
+	for (const cls of broadClasses) {
+		const cards = [
+			makeCard({ id: `${cls}-1`, class: cls, _layer: 'L3', cue: `First ${cls} rule`, files: ['src/app.mjs'], sev: 1.8 }),
+			makeCard({ id: `${cls}-2`, class: cls, _layer: 'L3', cue: `Second ${cls} rule`, files: ['src/app.mjs'], sev: 1.7 }),
+			makeCard({ id: `${cls}-3`, class: cls, _layer: 'L3', cue: `Third ${cls} rule`, files: ['src/app.mjs'], sev: 1.6 }),
+		];
+		const sel = core.selectWithAbstain(cards, { files: ['src/app.mjs'] });
+		assert.equal(sel.abstain, false, `${cls} broad L3 cards must not abstain`);
+		assert.deepEqual(
+			sel.ranked.map((r) => r.card.id),
+			[`${cls}-1`, `${cls}-2`, `${cls}-3`],
+			`all 3 distinct L3 cards in broad class ${cls} must survive rankCards`,
+		);
+
+		// pairCrossClassCards must pair broad-class L3 cards with distinct IDs sharing a file.
+		const pairs = core.pairCrossClassCards(cards.slice(0, 2));
+		assert.equal(pairs.length, 1, `broad L3 cards in ${cls} must be paired in NREM`);
+		assert.deepEqual([pairs[0].a, pairs[0].b], [`${cls}-1`, `${cls}-2`]);
+		assert.notEqual(pairs[0].aClass, pairs[0].bClass, `broad L3 pair classes must be distinct for ${cls}`);
+	}
+
+	// Strict 1/class MUST remain enforced for L1, L2, unlayered, and non-broad L3 cards.
+	const strictGroups = [
+		['L1 broad class', [
+			makeCard({ id: 'l1-a', class: 'owner-pref', _layer: 'L1', files: ['src/strict.mjs'], sev: 1.5 }),
+			makeCard({ id: 'l1-b', class: 'owner-pref', _layer: 'L1', files: ['src/strict.mjs'], sev: 1.5 }),
+		]],
+		['L2 broad class', [
+			makeCard({ id: 'l2-a', class: 'mk-record', _layer: 'L2', files: ['src/strict.mjs'], sev: 1.5 }),
+			makeCard({ id: 'l2-b', class: 'mk-record', _layer: 'L2', files: ['src/strict.mjs'], sev: 1.5 }),
+		]],
+		['L3 non-broad class', [
+			makeCard({ id: 'l3-nb-a', class: 'crlf-lex', _layer: 'L3', files: ['src/strict.mjs'], sev: 1.5 }),
+			makeCard({ id: 'l3-nb-b', class: 'crlf-lex', _layer: 'L3', files: ['src/strict.mjs'], sev: 1.5 }),
+		]],
+		['unlayered broad class', [
+			makeCard({ id: 'ul-a', class: 'bus-c1', files: ['src/strict.mjs'], sev: 1.5 }),
+			makeCard({ id: 'ul-b', class: 'bus-c1', files: ['src/strict.mjs'], sev: 1.5 }),
+		]],
+	];
+	for (const [label, pair] of strictGroups) {
+		const ranked = core.rankCards(pair, { files: ['src/strict.mjs'] });
+		assert.equal(ranked.length, 1, `strict 1/class must hold for ${label}`);
+		assert.equal(ranked[0].card.id, pair[0].id, `deterministic id tie-break must hold for ${label}`);
+		assert.deepEqual(core.pairCrossClassCards(pair), [], `same-class NREM skip must hold for ${label}`);
+	}
+});
+
+// why: catches #238 tangential sev 2.0 cards crowding out directly-titled sev 1.6 cards or title boost bypassing hard-key and abstain gates
+test('#238 direct id and cue title-match boost lets sev 1.6 beat tangential sev 2.0 inside cli 900B cap with zero abstain bypasses', async () => {
+	const core = await loadCore();
+	assert.equal(core.ABSTAIN_THRESHOLD, 4.0, 'ABSTAIN_THRESHOLD must remain 4.0');
+	assert.equal(core.STAGE_CAPS.cli, 900, 'STAGE_CAPS.cli must remain 900 B');
+
+	const pad = 'General build hygiene guidance for unrelated verification steps and workflow logs.';
+	const cards = [
+		makeCard({ id: 'tan-1', class: 'owner-pref', _layer: 'L3', cue: `Tangential workflow reminder one. ${pad}`, note: pad, files: ['src/intake.mjs'], tags: ['intake-ops'], sev: 2.0, trust: 1.0 }),
+		makeCard({ id: 'tan-2', class: 'owner-pref', _layer: 'L3', cue: `Tangential workflow reminder two. ${pad}`, note: pad, files: ['src/intake.mjs'], tags: ['intake-ops'], sev: 2.0, trust: 1.0 }),
+		makeCard({ id: 'tan-3', class: 'owner-pref', _layer: 'L3', cue: `Tangential workflow reminder three. ${pad}`, note: pad, files: ['src/intake.mjs'], tags: ['intake-ops'], sev: 2.0, trust: 1.0 }),
+		makeCard({ id: 'owner-pref-v4-card', class: 'owner-pref', _layer: 'L3', cue: 'Use v4 Unified Intake Decision Card format for intake proposals', note: 'Include plain zero-jargon five-line summary block.', files: ['src/intake.mjs'], tags: ['intake-ops'], sev: 1.6, trust: 1.0 }),
+	];
+
+	// Cue title match: directly-titled sev 1.6 card must outrank tangential sev 2.0 cards and survive STAGE_CAPS.cli = 900 B.
+	const rankedCue = core.rankCards(cards, {
+		files: ['src/intake.mjs'],
+		text: 'v4 Unified Intake Decision Card',
+	});
+	assert.equal(rankedCue.length, 4);
+	assert.equal(rankedCue[0].card.id, 'owner-pref-v4-card', 'directly-titled sev 1.6 card must rank #1 over tangential sev 2.0 cards');
+	assert.ok(rankedCue[0].score > rankedCue[1].score, 'direct title boost must exceed tangential sev 2.0 score');
+	const delivery = core.formatDelivery(rankedCue, { stage: 'cli' });
+	assert.ok(delivery.bytes > 0 && delivery.bytes <= 900, `cli delivery must stay <= 900 B, got ${delivery.bytes}`);
+	assert.equal(delivery.delivered[0].id, 'owner-pref-v4-card', 'directly-titled sev 1.6 card must be delivered inside cli 900 B cap');
+
+	// Direct id match: naming card.id in query.text must also boost sev 1.6 above tangential sev 2.0.
+	const rankedId = core.rankCards(cards, {
+		files: ['src/intake.mjs'],
+		text: 'apply owner-pref-v4-card rule',
+	});
+	assert.equal(rankedId[0].card.id, 'owner-pref-v4-card', 'direct id match must rank sev 1.6 card #1');
+
+	// Proportional and bounded: stronger title match scores higher than partial match, and fpHit (8) still beats fileHit (5) at equal sev.
+	const noText = core.rankCards([cards[3]], { files: ['src/intake.mjs'] });
+	assert.equal(noText[0].score, 8.0, 'empty query.text must preserve exact unboosted baseline score 5 * 1.6 = 8.0');
+	const partialText = core.rankCards([cards[3]], { files: ['src/intake.mjs'], text: 'proposal format review summary check' });
+	assert.ok(rankedCue[0].score > partialText[0].score, 'full title match must score higher than partial match');
+	const boundCards = [
+		makeCard({ id: 'fp-card', class: 'cls-fp', fps: ['fp:exact-bound'], files: [], cue: 'Unrelated fingerprint trap', sev: 1.0, trust: 1.0 }),
+		makeCard({ id: 'file-exact-title', class: 'cls-file', fps: [], files: ['src/bound.mjs'], cue: 'file exact title match target', sev: 1.0, trust: 1.0 }),
+	];
+	const boundRanked = core.rankCards(boundCards, {
+		fps: ['fp:exact-bound'],
+		files: ['src/bound.mjs'],
+		text: 'file-exact-title file exact title match target',
+	});
+	assert.equal(boundRanked[0].card.id, 'fp-card', 'bounded title boost on fileHit must never overtake fpHit at equal sev');
+
+	// Zero false-positive abstain bypasses: hard-key gate, low baseScore < 4.0, and trust 0 must still abstain even on verbatim id+cue text.
+	const noHardKey = core.selectWithAbstain([cards[3]], {
+		files: ['src/other.mjs'],
+		dirs: ['user/kit-tools'],
+		tags: ['security', 'rule:K1'],
+		text: 'owner-pref-v4-card Use v4 Unified Intake Decision Card format for intake proposals',
+	});
+	assert.equal(noHardKey.abstain, true, 'verbatim id+cue without hard key must abstain');
+	assert.deepEqual(noHardKey.ranked, []);
+
+	const lowBaseCard = makeCard({
+		id: 'low-base-tag',
+		class: 'owner-pref',
+		_layer: 'L3',
+		files: [],
+		fps: [],
+		twins: [],
+		tags: ['weak-tag'],
+		cue: 'exact low base tag cue match',
+		sev: 0.7,
+		trust: 1.0,
+	});
+	const lowBaseRes = core.selectWithAbstain([lowBaseCard], {
+		tags: ['weak-tag'],
+		text: 'low-base-tag exact low base tag cue match',
+	});
+	assert.equal(lowBaseRes.abstain, true, 'card with baseScore < ABSTAIN_THRESHOLD must never be boosted past 4.0');
+
+	const zeroTrustCard = makeCard({
+		id: 'zero-trust-card',
+		class: 'owner-pref',
+		_layer: 'L3',
+		files: ['src/intake.mjs'],
+		cue: 'zero trust card verbatim cue',
+		sev: 2.0,
+		trust: 0,
+	});
+	assert.equal(
+		core.selectWithAbstain([zeroTrustCard], { files: ['src/intake.mjs'], text: 'zero-trust-card zero trust card verbatim cue' }).abstain,
+		true,
+		'trust=0 card must always abstain even on exact title match',
+	);
+});
+
+// why: catches #238 non-lazy text scoring over large shelves with broad L3 classes
+test('#238 rankCards maintains lazy scoring over a 1000-card shelf with broad L3 classes', async () => {
+	const core = await loadCore();
+	const shelf = [];
+	const broad = ['owner-pref', 'mk-record', 'mk-locked-intake', 'bus-c1'];
+	for (let i = 0; i < 999; i += 1) {
+		const isHit = i < 199;
+		shelf.push(makeCard({
+			id: `bench-${String(i).padStart(4, '0')}`,
+			class: broad[i % broad.length],
+			_layer: 'L3',
+			files: [isHit ? 'src/hot.mjs' : `src/cold-${i}.mjs`],
+			cue: `Routine repository checklist note number ${i}`,
+			sev: 2.0,
+			trust: 1.0,
+		}));
+	}
+	shelf.push(makeCard({
+		id: 'bench-target-title',
+		class: 'owner-pref',
+		_layer: 'L3',
+		files: ['src/hot.mjs'],
+		cue: 'Enforce deterministic broad L3 shelf ranking benchmark',
+		sev: 1.6,
+		trust: 1.0,
+	}));
+
+	let gramCalls = 0;
+	const ranked = core.rankCards(shelf, {
+		files: ['src/hot.mjs'],
+		text: 'deterministic broad L3 shelf ranking benchmark',
+	}, {
+		onChar3Grams: () => { gramCalls += 1; },
+	});
+
+	assert.equal(ranked.length, 200, 'all 200 matching broad-class L3 cards must survive de-shadowing');
+	assert.equal(ranked[0].card.id, 'bench-target-title', 'directly-titled sev 1.6 target must outrank 199 tangential sev 2.0 cards');
+	assert.equal(gramCalls, 200, 'text scoring must stay strictly lazy over hard-key-matched candidates only');
+});
+
+// why: catches Sweep R2-F1 (L3 hiding L1/L2 on shared non-broad class) and R2-F2 (single-word generic id getting full exact-span boost)
+test('#238 L3 cards never shadow scored L1/L2 cards on a shared class and single-word ids do not get full exact-span shortcut', async () => {
+	const core = await loadCore();
+	const l1Card = makeCard({ id: 'force-push-trap', class: 'git-force', _layer: 'L1', cue: 'Never force push main', files: ['scripts/build.mjs'], sev: 1.0, trust: 1.0 });
+	const l2Card = makeCard({ id: 'repo-rule-trap', class: 'repo-rule', _layer: 'L2', cue: 'Keep build deterministic', files: ['scripts/build.mjs'], sev: 1.0, trust: 1.0 });
+	const l3ShadowL1 = makeCard({ id: 'fix', class: 'git-force', _layer: 'L3', cue: 'Unrelated build note', files: ['scripts/build.mjs'], sev: 2.0, trust: 1.0 });
+	const l3ShadowL2 = makeCard({ id: 'run-fix-shadow', class: 'repo-rule', _layer: 'L3', cue: 'Shadow repo rule', files: ['scripts/build.mjs'], sev: 2.0, trust: 1.0 });
+
+	const rankedL1 = core.rankCards([l1Card, l3ShadowL1], { files: ['scripts/build.mjs'], text: 'please fix the build script' });
+	assert.deepEqual(rankedL1.map((r) => r.card.id), ['force-push-trap'], 'L3 card must never hide a scored L1 card sharing a class');
+
+	const rankedL2 = core.rankCards([l2Card, l3ShadowL2], { files: ['scripts/build.mjs'], text: 'apply run-fix-shadow on build' });
+	assert.deepEqual(rankedL2.map((r) => r.card.id), ['repo-rule-trap'], 'L3 card must never hide a scored L2 card sharing a class');
+
+	// Single-word generic id ('fix') must NOT get full ratio=1 exact-span boost (score 7.5 at sev=1, fileHit=5).
+	const singleWord = core.rankCards([makeCard({ id: 'fix', class: 'cls-single', _layer: 'L3', cue: 'Unrelated archival note', files: ['scripts/build.mjs'], sev: 1.0, trust: 1.0 })], {
+		files: ['scripts/build.mjs'],
+		text: 'please fix the build script carefully today',
+	});
+	assert.equal(singleWord.length, 1);
+	assert.ok(singleWord[0].score < 7.0, `single-word id 'fix' must not get full ratio=1 boost (7.5), got ${singleWord[0].score}`);
+});

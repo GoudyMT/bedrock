@@ -697,6 +697,7 @@
     "tests/springboard-core.test.mjs",
     "tests/sweep-s2-hardening.test.mjs",
     "tests/test-check-a1.test.mjs",
+    "tests/test-env-sandbox.test.mjs",
     "tests/test-lock.test.mjs",
     "tests/tool-helpers.test.mjs",
     "tests/v262-seam-adversarial.test.mjs",
