@@ -1,111 +1,45 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540" role="img" aria-label="Bedrock v2.6.4 Five-Adapter Memory Parity, AGY Prompt Strip, and Read-Only Fail-Closed Memory Feed: Overview showing all five AI adapters forwarding uniform metadata, AGY stripping instruction wrappers in linear time, and the board verifying HMAC memory logs fail-closed">
-  <title>Bedrock v2.6.4: Five-Adapter Parity, AGY Strip, and RO Memory Feed</title>
-  <desc>Plain-overview architecture diagram of Bedrock v2.6.4 memory adapters and read-only board memory feed. Left column shows all five AI adapters (Claude, AGY, Codex, Generic, T3) emitting uniform turnId, role, and tool_name metadata, with AGY stripping t3_code_instructions wrapper blocks in linear time and blocking PreToolUse injection. Center shows signed mem-events.jsonl and rotated archive storage. Right column shows the read-only fail-closed board memory feed enforcing NULL_KEY refusal, HMAC verification, rotation drain, torn-line holding, 512 KiB poll caps, and XSS/secret scrubbing.</desc>
-  <defs>
-    <linearGradient id="bgMem264" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#fbf9f3"/>
-      <stop offset="100%" stop-color="#f1ece1"/>
-    </linearGradient>
-    <linearGradient id="guard264" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#1e6b52"/>
-      <stop offset="100%" stop-color="#2f8a6b"/>
-    </linearGradient>
-  </defs>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" width="960" height="560" role="img" aria-label="Bedrock v2.6.4 Consistent AI Tool Memory, Safety Checks, and Faster Audits">
+  <rect width="960" height="560" fill="#f7f4ee"/>
+  <rect x="20" y="20" width="920" height="520" rx="14" fill="#ffffff" stroke="#d8cfc0" stroke-width="1.5"/>
 
-  <rect width="960" height="540" rx="16" fill="url(#bgMem264)"/>
-  <rect x="1" y="1" width="958" height="538" rx="15" fill="none" stroke="#ded6c8" stroke-width="1.5"/>
+  <!-- HEADER -->
+  <text x="44" y="58" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">Consistent Memory Across All 5 AI Tools + Faster Checks</text>
+  <text x="44" y="82" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="13">Bedrock v2.6.4 keeps memory history uniform across every assistant, blocks tampered data, and speeds up project checks.</text>
+  <line x1="44" y="98" x2="916" y2="98" stroke="#e4ddd0" stroke-width="1.2"/>
 
-  <text x="40" y="38" fill="#1e6b52" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.6">BEDROCK V2.6.4  |  MEMORY ADAPTERS &amp; RO FEED (#208, #239, #443)</text>
-  <text x="40" y="70" fill="#182026" font-family="Georgia, Times New Roman, serif" font-size="25" font-weight="700">Five-Adapter Parity, AGY Strip, and Fail-Closed Memory Feed.</text>
-  <text x="40" y="92" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">All five providers emit uniform metadata, AGY strips wrapper blocks cleanly, and the board reads memory logs fail-closed.</text>
-  <line x1="40" y1="108" x2="920" y2="108" stroke="#d8cfc0" stroke-width="1.2"/>
+  <!-- LEFT CARD: CONSISTENT MEMORY -->
+  <rect x="44" y="118" width="424" height="290" rx="10" fill="#f9fafc" stroke="#c8d4e3" stroke-width="1.2"/>
+  <text x="64" y="148" fill="#1e4976" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">1. Same Memory Quality in Every AI Tool</text>
+  <text x="64" y="174" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12.2">Previously, only one assistant recorded full turn details.</text>
+  <text x="64" y="194" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12.2">Now all 5 supported assistants record the exact same info:</text>
 
-  <!-- LEFT COLUMN: 5 ADAPTERS + AGY STRIP -->
-  <rect x="40" y="126" width="290" height="258" rx="10" fill="#ffffff" stroke="#d2c7b4" stroke-width="1.5"/>
-  <rect x="54" y="138" width="144" height="22" rx="11" fill="#1e6b52"/>
-  <text x="126" y="153" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">5-ADAPTER PARITY</text>
+  <rect x="64" y="212" width="384" height="82" rx="8" fill="#ffffff" stroke="#dce3ec" stroke-width="1"/>
+  <text x="80" y="236" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Which turn and role created each note</text>
+  <text x="80" y="258" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Which tool action ran during that step</text>
+  <text x="80" y="280" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Clean prompts with system wrapper text stripped out</text>
 
-  <!-- AGY Highlight Card -->
-  <rect x="56" y="170" width="258" height="74" rx="7" fill="#e8f6f0" stroke="#1e6b52" stroke-width="1.4"/>
-  <text x="68" y="189" fill="#134836" font-family="Segoe UI, Arial, sans-serif" font-size="10.8" font-weight="700">agy.mjs  (#239 + #443)</text>
-  <text x="68" y="205" fill="#2c634f" font-family="Segoe UI, Arial, sans-serif" font-size="9.3">Linear-time &lt;t3_code_instructions&gt; strip</text>
-  <text x="68" y="220" fill="#2c634f" font-family="Segoe UI, Arial, sans-serif" font-size="9.3">0 injectSteps on PreToolUse; active on PreInvocation</text>
-  <text x="68" y="235" fill="#1e6b52" font-family="Segoe UI, Arial, sans-serif" font-size="9.1" font-weight="700">Forwards turnId, role, tool_name</text>
+  <text x="64" y="324" fill="#1e6b52" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">Zero extra recall cost</text>
+  <text x="64" y="346" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">Memory lookups stay fast and never add extra AI model calls</text>
+  <text x="64" y="366" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">or clutter your assistant while it runs tools.</text>
 
-  <!-- Other 3 updated + Claude baseline -->
-  <rect x="56" y="254" width="124" height="44" rx="6" fill="#f7f4ec" stroke="#c9bca4" stroke-width="1.2"/>
-  <text x="118" y="273" text-anchor="middle" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.2" font-weight="700">codex.mjs</text>
-  <text x="118" y="288" text-anchor="middle" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="8.8">turnId / role / tool</text>
+  <!-- RIGHT CARD: SAFETY CHECKS -->
+  <rect x="492" y="118" width="424" height="290" rx="10" fill="#f9fafc" stroke="#c8d4e3" stroke-width="1.2"/>
+  <text x="512" y="148" fill="#1e6b52" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">2. Strict Safety Checks on Memory Feed</text>
+  <text x="512" y="174" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12.2">Before showing any memory event on your dashboard,</text>
+  <text x="512" y="194" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12.2">Bedrock checks every single row from start to finish:</text>
 
-  <rect x="190" y="254" width="124" height="44" rx="6" fill="#f7f4ec" stroke="#c9bca4" stroke-width="1.2"/>
-  <text x="252" y="273" text-anchor="middle" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.2" font-weight="700">t3.mjs</text>
-  <text x="252" y="288" text-anchor="middle" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="8.8">turnId / role / tool</text>
+  <rect x="512" y="212" width="384" height="82" rx="8" fill="#ffffff" stroke="#dce3ec" stroke-width="1"/>
+  <text x="528" y="236" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Blocks forged, unsigned, or tampered records</text>
+  <text x="528" y="258" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Removes private paths, secrets, and unsafe markup</text>
+  <text x="528" y="280" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.2" font-weight="700">- Stops safely if a file is linked, missing, or too large</text>
 
-  <rect x="56" y="306" width="124" height="44" rx="6" fill="#f7f4ec" stroke="#c9bca4" stroke-width="1.2"/>
-  <text x="118" y="325" text-anchor="middle" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.2" font-weight="700">generic.mjs</text>
-  <text x="118" y="340" text-anchor="middle" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="8.8">turnId / role / tool</text>
+  <text x="512" y="324" fill="#9a3a1d" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="700">Fails closed on any doubt</text>
+  <text x="512" y="346" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">If a signature is missing or invalid, Bedrock hides the</text>
+  <text x="512" y="366" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">untrusted data instead of guessing or showing raw text.</text>
 
-  <rect x="190" y="306" width="124" height="44" rx="6" fill="#eef4fa" stroke="#8fb1d4" stroke-width="1.2"/>
-  <text x="252" y="325" text-anchor="middle" fill="#14385e" font-family="Segoe UI, Arial, sans-serif" font-size="10.2" font-weight="700">claude (base)</text>
-  <text x="252" y="340" text-anchor="middle" fill="#3b536e" font-family="Segoe UI, Arial, sans-serif" font-size="8.8">Reference parity</text>
-
-  <text x="185" y="372" text-anchor="middle" fill="#8f361a" font-family="Segoe UI, Arial, sans-serif" font-size="9.2" font-weight="700">All 4 &lt;= 150 LOC | Kill-file tamper -&gt; exitCode 2</text>
-
-  <!-- ARROW LEFT -> CENTER -->
-  <line x1="330" y1="255" x2="368" y2="255" stroke="#1e6b52" stroke-width="2.4"/>
-  <polygon points="364,249 376,255 364,261" fill="#1e6b52"/>
-
-  <!-- CENTER: SIGNED EVENT LOG + ROTATION -->
-  <rect x="378" y="164" width="194" height="182" rx="10" fill="#ffffff" stroke="#1e4976" stroke-width="1.6"/>
-  <rect x="392" y="176" width="136" height="22" rx="11" fill="#1e4976"/>
-  <text x="460" y="191" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="9.8" font-weight="700">HMAC SIGNED LOGS</text>
-
-  <rect x="394" y="210" width="162" height="52" rx="6" fill="#eef5fc" stroke="#8fb1d4" stroke-width="1.2"/>
-  <text x="475" y="230" text-anchor="middle" fill="#14385e" font-family="Segoe UI, Arial, sans-serif" font-size="10.2" font-weight="700">mem-events.jsonl</text>
-  <text x="475" y="246" text-anchor="middle" fill="#3b536e" font-family="Segoe UI, Arial, sans-serif" font-size="9">Active HMAC-signed rows</text>
-
-  <rect x="394" y="274" width="162" height="52" rx="6" fill="#f6f9fc" stroke="#b5c7db" stroke-width="1.2" stroke-dasharray="4 3"/>
-  <text x="475" y="294" text-anchor="middle" fill="#14385e" font-family="Segoe UI, Arial, sans-serif" font-size="10.2" font-weight="700">mem-events.1.jsonl</text>
-  <text x="475" y="310" text-anchor="middle" fill="#3b536e" font-family="Segoe UI, Arial, sans-serif" font-size="9">Inode-matched drain (0 dupes)</text>
-
-  <!-- ARROW CENTER -> RIGHT -->
-  <line x1="572" y1="255" x2="610" y2="255" stroke="#1e4976" stroke-width="2.4"/>
-  <polygon points="606,249 618,255 606,261" fill="#1e4976"/>
-
-  <!-- RIGHT COLUMN: FAIL-CLOSED RO MEMORY FEED -->
-  <rect x="620" y="126" width="300" height="258" rx="10" fill="#fffaf7" stroke="#c85a32" stroke-width="1.8"/>
-  <rect x="634" y="138" width="196" height="22" rx="11" fill="#b84a27"/>
-  <text x="732" y="153" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">RO FAIL-CLOSED MEMORY FEED</text>
-
-  <rect x="636" y="172" width="268" height="44" rx="6" fill="#fdece6" stroke="#d48066" stroke-width="1.2"/>
-  <text x="648" y="191" fill="#8f361a" font-family="Segoe UI, Arial, sans-serif" font-size="10.2" font-weight="700">1. NULL_KEY &amp; HMAC Gate</text>
-  <text x="648" y="206" fill="#6b2511" font-family="Segoe UI, Arial, sans-serif" font-size="9.1">Missing key -&gt; 0 rows; bad HMAC or adapter rejected</text>
-
-  <rect x="636" y="224" width="268" height="44" rx="6" fill="#fdece6" stroke="#d48066" stroke-width="1.2"/>
-  <text x="648" y="243" fill="#8f361a" font-family="Segoe UI, Arial, sans-serif" font-size="10.2" font-weight="700">2. Rotation &amp; Torn-Line Safety</text>
-  <text x="648" y="258" fill="#6b2511" font-family="Segoe UI, Arial, sans-serif" font-size="9.1">Drains .1.jsonl by inode; holds partial lines intact</text>
-
-  <rect x="636" y="276" width="268" height="44" rx="6" fill="#fdece6" stroke="#d48066" stroke-width="1.2"/>
-  <text x="648" y="295" fill="#8f361a" font-family="Segoe UI, Arial, sans-serif" font-size="10.2" font-weight="700">3. Bounded Poll &amp; Recovery</text>
-  <text x="648" y="310" fill="#6b2511" font-family="Segoe UI, Arial, sans-serif" font-size="9.1">&lt;= 512 KiB/poll cap + memory:reset recovery</text>
-
-  <rect x="636" y="328" width="268" height="44" rx="6" fill="url(#guard264)" stroke="#134836" stroke-width="1.2"/>
-  <text x="648" y="347" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="10.2" font-weight="700">4. Sanitized Read-Only Output</text>
-  <text x="648" y="362" fill="#e2f3ec" font-family="Segoe UI, Arial, sans-serif" font-size="9.1">XSS escape, secret/path scrub, proto &amp; link guard</text>
-
-  <!-- BOTTOM SUMMARY STRIP -->
-  <line x1="40" y1="406" x2="920" y2="406" stroke="#d8cfc0" stroke-width="1.2"/>
-  <text x="40" y="430" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8">PRESERVED MEMORY AND PERFORMANCE INVARIANTS</text>
-
-  <circle cx="52" cy="456" r="7" fill="#1e6b52"/>
-  <text x="68" y="460" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.4" font-weight="700">Zero Recall Cost ($0 K198):</text>
-  <text x="218" y="460" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="10.1">All four adapter updates and the read-only board feed stay strictly off the hot prompt budget.</text>
-
-  <circle cx="52" cy="484" r="7" fill="#1e4976"/>
-  <text x="68" y="488" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.4" font-weight="700">Fail-Closed Everywhere:</text>
-  <text x="200" y="488" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="10.1">Hardlinks, symlinks, proto-keys, bad HMAC, and missing signing keys return zero untrusted rows.</text>
-
-  <circle cx="52" cy="512" r="7" fill="#b84a27"/>
-  <text x="68" y="516" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.4" font-weight="700">Auto-Scaling Audit Speed (#246 Pt1):</text>
-  <text x="266" y="516" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="10.1">coherence-audit.mjs scales LEX_CACHE and uses an O(N) mention index (&lt;500 ms warm).</text>
+  <!-- BOTTOM STRIP: FASTER PROJECT CHECKS -->
+  <rect x="44" y="426" width="872" height="94" rx="10" fill="#eef6f2" stroke="#9ecbb9" stroke-width="1.2"/>
+  <text x="64" y="454" fill="#1e6b52" font-family="Segoe UI, Arial, sans-serif" font-size="14.5" font-weight="700">3. Faster Project Health Checks as Your Codebase Grows</text>
+  <text x="64" y="478" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="12.3">Project checks now resize their working cache automatically and look up file references in a single pass.</text>
+  <text x="64" y="500" fill="#3a4752" font-family="Segoe UI, Arial, sans-serif" font-size="12">Measured on this repository: under 1 second on a warm run and under 2 seconds on a fresh cold run (33 new automated tests).</text>
 </svg>
