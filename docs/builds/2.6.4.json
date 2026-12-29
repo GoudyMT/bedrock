@@ -7,7 +7,7 @@
   "area": "live board SSE data plane, hub-bus cursor replay, five-adapter memory parity with AGY prompt strip, fail-closed read-only memory feed, T3 surface probe, and auto-scaling coherence-audit performance",
   "title": "feat: live board SSE data plane and memory feed (v2.6.4)",
   "headline": "Adds live SSE and HTTP dashboard streaming, hub-bus cursors, five-adapter memory parity with AGY prompt stripping, a fail-closed read-only memory feed, a T3 surface probe, and faster coherence audits.",
-  "alignment": "Delivers all 5 non-critical V264-BOARD-MEM units (U1..U5) across 13 unique files from baseSha 61c58f23b5c75be77bd2bbd691273f62d16e5fbf with 0 CRITICAL files, $0 K198 recall cost, zero new dependencies, and rollbackLatchPath null.",
+  "alignment": "Delivers all 5 V264-BOARD-MEM units (U1..U5) across 14 unique files (13 non-critical files plus Owner-approved 3-line fixture list update in tests/state-gate.test.mjs with zero assertion changes) from baseSha 61c58f23b5c75be77bd2bbd691273f62d16e5fbf with $0 K198 recall cost, zero new dependencies, and rollbackLatchPath null.",
   "cardFormat": "dual",
   "valueCard": true,
   "foldDetails": true,
@@ -69,9 +69,9 @@
         ]
       },
       {
-        "name": "Coherence audit warm run latency target",
-        "before": 2000,
-        "after": 500,
+        "name": "Coherence audit warm run latency (measured, budget <500ms)",
+        "before": 1500,
+        "after": 352,
         "unit": "ms",
         "basis": "measured",
         "source": "tests/coherence-audit-perf.test.mjs",
@@ -97,21 +97,21 @@
     ],
     "visuals": [
       {
-        "alt": "Chart: Live Board SSE and HTTP Data Plane showing loopback security guards, 8-client stream registry, cursor replay, and automatic T3 or OS surface probe",
-        "src": "https://github.com/GoudyMT/bedrock/raw/c1f80257cf52a5a5bf0bb0a59f162caa6865a5ca/docs/visuals/v2.6.4-board-sse-data-plane.svg",
-        "look": "How live dashboard updates flow from hub events through the bounded 8-client SSE stream and how the surface probe picks between T3 and the OS browser."
+        "alt": "Chart: Live Build Updates on Your Screen showing how Bedrock v2.6.4 streams progress locally to up to 8 open windows and picks the right view automatically",
+        "src": "https://github.com/GoudyMT/bedrock/raw/aaf605ae6217b0de8b56ed385dd96b3c66f9a3e7/docs/visuals/v2.6.4-board-sse-data-plane.svg",
+        "look": "How live updates flow from active work to up to 8 local dashboard windows and how Bedrock chooses between your workspace preview and web browser."
       },
       {
-        "alt": "Chart: Five-Adapter Memory Parity and Read-Only Memory Feed showing uniform metadata forwarding, AGY prompt wrapper stripping, and fail-closed HMAC log verification",
-        "src": "https://github.com/GoudyMT/bedrock/raw/c1f80257cf52a5a5bf0bb0a59f162caa6865a5ca/docs/visuals/v2.6.4-memory-feed-adapters.svg",
-        "look": "How all five memory adapters report uniform metadata, how AGY strips instruction wrappers cleanly, and how the board verifies every memory row fail-closed."
+        "alt": "Chart: Consistent Memory Across All 5 Coding Assistants and Faster Checks showing uniform memory quality, fail-closed safety checks, and faster project health checks",
+        "src": "https://github.com/GoudyMT/bedrock/raw/aaf605ae6217b0de8b56ed385dd96b3c66f9a3e7/docs/visuals/v2.6.4-memory-feed-adapters.svg",
+        "look": "How all 5 coding assistants record consistent memory details, how untrusted records are blocked fail-closed, and how project checks run faster as the repo grows."
       }
     ]
   },
   "decisions": [
     {
-      "decision": "Keep all 13 files across U1..U5 strictly non-critical",
-      "why": "Delivers the live board and memory plane with 0 CRITICAL files, $0 recall cost, and clean git-revert rollback."
+      "decision": "Keep all 13 feature files non-critical with Owner-approved 3-line test fixture update",
+      "why": "Delivers the live board and memory plane with zero security assertion changes, $0 recall cost, and clean git-revert rollback."
     },
     {
       "decision": "Fail closed on all RO memory feed and idle-state checks",
@@ -123,9 +123,9 @@
     }
   ],
   "verification": [
-    "U1 (1accb354) + U2 (1341584b): stream-registry.mjs, hub-bus.mjs, 4 memory adapters, and 18 unit tests.",
-    "U3 (e5268448): coherence-audit.mjs auto-scaling LEX_CACHE and O(N) mention index with perf regression tests.",
-    "U4 (020aa332) + U5 (4daecdb5) + retest: ccf7b49d: board.mjs SSE, RO memory feed, surface probe, 13 board-sse tests, and test-check alignment (baseSha 61c58f23, 13 files, 0 CRITICAL, $0 K198, rollbackLatchPath null)."
+    "U1 (1accb354) + U2 (1341584b) + U3 (e5268448): stream-registry, hub-bus cursors, 4 memory adapters, and coherence-audit auto-scaling.",
+    "U4 (020aa332) + U5 (4daecdb5) + Push 2 (6f013cc0, aaf605ae): board SSE, RO memory feed, surface probe, map skip, and plain-English visuals.",
+    "retest: ccf7b49 align why comments, kitTemp roots, path strings, and map scale; retest: 421855f tighten perf warm cap, fix board-sse and state-gate fixture."
   ],
   "items": [
     {
@@ -197,7 +197,7 @@
       "evidence": "scripts/coherence-audit.mjs, tests/coherence-audit-perf.test.mjs",
       "where": "Coherence audit cache sizing and rule mention indexing",
       "before": "Fixed cache sizing and repeated substring scans slowed coherence-audit.mjs as rule and file counts grew",
-      "after": "LEX_CACHE auto-scales with corpus size and mention lookups use an O(N) index, staying under cold <2000ms and warm <500ms while preserving exact mention semantics",
+      "after": "LEX_CACHE auto-scales with corpus size and mention lookups use an O(N) index, measured at cold 886ms (<2000ms) and warm 352ms (<500ms) while preserving exact mention semantics",
       "tests": [
         "tests/coherence-audit-perf.test.mjs::U3 coherence-audit auto-scales LEX_CACHE capacity and stays under cold <2000ms and warm <500ms",
         "tests/coherence-audit-perf.test.mjs::U3 coherence-audit preserves exact substring mention semantics and overlay fault detection"
@@ -205,7 +205,7 @@
     }
   ],
   "upgrading": "Run install user from the v2.6.4 tag first, then install project in each repo to pick up the live board SSE server, stream registry, hub-bus cursors, and updated memory adapters.",
-  "limits": "All 5 units ship Day-1 active across 13 non-critical files with zero critical files, zero recall cost, and rollbackLatchPath null (rollback via git revert or board config).",
+  "limits": "All 5 units ship Day-1 active across 14 files (13 non-critical plus an Owner-approved 3-line test fixture update), with zero recall cost and rollbackLatchPath null.",
   "tests": {
     "before": 4809,
     "after": 4842,
@@ -220,7 +220,7 @@
     ],
     "supportingItems": [
       "Adds hub-bus cursor replay, cooldown deduplication, and auto-scaling coherence audit speed.",
-      "Ships across 13 non-critical files with zero dependencies and null rollback latches."
+      "Ships across 14 files with zero dependencies and null rollback latches."
     ],
     "safety": "Loopback-only server, fail-closed signature checks, and null latches.",
     "visualCaption": "Two plain-English dashboard streaming and memory feed diagrams."
