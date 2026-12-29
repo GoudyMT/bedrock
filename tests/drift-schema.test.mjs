@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import kitTemp from '../project/.claude/kit-temp.cjs';
-import safeSpawn from '../user/kit-tools/safe-spawn.cjs';
+import { git as safeGit } from '../user/kit-tools/safe-spawn.cjs';
 import {
 	DRIFT_CLOSED_LOOP_FIELDS,
 	DRIFT_STATUSES,
@@ -317,7 +317,7 @@ test('runs ledger bounds accept valid elapsedMs/firstPassPct/cost fields and rej
 test('closeout.mjs askProblems enforces DRIFT-SCHEMA on docs/ledger/asks.jsonl', () => {
 	kitTemp.sessionRoot();
 	const repo = kitTemp.makeTemp('drift-closeout-');
-	const git = (...a) => safeSpawn.git(repo, ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+	const git = (...a) => safeGit(repo, ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 	git('init', '-q', '-b', 'main');
 	fs.writeFileSync(path.join(repo, 'VERSION'), '2.6.0\n');
 	fs.mkdirSync(path.join(repo, 'docs', 'ledger'), { recursive: true });
@@ -356,7 +356,7 @@ test('Target 2 unified RECORD_PATHS and AFTER_SWEEP keep merge-gate and closeout
 
 	kitTemp.sessionRoot();
 	const repo = kitTemp.makeTemp('drift-record-paths-');
-	const gitRun = (...a) => safeSpawn.git(repo, ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+	const gitRun = (...a) => safeGit(repo, ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 	const git = (...a) => {
 		const r = gitRun(...a);
 		assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
