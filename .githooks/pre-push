@@ -414,14 +414,17 @@ EOF
   fi
 fi
 if [ "$sg_armed" = 1 ] && [ "$owner_terminal" != 1 ] && [ "$owned" != 1 ] && [ -z "$grant_ids" ]; then
-  sg_home="${KIT_CLAUDE_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}"
+  sg_up=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)
+  state_gate=""
   sg_installed=0
-  if [ -n "$sg_home" ] && [ -f "$sg_home/kit-tools/state-gate.mjs" ]; then
-    state_gate="$sg_home/kit-tools/state-gate.mjs"
-    sg_installed=1
-  else
-    state_gate="$(dirname "$0")/../user/kit-tools/state-gate.mjs"
+  case "$sg_up" in
+    */kit-guard/*/run/*) [ -f "$sg_up/../../../../kit-tools/state-gate.mjs" ] && state_gate="$sg_up/../../../../kit-tools/state-gate.mjs" && sg_installed=1 ;;
+  esac
+  if [ -z "$state_gate" ] && [ -f "$sg_up/.claude/owner-yes.cjs" ]; then
+    sg_lock_home=$(node -e 'const fs=require("node:fs"),os=require("node:os"),path=require("node:path");try{const s=fs.readFileSync(process.argv[1],"utf8");const m=s.match(/const INSTALLED_HOME = "([^"]*)";/);const h=m&&m[1]&&!m[1].startsWith("{"+"{")?m[1]:path.join(os.userInfo().homedir,".claude");if(h)process.stdout.write(h);}catch{}' "$sg_up/.claude/owner-yes.cjs" 2>/dev/null) || sg_lock_home=""
+    [ -n "$sg_lock_home" ] && [ -f "$sg_lock_home/kit-tools/state-gate.mjs" ] && state_gate="$sg_lock_home/kit-tools/state-gate.mjs" && sg_installed=1
   fi
+  [ -n "$state_gate" ] || state_gate="$(dirname "$0")/../user/kit-tools/state-gate.mjs"
   if [ ! -f "$state_gate" ]; then
     echo "Push blocked: the autonomous fix state gate (user/kit-tools/state-gate.mjs) is missing; reinstall the kit." >&2
     exit 1

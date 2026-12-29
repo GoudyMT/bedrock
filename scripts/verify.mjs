@@ -208,6 +208,7 @@ function unpackBase(root, commit, dir, paths = ['scripts', 'project', 'tests', '
 	const blobs = [];
 	for (const row of listed.stdout.split('\0')) {
 		if (!row) continue;
+		if (/^120000 /.test(row)) throw new CannotRun('symlink entry in base commit is refused');
 		const m = /^(040000|100644|100755) (tree|blob) ([0-9a-f]{40})\t([\s\S]+)$/.exec(row);
 		if (!m) continue;
 		const [, mode, kind, oid, rel] = m;

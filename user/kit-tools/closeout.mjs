@@ -897,7 +897,7 @@ function liveProofResult(root, line, acts, grant, binding = null, now = Date.now
 	if (brainFile) {
 		const ans = brainPopUpAnswer(brainFile, acts, now);
 		if (ans) {
-			if (ans.revokingAnswer && ans.at > line.proof.at) {
+			if (ans.revokingAnswer && (ans.at >= line.proof.at || ans.id === grant)) {
 				persistGrantRevocation(root, grant, ans.at);
 				return { ok: false, reason: 'popup_revoked' };
 			}
