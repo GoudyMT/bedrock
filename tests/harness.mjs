@@ -10,6 +10,28 @@ import { test as nodeTest } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import inspector from 'node:inspector';
+import kitTemp from '../project/.claude/kit-temp.cjs';
+
+if (!process.env.KIT_TEST_SANDBOX_ROOT) {
+	let sandboxMod = null;
+	try {
+		sandboxMod = await import('../scripts/test-env-sandbox.mjs');
+	} catch (e) {
+		if (e?.code !== 'ERR_MODULE_NOT_FOUND') throw e;
+	}
+	if (sandboxMod) {
+		const runRoot = kitTemp.sessionRoot();
+		const sandboxDir = kitTemp.makeTemp('kit-sandbox-');
+		const nextEnv = sandboxMod.sandboxEnv(sandboxDir, process.env, { sandboxRoot: runRoot, tmpDir: runRoot });
+		const sandboxKeys = new Set([...sandboxMod.SANDBOX_ENV_KEYS, 'KIT_TEST_MODE', 'KIT_TEST_SANDBOX_ROOT']);
+		for (const k of Object.keys(process.env)) {
+			if (sandboxKeys.has(k.toUpperCase()) && k !== k.toUpperCase()) delete process.env[k];
+		}
+		for (const k of sandboxKeys) {
+			process.env[k] = nextEnv[k];
+		}
+	}
+}
 
 const [SHARD, SHARDS] = (process.env.KIT_SHARD || '0/1').split('/').map(Number);
 const ONLY = process.env.KIT_ONLY ? new Set(JSON.parse(fs.readFileSync(process.env.KIT_ONLY, 'utf8'))) : null;
