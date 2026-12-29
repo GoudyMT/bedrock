@@ -11,27 +11,42 @@ import fs from 'node:fs';
 import path from 'node:path';
 import inspector from 'node:inspector';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 
-if (!process.env.KIT_TEST_SANDBOX_ROOT) {
+const SANDBOX_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/test-env-sandbox.mjs');
+if (fs.existsSync(SANDBOX_PATH)) {
 	let sandboxMod = null;
 	try {
 		sandboxMod = createRequire(import.meta.url)('../scripts/test-env-sandbox.mjs');
 	} catch (e) {
-		const missing = (e?.code === 'MODULE_NOT_FOUND' || e?.code === 'ERR_MODULE_NOT_FOUND')
-			&& String(e?.url || e?.message || '').includes('test-env-sandbox.mjs');
-		if (!missing) throw e;
+		if (e?.code === 'ERR_REQUIRE_ESM') {
+			throw new Error('Held: tests/harness.mjs requires Node >=22.12 with require(esm) enabled');
+		}
+		throw e;
 	}
-	if (sandboxMod) {
+	if (!sandboxMod.isSandboxEnvActive(process.env)) {
 		const runRoot = kitTemp.sessionRoot();
 		const sandboxDir = kitTemp.makeTemp('kit-sandbox-');
 		const nextEnv = sandboxMod.sandboxEnv(sandboxDir, process.env, { sandboxRoot: runRoot, tmpDir: runRoot });
-		const sandboxKeys = new Set([...sandboxMod.SANDBOX_ENV_KEYS, 'KIT_TEST_MODE', 'KIT_TEST_SANDBOX_ROOT']);
+		const sandboxKeys = new Set([
+			...sandboxMod.SANDBOX_ENV_KEYS,
+			'XDG_DATA_HOME',
+			'XDG_CACHE_HOME',
+			'XDG_STATE_HOME',
+			'GIT_CONFIG_GLOBAL',
+			'HOMEDRIVE',
+			'HOMEPATH',
+			'KIT_TEST_MODE',
+			'KIT_TEST_SANDBOX_ROOT',
+		]);
+		const stripKeys = new Set(['NPM_CONFIG_CACHE', 'NPM_CONFIG_USERCONFIG']);
 		for (const k of Object.keys(process.env)) {
-			if (sandboxKeys.has(k.toUpperCase()) && k !== k.toUpperCase()) delete process.env[k];
+			const upper = k.toUpperCase();
+			if (stripKeys.has(upper) || (sandboxKeys.has(upper) && k !== upper)) delete process.env[k];
 		}
 		for (const k of sandboxKeys) {
-			process.env[k] = nextEnv[k];
+			if (nextEnv[k] !== undefined) process.env[k] = nextEnv[k];
 		}
 	}
 }
