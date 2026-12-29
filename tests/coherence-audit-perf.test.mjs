@@ -25,7 +25,8 @@ function countScannedFiles(root) {
 		['project/', '.', 'agents'].join(''),
 		'vendor',
 	]);
-	const skipFiles = new Set(['CHANGELOG.md', '.git']);
+	const skipFiles = new Set(['CHANGELOG.md', '.git', 'tests/.map.json']);
+	const skipMapPart = /^tests\/\.map-part-\d+\.json$/;
 	let count = 0;
 	const walk = (rel) => {
 		let entries;
@@ -34,7 +35,7 @@ function countScannedFiles(root) {
 			const at = rel ? `${rel}/${e.name}` : e.name;
 			if (e.isDirectory()) {
 				if (!skipDirs.has(at) && e.name !== 'node_modules') walk(at);
-			} else if (e.isFile() && !skipFiles.has(at)) {
+			} else if (e.isFile() && !skipFiles.has(at) && !skipMapPart.test(at)) {
 				count++;
 			}
 		}
@@ -87,7 +88,7 @@ test('U3 coherence-audit auto-scales LEX_CACHE capacity and stays under cold <20
 
 	const mapScale = process.env.KIT_MAP_DIR ? 4 : 1;
 	const coldLimit = 2000 * mapScale;
-	const warmLimit = 1500 * mapScale;
+	const warmLimit = 500 * mapScale;
 	assert.ok(cold.elapsedMs < coldLimit, `cold elapsedMs ${cold.elapsedMs}ms >= ${coldLimit}ms`);
 
 	const warm = await runAudit(ROOT);

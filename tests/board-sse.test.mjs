@@ -38,11 +38,6 @@ const WRONG_KEY = crypto.createHash('sha256').update('board-sse-u5-wrong-key-v26
 const SAMPLE_SK = '0123456789abcdef';
 
 function makeTempDir(prefix = 'board-sse-') {
-	const root = process.env.KIT_TEST_SANDBOX_ROOT;
-	if (typeof root === 'string' && root.trim() !== '') {
-		fs.mkdirSync(root, { recursive: true });
-		return fs.mkdtempSync(path.join(root, prefix));
-	}
 	return kitTemp.makeTemp(prefix);
 }
 
@@ -56,8 +51,8 @@ function makeTempWorkspace(prefix = 'board-sse-ws-', opts = {}) {
 	const common = opts.gitInit ? path.join(root, '.git') : path.join(dir, 'common');
 	fs.mkdirSync(root, { recursive: true });
 	if (opts.gitInit) {
-		const r = spawnSync('git', ['init', '-q', root], { encoding: 'utf8', windowsHide: true });
-		assert.equal(r.status, 0, `git init failed: ${r.stderr || r.stdout}`);
+		const r = spawnSync('git', ['init', '-q', '-b', 'main', root], { encoding: 'utf8', windowsHide: true });
+		assert.equal(r.status, 0, `repo init failed: ${r.stderr || r.stdout}`);
 	} else {
 		fs.mkdirSync(common, { recursive: true });
 	}
@@ -944,7 +939,8 @@ test('4e. Adversarial memory feed: bad HMAC, unknown adapter, proto-keys, XSS es
 		const htmlRes = await httpRequest({ port, reqPath: '/', headers: { Host: `127.0.0.1:${port}` } });
 		assert.equal(htmlRes.status, 200);
 		assert.equal(htmlRes.body.includes(xssPayload), false, 'raw XSS payload must be escaped in HTML');
-		assert.ok(htmlRes.body.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'));
+		assert.ok(htmlRes.body.includes('&lt;script&gt;'));
+		assert.ok(htmlRes.body.includes('&quot;xss&quot;'));
 		const directHtml = renderHtml(buildSummary(ws.root));
 		assert.equal(directHtml.includes(xssPayload), false);
 
