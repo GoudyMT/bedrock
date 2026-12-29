@@ -89,12 +89,12 @@
       {
         "alt": "Chart: Four Trust Tiers and Three Locks From Laptop to Cloud showing Low, Medium, High, and Critical tiers, three enforcement layers, and gate hygiene upgrades",
         "src": "https://github.com/GoudyMT/bedrock/raw/2abb8ba6cb12c33b4cd27ee1434d6fae3033b281/docs/visuals/v2.6.2-trust-rails-overview.svg",
-        "look": "Scan the four-tier staircase on the top left from Low and Medium autonomous edits up to High promotable and Critical permanently owner-only files, follow the arrow into the three enforcement layers on the right, and read the three hygiene upgrades along the bottom."
+        "look": "How Bedrock splits files into four trust tiers from routine edits up to permanently owner-locked rules, enforces them from laptop to cloud, and prevents false blocks on renames or revoked access."
       },
       {
         "alt": "Chart: Measure Every Stage, Prove Memory Value, Close Drift showing pipeline stage grading, zero-cost memory value attribution, and unified drift and runs ledgers",
         "src": "https://github.com/GoudyMT/bedrock/raw/2abb8ba6cb12c33b4cd27ee1434d6fae3033b281/docs/visuals/v2.6.2-ledger-and-plumbing-flow.svg",
-        "look": "Read the three horizontal tracks top to bottom: Track 01 grades Build, Review Sweep, Cloud Tests, and Release on an A+ to F rubric; Track 02 links canonical session keys through non-blocking hits to curated reuse attribution; Track 03 closes recurring findings from Open through Verified or Regressed into per-build KPIs."
+        "look": "How every build is graded across its stages, how saved memory proves its reuse without slowing work down, and how recurring issues are tracked until verified fixed."
       }
     ]
   },
@@ -114,7 +114,7 @@
   ],
   "verification": [
     "retest: e561c93d, retest: da2adfd4, retest: 19cf0750, retest: bc068b42, retest: 0d57fb3f,\n  retest: cf73b87a, retest: 42691920, retest: 1cbe4ad5, retest: 2e2bd6e0, retest: eaf5e9da.",
-    "retest: 09ac1efb, retest: c0a2a2cf, retest: 3fa4f4bd, retest: 1966cc8f.",
+    "retest: 17f80101, retest: 09ac1efb, retest: c0a2a2cf, retest: 3fa4f4bd, retest: 1966cc8f.",
     "Pre-PR Sweep 41af7b2d04e1c4dd: 23 blind review roles completed across security, novel-lens, and test-value; all 16 high findings fixed in 0fd55ac7, e561c93d, and 05161734; sweep report audit clean."
   ],
   "items": [
@@ -264,14 +264,14 @@
   "tests": {
     "before": 4698,
     "after": 4790,
-    "flips": "Added 98 new tests across all 12 Trust Rails and Critical Plumbing units (state-gate, gate hygiene, NG #93 closeout, scorecard, memory seam, and unified ledgers)"
+    "flips": "Added 92 new tests across all 12 Trust Rails and Critical Plumbing units (state-gate, gate hygiene, NG #93 closeout, scorecard, memory seam, and unified ledgers)"
   },
   "release": {
     "brand": "Bedrock",
     "headline": "Bedrock v2.6.2 adds 4-tier trust rails, rename-safe gate hygiene, pipeline scorecards, memory attribution, and unified ledgers.",
     "items": [
       "Adds 4-tier trust rails across local guard, pre-push, and trusted-main CI plus Merkle base verification.",
-      "Adds rename-safe gate hygiene, sticky approval revocation, and deterministic pipeline stage scorecards."
+      "Adds title-safe gate hygiene, sticky approval revocation, and deterministic pipeline stage scorecards."
     ],
     "supportingItems": [
       "Unifies closed-loop drift tracking, passkey-safe locks, and per-build KPI rollups across four committed ledgers.",
@@ -315,6 +315,12 @@
       "medium": 0,
       "low": 0
     },
+    "deferred": [
+      "59 medium and 65 low polish/test items tracked in docs/builds/2.6.2.next.jsonl (13 security mediums fixed in 0fd55ac7; 72 raw medium; sweep.findings counts the 16 closeout tickets)."
+    ],
+    "accepted": [
+      "Carry 59 non-blocking medium items in docs/builds/2.6.2.next.jsonl to next build (13 security mediums fixed in 0fd55ac7); owner approval required before merge."
+    ],
     "fixes": [
       {
         "id": "fix-R1-F1",
