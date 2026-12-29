@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540" role="img" aria-label="Bedrock v2.6.3 Memory De-Shadowing and Direct Title Boost: Before and after comparison showing how broad curated memory classes stop hiding each other and how exact title matches win without lowering the 4.0 abstain threshold">
+  <title>Bedrock v2.6.3: Broad-Class De-Shadowing and Direct Title Boost</title>
+  <desc>Before and after ranking comparison for Bedrock v2.6.3 memory retrieval. Left column shows broad L3 curated cards collapsing into one shared slot and a direct title match losing to a tangential card. Right column shows broad L3 classes scoped to class:id while L1 and L2 keep strict one-per-class precedence, plus bounded post-gate title boosting with the 4.0 abstain threshold untouched.</desc>
+  <defs>
+    <linearGradient id="bgMem263" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fbf9f3"/>
+      <stop offset="100%" stop-color="#f1ece1"/>
+    </linearGradient>
+    <linearGradient id="boostBar263" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1e6b52"/>
+      <stop offset="100%" stop-color="#359675"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="960" height="540" rx="16" fill="url(#bgMem263)"/>
+  <rect x="1" y="1" width="958" height="538" rx="15" fill="none" stroke="#ded6c8" stroke-width="1.5"/>
+
+  <text x="40" y="38" fill="#1e6b52" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.6">BEDROCK V2.6.3  |  MEMORY RETRIEVAL PATCH (#238)</text>
+  <text x="40" y="70" fill="#182026" font-family="Georgia, Times New Roman, serif" font-size="25" font-weight="700">Stop Broad Cards From Hiding Each Other. Lift Exact Matches.</text>
+  <text x="40" y="92" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="12">Curated L3 categories scope by card ID, L1 and L2 keep strict precedence, and exact title boosts run only after hard-key gating.</text>
+  <line x1="40" y1="108" x2="920" y2="108" stroke="#d8cfc0" stroke-width="1.2"/>
+
+  <!-- LEFT PANEL: BEFORE -->
+  <rect x="40" y="124" width="388" height="248" rx="10" fill="#fffaf7" stroke="#dfb9ac" stroke-width="1.5"/>
+  <rect x="54" y="136" width="84" height="22" rx="11" fill="#b84a27"/>
+  <text x="96" y="151" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">BEFORE</text>
+  <text x="150" y="151" fill="#8f361a" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Broad L3 Collisions &amp; Buried Hits</text>
+
+  <!-- 3 stacked broad cards colliding into 1 slot -->
+  <rect x="56" y="172" width="166" height="32" rx="6" fill="#fdece6" stroke="#d48066" stroke-width="1.2"/>
+  <text x="66" y="192" fill="#6b2511" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700">owner-pref: card A</text>
+
+  <rect x="56" y="212" width="166" height="32" rx="6" fill="#f7e3dc" stroke="#d48066" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <text x="66" y="232" fill="#7d3b27" font-family="Segoe UI, Arial, sans-serif" font-size="10">owner-pref: card B (dropped)</text>
+
+  <rect x="56" y="252" width="166" height="32" rx="6" fill="#f7e3dc" stroke="#d48066" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <text x="66" y="272" fill="#7d3b27" font-family="Segoe UI, Arial, sans-serif" font-size="10">owner-pref: card C (dropped)</text>
+
+  <!-- Funnel paths to single slot -->
+  <path d="M 222 188 C 254 188, 254 228, 286 228" fill="none" stroke="#b84a27" stroke-width="2"/>
+  <path d="M 222 228 L 286 228" fill="none" stroke="#c98570" stroke-width="1.4" stroke-dasharray="3 3"/>
+  <path d="M 222 268 C 254 268, 254 228, 286 228" fill="none" stroke="#c98570" stroke-width="1.4" stroke-dasharray="3 3"/>
+  <polygon points="282,223 292,228 282,233" fill="#b84a27"/>
+
+  <rect x="294" y="198" width="118" height="60" rx="8" fill="#fbe4dc" stroke="#b84a27" stroke-width="1.5"/>
+  <text x="353" y="223" text-anchor="middle" fill="#8f361a" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">1 Shared Slot</text>
+  <text x="353" y="241" text-anchor="middle" fill="#7d3b27" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">2 of 3 cards lost</text>
+
+  <!-- Before score bars -->
+  <text x="56" y="308" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="9.8" font-weight="700">Tangential sev 2.0 card</text>
+  <rect x="56" y="314" width="290" height="12" rx="4" fill="#c97254"/>
+  <text x="354" y="324" fill="#8f361a" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">wins</text>
+
+  <text x="56" y="344" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="9.8" font-weight="700">Exact-title sev 1.6 card</text>
+  <rect x="56" y="350" width="214" height="12" rx="4" fill="#b0b8c2"/>
+  <text x="278" y="360" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">buried</text>
+
+  <!-- CENTER BRIDGE ARROW -->
+  <path d="M 434 248 L 490 248" fill="none" stroke="#1e6b52" stroke-width="3"/>
+  <polygon points="486,241 499,248 486,255" fill="#1e6b52"/>
+  <circle cx="464" cy="224" r="14" fill="#1e6b52"/>
+  <text x="464" y="228" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">fix</text>
+
+  <!-- RIGHT PANEL: AFTER -->
+  <rect x="504" y="124" width="416" height="248" rx="10" fill="#f7fcf9" stroke="#9bcab8" stroke-width="1.5"/>
+  <rect x="518" y="136" width="84" height="22" rx="11" fill="#1e6b52"/>
+  <text x="560" y="151" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">AFTER</text>
+  <text x="614" y="151" fill="#15523e" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700">Scoped Broad L3 + Bounded Title Boost</text>
+
+  <!-- 3 independent scoped slots -->
+  <rect x="520" y="172" width="188" height="30" rx="6" fill="#e2f3ec" stroke="#1e6b52" stroke-width="1.2"/>
+  <text x="530" y="191" fill="#134836" font-family="Segoe UI, Arial, sans-serif" font-size="9.8" font-weight="700">owner-pref:card-a (own slot)</text>
+
+  <rect x="520" y="210" width="188" height="30" rx="6" fill="#e2f3ec" stroke="#1e6b52" stroke-width="1.2"/>
+  <text x="530" y="229" fill="#134836" font-family="Segoe UI, Arial, sans-serif" font-size="9.8" font-weight="700">owner-pref:card-b (own slot)</text>
+
+  <rect x="520" y="248" width="188" height="30" rx="6" fill="#e2f3ec" stroke="#1e6b52" stroke-width="1.2"/>
+  <text x="530" y="267" fill="#134836" font-family="Segoe UI, Arial, sans-serif" font-size="9.8" font-weight="700">owner-pref:card-c (own slot)</text>
+
+  <!-- Parallel clean arrows to delivery cap -->
+  <line x1="708" y1="187" x2="764" y2="187" stroke="#1e6b52" stroke-width="1.8"/>
+  <polygon points="761,183 769,187 761,191" fill="#1e6b52"/>
+  <line x1="708" y1="225" x2="764" y2="225" stroke="#1e6b52" stroke-width="1.8"/>
+  <polygon points="761,221 769,225 761,229" fill="#1e6b52"/>
+  <line x1="708" y1="263" x2="764" y2="263" stroke="#1e6b52" stroke-width="1.8"/>
+  <polygon points="761,259 769,263 761,267" fill="#1e6b52"/>
+
+  <rect x="772" y="172" width="132" height="106" rx="8" fill="#e8f6f0" stroke="#1e6b52" stroke-width="1.5"/>
+  <text x="838" y="198" text-anchor="middle" fill="#134836" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">All 3 Coexist</text>
+  <text x="838" y="216" text-anchor="middle" fill="#2c634f" font-family="Segoe UI, Arial, sans-serif" font-size="9.3">4 broad L3 classes</text>
+  <text x="838" y="232" text-anchor="middle" fill="#2c634f" font-family="Segoe UI, Arial, sans-serif" font-size="9.3">scoped to class:id</text>
+  <text x="838" y="252" text-anchor="middle" fill="#1e6b52" font-family="Segoe UI, Arial, sans-serif" font-size="9.2" font-weight="700">L1/L2 keep priority</text>
+
+  <!-- After score bars -->
+  <text x="520" y="308" fill="#134836" font-family="Segoe UI, Arial, sans-serif" font-size="9.8" font-weight="700">Exact-title sev 1.6 card (+post-gate boost)</text>
+  <rect x="520" y="314" width="336" height="12" rx="4" fill="url(#boostBar263)"/>
+  <text x="864" y="324" fill="#15523e" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700">wins</text>
+
+  <text x="520" y="344" fill="#47515c" font-family="Segoe UI, Arial, sans-serif" font-size="9.8" font-weight="700">Tangential sev 2.0 card</text>
+  <rect x="520" y="350" width="268" height="12" rx="4" fill="#9fb2c7"/>
+  <text x="796" y="360" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="9.5">#2</text>
+
+  <!-- BOTTOM GUARD RAIL STRIP -->
+  <line x1="40" y1="392" x2="920" y2="392" stroke="#d8cfc0" stroke-width="1.2"/>
+  <text x="40" y="416" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8">PRESERVED SAFETY INVARIANTS (HARDENED IN SWEEP)</text>
+
+  <circle cx="52" cy="442" r="7" fill="#2c5aa0"/>
+  <text x="68" y="446" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">Abstain Floor = 4.0:</text>
+  <text x="184" y="446" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">Direct title boost runs strictly after hard-key gating; single-word 3-char IDs cannot trigger full boost.</text>
+
+  <circle cx="52" cy="472" r="7" fill="#1e6b52"/>
+  <text x="68" y="476" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">Strict L1/L2 Precedence:</text>
+  <text x="202" y="476" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">Higher-scoring L3 cards never shadow scored L1 or L2 cards on a shared non-broad class.</text>
+
+  <circle cx="52" cy="502" r="7" fill="#b84a27"/>
+  <text x="68" y="506" fill="#182026" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">Collision Guard + Provenance:</text>
+  <text x="234" y="506" fill="#525c68" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">Crafted broad-class hijacks fail closed (broad_class_collision) while keeping v2.6.2 provenance intact.</text>
+</svg>
