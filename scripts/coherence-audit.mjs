@@ -975,6 +975,44 @@ function fastStripJs(src) {
 	return out.join('');
 }
 
+const PROD_META_CACHE = new Map();
+
+/** Pure per-file prod metadata cached by exact file text (bounded by lexCacheMax). */
+function getProdMeta(text) {
+	let meta = PROD_META_CACHE.get(text);
+	if (meta !== undefined) return meta;
+	const exportNames = [...[...text.matchAll(EXPORT_DECL), ...text.matchAll(CJS_DECL)].map((m) => m[1]),
+		...[...text.matchAll(CJS_LIST)].flatMap((m) => m[1].split(',').map((s) => /^\s*([A-Za-z_$][\w$]*)\s*$/.exec(s)?.[1]).filter(Boolean))];
+	const fnNames = [];
+	for (const m of text.matchAll(LOCAL_FN)) fnNames.push(m[1]);
+	let fast = undefined;
+	const getFast = () => { if (fast === undefined) fast = fastStripJs(text); return fast; };
+	const fnCandidates = [];
+	if (fnNames.length) {
+		const fnSet = new Set(fnNames);
+		const counts = new Map();
+		const fnFilter = buildIdentFilter(fnSet, IDENT_MASK);
+		try {
+			addIdentCounts(text, fnSet, fnFilter, counts, true);
+		} finally {
+			clearIdentFilter(fnFilter);
+		}
+		for (const name of fnNames) {
+			if ((counts.get(name) || 0) > 2) continue;
+			const fCode = getFast();
+			if (fCode !== null && countIdentUpTo(fCode, name, 1) > 1) continue;
+			fnCandidates.push(name);
+		}
+	}
+	let deadBranchCandidate = false;
+	if (DEAD_BRANCH.test(text)) {
+		const fCode = getFast();
+		deadBranchCandidate = fCode === null || DEAD_BRANCH.test(fCode);
+	}
+	meta = { exportNames, fnCandidates, deadBranchCandidate };
+	return cacheSet(PROD_META_CACHE, text, meta);
+}
+
 // Check 13: no shipped script, export or function that nothing uses, and no branch a literal has switched off. A cheap
 // read of the raw text picks the candidates; each is confirmed on the lexed code, so a name in a string or a comment
 // raises no finding.
@@ -983,10 +1021,13 @@ function deadSurfaceAudit(t, fault) {
 	const declared = new Map();
 	const exportsOf = [];
 	const counted = new Set();
-	for (const file of prod) {
+	const metas = new Array(prod.length);
+	for (let i = 0; i < prod.length; i++) {
+		const file = prod[i];
 		const text = t.read(file);
-		const names = [...[...text.matchAll(EXPORT_DECL), ...text.matchAll(CJS_DECL)].map((m) => m[1]),
-			...[...text.matchAll(CJS_LIST)].flatMap((m) => m[1].split(',').map((s) => /^\s*([A-Za-z_$][\w$]*)\s*$/.exec(s)?.[1]).filter(Boolean))];
+		const meta = getProdMeta(text);
+		metas[i] = meta;
+		const names = meta.exportNames;
 		for (const name of names) exportsOf.push([file, name]);
 		if (!counted.has(text)) for (const name of names) declared.set(name, (declared.get(name) || 0) + 1);
 		counted.add(text);
@@ -1011,35 +1052,18 @@ function deadSurfaceAudit(t, fault) {
 	for (const [file, name] of exportsOf) {
 		if ((words.get(name) || 0) <= (declared.get(name) || 0) && new RegExp(`(?<![\\w$])${esc(name)}(?![\\w$])`).test(t.code(file))) report(file, name, `exports ${name}, which nothing calls`);
 	}
-	for (const file of prod) {
-		const text = t.read(file);
-		const fnNames = [];
-		for (const m of text.matchAll(LOCAL_FN)) fnNames.push(m[1]);
-		let fast = undefined;
+	for (let i = 0; i < prod.length; i++) {
+		const file = prod[i];
+		const { fnCandidates, deadBranchCandidate } = metas[i];
 		let code = null;
-		const getFast = () => { if (fast === undefined) fast = fastStripJs(text); return fast; };
-		if (fnNames.length) {
-			const fnSet = new Set(fnNames);
-			const counts = new Map();
-			const fnFilter = buildIdentFilter(fnSet, IDENT_MASK);
-			try {
-				addIdentCounts(text, fnSet, fnFilter, counts, true);
-			} finally {
-				clearIdentFilter(fnFilter);
-			}
-			for (const name of fnNames) {
-				if ((counts.get(name) || 0) > 2) continue;
-				const fCode = getFast();
-				if (fCode !== null && countIdentUpTo(fCode, name, 1) > 1) continue;
-				if (code === null) code = t.code(file);
+		if (fnCandidates.length) {
+			code = t.code(file);
+			for (const name of fnCandidates) {
 				if (new RegExp(`^[ \\t]*(?:async\\s+)?function\\s*\\*?\\s*${esc(name)}\\s*\\(`, 'm').test(code) && countIdentUpTo(code, name, 1) <= 1) report(file, name, `${name} is never called`);
 			}
 		}
-		if (DEAD_BRANCH.test(text)) {
-			const fCode = getFast();
-			if ((fCode === null || DEAD_BRANCH.test(fCode)) && DEAD_BRANCH.test(code ?? (code = t.code(file)))) {
-				report(file, 'branch', 'a literal switches a branch off or on for good');
-			}
+		if (deadBranchCandidate && DEAD_BRANCH.test(code ?? (code = t.code(file)))) {
+			report(file, 'branch', 'a literal switches a branch off or on for good');
 		}
 	}
 }
