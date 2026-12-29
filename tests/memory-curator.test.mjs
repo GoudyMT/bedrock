@@ -655,3 +655,124 @@ test('#181 memory-curator blocks canary leakage and tampered canary markers with
 	assert.equal(okWrite.ok, true);
 	assert.equal(fs.existsSync(cleanPath), true);
 });
+
+// why: catches #238 curator failing to auto-scope broad L3 classes or double-scoping pre-scoped classes
+test('#238 curateCandidate auto-scopes all broad L3 classes to class:id without double-scoping and leaves non-broad classes untouched', async () => {
+	const { curateCandidate } = await loadCurator();
+	const broadClasses = ['owner-pref', 'mk-record', 'mk-locked-intake', 'bus-c1'];
+	for (const cls of broadClasses) {
+		const scoped = curateCandidate(makeCandidate({ id: `item-${cls}`, class: cls }));
+		assert.equal(scoped.ok, true, `broad class ${cls} must curate cleanly`);
+		assert.equal(scoped.card.class, `${cls}:item-${cls}`, `broad class ${cls} must auto-scope to class:id`);
+		assert.equal(scoped.classScoped, true, `classScoped flag must be true for ${cls}`);
+		assert.equal(scoped.originalClass, cls, `originalClass must preserve ${cls}`);
+
+		// Already-scoped class must NOT be double-scoped.
+		const already = curateCandidate(makeCandidate({ id: `item-${cls}`, class: `${cls}:item-${cls}` }));
+		assert.equal(already.ok, true, `pre-scoped ${cls}:id must curate cleanly`);
+		assert.equal(already.card.class, `${cls}:item-${cls}`, `pre-scoped ${cls}:id must not double-scope`);
+		assert.equal(already.classScoped, false, `pre-scoped ${cls}:id must report classScoped=false`);
+
+		// Card id already prefixed with `${cls}:` must not double-prefix `${cls}:${cls}:...`.
+		const prefixedId = curateCandidate(makeCandidate({ id: `${cls}:prefixed`, class: cls }));
+		assert.equal(prefixedId.ok, true);
+		assert.equal(prefixedId.card.class, `${cls}:prefixed`, `prefixed id must not produce ${cls}:${cls}:prefixed`);
+		assert.equal(prefixedId.classScoped, true);
+	}
+
+	// Non-broad class stays untouched.
+	const nonBroad = curateCandidate(makeCandidate({ id: 'nb-01', class: 'crlf-pin' }));
+	assert.equal(nonBroad.ok, true);
+	assert.equal(nonBroad.card.class, 'crlf-pin');
+	assert.equal(nonBroad.classScoped, false);
+	assert.equal(nonBroad.originalClass, null);
+});
+
+// why: catches #238 writeCuratedCard missing scoped/collision metadata or regressing #230 provenance and duplicate_card_id rejection
+test('#238 writeCuratedCard surfaces classScoped and classCollision flags while preserving #230 provenance and duplicate_card_id rejection', async () => {
+	const { writeCuratedCard } = await loadCurator();
+	const core = await import(pathToFileURL(path.resolve('user/kit-tools/memory-core.mjs')).href);
+	const dir = makeDir();
+	const l3Path = path.join(dir, 'curated-cards.jsonl');
+	const key = crypto.randomBytes(32);
+	const sid1 = '0123456789abcdef';
+	const sid2 = 'fedcba9876543210';
+
+	// First broad-class L3 card: auto-scoped, no prior collision, #230 provenance stamped intact.
+	const w1 = writeCuratedCard({
+		l3Path,
+		card: makeCandidate({ id: 'op-1', class: 'owner-pref', cue: 'First owner preference rule', files: ['src/pref.mjs'] }),
+		key,
+		stopAt: dir,
+		callerSessionKey: sid1,
+		callerRole: 'builder',
+		callerProv: 'claude',
+	});
+	assert.equal(w1.ok, true, w1.reason);
+	assert.equal(w1.card.class, 'owner-pref:op-1');
+	assert.equal(w1.classScoped, true);
+	assert.equal(w1.classCollision, false);
+	assert.equal(w1.card.psid, sid1);
+	assert.equal(w1.card.prole, 'builder');
+	assert.equal(w1.card.pprov, 'claude');
+
+	// Second broad-class L3 card in same broad family: auto-scoped AND surfaces classCollision=true.
+	const w2 = writeCuratedCard({
+		l3Path,
+		card: makeCandidate({ id: 'op-2', class: 'owner-pref', cue: 'Second owner preference rule', files: ['src/pref.mjs'] }),
+		key,
+		stopAt: dir,
+		callerSessionKey: sid2,
+		callerRole: 'reviewer',
+		callerProv: 'codex',
+	});
+	assert.equal(w2.ok, true, w2.reason);
+	assert.equal(w2.card.class, 'owner-pref:op-2');
+	assert.equal(w2.classScoped, true);
+	assert.equal(w2.classCollision, true);
+	assert.equal(w2.card.psid, sid2);
+	assert.equal(w2.card.prole, 'reviewer');
+	assert.equal(w2.card.pprov, 'codex');
+
+	// #230 duplicate_card_id rejection must remain intact and fail closed with 0 bytes written.
+	const dup = writeCuratedCard({
+		l3Path,
+		card: makeCandidate({ id: 'op-1', class: 'owner-pref', cue: 'Duplicate hijack attempt', files: ['src/pref.mjs'] }),
+		key,
+		stopAt: dir,
+		callerSessionKey: sid2,
+		callerRole: 'ci-fixer',
+		callerProv: 'antigravity',
+	});
+	assert.equal(dup.ok, false);
+	assert.equal(dup.reason, 'duplicate_card_id');
+	assert.equal(dup.bytes, 0);
+
+	// Non-broad class collision still surfaces classCollision=true with classScoped=false.
+	const nb1 = writeCuratedCard({
+		l3Path,
+		card: makeCandidate({ id: 'nb-1', class: 'custom-rule', cue: 'First non-broad rule', files: ['src/nb.mjs'] }),
+		key,
+		stopAt: dir,
+	});
+	assert.equal(nb1.ok, true);
+	assert.equal(nb1.card.class, 'custom-rule');
+	assert.equal(nb1.classScoped, false);
+	assert.equal(nb1.classCollision, false);
+
+	const nb2 = writeCuratedCard({
+		l3Path,
+		card: makeCandidate({ id: 'nb-2', class: 'custom-rule', cue: 'Second non-broad rule', files: ['src/nb.mjs'] }),
+		key,
+		stopAt: dir,
+	});
+	assert.equal(nb2.ok, true);
+	assert.equal(nb2.card.class, 'custom-rule');
+	assert.equal(nb2.classScoped, false);
+	assert.equal(nb2.classCollision, true);
+
+	// Round-trip via loadShelf + rankCards: both broad-scoped L3 cards survive without shadowing.
+	const shelf = core.loadShelf({ repoRoot: dir, commonDir: dir, l3Path, key });
+	const ranked = core.rankCards(shelf.cards, { files: ['src/pref.mjs'] });
+	assert.deepEqual(ranked.map((r) => r.card.id).sort(), ['op-1', 'op-2']);
+});
