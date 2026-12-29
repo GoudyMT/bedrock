@@ -35,6 +35,13 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 
+let sandboxEnv = null;
+try {
+	({ sandboxEnv } = await import('./test-env-sandbox.mjs'));
+} catch (e) {
+	if (e?.code !== 'ERR_MODULE_NOT_FOUND') throw e;
+}
+
 const { inodeUse, sweepStale, sessionRoot, makeTemp, removeTemp } = kitTemp;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TRACE = path.join(HERE, '..', 'tests', 'map-trace.cjs');
@@ -494,7 +501,12 @@ function runOne(args, env, label, atFile) {
 		// Run from inside a test, node:test's own context variable would make the child report in its binary protocol.
 		// A run inside a run (the runner's own tests) must not inherit the outer run's shard, selection or map.
 		const { NODE_TEST_CONTEXT, KIT_SHARD, KIT_PACK, KIT_ONLY, KIT_MAP_DIR, KIT_TRACE_DIR, KIT_MAP_ROOT, KIT_MAP_TEST, KIT_MAP_OFF, KIT_RUN_AT, KIT_TIMES_OUT, ...base } = process.env;
-		const childEnv = withGitNoMaintenance({ ...stripBypassEnv(base), ...(env.KIT_MAP_DIR ? {} : { KIT_MAP_OFF: '1' }), ...env, KIT_RUN_AT: atFile });
+		const cleanBase = stripBypassEnv(base);
+		const overrideUpper = new Set(Object.keys(env).map((k) => k.toUpperCase()));
+		for (const k of Object.keys(cleanBase)) {
+			if (overrideUpper.has(k.toUpperCase())) delete cleanBase[k];
+		}
+		const childEnv = withGitNoMaintenance({ ...cleanBase, ...(env.KIT_MAP_DIR ? {} : { KIT_MAP_OFF: '1' }), ...env, KIT_RUN_AT: atFile });
 		const child = spawn(process.execPath, args, { env: childEnv });
 		let out = '';
 		child.stdout.on('data', (d) => { out += d; });
@@ -605,12 +617,17 @@ async function measure(argv) {
 	sessionRoot();
 	const work = makeTemp('kit-measure-');
 	try {
-		const claudeDir = path.join(work, 'claude');
-		fs.mkdirSync(claudeDir);
-		// A run inside a run must not inherit the outer run's shard, selection or map, and the files run with a throwaway
-		// Claude folder, as every test does.
+		// A run inside a run must not inherit the outer run's shard, selection or map, and the files run inside an
+		// isolated sandbox environment, as every test does.
 		const { NODE_TEST_CONTEXT, KIT_SHARD, KIT_PACK, KIT_ONLY, KIT_MAP_DIR, KIT_TRACE_DIR, KIT_MAP_ROOT, KIT_MAP_TEST, KIT_MAP_OFF, KIT_RUN_AT, ...base } = process.env;
-		const env = withGitNoMaintenance({ ...stripBypassEnv(base), KIT_MAP_OFF: '1', KIT_REPO: root, KIT_CLAUDE_HOME: claudeDir, CLAUDE_CONFIG_DIR: claudeDir });
+		let env;
+		if (sandboxEnv) {
+			env = withGitNoMaintenance({ ...sandboxEnv(work, stripBypassEnv(base)), KIT_MAP_OFF: '1', KIT_REPO: root });
+		} else {
+			const claudeDir = path.join(work, 'claude');
+			fs.mkdirSync(claudeDir);
+			env = withGitNoMaintenance({ ...stripBypassEnv(base), KIT_MAP_OFF: '1', KIT_REPO: root, KIT_CLAUDE_HOME: claudeDir, CLAUDE_CONFIG_DIR: claudeDir });
+		}
 		const t0 = Date.now();
 		let ok = true;
 		for (const f of m.files) {
@@ -800,11 +817,16 @@ export async function main(argv) {
 
 	const work = makeTemp('kit-run-');
 	const status = await (async () => {
-		// Every test runs with a throwaway Claude folder: a test that loses its own (a mutant, a slip) lands there, never in
-		// the owner's ~/.claude (the 1.24.0 build: a mutation run rewrote the owner's install record).
-		const claudeDir = path.join(work, 'claude');
-		fs.mkdirSync(claudeDir);
-		const env = { KIT_REPO: root, KIT_CLAUDE_HOME: claudeDir, CLAUDE_CONFIG_DIR: claudeDir };
+		// Every test runs inside an isolated sandbox (home, temp, and provider folders): a test that loses its own
+		// lands inside this run's sandbox root, never in the owner's real home.
+		let env;
+		if (sandboxEnv) {
+			env = { ...sandboxEnv(work, {}, { sandboxRoot: runRoot, tmpDir: runRoot }), KIT_REPO: root };
+		} else {
+			const claudeDir = path.join(work, 'claude');
+			fs.mkdirSync(claudeDir);
+			env = { KIT_REPO: root, KIT_CLAUDE_HOME: claudeDir, CLAUDE_CONFIG_DIR: claudeDir };
+		}
 		let shardFiles = harnessed;
 		let shards = o.shards;
 		if (o.only) env.KIT_ONLY = o.only;
